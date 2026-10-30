@@ -149,19 +149,29 @@ VibeSync offers Free, Starter, and Essential plans. Paid plans are auto-renewabl
 
 ---
 
-## 1.2 iOS 1.0.1 送審文案（2026-10-30 草稿，Eric 截圖那一步再逐欄確認）
+## 1.2 iOS 1.0.1 送審文案（2026-10-31 已送出：build 547＝main `466119aa`，狀態 Waiting for Review）
 
 App Store Connect 由 Eric 手動填；這裡只放可直接貼的文字。商店頁用語照 `docs/positioning.md`（品類詞「戀愛教練」、副標與關鍵字照第五節）。標「待確認」的是我無法從程式確認、要 Eric 看一眼的地方。
+
+### 送出紀錄（2026-10-31，Eric 照下面逐欄填）
+
+- 商店頁文字填在 Chinese (Traditional)（主要語言本來就是它，之前放的是英文）：副標、宣傳文字、描述、關鍵字、What's New 都用本節的字。
+- What's New 照 1.0.0（build 35X，7 月 24–27 日的程式）之後真的新增的內容重寫：AI 鍵盤、練習室翻牌與角色圖鑑、學習專區在 1.0.0 已經有，不再寫成新功能。
+- 截圖 6 張（順序：對話分析、開場救星、問教練、練習室、角色圖鑑、學習專區）：第 1 張新做（App 真實的局面判讀＋任務卡元件、Sydney 用 App 內原圖），後 5 張是夥伴的圖改頁碼、延伸成 iPhone 比例。上傳到 iPhone with Dynamic Island 的 large（1320×2868）與 medium（1206×2622）兩組；1.0 的舊圖在 Face ID large 那組要 Remove All。Apple 現在必填的 iPhone 組是 Dynamic Island (medium display)；iPad 沿用 1.0 的圖。
+- 年齡分級問卷：算出 16+，選 Override to Higher Age Rating → 18+。和 1.0 不同的答案：Mature or Suggestive Themes 改 Frequent、Loot Boxes 改 Yes（翻牌是付費額度換隨機角色，跟公開機率的理由一致）；Age Assurance 維持 No（我們是自填出生年月，不是驗證）。
+- App 隱私：補 Other Data（年齡確認紀錄）：用途 App Functionality、連結到身分、不用於追蹤；其他 9 項 7 月就填好了。
+- 審核帳號：TEST_EMAILS 那個測試帳號（不扣額度、test 模式下伺服器會檢查年齡紀錄）；送出前唯讀查過沒有年齡紀錄，審核員登入會看到年齡確認。
+- 審核備註（Notes）上限 4,000 字：原本的版本 6,583 字貼不進去，改用下面的精簡版（3,854 字）。
+- 發布：手動發布、更新一次給所有人、保留現有評分。
 
 ### 這個版本的新內容（What's New，繁中）
 
 ```text
-・AI 鍵盤：在 LINE、IG 等聊天 App 裡直接產生回覆建議（選用功能，需在設定開啟）
 ・對話分析改版：先看燈號與局面判讀，再給你這一輪該做什麼的任務卡
-・問教練：Sydney 一對一陪你想下一步，卡關時也能幫你想新話題
-・開場救星：上傳對方的交友軟體自介，找出好接的點，寫出第一句
-・AI 實戰練習室：翻牌認識不同個性的陪練女孩，收藏進圖鑑（翻牌機率在翻牌鈕旁邊）
-・學習專區：互動電子書、聊天測驗與夜市實戰影片
+・開場救星改版：先讀懂她的自介、找出好接的點，再陪你寫第一句
+・問教練：Sydney 一對一陪你想下一步，也能參考你的「關於我」
+・AI 實戰練習室：翻牌與角色圖鑑全新改版，翻牌機率就在翻牌鈕旁邊
+・學習專區：新增聊天新手村、高階互動指南與夜市實戰影片
 ・新手引導縮短成 4 頁，登入後加入 18 歲年齡確認
 ・修正多項問題、提升穩定度
 ```
@@ -218,7 +228,7 @@ AI 戀愛教練｜曖昧聊天分析
 ### 年齡分級
 
 - 產品決定是 18+（DEC-08；條款 3.1 與隱私頁第 8 節都寫年滿 18 歲）。問卷照實填（使用者可能輸入曖昧、感情內容；沒有使用者之間的公開內容）。
-- 待確認：如果問卷算出來低於 18+，App Store Connect 有沒有「調高分級」的選項要在填的時候看；我沒辦法從這裡核實。
+- 已確認：問卷最後一步有 Override to Higher Age Rating，2026-10-31 選 18+（問卷算出 16+）。
 
 ### App 隱私標示要核對的項目（7/04 填表之後新增的）
 
@@ -229,63 +239,46 @@ AI 戀愛教練｜曖昧聊天分析
 | Sentry 崩潰與錯誤回報 | 診斷：當機資料（不連結到身分） | 送出前清掉附件、截圖、畫面結構 |
 | 年齡確認紀錄 | 其他資料（連結到帳號，App 功能） | 只存成年或未成年、規則版本、時間 |
 
-### Review Notes（英文，取代 §1 那份）
+### Review Notes（英文，取代 §1 那份；2026-10-31 實際送出的精簡版，3,854 字）
 
 ```text
-VibeSync is an AI dating-conversation coaching app for Traditional Chinese users. It helps users review their own private chat context, understand conversation signals, and prepare better replies with AI-assisted suggestions and 1:1 coaching.
+VibeSync is an AI dating-conversation coach for Traditional Chinese users: it helps users understand their own private chats and prepare replies with AI suggestions and 1:1 coaching. No public posts, no user-to-user messaging, no automated messages to others, and no guaranteed dating outcomes.
 
-The app is not a social network, does not provide public posting or user-to-user messaging, does not automate messages to third parties, and does not guarantee dating or relationship outcomes.
+Age confirmation (new in 1.0.1)
+- Adults (18+) only. After sign-in the app asks for birth year and month (nothing preselected), decides on the device, and stores only the result (adult or minor), a policy version and a timestamp on the account. The birth date is never sent or stored.
+- An account recorded as under 18 cannot use any feature, including the AI keyboard; it can still open Settings to log out or delete the account.
+- Please choose a birth year and month that make the reviewer account 18 or older. An under-18 choice locks the account until support resets it.
 
-Age confirmation (new in this version):
-- VibeSync is for adults (18+). After sign-in, the app asks for birth year and month (nothing is preselected). The app decides on the device whether the user is 18 or older and records only the result (adult or minor), a policy version and a timestamp on the account; the birth date itself is never sent or stored.
-- An account recorded as under 18 cannot use the app's features, including the AI keyboard. It can still open Settings to log out or delete the account, or email support if the date was entered by mistake.
-- Please choose a birth year and month that make the reviewer account 18 or older. Choosing an under-18 date locks that account until support resets it.
+AI processing and consent
+- Conversations are stored on the device by default. Only when the user requests analysis, screenshot recognition, opener help, polishing, coaching or practice chat is the content needed for that request sent through our backend to the AI provider (Anthropic Claude; the practice chat also uses DeepSeek).
+- Each AI feature asks for consent, naming the recipients, before its first request; the practice chat has its own consent. Declining sends nothing. Full disclosure: last onboarding page and Settings > "AI and your privacy".
+- We do not train our own model on users' conversations. Users can delete conversations and their account in the app (Settings > 隱私與資料 > 刪除帳號).
 
-Privacy and AI processing:
-- Conversation content is local-first and stored on the user's device by default.
-- When the user explicitly requests analysis, screenshot recognition, opener help, draft polishing, AI coaching, or practice chat, only the required content for that request is sent through our backend processing service to the corresponding third-party AI provider (Anthropic Claude API for analysis/coaching/screenshot recognition; DeepSeek API and Anthropic Claude API for the practice chat feature) to generate the response.
-- Before the first AI request of each feature is sent, the app shows a consent dialog that explains what data will be sent and names the specific recipients. Consent is stored per account. Practice chat has its own separate consent. If the user declines, the request is not sent. The last onboarding page also states that the conversations and screenshots the user sends are passed through our backend to third-party AI, with a "看完整說明" (full details) link that opens the same full disclosure, provider names included, as the persistent "AI and your privacy" page in Settings.
-- We do not use users' raw conversations to train our own model.
-- Users can delete conversations locally and can delete their account in the app (Settings > 隱私與資料 > 刪除帳號).
+Photo Library (user-initiated only)
+1. The main app uses the photo picker to choose a chat screenshot for recognition.
+2. The optional keyboard has an opt-in "recent screenshot" assist (off by default; own consent in Settings > Keyboard plus Photos permission). It reads only system screenshots while the keyboard is open, always shows which one is used, and can be cancelled.
 
-Photo Library access (two uses, both user-initiated):
-1. In the main app, the user can choose a chat screenshot with the photo picker to run screenshot recognition. This is a normal picker flow.
-2. The optional keyboard extension has an opt-in "recent screenshot" assist, described below. It is OFF by default. When enabled by the user, it reads only system screenshots (never other photos) and only while the VibeSync keyboard is open.
+Keyboard extension (optional)
+- Needs Full Access for network requests; without it nothing is sent and no quota is used. Text is sent only after the user loads it, picks a style and taps generate; normal typing is never uploaded.
+- Our servers keep neither screenshots nor recognized text, only a keyed hash and the generated suggestions for up to 24 hours (privacy policy section 11: https://vibesyncai.app/privacy).
 
-Keyboard extension:
-- VibeSync includes an optional iOS keyboard extension that generates reply suggestions. It requires Full Access for network requests; without Full Access no request is sent and no quota is charged.
-- Text flow: only when the user explicitly loads text into the keyboard, picks a style, and taps generate is that text sent via our backend to Anthropic Claude. Normal typing in other apps is never uploaded.
-- Optional "recent screenshot" assist: the user must first enable it inside the VibeSync app (Settings > Keyboard) through a dedicated consent dialog, then grant Photos permission. The keyboard always shows a thumbnail of exactly which screenshot is being used, and the user can cancel before or during the request. Consent can be revoked at any time in Settings.
-- Our servers store neither the screenshot image nor the recognized text; only a keyed hash and the generated suggestions are kept for at most 24 hours to prevent double-charging on retries. Details are in section 11 of our privacy policy (https://vibesyncai.app/privacy).
+Practice room character draws
+- Random draws: SR 10%, R 30%, N 60%. Collected characters are not drawn again; when a rarity is complete, its share passes to the next rarity that still has new characters (SR, R, N order).
+- The odds are always shown next to the draw button; any draw that spends quota asks for confirmation and repeats the odds. The subscription page has a "翻牌機率" (draw odds) link. The one-time "SR 限定翻牌" included with a subscription always gives an SR character.
 
-Practice room character draws (randomized items):
-- In the AI practice room, the user meets practice characters by drawing a card. The draw is random: SR 10%, R 30%, N 60%. Characters already collected are not drawn again; when every character of a rarity has been collected, that rarity's share passes to the next rarity that still has new characters, checked in SR, R, N order.
-- The odds for the next draw are shown next to the draw button at all times. Before any draw that spends message quota, a confirmation dialog repeats the odds, and nothing is spent unless the user confirms. On the subscription page, a "翻牌機率" (draw odds) link next to the purchase button opens the full odds. The one-time "SR 限定翻牌" (SR-only draw) included with a subscription always gives an SR character.
+Subscriptions
+- Apple auto-renewable subscriptions, with Restore Purchases and subscription management in the app.
+- Free users can use the core flows within quota; running out opens the paywall. Rate limits and temporary errors show retry messages instead.
 
-Subscriptions:
-- Paid plans are Apple auto-renewable subscriptions managed through App Store in-app purchase.
-- The app includes Restore Purchases and subscription management entry points.
-- Free users can use the core analysis flow within quota limits; quota exhaustion leads to the paywall, while model rate limits and transient errors show retry messages instead.
+Demo flow
+1. On the first onboarding page tap "我有帳號" (I have an account) at the top right and sign in with the reviewer account.
+2. Complete the age confirmation with an 18+ birth year and month.
+3. Create or select a conversation, paste a short chat or upload a screenshot, and tap analysis to see the signal light, the situation read and this round's task cards.
+4. Tap "Ask Coach" for 1:1 coaching.
+5. Settings / Subscription: plan, quota, Restore Purchases, Terms, Privacy, account deletion.
+6. Optional: opener helper (new-conversation sheet), practice chat (odds next to the draw button), keyboard setup (Settings > Keyboard).
 
-Reviewer demo flow:
-1. On first launch the app shows a 4-page onboarding. Tap "我有帳號" (I have an account) at the top right of the first page to go straight to sign-in, or go through the pages and tap "繼續" (Continue) on the last page. Then sign in with the provided reviewer account.
-2. Complete the age confirmation with an 18+ birth year and month (see above).
-3. On the home screen, create or select a conversation.
-4. Paste a short sample chat, or upload a chat screenshot.
-5. Tap analysis to see the signal light, the read of the situation, and the task cards for this round.
-6. Tap "Ask Coach" to test the 1:1 coaching flow (each feature asks for AI consent on first use).
-7. Open Settings / Subscription to verify plan, quota, Restore Purchases, Terms, Privacy, and account deletion entry points.
-8. Optional: try the opener helper from the new-conversation sheet.
-9. Optional: open the practice chat. It asks for its own separate AI consent (DeepSeek and Anthropic) before starting; the draw odds are next to the draw button.
-10. Optional (keyboard): in Settings > Keyboard, follow the setup steps and enable the VibeSync keyboard in iOS Settings (Full Access required for generation).
-
-Reviewer account:
-- Email: [fill in App Store Connect only]
-- Password: [fill in App Store Connect only]
-
-Notes:
-- If a screenshot is unreadable or unsupported, the app may ask the user to retry or enter text manually.
-- Some AI responses vary slightly because they are generated dynamically.
+AI responses vary between runs. If a screenshot is unreadable, the app asks to retry or enter text manually.
 ```
 
 ---
