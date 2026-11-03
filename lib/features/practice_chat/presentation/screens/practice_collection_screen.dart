@@ -429,13 +429,22 @@ class _PracticeCollectionScreenState
     }
 
     final notifier = ref.read(practiceChatControllerProvider.notifier);
-    // 額度補水還在路上（剛進頁，或剛買、升級、降級方案）、或方案換了還沒確認：先等它回來
-    // 再判斷。下面的判斷都看手上的「剩幾次、能不能加抽」：拿換方案前的數字，剛買
-    // Essential 的人會被送回付費頁（2026-10-30 dogfood），降級的人會跳過扣額度確認框
-    // （Codex 主審第 1 輪 P1）。
+    // 上一次翻牌沒拿到結果、還能用同一個 requestId 重送：直接重送，不做下面的付費前判斷、
+    // 不帶同意。伺服器處理過就回放原本那筆（不再扣），沒處理過就照現在的規則裁決（要扣
+    // 額度會回 409 先問）。
+    if (notifier.hasResumableDrawRequest) {
+      notifier.drawNewPracticeGirl();
+      return;
+    }
+    // 額度補水還在路上（剛進頁，或剛買、升級、降級方案）、方案換了還沒確認、或手上的數字
+    // 已經過了重置點（停在圖鑑跨過台北中午）：先補抓、等它回來再判斷。下面的判斷都看
+    // 手上的「剩幾次、能不能加抽」：拿換方案前的數字，剛買 Essential 的人會被送回付費頁
+    // （2026-10-30 dogfood），降級的人會跳過扣額度確認框（Codex 主審第 1 輪 P1）；拿舊窗
+    // 的「剩 0 次」，Starter 會被送進付費頁（抽卡額度改版主審第 1 輪 P2）。
     if (!skipQuotaRefreshWait &&
         (notifier.drawQuotaRefreshInFlight != null ||
-            notifier.drawQuotaUnconfirmed)) {
+            notifier.drawQuotaUnconfirmed ||
+            _drawQuotaSnapshotExpired(state))) {
       unawaited(_drawAfterQuotaRefresh(notifier));
       return;
     }
@@ -496,6 +505,17 @@ class _PracticeCollectionScreenState
     );
   }
 
+  /// 手上的翻牌額度已經過了下一次重置點：數字是舊窗的。重置點不知道就不算過期。
+  bool _drawQuotaSnapshotExpired(PracticeChatState state) {
+    final resetAt = DateTime.tryParse(state.drawNextResetAt ?? '');
+    return resetAt != null && !DateTime.now().isBefore(resetAt);
+  }
+
+  /// 這一窗已知還剩幾次免費翻牌；不知道、或數字已經過了重置點（補抓也沒回來）都回 null，
+  /// 付費前判斷就不拿它擋人，交給伺服器裁決。
+  int? _knownFreeRemaining(PracticeChatState state) =>
+      _drawQuotaSnapshotExpired(state) ? null : state.drawFreeRemaining;
+
   /// 這一翻已知會扣額度：伺服器說今天的免費翻牌剩 0 次、可以扣額度加抽，而且還沒過下一次
   /// 重置點（過了就是新的一窗，剩 0 是舊數字）。剩幾次不知道、重置點讀不懂、不能加抽，
   /// 都不算。
@@ -526,7 +546,7 @@ class _PracticeCollectionScreenState
     // extraCost>0）→ 直接付費牆。訂閱快照 stale（付費過期降 free 未同步）時
     // 上面 isFreeUser 會放行，但 payload 是 server 真實 tier 的鏡子：這裡擋下，
     // 絕不彈「扣 5 則」dialog、絕不打 API 吃 402。
-    final freeRemaining = state.drawFreeRemaining;
+    final freeRemaining = _knownFreeRemaining(state);
     if (freeRemaining != null &&
         freeRemaining <= 0 &&
         (state.drawExtraCost ?? 0) <= 0) {
@@ -729,7 +749,7 @@ class _PracticeCollectionScreenState
   }
 
   bool _needsPaidDrawConfirmation(PracticeChatState state) {
-    final remaining = state.drawFreeRemaining;
+    final remaining = _knownFreeRemaining(state);
     final cost = state.drawExtraCost ?? 0;
     return remaining != null && remaining <= 0 && cost > 0;
   }

@@ -856,6 +856,72 @@ void main() {
       expect(api.lastDrawRequestId, 'recent-id');
     });
 
+    test('hasResumableDrawRequest：上一次翻牌網路失敗才算，成功或 4xx 之後不算', () async {
+      final pendingStore = InMemoryPracticePendingDrawStore();
+      final c = makeController(pendingDrawStore: pendingStore);
+      expect(c.hasResumableDrawRequest, isFalse);
+
+      api.drawHandler =
+          ({currentProfileId}) async => throw Exception('network');
+      await c.drawNewPracticeGirl();
+      expect(c.hasResumableDrawRequest, isTrue);
+
+      // 4xx 明確拒絕（409 先確認）→ rotate，不再算可重送。
+      api.drawHandler = ({currentProfileId}) async =>
+          throw PracticeDrawConfirmRequiredException(extraCostMessages: 5);
+      await c.drawNewPracticeGirl();
+      expect(c.hasResumableDrawRequest, isFalse);
+
+      api.drawHandler =
+          ({currentProfileId}) async => throw Exception('network');
+      await c.drawNewPracticeGirl();
+      expect(c.hasResumableDrawRequest, isTrue);
+      api.drawHandler = ({currentProfileId}) async => drawResult();
+      await c.drawNewPracticeGirl();
+      expect(c.hasResumableDrawRequest, isFalse);
+    });
+
+    test('hasResumableDrawRequest：過期、券抽、目前對象不同都不算', () async {
+      final pendingStore = InMemoryPracticePendingDrawStore();
+      await pendingStore.save(
+        PracticePendingDraw(
+          currentProfileId: null,
+          requestId: 'stale-id',
+          savedAt: DateTime.now().subtract(const Duration(minutes: 31)),
+        ),
+      );
+      expect(
+        makeController(pendingDrawStore: pendingStore).hasResumableDrawRequest,
+        isFalse,
+      );
+
+      await pendingStore.save(
+        PracticePendingDraw(
+          currentProfileId: null,
+          requestId: 'sr-id',
+          savedAt: DateTime.now(),
+          srTicket: true,
+        ),
+      );
+      expect(
+        makeController(pendingDrawStore: pendingStore).hasResumableDrawRequest,
+        isFalse,
+      );
+
+      // 還沒翻牌（目前對象 null）時，換一位留下的在途 id 不算。
+      await pendingStore.save(
+        PracticePendingDraw(
+          currentProfileId: 'practice_girl_999',
+          requestId: 'other-id',
+          savedAt: DateTime.now(),
+        ),
+      );
+      expect(
+        makeController(pendingDrawStore: pendingStore).hasResumableDrawRequest,
+        isFalse,
+      );
+    });
+
     test('換一位（已 revealed 再抽）→ 帶 currentProfileId 排除目前這位', () async {
       api.drawHandler = ({currentProfileId}) async =>
           drawResult(profileId: 'practice_girl_010');

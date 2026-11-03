@@ -1561,6 +1561,18 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   bool get drawQuotaUnconfirmed => _drawQuotaUnconfirmed;
   bool _drawQuotaUnconfirmed = false;
 
+  /// 上一次一般翻牌（不是券抽）沒拿到結果（網路斷、逾時、5xx、App 被關掉），而且同一個
+  /// 目前對象、還在有效期：再翻會沿用那次的 requestId，伺服器處理過就回放原本那筆、
+  /// 不再扣。圖鑑看到這個就不做付費前預判，直接重送（Codex 主審第 1 輪 P2：已扣費但
+  /// 回應遺失，重開後額度不夠付新的一次，預判會把回放擋在門外）。
+  bool get hasResumableDrawRequest {
+    final stored = _pendingDrawStore.load();
+    return stored != null &&
+        !stored.srTicket &&
+        stored.currentProfileId == state.girl?.profileId &&
+        !stored.isExpired;
+  }
+
   /// 方案換了幾次（[refreshDrawQuotaForNewTier] 遞增）。翻牌途中方案換了，那次回應可能是
   /// 伺服器照換方案前的方案算的，不能拿來當確認。
   int _drawQuotaTierGeneration = 0;

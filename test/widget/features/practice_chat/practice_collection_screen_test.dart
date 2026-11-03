@@ -147,6 +147,9 @@ class _StatusApi {
 
   /// 加抽價（抽卡額度改版 D13：Essential 5、其他 0）；null＝舊伺服器沒帶。
   int? extraCost;
+
+  /// 下一次重置點；設成過去的時間可以模擬「停在圖鑑跨過中午」。
+  String nextResetAt = '2999-01-01T04:00:00.000Z';
   final gates = <int, Completer<void>>{};
   int? failFrom;
   int statusCalls = 0;
@@ -178,7 +181,7 @@ class _StatusApi {
                     'freeUsed': freeUsed,
                     'freeRemaining': freeAllowance - freeUsed,
                     if (extraCost != null) 'extraCostMessages': extraCost,
-                    'nextResetAt': '2999-01-01T04:00:00.000Z',
+                    'nextResetAt': nextResetAt,
                   },
                 },
               );
@@ -239,6 +242,12 @@ class _DrawSpyController extends _SeededPracticeChatController {
   String? lastLockMessage;
   bool? lastDrawSrTicket;
   bool? lastDrawConfirmPaidExtra;
+
+  /// 模擬上一次翻牌沒拿到結果、還能用同一個 requestId 重送。
+  bool resumableDraw = false;
+
+  @override
+  bool get hasResumableDrawRequest => resumableDraw;
 
   @override
   Future<void> drawNewPracticeGirl({
@@ -1047,6 +1056,62 @@ void main() {
       expect(controller.lastDrawConfirmPaidExtra, false);
     });
 
+    // 抽卡額度改版主審第 1 輪 P2：已扣費但回應遺失，重開後額度不夠付新的一次。預判不能把
+    // 同一個 requestId 的回放擋在門外。
+    testWidgets('上一次翻牌沒拿到結果、可以重送：不做付費前判斷，直接重送、不帶同意', (tester) async {
+      final controller = _DrawSpyController(
+        lockedFreeUsedUp(allowance: 2, extraCost: 5),
+      )..resumableDraw = true;
+      // 剛扣掉最後 5 則：今日只剩 2 則，不夠付新的一次。
+      const lowQuota = SubscriptionState(
+        tier: SubscriptionTierHelper.essential,
+        monthlyLimit: 800,
+        dailyLimit: 120,
+        dailyMessagesUsed: 118,
+      );
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: lowQuota),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.lockQuotaCalls, 0);
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, false);
+    });
+
+    // 抽卡額度改版主審第 1 輪 P2：Starter 翻完停在圖鑑跨過台北中午，手上的「剩 0 次、不能
+    // 加抽」是舊窗的數字，不能拿來開付費頁。
+    testWidgets('換一位時額度已經過了重置點、補抓也沒回來：不拿舊窗的數字擋人，送出、不帶同意', (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 1, freeRemaining: 0, extraCost: 0)
+            .copyWith(drawNextResetAt: '2000-01-01T04:00:00.000Z'),
+      );
+      await pumpApp(
+        tester,
+        collectionRouterApp(
+          controller: controller,
+          subscription: _paidSubscription,
+        ),
+      );
+      final refreshesBefore = controller.quotaStatusRefreshCalls;
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(controller.quotaStatusRefreshCalls, refreshesBefore + 1,
+          reason: '先補抓一次');
+      expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, false);
+    });
+
     testWidgets('locked＋drawUpgradeRequired 點擊 → 導 paywall、不 draw',
         (tester) async {
       final controller = _DrawSpyController(
@@ -1714,6 +1779,44 @@ void main() {
         // 收尾：讓卡住的補水結束，不留懸著的請求。
         entryGate.complete();
         await tester.pump();
+      });
+
+      testWidgets('Starter 翻完停在圖鑑跨過中午：先補抓，新的一窗還有免費翻牌就直接翻、不進付費頁',
+          (tester) async {
+        // 進頁那發：上一窗翻完了（剩 0 次、不能加抽），而且已經過了重置點。
+        final statusApi = _StatusApi()
+          ..freeAllowance = 1
+          ..freeUsed = 1
+          ..extraCost = 0
+          ..nextResetAt = '2000-01-01T04:00:00.000Z';
+        final controller = _GrantRaceController(
+          _revealedSeed(freeAllowance: 1, freeRemaining: 0, extraCost: 0),
+          statusApi.api(),
+        );
+        await pumpApp(
+          tester,
+          collectionRouterApp(
+            controller: controller,
+            subscription: _paidSubscription,
+            api: statusApi.api(),
+          ),
+        );
+        await tester.pump();
+        expect(controller.currentState.drawFreeRemaining, 0);
+
+        // 伺服器這邊已經是新的一窗。
+        statusApi
+          ..freeUsed = 0
+          ..nextResetAt = '2999-01-01T04:00:00.000Z';
+        await tester.tap(find.byKey(drawButton));
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(controller.currentState.drawFreeRemaining, 1);
+        expect(controller.drawCalls, 1);
+        expect(controller.lastDrawConfirmPaidExtra, false);
+        expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
       });
 
       // Codex 主審第 1 輪 P1（2026-10-30）：拿換方案前的數字翻，降級的人會用錯的次數判斷。
