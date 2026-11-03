@@ -1602,3 +1602,17 @@ v2.4 修正三項。做法是把「誰說、誰做、資料支持到哪」寫成
 **驗證**: Deno `draw_decision_test.ts`、`draw_handler_test.ts`、`validate_test.ts`、`agency_flag_off_equivalence_test.ts`（draw_status 案照檔頭程序重印）；Flutter API、controller、圖鑑、付費頁、`quota_copy` 測試。真機驗收見規格 §4.5。
 
 **回退**: 次數與文案還原 1b 的 commit 即可，資料不受影響。1a 還原會讓「不問就扣」的缺口回來，不建議單獨回退。
+
+**第二刀（2026-11-03，Eric「處理乾淨吧 第二刀」；規格 §5，D4、D5、D10、D11）**:
+
+1. Essential 免費 2 次用完後，每個翻牌窗（台北中午到隔天中午）最多扣額度加抽 1 次、每次 20 則；沒用完不累積。Free、Starter 照舊不能加抽。
+2. 圖鑑集滿不開放付費加抽；免費翻牌照舊可以抽重複（「角色已集滿」確認窗）。
+3. 今天的翻牌都用完了（Essential 加抽也用完、或集滿）：伺服器回 429 `practice_draw_used_up`，不帶訊息額度欄位；App 只提示「今天的翻牌用完了，每天中午 12 點恢復。」，不開付費頁。
+4. 資料庫 `20261103160000_practice_draw_essential_extra.sql`：扣費紀錄允許 20 則；claim RPC 多 `p_extra_limit`，上限判定在冪等回放之後、額度檢查之前，回傳 `paid_extra_used`。先套 migration、驗證後才推 Edge。
+5. 文案（規格 §5.4）：確認窗「要用 20 則多翻一位嗎？」「今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。」；額度列「今日免費翻牌 剩 0 / 2・還能用 20 則多翻 1 位」；比較表 Essential「每日 2 次＋加翻 1 次」與表下說明；Essential 方案卡「陪練每天中午翻 2 位＋加翻 1 位」；Starter 撞牆標題補「還能多翻 1 位」。
+
+**第二刀代價**: 1.0.1 與第一刀的 build 不會帶同意，Essential 一樣加抽不了（顯示「翻牌失敗了，再試一次。」或伺服器那句「今天的翻牌用完了」），不扣費；1.0.1 的付費頁還寫舊次數。Essential 加抽從每次 5 則、無上限變成每次 20 則、每天 1 次。
+
+**第二刀驗證**: scratch PG16 真交易 smoke `docs/plans/2026-11-03-draw-essential-extra-pg-smoke.sh`（併發、冪等、舊呼叫相容）；Deno `draw_essential_extra_migration_test.ts`、`draw_handler_test.ts`；Flutter API、controller、圖鑑、付費頁測試。
+
+**第二刀回退**: Edge 與 App 回退到第一刀即可恢復 5 則、無上限（新函式對舊呼叫完全相容）。**Migration 不回退**：已經有 20 則的扣費紀錄，把 CHECK 改回 `(0, 5)` 會失敗。
