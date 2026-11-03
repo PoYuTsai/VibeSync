@@ -4,8 +4,10 @@
 import { assertEquals } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   drawAllowanceForTier,
+  drawExtraPolicyForTier,
   paidExtraDrawAllowedForTier,
-  PRACTICE_DRAW_EXTRA_COST,
+  PRACTICE_DRAW_EXTRA_POLICY,
+  PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK,
   taipeiNoonResetWindow,
 } from "./draw_decision.ts";
 
@@ -30,8 +32,20 @@ Deno.test("付費額外：只有 essential 可；free、starter 不可，未知�
   assertEquals(paidExtraDrawAllowedForTier("garbage"), false);
 });
 
-Deno.test("額外翻牌成本鎖死為 5", () => {
-  assertEquals(PRACTICE_DRAW_EXTRA_COST, 5);
+Deno.test("加抽規則（第二刀）：只有 essential 每窗 1 次、每次 20 則；其他 null", () => {
+  assertEquals(drawExtraPolicyForTier("essential"), {
+    costMessages: 20,
+    perWindow: 1,
+  });
+  assertEquals(drawExtraPolicyForTier("starter"), null);
+  assertEquals(drawExtraPolicyForTier("free"), null);
+  assertEquals(drawExtraPolicyForTier("garbage"), null);
+  assertEquals(drawExtraPolicyForTier(null), null);
+  assertEquals(PRACTICE_DRAW_EXTRA_POLICY.essential.costMessages, 20);
+});
+
+Deno.test("不能加抽的方案呼叫 RPC 也傳合法價格 20（ledger CHECK 0／5／20）", () => {
+  assertEquals(PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK, 20);
 });
 
 // ── Asia/Taipei 中午 12:00 重置視窗 ────────────────────────────────────

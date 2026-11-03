@@ -4,7 +4,8 @@
 // 不呼叫 DeepSeek。流程：DB row lock 內 reset/讀訂閱 → 算 tier 額度/限額 →
 // 查全歷史已抽 profile（永久去重；池抽滿降級回本窗排除）→ server 選候選 →
 // 呼叫 claim_practice_profile_draw RPC（原子扣費 +
-// idempotent）→ 映射 402/409/429/200（409＝能加抽但這次沒帶使用者同意）。
+// idempotent）→ 映射 402/409/429/200（409＝能加抽但這次沒帶使用者同意；429 另含
+// practice_draw_used_up＝今天的翻牌都用完了）。
 //
 // 回傳 { body, status }（不碰 HTTP/CORS）由 index.ts 包成 Response，藉此：
 //   1. 避免與 index.ts 循環 import。
@@ -22,8 +23,9 @@ import {
 } from "../_shared/quota.ts";
 import {
   drawAllowanceForTier,
-  paidExtraDrawAllowedForTier,
-  PRACTICE_DRAW_EXTRA_COST,
+  drawExtraPolicyForTier,
+  PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK,
+  type PracticeDrawExtraPolicy,
   taipeiNoonResetWindow,
 } from "./draw_decision.ts";
 import {
@@ -65,6 +67,8 @@ interface DrawReceipt {
   free_remaining: number;
   daily_messages_used: number;
   monthly_messages_used: number;
+  /** 本窗已扣費加抽幾次（20261103160000 起每條回傳路徑都帶）。 */
+  paid_extra_used?: number;
   idempotent_replay?: boolean;
 }
 
@@ -151,13 +155,8 @@ export async function handleDrawProfile(
   // Edge 先讀後傳會在跨窗邊界雙花）。這裡只傳純 tier 額度；回應的 free_allowance
   // 以 RPC receipt 為準（含贈抽）。
   const freeAllowance = drawAllowanceForTier(tier);
-  // 方案有沒有扣額度加抽，跟「這一次能不能扣」分開（抽卡額度改版 D12，2026-11-03）：
-  // 扣額度一定要使用者在 App 的扣額度確認窗按下確認（請求帶 confirmPaidExtra）。沒帶
-  // 就不讓 RPC 扣，免費用完時 RPC 回 upgrade，下面轉成 409 請 App 先問——以前 App 有
-  // 路徑會不問就送出、伺服器直接扣。
-  const tierAllowsPaidExtra = paidExtraDrawAllowedForTier(tier);
-  const allowPaidExtra = tierAllowsPaidExtra &&
-    request.confirmPaidExtra === true;
+  // 加抽規則（抽卡額度改版第二刀：只有 Essential，每窗 1 次、每次 20 則）。
+  const extraPolicy = drawExtraPolicyForTier(tier);
   const window = taipeiNoonResetWindow(now);
 
   // ── 3. 查已抽 profiles：全歷史（永久去重）＋本窗（池抽滿降級用）──────────
@@ -165,7 +164,7 @@ export async function handleDrawProfile(
   // 以 Date 解析比對，不做字串比對（PostgREST timestamptz 格式與 toISOString 不同）。
   const { data: drawnRows, error: drawnError } = await supabase
     .from("practice_profile_draw_events")
-    .select("profile_id, reset_window_start_at")
+    .select("profile_id, reset_window_start_at, cost_messages")
     .eq("user_id", userId);
   if (drawnError) {
     logWarn("practice_draw_events_fetch_error", {
@@ -177,11 +176,14 @@ export async function handleDrawProfile(
   const windowStartMs = new Date(window.resetWindowStartAt).getTime();
   const permanentExcluded = new Set<string>();
   const windowExcluded = new Set<string>();
+  // 本窗已扣費加抽幾次（cost > 0 的事件）：沒帶同意時分辨「先問」與「用完」。
+  let paidUsedInWindow = 0;
   for (const r of drawnRows ?? []) {
     const id = String(r.profile_id);
     permanentExcluded.add(id);
     if (new Date(String(r.reset_window_start_at)).getTime() === windowStartMs) {
       windowExcluded.add(id);
+      if (Number(r.cost_messages) > 0) paidUsedInWindow++;
     }
   }
 
@@ -221,6 +223,15 @@ export async function handleDrawProfile(
     excluded = windowExcluded;
   }
 
+  // 方案有沒有扣額度加抽，跟「這一次能不能扣」分開（抽卡額度改版 D12，2026-11-03）：
+  // 扣額度一定要使用者在 App 的扣額度確認窗按下確認（請求帶 confirmPaidExtra）。沒帶
+  // 就不讓 RPC 扣，免費用完時 RPC 回 upgrade，下面轉成 409 請 App 先問——以前 App 有
+  // 路徑會不問就送出、伺服器直接扣。圖鑑集滿（池抽滿降級）不開放付費加抽（D5：
+  // 20 則換一張重複的人不划算），免費翻牌照舊可以抽重複。
+  const tierAllowsPaidExtra = extraPolicy !== null && !dedupFallbackUsed;
+  const allowPaidExtra = tierAllowsPaidExtra &&
+    request.confirmPaidExtra === true;
+
   // ── 4. 選候選 + 呼叫 RPC（撞號重抽，最多 3 次）─────────────────────────
   // catalogSize（client 宣告的 catalog 人數）只影響「新抽」的候選切池，刻意不進
   // 冪等識別：RPC 以 (user, requestId) 去重，replay 一律回 ledger 上原本抽到的
@@ -245,11 +256,13 @@ export async function handleDrawProfile(
         p_reset_window_start_at: window.resetWindowStartAt,
         p_tier: tier,
         p_free_allowance: freeAllowance,
-        p_extra_cost: PRACTICE_DRAW_EXTRA_COST,
+        p_extra_cost: extraPolicy?.costMessages ??
+          PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK,
         p_allow_paid_extra: allowPaidExtra,
         p_daily_limit: limits.daily,
         p_monthly_limit: limits.monthly,
         p_charge_quota: !accountIsTest,
+        p_extra_limit: extraPolicy?.perWindow ?? null,
       },
     );
 
@@ -262,8 +275,9 @@ export async function handleDrawProfile(
       return mapDrawRpcError(msg, {
         tier,
         freeAllowance,
-        tierAllowsPaidExtra,
-        allowPaidExtra,
+        extraPolicy,
+        dedupFallbackUsed,
+        paidUsedInWindow,
         sub,
         limits,
         nextResetAt: window.nextResetAt,
@@ -310,7 +324,8 @@ export async function handleDrawProfile(
         receipt,
         window.nextResetAt,
         limits,
-        tierAllowsPaidExtra,
+        tierAllowsPaidExtra ? extraPolicy : null,
+        receipt.paid_extra_used ?? paidUsedInWindow,
       ),
       status: 200,
     };
@@ -356,6 +371,33 @@ export async function handleDrawStatus(args: {
     typeof subRow.tier === "string" ? subRow.tier : null,
   );
   const window = taipeiNoonResetWindow(now);
+  const extraPolicy = drawExtraPolicyForTier(tier);
+
+  // 能加抽的方案：本窗已扣費加抽幾次（cost > 0 的事件），算今天還能加抽幾次（第二刀）。
+  // 窗用 Date 比對（同 handleDrawProfile）。不能加抽的方案不查，一律 0。
+  let paidUsedInWindow = 0;
+  if (extraPolicy !== null) {
+    const { data: eventRows, error: eventError } = await supabase
+      .from("practice_profile_draw_events")
+      .select("cost_messages, reset_window_start_at")
+      .eq("user_id", userId);
+    if (eventError) {
+      logWarn("practice_draw_status_events_error", {
+        user: summarizeUser(userId),
+        error: eventError.message,
+      });
+      return { body: { error: "draw_status_failed" }, status: 500 };
+    }
+    const windowStartMs = new Date(window.resetWindowStartAt).getTime();
+    for (const r of eventRows ?? []) {
+      if (
+        Number(r.cost_messages) > 0 &&
+        new Date(String(r.reset_window_start_at)).getTime() === windowStartMs
+      ) {
+        paidUsedInWindow++;
+      }
+    }
+  }
 
   const { data: rpcData, error: rpcError } = await supabase.rpc(
     "get_practice_draw_status",
@@ -392,10 +434,10 @@ export async function handleDrawStatus(args: {
         freeAllowance: allowance,
         freeUsed: used,
         freeRemaining: remaining,
-        // 加抽價（D13）：App 重開後也知道免費用完時是「扣額度確認窗」還是付費頁。
-        extraCostMessages: extraCostForPayload(
-          paidExtraDrawAllowedForTier(tier),
-        ),
+        // 加抽價與今天還能加抽幾次（D13、第二刀）：App 重開後也知道免費用完時是扣額度
+        // 確認窗、用完提示還是付費頁。
+        extraCostMessages: extraCostForPayload(extraPolicy),
+        extraRemaining: extraRemainingForPayload(extraPolicy, paidUsedInWindow),
         nextResetAt: window.nextResetAt,
       },
     },
@@ -570,10 +612,12 @@ function mapDrawRpcError(
   ctx: {
     tier: string;
     freeAllowance: number;
-    /** 方案有沒有扣額度加抽。 */
-    tierAllowsPaidExtra: boolean;
-    /** 這一次能不能扣（方案能加抽＋請求帶了同意）。 */
-    allowPaidExtra: boolean;
+    /** 方案的加抽規則；null＝不能加抽（Free、Starter）。 */
+    extraPolicy: PracticeDrawExtraPolicy | null;
+    /** 圖鑑集滿（池抽滿降級）：不開放付費加抽。 */
+    dedupFallbackUsed: boolean;
+    /** 本窗已扣費加抽幾次。 */
+    paidUsedInWindow: number;
     sub: SubscriptionRow;
     limits: { monthly: number; daily: number };
     nextResetAt: string;
@@ -581,39 +625,53 @@ function mapDrawRpcError(
   },
 ): DrawHandlerResult {
   if (message.includes("PRACTICE_DRAW_UPGRADE_REQUIRED")) {
-    // 方案能加抽、但這次沒帶同意（舊 App、App 不知道剩幾次）：RPC 沒寫事件、沒扣費。
-    // 回 409 帶加抽價，App 收到就跳扣額度確認窗；舊 App 會顯示一般的翻牌失敗（D12）。
-    if (ctx.tierAllowsPaidExtra && !ctx.allowPaidExtra) {
+    // RPC 沒寫事件、沒扣費。依序判斷（規格 §5.2）：
+    // 1. 方案不能加抽（Free、Starter）且免費用完 → 402 導付費牆。
+    const policy = ctx.extraPolicy;
+    if (policy === null) {
       return {
-        status: 409,
+        status: 402,
         body: {
-          error: "practice_draw_confirm_required",
-          message: "這一次會扣額度，請先確認。",
+          error: "practice_draw_upgrade_required",
+          message: "升級後每天可以翻更多陪練女孩。",
           draw: {
             freeAllowance: ctx.freeAllowance,
             freeUsed: ctx.freeAllowance,
             freeRemaining: 0,
-            extraCostMessages: extraCostForPayload(ctx.tierAllowsPaidExtra),
+            extraCostMessages: 0,
             nextResetAt: ctx.nextResetAt,
           },
         },
       };
     }
-    // 方案不能加抽（Free）且免費用完 → 402 導付費牆（draw payload 連動文案）。
+    // 2. 圖鑑集滿，或今天的加抽已經用完 → 用完回應（不是 409，App 不會再問）。
+    if (ctx.dedupFallbackUsed || ctx.paidUsedInWindow >= policy.perWindow) {
+      return drawUsedUpResult(ctx);
+    }
+    // 3. 能加抽、但這次沒帶同意（舊 App、App 不知道剩幾次）→ 409 帶加抽價與剩幾次，App
+    //    收到就跳扣額度確認窗；舊 App 會顯示一般的翻牌失敗（D12）。
     return {
-      status: 402,
+      status: 409,
       body: {
-        error: "practice_draw_upgrade_required",
-        message: "升級後每天可以翻更多陪練女孩。",
+        error: "practice_draw_confirm_required",
+        message: "這一次會扣額度，請先確認。",
         draw: {
           freeAllowance: ctx.freeAllowance,
           freeUsed: ctx.freeAllowance,
           freeRemaining: 0,
-          extraCostMessages: extraCostForPayload(ctx.tierAllowsPaidExtra),
+          extraCostMessages: policy.costMessages,
+          extraRemaining: extraRemainingForPayload(
+            policy,
+            ctx.paidUsedInWindow,
+          ),
           nextResetAt: ctx.nextResetAt,
         },
       },
     };
+  }
+  // 加抽次數到上限（RPC 鎖內數到的；同一人併發的後到者會走到這）→ 用完回應。
+  if (message.includes("PRACTICE_DRAW_EXTRA_LIMIT_REACHED")) {
+    return drawUsedUpResult(ctx);
   }
   // 付費額外抽但 quota 不足 → 沿用既有 429 quota payload（不回 profile、不扣費），
   // 只把 message 換成翻牌的說法（App 直接顯示這句）。
@@ -623,7 +681,8 @@ function mapDrawRpcError(
       body: {
         ...buildQuotaExceededPayload({
           sub: ctx.sub,
-          cost: PRACTICE_DRAW_EXTRA_COST,
+          cost: ctx.extraPolicy?.costMessages ??
+            PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK,
           reason: "monthly_limit_exceeded",
           monthlyLimit: ctx.limits.monthly,
           dailyLimit: ctx.limits.daily,
@@ -638,7 +697,8 @@ function mapDrawRpcError(
       body: {
         ...buildQuotaExceededPayload({
           sub: ctx.sub,
-          cost: PRACTICE_DRAW_EXTRA_COST,
+          cost: ctx.extraPolicy?.costMessages ??
+            PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK,
           reason: "daily_limit_exceeded",
           monthlyLimit: ctx.limits.monthly,
           dailyLimit: ctx.limits.daily,
@@ -655,10 +715,43 @@ function mapDrawRpcError(
   return { body: { error: "draw_failed" }, status: 500 };
 }
 
-/** draw payload 的加抽宣傳成本：看方案能不能加抽（不看這一次有沒有同意）；不能加抽的
- * tier（Free）一律 0，絕不出價。 */
-function extraCostForPayload(tierAllowsPaidExtra: boolean): number {
-  return tierAllowsPaidExtra ? PRACTICE_DRAW_EXTRA_COST : 0;
+/** 今天的翻牌都用完了（抽卡額度改版 D11）：Essential 的加抽也用完、或圖鑑集滿不開放
+ * 加抽。HTTP 429、error `practice_draw_used_up`，不帶訊息額度欄位（跟「訊息額度不足」
+ * 的 429 分開）；舊 App 收到 429 也會照 message 顯示同一句。 */
+function drawUsedUpResult(ctx: {
+  tier: string;
+  freeAllowance: number;
+  nextResetAt: string;
+}): DrawHandlerResult {
+  return {
+    status: 429,
+    body: {
+      error: "practice_draw_used_up",
+      message: drawQuotaExceededMessage(ctx.tier),
+      draw: {
+        freeAllowance: ctx.freeAllowance,
+        freeUsed: ctx.freeAllowance,
+        freeRemaining: 0,
+        extraCostMessages: 0,
+        extraRemaining: 0,
+        nextResetAt: ctx.nextResetAt,
+      },
+    },
+  };
+}
+
+/** draw payload 的加抽宣傳成本：看這一窗能不能加抽（不看這一次有沒有同意）；不能加抽
+ * （Free、Starter、圖鑑集滿）一律 0，絕不出價。 */
+function extraCostForPayload(policy: PracticeDrawExtraPolicy | null): number {
+  return policy?.costMessages ?? 0;
+}
+
+/** 今天還能加抽幾次；不能加抽一律 0。 */
+function extraRemainingForPayload(
+  policy: PracticeDrawExtraPolicy | null,
+  paidUsedInWindow: number,
+): number {
+  return policy === null ? 0 : Math.max(0, policy.perWindow - paidUsedInWindow);
 }
 
 function buildDrawResponseBody(
@@ -666,7 +759,9 @@ function buildDrawResponseBody(
   receipt: DrawReceipt,
   nextResetAt: string,
   limits: { monthly: number; daily: number },
-  tierAllowsPaidExtra: boolean,
+  /** 這一窗能不能加抽：方案的規則，圖鑑集滿時是 null。 */
+  extraPolicy: PracticeDrawExtraPolicy | null,
+  paidExtraUsed: number,
 ) {
   return {
     profile: {
@@ -681,7 +776,8 @@ function buildDrawResponseBody(
       freeAllowance: receipt.free_allowance,
       freeUsed: receipt.free_used,
       freeRemaining: receipt.free_remaining,
-      extraCostMessages: extraCostForPayload(tierAllowsPaidExtra),
+      extraCostMessages: extraCostForPayload(extraPolicy),
+      extraRemaining: extraRemainingForPayload(extraPolicy, paidExtraUsed),
       nextResetAt,
     },
     usage: {

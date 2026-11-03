@@ -4,16 +4,38 @@
 // tier 正規化單一真實來源），再把結果傳給 claim_practice_profile_draw RPC。RPC 不重
 // 算 tier 邏輯，避免 DB 與 Edge 兩處數字漂移（RPC 僅做原子扣費/idempotent）。
 //
-// 規則（2026-11-03 抽卡額度改版第一刀，見 docs/plans/2026-11-03-draw-quota-scarcity-spec.md）：
+// 規則（2026-11-03 抽卡額度改版，見 docs/plans/2026-11-03-draw-quota-scarcity-spec.md）：
 //   每日免費翻牌：Free 0（只有一次性首抽）/ Starter 1 / Essential 2。
-//   免費用完：Free、Starter 不開放額外（導升級）；Essential 每次額外扣 5 則一般 quota，
-//   而且請求要帶使用者同意（confirmPaidExtra，見 draw_handler.ts）。
+//   免費用完：Free、Starter 不開放額外（導升級）；Essential 每個翻牌窗最多額外 1 次、
+//   每次扣 20 則一般 quota（第二刀），而且請求要帶使用者同意（confirmPaidExtra，見
+//   draw_handler.ts）。圖鑑集滿不開放付費加抽（draw_handler.ts）。
 //   重置點：Asia/Taipei 中午 12:00（UTC+8 無 DST → 對應 04:00 UTC）。
 
 import { normalizeTier } from "../_shared/quota.ts";
 
-/** 額外翻牌固定成本（鎖死 5，與 ledger CHECK cost_messages IN (0,5) 一致）。 */
-export const PRACTICE_DRAW_EXTRA_COST = 5;
+/** 扣額度加抽（只有 Essential，抽卡額度改版第二刀）；null＝不開放。costMessages 要在
+ * ledger CHECK cost_messages IN (0, 5, 20) 裡；perWindow＝每個翻牌窗最多幾次。 */
+export const PRACTICE_DRAW_EXTRA_POLICY = {
+  free: null,
+  starter: null,
+  essential: { costMessages: 20, perWindow: 1 },
+} as const;
+
+export type PracticeDrawExtraPolicy = {
+  costMessages: number;
+  perWindow: number;
+};
+
+/** 該 tier 的加抽規則；未知/缺 tier 一律 normalizeTier→free（不開放）。 */
+export function drawExtraPolicyForTier(
+  tier: string | null | undefined,
+): PracticeDrawExtraPolicy | null {
+  return PRACTICE_DRAW_EXTRA_POLICY[normalizeTier(tier)];
+}
+
+/** 不能加抽的方案呼叫 claim RPC 時也要傳合法價格：RPC 只驗值（5 或 20），
+ * p_allow_paid_extra=false 時不會扣。 */
+export const PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK = 20;
 
 /** 每日免費翻牌額度（依 tier）。free=0：免費用戶的抽卡只剩一次性首抽。 */
 export const PRACTICE_DRAW_FREE_ALLOWANCE = {
@@ -27,11 +49,11 @@ export function drawAllowanceForTier(tier: string | null | undefined): number {
   return PRACTICE_DRAW_FREE_ALLOWANCE[normalizeTier(tier)];
 }
 
-/** 免費用完後是否可付費額外翻牌。只有 essential 可；free、starter 導升級。 */
+/** 免費用完後是否可付費額外翻牌（有加抽規則）。只有 essential 可；free、starter 導升級。 */
 export function paidExtraDrawAllowedForTier(
   tier: string | null | undefined,
 ): boolean {
-  return normalizeTier(tier) === "essential";
+  return drawExtraPolicyForTier(tier) !== null;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
