@@ -420,6 +420,7 @@ Widget collectionApp({
 
 /// 帶 /paywall stub 的 router 版：驗證翻牌鈕 gating 導頁行為。
 Widget collectionRouterApp({
+  Set<String> unlocked = const {},
   PracticeChatController? controller,
   SubscriptionState subscription = const SubscriptionState(),
   SubscriptionNotifier? subscriptionNotifier,
@@ -448,6 +449,7 @@ Widget collectionRouterApp({
   );
   return ProviderScope(
     overrides: _collectionOverrides(
+      unlocked: unlocked,
       controller: controller,
       subscription: subscription,
       subscriptionNotifier: subscriptionNotifier,
@@ -876,7 +878,7 @@ void main() {
     // 實際的機率，不能還寫 SR 10%。
     testWidgets('SR 都收藏過了：翻牌鈕這一區與扣額度確認窗講這一次實際的機率', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
       );
       final allSr = {
         for (final p in practiceGirlProfiles)
@@ -897,7 +899,7 @@ void main() {
       await tester.tap(find.byKey(drawButton));
       await tester.pumpAndSettle();
       expect(
-        find.text('今日 2 次免費換人已用完，再按一次會扣 5 則額度。\n\n'
+        find.text('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
             '翻牌機率：SR 0%・R 40%・N 60%（$_drawOddsNote）。'),
         findsOneWidget,
       );
@@ -971,7 +973,7 @@ void main() {
 
     testWidgets('locked＋付費＋今天免費已知用完、可加抽 → 先跳扣額度確認窗，確認才送、帶同意', (tester) async {
       final controller = _DrawSpyController(
-        lockedFreeUsedUp(allowance: 2, extraCost: 5),
+        lockedFreeUsedUp(allowance: 2, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -985,7 +987,7 @@ void main() {
       await tester.pump();
 
       expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
       expect(controller.drawCalls, 0, reason: '沒按確認前不送');
 
       await tester.tap(find.byKey(confirmKey));
@@ -996,7 +998,7 @@ void main() {
 
     testWidgets('locked＋付費＋今天免費已知用完、可加抽，取消 → 不送', (tester) async {
       final controller = _DrawSpyController(
-        lockedFreeUsedUp(allowance: 2, extraCost: 5),
+        lockedFreeUsedUp(allowance: 2, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -1036,7 +1038,7 @@ void main() {
       final controller = _DrawSpyController(
         lockedFreeUsedUp(
           allowance: 2,
-          extraCost: 5,
+          extraCost: 20,
           nextResetAt: '2000-01-01T04:00:00.000Z',
         ),
       );
@@ -1060,9 +1062,9 @@ void main() {
     // 同一個 requestId 的回放擋在門外。
     testWidgets('上一次翻牌沒拿到結果、可以重送：不做付費前判斷，直接重送、不帶同意', (tester) async {
       final controller = _DrawSpyController(
-        lockedFreeUsedUp(allowance: 2, extraCost: 5),
+        lockedFreeUsedUp(allowance: 2, extraCost: 20),
       )..resumableDraw = true;
-      // 剛扣掉最後 5 則：今日只剩 2 則，不夠付新的一次。
+      // 剛扣掉最後 20 則：今日只剩 2 則，不夠付新的一次。
       const lowQuota = SubscriptionState(
         tier: SubscriptionTierHelper.essential,
         monthlyLimit: 800,
@@ -1203,7 +1205,7 @@ void main() {
 
     testWidgets('revealed＋付費＋免費次數用完 → 確認 dialog，確認才 draw', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -1219,7 +1221,7 @@ void main() {
       expect(find.byType(AlertDialog), findsOneWidget);
       // 扣額度翻牌的確認窗也講機率（Apple 審核準則 3.1.1）。
       expect(
-        find.text('今日 2 次免費換人已用完，再按一次會扣 5 則額度。\n\n'
+        find.text('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
             '翻牌機率：SR 10%・R 30%・N 60%（$_drawOddsNote）。'),
         findsOneWidget,
       );
@@ -1234,9 +1236,11 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
     });
 
-    testWidgets('已收藏全池＋付費翻牌 → 重複風險與扣額度合併成單一確認窗', (tester) async {
+    // 抽卡額度改版第二刀：圖鑑集滿不開放付費加抽（D5），所以不會再出現「重複風險＋扣
+    // 額度」合併的確認窗；還有免費次數時只問可能重複，送出也不帶同意。
+    testWidgets('已收藏全池＋免費還有 → 只問可能重複、不提扣額度，確認後送出不帶同意', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
       );
       final allUnlocked = practiceGirlProfiles.map((p) => p.profileId).toSet();
       await pumpApp(
@@ -1262,25 +1266,20 @@ void main() {
         find.textContaining('已收藏 100/100，接下來可能抽到重複角色。'),
         findsOneWidget,
       );
-      expect(
-        find.textContaining('今日 2 次免費換人已用完，再按一次會扣 5 則額度。'),
-        findsOneWidget,
-      );
-      // 集滿後改成可能重複、回到基本機率：機率照講，不再附「收藏完後」那句。
-      expect(find.textContaining('翻牌機率：SR 10%・R 30%・N 60%。'), findsOneWidget);
-      expect(find.textContaining(_drawOddsNote), findsNothing);
-      expect(find.text('要扣額度翻牌嗎？'), findsNothing);
+      expect(find.textContaining('多翻這一位會扣'), findsNothing);
+      expect(find.text('要用 20 則多翻一位嗎？'), findsNothing);
       expect(controller.drawCalls, 0);
 
       await tester.tap(find.byKey(confirmKey));
       await tester.pumpAndSettle();
       expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, false);
       expect(find.byType(AlertDialog), findsNothing);
     });
 
     testWidgets('確認 dialog 取消 → 不 draw', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -1301,7 +1300,7 @@ void main() {
 
     testWidgets('revealed＋付費＋還有免費次數 → 直接 draw、不彈 dialog', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -1358,7 +1357,7 @@ void main() {
 
     testWidgets('revealed＋付費但額度不足付費翻牌 → 同鎖、不彈 dialog、不 draw', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
       );
       // dailyRemaining = 120 - 118 = 2 < cost 5 → 額度不足（能加抽的只有 Essential）。
       const lowQuota = SubscriptionState(
@@ -1713,7 +1712,7 @@ void main() {
         final purchaseGate = Completer<void>();
         statusApi
           ..freeAllowance = 2
-          ..extraCost = 5
+          ..extraCost = 20
           ..gates[statusApi.statusCalls] = purchaseGate;
         subscription.switchTo(_essentialSubscription);
         unawaited(controller.refreshDrawQuotaForNewTier());
@@ -1829,13 +1828,13 @@ void main() {
         final statusApi = _StatusApi()
           ..freeAllowance = 2
           ..freeUsed = 1
-          ..extraCost = 5
+          ..extraCost = 20
           ..gates[0] = entryGate
           ..gates[1] = downgradeGate;
         final subscription =
             _SwitchableSubscriptionNotifier(_essentialSubscription);
         final controller = _GrantRaceController(
-          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
           statusApi.api(),
         );
         await pumpApp(
@@ -1886,11 +1885,11 @@ void main() {
         final statusApi = _StatusApi()
           ..freeAllowance = 2
           ..freeUsed = 1
-          ..extraCost = 5;
+          ..extraCost = 20;
         final subscription =
             _SwitchableSubscriptionNotifier(_essentialSubscription);
         final controller = _GrantRaceController(
-          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
           statusApi.api(),
         );
         await pumpApp(
@@ -1929,11 +1928,11 @@ void main() {
         final statusApi = _StatusApi()
           ..freeAllowance = 2
           ..freeUsed = 1
-          ..extraCost = 5;
+          ..extraCost = 20;
         final subscription =
             _SwitchableSubscriptionNotifier(_essentialSubscription);
         final controller = _GrantRaceController(
-          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
           statusApi.api(),
         );
         await pumpApp(
@@ -1964,14 +1963,16 @@ void main() {
         expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
       });
 
-      // Codex 主審第 2 輪 P1：圖鑑集滿、還剩免費次數 → 確認窗只問「可能抽到重複角色」；開著
-      // 的時候方案換了、這一翻變成要扣額度，按「仍要翻牌」不能直接送出，要先講清楚扣額度。
-      // 2026-11-03 起 Starter 不能加抽，會變成要扣額度的只剩換成 Essential、而且這一窗的
-      // 免費次數已經用完（例如這一窗稍早是 Essential、翻過 2 次，降級後又升回來）。
+      // Codex 主審第 2 輪 P1（2026-10-30）：圖鑑集滿、還剩免費次數 → 確認窗只問「可能抽到
+      // 重複角色」；開著的時候方案換了，按「仍要翻牌」不能變成沒講清楚就扣額度。抽卡額度
+      // 改版第二刀起圖鑑集滿不開放付費加抽（D5），換成 Essential、這一窗免費已用完（例如
+      // 這一窗稍早是 Essential、翻過 2 次，降級後又升回來）也不會扣：等補水回來就只提示
+      // 用完；補水已經回來就照舊送出、不帶同意，伺服器回用完。
       final allUnlocked = practiceGirlProfiles.map((p) => p.profileId).toSet();
-      const chargeLine = '今日 2 次免費換人已用完，再按一次會扣 5 則額度。';
+      const chargeLine = '今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。';
 
-      testWidgets('集滿的確認窗開著時升成 Essential、補水還沒回來：按「仍要翻牌」先不送出，回來要扣額度就改問扣額度',
+      testWidgets(
+          '集滿的確認窗開著時升成 Essential、補水還沒回來：按「仍要翻牌」先等，回來這一窗免費已用完就只提示用完、不問扣額度',
           (tester) async {
         final upgradeGate = Completer<void>();
         // 進頁那發馬上回：Starter 這一窗剩 1 次、不能加抽。
@@ -2005,7 +2006,7 @@ void main() {
         statusApi
           ..freeAllowance = 2
           ..freeUsed = 2
-          ..extraCost = 5
+          ..extraCost = 20
           ..gates[statusApi.statusCalls] = upgradeGate;
         subscription.switchTo(_essentialSubscription);
         unawaited(controller.refreshDrawQuotaForNewTier());
@@ -2020,19 +2021,14 @@ void main() {
         await tester.pump();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(controller.drawCalls, 0);
-        expect(find.byType(AlertDialog), findsOneWidget);
-        expect(find.textContaining(chargeLine), findsOneWidget,
-            reason: '這次要扣額度：先講清楚');
-
-        // 看過扣額度的說明再確認，才送出，而且帶同意。
-        await tester.tap(find.byKey(confirmKey));
-        await tester.pump();
-        expect(controller.drawCalls, 1);
-        expect(controller.lastDrawConfirmPaidExtra, true);
+        expect(controller.drawCalls, 0, reason: '集滿不開放加抽：不送');
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.textContaining(chargeLine), findsNothing);
+        expect(find.text(_drawUsedUpTopTier), findsOneWidget);
       });
 
-      testWidgets('集滿的確認窗開著時升成 Essential、補水已經回來剩 0 次：按「仍要翻牌」不送出，改問扣額度',
+      testWidgets(
+          '集滿的確認窗開著時升成 Essential、補水已經回來剩 0 次：按「仍要翻牌」照舊送出、不帶同意（伺服器回用完、不扣）',
           (tester) async {
         final statusApi = _StatusApi()
           ..freeAllowance = 1
@@ -2063,7 +2059,7 @@ void main() {
         statusApi
           ..freeAllowance = 2
           ..freeUsed = 2
-          ..extraCost = 5;
+          ..extraCost = 20;
         subscription.switchTo(_essentialSubscription);
         unawaited(controller.refreshDrawQuotaForNewTier());
         await tester.pump();
@@ -2073,9 +2069,10 @@ void main() {
         await tester.tap(find.byKey(confirmKey));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(controller.drawCalls, 0, reason: '剛才只同意了重複，沒同意扣額度');
-        expect(find.byType(AlertDialog), findsOneWidget);
-        expect(find.textContaining(chargeLine), findsOneWidget);
+        expect(controller.drawCalls, 1);
+        expect(controller.lastDrawConfirmPaidExtra, false,
+            reason: '剛才只同意了重複，沒同意扣額度');
+        expect(find.textContaining(chargeLine), findsNothing);
       });
     });
 
@@ -2141,11 +2138,11 @@ void main() {
     });
 
     testWidgets(
-        '額度列（Essential 免費用完）：「今日免費翻牌 剩 0 / 2・…中午 12:00 恢復」，再按 → 扣 5 則確認窗',
+        '額度列（Essential 免費用完、還能加抽）：「今日免費翻牌 剩 0 / 2・還能用 20 則多翻 1 位」，再按 → 20 則確認窗',
         (tester) async {
       final reset = nextResetIso();
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
             .copyWith(drawNextResetAt: reset),
       );
       await pumpApp(
@@ -2157,15 +2154,15 @@ void main() {
       );
 
       expect(
-        find.text('今日免費翻牌 剩 0 / 2・${resetDay(reset)}中午 12:00 恢復'),
+        find.text('今日免費翻牌 剩 0 / 2・還能用 20 則多翻 1 位'),
         findsOneWidget,
       );
 
       await tester.tap(find.byKey(drawButton));
       await tester.pumpAndSettle();
-      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
       expect(
-        find.textContaining('今日 2 次免費換人已用完，再按一次會扣 5 則額度。'),
+        find.textContaining('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。'),
         findsOneWidget,
       );
       expect(controller.drawCalls, 0);
@@ -2184,7 +2181,7 @@ void main() {
       (
         name: 'Essential',
         allowance: 2,
-        extraCost: 5,
+        extraCost: 20,
         subscription: _essentialSubscription,
       ),
     ]) {
@@ -2223,6 +2220,78 @@ void main() {
         expect(tester.takeException(), isNull, reason: paid.name);
       });
     }
+
+    testWidgets('Essential 今天的加抽也用完：換一位只提示每天中午 12 點恢復，不開付費頁、不送（D10）',
+        (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
+            .copyWith(drawExtraRemaining: 0),
+      );
+      await pumpApp(
+        tester,
+        collectionRouterApp(
+          controller: controller,
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.drawCalls, 0);
+      expect(controller.lockQuotaCalls, 1);
+      expect(controller.lastLockMessage, _drawUsedUpTopTier);
+      expect(find.text(_drawUsedUpTopTier), findsOneWidget);
+    });
+
+    testWidgets('Essential 圖鑑集滿、免費用完：不出扣額度確認窗，只提示用完（D5）', (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
+      );
+      final allUnlocked = practiceGirlProfiles.map((p) => p.profileId).toSet();
+      await pumpApp(
+        tester,
+        collectionRouterApp(
+          controller: controller,
+          subscription: _essentialSubscription,
+          unlocked: allUnlocked,
+        ),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
+      expect(controller.drawCalls, 0);
+      expect(find.text(_drawUsedUpTopTier), findsOneWidget);
+    });
+
+    testWidgets('額度列（Essential 今天的加抽也用完）：「今天的翻牌用完了・下一位…中午 12:00」',
+        (tester) async {
+      final reset = nextResetIso();
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
+            .copyWith(drawNextResetAt: reset, drawExtraRemaining: 0),
+      );
+      await pumpApp(
+        tester,
+        collectionApp(
+          controller: controller,
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      expect(
+        find.text('今天的翻牌用完了・下一位${resetDay(reset)}中午 12:00'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('還能用'), findsNothing);
+    });
 
     testWidgets('額度列寧缺勿誤：過了重置點或 allowance 0 都不顯示', (tester) async {
       const lineKey = ValueKey('collection-free-quota-line');
@@ -2282,7 +2351,7 @@ void main() {
     testWidgets('draw 事後 409 先確認 → 跳扣額度確認窗（不出錯誤、不當成抽到），確認才帶同意重送',
         (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -2294,13 +2363,13 @@ void main() {
 
       // 模擬換一位在途 → 伺服器說這一次會扣額度、要先確認（controller 內部行為不真跑）。
       controller.debugSetState(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20)
             .copyWith(drawStatus: PracticeDrawStatus.drawing),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       controller.debugSetState(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
             .copyWith(
           drawConfirmRequired: true,
           drawNextResetAt: '2999-01-01T04:00:00.000Z',
@@ -2311,7 +2380,7 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
 
       expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
       expect(find.byType(SnackBar), findsNothing);
       // 伺服器沒換人：儀式不能把原本那位當成新抽到的揭曉。
       expect(
@@ -2335,7 +2404,7 @@ void main() {
     // 不能因此跳過確認、自動再送（伺服器又回 409，一直重送）。
     testWidgets('draw 事後 409、回應的重置點早於手機時間：照樣跳扣額度確認窗，不自動再送', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
       );
       await pumpApp(
         tester,
@@ -2346,13 +2415,13 @@ void main() {
       );
 
       controller.debugSetState(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20)
             .copyWith(drawStatus: PracticeDrawStatus.drawing),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       controller.debugSetState(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
             .copyWith(
           drawConfirmRequired: true,
           drawNextResetAt: '2000-01-01T04:00:00.000Z',
@@ -2363,9 +2432,9 @@ void main() {
 
       expect(controller.drawCalls, 0, reason: '沒問就不能再送');
       expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
       expect(
-        find.textContaining('今日 2 次免費換人已用完，再按一次會扣 5 則額度。'),
+        find.textContaining('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。'),
         findsOneWidget,
       );
 
@@ -2378,9 +2447,9 @@ void main() {
 
     testWidgets('draw 事後 409、訊息額度不夠付這一次：上鎖提示，不跳確認窗、不送', (tester) async {
       final controller = _DrawSpyController(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20),
       );
-      // 今日只剩 2 則，不夠付 5 則。
+      // 今日只剩 2 則，不夠付 20 則。
       const lowQuota = SubscriptionState(
         tier: SubscriptionTierHelper.essential,
         monthlyLimit: 800,
@@ -2393,12 +2462,12 @@ void main() {
       );
 
       controller.debugSetState(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20)
             .copyWith(drawStatus: PracticeDrawStatus.drawing),
       );
       await tester.pump();
       controller.debugSetState(
-        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5)
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
             .copyWith(
           drawConfirmRequired: true,
           drawNextResetAt: '2999-01-01T04:00:00.000Z',
@@ -2636,7 +2705,7 @@ void main() {
       controller.debugSetState(revealedWith(mia).copyWith(
         drawFreeAllowance: 3,
         drawFreeRemaining: 2,
-        drawExtraCost: 5,
+        drawExtraCost: 20,
       ));
       notifier.add(mia.profileId);
       await tester.pumpAndSettle(); // 揭曉走完、停住

@@ -372,7 +372,12 @@ void main() {
       expect(find.text('免費首抽 1 次'), findsOneWidget);
       expect(find.text('起步贈抽 1 次'), findsNothing); // 觸發點已改，舊說法不回歸
       expect(find.text('每日 1 次'), findsOneWidget);
-      expect(find.text('每日 2 次'), findsOneWidget);
+      // 第二刀：Essential 免費 2 次用完後每天還能加翻 1 次（扣 20 則），表下說明寫價格。
+      expect(find.text('每日 2 次＋加翻 1 次'), findsOneWidget);
+      expect(
+        find.textContaining('Essential 免費翻牌用完後，每天可再用 20 則多翻 1 位。'),
+        findsOneWidget,
+      );
       expect(find.text('每日 3 次'), findsNothing);
       expect(find.text('每日 5 次'), findsNothing);
       expect(find.text('每日 1 位'), findsNothing); // 舊不實文案絕不回歸
@@ -1191,7 +1196,8 @@ void main() {
       expect(
         PaywallEntry.practiceDraw.headlineFor(SubscriptionTierHelper.starter),
         '今天的翻牌用完了\n每天中午 12 點恢復；升級 Essential 每天翻 '
-        '${AppConstants.essentialDailyDrawLimit} 位',
+        '${AppConstants.essentialDailyDrawLimit} 位，還能多翻 '
+        '${AppConstants.essentialDailyExtraDrawLimit} 位',
       );
       final essential = PaywallEntry.practiceDraw
           .headlineFor(SubscriptionTierHelper.essential);
@@ -1422,7 +1428,8 @@ void main() {
       );
       expect(
         essential,
-        contains('陪練每天中午翻 ${AppConstants.essentialDailyDrawLimit} 位、同一位能續聊'),
+        contains('陪練每天中午翻 ${AppConstants.essentialDailyDrawLimit} 位'
+            '＋加翻 ${AppConstants.essentialDailyExtraDrawLimit} 位、同一位能續聊'),
       );
       expect(essential, contains('互動電子書全 7 冊、夜市實戰影片完整版'));
       expect(find.textContaining('草稿潤飾'), findsNothing);

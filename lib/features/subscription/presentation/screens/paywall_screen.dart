@@ -873,7 +873,11 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
     if (tier == SubscriptionTierHelper.essential) {
       return [
         quota,
-        ['陪練每天中午翻 ${AppConstants.essentialDailyDrawLimit} 位、', '同一位能續聊'],
+        [
+          '陪練每天中午翻 ${AppConstants.essentialDailyDrawLimit} 位'
+              '＋加翻 ${AppConstants.essentialDailyExtraDrawLimit} 位、',
+          '同一位能續聊',
+        ],
         ['互動電子書全 7 冊、', '夜市實戰影片完整版'],
       ];
     }
@@ -1340,7 +1344,8 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
             '陪練女孩翻牌',
             '免費首抽 1 次',
             '每日 ${AppConstants.starterDailyDrawLimit} 次',
-            '每日 ${AppConstants.essentialDailyDrawLimit} 次',
+            '每日 ${AppConstants.essentialDailyDrawLimit} 次'
+                '＋加翻 ${AppConstants.essentialDailyExtraDrawLimit} 次',
           ),
           // 訂閱一次性 SR 限定翻牌（2026-08-08 拍板）：兩檔同權益，白紙黑字
           // 回答「哪檔才有」；同時是解 Game 鎖的具體承諾。
@@ -1370,7 +1375,10 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
           const SizedBox(height: 12),
           Text(
             '免費版同一位陪練女孩只能練一輪；升級後每天可翻新的陪練女孩，'
-            '也能續聊同一位，把對話練得更完整。',
+            '也能續聊同一位，把對話練得更完整。'
+            'Essential 免費翻牌用完後，每天可再用 '
+            '${AppConstants.essentialExtraDrawCost} 則多翻 '
+            '${AppConstants.essentialDailyExtraDrawLimit} 位。',
             style: AppTypography.caption.copyWith(
               color: AppColors.onBackgroundSecondary,
             ),

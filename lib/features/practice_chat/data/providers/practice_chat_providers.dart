@@ -231,6 +231,8 @@ class PracticeChatState {
   final int? drawFreeUsed;
   final int? drawFreeRemaining;
   final int? drawExtraCost; // 免費用完後每次額外翻牌的成本（一般 quota）
+  /// 今天還能扣額度加抽幾次（抽卡額度改版第二刀）；null＝不知道（舊伺服器沒帶、還沒補水）。
+  final int? drawExtraRemaining;
   final String? drawNextResetAt; // 下一次免費翻牌重置點（ISO；Asia/Taipei 中午）
   final bool drawUpgradeRequired; // Free 翻牌用完且不可付費額外（402）→ 導升級
   final bool drawQuotaExceeded; // 付費額外翻牌但 quota 不足（429）
@@ -267,6 +269,7 @@ class PracticeChatState {
     this.drawFreeUsed,
     this.drawFreeRemaining,
     this.drawExtraCost,
+    this.drawExtraRemaining,
     this.drawNextResetAt,
     this.drawUpgradeRequired = false,
     this.drawQuotaExceeded = false,
@@ -400,6 +403,7 @@ class PracticeChatState {
     int? drawFreeUsed,
     int? drawFreeRemaining,
     int? drawExtraCost,
+    int? drawExtraRemaining,
     String? drawNextResetAt,
     bool? drawUpgradeRequired,
     bool? drawQuotaExceeded,
@@ -440,6 +444,7 @@ class PracticeChatState {
       drawFreeUsed: drawFreeUsed ?? this.drawFreeUsed,
       drawFreeRemaining: drawFreeRemaining ?? this.drawFreeRemaining,
       drawExtraCost: drawExtraCost ?? this.drawExtraCost,
+      drawExtraRemaining: drawExtraRemaining ?? this.drawExtraRemaining,
       drawNextResetAt: drawNextResetAt ?? this.drawNextResetAt,
       drawUpgradeRequired: drawUpgradeRequired ?? this.drawUpgradeRequired,
       drawQuotaExceeded: drawQuotaExceeded ?? this.drawQuotaExceeded,
@@ -1525,6 +1530,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       drawFreeUsed: prior.drawFreeUsed,
       drawFreeRemaining: prior.drawFreeRemaining,
       drawExtraCost: prior.drawExtraCost,
+      drawExtraRemaining: prior.drawExtraRemaining,
       drawNextResetAt: prior.drawNextResetAt,
     );
   }
@@ -1611,6 +1617,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         drawFreeUsed: status.freeUsed,
         drawFreeRemaining: status.freeRemaining,
         drawExtraCost: status.extraCostMessages,
+        drawExtraRemaining: status.extraRemaining,
         drawNextResetAt: status.nextResetAt,
       );
       // server 說這一窗還有免費翻牌（首抽剛發下來、剛買或升級方案），先前 402「要升級」
@@ -1747,6 +1754,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             srTicket ? prior.drawFreeRemaining : result.draw.freeRemaining,
         drawExtraCost:
             srTicket ? prior.drawExtraCost : result.draw.extraCostMessages,
+        // 舊伺服器沒帶剩幾次就沿用之前的值。
+        drawExtraRemaining: srTicket
+            ? prior.drawExtraRemaining
+            : result.draw.extraRemaining ?? prior.drawExtraRemaining,
         drawNextResetAt:
             srTicket ? prior.drawNextResetAt : result.draw.nextResetAt,
       );
@@ -1792,6 +1803,21 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         drawFreeAllowance: e.freeAllowance,
         drawFreeRemaining: 0,
         drawExtraCost: e.extraCostMessages,
+        drawExtraRemaining: e.extraRemaining,
+        drawNextResetAt: e.nextResetAt,
+      );
+    } on PracticeDrawUsedUpException catch (e) {
+      if (!mounted) return;
+      _rotateDrawRequestId(drawRequestId); // 4xx 明確拒絕 → rotate
+      // 今天的翻牌都用完了（D11，Essential 加抽也用完或圖鑑集滿）：伺服器沒扣。上鎖、出
+      // 伺服器那句（每天中午 12 點恢復），不開付費頁（D10）。換窗後補水看到還有免費翻牌，
+      // 鎖會跟 429 一樣解除。
+      _drawQuotaLockMessage = e.message;
+      state = prior.copyWith(
+        drawQuotaExceeded: true,
+        errorMessage: e.message,
+        drawFreeRemaining: 0,
+        drawExtraRemaining: 0,
         drawNextResetAt: e.nextResetAt,
       );
     } on PracticeQuotaExceededException catch (e) {

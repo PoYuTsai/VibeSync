@@ -269,6 +269,9 @@ class PracticeDrawReceipt {
   final int freeUsed;
   final int freeRemaining;
   final int extraCostMessages;
+
+  /// 今天還能扣額度加抽幾次（抽卡額度改版第二刀）；舊伺服器沒帶是 null。
+  final int? extraRemaining;
   final String nextResetAt;
 
   const PracticeDrawReceipt({
@@ -277,6 +280,7 @@ class PracticeDrawReceipt {
     required this.freeUsed,
     required this.freeRemaining,
     required this.extraCostMessages,
+    this.extraRemaining,
     required this.nextResetAt,
   });
 }
@@ -431,14 +435,29 @@ class PracticeDrawUpgradeRequiredException implements Exception {
 class PracticeDrawConfirmRequiredException implements Exception {
   final int? freeAllowance;
   final int? extraCostMessages;
+
+  /// 今天還能加抽幾次（第二刀）；沒帶是 null。
+  final int? extraRemaining;
   final String? nextResetAt;
   PracticeDrawConfirmRequiredException({
     this.freeAllowance,
     this.extraCostMessages,
+    this.extraRemaining,
     this.nextResetAt,
   });
   @override
   String toString() => 'PracticeDrawConfirmRequiredException';
+}
+
+/// 今天的翻牌都用完了（伺服器回 429 `practice_draw_used_up`，抽卡額度改版 D11）：
+/// Essential 的加抽也用完、或圖鑑集滿不開放加抽。跟「訊息額度不足」的 429 分開，
+/// 不帶訊息額度欄位。前端只提示 [message]，不開付費頁（D10）。
+class PracticeDrawUsedUpException implements Exception {
+  final String message;
+  final String? nextResetAt;
+  PracticeDrawUsedUpException(this.message, {this.nextResetAt});
+  @override
+  String toString() => 'PracticeDrawUsedUpException: $message';
 }
 
 /// SR 限定翻牌券已用過或不存在（伺服器回 409 `sr_ticket_not_available`）。
@@ -454,13 +473,14 @@ class PracticeSrTicketUnavailableException implements Exception {
 typedef SrTicketStatus = ({bool eligible, bool granted, bool consumed});
 
 /// `mode: draw_status` 回應（唯讀翻牌額度狀態，圖鑑額度列 v2）。[extraCostMessages] 是
-/// 免費用完後每次加抽的價格（抽卡額度改版 D13；不能加抽的方案是 0）；舊伺服器沒帶是
-/// null。
+/// 免費用完後每次加抽的價格（抽卡額度改版 D13；不能加抽的方案是 0），
+/// [extraRemaining] 是今天還能加抽幾次（第二刀）；舊伺服器沒帶是 null。
 typedef PracticeDrawQuotaStatus = ({
   int freeAllowance,
   int freeUsed,
   int freeRemaining,
   int? extraCostMessages,
+  int? extraRemaining,
   String nextResetAt,
 });
 
@@ -968,6 +988,7 @@ class PracticeChatApiService {
     final used = _asInt(draw['freeUsed']);
     final remaining = _asInt(draw['freeRemaining']);
     final extraCost = _asInt(draw['extraCostMessages']);
+    final extraRemaining = _asInt(draw['extraRemaining']);
     final nextResetAt = draw['nextResetAt'];
     // typed-but-invalid（負數／不可解析的重置點）一律拒收：污染 state 比
     // 沒資料糟（額度列寧缺勿誤）。
@@ -985,8 +1006,9 @@ class PracticeChatApiService {
       freeAllowance: allowance,
       freeUsed: used,
       freeRemaining: remaining,
-      // 加抽價是新欄位：舊伺服器沒帶、帶了負數都當不知道（null），不拒收整份。
+      // 加抽價與剩幾次是新欄位：舊伺服器沒帶、帶了負數都當不知道（null），不拒收整份。
       extraCostMessages: extraCost != null && extraCost >= 0 ? extraCost : null,
+      extraRemaining: _nonNegativeOrNull(extraRemaining),
       nextResetAt: nextResetAt,
     );
   }
@@ -1080,6 +1102,7 @@ class PracticeChatApiService {
         throw PracticeDrawConfirmRequiredException(
           freeAllowance: _asInt(draw['freeAllowance']),
           extraCostMessages: _asInt(draw['extraCostMessages']),
+          extraRemaining: _nonNegativeOrNull(_asInt(draw['extraRemaining'])),
           nextResetAt: nextResetAt is String ? nextResetAt : null,
         );
       }
@@ -1103,6 +1126,15 @@ class PracticeChatApiService {
         );
       case 429:
         final data = response.data is Map ? response.data as Map : const {};
+        // 今天的翻牌都用完了（D11）：跟訊息額度不足分開，只提示、不開付費頁。
+        if (data['error'] == 'practice_draw_used_up') {
+          final draw = data['draw'] is Map ? data['draw'] as Map : const {};
+          final nextResetAt = draw['nextResetAt'];
+          throw PracticeDrawUsedUpException(
+            (data['message'] as String?) ?? '今天的翻牌用完了，每天中午 12 點恢復。',
+            nextResetAt: nextResetAt is String ? nextResetAt : null,
+          );
+        }
         throw PracticeQuotaExceededException(
           (data['message'] as String?) ?? '額度已用完',
           used: _asInt(data['used']),
@@ -1150,6 +1182,7 @@ class PracticeChatApiService {
         freeUsed: _asInt(draw['freeUsed']) ?? 0,
         freeRemaining: _asInt(draw['freeRemaining']) ?? 0,
         extraCostMessages: _asInt(draw['extraCostMessages']) ?? 0,
+        extraRemaining: _nonNegativeOrNull(_asInt(draw['extraRemaining'])),
         nextResetAt: _asString(draw['nextResetAt']),
       ),
       usage: PracticeDrawUsage(
@@ -1438,6 +1471,9 @@ class PracticeChatApiService {
     if (v is num) return v.toInt();
     return null;
   }
+
+  /// 新加的計數欄位（例如今天還能加抽幾次）：負數當不知道（null），不拒收整份回應。
+  static int? _nonNegativeOrNull(int? v) => v != null && v >= 0 ? v : null;
 
   /// Phase 4.5c 刀 3：白名單解析。server 之後多出新值時舊 client 回 null
   /// （少一行提示），而不是把不認得的字串一路帶進 UI。
