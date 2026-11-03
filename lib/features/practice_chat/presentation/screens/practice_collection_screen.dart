@@ -389,7 +389,9 @@ class _PracticeCollectionScreenState
   /// （[PracticeChatController.refreshDrawQuotaStatus]）與本 session draw
   /// 回應，何者較新用何者（epoch 防倒流）。仍只顯示已知真值：補水失敗／
   /// 過了 nextResetAt（窗已翻轉、數字失真）一律不顯示，寧缺勿誤。
-  ({int remaining, int allowance})? _currentFreeQuota(PracticeChatState state) {
+  ({int remaining, int allowance, DateTime resetAt})? _currentFreeQuota(
+    PracticeChatState state,
+  ) {
     final allowance = state.drawFreeAllowance;
     final remaining = state.drawFreeRemaining;
     if (allowance == null || remaining == null || allowance <= 0) return null;
@@ -400,7 +402,11 @@ class _PracticeCollectionScreenState
     // 已知取捨：停留本頁跨過重置點時，要到下次 rebuild 才會消失——不掛
     // Timer（pending timer 會炸 widget 測試），重置點在台北中午、值極低。
     if (!DateTime.now().isBefore(resetAt)) return null;
-    return (remaining: remaining.clamp(0, allowance), allowance: allowance);
+    return (
+      remaining: remaining.clamp(0, allowance),
+      allowance: allowance,
+      resetAt: resetAt,
+    );
   }
 
   /// 翻牌鈕 gating（練習室舊 _requestNewPartner 的語義搬家，原件已刪，兩態分流）。
@@ -774,6 +780,8 @@ class _PracticeCollectionScreenState
     final chatState = ref.watch(practiceChatControllerProvider);
     final isFreeUser =
         ref.watch(subscriptionProvider.select((s) => s.isFreeUser));
+    final canBuyExtraDraw =
+        ref.watch(subscriptionProvider.select((s) => s.isEssential));
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     _syncDrawPulse(
@@ -862,6 +870,7 @@ class _PracticeCollectionScreenState
           total: total,
           visible: visible,
           isFreeUser: isFreeUser,
+          canBuyExtraDraw: canBuyExtraDraw,
         ),
         Positioned.fill(
           child: PracticeDrawCeremony(
@@ -882,6 +891,7 @@ class _PracticeCollectionScreenState
     required int total,
     required List<PracticeGirlProfile> visible,
     required bool isFreeUser,
+    required bool canBuyExtraDraw,
   }) {
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -939,6 +949,7 @@ class _PracticeCollectionScreenState
                       onDrawPressed: _onDrawPressed,
                       freeQuota: _currentFreeQuota(chatState),
                       isFreeUser: isFreeUser,
+                      canBuyExtraDraw: canBuyExtraDraw,
                       drawOdds: _currentDrawOdds(chatState, unlocked),
                     ),
                   ),
@@ -1213,6 +1224,7 @@ class _CollectionHeader extends StatelessWidget {
     required this.onDrawPressed,
     required this.freeQuota,
     required this.isFreeUser,
+    required this.canBuyExtraDraw,
     required this.drawOdds,
   });
 
@@ -1227,11 +1239,31 @@ class _CollectionHeader extends StatelessWidget {
   final bool drawEnabled;
   final VoidCallback onDrawPressed;
 
-  /// 本窗免費翻牌（remaining/allowance）；null＝本 session 尚無可信資料，不顯示。
-  final ({int remaining, int allowance})? freeQuota;
+  /// 本窗免費翻牌（remaining/allowance）與下一次恢復時間；null＝本 session 尚無可信
+  /// 資料，不顯示。
+  final ({int remaining, int allowance, DateTime resetAt})? freeQuota;
 
   /// 免費帳號沒有每日免費翻牌，額度列裡只會是那一次首抽，字要跟著換。
   final bool isFreeUser;
+
+  /// 免費翻牌用完後還能扣額度加抽（抽卡額度改版第一刀只有 Essential）。
+  final bool canBuyExtraDraw;
+
+  /// 額度列那一句。免費帳號只有那一次首抽（Onboarding 第 1 步）：不寫「今日」（ADR
+  /// #35 §5：免費版不寫每日）。付費方案今天的免費翻牌用完時（抽卡額度改版 §4.3）：
+  /// 不能加抽的講下一位什麼時候來；能加抽的照舊列剩幾次，補上什麼時候恢復。字串在
+  /// build 時算、不掛 Timer：停在頁面上跨過重置點，整列會在下次 rebuild 消失。
+  String _freeQuotaLine(
+    ({int remaining, int allowance, DateTime resetAt}) quota,
+  ) {
+    if (isFreeUser) return '免費首抽 剩 ${quota.remaining} 次';
+    final counts = '今日免費翻牌 剩 ${quota.remaining} / ${quota.allowance}';
+    if (quota.remaining > 0) return counts;
+    final day = practiceDrawResetDayLabel(quota.resetAt, DateTime.now());
+    return canBuyExtraDraw
+        ? '$counts・$day中午 12:00 恢復'
+        : '今天的翻牌用完了・下一位$day中午 12:00';
+  }
 
   /// 這一次翻牌實際的機率（照收藏與目前這位、server 的補位規則算）。
   final Map<PracticeGirlRarity, int> drawOdds;
@@ -1354,16 +1386,15 @@ class _CollectionHeader extends StatelessWidget {
                           color: AppColors.onBackgroundSecondary,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          // 免費帳號的額度只有那一次首抽（Onboarding 第 1 步）：不寫
-                          // 「今日」（ADR #35 §5：免費版不寫每日）。付費照舊。
-                          isFreeUser
-                              ? '免費首抽 剩 ${freeQuota!.remaining} 次'
-                              : '今日免費翻牌 剩 ${freeQuota!.remaining} / ${freeQuota!.allowance}',
-                          key: const ValueKey('collection-free-quota-line'),
-                          style: AppTypography.caption.copyWith(
-                            color: AppColors.onBackgroundSecondary,
-                            fontWeight: FontWeight.w600,
+                        // 用完時的句子比較長：小螢幕、大字級要能換行，不能撐破。
+                        Flexible(
+                          child: Text(
+                            _freeQuotaLine(freeQuota!),
+                            key: const ValueKey('collection-free-quota-line'),
+                            style: AppTypography.caption.copyWith(
+                              color: AppColors.onBackgroundSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],

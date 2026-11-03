@@ -94,6 +94,12 @@
 // `telemetry` 三面不變，而且跟本 commit 的樹印出來的逐位元組相同；其餘 178 案用
 // 本 commit 的樹對拍，一個位元都沒動。規格見
 // `docs/plans/2026-11-03-draw-quota-scarcity-spec.md`。
+//
+// 2026-11-03 抽卡額度改版 1b（同上，旗標無關）：每日免費翻牌 Starter 3→1、
+// Essential 5→2，Starter 不能加抽。draw_status 案的帳號是 Starter，所以
+// `p_free_allowance` 3→1（`rpc` 面）、加抽價 5→0（`response` 面）。照檔頭程序在
+// `7f1d6d6c` 的樹上套 1a 欄位＋這兩個數字重跑 printer：只有 `draw_status` 的
+// `response`／`rpc` 兩面變，跟本 commit 的樹逐位元組相同；其餘 178 案不動。
 
 import {
   assert,
@@ -1316,7 +1322,7 @@ const AGENCY_FLAG_OFF_GOLDEN = new Map<string, string>([
   ],
   [
     "draw_status",
-    "643d5437104296e2|ede5ac625410069a|2789d496c3a61e53|e3b0c44298fc1c14",
+    "643d5437104296e2|ec5ba7ee73cd2612|196b76be3428d185|e3b0c44298fc1c14",
   ],
   [
     "錯誤路徑／配額 RPC 失敗→4xx",

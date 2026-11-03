@@ -873,13 +873,13 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
     if (tier == SubscriptionTierHelper.essential) {
       return [
         quota,
-        ['陪練每天翻 ${AppConstants.essentialDailyDrawLimit} 位、', '同一位能續聊'],
+        ['陪練每天中午翻 ${AppConstants.essentialDailyDrawLimit} 位、', '同一位能續聊'],
         ['互動電子書全 7 冊、', '夜市實戰影片完整版'],
       ];
     }
     return [
       quota,
-      ['陪練每天翻 ${AppConstants.starterDailyDrawLimit} 位、', '同一位能續聊'],
+      ['陪練每天中午翻 ${AppConstants.starterDailyDrawLimit} 位、', '同一位能續聊'],
       ['互動電子書 4 冊＋', '聊天測驗全關卡'],
     ];
   }
