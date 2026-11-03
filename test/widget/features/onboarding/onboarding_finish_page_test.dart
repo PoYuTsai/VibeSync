@@ -131,6 +131,21 @@ void main() {
       expect(find.byType(OnboardingSydneyHero), findsNothing);
     });
 
+    testWidgets('示範卡的對話：讀屏每句都講是誰說的（主審 r1 P3）', (tester) async {
+      await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
+      final semantics = tester.ensureSemantics();
+
+      expect(
+        find.bySemanticsLabel(
+          '她：欸你週末都在幹嘛\n'
+          '你：看情況欸 有時候爬山有時候耍廢\n'
+          '她：哇塞你也爬山！我最近去了抹茶山超美',
+        ),
+        findsOneWidget,
+      );
+      semantics.dispose();
+    });
+
     testWidgets('她回我了但空間不夠放示範卡：改放 Sydney 比讚', (tester) async {
       await _pumpFinishPage(
         tester,

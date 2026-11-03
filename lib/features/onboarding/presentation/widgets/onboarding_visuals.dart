@@ -179,7 +179,11 @@ class OnboardingDemoVerdict extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        const OnboardingTranscriptBoard(lines: OnboardingDemo.lines),
+        Semantics(
+          label: OnboardingDemo.transcriptLabel,
+          excludeSemantics: true,
+          child: const OnboardingTranscriptBoard(lines: OnboardingDemo.lines),
+        ),
         const SizedBox(height: 12),
         Row(
           children: [

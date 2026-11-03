@@ -301,14 +301,24 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       return (label: OnboardingScreen.nextLabel, onPressed: null);
     }
     final last = _quizIndex == list.length - 1;
+    // 這顆按鈕只負責「從這一題往下走一步」：按下時要還停在第 2 頁的這一題、而且這題
+    // 答過了才換題。換題動畫期間淡出的舊按鈕被連點到，也不會多跳一題、跳過沒答的題
+    // （主審 r1 P2）。
+    final from = _quizIndex;
+    final answeredId = list[from].question.id;
     return (
       label: last
           ? OnboardingScreen.seeResultLabel
           : OnboardingScreen.nextQuestionLabel,
       onPressed: () {
+        if (_currentPage != OnboardingScreen.quizPage ||
+            _quizIndex != from ||
+            !_quizAnswers.containsKey(answeredId)) {
+          return;
+        }
         AppHaptics.tap();
         setState(() {
-          _quizIndex++;
+          _quizIndex = from + 1;
           // 新的一題從頂端開始，等新的捲動區回報再決定提示字。
           _quizMoreBelow = false;
         });
@@ -428,11 +438,26 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 if (bottom != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                    // 作答前不放灰色停用鍵（D1）：一行提示，答完橘鍵淡入。
+                    // 作答前不放灰色停用鍵（D1）：一行提示，答完橘鍵淡入。淡出中的舊
+                    // 按鈕不收點擊（主審 r1 P2：換題後連點會點到還沒消失的「下一題」）；
+                    // 外層用跟子元件同一個 key，換成舊的時元件不重建。
                     child: AnimatedSwitcher(
                       duration: AppMotion.enter,
                       switchInCurve: AppMotion.easeOut,
                       switchOutCurve: AppMotion.easeOut,
+                      layoutBuilder: (current, previous) => Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          for (final child in previous)
+                            IgnorePointer(key: child.key, child: child),
+                          if (current != null)
+                            IgnorePointer(
+                              key: current.key,
+                              ignoring: false,
+                              child: current,
+                            ),
+                        ],
+                      ),
                       child: bottom.onPressed == null
                           ? _BottomHint(
                               key: const ValueKey('onboarding-bottom-hint'),

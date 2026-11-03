@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../domain/onboarding_intent.dart';
+import 'onboarding_quiz.dart' show kOnboardingQuizQuestionIds;
 
 /// 登入前完成 onboarding 時暫存的交接，登入後由 MainShell 的
 /// OnboardingHandoffApplier 套用（種目標、導到第 1 頁選的地方）。
@@ -250,15 +251,22 @@ class OnboardingService {
     }
   }
 
-  /// 第 2 頁的成績：新格式讀 `quizAnswered`／`quizCorrectCount`（非負整數、答對不多
-  /// 於答了）；沒有新欄位就讀 1 題版的 `quizCorrect`（true＝1／1、false＝1／0、
-  /// null＝0／0）。都讀不懂回 null，不影響其他欄位。
+  /// 第 2 頁的成績。只要有任何一個新欄位（`quizAnswered`／`quizCorrectCount`）就只看
+  /// 新格式：兩個都要是整數，而且 0 ≤ 答對 ≤ 答了 ≤ 題數（[kOnboardingQuizQuestionIds]），
+  /// 不合就當沒有，不退回去讀舊欄位（主審 r1 P3）。兩個新欄位都沒有才讀 1 題版的
+  /// `quizCorrect`（true＝1／1、false＝1／0、null＝0／0）。讀不懂回 null，不影響其他
+  /// 欄位。
   static ({int answered, int correct})? _parseQuizTally(Map decoded) {
-    final answered = decoded['quizAnswered'];
-    final correct = decoded['quizCorrectCount'];
-    if (answered is int || correct is int) {
+    if (decoded.containsKey('quizAnswered') ||
+        decoded.containsKey('quizCorrectCount')) {
+      final answered = decoded['quizAnswered'];
+      final correct = decoded['quizCorrectCount'];
       if (answered is! int || correct is! int) return null;
-      if (answered < 0 || correct < 0 || correct > answered) return null;
+      if (correct < 0 ||
+          correct > answered ||
+          answered > kOnboardingQuizQuestionIds.length) {
+        return null;
+      }
       return (answered: answered, correct: correct);
     }
     if (!decoded.containsKey('quizCorrect')) return null;

@@ -17,6 +17,11 @@ class OnboardingDemo {
     (isMe: false, text: '哇塞你也爬山！我最近去了抹茶山超美'),
   ];
 
+  /// 讀屏念的對話：左右排列看不到，每句前面講是誰說的（主審 r1 P3）。
+  static String get transcriptLabel => [
+        for (final line in lines) '${line.isMe ? '你' : '她'}：${line.text}',
+      ].join('\n');
+
   static const light = GuideV3Light.green;
 
   static const judgment = '她不只回答，還主動分享剛去的抹茶山，是往前的訊號。'

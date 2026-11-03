@@ -252,6 +252,39 @@ void main() {
     expect(app.funnel.propsOf('onboarding_quiz_answer'), hasLength(1));
   });
 
+  testWidgets('換題動畫還沒結束就連點舊「下一題」的位置：不多跳一題（主審 r1 P2）', (tester) async {
+    final app = await _pumpQuizPage(tester);
+    await tapQuizChoice(tester, _q(0).correctChoice.id);
+    final next = _bottomButton(OnboardingScreen.nextQuestionLabel);
+    final rect = tester.getRect(next);
+
+    await tester.tap(next);
+    // 舊按鈕還在淡出（AppMotion.enter 200ms）：點提示文字以外、舊按鈕還蓋著的地方。
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(Offset(rect.left + 16, rect.center.dy));
+    await tester.pumpAndSettle();
+
+    expect(find.text(_progress(1)), findsOneWidget);
+    expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
+    expect(app.funnel.propsOf('onboarding_quiz_answer'), hasLength(1));
+  });
+
+  testWidgets('舊「下一題」的動作被再叫一次也不換題：只從按下時那一題往下走一步', (tester) async {
+    await _pumpQuizPage(tester);
+    await tapQuizChoice(tester, _q(0).correctChoice.id);
+    final stale =
+        _button(tester, OnboardingScreen.nextQuestionLabel).onPressed!;
+
+    stale();
+    await tester.pumpAndSettle();
+    expect(find.text(_progress(1)), findsOneWidget);
+
+    stale();
+    await tester.pumpAndSettle();
+    expect(find.text(_progress(1)), findsOneWidget);
+    expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
+  });
+
   testWidgets('「下一題」換到第 2 題：進度列與題目跟著換，從頂端開始，底部回到提示', (tester) async {
     await _pumpQuizPage(tester);
     await tapQuizChoice(tester, _q(0).correctChoice.id);

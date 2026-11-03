@@ -212,6 +212,11 @@ void main() {
         {'quizAnswered': -1, 'quizCorrectCount': 0},
         {'quizAnswered': '5', 'quizCorrectCount': 4},
         {'quizAnswered': 5},
+        {'quizCorrectCount': 2},
+        // 超過題數（主審 r1 P3）。
+        {'quizAnswered': 6, 'quizCorrectCount': 6},
+        // 新欄位壞掉時不退回去讀舊欄位（主審 r1 P3）。
+        {'quizAnswered': '5', 'quizCorrectCount': '4', 'quizCorrect': true},
       ]) {
         SharedPreferences.setMockInitialValues({
           OnboardingService.pendingHandoffKey: jsonEncode({
@@ -231,6 +236,25 @@ void main() {
         expect(handoff.quizAnswered, isNull, reason: '$quiz');
         expect(handoff.quizCorrectCount, isNull, reason: '$quiz');
       }
+    });
+
+    test('新舊欄位同時在：只看新欄位', () async {
+      SharedPreferences.setMockInitialValues({
+        OnboardingService.pendingHandoffKey: jsonEncode({
+          'version': 2,
+          'intent': 'opener',
+          'route': '/opener',
+          'goals': <String>[],
+          'quizAnswered': 3,
+          'quizCorrectCount': 2,
+          'quizCorrect': false,
+          'stashedAt': _t0.toIso8601String(),
+        }),
+      });
+
+      final handoff = await OnboardingService.readPendingHandoff(now: _t0);
+      expect(handoff!.quizAnswered, 3);
+      expect(handoff.quizCorrectCount, 2);
     });
 
     test('1 題版 App 寫的暫存照讀：答對＝1／1、答錯＝1／0、沒作答＝0／0', () async {
