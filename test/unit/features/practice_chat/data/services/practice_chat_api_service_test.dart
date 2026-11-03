@@ -1458,6 +1458,29 @@ void main() {
       await expectThrows(200, {'nope': true});
     });
 
+    test('第二刀：extraRemaining 有帶就解析；沒帶或負數當不知道，不拒收整份', () async {
+      Future<PracticeDrawQuotaStatus> statusWith(Object? extraRemaining) {
+        final svc = serviceReturning(200, {
+          'draw': {
+            'freeAllowance': 2,
+            'freeUsed': 2,
+            'freeRemaining': 0,
+            'extraCostMessages': 20,
+            if (extraRemaining != null) 'extraRemaining': extraRemaining,
+            'nextResetAt': '2026-06-27T04:00:00.000Z',
+          },
+        });
+        return svc.fetchDrawQuotaStatus();
+      }
+
+      expect((await statusWith(1)).extraRemaining, 1);
+      expect((await statusWith(0)).extraRemaining, 0);
+      expect((await statusWith(null)).extraRemaining, isNull);
+      final negative = await statusWith(-1);
+      expect(negative.extraRemaining, isNull);
+      expect(negative.extraCostMessages, 20);
+    });
+
     test('extraCostMessages：有帶就解析；沒帶（舊伺服器）或負數當不知道，不拒收整份', () async {
       Future<PracticeDrawQuotaStatus> statusWith(Object? extraCost) {
         final svc = serviceReturning(200, {
@@ -1551,6 +1574,62 @@ void main() {
       expect(captured.body?['catalogSize'], isA<int>());
     });
 
+    test('第二刀：收據的 extraRemaining 有帶就解析，沒帶或負數是 null', () async {
+      Future<PracticeDrawResult> drawWith(Object? extraRemaining) {
+        final body = okBody();
+        final draw = Map<String, dynamic>.from(body['draw'] as Map);
+        if (extraRemaining == null) {
+          draw.remove('extraRemaining');
+        } else {
+          draw['extraRemaining'] = extraRemaining;
+        }
+        body['draw'] = draw;
+        return serviceReturning(200, body).drawProfile(requestId: 'req-er');
+      }
+
+      expect((await drawWith(1)).draw.extraRemaining, 1);
+      expect((await drawWith(0)).draw.extraRemaining, 0);
+      expect((await drawWith(null)).draw.extraRemaining, isNull);
+      expect((await drawWith(-2)).draw.extraRemaining, isNull);
+    });
+
+    test(
+        '第二刀：429 practice_draw_used_up → PracticeDrawUsedUpException（帶伺服器那句與重置點）',
+        () async {
+      final svc = serviceReturning(429, {
+        'error': 'practice_draw_used_up',
+        'message': '今天的翻牌用完了，每天中午 12 點恢復。',
+        'draw': {
+          'freeAllowance': 2,
+          'freeUsed': 2,
+          'freeRemaining': 0,
+          'extraCostMessages': 0,
+          'extraRemaining': 0,
+          'nextResetAt': '2026-06-27T04:00:00.000Z',
+        },
+      });
+      await expectLater(
+        svc.drawProfile(requestId: 'req-used-up'),
+        throwsA(isA<PracticeDrawUsedUpException>()
+            .having((e) => e.message, 'message', '今天的翻牌用完了，每天中午 12 點恢復。')
+            .having((e) => e.nextResetAt, 'nextResetAt',
+                '2026-06-27T04:00:00.000Z')),
+      );
+    });
+
+    test('第二刀：409 先確認也帶 extraRemaining', () async {
+      final svc = serviceReturning(409, {
+        'error': 'practice_draw_confirm_required',
+        'draw': {'extraCostMessages': 20, 'extraRemaining': 1},
+      });
+      await expectLater(
+        svc.drawProfile(requestId: 'req-409-er'),
+        throwsA(isA<PracticeDrawConfirmRequiredException>()
+            .having((e) => e.extraCostMessages, 'extraCostMessages', 20)
+            .having((e) => e.extraRemaining, 'extraRemaining', 1)),
+      );
+    });
+
     test('confirmPaidExtra：使用者按了扣額度確認才放進 body，預設不帶（D12）', () async {
       final captured = _CapturedInvoke();
       final svc = PracticeChatApiService(invoker: captured.call);
@@ -1561,6 +1640,18 @@ void main() {
 
       await svc.drawProfile(requestId: 'req-cp-2', confirmPaidExtra: true);
       expect(captured.body?['confirmPaidExtra'], true);
+      expect(captured.body?.containsKey('confirmPaidExtraCost'), false);
+
+      // 同意綁確認窗上寫的價格（第二刀預審 P2-2）；沒同意就不帶價格。
+      await svc.drawProfile(
+        requestId: 'req-cp-3',
+        confirmPaidExtra: true,
+        confirmPaidExtraCost: 20,
+      );
+      expect(captured.body?['confirmPaidExtraCost'], 20);
+      await svc.drawProfile(requestId: 'req-cp-4', confirmPaidExtraCost: 20);
+      expect(captured.body?.containsKey('confirmPaidExtra'), false);
+      expect(captured.body?.containsKey('confirmPaidExtraCost'), false);
     });
 
     test(
@@ -1742,6 +1833,23 @@ void main() {
         svc.drawProfile(requestId: 'req-fx-cp'),
         throwsA(isA<PracticeDrawConfirmRequiredException>()
             .having((e) => e.extraCostMessages, 'extraCostMessages', 5)),
+      );
+    });
+
+    test(
+        'drawProfile：429 practice_draw_used_up → PracticeDrawUsedUpException（不當成訊息額度不足）',
+        () async {
+      final svc = serviceThrowing(const FunctionException(
+        status: 429,
+        details: {
+          'error': 'practice_draw_used_up',
+          'message': '今天的翻牌用完了，每天中午 12 點恢復。',
+          'draw': {'nextResetAt': '2026-07-05T04:00:00.000Z'},
+        },
+      ));
+      await expectLater(
+        svc.drawProfile(requestId: 'req-fx-used-up'),
+        throwsA(isA<PracticeDrawUsedUpException>()),
       );
     });
 

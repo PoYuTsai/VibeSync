@@ -50,6 +50,18 @@ void main() {
       expect(back.createdAt, d.createdAt);
     });
 
+    test('第二刀：今天還能加抽幾次跟著草稿存；舊草稿沒有這欄是 null（不知道）', () {
+      final withRemaining = PracticeDrawDraft.fromJson({
+        ...sampleDraft().toJson(),
+        'extraRemaining': 0,
+      });
+      expect(withRemaining.extraRemaining, 0);
+      expect(
+          PracticeDrawDraft.fromJson(withRemaining.toJson()).extraRemaining, 0);
+      final legacy = sampleDraft().toJson()..remove('extraRemaining');
+      expect(PracticeDrawDraft.fromJson(legacy).extraRemaining, isNull);
+    });
+
     test('舊 draft 缺 learning 欄位 → fallback standard', () {
       final json = sampleDraft().toJson()
         ..remove('learningMode')

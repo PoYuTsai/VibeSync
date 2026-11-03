@@ -76,7 +76,8 @@ enum PaywallEntry {
         return '今天的翻牌用完了\n$kPracticeDrawResetLine';
       case SubscriptionTierHelper.starter:
         return '今天的翻牌用完了\n$kPracticeDrawResetLine；'
-            '升級 Essential 每天翻 ${AppConstants.essentialDailyDrawLimit} 位';
+            '升級 Essential 每天翻 ${AppConstants.essentialDailyDrawLimit} 位，'
+            '還能多翻 ${AppConstants.essentialDailyExtraDrawLimit} 位';
       default:
         // 抽卡額度改版 §4.3：不寫次數，講每天中午都有新的她。
         return '想再練一位？\n免費版只有一次翻牌；'

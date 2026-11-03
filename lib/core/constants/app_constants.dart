@@ -39,6 +39,11 @@ class AppConstants {
   static const starterDailyDrawLimit = 1;
   static const essentialDailyDrawLimit = 2;
 
+  // Essential 免費翻牌用完後的扣額度加抽（抽卡額度改版第二刀）：鏡像 server
+  // PRACTICE_DRAW_EXTRA_POLICY，只給文案用；實際扣多少、剩幾次以伺服器回應為準。
+  static const essentialExtraDrawCost = 20;
+  static const essentialDailyExtraDrawLimit = 1;
+
   // Conversation Limits (對話數量)
   static const freeConversationLimit = 3;
   static const starterConversationLimit = 15;

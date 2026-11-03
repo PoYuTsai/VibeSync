@@ -100,6 +100,11 @@
 // `p_free_allowance` 3→1（`rpc` 面）、加抽價 5→0（`response` 面）。照檔頭程序在
 // `7f1d6d6c` 的樹上套 1a 欄位＋這兩個數字重跑 printer：只有 `draw_status` 的
 // `response`／`rpc` 兩面變，跟本 commit 的樹逐位元組相同；其餘 178 案不動。
+//
+// 2026-11-03 抽卡額度改版第二刀（同上，旗標無關）：draw_status 回應多帶今天還能加抽
+// 幾次 `extraRemaining`（Starter 不能加抽，是 0，也不查加抽紀錄）。照檔頭程序在
+// `7f1d6d6c` 的樹上套 1a、1b 與這個欄位重跑 printer：只有 `draw_status` 的 `response`
+// 一面變，`rpc` 不變，跟本 commit 的樹逐位元組相同；其餘 178 案不動。
 
 import {
   assert,
@@ -1322,7 +1327,7 @@ const AGENCY_FLAG_OFF_GOLDEN = new Map<string, string>([
   ],
   [
     "draw_status",
-    "643d5437104296e2|ec5ba7ee73cd2612|196b76be3428d185|e3b0c44298fc1c14",
+    "643d5437104296e2|865b9235618ce51f|196b76be3428d185|e3b0c44298fc1c14",
   ],
   [
     "錯誤路徑／配額 RPC 失敗→4xx",

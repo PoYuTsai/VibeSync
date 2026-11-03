@@ -60,6 +60,7 @@ class _DrawSpyController extends PracticeChatController {
   Future<void> drawNewPracticeGirl({
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) async {
     drawCalls++;
   }

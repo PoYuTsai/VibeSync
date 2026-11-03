@@ -159,6 +159,7 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     String? visiblePracticeThreadId,
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) async {
     // 換一位／翻牌：回固定一位（與目前不同），給 seeded 控制器的 draw 路徑用。
     final next = practiceGirlProfiles.firstWhere(
@@ -183,6 +184,7 @@ class _DrawApi extends PracticeChatApiService {
     String? visiblePracticeThreadId,
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) {
     drawCalls++;
     return _handler!();
