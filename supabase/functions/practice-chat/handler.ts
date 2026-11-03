@@ -1510,17 +1510,14 @@ async function judgeLearningState(opts: {
   );
   const offenseCooldown = !crudeOffense &&
     inCrudeOffenseCooldown(opts.request.turns);
-  // 新手獎勵閘門（PR 2 修 D2；PR #88 擴到 normal，easy 只在熱度 > 40 時套）：
-  // Game 有自己的閘門（applyGameLearningDelta 的 canEarnPositive），standard
-  // 無分數。easy 的門檻看「這一輪開始前」的熱度，所以每個 snapshot（含 CAS
-  // 重試讀回的分數）各判一次。telemetry 的 challengeGateActive 刻意維持
+  // 新手獎勵閘門（PR 2 修 D2；PR #88 擴到 normal；ADR #59 起新手三種難度全套、
+  // 不看熱度）：Game 有自己的閘門（applyGameLearningDelta 的 canEarnPositive），
+  // standard 無分數。不看熱度，所以成功、分類器失敗與 CAS 重試讀回的 snapshot
+  // 判出來都一樣，判一次就好。telemetry 的 challengeGateActive 刻意維持
   // 「新手×挑戰」的原定義（golden 逐位元組比對），不跟著改。
-  const rewardGateActiveFor = (currentTemperature: number): boolean =>
-    beginnerRewardGateActive({
-      practiceMode: opts.request.practiceMode,
-      difficulty: opts.request.profile.difficulty,
-      currentHeat: currentTemperature,
-    });
+  const rewardGateActive = beginnerRewardGateActive({
+    practiceMode: opts.request.practiceMode,
+  });
   // conversation-agency-v1 Phase 2：只有 `on` 才動分類器 prompt／schema／
   // delta。`shadow`（跟 prompt.ts 的 agencyPrompt 同規則）與 `off` 一樣
   // 逐字沿用舊行為——shadow 只能改 telemetry，不能改分類器實際送出的 prompt
@@ -1635,7 +1632,7 @@ async function judgeLearningState(opts: {
       currentFamiliarity,
       protectedHint,
     );
-    const gatedFallback = rewardGateActiveFor(currentTemperature)
+    const gatedFallback = rewardGateActive
       ? applyChallengeRewardGate({
         judgement: protectedFallback,
         currentHeat: currentTemperature,
@@ -1724,7 +1721,7 @@ async function judgeLearningState(opts: {
     );
     // 閘門在 delta cap 與提示保護之後、crude-offense 確定性扣滿之前——閘門只夾
     // 正向，扣滿與 cooldown 行為不受影響。受保護的提示不再豁免（PR #88 B1）。
-    const gatedJudgement = rewardGateActiveFor(currentTemperature)
+    const gatedJudgement = rewardGateActive
       ? applyChallengeRewardGate({
         judgement: protectedJudgement,
         currentHeat: currentTemperature,
@@ -5673,8 +5670,8 @@ export function createPracticeChatHandler(
       ...(agencyMode !== "off"
         ? { deltaCapApplied: temperature?.deltaCapApplied ?? "none" }
         : {}),
-      // 刻意維持「新手×挑戰」的原定義（golden 逐位元組比對）。PR #88 起計分管線
-      // 的獎勵閘門也蓋 normal 與熱度 >40 的 easy（beginnerRewardGateActive），
+      // 刻意維持「新手×挑戰」的原定義（golden 逐位元組比對）。計分管線的獎勵
+      // 閘門現在蓋新手三種難度（beginnerRewardGateActive；PR #88、ADR #59），
       // 這個欄位不跟著改，所以它不等於「這一輪有沒有套閘門」。
       challengeGateActive: request.practiceMode === "beginner" &&
         request.profile.difficulty === "challenge",

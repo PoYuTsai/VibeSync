@@ -531,33 +531,24 @@ export function withNonPositiveLearningDeltas(
   };
 }
 
-/** easy 難度在這個熱度（含）以下不套新手獎勵閘門，普通句照舊 +1。 */
-export const EASY_NEUTRAL_REPAIR_MAX_HEAT = 40;
-
 /**
- * 新手獎勵閘門的適用範圍（PR #88，Eric 2026-10-03 拍板）。原本只有挑戰難度
- * （PR #51），現在擴到 normal；easy 只在這一輪開始前的熱度 > 40 時才套——
- * ≤40（frozen／cold 檔）照舊讓低壓普通句 +1，保留規格「低溫可以靠穩住慢慢
- * 修回來」。Game 有自己的閘門（`applyGameLearningDelta`），standard 沒有分數，
- * 兩者都不適用。不認得的難度比照 normal（`difficultyTuningFor` 的預設）。
- * handler 的成功、分類器失敗與 CAS 重試路徑，以及 bakeoff，都用這一支判斷；
- * 重試時要用重新讀到的熱度再判一次。
+ * 新手獎勵閘門的適用範圍：新手模式一律套，不分難度、不看熱度。演進：PR #51
+ * 只有挑戰難度；PR #88（Eric 2026-10-03）擴到 normal 與熱度 > 40 的 easy；
+ * ADR #59（`docs/plans/2026-11-03-practice-neutral-no-bonus-spec.md`）拿掉
+ * easy 熱度 ≤40 的例外——輕鬆起點 35 本來就在 40 以下，那條「低溫靠普通句
+ * 慢慢修回來」的保底在開場就生效，打招呼也顯示升溫。Game 有自己的閘門
+ * （`applyGameLearningDelta`），standard 沒有分數，兩者都不適用。handler 的
+ * 成功、分類器失敗與 CAS 重試路徑，以及 bakeoff，都用這一支判斷。
  */
 export function beginnerRewardGateActive(opts: {
   practiceMode: string | undefined;
-  difficulty: string | undefined;
-  currentHeat: number;
 }): boolean {
-  if (opts.practiceMode !== "beginner") return false;
-  if (opts.difficulty === "easy") {
-    return clampTemperature(opts.currentHeat) > EASY_NEUTRAL_REPAIR_MAX_HEAT;
-  }
-  return true;
+  return opts.practiceMode === "beginner";
 }
 
 /**
- * 新手獎勵閘門（修 D2，PR #88 擴大適用範圍）：沒有正向證據的回合不得被動
- * 加分——neutral 淨 +1 經 roundNonZero 取整後仍是 +1，玩家躺著也升溫。
+ * 新手獎勵閘門（修 D2；PR #88、ADR #59 擴大適用範圍）：沒有正向證據的回合
+ * 不得被動加分——neutral 淨 +1 經 roundNonZero 取整後仍是 +1，玩家躺著也升溫。
  * 正向證據＝connection caught 或 testHandling passed。負向照常放行。
  * PR #88（Eric 決定 2）：受保護的提示不再豁免——原封貼提示只保證不扣分
  * （保底在 handler），要加分一樣得有正向證據。適用範圍由
