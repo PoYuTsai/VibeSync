@@ -13,9 +13,10 @@ const statusMigration = await Deno.readTextFile(
     import.meta.url,
   ),
 );
+// 現行的 claim：抽卡額度改版第二刀（20261103160000）以 20260808155210 為底逐字沿用。
 const claimMigration = await Deno.readTextFile(
   new URL(
-    "../../migrations/20260808155210_claim_draw_exclude_sr_ticket.sql",
+    "../../migrations/20261103160000_practice_draw_essential_extra.sql",
     import.meta.url,
   ),
 );
