@@ -1,9 +1,13 @@
 // lib/features/onboarding/presentation/widgets/onboarding_finish_page.dart
 //
 // onboarding 轉換第 12 步第 4 頁：登入前把下一步講清楚——
-//   - 依第 1 頁的路徑一句說明登入後先做什麼；
-//   - 免費額度一行（數字只用 AppConstants，跟伺服器 _shared/quota.ts 同步）；
-//   - 第 3 頁有選目標才多一行：目標存進「關於我」，只有教練 1:1 會參考；
+//   - 上方主視覺依路徑換（2026-11-03 改版，Bruce 2026-11-02 實作報告 A5、D3）：她回我了
+//     放示範判讀卡（放不下就改放 Sydney）、還沒有對象放百位女孩拼貼、剛配對放 Sydney
+//     比讚；
+//   - 依第 1 頁的路徑一句說明登入後先做什麼（置中）；
+//   - 免費額度一列（小標＋內容兩行，D2；數字只用 AppConstants，跟伺服器
+//     _shared/quota.ts 同步）；
+//   - 第 3 頁有選目標才多一列：目標存進「關於我」，只有教練 1:1 會參考；
 //   - AI 隱私一行（AiPrivacyDisclosure.onboardingLine）＋「看完整說明」，打開跟
 //     設定頁「AI 與你的隱私」同一段文字的 sheet（含廠商行與登入前事件）。
 // 這一頁取代原本獨立的隱私頁（R1-4／F5-A7 的 App Review 揭露），設定頁的常駐入口不動。
@@ -16,7 +20,10 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/app_sheet.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
+import '../../../partner/presentation/widgets/home_coach_presence.dart';
 import '../../domain/onboarding_intent.dart';
+import 'onboarding_stage.dart';
+import 'onboarding_visuals.dart';
 
 class OnboardingFinishPage extends StatelessWidget {
   const OnboardingFinishPage({
@@ -35,12 +42,14 @@ class OnboardingFinishPage extends StatelessWidget {
   /// 「看完整說明」。
   final VoidCallback onOpenPrivacy;
 
-  /// 免費額度一行：數字只吃 AppConstants（付費頁比較表同一組常數）。
-  static const freeQuotaLine = '免費額度：每月 ${AppConstants.freeMonthlyLimit} 則、'
-      '每天最多 ${AppConstants.freeDailyLimit} 則。';
+  /// 免費額度一列：數字只吃 AppConstants（付費頁比較表同一組常數）。
+  static const freeQuotaLabel = '免費額度';
+  static const freeQuotaLine = '每月 ${AppConstants.freeMonthlyLimit} 則、'
+      '每天最多 ${AppConstants.freeDailyLimit} 則';
 
   /// 有選目標才出現：目標只有教練 1:1 會讀（關於我 PR-5），不寫成「建議都會更像你」。
-  static const goalsLine = '你選的目標會存進「關於我」，教練 1:1 回答時會參考。';
+  static const goalsLabel = '你選的目標';
+  static const goalsLine = '存進「關於我」，教練 1:1 回答時會參考';
 
   static const privacyLinkLabel = '看完整說明';
 
@@ -70,68 +79,133 @@ class OnboardingFinishPage extends StatelessWidget {
           ),
       };
 
+  /// 主視覺以外的內容大約多高（標題、說明、資訊列、隱私一行、留白）。
+  static const double contentReserve = 330;
+
+  /// 主視覺（Sydney、拼貼）的上限。
+  static const double heroMax = 220;
+
   @override
   Widget build(BuildContext context) {
     final copy = nextStepCopy(intent);
     return LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      copy.title,
-                      style: AppTypography.headlineMedium.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    if (copy.detail != null) ...[
-                      const SizedBox(height: 8),
+      builder: (context, constraints) {
+        final enlarged = OnboardingStage.textEnlarged(context);
+        // 她回我了：放得下就放示範判讀卡，字級放大或空間不夠改放 Sydney。
+        final showDemo = intent == OnboardingIntent.analyze &&
+            !enlarged &&
+            constraints.maxHeight - contentReserve >=
+                OnboardingDemoVerdict.estimatedHeight;
+        final hero = showDemo
+            ? 0.0
+            : OnboardingStage.heroHeightOf(
+                context,
+                viewportHeight: constraints.maxHeight,
+                contentReserve: contentReserve,
+                max: heroMax,
+              );
+        final staged = showDemo || hero > 0;
+        final align = staged ? TextAlign.center : TextAlign.start;
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(24, staged ? 0 : 8, 24, 16),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (showDemo) ...[
+                        const OnboardingDemoVerdict(),
+                        const SizedBox(height: 24),
+                      ] else if (hero > 0) ...[
+                        if (intent == OnboardingIntent.practice)
+                          Center(
+                            child: OnboardingPracticeCollage(
+                              key: const ValueKey(
+                                'onboarding-finish-practice-collage',
+                              ),
+                              size: hero,
+                              semanticLabel:
+                                  OnboardingPracticeCollage.pageSemanticLabel,
+                            ),
+                          )
+                        else
+                          OnboardingSydneyHero(
+                            pose: HomeCoachPose.encouragement,
+                            height: hero,
+                          ),
+                        const SizedBox(height: 16),
+                      ],
                       Text(
-                        copy.detail!,
-                        style: AppTypography.bodyMedium.copyWith(
-                          color: AppColors.onBackgroundSecondary,
+                        copy.title,
+                        textAlign: align,
+                        style: AppTypography.headlineMedium.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                    ],
-                    const SizedBox(height: 24),
-                    _InfoRow(
-                      icon: Icons.card_giftcard_outlined,
-                      text: freeQuotaLine,
-                    ),
-                    if (hasGoals) ...[
+                      if (copy.detail != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          copy.detail!,
+                          textAlign: align,
+                          style: AppTypography.bodyMedium.copyWith(
+                            color: AppColors.onBackgroundSecondary,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 24),
+                      // 細分隔線：資訊列不套卡片，用分隔線分層（DESIGN.md §2）。
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: Colors.white.withValues(alpha: 0.08),
+                      ),
                       const SizedBox(height: 16),
                       const _InfoRow(
-                          icon: Icons.flag_outlined, text: goalsLine),
+                        icon: Icons.card_giftcard_outlined,
+                        label: freeQuotaLabel,
+                        text: freeQuotaLine,
+                      ),
+                      if (hasGoals) ...[
+                        const SizedBox(height: 16),
+                        const _InfoRow(
+                          icon: Icons.flag_outlined,
+                          label: goalsLabel,
+                          text: goalsLine,
+                        ),
+                      ],
                     ],
-                  ],
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 24),
-                  child: _PrivacyLine(onOpen: onOpenPrivacy),
-                ),
-              ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 24),
+                    child: _PrivacyLine(onOpen: onOpenPrivacy),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-/// 一行資訊：小圖示＋字，不套卡片（DESIGN.md §2：同款卡片不平鋪堆疊）。
+/// 一列資訊：小圖示＋「小標＋內容」兩行，不套卡片（DESIGN.md §2：同款卡片不平鋪
+/// 堆疊）。
 class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.icon, required this.text});
+  const _InfoRow({
+    required this.icon,
+    required this.label,
+    required this.text,
+  });
 
   final IconData icon;
+  final String label;
   final String text;
 
   @override
@@ -149,12 +223,25 @@ class _InfoRow extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: Text(
-            text,
-            style: AppTypography.bodyMedium.copyWith(
-              color: AppColors.onBackgroundPrimary,
-              height: 1.5,
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: AppTypography.caption.copyWith(
+                  color: AppColors.onBackgroundSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                text,
+                style: AppTypography.bodyMedium.copyWith(
+                  color: AppColors.onBackgroundPrimary,
+                  height: 1.5,
+                ),
+              ),
+            ],
           ),
         ),
       ],

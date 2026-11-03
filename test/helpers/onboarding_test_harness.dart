@@ -5,6 +5,8 @@
 //   - [onboardingStubRouter]：沒有 redirect 的 stub GoRouter，帶出各目的地的
 //     query（next、guide），測試看得到真的導到哪。
 //   - [pumpOnboardingApp]：登入狀態、題庫、關於我倉庫都可以換。
+//   - [applyDeviceFrame]：真機畫框（尺寸＋瀏海與 Home 條的安全區），2026-11-03 改版
+//     的驗收要在真機高度下看「不用捲動就看得到」。
 //
 // 題庫一律注入：真內容用 [loadProductionChatQuizCatalog] 在 setUpAll（真 async）
 // 先讀好——大 JSON 經 rootBundle 會走 isolate 解碼，testWidgets 的 fake async
@@ -21,6 +23,8 @@ import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
 import 'package:vibesync/features/user_profile/data/providers/user_profile_providers.dart';
 import 'package:vibesync/features/user_profile/data/repositories/user_profile_repository.dart';
+
+import '../visual_proof/proof_support.dart';
 
 /// 記下每一筆 track；不送、不排隊。
 class RecordingFunnelTracker extends FunnelTracker {
@@ -48,6 +52,62 @@ class RecordingFunnelTracker extends FunnelTracker {
         for (final e in events)
           if (e.event == event) e.properties,
       ];
+}
+
+/// 真機畫框：邏輯尺寸＋上下安全區（Bruce 2026-11-02 實作報告 S7：舊的 390×900
+/// 沒有安全區，比真機多出約 140pt）。
+typedef OnboardingDevice = ({
+  String name,
+  Size size,
+  double top,
+  double bottom
+});
+
+const OnboardingDevice iPhone14Frame =
+    (name: 'iphone14', size: Size(390, 844), top: 47, bottom: 34);
+const OnboardingDevice iPhoneSEFrame =
+    (name: 'se', size: Size(375, 667), top: 20, bottom: 0);
+
+/// 把測試畫面換成 [device]（連安全區與像素比一起換，MediaQuery 跟著變），可另設
+/// 系統字級。測試結束自動還原。
+void applyDeviceFrame(
+  WidgetTester tester,
+  OnboardingDevice device, {
+  double textScale = 1,
+}) {
+  tester.view.devicePixelRatio = 3;
+  tester.view.physicalSize = device.size * 3;
+  final padding = FakeViewPadding(
+    top: device.top * 3,
+    bottom: device.bottom * 3,
+  );
+  tester.view.padding = padding;
+  tester.view.viewPadding = padding;
+  addTearDown(tester.view.reset);
+  if (textScale != 1) {
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  }
+}
+
+/// 載入真的繁中字型（同 visual proof；CI 會先裝 Noto Sans CJK TC）。測試字型的
+/// 每個字都是正方形、行高也跟真字型不同，量「排不排得下」要用真字型。這台機器
+/// 找不到字型就回 false，呼叫端跳過這組量測。
+Future<bool> loadOnboardingRealFonts() async {
+  try {
+    await loadProofFonts();
+    return true;
+  } on StateError {
+    return false;
+  }
+}
+
+/// [finder] 整個落在 onboarding 換頁區（PageView）裡：不用捲動就看得到。
+void expectInsidePage(WidgetTester tester, Finder finder, {String? reason}) {
+  final page = tester.getRect(find.byType(PageView));
+  final rect = tester.getRect(finder);
+  expect(rect.top, greaterThanOrEqualTo(page.top - 0.5), reason: reason);
+  expect(rect.bottom, lessThanOrEqualTo(page.bottom + 0.5), reason: reason);
 }
 
 const mainShellStubText = 'main-shell';
@@ -103,7 +163,9 @@ class OnboardingHarness {
       router.routerDelegate.currentConfiguration.uri.toString();
 }
 
-/// [signedInUid] 是 null＝還沒登入（onboarding 走在登入前的一般情況）。
+/// [signedInUid] 是 null＝還沒登入（onboarding 走在登入前的一般情況）。給了
+/// [device] 就用真機畫框（[size] 不用），[textScale] 只跟著 [device] 生效。
+/// [realFonts] 要先在 setUpAll 跑過 [loadOnboardingRealFonts]。
 Future<OnboardingHarness> pumpOnboardingApp(
   WidgetTester tester, {
   ChatQuizCatalog? catalog,
@@ -111,10 +173,17 @@ Future<OnboardingHarness> pumpOnboardingApp(
   String? signedInUid,
   UserProfileRepository? profileRepository,
   Size size = const Size(390, 900),
+  OnboardingDevice? device,
+  double textScale = 1,
+  bool realFonts = false,
 }) async {
   assert(catalog != null || catalogError != null, '題庫或錯誤要給一個');
-  await tester.binding.setSurfaceSize(size);
-  addTearDown(() => tester.binding.setSurfaceSize(null));
+  if (device != null) {
+    applyDeviceFrame(tester, device, textScale: textScale);
+  } else {
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+  }
 
   final funnel = RecordingFunnelTracker();
   final router = onboardingStubRouter();
@@ -134,7 +203,16 @@ Future<OnboardingHarness> pumpOnboardingApp(
         if (profileRepository != null)
           userProfileRepositoryProvider.overrideWithValue(profileRepository),
       ],
-      child: MaterialApp.router(routerConfig: router),
+      child: realFonts
+          ? MaterialApp.router(
+              routerConfig: router,
+              theme: ThemeData(fontFamily: 'AppTC'),
+              builder: (context, child) => DefaultTextStyle.merge(
+                style: const TextStyle(fontFamily: 'AppTC'),
+                child: child!,
+              ),
+            )
+          : MaterialApp.router(routerConfig: router),
     ),
   );
   await tester.pumpAndSettle();

@@ -14,7 +14,6 @@ import 'package:vibesync/features/onboarding/data/onboarding_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
-import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/user_profile/data/repositories/user_profile_repository.dart';
 import 'package:vibesync/features/user_profile/domain/entities/user_profile.dart';
 
@@ -151,20 +150,5 @@ void main() {
     expect(find.text(openerStubText), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('onboarding_completed'), isTrue);
-  });
-
-  testWidgets('「先逛逛」→ 不種任何種子，落在首頁', (tester) async {
-    final repo = _FakeRepo();
-    await pumpOnboardingApp(
-      tester,
-      catalog: _catalog,
-      signedInUid: _uid,
-      profileRepository: repo,
-    );
-
-    await tapLabel(tester, OnboardingIntentPage.browseLabel);
-
-    expect(find.text(mainShellStubText), findsOneWidget);
-    expect(repo.saveCount, 0);
   });
 }

@@ -10,7 +10,7 @@
 //
 // onboarding 轉換第 12 步另加一組：/onboarding 掛真的 4 頁版 OnboardingScreen，
 // redirect 照 App 一樣即時讀 OnboardingService.isCompletedSync，驗「我有帳號」
-// 「先逛逛」「繼續」三個出口都落在登入頁、不會被拉回 onboarding。
+// 「繼續」兩個出口都落在登入頁、不會被拉回 onboarding（2026-11-03 拿掉「先逛逛」）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,16 +212,6 @@ void main() {
       expect(OnboardingService.isCompletedSync, isTrue);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.containsKey(OnboardingService.pendingHandoffKey), isFalse);
-    });
-
-    testWidgets('「先逛逛」：回到 / 再被轉去登入頁', (t) async {
-      await pumpLive(t);
-
-      await t.tap(find.text(OnboardingIntentPage.browseLabel));
-      await t.pumpAndSettle();
-
-      expect(find.text('login-screen'), findsOneWidget);
-      expect(find.text('main-shell'), findsNothing);
     });
 
     testWidgets('走到最後一頁按「繼續」：轉去登入頁，暫存留給登入後', (t) async {

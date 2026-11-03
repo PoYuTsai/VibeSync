@@ -4,6 +4,7 @@ import '../../../../core/services/app_haptics.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
+import '../../../../shared/widgets/coach_head_avatar.dart';
 import '../../../user_profile/domain/entities/user_profile.dart';
 
 /// Tier 2 批 2：onboarding 一頁輕量問卷（onboarding 轉換第 12 步起是 4 頁版的第 3 頁）。
@@ -65,67 +66,78 @@ class OnboardingQuestionnairePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    // 4 頁版每頁標題都貼頂、左右 24（onboarding 轉換第 12 步）；以前垂直置中、
-    // 左右 32，換頁時標題會上下跳。
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: AppTypography.headlineMedium.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '不選也可以，之後都能在「關於我」修改',
-            style: AppTypography.bodyMedium.copyWith(
-              color: AppColors.onBackgroundSecondary,
-            ),
-          ),
-          const SizedBox(height: 32),
-          _sectionTitle('你最想練的是？（最多 2 個）'),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final goal in PracticeGoal.values)
-                _chip(
-                  // 鏡像卡會複誦 chip 同字樣，測試點擊一律走 key 不走文字。
-                  chipKey: ValueKey('onboarding-goal-${goal.name}'),
-                  label: goalLabel(goal),
-                  selected: selectedGoals.contains(goal),
-                  onTap: () => _toggleGoal(goal),
-                ),
-            ],
-          ),
-          // 鏡像卡：選了目標當場回「教練會怎麼做」，沒選就整塊收掉——
-          // 沒有投入就沒有東西可以反射，不出對誰都成立的空話 fallback。
-          // AnimatedSize：卡片長出來時平滑撐開，取代瞬移。ticker 驅動，
-          // fake async 測試可收斂（絕不用 Timer/Future.delayed 當時間軸）。
-          // 間距收在卡片分支內，空狀態不多留白。
-          AnimatedSize(
-            duration: reduceMotion ? Duration.zero : AppMotion.enter,
-            curve: AppMotion.easeOut,
-            alignment: Alignment.topCenter,
-            child: selectedGoals.isEmpty
-                ? const SizedBox(width: double.infinity)
-                : Padding(
-                    padding: const EdgeInsets.only(top: 24),
-                    child: _mirrorCard(),
+    // 2026-11-03 改版（Bruce 2026-11-02 實作報告 D5）：內容區恢復垂直置中，不再貼頂、
+    // 下方留一大塊空白；選了目標時鏡像卡用 AnimatedSize 長出來，整塊平滑重新置中。
+    // 左右維持 24。
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTypography.headlineMedium.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
                   ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '不選也可以，之後都能在「關於我」修改',
+                  style: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.onBackgroundSecondary,
+                  ),
+                ),
+                const SizedBox(height: 32),
+                _sectionTitle('你最想練的是？（最多 2 個）'),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final goal in PracticeGoal.values)
+                      _chip(
+                        // 鏡像卡會複誦 chip 同字樣，測試點擊一律走 key 不走文字。
+                        chipKey: ValueKey('onboarding-goal-${goal.name}'),
+                        label: goalLabel(goal),
+                        selected: selectedGoals.contains(goal),
+                        onTap: () => _toggleGoal(goal),
+                      ),
+                  ],
+                ),
+                // 鏡像卡：選了目標當場回「教練會怎麼做」，沒選就整塊收掉——
+                // 沒有投入就沒有東西可以反射，不出對誰都成立的空話 fallback。
+                // AnimatedSize：卡片長出來時平滑撐開，取代瞬移。ticker 驅動，
+                // fake async 測試可收斂（絕不用 Timer/Future.delayed 當時間軸）。
+                // 間距收在卡片分支內，空狀態不多留白。
+                AnimatedSize(
+                  duration: reduceMotion ? Duration.zero : AppMotion.enter,
+                  curve: AppMotion.easeOut,
+                  alignment: Alignment.topCenter,
+                  child: selectedGoals.isEmpty
+                      ? const SizedBox(width: double.infinity)
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 24),
+                          child: _mirrorCard(),
+                        ),
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
 
   /// 鏡像卡：暗面卡樣式（白 6% 底、白 8% 框、圓角 22），不掛任何徽章——這張講的
-  /// 是使用者自己。照本檔既有規矩頁內輕量自建，不 export 共用元件。
+  /// 是使用者自己。照本檔既有規矩頁內輕量自建，不 export 共用元件。第一個目標那一行
+  /// 前面帶 Sydney 小頭像，讀起來是她的承諾（2026-11-03 改版）。頭像不放標題旁：
+  /// 原型試過會讓標題第二行只剩一個「考」字。
   Widget _mirrorCard() {
     return Container(
       key: const ValueKey('onboarding-mirror-card'),
@@ -141,12 +153,22 @@ class OnboardingQuestionnairePage extends StatelessWidget {
         children: [
           for (final (i, goal) in selectedGoals.indexed) ...[
             if (i > 0) const SizedBox(height: 16),
-            Text(
-              goalLabel(goal),
-              style: AppTypography.bodyMedium.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-              ),
+            Row(
+              children: [
+                if (i == 0) ...[
+                  const CoachHeadAvatar(size: 24),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    goalLabel(goal),
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 4),
             Text(

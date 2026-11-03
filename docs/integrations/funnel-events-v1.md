@@ -26,10 +26,10 @@ Tier 2 埋點前置債）。資料落 `public.funnel_events`，只有 service ro
 | event | properties（白名單鍵） | 打點位置 |
 |---|---|---|
 | `onboarding_page_view` | `page_index` (int) | OnboardingScreen：每換一頁一筆（含按上一頁回去），第 0 頁在進場時補。2026-10-27 起 4 頁版是 0–3（0 選路徑、1 測驗題、2 目標、3 登入後做什麼）；9 頁版是 0–8 |
-| `onboarding_skip` | `page_index` (int) | 不走完 onboarding 就離開：4 頁版只有第 1 頁的「先逛逛」（`page_index`＝0）。「我有帳號」不記；第 2、3 頁的「直接開始」「略過」只是跳到最後一頁，也不記 |
+| `onboarding_skip` | `page_index` (int) | 不走完 onboarding 就離開：2026-10-27 的 4 頁版只有第 1 頁的「先逛逛」（`page_index`＝0）。2026-11-03 改版拿掉「先逛逛」後 4 頁版不再送；留在字典給舊版 App 與手機裡還沒補送的佇列。「我有帳號」不記；第 2、3 頁的「直接開始」「略過」只是跳到最後一頁，也不記 |
 | `onboarding_branch_answer` | `has_partner` (bool) | 9 頁版的分流頁。4 頁版（2026-10-27 onboarding 轉換第 12 步）不送，改送 `onboarding_intent`；留在字典給舊版 App 與手機裡還沒補送的佇列 |
 | `onboarding_questionnaire_submit` | `goals_count` (int) | 按下 onboarding 最後的按鈕時（4 頁版是最後一頁的「繼續」；2026-08-04 拿掉互動風格題後 style_set 移除）。按「直接開始」跳過目標頁的人也會送，`goals_count`＝0 |
-| `onboarding_intent` | `intent` (enum: `analyze` / `opener` / `practice` / `browse`) | 4 頁版第 1 頁（2026-10-27 onboarding 轉換第 12 步）：她回我了＝`analyze`、剛配對＝`opener`、還沒有對象＝`practice`、先逛逛＝`browse`。每按一次記一筆，按上一頁回來改選會再記一筆，以最後一筆為準 |
+| `onboarding_intent` | `intent` (enum: `analyze` / `opener` / `practice` / `browse`) | 4 頁版第 1 頁（2026-10-27 onboarding 轉換第 12 步）：她回我了＝`analyze`、剛配對＝`opener`、還沒有對象＝`practice`、先逛逛＝`browse`。2026-11-03 改版拿掉「先逛逛」後只送前三個，`browse` 只會來自舊版 App。每按一次記一筆，按上一頁回來改選會再記一筆，以最後一筆為準 |
 | `onboarding_quiz_answer` | `correct` (bool) | 4 頁版第 2 頁那一題第一次作答時（2026-10-27）：答對 true、答錯 false；作答一次就定案，按「直接開始」跳過的不記 |
 | `quota_strip_tap` | — | HomeQuotaStrip |
 | `opener_entry_tap` | — | HomeFeatureEntries |
@@ -91,6 +91,10 @@ onboarding 4 頁版的解讀（2026-10-27，onboarding 轉換第 12 步）：
   （同一支手機只會走其中一版）。
 - 4 頁版沒有「有沒有對象」這一題：`intent`＝`practice` 是「還沒有對象，想先練」，其他三個值
   不代表一定有對象（`browse` 是沒選）。
+- 2026-11-03 改版（Bruce 2026-11-02 實作報告 A3）拿掉第 1 頁的「先逛逛」：新版不再送
+  `onboarding_skip` 與 `intent`＝`browse`，不想選的人要先選一條（第 2、3 頁都能跳過）。
+  跨版本比較用新版上線日期切；看過第 1 頁卻沒有 `onboarding_intent` 的有登入的人，就是走
+  右上「我有帳號」直接登入的人（「我有帳號」本身不記）。
 
 ## once-flag 去重（2026-10-27 起送成功才算）
 

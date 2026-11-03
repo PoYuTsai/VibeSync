@@ -1,6 +1,6 @@
 // lib/features/onboarding/domain/onboarding_intent.dart
 //
-// onboarding 轉換第 12 步：第 1 頁「你現在最想先搞定哪一件？」的答案。
+// onboarding 轉換第 12 步：第 1 頁「你現在卡在哪一步？」的答案。
 // [OnboardingIntent.wire] 同時是漏斗事件 `onboarding_intent.intent` 的值（server
 // 白名單 ONBOARDING_INTENTS、docs/integrations/funnel-events-v1.md）與登入前
 // 暫存 JSON 的值：改值要 client、server、文件同一批改。
@@ -16,7 +16,8 @@ enum OnboardingIntent {
   /// 還沒有對象：練習室圖鑑（第一次進去發首抽，決策 C）。
   practice('practice'),
 
-  /// 先逛逛：不選路徑，直接去登入。
+  /// 先逛逛：不選路徑，直接去登入。2026-11-03 拿掉第 1 頁的「先逛逛」後 4 頁版不再
+  /// 送；值保留，伺服器白名單、舊版 App 與手機裡還沒補送的佇列還會用到。
   browse('browse');
 
   const OnboardingIntent(this.wire);

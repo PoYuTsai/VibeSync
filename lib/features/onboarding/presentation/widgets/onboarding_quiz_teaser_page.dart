@@ -2,6 +2,9 @@
 //
 // onboarding 轉換第 12 步第 2 頁：先讓他親手做一題判讀（內建聊天測驗題庫的一題，
 // 題號見 kOnboardingQuizQuestionId），零 AI 費用。
+// 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1、S3）：標題列帶 Sydney 頭像，像她在
+// 出題；情境改成跟對話分析同一套的對話板與泡泡；拿掉外層卡片，少一層框。作答前
+// 底部的提示列在 OnboardingScreen。
 //   - 顯示情境、題目、選項；點一個就定案，接著只展開「他選的那個」的解析＋整題重點。
 //   - 對錯一律用 ChatQuizQuestion.isCorrectChoice 判斷，不看位置（ADR #36：正確
 //     答案的位置是打散的）。
@@ -14,12 +17,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
-import '../../../../shared/widgets/brand/brand_kit.dart';
+import '../../../../shared/widgets/coach_head_avatar.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
 import '../../../learning/domain/models/chat_quiz.dart';
 import '../../../learning/presentation/widgets/chat_quiz_question_card.dart'
     show kChatQuizCorrectLabel, kChatQuizIncorrectLabel, kChatQuizYourPickLabel;
 import '../../data/onboarding_quiz.dart';
+import 'onboarding_visuals.dart';
 
 class OnboardingQuizTeaserPage extends ConsumerWidget {
   const OnboardingQuizTeaserPage({
@@ -40,30 +44,20 @@ class OnboardingQuizTeaserPage extends ConsumerWidget {
   /// 答完之後接回產品：教練看每段對話也是先看燈號（說法同 2026-10-18 的燈號頁）。
   static const bridgeLine = '每段對話，教練都先看燈號，再告訴你：該回、先別回，還是收尾。';
 
+  /// 捲動內容的底部留白。下方沒捲到的內容比這個多，才算還有選項沒看到。
+  static const double bottomPadding = 24;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final item = ref.watch(onboardingQuizItemProvider);
     final answered = selectedChoiceId != null;
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, bottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: AppTypography.headlineMedium.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            subtitle,
-            style: AppTypography.bodyMedium.copyWith(
-              color: AppColors.onBackgroundSecondary,
-            ),
-          ),
-          const SizedBox(height: 24),
+          const _QuizHeader(title: title, subtitle: subtitle),
+          const SizedBox(height: 16),
           switch (item) {
             AsyncData(value: final OnboardingQuizItem data) => _QuizCard(
                 item: data,
@@ -95,6 +89,45 @@ class OnboardingQuizTeaserPage extends ConsumerWidget {
       );
 }
 
+/// 標題列：Sydney 頭像＋標題與副標，像她在出題。
+class _QuizHeader extends StatelessWidget {
+  const _QuizHeader({required this.title, required this.subtitle});
+
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const CoachHeadAvatar(size: 48),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: AppTypography.headlineMedium.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                style: AppTypography.bodyMedium.copyWith(
+                  color: AppColors.onBackgroundSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _QuizCard extends StatelessWidget {
   const _QuizCard({
     required this.item,
@@ -114,69 +147,78 @@ class _QuizCard extends StatelessWidget {
         ? null
         : question.findChoice(selectedChoiceId!);
     final revealed = picked != null;
-    return BrandSurfaceCard(
+    return Column(
       key: const ValueKey('onboarding-quiz-card'),
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '取自聊天測驗 ${item.levelNumber}',
-            style: AppTypography.caption.copyWith(
-              color: AppColors.ctaStart,
-              fontWeight: FontWeight.w800,
-            ),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '取自聊天測驗 ${item.levelNumber}',
+          style: AppTypography.caption.copyWith(
+            color: AppColors.ctaStart,
+            fontWeight: FontWeight.w800,
           ),
-          if (scenario != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppColors.brandInk.withValues(alpha: 0.42),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Text(
-                scenario,
-                style: AppTypography.bodyMedium.copyWith(
-                  color: AppColors.onBackgroundSecondary,
-                  height: 1.5,
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Text(
-            question.question,
-            style: AppTypography.titleSmall.copyWith(
-              color: AppColors.onBackgroundPrimary,
-              fontWeight: FontWeight.w800,
-              height: 1.35,
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (final choice in question.choices)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _TeaserChoice(
-                key: ValueKey('onboarding-quiz-choice-${choice.id}'),
-                choice: choice,
-                isCorrect: question.isCorrectChoice(choice.id),
-                isPicked: choice.id == picked?.id,
-                revealed: revealed,
-                onTap: () => onAnswer(choice.id),
-              ),
-            ),
-          if (picked != null) ...[
-            const SizedBox(height: 4),
-            _Explanation(
-              key: const ValueKey('onboarding-quiz-explanation'),
-              solved: question.isCorrectChoice(picked.id),
-              feedback: picked.feedback,
-              takeaway: question.takeaway,
-            ),
-          ],
+        ),
+        if (scenario != null) ...[
+          const SizedBox(height: 8),
+          _ScenarioBoard(scenario: scenario),
         ],
+        const SizedBox(height: 16),
+        Text(
+          question.question,
+          style: AppTypography.titleSmall.copyWith(
+            color: AppColors.onBackgroundPrimary,
+            fontWeight: FontWeight.w800,
+            height: 1.35,
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final choice in question.choices)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _TeaserChoice(
+              key: ValueKey('onboarding-quiz-choice-${choice.id}'),
+              choice: choice,
+              isCorrect: question.isCorrectChoice(choice.id),
+              isPicked: choice.id == picked?.id,
+              revealed: revealed,
+              onTap: () => onAnswer(choice.id),
+            ),
+          ),
+        if (picked != null) ...[
+          const SizedBox(height: 4),
+          _Explanation(
+            key: const ValueKey('onboarding-quiz-explanation'),
+            solved: question.isCorrectChoice(picked.id),
+            feedback: picked.feedback,
+            takeaway: question.takeaway,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// 情境改成對話板（A 案「LINE 熟悉感」）：「你（情境）：…」是右邊我的泡泡、「她：…」
+/// 是左邊她的泡泡；有一行拆不出來就整段照舊顯示文字。讀屏整塊念完整的情境原文。
+class _ScenarioBoard extends StatelessWidget {
+  const _ScenarioBoard({required this.scenario});
+
+  final String scenario;
+
+  @override
+  Widget build(BuildContext context) {
+    final parsed = parseOnboardingScenario(scenario);
+    return Semantics(
+      label: scenario,
+      excludeSemantics: true,
+      child: KeyedSubtree(
+        key: const ValueKey('onboarding-quiz-transcript'),
+        child: parsed == null
+            ? OnboardingTranscriptBoard.plain(scenario)
+            : OnboardingTranscriptBoard(
+                lines: parsed.lines,
+                situation: parsed.situation,
+              ),
       ),
     );
   }

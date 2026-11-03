@@ -6,6 +6,8 @@
 //   - 「看完整說明」打開的 sheet 跟設定頁「AI 與你的隱私」同一段文字，含廠商行與
 //     登入前事件先存手機、登入後補送那兩句。
 //   - 免費額度的數字只吃 AppConstants。
+//   - 2026-11-03 改版（Bruce 2026-11-02 實作報告 A5、D2、D3）：上方主視覺依路徑換，
+//     資訊列改成「小標＋內容」兩行。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +17,9 @@ import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_stage.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_visuals.dart';
+import 'package:vibesync/features/partner/presentation/widgets/home_coach_presence.dart';
 
 import '../../../helpers/chat_quiz_test_content.dart';
 import '../../../helpers/onboarding_test_harness.dart';
@@ -94,16 +99,92 @@ void main() {
     });
   });
 
-  testWidgets('免費額度一行：數字來自 AppConstants', (tester) async {
+  testWidgets('免費額度一列：小標＋內容兩行，數字來自 AppConstants', (tester) async {
     await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
 
+    expect(find.text('免費額度'), findsOneWidget);
     expect(
       find.text(
-        '免費額度：每月 ${AppConstants.freeMonthlyLimit} 則、'
-        '每天最多 ${AppConstants.freeDailyLimit} 則。',
+        '每月 ${AppConstants.freeMonthlyLimit} 則、'
+        '每天最多 ${AppConstants.freeDailyLimit} 則',
       ),
       findsOneWidget,
     );
+  });
+
+  group('上方主視覺依路徑換', () {
+    Finder sydneyWith(HomeCoachPose pose) => find.byWidgetPredicate(
+          (widget) => widget is OnboardingSydneyHero && widget.pose == pose,
+        );
+
+    testWidgets('她回我了：示範判讀卡，一定標「示範」', (tester) async {
+      await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
+
+      expect(
+        find.byKey(const ValueKey('onboarding-finish-demo')),
+        findsOneWidget,
+      );
+      expect(find.text(OnboardingDemoVerdict.demoLabel), findsOneWidget);
+      expect(find.text('哇塞你也爬山！我最近去了抹茶山超美'), findsOneWidget);
+      expect(find.text('綠燈'), findsOneWidget);
+      expect(find.text('局面判讀'), findsOneWidget);
+      expect(find.byType(OnboardingSydneyHero), findsNothing);
+    });
+
+    testWidgets('她回我了但空間不夠放示範卡：改放 Sydney 比讚', (tester) async {
+      await _pumpFinishPage(
+        tester,
+        intent: OnboardingIntent.analyze,
+        size: const Size(375, 560),
+      );
+
+      expect(
+        find.byKey(const ValueKey('onboarding-finish-demo')),
+        findsNothing,
+      );
+      expect(sydneyWith(HomeCoachPose.encouragement), findsOneWidget);
+    });
+
+    testWidgets('還沒有對象：百位女孩拼貼', (tester) async {
+      await _pumpFinishPage(tester, intent: OnboardingIntent.practice);
+
+      expect(
+        find.byKey(const ValueKey('onboarding-finish-practice-collage')),
+        findsOneWidget,
+      );
+      expect(find.byType(OnboardingSydneyHero), findsNothing);
+      expect(
+        find.byKey(const ValueKey('onboarding-finish-demo')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('剛配對：Sydney 比讚', (tester) async {
+      await _pumpFinishPage(tester, intent: OnboardingIntent.opener);
+
+      expect(sydneyWith(HomeCoachPose.encouragement), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('onboarding-finish-demo')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('系統字級放大：不放大圖也不放示範卡，標題靠左', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
+
+      expect(find.byType(OnboardingSydneyHero), findsNothing);
+      expect(
+        find.byKey(const ValueKey('onboarding-finish-demo')),
+        findsNothing,
+      );
+      expect(
+        tester.widget<Text>(find.text('登入後，丟一段對話截圖')).textAlign,
+        TextAlign.start,
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 
   testWidgets('有選目標才出現目標那一行，而且只說教練 1:1 會參考', (tester) async {
@@ -115,6 +196,7 @@ void main() {
       intent: OnboardingIntent.analyze,
       hasGoals: true,
     );
+    expect(find.text(OnboardingFinishPage.goalsLabel), findsOneWidget);
     expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
     expect(OnboardingFinishPage.goalsLine, contains('教練 1:1'));
     expect(OnboardingFinishPage.goalsLine, isNot(contains('建議')));

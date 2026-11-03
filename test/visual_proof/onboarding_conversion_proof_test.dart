@@ -1,9 +1,11 @@
-// Visual proof for onboarding 轉換第 12 步：4 頁版 onboarding。
-// 第 1 頁選路徑（Sydney 頭像＋三選一＋先逛逛）／第 2 頁內建題庫一題判讀（未作答、
-// 答對、答錯）／第 3 頁目標問卷（未選、選 1）／第 4 頁三條路徑各自的下一步＋
-// 免費額度＋AI 隱私一行／「看完整說明」sheet。Renders the REAL OnboardingScreen
-// and walks the real buttons, asserting the target text before every capture so
-// a wrong page can never be eyeballed as the right one.
+// Visual proof for onboarding（4 頁版；2026-11-03 改版，Bruce 2026-11-02 實作報告 S7）。
+// 第 1 頁 Sydney 招手＋三選一／第 2 頁測驗（作答前、答完）／第 3 頁目標＋鏡像卡／
+// 第 4 頁三條路徑各自的主視覺＋免費額度＋AI 隱私一行／「看完整說明」sheet。
+// 用真機畫框：iPhone 14（390×844，上 47、下 34 安全區）與 iPhone SE（375×667，上 20），
+// 另拍系統字級 1.3 倍一組；舊的 390×900 沒有安全區，比真機多出約 140pt。
+// Renders the REAL OnboardingScreen and walks the real buttons, asserting the
+// target text before every capture so a wrong page can never be eyeballed as
+// the right one. 輸出在 build/visual_proof/onboarding/。
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -22,28 +24,18 @@ import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_fin
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_questionnaire_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_quiz_teaser_page.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_visuals.dart';
 
 import '../helpers/chat_quiz_test_content.dart';
+import '../helpers/onboarding_test_harness.dart';
 import 'proof_support.dart';
 
-/// 同 chat_quiz proof：先載微軟正黑當 AppTC，單靠 loadProofFonts 的
-/// fc-match 路徑在部分環境會整頁豆腐字。絕不寫死單一本機路徑。
+const _emojiFamily = 'ProofEmoji';
+
+/// 題目裡的 🟢🟡🔴、😭 在無頭環境沒有字型會變豆腐；有 Windows 的 Segoe UI Emoji
+/// 就載進來當後備字型（只影響截圖，真機用系統 emoji）。
 Future<void> _loadFonts() async {
-  for (final path in const [
-    '/mnt/c/Windows/Fonts/msjh.ttc',
-    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-  ]) {
-    final file = File(path);
-    if (!file.existsSync()) continue;
-    final bytes = file.readAsBytesSync();
-    await (FontLoader('AppTC')
-          ..addFont(Future.value(ByteData.view(bytes.buffer))))
-        .load();
-    break;
-  }
   await loadProofFonts();
-  // 題目裡的 🟢🟡🔴、😭 在無頭環境沒有字型會變豆腐；有 Windows 的 Segoe UI Emoji
-  // 就載進來當後備字型（只影響截圖，真機用系統 emoji）。
   final emoji = File('/mnt/c/Windows/Fonts/seguiemj.ttf');
   if (emoji.existsSync()) {
     final bytes = emoji.readAsBytesSync();
@@ -52,8 +44,6 @@ Future<void> _loadFonts() async {
         .load();
   }
 }
-
-const _emojiFamily = 'ProofEmoji';
 
 late ChatQuizCatalog _catalog;
 
@@ -72,12 +62,11 @@ void main() {
   });
 
   Future<_Proof> pumpProof(
-    WidgetTester tester, {
-    Size size = const Size(390, 900),
+    WidgetTester tester,
+    OnboardingDevice device, {
+    double textScale = 1,
   }) async {
-    await tester.binding.setSurfaceSize(size);
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
+    applyDeviceFrame(tester, device, textScale: textScale);
     final rootKey = GlobalKey();
     await tester.pumpWidget(
       ProviderScope(
@@ -107,137 +96,137 @@ void main() {
         ),
       ),
     );
-    final proof = _Proof(tester, rootKey);
+    final scale = textScale == 1 ? '' : '_x$textScale';
+    final proof = _Proof(tester, rootKey, '${device.name}$scale');
     await proof.settle();
     return proof;
   }
 
-  testWidgets('onboarding 4 頁：她回我了路徑（答對、選目標、看完整說明）', (tester) async {
-    final proof = await pumpProof(tester);
+  Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+  }
 
-    expect(find.text(OnboardingIntentPage.title), findsOneWidget);
-    expect(find.text(OnboardingScreen.haveAccountLabel), findsOneWidget);
-    await proof.capture('onboarding_page1_intent.png');
+  for (final device in [iPhone14Frame, iPhoneSEFrame]) {
+    testWidgets('${device.name}：她回我了（答對、選目標、示範卡、看完整說明）', (tester) async {
+      final proof = await pumpProof(tester, device);
+
+      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(find.text('先逛逛'), findsNothing);
+      await proof.capture('p1');
+
+      await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
+      await proof.settle();
+      expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
+      expect(find.text(_question.question), findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('onboarding-bottom-hint')), findsOneWidget);
+      await proof.capture('p2');
+
+      await tapVisible(
+        tester,
+        find.byKey(
+          ValueKey('onboarding-quiz-choice-${_question.correctChoice.id}'),
+        ),
+      );
+      await proof.settle();
+      expect(find.text('答對了'), findsOneWidget);
+      await proof.capture('p2-answered');
+
+      await tester.tap(find.text(OnboardingScreen.nextLabel));
+      await proof.settle();
+      expect(find.text(OnboardingQuestionnairePage.title), findsOneWidget);
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('onboarding-goal-softInvite')),
+      );
+      await proof.settle();
+      expect(
+        find.byKey(const ValueKey('onboarding-mirror-card')),
+        findsOneWidget,
+      );
+      await proof.capture('p3-goal1');
+
+      await tester.tap(find.text(OnboardingScreen.nextLabel));
+      await proof.settle();
+      expect(find.text('登入後，丟一段對話截圖'), findsOneWidget);
+      expect(find.text(OnboardingFinishPage.freeQuotaLine), findsOneWidget);
+      expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+      expect(
+        find.text(
+          '${AiPrivacyDisclosure.onboardingLine}。'
+          '${OnboardingFinishPage.privacyLinkLabel}',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+      if (device == iPhone14Frame) {
+        expect(find.text(OnboardingDemoVerdict.demoLabel), findsOneWidget);
+      }
+      await proof.capture('p4-analyze');
+
+      if (device == iPhone14Frame) {
+        await tester.tap(find.byKey(const ValueKey('onboarding-privacy-link')));
+        await proof.settle();
+        expect(find.text(AiPrivacyDisclosure.description), findsOneWidget);
+        await proof.capture('p4-privacy-sheet');
+      }
+    });
+
+    testWidgets('${device.name}：還沒有對象、剛配對（直接開始）', (tester) async {
+      final proof = await pumpProof(tester, device);
+
+      await tester
+          .tap(find.byKey(const ValueKey('onboarding-intent-practice')));
+      await proof.settle();
+      await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
+      await proof.settle();
+      expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
+      expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+      await proof.capture('p4-practice');
+
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byTooltip('上一頁'));
+        await proof.settle();
+      }
+      await tester.tap(find.byKey(const ValueKey('onboarding-intent-opener')));
+      await proof.settle();
+      await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
+      await proof.settle();
+      expect(find.text('登入後，丟她的自介截圖'), findsOneWidget);
+      await proof.capture('p4-opener');
+    });
+  }
+
+  testWidgets('iphone14 系統字級 1.3 倍', (tester) async {
+    final proof = await pumpProof(tester, iPhone14Frame, textScale: 1.3);
+
+    expect(find.text('丟對話截圖，\n看她亮什麼燈再出手'), findsOneWidget);
+    await proof.capture('p1');
 
     await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
     await proof.settle();
     expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
-    expect(find.text(_question.question), findsOneWidget);
-    expect(find.text(OnboardingScreen.skipQuizLabel), findsOneWidget);
-    await proof.capture('onboarding_page2_quiz.png');
+    await proof.capture('p2');
 
-    final correctId = _question.correctChoice.id;
-    await tester.tap(find.byKey(ValueKey('onboarding-quiz-choice-$correctId')));
-    await proof.settle();
-    expect(find.text('答對了'), findsOneWidget);
-    await proof.capture('onboarding_page2_correct_top.png');
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('onboarding-quiz-explanation')),
-    );
-    await proof.settle();
-    expect(find.text(_question.takeaway), findsOneWidget);
-    expect(find.text(_question.correctChoice.feedback), findsOneWidget);
-    await proof.capture('onboarding_page2_correct_explained.png');
-
-    await tester.tap(find.text(OnboardingScreen.nextLabel));
-    await proof.settle();
-    expect(find.text(OnboardingQuestionnairePage.title), findsOneWidget);
-    await proof.capture('onboarding_page3_goals.png');
-
-    await tester.tap(find.byKey(const ValueKey('onboarding-goal-softInvite')));
-    await proof.settle();
-    expect(
-      find.byKey(const ValueKey('onboarding-mirror-card')),
-      findsOneWidget,
-    );
-    await proof.capture('onboarding_page3_goals_selected1.png');
-
-    await tester.tap(find.text(OnboardingScreen.nextLabel));
-    await proof.settle();
-    expect(find.text('登入後，丟一段對話截圖'), findsOneWidget);
-    expect(find.text(OnboardingFinishPage.freeQuotaLine), findsOneWidget);
-    expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
-    expect(
-      find.text(
-        '${AiPrivacyDisclosure.onboardingLine}。'
-        '${OnboardingFinishPage.privacyLinkLabel}',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
-    await proof.capture('onboarding_page4_analyze.png');
-
-    await tester.tap(find.byKey(const ValueKey('onboarding-privacy-link')));
-    await proof.settle();
-    expect(find.text(AiPrivacyDisclosure.description), findsOneWidget);
-    await proof.capture('onboarding_page4_privacy_sheet.png');
-  });
-
-  testWidgets('onboarding 4 頁：還沒有對象路徑（答錯、直接開始）', (tester) async {
-    final proof = await pumpProof(tester);
-
-    await tester.tap(find.byKey(const ValueKey('onboarding-intent-practice')));
-    await proof.settle();
-    expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
-
-    final wrong = _question.choices.firstWhere(
-      (choice) => !_question.isCorrectChoice(choice.id),
-    );
-    await tester
-        .tap(find.byKey(ValueKey('onboarding-quiz-choice-${wrong.id}')));
-    await proof.settle();
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('onboarding-quiz-explanation')),
-    );
-    await proof.settle();
-    expect(find.text('這一題再看一次'), findsOneWidget);
-    expect(find.text(wrong.feedback), findsOneWidget);
-    await proof.capture('onboarding_page2_wrong_explained.png');
-
-    await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
-    await proof.settle();
-    expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
-    expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
-    await proof.capture('onboarding_page4_practice.png');
-  });
-
-  testWidgets('onboarding 4 頁：剛配對路徑（直接開始）', (tester) async {
-    final proof = await pumpProof(tester);
-
-    await tester.tap(find.byKey(const ValueKey('onboarding-intent-opener')));
-    await proof.settle();
-    await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
-    await proof.settle();
-    expect(find.text('登入後，丟她的自介截圖'), findsOneWidget);
-    await proof.capture('onboarding_page4_opener.png');
-  });
-
-  // 小螢幕（iPhone SE 375×667）：第 1 頁三張卡＋先逛逛、第 4 頁標題與隱私一行都要排得下
-  // （排不下會捲動，不能 overflow）。
-  testWidgets('onboarding 4 頁：iPhone SE 寬高', (tester) async {
-    final proof = await pumpProof(tester, size: const Size(375, 667));
-
-    expect(find.text(OnboardingIntentPage.title), findsOneWidget);
-    await proof.capture('onboarding_se_page1_intent.png');
-
-    await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
-    await proof.settle();
     await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
     await proof.settle();
     expect(find.text('登入後，丟一段對話截圖'), findsOneWidget);
-    await proof.capture('onboarding_se_page4_analyze.png');
+    await proof.capture('p4-analyze');
   });
 }
 
 class _Proof {
-  _Proof(this.tester, this.rootKey);
+  _Proof(this.tester, this.rootKey, this.prefix);
 
   final WidgetTester tester;
   final GlobalKey rootKey;
+  final String prefix;
 
   Future<void> settle() async {
     await tester.pumpAndSettle();
-    // 讓 Sydney PNG 在真 async 裡完成 decode，否則截圖是空框。
+    // 讓 Sydney 與女孩照在真 async 裡完成 decode，否則截圖是空框。
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 600)),
     );
@@ -245,13 +234,16 @@ class _Proof {
   }
 
   Future<void> capture(String name) async {
+    await settle();
+    expect(tester.takeException(), isNull, reason: '$prefix-$name');
     final boundary = tester.renderObject<RenderRepaintBoundary>(
       find.byKey(rootKey),
     );
     await tester.runAsync(() async {
-      final image = await boundary.toImage(pixelRatio: 3.0);
+      final image = await boundary.toImage(pixelRatio: 2.0);
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      (File(outPath(name))..createSync(recursive: true))
+      (File(outPath('onboarding/$prefix-$name.png'))
+            ..createSync(recursive: true))
           .writeAsBytesSync(data!.buffer.asUint8List());
     });
   }

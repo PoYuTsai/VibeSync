@@ -3,13 +3,15 @@
 // onboarding 轉換第 12 步（Eric 2026-10-27「全部都做 照夥伴預設」）：由 9 頁
 // （6 頁功能介紹＋問卷＋獨立隱私頁＋分流頁）改成 4 頁，先問他現在要做什麼，
 // 用最短的路帶他到第一件事——
-//   0. OnboardingIntentPage：她回我了／剛配對／還沒有對象，或「先逛逛」略過；
+//   0. OnboardingIntentPage：她回我了／剛配對／還沒有對象；
 //   1. OnboardingQuizTeaserPage：內建題庫的一題判讀，答完看解析（可「直接開始」）；
 //   2. OnboardingQuestionnairePage：目標最多 2 個、鏡像卡（可「略過」）；
 //   3. OnboardingFinishPage：登入後先做什麼、免費額度、AI 隱私一行＋看完整說明。
 // 「繼續」→ 寫暫存 → 登入頁；登入後 MainShell 的 OnboardingHandoffApplier 帶他去
 // 第 1 頁選的地方。右上「我有帳號」直接到登入、不寫暫存。
-// 換頁只用按鈕（不能滑）：第 1 頁要選了路徑才往下走。
+// 換頁只用按鈕（不能滑，2026-11-03 改版 D4 維持）：第 1 頁要選了路徑才往下走。
+// 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1、A3）：拿掉第 1 頁的「先逛逛」（不想選
+// 的人先選一條，第 2、3 頁都能跳過）；第 2 頁作答前底部不放灰色停用鍵，改一行提示。
 // 回退：沒有遠端開關（App 沒有遠端設定），要退回 9 頁版就 git revert 再出新版。
 // `onboarding_completed` 這個鍵不改名（改了會把已登入的舊用戶拉回 onboarding）。
 import 'dart:async';
@@ -52,6 +54,10 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const nextLabel = '下一步';
   static const finishLabel = '繼續';
 
+  /// 第 2 頁作答前底部的提示（D1）；選項掉在畫面下方看不到時換成 [quizScrollHint]。
+  static const quizHint = '選一個答案，就能繼續';
+  static const quizScrollHint = '往下看選項';
+
   /// 第 1 頁的路徑登入後要去哪。未登入時這串原樣存進暫存、登入後才 push。
   static String? routeForIntent(OnboardingIntent intent) => switch (intent) {
         // 建好對象卡直接到選截圖（第 10 步）。
@@ -59,6 +65,7 @@ class OnboardingScreen extends ConsumerStatefulWidget {
         OnboardingIntent.opener => '/opener',
         // guide=1：圖鑑落地出 Sydney 引導泡泡；免費帳號第一次進來就發首抽（第 1 步，決策 C）。
         OnboardingIntent.practice => '/practice-collection?guide=1',
+        // 4 頁版不再送 browse（2026-11-03 拿掉「先逛逛」）；值留給伺服器白名單與舊版 App。
         OnboardingIntent.browse => null,
       };
 
@@ -80,8 +87,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   // 2026-08-04 拍板：問卷只留練習目標。
   List<PracticeGoal> _goals = const [];
 
-  // 已經按了離開（繼續／先逛逛／我有帳號）：轉場期間再按不重複送。
+  // 已經按了離開（繼續／我有帳號）：轉場期間再按不重複送。
   bool _leaving = false;
+
+  // 第 2 頁下方還有沒捲到的內容：作答前的提示改成「往下看選項」。
+  bool _quizMoreBelow = false;
 
   FunnelTracker get _funnel => ref.read(funnelTrackerProvider);
 
@@ -151,26 +161,6 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     unawaited(
       _funnel.track('onboarding_quiz_answer', properties: {'correct': correct}),
     );
-  }
-
-  /// 「先逛逛」：不選路徑、略過整個 onboarding（每頁可逃生）。不寫暫存，
-  /// 登入後落在首頁。
-  Future<void> _browse() async {
-    if (_leaving) return;
-    _leaving = true;
-    unawaited(
-      _funnel.track(
-        'onboarding_intent',
-        properties: {'intent': OnboardingIntent.browse.wire},
-      ),
-    );
-    unawaited(
-      _funnel.track(
-        'onboarding_skip',
-        properties: {'page_index': _currentPage},
-      ),
-    );
-    await _markCompletedAndGo('/');
   }
 
   /// 「我有帳號」：直接到登入、不寫暫存。一定要先記成看過 onboarding：未登入
@@ -271,6 +261,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     return item.hasError || (item.hasValue && item.value == null);
   }
 
+  /// 第 2 頁捲動時記下方還有沒有內容（只看這一頁自己的直向捲動，不看外層 PageView）。
+  /// 留白不算：下方只剩底部留白時，選項其實都看得到。
+  bool _onQuizScrollMetrics(ScrollMetrics metrics, int depth) {
+    if (depth != 0 || metrics.axis != Axis.vertical) return false;
+    final moreBelow =
+        metrics.extentAfter > OnboardingQuizTeaserPage.bottomPadding;
+    if (moreBelow != _quizMoreBelow && mounted) {
+      setState(() => _quizMoreBelow = moreBelow);
+    }
+    return false;
+  }
+
   ({String label, VoidCallback? onPressed})? _bottomAction() =>
       switch (_currentPage) {
         OnboardingScreen.quizPage => (
@@ -345,14 +347,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       OnboardingIntentPage(
                         selected: _intent,
                         onSelect: _selectIntent,
-                        onBrowse: () {
-                          AppHaptics.light();
-                          unawaited(_browse());
-                        },
                       ),
-                      OnboardingQuizTeaserPage(
-                        selectedChoiceId: _quizChoiceId,
-                        onAnswer: _answerQuiz,
+                      NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (n) =>
+                            _onQuizScrollMetrics(n.metrics, n.depth),
+                        child: NotificationListener<ScrollUpdateNotification>(
+                          onNotification: (n) =>
+                              _onQuizScrollMetrics(n.metrics, n.depth),
+                          child: OnboardingQuizTeaserPage(
+                            selectedChoiceId: _quizChoiceId,
+                            onAnswer: _answerQuiz,
+                          ),
+                        ),
                       ),
                       OnboardingQuestionnairePage(
                         selectedGoals: _goals,
@@ -371,10 +377,26 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 if (bottom != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                    child: BrandPrimaryButton(
-                      label: bottom.label,
-                      onPressed: bottom.onPressed,
-                      verticalPadding: 16,
+                    // 作答前不放灰色停用鍵（D1）：一行提示，答完橘鍵淡入。
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.enter,
+                      switchInCurve: AppMotion.easeOut,
+                      switchOutCurve: AppMotion.easeOut,
+                      child: bottom.onPressed == null
+                          ? _BottomHint(
+                              key: const ValueKey('onboarding-bottom-hint'),
+                              label: _quizMoreBelow
+                                  ? OnboardingScreen.quizScrollHint
+                                  : OnboardingScreen.quizHint,
+                            )
+                          : BrandPrimaryButton(
+                              key: ValueKey(
+                                'onboarding-bottom-${bottom.label}',
+                              ),
+                              label: bottom.label,
+                              onPressed: bottom.onPressed,
+                              verticalPadding: 16,
+                            ),
                     ),
                   ),
               ],
@@ -382,6 +404,42 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 第 2 頁作答前的底部提示。底下墊一顆看不見、不能點、讀屏也念不到的同款按鈕，
+/// 讓提示列跟按鈕一樣高：換成按鈕時版面不跳，字級放大也一起長高，不會被固定高度
+/// 裁掉。
+class _BottomHint extends StatelessWidget {
+  const _BottomHint({super.key, required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        const Visibility(
+          visible: false,
+          maintainSize: true,
+          maintainAnimation: true,
+          maintainState: true,
+          child: BrandPrimaryButton(
+            label: OnboardingScreen.nextLabel,
+            onPressed: null,
+            verticalPadding: 16,
+          ),
+        ),
+        Text(
+          label,
+          textAlign: TextAlign.center,
+          style: AppTypography.bodyMedium.copyWith(
+            color: AppColors.onBackgroundSecondary.withValues(alpha: 0.75),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -55,7 +55,7 @@
 |---|---|---|
 | Splash 標語 | 你專屬的 AI 戀愛教練 | `splash_screen.dart` |
 | 登入頁副標 | 你的 AI 戀愛教練，從曖昧帶到約出來 | `login_screen.dart` |
-| Onboarding 第 1 頁（Sydney 自我介紹，2026-10-27 起） | 我是 Sydney，你的 AI 戀愛教練 | `onboarding_intent_page.dart` |
+| Onboarding 第 1 頁（Sydney 自我介紹，2026-10-27 起；2026-11-03 配合招手的圖加「嗨，」） | 嗨，我是 Sydney，你的 AI 戀愛教練 | `onboarding_intent_page.dart` |
 | Paywall 主標 | 完整教練帶路，把她約出來更有把握 | `paywall_screen.dart` |
 | 教練頁引導句 | （原本就對，未動）怎麼把聊天推進到約出來／想約她出來 | `global_coach_screen.dart` |
 
@@ -66,6 +66,10 @@
 每一個她……」隨功能介紹 6 頁一起拿掉。定位句不再出現在 onboarding，改由登入頁副標與付費頁
 （購買版的「不只教你回這句：它認得你聊的每一個她……」）承載；onboarding 只留第 1 頁 Sydney 的
 自我介紹用品類詞「戀愛教練」。
+
+2026-11-03 Onboarding 改版（Bruce 2026-11-02 實作報告 A2，Eric 同日「照他給我們的資料 我們直接
+接手處理」）：第 1 頁標題改成「你現在卡在哪一步？」，三張卡的副標改講結果；自我介紹配合 Sydney
+招手的大圖加「嗨，」，品類詞「戀愛教練」不變。
 
 ## 五、待辦（App 外）
 

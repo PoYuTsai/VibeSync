@@ -4,8 +4,9 @@
 //   - 顯示情境、題目、選項；作答前不洩漏對錯。
 //   - 點一個就定案：只展開選的那個選項的 feedback，加上整題 takeaway。
 //   - 對錯用 isCorrectChoice 判斷，不看位置（ADR #36：正解位置是打散的）。
-//   - 記 onboarding_quiz_answer {correct}；作答前「下一步」不能按。
+//   - 記 onboarding_quiz_answer {correct}；作答前底部是一行提示、沒有「下一步」。
 //   - 題庫讀不到或找不到這一題：一句說明，「下一步」照樣能按。
+//   - 2026-11-03 改版：情境拆成對話板的泡泡，讀屏整塊念完整的情境原文。
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,9 +33,11 @@ ChatQuizQuestion get _realQuestion =>
 Finder _choice(String choiceId) =>
     find.byKey(ValueKey('onboarding-quiz-choice-$choiceId'));
 
-BrandPrimaryButton _nextButton(WidgetTester tester) => tester.widget(
-      find.widgetWithText(BrandPrimaryButton, OnboardingScreen.nextLabel),
-    );
+/// 底部真的那顆「下一步」（作答前的提示列底下墊的那顆看不見，不算）。
+const _nextKey = ValueKey('onboarding-bottom-${OnboardingScreen.nextLabel}');
+
+BrandPrimaryButton _nextButton(WidgetTester tester) =>
+    tester.widget(find.byKey(_nextKey));
 
 /// 只有一題、正解放在第 [correctIndex] 個的小題庫（題號跟正式的一樣）。
 ChatQuizCatalog _fixtureCatalog({int correctIndex = 2}) => ChatQuizCatalog(
@@ -79,10 +82,19 @@ void main() {
     await OnboardingService.reset();
   });
 
-  testWidgets('用內建題庫那一題：情境、題目、選項、出處關號；作答前沒有解析、下一步不能按', (tester) async {
+  testWidgets('用內建題庫那一題：情境泡泡、題目、選項、出處關號；作答前沒有解析、底部是提示', (tester) async {
     await _pumpQuizPage(tester);
+    final semantics = tester.ensureSemantics();
 
-    expect(find.text(_realQuestion.scenario!), findsOneWidget);
+    // 情境逐句拆成泡泡：括號裡的情境是板子上方的小字。
+    expect(find.text('Tinder 配對後'), findsOneWidget);
+    expect(find.text('我看你自介寫喜歡潛水，最近一次去哪'), findsOneWidget);
+    expect(
+      find.text('綠島！！上個月剛去 超推，那天還遇到海龜你知道多難得嗎😭 你自己有在潛嗎'),
+      findsOneWidget,
+    );
+    // 讀屏整塊念完整的情境原文。
+    expect(find.bySemanticsLabel(_realQuestion.scenario!), findsOneWidget);
     expect(find.text(_realQuestion.question), findsOneWidget);
     for (final choice in _realQuestion.choices) {
       expect(find.text(choice.text), findsOneWidget);
@@ -92,7 +104,35 @@ void main() {
     expect(find.text(_realQuestion.takeaway), findsNothing);
     expect(find.text(kChatQuizCorrectLabel), findsNothing);
     expect(find.text(OnboardingQuizTeaserPage.bridgeLine), findsNothing);
-    expect(_nextButton(tester).onPressed, isNull);
+    expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
+    expect(find.byKey(_nextKey), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('情境拆不出對話（格式不同）：同一塊板子照舊顯示整段字', (tester) async {
+    final catalog = ChatQuizCatalog(
+      groups: [
+        buildTestChatQuizGroup(
+          levels: [
+            buildTestChatQuizLevel(
+              questions: [
+                buildTestChatQuizQuestion(
+                  id: kOnboardingQuizQuestionId,
+                  scenario: '朋友介紹認識，第一次私訊',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+    await _pumpQuizPage(tester, catalog: catalog);
+
+    expect(find.text('朋友介紹認識，第一次私訊'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('onboarding-quiz-transcript')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('答對：只展開選的那個的解析＋重點，標「正確 · 你的選擇」，記 correct=true', (tester) async {
