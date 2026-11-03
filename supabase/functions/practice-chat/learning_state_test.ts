@@ -47,8 +47,9 @@ Deno.test("applyLearningClassification rewards catching her latest emotion in th
   assert(result.reason.includes("接住"));
 });
 
-// 新手獎勵閘門（PR 2 修 D2；PR #88 擴大）：閘門不適用的呼叫端（Game、熱度
-// ≤40 的 easy）低壓 neutral 照舊 +1；套閘門後無正向證據夾到 0。
+// 新手獎勵閘門（PR 2 修 D2；PR #88 擴大；2026-11 起新手三種難度全套）：閘門之前
+// 的原始分數裡低壓 neutral 仍是 +1，閘門不適用的只剩 Game（有自己的閘門）與
+// standard（沒有分數）；套閘門後無正向證據夾到 0。
 Deno.test("low-pressure neutral replies stay +1 ungated but the challenge gate zeroes them", () => {
   const applyLearningClassification = requireFn("applyLearningClassification");
   const applyChallengeRewardGate = requireFn("applyChallengeRewardGate");
@@ -83,35 +84,23 @@ Deno.test("low-pressure neutral replies stay +1 ungated but the challenge gate z
   assertEquals(gated.familiarityDelta, 0);
 });
 
-// PR #88 A（Eric 2026-10-03 決定 1）：閘門適用範圍。easy 看這一輪開始前的熱度，
-// ≤40（frozen／cold 檔）不套；Game 與 standard 永遠不套（Game 有自己的閘門）。
-Deno.test("beginnerRewardGateActive covers challenge, normal and easy above heat 40 only", () => {
+// 閘門適用範圍：新手模式一律套，不分難度、不看熱度（2026-11 拿掉 easy 熱度
+// ≤40 的例外，取代 PR #88 決定 1 的 easy 部分）。Game 與 standard 永遠不套
+// （Game 有自己的閘門，standard 沒有分數）。easy 各熱度的實際分數鎖在
+// index_test.ts 的閘門表。
+Deno.test("beginnerRewardGateActive covers every beginner turn and never Game or standard", () => {
   const beginnerRewardGateActive = requireFn("beginnerRewardGateActive");
-  const cases: Array<
-    [string | undefined, string | undefined, number, boolean]
-  > = [
-    ["beginner", "challenge", 0, true],
-    ["beginner", "challenge", 100, true],
-    ["beginner", "normal", 0, true],
-    ["beginner", "normal", 100, true],
-    ["beginner", "easy", 0, false],
-    ["beginner", "easy", 40, false],
-    ["beginner", "easy", 40.4, false],
-    ["beginner", "easy", 41, true],
-    ["beginner", "easy", 100, true],
-    // 不認得的難度比照 normal（difficultyTuningFor 的預設）。
-    ["beginner", undefined, 10, true],
-    ["game", "easy", 60, false],
-    ["game", "normal", 60, false],
-    ["game", "challenge", 60, false],
-    ["standard", "normal", 60, false],
-    [undefined, "normal", 60, false],
+  const cases: Array<[string | undefined, boolean]> = [
+    ["beginner", true],
+    ["game", false],
+    ["standard", false],
+    [undefined, false],
   ];
-  for (const [practiceMode, difficulty, currentHeat, expected] of cases) {
+  for (const [practiceMode, expected] of cases) {
     assertEquals(
-      beginnerRewardGateActive({ practiceMode, difficulty, currentHeat }),
+      beginnerRewardGateActive({ practiceMode }),
       expected,
-      `${practiceMode}/${difficulty}@${currentHeat}`,
+      `${practiceMode}`,
     );
   }
 });

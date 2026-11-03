@@ -2734,9 +2734,9 @@ Deno.test("normal beginner neutral reply now stays flat without positive evidenc
   assertEquals(learningUpdateCalls(state)[0].params.p_familiarity_delta, 0);
 });
 
-// ── 新手獎勵閘門（PR 2 修 D2；PR #88 擴大）：沒有正向證據（caught／passed）
-// 的回合不得被動加分；負向照常放行。challenge、normal 一律套；easy 只在這一輪
-// 開始前熱度 > 40 時套；Game 走自己的閘門。
+// ── 新手獎勵閘門（PR 2 修 D2；PR #88、ADR #59 擴大）：沒有正向證據（caught／
+// passed）的回合不得被動加分；負向照常放行。新手三種難度一律套、不看熱度；
+// Game 走自己的閘門。
 Deno.test("challenge beginner neutral reply earns zero instead of a passive +1", async () => {
   const { response, json, state } = await run(
     {
@@ -2854,7 +2854,9 @@ Deno.test("challenge beginner protected exact hint no longer bypasses the reward
   assertEquals(learningUpdateCalls(state)[0].params.p_temperature_delta, 0);
 });
 
-Deno.test("easy beginner neutral reply on the same fixture still earns +1", async () => {
+// 2026-11：普通句不加分擴到 easy（取代 PR #88 決定 1 的 easy 熱度 ≤40 例外）：
+// 同一組 fixture 在 easy 也持平。
+Deno.test("easy beginner neutral reply on the same fixture now stays flat", async () => {
   const { response, json, state } = await run(
     {
       ledger: ledger({
@@ -2874,23 +2876,73 @@ Deno.test("easy beginner neutral reply on the same fixture still earns +1", asyn
   );
 
   assertEquals(response.status, 200);
-  assertEquals(json.temperature.score, 31);
-  assertEquals(json.temperature.delta, 1);
-  assertEquals(json.temperature.familiarityDelta, 1);
+  assertEquals(json.temperature.score, 30);
+  assertEquals(json.temperature.delta, 0);
+  assertEquals(json.temperature.familiarityDelta, 0);
   assertLearningFieldsAndNoDebug(json.temperature);
-  assertEquals(learningUpdateCalls(state)[0].params.p_temperature_delta, 1);
+  assertEquals(learningUpdateCalls(state)[0].params.p_temperature_delta, 0);
+  assertEquals(learningUpdateCalls(state)[0].params.p_familiarity_delta, 0);
 });
 
-// PR #88 A（Eric 2026-10-03 決定 1）：普通句持平的適用範圍表。easy 以這一輪
-// 開始前的熱度為準：≤40（偏冷）照舊 +1，41 以上持平；有正向證據的回合照常加分。
-Deno.test("beginner reward gate table: easy keeps +1 only at heat ≤40, normal and challenge stay flat", async () => {
+// 2026-11：照貼提示只保證不扣分（ADR #50 決定 2），easy 也要有正向證據才加分。
+Deno.test("easy beginner protected exact hint with a neutral classification stays flat", async () => {
+  const exactHint = "你剛剛說今天很累，是工作很多嗎？";
+  const { response, json, state } = await run(
+    {
+      ledger: ledger({
+        practice_mode: "beginner",
+        temperature_score: 30,
+        familiarity_score: 10,
+        hint_count: 1,
+      }),
+      deepSeekReplies: ["AI reply", CLASSIFIER_ALIGNED_NEUTRAL_MINOR],
+    },
+    chatBody({
+      practiceMode: "beginner",
+      difficulty: "easy",
+      temperatureScore: 30,
+      familiarityScore: 10,
+      appliedHintType: "steady",
+      appliedHintText: exactHint,
+      turns: [{ role: "user", text: exactHint }],
+    }),
+  );
+
+  assertEquals(response.status, 200);
+  assertEquals(json.temperature.score, 30);
+  assertEquals(json.temperature.delta, 0);
+  assertEquals(json.temperature.familiarityDelta, 0);
+  assertLearningFieldsAndNoDebug(json.temperature);
+  assertEquals(learningUpdateCalls(state)[0].params.p_temperature_delta, 0);
+  assertEquals(learningUpdateCalls(state)[0].params.p_familiarity_delta, 0);
+});
+
+// 普通句持平的適用範圍表（2026-11 起新手三種難度全套，取代 PR #88 決定 1 的
+// easy 熱度 ≤40 例外）：沒有正向證據的回合不分難度、不看熱度一律持平；
+// 有正向證據的回合照常加分。
+Deno.test("beginner reward gate table: neutral replies stay flat on every difficulty and heat, positive evidence still earns", async () => {
   const cases = [
+    {
+      difficulty: "easy",
+      heat: 0,
+      classifier: CLASSIFIER_NEUTRAL_MINOR,
+      delta: 0,
+      familiarityDelta: 0,
+    },
+    // 輕鬆的起點溫度：開場打招呼被判普通也持平。
+    {
+      difficulty: "easy",
+      heat: 35,
+      classifier: CLASSIFIER_NEUTRAL_MINOR,
+      delta: 0,
+      familiarityDelta: 0,
+    },
     {
       difficulty: "easy",
       heat: 40,
       classifier: CLASSIFIER_NEUTRAL_MINOR,
-      delta: 1,
-      familiarityDelta: 1,
+      delta: 0,
+      familiarityDelta: 0,
     },
     {
       difficulty: "easy",
@@ -2913,7 +2965,14 @@ Deno.test("beginner reward gate table: easy keeps +1 only at heat ≤40, normal 
       delta: 0,
       familiarityDelta: 0,
     },
-    // 正向證據不受閘門影響：easy 熱度 > 40 與 normal 的 caught 照常加分。
+    // 正向證據不受閘門影響：easy（低溫與高溫）與 normal 的 caught 照常加分。
+    {
+      difficulty: "easy",
+      heat: 35,
+      classifier: CLASSIFIER_CAUGHT_MEDIUM,
+      delta: 5,
+      familiarityDelta: 6,
+    },
     {
       difficulty: "easy",
       heat: 60,
@@ -2965,7 +3024,9 @@ Deno.test("beginner reward gate table: easy keeps +1 only at heat ≤40, normal 
   }
 });
 
-Deno.test("easy reward gate re-checks the heat threshold on the CAS retry snapshot", async () => {
+// CAS 重試路徑同樣套閘門：第一發以 38 判、重試以讀回的 45 再判，兩發都持平
+// （2026-11 前 38 那發是 +1）。
+Deno.test("easy reward gate stays flat on both the first write and the CAS retry snapshot", async () => {
   const { response, json, state } = await run(
     {
       ledger: ledger({
@@ -2997,9 +3058,10 @@ Deno.test("easy reward gate re-checks the heat threshold on the CAS retry snapsh
 
   assertEquals(response.status, 200);
   assertEquals(learningUpdateCalls(state).length, 2);
-  // 第一發以 38 判（≤40）：照舊 +1。
-  assertEquals(learningUpdateCalls(state)[0].params.p_temperature_delta, 1);
-  // 重試以讀回的 45 再判（> 40）：持平。
+  // 第一發以 38 判：持平。
+  assertEquals(learningUpdateCalls(state)[0].params.p_temperature_delta, 0);
+  assertEquals(learningUpdateCalls(state)[0].params.p_familiarity_delta, 0);
+  // 重試以讀回的 45 再判：一樣持平。
   assertEquals(
     learningUpdateCalls(state)[1].params.p_expected_temperature_score,
     45,

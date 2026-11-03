@@ -316,9 +316,9 @@ export interface TurnRecord {
   familiarityDelta: number | null;
   partnerMood: string;
   promptChars: number;
-  // 新手獎勵閘門（PR 2；PR #88 擴到 normal 與熱度 > 40 的 easy）：閘門適用的
-  // 輪次填是否真被夾到 0；不適用的輪次（Game、standard、熱度 ≤40 的 easy）
-  // 維持 null。欄位名沿用舊名，讓新舊 raw.json 可以直接對照。
+  // 新手獎勵閘門（PR 2；PR #88 擴到 normal；ADR #59 起新手三種難度全套）：閘門
+  // 適用的輪次填是否真被夾到 0；不適用的輪次（Game、standard）維持 null。
+  // 欄位名沿用舊名，讓新舊 raw.json 可以直接對照。
   challengeGateApplied: boolean | null;
 }
 
@@ -462,12 +462,8 @@ export async function runOneSession(args: {
       tuning,
     );
     // 新手獎勵閘門：適用範圍與 handler.ts 同一支 beginnerRewardGateActive
-    // （easy 看這一輪開始前的熱度；Game 有自己的閘門）。
-    const rewardGateActive = beginnerRewardGateActive({
-      practiceMode,
-      difficulty: args.difficulty,
-      currentHeat: temperature,
-    });
+    // （新手三種難度全套、不看熱度；Game 有自己的閘門）。
+    const rewardGateActive = beginnerRewardGateActive({ practiceMode });
     const gated = rewardGateActive
       ? applyChallengeRewardGate({
         judgement: rawJudgement,

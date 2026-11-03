@@ -233,12 +233,13 @@ Deno.test("新手獎勵閘門接進 bakeoff：challenge neutral 輪夾 0 並記 
     assertEquals(turn.familiarityDelta, 0);
   }
 
-  // easy 起點 35，6 輪 neutral 各 +1 一路到 40 都還 ≤40：不經過閘門，
-  // 欄位維持 null、+1 照舊（handler 同一支 beginnerRewardGateActive）。
+  // 2026-11 起 easy 也套閘門、不再看熱度（取代 PR #88 的 easy ≤40 例外）：
+  // neutral 輪跟 normal 一樣夾 0（handler 同一支 beginnerRewardGateActive）。
   const easy = await runFake("minimal", { difficulty: "easy" });
   for (const turn of easy.record.turns) {
-    assertEquals(turn.challengeGateApplied, null);
-    assertEquals(turn.heatDelta, 1);
+    assertEquals(turn.challengeGateApplied, true);
+    assertEquals(turn.heatDelta, 0);
+    assertEquals(turn.familiarityDelta, 0);
   }
 });
 
