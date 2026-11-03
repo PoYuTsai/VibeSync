@@ -8,7 +8,7 @@
 
 | Migration | 用途 |
 |---|---|
-| `20261103160000_practice_draw_essential_extra.sql` | 抽卡額度改版第二刀：扣費紀錄 CHECK 放寬成 (0, 5, 20)；claim RPC 多 `p_extra_limit`（每窗加抽上限）、回傳 `paid_extra_used`（Supabase MCP／目標式套用，只套這一支；先於 Edge） |
+| `20261103160000_practice_draw_essential_extra.sql` | 抽卡額度改版第二刀：扣費紀錄 CHECK 放寬成 (0, 5, 20)；claim RPC 多 `p_extra_limit`（每窗加抽上限）、回傳 `paid_extra_used`。**待 Eric 授權、待正式套用**（只套這一支、單一交易、先於 Edge；套完補套用時間與驗證結果） |
 
 ## 2026-08-22 → 2026-09-02（13 支）
 

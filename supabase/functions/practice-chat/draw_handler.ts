@@ -229,14 +229,15 @@ export async function handleDrawProfile(
   // 路徑會不問就送出、伺服器直接扣。圖鑑集滿（池抽滿降級）不開放付費加抽（D5：
   // 20 則換一張重複的人不划算），免費翻牌照舊可以抽重複。
   const tierAllowsPaidExtra = extraPolicy !== null && !dedupFallbackUsed;
-  // 同意要綁價格（預審 P2-2）：App 帶確認窗上寫的價格，跟現價不同就當沒同意——免費用完時
-  // 下面轉成 409 附新價格，App 重問，不會「畫面寫 5 則、實際扣 20 則」。舊 App 只帶布林、
-  // 沒帶價格，照舊接受（殘餘風險見 ADR #60）。
-  const consentMatchesPrice = request.confirmPaidExtraCost === undefined ||
-    request.confirmPaidExtraCost === extraPolicy?.costMessages;
+  // 同意要綁價格（預審 P2-2、主審第 1 輪 P1）：App 帶確認窗上寫的價格，跟現價不同就當
+  // 沒同意——免費用完時下面轉成 409 附新價格，App 重問。舊 App 只帶同意、沒帶價格：不知道
+  // 它的確認窗寫幾則（第一刀寫 5 則），一律不准新的加抽，回 429 請他更新 App。同一個
+  // requestId 的回放在 RPC 裡先於扣費判斷，照舊拿得回已經扣過的那一張。
+  const legacyConsent = request.confirmPaidExtra === true &&
+    request.confirmPaidExtraCost === undefined;
   const allowPaidExtra = tierAllowsPaidExtra &&
     request.confirmPaidExtra === true &&
-    consentMatchesPrice;
+    request.confirmPaidExtraCost === extraPolicy?.costMessages;
 
   // ── 4. 選候選 + 呼叫 RPC（撞號重抽，最多 3 次）─────────────────────────
   // catalogSize（client 宣告的 catalog 人數）只影響「新抽」的候選切池，刻意不進
@@ -289,6 +290,7 @@ export async function handleDrawProfile(
         extraPolicy,
         dedupFallbackUsed: dedupFallbackUsed || duplicateRetry,
         paidUsedInWindow,
+        legacyConsent,
         sub,
         limits,
         nextResetAt: window.nextResetAt,
@@ -633,6 +635,8 @@ function mapDrawRpcError(
     dedupFallbackUsed: boolean;
     /** 本窗已扣費加抽幾次。 */
     paidUsedInWindow: number;
+    /** 舊 App 帶了同意、沒帶確認窗上的價格。 */
+    legacyConsent: boolean;
     sub: SubscriptionRow;
     limits: { monthly: number; daily: number };
     nextResetAt: string;
@@ -663,7 +667,25 @@ function mapDrawRpcError(
     if (ctx.dedupFallbackUsed || ctx.paidUsedInWindow >= policy.perWindow) {
       return drawUsedUpResult(ctx);
     }
-    // 3. 能加抽、但這次沒帶同意（舊 App、App 不知道剩幾次）→ 409 帶加抽價與剩幾次，App
+    // 3. 舊 App 帶了同意、沒帶價格：它的確認窗可能寫舊價（第一刀寫 5 則），不能照 20 則扣，
+    //    也不回 409（舊 App 收到 409 會再問一次、又不帶價格，繞不出來）。回 429 請他更新；
+    //    舊 App 收到 429 只顯示這句、不開付費頁、不重送。
+    if (ctx.legacyConsent) {
+      return {
+        status: 429,
+        body: {
+          error: "practice_draw_update_required",
+          message: "要多翻一位，請先更新到最新版 App。",
+          draw: {
+            freeAllowance: ctx.freeAllowance,
+            freeUsed: ctx.freeAllowance,
+            freeRemaining: 0,
+            nextResetAt: ctx.nextResetAt,
+          },
+        },
+      };
+    }
+    // 4. 能加抽、但這次沒帶同意（App 不知道剩幾次）或價格不對 → 409 帶加抽價與剩幾次，App
     //    收到就跳扣額度確認窗；舊 App 會顯示一般的翻牌失敗（D12）。
     return {
       status: 409,

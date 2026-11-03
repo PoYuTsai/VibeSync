@@ -190,8 +190,13 @@ echo "$R" | grep -q PRACTICE_DRAW_EXTRA_LIMIT_REACHED && [ "$(used $U6)" = "5" ]
   && ok "T11 套用前的 5 則加抽算進上限" || { bad "T11"; echo "$R"; }
 
 # ── T12：SR 限定翻牌券不佔免費、也不算加抽 ──
-$P -c "insert into public.practice_sr_draw_tickets (user_id,tier_at_grant) values ('$U8','essential');" >/dev/null
-$P -c "select public.claim_practice_sr_ticket_draw('$U8','k0','practice_girl_050','$W1','essential');" >/dev/null 2>&1
+$PS -c "insert into public.practice_sr_draw_tickets (user_id,tier_at_grant) values ('$U8','essential');" >/dev/null \
+  || { bad "T12 建券失敗"; exit 1; }
+RS=$($PS -c "select public.claim_practice_sr_ticket_draw('$U8','k0','practice_girl_050','$W1','essential');" 2>&1) \
+  || { bad "T12 券抽失敗"; echo "$RS"; exit 1; }
+CONS=$($P -c "select consumed_at is not null from practice_sr_draw_tickets where user_id='$U8'")
+SRC=$($P -c "select count(*) from practice_profile_draw_events where user_id='$U8' and bonus_source='subscription_sr'")
+[ "$CONS" = "t" ] && [ "$SRC" = "1" ] && ok "T12 券抽成功：券已消耗、有一筆 subscription_sr 事件" || { bad "T12 券抽前置"; echo "$RS"; }
 R1=$(claim $U8 k1 practice_girl_001 $W1 2 20 true true 1)
 R2=$(claim $U8 k2 practice_girl_002 $W1 2 20 true true 1)
 [ "$(jget "$R1" cost_messages)$(jget "$R2" cost_messages)" = "00" ] && [ "$(jget "$R2" paid_extra_used)" = "0" ] \
