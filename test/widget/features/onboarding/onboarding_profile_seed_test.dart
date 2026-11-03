@@ -10,11 +10,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
-import 'package:vibesync/features/onboarding/data/onboarding_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
-import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/user_profile/data/repositories/user_profile_repository.dart';
 import 'package:vibesync/features/user_profile/domain/entities/user_profile.dart';
 
@@ -60,11 +58,7 @@ Future<void> _walkToFinish(
     profileRepository: repo,
   );
   await chooseIntent(tester, intent);
-  final question = _catalog.findQuestion(kOnboardingQuizQuestionId)!;
-  await tester.tap(
-    find.byKey(ValueKey('onboarding-quiz-choice-${question.choices.first.id}')),
-  );
-  await tester.pumpAndSettle();
+  await answerOnboardingQuiz(tester, _catalog);
   await tapLabel(tester, OnboardingScreen.nextLabel);
   for (final goal in goals) {
     await tester.tap(find.byKey(ValueKey('onboarding-goal-${goal.name}')));
@@ -151,20 +145,5 @@ void main() {
     expect(find.text(openerStubText), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('onboarding_completed'), isTrue);
-  });
-
-  testWidgets('「先逛逛」→ 不種任何種子，落在首頁', (tester) async {
-    final repo = _FakeRepo();
-    await pumpOnboardingApp(
-      tester,
-      catalog: _catalog,
-      signedInUid: _uid,
-      profileRepository: repo,
-    );
-
-    await tapLabel(tester, OnboardingIntentPage.browseLabel);
-
-    expect(find.text(mainShellStubText), findsOneWidget);
-    expect(repo.saveCount, 0);
   });
 }

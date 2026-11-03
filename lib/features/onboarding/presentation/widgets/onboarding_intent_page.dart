@@ -1,9 +1,10 @@
 // lib/features/onboarding/presentation/widgets/onboarding_intent_page.dart
 //
-// onboarding 轉換第 12 步第 1 頁：「你現在最想先搞定哪一件？」三選一，決定登入後
-// 先帶他去哪裡（她回我了→選截圖、剛配對→開場救星、還沒有對象→練習室）。
-// 「先逛逛」＝略過整個 onboarding（每頁可逃生，2026-07-06 設計）。右上「我有帳號」
-// 在 OnboardingScreen 的頂列，不在本頁。
+// onboarding 第 1 頁「你現在卡在哪一步？」三選一，決定登入後先帶他去哪裡（她回我了→
+// 選截圖、剛配對→開場救星、還沒有對象→練習室）。
+// 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1–A3）：上方 Sydney 招手大圖、自我介紹
+// 與標題置中、三張卡左邊加圓章、副標改講結果；拿掉「先逛逛」，不想選的人先選一條，
+// 第 2、3 頁都能跳過。右上「我有帳號」在 OnboardingScreen 的頂列，不在本頁。
 // Controlled widget：選了哪一個存在 OnboardingScreen，本頁只負責畫與回報。
 import 'package:flutter/material.dart';
 
@@ -11,118 +12,170 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
+import '../../../partner/presentation/widgets/home_coach_presence.dart';
 import '../../domain/onboarding_intent.dart';
+import 'onboarding_stage.dart';
+import 'onboarding_visuals.dart';
 
 class OnboardingIntentPage extends StatelessWidget {
   const OnboardingIntentPage({
     super.key,
     required this.selected,
     required this.onSelect,
-    required this.onBrowse,
   });
 
   /// 上次選的路徑（按上一頁回來時標出來）；還沒選是 null。
   final OnboardingIntent? selected;
   final ValueChanged<OnboardingIntent> onSelect;
 
-  /// 「先逛逛」。
-  final VoidCallback onBrowse;
+  static const title = '你現在卡在哪一步？';
 
-  static const title = '你現在最想先搞定哪一件？';
-  static const browseLabel = '先逛逛';
+  /// Sydney 自我介紹：配合招手的圖加「嗨，」；品類詞照 docs/positioning.md 用
+  /// 「戀愛教練」。
+  static const introLine = '嗨，我是 Sydney，你的 AI 戀愛教練';
 
-  /// 三條路徑的字：標題講他現在的處境，小字講按下去會做什麼。
+  /// 三條路徑的字：標題講他現在卡住的那一步，小字講結果、不講功能。[icon] 是 null
+  /// 的那張用百位女孩拼貼當圓章。
   static const options = <({
     OnboardingIntent intent,
     String title,
     String subtitle,
+    IconData? icon,
   })>[
     (
       intent: OnboardingIntent.analyze,
       title: '她回我了，不知道怎麼接',
-      subtitle: '丟對話截圖，先看她現在的燈號',
+      // 「再出手」涵蓋該回、先別回、收尾，不承諾每次都給回覆卡。
+      subtitle: '丟對話截圖，看她亮什麼燈再出手',
+      icon: Icons.chat_bubble_outline,
     ),
     (
       intent: OnboardingIntent.opener,
-      title: '剛配對，還沒開口',
-      subtitle: '丟她的自介截圖，給你幾句開場',
+      title: '剛配對，不知道怎麼開口',
+      subtitle: '丟她的自介截圖，第一句就不冷場',
+      icon: Icons.waving_hand_outlined,
     ),
     (
       intent: OnboardingIntent.practice,
       title: '還沒有對象，想先練',
-      // 「練習夥伴」對齊練習室落地頁 Sydney 泡泡的說法。
-      subtitle: '先抽一位練習夥伴，練一輪',
+      // 沿用舊版練習頁的「百位風格各異的女孩」；「抽一位」對上登入後的翻牌。
+      subtitle: '百位風格各異的女孩，抽一位陪你練',
+      icon: null,
     ),
   ];
 
+  /// 大圖以外的內容大約多高（自我介紹、標題、三張卡、留白）。
+  static const double contentReserve = 390;
+
+  /// 拿掉「先逛逛」後多出空間，Sydney 上限放到 260（舊版 240）。
+  static const double heroMax = 260;
+
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const _SydneyIntro(),
-          const SizedBox(height: 16),
-          Text(
-            title,
-            style: AppTypography.headlineMedium.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w800,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final hero = OnboardingStage.heroHeightOf(
+          context,
+          viewportHeight: constraints.maxHeight,
+          contentReserve: contentReserve,
+          max: heroMax,
+        );
+        final staged = hero > 0;
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (staged) ...[
+                    OnboardingSydneyHero(
+                      pose: HomeCoachPose.greeting,
+                      height: hero,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      introLine,
+                      textAlign: TextAlign.center,
+                      style: AppTypography.bodyMedium.copyWith(
+                        color: AppColors.onBackgroundSecondary,
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 8),
+                    const _SydneyIntro(),
+                  ],
+                  const SizedBox(height: 16),
+                  Text(
+                    title,
+                    textAlign: staged ? TextAlign.center : TextAlign.start,
+                    style: AppTypography.headlineMedium.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  for (final (index, option) in options.indexed) ...[
+                    if (index > 0) const SizedBox(height: 12),
+                    _IntentOption(
+                      key: ValueKey('onboarding-intent-${option.intent.wire}'),
+                      title: option.title,
+                      subtitle: option.subtitle,
+                      icon: option.icon,
+                      selected: selected == option.intent,
+                      onTap: () => onSelect(option.intent),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 24),
-          for (final (index, option) in options.indexed) ...[
-            if (index > 0) const SizedBox(height: 12),
-            _IntentOption(
-              key: ValueKey('onboarding-intent-${option.intent.wire}'),
-              title: option.title,
-              subtitle: option.subtitle,
-              selected: selected == option.intent,
-              onTap: () => onSelect(option.intent),
-            ),
-          ],
-          const SizedBox(height: 16),
-          Center(
-            child: TextButton(
-              onPressed: onBrowse,
-              style: TextButton.styleFrom(
-                foregroundColor: AppColors.ctaStart,
-                minimumSize: const Size(88, 44),
-              ),
-              child: Text(
-                browseLabel,
-                style: AppTypography.bodyMedium.copyWith(
-                  color: AppColors.ctaStart,
-                  fontWeight: FontWeight.w700,
-                  decoration: TextDecoration.underline,
-                  decorationColor: AppColors.ctaStart,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
 
-/// Sydney 小頭像＋一句自我介紹：第一印象用品牌教練（2026-08-01 轉化診斷），
-/// 類別詞照 docs/positioning.md 用「戀愛教練」。
+/// 系統字級放大（大於 1.15 倍）時句子會折行：改在第 [atComma] 個逗號後主動換行，
+/// 免得斷在詞的中間（例如「再／出手」）或第二行只剩一個字。沒放大、或逗號不夠就
+/// 原樣回傳。讀屏要念原句，呼叫端自己帶。
+@visibleForTesting
+String breakAtCommaWhenEnlarged(
+  String text, {
+  required double textScale,
+  int atComma = 1,
+}) {
+  if (textScale <= OnboardingStage.maxTextScaleForHero) return text;
+  var index = -1;
+  for (var i = 0; i < atComma; i++) {
+    index = text.indexOf('，', index + 1);
+    if (index < 0) return text;
+  }
+  return '${text.substring(0, index + 1)}\n${text.substring(index + 1)}';
+}
+
+/// 放不下大圖時（字級放大或畫面太矮）的自我介紹：Sydney 小頭像＋一句話，第一印象
+/// 用品牌教練（2026-08-01 轉化診斷）。
 class _SydneyIntro extends StatelessWidget {
   const _SydneyIntro();
 
-  static const line = '我是 Sydney，你的 AI 戀愛教練';
-
   @override
   Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
     return Row(
       children: [
         const _SydneyAvatar(),
         const SizedBox(width: 12),
         Expanded(
           child: Text(
-            line,
+            breakAtCommaWhenEnlarged(
+              OnboardingIntentPage.introLine,
+              textScale: textScale,
+              atComma: 2,
+            ),
+            semanticsLabel: OnboardingIntentPage.introLine,
             style: AppTypography.bodyMedium.copyWith(
               color: AppColors.onBackgroundSecondary,
             ),
@@ -168,24 +221,33 @@ class _SydneyAvatar extends StatelessWidget {
   }
 }
 
-/// 一條路徑：整張可點。選過的那張用橘框標出來（按上一頁回來時看得到）。
+/// 一條路徑：整張可點，左邊 48pt 圓章。選過的那張用橘框標出來（按上一頁回來時
+/// 看得到）。圓章不進讀屏，讀屏只念標題與副標的原句。
 class _IntentOption extends StatelessWidget {
   const _IntentOption({
     super.key,
     required this.title,
     required this.subtitle,
+    required this.icon,
     required this.selected,
     required this.onTap,
   });
 
+  static const double badgeSize = 48;
+
   final String title;
   final String subtitle;
+
+  /// null＝用百位女孩拼貼當圓章。
+  final IconData? icon;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(22);
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final icon = this.icon;
     // 裡面的 InkWell 被 excludeSemantics 排掉了，讀屏的點擊要接在這一層（主審 r1 P2）。
     return Semantics(
       button: true,
@@ -218,12 +280,31 @@ class _IntentOption extends StatelessWidget {
               ),
               child: Row(
                 children: [
+                  if (icon == null)
+                    const OnboardingPracticeCollage(
+                      key: ValueKey('onboarding-intent-practice-collage'),
+                      size: badgeSize,
+                      grid: 3,
+                      dim: 0.55,
+                      iconSize: 22,
+                    )
+                  else
+                    Container(
+                      width: badgeSize,
+                      height: badgeSize,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AppColors.ctaStart.withValues(alpha: 0.14),
+                      ),
+                      child: Icon(icon, size: 22, color: AppColors.ctaStart),
+                    ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          title,
+                          breakAtCommaWhenEnlarged(title, textScale: textScale),
                           style: AppTypography.titleMedium.copyWith(
                             color: Colors.white,
                             fontWeight: FontWeight.w800,
@@ -231,7 +312,10 @@ class _IntentOption extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          subtitle,
+                          breakAtCommaWhenEnlarged(
+                            subtitle,
+                            textScale: textScale,
+                          ),
                           style: AppTypography.bodySmall.copyWith(
                             color: AppColors.onBackgroundSecondary
                                 .withValues(alpha: 0.82),

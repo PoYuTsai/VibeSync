@@ -146,7 +146,8 @@ void main() {
       intent: OnboardingIntent.analyze,
       route: '/partner/new?next=screenshot',
       goalNames: const [],
-      quizCorrect: true,
+      quizAnswered: 5,
+      quizCorrectCount: 4,
     );
     final tracker = _FlushSpyTracker();
 
@@ -168,7 +169,8 @@ void main() {
       intent: OnboardingIntent.practice,
       route: '/practice-collection?guide=1',
       goalNames: const ['humorousReply', 'softInvite'],
-      quizCorrect: false,
+      quizAnswered: 5,
+      quizCorrectCount: 0,
     );
     final repo = _FakeRepo();
 
@@ -202,7 +204,8 @@ void main() {
       intent: OnboardingIntent.opener,
       route: '/opener',
       goalNames: const ['softInvite'],
-      quizCorrect: null,
+      quizAnswered: 0,
+      quizCorrectCount: 0,
     );
     final repo = _FakeRepo()
       ..byOwner[_uid] = UserProfile.create(
@@ -223,7 +226,8 @@ void main() {
       intent: OnboardingIntent.opener,
       route: '/opener',
       goalNames: const ['softInvite'],
-      quizCorrect: true,
+      quizAnswered: 5,
+      quizCorrectCount: 4,
     );
     final repo = _FakeRepo()..throwOnSave = true;
 
@@ -238,7 +242,8 @@ void main() {
       intent: OnboardingIntent.analyze,
       route: '/partner/new?next=screenshot',
       goalNames: const ['retiredGoal', 'buildCloseness'],
-      quizCorrect: true,
+      quizAnswered: 5,
+      quizCorrectCount: 4,
     );
     final repo = _FakeRepo();
 
@@ -252,7 +257,8 @@ void main() {
       intent: OnboardingIntent.analyze,
       route: '/partner/new?next=screenshot',
       goalNames: const ['softInvite'],
-      quizCorrect: true,
+      quizAnswered: 5,
+      quizCorrectCount: 4,
       now: DateTime.now().subtract(const Duration(days: 8)),
     );
     final repo = _FakeRepo();
