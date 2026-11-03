@@ -1227,6 +1227,28 @@ Deno.test("draw：帶合法 currentProfileId / visiblePracticeThreadId → 保�
   assertEquals(r.visiblePracticeThreadId, "local-thread-9");
 });
 
+Deno.test("draw：confirmPaidExtraCost 只認 1..1000 的整數，其他值當沒帶、也不回 400（第二刀預審 P2-2）", () => {
+  for (const value of [1, 20, 1000]) {
+    const r = validateDrawRequest({
+      mode: "draw_profile",
+      requestId: "req-1",
+      confirmPaidExtra: true,
+      confirmPaidExtraCost: value,
+    });
+    assertEquals(r.confirmPaidExtraCost, value);
+  }
+  for (const value of [0, -5, 1001, 20.5, "20", null, true]) {
+    const r = validateDrawRequest({
+      mode: "draw_profile",
+      requestId: "req-1",
+      confirmPaidExtra: true,
+      confirmPaidExtraCost: value,
+    });
+    assertEquals(r.confirmPaidExtraCost, undefined, String(value));
+    assertEquals(r.confirmPaidExtra, true);
+  }
+});
+
 Deno.test("draw：confirmPaidExtra 只認 true，其他值當沒帶、也不回 400（抽卡額度改版 D12）", () => {
   const yes = validateDrawRequest({
     mode: "draw_profile",

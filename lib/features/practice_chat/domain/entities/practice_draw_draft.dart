@@ -26,6 +26,9 @@ class PracticeDrawDraft {
   final int freeRemaining;
   final int extraCostMessages;
 
+  /// 今天還能扣額度加抽幾次（抽卡額度改版第二刀）；舊草稿沒有是 null（不知道）。
+  final int? extraRemaining;
+
   final PracticeLearningMode learningMode;
   final int? temperatureScore;
   final int? familiarityScore;
@@ -46,6 +49,7 @@ class PracticeDrawDraft {
     required this.freeUsed,
     required this.freeRemaining,
     required this.extraCostMessages,
+    this.extraRemaining,
     this.learningMode = PracticeLearningMode.standard,
     this.temperatureScore,
     this.familiarityScore,
@@ -74,6 +78,7 @@ class PracticeDrawDraft {
       freeUsed: freeUsed,
       freeRemaining: freeRemaining,
       extraCostMessages: extraCostMessages,
+      extraRemaining: extraRemaining,
       learningMode: learningMode ?? this.learningMode,
       temperatureScore: identical(temperatureScore, _draftSentinel)
           ? this.temperatureScore
@@ -101,6 +106,7 @@ class PracticeDrawDraft {
         'freeUsed': freeUsed,
         'freeRemaining': freeRemaining,
         'extraCostMessages': extraCostMessages,
+        if (extraRemaining != null) 'extraRemaining': extraRemaining,
         'learningMode': learningMode.wireName,
         'temperatureScore': temperatureScore,
         'familiarityScore': familiarityScore,
@@ -125,6 +131,7 @@ class PracticeDrawDraft {
       freeUsed: (json['freeUsed'] as num?)?.toInt() ?? 0,
       freeRemaining: (json['freeRemaining'] as num?)?.toInt() ?? 0,
       extraCostMessages: (json['extraCostMessages'] as num?)?.toInt() ?? 0,
+      extraRemaining: (json['extraRemaining'] as num?)?.toInt(),
       learningMode: learningMode,
       temperatureScore: learningMode.usesAssistedLearning
           ? (json['temperatureScore'] as num?)?.toInt()

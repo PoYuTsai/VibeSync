@@ -212,6 +212,7 @@ class _GrantRaceController extends PracticeChatController {
   Future<void> drawNewPracticeGirl({
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) async {
     drawCalls++;
     lastDrawConfirmPaidExtra = confirmPaidExtra;
@@ -242,6 +243,7 @@ class _DrawSpyController extends _SeededPracticeChatController {
   String? lastLockMessage;
   bool? lastDrawSrTicket;
   bool? lastDrawConfirmPaidExtra;
+  int? lastDrawConfirmPaidExtraCost;
 
   /// 模擬上一次翻牌沒拿到結果、還能用同一個 requestId 重送。
   bool resumableDraw = false;
@@ -253,10 +255,12 @@ class _DrawSpyController extends _SeededPracticeChatController {
   Future<void> drawNewPracticeGirl({
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) async {
     drawCalls++;
     lastDrawSrTicket = srTicket;
     lastDrawConfirmPaidExtra = confirmPaidExtra;
+    lastDrawConfirmPaidExtraCost = confirmPaidExtraCost;
   }
 
   @override
@@ -1233,6 +1237,8 @@ void main() {
       expect(controller.drawCalls, 1);
       // 按了寫明扣額度的確認窗才帶同意，伺服器才會扣（抽卡額度改版 D12）。
       expect(controller.lastDrawConfirmPaidExtra, true);
+      // 同意綁確認窗上寫的價格（第二刀預審 P2-2）。
+      expect(controller.lastDrawConfirmPaidExtraCost, 20);
       expect(find.byType(AlertDialog), findsNothing);
     });
 
@@ -2027,8 +2033,7 @@ void main() {
         expect(find.text(_drawUsedUpTopTier), findsOneWidget);
       });
 
-      testWidgets(
-          '集滿的確認窗開著時升成 Essential、補水已經回來剩 0 次：按「仍要翻牌」照舊送出、不帶同意（伺服器回用完、不扣）',
+      testWidgets('集滿的確認窗開著時升成 Essential、補水已經回來剩 0 次：按「仍要翻牌」不送注定被擋的請求，只提示用完',
           (tester) async {
         final statusApi = _StatusApi()
           ..freeAllowance = 1
@@ -2069,10 +2074,9 @@ void main() {
         await tester.tap(find.byKey(confirmKey));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(controller.drawCalls, 1);
-        expect(controller.lastDrawConfirmPaidExtra, false,
-            reason: '剛才只同意了重複，沒同意扣額度');
+        expect(controller.drawCalls, 0, reason: '集滿又沒免費次數：不送');
         expect(find.textContaining(chargeLine), findsNothing);
+        expect(find.text(_drawUsedUpTopTier), findsOneWidget);
       });
     });
 
@@ -2220,6 +2224,58 @@ void main() {
         expect(tester.takeException(), isNull, reason: paid.name);
       });
     }
+
+    // 第二刀預審 P2-1：從進行中的練習還原（加抽價不知道）、補水沒回來，伺服器回了「用完」，
+    // 再按一次不能被送進付費頁。
+    testWidgets('加抽價不知道、伺服器剛回用完：再按只提示伺服器那句，不開付費頁、不送', (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0).copyWith(
+          drawExtraRemaining: 0,
+          drawQuotaExceeded: true,
+          errorMessage: '今天的翻牌用完了，每天中午 12 點恢復。',
+          drawNextResetAt: '2999-01-01T04:00:00.000Z',
+        ),
+      );
+      await pumpApp(
+        tester,
+        collectionRouterApp(
+          controller: controller,
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
+      expect(controller.drawCalls, 0);
+      expect(controller.lockQuotaCalls, 1);
+      expect(find.text('今天的翻牌用完了，每天中午 12 點恢復。'), findsOneWidget);
+    });
+
+    testWidgets('加抽價不知道、免費已知用完：不在本機擋（不開付費頁），送出不帶同意、交給伺服器', (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0)
+            .copyWith(drawNextResetAt: '2999-01-01T04:00:00.000Z'),
+      );
+      await pumpApp(
+        tester,
+        collectionRouterApp(
+          controller: controller,
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(const ValueKey('paywall-stub')), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, false);
+    });
 
     testWidgets('Essential 今天的加抽也用完：換一位只提示每天中午 12 點恢復，不開付費頁、不送（D10）',
         (tester) async {

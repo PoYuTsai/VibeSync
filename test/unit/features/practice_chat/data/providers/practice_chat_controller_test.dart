@@ -111,6 +111,7 @@ class _FakeApi extends PracticeChatApiService {
   String? lastDrawVisibleThreadId;
   bool? lastDrawSrTicket;
   bool lastDrawConfirmPaidExtra = false;
+  int? lastDrawConfirmPaidExtraCost;
   final List<String> drawRequestIds = [];
 
   @override
@@ -227,6 +228,7 @@ class _FakeApi extends PracticeChatApiService {
     String? visiblePracticeThreadId,
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) {
     drawCallCount++;
     lastDrawRequestId = requestId;
@@ -234,6 +236,7 @@ class _FakeApi extends PracticeChatApiService {
     lastDrawVisibleThreadId = visiblePracticeThreadId;
     lastDrawSrTicket = srTicket;
     lastDrawConfirmPaidExtra = confirmPaidExtra;
+    lastDrawConfirmPaidExtraCost = confirmPaidExtraCost;
     drawRequestIds.add(requestId);
     return drawHandler!(currentProfileId: currentProfileId);
   }
@@ -965,6 +968,12 @@ void main() {
 
       await c.drawNewPracticeGirl(confirmPaidExtra: true);
       expect(api.lastDrawConfirmPaidExtra, true);
+
+      await c.drawNewPracticeGirl(
+        confirmPaidExtra: true,
+        confirmPaidExtraCost: 20,
+      );
+      expect(api.lastDrawConfirmPaidExtraCost, 20);
     });
 
     test('409 先確認 → drawConfirmRequired、寫回額度與加抽價、保留原狀態、不出錯誤訊息、rotate id',

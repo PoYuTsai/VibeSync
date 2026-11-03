@@ -66,8 +66,9 @@ claim_old $U6 pre2 practice_girl_002 $W1 2 5 true >/dev/null
 R=$(claim_old $U6 pre3 practice_girl_003 $W1 2 5 true)
 [ "$(jget "$R" cost_messages)" = "5" ] && ok "T0 套用前舊函式扣 5 則" || { bad "T0 pre"; echo "$R"; }
 
-$PS -f "$REPO/supabase/migrations/20261103160000_practice_draw_essential_extra.sql" >/dev/null \
-  && ok "M 新 migration 套用成功" || { bad "M 套用失敗"; exit 1; }
+# 整支包在一個交易裡套（正式環境的套用方式也要是單一交易：中途失敗就整支回滾）。
+$PS --single-transaction -f "$REPO/supabase/migrations/20261103160000_practice_draw_essential_extra.sql" >/dev/null \
+  && ok "M 新 migration 單一交易套用成功" || { bad "M 套用失敗"; exit 1; }
 
 # ── T0：schema 與權限 ──
 DEF=$($P -c "select pg_get_constraintdef(oid) from pg_constraint where conrelid='public.practice_profile_draw_events'::regclass and conname='practice_profile_draw_events_cost_messages_check'")
@@ -205,8 +206,8 @@ R=$($P -c "select public.get_practice_draw_status('$U1','$W1',2);" 2>&1)
 [ "$(jget "$R" free_used)" = "2" ] && [ "$(jget "$R" free_remaining)" = "0" ] \
   && ok "T14 get_practice_draw_status 照常（免費 2/2 用完）" || { bad "T14"; echo "$R"; }
 
-# ── T15：重複套用會在第一步失敗、什麼都不改（不會誤套第二次）──
-R=$($PS -f "$REPO/supabase/migrations/20261103160000_practice_draw_essential_extra.sql" 2>&1)
+# ── T15：重複套用會在第一步失敗、整支回滾、什麼都不改（不會誤套第二次）──
+R=$($PS --single-transaction -f "$REPO/supabase/migrations/20261103160000_practice_draw_essential_extra.sql" 2>&1)
 N=$($P -c "select count(*) from pg_proc where proname='claim_practice_profile_draw'")
 DEF=$($P -c "select pg_get_constraintdef(oid) from pg_constraint where conrelid='public.practice_profile_draw_events'::regclass and conname='practice_profile_draw_events_cost_messages_check'")
 echo "$R" | grep -q "expected exactly one cost_messages IN (0, 5) check" && [ "$N" = "1" ] && [ "$DEF" = "CHECK ((cost_messages = ANY (ARRAY[0, 5, 20])))" ] \

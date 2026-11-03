@@ -372,6 +372,58 @@ Deno.test("可加抽方案（Essential）免費用完、沒帶同意：RPC 不�
   assertEquals(body.usage, undefined);
 });
 
+// ── 同意綁價格（第二刀預審 P2-2）─────────────────────────────────────────
+Deno.test("同意帶的價格跟現價一樣（20）→ RPC 准扣", async () => {
+  const { rpcCalls } = await run({
+    sub: sub("essential", 0, 0),
+    drawnRows: essentialWindowRows(0),
+    rpc: [{ data: receipt({ cost_messages: 20, paid_extra_used: 1 }) }],
+  }, req({ confirmPaidExtra: true, confirmPaidExtraCost: 20 }));
+  assertEquals(rpcCalls[0].p_allow_paid_extra, true);
+});
+
+Deno.test("同意帶的價格跟現價不同（畫面還寫 5 則）→ 當沒同意，回 409 附新價格 20，不扣", async () => {
+  const { result, body, rpcCalls } = await run({
+    sub: sub("essential", 0, 0),
+    drawnRows: essentialWindowRows(0),
+    rpc: [{ error: "PRACTICE_DRAW_UPGRADE_REQUIRED" }],
+  }, req({ confirmPaidExtra: true, confirmPaidExtraCost: 5 }));
+  assertEquals(rpcCalls[0].p_allow_paid_extra, false);
+  assertEquals(result.status, 409);
+  assertEquals(body.error, "practice_draw_confirm_required");
+  assertEquals(body.draw.extraCostMessages, 20);
+});
+
+Deno.test("舊 App 只帶同意、沒帶價格 → 照舊准扣（殘餘風險見 ADR #60）", async () => {
+  const { rpcCalls } = await run({
+    sub: sub("essential", 0, 0),
+    drawnRows: essentialWindowRows(0),
+    rpc: [{ data: receipt({ cost_messages: 20, paid_extra_used: 1 }) }],
+  }, req({ confirmPaidExtra: true }));
+  assertEquals(rpcCalls[0].p_allow_paid_extra, true);
+});
+
+Deno.test("圖鑑只差一張、撞號重抽退到收藏過的角色：這一抽不准扣（帶了同意也一樣），免費用完回用完", async () => {
+  const lastOne = "practice_girl_033";
+  const { result, body, rpcCalls } = await run({
+    sub: sub("essential", 0, 0),
+    drawnRows: historyRows(
+      LEGACY_IDS.filter((id) => id !== lastOne),
+      OLD_WINDOW_TS,
+    ),
+    rpc: [
+      { error: "PRACTICE_DRAW_PROFILE_CONFLICT" },
+      { error: "PRACTICE_DRAW_UPGRADE_REQUIRED" },
+    ],
+  }, req({ confirmPaidExtra: true, confirmPaidExtraCost: 20 }));
+  assertEquals(rpcCalls.length, 2);
+  // 第一次是唯一沒收藏的那一位，准扣；撞號後退到收藏過的，不准扣。
+  assertEquals(rpcCalls[0].p_profile_id, lastOne);
+  assertEquals(rpcCalls[0].p_allow_paid_extra, true);
+  assertEquals(rpcCalls[1].p_allow_paid_extra, false);
+  assertUsedUp(result, body);
+});
+
 // ── 今天的翻牌都用完了（第二刀，D11）：429 practice_draw_used_up ───────────
 /** 本窗：免費 2 次＋扣費加抽 [paid] 次。 */
 function essentialWindowRows(paid: number): Array<Record<string, unknown>> {
@@ -463,7 +515,7 @@ Deno.test("Essential 圖鑑集滿：不開放付費加抽（帶了同意也一�
   assertUsedUp(result, body);
 });
 
-Deno.test("Essential 圖鑑集滿、免費翻成功：回應不出加抽價、剩 0 次", async () => {
+Deno.test("Essential 圖鑑集滿、免費翻成功：價格照方案給 20、剩 0 次（不能加抽；給 0 的話 App 分不出 Essential）", async () => {
   const { result, body } = await run({
     sub: sub("essential", 0, 0),
     drawnRows: historyRows(LEGACY_IDS, OLD_WINDOW_TS),
@@ -477,7 +529,7 @@ Deno.test("Essential 圖鑑集滿、免費翻成功：回應不出加抽價、�
     }],
   });
   assertEquals(result.status, 200);
-  assertEquals(body.draw.extraCostMessages, 0);
+  assertEquals(body.draw.extraCostMessages, 20);
   assertEquals(body.draw.extraRemaining, 0);
 });
 

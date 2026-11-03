@@ -229,8 +229,14 @@ export async function handleDrawProfile(
   // 路徑會不問就送出、伺服器直接扣。圖鑑集滿（池抽滿降級）不開放付費加抽（D5：
   // 20 則換一張重複的人不划算），免費翻牌照舊可以抽重複。
   const tierAllowsPaidExtra = extraPolicy !== null && !dedupFallbackUsed;
+  // 同意要綁價格（預審 P2-2）：App 帶確認窗上寫的價格，跟現價不同就當沒同意——免費用完時
+  // 下面轉成 409 附新價格，App 重問，不會「畫面寫 5 則、實際扣 20 則」。舊 App 只帶布林、
+  // 沒帶價格，照舊接受（殘餘風險見 ADR #60）。
+  const consentMatchesPrice = request.confirmPaidExtraCost === undefined ||
+    request.confirmPaidExtraCost === extraPolicy?.costMessages;
   const allowPaidExtra = tierAllowsPaidExtra &&
-    request.confirmPaidExtra === true;
+    request.confirmPaidExtra === true &&
+    consentMatchesPrice;
 
   // ── 4. 選候選 + 呼叫 RPC（撞號重抽，最多 3 次）─────────────────────────
   // catalogSize（client 宣告的 catalog 人數）只影響「新抽」的候選切池，刻意不進
@@ -246,6 +252,11 @@ export async function handleDrawProfile(
         `${userId}:${request.requestId}:${window.resetWindowStartAt}:${attempt}`,
       catalogSize: request.catalogSize,
     });
+    // 集滿不開放付費加抽（D5）的競態：圖鑑只差一張、另一台裝置同時翻走那一張，撞號重抽會
+    // 退到收藏過的角色。這一抽不准扣額度：還有免費次數就照舊免費抽重複，沒有就回用完
+    // （第二刀預審 P3-5）。
+    const duplicateRetry = !dedupFallbackUsed &&
+      permanentExcluded.has(candidate.profileId);
 
     const { data: rpcData, error: rpcError } = await supabase.rpc(
       "claim_practice_profile_draw",
@@ -258,7 +269,7 @@ export async function handleDrawProfile(
         p_free_allowance: freeAllowance,
         p_extra_cost: extraPolicy?.costMessages ??
           PRACTICE_DRAW_RPC_EXTRA_COST_FALLBACK,
-        p_allow_paid_extra: allowPaidExtra,
+        p_allow_paid_extra: allowPaidExtra && !duplicateRetry,
         p_daily_limit: limits.daily,
         p_monthly_limit: limits.monthly,
         p_charge_quota: !accountIsTest,
@@ -276,7 +287,7 @@ export async function handleDrawProfile(
         tier,
         freeAllowance,
         extraPolicy,
-        dedupFallbackUsed,
+        dedupFallbackUsed: dedupFallbackUsed || duplicateRetry,
         paidUsedInWindow,
         sub,
         limits,
@@ -324,7 +335,8 @@ export async function handleDrawProfile(
         receipt,
         window.nextResetAt,
         limits,
-        tierAllowsPaidExtra ? extraPolicy : null,
+        extraPolicy,
+        tierAllowsPaidExtra,
         receipt.paid_extra_used ?? paidUsedInWindow,
       ),
       status: 200,
@@ -377,10 +389,13 @@ export async function handleDrawStatus(args: {
   // 窗用 Date 比對（同 handleDrawProfile）。不能加抽的方案不查，一律 0。
   let paidUsedInWindow = 0;
   if (extraPolicy !== null) {
+    // 只撈本窗（預審 P3-6：整個撈會撞 PostgREST 一次最多回的列數，重度使用者的本窗紀錄
+    // 可能被截掉）；下面照舊用 Date 比對當保險。
     const { data: eventRows, error: eventError } = await supabase
       .from("practice_profile_draw_events")
       .select("cost_messages, reset_window_start_at")
-      .eq("user_id", userId);
+      .eq("user_id", userId)
+      .eq("reset_window_start_at", window.resetWindowStartAt);
     if (eventError) {
       logWarn("practice_draw_status_events_error", {
         user: summarizeUser(userId),
@@ -759,8 +774,10 @@ function buildDrawResponseBody(
   receipt: DrawReceipt,
   nextResetAt: string,
   limits: { monthly: number; daily: number },
-  /** 這一窗能不能加抽：方案的規則，圖鑑集滿時是 null。 */
+  /** 方案的加抽規則（價格照方案宣傳，跟額度查詢一致）。 */
   extraPolicy: PracticeDrawExtraPolicy | null,
+  /** 這一窗現在能不能加抽（圖鑑集滿時 false：剩 0 次）。 */
+  canBuyExtra: boolean,
   paidExtraUsed: number,
 ) {
   return {
@@ -776,8 +793,12 @@ function buildDrawResponseBody(
       freeAllowance: receipt.free_allowance,
       freeUsed: receipt.free_used,
       freeRemaining: receipt.free_remaining,
+      // 集滿時價格照方案給、剩 0 次（預審 P3-2）：給 0 的話，App 分不出 Essential 而誤開
+      // 付費頁（第一刀的 App 也是）。
       extraCostMessages: extraCostForPayload(extraPolicy),
-      extraRemaining: extraRemainingForPayload(extraPolicy, paidExtraUsed),
+      extraRemaining: canBuyExtra
+        ? extraRemainingForPayload(extraPolicy, paidExtraUsed)
+        : 0,
       nextResetAt,
     },
     usage: {

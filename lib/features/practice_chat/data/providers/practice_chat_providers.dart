@@ -1361,6 +1361,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       drawFreeUsed: draft.freeUsed,
       drawFreeRemaining: draft.freeRemaining,
       drawExtraCost: draft.extraCostMessages,
+      drawExtraRemaining: draft.extraRemaining,
       drawNextResetAt: draft.nextResetAt.toIso8601String(),
       learningMode: learningMode,
       temperatureScore: learningMode.usesAssistedLearning
@@ -1647,9 +1648,12 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// [confirmPaidExtra] 只在使用者於扣額度確認窗按下確認時帶 true（抽卡額度改版
   /// D12）；其他翻牌（免費翻、只問「可能重複」的確認）一律不帶，伺服器就不會扣。
+  /// [confirmPaidExtraCost] 是確認窗上寫的價格：伺服器只在它等於現價時才扣，價格變了
+  /// 會回 409 請 App 重問（第二刀預審 P2-2）。
   Future<void> drawNewPracticeGirl({
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) async {
     // A failed draw restores its captured prior state. Never let it capture a
     // transient turn-persistence flag whose owner may finish while draw is in
@@ -1704,6 +1708,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             visiblePracticeThreadId: prior.visiblePracticeThreadId,
             srTicket: srTicket,
             confirmPaidExtra: confirmPaidExtra,
+            confirmPaidExtraCost: confirmPaidExtraCost,
           )
           .timeout(_drawRequestTimeout);
       // 抽卡中離開頁面（autoDispose）後才回來的結果/timeout：不得碰已
@@ -2893,6 +2898,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       freeUsed: s.drawFreeUsed ?? 0,
       freeRemaining: s.drawFreeRemaining ?? 0,
       extraCostMessages: s.drawExtraCost ?? 0,
+      extraRemaining: s.drawExtraRemaining,
       learningMode: s.learningMode,
       temperatureScore: s.isAssistedLearningMode ? s.temperatureScore : null,
       familiarityScore: s.isAssistedLearningMode ? s.familiarityScore : null,

@@ -485,6 +485,11 @@ export interface PracticeDrawRequest {
    * 扣額度加抽；沒帶就算方案能加抽也不扣，回 409 請 App 先問。
    */
   confirmPaidExtra?: boolean;
+  /**
+   * 確認窗上寫的加抽價（抽卡額度改版第二刀預審 P2-2）：同意要綁價格，跟現價不同就當沒
+   * 同意（回 409 附新價格，App 重問）。舊 App 沒帶，照舊只看 [confirmPaidExtra]。
+   */
+  confirmPaidExtraCost?: number;
 }
 
 // requestId：UUID 或安全 id 字串（client 產，server idempotency key）。長度 1..64
@@ -542,6 +547,15 @@ export function validateDrawRequest(raw: unknown): PracticeDrawRequest {
   // 鎖死舊 client）。不進冪等識別：requestId 照舊，同一個 requestId 重送照樣回放。
   const confirmPaidExtra = raw.confirmPaidExtra === true ? true : undefined;
 
+  // confirmPaidExtraCost：選填，只認 1..1000 的整數；其他值一律靜默忽略（同上，不 400）。
+  // 也不進冪等識別。
+  const confirmPaidExtraCost = typeof raw.confirmPaidExtraCost === "number" &&
+      Number.isInteger(raw.confirmPaidExtraCost) &&
+      raw.confirmPaidExtraCost >= 1 &&
+      raw.confirmPaidExtraCost <= 1000
+    ? raw.confirmPaidExtraCost
+    : undefined;
+
   return {
     mode: "draw_profile",
     requestId,
@@ -550,5 +564,6 @@ export function validateDrawRequest(raw: unknown): PracticeDrawRequest {
     catalogSize,
     srTicket,
     confirmPaidExtra,
+    confirmPaidExtraCost,
   };
 }

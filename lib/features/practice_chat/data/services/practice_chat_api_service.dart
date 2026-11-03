@@ -1071,6 +1071,7 @@ class PracticeChatApiService {
     String? visiblePracticeThreadId,
     bool srTicket = false,
     bool confirmPaidExtra = false,
+    int? confirmPaidExtraCost,
   }) async {
     final response = await _invoke(
       _functionName,
@@ -1086,8 +1087,11 @@ class PracticeChatApiService {
         'catalogSize': practiceGirlProfiles.length,
         // SR 限定翻牌券（訂閱一次性權益）：券路徑保底 SR、不佔每日額度。
         if (srTicket) 'srTicket': true,
-        // 使用者在扣額度確認窗按了確認（D12）：沒按過就不帶，伺服器不扣。
+        // 使用者在扣額度確認窗按了確認（D12）：沒按過就不帶，伺服器不扣。同意綁確認窗上寫的
+        // 價格：跟現價不同，伺服器回 409 附新價格（第二刀預審 P2-2）。
         if (confirmPaidExtra) 'confirmPaidExtra': true,
+        if (confirmPaidExtra && confirmPaidExtraCost != null)
+          'confirmPaidExtraCost': confirmPaidExtraCost,
       },
     );
 

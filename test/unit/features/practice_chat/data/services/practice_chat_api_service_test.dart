@@ -1640,6 +1640,18 @@ void main() {
 
       await svc.drawProfile(requestId: 'req-cp-2', confirmPaidExtra: true);
       expect(captured.body?['confirmPaidExtra'], true);
+      expect(captured.body?.containsKey('confirmPaidExtraCost'), false);
+
+      // 同意綁確認窗上寫的價格（第二刀預審 P2-2）；沒同意就不帶價格。
+      await svc.drawProfile(
+        requestId: 'req-cp-3',
+        confirmPaidExtra: true,
+        confirmPaidExtraCost: 20,
+      );
+      expect(captured.body?['confirmPaidExtraCost'], 20);
+      await svc.drawProfile(requestId: 'req-cp-4', confirmPaidExtraCost: 20);
+      expect(captured.body?.containsKey('confirmPaidExtra'), false);
+      expect(captured.body?.containsKey('confirmPaidExtraCost'), false);
     });
 
     test(
