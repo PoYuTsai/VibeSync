@@ -33,10 +33,11 @@ class AppConstants {
 
   // Practice Draw Limits (陪練女孩每日翻牌)
   // 鏡像 server 真相源 practice-chat/draw_decision.ts 的
-  // PRACTICE_DRAW_FREE_ALLOWANCE（free=0，只剩起步清單一次性贈抽）。
+  // PRACTICE_DRAW_FREE_ALLOWANCE（free=0，只剩一次性首抽；抽卡額度改版
+  // 2026-11-03 起 Starter 1、Essential 2）。
   // 改 server 額度必同步這裡，paywall 文案吃這組常數。
-  static const starterDailyDrawLimit = 3;
-  static const essentialDailyDrawLimit = 5;
+  static const starterDailyDrawLimit = 1;
+  static const essentialDailyDrawLimit = 2;
 
   // Conversation Limits (對話數量)
   static const freeConversationLimit = 3;

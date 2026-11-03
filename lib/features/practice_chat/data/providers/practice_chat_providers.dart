@@ -234,6 +234,9 @@ class PracticeChatState {
   final String? drawNextResetAt; // 下一次免費翻牌重置點（ISO；Asia/Taipei 中午）
   final bool drawUpgradeRequired; // Free 翻牌用完且不可付費額外（402）→ 導升級
   final bool drawQuotaExceeded; // 付費額外翻牌但 quota 不足（429）
+  /// 這一次會扣額度但沒帶使用者同意（409，抽卡額度改版 D12）→ 圖鑑跳扣額度確認窗。
+  /// 下一次翻牌開始時清掉。
+  final bool drawConfirmRequired;
 
   // ── 本場角色＋難度（開場前可改；送出第一則後鎖定）──
   final PracticeDifficultyPreference difficultyPreference;
@@ -267,6 +270,7 @@ class PracticeChatState {
     this.drawNextResetAt,
     this.drawUpgradeRequired = false,
     this.drawQuotaExceeded = false,
+    this.drawConfirmRequired = false,
     this.difficultyPreference = PracticeDifficultyPreference.normal,
     this.messages = const [],
     this.isSending = false,
@@ -399,6 +403,7 @@ class PracticeChatState {
     String? drawNextResetAt,
     bool? drawUpgradeRequired,
     bool? drawQuotaExceeded,
+    bool? drawConfirmRequired,
     PracticeDifficultyPreference? difficultyPreference,
     String? personaId,
     String? personaLabel,
@@ -438,6 +443,7 @@ class PracticeChatState {
       drawNextResetAt: drawNextResetAt ?? this.drawNextResetAt,
       drawUpgradeRequired: drawUpgradeRequired ?? this.drawUpgradeRequired,
       drawQuotaExceeded: drawQuotaExceeded ?? this.drawQuotaExceeded,
+      drawConfirmRequired: drawConfirmRequired ?? this.drawConfirmRequired,
       messages: messages ?? this.messages,
       isSending: isSending ?? this.isSending,
       isPersistingTurn: isPersistingTurn ?? this.isPersistingTurn,
@@ -1555,6 +1561,18 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   bool get drawQuotaUnconfirmed => _drawQuotaUnconfirmed;
   bool _drawQuotaUnconfirmed = false;
 
+  /// 上一次一般翻牌（不是券抽）沒拿到結果（網路斷、逾時、5xx、App 被關掉），而且同一個
+  /// 目前對象、還在有效期：再翻會沿用那次的 requestId，伺服器處理過就回放原本那筆、
+  /// 不再扣。圖鑑看到這個就不做付費前預判，直接重送（Codex 主審第 1 輪 P2：已扣費但
+  /// 回應遺失，重開後額度不夠付新的一次，預判會把回放擋在門外）。
+  bool get hasResumableDrawRequest {
+    final stored = _pendingDrawStore.load();
+    return stored != null &&
+        !stored.srTicket &&
+        stored.currentProfileId == state.girl?.profileId &&
+        !stored.isExpired;
+  }
+
   /// 方案換了幾次（[refreshDrawQuotaForNewTier] 遞增）。翻牌途中方案換了，那次回應可能是
   /// 伺服器照換方案前的方案算的，不能拿來當確認。
   int _drawQuotaTierGeneration = 0;
@@ -1568,7 +1586,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 圖鑑額度列 v2：唯讀補水本窗翻牌額度（app 重啟後跨 session 也準確）。
   /// fail-quiet：任何失敗保持現狀，額度列顯示已知值或不顯示（寧缺勿誤）。
-  /// 刻意不動 drawExtraCost——那是 draw 回應在宣傳的加抽價，status 不帶。
+  /// 伺服器有帶加抽價（抽卡額度改版 D13）就一起更新 drawExtraCost：App 重開、從進行中
+  /// 的練習還原時才知道免費用完是扣額度確認窗還是付費頁。舊伺服器沒帶就不動。
   Future<void> refreshDrawQuotaStatus() {
     final refresh = _refreshDrawQuotaStatus();
     _drawQuotaRefreshInFlight = refresh;
@@ -1591,6 +1610,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         drawFreeAllowance: status.freeAllowance,
         drawFreeUsed: status.freeUsed,
         drawFreeRemaining: status.freeRemaining,
+        drawExtraCost: status.extraCostMessages,
         drawNextResetAt: status.nextResetAt,
       );
       // server 說這一窗還有免費翻牌（首抽剛發下來、剛買或升級方案），先前 402「要升級」
@@ -1618,7 +1638,12 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
   }
 
-  Future<void> drawNewPracticeGirl({bool srTicket = false}) async {
+  /// [confirmPaidExtra] 只在使用者於扣額度確認窗按下確認時帶 true（抽卡額度改版
+  /// D12）；其他翻牌（免費翻、只問「可能重複」的確認）一律不帶，伺服器就不會扣。
+  Future<void> drawNewPracticeGirl({
+    bool srTicket = false,
+    bool confirmPaidExtra = false,
+  }) async {
     // A failed draw restores its captured prior state. Never let it capture a
     // transient turn-persistence flag whose owner may finish while draw is in
     // flight, otherwise the failure rollback can resurrect a permanent lock.
@@ -1627,7 +1652,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _activeSendPipelineToken != null) {
       return;
     }
-    final prior = state;
+    // 「要先確認」的旗標只屬於上一次翻牌：失敗還原 prior 時不能把它帶回來（不然網路
+    // 失敗也會再跳一次扣額度確認窗）。
+    final prior = state.copyWith(drawConfirmRequired: false);
     final tierGeneration = _drawQuotaTierGeneration;
     // 起手就作廢在途 status 補水：即使本次 draw 在 client 端 timeout／失敗，
     // server 可能已入帳，抽前拍的快照已不可信（Codex 雙審 blocking 2）。
@@ -1637,6 +1664,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       errorMessage: null,
       drawUpgradeRequired: false,
       drawQuotaExceeded: false,
+      drawConfirmRequired: false,
       upgradeRequired: false,
       quotaExceeded: false,
     );
@@ -1668,6 +1696,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             currentProfileId: priorProfileId, // 換一位排除自己
             visiblePracticeThreadId: prior.visiblePracticeThreadId,
             srTicket: srTicket,
+            confirmPaidExtra: confirmPaidExtra,
           )
           .timeout(_drawRequestTimeout);
       // 抽卡中離開頁面（autoDispose）後才回來的結果/timeout：不得碰已
@@ -1752,6 +1781,18 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         drawExtraCost: e.extraCostMessages,
         drawNextResetAt: e.nextResetAt,
         errorMessage: _drawUpgradeRequiredMessage,
+      );
+    } on PracticeDrawConfirmRequiredException catch (e) {
+      if (!mounted) return;
+      _rotateDrawRequestId(drawRequestId); // 4xx 明確拒絕 → rotate
+      // 這一次會扣額度、但沒帶使用者同意（D12）：伺服器沒扣。保留原狀態、寫回伺服器的
+      // 額度與加抽價，標 drawConfirmRequired 讓圖鑑跳扣額度確認窗；不出錯誤訊息。
+      state = prior.copyWith(
+        drawConfirmRequired: true,
+        drawFreeAllowance: e.freeAllowance,
+        drawFreeRemaining: 0,
+        drawExtraCost: e.extraCostMessages,
+        drawNextResetAt: e.nextResetAt,
       );
     } on PracticeQuotaExceededException catch (e) {
       if (!mounted) return;

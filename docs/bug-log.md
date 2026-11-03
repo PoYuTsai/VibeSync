@@ -8,6 +8,20 @@
 
 ---
 
+## 2026-11
+
+### [2026-11-03] 圖鑑還沒翻牌時按翻牌，付費方案不問就被扣加抽額度；App 重開後 Essential 被錯送付費頁
+
+**Symptom**: 從程式推斷（Bruce 寫抽卡額度改版規格時發現），未實機重現。Starter 或 Essential 用完今天的免費翻牌、今天抽到的人都聊完拆解，關掉 App 重開進圖鑑按翻牌：沒有跳「要扣額度翻牌嗎？」也沒有機率，直接扣 5 則。另一條：Essential 免費用完後重開 App，從進行中的練習還原，按換一位被送進付費頁，而不是扣額度確認窗。
+
+**Root Cause**: 伺服器的加抽不需要同意，只看方案能不能加抽（`p_allow_paid_extra`），扣不扣全靠 App 的確認窗。圖鑑還沒翻牌（locked）那支分支照設計「剩幾次不知道就不預判、直接翻」，可是重開 App 後額度查詢已經補回「剩 0 次」，這支分支沒看就送出。加抽價只在翻牌回應裡帶，額度查詢沒有，重開後 App 以為不能加抽，只好開付費頁。
+
+**Fix**: 抽卡額度改版 1a（ADR #60 決定 3、4）。伺服器只在請求帶 `confirmPaidExtra: true` 時准 RPC 扣，方案能加抽但沒同意回 409 `practice_draw_confirm_required`，不扣、不寫事件；額度查詢多帶 `extraCostMessages`。App 只在寫明扣額度的確認窗按下確認時帶同意；還沒翻牌但已知這一翻會扣額度（剩 0 次、能加抽、還沒過重置點）就先走付費前判斷；收到 409 就跳確認窗，不出錯誤，翻牌儀式也不當成抽到；額度查詢的加抽價寫進狀態。這也是 2026-10-30 條目說的「根本解法另案」。
+
+**Prevention**: `draw_handler_test.ts` 鎖沒帶同意時 `p_allow_paid_extra` 一律 false、409 不回 profile 與 usage；`practice_collection_screen_test` 鎖未翻牌已知會扣額度要先問、確認後才帶同意、只問重複的確認不帶、409 跳確認窗而且儀式不揭曉（拿掉儀式那行修正，這條會失敗）。
+
+**相關檔案**: `supabase/functions/practice-chat/draw_handler.ts`、`validate.ts`、`lib/features/practice_chat/data/services/practice_chat_api_service.dart`、`lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`lib/features/practice_chat/presentation/screens/practice_collection_screen.dart`、`lib/features/practice_chat/presentation/widgets/practice_draw_ceremony.dart`
+
 ## 2026-10
 
 ### [2026-10-30] 剛買完方案馬上按翻牌，又被送回付費頁（「今天的翻牌用完了」）
@@ -20,7 +34,7 @@
 
 **主審第 1 輪（Codex，BLOCKED）抓到的兩件事**：(P1) 伺服器的翻牌請求沒有「同意加抽」欄位，免費用完就照新方案直接扣額度；第一版等完一發補水就照手上的數字判斷，等的時候方案降級、那發又被作廢時，舊的「還剩 2 次」會跳過扣額度確認框。(P2) 買完先用 SR 券：券抽起手作廢在途的補水、又不帶額度，一般翻牌仍被舊的「剩 0 次」送回付費頁。都改成上面的「還沒確認」做法。
 
-**主審第 2 輪（Codex，BLOCKED）**：上面兩件確認修好；另抓到一條既有路徑：圖鑑集滿、還剩免費次數時確認窗只問「可能抽到重複角色」，開著的時候方案降級，按「仍要翻牌」就直接送出，伺服器照新方案扣 5 則。Eric 同意第 3 輪只修這條：按下確認之後用最新數字再判斷一次，額度還沒確認、或現在會扣額度而確認窗沒提，就不送出，重走一次翻牌判斷（等補水、跳出寫明扣額度的確認窗）。根本解法（伺服器加抽要 App 明確送出同意）另案。
+**主審第 2 輪（Codex，BLOCKED）**：上面兩件確認修好；另抓到一條既有路徑：圖鑑集滿、還剩免費次數時確認窗只問「可能抽到重複角色」，開著的時候方案降級，按「仍要翻牌」就直接送出，伺服器照新方案扣 5 則。Eric 同意第 3 輪只修這條：按下確認之後用最新數字再判斷一次，額度還沒確認、或現在會扣額度而確認窗沒提，就不送出，重走一次翻牌判斷（等補水、跳出寫明扣額度的確認窗）。根本解法（伺服器加抽要 App 明確送出同意）另案（2026-11-03 已由抽卡額度改版 1a 做掉，見該日條目）。
 
 **Prevention**: `practice_chat_controller_test` 鎖 429 與預判鎖的解除與不解除、別的錯訊息不動、在途補水的 getter、還沒確認的標記（失敗留著、作廢那發不算、一般翻牌回應算確認）、SR 券抽完補抓、provider 方案一換就重抓（方案沒換不重抓）；`practice_collection_screen_test` 重現「免費翻完 → 買 Essential → 補水還沒回來就按翻牌」、等候上限、「等的時候降級 → 接著等新方案那發、用完了先問」、降級後補水逾時或失敗就不翻。拿掉各處修正各自會讓對應測試失敗。
 

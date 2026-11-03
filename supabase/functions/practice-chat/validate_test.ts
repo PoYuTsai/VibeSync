@@ -1227,6 +1227,29 @@ Deno.test("draw：帶合法 currentProfileId / visiblePracticeThreadId → 保�
   assertEquals(r.visiblePracticeThreadId, "local-thread-9");
 });
 
+Deno.test("draw：confirmPaidExtra 只認 true，其他值當沒帶、也不回 400（抽卡額度改版 D12）", () => {
+  const yes = validateDrawRequest({
+    mode: "draw_profile",
+    requestId: "req-1",
+    confirmPaidExtra: true,
+  });
+  assertEquals(yes.confirmPaidExtra, true);
+  for (const value of ["true", 1, false, null, {}]) {
+    const r = validateDrawRequest({
+      mode: "draw_profile",
+      requestId: "req-1",
+      confirmPaidExtra: value,
+    });
+    assertEquals(r.confirmPaidExtra, undefined, String(value));
+    assertEquals(r.requestId, "req-1");
+  }
+  assertEquals(
+    validateDrawRequest({ mode: "draw_profile", requestId: "req-1" })
+      .confirmPaidExtra,
+    undefined,
+  );
+});
+
 Deno.test("draw：缺 requestId → invalid_requestId", () => {
   assertThrows(
     () => validateDrawRequest({ mode: "draw_profile" }),

@@ -17,6 +17,18 @@ const kMonthlyQuotaResetLine = '每月 1 號早上 8 點恢復';
 /// 跟一般額度的早上 8 點不同；中午前用完也不能說「明天」。
 const kPracticeDrawResetLine = '每天中午 12 點恢復';
 
+/// 翻牌下一次恢復（台北中午 12 點）是今天還是明天。兩個時間都換算成 UTC+8，跟伺服器
+/// `taipeiNoonResetWindow` 同一套算法（台灣沒有日光節約）。
+String practiceDrawResetDayLabel(DateTime nextResetAt, DateTime now) {
+  const taipei = Duration(hours: 8);
+  final reset = nextResetAt.toUtc().add(taipei);
+  final current = now.toUtc().add(taipei);
+  final sameDay = reset.year == current.year &&
+      reset.month == current.month &&
+      reset.day == current.day;
+  return sameDay ? '今天' : '明天';
+}
+
 /// 付費方案今天的翻牌用完了（每日免費翻牌用完、加抽又不夠額度）時的說明（Onboarding
 /// 第 2 步）：先講什麼時候恢復；Starter 還能升級就補一句，Essential 只講恢復時間。
 /// 伺服器翻牌 429 的訊息（`practice-chat/draw_handler.ts` 的

@@ -389,7 +389,9 @@ class _PracticeCollectionScreenState
   /// （[PracticeChatController.refreshDrawQuotaStatus]）與本 session draw
   /// 回應，何者較新用何者（epoch 防倒流）。仍只顯示已知真值：補水失敗／
   /// 過了 nextResetAt（窗已翻轉、數字失真）一律不顯示，寧缺勿誤。
-  ({int remaining, int allowance})? _currentFreeQuota(PracticeChatState state) {
+  ({int remaining, int allowance, DateTime resetAt})? _currentFreeQuota(
+    PracticeChatState state,
+  ) {
     final allowance = state.drawFreeAllowance;
     final remaining = state.drawFreeRemaining;
     if (allowance == null || remaining == null || allowance <= 0) return null;
@@ -400,7 +402,11 @@ class _PracticeCollectionScreenState
     // 已知取捨：停留本頁跨過重置點時，要到下次 rebuild 才會消失——不掛
     // Timer（pending timer 會炸 widget 測試），重置點在台北中午、值極低。
     if (!DateTime.now().isBefore(resetAt)) return null;
-    return (remaining: remaining.clamp(0, allowance), allowance: allowance);
+    return (
+      remaining: remaining.clamp(0, allowance),
+      allowance: allowance,
+      resetAt: resetAt,
+    );
   }
 
   /// 翻牌鈕 gating（練習室舊 _requestNewPartner 的語義搬家，原件已刪，兩態分流）。
@@ -423,13 +429,22 @@ class _PracticeCollectionScreenState
     }
 
     final notifier = ref.read(practiceChatControllerProvider.notifier);
-    // 額度補水還在路上（剛進頁，或剛買、升級、降級方案）、或方案換了還沒確認：先等它回來
-    // 再判斷。下面的判斷都看手上的「剩幾次、能不能加抽」：拿換方案前的數字，剛買
-    // Essential 的人會被送回付費頁（2026-10-30 dogfood），降級的人會跳過扣額度確認框
-    // （Codex 主審第 1 輪 P1）。
+    // 上一次翻牌沒拿到結果、還能用同一個 requestId 重送：直接重送，不做下面的付費前判斷、
+    // 不帶同意。伺服器處理過就回放原本那筆（不再扣），沒處理過就照現在的規則裁決（要扣
+    // 額度會回 409 先問）。
+    if (notifier.hasResumableDrawRequest) {
+      notifier.drawNewPracticeGirl();
+      return;
+    }
+    // 額度補水還在路上（剛進頁，或剛買、升級、降級方案）、方案換了還沒確認、或手上的數字
+    // 已經過了重置點（停在圖鑑跨過台北中午）：先補抓、等它回來再判斷。下面的判斷都看
+    // 手上的「剩幾次、能不能加抽」：拿換方案前的數字，剛買 Essential 的人會被送回付費頁
+    // （2026-10-30 dogfood），降級的人會跳過扣額度確認框（Codex 主審第 1 輪 P1）；拿舊窗
+    // 的「剩 0 次」，Starter 會被送進付費頁（抽卡額度改版主審第 1 輪 P2）。
     if (!skipQuotaRefreshWait &&
         (notifier.drawQuotaRefreshInFlight != null ||
-            notifier.drawQuotaUnconfirmed)) {
+            notifier.drawQuotaUnconfirmed ||
+            _drawQuotaSnapshotExpired(state))) {
       unawaited(_drawAfterQuotaRefresh(notifier));
       return;
     }
@@ -443,9 +458,10 @@ class _PracticeCollectionScreenState
     final collectionComplete = unlockedCount >= practiceGirlProfiles.length;
 
     if (!state.isRevealed) {
-      // locked（今日首抽）：client 不預判額度直接翻，額度由 server 裁決
+      // locked（今日首抽）：剩幾次不知道就不預判、直接翻，額度由 server 裁決
       // （Free 每日免費抽已於 2026-08-02 移除，只剩一次性首抽，進練習室就發，
-      // 見 _maybeGrantFirstDraw；Free 無額度時 server 回 402 走 drawUpgradeRequired 分支）。
+      // 見 _maybeGrantFirstDraw；Free 無額度時 server 回 402 走 drawUpgradeRequired 分支；
+      // 會扣額度的那一次 server 回 409，一樣跳扣額度確認窗）。
       if (state.drawUpgradeRequired) {
         context.push('/paywall', extra: PaywallEntry.practiceDraw);
         return;
@@ -454,6 +470,18 @@ class _PracticeCollectionScreenState
         _showDrawSnackBar(
           state.errorMessage ??
               practiceDrawUsedUpMessage(ref.read(subscriptionProvider).tier),
+        );
+        return;
+      }
+      // 這一翻已知會扣額度：跟換一位走同一套付費前判斷（扣額度確認窗、用完提示），不直接
+      // 送出（抽卡額度改版 D13：以前這裡不看剩幾次就送，付費方案被伺服器直接扣額度，沒看
+      // 到確認窗與機率）。不能加抽的（Free 的首抽可能還在發）照舊送出、由 server 裁決。
+      if (_drawKnownToCostQuota(state)) {
+        _drawWithPaidChecks(
+          state,
+          notifier,
+          collectionComplete: collectionComplete,
+          unlockedCount: unlockedCount,
         );
         return;
       }
@@ -469,7 +497,73 @@ class _PracticeCollectionScreenState
       return;
     }
 
-    // revealed（換一位）：Free／已標升級 → 付費牆。
+    _drawWithPaidChecks(
+      state,
+      notifier,
+      collectionComplete: collectionComplete,
+      unlockedCount: unlockedCount,
+    );
+  }
+
+  /// 手上的翻牌額度已經過了下一次重置點：數字是舊窗的。重置點不知道就不算過期。
+  bool _drawQuotaSnapshotExpired(PracticeChatState state) {
+    final resetAt = DateTime.tryParse(state.drawNextResetAt ?? '');
+    return resetAt != null && !DateTime.now().isBefore(resetAt);
+  }
+
+  /// 這一窗已知還剩幾次免費翻牌；不知道、或數字已經過了重置點（補抓也沒回來）都回 null，
+  /// 付費前判斷就不拿它擋人，交給伺服器裁決。
+  int? _knownFreeRemaining(PracticeChatState state) =>
+      _drawQuotaSnapshotExpired(state) ? null : state.drawFreeRemaining;
+
+  /// 這一翻已知會扣額度：伺服器說今天的免費翻牌剩 0 次、可以扣額度加抽，而且還沒過下一次
+  /// 重置點（過了就是新的一窗，剩 0 是舊數字）。剩幾次不知道、重置點讀不懂、不能加抽，
+  /// 都不算。
+  bool _drawKnownToCostQuota(PracticeChatState state) {
+    if (!_needsPaidDrawConfirmation(state)) return false;
+    final resetAt = DateTime.tryParse(state.drawNextResetAt ?? '');
+    return resetAt != null && DateTime.now().isBefore(resetAt);
+  }
+
+  /// 伺服器回 409：這一次會扣額度、要先同意。照伺服器這次的要求跳寫明扣額度的確認窗
+  /// （價格照回應、附這一次的機率），確認才帶同意重送；訊息額度不夠付就上鎖提示。不走
+  /// 付費前判斷、不看本機額度快照：手機時間比伺服器快時，回應的重置點會被當成已過期，
+  /// 判斷會跳過確認直接再送，伺服器又回 409，一直重送（抽卡額度改版主審第 2 輪 P2）。
+  void _askForServerRequiredPaidDraw(PracticeChatState state) {
+    final subscription = ref.read(subscriptionProvider);
+    final cost = state.drawExtraCost ?? 0;
+    if (cost > 0 &&
+        (subscription.dailyRemaining < cost ||
+            subscription.monthlyRemaining < cost)) {
+      final drawUsedUp = practiceDrawUsedUpMessage(subscription.tier);
+      _trackDrawQuotaBlock(QuotaBlockSource.precheck);
+      ref
+          .read(practiceChatControllerProvider.notifier)
+          .lockDrawQuotaExceeded(message: drawUsedUp);
+      _showDrawSnackBar(
+        ref.read(practiceChatControllerProvider).errorMessage ?? drawUsedUp,
+      );
+      return;
+    }
+    final unlocked = ref.read(unlockedPracticeGirlCountProvider);
+    _confirmDraw(
+      state,
+      collectionComplete: unlocked >= practiceGirlProfiles.length,
+      unlockedCount: unlocked,
+      serverRequiresPaid: true,
+    );
+  }
+
+  /// 付費前判斷（換一位，以及已知會扣額度的首抽共用）：Free 或已標升級 → 付費頁；免費
+  /// 用完又不能加抽 → 付費頁；加抽額度不夠 → 用完提示；要扣額度或集滿 → 確認窗；其他
+  /// 照常翻。
+  void _drawWithPaidChecks(
+    PracticeChatState state,
+    PracticeChatController notifier, {
+    required bool collectionComplete,
+    required int unlockedCount,
+  }) {
+    // Free／已標升級 → 付費牆。
     final subscription = ref.read(subscriptionProvider);
     if (subscription.isFreeUser || state.drawUpgradeRequired) {
       _trackDrawQuotaBlock(QuotaBlockSource.precheck);
@@ -481,7 +575,7 @@ class _PracticeCollectionScreenState
     // extraCost>0）→ 直接付費牆。訂閱快照 stale（付費過期降 free 未同步）時
     // 上面 isFreeUser 會放行，但 payload 是 server 真實 tier 的鏡子：這裡擋下，
     // 絕不彈「扣 5 則」dialog、絕不打 API 吃 402。
-    final freeRemaining = state.drawFreeRemaining;
+    final freeRemaining = _knownFreeRemaining(state);
     if (freeRemaining != null &&
         freeRemaining <= 0 &&
         (state.drawExtraCost ?? 0) <= 0) {
@@ -583,12 +677,15 @@ class _PracticeCollectionScreenState
 
   /// 滿池後再抽可能重複、免費次數用完則會扣額度；兩者同時發生時合併成同一個
   /// AlertDialog，避免使用者連續確認兩次。
+  /// [serverRequiresPaid]：伺服器剛回 409 要求先同意，不管本機數字怎麼說都寫明扣額度。
   Future<void> _confirmDraw(
     PracticeChatState state, {
     required bool collectionComplete,
     required int unlockedCount,
+    bool serverRequiresPaid = false,
   }) async {
-    final paidConfirmation = _needsPaidDrawConfirmation(state);
+    final paidConfirmation =
+        serverRequiresPaid || _needsPaidDrawConfirmation(state);
     final messageParts = <String>[
       if (collectionComplete)
         '已收藏 $unlockedCount/${practiceGirlProfiles.length}，接下來可能抽到重複角色。',
@@ -642,15 +739,17 @@ class _PracticeCollectionScreenState
     final notifier = ref.read(practiceChatControllerProvider.notifier);
     // 確認窗開著的時候方案可能換了：按下去之後用最新的數字再判斷一次。額度還沒確認、
     // 或現在其實會扣額度而剛才的確認窗沒提，就不送出，重走一次翻牌判斷（等補水、跳出
-    // 寫明扣額度的確認窗）。伺服器加抽不需要同意，這裡是唯一的關卡（Codex 主審第 2 輪
-    // P1：集滿只問了「可能重複」，開著時降級，按「仍要翻牌」就被扣 5 則）。
+    // 寫明扣額度的確認窗；Codex 主審第 2 輪 P1：集滿只問了「可能重複」，開著時降級，
+    // 按「仍要翻牌」就被扣 5 則）。
     if (notifier.drawQuotaUnconfirmed ||
         notifier.drawQuotaRefreshInFlight != null ||
         (_needsPaidDrawConfirmation(latest) && !paidConfirmation)) {
       _onDrawPressed();
       return;
     }
-    notifier.drawNewPracticeGirl();
+    // 只有寫明扣額度的確認窗按了確認，才帶使用者同意（抽卡額度改版 D12）：伺服器只在
+    // 看到同意時扣額度。只問「可能重複」的確認不帶，萬一其實會扣，伺服器回 409 再問。
+    notifier.drawNewPracticeGirl(confirmPaidExtra: paidConfirmation);
   }
 
   // ── 以下三個 helper 語義照抄 practice_chat_screen（Task 7 才收殺原件）──
@@ -682,7 +781,7 @@ class _PracticeCollectionScreenState
   }
 
   bool _needsPaidDrawConfirmation(PracticeChatState state) {
-    final remaining = state.drawFreeRemaining;
+    final remaining = _knownFreeRemaining(state);
     final cost = state.drawExtraCost ?? 0;
     return remaining != null && remaining <= 0 && cost > 0;
   }
@@ -733,6 +832,8 @@ class _PracticeCollectionScreenState
     final chatState = ref.watch(practiceChatControllerProvider);
     final isFreeUser =
         ref.watch(subscriptionProvider.select((s) => s.isFreeUser));
+    final canBuyExtraDraw =
+        ref.watch(subscriptionProvider.select((s) => s.isEssential));
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     _syncDrawPulse(
@@ -755,9 +856,11 @@ class _PracticeCollectionScreenState
         return;
       }
       if (prev == null || !prev.isDrawing || next.isDrawing) return;
-      // 抽牌沒成功（錯誤、402／429、換一位失敗）：儀式只淡出不收卡，數字直接放回。
-      final drawSucceeded =
-          next.isRevealed && next.errorMessage == null && next.girl != null;
+      // 抽牌沒成功（錯誤、402／409／429、換一位失敗）：儀式只淡出不收卡，數字直接放回。
+      final drawSucceeded = next.isRevealed &&
+          next.errorMessage == null &&
+          next.girl != null &&
+          !next.drawConfirmRequired;
       if (!drawSucceeded) {
         _unlockedAtDrawStart = null;
         _heldUnlockedCount = null;
@@ -772,6 +875,11 @@ class _PracticeCollectionScreenState
         AppHaptics.failure();
         unawaited(ref.read(subscriptionScreenRefreshProvider)());
         context.push('/paywall', extra: PaywallEntry.practiceDraw);
+      } else if (next.drawConfirmRequired) {
+        // 409＝這一次會扣額度但沒帶同意（抽卡額度改版 D12），伺服器沒扣：照伺服器這次的
+        // 要求問，不出錯誤提示，也絕不自動再送。
+        if (!mounted) return;
+        _askForServerRequiredPaidDraw(next);
       } else if (next.drawQuotaExceeded || next.errorMessage != null) {
         if (next.drawQuotaExceeded) {
           _trackDrawQuotaBlock(QuotaBlockSource.server);
@@ -806,6 +914,7 @@ class _PracticeCollectionScreenState
           total: total,
           visible: visible,
           isFreeUser: isFreeUser,
+          canBuyExtraDraw: canBuyExtraDraw,
         ),
         Positioned.fill(
           child: PracticeDrawCeremony(
@@ -826,6 +935,7 @@ class _PracticeCollectionScreenState
     required int total,
     required List<PracticeGirlProfile> visible,
     required bool isFreeUser,
+    required bool canBuyExtraDraw,
   }) {
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -883,6 +993,7 @@ class _PracticeCollectionScreenState
                       onDrawPressed: _onDrawPressed,
                       freeQuota: _currentFreeQuota(chatState),
                       isFreeUser: isFreeUser,
+                      canBuyExtraDraw: canBuyExtraDraw,
                       drawOdds: _currentDrawOdds(chatState, unlocked),
                     ),
                   ),
@@ -1157,6 +1268,7 @@ class _CollectionHeader extends StatelessWidget {
     required this.onDrawPressed,
     required this.freeQuota,
     required this.isFreeUser,
+    required this.canBuyExtraDraw,
     required this.drawOdds,
   });
 
@@ -1171,11 +1283,31 @@ class _CollectionHeader extends StatelessWidget {
   final bool drawEnabled;
   final VoidCallback onDrawPressed;
 
-  /// 本窗免費翻牌（remaining/allowance）；null＝本 session 尚無可信資料，不顯示。
-  final ({int remaining, int allowance})? freeQuota;
+  /// 本窗免費翻牌（remaining/allowance）與下一次恢復時間；null＝本 session 尚無可信
+  /// 資料，不顯示。
+  final ({int remaining, int allowance, DateTime resetAt})? freeQuota;
 
   /// 免費帳號沒有每日免費翻牌，額度列裡只會是那一次首抽，字要跟著換。
   final bool isFreeUser;
+
+  /// 免費翻牌用完後還能扣額度加抽（抽卡額度改版第一刀只有 Essential）。
+  final bool canBuyExtraDraw;
+
+  /// 額度列那一句。免費帳號只有那一次首抽（Onboarding 第 1 步）：不寫「今日」（ADR
+  /// #35 §5：免費版不寫每日）。付費方案今天的免費翻牌用完時（抽卡額度改版 §4.3）：
+  /// 不能加抽的講下一位什麼時候來；能加抽的照舊列剩幾次，補上什麼時候恢復。字串在
+  /// build 時算、不掛 Timer：停在頁面上跨過重置點，整列會在下次 rebuild 消失。
+  String _freeQuotaLine(
+    ({int remaining, int allowance, DateTime resetAt}) quota,
+  ) {
+    if (isFreeUser) return '免費首抽 剩 ${quota.remaining} 次';
+    final counts = '今日免費翻牌 剩 ${quota.remaining} / ${quota.allowance}';
+    if (quota.remaining > 0) return counts;
+    final day = practiceDrawResetDayLabel(quota.resetAt, DateTime.now());
+    return canBuyExtraDraw
+        ? '$counts・$day中午 12:00 恢復'
+        : '今天的翻牌用完了・下一位$day中午 12:00';
+  }
 
   /// 這一次翻牌實際的機率（照收藏與目前這位、server 的補位規則算）。
   final Map<PracticeGirlRarity, int> drawOdds;
@@ -1298,16 +1430,15 @@ class _CollectionHeader extends StatelessWidget {
                           color: AppColors.onBackgroundSecondary,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          // 免費帳號的額度只有那一次首抽（Onboarding 第 1 步）：不寫
-                          // 「今日」（ADR #35 §5：免費版不寫每日）。付費照舊。
-                          isFreeUser
-                              ? '免費首抽 剩 ${freeQuota!.remaining} 次'
-                              : '今日免費翻牌 剩 ${freeQuota!.remaining} / ${freeQuota!.allowance}',
-                          key: const ValueKey('collection-free-quota-line'),
-                          style: AppTypography.caption.copyWith(
-                            color: AppColors.onBackgroundSecondary,
-                            fontWeight: FontWeight.w600,
+                        // 用完時的句子比較長：小螢幕、大字級要能換行，不能撐破。
+                        Flexible(
+                          child: Text(
+                            _freeQuotaLine(freeQuota!),
+                            key: const ValueKey('collection-free-quota-line'),
+                            style: AppTypography.caption.copyWith(
+                              color: AppColors.onBackgroundSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],

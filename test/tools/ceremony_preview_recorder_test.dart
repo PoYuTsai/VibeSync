@@ -102,6 +102,7 @@ class _DrawApi extends PracticeChatApiService {
     String? currentProfileId,
     String? visiblePracticeThreadId,
     bool srTicket = false,
+    bool confirmPaidExtra = false,
   }) =>
       _handler();
   @override

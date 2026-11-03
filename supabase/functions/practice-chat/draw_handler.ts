@@ -4,7 +4,7 @@
 // 不呼叫 DeepSeek。流程：DB row lock 內 reset/讀訂閱 → 算 tier 額度/限額 →
 // 查全歷史已抽 profile（永久去重；池抽滿降級回本窗排除）→ server 選候選 →
 // 呼叫 claim_practice_profile_draw RPC（原子扣費 +
-// idempotent）→ 映射 402/429/200。
+// idempotent）→ 映射 402/409/429/200（409＝能加抽但這次沒帶使用者同意）。
 //
 // 回傳 { body, status }（不碰 HTTP/CORS）由 index.ts 包成 Response，藉此：
 //   1. 避免與 index.ts 循環 import。
@@ -151,7 +151,13 @@ export async function handleDrawProfile(
   // Edge 先讀後傳會在跨窗邊界雙花）。這裡只傳純 tier 額度；回應的 free_allowance
   // 以 RPC receipt 為準（含贈抽）。
   const freeAllowance = drawAllowanceForTier(tier);
-  const allowPaidExtra = paidExtraDrawAllowedForTier(tier);
+  // 方案有沒有扣額度加抽，跟「這一次能不能扣」分開（抽卡額度改版 D12，2026-11-03）：
+  // 扣額度一定要使用者在 App 的扣額度確認窗按下確認（請求帶 confirmPaidExtra）。沒帶
+  // 就不讓 RPC 扣，免費用完時 RPC 回 upgrade，下面轉成 409 請 App 先問——以前 App 有
+  // 路徑會不問就送出、伺服器直接扣。
+  const tierAllowsPaidExtra = paidExtraDrawAllowedForTier(tier);
+  const allowPaidExtra = tierAllowsPaidExtra &&
+    request.confirmPaidExtra === true;
   const window = taipeiNoonResetWindow(now);
 
   // ── 3. 查已抽 profiles：全歷史（永久去重）＋本窗（池抽滿降級用）──────────
@@ -256,6 +262,7 @@ export async function handleDrawProfile(
       return mapDrawRpcError(msg, {
         tier,
         freeAllowance,
+        tierAllowsPaidExtra,
         allowPaidExtra,
         sub,
         limits,
@@ -303,7 +310,7 @@ export async function handleDrawProfile(
         receipt,
         window.nextResetAt,
         limits,
-        allowPaidExtra,
+        tierAllowsPaidExtra,
       ),
       status: 200,
     };
@@ -385,6 +392,10 @@ export async function handleDrawStatus(args: {
         freeAllowance: allowance,
         freeUsed: used,
         freeRemaining: remaining,
+        // 加抽價（D13）：App 重開後也知道免費用完時是「扣額度確認窗」還是付費頁。
+        extraCostMessages: extraCostForPayload(
+          paidExtraDrawAllowedForTier(tier),
+        ),
         nextResetAt: window.nextResetAt,
       },
     },
@@ -559,6 +570,9 @@ function mapDrawRpcError(
   ctx: {
     tier: string;
     freeAllowance: number;
+    /** 方案有沒有扣額度加抽。 */
+    tierAllowsPaidExtra: boolean;
+    /** 這一次能不能扣（方案能加抽＋請求帶了同意）。 */
     allowPaidExtra: boolean;
     sub: SubscriptionRow;
     limits: { monthly: number; daily: number };
@@ -566,8 +580,26 @@ function mapDrawRpcError(
     userId: string;
   },
 ): DrawHandlerResult {
-  // Free 免費用完 → 402 導付費牆（draw payload 連動文案）。
   if (message.includes("PRACTICE_DRAW_UPGRADE_REQUIRED")) {
+    // 方案能加抽、但這次沒帶同意（舊 App、App 不知道剩幾次）：RPC 沒寫事件、沒扣費。
+    // 回 409 帶加抽價，App 收到就跳扣額度確認窗；舊 App 會顯示一般的翻牌失敗（D12）。
+    if (ctx.tierAllowsPaidExtra && !ctx.allowPaidExtra) {
+      return {
+        status: 409,
+        body: {
+          error: "practice_draw_confirm_required",
+          message: "這一次會扣額度，請先確認。",
+          draw: {
+            freeAllowance: ctx.freeAllowance,
+            freeUsed: ctx.freeAllowance,
+            freeRemaining: 0,
+            extraCostMessages: extraCostForPayload(ctx.tierAllowsPaidExtra),
+            nextResetAt: ctx.nextResetAt,
+          },
+        },
+      };
+    }
+    // 方案不能加抽（Free）且免費用完 → 402 導付費牆（draw payload 連動文案）。
     return {
       status: 402,
       body: {
@@ -577,7 +609,7 @@ function mapDrawRpcError(
           freeAllowance: ctx.freeAllowance,
           freeUsed: ctx.freeAllowance,
           freeRemaining: 0,
-          extraCostMessages: extraCostForPayload(ctx.allowPaidExtra),
+          extraCostMessages: extraCostForPayload(ctx.tierAllowsPaidExtra),
           nextResetAt: ctx.nextResetAt,
         },
       },
@@ -623,9 +655,10 @@ function mapDrawRpcError(
   return { body: { error: "draw_failed" }, status: 500 };
 }
 
-/** draw payload 的加抽宣傳成本：不可付費額外抽的 tier（Free）一律 0，絕不出價。 */
-function extraCostForPayload(allowPaidExtra: boolean): number {
-  return allowPaidExtra ? PRACTICE_DRAW_EXTRA_COST : 0;
+/** draw payload 的加抽宣傳成本：看方案能不能加抽（不看這一次有沒有同意）；不能加抽的
+ * tier（Free）一律 0，絕不出價。 */
+function extraCostForPayload(tierAllowsPaidExtra: boolean): number {
+  return tierAllowsPaidExtra ? PRACTICE_DRAW_EXTRA_COST : 0;
 }
 
 function buildDrawResponseBody(
@@ -633,7 +666,7 @@ function buildDrawResponseBody(
   receipt: DrawReceipt,
   nextResetAt: string,
   limits: { monthly: number; daily: number },
-  allowPaidExtra: boolean,
+  tierAllowsPaidExtra: boolean,
 ) {
   return {
     profile: {
@@ -648,7 +681,7 @@ function buildDrawResponseBody(
       freeAllowance: receipt.free_allowance,
       freeUsed: receipt.free_used,
       freeRemaining: receipt.free_remaining,
-      extraCostMessages: extraCostForPayload(allowPaidExtra),
+      extraCostMessages: extraCostForPayload(tierAllowsPaidExtra),
       nextResetAt,
     },
     usage: {

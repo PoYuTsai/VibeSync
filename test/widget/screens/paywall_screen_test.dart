@@ -366,12 +366,15 @@ void main() {
         (tester) async {
       await pumpManagePaywall(tester);
 
-      // 鏡像 server draw_decision.ts：free=0（一次性首抽，第一次進練習室就發）/3/5。
+      // 鏡像 server draw_decision.ts：free=0（一次性首抽，第一次進練習室就發）/1/2
+      // （抽卡額度改版 2026-11-03）。
       expect(find.text('陪練女孩翻牌'), findsOneWidget);
       expect(find.text('免費首抽 1 次'), findsOneWidget);
       expect(find.text('起步贈抽 1 次'), findsNothing); // 觸發點已改，舊說法不回歸
-      expect(find.text('每日 3 次'), findsOneWidget);
-      expect(find.text('每日 5 次'), findsOneWidget);
+      expect(find.text('每日 1 次'), findsOneWidget);
+      expect(find.text('每日 2 次'), findsOneWidget);
+      expect(find.text('每日 3 次'), findsNothing);
+      expect(find.text('每日 5 次'), findsNothing);
       expect(find.text('每日 1 位'), findsNothing); // 舊不實文案絕不回歸
       // SR 限定翻牌（2026-08-08 拍板）：兩檔都送 1 次，白紙黑字回答「哪檔才有」。
       expect(find.text('SR 限定翻牌'), findsOneWidget);
@@ -1183,8 +1186,7 @@ void main() {
     test('翻牌入口的大標照目前方案：免費講升級後多什麼，付費先講中午 12 點恢復', () {
       expect(
         PaywallEntry.practiceDraw.headlineFor(SubscriptionTierHelper.free),
-        '想再練一位？\n免費版只有一次翻牌；升級後每天翻 '
-        '${AppConstants.starterDailyDrawLimit} 位，同一位能續聊',
+        '想再練一位？\n免費版只有一次翻牌；升級後每天中午都有新的她，同一位能續聊',
       );
       expect(
         PaywallEntry.practiceDraw.headlineFor(SubscriptionTierHelper.starter),
@@ -1409,7 +1411,7 @@ void main() {
       );
       expect(
         starter,
-        contains('陪練每天翻 ${AppConstants.starterDailyDrawLimit} 位、同一位能續聊'),
+        contains('陪練每天中午翻 ${AppConstants.starterDailyDrawLimit} 位、同一位能續聊'),
       );
       expect(starter, contains('互動電子書 4 冊＋聊天測驗全關卡'));
       final essential = cardText('essential_monthly');
@@ -1420,7 +1422,7 @@ void main() {
       );
       expect(
         essential,
-        contains('陪練每天翻 ${AppConstants.essentialDailyDrawLimit} 位、同一位能續聊'),
+        contains('陪練每天中午翻 ${AppConstants.essentialDailyDrawLimit} 位、同一位能續聊'),
       );
       expect(essential, contains('互動電子書全 7 冊、夜市實戰影片完整版'));
       expect(find.textContaining('草稿潤飾'), findsNothing);

@@ -2,8 +2,8 @@
 // 跑法：deno test --allow-env supabase/functions/practice-chat/draw_handler_test.ts
 //
 // 不起 HTTP、不連真 Supabase；以 mock client 注入訂閱列、已抽清單與 RPC 回應，驗證
-// handler 對 cost0 / 402 升級 / cost5 / 429 quota / idempotent replay / 撞號重抽 /
-// 無訂閱 / 測試帳號免扣 的處理，以及「不需要 DEEPSEEK_API_KEY」。
+// handler 對 cost0 / 402 升級 / 409 沒帶同意 / cost5 / 429 quota / idempotent replay /
+// 撞號重抽 / 無訂閱 / 測試帳號免扣 的處理，以及「不需要 DEEPSEEK_API_KEY」。
 
 import {
   assert,
@@ -257,13 +257,22 @@ Deno.test("Free：p_free_allowance 一律傳 0（贈抽由 RPC 內部合併判�
   assertEquals(rpcCalls[0].p_charge_quota, true);
 });
 
-Deno.test("Starter：p_free_allowance 一律傳 3（不含贈抽）", async () => {
+Deno.test("Starter：p_free_allowance 一律傳 1（不含贈抽）", async () => {
   const { rpcCalls } = await run({
     sub: sub("starter", 0, 0),
     drawn: [],
-    rpc: [{ data: receipt({ free_allowance: 4, free_used: 4 }) }],
+    rpc: [{ data: receipt({ free_allowance: 2, free_used: 2 }) }],
   });
-  assertEquals(rpcCalls[0].p_free_allowance, 3);
+  assertEquals(rpcCalls[0].p_free_allowance, 1);
+});
+
+Deno.test("Essential：p_free_allowance 一律傳 2", async () => {
+  const { rpcCalls } = await run({
+    sub: sub("essential", 0, 0),
+    drawn: [],
+    rpc: [{ data: receipt({ free_allowance: 2, free_used: 1 }) }],
+  });
+  assertEquals(rpcCalls[0].p_free_allowance, 2);
 });
 
 // ── Free 第二抽 → 402 升級 ─────────────────────────────────────────────
@@ -283,52 +292,119 @@ Deno.test("Free 免費用完：RPC RAISE upgrade → 402 practice_draw_upgrade_r
   assert(typeof body.draw.nextResetAt === "string");
 });
 
-// ── Starter 付費額外抽 → cost 5 ────────────────────────────────────────
-Deno.test("Starter 額外抽：cost 5，限額/付費旗標傳給 RPC 正確", async () => {
+// ── Essential 付費額外抽 → cost 5 ──────────────────────────────────────
+Deno.test("Essential 額外抽（帶同意）：cost 5，限額/付費旗標傳給 RPC 正確", async () => {
   const { result, body, rpcCalls } = await run({
-    sub: sub("starter", 8, 20),
-    drawn: ["a", "b", "c"],
+    sub: sub("essential", 8, 20),
+    drawn: ["a", "b"],
     rpc: [{
       data: receipt({
         profile_id: "practice_girl_010",
         cost_messages: 5,
-        free_allowance: 3,
-        free_used: 3,
+        free_allowance: 2,
+        free_used: 2,
         free_remaining: 0,
         daily_messages_used: 13,
         monthly_messages_used: 25,
       }),
     }],
-  });
+  }, req({ confirmPaidExtra: true }));
   assertEquals(result.status, 200);
   assertEquals(body.profile.profileId, "practice_girl_010");
   assertEquals(body.draw.costMessages, 5);
   // 可付費額外抽的 tier 維持宣傳加抽成本 5。
   assertEquals(body.draw.extraCostMessages, 5);
-  assertEquals(body.usage.dailyLimit, 50);
-  assertEquals(body.usage.monthlyLimit, 300);
-  assertEquals(rpcCalls[0].p_free_allowance, 3);
+  assertEquals(body.usage.dailyLimit, 120);
+  assertEquals(body.usage.monthlyLimit, 800);
+  assertEquals(rpcCalls[0].p_free_allowance, 2);
   assertEquals(rpcCalls[0].p_allow_paid_extra, true);
-  assertEquals(rpcCalls[0].p_daily_limit, 50);
-  assertEquals(rpcCalls[0].p_monthly_limit, 300);
+  assertEquals(rpcCalls[0].p_daily_limit, 120);
+  assertEquals(rpcCalls[0].p_monthly_limit, 800);
+});
+
+// ── Starter 不能加抽（抽卡額度改版 D3）→ 402 ────────────────────────────
+Deno.test("Starter 免費用完：不能加抽（帶了同意也一樣）→ 402 practice_draw_upgrade_required，不出價", async () => {
+  for (const confirmPaidExtra of [undefined, true]) {
+    const label = `confirmPaidExtra=${confirmPaidExtra}`;
+    const { result, body, rpcCalls } = await run({
+      sub: sub("starter", 8, 20),
+      drawn: ["a"],
+      rpc: [{ error: "PRACTICE_DRAW_UPGRADE_REQUIRED" }],
+    }, req({ confirmPaidExtra }));
+    assertEquals(rpcCalls[0].p_free_allowance, 1, label);
+    assertEquals(rpcCalls[0].p_allow_paid_extra, false, label);
+    assertEquals(result.status, 402, label);
+    assertEquals(body.error, "practice_draw_upgrade_required", label);
+    assertEquals(body.draw.freeAllowance, 1, label);
+    assertEquals(body.draw.freeRemaining, 0, label);
+    assertEquals(body.draw.extraCostMessages, 0, label);
+  }
+});
+
+// ── 扣額度一定要同意（抽卡額度改版 D12，2026-11-03）──────────────────────
+Deno.test("可加抽方案（Essential）免費用完、沒帶同意：RPC 不准扣，upgrade → 409 practice_draw_confirm_required，不扣費", async () => {
+  const { result, body, rpcCalls } = await run({
+    sub: sub("essential", 8, 20),
+    drawn: ["a", "b"],
+    rpc: [{ error: "PRACTICE_DRAW_UPGRADE_REQUIRED" }],
+  });
+  assertEquals(rpcCalls[0].p_allow_paid_extra, false);
+  assertEquals(result.status, 409);
+  assertEquals(body.error, "practice_draw_confirm_required");
+  assertEquals(body.message, "這一次會扣額度，請先確認。");
+  assertEquals(body.draw.freeAllowance, 2);
+  assertEquals(body.draw.freeRemaining, 0);
+  assertEquals(body.draw.extraCostMessages, 5);
+  assert(typeof body.draw.nextResetAt === "string");
+  // 沒有扣費的痕跡：不回 profile、不回 usage。
+  assertEquals(body.profile, undefined);
+  assertEquals(body.usage, undefined);
+});
+
+Deno.test("同意只認 true：confirmPaidExtra 以外的請求一律不准 RPC 扣", async () => {
+  const { rpcCalls } = await run({
+    sub: sub("essential", 0, 0),
+    drawn: [],
+    rpc: [{ data: receipt() }],
+  }, req({ confirmPaidExtra: undefined }));
+  assertEquals(rpcCalls[0].p_allow_paid_extra, false);
+});
+
+Deno.test("免費翻成功（沒帶同意）：回應照方案宣傳加抽價（Essential 5、Starter 0），讓 App 知道下一抽的價格", async () => {
+  for (const [tier, extraCost] of [["essential", 5], ["starter", 0]] as const) {
+    const { result, body, rpcCalls } = await run({
+      sub: sub(tier, 0, 0),
+      drawn: [],
+      rpc: [{
+        data: receipt({
+          cost_messages: 0,
+          free_allowance: 2,
+          free_used: 1,
+          free_remaining: 1,
+        }),
+      }],
+    });
+    assertEquals(result.status, 200, tier);
+    assertEquals(body.draw.costMessages, 0, tier);
+    assertEquals(rpcCalls[0].p_allow_paid_extra, false, tier);
+    assertEquals(body.draw.extraCostMessages, extraCost, tier);
+  }
 });
 
 // ── 付費額外抽但 quota 不足 → 429 ──────────────────────────────────────
-Deno.test("Starter 額外抽 quota 不足：RPC RAISE daily → 429 quota payload", async () => {
+Deno.test("Essential 額外抽 quota 不足：RPC RAISE daily → 429 quota payload", async () => {
   const { result, body } = await run({
-    sub: sub("starter", 49, 100),
-    drawn: ["a", "b", "c"],
+    sub: sub("essential", 119, 100),
+    drawn: ["a", "b"],
     rpc: [{ error: "PRACTICE_DRAW_QUOTA_EXCEEDED_DAILY" }],
-  });
+  }, req({ confirmPaidExtra: true }));
   assertEquals(result.status, 429);
   assertEquals(body.error, "Daily limit exceeded");
-  assertEquals(body.dailyLimit, 50);
+  assertEquals(body.dailyLimit, 120);
   assertEquals(body.quotaNeeded, 5);
-  // 翻牌的說法（Onboarding 第 2 步）：講中午 12 點恢復，不是一般額度的早上 8 點。
-  assertEquals(
-    body.message,
-    "今天的翻牌用完了，每天中午 12 點恢復；也可以升級。",
-  );
+  // 翻牌的說法（Onboarding 第 2 步）：講中午 12 點恢復，不是一般額度的早上 8 點；
+  // Essential 不叫他升級。
+  assertEquals(body.message, "今天的翻牌用完了，每天中午 12 點恢復。");
 });
 
 Deno.test("Essential 額外抽 quota 不足：RPC RAISE monthly → 429 monthly payload", async () => {
@@ -336,7 +412,7 @@ Deno.test("Essential 額外抽 quota 不足：RPC RAISE monthly → 429 monthly 
     sub: sub("essential", 10, 800),
     drawn: ["a", "b", "c", "d", "e"],
     rpc: [{ error: "PRACTICE_DRAW_QUOTA_EXCEEDED_MONTHLY" }],
-  });
+  }, req({ confirmPaidExtra: true }));
   assertEquals(result.status, 429);
   assertEquals(body.error, "Monthly limit exceeded");
   assertEquals(body.monthlyLimit, 800);
@@ -758,22 +834,43 @@ async function runStatus(opts: MockOpts) {
   return { result, body: result.body as any, rpcCalls, rpcFns, prepareCalls };
 }
 
-Deno.test("draw_status：Starter → 唯讀 RPC 收 allowance 3＋台北中午窗；200 對映回值", async () => {
+Deno.test("draw_status：Starter → 唯讀 RPC 收 allowance 1＋台北中午窗；200 對映回值；不能加抽 → 加抽價 0", async () => {
   const { result, body, rpcCalls, rpcFns, prepareCalls } = await runStatus({
     sub: sub("starter"),
-    rpc: [{ data: { free_allowance: 3, free_used: 1, free_remaining: 2 } }],
+    rpc: [{ data: { free_allowance: 1, free_used: 1, free_remaining: 0 } }],
   });
   assertEquals(result.status, 200);
   // 唯讀鐵則：絕不呼叫 prepare（那會 row lock＋reset 寫入）。
   assertEquals(prepareCalls.length, 0);
   assertEquals(rpcFns, ["get_practice_draw_status"]);
-  assertEquals(rpcCalls[0].p_free_allowance, 3);
+  assertEquals(rpcCalls[0].p_free_allowance, 1);
   // NOW=Taipei 14:00 → 窗起點今日台北中午（04:00Z）、下次重置明日同時刻。
   assertEquals(rpcCalls[0].p_reset_window_start_at, "2026-06-26T04:00:00.000Z");
-  assertEquals(body.draw.freeAllowance, 3);
+  assertEquals(body.draw.freeAllowance, 1);
   assertEquals(body.draw.freeUsed, 1);
-  assertEquals(body.draw.freeRemaining, 2);
+  assertEquals(body.draw.freeRemaining, 0);
   assertEquals(body.draw.nextResetAt, "2026-06-27T04:00:00.000Z");
+  assertEquals(body.draw.extraCostMessages, 0);
+});
+
+Deno.test("draw_status：Essential → allowance 2；能加抽 → 帶加抽價 5（D13，App 重開後也知道要先問）", async () => {
+  const { result, body, rpcCalls } = await runStatus({
+    sub: sub("essential"),
+    rpc: [{ data: { free_allowance: 2, free_used: 2, free_remaining: 0 } }],
+  });
+  assertEquals(result.status, 200);
+  assertEquals(rpcCalls[0].p_free_allowance, 2);
+  assertEquals(body.draw.freeRemaining, 0);
+  assertEquals(body.draw.extraCostMessages, 5);
+});
+
+Deno.test("draw_status：Free → 加抽價 0（不能加抽，不出價）", async () => {
+  const { result, body } = await runStatus({
+    sub: sub("free"),
+    rpc: [{ data: { free_allowance: 0, free_used: 0, free_remaining: 0 } }],
+  });
+  assertEquals(result.status, 200);
+  assertEquals(body.draw.extraCostMessages, 0);
 });
 
 Deno.test("draw_status：無訂閱列 → 403 fail-closed（claim 同語意），不呼叫 RPC", async () => {

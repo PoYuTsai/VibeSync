@@ -365,8 +365,11 @@ class _PracticeDrawCeremonyState extends ConsumerState<PracticeDrawCeremony>
     if (next.isDrawing) return;
 
     // 抽牌成功揭曉：revealed 且沒有錯誤訊息（換一位失敗會回 revealed 但帶錯誤）。
-    final drawSucceeded =
-        next.isRevealed && next.errorMessage == null && next.girl != null;
+    // 409 要先確認（抽卡額度改版 D12）也會回 revealed、沒帶錯誤，但沒有抽到新的人。
+    final drawSucceeded = next.isRevealed &&
+        next.errorMessage == null &&
+        next.girl != null &&
+        !next.drawConfirmRequired;
     if (drawSucceeded) {
       _onDrawSucceeded(next.girl!);
       return;

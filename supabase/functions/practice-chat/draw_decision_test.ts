@@ -11,10 +11,10 @@ import {
 
 // ── 免費額度 ───────────────────────────────────────────────────────────
 
-Deno.test("免費額度：free=0（起步贈抽制）/ starter=3 / essential=5", () => {
+Deno.test("免費額度：free=0（只有一次性首抽）/ starter=1 / essential=2", () => {
   assertEquals(drawAllowanceForTier("free"), 0);
-  assertEquals(drawAllowanceForTier("starter"), 3);
-  assertEquals(drawAllowanceForTier("essential"), 5);
+  assertEquals(drawAllowanceForTier("starter"), 1);
+  assertEquals(drawAllowanceForTier("essential"), 2);
 });
 
 Deno.test("免費額度：未知/缺 tier → normalizeTier→free（fail-closed=0）", () => {
@@ -23,9 +23,9 @@ Deno.test("免費額度：未知/缺 tier → normalizeTier→free（fail-closed
   assertEquals(drawAllowanceForTier(undefined), 0);
 });
 
-Deno.test("付費額外：free 不可、starter/essential 可，未知→free 不可", () => {
+Deno.test("付費額外：只有 essential 可；free、starter 不可，未知→free 不可", () => {
   assertEquals(paidExtraDrawAllowedForTier("free"), false);
-  assertEquals(paidExtraDrawAllowedForTier("starter"), true);
+  assertEquals(paidExtraDrawAllowedForTier("starter"), false);
   assertEquals(paidExtraDrawAllowedForTier("essential"), true);
   assertEquals(paidExtraDrawAllowedForTier("garbage"), false);
 });

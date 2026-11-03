@@ -480,6 +480,11 @@ export interface PracticeDrawRequest {
   catalogSize?: number;
   /** SR 限定翻牌券抽（訂閱一次性權益）：true＝走券路徑（保底 SR、不佔額度）。 */
   srTicket?: boolean;
+  /**
+   * 使用者在扣額度確認窗按了確認（抽卡額度改版 D12，2026-11-03）：true 才允許這一次
+   * 扣額度加抽；沒帶就算方案能加抽也不扣，回 409 請 App 先問。
+   */
+  confirmPaidExtra?: boolean;
 }
 
 // requestId：UUID 或安全 id 字串（client 產，server idempotency key）。長度 1..64
@@ -533,6 +538,10 @@ export function validateDrawRequest(raw: unknown): PracticeDrawRequest {
   // 寬容原則，絕不 throw 400 鎖死舊 client）。
   const srTicket = raw.srTicket === true ? true : undefined;
 
+  // confirmPaidExtra：選填，只認 boolean true；其他值一律靜默忽略（同 srTicket，不 400
+  // 鎖死舊 client）。不進冪等識別：requestId 照舊，同一個 requestId 重送照樣回放。
+  const confirmPaidExtra = raw.confirmPaidExtra === true ? true : undefined;
+
   return {
     mode: "draw_profile",
     requestId,
@@ -540,5 +549,6 @@ export function validateDrawRequest(raw: unknown): PracticeDrawRequest {
     visiblePracticeThreadId,
     catalogSize,
     srTicket,
+    confirmPaidExtra,
   };
 }

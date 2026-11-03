@@ -13,6 +13,26 @@ void main() {
     expect(canUpgradeQuota(null), isTrue);
   });
 
+  // 抽卡額度改版 §4.3：圖鑑額度列講下一位是「今天」還是「明天」中午 12 點來。伺服器的
+  // 重置點是下一次台北中午（04:00Z）；台北午夜前後、中午前後各量一次。
+  test('翻牌恢復是今天還是明天：照台北日期比，中午前今天、中午後明天、過午夜又是今天', () {
+    String label(String now, String reset) =>
+        practiceDrawResetDayLabel(DateTime.parse(reset), DateTime.parse(now));
+    // 台北 11:59 → 下一次是今天中午。
+    expect(label('2026-11-03T03:59:00Z', '2026-11-03T04:00:00Z'), '今天');
+    // 台北 12:00 剛換窗 → 下一次是明天中午。
+    expect(label('2026-11-03T04:00:00Z', '2026-11-04T04:00:00Z'), '明天');
+    // 台北 23:59 → 明天。
+    expect(label('2026-11-03T15:59:00Z', '2026-11-04T04:00:00Z'), '明天');
+    // 台北 00:00（UTC 還是前一天）→ 同一天中午，今天。
+    expect(label('2026-11-03T16:00:00Z', '2026-11-04T04:00:00Z'), '今天');
+    // 本機時區不影響（同一個瞬間用 +08:00 寫）。
+    expect(
+      label('2026-11-04T00:30:00+08:00', '2026-11-04T12:00:00+08:00'),
+      '今天',
+    );
+  });
+
   test('升級能選的方案：Starter 只剩 Essential', () {
     expect(
       quotaUpgradeTargets(SubscriptionTierHelper.free),
