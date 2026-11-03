@@ -57,7 +57,10 @@ class _DrawSpyController extends PracticeChatController {
   bool? lastDrawSrTicket;
 
   @override
-  Future<void> drawNewPracticeGirl({bool srTicket = false}) async {
+  Future<void> drawNewPracticeGirl({
+    bool srTicket = false,
+    bool confirmPaidExtra = false,
+  }) async {
     drawCalls++;
     lastDrawSrTicket = srTicket;
   }

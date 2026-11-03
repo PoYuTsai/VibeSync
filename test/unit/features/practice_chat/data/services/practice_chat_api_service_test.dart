@@ -1457,6 +1457,28 @@ void main() {
       });
       await expectThrows(200, {'nope': true});
     });
+
+    test('extraCostMessages：有帶就解析；沒帶（舊伺服器）或負數當不知道，不拒收整份', () async {
+      Future<PracticeDrawQuotaStatus> statusWith(Object? extraCost) {
+        final svc = serviceReturning(200, {
+          'draw': {
+            'freeAllowance': 2,
+            'freeUsed': 2,
+            'freeRemaining': 0,
+            if (extraCost != null) 'extraCostMessages': extraCost,
+            'nextResetAt': '2026-06-27T04:00:00.000Z',
+          },
+        });
+        return svc.fetchDrawQuotaStatus();
+      }
+
+      expect((await statusWith(5)).extraCostMessages, 5);
+      expect((await statusWith(0)).extraCostMessages, 0);
+      expect((await statusWith(null)).extraCostMessages, isNull);
+      final negative = await statusWith(-1);
+      expect(negative.extraCostMessages, isNull);
+      expect(negative.freeRemaining, 0);
+    });
   });
 
   group('drawProfile', () {
@@ -1527,6 +1549,52 @@ void main() {
       // 不可硬編 100：catalog 擴充/回滾時 client 宣告值必須自動跟上。
       expect(captured.body?['catalogSize'], practiceGirlProfiles.length);
       expect(captured.body?['catalogSize'], isA<int>());
+    });
+
+    test('confirmPaidExtra：使用者按了扣額度確認才放進 body，預設不帶（D12）', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+      captured.drawBody = okBody();
+
+      await svc.drawProfile(requestId: 'req-cp-1');
+      expect(captured.body?.containsKey('confirmPaidExtra'), false);
+
+      await svc.drawProfile(requestId: 'req-cp-2', confirmPaidExtra: true);
+      expect(captured.body?['confirmPaidExtra'], true);
+    });
+
+    test(
+        '409 practice_draw_confirm_required → PracticeDrawConfirmRequiredException 帶 allowance／加抽價／重置時間',
+        () async {
+      final svc = serviceReturning(409, {
+        'error': 'practice_draw_confirm_required',
+        'message': '這一次會扣額度，請先確認。',
+        'draw': {
+          'freeAllowance': 2,
+          'freeUsed': 2,
+          'freeRemaining': 0,
+          'extraCostMessages': 5,
+          'nextResetAt': '2026-06-27T04:00:00.000Z',
+        },
+      });
+      await expectLater(
+        svc.drawProfile(requestId: 'req-cp-3'),
+        throwsA(isA<PracticeDrawConfirmRequiredException>()
+            .having((e) => e.freeAllowance, 'freeAllowance', 2)
+            .having((e) => e.extraCostMessages, 'extraCostMessages', 5)
+            .having((e) => e.nextResetAt, 'nextResetAt',
+                '2026-06-27T04:00:00.000Z')),
+      );
+    });
+
+    test('SR 券的 409 仍是券用掉了，不被「先確認」接走', () async {
+      final svc = serviceReturning(409, {
+        'error': 'practice_draw_confirm_required',
+      });
+      await expectLater(
+        svc.drawProfile(requestId: 'req-cp-4', srTicket: true),
+        throwsA(isA<PracticeSrTicketUnavailableException>()),
+      );
     });
 
     test('200 → 解析 profile / draw / usage', () async {
@@ -1650,6 +1718,30 @@ void main() {
             .having((e) => e.extraCostMessages, 'extraCostMessages', 0)
             .having((e) => e.nextResetAt, 'nextResetAt',
                 '2026-07-05T04:00:00.000Z')),
+      );
+    });
+
+    test(
+        'drawProfile：409 practice_draw_confirm_required → PracticeDrawConfirmRequiredException',
+        () async {
+      final svc = serviceThrowing(const FunctionException(
+        status: 409,
+        details: {
+          'error': 'practice_draw_confirm_required',
+          'message': '這一次會扣額度，請先確認。',
+          'draw': {
+            'freeAllowance': 1,
+            'freeUsed': 1,
+            'freeRemaining': 0,
+            'extraCostMessages': 5,
+            'nextResetAt': '2026-07-05T04:00:00.000Z',
+          },
+        },
+      ));
+      await expectLater(
+        svc.drawProfile(requestId: 'req-fx-cp'),
+        throwsA(isA<PracticeDrawConfirmRequiredException>()
+            .having((e) => e.extraCostMessages, 'extraCostMessages', 5)),
       );
     });
 

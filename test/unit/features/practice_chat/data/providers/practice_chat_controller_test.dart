@@ -110,6 +110,7 @@ class _FakeApi extends PracticeChatApiService {
   String? lastDrawCurrentProfileId;
   String? lastDrawVisibleThreadId;
   bool? lastDrawSrTicket;
+  bool lastDrawConfirmPaidExtra = false;
   final List<String> drawRequestIds = [];
 
   @override
@@ -225,12 +226,14 @@ class _FakeApi extends PracticeChatApiService {
     String? currentProfileId,
     String? visiblePracticeThreadId,
     bool srTicket = false,
+    bool confirmPaidExtra = false,
   }) {
     drawCallCount++;
     lastDrawRequestId = requestId;
     lastDrawCurrentProfileId = currentProfileId;
     lastDrawVisibleThreadId = visiblePracticeThreadId;
     lastDrawSrTicket = srTicket;
+    lastDrawConfirmPaidExtra = confirmPaidExtra;
     drawRequestIds.add(requestId);
     return drawHandler!(currentProfileId: currentProfileId);
   }
@@ -887,6 +890,66 @@ void main() {
       expect(draftStore.load(), isNull); // 不存 draft
     });
 
+    test('confirmPaidExtra 照呼叫端傳給 API：預設不帶，按了扣額度確認才帶（D12）', () async {
+      api.drawHandler = ({currentProfileId}) async => drawResult();
+      final c = makeController();
+
+      await c.drawNewPracticeGirl();
+      expect(api.lastDrawConfirmPaidExtra, false);
+
+      await c.drawNewPracticeGirl(confirmPaidExtra: true);
+      expect(api.lastDrawConfirmPaidExtra, true);
+    });
+
+    test('409 先確認 → drawConfirmRequired、寫回額度與加抽價、保留原狀態、不出錯誤訊息、rotate id',
+        () async {
+      api.drawHandler = ({currentProfileId}) async =>
+          drawResult(profileId: 'practice_girl_010');
+      final c = await makeRevealed();
+      final before = c.currentState.girl!.profileId;
+
+      api.drawHandler = ({currentProfileId}) async =>
+          throw PracticeDrawConfirmRequiredException(
+            freeAllowance: 2,
+            extraCostMessages: 5,
+            nextResetAt: '2999-01-01T04:00:00.000Z',
+          );
+      await c.drawNewPracticeGirl();
+      final s = c.currentState;
+      final firstId = api.lastDrawRequestId;
+
+      expect(s.drawConfirmRequired, true);
+      expect(s.drawStatus, PracticeDrawStatus.revealed); // 伺服器沒換人
+      expect(s.girl!.profileId, before);
+      expect(s.errorMessage, isNull);
+      expect(s.drawUpgradeRequired, false);
+      expect(s.drawFreeAllowance, 2);
+      expect(s.drawFreeRemaining, 0);
+      expect(s.drawExtraCost, 5);
+      expect(s.drawNextResetAt, '2999-01-01T04:00:00.000Z');
+
+      // 409 是明確拒絕：確認後重送是新的一次（新 id），旗標在翻牌開始就清掉。
+      api.drawHandler = ({currentProfileId}) async => drawResult();
+      await c.drawNewPracticeGirl(confirmPaidExtra: true);
+      expect(api.lastDrawRequestId, isNot(firstId));
+      expect(c.currentState.drawConfirmRequired, false);
+    });
+
+    test('先確認之後重送遇到網路失敗 → 還原時不把先確認的旗標帶回來', () async {
+      final c = await makeRevealed();
+      api.drawHandler = ({currentProfileId}) async =>
+          throw PracticeDrawConfirmRequiredException(extraCostMessages: 5);
+      await c.drawNewPracticeGirl();
+      expect(c.currentState.drawConfirmRequired, true);
+
+      api.drawHandler =
+          ({currentProfileId}) async => throw Exception('network');
+      await c.drawNewPracticeGirl(confirmPaidExtra: true);
+      expect(c.currentState.drawConfirmRequired, false,
+          reason: '網路失敗不能再跳一次扣額度確認窗');
+      expect(c.currentState.errorMessage, isNotNull);
+    });
+
     test('429 → drawQuotaExceeded、保留原狀態、不污染', () async {
       api.drawHandler = ({currentProfileId}) async =>
           throw PracticeQuotaExceededException('本月額度已用完',
@@ -980,11 +1043,12 @@ void main() {
 
   // ── 換一位入口都走 draw；續玩/切難度都不走 draw ───────────────────────────
   group('refreshDrawQuotaStatus（額度列 v2 唯讀補水）', () {
-    test('成功 → 只更新四個額度欄位，不動 drawStatus/extraCost', () async {
+    test('成功、舊伺服器沒帶加抽價 → 只更新四個額度欄位，不動 drawStatus/extraCost', () async {
       api.statusHandler = () async => (
             freeAllowance: 5,
             freeUsed: 2,
             freeRemaining: 3,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       final c = makeController();
@@ -999,6 +1063,31 @@ void main() {
       expect(s.drawNextResetAt, '2999-01-01T04:00:00.000Z');
       expect(s.drawStatus, priorStatus);
       expect(s.drawExtraCost, priorExtraCost);
+    });
+
+    test('伺服器有帶加抽價（D13）→ 一起寫進 drawExtraCost（App 重開也知道是確認窗還是付費頁）', () async {
+      api.statusHandler = () async => (
+            freeAllowance: 2,
+            freeUsed: 2,
+            freeRemaining: 0,
+            extraCostMessages: 5,
+            nextResetAt: '2999-01-01T04:00:00.000Z',
+          );
+      final c = makeController();
+      expect(c.currentState.drawExtraCost, isNull);
+
+      await c.refreshDrawQuotaStatus();
+      expect(c.currentState.drawExtraCost, 5);
+
+      api.statusHandler = () async => (
+            freeAllowance: 1,
+            freeUsed: 1,
+            freeRemaining: 0,
+            extraCostMessages: 0,
+            nextResetAt: '2999-01-01T04:00:00.000Z',
+          );
+      await c.refreshDrawQuotaStatus();
+      expect(c.currentState.drawExtraCost, 0, reason: '不能加抽的方案是 0，要蓋掉舊的 5');
     });
 
     // Codex 主審第 1 輪 P2：首抽發放比第一次翻牌慢，402 先回把人鎖住；首抽發下來後
@@ -1019,6 +1108,7 @@ void main() {
             freeAllowance: 1,
             freeUsed: 0,
             freeRemaining: 1,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1044,6 +1134,7 @@ void main() {
             freeAllowance: 0,
             freeUsed: 0,
             freeRemaining: 0,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1065,6 +1156,7 @@ void main() {
             freeAllowance: 5,
             freeUsed: 3,
             freeRemaining: 2,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1084,6 +1176,7 @@ void main() {
             freeAllowance: 3,
             freeUsed: 3,
             freeRemaining: 0,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1094,6 +1187,7 @@ void main() {
             freeAllowance: 5,
             freeUsed: 3,
             freeRemaining: 2,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1113,6 +1207,7 @@ void main() {
             freeAllowance: 5,
             freeUsed: 3,
             freeRemaining: 2,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1135,6 +1230,7 @@ void main() {
         freeAllowance: 5,
         freeUsed: 1,
         freeRemaining: 4,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await refresh;
@@ -1153,6 +1249,7 @@ void main() {
             freeAllowance: 3,
             freeUsed: 3,
             freeRemaining: 0,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       await c.refreshDrawQuotaStatus();
@@ -1173,6 +1270,7 @@ void main() {
         freeAllowance: 5,
         freeUsed: 3,
         freeRemaining: 2,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await a;
@@ -1184,6 +1282,7 @@ void main() {
         freeAllowance: 3,
         freeUsed: 3,
         freeRemaining: 0,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await b;
@@ -1213,6 +1312,7 @@ void main() {
             freeAllowance: 3,
             freeUsed: 4,
             freeRemaining: 0,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       final c = makeController();
@@ -1249,6 +1349,7 @@ void main() {
           freeAllowance: 5,
           freeUsed: 1,
           freeRemaining: 4,
+          extraCostMessages: null,
           nextResetAt: '2999-01-01T04:00:00.000Z',
         ));
       };
@@ -1261,6 +1362,7 @@ void main() {
         freeAllowance: 1,
         freeUsed: 1,
         freeRemaining: 0,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await Future<void>.delayed(Duration.zero);
@@ -1299,6 +1401,7 @@ void main() {
         freeAllowance: 9,
         freeUsed: 0,
         freeRemaining: 9,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await refresh;
@@ -1317,6 +1420,7 @@ void main() {
           freeAllowance: 3,
           freeUsed: 1,
           freeRemaining: 2,
+          extraCostMessages: null,
           nextResetAt: '2999-01-01T04:00:00.000Z',
         ));
       };
@@ -1329,6 +1433,7 @@ void main() {
         freeAllowance: 9,
         freeUsed: 9,
         freeRemaining: 0,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await first;
@@ -1349,6 +1454,7 @@ void main() {
         freeAllowance: 9,
         freeUsed: 0,
         freeRemaining: 9,
+        extraCostMessages: null,
         nextResetAt: '2999-01-01T04:00:00.000Z',
       ));
       await refresh;
@@ -2384,6 +2490,7 @@ void main() {
             freeAllowance: 5,
             freeUsed: 1,
             freeRemaining: 4,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       final container = makeContainer();
@@ -2425,6 +2532,7 @@ void main() {
             freeAllowance: 0,
             freeUsed: 0,
             freeRemaining: 0,
+            extraCostMessages: null,
             nextResetAt: '2999-01-01T04:00:00.000Z',
           );
       final container = makeContainer();

@@ -200,7 +200,10 @@ class _GrantRaceController extends PracticeChatController {
   int drawCalls = 0;
 
   @override
-  Future<void> drawNewPracticeGirl({bool srTicket = false}) async {
+  Future<void> drawNewPracticeGirl({
+    bool srTicket = false,
+    bool confirmPaidExtra = false,
+  }) async {
     drawCalls++;
   }
 
@@ -228,11 +231,16 @@ class _DrawSpyController extends _SeededPracticeChatController {
   int lockQuotaCalls = 0;
   String? lastLockMessage;
   bool? lastDrawSrTicket;
+  bool? lastDrawConfirmPaidExtra;
 
   @override
-  Future<void> drawNewPracticeGirl({bool srTicket = false}) async {
+  Future<void> drawNewPracticeGirl({
+    bool srTicket = false,
+    bool confirmPaidExtra = false,
+  }) async {
     drawCalls++;
     lastDrawSrTicket = srTicket;
+    lastDrawConfirmPaidExtra = confirmPaidExtra;
   }
 
   @override
@@ -919,6 +927,91 @@ void main() {
       await tester.tap(find.byKey(confirmKey));
       await tester.pump();
       expect(controller.drawCalls, 1);
+      // 只問「可能重複」、沒寫扣額度：不帶同意，萬一其實會扣，伺服器回 409 再問。
+      expect(controller.lastDrawConfirmPaidExtra, false);
+    });
+
+    // 抽卡額度改版 D13：今天的免費翻牌已知用完時，今日首抽（locked）也要先問再扣。
+    PracticeChatState lockedFreeUsedUp({
+      required int extraCost,
+      String nextResetAt = '2999-01-01T04:00:00.000Z',
+    }) =>
+        _lockedSeed().copyWith(
+          drawFreeAllowance: 1,
+          drawFreeRemaining: 0,
+          drawExtraCost: extraCost,
+          drawNextResetAt: nextResetAt,
+        );
+
+    testWidgets('locked＋付費＋今天免費已知用完、可加抽 → 先跳扣額度確認窗，確認才送、帶同意', (tester) async {
+      final controller = _DrawSpyController(lockedFreeUsedUp(extraCost: 5));
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: _paidSubscription),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(controller.drawCalls, 0, reason: '沒按確認前不送');
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pump();
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, true);
+    });
+
+    testWidgets('locked＋付費＋今天免費已知用完、可加抽，取消 → 不送', (tester) async {
+      final controller = _DrawSpyController(lockedFreeUsedUp(extraCost: 5));
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: _paidSubscription),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.tap(find.byKey(cancelKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(controller.drawCalls, 0);
+    });
+
+    testWidgets('locked＋今天免費已知用完但不能加抽 → 照舊送出、不帶同意，由 server 裁決', (tester) async {
+      final controller = _DrawSpyController(lockedFreeUsedUp(extraCost: 0));
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: _paidSubscription),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, false);
+    });
+
+    testWidgets('locked＋剩 0 次但已過重置點（舊數字）→ 照常送出、不問', (tester) async {
+      final controller = _DrawSpyController(
+        lockedFreeUsedUp(
+          extraCost: 5,
+          nextResetAt: '2000-01-01T04:00:00.000Z',
+        ),
+      );
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: _paidSubscription),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, false);
     });
 
     testWidgets('locked＋drawUpgradeRequired 點擊 → 導 paywall、不 draw',
@@ -1035,6 +1128,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.drawCalls, 1);
+      // 按了寫明扣額度的確認窗才帶同意，伺服器才會扣（抽卡額度改版 D12）。
+      expect(controller.lastDrawConfirmPaidExtra, true);
       expect(find.byType(AlertDialog), findsNothing);
     });
 
@@ -1911,6 +2006,55 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
       // 402 常來自 stale 訂閱快照（付費過期降 free）→ 順帶重同步一次。
       expect(refreshCalls, 1);
+    });
+
+    testWidgets('draw 事後 409 先確認 → 跳扣額度確認窗（不出錯誤、不當成抽到），確認才帶同意重送',
+        (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 1, freeRemaining: 1, extraCost: 5),
+      );
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: _paidSubscription),
+      );
+
+      // 模擬換一位在途 → 伺服器說這一次會扣額度、要先確認（controller 內部行為不真跑）。
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 1, freeRemaining: 1, extraCost: 5)
+            .copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 1, freeRemaining: 0, extraCost: 5)
+            .copyWith(
+          drawConfirmRequired: true,
+          drawNextResetAt: '2999-01-01T04:00:00.000Z',
+        ),
+      );
+      await tester.pump();
+      // 走完儀式的失敗淡出（揭曉的話這時卡背或卡面還在）。
+      await tester.pump(const Duration(seconds: 2));
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      // 伺服器沒換人：儀式不能把原本那位當成新抽到的揭曉。
+      expect(
+        find.byKey(const ValueKey('practice-draw-ceremony-back')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('practice-draw-ceremony-front')),
+        findsNothing,
+      );
+      expect(controller.drawCalls, 0);
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pump();
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, true);
+      await tester.pump(const Duration(milliseconds: 400));
     });
 
     testWidgets('draw 事後 429 → snackbar 顯示 errorMessage', (tester) async {

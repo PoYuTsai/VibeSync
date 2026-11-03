@@ -425,6 +425,22 @@ class PracticeDrawUpgradeRequiredException implements Exception {
   String toString() => 'PracticeDrawUpgradeRequiredException: $message';
 }
 
+/// 這一次會扣額度加抽，但請求沒帶使用者同意（伺服器回 409
+/// `practice_draw_confirm_required`，抽卡額度改版 D12）：伺服器沒扣、沒寫事件。前端要
+/// 跳扣額度確認窗（價格照 [extraCostMessages]），使用者按確認才帶同意重送。
+class PracticeDrawConfirmRequiredException implements Exception {
+  final int? freeAllowance;
+  final int? extraCostMessages;
+  final String? nextResetAt;
+  PracticeDrawConfirmRequiredException({
+    this.freeAllowance,
+    this.extraCostMessages,
+    this.nextResetAt,
+  });
+  @override
+  String toString() => 'PracticeDrawConfirmRequiredException';
+}
+
 /// SR 限定翻牌券已用過或不存在（伺服器回 409 `sr_ticket_not_available`）。
 /// 呼叫端應刷新券狀態並收起金券入口，不重試。
 class PracticeSrTicketUnavailableException implements Exception {
@@ -437,11 +453,14 @@ class PracticeSrTicketUnavailableException implements Exception {
 /// 存在（冪等）；consumed＝已用掉。
 typedef SrTicketStatus = ({bool eligible, bool granted, bool consumed});
 
-/// `mode: draw_status` 回應（唯讀翻牌額度狀態，圖鑑額度列 v2）。
+/// `mode: draw_status` 回應（唯讀翻牌額度狀態，圖鑑額度列 v2）。[extraCostMessages] 是
+/// 免費用完後每次加抽的價格（抽卡額度改版 D13；不能加抽的方案是 0）；舊伺服器沒帶是
+/// null。
 typedef PracticeDrawQuotaStatus = ({
   int freeAllowance,
   int freeUsed,
   int freeRemaining,
+  int? extraCostMessages,
   String nextResetAt,
 });
 
@@ -948,6 +967,7 @@ class PracticeChatApiService {
     final allowance = _asInt(draw['freeAllowance']);
     final used = _asInt(draw['freeUsed']);
     final remaining = _asInt(draw['freeRemaining']);
+    final extraCost = _asInt(draw['extraCostMessages']);
     final nextResetAt = draw['nextResetAt'];
     // typed-but-invalid（負數／不可解析的重置點）一律拒收：污染 state 比
     // 沒資料糟（額度列寧缺勿誤）。
@@ -965,6 +985,8 @@ class PracticeChatApiService {
       freeAllowance: allowance,
       freeUsed: used,
       freeRemaining: remaining,
+      // 加抽價是新欄位：舊伺服器沒帶、帶了負數都當不知道（null），不拒收整份。
+      extraCostMessages: extraCost != null && extraCost >= 0 ? extraCost : null,
       nextResetAt: nextResetAt,
     );
   }
@@ -1018,12 +1040,15 @@ class PracticeChatApiService {
 
   /// 每日翻牌：server 選一位新對象並原子扣費（免費額度／付費額外）。
   /// [requestId] 是 client 產的冪等 key；[currentProfileId] 帶上目前這位以便排除
-  /// （換一位不換回自己）。402 → upgrade required；429 → quota exceeded。
+  /// （換一位不換回自己）。[confirmPaidExtra] 只在使用者於扣額度確認窗按下確認時帶
+  /// （抽卡額度改版 D12）：沒帶時伺服器不扣，會扣額度的那一次回 409。
+  /// 402 → upgrade required；409 → 先確認；429 → quota exceeded。
   Future<PracticeDrawResult> drawProfile({
     required String requestId,
     String? currentProfileId,
     String? visiblePracticeThreadId,
     bool srTicket = false,
+    bool confirmPaidExtra = false,
   }) async {
     final response = await _invoke(
       _functionName,
@@ -1039,11 +1064,25 @@ class PracticeChatApiService {
         'catalogSize': practiceGirlProfiles.length,
         // SR 限定翻牌券（訂閱一次性權益）：券路徑保底 SR、不佔每日額度。
         if (srTicket) 'srTicket': true,
+        // 使用者在扣額度確認窗按了確認（D12）：沒按過就不帶，伺服器不扣。
+        if (confirmPaidExtra) 'confirmPaidExtra': true,
       },
     );
 
     if (srTicket && response.status == 409) {
       throw PracticeSrTicketUnavailableException();
+    }
+    if (response.status == 409) {
+      final data = response.data is Map ? response.data as Map : const {};
+      if (data['error'] == 'practice_draw_confirm_required') {
+        final draw = data['draw'] is Map ? data['draw'] as Map : const {};
+        final nextResetAt = draw['nextResetAt'];
+        throw PracticeDrawConfirmRequiredException(
+          freeAllowance: _asInt(draw['freeAllowance']),
+          extraCostMessages: _asInt(draw['extraCostMessages']),
+          nextResetAt: nextResetAt is String ? nextResetAt : null,
+        );
+      }
     }
 
     switch (response.status) {

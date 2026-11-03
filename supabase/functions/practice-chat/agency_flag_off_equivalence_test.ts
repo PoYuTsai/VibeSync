@@ -87,6 +87,13 @@
 // 4 案（debrief standard／beginner × style 開關）`messages`＋`telemetry` 變、
 // game 2 案 messages 不動、164 案只有 `telemetry`、11 案錯誤路徑零位元差；
 // `response`／`rpc` 全 179 案不變。黑箱見 `tools/practice-debrief-photo-evidence-blackbox`。
+//
+// 2026-11-03 抽卡額度改版 1a（旗標無關的 production 行為改動）：draw_status 回應
+// 多帶加抽價 `extraCostMessages`（D13）。照檔頭程序在 `7f1d6d6c` 的樹上只套這一個
+// 欄位重跑 printer：`draw_status` 一案只有 `response` 變，`messages`／`rpc`／
+// `telemetry` 三面不變，而且跟本 commit 的樹印出來的逐位元組相同；其餘 178 案用
+// 本 commit 的樹對拍，一個位元都沒動。規格見
+// `docs/plans/2026-11-03-draw-quota-scarcity-spec.md`。
 
 import {
   assert,
@@ -1309,7 +1316,7 @@ const AGENCY_FLAG_OFF_GOLDEN = new Map<string, string>([
   ],
   [
     "draw_status",
-    "643d5437104296e2|c0a5588abf29c85c|2789d496c3a61e53|e3b0c44298fc1c14",
+    "643d5437104296e2|ede5ac625410069a|2789d496c3a61e53|e3b0c44298fc1c14",
   ],
   [
     "錯誤路徑／配額 RPC 失敗→4xx",
