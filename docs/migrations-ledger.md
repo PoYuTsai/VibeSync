@@ -8,7 +8,7 @@
 
 | Migration | 用途 |
 |---|---|
-| `20261103160000_practice_draw_essential_extra.sql` | 抽卡額度改版第二刀：扣費紀錄 CHECK 放寬成 (0, 5, 20)；claim RPC 多 `p_extra_limit`（每窗加抽上限）、回傳 `paid_extra_used`。**待 Eric 授權、待正式套用**（只套這一支、單一交易、先於 Edge；套完補套用時間與驗證結果） |
+| `20261103160000_practice_draw_essential_extra.sql` | 抽卡額度改版第二刀：扣費紀錄 CHECK 放寬成 (0, 5, 20)；claim RPC 多 `p_extra_limit`（每窗加抽上限）、回傳 `paid_extra_used`。2026-11-04 Eric 授權後以 `supabase.exe migration up --linked` 只套這一支（套前確認是唯一 pending）；唯讀驗證 CHECK `(0, 5, 20)`、claim 只剩含 `p_extra_limit` 的 12 參數簽名且只給 service_role、遠端帳本最新 `20261103160000`。先於 Edge 部署 |
 
 ## 2026-08-22 → 2026-09-02（13 支）
 
