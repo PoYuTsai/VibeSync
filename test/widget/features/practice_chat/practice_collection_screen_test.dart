@@ -2331,6 +2331,89 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     });
 
+    // 抽卡額度改版主審第 2 輪 P2：手機時間比伺服器快時，409 回的重置點會被當成已過期；
+    // 不能因此跳過確認、自動再送（伺服器又回 409，一直重送）。
+    testWidgets('draw 事後 409、回應的重置點早於手機時間：照樣跳扣額度確認窗，不自動再送', (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+      );
+      await pumpApp(
+        tester,
+        collectionApp(
+          controller: controller,
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5)
+            .copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5)
+            .copyWith(
+          drawConfirmRequired: true,
+          drawNextResetAt: '2000-01-01T04:00:00.000Z',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+
+      expect(controller.drawCalls, 0, reason: '沒問就不能再送');
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('要扣額度翻牌嗎？'), findsOneWidget);
+      expect(
+        find.textContaining('今日 2 次免費換人已用完，再按一次會扣 5 則額度。'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pump();
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtra, true);
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('draw 事後 409、訊息額度不夠付這一次：上鎖提示，不跳確認窗、不送', (tester) async {
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5),
+      );
+      // 今日只剩 2 則，不夠付 5 則。
+      const lowQuota = SubscriptionState(
+        tier: SubscriptionTierHelper.essential,
+        monthlyLimit: 800,
+        dailyLimit: 120,
+        dailyMessagesUsed: 118,
+      );
+      await pumpApp(
+        tester,
+        collectionApp(controller: controller, subscription: lowQuota),
+      );
+
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 5)
+            .copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 5)
+            .copyWith(
+          drawConfirmRequired: true,
+          drawNextResetAt: '2999-01-01T04:00:00.000Z',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.drawCalls, 0);
+      expect(controller.lockQuotaCalls, 1);
+      expect(controller.lastLockMessage, _drawUsedUpTopTier);
+      await tester.pump(const Duration(seconds: 2));
+    });
+
     testWidgets('draw 事後 429 → snackbar 顯示 errorMessage', (tester) async {
       final controller = _DrawSpyController(_revealedSeed());
       await pumpApp(tester, collectionApp(controller: controller));
