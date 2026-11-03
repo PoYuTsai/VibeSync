@@ -1,7 +1,7 @@
 # 練習室溫度計：普通句不再加分（白話實作規格）
 
 > 日期：2026-11-03
-> 狀態：提案。方向照 2026-11-03 對話的建議：普通句不加分。程式還沒動；開工前要 Eric 決定第 9 節的兩件事，並另外授權動工。
+> 狀態：已實作，PR 待審（分支 `claude/practice-neutral-no-bonus`；Bruce 2026-11-03「開始實作 開PR」）。第 9 節兩件事照建議實作，待 Eric 確認；決策紀錄見 ADR #59（Proposed）。實作紀錄見第 11 節。
 > 依據：ADR #50（`docs/decisions.md`）、現行 `supabase/functions/practice-chat/temperature.ts`。文中的分數都是用現行算分函式離線算出來的，沒有呼叫 AI、沒有花錢。
 > 風險等級：R2（分數規則）。只改伺服器；App、DB、migration 都不動。
 
@@ -159,3 +159,17 @@ bash tools/ci/edge-contract-tests.sh
 - 不改一般、挑戰難度和 Game 模式。
 - 不改普通句的基本分、難度倍率、起點溫度。
 - 不改分類器怎麼判打招呼。
+
+---
+
+## 11. 實作紀錄（2026-11-03）
+
+- **程式**：照 7.1 改完。`beginnerRewardGateActive` 只收 `practiceMode`；`EASY_NEUTRAL_REPAIR_MAX_HEAT` 刪掉；`handler.ts` 改成判一次的布林值；`bakeoff.ts` 同步。另外順手更新 `bakeoff.ts` 裡 `challengeGateApplied` 欄位的註解，以及 `index_test.ts` 閘門那一段的開頭註解。
+- **測試**：照 7.2 改完。閘門表另外加一筆「輕鬆 35 分、接住」→ 溫度 +5、熟悉度 +6，證明低溫時接住照常加分。
+- **先失敗再通過**：新改的 5 支（輕鬆普通句、輕鬆照貼提示、閘門表、CAS 重試、bakeoff 輕鬆）在舊程式上都失敗，改完後通過。
+- **本機結果**：
+  - `learning_state_test.ts`＋`index_test.ts`＋`bakeoff_test.ts`：355 過、0 失敗。
+  - 整個 practice-chat 目錄＋bakeoff 工具：改前（`main`）2052 過、1 失敗；改後 2054 過、0 失敗。改前那 1 支是素材檔檢查，因為基準副本只取出 `supabase` 和 `tools`、沒有 `assets`，跟這次改動無關；改後多出的 2 支是新增的「輕鬆照貼提示」測試，以及在完整工作區會通過的那支素材檢查。
+  - `deno fmt`：`handler.ts` 在 `main` 上本來就不符合 `deno fmt`；這次改的段落單獨格式化後沒有差異。
+- **本機環境限制**：這個雲端環境的網路政策擋掉 deno.land 和 esm.sh。本機用 import map 把 `std@0.168.0` 的 asserts 指到 JSR 的 `@std/assert@1` 才跑得動（import map 不進 repo）。`tools/ci/edge-contract-tests.sh` 裡其他函式（analyze-chat、_shared 等）的測試要用到被擋的模組，本機沒跑，交給 PR 的 CI。
+- **還沒做**：Codex 主審；Eric 確認第 9 節兩件事，並把 ADR #59 改成 🟢；合併後 Edge 部署與真機驗收。
