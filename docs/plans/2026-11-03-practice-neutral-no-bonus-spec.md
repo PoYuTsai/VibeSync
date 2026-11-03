@@ -1,7 +1,7 @@
 # 練習室溫度計：普通句不再加分（白話實作規格）
 
 > 日期：2026-11-03
-> 狀態：已實作，PR 待審（分支 `claude/practice-neutral-no-bonus`；Bruce 2026-11-03「開始實作 開PR」）。第 9 節兩件事照建議實作，待 Eric 確認；決策紀錄見 ADR #59（Proposed）。實作紀錄見第 11 節。
+> 狀態：已實作（PR #116，分支 `claude/practice-neutral-no-bonus`；Bruce 2026-11-03「開始實作 開PR」）。第 9 節兩件事 Eric 2026-11-03「照預設」確認照建議（熟悉度一起持平、合併前不跑付費 bakeoff），ADR #59 已改 🟢；Codex 主審第 1 輪 APPROVED。實作紀錄見第 11 節。
 > 依據：ADR #50（`docs/decisions.md`）、現行 `supabase/functions/practice-chat/temperature.ts`。文中的分數都是用現行算分函式離線算出來的，沒有呼叫 AI、沒有花錢。
 > 風險等級：R2（分數規則）。只改伺服器；App、DB、migration 都不動。
 
@@ -172,4 +172,4 @@ bash tools/ci/edge-contract-tests.sh
   - 整個 practice-chat 目錄＋bakeoff 工具：改前（`main`）2052 過、1 失敗；改後 2054 過、0 失敗。改前那 1 支是素材檔檢查，因為基準副本只取出 `supabase` 和 `tools`、沒有 `assets`，跟這次改動無關；改後多出的 2 支是新增的「輕鬆照貼提示」測試，以及在完整工作區會通過的那支素材檢查。
   - `deno fmt`：`handler.ts` 在 `main` 上本來就不符合 `deno fmt`；這次改的段落單獨格式化後沒有差異。
 - **本機環境限制**：這個雲端環境的網路政策擋掉 deno.land 和 esm.sh。本機用 import map 把 `std@0.168.0` 的 asserts 指到 JSR 的 `@std/assert@1` 才跑得動（import map 不進 repo）。`tools/ci/edge-contract-tests.sh` 裡其他函式（analyze-chat、_shared 等）的測試要用到被擋的模組，本機沒跑，交給 PR 的 CI。
-- **還沒做**：Codex 主審；Eric 確認第 9 節兩件事，並把 ADR #59 改成 🟢；合併後 Edge 部署與真機驗收。
+- **還沒做**：合併後 Edge 部署與真機驗收（第 8 節）。Codex 主審（APPROVED）與 Eric 確認第 9 節兩件事已在 2026-11-03 完成。
