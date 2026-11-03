@@ -10,15 +10,16 @@ import '../domain/onboarding_intent.dart';
 /// OnboardingHandoffApplier 套用（種目標、導到第 1 頁選的地方）。
 ///
 /// onboarding 轉換第 12 步起存成一份有版本號的 JSON；第 12 步以前的版本存在
-/// 兩個舊鍵、只有目標與目的地，讀回來時 [intent]、[quizCorrect]、[stashedAt]
-/// 都是 null。
+/// 兩個舊鍵、只有目標與目的地，讀回來時 [intent]、[quizAnswered]、
+/// [quizCorrectCount]、[stashedAt] 都是 null。
 @immutable
 class OnboardingHandoff {
   const OnboardingHandoff({
     required this.route,
     this.intent,
     this.goalNames = const [],
-    this.quizCorrect,
+    this.quizAnswered,
+    this.quizCorrectCount,
     this.stashedAt,
   });
 
@@ -31,8 +32,11 @@ class OnboardingHandoff {
   /// 第 3 頁選的目標（`PracticeGoal.name`）。
   final List<String> goalNames;
 
-  /// 第 2 頁那一題答對沒有；null＝沒作答（按了「直接開始」，或舊鍵）。
-  final bool? quizCorrect;
+  /// 第 2 頁答了幾題、答對幾題（2026-11-03 改成 5 題）；null＝暫存裡沒有（舊鍵）。
+  /// 1 題版的暫存只有 `quizCorrect`：讀回來當成答了 1 題、答對 0 或 1 題，沒作答的
+  /// 是 0 題。目前沒有功能在讀，留給之後用。
+  final int? quizAnswered;
+  final int? quizCorrectCount;
 
   /// 暫存的時間（UTC）；舊鍵沒有。
   final DateTime? stashedAt;
@@ -123,14 +127,16 @@ class OnboardingService {
   /// 登入前完成 onboarding 時暫存交接（2026-08-18：onboarding 移到登入前）。
   ///
   /// 存成一份有版本號的 JSON：`version`、第 1 頁的路徑 `intent`、登入後要去的
-  /// `route`、第 3 頁的目標 `goals`、第 2 頁答對沒有 `quizCorrect`（沒作答是
-  /// null）、暫存時間 `stashedAt`（UTC ISO 8601）。舊鍵若還在一起清掉，免得
-  /// 套用兩次。
+  /// `route`、第 3 頁的目標 `goals`、第 2 頁答了幾題 `quizAnswered` 與答對幾題
+  /// `quizCorrectCount`（2026-11-03 起，取代 1 題版的 `quizCorrect`；欄位只增不改，
+  /// 版本號不變）、暫存時間 `stashedAt`（UTC ISO 8601）。舊鍵若還在一起清掉，
+  /// 免得套用兩次。
   static Future<void> stashPendingHandoff({
     required OnboardingIntent intent,
     required String route,
     required List<String> goalNames,
-    required bool? quizCorrect,
+    required int quizAnswered,
+    required int quizCorrectCount,
     DateTime? now,
   }) async {
     final prefs = await SharedPreferences.getInstance();
@@ -141,7 +147,8 @@ class OnboardingService {
         'intent': intent.wire,
         'route': route,
         'goals': goalNames,
-        'quizCorrect': quizCorrect,
+        'quizAnswered': quizAnswered,
+        'quizCorrectCount': quizCorrectCount,
         'stashedAt': (now ?? DateTime.now()).toUtc().toIso8601String(),
       }),
     );
@@ -227,19 +234,40 @@ class OnboardingService {
         return null;
       }
       final goals = decoded['goals'];
-      final quizCorrect = decoded['quizCorrect'];
+      final quiz = _parseQuizTally(decoded);
       return OnboardingHandoff(
         intent: OnboardingIntent.fromWire(decoded['intent']),
         route: route,
         goalNames: goals is List
             ? goals.whereType<String>().toList(growable: false)
             : const [],
-        quizCorrect: quizCorrect is bool ? quizCorrect : null,
+        quizAnswered: quiz?.answered,
+        quizCorrectCount: quiz?.correct,
         stashedAt: stashedAt,
       );
     } catch (_) {
       return null;
     }
+  }
+
+  /// 第 2 頁的成績：新格式讀 `quizAnswered`／`quizCorrectCount`（非負整數、答對不多
+  /// 於答了）；沒有新欄位就讀 1 題版的 `quizCorrect`（true＝1／1、false＝1／0、
+  /// null＝0／0）。都讀不懂回 null，不影響其他欄位。
+  static ({int answered, int correct})? _parseQuizTally(Map decoded) {
+    final answered = decoded['quizAnswered'];
+    final correct = decoded['quizCorrectCount'];
+    if (answered is int || correct is int) {
+      if (answered is! int || correct is! int) return null;
+      if (answered < 0 || correct < 0 || correct > answered) return null;
+      return (answered: answered, correct: correct);
+    }
+    if (!decoded.containsKey('quizCorrect')) return null;
+    return switch (decoded['quizCorrect']) {
+      true => (answered: 1, correct: 1),
+      false => (answered: 1, correct: 0),
+      null => (answered: 0, correct: 0),
+      _ => null,
+    };
   }
 
   static Future<void> reset() async {

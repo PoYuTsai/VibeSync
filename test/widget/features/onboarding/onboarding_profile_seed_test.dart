@@ -10,7 +10,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
-import 'package:vibesync/features/onboarding/data/onboarding_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
@@ -59,11 +58,7 @@ Future<void> _walkToFinish(
     profileRepository: repo,
   );
   await chooseIntent(tester, intent);
-  final question = _catalog.findQuestion(kOnboardingQuizQuestionId)!;
-  await tester.tap(
-    find.byKey(ValueKey('onboarding-quiz-choice-${question.choices.first.id}')),
-  );
-  await tester.pumpAndSettle();
+  await answerOnboardingQuiz(tester, _catalog);
   await tapLabel(tester, OnboardingScreen.nextLabel);
   for (final goal in goals) {
     await tester.tap(find.byKey(ValueKey('onboarding-goal-${goal.name}')));

@@ -1,5 +1,6 @@
 // Visual proof for onboarding（4 頁版；2026-11-03 改版，Bruce 2026-11-02 實作報告 S7）。
-// 第 1 頁 Sydney 招手＋三選一／第 2 頁測驗（作答前、答完）／第 3 頁目標＋鏡像卡／
+// 第 1 頁 Sydney 招手＋三選一／第 2 頁 5 題（第 1 題作答前與答完、6 句的第 3 題、
+// 第 5 題答完、結果）／第 3 頁目標＋鏡像卡／
 // 第 4 頁三條路徑各自的主視覺＋免費額度＋AI 隱私一行／「看完整說明」sheet。
 // 用真機畫框：iPhone 14（390×844，上 47、下 34 安全區）與 iPhone SE（375×667，上 20），
 // 另拍系統字級 1.3 倍一組；舊的 390×900 沒有安全區，比真機多出約 140pt。
@@ -23,7 +24,6 @@ import 'package:vibesync/features/onboarding/presentation/screens/onboarding_scr
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_questionnaire_page.dart';
-import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_quiz_teaser_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_visuals.dart';
 
 import '../helpers/chat_quiz_test_content.dart';
@@ -47,8 +47,8 @@ Future<void> _loadFonts() async {
 
 late ChatQuizCatalog _catalog;
 
-ChatQuizQuestion get _question =>
-    _catalog.findQuestion(kOnboardingQuizQuestionId)!;
+ChatQuizQuestion _q(int index) =>
+    _catalog.findQuestion(kOnboardingQuizQuestionIds[index])!;
 
 void main() {
   setUpAll(() async {
@@ -118,21 +118,48 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
       await proof.settle();
-      expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
-      expect(find.text(_question.question), findsOneWidget);
+      expect(find.text('先考你 5 題'), findsOneWidget);
+      expect(find.text(_q(0).question), findsOneWidget);
       expect(
           find.byKey(const ValueKey('onboarding-bottom-hint')), findsOneWidget);
-      await proof.capture('p2');
+      await proof.capture('p2-q1');
 
-      await tapVisible(
-        tester,
-        find.byKey(
-          ValueKey('onboarding-quiz-choice-${_question.correctChoice.id}'),
-        ),
+      // 第 2 題故意答錯，結果是 4 / 5。
+      for (var index = 0; index < kOnboardingQuizQuestionIds.length; index++) {
+        final question = _q(index);
+        if (index == 2) {
+          expect(find.text('那家店我上次去排超久'), findsOneWidget);
+          await proof.capture('p2-q3');
+        }
+        final choice = index == 1
+            ? question.choices
+                .firstWhere((c) => !question.isCorrectChoice(c.id))
+            : question.correctChoice;
+        await tapVisible(
+          tester,
+          find.byKey(ValueKey('onboarding-quiz-choice-${choice.id}')),
+        );
+        await proof.settle();
+        if (index == 0) {
+          expect(find.text('答對了'), findsOneWidget);
+          await proof.capture('p2-q1-answered');
+        }
+        if (index == kOnboardingQuizQuestionIds.length - 1) {
+          expect(find.text(OnboardingScreen.seeResultLabel), findsOneWidget);
+          await proof.capture('p2-q5-answered');
+          await tester.tap(find.text(OnboardingScreen.seeResultLabel));
+        } else {
+          await tester.tap(find.text(OnboardingScreen.nextQuestionLabel));
+        }
+        await proof.settle();
+      }
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('onboarding-quiz-score')))
+            .data,
+        '4',
       );
-      await proof.settle();
-      expect(find.text('答對了'), findsOneWidget);
-      await proof.capture('p2-answered');
+      await proof.capture('p2-result');
 
       await tester.tap(find.text(OnboardingScreen.nextLabel));
       await proof.settle();
@@ -207,8 +234,8 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
     await proof.settle();
-    expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
-    await proof.capture('p2');
+    expect(find.text('先考你 5 題'), findsOneWidget);
+    await proof.capture('p2-q1');
 
     await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
     await proof.settle();

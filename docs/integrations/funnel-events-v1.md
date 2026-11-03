@@ -30,7 +30,7 @@ Tier 2 埋點前置債）。資料落 `public.funnel_events`，只有 service ro
 | `onboarding_branch_answer` | `has_partner` (bool) | 9 頁版的分流頁。4 頁版（2026-10-27 onboarding 轉換第 12 步）不送，改送 `onboarding_intent`；留在字典給舊版 App 與手機裡還沒補送的佇列 |
 | `onboarding_questionnaire_submit` | `goals_count` (int) | 按下 onboarding 最後的按鈕時（4 頁版是最後一頁的「繼續」；2026-08-04 拿掉互動風格題後 style_set 移除）。按「直接開始」跳過目標頁的人也會送，`goals_count`＝0 |
 | `onboarding_intent` | `intent` (enum: `analyze` / `opener` / `practice` / `browse`) | 4 頁版第 1 頁（2026-10-27 onboarding 轉換第 12 步）：她回我了＝`analyze`、剛配對＝`opener`、還沒有對象＝`practice`、先逛逛＝`browse`。2026-11-03 改版拿掉「先逛逛」後只送前三個，`browse` 只會來自舊版 App。每按一次記一筆，按上一頁回來改選會再記一筆，以最後一筆為準 |
-| `onboarding_quiz_answer` | `correct` (bool) | 4 頁版第 2 頁那一題第一次作答時（2026-10-27）：答對 true、答錯 false；作答一次就定案，按「直接開始」跳過的不記 |
+| `onboarding_quiz_answer` | `correct` (bool) | 4 頁版第 2 頁每一題第一次作答時：答對 true、答錯 false；作答一次就定案，按「直接開始」跳過的題不記。2026-10-27 起是 1 題，一次 onboarding 最多 1 筆；2026-11-03 改版起是 5 題，一次 onboarding 最多 5 筆（不帶題號，D8） |
 | `quota_strip_tap` | — | HomeQuotaStrip |
 | `opener_entry_tap` | — | HomeFeatureEntries |
 | `coach_entry_tap` | `has_partner` (bool) | HomeFeatureEntries |
@@ -91,6 +91,11 @@ onboarding 4 頁版的解讀（2026-10-27，onboarding 轉換第 12 步）：
   （同一支手機只會走其中一版）。
 - 4 頁版沒有「有沒有對象」這一題：`intent`＝`practice` 是「還沒有對象，想先練」，其他三個值
   不代表一定有對象（`browse` 是沒選）。
+- 2026-11-03 改版第 2 頁從 1 題改成 5 題（實作報告 A4）：`onboarding_quiz_answer` 每次 onboarding
+  最多 5 筆、不帶題號，伺服器白名單只收 `correct`，不用改 Edge。跨版本比較用新版上線日期切。
+  有登入的人可以看：每次 onboarding 的作答筆數分布（0–5）、5 題都答完的比例、第 2 頁按
+  「直接開始」的比例（`page_index` 從 1 直接跳到 3）。登入前暫存另存「答了幾題、答對幾題」
+  （`quizAnswered`、`quizCorrectCount`），目前沒有功能在讀。
 - 2026-11-03 改版（Bruce 2026-11-02 實作報告 A3）拿掉第 1 頁的「先逛逛」：新版不再送
   `onboarding_skip` 與 `intent`＝`browse`，不想選的人要先選一條（第 2、3 頁都能跳過）。
   跨版本比較用新版上線日期切；看過第 1 頁卻沒有 `onboarding_intent` 的有登入的人，就是走

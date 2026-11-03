@@ -4,14 +4,16 @@
 // （6 頁功能介紹＋問卷＋獨立隱私頁＋分流頁）改成 4 頁，先問他現在要做什麼，
 // 用最短的路帶他到第一件事——
 //   0. OnboardingIntentPage：她回我了／剛配對／還沒有對象；
-//   1. OnboardingQuizTeaserPage：內建題庫的一題判讀，答完看解析（可「直接開始」）；
+//   1. OnboardingQuizTeaserPage：內建題庫的 5 題判讀，每題答完看解析，最後看答對
+//      幾題（可「直接開始」）；
 //   2. OnboardingQuestionnairePage：目標最多 2 個、鏡像卡（可「略過」）；
 //   3. OnboardingFinishPage：登入後先做什麼、免費額度、AI 隱私一行＋看完整說明。
 // 「繼續」→ 寫暫存 → 登入頁；登入後 MainShell 的 OnboardingHandoffApplier 帶他去
 // 第 1 頁選的地方。右上「我有帳號」直接到登入、不寫暫存。
 // 換頁只用按鈕（不能滑，2026-11-03 改版 D4 維持）：第 1 頁要選了路徑才往下走。
-// 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1、A3）：拿掉第 1 頁的「先逛逛」（不想選
-// 的人先選一條，第 2、3 頁都能跳過）；第 2 頁作答前底部不放灰色停用鍵，改一行提示。
+// 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1、A3、A4）：拿掉第 1 頁的「先逛逛」（不想選
+// 的人先選一條，第 2、3 頁都能跳過）；第 2 頁作答前底部不放灰色停用鍵，改一行提示；
+// 第 2 頁從 1 題改成 5 題。
 // 回退：沒有遠端開關（App 沒有遠端設定），要退回 9 頁版就 git revert 再出新版。
 // `onboarding_completed` 這個鍵不改名（改了會把已登入的舊用戶拉回 onboarding）。
 import 'dart:async';
@@ -54,6 +56,10 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const nextLabel = '下一步';
   static const finishLabel = '繼續';
 
+  /// 第 2 頁答完一題換下一題；最後一題答完看結果。
+  static const nextQuestionLabel = '下一題';
+  static const seeResultLabel = '看結果';
+
   /// 第 2 頁作答前底部的提示（D1）；選項掉在畫面下方看不到時換成 [quizScrollHint]。
   static const quizHint = '選一個答案，就能繼續';
   static const quizScrollHint = '往下看選項';
@@ -79,9 +85,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   OnboardingIntent? _intent;
 
-  // 第 2 頁：作答一次就定案。
-  String? _quizChoiceId;
-  bool? _quizCorrect;
+  // 第 2 頁：目前第幾題（等於題數＝看結果）、每題選了哪個（題號 → 選項）。每題作答
+  // 一次就定案；上一頁、「直接開始」再回來都停在原本那一題或結果，答案還在。
+  int _quizIndex = 0;
+  final Map<String, String> _quizAnswers = {};
 
   // 問卷選擇存在這裡，本頁不寫 Hive，按「繼續」才一次種（或暫存）。
   // 2026-08-04 拍板：問卷只留練習目標。
@@ -152,15 +159,31 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   void _answerQuiz(ChatQuizQuestion question, String choiceId) {
-    if (_quizChoiceId != null) return;
+    if (_quizAnswers.containsKey(question.id)) return;
     final correct = question.isCorrectChoice(choiceId);
-    setState(() {
-      _quizChoiceId = choiceId;
-      _quizCorrect = correct;
-    });
+    setState(() => _quizAnswers[question.id] = choiceId);
+    // 每題第一次作答各記一筆（一次 onboarding 最多 5 筆），不帶題號：伺服器白名單只收
+    // correct，不用改 Edge（D8）。
     unawaited(
       _funnel.track('onboarding_quiz_answer', properties: {'correct': correct}),
     );
+  }
+
+  /// 答了幾題、答對幾題（只算目前題庫找得到的題）。
+  ({int answered, int correct}) _quizTally() {
+    final items = switch (ref.read(onboardingQuizItemsProvider)) {
+      AsyncData(:final value) => value,
+      _ => const <OnboardingQuizItem>[],
+    };
+    var answered = 0;
+    var correct = 0;
+    for (final item in items) {
+      final picked = _quizAnswers[item.question.id];
+      if (picked == null) continue;
+      answered++;
+      if (item.question.isCorrectChoice(picked)) correct++;
+    }
+    return (answered: answered, correct: correct);
   }
 
   /// 「我有帳號」：直接到登入、不寫暫存。一定要先記成看過 onboarding：未登入
@@ -182,7 +205,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     if (mounted) context.go(location);
   }
 
-  /// 第 4 頁「繼續」：未登入時把路徑、目標、測驗結果寫進暫存再去登入頁；
+  /// 第 4 頁「繼續」：未登入時把路徑、目標、測驗答了幾題答對幾題寫進暫存再去登入頁；
   /// 已登入（少見：這支手機沒看過 onboarding）就直接種 profile、帶去目的地。
   Future<void> _finish() async {
     if (_leaving) return;
@@ -207,12 +230,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     if (!mounted) return;
     if (uid == null) {
       if (intent != null && route != null) {
+        final tally = _quizTally();
         try {
           await OnboardingService.stashPendingHandoff(
             intent: intent,
             route: route,
             goalNames: [for (final goal in _goals) goal.name],
-            quizCorrect: _quizCorrect,
+            quizAnswered: tally.answered,
+            quizCorrectCount: tally.correct,
           );
         } catch (e) {
           // 暫存寫不進去就只少了登入後的導頁與目標，照樣去登入頁。
@@ -253,12 +278,42 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
   }
 
-  /// 第 2 頁的「下一步」：作答後才能按；題目打不開（讀不到題庫或找不到題）時
-  /// 直接可按，不擋路。
-  bool get _quizNextEnabled {
-    if (_quizChoiceId != null) return true;
-    final item = ref.watch(onboardingQuizItemProvider);
-    return item.hasError || (item.hasValue && item.value == null);
+  /// 第 2 頁的底部：這題還沒答＝提示列（onPressed 是 null）；答了＝「下一題」，最後
+  /// 一題答了＝「看結果」；結果頁＝「下一步」。題目打不開（讀不到題庫或一題都找
+  /// 不到）時「下一步」直接可按，不擋路。
+  ({String label, VoidCallback? onPressed}) _quizBottom() {
+    void toGoals() => _goToPage(OnboardingScreen.questionnairePage);
+    final items = ref.watch(onboardingQuizItemsProvider);
+    final list = switch (items) {
+      AsyncData(:final value) => value,
+      _ => null,
+    };
+    if (items.hasError || (list != null && list.isEmpty)) {
+      return (label: OnboardingScreen.nextLabel, onPressed: toGoals);
+    }
+    if (list == null) {
+      return (label: OnboardingScreen.nextLabel, onPressed: null);
+    }
+    if (_quizIndex >= list.length) {
+      return (label: OnboardingScreen.nextLabel, onPressed: toGoals);
+    }
+    if (!_quizAnswers.containsKey(list[_quizIndex].question.id)) {
+      return (label: OnboardingScreen.nextLabel, onPressed: null);
+    }
+    final last = _quizIndex == list.length - 1;
+    return (
+      label: last
+          ? OnboardingScreen.seeResultLabel
+          : OnboardingScreen.nextQuestionLabel,
+      onPressed: () {
+        AppHaptics.tap();
+        setState(() {
+          _quizIndex++;
+          // 新的一題從頂端開始，等新的捲動區回報再決定提示字。
+          _quizMoreBelow = false;
+        });
+      },
+    );
   }
 
   /// 第 2 頁捲動時記下方還有沒有內容（只看這一頁自己的直向捲動，不看外層 PageView）。
@@ -275,12 +330,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   ({String label, VoidCallback? onPressed})? _bottomAction() =>
       switch (_currentPage) {
-        OnboardingScreen.quizPage => (
-            label: OnboardingScreen.nextLabel,
-            onPressed: _quizNextEnabled
-                ? () => _goToPage(OnboardingScreen.questionnairePage)
-                : null,
-          ),
+        OnboardingScreen.quizPage => _quizBottom(),
         OnboardingScreen.questionnairePage => (
             label: OnboardingScreen.nextLabel,
             onPressed: () => _goToPage(OnboardingScreen.finishPage),
@@ -355,7 +405,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                           onNotification: (n) =>
                               _onQuizScrollMetrics(n.metrics, n.depth),
                           child: OnboardingQuizTeaserPage(
-                            selectedChoiceId: _quizChoiceId,
+                            currentIndex: _quizIndex,
+                            answers: _quizAnswers,
                             onAnswer: _answerQuiz,
                           ),
                         ),

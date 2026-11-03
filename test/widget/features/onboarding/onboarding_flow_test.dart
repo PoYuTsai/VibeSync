@@ -31,7 +31,10 @@ const _uid = 'test-uid';
 late ChatQuizCatalog _catalog;
 
 ChatQuizQuestion get _question =>
-    _catalog.findQuestion(kOnboardingQuizQuestionId)!;
+    _catalog.findQuestion(kOnboardingQuizQuestionIds.first)!;
+
+final _quizTitle =
+    OnboardingQuizTeaserPage.titleFor(kOnboardingQuizQuestionIds.length);
 
 Future<Map<String, Object?>> _storedHandoff() async {
   final prefs = await SharedPreferences.getInstance();
@@ -108,7 +111,7 @@ void main() {
       expect(find.text(OnboardingIntentPage.title), findsOneWidget);
 
       await chooseIntent(tester, OnboardingIntent.analyze);
-      expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
+      expect(find.text(_quizTitle), findsOneWidget);
       expect(find.byTooltip('上一頁'), findsOneWidget);
       expect(find.text(OnboardingScreen.skipQuizLabel), findsOneWidget);
     });
@@ -147,7 +150,7 @@ void main() {
           find.byKey(ValueKey('onboarding-intent-${option.intent.wire}')),
         );
         expect(
-          find.text(OnboardingQuizTeaserPage.title),
+          find.text(_quizTitle),
           findsOneWidget,
           reason: option.intent.wire,
         );
@@ -167,12 +170,11 @@ void main() {
       expect(find.text(OnboardingIntentPage.title), findsOneWidget);
     });
 
-    testWidgets('第 2、3 頁按「下一步」換頁；第 4 頁按鈕是「繼續」、右上沒有逃生字', (tester) async {
+    testWidgets('第 2 頁答完 5 題看結果、第 3 頁按「下一步」換頁；第 4 頁按鈕是「繼續」、右上沒有逃生字',
+        (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
-      await tester.tap(find.byKey(
-          ValueKey('onboarding-quiz-choice-${_question.choices.first.id}')));
-      await tester.pumpAndSettle();
+      await answerOnboardingQuiz(tester, _catalog);
       await tapLabel(tester, OnboardingScreen.nextLabel);
       expect(find.text(OnboardingQuestionnairePage.title), findsOneWidget);
       expect(
@@ -188,7 +190,7 @@ void main() {
       expect(find.text(OnboardingScreen.haveAccountLabel), findsNothing);
     });
 
-    testWidgets('第 2 頁作答前底部是一行提示、沒有灰色停用鍵；答完換成橘色「下一步」', (tester) async {
+    testWidgets('第 2 頁作答前底部是一行提示、沒有灰色停用鍵；答完換成橘色「下一題」', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
 
@@ -196,16 +198,15 @@ void main() {
           find.byKey(const ValueKey('onboarding-bottom-hint')), findsOneWidget);
       expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
       expect(find.byKey(const ValueKey('onboarding-bottom-下一步')), findsNothing);
+      expect(find.byKey(const ValueKey('onboarding-bottom-下一題')), findsNothing);
 
-      await tester.tap(find.byKey(
-          ValueKey('onboarding-quiz-choice-${_question.correctChoice.id}')));
-      await tester.pumpAndSettle();
+      await tapQuizChoice(tester, _question.correctChoice.id);
 
       expect(
           find.byKey(const ValueKey('onboarding-bottom-hint')), findsNothing);
       expect(find.text(OnboardingScreen.quizHint), findsNothing);
       final next = tester.widget<BrandPrimaryButton>(
-        find.byKey(const ValueKey('onboarding-bottom-下一步')),
+        find.byKey(const ValueKey('onboarding-bottom-下一題')),
       );
       expect(next.onPressed, isNotNull);
     });
@@ -273,14 +274,11 @@ void main() {
   });
 
   group('未登入完成 onboarding（onboarding 先於登入）', () {
-    testWidgets('繼續 → 寫新格式暫存（路徑、目的地、目標、答對沒有、時間）→ 回到 /，不直接 push',
+    testWidgets('繼續 → 寫新格式暫存（路徑、目的地、目標、答了幾題答對幾題、時間）→ 回到 /，不直接 push',
         (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
-      final correctId = _question.correctChoice.id;
-      await tester
-          .tap(find.byKey(ValueKey('onboarding-quiz-choice-$correctId')));
-      await tester.pumpAndSettle();
+      await answerOnboardingQuiz(tester, _catalog, wrongAt: {2});
       await tapLabel(tester, OnboardingScreen.nextLabel);
       await tester
           .tap(find.byKey(const ValueKey('onboarding-goal-softInvite')));
@@ -300,7 +298,10 @@ void main() {
       expect(stored['intent'], 'analyze');
       expect(stored['route'], '/partner/new?next=screenshot');
       expect(stored['goals'], ['softInvite']);
-      expect(stored['quizCorrect'], isTrue);
+      expect(stored['quizAnswered'], 5);
+      expect(stored['quizCorrectCount'], 4);
+      // 1 題版的欄位不再寫。
+      expect(stored.containsKey('quizCorrect'), isFalse);
       final stashedAt = DateTime.parse(stored['stashedAt']! as String);
       expect(stashedAt.isUtc, isTrue);
       expect(
@@ -312,26 +313,28 @@ void main() {
       expect(prefs.containsKey('onboarding_pending_goals'), isFalse);
     });
 
-    testWidgets('答錯也記在暫存；按「直接開始」跳過就是 null', (tester) async {
+    testWidgets('答到一半按「直接開始」：暫存記答過的題（答了 2 題、答對 1 題）', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.practice);
-      final wrong = _question.choices
-          .firstWhere((choice) => !_question.isCorrectChoice(choice.id));
-      await tester
-          .tap(find.byKey(ValueKey('onboarding-quiz-choice-${wrong.id}')));
-      await tester.pumpAndSettle();
-      await tapLabel(tester, OnboardingScreen.nextLabel);
-      await tapLabel(tester, OnboardingScreen.nextLabel);
+      await tapQuizChoice(tester, _question.correctChoice.id);
+      await tapLabel(tester, OnboardingScreen.nextQuestionLabel);
+      final second = _catalog.findQuestion(kOnboardingQuizQuestionIds[1])!;
+      await tapQuizChoice(
+        tester,
+        second.choices.firstWhere((c) => !second.isCorrectChoice(c.id)).id,
+      );
+      await tapLabel(tester, OnboardingScreen.skipQuizLabel);
       await tapLabel(tester, OnboardingScreen.finishLabel);
 
       final stored = await _storedHandoff();
       expect(stored['intent'], 'practice');
       expect(stored['route'], '/practice-collection?guide=1');
       expect(stored['goals'], isEmpty);
-      expect(stored['quizCorrect'], isFalse);
+      expect(stored['quizAnswered'], 2);
+      expect(stored['quizCorrectCount'], 1);
     });
 
-    testWidgets('「直接開始」跳過測驗：暫存的 quizCorrect 是 null', (tester) async {
+    testWidgets('一進第 2 頁就「直接開始」：暫存是答了 0 題、答對 0 題', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await goToFinishPage(tester, OnboardingIntent.opener);
       await tapLabel(tester, OnboardingScreen.finishLabel);
@@ -339,8 +342,8 @@ void main() {
       final stored = await _storedHandoff();
       expect(stored['intent'], 'opener');
       expect(stored['route'], '/opener');
-      expect(stored.containsKey('quizCorrect'), isTrue);
-      expect(stored['quizCorrect'], isNull);
+      expect(stored['quizAnswered'], 0);
+      expect(stored['quizCorrectCount'], 0);
     });
   });
 
@@ -378,9 +381,7 @@ void main() {
     testWidgets('第 3 頁「略過」：清掉已選的目標，到第 4 頁沒有目標那一行', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
-      await tester.tap(find.byKey(
-          ValueKey('onboarding-quiz-choice-${_question.choices.first.id}')));
-      await tester.pumpAndSettle();
+      await answerOnboardingQuiz(tester, _catalog);
       await tapLabel(tester, OnboardingScreen.nextLabel);
       await tester
           .tap(find.byKey(const ValueKey('onboarding-goal-softInvite')));
@@ -404,13 +405,11 @@ void main() {
       await tester.tap(find.byTooltip('上一頁'));
       await tester.pumpAndSettle();
       await chooseIntent(tester, OnboardingIntent.practice);
-      final correctId = _question.correctChoice.id;
-      await tester
-          .tap(find.byKey(ValueKey('onboarding-quiz-choice-$correctId')));
-      await tester.pumpAndSettle();
+      await answerOnboardingQuiz(tester, _catalog);
       await tapLabel(tester, OnboardingScreen.nextLabel);
       await tapLabel(tester, OnboardingScreen.nextLabel);
 
+      // 換題、看結果都在第 2 頁裡面，不記 page_view。
       expect(
         [
           for (final props in app.funnel.propsOf('onboarding_page_view'))
@@ -422,17 +421,17 @@ void main() {
         {'intent': 'analyze'},
         {'intent': 'practice'},
       ]);
+      // 每題第一次作答一筆，一次 onboarding 最多 5 筆。
       expect(app.funnel.propsOf('onboarding_quiz_answer'), [
-        {'correct': true},
+        for (var i = 0; i < kOnboardingQuizQuestionIds.length; i++)
+          {'correct': true},
       ]);
     });
 
     testWidgets('繼續時送 questionnaire_submit（目標數），不再送分流答案', (tester) async {
       final app = await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.opener);
-      await tester.tap(find.byKey(
-          ValueKey('onboarding-quiz-choice-${_question.choices.last.id}')));
-      await tester.pumpAndSettle();
+      await answerOnboardingQuiz(tester, _catalog, wrongAt: {0, 4});
       await tapLabel(tester, OnboardingScreen.nextLabel);
       await tester
           .tap(find.byKey(const ValueKey('onboarding-goal-softInvite')));
@@ -462,7 +461,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
+      expect(find.text(_quizTitle), findsOneWidget);
       expect(app.funnel.propsOf('onboarding_intent'), [
         {'intent': 'analyze'},
       ]);
@@ -492,14 +491,6 @@ void main() {
       );
     }
 
-    Future<void> answer(WidgetTester tester, String choiceId) async {
-      final choice = find.byKey(ValueKey('onboarding-quiz-choice-$choiceId'));
-      await tester.ensureVisible(choice);
-      await tester.pumpAndSettle();
-      await tester.tap(choice);
-      await tester.pumpAndSettle();
-    }
-
     Future<void> pickGoal(WidgetTester tester, String name) async {
       final goal = find.byKey(ValueKey('onboarding-goal-$name'));
       await tester.ensureVisible(goal);
@@ -523,10 +514,66 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      testWidgets('${device.name} 第 2 頁每一題作答前：選項看得到的程度與底部提示', (tester) async {
+        if (await pumpOnDevice(tester, device) == null) return;
+        await chooseIntent(tester, OnboardingIntent.analyze);
+        final page = tester.getRect(find.byType(PageView));
+
+        for (final (index, id) in kOnboardingQuizQuestionIds.indexed) {
+          final question = _catalog.findQuestion(id)!;
+          final rects = [
+            for (final choice in question.choices)
+              tester.getRect(
+                find.byKey(ValueKey('onboarding-quiz-choice-${choice.id}')),
+              ),
+          ];
+          final reason = '第 ${index + 1} 題';
+          if (device == iPhone14Frame) {
+            if (index == 2) {
+              // 6 句對話的紅燈題：第三個選項至少露出上緣。
+              expect(rects.last.top, lessThan(page.bottom), reason: reason);
+            } else {
+              for (final rect in rects) {
+                expect(rect.bottom, lessThanOrEqualTo(page.bottom + 0.5),
+                    reason: reason);
+              }
+            }
+          } else {
+            // SE：第一個選項完整露出。
+            expect(rects.first.bottom, lessThanOrEqualTo(page.bottom + 0.5),
+                reason: reason);
+          }
+          // 還有選項看不到時，底部提示往下看。
+          final hidden = rects.any((rect) => rect.bottom > page.bottom + 0.5);
+          expect(
+            find.text(
+              hidden
+                  ? OnboardingScreen.quizScrollHint
+                  : OnboardingScreen.quizHint,
+            ),
+            findsOneWidget,
+            reason: reason,
+          );
+
+          await tapQuizChoice(tester, question.correctChoice.id);
+          await tapLabel(
+            tester,
+            index == kOnboardingQuizQuestionIds.length - 1
+                ? OnboardingScreen.seeResultLabel
+                : OnboardingScreen.nextQuestionLabel,
+          );
+        }
+        expect(
+          find.byKey(const ValueKey('onboarding-quiz-summary')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      });
+
       testWidgets('${device.name} 第 3 頁選 1 個目標：鏡像卡完整看得到', (tester) async {
         if (await pumpOnDevice(tester, device) == null) return;
         await chooseIntent(tester, OnboardingIntent.analyze);
-        await answer(tester, _question.correctChoice.id);
+        await answerOnboardingQuiz(tester, _catalog);
         await tapLabel(tester, OnboardingScreen.nextLabel);
         await pickGoal(tester, 'softInvite');
 
@@ -547,7 +594,7 @@ void main() {
             (tester) async {
           if (await pumpOnDevice(tester, device) == null) return;
           await chooseIntent(tester, intent);
-          await answer(tester, _question.correctChoice.id);
+          await answerOnboardingQuiz(tester, _catalog);
           await tapLabel(tester, OnboardingScreen.nextLabel);
           await pickGoal(tester, 'softInvite');
           await pickGoal(tester, 'humorousReply');
@@ -582,7 +629,7 @@ void main() {
         expect(find.text('嗨，我是 Sydney，\n你的 AI 戀愛教練'), findsOneWidget);
 
         await chooseIntent(tester, OnboardingIntent.analyze);
-        await answer(tester, _question.correctChoice.id);
+        await answerOnboardingQuiz(tester, _catalog);
         await tapLabel(tester, OnboardingScreen.nextLabel);
         await pickGoal(tester, 'softInvite');
         await tapLabel(tester, OnboardingScreen.nextLabel);
@@ -599,9 +646,7 @@ void main() {
       size: const Size(375, 667),
     );
     await chooseIntent(tester, OnboardingIntent.analyze);
-    final correctId = _question.correctChoice.id;
-    await tester.tap(find.byKey(ValueKey('onboarding-quiz-choice-$correctId')));
-    await tester.pumpAndSettle();
+    await answerOnboardingQuiz(tester, _catalog);
     await tapLabel(tester, OnboardingScreen.nextLabel);
     await tester.tap(find.byKey(const ValueKey('onboarding-goal-softInvite')));
     await tester.pump();

@@ -19,6 +19,7 @@ import 'package:go_router/go_router.dart';
 import 'package:vibesync/core/services/funnel_tracker.dart';
 import 'package:vibesync/features/learning/data/providers/chat_quiz_providers.dart';
 import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
+import 'package:vibesync/features/onboarding/data/onboarding_quiz.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
 import 'package:vibesync/features/user_profile/data/providers/user_profile_providers.dart';
@@ -250,4 +251,35 @@ Future<void> goToFinishPage(
 ) async {
   await chooseIntent(tester, intent);
   await tapLabel(tester, OnboardingScreen.skipQuizLabel);
+}
+
+/// 第 2 頁點一個選項（先捲到看得到，短畫面選項可能在下方）。
+Future<void> tapQuizChoice(WidgetTester tester, String choiceId) async {
+  final choice = find.byKey(ValueKey('onboarding-quiz-choice-$choiceId'));
+  await tester.ensureVisible(choice);
+  await tester.pumpAndSettle();
+  await tester.tap(choice);
+  await tester.pumpAndSettle();
+}
+
+/// 第 2 頁照順序把 [kOnboardingQuizQuestionIds] 都答完，停在結果頁。[wrongAt] 裡的
+/// 題（0 起算）故意選錯，其他選正解。
+Future<void> answerOnboardingQuiz(
+  WidgetTester tester,
+  ChatQuizCatalog catalog, {
+  Set<int> wrongAt = const {},
+}) async {
+  for (final (index, id) in kOnboardingQuizQuestionIds.indexed) {
+    final question = catalog.findQuestion(id)!;
+    final choice = wrongAt.contains(index)
+        ? question.choices.firstWhere((c) => !question.isCorrectChoice(c.id))
+        : question.correctChoice;
+    await tapQuizChoice(tester, choice.id);
+    await tapLabel(
+      tester,
+      index == kOnboardingQuizQuestionIds.length - 1
+          ? OnboardingScreen.seeResultLabel
+          : OnboardingScreen.nextQuestionLabel,
+    );
+  }
 }

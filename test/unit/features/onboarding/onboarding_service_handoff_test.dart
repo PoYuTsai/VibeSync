@@ -1,8 +1,9 @@
 // test/unit/features/onboarding/onboarding_service_handoff_test.dart
 //
 // onboarding 轉換第 12 步：登入前交接暫存升版。
-//   - stashPendingHandoff 寫一份有版本號的 JSON（路徑、目的地、目標、第 2 頁答對
-//     沒有、時間），舊鍵一起清掉。
+//   - stashPendingHandoff 寫一份有版本號的 JSON（路徑、目的地、目標、第 2 頁答了
+//     幾題答對幾題、時間），舊鍵一起清掉。2026-11-03 第 2 頁改 5 題：答對沒有
+//     （quizCorrect）換成 quizAnswered／quizCorrectCount，讀取時仍認得 1 題版。
 //   - readPendingHandoff 只讀不清；讀不懂（壞掉、版本不對）或過期（7 天）的清掉
 //     回 null；沒有新格式時讀舊鍵 onboarding_pending_goals／route。
 //   - applyPendingHandoff：讀取 → 套用 → 套用回報成功才清除；同一時間只套用一次。
@@ -35,16 +36,28 @@ Future<void> _stash({
   OnboardingIntent intent = OnboardingIntent.analyze,
   String route = '/partner/new?next=screenshot',
   List<String> goals = const ['softInvite'],
-  bool? quizCorrect = true,
+  int quizAnswered = 5,
+  int quizCorrectCount = 4,
   DateTime? at,
 }) =>
     OnboardingService.stashPendingHandoff(
       intent: intent,
       route: route,
       goalNames: goals,
-      quizCorrect: quizCorrect,
+      quizAnswered: quizAnswered,
+      quizCorrectCount: quizCorrectCount,
       now: at ?? _t0,
     );
+
+/// 1 題版（2026-10-27 起、2026-11-03 以前）App 寫的暫存。
+String _oneQuestionStash(Object? quizCorrect) => jsonEncode({
+      'version': 2,
+      'intent': 'opener',
+      'route': '/opener',
+      'goals': <String>[],
+      'quizCorrect': quizCorrect,
+      'stashedAt': _t0.toIso8601String(),
+    });
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -54,30 +67,33 @@ void main() {
   });
 
   group('stashPendingHandoff', () {
-    test('寫一份有版本號的 JSON：路徑、目的地、目標、答對沒有、UTC 時間', () async {
+    test('寫一份有版本號的 JSON：路徑、目的地、目標、答了幾題答對幾題、UTC 時間', () async {
       await _stash(
         intent: OnboardingIntent.practice,
         route: '/practice-collection?guide=1',
         goals: const ['humorousReply', 'softInvite'],
-        quizCorrect: false,
+        quizAnswered: 3,
+        quizCorrectCount: 2,
         at: DateTime.parse('2026-10-27T09:30:00+08:00'),
       );
 
+      // 欄位只增不改，版本號不變（舊版 App 寫的暫存新版照讀）。
       expect(await _storedJson(), {
         'version': 2,
         'intent': 'practice',
         'route': '/practice-collection?guide=1',
         'goals': ['humorousReply', 'softInvite'],
-        'quizCorrect': false,
+        'quizAnswered': 3,
+        'quizCorrectCount': 2,
         'stashedAt': '2026-10-27T01:30:00.000Z',
       });
     });
 
-    test('沒作答（直接開始）存 null', () async {
-      await _stash(quizCorrect: null);
+    test('沒作答（一進第 2 頁就直接開始）存 0 題', () async {
+      await _stash(quizAnswered: 0, quizCorrectCount: 0);
       final stored = await _storedJson();
-      expect(stored.containsKey('quizCorrect'), isTrue);
-      expect(stored['quizCorrect'], isNull);
+      expect(stored['quizAnswered'], 0);
+      expect(stored['quizCorrectCount'], 0);
     });
 
     test('舊鍵若還在一起清掉，免得套用兩次', () async {
@@ -106,7 +122,8 @@ void main() {
       expect(handoff!.intent, OnboardingIntent.analyze);
       expect(handoff.route, '/partner/new?next=screenshot');
       expect(handoff.goalNames, ['softInvite', 'buildCloseness']);
-      expect(handoff.quizCorrect, isTrue);
+      expect(handoff.quizAnswered, 5);
+      expect(handoff.quizCorrectCount, 4);
       expect(handoff.stashedAt, _t0);
 
       // 只讀不清：再讀一次還在。
@@ -123,7 +140,8 @@ void main() {
       expect(handoff!.route, '/practice-collection?guide=1');
       expect(handoff.goalNames, ['softInvite']);
       expect(handoff.intent, isNull);
-      expect(handoff.quizCorrect, isNull);
+      expect(handoff.quizAnswered, isNull);
+      expect(handoff.quizCorrectCount, isNull);
       expect(handoff.stashedAt, isNull);
       // 舊鍵也不在讀的時候清。
       expect(await _hasAnyStash(), isTrue);
@@ -187,23 +205,50 @@ void main() {
       }
     });
 
-    test('不認得的路徑值、壞掉的目標與答對欄位：路徑當 null、目標只留字串、答對當沒作答', () async {
-      SharedPreferences.setMockInitialValues({
-        OnboardingService.pendingHandoffKey: jsonEncode({
-          'version': 2,
-          'intent': 'flirt',
-          'route': '/opener',
-          'goals': ['softInvite', 3, null],
-          'quizCorrect': 'yes',
-          'stashedAt': _t0.toIso8601String(),
-        }),
-      });
+    test('不認得的路徑值、壞掉的目標與成績欄位：路徑當 null、目標只留字串、成績當沒有', () async {
+      for (final quiz in <Map<String, Object?>>[
+        {'quizCorrect': 'yes'},
+        {'quizAnswered': 2, 'quizCorrectCount': 3},
+        {'quizAnswered': -1, 'quizCorrectCount': 0},
+        {'quizAnswered': '5', 'quizCorrectCount': 4},
+        {'quizAnswered': 5},
+      ]) {
+        SharedPreferences.setMockInitialValues({
+          OnboardingService.pendingHandoffKey: jsonEncode({
+            'version': 2,
+            'intent': 'flirt',
+            'route': '/opener',
+            'goals': ['softInvite', 3, null],
+            ...quiz,
+            'stashedAt': _t0.toIso8601String(),
+          }),
+        });
 
-      final handoff = await OnboardingService.readPendingHandoff(now: _t0);
-      expect(handoff!.intent, isNull);
-      expect(handoff.route, '/opener');
-      expect(handoff.goalNames, ['softInvite']);
-      expect(handoff.quizCorrect, isNull);
+        final handoff = await OnboardingService.readPendingHandoff(now: _t0);
+        expect(handoff!.intent, isNull, reason: '$quiz');
+        expect(handoff.route, '/opener', reason: '$quiz');
+        expect(handoff.goalNames, ['softInvite'], reason: '$quiz');
+        expect(handoff.quizAnswered, isNull, reason: '$quiz');
+        expect(handoff.quizCorrectCount, isNull, reason: '$quiz');
+      }
+    });
+
+    test('1 題版 App 寫的暫存照讀：答對＝1／1、答錯＝1／0、沒作答＝0／0', () async {
+      for (final (quizCorrect, answered, correct) in [
+        (true, 1, 1),
+        (false, 1, 0),
+        (null, 0, 0),
+      ]) {
+        SharedPreferences.setMockInitialValues({
+          OnboardingService.pendingHandoffKey: _oneQuestionStash(quizCorrect),
+        });
+
+        final handoff = await OnboardingService.readPendingHandoff(now: _t0);
+        expect(handoff!.intent, OnboardingIntent.opener);
+        expect(handoff.route, '/opener');
+        expect(handoff.quizAnswered, answered, reason: '$quizCorrect');
+        expect(handoff.quizCorrectCount, correct, reason: '$quizCorrect');
+      }
     });
 
     test('7 天內照讀；超過 7 天的不套用、清掉', () async {

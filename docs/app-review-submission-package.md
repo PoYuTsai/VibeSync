@@ -153,6 +153,8 @@ VibeSync offers Free, Starter, and Essential plans. Paid plans are auto-renewabl
 
 App Store Connect 由 Eric 手動填；這裡只放可直接貼的文字。商店頁用語照 `docs/positioning.md`（品類詞「戀愛教練」、副標與關鍵字照第五節）。標「待確認」的是我無法從程式確認、要 Eric 看一眼的地方。
 
+> **2026-11-03 onboarding 改版（下一版 1.0.2）**：第 1 頁拿掉「先逛逛」，第 2 頁從 1 題改成 5 題（右上「直接開始」任何一題都能跳過），按鈕字「我有帳號」「直接開始」「略過」「下一步」「繼續」「看完整說明」都沒變。下面實際送出的 Review Notes 只叫審核員按「我有帳號」直接登入，1.0.2 照用不用改；§1 草稿 demo flow 第 1 步的「answer one sample signal-reading question」已經不符，別再拿來貼。
+
 ### 送出紀錄（2026-10-31，Eric 照下面逐欄填）
 
 - 商店頁文字填在 Chinese (Traditional)（主要語言本來就是它，之前放的是英文）：副標、宣傳文字、描述、關鍵字、What's New 都用本節的字。
