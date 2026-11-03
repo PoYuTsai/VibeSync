@@ -97,7 +97,10 @@ jobs:
   test-and-analyze:
     name: Test & Analyze
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 整套測試在 runner 上要 16–21 分鐘（2026-10-30～11-03 Build & Distribute 實測），
+    # 加上前置步驟會超過 20 分鐘被取消（2026-11-03 PR #116）；跟 Build & Distribute
+    # 的測試 job 一樣給 30 分鐘。
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
