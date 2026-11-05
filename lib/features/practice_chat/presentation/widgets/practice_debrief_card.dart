@@ -45,22 +45,31 @@ class PracticeDebriefCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          // 窄螢幕或大字級放不下時，她的感覺換到下一行，字不截。
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              const BrandIconBadge(
-                icon: Icons.psychology_alt_outlined,
-                size: 34,
-                iconSize: 18,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const BrandIconBadge(
+                    icon: Icons.psychology_alt_outlined,
+                    size: 34,
+                    iconSize: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '教練拆解',
+                    style: AppTypography.titleMedium.copyWith(
+                      color: AppColors.onBackgroundPrimary,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Text(
-                '教練拆解',
-                style: AppTypography.titleMedium.copyWith(
-                  color: AppColors.onBackgroundPrimary,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const Spacer(),
               _VibePill(vibe: vibe),
             ],
           ),

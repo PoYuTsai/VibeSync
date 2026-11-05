@@ -5,6 +5,8 @@
 # - 對話分析（analyze-chat）與共用模組（_shared）整個目錄都跑（2026-10-03 健檢
 #   F21，Eric 2026-10-12 核准）。之前逐檔白名單漏掉 reframer、post_process、
 #   stream_prompt、兩支 prompt 雜湊鎖等 42 支；新增測試檔不必再改這份清單。
+# - keyboard-assist 整個目錄也跑：它不走通用部署，只有手動部署時才會跑測試，
+#   改動上 main 時要先擋下來（2026-11-06）。
 # - submit-feedback 整個目錄也跑：漏斗購買事件的帳號比對要在部署前守住（Eric 2026-10-18）。
 # - revenuecat-webhook 整個目錄也跑：付費 webhook 寫進 webhook_logs／revenue_events
 #   的欄位（含取消原因）與訂閱判斷要在部署前守住（Onboarding 第 7 步）。在那之前
@@ -32,6 +34,7 @@ deno test --allow-env --allow-read \
   supabase/functions/analyze-chat \
   supabase/functions/_shared \
   supabase/functions/keyboard-reply \
+  supabase/functions/keyboard-assist \
   supabase/functions/submit-feedback \
   supabase/functions/revenuecat-webhook \
   supabase/functions/coach-chat/prompts_test.ts \

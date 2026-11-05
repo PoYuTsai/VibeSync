@@ -46,7 +46,7 @@ void main() {
       );
       expect(
         PaywallEntry.practiceContinue.headlineFor('free'),
-        contains('她還記得你'),
+        '她還記得你\n下次她會接著問你上次提到的事，升級就能接著聊',
       );
     });
 

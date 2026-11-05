@@ -54,4 +54,37 @@ void main() {
     expect(find.text('Game 拆盤'), findsNothing);
     expect(find.textContaining('value stage'), findsNothing);
   });
+
+  testWidgets('窄螢幕大字級：標題列不溢出，她的感覺完整顯示', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(1.3),
+          ),
+          child: child!,
+        ),
+        home: const Scaffold(
+          body: SingleChildScrollView(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: PracticeDebriefCard(
+                summary: '整體不錯',
+                strengths: ['開場好'],
+                watchouts: [],
+                suggestedLine: '約她',
+                vibe: '有點期待但還在觀察',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('她的感覺：有點期待但還在觀察'), findsOneWidget);
+    expect(find.text('教練拆解'), findsOneWidget);
+  });
 }
