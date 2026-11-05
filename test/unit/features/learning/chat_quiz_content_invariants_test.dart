@@ -357,7 +357,9 @@ void main() {
       }
     });
 
-    test('免費關的每一題，來源都不是第 5–7 冊', () {
+    // 只查有讀原理連結的題目：3-1 可以取材第 2–7 冊但不放連結（ADR #61），
+    // 那些題目的取材出處記在可讀性規格 §11，這個測試看不出來。
+    test('免費關顯示的讀原理連結，都不指向第 5–7 冊', () {
       for (final levelId in _freeLevelIds) {
         final level = catalog.findLevel(levelId);
         expect(level, isNotNull, reason: '找不到免費關 $levelId');
@@ -368,7 +370,7 @@ void main() {
           expect(
             book?.unit,
             isNot(EbookUnit.becomeThePrize),
-            reason: '${question.id} 取材《成為獎賞》，那是唯一的免費出口，不得外洩',
+            reason: '${question.id} 的讀原理連到《成為獎賞》，那是唯一的免費出口，不得外洩',
           );
         }
       }
