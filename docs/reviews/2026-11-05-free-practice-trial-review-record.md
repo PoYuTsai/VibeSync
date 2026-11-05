@@ -18,3 +18,17 @@
 - 正式 migration 已套用（sha256 `a23891471614be7822f3c43dd6aed13fe589151b66c0da590f24d69c1867033d`），欄位、RPC 簽名、ACL（postgres、service_role）與帳本版本 `20261105120000` 已唯讀核對。
 - main `17bdef9c` 已推，Deploy Edge Function run 42049613347 成功，`practice-chat` 第 483 版 ACTIVE。`PRACTICE_FREE_TRIAL_ENFORCED` 未設，等同關閉。
 - 未跑正式環境真實聊天；限制尚未對任何用戶生效。
+
+## App 端
+
+主審 Codex（gpt-6-astra，effort high，唯讀）。R2。
+
+| 輪 | 審查 head | 封包 SHA256SUMS | 回覆 sha256 | 判定 |
+|---|---|---|---|---|
+| 1 | `730148b1` | `da8849735a0a2ff6a21270cfd6677c08a4121eaae1592b603e6ed757152c4eaa` | `84848774d340a7d211571cca4389fd5d788fc14278b45b50c1c09d2e9bdcb187` | BLOCKED（5 P2） |
+| 2 | `50982706` | `8d2e7815f74c55d839eeb815b8dad79ec424364919488a8e1d013103fdda8612` | `5fef5fe31aa6f2c782b1e07b75b1b5fd1035c4d506a59a9ae69c19fb8a7ac242` | APPROVED |
+
+- 第 1 輪修掉：續聊入口跟提示、拆解的 402 分開；升級後清試玩錯誤；首次回覆與被擋時重查場次；重新開始一定開新場。翻牌失敗還原舊旗標的路徑靠升級清除解決。
+- 版面：「重新開始（用掉 1 場）」在半寬按鈕 320pt 會溢出，改成獨佔一行並補測試。
+- 另外發現未處理：拆解卡 `practice_debrief_card.dart:48` 在 320pt、1.3 倍字級右側溢出 16px，改動前就存在。
+

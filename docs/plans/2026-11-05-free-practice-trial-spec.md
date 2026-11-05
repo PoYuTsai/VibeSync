@@ -21,11 +21,11 @@
 - 被擋時回 429：`code` 是 `PRACTICE_FREE_TRIAL_DAILY_USED` 或 `PRACTICE_FREE_TRIAL_TOTAL_USED`，並帶 `used`、`limit`、`nextResetAt`。欄位相容額度不足的格式，舊版 App 會走既有付費頁流程。
 - 新查詢 `mode: "practice_free_trial_status"`：回 `enforced`、`totalLimit`、`dailyLimit`、`used`、`usedToday`、`remaining`、`remainingToday`、`nextResetAt`。唯讀，不扣費。
 
-## App（等 Bruce 的單位文案 PR 併入後才做）
+## App
 
 - 圖鑑顯示：免費試玩 剩 6 場、剩 3 場・明天再來、試玩用完了。
 - 付費頁新增三個入口，各自有大標：今天的試玩用完了、免費試玩用完了、她還記得你，升級就能接著聊。
-- 場次結束時，「續聊同一位」放主按鈕，按下去開付費頁；旁邊「重新開始（用掉 1 場）」。付費用戶維持現狀。
+- 場次結束時，「續聊同一位」放主按鈕，Free 按下去出現升級入口；下方「重新開始（用掉 1 場）」獨佔一行，因為半寬放不下。開關沒開、場次用完時不顯示。付費用戶維持現狀。
 - 三個入口分開記錄，才算得出各自付費比例。
 
 ## 上線順序
