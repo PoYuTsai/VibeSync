@@ -5504,4 +5504,78 @@ void main() {
     );
     expect(strings.where(mixed.hasMatch).toList(), isEmpty);
   });
+
+  Future<void> pumpSeededChat(
+    WidgetTester tester,
+    PracticeChatState seed,
+  ) async {
+    final controller = _SeededPracticeChatController(
+      seed: seed,
+      repository: repo,
+    );
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          practiceChatControllerProvider.overrideWith((ref) => controller),
+          subscriptionProvider.overrideWith(
+            (ref) => _SeededSubscriptionNotifier(
+              const SubscriptionState(
+                tier: SubscriptionTierHelper.starter,
+                monthlyLimit: 100,
+                dailyLimit: 30,
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: PracticeChatScreen()),
+      ),
+    );
+  }
+
+  const seededChat = [
+    PracticeMessage(role: 'user', text: '妳講話很有畫面欸'),
+    PracticeMessage(role: 'ai', text: '那你倒是說說看看到什麼'),
+  ];
+
+  testWidgets('提早結束的場次不說聊滿 20 回合', (tester) async {
+    await pumpSeededChat(
+      tester,
+      revealedPreMsgSeed().copyWith(
+        messages: seededChat,
+        aiReplyCount: 1,
+        sessionComplete: true,
+      ),
+    );
+    expect(find.text('這場練習已結束'), findsOneWidget);
+    expect(find.text('這場練習已聊滿 20 回合'), findsNothing);
+  });
+
+  testWidgets('真的聊滿才說聊滿 20 回合', (tester) async {
+    await pumpSeededChat(
+      tester,
+      revealedPreMsgSeed().copyWith(
+        messages: seededChat,
+        aiReplyCount: 20,
+        sessionComplete: true,
+      ),
+    );
+    expect(find.text('這場練習已聊滿 20 回合'), findsOneWidget);
+  });
+
+  testWidgets('重新產生已付費的提示時按鈕不標價', (tester) async {
+    await pumpSeededChat(
+      tester,
+      revealedPreMsgSeed().copyWith(
+        learningMode: PracticeLearningMode.beginner,
+        temperatureScore: 60,
+        messages: seededChat,
+        aiReplyCount: 1,
+        hasRetiredHintForCurrentTurn: true,
+      ),
+    );
+    expect(find.text('提示', findRichText: true), findsOneWidget);
+    expect(find.text('提示 扣 1 則', findRichText: true), findsNothing);
+  });
 }

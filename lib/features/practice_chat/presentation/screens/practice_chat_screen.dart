@@ -1995,7 +1995,10 @@ class _BottomBar extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '這場練習已聊滿 20 回合',
+              // 舊場次也可能提早結束（例如拆解已停用），沒聊滿就不說聊滿。
+              state.aiReplyCount >= kMaxPracticeAiReplies
+                  ? '這場練習已聊滿 20 回合'
+                  : '這場練習已結束',
               style: AppTypography.caption.copyWith(
                 color: AppColors.onBackgroundSecondary,
               ),
@@ -2552,13 +2555,16 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                         : Text.rich(
                             TextSpan(
                               text: hintActionName,
-                              children: const [
-                                // 價格標籤：不設顏色，按鈕停用時一起變灰。
-                                TextSpan(
-                                  text: ' 扣 1 則',
-                                  style: TextStyle(fontSize: 11),
-                                ),
-                              ],
+                              // 這一輪的提示已付費時，重新產生不再扣。
+                              children: state.hasRetiredHintForCurrentTurn
+                                  ? null
+                                  : const [
+                                      // 價格標籤：不設顏色，按鈕停用時一起變灰。
+                                      TextSpan(
+                                        text: ' 扣 1 則',
+                                        style: TextStyle(fontSize: 11),
+                                      ),
+                                    ],
                             ),
                           ),
                 style: TextButton.styleFrom(
