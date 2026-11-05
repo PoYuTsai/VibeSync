@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -712,7 +713,7 @@ void main() {
 
     expect(find.text('嗨'), findsOneWidget);
     expect(find.text('嗨～你今天怎麼樣？'), findsOneWidget);
-    expect(find.textContaining('本場已扣 1 則'), findsOneWidget);
+    expect(find.textContaining('開聊已扣 1 則・還能聊'), findsOneWidget);
   });
 
   testWidgets('recent sessions can be deleted from the history sheet',
@@ -2374,8 +2375,8 @@ void main() {
       ),
     );
 
-    expect(find.text('Game Hint 還剩 4 顆'), findsOneWidget);
-    expect(find.text('攻略 1 則'), findsOneWidget);
+    expect(find.text('Game Hint 剩 4 顆'), findsOneWidget);
+    expect(find.text('攻略 扣 1 則', findRichText: true), findsOneWidget);
     expect(find.text('看完整攻略'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('practice-hint-coaching-more')));
@@ -3074,9 +3075,9 @@ void main() {
       ),
     );
 
-    expect(find.text('Hint 還剩 0 顆'), findsOneWidget);
-    expect(find.text('本輪已用完'), findsOneWidget);
-    expect(find.textContaining('本輪提示已用完'), findsOneWidget);
+    expect(find.text('Hint 剩 0 顆'), findsOneWidget);
+    expect(find.text('本場已用完'), findsOneWidget);
+    expect(find.textContaining('本場提示已用完'), findsOneWidget);
 
     final button = tester
         .widget<TextButton>(find.byKey(const ValueKey('practice-hint-button')));
@@ -5209,8 +5210,8 @@ void main() {
       ),
     );
     expect(identical(debriefOnPressed, endPractice.onPressed), isTrue);
-    // 不鎖：輸入框沒有被換成「20 則上限」那一格，也沒有被禁用。
-    expect(find.text('這場練習已達 20 則回覆'), findsNothing);
+    // 不鎖：輸入框沒有被換成「20 回合上限」那一格，也沒有被禁用。
+    expect(find.text('這場練習已聊滿 20 回合'), findsNothing);
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.enabled, isNot(false));
   });
@@ -5489,4 +5490,18 @@ void main() {
       expect(tester.takeException(), isNull, reason: layout.label);
     });
   }
+
+  test('練習室單位分流：「則」只用在額度，本場剩餘用「回合」、提示用「顆」', () {
+    final source = File(
+      'lib/features/practice_chat/presentation/screens/practice_chat_screen.dart',
+    ).readAsStringSync();
+    final strings = RegExp(r"'[^'\n]*'")
+        .allMatches(source)
+        .map((match) => match.group(0)!)
+        .toList();
+    final mixed = RegExp(
+      r'聊 \S+ 則|\d+ 則(提示|回覆|AI)|\} 則提示|(提示|攻略) \d+ 則',
+    );
+    expect(strings.where(mixed.hasMatch).toList(), isEmpty);
+  });
 }

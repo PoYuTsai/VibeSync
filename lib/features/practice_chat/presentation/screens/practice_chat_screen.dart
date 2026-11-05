@@ -36,7 +36,7 @@ import '../../../../core/services/app_haptics.dart';
 import '../../../../core/theme/app_icons.dart';
 
 /// AI 實戰練習室主畫面：點入直接進聊天（不選目標）。
-/// 使用者先發訊息，AI 扮演模擬對象回覆；最多 20 則 AI 回覆；
+/// 使用者先發訊息，AI 扮演模擬對象回覆；最多 20 回合；
 /// 結束練習產一張教練拆解卡。
 class PracticeChatScreen extends ConsumerStatefulWidget {
   const PracticeChatScreen({super.key, this.startProfileId});
@@ -1343,7 +1343,7 @@ class _PracticeProfileHero extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '首次 AI 回覆成功才扣 1 則；進來或送出失敗不扣。\n扣完這 1 則，本場最多可聊 20 則 AI 回覆，教練拆解不另扣。',
+            '首次 AI 回覆成功才扣 1 則；進來或送出失敗不扣。\n扣完這 1 則，本場最多可聊 20 回合（你傳一次、她回一次），教練拆解不另扣。',
             style: AppTypography.caption.copyWith(
               color: AppColors.onBackgroundSecondary.withValues(alpha: 0.72),
               height: 1.45,
@@ -1988,14 +1988,14 @@ class _BottomBar extends StatelessWidget {
       );
     }
 
-    // 已達 20 則上限 → 引導看拆解。
+    // 已聊滿 20 回合 → 引導看拆解。
     if (state.sessionComplete) {
       return _BarContainer(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '這場練習已達 20 則回覆',
+              '這場練習已聊滿 20 回合',
               style: AppTypography.caption.copyWith(
                 color: AppColors.onBackgroundSecondary,
               ),
@@ -2011,7 +2011,7 @@ class _BottomBar extends StatelessWidget {
     final canSend = state.canSend;
     final quotaLabel = state.aiReplyCount == 0
         ? '首次 AI 回覆成功才扣 1 則'
-        : '本場已扣 1 則，還能聊 ${state.remainingReplies} 則';
+        : '開聊已扣 1 則・還能聊 ${state.remainingReplies} 回合';
     // 首屏：輸入框換成一顆 CTA。第一句的門檻不是「有沒有輸入框」，是「要不要
     // 開始」——先把資料卡看完，按下去才進對話框（見 _openChat）。
     if (showStartCta) {
@@ -2415,7 +2415,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
     final reason = widget.state.hintNoPasteableReason?.trim() ?? '';
     final receivedNewNoPasteable = reason.isNotEmpty &&
         reason != (oldWidget.state.hintNoPasteableReason?.trim() ?? '');
-    // 「沒有可貼句」是判定不是失敗——折疊起來只剩「0 則提示」會被誤讀成
+    // 「沒有可貼句」是判定不是失敗——折疊起來只剩「0 種回法」會被誤讀成
     // 產生失敗（2026-08-08 Eric 實測），所以跟收到可貼句一樣自動展開。
     if ((receivedNewHint && widget.state.hintReplies.isNotEmpty) ||
         receivedNewNoPasteable) {
@@ -2438,7 +2438,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
         title: const Text('再要一次提示？'),
         content: const Text(
           '這輪已判定沒有可以送出的句子，教練建議先收手。\n'
-          '再按一次仍會扣 1 則提示額度，而且判定大概率不會變。',
+          '再按一次仍會用掉 1 顆提示、扣 1 則額度，而且判定大概率不會變。',
         ),
         actions: [
           TextButton(
@@ -2505,7 +2505,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
         (state.hintCoaching != null && state.hintCoaching!.trim().isNotEmpty);
     final isGameMode = state.learningMode == PracticeLearningMode.game;
     final hintTitle = isGameMode ? 'Game Hint' : 'Hint';
-    final hintActionLabel = isGameMode ? '攻略 1 則' : '提示 1 則';
+    final hintActionName = isGameMode ? '攻略' : '提示';
     final hintMoreLabel = isGameMode ? '看完整攻略' : '看完整心法';
     return Container(
       key: const ValueKey('practice-hint-panel'),
@@ -2526,7 +2526,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
               Expanded(
                 child: Text(
                   // WP4：顯示剩餘顆數，不是已用幾顆（剩餘＝上限－已用，零 server 改動）。
-                  '$hintTitle 還剩 ${kMaxPracticeHintsPerRound - hintUsedCount} 顆',
+                  '$hintTitle 剩 ${kMaxPracticeHintsPerRound - hintUsedCount} 顆',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppTypography.caption.copyWith(
@@ -2545,13 +2545,22 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.lightbulb_outline, size: 16),
-                label: Text(
-                  isHintLimitReached
-                      ? '本輪已用完'
-                      : state.hintFailed
-                          ? '再試一次'
-                          : hintActionLabel,
-                ),
+                label: isHintLimitReached
+                    ? const Text('本場已用完')
+                    : state.hintFailed
+                        ? const Text('再試一次')
+                        : Text.rich(
+                            TextSpan(
+                              text: hintActionName,
+                              children: const [
+                                // 價格標籤：不設顏色，按鈕停用時一起變灰。
+                                TextSpan(
+                                  text: ' 扣 1 則',
+                                  style: TextStyle(fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
                 style: TextButton.styleFrom(
                   foregroundColor: AppColors.primaryLight,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2618,7 +2627,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '本輪提示已用完，先用自己的話試著回覆。',
+                    '本場提示已用完，先用自己的話試著回覆。',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: AppTypography.caption.copyWith(
@@ -2670,7 +2679,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                   child: Text(
                     hasNoPasteableNotice
                         ? '這輪沒有可以送出的訊息'
-                        : '已產生 ${state.hintReplies.length} 則提示',
+                        : '已產生 ${state.hintReplies.length} 種回法',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AppTypography.caption.copyWith(
@@ -3026,7 +3035,7 @@ class _DebriefActionsBar extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '再扣 1 則，最多 20 則 AI 回覆（她會記得前面的對話）',
+            '再扣 1 則，最多再聊 20 回合（她會記得前面的對話）',
             textAlign: TextAlign.center,
             style: AppTypography.caption.copyWith(
               color: AppColors.onBackgroundSecondary,
