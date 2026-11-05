@@ -195,6 +195,9 @@ class PracticeChatState {
   /// 共用額度是本月還是今日擋下（伺服器說的；分不出來當本月）。只在 [quotaExceeded]
   /// 時有意義：伺服器那句不分方案，畫面照目前方案自己組字（Onboarding 第 3 步補）。
   final bool quotaExceededMonthly;
+
+  /// Free 試玩上限擋下（ADR #62）；跟 [quotaExceeded] 同時設、同時清。
+  final PracticeTrialBlock trialBlock;
   final bool upgradeRequired; // Free 續同一位被擋（402）：導向付費牆，與額度用罄分開
   final String? restoreText; // 失敗時把使用者剛打的字還回輸入列
   final PracticeLearningMode learningMode;
@@ -290,6 +293,7 @@ class PracticeChatState {
     this.errorMessage,
     this.quotaExceeded = false,
     this.quotaExceededMonthly = true,
+    this.trialBlock = PracticeTrialBlock.none,
     this.upgradeRequired = false,
     this.restoreText,
     this.learningMode = PracticeLearningMode.standard,
@@ -396,6 +400,7 @@ class PracticeChatState {
     bool? debriefRetryable,
     bool? quotaExceeded,
     bool? quotaExceededMonthly,
+    PracticeTrialBlock? trialBlock,
     bool? upgradeRequired,
     PracticeDrawStatus? drawStatus,
     PracticeGirlProfile? girl,
@@ -464,6 +469,7 @@ class PracticeChatState {
       debriefRetryable: debriefRetryable ?? this.debriefRetryable,
       quotaExceeded: quotaExceeded ?? this.quotaExceeded,
       quotaExceededMonthly: quotaExceededMonthly ?? this.quotaExceededMonthly,
+      trialBlock: trialBlock ?? this.trialBlock,
       upgradeRequired: upgradeRequired ?? this.upgradeRequired,
       difficultyPreference: difficultyPreference ?? this.difficultyPreference,
       personaId: personaId ?? this.personaId,
@@ -1678,6 +1684,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       drawConfirmRequired: false,
       upgradeRequired: false,
       quotaExceeded: false,
+      trialBlock: PracticeTrialBlock.none,
     );
 
     // 翻牌扣費 idempotency（比照 hint pending 模式）：指紋（翻牌當下的
@@ -2054,6 +2061,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       isSending: true,
       errorMessage: null,
       quotaExceeded: false,
+      trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
       debriefFailed: false,
       debriefRetryable: true,
@@ -2225,6 +2233,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         isSending: false,
         quotaExceeded: true,
         quotaExceededMonthly: e.isMonthly,
+        trialBlock: e.trialBlock,
         errorMessage: e.message,
         restoreText: trimmed,
       );
@@ -2344,6 +2353,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       hintLimitReached: false,
       errorMessage: null,
       quotaExceeded: false,
+      trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
     );
 
@@ -2609,6 +2619,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       debriefRetryable: true,
       errorMessage: null,
       quotaExceeded: false,
+      trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
     );
     try {
@@ -2731,6 +2742,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     state = state.copyWith(
       errorMessage: null,
       quotaExceeded: false,
+      trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
       drawUpgradeRequired: false,
       drawQuotaExceeded: false,
@@ -3064,6 +3076,23 @@ String _debriefGenerationErrorMessage(String code, {String? failureReason}) {
 }
 
 // ── providers ────────────────────────────────────────────────────────
+
+/// Free 試玩場次（ADR #62）。只有 Free 才查，失敗當作不顯示：場次資訊寧缺勿誤，
+/// 真正的擋下由伺服器決定。
+final practiceFreeTrialStatusProvider =
+    FutureProvider.autoDispose<PracticeFreeTrialStatus?>((ref) async {
+  final isFreeUser = ref.watch(
+    subscriptionProvider.select((subscription) => subscription.isFreeUser),
+  );
+  if (!isFreeUser) return null;
+  try {
+    return await ref
+        .read(practiceChatApiServiceProvider)
+        .fetchFreeTrialStatus();
+  } catch (_) {
+    return null;
+  }
+});
 
 final practiceChatApiServiceProvider = Provider<PracticeChatApiService>((ref) {
   return PracticeChatApiService(

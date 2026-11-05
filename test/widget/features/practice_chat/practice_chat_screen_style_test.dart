@@ -3325,7 +3325,7 @@ void main() {
       expect(find.text('entry:general'), findsOneWidget);
     });
 
-    testWidgets('錯誤橫幅：續聊同一位被擋 → 一般入口', (tester) async {
+    testWidgets('錯誤橫幅：續聊同一位被擋 → 續聊入口', (tester) async {
       await pumpRouted(
         tester,
         revealedPreMsgSeed().copyWith(
@@ -3334,8 +3334,26 @@ void main() {
         ),
       );
       await tapAndLand(tester, find.text('升級'));
-      expect(find.text('entry:general'), findsOneWidget);
+      expect(find.text('entry:practiceContinue'), findsOneWidget);
     });
+
+    for (final (block, entry) in [
+      (PracticeTrialBlock.daily, 'practiceTrialDailyUsed'),
+      (PracticeTrialBlock.total, 'practiceTrialTotalUsed'),
+    ]) {
+      testWidgets('錯誤橫幅：試玩 ${block.name} 擋下 → $entry', (tester) async {
+        await pumpRouted(
+          tester,
+          revealedPreMsgSeed().copyWith(
+            quotaExceeded: true,
+            trialBlock: block,
+            errorMessage: '試玩用完了',
+          ),
+        );
+        await tapAndLand(tester, find.text('升級'));
+        expect(find.text('entry:$entry'), findsOneWidget);
+      });
+    }
 
     testWidgets('錯誤橫幅：共用額度與翻牌旗標同時在 → 一般入口（不確定是翻牌就不換大標）', (tester) async {
       await pumpRouted(
@@ -5507,8 +5525,10 @@ void main() {
 
   Future<void> pumpSeededChat(
     WidgetTester tester,
-    PracticeChatState seed,
-  ) async {
+    PracticeChatState seed, {
+    String tier = SubscriptionTierHelper.starter,
+    PracticeFreeTrialStatus? trial,
+  }) async {
     final controller = _SeededPracticeChatController(
       seed: seed,
       repository: repo,
@@ -5521,17 +5541,19 @@ void main() {
           practiceChatControllerProvider.overrideWith((ref) => controller),
           subscriptionProvider.overrideWith(
             (ref) => _SeededSubscriptionNotifier(
-              const SubscriptionState(
-                tier: SubscriptionTierHelper.starter,
+              SubscriptionState(
+                tier: tier,
                 monthlyLimit: 100,
                 dailyLimit: 30,
               ),
             ),
           ),
+          practiceFreeTrialStatusProvider.overrideWith((ref) async => trial),
         ],
         child: const MaterialApp(home: PracticeChatScreen()),
       ),
     );
+    await tester.pump();
   }
 
   const seededChat = [
@@ -5577,5 +5599,91 @@ void main() {
     );
     expect(find.text('提示', findRichText: true), findsOneWidget);
     expect(find.text('提示 扣 1 則', findRichText: true), findsNothing);
+  });
+
+  PracticeChatState trialDebriefSeed() => revealedPreMsgSeed().copyWith(
+        messages: seededChat,
+        aiReplyCount: 3,
+        sessionComplete: true,
+        ended: true,
+        debrief: const PracticeDebrief(
+          summary: '整體不錯',
+          strengths: ['開場好'],
+          watchouts: [],
+          suggestedLine: '約她',
+          vibe: '暖',
+        ),
+      );
+
+  testWidgets('Free 還有場次：結束畫面給重新開始，續聊下方說她記得你', (tester) async {
+    await pumpSeededChat(
+      tester,
+      trialDebriefSeed(),
+      tier: SubscriptionTierHelper.free,
+      trial: (enforced: true, remaining: 3, remainingToday: 1),
+    );
+    expect(find.text('續聊同一位'), findsOneWidget);
+    expect(find.text('她還記得你，升級就能接著聊'), findsOneWidget);
+    expect(find.text('重新開始（用掉 1 場）'), findsOneWidget);
+    expect(find.text('去圖鑑換人'), findsNothing);
+  });
+
+  testWidgets('開關沒開：Free 不出現用掉 1 場', (tester) async {
+    await pumpSeededChat(
+      tester,
+      trialDebriefSeed(),
+      tier: SubscriptionTierHelper.free,
+      trial: (enforced: false, remaining: 6, remainingToday: 3),
+    );
+    expect(find.text('重新開始（用掉 1 場）'), findsNothing);
+    expect(find.text('去圖鑑換人'), findsOneWidget);
+  });
+
+  testWidgets('6 場用完：不給重新開始', (tester) async {
+    await pumpSeededChat(
+      tester,
+      trialDebriefSeed(),
+      tier: SubscriptionTierHelper.free,
+      trial: (enforced: true, remaining: 0, remainingToday: 0),
+    );
+    expect(find.text('重新開始（用掉 1 場）'), findsNothing);
+  });
+
+  testWidgets('付費方案：續聊下方維持扣額度說明', (tester) async {
+    await pumpSeededChat(tester, trialDebriefSeed());
+    expect(find.textContaining('再扣 1 則'), findsOneWidget);
+    expect(find.text('重新開始（用掉 1 場）'), findsNothing);
+  });
+
+  testWidgets('試玩用完：顯示伺服器那句，不說額度不足', (tester) async {
+    await pumpSeededChat(
+      tester,
+      revealedPreMsgSeed().copyWith(
+        quotaExceeded: true,
+        quotaExceededMonthly: false,
+        trialBlock: PracticeTrialBlock.daily,
+        errorMessage: '今天的 3 場試玩用完了，升級就能現在繼續，或明天再來。',
+      ),
+      tier: SubscriptionTierHelper.free,
+    );
+    expect(find.textContaining('今天的 3 場試玩用完了'), findsOneWidget);
+    expect(find.textContaining('額度'), findsNothing);
+  });
+
+  testWidgets('重新開始鈕在 320pt 不溢出', (tester) async {
+    await pumpSeededChat(
+      tester,
+      trialDebriefSeed(),
+      tier: SubscriptionTierHelper.free,
+      trial: (enforced: true, remaining: 3, remainingToday: 1),
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 844);
+    addTearDown(tester.view.reset);
+    await tester.binding.setSurfaceSize(const Size(320, 844));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('重新開始（用掉 1 場）'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
   });
 }

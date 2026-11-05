@@ -32,6 +32,10 @@ const PAYWALL_ENTRIES = new Set([
   "locked_cards",
   "quota_exhausted",
   "practice_draw",
+  // Free 試玩（ADR #62）：今天用完、6 場用完、按續聊。
+  "practice_trial_daily",
+  "practice_trial_total",
+  "practice_continue",
 ]);
 
 // 買到的付費方案；free 不是購買結果，不收。

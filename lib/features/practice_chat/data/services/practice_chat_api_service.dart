@@ -347,8 +347,13 @@ class PracticeQuotaExceededException implements Exception {
   /// 分不出來當本月）。[message] 是伺服器那句、不分方案，畫面照目前方案自己組字
   /// （Onboarding 第 3 步補）。
   final bool isMonthly;
+
+  /// Free 試玩上限擋下時不是 [PracticeTrialBlock.none]：文案與付費頁入口都
+  /// 不同，額度其實可能還有剩。
+  final PracticeTrialBlock trialBlock;
   PracticeQuotaExceededException(
     this.message, {
+    this.trialBlock = PracticeTrialBlock.none,
     this.used,
     this.limit,
     this.monthlyRemaining,
@@ -471,6 +476,38 @@ class PracticeSrTicketUnavailableException implements Exception {
 /// ensure_subscription_sr_ticket 回應：eligible＝tier 有此權益；granted＝券已
 /// 存在（冪等）；consumed＝已用掉。
 typedef SrTicketStatus = ({bool eligible, bool granted, bool consumed});
+
+/// Free 練習室試玩被哪一道上限擋下（ADR #62）。
+enum PracticeTrialBlock {
+  none,
+  daily,
+  total;
+
+  /// 伺服器 429 的 `code`；認不得就是一般額度不足。
+  static PracticeTrialBlock fromCode(Object? code) => switch (code) {
+        'PRACTICE_FREE_TRIAL_DAILY_USED' => daily,
+        'PRACTICE_FREE_TRIAL_TOTAL_USED' => total,
+        _ => none,
+      };
+}
+
+/// `mode: practice_free_trial_status` 回應。[enforced] 為 false 時畫面不顯示
+/// 任何場次資訊：開關沒開、付費方案或測試帳號都不算場次。
+typedef PracticeFreeTrialStatus = ({
+  bool enforced,
+  int remaining,
+  int remainingToday,
+});
+
+/// 圖鑑顯示的那一句；沒有在算場次時是 null。
+String? practiceFreeTrialLine(PracticeFreeTrialStatus? status) {
+  if (status == null || !status.enforced) return null;
+  if (status.remaining <= 0) return '試玩用完了';
+  if (status.remainingToday <= 0) {
+    return '免費試玩 剩 ${status.remaining} 場・明天再來';
+  }
+  return '免費試玩 剩 ${status.remaining} 場';
+}
 
 /// `mode: draw_status` 回應（唯讀翻牌額度狀態，圖鑑額度列 v2）。[extraCostMessages] 是
 /// 免費用完後每次加抽的價格（抽卡額度改版 D13；不能加抽的方案是 0），
@@ -968,6 +1005,23 @@ class PracticeChatApiService {
     );
   }
 
+  /// 唯讀 Free 試玩場次。失敗丟例外，由呼叫端當作不顯示（寧缺勿誤）。
+  Future<PracticeFreeTrialStatus> fetchFreeTrialStatus() async {
+    final response = await _invoke(
+      _functionName,
+      body: const {'mode': 'practice_free_trial_status'},
+    );
+    final data = response.data;
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('free_trial_status_failed');
+    }
+    return (
+      enforced: data['enforced'] == true,
+      remaining: _asInt(data['remaining']) ?? 0,
+      remainingToday: _asInt(data['remainingToday']) ?? 0,
+    );
+  }
+
   /// 唯讀翻牌額度狀態（圖鑑額度列 v2）：本窗免費翻牌 allowance/used/remaining
   /// ＋下次重置點。server 端不 reset、不扣費、不寫任何東西。失敗丟例外，
   /// 由呼叫端 fail-quiet 吞掉（額度列寧缺勿誤）。
@@ -1402,6 +1456,7 @@ class PracticeChatApiService {
         }
         throw PracticeQuotaExceededException(
           (data['message'] as String?) ?? '額度已用完',
+          trialBlock: PracticeTrialBlock.fromCode(data['code']),
           used: _asInt(data['used']),
           limit: _asInt(data['limit']),
           monthlyRemaining: _asInt(data['monthlyRemaining']),

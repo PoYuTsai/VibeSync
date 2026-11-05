@@ -24,8 +24,17 @@ enum PaywallEntry {
   monthlyQuotaShort,
 
   /// 練習室翻牌撞牆（Onboarding 第 2 步）：免費首抽用掉後想再抽一位、付費方案今天的
-  /// 翻牌用完。共用額度用完、續聊同一位被擋仍是一般入口。
-  practiceDraw;
+  /// 翻牌用完。共用額度用完仍是一般入口。
+  practiceDraw,
+
+  /// Free 今天的 3 場試玩用完了（ADR #62）。
+  practiceTrialDailyUsed,
+
+  /// Free 的 6 場試玩用完了（ADR #62）。
+  practiceTrialTotalUsed,
+
+  /// Free 按了「續聊同一位」。
+  practiceContinue;
 
   /// 額度不夠時的入口（主審 r1 P2-3）：剩 0 則才算用完；還有剩、或不知道剩幾則，
   /// 只說不夠這次用。
@@ -63,6 +72,9 @@ enum PaywallEntry {
       PaywallEntry.monthlyQuotaUsedUp => '這個月的額度用完了\n$monthlyNext',
       PaywallEntry.monthlyQuotaShort => '這個月的額度不夠這次用\n$monthlyNext',
       PaywallEntry.practiceDraw => _practiceDrawHeadline(tier),
+      PaywallEntry.practiceTrialDailyUsed => '今天的試玩用完了\n升級就能現在繼續，或明天再來',
+      PaywallEntry.practiceTrialTotalUsed => '免費試玩用完了\n升級後她會記得你，每天中午還有新的她',
+      PaywallEntry.practiceContinue => '她還記得你\n升級就能接著聊',
     };
   }
 
@@ -97,5 +109,8 @@ enum PaywallEntry {
         PaywallEntry.monthlyQuotaShort =>
           'quota_exhausted',
         PaywallEntry.practiceDraw => 'practice_draw',
+        PaywallEntry.practiceTrialDailyUsed => 'practice_trial_daily',
+        PaywallEntry.practiceTrialTotalUsed => 'practice_trial_total',
+        PaywallEntry.practiceContinue => 'practice_continue',
       };
 }

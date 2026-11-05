@@ -21,6 +21,8 @@ import '../../../subscription/data/providers/subscription_providers.dart';
 import '../../../subscription/presentation/paywall_entry.dart';
 import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/services/practice_chat_api_service.dart'
+    show practiceFreeTrialLine;
 import '../../domain/entities/practice_draw_odds.dart';
 import '../../domain/entities/practice_girl_catalog.dart';
 import '../../domain/entities/practice_girl_profile.dart';
@@ -739,7 +741,8 @@ class _PracticeCollectionScreenState
           ),
           FilledButton(
             key: const ValueKey('collection-draw-confirm'),
-            onPressed: AppHaptics.onPress(() => Navigator.of(dialogContext).pop(true)),
+            onPressed:
+                AppHaptics.onPress(() => Navigator.of(dialogContext).pop(true)),
             style: FilledButton.styleFrom(
               backgroundColor: AppColors.ctaStart,
               foregroundColor: AppColors.onCta,
@@ -1064,6 +1067,9 @@ class _PracticeCollectionScreenState
                           !_waitingForDrawQuotaRefresh,
                       onDrawPressed: _onDrawPressed,
                       freeQuota: _currentFreeQuota(chatState),
+                      freeTrialLine: practiceFreeTrialLine(
+                        ref.watch(practiceFreeTrialStatusProvider).valueOrNull,
+                      ),
                       isFreeUser: isFreeUser,
                       extraDrawOffer: extraDrawOffer,
                       drawOdds: _currentDrawOdds(chatState, unlocked),
@@ -1214,9 +1220,7 @@ class _OnboardingGuideOverlay extends StatelessWidget {
         child: SafeArea(
           child: TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: 1),
-            duration: reduceMotion
-                ? Duration.zero
-                : AppMotion.enter,
+            duration: reduceMotion ? Duration.zero : AppMotion.enter,
             curve: AppMotion.easeOut,
             builder: (context, t, child) => Opacity(
               opacity: t,
@@ -1339,6 +1343,7 @@ class _CollectionHeader extends StatelessWidget {
     required this.drawEnabled,
     required this.onDrawPressed,
     required this.freeQuota,
+    required this.freeTrialLine,
     required this.isFreeUser,
     required this.extraDrawOffer,
     required this.drawOdds,
@@ -1358,6 +1363,9 @@ class _CollectionHeader extends StatelessWidget {
   /// 本窗免費翻牌（remaining/allowance）與下一次恢復時間；null＝本 session 尚無可信
   /// 資料，不顯示。
   final ({int remaining, int allowance, DateTime resetAt})? freeQuota;
+
+  /// Free 試玩還剩幾場；沒有在算場次時是 null，不顯示。
+  final String? freeTrialLine;
 
   /// 免費帳號沒有每日免費翻牌，額度列裡只會是那一次首抽，字要跟著換。
   final bool isFreeUser;
@@ -1516,6 +1524,17 @@ class _CollectionHeader extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ),
+                  ],
+                  if (freeTrialLine != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      freeTrialLine!,
+                      key: const ValueKey('collection-free-trial-line'),
+                      style: AppTypography.caption.copyWith(
+                        color: AppColors.onBackgroundSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                   // 翻牌是隨機抽：這一次實際的機率一直寫在翻牌鈕這一區，還沒集滿就
@@ -1787,7 +1806,14 @@ class _CollectionCard extends ConsumerWidget {
           // 已抽卡直進練習室：profileId 走路由 query、開局由對話頁自己發起
           // （controller 是 autoDispose，在這裡先 read+seed 會在導航間隙零
           // listener 被 dispose）。看大圖由對話頁 profile sheet 承擔。
-          context.push('/practice-chat?profileId=${profile.profileId}');
+          context
+              .push('/practice-chat?profileId=${profile.profileId}')
+              // 聊完回來場次可能少了一場，重新查。
+              .then((_) {
+            if (context.mounted) {
+              ref.invalidate(practiceFreeTrialStatusProvider);
+            }
+          });
           return;
         }
         ScaffoldMessenger.of(context)
@@ -2030,7 +2056,6 @@ class _CollectionLoadState extends StatelessWidget {
     );
   }
 }
-
 
 /// 動態 feed 入口。刻意是一條緊湊的列，不是又一張大卡——圖鑑本身已經很滿，
 /// 入口只要看得到、按得到就夠。

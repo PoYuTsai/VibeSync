@@ -15,6 +15,8 @@ import '../../../subscription/data/providers/subscription_providers.dart';
 import '../../../subscription/presentation/paywall_entry.dart';
 import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/services/practice_chat_api_service.dart'
+    show PracticeTrialBlock;
 import '../../data/repositories/practice_game_intro_store.dart';
 import '../../data/repositories/practice_session_repository.dart';
 import '../../domain/entities/practice_acquaintance_origin.dart';
@@ -225,6 +227,16 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     await ref.read(practiceChatControllerProvider.notifier).endPractice();
   }
 
+  /// Free 重新認識同一位：開新的一場，第一次回覆成功才算 1 場。
+  void _restartSamePartner() {
+    final profileId = ref.read(practiceChatControllerProvider).girl?.profileId;
+    if (profileId == null) return;
+    ref
+        .read(practiceChatControllerProvider.notifier)
+        .startSessionWithProfile(profileId);
+    ref.invalidate(practiceFreeTrialStatusProvider);
+  }
+
   /// 續聊同一位：付費才放行；Free 由 controller 觸發付費牆（不動 transcript）。
   void _continueSamePartner() {
     final isPaid = ref.read(subscriptionProvider).isPremium;
@@ -408,7 +420,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                   // 共用額度用完的說法在顯示時照目前方案組（Onboarding 第 3 步補，跟開場
                   // 救星、新話題同一個做法）：伺服器 429 那句不分方案（本月那句沒寫恢復
                   // 時間、Essential 也被叫去升級），不拿來顯示。本月或今日照伺服器說的。
-                  message: state.quotaExceeded
+                  // 試玩場次用完時額度可能還有剩，不能說成額度不足。
+                  message: state.quotaExceeded &&
+                          state.trialBlock == PracticeTrialBlock.none
                       ? quotaShortMessage(
                           tier: tier,
                           isMonthly: state.quotaExceededMonthly,
@@ -426,12 +440,20 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                   // 時也走一般入口：只有確定是翻牌的錯才換大標。
                   onUpgrade: () => context.push(
                     '/paywall',
-                    extra: (state.drawUpgradeRequired ||
-                                state.drawQuotaExceeded) &&
-                            !state.quotaExceeded &&
-                            !state.upgradeRequired
-                        ? PaywallEntry.practiceDraw
-                        : PaywallEntry.general,
+                    extra: switch (state) {
+                      _ when state.trialBlock == PracticeTrialBlock.daily =>
+                        PaywallEntry.practiceTrialDailyUsed,
+                      _ when state.trialBlock == PracticeTrialBlock.total =>
+                        PaywallEntry.practiceTrialTotalUsed,
+                      _ when state.upgradeRequired =>
+                        PaywallEntry.practiceContinue,
+                      _
+                          when (state.drawUpgradeRequired ||
+                                  state.drawQuotaExceeded) &&
+                              !state.quotaExceeded =>
+                        PaywallEntry.practiceDraw,
+                      _ => PaywallEntry.general,
+                    },
                   ),
                   onDismiss: () => ref
                       .read(practiceChatControllerProvider.notifier)
@@ -475,6 +497,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                 onContinueSamePartner: _continueSamePartner,
                 // 換人＝回圖鑑翻牌（top-level route，go 收斂 stack）。
                 onNewPartner: () => context.go('/practice-collection'),
+                onRestart: _restartSamePartner,
               ),
             ],
           ),
@@ -1903,6 +1926,7 @@ class _BottomBar extends StatelessWidget {
     required this.onFinish,
     required this.onContinueSamePartner,
     required this.onNewPartner,
+    required this.onRestart,
   });
 
   final PracticeChatState state;
@@ -1920,6 +1944,7 @@ class _BottomBar extends StatelessWidget {
   final VoidCallback onFinish;
   final VoidCallback onContinueSamePartner;
   final VoidCallback onNewPartner;
+  final VoidCallback onRestart;
 
   @override
   Widget build(BuildContext context) {
@@ -1929,6 +1954,7 @@ class _BottomBar extends StatelessWidget {
         state: state,
         onContinueSamePartner: onContinueSamePartner,
         onNewPartner: onNewPartner,
+        onRestart: onRestart,
         onFinish: onFinish,
       );
     }
@@ -3013,21 +3039,29 @@ class _DebriefFailedActionsBar extends StatelessWidget {
 // ── 拆解後動作列：續玩同一位（主）＋ 去圖鑑換人／完成（次）─────────────
 // 續聊不再以 3 輪封頂；每次續聊開新 billing session，但保留同一位與前文脈絡。
 // 換人＝導回角色圖鑑翻牌（Task 5：翻牌觸發點唯一收斂圖鑑）。
-class _DebriefActionsBar extends StatelessWidget {
+class _DebriefActionsBar extends ConsumerWidget {
   const _DebriefActionsBar({
     required this.state,
     required this.onContinueSamePartner,
     required this.onNewPartner,
+    required this.onRestart,
     required this.onFinish,
   });
 
   final PracticeChatState state;
   final VoidCallback onContinueSamePartner;
   final VoidCallback onNewPartner;
+  final VoidCallback onRestart;
   final VoidCallback onFinish;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isFreeUser = ref.watch(
+      subscriptionProvider.select((subscription) => subscription.isFreeUser),
+    );
+    final trial = ref.watch(practiceFreeTrialStatusProvider).valueOrNull;
+    // 開關沒開時不提場次；用完了就不給重新開始，留原本的換人入口。
+    final canRestart = trial != null && trial.enforced && trial.remaining > 0;
     return _BarContainer(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -3041,30 +3075,39 @@ class _DebriefActionsBar extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '再扣 1 則，最多再聊 20 回合（她會記得前面的對話）',
+            isFreeUser ? '她還記得你，升級就能接著聊' : '再扣 1 則，最多再聊 20 回合（她會記得前面的對話）',
             textAlign: TextAlign.center,
             style: AppTypography.caption.copyWith(
               color: AppColors.onBackgroundSecondary,
             ),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: BrandSecondaryButton(
-                  label: '去圖鑑換人',
-                  onPressed: onNewPartner,
+          if (canRestart) ...[
+            // 字比較長，半寬放不下（320pt、大字級都會溢出），各佔一行。
+            BrandSecondaryButton(
+              label: '重新開始（用掉 1 場）',
+              onPressed: onRestart,
+            ),
+            const SizedBox(height: 8),
+            BrandSecondaryButton(label: '完成', onPressed: onFinish),
+          ] else
+            Row(
+              children: [
+                Expanded(
+                  child: BrandSecondaryButton(
+                    label: '去圖鑑換人',
+                    onPressed: onNewPartner,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: BrandSecondaryButton(
-                  label: '完成',
-                  onPressed: onFinish,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: BrandSecondaryButton(
+                    label: '完成',
+                    onPressed: onFinish,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
     );
