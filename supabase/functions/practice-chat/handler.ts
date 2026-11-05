@@ -4845,20 +4845,30 @@ export function createPracticeChatHandler(
           user: summarizeUser(user.id),
         });
       } else if (trialUsage.blocked) {
-        logInfo("practice_free_trial_blocked", {
-          user: summarizeUser(user.id),
-          block: trialUsage.blocked,
-        });
-        return jsonResponse(
-          buildPracticeFreeTrialPayload({
+        // 同一場重送時，另一個請求可能在上面讀帳本之後才結算：用掉名額的就是
+        // 這一場，要放行。重讀失敗同樣放行，由 RPC 判定。
+        const { data: freshLedger, error: freshLedgerError } = await supabase
+          .from("practice_chat_sessions")
+          .select("charged")
+          .eq("user_id", user.id)
+          .eq("session_id", request.sessionId)
+          .maybeSingle();
+        if (!freshLedgerError && freshLedger?.charged !== true) {
+          logInfo("practice_free_trial_blocked", {
+            user: summarizeUser(user.id),
             block: trialUsage.blocked,
-            sub,
-            monthlyLimit: limits.monthly,
-            dailyLimit: limits.daily,
-            nextResetAt: trialUsage.nextResetAt,
-          }),
-          429,
-        );
+          });
+          return jsonResponse(
+            buildPracticeFreeTrialPayload({
+              block: trialUsage.blocked,
+              sub,
+              monthlyLimit: limits.monthly,
+              dailyLimit: limits.daily,
+              nextResetAt: trialUsage.nextResetAt,
+            }),
+            429,
+          );
+        }
       }
     }
 

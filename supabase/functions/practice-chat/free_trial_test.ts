@@ -217,3 +217,27 @@ Deno.test("查場次狀態：Free 回實際用量，開關關閉時 enforced 為
   );
   assertEquals(paid.json.enforced, false);
 });
+
+Deno.test("同一場重送：另一個請求先結算了，不能被擋成試玩用完", async () => {
+  const charged = ledger({ ai_count: 1, charged: true });
+  const { response } = await withFlag("true", () =>
+    run({
+      sub: subscription({ tier: "free" }),
+      ledger: charged,
+      ledgerSequence: [null, charged],
+      freeTrialCountedAt: [TODAY, TODAY, TODAY],
+    }, chatBody()));
+  assertEquals(response.status, 200);
+});
+
+Deno.test("重讀後這一場仍未結算：維持擋下", async () => {
+  const { response, json } = await withFlag("true", () =>
+    run({
+      sub: subscription({ tier: "free" }),
+      ledger: null,
+      ledgerSequence: [null, null],
+      freeTrialCountedAt: [TODAY, TODAY, TODAY],
+    }, chatBody()));
+  assertEquals(response.status, 429);
+  assertEquals(json.code, "PRACTICE_FREE_TRIAL_DAILY_USED");
+});

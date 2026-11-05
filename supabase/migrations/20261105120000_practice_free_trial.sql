@@ -6,9 +6,8 @@
 ALTER TABLE public.practice_chat_sessions
   ADD COLUMN IF NOT EXISTS free_trial_counted_at TIMESTAMPTZ;
 
-CREATE INDEX IF NOT EXISTS idx_practice_chat_sessions_free_trial
-  ON public.practice_chat_sessions (user_id, free_trial_counted_at)
-  WHERE free_trial_counted_at IS NOT NULL;
+-- 不另建索引：查詢都帶 user_id，主鍵 (user_id, session_id) 已經縮到單一用戶，
+-- 而且在正式資料表上一般建索引會阻塞帳本寫入。
 
 -- 原本的 commit_practice_chat_turn 只鎖單一場次，擋不住同時開兩場。這層先鎖
 -- 用戶再數場次，然後呼叫原 RPC。付費與測試帳號不走這裡，原 RPC 一字不改。

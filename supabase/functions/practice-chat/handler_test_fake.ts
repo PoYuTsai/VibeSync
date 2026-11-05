@@ -38,6 +38,8 @@ export interface FakeOptions {
   preparedSub?: Record<string, unknown> | null;
   subError?: string;
   ledger?: Record<string, unknown> | null;
+  /** 依序取代 ledger 的讀取結果，用完後回到 ledger（模擬重送時另一個請求先結算）。 */
+  ledgerSequence?: (Record<string, unknown> | null)[];
   freeTrialCountedAt?: string[];
   freeTrialReadError?: string;
   ledgerError?: string;
@@ -350,6 +352,12 @@ export function makeFake(options: FakeOptions = {}) {
                 );
               }
               if (table === "practice_chat_sessions") {
+                if (options.ledgerSequence?.length) {
+                  return Promise.resolve({
+                    data: options.ledgerSequence.shift(),
+                    error: null,
+                  });
+                }
                 return Promise.resolve(
                   options.ledgerError
                     ? { data: null, error: { message: options.ledgerError } }
