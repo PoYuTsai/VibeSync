@@ -11,3 +11,10 @@
 - 第 1 輪兩項 P2 都修掉：同一場重送被誤擋（擋下前重讀 `charged`）、正式表建索引阻塞寫入（拿掉索引）。
 - 第 3 輪是 Eric 的例外：「同意第 3 輪，只審 NOTIFY」，範圍只有 migration 結尾那一行。
 - 對抗式預審由獨立 Claude 子代理執行，只出發現清單。沒有 P0–P2。真 Postgres 16 並行測試：同時開 12 場只過 3 場、同一場 6 次重送只扣 1 次、沒有死結。正式 PostgREST、真實 `increment_usage` 與 Flutter 畫面未涵蓋。P3 取捨記在規格。
+
+## 上線
+
+- Eric 2026-11-05：「套 migration，推 17bdef9c」。
+- 正式 migration 已套用（sha256 `a23891471614be7822f3c43dd6aed13fe589151b66c0da590f24d69c1867033d`），欄位、RPC 簽名、ACL（postgres、service_role）與帳本版本 `20261105120000` 已唯讀核對。
+- main `17bdef9c` 已推，Deploy Edge Function run 42049613347 成功，`practice-chat` 第 483 版 ACTIVE。`PRACTICE_FREE_TRIAL_ENFORCED` 未設，等同關閉。
+- 未跑正式環境真實聊天；限制尚未對任何用戶生效。

@@ -4,6 +4,12 @@
 
 **最近一次全量對帳：2026-09-03** —— 本地 repo ↔ remote 一比一全對齊，無 pending。最新一支 `20260902160000`（2026-09-03 以 `supabase.exe migration up --linked` 目標式套用，cron job `cleanup-expired-analysis-stream-runs`／`cleanup-old-ai-logs` 已驗證 active）。
 
+## 2026-11-05
+
+| Migration | 用途 |
+|---|---|
+| `20261105120000_practice_free_trial.sql` | Free 練習室試玩 6 場（ADR #62）：`practice_chat_sessions.free_trial_counted_at`、RPC `commit_practice_chat_free_trial_turn`。2026-11-05 以 `supabase.exe migration up --linked` 套用，套前確認是唯一 pending |
+
 ## 2026-11-03
 
 | Migration | 用途 |
