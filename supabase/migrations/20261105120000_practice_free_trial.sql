@@ -101,3 +101,5 @@ REVOKE EXECUTE ON FUNCTION public.commit_practice_chat_free_trial_turn(
 GRANT EXECUTE ON FUNCTION public.commit_practice_chat_free_trial_turn(
   UUID, TEXT, INTEGER, TEXT, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER
 ) TO service_role;
+
+NOTIFY pgrst, 'reload schema';
