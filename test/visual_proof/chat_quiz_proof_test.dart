@@ -58,6 +58,7 @@ void main() {
     required String initialLocation,
     required EbookSubscriptionAccess access,
     Size size = const Size(390, 1200),
+    double textScale = 1.0,
     InMemoryHiveBox? box,
   }) async {
     final container = ProviderContainer(
@@ -104,11 +105,15 @@ void main() {
           debugShowCheckedModeBanner: false,
           theme: ThemeData(fontFamily: 'AppTC', useMaterial3: true),
           routerConfig: router,
-          builder: (context, child) => RepaintBoundary(
-            key: rootKey,
-            child: DefaultTextStyle.merge(
-              style: const TextStyle(fontFamily: 'AppTC'),
-              child: child!,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: RepaintBoundary(
+              key: rootKey,
+              child: DefaultTextStyle.merge(
+                style: const TextStyle(fontFamily: 'AppTC'),
+                child: child!,
+              ),
             ),
           ),
         ),
@@ -181,7 +186,8 @@ void main() {
     expect(find.text('正確'), findsNothing);
     expect(find.text('不是這個'), findsNothing);
 
-    await tester.tap(find.textContaining('綠燈——她主動給了超出你問的'));
+    // 照選項 ID 從題庫取文字再點，不把文案寫死：文案改了，截圖照樣點得到。
+    await tester.tap(find.text(_choiceText(catalog, 'q-1-1-01-a')));
     await tester.pumpAndSettle();
     await capture(tester, rootKey, 'chat_quiz_player_before_submit.png');
   });
@@ -194,7 +200,7 @@ void main() {
       size: const Size(390, 1400),
     );
 
-    await tester.tap(find.textContaining('黃燈——她有回答'));
+    await tester.tap(find.text(_choiceText(catalog, 'q-1-1-01-b')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('送出答案'));
     await tester.pumpAndSettle();
@@ -205,6 +211,80 @@ void main() {
     expect(find.text('讀原理'), findsOneWidget);
 
     await capture(tester, rootKey, 'chat_quiz_player_after_submit.png');
+  });
+
+  // 選項是這批最常改的文字，小螢幕和大字級都要真的看得到每個選項。
+  for (final scale in const [1.0, 1.3]) {
+    testWidgets('答題器：送出後，320 寬、字級 $scale', (tester) async {
+      final rootKey = await pumpQuiz(
+        tester,
+        initialLocation: '/learning/quiz/levels/quiz-level-1-1',
+        access: const EbookSubscriptionAccess.free(),
+        size: const Size(320, 1800),
+        textScale: scale,
+      );
+
+      final question = catalog.findLevel('quiz-level-1-1')!.questions.first;
+      await _submit(tester, question, pickCorrect: false);
+
+      for (final choice in question.choices) {
+        expect(find.text(choice.text), findsOneWidget, reason: choice.id);
+      }
+      expect(find.text('正確'), findsOneWidget);
+
+      await capture(
+        tester,
+        rootKey,
+        'chat_quiz_player_after_submit_320_${scale}x.png',
+      );
+    });
+  }
+
+  testWidgets('答題器：全庫最長的選項，320 寬、字級 1.3', (tester) async {
+    // 從題庫算出最長的選項在哪一題，不寫死題號：文案改了，這張照樣拍最壞的情況。
+    ChatQuizLevel? level;
+    var index = 0;
+    var longest = -1;
+    for (final group in catalog.groups) {
+      for (final candidate in group.levels) {
+        for (var i = 0; i < candidate.questions.length; i++) {
+          for (final choice in candidate.questions[i].choices) {
+            if (choice.text.runes.length > longest) {
+              longest = choice.text.runes.length;
+              level = candidate;
+              index = i;
+            }
+          }
+        }
+      }
+    }
+
+    // 鐵坑：最長的選項多半在付費關，用錯權限會被 gate 導走。
+    final rootKey = await pumpQuiz(
+      tester,
+      initialLocation: '/learning/quiz/levels/${level!.id}',
+      access: const EbookSubscriptionAccess.premium(),
+      size: const Size(320, 2200),
+      textScale: 1.3,
+    );
+
+    for (var i = 0; i < index; i++) {
+      await _submit(tester, level.questions[i], pickCorrect: true);
+      await tester.scrollUntilVisible(find.text('下一題'), 200);
+      await tester.tap(find.text('下一題'));
+      await tester.pumpAndSettle();
+    }
+    final question = level.questions[index];
+    await _submit(tester, question, pickCorrect: false);
+
+    expect(find.text('第 ${index + 1} 題 / 共 ${level.questions.length} 題'),
+        findsOneWidget);
+    for (final choice in question.choices) {
+      expect(find.text(choice.text), findsOneWidget, reason: choice.id);
+    }
+
+    await capture(
+        tester, rootKey, 'chat_quiz_player_longest_choice_320_1.3x.png');
   });
 
   testWidgets('結果頁：過關', (tester) async {
@@ -242,6 +322,38 @@ void main() {
 
     await capture(tester, rootKey, 'chat_quiz_result_retry.png');
   });
+}
+
+/// 照選項 ID 從題庫取目前的文字。
+String _choiceText(ChatQuizCatalog catalog, String choiceId) {
+  for (final group in catalog.groups) {
+    for (final level in group.levels) {
+      for (final question in level.questions) {
+        for (final choice in question.choices) {
+          if (choice.id == choiceId) return choice.text;
+        }
+      }
+    }
+  }
+  throw StateError('題庫裡沒有選項 $choiceId');
+}
+
+/// 點一個選項（正解或第一個錯的）再送出。
+Future<void> _submit(
+  WidgetTester tester,
+  ChatQuizQuestion question, {
+  required bool pickCorrect,
+}) async {
+  final choice =
+      question.choices.firstWhere((choice) => choice.isCorrect == pickCorrect);
+  final target = find.text(choice.text);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+  await tester.scrollUntilVisible(find.text('送出答案'), 200);
+  await tester.tap(find.text('送出答案'));
+  await tester.pumpAndSettle();
 }
 
 /// 把 1-1 跑完。[correctRatio] 決定前幾題答對，其餘刻意答錯。
