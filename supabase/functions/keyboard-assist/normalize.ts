@@ -105,15 +105,22 @@ export function normalizeKeyboardAssistCompilerOutput(
       (message.index as number) > 99 ||
       seenIndices.has(message.index as number) ||
       !["left", "right"].includes(String(message.side)) ||
-      !boundedText(message.text, 500)
+      typeof message.text !== "string"
     ) return null;
     seenIndices.add(message.index as number);
+    // The model occasionally transcribes an extra empty bubble. Nothing was
+    // said there, so it cannot be evidence; dropping it costs nothing, whereas
+    // rejecting it throws away a screenshot with three good candidates.
+    if (message.text.trim() === "") continue;
+    if (!boundedText(message.text, 500)) return null;
     messages.push({
       index: message.index as number,
       side: message.side as "left" | "right",
       text: message.text,
     });
   }
+
+  if (isConversation && messages.length < 1) return null;
 
   const candidates: NormalizedKeyboardAssistCompilerOutput["candidates"] = [];
   for (const candidate of value.candidates) {
