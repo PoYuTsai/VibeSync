@@ -260,7 +260,11 @@ class _ChoiceRow extends StatelessWidget {
                         child: AnimatedDefaultTextStyle(
                           duration: AppMotion.state,
                           curve: AppMotion.easeOut,
+                          // AnimatedDefaultTextStyle 會整個換掉外層樣式；只接回
+                          // 外層的字型名稱，其他照舊（整個合併會連字距一起改）。
                           style: AppTypography.bodyMedium.copyWith(
+                            fontFamily:
+                                DefaultTextStyle.of(context).style.fontFamily,
                             color: AppColors.onBackgroundPrimary,
                             height: 1.4,
                             fontWeight:

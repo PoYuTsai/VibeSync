@@ -93,6 +93,23 @@ void main() {
     expect(find.text(kChatQuizIncorrectLabel), findsNothing);
   });
 
+  testWidgets('選項文字跟畫面其他文字用同一個字型', (tester) async {
+    // 選項包在 AnimatedDefaultTextStyle 裡，它會整個換掉外層樣式。樣式沒帶
+    // 字型時，選項不跟外層字型走：截圖測試裡選項整行變方框，看不到文案。
+    await _pump(tester);
+
+    TextStyle? styleOf(String text) => tester
+        .widget<RichText>(
+          find.descendant(of: find.text(text), matching: find.byType(RichText)),
+        )
+        .text
+        .style;
+
+    final ambient = styleOf('第 1 題 / 共 3 題')?.fontFamily;
+    expect(ambient, isNotNull);
+    expect(styleOf('選項 1')?.fontFamily, ambient);
+  });
+
   testWidgets('送出後每個選項都有自己的 feedback，而且對錯有文字標示', (tester) async {
     await _pump(tester);
 
