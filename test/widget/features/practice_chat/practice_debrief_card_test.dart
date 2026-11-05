@@ -87,4 +87,29 @@ void main() {
     expect(find.text('她的感覺：有點期待但還在觀察'), findsOneWidget);
     expect(find.text('教練拆解'), findsOneWidget);
   });
+
+  testWidgets('一般寬度：她的感覺維持靠右', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(600, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PracticeDebriefCard(
+              summary: '整體不錯',
+              strengths: ['開場好'],
+              watchouts: [],
+              suggestedLine: '約她',
+              vibe: '暖',
+            ),
+          ),
+        ),
+      ),
+    );
+    final pillRight = tester.getTopRight(find.text('她的感覺：暖')).dx;
+    final titleRight = tester.getTopRight(find.text('教練拆解')).dx;
+    expect(pillRight - titleRight, greaterThan(100));
+    expect(pillRight, greaterThan(500));
+  });
 }

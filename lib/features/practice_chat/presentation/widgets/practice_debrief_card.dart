@@ -46,32 +46,35 @@ class PracticeDebriefCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // 窄螢幕或大字級放不下時，她的感覺換到下一行，字不截。
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const BrandIconBadge(
-                    icon: Icons.psychology_alt_outlined,
-                    size: 34,
-                    iconSize: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '教練拆解',
-                    style: AppTypography.titleMedium.copyWith(
-                      color: AppColors.onBackgroundPrimary,
-                      fontWeight: FontWeight.w800,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const BrandIconBadge(
+                      icon: Icons.psychology_alt_outlined,
+                      size: 34,
+                      iconSize: 18,
                     ),
-                  ),
-                ],
-              ),
-              _VibePill(vibe: vibe),
-            ],
+                    const SizedBox(width: 8),
+                    Text(
+                      '教練拆解',
+                      style: AppTypography.titleMedium.copyWith(
+                        color: AppColors.onBackgroundPrimary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+                _VibePill(vibe: vibe),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           Text(

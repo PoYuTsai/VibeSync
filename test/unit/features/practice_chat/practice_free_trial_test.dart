@@ -46,7 +46,7 @@ void main() {
       );
       expect(
         PaywallEntry.practiceContinue.headlineFor('free'),
-        '她還記得你\n下次她會接著問你上次提到的事，升級就能接著聊',
+        '她還記得你\n升級後下次能接著上次的話題聊',
       );
     });
 

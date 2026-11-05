@@ -74,7 +74,7 @@ enum PaywallEntry {
       PaywallEntry.practiceDraw => _practiceDrawHeadline(tier),
       PaywallEntry.practiceTrialDailyUsed => '今天的試玩用完了\n升級就能現在繼續，或明天再來',
       PaywallEntry.practiceTrialTotalUsed => '免費試玩用完了\n升級後她會記得你，每天中午還有新的她',
-      PaywallEntry.practiceContinue => '她還記得你\n下次她會接著問你上次提到的事，升級就能接著聊',
+      PaywallEntry.practiceContinue => '她還記得你\n升級後下次能接著上次的話題聊',
     };
   }
 
