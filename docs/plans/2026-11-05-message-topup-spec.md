@@ -1,27 +1,24 @@
-# 加購則數實作規格 v2.1：付費方案用完月額度後單買則數（2026-11-05）
+# 加購則數實作規格 v2.2：付費方案用完月額度後單買則數（2026-11-05）
 
-> **狀態**：提案 v2.1，尚未實作。依兩輪實作前審查修訂（第一輪見附錄 B，第二輪見附錄 C）。**正式付款與扣費要等 §16 的放行條件 1 達成才開始實作**；在那之前只做 §16 列的隔離原型與反例測試。拍板照 §1 的順序。商店與 RevenueCat 設定、正式資料庫 migration、Edge 部署與每次推送都要另外核准。
+> **狀態**：提案 v2.2，尚未實作。依三輪實作前審查修訂（附錄 B、C、D）。第三輪結論：**隔離原型與測試設計放行；正式付款、扣費與資料庫 migration 仍未放行**（§16）。Eric 確認 §1（含新增的 D14）與 v2.2 的五項修訂後凍結規格，交工程在隔離環境實作。商店與 RevenueCat 設定、正式資料庫 migration、Edge 部署與每次推送都要另外核准。
 > **基準**：`036bf88`（origin/main）。文中的程式位置都以這個 commit 為準。
 > **範圍**：Starter、Essential 用完本月額度後，用 App 內購買（消耗型商品）加購則數；加購錢包的發放、扣用、退款、退款撤銷、刪帳、對帳、顯示與文案。
 > **不動**：三個方案的月費、月／日額度、各功能扣幾則（含練習提示每次 1 則）、Free 的權益、加抽翻牌規則（ADR #60）、長文確認的既有免扣例外（§6.3）。
 > **風險等級**：R3（付款、扣費 RPC、資料庫 migration、Edge 回應格式、App 內購買、刪帳）。照 `docs/shared-agent-rules.md`：反證式預審＋由沒寫這批程式的模型家族主審；正式 migration 要 Eric 逐檔核准。
 > **撰寫**：Claude（Anthropic）。
 
-### v2 → v2.1 修了什麼
+### v2.1 → v2.2 修了什麼
 
-| v2 的問題（第二輪審查指出，已核實） | v2.1 |
+| v2.1 的問題（第三輪審查指出，已核實） | v2.2 |
 |---|---|
-| 先收到部分退款再收到購買，之後撤銷會少發；沒兌付的訂單收到退款會扣到別包 | 每筆訂單依權威狀態「收斂」：分開記先少發、已收回、沒收回、凍結；沒兌付的訂單永遠不動錢包（§5.4，附手算例） |
-| 測試名單上的帳號，測試版與正式版的額度混在一起 | 改成永久專用的測試身分，不把真實客戶加進名單（W1、§6.7） |
-| 4 參數相容外殼能花加購、卻沒有收據；收據 30 天與流水唯一鍵衝突 | 只有帶穩定操作 ID 的路徑能花加購，收據存在各自的帳本列，期限跟帳本一致（§5.2、§6.5） |
-| 長文確認重送其實會先被額度預檢擋下 | 有可信的既有確認或已付 run 時，先放行重播再做預檢（§6.3） |
-| 交易歸屬沒落到可用的 API；TRANSFER 現在會被 400 擋下 | 指定 RevenueCat v2 查詢、商品對映與 intent 綁定；webhook 先依事件類型分流（§6.1、§6.2） |
-| 每日對帳找不回完全漏掉的交易 | 指定獨立的發現來源（Apple 通知歷史或 RevenueCat 交易匯出）（§6.6） |
-| 刪帳時，寫墓碑和刪登入帳號之間有時間差；客服查不到晚到的付款 | 刪帳狀態機：先標「刪除中」，晚到的交易進不會被 cascade 的待查區（§5.5） |
-| 練習提示其實每次另扣 1 則 | 成本表與文案分開算（§3、§7.4） |
-| 新欄位 `quotaReason` 跟成功回應既有的 `usage.quotaReason` 撞名 | 改名 `blockReason`，另加 `nextAction`（§6.4） |
-| D12 誤寫成「ADR #19 決定不用『點』」 | 改成：ADR #19 讓分析預覽沿用「則」、否決「枚／Token」；本案沿用「則額度」（D12） |
-| 「C 用法加購也不會變正」與表格矛盾 | 改寫，加上 B 成本 +30% 的壓力測試（§3.5） |
+| 退款公式：比例變小時先拿「沒收回」去抵，會少補；之後有錢會再追扣舊的沒收回；比例不明時重複通知會凍結到別包；查不到 Apple 時改用事件時間，可能被舊事件倒退 | 改成「目標存量」算法：只在已確認的目標增加時收回；比例變小或撤銷時補回已拿回超過目標的部分，不扣沒收回的；沒收回只記錄、不追扣之後的購買；凍結以每單目標存量計；查不到權威狀態就保留上次已驗證的結果（R1、R2、§5.4，12 個手算例都用參考模型驗算過） |
+| 收據認得出同一個 run，認不出同一次按鈕：第一次串流沒收到 run id 就重送會重扣；帳本過期後同一 ID 會重新扣；舊練習提示沒有 request id 也會扣；長文重送會重新生成 | App 在第一次送出前產生操作 ID；伺服器用「帳號＋功能＋操作 ID」綁定；「已扣過」的最小憑據保留 30 天，過期回「操作已過期」（D14）；沒有操作 ID 的請求三層都不准花加購；長文已交付就重播原結果（§5.2、§5.3、§6.3、§6.5） |
+| 舊 Edge 的結算本來就帶上限，不能用「上限非空」分辨新版 | 新契約走新版本的 RPC；舊簽名維持只扣本月；驗收分別打兩參數與已帶上限的舊呼叫（§5.3、§10） |
+| 刪帳：「讀到沒刪除 → 刪帳標記 → 抄墓碑 → 付款才提交」的交錯會漏單；登入帳號刪了但沒寫完成時沒人續跑 | 刪帳、購買授權、兌付、結算、扣費、取消刪除共用每帳號鎖；墓碑刪除完成才生效、取消就作廢；伺服器排程續跑（X1、§5.5） |
+| 測試身分的真錢交易進了會被整包作廢的測試錢包 | 真錢交易進受保護的待交付佇列；還有真款沒處理就不能退役（W1、§6.7） |
+| 資料表：流水沒有錢包欄位、沒有 intent 表、商品對映需要額外權限、快照時間不等於版本 | 流水加 `user_id`；新增 intent 表與配對規則、部署時建好的商品對映表、操作憑據表；錢包加整數版本 `wallet_version`（§5.1、§6.2、§6.4） |
+
+前兩輪的修改見附錄 B、C。
 
 ---
 
@@ -39,7 +36,8 @@
 - **加購的則不過期**。先扣本月額度，不夠的部分扣加購，可以合扣。**每日上限照舊**，加購的則也算在內。
 - **加購入口只在「買了這次就做得成」時出現**：今天的額度夠、功能有權限、這個功能可以用加購，而且本月加上加購還是不夠。
 - **加抽翻牌不能用加購**；只有帶穩定操作 ID 的付費路徑能花加購。
-- **退款依權威狀態收斂**，沒兌付的訂單不動錢包。
+- **退款依權威狀態收斂**：只在已確認的退款目標增加時收回，沒收回的只記錄、不追扣之後的購買；沒兌付的訂單不動錢包。
+- **同一次操作只扣一次**：新版 App 在第一次送出前產生操作 ID；沒有操作 ID 的請求不能花加購。
 - **沙盒購買只對專用測試身分入帳**；販售開關分 off／testers／on 三段。
 - 分兩刀上線：第一刀伺服器與資料庫（開關 off）；第二刀 App（先 testers，送審通過後才 on）。
 
@@ -51,19 +49,19 @@
 
 | # | 決定（建議） | 理由 |
 |---|---|---|
-| W1 | **專用測試身分**：只有為了測試或送審而建立、公司持有、永不給真實客戶使用的帳號，才列入測試身分。沙盒（TestFlight、App Review）購買只對這些帳號入帳；不在名單的帳號用沙盒購買只記錄、不入帳，App 提示「測試環境的購買不會入帳」。不把真實客戶暫時加進名單；測試身分退役時，錢包作廢並停用 | 一人只有一個錢包，名單上的帳號在測試版拿到的額度，在正式版也看得到。伺服器目前沒辦法可靠分辨每次扣用來自哪個 build，所以把整個帳號定成「測試用」，它的錢包就全是測試額度 |
-| R1 | **退款從帳戶的加購總餘額扣回**（不分哪一包），但每筆最多扣到「那筆訂單實際兌付的則數」，扣到 0 為止、餘額不變負，扣不到的記為沒收回；條款寫明並提供客服申訴管道。替代案：只追回那一包沒用掉的部分（要追蹤每包的消耗） | 虛擬幣的常見做法、實作單純 |
-| R2 | **按權威比例收斂**：每筆訂單應收回＝無條件捨去（兌付則數 × `revocationPercentage` ÷ 100000），比例用 Apple 的千分之一百分點（40% ＝ 40000）。每來一個事件就把訂單「收斂」到最新的權威狀態（§5.4），事件先後與重送都不影響結果。比例不明時：已兌付的訂單只凍結這筆訂單、最多到它的兌付則數；還沒兌付的訂單先不兌付，查清楚再說 | Apple 支援消耗型商品按比例退款（`REFUND_PRORATED`）；同一件事可能經 webhook、補帳各來一次，撤銷也可能比退款先到 |
+| W1 | **專用測試身分**：只有為了測試或送審而建立、公司持有、永不給真實客戶使用的帳號，才列入測試身分。沙盒（TestFlight、App Review）購買只對這些帳號入帳；不在名單的帳號用沙盒購買只記錄、不入帳，App 提示「測試環境的購買不會入帳」。不把真實客戶暫時加進名單；測試身分退役時，錢包作廢並停用。測試身分在正式環境用真錢購買：不進測試錢包，進受保護的真款待交付佇列，由負責人完成可查證的交付或協助退款；還有真款沒處理時不能退役 | 一人只有一個錢包，名單上的帳號在測試版拿到的額度，在正式版也看得到。伺服器目前沒辦法可靠分辨每次扣用來自哪個 build，所以把整個帳號定成「測試用」，它的錢包就全是測試額度 |
+| R1 | **退款從帳戶的加購總餘額扣回**（不分哪一包），但每筆最多扣到「那筆訂單實際兌付的則數」，扣到 0 為止、餘額不變負，扣不到的記為沒收回，**只記錄、不追扣之後的購買**；條款寫明並提供客服申訴管道。替代案：只追回那一包沒用掉的部分（要追蹤每包的消耗）；或日後追扣（要另訂觸發時間、扣款順序與客服說明，不能讓對帳的執行時機決定誰被扣） | 虛擬幣的常見做法、實作單純 |
+| R2 | **按權威比例收斂**（算法見 §5.4）：目標收回 T＝無條件捨去（兌付則數 × `revocationPercentage` ÷ 100000），比例用 Apple 的千分之一百分點（40% ＝ 40000）。只有已確認的目標增加時才新增收回；比例變小或撤銷時補回已拿回超過目標的部分；同一比例重送不動錢包。查不到權威狀態就保留上次已驗證的結果、事件進待查，不用事件時間判斷先後。比例不明時，已兌付的訂單只凍結這筆、以目標存量計（重複通知不會多凍）；還沒兌付的先不兌付 | Apple 支援消耗型商品按比例退款（`REFUND_PRORATED`）；同一件事可能經 webhook、補帳各來一次，撤銷也可能比退款先到 |
 | R3 | **退款撤銷**：權威比例回到 0，就把先少發與已收回的則數都補回；沒收回的只清掉紀錄，不變成多送的額度（例：花了 40、全退時只收回 10，撤銷只補 10） | Apple 規定撤銷後要恢復之前收回的內容 |
 | R4 | **人工停賣**：帳號有停賣欄位；停賣的帳號看不到、也不能開始購買，已有的合格餘額照用 | 需要真的欄位與查核入口 |
-| X1 | **刪帳**：先標「刪除中」，停止新的購買；刪除中與刪除後才到的付款不進錢包，存到不會被 cascade 的待查區，客服可以查；開始刪資料之後不能取消、只能繼續完成，帳號在這段期間顯示「刪除中」；確認頁顯示目前加購餘額與「刪除後無法在 VibeSync 使用剩餘額度；待入帳的交易或退款可以聯絡客服」 | 現行刪帳先刪 `subscriptions`、`users`，最後才刪登入帳號（`delete-account/index.ts`），中途失敗會「帳號還在、額度不對」 |
+| X1 | **刪帳**：先標「刪除中」，停止新的購買；刪除中與刪除後才到的付款不進錢包，存到不會被 cascade 的待查區，客服可以查；開始刪資料之後不能取消、只能繼續完成，帳號在這段期間顯示「刪除中」；刪帳、購買授權、兌付、結算、扣費、取消刪除共用每帳號鎖，墓碑只在刪除完成時生效，中斷時由伺服器續跑；確認頁顯示目前加購餘額與「刪除後無法在 VibeSync 使用剩餘額度；待入帳的交易或退款可以聯絡客服」 | 現行刪帳先刪 `subscriptions`、`users`，最後才刪登入帳號（`delete-account/index.ts`），中途失敗會「帳號還在、額度不對」 |
 
 ### 1.2 第二批：交易身分與對帳
 
 | # | 決定（建議） |
 |---|---|
 | T1 | 交易鍵＝環境＋商店＋商店交易 ID（字串）；另存事件 ID。App 回報的交易 ID 只拿來定位，入帳前一律由伺服器查核；空字串不算交易 ID |
-| T2 | 歸屬：付款前伺服器簽發 intent（帳號＋精確商品＋狀態）。只有 RevenueCat 交易上的原始購買者與 intent 的帳號、商品都對得上才入帳；對不上、或沒有 intent 卻歸屬不明，就進待查，不依「最後登入的人」入帳，不同商品也不互相抵用 |
+| T2 | 歸屬：付款前伺服器簽發 intent（帳號、精確商品、來源、狀態、有效期，§5.1）。商店交易鍵才是每筆付款的唯一識別：RevenueCat 交易上的原始購買者、環境、App、商品、數量都驗過、屬於這個帳號就兌付，有沒有 intent 都一樣（intent 是入口控制，不是兌付條件）；intent 指向別的帳號或商品、或歸屬有疑義就進待查，不依「最後登入的人」兌付。同帳號同 SKU 有多筆時不依先後猜配對，各自用交易鍵處理一次；後來的查詢不能改掉已驗證訂單的擁有人或清掉已發的額度 |
 | T3 | 漏單發現來源二選一（實作前查文件決定）：Apple App Store Server API 的通知歷史（`ONE_TIME_CHARGE`、退款、撤銷），或 RevenueCat 定期交易匯出。每日批次處理，只承諾「下一個批次會處理」；待處理佇列每小時重試，超過上限交人工 |
 | T4 | 退款的權威狀態用 Apple 的 Get Transaction Info（驗簽章與環境）。查不到就進待查，不從金額差推算比例 |
 
@@ -80,6 +78,7 @@
 | D11 | 販售開關 `MESSAGE_TOPUP_SALES`：off（都不賣）／testers（只賣測試身分）／on（賣給所有付費方案）。只管「顯示與開始付款」，不管兌付 | 送審時只開給示範帳號；出事時不用出 build 就能停賣 |
 | D12 | 單位沿用「則」，文案寫「則額度」。ADR #19 讓分析預覽沿用「則」、否決「枚／Token」，沒有禁止全產品用「點」；這次選擇沿用「則」，不是已經決議的限制 | 跟現有畫面一致 |
 | D13 | 練習室的計費照舊，文案寫清楚：每輪扣 1 則額度（最多 20 則角色回覆）；需付額度的提示每次另扣 1 則 | v2 漏了提示另扣 |
+| D14 | 延遲重試：結果內容照各帳本現有期限清理，但「這個操作已扣過」的最小憑據（帳號、功能、操作 ID 的雜湊、扣費時間）保留 30 天；同一操作 ID 在結果過期後再送，回「操作已過期」，不重新執行、不再扣。使用者主動的新操作用新 ID。這會改掉 ADR #22「逾期視為新請求」對新版 App 的做法，要 Eric 確認 | 避免延遲重送讓同一次操作扣兩次 |
 
 ### 1.4 第四批：價格（等 §1.5 確認後才定）
 
@@ -95,9 +94,9 @@
 2. 台灣可售價格點（NT$90／99／120／250／295／330／360／490／590）與兩個季繳實價。
 3. RevenueCat 的實際方案與月追蹤營收（1% 只在超過門檻後才收）。
 4. RevenueCat 偵測消耗型商品退款的設定：App Store 伺服器通知有沒有轉給 RevenueCat、In-App Purchase Key（`docs/integrations/revenuecat.md` 記 `SF836SBCKL` 已上傳）。
-5. RevenueCat v2 購買查詢：`GET /projects/{project_id}/purchases?store_purchase_identifier=…`（最小權限 `customer_information:purchases:read`）回的是哪個歸屬欄位（`customer_id` 或 `original_customer_id`）；購買物件上的 `product_id` 是 RevenueCat 的 `prod…`，要再查商品資源才拿得到商店 SKU。
+5. RevenueCat v2 購買查詢：`GET /projects/{project_id}/purchases?store_purchase_identifier=…`（最小權限 `customer_information:purchases:read`）。購買物件同時有 `customer_id` 與 `original_customer_id`，要確認哪一個代表原始購買者；`product_id` 是 RevenueCat 的內部 ID，部署時建好並驗證五個 SKU 的對照表（§5.1 `topup_product_map`），執行時只讀購買；若執行時要查商品，金鑰另需 `project_configuration:products:read`。Apple 的 `appAccountToken` 若存在且驗過簽章，可以輔助核對歸屬，但它在延後核准流程的實際值要用沙盒確認。
 6. 延後核准（Ask to Buy）、核准前切換帳號時，RevenueCat 把交易算給誰（A 啟動、切到 B、核准、再登入 A，要有真機或商店測試紀錄）。
-7. Apple 的 `ONE_TIME_CHARGE` 通知在正式環境的現況、通知歷史的回溯上限，以及 App Store Server API 金鑰（Get Transaction Info、通知歷史都要用）要怎麼存進 Supabase secrets。
+7. Apple 的 `ONE_TIME_CHARGE` 通知 2025-05-27 起在正式環境可用（Apple 更新紀錄，已查證）。通知歷史只涵蓋 Apple 嘗試送往 V2 端點的通知、每頁最多 20 筆；審查指出正式環境可回溯 180 天、沙盒 30 天（實作前查文件確認）。App Store Server API 金鑰（Get Transaction Info、通知歷史都要用）要存進 Supabase secrets。
 
 第 4–7 點有一部分這個 session 查不到（`www.revenuecat.com` 不在網路白名單內），實作前要查文件確認。
 
@@ -120,6 +119,10 @@
 | 串流 run | `guide_v3/stream_flow.ts` | 先建 pending run；扣費失敗時標 failed，run 會留著 |
 | 長文確認 | `analyze-chat/overcharge_claims.ts` | 確認後扣費失敗，重送走「已確認」、扣 0（刻意偏向使用者） |
 | 練習提示 | `practice-chat/hint_prefetch.ts` `hintRecordPolicy` | 預取本身不扣；真正給出的提示每次扣 1 則（測試帳號、已付過的除外） |
+| 練習提示的 request id | `record_practice_hint`（`20260711120000`） | 正式提示可以不帶 `p_request_id`，照樣會扣費 |
+| 串流 run id | `stream_run_store.ts`、`guide_v3/stream_flow.ts`、App `analyze_stream_client.dart` | 伺服器建 pending run（資料庫產生 id），用第一個串流事件 `analysis.started` 送給 App；App 只有續看時才帶 `analysisRunId`。第一次沒收到 id 就重送，會建新的 run |
+| 帳本過期 | Coach、鍵盤回覆、新話題的 claim | 同帳號同 ID 超過 24 小時的舊列會先刪掉再新增，所以過期後同一 ID 被當成新請求 |
+| 長文確認重送 | `analyze_chat_handler.ts` 第 1538–1565 行 | 判定為重送時扣 0、但照常重新分析，不是回第一次的結果 |
 | 測試帳號 | `_shared/quota.ts` `TEST_EMAILS` | 完全不扣額度 |
 
 ### 2.2 呼叫 `increment_usage` 的函式（repo 中各函式的最新定義）
@@ -149,6 +152,7 @@
 | 訂閱商品 | `docs/integrations/revenuecat.md` | 4 個現行 ID＋8 個舊 ID |
 | 升級歸零 | webhook 升級只寫方案；`sync-subscription/usage_reset.ts` 只在看到方案改變時歸零 | webhook 先到時不會歸零 |
 | 同步身分 | `sync-subscription/revenuecat_identity.ts` | 接受 App 帶來的匿名 RevenueCat ID 當第二個查詢對象 |
+| 同步的付費保留 | `sync-subscription/index.ts` 第 336–360 行 | RevenueCat 暫時回 Free 時保留原本的付費方案（`paid_tier_free_snapshot_guard`）；TRANSFER 轉出的一方不能直接套用 |
 | App 購買 | `lib/core/services/revenuecat_service.dart`（`purchases_flutter` 鎖 9.13.1） | 只回傳 `CustomerInfo`；SDK 的 `PurchaseResult.storeTransaction.transactionIdentifier` 沒有用到，缺值時 SDK 會給空字串 |
 | App 付費頁 | `subscription_providers.dart` | 讀 `offerings.current` |
 | App 本地額度 | `usage_service.dart` `checkAndDeduct`／`addUsage`；`subscription_providers.dart` `syncUsageFromServer` | 本地把整筆成本記進月已用；從伺服器的剩餘數回推已用 |
@@ -297,7 +301,7 @@
 
 ### 5.1 資料表
 
-1. **`message_topup_wallets`**（一人一列；`user_id` → `auth.users(id)` ON DELETE CASCADE，不掛 `public.users`）：`balance`（可用，`>= 0`）、`held`（凍結，`>= 0`）、`sales_blocked_at`、`sales_blocked_reason`、`updated_at`。
+1. **`message_topup_wallets`**（一人一列；`user_id` → `auth.users(id)` ON DELETE CASCADE，不掛 `public.users`）：`balance`（可用，`>= 0`）、`held`（凍結，`>= 0`）、`wallet_version`（每次寫錢包在鎖內加 1）、`sales_blocked_at`、`sales_blocked_reason`、`updated_at`。
 2. **`topup_test_identities`**（W1）：`user_id` → `auth.users(id)`、`purpose`、`created_by`、`created_at`、`retired_at`。只放公司持有的測試與送審帳號。
 3. **`message_topup_orders`**（一筆商店交易一列；`user_id` → `auth.users(id)` ON DELETE CASCADE）
 
@@ -309,6 +313,8 @@
    | `eligible_units` | 有資格兌付的則數（`honored = false` 時 0） |
    | `revocation_milli` | 權威退款比例，0–100000；NULL＝退款已發生但比例不明 |
    | `revocation_source`、`revocation_checked_at` | 比例從哪裡來（Apple Get Transaction Info／事件）、何時查的 |
+   | `confirmed_target` | 上一次已確認並結算的目標收回 T（§5.4） |
+   | `observation_version` | 權威查詢的序號；較舊的查詢結果不能覆蓋較新的 |
    | `withheld_units` | 兌付時因為已知退款而先少發的則數 |
    | `recovered_units` | 兌付後實際從可用或凍結餘額收回的則數 |
    | `unrecovered_units` | 應收回但餘額不夠、沒收到的則數（只記錄） |
@@ -320,12 +326,17 @@
    | `purchased_at`、`updated_at` | |
 
 4. **`message_topup_order_events`**（已處理事件，只新增）：`provider`、`provider_event_id`（唯一）、`order_id`、`type`、`event_ts`、`received_at`、`result`。同一件事經 webhook 與補帳各來一次，各自留一筆。
-5. **`message_topup_entries`**（錢包流水，只新增）：`kind`（`grant`／`spend`／`hold`／`release`／`recover`／`recover_held`／`restore`／`forfeit`）、`units`（正數）、`order_id`、`op_ref`（扣用時的操作參照，只供稽核、不設唯一）、`created_at`。
+5. **`message_topup_entries`**（錢包流水，只新增）：`user_id`（非空，指向錢包）、`kind`（`grant`／`spend`／`hold`／`release`／`recover`／`recover_held`／`restore`／`forfeit`）、`units`（正數）、`order_id`（跟訂單有關的項目必填；扣用通常不屬於某一筆訂單）、`op_ref`（扣用時的操作參照，只供稽核、不設唯一）、`wallet_version`（寫入後的錢包版本）、`created_at`。
 6. **`topup_pending_review`**（不掛任何帳號、不會被 cascade）：受保護的商店交易參照、事件 ID、商品、環境、金額、原因（刪除中、刪除後、歸屬不明、名單外異常）、`received_at`、`expires_at`；只有 service_role 能讀，給客服查。
-7. **`message_topup_tombstones`**（不存 user id）：環境、商店、交易 ID 的 HMAC、則數、狀態、`expires_at`（刪除時間＋400 天）；HMAC 金鑰輪替時保留舊金鑰到它的墓碑全部過期。
+7. **`message_topup_tombstones`**（不存 user id）：環境、商店、交易 ID 的 HMAC、則數、`state`（`pending`＝刪除進行中、`effective`＝刪除完成後才生效、`void`＝取消刪除而作廢）、`deletion_id`、`expires_at`（刪除完成＋400 天）；HMAC 金鑰輪替時保留舊金鑰到它的墓碑全部過期。
 8. **`account_deletions`**（刪帳狀態，§5.5）：`user_id`、`state`（`deleting`／`completed`）、`started_at`、`step`、`last_error`、`completed_at`；完成後 user id 改存 HMAC。
+9. **`topup_intents`**：`id`、`user_id`、`sku`、`source`（額度不足畫面／設定頁）、`state`（`open`／`linked`／`expired`／`cancelled`）、`created_at`、`expires_at`、`linked_order_id`。同帳號同 SKU 可以同時有多張；配對靠交易鍵與查核結果，不靠先後。
+10. **`topup_product_map`**：部署時建立並驗證的五筆對照（商店 SKU、RevenueCat 商品 ID、方案、則數）；執行時只讀這張表。
+11. **`quota_operation_credentials`**（D14）：帳號、功能、操作 ID 的雜湊、扣費時間、`expires_at`（30 天）；只存最小憑據，不存內容。
 
-不變式（每日對帳檢查）：`balance`＝grant＋release＋restore − spend − hold − recover − forfeit；`held`＝hold − release − recover_held；每筆訂單 `withheld + recovered + unrecovered ≤ eligible`。
+不變式（每日對帳檢查）：`balance`＝grant＋release＋restore − spend − hold − recover − forfeit；`held`＝hold − release − recover_held＝各訂單 `held_units` 的合計；比例已知且結算完成的訂單 `withheld + recovered + unrecovered = T`。
+
+刪帳時：錢包、訂單、事件、流水、intent 隨登入帳號 cascade；待查區、墓碑、操作憑據不掛帳號，依各自期限清理。
 
 ### 5.2 扣費函式 `charge_message_quota`
 
@@ -336,14 +347,14 @@ charge_message_quota(p_user_id, p_messages, p_monthly_limit, p_daily_limit,
 ```
 
 1. `p_messages` 必須是正整數；兩個上限必填。
-2. 鎖 `subscriptions` 列；沒有列就 RAISE `QUOTA_SUBSCRIPTION_NOT_FOUND`。帳號在刪除中就 RAISE `ACCOUNT_DELETING`。
-3. 鎖內的方案跟 `p_expected_tier` 不同就 RAISE `QUOTA_TIER_CHANGED`；Edge 重讀方案與上限後再試一次，避免生成期間升降級時用舊上限誤扣加購。
+2. 先取每帳號鎖（§5.5），再鎖 `subscriptions` 列；沒有列就 RAISE `QUOTA_SUBSCRIPTION_NOT_FOUND`。帳號在刪除中就 RAISE `ACCOUNT_DELETING`。
+3. 鎖內的方案跟 `p_expected_tier` 不同就 RAISE `QUOTA_TIER_CHANGED`；Edge 先重新核對功能權限（降級後可能已經不能用這個功能），再用新的方案與上限重試一次。
 4. 鎖內做換日換月（照 `prepare_practice_subscription_usage`：UTC 換月、換日；NULL 視為沒重置過），把 NULL 的已用欄位當 0 寫回。
 5. 本月可用＝max(0, 月上限 − 月已用)；從本月扣＝min(需要, 本月可用)；從加購扣＝需要 − 從本月扣。
-6. 從加購扣 > 0 時：`p_allow_purchased` 是 false 就 RAISE `QUOTA_EXCEEDED_MONTHLY`；否則鎖錢包列（鎖序見 §5.4），沒有錢包列視為 0，可用餘額不夠也 RAISE `QUOTA_EXCEEDED_MONTHLY`。
+6. 從加購扣 > 0 時：`p_allow_purchased` 是 false、或 `p_op_ref` 是空的，就 RAISE `QUOTA_EXCEEDED_MONTHLY`；否則鎖錢包列（鎖序見 §5.4），沒有錢包列視為 0，可用餘額不夠也 RAISE `QUOTA_EXCEEDED_MONTHLY`。
 7. 日已用＋需要 > 每日上限 → RAISE `QUOTA_EXCEEDED_DAILY`（每日算全部）。RAISE 的先後維持先月後日，跟舊版一致；要顯示什麼由 Edge 另外判斷（§6.3）。
-8. 寫入：月已用＋從本月扣；日已用＋需要；錢包可用－從加購扣，寫一筆 `spend`（帶 `op_ref`）；`users.total_analyses`＋1（同現狀）。
-9. 回傳這次的拆分與扣完後的狀態。**收據不由這個函式保存**：呼叫它的帳本函式要在同一筆交易裡，把拆分寫進自己的帳本列（§5.3、§6.5）。重送防重由各帳本負責，收據期限跟帳本的重播期限一致。
+8. 寫入：月已用＋從本月扣；日已用＋需要；錢包可用－從加購扣、`wallet_version`＋1，寫一筆 `spend`（帶 `op_ref`）；`users.total_analyses`＋1（同現狀）。
+9. 回傳這次的拆分、扣完後的狀態與 `wallet_version`。**收據不由這個函式保存**：呼叫它的帳本函式要在同一筆交易裡，把拆分寫進自己的帳本列，並寫一筆 `quota_operation_credentials`（D14、§5.3、§6.5）。
 
 `increment_usage` 保留成相容外殼，**一律不能花加購**：
 
@@ -356,53 +367,66 @@ charge_message_quota(p_user_id, p_messages, p_monthly_limit, p_daily_limit,
 |---|---|
 | `charge_stream_analysis_run`、`charge_stream_analysis_run_v2`、`charge_stream_analysis_run_v3` | 加 `p_monthly_limit`、`p_daily_limit`、`p_expected_tier`（DEFAULT NULL）；有上限時改呼叫 `charge_message_quota`（可花加購，`op_ref` 用 run id）；拆分寫進 run 的新欄位 `charged_from_monthly`、`charged_from_purchased`。原本免扣的結果（`p_charge_quota = false`）照舊不扣 |
 | `commit_practice_chat_turn` | 同上，`op_ref` 用練習的 session id；拆分寫進 `practice_chat_sessions`；只有每輪第一次結算扣，同一輪後續回覆照舊不扣 |
-| 有帳本的結算函式（§2.2 傳上限那一列的 10 支） | 改呼叫 `charge_message_quota`（可花加購），拆分寫進各自的帳本列（新增兩個欄位）；重播回帳本裡的那一份 |
+| 有帳本的結算函式（§2.2 傳上限那一列的 10 支） | 新增明確版本的 RPC（例：`settle_coach_request_v2`），帶 `p_expected_tier`、操作 ID 與收據契約，改呼叫 `charge_message_quota`（可花加購），拆分寫進帳本列（新增兩個欄位）。**舊簽名保留、只扣本月**：舊 Edge 本來就帶上限，不能用「上限非空」分辨新版。`record_practice_hint` 沒帶 `p_request_id` 的正式提示一律只扣本月 |
+| `analysis_stream_runs` | 加 `operation_id` 與 `(user_id, operation_id)` 唯一索引；新版請求帶同一個操作 ID 時找回同一個 run（已扣就重播、沒完成就續看），不建新 run |
 | `create_charged_analysis_run` | 現行 Edge 不呼叫；正式盤點確認也沒有呼叫者後停用 |
 | `prepare_practice_subscription_usage` | 不改原函式；新增 `prepare_practice_subscription_usage_v2` 多回 `purchased_balance`。Edge 解析器、提示重播與成功回應改用 v2 |
 
 - 加參數會產生新的 overload：照 `20260702120000` 的前例，先 `DROP FUNCTION` 舊簽名再 `CREATE`，重新 REVOKE／GRANT，最後 `NOTIFY pgrst, 'reload schema'`。
-- 舊 Edge 呼叫新函式（沒帶上限）仍能跑完，但不會花加購；所以 Edge 要在 migration 之後、開賣之前全部換新（§10）。
+- 舊 Edge 的呼叫（兩參數，或已帶上限的舊簽名）都能跑完、都只扣本月，不會花加購；Edge 要在 migration 之後、開賣之前全部換成新版本的 RPC（§10）。
 
 ### 5.4 訂單結算：依權威狀態收斂
 
-全域鎖序固定為「`subscriptions` 列 → 錢包列 → 訂單列（多筆時依 id 由小到大）」。扣費只鎖前兩個，結算只鎖後兩個，所以不會互等。狀態、餘額、流水、事件紀錄在同一筆交易提交；只有存證成功才回 200，資料庫暫時失敗回 5xx，讓 RevenueCat 重送。
+全域鎖序：每帳號鎖（§5.5）→ `subscriptions` 列 → 錢包列 → 訂單列（多筆時依 id 由小到大）。狀態、餘額、流水、事件紀錄在同一筆交易提交；只有存證成功才回 200，資料庫暫時失敗回 5xx，讓 RevenueCat 重送。
 
-**`settle_topup_order(order)`**：每次有新資訊（購買事件、退款、撤銷、補帳查到的狀態）就呼叫，把訂單收斂到「權威狀態」，不是逐筆套用事件的差額，所以事件的先後、重送都不影響結果。
+每筆訂單的符號：
 
-1. 先更新權威資訊：兌付與否、`eligible_units`、`revocation_milli`。比例優先用 Apple Get Transaction Info（T4）；暫時查不到時，同一筆訂單只採用事件時間最新的那一筆事件。
-2. **不兌付**（`honored = false`）：錢包永遠不動；有退款、撤銷也只記錄。
-3. **還沒兌付、比例不明**（退款已發生、比例未知）：先不兌付，狀態 `pending_verification`，等查清楚。不凍結別的訂單。
-4. **還沒兌付、比例已知**：應收回＝無條件捨去（`eligible × revocation_milli ÷ 100000`，用 64 位元整數算）；兌付 `eligible − 應收回`，`withheld = 應收回`。
-5. **已兌付、比例已知**：目標拿回＝應收回；已拿回＝`withheld + recovered`；差＝目標 − 已拿回。
-   - 差 > 0：先從這筆的凍結收，再從可用餘額收（R1），合計最多到差；收不到的記 `unrecovered`。
-   - 差 < 0（比例變小或撤銷）：先減掉 `unrecovered`（沒收到的不補），再補回 `recovered`，再補回 `withheld`；這兩種補回都加進可用餘額。
-   - 這筆還有凍結的就釋放。
-6. **已兌付、比例不明**：從可用餘額凍結，最多到這筆的 `eligible − withheld − recovered`，記在這筆的 `held_units`；比例查到後照第 5 步結算；7 天還查不到進人工佇列。凍結期間扣用只用可用餘額。
+- `E`＝`eligible_units`（不兌付的訂單為 0）
+- `T`＝無條件捨去（E × `revocation_milli` ÷ 100000），用 64 位元整數算；沒退款或已撤銷時 `revocation_milli = 0`
+- `A`＝`withheld_units + recovered_units`（實際先少發或拿回的）
+- `U`＝`unrecovered_units`（應收回但沒收到，只記錄）
+- `Tc`＝`confirmed_target`（上一次已確認並結算的 T）
 
-手算例（一筆 50 則的訂單）：
+**`settle_topup_order(order)`**（每次有新資訊就呼叫）：
+
+1. **取得權威狀態**：用 Apple Get Transaction Info（T4）分開解讀「沒退款／全額退款／按比例退款／撤銷」，不能只靠「有沒有比例」判斷；`revocation_milli` 取自 `revocationPercentage`，全額退款＝100000。查不到時**不改已驗證的結算**，事件存進待查、稍後重查；每筆訂單有 `observation_version`，較舊的查詢結果晚回來也不能覆蓋較新的。
+2. **不兌付**（`honored = false`）：錢包永遠不動，只記錄。
+3. **還沒兌付**：比例不明 → 先不兌付（`pending_verification`）；比例已知 → 兌付 `E − T`，`withheld = T`，`Tc = T`。
+4. **已兌付、T 大於 Tc**（新增或加重退款）：要新增收回 `T − Tc`。先從這筆的凍結收，再從可用餘額收，合計最多 `T − Tc`；收到的加進 `recovered`。
+5. **已兌付、T 小於 A**（比例變小或撤銷）：補回 `A − T`。固定先沖銷 `recovered`、再沖銷 `withheld`，都加回可用餘額；**補回的數量不扣 U**。
+6. **其他情況**（同一比例重送，或比例變小但仍不低於 A）：錢包不動。
+7. **每次結算最後**：`Tc = T`；`U = max(T − A, 0)`；比例已知時檢查 `A + U = T`。U 只記錄，不追扣之後的購買（R1）。這筆還有凍結的就釋放。
+8. **已兌付、比例不明**：這筆的目標凍結＝`E − A`；新增凍結＝`max(0, 目標凍結 − 這筆已凍結)`，再受可用餘額限制。比例查到後照第 4、5 步從這筆的凍結結算，多的釋放；7 天還查不到進人工佇列。凍結期間扣用只用可用餘額。
+
+手算例（一筆 50 則的訂單；每一例都跟參考模型的結果一致）：
 
 | # | 事件順序 | 結果 |
 |---|---|---|
 | 1 | 購買 | 兌付 50，錢包 +50 |
-| 2 | 購買、沒花、全退 | 收回 50，錢包淨 0 |
-| 3 | 購買、花 40、全退 | 可用只剩 10：收回 10、沒收回 40；錢包 0 |
-| 4 | 接著撤銷退款 | 沒收回的 40 清掉（不補），補回收回的 10；錢包 +10 |
-| 5 | 先收到 40% 退款、再收到購買 | 應收回 20：兌付 30（先少發 20）；錢包 +30 |
-| 6 | 接著撤銷退款 | 補回先少發的 20；錢包共 +50 |
-| 7 | 名單外沙盒訂單收到退款 | 不兌付，錢包增減 0 |
-| 8 | 退款 40% 後改成 100%、錢包夠 | 先收回 20，再多收回 30；錢包淨 0 |
-| 9 | 撤銷比退款先到 | 依權威狀態：比例 0 → 照正常兌付；之後晚到的舊退款事件時間較舊，不改結果 |
+| 2 | 購買、沒花、全退 | 收回 50；錢包淨 0 |
+| 3 | 購買、花 40、全退 | 可用只剩 10：收回 10、U＝40；錢包 0 |
+| 4 | 3 之後撤銷退款 | 補回 10（A − T＝10 − 0）；U＝0；錢包 +10 |
+| 5 | 3 之後改成退 10%（T＝5） | 補回 5（A − T＝10 − 5）；U＝0；錢包 +5 |
+| 6 | 3 之後另買 B 包 50，對帳又讀到 A 全退 | T 等於 Tc，錢包不動；B 仍有 50 |
+| 7 | 先收到 40% 退款、再收到購買 | 兌付 30（先少發 20）；錢包 +30 |
+| 8 | 7 之後撤銷 | 補回先少發的 20；錢包共 +50 |
+| 9 | 沒兌付的訂單（例：名單外沙盒）收到退款 | 錢包增減 0 |
+| 10 | 退款 40% 後改成 100%、可用夠 | 先收回 20，再收回 30；錢包淨 0 |
+| 11 | 兩包合計可用 100，A 包 50 收到比例不明的退款，兩個來源各通知一次 | 可用 50、凍結 50（第二次通知新增 0） |
+| 12 | Apple 已確認撤銷；舊退款事件重送時 Apple 查詢暫時失敗 | 保留撤銷後的結算，事件進待查；查得到之後也不再扣回 |
 
 ### 5.5 刪帳狀態機
 
-1. **開始**：`account_deletions` 寫 `deleting`。從這一刻起 `topup_intent` 拒絕、扣費 RAISE `ACCOUNT_DELETING`、新的兌付不進錢包而進 `topup_pending_review`。App 顯示「刪除中」。
-2. **還可以取消**：在第 4 步之前，客服可以取消刪除：清掉狀態、把待查區屬於這個帳號的交易依查核結果兌付。
-3. **寫墓碑**：把這個帳號所有訂單的交易鍵 HMAC 寫進墓碑（刪除中的新交易已經在待查區，不會漏）。
-4. **刪資料**（現有步驟）：錢包與訂單掛 `auth.users`，刪 `users`、`subscriptions` 時不會被 cascade。這一步開始之後不能取消，只能繼續完成；失敗時狀態維持 `deleting`、記 `step` 與錯誤，重試從失敗的步驟接著做（每步都可重複執行）。
-5. **刪登入帳號**：成功後錢包、訂單、流水 cascade 刪除；`account_deletions` 標 `completed`，user id 改存 HMAC。
-6. **之後才到的交易**：webhook 找不到帳號、或交易鍵在墓碑裡 → 不兌付，進待查區（受保護的交易參照、事件 ID、商品、環境、金額）。客服可以協助使用者向 Apple 申請退款，退不退由 Apple 決定。
-7. **墓碑期限**：400 天，必須長於對帳的回溯範圍（T3）；對帳不自動兌付比回溯範圍更舊的交易，所以墓碑過期後舊交易也不會發給重建的帳號。
-8. `delete-account` 的改動跟著這次一起審、一起部署與驗證（§10）。
+1. **每帳號鎖**：開始刪帳、`topup_intent`、兌付與結算、扣費、取消刪除，都先取同一把每帳號鎖（例：以 user id 計算的 `pg_advisory_xact_lock`，不依賴任何資料列是否存在），在鎖內重讀刪帳狀態再寫帳。結果只有兩種：付款先提交 → 刪帳一定看得到它並寫進墓碑；刪帳先標記 → 付款一定進待查區。
+2. **開始**：在鎖內把 `account_deletions` 寫成 `deleting`。之後 `topup_intent` 拒絕、扣費 RAISE `ACCOUNT_DELETING`、新的兌付進 `topup_pending_review`。App 顯示「刪除中」。
+3. **可以取消的階段**：進入第 5 步之前，客服可以取消（在鎖內進行，跟進入第 5 步互斥）：清掉狀態、讓這次的墓碑作廢，待查區屬於這個帳號的交易依查核結果兌付。
+4. **墓碑**：在鎖內把這個帳號所有訂單的交易鍵 HMAC 寫進墓碑，狀態 `pending`；刪除完成時才改成 `effective`，取消刪除時改成 `void`，不會擋住之後的補帳。
+5. **刪資料**（現有步驟）：錢包與訂單掛 `auth.users`，刪 `users`、`subscriptions` 時不會被 cascade。這一步開始後不能取消、只能繼續完成；失敗時狀態維持 `deleting`、記下 `step` 與錯誤，重試從失敗的步驟接著做。
+6. **刪登入帳號**：成功後錢包、訂單、流水 cascade 刪除；墓碑改成 `effective`；`account_deletions` 標 `completed`，user id 改存 HMAC。
+7. **伺服器端續跑**：排程掃描停在 `deleting` 的紀錄。登入帳號已經不存在、但還沒標 `completed` 的，由伺服器補完第 6 步，不需要使用者再登入；其他停住的照第 5 步接著重試。
+8. **之後才到的交易**：webhook 找不到帳號、或交易鍵在 `effective` 的墓碑裡 → 不兌付，進待查區（受保護的交易參照、事件 ID、商品、環境、金額）。客服可以協助使用者向 Apple 申請退款，退不退由 Apple 決定。
+9. **墓碑期限**：刪除完成後 400 天，長於對帳的回溯範圍（§6.6）；對帳不自動兌付比回溯範圍更舊的交易，所以墓碑過期後舊交易也不會發給重建的帳號。HMAC 金鑰輪替時保留舊金鑰到它的墓碑全部過期。
+10. `delete-account` 的改動跟著這次一起審、一起部署與驗證（§10）。
 
 ### 5.6 權限與安全
 
@@ -419,6 +443,7 @@ charge_message_quota(p_user_id, p_messages, p_monthly_limit, p_daily_limit,
 4. 生成期間方案變了，扣費會先失敗一次再用新上限重試。
 5. 刪除中的帳號一律擋下。
 6. webhook 的 `TRANSFER` 不再一律回 400（§6.1）。
+7. 已帶上限的舊簽名維持只扣本月；新契約走新版本的 RPC。
 
 新參數都有 DEFAULT，migration 能跟舊 Edge、舊 App 並存。
 
@@ -440,7 +465,7 @@ charge_message_quota(p_user_id, p_messages, p_monthly_limit, p_daily_limit,
 
    - 商品 ID 不含 `starter`、`essential`；四個伺服器端的方案判斷與 App 的 `SubscriptionTierHelper` 前面再加 `isTopupProduct` 排除。App Store 的商品 ID 建了就不能改，建之前要定案。
 2. **webhook 先依事件類型分流，再看商品**（都在現有訂閱邏輯之前）：
-   1. `TRANSFER`：在檢查 `app_user_id` 之前就處理。payload 只有 `transferred_from`／`transferred_to`（可能含匿名 ID、順序不保證、可能沒有環境）。對兩邊認得出的帳號各自向 RevenueCat 重新同步訂閱狀態；不從缺少的 SKU 猜方案；加購錢包不搬移。
+   1. `TRANSFER`：在檢查 `app_user_id` 之前就處理。payload 只有 `transferred_from`／`transferred_to`（可能含匿名 ID、順序不保證、可能沒有環境）。對兩邊認得出的帳號各自向 RevenueCat 重新查訂閱狀態：轉出的一方要能失去資格，不能直接套用 `sync-subscription` 的「付費保留」（`paid_tier_free_snapshot_guard`）；查不到就待查。不從缺少的 SKU 猜方案；加購錢包不搬移。
    2. 其他事件：商品是加購商品 → 加購處理（`NON_RENEWING_PURCHASE`、退款的 `CANCELLATION`、`REFUND_REVERSED` 都只是「重新結算這筆訂單」的觸發，§5.4）。
    3. 已知訂閱商品（4 個現行＋8 個舊 ID）→ 現有訂閱邏輯。
    4. 未知商品 → 存進待查區並告警，不進訂閱邏輯；`CANCELLATION` 不能再退回目前方案寫 cancelled。
@@ -449,8 +474,8 @@ charge_message_quota(p_user_id, p_messages, p_monthly_limit, p_daily_limit,
 ### 6.2 交易查核與歸屬
 
 1. **入口**：webhook、App 購買後呼叫的 `topup_status`、每日對帳（§6.6）。三個入口都只是「找到交易鍵 → 查核 → `settle_topup_order`」。
-2. **查核**：用 RevenueCat v2 `GET /projects/{project_id}/purchases?store_purchase_identifier={交易 ID}`（伺服器金鑰、最小權限 `customer_information:purchases:read`）。核對：所屬專案與 App、環境、商店、原始購買者、商品（RevenueCat 的 `product_id` 要再查商品資源，對到商店 SKU）、數量、狀態（已退款或已轉移的不能當成新購買）。欄位名稱以 §1.5 第 5 點查到的為準。
-3. **歸屬**：付款前 `topup_intent` 存帳號、精確 SKU、狀態。入帳時原始購買者與 intent 的帳號、商品都對得上才兌付；對不上、或沒有 intent 又無法確定歸屬，就進待查，不依最後登入的人兌付，不同 SKU 不互相抵用。延後核准與核准前切換帳號，要先取得 §1.5 第 6 點的端到端證據；在那之前保留人工交付分支，文案寫「核准後會處理入帳」。
+2. **查核**：用 RevenueCat v2 `GET /projects/{project_id}/purchases?store_purchase_identifier={交易 ID}`（伺服器金鑰、最小權限 `customer_information:purchases:read`）。核對：所屬專案與 App、環境、商店、原始購買者、商品（用 `topup_product_map` 把 RevenueCat 的 `product_id` 對到商店 SKU，執行時不查商品資源）、數量、狀態（已退款或已轉移的不能當成新購買）。欄位名稱以 §1.5 第 5 點查到的為準。
+3. **歸屬**（T2）：交易查核通過、原始購買者是這個帳號就兌付，intent 只用來比對；intent 指向別的帳號或 SKU、或歸屬有疑義，就進待查，不依最後登入的人兌付，不同 SKU 不互相抵用。同帳號同 SKU 的多張 intent 不依先後配對。延後核准與核准前切換帳號，要先取得 §1.5 第 6 點的端到端證據；在那之前保留人工交付分支，文案寫「核准後會處理入帳」。
 4. 加購不用 `sync-subscription` 的匿名 ID 候選，只查登入帳號。
 5. **沙盒**：環境是 SANDBOX 時，只有測試身分的訂單 `honored = true`；其餘 `not_honored`。
 6. 同一交易鍵出現在不同帳號或商品 → 不兌付、告警。
@@ -458,8 +483,9 @@ charge_message_quota(p_user_id, p_messages, p_monthly_limit, p_daily_limit,
 ### 6.3 額度預檢、加購入口與長文重播
 
 - `_shared/quota.ts`：`checkQuota` 加 `allowPurchased`，可花加購時改成「本月剩＋加購可用 ≥ 需要」，每日照算全部；`SubscriptionRow` 加加購可用餘額（讀錢包）。
+- 沒有穩定操作 ID 的請求：預檢只看本月（`allowPurchased = false`），也不顯示購買入口；SQL 結算同樣不准花加購（§6.5 三層一致）。
 - 新增 `decideTopupOffer`（§4.1 六條件），所有額度 429 與串流額度錯誤都用它；加抽翻牌傳 `allowPurchased = false`；analyze 的 `my_message` 傳功能權限。
-- **長文確認重送**：現在月預檢（`analyze_chat_handler.ts` 第 1291 行）比確認查核（第 1466–1554 行）早，「第一次剛好用掉最後 20 則、回應斷線、同一確認重送」會先被 429 擋下。改成：請求帶確認 ID 時，先查伺服器上可信的既有確認（同帳號、同 payload hash、TTL 內）或已付的 run；查到才跳過預檢、走重播。只憑 App 傳一個 ID 不能免扣。既有的「確認後扣費失敗、重送扣 0」例外照舊。
+- **長文確認重送**：現在月預檢（`analyze_chat_handler.ts` 第 1291 行）比確認查核（第 1466–1554 行）早，「第一次剛好用掉最後 20 則、回應斷線、同一確認重送」會先被 429 擋下。改成：請求帶確認 ID 時，先查伺服器上可信的既有確認（同帳號、同 payload hash、TTL 內）或已付的 run；查到才跳過預檢、走重播。只憑 App 傳一個 ID 不能免扣。已經交付過的，重播原本的結果；第一次沒交付的，才照既有的「確認後扣費失敗、重送扣 0」例外重跑，並限制同一操作的並行生成與重跑次數（現在的重送是扣 0 但重新分析）。
 - 其他要跳過預檢的路徑維持現狀：已付款續看、已知重播、練習同一輪續聊、quota care。
 - analyze「預估超過月額度就先向 RevenueCat 刷新方案」改成本月＋加購都不夠才刷新。
 - 讀額度的地方都要拿到加購餘額：coach-chat、keyboard-reply、keyboard-assist（讀錢包）；practice-chat（`prepare_practice_subscription_usage_v2`）；analyze-chat 的 `analyze_chat_handler.ts`、`subscription_access.ts`、`opener_handler.ts`、`opener_flow_handler.ts`、`new_topic_handler.ts`、`optimize_refine_flow.ts`。開場救星第一段與截圖辨識的「有沒有額度」關卡也把加購算進去。
@@ -472,7 +498,7 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 |---|---|
 | `monthlyRemaining`、`dailyRemaining` | 現有欄位，意思不變（`monthlyRemaining` 只算本月額度） |
 | `purchasedRemaining` | 目前的加購可用餘額 |
-| `purchasedSnapshotAt` | 這份餘額的時間；App 只用比手上新的快照覆蓋，延遲到的回應不能蓋回舊值 |
+| `walletVersion` | 這份餘額對應的錢包版本（鎖內遞增的整數）；App 只用版本較大的快照覆蓋。重播舊回應時回原本的拆分加上目前的快照，不會產生比實際更新的版本 |
 | `chargeBreakdown` | `{ fromMonthly, fromPurchased }`：這次扣費的拆分；重播時是原本那次的拆分（從帳本讀） |
 | `blockReason` | `monthly`／`daily`／`feature`（只在 429 與串流錯誤）。不使用 `quotaReason` 這個名字：成功回應的 `usage.quotaReason` 已經是「計費原因」 |
 | `nextAction` | `wait_daily_reset`／`wait_monthly_reset`／`upgrade`／`buy_topup`／`none`（新版 App 用）；月日都不夠時是 `wait_daily_reset` |
@@ -486,30 +512,38 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 
 ### 6.5 各付費路徑的操作 ID 與收據
 
-規則：**只有帶穩定、伺服器查得到的操作 ID 的路徑能花加購**。收據（拆分）跟扣費寫在同一筆交易、存在各自的帳本列，重播期限跟帳本一致；帳本已經把操作 ID 綁在帳號與請求內容上，同一 ID 換帳號、換內容或換成本拿不到別筆結果。
+規則：
 
-| 付費路徑 | 操作 ID（誰產生） | 綁定 | 收據存在 | 重播期限 | 能花加購 |
+1. **只有帶穩定操作 ID 的請求能花加購**；沒有的話，預檢、購買入口、SQL 結算三層都不准花加購，只扣本月。
+2. 新版 App 在第一次送出前產生操作 ID 並保存，重試沿用；使用者主動的新操作用新 ID。
+3. 伺服器以「帳號＋功能＋操作 ID」唯一綁定請求內容與計費條件；同一 ID 換帳號、換功能、換內容或成本，拿不到別筆結果，也不扣費。
+4. 收據（拆分）跟扣費在同一筆交易寫進各自的帳本列。結果內容照各帳本現有期限清理；「已扣過」的最小憑據保留 30 天（D14），結果過期後同一 ID 再送，回「操作已過期」。
+5. 每個功能寫明一張收據涵蓋什麼；免費的續聊不能被當成再次扣款。
+6. 生成期間方案變了：先重新核對功能權限，再用新的方案與上限扣費（§5.2 第 3 點）。
+
+| 付費路徑 | 操作 ID | 收據涵蓋 | 收據存在 | 結果保留 | 能花加購 |
 |---|---|---|---|---|---|
-| 串流分析（v2 一般建議、v2 先別回、v3） | run id（伺服器建 pending run） | 帳號＋對話 hash | run 列 | run 的到期與重試保留 | 能（改簽名後） |
-| 長文確認 | run id＋確認 ID（`claim_overcharge_confirmation`） | 帳號＋payload hash | run 列 | 確認的 TTL | 能 |
-| 我幫你修、回覆微調（新版） | requestId＋input hash | 帳號＋輸入 | `settle_optimize_message_request` 帳本 | 7 天 | 能 |
-| Coach（新版） | requestId | 帳號＋請求 | `settle_coach_request` 帳本 | 24 小時 | 能 |
-| 鍵盤回覆、鍵盤助手 | requestId | 帳號＋輸入 HMAC | 各自帳本 | 24 小時 | 能 |
-| 新話題 | requestId | 帳號＋請求 | `settle_new_topic_request` 帳本 | 24 小時 | 能 |
-| 開場救星（兩段式） | session id（伺服器） | 帳號＋session | `settle_opener_generation` 的 session 列 | 1 小時 | 能 |
-| 開場救星（舊冪等版） | requestId | 帳號＋input hash | `increment_usage_idempotent` 帳本 | 7 天 | 能 |
-| 練習對話 | 練習 session id | 帳號＋session | `practice_chat_sessions` 列 | 同一輪不再扣 | 能（改簽名後） |
-| 練習提示 | 提示 requestId（預取帳本） | 帳號＋session＋輪次 | 提示帳本 | 照現有帳本 | 能 |
+| 串流分析（v2 一般建議、v2 先別回、v3） | 新版：App 產生的操作 ID，伺服器據此找回同一個 run；舊版只有伺服器的 run id | 一次分析 | run 列 | run 的到期與重試保留 | 新版能，舊版不能 |
+| 長文確認 | 操作 ID＋確認 ID（`claim_overcharge_confirmation`） | 一次分析 | run 列 | 確認的 TTL | 新版能 |
+| 我幫你修、回覆微調（新版） | requestId＋input hash | 一次生成 | `settle_optimize_message_request` 帳本 | 7 天 | 能 |
+| Coach（新版） | requestId | 一次正式建議 | `settle_coach_request` 帳本 | 24 小時 | 能 |
+| 鍵盤回覆、鍵盤助手 | requestId | 一次生成 | 各自帳本 | 24 小時 | 能 |
+| 新話題 | requestId | 一次生成 | `settle_new_topic_request` 帳本 | 24 小時 | 能 |
+| 開場救星（兩段式） | session id | 一次生成 | `settle_opener_generation` 的 session 列 | 1 小時 | 能 |
+| 開場救星（舊冪等版） | requestId | 一次生成 | `increment_usage_idempotent` 帳本 | 7 天 | 能 |
+| 練習對話 | 練習 session id | 一個回合（同一輪續聊不再扣） | `practice_chat_sessions` 列 | 同一輪 | 能 |
+| 練習提示（帶 request id） | 提示 requestId | 一次提示 | 提示帳本 | 照現有帳本 | 能 |
+| 練習提示（沒帶 request id 的舊版） | 沒有 | — | — | — | 不能 |
 | 其他走通用 `increment_usage` 的模式（例如 `my_message`，實作時逐一確認） | 目前沒有 | — | — | — | 補上操作 ID 之前不能 |
 | 舊版 App 沒帶 requestId 的我幫你修、開場救星、Coach、鍵盤 | 沒有 | — | — | — | 不能（只扣本月） |
 | coach-follow-up（現行 App 已不呼叫） | 沒有 | — | — | — | 不能 |
 
-上線前，現行 App 的每一個付費功能都要落在「能」那幾列；如果還有功能只能走通用路徑，就先補操作 ID，或接受那個功能只能用本月額度（要寫進 §4.1 條件 4 的說明）。
+上線前，現行 App 的每一個付費功能都要落在「能」那幾列；還有功能只能走通用路徑的，就先補操作 ID，或接受那個功能只能用本月額度。
 
 ### 6.6 發現來源與對帳
 
 1. **漏單發現**（T3 二選一）：
-   - Apple App Store Server API 通知歷史：抓 `ONE_TIME_CHARGE`、退款、撤銷；每頁最多 20 筆、依日期範圍翻頁。歷史紀錄是當時的狀態，結算前要再用 Get Transaction Info 查一次現況。
+   - Apple App Store Server API 通知歷史（建議用於 iOS；`ONE_TIME_CHARGE` 2025-05-27 起正式可用）：抓 `ONE_TIME_CHARGE`、退款、撤銷。只涵蓋 Apple 嘗試送往 V2 端點的通知，每頁最多 20 筆；正式、沙盒分開存游標，區間重疊重跑。歷史紀錄是當時的狀態，結算前要再用 Get Transaction Info 查一次現況。沒查到通知不代表沒有付款；訂單年齡與通知日期分開看：老訂單今天才退款仍要結算，超出回溯範圍的舊訂單不能因此重新兌付。
    - RevenueCat 定期交易匯出：依更新版本增量重播。
    - 兩者都要能補跑斷檔、處理舊購買今天才退款或撤銷、跨日落檔。
 2. **頻率**：每日批次；只承諾「下一個批次會處理（最晚隔天）」。待處理佇列（`pending_verification`、`pending_review`、未結算的比例）每小時重試，最多 3 次，之後用 Discord 營運通知交人工。若要承諾 30 分鐘內救回，另外加排程與告警。
@@ -519,7 +553,7 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 ### 6.7 開關與測試身分
 
 - `MESSAGE_TOPUP_SALES`：off／testers／on，沒設＝off，每次請求讀；只影響 `topupOffer.show`、`topupSalesEnabled`、`topup_intent`。
-- 測試身分：`topup_test_identities`，經 Eric 核准後設定，包含 App Review 示範帳號。測試身分在 App Store 正式版真的付款：照查核結果兌付，同時告警，因為這違反「測試身分不做真實交易」的規定，要人工處理。
+- 測試身分：`topup_test_identities`，經 Eric 核准後設定，包含 App Review 示範帳號。測試身分在正式環境真的付款：不進測試錢包，進受保護的真款待交付佇列（`topup_pending_review`，原因「測試身分真款」）並告警，由負責人完成可查證的交付或協助退款；還有真款沒處理時不能退役，停用帳號不等於真款已結案。
 - 停賣：`sales_blocked_at`；停賣帳號 `show = false`、`topup_intent` 拒絕，餘額照用。
 
 ---
@@ -539,7 +573,8 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 |---|---|
 | `lib/core/services/revenuecat_service.dart` | 訂閱購買的回傳不變；新增加購購買方法，回傳 `CustomerInfo` 與 `PurchaseResult.storeTransaction.transactionIdentifier`。空字串＝沒拿到交易 ID，進「入帳中」，不能當成功或唯一鍵；依 ID 取兩個加購 offering |
 | `lib/core/services/usage_service.dart` | `UsageData` 加 `purchasedBalance`；`canAfford`＝本月＋加購夠、而且今天夠；加抽另用只看本月的判斷；`checkAndDeduct`／`addUsage` 不再把整筆記進月已用，只做樂觀顯示，之後以伺服器的 `chargeBreakdown` 與剩餘數覆蓋 |
-| `lib/features/subscription/data/providers/subscription_providers.dart` | `syncUsageFromServer` 收 `purchasedRemaining` 與 `purchasedSnapshotAt`；只用較新的快照覆蓋；回應沒有這個欄位時保留同一帳號上次的值；換帳號時清掉上一個人的餘額 |
+| `lib/features/subscription/data/providers/subscription_providers.dart` | `syncUsageFromServer` 收 `purchasedRemaining` 與 `walletVersion`；只用版本較大的快照覆蓋；回應沒有這個欄位時保留同一帳號上次的值；換帳號時清掉上一個人的餘額 |
+| 各付費功能的請求（分析串流、開場救星、新話題、Coach、鍵盤、我幫你修、練習） | 第一次送出前產生並保存操作 ID，重試沿用；分析串流新增 `operationId` 參數 |
 | `lib/features/subscription/domain/services/subscription_tier_helper.dart` | 判斷方案前先排除加購商品 ID |
 | 新增 `lib/features/subscription/presentation/widgets/topup_sheet.dart` | 加購清單與確認窗 |
 | `home_quota_strip.dart`、`quota_copy.dart`，以及分析、開場救星、新話題、Coach、練習室的額度不足畫面 | 依 `topupOffer`、`blockReason`、`nextAction` 顯示 |
@@ -552,7 +587,7 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 1. 顯示：`topupOffer.show` 為 true，或設定頁符合 D9。
 2. 付款前呼叫 `topup_intent`（帶來源與 SKU）；伺服器重驗 D2 的全部條件，沒通過就關掉並說明原因（例：方案剛到期、這個包不屬於你目前的方案）。已經開著的清單、舊的 offering 也都要過這一關。
 3. Apple 購買視窗成功：
-   - 拿到非空的交易 ID → 呼叫 `topup_status` → 只看「這一筆」：已入帳就顯示「已加購 N 則」並更新額度列；還沒就顯示「購買完成，則數入帳中」，背景每幾秒查一次、最多 2 分鐘，之後交給 webhook 與對帳；重開 App 時再查還沒完成的交易。
+   - 拿到非空的交易 ID → 呼叫 `topup_status` → 只看「這一筆」：已入帳就顯示這筆實際入帳的則數（已部分或全額退款時可能是 30 或 0，不是包裝上的 50）並更新額度列；還沒就顯示「購買完成，則數入帳中」，背景每幾秒查一次、最多 2 分鐘，之後交給 webhook 與對帳；重開 App 時再查還沒完成的交易。
    - 交易 ID 是空字串 → 直接顯示「入帳中」，交給 webhook 與對帳。
 4. 不自動重送剛剛被擋的動作，讓使用者自己再按一次。
 5. 取消：關掉、不提示錯誤。延後核准：「購買等待核准；核准後會處理入帳。」失敗：沿用 `purchase_error_message.dart` 的說法。
@@ -570,7 +605,8 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 | 今天的額度不夠 | 照現有說法（先講什麼時候恢復） |
 | 加購按鈕 | 加購 {N} 則・{商店的本地化價格} |
 | 確認窗 | 加購 {N} 則額度・{價格}。本月額度用完後才會用到，不會過期；每日上限照舊。 |
-| 成功 | 已加購 {N} 則 |
+| 成功 | 已加購 {這筆實際入帳的則數} 則 |
+| 操作已過期（D14） | 這次的結果已經過期，請重新操作一次。 |
 | 入帳中 | 購買完成，則數入帳中，稍後會出現在額度列。 |
 | 等待核准 | 購買等待核准；核准後會處理入帳。 |
 | 沙盒、不是測試身分 | 測試環境的購買不會入帳。 |
@@ -599,8 +635,8 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 - 已用欄位是 NULL → 當 0，不誤扣加購；沒有訂閱列 → RAISE。
 - 併發：加購只剩 1 則、兩個請求同時要 1 則 → 最多一個成功。
 - 五個改簽名的函式與 10 支帳本函式：拆分寫進帳本、重播回同一份；`p_charge_quota = false` 不扣；練習同一輪後續不扣。
-- 結算：§5.4 手算例 1–9 全部照表；同一事件重送、webhook 與補帳各來一次、不同順序重放，結果都一樣；比例不明時只凍結這筆、最多到它的兌付則數；凍結期間扣用不動凍結。
-- 刪帳：第 1 步之後兌付進待查區；第 3 步寫完墓碑、第 5 步還沒做時 webhook 進來 → 進待查區；第 4 步失敗後重試能接著完成；完成後墓碑擋住重複兌付；取消刪除（第 4 步前）能把待查區的交易依查核兌付。
+- 結算：§5.4 手算例 1–12 全部照表，並跟參考模型逐例比對；同一事件重送、webhook 與補帳各來一次、不同順序重放，結果都一樣；凍結以每單目標存量計；凍結期間扣用不動凍結；每次結算後檢查 `withheld + recovered + unrecovered = T`。
+- 刪帳：用兩條連線製造交錯（付款程序先讀到「沒刪除」後停住 → 刪帳標記並抄墓碑 → 付款恢復），結果一定是被墓碑涵蓋或進待查區；第 5 步失敗後重試能接著完成；登入帳號已刪但沒寫 `completed` 時由排程補完；刪除完成後墓碑才生效、擋住重複兌付；取消刪除（第 5 步前）讓這批墓碑作廢，待查區的交易依查核兌付。
 - 權限：一般使用者不能改錢包、訂單與 `subscriptions`。
 - 加抽 `claim_practice_profile_draw` 不動錢包。
 
@@ -626,22 +662,28 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 
 ### 8.4 必過案例（從正常入口跑，不能只單測扣費 SQL）
 
-| # | 案例 | 合格結果 |
+| # | 案例 | 唯一合格結果 |
 |---|---|---|
 | 1 | 月剩 3、加購 10、今天剩 7，分析扣 7 | 月 0、加購 6、今天 0；查得到「3＋4」；重送不再扣，回同一份拆分 |
-| 2 | 月剩 0、加購 1，分別走串流一般建議、v2 需扣的「先別回」、v3 需扣的決策、練習第一輪、練習付費提示 | 各只扣加購 1；練習同一輪續聊、已付款續看、原本免扣的結果都不扣 |
+| 2 | 月剩 0、加購 1，分別走串流一般建議、v2 需扣的「先別回」、v3 需扣的決策、練習第一輪、帶 request id 的練習提示 | 各只扣加購 1；練習同一輪續聊、已付款續看、原本免扣的結果都不扣 |
 | 3 | 只剩 1 則，兩台裝置同時送 | 最多一個成功；另一個在 HTTP 與串流都看得出原因；失敗的 run 查得到狀態 |
-| 4 | 同一操作 ID 換帳號、換功能、換內容或成本 | 拿不到別筆結果；過了帳本重播期限的重送照該帳本既有規則處理 |
-| 5 | §5.4 手算例 1–9，加上比例不明後才查到、比例改變 | 每種都只有一個結果，跟表一致 |
-| 6 | webhook 與補帳同時到；同一商品連買兩次；中途換帳號；延後核准（A 啟動、切 B、核准、再登入 A） | 同一交易只兌付一次、不同交易各一次；A 付的錢不會給 B；拿不到可信歸屬就進待查；App 只對這筆交易顯示已入帳 |
-| 7 | 測試身分在 TestFlight 買 50，再用 App Store 正式版登入；測試身分退役；沙盒退款；名單外帳號用沙盒買 | 測試身分的錢包整個是測試額度、退役時作廢；名單外不兌付、錢包不動；正式營收不增加 |
-| 8 | 月與日都不夠；今天剩 2 而分析要 7；加抽時加購很多 | 三者都不顯示加購；Essential 本月不足 20、加購 100 也不能加抽 |
-| 9 | 訂閱到期變 Free、加購 50；跨日、跨月再用 | Free 有的功能可用加購；Free 的功能限制與每日 15 照舊；新月先用月額度 |
-| 10 | 分析生成期間升級或降級 | 扣費用鎖內的最新方案與上限，不誤扣加購 |
-| 11 | 舊版 App 長文、新版長文確認、確認後扣費失敗再重送、剛好用掉 20 則後斷線再重送 | 舊版封頂 10、新版 20、免扣例外照舊；斷線重送走重播；沒確認不扣；Free 每日 15 不能靠加購做 20 則的長文 |
-| 12 | 刪帳：刪除中進單、寫完墓碑但還沒刪登入帳號時進單、刪帳中斷後重試、之後重建帳號 | 刪除中的交易都在待查區、客服查得到；不重複兌付；中斷時帳號顯示刪除中，不當成正常帳號 |
-| 13 | 漏收 webhook、使用者之後再也不開 App | 下一個對帳批次找到並兌付（或進待查） |
-| 14 | 商品還沒上架、未知商品的取消事件、商店或補帳逾時 | 不顯示假價格、不假裝成功；未知取消不改訂閱；已付款可以用交易追查，超過時限有人接手 |
+| 4 | 第一次分析已扣費、手機沒收到 run id 就重送；Coach 同一操作第 25 小時再送 | 都不新增扣款；結果還在就重播，過期就回「操作已過期」；使用者主動的新操作用新的操作 ID |
+| 5 | 同一操作 ID 換帳號、換功能、換內容或成本 | 拿不到別筆結果，也不扣費 |
+| 6 | 沒有 request id 的舊練習提示，月剩 0、加購 50 | 不顯示加購、不動加購；同一功能帶操作 ID 的新版請求才能扣 |
+| 7 | §5.4 手算例 1–12 | 每一例都只有一個結果，跟表一致；任何通知重放都不再增減 |
+| 8 | 兩張同 SKU 的 intent，兩筆交易反序到達、其中一筆重送；回應延遲 | 兩筆各只結算一次；不錯發給別的帳號；舊的錢包快照不會把已花的額度顯示回來 |
+| 9 | 延後核准（A 啟動、切到 B、核准、再登入 A）；webhook 與補帳同時到 | 拿不到可信歸屬就進待查；A 付的錢不會給 B；App 只對這筆交易顯示已入帳 |
+| 10 | 付款程序先讀到「沒刪除」後停住，刪帳標記並抄完墓碑，付款才恢復；另測取消刪除 | 這筆交易不是被墓碑涵蓋，就是進了待查區，不會被刪光；取消後不會被這次的墓碑擋住 |
+| 11 | 登入帳號已刪、還沒寫 `completed` 就中斷 | 伺服器排程補完，不需要使用者再登入 |
+| 12 | 測試身分：沙盒買 50、再用真錢買 50，然後退款、退役 | 真錢那筆在受保護的待交付佇列，不進測試錢包；測試額度的退款與作廢不動真錢；還有真款沒處理時不能退役 |
+| 13 | 名單外帳號用沙盒買 | 不兌付、錢包不動、正式營收不增加 |
+| 14 | 月與日都不夠；今天剩 2 而分析要 7；加抽時加購很多 | 都不顯示加購；Essential 本月不足 20、加購 100 也不能加抽 |
+| 15 | 訂閱到期變 Free、加購 50；跨日、跨月再用 | Free 有的功能可用加購；Free 的功能限制與每日 15 照舊；新月先用月額度 |
+| 16 | 分析生成期間升級或降級 | 先重核功能權限，再用鎖內最新的方案與上限扣費 |
+| 17 | 舊版長文、新版長文確認、確認後扣費失敗再重送、剛好用掉 20 則後斷線再重送 | 舊版封頂 10、新版 20；已交付的重播原結果、沒交付的照舊免扣重跑（限同一操作、限次數）；沒確認不扣；Free 每日 15 不能靠加購做 20 則的長文 |
+| 18 | `TRANSFER`：A 轉給 B；RevenueCat 暫時查不到 | A 失去訂閱資格、B 得到，不被同步的「付費保留」擋住；查不到時待查；兩人的加購錢包都不搬 |
+| 19 | 漏收 webhook、使用者之後再也不開 App | 下一個對帳批次找到並結算（或進待查） |
+| 20 | 商品還沒上架、未知商品的取消事件、商店或補帳逾時 | 不顯示假價格、不假裝成功；未知取消不改訂閱；已付款可以用交易追查，超過時限有人接手 |
 
 ---
 
@@ -658,6 +700,8 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 7. 開關改 off → 加購入口消失，已有的餘額照用。
 8. 刪帳：測試身分刪帳的確認頁與刪除中畫面正確。
 
+實機要拿到的證據：同一 SKU 真實沙盒購買兩次、A 等待核准時切到 B、退款後的權威狀態回查、停賣後仍交付、對帳來源真的找回一筆刻意漏掉的交易。商店無法穩定製造的亂序，用有來源的事件樣本回放驗結算；手算或樣本回放不算實機成功。
+
 ---
 
 ## 10. 上線順序
@@ -666,11 +710,11 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 2. **隔離驗證**（§16 現在可以先做的事）：RevenueCat／Apple 的交易識別、商品對映、退款比例來源，用沙盒交易在隔離環境確認。
 3. **盤點（migration 之前）**：唯讀列出正式資料庫所有呼叫 `increment_usage` 的函式、簽名與權限（`pg_get_functiondef`；讀正式資料要 Eric 核准），跟 §2.2 對齊；Edge 呼叫端盤點。兩份都放進審查封包。
 4. **審查**：反證式預審＋非撰寫家族主審（R3）；正式 migration 逐檔請 Eric 核准。
-5. **Migration**：照 `docs/shared-agent-rules.md` 的單檔程序（不用 `supabase db push`）。先證明新資料庫＋舊 Edge＋舊 App 能並存；套完唯讀驗證欄位、函式、權限與帳本版本。
+5. **Migration**：照 `docs/shared-agent-rules.md` 的單檔程序（不用 `supabase db push`）。先證明新資料庫＋舊 Edge＋舊 App 能並存：分別打兩參數的舊呼叫與已帶上限的舊簽名，確認都只扣本月；套完唯讀驗證欄位、函式、權限與帳本版本。
 6. **Edge 逐支部署、逐支驗證**，記下每支的回退版本：
    - 扣費路徑：analyze-chat（`--no-verify-jwt`）、practice-chat、coach-chat、coach-follow-up；keyboard-reply、keyboard-assist 不在通用部署流程，照各自的 runbook。
    - 入帳路徑：revenuecat-webhook（`--no-verify-jwt`）、sync-subscription、對帳排程。
-   - delete-account（刪帳狀態機）。
+   - delete-account（刪帳狀態機）與刪帳續跑排程。
    - Supabase secrets：RevenueCat 伺服器金鑰、App Store Server API 金鑰、墓碑 HMAC 金鑰。
    - 販售開關保持 off。
 7. **App 第二刀**：條款與隱私權政策先在 `vibesync-web` 更新上線，再同步 repo 的鏡像 → build → 開關改 testers → 照 §9 驗收 → 送審（示範帳號是測試身分；審核備註寫明消耗型商品、只賣給付費方案、用完月額度才用、不過期）。
@@ -732,11 +776,13 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 
 ## 16. 放行條件與現在可以先做的事
 
-**現在可以先做**（不碰正式資料庫、不收款）：在隔離環境做原型，用沙盒交易驗證 RevenueCat／Apple 回傳的交易 ID、歸屬欄位、商品對映、退款比例來源；把 §5.4 手算例與 §8.4 寫成反例測試；查文件補齊 §1.5。
+**目前狀態（第三輪審查）**：隔離原型與測試設計放行；正式付款、扣費與資料庫 migration 未放行。Eric 確認 §1（含 D14）與 v2.2 的修訂後就凍結規格，交工程在隔離環境實作，順序：退款結算 → 扣費去重 → 刪帳競態測試 → 購買畫面。價格與文案已經定到「等商店後台確認」，不需要為價格或畫面再開一輪規格討論。
 
-1. **規格可交付實作**：§1.1–§1.3 拍板；§5.4 的每個退款情境都能手算出唯一結果；§6.5 每個付費功能都有操作 ID、收據與重播行為；RevenueCat／Apple 的交易識別與商品對映已在隔離環境驗證。
-2. **可以進 TestFlight 收款驗收**：隔離資料庫的真交易測試通過，至少涵蓋雙裝置、同一 ID 換帳號或功能、過期收據、比例不明與比例改變、刪帳過程中進單、漏收 webhook 後使用者不再開 App、測試身分跨版本；付款成功但回應遺失仍查得到收據；delete-account 已部署並驗證；沙盒退款入口已做好。
-3. **可以正式開賣**：五個商店商品與價格點、抽成、對帳資料來源、通知與金鑰的實際狀態都確認；有可驗證的購買、退款與歸屬證據；停賣後仍能交付已付款的訂單。撤銷或亂序這類暫時拿不到實單的情況，可以用有來源的事件樣本回放測試規則，但真正商店的收件鏈要另外驗。價格依是否加入小型企業計畫選 D1a 或 D1b；D1c 只在 Eric 接受成本上升時可能虧損後才採用。
+**現在可以先做**（不碰正式資料庫、不收款）：在隔離環境做原型，用沙盒交易驗證 RevenueCat／Apple 回傳的交易 ID、歸屬欄位、商品對映、退款比例來源；把 §5.4 的算法與手算例、§8.4 的必過案例寫成測試；查文件補齊 §1.5。
+
+1. **規格可交付實作**：Eric 確認 §1.1–§1.3 與 D14；§5.4 的每個退款情境都能手算出唯一結果；§6.5 每個付費功能都有操作 ID、收據涵蓋範圍與重播行為；RevenueCat／Apple 的交易識別與商品對映已在隔離環境驗證。
+2. **可以進 TestFlight 收款驗收**：隔離資料庫的真交易測試通過，涵蓋 §8.4 全部案例（含刪帳交錯、測試身分真款、同 SKU 多張 intent）；付款成功但回應遺失仍查得到收據；delete-account 與續跑排程已部署並驗證；沙盒退款入口已做好。
+3. **可以正式開賣**：五個商店商品與價格點、抽成、對帳資料來源、通知與金鑰的實際狀態都確認；有 §9 列的實機證據；停賣後仍能交付已付款的訂單。價格依是否加入小型企業計畫選 D1a 或 D1b；D1c 只在 Eric 接受成本上升時可能虧損後才採用。
 
 ---
 
@@ -799,3 +845,26 @@ HTTP 429、串流錯誤事件、成功回應、同步回應都用同一組名字
 | 欄位 | 新的 `quotaReason` 跟成功回應的 `usage.quotaReason` 撞名；付款前重驗 SKU 是否屬於目前方案 | **成立**（`stream_flow.ts` 的成功回應已有 `quotaReason`） | §6.4（`blockReason`、`nextAction`）、D2、§7.3 |
 | D12 | ADR #19 沒有禁止全產品用「點」 | **成立**（原文是分析預覽沿用「則」、否決「枚／Token」） | D12 |
 | 放行 | 三層放行條件；可以先做隔離原型與反例測試 | **採納** | §16 |
+
+---
+
+## 附錄 D：第三輪最終審查（2026-11-05）處理紀錄
+
+審查檔：`VibeSync_Message_Topup_v2_1_Final_Review_2026-11-05.md`（結論：隔離原型與測試設計放行；正式付款、扣費與資料庫 migration 仍未放行）。每一條都對照 `036bf88` 的程式核實；退款算法另外寫成參考模型逐例驗算。
+
+| # | 審查發現 | 核實結果 | v2.2 處理 |
+|---|---|---|---|
+| 1 | 退款公式：比例變小時先拿沒收回去抵；之後有錢會再追扣；比例不明時重複通知會多凍；查不到權威狀態時改用事件時間會倒退 | **成立**。照 v2.1 §5.4 正文推演確實如此，而且正文跟它自己的手算例 4 互相矛盾。審查提出的算法用參考模型驗算：花 40 後全退再改 10% 補 5、撤銷補 10、另買的 B 包仍有 50、重複通知只凍 50，全部符合 | R1、R2、§5.1、§5.4 |
+| 2 | 第一次串流沒收到 run id 就重送會重扣 | **成立**。pending run 的 id 由資料庫產生，只放在第一個 `analysis.started` 事件；App 只有續看時才帶 `analysisRunId` | §5.3（`operation_id`）、§6.5、§7.2 |
+| 2 | 帳本過期後同一 ID 會重新扣 | **成立**。Coach 的 claim 先刪同帳號同 ID 超過 24 小時的舊列再新增，鍵盤回覆同樣。審查建議的「過期回已處理或已過期」會改掉 ADR #22「逾期視為新請求」，所以列成 D14 請 Eric 決定 | D14、§5.1、§6.5 |
+| 2 | 舊練習提示沒有 request id 也會扣；長文重送會重新生成 | **成立**（`record_practice_hint` 允許正式提示不帶 `p_request_id`；`analyze_chat_handler.ts` 第 1538–1565 行判定重送時扣 0 但照常分析） | §5.3、§6.3、§6.5 |
+| 2 | 舊 Edge 的結算本來就帶上限 | **成立**（`coach-chat/billing.ts` 呼叫 `settle_coach_request` 時已傳 `p_monthly_limit`、`p_daily_limit`） | §5.3、§5.7、§10 |
+| 3 | 刪帳與兌付沒有共用鎖，交錯會漏單；沒有伺服器續跑 | **成立**（先讀後寫的競態） | X1、§5.2、§5.5、§8.1 |
+| 4 | 測試身分的真錢交易與退役作廢互相衝突 | **成立** | W1、§6.7、§8.4 #12 |
+| 5 | 流水缺錢包欄位、缺 intent 表、商品對映的權限、快照版本 | **成立** | T2、§1.5、§5.1、§6.2、§6.4 |
+| 查證 | `ONE_TIME_CHARGE` 2025-05-27 起正式可用 | **成立**（Apple 更新紀錄） | §1.5、§6.6 |
+| 查證 | 通知歷史正式 180 天、沙盒 30 天 | **這個 session 查不到**，列為實作前確認 | §1.5 |
+| 查證 | TRANSFER 轉出方不能套用同步的付費保留 | **成立**（`sync-subscription/index.ts` 的 `paid_tier_free_snapshot_guard`） | §2.3、§6.1、§8.4 #18 |
+| 價格 | B 約 NT$0.8935、B＋30% 約 NT$1.1616；Essential 300／490 在 30% 壓力下約 −8.30%；D1b 300／590 約 +10.05% | **成立**，跟 v2.1 四捨五入後的表一致，價格表不用重做 | — |
+| 案例 | 取代 §8 的新增案例 | **採納** | §8.4 |
+| 建議 | 修訂確認後凍結規格；隔離實作順序：退款 → 去重 → 刪帳競態 → 購買畫面 | **採納** | §16 |
