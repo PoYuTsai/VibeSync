@@ -3330,11 +3330,24 @@ void main() {
         tester,
         revealedPreMsgSeed().copyWith(
           upgradeRequired: true,
+          continueUpgradeRequired: true,
           errorMessage: '升級後可以續聊同一位。',
         ),
       );
       await tapAndLand(tester, find.text('升級'));
       expect(find.text('entry:practiceContinue'), findsOneWidget);
+    });
+
+    testWidgets('錯誤橫幅：提示或拆解要升級 → 一般入口', (tester) async {
+      await pumpRouted(
+        tester,
+        revealedPreMsgSeed().copyWith(
+          upgradeRequired: true,
+          errorMessage: '升級後才能使用。',
+        ),
+      );
+      await tapAndLand(tester, find.text('升級'));
+      expect(find.text('entry:general'), findsOneWidget);
     });
 
     for (final (block, entry) in [
@@ -5685,5 +5698,90 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('重新開始（用掉 1 場）'), findsOneWidget);
     expect(find.text('完成'), findsOneWidget);
+  });
+
+  testWidgets('試玩被擋後升級：畫面不再顯示試玩用完', (tester) async {
+    final subscription = _SeededSubscriptionNotifier(
+      const SubscriptionState(
+        tier: SubscriptionTierHelper.free,
+        monthlyLimit: 30,
+        dailyLimit: 15,
+      ),
+    );
+    final controller = _SeededPracticeChatController(
+      seed: revealedPreMsgSeed().copyWith(
+        quotaExceeded: true,
+        trialBlock: PracticeTrialBlock.daily,
+        errorMessage: '今天的 3 場試玩用完了',
+      ),
+      repository: repo,
+    );
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          practiceChatControllerProvider.overrideWith((ref) => controller),
+          subscriptionProvider.overrideWith((ref) => subscription),
+          practiceFreeTrialStatusProvider.overrideWith((ref) async => null),
+        ],
+        child: const MaterialApp(home: PracticeChatScreen()),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('試玩用完了'), findsOneWidget);
+
+    subscription.state = const SubscriptionState(
+      tier: SubscriptionTierHelper.starter,
+      monthlyLimit: 100,
+      dailyLimit: 30,
+    );
+    await tester.pump();
+    expect(find.textContaining('試玩用完了'), findsNothing);
+    expect(controller.state.trialBlock, PracticeTrialBlock.none);
+    expect(controller.state.quotaExceeded, isFalse);
+  });
+
+  testWidgets('這一場第一次回覆成功後重查場次', (tester) async {
+    var fetches = 0;
+    final controller = _SeededPracticeChatController(
+      seed: trialDebriefSeed().copyWith(
+        aiReplyCount: 0,
+        messages: const [],
+      ),
+      repository: repo,
+    );
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          practiceChatControllerProvider.overrideWith((ref) => controller),
+          subscriptionProvider.overrideWith(
+            (ref) => _SeededSubscriptionNotifier(
+              const SubscriptionState(
+                tier: SubscriptionTierHelper.free,
+                monthlyLimit: 30,
+                dailyLimit: 15,
+              ),
+            ),
+          ),
+          practiceFreeTrialStatusProvider.overrideWith((ref) async {
+            fetches++;
+            return (enforced: true, remaining: 3, remainingToday: 1);
+          }),
+        ],
+        child: const MaterialApp(home: PracticeChatScreen()),
+      ),
+    );
+    await tester.pump();
+    final before = fetches;
+    controller.state = controller.state.copyWith(
+      aiReplyCount: 1,
+      messages: seededChat,
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(fetches, greaterThan(before));
   });
 }

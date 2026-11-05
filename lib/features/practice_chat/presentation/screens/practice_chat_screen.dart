@@ -233,7 +233,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     if (profileId == null) return;
     ref
         .read(practiceChatControllerProvider.notifier)
-        .startSessionWithProfile(profileId);
+        .startFreshSessionWithProfile(profileId);
     ref.invalidate(practiceFreeTrialStatusProvider);
   }
 
@@ -263,6 +263,26 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     final tier = ref.watch(subscriptionProvider.select((s) => s.tier));
 
     // 訊息變動或開始等待 → 捲到底。
+    // 這一場開始算 1 場、或被試玩上限擋下時，場次都變了，要重查（ADR #62）。
+    ref.listen(
+      practiceChatControllerProvider.select(
+        (state) => (state.aiReplyCount > 0, state.trialBlock),
+      ),
+      (prev, next) {
+        if (prev != next) ref.invalidate(practiceFreeTrialStatusProvider);
+      },
+    );
+    // 升級成付費後，畫面不能還留著試玩用完。
+    ref.listen(
+      subscriptionProvider.select((subscription) => subscription.isFreeUser),
+      (wasFree, isFree) {
+        if (wasFree == true && !isFree) {
+          ref
+              .read(practiceChatControllerProvider.notifier)
+              .clearFreeTrialBlock();
+        }
+      },
+    );
     ref.listen(practiceChatControllerProvider, (prev, next) {
       final turnChanged = prev != null &&
           (prev.sessionId != next.sessionId ||
@@ -445,12 +465,15 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                         PaywallEntry.practiceTrialDailyUsed,
                       _ when state.trialBlock == PracticeTrialBlock.total =>
                         PaywallEntry.practiceTrialTotalUsed,
-                      _ when state.upgradeRequired =>
+                      _
+                          when state.upgradeRequired &&
+                              state.continueUpgradeRequired =>
                         PaywallEntry.practiceContinue,
                       _
                           when (state.drawUpgradeRequired ||
                                   state.drawQuotaExceeded) &&
-                              !state.quotaExceeded =>
+                              !state.quotaExceeded &&
+                              !state.upgradeRequired =>
                         PaywallEntry.practiceDraw,
                       _ => PaywallEntry.general,
                     },

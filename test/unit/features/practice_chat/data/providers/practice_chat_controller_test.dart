@@ -1124,11 +1124,10 @@ void main() {
       expect(s.girl, isNull);
     });
 
-    test('網路停滯 → timeout 走一般失敗分支、requestId 不 rotate 供重試 replay',
-        () async {
+    test('網路停滯 → timeout 走一般失敗分支、requestId 不 rotate 供重試 replay', () async {
       // 永不完成的 future 模擬 TCP 停滯；timeout 保證 UI 不會永久轉圈。
-      api.drawHandler = ({currentProfileId}) => Completer<PracticeDrawResult>()
-          .future;
+      api.drawHandler =
+          ({currentProfileId}) => Completer<PracticeDrawResult>().future;
       final c = makeController(
         drawRequestTimeout: const Duration(milliseconds: 50),
       );
@@ -1654,6 +1653,20 @@ void main() {
       expect(api.drawCallCount, before + 1);
     });
 
+    test('Free 按續聊：記下是續聊被擋，clearError 一起清掉', () {
+      final c = makeControllerFrom(round1Done());
+
+      c.continueWithSamePartner(isPaid: false);
+
+      expect(c.currentState.upgradeRequired, isTrue);
+      expect(c.currentState.continueUpgradeRequired, isTrue);
+
+      c.clearError();
+
+      expect(c.currentState.upgradeRequired, isFalse);
+      expect(c.currentState.continueUpgradeRequired, isFalse);
+    });
+
     test('continueWithSamePartner → 不走 draw、保留 profile/thread', () {
       final c = makeControllerFrom(round1Done());
       final beforeGirl = c.currentState.girl!.profileId;
@@ -1691,8 +1704,7 @@ void main() {
 
   // ── 切難度重設開場狀態 ───────────────────────────────────────────────────
   group('切難度重設開場狀態', () {
-    test('beginner：normal→challenge 28→20、challenge→easy 20→35，整組重設',
-        () async {
+    test('beginner：normal→challenge 28→20、challenge→easy 20→35，整組重設', () async {
       final c = await makeRevealed();
       await c.setPracticeLearningMode(PracticeLearningMode.beginner);
       expect(c.currentState.temperatureScore, 28);
@@ -1742,8 +1754,7 @@ void main() {
       c.setDifficultyPreference(PracticeDifficultyPreference.random);
 
       final s = c.currentState;
-      expect(s.temperatureScore,
-          initialPracticeTemperatureScore(s.difficulty));
+      expect(s.temperatureScore, initialPracticeTemperatureScore(s.difficulty));
     });
 
     test('draft：切難度後 temperatureScore 與難度一起寫入 draft', () async {
@@ -4130,7 +4141,8 @@ void main() {
     // 2026-08-08 Eric 實測：live 路徑漏設 hintNoPasteableReason，UI 只剩
     // 「已產生 0 則提示」被誤讀成產生失敗；同時三條清除路徑漏清，stale
     // reason 會誤標下一輪。
-    test('no-pasteable live hint maps reason into state and next send clears it',
+    test(
+        'no-pasteable live hint maps reason into state and next send clears it',
         () async {
       final c = await makeRevealed();
       await c.setPracticeLearningMode(PracticeLearningMode.beginner);
@@ -5064,8 +5076,7 @@ void main() {
       expect(api.lastHintRequestId, isNot(firstId));
     });
 
-    test(
-        'staging 期間失去所有權的還原寫入，不得蓋掉同 session 重建 controller 的較新 context',
+    test('staging 期間失去所有權的還原寫入，不得蓋掉同 session 重建 controller 的較新 context',
         () async {
       // 交錯：舊 controller 的 staging save 卡在 await → dispose（失去所有權）
       // → 同 session 新 controller 已成功送出一輪套用提示（store 有較新 context）
@@ -5239,8 +5250,7 @@ void main() {
       expect(sendCalls, 2);
     });
 
-    test('另一個 controller 寫入「完全相同的內容」時，被拒的 controller 不得把它誤認成自己的成功',
-        () async {
+    test('另一個 controller 寫入「完全相同的內容」時，被拒的 controller 不得把它誤認成自己的成功', () async {
       // Codex round-2 P2-2：save 落值後拋錯的復原若只比內容，B 會把 A 的
       // 相同寫入認作自己完成，重新取得 writer 權限（繞過 fencing）。
       // 修法：復原必比 writerId。
@@ -5312,8 +5322,7 @@ void main() {
       expect(store.load(sessionId)?.revision, afterA?.revision);
     });
 
-    test('clear 後的視角同步碰上讀取失敗 → 之後的套用提示送出仍要成功（不得永久卡死）',
-        () async {
+    test('clear 後的視角同步碰上讀取失敗 → 之後的套用提示送出仍要成功（不得永久卡死）', () async {
       // Codex round-3：clear 已落 tombstone、緊接的 resync 讀取失敗時，
       // 視角若被歸零，之後每次寫入都會用舊 revision 撞牆。修法＝視角只准
       // 往上＋staging 入口對 tombstone 補同步。
@@ -5348,8 +5357,7 @@ void main() {
       expect(saved?.revision, greaterThan(1));
     });
 
-    test('別人的 tombstone 不得被中途採納：舊視角 controller 的套用提示送出必須被擋下',
-        () async {
+    test('別人的 tombstone 不得被中途採納：舊視角 controller 的套用提示送出必須被擋下', () async {
       // Codex round-4 P2：staging 入口若不比 writerId 就採納 tombstone，
       // 舊 controller 可搭別人的世代重新入場。
       final store = InMemoryPracticeAppliedHintStore();
@@ -5542,8 +5550,7 @@ void main() {
       expect(surviving?.revision, newerRevision);
     });
 
-    test('視角非零時 staging 入口讀到 null → 視角不得歸零（mutation-sensitive）',
-        () async {
+    test('視角非零時 staging 入口讀到 null → 視角不得歸零（mutation-sensitive）', () async {
       // Codex round-5 P3-A：前一個 null 測試視角本來就是 0，錯誤的「歸零」
       // 也測不出來。此測試視角 7、store 非空——歸零會讓 CAS 直接失敗。
       final store = _NullNextLoadAppliedHintStore();
@@ -5566,7 +5573,13 @@ void main() {
       await store.save(PracticeAppliedHintContext(
         sessionId: sessionId,
         turns: const [
-          {'turnIndex': 9, 'type': 'steady', 'originalHintText': '殘', 'sentText': '殘', 'exact': true},
+          {
+            'turnIndex': 9,
+            'type': 'steady',
+            'originalHintText': '殘',
+            'sentText': '殘',
+            'exact': true
+          },
         ],
         revision: 7,
       ));
@@ -5598,8 +5611,7 @@ void main() {
       expect(saved?.turns.map((t) => t['sentText']), contains('照抄提示'));
     });
 
-    test('clear 後的視角同步收到 null（吞錯鏡像）→ 視角不得歸零，之後送出仍成功',
-        () async {
+    test('clear 後的視角同步收到 null（吞錯鏡像）→ 視角不得歸零，之後送出仍成功', () async {
       // Codex round-4 P3-A：production 的 Hive load 是吞錯回 null，
       // 前一個測試用 throw 沒鎖住 null 分支。
       final store = _NullNextLoadAppliedHintStore();
@@ -6975,6 +6987,18 @@ void main() {
           profileId: profileId,
         );
 
+    test('重新開始：有沒收尾的舊場也一定開新的一場', () async {
+      await repo.save(openSessionFor('practice_girl_009'));
+      final c = makeController();
+
+      c.startFreshSessionWithProfile('practice_girl_009');
+
+      final s = c.currentState;
+      expect(s.sessionId, isNot('open-9'));
+      expect(s.girl!.profileId, 'practice_girl_009');
+      expect(s.messages, isEmpty);
+    });
+
     test('無既有場次 → 以該角色免費開新局（revealed、空 transcript、第 1 輪）', () {
       final c = makeController();
       expect(c.currentState.drawStatus, PracticeDrawStatus.locked);
@@ -7051,8 +7075,7 @@ void main() {
       expect(repo.getById('open-9')!.closed, true);
     });
 
-    test('closeCurrentSession：場次從未持久化 → no-op 回 true 不 crash',
-        () async {
+    test('closeCurrentSession：場次從未持久化 → no-op 回 true 不 crash', () async {
       final c = makeController(); // locked 狀態，repo 無此場
       expect(await c.closeCurrentSession(), true);
       expect(repo.getById(c.currentState.sessionId), isNull);
@@ -7071,8 +7094,7 @@ void main() {
       expect(controlled.getById('open-9')!.closed, false);
     });
 
-    test('close 後 in-flight 訊息完成觸發 _persist → closed 不被覆寫回 open',
-        () async {
+    test('close 後 in-flight 訊息完成觸發 _persist → closed 不被覆寫回 open', () async {
       final session = openSessionFor('practice_girl_009');
       await repo.save(session);
       final c = makeControllerFrom(session);
@@ -7368,16 +7390,17 @@ void main() {
       idempotencyRequestId: 'debrief-req-history',
     );
 
-    test('beginner 收操 → 事件帶解析後難度、模式、AI 回覆數、session id；id 固定 practice:<sessionId>',
+    test(
+        'beginner 收操 → 事件帶解析後難度、模式、AI 回覆數、session id；id 固定 practice:<sessionId>',
         () async {
       final c = await makeRevealed();
       await c.setPracticeLearningMode(PracticeLearningMode.beginner);
       // aiReplyCount 以 server 回的 aiTurnCount 為準（不是本機累加）。
-      api.sendHandler = (_, {profile}) async =>
-          reply(aiTurnCount: 1, temperature: temp(38));
+      api.sendHandler =
+          (_, {profile}) async => reply(aiTurnCount: 1, temperature: temp(38));
       await c.sendMessage('嗨');
-      api.sendHandler = (_, {profile}) async =>
-          reply(aiTurnCount: 2, temperature: temp(41));
+      api.sendHandler =
+          (_, {profile}) async => reply(aiTurnCount: 2, temperature: temp(41));
       await c.sendMessage('妳今天過得如何');
       api.debriefHandler = (_, {profile}) async => debrief;
       await c.endPractice();
@@ -7542,7 +7565,6 @@ PracticeDrawResult drawResult({
       dailyLimit: dailyLimit,
     ),
   );
-
 }
 
 class _ThrowingHistoryRepository extends MemoryAnalysisHistoryRepository {

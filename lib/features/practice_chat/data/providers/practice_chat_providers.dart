@@ -198,6 +198,10 @@ class PracticeChatState {
 
   /// Free 試玩上限擋下（ADR #62）；跟 [quotaExceeded] 同時設、同時清。
   final PracticeTrialBlock trialBlock;
+
+  /// [upgradeRequired] 是按「續聊同一位」造成的。提示與拆解的 402 也會設
+  /// [upgradeRequired]，付費頁入口要分開。
+  final bool continueUpgradeRequired;
   final bool upgradeRequired; // Free 續同一位被擋（402）：導向付費牆，與額度用罄分開
   final String? restoreText; // 失敗時把使用者剛打的字還回輸入列
   final PracticeLearningMode learningMode;
@@ -294,6 +298,7 @@ class PracticeChatState {
     this.quotaExceeded = false,
     this.quotaExceededMonthly = true,
     this.trialBlock = PracticeTrialBlock.none,
+    this.continueUpgradeRequired = false,
     this.upgradeRequired = false,
     this.restoreText,
     this.learningMode = PracticeLearningMode.standard,
@@ -401,6 +406,7 @@ class PracticeChatState {
     bool? quotaExceeded,
     bool? quotaExceededMonthly,
     PracticeTrialBlock? trialBlock,
+    bool? continueUpgradeRequired,
     bool? upgradeRequired,
     PracticeDrawStatus? drawStatus,
     PracticeGirlProfile? girl,
@@ -470,6 +476,8 @@ class PracticeChatState {
       quotaExceeded: quotaExceeded ?? this.quotaExceeded,
       quotaExceededMonthly: quotaExceededMonthly ?? this.quotaExceededMonthly,
       trialBlock: trialBlock ?? this.trialBlock,
+      continueUpgradeRequired:
+          continueUpgradeRequired ?? this.continueUpgradeRequired,
       upgradeRequired: upgradeRequired ?? this.upgradeRequired,
       difficultyPreference: difficultyPreference ?? this.difficultyPreference,
       personaId: personaId ?? this.personaId,
@@ -1486,11 +1494,25 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// 圖鑑點已抽卡進對話：有未完成場次續玩、沒有就以該角色免費開新局。
   /// 不走 draw、不扣翻牌額度、不寫翻牌 draft／pending（都只由翻牌鏈路寫）。
   void startSessionWithProfile(String profileId) {
+    _startSessionWithProfile(profileId, resumeOpen: true);
+  }
+
+  /// Free 按「重新開始」：一定開新的一場，不接回同一位沒收尾的舊場
+  /// （拆解成功但本機沒存到時，舊場看起來還開著）。
+  void startFreshSessionWithProfile(String profileId) {
+    _startSessionWithProfile(profileId, resumeOpen: false);
+  }
+
+  void _startSessionWithProfile(
+    String profileId, {
+    required bool resumeOpen,
+  }) {
     // recentSessions 已依時間新到舊 → 第一筆吻合＝該對象最新一段未完成場。
     // 已拆解或已按「完成」收尾（isOpen=false）場不可續玩（比照歷史列表
     // _canResume 與 _latestOpenPracticeSession），否則 Free 會卡在拆解態的付費續聊 gate。
     for (final session in _repo.recentSessions()) {
-      if (session.profileId == profileId &&
+      if (resumeOpen &&
+          session.profileId == profileId &&
           session.isOpen &&
           session.messages.isNotEmpty) {
         resumeSession(session);
@@ -1683,6 +1705,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       drawQuotaExceeded: false,
       drawConfirmRequired: false,
       upgradeRequired: false,
+      continueUpgradeRequired: false,
       quotaExceeded: false,
       trialBlock: PracticeTrialBlock.none,
     );
@@ -1885,6 +1908,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     if (!isPaid) {
       state = state.copyWith(
         upgradeRequired: true,
+        continueUpgradeRequired: true,
         debriefFailed: false,
         debriefRetryable: true,
         errorMessage: '想和同一位繼續練習，升級後就能解鎖。',
@@ -2063,6 +2087,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       quotaExceeded: false,
       trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
+      continueUpgradeRequired: false,
       debriefFailed: false,
       debriefRetryable: true,
       restoreText: null,
@@ -2265,6 +2290,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       state = priorState.copyWith(
         isSending: false,
         upgradeRequired: true,
+        continueUpgradeRequired: false,
         errorMessage: '想和同一位繼續練習，升級後就能解鎖。',
         restoreText: trimmed,
       );
@@ -2355,6 +2381,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       quotaExceeded: false,
       trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
+      continueUpgradeRequired: false,
     );
 
     _HintPrefetchFlightOutcome? flightOutcome;
@@ -2507,6 +2534,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         hintFailed: false,
         hasRetiredHintForCurrentTurn: replacingRetiredHint,
         upgradeRequired: true,
+        continueUpgradeRequired: false,
         errorMessage: '這個提示會消耗訊息額度，升級後就能繼續使用。',
       );
     } on PracticeModeLockedException {
@@ -2621,6 +2649,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       quotaExceeded: false,
       trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
+      continueUpgradeRequired: false,
     );
     try {
       final debrief = await _api.requestDebrief(
@@ -2688,6 +2717,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         debriefFailed: true,
         debriefRetryable: true,
         upgradeRequired: true,
+        continueUpgradeRequired: false,
         errorMessage: '這個拆解會消耗訊息額度，升級後就能繼續使用。',
       );
     } on PracticeModeLockedException {
@@ -2738,12 +2768,19 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
   }
 
+  /// 升級成付費後，試玩上限的錯誤已經不是事實，連同它帶的額度狀態一起清。
+  void clearFreeTrialBlock() {
+    if (state.trialBlock == PracticeTrialBlock.none) return;
+    clearError();
+  }
+
   void clearError() {
     state = state.copyWith(
       errorMessage: null,
       quotaExceeded: false,
       trialBlock: PracticeTrialBlock.none,
       upgradeRequired: false,
+      continueUpgradeRequired: false,
       drawUpgradeRequired: false,
       drawQuotaExceeded: false,
     );
