@@ -123,6 +123,16 @@ import {
   type PracticeLearningMode,
   type SessionLedger,
 } from "./quota_decision.ts";
+import {
+  buildPracticeFreeTrialPayload,
+  evaluatePracticeFreeTrial,
+  isPracticeFreeTrialEnforced,
+  PRACTICE_FREE_TRIAL_DAILY,
+  PRACTICE_FREE_TRIAL_TOTAL,
+  practiceFreeTrialBlockFromError,
+  practiceFreeTrialStatusBody,
+  readPracticeFreeTrialUsage,
+} from "./free_trial.ts";
 import { DEEPSEEK_MODEL, type DeepSeekArgs } from "./deepseek.ts";
 import {
   DEBRIEF_QUALITY_SCHEMA_VERSION,
@@ -2385,6 +2395,41 @@ export function createPracticeChatHandler(
       return jsonResponse(statusResult.body, statusResult.status);
     }
 
+    if (
+      isPlainObject(rawBody) && rawBody.mode === "practice_free_trial_status"
+    ) {
+      const { data: subRow, error: subReadError } = await supabase
+        .from("subscriptions")
+        .select("tier")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (subReadError) {
+        return jsonResponse(
+          { error: "practice_free_trial_status_failed" },
+          500,
+        );
+      }
+      const usage = await readPracticeFreeTrialUsage(
+        supabase,
+        user.id,
+        deps.now?.() ?? new Date(),
+      );
+      if (!usage) {
+        return jsonResponse(
+          { error: "practice_free_trial_status_failed" },
+          500,
+        );
+      }
+      const enforced = isPracticeFreeTrialEnforced(
+        Deno.env.get("PRACTICE_FREE_TRIAL_ENFORCED"),
+      ) &&
+        !TEST_EMAILS.includes(user.email || "") &&
+        normalizeTier(
+            typeof subRow?.tier === "string" ? subRow.tier : null,
+          ) === "free";
+      return jsonResponse(practiceFreeTrialStatusBody(enforced, usage));
+    }
+
     if (isPlainObject(rawBody) && rawBody.mode === "practice_collection") {
       // 角色圖鑑唯讀清單：server 是「翻到過誰」的唯一真相源。
       const collectionResult = await handlePracticeCollection({
@@ -4617,7 +4662,9 @@ export function createPracticeChatHandler(
         // 一週後看這個欄位的出現率，決定要不要升級成分類器。
         ...(debriefPracticeMode !== "game" &&
             partnerPhotoDenialQuotes(request.turns).length > 0
-          ? { photoDenialQuotes: partnerPhotoDenialQuotes(request.turns).length }
+          ? {
+            photoDenialQuotes: partnerPhotoDenialQuotes(request.turns).length,
+          }
           : {}),
       });
       if (debriefQualityFindingCodes.length > 0) {
@@ -4778,6 +4825,41 @@ export function createPracticeChatHandler(
     });
     if (atCap) {
       return jsonResponse({ error: "practice_session_complete" }, 409);
+    }
+
+    // Free 試玩 6 場、一天 3 場（ADR #62）：放在額度閘前面，額度還剩多少都照
+    // 場次算。預判讀取失敗就放行，由下面的 RPC 做最後判定。
+    const freeTrialEnforced = isPracticeFreeTrialEnforced(
+      Deno.env.get("PRACTICE_FREE_TRIAL_ENFORCED"),
+    ) &&
+      !accountIsTest &&
+      normalizeTier(sub.tier) === "free";
+    if (freeTrialEnforced && shouldChargePreview) {
+      const trialUsage = await readPracticeFreeTrialUsage(
+        supabase,
+        user.id,
+        deps.now?.() ?? new Date(),
+      );
+      if (!trialUsage) {
+        logWarn("practice_free_trial_read_failed", {
+          user: summarizeUser(user.id),
+        });
+      } else if (trialUsage.blocked) {
+        logInfo("practice_free_trial_blocked", {
+          user: summarizeUser(user.id),
+          block: trialUsage.blocked,
+        });
+        return jsonResponse(
+          buildPracticeFreeTrialPayload({
+            block: trialUsage.blocked,
+            sub,
+            monthlyLimit: limits.monthly,
+            dailyLimit: limits.daily,
+            nextResetAt: trialUsage.nextResetAt,
+          }),
+          429,
+        );
+      }
     }
 
     if (shouldChargePreview) {
@@ -5314,24 +5396,54 @@ export function createPracticeChatHandler(
       if (costFuseBudgetUsd !== null) await flushAnthropicSpend();
     }
 
-    const { data: commitData, error: commitError } = await supabase.rpc(
-      "commit_practice_chat_turn",
-      {
+    const commitLearningParams = {
+      p_practice_mode: request.practiceMode,
+      // standard 模式一律 null：client 溫度值本就被 RPC 忽略（非 beginner 存
+      // NULL）。beginner 由 ledger 權威值驅動；ledger 建檔前 fallback 為
+      // client 攜帶值（續聊保溫）→ 難度起始值。
+      p_temperature_score: currentTemperature,
+      p_familiarity_score: currentFamiliarity,
+      p_partner_mood: trustedPartnerState?.mood ?? null,
+      p_partner_inner_thought: trustedPartnerState?.innerThought ?? null,
+    };
+    const { data: commitData, error: commitError } = freeTrialEnforced
+      ? await supabase.rpc("commit_practice_chat_free_trial_turn", {
+        p_user_id: user.id,
+        p_session_id: request.sessionId,
+        p_max_replies: MAX_AI_REPLIES,
+        ...commitLearningParams,
+        p_total_limit: PRACTICE_FREE_TRIAL_TOTAL,
+        p_daily_limit: PRACTICE_FREE_TRIAL_DAILY,
+      })
+      : await supabase.rpc("commit_practice_chat_turn", {
         p_user_id: user.id,
         p_session_id: request.sessionId,
         p_charge_quota: !accountIsTest,
         p_max_replies: MAX_AI_REPLIES,
-        p_practice_mode: request.practiceMode,
-        // standard 模式一律 null：client 溫度值本就被 RPC 忽略（非 beginner 存
-        // NULL）。beginner 由 ledger 權威值驅動；ledger 建檔前 fallback 為
-        // client 攜帶值（續聊保溫）→ 難度起始值。
-        p_temperature_score: currentTemperature,
-        p_familiarity_score: currentFamiliarity,
-        p_partner_mood: trustedPartnerState?.mood ?? null,
-        p_partner_inner_thought: trustedPartnerState?.innerThought ?? null,
-      },
-    );
+        ...commitLearningParams,
+      });
     if (commitError) {
+      const trialBlock = practiceFreeTrialBlockFromError(commitError.message);
+      if (trialBlock) {
+        // 同時開場才會走到這裡：預判時還有名額，結算時被另一場用掉了。
+        logInfo("practice_free_trial_blocked_at_commit", {
+          user: summarizeUser(user.id),
+          block: trialBlock,
+        });
+        return jsonResponse(
+          buildPracticeFreeTrialPayload({
+            block: trialBlock,
+            sub,
+            monthlyLimit: limits.monthly,
+            dailyLimit: limits.daily,
+            nextResetAt: evaluatePracticeFreeTrial(
+              [],
+              deps.now?.() ?? new Date(),
+            ).nextResetAt,
+          }),
+          429,
+        );
+      }
       const mapped = mapLedgerError(commitError.message);
       logWarn("practice_chat_commit_failed", {
         user: summarizeUser(user.id),

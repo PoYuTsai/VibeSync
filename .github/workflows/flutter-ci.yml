@@ -65,6 +65,7 @@ jobs:
           deno test --allow-read
           supabase/functions/practice-chat/moments_migration_postgres_test.ts
           supabase/functions/practice-chat/moments_images_migration_postgres_test.ts
+          supabase/functions/practice-chat/free_trial_migration_postgres_test.ts
           supabase/functions/analyze-chat/stream_runs_decision_kind_migration_postgres_test.ts
           supabase/functions/analyze-chat/retention_cleanup_migration_postgres_test.ts
           supabase/functions/analyze-chat/opener_two_stage_migration_postgres_test.ts

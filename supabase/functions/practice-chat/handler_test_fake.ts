@@ -38,6 +38,8 @@ export interface FakeOptions {
   preparedSub?: Record<string, unknown> | null;
   subError?: string;
   ledger?: Record<string, unknown> | null;
+  freeTrialCountedAt?: string[];
+  freeTrialReadError?: string;
   ledgerError?: string;
   hintRequest?: Record<string, unknown> | null;
   hintRequestError?: string;
@@ -319,6 +321,21 @@ export function makeFake(options: FakeOptions = {}) {
             eq(_column: string, _value: unknown) {
               return builder;
             },
+            not(_column: string, _operator: string, _value: unknown) {
+              return Promise.resolve(
+                options.freeTrialReadError
+                  ? {
+                    data: null,
+                    error: { message: options.freeTrialReadError },
+                  }
+                  : {
+                    data: (options.freeTrialCountedAt ?? []).map((value) => ({
+                      free_trial_counted_at: value,
+                    })),
+                    error: null,
+                  },
+              );
+            },
             maybeSingle() {
               if (table === "subscriptions") {
                 return Promise.resolve(
@@ -477,7 +494,10 @@ export function makeFake(options: FakeOptions = {}) {
             data: options.preparedSub ?? options.sub ?? subscription(),
           };
         }
-        if (fn === "commit_practice_chat_turn") {
+        if (
+          fn === "commit_practice_chat_turn" ||
+          fn === "commit_practice_chat_free_trial_turn"
+        ) {
           return { data: { new_ai_count: 1, did_charge: true } };
         }
         if (fn === "update_practice_learning_state") {

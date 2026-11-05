@@ -58,6 +58,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/moments_memory_test.ts \
   supabase/functions/practice-chat/time_context_test.ts \
   supabase/functions/practice-chat/index_test.ts \
+  supabase/functions/practice-chat/free_trial_test.ts \
   supabase/functions/practice-chat/agency_flag_off_equivalence_test.ts \
   supabase/functions/practice-chat/chat_model_routing_test.ts \
   supabase/functions/practice-chat/standard_agency_classifier_test.ts \

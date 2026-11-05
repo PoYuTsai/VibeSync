@@ -48,7 +48,7 @@
 ## Critical Gotchas
 
 - High-risk areas: subscription/paywall/quota/RevenueCat/429, auth/account deletion/Hive, `analyze-chat`, Opener, OCR, Edge schemas, and AI prompt/token/cost behavior.
-- Free users keep core access until quota is actually exhausted. Model limits and format failures are not paywalls.
+- Free users keep core access until quota is actually exhausted, except the Practice trial limit of 6 sessions in total and 3 per day (ADR #62). Model limits and format failures are not paywalls.
 - Never run `supabase db push` against any database; the migration ledger has historical drift and duplicate versions. Use the targeted migration procedure in `docs/shared-agent-rules.md`.
 - `analyze-chat` deployment requires `--no-verify-jwt`.
 - OCR changes stay isolated unless the task explicitly requires a cross-cutting change.
