@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_ce/hive_ce.dart' show Box;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibesync/core/theme/app_theme.dart';
 import 'package:vibesync/core/theme/app_colors.dart';
 import 'package:vibesync/core/theme/practice_reveal_palette.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
@@ -38,6 +39,7 @@ import 'package:vibesync/features/subscription/presentation/paywall_entry.dart';
 import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 import 'package:vibesync/shared/widgets/brand/brand_kit.dart';
 import 'package:vibesync/shared/widgets/chat_bubble.dart';
+import '../../../helpers/text_not_clipped.dart';
 
 class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
 
@@ -765,7 +767,10 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
         ],
-        child: const MaterialApp(home: PracticeChatScreen()),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const PracticeChatScreen(),
+        ),
       ),
     );
 
@@ -782,6 +787,10 @@ void main() {
     await tester.pump();
     expect(find.text('已選 3 場'), findsOneWidget);
 
+    expectButtonTextNotClipped(
+      tester,
+      find.byKey(const ValueKey('practice-session-batch-delete')),
+    );
     await tester
         .tap(find.byKey(const ValueKey('practice-session-batch-delete')));
     await tester.pumpAndSettle();

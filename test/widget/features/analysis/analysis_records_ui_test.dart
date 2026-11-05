@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:vibesync/core/theme/app_theme.dart';
 import 'package:vibesync/features/analysis/domain/entities/analysis_record.dart';
 import 'package:vibesync/features/analysis/presentation/screens/analysis_record_detail_screen.dart';
 import 'package:vibesync/features/analysis/presentation/screens/partner_analysis_records_screen.dart';
 import 'package:vibesync/features/analysis/presentation/widgets/analysis_platform_picker.dart';
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
+import '../../../helpers/text_not_clipped.dart';
 
 String _snapshot() => jsonEncode({
       'enthusiasm': {'score': 72, 'level': 'warm'},
@@ -593,6 +595,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.darkTheme,
         home: Scaffold(
           body: PartnerAnalysisRecordsScreen(
             subjectName: '小雲',
@@ -620,6 +623,10 @@ void main() {
       findsNothing,
     );
 
+    expectButtonTextNotClipped(
+      tester,
+      find.byKey(const ValueKey('analysis-record-batch-delete')),
+    );
     await tester
         .tap(find.byKey(const ValueKey('analysis-record-batch-delete')));
     await tester.pumpAndSettle();

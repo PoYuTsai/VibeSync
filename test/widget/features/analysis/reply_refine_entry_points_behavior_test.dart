@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibesync/core/theme/app_theme.dart';
 import 'package:vibesync/features/analysis/presentation/screens/analysis_screen.dart';
 import 'package:vibesync/features/coaching_memory/data/providers/coaching_outcome_providers.dart';
 import 'package:vibesync/features/conversation/data/providers/conversation_providers.dart';
@@ -16,6 +17,7 @@ import 'package:vibesync/features/conversation/domain/entities/conversation.dart
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 
 import '../../../helpers/memory_coaching_outcome_repository.dart';
+import '../../../helpers/text_not_clipped.dart';
 
 const _conversationId = 'refine-entry-conv';
 
@@ -113,7 +115,8 @@ Future<void> _pumpWithRestoredResult(
             .overrideWithValue(_StubConversationRepository(conversation)),
         conversationProvider(_conversationId).overrideWithValue(conversation),
       ],
-      child: const MaterialApp(
+      child: MaterialApp(
+        theme: AppTheme.darkTheme,
         home: AnalysisScreen(conversationId: _conversationId),
       ),
     ),
@@ -151,6 +154,7 @@ void main() {
 
     final copyAll = find.widgetWithText(ElevatedButton, '複製整組訊息');
     expect(copyAll, findsOneWidget);
+    expectButtonTextNotClipped(tester, copyAll);
     expect(
       find.descendant(of: copyAll, matching: find.text('再調一下')),
       findsNothing,

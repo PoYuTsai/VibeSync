@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import 'package:vibesync/core/theme/app_theme.dart';
 import 'package:vibesync/features/analysis/data/providers/analysis_record_providers.dart';
 import 'package:vibesync/features/analysis/data/repositories/analysis_record_store.dart';
 import 'package:vibesync/features/analysis/domain/entities/analysis_record.dart';
@@ -17,6 +18,7 @@ import 'package:vibesync/features/partner/domain/entities/partner.dart';
 import 'package:vibesync/features/partner/presentation/providers/partner_providers.dart';
 import 'package:vibesync/features/partner/presentation/screens/partner_analysis_archive_screen.dart';
 import 'package:vibesync/features/partner/presentation/widgets/partner_conversation_tile.dart';
+import '../../../helpers/text_not_clipped.dart';
 
 class _MemoryArchiveStore implements ConversationArchiveStore {
   final Map<String, ConversationArchiveEntry> entries = {};
@@ -185,7 +187,10 @@ Widget _host({
         analysisRecordStoreProvider.overrideWithValue(analysisRecordStore),
       ],
     ],
-    child: MaterialApp.router(routerConfig: _router()),
+    child: MaterialApp.router(
+      theme: AppTheme.darkTheme,
+      routerConfig: _router(),
+    ),
   );
 }
 
@@ -383,6 +388,10 @@ void main() {
     await tester.pump();
     expect(find.text('已選 2 段'), findsOneWidget);
 
+    expectButtonTextNotClipped(
+      tester,
+      find.byKey(const ValueKey('archive-batch-delete')),
+    );
     await tester.tap(find.byKey(const ValueKey('archive-batch-delete')));
     await tester.pumpAndSettle();
     expect(find.text('刪除 2 段互動紀錄？'), findsOneWidget);

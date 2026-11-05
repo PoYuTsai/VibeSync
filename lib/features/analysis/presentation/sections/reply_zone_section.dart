@@ -753,6 +753,7 @@ class _RecommendedReplyCard extends StatelessWidget {
               actions.copyRecommendationText(allContent, '已複製整組訊息');
             }),
             style: ElevatedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
               backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(

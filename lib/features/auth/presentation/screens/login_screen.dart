@@ -21,6 +21,7 @@ import '../../../../shared/widgets/warm_theme_widgets.dart';
 import '../../../conversation/data/providers/conversation_providers.dart';
 import '../../../subscription/data/providers/subscription_providers.dart';
 import '../../../../core/services/app_haptics.dart';
+import '../widgets/apple_sign_in_button.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -767,7 +768,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     // 推翻 2026-03-15 的 Google 第一，見 docs/decisions.md
                     // ADR #58。Android 的登入順序由 Android 上架規格另定。
                     if (_isIOS && !_isSignUp && !_isPasswordRecoveryMode) ...[
-                      _buildAppleSignInButton(),
+                      AppleSignInButton(
+                        onPressed: _isLoading ? null : _signInWithApple,
+                      ),
                       const SizedBox(height: 12),
                       _buildGoogleSignInButton(),
                       const SizedBox(height: 24),
@@ -980,39 +983,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildAppleSignInButton() {
-    return SizedBox(
-      width: double.infinity,
-      height: 50,
-      child: ElevatedButton(
-        onPressed: AppHaptics.onPress(_isLoading ? null : _signInWithApple),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          disabledBackgroundColor: Colors.black54,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          elevation: 0,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.apple, size: 24),
-            const SizedBox(width: 12),
-            Text(
-              '使用 Apple 繼續',
-              style: AppTypography.bodyLarge.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

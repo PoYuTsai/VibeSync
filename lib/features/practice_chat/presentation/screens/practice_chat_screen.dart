@@ -3314,6 +3314,7 @@ class _RecentSessionsSheetState extends State<_RecentSessionsSheet> {
               child: ElevatedButton(
                 key: const ValueKey('practice-session-batch-delete'),
                 style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
                   backgroundColor: Theme.of(context).colorScheme.error,
                   foregroundColor: Theme.of(context).colorScheme.onError,
                   disabledBackgroundColor: Colors.white.withValues(alpha: 0.06),

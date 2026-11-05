@@ -628,6 +628,7 @@ class _PartnerAnalysisRecordsScreenState
                     child: ElevatedButton(
                       key: const ValueKey('analysis-record-batch-delete'),
                       style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
                         backgroundColor: Theme.of(context).colorScheme.error,
                         foregroundColor: Theme.of(context).colorScheme.onError,
                         disabledBackgroundColor:
