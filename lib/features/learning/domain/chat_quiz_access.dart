@@ -7,8 +7,9 @@
 //   - 關卡的 `access` 只表達「要不要訂閱才能玩這一關」，**不由取材推導**
 //     （ADR #38，2026-08-07，推翻 ADR #36 時代的決定 5）。題目可自由取材
 //     第 1–7 冊；原理的付費保護交給電子書自己的 `EbookAccessGate`——點
-//     「讀原理」深連進書時，essential 書照樣擋 Starter。免費關不得取材
-//     第 5–7 冊這條內容紅線仍由 `chat_quiz_content_invariants_test.dart` 守。
+//     「讀原理」深連進書時，essential 書照樣擋 Starter。免費關的讀原理
+//     連結不得指向第 5–7 冊，由 `chat_quiz_content_invariants_test.dart` 守；
+//     3-1 可以取材第 2–7 冊但不放連結（ADR #61），這點測試看不出來。
 //   - essential 關**不得照抄 `isPremium`**：那個 bool 是 `isStarter ||
 //     isEssential`，照抄會讓 Starter 讀到《成為獎賞》轉化出來的題目。這條在
 //     電子書已經破過一次，測驗要有自己的一份守門。

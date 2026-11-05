@@ -20,9 +20,15 @@ import 'package:vibesync/features/learning/domain/models/ebook.dart';
 import '../../../helpers/chat_quiz_test_content.dart';
 import '../../../helpers/ebook_test_content.dart';
 
-/// 免費關清單。1-1 是免費櫥窗關；3-1（場外）於擴充批 A 開免費——三條底線
-/// 不鎖付費牆（2026-08-07 Eric 拍板）。
+/// 免費關清單。1-1 是免費櫥窗關；3-1（場外）講她讀到你的字之前：照片、
+/// 自介和動態。3-1 在擴充批 A（2026-08-07）開免費時也放了三條底線；
+/// 2026-11-04 改版把那 7 題拿掉，同意與安全改由付費的 2-2、7-1、7-2 教。
 const _freeLevelIds = ['quiz-level-1-1', 'quiz-level-3-1'];
+
+/// 3-1 顯示的讀原理連結只指向免費的第 1 冊（2026-11-04 決定：3-1 的題目
+/// 可以取材第 1–7 冊，但取材自第 2–7 冊的題目不放連結）。
+const _chapterOneOnlyLevelId = 'quiz-level-3-1';
+const _freeBookId = 'ebook-1-bottleneck';
 
 /// 每一關固定 15 題。
 ///
@@ -87,8 +93,70 @@ const _holdBackTerms = <String>['先不', '不推', '收手', '再等', '不約'
 /// §7.5-2 邀約關的安全提醒語彙（正解回饋或 takeaway 至少一題要出現）。
 const _safetyTerms = <String>['白天', '公開', '安全', '朋友知道'];
 
-bool _containsAny(String text, List<String> terms) =>
-    terms.any(text.contains);
+bool _containsAny(String text, List<String> terms) => terms.any(text.contains);
+
+/// 只看選項長度的十種猜法（2026-11-05 第 2 版規格 §2.2）。字數一律用
+/// `runes.length`（Unicode code point；複合表情依實際 code point 計數）。
+const _lengthStrategyNames = <String>[
+  '固定選第 1 長',
+  '固定選第 2 長',
+  '固定選第 3 長',
+  '固定選第 4 長',
+  '固定選第 1 短',
+  '固定選第 2 短',
+  '固定選第 3 短',
+  '固定選第 4 短',
+  '刪最長再猜',
+  '刪最短再猜',
+];
+
+/// 每種猜法的命中率，每關最多比亂猜高 10 個百分點，全庫最多高 5 個。
+const _levelLengthMargin = 0.10;
+const _bankLengthMargin = 0.05;
+
+/// 一題在十種猜法下的期望命中，順序同 [_lengthStrategyNames]。
+List<double> _lengthStrategyScores(ChatQuizQuestion question) {
+  final lengths = [
+    for (final choice in question.choices) choice.text.runes.length,
+  ];
+  final correct = question.choices.indexWhere((choice) => choice.isCorrect);
+  return [
+    for (var k = 1; k <= 4; k++) _pickRank(lengths, correct, k, longest: true),
+    for (var k = 1; k <= 4; k++) _pickRank(lengths, correct, k, longest: false),
+    _dropExtreme(lengths, correct, longest: true),
+    _dropExtreme(lengths, correct, longest: false),
+  ];
+}
+
+/// 固定選第 k 長（或第 k 短）。同字數的選項隨機排序：正解所在的同字數組
+/// 蓋到第 k 名，這題得 1／組內選項數，否則得 0。k 超過選項數時當亂猜。
+double _pickRank(
+  List<int> lengths,
+  int correct,
+  int k, {
+  required bool longest,
+}) {
+  final count = lengths.length;
+  if (k > count) return 1 / count;
+  final target = lengths[correct];
+  final ahead =
+      lengths.where((length) => longest ? length > target : length < target);
+  final tied = lengths.where((length) => length == target).length;
+  return k > ahead.length && k <= ahead.length + tied ? 1 / tied : 0;
+}
+
+/// 只有一個最長（最短）時才刪掉它，從剩下的隨機選；極值並列時不刪，從
+/// 全部選項隨機選。
+double _dropExtreme(List<int> lengths, int correct, {required bool longest}) {
+  final count = lengths.length;
+  final extreme = lengths.reduce((a, b) => (longest ? a > b : a < b) ? a : b);
+  if (lengths.where((length) => length == extreme).length != 1) {
+    return 1 / count;
+  }
+  return lengths[correct] == extreme ? 0 : 1 / (count - 1);
+}
+
+String _percent(double rate) => '${(rate * 100).toStringAsFixed(1)}%';
 
 void main() {
   late ChatQuizCatalog catalog;
@@ -174,6 +242,86 @@ void main() {
       }
     });
 
+    test('選項長度不能洩漏答案：十種猜法每關、全庫都不能明顯勝過亂猜', () {
+      // 2026-11-04 全庫改寫前，225 題裡有 182 題的正解是唯一最長的選項，看
+      // 長度就猜得到。那一版改成「正解永遠不是唯一最長」，結果換成另一種
+      // 線索：6-1 固定選第二長能猜中 71%。所以這裡把每個名次都查一遍。
+      final failures = <String>[];
+      final bankHits = List<double>.filled(_lengthStrategyNames.length, 0);
+      var bankRandom = 0.0;
+      for (final level in levels) {
+        final hits = List<double>.filled(_lengthStrategyNames.length, 0);
+        var random = 0.0;
+        for (final question in level.questions) {
+          final scores = _lengthStrategyScores(question);
+          for (var i = 0; i < scores.length; i++) {
+            hits[i] += scores[i];
+            bankHits[i] += scores[i];
+          }
+          random += 1 / question.choices.length;
+        }
+        bankRandom += random;
+        final count = level.questions.length;
+        final limit = random / count + _levelLengthMargin;
+        for (var i = 0; i < hits.length; i++) {
+          final rate = hits[i] / count;
+          if (rate > limit + 1e-9) {
+            failures.add(
+              '${level.id}：${_lengthStrategyNames[i]} 猜中 ${_percent(rate)}，'
+              '上限 ${_percent(limit)}',
+            );
+          }
+        }
+      }
+      final total = questions.length;
+      final bankLimit = bankRandom / total + _bankLengthMargin;
+      for (var i = 0; i < bankHits.length; i++) {
+        final rate = bankHits[i] / total;
+        if (rate > bankLimit + 1e-9) {
+          failures.add(
+            '全庫：${_lengthStrategyNames[i]} 猜中 ${_percent(rate)}，'
+            '上限 ${_percent(bankLimit)}',
+          );
+        }
+      }
+      expect(failures, isEmpty, reason: failures.join('\n'));
+    });
+
+    test('編輯約束：每關正解唯一最長 2–4 題、唯一最短最多 4 題', () {
+      // 這只是寫題時的約束，避免「最長的一定是錯的」變成可以背的規則；
+      // 有沒有字數線索，要看上一個測試。
+      for (final level in levels) {
+        var uniqueLongest = 0;
+        var uniqueShortest = 0;
+        for (final question in level.questions) {
+          final lengths = [
+            for (final choice in question.choices) choice.text.runes.length,
+          ];
+          final correct = question.correctChoice.text.runes.length;
+          final longest = lengths.reduce((a, b) => a > b ? a : b);
+          final shortest = lengths.reduce((a, b) => a < b ? a : b);
+          if (correct == longest &&
+              lengths.where((length) => length == longest).length == 1) {
+            uniqueLongest++;
+          }
+          if (correct == shortest &&
+              lengths.where((length) => length == shortest).length == 1) {
+            uniqueShortest++;
+          }
+        }
+        expect(
+          uniqueLongest,
+          inInclusiveRange(2, 4),
+          reason: '${level.id} 正解是唯一最長的有 $uniqueLongest 題',
+        );
+        expect(
+          uniqueShortest,
+          lessThanOrEqualTo(4),
+          reason: '${level.id} 正解是唯一最短的有 $uniqueShortest 題',
+        );
+      }
+    });
+
     test('過關門檻一律 80%', () {
       for (final level in levels) {
         expect(level.passRatio, 0.8, reason: level.id);
@@ -193,7 +341,25 @@ void main() {
       expect(freeLevels.map((level) => level.id), _freeLevelIds);
     });
 
-    test('免費關的每一題，來源都不是第 5–7 冊', () {
+    // 這裡只查畫面上顯示的讀原理連結，不查取材：3-1 的題目可以取材第 1–7
+    // 冊，取材出處記在 docs/plans/2026-10-01-chat-quiz-copy-readability-spec.md §11。
+    test('3-1 顯示的讀原理連結只指向第 1 冊', () {
+      final level = catalog.findLevel(_chapterOneOnlyLevelId);
+      expect(level, isNotNull, reason: '找不到 $_chapterOneOnlyLevelId');
+      for (final question in level!.questions) {
+        final source = question.source;
+        if (source == null) continue;
+        expect(
+          source.bookId,
+          _freeBookId,
+          reason: '${question.id} 連到 ${source.bookId}；3-1 取材自付費書的題目不放讀原理',
+        );
+      }
+    });
+
+    // 只查有讀原理連結的題目：3-1 可以取材第 2–7 冊但不放連結（ADR #61），
+    // 那些題目的取材出處記在可讀性規格 §11，這個測試看不出來。
+    test('免費關顯示的讀原理連結，都不指向第 5–7 冊', () {
       for (final levelId in _freeLevelIds) {
         final level = catalog.findLevel(levelId);
         expect(level, isNotNull, reason: '找不到免費關 $levelId');
@@ -204,7 +370,7 @@ void main() {
           expect(
             book?.unit,
             isNot(EbookUnit.becomeThePrize),
-            reason: '${question.id} 取材《成為獎賞》，那是唯一的免費出口，不得外洩',
+            reason: '${question.id} 的讀原理連到《成為獎賞》，那是唯一的免費出口，不得外洩',
           );
         }
       }
@@ -283,7 +449,8 @@ void main() {
       final rescueLevel = catalog.findLevel('quiz-level-1-2');
       expect(rescueLevel, isNotNull, reason: '找不到救援關 quiz-level-1-2');
       final hasStopAnswer = rescueLevel!.questions.any(
-        (question) => _containsAny(question.correctChoice.text, _stopSignalTerms),
+        (question) =>
+            _containsAny(question.correctChoice.text, _stopSignalTerms),
       );
       expect(
         hasStopAnswer,

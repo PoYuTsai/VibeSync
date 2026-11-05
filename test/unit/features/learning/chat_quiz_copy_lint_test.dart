@@ -7,8 +7,10 @@
 //
 // 規則分兩種開法：
 //   - L1 英文白名單、L2 禁用字串：第 1 批起全庫生效。
-//   - L3 符號、L4 字數：地圖的副標和目標第 1 批已全部重寫，所以全部生效；
-//     題目要等第 2、3 批逐關重寫完，再加進來。
+//   - L3 符號：地圖的副標和目標第 1 批起生效；題目的回饋和重點在
+//     2026-11-04 全庫改寫後也生效。選項和情境不檢查：選項可以用
+//     「標籤——理由」的寫法，對話原句裡的「——」也要照原樣保留。
+//   - L4 字數：只管關卡目標。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
 
@@ -35,10 +37,28 @@ const _bannedPhrases = <String, String>{
   '死因四': '教材只有三個死因',
   '自我復格': '錯字，教材寫「自我覆格」',
   '停損': '「結束這段」寫「收手」，「她冷時少說一點」寫「止損」（規格 §2.4）',
+  // 2026-11-04 全庫改寫拿掉的外部教材用語與編號，鎖住不再寫回來。
+  '降權': '測驗自創詞，平台也沒有公開排序規則；寫看得到的結果',
+  '三條底線': '外部教材的編號，App 裡沒有地方說明是哪三條',
+  '第二條底線': '外部教材的編號，App 裡沒有地方說明是哪三條',
+  '明星學校': '外部教材的比喻，改寫成「她覺得你太難接近」',
+  '可得性': '外部教材術語，改寫成「她覺得靠得近」',
+  '假定式': '外部教材術語，改寫成「直接講你們一起的畫面」',
+  '冷縮反應': '外部教材術語，改寫成「剛換平台氣氛變生」',
+  '十大必考題': '外部教材的編號，改寫成「一定會被問的題目」',
+  '三天內': '電子書第 4 冊寫的是：她接了種子，一到兩個來回內提具體時間',
+  '燙死': '連到的第 6 冊寫的是「悶死」',
+  '七招': '6-2 只有六招（2026-11-04 改成「六招」）',
+  '乘積': '「想要 × 容易」的算式說不通，改成白話',
+  '資訊經濟學': '外部術語，改成白話',
+  '邊際效益': '理財比喻，改成白話',
+  '下行風險': '理財比喻，改成白話',
+  '報酬率': '理財比喻，改成白話',
+  '7%': '7-38-55 是面對面溝通的研究，教材沒有套到文字聊天的版本',
 };
 
-/// L3：地圖文字不用的符號（規格 §3 第 6 條）。
-const _bannedSymbols = <String>['——', '＝', '→', '×'];
+/// L3：地圖文字、題目回饋和重點不用的符號（規格 §3 第 6 條）。
+const _bannedSymbols = <String>['——', '＝', '→', '×', '⚠'];
 
 /// L4：關卡目標的字數上限（不算換行）。
 const _maxGoalLength = 70;
@@ -134,6 +154,29 @@ void main() {
       offenders,
       isEmpty,
       reason: '符號要讀者自己補意思，改成完整的句子',
+    );
+  });
+
+  test('L3 題目的回饋和重點不用破折號、等號、箭頭、乘號', () {
+    final offenders = <String>[];
+    for (final question in catalog.allQuestions) {
+      final targets = <_Segment>[
+        for (final choice in question.choices)
+          (where: '${choice.id}.feedback', text: choice.feedback),
+        (where: '${question.id}.takeaway', text: question.takeaway),
+      ];
+      for (final segment in targets) {
+        for (final symbol in _bannedSymbols) {
+          if (segment.text.contains(symbol)) {
+            offenders.add('${segment.where}：$symbol');
+          }
+        }
+      }
+    }
+    expect(
+      offenders,
+      isEmpty,
+      reason: '回饋和重點是讀完就要懂的句子；符號改成完整的句子',
     );
   });
 
