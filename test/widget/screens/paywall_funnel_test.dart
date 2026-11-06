@@ -33,6 +33,9 @@ const _wireEntry = {
   PaywallEntry.monthlyQuotaUsedUp: 'quota_exhausted',
   PaywallEntry.monthlyQuotaShort: 'quota_exhausted',
   PaywallEntry.practiceDraw: 'practice_draw',
+  PaywallEntry.practiceTrialDailyUsed: 'practice_trial_daily',
+  PaywallEntry.practiceTrialTotalUsed: 'practice_trial_total',
+  PaywallEntry.practiceContinue: 'practice_continue',
 };
 
 /// 帳號 id 是 UUID（伺服器只收 UUID 的 purchaser）。

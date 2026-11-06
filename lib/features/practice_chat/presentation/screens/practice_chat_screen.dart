@@ -2611,7 +2611,7 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                                       // 價格標籤：不設顏色，按鈕停用時一起變灰。
                                       TextSpan(
                                         text: ' 扣 1 則',
-                                        style: TextStyle(fontSize: 11),
+                                        style: TextStyle(fontSize: 12),
                                       ),
                                     ],
                             ),
