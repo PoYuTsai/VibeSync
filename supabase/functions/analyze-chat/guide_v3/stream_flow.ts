@@ -7,6 +7,7 @@
 // 的規則，Eric 2026-10-19 照他改回）；固定訊息（自傷關心、涉及未成年）不扣。
 // run：pending →（扣費）charged → done；沒扣費就 failed。扣過費一定以 done 結案
 //（寫卡中途出錯就用已送出的卡）。不重生、不 retry；續看只重播（run_shape.ts）。
+import { CARD_ROUTE_WRITER_SENTINELS } from "./card_routes.ts";
 import { jsonResponse } from "../http_response.ts";
 import { type NdjsonEmit, ndjsonStreamResponse } from "../ndjson_response.ts";
 import { stripClientHiddenFinalResult } from "../divergence_contract.ts";
@@ -282,6 +283,12 @@ export interface GuideV3StreamDeps {
   /// 標到 B47 時收卡的任務字換成固定說明、卡片多比那一句的哨兵（writerTrimVenueClose），其他時候卡片的哨兵不變。讀局面、排卡、
   /// 說明步驟與 trace 不變。跟其他開關各自獨立。沒給或 false：一字不變。
   writerTrim?: boolean;
+  /// 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES，handler 把關）：只在 twoStage 開時有作用。
+  /// 第 2 張起指定接完往哪聊，分不到聊法的卡不出、最少 3 張（card_routes.ts）。沒給或 false：一字不變。
+  cardRoutes?: boolean;
+  /// 單一口吻（開關 ANALYZE_GUIDE_V3_ONE_VOICE，handler 把關）：只在 twoStage 開時有作用。
+  /// 有他的訊息時全部照他，帶張力維持預設。沒給或 false：一字不變。
+  oneVoice?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -441,6 +448,7 @@ class GuideV3Flow {
   /// 甜話短回開著（兩段式也開）、而且這一輪真的排到（有卡的規格寫了短回的指示）：卡片多比那一段的哨兵（說明不比，見
   /// explainCards）。沒排到時寫卡看不到那一段，跟沒開一樣不比。
   private sweetShortPlanned = false;
+  private cardRoutesPlanned = false;
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
@@ -616,6 +624,12 @@ class GuideV3Flow {
             ...(sweetShortOn ? { sweetShort: true } : {}),
             ...(noIouOn ? { noIou: true } : {}),
             ...(this.writerTrimOn ? { writerTrim: true } : {}),
+            ...(twoStage && this.deps.cardRoutes === true
+              ? { cardRoutes: true }
+              : {}),
+            ...(twoStage && this.deps.oneVoice === true
+              ? { oneVoice: true }
+              : {}),
           },
         ),
         (field) =>
@@ -635,6 +649,9 @@ class GuideV3Flow {
       );
       this.sweetShortPlanned = sweetShortOn &&
         plan.specs.some((s) => s.sweetShort === true);
+      this.cardRoutesPlanned = plan.specs.some((s) =>
+        s.route !== undefined || s.noInvite === true
+      );
       // 寫卡瘦身標到 B47：換地方只在 B47 排（rules.ts decidePush），收卡補固定說明（Eric 2026-10-27「照預設，跑」）。
       this.writerTrimVenueClose = this.writerTrimOn && plan.push === "換地方";
       // 關係狀態排在判讀最後，跟判讀一起在扣費之後才送；扣費內容、結果與續看都帶得到。
@@ -1209,12 +1226,13 @@ class GuideV3Flow {
           // 短版稱讚、帶張力改寫法開時：規格裡短版那段、帶張力的新寫法抄進卡片也拿掉；甜話短回排到時，規格裡短回的
           // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
-            this.writerTrimVenueClose
+            this.writerTrimVenueClose || this.cardRoutesPlanned
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
               ...(this.tensionStyleOn ? TENSION_STYLE_WRITER_SENTINELS : []),
               ...(this.sweetShortPlanned ? SWEET_SHORT_WRITER_SENTINELS : []),
+              ...(this.cardRoutesPlanned ? CARD_ROUTE_WRITER_SENTINELS : []),
               ...(this.writerTrimVenueClose
                 ? WRITER_TRIM_VENUE_CLOSE_SENTINELS
                 : []),

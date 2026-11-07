@@ -1,5 +1,6 @@
 // 讀局面之後、寫卡之前：把標記交給 rules.ts，得出這一輪要做什麼（回、先別回、
 // 收尾、停、關心），以及每張卡的規格與要帶的情境條目。純函式，不碰模型與資料庫。
+import { arrangeCardRoutes, withOneVoice } from "./card_routes.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import type { INVITE_READINESS, ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -173,6 +174,10 @@ export function planTurn(
     readonly sweetShort?: boolean;
     readonly noIou?: boolean;
     readonly writerTrim?: boolean;
+    /// 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES）：接完往哪聊，只在出卡時排（card_routes.ts）。
+    readonly cardRoutes?: boolean;
+    /// 單一口吻（開關 ANALYZE_GUIDE_V3_ONE_VOICE）：有他的訊息時全部照他。
+    readonly oneVoice?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -185,13 +190,21 @@ export function planTurn(
   const push = options.noIou === true && twoStage
     ? withoutCoupleSeed(decided, twoStage)
     : decided;
-  const answeredSpecs = withAnswers(
+  const baseSpecs = withAnswers(
     arrangeCards(reply, push, tags, twoStage),
     turns,
     twoStage,
     // 只在照常出卡時排：婉拒收尾那一張要回她的婉拒；詐騙換地方的三張固定排法不動。
     options.sweetShort === true && reply.kind === "send" && push !== "換地方",
   );
+  const routedSpecs =
+    options.cardRoutes === true && twoStage && reply.kind === "send"
+      ? arrangeCardRoutes(baseSpecs, tags, push)
+      : baseSpecs;
+  const answeredSpecs =
+    options.oneVoice === true && twoStage && reply.kind === "send"
+      ? withOneVoice(routedSpecs, tags)
+      : routedSpecs;
   const judgment = judgmentFor(tags);
   const praiseValue = twoStage
     ? praiseStyle(twoStage, options.lightShortPraise === true)

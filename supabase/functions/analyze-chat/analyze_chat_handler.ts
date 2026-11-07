@@ -90,7 +90,9 @@ import {
   shouldExtractGuideV3Memory,
   shouldReadGuideV3Relation,
   shouldUseGuideV3,
+  shouldUseGuideV3CardRoutes,
   shouldUseGuideV3NoIou,
+  shouldUseGuideV3OneVoice,
   shouldUseGuideV3PhraseTidy,
   shouldUseGuideV3PreviousRound,
   shouldUseGuideV3ShortPraise,
@@ -1926,6 +1928,16 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 跟其他開關各自獨立；沒開就一字不變。
         writerTrim: twoStage && shouldUseGuideV3WriterTrim({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_TRIM")),
+          accountIsTest,
+        }),
+        // 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES、ANALYZE_GUIDE_V3_ONE_VOICE，off／test／on，
+        // 每次請求讀）：只在兩段式開時才有作用；沒開就一字不變。
+        cardRoutes: twoStage && shouldUseGuideV3CardRoutes({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_CARD_ROUTES")),
+          accountIsTest,
+        }),
+        oneVoice: twoStage && shouldUseGuideV3OneVoice({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_ONE_VOICE")),
           accountIsTest,
         }),
         ...createGuideV3ModelCalls({

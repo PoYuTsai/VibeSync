@@ -3,6 +3,7 @@
 // 提示詞（prompts.ts）一字不動。說明書原文仍只在 guide_text.ts、entries.ts。
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../../_shared/prompt_leak_guard.ts";
 import { normalizeOutgoingScript } from "../outgoing_message_text.ts";
+import { CARD_ROUTE_TEXT, NO_INVITE_CARD_PART } from "./card_routes.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
 import type { GuideV3PreviousRound } from "./previous_round.ts";
@@ -446,6 +447,8 @@ export function cardSpecLineTwoStage(
         : cardTaskText(spec)
     }`,
     ...specAnswerParts(spec, herLatest),
+    ...(spec.route ? [CARD_ROUTE_TEXT[spec.route]] : []),
+    ...(spec.noInvite ? [NO_INVITE_CARD_PART] : []),
     `${TWO_STAGE_METHOD_LABEL}：${cardMethodText(spec)}`,
     `口吻：${spec.voice}`,
     spec.questionBudget === 0 ? "不問問題" : "問句最多 1 個",
