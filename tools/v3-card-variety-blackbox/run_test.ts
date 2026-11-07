@@ -13,16 +13,42 @@ import {
   planRuns,
 } from "./run.ts";
 
-const judgeText = (groups: number[][], stances = 0) =>
-  JSON.stringify({ cards: [], groups, stances });
+const judged = (moves: string[], stances = 0, wouldSend = true) =>
+  JSON.stringify({
+    cards: moves.map((move, i) => ({
+      card: i + 1,
+      move,
+      answer: "",
+      onTarget: true,
+      natural: true,
+      wouldSend,
+    })),
+    stances,
+  });
 
-Deno.test("評審分組要剛好涵蓋每張卡一次", () => {
-  assertEquals(parseJudge(judgeText([[1, 2], [3]]), 3)?.distinct, 2);
-  assertEquals(parseJudge(judgeText([[1, 2]]), 3), null);
-  assertEquals(parseJudge(judgeText([[1, 2], [2, 3]]), 3), null);
-  assertEquals(parseJudge(judgeText([[1, 4], [2, 3]]), 3), null);
-  assertEquals(parseJudge(judgeText([[1, 2, 3], []]), 3), null);
+Deno.test("不同選擇由程式數：動作幾種，加上多出來的答案", () => {
+  const same = ["約見面或敲定", "約見面或敲定", "開玩笑"];
+  assertEquals(parseJudge(judged(same), 3)?.distinct, 2);
+  assertEquals(
+    parseJudge(judged(["回答或表態", "回答或表態", "回答或表態"], 2), 3)
+      ?.distinct,
+    2,
+  );
+  assertEquals(
+    parseJudge(judged(["回答或表態", "開玩笑", "問她問題"], 9), 3)?.distinct,
+    3,
+  );
+});
+
+Deno.test("評審要剛好每張一筆，動作要在清單裡", () => {
+  assertEquals(parseJudge(judged(["開玩笑", "開玩笑"]), 3), null);
+  assertEquals(parseJudge(judged(["亂寫", "開玩笑", "開玩笑"]), 3), null);
   assertEquals(parseJudge("不是 JSON", 3), null);
+});
+
+Deno.test("品質護欄照張數算", () => {
+  const r = parseJudge(judged(["開玩笑", "收尾"], 0, false), 2);
+  assertEquals([r?.onTarget, r?.natural, r?.wouldSend], [2, 2, 0]);
 });
 
 Deno.test("評審看不到卡的任務，也不會被要求填任務", () => {
@@ -76,6 +102,11 @@ Deno.test("真跑少一個旗標就拒絕", () => {
   assertThrows(() => parseOptions(["--tag=x", "--run"]));
   assertThrows(() => parseOptions(["--tag=x", "--run", "--confirm-paid"]));
   assertThrows(() => parseOptions(["--tag=x", "--arms=nope"]));
+  assertEquals(
+    parseOptions(["--tag=x", "--arms=routes,routes_voice"]).arms,
+    ["routes", "routes_voice"],
+  );
+  assertEquals(parseOptions(["--tag=x", "--rejudge=old"]).rejudge, "old");
   assertEquals(parseOptions(["--tag=x"]).run, false);
   assertEquals(
     parseOptions([

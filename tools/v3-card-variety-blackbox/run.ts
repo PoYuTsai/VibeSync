@@ -93,6 +93,11 @@ export const ARMS: Readonly<
   Record<string, Readonly<Record<string, string | undefined>>>
 > = {
   baseline: {},
+  routes: { ANALYZE_GUIDE_V3_CARD_ROUTES: "on" },
+  routes_voice: {
+    ANALYZE_GUIDE_V3_CARD_ROUTES: "on",
+    ANALYZE_GUIDE_V3_ONE_VOICE: "on",
+  },
 };
 
 type Msg = { readonly isFromMe: boolean; readonly content: string };
@@ -140,42 +145,61 @@ export function requestBodyFor(run: PlannedRun): Record<string, unknown> {
 // 評審
 // ---------------------------------------------------------------------------
 
+/// 第一版讓評審自由分組，比人鬆（報告人工判 2、1，它判 3、3～4），因為用字不同就分開。
+/// 這版逐張標主要動作與答案，種類由程式數，不讓評審自己估。
+export const CARD_MOVES = [
+  "約見面或敲定",
+  "問她問題",
+  "回答或表態",
+  "說他自己的事",
+  "開玩笑",
+  "陪她或關心",
+  "收下她的話",
+  "收尾",
+] as const;
+
 export const JUDGE_SYSTEM =
-  `你在替一款聊天教練 App 評估一組回覆選項。用戶看到這組選項時，要判斷自己到底有幾個真的不同的選擇。
+  `你在替一款聊天教練 App 評估一組回覆選項，要看用戶到底有幾個真的不同的選擇。逐張卡回答：
 
-先替每一張卡寫三件事，都用很短的話：
-- herPoint：這張接她哪一點
-- heAdds：他在這張加了什麼（立場、感受、資訊、玩笑、提議）
-- direction：送出後聊天會往哪裡走
+- move：這張最主要在做什麼，只能選一個：${
+    CARD_MOVES.join("、")
+  }。一張同時做好幾件事時，選送出後她最需要回應的那一件。語氣、用字不同不影響這一欄。
+- answer：她這一輪如果在問他的看法或要他選邊，用兩到六個字寫這張給的答案；她沒有這樣問就寫空字串。
+- onTarget：這張有沒有回到她這一輪最想聽他回的那件事。
+- natural：像不像真人會傳的訊息，沒有硬擠、沒有評論她的用字。
+- wouldSend：如果你是這個男生，會不會願意原封不動送出。
 
-再把卡分組。三件事都差不多、用戶看了會覺得只是換句話說的，放同一組。立場不同，或聊天走向明顯不同，才分開。語氣、用字、長度不同不算不同。每張卡只能在一組。
-
-stances：她這一輪如果在問他的看法或要他選邊，寫這組卡一共給了幾種不同的答案；她沒有這樣問就寫 0。
+最後 stances：她在問他的看法或要他選邊時，這組卡一共給了幾種不同的答案（意思相同算一種）；她沒有這樣問就寫 0。
 
 只輸出符合格式的 JSON。`;
 
 export const JUDGE_SCHEMA: Record<string, unknown> = {
   type: "object",
   additionalProperties: false,
-  required: ["cards", "groups", "stances"],
+  required: ["cards", "stances"],
   properties: {
     cards: {
       type: "array",
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["card", "herPoint", "heAdds", "direction"],
+        required: [
+          "card",
+          "move",
+          "answer",
+          "onTarget",
+          "natural",
+          "wouldSend",
+        ],
         properties: {
           card: { type: "integer" },
-          herPoint: { type: "string" },
-          heAdds: { type: "string" },
-          direction: { type: "string" },
+          move: { type: "string", enum: [...CARD_MOVES] },
+          answer: { type: "string" },
+          onTarget: { type: "boolean" },
+          natural: { type: "boolean" },
+          wouldSend: { type: "boolean" },
         },
       },
-    },
-    groups: {
-      type: "array",
-      items: { type: "array", items: { type: "integer" } },
     },
     stances: { type: "integer" },
   },
@@ -207,14 +231,27 @@ export function judgeRequestBody(
   };
 }
 
-export interface JudgeResult {
-  readonly distinct: number;
-  readonly stances: number;
-  readonly groups: readonly (readonly number[])[];
-  readonly cards: readonly Record<string, unknown>[];
+export interface JudgedCard {
+  readonly card: number;
+  readonly move: string;
+  readonly answer: string;
+  readonly onTarget: boolean;
+  readonly natural: boolean;
+  readonly wouldSend: boolean;
 }
 
-/// 分組要剛好涵蓋 1..n 每張一次，不然這次評審不算數。
+export interface JudgeResult {
+  /// 真的不同的選擇：動作有幾種，她問看法時再加上多出來的答案種類。
+  readonly distinct: number;
+  readonly moves: number;
+  readonly stances: number;
+  readonly onTarget: number;
+  readonly natural: number;
+  readonly wouldSend: number;
+  readonly cards: readonly JudgedCard[];
+}
+
+/// 要剛好每張卡一筆、動作在清單裡，不然這次評審不算數。
 export function parseJudge(
   text: string,
   cardCount: number,
@@ -225,26 +262,31 @@ export function parseJudge(
   } catch {
     return null;
   }
-  const v = value as {
-    cards?: unknown;
-    groups?: unknown;
-    stances?: unknown;
-  };
-  if (!Array.isArray(v?.groups) || !Array.isArray(v?.cards)) return null;
-  if (!Number.isInteger(v.stances)) return null;
-  const groups = v.groups as number[][];
-  const seen = groups.flat();
+  const v = value as { cards?: unknown; stances?: unknown };
+  if (!Array.isArray(v?.cards) || !Number.isInteger(v.stances)) return null;
+  const cards = v.cards as JudgedCard[];
+  const numbers = cards.map((c) => c?.card).sort((a, b) => a - b);
   const expected = Array.from({ length: cardCount }, (_, i) => i + 1);
   if (
-    seen.length !== cardCount ||
-    [...seen].sort((a, b) => a - b).join() !== expected.join() ||
-    groups.some((g) => !Array.isArray(g) || g.length === 0)
+    numbers.join() !== expected.join() ||
+    cards.some((c) =>
+      !(CARD_MOVES as readonly string[]).includes(c.move) ||
+      typeof c.answer !== "string" || typeof c.onTarget !== "boolean" ||
+      typeof c.natural !== "boolean" || typeof c.wouldSend !== "boolean"
+    )
   ) return null;
+  const moves = new Set(cards.map((c) => c.move)).size;
+  const stances = v.stances as number;
+  const count = (key: "onTarget" | "natural" | "wouldSend") =>
+    cards.filter((c) => c[key]).length;
   return {
-    distinct: groups.length,
-    stances: v.stances as number,
-    groups,
-    cards: v.cards as Record<string, unknown>[],
+    distinct: Math.min(cardCount, moves + Math.max(0, stances - 1)),
+    moves,
+    stances,
+    onTarget: count("onTarget"),
+    natural: count("natural"),
+    wouldSend: count("wouldSend"),
+    cards,
   };
 }
 
@@ -344,6 +386,8 @@ export interface Options {
   budgetUsd: number | null;
   repeat: number;
   only: string[] | null;
+  /// 只重評這個 tag 已經寫好的卡，不跑分析。
+  rejudge: string | null;
   verbose: boolean;
 }
 
@@ -365,6 +409,7 @@ export function parseOptions(args: readonly string[]): Options {
     "budget-usd",
     "repeat",
     "only",
+    "rejudge",
     "verbose",
   ];
   for (const name of [...values.keys(), ...flags]) {
@@ -392,6 +437,11 @@ export function parseOptions(args: readonly string[]): Options {
   if (!(Number.isInteger(repeat) && repeat >= 1 && repeat <= 5)) {
     throw new Error("--repeat 要是 1–5 的整數");
   }
+  if (
+    values.has("rejudge") && !/^[A-Za-z0-9._-]+$/.test(values.get("rejudge")!)
+  ) {
+    throw new Error("--rejudge 要是 out 底下的 tag");
+  }
   const run = flags.has("run");
   if (
     run &&
@@ -409,6 +459,7 @@ export function parseOptions(args: readonly string[]): Options {
     budgetUsd,
     repeat,
     only: values.get("only")?.split(",") ?? null,
+    rejudge: values.get("rejudge") ?? null,
     verbose: flags.has("verbose"),
   };
 }
@@ -560,6 +611,8 @@ interface RunRecord {
   cards: RunCard[];
   specs: unknown[];
   metrics: GroupMetrics | null;
+  /// 寫了但被定稿拿掉的卡（含外洩哨兵）。
+  removed: number;
   judge: JudgeResult | null;
   judgeRaw: string | null;
   providerCalls: ProviderCall[];
@@ -580,7 +633,7 @@ function recordFrom(
       hasInventedDetail: e.hasInventedDetail === true,
     }));
   const trace = outcome.finalResult?.guideV3Trace as
-    | { specs?: unknown[] }
+    | { specs?: unknown[]; removed?: unknown[] }
     | undefined;
   return {
     status: outcome.status,
@@ -589,6 +642,7 @@ function recordFrom(
     light: read ? String(read.light) : null,
     cards,
     specs: trace?.specs ?? [],
+    removed: trace?.removed?.length ?? 0,
     metrics: cards.length ? groupMetrics(cards.map((c) => c.messages)) : null,
   };
 }
@@ -655,8 +709,8 @@ export function summarize(
     "",
     "## 各臂總表（只算有出多張卡、評審有效的組）",
     "",
-    "| 臂 | 組數 | 平均張數 | 平均真的不同的選擇 | 選擇佔張數 | 整組只有 1 個選擇 | 一則卡 | 兩則卡 | 問句結尾 | 長度差距中位 |",
-    "|---|---|---|---|---|---|---|---|---|---|",
+    "| 臂 | 組數 | 平均張數 | 平均不同選擇 | 只有 1 個選擇的組 | 對準她 | 像真人 | 願意送出 | 一則卡 | 兩則卡 | 問句結尾 | 長度差距中位 | 被拿掉 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const arm of arms) {
     const ok = records.filter((r) =>
@@ -666,24 +720,28 @@ export function summarize(
     const distinct = ok.reduce((s, r) => s + r.judge!.distinct, 0);
     const pct = (n: number) =>
       cards === 0 ? "—" : `${Math.round((n / cards) * 100)}%`;
+    const sum = (f: (r: RunRecord) => number) =>
+      ok.reduce((s, r) => s + f(r), 0);
     lines.push(
       `| ${arm} | ${ok.length} | ${fmt(cards / (ok.length || 1))} | ${
         fmt(distinct / (ok.length || 1))
-      } | ${pct(distinct)} | ${
-        ok.filter((r) => r.judge!.distinct === 1).length
-      } | ${pct(ok.reduce((s, r) => s + r.metrics!.oneMessage, 0))} | ${
-        pct(ok.reduce((s, r) => s + r.metrics!.twoMessages, 0))
-      } | ${pct(ok.reduce((s, r) => s + r.metrics!.endsWithQuestion, 0))} | ${
+      } | ${ok.filter((r) => r.judge!.distinct === 1).length} | ${
+        pct(sum((r) => r.judge!.onTarget))
+      } | ${pct(sum((r) => r.judge!.natural))} | ${
+        pct(sum((r) => r.judge!.wouldSend))
+      } | ${pct(sum((r) => r.metrics!.oneMessage))} | ${
+        pct(sum((r) => r.metrics!.twoMessages))
+      } | ${pct(sum((r) => r.metrics!.endsWithQuestion))} | ${
         fmt(median(ok.map((r) => r.metrics!.lengthRange)))
-      } |`,
+      } | ${sum((r) => r.removed)} |`,
     );
   }
   lines.push(
     "",
     "## 每案",
     "",
-    "| 案 | 臂 | 次 | 決定 | 任務 | 選擇／張數 | 答案種類 |",
-    "|---|---|---|---|---|---|---|",
+    "| 案 | 臂 | 次 | 決定 | 任務 | 選擇／張數 | 答案種類 | 願意送出 |",
+    "|---|---|---|---|---|---|---|---|",
   );
   for (const r of records) {
     lines.push(
@@ -691,7 +749,7 @@ export function summarize(
         r.cards.map((c) => c.task).join(" ")
       } | ${r.judge?.distinct ?? "—"}／${r.cards.length} | ${
         r.judge?.stances ?? "—"
-      } |`,
+      } | ${r.judge?.wouldSend ?? "—"} |`,
     );
   }
   lines.push("", "## 卡片全文");
@@ -701,7 +759,15 @@ export function summarize(
       lines.push(`- ${c.slot}. ${c.task}：${c.messages.join(" ／ ")}`);
     }
     if (r.judge) {
-      lines.push(`- 評審分組：${JSON.stringify(r.judge.groups)}`);
+      lines.push(
+        `- 評審：${
+          r.judge.cards.map((c) =>
+            `${c.card} ${c.move}${c.answer ? `（${c.answer}）` : ""}${
+              c.wouldSend ? "" : " ✗"
+            }`
+          ).join("、")
+        }`,
+      );
     }
   }
   return lines.join("\n") + "\n";
@@ -719,7 +785,14 @@ async function main(): Promise<void> {
     ? allCases.filter((c) => options.only!.includes(c.id))
     : allCases;
   if (cases.length === 0) throw new Error("--only 沒有選到任何案例");
-  const plan = planRuns(cases, options.arms, options.repeat);
+  const prior: RunRecord[] | null = options.rejudge
+    ? JSON.parse(
+      await Deno.readTextFile(
+        new URL(`${options.rejudge}/records.json`, OUT_ROOT),
+      ),
+    )
+    : null;
+  const plan = prior ? [] : planRuns(cases, options.arms, options.repeat);
 
   let head = "";
   let apiKey = "fake-claude-key";
@@ -917,6 +990,7 @@ async function main(): Promise<void> {
       cards: [],
       specs: [],
       metrics: null,
+      removed: 0,
       judge: null,
       judgeRaw: null,
       providerCalls: [],
@@ -1084,6 +1158,28 @@ async function main(): Promise<void> {
         }）`,
       );
     }
+  }
+
+  for (const old of prior ?? []) {
+    const record: RunRecord = {
+      ...old,
+      removed: old.removed ?? 0,
+      judge: null,
+      judgeRaw: null,
+      providerCalls: [],
+    };
+    records.push(record);
+    if (stopped || record.cards.length < 2) continue;
+    const source = cases.find((c) => c.id === record.caseId);
+    if (!source) throw new Error(`找不到案例 ${record.caseId}`);
+    const judged = await callJudge(
+      record.id,
+      source.messages,
+      record.cards.map((c) => c.messages),
+      record.providerCalls,
+    );
+    record.judge = judged.result;
+    record.judgeRaw = judged.raw;
   }
 
   const calibration: {
