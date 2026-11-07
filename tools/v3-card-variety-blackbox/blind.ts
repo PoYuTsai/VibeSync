@@ -28,7 +28,17 @@ type Rec = {
   cards: { messages: string[] }[];
 };
 
-/// 種子固定、剛好一半一半再打亂：純隨機可能連續很多組同一邊，容易被猜到規律。
+function longestRun(flips: readonly boolean[]): number {
+  let longest = 0;
+  let run = 0;
+  flips.forEach((flip, i) => {
+    run = i > 0 && flip === flips[i - 1] ? run + 1 : 1;
+    longest = Math.max(longest, run);
+  });
+  return longest;
+}
+
+/// 種子固定、剛好一半一半再打亂，洗到沒有連續 3 組以上同一邊為止：太長的連串容易被猜到規律。
 export function balancedFlips(seed: number, n: number): boolean[] {
   let a = seed >>> 0;
   const next = () => {
@@ -39,10 +49,12 @@ export function balancedFlips(seed: number, n: number): boolean[] {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const flips = Array.from({ length: n }, (_, i) => i < n / 2);
-  for (let i = n - 1; i > 0; i--) {
-    const j = Math.floor(next() * (i + 1));
-    [flips[i], flips[j]] = [flips[j], flips[i]];
-  }
+  do {
+    for (let i = n - 1; i > 0; i--) {
+      const j = Math.floor(next() * (i + 1));
+      [flips[i], flips[j]] = [flips[j], flips[i]];
+    }
+  } while (longestRun(flips) > 2);
   return flips;
 }
 

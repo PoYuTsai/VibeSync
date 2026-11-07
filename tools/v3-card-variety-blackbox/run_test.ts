@@ -138,5 +138,5 @@ Deno.test("盲選甲乙剛好一半一半，沒有長串同一邊", () => {
     run = i > 0 && flip === flips[i - 1] ? run + 1 : 1;
     longest = Math.max(longest, run);
   });
-  assertEquals(longest <= 4, true);
+  assertEquals(longest <= 2, true);
 });
