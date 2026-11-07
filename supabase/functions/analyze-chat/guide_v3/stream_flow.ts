@@ -286,9 +286,6 @@ export interface GuideV3StreamDeps {
   /// 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES，handler 把關）：只在 twoStage 開時有作用。
   /// 第 2 張起指定接完往哪聊，分不到聊法的卡不出、最少 3 張（card_routes.ts）。沒給或 false：一字不變。
   cardRoutes?: boolean;
-  /// 單一口吻（開關 ANALYZE_GUIDE_V3_ONE_VOICE，handler 把關）：只在 twoStage 開時有作用。
-  /// 有他的訊息時全部照他，帶張力維持預設。沒給或 false：一字不變。
-  oneVoice?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -626,9 +623,6 @@ class GuideV3Flow {
             ...(this.writerTrimOn ? { writerTrim: true } : {}),
             ...(twoStage && this.deps.cardRoutes === true
               ? { cardRoutes: true }
-              : {}),
-            ...(twoStage && this.deps.oneVoice === true
-              ? { oneVoice: true }
               : {}),
           },
         ),

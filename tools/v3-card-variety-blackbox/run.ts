@@ -94,10 +94,6 @@ export const ARMS: Readonly<
 > = {
   baseline: {},
   routes: { ANALYZE_GUIDE_V3_CARD_ROUTES: "on" },
-  routes_voice: {
-    ANALYZE_GUIDE_V3_CARD_ROUTES: "on",
-    ANALYZE_GUIDE_V3_ONE_VOICE: "on",
-  },
 };
 
 type Msg = { readonly isFromMe: boolean; readonly content: string };

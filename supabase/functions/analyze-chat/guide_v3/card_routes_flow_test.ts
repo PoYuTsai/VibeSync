@@ -73,18 +73,3 @@ Deno.test("往哪聊的句子抄進卡片就拿掉那張", async () => {
   const texts = cards(out).flatMap((c) => c.messages as string[]);
   assertEquals(texts.some((t) => t.includes(leaked)), false);
 });
-
-Deno.test("單一口吻：寫卡除了帶張力都照他", async () => {
-  const out = await run({ cardRoutes: true, oneVoice: true });
-  const lines = out.requests.write.user.split("\n").filter((l) =>
-    /^\d+\. 任務：/.test(l)
-  );
-  assert(lines.length >= 3);
-  for (const line of lines) {
-    assertEquals(
-      line.includes("口吻：預設"),
-      line.includes("任務：帶張力"),
-      line,
-    );
-  }
-});

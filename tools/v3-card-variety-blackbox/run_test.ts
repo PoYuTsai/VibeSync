@@ -102,10 +102,7 @@ Deno.test("真跑少一個旗標就拒絕", () => {
   assertThrows(() => parseOptions(["--tag=x", "--run"]));
   assertThrows(() => parseOptions(["--tag=x", "--run", "--confirm-paid"]));
   assertThrows(() => parseOptions(["--tag=x", "--arms=nope"]));
-  assertEquals(
-    parseOptions(["--tag=x", "--arms=routes,routes_voice"]).arms,
-    ["routes", "routes_voice"],
-  );
+  assertEquals(parseOptions(["--tag=x", "--arms=routes"]).arms, ["routes"]);
   assertEquals(parseOptions(["--tag=x", "--rejudge=old"]).rejudge, "old");
   assertEquals(parseOptions(["--tag=x"]).run, false);
   assertEquals(

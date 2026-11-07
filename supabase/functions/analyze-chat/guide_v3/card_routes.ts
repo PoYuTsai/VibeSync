@@ -17,7 +17,7 @@ export const CARD_ROUTE_TEXT: Readonly<Record<CardRoute, string>> = {
   讓她挑: "先講他的時間，再問她哪個方便",
 };
 
-export const NO_INVITE_CARD_PART = "這張不提見面、不提時間";
+export const NO_INVITE_CARD_PART = "這張先不敲時間地點";
 
 /// 上面這些句子抄進卡片就拿掉那張（說明步驟看不到往哪聊，不比）。
 export const CARD_ROUTE_WRITER_SENTINELS: readonly string[] = [
@@ -37,6 +37,10 @@ function acceptRoutes(
     tags.herMove === "大笑收尾"
   ) return ["短短接"];
   if (tags.herMove === "問他意見") return ["站另一邊", "短短接", "順著問"];
+  // 她虧他、試探他是在邀他一起玩，順著問會變成查問（黑箱：「十公里大概要跑多久？」）。
+  if (tags.herMove === "調侃" || tags.herMove === "試探") {
+    return ["短短接", "回另一句"];
+  }
   if (tags.herMove === "問他的事" || tags.herMove === "認真問") {
     return ["短短接", "順著問", "回另一句"];
   }
@@ -86,8 +90,9 @@ export function arrangeCardRoutes(
         : { ...withoutExtra(base), route: "讓她挑" as const };
     }
     if (spec.task === "收" || spec.note === "happy_share") return base;
+    // 帶張力不限制：不讓它提約時，它會閃掉她的話、開始考她（黑箱 12 張 8 張沒對準）。
+    if (spec.task === "帶張力") return base;
     const invite = hasPush ? { noInvite: true as const } : {};
-    if (spec.task === "帶張力") return { ...base, ...invite };
     if (spec.task === "接住" && acceptPlain) {
       acceptPlain = false;
       return { ...base, ...invite };
@@ -122,28 +127,15 @@ export function arrangeCardRoutes(
     }];
   });
 
-  // 問句留給要問的那張。
+  // 問句留給要問的那張；每種任務的第一張不動。
   const asks = filled.some((spec) =>
     spec.route === "順著問" || spec.route === "讓她挑"
   );
   if (!asks) return filled;
   return filled.map((spec) =>
-    spec.route === "順著問" || spec.task === "推進" || spec.task === "收"
+    spec.route === "順著問" || spec.task === "推進" || spec.task === "收" ||
+      (spec.route === undefined && spec.task !== "帶張力")
       ? spec
       : { ...spec, questionBudget: 0 as const }
-  );
-}
-
-/// 單一口吻（開關 ANALYZE_GUIDE_V3_ONE_VOICE）：有他的訊息時全部照他，帶張力維持預設
-///（C4：至少 1 張照他，帶張力的卡可以用預設）。甜話短回靠口吻區分，整組不動。
-export function withOneVoice(
-  specs: readonly CardSpec[],
-  tags: Pick<ReadTags, "hasHisVoiceSample">,
-): CardSpec[] {
-  if (
-    !tags.hasHisVoiceSample || specs.some((spec) => spec.sweetShort === true)
-  ) return [...specs];
-  return specs.map((spec) =>
-    spec.task === "帶張力" ? spec : { ...spec, voice: "照他" as const }
   );
 }

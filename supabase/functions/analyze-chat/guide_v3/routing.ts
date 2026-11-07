@@ -121,15 +121,6 @@ export function shouldUseGuideV3CardRoutes(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
-/// 單一口吻（同一份規格）：開關 ANALYZE_GUIDE_V3_ONE_VOICE，off／test／on，只在兩段式開著時
-/// 才有作用。有他的訊息時全部照他，帶張力維持預設。沒開跟今天一字不差。
-export function shouldUseGuideV3OneVoice(args: {
-  readonly mode: GuideV3Mode;
-  readonly accountIsTest: boolean;
-}): boolean {
-  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
-}
-
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回
