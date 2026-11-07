@@ -12,6 +12,7 @@ import {
   parseOptions,
   planRuns,
 } from "./run.ts";
+import { balancedFlips, BLIND_CASES, BLIND_SEED } from "./blind.ts";
 
 const judged = (moves: string[], stances = 0, wouldSend = true) =>
   JSON.stringify({
@@ -126,4 +127,16 @@ Deno.test("線上設定：對象記憶關著以外都照線上", () => {
 Deno.test("校準組的人工判定都在", () => {
   assertEquals(CALIBRATION.map((c) => c.expected), [2, 1]);
   assertEquals(CALIBRATION.every((c) => c.cards.length === 5), true);
+});
+
+Deno.test("盲選甲乙剛好一半一半，沒有長串同一邊", () => {
+  const flips = balancedFlips(BLIND_SEED, BLIND_CASES.length);
+  assertEquals(flips.filter(Boolean).length, BLIND_CASES.length / 2);
+  let longest = 0;
+  let run = 0;
+  flips.forEach((flip, i) => {
+    run = i > 0 && flip === flips[i - 1] ? run + 1 : 1;
+    longest = Math.max(longest, run);
+  });
+  assertEquals(longest <= 4, true);
 });
