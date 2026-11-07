@@ -609,6 +609,7 @@ interface RunRecord {
   metrics: GroupMetrics | null;
   /// 寫了但被定稿拿掉的卡（含外洩哨兵）。
   removed: number;
+  removedDetail: unknown[];
   judge: JudgeResult | null;
   judgeRaw: string | null;
   providerCalls: ProviderCall[];
@@ -639,6 +640,7 @@ function recordFrom(
     cards,
     specs: trace?.specs ?? [],
     removed: trace?.removed?.length ?? 0,
+    removedDetail: trace?.removed ?? [],
     metrics: cards.length ? groupMetrics(cards.map((c) => c.messages)) : null,
   };
 }
@@ -987,6 +989,7 @@ async function main(): Promise<void> {
       specs: [],
       metrics: null,
       removed: 0,
+      removedDetail: [],
       judge: null,
       judgeRaw: null,
       providerCalls: [],

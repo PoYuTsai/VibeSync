@@ -15,6 +15,7 @@ export const CARD_ROUTE_TEXT: Readonly<Record<CardRoute, string>> = {
   站另一邊: "表態跟第 1 張站不同邊",
   替她出氣: "這張替她出氣，可以誇張一點",
   讓她挑: "先講他的時間，再問她哪個方便",
+  玩笑帶約: "用玩笑把約她這件事帶出來",
 };
 
 export const NO_INVITE_CARD_PART = "這張先不敲時間地點";
@@ -90,8 +91,13 @@ export function arrangeCardRoutes(
         : { ...withoutExtra(base), route: "讓她挑" as const };
     }
     if (spec.task === "收" || spec.note === "happy_share") return base;
-    // 帶張力不限制：不讓它提約時，它會閃掉她的話、開始考她（黑箱 12 張 8 張沒對準）。
-    if (spec.task === "帶張力") return base;
+    // 有推進卡時，帶張力就是用玩笑約她，基準裡最好的就是這種。不准它提約，12 張有 8 張
+    // 沒對準；只是解除限制，其他卡都有交代時它也不約了，31 張有 7 張沒對準。說定了不用再約。
+    if (spec.task === "帶張力") {
+      return hasPush && push !== "說定"
+        ? { ...base, route: "玩笑帶約" as const }
+        : base;
+    }
     const invite = hasPush ? { noInvite: true as const } : {};
     if (spec.task === "接住" && acceptPlain) {
       acceptPlain = false;
@@ -127,14 +133,14 @@ export function arrangeCardRoutes(
     }];
   });
 
-  // 問句留給要問的那張；每種任務的第一張不動。
+  // 問句留給要問的那張；每種任務的第一張與帶張力不動。
   const asks = filled.some((spec) =>
     spec.route === "順著問" || spec.route === "讓她挑"
   );
   if (!asks) return filled;
   return filled.map((spec) =>
-    spec.route === "順著問" || spec.task === "推進" || spec.task === "收" ||
-      (spec.route === undefined && spec.task !== "帶張力")
+    spec.route === undefined || spec.route === "順著問" ||
+      spec.task === "推進" || spec.task === "帶張力"
       ? spec
       : { ...spec, questionBudget: 0 as const }
   );

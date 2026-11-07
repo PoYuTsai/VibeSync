@@ -211,7 +211,8 @@ export type CardRoute =
   | "回另一句"
   | "站另一邊"
   | "替她出氣"
-  | "讓她挑";
+  | "讓她挑"
+  | "玩笑帶約";
 
 export interface CardSpec {
   readonly task: Task;

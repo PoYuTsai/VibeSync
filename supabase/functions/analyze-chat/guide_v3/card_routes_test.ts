@@ -156,10 +156,10 @@ Deno.test("具體邀約：第二張推進讓她挑，接住先不敲時間地點
     "推進:-",
     "推進:讓她挑",
     "接住:-",
-    "帶張力:-",
+    "帶張力:玩笑帶約",
     "接住:順著問",
   ]);
-  // 帶張力不限制：不讓它提約時它會閃掉她的話。
+  // 帶張力另外交代用玩笑帶出約她，不走先不敲時間地點。
   assertEquals(out.map((s) => s.noInvite ?? false), [
     false,
     false,
@@ -180,11 +180,17 @@ Deno.test("說定：沒有其他聊法，三張就好", () => {
   ]);
 });
 
-Deno.test("問句留給要問的那張，第一張的額度不動", () => {
+Deno.test("說定：帶張力不用再約", () => {
+  const t = tags({ herMove: "開窗", inviteReadiness: "明確答應" });
+  const out = arrangeCardRoutes(planned(t, "說定"), t, "說定");
+  assertEquals(out.find((s) => s.task === "帶張力")?.route, undefined);
+});
+
+Deno.test("問句留給要問的那張，第一張與帶張力的額度不動", () => {
   const out = arrangeCardRoutes(planned(tags()), tags(), null);
   assertEquals(
     out.map((s) => s.questionBudget),
-    [1, 0, 1, 0, 0],
+    [1, 1, 1, 0, 0],
   );
 });
 
@@ -259,11 +265,12 @@ Deno.test("規格行：往哪聊接在回哪則後面，第一張沒有", () => 
   assertEquals(third.includes("切入點"), false);
 });
 
-Deno.test("規格行：有推進時接住卡先不敲時間地點，帶張力不限制", () => {
+Deno.test("規格行：有推進時接住卡先不敲時間地點，帶張力用玩笑帶約", () => {
   const t = tags({ herMove: "開窗", inviteReadiness: "她自己提見面" });
   const out = arrangeCardRoutes(planned(t, "具體邀約"), t, "具體邀約");
   const line = (i: number) => cardSpecLineTwoStage(out[i], i + 1, HER);
   assertEquals(line(0).includes(NO_INVITE_CARD_PART), false);
   assertEquals(line(2).includes(NO_INVITE_CARD_PART), true);
   assertEquals(line(3).includes(NO_INVITE_CARD_PART), false);
+  assertEquals(line(3).includes("用玩笑把約她這件事帶出來"), true);
 });
