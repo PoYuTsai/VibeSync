@@ -1,0 +1,1185 @@
+// 回覆卡差異黑箱（2026-11-07；付費真跑要 Eric 當次說「跑」）。
+//
+// 問題：一組 3–5 張卡看起來很多，其實常常只有一兩個選擇（docs/plans 的回覆卡報告）。
+// 這支量「一組卡有幾個真的不同的選擇」：走整個 analyze-chat handler
+//（guide_v3/v3_stream_harness.ts：假 Supabase，開關照正式環境），只有模型那一跳是真的；
+// 出卡之後另外請評審（固定 Sonnet 5）把卡分組，看不到卡的任務與組別。
+//
+// 語料：內建語料裡 10/15 錄音會出多張卡的 16 段，加 cases.json 的 5 段自寫情境。
+// 只有對象記憶關著（多打一次模型、不影響卡片），其他開關照線上。
+//
+// dry-run（不花錢、不連網、不讀金鑰）：
+//   deno run --no-prompt --allow-read --allow-env \
+//     --allow-write=tools/v3-card-variety-blackbox/out \
+//     tools/v3-card-variety-blackbox/run.ts --tag=variety-dry
+//
+// 真跑（旗標缺一個就拒絕；追蹤檔有未提交修改、out/<tag> 已存在也拒絕）：
+//   deno run --no-prompt --allow-read --allow-env --allow-run=git \
+//     --allow-write=tools/v3-card-variety-blackbox/out --allow-net=api.anthropic.com \
+//     tools/v3-card-variety-blackbox/run.ts --tag=baseline-r1 \
+//     --run --confirm-paid --max-calls=<dry-run 印的次數> --budget-usd=<dry-run 印的上限>
+//
+// 費用閘門沿用 tools/v3-prev-round-blackbox：送出前先預留上限，已花費＋預留超過
+// --budget-usd、或到 --max-calls 就整批停。輸出在 out/<tag>/（已 gitignore）。
+import {
+  estimateCostUsd,
+  SONNET_5_5_PRICING,
+} from "../../supabase/functions/_shared/model_pricing.ts";
+import { sameOpeningCount } from "../../supabase/functions/analyze-chat/guide_v3/cards.ts";
+import {
+  fakeExplainResponse,
+  fakeReadResponse,
+  fakeWriteResponse,
+  type V3HarnessModel,
+  type V3HarnessOutcome,
+  v3HarnessStage,
+} from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
+import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
+import {
+  type CallShape,
+  estimatePlan,
+  promptChars,
+  reservationUsd,
+  stopBeforeCall,
+} from "../v3-prev-round-blackbox/run.ts";
+
+export const MODEL = "claude-sonnet-5-5";
+/// 評審固定 Sonnet 5：兩邊用同一把尺，也不跟寫卡同模型。
+export const JUDGE_MODEL = "claude-sonnet-5";
+export const JUDGE_MAX_TOKENS = 1500;
+export const DEFAULT_REPEAT = 2;
+export const CALIBRATION_REPEAT = 3;
+
+/// 10/15 錄音裡會出多張卡的 16 段（其他 7 段是收尾或先別回，沒有一組卡可以比）。
+export const CORPUS_IDS = [
+  "first_message_after_match",
+  "warm_question_back",
+  "defer_with_alternative",
+  "she_invites_first",
+  "after_meetup_followup",
+  "she_shares_bad_day",
+  "she_asks_personal_question",
+  "long_conversation_35",
+  "user_over_investing",
+  "she_double_texts",
+  "logistics_confirm",
+  "she_teases_him",
+  "she_returns_after_silence",
+  "she_asks_his_opinion",
+  "hobby_common_ground",
+  "thin_opening",
+] as const;
+
+/// 2026-11-07 用 Management API 比對 digest 確認的線上設定。
+export const LIVE_ENV: Readonly<Record<string, string | undefined>> = {
+  ANALYZE_GUIDE_V3: "on",
+  ANALYZE_GUIDE_V3_NO_IOU: "on",
+  ANALYZE_GUIDE_V3_PHRASE_TIDY: "on",
+  ANALYZE_GUIDE_V3_PREV_ROUND: "on",
+  ANALYZE_GUIDE_V3_RELATION: "on",
+  ANALYZE_GUIDE_V3_SHORT_PRAISE: "on",
+  ANALYZE_GUIDE_V3_SWEET_SHORT: "on",
+  ANALYZE_GUIDE_V3_TENSION_STYLE: "on",
+  ANALYZE_GUIDE_V3_TWO_STAGE: "on",
+  ANALYZE_GUIDE_V3_TYPING_STYLE: "on",
+  ANALYZE_GUIDE_V3_WRITER_TRIM: "on",
+  ANALYZE_STREAM_SONNET_55: "true",
+  ANALYZE_GUIDE_V3_MEMORY: undefined,
+  MIN_CLIENT_BUILD: undefined,
+};
+
+/// 每一臂在線上設定之外多開什麼。
+export const ARMS: Readonly<
+  Record<string, Readonly<Record<string, string | undefined>>>
+> = {
+  baseline: {},
+};
+
+type Msg = { readonly isFromMe: boolean; readonly content: string };
+
+export interface VarietyCase {
+  readonly id: string;
+  readonly source: "corpus" | "targeted";
+  readonly messages: readonly Msg[];
+  readonly lookFor?: string;
+}
+
+export interface PlannedRun {
+  readonly id: string;
+  readonly case: VarietyCase;
+  readonly arm: string;
+  readonly repeat: number;
+}
+
+export function planRuns(
+  cases: readonly VarietyCase[],
+  arms: readonly string[],
+  repeat: number,
+): PlannedRun[] {
+  const runs: PlannedRun[] = [];
+  for (let n = 1; n <= repeat; n++) {
+    for (const c of cases) {
+      for (const arm of arms) {
+        runs.push({ id: `${c.id}__${arm}__${n}`, case: c, arm, repeat: n });
+      }
+    }
+  }
+  return runs;
+}
+
+export function requestBodyFor(run: PlannedRun): Record<string, unknown> {
+  return {
+    responseMode: "stream",
+    messages: run.case.messages,
+    billingProtocolVersion: 3,
+    analysisContractVersion: 3,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 評審
+// ---------------------------------------------------------------------------
+
+export const JUDGE_SYSTEM =
+  `你在替一款聊天教練 App 評估一組回覆選項。用戶看到這組選項時，要判斷自己到底有幾個真的不同的選擇。
+
+先替每一張卡寫三件事，都用很短的話：
+- herPoint：這張接她哪一點
+- heAdds：他在這張加了什麼（立場、感受、資訊、玩笑、提議）
+- direction：送出後聊天會往哪裡走
+
+再把卡分組。三件事都差不多、用戶看了會覺得只是換句話說的，放同一組。立場不同，或聊天走向明顯不同，才分開。語氣、用字、長度不同不算不同。每張卡只能在一組。
+
+stances：她這一輪如果在問他的看法或要他選邊，寫這組卡一共給了幾種不同的答案；她沒有這樣問就寫 0。
+
+只輸出符合格式的 JSON。`;
+
+export const JUDGE_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["cards", "groups", "stances"],
+  properties: {
+    cards: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["card", "herPoint", "heAdds", "direction"],
+        properties: {
+          card: { type: "integer" },
+          herPoint: { type: "string" },
+          heAdds: { type: "string" },
+          direction: { type: "string" },
+        },
+      },
+    },
+    groups: {
+      type: "array",
+      items: { type: "array", items: { type: "integer" } },
+    },
+    stances: { type: "integer" },
+  },
+};
+
+export function judgeUserPrompt(
+  messages: readonly Msg[],
+  cards: readonly (readonly string[])[],
+): string {
+  const recent = messages.slice(-6).map((m) =>
+    `${m.isFromMe ? "他" : "她"}：${m.content}`
+  ).join("\n");
+  const list = cards.map((card, i) => `${i + 1}. ${card.join(" ／ ")}`)
+    .join("\n");
+  return `## 最近的對話\n${recent}\n\n## 這組回覆選項（共 ${cards.length} 張）\n${list}`;
+}
+
+export function judgeRequestBody(
+  messages: readonly Msg[],
+  cards: readonly (readonly string[])[],
+): Record<string, unknown> {
+  return {
+    model: JUDGE_MODEL,
+    max_tokens: JUDGE_MAX_TOKENS,
+    thinking: { type: "disabled" },
+    system: [{ type: "text", text: JUDGE_SYSTEM }],
+    output_config: { format: { type: "json_schema", schema: JUDGE_SCHEMA } },
+    messages: [{ role: "user", content: judgeUserPrompt(messages, cards) }],
+  };
+}
+
+export interface JudgeResult {
+  readonly distinct: number;
+  readonly stances: number;
+  readonly groups: readonly (readonly number[])[];
+  readonly cards: readonly Record<string, unknown>[];
+}
+
+/// 分組要剛好涵蓋 1..n 每張一次，不然這次評審不算數。
+export function parseJudge(
+  text: string,
+  cardCount: number,
+): JudgeResult | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const v = value as {
+    cards?: unknown;
+    groups?: unknown;
+    stances?: unknown;
+  };
+  if (!Array.isArray(v?.groups) || !Array.isArray(v?.cards)) return null;
+  if (!Number.isInteger(v.stances)) return null;
+  const groups = v.groups as number[][];
+  const seen = groups.flat();
+  const expected = Array.from({ length: cardCount }, (_, i) => i + 1);
+  if (
+    seen.length !== cardCount ||
+    [...seen].sort((a, b) => a - b).join() !== expected.join() ||
+    groups.some((g) => !Array.isArray(g) || g.length === 0)
+  ) return null;
+  return {
+    distinct: groups.length,
+    stances: v.stances as number,
+    groups,
+    cards: v.cards as Record<string, unknown>[],
+  };
+}
+
+/// 報告裡人工判過的兩組（合成對話）：評審的校準。例一人工判 2，例二人工判 1。
+export const CALIBRATION: readonly {
+  readonly id: string;
+  readonly expected: number;
+  readonly messages: readonly Msg[];
+  readonly cards: readonly (readonly string[])[];
+}[] = [
+  {
+    id: "report_example_1",
+    expected: 2,
+    messages: [
+      { isFromMe: true, content: "到家了嗎" },
+      { isFromMe: false, content: "到了 今天謝謝你" },
+      { isFromMe: false, content: "那家店真的很好吃 下次換我請" },
+    ],
+    cards: [
+      ["不客氣，妳喜歡就好", "下次換妳請，那就下週找一天，我來訂位"],
+      [
+        "你喜歡就好，我也吃得很開心",
+        "下次就換你挑，我們週末找一天去，我來排時間",
+      ],
+      ["不客氣啊，妳開心就好", "那下次就期待妳請囉"],
+      ["這話我記下來了，下次你請", "先說好，我很會吃，你要有心理準備"],
+      ["好，這句我當承諾收下了", "妳請的話，我要點兩份甜點"],
+    ],
+  },
+  {
+    id: "report_example_2",
+    expected: 1,
+    messages: [
+      { isFromMe: false, content: "你上次說的那家咖啡廳在哪" },
+      { isFromMe: false, content: "我這週末想去" },
+    ],
+    cards: [
+      ["在＿＿那邊 我也想去很久了", "這週末我們一起去吧 我帶路 你挑個時間"],
+      ["在＿＿那邊 離你應該不會太遠", "週末一起去吧 我來安排 你說哪天比較方便"],
+      ["在＿＿那邊", "你這週末想去的話 是想週六還是週日"],
+      [
+        "哈哈哈 我已經幫你把週末的行程排進去了",
+        "咖啡廳在＿＿ 我當導遊 你負責點東西就好",
+      ],
+      ["對欸 你這樣一說我也想去了", "週末一起去吧 我再跟你說地點"],
+    ],
+  },
+];
+
+// ---------------------------------------------------------------------------
+// 指標
+// ---------------------------------------------------------------------------
+
+export interface GroupMetrics {
+  readonly cards: number;
+  readonly oneMessage: number;
+  readonly twoMessages: number;
+  readonly endsWithQuestion: number;
+  readonly sameOpening: number;
+  /// 最長與最短卡的字數差距，佔最長的比例。
+  readonly lengthRange: number;
+}
+
+export function groupMetrics(
+  cards: readonly (readonly string[])[],
+): GroupMetrics {
+  const lengths = cards.map((c) => [...c.join("")].length);
+  const max = lengths.length ? Math.max(...lengths) : 0;
+  const min = lengths.length ? Math.min(...lengths) : 0;
+  return {
+    cards: cards.length,
+    oneMessage: cards.filter((c) => c.length === 1).length,
+    twoMessages: cards.filter((c) => c.length === 2).length,
+    endsWithQuestion:
+      cards.filter((c) => /[?？][^\p{L}\p{N}]*$/u.test(c.at(-1) ?? "")).length,
+    sameOpening: sameOpeningCount(cards),
+    lengthRange: max === 0 ? 0 : (max - min) / max,
+  };
+}
+
+export function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+// ---------------------------------------------------------------------------
+// 參數
+// ---------------------------------------------------------------------------
+
+export interface Options {
+  tag: string;
+  arms: string[];
+  run: boolean;
+  maxCalls: number | null;
+  budgetUsd: number | null;
+  repeat: number;
+  only: string[] | null;
+  verbose: boolean;
+}
+
+export function parseOptions(args: readonly string[]): Options {
+  const values = new Map<string, string>();
+  const flags = new Set<string>();
+  for (const arg of args) {
+    const m = arg.match(/^--([a-z-]+)(?:=(.*))?$/);
+    if (!m) throw new Error(`看不懂的參數：${arg}`);
+    if (m[2] === undefined) flags.add(m[1]);
+    else values.set(m[1], m[2]);
+  }
+  const known = [
+    "tag",
+    "arms",
+    "run",
+    "confirm-paid",
+    "max-calls",
+    "budget-usd",
+    "repeat",
+    "only",
+    "verbose",
+  ];
+  for (const name of [...values.keys(), ...flags]) {
+    if (!known.includes(name)) throw new Error(`不認得的參數：--${name}`);
+  }
+  const tag = values.get("tag") ?? "";
+  if (!/^[A-Za-z0-9._-]+$/.test(tag)) {
+    throw new Error("--tag 必填，只能用英數、點、底線、連字號");
+  }
+  const arms = (values.get("arms") ?? "baseline").split(",");
+  for (const arm of arms) {
+    if (!(arm in ARMS)) throw new Error(`不認得的臂：${arm}`);
+  }
+  const number = (name: string) =>
+    values.has(name) ? Number(values.get(name)) : null;
+  const maxCalls = number("max-calls");
+  const budgetUsd = number("budget-usd");
+  const repeat = number("repeat") ?? DEFAULT_REPEAT;
+  if (maxCalls !== null && !(Number.isInteger(maxCalls) && maxCalls > 0)) {
+    throw new Error("--max-calls 要是正整數");
+  }
+  if (budgetUsd !== null && !(budgetUsd > 0)) {
+    throw new Error("--budget-usd 要是正數");
+  }
+  if (!(Number.isInteger(repeat) && repeat >= 1 && repeat <= 5)) {
+    throw new Error("--repeat 要是 1–5 的整數");
+  }
+  const run = flags.has("run");
+  if (
+    run &&
+    (!flags.has("confirm-paid") || maxCalls === null || budgetUsd === null)
+  ) {
+    throw new Error(
+      "真跑必須同時帶 --run --confirm-paid --max-calls=<上限> --budget-usd=<上限>（Eric 當次說「跑」才可以）",
+    );
+  }
+  return {
+    tag,
+    arms,
+    run,
+    maxCalls,
+    budgetUsd,
+    repeat,
+    only: values.get("only")?.split(",") ?? null,
+    verbose: flags.has("verbose"),
+  };
+}
+
+export function loadCases(
+  targeted: readonly {
+    id: string;
+    messages: readonly Msg[];
+    lookFor?: string;
+  }[],
+): VarietyCase[] {
+  const corpus = CORPUS_IDS.map((id): VarietyCase => {
+    const found = CORPUS.find((c) => c.id === id);
+    if (!found) throw new Error(`語料沒有 ${id}`);
+    return { id, source: "corpus", messages: found.messages };
+  });
+  const extra = targeted.map((c): VarietyCase => ({
+    id: c.id,
+    source: "targeted",
+    messages: c.messages,
+    lookFor: c.lookFor,
+  }));
+  const ids = [...corpus, ...extra].map((c) => c.id);
+  if (new Set(ids).size !== ids.length) throw new Error("案例 id 重複");
+  return [...corpus, ...extra];
+}
+
+// ---------------------------------------------------------------------------
+// 執行
+// ---------------------------------------------------------------------------
+
+const ROOT = new URL("../../", import.meta.url);
+const OUT_ROOT = new URL("tools/v3-card-variety-blackbox/out/", ROOT);
+const CASES = new URL("tools/v3-card-variety-blackbox/cases.json", ROOT);
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function exists(url: URL): Promise<boolean> {
+  try {
+    await Deno.stat(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function git(args: string[]): Promise<string> {
+  const out = await new Deno.Command("git", { args, cwd: ROOT }).output();
+  if (!out.success) throw new Error(`git ${args.join(" ")} 失敗`);
+  return new TextDecoder().decode(out.stdout).trim();
+}
+
+function blockedResponse(message: string): Response {
+  return new Response(
+    JSON.stringify({
+      type: "error",
+      error: { type: "invalid_request_error", message },
+    }),
+    { status: 400, headers: { "content-type": "application/json" } },
+  );
+}
+
+/// dry-run 的假讀局面：綠燈、一般分享，流程一定走到出卡與說明。
+const FAKE_READ_TAGS = {
+  light: "green",
+  herMove: "生活",
+  herMoodBad: false,
+  drunkOrLateNight: false,
+  inviteReadiness: "沒機會",
+  cancelHasAlternative: false,
+  retreating: false,
+  declinedOrBoundary: false,
+  explicitRejection: false,
+  blocked: false,
+  risk: false,
+  selfHarmSignal: false,
+  minorSignal: false,
+  needsHisFacts: false,
+  identityQuestion: false,
+  hisStatedFacts: [],
+  hasHisVoiceSample: false,
+  replyWillingness: "high",
+  worthyBallCount: 1,
+  herTurnsPerfunctory: [],
+  matchedEntries: [],
+  readForUser: "乾跑：假的判讀。",
+  waitFor: "",
+  establishedCouple: false,
+  herAffection: false,
+  herTired: false,
+  herHappyShare: false,
+  worthyLines: [{ line: 1, label: "她的話", kind: "其他" }],
+  gameStage: "premise",
+  heatScore: 60,
+  dimensions: {
+    engagement: 60,
+    topicDepth: 60,
+    replyWillingness: 60,
+    emotionalConnection: 60,
+  },
+};
+
+const FAKE_CARD_LINES = [1, 2, 3, 4, 5].map((card) =>
+  JSON.stringify({
+    card,
+    messages: [`乾跑第 ${card} 張`],
+    hasInventedDetail: false,
+  })
+);
+
+const FAKE_EXPLANATIONS = [1, 2, 3, 4, 5].map((card) => ({
+  card,
+  text: "乾跑的說明，用來確認流程走得到這一步。",
+}));
+
+interface ProviderCall {
+  stage: string;
+  model: string;
+  status: number | "BLOCKED";
+  reservationUsd: number;
+  actualUsd: number | null;
+  usage: Record<string, number> | null;
+}
+
+interface RunCard {
+  slot: number;
+  task: string;
+  messages: string[];
+  hasInventedDetail: boolean;
+}
+
+interface RunRecord {
+  id: string;
+  caseId: string;
+  source: string;
+  arm: string;
+  repeat: number;
+  status: number | "NOT_RUN_CAP_OR_STOP";
+  errorCode: string | null;
+  decision: string | null;
+  light: string | null;
+  cards: RunCard[];
+  specs: unknown[];
+  metrics: GroupMetrics | null;
+  judge: JudgeResult | null;
+  judgeRaw: string | null;
+  providerCalls: ProviderCall[];
+}
+
+function recordFrom(
+  run: PlannedRun,
+  outcome: V3HarnessOutcome,
+): Partial<RunRecord> {
+  const read = outcome.events.find((e) => e.type === "analysis.read");
+  const error = outcome.events.find((e) => e.type === "analysis.error");
+  const cards = outcome.events
+    .filter((e) => e.type === "analysis.card")
+    .map((e): RunCard => ({
+      slot: Number(e.slot),
+      task: String(e.task),
+      messages: (e.messages as string[]).map(String),
+      hasInventedDetail: e.hasInventedDetail === true,
+    }));
+  const trace = outcome.finalResult?.guideV3Trace as
+    | { specs?: unknown[] }
+    | undefined;
+  return {
+    status: outcome.status,
+    errorCode: error ? String(error.code) : null,
+    decision: read ? String(read.decision) : null,
+    light: read ? String(read.light) : null,
+    cards,
+    specs: trace?.specs ?? [],
+    metrics: cards.length ? groupMetrics(cards.map((c) => c.messages)) : null,
+  };
+}
+
+function headersWithoutLength(headers: Headers): Headers {
+  const out = new Headers(headers);
+  out.delete("content-length");
+  out.delete("content-encoding");
+  return out;
+}
+
+function usageFrom(raw: unknown): Record<string, number> | null {
+  const u = raw as Record<string, unknown> | null | undefined;
+  if (!u || typeof u.output_tokens !== "number") return null;
+  return {
+    inputTokens: Number(u.input_tokens ?? 0),
+    outputTokens: Number(u.output_tokens),
+    cacheReadInputTokens: Number(u.cache_read_input_tokens ?? 0),
+    cacheCreationInputTokens: Number(u.cache_creation_input_tokens ?? 0),
+  };
+}
+
+function textOf(json: unknown): string {
+  const content = (json as { content?: { type?: string; text?: string }[] })
+    ?.content ?? [];
+  return content.filter((b) => b.type === "text").map((b) => b.text ?? "")
+    .join("");
+}
+
+function fmt(n: number | null, digits = 2): string {
+  return n === null ? "—" : n.toFixed(digits);
+}
+
+export function summarize(
+  records: readonly RunRecord[],
+  calibration: readonly {
+    id: string;
+    expected: number;
+    distinct: number | null;
+  }[],
+  spentUsd: number,
+  calls: number,
+): string {
+  const lines: string[] = [
+    "# 回覆卡差異黑箱結果",
+    "",
+    `實際 ${calls} 次呼叫，約 US$${spentUsd.toFixed(4)}。`,
+    "",
+    "## 評審校準（報告人工判過的兩組）",
+    "",
+    "| 組 | 人工 | 評審 |",
+    "|---|---|---|",
+  ];
+  for (const id of new Set(calibration.map((c) => c.id))) {
+    const rows = calibration.filter((c) => c.id === id);
+    lines.push(
+      `| ${id} | ${rows[0].expected} | ${
+        rows.map((c) => c.distinct ?? "無效").join("、")
+      } |`,
+    );
+  }
+  const arms = [...new Set(records.map((r) => r.arm))];
+  lines.push(
+    "",
+    "## 各臂總表（只算有出多張卡、評審有效的組）",
+    "",
+    "| 臂 | 組數 | 平均張數 | 平均真的不同的選擇 | 選擇佔張數 | 整組只有 1 個選擇 | 一則卡 | 兩則卡 | 問句結尾 | 長度差距中位 |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+  );
+  for (const arm of arms) {
+    const ok = records.filter((r) =>
+      r.arm === arm && r.judge && r.metrics && r.metrics.cards >= 2
+    );
+    const cards = ok.reduce((s, r) => s + r.metrics!.cards, 0);
+    const distinct = ok.reduce((s, r) => s + r.judge!.distinct, 0);
+    const pct = (n: number) =>
+      cards === 0 ? "—" : `${Math.round((n / cards) * 100)}%`;
+    lines.push(
+      `| ${arm} | ${ok.length} | ${fmt(cards / (ok.length || 1))} | ${
+        fmt(distinct / (ok.length || 1))
+      } | ${pct(distinct)} | ${
+        ok.filter((r) => r.judge!.distinct === 1).length
+      } | ${pct(ok.reduce((s, r) => s + r.metrics!.oneMessage, 0))} | ${
+        pct(ok.reduce((s, r) => s + r.metrics!.twoMessages, 0))
+      } | ${pct(ok.reduce((s, r) => s + r.metrics!.endsWithQuestion, 0))} | ${
+        fmt(median(ok.map((r) => r.metrics!.lengthRange)))
+      } |`,
+    );
+  }
+  lines.push(
+    "",
+    "## 每案",
+    "",
+    "| 案 | 臂 | 次 | 決定 | 任務 | 選擇／張數 | 答案種類 |",
+    "|---|---|---|---|---|---|---|",
+  );
+  for (const r of records) {
+    lines.push(
+      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${r.decision ?? r.status} | ${
+        r.cards.map((c) => c.task).join(" ")
+      } | ${r.judge?.distinct ?? "—"}／${r.cards.length} | ${
+        r.judge?.stances ?? "—"
+      } |`,
+    );
+  }
+  lines.push("", "## 卡片全文");
+  for (const r of records) {
+    lines.push("", `### ${r.id}（${r.decision ?? r.status}）`);
+    for (const c of r.cards) {
+      lines.push(`- ${c.slot}. ${c.task}：${c.messages.join(" ／ ")}`);
+    }
+    if (r.judge) {
+      lines.push(`- 評審分組：${JSON.stringify(r.judge.groups)}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function main(): Promise<void> {
+  const options = parseOptions(Deno.args);
+  const outDir = new URL(`${options.tag}/`, OUT_ROOT);
+  if (await exists(outDir)) {
+    throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
+  }
+  const casesText = await Deno.readTextFile(CASES);
+  const allCases = loadCases(JSON.parse(casesText).cases);
+  const cases = options.only
+    ? allCases.filter((c) => options.only!.includes(c.id))
+    : allCases;
+  if (cases.length === 0) throw new Error("--only 沒有選到任何案例");
+  const plan = planRuns(cases, options.arms, options.repeat);
+
+  let head = "";
+  let apiKey = "fake-claude-key";
+  if (options.run) {
+    head = await git(["rev-parse", "HEAD"]);
+    const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
+    if (dirty) throw new Error("追蹤檔有未提交修改，結果對不回 commit；先提交");
+    const home = Deno.env.get("HOME");
+    if (!home) throw new Error("讀不到 HOME，找不到金鑰");
+    apiKey = (await Deno.readTextFile(`${home}/.config/anthropic/key`)).trim();
+    if (!apiKey) throw new Error("~/.config/anthropic/key 是空的");
+  }
+  // handler 一載入就讀 env 常數，寫卡的 streaming_fallback 也在載入時存下 fetch：先記下
+  // 真的 fetch、裝轉接器、設好 env，最後才載入入口。
+  const nativeFetch = globalThis.fetch;
+  await import(
+    "../../supabase/functions/analyze-chat/test_fetch_dispatcher.ts"
+  );
+  for (
+    const [k, v] of Object.entries({
+      SUPABASE_URL: "http://supabase.blackbox",
+      SUPABASE_SERVICE_ROLE_KEY: "fake-service-key",
+      CLAUDE_API_KEY: apiKey,
+      STREAM_ANALYZE_ENABLED: "true",
+    })
+  ) Deno.env.set(k, v);
+  const { createAnalyzeChatHandler } = await import(
+    "../../supabase/functions/analyze-chat/index.ts"
+  );
+  const { runGuideV3StreamThroughHandler } = await import(
+    "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts"
+  );
+
+  const print = console.log.bind(console);
+  const quiet = () => {
+    if (options.verbose) return () => {};
+    const saved = [console.log, console.info, console.warn, console.error];
+    console.log =
+      console.info =
+      console.warn =
+      console.error =
+        () => {};
+    return () => {
+      [console.log, console.info, console.warn, console.error] = saved;
+    };
+  };
+
+  await Deno.mkdir(outDir, { recursive: true });
+  const requestsLog = new URL("requests.jsonl", outDir);
+  const appendLog = (entry: Record<string, unknown>) =>
+    Deno.writeTextFile(
+      requestsLog,
+      JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n",
+      { append: true },
+    );
+
+  const records: RunRecord[] = [];
+  const callShapes: CallShape[] = [];
+  const systemKeys = new Set<string>();
+  let spentUsd = 0;
+  let calls = 0;
+  let stopped = false;
+  let tokensPerChar = 2;
+
+  const settle = (
+    call: ProviderCall,
+    reservation: number,
+    chars: number,
+    usage: Record<string, number> | null,
+  ) => {
+    if (!usage) {
+      stopped = true;
+      return;
+    }
+    call.usage = usage;
+    call.actualUsd = estimateCostUsd(
+      {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadInputTokens: usage.cacheReadInputTokens,
+        cacheCreationInputTokens: usage.cacheCreationInputTokens,
+      },
+      SONNET_5_5_PRICING,
+    );
+    spentUsd += call.actualUsd - reservation;
+    const input = usage.inputTokens + usage.cacheReadInputTokens +
+      usage.cacheCreationInputTokens;
+    tokensPerChar = Math.max(tokensPerChar, input / Math.max(1, chars));
+  };
+
+  const noteShape = async (request: Record<string, unknown>) => {
+    const chars = promptChars(request);
+    const systemText = (request.system as { text?: string }[] | undefined ??
+      []).map((b) => b.text ?? "").join("");
+    const systemKey = await sha256Hex(systemText);
+    systemKeys.add(systemKey);
+    callShapes.push({
+      systemKey,
+      systemChars: chars.system,
+      userChars: chars.user,
+      maxTokens: Number(request.max_tokens),
+    });
+    return chars;
+  };
+
+  /// 預留費用：過不了就回 null（整批停），過了回預留額與序號。
+  const reserve = (chars: number, maxTokens: number) => {
+    const reservation = reservationUsd(chars, maxTokens, tokensPerChar);
+    if (
+      stopBeforeCall({
+        stopped,
+        calls,
+        maxCalls: options.maxCalls!,
+        spentUsd,
+        reservationUsd: reservation,
+        budgetUsd: options.budgetUsd!,
+      })
+    ) {
+      stopped = true;
+      return null;
+    }
+    calls++;
+    spentUsd += reservation;
+    return { reservation, seq: calls };
+  };
+
+  const callJudge = async (
+    id: string,
+    messages: readonly Msg[],
+    cards: readonly (readonly string[])[],
+    sink: ProviderCall[],
+  ): Promise<{ result: JudgeResult | null; raw: string | null }> => {
+    const body = judgeRequestBody(messages, cards);
+    const chars = await noteShape(body);
+    if (!options.run) return { result: null, raw: null };
+    const total = chars.system + chars.user;
+    const held = reserve(total, JUDGE_MAX_TOKENS);
+    if (!held) return { result: null, raw: null };
+    const call: ProviderCall = {
+      stage: "judge",
+      model: JUDGE_MODEL,
+      status: "BLOCKED",
+      reservationUsd: held.reservation,
+      actualUsd: null,
+      usage: null,
+    };
+    sink.push(call);
+    await appendLog({ seq: held.seq, id, stage: "judge", phase: "send" });
+    const response = await nativeFetch(
+      "https://api.anthropic.com/v1/messages",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    call.status = response.status;
+    if (!response.ok) {
+      stopped = true;
+      await appendLog({
+        seq: held.seq,
+        id,
+        phase: "failed",
+        status: response.status,
+      });
+      return { result: null, raw: null };
+    }
+    const json = await response.json();
+    settle(call, held.reservation, total, usageFrom(json?.usage));
+    const raw = textOf(json);
+    await appendLog({
+      seq: held.seq,
+      id,
+      phase: "done",
+      actualUsd: call.actualUsd,
+    });
+    return { result: parseJudge(raw, cards.length), raw };
+  };
+
+  for (const run of plan) {
+    const record: RunRecord = {
+      id: run.id,
+      caseId: run.case.id,
+      source: run.case.source,
+      arm: run.arm,
+      repeat: run.repeat,
+      status: "NOT_RUN_CAP_OR_STOP",
+      errorCode: null,
+      decision: null,
+      light: null,
+      cards: [],
+      specs: [],
+      metrics: null,
+      judge: null,
+      judgeRaw: null,
+      providerCalls: [],
+    };
+    records.push(record);
+    if (stopped) continue;
+
+    const model: V3HarnessModel = async (request, init) => {
+      const stage = v3HarnessStage(request);
+      const chars = await noteShape(request);
+      if (!options.run) {
+        if (stage === "read") return fakeReadResponse(FAKE_READ_TAGS);
+        if (stage === "explain") return fakeExplainResponse(FAKE_EXPLANATIONS);
+        return fakeWriteResponse(FAKE_CARD_LINES);
+      }
+      const call: ProviderCall = {
+        stage,
+        model: String(request.model),
+        status: "BLOCKED",
+        reservationUsd: 0,
+        actualUsd: null,
+        usage: null,
+      };
+      record.providerCalls.push(call);
+      if (request.model !== MODEL) {
+        return blockedResponse("blackbox: fallback model blocked");
+      }
+      const total = chars.system + chars.user;
+      const held = reserve(total, Number(request.max_tokens));
+      if (!held) return blockedResponse("blackbox: budget or call cap reached");
+      call.reservationUsd = held.reservation;
+      await appendLog({
+        seq: held.seq,
+        id: run.id,
+        stage,
+        phase: "send",
+        reservation: held.reservation,
+      });
+      const response = await nativeFetch(
+        "https://api.anthropic.com/v1/messages",
+        init,
+      );
+      call.status = response.status;
+      if (!response.ok || !response.body) {
+        stopped = true;
+        await appendLog({
+          seq: held.seq,
+          id: run.id,
+          phase: "failed",
+          status: call.status,
+        });
+        return response;
+      }
+      if (stage !== "write") {
+        const json = await response.json();
+        settle(call, held.reservation, total, usageFrom(json?.usage));
+        await appendLog({
+          seq: held.seq,
+          id: run.id,
+          phase: "done",
+          actualUsd: call.actualUsd,
+        });
+        return new Response(JSON.stringify(json), {
+          status: response.status,
+          headers: headersWithoutLength(response.headers),
+        });
+      }
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const usage: Record<string, number> = {};
+      let sawOutput = false;
+      const scan = (final: boolean) => {
+        const lines = buffer.split("\n");
+        buffer = final ? "" : lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          try {
+            const event = JSON.parse(line.slice(5).trim());
+            const start = usageFrom(event?.message?.usage);
+            if (event?.type === "message_start" && start) {
+              Object.assign(usage, start);
+            }
+            if (
+              event?.type === "message_delta" &&
+              typeof event?.usage?.output_tokens === "number"
+            ) {
+              usage.outputTokens = event.usage.output_tokens;
+              sawOutput = true;
+            }
+          } catch { /* 不是 JSON 的 data 行：略過 */ }
+        }
+      };
+      const tap = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          buffer += decoder.decode(chunk, { stream: true });
+          scan(false);
+          controller.enqueue(chunk);
+        },
+        flush() {
+          buffer += decoder.decode();
+          scan(true);
+          settle(
+            call,
+            held.reservation,
+            total,
+            sawOutput
+              ? {
+                inputTokens: usage.inputTokens ?? 0,
+                outputTokens: usage.outputTokens ?? 0,
+                cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
+                cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
+              }
+              : null,
+          );
+          void appendLog({
+            seq: held.seq,
+            id: run.id,
+            phase: "done",
+            actualUsd: call.actualUsd,
+          });
+        },
+      });
+      return new Response(response.body.pipeThrough(tap), {
+        status: response.status,
+        headers: response.headers,
+      });
+    };
+
+    const hash = (await sha256Hex(`${run.case.id}#${run.repeat}`)).slice(0, 12);
+    const restore = quiet();
+    let outcome: V3HarnessOutcome;
+    try {
+      outcome = await runGuideV3StreamThroughHandler({
+        createHandler: createAnalyzeChatHandler,
+        body: requestBodyFor(run),
+        env: { ...LIVE_ENV, ...ARMS[run.arm] },
+        // 短版稱讚照 runId 抽：每次不同，同一案同一次在各臂相同。
+        runId: `11111111-2222-4333-8444-${hash}`,
+        model,
+      });
+    } finally {
+      restore();
+    }
+    Object.assign(record, recordFrom(run, outcome));
+    if (record.cards.length >= 2) {
+      const judged = await callJudge(
+        run.id,
+        run.case.messages,
+        record.cards.map((c) => c.messages),
+        record.providerCalls,
+      );
+      record.judge = judged.result;
+      record.judgeRaw = judged.raw;
+    }
+    if (options.run) {
+      await Deno.writeTextFile(
+        new URL("records.json", outDir),
+        JSON.stringify(records, null, 2),
+      );
+      print(
+        `${run.id} → ${record.decision ?? record.status}${
+          record.errorCode ? ` ${record.errorCode}` : ""
+        } ${record.judge?.distinct ?? "—"}／${record.cards.length}（已花 US$${
+          spentUsd.toFixed(4)
+        }）`,
+      );
+    }
+  }
+
+  const calibration: {
+    id: string;
+    expected: number;
+    distinct: number | null;
+  }[] = [];
+  const calibrationCalls: ProviderCall[] = [];
+  for (const sample of CALIBRATION) {
+    for (let n = 1; n <= CALIBRATION_REPEAT; n++) {
+      const judged = await callJudge(
+        `${sample.id}__${n}`,
+        sample.messages,
+        sample.cards,
+        calibrationCalls,
+      );
+      calibration.push({
+        id: sample.id,
+        expected: sample.expected,
+        distinct: judged.result?.distinct ?? null,
+      });
+    }
+  }
+
+  const estimate = estimatePlan(callShapes, plan.length);
+  const manifest = {
+    tag: options.tag,
+    mode: options.run ? "paid" : "dry-run",
+    head: options.run ? head : null,
+    model: MODEL,
+    judgeModel: JUDGE_MODEL,
+    arms: options.arms,
+    repeat: options.repeat,
+    cases: cases.map((c) => c.id),
+    casesSha256: await sha256Hex(casesText),
+    systemPromptSha256: [...systemKeys],
+    liveEnv: LIVE_ENV,
+    estimate,
+    ...(options.run
+      ? {
+        calls,
+        spentUsd,
+        tokensPerChar,
+        maxCalls: options.maxCalls,
+        budgetUsd: options.budgetUsd,
+      }
+      : {}),
+  };
+  await Deno.writeTextFile(
+    new URL("manifest.json", outDir),
+    JSON.stringify(manifest, null, 2),
+  );
+  await Deno.writeTextFile(
+    new URL("records.json", outDir),
+    JSON.stringify(records, null, 2),
+  );
+
+  if (!options.run) {
+    const stageOk = records.filter((r) =>
+      r.status === 200 && r.decision === "send" && r.cards.length >= 2
+    ).length;
+    const problems = records.filter((r) =>
+      r.status !== 200 || r.decision !== "send" || r.cards.length < 2
+    ).map((r) =>
+      `${r.id}：${r.status} ${r.errorCode ?? ""}`
+    );
+    print(
+      [
+        `dry-run：${cases.length} 案 × ${options.arms.length} 臂 × ${options.repeat} 次＝${plan.length} 次分析，每次讀局面＋寫卡＋說明＋評審；校準 ${
+          CALIBRATION.length * CALIBRATION_REPEAT
+        } 次。共 ${callShapes.length} 次模型呼叫。`,
+        `走完整條路徑：${stageOk}/${records.length} 次出卡${
+          problems.length ? `；異常：\n${problems.join("\n")}` : ""
+        }。`,
+        `估價：一般約 US$${estimate.typicalUsd.toFixed(2)}；最壞約 US$${
+          estimate.upperBoundUsd.toFixed(2)
+        }。建議 --budget-usd=${estimate.suggestedBudgetUsd}。`,
+        "真跑（要 Eric 當次說「跑」）：",
+        `deno run --no-prompt --allow-read --allow-env --allow-run=git --allow-write=tools/v3-card-variety-blackbox/out --allow-net=api.anthropic.com tools/v3-card-variety-blackbox/run.ts --tag=<tag> --run --confirm-paid --max-calls=${callShapes.length} --budget-usd=${estimate.suggestedBudgetUsd}`,
+      ].join("\n"),
+    );
+    if (problems.length) Deno.exitCode = 1;
+    return;
+  }
+
+  await Deno.writeTextFile(
+    new URL("summary.md", outDir),
+    summarize(records, calibration, spentUsd, calls),
+  );
+  print(
+    `完成：${calls} 次呼叫，約 US$${
+      spentUsd.toFixed(4)
+    }；結果在 out/${options.tag}/summary.md`,
+  );
+}
+
+if (import.meta.main) {
+  await main();
+}
