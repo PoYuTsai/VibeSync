@@ -246,6 +246,8 @@ export interface CardSpec {
   readonly direction?: CardDirection;
   /// 走向不夠分、只剩 3 張還得重複時：落點要跟前面同走向的那張不同。
   readonly directionRepeat?: true;
+  /// 她問他問題時的「問下去」：先回答她問的，再反問（dir-r2 後，Eric 2026-11-09「改完就跑」）。
+  readonly directionAnswerFirst?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的

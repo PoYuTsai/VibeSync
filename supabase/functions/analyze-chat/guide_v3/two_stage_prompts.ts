@@ -7,6 +7,7 @@ import {
   ANOTHER_LINE_PREFIX,
   DIRECTION_REPEAT_NOTE,
   DIRECTION_TEXT,
+  DIRECTION_TEXT_ANSWER_FIRST,
   DIRECTIONS_CARDS_NOTE,
 } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
@@ -453,6 +454,8 @@ function directionParts(
         answerQuote(spec.answer.extra, herLatest).replace(/^她的/, "")
       }`
       : null
+    : spec.directionAnswerFirst
+    ? DIRECTION_TEXT_ANSWER_FIRST
     : spec.direction
     ? DIRECTION_TEXT[spec.direction]
     : null;

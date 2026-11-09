@@ -1,7 +1,11 @@
 // 回覆卡的走向走完整條串流。沒開時鎖住的整份結果由 flag_matrix_test.ts 把關，這裡確認開著的行為。
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import { handleGuideV3Stream } from "./stream_flow.ts";
-import { DIRECTION_TEXT, DIRECTIONS_CARDS_NOTE } from "./card_directions.ts";
+import {
+  DIRECTION_TEXT,
+  DIRECTION_TEXT_ANSWER_FIRST,
+  DIRECTIONS_CARDS_NOTE,
+} from "./card_directions.ts";
 import { flagMatrixCards, runFlagMatrix } from "./flag_matrix_harness.ts";
 
 type Outcome = {
@@ -48,8 +52,10 @@ Deno.test("開關開：第一張接住維持現況，其他接住都有接下來
   assert(lines.length >= 2, user);
   assertEquals(lines[0].includes("接下來："), false, lines[0]);
   for (const line of lines.slice(1)) assert(line.includes("接下來："), line);
-  // 這組她問他意見：不排兩個人（dir-r1）。
+  // 這組她問他意見：不排兩個人（dir-r1）、不排停在這、問下去先答再問（dir-r2）。
   assertEquals(user.includes(DIRECTION_TEXT.兩個人), false);
+  assertEquals(user.includes(DIRECTION_TEXT.停在這), false);
+  assert(user.includes(DIRECTION_TEXT_ANSWER_FIRST), user);
   assertEquals(user.includes("切入點要跟前面同規格的卡不同"), false);
   assertEquals(user.includes(DIRECTIONS_CARDS_NOTE), false);
   assert(out.requests.explain.user.includes("這張往哪聊："));

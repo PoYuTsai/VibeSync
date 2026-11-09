@@ -12,6 +12,9 @@
 //  （App 的 AI 推薦）變動最小；實測她問他時「說他的」常只講感受不回答（15/36 沒接住），
 //   第一張沒接住 8/63 → 14/63。A5 接住本來就是往上加他的反應或看法，所以先後裡不再排說他的。
 // - 她直接問他時不排「兩個人」：實測 16 張 9 張沒接住、6 張寫成約她，全在她問他的題目。
+// 第二次付費比較（dir-r2）後再調一處，只在她問他問題時（讀局面判她直接問他，或她最想聽他回的
+// 那句標成問他）：「問下去」先回答她問的再反問（逐張讀：沒接住的 6 張有 3 張是沒答就反問）；
+// 不排「停在這」（她問他意見時跟第一張幾乎一樣，盲選 12 組有 5 組），寧可少一張。
 
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -37,6 +40,10 @@ export const DIRECTION_TEXT: Readonly<
   陪著她: "接住她現在的感受，陪著就好，不問經過、不給建議",
   顧一下她: "一句很日常、很具體的關心，關於她的身體或作息",
 };
+
+/// 她問他問題時的「問下去」：先答再問（dir-r2：沒答就反問，例如她問店在哪，卡片反問她想吃什麼）。
+export const DIRECTION_TEXT_ANSWER_FIRST =
+  "先回答她問的，再順著她這則問一個她一句就能回的小問題，問的是她話裡提到的東西";
 
 /// 接另一則的開頭，後面接引她的原句。
 export const ANOTHER_LINE_PREFIX = "第二則接她的";
@@ -75,6 +82,7 @@ export const DIRECTIONS_CARDS_NOTE =
 /// 上面這些只有提示詞會寫的長句：抄進卡片就拿掉那張（說明步驟另有自己的哨兵）。
 export const DIRECTION_WRITER_SENTINELS: readonly string[] = [
   ...Object.values(DIRECTION_TEXT),
+  DIRECTION_TEXT_ANSWER_FIRST,
   DIRECTION_REPEAT_NOTE,
 ];
 
@@ -136,13 +144,15 @@ function warmOrder(tags: Tags): CardDirection[] {
     : ["站她那邊", "陪著她", "顧一下她", "停在這"];
 }
 
-/// 報告 6.2 的條件。
+type Group = { hasPush: boolean; hasClose: boolean; sheAsked: boolean };
+
+/// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條。
 function allowed(
   direction: CardDirection,
   tags: Tags,
-  group: { hasPush: boolean; hasClose: boolean },
+  group: Group,
 ): boolean {
-  if (direction === "停在這") return !group.hasClose;
+  if (direction === "停在這") return !group.hasClose && !group.sheAsked;
   if (direction === "問下去") {
     return tags.herMove !== "煞車" && tags.herMove !== "大笑收尾" &&
       !tags.herMoodBad && tags.light !== "red";
@@ -151,7 +161,7 @@ function allowed(
     const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
     return tags.light === "green" && tags.replyWillingness === "high" &&
       !group.hasPush && !tags.retreating && !tags.risk && !tags.herMoodBad &&
-      !tags.drunkOrLateNight && !herAskedHimDirectly(tags) &&
+      !tags.drunkOrLateNight && !group.sheAsked &&
       !NO_TWO_PEOPLE_ENTRIES.some((id) => matched.has(id));
   }
   return true;
@@ -197,7 +207,12 @@ function expand(
   );
 }
 
-function directed(spec: CardSpec, slot: Slot, repeat: boolean): CardSpec {
+function directed(
+  spec: CardSpec,
+  slot: Slot,
+  repeat: boolean,
+  sheAsked: boolean,
+): CardSpec {
   const main = spec.answer?.main;
   const answer = main
     ? { answer: slot.line ? { main, extra: slot.line } : { main } }
@@ -210,7 +225,21 @@ function directed(spec: CardSpec, slot: Slot, repeat: boolean): CardSpec {
     questionBudget: DIRECTION_QUESTIONS[slot.direction],
     direction: slot.direction,
     ...(repeat ? { directionRepeat: true as const } : {}),
+    ...(sheAsked && slot.direction === "問下去"
+      ? { directionAnswerFirst: true as const }
+      : {}),
   };
+}
+
+/// 她問他問題：讀局面判她直接問他，或她這一輪最想聽他回的那句（每張的「這張接」）標成問他。
+function askedHim(
+  specs: readonly CardSpec[],
+  tags: Tags,
+  twoStage: TwoStageTags,
+): boolean {
+  const mainLine = specs.find((spec) => spec.answer?.main)?.answer?.main.line;
+  const mainKind = twoStage.worthyLines.find((w) => w.line === mainLine)?.kind;
+  return herAskedHimDirectly(tags) || mainKind === "問他";
 }
 
 /// 照報告 6.3 排走向。specs 是 withAnswers（含甜話短回）排好的卡；換地方的固定排法不動。
@@ -233,7 +262,8 @@ export function arrangeDirections(
   });
   const hasPush = base.some((spec) => spec.task === "推進");
   const hasClose = base.some((spec) => spec.task === "收");
-  const group = { hasPush, hasClose };
+  const sheAsked = askedHim(base, tags, twoStage);
+  const group: Group = { hasPush, hasClose, sheAsked };
   const ok = (direction: CardDirection) => allowed(direction, tags, group);
   const allSweet = base.every((spec) => spec.sweetShort === true);
   const someSweet = base.some((spec) => spec.sweetShort === true);
@@ -272,7 +302,7 @@ export function arrangeDirections(
       : null;
     if (!pool) return spec;
     const slot = pool.shift();
-    return slot ? directed(spec, slot, false) : null;
+    return slot ? directed(spec, slot, false, sheAsked) : null;
   });
 
   // 不夠分：從最後面拿掉，最少留 3 張；還不夠時重複這一類的第一個走向。
@@ -295,7 +325,7 @@ export function arrangeDirections(
     const first = firstOf(base[i]);
     if (first) {
       repeated++;
-      kept.unshift(directed(base[i], first, true));
+      kept.unshift(directed(base[i], first, true, sheAsked));
     } else {
       kept.unshift(base[i]);
     }

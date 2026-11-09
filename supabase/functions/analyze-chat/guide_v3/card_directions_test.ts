@@ -4,6 +4,7 @@ import {
   DIRECTION_QUESTIONS,
   DIRECTION_REPEAT_NOTE,
   DIRECTION_TEXT,
+  DIRECTION_TEXT_ANSWER_FIRST,
 } from "./card_directions.ts";
 import { arrangeCards, assignAnswers, type CardSpec } from "./rules.ts";
 import { cardSpecLineTwoStage } from "./two_stage_prompts.ts";
@@ -45,6 +46,12 @@ const TWO_LINES: TwoStageTags["worthyLines"] = [
 ];
 const THREE_LINES: TwoStageTags["worthyLines"] = [
   ...TWO_LINES,
+  { line: 3, label: "宵夜", kind: "其他" },
+];
+/// 她最想聽他回的那句是在問他（第 2 則）。
+const ASK_LINES: TwoStageTags["worthyLines"] = [
+  { line: 2, label: "在哪", kind: "問他" },
+  { line: 1, label: "加班", kind: "其他" },
   { line: 3, label: "宵夜", kind: "其他" },
 ];
 const ONE_LINE: TwoStageTags["worthyLines"] = [
@@ -106,32 +113,75 @@ Deno.test("接另一則一句一張，各接不同的句子，不重複第一張
   assertEquals(lines.includes(specs[0].answer?.extra?.line), false);
 });
 
-Deno.test("她直接問他：第一張接住維持現況，不排兩個人（dir-r1）", () => {
+Deno.test("她直接問他：第一張不動，問下去先答再問，不排兩個人與停在這（dir-r1、dir-r2）", () => {
   const t = tags({ herMove: "問他意見" });
   const two = run(t);
-  assertEquals(shape(two.specs), [
-    "接住:-",
-    "帶張力:-",
-    "接住:問下去",
-    "接住:停在這",
-  ]);
-  assertEquals(two.stats?.dropped, 1);
-  assertEquals(shape(run(t, null, stage(THREE_LINES)).specs), [
+  assertEquals(shape(two.specs), ["接住:-", "帶張力:-", "接住:問下去"]);
+  assertEquals(two.stats?.dropped, 2);
+  assertEquals(two.specs[2].directionAnswerFirst, true);
+  const three = run(t, null, stage(THREE_LINES));
+  assertEquals(shape(three.specs), [
     "接住:-",
     "帶張力:-",
     "接住:問下去",
     "接住:接另一則",
-    "接住:停在這",
   ]);
+  assertEquals(three.stats?.dropped, 1);
   for (const herMove of ["問他的事", "認真問"] as const) {
+    const specs = run(tags({ herMove }), null, stage(THREE_LINES)).specs;
     assertEquals(
-      run(tags({ herMove }), null, stage(THREE_LINES)).specs.some((s) =>
-        s.direction === "兩個人"
-      ),
+      specs.some((s) => s.direction === "兩個人" || s.direction === "停在這"),
       false,
       herMove,
     );
   }
+});
+
+Deno.test("她最想聽他回的那句是在問他：就算讀局面判開窗或生活，也先答再問、不排停在這", () => {
+  const open = run(
+    tags({ herMove: "開窗", inviteReadiness: "她自己提見面" }),
+    "具體邀約",
+    stage(ASK_LINES),
+  ).specs;
+  assertEquals(shape(open), [
+    "推進:-",
+    "接住:問下去",
+    "接住:-",
+    "帶張力:-",
+    "接住:接另一則",
+  ]);
+  assertEquals(open[1].directionAnswerFirst, true);
+  const life = run(tags(), null, stage(ASK_LINES)).specs;
+  assertEquals(shape(life), [
+    "接住:-",
+    "帶張力:-",
+    "接住:問下去",
+    "接住:接另一則",
+  ]);
+  const line = cardSpecLineTwoStage(life[2], 3, HER);
+  assertEquals(
+    line.includes(`接下來：${DIRECTION_TEXT_ANSWER_FIRST}`),
+    true,
+    line,
+  );
+});
+
+Deno.test("她沒問他：問下去照報告原句，停在這照排", () => {
+  const { specs } = run(tags());
+  assertEquals(shape(specs), [
+    "接住:-",
+    "帶張力:-",
+    "接住:問下去",
+    "接住:兩個人",
+    "接住:停在這",
+  ]);
+  assertEquals(specs[2].directionAnswerFirst, undefined);
+  assertEquals(
+    cardSpecLineTwoStage(specs[2], 3, HER).includes(
+      `接下來：${DIRECTION_TEXT.問下去}`,
+    ),
+    true,
+  );
 });
 
 Deno.test("她調侃他：第一張不動，接著先停在這", () => {
