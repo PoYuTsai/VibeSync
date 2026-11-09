@@ -13,7 +13,14 @@ import {
   parseOptions,
   planRuns,
 } from "./run.ts";
-import { balancedFlips, BLIND_CASES, BLIND_SEED } from "./blind.ts";
+import {
+  balancedFlips,
+  BLIND_CASES,
+  BLIND_SEED,
+  BLIND_SEED_ROUND2,
+  firstRun,
+  parseSource,
+} from "./blind.ts";
 
 const pairJudge = (
   n: number,
@@ -155,4 +162,37 @@ Deno.test("盲選甲乙剛好一半一半，沒有長串同一邊", () => {
     longest = Math.max(longest, run);
   });
   assertEquals(longest <= 2, true);
+});
+
+Deno.test("第二次盲選換種子：仍然一半一半、沒有長串，排法跟第一次不同", () => {
+  const first = balancedFlips(BLIND_SEED, BLIND_CASES.length);
+  const second = balancedFlips(BLIND_SEED_ROUND2, BLIND_CASES.length);
+  assertEquals(second.filter(Boolean).length, BLIND_CASES.length / 2);
+  let longest = 0;
+  let run = 0;
+  second.forEach((flip, i) => {
+    run = i > 0 && flip === second[i - 1] ? run + 1 : 1;
+    longest = Math.max(longest, run);
+  });
+  assertEquals(longest <= 2, true);
+  assertEquals(first.join() === second.join(), false);
+});
+
+Deno.test("盲選來源：tag:臂 只取那一臂的第 1 次", () => {
+  assertEquals(parseSource("dir-r1:baseline"), {
+    tag: "dir-r1",
+    arm: "baseline",
+  });
+  assertEquals(parseSource("blind-r3"), { tag: "blind-r3" });
+  assertThrows(() => parseSource("dir-r1:"));
+  assertThrows(() => parseSource("a:b:c"));
+  const records = [
+    { arm: "baseline", caseId: "x", repeat: 2, cards: [] },
+    { arm: "directions", caseId: "x", repeat: 1, cards: [] },
+    { arm: "baseline", caseId: "x", repeat: 1, cards: [] },
+  ];
+  assertEquals(firstRun(records, "x", "baseline"), records[2]);
+  assertEquals(firstRun(records, "x", "directions"), records[1]);
+  assertEquals(firstRun(records, "x"), records[1]);
+  assertEquals(firstRun(records, "y", "baseline"), undefined);
 });
