@@ -1,6 +1,7 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1";
 import {
   CALIBRATION,
+  combineJudges,
   CORPUS_IDS,
   groupMetrics,
   judgeRequestBody,
@@ -14,42 +15,53 @@ import {
 } from "./run.ts";
 import { balancedFlips, BLIND_CASES, BLIND_SEED } from "./blind.ts";
 
-const judged = (moves: string[], stances = 0, wouldSend = true) =>
-  JSON.stringify({
-    cards: moves.map((move, i) => ({
+const pairJudge = (
+  n: number,
+  sameKeys: string[],
+  flags: { onTarget?: boolean; invents?: number[] } = {},
+) => {
+  const pairs = [];
+  for (let a = 1; a <= n; a++) {
+    for (let b = a + 1; b <= n; b++) {
+      pairs.push({ a, b, same: sameKeys.includes(`${a}-${b}`) });
+    }
+  }
+  return JSON.stringify({
+    pairs,
+    cards: Array.from({ length: n }, (_, i) => ({
       card: i + 1,
-      move,
-      answer: "",
-      onTarget: true,
-      natural: true,
-      wouldSend,
+      onTarget: flags.onTarget ?? true,
+      inventsHim: (flags.invents ?? []).includes(i + 1),
+      invitesOrPromises: false,
     })),
-    stances,
   });
+};
 
-Deno.test("不同選擇由程式數：動作幾種，加上多出來的答案", () => {
-  const same = ["約見面或敲定", "約見面或敲定", "開玩笑"];
-  assertEquals(parseJudge(judged(same), 3)?.distinct, 2);
+Deno.test("不同回法數：判成一樣的卡連起來之後有幾群", () => {
+  assertEquals(parseJudge(pairJudge(4, []), 4)?.distinct, 4);
+  assertEquals(parseJudge(pairJudge(4, ["1-2", "2-3"]), 4)?.distinct, 2);
   assertEquals(
-    parseJudge(judged(["回答或表態", "回答或表態", "回答或表態"], 2), 3)
-      ?.distinct,
+    parseJudge(pairJudge(5, ["1-2", "3-4", "4-5"]), 5)?.distinct,
     2,
-  );
-  assertEquals(
-    parseJudge(judged(["回答或表態", "開玩笑", "問她問題"], 9), 3)?.distinct,
-    3,
   );
 });
 
-Deno.test("評審要剛好每張一筆，動作要在清單裡", () => {
-  assertEquals(parseJudge(judged(["開玩笑", "開玩笑"]), 3), null);
-  assertEquals(parseJudge(judged(["亂寫", "開玩笑", "開玩笑"]), 3), null);
+Deno.test("評審少一對、多一張或格式不對就不算", () => {
+  const missing = JSON.parse(pairJudge(3, []));
+  missing.pairs.pop();
+  assertEquals(parseJudge(JSON.stringify(missing), 3), null);
+  assertEquals(parseJudge(pairJudge(3, []), 4), null);
   assertEquals(parseJudge("不是 JSON", 3), null);
 });
 
-Deno.test("品質護欄照張數算", () => {
-  const r = parseJudge(judged(["開玩笑", "收尾"], 0, false), 2);
-  assertEquals([r?.onTarget, r?.natural, r?.wouldSend], [2, 2, 0]);
+Deno.test("兩次評審：平均回法數、同意比例，護欄要兩次都判才算", () => {
+  const a = parseJudge(pairJudge(3, ["1-2"], { invents: [1, 2] }), 3);
+  const b = parseJudge(pairJudge(3, [], { invents: [2] }), 3);
+  const combined = combineJudges([a, b]);
+  assertEquals(combined?.distinct, 2.5);
+  assertEquals(Number(combined?.agreement.toFixed(2)), 0.67);
+  assertEquals(combined?.inventsHim, 1);
+  assertEquals(combineJudges([a, null]), null);
 });
 
 Deno.test("評審看不到卡的任務，也不會被要求填任務", () => {
@@ -96,6 +108,7 @@ Deno.test("跑法：每案每臂每次一筆", () => {
   const cases = loadCases([{ id: "extra", messages: [] }]);
   assertEquals(cases.length, CORPUS_IDS.length + 1);
   assertEquals(planRuns(cases, ["baseline"], 2).length, cases.length * 2);
+  assertEquals(parseOptions(["--tag=x"]).repeat, 3);
   assertThrows(() => loadCases([{ id: CORPUS_IDS[0], messages: [] }]));
 });
 
@@ -103,7 +116,10 @@ Deno.test("真跑少一個旗標就拒絕", () => {
   assertThrows(() => parseOptions(["--tag=x", "--run"]));
   assertThrows(() => parseOptions(["--tag=x", "--run", "--confirm-paid"]));
   assertThrows(() => parseOptions(["--tag=x", "--arms=nope"]));
-  assertEquals(parseOptions(["--tag=x", "--arms=routes"]).arms, ["routes"]);
+  assertEquals(
+    parseOptions(["--tag=x", "--arms=directions,directions_note"]).arms,
+    ["directions", "directions_note"],
+  );
   assertEquals(parseOptions(["--tag=x", "--rejudge=old"]).rejudge, "old");
   assertEquals(parseOptions(["--tag=x"]).run, false);
   assertEquals(

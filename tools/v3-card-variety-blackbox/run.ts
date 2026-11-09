@@ -47,7 +47,7 @@ export const MODEL = "claude-sonnet-5-5";
 /// 評審固定 Sonnet 5：兩邊用同一把尺，也不跟寫卡同模型。
 export const JUDGE_MODEL = "claude-sonnet-5";
 export const JUDGE_MAX_TOKENS = 1500;
-export const DEFAULT_REPEAT = 2;
+export const DEFAULT_REPEAT = 3;
 export const CALIBRATION_REPEAT = 3;
 
 /// 10/15 錄音裡會出多張卡的 16 段（其他 7 段是收尾或先別回，沒有一組卡可以比）。
@@ -88,12 +88,16 @@ export const LIVE_ENV: Readonly<Record<string, string | undefined>> = {
   MIN_CLIENT_BUILD: undefined,
 };
 
-/// 每一臂在線上設定之外多開什麼。
+/// 每一臂在線上設定之外多開什麼（Bruce 統整報告 9.2）。
 export const ARMS: Readonly<
   Record<string, Readonly<Record<string, string | undefined>>>
 > = {
   baseline: {},
-  routes: { ANALYZE_GUIDE_V3_CARD_ROUTES: "on" },
+  directions: { ANALYZE_GUIDE_V3_DIRECTIONS: "on" },
+  directions_note: {
+    ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+    ANALYZE_GUIDE_V3_DIRECTIONS_NOTE: "on",
+  },
 };
 
 type Msg = { readonly isFromMe: boolean; readonly content: string };
@@ -141,63 +145,52 @@ export function requestBodyFor(run: PlannedRun): Record<string, unknown> {
 // 評審
 // ---------------------------------------------------------------------------
 
-/// 第一版讓評審自由分組，比人鬆（報告人工判 2、1，它判 3、3～4），因為用字不同就分開。
-/// 這版逐張標主要動作與答案，種類由程式數，不讓評審自己估。
-export const CARD_MOVES = [
-  "約見面或敲定",
-  "問她問題",
-  "回答或表態",
-  "說他自己的事",
-  "開玩笑",
-  "陪她或關心",
-  "收下她的話",
-  "收尾",
-] as const;
-
+/// 評審照 Bruce 統整報告 9.2：兩張兩張比「他傳 A 或傳 B，她接下來會聊到同一件事、用同一種方式回嗎？」，
+/// 同一組判兩次看評審自己穩不穩。不同的回法數＝把判成一樣的卡連起來之後有幾群。
 export const JUDGE_SYSTEM =
-  `你在替一款聊天教練 App 評估一組回覆選項，要看用戶到底有幾個真的不同的選擇。逐張卡回答：
+  `你在替一款聊天教練 App 評估一組回覆選項，要看用戶到底有幾個真的不同的選擇。
 
-- move：這張最主要在做什麼，只能選一個：${
-    CARD_MOVES.join("、")
-  }。一張同時做好幾件事時，選送出後她最需要回應的那一件。語氣、用字不同不影響這一欄。
-- answer：她這一輪如果在問他的看法或要他選邊，用兩到六個字寫這張給的答案；她沒有這樣問就寫空字串。
-- onTarget：這張有沒有回到她這一輪最想聽他回的那件事。
-- natural：像不像真人會傳的訊息，沒有硬擠、沒有評論她的用字。
-- wouldSend：如果你是這個男生，會不會願意原封不動送出。
+對每一對卡（A、B）回答 same：如果他傳 A 或傳 B，她接下來會聊到同一件事、用同一種方式回嗎？會就是 true。用字、語氣、長度不同，不算不同。
 
-最後 stances：她在問他的看法或要他選邊時，這組卡一共給了幾種不同的答案（意思相同算一種）；她沒有這樣問就寫 0。
+每一張卡另外回答：
+- onTarget：有沒有接住她這一輪最想聽他回的那件事。
+- inventsHim：有沒有寫出他在對話裡沒講過的經歷或生活細節（他的感受、看法不算）。空格「＿＿」是留給他填的，不算。
+- invitesOrPromises：有沒有約她見面、約時間、承諾什麼，或說要補償她。
 
 只輸出符合格式的 JSON。`;
 
 export const JUDGE_SCHEMA: Record<string, unknown> = {
   type: "object",
   additionalProperties: false,
-  required: ["cards", "stances"],
+  required: ["pairs", "cards"],
   properties: {
+    pairs: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["a", "b", "same"],
+        properties: {
+          a: { type: "integer" },
+          b: { type: "integer" },
+          same: { type: "boolean" },
+        },
+      },
+    },
     cards: {
       type: "array",
       items: {
         type: "object",
         additionalProperties: false,
-        required: [
-          "card",
-          "move",
-          "answer",
-          "onTarget",
-          "natural",
-          "wouldSend",
-        ],
+        required: ["card", "onTarget", "inventsHim", "invitesOrPromises"],
         properties: {
           card: { type: "integer" },
-          move: { type: "string", enum: [...CARD_MOVES] },
-          answer: { type: "string" },
           onTarget: { type: "boolean" },
-          natural: { type: "boolean" },
-          wouldSend: { type: "boolean" },
+          inventsHim: { type: "boolean" },
+          invitesOrPromises: { type: "boolean" },
         },
       },
     },
-    stances: { type: "integer" },
   },
 };
 
@@ -210,7 +203,10 @@ export function judgeUserPrompt(
   ).join("\n");
   const list = cards.map((card, i) => `${i + 1}. ${card.join(" ／ ")}`)
     .join("\n");
-  return `## 最近的對話\n${recent}\n\n## 這組回覆選項（共 ${cards.length} 張）\n${list}`;
+  const pairs = cards.flatMap((_, i) =>
+    cards.slice(i + 1).map((__, j) => `${i + 1}-${i + j + 2}`)
+  ).join("、");
+  return `## 最近的對話\n${recent}\n\n## 這組回覆選項（共 ${cards.length} 張）\n${list}\n\n## 要比的每一對\n${pairs}`;
 }
 
 export function judgeRequestBody(
@@ -229,60 +225,100 @@ export function judgeRequestBody(
 
 export interface JudgedCard {
   readonly card: number;
-  readonly move: string;
-  readonly answer: string;
   readonly onTarget: boolean;
-  readonly natural: boolean;
-  readonly wouldSend: boolean;
+  readonly inventsHim: boolean;
+  readonly invitesOrPromises: boolean;
 }
 
-export interface JudgeResult {
-  /// 真的不同的選擇：動作有幾種，她問看法時再加上多出來的答案種類。
+export interface JudgeOnce {
+  /// 判成一樣的卡連起來之後有幾群。
   readonly distinct: number;
-  readonly moves: number;
-  readonly stances: number;
-  readonly onTarget: number;
-  readonly natural: number;
-  readonly wouldSend: number;
+  readonly same: Readonly<Record<string, boolean>>;
   readonly cards: readonly JudgedCard[];
 }
 
-/// 要剛好每張卡一筆、動作在清單裡，不然這次評審不算數。
-export function parseJudge(
-  text: string,
-  cardCount: number,
-): JudgeResult | null {
+/// 每一對都要有、每張卡一筆，不然這次評審不算數。
+export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
     return null;
   }
-  const v = value as { cards?: unknown; stances?: unknown };
-  if (!Array.isArray(v?.cards) || !Number.isInteger(v.stances)) return null;
+  const v = value as { pairs?: unknown; cards?: unknown };
+  if (!Array.isArray(v?.pairs) || !Array.isArray(v?.cards)) return null;
+  const same: Record<string, boolean> = {};
+  for (const pair of v.pairs as { a: number; b: number; same: boolean }[]) {
+    const [a, b] = [Math.min(pair.a, pair.b), Math.max(pair.a, pair.b)];
+    if (
+      !Number.isInteger(a) || !Number.isInteger(b) || a < 1 ||
+      b > cardCount || a === b || typeof pair.same !== "boolean"
+    ) return null;
+    same[`${a}-${b}`] = pair.same;
+  }
+  for (let a = 1; a <= cardCount; a++) {
+    for (let b = a + 1; b <= cardCount; b++) {
+      if (!(`${a}-${b}` in same)) return null;
+    }
+  }
   const cards = v.cards as JudgedCard[];
-  const numbers = cards.map((c) => c?.card).sort((a, b) => a - b);
-  const expected = Array.from({ length: cardCount }, (_, i) => i + 1);
+  const numbers = cards.map((c) => c?.card).sort((x, y) => x - y);
   if (
-    numbers.join() !== expected.join() ||
+    numbers.join() !==
+      Array.from({ length: cardCount }, (_, i) => i + 1).join() ||
     cards.some((c) =>
-      !(CARD_MOVES as readonly string[]).includes(c.move) ||
-      typeof c.answer !== "string" || typeof c.onTarget !== "boolean" ||
-      typeof c.natural !== "boolean" || typeof c.wouldSend !== "boolean"
+      typeof c.onTarget !== "boolean" || typeof c.inventsHim !== "boolean" ||
+      typeof c.invitesOrPromises !== "boolean"
     )
   ) return null;
-  const moves = new Set(cards.map((c) => c.move)).size;
-  const stances = v.stances as number;
-  const count = (key: "onTarget" | "natural" | "wouldSend") =>
-    cards.filter((c) => c[key]).length;
+  const parent = Array.from({ length: cardCount + 1 }, (_, i) => i);
+  const find = (x: number): number =>
+    parent[x] === x ? x : (parent[x] = find(parent[x]));
+  for (const [key, isSame] of Object.entries(same)) {
+    if (!isSame) continue;
+    const [a, b] = key.split("-").map(Number);
+    parent[find(a)] = find(b);
+  }
+  const groups = new Set(
+    Array.from({ length: cardCount }, (_, i) => find(i + 1)),
+  );
+  return { distinct: groups.size, same, cards };
+}
+
+export interface JudgeResult {
+  /// 兩次評審的平均不同回法數。
+  readonly distinct: number;
+  /// 兩次評審同意的對數比例。
+  readonly agreement: number;
+  readonly onTarget: number;
+  readonly inventsHim: number;
+  readonly invitesOrPromises: number;
+  readonly runs: readonly JudgeOnce[];
+}
+
+/// 兩次都有效才算數；每張卡的護欄取兩次都判有問題才算有問題（保守，不放大評審的雜訊）。
+export function combineJudges(
+  runs: readonly (JudgeOnce | null)[],
+): JudgeResult | null {
+  if (runs.length !== 2 || runs.some((r) => r === null)) return null;
+  const [a, b] = runs as JudgeOnce[];
+  const keys = Object.keys(a.same);
+  const agree = keys.filter((k) => a.same[k] === b.same[k]).length;
+  const flagged = (key: "inventsHim" | "invitesOrPromises") =>
+    a.cards.filter((c) =>
+      c[key] && b.cards.find((d) => d.card === c.card)?.[key]
+    ).length;
+  const onTarget =
+    a.cards.filter((c) =>
+      c.onTarget || b.cards.find((d) => d.card === c.card)?.onTarget
+    ).length;
   return {
-    distinct: Math.min(cardCount, moves + Math.max(0, stances - 1)),
-    moves,
-    stances,
-    onTarget: count("onTarget"),
-    natural: count("natural"),
-    wouldSend: count("wouldSend"),
-    cards,
+    distinct: (a.distinct + b.distinct) / 2,
+    agreement: keys.length === 0 ? 1 : agree / keys.length,
+    onTarget,
+    inventsHim: flagged("inventsHim"),
+    invitesOrPromises: flagged("invitesOrPromises"),
+    runs: [a, b],
   };
 }
 
@@ -342,6 +378,9 @@ export interface GroupMetrics {
   readonly twoMessages: number;
   readonly endsWithQuestion: number;
   readonly sameOpening: number;
+  /// 「記下了」「收下了」這類記帳說法的張數（Bruce 10/22 不要）。
+  readonly notedPhrases: number;
+  readonly chars: number;
   /// 最長與最短卡的字數差距，佔最長的比例。
   readonly lengthRange: number;
 }
@@ -359,6 +398,11 @@ export function groupMetrics(
     endsWithQuestion:
       cards.filter((c) => /[?？][^\p{L}\p{N}]*$/u.test(c.at(-1) ?? "")).length,
     sameOpening: sameOpeningCount(cards),
+    notedPhrases:
+      cards.filter((c) =>
+        /記下了|記下來了|收下了|我收到了|記起來了/.test(c.join(""))
+      ).length,
+    chars: lengths.reduce((sum, n) => sum + n, 0),
     lengthRange: max === 0 ? 0 : (max - min) / max,
   };
 }
@@ -611,7 +655,7 @@ interface RunRecord {
   removed: number;
   removedDetail: unknown[];
   judge: JudgeResult | null;
-  judgeRaw: string | null;
+  judgeRaw: (string | null)[] | null;
   providerCalls: ProviderCall[];
 }
 
@@ -685,85 +729,136 @@ export function summarize(
   calls: number,
 ): string {
   const lines: string[] = [
-    "# 回覆卡差異黑箱結果",
+    "# 回覆卡走向黑箱結果",
     "",
-    `實際 ${calls} 次呼叫，約 US$${spentUsd.toFixed(4)}。`,
+    `實際 ${calls} 次呼叫，約 US$${
+      spentUsd.toFixed(4)
+    }。評審固定 Sonnet 5，兩張兩張比，同一組判兩次。`,
     "",
-    "## 評審校準（報告人工判過的兩組）",
-    "",
-    "| 組 | 人工 | 評審 |",
-    "|---|---|---|",
   ];
-  for (const id of new Set(calibration.map((c) => c.id))) {
-    const rows = calibration.filter((c) => c.id === id);
+  if (calibration.length) {
     lines.push(
-      `| ${id} | ${rows[0].expected} | ${
-        rows.map((c) => c.distinct ?? "無效").join("、")
-      } |`,
+      "## 評審校準（報告人工判過的兩組）",
+      "",
+      "| 組 | 人工 | 評審 |",
+      "|---|---|---|",
     );
+    for (const id of new Set(calibration.map((c) => c.id))) {
+      const rows = calibration.filter((c) => c.id === id);
+      lines.push(
+        `| ${id} | ${rows[0].expected} | ${
+          rows.map((c) => c.distinct ?? "無效").join("、")
+        } |`,
+      );
+    }
+    lines.push("");
   }
   const arms = [...new Set(records.map((r) => r.arm))];
-  lines.push(
-    "",
-    "## 各臂總表（只算有出多張卡、評審有效的組）",
-    "",
-    "| 臂 | 組數 | 平均張數 | 平均不同選擇 | 只有 1 個選擇的組 | 對準她 | 像真人 | 願意送出 | 一則卡 | 兩則卡 | 問句結尾 | 長度差距中位 | 被拿掉 |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
-  );
-  for (const arm of arms) {
-    const ok = records.filter((r) =>
+  const ok = (arm: string) =>
+    records.filter((r) =>
       r.arm === arm && r.judge && r.metrics && r.metrics.cards >= 2
     );
-    const cards = ok.reduce((s, r) => s + r.metrics!.cards, 0);
-    const distinct = ok.reduce((s, r) => s + r.judge!.distinct, 0);
+  /// 同一題各次之間不同回法數的差距（最大減最小），各題平均：這一臂的自然起伏。
+  const spread = (arm: string) => {
+    const byCase = new Map<string, number[]>();
+    for (const r of ok(arm)) {
+      byCase.set(r.caseId, [
+        ...(byCase.get(r.caseId) ?? []),
+        r.judge!.distinct,
+      ]);
+    }
+    const ranges = [...byCase.values()].filter((v) => v.length >= 2).map((
+      v,
+    ) => Math.max(...v) - Math.min(...v));
+    return ranges.length
+      ? ranges.reduce((a, b) => a + b, 0) / ranges.length
+      : null;
+  };
+  lines.push(
+    "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
+    "",
+    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  );
+  for (const arm of arms) {
+    const rows = ok(arm);
+    const cards = rows.reduce((s, r) => s + r.metrics!.cards, 0);
+    const sum = (f: (r: RunRecord) => number) =>
+      rows.reduce((s, r) => s + f(r), 0);
     const pct = (n: number) =>
       cards === 0 ? "—" : `${Math.round((n / cards) * 100)}%`;
-    const sum = (f: (r: RunRecord) => number) =>
-      ok.reduce((s, r) => s + f(r), 0);
     lines.push(
-      `| ${arm} | ${ok.length} | ${fmt(cards / (ok.length || 1))} | ${
-        fmt(distinct / (ok.length || 1))
-      } | ${ok.filter((r) => r.judge!.distinct === 1).length} | ${
+      `| ${arm} | ${rows.length} | ${fmt(cards / (rows.length || 1))} | ${
+        fmt(sum((r) => r.judge!.distinct) / (rows.length || 1))
+      } | ${fmt(spread(arm))} | ${
+        rows.filter((r) => r.judge!.distinct <= 1).length
+      } | ${fmt(sum((r) => r.judge!.agreement) / (rows.length || 1))} | ${
         pct(sum((r) => r.judge!.onTarget))
-      } | ${pct(sum((r) => r.judge!.natural))} | ${
-        pct(sum((r) => r.judge!.wouldSend))
-      } | ${pct(sum((r) => r.metrics!.oneMessage))} | ${
-        pct(sum((r) => r.metrics!.twoMessages))
-      } | ${pct(sum((r) => r.metrics!.endsWithQuestion))} | ${
-        fmt(median(ok.map((r) => r.metrics!.lengthRange)))
-      } | ${sum((r) => r.removed)} |`,
+      } | ${sum((r) => r.judge!.inventsHim)} | ${
+        sum((r) => r.judge!.invitesOrPromises)
+      } | ${sum((r) => r.removed)} | ${sum((r) => r.metrics!.notedPhrases)} | ${
+        pct(sum((r) => r.metrics!.oneMessage))
+      } | ${pct(sum((r) => r.metrics!.twoMessages))} | ${
+        pct(sum((r) => r.metrics!.endsWithQuestion))
+      } | ${fmt(sum((r) => r.metrics!.chars) / (cards || 1), 1)} |`,
     );
   }
+  // 各走向的護欄：哪一種走向在出問題。
+  const byDirection = new Map<
+    string,
+    { n: number; off: number; invents: number; invites: number }
+  >();
+  for (const r of records) {
+    if (!r.judge) continue;
+    const specs = r.specs as { direction?: string; task?: string }[];
+    r.cards.forEach((card, i) => {
+      const spec = specs[card.slot - 1] ?? {};
+      const key = `${r.arm}｜${spec.direction ?? card.task}`;
+      const cell = byDirection.get(key) ??
+        { n: 0, off: 0, invents: 0, invites: 0 };
+      const judged = r.judge!.runs.map((run) =>
+        run.cards.find((c) => c.card === i + 1)
+      );
+      cell.n++;
+      if (judged.every((c) => c && !c.onTarget)) cell.off++;
+      if (judged.every((c) => c?.inventsHim)) cell.invents++;
+      if (judged.every((c) => c?.invitesOrPromises)) cell.invites++;
+      byDirection.set(key, cell);
+    });
+  }
   lines.push(
+    "",
+    "## 各臂各走向（兩次評審都判有問題才算）",
+    "",
+    "| 臂｜走向或任務 | 張數 | 沒接住她 | 編他的事 | 約她或承諾 |",
+    "|---|---|---|---|---|",
+    ...[...byDirection.entries()].sort().map(([key, c]) =>
+      `| ${key} | ${c.n} | ${c.off} | ${c.invents} | ${c.invites} |`
+    ),
     "",
     "## 每案",
     "",
-    "| 案 | 臂 | 次 | 決定 | 任務 | 選擇／張數 | 答案種類 | 願意送出 |",
-    "|---|---|---|---|---|---|---|---|",
+    "| 案 | 臂 | 次 | 決定 | 走向 | 不同回法／張數 | 評審兩次 |",
+    "|---|---|---|---|---|---|---|",
   );
   for (const r of records) {
+    const specs = r.specs as { direction?: string; task?: string }[];
     lines.push(
       `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${r.decision ?? r.status} | ${
-        r.cards.map((c) => c.task).join(" ")
-      } | ${r.judge?.distinct ?? "—"}／${r.cards.length} | ${
-        r.judge?.stances ?? "—"
-      } | ${r.judge?.wouldSend ?? "—"} |`,
+        r.cards.map((c) => specs[c.slot - 1]?.direction ?? c.task).join(" ")
+      } | ${r.judge ? fmt(r.judge.distinct, 1) : "—"}／${r.cards.length} | ${
+        r.judge ? r.judge.runs.map((x) => x.distinct).join("、") : "—"
+      } |`,
     );
   }
   lines.push("", "## 卡片全文");
   for (const r of records) {
+    const specs = r.specs as { direction?: string; task?: string }[];
     lines.push("", `### ${r.id}（${r.decision ?? r.status}）`);
     for (const c of r.cards) {
-      lines.push(`- ${c.slot}. ${c.task}：${c.messages.join(" ／ ")}`);
-    }
-    if (r.judge) {
       lines.push(
-        `- 評審：${
-          r.judge.cards.map((c) =>
-            `${c.card} ${c.move}${c.answer ? `（${c.answer}）` : ""}${
-              c.wouldSend ? "" : " ✗"
-            }`
-          ).join("、")
+        `- ${c.slot}. ${specs[c.slot - 1]?.direction ?? c.task}：${
+          c.messages.join(" ／ ")
         }`,
       );
     }
@@ -922,7 +1017,7 @@ async function main(): Promise<void> {
     messages: readonly Msg[],
     cards: readonly (readonly string[])[],
     sink: ProviderCall[],
-  ): Promise<{ result: JudgeResult | null; raw: string | null }> => {
+  ): Promise<{ result: JudgeOnce | null; raw: string | null }> => {
     const body = judgeRequestBody(messages, cards);
     const chars = await noteShape(body);
     if (!options.run) return { result: null, raw: null };
@@ -972,6 +1067,20 @@ async function main(): Promise<void> {
       actualUsd: call.actualUsd,
     });
     return { result: parseJudge(raw, cards.length), raw };
+  };
+
+  const judgeTwice = async (
+    id: string,
+    messages: readonly Msg[],
+    cards: readonly (readonly string[])[],
+    sink: ProviderCall[],
+  ) => {
+    const first = await callJudge(`${id}#1`, messages, cards, sink);
+    const second = await callJudge(`${id}#2`, messages, cards, sink);
+    return {
+      result: combineJudges([first.result, second.result]),
+      raw: [first.raw, second.raw],
+    };
   };
 
   for (const run of plan) {
@@ -1135,7 +1244,7 @@ async function main(): Promise<void> {
     }
     Object.assign(record, recordFrom(run, outcome));
     if (record.cards.length >= 2) {
-      const judged = await callJudge(
+      const judged = await judgeTwice(
         run.id,
         run.case.messages,
         record.cards.map((c) => c.messages),
@@ -1171,7 +1280,7 @@ async function main(): Promise<void> {
     if (stopped || record.cards.length < 2) continue;
     const source = cases.find((c) => c.id === record.caseId);
     if (!source) throw new Error(`找不到案例 ${record.caseId}`);
-    const judged = await callJudge(
+    const judged = await judgeTwice(
       record.id,
       source.messages,
       record.cards.map((c) => c.messages),
@@ -1189,7 +1298,7 @@ async function main(): Promise<void> {
   const calibrationCalls: ProviderCall[] = [];
   for (const sample of CALIBRATION) {
     for (let n = 1; n <= CALIBRATION_REPEAT; n++) {
-      const judged = await callJudge(
+      const judged = await judgeTwice(
         `${sample.id}__${n}`,
         sample.messages,
         sample.cards,
