@@ -3,6 +3,7 @@ import {
   CALIBRATION,
   combineJudges,
   CORPUS_IDS,
+  dryRunSelection,
   groupMetrics,
   judgeRequestBody,
   judgeUserPrompt,
@@ -129,15 +130,38 @@ Deno.test("真跑少一個旗標就拒絕", () => {
   );
   assertEquals(parseOptions(["--tag=x", "--rejudge=old"]).rejudge, "old");
   assertEquals(parseOptions(["--tag=x"]).run, false);
+  const paid = [
+    "--tag=x",
+    "--run",
+    "--confirm-paid",
+    "--max-calls=10",
+    "--budget-usd=2",
+  ];
   assertEquals(
-    parseOptions([
-      "--tag=x",
-      "--run",
-      "--confirm-paid",
-      "--max-calls=10",
-      "--budget-usd=2",
-    ]).run,
+    parseOptions([...paid, "--arms=baseline", "--repeat=1"]).run,
     true,
+  );
+  // dir-r1 漏了 --arms 只跑到一臂：真跑分析要明寫臂與次數。
+  assertThrows(() => parseOptions(paid));
+  assertThrows(() => parseOptions([...paid, "--repeat=3"]));
+  assertThrows(() => parseOptions([...paid, "--arms=baseline"]));
+  assertEquals(parseOptions([...paid, "--rejudge=old"]).run, true);
+});
+
+Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => {
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--arms=directions,directions_note"]),
+    ),
+    "--arms=directions,directions_note --repeat=3",
+  );
+  assertEquals(
+    dryRunSelection(parseOptions(["--tag=x", "--repeat=1", "--only=a,b"])),
+    "--arms=baseline --repeat=1 --only=a,b",
+  );
+  assertEquals(
+    dryRunSelection(parseOptions(["--tag=x", "--rejudge=old"])),
+    "--rejudge=old",
   );
 });
 

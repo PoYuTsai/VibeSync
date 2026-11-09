@@ -491,6 +491,16 @@ export function parseOptions(args: readonly string[]): Options {
       "真跑必須同時帶 --run --confirm-paid --max-calls=<上限> --budget-usd=<上限>（Eric 當次說「跑」才可以）",
     );
   }
+  // 2026-11-09 dir-r1：乾跑帶了三臂，真跑漏了 --arms，只跑到預設的現況一臂。
+  // 真跑分析時臂與次數都要明寫，跟乾跑印的那一行一致。
+  if (
+    run && !values.has("rejudge") &&
+    (!values.has("arms") || !values.has("repeat"))
+  ) {
+    throw new Error(
+      "真跑要明寫 --arms 與 --repeat：整行複製乾跑印的指令，免得只跑到預設的一臂",
+    );
+  }
   return {
     tag,
     arms,
@@ -502,6 +512,18 @@ export function parseOptions(args: readonly string[]): Options {
     rejudge: values.get("rejudge") ?? null,
     verbose: flags.has("verbose"),
   };
+}
+
+/// 乾跑印的真跑指令要帶上這次選的臂、次數與案例，整行複製才會跑同一份計畫。
+export function dryRunSelection(
+  options: Pick<Options, "arms" | "repeat" | "only" | "rejudge">,
+): string {
+  if (options.rejudge) return `--rejudge=${options.rejudge}`;
+  return [
+    `--arms=${options.arms.join(",")}`,
+    `--repeat=${options.repeat}`,
+    ...(options.only ? [`--only=${options.only.join(",")}`] : []),
+  ].join(" ");
 }
 
 export function loadCases(
@@ -1366,7 +1388,9 @@ async function main(): Promise<void> {
           estimate.upperBoundUsd.toFixed(2)
         }。建議 --budget-usd=${estimate.suggestedBudgetUsd}。`,
         "真跑（要 Eric 當次說「跑」）：",
-        `deno run --no-prompt --allow-read --allow-env --allow-run=git --allow-write=tools/v3-card-variety-blackbox/out --allow-net=api.anthropic.com tools/v3-card-variety-blackbox/run.ts --tag=<tag> --run --confirm-paid --max-calls=${callShapes.length} --budget-usd=${estimate.suggestedBudgetUsd}`,
+        `deno run --no-prompt --allow-read --allow-env --allow-run=git --allow-write=tools/v3-card-variety-blackbox/out --allow-net=api.anthropic.com tools/v3-card-variety-blackbox/run.ts --tag=<tag> ${
+          dryRunSelection(options)
+        } --run --confirm-paid --max-calls=${callShapes.length} --budget-usd=${estimate.suggestedBudgetUsd}`,
       ].join("\n"),
     );
     if (problems.length) Deno.exitCode = 1;
