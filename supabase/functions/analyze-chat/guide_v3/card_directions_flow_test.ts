@@ -41,12 +41,15 @@ Deno.test("開關沒開：寫卡看不到接下來", async () => {
   assertEquals(out.requests.write.user.includes(DIRECTIONS_CARDS_NOTE), false);
 });
 
-Deno.test("開關開：每張接住都有接下來，切入點那句不見，說明拿到走向", async () => {
+Deno.test("開關開：第一張接住維持現況，其他接住都有接下來，切入點那句不見，說明拿到走向", async () => {
   const out = await run({ directions: true });
   const user = out.requests.write.user;
   const lines = user.split("\n").filter((l) => /^\d+\. 任務：接住/.test(l));
-  assert(lines.length >= 1, user);
-  for (const line of lines) assert(line.includes("接下來："), line);
+  assert(lines.length >= 2, user);
+  assertEquals(lines[0].includes("接下來："), false, lines[0]);
+  for (const line of lines.slice(1)) assert(line.includes("接下來："), line);
+  // 這組她問他意見：不排兩個人（dir-r1）。
+  assertEquals(user.includes(DIRECTION_TEXT.兩個人), false);
   assertEquals(user.includes("切入點要跟前面同規格的卡不同"), false);
   assertEquals(user.includes(DIRECTIONS_CARDS_NOTE), false);
   assert(out.requests.explain.user.includes("這張往哪聊："));

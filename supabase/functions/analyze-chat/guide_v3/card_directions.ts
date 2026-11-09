@@ -6,6 +6,12 @@
 // 走向只看這次有沒有素材才排，不抽籤；不夠分就從最後面的接住卡拿掉，最少留 3 張。
 // 推進、收、帶張力、她開心分享的那張共鳴、甜話短回那張都有自己的方向，不動。
 // 條件全部用讀局面現有的標記判斷，讀局面不加欄位。
+//
+// 2026-11-09 付費比較（dir-r1）後兩處跟報告預設不同（Eric「改完就跑」）：
+// - 第一張接住維持現況的寫法、不給走向。報告排「說他的」是因為它最接近今天的接住、第一張
+//  （App 的 AI 推薦）變動最小；實測她問他時「說他的」常只講感受不回答（15/36 沒接住），
+//   第一張沒接住 8/63 → 14/63。A5 接住本來就是往上加他的反應或看法，所以先後裡不再排說他的。
+// - 她直接問他時不排「兩個人」：實測 16 張 9 張沒接住、6 張寫成約她，全在她問他的題目。
 
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -13,6 +19,7 @@ import {
   assignAnswers,
   type CardDirection,
   type CardSpec,
+  herAskedHimDirectly,
   type PushAction,
 } from "./rules.ts";
 
@@ -107,22 +114,20 @@ type Tags = Pick<
   | "matchedEntries"
 >;
 
-/// 接住卡的走向先後（報告 6.4）。
+/// 第二張起的接住卡的走向先後（報告 6.4 拿掉「說他的」：第一張接住維持現況，就是他的反應或看法）。
 function acceptOrder(tags: Tags, hasPush: boolean): CardDirection[] {
-  if (tags.drunkOrLateNight) return ["說他的", "停在這"];
-  if (tags.herMove === "煞車") return ["停在這", "說他的"];
-  if (tags.light === "red") return ["說他的", "接另一則"];
-  if (tags.light === "yellow") {
-    return ["說他的", "接另一則", "問下去", "停在這"];
-  }
-  if (tags.herMove === "大笑收尾") return ["說他的", "接另一則", "兩個人"];
+  if (tags.drunkOrLateNight) return ["停在這"];
+  if (tags.herMove === "煞車") return ["停在這"];
+  if (tags.light === "red") return ["接另一則"];
+  if (tags.light === "yellow") return ["接另一則", "問下去", "停在這"];
+  if (tags.herMove === "大笑收尾") return ["接另一則", "兩個人"];
   if (tags.herMove === "開窗" || hasPush) {
-    return ["說他的", "問下去", "接另一則", "停在這"];
+    return ["問下去", "接另一則", "停在這"];
   }
   if (tags.herMove === "調侃" || tags.herMove === "試探") {
-    return ["說他的", "停在這", "問下去", "接另一則", "兩個人"];
+    return ["停在這", "問下去", "接另一則", "兩個人"];
   }
-  return ["說他的", "問下去", "接另一則", "兩個人", "停在這"];
+  return ["問下去", "接另一則", "兩個人", "停在這"];
 }
 
 function warmOrder(tags: Tags): CardDirection[] {
@@ -146,18 +151,20 @@ function allowed(
     const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
     return tags.light === "green" && tags.replyWillingness === "high" &&
       !group.hasPush && !tags.retreating && !tags.risk && !tags.herMoodBad &&
-      !tags.drunkOrLateNight &&
+      !tags.drunkOrLateNight && !herAskedHimDirectly(tags) &&
       !NO_TWO_PEOPLE_ENTRIES.some((id) => matched.has(id));
   }
   return true;
 }
 
 /// 她這一輪除了每張先回的那句，還有哪些有字、值得接的句子（照 assignAnswers 的先後）。
+/// taken 是第一張接住（維持現況）已經順帶的那句，不再另外排一張接它。
 function otherLines(
   twoStage: TwoStageTags,
   herLatest: readonly string[],
+  taken?: number,
 ): AnswerLine[] {
-  const seen = new Set<number>();
+  const seen = new Set<number>(taken === undefined ? [] : [taken]);
   const out: AnswerLine[] = [];
   for (
     const answer of assignAnswers(
@@ -234,23 +241,30 @@ export function arrangeDirections(
     base.filter((spec) => spec.task === "共鳴" && spec.note !== "happy_share")
       .length;
 
+  const isAcceptTarget = (spec: CardSpec) =>
+    spec.task === "接住" && (allSweet || spec.sweetShort !== true);
+  // 第一張接住（D6 從推進改來的那張不算）維持現況、不給走向。她只傳了甜話時照 D5，三張都分。
+  const keepIndex = allSweet ? -1 : specs.findIndex(isAcceptTarget);
+  const firstAccept = keepIndex >= 0 ? base[keepIndex] : undefined;
+
   // 她只傳了那句甜話：3 張短回也分走向，每張仍然只短短回一句（D5）。
   const acceptSlots = allSweet
     ? expand(["停在這", "說他的", "兩個人"], [], ok)
     : expand(
       acceptOrder(tags, hasPush),
       // 甜話短回時其他卡本來就回她別的句子，不再展開接另一則。
-      someSweet ? [] : otherLines(twoStage, herLatest),
+      someSweet
+        ? []
+        : otherLines(twoStage, herLatest, firstAccept?.answer?.extra?.line),
       ok,
     );
   const warmSlots = warmTargets >= 2 ? expand(warmOrder(tags), [], ok) : [];
-  const isAcceptTarget = (spec: CardSpec) =>
-    spec.task === "接住" && (allSweet || spec.sweetShort !== true);
   const isWarmTarget = (spec: CardSpec) =>
     warmTargets >= 2 && spec.task === "共鳴" && spec.note !== "happy_share";
 
   const pools = { accept: [...acceptSlots], warm: [...warmSlots] };
-  const placed = base.map((spec): CardSpec | null => {
+  const placed = base.map((spec, i): CardSpec | null => {
+    if (i === keepIndex) return spec;
     const pool = isAcceptTarget(spec)
       ? pools.accept
       : isWarmTarget(spec)

@@ -147,6 +147,15 @@ function matchedSet(tags: Pick<ReadTags, "matchedEntries">): Set<string> {
   return new Set(tags.matchedEntries.map((m) => m.trim()));
 }
 
+/// v3.3：她直接問他（問他的事、問他意見、認真問，或標到她直接問的條目）。
+export function herAskedHimDirectly(
+  tags: Pick<ReadTags, "herMove" | "matchedEntries">,
+): boolean {
+  const matched = matchedSet(tags);
+  return DIRECT_QUESTION_MOVES.includes(tags.herMove) ||
+    ENTRY_PRIORITY[1].some((id) => matched.has(id));
+}
+
 /// C3 邀約動作（簡化）。C2 的天數與次數要等紀錄接進分析，在那之前照預設：婉拒過、猶豫都先不推進。
 export function decidePush(
   turns: readonly Turn[],
@@ -395,8 +404,7 @@ export function arrangeCards(
     noTension && t === "帶張力" ? "接住" : t
   );
   // v3.3：她直接問他（問他的事、問他意見、認真問，或標到她直接問的條目）時，第一張排接住。
-  const directQuestion = DIRECT_QUESTION_MOVES.includes(tags.herMove) ||
-    ENTRY_PRIORITY[1].some((id) => matched.has(id));
+  const directQuestion = herAskedHimDirectly(tags);
   if (directQuestion && push !== "換地方" && tasks[0] === "推進") {
     const firstAccept = tasks.indexOf("接住");
     if (firstAccept > 0) {

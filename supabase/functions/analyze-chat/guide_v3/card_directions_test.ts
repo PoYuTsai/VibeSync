@@ -82,77 +82,98 @@ function run(
 const shape = (specs: readonly CardSpec[]) =>
   specs.map((s) => `${s.task}:${s.direction ?? "-"}`);
 
-Deno.test("她在分享：說他的、問下去、接另一則、兩個人，帶張力不動", () => {
+Deno.test("她在分享：第一張接住維持現況，其他張問下去、接另一則、兩個人，帶張力不動", () => {
   const { base, specs } = run(tags(), null, stage(THREE_LINES));
   assertEquals(shape(specs), [
-    "接住:說他的",
-    "帶張力:-",
-    "接住:問下去",
-    "接住:接另一則",
-    "接住:接另一則",
-  ]);
-  assertEquals(specs[1], base[1]);
-});
-
-Deno.test("接另一則一句一張，各接不同的句子", () => {
-  const { specs } = run(tags(), null, stage(THREE_LINES));
-  const lines = specs.filter((s) => s.direction === "接另一則").map((s) =>
-    s.answer?.extra?.line
-  );
-  assertEquals(new Set(lines).size, lines.length);
-  assertEquals(lines.includes(2), false);
-});
-
-Deno.test("她問他意見：沒有站另一邊，各張從不同面向表態", () => {
-  const t = tags({ herMove: "問他意見" });
-  const { specs } = run(t);
-  assertEquals(shape(specs), [
-    "接住:說他的",
+    "接住:-",
     "帶張力:-",
     "接住:問下去",
     "接住:接另一則",
     "接住:兩個人",
   ]);
+  assertEquals(specs[0], base[0]);
+  assertEquals(specs[1], base[1]);
 });
 
-Deno.test("她調侃他：說他的之後先停在這", () => {
+Deno.test("接另一則一句一張，各接不同的句子，不重複第一張已經順帶的那句", () => {
+  const { specs } = run(tags(), null, stage(THREE_LINES));
+  const lines = specs.filter((s) => s.direction === "接另一則").map((s) =>
+    s.answer?.extra?.line
+  );
+  assertEquals(lines.length >= 1, true);
+  assertEquals(new Set(lines).size, lines.length);
+  assertEquals(lines.includes(2), false);
+  assertEquals(lines.includes(specs[0].answer?.extra?.line), false);
+});
+
+Deno.test("她直接問他：第一張接住維持現況，不排兩個人（dir-r1）", () => {
+  const t = tags({ herMove: "問他意見" });
+  const two = run(t);
+  assertEquals(shape(two.specs), [
+    "接住:-",
+    "帶張力:-",
+    "接住:問下去",
+    "接住:停在這",
+  ]);
+  assertEquals(two.stats?.dropped, 1);
+  assertEquals(shape(run(t, null, stage(THREE_LINES)).specs), [
+    "接住:-",
+    "帶張力:-",
+    "接住:問下去",
+    "接住:接另一則",
+    "接住:停在這",
+  ]);
+  for (const herMove of ["問他的事", "認真問"] as const) {
+    assertEquals(
+      run(tags({ herMove }), null, stage(THREE_LINES)).specs.some((s) =>
+        s.direction === "兩個人"
+      ),
+      false,
+      herMove,
+    );
+  }
+});
+
+Deno.test("她調侃他：第一張不動，接著先停在這", () => {
   const t = tags({ herMove: "調侃" });
   assertEquals(shape(run(t).specs).filter((s) => s !== "帶張力:-"), [
-    "接住:說他的",
+    "接住:-",
     "接住:停在這",
     "接住:問下去",
-    "接住:接另一則",
+    "接住:兩個人",
   ]);
 });
 
-Deno.test("具體邀約 5 張：第二張推進改成接住（D6），不排兩個人", () => {
+Deno.test("具體邀約 5 張：第二張推進改成接住（D6）拿走向，原本的第一張接住不動，不排兩個人", () => {
   const t = tags({ herMove: "開窗", inviteReadiness: "她自己提見面" });
-  const { specs } = run(t, "具體邀約");
+  const { base, specs } = run(t, "具體邀約");
   assertEquals(shape(specs), [
     "推進:-",
-    "接住:說他的",
     "接住:問下去",
+    "接住:-",
     "帶張力:-",
-    "接住:接另一則",
+    "接住:停在這",
   ]);
   assertEquals(specs[1].push, null);
+  assertEquals(specs[2], base[2]);
 });
 
-Deno.test("紅燈：不問，說他的、接另一則，收不動", () => {
+Deno.test("紅燈：不問；她其他的句子第一張已經順帶了就不另排，收不動", () => {
   const t = tags({ light: "red" });
-  const { specs } = run(t);
-  assertEquals(shape(specs), ["接住:說他的", "接住:接另一則", "收:-"]);
-  assertEquals(specs.some((s) => s.direction === "問下去"), false);
+  assertEquals(shape(run(t).specs), ["接住:-", "接住:-", "收:-"]);
+  const three = run(t, null, stage(THREE_LINES)).specs;
+  assertEquals(shape(three), ["接住:-", "接住:接另一則", "收:-"]);
+  assertEquals(three.some((s) => s.direction === "問下去"), false);
 });
 
 Deno.test("只剩 3 張還不夠分：重複第一個走向，加註落點不同", () => {
-  const t = tags({ light: "red" });
+  const t = tags({ light: "yellow", herMove: "煞車" });
   const { specs, stats } = run(t, null, stage(ONE_LINE));
-  assertEquals(shape(specs), ["接住:說他的", "接住:說他的", "收:-"]);
-  assertEquals(specs[1].directionRepeat, true);
+  assertEquals(shape(specs), ["接住:-", "接住:停在這", "接住:停在這"]);
+  assertEquals(specs[2].directionRepeat, true);
   assertEquals(stats?.repeated, 1);
   assertEquals(
-    cardSpecLineTwoStage(specs[1], 2, HER).includes(DIRECTION_REPEAT_NOTE),
+    cardSpecLineTwoStage(specs[2], 3, HER).includes(DIRECTION_REPEAT_NOTE),
     true,
   );
 });
@@ -165,15 +186,16 @@ Deno.test("不夠分就從最後面的接住卡拿掉，最少 3 張", () => {
   });
   const { base, specs, stats } = run(t, null, stage(ONE_LINE));
   assertEquals(base.length, 5);
-  assertEquals(shape(specs), ["收:-", "帶張力:-", "接住:說他的"]);
+  assertEquals(shape(specs), ["收:-", "帶張力:-", "接住:-"]);
   assertEquals(stats?.dropped, 2);
 });
 
-Deno.test("她煞車：停在這、說他的，不問", () => {
+Deno.test("她煞車：第一張不動，其他張停在這，不問", () => {
   const t = tags({ light: "yellow", herMove: "煞車" });
-  const { specs } = run(t, null, stage(ONE_LINE));
+  const { base, specs } = run(t, null, stage(ONE_LINE));
   assertEquals(specs.length, 3);
-  assertEquals(specs[0].direction, "停在這");
+  assertEquals(specs[0], base[0]);
+  assertEquals(specs[1].direction, "停在這");
   assertEquals(specs.some((s) => s.direction === "問下去"), false);
 });
 
@@ -275,10 +297,13 @@ Deno.test("規格行：接下來接在這張接後面，不印可以順帶與切
   const another = specs.findIndex((s) => s.direction === "接另一則");
   assertEquals(
     cardSpecLineTwoStage(specs[another], another + 1, HER).includes(
-      "接下來：第二則接她的「今天加班到好晚」",
+      "接下來：第二則接她的「還好同事買了宵夜」",
     ),
     true,
   );
+  const first = cardSpecLineTwoStage(specs[0], 1, HER);
+  assertEquals(first.includes("接下來："), false, first);
+  assertEquals(first.includes("可以順帶：她的「今天加班到好晚」"), true, first);
 });
 
 Deno.test("紀錄：用了幾種、拿掉幾張、重複幾張", () => {
