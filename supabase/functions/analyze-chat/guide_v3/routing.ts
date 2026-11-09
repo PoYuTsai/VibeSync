@@ -112,9 +112,18 @@ export function shouldUseGuideV3SweetShort(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
-/// 回覆卡差異化（docs/plans/2026-11-07-reply-card-routes-spec.md）：開關 ANALYZE_GUIDE_V3_CARD_ROUTES，
-/// off／test／on，只在兩段式開著時才有作用（入口把關）。沒開跟今天一字不差。
-export function shouldUseGuideV3CardRoutes(args: {
+/// 回覆卡的走向（Bruce 2026-11-09 統整報告；docs/plans/2026-11-09-reply-card-directions-spec.md）：開關
+/// ANALYZE_GUIDE_V3_DIRECTIONS，off／test／on，只在兩段式開著時才有作用（入口把關）。沒開跟今天一字不差。
+export function shouldUseGuideV3Directions(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 走向的規格標題那一句（報告的 B2 臂）：開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE，off／test／on，
+/// 只在走向也開著時才有作用。
+export function shouldUseGuideV3DirectionsNote(args: {
   readonly mode: GuideV3Mode;
   readonly accountIsTest: boolean;
 }): boolean {

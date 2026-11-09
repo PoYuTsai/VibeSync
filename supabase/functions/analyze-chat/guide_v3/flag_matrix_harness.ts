@@ -29,8 +29,9 @@ export interface FlagCombo {
   /// 開了寫卡兩條都照樣看得到：B44 留給寫卡（Bruce 2026-10-27 盲選：B44 舊版 4 比 1；Eric 同日「照預設」），只差寫卡系統提示詞 A5
   /// 那一句。
   readonly writerTrim?: boolean;
-  /// 回覆卡差異化（ANALYZE_GUIDE_V3_CARD_ROUTES）；沒給當關。
-  readonly cardRoutes?: boolean;
+  /// 回覆卡的走向（ANALYZE_GUIDE_V3_DIRECTIONS、ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）；沒給當關。
+  readonly directions?: boolean;
+  readonly directionsNote?: boolean;
 }
 
 /// 讀局面回的 JSON：不記帳不承諾開著（兩段式也開）時 schema 在 herAffection 後面多 herTired，假讀局面跟真的模型一樣照 schema 的
@@ -393,7 +394,8 @@ export async function runFlagMatrix(
     noIou: combo.noIou ?? false,
     writerTrim: combo.writerTrim ?? false,
     // 沒開不放這個 key，鎖住的整份結果不變。
-    ...(combo.cardRoutes ? { cardRoutes: true } : {}),
+    ...(combo.directions ? { directions: true } : {}),
+    ...(combo.directionsNote ? { directionsNote: true } : {}),
     ...(combo.twoStage
       ? {
         callExplain: (

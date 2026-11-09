@@ -1,6 +1,6 @@
 // 讀局面之後、寫卡之前：把標記交給 rules.ts，得出這一輪要做什麼（回、先別回、
 // 收尾、停、關心），以及每張卡的規格與要帶的情境條目。純函式，不碰模型與資料庫。
-import { arrangeCardRoutes } from "./card_routes.ts";
+import { arrangeDirections, type DirectionStats } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import type { INVITE_READINESS, ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -65,6 +65,8 @@ export interface GuideV3Plan {
   readonly careTrigger?: GuideV3CareTrigger;
   /// care 沒有。
   readonly signals?: GuideV3Signals;
+  /// 走向開著、這組有排走向才有：用了幾種、拿掉幾張、重複幾張（只記錄）。
+  readonly directionStats?: DirectionStats;
   /// 兩段式實驗開著、出卡或收尾才有：誇她的方式（rules.ts praiseStyle）。
   readonly praise?: PraiseStyle;
 }
@@ -174,8 +176,8 @@ export function planTurn(
     readonly sweetShort?: boolean;
     readonly noIou?: boolean;
     readonly writerTrim?: boolean;
-    /// 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES）：接完往哪聊，只在出卡時排（card_routes.ts）。
-    readonly cardRoutes?: boolean;
+    /// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：只在出卡時排（card_directions.ts）。
+    readonly directions?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -195,10 +197,17 @@ export function planTurn(
     // 只在照常出卡時排：婉拒收尾那一張要回她的婉拒；詐騙換地方的三張固定排法不動。
     options.sweetShort === true && reply.kind === "send" && push !== "換地方",
   );
-  const answeredSpecs =
-    options.cardRoutes === true && twoStage && reply.kind === "send"
-      ? arrangeCardRoutes(baseSpecs, tags, push)
-      : baseSpecs;
+  const directed =
+    options.directions === true && twoStage && reply.kind === "send"
+      ? arrangeDirections(
+        baseSpecs,
+        tags,
+        push,
+        twoStage,
+        latestHerMessages(turns),
+      )
+      : null;
+  const answeredSpecs = directed ? directed.specs : baseSpecs;
   const judgment = judgmentFor(tags);
   const praiseValue = twoStage
     ? praiseStyle(twoStage, options.lightShortPraise === true)
@@ -267,6 +276,7 @@ export function planTurn(
         signals,
         ...praise,
         ...writerEntries,
+        ...(directed?.stats ? { directionStats: directed.stats } : {}),
       };
   }
 }

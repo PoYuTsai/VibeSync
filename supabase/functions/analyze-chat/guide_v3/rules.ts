@@ -24,8 +24,8 @@
 // 10. 不記帳不承諾（開關 ANALYZE_GUIDE_V3_NO_IOU，Bruce 2026-10-22「不要」；沒開時這條不存在）：decidePush 算出種子、已經在
 //    交往、她這一輪撒嬌示愛或喊累時，這次不推進（withoutCoupleSeed，plan.ts 在排卡之前換）；張數、任務照沒有推進的排法走，
 //    9 也照這個排。其他推進（具體邀約、說定、改天、換地方）、還沒交往都照舊。跟 9 各自獨立。
-// 11. 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES；沒開時這條不存在）：上面都排好之後，第 2 張起
-//    指定接完往哪聊，分不到聊法的卡不出、最少 3 張（card_routes.ts）。甜話短回與換地方不套。
+// 11. 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS；沒開時這條不存在）：上面都排好之後，替接住卡
+//    （整組共鳴時是共鳴卡）指定接住之後往哪聊；不夠分就從最後面拿掉、最少 3 張（card_directions.ts）。
 // （寫卡瘦身，開關 ANALYZE_GUIDE_V3_WRITER_TRIM，Bruce 2026-10-26；不是排卡的規則：上面 1–10 都不動，只是寫卡拿到的條目先排除
 //  B43、B45、B46、B47，見 pickWriterEntries。B44 留給寫卡（Bruce 2026-10-27 盲選：B44 舊版 4 比 1；Eric 同日「照預設」）。）
 import { withoutEmoji } from "./cards.ts";
@@ -204,15 +204,16 @@ export function withoutCoupleSeed(
 export type Task = "接住" | "共鳴" | "帶張力" | "推進" | "收";
 export type HisMethod = "只用反應" | "用他說過的" | "留空格" | "照樣寫＋標示";
 export type Voice = "照他" | "預設";
-/// 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES）：接完往哪聊，見 card_routes.ts。
-export type CardRoute =
-  | "順著問"
-  | "短短接"
-  | "回另一句"
-  | "站另一邊"
-  | "替她出氣"
-  | "讓她挑"
-  | "玩笑帶約";
+/// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：接住之後往哪聊，見 card_directions.ts。
+export type CardDirection =
+  | "說他的"
+  | "問下去"
+  | "接另一則"
+  | "兩個人"
+  | "停在這"
+  | "站她那邊"
+  | "陪著她"
+  | "顧一下她";
 
 export interface CardSpec {
   readonly task: Task;
@@ -232,11 +233,10 @@ export interface CardSpec {
   /// 甜話短回（開關 ANALYZE_GUIDE_V3_SWEET_SHORT，Eric 2026-10-22「照預設」）：回她那句很短甜話的卡，規格在「這張接」
   /// 後面多寫短回的指示（arrangeSweetShort 排）；其他時候沒有這個欄位。
   readonly sweetShort?: true;
-  /// 回覆卡差異化（開關 ANALYZE_GUIDE_V3_CARD_ROUTES）：這張接完往哪聊。每種任務的第一張沒有
-  /// 這個欄位，照今天寫；沒開時都沒有。
-  readonly route?: CardRoute;
-  /// 同上：這組有推進卡時，其他卡不提見面、不提時間。
-  readonly noInvite?: true;
+  /// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：接住之後往哪聊。沒開時都沒有。
+  readonly direction?: CardDirection;
+  /// 走向不夠分、只剩 3 張還得重複時：落點要跟前面同走向的那張不同。
+  readonly directionRepeat?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的

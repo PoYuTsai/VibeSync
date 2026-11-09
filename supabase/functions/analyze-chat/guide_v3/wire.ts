@@ -1,5 +1,6 @@
 // v3 送給 App 的事件與結果形狀（只給協定版本 3）。v2 的事件型別表
 // （stream_events.ts）是模型輸出的解析白名單，v3 事件由伺服器自己產生，不放進去。
+import type { DirectionStats } from "./card_directions.ts";
 import type { TypingChanges, TypingHabits } from "./typing_style.ts";
 import type { PhraseTidyChanges } from "./phrase_tidy.ts";
 import type { V3CardTaskCode } from "../stream_run_store.ts";
@@ -314,6 +315,8 @@ export interface GuideV3Trace {
   /// 關係訊號開關開、讀局面成功才有：通過檢查的階段、熱度與四個維度，加上拿掉的欄位（只有代碼
   /// 與數字，見 relation.ts）。
   readonly relation?: GuideV3RelationTrace;
+  /// 走向開著、這組有排走向才有（只記錄、不擋卡）：用了幾種、拿掉幾張、重複幾張。
+  readonly directions?: DirectionStats;
   /// care 才有：哪一種固定訊息、誰判出來的；讀局面失敗才靠關鍵字給的，記失敗的錯誤碼；
   /// 額度不夠、沒讀局面就直接給的，標 insufficientQuota（Eric 2026-10-18）。
   readonly care?: {
