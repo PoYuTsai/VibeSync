@@ -670,6 +670,8 @@ interface RunRecord {
   errorCode: string | null;
   decision: string | null;
   light: string | null;
+  /// 讀局面判的她這一輪在做什麼（關係訊號開著時判讀會帶代號，例 asks_his_opinion）。
+  herMove: string | null;
   cards: RunCard[];
   specs: unknown[];
   metrics: GroupMetrics | null;
@@ -703,6 +705,12 @@ function recordFrom(
     errorCode: error ? String(error.code) : null,
     decision: read ? String(read.decision) : null,
     light: read ? String(read.light) : null,
+    herMove: read
+      ? String(
+        (read.relation as { herMove?: string } | undefined)?.herMove ?? "",
+      ) ||
+        null
+      : null,
     cards,
     specs: trace?.specs ?? [],
     removed: trace?.removed?.length ?? 0,
@@ -1116,6 +1124,7 @@ async function main(): Promise<void> {
       errorCode: null,
       decision: null,
       light: null,
+      herMove: null,
       cards: [],
       specs: [],
       metrics: null,
