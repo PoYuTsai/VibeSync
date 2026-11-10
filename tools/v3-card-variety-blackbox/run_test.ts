@@ -1,5 +1,8 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1";
+import { runGuideV3StreamThroughHandler } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import {
+  armEnv,
+  ARMS,
   CALIBRATION,
   combineJudges,
   CORPUS_IDS,
@@ -169,6 +172,74 @@ Deno.test("線上設定：對象記憶關著以外都照線上", () => {
   assertEquals(LIVE_ENV.ANALYZE_GUIDE_V3_MEMORY, undefined);
   assertEquals(LIVE_ENV.ANALYZE_GUIDE_V3_TWO_STAGE, "on");
   assertEquals(LIVE_ENV.ANALYZE_STREAM_SONNET_55, "true");
+});
+
+const DIRECTIONS_FLAG = "ANALYZE_GUIDE_V3_DIRECTIONS";
+const NOTE_FLAG = "ANALYZE_GUIDE_V3_DIRECTIONS_NOTE";
+
+Deno.test("每一臂都把這次要比的開關明確設好或清掉（主審第 1 輪 P2）", () => {
+  // key 在、值是 undefined，handler 那邊才會被清掉；key 不在就會沿用外面的環境。
+  const flags = (env: Readonly<Record<string, string | undefined>>) =>
+    [DIRECTIONS_FLAG, NOTE_FLAG].map((key) =>
+      key in env ? env[key] ?? "清掉" : "沿用外面"
+    );
+  assertEquals(flags(armEnv("baseline")), ["清掉", "清掉"]);
+  assertEquals(flags(armEnv("directions")), ["on", "清掉"]);
+  assertEquals(flags(armEnv("directions_note")), ["on", "on"]);
+  // 每一臂設定的 key 都一樣；自己沒動到的開關一律照線上設定。
+  const keys = (arm: string) => Object.keys(armEnv(arm)).sort();
+  for (const arm of Object.keys(ARMS)) {
+    assertEquals(keys(arm), keys("baseline"));
+    for (const [key, value] of Object.entries(LIVE_ENV)) {
+      if (!(key in ARMS[arm])) assertEquals(armEnv(arm)[key], value);
+    }
+  }
+});
+
+Deno.test("外面的環境就算開了走向，每一臂的請求只讀得到自己那一臂的設定（主審第 1 輪 P2）", async () => {
+  type Env = Readonly<Record<string, string | undefined>>;
+  /// 用正式的 harness 換環境變數，回報 handler 在這次請求裡讀到的兩個開關。
+  const seenBy = async (env: Env) => {
+    let seen: (string | undefined)[] = [];
+    await runGuideV3StreamThroughHandler({
+      createHandler: (() => (_request: Request) => {
+        seen = [Deno.env.get(DIRECTIONS_FLAG), Deno.env.get(NOTE_FLAG)];
+        return Promise.resolve(
+          new Response("{}", {
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }) as unknown as Parameters<
+        typeof runGuideV3StreamThroughHandler
+      >[0]["createHandler"],
+      body: {},
+      env,
+      model: () => Promise.reject(new Error("這個測試不該呼叫模型")),
+    });
+    return seen;
+  };
+  const outside = [DIRECTIONS_FLAG, NOTE_FLAG].map((key) =>
+    [key, Deno.env.get(key)] as const
+  );
+  Deno.env.set(DIRECTIONS_FLAG, "on");
+  Deno.env.set(NOTE_FLAG, "on");
+  try {
+    assertEquals(await seenBy(armEnv("baseline")), [undefined, undefined]);
+    assertEquals(await seenBy(armEnv("directions")), ["on", undefined]);
+    assertEquals(await seenBy(armEnv("directions_note")), ["on", "on"]);
+    // 對照：修正前的寫法沒列這兩個開關，現況那一臂會讀到外面的 on，等於跑成新版。
+    assertEquals(await seenBy({ ...LIVE_ENV, ...ARMS.baseline }), ["on", "on"]);
+    // 跑完還原成外面原本的值。
+    assertEquals(
+      [Deno.env.get(DIRECTIONS_FLAG), Deno.env.get(NOTE_FLAG)],
+      ["on", "on"],
+    );
+  } finally {
+    for (const [key, value] of outside) {
+      if (value === undefined) Deno.env.delete(key);
+      else Deno.env.set(key, value);
+    }
+  }
 });
 
 Deno.test("校準組的人工判定都在", () => {

@@ -100,6 +100,20 @@ export const ARMS: Readonly<
   },
 };
 
+/// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，
+/// 其他臂都先明確清掉，所以每一臂設定的 key 都一樣，外面的環境變數就算剛好設了這次要比的開關
+/// 也帶不進來（主審第 1 輪 P2：現況那一臂沒清走向的開關、走向那一臂沒清加註的開關）。
+export function armEnv(
+  arm: string,
+): Readonly<Record<string, string | undefined>> {
+  const compared = Object.values(ARMS).flatMap((extra) => Object.keys(extra));
+  return {
+    ...Object.fromEntries(compared.map((key) => [key, undefined])),
+    ...LIVE_ENV,
+    ...ARMS[arm],
+  };
+}
+
 type Msg = { readonly isFromMe: boolean; readonly content: string };
 
 export interface VarietyCase {
@@ -1265,7 +1279,7 @@ async function main(): Promise<void> {
       outcome = await runGuideV3StreamThroughHandler({
         createHandler: createAnalyzeChatHandler,
         body: requestBodyFor(run),
-        env: { ...LIVE_ENV, ...ARMS[run.arm] },
+        env: armEnv(run.arm),
         // 短版稱讚照 runId 抽：每次不同，同一案同一次在各臂相同。
         runId: `11111111-2222-4333-8444-${hash}`,
         model,
