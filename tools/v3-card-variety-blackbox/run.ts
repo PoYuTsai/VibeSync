@@ -693,10 +693,7 @@ interface RunRecord {
   providerCalls: ProviderCall[];
 }
 
-function recordFrom(
-  run: PlannedRun,
-  outcome: V3HarnessOutcome,
-): Partial<RunRecord> {
+function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
   const read = outcome.events.find((e) => e.type === "analysis.read");
   const error = outcome.events.find((e) => e.type === "analysis.error");
   const cards = outcome.events
@@ -1283,7 +1280,7 @@ async function main(): Promise<void> {
     } finally {
       restore();
     }
-    Object.assign(record, recordFrom(run, outcome));
+    Object.assign(record, recordFrom(outcome));
     if (record.cards.length >= 2) {
       const judged = await judgeTwice(
         run.id,
