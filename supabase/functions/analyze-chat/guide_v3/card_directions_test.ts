@@ -615,6 +615,24 @@ Deno.test("她只傳了甜話、心情差：三張短回的共鳴都不動", () 
   assertEquals(on.directionStats, { kinds: 0, dropped: 0, repeated: 0 });
 });
 
+Deno.test("她只傳了甜話、深夜：接住的短回照 D5 分走向，兩張共鳴的短回不動", () => {
+  const t = tags({ drunkOrLateNight: true });
+  const two = stage(
+    [{ line: 1, label: "想你", kind: "撒嬌" }],
+    { herAffection: true },
+  );
+  const off = sweetPlan(t, two, ["想你"], false);
+  const on = sweetPlan(t, two, ["想你"], true);
+  assertEquals(shape(off.specs), ["共鳴:-", "接住:-", "共鳴:-"]);
+  assertEquals(off.specs.every((s) => s.sweetShort === true), true);
+  assertEquals(shape(on.specs), ["共鳴:-", "接住:停在這", "共鳴:-"]);
+  // 兩張共鳴跟走向沒開時一模一樣；接住那張多了走向，仍然是短回。
+  assertEquals(on.specs[0], off.specs[0]);
+  assertEquals(on.specs[2], off.specs[2]);
+  assertEquals(on.specs[1].sweetShort, true);
+  assertEquals(on.directionStats, { kinds: 1, dropped: 0, repeated: 0 });
+});
+
 Deno.test("深夜她撒嬌又說別的：回甜話那張共鳴不動、不佔共鳴的走向，其他卡照排、一張都不少", () => {
   const t = tags({ drunkOrLateNight: true });
   const two = stage(SWEET_LINES, { herAffection: true });
