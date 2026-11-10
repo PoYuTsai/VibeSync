@@ -16,3 +16,8 @@ Bruce 2026-11-09 交來統整報告；Eric 2026-11-10「好 你接續處理」�
 - 已經跑的四次付費比較與給 Bruce 的盲選表不受這三條影響：現況臂 63 筆沒有一筆帶走向，啟動的環境沒有任何 `ANALYZE_` 變數；315 筆紀錄沒有任何一組排出「回甜話而且是共鳴」的卡；重產的盲選表跟實際給他的那一份逐位元組相同。
 - 主審接受的既有限制：`out/` 底下的符號連結不檢查；報表與盲選表重用同一個資料夾名會覆寫同名的衍生檔，不會動付費紀錄。
 - 兩個新開關 `ANALYZE_GUIDE_V3_DIRECTIONS`、`ANALYZE_GUIDE_V3_DIRECTIONS_NOTE` 預設關；沒設時線上行為跟現在一字不差。
+
+## 開關現況怎麼查
+
+- 兩個開關是這次新加的名字，沒設就是關。上線的下一步只把 `ANALYZE_GUIDE_V3_DIRECTIONS` 設成 `test`：只有測試帳號（`_shared/quota.ts` 的 `TEST_EMAILS`）走新版，其他帳號照舊；`ANALYZE_GUIDE_V3_DIRECTIONS_NOTE` 不設。設成 `test` 與之後要不要全開，都要 Eric 當次核准。
+- 這份紀錄不會跟著開關更新。要知道線上現在的值，用 Management API 唯讀查 secrets、比對 digest；不要拿這份文件或規格推論。
