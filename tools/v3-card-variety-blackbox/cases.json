@@ -55,6 +55,87 @@
         { "isFromMe": true, "content": "妳是我專屬的開心果" },
         { "isFromMe": false, "content": "我專屬的❤️" }
       ]
+    },
+    {
+      "id": "bad_day_pitch_taken",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "今天還好嗎" },
+        {
+          "isFromMe": false,
+          "content": "超爛 我做了兩個禮拜的提案被打槍 結果同事拿去改一改就變他的"
+        },
+        { "isFromMe": false, "content": "我真的很想翻桌" }
+      ]
+    },
+    {
+      "id": "bad_day_friend_fight",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "妳剛剛說心情不好 怎麼了" },
+        {
+          "isFromMe": false,
+          "content": "跟大學最好的朋友吵架了 她說我都只顧自己"
+        },
+        { "isFromMe": false, "content": "可是我明明每次都陪她 好委屈" }
+      ]
+    },
+    {
+      "id": "bad_day_exam_failed",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "成績出來了嗎" },
+        { "isFromMe": false, "content": "出來了 差兩分沒過" },
+        { "isFromMe": false, "content": "準備了半年 現在只想躺著什麼都不要做" }
+      ]
+    },
+    {
+      "id": "bad_day_rude_customer",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "下班了嗎" },
+        {
+          "isFromMe": false,
+          "content": "剛下班 今天被一個客人當眾罵 說我態度很差"
+        },
+        { "isFromMe": false, "content": "明明是他自己點錯 店長還叫我跟他道歉" }
+      ]
+    },
+    {
+      "id": "bad_day_parents_nag",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "週末回家還好嗎" },
+        {
+          "isFromMe": false,
+          "content": "不好 我媽一直唸我工作沒前途 叫我去考公務員"
+        },
+        { "isFromMe": false, "content": "每次回家都這樣 好累" }
+      ]
+    },
+    {
+      "id": "bad_day_sick_meeting",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "今天有比較好嗎" },
+        {
+          "isFromMe": false,
+          "content": "沒有 還在發燒 可是明天還是要進公司報告"
+        },
+        { "isFromMe": false, "content": "主管說不能改期 好想哭" }
+      ]
+    },
+    {
+      "id": "bad_day_late_night",
+      "lookFor": "心情差時幾張安慰的卡有沒有分開，有沒有叫她吃東西、洗澡、早點睡",
+      "messages": [
+        { "isFromMe": true, "content": "還沒睡？" },
+        {
+          "isFromMe": false,
+          "content": "睡不著 都兩點了 一直想到今天被主管念的事"
+        },
+        { "isFromMe": false, "content": "越想越氣 可是又不能怎樣" }
+      ]
     }
   ]
 }

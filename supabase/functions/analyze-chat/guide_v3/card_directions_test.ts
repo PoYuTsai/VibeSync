@@ -264,13 +264,42 @@ Deno.test("她煞車：第一張不動，其他張停在這，不問", () => {
   assertEquals(specs.some((s) => s.direction === "問下去"), false);
 });
 
-Deno.test("她心情差：三張共鳴分到站她那邊、陪著她、顧一下她", () => {
+Deno.test("她心情差：三張共鳴分到站她那邊、陪著她、停在這，不排關心她的身體或作息", () => {
+  // #120 第 10 組 Bruce 回 10A：關心她那張（叫她吃東西、洗澡）不好，拿掉這個走向。
   const t = tags({ herMoodBad: true });
-  assertEquals(shape(run(t).specs), [
+  const { specs } = run(t);
+  assertEquals(shape(specs), [
     "共鳴:站她那邊",
     "共鳴:陪著她",
-    "共鳴:顧一下她",
+    "共鳴:停在這",
   ]);
+  assertEquals(specs.map((s) => s.questionBudget), [0, 0, 0]);
+});
+
+Deno.test("深夜她心情差：三張共鳴都陪著她，後兩張標重複，一張都不拿掉", () => {
+  // 深夜共鳴只剩陪著她；三張時不能再拿（最少 3 張），照「不夠分」重複第一個走向。
+  const t = tags({ herMoodBad: true, drunkOrLateNight: true });
+  const { specs, stats } = run(t);
+  assertEquals(shape(specs), ["共鳴:陪著她", "共鳴:陪著她", "共鳴:陪著她"]);
+  assertEquals(specs.map((s) => s.directionRepeat === true), [
+    false,
+    true,
+    true,
+  ]);
+  assertEquals(stats, { kinds: 1, dropped: 0, repeated: 2 });
+});
+
+Deno.test("她心情差又在問他：不排停在這，第三張重複站她那邊", () => {
+  // 她最想聽他回的那句是在問他（ASK_LINES 第 2 則），停在這不排，共鳴只剩兩個走向。
+  const t = tags({ herMoodBad: true });
+  const { specs, stats } = run(t, null, stage(ASK_LINES));
+  assertEquals(shape(specs), ["共鳴:站她那邊", "共鳴:陪著她", "共鳴:站她那邊"]);
+  assertEquals(specs.map((s) => s.directionRepeat === true), [
+    false,
+    false,
+    true,
+  ]);
+  assertEquals(stats, { kinds: 2, dropped: 0, repeated: 1 });
 });
 
 Deno.test("兩個人：她回得不積極、在退、有風險或標到 B43 時不排", () => {
@@ -633,7 +662,8 @@ Deno.test("她只傳了甜話、深夜：接住的短回照 D5 分走向，兩�
   assertEquals(on.directionStats, { kinds: 1, dropped: 0, repeated: 0 });
 });
 
-Deno.test("深夜她撒嬌又說別的：回甜話那張共鳴不動、不佔共鳴的走向，其他卡照排、一張都不少", () => {
+Deno.test("深夜她撒嬌又說別的：回甜話那張共鳴不動、不佔共鳴的走向，其他卡照排；深夜共鳴只有陪著她，多的那張拿掉", () => {
+  // 回甜話那張若佔了共鳴的走向，第 3 張會分不到陪著她、兩張共鳴都被拿掉，只剩 3 張。
   const t = tags({ drunkOrLateNight: true });
   const two = stage(SWEET_LINES, { herAffection: true });
   const off = sweetPlan(t, two, SWEET_HER, false);
@@ -645,9 +675,8 @@ Deno.test("深夜她撒嬌又說別的：回甜話那張共鳴不動、不佔共
     "接住:-",
     "共鳴:陪著她",
     "接住:停在這",
-    "共鳴:顧一下她",
   ]);
-  assertEquals(on.directionStats?.dropped, 0);
+  assertEquals(on.directionStats?.dropped, 1);
 });
 
 Deno.test("只有一張共鳴可以排（另一張是回甜話的）：不排共鳴走向", () => {
