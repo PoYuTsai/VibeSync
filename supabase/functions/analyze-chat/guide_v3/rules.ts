@@ -147,7 +147,7 @@ function matchedSet(tags: Pick<ReadTags, "matchedEntries">): Set<string> {
   return new Set(tags.matchedEntries.map((m) => m.trim()));
 }
 
-/// v3.3：她直接問他（問他的事、問他意見、認真問，或標到她直接問的條目）。
+/// 她直接問他：跟 arrangeCards「第一張排接住」同一個判斷（herMove 在 DIRECT_QUESTION_MOVES 裡，或標到她直接問的條目）。
 export function herAskedHimDirectly(
   tags: Pick<ReadTags, "herMove" | "matchedEntries">,
 ): boolean {
@@ -639,7 +639,7 @@ function answerLinesOf(
 }
 
 /// 她最新這一輪有幾則可以單獨當卡片對象的句子：跟 assignAnswers 同一份篩法（編號在她這一輪裡、不重複、有字可以引；照片、
-/// 貼圖、只有表情或只有引用的不算，它們併進旁邊那則）。走向開著時，「一輪丟了好幾顆值得接的球」那一條（cardCount）照這個
+/// 貼圖、只有表情或只有引用的不算，它們併進旁邊那則）。走向開著時，cardCount 判斷要不要排到 5 張的那個球數照這個
 /// 數字，不用讀局面另外回的 worthyBallCount：同一件事讀局面答了兩次，對不上時會出了 5 張卻只有 1 則可以接（Bruce 2026-11-09
 /// 第 3 點：程式自己從「哪幾句」算出「幾句」；Eric 2026-11-10 核准跟走向一起做）。一則訊息裡講了兩件事算 1 則。
 export function answerableLineCount(
