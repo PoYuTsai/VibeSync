@@ -151,6 +151,32 @@ Deno.test("真跑少一個旗標就拒絕", () => {
   assertEquals(parseOptions([...paid, "--rejudge=old"]).run, true);
 });
 
+Deno.test("--tag 與 --rejudge 只能是 out/ 底下的一層資料夾名（主審第 1 輪 P3）", () => {
+  assertThrows(() => parseOptions([]), Error, "--tag 必填");
+  assertThrows(() => parseOptions(["--tag="]), Error, "--tag 必填");
+  const cases: [string, string][] = [
+    [".", "不是 out/ 底下的資料夾"],
+    ["..", "不是 out/ 底下的資料夾"],
+    ["../x", "只能用英數"],
+    ["a/b", "只能用英數"],
+    ["x y", "只能用英數"],
+  ];
+  for (const [bad, why] of cases) {
+    assertThrows(() => parseOptions([`--tag=${bad}`]), Error, why);
+    assertThrows(
+      () => parseOptions(["--tag=x", `--rejudge=${bad}`]),
+      Error,
+      why,
+    );
+  }
+  assertThrows(
+    () => parseOptions(["--tag=x", "--rejudge="]),
+    Error,
+    "只能用英數",
+  );
+  assertEquals(parseOptions(["--tag=dir-r1.b_2"]).tag, "dir-r1.b_2");
+});
+
 Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => {
   assertEquals(
     dryRunSelection(

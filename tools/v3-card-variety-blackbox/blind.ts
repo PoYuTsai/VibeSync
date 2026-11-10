@@ -5,6 +5,7 @@
 // 同一次付費跑了好幾臂時用「tag:臂」指定（例 dir-r1:baseline）。同一個人第二次盲選要換種子，
 // 不然甲乙的排法跟上一次一樣，記得規律就猜得到。
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
+import { tagDir } from "./out_dir.ts";
 
 export const BLIND_CASES = [
   "camera_pick",
@@ -100,15 +101,16 @@ if (import.meta.main) {
   if (!Number.isInteger(seed) || seed <= 0) {
     throw new Error(`種子要是正整數，收到 ${seedArg}`);
   }
-  const root = new URL("out/", import.meta.url);
-  const read = async (tag: string): Promise<Rec[]> =>
-    JSON.parse(
-      await Deno.readTextFile(new URL(`${tag}/records.json`, root)),
-    );
   const baseFrom = parseSource(baseSource);
   const newFrom = parseSource(newSource);
-  const base = await read(baseFrom.tag);
-  const changed = await read(newFrom.tag);
+  // 輸出與兩個來源的 tag 都先換成 out/ 底下的位置；有一個不合格就在讀寫之前停下。
+  const outDir = tagDir(outTag);
+  const baseDir = tagDir(baseFrom.tag);
+  const newDir = tagDir(newFrom.tag);
+  const read = async (dir: URL): Promise<Rec[]> =>
+    JSON.parse(await Deno.readTextFile(new URL("records.json", dir)));
+  const base = await read(baseDir);
+  const changed = await read(newDir);
   const targeted = JSON.parse(
     await Deno.readTextFile(new URL("cases.json", import.meta.url)),
   ).cases as { id: string; messages: Msg[] }[];
@@ -154,7 +156,6 @@ if (import.meta.main) {
       "",
     );
   });
-  const outDir = new URL(`${outTag}/`, root);
   await Deno.mkdir(outDir, { recursive: true });
   await Deno.writeTextFile(new URL("blind.md", outDir), lines.join("\n"));
   await Deno.writeTextFile(

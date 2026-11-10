@@ -35,6 +35,7 @@ import {
   v3HarnessStage,
 } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
+import { tagDir } from "./out_dir.ts";
 import {
   type CallShape,
   estimatePlan,
@@ -470,9 +471,10 @@ export function parseOptions(args: readonly string[]): Options {
     if (!known.includes(name)) throw new Error(`不認得的參數：--${name}`);
   }
   const tag = values.get("tag") ?? "";
-  if (!/^[A-Za-z0-9._-]+$/.test(tag)) {
-    throw new Error("--tag 必填，只能用英數、點、底線、連字號");
-  }
+  if (!tag) throw new Error("--tag 必填");
+  // 兩個 tag 都只能是 out/ 底下的一層資料夾名，不合格在這裡就丟錯。
+  tagDir(tag);
+  if (values.has("rejudge")) tagDir(values.get("rejudge")!);
   const arms = (values.get("arms") ?? "baseline").split(",");
   for (const arm of arms) {
     if (!(arm in ARMS)) throw new Error(`不認得的臂：${arm}`);
@@ -490,11 +492,6 @@ export function parseOptions(args: readonly string[]): Options {
   }
   if (!(Number.isInteger(repeat) && repeat >= 1 && repeat <= 5)) {
     throw new Error("--repeat 要是 1–5 的整數");
-  }
-  if (
-    values.has("rejudge") && !/^[A-Za-z0-9._-]+$/.test(values.get("rejudge")!)
-  ) {
-    throw new Error("--rejudge 要是 out 底下的 tag");
   }
   const run = flags.has("run");
   if (
@@ -568,7 +565,6 @@ export function loadCases(
 // ---------------------------------------------------------------------------
 
 const ROOT = new URL("../../", import.meta.url);
-const OUT_ROOT = new URL("tools/v3-card-variety-blackbox/out/", ROOT);
 const CASES = new URL("tools/v3-card-variety-blackbox/cases.json", ROOT);
 
 async function sha256Hex(text: string): Promise<string> {
@@ -912,7 +908,7 @@ export function summarize(
 
 async function main(): Promise<void> {
   const options = parseOptions(Deno.args);
-  const outDir = new URL(`${options.tag}/`, OUT_ROOT);
+  const outDir = tagDir(options.tag);
   if (await exists(outDir)) {
     throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
   }
@@ -925,7 +921,7 @@ async function main(): Promise<void> {
   const prior: RunRecord[] | null = options.rejudge
     ? JSON.parse(
       await Deno.readTextFile(
-        new URL(`${options.rejudge}/records.json`, OUT_ROOT),
+        new URL("records.json", tagDir(options.rejudge)),
       ),
     )
     : null;
