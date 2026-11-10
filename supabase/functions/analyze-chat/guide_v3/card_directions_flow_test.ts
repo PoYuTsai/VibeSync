@@ -6,7 +6,11 @@ import {
   DIRECTION_TEXT_ANSWER_FIRST,
   DIRECTIONS_CARDS_NOTE,
 } from "./card_directions.ts";
-import { flagMatrixCards, runFlagMatrix } from "./flag_matrix_harness.ts";
+import {
+  flagMatrixCards,
+  flagMatrixReadText,
+  runFlagMatrix,
+} from "./flag_matrix_harness.ts";
 import type { GuideV3PreviousRound } from "./previous_round.ts";
 
 type Outcome = {
@@ -111,6 +115,8 @@ Deno.test("帶了上一輪：存的紀錄不留字，走向那三個數字照樣
   );
   assert(plain.directions !== undefined, JSON.stringify(plain));
   assertEquals(withPrevious.directions, plain.directions);
+  assertEquals(plain.worthyLineCount, 3);
+  assertEquals(withPrevious.worthyLineCount, 3);
   // 真的走了不留字那條：帶了上一輪的筆數，讀局面列的「哪幾則值得接」不留。
   assertEquals(withPrevious.previousRound, {
     messages: 1,
@@ -121,4 +127,36 @@ Deno.test("帶了上一輪：存的紀錄不留字，走向那三個數字照樣
     t.tags as Record<string, unknown>;
   assertEquals("worthyLines" in tags(plain), true);
   assertEquals("worthyLines" in tags(withPrevious), false);
+});
+
+// 這段對話她傳了五則，有字的是第 1、4、5 則（另外兩則是照片與貼圖），讀局面回的球數也是 3。
+const readWithBalls = (combo: Record<string, boolean>, balls: number) =>
+  JSON.stringify({
+    ...JSON.parse(flagMatrixReadText({ ...PRODUCTION, ...combo })),
+    worthyBallCount: balls,
+  });
+
+const specCount = (o: Outcome) => (traceOf(o).specs as unknown[]).length;
+
+Deno.test("開關開：存的紀錄多一個程式算的句數，讀局面回的球數照留；沒開沒有這個 key", async () => {
+  const on = traceOf(await run({ directions: true }));
+  assertEquals(on.worthyLineCount, 3);
+  assertEquals((on.tags as Record<string, unknown>).worthyBallCount, 3);
+  assertEquals("worthyLineCount" in traceOf(await run({})), false);
+});
+
+Deno.test("讀局面回的球數跟它列的句子對不上：開著時張數照句子算，寫卡拿到的規格一字不差；沒開照舊看球數", async () => {
+  const on = { directions: true };
+  const same = await run(on);
+  const fewer = await run(on, { readText: readWithBalls(on, 1) });
+  assertEquals(fewer.requests.write.user, same.requests.write.user);
+  assertEquals(traceOf(fewer).specs, traceOf(same).specs);
+  assertEquals(traceOf(fewer).worthyLineCount, 3);
+  assertEquals(
+    (traceOf(fewer).tags as Record<string, unknown>).worthyBallCount,
+    1,
+  );
+  // 沒開：球數 3 是 5 張、球數 1 是 4 張（今天的排法）。
+  assertEquals(specCount(await run({})), 5);
+  assertEquals(specCount(await run({}, { readText: readWithBalls({}, 1) })), 4);
 });

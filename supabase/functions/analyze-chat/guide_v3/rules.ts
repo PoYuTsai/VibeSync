@@ -265,7 +265,13 @@ export interface CardAnswer {
 
 /// C4 每次幾張：情緒差、黃燈、紅燈、問他的事但缺他的資料是 3；綠燈而且她給了機會、
 /// 或一輪丟了好幾顆值得接的球是 5；一般綠燈 4。
-export function cardCount(tags: ReadTags, push: PushAction | null): number {
+/// worthyCount＝她這一輪有幾顆值得接的球：沒給就用讀局面回的 worthyBallCount（跟今天一樣）。走向開著時
+/// plan.ts 改傳程式從「哪幾則值得接」算出來的句數（answerableLineCount）。
+export function cardCount(
+  tags: ReadTags,
+  push: PushAction | null,
+  worthyCount: number = tags.worthyBallCount,
+): number {
   if (push === "換地方") return 3;
   const asksHimWithoutFacts =
     (tags.herMove === "問他的事" || tags.identityQuestion) &&
@@ -275,7 +281,7 @@ export function cardCount(tags: ReadTags, push: PushAction | null): number {
   }
   if (
     push === "具體邀約" || push === "說定" || push === "改天" ||
-    tags.herMove === "開窗" || tags.worthyBallCount >= 2
+    tags.herMove === "開窗" || worthyCount >= 2
   ) return 5;
   return 4;
 }
@@ -382,6 +388,8 @@ export function arrangeCards(
   tags: ReadTags,
   /// 兩段式實驗的讀局面四欄；沒給（開關沒開）就跟今天一樣。
   twoStage?: TwoStageTags,
+  /// 她這一輪有幾顆值得接的球，交給 cardCount；沒給（走向沒開）就用讀局面回的 worthyBallCount。
+  worthyCount?: number,
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
   if (decision.kind === "close") {
@@ -395,7 +403,7 @@ export function arrangeCards(
     }];
   }
   if (decision.kind !== "send") return [];
-  const n = cardCount(tags, push);
+  const n = cardCount(tags, push, worthyCount);
   const matched = matchedSet(tags);
   // v3.3：B43–B46 不排帶張力（10/15 實驗：明顯考她或打分的卡 13→0）。兩段式實驗另外在已經
   // 交往、或她這一輪撒嬌示愛時不排（她越喜歡他，玩笑越少；Eric 2026-10-19 兩段式實驗）。
@@ -628,6 +636,17 @@ function answerLinesOf(
     if (a.extra) out.set(a.extra.line, a.extra);
   }
   return out;
+}
+
+/// 她最新這一輪有幾則可以單獨當卡片對象的句子：跟 assignAnswers 同一份篩法（編號在她這一輪裡、不重複、有字可以引；照片、
+/// 貼圖、只有表情或只有引用的不算，它們併進旁邊那則）。走向開著時，「一輪丟了好幾顆值得接的球」那一條（cardCount）照這個
+/// 數字，不用讀局面另外回的 worthyBallCount：同一件事讀局面答了兩次，對不上時會出了 5 張卻只有 1 則可以接（Bruce 2026-11-09
+/// 第 3 點：程式自己從「哪幾句」算出「幾句」；Eric 2026-11-10 核准跟走向一起做）。一則訊息裡講了兩件事算 1 則。
+export function answerableLineCount(
+  worthy: readonly WorthyLine[],
+  herLatest: readonly string[],
+): number {
+  return answerLinesOf(worthy, herLatest).size;
 }
 
 /// 甜話短回的候選與選中的那則：讀局面標她這一輪撒嬌或示愛時，有字（不是照片、貼圖、只有表情或只有引用）、標成撒嬌（甜話短回

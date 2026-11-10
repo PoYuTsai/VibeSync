@@ -4,6 +4,7 @@ import { arrangeDirections, type DirectionStats } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import type { INVITE_READINESS, ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
+  answerableLineCount,
   arrangeCards,
   arrangeSweetShort,
   assignAnswers,
@@ -67,6 +68,9 @@ export interface GuideV3Plan {
   readonly signals?: GuideV3Signals;
   /// 走向開著、這組有排走向才有：用了幾種、拿掉幾張、重複幾張（只記錄）。
   readonly directionStats?: DirectionStats;
+  /// 走向開著、照常出卡才有：程式從讀局面列的「哪幾則值得接」算出來的句數（rules.ts answerableLineCount），張數照它排。
+  /// 讀局面另外回的 worthyBallCount 還在標記裡，兩個數字對不上查得到（只記錄）。
+  readonly worthyLineCount?: number;
   /// 兩段式實驗開著、出卡或收尾才有：誇她的方式（rules.ts praiseStyle）。
   readonly praise?: PraiseStyle;
 }
@@ -190,23 +194,31 @@ export function planTurn(
   const push = options.noIou === true && twoStage
     ? withoutCoupleSeed(decided, twoStage)
     : decided;
+  // 走向開著、照常出卡時才有值（就是兩段式那幾欄）；其他時候 undefined，下面兩處都跟今天一樣。
+  const directing = options.directions === true && reply.kind === "send"
+    ? twoStage
+    : undefined;
+  // 「她這一輪有幾顆值得接的球」由程式從讀局面列的「哪幾則值得接」算，不用它另外回的 worthyBallCount（Bruce 2026-11-09
+  // 第 3 點）。沒開時不算，排卡照舊用 worthyBallCount，計畫一個 key 都不多。
+  const worthyLineCount = directing
+    ? answerableLineCount(directing.worthyLines, latestHerMessages(turns))
+    : undefined;
   const baseSpecs = withAnswers(
-    arrangeCards(reply, push, tags, twoStage),
+    arrangeCards(reply, push, tags, twoStage, worthyLineCount),
     turns,
     twoStage,
     // 只在照常出卡時排：婉拒收尾那一張要回她的婉拒；詐騙換地方的三張固定排法不動。
     options.sweetShort === true && reply.kind === "send" && push !== "換地方",
   );
-  const directed =
-    options.directions === true && twoStage && reply.kind === "send"
-      ? arrangeDirections(
-        baseSpecs,
-        tags,
-        push,
-        twoStage,
-        latestHerMessages(turns),
-      )
-      : null;
+  const directed = directing
+    ? arrangeDirections(
+      baseSpecs,
+      tags,
+      push,
+      directing,
+      latestHerMessages(turns),
+    )
+    : null;
   const answeredSpecs = directed ? directed.specs : baseSpecs;
   const judgment = judgmentFor(tags);
   const praiseValue = twoStage
@@ -277,6 +289,7 @@ export function planTurn(
         ...praise,
         ...writerEntries,
         ...(directed?.stats ? { directionStats: directed.stats } : {}),
+        ...(worthyLineCount !== undefined ? { worthyLineCount } : {}),
       };
   }
 }

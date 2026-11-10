@@ -411,6 +411,7 @@ Deno.test("帶上一輪那次的 trace：標記用白名單，自由文字只留
     keywordHits: { minorWords: false, selfHarmWords: true, wantsToDie: false },
     previousRound: { messages: 2, chars: 30, judgment: true },
     directions: { kinds: 2, dropped: 1, repeated: 0 },
+    worthyLineCount: 2,
   } satisfies GuideV3Trace;
   // 之後才加的頂層欄位：沒列進白名單就不進 trace。
   const withFuture = { ...trace, futureNote: "上一輪的原句" } as GuideV3Trace;
@@ -436,6 +437,12 @@ Deno.test("帶上一輪那次的 trace：標記用白名單，自由文字只留
   assertEquals(out.keywordHits, trace.keywordHits);
   assertEquals(out.previousRound, trace.previousRound);
   assertEquals(out.directions, trace.directions);
+  assertEquals(out.worthyLineCount, 2);
+  // 句數是 0 也照留（跟讀局面回的球數對不上時要查得到）。
+  assertEquals(
+    traceWithoutText({ ...trace, worthyLineCount: 0 }, tags).worthyLineCount,
+    0,
+  );
   assertEquals(out.firstCardMs, 10);
 });
 

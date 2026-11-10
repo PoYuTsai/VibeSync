@@ -6,7 +6,15 @@ import {
   DIRECTION_TEXT,
   DIRECTION_TEXT_ANSWER_FIRST,
 } from "./card_directions.ts";
-import { arrangeCards, assignAnswers, type CardSpec } from "./rules.ts";
+import { type GuideV3Plan, planTurn } from "./plan.ts";
+import {
+  answerableLineCount,
+  arrangeCards,
+  assignAnswers,
+  type CardSpec,
+} from "./rules.ts";
+import { NO_SAFETY_HITS } from "./safety.ts";
+import { toTurns } from "./turns.ts";
 import { cardSpecLineTwoStage } from "./two_stage_prompts.ts";
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 
@@ -71,13 +79,19 @@ function stage(
   };
 }
 
-/// 跟 plan.ts 一樣的順序：排卡、指定回哪則，再排走向。
+/// 跟 plan.ts 一樣的順序：照有字的句數排卡、指定回哪則，再排走向。
 function run(
   t: ReadTags,
   push: Parameters<typeof arrangeCards>[1] = null,
   two: TwoStageTags = stage(),
 ) {
-  const specs = arrangeCards({ kind: "send" }, push, t, two);
+  const specs = arrangeCards(
+    { kind: "send" },
+    push,
+    t,
+    two,
+    answerableLineCount(two.worthyLines, HER),
+  );
   const answers = assignAnswers(specs.length, two.worthyLines, HER);
   const base = specs.map((s, i) => {
     const answer = answers[i];
@@ -229,15 +243,16 @@ Deno.test("只剩 3 張還不夠分：重複第一個走向，加註落點不同
 });
 
 Deno.test("不夠分就從最後面的接住卡拿掉，最少 3 張", () => {
-  const t = tags({
-    herMove: "大笑收尾",
-    replyWillingness: "medium",
-    worthyBallCount: 2,
-  });
-  const { base, specs, stats } = run(t, null, stage(ONE_LINE));
+  const t = tags({ herMove: "大笑收尾", replyWillingness: "medium" });
+  const { base, specs, stats } = run(t);
   assertEquals(base.length, 5);
   assertEquals(shape(specs), ["收:-", "帶張力:-", "接住:-"]);
   assertEquals(stats?.dropped, 2);
+  // 她只有 1 則有字：照句數一開始就只排 4 張，拿掉的少 1 張，剩下的一樣。
+  const one = run(t, null, stage(ONE_LINE));
+  assertEquals(one.base.length, 4);
+  assertEquals(shape(one.specs), ["收:-", "帶張力:-", "接住:-"]);
+  assertEquals(one.stats?.dropped, 1);
 });
 
 Deno.test("她煞車：第一張不動，其他張停在這，不問", () => {
@@ -359,4 +374,192 @@ Deno.test("規格行：接下來接在這張接後面，不印可以順帶與切
 Deno.test("紀錄：用了幾種、拿掉幾張、重複幾張", () => {
   const { stats } = run(tags(), null, stage(THREE_LINES));
   assertEquals(stats, { kinds: 3, dropped: 0, repeated: 0 });
+});
+
+// ── 張數照有字的句數算（Bruce 2026-11-09 第 3 點；Eric 2026-11-10 核准跟走向一起做）────────────────────────────
+// 讀局面同一件事答了兩次：她這一輪有幾顆值得接的球（worthyBallCount）、是哪幾則（worthyLines）。走向開著時張數照程式從
+// 「哪幾則」算出來的句數排，球數只留在紀錄裡；沒開時照舊看球數。
+
+/// 她一輪傳了八則：有字的只有第 1、6、7 則。
+const MIXED_HER = [
+  "今天加班到好晚",
+  "[照片]",
+  "[貼圖：小熊比愛心]",
+  "😂😂",
+  "（引用：「你到家了嗎」）",
+  "（引用：「你到家了嗎」）到了 剛洗完澡",
+  "哈哈 😆",
+  "『[照片]",
+];
+const lines = (...nums: number[]): TwoStageTags["worthyLines"] =>
+  nums.map((line) => ({ line, label: "她的話", kind: "其他" as const }));
+
+Deno.test("有字的句數：照片、貼圖、只有表情、只有引用的不算；編號不在她這一輪、重複的也不算", () => {
+  assertEquals(
+    answerableLineCount(lines(1, 2, 3, 4, 5, 6, 7, 8), MIXED_HER),
+    3,
+  );
+  assertEquals(answerableLineCount(lines(2, 3, 4, 5, 8), MIXED_HER), 0);
+  assertEquals(answerableLineCount(lines(1, 1, 0, 9, -1), MIXED_HER), 1);
+  assertEquals(answerableLineCount(lines(7, 6), MIXED_HER), 2);
+  assertEquals(answerableLineCount([], MIXED_HER), 0);
+  assertEquals(answerableLineCount(lines(1, 2), []), 0);
+  // 標成哪一種都不影響：有字的那則被標成照片或貼圖照算，照片那則被標成情感照樣不算。
+  assertEquals(
+    answerableLineCount([
+      { line: 1, label: "加班", kind: "照片或貼圖" },
+      { line: 2, label: "照片", kind: "情感" },
+    ], MIXED_HER),
+    1,
+  );
+});
+
+Deno.test("有字的句數就是排卡時真的會被指定到的那幾則（跟 assignAnswers 同一批）", () => {
+  const cases: [TwoStageTags["worthyLines"], readonly string[]][] = [
+    [lines(1, 2, 3, 4, 5, 6, 7, 8), MIXED_HER],
+    [lines(2, 3, 4, 5, 8), MIXED_HER],
+    [lines(1, 1, 0, 9), MIXED_HER],
+    [THREE_LINES, HER],
+    [ONE_LINE, HER],
+    [[], HER],
+  ];
+  for (const [worthy, her] of cases) {
+    const used = new Set<number>();
+    for (const answer of assignAnswers(12, worthy, her)) {
+      if (!answer) continue;
+      used.add(answer.main.line);
+      if (answer.extra) used.add(answer.extra.line);
+    }
+    assertEquals(answerableLineCount(worthy, her), used.size);
+  }
+});
+
+/// 走完整個 planTurn：他先問一句，她回這幾則。
+const chat = (
+  her: readonly string[] = HER,
+  after: readonly { isFromMe: boolean; content: string }[] = [],
+) =>
+  toTurns([
+    { isFromMe: true, content: "今天過得怎樣" },
+    ...her.map((content) => ({ isFromMe: false, content })),
+    ...after,
+  ]);
+
+const plan = (
+  t: ReadTags,
+  two: TwoStageTags | undefined,
+  directions: boolean,
+  turns = chat(),
+) =>
+  planTurn(
+    turns,
+    t,
+    NO_SAFETY_HITS,
+    undefined,
+    two,
+    directions ? { directions: true } : {},
+  );
+
+/// 排走向之前排了幾張：走向不夠分拿掉的加回去。
+const arranged = (p: GuideV3Plan) =>
+  p.specs.length + (p.directionStats?.dropped ?? 0);
+
+Deno.test("讀局面說有 2 顆球、列出來只有 1 則有字：走向開著排 4 張，沒開照舊 5 張", () => {
+  const t = tags({ worthyBallCount: 2 });
+  const on = plan(t, stage(ONE_LINE), true);
+  assertEquals(on.worthyLineCount, 1);
+  assertEquals(arranged(on), 4);
+  assertEquals(shape(on.specs), [
+    "接住:-",
+    "帶張力:-",
+    "接住:問下去",
+    "接住:兩個人",
+  ]);
+  const off = plan(t, stage(ONE_LINE), false);
+  assertEquals(off.specs.length, 5);
+  assertEquals("worthyLineCount" in off, false);
+});
+
+Deno.test("讀局面說只有 1 顆球、列出來有 2 則有字：走向開著排 5 張，沒開照舊 4 張", () => {
+  const t = tags({ worthyBallCount: 1 });
+  const on = plan(t, stage(TWO_LINES), true);
+  assertEquals(on.worthyLineCount, 2);
+  assertEquals(arranged(on), 5);
+  const off = plan(t, stage(TWO_LINES), false);
+  assertEquals(off.specs.length, 4);
+  assertEquals("worthyLineCount" in off, false);
+});
+
+Deno.test("她傳照片、一句話、一串表情，讀局面說 3 顆球：有字的只有 1 則，走向開著排 4 張", () => {
+  const her = ["[照片]", "主管還說方向不對", "😂😂"];
+  const two = stage([
+    { line: 1, label: "照片", kind: "照片或貼圖" },
+    { line: 2, label: "主管", kind: "情感" },
+    { line: 3, label: "笑", kind: "其他" },
+  ]);
+  const t = tags({ worthyBallCount: 3 });
+  const on = plan(t, two, true, chat(her));
+  assertEquals(on.worthyLineCount, 1);
+  assertEquals(arranged(on), 4);
+  // 照片與表情照樣併進那一則有字的，每張卡都看得到。
+  assertEquals(on.specs[0].answer, { main: { line: 2, with: [1, 3] } });
+  assertEquals(plan(t, two, false, chat(her)).specs.length, 5);
+});
+
+Deno.test("讀局面一則都沒列：句數是 0，走向開著排 4 張（紀錄看得到 0 對 2）", () => {
+  const on = plan(tags({ worthyBallCount: 2 }), stage([]), true);
+  assertEquals(on.worthyLineCount, 0);
+  assertEquals(arranged(on), 4);
+});
+
+Deno.test("有推進或她開窗：照舊 5 張，不看句數", () => {
+  for (
+    const t of [
+      tags({ herMove: "開窗", inviteReadiness: "她自己提見面" }),
+      tags({ herMove: "開窗", worthyBallCount: 0 }),
+      tags({ inviteReadiness: "明確答應", worthyBallCount: 0 }),
+    ]
+  ) {
+    const on = plan(t, stage(ONE_LINE), true);
+    assertEquals(on.worthyLineCount, 1);
+    assertEquals(arranged(on), 5, JSON.stringify(on.push));
+  }
+});
+
+Deno.test("本來就 3 張的局面（黃燈、她心情差、換地方）：句數再多也是 3 張", () => {
+  for (
+    const t of [
+      tags({ light: "yellow" }),
+      tags({ herMoodBad: true }),
+      tags({ matchedEntries: ["B47"] }),
+    ]
+  ) {
+    const on = plan(t, stage(THREE_LINES), true);
+    assertEquals(on.worthyLineCount, 3);
+    assertEquals(arranged(on), 3);
+  }
+});
+
+Deno.test("不是照常出卡（收尾、先別回、停、關心）或沒有兩段式那幾欄：不算句數，計畫不多這個 key", () => {
+  const two = stage(THREE_LINES);
+  const others: [string, GuideV3Plan][] = [
+    ["close", plan(tags({ declinedOrBoundary: true }), two, true)],
+    [
+      "hold",
+      plan(
+        tags(),
+        two,
+        true,
+        chat(HER, [{ isFromMe: true, content: "辛苦了" }]),
+      ),
+    ],
+    ["stop", plan(tags({ blocked: true }), two, true)],
+    ["care", plan(tags({ selfHarmSignal: true }), two, true)],
+  ];
+  for (const [decision, p] of others) {
+    assertEquals(p.decision, decision);
+    assertEquals("worthyLineCount" in p, false, decision);
+  }
+  // 沒有兩段式那幾欄（正式入口不會這樣給）：跟沒開一模一樣，照球數排。
+  assertEquals(plan(tags(), undefined, true), plan(tags(), undefined, false));
 });

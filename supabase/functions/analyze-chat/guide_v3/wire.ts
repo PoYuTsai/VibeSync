@@ -317,6 +317,9 @@ export interface GuideV3Trace {
   readonly relation?: GuideV3RelationTrace;
   /// 走向開著、這組有排走向才有（只記錄、不擋卡）：用了幾種、拿掉幾張、重複幾張。
   readonly directions?: DirectionStats;
+  /// 走向開著、照常出卡才有：程式從讀局面列的「哪幾則值得接」算出來的句數（rules.ts answerableLineCount），張數照它排。
+  /// 讀局面另外回的 worthyBallCount 在 tags 裡，兩個數字對不上查得到。
+  readonly worthyLineCount?: number;
   /// care 才有：哪一種固定訊息、誰判出來的；讀局面失敗才靠關鍵字給的，記失敗的錯誤碼；
   /// 額度不夠、沒讀局面就直接給的，標 insufficientQuota（Eric 2026-10-18）。
   readonly care?: {

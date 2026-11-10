@@ -891,6 +891,9 @@ class GuideV3Flow {
       ...this.previousRoundCounts,
       ...(this.relation ? { relation: this.relation } : {}),
       ...(plan.directionStats ? { directions: plan.directionStats } : {}),
+      ...(plan.worthyLineCount !== undefined
+        ? { worthyLineCount: plan.worthyLineCount }
+        : {}),
       ...extra,
     };
     // 帶了上一輪的那次，trace 不放任何模型寫的字（主審第 1 輪 P1，previous_round.ts）。
