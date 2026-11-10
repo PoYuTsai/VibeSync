@@ -276,6 +276,32 @@ Deno.test("她心情差：三張共鳴分到站她那邊、陪著她、停在這
   assertEquals(specs.map((s) => s.questionBudget), [0, 0, 0]);
 });
 
+Deno.test("深夜她心情差：三張共鳴都陪著她，後兩張標重複，一張都不拿掉", () => {
+  // 深夜共鳴只剩陪著她；三張時不能再拿（最少 3 張），照「不夠分」重複第一個走向。
+  const t = tags({ herMoodBad: true, drunkOrLateNight: true });
+  const { specs, stats } = run(t);
+  assertEquals(shape(specs), ["共鳴:陪著她", "共鳴:陪著她", "共鳴:陪著她"]);
+  assertEquals(specs.map((s) => s.directionRepeat === true), [
+    false,
+    true,
+    true,
+  ]);
+  assertEquals(stats, { kinds: 1, dropped: 0, repeated: 2 });
+});
+
+Deno.test("她心情差又在問他：不排停在這，第三張重複站她那邊", () => {
+  // 她最想聽他回的那句是在問他（ASK_LINES 第 2 則），停在這不排，共鳴只剩兩個走向。
+  const t = tags({ herMoodBad: true });
+  const { specs, stats } = run(t, null, stage(ASK_LINES));
+  assertEquals(shape(specs), ["共鳴:站她那邊", "共鳴:陪著她", "共鳴:站她那邊"]);
+  assertEquals(specs.map((s) => s.directionRepeat === true), [
+    false,
+    false,
+    true,
+  ]);
+  assertEquals(stats, { kinds: 2, dropped: 0, repeated: 1 });
+});
+
 Deno.test("兩個人：她回得不積極、在退、有風險或標到 B43 時不排", () => {
   for (
     const t of [
