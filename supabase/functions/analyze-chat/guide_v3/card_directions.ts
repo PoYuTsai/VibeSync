@@ -267,9 +267,12 @@ export function arrangeDirections(
   const ok = (direction: CardDirection) => allowed(direction, tags, group);
   const allSweet = base.every((spec) => spec.sweetShort === true);
   const someSweet = base.some((spec) => spec.sweetShort === true);
-  const warmTargets =
-    base.filter((spec) => spec.task === "共鳴" && spec.note !== "happy_share")
-      .length;
+  // 可以排走向的共鳴卡：她開心分享換上的那張、回甜話的那張都不排，也不算進「兩張以上」（主審第 1 輪 P2：
+  // 她撒嬌又說工作很煩時，只回甜話的那張被排到站她那邊）。她只傳了甜話、卡又都是共鳴時，三張都維持現況。
+  const isWarmCard = (spec: CardSpec) =>
+    spec.task === "共鳴" && spec.note !== "happy_share" &&
+    spec.sweetShort !== true;
+  const warmTargets = base.filter(isWarmCard).length;
 
   const isAcceptTarget = (spec: CardSpec) =>
     spec.task === "接住" && (allSweet || spec.sweetShort !== true);
@@ -289,8 +292,7 @@ export function arrangeDirections(
       ok,
     );
   const warmSlots = warmTargets >= 2 ? expand(warmOrder(tags), [], ok) : [];
-  const isWarmTarget = (spec: CardSpec) =>
-    warmTargets >= 2 && spec.task === "共鳴" && spec.note !== "happy_share";
+  const isWarmTarget = (spec: CardSpec) => warmTargets >= 2 && isWarmCard(spec);
 
   const pools = { accept: [...acceptSlots], warm: [...warmSlots] };
   const placed = base.map((spec, i): CardSpec | null => {

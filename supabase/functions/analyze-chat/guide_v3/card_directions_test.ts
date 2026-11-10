@@ -563,3 +563,81 @@ Deno.test("不是照常出卡（收尾、先別回、停、關心）或沒有兩
   // 沒有兩段式那幾欄（正式入口不會這樣給）：跟沒開一模一樣，照球數排。
   assertEquals(plan(tags(), undefined, true), plan(tags(), undefined, false));
 });
+
+/// 甜話短回也開著時走完整個 planTurn（排卡、指定回哪則、甜話短回、走向），跟正式流程同一條路。
+const sweetPlan = (
+  t: ReadTags,
+  two: TwoStageTags,
+  her: readonly string[],
+  directions: boolean,
+) =>
+  planTurn(chat(her), t, NO_SAFETY_HITS, undefined, two, {
+    sweetShort: true,
+    ...(directions ? { directions: true } : {}),
+  });
+
+const SWEET_HER = ["想你", "今天工作真的好煩"];
+const SWEET_LINES: TwoStageTags["worthyLines"] = [
+  { line: 2, label: "工作", kind: "情感" },
+  { line: 1, label: "想你", kind: "撒嬌" },
+];
+
+Deno.test("她撒嬌又說工作很煩、心情差：回甜話那張共鳴不動，另外兩張才分走向（主審第 1 輪 P2）", () => {
+  const t = tags({ herMoodBad: true });
+  const two = stage(SWEET_LINES, { herAffection: true });
+  const off = sweetPlan(t, two, SWEET_HER, false);
+  const on = sweetPlan(t, two, SWEET_HER, true);
+  assertEquals(
+    off.specs.map((s) => s.sweetShort === true),
+    [true, false, false],
+  );
+  assertEquals(shape(on.specs), ["共鳴:-", "共鳴:站她那邊", "共鳴:陪著她"]);
+  // 回甜話那張跟走向沒開時一模一樣：只回「想你」、帶短回的指示，沒有「接下來」。
+  assertEquals(on.specs[0], off.specs[0]);
+  assertEquals(on.specs[0].answer, { main: { line: 1, with: [] } });
+  assertEquals(on.directionStats, { kinds: 2, dropped: 0, repeated: 0 });
+});
+
+Deno.test("她只傳了甜話、心情差：三張短回的共鳴都不動", () => {
+  const t = tags({ herMoodBad: true });
+  const two = stage(
+    [{ line: 1, label: "想你", kind: "撒嬌" }],
+    { herAffection: true },
+  );
+  const off = sweetPlan(t, two, ["想你"], false);
+  const on = sweetPlan(t, two, ["想你"], true);
+  assertEquals(off.specs.length, 3);
+  assertEquals(
+    off.specs.every((s) => s.task === "共鳴" && s.sweetShort === true),
+    true,
+  );
+  assertEquals(on.specs, off.specs);
+  assertEquals(on.directionStats, { kinds: 0, dropped: 0, repeated: 0 });
+});
+
+Deno.test("深夜她撒嬌又說別的：回甜話那張共鳴不動、不佔共鳴的走向，其他卡照排、一張都不少", () => {
+  const t = tags({ drunkOrLateNight: true });
+  const two = stage(SWEET_LINES, { herAffection: true });
+  const off = sweetPlan(t, two, SWEET_HER, false);
+  const on = sweetPlan(t, two, SWEET_HER, true);
+  assertEquals(on.specs[0].sweetShort, true);
+  assertEquals(on.specs[0], off.specs[0]);
+  assertEquals(shape(on.specs), [
+    "共鳴:-",
+    "接住:-",
+    "共鳴:陪著她",
+    "接住:停在這",
+    "共鳴:顧一下她",
+  ]);
+  assertEquals(on.directionStats?.dropped, 0);
+});
+
+Deno.test("只有一張共鳴可以排（另一張是回甜話的）：不排共鳴走向", () => {
+  // 深夜 3 張：共鳴（回甜話）、接住、共鳴。可以排的共鳴只剩一張，照「兩張以上才排」不排。
+  const t = tags({ drunkOrLateNight: true, light: "yellow" });
+  const two = stage(SWEET_LINES, { herAffection: true });
+  const off = sweetPlan(t, two, SWEET_HER, false);
+  const on = sweetPlan(t, two, SWEET_HER, true);
+  assertEquals(shape(off.specs), ["共鳴:-", "接住:-", "共鳴:-"]);
+  assertEquals(on.specs, off.specs);
+});
