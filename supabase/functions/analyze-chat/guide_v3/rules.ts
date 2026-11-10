@@ -221,6 +221,7 @@ export type CardDirection =
   | "兩個人"
   | "停在這"
   | "站她那邊"
+  | "讓她繼續說"
   | "陪著她";
 
 export interface CardSpec {
