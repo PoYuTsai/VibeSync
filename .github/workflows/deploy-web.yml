@@ -18,6 +18,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # 正常整條約 3 分鐘；部署被 Vercel 擋下時指令工具不報錯、會一直等，
+    # 沒有上限就會白跑到 GitHub 的 6 小時上限（2026-11 曾連續 15 次）。
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
