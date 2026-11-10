@@ -18,6 +18,9 @@
 // 2026-11-10 拿掉共鳴的「顧一下她」：#120 盲選第 10 組（她被主管罵）Bruce 選現況，回 10A，
 // 說那張關心不好（寫成叫她吃東西、洗澡、問晚上吃什麼）。共鳴照報告剩下的先後排：站她那邊、
 // 陪著她、停在這；深夜只剩陪著她，不夠分照常從後面拿掉、最少 3 張。
+// 同一天 Bruce 看過新的第 10 組再回（#120）：替她出氣跟陪著她都在認同、安慰她，往下聊的方向
+// 差不多，建議其中一張換成能讓她繼續說的（Eric「照預設」）。第二張改成「讓她繼續說」，可以問一句；
+// 她在問他、踩煞車、大笑收尾、在退或紅燈時不問，那張照舊是陪著她。深夜照舊只排陪著她。
 
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -40,6 +43,8 @@ export const DIRECTION_TEXT: Readonly<
   兩個人: "把他跟她放進同一個輕鬆或好笑的畫面；不約時間，也不說要替她做什麼",
   停在這: "短短一兩句就好，不另外開新的話題",
   站她那邊: "站她那邊，替她說出不公平的地方，可以誇張一點",
+  讓她繼續說:
+    "接住她之後問一句，讓她想說就能接著說：問她發生什麼事，或讓她選要他陪著罵還是聽她說；不給建議",
   陪著她: "接住她現在的感受，陪著就好，不問經過、不給建議",
 };
 
@@ -61,6 +66,7 @@ export const DIRECTION_LABEL: Readonly<Record<CardDirection, string>> = {
   兩個人: "把你們放進同一個畫面",
   停在這: "短短接一下",
   站她那邊: "替她出氣",
+  讓她繼續說: "讓她繼續說",
   陪著她: "陪著她",
 };
 
@@ -72,6 +78,7 @@ export const DIRECTION_QUESTIONS: Readonly<Record<CardDirection, 0 | 1>> = {
   兩個人: 0,
   停在這: 0,
   站她那邊: 0,
+  讓她繼續說: 1,
   陪著她: 0,
 };
 
@@ -138,19 +145,29 @@ function acceptOrder(tags: Tags, hasPush: boolean): CardDirection[] {
   return ["問下去", "接另一則", "兩個人", "停在這"];
 }
 
-function warmOrder(tags: Tags): CardDirection[] {
-  return tags.drunkOrLateNight ? ["陪著她"] : ["站她那邊", "陪著她", "停在這"];
+/// 共鳴的先後：第二張讓她繼續說，不能問她時照舊陪著她（Bruce 2026-11-10 #120）。
+function warmOrder(
+  tags: Tags,
+  ok: (direction: CardDirection) => boolean,
+): CardDirection[] {
+  if (tags.drunkOrLateNight) return ["陪著她"];
+  return ["站她那邊", ok("讓她繼續說") ? "讓她繼續說" : "陪著她", "停在這"];
 }
 
 type Group = { hasPush: boolean; hasClose: boolean; sheAsked: boolean };
 
-/// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條。
+/// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條，與 2026-11-10 讓她繼續說的條件。
 function allowed(
   direction: CardDirection,
   tags: Tags,
   group: Group,
 ): boolean {
   if (direction === "停在這") return !group.hasClose && !group.sheAsked;
+  if (direction === "讓她繼續說") {
+    // 跟問下去一樣，她煞車、大笑收尾、紅燈時不問；她在問他（要先答她）、在退時也不問。
+    return !group.sheAsked && !tags.retreating && tags.herMove !== "煞車" &&
+      tags.herMove !== "大笑收尾" && tags.light !== "red";
+  }
   if (direction === "問下去") {
     return tags.herMove !== "煞車" && tags.herMove !== "大笑收尾" &&
       !tags.herMoodBad && tags.light !== "red";
@@ -289,7 +306,7 @@ export function arrangeDirections(
         : otherLines(twoStage, herLatest, firstAccept?.answer?.extra?.line),
       ok,
     );
-  const warmSlots = warmTargets >= 2 ? expand(warmOrder(tags), [], ok) : [];
+  const warmSlots = warmTargets >= 2 ? expand(warmOrder(tags, ok), [], ok) : [];
   const isWarmTarget = (spec: CardSpec) => warmTargets >= 2 && isWarmCard(spec);
 
   const pools = { accept: [...acceptSlots], warm: [...warmSlots] };

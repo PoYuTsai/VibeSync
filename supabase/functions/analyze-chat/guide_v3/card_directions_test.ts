@@ -264,16 +264,49 @@ Deno.test("她煞車：第一張不動，其他張停在這，不問", () => {
   assertEquals(specs.some((s) => s.direction === "問下去"), false);
 });
 
-Deno.test("她心情差：三張共鳴分到站她那邊、陪著她、停在這，不排關心她的身體或作息", () => {
+Deno.test("她心情差：三張共鳴分到站她那邊、讓她繼續說、停在這，只有讓她繼續說那張可以問一句", () => {
   // #120 第 10 組 Bruce 回 10A：關心她那張（叫她吃東西、洗澡）不好，拿掉這個走向。
+  // 再回：替她出氣跟陪著她太像，第二張換成讓她繼續說。
   const t = tags({ herMoodBad: true });
-  const { specs } = run(t);
+  const { specs, stats } = run(t);
   assertEquals(shape(specs), [
     "共鳴:站她那邊",
-    "共鳴:陪著她",
+    "共鳴:讓她繼續說",
     "共鳴:停在這",
   ]);
-  assertEquals(specs.map((s) => s.questionBudget), [0, 0, 0]);
+  assertEquals(specs.map((s) => s.questionBudget), [0, 1, 0]);
+  assertEquals(stats, { kinds: 3, dropped: 0, repeated: 0 });
+  const lines = specs.map((s, i) => cardSpecLineTwoStage(s, i + 1, HER));
+  assertEquals(
+    lines[1].includes(`接下來：${DIRECTION_TEXT.讓她繼續說}`),
+    true,
+    lines[1],
+  );
+  assertEquals(lines.map((l) => l.endsWith("問句最多 1 個")), [
+    false,
+    true,
+    false,
+  ]);
+});
+
+Deno.test("她心情差但不能問她（踩煞車、大笑收尾、在退、紅燈）：第二張照舊陪著她，三張都不問", () => {
+  for (
+    const t of [
+      tags({ herMoodBad: true, herMove: "煞車" }),
+      tags({ herMoodBad: true, herMove: "大笑收尾" }),
+      tags({ herMoodBad: true, retreating: true }),
+      tags({ herMoodBad: true, light: "red" }),
+    ]
+  ) {
+    const { specs, stats } = run(t);
+    assertEquals(shape(specs), [
+      "共鳴:站她那邊",
+      "共鳴:陪著她",
+      "共鳴:停在這",
+    ], JSON.stringify(t));
+    assertEquals(specs.map((s) => s.questionBudget), [0, 0, 0]);
+    assertEquals(stats, { kinds: 3, dropped: 0, repeated: 0 });
+  }
 });
 
 Deno.test("深夜她心情差：三張共鳴都陪著她，後兩張標重複，一張都不拿掉", () => {
@@ -289,8 +322,9 @@ Deno.test("深夜她心情差：三張共鳴都陪著她，後兩張標重複，
   assertEquals(stats, { kinds: 1, dropped: 0, repeated: 2 });
 });
 
-Deno.test("她心情差又在問他：不排停在這，第三張重複站她那邊", () => {
-  // 她最想聽他回的那句是在問他（ASK_LINES 第 2 則），停在這不排，共鳴只剩兩個走向。
+Deno.test("她心情差又在問他：不排讓她繼續說與停在這，第二張陪著她、第三張重複站她那邊", () => {
+  // 她最想聽他回的那句是在問他（ASK_LINES 第 2 則）：讓她繼續說不排（要先答她，不反問），
+  // 照舊排陪著她；停在這不排，共鳴只剩兩個走向。跟改成讓她繼續說之前一樣。
   const t = tags({ herMoodBad: true });
   const { specs, stats } = run(t, null, stage(ASK_LINES));
   assertEquals(shape(specs), ["共鳴:站她那邊", "共鳴:陪著她", "共鳴:站她那邊"]);
@@ -620,7 +654,11 @@ Deno.test("她撒嬌又說工作很煩、心情差：回甜話那張共鳴不動
     off.specs.map((s) => s.sweetShort === true),
     [true, false, false],
   );
-  assertEquals(shape(on.specs), ["共鳴:-", "共鳴:站她那邊", "共鳴:陪著她"]);
+  assertEquals(shape(on.specs), [
+    "共鳴:-",
+    "共鳴:站她那邊",
+    "共鳴:讓她繼續說",
+  ]);
   // 回甜話那張跟走向沒開時一模一樣：只回「想你」、帶短回的指示，沒有「接下來」。
   assertEquals(on.specs[0], off.specs[0]);
   assertEquals(on.specs[0].answer, { main: { line: 1, with: [] } });
