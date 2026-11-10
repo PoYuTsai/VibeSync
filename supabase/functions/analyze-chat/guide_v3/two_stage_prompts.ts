@@ -3,6 +3,13 @@
 // 提示詞（prompts.ts）一字不動。說明書原文仍只在 guide_text.ts、entries.ts。
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../../_shared/prompt_leak_guard.ts";
 import { normalizeOutgoingScript } from "../outgoing_message_text.ts";
+import {
+  ANOTHER_LINE_PREFIX,
+  DIRECTION_REPEAT_NOTE,
+  DIRECTION_TEXT,
+  DIRECTION_TEXT_ANSWER_FIRST,
+  DIRECTIONS_CARDS_NOTE,
+} from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
 import type { GuideV3PreviousRound } from "./previous_round.ts";
@@ -429,6 +436,36 @@ export function specAnswerParts(
   return notes.length === 0 ? parts : [parts[0], ...notes, ...parts.slice(1)];
 }
 
+/// 有走向的卡（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：先接她那則，再寫「接下來」；不印「可以順帶」，
+/// 接另一則要回的那句直接寫進「接下來」。
+function directionParts(
+  spec: CardSpec,
+  herLatest: readonly string[],
+): string[] {
+  const main = spec.answer?.main;
+  const head = main
+    ? specAnswerParts({ ...spec, answer: { main } }, herLatest)
+    : [];
+  const next = spec.direction === "接另一則"
+    ? spec.answer?.extra &&
+        spec.answer.extra.line >= 1 &&
+        spec.answer.extra.line <= herLatest.length
+      ? `${ANOTHER_LINE_PREFIX}${
+        answerQuote(spec.answer.extra, herLatest).replace(/^她的/, "")
+      }`
+      : null
+    : spec.directionAnswerFirst
+    ? DIRECTION_TEXT_ANSWER_FIRST
+    : spec.direction
+    ? DIRECTION_TEXT[spec.direction]
+    : null;
+  return [
+    ...head,
+    ...(next ? [`接下來：${next}`] : []),
+    ...(spec.directionRepeat ? [DIRECTION_REPEAT_NOTE] : []),
+  ];
+}
+
 /// 兩段式的規格行：任務之後先講這張接她哪一則、可以順帶哪一則，「有他」做法改叫「他的事怎麼寫」。
 export function cardSpecLineTwoStage(
   spec: CardSpec,
@@ -445,7 +482,9 @@ export function cardSpecLineTwoStage(
         ? WRITER_TRIM_VENUE_CLOSE_TASK
         : cardTaskText(spec)
     }`,
-    ...specAnswerParts(spec, herLatest),
+    ...(spec.direction
+      ? directionParts(spec, herLatest)
+      : specAnswerParts(spec, herLatest)),
     `${TWO_STAGE_METHOD_LABEL}：${cardMethodText(spec)}`,
     `口吻：${spec.voice}`,
     spec.questionBudget === 0 ? "不問問題" : "問句最多 1 個",
@@ -573,9 +612,11 @@ export function writeUserPromptTwoStage(args: {
   readonly praise?: PraiseStyle;
   /// 寫卡瘦身開著、標到 B47 時（stream_flow.ts）：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。沒給跟今天一樣。
   readonly venueClose?: boolean;
+  /// 走向的規格標題那一句（開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）。沒給跟今天一樣。
+  readonly directionsNote?: boolean;
 }): string {
   const herLatest = latestHerMessages(args.turns);
-  const { praise, venueClose, ...rest } = args;
+  const { praise, venueClose, directionsNote, ...rest } = args;
   return writeUserPrompt({
     ...rest,
     variant: {
@@ -584,6 +625,7 @@ export function writeUserPromptTwoStage(args: {
       specLine: (spec, n) =>
         cardSpecLineTwoStage(spec, n, herLatest, { venueClose }),
       beforeCards: praise ? [praiseSection(praise)] : [],
+      ...(directionsNote ? { cardsNote: DIRECTIONS_CARDS_NOTE } : {}),
     },
   });
 }

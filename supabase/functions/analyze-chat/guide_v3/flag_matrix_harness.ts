@@ -7,6 +7,7 @@
 // 她開心地喊累的情境（FLAG_MATRIX_TIRED_*，句子全新）。
 import type { AnalysisStreamRun } from "../stream_run_store.ts";
 import { GUIDE_V3_VERSION } from "./guide_text.ts";
+import type { GuideV3PreviousRound } from "./previous_round.ts";
 import type { GuideV3StreamDeps } from "./stream_flow.ts";
 
 export const FLAG_MATRIX_T0 = Date.parse("2026-10-20T00:00:00.000Z");
@@ -29,6 +30,9 @@ export interface FlagCombo {
   /// 開了寫卡兩條都照樣看得到：B44 留給寫卡（Bruce 2026-10-27 盲選：B44 舊版 4 比 1；Eric 同日「照預設」），只差寫卡系統提示詞 A5
   /// 那一句。
   readonly writerTrim?: boolean;
+  /// 回覆卡的走向（ANALYZE_GUIDE_V3_DIRECTIONS、ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）；沒給當關。
+  readonly directions?: boolean;
+  readonly directionsNote?: boolean;
 }
 
 /// 讀局面回的 JSON：不記帳不承諾開著（兩段式也開）時 schema 在 herAffection 後面多 herTired，假讀局面跟真的模型一樣照 schema 的
@@ -263,6 +267,8 @@ export interface FlagMatrixOptions {
   readonly explainText?: (user: string) => string;
   /// 換掉對話（甜話短回的情境用）；沒給是 FLAG_MATRIX_MESSAGES。
   readonly messages?: readonly { isFromMe: boolean; content: string }[];
+  /// 帶上一輪（存的 trace 改走不留字的白名單，previous_round.ts）；沒給就不帶，鎖住的整份結果不變。
+  readonly previousRound?: GuideV3PreviousRound;
 }
 
 /// 跑一次，送出的、存的、記的都收進 outcome（JSON 化，跟資料庫存的一樣丟掉 undefined）。
@@ -390,6 +396,10 @@ export async function runFlagMatrix(
     sweetShort: combo.sweetShort ?? false,
     noIou: combo.noIou ?? false,
     writerTrim: combo.writerTrim ?? false,
+    // 沒開不放這個 key，鎖住的整份結果不變。
+    ...(combo.directions ? { directions: true } : {}),
+    ...(combo.directionsNote ? { directionsNote: true } : {}),
+    ...(options.previousRound ? { previousRound: options.previousRound } : {}),
     ...(combo.twoStage
       ? {
         callExplain: (

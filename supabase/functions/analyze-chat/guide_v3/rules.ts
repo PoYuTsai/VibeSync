@@ -24,6 +24,8 @@
 // 10. 不記帳不承諾（開關 ANALYZE_GUIDE_V3_NO_IOU，Bruce 2026-10-22「不要」；沒開時這條不存在）：decidePush 算出種子、已經在
 //    交往、她這一輪撒嬌示愛或喊累時，這次不推進（withoutCoupleSeed，plan.ts 在排卡之前換）；張數、任務照沒有推進的排法走，
 //    9 也照這個排。其他推進（具體邀約、說定、改天、換地方）、還沒交往都照舊。跟 9 各自獨立。
+// 11. 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS；沒開時這條不存在）：上面都排好之後，替接住卡
+//    （整組共鳴時是共鳴卡）指定接住之後往哪聊；不夠分就從最後面拿掉、最少 3 張（card_directions.ts）。
 // （寫卡瘦身，開關 ANALYZE_GUIDE_V3_WRITER_TRIM，Bruce 2026-10-26；不是排卡的規則：上面 1–10 都不動，只是寫卡拿到的條目先排除
 //  B43、B45、B46、B47，見 pickWriterEntries。B44 留給寫卡（Bruce 2026-10-27 盲選：B44 舊版 4 比 1；Eric 同日「照預設」）。）
 import { withoutEmoji } from "./cards.ts";
@@ -145,6 +147,15 @@ function matchedSet(tags: Pick<ReadTags, "matchedEntries">): Set<string> {
   return new Set(tags.matchedEntries.map((m) => m.trim()));
 }
 
+/// 她直接問他：跟 arrangeCards「第一張排接住」同一個判斷（herMove 在 DIRECT_QUESTION_MOVES 裡，或標到她直接問的條目）。
+export function herAskedHimDirectly(
+  tags: Pick<ReadTags, "herMove" | "matchedEntries">,
+): boolean {
+  const matched = matchedSet(tags);
+  return DIRECT_QUESTION_MOVES.includes(tags.herMove) ||
+    ENTRY_PRIORITY[1].some((id) => matched.has(id));
+}
+
 /// C3 邀約動作（簡化）。C2 的天數與次數要等紀錄接進分析，在那之前照預設：婉拒過、猶豫都先不推進。
 export function decidePush(
   turns: readonly Turn[],
@@ -202,6 +213,16 @@ export function withoutCoupleSeed(
 export type Task = "接住" | "共鳴" | "帶張力" | "推進" | "收";
 export type HisMethod = "只用反應" | "用他說過的" | "留空格" | "照樣寫＋標示";
 export type Voice = "照他" | "預設";
+/// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：接住之後往哪聊，見 card_directions.ts。
+export type CardDirection =
+  | "說他的"
+  | "問下去"
+  | "接另一則"
+  | "兩個人"
+  | "停在這"
+  | "站她那邊"
+  | "陪著她"
+  | "顧一下她";
 
 export interface CardSpec {
   readonly task: Task;
@@ -221,6 +242,12 @@ export interface CardSpec {
   /// 甜話短回（開關 ANALYZE_GUIDE_V3_SWEET_SHORT，Eric 2026-10-22「照預設」）：回她那句很短甜話的卡，規格在「這張接」
   /// 後面多寫短回的指示（arrangeSweetShort 排）；其他時候沒有這個欄位。
   readonly sweetShort?: true;
+  /// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：接住之後往哪聊。沒開時都沒有。
+  readonly direction?: CardDirection;
+  /// 走向不夠分、只剩 3 張還得重複時：落點要跟前面同走向的那張不同。
+  readonly directionRepeat?: true;
+  /// 她問他問題時的「問下去」：先回答她問的，再反問（dir-r2 後，Eric 2026-11-09「改完就跑」）。
+  readonly directionAnswerFirst?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的
@@ -238,7 +265,13 @@ export interface CardAnswer {
 
 /// C4 每次幾張：情緒差、黃燈、紅燈、問他的事但缺他的資料是 3；綠燈而且她給了機會、
 /// 或一輪丟了好幾顆值得接的球是 5；一般綠燈 4。
-export function cardCount(tags: ReadTags, push: PushAction | null): number {
+/// worthyCount＝她這一輪有幾顆值得接的球：沒給就用讀局面回的 worthyBallCount（跟今天一樣）。走向開著時
+/// plan.ts 改傳程式從「哪幾則值得接」算出來的句數（answerableLineCount）。
+export function cardCount(
+  tags: ReadTags,
+  push: PushAction | null,
+  worthyCount: number = tags.worthyBallCount,
+): number {
   if (push === "換地方") return 3;
   const asksHimWithoutFacts =
     (tags.herMove === "問他的事" || tags.identityQuestion) &&
@@ -248,7 +281,7 @@ export function cardCount(tags: ReadTags, push: PushAction | null): number {
   }
   if (
     push === "具體邀約" || push === "說定" || push === "改天" ||
-    tags.herMove === "開窗" || tags.worthyBallCount >= 2
+    tags.herMove === "開窗" || worthyCount >= 2
   ) return 5;
   return 4;
 }
@@ -355,6 +388,8 @@ export function arrangeCards(
   tags: ReadTags,
   /// 兩段式實驗的讀局面四欄；沒給（開關沒開）就跟今天一樣。
   twoStage?: TwoStageTags,
+  /// 她這一輪有幾顆值得接的球，交給 cardCount；沒給（走向沒開）就用讀局面回的 worthyBallCount。
+  worthyCount?: number,
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
   if (decision.kind === "close") {
@@ -368,7 +403,7 @@ export function arrangeCards(
     }];
   }
   if (decision.kind !== "send") return [];
-  const n = cardCount(tags, push);
+  const n = cardCount(tags, push, worthyCount);
   const matched = matchedSet(tags);
   // v3.3：B43–B46 不排帶張力（10/15 實驗：明顯考她或打分的卡 13→0）。兩段式實驗另外在已經
   // 交往、或她這一輪撒嬌示愛時不排（她越喜歡他，玩笑越少；Eric 2026-10-19 兩段式實驗）。
@@ -379,8 +414,7 @@ export function arrangeCards(
     noTension && t === "帶張力" ? "接住" : t
   );
   // v3.3：她直接問他（問他的事、問他意見、認真問，或標到她直接問的條目）時，第一張排接住。
-  const directQuestion = DIRECT_QUESTION_MOVES.includes(tags.herMove) ||
-    ENTRY_PRIORITY[1].some((id) => matched.has(id));
+  const directQuestion = herAskedHimDirectly(tags);
   if (directQuestion && push !== "換地方" && tasks[0] === "推進") {
     const firstAccept = tasks.indexOf("接住");
     if (firstAccept > 0) {
@@ -602,6 +636,17 @@ function answerLinesOf(
     if (a.extra) out.set(a.extra.line, a.extra);
   }
   return out;
+}
+
+/// 她最新這一輪有幾則可以單獨當卡片對象的句子：跟 assignAnswers 同一份篩法（編號在她這一輪裡、不重複、有字可以引；照片、
+/// 貼圖、只有表情或只有引用的不算，它們併進旁邊那則）。走向開著時，cardCount 判斷要不要排到 5 張的那個球數照這個
+/// 數字，不用讀局面另外回的 worthyBallCount：同一件事讀局面答了兩次，對不上時會出了 5 張卻只有 1 則可以接（Bruce 2026-11-09
+/// 第 3 點：程式自己從「哪幾句」算出「幾句」；Eric 2026-11-10 核准跟走向一起做）。一則訊息裡講了兩件事算 1 則。
+export function answerableLineCount(
+  worthy: readonly WorthyLine[],
+  herLatest: readonly string[],
+): number {
+  return answerLinesOf(worthy, herLatest).size;
 }
 
 /// 甜話短回的候選與選中的那則：讀局面標她這一輪撒嬌或示愛時，有字（不是照片、貼圖、只有表情或只有引用）、標成撒嬌（甜話短回

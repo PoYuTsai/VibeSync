@@ -184,6 +184,8 @@ export interface WriteUserPromptVariant {
   readonly entryWriting: (entry: GuideV3Entry) => string;
   readonly specLine: (spec: CardSpec, n: number) => string;
   readonly beforeCards?: readonly string[];
+  /// 規格標題下面多一句（走向開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）；沒給跟今天一樣。
+  readonly cardsNote?: string;
 }
 
 export function writeUserPrompt(args: {
@@ -218,7 +220,7 @@ export function writeUserPrompt(args: {
     `## 這一輪的情境做法\n${entries}`,
     ...(args.variant?.beforeCards ?? []),
     `## 卡片規格（照順序寫，一共 ${args.cards.length} 張）\n${
-      args.cards.map((c, i) => specLine(c, i + 1)).join("\n")
-    }`,
+      args.variant?.cardsNote ? `${args.variant.cardsNote}\n` : ""
+    }${args.cards.map((c, i) => specLine(c, i + 1)).join("\n")}`,
   ].join("\n\n");
 }

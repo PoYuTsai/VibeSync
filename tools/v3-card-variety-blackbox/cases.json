@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "note": "全部是自寫的合成對話，用來重現回覆卡報告點名的情境，不是真實用戶內容。",
+  "cases": [
+    {
+      "id": "cafe_where",
+      "lookFor": "會不會全部都是告訴她在哪加約她",
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "上次去的那家咖啡廳真的不錯 甜點也好吃"
+        },
+        { "isFromMe": false, "content": "你上次說的那家咖啡廳在哪" },
+        { "isFromMe": false, "content": "我這週末想去" }
+      ]
+    },
+    {
+      "id": "move_for_pay",
+      "lookFor": "她問該不該去，卡片有沒有不同立場",
+      "messages": [
+        { "isFromMe": false, "content": "跟你說 公司問我要不要調去新竹" },
+        { "isFromMe": true, "content": "真的假的 怎麼突然這樣" },
+        { "isFromMe": false, "content": "薪水多快兩成 可是我家人朋友都在台北" },
+        { "isFromMe": false, "content": "你覺得我該去嗎" }
+      ]
+    },
+    {
+      "id": "camera_pick",
+      "lookFor": "她要他選一個，卡片有沒有不同答案",
+      "messages": [
+        { "isFromMe": true, "content": "我最近週末都在外面拍照" },
+        { "isFromMe": false, "content": "我也想買一台底片相機 完全新手" },
+        { "isFromMe": false, "content": "全自動的比較好還是手動的" },
+        { "isFromMe": false, "content": "你覺得呢" }
+      ]
+    },
+    {
+      "id": "talked_too_much",
+      "lookFor": "是不是每張都先說不會，然後都一樣",
+      "messages": [
+        { "isFromMe": true, "content": "所以後來你們怎麼處理" },
+        {
+          "isFromMe": false,
+          "content": "後來我們就一起重做 做到半夜 隔天主管還說方向不對 我真的快崩潰 還好同事買宵夜給我 那家鹽酥雞超好吃"
+        },
+        { "isFromMe": false, "content": "啊 我是不是講太多了" }
+      ]
+    },
+    {
+      "id": "sweet_only",
+      "lookFor": "素材很薄時還會不會硬擠",
+      "messages": [
+        { "isFromMe": true, "content": "寶貝下班了嗎 今天也辛苦了" },
+        { "isFromMe": false, "content": "下班了～" },
+        { "isFromMe": true, "content": "妳是我專屬的開心果" },
+        { "isFromMe": false, "content": "我專屬的❤️" }
+      ]
+    }
+  ]
+}

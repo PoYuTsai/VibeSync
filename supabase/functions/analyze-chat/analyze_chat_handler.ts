@@ -90,6 +90,8 @@ import {
   shouldExtractGuideV3Memory,
   shouldReadGuideV3Relation,
   shouldUseGuideV3,
+  shouldUseGuideV3Directions,
+  shouldUseGuideV3DirectionsNote,
   shouldUseGuideV3NoIou,
   shouldUseGuideV3PhraseTidy,
   shouldUseGuideV3PreviousRound,
@@ -1928,6 +1930,21 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_TRIM")),
           accountIsTest,
         }),
+        // 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS、ANALYZE_GUIDE_V3_DIRECTIONS_NOTE，off／test／on，
+        // 每次請求讀）：只在兩段式開時才有作用，標題那一句只在走向開時才有作用；沒開就一字不變。
+        directions: twoStage && shouldUseGuideV3Directions({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS")),
+          accountIsTest,
+        }),
+        directionsNote: twoStage &&
+          shouldUseGuideV3Directions({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS")),
+            accountIsTest,
+          }) &&
+          shouldUseGuideV3DirectionsNote({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS_NOTE")),
+            accountIsTest,
+          }),
         ...createGuideV3ModelCalls({
           apiKey: CLAUDE_API_KEY,
           requestType,

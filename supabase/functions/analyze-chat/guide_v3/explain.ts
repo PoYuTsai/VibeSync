@@ -2,6 +2,7 @@
 // 卡都定稿送出之後，用說明書替每張卡寫一兩句「為什麼這樣回」給用戶看（Bruce 10/19「先生成回覆，
 // 再用說明書的內容來教」；Eric「教用戶 Chris 的紅藥丸，說明為什麼」）。寫卡拿掉的 A1、「每張卡都要
 // 有他的態度」、快檢「有他」與帶張力原本的定義，都在這一步看得到。失敗只是沒有說明：卡與扣費不變。
+import { DIRECTION_LABEL } from "./card_directions.ts";
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../../_shared/prompt_leak_guard.ts";
 import type { GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
@@ -181,6 +182,10 @@ export function explainUserPrompt(args: {
       }`,
       `${TWO_STAGE_METHOD_LABEL}：${spec.method}`,
       ...specAnswerParts(spec, args.herLatest),
+      // 走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：各張的說明各講各的作用。
+      ...(spec.direction
+        ? [`這張往哪聊：${DIRECTION_LABEL[spec.direction]}`]
+        : []),
     ].join("｜");
     return [
       `### 第 ${slot} 張`,
