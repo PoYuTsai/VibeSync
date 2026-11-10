@@ -15,6 +15,9 @@
 // 第二次付費比較（dir-r2）後再調一處，只在她問他問題時（讀局面判她直接問他，或她最想聽他回的
 // 那句標成問他）：「問下去」先回答她問的再反問（逐張讀：沒接住的 6 張有 3 張是沒答就反問）；
 // 不排「停在這」（她問他意見時跟第一張幾乎一樣，盲選 12 組有 5 組），寧可少一張。
+// 2026-11-10 拿掉共鳴的「顧一下她」：#120 盲選第 10 組（她被主管罵）Bruce 選現況，回 10A，
+// 說那張關心不好（寫成叫她吃東西、洗澡、問晚上吃什麼）。共鳴照報告剩下的先後排：站她那邊、
+// 陪著她、停在這；深夜只剩陪著她，不夠分照常從後面拿掉、最少 3 張。
 
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -38,7 +41,6 @@ export const DIRECTION_TEXT: Readonly<
   停在這: "短短一兩句就好，不另外開新的話題",
   站她那邊: "站她那邊，替她說出不公平的地方，可以誇張一點",
   陪著她: "接住她現在的感受，陪著就好，不問經過、不給建議",
-  顧一下她: "一句很日常、很具體的關心，關於她的身體或作息",
 };
 
 /// 她問他問題時的「問下去」：先答再問（dir-r2：沒答就反問，例如她問店在哪，卡片反問她想吃什麼）。
@@ -60,7 +62,6 @@ export const DIRECTION_LABEL: Readonly<Record<CardDirection, string>> = {
   停在這: "短短接一下",
   站她那邊: "替她出氣",
   陪著她: "陪著她",
-  顧一下她: "關心她一句",
 };
 
 /// 問句額度（報告 6.2）。
@@ -72,7 +73,6 @@ export const DIRECTION_QUESTIONS: Readonly<Record<CardDirection, 0 | 1>> = {
   停在這: 0,
   站她那邊: 0,
   陪著她: 0,
-  顧一下她: 1,
 };
 
 /// 規格標題多的那一句（報告 6.5 的 B2 臂，開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）。
@@ -139,9 +139,7 @@ function acceptOrder(tags: Tags, hasPush: boolean): CardDirection[] {
 }
 
 function warmOrder(tags: Tags): CardDirection[] {
-  return tags.drunkOrLateNight
-    ? ["陪著她", "顧一下她"]
-    : ["站她那邊", "陪著她", "顧一下她", "停在這"];
+  return tags.drunkOrLateNight ? ["陪著她"] : ["站她那邊", "陪著她", "停在這"];
 }
 
 type Group = { hasPush: boolean; hasClose: boolean; sheAsked: boolean };

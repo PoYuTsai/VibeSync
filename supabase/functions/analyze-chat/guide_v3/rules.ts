@@ -221,8 +221,7 @@ export type CardDirection =
   | "兩個人"
   | "停在這"
   | "站她那邊"
-  | "陪著她"
-  | "顧一下她";
+  | "陪著她";
 
 export interface CardSpec {
   readonly task: Task;
