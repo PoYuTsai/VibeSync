@@ -198,6 +198,8 @@ export function traceWithoutText(
     ...(trace.typingStyle ? { typingStyle: trace.typingStyle } : {}),
     // 「這題」「滿→蠻」只有次數與真假，沒有字（phrase_tidy.ts）。
     ...(trace.phraseTidy ? { phraseTidy: trace.phraseTidy } : {}),
+    // 走向的紀錄只有三個數字：用了幾種、拿掉幾張、重複幾張（card_directions.ts）。
+    ...(trace.directions ? { directions: trace.directions } : {}),
     // 兩段式實驗的說明：只留狀態、張數與原因，不留說明原文。
     ...(trace.twoStage
       ? {

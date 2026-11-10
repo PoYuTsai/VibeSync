@@ -7,6 +7,7 @@ import {
   DIRECTIONS_CARDS_NOTE,
 } from "./card_directions.ts";
 import { flagMatrixCards, runFlagMatrix } from "./flag_matrix_harness.ts";
+import type { GuideV3PreviousRound } from "./previous_round.ts";
 
 type Outcome = {
   events: { type: string; [key: string]: unknown }[];
@@ -38,6 +39,16 @@ const run = async (
 
 const cards = (o: Outcome) =>
   o.events.filter((e) => e.type === "analysis.card");
+
+const traceOf = (o: Outcome) =>
+  o.markDone.guideV3Trace as Record<string, unknown>;
+
+/// 帶了上一輪的那次，存的紀錄改走不留字的白名單（previous_round.ts traceWithoutText）。
+const PREVIOUS_ROUND: GuideV3PreviousRound = {
+  decision: "send",
+  light: "green",
+  messages: [{ isFromMe: false, content: "今天要去聚餐" }],
+};
 
 Deno.test("開關沒開：寫卡看不到接下來", async () => {
   const out = await run({});
@@ -91,4 +102,23 @@ Deno.test("走向的規格字抄進卡片就拿掉那張", async () => {
   });
   const texts = cards(out).flatMap((c) => c.messages as string[]);
   assertEquals(texts.some((t) => t.includes(leaked)), false);
+});
+
+Deno.test("帶了上一輪：存的紀錄不留字，走向那三個數字照樣在", async () => {
+  const plain = traceOf(await run({ directions: true }));
+  const withPrevious = traceOf(
+    await run({ directions: true }, { previousRound: PREVIOUS_ROUND }),
+  );
+  assert(plain.directions !== undefined, JSON.stringify(plain));
+  assertEquals(withPrevious.directions, plain.directions);
+  // 真的走了不留字那條：帶了上一輪的筆數，讀局面列的「哪幾則值得接」不留。
+  assertEquals(withPrevious.previousRound, {
+    messages: 1,
+    chars: 6,
+    judgment: false,
+  });
+  const tags = (t: Record<string, unknown>) =>
+    t.tags as Record<string, unknown>;
+  assertEquals("worthyLines" in tags(plain), true);
+  assertEquals("worthyLines" in tags(withPrevious), false);
 });

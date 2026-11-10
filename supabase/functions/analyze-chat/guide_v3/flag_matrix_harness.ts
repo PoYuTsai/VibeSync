@@ -7,6 +7,7 @@
 // 她開心地喊累的情境（FLAG_MATRIX_TIRED_*，句子全新）。
 import type { AnalysisStreamRun } from "../stream_run_store.ts";
 import { GUIDE_V3_VERSION } from "./guide_text.ts";
+import type { GuideV3PreviousRound } from "./previous_round.ts";
 import type { GuideV3StreamDeps } from "./stream_flow.ts";
 
 export const FLAG_MATRIX_T0 = Date.parse("2026-10-20T00:00:00.000Z");
@@ -266,6 +267,8 @@ export interface FlagMatrixOptions {
   readonly explainText?: (user: string) => string;
   /// 換掉對話（甜話短回的情境用）；沒給是 FLAG_MATRIX_MESSAGES。
   readonly messages?: readonly { isFromMe: boolean; content: string }[];
+  /// 帶上一輪（存的 trace 改走不留字的白名單，previous_round.ts）；沒給就不帶，鎖住的整份結果不變。
+  readonly previousRound?: GuideV3PreviousRound;
 }
 
 /// 跑一次，送出的、存的、記的都收進 outcome（JSON 化，跟資料庫存的一樣丟掉 undefined）。
@@ -396,6 +399,7 @@ export async function runFlagMatrix(
     // 沒開不放這個 key，鎖住的整份結果不變。
     ...(combo.directions ? { directions: true } : {}),
     ...(combo.directionsNote ? { directionsNote: true } : {}),
+    ...(options.previousRound ? { previousRound: options.previousRound } : {}),
     ...(combo.twoStage
       ? {
         callExplain: (
