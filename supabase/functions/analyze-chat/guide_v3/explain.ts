@@ -2,7 +2,18 @@
 // 卡都定稿送出之後，用說明書替每張卡寫一兩句「為什麼這樣回」給用戶看（Bruce 10/19「先生成回覆，
 // 再用說明書的內容來教」；Eric「教用戶 Chris 的紅藥丸，說明為什麼」）。寫卡拿掉的 A1、「每張卡都要
 // 有他的態度」、快檢「有他」與帶張力原本的定義，都在這一步看得到。失敗只是沒有說明：卡與扣費不變。
-import { DIRECTION_LABEL } from "./card_directions.ts";
+import {
+  type Closeness,
+  CLOSENESS_TEXT,
+  DIRECTION_LABEL,
+  DIRECTION_LABEL_V2,
+  DIRECTION_TEACHING_V2,
+  type DirectionTeaching,
+  FIRST_ACCEPT_TEACHING,
+  GAME_TERMS,
+  HER_NEED_TEXT,
+  type HerNeed,
+} from "./card_directions.ts";
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../../_shared/prompt_leak_guard.ts";
 import type { GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
@@ -62,6 +73,35 @@ export const TENSION_STYLE_EXPLAIN_SENTINELS: readonly string[] = [
   "帶張力的卡：替她打分",
 ];
 
+/// 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-11 在 PR #121 裁決：卡片照〈極致自然整合版 v2〉寫成真實
+/// 反應，「為什麼這樣回」照 Chris 原意、名詞放括號）開時說明多的一段。同一個開關狀態下固定，放系統提示詞可以快取。
+const EXPLAIN_V2_RULES: readonly string[] = [
+  "- 先講她這輪在做什麼，再講這張用了什麼動作、為什麼，最後講她可能的反應；一兩句。",
+  "- 講清楚這張表達了什麼（他的好惡、看法、對她的印象、欣賞、兩人的畫面、他在意的事），以及這樣的真實反應為什麼有用、對應哪個名詞；第一張單純接住的，講為什麼先接住就夠。",
+  "- 名詞放在括號裡、只寫名詞本身，只用下面名詞表的，照名詞表的意思講；一段最多一個。同一組卡盡量用不同的名詞。",
+  "- 講她的反應用「可能、多半、如果」；她這輪在表現好感，或在跟你解釋自己時，才直接說她在投入。不寫她在考你、她在追你。",
+  "- 把效果講成真實反應自然帶來的，不講成操控步驟：不寫「先推她，她就會……再給認可」「這樣她就會想證明自己」。",
+  "- 卡片要她證明、替她打分數、否定她本人、為了讓她解釋而故意猜錯、碰外表或她在意的事、靠冷淡換靠近、硬塞曖昧時，說明不誇，也不替它找理由。",
+];
+
+export const EXPLAIN_V2_SECTION = [
+  "## 照方向說明",
+  ...EXPLAIN_V2_RULES,
+  "",
+  "### 名詞表",
+  ...GAME_TERMS.map(({ term, meaning }) => `- ${term}：${meaning}`),
+].join("\n");
+
+/// 第二版的外洩哨兵（開關開才比）：「照方向說明」第一條、每個方向的道理、名詞表的意思。她可能的反應不放：那是說明本來就該講的
+/// 話，放進來會把正常的說明擋掉；短的道理（20 字以下）也一樣不放。
+export const EXPLAIN_V2_SENTINELS: readonly string[] = [
+  EXPLAIN_V2_RULES[0].slice(2),
+  ...[FIRST_ACCEPT_TEACHING, ...Object.values(DIRECTION_TEACHING_V2)]
+    .map((t) => t.reason)
+    .filter((reason) => [...reason].length > 20),
+  ...GAME_TERMS.map(({ meaning }) => meaning),
+];
+
 const EXPLAIN_FORMAT = `## 輸出格式
 只輸出 JSON：{"explanations": [{"card": <卡片編號>, "text": "<這張的說明>"}]}，每張卡一項，照卡片編號。`;
 
@@ -107,8 +147,12 @@ function requiredBlock(
 export function explainSystemPrompt(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
-  /// 帶張力改寫法開時，說明怎麼寫多一條（TENSION_STYLE_EXPLAIN_RULE）。
-  options: { readonly tensionStyle?: boolean } = {},
+  /// 帶張力改寫法開時，說明怎麼寫多一條（TENSION_STYLE_EXPLAIN_RULE）。走向第二版開時，說明怎麼寫後面多「照方向說明」與名詞表
+  /// （EXPLAIN_V2_SECTION）。都沒開跟今天一字不差。
+  options: {
+    readonly tensionStyle?: boolean;
+    readonly directionsV2?: boolean;
+  } = {},
 ): string {
   const blocks = a5Blocks(sections.A5);
   return [
@@ -116,6 +160,7 @@ export function explainSystemPrompt(
     options.tensionStyle
       ? `${EXPLAIN_RULES}\n${TENSION_STYLE_EXPLAIN_RULE}`
       : EXPLAIN_RULES,
+    ...(options.directionsV2 ? [EXPLAIN_V2_SECTION] : []),
     "## 說明書（道理的來源）",
     sections.A1,
     [
@@ -166,6 +211,12 @@ export function explainUserPrompt(args: {
   readonly praise?: PraiseStyle;
   /// 帶張力改寫法開時：帶張力那一條改用寫卡看到的新寫法（其他任務與做法照說明書原文）。
   readonly tensionStyle?: boolean;
+  /// 走向第二版排了方向時（計畫的 directionStats 有這兩欄）：局面多兩行、每張卡的標頭換成第二版的名字（第一張寫先接住她），
+  /// 多一段這輪用到的方向與道理。沒給跟今天一字不差。
+  readonly directionsV2?: {
+    readonly herNeed: HerNeed;
+    readonly closeness: Closeness;
+  };
 }): string {
   const a5 = args.a5 ?? GUIDE_V3_SECTIONS.A5;
   const her = args.herLatest.length > 0
@@ -175,6 +226,13 @@ export function explainUserPrompt(args: {
   const entries = args.entries.length > 0
     ? args.entries.map((e) => `- ${e.trigger}：${e.writing}`).join("\n")
     : "（這一輪沒有）";
+  const v2 = args.directionsV2;
+  // 第二版：第一張不掛方向的接住（回甜話的那張不算）在說明裡叫「先接住她」。
+  const firstAccept = v2
+    ? args.cards.find(({ spec }) =>
+      spec.task === "接住" && !spec.direction && spec.sweetShort !== true
+    )?.slot
+    : undefined;
   const cards = args.cards.map(({ slot, spec, messages }) => {
     const head = [
       `任務：${
@@ -182,9 +240,15 @@ export function explainUserPrompt(args: {
       }`,
       `${TWO_STAGE_METHOD_LABEL}：${spec.method}`,
       ...specAnswerParts(spec, args.herLatest),
-      // 走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：各張的說明各講各的作用。
+      // 走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：各張的說明各講各的作用。第二版換成第二版的名字。
       ...(spec.direction
-        ? [`這張往哪聊：${DIRECTION_LABEL[spec.direction]}`]
+        ? [
+          v2
+            ? `這張的方向：${DIRECTION_LABEL_V2[spec.direction]}`
+            : `這張往哪聊：${DIRECTION_LABEL[spec.direction]}`,
+        ]
+        : slot === firstAccept
+        ? [`這張：${FIRST_ACCEPT_TEACHING.label}`]
         : []),
     ].join("｜");
     return [
@@ -196,17 +260,46 @@ export function explainUserPrompt(args: {
   const used = [
     ...new Set(args.cards.flatMap(({ spec }) => [spec.task, spec.method])),
   ];
+  // 第二版：這輪用到的方向與道理，照卡的順序、每種一行。
+  const teachings = v2
+    ? [
+      ...new Set(args.cards.flatMap(({ slot, spec }): DirectionTeaching[] =>
+        spec.direction && spec.direction !== "說他的"
+          ? [DIRECTION_TEACHING_V2[spec.direction]]
+          : slot === firstAccept
+          ? [FIRST_ACCEPT_TEACHING]
+          : []
+      )),
+    ]
+    : [];
   return [
     [
       "## 這一輪的局面",
       `- 燈號：${LIGHT_TEXT[args.tags.light]}`,
       `- 她這一輪在做什麼：${args.tags.herMove}`,
       `- 判讀：${args.tags.readForUser.trim() || "（沒有）"}`,
+      ...(v2
+        ? [
+          `- 整體來說她這輪：${HER_NEED_TEXT[v2.herNeed]}`,
+          `- 這輪最多可以靠多近：第 ${v2.closeness} 層，${
+            CLOSENESS_TEXT[v2.closeness]
+          }`,
+        ]
+        : []),
     ].join("\n"),
     ...(args.praise ? [praiseSection(args.praise)] : []),
     `## 她最新這一輪\n${her}`,
     `## 這一輪的情境做法\n${entries}`,
     `## 寫好的卡（一共 ${args.cards.length} 張）\n\n${cards.join("\n\n")}`,
+    ...(teachings.length > 0
+      ? [
+        `## 這一輪用到的方向\n${
+          teachings.map((t) =>
+            `- ${t.label}：${t.reason}｜她可能的反應：${t.reaction}｜名詞：${t.term}`
+          ).join("\n")
+        }`,
+      ]
+      : []),
     `## 這幾張卡用到的任務與做法（說明書原文）\n${
       used.map((name) =>
         args.tensionStyle && name === "帶張力"

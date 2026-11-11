@@ -154,6 +154,7 @@ function analyze(args: {
       ANALYZE_GUIDE_V3_WRITER_TRIM: undefined,
       ANALYZE_GUIDE_V3_DIRECTIONS: undefined,
       ANALYZE_GUIDE_V3_DIRECTIONS_NOTE: undefined,
+      ANALYZE_GUIDE_V3_DIRECTIONS_V2: undefined,
       ...args.env,
     },
     model: (body) => {

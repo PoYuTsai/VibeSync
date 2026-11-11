@@ -222,7 +222,18 @@ export type CardDirection =
   | "停在這"
   | "站她那邊"
   | "讓她繼續說"
-  | "陪著她";
+  | "陪著她"
+  // 第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；docs/plans/2026-11-11-reply-card-natural-directions-spec.md）：
+  // 只有第二版會排，沒開時不會出現。
+  | "看見她"
+  | "接住好感"
+  | "露立場"
+  | "猜她"
+  | "半段故事"
+  | "說真偏好"
+  | "講標準"
+  | "順著玩"
+  | "講真看法";
 
 export interface CardSpec {
   readonly task: Task;

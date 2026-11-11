@@ -92,6 +92,7 @@ import {
   shouldUseGuideV3,
   shouldUseGuideV3Directions,
   shouldUseGuideV3DirectionsNote,
+  shouldUseGuideV3DirectionsV2,
   shouldUseGuideV3NoIou,
   shouldUseGuideV3PhraseTidy,
   shouldUseGuideV3PreviousRound,
@@ -1943,6 +1944,17 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           }) &&
           shouldUseGuideV3DirectionsNote({
             mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS_NOTE")),
+            accountIsTest,
+          }),
+        // 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2，off／test／on，每次請求讀；Bruce 2026-11-11 PR #121）：只在兩段式與走向
+        // 都開時才有作用；沒開就一字不變。
+        directionsV2: twoStage &&
+          shouldUseGuideV3Directions({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS")),
+            accountIsTest,
+          }) &&
+          shouldUseGuideV3DirectionsV2({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS_V2")),
             accountIsTest,
           }),
         ...createGuideV3ModelCalls({

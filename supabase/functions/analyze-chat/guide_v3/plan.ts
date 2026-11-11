@@ -1,6 +1,12 @@
 // 讀局面之後、寫卡之前：把標記交給 rules.ts，得出這一輪要做什麼（回、先別回、
 // 收尾、停、關心），以及每張卡的規格與要帶的情境條目。純函式，不碰模型與資料庫。
-import { arrangeDirections, type DirectionStats } from "./card_directions.ts";
+import {
+  arrangeDirections,
+  arrangeDirectionsV2,
+  closenessOf,
+  type DirectionStats,
+  herNeedOf,
+} from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import type { INVITE_READINESS, ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -156,6 +162,18 @@ export function planCareFromQuota(hits: SafetyKeywordHits): GuideV3Plan | null {
   return hits.selfHarmWords ? carePlan("self_harm", false, true) : null;
 }
 
+/// 走向第二版的兩個判斷（白話規格第 4.1、4.2 節）：只用讀局面現有的標記與對話紀錄，不多問 AI。
+function judgeV2(
+  turns: readonly Turn[],
+  tags: ReadTags,
+  twoStage: TwoStageTags,
+  push: PushAction | null,
+) {
+  const need = herNeedOf(tags, twoStage, herPerfunctoryStreak(turns, tags));
+  const herTurns = turns.filter((turn) => !turn.fromMe).length;
+  return { need, closeness: closenessOf(need, tags, twoStage, push, herTurns) };
+}
+
 /// 規則先後：自傷關心 → 未成年 → rules.ts 的 C 段規則。自傷排在未成年前面：兩個都有時，
 /// 專線比「不提供建議」重要。自傷：模型標了，或她的訊息有自殺、自殘、割腕、輕生、不想活
 /// 這些字，一律關心（Eric 2026-10-18）。讀局面成功時，未成年只看模型的 minorSignal（主審
@@ -182,6 +200,9 @@ export function planTurn(
     readonly writerTrim?: boolean;
     /// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：只在出卡時排（card_directions.ts）。
     readonly directions?: boolean;
+    /// 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-11 PR #121）：只在走向也開著時有作用。先算她這輪在做什麼、
+    /// 最多靠多近，再照第二版的條件與先後排（card_directions.ts arrangeDirectionsV2）；紀錄多存這兩個判斷與用了哪些方向。
+    readonly directionsV2?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -211,13 +232,22 @@ export function planTurn(
     options.sweetShort === true && reply.kind === "send" && push !== "換地方",
   );
   const directed = directing
-    ? arrangeDirections(
-      baseSpecs,
-      tags,
-      push,
-      directing,
-      latestHerMessages(turns),
-    )
+    ? options.directionsV2 === true
+      ? arrangeDirectionsV2(
+        baseSpecs,
+        tags,
+        push,
+        directing,
+        latestHerMessages(turns),
+        judgeV2(turns, tags, directing, push),
+      )
+      : arrangeDirections(
+        baseSpecs,
+        tags,
+        push,
+        directing,
+        latestHerMessages(turns),
+      )
     : null;
   const answeredSpecs = directed ? directed.specs : baseSpecs;
   const judgment = judgmentFor(tags);

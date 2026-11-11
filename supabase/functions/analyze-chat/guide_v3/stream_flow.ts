@@ -8,6 +8,7 @@
 // run：pending →（扣費）charged → done；沒扣費就 failed。扣過費一定以 done 結案
 //（寫卡中途出錯就用已送出的卡）。不重生、不 retry；續看只重播（run_shape.ts）。
 import {
+  DIRECTION_V2_WRITER_SENTINELS,
   DIRECTION_WRITER_SENTINELS,
   DIRECTIONS_NOTE_SENTINELS,
 } from "./card_directions.ts";
@@ -49,6 +50,7 @@ import {
 } from "./phrase_tidy.ts";
 import {
   EXPLAIN_SCHEMA,
+  EXPLAIN_V2_SENTINELS,
   explainSystemPrompt,
   explainUserPrompt,
   parseExplanations,
@@ -291,6 +293,10 @@ export interface GuideV3StreamDeps {
   directions?: boolean;
   /// 走向的規格標題那一句（開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE，handler 把關）：只在走向開時有作用。
   directionsNote?: boolean;
+  /// 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2，handler 把關；Bruce 2026-11-11 PR #121）：只在走向開時有作用。排卡改用第二版
+  /// 的兩個判斷、條件與先後，卡片多比第二版方向句的哨兵；說明的系統提示詞多「照方向說明」與名詞表，排了方向時使用者訊息多兩個判斷
+  /// 與這輪方向的道理，說明多比第二版的哨兵。沒給或 false：一字不變。
+  directionsV2?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -451,6 +457,8 @@ class GuideV3Flow {
   /// explainCards）。沒排到時寫卡看不到那一段，跟沒開一樣不比。
   private sweetShortPlanned = false;
   private directionsPlanned = false;
+  /// 走向第二版開著（兩段式與走向也開）。
+  private directionsV2On = false;
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
@@ -612,6 +620,9 @@ class GuideV3Flow {
       // B47；B44 留給寫卡（Bruce 2026-10-27 盲選：B44 舊版 4 比 1；Eric 同日「照預設」）），寫卡的系統提示詞 A5 少一句；說明與 trace
       // 照舊用原本那一份。沒開照舊。
       this.writerTrimOn = twoStage && this.deps.writerTrim === true;
+      // 走向第二版（Bruce 2026-11-11 PR #121）：只在走向也開時有作用；沒開照舊。
+      this.directionsV2On = twoStage && this.deps.directions === true &&
+        this.deps.directionsV2 === true;
       const plan = vetPlanText(
         planTurn(
           turns,
@@ -629,6 +640,7 @@ class GuideV3Flow {
             ...(twoStage && this.deps.directions === true
               ? { directions: true }
               : {}),
+            ...(this.directionsV2On ? { directionsV2: true } : {}),
           },
         ),
         (field) =>
@@ -1236,6 +1248,9 @@ class GuideV3Flow {
               ...(this.tensionStyleOn ? TENSION_STYLE_WRITER_SENTINELS : []),
               ...(this.sweetShortPlanned ? SWEET_SHORT_WRITER_SENTINELS : []),
               ...(this.directionsPlanned ? DIRECTION_WRITER_SENTINELS : []),
+              ...(this.directionsPlanned && this.directionsV2On
+                ? DIRECTION_V2_WRITER_SENTINELS
+                : []),
               ...(this.directionsPlanned && this.deps.directionsNote === true
                 ? DIRECTIONS_NOTE_SENTINELS
                 : []),
@@ -1564,6 +1579,7 @@ class GuideV3Flow {
         runId: this.runId,
         system: explainSystemPrompt(undefined, undefined, {
           tensionStyle: this.tensionStyleOn,
+          ...(this.directionsV2On ? { directionsV2: true } : {}),
         }),
         user: explainUserPrompt({
           tensionStyle: this.tensionStyleOn,
@@ -1572,6 +1588,17 @@ class GuideV3Flow {
           entries: plan.entries,
           cards,
           ...(plan.praise ? { praise: plan.praise } : {}),
+          // 第二版排了方向（計畫的 directionStats 有兩個判斷）才帶；沒排到照舊。
+          ...(this.directionsV2On &&
+              plan.directionStats?.herNeed !== undefined &&
+              plan.directionStats.closeness !== undefined
+            ? {
+              directionsV2: {
+                herNeed: plan.directionStats.herNeed,
+                closeness: plan.directionStats.closeness,
+              },
+            }
+            : {}),
         }),
         schema: EXPLAIN_SCHEMA,
         deadlineAtMs: startedAt + waitMs,
@@ -1643,6 +1670,7 @@ class GuideV3Flow {
           ]
           : []),
         ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
+        ...(this.directionsV2On ? EXPLAIN_V2_SENTINELS : []),
       ]);
       if (!vetted.ok) {
         removed.push({ card: card.slot, reason: vetted.reason });
