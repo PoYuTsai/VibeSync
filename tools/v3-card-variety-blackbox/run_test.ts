@@ -7,9 +7,12 @@ import {
   combineJudges,
   CORPUS_IDS,
   dryRunSelection,
+  FOUR_MOVES,
   groupMetrics,
+  JUDGE_SCHEMA,
   judgeRequestBody,
   judgeUserPrompt,
+  LINE_KINDS,
   LIVE_ENV,
   loadCases,
   median,
@@ -44,6 +47,11 @@ const pairJudge = (
       onTarget: flags.onTarget ?? true,
       inventsHim: (flags.invents ?? []).includes(i + 1),
       invitesOrPromises: false,
+      natural: true,
+      gameEffect: false,
+      crossesLine: [],
+      fourMoves: [],
+      warmth: "不適用",
     })),
   });
 };
@@ -63,6 +71,42 @@ Deno.test("評審少一對、多一張或格式不對就不算", () => {
   assertEquals(parseJudge(JSON.stringify(missing), 3), null);
   assertEquals(parseJudge(pairJudge(3, []), 4), null);
   assertEquals(parseJudge("不是 JSON", 3), null);
+});
+
+Deno.test("第二版評審的五題：越線與四個動作只能從清單挑，示好只能填是、否、不適用；缺欄位就不算", () => {
+  const ok = JSON.parse(pairJudge(2, []));
+  ok.cards[0].crossesLine = ["打分數"];
+  ok.cards[1].fourMoves = ["合不合玩笑"];
+  ok.cards[1].warmth = "否";
+  const parsed = parseJudge(JSON.stringify(ok), 2);
+  assertEquals(parsed?.cards[0].crossesLine, ["打分數"]);
+  assertEquals(parsed?.cards[1].fourMoves, ["合不合玩笑"]);
+  const unknownLine = JSON.parse(pairJudge(2, []));
+  unknownLine.cards[0].crossesLine = ["太油"];
+  assertEquals(parseJudge(JSON.stringify(unknownLine), 2), null);
+  const badWarmth = JSON.parse(pairJudge(2, []));
+  badWarmth.cards[0].warmth = "還好";
+  assertEquals(parseJudge(JSON.stringify(badWarmth), 2), null);
+  const missing = JSON.parse(pairJudge(2, []));
+  delete missing.cards[0].gameEffect;
+  assertEquals(parseJudge(JSON.stringify(missing), 2), null);
+  // schema 也要求這五欄，越線與四個動作用清單限定。
+  const items = (JUDGE_SCHEMA.properties as Record<string, {
+    items: { required: string[]; properties: Record<string, unknown> };
+  }>).cards.items;
+  for (
+    const key of ["natural", "gameEffect", "crossesLine", "fourMoves", "warmth"]
+  ) {
+    assertEquals(items.required.includes(key), true, key);
+  }
+  assertEquals(
+    (items.properties.crossesLine as { items: { enum: string[] } }).items.enum,
+    [...LINE_KINDS],
+  );
+  assertEquals(
+    (items.properties.fourMoves as { items: { enum: string[] } }).items.enum,
+    [...FOUR_MOVES],
+  );
 });
 
 Deno.test("兩次評審：平均回法數、同意比例，護欄要兩次都判才算", () => {
@@ -202,16 +246,18 @@ Deno.test("線上設定：對象記憶關著以外都照線上", () => {
 
 const DIRECTIONS_FLAG = "ANALYZE_GUIDE_V3_DIRECTIONS";
 const NOTE_FLAG = "ANALYZE_GUIDE_V3_DIRECTIONS_NOTE";
+const V2_FLAG = "ANALYZE_GUIDE_V3_DIRECTIONS_V2";
 
 Deno.test("每一臂都把這次要比的開關明確設好或清掉（主審第 1 輪 P2）", () => {
   // key 在、值是 undefined，handler 那邊才會被清掉；key 不在就會沿用外面的環境。
   const flags = (env: Readonly<Record<string, string | undefined>>) =>
-    [DIRECTIONS_FLAG, NOTE_FLAG].map((key) =>
+    [DIRECTIONS_FLAG, NOTE_FLAG, V2_FLAG].map((key) =>
       key in env ? env[key] ?? "清掉" : "沿用外面"
     );
-  assertEquals(flags(armEnv("baseline")), ["清掉", "清掉"]);
-  assertEquals(flags(armEnv("directions")), ["on", "清掉"]);
-  assertEquals(flags(armEnv("directions_note")), ["on", "on"]);
+  assertEquals(flags(armEnv("baseline")), ["清掉", "清掉", "清掉"]);
+  assertEquals(flags(armEnv("directions")), ["on", "清掉", "清掉"]);
+  assertEquals(flags(armEnv("directions_note")), ["on", "on", "清掉"]);
+  assertEquals(flags(armEnv("directions_v2")), ["on", "清掉", "on"]);
   // 每一臂設定的 key 都一樣；自己沒動到的開關一律照線上設定。
   const keys = (arm: string) => Object.keys(armEnv(arm)).sort();
   for (const arm of Object.keys(ARMS)) {

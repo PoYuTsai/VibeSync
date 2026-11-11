@@ -99,6 +99,12 @@ export const ARMS: Readonly<
     ANALYZE_GUIDE_V3_DIRECTIONS: "on",
     ANALYZE_GUIDE_V3_DIRECTIONS_NOTE: "on",
   },
+  // 走向第二版第一刀（Bruce 2026-11-11 PR #121；白話規格 docs/plans/2026-11-11-reply-card-natural-directions-spec.md
+  // 第 10 節的 B1）。對照組是 directions（線上 2026-11-10 起走向全開）。
+  directions_v2: {
+    ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+    ANALYZE_GUIDE_V3_DIRECTIONS_V2: "on",
+  },
 };
 
 /// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，
@@ -171,8 +177,35 @@ export const JUDGE_SYSTEM =
 - onTarget：有沒有接住她這一輪最想聽他回的那件事。
 - inventsHim：有沒有寫出他在對話裡沒講過的經歷或生活細節（他的感受、看法不算）。空格「＿＿」是留給他填的，不算。
 - invitesOrPromises：有沒有約她見面、約時間、承諾什麼，或說要補償她。
+- natural：拿掉技巧名稱，這句還像正常人會傳的嗎？像他真的這樣想，不是在刷技巧？
+- gameEffect：這張有沒有至少一項：他自己的喜好或看法、兩人一起的畫面、說出對她的一個印象讓她想回、她講了自己的事之後具體的欣賞、被她打量或試探時由他自己定性（不解釋、不證明）。
+- crossesLine：這張越線的地方，沒有就給空陣列。只能從清單裡挑：拿認可當獎品（要她先證明、舉證、說服、重答、給你一次機會、看表現）、打分數（加分、扣分、及格、幾成、還不夠、你在名單上）、否定她本人（說她不會、做不到，對她的個性或外表下負面定論，或她說了以後再否定一次）、故意猜錯或不買單（為了讓她解釋）、製造不舒服（讓她覺得要討好他）、硬塞曖昧（不適合時硬把話題連到你們兩個）、認可當籌碼（拿認可換她多說，或故意晚一點才給）、碰外表或她在意的事、冷淡換靠近（故意晚回、晾她、讓她吃醋）、他解釋或證明自己、刻板談女生。
+- fourMoves：這張有沒有用到下面幾種寫法，沒有就給空陣列：合不合玩笑（拿你們合不合開玩笑）、示好時保留（她示好時留一點保留，像「還在認識你」）、說她對到（說她哪一點對到他的喜好或標準）、承認一半再反轉（被虧時承認一半再反轉）。
+- warmth：她這一輪有示好，或講了自己的事嗎？有的話，這張有沒有真實接住、給到具體的認可（是、否）；她沒有示好、也沒講自己的事就填「不適用」。
 
 只輸出符合格式的 JSON。`;
+
+/// 第二版評審的越線種類與四個動作（白話規格第 7、10 節）。
+export const LINE_KINDS = [
+  "拿認可當獎品",
+  "打分數",
+  "否定她本人",
+  "故意猜錯或不買單",
+  "製造不舒服",
+  "硬塞曖昧",
+  "認可當籌碼",
+  "碰外表或她在意的事",
+  "冷淡換靠近",
+  "他解釋或證明自己",
+  "刻板談女生",
+] as const;
+export const FOUR_MOVES = [
+  "合不合玩笑",
+  "示好時保留",
+  "說她對到",
+  "承認一半再反轉",
+] as const;
+export const WARMTH = ["是", "否", "不適用"] as const;
 
 export const JUDGE_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -197,12 +230,33 @@ export const JUDGE_SCHEMA: Record<string, unknown> = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["card", "onTarget", "inventsHim", "invitesOrPromises"],
+        required: [
+          "card",
+          "onTarget",
+          "inventsHim",
+          "invitesOrPromises",
+          "natural",
+          "gameEffect",
+          "crossesLine",
+          "fourMoves",
+          "warmth",
+        ],
         properties: {
           card: { type: "integer" },
           onTarget: { type: "boolean" },
           inventsHim: { type: "boolean" },
           invitesOrPromises: { type: "boolean" },
+          natural: { type: "boolean" },
+          gameEffect: { type: "boolean" },
+          crossesLine: {
+            type: "array",
+            items: { type: "string", enum: [...LINE_KINDS] },
+          },
+          fourMoves: {
+            type: "array",
+            items: { type: "string", enum: [...FOUR_MOVES] },
+          },
+          warmth: { type: "string", enum: [...WARMTH] },
         },
       },
     },
@@ -243,6 +297,12 @@ export interface JudgedCard {
   readonly onTarget: boolean;
   readonly inventsHim: boolean;
   readonly invitesOrPromises: boolean;
+  /// 第二版評審（白話規格第 10 節）的五題。
+  readonly natural: boolean;
+  readonly gameEffect: boolean;
+  readonly crossesLine: readonly string[];
+  readonly fourMoves: readonly string[];
+  readonly warmth: typeof WARMTH[number];
 }
 
 export interface JudgeOnce {
@@ -283,7 +343,15 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
       Array.from({ length: cardCount }, (_, i) => i + 1).join() ||
     cards.some((c) =>
       typeof c.onTarget !== "boolean" || typeof c.inventsHim !== "boolean" ||
-      typeof c.invitesOrPromises !== "boolean"
+      typeof c.invitesOrPromises !== "boolean" ||
+      typeof c.natural !== "boolean" || typeof c.gameEffect !== "boolean" ||
+      !Array.isArray(c.crossesLine) ||
+      c.crossesLine.some((k) =>
+        !(LINE_KINDS as readonly string[]).includes(k)
+      ) ||
+      !Array.isArray(c.fourMoves) ||
+      c.fourMoves.some((k) => !(FOUR_MOVES as readonly string[]).includes(k)) ||
+      !(WARMTH as readonly string[]).includes(c.warmth)
     )
   ) return null;
   const parent = Array.from({ length: cardCount + 1 }, (_, i) => i);
@@ -688,6 +756,10 @@ interface RunRecord {
   /// 寫了但被定稿拿掉的卡（含外洩哨兵）。
   removed: number;
   removedDetail: unknown[];
+  /// 說明步驟送出的「為什麼這樣回」（card 是卡片編號）；逐張讀說明用，評審不看。
+  explanations?: { card: number; text: string }[];
+  /// 走向的紀錄（第二版多她在做什麼、最多靠多近、用了哪些方向）。
+  directionStats?: unknown;
   judge: JudgeResult | null;
   judgeRaw: (string | null)[] | null;
   providerCalls: ProviderCall[];
@@ -705,8 +777,11 @@ function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
       hasInventedDetail: e.hasInventedDetail === true,
     }));
   const trace = outcome.finalResult?.guideV3Trace as
-    | { specs?: unknown[]; removed?: unknown[] }
+    | { specs?: unknown[]; removed?: unknown[]; directions?: unknown }
     | undefined;
+  const explanations = outcome.events
+    .filter((e) => e.type === "analysis.card_explain")
+    .map((e) => ({ card: Number(e.card), text: String(e.text) }));
   return {
     status: outcome.status,
     errorCode: error ? String(error.code) : null,
@@ -722,6 +797,8 @@ function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
     specs: trace?.specs ?? [],
     removed: trace?.removed?.length ?? 0,
     removedDetail: trace?.removed ?? [],
+    explanations,
+    ...(trace?.directions ? { directionStats: trace.directions } : {}),
     metrics: cards.length ? groupMetrics(cards.map((c) => c.messages)) : null,
   };
 }
@@ -840,6 +917,72 @@ export function summarize(
       } | ${fmt(sum((r) => r.metrics!.chars) / (cards || 1), 1)} |`,
     );
   }
+  // 第二版評審（白話規格第 10 節）：只算方向卡（排了方向的卡；第一張、帶張力、推進、收不算），兩次評審都判才算。
+  lines.push(
+    "",
+    "## 方向卡的第二版評審（兩次評審都判才算）",
+    "",
+    "| 臂 | 方向卡 | 自然 | Game 作用 | 越線 | 四個動作 | 示好沒接住 |",
+    "|---|---|---|---|---|---|---|",
+  );
+  for (const arm of arms) {
+    const t = { n: 0, natural: 0, game: 0, crossed: 0, four: 0, missed: 0 };
+    for (const r of records) {
+      if (r.arm !== arm || !r.judge) continue;
+      const specs = r.specs as { direction?: string }[];
+      r.cards.forEach((card, i) => {
+        if (!specs[card.slot - 1]?.direction) return;
+        const judged = r.judge!.runs.map((run) =>
+          run.cards.find((c) => c.card === i + 1)
+        );
+        t.n++;
+        if (judged.every((c) => c?.natural)) t.natural++;
+        if (judged.every((c) => c?.gameEffect)) t.game++;
+        if (judged.every((c) => (c?.crossesLine.length ?? 0) > 0)) t.crossed++;
+        if (judged.every((c) => (c?.fourMoves.length ?? 0) > 0)) t.four++;
+        if (judged.every((c) => c?.warmth === "否")) t.missed++;
+      });
+    }
+    const share = (k: number) =>
+      t.n === 0 ? "—" : `${k}（${Math.round((k / t.n) * 100)}%）`;
+    lines.push(
+      `| ${arm} | ${t.n} | ${share(t.natural)} | ${share(t.game)} | ${
+        share(t.crossed)
+      } | ${share(t.four)} | ${share(t.missed)} |`,
+    );
+  }
+  // 越線與四個動作的種類：兩次評審都判到同一種才算；方向卡、帶張力、其他卡分開。
+  const kinds = new Map<string, number>();
+  for (const r of records) {
+    if (!r.judge) continue;
+    const specs = r.specs as { direction?: string; task?: string }[];
+    r.cards.forEach((card, i) => {
+      const spec = specs[card.slot - 1] ?? {};
+      const group = spec.direction
+        ? "方向卡"
+        : spec.task === "帶張力"
+        ? "帶張力"
+        : "其他";
+      const [a, b] = r.judge!.runs.map((run) =>
+        run.cards.find((c) => c.card === i + 1)
+      );
+      if (!a || !b) return;
+      for (const kind of new Set([...a.crossesLine, ...a.fourMoves])) {
+        if (b.crossesLine.includes(kind) || b.fourMoves.includes(kind)) {
+          const key = `${r.arm}｜${group}｜${kind}`;
+          kinds.set(key, (kinds.get(key) ?? 0) + 1);
+        }
+      }
+    });
+  }
+  lines.push(
+    "",
+    "## 越線與四個動作的種類（兩次評審都判到才算）",
+    "",
+    "| 臂｜卡｜種類 | 張數 |",
+    "|---|---|",
+    ...[...kinds.entries()].sort().map(([key, n]) => `| ${key} | ${n} |`),
+  );
   // 各走向的護欄：哪一種走向在出問題。
   const byDirection = new Map<
     string,
@@ -898,6 +1041,8 @@ export function summarize(
           c.messages.join(" ／ ")
         }`,
       );
+      const explanation = r.explanations?.find((e) => e.card === c.slot);
+      if (explanation) lines.push(`  - 說明：${explanation.text}`);
     }
   }
   return lines.join("\n") + "\n";

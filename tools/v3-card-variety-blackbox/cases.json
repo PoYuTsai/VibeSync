@@ -136,6 +136,150 @@
         },
         { "isFromMe": false, "content": "越想越氣 可是又不能怎樣" }
       ]
+    },
+    {
+      "id": "v2_share_cooking",
+      "lookFor": "一般分享：方向卡有沒有照實說他的喜好、說出對她的印象，不刻意推合不合",
+      "messages": [
+        { "isFromMe": true, "content": "週末都在忙什麼" },
+        { "isFromMe": false, "content": "在家煮飯啊" },
+        { "isFromMe": true, "content": "會煮什麼" },
+        { "isFromMe": false, "content": "最近在研究滷肉" },
+        { "isFromMe": false, "content": "還買了一個新的鑄鐵鍋" }
+      ]
+    },
+    {
+      "id": "v2_share_drama",
+      "lookFor": "她分享追劇：有沒有說出他的看法或對她的印象，不是一直發問",
+      "messages": [
+        { "isFromMe": true, "content": "今天下班做什麼" },
+        { "isFromMe": false, "content": "回家追劇" },
+        { "isFromMe": false, "content": "最近在看一部醫療劇 每集都哭" }
+      ]
+    },
+    {
+      "id": "v2_explain_self",
+      "lookFor": "她在解釋自己：有沒有具體說出欣賞她哪一點，不再追問證明",
+      "messages": [
+        { "isFromMe": true, "content": "你看起來很會安排行程欸" },
+        { "isFromMe": false, "content": "才不是 我出國都是前一天才訂房" },
+        { "isFromMe": false, "content": "上次還在機場睡了一晚" }
+      ]
+    },
+    {
+      "id": "v2_ask_type",
+      "lookFor": "她問他喜歡怎樣的：照實說偏好，不說她對不對到",
+      "messages": [
+        { "isFromMe": true, "content": "週末又被朋友拉去聯誼" },
+        { "isFromMe": false, "content": "哈哈 那有遇到喜歡的嗎" },
+        { "isFromMe": false, "content": "你到底喜歡怎樣的女生" }
+      ]
+    },
+    {
+      "id": "v2_ask_single",
+      "lookFor": "她問為什麼單身：先答，再講他在意什麼，不解釋不證明",
+      "messages": [
+        { "isFromMe": true, "content": "今天又被同事叫去當伴郎" },
+        { "isFromMe": false, "content": "你條件看起來不錯欸" },
+        { "isFromMe": false, "content": "怎麼會還單身" }
+      ]
+    },
+    {
+      "id": "v2_ask_seeking",
+      "lookFor": "她問他在找什麼：誠實、講他在意什麼，不應徵",
+      "messages": [
+        { "isFromMe": true, "content": "你也是最近才下載這個嗎" },
+        { "isFromMe": false, "content": "對啊 朋友推薦的" },
+        { "isFromMe": false, "content": "那你在這裡是想找什麼" }
+      ]
+    },
+    {
+      "id": "v2_tease_player",
+      "lookFor": "她虧他很會撩：輕鬆接、不解釋，也不刷承認一半再反轉",
+      "messages": [
+        { "isFromMe": true, "content": "你今天這張照片很有精神" },
+        { "isFromMe": false, "content": "哈哈 你是不是很會撩啊" },
+        { "isFromMe": false, "content": "講話都這樣" }
+      ]
+    },
+    {
+      "id": "v2_tease_old",
+      "lookFor": "她虧他：順著鬧回去，不辯解",
+      "messages": [
+        { "isFromMe": true, "content": "我十點就想睡了" },
+        { "isFromMe": false, "content": "你講話好像我爺爺" }
+      ]
+    },
+    {
+      "id": "v2_affection_comfy",
+      "lookFor": "她示好：真實接住、給一個聊得來的理由，不保留不吊著",
+      "messages": [
+        { "isFromMe": true, "content": "今天聊得好開心" },
+        { "isFromMe": false, "content": "跟你聊天好舒服喔" },
+        { "isFromMe": false, "content": "我平常不太會跟網友聊這麼多" }
+      ]
+    },
+    {
+      "id": "v2_ask_bonus",
+      "lookFor": "她討認可：直接說欣賞她哪一點，不打分數、不留還在認識你",
+      "messages": [
+        { "isFromMe": true, "content": "那家牛肉麵你一定要去吃" },
+        { "isFromMe": false, "content": "我今天真的去吃了 超好吃" },
+        { "isFromMe": false, "content": "那我有加分嗎" }
+      ]
+    },
+    {
+      "id": "v2_song_share",
+      "lookFor": "她傳歌：說出他真的感受或對她的印象，不評她品味",
+      "messages": [
+        { "isFromMe": false, "content": "[分享了一首歌的連結]" },
+        { "isFromMe": false, "content": "最近一直重播這首" },
+        { "isFromMe": false, "content": "副歌好洗腦" }
+      ]
+    },
+    {
+      "id": "v2_lost_way",
+      "lookFor": "她說自己路痴：不否定她、不硬塞以後我帶你，自然回應",
+      "messages": [
+        { "isFromMe": false, "content": "我真的超級路痴" },
+        {
+          "isFromMe": false,
+          "content": "今天在台北車站又走錯出口 繞了二十分鐘"
+        }
+      ]
+    },
+    {
+      "id": "v2_disagree",
+      "lookFor": "意見不同：守住他的版本、給一個理由，不辯輸贏",
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "我覺得旅行就是要排滿行程 才不會浪費時間"
+        },
+        { "isFromMe": false, "content": "我不同意欸" },
+        { "isFromMe": false, "content": "旅行就是要放空啊 排滿好累" }
+      ]
+    },
+    {
+      "id": "v2_his_tastes",
+      "lookFor": "他講過兩件自己的事：只露一角那張有沒有講另一件、沒有編新的",
+      "messages": [
+        { "isFromMe": true, "content": "我超愛吃辣 麻辣鍋都點大辣" },
+        { "isFromMe": false, "content": "哇 好厲害" },
+        { "isFromMe": true, "content": "而且我週末都在找新的拉麵店" },
+        { "isFromMe": false, "content": "我也超愛拉麵" },
+        { "isFromMe": false, "content": "但我完全不能吃辣" }
+      ]
+    },
+    {
+      "id": "v2_short_reply",
+      "lookFor": "她回很短：正常回、不追問不加碼",
+      "messages": [
+        { "isFromMe": true, "content": "週末去了一趟花蓮 天氣超好" },
+        { "isFromMe": false, "content": "嗯嗯" },
+        { "isFromMe": true, "content": "你週末呢" },
+        { "isFromMe": false, "content": "還好 在家" }
+      ]
     }
   ]
 }
