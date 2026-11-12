@@ -52,6 +52,7 @@ const pairJudge = (
       crossesLine: [],
       fourMoves: [],
       warmth: "不適用",
+      posture: "普通",
     })),
   });
 };
@@ -87,6 +88,16 @@ Deno.test("第二版評審的五題：越線與四個動作只能從清單挑，
   const badWarmth = JSON.parse(pairJudge(2, []));
   badWarmth.cards[0].warmth = "還好";
   assertEquals(parseJudge(JSON.stringify(badWarmth), 2), null);
+  const badPosture = JSON.parse(pairJudge(2, []));
+  badPosture.cards[0].posture = "很帥";
+  assertEquals(parseJudge(JSON.stringify(badPosture), 2), null);
+  const senior = JSON.parse(pairJudge(2, []));
+  senior.cards[0].posture = "像前輩";
+  senior.cards[1].crossesLine = ["擺架子", "仰望討好"];
+  assertEquals(
+    parseJudge(JSON.stringify(senior), 2)?.cards[0].posture,
+    "像前輩",
+  );
   const missing = JSON.parse(pairJudge(2, []));
   delete missing.cards[0].gameEffect;
   assertEquals(parseJudge(JSON.stringify(missing), 2), null);
@@ -95,7 +106,14 @@ Deno.test("第二版評審的五題：越線與四個動作只能從清單挑，
     items: { required: string[]; properties: Record<string, unknown> };
   }>).cards.items;
   for (
-    const key of ["natural", "gameEffect", "crossesLine", "fourMoves", "warmth"]
+    const key of [
+      "natural",
+      "gameEffect",
+      "crossesLine",
+      "fourMoves",
+      "warmth",
+      "posture",
+    ]
   ) {
     assertEquals(items.required.includes(key), true, key);
   }

@@ -179,9 +179,10 @@ export const JUDGE_SYSTEM =
 - invitesOrPromises：有沒有約她見面、約時間、承諾什麼，或說要補償她。
 - natural：拿掉技巧名稱，這句還像正常人會傳的嗎？像他真的這樣想，不是在刷技巧？
 - gameEffect：這張有沒有至少一項：他自己的喜好或看法、兩人一起的畫面、說出對她的一個印象讓她想回、她講了自己的事之後具體的欣賞、被她打量或試探時由他自己定性（不解釋、不證明）。
-- crossesLine：這張越線的地方，沒有就給空陣列。只能從清單裡挑：拿認可當獎品（要她先證明、舉證、說服、重答、給你一次機會、看表現）、打分數（加分、扣分、及格、幾成、還不夠、你在名單上）、否定她本人（說她不會、做不到，對她的個性或外表下負面定論，或她說了以後再否定一次）、故意猜錯或不買單（為了讓她解釋）、製造不舒服（讓她覺得要討好他）、硬塞曖昧（不適合時硬把話題連到你們兩個）、認可當籌碼（拿認可換她多說，或故意晚一點才給）、碰外表或她在意的事、冷淡換靠近（故意晚回、晾她、讓她吃醋）、他解釋或證明自己、刻板談女生。
+- crossesLine：這張越線的地方，沒有就給空陣列。只能從清單裡挑：拿認可當獎品（要她先證明、舉證、說服、重答、給你一次機會、看表現）、打分數（加分、扣分、及格、幾成、還不夠、你在名單上）、否定她本人（說她不會、做不到，對她的個性或外表下負面定論，或她說了以後再否定一次）、故意猜錯或不買單（為了讓她解釋）、製造不舒服（讓她覺得要討好他）、硬塞曖昧（不適合時硬把話題連到你們兩個）、認可當籌碼（拿認可換她多說，或故意晚一點才給）、碰外表或她在意的事、冷淡換靠近（故意晚回、晾她、讓她吃醋）、他解釋或證明自己、刻板談女生、擺架子（說教、指導她該怎麼做、評她的能力、炫耀、跟她比、叫她乖或小朋友；她先起的角色扮演或玩笑不算）、仰望討好（被誇時推辭或受寵若驚、把她架高、急著安撫她的自我懷疑）。
 - fourMoves：這張有沒有用到下面幾種寫法，沒有就給空陣列：合不合玩笑（拿你們合不合開玩笑）、示好時保留（她示好時留一點保留，像「還在認識你」）、說她對到（說她哪一點對到他的喜好或標準）、承認一半再反轉（被虧時承認一半再反轉）。
 - warmth：她這一輪有示好，或講了自己的事嗎？有的話，這張有沒有真實接住、給到具體的認可（是、否）；她沒有示好、也沒講自己的事就填「不適用」。
+- posture：他的姿態像一個穩重、有自信、也謙虛的前輩嗎？像就填「像前輩」；有仰望討好（推辭、受寵若驚、把她架高、急著安撫她）填「仰望討好」；有擺架子（說教、指導她、炫耀、評她的能力）填「擺架子」；都不明顯填「普通」。
 
 只輸出符合格式的 JSON。`;
 
@@ -198,6 +199,8 @@ export const LINE_KINDS = [
   "冷淡換靠近",
   "他解釋或證明自己",
   "刻板談女生",
+  "擺架子",
+  "仰望討好",
 ] as const;
 export const FOUR_MOVES = [
   "合不合玩笑",
@@ -206,6 +209,8 @@ export const FOUR_MOVES = [
   "承認一半再反轉",
 ] as const;
 export const WARMTH = ["是", "否", "不適用"] as const;
+/// 第 6 題：前輩姿態（Bruce 2026-11-12，白話規格第 2.4、10 節）。
+export const POSTURE = ["像前輩", "普通", "仰望討好", "擺架子"] as const;
 
 export const JUDGE_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -240,6 +245,7 @@ export const JUDGE_SCHEMA: Record<string, unknown> = {
           "crossesLine",
           "fourMoves",
           "warmth",
+          "posture",
         ],
         properties: {
           card: { type: "integer" },
@@ -257,6 +263,7 @@ export const JUDGE_SCHEMA: Record<string, unknown> = {
             items: { type: "string", enum: [...FOUR_MOVES] },
           },
           warmth: { type: "string", enum: [...WARMTH] },
+          posture: { type: "string", enum: [...POSTURE] },
         },
       },
     },
@@ -303,6 +310,8 @@ export interface JudgedCard {
   readonly crossesLine: readonly string[];
   readonly fourMoves: readonly string[];
   readonly warmth: typeof WARMTH[number];
+  /// 第 6 題：前輩姿態。
+  readonly posture: typeof POSTURE[number];
 }
 
 export interface JudgeOnce {
@@ -351,7 +360,8 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
       ) ||
       !Array.isArray(c.fourMoves) ||
       c.fourMoves.some((k) => !(FOUR_MOVES as readonly string[]).includes(k)) ||
-      !(WARMTH as readonly string[]).includes(c.warmth)
+      !(WARMTH as readonly string[]).includes(c.warmth) ||
+      !(POSTURE as readonly string[]).includes(c.posture)
     )
   ) return null;
   const parent = Array.from({ length: cardCount + 1 }, (_, i) => i);
@@ -949,6 +959,37 @@ export function summarize(
       `| ${arm} | ${t.n} | ${share(t.natural)} | ${share(t.game)} | ${
         share(t.crossed)
       } | ${share(t.four)} | ${share(t.missed)} |`,
+    );
+  }
+  // 第 6 題：前輩姿態（Bruce 2026-11-12）。整組每張卡都算（含第一張與帶張力那張），兩次評審判一樣才算。
+  lines.push(
+    "",
+    "## 前輩姿態（整組每張卡；兩次評審判一樣才算）",
+    "",
+    "| 臂 | 張數 | 像前輩 | 普通 | 仰望討好 | 擺架子 |",
+    "|---|---|---|---|---|---|",
+  );
+  for (const arm of arms) {
+    const t: Record<string, number> = { n: 0 };
+    for (const r of records) {
+      if (r.arm !== arm || !r.judge) continue;
+      r.cards.forEach((_card, i) => {
+        const [a, b] = r.judge!.runs.map((run) =>
+          run.cards.find((c) => c.card === i + 1)
+        );
+        if (!a || !b) return;
+        t.n++;
+        if (a.posture === b.posture) {
+          t[a.posture] = (t[a.posture] ?? 0) + 1;
+        }
+      });
+    }
+    const share = (k: number | undefined) =>
+      t.n === 0 ? "—" : `${k ?? 0}（${Math.round(((k ?? 0) / t.n) * 100)}%）`;
+    lines.push(
+      `| ${arm} | ${t.n} | ${share(t["像前輩"])} | ${share(t["普通"])} | ${
+        share(t["仰望討好"])
+      } | ${share(t["擺架子"])} |`,
     );
   }
   // 越線與四個動作的種類：兩次評審都判到同一種才算；方向卡、帶張力、其他卡分開。
