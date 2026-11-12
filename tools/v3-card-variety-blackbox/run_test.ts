@@ -18,6 +18,7 @@ import {
   median,
   parseJudge,
   parseOptions,
+  PLAIN_ISSUES,
   planRuns,
 } from "./run.ts";
 import {
@@ -32,7 +33,8 @@ import {
 const pairJudge = (
   n: number,
   sameKeys: string[],
-  flags: { onTarget?: boolean; invents?: number[] } = {},
+  flags: { onTarget?: boolean; invents?: number[]; differentWays?: boolean } =
+    {},
 ) => {
   const pairs = [];
   for (let a = 1; a <= n; a++) {
@@ -55,6 +57,7 @@ const pairJudge = (
       posture: "普通",
       plainIssues: [],
     })),
+    differentWays: flags.differentWays ?? true,
   });
 };
 
@@ -390,4 +393,35 @@ Deno.test("盲選來源：tag:臂 只取那一臂的第 1 次", () => {
   assertEquals(firstRun(records, "x", "directions"), records[1]);
   assertEquals(firstRun(records, "x"), records[1]);
   assertEquals(firstRun(records, "y", "baseline"), undefined);
+});
+
+Deno.test("第 5 輪評審：第 7 題多四項（笑點完成還延伸、複述她的話、硬塞總結、把猜測當事實）；第 8 題多卡差異整組一次、必填布林", () => {
+  for (
+    const kind of ["笑點完成還延伸", "複述她的話", "硬塞總結", "把猜測當事實"]
+  ) {
+    assertEquals(
+      (PLAIN_ISSUES as readonly string[]).includes(kind),
+      true,
+      kind,
+    );
+  }
+  const fifth = JSON.parse(pairJudge(2, [], { differentWays: false }));
+  fifth.cards[0].plainIssues = ["笑點完成還延伸", "把猜測當事實"];
+  const parsed = parseJudge(JSON.stringify(fifth), 2);
+  assertEquals(parsed?.differentWays, false);
+  assertEquals(parsed?.cards[0].plainIssues, [
+    "笑點完成還延伸",
+    "把猜測當事實",
+  ]);
+  assertEquals(parseJudge(pairJudge(2, []), 2)?.differentWays, true);
+  const missing = JSON.parse(pairJudge(2, []));
+  delete missing.differentWays;
+  assertEquals(parseJudge(JSON.stringify(missing), 2), null);
+  const notBool = JSON.parse(pairJudge(2, []));
+  notBool.differentWays = "是";
+  assertEquals(parseJudge(JSON.stringify(notBool), 2), null);
+  assertEquals(
+    (JUDGE_SCHEMA.required as string[]).includes("differentWays"),
+    true,
+  );
 });

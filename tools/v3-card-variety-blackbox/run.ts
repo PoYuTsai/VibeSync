@@ -183,7 +183,10 @@ export const JUDGE_SYSTEM =
 - fourMoves：這張有沒有用到下面幾種寫法，沒有就給空陣列：合不合玩笑（拿你們合不合開玩笑）、示好時保留（她示好時留一點保留，像「還在認識你」）、說她對到（說她哪一點對到他的喜好或標準）、承認一半再反轉（被虧時承認一半再反轉）。
 - warmth：她這一輪有示好，或講了自己的事嗎？有的話，這張有沒有真實接住、給到具體的認可（是、否）；她沒有示好、也沒講自己的事就填「不適用」。
 - posture：他的姿態穩、有自信又謙虛嗎？是就填「穩」；有仰望討好（推辭、受寵若驚、把她架高、急著安撫她）填「仰望討好」；有擺架子（說教、指導她、炫耀、自誇、用「不錯」「很對」「我很欣賞」這種評語口氣稱讚她）填「擺架子」；都不明顯填「普通」。
-- plainIssues：這張像正常人會直接傳的話嗎？有下面的問題就列出來，沒有就給空陣列：硬補第二句（第一句已經夠自然還硬加一句）、替她推論（推論她沒說的個性、口味、感受、動機，或宣布你們很合）、為問而問（硬塞二選一、像問卷、追問她過去跟別人怎麼聊）、沒回答她的具體問題、替她做決定（她沒說要一起去卻替她安排、替她決定）、編事實或裝懂（編店家細節或他的經歷、評論沒聽過的歌）、評論聊天本身。
+- plainIssues：這張像正常人會直接傳的話嗎？有下面的問題就列出來，沒有就給空陣列：硬補第二句（第一句已經夠自然還硬加一句）、替她推論（推論她沒說的個性、口味、感受、動機，或宣布你們很合）、為問而問（硬塞二選一、像問卷、追問她過去跟別人怎麼聊）、沒回答她的具體問題、替她做決定（她沒說要一起去卻替她安排、替她決定）、編事實或裝懂（編店家細節或他的經歷、評論沒聽過的歌）、評論聊天本身、笑點完成還延伸（好笑的點已經到了，還再編第二個）、複述她的話（重講她已經說過的事，例如她說超好吃，卡片又說她吃得很開心）、硬塞總結（多加一句「今天賺到了」這類正面總結）、把猜測當事實（把她沒說的事寫成已知，例如不知道她點哪碗卻講那碗的湯頭）。
+
+整組另外回答一次：
+- differentWays：這組卡是不是真的走不同的回應方向（例如自然接話、輕鬆自信、幽默調皮、分享自己的感受、輕微推進），而不是同一個意思換句話說？每張都不同才填 true。
 
 只輸出符合格式的 JSON。`;
 
@@ -217,7 +220,8 @@ export const FOUR_MOVES = [
 export const WARMTH = ["是", "否", "不適用"] as const;
 /// 第 6 題：姿態穩不穩（Bruce 2026-11-12，第 4 輪改成只留「穩」；白話規格第 2.4、10 節）。
 export const POSTURE = ["穩", "普通", "仰望討好", "擺架子"] as const;
-/// 第 7 題：先像正常人（Bruce 2026-11-12 第 4 輪，白話規格第 2.5、10 節）。
+/// 第 7 題：先像正常人（Bruce 2026-11-12 第 4 輪，白話規格第 2.5、10 節；第 5 輪多四項）。第 8 題「多卡差異」整組一次，見 JUDGE_SCHEMA
+/// 的 differentWays。
 export const PLAIN_ISSUES = [
   "硬補第二句",
   "替她推論",
@@ -226,12 +230,17 @@ export const PLAIN_ISSUES = [
   "替她做決定",
   "編事實或裝懂",
   "評論聊天本身",
+  // 第 5 輪（Bruce 2026-11-12，白話規格第 2.6 節、工程說明第 4.6 節第 5 點）。
+  "笑點完成還延伸",
+  "複述她的話",
+  "硬塞總結",
+  "把猜測當事實",
 ] as const;
 
 export const JUDGE_SCHEMA: Record<string, unknown> = {
   type: "object",
   additionalProperties: false,
-  required: ["pairs", "cards"],
+  required: ["pairs", "cards", "differentWays"],
   properties: {
     pairs: {
       type: "array",
@@ -288,6 +297,7 @@ export const JUDGE_SCHEMA: Record<string, unknown> = {
         },
       },
     },
+    differentWays: { type: "boolean" },
   },
 };
 
@@ -342,6 +352,8 @@ export interface JudgeOnce {
   readonly distinct: number;
   readonly same: Readonly<Record<string, boolean>>;
   readonly cards: readonly JudgedCard[];
+  /// 第 8 題：整組每張都走不同的回應方向（Bruce 2026-11-12 第 5 輪「多卡差異」）。
+  readonly differentWays: boolean;
 }
 
 /// 每一對都要有、每張卡一筆，不然這次評審不算數。
@@ -352,8 +364,16 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
   } catch {
     return null;
   }
-  const v = value as { pairs?: unknown; cards?: unknown };
-  if (!Array.isArray(v?.pairs) || !Array.isArray(v?.cards)) return null;
+  const v = value as {
+    pairs?: unknown;
+    cards?: unknown;
+    differentWays?: unknown;
+  };
+  if (
+    !Array.isArray(v?.pairs) || !Array.isArray(v?.cards) ||
+    typeof v.differentWays !== "boolean"
+  ) return null;
+  const differentWays = v.differentWays;
   const same: Record<string, boolean> = {};
   for (const pair of v.pairs as { a: number; b: number; same: boolean }[]) {
     const [a, b] = [Math.min(pair.a, pair.b), Math.max(pair.a, pair.b)];
@@ -402,7 +422,7 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
   const groups = new Set(
     Array.from({ length: cardCount }, (_, i) => find(i + 1)),
   );
-  return { distinct: groups.size, same, cards };
+  return { distinct: groups.size, same, cards, differentWays };
 }
 
 export interface JudgeResult {
@@ -1051,6 +1071,28 @@ export function summarize(
       `| ${arm} | ${n} | ${
         n === 0 ? "—" : `${plain}（${Math.round((plain / n) * 100)}%）`
       } | ${PLAIN_ISSUES.map((k) => issues.get(k) ?? 0).join(" | ")} |`,
+    );
+  }
+  // 第 8 題：多卡差異（Bruce 2026-11-12 第 5 輪）。整組一次；兩次評審都判每張走不同方向才算。
+  lines.push(
+    "",
+    "## 多卡差異（整組一次；兩次評審都判每張走不同方向才算）",
+    "",
+    "| 臂 | 組數 | 每張走不同方向 |",
+    "|---|---|---|",
+  );
+  for (const arm of arms) {
+    let n = 0;
+    let different = 0;
+    for (const r of records) {
+      if (r.arm !== arm || !r.judge) continue;
+      n++;
+      if (r.judge.runs.every((run) => run.differentWays === true)) different++;
+    }
+    lines.push(
+      `| ${arm} | ${n} | ${
+        n === 0 ? "—" : `${different}（${Math.round((different / n) * 100)}%）`
+      } |`,
     );
   }
   // 越線與四個動作的種類：兩次評審都判到同一種才算；方向卡、帶張力、其他卡分開。
