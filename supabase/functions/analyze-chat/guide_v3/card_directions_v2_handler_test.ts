@@ -22,6 +22,7 @@ import {
 } from "./card_directions.ts";
 import { EXPLAIN_V2_SECTION } from "./explain.ts";
 import {
+  NATURAL_FIRST_V2_WRITER_RULES,
   POSTURE_V2_WRITER_RULES,
   POSTURE_V2_WRITER_SENTINELS,
   WRITE_NATURAL_RULES,
@@ -200,13 +201,14 @@ const explainSystem = (out: V3HarnessOutcome) =>
 const sameBody = (a: V3HarnessOutcome, b: V3HarnessOutcome, stage: string) =>
   JSON.stringify(bodyOf(a, stage)) === JSON.stringify(bodyOf(b, stage));
 
-Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞只差「還好啦」那一行換成他的姿態一段；推進、第一張接住、帶張力的規格不變，後面兩張換成說出好惡、猜她一下；說明多照方向說明、名詞表、兩個判斷與這輪用到的方向；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
+Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞只差「還好啦」那一行換成他的姿態與先像正常人聊天兩段；推進、第一張接住、帶張力的規格不變，後面兩張換成說出好惡（照樣寫＋標示）、猜她一下；說明多照方向說明、名詞表、兩個判斷與這輪用到的方向；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
   const v2 = await analyze({ env: V2 });
   const today = await analyze({ env: DIRECTIONS });
   assertEquals(v2.status, 200);
   assertEquals(v2.events.some((e) => e.type === "analysis.error"), false);
   assert(sameBody(v2, today, "read"));
-  // 寫卡的系統提示詞（Bruce 2026-11-12 前輩姿態）：今天那段「這一步只寫訊息」少「還好啦」一行，後面接他的姿態一段，其他一字不差。
+  // 寫卡的系統提示詞（Bruce 2026-11-12 姿態與第 4 輪「先像正常人聊天」）：今天那段「這一步只寫訊息」少「還好啦」一行，後面接
+  // 他的姿態、先像正常人聊天兩段，其他一字不差。
   const modestLine = WRITE_NATURAL_RULES.split("\n").find((l) =>
     l.includes("還好啦")
   )!;
@@ -221,7 +223,7 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
       WRITE_NATURAL_RULES,
       `${
         WRITE_NATURAL_RULES.replace(`${modestLine}\n`, "")
-      }\n\n${POSTURE_V2_WRITER_RULES}`,
+      }\n\n${POSTURE_V2_WRITER_RULES}\n\n${NATURAL_FIRST_V2_WRITER_RULES}`,
     ),
   );
   const v2Lines = specLines(writeUser(v2));
@@ -283,8 +285,14 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
     traceOf(v2).specs.map((s) => s.direction ?? null),
     [null, null, null, "露立場", "猜她"],
   );
-  // 送出的卡、扣費的那一筆都一樣（假寫卡每張寫一樣的字）。
-  assertEquals(cardsOf(v2), cardsOf(today));
+  // 送出的卡、扣費的那一筆都一樣（假寫卡每張寫一樣的字）；只有說出好惡那張的「他的事怎麼寫」改成照樣寫＋標示（送 App 的
+  // 代碼是 invented，現有合約就有；App 的提醒看每張卡的 hasInventedDetail）。
+  assertEquals(
+    cardsOf(v2),
+    cardsOf(today).map((card) =>
+      card.slot === 4 ? { ...card, method: "invented" } : card
+    ),
+  );
   assertEquals(chargeOf(v2).length, 1);
   assertEquals(chargeOf(v2), chargeOf(today));
 });

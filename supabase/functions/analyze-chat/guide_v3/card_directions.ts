@@ -63,14 +63,14 @@ const LEGACY_DIRECTION_TEXT: Readonly<
 };
 
 /// 第二版的「接下來」（Bruce 2026-11-11 在 PR #121 的裁決：照〈極致自然整合版 v2〉最自然的方式寫成真實反應；11/12 再加
-/// 前輩姿態：看見她、接住好感、講標準、順著玩四句微調）。
+/// 前輩姿態：看見她、接住好感、講標準、順著玩四句微調；第 4 輪盲選後看見她改成「像朋友真心覺得」、接住好感改成「自然接住」）。
 /// 只講要表達什麼，不講要換到她什麼反應；「推一下」「讓她投入」這類目的語只出現在說明步驟的道理裡。
 /// 合不合玩笑、示好時保留、順口說她對到、承認一半再反轉，方向卡不做。
 export const DIRECTION_TEXT_V2: Readonly<Record<DirectionV2, string>> = {
   看見她:
-    "接住她剛講的那件事，一句說出他真的欣賞的那一點，像前輩肯定後輩：短、具體、理所當然；說完就成立，不追問更多、不加但書、不打分數，也不拿來換她多說",
+    "接住她剛講的那件事，一句說出他真的欣賞的那一點，像朋友真心覺得，不用評語口氣；說完就成立，不追問更多、不加但書、不打分數，也不拿來換她多說",
   接住好感:
-    "穩穩接住她的好感，像他本來就這樣覺得，說一個你們為什麼聊得來的具體理由；不受寵若驚、不把她架高、不保留、不吊著、不打分數、不說她還缺什麼",
+    "自然接住她的好感，像他本來就這樣覺得，說一個你們為什麼聊得來的具體理由；不受寵若驚、不把她架高、不保留、不吊著、不打分數、不說她還缺什麼",
   露立場:
     "對她說的這件事照實講他自己的喜好或受不了的地方，不同就自然說不同；只說自己的，不扣到你們合不合、不評她的喜好，也不為了不同而唱反調",
   猜她:
@@ -245,7 +245,7 @@ export const DIRECTION_TEACHING_V2: Readonly<
     label: DIRECTION_LABEL_V2.接住好感,
     reason:
       "她示好時真實回應，再給一個為什麼聊得來的理由，好感才站得住；溫度跟著她的投入走，不搶在她前面，也不冷掉",
-    reaction: "我們之間好像真的有一點什麼",
+    reaction: "他也喜歡跟我聊",
     term: "賦格",
   },
   露立場: {
@@ -253,7 +253,7 @@ export const DIRECTION_TEACHING_V2: Readonly<
     reason:
       "不附和、照實說出你的喜好，她才看得到你是怎樣的人；喜好本來就是話題，她可能會跟你分享她的看法，對話就有了來回",
     reaction: "他有自己的樣子",
-    term: "失格",
+    term: "失格（只在跟她不同時）",
   },
   猜她: {
     label: DIRECTION_LABEL_V2.猜她,
@@ -300,9 +300,9 @@ export const DIRECTION_TEACHING_V2: Readonly<
   問下去: {
     label: DIRECTION_LABEL_V2.問下去,
     reason:
-      "問她話裡真的有的東西、問故事不問證明，因為真的好奇才問；她多講就是在投入，下一句記得接住",
+      "問她話裡真的有的東西、問故事不問證明，因為真的好奇才問；她多講一點，你就多認識她一點，下一句記得接住",
     reaction: "跟他聊有意思，我想講更多",
-    term: "自我賦格（只在講到她會多講時）",
+    term: "自我賦格（只在她主動解釋、補充自己時）",
   },
   接另一則: {
     label: DIRECTION_LABEL_V2.接另一則,
@@ -314,7 +314,7 @@ export const DIRECTION_TEACHING_V2: Readonly<
     label: DIRECTION_LABEL_V2.兩個人,
     reason:
       "適合時把話題輕輕連到「我們」，不說破、也不是約她；她順著畫面接，就是接了你的男女框架",
-    reaction: "跟他好像真的會發生點什麼",
+    reaction: "跟他聊很輕鬆",
     term: "男女框架",
   },
   停在這: {
@@ -429,7 +429,13 @@ function warmOrder(
   return ["站她那邊", ok("讓她繼續說") ? "讓她繼續說" : "陪著她", "停在這"];
 }
 
-type Group = { hasPush: boolean; hasClose: boolean; sheAsked: boolean };
+type Group = {
+  hasPush: boolean;
+  hasClose: boolean;
+  sheAsked: boolean;
+  /// 這組有她開心分享時換上的那張共鳴（第二版的看見她要讓開，免得兩張說同一件事）。
+  hasHappyShare?: boolean;
+};
 
 /// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條，與 2026-11-10 讓她繼續說的條件。
 function allowed(
@@ -576,7 +582,8 @@ function arrange(
   const hasPush = base.some((spec) => spec.task === "推進");
   const hasClose = base.some((spec) => spec.task === "收");
   const sheAsked = askedHim(base, tags, twoStage);
-  const group: Group = { hasPush, hasClose, sheAsked };
+  const hasHappyShare = base.some((spec) => spec.note === "happy_share");
+  const group: Group = { hasPush, hasClose, sheAsked, hasHappyShare };
   const ok = (direction: CardDirection) =>
     policy.allowed(direction, group, false);
   const okSweet = (direction: CardDirection) =>
@@ -786,6 +793,8 @@ function allowedV2(
   const { need } = ctx;
   switch (direction) {
     case "看見她":
+      // 她開心分享時已經有一張共鳴在替她高興，看見她會說同一件事（Claude 讀第 3、4 輪：她傳歌那題兩張都在誇副歌）。
+      if (group.hasHappyShare) return false;
       return (ctx.sharedDeed && (need === "在分享" || need === "在表現好感")) ||
         ctx.couple;
     case "接住好感":
@@ -802,7 +811,8 @@ function allowedV2(
     case "說真偏好":
       return ctx.matched.has("B45");
     case "講標準":
-      return ["B28", "B29", "B30"].some((id) => ctx.matched.has(id));
+      // B28（你在找什麼）的條目已經讓第一張講他在找什麼，這張會跟第一張幾乎一樣（Claude 讀第 3 輪），只留 B29、B30。
+      return ["B29", "B30"].some((id) => ctx.matched.has(id));
     case "順著玩":
       return need === "在開玩笑";
     case "講真看法":
@@ -896,7 +906,13 @@ export function arrangeDirectionsV2(
     allowed: (direction, group, sweet) =>
       allowedV2(direction, tags, group, ctx, sweet),
     decorate: (spec) =>
-      spec.direction === "半段故事" ? { ...spec, method: "用他說過的" } : spec,
+      spec.direction === "半段故事"
+        ? { ...spec, method: "用他說過的" }
+        // 他的喜好對話裡多半沒說過：照「他的事怎麼寫」標成要他自己改（Bruce 2026-11-12 第 4 輪：卡片替他編了口味）。
+        : (spec.direction === "露立場" || spec.direction === "說真偏好") &&
+            spec.method === "只用反應"
+        ? { ...spec, method: "照樣寫＋標示" }
+        : spec,
   });
   if (!out) return { specs: [...specs], stats: null };
   return {

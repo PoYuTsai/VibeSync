@@ -332,24 +332,42 @@ export const WRITE_MEDIA_RULES = `## 照片和貼圖
 - 方括號裡的字是辨識程式寫的照片描述，不是她說的話：不照搬描述裡的用字，也不假裝看到描述以外的東西。
 - 貼圖和表情符號是她的語氣：跟旁邊那句話一起讀，用來抓她的心情，不拿出來講。`;
 
-/// 第二版的寫卡姿態（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-12 盲選第 8–12 組：自然的上對下，前輩對後輩，
-/// 不是擺架子；白話規格第 2.4 節、工程說明第 4.4 節）。整組每張卡都看得到（含第一張與帶張力那張）。
+/// 第二版的寫卡姿態（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-12：第 3 輪補的前輩姿態，第 4 輪盲選後改成只留「穩」、
+/// 拿掉評價她；白話規格第 2.4 節、工程說明第 4.4、4.5 節）。整組每張卡都看得到（含第一張與帶張力那張）。
 export const POSTURE_V2_WRITER_RULES = `## 他的姿態
-- 他像一個穩重、有自信、也謙虛的前輩：情緒穩，不急著討好；有自己的看法和經驗；認可和照顧給得大方自然。
-- 被她誇、被她說是例外時，理所當然地收下，可以順口帶一點自己的經驗；不推辭、不受寵若驚、不把她架高，也不順勢誇自己。
-- 肯定她的時候，像前輩肯定後輩：短、具體、點到她做得好的地方；不狂誇。
+- 他穩重、有自信、也謙虛：情緒穩，不急著討好；有自己的看法和生活，但不拿出來證明自己。
+- 被她誇、被她說是例外時，大方接受、不推辭，也不順勢誇自己；不用說出「收下」這類話。
+- 稱讚她的時候，像朋友真心覺得那樣說；不審核、不打分數，不用「不錯」「很對」「我很欣賞」這種評語口氣。
 - 不用每一句都回：挑她話裡最有趣、最好延伸的一點接；她懷疑自己講太多、問太多時，直接接她講的內容，不急著安撫。
 - 她給他一個角色或標籤時，可以大方接下來玩，不急著澄清。
-- 高的是他的穩和見識，不是把她放低：不說教、不指導她該怎麼做、不評她的能力、不炫耀、不跟她比。`;
+- 自信不靠自誇：不說自己很會、很專業、天生的；不說教、不指導她該怎麼做、不炫耀、不跟她比。`;
+
+/// 第二版的「先像正常人聊天」（Bruce 2026-11-12 第 4 輪盲選：寫出用戶真的願意直接傳出去的訊息，技巧只在自然吻合時才用；
+/// 白話規格第 2.5 節、工程說明第 4.5 節）。接在姿態段後面。
+export const NATURAL_FIRST_V2_WRITER_RULES = `## 先像正常人聊天
+- 先像正常人聊天，再求有趣；吸引技巧只有跟當下話題自然吻合時才用，不是每張卡都要有。
+- 第一句已經夠自然，就停在那裡；不為了豐富或技巧硬補第二句。
+- 她問具體的事（地點、時間、推薦什麼），先把答案給她，不為了開玩笑、調情或約她而跳過。
+- 只根據她說過的話：不推論她的個性、口味、感受、動機，也不宣布你們很合、所以聊得來。
+- 不知道的事不裝懂：沒聽過的歌不評好不好聽；店家細節和他的經歷不編，照「他的事怎麼寫」。
+- 問題要帶出新話題才問：不硬塞二選一、不像問卷、不追問她過去跟別人怎麼聊。
+- 她沒說要一起去時，除了任務是約她的那張，不預設你們會一起去，也不替她決定要點什麼、什麼時候去。
+- 不評論你們的聊天本身，聊下去就好。
+- 用台灣人在 LINE 上的說法；少用「有感」「程度」「節奏」「位置」「認證」「值得了」這類抽象或制式的詞。
+- 寫完每張卡再看一次：一般男生真的會直接傳這句嗎？有沒有推論她沒說的事？有沒有為了技巧把簡單的話變複雜？有任何一項，就改寫。`;
 
 /// 第二版開時拿掉「還好啦」那一行（由姿態段第 2 條取代）；WRITE_NATURAL_RULES 原常數不改。
 const POSTURE_V2_NATURAL_EDITS: readonly LineEdit[] = [
   { startsWith: "- 被她誇的時候，謙虛一點帶過", edit: () => null },
 ];
 
-/// 姿態段的外洩哨兵（第二版開時卡片一起比）：每一條的整句，正常的回覆不會這樣講。
-export const POSTURE_V2_WRITER_SENTINELS: readonly string[] =
-  POSTURE_V2_WRITER_RULES.split("\n").slice(1).map((line) => line.slice(2));
+/// 姿態段與「先像正常人聊天」的外洩哨兵（第二版開時卡片一起比）：每一條的整句，正常的回覆不會這樣講。
+export const POSTURE_V2_WRITER_SENTINELS: readonly string[] = [
+  POSTURE_V2_WRITER_RULES,
+  NATURAL_FIRST_V2_WRITER_RULES,
+].flatMap((section) =>
+  section.split("\n").slice(1).map((line) => line.slice(2))
+);
 
 /// 新加段落的外洩哨兵（只在兩段式寫出來的卡上檢查）：正常的回覆不會出現這些說法。
 export const TWO_STAGE_WRITER_SENTINELS: readonly string[] = [
@@ -363,7 +381,7 @@ export function writeSystemPromptTwoStage(
   safetyRules: string = WRITE_SAFETY_FLOOR,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
   /// 帶張力改寫法開時，A5 的帶張力那幾行換成新的寫法（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，A5「讓她也投入」少一句
-  ///（WRITER_TRIM_A5_EDITS）。走向第二版開時，「還好啦」那一行換成「他的姿態」一段（POSTURE_V2_WRITER_RULES）。
+  ///（WRITER_TRIM_A5_EDITS）。走向第二版開時，「還好啦」那一行換成「他的姿態」與「先像正常人聊天」兩段。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
@@ -377,6 +395,7 @@ export function writeSystemPromptTwoStage(
       ? [
         applyLineEdits(WRITE_NATURAL_RULES, POSTURE_V2_NATURAL_EDITS),
         POSTURE_V2_WRITER_RULES,
+        NATURAL_FIRST_V2_WRITER_RULES,
       ]
       : [WRITE_NATURAL_RULES]),
     sections.A2,

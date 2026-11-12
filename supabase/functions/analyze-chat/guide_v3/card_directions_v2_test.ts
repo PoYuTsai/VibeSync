@@ -270,11 +270,10 @@ Deno.test("在分享、聊開了（第 2 層）：把你們放進同一個畫面
   assertEquals(directions(specs).slice(0, 2), ["兩個人", "露立場"]);
 });
 
-Deno.test("她講了自己的事（B43、開心分享、高點）：說出欣賞她哪一點排第一，不排猜她一下", () => {
+Deno.test("她講了自己的事（B43、高點）：說出欣賞她哪一點排第一，不排猜她一下", () => {
   for (
     const [t, two] of [
       [tags({ matchedEntries: ["B43"] }), stage()],
-      [tags(), stage(THREE_LINES, { herHappyShare: true })],
       [tags({ herMove: "高點" }), stage()],
     ] as const
   ) {
@@ -282,15 +281,35 @@ Deno.test("她講了自己的事（B43、開心分享、高點）：說出欣賞
     assertEquals(directions(specs)[0], "看見她");
     assertEquals(directions(specs).includes("猜她"), false);
   }
-  // 她開心分享、聊開了：說出欣賞她哪一點，再來是兩個人的畫面。
+  // 她在跟你解釋自己（B43）：照今天的條件不排兩個人（報告 6.2），聊開了也一樣，第二張是說出好惡。
+  const { specs } = run(tags({ matchedEntries: ["B43"] }), { closeness: 2 });
+  assertEquals(directions(specs).slice(0, 2), ["看見她", "露立場"]);
+});
+
+Deno.test("她開心分享：已經有一張共鳴替她高興，不排說出欣賞她哪一點（Claude 讀第 3、4 輪）；也不排猜她一下", () => {
   const happy = run(tags(), {
     two: stage(THREE_LINES, { herHappyShare: true }),
     closeness: 2,
   });
-  assertEquals(directions(happy.specs).slice(0, 2), ["看見她", "兩個人"]);
-  // 她在跟你解釋自己（B43）：照今天的條件不排兩個人（報告 6.2），聊開了也一樣，第二張是說出好惡。
-  const { specs } = run(tags({ matchedEntries: ["B43"] }), { closeness: 2 });
-  assertEquals(directions(specs).slice(0, 2), ["看見她", "露立場"]);
+  assert(happy.specs.some((s) => s.note === "happy_share"));
+  assertEquals(directions(happy.specs).includes("看見她"), false);
+  assertEquals(directions(happy.specs).includes("猜她"), false);
+  assertEquals(directions(happy.specs).slice(0, 2), ["兩個人", "露立場"]);
+});
+
+Deno.test("說出好惡、說你的偏好：他的喜好對話裡多半沒說過，「他的事怎麼寫」改成照樣寫＋標示（Bruce 2026-11-12 第 4 輪）", () => {
+  const share = run(tags(), { closeness: 1 });
+  const stance = share.specs.find((s) => s.direction === "露立場");
+  assertEquals(stance?.method, "照樣寫＋標示");
+  const ask = run(
+    tags({ herMove: "問他的事", matchedEntries: ["B45"] }),
+    { two: stage(ASK_LINES) },
+  );
+  const pref = ask.specs.find((s) => s.direction === "說真偏好");
+  assertEquals(pref?.method, "照樣寫＋標示");
+  // 其他方向的「他的事怎麼寫」不動。
+  const guess = share.specs.find((s) => s.direction === "猜她");
+  assertEquals(guess?.method, share.base[share.specs.indexOf(guess!)]?.method);
 });
 
 Deno.test("在表現好感：接住好感排第一；她沒講自己的事時不排說出欣賞她哪一點", () => {
@@ -299,8 +318,9 @@ Deno.test("在表現好感：接住好感排第一；她沒講自己的事時不
   assertEquals(directions(specs).includes("看見她"), false);
   // 好感的條目（B44、B46）照今天不排兩個人。
   assertEquals(directions(specs).includes("兩個人"), false);
-  const shared = run(tags(), {
-    two: stage(THREE_LINES, { herAffection: true, herHappyShare: true }),
+  // 她示好、又跟他解釋了自己（B43）：接住好感、說出欣賞她哪一點。
+  const shared = run(tags({ matchedEntries: ["B43"] }), {
+    two: stage(THREE_LINES, { herAffection: true }),
   });
   assertEquals(directions(shared.specs).slice(0, 2), ["接住好感", "看見她"]);
 });
@@ -318,19 +338,21 @@ Deno.test("她問你喜歡怎樣的人（B45）：說你的偏好排第一，問
   assertEquals(ask?.directionAnswerFirst, true);
 });
 
-Deno.test("她問你為什麼單身（B29）、在找什麼（B28）、為什麼想認識她（B30）：用你的標準回答；條件題（B27）不排", () => {
-  for (const id of ["B28", "B29", "B30"]) {
+Deno.test("她問你為什麼單身（B29）、為什麼想認識她（B30）：用你的標準回答；在找什麼（B28，第一張已經會答）與條件題（B27）不排", () => {
+  for (const id of ["B29", "B30"]) {
     const { specs } = run(
       tags({ herMove: "問他的事", matchedEntries: [id] }),
       { two: stage(ASK_LINES) },
     );
     assertEquals(directions(specs)[0], "講標準", id);
   }
-  const { specs } = run(
-    tags({ herMove: "問他的事", matchedEntries: ["B27"] }),
-    { two: stage(ASK_LINES) },
-  );
-  assertEquals(directions(specs).includes("講標準"), false);
+  for (const id of ["B27", "B28"]) {
+    const { specs } = run(
+      tags({ herMove: "問他的事", matchedEntries: [id] }),
+      { two: stage(ASK_LINES) },
+    );
+    assertEquals(directions(specs).includes("講標準"), false, id);
+  }
 });
 
 Deno.test("她虧你：順著鬧回去、說出好惡；她問你是不是很會撩（B24，在問你）：不排說出好惡與短短接一下", () => {
