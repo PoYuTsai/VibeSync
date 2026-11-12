@@ -1594,6 +1594,8 @@ class GuideV3Flow {
           entries: plan.entries,
           cards,
           ...(plan.praise ? { praise: plan.praise } : {}),
+          // 第二版開著：推進那一條的「具體邀約」用寫卡看到的那一行（第 5 輪第 15 題 A）。
+          ...(this.directionsV2On ? { naturalInvite: true } : {}),
           // 第二版排了方向（計畫的 directionStats 有兩個判斷）才帶；沒排到照舊。
           ...(this.directionsV2On &&
               plan.directionStats?.herNeed !== undefined &&

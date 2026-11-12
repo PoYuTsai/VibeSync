@@ -1,20 +1,33 @@
 // 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-11 在 PR #121 裁決；白話規格
-// docs/plans/2026-11-11-reply-card-natural-directions-spec.md 第 4–6 節、工程說明第 3–7 節）：兩個判斷的每一列與先後、
-// 每個方向什麼時候出、排法骨架（第一張不動、同方向最多一張、不夠分從後面拿、最少 3 張）、方向句照 v2 寫成真實反應。
+// docs/plans/2026-11-11-reply-card-natural-directions-spec.md 第 2.6、4 節、工程說明第 4.6、3–7 節）：兩個判斷的每一列與先後、
+// 第 5 輪改成的五種接法什麼時候出、排法骨架（第一張不動、同一種最多一張、不夠分從後面拿、最少 3 張）、接法句只講回應方向，
+// 以及寫卡瘦身開著時第二版寫卡看不到 B44。
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
   arrangeDirections,
   arrangeDirectionsV2,
   type Closeness,
   closenessOf,
-  DIRECTION_QUESTIONS,
+  DIRECTION_TEXT,
+  DIRECTION_TEXT_ANSWER_FIRST,
   DIRECTION_TEXT_V2,
   DIRECTION_V2_WRITER_SENTINELS,
   DIRECTION_WRITER_SENTINELS,
+  directionText,
   type HerNeed,
   herNeedOf,
+  isWay,
+  WAY_LIGHT_PUSH_TEXT,
+  WAY_TEXT,
 } from "./card_directions.ts";
+import { GUIDE_V3_SECTIONS } from "./guide_text.ts";
 import { planTurn } from "./plan.ts";
+import {
+  NATURAL_FIRST_V2_WRITER_RULES,
+  NATURAL_INVITE_LINE,
+  POSTURE_V2_WRITER_SENTINELS,
+  twoStageWriterSections,
+} from "./two_stage_prompts.ts";
 import {
   answerableLineCount,
   arrangeCards,
@@ -253,154 +266,131 @@ Deno.test("最多可以靠多近：四層各一個例子，推進到具體邀約
 });
 
 // ---------------------------------------------------------------------------
-// 第三步：每個方向什麼時候出（工程說明第 5、6 節）
+// 第三步：五種接法什麼時候出（Bruce 2026-11-12 第 5 輪第 14 題 A；白話規格第 2.6 節、工程說明第 4.6 節）
 
-Deno.test("在分享、剛聊不久（第 1 層）：第一張不動、帶張力不動，其他張說出好惡、猜她一下", () => {
+Deno.test("在分享（第 1 層）：第一張、帶張力不動；帶張力已經在開玩笑，不排幽默調皮；其他張分享自己的感受、自然接話、輕的輕微推進", () => {
   const { base, specs, stats } = run(tags(), { closeness: 1 });
   assertEquals(specs[0], base[0]);
   assertEquals(specs[1], base[1]);
-  assertEquals(directions(specs).slice(0, 2), ["露立場", "猜她"]);
+  assertEquals(base[1].task, "帶張力");
+  assertEquals(directions(specs), ["分享感受", "自然接話", "輕微推進"]);
+  assertEquals(
+    specs.find((s) => s.direction === "輕微推進")?.directionLight,
+    true,
+  );
   assertEquals(stats?.herNeed, "在分享");
   assertEquals(stats?.closeness, 1);
   assertEquals(stats?.used, directions(specs));
 });
 
-Deno.test("在分享、聊開了（第 2 層）：把你們放進同一個畫面排在說出好惡前面", () => {
-  const { specs } = run(tags(), { closeness: 2 });
-  assertEquals(directions(specs).slice(0, 2), ["兩個人", "露立場"]);
-});
-
-Deno.test("她講了自己的事（B43、高點）：說出欣賞她哪一點排第一，不排猜她一下", () => {
-  for (
-    const [t, two] of [
-      [tags({ matchedEntries: ["B43"] }), stage()],
-      [tags({ herMove: "高點" }), stage()],
-    ] as const
-  ) {
-    const { specs } = run(t, { two, closeness: 1 });
-    assertEquals(directions(specs)[0], "看見她");
-    assertEquals(directions(specs).includes("猜她"), false);
+Deno.test("輕微推進看熟悉度：第 0 層不排、第 1 層只排輕的、第 2 層以上照一般的；她對自己的投入不好意思（B46「不趁機推進」）也只排輕的", () => {
+  const push = (out: ReturnType<typeof run>) =>
+    out.specs.find((s) => s.direction === "輕微推進");
+  assertEquals(push(run(tags(), { need: "在分享", closeness: 0 })), undefined);
+  assertEquals(push(run(tags(), { closeness: 1 }))?.directionLight, true);
+  for (const closeness of [2, 3] as const) {
+    const spec = push(run(tags(), { closeness }));
+    assert(spec, String(closeness));
+    assertEquals(spec.directionLight, undefined, String(closeness));
   }
-  // 她在跟你解釋自己（B43）：照今天的條件不排兩個人（報告 6.2），聊開了也一樣，第二張是說出好惡。
-  const { specs } = run(tags({ matchedEntries: ["B43"] }), { closeness: 2 });
-  assertEquals(directions(specs).slice(0, 2), ["看見她", "露立場"]);
+  const shy = run(tags({ matchedEntries: ["B46"] }));
+  assertEquals(shy.closeness, 3);
+  assertEquals(push(shy)?.directionLight, true);
 });
 
-Deno.test("她開心分享：已經有一張共鳴替她高興，不排說出欣賞她哪一點（Claude 讀第 3、4 輪）；也不排猜她一下", () => {
+Deno.test("同一組已經有一張在做同一件事就讓開：她開心分享那張共鳴在不排分享自己的感受、推進或收在不排輕微推進；她兩次把提案帶過（B33）不推；沒有帶張力時排得到幽默調皮", () => {
   const happy = run(tags(), {
     two: stage(THREE_LINES, { herHappyShare: true }),
     closeness: 2,
   });
   assert(happy.specs.some((s) => s.note === "happy_share"));
-  assertEquals(directions(happy.specs).includes("看見她"), false);
-  assertEquals(directions(happy.specs).includes("猜她"), false);
-  assertEquals(directions(happy.specs).slice(0, 2), ["兩個人", "露立場"]);
-});
-
-Deno.test("說出好惡、說你的偏好：他的喜好對話裡多半沒說過，「他的事怎麼寫」改成照樣寫＋標示（Bruce 2026-11-12 第 4 輪）", () => {
-  const share = run(tags(), { closeness: 1 });
-  const stance = share.specs.find((s) => s.direction === "露立場");
-  assertEquals(stance?.method, "照樣寫＋標示");
-  const ask = run(
-    tags({ herMove: "問他的事", matchedEntries: ["B45"] }),
-    { two: stage(ASK_LINES) },
-  );
-  const pref = ask.specs.find((s) => s.direction === "說真偏好");
-  assertEquals(pref?.method, "照樣寫＋標示");
-  // 其他方向的「他的事怎麼寫」不動。
-  const guess = share.specs.find((s) => s.direction === "猜她");
-  assertEquals(guess?.method, share.base[share.specs.indexOf(guess!)]?.method);
-});
-
-Deno.test("在表現好感：接住好感排第一；她沒講自己的事時不排說出欣賞她哪一點", () => {
-  const { specs } = run(tags({ matchedEntries: ["B46"] }));
-  assertEquals(directions(specs)[0], "接住好感");
-  assertEquals(directions(specs).includes("看見她"), false);
-  // 好感的條目（B44、B46）照今天不排兩個人。
-  assertEquals(directions(specs).includes("兩個人"), false);
-  // 她示好、又跟他解釋了自己（B43）：接住好感、說出欣賞她哪一點。
-  const shared = run(tags({ matchedEntries: ["B43"] }), {
-    two: stage(THREE_LINES, { herAffection: true }),
+  assertEquals(directions(happy.specs).includes("分享感受"), false);
+  const seeded = run(tags(), { push: "種子", closeness: 2 });
+  assert(seeded.specs.some((s) => s.task === "推進"));
+  assertEquals(directions(seeded.specs).includes("輕微推進"), false);
+  const deflected = run(tags({ matchedEntries: ["B33"] }), { closeness: 2 });
+  assertEquals(directions(deflected.specs).includes("輕微推進"), false);
+  // 已經在交往：這組沒有帶張力，第二張起分享自己的感受、幽默調皮。
+  const couple = run(tags(), {
+    two: stage(THREE_LINES, { establishedCouple: true }),
   });
-  assertEquals(directions(shared.specs).slice(0, 2), ["接住好感", "看見她"]);
+  assertEquals(couple.specs.some((s) => s.task === "帶張力"), false);
+  assertEquals(directions(couple.specs).slice(0, 2), ["分享感受", "幽默調皮"]);
 });
 
-Deno.test("她問你喜歡怎樣的人（B45）：說你的偏好排第一，問下去先答再問，不排說出好惡、猜她一下、短短接一下", () => {
-  const { specs } = run(
-    tags({ herMove: "問他的事", matchedEntries: ["B45"] }),
+Deno.test("在表現好感：她問有沒有加分（B44，在問他）先輕鬆自信再幽默調皮、每張都先答；她誇他（B04）先輕鬆自信；她說跟他聊很舒服（B46）、撒嬌先分享自己的感受", () => {
+  const bonus = run(
+    tags({ herMove: "問他的事", matchedEntries: ["B44"] }),
     { two: stage(ASK_LINES) },
   );
-  assertEquals(directions(specs)[0], "說真偏好");
-  for (const no of ["露立場", "猜她", "停在這", "兩個人"] as const) {
-    assertEquals(directions(specs).includes(no), false, no);
+  assertEquals(bonus.need, "在表現好感");
+  assertEquals(directions(bonus.specs), ["輕鬆自信", "幽默調皮"]);
+  for (const spec of bonus.specs.filter((s) => s.direction)) {
+    assertEquals(spec.directionAnswerFirst, true, spec.direction);
   }
-  const ask = specs.find((s) => s.direction === "問下去");
-  assertEquals(ask?.directionAnswerFirst, true);
-});
-
-Deno.test("她問你為什麼單身（B29）、為什麼想認識她（B30）：用你的標準回答；在找什麼（B28，第一張已經會答）與條件題（B27）不排", () => {
-  for (const id of ["B29", "B30"]) {
-    const { specs } = run(
-      tags({ herMove: "問他的事", matchedEntries: [id] }),
-      { two: stage(ASK_LINES) },
-    );
-    assertEquals(directions(specs)[0], "講標準", id);
-  }
-  for (const id of ["B27", "B28"]) {
-    const { specs } = run(
-      tags({ herMove: "問他的事", matchedEntries: [id] }),
-      { two: stage(ASK_LINES) },
-    );
-    assertEquals(directions(specs).includes("講標準"), false, id);
-  }
-});
-
-Deno.test("她虧你：順著鬧回去、說出好惡；她問你是不是很會撩（B24，在問你）：不排說出好惡與短短接一下", () => {
-  const tease = run(tags({ herMove: "調侃" }), { closeness: 1 });
-  assertEquals(directions(tease.specs).slice(0, 2), ["順著玩", "露立場"]);
-  const asked = run(
-    tags({ herMove: "問他的事", matchedEntries: ["B24"] }),
-    { two: stage(ASK_LINES) },
+  assertEquals(
+    directions(run(tags({ matchedEntries: ["B04"] })).specs)[0],
+    "輕鬆自信",
   );
-  assertEquals(directions(asked.specs)[0], "順著玩");
-  for (const no of ["露立場", "停在這", "兩個人"] as const) {
-    assertEquals(directions(asked.specs).includes(no), false, no);
+  for (
+    const out of [
+      run(tags({ matchedEntries: ["B46"] })),
+      run(tags(), { two: stage(THREE_LINES, { herAffection: true }) }),
+    ]
+  ) {
+    assertEquals(directions(out.specs).slice(0, 2), ["分享感受", "輕微推進"]);
   }
 });
 
-Deno.test("對話裡意見不同（B31）：守住你的看法排第一；黃燈時不排（照今天的先後）", () => {
-  const { specs } = run(tags({ matchedEntries: ["B31"] }), { closeness: 1 });
-  assertEquals(directions(specs)[0], "講真看法");
-  const yellow = run(tags({ light: "yellow", matchedEntries: ["B31"] }));
-  assertEquals(directions(yellow.specs).includes("講真看法"), false);
-});
-
-Deno.test("只露一角：他講過 2 件以上自己的事才排，改用他說過的；0、1 件不排", () => {
-  for (const facts of [[], ["我在竹科上班"]]) {
-    const { specs } = run(
-      tags({ herMove: "問他的事", hisStatedFacts: facts }),
+Deno.test("想多了解你、在開玩笑：先輕鬆自信；她在問他時先答；她虧他、帶張力已經在開玩笑時接著分享自己的感受", () => {
+  for (const id of [[], ["B29"], ["B45"]]) {
+    const { specs, need } = run(
+      tags({ herMove: "問他的事", matchedEntries: id }),
       { two: stage(ASK_LINES) },
     );
+    assertEquals(need, "想多了解你", JSON.stringify(id));
+    assertEquals(directions(specs)[0], "輕鬆自信", JSON.stringify(id));
     assertEquals(
-      directions(specs).includes("半段故事"),
-      false,
-      String(facts.length),
+      specs.find((s) => s.direction)?.directionAnswerFirst,
+      true,
+      JSON.stringify(id),
     );
   }
-  const { specs } = run(
-    tags({
-      herMove: "問他的事",
-      hisStatedFacts: ["我在竹科上班", "我週末會去爬山"],
-    }),
-    { two: stage(ASK_LINES) },
+  const tease = run(tags({ herMove: "調侃" }), { closeness: 1 });
+  assertEquals(tease.need, "在開玩笑");
+  assertEquals(directions(tease.specs).slice(0, 2), ["輕鬆自信", "分享感受"]);
+  // 她沒在問他：不加先答。
+  assertEquals(
+    tease.specs.some((s) => s.directionAnswerFirst === true),
+    false,
   );
-  const half = specs.find((s) => s.direction === "半段故事");
-  assert(half, JSON.stringify(shape(specs)));
-  assertEquals(half.method, "用他說過的");
-  assertEquals(half.questionBudget, 0);
 });
 
-Deno.test("深夜、煞車、非綠燈、大笑收尾：先後照今天，不排第二版的方向", () => {
+Deno.test("想一起做事：自然接話排第一；有推進那張就不排輕微推進", () => {
+  const { specs, need } = run(tags({ herMove: "開窗" }), { push: "具體邀約" });
+  assertEquals(need, "想一起做事");
+  assert(specs.some((s) => s.task === "推進"));
+  assertEquals(directions(specs)[0], "自然接話");
+  assertEquals(directions(specs).includes("輕微推進"), false);
+});
+
+Deno.test("心情差、回得比較短、深夜、煞車、非綠燈、大笑收尾：照今天，不排五種接法；深夜、煞車、非綠燈、大笑收尾的先後跟今天一樣", () => {
+  for (
+    const t of [
+      tags({ herMoodBad: true, herMove: "情緒" }),
+      tags({ replyWillingness: "low" }),
+      tags({ retreating: true }),
+      tags({ matchedEntries: ["B34"] }),
+      tags({ drunkOrLateNight: true }),
+      tags({ herMove: "煞車" }),
+      tags({ light: "yellow" }),
+      tags({ light: "red" }),
+      tags({ herMove: "大笑收尾" }),
+    ]
+  ) {
+    const v2 = run(t);
+    assertEquals(directions(v2.specs).some(isWay), false, JSON.stringify(t));
+  }
   for (
     const t of [
       tags({ drunkOrLateNight: true }),
@@ -411,13 +401,12 @@ Deno.test("深夜、煞車、非綠燈、大笑收尾：先後照今天，不排
     ]
   ) {
     const v2 = run(t);
-    const base = v2.base;
-    const today = arrangeDirections(base, t, null, stage(), HER);
+    const today = arrangeDirections(v2.base, t, null, stage(), HER);
     assertEquals(shape(v2.specs), shape(today.specs), JSON.stringify(t));
   }
 });
 
-Deno.test("她只傳了甜話、三張都短回：分成短短接一下、接住好感、兩個人", () => {
+Deno.test("她只傳了甜話、三張都短回：分成分享自己的感受、幽默調皮、輕微推進（今天是短短接一下、說他的、兩個人）", () => {
   const sweet = (spec: CardSpec): CardSpec => ({ ...spec, sweetShort: true });
   const base: CardSpec[] = [0, 1, 2].map((angle) =>
     sweet({
@@ -437,40 +426,54 @@ Deno.test("她只傳了甜話、三張都短回：分成短短接一下、接住
     need: "在表現好感",
     closeness: 3,
   });
-  assertEquals(directions(out.specs), ["停在這", "接住好感", "兩個人"]);
-  // 今天是「停在這、說他的、兩個人」。
+  assertEquals(directions(out.specs), ["分享感受", "幽默調皮", "輕微推進"]);
+  for (const spec of out.specs) assertEquals(spec.questionBudget, 0);
   const today = arrangeDirections(base, tags(), null, two, ["想你"]);
   assertEquals(directions(today.specs), ["停在這", "說他的", "兩個人"]);
 });
 
-Deno.test("同一組同方向最多一張；不夠分從後面拿掉、最少 3 張；新方向都不問", () => {
+Deno.test("同一組同一種最多一張；不夠分從後面拿掉、最少 3 張；只有自然接話可以問一個；原本 9 個方向不排", () => {
   for (
-    const t of [
-      tags(),
-      tags({ matchedEntries: ["B43"] }),
-      tags({ herMove: "調侃" }),
-      tags({ herMove: "問他的事", matchedEntries: ["B45"] }),
-      tags({ herMove: "問他的事", matchedEntries: ["B29"] }),
-      tags({ matchedEntries: ["B31"] }),
-    ]
+    const [t, two] of [
+      [tags(), stage()],
+      [tags({ matchedEntries: ["B43"] }), stage()],
+      [tags({ herMove: "高點" }), stage()],
+      [tags({ herMove: "調侃" }), stage()],
+      [tags({ matchedEntries: ["B31"] }), stage()],
+      [tags({ matchedEntries: ["B46"] }), stage()],
+      [tags({ herMove: "開窗" }), stage()],
+      [tags(), stage(THREE_LINES, { establishedCouple: true })],
+      [
+        tags({ herMove: "問他的事", matchedEntries: ["B45"] }),
+        stage(ASK_LINES),
+      ],
+      [
+        tags({ herMove: "問他的事", matchedEntries: ["B29"] }),
+        stage(ASK_LINES),
+      ],
+      [
+        tags({ herMove: "問他的事", hisStatedFacts: ["竹科上班", "週末爬山"] }),
+        stage(ASK_LINES),
+      ],
+    ] as const
   ) {
-    const { specs, stats } = run(t, {
-      two: t.herMove === "問他的事" ? stage(ASK_LINES) : stage(),
-    });
-    const used = directions(specs).filter((d) => d !== "接另一則");
-    assertEquals(new Set(used).size, used.length, JSON.stringify(t));
-    assert(specs.length >= 3);
-    assertEquals(
-      stats?.dropped,
-      run(t, {
-        two: t.herMove === "問他的事" ? stage(ASK_LINES) : stage(),
-      }).base.length - specs.length,
-    );
-    for (const spec of specs) {
-      if (spec.direction && spec.direction in DIRECTION_TEXT_V2) {
-        assertEquals(spec.questionBudget, 0, spec.direction);
-        assertEquals(DIRECTION_QUESTIONS[spec.direction], 0);
-      }
+    const label = JSON.stringify(t.matchedEntries) + t.herMove;
+    const { specs, stats, base } = run(t, { two });
+    const ways = directions(specs).filter(isWay);
+    assert(ways.length > 0, label);
+    assertEquals(new Set(ways).size, ways.length, label);
+    assertEquals(directions(specs).length, ways.length, label);
+    assert(specs.length >= 3, label);
+    assertEquals(stats?.dropped, base.length - specs.length, label);
+    for (const spec of specs.filter((s) => isWay(s.direction))) {
+      assertEquals(
+        spec.questionBudget,
+        spec.direction === "自然接話" ? 1 : 0,
+        `${label}/${spec.direction}`,
+      );
+    }
+    for (const old of Object.keys(DIRECTION_TEXT_V2)) {
+      assertEquals(directions(specs).includes(old as never), false, old);
     }
   }
 });
@@ -493,41 +496,53 @@ Deno.test("換地方、只有一張：不排（照今天）", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 方向句照 v2 寫成真實反應（Bruce 2026-11-11）
+// 接法句（Bruce 第 4.6 節：只講回應方向，不講技巧名稱、不放例句）
 
-Deno.test("方向句：不放目的語，四個動作只會以「不做」出現；第二版的句子另放一份哨兵，今天的哨兵不變", () => {
-  for (const [direction, text] of Object.entries(DIRECTION_TEXT_V2)) {
+Deno.test("接法句：不放技巧名稱與例句；哨兵換成五種接法與輕的輕微推進，今天的哨兵不變；先答、輕的、今天的問下去照舊", () => {
+  const texts = [...Object.values(WAY_TEXT), WAY_LIGHT_PUSH_TEXT];
+  for (const text of texts) {
     for (
       const word of [
-        "推一下",
-        "讓她投入",
-        "評價權",
-        "投入",
         "推拉",
         "失格",
         "賦格",
+        "評價權",
+        "男女框架",
+        "慢半步",
+        "技巧",
+        "例如",
+        "「",
       ]
     ) {
-      assertEquals(text.includes(word), false, `${direction}：${word}`);
+      assertEquals(text.includes(word), false, `${text}：${word}`);
     }
-    assertEquals(text.includes("承認一半"), false, direction);
+    assert(DIRECTION_V2_WRITER_SENTINELS.includes(text), text);
+    assertEquals(DIRECTION_WRITER_SENTINELS.includes(text), false, text);
   }
-  assert(DIRECTION_TEXT_V2.露立場.includes("不扣到你們合不合"));
-  assert(DIRECTION_TEXT_V2.接住好感.includes("不保留"));
-  assert(DIRECTION_TEXT_V2.說真偏好.includes("不說她符不符合"));
-  assert(DIRECTION_TEXT_V2.猜她.includes("不故意猜錯"));
-  // 今天的走向哨兵：7 句方向句、先答再問、重複加註，共 9 句，不含第二版的句子。
+  assertEquals(DIRECTION_V2_WRITER_SENTINELS.length, texts.length);
+  // 今天的走向哨兵：7 句方向句、先答再問、重複加註，共 9 句。
   assertEquals(DIRECTION_WRITER_SENTINELS.length, 9);
-  for (const text of Object.values(DIRECTION_TEXT_V2)) {
-    assertEquals(DIRECTION_WRITER_SENTINELS.includes(text), false);
-    assert(DIRECTION_V2_WRITER_SENTINELS.includes(text));
-  }
+  assertEquals(
+    directionText({ direction: "輕微推進", directionLight: true }),
+    WAY_LIGHT_PUSH_TEXT,
+  );
+  assertEquals(
+    directionText({ direction: "輕鬆自信", directionAnswerFirst: true }),
+    `先回答她問的，再${WAY_TEXT.輕鬆自信}`,
+  );
+  assertEquals(
+    directionText({ direction: "問下去", directionAnswerFirst: true }),
+    DIRECTION_TEXT_ANSWER_FIRST,
+  );
+  assertEquals(directionText({ direction: "停在這" }), DIRECTION_TEXT.停在這);
+  assertEquals(directionText({ direction: "接另一則" }), null);
+  assertEquals(directionText({}), null);
 });
 
 // ---------------------------------------------------------------------------
 // 從 planTurn 走（真的 decideReply、arrangeCards、withAnswers）
 
-Deno.test("planTurn：只開走向跟今天一樣；再開第二版才換排法，紀錄多兩個判斷與用了哪些方向", () => {
+Deno.test("planTurn：只開走向跟今天一樣；再開第二版才換成五種接法，紀錄多兩個判斷與用了哪些方向", () => {
   const turns = toTurns([
     { isFromMe: true, content: "週末在幹嘛" },
     { isFromMe: false, content: HER[0] },
@@ -559,10 +574,121 @@ Deno.test("planTurn：只開走向跟今天一樣；再開第二版才換排法�
   // 她回了 2 輪：第 1 層。
   assertEquals(v2.directionStats?.closeness, 1);
   assertEquals(v2.directionStats?.used, directions(v2.specs));
-  assertEquals(directions(v2.specs).includes("露立場"), true);
+  assert(directions(v2.specs).length > 0);
+  assert(directions(v2.specs).every(isWay), JSON.stringify(shape(v2.specs)));
   // 決定、判讀、條目、推進都不變。
   assertEquals(v2.decision, today.decision);
   assertEquals(v2.judgment, today.judgment);
   assertEquals(v2.entries, today.entries);
   assertEquals(v2.push, today.push);
+});
+
+Deno.test("planTurn 寫卡瘦身開著：第二版也開時寫卡看不到 B44（加分是玩笑，條目的例句要他說「這點我很欣賞」），說明的條目照舊；只開走向時 B44 照舊給寫卡", () => {
+  const turns = toTurns([
+    { isFromMe: true, content: "那家牛肉麵你一定要去吃" },
+    { isFromMe: false, content: "我今天真的去吃了 超好吃" },
+    { isFromMe: false, content: "那我有加分嗎" },
+  ]);
+  const t = tags({ herMove: "問他的事", matchedEntries: ["B44", "B04"] });
+  const two = stage([
+    { line: 2, label: "加分", kind: "問他" },
+    { line: 1, label: "去吃了", kind: "其他" },
+  ]);
+  const ids = (list: readonly { id: string }[] | undefined) =>
+    (list ?? []).map((e) => e.id);
+  const today = planTurn(turns, t, NO_SAFETY_HITS, undefined, two, {
+    directions: true,
+    writerTrim: true,
+  });
+  const v2 = planTurn(turns, t, NO_SAFETY_HITS, undefined, two, {
+    directions: true,
+    directionsV2: true,
+    writerTrim: true,
+  });
+  assert(ids(today.writerEntries).includes("B44"));
+  assertEquals(ids(v2.writerEntries).includes("B44"), false);
+  assert(ids(v2.writerEntries).includes("B04"));
+  assert(ids(v2.entries).includes("B44"));
+  assertEquals(v2.entries, today.entries);
+  // 第二版沒開時（只開寫卡瘦身）也照舊。
+  const trimOnly = planTurn(turns, t, NO_SAFETY_HITS, undefined, two, {
+    writerTrim: true,
+    directionsV2: true,
+  });
+  assert(ids(trimOnly.writerEntries).includes("B44"));
+});
+
+// ---------------------------------------------------------------------------
+// 寫卡的「先像正常人聊天」與約她的那張（Bruce 2026-11-12 第 5 輪；工程說明第 4.6 節第 2–4 點）
+
+Deno.test("先像正常人聊天：多讀懂她為什麼說這句（照 Bruce 的原話）；最後一條換成五項檢查，另外加笑點到了就停、不重講她的話、不重複同一個說法、不知道的不寫成已知", () => {
+  const rules = NATURAL_FIRST_V2_WRITER_RULES;
+  assert(
+    rules.includes(
+      "她說「有加分嗎」「這樣可以嗎」這類話，多半是開玩笑或撒嬌，順著玩就好，不要給評分理由；她說跟他聊得很舒服，先接住這份感受，不轉成追問、不說自己賺到或榮幸；她分享糗事，輕鬆接或同感，不分析她的心情。",
+    ),
+  );
+  const checks = ["真人直覺", "刪減", "憑空創造", "技巧必要性", "多卡差異"];
+  const at = checks.map((name, i) => rules.indexOf(`  ${i + 1}. ${name}：`));
+  assert(at.every((i) => i > 0), JSON.stringify(at));
+  assertEquals([...at].sort((a, b) => a - b), at);
+  for (
+    const part of [
+      "笑點到了也就停",
+      "不重講她已經說的話",
+      "「今天賺到了」",
+      "不重複「賺到」「榮幸」「我很欣賞」",
+      "她點哪一碗、是不是馬上就去，她沒說就不寫成事實",
+    ]
+  ) {
+    assert(rules.includes(part), part);
+  }
+  assertEquals(rules.includes("寫完每張卡再看一次"), false);
+  // 哨兵：項目符號與五項檢查的編號拿掉，另外有約她那一行。
+  assert(
+    POSTURE_V2_WRITER_SENTINELS.includes(
+      "真人直覺：一個人看到她的訊息，真的可能直接打出這句嗎？",
+    ),
+  );
+  assertEquals(
+    POSTURE_V2_WRITER_SENTINELS.some((s) => /^\s|^- |^\d+\. /.test(s)),
+    false,
+  );
+  assert(POSTURE_V2_WRITER_SENTINELS.includes(NATURAL_INVITE_LINE.slice(4)));
+});
+
+Deno.test("約她的那張：第二版開時寫卡看到的具體邀約換成先給答案、再帶一句一起去或大概的時間；說明書原文與沒開時一字不差", () => {
+  const original = GUIDE_V3_SECTIONS.A5.split("\n").find((l) =>
+    l.startsWith("  - 具體邀約：")
+  )!;
+  assert(original.includes("把安排攬下來"));
+  for (
+    const part of [
+      "先把答案給她",
+      "再帶一句一起去或大概的時間",
+      "不替她點東西",
+      "不硬塞二選一",
+      "不說時間都讓她挑、他配合",
+    ]
+  ) {
+    assert(NATURAL_INVITE_LINE.includes(part), part);
+  }
+  assertEquals(NATURAL_INVITE_LINE.includes("把安排攬下來"), false);
+  for (
+    const options of [
+      {},
+      { tensionStyle: true },
+      { writerTrim: true },
+      { tensionStyle: true, writerTrim: true },
+    ]
+  ) {
+    const off = twoStageWriterSections(undefined, options);
+    const on = twoStageWriterSections(undefined, {
+      ...options,
+      directionsV2: true,
+    });
+    assert(off.A5.includes(original), JSON.stringify(options));
+    assertEquals(on.A5, off.A5.replace(original, NATURAL_INVITE_LINE));
+    assertEquals(on.A6, off.A6);
+  }
 });

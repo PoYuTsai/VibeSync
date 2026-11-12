@@ -224,7 +224,7 @@ export type CardDirection =
   | "讓她繼續說"
   | "陪著她"
   // 第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；docs/plans/2026-11-11-reply-card-natural-directions-spec.md）：
-  // 只有第二版會排，沒開時不會出現。
+  // 只有第二版會排，沒開時不會出現。下面 9 個 Bruce 2026-11-12 第 5 輪後先保留不排（工程說明第 4.6 節）。
   | "看見她"
   | "接住好感"
   | "露立場"
@@ -233,7 +233,13 @@ export type CardDirection =
   | "說真偏好"
   | "講標準"
   | "順著玩"
-  | "講真看法";
+  | "講真看法"
+  // 第二版的五種接法（Bruce 2026-11-12 第 5 輪第 14 題 A，白話規格第 2.6 節）。
+  | "自然接話"
+  | "輕鬆自信"
+  | "幽默調皮"
+  | "分享感受"
+  | "輕微推進";
 
 export interface CardSpec {
   readonly task: Task;
@@ -257,8 +263,10 @@ export interface CardSpec {
   readonly direction?: CardDirection;
   /// 走向不夠分、只剩 3 張還得重複時：落點要跟前面同走向的那張不同。
   readonly directionRepeat?: true;
-  /// 她問他問題時的「問下去」：先回答她問的，再反問（dir-r2 後，Eric 2026-11-09「改完就跑」）。
+  /// 她問他問題時的「問下去」：先回答她問的，再反問（dir-r2 後，Eric 2026-11-09「改完就跑」）。第二版的五種接法也一樣先答。
   readonly directionAnswerFirst?: true;
+  /// 第二版的輕微推進只排輕的（第 1 層，或她對自己的投入不好意思 B46）：帶一句之後還想再聊就好。
+  readonly directionLight?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的
@@ -807,15 +815,22 @@ export const WRITER_TRIM_ENTRY_IDS: readonly string[] = [
   SCAM_VENUE_ENTRY,
 ];
 
-/// 寫卡拿到的條目：先排除 WRITER_TRIM_ENTRY_IDS，再照 pickEntries 的規則挑（只從啟用的挑、最多三條、同一套先後），空出來的
-/// 名額由其他標到的條目補上。沒標到這幾條時跟 pickEntries 一樣；只標到這幾條時是空的。
+/// 走向第二版開時寫卡也看不到 B44（她討他的看法「那我有加分嗎」）：條目的寫法要他給有根據的欣賞、例句是「這點我很欣賞」，
+/// 跟 Bruce 2026-11-12 第 5 輪「加分是玩笑，順著玩，不給評分理由」相反（工程說明第 4.6 節實作備註）。說明步驟照舊看得到。
+export const DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS: readonly string[] = ["B44"];
+
+/// 寫卡拿到的條目：先排除 WRITER_TRIM_ENTRY_IDS（與 also 多給的），再照 pickEntries 的規則挑（只從啟用的挑、最多三條、同一套
+/// 先後），空出來的名額由其他標到的條目補上。沒標到這幾條時跟 pickEntries 一樣；只標到這幾條時是空的。
 export function pickWriterEntries(
   matched: readonly string[],
   entries: readonly GuideV3Entry[],
+  also: readonly string[] = [],
 ): GuideV3Entry[] {
   return pickEntries(
     matched,
-    entries.filter((e) => !WRITER_TRIM_ENTRY_IDS.includes(e.id)),
+    entries.filter((e) =>
+      !WRITER_TRIM_ENTRY_IDS.includes(e.id) && !also.includes(e.id)
+    ),
   );
 }
 

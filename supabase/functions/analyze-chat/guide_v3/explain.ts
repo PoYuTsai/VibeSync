@@ -24,6 +24,7 @@ import { cardTaskText } from "./prompts.ts";
 import {
   applyLineEdits,
   HAPPY_SHARE_TASK,
+  NATURAL_INVITE_A5_EDITS,
   praiseSection,
   specAnswerParts,
   TENSION_STYLE_A5_EDITS,
@@ -75,10 +76,11 @@ export const TENSION_STYLE_EXPLAIN_SENTINELS: readonly string[] = [
 
 /// 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-11 在 PR #121 裁決：卡片照〈極致自然整合版 v2〉寫成真實
 /// 反應，「為什麼這樣回」照 Chris 原意、名詞放括號；11/12 第 4 輪：名詞對得上才用、不推到感情、不教裝懂、講真實判斷）開時說明
-/// 多的一段。同一個開關狀態下固定，放系統提示詞可以快取。
+/// 多的一段。同一個開關狀態下固定，放系統提示詞可以快取。第 5 輪改成五種接法後，第二條括號裡的例子跟著換成五種接法表達的東西
+///（Bruce 第 4.6 節：說明的名字與道理跟著換），其他照第 4 輪（第 13 題 A：說明照這樣可以）。
 const EXPLAIN_V2_RULES: readonly string[] = [
   "- 先講她這輪在做什麼，再講這張用了什麼動作、為什麼，最後講她可能的反應；一兩句。",
-  "- 講清楚這張表達了什麼（他的好惡、看法、對她的印象、欣賞、兩人的畫面、他在意的事），以及這樣的真實反應為什麼有用、對應哪個名詞；第一張單純接住的，講為什麼先接住就夠。",
+  "- 講清楚這張表達了什麼（順著聊下去、他的自信、一個玩笑、他的感受、一點好感或下次的可能），以及這樣的真實反應為什麼有用、對應哪個名詞；第一張單純接住的，講為什麼先接住就夠。",
   "- 名詞放在括號裡、只寫名詞本身，只用下面名詞表的，照名詞表的意思講；一段最多一個。同一組卡盡量用不同的名詞。",
   "- 講她的反應用「可能、多半、如果」；她這輪在表現好感，或在跟你解釋自己時，才直接說她在投入。不寫她在考你、她在追你。",
   "- 把效果講成真實反應自然帶來的，不講成操控步驟：不寫「先推她，她就會……再給認可」「這樣她就會想證明自己」。",
@@ -222,6 +224,9 @@ export function explainUserPrompt(args: {
     readonly herNeed: HerNeed;
     readonly closeness: Closeness;
   };
+  /// 走向第二版開著（不論這輪有沒有排方向）：推進那一條的「具體邀約」改用寫卡看到的那一行（two_stage_prompts.ts
+  /// NATURAL_INVITE_LINE），說明不會把卡片沒做的「把安排攬下來」講成道理。沒給跟今天一字不差。
+  readonly naturalInvite?: boolean;
 }): string {
   const a5 = args.a5 ?? GUIDE_V3_SECTIONS.A5;
   const her = args.herLatest.length > 0
@@ -315,6 +320,8 @@ export function explainUserPrompt(args: {
               TENSION_STYLE_A5_EDITS,
             ),
           )
+          : args.naturalInvite && name === "推進"
+          ? a5Bullet(name, applyLineEdits(a5, NATURAL_INVITE_A5_EDITS))
           : a5Bullet(name, a5)
       ).join("\n")
     }`,

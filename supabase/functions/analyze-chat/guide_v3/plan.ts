@@ -17,6 +17,7 @@ import {
   type CardSpec,
   decidePush,
   decideReply,
+  DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS,
   herPerfunctoryStreak,
   judgmentFor,
   PERFUNCTORY_HOLD_REASON,
@@ -255,9 +256,18 @@ export function planTurn(
     ? praiseStyle(twoStage, options.lightShortPraise === true)
     : undefined;
   const praise = praiseValue ? { praise: praiseValue } : {};
-  // 寫卡瘦身：沒開時計畫一個 key 都不多（trace 與既有雜湊不變）。
+  // 寫卡瘦身：沒開時計畫一個 key 都不多（trace 與既有雜湊不變）。走向第二版也開時，寫卡另外看不到 B44（第 5 輪：加分是玩笑；
+  // rules.ts DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS）。
   const writerEntries = options.writerTrim === true
-    ? { writerEntries: pickWriterEntries(tags.matchedEntries, entries) }
+    ? {
+      writerEntries: pickWriterEntries(
+        tags.matchedEntries,
+        entries,
+        options.directions === true && options.directionsV2 === true
+          ? DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS
+          : [],
+      ),
+    }
     : {};
   // 短版只放在一張卡、接在她最想聽的那則後面（第 3 輪真跑：只寫在稱讚那段時，寫出來還是一般的回法）。
   const specs = praiseValue === "light_short"

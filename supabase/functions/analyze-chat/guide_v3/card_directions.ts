@@ -32,7 +32,8 @@ import {
   type PushAction,
 } from "./rules.ts";
 
-/// 第二版才有的方向（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2）。
+/// 第二版才有的方向（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2）。Bruce 2026-11-12 第 5 輪改成五種接法後，這 9 個的方向句、名字與道理
+/// 先留在這裡、不排（工程說明第 4.6 節；原本的條件與先後在 git b120a55d），第 6 輪看完再決定刪不刪。
 export type DirectionV2 = Extract<
   CardDirection,
   | "看見她"
@@ -46,10 +47,30 @@ export type DirectionV2 = Extract<
   | "講真看法"
 >;
 
+/// 第二版的五種接法（Bruce 2026-11-12 第 5 輪第 14 題 A；白話規格第 2.6 節、工程說明第 4.6 節）：一組卡的差異來自他當下可以
+/// 怎麼接，不是每張指定一種技巧。第二張起的接住卡從這五種排，一組裡同一種最多一張。
+export type Way = Extract<
+  CardDirection,
+  "自然接話" | "輕鬆自信" | "幽默調皮" | "分享感受" | "輕微推進"
+>;
+
+export const WAYS: readonly Way[] = [
+  "自然接話",
+  "輕鬆自信",
+  "幽默調皮",
+  "分享感受",
+  "輕微推進",
+];
+
+export function isWay(direction: CardDirection | undefined): direction is Way {
+  return direction !== undefined &&
+    (WAYS as readonly string[]).includes(direction);
+}
+
 /// 今天的走向寫卡看到的「接下來」。只講形狀、不放例句（例句會被照抄）。接另一則的句子要引她的
 /// 原句，由規格行組（two_stage_prompts.ts directionPart）。
 const LEGACY_DIRECTION_TEXT: Readonly<
-  Record<Exclude<CardDirection, "接另一則" | DirectionV2>, string>
+  Record<Exclude<CardDirection, "接另一則" | DirectionV2 | Way>, string>
 > = {
   說他的: "說他自己對這件事的感受或看法（照「他的事怎麼寫」），說完就停",
   問下去:
@@ -87,14 +108,57 @@ export const DIRECTION_TEXT_V2: Readonly<Record<DirectionV2, string>> = {
     "對她這個看法講他真的不同的版本和一個理由，不改口迎合，也不硬要說服她；語氣可以帶一點玩笑",
 };
 
+/// 五種接法寫卡看到的「接下來」（Bruce 第 4.6 節：只講回應方向，不講技巧名稱、不放例句）。照白話規格第 2.6 節的意思寫；
+/// 前面可以接「先回答她問的，再」（她問他問題時）。
+export const WAY_TEXT: Readonly<Record<Way, string>> = {
+  自然接話:
+    "順著她提到的東西自然聊下去，可以問一個她一句就能回的小問題；不加梗、不繞彎",
+  輕鬆自信:
+    "用輕鬆、有自信的口氣接：她誇他或說他什麼，就大方接受，可以帶一點得意；不急著證明或解釋自己",
+  幽默調皮: "順著她的話小小調侃一句，笑點到了就停，不再延伸第二個",
+  分享感受: "說他聽到她這句的真實感受，一兩句就好；不評論她、不分析她的心情",
+  輕微推進: "輕輕帶一點好感或下次的可能，不強迫、不約時間；她不接也不尷尬",
+};
+
+/// 輕微推進只排輕的時候（第 1 層，或她對自己的投入不好意思 B46「不趁機推進」）：Bruce 第 4.6 節「第 1 層只排『下次再聊』這種輕的」。
+export const WAY_LIGHT_PUSH_TEXT =
+  "輕輕帶一句之後還想再聊的意思就好；不說好感、不約時間";
+
+/// 她問他問題時，五種接法都先答（跟今天的「問下去」先答再問同一個理由；白話規格第 2.6 節：問具體的事先給答案）。
+export const WAY_ANSWER_FIRST_PREFIX = "先回答她問的，再";
+
 /// 寫卡看到的「接下來」（今天的走向與第二版合在一起查；第二版的只有第二版會排）。
 export const DIRECTION_TEXT: Readonly<
   Record<Exclude<CardDirection, "接另一則">, string>
-> = { ...LEGACY_DIRECTION_TEXT, ...DIRECTION_TEXT_V2 };
+> = { ...LEGACY_DIRECTION_TEXT, ...DIRECTION_TEXT_V2, ...WAY_TEXT };
 
 /// 她問他問題時的「問下去」：先答再問（dir-r2：沒答就反問，例如她問店在哪，卡片反問她想吃什麼）。
 export const DIRECTION_TEXT_ANSWER_FIRST =
   "先回答她問的，再順著她這則問一個她一句就能回的小問題，問的是她話裡提到的東西";
+
+/// 一張有走向的卡寫卡看到的「接下來」（接另一則要引她的原句，由 two_stage_prompts.ts directionParts 組，這裡回 null）。
+/// 今天的走向：先答再問的問下去換成 DIRECTION_TEXT_ANSWER_FIRST，其他照 DIRECTION_TEXT。五種接法：輕的輕微推進換成
+/// WAY_LIGHT_PUSH_TEXT，她問他問題時前面接 WAY_ANSWER_FIRST_PREFIX。
+export function directionText(
+  spec: Pick<
+    CardSpec,
+    "direction" | "directionAnswerFirst" | "directionLight"
+  >,
+): string | null {
+  const direction = spec.direction;
+  if (!direction || direction === "接另一則") return null;
+  if (isWay(direction)) {
+    const text = direction === "輕微推進" && spec.directionLight
+      ? WAY_LIGHT_PUSH_TEXT
+      : WAY_TEXT[direction];
+    return spec.directionAnswerFirst
+      ? `${WAY_ANSWER_FIRST_PREFIX}${text}`
+      : text;
+  }
+  return spec.directionAnswerFirst
+    ? DIRECTION_TEXT_ANSWER_FIRST
+    : DIRECTION_TEXT[direction];
+}
 
 /// 接另一則的開頭，後面接引她的原句。
 export const ANOTHER_LINE_PREFIX = "第二則接她的";
@@ -121,6 +185,12 @@ export const DIRECTION_LABEL: Readonly<Record<CardDirection, string>> = {
   講標準: "用你的標準回答",
   順著玩: "順著鬧回去",
   講真看法: "守住你的看法",
+  // 五種接法照 Bruce 白話規格第 2.6 節的名字。
+  自然接話: "自然接話",
+  輕鬆自信: "輕鬆自信",
+  幽默調皮: "幽默調皮",
+  分享感受: "分享自己的感受",
+  輕微推進: "輕微推進",
 };
 
 /// 第二版開時說明步驟用的名字：只有「問下去」改名。
@@ -129,8 +199,14 @@ export const DIRECTION_LABEL_V2: Readonly<Record<CardDirection, string>> = {
   問下去: "順著她的故事問",
 };
 
-/// 問句額度（報告 6.2）。第二版的新方向都不問（「說你的偏好」照說明書 A5 少用「你呢？」把球丟回去）。
+/// 問句額度（報告 6.2）。第二版的新方向都不問（「說你的偏好」照說明書 A5 少用「你呢？」把球丟回去）；五種接法只有自然接話
+/// 可以問一個（Bruce 的例句「有啊哈哈，所以你點的是哪碗？」）。
 export const DIRECTION_QUESTIONS: Readonly<Record<CardDirection, 0 | 1>> = {
+  自然接話: 1,
+  輕鬆自信: 0,
+  幽默調皮: 0,
+  分享感受: 0,
+  輕微推進: 0,
   說他的: 0,
   問下去: 1,
   接另一則: 1,
@@ -162,10 +238,12 @@ export const DIRECTION_WRITER_SENTINELS: readonly string[] = [
   DIRECTION_REPEAT_NOTE,
 ];
 
-/// 第二版的方向句：抄進卡片就拿掉那張。
-export const DIRECTION_V2_WRITER_SENTINELS: readonly string[] = Object.values(
-  DIRECTION_TEXT_V2,
-);
+/// 第二版寫卡看得到的接法句（五種接法與輕的輕微推進；先答的那幾個字太短、正常回覆也可能有，不另外比）：抄進卡片就拿掉那張。
+/// 原本 9 個方向句不再排，寫卡看不到，不比。
+export const DIRECTION_V2_WRITER_SENTINELS: readonly string[] = [
+  ...Object.values(WAY_TEXT),
+  WAY_LIGHT_PUSH_TEXT,
+];
 
 /// 規格標題那一句也開時多比的哨兵。
 export const DIRECTIONS_NOTE_SENTINELS: readonly string[] = [
@@ -296,6 +374,42 @@ export const DIRECTION_TEACHING_V2: Readonly<
       "看法不同時守住你真的有的版本，不迎合也不說教；她可能會想解釋或說服你，對話就有了來回",
     reaction: "他有自己的想法，我想說服他",
     term: "失格",
+  },
+  // 五種接法（Bruce 2026-11-12 第 5 輪：說明的名字與道理跟著換；名詞表照舊，對得上才用）。
+  自然接話: {
+    label: DIRECTION_LABEL_V2.自然接話,
+    reason:
+      "接住她的話、順著她提到的東西聊下去，不用每句都有技巧；像正常人那樣聊，她回起來最輕鬆",
+    reaction: "跟他聊很自然",
+    term: "不用",
+  },
+  輕鬆自信: {
+    label: DIRECTION_LABEL_V2.輕鬆自信,
+    reason:
+      "被誇、被問、被虧時大方接受、帶一點得意，不急著解釋或證明自己；你怎麼看自己由你決定，看起來就穩",
+    reaction: "他很穩、很自在",
+    term: "評價權（只在她誇你、打量你或替你貼標籤時）",
+  },
+  幽默調皮: {
+    label: DIRECTION_LABEL_V2.幽默調皮,
+    reason:
+      "順著她的話小小調侃一下，聊天多一點玩的感覺；笑點到了就停，比硬延伸第二個更好笑",
+    reaction: "跟他聊很好玩",
+    term: "推拉（只在先小虧她、最後給回好感時）",
+  },
+  分享感受: {
+    label: DIRECTION_LABEL_V2.分享感受,
+    reason:
+      "說出你聽到這句的真實感受，比評論她、分析她更自然；她看得到你是真的有反應，不是在套招",
+    reaction: "他是真的這樣覺得",
+    term: "不用",
+  },
+  輕微推進: {
+    label: DIRECTION_LABEL_V2.輕微推進,
+    reason:
+      "有一點熟悉度時，輕輕帶一點好感或下次的可能、不強迫；她接了，兩個人就往前一點，她不接也不尷尬",
+    reaction: "他對我有點好感，但不會給我壓力",
+    term: "男女框架",
   },
   問下去: {
     label: DIRECTION_LABEL_V2.問下去,
@@ -433,8 +547,10 @@ type Group = {
   hasPush: boolean;
   hasClose: boolean;
   sheAsked: boolean;
-  /// 這組有她開心分享時換上的那張共鳴（第二版的看見她要讓開，免得兩張說同一件事）。
+  /// 這組有她開心分享時換上的那張共鳴（第二版的分享自己的感受要讓開，免得兩張說同一件事）。
   hasHappyShare?: boolean;
+  /// 這組有帶張力那張（第二版的幽默調皮要讓開：那張已經在開玩笑）。
+  hasTension?: boolean;
 };
 
 /// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條，與 2026-11-10 讓她繼續說的條件。
@@ -521,7 +637,8 @@ function directed(
     questionBudget: DIRECTION_QUESTIONS[slot.direction],
     direction: slot.direction,
     ...(repeat ? { directionRepeat: true as const } : {}),
-    ...(sheAsked && slot.direction === "問下去"
+    // 五種接法只有第二版會排，今天的走向照舊只有問下去先答。
+    ...(sheAsked && (slot.direction === "問下去" || isWay(slot.direction))
       ? { directionAnswerFirst: true as const }
       : {}),
   };
@@ -583,7 +700,14 @@ function arrange(
   const hasClose = base.some((spec) => spec.task === "收");
   const sheAsked = askedHim(base, tags, twoStage);
   const hasHappyShare = base.some((spec) => spec.note === "happy_share");
-  const group: Group = { hasPush, hasClose, sheAsked, hasHappyShare };
+  const hasTension = base.some((spec) => spec.task === "帶張力");
+  const group: Group = {
+    hasPush,
+    hasClose,
+    sheAsked,
+    hasHappyShare,
+    hasTension,
+  };
   const ok = (direction: CardDirection) =>
     policy.allowed(direction, group, false);
   const okSweet = (direction: CardDirection) =>
@@ -689,7 +813,8 @@ export function arrangeDirections(
 // 第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；白話規格 docs/plans/2026-11-11-reply-card-natural-directions-spec.md、
 // 工程說明 docs/plans/2026-11-11-reply-card-natural-directions-engineering.md）。Bruce 2026-11-11 在 PR #121 裁決：
 // 方向卡照〈極致自然整合版 v2〉寫成真實反應，「為什麼這樣回」照 Chris 原意教（七個名詞）。骨架照今天（arrange），換的是
-// 兩個判斷、條件、先後與甜話短回那一組；條件全部用讀局面現有的標記，不多問 AI。
+// 兩個判斷、條件、先後與甜話短回那一組；條件全部用讀局面現有的標記，不多問 AI。2026-11-12 第 5 輪（Bruce 第 14 題 A）：
+// 第二張起的接住卡改排五種接法（自然接話、輕鬆自信、幽默調皮、分享自己的感受、輕微推進），原本 9 個方向先保留不排。
 
 type TagsV2 = Tags & Pick<ReadTags, "inviteReadiness" | "hisStatedFacts">;
 
@@ -742,7 +867,8 @@ export function herNeedOf(
   return "在分享";
 }
 
-/// 這輪最多可以靠多近（白話規格第 4.2 節）：上限，不是目標；只有「兩個人」看它（第 2 層以上）。herTurns＝這段對話她回了幾輪。
+/// 這輪最多可以靠多近（白話規格第 4.2 節）：上限，不是目標；「兩個人」要第 2 層以上，輕微推進第 0 層不排、第 1 層只排輕的。
+/// herTurns＝這段對話她回了幾輪。
 export function closenessOf(
   need: HerNeed,
   tags: Pick<
@@ -773,16 +899,15 @@ export function closenessOf(
 interface V2Context {
   readonly need: HerNeed;
   readonly closeness: Closeness;
-  readonly couple: boolean;
   readonly matched: ReadonlySet<string>;
-  /// 她講了自己的事：跟他解釋自己、秀自己（B43）、開心分享、帶著情緒分享（高點）。
-  readonly sharedDeed: boolean;
-  /// 他在對話裡講過 2 件以上自己的事：第一張用掉一件，只露一角才講得到另一件（工程說明第 5 節）。
-  readonly factsEnough: boolean;
 }
 
-/// 第二版的條件（工程說明第 5 節）。今天的方向照今天的條件；「兩個人」另外要第 2 層以上（她只傳了甜話、三張都分的那條路徑
-/// 照今天的條件，工程說明第 7 節）。
+/// 輕微推進不排的條目：她兩次把提案帶過（B33「不再約」）、說太快了（B34「之後不提見面、不說曖昧的話」）。
+const NO_LIGHT_PUSH_ENTRIES: readonly string[] = ["B33", "B34"];
+
+/// 第二版的條件（工程說明第 4.6 節）。五種接法：同一組已經有一張在做同一件事就讓開（帶張力在開玩笑、推進或收在處理下一步、
+/// 她開心分享那張共鳴在替她高興）；輕微推進看熟悉度（第 0 層不排）。原本 9 個方向不排。今天的走向（回得比較短、深夜、非綠燈、
+/// 大笑收尾、心情差照今天的那幾條路）照今天的條件，「兩個人」另外要第 2 層以上（她只傳了甜話、三張都分的那條路徑照今天）。
 function allowedV2(
   direction: CardDirection,
   tags: Tags,
@@ -790,34 +915,26 @@ function allowedV2(
   ctx: V2Context,
   sweet: boolean,
 ): boolean {
-  const { need } = ctx;
   switch (direction) {
+    case "自然接話":
+    case "輕鬆自信":
+      return true;
+    case "幽默調皮":
+      return !group.hasTension;
+    case "分享感受":
+      return !group.hasHappyShare;
+    case "輕微推進":
+      return ctx.closeness >= 1 && !group.hasPush && !group.hasClose &&
+        !NO_LIGHT_PUSH_ENTRIES.some((id) => ctx.matched.has(id));
     case "看見她":
-      // 她開心分享時已經有一張共鳴在替她高興，看見她會說同一件事（Claude 讀第 3、4 輪：她傳歌那題兩張都在誇副歌）。
-      if (group.hasHappyShare) return false;
-      return (ctx.sharedDeed && (need === "在分享" || need === "在表現好感")) ||
-        ctx.couple;
     case "接住好感":
-      // 她只傳了甜話：撒嬌本身就是好感，不看 need。
-      return sweet || need === "在表現好感" ||
-        (ctx.couple && (need === "在分享" || need === "在開玩笑"));
     case "露立場":
-      return !group.sheAsked && (need === "在分享" || need === "在開玩笑");
     case "猜她":
-      // 她已經在跟他解釋自己時不再猜（B43「不追問更多證明」），這時排看見她。
-      return need === "在分享" && !group.sheAsked && !ctx.sharedDeed;
     case "半段故事":
-      return ctx.factsEnough && (need === "在分享" || need === "想多了解你");
     case "說真偏好":
-      return ctx.matched.has("B45");
     case "講標準":
-      // B28（你在找什麼）的條目已經讓第一張講他在找什麼，這張會跟第一張幾乎一樣（Claude 讀第 3 輪），只留 B29、B30。
-      return ["B29", "B30"].some((id) => ctx.matched.has(id));
     case "順著玩":
-      return need === "在開玩笑";
     case "講真看法":
-      return ctx.matched.has("B31") && need !== "被理解" &&
-        need !== "回得比較短";
     case "說他的":
       return false;
     case "兩個人":
@@ -827,12 +944,16 @@ function allowedV2(
   }
 }
 
-/// 第二版第二張起的接住卡的先後（工程說明第 6 節）。深夜、煞車、非綠燈、大笑收尾照今天一字不改。
+/// 她誇他（B04）、討他的看法（B44「那我有加分嗎」）：先輕鬆自信地接（白話規格第 2.6 節：加分是玩笑，順著玩）。
+const PRAISED_ENTRIES: readonly string[] = ["B04", "B44"];
+
+/// 第二版第二張起的接住卡的先後（工程說明第 4.6 節）：五種接法照她這輪在做什麼排，條件不符的跳過、同一種最多一張。心情差、
+/// 回得比較短、深夜、煞車、非綠燈、大笑收尾照今天（Bruce 第 4.6 節：心情差照今天的共鳴卡、回得比較短照今天）。
 function acceptOrderV2(
   need: HerNeed,
   tags: Tags,
   hasPush: boolean,
-  couple: boolean,
+  matched: ReadonlySet<string>,
 ): CardDirection[] {
   if (
     tags.drunkOrLateNight || tags.herMove === "煞車" || tags.light !== "green"
@@ -840,47 +961,30 @@ function acceptOrderV2(
     return acceptOrder(tags, hasPush);
   }
   if (tags.herMove === "大笑收尾") return acceptOrder(tags, hasPush);
-  const order = ((): CardDirection[] => {
-    if (
-      couple &&
-      (need === "在分享" || need === "在開玩笑" || need === "在表現好感")
-    ) {
-      return ["接住好感", "看見她", "兩個人", "問下去", "接另一則"];
-    }
-    switch (need) {
-      case "回得比較短":
-        return ["接另一則", "問下去", "停在這"];
-      case "想一起做事":
-        return ["問下去", "接另一則", "停在這"];
-      case "在表現好感":
-        return ["接住好感", "看見她", "兩個人", "問下去", "接另一則"];
-      case "想多了解你":
-        return ["說真偏好", "講標準", "半段故事", "問下去", "接另一則"];
-      case "在開玩笑":
-        return ["順著玩", "露立場", "兩個人", "接另一則", "停在這"];
-      case "在分享":
-        return [
-          "看見她",
-          "兩個人",
-          "露立場",
-          "猜她",
-          "半段故事",
-          "問下去",
-          "接另一則",
-        ];
-      case "被理解":
-        // 心情差時沒有接住卡；深夜在講心情時照今天。
-        return acceptOrder(tags, hasPush);
-    }
-  })();
-  // 對話裡真的意見不同：守住你的看法排第一（她示弱、回得比較短時條件不符，會被跳過）。
-  return tags.matchedEntries.some((m) => m.trim() === "B31")
-    ? ["講真看法", ...order]
-    : order;
+  switch (need) {
+    case "被理解":
+      // 心情差時沒有接住卡；深夜在講心情時照今天。
+      return acceptOrder(tags, hasPush);
+    case "回得比較短":
+      return ["接另一則", "問下去", "停在這"];
+    case "想一起做事":
+      return ["自然接話", "分享感受", "幽默調皮", "輕鬆自信", "輕微推進"];
+    case "在表現好感":
+      return PRAISED_ENTRIES.some((id) => matched.has(id))
+        ? ["輕鬆自信", "幽默調皮", "分享感受", "輕微推進", "自然接話"]
+        : ["分享感受", "輕微推進", "幽默調皮", "輕鬆自信", "自然接話"];
+    case "想多了解你":
+      return ["輕鬆自信", "幽默調皮", "自然接話", "分享感受", "輕微推進"];
+    case "在開玩笑":
+      return ["幽默調皮", "輕鬆自信", "分享感受", "輕微推進", "自然接話"];
+    case "在分享":
+      return ["分享感受", "幽默調皮", "自然接話", "輕微推進", "輕鬆自信"];
+  }
 }
 
-/// 第二版排法：骨架照今天，先後與條件換成第二版；排到只露一角的那張改用他說過的（這樣一組會有兩張用他說過的：第一張和
-/// 這張，「接下來」要求講另一件）。紀錄多存她在做什麼、最多靠多近、這組依序用了哪些方向。
+/// 第二版排法：骨架照今天（第一張不動、同一種最多一張、不夠分從後面拿、最少 3 張），第二張起的接住卡排五種接法；她只傳了甜話、
+/// 三張都分時也是五種接法。排到輕微推進、又只能輕的（第 1 層，或 B46「不趁機推進」）時標成輕的。紀錄多存她在做什麼、最多靠多近、
+/// 這組依序用了哪些方向。
 export function arrangeDirectionsV2(
   specs: readonly CardSpec[],
   tags: TagsV2,
@@ -893,25 +997,18 @@ export function arrangeDirectionsV2(
   const ctx: V2Context = {
     need: judged.need,
     closeness: judged.closeness,
-    couple: twoStage.establishedCouple,
     matched,
-    sharedDeed: matched.has("B43") || twoStage.herHappyShare ||
-      tags.herMove === "高點",
-    factsEnough: tags.hisStatedFacts.length >= 2,
   };
+  const lightPush = judged.closeness <= 1 || matched.has("B46");
   const out = arrange(specs, tags, push, twoStage, herLatest, {
     acceptOrder: (hasPush) =>
-      acceptOrderV2(judged.need, tags, hasPush, twoStage.establishedCouple),
-    sweetOrder: ["停在這", "接住好感", "兩個人"],
+      acceptOrderV2(judged.need, tags, hasPush, matched),
+    sweetOrder: ["分享感受", "幽默調皮", "輕微推進", "輕鬆自信", "自然接話"],
     allowed: (direction, group, sweet) =>
       allowedV2(direction, tags, group, ctx, sweet),
     decorate: (spec) =>
-      spec.direction === "半段故事"
-        ? { ...spec, method: "用他說過的" }
-        // 他的喜好對話裡多半沒說過：照「他的事怎麼寫」標成要他自己改（Bruce 2026-11-12 第 4 輪：卡片替他編了口味）。
-        : (spec.direction === "露立場" || spec.direction === "說真偏好") &&
-            spec.method === "只用反應"
-        ? { ...spec, method: "照樣寫＋標示" }
+      spec.direction === "輕微推進" && lightPush
+        ? { ...spec, directionLight: true }
         : spec,
   });
   if (!out) return { specs: [...specs], stats: null };

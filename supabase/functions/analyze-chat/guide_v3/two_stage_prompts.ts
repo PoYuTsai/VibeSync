@@ -6,9 +6,8 @@ import { normalizeOutgoingScript } from "../outgoing_message_text.ts";
 import {
   ANOTHER_LINE_PREFIX,
   DIRECTION_REPEAT_NOTE,
-  DIRECTION_TEXT,
-  DIRECTION_TEXT_ANSWER_FIRST,
   DIRECTIONS_CARDS_NOTE,
+  directionText,
 } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
@@ -297,23 +296,40 @@ export const WRITER_TRIM_VENUE_CLOSE_SENTINELS: readonly string[] = [
   "不答應去那家，也不答應之後再去那家",
 ];
 
+// ── 走向第二版：約她的那張（Bruce 2026-11-12 第 5 輪第 15 題 A；白話規格第 2.6 節、工程說明第 4.6 節第 4 點）────────────────
+// 說明書 A5 推進的「具體邀約」原文是「由他帶，給一個時間、把安排攬下來；需要她挑時，才先講他的時間再問她的」。第 5 輪看到約她的
+// 那張替她決定（甜點替她點、時間全丟給她挑）、硬塞二選一、先設條件，沒先把地點給她。第二版開時寫卡看到的這一行換成「先像正常
+// 人」：先給她要的答案，再帶一句一起去或大概的時間；後半句（活動具體、門檻低…地點之後再敲）照原文。guide_text.ts 原文不改；
+// 說明步驟講推進那張時也用這一行（explain.ts naturalInvite），跟卡片同一把尺。
+
+export const NATURAL_INVITE_LINE =
+  "  - 具體邀約：她有問具體的事（地點、資訊）就先把答案給她，再帶一句一起去或大概的時間就好；不替她點東西、不硬塞二選一，也不說時間都讓她挑、他配合。活動要具體、門檻低，帶一個跟她有關的理由；地點可以之後再敲。";
+
+export const NATURAL_INVITE_A5_EDITS: readonly LineEdit[] = [
+  { startsWith: "  - 具體邀約：", edit: () => NATURAL_INVITE_LINE },
+];
+
 export function twoStageWriterSections(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
-  /// 帶張力改寫法開時，A5 在兩段式的改法之上再改帶張力那幾行（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，最後再拿掉
-  /// 「讓她也投入」那一句（WRITER_TRIM_A5_EDITS）。都沒開跟今天一字不差。
+  /// 帶張力改寫法開時，A5 在兩段式的改法之上再改帶張力那幾行（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，再拿掉「讓她也投入」那一句
+  ///（WRITER_TRIM_A5_EDITS）；走向第二版開時，最後把推進的「具體邀約」換成 NATURAL_INVITE_LINE。都沒開跟今天一字不差。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
+    readonly directionsV2?: boolean;
   } = {},
 ): { readonly A5: string; readonly A6: string } {
   const a5 = applyLineEdits(sections.A5, TWO_STAGE_A5_EDITS);
   const tensioned = options.tensionStyle
     ? applyLineEdits(a5, TENSION_STYLE_A5_EDITS)
     : a5;
+  const trimmed = options.writerTrim
+    ? applyLineEdits(tensioned, WRITER_TRIM_A5_EDITS)
+    : tensioned;
   return {
-    A5: options.writerTrim
-      ? applyLineEdits(tensioned, WRITER_TRIM_A5_EDITS)
-      : tensioned,
+    A5: options.directionsV2
+      ? applyLineEdits(trimmed, NATURAL_INVITE_A5_EDITS)
+      : trimmed,
     A6: renumber(applyLineEdits(sections.A6, TWO_STAGE_A6_EDITS)),
   };
 }
@@ -343,31 +359,46 @@ export const POSTURE_V2_WRITER_RULES = `## 他的姿態
 - 自信不靠自誇：不說自己很會、很專業、天生的；不說教、不指導她該怎麼做、不炫耀、不跟她比。`;
 
 /// 第二版的「先像正常人聊天」（Bruce 2026-11-12 第 4 輪盲選：寫出用戶真的願意直接傳出去的訊息，技巧只在自然吻合時才用；
-/// 白話規格第 2.5 節、工程說明第 4.5 節）。接在姿態段後面。
+/// 白話規格第 2.5 節、工程說明第 4.5 節）。接在姿態段後面。第 5 輪（白話規格第 2.6 節、工程說明第 4.6 節第 2、3 點）：多「先讀懂
+/// 她為什麼說這句」那一條（照 Bruce 的原話）；最後一條換成傳出去之前的五項檢查，另外加笑點到了就停、不重講她的話與不硬塞總結、
+/// 同一組不重複同一個說法、不知道的不寫成已知。
 export const NATURAL_FIRST_V2_WRITER_RULES = `## 先像正常人聊天
 - 先像正常人聊天，再求有趣；吸引技巧只有跟當下話題自然吻合時才用，不是每張卡都要有。
-- 第一句已經夠自然，就停在那裡；不為了豐富或技巧硬補第二句。
+- 先讀懂她為什麼說這句：她說「有加分嗎」「這樣可以嗎」這類話，多半是開玩笑或撒嬌，順著玩就好，不要給評分理由；她說跟他聊得很舒服，先接住這份感受，不轉成追問、不說自己賺到或榮幸；她分享糗事，輕鬆接或同感，不分析她的心情。
+- 第一句已經夠自然，就停在那裡；不為了豐富或技巧硬補第二句。笑點到了也就停，不再延伸第二個。
+- 不重講她已經說的話，也不加「今天賺到了」這種總結。
+- 同一組卡不重複「賺到」「榮幸」「我很欣賞」這類說法。
 - 她問具體的事（地點、時間、推薦什麼），先把答案給她，不為了開玩笑、調情或約她而跳過。
 - 只根據她說過的話：不推論她的個性、口味、感受、動機，也不宣布你們很合、所以聊得來。
-- 不知道的事不裝懂：沒聽過的歌不評好不好聽；店家細節和他的經歷不編，照「他的事怎麼寫」。
+- 不知道的事不裝懂，也不寫成已知：沒聽過的歌不評好不好聽；她點哪一碗、是不是馬上就去，她沒說就不寫成事實；店家細節和他的經歷不編，照「他的事怎麼寫」。
 - 問題要帶出新話題才問：不硬塞二選一、不像問卷、不追問她過去跟別人怎麼聊。
 - 她沒說要一起去時，除了任務是約她的那張，不預設你們會一起去，也不替她決定要點什麼、什麼時候去。
 - 不評論你們的聊天本身，聊下去就好。
 - 用台灣人在 LINE 上的說法；少用「有感」「程度」「節奏」「位置」「認證」「值得了」這類抽象或制式的詞。
-- 寫完每張卡再看一次：一般男生真的會直接傳這句嗎？有沒有推論她沒說的事？有沒有為了技巧把簡單的話變複雜？有任何一項，就改寫。`;
+- 傳出去之前，每張卡檢查五項，有一項不過就改寫：
+  1. 真人直覺：一個人看到她的訊息，真的可能直接打出這句嗎？
+  2. 刪減：刪掉後半句沒少重要的意思，就用短的；短不等於好，每個字都要對這段對話有幫助。
+  3. 憑空創造：有沒有亂加情緒、行程、親密程度、共同經驗，或把猜測寫成事實？
+  4. 技巧必要性：這句的幽默、曖昧或推拉，真的比普通的回覆更適合現在嗎？
+  5. 多卡差異：同一組卡是不是真的走不同方向，不是同一個意思換句話說？`;
 
 /// 第二版開時拿掉「還好啦」那一行（由姿態段第 2 條取代）；WRITE_NATURAL_RULES 原常數不改。
 const POSTURE_V2_NATURAL_EDITS: readonly LineEdit[] = [
   { startsWith: "- 被她誇的時候，謙虛一點帶過", edit: () => null },
 ];
 
-/// 姿態段與「先像正常人聊天」的外洩哨兵（第二版開時卡片一起比）：每一條的整句，正常的回覆不會這樣講。
+/// 姿態段與「先像正常人聊天」的外洩哨兵（第二版開時卡片一起比）：每一條的整句（項目符號、五項檢查的編號拿掉），正常的回覆不會
+/// 這樣講；另外加第二版寫卡看到的「具體邀約」那一行。
 export const POSTURE_V2_WRITER_SENTINELS: readonly string[] = [
-  POSTURE_V2_WRITER_RULES,
-  NATURAL_FIRST_V2_WRITER_RULES,
-].flatMap((section) =>
-  section.split("\n").slice(1).map((line) => line.slice(2))
-);
+  ...[POSTURE_V2_WRITER_RULES, NATURAL_FIRST_V2_WRITER_RULES].flatMap((
+    section,
+  ) =>
+    section.split("\n").slice(1).map((line) =>
+      line.replace(/^\s*(?:- |\d+\. )/, "")
+    )
+  ),
+  NATURAL_INVITE_LINE.replace(/^\s*- /, ""),
+];
 
 /// 新加段落的外洩哨兵（只在兩段式寫出來的卡上檢查）：正常的回覆不會出現這些說法。
 export const TWO_STAGE_WRITER_SENTINELS: readonly string[] = [
@@ -498,11 +529,7 @@ function directionParts(
         answerQuote(spec.answer.extra, herLatest).replace(/^她的/, "")
       }`
       : null
-    : spec.directionAnswerFirst
-    ? DIRECTION_TEXT_ANSWER_FIRST
-    : spec.direction
-    ? DIRECTION_TEXT[spec.direction]
-    : null;
+    : directionText(spec);
   return [
     ...head,
     ...(next ? [`接下來：${next}`] : []),
