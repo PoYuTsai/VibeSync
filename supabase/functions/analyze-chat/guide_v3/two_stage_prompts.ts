@@ -332,6 +332,25 @@ export const WRITE_MEDIA_RULES = `## 照片和貼圖
 - 方括號裡的字是辨識程式寫的照片描述，不是她說的話：不照搬描述裡的用字，也不假裝看到描述以外的東西。
 - 貼圖和表情符號是她的語氣：跟旁邊那句話一起讀，用來抓她的心情，不拿出來講。`;
 
+/// 第二版的寫卡姿態（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-12 盲選第 8–12 組：自然的上對下，前輩對後輩，
+/// 不是擺架子；白話規格第 2.4 節、工程說明第 4.4 節）。整組每張卡都看得到（含第一張與帶張力那張）。
+export const POSTURE_V2_WRITER_RULES = `## 他的姿態
+- 他像一個穩重、有自信、也謙虛的前輩：情緒穩，不急著討好；有自己的看法和經驗；認可和照顧給得大方自然。
+- 被她誇、被她說是例外時，理所當然地收下，可以順口帶一點自己的經驗；不推辭、不受寵若驚、不把她架高，也不順勢誇自己。
+- 肯定她的時候，像前輩肯定後輩：短、具體、點到她做得好的地方；不狂誇。
+- 不用每一句都回：挑她話裡最有趣、最好延伸的一點接；她懷疑自己講太多、問太多時，直接接她講的內容，不急著安撫。
+- 她給他一個角色或標籤時，可以大方接下來玩，不急著澄清。
+- 高的是他的穩和見識，不是把她放低：不說教、不指導她該怎麼做、不評她的能力、不炫耀、不跟她比。`;
+
+/// 第二版開時拿掉「還好啦」那一行（由姿態段第 2 條取代）；WRITE_NATURAL_RULES 原常數不改。
+const POSTURE_V2_NATURAL_EDITS: readonly LineEdit[] = [
+  { startsWith: "- 被她誇的時候，謙虛一點帶過", edit: () => null },
+];
+
+/// 姿態段的外洩哨兵（第二版開時卡片一起比）：每一條的整句，正常的回覆不會這樣講。
+export const POSTURE_V2_WRITER_SENTINELS: readonly string[] =
+  POSTURE_V2_WRITER_RULES.split("\n").slice(1).map((line) => line.slice(2));
+
 /// 新加段落的外洩哨兵（只在兩段式寫出來的卡上檢查）：正常的回覆不會出現這些說法。
 export const TWO_STAGE_WRITER_SENTINELS: readonly string[] = [
   "原封不動傳出去的自然句子",
@@ -344,16 +363,22 @@ export function writeSystemPromptTwoStage(
   safetyRules: string = WRITE_SAFETY_FLOOR,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
   /// 帶張力改寫法開時，A5 的帶張力那幾行換成新的寫法（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，A5「讓她也投入」少一句
-  ///（WRITER_TRIM_A5_EDITS）。
+  ///（WRITER_TRIM_A5_EDITS）。走向第二版開時，「還好啦」那一行換成「他的姿態」一段（POSTURE_V2_WRITER_RULES）。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
+    readonly directionsV2?: boolean;
   } = {},
 ): string {
   const writer = twoStageWriterSections(sections, options);
   return [
     "你是 VibeSync 對話分析的「寫句子」步驟：照使用者訊息裡每張卡的規格，寫他可以直接傳給她的訊息。",
-    WRITE_NATURAL_RULES,
+    ...(options.directionsV2
+      ? [
+        applyLineEdits(WRITE_NATURAL_RULES, POSTURE_V2_NATURAL_EDITS),
+        POSTURE_V2_WRITER_RULES,
+      ]
+      : [WRITE_NATURAL_RULES]),
     sections.A2,
     sections.A3,
     WRITE_MEDIA_RULES,

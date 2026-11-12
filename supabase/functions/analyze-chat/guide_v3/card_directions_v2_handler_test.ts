@@ -22,6 +22,11 @@ import {
 } from "./card_directions.ts";
 import { EXPLAIN_V2_SECTION } from "./explain.ts";
 import {
+  POSTURE_V2_WRITER_RULES,
+  POSTURE_V2_WRITER_SENTINELS,
+  WRITE_NATURAL_RULES,
+} from "./two_stage_prompts.ts";
+import {
   fakeExplainResponse,
   fakeReadResponse,
   fakeWriteResponse,
@@ -195,15 +200,29 @@ const explainSystem = (out: V3HarnessOutcome) =>
 const sameBody = (a: V3HarnessOutcome, b: V3HarnessOutcome, stage: string) =>
   JSON.stringify(bodyOf(a, stage)) === JSON.stringify(bodyOf(b, stage));
 
-Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求與寫卡的系統提示詞一字不差；推進、第一張接住、帶張力的規格不變，後面兩張換成說出好惡、猜她一下；說明多照方向說明、名詞表、兩個判斷與這輪用到的方向；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
+Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞只差「還好啦」那一行換成他的姿態一段；推進、第一張接住、帶張力的規格不變，後面兩張換成說出好惡、猜她一下；說明多照方向說明、名詞表、兩個判斷與這輪用到的方向；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
   const v2 = await analyze({ env: V2 });
   const today = await analyze({ env: DIRECTIONS });
   assertEquals(v2.status, 200);
   assertEquals(v2.events.some((e) => e.type === "analysis.error"), false);
   assert(sameBody(v2, today, "read"));
+  // 寫卡的系統提示詞（Bruce 2026-11-12 前輩姿態）：今天那段「這一步只寫訊息」少「還好啦」一行，後面接他的姿態一段，其他一字不差。
+  const modestLine = WRITE_NATURAL_RULES.split("\n").find((l) =>
+    l.includes("還好啦")
+  )!;
+  const todayWrite = systemOf(bodyOf(today, "write")!);
+  const v2Write = systemOf(bodyOf(v2, "write")!);
+  assert(todayWrite.includes(modestLine));
+  assertEquals(v2Write.includes(modestLine), false);
+  assert(v2Write.includes(POSTURE_V2_WRITER_RULES));
   assertEquals(
-    systemOf(bodyOf(v2, "write")!),
-    systemOf(bodyOf(today, "write")!),
+    v2Write,
+    todayWrite.replace(
+      WRITE_NATURAL_RULES,
+      `${
+        WRITE_NATURAL_RULES.replace(`${modestLine}\n`, "")
+      }\n\n${POSTURE_V2_WRITER_RULES}`,
+    ),
   );
   const v2Lines = specLines(writeUser(v2));
   const todayLines = specLines(writeUser(today));
@@ -327,6 +346,17 @@ Deno.test("從正式入口：卡片照抄第二版方向句就拿掉那張（只
   const natural = (card: number) =>
     card === 5 ? "你應該是一鍋可以吃三天的人" : undefined;
   assertEquals(removed(await analyze({ env: V2, cardText: natural })), []);
+  // 寫卡的姿態段：整組都看得到，所以第一張照抄也拿掉；只開走向時寫卡看不到，不比。
+  const leakPosture = (card: number) =>
+    card === 2 ? POSTURE_V2_WRITER_SENTINELS[1] : undefined;
+  assertEquals(
+    removed(await analyze({ env: V2, cardText: leakPosture })),
+    [[2, "prompt_leak"]],
+  );
+  assertEquals(
+    removed(await analyze({ env: DIRECTIONS, cardText: leakPosture })),
+    [],
+  );
 
   const explainRemoved = (out: V3HarnessOutcome) =>
     (traceOf(out).twoStage?.explain.removed ?? []).map((r) => [

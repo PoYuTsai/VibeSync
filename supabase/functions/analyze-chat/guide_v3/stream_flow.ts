@@ -104,6 +104,7 @@ import {
 import { lightShortRun } from "./rules.ts";
 import {
   NO_IOU_READ_LEAK_SENTINELS,
+  POSTURE_V2_WRITER_SENTINELS,
   READ_TAGS_SCHEMA_TWO_STAGE_SWEET_WITH_RELATION,
   READ_TAGS_SCHEMA_TWO_STAGE_WITH_RELATION,
   readSystemPromptTwoStage,
@@ -1241,7 +1242,8 @@ class GuideV3Flow {
           // 短版稱讚、帶張力改寫法開時：規格裡短版那段、帶張力的新寫法抄進卡片也拿掉；甜話短回排到時，規格裡短回的
           // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
-            this.writerTrimVenueClose || this.directionsPlanned
+            this.writerTrimVenueClose || this.directionsPlanned ||
+            this.directionsV2On
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
@@ -1251,6 +1253,8 @@ class GuideV3Flow {
               ...(this.directionsPlanned && this.directionsV2On
                 ? DIRECTION_V2_WRITER_SENTINELS
                 : []),
+              // 走向第二版的寫卡姿態段（整組都看得到）：抄進卡片也拿掉。
+              ...(this.directionsV2On ? POSTURE_V2_WRITER_SENTINELS : []),
               ...(this.directionsPlanned && this.deps.directionsNote === true
                 ? DIRECTIONS_NOTE_SENTINELS
                 : []),
@@ -1368,6 +1372,8 @@ class GuideV3Flow {
           ? writeSystemPromptTwoStage(undefined, undefined, undefined, {
             tensionStyle: this.tensionStyleOn,
             writerTrim: this.writerTrimOn,
+            // 走向第二版（Bruce 2026-11-12）：「還好啦」那一行換成「他的姿態」；沒開照舊。
+            ...(this.directionsV2On ? { directionsV2: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage
