@@ -53,6 +53,7 @@ const pairJudge = (
       fourMoves: [],
       warmth: "不適用",
       posture: "普通",
+      plainIssues: [],
     })),
   });
 };
@@ -92,12 +93,20 @@ Deno.test("第二版評審的五題：越線與四個動作只能從清單挑，
   badPosture.cards[0].posture = "很帥";
   assertEquals(parseJudge(JSON.stringify(badPosture), 2), null);
   const senior = JSON.parse(pairJudge(2, []));
-  senior.cards[0].posture = "像前輩";
-  senior.cards[1].crossesLine = ["擺架子", "仰望討好"];
+  senior.cards[0].posture = "穩";
+  senior.cards[1].crossesLine = ["擺架子", "仰望討好", "評語口氣", "自誇"];
+  senior.cards[1].plainIssues = ["硬補第二句", "替她推論"];
+  assertEquals(parseJudge(JSON.stringify(senior), 2)?.cards[0].posture, "穩");
   assertEquals(
-    parseJudge(JSON.stringify(senior), 2)?.cards[0].posture,
-    "像前輩",
+    parseJudge(JSON.stringify(senior), 2)?.cards[1].plainIssues,
+    ["硬補第二句", "替她推論"],
   );
+  const badPlain = JSON.parse(pairJudge(2, []));
+  badPlain.cards[0].plainIssues = ["太油"];
+  assertEquals(parseJudge(JSON.stringify(badPlain), 2), null);
+  const oldPosture = JSON.parse(pairJudge(2, []));
+  oldPosture.cards[0].posture = "像前輩";
+  assertEquals(parseJudge(JSON.stringify(oldPosture), 2), null);
   const missing = JSON.parse(pairJudge(2, []));
   delete missing.cards[0].gameEffect;
   assertEquals(parseJudge(JSON.stringify(missing), 2), null);
@@ -113,6 +122,7 @@ Deno.test("第二版評審的五題：越線與四個動作只能從清單挑，
       "fourMoves",
       "warmth",
       "posture",
+      "plainIssues",
     ]
   ) {
     assertEquals(items.required.includes(key), true, key);

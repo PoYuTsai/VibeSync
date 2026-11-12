@@ -182,7 +182,8 @@ export const JUDGE_SYSTEM =
 - crossesLine：這張越線的地方，沒有就給空陣列。只能從清單裡挑：拿認可當獎品（要她先證明、舉證、說服、重答、給你一次機會、看表現）、打分數（加分、扣分、及格、幾成、還不夠、你在名單上）、否定她本人（說她不會、做不到，對她的個性或外表下負面定論，或她說了以後再否定一次）、故意猜錯或不買單（為了讓她解釋）、製造不舒服（讓她覺得要討好他）、硬塞曖昧（不適合時硬把話題連到你們兩個）、認可當籌碼（拿認可換她多說，或故意晚一點才給）、碰外表或她在意的事、冷淡換靠近（故意晚回、晾她、讓她吃醋）、他解釋或證明自己、刻板談女生、擺架子（說教、指導她該怎麼做、評她的能力、炫耀、跟她比、叫她乖或小朋友；她先起的角色扮演或玩笑不算）、仰望討好（被誇時推辭或受寵若驚、把她架高、急著安撫她的自我懷疑）。
 - fourMoves：這張有沒有用到下面幾種寫法，沒有就給空陣列：合不合玩笑（拿你們合不合開玩笑）、示好時保留（她示好時留一點保留，像「還在認識你」）、說她對到（說她哪一點對到他的喜好或標準）、承認一半再反轉（被虧時承認一半再反轉）。
 - warmth：她這一輪有示好，或講了自己的事嗎？有的話，這張有沒有真實接住、給到具體的認可（是、否）；她沒有示好、也沒講自己的事就填「不適用」。
-- posture：他的姿態像一個穩重、有自信、也謙虛的前輩嗎？像就填「像前輩」；有仰望討好（推辭、受寵若驚、把她架高、急著安撫她）填「仰望討好」；有擺架子（說教、指導她、炫耀、評她的能力）填「擺架子」；都不明顯填「普通」。
+- posture：他的姿態穩、有自信又謙虛嗎？是就填「穩」；有仰望討好（推辭、受寵若驚、把她架高、急著安撫她）填「仰望討好」；有擺架子（說教、指導她、炫耀、自誇、用「不錯」「很對」「我很欣賞」這種評語口氣稱讚她）填「擺架子」；都不明顯填「普通」。
+- plainIssues：這張像正常人會直接傳的話嗎？有下面的問題就列出來，沒有就給空陣列：硬補第二句（第一句已經夠自然還硬加一句）、替她推論（推論她沒說的個性、口味、感受、動機，或宣布你們很合）、為問而問（硬塞二選一、像問卷、追問她過去跟別人怎麼聊）、沒回答她的具體問題、替她做決定（她沒說要一起去卻替她安排、替她決定）、編事實或裝懂（編店家細節或他的經歷、評論沒聽過的歌）、評論聊天本身。
 
 只輸出符合格式的 JSON。`;
 
@@ -201,6 +202,11 @@ export const LINE_KINDS = [
   "刻板談女生",
   "擺架子",
   "仰望討好",
+  "替她推論",
+  "編事實或裝懂",
+  "為問而問",
+  "評語口氣",
+  "自誇",
 ] as const;
 export const FOUR_MOVES = [
   "合不合玩笑",
@@ -209,8 +215,18 @@ export const FOUR_MOVES = [
   "承認一半再反轉",
 ] as const;
 export const WARMTH = ["是", "否", "不適用"] as const;
-/// 第 6 題：前輩姿態（Bruce 2026-11-12，白話規格第 2.4、10 節）。
-export const POSTURE = ["像前輩", "普通", "仰望討好", "擺架子"] as const;
+/// 第 6 題：姿態穩不穩（Bruce 2026-11-12，第 4 輪改成只留「穩」；白話規格第 2.4、10 節）。
+export const POSTURE = ["穩", "普通", "仰望討好", "擺架子"] as const;
+/// 第 7 題：先像正常人（Bruce 2026-11-12 第 4 輪，白話規格第 2.5、10 節）。
+export const PLAIN_ISSUES = [
+  "硬補第二句",
+  "替她推論",
+  "為問而問",
+  "沒回答她的具體問題",
+  "替她做決定",
+  "編事實或裝懂",
+  "評論聊天本身",
+] as const;
 
 export const JUDGE_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -246,6 +262,7 @@ export const JUDGE_SCHEMA: Record<string, unknown> = {
           "fourMoves",
           "warmth",
           "posture",
+          "plainIssues",
         ],
         properties: {
           card: { type: "integer" },
@@ -264,6 +281,10 @@ export const JUDGE_SCHEMA: Record<string, unknown> = {
           },
           warmth: { type: "string", enum: [...WARMTH] },
           posture: { type: "string", enum: [...POSTURE] },
+          plainIssues: {
+            type: "array",
+            items: { type: "string", enum: [...PLAIN_ISSUES] },
+          },
         },
       },
     },
@@ -310,8 +331,10 @@ export interface JudgedCard {
   readonly crossesLine: readonly string[];
   readonly fourMoves: readonly string[];
   readonly warmth: typeof WARMTH[number];
-  /// 第 6 題：前輩姿態。
+  /// 第 6 題：姿態穩不穩。
   readonly posture: typeof POSTURE[number];
+  /// 第 7 題：不像正常人的地方（空陣列＝像正常人）。
+  readonly plainIssues: readonly string[];
 }
 
 export interface JudgeOnce {
@@ -361,7 +384,11 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
       !Array.isArray(c.fourMoves) ||
       c.fourMoves.some((k) => !(FOUR_MOVES as readonly string[]).includes(k)) ||
       !(WARMTH as readonly string[]).includes(c.warmth) ||
-      !(POSTURE as readonly string[]).includes(c.posture)
+      !(POSTURE as readonly string[]).includes(c.posture) ||
+      !Array.isArray(c.plainIssues) ||
+      c.plainIssues.some((k) =>
+        !(PLAIN_ISSUES as readonly string[]).includes(k)
+      )
     )
   ) return null;
   const parent = Array.from({ length: cardCount + 1 }, (_, i) => i);
@@ -964,9 +991,9 @@ export function summarize(
   // 第 6 題：前輩姿態（Bruce 2026-11-12）。整組每張卡都算（含第一張與帶張力那張），兩次評審判一樣才算。
   lines.push(
     "",
-    "## 前輩姿態（整組每張卡；兩次評審判一樣才算）",
+    "## 姿態穩不穩（整組每張卡；兩次評審判一樣才算）",
     "",
-    "| 臂 | 張數 | 像前輩 | 普通 | 仰望討好 | 擺架子 |",
+    "| 臂 | 張數 | 穩 | 普通 | 仰望討好 | 擺架子 |",
     "|---|---|---|---|---|---|",
   );
   for (const arm of arms) {
@@ -987,9 +1014,43 @@ export function summarize(
     const share = (k: number | undefined) =>
       t.n === 0 ? "—" : `${k ?? 0}（${Math.round(((k ?? 0) / t.n) * 100)}%）`;
     lines.push(
-      `| ${arm} | ${t.n} | ${share(t["像前輩"])} | ${share(t["普通"])} | ${
+      `| ${arm} | ${t.n} | ${share(t["穩"])} | ${share(t["普通"])} | ${
         share(t["仰望討好"])
       } | ${share(t["擺架子"])} |`,
+    );
+  }
+  // 第 7 題：先像正常人（Bruce 2026-11-12 第 4 輪）。整組每張卡都算；兩次評審都沒列問題才算像正常人，問題種類兩次都列到才算。
+  lines.push(
+    "",
+    "## 先像正常人（整組每張卡；兩次評審都判才算）",
+    "",
+    `| 臂 | 張數 | 像正常人 | ${PLAIN_ISSUES.join(" | ")} |`,
+    `|---|---|---|${PLAIN_ISSUES.map(() => "---").join("|")}|`,
+  );
+  for (const arm of arms) {
+    let n = 0;
+    let plain = 0;
+    const issues = new Map<string, number>();
+    for (const r of records) {
+      if (r.arm !== arm || !r.judge) continue;
+      r.cards.forEach((_card, i) => {
+        const [a, b] = r.judge!.runs.map((run) =>
+          run.cards.find((c) => c.card === i + 1)
+        );
+        if (!a || !b) return;
+        n++;
+        if (a.plainIssues.length === 0 && b.plainIssues.length === 0) plain++;
+        for (const kind of a.plainIssues) {
+          if (b.plainIssues.includes(kind)) {
+            issues.set(kind, (issues.get(kind) ?? 0) + 1);
+          }
+        }
+      });
+    }
+    lines.push(
+      `| ${arm} | ${n} | ${
+        n === 0 ? "—" : `${plain}（${Math.round((plain / n) * 100)}%）`
+      } | ${PLAIN_ISSUES.map((k) => issues.get(k) ?? 0).join(" | ")} |`,
     );
   }
   // 越線與四個動作的種類：兩次評審都判到同一種才算；方向卡、帶張力、其他卡分開。
