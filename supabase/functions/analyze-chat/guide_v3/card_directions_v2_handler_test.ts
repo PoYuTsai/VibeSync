@@ -223,7 +223,7 @@ const ORIGINAL_INVITE_LINE = GUIDE_V3_SECTIONS.A5.split("\n").find((l) =>
   l.startsWith("  - 具體邀約：")
 )!;
 
-Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞換成他的姿態與先像正常人聊天兩段、說明書 v3.7 的 A5（不帶帶張力那一條）、只有一格的輸出格式；推進與第一張接住的規格不變，原本排帶張力的那張改排接住，後面三張是分享自己的感受、幽默調皮、自然接話（有推進，不排輕微推進），規格寫「接法」；說明用說明書 v3.7 的節錄，多照方向說明、名詞表、兩個判斷、這輪用到的接法；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
+Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞換成他的姿態與先像正常人聊天兩段、說明書 v3.7 的 A5（不帶帶張力那一條）、只有一格的輸出格式；今天 5 張（種子、接住、帶張力…），第二版 3 張：不自動排種子、不排帶張力，第一張接住、再來是自然接話與順著事情反應，規格寫「接法」；說明用說明書 v3.7 的節錄，多照方向說明、名詞表、兩個判斷、這輪用到的接法；紀錄多兩個判斷與用了哪些方向；送出與扣費的都是這 3 張", async () => {
   const v2 = await analyze({ env: V2 });
   const today = await analyze({ env: DIRECTIONS });
   assertEquals(v2.status, 200);
@@ -282,16 +282,25 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
   }
   const v2Lines = specLines(writeUser(v2));
   const todayLines = specLines(writeUser(today));
-  assertEquals(v2Lines.length, 5);
+  // 今天：聊開了自動排一張種子，加上帶張力，共 5 張。第二版（Bruce 2026-11-13）：一組最多 3 張、不自動排種子、不排帶張力。
+  assertEquals(todayLines.length, 5);
+  assert(todayLines[0].startsWith("1. 任務：推進"), todayLines[0]);
   assert(todayLines[2].startsWith("3. 任務：帶張力｜"), todayLines[2]);
-  // 前兩張（推進、第一張接住）一字不差；第三張不再是帶張力。
-  assertEquals(v2Lines.slice(0, 2), todayLines.slice(0, 2));
+  assertEquals(v2Lines.length, 3);
+  assertEquals(v2Lines.some((l) => l.includes("任務：推進")), false);
   assertEquals(v2Lines.some((l) => l.includes("帶張力")), false);
+  // 第一張接住不掛接法：跟今天第一張接住一樣先接她那一則。
+  assert(v2Lines[0].startsWith("1. 任務：接住｜這張接："), v2Lines[0]);
+  assertEquals(v2Lines[0].includes("接法："), false, v2Lines[0]);
+  assert(todayLines[1].startsWith("2. 任務：接住｜這張接："), todayLines[1]);
+  assertEquals(
+    v2Lines[0].split("｜")[1],
+    todayLines[1].split("｜")[1],
+  );
   for (
     const [i, way, budget] of [
-      [2, WAY_TEXT.分享感受, "不問問題"],
-      [3, WAY_TEXT.幽默調皮, "不問問題"],
-      [4, WAY_TEXT.自然接話, "問句最多 1 個"],
+      [1, WAY_TEXT.自然接話, "問句最多 1 個"],
+      [2, WAY_TEXT.順著反應, "不問問題"],
     ] as const
   ) {
     assert(v2Lines[i].startsWith(`${i + 1}. 任務：接住｜`), v2Lines[i]);
@@ -307,7 +316,8 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
   assert(writeUser(v2).includes(`## 稱讚\n${LIGHT_PRAISE_TEXT_NO_EXAMPLE}\n`));
   assertEquals(
     withoutSpecs(writeUser(v2)),
-    withoutSpecs(writeUser(today)).replace(LIGHT_PRAISE_EXAMPLE_PART, "。"),
+    withoutSpecs(writeUser(today)).replace(LIGHT_PRAISE_EXAMPLE_PART, "。")
+      .replace("一共 5 張", "一共 3 張"),
   );
   assert(explainUser(today).includes(LIGHT_PRAISE_EXAMPLE_PART));
   assertEquals(explainUser(v2).includes("已戀愛"), false);
@@ -332,20 +342,21 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
   assert(user.includes("- 整體來說她這輪：在分享"), user);
   assert(user.includes("- 這輪最多可以靠多近：第 1 層，"), user);
   assert(user.includes("這張：先接住她"), user);
-  assert(user.includes("這張的方向：分享自己的感受"), user);
-  assert(user.includes("這張的方向：幽默調皮"), user);
   assert(user.includes("這張的方向：自然接話"), user);
+  assert(user.includes("這張的方向：順著事情反應"), user);
+  assertEquals(user.includes("這張的方向：幽默調皮"), false, user);
+  assertEquals(user.includes("這張的方向：分享自己的感受"), false, user);
   assert(user.includes("## 這一輪用到的方向"), user);
   assert(
     user.includes(
-      `- 分享自己的感受：${DIRECTION_TEACHING_V2.分享感受.reason}｜她可能的反應：${DIRECTION_TEACHING_V2.分享感受.reaction}｜名詞：不用`,
+      `- 順著事情反應：${DIRECTION_TEACHING_V2.順著反應.reason}｜她可能的反應：${DIRECTION_TEACHING_V2.順著反應.reaction}｜名詞：不用`,
     ),
     user,
   );
-  assert(user.includes(`- 幽默調皮：${DIRECTION_TEACHING_V2.幽默調皮.reason}`));
   assert(user.includes(`- 自然接話：${DIRECTION_TEACHING_V2.自然接話.reason}`));
   assertEquals(user.includes("這張往哪聊："), false);
-  assert(user.includes(NATURAL_INVITE_LINE), user);
+  // 這組沒有推進那張（第二版不自動排種子），說明不帶推進那一條；今天有種子，帶的是原文。她給了機會的那一組另外看（下面）。
+  assertEquals(user.includes(NATURAL_INVITE_LINE), false);
   assertEquals(user.includes(ORIGINAL_INVITE_LINE), false);
   assert(explainUser(today).includes(ORIGINAL_INVITE_LINE));
   assert(user.includes("接住就夠，有真的反應再加，不硬加。"), user);
@@ -362,37 +373,75 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
   }
   // 存的紀錄：今天的三個數字照舊，多兩個判斷與用了哪些方向。
   assertEquals(traceOf(v2).directions, {
-    kinds: 3,
+    kinds: 2,
     dropped: 0,
     repeated: 0,
     herNeed: "在分享",
     closeness: 1,
-    used: ["分享感受", "幽默調皮", "自然接話"],
+    used: ["自然接話", "順著反應"],
   });
   assertEquals(
     traceOf(v2).specs.map((s) => [s.task, s.direction ?? null]),
     [
-      ["推進", null],
       ["接住", null],
-      ["接住", "分享感受"],
-      ["接住", "幽默調皮"],
       ["接住", "自然接話"],
+      ["接住", "順著反應"],
     ],
   );
-  assertEquals(traceOf(today).specs[2].task, "帶張力");
+  assertEquals(traceOf(today).specs.map((s) => s.task), [
+    "推進",
+    "接住",
+    "帶張力",
+    "接住",
+    "接住",
+  ]);
   // 第二版開著的分析在紀錄裡有記號（不靠有沒有排到方向分辨；Codex 主審第 1 輪 P3）；沒開沒有這一欄。
   assertEquals(traceOf(v2).guideVariant, "v3.7");
   assertEquals("guideVariant" in traceOf(today), false);
-  // 送出的卡、扣費的那一筆都只差第三張的任務從帶張力變成接住（假寫卡每張寫一樣的字；五種接法不改「他的事怎麼寫」）。
-  const asAccept = (value: unknown): unknown =>
-    JSON.parse(
-      JSON.stringify(value).replaceAll('"task":"tension"', '"task":"accept"'),
-    );
-  assert(JSON.stringify(cardsOf(today)).includes('"task":"tension"'));
-  assertEquals(JSON.stringify(cardsOf(v2)).includes('"task":"tension"'), false);
-  assertEquals(cardsOf(v2), asAccept(cardsOf(today)));
+  // 送出的卡、扣費的那一筆：今天 5 張（有種子與帶張力），第二版 3 張、都是接住；各扣一次。
+  const tasksIn = (value: unknown) =>
+    [...JSON.stringify(value).matchAll(/"task":"([a-z_]+)"/g)].map((m) => m[1]);
+  assertEquals(cardsOf(today).length, 5);
+  assert(tasksIn(cardsOf(today)).includes("tension"));
+  assertEquals(cardsOf(v2).length, 3);
+  assertEquals(tasksIn(cardsOf(v2)), ["accept", "accept", "accept"]);
+  assertEquals(chargeOf(today).length, 1);
   assertEquals(chargeOf(v2).length, 1);
-  assertEquals(chargeOf(v2), asAccept(chargeOf(today)));
+  assertEquals(tasksIn(chargeOf(v2)).includes("tension"), false);
+  assertEquals(
+    new Set(tasksIn(chargeOf(v2))),
+    new Set(["accept"]),
+  );
+  // 扣費的金額、協定欄位不因為張數變：拿掉跟卡有關的欄位後兩邊一樣。
+  const withoutCards = (args: unknown) => {
+    const { p_trace: _trace, p_cards: _cards, ...rest } = args as Rec;
+    return rest;
+  };
+  assertEquals(
+    Object.keys(withoutCards(chargeOf(v2)[0])).sort(),
+    Object.keys(withoutCards(chargeOf(today)[0])).sort(),
+  );
+
+  // 她給了機會（開窗 → 具體邀約）：推進那張照排，這組不另外排帶技巧的接法；寫卡與說明看到的具體邀約是第二版那一行。
+  const openRead = { ...SHARE_READ, herMove: "開窗" };
+  const v2Open = await analyze({ env: V2, read: openRead });
+  const todayOpen = await analyze({ env: DIRECTIONS, read: openRead });
+  assertEquals(
+    traceOf(v2Open).specs.map((s) => [s.task, s.direction ?? null]),
+    [
+      ["推進", null],
+      ["接住", null],
+      ["接住", "自然接話"],
+    ],
+  );
+  assertEquals(
+    traceOf(todayOpen).specs.filter((s) => s.task === "推進").length,
+    1,
+  );
+  assertEquals(traceOf(todayOpen).specs.length, 5);
+  assert(explainUser(v2Open).includes(NATURAL_INVITE_LINE));
+  assertEquals(explainUser(v2Open).includes(ORIGINAL_INVITE_LINE), false);
+  assert(explainUser(todayOpen).includes(ORIGINAL_INVITE_LINE));
 });
 
 Deno.test("從正式入口：第二版沒設、off、test 但不是測試帳號、打錯（true）：跟只開走向一字不差、紀錄沒有新的欄位；test 加測試帳號就開；走向沒開時第二版設 on 也不作用", async () => {
@@ -439,25 +488,33 @@ Deno.test("從正式入口：第二版沒設、off、test 但不是測試帳號�
 Deno.test("從正式入口：卡片照抄第二版接法句就拿掉那張（只開走向不比）；說明照抄名詞表的意思就拿掉那段（沒開不比）；正常的卡與說明照送", async () => {
   const removed = (out: V3HarnessOutcome) =>
     traceOf(out).removed.map((r) => [r.slot, r.reason]);
-  const leakCard = (card: number) =>
-    card === 5 ? `哈哈 ${WAY_TEXT.自然接話}` : undefined;
-  assertEquals(
-    removed(await analyze({ env: V2, cardText: leakCard })),
-    [[5, "prompt_leak"]],
-  );
-  assertEquals(
-    removed(await analyze({ env: DIRECTIONS, cardText: leakCard })),
-    [],
-  );
+  // 第二版這組 3 張：第 2 張自然接話、第 3 張順著事情反應（今天同一個局面 5 張）。
+  for (
+    const [slot, way] of [[2, WAY_TEXT.自然接話], [
+      3,
+      WAY_TEXT.順著反應,
+    ]] as const
+  ) {
+    const leakCard = (card: number) =>
+      card === slot ? `哈哈 ${way}` : undefined;
+    assertEquals(
+      removed(await analyze({ env: V2, cardText: leakCard })),
+      [[slot, "prompt_leak"]],
+    );
+    assertEquals(
+      removed(await analyze({ env: DIRECTIONS, cardText: leakCard })),
+      [],
+    );
+  }
   const natural = (card: number) =>
-    card === 5 ? "你應該是一鍋可以吃三天的人" : undefined;
+    card === 3 ? "你應該是一鍋可以吃三天的人" : undefined;
   assertEquals(removed(await analyze({ env: V2, cardText: natural })), []);
   // 寫卡的姿態段：整組都看得到，所以第一張照抄也拿掉；只開走向時寫卡看不到，不比。
   const leakPosture = (card: number) =>
-    card === 2 ? POSTURE_V2_WRITER_SENTINELS[1] : undefined;
+    card === 1 ? POSTURE_V2_WRITER_SENTINELS[1] : undefined;
   assertEquals(
     removed(await analyze({ env: V2, cardText: leakPosture })),
-    [[2, "prompt_leak"]],
+    [[1, "prompt_leak"]],
   );
   assertEquals(
     removed(await analyze({ env: DIRECTIONS, cardText: leakPosture })),
@@ -471,10 +528,10 @@ Deno.test("從正式入口：卡片照抄第二版接法句就拿掉那張（只
     ]);
   const meaning = GAME_TERMS.find((t) => t.term === "自我賦格")!.meaning;
   const leakExplain = (card: number) =>
-    card === 5 ? `用猜的代替問的（自我賦格）。${meaning}` : undefined;
+    card === 3 ? `用猜的代替問的（自我賦格）。${meaning}` : undefined;
   assertEquals(
     explainRemoved(await analyze({ env: V2, explainText: leakExplain })),
-    [[5, "blocked"]],
+    [[3, "blocked"]],
   );
   assertEquals(
     explainRemoved(
@@ -486,10 +543,10 @@ Deno.test("從正式入口：卡片照抄第二版接法句就拿掉那張（只
   const rule = EXPLAIN_V2_SECTION.split("\n").find((l) =>
     l.startsWith("- 名詞放在括號裡")
   )!.slice(2);
-  const leakRule = (card: number) => (card === 4 ? rule : undefined);
+  const leakRule = (card: number) => (card === 2 ? rule : undefined);
   assertEquals(
     explainRemoved(await analyze({ env: V2, explainText: leakRule })),
-    [[4, "blocked"]],
+    [[2, "blocked"]],
   );
   assertEquals(
     explainRemoved(await analyze({ env: DIRECTIONS, explainText: leakRule })),
@@ -497,9 +554,9 @@ Deno.test("從正式入口：卡片照抄第二版接法句就拿掉那張（只
   );
   // 正常的說明（括號帶名詞、講她可能的反應）照送。
   const goodExplain = (card: number) =>
-    card === 4
+    card === 3
       ? "她在分享最近研究的滷肉，你說出聽到時真的有的反應，她看得到你有在聽。"
-      : card === 5
+      : card === 2
       ? "你順著她的新鍋聊下去、問一個好回的小問題，她回起來很輕鬆。"
       : undefined;
   assertEquals(

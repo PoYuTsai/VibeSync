@@ -242,7 +242,9 @@ export type CardDirection =
   | "輕鬆自信"
   | "幽默調皮"
   | "分享感受"
-  | "輕微推進";
+  | "輕微推進"
+  // 第二版多的一種一般的回法（Bruce 2026-11-13 第 1 題 A「順著事情反應」，白話規格第 2.8 節）。
+  | "順著反應";
 
 export interface CardSpec {
   readonly task: Task;
@@ -290,6 +292,9 @@ export interface CardAnswer {
   readonly main: AnswerLine;
   readonly extra?: AnswerLine;
 }
+
+/// 走向第二版一組最多幾張（Bruce 2026-11-13 第 2 題 A：平常聊天一組 2–3 張可以，寧可少；白話規格第 2.8 節）。
+export const DIRECTIONS_V2_MAX_CARDS = 3;
 
 /// C4 每次幾張：情緒差、黃燈、紅燈、問他的事但缺他的資料是 3；綠燈而且她給了機會、
 /// 或一輪丟了好幾顆值得接的球是 5；一般綠燈 4。
@@ -420,8 +425,8 @@ export function arrangeCards(
   worthyCount?: number,
   /// 走向第二版（Bruce 2026-11-13 對齊題；工程說明第 4.7 節）：不另外出帶張力那張（第 7 題 A，幽默交給五種接法的幽默調皮），
   /// 原本排帶張力的位置改排接住；標到 B29「你為什麼單身」時，留空格的卡註明單身的原因不留空格、照樣寫＋標示改成只用反應
-  ///（第 6 題第 7 條：不留空格、不編具體原因）；她開心分享時不另外換上那張共鳴（交給分享自己的感受）；她直接問他、又需要
-  /// 他本人的事時，接住卡的只用反應改成留空格。沒給跟今天一樣。
+  ///（第 6 題第 7 條：不留空格、不編具體原因）；她開心分享時不另外換上那張共鳴；她直接問他、又需要他本人的事時，接住卡的
+  /// 只用反應改成留空格；一組最多 DIRECTIONS_V2_MAX_CARDS 張（同日第 2 題 A；工程說明第 4.8 節）。沒給跟今天一樣。
   options: { readonly directionsV2?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
@@ -436,7 +441,10 @@ export function arrangeCards(
     }];
   }
   if (decision.kind !== "send") return [];
-  const n = cardCount(tags, push, worthyCount);
+  const counted = cardCount(tags, push, worthyCount);
+  const n = options.directionsV2 === true
+    ? Math.min(DIRECTIONS_V2_MAX_CARDS, counted)
+    : counted;
   const matched = matchedSet(tags);
   // v3.3：B43–B46 不排帶張力（10/15 實驗：明顯考她或打分的卡 13→0）。兩段式實驗另外在已經
   // 交往、或她這一輪撒嬌示愛時不排（她越喜歡他，玩笑越少；Eric 2026-10-19 兩段式實驗）。

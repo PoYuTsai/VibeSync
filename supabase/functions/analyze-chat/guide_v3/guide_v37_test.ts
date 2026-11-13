@@ -26,7 +26,11 @@ import {
   WRITE_OUTPUT_FORMAT,
 } from "./prompts.ts";
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
-import { arrangeCards, type CardSpec } from "./rules.ts";
+import {
+  arrangeCards,
+  type CardSpec,
+  DIRECTIONS_V2_MAX_CARDS,
+} from "./rules.ts";
 import {
   cardSpecLineTwoStage,
   HAPPY_SHARE_TASK,
@@ -285,15 +289,16 @@ const TWO_STAGE: TwoStageTags = {
   worthyLines: [{ line: 1, label: "問他", kind: "問他" }],
 };
 
-Deno.test("排卡：第二版不排帶張力，張數不變、原本那張改排接住；沒給第二版照舊", () => {
+Deno.test("排卡：第二版不排帶張力、原本那張改排接住，一組最多 3 張（Bruce 11/13 第 2 題 A）；沒給第二版照舊", () => {
+  assertEquals(DIRECTIONS_V2_MAX_CARDS, 3);
   for (
-    const t of [
-      tags(),
-      tags({ worthyBallCount: 2 }),
-      tags({ herMove: "調侃" }),
-      tags({ herMove: "大笑收尾" }),
-      tags({ herMove: "開窗" }),
-    ]
+    const [t, want] of [
+      [tags(), ["接住", "接住", "接住"]],
+      [tags({ worthyBallCount: 2 }), ["接住", "接住", "接住"]],
+      [tags({ herMove: "調侃" }), ["接住", "接住", "接住"]],
+      [tags({ herMove: "大笑收尾" }), ["收", "接住", "接住"]],
+      [tags({ herMove: "開窗" }), ["接住", "接住", "接住"]],
+    ] as const
   ) {
     const today = arrangeCards({ kind: "send" }, null, t, TWO_STAGE);
     const v2 = arrangeCards({ kind: "send" }, null, t, TWO_STAGE, undefined, {
@@ -301,16 +306,40 @@ Deno.test("排卡：第二版不排帶張力，張數不變、原本那張改排
     });
     const label = JSON.stringify([t.herMove, t.worthyBallCount]);
     assert(today.some((s) => s.task === "帶張力"), label);
-    assertEquals(v2.some((s) => s.task === "帶張力"), false, label);
-    assertEquals(
-      v2.map((s) => s.task),
-      today.map((s) => s.task === "帶張力" ? "接住" : s.task),
-      label,
-    );
+    assert(today.length > 3, label);
+    assertEquals(v2.map((s) => s.task), [...want], label);
     // 沒給、給空的都跟今天一樣。
     assertEquals(
       arrangeCards({ kind: "send" }, null, t, TWO_STAGE, undefined, {}),
       today,
+    );
+  }
+  // 她給了機會（具體邀約）：今天 5 張裡兩張推進，第二版 3 張裡一張。
+  const open = tags({ herMove: "開窗" });
+  assertEquals(
+    arrangeCards({ kind: "send" }, "具體邀約", open, TWO_STAGE)
+      .filter((s) => s.task === "推進").length,
+    2,
+  );
+  assertEquals(
+    arrangeCards({ kind: "send" }, "具體邀約", open, TWO_STAGE, undefined, {
+      directionsV2: true,
+    }).map((s) => s.task),
+    ["推進", "接住", "接住"],
+  );
+  // 本來就 3 張以內的不變：心情差、黃燈、換地方的固定三張。
+  for (
+    const [t, push] of [
+      [tags({ herMoodBad: true }), null],
+      [tags({ light: "yellow" }), null],
+      [tags({ matchedEntries: ["B47"] }), "換地方"],
+    ] as const
+  ) {
+    assertEquals(
+      arrangeCards({ kind: "send" }, push, t, TWO_STAGE, undefined, {
+        directionsV2: true,
+      }).map((s) => s.task),
+      arrangeCards({ kind: "send" }, push, t, TWO_STAGE).map((s) => s.task),
     );
   }
 });
@@ -407,10 +436,16 @@ Deno.test("排卡：第二版她直接問他、要回好又需要他本人的事
   assert(methods(today).includes("接住:只用反應"));
   const fixed = v2(asksFact);
   assertEquals(methods(fixed).includes("接住:只用反應"), false);
+  // 第二版一組最多 3 張：今天前三張的做法，只用反應換成留空格。
   assertEquals(
     fixed.map((s) => s.method),
-    today.map((s) => s.method === "只用反應" ? "留空格" : s.method),
+    today.slice(0, 3).map((s) => s.method === "只用反應" ? "留空格" : s.method),
   );
+  assertEquals(fixed.map((s) => s.method), [
+    "用他說過的",
+    "照樣寫＋標示",
+    "留空格",
+  ]);
   assert(fixed.some((s) => s.method === "用他說過的"));
   assert(fixed.some((s) => s.method === "照樣寫＋標示"));
   assertEquals(fixed.some((s) => s.whySingleNoBlank), false);
@@ -426,18 +461,20 @@ Deno.test("排卡：第二版她直接問他、要回好又需要他本人的事
   ) {
     assertEquals(
       v2(t).map((s) => s.method),
-      arrangeCards({ kind: "send" }, null, t, TWO_STAGE).map((s) => s.method),
+      arrangeCards({ kind: "send" }, null, t, TWO_STAGE).slice(0, 3)
+        .map((s) => s.method),
     );
   }
-  // 推進卡不動（只改接住卡）。
+  // 推進卡不動（只改接住卡）。（第二版不自動排種子，plan.ts；這裡用她給了機會的具體邀約。）
   const withPush = tags({
     herMove: "問他的事",
+    inviteReadiness: "含糊答應",
     needsHisFacts: true,
     hisStatedFacts: ["上週末去露營"],
   });
   const pushed = arrangeCards(
     { kind: "send" },
-    "種子",
+    "具體邀約",
     withPush,
     TWO_STAGE,
     undefined,
@@ -445,10 +482,11 @@ Deno.test("排卡：第二版她直接問他、要回好又需要他本人的事
   );
   const pushedToday = arrangeCards(
     { kind: "send" },
-    "種子",
+    "具體邀約",
     withPush,
     TWO_STAGE,
   );
+  assertEquals(pushed.map((s) => s.task), ["接住", "推進", "接住"]);
   pushed.forEach((spec, i) => {
     if (spec.task === "推進") assertEquals(spec.method, pushedToday[i].method);
     else assert(spec.method !== "只用反應", JSON.stringify(methods(pushed)));
@@ -543,7 +581,7 @@ Deno.test("稱讚那一段：第二版的輕輕誇不帶例句（提示詞裡會
   assertEquals(PRAISE_TEXT.direct.includes("「"), false);
 });
 
-Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分享的那張共鳴（今天照舊換、任務字不變）；自然接話改成有想知道的才問；輕鬆自信與姿態段不再寫「接受」「收下」", () => {
+Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分享的那張共鳴（今天照舊換、任務字不變）；自然接話講清楚要問什麼；輕鬆自信與姿態段不再寫「接受」「收下」", () => {
   const share = tags({ worthyBallCount: 2 });
   const happy: TwoStageTags = { ...TWO_STAGE, herHappyShare: true };
   const today = arrangeCards({ kind: "send" }, null, share, happy);
@@ -554,7 +592,8 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   assertEquals(today[1].task, "共鳴");
   assertEquals(v2.some((s) => s.note === "happy_share"), false);
   assertEquals(v2.some((s) => s.task === "共鳴"), false);
-  assertEquals(v2.length, today.length);
+  assertEquals(today.length, 5);
+  assertEquals(v2.length, 3);
   // 今天那張的任務字不動。
   assert(HAPPY_SHARE_TASK.includes("說那件事好在哪"));
   assert(
@@ -564,7 +603,7 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   );
   assertEquals(
     WAY_TEXT.自然接話,
-    "順著她提到的東西自然聊下去，有真的想知道的才問一句；不加梗、不繞彎",
+    "順著她提到的東西自然聊下去；想問就問一句她還沒講到的，或她自己是不是也這樣；不加梗、不繞彎",
   );
   // 把接受說出口（「我就收著了」「我接受這個稱號」「很榮幸」）的來源：講他怎麼回，不寫接受、收下。
   assertEquals(

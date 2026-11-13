@@ -47,11 +47,14 @@ export type DirectionV2 = Extract<
   | "講真看法"
 >;
 
-/// 第二版的五種接法（Bruce 2026-11-12 第 5 輪第 14 題 A；白話規格第 2.6 節、工程說明第 4.6 節）：一組卡的差異來自他當下可以
-/// 怎麼接，不是每張指定一種技巧。第二張起的接住卡從這五種排，一組裡同一種最多一張。
+/// 第二版的接法（Bruce 2026-11-12 第 5 輪第 14 題 A；白話規格第 2.6 節、工程說明第 4.6 節）：一組卡的差異來自他當下可以
+/// 怎麼接，不是每張指定一種技巧。第二張起的接住卡從這幾種排，一組裡同一種最多一張。
+/// 2026-11-13 Bruce 看完打勾表後回第 1 題 A（白話規格第 2.8 節、工程說明第 4.8 節）：每組先出正常接話的卡，帶技巧的整組最多一張、
+/// 有時機才出。一般的回法是自然接話、順著反應（這次新加）、她講到他時的輕鬆自信；帶技巧的是幽默調皮（她先開玩笑）與分享感受
+///（她先示好）。輕微推進不再排（推進只在她給了機會時由推進那張出），句子與名字留著給舊紀錄。
 export type Way = Extract<
   CardDirection,
-  "自然接話" | "輕鬆自信" | "幽默調皮" | "分享感受" | "輕微推進"
+  "自然接話" | "輕鬆自信" | "幽默調皮" | "分享感受" | "輕微推進" | "順著反應"
 >;
 
 export const WAYS: readonly Way[] = [
@@ -60,6 +63,7 @@ export const WAYS: readonly Way[] = [
   "幽默調皮",
   "分享感受",
   "輕微推進",
+  "順著反應",
 ];
 
 export function isWay(direction: CardDirection | undefined): direction is Way {
@@ -112,8 +116,10 @@ export const DIRECTION_TEXT_V2: Readonly<Record<DirectionV2, string>> = {
 /// 前面可以接「先回答她問的，再」（她問他問題時）。
 export const WAY_TEXT: Readonly<Record<Way, string>> = {
   // 11/13：原本寫「可以問一個她一句就能回的小問題」，容易寫成為問而問、硬塞二選一（第 4 輪點名）。改成有想知道的才問。
+  // 驗收 b 組：6 張裡他沒勾的 2 張，問的都是她剛講過或不用問的事（「那到台中之後你是搭下一班回來嗎」「你是滑到才發現的嗎？」）；
+  // 他勾的 4 張與對齊題的 3 句，問的是她還沒講到的（是哪家、那時候做了什麼）或她自己會不會（你平常會拍夕陽嗎）。把要問什麼講清楚。
   自然接話:
-    "順著她提到的東西自然聊下去，有真的想知道的才問一句；不加梗、不繞彎",
+    "順著她提到的東西自然聊下去；想問就問一句她還沒講到的，或她自己是不是也這樣；不加梗、不繞彎",
   // 11/13 開發組：原本寫「就大方接受」，寫出來會把接受說出口（「這點我就收著了」「我接受這個稱號」「很榮幸」），就是
   // Bruce 點名的「收下」那一類。改成講他怎麼回：當它是真的、順著說下去。
   // 驗收 a 組：「可以帶一點得意」寫出「你應該要感到榮幸一下」，拿掉；口氣改叫理所當然（Bruce 的例子是「當然加分」那種）。
@@ -124,11 +130,18 @@ export const WAY_TEXT: Readonly<Record<Way, string>> = {
   // 11/13 第 7 題 A：第二版不另外出帶張力那張；A5 帶張力底下的玩笑界線搬到寫卡的姿態段（two_stage_prompts.ts）。
   // 驗收 a 組：只寫「小小調侃一句」，七張裡兩張又是另外編一筆交易的玩笑（「收學費」「付你場地費」），就是 Bruce 第 4、5 輪
   // 點名的「收導遊費」「收介紹費」「拉麵顧問」那一類。把這種接法說清楚：笑點從她講的事來。
+  // 驗收 b 組：3 張都沒勾（2 張尷尬）。一張是她沒在開玩笑也排（搭錯車：「這班車很有想法」），一張是她開玩笑、卡片卻反過來
+  // 虧她別有用意（「你都特地翻出來看這麼仔細了」）；同一組被勾的玩笑（第一張自己寫出來的「對啊 偷偷學了十年 準備出道了」）是
+  // 順著她的說法玩。所以只在她先開玩笑時排（allowedV2），句子改成順著她的玩笑接；沒有自然的玩笑就照常回，不硬開。
   幽默調皮:
-    "抓她話裡的一個點，小小虧她一句或誇張一下，笑點到了就停，不再延伸第二個；用她講的事，不另外編角色或情境",
+    "順著她的玩笑接一句：小小虧回去，或把她的說法誇張一下，笑點到了就停；用她講的事，不另外編角色或情境。想不到自然的玩笑就照常回",
   // a 組重跑：「一兩句就好」會寫成兩三個短句黏在一起（40 個字）；自然版都是一句。
   分享感受: "說他聽到她這句的真實感受，一句就好；不評論她、不分析她的心情",
   輕微推進: "輕輕帶一點好感或下次的可能，不強迫、不約時間；她不接也不尷尬",
+  // 11/13 第 1 題 A 的「順著事情反應」。驗收 b 組的分享感受 7 張：講事情本身的 2 張都勾（「哈哈哈 聽起來有點慘 不過也算是
+  // 意外的小旅行」），講「聽到她這句話」的 5 張裡 3 張尷尬（「聽你這樣說我蠻開心的」）。一般的回法另外開這一種，反應的對象
+  // 是那件事；分享感受留給她先示好、又問了他的時候（allowedV2）。
+  順著反應: "挑她話裡的一個點，說他對那件事的反應或看法，一句就好",
 };
 
 /// 輕微推進只排輕的時候（第 1 層，或她對自己的投入不好意思 B46「不趁機推進」）：Bruce 第 4.6 節「第 1 層只排『下次再聊』這種輕的」。
@@ -214,6 +227,7 @@ export const DIRECTION_LABEL: Readonly<Record<CardDirection, string>> = {
   幽默調皮: "幽默調皮",
   分享感受: "分享自己的感受",
   輕微推進: "輕微推進",
+  順著反應: "順著事情反應",
 };
 
 /// 第二版開時說明步驟用的名字：「問下去」改名；「兩個人」跟著 11/13 的新寫法改（有契機才連到你們兩個，不是放進一個畫面）。
@@ -223,7 +237,7 @@ export const DIRECTION_LABEL_V2: Readonly<Record<CardDirection, string>> = {
   兩個人: "輕輕帶到你們兩個",
 };
 
-/// 問句額度（報告 6.2）。第二版的新方向都不問（「說你的偏好」照說明書 A5 少用「你呢？」把球丟回去）；五種接法只有自然接話
+/// 問句額度（報告 6.2）。第二版的新方向都不問（「說你的偏好」照說明書 A5 少用「你呢？」把球丟回去）；第二版的接法只有自然接話
 /// 可以問一個（Bruce 的例句「有啊哈哈，所以你點的是哪碗？」）。
 export const DIRECTION_QUESTIONS: Readonly<Record<CardDirection, 0 | 1>> = {
   自然接話: 1,
@@ -231,6 +245,7 @@ export const DIRECTION_QUESTIONS: Readonly<Record<CardDirection, 0 | 1>> = {
   幽默調皮: 0,
   分享感受: 0,
   輕微推進: 0,
+  順著反應: 0,
   說他的: 0,
   問下去: 1,
   接另一則: 1,
@@ -419,7 +434,7 @@ export const DIRECTION_TEACHING_V2: Readonly<
   幽默調皮: {
     label: DIRECTION_LABEL_V2.幽默調皮,
     reason:
-      "抓她話裡的一個點小小調侃一下，聊天多一點玩的感覺；笑點到了就停，比硬延伸第二個更好笑",
+      "她先開了玩笑，你順著她的玩笑接下去，聊天多一點玩的感覺；笑點到了就停，比硬延伸第二個更好笑",
     reaction: "跟他聊很好玩",
     term: "推拉（只在先小虧她、最後給回好感時）",
   },
@@ -436,6 +451,13 @@ export const DIRECTION_TEACHING_V2: Readonly<
       "有一點熟悉度時，輕輕帶一點好感或下次的可能、不強迫；她接了，兩個人就往前一點，她不接也不尷尬",
     reaction: "他對我有點好感，但不會給我壓力",
     term: "男女框架",
+  },
+  順著反應: {
+    label: DIRECTION_LABEL_V2.順著反應,
+    reason:
+      "她講了一件事，你對那件事有自己的反應或看法就夠了，不用每句都問問題、也不用技巧；她會知道你有在聽",
+    reaction: "他有在聽，也有自己的想法",
+    term: "不用",
   },
   問下去: {
     label: DIRECTION_LABEL_V2.問下去,
@@ -682,7 +704,7 @@ function askedHim(
 }
 
 /// 排法的骨架（照報告 6.3）：第一張接住不動、同方向最多一張、不夠分從後面拿掉、最少 3 張、重複加註。今天的走向與
-/// 第二版共用這一份，只差在先後、條件，以及她只傳了甜話、三張都分時的那一組。
+/// 第二版共用這一份，只差在先後、條件、她只傳了甜話、三張都分時的那一組，以及第二版的兩項（最後一張的帶技巧接法、最少張數）。
 interface ArrangePolicy {
   /// 第二張起的接住卡的先後。
   readonly acceptOrder: (hasPush: boolean) => CardDirection[];
@@ -696,9 +718,11 @@ interface ArrangePolicy {
   ) => boolean;
   /// 排到方向之後，卡的其他欄位要不要跟著改（第二版：只露一角改用他說過的）。沒給就不改。
   readonly decorate?: (spec: CardSpec) => CardSpec;
-  /// 第二張起的接住卡照先後、條件排出來的方向，要不要再篩一次（第二版：一組最多一種帶技巧的接法）。她只傳了甜話、三張都
-  /// 短回的那條路徑不篩。沒給就不篩。
-  readonly prune?: (directions: readonly CardDirection[]) => CardDirection[];
+  /// 第二版（Bruce 2026-11-13 第 1 題 A）：這組有時機出一張帶技巧的接法時回那一種，排在最後一張可以分的接住卡，前面的
+  /// 照先後排一般的回法；沒有時機回 null。她只傳了甜話、三張都短回的那條路徑不看。沒給就沒有這一張。
+  readonly finale?: (group: Group) => CardDirection | null;
+  /// 不夠分時最少留幾張（沒給是 3；第二版 2：同日第 2 題 A，寧可少）。
+  readonly minCards?: number;
 }
 
 interface Arranged {
@@ -758,16 +782,21 @@ function arrange(
 
   // 她只傳了那句甜話：3 張短回也分走向，每張仍然只短短回一句（D5）。
   const acceptOrder = policy.acceptOrder(hasPush).filter(ok);
-  const acceptSlots = allSweet
-    ? expand(policy.sweetOrder, [], okSweet)
-    : expand(
-      policy.prune ? policy.prune(acceptOrder) : acceptOrder,
-      // 甜話短回時其他卡本來就回她別的句子，不再展開接另一則。
-      someSweet
-        ? []
-        : otherLines(twoStage, herLatest, firstAccept?.answer?.extra?.line),
-      ok,
-    );
+  const plainSlots = allSweet ? expand(policy.sweetOrder, [], okSweet) : expand(
+    acceptOrder,
+    // 甜話短回時其他卡本來就回她別的句子，不再展開接另一則。
+    someSweet
+      ? []
+      : otherLines(twoStage, herLatest, firstAccept?.answer?.extra?.line),
+    ok,
+  );
+  // 第二版：有時機時，最後一張可以分的接住卡排那一種帶技巧的接法，前面照先後排一般的回法；一般的回法不夠，那一張就往前靠。
+  const targets =
+    base.filter((spec, i) => i !== keepIndex && isAcceptTarget(spec)).length;
+  const finale = allSweet ? null : policy.finale?.(group) ?? null;
+  const acceptSlots: Slot[] = finale && targets > 0
+    ? [...plainSlots.slice(0, targets - 1), { direction: finale }]
+    : plainSlots;
   const warmSlots = warmTargets >= 2 ? expand(warmOrder(tags, ok), [], ok) : [];
   const isWarmTarget = (spec: CardSpec) => warmTargets >= 2 && isWarmCard(spec);
   const place = (spec: CardSpec, slot: Slot, repeat: boolean): CardSpec => {
@@ -788,9 +817,12 @@ function arrange(
     return slot ? place(spec, slot, false) : null;
   });
 
-  // 不夠分：從最後面拿掉，最少留 3 張；還不夠時重複這一類的第一個走向。
+  // 不夠分：從最後面拿掉，最少留 3 張（第二版 2 張）；還不夠時重複這一類的第一個走向。
   const unassigned = placed.filter((spec) => spec === null).length;
-  let canDrop = Math.max(0, Math.min(unassigned, base.length - 3));
+  let canDrop = Math.max(
+    0,
+    Math.min(unassigned, base.length - (policy.minCards ?? 3)),
+  );
   const firstOf = (spec: CardSpec): Slot | undefined =>
     isAcceptTarget(spec) ? acceptSlots[0] : warmSlots[0];
   const kept: CardSpec[] = [];
@@ -847,6 +879,10 @@ export function arrangeDirections(
 // 第二張起的接住卡改排五種接法（自然接話、輕鬆自信、幽默調皮、分享自己的感受、輕微推進），原本 9 個方向先保留不排。
 
 type TagsV2 = Tags & Pick<ReadTags, "inviteReadiness" | "hisStatedFacts">;
+
+/// 第二版不夠分時最少留幾張（Bruce 2026-11-13 第 2 題 A：平常聊天一組 2–3 張可以，寧可少；上限在 rules.ts
+/// DIRECTIONS_V2_MAX_CARDS）。
+export const DIRECTIONS_V2_MIN_CARDS = 2;
 
 const INVITE_TALKING: readonly string[] = [
   "她自己提見面",
@@ -926,47 +962,54 @@ export function closenessOf(
   return 1;
 }
 
-interface V2Context {
-  readonly need: HerNeed;
-  readonly closeness: Closeness;
-  readonly matched: ReadonlySet<string>;
-}
-
-/// 輕微推進不排的條目：她兩次把提案帶過（B33「不再約」）、說太快了（B34「之後不提見面、不說曖昧的話」）。
-const NO_LIGHT_PUSH_ENTRIES: readonly string[] = ["B33", "B34"];
-
 /// 她誇他（B04）、討他的看法（B44「那我有加分嗎」）：先輕鬆自信地接（白話規格第 2.6 節：加分是玩笑，順著玩）。
 const PRAISED_ENTRIES: readonly string[] = ["B04", "B44"];
 
 /// 她對自己的投入不好意思（B46，例如「我是不是講太多了」「我平常不太會跟網友聊這麼多」）。
 const SHY_ENTRY = "B46";
 
-/// 五種接法裡帶技巧的三種（另外兩種自然接話、分享感受是一般的回法）。驗收 a 組（2026-11-13）一組排到兩三種時，逐張讀
-/// 有問題的卡幾乎都出在這三種（「你應該要感到榮幸一下」「你室友大概要來跟我收學費了」「這集我先記著」）；一組只要一張
-/// 讓人尷尬就不算過。Bruce：先像正常人聊天，技巧只有跟當下話題自然吻合時才用，不是每張卡都要有。所以一組只排先後裡
-/// 第一種排得到的，其他位置給一般的回法；排不滿就少一張（張數也回到接近今天的 3–4 張）。
+/// 她先開玩笑的條目：問他是不是很受歡迎（B19）、「你是不是在撩我」（B24）、「你好討厭」（B25）。B44 不放：同一條還包含
+/// 「你覺得我是怎樣的人」，那是認真問；她問「有沒有加分」是在玩的時候，讀局面會標調侃或試探。
+const JOKING_ENTRIES: readonly string[] = ["B19", "B24", "B25"];
+
+/// 她先示好的條目：她誇他（B04）、她對自己的投入不好意思（B46）。
+const AFFECTION_ENTRIES: readonly string[] = ["B04", SHY_ENTRY];
+
+/// 帶技巧的接法（Bruce 2026-11-13 第 1 題 A：調侃、說感受、推進整組最多一張，而且只有她先開玩笑、先示好或給了機會時才出，
+/// 沒有時機就不出）。推進由推進那張出（rules.ts decidePush：她給了機會才有；第二版不自動排種子，plan.ts），這裡是另外兩種。
+/// 驗收 b 組這幾種 11 張只勾了 4 張、6 張尷尬；一般的回法 16 張勾了 12 張、1 張尷尬。
 export const TECHNIQUE_WAYS: readonly CardDirection[] = [
-  "輕鬆自信",
   "幽默調皮",
-  "輕微推進",
+  "分享感受",
 ];
 
-/// 一組最多一種帶技巧的接法：照先後留第一種，後面的拿掉；其他方向不動。
-export function oneTechniqueWay(
-  directions: readonly CardDirection[],
-): CardDirection[] {
-  let used = false;
-  return directions.filter((direction) => {
-    if (!TECHNIQUE_WAYS.includes(direction)) return true;
-    if (used) return false;
-    used = true;
-    return true;
-  });
+/// 這一輪有沒有出帶技巧接法的時機（只看讀局面現有的標記）。她先開玩笑：她的動作是調侃、試探、大笑收尾，或標到 JOKING_ENTRIES；
+/// 她先示好：讀局面標她這一輪撒嬌示愛，或標到 AFFECTION_ENTRIES。兩個可以同時成立。
+export function occasionsOf(
+  tags: Pick<ReadTags, "herMove" | "matchedEntries">,
+  twoStage: Pick<TwoStageTags, "herAffection">,
+): { readonly joking: boolean; readonly affection: boolean } {
+  const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
+  return {
+    joking: JOKING_MOVES.includes(tags.herMove) ||
+      JOKING_ENTRIES.some((id) => matched.has(id)),
+    affection: twoStage.herAffection ||
+      AFFECTION_ENTRIES.some((id) => matched.has(id)),
+  };
 }
 
-/// 第二版的條件（工程說明第 4.6 節）。五種接法：同一組已經有一張在做同一件事就讓開（帶張力在開玩笑、推進或收在處理下一步、
-/// 她開心分享那張共鳴在替她高興）；輕微推進看熟悉度（第 0 層不排）。原本 9 個方向不排。今天的走向（回得比較短、深夜、非綠燈、
-/// 大笑收尾、心情差照今天的那幾條路）照今天的條件，「兩個人」另外要第 2 層以上（她只傳了甜話、三張都分的那條路徑照今天）。
+interface V2Context {
+  readonly need: HerNeed;
+  readonly closeness: Closeness;
+  readonly matched: ReadonlySet<string>;
+  readonly joking: boolean;
+  readonly affection: boolean;
+}
+
+/// 第二版的條件（工程說明第 4.6、4.8 節）。一般的回法：自然接話、順著反應在她表現好感、又沒問他時不排；輕鬆自信只在她認真
+/// 講到他時排。帶技巧的兩種要有時機：幽默調皮要她先開玩笑，分享感受要她先示好、而且她有問他（這張會先回答，感受接在答案後面）。
+/// 輕微推進與原本 9 個方向不排。今天的走向（回得比較短、深夜、非綠燈、大笑收尾、心情差照今天的那幾條路）照今天的條件，
+/// 「兩個人」另外要第 2 層以上（她只傳了甜話、三張都分的那條路徑照今天）。
 function allowedV2(
   direction: CardDirection,
   tags: Tags,
@@ -976,26 +1019,32 @@ function allowedV2(
 ): boolean {
   switch (direction) {
     case "自然接話":
-      // 她在表現好感、又沒有問他什麼時不排：這一種會問一句，寫出來是把她的好感轉成追問（「那你通常會聊什麼？」；白話規格
-      // 第 2.6 節：先接住這份感受，不轉成追問）。她有問他（例如「那我有加分嗎」「我是不是講太多了」）時照排。
+    case "順著反應":
+      // 她在表現好感、又沒有問他什麼時不排。自然接話會問一句，寫出來是把她的好感轉成追問（「那你通常會聊什麼？」；白話規格
+      // 第 2.6 節：先接住這份感受，不轉成追問）；順著反應這時能反應的只有她示好的那句話，寫出來就是驗收 b 組尷尬的那一類
+      //（「聽你這樣說我蠻開心的」）。這時回她好感交給第一張（b 組被勾的「哈哈我也是 一聊就停不下來了」就是第一張）。
+      // 她有問他（例如「那我有加分嗎」「我是不是講太多了」）時照排。
       return ctx.need !== "在表現好感" || group.sheAsked;
     case "輕鬆自信":
-      // 她在講他（誇他、問他、虧他）才排。她只是在分享、或對自己的投入不好意思時硬要他「有自信」，寫出來是自誇或擺姿態
-      //（2026-11-13 開發組：「講啊 我聽得下去」「那我很榮幸變成例外啊」）。不適合就少一張，不硬湊（Bruce：技巧必要性）。
-      return ctx.need === "想多了解你" || ctx.need === "在開玩笑" ||
-        PRAISED_ENTRIES.some((id) => ctx.matched.has(id)) ||
-        ASKING_MOVES.includes(tags.herMove) ||
-        JOKING_MOVES.includes(tags.herMove);
+      // 她認真講到他（誇他、問他）才排。她只是在分享、或對自己的投入不好意思（B46，就算是用問的：「我是不是講太多了」）時
+      // 硬要他「有自信」，寫出來是自誇或擺姿態（2026-11-13 開發組：「講啊 我聽得下去」「那我很榮幸變成例外啊」）；她同時誇了
+      // 他就照排。她在開玩笑、虧他時不排：順著她的話玩是幽默調皮那一張的事，兩張做同一件事。不適合就少一張，不硬湊
+      //（Bruce：技巧必要性）。
+      return !ctx.joking &&
+        (PRAISED_ENTRIES.some((id) => ctx.matched.has(id)) ||
+          (!ctx.matched.has(SHY_ENTRY) &&
+            (ctx.need === "想多了解你" ||
+              ASKING_MOVES.includes(tags.herMove))));
     case "幽默調皮":
-      // 11/13 起第二版不排帶張力（rules.ts arrangeCards），hasTension 那一條留著只是防呆。她對自己的投入不好意思（B46，
-      // 例如「我是不是講太多了」）時不排：這時候調侃她會變成「是有點多」。（試過連「認真問」也不排，但同一句「那我有加分嗎」
-      // 讀局面有時標試探、有時標認真問，會把該排的也擋掉，所以不看那個標記。）
-      return !group.hasTension && !ctx.matched.has(SHY_ENTRY);
+      // 要她先開玩笑（第 1 題 A）。她對自己的投入不好意思（B46，例如「我是不是講太多了」）時不排：這時候調侃她會變成
+      //「是有點多」。hasTension 那一條留著只是防呆（11/13 起第二版不排帶張力，rules.ts arrangeCards）。
+      return ctx.joking && !group.hasTension && !ctx.matched.has(SHY_ENTRY);
     case "分享感受":
-      return !group.hasHappyShare;
+      // 要她先示好（第 1 題 A），而且她有問他：這張先回答她問的，感受接在答案後面。驗收 b 組這樣的 2 張都被勾（「沒有學過
+      // 被你這樣一說還蠻開心的」），整張只講感受的那張尷尬（「聽你這樣說我蠻開心的」）。她只傳了甜話、三張都短回時照排。
+      return ctx.affection && (sweet || group.sheAsked) &&
+        !group.hasHappyShare;
     case "輕微推進":
-      return ctx.closeness >= 1 && !group.hasPush && !group.hasClose &&
-        !NO_LIGHT_PUSH_ENTRIES.some((id) => ctx.matched.has(id));
     case "看見她":
     case "接住好感":
     case "露立場":
@@ -1014,49 +1063,49 @@ function allowedV2(
   }
 }
 
-/// 第二版第二張起的接住卡的先後（工程說明第 4.6 節）：五種接法照她這輪在做什麼排，條件不符的跳過、同一種最多一張。心情差、
-/// 回得比較短、深夜、煞車、非綠燈照今天（Bruce 第 4.6 節：心情差照今天的共鳴卡、回得比較短照今天）；大笑收尾照今天、前面多
-/// 一張幽默調皮（工程說明第 4.7 節）。
+/// 她在降溫、心情差、深夜、大笑收尾時照今天的那幾條路（Bruce 第 4.6 節：心情差照今天的共鳴卡、回得比較短照今天）。
+function legacyPath(need: HerNeed, tags: Tags): boolean {
+  return tags.drunkOrLateNight || tags.herMove === "煞車" ||
+    tags.light !== "green" || tags.herMove === "大笑收尾" ||
+    need === "被理解";
+}
+
+/// 第二版第二張起的接住卡的先後（工程說明第 4.8 節）：只排一般的回法，條件不符的跳過、同一種最多一張。她認真講到他時先
+/// 輕鬆自信；她在開玩笑時先順著反應（這時反問她容易變成盤問，例如她虧大頭貼是照騙，卡片問「你是滑到才發現的嗎？」）。
+/// 帶技巧的那一張另外排在最後（finaleV2）。心情差、深夜、煞車、非綠燈、大笑收尾照今天；回得比較短照第 4.6 節。
 function acceptOrderV2(
   need: HerNeed,
   tags: Tags,
   hasPush: boolean,
-  matched: ReadonlySet<string>,
+  joking: boolean,
 ): CardDirection[] {
-  if (
-    tags.drunkOrLateNight || tags.herMove === "煞車" || tags.light !== "green"
-  ) {
-    return acceptOrder(tags, hasPush);
-  }
-  // 她大笑收尾（走到這裡一定是綠燈）：今天另外排一張帶張力，讓他也可以選擇繼續玩（Bruce 10/14）。第二版不排帶張力
-  //（11/13 第 7 題 A），繼續玩的那張交給幽默調皮，其他照今天。
-  if (tags.herMove === "大笑收尾") {
-    return ["幽默調皮", ...acceptOrder(tags, hasPush)];
-  }
-  switch (need) {
-    case "被理解":
-      // 心情差時沒有接住卡；深夜在講心情時照今天。
-      return acceptOrder(tags, hasPush);
-    case "回得比較短":
-      return ["接另一則", "問下去", "停在這"];
-    case "想一起做事":
-      return ["自然接話", "分享感受", "幽默調皮", "輕鬆自信", "輕微推進"];
-    case "在表現好感":
-      return PRAISED_ENTRIES.some((id) => matched.has(id))
-        ? ["輕鬆自信", "幽默調皮", "分享感受", "輕微推進", "自然接話"]
-        : ["分享感受", "輕微推進", "幽默調皮", "輕鬆自信", "自然接話"];
-    case "想多了解你":
-      return ["輕鬆自信", "幽默調皮", "自然接話", "分享感受", "輕微推進"];
-    case "在開玩笑":
-      return ["幽默調皮", "輕鬆自信", "分享感受", "輕微推進", "自然接話"];
-    case "在分享":
-      return ["分享感受", "幽默調皮", "自然接話", "輕微推進", "輕鬆自信"];
-  }
+  if (legacyPath(need, tags)) return acceptOrder(tags, hasPush);
+  if (need === "回得比較短") return ["接另一則", "問下去", "停在這"];
+  return joking
+    ? ["順著反應", "自然接話", "接另一則"]
+    : ["輕鬆自信", "自然接話", "順著反應", "接另一則"];
 }
 
-/// 第二版排法：骨架照今天（第一張不動、同一種最多一張、不夠分從後面拿、最少 3 張），第二張起的接住卡排五種接法；她只傳了甜話、
-/// 三張都分時也是五種接法。排到輕微推進、又只能輕的（第 1 層，或 B46「不趁機推進」）時標成輕的。紀錄多存她在做什麼、最多靠多近、
-/// 這組依序用了哪些方向。
+/// 這組帶技巧的那一張（第 1 題 A：整組最多一張、有時機才出）：她先開玩笑排幽默調皮，否則她先示好排分享感受；條件不符
+///（allowedV2）就沒有。她在降溫、心情差、深夜時不排；這組已經有推進那張（她給了機會）也不排第二張帶技巧的。她大笑收尾
+///（綠燈）算她先開玩笑：今天那裡另外排一張帶張力讓他可以繼續玩（Bruce 10/14），第二版由這一張接手。
+function finaleV2(
+  tags: Tags,
+  group: Group,
+  ctx: V2Context,
+): CardDirection | null {
+  const cooling = tags.drunkOrLateNight || tags.herMove === "煞車" ||
+    tags.light !== "green" || ctx.need === "被理解" ||
+    ctx.need === "回得比較短";
+  if (cooling || group.hasPush) return null;
+  return TECHNIQUE_WAYS.find((way) =>
+    allowedV2(way, tags, group, ctx, false)
+  ) ?? null;
+}
+
+/// 第二版排法：骨架照今天（第一張不動、同一種最多一張、不夠分從後面拿），第二張起的接住卡先排一般的回法，有時機時最後
+/// 一張排帶技巧的那一種；最少 2 張（第 2 題 A：寧可少）。她只傳了甜話、三張都分時是短短接一下與分享感受兩張。紀錄多存她在
+/// 做什麼、最多靠多近、這組依序用了哪些方向。
 export function arrangeDirectionsV2(
   specs: readonly CardSpec[],
   tags: TagsV2,
@@ -1070,21 +1119,18 @@ export function arrangeDirectionsV2(
     need: judged.need,
     closeness: judged.closeness,
     matched,
+    ...occasionsOf(tags, twoStage),
   };
-  const lightPush = judged.closeness <= 1 || matched.has("B46");
   const out = arrange(specs, tags, push, twoStage, herLatest, {
     acceptOrder: (hasPush) =>
-      acceptOrderV2(judged.need, tags, hasPush, matched),
-    sweetOrder: ["分享感受", "幽默調皮", "輕微推進", "輕鬆自信", "自然接話"],
+      acceptOrderV2(judged.need, tags, hasPush, ctx.joking),
+    sweetOrder: ["停在這", "分享感受"],
     allowed: (direction, group, sweet) =>
       allowedV2(direction, tags, group, ctx, sweet),
     decorate: (spec) =>
-      spec.direction === "輕微推進" && lightPush
-        ? { ...spec, directionLight: true }
-        : spec.direction === "兩個人"
-        ? { ...spec, directionGrounded: true }
-        : spec,
-    prune: oneTechniqueWay,
+      spec.direction === "兩個人" ? { ...spec, directionGrounded: true } : spec,
+    finale: (group) => finaleV2(tags, group, ctx),
+    minCards: DIRECTIONS_V2_MIN_CARDS,
   });
   if (!out) return { specs: [...specs], stats: null };
   return {

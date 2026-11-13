@@ -211,10 +211,16 @@ export function planTurn(
   if (tags.minorSignal) return carePlan("minor", true, false);
   const reply = decideReply(turns, tags);
   const decided = reply.kind === "send" ? decidePush(turns, tags) : null;
+  // 走向第二版（走向也開著才算）：不排帶張力、標到 B29 不留空格、一組最多 3 張（rules.ts arrangeCards），不自動排種子。
+  const v2 = options.directions === true && options.directionsV2 === true &&
+    twoStage !== undefined;
   // 在排卡之前換：張數、任務、問句、甜話短回那張排在哪，以及計畫、trace 裡的 push，都照沒有推進的排法走。
-  const push = options.noIou === true && twoStage
+  const afterIou = options.noIou === true && twoStage
     ? withoutCoupleSeed(decided, twoStage)
     : decided;
+  // 第二版不自動排種子（Bruce 2026-11-13：「聊開了就自動排一張種子卡」可以拿掉，只有她給了機會才出推進的卡；改掉 10/13 的
+  //「聊開了也種」）。她給了機會的具體邀約、說定、改天，與換地方的固定排法照舊。
+  const push = v2 && afterIou === "種子" ? null : afterIou;
   // 走向開著、照常出卡時才有值（就是兩段式那幾欄）；其他時候 undefined，下面兩處都跟今天一樣。
   const directing = options.directions === true && reply.kind === "send"
     ? twoStage
@@ -224,9 +230,6 @@ export function planTurn(
   const worthyLineCount = directing
     ? answerableLineCount(directing.worthyLines, latestHerMessages(turns))
     : undefined;
-  // 走向第二版（走向也開著才算）：不排帶張力、標到 B29 不留空格（rules.ts arrangeCards）。
-  const v2 = options.directions === true && options.directionsV2 === true &&
-    twoStage !== undefined;
   const baseSpecs = withAnswers(
     arrangeCards(
       reply,
