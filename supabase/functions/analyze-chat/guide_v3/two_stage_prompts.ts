@@ -8,6 +8,7 @@ import {
   DIRECTION_REPEAT_NOTE,
   DIRECTIONS_CARDS_NOTE,
   directionText,
+  isWay,
 } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
@@ -201,6 +202,20 @@ function renumber(section: string): string {
   ).join("\n");
 }
 
+/// 拿掉以 startsWith 開頭的那一條，連同底下縮排的子項目；那一條要剛好對上一行，對不上就丟錯。
+function dropBullet(section: string, startsWith: string): string {
+  const lines = section.split("\n");
+  const at = lines.flatMap((l, i) => (l.startsWith(startsWith) ? [i] : []));
+  if (at.length !== 1) {
+    throw new Error(
+      `two_stage_prompts: expected one bullet, found ${at.length}: ${startsWith}`,
+    );
+  }
+  let end = at[0] + 1;
+  while (end < lines.length && lines[end].startsWith("  - ")) end++;
+  return [...lines.slice(0, at[0]), ...lines.slice(end)].join("\n");
+}
+
 /// 帶張力的新說法（照 v2「安全的誤讀、反差或輕推拉，保留退路」的精神）：手法與界線沿用 A5
 /// 下面原本的幾條（誇張解讀、反差、好笑的類比…；虧事不虧人；她越喜歡他，玩笑越少）。
 export const TWO_STAGE_TENSION_LINE =
@@ -309,10 +324,43 @@ export const NATURAL_INVITE_A5_EDITS: readonly LineEdit[] = [
   { startsWith: "  - 具體邀約：", edit: () => NATURAL_INVITE_LINE },
 ];
 
+// ── 走向第二版：不另外出帶張力那張（Bruce 2026-11-13 對齊題第 7 題 A；工程說明第 4.7 節）──────────────────────────────────
+// 第二版不排帶張力（rules.ts arrangeCards），幽默交給五種接法的「幽默調皮」。寫卡的 A5 任務清單也就不再帶「帶張力」那一條和底下
+// 的手法（他點名的硬湊笑點都出在那張，照的是「手法輪流用」）；界線裡只有「虧她做的事，不虧她這個人」是別處沒有的，跟著幽默調皮
+// 的接法句走（card_directions.ts WAY_TEXT）。guide_text.ts 原文不改，說明步驟不會用到（第二版沒有帶張力的卡）。
+
+/// 第二版寫卡的 A5 拿掉的那一條（連同底下縮排的子項目）。
+export const NO_TENSION_V2_BULLET = "- **帶張力**：";
+
+// ── 走向第二版：一件事一則（Bruce 2026-11-13 對齊題第 1 題、第 6 題第 3 條「寫卡的輸出格式範例也跟著改」）──────────────────
+// 第 5 輪那次付費比較：現況 84%、第二版 77% 的卡是兩則，他寫的自然版 39 句全部一則。來源之一是輸出格式範例本身就有兩格
+//（"<第 1 則>", "<第 2 則，可省略>"）。第二版開時範例只留一格，則數那一行換成他的話；不設上限（他的第 1 題：不限則數）。
+// prompts.ts 的 WRITE_OUTPUT_FORMAT 原文不改；兩行都要剛好對上，原文改了就丟錯。
+export const WRITE_OUTPUT_FORMAT_ONE_THING = applyLineEdits(
+  WRITE_OUTPUT_FORMAT,
+  [
+    {
+      startsWith: '{"card": <卡片編號>',
+      edit: (l) =>
+        replaceOnce(l, '["<第 1 則>", "<第 2 則，可省略>"]', '["<訊息>"]'),
+    },
+    {
+      startsWith: "- messages 1–3 則；",
+      edit: (l) =>
+        replaceOnce(
+          l,
+          "messages 1–3 則；",
+          "messages：一件事盡量只回一則；她講了不同的事才分開回，一則回一件。",
+        ),
+    },
+  ],
+);
+
 export function twoStageWriterSections(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
   /// 帶張力改寫法開時，A5 在兩段式的改法之上再改帶張力那幾行（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，再拿掉「讓她也投入」那一句
-  ///（WRITER_TRIM_A5_EDITS）；走向第二版開時，最後把推進的「具體邀約」換成 NATURAL_INVITE_LINE。都沒開跟今天一字不差。
+  ///（WRITER_TRIM_A5_EDITS）；走向第二版開時，最後把推進的「具體邀約」換成 NATURAL_INVITE_LINE，再拿掉「帶張力」那一條
+  ///（NO_TENSION_V2_BULLET）。都沒開跟今天一字不差。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
@@ -328,7 +376,10 @@ export function twoStageWriterSections(
     : tensioned;
   return {
     A5: options.directionsV2
-      ? applyLineEdits(trimmed, NATURAL_INVITE_A5_EDITS)
+      ? dropBullet(
+        applyLineEdits(trimmed, NATURAL_INVITE_A5_EDITS),
+        NO_TENSION_V2_BULLET,
+      )
       : trimmed,
     A6: renumber(applyLineEdits(sections.A6, TWO_STAGE_A6_EDITS)),
   };
@@ -412,7 +463,8 @@ export function writeSystemPromptTwoStage(
   safetyRules: string = WRITE_SAFETY_FLOOR,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
   /// 帶張力改寫法開時，A5 的帶張力那幾行換成新的寫法（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，A5「讓她也投入」少一句
-  ///（WRITER_TRIM_A5_EDITS）。走向第二版開時，「還好啦」那一行換成「他的姿態」與「先像正常人聊天」兩段。
+  ///（WRITER_TRIM_A5_EDITS）。走向第二版開時，「還好啦」那一行換成「他的姿態」與「先像正常人聊天」兩段，A5 不帶「帶張力」那
+  /// 一條，輸出格式換成只有一格的那一份（WRITE_OUTPUT_FORMAT_ONE_THING）；sections 由 stream_flow.ts 給說明書 v3.7（guide_v37.ts）。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
@@ -434,7 +486,7 @@ export function writeSystemPromptTwoStage(
     WRITE_MEDIA_RULES,
     writer.A5,
     writer.A6,
-    WRITE_OUTPUT_FORMAT,
+    options.directionsV2 ? WRITE_OUTPUT_FORMAT_ONE_THING : WRITE_OUTPUT_FORMAT,
     safetyRules.trim(),
     leakDirective.trim(),
   ].join("\n\n");
@@ -452,6 +504,12 @@ export function twoStageEntryWriting(entry: GuideV3Entry): string {
 /// 第 2 輪改成講那件事本身（Bruce 10/19：「你整個人都亮亮的」不自然；第 1 輪這張常在形容她的樣子）。
 export const HAPPY_SHARE_TASK =
   "共鳴（她在分享開心或得意的事：跟她一起為那件事高興，說那件事好在哪）";
+
+/// 第二版的那一張（2026-11-13）：拿掉「說那件事好在哪」。那半句是我們 10/19 加的（原本是要它別形容她的樣子），第 5 輪 Bruce 點名
+/// 的「複述她已經說的話」「硬塞正面總結」（「而且還吃得這麼開心」「今天整個賺到了」）有 10 處出在這張，就是在照這半句寫；
+/// 跟第二版「不重講她已經說的話，也不加總結」對不上。別形容她的樣子這件事，第二版另有「只根據她說過的話」那一條。
+export const HAPPY_SHARE_TASK_V37 =
+  "共鳴（她在分享開心或得意的事：跟她一起為那件事高興）";
 
 const QUOTE_MAX_CHARS = 30;
 
@@ -512,7 +570,10 @@ export function specAnswerParts(
 }
 
 /// 有走向的卡（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：先接她那則，再寫「接下來」；不印「可以順帶」，
-/// 接另一則要回的那句直接寫進「接下來」。
+/// 接另一則要回的那句直接寫進「接下來」。第二版的五種接法標成「接法」（Bruce 2026-11-13 第 1 題：一件事盡量只回一則）：
+/// 「這張接…｜接下來…」讀起來是先接一句、再做下一步，容易寫成兩則；接法講的是這一則怎麼接，不是第二步。
+export const WAY_PART_LABEL = "接法";
+
 function directionParts(
   spec: CardSpec,
   herLatest: readonly string[],
@@ -532,7 +593,9 @@ function directionParts(
     : directionText(spec);
   return [
     ...head,
-    ...(next ? [`接下來：${next}`] : []),
+    ...(next
+      ? [`${isWay(spec.direction) ? WAY_PART_LABEL : "接下來"}：${next}`]
+      : []),
     ...(spec.directionRepeat ? [DIRECTION_REPEAT_NOTE] : []),
   ];
 }
@@ -542,13 +605,17 @@ export function cardSpecLineTwoStage(
   spec: CardSpec,
   n: number,
   herLatest: readonly string[],
-  /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。沒給跟今天一樣。
-  options: { readonly venueClose?: boolean } = {},
+  /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。走向第二版（guideV37）：她開心分享的那張用
+  /// HAPPY_SHARE_TASK_V37。沒給跟今天一樣。
+  options: {
+    readonly venueClose?: boolean;
+    readonly guideV37?: boolean;
+  } = {},
 ): string {
   const parts = [
     `${n}. 任務：${
       spec.note === "happy_share"
-        ? HAPPY_SHARE_TASK
+        ? options.guideV37 === true ? HAPPY_SHARE_TASK_V37 : HAPPY_SHARE_TASK
         : options.venueClose === true && spec.task === "收" && !spec.push
         ? WRITER_TRIM_VENUE_CLOSE_TASK
         : cardTaskText(spec)
@@ -568,6 +635,16 @@ export function cardSpecLineTwoStage(
 /// 使用者訊息，不讓寫卡自己判斷兩人到哪一步，也不把兩種寫法同時擺給它挑。
 const LIGHT_PRAISE_TEXT =
   "她傳自拍、問他好不好看或討稱讚時：輕輕誇一句、不用給太多，帶點玩笑、留一點讓她猜，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。";
+
+/// 第二版的輕輕誇（Bruce 2026-11-13 對齊題第 5 題：提示詞裡會影響語氣的範例移到規格）：拿掉他 10/19 的那句例句，只留形狀。
+/// 那句「…不錯啦」也跟第二版姿態段「不用『不錯』這種評語口氣」對不上。例句留在白話規格第 2.7 節。原文改了就丟錯。
+export const LIGHT_PRAISE_EXAMPLE_PART =
+  "，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。";
+export const LIGHT_PRAISE_TEXT_NO_EXAMPLE = replaceOnce(
+  LIGHT_PRAISE_TEXT,
+  LIGHT_PRAISE_EXAMPLE_PART,
+  "。",
+);
 
 export const PRAISE_TEXT: Readonly<Record<PraiseStyle, string>> = {
   direct:
@@ -668,8 +745,15 @@ export const SWEET_READ_LEAK_SENTINELS: readonly string[] = [
   ]),
 ];
 
-export function praiseSection(style: PraiseStyle): string {
-  return `## 稱讚\n${PRAISE_TEXT[style]}`;
+/// noExample（走向第二版）：輕輕誇那一句不帶例句（LIGHT_PRAISE_TEXT_NO_EXAMPLE）；直接誇本來就沒有例句。沒給跟今天一樣。
+export function praiseSection(
+  style: PraiseStyle,
+  options: { readonly noExample?: boolean } = {},
+): string {
+  const text = options.noExample === true && style !== "direct"
+    ? LIGHT_PRAISE_TEXT_NO_EXAMPLE
+    : PRAISE_TEXT[style];
+  return `## 稱讚\n${text}`;
 }
 
 export function writeUserPromptTwoStage(args: {
@@ -685,17 +769,25 @@ export function writeUserPromptTwoStage(args: {
   readonly venueClose?: boolean;
   /// 走向的規格標題那一句（開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）。沒給跟今天一樣。
   readonly directionsNote?: boolean;
+  /// 走向第二版（2026-11-13 的那一批）：稱讚那一段不帶例句（praiseSection noExample）、她開心分享的那張用
+  /// HAPPY_SHARE_TASK_V37。沒給跟今天一樣。
+  readonly guideV37?: boolean;
 }): string {
   const herLatest = latestHerMessages(args.turns);
-  const { praise, venueClose, directionsNote, ...rest } = args;
+  const { praise, venueClose, directionsNote, guideV37, ...rest } = args;
   return writeUserPrompt({
     ...rest,
     variant: {
       numberLatestHerTurn: true,
       entryWriting: twoStageEntryWriting,
       specLine: (spec, n) =>
-        cardSpecLineTwoStage(spec, n, herLatest, { venueClose }),
-      beforeCards: praise ? [praiseSection(praise)] : [],
+        cardSpecLineTwoStage(spec, n, herLatest, {
+          venueClose,
+          ...(guideV37 === true ? { guideV37: true } : {}),
+        }),
+      beforeCards: praise
+        ? [praiseSection(praise, { noExample: guideV37 === true })]
+        : [],
       ...(directionsNote ? { cardsNote: DIRECTIONS_CARDS_NOTE } : {}),
     },
   });

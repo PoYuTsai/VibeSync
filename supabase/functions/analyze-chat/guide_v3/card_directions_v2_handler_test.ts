@@ -1,9 +1,10 @@
 // 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-11 在 PR #121 裁決；規格
 // docs/plans/2026-11-11-reply-card-natural-directions-spec.md）從正式入口走（guide_v3/v3_stream_harness.ts：假 Supabase、
 // 假模型）：env 每次請求設定。只在兩段式與走向都開時有作用。開著時第二張起的接住卡換成第二版的方向句、說明步驟的系統提示詞
-// 多「照方向說明」與名詞表、使用者訊息多兩個判斷與這輪用到的方向、存的紀錄多兩個判斷與用了哪些方向；讀局面的請求、寫卡的系統
-// 提示詞、第一張接住、推進與帶張力的規格、扣費都不變。沒設、off、test 但不是測試帳號、打錯、走向沒開時，跟只開走向（或都沒開）
-// 一字不差。對話全部新寫，事件照種類找。
+// 多「照方向說明」與名詞表、使用者訊息多兩個判斷與這輪用到的方向、存的紀錄多兩個判斷與用了哪些方向；讀局面的請求、第一張
+// 接住與推進的規格、扣費都不變。Bruce 2026-11-13 對齊題之後，第二版開時寫卡與說明改看說明書 v3.7（guide_v37.ts）、不排帶張力、
+// 輸出格式範例只留一格。沒設、off、test 但不是測試帳號、打錯、走向沒開時，跟只開走向（或都沒開）一字不差。對話全部新寫，事件
+// 照種類找。
 //
 // 寫卡的 streaming_fallback.ts 一載入就存下 fetch：轉接器要放第一個 import，入口模組也要在 env 裝好
 // 之後才動態載入（STREAM_ANALYZE_ENABLED 是載入時讀的常數）。
@@ -22,14 +23,23 @@ import {
   WAY_TEXT,
 } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES } from "./entries.ts";
-import { EXPLAIN_V2_SECTION } from "./explain.ts";
+import { EXPLAIN_V2_SECTION, explainSystemPrompt } from "./explain.ts";
 import { GUIDE_V3_SECTIONS } from "./guide_text.ts";
 import {
+  GUIDE_V37_ENTRY_WRITING,
+  GUIDE_V37_GENERAL_HEADER,
+  GUIDE_V37_SECTIONS,
+} from "./guide_v37.ts";
+import {
+  LIGHT_PRAISE_EXAMPLE_PART,
+  LIGHT_PRAISE_TEXT_NO_EXAMPLE,
   NATURAL_FIRST_V2_WRITER_RULES,
   NATURAL_INVITE_LINE,
   POSTURE_V2_WRITER_RULES,
   POSTURE_V2_WRITER_SENTINELS,
   WRITE_NATURAL_RULES,
+  WRITE_OUTPUT_FORMAT_ONE_THING,
+  writeSystemPromptTwoStage,
 } from "./two_stage_prompts.ts";
 import {
   fakeExplainResponse,
@@ -212,66 +222,117 @@ const ORIGINAL_INVITE_LINE = GUIDE_V3_SECTIONS.A5.split("\n").find((l) =>
   l.startsWith("  - 具體邀約：")
 )!;
 
-Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞只差「還好啦」那一行換成他的姿態與先像正常人聊天兩段、具體邀約那一行換成先給答案；推進、第一張接住、帶張力的規格不變，後面兩張換成分享自己的感受、自然接話（帶張力已經在開玩笑，不排幽默調皮；有推進，不排輕微推進）；說明多照方向說明、名詞表、兩個判斷、這輪用到的接法，推進那一條用新的具體邀約；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
+Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面的請求一字不差；寫卡的系統提示詞換成他的姿態與先像正常人聊天兩段、說明書 v3.7 的 A5（不帶帶張力那一條）、只有一格的輸出格式；推進與第一張接住的規格不變，原本排帶張力的那張改排接住，後面三張是分享自己的感受、幽默調皮、自然接話（有推進，不排輕微推進），規格寫「接法」；說明用說明書 v3.7 的節錄，多照方向說明、名詞表、兩個判斷、這輪用到的接法；紀錄多兩個判斷與用了哪些方向；卡、扣費都一樣", async () => {
   const v2 = await analyze({ env: V2 });
   const today = await analyze({ env: DIRECTIONS });
   assertEquals(v2.status, 200);
   assertEquals(v2.events.some((e) => e.type === "analysis.error"), false);
   assert(sameBody(v2, today, "read"));
-  // 寫卡的系統提示詞（Bruce 2026-11-12 姿態、第 4 輪「先像正常人聊天」、第 5 輪約她的那張）：今天那段「這一步只寫訊息」少「還好啦」
-  // 一行，後面接他的姿態、先像正常人聊天兩段；A5 推進的具體邀約換成新的那一行；其他一字不差。
+  // 寫卡的系統提示詞（Bruce 2026-11-12 姿態、第 4 輪「先像正常人聊天」、第 5 輪約她的那張；11/13 說明書 v3.7、不帶帶張力、
+  // 輸出格式只留一格）：就是拿說明書 v3.7 組出來的那一份。
   const modestLine = WRITE_NATURAL_RULES.split("\n").find((l) =>
     l.includes("還好啦")
   )!;
   const todayWrite = systemOf(bodyOf(today, "write")!);
   const v2Write = systemOf(bodyOf(v2, "write")!);
+  assertEquals(todayWrite, writeSystemPromptTwoStage());
+  assertEquals(
+    v2Write,
+    writeSystemPromptTwoStage(GUIDE_V37_SECTIONS, undefined, undefined, {
+      directionsV2: true,
+    }),
+  );
   assert(todayWrite.includes(modestLine));
   assertEquals(v2Write.includes(modestLine), false);
   assert(v2Write.includes(POSTURE_V2_WRITER_RULES));
+  assert(v2Write.includes(NATURAL_FIRST_V2_WRITER_RULES));
   assert(todayWrite.includes(ORIGINAL_INVITE_LINE));
   assertEquals(v2Write.includes(ORIGINAL_INVITE_LINE), false);
-  assertEquals(
-    v2Write,
-    todayWrite.replace(
-      WRITE_NATURAL_RULES,
-      `${
-        WRITE_NATURAL_RULES.replace(`${modestLine}\n`, "")
-      }\n\n${POSTURE_V2_WRITER_RULES}\n\n${NATURAL_FIRST_V2_WRITER_RULES}`,
-    ).replace(ORIGINAL_INVITE_LINE, NATURAL_INVITE_LINE),
-  );
+  assert(v2Write.includes(NATURAL_INVITE_LINE));
+  // 說明書 v3.7：接住就夠、一件事盡量只回一則、標題改名、兩人要有契機、讓她也投入不是每張都要；舊的那幾句都不在。
+  for (
+    const part of [
+      "接住就夠，有真的反應再加，不硬加。",
+      "一件事盡量只回一則；她講了不同的事才分開回，一則回一件，總量還是跟她相當。",
+      `**${GUIDE_V37_GENERAL_HEADER}**`,
+      "才輕輕連到「我們」，一句帶過；不憑空造兩人的場景。",
+      "跟當下話題自然吻合時，才丟一個她會想回應的小觀點，不是每張都要；",
+      WRITE_OUTPUT_FORMAT_ONE_THING,
+    ]
+  ) {
+    assert(v2Write.includes(part), part);
+    assertEquals(todayWrite.includes(part), false, part);
+  }
+  for (
+    const part of [
+      "再往上加他的反應或看法",
+      "也可以拆成 2–3 則短訊息",
+      "**每張卡都要做到**",
+      "放進同一個好笑的場景",
+      "小挑戰",
+      "<第 2 則，可省略>",
+      "messages 1–3 則",
+      "**帶張力**",
+      "手法輪流用",
+    ]
+  ) {
+    assert(todayWrite.includes(part), part);
+    assertEquals(v2Write.includes(part), false, part);
+  }
   const v2Lines = specLines(writeUser(v2));
   const todayLines = specLines(writeUser(today));
   assertEquals(v2Lines.length, 5);
-  // 前三張（推進、第一張接住、帶張力）一字不差。
-  assertEquals(v2Lines.slice(0, 3), todayLines.slice(0, 3));
-  assert(
-    v2Lines[3].includes(`接下來：${WAY_TEXT.分享感受}`),
-    v2Lines[3],
-  );
-  assert(v2Lines[3].endsWith("不問問題"), v2Lines[3]);
-  assert(v2Lines[4].includes(`接下來：${WAY_TEXT.自然接話}`), v2Lines[4]);
-  assert(v2Lines[4].endsWith("問句最多 1 個"), v2Lines[4]);
-  // 規格以外的部分一字不差。
+  assert(todayLines[2].startsWith("3. 任務：帶張力｜"), todayLines[2]);
+  // 前兩張（推進、第一張接住）一字不差；第三張不再是帶張力。
+  assertEquals(v2Lines.slice(0, 2), todayLines.slice(0, 2));
+  assertEquals(v2Lines.some((l) => l.includes("帶張力")), false);
+  for (
+    const [i, way, budget] of [
+      [2, WAY_TEXT.分享感受, "不問問題"],
+      [3, WAY_TEXT.幽默調皮, "不問問題"],
+      [4, WAY_TEXT.自然接話, "問句最多 1 個"],
+    ] as const
+  ) {
+    assert(v2Lines[i].startsWith(`${i + 1}. 任務：接住｜`), v2Lines[i]);
+    assert(v2Lines[i].includes(`｜接法：${way}｜`), v2Lines[i]);
+    assertEquals(v2Lines[i].includes("接下來："), false, v2Lines[i]);
+    assert(v2Lines[i].endsWith(budget), v2Lines[i]);
+  }
+  // 規格以外的部分只差稱讚那一段不帶例句（11/13 第 5 題：會影響語氣的範例移到規格）；說明看到的也一樣不帶。
   const withoutSpecs = (text: string) =>
     text.split("\n").filter((l) => !/^\d\. 任務：/.test(l)).join("\n");
-  assertEquals(withoutSpecs(writeUser(v2)), withoutSpecs(writeUser(today)));
-  // 說明的系統提示詞：只多照方向說明與名詞表那一段。
+  assert(writeUser(today).includes(LIGHT_PRAISE_EXAMPLE_PART));
+  assertEquals(writeUser(v2).includes("已戀愛"), false);
+  assert(writeUser(v2).includes(`## 稱讚\n${LIGHT_PRAISE_TEXT_NO_EXAMPLE}\n`));
+  assertEquals(
+    withoutSpecs(writeUser(v2)),
+    withoutSpecs(writeUser(today)).replace(LIGHT_PRAISE_EXAMPLE_PART, "。"),
+  );
+  assert(explainUser(today).includes(LIGHT_PRAISE_EXAMPLE_PART));
+  assertEquals(explainUser(v2).includes("已戀愛"), false);
+  assert(explainUser(v2).includes(LIGHT_PRAISE_TEXT_NO_EXAMPLE));
+  // 說明的系統提示詞：照方向說明與名詞表那一段，加上說明書 v3.7 的節錄（最後一段的小標改了名字）。
   assert(explainSystem(v2).includes(EXPLAIN_V2_SECTION));
   assertEquals(explainSystem(today).includes("## 照方向說明"), false);
   assertEquals(
-    explainSystem(v2).replace(`${EXPLAIN_V2_SECTION}\n\n`, ""),
-    explainSystem(today),
+    explainSystem(v2),
+    explainSystemPrompt(GUIDE_V37_SECTIONS, undefined, { directionsV2: true }),
   );
+  assertEquals(explainSystem(today), explainSystemPrompt());
+  assert(explainSystem(v2).includes(`**${GUIDE_V37_GENERAL_HEADER}**`));
+  assertEquals(explainSystem(v2).includes("**每張卡都要做到**"), false);
+  assert(explainSystem(today).includes("**每張卡都要做到**"));
   for (const { term, meaning } of GAME_TERMS) {
     assert(explainSystem(v2).includes(`- ${term}：${meaning}`), term);
   }
-  // 說明的使用者訊息：兩個判斷、第一張先接住她、五種接法的名字、這輪用到的接法與道理；推進那一條的具體邀約換成新的那一行；
-  // 看不到寫卡的接法句。
+  // 說明的使用者訊息：兩個判斷、第一張先接住她、五種接法的名字、這輪用到的接法與道理；推進那一條的具體邀約換成新的那一行，
+  // 接住那一條用說明書 v3.7 的；看不到寫卡的接法句。
   const user = explainUser(v2);
   assert(user.includes("- 整體來說她這輪：在分享"), user);
   assert(user.includes("- 這輪最多可以靠多近：第 1 層，"), user);
   assert(user.includes("這張：先接住她"), user);
   assert(user.includes("這張的方向：分享自己的感受"), user);
+  assert(user.includes("這張的方向：幽默調皮"), user);
   assert(user.includes("這張的方向：自然接話"), user);
   assert(user.includes("## 這一輪用到的方向"), user);
   assert(
@@ -280,11 +341,16 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
     ),
     user,
   );
+  assert(user.includes(`- 幽默調皮：${DIRECTION_TEACHING_V2.幽默調皮.reason}`));
   assert(user.includes(`- 自然接話：${DIRECTION_TEACHING_V2.自然接話.reason}`));
   assertEquals(user.includes("這張往哪聊："), false);
   assert(user.includes(NATURAL_INVITE_LINE), user);
   assertEquals(user.includes(ORIGINAL_INVITE_LINE), false);
   assert(explainUser(today).includes(ORIGINAL_INVITE_LINE));
+  assert(user.includes("接住就夠，有真的反應再加，不硬加。"), user);
+  assertEquals(user.includes("再往上加他的反應或看法"), false);
+  assert(explainUser(today).includes("再往上加他的反應或看法"));
+  assertEquals(user.includes("**帶張力**"), false);
   for (
     const text of [
       ...Object.values(WAY_TEXT),
@@ -295,21 +361,34 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
   }
   // 存的紀錄：今天的三個數字照舊，多兩個判斷與用了哪些方向。
   assertEquals(traceOf(v2).directions, {
-    kinds: 2,
+    kinds: 3,
     dropped: 0,
     repeated: 0,
     herNeed: "在分享",
     closeness: 1,
-    used: ["分享感受", "自然接話"],
+    used: ["分享感受", "幽默調皮", "自然接話"],
   });
   assertEquals(
-    traceOf(v2).specs.map((s) => s.direction ?? null),
-    [null, null, null, "分享感受", "自然接話"],
+    traceOf(v2).specs.map((s) => [s.task, s.direction ?? null]),
+    [
+      ["推進", null],
+      ["接住", null],
+      ["接住", "分享感受"],
+      ["接住", "幽默調皮"],
+      ["接住", "自然接話"],
+    ],
   );
-  // 送出的卡、扣費的那一筆都一樣（假寫卡每張寫一樣的字；五種接法不改「他的事怎麼寫」）。
-  assertEquals(cardsOf(v2), cardsOf(today));
+  assertEquals(traceOf(today).specs[2].task, "帶張力");
+  // 送出的卡、扣費的那一筆都只差第三張的任務從帶張力變成接住（假寫卡每張寫一樣的字；五種接法不改「他的事怎麼寫」）。
+  const asAccept = (value: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(value).replaceAll('"task":"tension"', '"task":"accept"'),
+    );
+  assert(JSON.stringify(cardsOf(today)).includes('"task":"tension"'));
+  assertEquals(JSON.stringify(cardsOf(v2)).includes('"task":"tension"'), false);
+  assertEquals(cardsOf(v2), asAccept(cardsOf(today)));
   assertEquals(chargeOf(v2).length, 1);
-  assertEquals(chargeOf(v2), chargeOf(today));
+  assertEquals(chargeOf(v2), asAccept(chargeOf(today)));
 });
 
 Deno.test("從正式入口：第二版沒設、off、test 但不是測試帳號、打錯（true）：跟只開走向一字不差、紀錄沒有新的欄位；test 加測試帳號就開；走向沒開時第二版設 on 也不作用", async () => {
@@ -412,7 +491,7 @@ Deno.test("從正式入口：卡片照抄第二版接法句就拿掉那張（只
   );
 });
 
-Deno.test("從正式入口：她問有沒有加分（B44）、寫卡瘦身開著：第二版開時寫卡的條目看不到 B44，說明照舊看得到；只開走向時寫卡照舊看得到", async () => {
+Deno.test("從正式入口：她問有沒有加分（B44）、寫卡瘦身開著：第二版開時寫卡與說明看到的都是 B44 的新寫法（順著玩、不給評分理由），舊寫法與例句都不在；只開走向時照舊是原本的寫法", async () => {
   const b44 = GUIDE_V3_ENTRIES.find((e) => e.id === "B44")!;
   const read = {
     ...SHARE_READ,
@@ -428,9 +507,18 @@ Deno.test("從正式入口：她問有沒有加分（B44）、寫卡瘦身開著
   const v2 = await analyze({ env: { ...V2, ...trim }, read });
   const today = await analyze({ env: { ...DIRECTIONS, ...trim }, read });
   assertEquals(v2.status, 200);
+  const next = GUIDE_V37_ENTRY_WRITING.B44;
+  assert(b44.writing.includes("這點我很欣賞"));
+  assertEquals(next.includes("例如"), false);
   assert(writeUser(today).includes(b44.writing), writeUser(today));
+  assert(explainUser(today).includes(b44.writing));
+  assertEquals(writeUser(today).includes(next), false);
+  assert(
+    writeUser(v2).includes(`- B44（${b44.trigger}）：${next}`),
+    writeUser(v2),
+  );
   assertEquals(writeUser(v2).includes(b44.writing), false);
-  assertEquals(writeUser(v2).includes(b44.trigger), false);
-  assert(explainUser(v2).includes(b44.writing));
+  assert(explainUser(v2).includes(`- ${b44.trigger}：${next}`));
+  assertEquals(explainUser(v2).includes(b44.writing), false);
   assertEquals(traceOf(v2).directions?.herNeed, "在表現好感");
 });

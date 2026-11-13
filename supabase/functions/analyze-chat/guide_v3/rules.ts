@@ -117,6 +117,9 @@ export function decideReply(
 
 export type PushAction = "種子" | "具體邀約" | "說定" | "改天" | "換地方";
 
+/// 「你為什麼單身」（B29）。第二版標到時不排留空格（arrangeCards）。
+export const WHY_SINGLE_ENTRY = "B29";
+
 /// v3.3 C4（Bruce 10/15）：標到這些條目時，帶張力改排接住（她解釋自己、討他的看法、
 /// 問他喜歡怎樣的人、對自己的投入不好意思）。
 export const NO_TENSION_ENTRIES: readonly string[] = [
@@ -267,6 +270,9 @@ export interface CardSpec {
   readonly directionAnswerFirst?: true;
   /// 第二版的輕微推進只排輕的（第 1 層，或她對自己的投入不好意思 B46）：帶一句之後還想再聊就好。
   readonly directionLight?: true;
+  /// 第二版的「兩個人」（Bruce 2026-11-13 對齊題第 6 題第 5 條）：她的話裡本來就有可以一起做的事才連到「我們」，不憑空造場景
+  ///（card_directions.ts TWO_PEOPLE_GROUNDED_TEXT）。今天的走向沒有這個欄位。
+  readonly directionGrounded?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的
@@ -409,6 +415,10 @@ export function arrangeCards(
   twoStage?: TwoStageTags,
   /// 她這一輪有幾顆值得接的球，交給 cardCount；沒給（走向沒開）就用讀局面回的 worthyBallCount。
   worthyCount?: number,
+  /// 走向第二版（Bruce 2026-11-13 對齊題；工程說明第 4.7 節）：不另外出帶張力那張（第 7 題 A，幽默交給五種接法的幽默調皮），
+  /// 原本排帶張力的位置改排接住；標到 B29「你為什麼單身」時不排留空格、也不排照樣寫＋標示（第 6 題第 7 條：不留空格、不編
+  /// 具體原因）。沒給跟今天一樣。
+  options: { readonly directionsV2?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
   if (decision.kind === "close") {
@@ -426,7 +436,8 @@ export function arrangeCards(
   const matched = matchedSet(tags);
   // v3.3：B43–B46 不排帶張力（10/15 實驗：明顯考她或打分的卡 13→0）。兩段式實驗另外在已經
   // 交往、或她這一輪撒嬌示愛時不排（她越喜歡他，玩笑越少；Eric 2026-10-19 兩段式實驗）。
-  const noTension = NO_TENSION_ENTRIES.some((id) => matched.has(id)) ||
+  const noTension = options.directionsV2 === true ||
+    NO_TENSION_ENTRIES.some((id) => matched.has(id)) ||
     (twoStage !== undefined &&
       (twoStage.establishedCouple || twoStage.herAffection));
   const tasks = tasksFor(tags, push, n, twoStage).map((t): Task =>
@@ -447,7 +458,14 @@ export function arrangeCards(
       push !== "換地方"
     ? placeWarmCard(tasks)
     : null;
-  const methods = methodsFor(tags, tasks);
+  // 第二版標到 B29：他沒說過單身的原因時，條目的新寫法是用誰都能說的回答（guide_v37.ts），所以不留空格、也不編。
+  const plainOnly = options.directionsV2 === true &&
+    matched.has(WHY_SINGLE_ENTRY);
+  const methods = methodsFor(tags, tasks).map((method): HisMethod =>
+    plainOnly && (method === "留空格" || method === "照樣寫＋標示")
+      ? "只用反應"
+      : method
+  );
   // 口吻：有他的訊息時照他、預設交錯（第一張照他）；沒有就全部預設。
   const voices: Voice[] = tasks.map((_, i) =>
     tags.hasHisVoiceSample && i % 2 === 0 ? "照他" : "預設"
@@ -815,22 +833,17 @@ export const WRITER_TRIM_ENTRY_IDS: readonly string[] = [
   SCAM_VENUE_ENTRY,
 ];
 
-/// 走向第二版開時寫卡也看不到 B44（她討他的看法「那我有加分嗎」）：條目的寫法要他給有根據的欣賞、例句是「這點我很欣賞」，
-/// 跟 Bruce 2026-11-12 第 5 輪「加分是玩笑，順著玩，不給評分理由」相反（工程說明第 4.6 節實作備註）。說明步驟照舊看得到。
-export const DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS: readonly string[] = ["B44"];
-
-/// 寫卡拿到的條目：先排除 WRITER_TRIM_ENTRY_IDS（與 also 多給的），再照 pickEntries 的規則挑（只從啟用的挑、最多三條、同一套
-/// 先後），空出來的名額由其他標到的條目補上。沒標到這幾條時跟 pickEntries 一樣；只標到這幾條時是空的。
+/// 寫卡拿到的條目：先排除 WRITER_TRIM_ENTRY_IDS，再照 pickEntries 的規則挑（只從啟用的挑、最多三條、同一套先後），空出來的
+/// 名額由其他標到的條目補上。沒標到這幾條時跟 pickEntries 一樣；只標到這幾條時是空的。
+///（走向第二版第 5 輪曾經另外不給 B44：條目的例句「這點我很欣賞」跟「加分是玩笑」相反。Bruce 2026-11-13 第 6 題第 1 條直接把
+/// B44 的寫法改掉（guide_v37.ts），所以又給回寫卡，跟他 10/27 的決定一致。）
 export function pickWriterEntries(
   matched: readonly string[],
   entries: readonly GuideV3Entry[],
-  also: readonly string[] = [],
 ): GuideV3Entry[] {
   return pickEntries(
     matched,
-    entries.filter((e) =>
-      !WRITER_TRIM_ENTRY_IDS.includes(e.id) && !also.includes(e.id)
-    ),
+    entries.filter((e) => !WRITER_TRIM_ENTRY_IDS.includes(e.id)),
   );
 }
 

@@ -29,6 +29,7 @@ import {
   sameOpeningCount,
 } from "./cards.ts";
 import { GUIDE_V3_VERSION } from "./guide_text.ts";
+import { GUIDE_V37_ENTRIES, GUIDE_V37_SECTIONS } from "./guide_v37.ts";
 import {
   type GuideV3Plan,
   planCareFromQuota,
@@ -629,7 +630,9 @@ class GuideV3Flow {
           turns,
           tags,
           this.hits,
-          undefined,
+          // 走向第二版：條目用說明書 v3.7 的那一份（B04、B29、B44 的寫法換了；guide_v37.ts）。計畫裡的 entries 與 writerEntries
+          // 都從這一份挑，所以寫卡和說明看到的是同一個寫法。沒開照舊。
+          this.directionsV2On ? GUIDE_V37_ENTRIES : undefined,
           twoStageTags ?? undefined,
           {
             ...(this.shortPraiseOn
@@ -1369,17 +1372,25 @@ class GuideV3Flow {
       const write = await this.deps.callWrite({
         runId: this.runId,
         system: twoStage
-          ? writeSystemPromptTwoStage(undefined, undefined, undefined, {
-            tensionStyle: this.tensionStyleOn,
-            writerTrim: this.writerTrimOn,
-            // 走向第二版（Bruce 2026-11-12）：「還好啦」那一行換成「他的姿態」；沒開照舊。
-            ...(this.directionsV2On ? { directionsV2: true } : {}),
-          })
+          ? writeSystemPromptTwoStage(
+            // 走向第二版：A5 用說明書 v3.7 的那一份（Bruce 2026-11-13 第 6 題；guide_v37.ts）。沒開照舊。
+            this.directionsV2On ? GUIDE_V37_SECTIONS : undefined,
+            undefined,
+            undefined,
+            {
+              tensionStyle: this.tensionStyleOn,
+              writerTrim: this.writerTrimOn,
+              // 走向第二版（Bruce 2026-11-12）：「還好啦」那一行換成「他的姿態」；沒開照舊。
+              ...(this.directionsV2On ? { directionsV2: true } : {}),
+            },
+          )
           : writeSystemPrompt(),
         user: twoStage
           ? writeUserPromptTwoStage({
             ...userArgs,
             praise: plan.praise,
+            // 走向第二版：稱讚那一段不帶例句（Bruce 2026-11-13 第 5 題）、她開心分享那張不再要它說好在哪。沒開照舊。
+            ...(this.directionsV2On ? { guideV37: true } : {}),
             ...(this.writerTrimVenueClose ? { venueClose: true } : {}),
             ...(this.directionsPlanned && this.deps.directionsNote === true
               ? { directionsNote: true }
@@ -1583,19 +1594,28 @@ class GuideV3Flow {
     const task = new Promise<{ text: string; model: string }>((resolve) =>
       resolve(callExplain({
         runId: this.runId,
-        system: explainSystemPrompt(undefined, undefined, {
-          tensionStyle: this.tensionStyleOn,
-          ...(this.directionsV2On ? { directionsV2: true } : {}),
-        }),
+        system: explainSystemPrompt(
+          // 走向第二版：說明的節錄也用說明書 v3.7（跟寫卡同一把尺）。沒開照舊。
+          this.directionsV2On ? GUIDE_V37_SECTIONS : undefined,
+          undefined,
+          {
+            tensionStyle: this.tensionStyleOn,
+            ...(this.directionsV2On ? { directionsV2: true } : {}),
+          },
+        ),
         user: explainUserPrompt({
+          ...(this.directionsV2On ? { a5: GUIDE_V37_SECTIONS.A5 } : {}),
           tensionStyle: this.tensionStyleOn,
           tags,
           herLatest,
           entries: plan.entries,
           cards,
           ...(plan.praise ? { praise: plan.praise } : {}),
-          // 第二版開著：推進那一條的「具體邀約」用寫卡看到的那一行（第 5 輪第 15 題 A）。
-          ...(this.directionsV2On ? { naturalInvite: true } : {}),
+          // 第二版開著：推進那一條的「具體邀約」用寫卡看到的那一行（第 5 輪第 15 題 A）；稱讚那一段、她開心分享那張的任務字
+          // 跟寫卡看到的一樣（11/13）。
+          ...(this.directionsV2On
+            ? { naturalInvite: true, guideV37: true }
+            : {}),
           // 第二版排了方向（計畫的 directionStats 有兩個判斷）才帶；沒排到照舊。
           ...(this.directionsV2On &&
               plan.directionStats?.herNeed !== undefined &&

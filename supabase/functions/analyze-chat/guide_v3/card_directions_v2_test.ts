@@ -1,7 +1,7 @@
 // 走向第二版（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-11 在 PR #121 裁決；白話規格
 // docs/plans/2026-11-11-reply-card-natural-directions-spec.md 第 2.6、4 節、工程說明第 4.6、3–7 節）：兩個判斷的每一列與先後、
-// 第 5 輪改成的五種接法什麼時候出、排法骨架（第一張不動、同一種最多一張、不夠分從後面拿、最少 3 張）、接法句只講回應方向，
-// 以及寫卡瘦身開著時第二版寫卡看不到 B44。
+// 第 5 輪改成的五種接法什麼時候出、排法骨架（第一張不動、同一種最多一張、不夠分從後面拿、最少 3 張）、接法句只講回應方向。
+// Bruce 2026-11-13 對齊題之後（說明書 v3.7、不排帶張力、B29 不留空格、一件事一則）的測試在 guide_v37_test.ts。
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
   arrangeDirections,
@@ -17,6 +17,7 @@ import {
   type HerNeed,
   herNeedOf,
   isWay,
+  TWO_PEOPLE_GROUNDED_TEXT,
   WAY_LIGHT_PUSH_TEXT,
   WAY_TEXT,
 } from "./card_directions.ts";
@@ -112,6 +113,8 @@ function run(
     t,
     two,
     answerableLineCount(two.worthyLines, HER),
+    // 第二版不排帶張力、標到 B29 不留空格（plan.ts 也這樣給）。
+    { directionsV2: true },
   );
   const answers = assignAnswers(specs.length, two.worthyLines, HER);
   const base = specs.map((s, i) => {
@@ -268,12 +271,22 @@ Deno.test("最多可以靠多近：四層各一個例子，推進到具體邀約
 // ---------------------------------------------------------------------------
 // 第三步：五種接法什麼時候出（Bruce 2026-11-12 第 5 輪第 14 題 A；白話規格第 2.6 節、工程說明第 4.6 節）
 
-Deno.test("在分享（第 1 層）：第一張、帶張力不動；帶張力已經在開玩笑，不排幽默調皮；其他張分享自己的感受、自然接話、輕的輕微推進", () => {
+Deno.test("在分享（第 1 層）：第一張不動；第二版不排帶張力（11/13 第 7 題 A），原本那張改排接住，所以第二張起是分享自己的感受、幽默調皮、自然接話、輕的輕微推進", () => {
   const { base, specs, stats } = run(tags(), { closeness: 1 });
   assertEquals(specs[0], base[0]);
-  assertEquals(specs[1], base[1]);
-  assertEquals(base[1].task, "帶張力");
-  assertEquals(directions(specs), ["分享感受", "自然接話", "輕微推進"]);
+  assertEquals(base.some((s) => s.task === "帶張力"), false);
+  assertEquals(base.map((s) => s.task), Array(5).fill("接住"));
+  // 今天同一個局面的第二張是帶張力。
+  assertEquals(
+    arrangeCards({ kind: "send" }, null, tags(), stage(), 3)[1].task,
+    "帶張力",
+  );
+  assertEquals(directions(specs), [
+    "分享感受",
+    "幽默調皮",
+    "自然接話",
+    "輕微推進",
+  ]);
   assertEquals(
     specs.find((s) => s.direction === "輕微推進")?.directionLight,
     true,
@@ -342,7 +355,7 @@ Deno.test("在表現好感：她問有沒有加分（B44，在問他）先輕鬆
   }
 });
 
-Deno.test("想多了解你、在開玩笑：先輕鬆自信；她在問他時先答；她虧他、帶張力已經在開玩笑時接著分享自己的感受", () => {
+Deno.test("想多了解你：先輕鬆自信，她在問他時先答；在開玩笑（她虧他）：先幽默調皮、再輕鬆自信", () => {
   for (const id of [[], ["B29"], ["B45"]]) {
     const { specs, need } = run(
       tags({ herMove: "問他的事", matchedEntries: id }),
@@ -358,7 +371,8 @@ Deno.test("想多了解你、在開玩笑：先輕鬆自信；她在問他時先
   }
   const tease = run(tags({ herMove: "調侃" }), { closeness: 1 });
   assertEquals(tease.need, "在開玩笑");
-  assertEquals(directions(tease.specs).slice(0, 2), ["輕鬆自信", "分享感受"]);
+  assertEquals(tease.specs.some((s) => s.task === "帶張力"), false);
+  assertEquals(directions(tease.specs).slice(0, 2), ["幽默調皮", "輕鬆自信"]);
   // 她沒在問他：不加先答。
   assertEquals(
     tease.specs.some((s) => s.directionAnswerFirst === true),
@@ -374,7 +388,7 @@ Deno.test("想一起做事：自然接話排第一；有推進那張就不排輕
   assertEquals(directions(specs).includes("輕微推進"), false);
 });
 
-Deno.test("心情差、回得比較短、深夜、煞車、非綠燈、大笑收尾：照今天，不排五種接法；深夜、煞車、非綠燈、大笑收尾的先後跟今天一樣", () => {
+Deno.test("心情差、回得比較短、深夜、煞車、非綠燈：照今天，不排五種接法；深夜、煞車、非綠燈的先後跟今天一樣", () => {
   for (
     const t of [
       tags({ herMoodBad: true, herMove: "情緒" }),
@@ -385,11 +399,11 @@ Deno.test("心情差、回得比較短、深夜、煞車、非綠燈、大笑收
       tags({ herMove: "煞車" }),
       tags({ light: "yellow" }),
       tags({ light: "red" }),
-      tags({ herMove: "大笑收尾" }),
     ]
   ) {
     const v2 = run(t);
     assertEquals(directions(v2.specs).some(isWay), false, JSON.stringify(t));
+    assertEquals(v2.specs.some((s) => s.task === "帶張力"), false);
   }
   for (
     const t of [
@@ -397,13 +411,37 @@ Deno.test("心情差、回得比較短、深夜、煞車、非綠燈、大笑收
       tags({ herMove: "煞車" }),
       tags({ light: "yellow" }),
       tags({ light: "red" }),
-      tags({ herMove: "大笑收尾" }),
     ]
   ) {
     const v2 = run(t);
     const today = arrangeDirections(v2.base, t, null, stage(), HER);
     assertEquals(shape(v2.specs), shape(today.specs), JSON.stringify(t));
   }
+});
+
+Deno.test("大笑收尾（綠燈）：今天另外排一張帶張力讓他可以繼續玩；第二版不排帶張力，繼續玩的那張交給幽默調皮，其他照今天的先後", () => {
+  const t = tags({ herMove: "大笑收尾" });
+  const today = arrangeCards({ kind: "send" }, null, t, stage(), 3);
+  assertEquals(today.map((s) => s.task).slice(0, 2), ["收", "帶張力"]);
+  const v2 = run(t);
+  assertEquals(v2.base.map((s) => s.task), [
+    "收",
+    "接住",
+    "接住",
+    "接住",
+    "接住",
+  ]);
+  // 收、第一張接住不掛方向；接著先是幽默調皮，後面照今天（回她另一句…）。
+  assertEquals(shape(v2.specs).slice(0, 3), [
+    "收:-",
+    "接住:-",
+    "接住:幽默調皮",
+  ]);
+  const rest = directions(v2.specs).slice(1);
+  assert(rest.length > 0);
+  assertEquals(rest.some(isWay), false, JSON.stringify(rest));
+  assertEquals(rest[0], "接另一則");
+  assertEquals(directions(v2.specs).filter((d) => d === "幽默調皮").length, 1);
 });
 
 Deno.test("她只傳了甜話、三張都短回：分成分享自己的感受、幽默調皮、輕微推進（今天是短短接一下、說他的、兩個人）", () => {
@@ -498,7 +536,7 @@ Deno.test("換地方、只有一張：不排（照今天）", () => {
 // ---------------------------------------------------------------------------
 // 接法句（Bruce 第 4.6 節：只講回應方向，不講技巧名稱、不放例句）
 
-Deno.test("接法句：不放技巧名稱與例句；哨兵換成五種接法與輕的輕微推進，今天的哨兵不變；先答、輕的、今天的問下去照舊", () => {
+Deno.test("接法句：不放技巧名稱與例句；哨兵換成五種接法、輕的輕微推進與第二版的兩個人，今天的哨兵不變；先答、輕的、今天的問下去照舊；第二版排到的兩個人換成有契機才連到我們的那一句", () => {
   const texts = [...Object.values(WAY_TEXT), WAY_LIGHT_PUSH_TEXT];
   for (const text of texts) {
     for (
@@ -519,9 +557,31 @@ Deno.test("接法句：不放技巧名稱與例句；哨兵換成五種接法與
     assert(DIRECTION_V2_WRITER_SENTINELS.includes(text), text);
     assertEquals(DIRECTION_WRITER_SENTINELS.includes(text), false, text);
   }
-  assertEquals(DIRECTION_V2_WRITER_SENTINELS.length, texts.length);
+  assert(DIRECTION_V2_WRITER_SENTINELS.includes(TWO_PEOPLE_GROUNDED_TEXT));
+  assertEquals(DIRECTION_V2_WRITER_SENTINELS.length, texts.length + 1);
   // 今天的走向哨兵：7 句方向句、先答再問、重複加註，共 9 句。
   assertEquals(DIRECTION_WRITER_SENTINELS.length, 9);
+  // 兩個人：今天的走向照舊；第二版排到的（directionGrounded）換成 11/13 的那一句，不憑空造場景。
+  assertEquals(
+    directionText({ direction: "兩個人" }),
+    DIRECTION_TEXT.兩個人,
+  );
+  assertEquals(
+    directionText({ direction: "兩個人", directionGrounded: true }),
+    TWO_PEOPLE_GROUNDED_TEXT,
+  );
+  for (
+    const part of [
+      "她的話裡本來就有可以一起做的事，才輕輕連到「我們」，一句帶過",
+      "不憑空造場景",
+    ]
+  ) {
+    assert(TWO_PEOPLE_GROUNDED_TEXT.includes(part), part);
+  }
+  assertEquals(TWO_PEOPLE_GROUNDED_TEXT.includes("好笑的畫面"), false);
+  // 幽默調皮帶著帶張力那張原本的界線（第二版不另外出帶張力）。
+  assert(WAY_TEXT.幽默調皮.includes("笑點到了就停"));
+  assert(WAY_TEXT.幽默調皮.includes("虧她做的事，不虧她這個人"));
   assertEquals(
     directionText({ direction: "輕微推進", directionLight: true }),
     WAY_LIGHT_PUSH_TEXT,
@@ -583,7 +643,7 @@ Deno.test("planTurn：只開走向跟今天一樣；再開第二版才換成五�
   assertEquals(v2.push, today.push);
 });
 
-Deno.test("planTurn 寫卡瘦身開著：第二版也開時寫卡看不到 B44（加分是玩笑，條目的例句要他說「這點我很欣賞」），說明的條目照舊；只開走向時 B44 照舊給寫卡", () => {
+Deno.test("planTurn 寫卡瘦身開著：第二版也照 10/27 的決定把 B44 留給寫卡（11/13 直接改掉 B44 的寫法，不再另外藏）；條目照給進來的那一份", () => {
   const turns = toTurns([
     { isFromMe: true, content: "那家牛肉麵你一定要去吃" },
     { isFromMe: false, content: "我今天真的去吃了 超好吃" },
@@ -606,16 +666,10 @@ Deno.test("planTurn 寫卡瘦身開著：第二版也開時寫卡看不到 B44�
     writerTrim: true,
   });
   assert(ids(today.writerEntries).includes("B44"));
-  assertEquals(ids(v2.writerEntries).includes("B44"), false);
+  assert(ids(v2.writerEntries).includes("B44"));
   assert(ids(v2.writerEntries).includes("B04"));
-  assert(ids(v2.entries).includes("B44"));
+  assertEquals(v2.writerEntries, today.writerEntries);
   assertEquals(v2.entries, today.entries);
-  // 第二版沒開時（只開寫卡瘦身）也照舊。
-  const trimOnly = planTurn(turns, t, NO_SAFETY_HITS, undefined, two, {
-    writerTrim: true,
-    directionsV2: true,
-  });
-  assert(ids(trimOnly.writerEntries).includes("B44"));
 });
 
 // ---------------------------------------------------------------------------
@@ -657,7 +711,7 @@ Deno.test("先像正常人聊天：多讀懂她為什麼說這句（照 Bruce �
   assert(POSTURE_V2_WRITER_SENTINELS.includes(NATURAL_INVITE_LINE.slice(4)));
 });
 
-Deno.test("約她的那張：第二版開時寫卡看到的具體邀約換成先給答案、再帶一句一起去或大概的時間；說明書原文與沒開時一字不差", () => {
+Deno.test("約她的那張：第二版開時寫卡看到的具體邀約換成先給答案、再帶一句一起去或大概的時間，A5 另外不帶「帶張力」那一條與底下的手法；說明書原文與沒開時一字不差", () => {
   const original = GUIDE_V3_SECTIONS.A5.split("\n").find((l) =>
     l.startsWith("  - 具體邀約：")
   )!;
@@ -688,7 +742,20 @@ Deno.test("約她的那張：第二版開時寫卡看到的具體邀約換成先
       directionsV2: true,
     });
     assert(off.A5.includes(original), JSON.stringify(options));
-    assertEquals(on.A5, off.A5.replace(original, NATURAL_INVITE_LINE));
+    // 帶張力那一條到下一條（推進）之前的幾行都拿掉，其他照舊。
+    const lines = off.A5.replace(original, NATURAL_INVITE_LINE).split("\n");
+    const from = lines.findIndex((l) => l.startsWith("- **帶張力**："));
+    const to = lines.findIndex((l) => l.startsWith("- **推進**："));
+    assert(from > 0 && to > from, JSON.stringify(options));
+    assert(lines.slice(from + 1, to).every((l) => l.startsWith("  - ")));
+    assertEquals(
+      on.A5,
+      [...lines.slice(0, from), ...lines.slice(to)].join("\n"),
+    );
+    for (const gone of ["**帶張力**", "手法輪流用", "力道看她"]) {
+      assert(off.A5.includes(gone), gone);
+      assertEquals(on.A5.includes(gone), false, gone);
+    }
     assertEquals(on.A6, off.A6);
   }
 });

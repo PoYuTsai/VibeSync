@@ -17,7 +17,6 @@ import {
   type CardSpec,
   decidePush,
   decideReply,
-  DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS,
   herPerfunctoryStreak,
   judgmentFor,
   PERFUNCTORY_HOLD_REASON,
@@ -225,8 +224,18 @@ export function planTurn(
   const worthyLineCount = directing
     ? answerableLineCount(directing.worthyLines, latestHerMessages(turns))
     : undefined;
+  // 走向第二版（走向也開著才算）：不排帶張力、標到 B29 不留空格（rules.ts arrangeCards）。
+  const v2 = options.directions === true && options.directionsV2 === true &&
+    twoStage !== undefined;
   const baseSpecs = withAnswers(
-    arrangeCards(reply, push, tags, twoStage, worthyLineCount),
+    arrangeCards(
+      reply,
+      push,
+      tags,
+      twoStage,
+      worthyLineCount,
+      v2 ? { directionsV2: true } : {},
+    ),
     turns,
     twoStage,
     // 只在照常出卡時排：婉拒收尾那一張要回她的婉拒；詐騙換地方的三張固定排法不動。
@@ -256,18 +265,10 @@ export function planTurn(
     ? praiseStyle(twoStage, options.lightShortPraise === true)
     : undefined;
   const praise = praiseValue ? { praise: praiseValue } : {};
-  // 寫卡瘦身：沒開時計畫一個 key 都不多（trace 與既有雜湊不變）。走向第二版也開時，寫卡另外看不到 B44（第 5 輪：加分是玩笑；
-  // rules.ts DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS）。
+  // 寫卡瘦身：沒開時計畫一個 key 都不多（trace 與既有雜湊不變）。走向第二版開時 entries 是說明書 v3.7 的那一份
+  //（stream_flow.ts 給；B44 的寫法已經改掉，所以照 10/27 的決定留給寫卡）。
   const writerEntries = options.writerTrim === true
-    ? {
-      writerEntries: pickWriterEntries(
-        tags.matchedEntries,
-        entries,
-        options.directions === true && options.directionsV2 === true
-          ? DIRECTIONS_V2_WRITER_HIDDEN_ENTRY_IDS
-          : [],
-      ),
-    }
+    ? { writerEntries: pickWriterEntries(tags.matchedEntries, entries) }
     : {};
   // 短版只放在一張卡、接在她最想聽的那則後面（第 3 輪真跑：只寫在稱讚那段時，寫出來還是一般的回法）。
   const specs = praiseValue === "light_short"

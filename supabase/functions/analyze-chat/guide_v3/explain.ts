@@ -17,6 +17,7 @@ import {
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../../_shared/prompt_leak_guard.ts";
 import type { GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
+import { GUIDE_V37_GENERAL_HEADER } from "./guide_v37.ts";
 import { vetCoachText } from "./finalize.ts";
 import type { LIGHTS, ReadTags } from "./read_tags.ts";
 import type { CardSpec, HisMethod, PraiseStyle, Task } from "./rules.ts";
@@ -24,6 +25,7 @@ import { cardTaskText } from "./prompts.ts";
 import {
   applyLineEdits,
   HAPPY_SHARE_TASK,
+  HAPPY_SHARE_TASK_V37,
   NATURAL_INVITE_A5_EDITS,
   praiseSection,
   specAnswerParts,
@@ -120,7 +122,7 @@ export const EXPLAIN_SENTINELS: readonly string[] = [
   "也不替它們找理由",
 ];
 
-/// A5 以粗體小標分段（任務、「有他」做法、口吻、她丟來的球、曖昧、每張卡都要做到）。
+/// A5 以粗體小標分段（任務、「有他」做法、口吻、她丟來的球、曖昧、每張卡都要做到；說明書 v3.7 最後一段叫「寫的時候注意」）。
 export function a5Blocks(
   a5: string = GUIDE_V3_SECTIONS.A5,
 ): ReadonlyMap<string, string> {
@@ -141,6 +143,16 @@ export function a5Blocks(
 /// 不分卡都用得到的 A5 段落（放系統提示詞，可以快取）；任務與「有他」做法放使用者訊息，
 /// 只帶這一輪的卡用到的。
 const EXPLAIN_A5_BLOCKS = ["她丟來的球，接法和理由", "曖昧", "每張卡都要做到"];
+
+/// 走向第二版開時 stream_flow.ts 給的是說明書 v3.7（guide_v37.ts）：最後那一段的小標改了名字，照新的名字找。
+function explainA5Blocks(blocks: ReadonlyMap<string, string>): string[] {
+  return EXPLAIN_A5_BLOCKS.map((name) =>
+    name === "每張卡都要做到" && !blocks.has(name) &&
+      blocks.has(GUIDE_V37_GENERAL_HEADER)
+      ? GUIDE_V37_GENERAL_HEADER
+      : name
+  );
+}
 
 function requiredBlock(
   blocks: ReadonlyMap<string, string>,
@@ -172,7 +184,7 @@ export function explainSystemPrompt(
     sections.A1,
     [
       "### A5 寫句子（節錄）",
-      ...EXPLAIN_A5_BLOCKS.map((name) => requiredBlock(blocks, name)),
+      ...explainA5Blocks(blocks).map((name) => requiredBlock(blocks, name)),
     ].join("\n\n"),
     sections.A6,
     EXPLAIN_FORMAT,
@@ -227,6 +239,9 @@ export function explainUserPrompt(args: {
   /// 走向第二版開著（不論這輪有沒有排方向）：推進那一條的「具體邀約」改用寫卡看到的那一行（two_stage_prompts.ts
   /// NATURAL_INVITE_LINE），說明不會把卡片沒做的「把安排攬下來」講成道理。沒給跟今天一字不差。
   readonly naturalInvite?: boolean;
+  /// 走向第二版（2026-11-13 的那一批）：稱讚那一段跟寫卡一樣不帶例句、她開心分享那張的任務字用 HAPPY_SHARE_TASK_V37
+  ///（two_stage_prompts.ts）。沒給跟今天一字不差。
+  readonly guideV37?: boolean;
 }): string {
   const a5 = args.a5 ?? GUIDE_V3_SECTIONS.A5;
   const her = args.herLatest.length > 0
@@ -246,7 +261,9 @@ export function explainUserPrompt(args: {
   const cards = args.cards.map(({ slot, spec, messages }) => {
     const head = [
       `任務：${
-        spec.note === "happy_share" ? HAPPY_SHARE_TASK : cardTaskText(spec)
+        spec.note === "happy_share"
+          ? args.guideV37 === true ? HAPPY_SHARE_TASK_V37 : HAPPY_SHARE_TASK
+          : cardTaskText(spec)
       }`,
       `${TWO_STAGE_METHOD_LABEL}：${spec.method}`,
       ...specAnswerParts(spec, args.herLatest),
@@ -297,7 +314,11 @@ export function explainUserPrompt(args: {
         ]
         : []),
     ].join("\n"),
-    ...(args.praise ? [praiseSection(args.praise)] : []),
+    ...(args.praise
+      ? [
+        praiseSection(args.praise, { noExample: args.guideV37 === true }),
+      ]
+      : []),
     `## 她最新這一輪\n${her}`,
     `## 這一輪的情境做法\n${entries}`,
     `## 寫好的卡（一共 ${args.cards.length} 張）\n\n${cards.join("\n\n")}`,

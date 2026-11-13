@@ -1,0 +1,446 @@
+// 說明書 v3.7 的改法（guide_v37.ts；Bruce 2026-11-13 回對齊九題，PR #121 issuecomment-6840742555 第 1、6、7 題）：改出來的字逐字
+// 鎖住、線上的 v3.6 沒被動到；第二版開時寫卡與說明都看這一份；輸出格式範例只留一格；五種接法的規格寫「接法」；標到 B29 不留
+// 空格。排卡不排帶張力與兩個人的新句子在 card_directions_v2_test.ts，從正式入口走的在 card_directions_v2_handler_test.ts。
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
+import { GUIDE_V3_ENTRIES } from "./entries.ts";
+import { a5Bullet, explainSystemPrompt, explainUserPrompt } from "./explain.ts";
+import { GUIDE_V3_SECTION_IDS, GUIDE_V3_SECTIONS } from "./guide_text.ts";
+import {
+  GUIDE_V37_A5_EDITS,
+  GUIDE_V37_ENTRIES,
+  GUIDE_V37_ENTRY_WRITING,
+  GUIDE_V37_GENERAL_HEADER,
+  GUIDE_V37_SECTIONS,
+  guideV37Entries,
+  guideV37Sections,
+} from "./guide_v37.ts";
+import { WRITE_OUTPUT_FORMAT } from "./prompts.ts";
+import type { ReadTags, TwoStageTags } from "./read_tags.ts";
+import { arrangeCards, type CardSpec } from "./rules.ts";
+import {
+  cardSpecLineTwoStage,
+  HAPPY_SHARE_TASK,
+  HAPPY_SHARE_TASK_V37,
+  LIGHT_PRAISE_TEXT_NO_EXAMPLE,
+  PRAISE_TEXT,
+  praiseSection,
+  twoStageWriterSections,
+  WRITE_OUTPUT_FORMAT_ONE_THING,
+  writeSystemPromptTwoStage,
+} from "./two_stage_prompts.ts";
+import { WAY_TEXT } from "./card_directions.ts";
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/// 五處改完的整行（Bruce 第 6 題第 3、4、5 條與第 1 題）。
+const NEW_A5_LINES = [
+  "- **接住**：先接受她給的話題和設定；接住就夠，有真的反應再加，不硬加。認真問的直接答；被問意見先表態，再尊重她決定，只反問會讓她覺得他沒想法。",
+  "**寫的時候注意**",
+  "- 一則一個重點，說完就停，不補多餘的尾巴。一件事盡量只回一則；她講了不同的事才分開回，一則回一件，總量還是跟她相當。",
+  "- 講他自己時（卡片允許的話），說狀態加感受，不寫成行程報告。她的話裡本來就有可以一起做的事，才輕輕連到「我們」，一句帶過；不憑空造兩人的場景。",
+  "- 讓她也投入：跟當下話題自然吻合時，才丟一個她會想回應的小觀點，不是每張都要；是邀她參與，不是考她。適時帶回她前面講過的事。她自己多說、解釋自己時一定要接住；她給了沒得到回應，下次就不給了。",
+];
+
+/// 改掉之後不該再出現在 A5 的舊句子。
+const OLD_A5_PARTS = [
+  "再往上加他的反應或看法",
+  "**每張卡都要做到**",
+  "也可以拆成 2–3 則短訊息",
+  "聊開後可以把兩人放進同一個好笑的場景",
+  "小挑戰",
+];
+
+Deno.test("說明書 v3.7：A 段只有 A5 的五行不同、逐字鎖住；線上的 v3.6 原文一個字都沒動", async () => {
+  for (const id of GUIDE_V3_SECTION_IDS) {
+    if (id !== "A5") {
+      assertEquals(GUIDE_V37_SECTIONS[id], GUIDE_V3_SECTIONS[id]);
+    }
+  }
+  const before = GUIDE_V3_SECTIONS.A5.split("\n");
+  const after = GUIDE_V37_SECTIONS.A5.split("\n");
+  assertEquals(after.length, before.length);
+  assertEquals(after.filter((line, i) => line !== before[i]), NEW_A5_LINES);
+  assertEquals(GUIDE_V37_A5_EDITS.length, NEW_A5_LINES.length);
+  for (const part of OLD_A5_PARTS) {
+    assert(GUIDE_V3_SECTIONS.A5.includes(part), part);
+    assertEquals(GUIDE_V37_SECTIONS.A5.includes(part), false, part);
+  }
+  assertEquals(GUIDE_V37_GENERAL_HEADER, "寫的時候注意");
+  const joined = GUIDE_V3_SECTION_IDS.map((id) => GUIDE_V37_SECTIONS[id]).join(
+    "\n\n",
+  );
+  assertEquals(joined.length, 5274);
+  assertEquals(
+    await sha256Hex(joined),
+    "c2191c268ee878d74cdaac5a173ef0fa954450f0114ed51fe74ee2d7d5099af7",
+  );
+  // v3.5 的規則照舊：A 段每次都送給模型，不出現「加分」（Bruce 10/17）。
+  for (const id of GUIDE_V3_SECTION_IDS) {
+    assertEquals(GUIDE_V37_SECTIONS[id].includes("加分"), false, id);
+  }
+  // 原文沒被動到（guide_text_test.ts 另外鎖 sha256）；重算一次得到同一份。
+  assertEquals(guideV37Sections(), GUIDE_V37_SECTIONS);
+  assert(GUIDE_V3_SECTIONS.A5.includes("**每張卡都要做到**"));
+});
+
+Deno.test("說明書 v3.7：B 段只有 B04、B29、B44 的寫法不同，觸發、編號、啟用都照舊；新寫法逐字鎖住，舊的例句與留空格都不在", async () => {
+  assertEquals(GUIDE_V37_ENTRIES.length, GUIDE_V3_ENTRIES.length);
+  const changed: string[] = [];
+  GUIDE_V37_ENTRIES.forEach((entry, i) => {
+    const original = GUIDE_V3_ENTRIES[i];
+    assertEquals(entry.id, original.id);
+    assertEquals(entry.trigger, original.trigger, entry.id);
+    assertEquals(entry.enabled, original.enabled, entry.id);
+    if (entry.writing !== original.writing) changed.push(entry.id);
+  });
+  assertEquals(changed, ["B04", "B29", "B44"]);
+  assertEquals(Object.keys(GUIDE_V37_ENTRY_WRITING).sort(), changed);
+  const writing = (id: string) =>
+    GUIDE_V37_ENTRIES.find((e) => e.id === id)!.writing;
+  assertEquals(
+    writing("B04"),
+    "好訊號；大方接受、不推辭，不用說出「收下」；可以自然把同樣的感受回給她。簡短自信就夠，不接著撩",
+  );
+  assertEquals(
+    writing("B29"),
+    "給一句真實又輕鬆的答案，留一個她好接的點；不訴苦、不數落前任、不自貶。他沒說過原因時，用「還沒遇到適合的」這類誰都能說的回答，不留空格，也不編具體原因",
+  );
+  assertEquals(
+    writing("B44"),
+    "她問有沒有加分，多半是開玩笑或撒嬌，順著玩就好；不給評分理由，不說「我很欣賞」",
+  );
+  for (
+    const gone of [
+      "短短收下",
+      "不急著回誇",
+      "不收下再撩",
+      "他沒說過原因就留空格",
+      "有啊，願意踩雷這點我很欣賞",
+      "給一個具體、有根據的欣賞",
+    ]
+  ) {
+    assert(GUIDE_V3_ENTRIES.some((e) => e.writing.includes(gone)), gone);
+    assertEquals(
+      GUIDE_V37_ENTRIES.some((e) => e.writing.includes(gone)),
+      false,
+      gone,
+    );
+  }
+  const canonical = GUIDE_V37_ENTRIES.map((e) =>
+    [e.id, e.trigger, e.writing, String(e.enabled)].join("\t")
+  ).join("\n");
+  assertEquals(
+    await sha256Hex(canonical),
+    "6247c9b32062e7175c0b723a9f426c2337df7f1b39d20a70e0db605842e3946d",
+  );
+  // 要改的條目不在給進來的那一份裡就丟錯，不會悄悄沒改。
+  assertThrows(() =>
+    guideV37Entries(GUIDE_V3_ENTRIES.filter((e) => e.id !== "B29"))
+  );
+});
+
+Deno.test("寫卡：說明書 v3.7 之上照舊套兩段式、帶張力改寫法、寫卡瘦身的改法都對得上；第二版看得到五處新句子、看不到帶張力那一條", () => {
+  for (
+    const options of [
+      {},
+      { tensionStyle: true },
+      { writerTrim: true },
+      { tensionStyle: true, writerTrim: true },
+    ]
+  ) {
+    // 第二版沒開時就算拿 v3.7 來組也不會丟錯（改法的每一行都還對得上）。
+    twoStageWriterSections(GUIDE_V37_SECTIONS, options);
+    const v2 = twoStageWriterSections(GUIDE_V37_SECTIONS, {
+      ...options,
+      directionsV2: true,
+    });
+    for (const line of NEW_A5_LINES.slice(0, 4)) {
+      assert(v2.A5.split("\n").includes(line), line);
+    }
+    for (const part of [...OLD_A5_PARTS, "**帶張力**", "手法輪流用"]) {
+      assertEquals(v2.A5.includes(part), false, part);
+    }
+    // 寫卡瘦身照舊拿掉「讓她也投入」那一行裡的一句；沒開時那一句還在。
+    const invest = v2.A5.split("\n").find((l) =>
+      l.startsWith("- 讓她也投入：")
+    )!;
+    assert(
+      invest.includes(
+        "跟當下話題自然吻合時，才丟一個她會想回應的小觀點，不是每張都要；",
+      ),
+    );
+    assertEquals(
+      invest.includes("她自己多說、解釋自己時一定要接住"),
+      options.writerTrim !== true,
+      JSON.stringify(options),
+    );
+    // 任務只剩接住、共鳴、推進、收。
+    assertEquals(
+      v2.A5.split("\n").filter((l) => /^- \*\*.+\*\*：/.test(l)).slice(0, 4)
+        .map((l) => l.slice(4, 6)),
+      ["接住", "共鳴", "推進", "收*"],
+    );
+  }
+});
+
+Deno.test("輸出格式：第二版範例只留一格、則數那一行換成一件事盡量只回一則，沒有上限；其他行與沒開時的那一份一字不差", () => {
+  const before = WRITE_OUTPUT_FORMAT.split("\n");
+  const after = WRITE_OUTPUT_FORMAT_ONE_THING.split("\n");
+  assertEquals(after.length, before.length);
+  assertEquals(after.filter((line, i) => line !== before[i]), [
+    '{"card": <卡片編號>, "messages": ["<訊息>"], "hasInventedDetail": <true 或 false>}',
+    "- messages：一件事盡量只回一則；她講了不同的事才分開回，一則回一件。需要他填的地方用「＿＿」。",
+  ]);
+  for (const gone of ["第 1 則", "第 2 則", "可省略", "1–3 則"]) {
+    assert(WRITE_OUTPUT_FORMAT.includes(gone), gone);
+    assertEquals(WRITE_OUTPUT_FORMAT_ONE_THING.includes(gone), false, gone);
+  }
+  const today = writeSystemPromptTwoStage();
+  const v2 = writeSystemPromptTwoStage(
+    GUIDE_V37_SECTIONS,
+    undefined,
+    undefined,
+    {
+      directionsV2: true,
+    },
+  );
+  assert(today.includes(WRITE_OUTPUT_FORMAT));
+  assertEquals(today.includes(WRITE_OUTPUT_FORMAT_ONE_THING), false);
+  assert(v2.includes(WRITE_OUTPUT_FORMAT_ONE_THING));
+  assertEquals(v2.includes(WRITE_OUTPUT_FORMAT), false);
+});
+
+function tags(overrides: Partial<ReadTags> = {}): ReadTags {
+  return {
+    light: "green",
+    herMove: "生活",
+    herMoodBad: false,
+    drunkOrLateNight: false,
+    inviteReadiness: "沒機會",
+    cancelHasAlternative: false,
+    retreating: false,
+    declinedOrBoundary: false,
+    explicitRejection: false,
+    blocked: false,
+    risk: false,
+    selfHarmSignal: false,
+    minorSignal: false,
+    needsHisFacts: false,
+    identityQuestion: false,
+    hisStatedFacts: [],
+    hasHisVoiceSample: true,
+    replyWillingness: "high",
+    worthyBallCount: 1,
+    herTurnsPerfunctory: [],
+    matchedEntries: [],
+    readForUser: "",
+    waitFor: "",
+    ...overrides,
+  } as ReadTags;
+}
+
+const TWO_STAGE: TwoStageTags = {
+  establishedCouple: false,
+  herAffection: false,
+  herHappyShare: false,
+  worthyLines: [{ line: 1, label: "問他", kind: "問他" }],
+};
+
+Deno.test("排卡：第二版不排帶張力，張數不變、原本那張改排接住；沒給第二版照舊", () => {
+  for (
+    const t of [
+      tags(),
+      tags({ worthyBallCount: 2 }),
+      tags({ herMove: "調侃" }),
+      tags({ herMove: "大笑收尾" }),
+      tags({ herMove: "開窗" }),
+    ]
+  ) {
+    const today = arrangeCards({ kind: "send" }, null, t, TWO_STAGE);
+    const v2 = arrangeCards({ kind: "send" }, null, t, TWO_STAGE, undefined, {
+      directionsV2: true,
+    });
+    const label = JSON.stringify([t.herMove, t.worthyBallCount]);
+    assert(today.some((s) => s.task === "帶張力"), label);
+    assertEquals(v2.some((s) => s.task === "帶張力"), false, label);
+    assertEquals(
+      v2.map((s) => s.task),
+      today.map((s) => s.task === "帶張力" ? "接住" : s.task),
+      label,
+    );
+    // 沒給、給空的都跟今天一樣。
+    assertEquals(
+      arrangeCards({ kind: "send" }, null, t, TWO_STAGE, undefined, {}),
+      today,
+    );
+  }
+});
+
+Deno.test("排卡：第二版標到 B29（你為什麼單身）時不排留空格、也不排照樣寫＋標示；他說過的事照舊可以用；沒標到 B29 的身分題照舊留空格；今天的排法不變", () => {
+  const whySingle = tags({
+    herMove: "問他的事",
+    identityQuestion: true,
+    needsHisFacts: true,
+    matchedEntries: ["B29"],
+  });
+  const methods = (specs: readonly CardSpec[]) => specs.map((s) => s.method);
+  const v2 = (t: ReadTags) =>
+    arrangeCards({ kind: "send" }, null, t, TWO_STAGE, undefined, {
+      directionsV2: true,
+    });
+  const today = arrangeCards({ kind: "send" }, null, whySingle, TWO_STAGE);
+  assert(methods(today).includes("留空格"));
+  assertEquals(methods(v2(whySingle)), Array(today.length).fill("只用反應"));
+  // 他在對話裡講過自己的事：第一張照舊用他說過的，其他不留空格。
+  const withFacts = { ...whySingle, hisStatedFacts: ["常被叫去當伴郎"] };
+  assertEquals(methods(v2(withFacts))[0], "用他說過的");
+  assertEquals(methods(v2(withFacts)).includes("留空格"), false);
+  // 不是身分題、但需要他的事：今天會排一張留空格或照樣寫＋標示，第二版標到 B29 時都改成只用反應。
+  const needsFacts = tags({ needsHisFacts: true, matchedEntries: ["B29"] });
+  const loose = methods(
+    arrangeCards({ kind: "send" }, null, needsFacts, TWO_STAGE),
+  );
+  assert(loose.includes("留空格") || loose.includes("照樣寫＋標示"));
+  assertEquals(
+    methods(v2(needsFacts)).every((m) => m === "只用反應"),
+    true,
+  );
+  // 沒標到 B29 的身分題（問工作、年紀）：第二版照舊留空格。
+  const job = { ...whySingle, matchedEntries: [] };
+  assert(methods(v2(job)).includes("留空格"));
+  assertEquals(
+    methods(v2(job)),
+    methods(arrangeCards({ kind: "send" }, null, job, TWO_STAGE)),
+  );
+});
+
+Deno.test("卡片規格：五種接法寫「接法」（這一則怎麼接，不是第二步）；今天的走向照舊寫「接下來」", () => {
+  const base: CardSpec = {
+    task: "接住",
+    method: "只用反應",
+    voice: "預設",
+    questionBudget: 0,
+    push: null,
+    angle: 0,
+    answer: { main: { line: 1, with: [] } },
+  };
+  const her = ["那我有加分嗎"];
+  const way = cardSpecLineTwoStage({ ...base, direction: "幽默調皮" }, 2, her);
+  assertEquals(
+    way,
+    `2. 任務：接住｜這張接：她的「那我有加分嗎」｜接法：${WAY_TEXT.幽默調皮}｜他的事怎麼寫：只用反應｜口吻：預設｜不問問題`,
+  );
+  assertEquals(way.includes("接下來"), false);
+  const first = cardSpecLineTwoStage(
+    { ...base, direction: "輕鬆自信", directionAnswerFirst: true },
+    2,
+    her,
+  );
+  assert(
+    first.includes(`｜接法：先回答她問的，再${WAY_TEXT.輕鬆自信}｜`),
+    first,
+  );
+  const legacy = cardSpecLineTwoStage({ ...base, direction: "停在這" }, 3, her);
+  assert(legacy.includes("｜接下來：短短一兩句就好"), legacy);
+  assertEquals(legacy.includes("接法："), false);
+});
+
+Deno.test("說明：拿說明書 v3.7 時節錄照新的小標找、接住那一條是新的；拿原文時照舊", () => {
+  const today = explainSystemPrompt();
+  const v2 = explainSystemPrompt(GUIDE_V37_SECTIONS, undefined, {
+    directionsV2: true,
+  });
+  assert(today.includes("**每張卡都要做到**"));
+  assertEquals(today.includes(`**${GUIDE_V37_GENERAL_HEADER}**`), false);
+  assert(v2.includes(`**${GUIDE_V37_GENERAL_HEADER}**`));
+  assertEquals(v2.includes("**每張卡都要做到**"), false);
+  assert(v2.includes(NEW_A5_LINES[2]));
+  assert(v2.includes(NEW_A5_LINES[3]));
+  // 說明看的是原文那一行（寫卡瘦身只動寫卡）：新句子在，後面那一句照留。
+  assert(v2.includes(NEW_A5_LINES[4]));
+  assertEquals(a5Bullet("接住", GUIDE_V37_SECTIONS.A5), NEW_A5_LINES[0]);
+  const user = explainUserPrompt({
+    a5: GUIDE_V37_SECTIONS.A5,
+    tags: { light: "green", herMove: "生活", readForUser: "" },
+    herLatest: ["那我有加分嗎"],
+    entries: GUIDE_V37_ENTRIES.filter((e) => e.id === "B44"),
+    cards: [{
+      slot: 1,
+      spec: {
+        task: "接住",
+        method: "只用反應",
+        voice: "預設",
+        questionBudget: 0,
+        push: null,
+        angle: 0,
+      },
+      messages: ["有啊哈哈"],
+    }],
+  });
+  assert(user.includes(NEW_A5_LINES[0]), user);
+  assert(user.includes(GUIDE_V37_ENTRY_WRITING.B44), user);
+  assertEquals(user.includes("這點我很欣賞」；"), false);
+});
+
+Deno.test("稱讚那一段：第二版的輕輕誇不帶例句（提示詞裡會影響語氣的範例移到規格），形狀照舊；直接誇本來就沒有例句；沒給照舊", () => {
+  assert(PRAISE_TEXT.light.includes("「美啊 已戀愛。哈哈哈哈 不錯啦」"));
+  assertEquals(
+    LIGHT_PRAISE_TEXT_NO_EXAMPLE,
+    "她傳自拍、問他好不好看或討稱讚時：輕輕誇一句、不用給太多，帶點玩笑、留一點讓她猜。",
+  );
+  for (const style of ["light", "light_short"] as const) {
+    assertEquals(praiseSection(style), `## 稱讚\n${PRAISE_TEXT[style]}`);
+    assertEquals(
+      praiseSection(style, { noExample: true }),
+      `## 稱讚\n${LIGHT_PRAISE_TEXT_NO_EXAMPLE}`,
+    );
+  }
+  assertEquals(
+    praiseSection("direct", { noExample: true }),
+    praiseSection("direct"),
+  );
+  assertEquals(PRAISE_TEXT.direct.includes("「"), false);
+});
+
+Deno.test("我們自己寫的兩句來源也改掉：她開心分享那張第二版不再要它「說那件事好在哪」（寫卡與說明同一句）；自然接話改成有想知道的才問，不再寫「她一句就能回的小問題」", () => {
+  assert(HAPPY_SHARE_TASK.includes("說那件事好在哪"));
+  assertEquals(
+    HAPPY_SHARE_TASK_V37,
+    "共鳴（她在分享開心或得意的事：跟她一起為那件事高興）",
+  );
+  const happy: CardSpec = {
+    task: "共鳴",
+    method: "只用反應",
+    voice: "預設",
+    questionBudget: 1,
+    push: null,
+    angle: 0,
+    note: "happy_share",
+  };
+  const today = cardSpecLineTwoStage(happy, 2, []);
+  const v2 = cardSpecLineTwoStage(happy, 2, [], { guideV37: true });
+  assert(today.startsWith(`2. 任務：${HAPPY_SHARE_TASK}｜`), today);
+  assert(v2.startsWith(`2. 任務：${HAPPY_SHARE_TASK_V37}｜`), v2);
+  const explain = (guideV37: boolean) =>
+    explainUserPrompt({
+      ...(guideV37 ? { guideV37: true } : {}),
+      tags: { light: "green", herMove: "生活", readForUser: "" },
+      herLatest: ["我考過了"],
+      entries: [],
+      cards: [{ slot: 2, spec: happy, messages: ["太強了吧"] }],
+    });
+  assert(explain(false).includes(`任務：${HAPPY_SHARE_TASK}｜`));
+  assert(explain(true).includes(`任務：${HAPPY_SHARE_TASK_V37}｜`));
+  assertEquals(explain(true).includes("說那件事好在哪"), false);
+  assertEquals(
+    WAY_TEXT.自然接話,
+    "順著她提到的東西自然聊下去，有真的想知道的才問一句；不加梗、不繞彎",
+  );
+});
