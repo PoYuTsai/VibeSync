@@ -343,7 +343,7 @@ Deno.test("同一組已經有一張在做同一件事就讓開：推進或收在
   assertEquals(directions(couple.specs).slice(0, 2), ["分享感受", "幽默調皮"]);
 });
 
-Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（誇他、問他、虧他）時排；幽默調皮在她對自己的投入不好意思（B46）或認真問他時不排", () => {
+Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（誇他、問他、虧他）時排；幽默調皮在她對自己的投入不好意思（B46）時不排；她在表現好感、又沒問他時不排會追問的自然接話", () => {
   // 她只是在分享生活：不排輕鬆自信，其他四種照排。
   const share = run(tags(), { closeness: 2 });
   assertEquals(share.need, "在分享");
@@ -357,11 +357,34 @@ Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（
   // 她在約、在講一起做的事：也不排輕鬆自信。
   const plan = run(tags({ herMove: "開窗" }), { push: "具體邀約" });
   assertEquals(directions(plan.specs).includes("輕鬆自信"), false);
-  // 她對自己的投入不好意思（「我是不是講太多了」）：不排幽默調皮、也不排輕鬆自信；輕微推進只排輕的。
+  // 她對自己的投入不好意思、沒有問他（「我平常不太會跟網友聊這麼多」）：不排幽默調皮、輕鬆自信，也不排會把好感轉成
+  // 追問的自然接話；輕微推進只排輕的。剩兩種接法，加第一張共 3 張。
   const shy = run(tags({ matchedEntries: ["B46"] }));
   assertEquals(shy.need, "在表現好感");
-  assertEquals(directions(shy.specs), ["分享感受", "輕微推進", "自然接話"]);
-  assertEquals(shy.specs.length, 4);
+  assertEquals(directions(shy.specs), ["分享感受", "輕微推進"]);
+  assertEquals(shy.specs.length, 3);
+  // 同樣不好意思、但她在問他（「我是不是講太多了」）：自然接話照排（順著她講的內容聊下去）。
+  //（他講過自己的事，這組才有 5 張，排得到最後一種。）
+  const shyAsking = run(
+    tags({
+      herMove: "問他的事",
+      matchedEntries: ["B46"],
+      hisStatedFacts: ["最近常加班"],
+    }),
+    { two: stage(ASK_LINES) },
+  );
+  assertEquals(shyAsking.need, "在表現好感");
+  assertEquals(directions(shyAsking.specs), [
+    "分享感受",
+    "輕微推進",
+    "輕鬆自信",
+    "自然接話",
+  ]);
+  // 她撒嬌示愛、沒問他：一樣不排自然接話。
+  const affection = run(tags(), {
+    two: stage(THREE_LINES, { herAffection: true }),
+  });
+  assertEquals(directions(affection.specs).includes("自然接話"), false);
   // 她誇他、問有沒有加分：兩種都排。
   for (const id of ["B04", "B44"]) {
     const praised = directions(run(tags({ matchedEntries: [id] })).specs);
@@ -372,12 +395,11 @@ Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（
   const both = directions(run(tags({ matchedEntries: ["B04", "B46"] })).specs);
   assert(both.includes("輕鬆自信"));
   assertEquals(both.includes("幽默調皮"), false);
-  // 她問他的事、虧他：排輕鬆自信；認真問他時不排幽默調皮，一般的問題照排。
+  // 她問他的事、虧他：排輕鬆自信與幽默調皮（讀局面標成認真問時也一樣：同一句話那個標記不穩定，不拿來擋）。
   const serious = directions(
     run(tags({ herMove: "認真問" }), { two: stage(ASK_LINES) }).specs,
   );
-  assert(serious.includes("輕鬆自信"));
-  assertEquals(serious.includes("幽默調皮"), false);
+  assert(serious.includes("輕鬆自信") && serious.includes("幽默調皮"));
   const asking = directions(
     run(tags({ herMove: "問他的事" }), { two: stage(ASK_LINES) }).specs,
   );

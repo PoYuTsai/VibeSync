@@ -943,7 +943,9 @@ function allowedV2(
 ): boolean {
   switch (direction) {
     case "自然接話":
-      return true;
+      // 她在表現好感、又沒有問他什麼時不排：這一種會問一句，寫出來是把她的好感轉成追問（「那你通常會聊什麼？」；白話規格
+      // 第 2.6 節：先接住這份感受，不轉成追問）。她有問他（例如「那我有加分嗎」「我是不是講太多了」）時照排。
+      return ctx.need !== "在表現好感" || group.sheAsked;
     case "輕鬆自信":
       // 她在講他（誇他、問他、虧他）才排。她只是在分享、或對自己的投入不好意思時硬要他「有自信」，寫出來是自誇或擺姿態
       //（2026-11-13 開發組：「講啊 我聽得下去」「那我很榮幸變成例外啊」）。不適合就少一張，不硬湊（Bruce：技巧必要性）。
@@ -953,9 +955,9 @@ function allowedV2(
         JOKING_MOVES.includes(tags.herMove);
     case "幽默調皮":
       // 11/13 起第二版不排帶張力（rules.ts arrangeCards），hasTension 那一條留著只是防呆。她對自己的投入不好意思（B46，
-      // 例如「我是不是講太多了」）或認真問他時不排：這時候調侃她會變成「是有點多」、或在正經的回答後面硬接一個玩笑。
-      return !group.hasTension && !ctx.matched.has(SHY_ENTRY) &&
-        tags.herMove !== "認真問";
+      // 例如「我是不是講太多了」）時不排：這時候調侃她會變成「是有點多」。（試過連「認真問」也不排，但同一句「那我有加分嗎」
+      // 讀局面有時標試探、有時標認真問，會把該排的也擋掉，所以不看那個標記。）
+      return !group.hasTension && !ctx.matched.has(SHY_ENTRY);
     case "分享感受":
       return !group.hasHappyShare;
     case "輕微推進":

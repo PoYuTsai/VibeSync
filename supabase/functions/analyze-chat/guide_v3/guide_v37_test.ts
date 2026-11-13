@@ -106,7 +106,7 @@ Deno.test("說明書 v3.7：B 段只有 B04、B29、B44 的寫法不同，觸發
     GUIDE_V37_ENTRIES.find((e) => e.id === id)!.writing;
   assertEquals(
     writing("B04"),
-    "好訊號；大方接受、不推辭，不用說出「收下」；可以自然把同樣的感受回給她。簡短自信就夠，不接著撩",
+    "好訊號；不推辭、不解釋，順著她的話說下去；可以自然把同樣的感受回給她。簡短自信就夠，不接著撩",
   );
   assertEquals(
     writing("B29"),
@@ -116,6 +116,10 @@ Deno.test("說明書 v3.7：B 段只有 B04、B29、B44 的寫法不同，觸發
     writing("B44"),
     "她問有沒有加分，多半是開玩笑或撒嬌，順著玩就好；不給評分理由，不說「我很欣賞」",
   );
+  // B04 的新寫法不寫「接受」「收下」：條目寫了，卡片就會把接受說出口（開發組兩次都看到）。
+  for (const word of ["接受", "收下"]) {
+    assertEquals(writing("B04").includes(word), false, word);
+  }
   for (
     const gone of [
       "短短收下",
@@ -138,7 +142,7 @@ Deno.test("說明書 v3.7：B 段只有 B04、B29、B44 的寫法不同，觸發
   ).join("\n");
   assertEquals(
     await sha256Hex(canonical),
-    "6247c9b32062e7175c0b723a9f426c2337df7f1b39d20a70e0db605842e3946d",
+    "803a825c8fd01b365e1e61e986fcff20b1ef72baff7bafb87dc91a3e4e1288ff",
   );
   // 要改的條目不在給進來的那一份裡就丟錯，不會悄悄沒改。
   assertThrows(() =>
