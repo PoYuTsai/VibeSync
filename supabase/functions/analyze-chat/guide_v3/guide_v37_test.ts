@@ -31,6 +31,7 @@ import {
   cardSpecLineTwoStage,
   HAPPY_SHARE_TASK,
   LIGHT_PRAISE_TEXT_NO_EXAMPLE,
+  NATURAL_FIRST_V2_WRITER_RULES,
   POSTURE_V2_WRITER_RULES,
   PRAISE_TEXT,
   praiseSection,
@@ -568,7 +569,7 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   // 把接受說出口（「我就收著了」「我接受這個稱號」「很榮幸」）的來源：講他怎麼回，不寫接受、收下。
   assertEquals(
     WAY_TEXT.輕鬆自信,
-    "用輕鬆、理所當然的口氣回：她誇他或說他什麼，就當它是真的、順著說下去；不急著證明或解釋自己",
+    "用輕鬆、理所當然的口氣回，不急著證明或解釋自己。她誇他時，講那件事本來就會成、對那件事有把握，或把她一起誇進去，不單獨說自己厲害；她虧他、問他或給他標籤時，當它是真的、順著說下去",
   );
   for (
     const line of [
@@ -578,6 +579,16 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   ) {
     assert(POSTURE_V2_WRITER_RULES.split("\n").includes(line), line);
   }
+  assertEquals(
+    WAY_TEXT.分享感受,
+    "說他聽到她這句的真實感受，一句就好；不評論她、不分析她的心情",
+  );
+  // 種子那張的任務字是「推進（種子）」：先像正常人那一段的例外要寫「推進」，它才敢帶到以後。
+  assert(
+    NATURAL_FIRST_V2_WRITER_RULES.includes(
+      "- 她沒說要一起去時，除了任務是推進的那張，不預設你們會一起去，也不替她決定要點什麼、什麼時候去。",
+    ),
+  );
   for (const word of ["接受", "收下", "接下來玩", "得意"]) {
     assertEquals(POSTURE_V2_WRITER_RULES.includes(word), false, word);
     assertEquals(
