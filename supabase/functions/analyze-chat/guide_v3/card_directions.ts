@@ -116,10 +116,14 @@ export const WAY_TEXT: Readonly<Record<Way, string>> = {
     "順著她提到的東西自然聊下去，有真的想知道的才問一句；不加梗、不繞彎",
   // 11/13 開發組：原本寫「就大方接受」，寫出來會把接受說出口（「這點我就收著了」「我接受這個稱號」「很榮幸」），就是
   // Bruce 點名的「收下」那一類。改成講他怎麼回：當它是真的、順著說下去。
+  // 驗收 a 組：「可以帶一點得意」寫出「你應該要感到榮幸一下」，拿掉；口氣改叫理所當然（Bruce 的例子是「當然加分」那種）。
   輕鬆自信:
-    "用輕鬆、有自信的口氣回：她誇他或說他什麼，就當它是真的、順著說下去，可以帶一點得意；不急著證明或解釋自己",
+    "用輕鬆、理所當然的口氣回：她誇他或說他什麼，就當它是真的、順著說下去；不急著證明或解釋自己",
   // 11/13 第 7 題 A：第二版不另外出帶張力那張；A5 帶張力底下的玩笑界線搬到寫卡的姿態段（two_stage_prompts.ts）。
-  幽默調皮: "順著她的話小小調侃一句，笑點到了就停，不再延伸第二個",
+  // 驗收 a 組：只寫「小小調侃一句」，七張裡兩張又是另外編一筆交易的玩笑（「收學費」「付你場地費」），就是 Bruce 第 4、5 輪
+  // 點名的「收導遊費」「收介紹費」「拉麵顧問」那一類。把這種接法說清楚：笑點從她講的事來。
+  幽默調皮:
+    "抓她話裡的一個點，小小虧她一句或誇張一下，笑點到了就停，不再延伸第二個；用她講的事，不另外編角色或情境",
   分享感受: "說他聽到她這句的真實感受，一兩句就好；不評論她、不分析她的心情",
   輕微推進: "輕輕帶一點好感或下次的可能，不強迫、不約時間；她不接也不尷尬",
 };
@@ -405,14 +409,14 @@ export const DIRECTION_TEACHING_V2: Readonly<
   輕鬆自信: {
     label: DIRECTION_LABEL_V2.輕鬆自信,
     reason:
-      "被誇、被問、被虧時大方接受、帶一點得意，不急著解釋或證明自己；你怎麼看自己由你決定，看起來就穩",
+      "被誇、被問、被虧時當它是真的、順著說下去，不急著解釋或證明自己；你怎麼看自己由你決定，看起來就穩",
     reaction: "他很穩、很自在",
     term: "評價權（只在她誇你、打量你或替你貼標籤時）",
   },
   幽默調皮: {
     label: DIRECTION_LABEL_V2.幽默調皮,
     reason:
-      "順著她的話小小調侃一下，聊天多一點玩的感覺；笑點到了就停，比硬延伸第二個更好笑",
+      "抓她話裡的一個點小小調侃一下，聊天多一點玩的感覺；笑點到了就停，比硬延伸第二個更好笑",
     reaction: "跟他聊很好玩",
     term: "推拉（只在先小虧她、最後給回好感時）",
   },
@@ -689,6 +693,9 @@ interface ArrangePolicy {
   ) => boolean;
   /// 排到方向之後，卡的其他欄位要不要跟著改（第二版：只露一角改用他說過的）。沒給就不改。
   readonly decorate?: (spec: CardSpec) => CardSpec;
+  /// 第二張起的接住卡照先後、條件排出來的方向，要不要再篩一次（第二版：一組最多一種帶技巧的接法）。她只傳了甜話、三張都
+  /// 短回的那條路徑不篩。沒給就不篩。
+  readonly prune?: (directions: readonly CardDirection[]) => CardDirection[];
 }
 
 interface Arranged {
@@ -747,10 +754,11 @@ function arrange(
   const firstAccept = keepIndex >= 0 ? base[keepIndex] : undefined;
 
   // 她只傳了那句甜話：3 張短回也分走向，每張仍然只短短回一句（D5）。
+  const acceptOrder = policy.acceptOrder(hasPush).filter(ok);
   const acceptSlots = allSweet
     ? expand(policy.sweetOrder, [], okSweet)
     : expand(
-      policy.acceptOrder(hasPush),
+      policy.prune ? policy.prune(acceptOrder) : acceptOrder,
       // 甜話短回時其他卡本來就回她別的句子，不再展開接另一則。
       someSweet
         ? []
@@ -930,6 +938,29 @@ const PRAISED_ENTRIES: readonly string[] = ["B04", "B44"];
 /// 她對自己的投入不好意思（B46，例如「我是不是講太多了」「我平常不太會跟網友聊這麼多」）。
 const SHY_ENTRY = "B46";
 
+/// 五種接法裡帶技巧的三種（另外兩種自然接話、分享感受是一般的回法）。驗收 a 組（2026-11-13）一組排到兩三種時，逐張讀
+/// 有問題的卡幾乎都出在這三種（「你應該要感到榮幸一下」「你室友大概要來跟我收學費了」「這集我先記著」）；一組只要一張
+/// 讓人尷尬就不算過。Bruce：先像正常人聊天，技巧只有跟當下話題自然吻合時才用，不是每張卡都要有。所以一組只排先後裡
+/// 第一種排得到的，其他位置給一般的回法；排不滿就少一張（張數也回到接近今天的 3–4 張）。
+export const TECHNIQUE_WAYS: readonly CardDirection[] = [
+  "輕鬆自信",
+  "幽默調皮",
+  "輕微推進",
+];
+
+/// 一組最多一種帶技巧的接法：照先後留第一種，後面的拿掉；其他方向不動。
+export function oneTechniqueWay(
+  directions: readonly CardDirection[],
+): CardDirection[] {
+  let used = false;
+  return directions.filter((direction) => {
+    if (!TECHNIQUE_WAYS.includes(direction)) return true;
+    if (used) return false;
+    used = true;
+    return true;
+  });
+}
+
 /// 第二版的條件（工程說明第 4.6 節）。五種接法：同一組已經有一張在做同一件事就讓開（帶張力在開玩笑、推進或收在處理下一步、
 /// 她開心分享那張共鳴在替她高興）；輕微推進看熟悉度（第 0 層不排）。原本 9 個方向不排。今天的走向（回得比較短、深夜、非綠燈、
 /// 大笑收尾、心情差照今天的那幾條路）照今天的條件，「兩個人」另外要第 2 層以上（她只傳了甜話、三張都分的那條路徑照今天）。
@@ -1050,6 +1081,7 @@ export function arrangeDirectionsV2(
         : spec.direction === "兩個人"
         ? { ...spec, directionGrounded: true }
         : spec,
+    prune: oneTechniqueWay,
   });
   if (!out) return { specs: [...specs], stats: null };
   return {

@@ -420,7 +420,8 @@ export function arrangeCards(
   worthyCount?: number,
   /// 走向第二版（Bruce 2026-11-13 對齊題；工程說明第 4.7 節）：不另外出帶張力那張（第 7 題 A，幽默交給五種接法的幽默調皮），
   /// 原本排帶張力的位置改排接住；標到 B29「你為什麼單身」時，留空格的卡註明單身的原因不留空格、照樣寫＋標示改成只用反應
-  ///（第 6 題第 7 條：不留空格、不編具體原因）；她開心分享時不另外換上那張共鳴（交給分享自己的感受）。沒給跟今天一樣。
+  ///（第 6 題第 7 條：不留空格、不編具體原因）；她開心分享時不另外換上那張共鳴（交給分享自己的感受）；她直接問他、又需要
+  /// 他本人的事時，接住卡的只用反應改成留空格。沒給跟今天一樣。
   options: { readonly directionsV2?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
@@ -469,9 +470,18 @@ export function arrangeCards(
   // 第 1 輪 P2），只在規格裡註明單身的原因不留空格（whySingleNoBlank）。
   const whySingle = options.directionsV2 === true &&
     matched.has(WHY_SINGLE_ENTRY);
-  const methods = methodsFor(tags, tasks).map((method): HisMethod =>
-    whySingle && method === "照樣寫＋標示" ? "只用反應" : method
-  );
+  // 第二版：她直接問他、要回好又需要他本人的事（「你去的那個營地叫什麼」「你放假都在幹嘛」）時，接住卡不用「只用反應」。
+  // 第二版的接法都要先回答她問的，只用反應又不能講他的事，寫出來不是用空話帶過（驗收 a 組：四張「看營地 有的可以租
+  // 有的要自己帶」，沒有一張回答營地的名字），就是沒標示就編（「睡到中午然後假裝自己有在休息」）。改成留空格：答案的
+  // 位置留給他填，另外編的細節照舊要標示。
+  const answerNeedsHim = options.directionsV2 === true && tags.needsHisFacts &&
+    herAskedHimDirectly(tags);
+  const methods = methodsFor(tags, tasks).map((method, i): HisMethod => {
+    const next = whySingle && method === "照樣寫＋標示" ? "只用反應" : method;
+    return answerNeedsHim && next === "只用反應" && tasks[i] === "接住"
+      ? "留空格"
+      : next;
+  });
   // 口吻：有他的訊息時照他、預設交錯（第一張照他）；沒有就全部預設。
   const voices: Voice[] = tasks.map((_, i) =>
     tags.hasHisVoiceSample && i % 2 === 0 ? "照他" : "預設"

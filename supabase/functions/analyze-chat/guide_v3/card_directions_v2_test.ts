@@ -17,6 +17,8 @@ import {
   type HerNeed,
   herNeedOf,
   isWay,
+  oneTechniqueWay,
+  TECHNIQUE_WAYS,
   TWO_PEOPLE_GROUNDED_TEXT,
   WAY_LIGHT_PUSH_TEXT,
   WAY_TEXT,
@@ -271,7 +273,7 @@ Deno.test("最多可以靠多近：四層各一個例子，推進到具體邀約
 // ---------------------------------------------------------------------------
 // 第三步：五種接法什麼時候出（Bruce 2026-11-12 第 5 輪第 14 題 A；白話規格第 2.6 節、工程說明第 4.6 節）
 
-Deno.test("在分享（第 1 層）：第一張不動；第二版不排帶張力（11/13 第 7 題 A），原本那張改排接住，所以第二張起是分享自己的感受、幽默調皮、自然接話、輕的輕微推進", () => {
+Deno.test("在分享（第 1 層）：第一張不動；第二版不排帶張力（11/13 第 7 題 A），原本那張改排接住；一組最多一種帶技巧的接法，所以第二張起是分享自己的感受、幽默調皮、自然接話，排不滿就少一張", () => {
   const { base, specs, stats } = run(tags(), { closeness: 1 });
   assertEquals(specs[0], base[0]);
   assertEquals(base.some((s) => s.task === "帶張力"), false);
@@ -281,30 +283,93 @@ Deno.test("在分享（第 1 層）：第一張不動；第二版不排帶張力
     arrangeCards({ kind: "send" }, null, tags(), stage(), 3)[1].task,
     "帶張力",
   );
-  assertEquals(directions(specs), [
-    "分享感受",
-    "幽默調皮",
-    "自然接話",
-    "輕微推進",
-  ]);
-  assertEquals(
-    specs.find((s) => s.direction === "輕微推進")?.directionLight,
-    true,
-  );
+  // 幽默調皮是這一輪先後裡第一種帶技巧的接法；後面的輕微推進、輕鬆自信不再排，5 張變 4 張。
+  assertEquals(directions(specs), ["分享感受", "幽默調皮", "自然接話"]);
+  assertEquals(specs.length, 4);
+  assertEquals(stats?.dropped, 1);
   assertEquals(stats?.herNeed, "在分享");
   assertEquals(stats?.closeness, 1);
   assertEquals(stats?.used, directions(specs));
 });
 
-Deno.test("輕微推進看熟悉度：第 0 層不排、第 1 層只排輕的、第 2 層以上照一般的；她對自己的投入不好意思（B46「不趁機推進」）也只排輕的", () => {
+Deno.test("一組最多一種帶技巧的接法：照先後留第一種（輕鬆自信、幽默調皮、輕微推進三選一），自然接話與分享自己的感受不受限，今天的走向也不受限", () => {
+  assertEquals(TECHNIQUE_WAYS, ["輕鬆自信", "幽默調皮", "輕微推進"]);
+  assertEquals(
+    oneTechniqueWay([
+      "分享感受",
+      "幽默調皮",
+      "自然接話",
+      "輕微推進",
+      "輕鬆自信",
+    ]),
+    ["分享感受", "幽默調皮", "自然接話"],
+  );
+  assertEquals(
+    oneTechniqueWay([
+      "輕鬆自信",
+      "幽默調皮",
+      "分享感受",
+      "輕微推進",
+      "自然接話",
+    ]),
+    ["輕鬆自信", "分享感受", "自然接話"],
+  );
+  assertEquals(oneTechniqueWay(["自然接話", "分享感受"]), [
+    "自然接話",
+    "分享感受",
+  ]);
+  assertEquals(
+    oneTechniqueWay(["幽默調皮", "接另一則", "兩個人"]),
+    ["幽默調皮", "接另一則", "兩個人"],
+  );
+  assertEquals(oneTechniqueWay(["接另一則", "問下去", "停在這"]), [
+    "接另一則",
+    "問下去",
+    "停在這",
+  ]);
+  // 各種局面排出來的每一組，帶技巧的接法都不超過一張。
+  for (
+    const out of [
+      run(tags(), { closeness: 3 }),
+      run(tags({ matchedEntries: ["B04"] })),
+      run(tags({ matchedEntries: ["B44"], herMove: "問他的事" }), {
+        two: stage(ASK_LINES),
+      }),
+      run(tags({ herMove: "調侃" })),
+      run(tags({ herMove: "問他的事", hisStatedFacts: ["最近常加班"] }), {
+        two: stage(ASK_LINES),
+      }),
+      run(tags({ herMove: "開窗" }), { push: "具體邀約" }),
+      run(tags(), { two: stage(THREE_LINES, { herAffection: true }) }),
+    ]
+  ) {
+    const used = directions(out.specs).filter((d) =>
+      TECHNIQUE_WAYS.includes(d)
+    );
+    assert(used.length <= 1, JSON.stringify(shape(out.specs)));
+  }
+});
+
+Deno.test("輕微推進看熟悉度（她在表現好感、沒誇他時它是第一種帶技巧的接法）：第 0 層不排、第 1 層只排輕的、第 2 層以上照一般的；她對自己的投入不好意思（B46「不趁機推進」）也只排輕的", () => {
   const push = (out: ReturnType<typeof run>) =>
     out.specs.find((s) => s.direction === "輕微推進");
-  assertEquals(push(run(tags(), { need: "在分享", closeness: 0 })), undefined);
-  assertEquals(push(run(tags(), { closeness: 1 }))?.directionLight, true);
+  const affection = (closeness: Closeness) =>
+    run(tags(), {
+      two: stage(THREE_LINES, { herAffection: true }),
+      closeness,
+    });
+  // 第 0 層排不到輕微推進，帶技巧的那一張換成先後裡的下一種（幽默調皮）。
+  assertEquals(push(affection(0)), undefined);
+  assert(directions(affection(0).specs).includes("幽默調皮"));
+  assertEquals(push(affection(1))?.directionLight, true);
   for (const closeness of [2, 3] as const) {
-    const spec = push(run(tags(), { closeness }));
+    const spec = push(affection(closeness));
     assert(spec, String(closeness));
     assertEquals(spec.directionLight, undefined, String(closeness));
+    assertEquals(
+      directions(affection(closeness).specs).includes("幽默調皮"),
+      false,
+    );
   }
   const shy = run(tags({ matchedEntries: ["B46"] }));
   assertEquals(shy.closeness, 3);
@@ -344,16 +409,10 @@ Deno.test("同一組已經有一張在做同一件事就讓開：推進或收在
 });
 
 Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（誇他、問他、虧他）時排；幽默調皮在她對自己的投入不好意思（B46）時不排；她在表現好感、又沒問他時不排會追問的自然接話", () => {
-  // 她只是在分享生活：不排輕鬆自信，其他四種照排。
+  // 她只是在分享生活：帶技巧的那一張是幽默調皮，不排輕鬆自信。
   const share = run(tags(), { closeness: 2 });
   assertEquals(share.need, "在分享");
-  assertEquals(directions(share.specs).includes("輕鬆自信"), false);
-  assertEquals(directions(share.specs), [
-    "分享感受",
-    "幽默調皮",
-    "自然接話",
-    "輕微推進",
-  ]);
+  assertEquals(directions(share.specs), ["分享感受", "幽默調皮", "自然接話"]);
   // 她在約、在講一起做的事：也不排輕鬆自信。
   const plan = run(tags({ herMove: "開窗" }), { push: "具體邀約" });
   assertEquals(directions(plan.specs).includes("輕鬆自信"), false);
@@ -377,7 +436,6 @@ Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（
   assertEquals(directions(shyAsking.specs), [
     "分享感受",
     "輕微推進",
-    "輕鬆自信",
     "自然接話",
   ]);
   // 她撒嬌示愛、沒問他：一樣不排自然接話。
@@ -385,36 +443,36 @@ Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（
     two: stage(THREE_LINES, { herAffection: true }),
   });
   assertEquals(directions(affection.specs).includes("自然接話"), false);
-  // 她誇他、問有沒有加分：兩種都排。
+  // 她誇他、問有沒有加分：帶技巧的那一張是輕鬆自信。
   for (const id of ["B04", "B44"]) {
     const praised = directions(run(tags({ matchedEntries: [id] })).specs);
-    assert(praised.includes("輕鬆自信"), id);
-    assert(praised.includes("幽默調皮"), id);
+    assertEquals(praised[0], "輕鬆自信", id);
+    assertEquals(praised.includes("幽默調皮"), false, id);
   }
   // 她誇他、同時對自己的投入不好意思：輕鬆自信照排，幽默調皮不排。
   const both = directions(run(tags({ matchedEntries: ["B04", "B46"] })).specs);
   assert(both.includes("輕鬆自信"));
   assertEquals(both.includes("幽默調皮"), false);
-  // 她問他的事、虧他：排輕鬆自信與幽默調皮（讀局面標成認真問時也一樣：同一句話那個標記不穩定，不拿來擋）。
-  const serious = directions(
-    run(tags({ herMove: "認真問" }), { two: stage(ASK_LINES) }).specs,
-  );
-  assert(serious.includes("輕鬆自信") && serious.includes("幽默調皮"));
-  const asking = directions(
-    run(tags({ herMove: "問他的事" }), { two: stage(ASK_LINES) }).specs,
-  );
-  assert(asking.includes("輕鬆自信") && asking.includes("幽默調皮"));
+  // 她問他的事（讀局面標成認真問時也一樣）：帶技巧的那一張是輕鬆自信；她虧他：是幽默調皮。
+  for (const herMove of ["認真問", "問他的事"] as const) {
+    const asking = directions(
+      run(tags({ herMove }), { two: stage(ASK_LINES) }).specs,
+    );
+    assertEquals(asking[0], "輕鬆自信", herMove);
+  }
   const teasing = directions(run(tags({ herMove: "調侃" })).specs);
-  assert(teasing.includes("輕鬆自信") && teasing.includes("幽默調皮"));
+  assertEquals(teasing[0], "幽默調皮");
+  assertEquals(teasing.includes("輕鬆自信"), false);
 });
 
-Deno.test("在表現好感：她問有沒有加分（B44，在問他）先輕鬆自信再幽默調皮、每張都先答；她誇他（B04）先輕鬆自信；她說跟他聊很舒服（B46）、撒嬌先分享自己的感受", () => {
+Deno.test("在表現好感：她問有沒有加分（B44，在問他）先輕鬆自信再分享自己的感受、每張都先答；她誇他（B04）先輕鬆自信；她說跟他聊很舒服（B46）、撒嬌先分享自己的感受", () => {
   const bonus = run(
     tags({ herMove: "問他的事", matchedEntries: ["B44"] }),
     { two: stage(ASK_LINES) },
   );
   assertEquals(bonus.need, "在表現好感");
-  assertEquals(directions(bonus.specs), ["輕鬆自信", "幽默調皮"]);
+  // 帶技巧的只排一種（輕鬆自信），第二張是一般的回法。
+  assertEquals(directions(bonus.specs), ["輕鬆自信", "分享感受"]);
   for (const spec of bonus.specs.filter((s) => s.direction)) {
     assertEquals(spec.directionAnswerFirst, true, spec.direction);
   }
@@ -432,7 +490,7 @@ Deno.test("在表現好感：她問有沒有加分（B44，在問他）先輕鬆
   }
 });
 
-Deno.test("想多了解你：先輕鬆自信，她在問他時先答；在開玩笑（她虧他）：先幽默調皮、再輕鬆自信", () => {
+Deno.test("想多了解你：先輕鬆自信，她在問他時先答；在開玩笑（她虧他）：先幽默調皮、再分享自己的感受", () => {
   for (const id of [[], ["B29"], ["B45"]]) {
     const { specs, need } = run(
       tags({ herMove: "問他的事", matchedEntries: id }),
@@ -449,7 +507,7 @@ Deno.test("想多了解你：先輕鬆自信，她在問他時先答；在開玩
   const tease = run(tags({ herMove: "調侃" }), { closeness: 1 });
   assertEquals(tease.need, "在開玩笑");
   assertEquals(tease.specs.some((s) => s.task === "帶張力"), false);
-  assertEquals(directions(tease.specs).slice(0, 2), ["幽默調皮", "輕鬆自信"]);
+  assertEquals(directions(tease.specs).slice(0, 2), ["幽默調皮", "分享感受"]);
   // 她沒在問他：不加先答。
   assertEquals(
     tease.specs.some((s) => s.directionAnswerFirst === true),
@@ -659,7 +717,7 @@ Deno.test("接法句：不放技巧名稱與例句；哨兵換成五種接法、
   // 幽默調皮：笑點到了就停。帶張力那張原本的玩笑界線放在寫卡的姿態段（整組都看得到），不只跟著這一種接法。
   assertEquals(
     WAY_TEXT.幽默調皮,
-    "順著她的話小小調侃一句，笑點到了就停，不再延伸第二個",
+    "抓她話裡的一個點，小小虧她一句或誇張一下，笑點到了就停，不再延伸第二個；用她講的事，不另外編角色或情境",
   );
   assertEquals(
     directionText({ direction: "輕微推進", directionLight: true }),

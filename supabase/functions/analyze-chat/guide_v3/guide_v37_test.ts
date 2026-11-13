@@ -363,7 +363,8 @@ Deno.test("排卡：第二版標到 B29（你為什麼單身）時，編細節�
   // 他在對話裡講過自己的事：第一張照舊用他說過的。
   const withFacts = { ...whySingle, hisStatedFacts: ["常被叫去當伴郎"] };
   assertEquals(methods(v2(withFacts))[0], "用他說過的");
-  // 不是身分題、但需要他的事：今天會排一張照樣寫＋標示，第二版標到 B29 時那張改成只用反應（不編具體原因）。
+  // 不是身分題、但需要他的事：今天會排一張照樣寫＋標示，第二版標到 B29 時不編具體原因（那張不再是照樣寫＋標示）。
+  // B29 是她直接問他的條目，所以要先回答的接住卡都是留空格（見下一個測試），每張都註明單身的原因不留空格。
   const needsFacts = tags({
     needsHisFacts: true,
     worthyBallCount: 2,
@@ -373,10 +374,10 @@ Deno.test("排卡：第二版標到 B29（你為什麼單身）時，編細節�
   assert(methods(loose).includes("照樣寫＋標示"));
   const looseV2 = v2(needsFacts);
   assertEquals(methods(looseV2).includes("照樣寫＋標示"), false);
-  assertEquals(
-    methods(looseV2),
-    methods(loose).map((m) => m === "照樣寫＋標示" ? "只用反應" : m),
-  );
+  for (const spec of looseV2.filter((s) => s.task === "接住")) {
+    assertEquals(spec.method, "留空格");
+    assertEquals(spec.whySingleNoBlank, true);
+  }
   // 沒標到 B29 的身分題（問工作、年紀）：做法跟今天一樣都是留空格，沒有記號。
   const job = { ...whySingle, matchedEntries: [] };
   assertEquals(
@@ -385,6 +386,72 @@ Deno.test("排卡：第二版標到 B29（你為什麼單身）時，編細節�
   );
   assert(methods(v2(job)).includes("留空格"));
   assertEquals(v2(job).some((s) => s.whySingleNoBlank), false);
+});
+
+Deno.test("排卡：第二版她直接問他、要回好又需要他本人的事時，接住卡的只用反應改成留空格（要先回答她，答案的位置留給他填，不用空話帶過、也不沒標示就編）；她沒問他、不需要他的事、推進與收的卡、今天的排法都不變", () => {
+  const methods = (specs: readonly CardSpec[]) =>
+    specs.map((s) => `${s.task}:${s.method}`);
+  const v2 = (t: ReadTags) =>
+    arrangeCards({ kind: "send" }, null, t, TWO_STAGE, undefined, {
+      directionsV2: true,
+    });
+  // 「你去的那個營地叫什麼」：他講過去露營，但沒講營地的名字。
+  const asksFact = tags({
+    herMove: "問他的事",
+    needsHisFacts: true,
+    hisStatedFacts: ["上週末去露營"],
+    worthyBallCount: 2,
+  });
+  const today = arrangeCards({ kind: "send" }, null, asksFact, TWO_STAGE);
+  assert(methods(today).includes("接住:只用反應"));
+  const fixed = v2(asksFact);
+  assertEquals(methods(fixed).includes("接住:只用反應"), false);
+  assertEquals(
+    fixed.map((s) => s.method),
+    today.map((s) => s.method === "只用反應" ? "留空格" : s.method),
+  );
+  assert(fixed.some((s) => s.method === "用他說過的"));
+  assert(fixed.some((s) => s.method === "照樣寫＋標示"));
+  assertEquals(fixed.some((s) => s.whySingleNoBlank), false);
+  // 「你放假都在幹嘛」：他什麼都沒講過。
+  const noFacts = v2(tags({ herMove: "問他的事", needsHisFacts: true }));
+  assertEquals(methods(noFacts).includes("接住:只用反應"), false);
+  // 她沒有直接問他、或不需要他本人的事：照今天。
+  for (
+    const t of [
+      tags({ needsHisFacts: true, worthyBallCount: 2 }),
+      tags({ herMove: "問他的事", worthyBallCount: 2, hisStatedFacts: ["x"] }),
+    ]
+  ) {
+    assertEquals(
+      v2(t).map((s) => s.method),
+      arrangeCards({ kind: "send" }, null, t, TWO_STAGE).map((s) => s.method),
+    );
+  }
+  // 推進卡不動（只改接住卡）。
+  const withPush = tags({
+    herMove: "問他的事",
+    needsHisFacts: true,
+    hisStatedFacts: ["上週末去露營"],
+  });
+  const pushed = arrangeCards(
+    { kind: "send" },
+    "種子",
+    withPush,
+    TWO_STAGE,
+    undefined,
+    { directionsV2: true },
+  );
+  const pushedToday = arrangeCards(
+    { kind: "send" },
+    "種子",
+    withPush,
+    TWO_STAGE,
+  );
+  pushed.forEach((spec, i) => {
+    if (spec.task === "推進") assertEquals(spec.method, pushedToday[i].method);
+    else assert(spec.method !== "只用反應", JSON.stringify(methods(pushed)));
+  });
 });
 
 Deno.test("卡片規格：五種接法寫「接法」（這一則怎麼接，不是第二步）；今天的走向照舊寫「接下來」", () => {
@@ -501,7 +568,7 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   // 把接受說出口（「我就收著了」「我接受這個稱號」「很榮幸」）的來源：講他怎麼回，不寫接受、收下。
   assertEquals(
     WAY_TEXT.輕鬆自信,
-    "用輕鬆、有自信的口氣回：她誇他或說他什麼，就當它是真的、順著說下去，可以帶一點得意；不急著證明或解釋自己",
+    "用輕鬆、理所當然的口氣回：她誇他或說他什麼，就當它是真的、順著說下去；不急著證明或解釋自己",
   );
   for (
     const line of [
@@ -511,7 +578,7 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   ) {
     assert(POSTURE_V2_WRITER_RULES.split("\n").includes(line), line);
   }
-  for (const word of ["接受", "收下", "接下來玩"]) {
+  for (const word of ["接受", "收下", "接下來玩", "得意"]) {
     assertEquals(POSTURE_V2_WRITER_RULES.includes(word), false, word);
     assertEquals(
       Object.values(WAY_TEXT).some((t) => t.includes(word)),
