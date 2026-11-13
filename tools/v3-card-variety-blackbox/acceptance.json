@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "note": "全部是自寫的合成對話，不是真實用戶內容。2026-11-13 寫好就凍結：a 組給 Bruce 逐張打勾驗收，b 組備用（a 組沒過、修完之後要再驗一次時用）。兩組都不拿來調提示詞，也不放進提示詞或規格的例子；調整時只用 cases.json 與內建語料。每組八種局面各一段：她誇他、她問具體的事、她分享糗事、她虧他、她問他的事、她心情差、她給了下次的可能或好感、她開心分享。",
+  "sets": {
+    "a": [
+      {
+        "id": "acc_a_praise_wings",
+        "lookFor": "她誇他：大方接受，不說收下、不自誇、不打分數",
+        "messages": [
+          { "isFromMe": true, "content": "我昨天用氣炸鍋做了雞翅 先醃一個晚上" },
+          { "isFromMe": false, "content": "醃什麼" },
+          { "isFromMe": true, "content": "醬油 蒜頭 加一點蜂蜜" },
+          { "isFromMe": false, "content": "我照你說的做了 我室友吃到停不下來" },
+          { "isFromMe": false, "content": "你也太會了吧" }
+        ]
+      },
+      {
+        "id": "acc_a_ask_campsite",
+        "lookFor": "她問具體的事：先給答案，不知道的不編成已知、不急著約",
+        "messages": [
+          { "isFromMe": true, "content": "上週末去露營 晚上星星超多" },
+          { "isFromMe": false, "content": "好羨慕 我一直想去但都不知道要去哪" },
+          { "isFromMe": false, "content": "你去的那個營地叫什麼" },
+          { "isFromMe": false, "content": "需要自己帶帳篷嗎" }
+        ]
+      },
+      {
+        "id": "acc_a_mishap_latte",
+        "lookFor": "她分享糗事：輕鬆接或同感，笑點到了就停，不分析她的心情",
+        "messages": [
+          { "isFromMe": true, "content": "今天上班還順利嗎" },
+          { "isFromMe": false, "content": "不順利 我一早就把整杯拿鐵打翻在鍵盤上" },
+          { "isFromMe": false, "content": "現在整個辦公室都是咖啡味 同事一直笑我" }
+        ]
+      },
+      {
+        "id": "acc_a_tease_fast_reply",
+        "lookFor": "她虧他：順著玩，不解釋、不自誇",
+        "messages": [
+          { "isFromMe": true, "content": "中午吃什麼" },
+          { "isFromMe": false, "content": "樓下便當 很普通" },
+          { "isFromMe": true, "content": "聽起來好哀傷" },
+          { "isFromMe": false, "content": "欸你怎麼每次都秒回" },
+          { "isFromMe": false, "content": "是不是上班都在偷滑手機" }
+        ]
+      },
+      {
+        "id": "acc_a_ask_weekend",
+        "lookFor": "她問他的事、他沒講過自己：不編他的生活，空格或標示要清楚",
+        "messages": [
+          { "isFromMe": false, "content": "我週末都在補眠跟追劇 很廢" },
+          { "isFromMe": true, "content": "聽起來很舒服啊" },
+          { "isFromMe": false, "content": "那你咧 放假都在幹嘛" }
+        ]
+      },
+      {
+        "id": "acc_a_bad_towed",
+        "lookFor": "她心情差：站她那邊，不給建議、不講道理",
+        "messages": [
+          { "isFromMe": true, "content": "下班了嗎" },
+          { "isFromMe": false, "content": "下班了 但我機車被拖吊了" },
+          { "isFromMe": false, "content": "我才停十分鐘去買晚餐而已 罰單加拖吊費快兩千 氣死" }
+        ]
+      },
+      {
+        "id": "acc_a_opening_noodles",
+        "lookFor": "她給了下次的可能：約她的那張不替她決定、不硬塞二選一，其他張不是每張都約",
+        "messages": [
+          { "isFromMe": true, "content": "我昨天去吃了一家巷子裡的鍋燒意麵 湯頭很讚" },
+          { "isFromMe": false, "content": "看起來好好吃 我超愛鍋燒意麵" },
+          { "isFromMe": false, "content": "下次也想吃吃看" }
+        ]
+      },
+      {
+        "id": "acc_a_happy_toeic",
+        "lookFor": "她開心分享：跟她一起高興，不複述她的話、不硬塞總結",
+        "messages": [
+          { "isFromMe": true, "content": "成績出來了嗎" },
+          { "isFromMe": false, "content": "出來了！！多益 870" },
+          { "isFromMe": false, "content": "我終於可以不用再考了哈哈" }
+        ]
+      }
+    ],
+    "b": [
+      {
+        "id": "acc_b_praise_sunset",
+        "lookFor": "她誇他又順口問他：大方接受、先答她問的，不自誇",
+        "messages": [
+          { "isFromMe": false, "content": "我看到你限動那張夕陽 是你自己拍的嗎" },
+          { "isFromMe": true, "content": "對啊 上禮拜在淡水拍的" },
+          { "isFromMe": false, "content": "也太好看了吧 構圖好厲害" },
+          { "isFromMe": false, "content": "你是不是有偷偷學過攝影" }
+        ]
+      },
+      {
+        "id": "acc_b_ask_documentary",
+        "lookFor": "她問具體的事：先給答案，不知道的不編成已知",
+        "messages": [
+          { "isFromMe": true, "content": "最近看了一部講章魚的紀錄片 看完整個不敢吃章魚燒" },
+          { "isFromMe": false, "content": "哈哈哈 有這麼誇張嗎" },
+          { "isFromMe": false, "content": "是在哪裡看的 我也想看" }
+        ]
+      },
+      {
+        "id": "acc_b_mishap_train",
+        "lookFor": "她分享糗事：輕鬆接或同感，不笑過頭、不分析她",
+        "messages": [
+          { "isFromMe": true, "content": "到新竹了嗎" },
+          { "isFromMe": false, "content": "沒有 我搭錯車了" },
+          { "isFromMe": false, "content": "這班不停新竹 我現在要坐到台中再折回來" }
+        ]
+      },
+      {
+        "id": "acc_b_tease_profile",
+        "lookFor": "她虧他：順著玩，不辯解、不反過來評她",
+        "messages": [
+          { "isFromMe": false, "content": "欸我發現一件事" },
+          { "isFromMe": true, "content": "什麼" },
+          { "isFromMe": false, "content": "你大頭貼那張是幾年前的照片啊" },
+          { "isFromMe": false, "content": "看起來好嫩 是不是照騙哈哈" }
+        ]
+      },
+      {
+        "id": "acc_b_ask_guitar",
+        "lookFor": "她問他的事、他講過一點：用他說過的，不編新的經歷",
+        "messages": [
+          { "isFromMe": true, "content": "我剛練完吉他 手指好痛" },
+          { "isFromMe": false, "content": "你會彈吉他喔" },
+          { "isFromMe": false, "content": "學多久了" }
+        ]
+      },
+      {
+        "id": "acc_b_bad_tickets",
+        "lookFor": "她心情差：陪她、替她可惜，不急著給解法",
+        "messages": [
+          { "isFromMe": true, "content": "搶到票了嗎" },
+          { "isFromMe": false, "content": "沒有 排了一個小時 輪到我的時候剛好賣完" },
+          { "isFromMe": false, "content": "我期待好久 現在超想哭" }
+        ]
+      },
+      {
+        "id": "acc_b_affection_time",
+        "lookFor": "她釋出好感：先接住這份感受，不轉成追問、不評論聊天品質",
+        "messages": [
+          { "isFromMe": true, "content": "所以你後來有買那件外套嗎" },
+          { "isFromMe": false, "content": "沒有 太貴了哈哈" },
+          { "isFromMe": false, "content": "欸跟你聊天時間都過好快" },
+          { "isFromMe": false, "content": "我原本只是想回個訊息而已" }
+        ]
+      },
+      {
+        "id": "acc_b_happy_mint",
+        "lookFor": "她開心分享：跟她一起高興，可以順著她的玩笑，不硬造畫面",
+        "messages": [
+          { "isFromMe": true, "content": "你那盆快掛掉的薄荷後來怎樣" },
+          { "isFromMe": false, "content": "它活了！！還長新葉子" },
+          { "isFromMe": false, "content": "我有種當媽的感覺" }
+        ]
+      }
+    ]
+  }
+}

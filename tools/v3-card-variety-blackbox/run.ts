@@ -5,8 +5,10 @@
 //（guide_v3/v3_stream_harness.ts：假 Supabase，開關照正式環境），只有模型那一跳是真的；
 // 出卡之後另外請評審（固定 Sonnet 5）把卡分組，看不到卡的任務與組別。
 //
-// 語料：內建語料裡 10/15 錄音會出多張卡的 16 段，加 cases.json 的 5 段自寫情境。
+// 語料：內建語料裡 10/15 錄音會出多張卡的 16 段，加 cases.json 的自寫情境。
 // 只有對象記憶關著（多打一次模型、不影響卡片），其他開關照線上。
+// 驗收用的情境另外放 acceptance.json（2026-11-13 寫好就凍結，不拿來調提示詞）：--cases=acceptance-a 或 acceptance-b 只跑那一組
+// 八段，不帶內建語料與 cases.json；跑完用 tick_sheet.ts 產生給 Bruce 逐張打勾的表。
 //
 // dry-run（不花錢、不連網、不讀金鑰）：
 //   deno run --no-prompt --allow-read --allow-env \
@@ -558,8 +560,13 @@ export function median(values: readonly number[]): number | null {
 // 參數
 // ---------------------------------------------------------------------------
 
+/// 跑哪一批情境：default＝內建語料 16 段加 cases.json；acceptance-a、acceptance-b＝acceptance.json 的那一組（只跑那八段）。
+export const CASE_SETS = ["default", "acceptance-a", "acceptance-b"] as const;
+export type CaseSet = typeof CASE_SETS[number];
+
 export interface Options {
   tag: string;
+  cases: CaseSet;
   arms: string[];
   run: boolean;
   maxCalls: number | null;
@@ -582,6 +589,7 @@ export function parseOptions(args: readonly string[]): Options {
   }
   const known = [
     "tag",
+    "cases",
     "arms",
     "run",
     "confirm-paid",
@@ -600,6 +608,10 @@ export function parseOptions(args: readonly string[]): Options {
   // 兩個 tag 都只能是 out/ 底下的一層資料夾名，不合格在這裡就丟錯。
   tagDir(tag);
   if (values.has("rejudge")) tagDir(values.get("rejudge")!);
+  const cases = (values.get("cases") ?? "default") as CaseSet;
+  if (!CASE_SETS.includes(cases)) {
+    throw new Error(`--cases 只能是 ${CASE_SETS.join("、")}`);
+  }
   const arms = (values.get("arms") ?? "baseline").split(",");
   for (const arm of arms) {
     if (!(arm in ARMS)) throw new Error(`不認得的臂：${arm}`);
@@ -639,6 +651,7 @@ export function parseOptions(args: readonly string[]): Options {
   }
   return {
     tag,
+    cases,
     arms,
     run,
     maxCalls,
@@ -652,10 +665,15 @@ export function parseOptions(args: readonly string[]): Options {
 
 /// 乾跑印的真跑指令要帶上這次選的臂、次數與案例，整行複製才會跑同一份計畫。
 export function dryRunSelection(
-  options: Pick<Options, "arms" | "repeat" | "only" | "rejudge">,
+  options:
+    & Pick<Options, "arms" | "repeat" | "only" | "rejudge">
+    & Partial<Pick<Options, "cases">>,
 ): string {
   if (options.rejudge) return `--rejudge=${options.rejudge}`;
   return [
+    ...(options.cases && options.cases !== "default"
+      ? [`--cases=${options.cases}`]
+      : []),
     `--arms=${options.arms.join(",")}`,
     `--repeat=${options.repeat}`,
     ...(options.only ? [`--only=${options.only.join(",")}`] : []),
@@ -685,12 +703,43 @@ export function loadCases(
   return [...corpus, ...extra];
 }
 
+/// 驗收用的那一組（acceptance.json 的 sets.a 或 sets.b）：只有那八段，不帶內建語料。
+export function loadAcceptance(
+  file: {
+    readonly sets?: Readonly<
+      Record<
+        string,
+        readonly { id: string; messages: readonly Msg[]; lookFor?: string }[]
+      >
+    >;
+  },
+  set: Exclude<CaseSet, "default">,
+): VarietyCase[] {
+  const key = set === "acceptance-a" ? "a" : "b";
+  const list = file.sets?.[key];
+  if (!list || list.length === 0) {
+    throw new Error(`acceptance.json 沒有 ${key} 組`);
+  }
+  const all = Object.values(file.sets ?? {}).flat().map((c) => c.id);
+  if (new Set(all).size !== all.length) throw new Error("驗收情境 id 重複");
+  return list.map((c): VarietyCase => ({
+    id: c.id,
+    source: "targeted",
+    messages: c.messages,
+    lookFor: c.lookFor,
+  }));
+}
+
 // ---------------------------------------------------------------------------
 // 執行
 // ---------------------------------------------------------------------------
 
 const ROOT = new URL("../../", import.meta.url);
 const CASES = new URL("tools/v3-card-variety-blackbox/cases.json", ROOT);
+const ACCEPTANCE = new URL(
+  "tools/v3-card-variety-blackbox/acceptance.json",
+  ROOT,
+);
 
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -1198,8 +1247,12 @@ async function main(): Promise<void> {
   if (await exists(outDir)) {
     throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
   }
-  const casesText = await Deno.readTextFile(CASES);
-  const allCases = loadCases(JSON.parse(casesText).cases);
+  const casesText = await Deno.readTextFile(
+    options.cases === "default" ? CASES : ACCEPTANCE,
+  );
+  const allCases = options.cases === "default"
+    ? loadCases(JSON.parse(casesText).cases)
+    : loadAcceptance(JSON.parse(casesText), options.cases);
   const cases = options.only
     ? allCases.filter((c) => options.only!.includes(c.id))
     : allCases;
@@ -1648,6 +1701,7 @@ async function main(): Promise<void> {
     judgeModel: JUDGE_MODEL,
     arms: options.arms,
     repeat: options.repeat,
+    caseSet: options.cases,
     cases: cases.map((c) => c.id),
     casesSha256: await sha256Hex(casesText),
     systemPromptSha256: [...systemKeys],

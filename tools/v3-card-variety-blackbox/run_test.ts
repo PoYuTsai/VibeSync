@@ -14,6 +14,7 @@ import {
   judgeUserPrompt,
   LINE_KINDS,
   LIVE_ENV,
+  loadAcceptance,
   loadCases,
   median,
   parseJudge,
@@ -266,6 +267,58 @@ Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => 
   assertEquals(
     dryRunSelection(parseOptions(["--tag=x", "--rejudge=old"])),
     "--rejudge=old",
+  );
+});
+
+Deno.test("驗收情境：--cases 只認三種；acceptance-a、acceptance-b 各八段、只跑那一組、id 不跟平常的情境重複；乾跑印的指令帶上 --cases", async () => {
+  assertEquals(parseOptions(["--tag=x"]).cases, "default");
+  assertEquals(
+    parseOptions(["--tag=x", "--cases=acceptance-a"]).cases,
+    "acceptance-a",
+  );
+  assertThrows(() => parseOptions(["--tag=x", "--cases=acceptance"]));
+  assertEquals(
+    dryRunSelection(
+      parseOptions([
+        "--tag=x",
+        "--cases=acceptance-a",
+        "--arms=directions_v2",
+        "--repeat=1",
+      ]),
+    ),
+    "--cases=acceptance-a --arms=directions_v2 --repeat=1",
+  );
+  const here = (name: string) => new URL(name, import.meta.url);
+  const file = JSON.parse(await Deno.readTextFile(here("acceptance.json")));
+  const a = loadAcceptance(file, "acceptance-a");
+  const b = loadAcceptance(file, "acceptance-b");
+  assertEquals([a.length, b.length], [8, 8]);
+  const usual = loadCases(
+    JSON.parse(await Deno.readTextFile(here("cases.json"))).cases,
+  );
+  const ids = [...a, ...b, ...usual].map((c) => c.id);
+  assertEquals(new Set(ids).size, ids.length);
+  // 每段都停在她的訊息（要有球可以接），而且她說的每一句都沒有出現在平常的情境裡：驗收用的是沒調過的題目。
+  //（他的「下班了嗎」這種招呼會重複，不比。）
+  const usualLines = new Set(
+    usual.flatMap((c) =>
+      c.messages.filter((m) => !m.isFromMe).map((m) => m.content)
+    ),
+  );
+  for (const c of [...a, ...b]) {
+    assertEquals(c.messages.at(-1)?.isFromMe, false, c.id);
+    for (const m of c.messages.filter((m) => !m.isFromMe)) {
+      assertEquals(usualLines.has(m.content), false, `${c.id}：${m.content}`);
+    }
+  }
+  assertThrows(() => loadAcceptance({ sets: { a: [] } }, "acceptance-a"));
+  assertThrows(() =>
+    loadAcceptance({
+      sets: {
+        a: [{ id: "same", messages: [] }],
+        b: [{ id: "same", messages: [] }],
+      },
+    }, "acceptance-b")
   );
 });
 
