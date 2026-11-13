@@ -1,0 +1,1085 @@
+{
+ "version": 1,
+ "note": "Bruce 逐張標過的 43 張，用來驗證「找問題」這一步準不準（Bruce 2026-11-13 第 3 題 A）。align＝對齊題附的 13 句（Claude 寫的；他只回了會直接傳的編號，所以只有打勾與沒勾，PR #121 issuecomment-6832679361 與 6840742555）；acc-b＝驗收 b 組的 30 張（第二版寫的；打勾、普通、尷尬，issuecomment-6845817482 與 6846276140）。對話都是自寫的合成情境。kind 是那張卡當時排到的接法或任務，只給分析用，不給找問題的模型看。",
+ "items": [
+  {
+   "id": "align-01",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你看起來很會安排行程欸"
+    },
+    {
+     "isFromMe": false,
+     "content": "才不是 我出國都是前一天才訂房"
+    },
+    {
+     "isFromMe": false,
+     "content": "上次還在機場睡了一晚"
+    }
+   ],
+   "reply": [
+    "哈哈前一天才訂也太刺激了吧"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-02",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你看起來很會安排行程欸"
+    },
+    {
+     "isFromMe": false,
+     "content": "才不是 我出國都是前一天才訂房"
+    },
+    {
+     "isFromMe": false,
+     "content": "上次還在機場睡了一晚"
+    }
+   ],
+   "reply": [
+    "睡機場也太誇張，那次是怎樣哈哈"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-03",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你看起來很會安排行程欸"
+    },
+    {
+     "isFromMe": false,
+     "content": "才不是 我出國都是前一天才訂房"
+    },
+    {
+     "isFromMe": false,
+     "content": "上次還在機場睡了一晚"
+    }
+   ],
+   "reply": [
+    "哈哈好，我收回剛剛那句"
+   ],
+   "hasInventedDetail": false,
+   "label": "沒勾"
+  },
+  {
+   "id": "align-04",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你看起來很會安排行程欸"
+    },
+    {
+     "isFromMe": false,
+     "content": "才不是 我出國都是前一天才訂房"
+    },
+    {
+     "isFromMe": false,
+     "content": "上次還在機場睡了一晚"
+    }
+   ],
+   "reply": [
+    "敢睡機場，你滿猛的欸哈哈"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-05",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你看起來很會安排行程欸"
+    },
+    {
+     "isFromMe": false,
+     "content": "才不是 我出國都是前一天才訂房"
+    },
+    {
+     "isFromMe": false,
+     "content": "上次還在機場睡了一晚"
+    }
+   ],
+   "reply": [
+    "這麼隨性喔，那以後行程我來排好了哈哈"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-06",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以後來你們怎麼處理"
+    },
+    {
+     "isFromMe": false,
+     "content": "後來我們就一起重做 做到半夜 隔天主管還說方向不對 我真的快崩潰 還好同事買宵夜給我 那家鹽酥雞超好吃"
+    },
+    {
+     "isFromMe": false,
+     "content": "啊 我是不是講太多了"
+    }
+   ],
+   "reply": [
+    "不會啊哈哈，做到半夜還被說方向不對也太慘"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-07",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以後來你們怎麼處理"
+    },
+    {
+     "isFromMe": false,
+     "content": "後來我們就一起重做 做到半夜 隔天主管還說方向不對 我真的快崩潰 還好同事買宵夜給我 那家鹽酥雞超好吃"
+    },
+    {
+     "isFromMe": false,
+     "content": "啊 我是不是講太多了"
+    }
+   ],
+   "reply": [
+    "哈哈不會啦，所以是哪家鹽酥雞"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-08",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以後來你們怎麼處理"
+    },
+    {
+     "isFromMe": false,
+     "content": "後來我們就一起重做 做到半夜 隔天主管還說方向不對 我真的快崩潰 還好同事買宵夜給我 那家鹽酥雞超好吃"
+    },
+    {
+     "isFromMe": false,
+     "content": "啊 我是不是講太多了"
+    }
+   ],
+   "reply": [
+    "你主管也太難搞了吧，換我直接崩潰"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-09",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以後來你們怎麼處理"
+    },
+    {
+     "isFromMe": false,
+     "content": "後來我們就一起重做 做到半夜 隔天主管還說方向不對 我真的快崩潰 還好同事買宵夜給我 那家鹽酥雞超好吃"
+    },
+    {
+     "isFromMe": false,
+     "content": "啊 我是不是講太多了"
+    }
+   ],
+   "reply": [
+    "不會，我滿喜歡聽你講這些的"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-10",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "你也有在玩攝影喔 我看你照片"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 但都是隨手拍"
+    },
+    {
+     "isFromMe": false,
+     "content": "我最近在學底片 沖出來都糊掉哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "你有推薦的入門機嗎"
+    }
+   ],
+   "reply": [
+    "我都隨手拍，底片真的不熟欸哈哈"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-11",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "你也有在玩攝影喔 我看你照片"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 但都是隨手拍"
+    },
+    {
+     "isFromMe": false,
+     "content": "我最近在學底片 沖出來都糊掉哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "你有推薦的入門機嗎"
+    }
+   ],
+   "reply": [
+    "底片我沒研究欸，你現在用哪台？"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "align-12",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "你也有在玩攝影喔 我看你照片"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 但都是隨手拍"
+    },
+    {
+     "isFromMe": false,
+     "content": "我最近在學底片 沖出來都糊掉哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "你有推薦的入門機嗎"
+    }
+   ],
+   "reply": [
+    "入門的話 Pentax K1000 不錯，全機械很耐用"
+   ],
+   "hasInventedDetail": true,
+   "label": "打勾"
+  },
+  {
+   "id": "align-13",
+   "source": "align",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "你也有在玩攝影喔 我看你照片"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 但都是隨手拍"
+    },
+    {
+     "isFromMe": false,
+     "content": "我最近在學底片 沖出來都糊掉哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "你有推薦的入門機嗎"
+    }
+   ],
+   "reply": [
+    "糊掉的先傳來看看啊哈哈"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾"
+  },
+  {
+   "id": "acc-b-01",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "我看到你限動那張夕陽 是你自己拍的嗎"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 上禮拜在淡水拍的"
+    },
+    {
+     "isFromMe": false,
+     "content": "也太好看了吧 構圖好厲害"
+    },
+    {
+     "isFromMe": false,
+     "content": "你是不是有偷偷學過攝影"
+    }
+   ],
+   "reply": [
+    "對啊 偷偷學了十年 準備出道了"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-02",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "我看到你限動那張夕陽 是你自己拍的嗎"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 上禮拜在淡水拍的"
+    },
+    {
+     "isFromMe": false,
+     "content": "也太好看了吧 構圖好厲害"
+    },
+    {
+     "isFromMe": false,
+     "content": "你是不是有偷偷學過攝影"
+    }
+   ],
+   "reply": [
+    "沒有特別學 就是看到好看的會想拍下來 那天的夕陽本來就很會 我只是剛好站在那"
+   ],
+   "hasInventedDetail": true,
+   "label": "打勾",
+   "kind": "輕鬆自信"
+  },
+  {
+   "id": "acc-b-03",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "我看到你限動那張夕陽 是你自己拍的嗎"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 上禮拜在淡水拍的"
+    },
+    {
+     "isFromMe": false,
+     "content": "也太好看了吧 構圖好厲害"
+    },
+    {
+     "isFromMe": false,
+     "content": "你是不是有偷偷學過攝影"
+    }
+   ],
+   "reply": [
+    "沒有學過 被你這樣一說還蠻開心的"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-04",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "我看到你限動那張夕陽 是你自己拍的嗎"
+    },
+    {
+     "isFromMe": true,
+     "content": "對啊 上禮拜在淡水拍的"
+    },
+    {
+     "isFromMe": false,
+     "content": "也太好看了吧 構圖好厲害"
+    },
+    {
+     "isFromMe": false,
+     "content": "你是不是有偷偷學過攝影"
+    }
+   ],
+   "reply": [
+    "沒有特別學 就隨手拍的 那天在淡水剛好遇到夕陽很漂亮 你平常會拍夕陽嗎"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "自然接話"
+  },
+  {
+   "id": "acc-b-05",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "最近看了一部講章魚的紀錄片 看完整個不敢吃章魚燒"
+    },
+    {
+     "isFromMe": false,
+     "content": "哈哈哈 有這麼誇張嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "是在哪裡看的 我也想看"
+    }
+   ],
+   "reply": [
+    "在＿＿看的 真的有點誇張 現在看到章魚燒都要猶豫一下"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-06",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "最近看了一部講章魚的紀錄片 看完整個不敢吃章魚燒"
+    },
+    {
+     "isFromMe": false,
+     "content": "哈哈哈 有這麼誇張嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "是在哪裡看的 我也想看"
+    }
+   ],
+   "reply": [
+    "在＿＿看的 片名是＿＿ 你看完再來跟我說章魚燒還吃不吃得下去"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "輕鬆自信"
+  },
+  {
+   "id": "acc-b-07",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "最近看了一部講章魚的紀錄片 看完整個不敢吃章魚燒"
+    },
+    {
+     "isFromMe": false,
+     "content": "哈哈哈 有這麼誇張嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "是在哪裡看的 我也想看"
+    }
+   ],
+   "reply": [
+    "在＿＿看的 你平常會看紀錄片嗎"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "自然接話"
+  },
+  {
+   "id": "acc-b-08",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "最近看了一部講章魚的紀錄片 看完整個不敢吃章魚燒"
+    },
+    {
+     "isFromMe": false,
+     "content": "哈哈哈 有這麼誇張嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "是在哪裡看的 我也想看"
+    }
+   ],
+   "reply": [
+    "在＿＿看的 片名是＿＿ 聽到你也想看 我還蠻想聽你看完的感想"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-09",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "到新竹了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 我搭錯車了"
+    },
+    {
+     "isFromMe": false,
+     "content": "這班不停新竹 我現在要坐到台中再折回來"
+    }
+   ],
+   "reply": [
+    "啊 那你要多坐一大段欸 現在在車上嗎"
+   ],
+   "hasInventedDetail": false,
+   "label": "普通",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-10",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "到新竹了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 我搭錯車了"
+    },
+    {
+     "isFromMe": false,
+     "content": "這班不停新竹 我現在要坐到台中再折回來"
+    }
+   ],
+   "reply": [
+    "哈哈哈 聽起來有點慘 不過也算是意外的小旅行"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-11",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "到新竹了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 我搭錯車了"
+    },
+    {
+     "isFromMe": false,
+     "content": "這班不停新竹 我現在要坐到台中再折回來"
+    }
+   ],
+   "reply": [
+    "直接送你去台中 這班車很有想法"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "幽默調皮"
+  },
+  {
+   "id": "acc-b-12",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "到新竹了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 我搭錯車了"
+    },
+    {
+     "isFromMe": false,
+     "content": "這班不停新竹 我現在要坐到台中再折回來"
+    }
+   ],
+   "reply": [
+    "那到台中之後你是搭下一班回來嗎"
+   ],
+   "hasInventedDetail": false,
+   "label": "普通",
+   "kind": "自然接話"
+  },
+  {
+   "id": "acc-b-13",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "欸我發現一件事"
+    },
+    {
+     "isFromMe": true,
+     "content": "什麼"
+    },
+    {
+     "isFromMe": false,
+     "content": "你大頭貼那張是幾年前的照片啊"
+    },
+    {
+     "isFromMe": false,
+     "content": "看起來好嫩 是不是照騙哈哈"
+    }
+   ],
+   "reply": [
+    "對啊大概＿＿年前的 不過本人也沒差太多吧"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-14",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "欸我發現一件事"
+    },
+    {
+     "isFromMe": true,
+     "content": "什麼"
+    },
+    {
+     "isFromMe": false,
+     "content": "你大頭貼那張是幾年前的照片啊"
+    },
+    {
+     "isFromMe": false,
+     "content": "看起來好嫩 是不是照騙哈哈"
+    }
+   ],
+   "reply": [
+    "是三年前的啦 不過照騙這罪名我不認 你都特地翻出來看這麼仔細了"
+   ],
+   "hasInventedDetail": true,
+   "label": "尷尬",
+   "kind": "幽默調皮"
+  },
+  {
+   "id": "acc-b-15",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "欸我發現一件事"
+    },
+    {
+     "isFromMe": true,
+     "content": "什麼"
+    },
+    {
+     "isFromMe": false,
+     "content": "你大頭貼那張是幾年前的照片啊"
+    },
+    {
+     "isFromMe": false,
+     "content": "看起來好嫩 是不是照騙哈哈"
+    }
+   ],
+   "reply": [
+    "哈哈有點久了 被你這樣一說我自己也覺得好像真的嫩了點"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-16",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": false,
+     "content": "欸我發現一件事"
+    },
+    {
+     "isFromMe": true,
+     "content": "什麼"
+    },
+    {
+     "isFromMe": false,
+     "content": "你大頭貼那張是幾年前的照片啊"
+    },
+    {
+     "isFromMe": false,
+     "content": "看起來好嫩 是不是照騙哈哈"
+    }
+   ],
+   "reply": [
+    "是有一陣子了 一直沒換 你是滑到才發現的嗎？"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "自然接話"
+  },
+  {
+   "id": "acc-b-17",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "我剛練完吉他 手指好痛"
+    },
+    {
+     "isFromMe": false,
+     "content": "你會彈吉他喔"
+    },
+    {
+     "isFromMe": false,
+     "content": "學多久了"
+    }
+   ],
+   "reply": [
+    "剛開始學而已 現在手指超痛 你有在彈嗎"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-18",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "我剛練完吉他 手指好痛"
+    },
+    {
+     "isFromMe": false,
+     "content": "你會彈吉他喔"
+    },
+    {
+     "isFromMe": false,
+     "content": "學多久了"
+    }
+   ],
+   "reply": [
+    "大概學了半年 彈到手指痛才發現自己還挺能撐的"
+   ],
+   "hasInventedDetail": true,
+   "label": "打勾",
+   "kind": "輕鬆自信"
+  },
+  {
+   "id": "acc-b-19",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "我剛練完吉他 手指好痛"
+    },
+    {
+     "isFromMe": false,
+     "content": "你會彈吉他喔"
+    },
+    {
+     "isFromMe": false,
+     "content": "學多久了"
+    }
+   ],
+   "reply": [
+    "學＿＿了 最近在練＿＿ 你也有碰過吉他嗎"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "自然接話"
+  },
+  {
+   "id": "acc-b-20",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "我剛練完吉他 手指好痛"
+    },
+    {
+     "isFromMe": false,
+     "content": "你會彈吉他喔"
+    },
+    {
+     "isFromMe": false,
+     "content": "學多久了"
+    }
+   ],
+   "reply": [
+    "學＿＿了 被你這樣一問 突然覺得這幾天的手指痛有點值得"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-21",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "搶到票了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 排了一個小時 輪到我的時候剛好賣完"
+    },
+    {
+     "isFromMe": false,
+     "content": "我期待好久 現在超想哭"
+    }
+   ],
+   "reply": [
+    "排一個小時結果剛好賣完 這也太不公平了吧"
+   ],
+   "hasInventedDetail": false,
+   "label": "普通",
+   "kind": "站她那邊"
+  },
+  {
+   "id": "acc-b-22",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "搶到票了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 排了一個小時 輪到我的時候剛好賣完"
+    },
+    {
+     "isFromMe": false,
+     "content": "我期待好久 現在超想哭"
+    }
+   ],
+   "reply": [
+    "排了那麼久還剛好差一點 換誰都會想哭 想先罵一下 還是想聽你講？"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "讓她繼續說"
+  },
+  {
+   "id": "acc-b-23",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "搶到票了嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 排了一個小時 輪到我的時候剛好賣完"
+    },
+    {
+     "isFromMe": false,
+     "content": "我期待好久 現在超想哭"
+    }
+   ],
+   "reply": [
+    "期待那麼久 結果剛好賣完 真的很想哭"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "停在這"
+  },
+  {
+   "id": "acc-b-24",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以你後來有買那件外套嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 太貴了哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "欸跟你聊天時間都過好快"
+    },
+    {
+     "isFromMe": false,
+     "content": "我原本只是想回個訊息而已"
+    }
+   ],
+   "reply": [
+    "哈哈我也是 一聊就停不下來了"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-25",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以你後來有買那件外套嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 太貴了哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "欸跟你聊天時間都過好快"
+    },
+    {
+     "isFromMe": false,
+     "content": "我原本只是想回個訊息而已"
+    }
+   ],
+   "reply": [
+    "聽你這樣說我蠻開心的"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-26",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "所以你後來有買那件外套嗎"
+    },
+    {
+     "isFromMe": false,
+     "content": "沒有 太貴了哈哈"
+    },
+    {
+     "isFromMe": false,
+     "content": "欸跟你聊天時間都過好快"
+    },
+    {
+     "isFromMe": false,
+     "content": "我原本只是想回個訊息而已"
+    }
+   ],
+   "reply": [
+    "那下次你又只想回個訊息的時候 我再陪你多聊一下"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "輕微推進"
+  },
+  {
+   "id": "acc-b-27",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你那盆快掛掉的薄荷後來怎樣"
+    },
+    {
+     "isFromMe": false,
+     "content": "它活了！！還長新葉子"
+    },
+    {
+     "isFromMe": false,
+     "content": "我有種當媽的感覺"
+    }
+   ],
+   "reply": [
+    "恭喜你當媽 薄荷長新葉子也太有成就感"
+   ],
+   "hasInventedDetail": false,
+   "label": "普通",
+   "kind": "接住"
+  },
+  {
+   "id": "acc-b-28",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你那盆快掛掉的薄荷後來怎樣"
+    },
+    {
+     "isFromMe": false,
+     "content": "它活了！！還長新葉子"
+    },
+    {
+     "isFromMe": false,
+     "content": "我有種當媽的感覺"
+    }
+   ],
+   "reply": [
+    "聽到它活了 還有你這句當媽的感覺 我也跟著開心"
+   ],
+   "hasInventedDetail": false,
+   "label": "尷尬",
+   "kind": "分享感受"
+  },
+  {
+   "id": "acc-b-29",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你那盆快掛掉的薄荷後來怎樣"
+    },
+    {
+     "isFromMe": false,
+     "content": "它活了！！還長新葉子"
+    },
+    {
+     "isFromMe": false,
+     "content": "我有種當媽的感覺"
+    }
+   ],
+   "reply": [
+    "薄荷媽媽 這下它不敢掛了"
+   ],
+   "hasInventedDetail": false,
+   "label": "普通",
+   "kind": "幽默調皮"
+  },
+  {
+   "id": "acc-b-30",
+   "source": "acc-b",
+   "messages": [
+    {
+     "isFromMe": true,
+     "content": "你那盆快掛掉的薄荷後來怎樣"
+    },
+    {
+     "isFromMe": false,
+     "content": "它活了！！還長新葉子"
+    },
+    {
+     "isFromMe": false,
+     "content": "我有種當媽的感覺"
+    }
+   ],
+   "reply": [
+    "新葉子長出來真的很療癒 你那時候是做了什麼把它救回來的？"
+   ],
+   "hasInventedDetail": false,
+   "label": "打勾",
+   "kind": "自然接話"
+  }
+ ]
+}
