@@ -581,7 +581,7 @@ Deno.test("稱讚那一段：第二版的輕輕誇不帶例句（提示詞裡會
   assertEquals(PRAISE_TEXT.direct.includes("「"), false);
 });
 
-Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分享的那張共鳴（今天照舊換、任務字不變）；自然接話講清楚要問什麼；輕鬆自信與姿態段不再寫「接受」「收下」", () => {
+Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分享的那張共鳴（今天照舊換、任務字不變）；自然接話改成有想知道的才問；輕鬆自信與姿態段不再寫「接受」「收下」", () => {
   const share = tags({ worthyBallCount: 2 });
   const happy: TwoStageTags = { ...TWO_STAGE, herHappyShare: true };
   const today = arrangeCards({ kind: "send" }, null, share, happy);
@@ -603,7 +603,7 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
   );
   assertEquals(
     WAY_TEXT.自然接話,
-    "順著她提到的東西自然聊下去；想問就問一句她還沒講到的，或她自己是不是也這樣；不加梗、不繞彎",
+    "順著她提到的東西自然聊下去，有真的想知道的才問一句；不加梗、不繞彎",
   );
   // 把接受說出口（「我就收著了」「我接受這個稱號」「很榮幸」）的來源：講他怎麼回，不寫接受、收下。
   assertEquals(
