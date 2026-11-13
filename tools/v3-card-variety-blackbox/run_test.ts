@@ -289,6 +289,17 @@ Deno.test("驗收情境：--cases 只認三種；acceptance-a、acceptance-b 各
     ),
     "--cases=acceptance-a --arms=directions_v2 --repeat=1",
   );
+  // 重評驗收組：印出來的指令也要帶 --cases，不然照抄會退回平常的情境、找不到案例（Codex 主審第 1 輪 P2）。
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--cases=acceptance-a", "--rejudge=old"]),
+    ),
+    "--cases=acceptance-a --rejudge=old",
+  );
+  assertEquals(
+    dryRunSelection(parseOptions(["--tag=x", "--rejudge=old"])),
+    "--rejudge=old",
+  );
   const here = (name: string) => new URL(name, import.meta.url);
   const file = JSON.parse(await Deno.readTextFile(here("acceptance.json")));
   const a = loadAcceptance(file, "acceptance-a");

@@ -669,11 +669,15 @@ export function dryRunSelection(
     & Pick<Options, "arms" | "repeat" | "only" | "rejudge">
     & Partial<Pick<Options, "cases">>,
 ): string {
-  if (options.rejudge) return `--rejudge=${options.rejudge}`;
+  const cases = options.cases && options.cases !== "default"
+    ? [`--cases=${options.cases}`]
+    : [];
+  // 重評也要帶案例集：不帶會退回平常的情境，驗收組的案例就找不到（Codex 主審第 1 輪 P2）。
+  if (options.rejudge) {
+    return [...cases, `--rejudge=${options.rejudge}`].join(" ");
+  }
   return [
-    ...(options.cases && options.cases !== "default"
-      ? [`--cases=${options.cases}`]
-      : []),
+    ...cases,
     `--arms=${options.arms.join(",")}`,
     `--repeat=${options.repeat}`,
     ...(options.only ? [`--only=${options.only.join(",")}`] : []),
