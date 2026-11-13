@@ -25,7 +25,6 @@ import { cardTaskText } from "./prompts.ts";
 import {
   applyLineEdits,
   HAPPY_SHARE_TASK,
-  HAPPY_SHARE_TASK_V37,
   NATURAL_INVITE_A5_EDITS,
   praiseSection,
   specAnswerParts,
@@ -239,8 +238,8 @@ export function explainUserPrompt(args: {
   /// 走向第二版開著（不論這輪有沒有排方向）：推進那一條的「具體邀約」改用寫卡看到的那一行（two_stage_prompts.ts
   /// NATURAL_INVITE_LINE），說明不會把卡片沒做的「把安排攬下來」講成道理。沒給跟今天一字不差。
   readonly naturalInvite?: boolean;
-  /// 走向第二版（2026-11-13 的那一批）：稱讚那一段跟寫卡一樣不帶例句、她開心分享那張的任務字用 HAPPY_SHARE_TASK_V37
-  ///（two_stage_prompts.ts）。沒給跟今天一字不差。
+  /// 走向第二版（2026-11-13 的那一批）：稱讚那一段跟寫卡一樣不帶例句（two_stage_prompts.ts praiseSection）。沒給跟今天
+  /// 一字不差。
   readonly guideV37?: boolean;
 }): string {
   const a5 = args.a5 ?? GUIDE_V3_SECTIONS.A5;
@@ -261,9 +260,7 @@ export function explainUserPrompt(args: {
   const cards = args.cards.map(({ slot, spec, messages }) => {
     const head = [
       `任務：${
-        spec.note === "happy_share"
-          ? args.guideV37 === true ? HAPPY_SHARE_TASK_V37 : HAPPY_SHARE_TASK
-          : cardTaskText(spec)
+        spec.note === "happy_share" ? HAPPY_SHARE_TASK : cardTaskText(spec)
       }`,
       `${TWO_STAGE_METHOD_LABEL}：${spec.method}`,
       ...specAnswerParts(spec, args.herLatest),

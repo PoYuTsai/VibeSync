@@ -311,24 +311,79 @@ Deno.test("輕微推進看熟悉度：第 0 層不排、第 1 層只排輕的、
   assertEquals(push(shy)?.directionLight, true);
 });
 
-Deno.test("同一組已經有一張在做同一件事就讓開：她開心分享那張共鳴在不排分享自己的感受、推進或收在不排輕微推進；她兩次把提案帶過（B33）不推；沒有帶張力時排得到幽默調皮", () => {
+Deno.test("同一組已經有一張在做同一件事就讓開：推進或收在不排輕微推進；她兩次把提案帶過（B33）不推。她開心分享時第二版不另外換上那張共鳴，交給分享自己的感受", () => {
   const happy = run(tags(), {
     two: stage(THREE_LINES, { herHappyShare: true }),
     closeness: 2,
   });
-  assert(happy.specs.some((s) => s.note === "happy_share"));
-  assertEquals(directions(happy.specs).includes("分享感受"), false);
+  assertEquals(happy.specs.some((s) => s.note === "happy_share"), false);
+  assertEquals(happy.specs.some((s) => s.task === "共鳴"), false);
+  assertEquals(directions(happy.specs)[0], "分享感受");
+  // 今天同一個局面第二張是那張共鳴。
+  assertEquals(
+    arrangeCards(
+      { kind: "send" },
+      null,
+      tags(),
+      stage(THREE_LINES, { herHappyShare: true }),
+      3,
+    )[1].note,
+    "happy_share",
+  );
   const seeded = run(tags(), { push: "種子", closeness: 2 });
   assert(seeded.specs.some((s) => s.task === "推進"));
   assertEquals(directions(seeded.specs).includes("輕微推進"), false);
   const deflected = run(tags({ matchedEntries: ["B33"] }), { closeness: 2 });
   assertEquals(directions(deflected.specs).includes("輕微推進"), false);
-  // 已經在交往：這組沒有帶張力，第二張起分享自己的感受、幽默調皮。
+  // 已經在交往：第二張起分享自己的感受、幽默調皮。
   const couple = run(tags(), {
     two: stage(THREE_LINES, { establishedCouple: true }),
   });
   assertEquals(couple.specs.some((s) => s.task === "帶張力"), false);
   assertEquals(directions(couple.specs).slice(0, 2), ["分享感受", "幽默調皮"]);
+});
+
+Deno.test("不適合就少一張、不硬湊：輕鬆自信只在她講到他（誇他、問他、虧他）時排；幽默調皮在她對自己的投入不好意思（B46）或認真問他時不排", () => {
+  // 她只是在分享生活：不排輕鬆自信，其他四種照排。
+  const share = run(tags(), { closeness: 2 });
+  assertEquals(share.need, "在分享");
+  assertEquals(directions(share.specs).includes("輕鬆自信"), false);
+  assertEquals(directions(share.specs), [
+    "分享感受",
+    "幽默調皮",
+    "自然接話",
+    "輕微推進",
+  ]);
+  // 她在約、在講一起做的事：也不排輕鬆自信。
+  const plan = run(tags({ herMove: "開窗" }), { push: "具體邀約" });
+  assertEquals(directions(plan.specs).includes("輕鬆自信"), false);
+  // 她對自己的投入不好意思（「我是不是講太多了」）：不排幽默調皮、也不排輕鬆自信；輕微推進只排輕的。
+  const shy = run(tags({ matchedEntries: ["B46"] }));
+  assertEquals(shy.need, "在表現好感");
+  assertEquals(directions(shy.specs), ["分享感受", "輕微推進", "自然接話"]);
+  assertEquals(shy.specs.length, 4);
+  // 她誇他、問有沒有加分：兩種都排。
+  for (const id of ["B04", "B44"]) {
+    const praised = directions(run(tags({ matchedEntries: [id] })).specs);
+    assert(praised.includes("輕鬆自信"), id);
+    assert(praised.includes("幽默調皮"), id);
+  }
+  // 她誇他、同時對自己的投入不好意思：輕鬆自信照排，幽默調皮不排。
+  const both = directions(run(tags({ matchedEntries: ["B04", "B46"] })).specs);
+  assert(both.includes("輕鬆自信"));
+  assertEquals(both.includes("幽默調皮"), false);
+  // 她問他的事、虧他：排輕鬆自信；認真問他時不排幽默調皮，一般的問題照排。
+  const serious = directions(
+    run(tags({ herMove: "認真問" }), { two: stage(ASK_LINES) }).specs,
+  );
+  assert(serious.includes("輕鬆自信"));
+  assertEquals(serious.includes("幽默調皮"), false);
+  const asking = directions(
+    run(tags({ herMove: "問他的事" }), { two: stage(ASK_LINES) }).specs,
+  );
+  assert(asking.includes("輕鬆自信") && asking.includes("幽默調皮"));
+  const teasing = directions(run(tags({ herMove: "調侃" })).specs);
+  assert(teasing.includes("輕鬆自信") && teasing.includes("幽默調皮"));
 });
 
 Deno.test("在表現好感：她問有沒有加分（B44，在問他）先輕鬆自信再幽默調皮、每張都先答；她誇他（B04）先輕鬆自信；她說跟他聊很舒服（B46）、撒嬌先分享自己的感受", () => {

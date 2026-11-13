@@ -20,8 +20,8 @@ import { arrangeCards, type CardSpec } from "./rules.ts";
 import {
   cardSpecLineTwoStage,
   HAPPY_SHARE_TASK,
-  HAPPY_SHARE_TASK_V37,
   LIGHT_PRAISE_TEXT_NO_EXAMPLE,
+  POSTURE_V2_WRITER_RULES,
   PRAISE_TEXT,
   praiseSection,
   twoStageWriterSections,
@@ -409,38 +409,48 @@ Deno.test("稱讚那一段：第二版的輕輕誇不帶例句（提示詞裡會
   assertEquals(PRAISE_TEXT.direct.includes("「"), false);
 });
 
-Deno.test("我們自己寫的兩句來源也改掉：她開心分享那張第二版不再要它「說那件事好在哪」（寫卡與說明同一句）；自然接話改成有想知道的才問，不再寫「她一句就能回的小問題」", () => {
+Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分享的那張共鳴（今天照舊換、任務字不變）；自然接話改成有想知道的才問；輕鬆自信與姿態段不再寫「接受」「收下」", () => {
+  const share = tags({ worthyBallCount: 2 });
+  const happy: TwoStageTags = { ...TWO_STAGE, herHappyShare: true };
+  const today = arrangeCards({ kind: "send" }, null, share, happy);
+  const v2 = arrangeCards({ kind: "send" }, null, share, happy, undefined, {
+    directionsV2: true,
+  });
+  assertEquals(today[1].note, "happy_share");
+  assertEquals(today[1].task, "共鳴");
+  assertEquals(v2.some((s) => s.note === "happy_share"), false);
+  assertEquals(v2.some((s) => s.task === "共鳴"), false);
+  assertEquals(v2.length, today.length);
+  // 今天那張的任務字不動。
   assert(HAPPY_SHARE_TASK.includes("說那件事好在哪"));
-  assertEquals(
-    HAPPY_SHARE_TASK_V37,
-    "共鳴（她在分享開心或得意的事：跟她一起為那件事高興）",
+  assert(
+    cardSpecLineTwoStage(today[1], 2, []).startsWith(
+      `2. 任務：${HAPPY_SHARE_TASK}｜`,
+    ),
   );
-  const happy: CardSpec = {
-    task: "共鳴",
-    method: "只用反應",
-    voice: "預設",
-    questionBudget: 1,
-    push: null,
-    angle: 0,
-    note: "happy_share",
-  };
-  const today = cardSpecLineTwoStage(happy, 2, []);
-  const v2 = cardSpecLineTwoStage(happy, 2, [], { guideV37: true });
-  assert(today.startsWith(`2. 任務：${HAPPY_SHARE_TASK}｜`), today);
-  assert(v2.startsWith(`2. 任務：${HAPPY_SHARE_TASK_V37}｜`), v2);
-  const explain = (guideV37: boolean) =>
-    explainUserPrompt({
-      ...(guideV37 ? { guideV37: true } : {}),
-      tags: { light: "green", herMove: "生活", readForUser: "" },
-      herLatest: ["我考過了"],
-      entries: [],
-      cards: [{ slot: 2, spec: happy, messages: ["太強了吧"] }],
-    });
-  assert(explain(false).includes(`任務：${HAPPY_SHARE_TASK}｜`));
-  assert(explain(true).includes(`任務：${HAPPY_SHARE_TASK_V37}｜`));
-  assertEquals(explain(true).includes("說那件事好在哪"), false);
   assertEquals(
     WAY_TEXT.自然接話,
     "順著她提到的東西自然聊下去，有真的想知道的才問一句；不加梗、不繞彎",
   );
+  // 把接受說出口（「我就收著了」「我接受這個稱號」「很榮幸」）的來源：講他怎麼回，不寫接受、收下。
+  assertEquals(
+    WAY_TEXT.輕鬆自信,
+    "用輕鬆、有自信的口氣回：她誇他或說他什麼，就當它是真的、順著說下去，可以帶一點得意；不急著證明或解釋自己",
+  );
+  for (
+    const line of [
+      "- 被她誇、被她說是例外時，不推辭、不解釋，順著她的話說下去，可以把同樣的感受回給她；不順勢誇自己。",
+      "- 她給他一個角色或標籤時，可以直接用那個角色的口氣回她，不急著澄清。",
+    ]
+  ) {
+    assert(POSTURE_V2_WRITER_RULES.split("\n").includes(line), line);
+  }
+  for (const word of ["接受", "收下", "接下來玩"]) {
+    assertEquals(POSTURE_V2_WRITER_RULES.includes(word), false, word);
+    assertEquals(
+      Object.values(WAY_TEXT).some((t) => t.includes(word)),
+      false,
+      word,
+    );
+  }
 });

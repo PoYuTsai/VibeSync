@@ -400,13 +400,16 @@ export const WRITE_MEDIA_RULES = `## 照片和貼圖
 - 貼圖和表情符號是她的語氣：跟旁邊那句話一起讀，用來抓她的心情，不拿出來講。`;
 
 /// 第二版的寫卡姿態（開關 ANALYZE_GUIDE_V3_DIRECTIONS_V2；Bruce 2026-11-12：第 3 輪補的前輩姿態，第 4 輪盲選後改成只留「穩」、
-/// 拿掉評價她；白話規格第 2.4 節、工程說明第 4.4、4.5 節）。整組每張卡都看得到（含第一張與帶張力那張）。
+/// 拿掉評價她；白話規格第 2.4 節、工程說明第 4.4、4.5 節）。整組每張卡都看得到。
+/// 2026-11-13 開發組之後改兩句的說法（意思不變）：被誇那一條原本寫「大方接受…不用說出『收下』這類話」、角色那一條寫「可以大方接下
+/// 來玩」，寫出來會把接受說出口（「這點我就收著了」「我接受這個稱號」「很榮幸變成例外」）：點名「收下」只是換一個近義詞。改成講
+/// 他怎麼回（順著她的話說下去、用那個角色的口氣回），提示詞裡不再出現「接受」「收下」。
 export const POSTURE_V2_WRITER_RULES = `## 他的姿態
 - 他穩重、有自信、也謙虛：情緒穩，不急著討好；有自己的看法和生活，但不拿出來證明自己。
-- 被她誇、被她說是例外時，大方接受、不推辭，也不順勢誇自己；不用說出「收下」這類話。
+- 被她誇、被她說是例外時，不推辭、不解釋，順著她的話說下去，可以把同樣的感受回給她；不順勢誇自己。
 - 稱讚她的時候，像朋友真心覺得那樣說；不審核、不打分數，不用「不錯」「很對」「我很欣賞」這種評語口氣。
 - 不用每一句都回：挑她話裡最有趣、最好延伸的一點接；她懷疑自己講太多、問太多時，直接接她講的內容，不急著安撫。
-- 她給他一個角色或標籤時，可以大方接下來玩，不急著澄清。
+- 她給他一個角色或標籤時，可以直接用那個角色的口氣回她，不急著澄清。
 - 自信不靠自誇：不說自己很會、很專業、天生的；不說教、不指導她該怎麼做、不炫耀、不跟她比。`;
 
 /// 第二版的「先像正常人聊天」（Bruce 2026-11-12 第 4 輪盲選：寫出用戶真的願意直接傳出去的訊息，技巧只在自然吻合時才用；
@@ -505,11 +508,7 @@ export function twoStageEntryWriting(entry: GuideV3Entry): string {
 export const HAPPY_SHARE_TASK =
   "共鳴（她在分享開心或得意的事：跟她一起為那件事高興，說那件事好在哪）";
 
-/// 第二版的那一張（2026-11-13）：拿掉「說那件事好在哪」。那半句是我們 10/19 加的（原本是要它別形容她的樣子），第 5 輪 Bruce 點名
-/// 的「複述她已經說的話」「硬塞正面總結」（「而且還吃得這麼開心」「今天整個賺到了」）有 10 處出在這張，就是在照這半句寫；
-/// 跟第二版「不重講她已經說的話，也不加總結」對不上。別形容她的樣子這件事，第二版另有「只根據她說過的話」那一條。
-export const HAPPY_SHARE_TASK_V37 =
-  "共鳴（她在分享開心或得意的事：跟她一起為那件事高興）";
+///（走向第二版不另外排這一張：rules.ts arrangeCards；她開心分享時交給五種接法的「分享自己的感受」。）
 
 const QUOTE_MAX_CHARS = 30;
 
@@ -605,17 +604,13 @@ export function cardSpecLineTwoStage(
   spec: CardSpec,
   n: number,
   herLatest: readonly string[],
-  /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。走向第二版（guideV37）：她開心分享的那張用
-  /// HAPPY_SHARE_TASK_V37。沒給跟今天一樣。
-  options: {
-    readonly venueClose?: boolean;
-    readonly guideV37?: boolean;
-  } = {},
+  /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。沒給跟今天一樣。
+  options: { readonly venueClose?: boolean } = {},
 ): string {
   const parts = [
     `${n}. 任務：${
       spec.note === "happy_share"
-        ? options.guideV37 === true ? HAPPY_SHARE_TASK_V37 : HAPPY_SHARE_TASK
+        ? HAPPY_SHARE_TASK
         : options.venueClose === true && spec.task === "收" && !spec.push
         ? WRITER_TRIM_VENUE_CLOSE_TASK
         : cardTaskText(spec)
@@ -769,8 +764,7 @@ export function writeUserPromptTwoStage(args: {
   readonly venueClose?: boolean;
   /// 走向的規格標題那一句（開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）。沒給跟今天一樣。
   readonly directionsNote?: boolean;
-  /// 走向第二版（2026-11-13 的那一批）：稱讚那一段不帶例句（praiseSection noExample）、她開心分享的那張用
-  /// HAPPY_SHARE_TASK_V37。沒給跟今天一樣。
+  /// 走向第二版（2026-11-13 的那一批）：稱讚那一段不帶例句（praiseSection noExample）。沒給跟今天一樣。
   readonly guideV37?: boolean;
 }): string {
   const herLatest = latestHerMessages(args.turns);
@@ -781,10 +775,7 @@ export function writeUserPromptTwoStage(args: {
       numberLatestHerTurn: true,
       entryWriting: twoStageEntryWriting,
       specLine: (spec, n) =>
-        cardSpecLineTwoStage(spec, n, herLatest, {
-          venueClose,
-          ...(guideV37 === true ? { guideV37: true } : {}),
-        }),
+        cardSpecLineTwoStage(spec, n, herLatest, { venueClose }),
       beforeCards: praise
         ? [praiseSection(praise, { noExample: guideV37 === true })]
         : [],

@@ -1389,7 +1389,7 @@ class GuideV3Flow {
           ? writeUserPromptTwoStage({
             ...userArgs,
             praise: plan.praise,
-            // 走向第二版：稱讚那一段不帶例句（Bruce 2026-11-13 第 5 題）、她開心分享那張不再要它說好在哪。沒開照舊。
+            // 走向第二版：稱讚那一段不帶例句（Bruce 2026-11-13 第 5 題）。沒開照舊。
             ...(this.directionsV2On ? { guideV37: true } : {}),
             ...(this.writerTrimVenueClose ? { venueClose: true } : {}),
             ...(this.directionsPlanned && this.deps.directionsNote === true
@@ -1611,8 +1611,7 @@ class GuideV3Flow {
           entries: plan.entries,
           cards,
           ...(plan.praise ? { praise: plan.praise } : {}),
-          // 第二版開著：推進那一條的「具體邀約」用寫卡看到的那一行（第 5 輪第 15 題 A）；稱讚那一段、她開心分享那張的任務字
-          // 跟寫卡看到的一樣（11/13）。
+          // 第二版開著：推進那一條的「具體邀約」用寫卡看到的那一行（第 5 輪第 15 題 A）；稱讚那一段跟寫卡一樣不帶例句（11/13）。
           ...(this.directionsV2On
             ? { naturalInvite: true, guideV37: true }
             : {}),

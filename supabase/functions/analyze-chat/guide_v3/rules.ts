@@ -417,7 +417,7 @@ export function arrangeCards(
   worthyCount?: number,
   /// 走向第二版（Bruce 2026-11-13 對齊題；工程說明第 4.7 節）：不另外出帶張力那張（第 7 題 A，幽默交給五種接法的幽默調皮），
   /// 原本排帶張力的位置改排接住；標到 B29「你為什麼單身」時不排留空格、也不排照樣寫＋標示（第 6 題第 7 條：不留空格、不編
-  /// 具體原因）。沒給跟今天一樣。
+  /// 具體原因）；她開心分享時不另外換上那張共鳴（交給分享自己的感受）。沒給跟今天一樣。
   options: { readonly directionsV2?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
@@ -454,8 +454,11 @@ export function arrangeCards(
   }
   // 兩段式實驗：她分享開心或得意的事（情緒差時不算），第二張換成一張共鳴，第一張照原本的順序
   //（Bruce 10/19 PR #97 計畫第 4 點）。B47 的三張固定排法不動。
+  // 走向第二版不另外排這一張（2026-11-13 開發組；工程說明第 4.7 節）：第 5 輪 Bruce 點名的「複述她已經說的話」「硬塞正面總結」
+  // 有 10 處出在它；拿掉任務字裡的「說那件事好在哪」之後，它還是在複述、替她推論心情、給分數。她開心分享時「說他聽到的
+  // 真實感受」本來就是五種接法的分享自己的感受，所以第二版交給那一種接法，不留兩張做同一件事。
   const warmAt = twoStage?.herHappyShare && !tags.herMoodBad &&
-      push !== "換地方"
+      push !== "換地方" && options.directionsV2 !== true
     ? placeWarmCard(tasks)
     : null;
   // 第二版標到 B29：他沒說過單身的原因時，條目的新寫法是用誰都能說的回答（guide_v37.ts），所以不留空格、也不編。
