@@ -18,6 +18,7 @@ import {
   type HerNeed,
   herNeedOf,
   isWay,
+  KEEP_TALKING_V2_TEXT,
   occasionsOf,
   TECHNIQUE_WAYS,
   TWO_PEOPLE_GROUNDED_TEXT,
@@ -603,12 +604,28 @@ Deno.test("心情差、回得比較短、深夜、煞車、非綠燈：照今天
     assert(v2.specs.length <= 3, JSON.stringify(t));
     assertEquals(v2.stats?.repeated ?? 0, 0, JSON.stringify(t));
   }
-  // 心情差：照今天的三張共鳴。
-  assertEquals(shape(run(tags({ herMoodBad: true, herMove: "情緒" })).specs), [
+  // 心情差：照今天的三張共鳴；讓她繼續說那張換成第二版的寫法（不讓她二選一），今天的排法沒有這個記號。
+  const bad = run(tags({ herMoodBad: true, herMove: "情緒" }));
+  assertEquals(shape(bad.specs), [
     "共鳴:站她那邊",
     "共鳴:讓她繼續說",
     "共鳴:停在這",
   ]);
+  assertEquals(bad.specs.map((s) => s.directionRevised ?? false), [
+    false,
+    true,
+    false,
+  ]);
+  assertEquals(
+    arrangeDirections(
+      bad.base,
+      tags({ herMoodBad: true, herMove: "情緒" }),
+      null,
+      stage(),
+      HER,
+    ).specs.some((s) => s.directionRevised),
+    false,
+  );
   // 黃燈、紅燈排得滿，跟今天同一份卡排出來的一樣。
   for (const t of [tags({ light: "yellow" }), tags({ light: "red" })]) {
     const v2 = run(t);
@@ -777,7 +794,8 @@ Deno.test("接法句：不放技巧名稱與例句；哨兵換成第二版的接
     assertEquals(DIRECTION_WRITER_SENTINELS.includes(text), false, text);
   }
   assert(DIRECTION_V2_WRITER_SENTINELS.includes(TWO_PEOPLE_GROUNDED_TEXT));
-  assertEquals(DIRECTION_V2_WRITER_SENTINELS.length, texts.length + 1);
+  assert(DIRECTION_V2_WRITER_SENTINELS.includes(KEEP_TALKING_V2_TEXT));
+  assertEquals(DIRECTION_V2_WRITER_SENTINELS.length, texts.length + 2);
   // 今天的走向哨兵：7 句方向句、先答再問、重複加註，共 9 句。
   assertEquals(DIRECTION_WRITER_SENTINELS.length, 9);
   // 兩個人：今天的走向照舊；第二版排到的（directionGrounded）換成 11/13 的那一句，不憑空造場景。
@@ -798,6 +816,31 @@ Deno.test("接法句：不放技巧名稱與例句；哨兵換成第二版的接
     assert(TWO_PEOPLE_GROUNDED_TEXT.includes(part), part);
   }
   assertEquals(TWO_PEOPLE_GROUNDED_TEXT.includes("好笑的畫面"), false);
+  // 讓她繼續說：今天的走向照舊（可以讓她選要他陪著罵還是聽她說）；第二版排到的（directionRevised）改成問她還沒講到的部分，
+  // 不讓她二選一。
+  assertEquals(
+    directionText({ direction: "讓她繼續說" }),
+    DIRECTION_TEXT.讓她繼續說,
+  );
+  assert(DIRECTION_TEXT.讓她繼續說.includes("讓她選要他陪著罵還是聽她說"));
+  assertEquals(
+    directionText({ direction: "讓她繼續說", directionRevised: true }),
+    KEEP_TALKING_V2_TEXT,
+  );
+  assertEquals(
+    KEEP_TALKING_V2_TEXT,
+    "接住她之後問一句她還沒講到的部分，讓她想說就能接著說；不給建議",
+  );
+  assertEquals(KEEP_TALKING_V2_TEXT.includes("還是"), false);
+  assertEquals(
+    DIRECTION_WRITER_SENTINELS.includes(KEEP_TALKING_V2_TEXT),
+    false,
+  );
+  // 其他今天的走向帶了這個記號也不換。
+  assertEquals(
+    directionText({ direction: "站她那邊", directionRevised: true }),
+    DIRECTION_TEXT.站她那邊,
+  );
   // 幽默調皮：順著她的玩笑接、笑點到了就停，沒有自然的玩笑就照常回。帶張力那張原本的玩笑界線放在寫卡的姿態段（整組都
   // 看得到），不只跟著這一種接法。
   assertEquals(
@@ -974,6 +1017,18 @@ Deno.test("先像正常人聊天：多讀懂她為什麼說這句（照 Bruce �
     assert(rules.includes(part), part);
   }
   assertEquals(rules.includes("寫完每張卡再看一次"), false);
+  // 她說聊得開心時可以把同樣的感受回給她（他 11/13 確認的界線；原本寫「不評論你們的聊天本身」，跟上面他自己的那一條衝突）。
+  assert(
+    rules.split("\n").includes(
+      "- 她說跟他聊得開心時，把同樣的感受回給她就好；不解釋你們為什麼聊得來，也不分析你們聊得怎樣。",
+    ),
+  );
+  assertEquals(rules.includes("不評論你們的聊天本身"), false);
+  assert(
+    POSTURE_V2_WRITER_SENTINELS.includes(
+      "她說跟他聊得開心時，把同樣的感受回給她就好；不解釋你們為什麼聊得來，也不分析你們聊得怎樣。",
+    ),
+  );
   // 哨兵：項目符號與五項檢查的編號拿掉，另外有約她那一行。
   assert(
     POSTURE_V2_WRITER_SENTINELS.includes(

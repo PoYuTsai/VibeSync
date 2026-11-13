@@ -154,6 +154,12 @@ export const WAY_LIGHT_PUSH_TEXT =
 export const TWO_PEOPLE_GROUNDED_TEXT =
   "她的話裡本來就有可以一起做的事，才輕輕連到「我們」，一句帶過；沒有就自然接她的話，不憑空造場景。不約時間，也不說要替她做什麼";
 
+/// 第二版的「讓她繼續說」。今天那一句寫「問她發生什麼事，或讓她選要他陪著罵還是聽她說」：她已經把事情講完時只剩二選一
+/// 可以寫，驗收 b 組那張就寫成「想先罵一下 還是想聽你講？」（Bruce 標尷尬；也是他第 4 輪點名的硬塞二選一）。第二版改成問她
+/// 還沒講到的部分；今天的走向照舊用 LEGACY_DIRECTION_TEXT 那一句。
+export const KEEP_TALKING_V2_TEXT =
+  "接住她之後問一句她還沒講到的部分，讓她想說就能接著說；不給建議";
+
 /// 她問他問題時，五種接法都先答（跟今天的「問下去」先答再問同一個理由；白話規格第 2.6 節：問具體的事先給答案）。
 export const WAY_ANSWER_FIRST_PREFIX = "先回答她問的，再";
 
@@ -168,7 +174,8 @@ export const DIRECTION_TEXT_ANSWER_FIRST =
 
 /// 一張有走向的卡寫卡看到的「接下來」（接另一則要引她的原句，由 two_stage_prompts.ts directionParts 組，這裡回 null）。
 /// 今天的走向：先答再問的問下去換成 DIRECTION_TEXT_ANSWER_FIRST，其他照 DIRECTION_TEXT。五種接法：輕的輕微推進換成
-/// WAY_LIGHT_PUSH_TEXT，她問他問題時前面接 WAY_ANSWER_FIRST_PREFIX。第二版排到的兩個人換成 TWO_PEOPLE_GROUNDED_TEXT。
+/// WAY_LIGHT_PUSH_TEXT，她問他問題時前面接 WAY_ANSWER_FIRST_PREFIX。第二版排到的兩個人換成 TWO_PEOPLE_GROUNDED_TEXT、
+/// 讓她繼續說換成 KEEP_TALKING_V2_TEXT。
 export function directionText(
   spec: Pick<
     CardSpec,
@@ -176,12 +183,16 @@ export function directionText(
     | "directionAnswerFirst"
     | "directionLight"
     | "directionGrounded"
+    | "directionRevised"
   >,
 ): string | null {
   const direction = spec.direction;
   if (!direction || direction === "接另一則") return null;
   if (direction === "兩個人" && spec.directionGrounded) {
     return TWO_PEOPLE_GROUNDED_TEXT;
+  }
+  if (direction === "讓她繼續說" && spec.directionRevised) {
+    return KEEP_TALKING_V2_TEXT;
   }
   if (isWay(direction)) {
     const text = direction === "輕微推進" && spec.directionLight
@@ -277,12 +288,13 @@ export const DIRECTION_WRITER_SENTINELS: readonly string[] = [
   DIRECTION_REPEAT_NOTE,
 ];
 
-/// 第二版寫卡看得到的接法句（五種接法與輕的輕微推進；先答的那幾個字太短、正常回覆也可能有，不另外比）：抄進卡片就拿掉那張。
-/// 原本 9 個方向句不再排，寫卡看不到，不比。
+/// 第二版寫卡看得到的接法句（第二版的接法與輕的輕微推進、第二版的兩個人與讓她繼續說；先答的那幾個字太短、正常回覆也可能有，
+/// 不另外比）：抄進卡片就拿掉那張。原本 9 個方向句不再排，寫卡看不到，不比。
 export const DIRECTION_V2_WRITER_SENTINELS: readonly string[] = [
   ...Object.values(WAY_TEXT),
   WAY_LIGHT_PUSH_TEXT,
   TWO_PEOPLE_GROUNDED_TEXT,
+  KEEP_TALKING_V2_TEXT,
 ];
 
 /// 規格標題那一句也開時多比的哨兵。
@@ -1128,7 +1140,11 @@ export function arrangeDirectionsV2(
     allowed: (direction, group, sweet) =>
       allowedV2(direction, tags, group, ctx, sweet),
     decorate: (spec) =>
-      spec.direction === "兩個人" ? { ...spec, directionGrounded: true } : spec,
+      spec.direction === "兩個人"
+        ? { ...spec, directionGrounded: true }
+        : spec.direction === "讓她繼續說"
+        ? { ...spec, directionRevised: true }
+        : spec,
     finale: (group) => finaleV2(tags, group, ctx),
     minCards: DIRECTIONS_V2_MIN_CARDS,
   });

@@ -275,6 +275,9 @@ export interface CardSpec {
   /// 第二版的「兩個人」（Bruce 2026-11-13 對齊題第 6 題第 5 條）：她的話裡本來就有可以一起做的事才連到「我們」，不憑空造場景
   ///（card_directions.ts TWO_PEOPLE_GROUNDED_TEXT）。今天的走向沒有這個欄位。
   readonly directionGrounded?: true;
+  /// 第二版改過寫法的今天的走向（目前只有讓她繼續說：問她還沒講到的部分，不讓她二選一；card_directions.ts
+  /// KEEP_TALKING_V2_TEXT）。今天的走向沒有這個欄位。
+  readonly directionRevised?: true;
   /// 第二版標到 B29「你為什麼單身」、這張的做法是留空格時：單身的原因不留空格（照條目的新寫法），其他身分資料照舊留空格
   ///（prompts.ts cardMethodText）。今天沒有這個欄位。
   readonly whySingleNoBlank?: true;
