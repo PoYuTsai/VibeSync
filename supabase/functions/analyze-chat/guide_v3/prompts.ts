@@ -159,11 +159,17 @@ export function cardTaskText(spec: CardSpec): string {
 }
 
 /// 卡片規格的「他的事」做法字。兩段式實驗的規格也用這一份。
+/// 走向第二版標到 B29「你為什麼單身」時留空格那張的做法字（rules.ts whySingleNoBlank；Bruce 2026-11-13 第 6 題第 7 條）：
+/// 單身的原因照條目寫、不留空格；其他身分資料照舊只能留空格。
+export const BLANK_METHOD_TEXT_WHY_SINGLE =
+  "留空格（工作、年紀、身高、住哪這些他沒說過的資料用＿＿，只能留空格；單身的原因不留空格，照這一輪的情境做法寫；空格以外編出來的細節要標示）";
+
 export function cardMethodText(spec: CardSpec): string {
   // v3.2（Bruce 10/14）：留空格的卡也可以編別的細節，但要標示；身分資料仍只能留空格。
-  return spec.method === "留空格"
-    ? "留空格（需要他的事實用＿＿；工作、年紀、身高、感情狀態、住哪只能留空格；空格以外編出來的細節要標示）"
-    : spec.method;
+  if (spec.method !== "留空格") return spec.method;
+  return spec.whySingleNoBlank === true
+    ? BLANK_METHOD_TEXT_WHY_SINGLE
+    : "留空格（需要他的事實用＿＿；工作、年紀、身高、感情狀態、住哪只能留空格；空格以外編出來的細節要標示）";
 }
 
 export function cardSpecLine(spec: CardSpec, n: number): string {

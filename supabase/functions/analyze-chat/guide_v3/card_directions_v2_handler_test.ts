@@ -197,6 +197,7 @@ const bodyOf = (out: V3HarnessOutcome, stage: string) =>
 const traceOf = (out: V3HarnessOutcome) =>
   out.finalResult?.guideV3Trace as {
     directions?: Rec;
+    guideVariant?: string;
     specs: { task: string; direction?: string; method: string }[];
     removed: { slot: number; reason: string }[];
     twoStage?: { explain: { removed: { card: number; reason: string }[] } };
@@ -379,6 +380,9 @@ Deno.test("從正式入口：走向與第二版都開、她在分享：讀局面
     ],
   );
   assertEquals(traceOf(today).specs[2].task, "帶張力");
+  // 第二版開著的分析在紀錄裡有記號（不靠有沒有排到方向分辨；Codex 主審第 1 輪 P3）；沒開沒有這一欄。
+  assertEquals(traceOf(v2).guideVariant, "v3.7");
+  assertEquals("guideVariant" in traceOf(today), false);
   // 送出的卡、扣費的那一筆都只差第三張的任務從帶張力變成接住（假寫卡每張寫一樣的字；五種接法不改「他的事怎麼寫」）。
   const asAccept = (value: unknown): unknown =>
     JSON.parse(
@@ -476,6 +480,19 @@ Deno.test("從正式入口：卡片照抄第二版接法句就拿掉那張（只
     explainRemoved(
       await analyze({ env: DIRECTIONS, explainText: leakExplain }),
     ),
+    [],
+  );
+  // 整句照抄「照方向說明」的任何一條也拿掉（原本只比第一條；Codex 主審第 1 輪 P2）。
+  const rule = EXPLAIN_V2_SECTION.split("\n").find((l) =>
+    l.startsWith("- 名詞放在括號裡")
+  )!.slice(2);
+  const leakRule = (card: number) => (card === 4 ? rule : undefined);
+  assertEquals(
+    explainRemoved(await analyze({ env: V2, explainText: leakRule })),
+    [[4, "blocked"]],
+  );
+  assertEquals(
+    explainRemoved(await analyze({ env: DIRECTIONS, explainText: leakRule })),
     [],
   );
   // 正常的說明（括號帶名詞、講她可能的反應）照送。

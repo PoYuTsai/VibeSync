@@ -3,7 +3,13 @@
 // 空格。排卡不排帶張力與兩個人的新句子在 card_directions_v2_test.ts，從正式入口走的在 card_directions_v2_handler_test.ts。
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
 import { GUIDE_V3_ENTRIES } from "./entries.ts";
-import { a5Bullet, explainSystemPrompt, explainUserPrompt } from "./explain.ts";
+import {
+  a5Bullet,
+  EXPLAIN_V2_SECTION,
+  EXPLAIN_V2_SENTINELS,
+  explainSystemPrompt,
+  explainUserPrompt,
+} from "./explain.ts";
 import { GUIDE_V3_SECTION_IDS, GUIDE_V3_SECTIONS } from "./guide_text.ts";
 import {
   GUIDE_V37_A5_EDITS,
@@ -14,7 +20,11 @@ import {
   guideV37Entries,
   guideV37Sections,
 } from "./guide_v37.ts";
-import { WRITE_OUTPUT_FORMAT } from "./prompts.ts";
+import {
+  BLANK_METHOD_TEXT_WHY_SINGLE,
+  cardMethodText,
+  WRITE_OUTPUT_FORMAT,
+} from "./prompts.ts";
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import { arrangeCards, type CardSpec } from "./rules.ts";
 import {
@@ -171,6 +181,23 @@ Deno.test("寫卡：說明書 v3.7 之上照舊套兩段式、帶張力改寫法
     for (const part of [...OLD_A5_PARTS, "**帶張力**", "手法輪流用"]) {
       assertEquals(v2.A5.includes(part), false, part);
     }
+    // 帶張力那一條拿掉之後，它底下的玩笑界線還在寫卡的系統提示詞裡（搬到姿態段；Codex 主審第 1 輪 P2）。
+    const system = writeSystemPromptTwoStage(
+      GUIDE_V37_SECTIONS,
+      undefined,
+      undefined,
+      { ...options, directionsV2: true },
+    );
+    for (
+      const guard of [
+        "虧她做的事，不虧她這個人",
+        "不評外表、身材、照片",
+        "不碰她在意或受過傷的事",
+        "不替她打分、不說她別有用意、不把自己擺得比較厲害",
+      ]
+    ) {
+      assert(system.includes(guard), `${JSON.stringify(options)}：${guard}`);
+    }
     // 寫卡瘦身照舊拿掉「讓她也投入」那一行裡的一句；沒開時那一句還在。
     const invest = v2.A5.split("\n").find((l) =>
       l.startsWith("- 讓她也投入：")
@@ -287,7 +314,7 @@ Deno.test("排卡：第二版不排帶張力，張數不變、原本那張改排
   }
 });
 
-Deno.test("排卡：第二版標到 B29（你為什麼單身）時不排留空格、也不排照樣寫＋標示；他說過的事照舊可以用；沒標到 B29 的身分題照舊留空格；今天的排法不變", () => {
+Deno.test("排卡：第二版標到 B29（你為什麼單身）時，編細節的那張改成只用反應；留空格的卡照舊留空格、只註明單身的原因不留空格（同一輪她還問工作年紀時，身分資料仍然只能留空格）；沒標到 B29、今天的排法都不變", () => {
   const whySingle = tags({
     herMove: "問他的事",
     identityQuestion: true,
@@ -301,28 +328,63 @@ Deno.test("排卡：第二版標到 B29（你為什麼單身）時不排留空�
     });
   const today = arrangeCards({ kind: "send" }, null, whySingle, TWO_STAGE);
   assert(methods(today).includes("留空格"));
-  assertEquals(methods(v2(whySingle)), Array(today.length).fill("只用反應"));
-  // 他在對話裡講過自己的事：第一張照舊用他說過的，其他不留空格。
+  assertEquals(today.some((s) => s.whySingleNoBlank), false);
+  // 身分題（她可能同時問了工作、年紀）：做法跟今天一樣都是留空格，每張留空格的卡多一個記號。
+  const identity = v2(whySingle);
+  assertEquals(methods(identity), methods(today));
+  for (const spec of identity) {
+    assertEquals(
+      spec.whySingleNoBlank,
+      spec.method === "留空格" ? true : undefined,
+    );
+  }
+  // 規格的做法字：單身的原因不留空格，其他身分資料照舊只能留空格。
+  const blank = identity.find((s) => s.method === "留空格")!;
+  assertEquals(cardMethodText(blank), BLANK_METHOD_TEXT_WHY_SINGLE);
+  for (
+    const part of [
+      "工作、年紀、身高、住哪這些他沒說過的資料用＿＿，只能留空格",
+      "單身的原因不留空格，照這一輪的情境做法寫",
+      "空格以外編出來的細節要標示",
+    ]
+  ) {
+    assert(BLANK_METHOD_TEXT_WHY_SINGLE.includes(part), part);
+  }
+  assert(
+    cardSpecLineTwoStage(blank, 2, []).includes(
+      `他的事怎麼寫：${BLANK_METHOD_TEXT_WHY_SINGLE}`,
+    ),
+  );
+  // 今天的那一句不變。
+  assertEquals(
+    cardMethodText(today.find((s) => s.method === "留空格")!),
+    "留空格（需要他的事實用＿＿；工作、年紀、身高、感情狀態、住哪只能留空格；空格以外編出來的細節要標示）",
+  );
+  // 他在對話裡講過自己的事：第一張照舊用他說過的。
   const withFacts = { ...whySingle, hisStatedFacts: ["常被叫去當伴郎"] };
   assertEquals(methods(v2(withFacts))[0], "用他說過的");
-  assertEquals(methods(v2(withFacts)).includes("留空格"), false);
-  // 不是身分題、但需要他的事：今天會排一張留空格或照樣寫＋標示，第二版標到 B29 時都改成只用反應。
-  const needsFacts = tags({ needsHisFacts: true, matchedEntries: ["B29"] });
-  const loose = methods(
-    arrangeCards({ kind: "send" }, null, needsFacts, TWO_STAGE),
-  );
-  assert(loose.includes("留空格") || loose.includes("照樣寫＋標示"));
+  // 不是身分題、但需要他的事：今天會排一張照樣寫＋標示，第二版標到 B29 時那張改成只用反應（不編具體原因）。
+  const needsFacts = tags({
+    needsHisFacts: true,
+    worthyBallCount: 2,
+    matchedEntries: ["B29"],
+  });
+  const loose = arrangeCards({ kind: "send" }, null, needsFacts, TWO_STAGE);
+  assert(methods(loose).includes("照樣寫＋標示"));
+  const looseV2 = v2(needsFacts);
+  assertEquals(methods(looseV2).includes("照樣寫＋標示"), false);
   assertEquals(
-    methods(v2(needsFacts)).every((m) => m === "只用反應"),
-    true,
+    methods(looseV2),
+    methods(loose).map((m) => m === "照樣寫＋標示" ? "只用反應" : m),
   );
-  // 沒標到 B29 的身分題（問工作、年紀）：第二版照舊留空格。
+  // 沒標到 B29 的身分題（問工作、年紀）：做法跟今天一樣都是留空格，沒有記號。
   const job = { ...whySingle, matchedEntries: [] };
-  assert(methods(v2(job)).includes("留空格"));
   assertEquals(
     methods(v2(job)),
     methods(arrangeCards({ kind: "send" }, null, job, TWO_STAGE)),
   );
+  assert(methods(v2(job)).includes("留空格"));
+  assertEquals(v2(job).some((s) => s.whySingleNoBlank), false);
 });
 
 Deno.test("卡片規格：五種接法寫「接法」（這一則怎麼接，不是第二步）；今天的走向照舊寫「接下來」", () => {
@@ -455,6 +517,34 @@ Deno.test("我們自己的來源也改掉：第二版不另外換上她開心分
       Object.values(WAY_TEXT).some((t) => t.includes(word)),
       false,
       word,
+    );
+  }
+});
+
+Deno.test("說明的外洩哨兵：「照方向說明」的每一條整句都在（照抄任何一條都會被拿掉）；正常的說明不會整句對上", () => {
+  const rules = EXPLAIN_V2_SECTION.split("\n").filter((l) => l.startsWith("- "))
+    .slice(0, 10);
+  assertEquals(rules.length, 10);
+  // 第一段到名詞表之前的十條規則，每一條去掉項目符號後都是哨兵。
+  const beforeTerms = EXPLAIN_V2_SECTION.split("### 名詞表")[0].split("\n")
+    .filter((l) => l.startsWith("- "));
+  assertEquals(beforeTerms.length, 10);
+  for (const rule of beforeTerms) {
+    assert(EXPLAIN_V2_SENTINELS.includes(rule.slice(2)), rule);
+    assert([...rule].length > 20, rule);
+  }
+  // 正常的說明（括號帶名詞、講她可能的反應）不含任何一條哨兵。
+  for (
+    const normal of [
+      "她在分享最近研究的滷肉，你說出聽到時真的有的反應，她看得到你有在聽。",
+      "她在虧你，你順著玩回去、不解釋（評價權），她多半會覺得跟你鬧很好玩。",
+      "名詞不用。她在問你問題，先回答就夠。",
+    ]
+  ) {
+    assertEquals(
+      EXPLAIN_V2_SENTINELS.some((sentinel) => normal.includes(sentinel)),
+      false,
+      normal,
     );
   }
 });

@@ -656,9 +656,11 @@ Deno.test("接法句：不放技巧名稱與例句；哨兵換成五種接法、
     assert(TWO_PEOPLE_GROUNDED_TEXT.includes(part), part);
   }
   assertEquals(TWO_PEOPLE_GROUNDED_TEXT.includes("好笑的畫面"), false);
-  // 幽默調皮帶著帶張力那張原本的界線（第二版不另外出帶張力）。
-  assert(WAY_TEXT.幽默調皮.includes("笑點到了就停"));
-  assert(WAY_TEXT.幽默調皮.includes("虧她做的事，不虧她這個人"));
+  // 幽默調皮：笑點到了就停。帶張力那張原本的玩笑界線放在寫卡的姿態段（整組都看得到），不只跟著這一種接法。
+  assertEquals(
+    WAY_TEXT.幽默調皮,
+    "順著她的話小小調侃一句，笑點到了就停，不再延伸第二個",
+  );
   assertEquals(
     directionText({ direction: "輕微推進", directionLight: true }),
     WAY_LIGHT_PUSH_TEXT,

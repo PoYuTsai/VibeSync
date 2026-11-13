@@ -317,6 +317,9 @@ export interface GuideV3Trace {
   readonly relation?: GuideV3RelationTrace;
   /// 走向開著、這組有排走向才有（只記錄、不擋卡）：用了幾種、拿掉幾張、重複幾張。
   readonly directions?: DirectionStats;
+  /// 走向第二版開著的每一次分析都有（不論這組有沒有排到方向，例如 B47 的固定三張、只有一張收尾）：這次寫卡與說明用的是
+  /// 說明書 v3.7 的改法（guide_v37.ts）。`guideVersion` 仍記 v3.6，靠這一欄分辨（Codex 主審第 1 輪 P3）。沒開沒有這一欄。
+  readonly guideVariant?: "v3.7";
   /// 走向開著、照常出卡才有：程式從讀局面列的「哪幾則值得接」算出來的句數（rules.ts answerableLineCount），張數照它排。
   /// 讀局面另外回的 worthyBallCount 在 tags 裡，兩個數字對不上查得到。
   readonly worthyLineCount?: number;

@@ -100,10 +100,11 @@ export const EXPLAIN_V2_SECTION = [
   ...GAME_TERMS.map(({ term, meaning }) => `- ${term}：${meaning}`),
 ].join("\n");
 
-/// 第二版的外洩哨兵（開關開才比）：「照方向說明」第一條、每個方向的道理、名詞表的意思。她可能的反應不放：那是說明本來就該講的
-/// 話，放進來會把正常的說明擋掉；短的道理（20 字以下）也一樣不放。
+/// 第二版的外洩哨兵（開關開才比）：「照方向說明」的每一條（整句；原本只放第一條，其他條整句照抄會被當成說明送出去，
+/// Codex 主審第 1 輪 P2）、每個方向的道理、名詞表的意思。比的是整句，正常的說明不會剛好寫出一整條指示。她可能的反應不放：
+/// 那是說明本來就該講的話，放進來會把正常的說明擋掉；短的道理（20 字以下）也一樣不放。
 export const EXPLAIN_V2_SENTINELS: readonly string[] = [
-  EXPLAIN_V2_RULES[0].slice(2),
+  ...EXPLAIN_V2_RULES.map((rule) => rule.slice(2)),
   ...[FIRST_ACCEPT_TEACHING, ...Object.values(DIRECTION_TEACHING_V2)]
     .map((t) => t.reason)
     .filter((reason) => [...reason].length > 20),

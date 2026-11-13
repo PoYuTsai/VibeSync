@@ -200,6 +200,8 @@ export function traceWithoutText(
     ...(trace.phraseTidy ? { phraseTidy: trace.phraseTidy } : {}),
     // 走向的紀錄只有三個數字：用了幾種、拿掉幾張、重複幾張（card_directions.ts）。
     ...(trace.directions ? { directions: trace.directions } : {}),
+    // 走向第二版的記號，固定字（guide_v37.ts）。
+    ...(trace.guideVariant ? { guideVariant: trace.guideVariant } : {}),
     // 程式算的句數，一個數字（rules.ts answerableLineCount）；讀局面回的 worthyBallCount 在上面的標記裡。
     ...(trace.worthyLineCount !== undefined
       ? { worthyLineCount: trace.worthyLineCount }

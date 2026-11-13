@@ -29,7 +29,11 @@ import {
   sameOpeningCount,
 } from "./cards.ts";
 import { GUIDE_V3_VERSION } from "./guide_text.ts";
-import { GUIDE_V37_ENTRIES, GUIDE_V37_SECTIONS } from "./guide_v37.ts";
+import {
+  GUIDE_V37_ENTRIES,
+  GUIDE_V37_SECTIONS,
+  GUIDE_V37_VARIANT,
+} from "./guide_v37.ts";
 import {
   type GuideV3Plan,
   planCareFromQuota,
@@ -907,6 +911,7 @@ class GuideV3Flow {
       ...this.previousRoundCounts,
       ...(this.relation ? { relation: this.relation } : {}),
       ...(plan.directionStats ? { directions: plan.directionStats } : {}),
+      ...(this.directionsV2On ? { guideVariant: GUIDE_V37_VARIANT } : {}),
       ...(plan.worthyLineCount !== undefined
         ? { worthyLineCount: plan.worthyLineCount }
         : {}),

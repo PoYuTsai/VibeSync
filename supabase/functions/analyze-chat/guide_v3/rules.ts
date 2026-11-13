@@ -273,6 +273,9 @@ export interface CardSpec {
   /// 第二版的「兩個人」（Bruce 2026-11-13 對齊題第 6 題第 5 條）：她的話裡本來就有可以一起做的事才連到「我們」，不憑空造場景
   ///（card_directions.ts TWO_PEOPLE_GROUNDED_TEXT）。今天的走向沒有這個欄位。
   readonly directionGrounded?: true;
+  /// 第二版標到 B29「你為什麼單身」、這張的做法是留空格時：單身的原因不留空格（照條目的新寫法），其他身分資料照舊留空格
+  ///（prompts.ts cardMethodText）。今天沒有這個欄位。
+  readonly whySingleNoBlank?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的
@@ -416,8 +419,8 @@ export function arrangeCards(
   /// 她這一輪有幾顆值得接的球，交給 cardCount；沒給（走向沒開）就用讀局面回的 worthyBallCount。
   worthyCount?: number,
   /// 走向第二版（Bruce 2026-11-13 對齊題；工程說明第 4.7 節）：不另外出帶張力那張（第 7 題 A，幽默交給五種接法的幽默調皮），
-  /// 原本排帶張力的位置改排接住；標到 B29「你為什麼單身」時不排留空格、也不排照樣寫＋標示（第 6 題第 7 條：不留空格、不編
-  /// 具體原因）；她開心分享時不另外換上那張共鳴（交給分享自己的感受）。沒給跟今天一樣。
+  /// 原本排帶張力的位置改排接住；標到 B29「你為什麼單身」時，留空格的卡註明單身的原因不留空格、照樣寫＋標示改成只用反應
+  ///（第 6 題第 7 條：不留空格、不編具體原因）；她開心分享時不另外換上那張共鳴（交給分享自己的感受）。沒給跟今天一樣。
   options: { readonly directionsV2?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
@@ -461,13 +464,13 @@ export function arrangeCards(
       push !== "換地方" && options.directionsV2 !== true
     ? placeWarmCard(tasks)
     : null;
-  // 第二版標到 B29：他沒說過單身的原因時，條目的新寫法是用誰都能說的回答（guide_v37.ts），所以不留空格、也不編。
-  const plainOnly = options.directionsV2 === true &&
+  // 第二版標到 B29：他沒說過單身的原因時，條目的新寫法是用誰都能說的回答（guide_v37.ts），不留空格、也不編。
+  // 編細節的那張改成只用反應；留空格的卡做法不換（同一輪她可能還問了工作、年紀，那些身分資料仍然只能留空格；Codex 主審
+  // 第 1 輪 P2），只在規格裡註明單身的原因不留空格（whySingleNoBlank）。
+  const whySingle = options.directionsV2 === true &&
     matched.has(WHY_SINGLE_ENTRY);
   const methods = methodsFor(tags, tasks).map((method): HisMethod =>
-    plainOnly && (method === "留空格" || method === "照樣寫＋標示")
-      ? "只用反應"
-      : method
+    whySingle && method === "照樣寫＋標示" ? "只用反應" : method
   );
   // 口吻：有他的訊息時照他、預設交錯（第一張照他）；沒有就全部預設。
   const voices: Voice[] = tasks.map((_, i) =>
@@ -488,6 +491,9 @@ export function arrangeCards(
       push: task === "推進" ? push : null,
       angle,
       ...(i === warmAt ? { note: "happy_share" as const } : {}),
+      ...(whySingle && methods[i] === "留空格"
+        ? { whySingleNoBlank: true as const }
+        : {}),
     };
   });
   // 第一張照 C4 的自然順序：她給了機會時是推進，否則是接住或共鳴（可以有空格）。

@@ -17,6 +17,9 @@ function swap(line: string, from: string, to: string): string {
   return line.replace(from, to);
 }
 
+/// 第二版開著的分析在紀錄裡的記號（wire.ts GuideV3Trace.guideVariant）。
+export const GUIDE_V37_VARIANT = "v3.7" as const;
+
 /// A5「每張卡都要做到」的新標題（第 6 題第 4 條：標題不再是「每張都要」）。說明步驟照這個名字找那一段（explain.ts）。
 export const GUIDE_V37_GENERAL_HEADER = "寫的時候注意";
 
