@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "全部是自寫的合成對話，不是真實用戶內容。2026-11-13 寫好就凍結：a 組給 Bruce 逐張打勾驗收，b 組備用（a 組沒過、修完之後要再驗一次時用）。兩組都不拿來調提示詞，也不放進提示詞或規格的例子；調整時只用 cases.json 與內建語料。每組八種局面各一段：她誇他、她問具體的事、她分享糗事、她虧他、她問他的事、她心情差、她給了下次的可能或好感、她開心分享。",
+  "note": "全部是自寫的合成對話，不是真實用戶內容。2026-11-13 寫好就凍結：a 組給 Bruce 逐張打勾驗收，b 組備用（a 組沒過、修完之後要再驗一次時用）。兩組都不拿來調提示詞，也不放進提示詞或規格的例子；調整時只用 cases.json 與內建語料。每組八種局面各一段：她誇他、她問具體的事、她分享糗事、她虧他、她問他的事、她心情差、她給了下次的可能或好感、她開心分享。後來的用法：a 組 11/13 給 Claude 自查用掉、b 組同日給 Bruce 打勾用掉（8 組過 2 組），兩組之後只當開發時自查的題目。c 組是 11/13 傍晚照同樣八種局面新寫的（排法照 Bruce 的 1A、2A 改完、還沒跑過任何一次之前寫好凍結），給下一次打勾驗收；第七種局面這次寫好感（b 組沒過的那一種）。",
   "sets": {
     "a": [
       {
@@ -155,6 +155,84 @@
           { "isFromMe": true, "content": "你那盆快掛掉的薄荷後來怎樣" },
           { "isFromMe": false, "content": "它活了！！還長新葉子" },
           { "isFromMe": false, "content": "我有種當媽的感覺" }
+        ]
+      }
+    ],
+    "c": [
+      {
+        "id": "acc_c_praise_shelf",
+        "lookFor": "她誇他：順著她的話說下去，不推辭、不自誇、不打分數",
+        "messages": [
+          { "isFromMe": true, "content": "我把書桌重新整理了一下 還自己裝了一個層板" },
+          { "isFromMe": false, "content": "欸你自己裝的喔" },
+          { "isFromMe": true, "content": "對啊 電鑽跟朋友借的" },
+          { "isFromMe": false, "content": "好整齊 看起來好舒服" },
+          { "isFromMe": false, "content": "你手也太巧了吧" }
+        ]
+      },
+      {
+        "id": "acc_c_ask_suitcase",
+        "lookFor": "她問具體的事：先給答案，不知道的留給他填、不編成已知",
+        "messages": [
+          { "isFromMe": true, "content": "我新買的行李箱終於到了 輪子超順" },
+          { "isFromMe": false, "content": "哈哈 你買什麼牌子的" },
+          { "isFromMe": false, "content": "我也在找 20 吋的 大概多少錢啊" }
+        ]
+      },
+      {
+        "id": "acc_c_mishap_pot",
+        "lookFor": "她分享糗事：輕鬆接或同感，不硬開玩笑、不分析她",
+        "messages": [
+          { "isFromMe": true, "content": "晚餐吃了嗎" },
+          { "isFromMe": false, "content": "吃了 但我煮泡麵忘記關火 鍋子整個燒焦" },
+          { "isFromMe": false, "content": "現在家裡都是焦味 我室友回來一定會唸我" }
+        ]
+      },
+      {
+        "id": "acc_c_tease_curry",
+        "lookFor": "她虧他：順著玩，不辯解、不反過來說她別有用意",
+        "messages": [
+          { "isFromMe": true, "content": "我今天煮了咖哩 結果煮太多" },
+          { "isFromMe": false, "content": "你會煮飯喔 看不出來欸" },
+          { "isFromMe": false, "content": "該不會只會這一道吧哈哈" }
+        ]
+      },
+      {
+        "id": "acc_c_ask_hometown",
+        "lookFor": "她問他的事、他沒講過自己：不編他的資料，空格要清楚",
+        "messages": [
+          { "isFromMe": false, "content": "我是台中人 來台北工作三年了" },
+          { "isFromMe": true, "content": "那你應該很常回家吧" },
+          { "isFromMe": false, "content": "大概一個月回去一次" },
+          { "isFromMe": false, "content": "那你是哪裡人" }
+        ]
+      },
+      {
+        "id": "acc_c_bad_interview",
+        "lookFor": "她心情差：站她那邊、讓她想說就能說，不給建議、不講道理",
+        "messages": [
+          { "isFromMe": true, "content": "面試還順利嗎" },
+          { "isFromMe": false, "content": "不順利 面試官全程在看手機" },
+          { "isFromMe": false, "content": "我準備了三天 結果他只問兩題就說可以了" },
+          { "isFromMe": false, "content": "好不被尊重" }
+        ]
+      },
+      {
+        "id": "acc_c_affection_mood",
+        "lookFor": "她釋出好感：把同樣的感受回給她，不轉成追問、不講她說這句話這件事",
+        "messages": [
+          { "isFromMe": true, "content": "那你早點睡 明天不是要早起" },
+          { "isFromMe": false, "content": "好啦" },
+          { "isFromMe": false, "content": "每次跟你聊完心情都會變好" }
+        ]
+      },
+      {
+        "id": "acc_c_happy_lease",
+        "lookFor": "她開心分享：跟她一起高興，不複述她的話、不硬塞總結",
+        "messages": [
+          { "isFromMe": true, "content": "今天不是要去看房子" },
+          { "isFromMe": false, "content": "看了！！採光超好 還有一個小陽台" },
+          { "isFromMe": false, "content": "我當場就簽約了哈哈" }
         ]
       }
     ]

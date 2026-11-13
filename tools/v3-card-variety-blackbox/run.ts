@@ -7,7 +7,7 @@
 //
 // 語料：內建語料裡 10/15 錄音會出多張卡的 16 段，加 cases.json 的自寫情境。
 // 只有對象記憶關著（多打一次模型、不影響卡片），其他開關照線上。
-// 驗收用的情境另外放 acceptance.json（2026-11-13 寫好就凍結，不拿來調提示詞）：--cases=acceptance-a 或 acceptance-b 只跑那一組
+// 驗收用的情境另外放 acceptance.json（2026-11-13 寫好就凍結，不拿來調提示詞）：--cases=acceptance-a、acceptance-b 或 acceptance-c 只跑那一組
 // 八段，不帶內建語料與 cases.json；跑完用 tick_sheet.ts 產生給 Bruce 逐張打勾的表。
 //
 // dry-run（不花錢、不連網、不讀金鑰）：
@@ -560,8 +560,14 @@ export function median(values: readonly number[]): number | null {
 // 參數
 // ---------------------------------------------------------------------------
 
-/// 跑哪一批情境：default＝內建語料 16 段加 cases.json；acceptance-a、acceptance-b＝acceptance.json 的那一組（只跑那八段）。
-export const CASE_SETS = ["default", "acceptance-a", "acceptance-b"] as const;
+/// 跑哪一批情境：default＝內建語料 16 段加 cases.json；acceptance-a、-b、-c＝acceptance.json 的那一組（只跑那八段）。
+/// a、b 兩組 11/13 用過了（Claude 自查、Bruce 打勾），之後只當開發時自查的題目；c 組給下一次打勾驗收。
+export const CASE_SETS = [
+  "default",
+  "acceptance-a",
+  "acceptance-b",
+  "acceptance-c",
+] as const;
 export type CaseSet = typeof CASE_SETS[number];
 
 export interface Options {
@@ -707,7 +713,7 @@ export function loadCases(
   return [...corpus, ...extra];
 }
 
-/// 驗收用的那一組（acceptance.json 的 sets.a 或 sets.b）：只有那八段，不帶內建語料。
+/// 驗收用的那一組（acceptance.json 的 sets.a、sets.b 或 sets.c）：只有那八段，不帶內建語料。
 export function loadAcceptance(
   file: {
     readonly sets?: Readonly<
@@ -719,7 +725,7 @@ export function loadAcceptance(
   },
   set: Exclude<CaseSet, "default">,
 ): VarietyCase[] {
-  const key = set === "acceptance-a" ? "a" : "b";
+  const key = set.slice("acceptance-".length);
   const list = file.sets?.[key];
   if (!list || list.length === 0) {
     throw new Error(`acceptance.json 沒有 ${key} 組`);

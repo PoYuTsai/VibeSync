@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "jsr:@std/assert@1";
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
 import { runGuideV3StreamThroughHandler } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import {
   armEnv,
@@ -271,7 +271,7 @@ Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => 
   );
 });
 
-Deno.test("驗收情境：--cases 只認三種；acceptance-a、acceptance-b 各八段、只跑那一組、id 不跟平常的情境重複；乾跑印的指令帶上 --cases", async () => {
+Deno.test("驗收情境：--cases 只認四種；acceptance-a、-b、-c 各八段、只跑那一組、id 不跟平常的情境重複；乾跑印的指令帶上 --cases", async () => {
   assertEquals(parseOptions(["--tag=x"]).cases, "default");
   assertEquals(
     parseOptions(["--tag=x", "--cases=acceptance-a"]).cases,
@@ -304,11 +304,23 @@ Deno.test("驗收情境：--cases 只認三種；acceptance-a、acceptance-b 各
   const file = JSON.parse(await Deno.readTextFile(here("acceptance.json")));
   const a = loadAcceptance(file, "acceptance-a");
   const b = loadAcceptance(file, "acceptance-b");
-  assertEquals([a.length, b.length], [8, 8]);
+  const c = loadAcceptance(file, "acceptance-c");
+  assertEquals([a.length, b.length, c.length], [8, 8, 8]);
+  assertEquals(
+    parseOptions(["--tag=x", "--cases=acceptance-c"]).cases,
+    "acceptance-c",
+  );
+  assertThrows(() => parseOptions(["--tag=x", "--cases=acceptance-d"]));
+  assert(c.every((item) => item.id.startsWith("acc_c_")));
+  // 三組她說的每一句都不重複（新的一組不能撿前兩組的句子）。
+  const herLines = [...a, ...b, ...c].flatMap((item) =>
+    item.messages.filter((m) => !m.isFromMe).map((m) => m.content)
+  );
+  assertEquals(new Set(herLines).size, herLines.length);
   const usual = loadCases(
     JSON.parse(await Deno.readTextFile(here("cases.json"))).cases,
   );
-  const ids = [...a, ...b, ...usual].map((c) => c.id);
+  const ids = [...a, ...b, ...c, ...usual].map((item) => item.id);
   assertEquals(new Set(ids).size, ids.length);
   // 每段都停在她的訊息（要有球可以接），而且她說的每一句都沒有出現在平常的情境裡：驗收用的是沒調過的題目。
   //（他的「下班了嗎」這種招呼會重複，不比。）
@@ -317,10 +329,14 @@ Deno.test("驗收情境：--cases 只認三種；acceptance-a、acceptance-b 各
       c.messages.filter((m) => !m.isFromMe).map((m) => m.content)
     ),
   );
-  for (const c of [...a, ...b]) {
-    assertEquals(c.messages.at(-1)?.isFromMe, false, c.id);
-    for (const m of c.messages.filter((m) => !m.isFromMe)) {
-      assertEquals(usualLines.has(m.content), false, `${c.id}：${m.content}`);
+  for (const item of [...a, ...b, ...c]) {
+    assertEquals(item.messages.at(-1)?.isFromMe, false, item.id);
+    for (const m of item.messages.filter((m) => !m.isFromMe)) {
+      assertEquals(
+        usualLines.has(m.content),
+        false,
+        `${item.id}：${m.content}`,
+      );
     }
   }
   assertThrows(() => loadAcceptance({ sets: { a: [] } }, "acceptance-a"));
