@@ -869,6 +869,28 @@ interface RunRecord {
   judge: JudgeResult | null;
   judgeRaw: (string | null)[] | null;
   providerCalls: ProviderCall[];
+  /// 寫卡那一步模型實際回的字與停下來的原因（2026-11-13：有一次整組沒出卡，紀錄裡看不出模型寫了什麼）。只存在 out/ 底下。
+  writeRaw?: { text: string; stopReason: string | null };
+}
+
+/// 寫卡串流的一個事件（已經 JSON.parse 的 data）：文字增量與停下來的原因。其他事件回空的。
+export function writeStreamDelta(
+  event: unknown,
+): { readonly text?: string; readonly stopReason?: string } {
+  // deno-lint-ignore no-explicit-any
+  const e = event as any;
+  if (
+    e?.type === "content_block_delta" && e?.delta?.type === "text_delta" &&
+    typeof e.delta.text === "string"
+  ) {
+    return { text: e.delta.text };
+  }
+  if (
+    e?.type === "message_delta" && typeof e?.delta?.stop_reason === "string"
+  ) {
+    return { stopReason: e.delta.stop_reason };
+  }
+  return {};
 }
 
 function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
@@ -1550,6 +1572,8 @@ async function main(): Promise<void> {
       let buffer = "";
       const usage: Record<string, number> = {};
       let sawOutput = false;
+      const written = { text: "", stopReason: null as string | null };
+      record.writeRaw = written;
       const scan = (final: boolean) => {
         const lines = buffer.split("\n");
         buffer = final ? "" : lines.pop() ?? "";
@@ -1557,6 +1581,11 @@ async function main(): Promise<void> {
           if (!line.startsWith("data:")) continue;
           try {
             const event = JSON.parse(line.slice(5).trim());
+            const delta = writeStreamDelta(event);
+            if (delta.text !== undefined) written.text += delta.text;
+            if (delta.stopReason !== undefined) {
+              written.stopReason = delta.stopReason;
+            }
             const start = usageFrom(event?.message?.usage);
             if (event?.type === "message_start" && start) {
               Object.assign(usage, start);

@@ -21,6 +21,7 @@ import {
   parseOptions,
   PLAIN_ISSUES,
   planRuns,
+  writeStreamDelta,
 } from "./run.ts";
 import {
   balancedFlips,
@@ -320,6 +321,36 @@ Deno.test("驗收情境：--cases 只認三種；acceptance-a、acceptance-b 各
       },
     }, "acceptance-b")
   );
+});
+
+Deno.test("寫卡串流：只收文字增量與停下來的原因（整組沒出卡時要看得到模型寫了什麼）", () => {
+  assertEquals(
+    writeStreamDelta({
+      type: "content_block_delta",
+      delta: { type: "text_delta", text: '{"card": 1' },
+    }),
+    { text: '{"card": 1' },
+  );
+  assertEquals(
+    writeStreamDelta({
+      type: "message_delta",
+      delta: { stop_reason: "max_tokens" },
+      usage: { output_tokens: 9 },
+    }),
+    { stopReason: "max_tokens" },
+  );
+  // 思考的增量、開頭與其他事件都不收。
+  for (
+    const event of [
+      { type: "content_block_delta", delta: { type: "thinking_delta" } },
+      { type: "message_start", message: { usage: {} } },
+      { type: "message_delta", delta: {} },
+      null,
+      "x",
+    ]
+  ) {
+    assertEquals(writeStreamDelta(event), {});
+  }
 });
 
 Deno.test("線上設定：對象記憶關著以外都照線上", () => {
