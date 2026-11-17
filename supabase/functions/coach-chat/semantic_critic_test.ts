@@ -133,3 +133,83 @@ Deno.test("runSemanticCritic uses bounded second-model call", async () => {
   assertEquals(capturedMaxTokens, 260);
   assertEquals(capturedTimeoutMs, 1234);
 });
+
+/// 取出 prompt 最後面那份 evidence（規則文字裡也有提到 <evidence>，但後面不是 JSON）。
+function evidenceOf(prompt: string): Record<string, unknown> {
+  const m = prompt.match(/<evidence>(\{[\s\S]*\})<\/evidence>/);
+  assert(m, "找不到 evidence");
+  return JSON.parse(m[1]);
+}
+
+Deno.test("審稿看得到的來源跟寫卡一致：最近 24 則對話、本次補充、對象備註、邀約紀錄與建議結果（背景實驗 ctx-r1 的退件主因）", () => {
+  const full: CoachChatRequest = {
+    ...request,
+    recentMessages: Array.from({ length: 30 }, (_, i) => ({
+      sender: i % 2 === 0 ? "me" as const : "partner" as const,
+      text: `第${i + 1}則`,
+    })),
+    activeSessionTurns: Array.from({ length: 14 }, (_, i) => ({
+      role: i % 2 === 0 ? "user" as const : "coach" as const,
+      kind: i % 2 === 0 ? "supplement" as const : "answer" as const,
+      content: `第${i + 1}段`,
+      createdAt: "2026-11-17T00:00:00Z",
+    })),
+    partnerHint: {
+      name: "小美",
+      traits: ["愛虧人"],
+      note: "在酒展認識，聊了兩週；想約出來",
+    },
+    inviteHistory: [{ summary: "約她週五看展", outcome: "noReply" }],
+    outcomeInsightLines: ["最近三次邀約她都沒接"],
+  };
+  const evidence = evidenceOf(buildSemanticCriticPrompt(full, card)) as {
+    recentMessages: { text: string }[];
+    sessionTurns: unknown[];
+    partnerHint: unknown;
+    inviteHistory: unknown;
+    outcomeInsightLines: unknown;
+  };
+  // 寫卡取最近 24 則對話、最近 12 段教練室對話；審稿同一個窗。
+  assertEquals(evidence.recentMessages.length, 24);
+  assertEquals(evidence.recentMessages[0].text, "第7則");
+  assertEquals(evidence.sessionTurns.length, 12);
+  assertEquals(evidence.sessionTurns[0], {
+    role: "user",
+    kind: "supplement",
+    content: "第3段",
+  });
+  assertEquals(evidence.partnerHint, full.partnerHint);
+  assertEquals(evidence.inviteHistory, full.inviteHistory);
+  assertEquals(evidence.outcomeInsightLines, full.outcomeInsightLines);
+  // 對象卡被標不可靠：跟寫卡一樣不給對象提示。
+  assertEquals(
+    evidenceOf(
+      buildSemanticCriticPrompt({ ...full, dataQualityFlagged: true }, card),
+    ).partnerHint,
+    null,
+  );
+  // 沒帶的欄位：補充是空陣列、對象提示是 null。
+  const bare = evidenceOf(buildSemanticCriticPrompt(request, card));
+  assertEquals(bare.sessionTurns, []);
+  assertEquals(bare.partnerHint, null);
+  assertEquals(bare.inviteHistory, []);
+  assertEquals(bare.outcomeInsightLines, []);
+});
+
+Deno.test("審稿的來源規則：補充與對象備註寫明的事算來源；教練先前的話、備註裡主詞不明的意圖句不算她的事實；關於我照舊只認最近的狀況", () => {
+  const prompt = buildSemanticCriticPrompt(request, card);
+  assert(prompt.includes(
+    "sessionTurns 裡 role=user 是使用者這次補充的話，算來源；role=coach 是教練先前給的建議，不算她的反應、進展或新事實",
+  ));
+  assert(prompt.includes(
+    "主詞不明的意圖句（例如「想約出來」）是使用者自己的目標，不是她的意願，也不能寫成她說過的話",
+  ));
+  assert(prompt.includes(
+    "recentMessages 的「我」方訊息、sessionTurns 裡 role=user 的補充，以及 partnerHint.note 裡寫明的事都是來源",
+  ));
+  // 10/21 成對評測 F1：整份自述當來源會放行替使用者編的興趣，這次不放寬。
+  assert(prompt.includes(
+    "卡住的處境、練習重點與界線只是設定，不能從它們推出他沒寫過的經歷或喜好",
+  ));
+  assert(!prompt.includes("effectiveStyleContext（使用者自述）或補充"));
+});
