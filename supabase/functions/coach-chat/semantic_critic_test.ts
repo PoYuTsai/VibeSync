@@ -207,6 +207,14 @@ Deno.test("審稿的來源規則：補充與對象備註寫明的事算來源；
   assert(prompt.includes(
     "recentMessages 的「我」方訊息、sessionTurns 裡 role=user 的補充，以及 partnerHint.note 裡寫明的事都是來源",
   ));
+  // crit-r1 只換審稿的對照：補來源後，她問到他的事（哪裡人、寵物、週末、在忙什麼）時替他答出具體內容，
+  // 舊版審稿 16 次退 12 次、補來源版只退 2 次，所以把這種情況寫明。
+  assert(prompt.includes(
+    "她問到他的事（例如哪裡人、有沒有養寵物、週末或最近在做什麼、工作）而來源沒有答案時，suggestedLine 替他答出具體內容",
+  ));
+  assert(
+    prompt.includes("這時候應該在 nextStep 請他照實回答，建議句不替他下事實"),
+  );
   // 10/21 成對評測 F1：整份自述當來源會放行替使用者編的興趣，這次不放寬。
   assert(prompt.includes(
     "卡住的處境、練習重點與界線只是設定，不能從它們推出他沒寫過的經歷或喜好",
