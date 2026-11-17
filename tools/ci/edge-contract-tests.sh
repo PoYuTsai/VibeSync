@@ -41,6 +41,7 @@ deno test --allow-env --allow-read \
   supabase/functions/coach-chat/generation_test.ts \
   supabase/functions/coach-chat/validate_test.ts \
   supabase/functions/coach-chat/clarification_policy_test.ts \
+  supabase/functions/coach-chat/semantic_critic_test.ts \
   supabase/functions/practice-chat/moments_schedule_test.ts \
   supabase/functions/practice-chat/moments_migration_source_test.ts \
   supabase/functions/practice-chat/moments_slot_states_migration_source_test.ts \
