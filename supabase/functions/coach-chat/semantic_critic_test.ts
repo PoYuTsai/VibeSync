@@ -9,6 +9,7 @@ import {
   parseSemanticCriticVerdict,
   runSemanticCritic,
 } from "./semantic_critic.ts";
+import { formatInviteSuppression } from "./prompts.ts";
 
 const request: CoachChatRequest = {
   conversationId: "c1",
@@ -159,14 +160,17 @@ Deno.test("審稿看得到的來源跟寫卡一致：最近 24 則對話、本�
       traits: ["愛虧人"],
       note: "在酒展認識，聊了兩週；想約出來",
     },
-    inviteHistory: [{ summary: "約她週五看展", outcome: "noReply" }],
+    inviteHistory: [
+      { summary: "約她週五看展", outcome: "noReply" },
+      { summary: "約她週日吃飯", outcome: "cold" },
+    ],
     outcomeInsightLines: ["最近三次邀約她都沒接"],
   };
   const evidence = evidenceOf(buildSemanticCriticPrompt(full, card)) as {
     recentMessages: { text: string }[];
     sessionTurns: unknown[];
     partnerHint: unknown;
-    inviteHistory: unknown;
+    inviteSuppression: unknown;
     outcomeInsightLines: unknown;
   };
   // 寫卡取最近 24 則對話、最近 12 段教練室對話；審稿同一個窗。
@@ -179,7 +183,11 @@ Deno.test("審稿看得到的來源跟寫卡一致：最近 24 則對話、本�
     content: "第3段",
   });
   assertEquals(evidence.partnerHint, full.partnerHint);
-  assertEquals(evidence.inviteHistory, full.inviteHistory);
+  // 邀約只給寫卡看到的那句守門提醒（最近兩次都沒接才有），不給原始紀錄（主審第 1 輪 P2）。
+  assertEquals(evidence.inviteSuppression, formatInviteSuppression(full));
+  assert(String(evidence.inviteSuppression).startsWith("邀約歷史顯示"));
+  assertEquals("inviteHistory" in evidence, false);
+  assertEquals(JSON.stringify(evidence).includes("約她週五看展"), false);
   assertEquals(evidence.outcomeInsightLines, full.outcomeInsightLines);
   // 對象卡被標不可靠：跟寫卡一樣不給對象提示。
   assertEquals(
@@ -192,7 +200,17 @@ Deno.test("審稿看得到的來源跟寫卡一致：最近 24 則對話、本�
   const bare = evidenceOf(buildSemanticCriticPrompt(request, card));
   assertEquals(bare.sessionTurns, []);
   assertEquals(bare.partnerHint, null);
-  assertEquals(bare.inviteHistory, []);
+  assertEquals(bare.inviteSuppression, null);
+  // 只有一筆、還在等的邀約：寫卡沒有守門提醒，審稿也沒有。
+  assertEquals(
+    evidenceOf(
+      buildSemanticCriticPrompt({
+        ...request,
+        inviteHistory: [{ summary: "約她週五看展", outcome: "pending" }],
+      }, card),
+    ).inviteSuppression,
+    null,
+  );
   assertEquals(bare.outcomeInsightLines, []);
 });
 
@@ -207,14 +225,20 @@ Deno.test("審稿的來源規則：補充與對象備註寫明的事算來源；
   assert(prompt.includes(
     "recentMessages 的「我」方訊息、sessionTurns 裡 role=user 的補充，以及 partnerHint.note 裡寫明的事都是來源",
   ));
-  // crit-r1 只換審稿的對照：補來源後，她問到他的事（哪裡人、寵物、週末、在忙什麼）時替他答出具體內容，
-  // 舊版審稿 16 次退 12 次、補來源版只退 2 次，所以把這種情況寫明。
+  // crit-r1 只換審稿的對照：補來源後替他答出自己的事，舊版審稿 16 次退 12 次、補來源版只退 2 次；
+  // 主審第 1 輪 P2：不限她有沒有問，他自己的事實與拿自己做比較都要有來源，感受與評價不算。
   assert(prompt.includes(
-    "她問到他的事（例如哪裡人、有沒有養寵物、週末或最近在做什麼、工作）而來源沒有答案時，suggestedLine 替他答出具體內容",
+    "不管她有沒有問，suggestedLine 裡關於他自己的事實——住哪、寵物、工作、行程、習慣、近況，或拿自己的經驗做比較",
   ));
-  assert(
-    prompt.includes("這時候應該在 nextStep 請他照實回答，建議句不替他下事實"),
-  );
+  assert(prompt.includes(
+    "他對眼前這件事的感受或評價（例如「好好喝」「我也覺得很好笑」）不算事實",
+  ));
+  assert(prompt.includes(
+    "她問到他的事而來源沒有答案時，應該在 nextStep 請他照實回答，建議句不替他下事實",
+  ));
+  assert(prompt.includes(
+    "兩者都只能證明那些結果，不是新的事件，也不是她說過的話",
+  ));
   // 10/21 成對評測 F1：整份自述當來源會放行替使用者編的興趣，這次不放寬。
   assert(prompt.includes(
     "卡住的處境、練習重點與界線只是設定，不能從它們推出他沒寫過的經歷或喜好",

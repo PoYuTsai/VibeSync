@@ -277,7 +277,10 @@ function formatContextProvenance(
 // Batch B3：兩次未承接 deterministic 禁再邀——第一回合就告訴模型，不靠
 // retry 才學乖。gate 與後端硬保底（assertInviteSuppressionRespected）同源
 // （invite_policy.ts）；缺席或未觸發＝不渲染，prompt byte-for-byte 不變。
-function formatInviteSuppression(input: CoachChatRequest): string | null {
+/// 寫卡看到的邀約守門提醒；語意審稿的 evidence 也用同一句（semantic_critic.ts，主審 2026-11-17 第 1 輪 P2）。
+export function formatInviteSuppression(
+  input: CoachChatRequest,
+): string | null {
   if (!shouldSuppressInviteLine(input.inviteHistory)) return null;
   return "邀約歷史顯示：最近兩次邀約對方都沒有承接。本輪 suggestedLine 禁止再提出任何邀約" +
     "（含「要不要／想不想＋活動」句型）；改低壓接話、留白或給價值，或用 null＋" +
