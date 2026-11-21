@@ -90,6 +90,7 @@ import {
   shouldExtractGuideV3Memory,
   shouldReadGuideV3Relation,
   shouldUseGuideV3,
+  shouldUseGuideV3AwkwardFix,
   shouldUseGuideV3Directions,
   shouldUseGuideV3DirectionsNote,
   shouldUseGuideV3NoIou,
@@ -1945,6 +1946,12 @@ Return \`optimizedMessage\` in the structured JSON response.`,
             mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_DIRECTIONS_NOTE")),
             accountIsTest,
           }),
+        // 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX，off／test／on，每次請求讀；Bruce 2026-11-21）：只在兩段式開時才有作用；
+        // 寫卡看到的被誇那一行、A5 三行、B04 寫法換新的，走向也開時她心情差只出兩張、問下去少排幾種局面。沒開就一字不變。
+        awkwardFix: twoStage && shouldUseGuideV3AwkwardFix({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_AWKWARD_FIX")),
+          accountIsTest,
+        }),
         ...createGuideV3ModelCalls({
           apiKey: CLAUDE_API_KEY,
           requestType,

@@ -182,6 +182,8 @@ export function planTurn(
     readonly writerTrim?: boolean;
     /// 回覆卡的走向（開關 ANALYZE_GUIDE_V3_DIRECTIONS）：只在出卡時排（card_directions.ts）。
     readonly directions?: boolean;
+    /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：只在走向也開時影響排卡（card_directions.ts）。沒給跟今天一樣。
+    readonly awkwardFix?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -217,6 +219,7 @@ export function planTurn(
       push,
       directing,
       latestHerMessages(turns),
+      options.awkwardFix === true ? { awkwardFix: true } : {},
     )
     : null;
   const answeredSpecs = directed ? directed.specs : baseSpecs;

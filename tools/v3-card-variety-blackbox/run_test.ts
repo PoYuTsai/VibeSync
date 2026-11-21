@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "jsr:@std/assert@1";
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
 import { runGuideV3StreamThroughHandler } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import {
   armEnv,
@@ -212,6 +212,16 @@ Deno.test("每一臂都把這次要比的開關明確設好或清掉（主審第
   assertEquals(flags(armEnv("baseline")), ["清掉", "清掉"]);
   assertEquals(flags(armEnv("directions")), ["on", "清掉"]);
   assertEquals(flags(armEnv("directions_note")), ["on", "on"]);
+  assertEquals(flags(armEnv("awkward_fix")), ["on", "清掉"]);
+  // 去尷尬只在自己那一臂開，其他臂一律清掉。
+  for (const arm of Object.keys(ARMS)) {
+    assertEquals(
+      armEnv(arm).ANALYZE_GUIDE_V3_AWKWARD_FIX,
+      arm === "awkward_fix" ? "on" : undefined,
+      arm,
+    );
+    assert("ANALYZE_GUIDE_V3_AWKWARD_FIX" in armEnv(arm), arm);
+  }
   // 每一臂設定的 key 都一樣；自己沒動到的開關一律照線上設定。
   const keys = (arm: string) => Object.keys(armEnv(arm)).sort();
   for (const arm of Object.keys(ARMS)) {

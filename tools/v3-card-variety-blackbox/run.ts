@@ -99,6 +99,12 @@ export const ARMS: Readonly<
     ANALYZE_GUIDE_V3_DIRECTIONS: "on",
     ANALYZE_GUIDE_V3_DIRECTIONS_NOTE: "on",
   },
+  // 去尷尬（Bruce 2026-11-21：把 11/20 盲選 19 張尷尬卡的原因從提示詞拿掉；guide_v3/card_directions.ts、two_stage_prompts.ts
+  // AWKWARD_FIX_*）。對照組是 directions（線上 2026-11-10 起走向全開）。
+  awkward_fix: {
+    ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+    ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
+  },
 };
 
 /// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，
