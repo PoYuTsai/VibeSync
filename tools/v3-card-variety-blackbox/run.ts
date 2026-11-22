@@ -105,6 +105,12 @@ export const ARMS: Readonly<
     ANALYZE_GUIDE_V3_DIRECTIONS: "on",
     ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
   },
+  // 去尷尬第二刀（Bruce 2026-11-22：照比例拿掉 11/21 盲選去尷尬組還剩的 7 張尷尬卡的原因）。對照組是 awkward_fix。
+  awkward_fix_2: {
+    ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+    ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
+    ANALYZE_GUIDE_V3_AWKWARD_FIX_2: "on",
+  },
 };
 
 /// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，

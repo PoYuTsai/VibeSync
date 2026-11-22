@@ -91,6 +91,7 @@ import {
   shouldReadGuideV3Relation,
   shouldUseGuideV3,
   shouldUseGuideV3AwkwardFix,
+  shouldUseGuideV3AwkwardFix2,
   shouldUseGuideV3Directions,
   shouldUseGuideV3DirectionsNote,
   shouldUseGuideV3NoIou,
@@ -1952,6 +1953,17 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_AWKWARD_FIX")),
           accountIsTest,
         }),
+        // 去尷尬第二刀（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2，off／test／on，每次請求讀；Bruce 2026-11-22）：只在去尷尬也開時
+        // 才有作用；寫卡的「這一步只寫訊息」再改兩處，走向也開時帶張力、問句、問下去各少排一些局面。沒開跟只開去尷尬一字不差。
+        awkwardFix2: twoStage &&
+          shouldUseGuideV3AwkwardFix({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_AWKWARD_FIX")),
+            accountIsTest,
+          }) &&
+          shouldUseGuideV3AwkwardFix2({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_AWKWARD_FIX_2")),
+            accountIsTest,
+          }),
         ...createGuideV3ModelCalls({
           apiKey: CLAUDE_API_KEY,
           requestType,

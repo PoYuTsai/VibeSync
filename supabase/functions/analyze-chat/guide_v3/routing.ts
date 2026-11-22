@@ -140,6 +140,16 @@ export function shouldUseGuideV3AwkwardFix(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 去尷尬第二刀（Bruce 2026-11-22：照比例拿掉 11/21 盲選去尷尬組還剩 7 張尷尬卡的原因；見 card_directions.ts、
+/// two_stage_prompts.ts AWKWARD_FIX_2_*）：開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2，off／test／on，只在去尷尬也開著時才有作用
+///（入口把關）。沒開跟只開去尷尬一字不差。
+export function shouldUseGuideV3AwkwardFix2(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回

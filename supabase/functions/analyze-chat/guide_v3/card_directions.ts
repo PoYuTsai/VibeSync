@@ -28,6 +28,13 @@
 // - 「問下去」不再寫「問的是她話裡提到的東西」（11/20 線上版第 10、11、12 題拿她順口提到的爺爺、網友、室友來問，3 張都尷尬），
 //   改成她講的那件事裡有他真的想知道的才問、不硬塞兩個選項；她虧他、試探、誇他、示好時不排（那幾題要的是順著她，不是追問）。
 // 沒開跟今天一字不差。
+//
+// 去尷尬第二刀（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2，只在去尷尬也開時有作用；Bruce 2026-11-22 要求照比例拿掉 11/21 盲選
+// 去尷尬組還剩的 7 張尷尬卡的原因）：
+// - 帶張力兩版都是 5 張 3 張尷尬，尷尬的都在她問他事情、約他、誇他的題（第 1、3、12 題）；她分享糗事、虧他時的帶張力有被
+//   打勾（第 8、10 題）。所以只在她問他、她開窗或有推進、標到 B04（她誇他）時把帶張力換成接住，再照接住分走向。
+// - 她誇他、討他的看法、不好意思自己聊太多（B04、B44、B46）時，接住、共鳴、帶張力都不問問題（第 12 題轉去問她的兩張）。
+// - 她回很短或很冷（黃燈、B05、B07）時不排「問下去」（第 2 題她冷淡還追問）。
 
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -141,9 +148,24 @@ const NO_ASK_ENTRIES: readonly string[] = [
   "B46",
 ];
 
+/// 去尷尬第二刀：標到這幾條時帶張力換成接住（她誇他；B43–B46 本來就不排帶張力，見 rules.ts NO_TENSION_ENTRIES）。
+const NO_TENSION_ENTRIES_2: readonly string[] = ["B04"];
+
+/// 去尷尬第二刀：她在鬧他、撩他的這幾條（問他是不是很受歡迎、是不是在撩她、說他討厭），程式也算「她直接問他」，但條目本來就是
+/// 順著再鬧一點，照舊可以排帶張力。
+const PLAYFUL_ENTRIES: readonly string[] = ["B19", "B24", "B25"];
+
+/// 去尷尬第二刀：標到這幾條時接住、共鳴、帶張力都不問問題（她誇他、討他的看法、不好意思自己聊太多）。
+const NO_QUESTION_ENTRIES: readonly string[] = ["B04", "B44", "B46"];
+
+/// 去尷尬第二刀：她回很短、很冷時不排問下去（B05 她回很短、B07 她有回但很冷）。
+const COLD_ENTRIES: readonly string[] = ["B05", "B07"];
+
 export interface ArrangeDirectionsOptions {
   /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：她心情差不排讓她繼續說、只出兩張；問下去少排幾種局面。沒給跟今天一樣。
   readonly awkwardFix?: boolean;
+  /// 去尷尬第二刀（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2）：只在 awkwardFix 也開時有作用。沒給跟只開去尷尬一樣。
+  readonly awkwardFix2?: boolean;
 }
 
 export interface DirectionStats {
@@ -200,6 +222,7 @@ type Group = {
   hasClose: boolean;
   sheAsked: boolean;
   awkwardFix: boolean;
+  awkwardFix2: boolean;
 };
 
 /// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條，與 2026-11-10 讓她繼續說的條件。
@@ -222,8 +245,13 @@ function allowed(
     if (!group.awkwardFix) return base;
     // 去尷尬：她虧他、試探他、誇他或示好時不排（11/20 盲選第 10、11、12 題）。
     const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
-    return base && tags.herMove !== "調侃" && tags.herMove !== "試探" &&
+    const fixed = base && tags.herMove !== "調侃" &&
+      tags.herMove !== "試探" &&
       !NO_ASK_ENTRIES.some((id) => matched.has(id));
+    if (!group.awkwardFix2) return fixed;
+    // 去尷尬第二刀：她回很短、很冷時也不排（11/21 盲選第 2 題）。
+    return fixed && tags.light !== "yellow" &&
+      !COLD_ENTRIES.some((id) => matched.has(id));
   }
   if (direction === "兩個人") {
     const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
@@ -320,20 +348,39 @@ export function arrangeDirections(
   options: ArrangeDirectionsOptions = {},
 ): { readonly specs: CardSpec[]; readonly stats: DirectionStats | null } {
   const awkwardFix = options.awkwardFix === true;
+  const awkwardFix2 = awkwardFix && options.awkwardFix2 === true;
   if (specs.length < 2 || push === "換地方") {
     return { specs: [...specs], stats: null };
   }
   // D6：5 張具體邀約的第二張推進改成一張接住，再分走向。
   let pushes = 0;
-  const base = specs.map((spec): CardSpec => {
+  const d6 = specs.map((spec): CardSpec => {
     if (spec.task !== "推進") return spec;
     pushes++;
     return pushes === 2 ? { ...spec, task: "接住", push: null } : spec;
   });
-  const hasPush = base.some((spec) => spec.task === "推進");
-  const hasClose = base.some((spec) => spec.task === "收");
-  const sheAsked = askedHim(base, tags, twoStage);
-  const group: Group = { hasPush, hasClose, sheAsked, awkwardFix };
+  const hasPush = d6.some((spec) => spec.task === "推進");
+  const hasClose = d6.some((spec) => spec.task === "收");
+  const sheAsked = askedHim(d6, tags, twoStage);
+  const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
+  // 去尷尬第二刀：她問他、她開窗或有推進、她誇他時，帶張力換成接住（之後照接住分走向，不夠分就拿掉）；她在鬧他、撩他
+  //（PLAYFUL_ENTRIES）時照舊。
+  const dropTension = awkwardFix2 &&
+    !PLAYFUL_ENTRIES.some((id) => matched.has(id)) &&
+    (sheAsked || hasPush || tags.herMove === "開窗" ||
+      NO_TENSION_ENTRIES_2.some((id) => matched.has(id)));
+  const base = dropTension
+    ? d6.map((spec): CardSpec =>
+      spec.task === "帶張力" ? { ...spec, task: "接住" } : spec
+    )
+    : d6;
+  const group: Group = {
+    hasPush,
+    hasClose,
+    sheAsked,
+    awkwardFix,
+    awkwardFix2,
+  };
   const ok = (direction: CardDirection) => allowed(direction, tags, group);
   const allSweet = base.every((spec) => spec.sweetShort === true);
   const someSweet = base.some((spec) => spec.sweetShort === true);
@@ -410,11 +457,21 @@ export function arrangeDirections(
       kept.unshift(base[i]);
     }
   }
+  // 去尷尬第二刀：她誇他、討他的看法、不好意思自己聊太多時，接住、共鳴、帶張力都不問問題（推進、收照舊）。
+  const noQuestion = awkwardFix2 &&
+    NO_QUESTION_ENTRIES.some((id) => matched.has(id));
+  const finalSpecs = noQuestion
+    ? kept.map((spec): CardSpec =>
+      spec.task === "推進" || spec.task === "收" || spec.questionBudget === 0
+        ? spec
+        : { ...spec, questionBudget: 0 }
+    )
+    : kept;
   const kinds = new Set(
-    kept.flatMap((spec) => (spec.direction ? [spec.direction] : [])),
+    finalSpecs.flatMap((spec) => (spec.direction ? [spec.direction] : [])),
   ).size;
   return {
-    specs: kept,
-    stats: { kinds, dropped: base.length - kept.length, repeated },
+    specs: finalSpecs,
+    stats: { kinds, dropped: base.length - finalSpecs.length, repeated },
   };
 }
