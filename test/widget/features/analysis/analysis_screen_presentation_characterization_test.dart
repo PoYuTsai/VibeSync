@@ -1278,6 +1278,8 @@ void main() {
       })!;
       await _pumpScreen(tester, seed: doneSeed(minor));
       expect(find.text('這段不提供建議'), findsOneWidget);
+      // 沒有卡就沒有「再調一下」（2026-11-23 Codex 主審第 2 輪 P3）。
+      expect(find.text('再調一下'), findsNothing);
       expect(find.text(message), findsOneWidget);
       expect(find.byKey(const Key('analysis_coach_cta')), findsNothing);
       expect(find.textContaining('本次分析使用'), findsNothing);

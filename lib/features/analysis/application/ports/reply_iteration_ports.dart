@@ -20,6 +20,7 @@ typedef OptimizeDraftCall = Future<AnalysisResult> Function({
   String? knownContactName,
   String? requestId,
   String? expectedOwnerUserId,
+  bool Function()? stillWanted,
   AnalysisTelemetryCallback? onTelemetry,
 });
 
@@ -36,5 +37,6 @@ typedef RefineReplyCall = Future<AnalysisResult> Function({
   String? knownContactName,
   String? requestId,
   String? expectedOwnerUserId,
+  bool Function()? stillWanted,
   AnalysisTelemetryCallback? onTelemetry,
 });

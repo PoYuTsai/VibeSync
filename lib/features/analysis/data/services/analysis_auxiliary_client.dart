@@ -116,6 +116,16 @@ class AnalysisAuxiliaryClient {
     );
   }
 
+  /// 呼叫端說這次不用送了（例如任務卡的再調在送出前發現重新分析已經開始）：丟
+  /// `ANALYSIS_RESTARTED`（不在自動重試清單裡，整個停掉、不送出）。沒給就照舊。
+  void _ensureStillWanted(bool Function()? stillWanted) {
+    if (stillWanted == null || stillWanted()) return;
+    throw AnalysisException(
+      '分析已經重新開始，這次沒有送出。本次不會扣額度。',
+      code: 'ANALYSIS_RESTARTED',
+    );
+  }
+
   final http.Client Function() _clientFactory;
   final String? Function() _accessTokenProvider;
   final String? Function() _expectedTierProvider;
@@ -178,6 +188,7 @@ class AnalysisAuxiliaryClient {
     String? knownContactName,
     String? requestId,
     String? expectedOwnerUserId,
+    bool Function()? stillWanted,
     AnalysisTelemetryCallback? onTelemetry,
   }) {
     return _analyze(
@@ -190,6 +201,7 @@ class AnalysisAuxiliaryClient {
       userDraft: userDraft,
       requestId: requestId,
       expectedOwnerUserId: expectedOwnerUserId,
+      stillWanted: stillWanted,
       onTelemetry: onTelemetry,
     );
   }
@@ -209,6 +221,7 @@ class AnalysisAuxiliaryClient {
     String? knownContactName,
     String? requestId,
     String? expectedOwnerUserId,
+    bool Function()? stillWanted,
     AnalysisTelemetryCallback? onTelemetry,
   }) {
     return _analyze(
@@ -224,6 +237,7 @@ class AnalysisAuxiliaryClient {
       guideV3Card: guideV3Card,
       requestId: requestId,
       expectedOwnerUserId: expectedOwnerUserId,
+      stillWanted: stillWanted,
       onTelemetry: onTelemetry,
     );
   }
@@ -242,6 +256,7 @@ class AnalysisAuxiliaryClient {
     GuideV3RefineSpec? guideV3Card,
     String? requestId,
     String? expectedOwnerUserId,
+    bool Function()? stillWanted,
     bool recognizeOnly = false,
     AnalysisProgressCallback? onProgress,
     AnalysisTelemetryCallback? onTelemetry,
@@ -296,6 +311,7 @@ class AnalysisAuxiliaryClient {
           guideV3Card: guideV3Card,
           requestId: logicalRequestId,
           expectedOwnerUserId: expectedOwnerUserId,
+          stillWanted: stillWanted,
           recognizeOnly: recognizeOnly,
           onProgress: onProgress,
           onTelemetry: onTelemetry,
@@ -348,6 +364,7 @@ class AnalysisAuxiliaryClient {
     GuideV3RefineSpec? guideV3Card,
     String? requestId,
     String? expectedOwnerUserId,
+    bool Function()? stillWanted,
     required bool recognizeOnly,
     AnalysisProgressCallback? onProgress,
     AnalysisTelemetryCallback? onTelemetry,
@@ -394,19 +411,6 @@ class AnalysisAuxiliaryClient {
 
       final timeout =
           hasImages ? kAnalyzeImageRequestTimeout : kAnalyzeTextRequestTimeout;
-
-      // 背景重試要用送出那個人的身分：讀權杖前先確認登入的還是同一個帳號。
-      _ensureOwnerStillSignedIn(expectedOwnerUserId);
-      // 走注入的 provider（預設即 SupabaseService.accessToken），測試才能
-      // 不初始化 Supabase 就打到 HTTP 層。
-      final accessToken = _accessTokenProvider();
-      if (accessToken == null) {
-        throw AnalysisException(
-          '請先重新登入後再試。',
-          code: 'UNAUTHORIZED',
-          suggestedAction: AnalysisErrorAction.relogin,
-        );
-      }
 
       final entitlementContext = await buildAnalysisEntitlementContext(
         expectedTierProvider: _expectedTierProvider,
@@ -467,6 +471,22 @@ class AnalysisAuxiliaryClient {
           requestBodyBytes: requestBodyBytes,
         ),
       );
+
+      // 送出前最後一刻（上面的 await 都結束、HTTP 之前，同一個同步區塊裡）才核對送出
+      // 那個人與這次還要不要送，再讀權杖：登入的換了人、或呼叫端說不用送了（例如重新
+      // 分析已經開始）就整個停掉、不重試（2026-11-23 Codex 主審第 2 輪 P1／P2）。
+      _ensureOwnerStillSignedIn(expectedOwnerUserId);
+      _ensureStillWanted(stillWanted);
+      // 走注入的 provider（預設即 SupabaseService.accessToken），測試才能
+      // 不初始化 Supabase 就打到 HTTP 層。
+      final accessToken = _accessTokenProvider();
+      if (accessToken == null) {
+        throw AnalysisException(
+          '請先重新登入後再試。',
+          code: 'UNAUTHORIZED',
+          suggestedAction: AnalysisErrorAction.relogin,
+        );
+      }
 
       // 走注入的 factory（預設即 http.Client.new），測試才能攔截
       // recognizeOnly 的 HTTP 層。

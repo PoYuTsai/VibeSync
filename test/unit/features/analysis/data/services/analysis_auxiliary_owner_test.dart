@@ -92,4 +92,65 @@ void main() {
     );
     expect(calls, greaterThan(0));
   });
+
+  // 2026-11-23 Codex 主審第 2 輪：核對要在所有 await 之後、HTTP 之前，跟讀權杖在同一個
+  // 同步區塊；呼叫端也可以說這次不用送了。
+  test('等訂閱資料的時候換了帳號：不送出（送出前最後一刻才核對、讀權杖）', () async {
+    var currentUser = 'user-a';
+    var calls = 0;
+    final client = AnalysisAuxiliaryClient(
+      clientFactory: () => MockClient((request) async {
+        calls++;
+        return http.Response('{}', 200);
+      }),
+      accessTokenProvider: () => 'token-$currentUser',
+      expectedTierProvider: () => null,
+      revenueCatAppUserIdProvider: () async => null,
+      // 讀 App 版本這個 await 期間換了帳號（權杖原本在它之前就讀了）。
+      clientBuildProvider: () async {
+        currentUser = 'user-b';
+        return null;
+      },
+      currentUserIdProvider: () => currentUser,
+    );
+    await expectLater(
+      () => client.refineReply(
+        messages: [_msg('週末要幹嘛')],
+        userDraft: '星期六去喝咖啡',
+        refineInstruction: '短一點',
+        requestId: 'req-1',
+        expectedOwnerUserId: 'user-a',
+      ),
+      throwsA(isA<AnalysisException>()
+          .having((e) => e.code, 'code', 'ACCOUNT_CHANGED')),
+    );
+    expect(calls, 0);
+  });
+
+  test('呼叫端說不用送了：不送出、丟 ANALYSIS_RESTARTED、不重試', () async {
+    var calls = 0;
+    final client = AnalysisAuxiliaryClient(
+      clientFactory: () => MockClient((request) async {
+        calls++;
+        return http.Response('{}', 200);
+      }),
+      accessTokenProvider: () => 'token-a',
+      expectedTierProvider: () => null,
+      revenueCatAppUserIdProvider: () async => null,
+      currentUserIdProvider: () => 'user-a',
+    );
+    await expectLater(
+      () => client.refineReply(
+        messages: [_msg('週末要幹嘛')],
+        userDraft: '星期六去喝咖啡',
+        refineInstruction: '短一點',
+        requestId: 'req-1',
+        expectedOwnerUserId: 'user-a',
+        stillWanted: () => false,
+      ),
+      throwsA(isA<AnalysisException>()
+          .having((e) => e.code, 'code', 'ANALYSIS_RESTARTED')),
+    );
+    expect(calls, 0);
+  });
 }

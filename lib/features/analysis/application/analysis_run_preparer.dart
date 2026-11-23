@@ -135,6 +135,12 @@ class AnalysisRunPreparer {
   /// [auxiliaryTail] 用它限制潤飾／微調送出的訊息；兩邊要一起改。
   static const maxRequestChars = 20000;
 
+  /// 伺服器一則訊息、一則引用預覽各自的上限（`analysis_input_compiler.ts` 的
+  /// `MAX_MESSAGE_LENGTH`、`MAX_QUOTED_REPLY_PREVIEW_LENGTH`，trim 後算）。
+  /// [auxiliaryTail] 遇到超過的那一則就停在它後面；兩邊要一起改。
+  static const maxMessageChars = 2000;
+  static const maxQuotedReplyPreviewChars = 300;
+
   AnalysisRunPreparer({
     required ConversationMemoryPort memory,
     required String? Function(Conversation conversation) resolvePartnerSummary,
@@ -367,9 +373,12 @@ class AnalysisRunPreparer {
     );
   }
 
-  /// 潤飾／微調送出的訊息：則數超過 [maxMessages] 或字數（照伺服器算法）超過
-  /// [maxChars] 時，從最後往前取放得下的最長尾段；本來就放得下照原樣回。最後一則
-  /// 自己就放不下時也照原樣回，交給伺服器回原本的錯誤（不截斷單則，不改她說的話）。
+  /// 潤飾／微調送出的訊息：則數超過 [maxMessages]、字數（照伺服器算法）超過
+  /// [maxChars]，或碰到單則內容超過 [maxMessageChars]／引用預覽超過
+  /// [maxQuotedReplyPreviewChars] 的那一則時，從最後往前取放得下的最長尾段（停在
+  /// 超過的那一則後面）；本來就放得下照原樣回。最後一則自己就放不下時也照原樣回，
+  /// 交給伺服器回原本的錯誤（不截斷單則，不改她說的話；2026-11-23 Codex 主審第 2 輪
+  /// P2：舊訊息有一則 2001 字時微調仍會被擋）。
   static List<Message> auxiliaryTail(
     List<Message> messages, {
     int maxMessages = maxRequestMessages,
@@ -378,9 +387,13 @@ class AnalysisRunPreparer {
     var start = messages.length;
     var chars = 0;
     while (start > 0) {
-      final next = _serverChars(messages[start - 1]);
+      final message = messages[start - 1];
+      final next = _serverChars(message);
       if (messages.length - start + 1 > maxMessages ||
-          chars + next > maxChars) {
+          chars + next > maxChars ||
+          message.content.trim().length > maxMessageChars ||
+          (message.quotedReplyPreview?.trim().length ?? 0) >
+              maxQuotedReplyPreviewChars) {
         break;
       }
       chars += next;

@@ -192,6 +192,7 @@ class _FakeOptimizeTransport {
     String? knownContactName,
     String? requestId,
     String? expectedOwnerUserId,
+    bool Function()? stillWanted,
     AnalysisTelemetryCallback? onTelemetry,
   }) async {
     final error = polishError;
@@ -212,6 +213,7 @@ class _FakeOptimizeTransport {
     String? knownContactName,
     String? requestId,
     String? expectedOwnerUserId,
+    bool Function()? stillWanted,
     AnalysisTelemetryCallback? onTelemetry,
   }) async {
     if (refineRounds.isNotEmpty) return refineRounds.removeAt(0)();

@@ -933,4 +933,75 @@ void main() {
       '星期六去喝咖啡，我來挑地方',
     );
   });
+
+  _switchDuringSaveTests();
+}
+
+/// 存稿的時候順便換帳號（模擬存稿的 await 期間切換）。
+class _SwitchingDraftPort implements ReplyRefineDraftPort {
+  _SwitchingDraftPort(this._inner, this._onSave);
+
+  final ReplyRefineDraftPort _inner;
+  final void Function() _onSave;
+
+  @override
+  Future<ReplyRefineDraftSnapshot?> loadFor({
+    required String ownerUserId,
+    required String originText,
+    String? scope,
+  }) =>
+      _inner.loadFor(
+        ownerUserId: ownerUserId,
+        originText: originText,
+        scope: scope,
+      );
+
+  @override
+  Future<void> save({
+    required String ownerUserId,
+    required String originText,
+    required String refinedText,
+    String? requestId,
+    String? scope,
+  }) async {
+    await _inner.save(
+      ownerUserId: ownerUserId,
+      originText: originText,
+      refinedText: refinedText,
+      requestId: requestId,
+      scope: scope,
+    );
+    _onSave();
+  }
+}
+
+void _switchDuringSaveTests() {
+  // 2026-11-23 Codex 主審第 2 輪 P1：協調器核對完才等存稿，存稿期間換帳號仍會交給畫面。
+  test('存稿的時候換了帳號：存完不交給畫面、不更新免費次數快取', () async {
+    var current = 'owner-1';
+    final draftPort = _SwitchingDraftPort(
+      ReplyRefineDraftAdapter(store: InMemoryReplyRefineDraftStore()),
+      () => current = 'owner-2',
+    );
+    final h = _harness(
+      draftPort: draftPort,
+      coordinatorUserId: () => current,
+      responses: [_refineOk(freeRemaining: 7)],
+    );
+    await expectLater(
+      () => h.coordinator.runRefineRound(
+        ownerUserId: 'owner-1',
+        context: _contextWith([_msg('週末要幹嘛')]),
+        sessionContext: null,
+        currentText: '星期六去喝咖啡',
+        instruction: '短一點',
+        anchorText: '星期六去喝咖啡',
+        onReadyToSend: () async => true,
+        onTelemetry: (_) {},
+      ),
+      throwsA(isA<AnalysisException>()
+          .having((e) => e.code, 'code', 'ACCOUNT_CHANGED')),
+    );
+    expect(h.coordinator.refineFreeRemaining, isNull);
+  });
 }

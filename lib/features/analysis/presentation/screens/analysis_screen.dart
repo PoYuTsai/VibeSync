@@ -58,7 +58,6 @@ import '../../data/services/analysis_archive_lifecycle.dart';
 import '../../data/services/analysis_hint_service.dart';
 import '../../data/services/analysis_service.dart';
 import '../../data/services/analysis_telemetry_guardrail_helper.dart';
-import '../../data/services/optimize_message_request_session.dart';
 import '../../domain/coach/coach_action_policy.dart';
 import '../../domain/entities/analysis_models.dart';
 import '../../domain/entities/guide_v3_result.dart';
@@ -3517,14 +3516,14 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
         showChargeToast: true,
         chargeActionLabel: '潤飾',
       );
-      // Only clear the durable replay identity after Flutter has rendered the
-      // paid result. If the user leaves before this frame, returning with the
-      // same payload replays the server result instead of minting a new charge.
-      // 結果現在畫在 DraftPolishSheet（蓋在本頁上的 route）：這裡的
-      // isCurrent 檢查會讓清理等到面板關閉後由 build/lifecycle 補做；期間
-      // requestId 保留，同一份輸入 replay 拿回同一結果，不重複扣費。
-      await _clearOptimizePendingAfterVisibleFrame(pending);
-      return DraftPolishOutcome.success(result.optimizedMessage!);
+      // 付費身分等 DraftPolishSheet 真的把結果畫出來才結案（面板還在最上層、App 在
+      // 前景）。面板在結果回來前就關掉時不結案：同一份草稿再送走 replay 拿回同一個結果，
+      // 不重複扣費（2026-11-23 Codex 主審：原本由本頁在面板關掉後補結案，使用者可能
+      // 根本沒看到結果）。
+      return DraftPolishOutcome.success(
+        result.optimizedMessage!,
+        onPresented: () => _replyIteration.acknowledgePolishPresented(pending),
+      );
     } on DailyLimitExceededException catch (e) {
       if (!mounted) return null;
       _showFloatingSnackBar(_dailyQuotaExceededMessage(e));
@@ -3587,18 +3586,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('已複製草稿，發出後記得回來回報結果')),
     );
-  }
-
-  Future<void> _clearOptimizePendingAfterVisibleFrame(
-    OptimizeMessagePendingRequest pending,
-  ) async {
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-        ModalRoute.of(context)?.isCurrent != true) {
-      return;
-    }
-    await _replyIteration.acknowledgePolishPresented(pending);
   }
 
   /// 「再調一下」：把一則已經產出的回覆就地再修一次，可以連續迭代。
@@ -3676,7 +3663,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
             onReadyToSend: () async {
               if (!mounted) return false;
               if (isStillCurrent != null && !isStillCurrent()) return false;
-              return AiDataSharingConsent.ensure(
+              final consented = await AiDataSharingConsent.ensure(
                 context,
                 featureLabel: '回覆微調',
                 consentKey: AiDataSharingConsent.optimizeReplayConsentKey,
@@ -3684,10 +3671,16 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
                     AiDataSharingConsent.optimizeReplayDataDescription,
                 purposeText: AiDataSharingConsent.optimizeReplayPurposeText,
               );
+              // 同意書開著的時候也可能開始重新分析：關掉後再核對一次。
+              return consented &&
+                  mounted &&
+                  (isStillCurrent == null || isStillCurrent());
             },
             onTelemetry: _handleAnalysisTelemetry,
             guideV3Card: guideV3Card,
             cardIdentity: guideV3CardIdentity,
+            // 每次 HTTP 送出前（含背景重試）再核對一次（2026-11-23 Codex 主審第 2 輪 P2）。
+            isStillCurrent: isStillCurrent,
           );
         } on DailyLimitExceededException catch (e) {
           // 面板原樣顯示例外的字：額度不夠換成跟潤飾同一句，照目前方案說
@@ -3781,18 +3774,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     } catch (_) {
       // 記錄失敗不擋複製主流程。
     }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
-    final pending = _replyIteration.pendingAwaitingPresentation;
-    if (pending == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        unawaited(_clearOptimizePendingAfterVisibleFrame(pending));
-      }
-    });
   }
 
   /// 匯出對話紀錄 (含 AI 分析結果)
@@ -4330,7 +4311,10 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     // （2026-11-23 Codex 主審 P2）。
     final resultAtOpen = _v3Result;
     bool isStillCurrent() =>
-        mounted && !_isAnalyzing && identical(_v3Result, resultAtOpen);
+        mounted &&
+        !_isAnalyzing &&
+        !_isRefreshingPremiumReplies &&
+        identical(_v3Result, resultAtOpen);
     List<String>? adopted;
     await _refineReply(
       originText: _v3Versions.displayed(key, card.messages).join('\n'),
@@ -4467,14 +4451,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       replyOptions: _replyOptions,
     );
     _syncReplyZoneEntrance(hasContent: replyZoneCards.hasContent);
-    final optimizePending = _replyIteration.pendingAwaitingPresentation;
-    if (optimizePending != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          unawaited(_clearOptimizePendingAfterVisibleFrame(optimizePending));
-        }
-      });
-    }
     // Mirror streaming analyze transitions onto local setState fields so the
     // legacy render tree (which reads _enthusiasmScore, _isAnalyzing, etc.)
     // keeps working without a screen-wide rewrite. See Phase 3 plan §Task 3.4.
@@ -4897,7 +4873,8 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
                               // （2026-11-23 Codex 主審 P2）。
                               onRefine: kGuideV3CardRefineEnabled &&
                                       _v3Result != null &&
-                                      !_isAnalyzing
+                                      !_isAnalyzing &&
+                                      !_isRefreshingPremiumReplies
                                   ? _refineGuideV3Card
                                   : null,
                               footerFor: (card) => _buildAnalysisOutcomeBar(

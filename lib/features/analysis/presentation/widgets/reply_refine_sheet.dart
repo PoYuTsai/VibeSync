@@ -292,9 +292,12 @@ class _ReplyRefineSheetState extends State<ReplyRefineSheet> {
       });
       final onPresented = outcome.onPresented;
       if (refined.isNotEmpty && onPresented != null) {
-        // 這一版畫出來的那一幀之後才結案；那時面板已經關掉、或 App 不在前景就不結案。
+        // 這一版畫出來的那一幀之後才結案；那時面板已經關掉、正在關（退場動畫中）、被別的
+        // 頁面蓋住，或 App 不在前景，都不結案（2026-11-23 Codex 主審第 2 輪 P1）。
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted ||
+          if (!mounted) return;
+          final route = ModalRoute.of(context);
+          if ((route != null && !route.isCurrent) ||
               WidgetsBinding.instance.lifecycleState !=
                   AppLifecycleState.resumed) {
             return;

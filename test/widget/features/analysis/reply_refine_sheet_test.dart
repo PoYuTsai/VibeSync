@@ -391,4 +391,107 @@ void main() {
     expect(presented, 0);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
+
+  // 2026-11-23 Codex 主審第 2 輪 P1：面板正在關（退場動畫中 State 還掛著）或被別的頁面
+  // 蓋住時結果才回來，也不能結案。
+  Future<void> openRealSheet(
+    WidgetTester tester,
+    ReplyRefineRequest onRefine,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(420, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              key: const ValueKey('open-refine'),
+              onPressed: () => showReplyRefineSheet(
+                context,
+                originalText: '這週要不要一起喝杯咖啡？',
+                onRefine: onRefine,
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('open-refine')));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('面板正在關（退場動畫中）時結果才回來：不結案', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    final pending = Completer<ReplyRefineOutcome?>();
+    await openRealSheet(
+      tester,
+      ({required currentText, required instruction}) => pending.future,
+    );
+    await tester.tap(_quick(kRefineQuickInstructions.first));
+    await tester.pump();
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(ReplyRefineSheet), findsOneWidget);
+    pending.complete(
+      ReplyRefineOutcome(
+        refinedText: '週末喝杯咖啡？',
+        requestId: 'req-1',
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReplyRefineSheet), findsNothing);
+    expect(presented, 0);
+  });
+
+  testWidgets('被別的頁面蓋住時結果回來：不結案', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    final pending = Completer<ReplyRefineOutcome?>();
+    await openRealSheet(
+      tester,
+      ({required currentText, required instruction}) => pending.future,
+    );
+    await tester.tap(_quick(kRefineQuickInstructions.first));
+    await tester.pump();
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.byType(ReplyRefineSheet)),
+        builder: (_) => const AlertDialog(content: Text('蓋住')),
+      ),
+    );
+    // 送出中有轉圈動畫，不能 pumpAndSettle；等對話框進場完。
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('蓋住'), findsOneWidget);
+    pending.complete(
+      ReplyRefineOutcome(
+        refinedText: '週末喝杯咖啡？',
+        requestId: 'req-1',
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(presented, 0);
+  });
+
+  testWidgets('真的面板（modal route）上畫出來：結案一次', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    await openRealSheet(
+      tester,
+      ({required currentText, required instruction}) async =>
+          ReplyRefineOutcome(
+        refinedText: '週末喝杯咖啡？',
+        requestId: 'req-1',
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.tap(_quick(kRefineQuickInstructions.first));
+    await tester.pumpAndSettle();
+    expect(presented, 1);
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/analysis/domain/entities/analysis_models.dart';
@@ -142,5 +144,64 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('draft-polish-copy')));
 
     expect(copied, ['潤飾結果']);
+  });
+
+  // 2026-11-23 Codex 主審：付費身分要等潤飾面板真的把結果畫出來才結案。原本由分析頁在
+  // 面板關掉後補結案，面板在結果回來前就關掉時，使用者沒看到結果、重開再送同稿會再扣。
+  const polishedResult = OptimizedMessage(
+    original: '原稿',
+    optimized: '修好的版本',
+    reason: '',
+  );
+
+  testWidgets('潤飾結果畫出來之後才結案付費身分（onPresented 一次）', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    await pumpSheet(
+      tester,
+      initialDraft: '週末要不要去看展',
+      onPolish: (_) async => DraftPolishOutcome.success(
+        polishedResult,
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('draft-polish-submit')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('draft-polish-result')), findsOneWidget);
+    expect(presented, 1);
+  });
+
+  testWidgets('結果回來前面板就關掉：不結案', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    final pending = Completer<DraftPolishOutcome?>();
+    await pumpSheet(
+      tester,
+      initialDraft: '週末要不要去看展',
+      onPolish: (_) => pending.future,
+    );
+    await tester.tap(find.byKey(const ValueKey('draft-polish-submit')));
+    await tester.pump();
+    await tester.pumpWidget(_wrap(const SizedBox()));
+    pending.complete(
+      DraftPolishOutcome.success(
+        polishedResult,
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(presented, 0);
+  });
+
+  testWidgets('被擋下（沒有結果）不結案', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpSheet(
+      tester,
+      initialDraft: '週末要不要去看展',
+      onPolish: (_) async => const DraftPolishOutcome.blocked('這段看不懂'),
+    );
+    await tester.tap(find.byKey(const ValueKey('draft-polish-submit')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('draft-polish-notice')), findsOneWidget);
   });
 }

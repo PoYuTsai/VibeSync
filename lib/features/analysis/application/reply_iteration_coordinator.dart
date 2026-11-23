@@ -224,6 +224,7 @@ class ReplyIterationCoordinator {
     required AnalysisTelemetryCallback onTelemetry,
     GuideV3RefineSpec? guideV3Card,
     String? cardIdentity,
+    bool Function()? isStillCurrent,
   }) async {
     final fingerprint = _billing.fingerprintFor(
       messages: context.requestMessages,
@@ -261,6 +262,7 @@ class ReplyIterationCoordinator {
             guideV3Card: guideV3Card,
             requestId: pending.requestId,
             expectedOwnerUserId: ownerUserId,
+            stillWanted: isStillCurrent,
             onTelemetry: onTelemetry,
           );
           final refined = result.optimizedMessage?.optimized.trim();
@@ -300,10 +302,6 @@ class ReplyIterationCoordinator {
     final usage = result.rawResponse?['usage'];
     final freeRemaining = usage is Map ? usage['refineFreeRemaining'] : null;
     final freeDailyLimit = usage is Map ? usage['refineFreeDailyLimit'] : null;
-    if (freeRemaining is num) {
-      _refineFreeRemaining = freeRemaining.round();
-      _refineFreeRemainingStale = false;
-    }
     final refinedText = result.optimizedMessage!.optimized.trim();
     var restorable = false;
     try {
@@ -316,6 +314,13 @@ class ReplyIterationCoordinator {
       );
       restorable = true;
     } catch (_) {}
+    // 存稿是非同步的：存的時候也可能換了帳號，存完、更新免費次數快取與交給畫面之前
+    // 再核對一次（2026-11-23 Codex 主審第 2 輪 P1）。
+    _ensureOwnerStillSignedIn(ownerUserId);
+    if (freeRemaining is num) {
+      _refineFreeRemaining = freeRemaining.round();
+      _refineFreeRemainingStale = false;
+    }
 
     return RefineRoundResult(
       pending: pending,

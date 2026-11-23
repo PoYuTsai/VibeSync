@@ -8,6 +8,8 @@
 // 額度與 paywall 都留在 analysis_screen 那條唯一路徑上；失敗與取消的提示
 // 也由呼叫端顯示（root ScaffoldMessenger 會蓋在面板上方）。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -32,9 +34,18 @@ class DraftPolishOutcome {
   final OptimizedMessage? result;
   final String? notice;
 
-  const DraftPolishOutcome.success(OptimizedMessage this.result)
-      : notice = null;
-  const DraftPolishOutcome.blocked(String this.notice) : result = null;
+  /// 面板真的把潤飾結果畫出來之後才呼叫（結案付費身分）。面板在結果回來前就關掉、
+  /// 正在關、被蓋住，或 App 不在前景時不呼叫：使用者沒看到的結果不結案，同一份草稿
+  /// 再送走 replay、不重扣（2026-11-23 Codex 主審：原本由分析頁在面板關掉後補結案）。
+  final Future<void> Function()? onPresented;
+
+  const DraftPolishOutcome.success(
+    OptimizedMessage this.result, {
+    this.onPresented,
+  }) : notice = null;
+  const DraftPolishOutcome.blocked(String this.notice)
+      : result = null,
+        onPresented = null;
 }
 
 typedef DraftPolishRequest = Future<DraftPolishOutcome?> Function(String draft);
@@ -115,6 +126,20 @@ class _DraftPolishSheetState extends State<DraftPolishSheet> {
         _notice = outcome.notice;
       }
     });
+    final onPresented = outcome?.onPresented;
+    if (outcome?.result != null && onPresented != null) {
+      // 結果畫出來的那一幀之後才結案；面板已關、正在關、被蓋住或 App 不在前景就不結案。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        if ((route != null && !route.isCurrent) ||
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed) {
+          return;
+        }
+        unawaited(onPresented());
+      });
+    }
   }
 
   @override
@@ -407,7 +432,8 @@ class _DraftPolishSheetState extends State<DraftPolishSheet> {
                       width: double.infinity,
                       child: FilledButton.icon(
                         key: const ValueKey('draft-polish-copy'),
-                        onPressed: AppHaptics.onPress(() => widget.onCopy(result.optimized)),
+                        onPressed: AppHaptics.onPress(
+                            () => widget.onCopy(result.optimized)),
                         icon: const Icon(Icons.copy, size: 18),
                         label: const Text('複製這段草稿'),
                       ),

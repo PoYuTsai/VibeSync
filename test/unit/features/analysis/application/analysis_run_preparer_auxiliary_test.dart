@@ -82,4 +82,15 @@ void main() {
         lessThanOrEqualTo(AnalysisRunPreparer.maxRequestChars));
     expect(_ids(context.requestMessages).last, 'm125');
   });
+
+  // 2026-11-23 Codex 主審第 2 輪 P2：伺服器單則上限 2000 字、引用預覽 300 字。
+  test('舊訊息有一則超過 2000 字：停在它後面', () {
+    final messages = [_msg(1, 2001), _msg(2, 10), _msg(3, 10)];
+    expect(_ids(AnalysisRunPreparer.auxiliaryTail(messages)), ['m2', 'm3']);
+  });
+
+  test('引用預覽超過 300 字的那一則：停在它後面', () {
+    final messages = [_msg(1, 10, quote: '引' * 301), _msg(2, 10)];
+    expect(_ids(AnalysisRunPreparer.auxiliaryTail(messages)), ['m2']);
+  });
 }
