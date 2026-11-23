@@ -56,6 +56,8 @@ Future<void> _walkToFinish(
     catalog: _catalog,
     signedInUid: _uid,
     profileRepository: repo,
+    // 已登入也交給首頁的交接推目的地（PR #123 主審 P2）。
+    withHandoffApplier: true,
   );
   await chooseIntent(tester, intent);
   await answerOnboardingQuiz(tester, _catalog);

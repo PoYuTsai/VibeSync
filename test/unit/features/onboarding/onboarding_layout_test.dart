@@ -124,7 +124,37 @@ void main() {
 
     test('排不下：在逗號後換行，不讓最後一個字單獨掉下去', () {
       expect(
-        breakAtCommaWhenOverflowing(text, style: style, maxWidth: 120),
+        breakAtCommaWhenOverflowing(text, style: style, maxWidth: 130),
+        '百位風格各異的女孩，\n抽一位陪你練',
+      );
+    });
+
+    test('逗號前那段自己就排不進一行：不硬換行（免得多一行）', () {
+      expect(
+        breakAtCommaWhenOverflowing(text, style: style, maxWidth: 60),
+        text,
+      );
+    });
+
+    test('量的是傳進來的樣式：字距大到排不下就換行', () {
+      const spaced = TextStyle(fontSize: 12, letterSpacing: 4);
+      final plainWidth = (TextPainter(
+        text: const TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+      )..layout())
+          .width;
+      // 一般樣式剛好排得下的寬度，加了字距就排不下。
+      expect(
+        breakAtCommaWhenOverflowing(text,
+            style: style, maxWidth: plainWidth + 1),
+        text,
+      );
+      expect(
+        breakAtCommaWhenOverflowing(
+          text,
+          style: spaced,
+          maxWidth: plainWidth + 1,
+        ),
         '百位風格各異的女孩，\n抽一位陪你練',
       );
     });

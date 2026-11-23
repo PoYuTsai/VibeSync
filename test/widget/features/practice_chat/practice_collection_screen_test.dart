@@ -17,6 +17,9 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_session
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_collection_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_draw_ceremony.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_draw_sfx.dart';
+import 'package:vibesync/app/routes.dart' show buildPracticeCollectionScreen;
+import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart'
+    show OnboardingScreen;
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 import 'package:vibesync/features/subscription/presentation/paywall_entry.dart';
@@ -404,6 +407,7 @@ Widget collectionApp({
   PracticeCollectionNotifier? collectionNotifier,
   bool showOnboardingGuide = false,
   PracticeChatApiService? api,
+  Widget? home,
 }) {
   return ProviderScope(
     overrides: _collectionOverrides(
@@ -415,9 +419,10 @@ Widget collectionApp({
       api: api,
     ),
     child: MaterialApp(
-      home: PracticeCollectionScreen(
-        showOnboardingGuide: showOnboardingGuide,
-      ),
+      home: home ??
+          PracticeCollectionScreen(
+            showOnboardingGuide: showOnboardingGuide,
+          ),
     ),
   );
 }
@@ -829,6 +834,35 @@ void main() {
 
       expect(find.byKey(guideKey), findsOneWidget);
       expect(find.text(guideMessage), findsOneWidget);
+    });
+
+    // PR #123 Codex 主審 P3：用正式路由的畫面工廠＋onboarding 交接的目的地，驗泡泡
+    // 真的接上（替身頁只印字串，漏傳 showOnboardingGuide 也會過）。
+    testWidgets('正式路由：onboarding 目的地出泡泡、點一下收起；一般入口不出', (tester) async {
+      await pumpApp(
+        tester,
+        collectionApp(
+          home: buildPracticeCollectionScreen(
+            Uri.parse(OnboardingScreen.practiceGuideRoute),
+          ),
+        ),
+      );
+      expect(find.byKey(guideKey), findsOneWidget);
+      expect(find.text(guideMessage), findsOneWidget);
+
+      await tester.tap(find.byKey(guideKey));
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
+
+      await pumpApp(
+        tester,
+        collectionApp(
+          home: buildPracticeCollectionScreen(
+            Uri.parse('/practice-collection'),
+          ),
+        ),
+      );
+      expect(find.byKey(guideKey), findsNothing);
     });
 
     testWidgets('點任何地方收掉引導層，翻牌鈕恢復可點', (tester) async {
@@ -1472,6 +1506,70 @@ void main() {
 
         expect(grants.grantCalls, 0);
         expect(controller.quotaStatusRefreshCalls, 1);
+      });
+
+      // PR #123 Codex 主審 P2：方案還在讀時的 Free 不算數（換機的付費帳號）。
+      group('方案還在讀', () {
+        const loading = SubscriptionState(isLoading: true);
+
+        Future<(_GrantRecorder, _SwitchableSubscriptionNotifier)> pumpLoading(
+          WidgetTester tester,
+        ) async {
+          final grants = _GrantRecorder();
+          final subscription = _SwitchableSubscriptionNotifier(loading);
+          await pumpApp(
+            tester,
+            collectionApp(
+              controller: _DrawSpyController(_lockedSeed()),
+              subscriptionNotifier: subscription,
+              api: grants.api(),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          return (grants, subscription);
+        }
+
+        testWidgets('讀完確定是 Free：才發首抽', (tester) async {
+          final (grants, subscription) = await pumpLoading(tester);
+          expect(grants.grantCalls, 0, reason: '還在讀就不發');
+
+          subscription.switchTo(const SubscriptionState());
+          await tester.pump();
+          await tester.pump();
+
+          expect(grants.grantCalls, 1);
+        });
+
+        testWidgets('讀完其實是付費：不發首抽', (tester) async {
+          final (grants, subscription) = await pumpLoading(tester);
+
+          subscription.switchTo(_paidSubscription);
+          await tester.pump();
+          await tester.pump();
+
+          expect(grants.grantCalls, 0);
+        });
+
+        testWidgets('讀完但有錯誤（方案沒確認）：不發首抽', (tester) async {
+          final (grants, subscription) = await pumpLoading(tester);
+
+          subscription.switchTo(const SubscriptionState(error: 'network'));
+          await tester.pump();
+          await tester.pump();
+
+          expect(grants.grantCalls, 0);
+        });
+
+        testWidgets('一直讀不完：等超過上限就不發', (tester) async {
+          final (grants, _) = await pumpLoading(tester);
+
+          await tester.pump(
+            kFirstDrawPlanWait + const Duration(seconds: 1),
+          );
+
+          expect(grants.grantCalls, 0);
+        });
       });
 
       testWidgets('免費但圖鑑已經有角色：不發首抽', (tester) async {

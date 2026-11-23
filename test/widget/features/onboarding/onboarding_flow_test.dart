@@ -263,7 +263,7 @@ void main() {
     });
   });
 
-  group('三條路徑的目的地（已登入：直接種、直接帶過去；2026-11-23 起都先去練習室）', () {
+  group('三條路徑的目的地（已登入：直接種、交給首頁交接；2026-11-23 起都先去練習室）', () {
     const landing = 'practice-collection-screen guide=1';
     for (final intent in [
       OnboardingIntent.analyze,
@@ -271,15 +271,19 @@ void main() {
       OnboardingIntent.practice,
     ]) {
       testWidgets('${intent.wire} → $landing，返回回到首頁', (tester) async {
-        final app = await pumpOnboardingApp(tester,
-            catalog: _catalog, signedInUid: _uid);
+        final app = await pumpOnboardingApp(
+          tester,
+          catalog: _catalog,
+          signedInUid: _uid,
+          withHandoffApplier: true,
+        );
         await goToFinishPage(tester, intent);
         await tapLabel(tester, OnboardingScreen.finishLabel);
 
         expect(find.text(landing), findsOneWidget);
         final prefs = await SharedPreferences.getInstance();
         expect(prefs.getBool('onboarding_completed'), isTrue);
-        // 已登入不寫暫存。
+        // 首頁的交接推完就清掉暫存。
         expect(prefs.containsKey(OnboardingService.pendingHandoffKey), isFalse);
 
         // 先 go('/') 再 push：返回落在首頁，不是 onboarding。
@@ -288,6 +292,21 @@ void main() {
         expect(find.text(mainShellStubText), findsOneWidget);
       });
     }
+
+    // PR #123 Codex 主審 P2：已登入但還沒驗齡時，'/' 會先導去 /age-gate；直接 push 的
+    // 目的地會被吃掉，所以改成寫暫存、交給首頁的交接，驗完齡回首頁才推。
+    testWidgets('已登入：不直接 push，寫暫存（目標已種過不再帶）回首頁，交給首頁交接', (tester) async {
+      await pumpOnboardingApp(tester, catalog: _catalog, signedInUid: _uid);
+      await goToFinishPage(tester, OnboardingIntent.opener);
+      await tapLabel(tester, OnboardingScreen.finishLabel);
+
+      expect(find.text(mainShellStubText), findsOneWidget);
+      expect(find.textContaining('practice-collection-screen'), findsNothing);
+      final stored = await _storedHandoff();
+      expect(stored['intent'], 'opener');
+      expect(stored['route'], '/practice-collection?guide=1');
+      expect(stored['goals'], isEmpty);
+    });
 
     test('路徑對應表：三條都先去練習室抽卡（2026-11-23 Eric），browse 沒有目的地', () {
       for (final intent in [
@@ -321,7 +340,7 @@ void main() {
 
       // 未登入：只回到 '/'（真實 App 會被 redirect 轉去 /login），不 push 目的地。
       expect(find.text(mainShellStubText), findsOneWidget);
-      expect(find.textContaining('partner-new-screen'), findsNothing);
+      expect(find.textContaining('practice-collection-screen'), findsNothing);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('onboarding_completed'), isTrue);
 
@@ -543,6 +562,14 @@ void main() {
           );
         }
         expect(find.byType(OnboardingSydneyHero), findsOneWidget);
+        // 放大卡的副標：SE（375 寬）排不下就在逗號後換行，不讓「練」單獨掉下去；
+        // iPhone 14 排得下維持一行（PR #123 Codex 主審 P3）。
+        expect(
+          find.text(
+            device == iPhoneSEFrame ? '百位風格各異的女孩，\n抽一位陪你練' : '百位風格各異的女孩，抽一位陪你練',
+          ),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       });
 
@@ -659,6 +686,15 @@ void main() {
         expect(find.text('丟對話截圖，\n看她亮什麼燈再出手'), findsOneWidget);
         expect(find.text('她回我了，\n不知道怎麼接'), findsOneWidget);
         expect(find.text('嗨，我是 Sydney，\n你的 AI 戀愛教練'), findsOneWidget);
+        expect(find.text('百位風格各異的女孩，\n抽一位陪你練'), findsOneWidget);
+        // 三張卡（含最後一張）都完整落在換頁區裡，不用捲動（PR #123 Codex 主審 P3）。
+        for (final option in OnboardingIntentPage.options) {
+          expectInsidePage(
+            tester,
+            find.byKey(ValueKey('onboarding-intent-${option.intent.wire}')),
+            reason: option.intent.wire,
+          );
+        }
 
         await chooseIntent(tester, OnboardingIntent.analyze);
         await answerOnboardingQuiz(tester, _catalog);

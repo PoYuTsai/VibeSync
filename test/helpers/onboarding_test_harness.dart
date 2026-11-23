@@ -22,6 +22,7 @@ import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_quiz.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_handoff_applier.dart';
 import 'package:vibesync/features/user_profile/data/providers/user_profile_providers.dart';
 import 'package:vibesync/features/user_profile/data/repositories/user_profile_repository.dart';
 
@@ -115,7 +116,9 @@ const mainShellStubText = 'main-shell';
 const loginStubText = 'login-screen';
 const openerStubText = 'opener-screen';
 
-GoRouter onboardingStubRouter() => GoRouter(
+/// [withHandoffApplier]：首頁替身跟正式的 MainShell 一樣掛 OnboardingHandoffApplier，
+/// 落地首頁就套用暫存（推目的地）。預設不掛，暫存留著給測試檢查。
+GoRouter onboardingStubRouter({bool withHandoffApplier = false}) => GoRouter(
       initialLocation: '/onboarding',
       routes: [
         GoRoute(
@@ -124,7 +127,14 @@ GoRouter onboardingStubRouter() => GoRouter(
         ),
         GoRoute(
           path: '/',
-          builder: (_, __) => const Scaffold(body: Text(mainShellStubText)),
+          builder: (_, __) => Scaffold(
+            body: Stack(
+              children: [
+                if (withHandoffApplier) const OnboardingHandoffApplier(),
+                const Text(mainShellStubText),
+              ],
+            ),
+          ),
         ),
         GoRoute(
           path: '/login',
@@ -177,6 +187,7 @@ Future<OnboardingHarness> pumpOnboardingApp(
   OnboardingDevice? device,
   double textScale = 1,
   bool realFonts = false,
+  bool withHandoffApplier = false,
 }) async {
   assert(catalog != null || catalogError != null, '題庫或錯誤要給一個');
   if (device != null) {
@@ -187,7 +198,7 @@ Future<OnboardingHarness> pumpOnboardingApp(
   }
 
   final funnel = RecordingFunnelTracker();
-  final router = onboardingStubRouter();
+  final router = onboardingStubRouter(withHandoffApplier: withHandoffApplier);
   addTearDown(router.dispose);
 
   await tester.pumpWidget(

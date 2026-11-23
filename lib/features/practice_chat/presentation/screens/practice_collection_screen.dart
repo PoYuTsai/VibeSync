@@ -14,6 +14,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/services/app_haptics.dart';
 import '../../../../core/services/funnel_tracker.dart';
+import '../../../../core/services/supabase_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
@@ -42,6 +43,9 @@ const Duration kCollectionHighlightGlow = Duration(milliseconds: 1500);
 /// 才到時，補水會解除 402 的鎖）。
 @visibleForTesting
 const Duration kFirstDrawGrantWait = Duration(seconds: 10);
+
+/// 進場發首抽前等方案讀完的上限；超過就當方案沒確認、不發（翻牌照舊由 server 裁決）。
+const Duration kFirstDrawPlanWait = Duration(seconds: 10);
 
 /// 額度補水還在路上（剛進頁，或剛買、升級方案）的時候按翻牌，最多等它這麼久；逾時就
 /// 不再等，用手上的數字照舊判斷。
@@ -129,13 +133,22 @@ class _PracticeCollectionScreenState
   /// 伺服器一人一列、重呼冪等（`grant_onboarding_draw_bonus`），發過再呼叫也不會多。
   /// 發成功才重新補水額度列（「免費首抽 剩 1 次」）；任何失敗都吞掉、不擋畫面，
   /// 按翻牌照舊走 402 → 付費頁。
+  ///
+  /// 方案還在讀（換機、RevenueCat 與訂閱資料還沒回來）時的 Free 不算數：等方案讀完、
+  /// 沒有錯誤、確定是 Free、帳號沒換，才發（PR #123 Codex 主審 P2：付費帳號不能在
+  /// 方案確認前就拿到起步贈抽）。等太久就不發。
   Future<void> _maybeGrantFirstDraw() async {
     try {
-      if (!ref.read(subscriptionProvider).isFreeUser) return;
+      final accountId = SupabaseService.currentUser?.id;
+      if (!await _confirmedFreeUser()) return;
       // 圖鑑還在讀時的 0 不算數：等讀完、確定一張都沒有才發；讀不到就不發。
       await ref.read(practiceCollectionProvider.future);
       if (!mounted) return;
-      if (!ref.read(subscriptionProvider).isFreeUser ||
+      final subscription = ref.read(subscriptionProvider);
+      if (subscription.isLoading ||
+          subscription.error != null ||
+          !subscription.isFreeUser ||
+          SupabaseService.currentUser?.id != accountId ||
           ref.read(unlockedPracticeGirlCountProvider) > 0) {
         return;
       }
@@ -146,6 +159,29 @@ class _PracticeCollectionScreenState
           .refreshDrawQuotaStatus();
     } catch (_) {
       // fail-quiet：沒發成就維持現狀，額度列照舊、翻牌由 server 裁決。
+    }
+  }
+
+  /// 等方案讀完（不在讀取中）再回答是不是確定的 Free：讀完有錯誤、不是 Free、
+  /// 等超過 [kFirstDrawPlanWait]、或畫面已經拆掉都回 false。
+  Future<bool> _confirmedFreeUser() async {
+    bool confirmedFree(SubscriptionState s) => s.error == null && s.isFreeUser;
+    final current = ref.read(subscriptionProvider);
+    if (!current.isLoading) return confirmedFree(current);
+    final loaded = Completer<SubscriptionState>();
+    final subscription = ref.listenManual<SubscriptionState>(
+      subscriptionProvider,
+      (_, next) {
+        if (!next.isLoading && !loaded.isCompleted) loaded.complete(next);
+      },
+    );
+    try {
+      final state = await loaded.future.timeout(kFirstDrawPlanWait);
+      return mounted && confirmedFree(state);
+    } on TimeoutException {
+      return false;
+    } finally {
+      subscription.close();
     }
   }
 

@@ -209,7 +209,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   /// 第 4 頁「繼續」：未登入時把路徑、目標、測驗答了幾題答對幾題寫進暫存再去登入頁；
-  /// 已登入（少見：這支手機沒看過 onboarding）就直接種 profile、帶去目的地。
+  /// 已登入（少見：這支手機沒看過 onboarding）就直接種 profile、寫暫存回首頁，由首頁
+  /// 的交接帶去目的地（還沒驗齡就等驗完）。
   Future<void> _finish() async {
     if (_leaving) return;
     _leaving = true;
@@ -252,15 +253,35 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       return;
     }
     await _seedProfileFromGoals();
+    // 已登入也交給首頁的交接（OnboardingHandoffApplier）推目的地，不在這裡直接 push：
+    // 帳號還沒確認成年時 '/' 會先被導到 /age-gate，確認後回首頁才推（PR #123 Codex
+    // 主審 P2：以前直接 push 的目的地會被驗齡頁吃掉）。目標上面已經種過，暫存不再帶。
+    var handedOff = false;
+    if (intent != null && route != null) {
+      final tally = _quizTally();
+      try {
+        await OnboardingService.stashPendingHandoff(
+          intent: intent,
+          route: route,
+          goalNames: const [],
+          quizAnswered: tally.answered,
+          quizCorrectCount: tally.correct,
+        );
+        handedOff = true;
+      } catch (e) {
+        debugPrint('[OnboardingScreen] stash failed, push directly: $e');
+      }
+    }
     try {
       await OnboardingService.markCompleted();
     } catch (e) {
       debugPrint('[OnboardingScreen] markCompleted failed (ignored): $e');
     }
     if (!mounted) return;
-    // 先 go('/') 再 push：返回鍵退回首頁，不卡死（2026-07-06 案 3）。
+    // 先 go('/') 再 push：返回鍵退回首頁，不卡死（2026-07-06 案 3）。暫存寫不進去
+    // 才退回舊做法，在這裡直接 push。
     context.go('/');
-    if (route != null) context.push(route);
+    if (route != null && !handedOff) context.push(route);
   }
 
   /// 已登入時直接種目標：只在 profile 全空時種、失敗靜默、絕不擋導頁。目標全

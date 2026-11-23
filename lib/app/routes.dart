@@ -124,6 +124,14 @@ AgeGateScreen buildAgeGateScreen() => AgeGateScreen(
           AgeGateResult.minor,
     );
 
+/// `/practice-collection` 的畫面：`guide=1`（onboarding 交接帶進來）才出 Sydney 引導
+/// 泡泡。抽成函式，測試才驗得到正式路由真的把參數接上。
+@visibleForTesting
+PracticeCollectionScreen buildPracticeCollectionScreen(Uri uri) =>
+    PracticeCollectionScreen(
+      showOnboardingGuide: uri.queryParameters['guide'] == '1',
+    );
+
 /// 跟進提醒本地通知的 deep-link：導到對象詳情頁並聚焦 coach 跟進區。
 /// 用 [PartnerDetailScreen] 的常數組字串，避免 query 參數與路由分歧。
 String followUpDeepLink(String partnerId) =>
@@ -285,9 +293,7 @@ final router = GoRouter(
       path: '/practice-collection',
       // guide=1 只由 onboarding 帶進來（2026-11-23 起三條路徑都是；登入後由暫存
       // 交接 push）：落地出 Sydney 引導泡泡。其他入口不帶參數，行為不變。
-      builder: (context, state) => PracticeCollectionScreen(
-        showOnboardingGuide: state.uri.queryParameters['guide'] == '1',
-      ),
+      builder: (context, state) => buildPracticeCollectionScreen(state.uri),
     ),
     // 模擬社群動態（Threads 版面）：唯讀 feed，只顯示已抽到角色的貼文。
     GoRoute(

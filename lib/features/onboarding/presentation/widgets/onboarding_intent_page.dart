@@ -165,7 +165,9 @@ String breakAtCommaWhenEnlarged(
 }
 
 /// 一行排不下時改在第一個逗號後換行（例如 iPhone SE 上放大卡的副標），免得第二行
-/// 只剩最後一個字。排得下、或沒有逗號就原樣回傳。
+/// 只剩最後一個字。排得下、沒有逗號、或逗號前後任一段自己就排不進一行（硬換行反而
+/// 多一行）都原樣回傳。[style] 要傳畫面上實際生效的樣式（含繼承的字型、字距），
+/// 量的結果才會跟畫面一致（PR #123 Codex 主審 P3）。
 @visibleForTesting
 String breakAtCommaWhenOverflowing(
   String text, {
@@ -176,16 +178,23 @@ String breakAtCommaWhenOverflowing(
   if (!maxWidth.isFinite) return text;
   final comma = text.indexOf('，');
   if (comma < 0) return text;
-  final painter = TextPainter(
-    text: TextSpan(text: text, style: style),
-    textDirection: TextDirection.ltr,
-    textScaler: textScaler,
-    maxLines: 1,
-  )..layout(maxWidth: maxWidth);
-  final overflows = painter.didExceedMaxLines;
-  painter.dispose();
-  if (!overflows) return text;
-  return '${text.substring(0, comma + 1)}\n${text.substring(comma + 1)}';
+  bool fitsOneLine(String line) {
+    final painter = TextPainter(
+      text: TextSpan(text: line, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout(maxWidth: maxWidth);
+    final fits = !painter.didExceedMaxLines;
+    painter.dispose();
+    return fits;
+  }
+
+  if (fitsOneLine(text)) return text;
+  final head = text.substring(0, comma + 1);
+  final tail = text.substring(comma + 1);
+  if (!fitsOneLine(head) || !fitsOneLine(tail)) return text;
+  return '$head\n$tail';
 }
 
 /// 放不下大圖時（字級放大或畫面太矮）的自我介紹：Sydney 小頭像＋一句話，第一印象
@@ -256,7 +265,8 @@ class _SydneyAvatar extends StatelessWidget {
 /// 一條路徑：整張可點，左邊 48pt 圓章。選過的那張用橘框標出來（按上一頁回來時
 /// 看得到）。圓章不進讀屏，讀屏只念標題與副標的原句。[featured] 的那張明顯比另外
 /// 兩張大（Eric 2026-11-23 指定的示意圖：圓章 48→60、標題 15→19pt、留白 16→18／20）；
-/// 副標排不進一行（iPhone SE）時在逗號後換行，不讓第二行只剩一個字。
+/// 副標排不進一行（iPhone SE）時在逗號後換行，不讓第二行只剩一個字。系統字級放大時
+/// 只留大圓章，標題與留白跟另外兩張一樣。
 class _IntentOption extends StatelessWidget {
   const _IntentOption({
     super.key,
@@ -288,6 +298,9 @@ class _IntentOption extends StatelessWidget {
     final badge = featured ? featuredBadgeSize : badgeSize;
     final badgeIconSize = featured ? 26.0 : 22.0;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
+    // 系統字級放大時字本身已經大了：放大卡只留大圓章，標題與上下留白跟另外兩張一樣，
+    // iPhone SE 1.3 倍三張卡才都放得進一頁（PR #123 Codex 主審 P3 補的量測抓到）。
+    final roomyFeatured = featured && !OnboardingStage.textEnlarged(context);
     final icon = this.icon;
     // 裡面的 InkWell 被 excludeSemantics 排掉了，讀屏的點擊要接在這一層（主審 r1 P2）。
     return Semantics(
@@ -307,7 +320,7 @@ class _IntentOption extends StatelessWidget {
               duration: AppMotion.state,
               curve: AppMotion.easeOut,
               width: double.infinity,
-              padding: featured
+              padding: roomyFeatured
                   ? const EdgeInsets.fromLTRB(18, 20, 12, 20)
                   : const EdgeInsets.fromLTRB(16, 16, 12, 16),
               decoration: BoxDecoration(
@@ -352,7 +365,7 @@ class _IntentOption extends StatelessWidget {
                       children: [
                         Text(
                           breakAtCommaWhenEnlarged(title, textScale: textScale),
-                          style: (featured
+                          style: (roomyFeatured
                                   ? AppTypography.titleLarge
                                   : AppTypography.titleMedium)
                               .copyWith(
@@ -376,7 +389,10 @@ class _IntentOption extends StatelessWidget {
                                   ? enlarged
                                   : breakAtCommaWhenOverflowing(
                                       subtitle,
-                                      style: style,
+                                      // 量畫面上實際生效的樣式（含繼承的字型）。
+                                      style: DefaultTextStyle.of(context)
+                                          .style
+                                          .merge(style),
                                       maxWidth: constraints.maxWidth,
                                       textScaler:
                                           MediaQuery.textScalerOf(context),
