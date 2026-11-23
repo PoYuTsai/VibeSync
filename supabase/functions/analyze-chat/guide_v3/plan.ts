@@ -184,8 +184,6 @@ export function planTurn(
     readonly directions?: boolean;
     /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：只在走向也開時影響排卡（card_directions.ts）。沒給跟今天一樣。
     readonly awkwardFix?: boolean;
-    /// 去尷尬第二刀（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2）：只在去尷尬也開時影響排卡。沒給跟只開去尷尬一樣。
-    readonly awkwardFix2?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -221,12 +219,7 @@ export function planTurn(
       push,
       directing,
       latestHerMessages(turns),
-      options.awkwardFix === true
-        ? {
-          awkwardFix: true,
-          ...(options.awkwardFix2 === true ? { awkwardFix2: true } : {}),
-        }
-        : {},
+      options.awkwardFix === true ? { awkwardFix: true } : {},
     )
     : null;
   const answeredSpecs = directed ? directed.specs : baseSpecs;

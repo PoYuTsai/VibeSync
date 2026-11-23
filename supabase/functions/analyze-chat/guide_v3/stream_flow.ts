@@ -102,7 +102,6 @@ import {
 } from "./read_tags.ts";
 import { lightShortRun } from "./rules.ts";
 import {
-  AWKWARD_FIX_2_WRITER_SENTINELS,
   AWKWARD_FIX_WRITER_SENTINELS,
   NO_IOU_READ_LEAK_SENTINELS,
   READ_TAGS_SCHEMA_TWO_STAGE_SWEET_WITH_RELATION,
@@ -298,9 +297,6 @@ export interface GuideV3StreamDeps {
   /// 被誇那一行與 A5 三行、使用者訊息的 B04 寫法換新的，卡片多比新句子的哨兵；走向也開時她心情差只出兩張、問下去少排幾種局面、
   /// 問下去的接下來換新的。讀局面、說明步驟與 trace 不變。沒給或 false：一字不變。
   awkwardFix?: boolean;
-  /// 去尷尬第二刀（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2，handler 把關；Bruce 2026-11-22）：只在 awkwardFix 也開時有作用。寫卡的
-  /// 「這一步只寫訊息」再改兩處、卡片多比那兩句的哨兵；走向也開時帶張力、問句、問下去各少排一些局面。沒給或 false：跟只開去尷尬一樣。
-  awkwardFix2?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -464,7 +460,6 @@ class GuideV3Flow {
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
   private awkwardFixOn = false;
-  private awkwardFix2On = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
   /// WRITER_TRIM_VENUE_CLOSE_TASK），卡片多比那一句的哨兵（說明看不到寫卡的規格，不比）。
   private writerTrimVenueClose = false;
@@ -626,7 +621,6 @@ class GuideV3Flow {
       this.writerTrimOn = twoStage && this.deps.writerTrim === true;
       // 去尷尬（Bruce 2026-11-21）：寫卡看到的字換新的；走向也開時排卡少兩種。沒開照舊。
       this.awkwardFixOn = twoStage && this.deps.awkwardFix === true;
-      this.awkwardFix2On = this.awkwardFixOn && this.deps.awkwardFix2 === true;
       const plan = vetPlanText(
         planTurn(
           turns,
@@ -645,7 +639,6 @@ class GuideV3Flow {
               ? { directions: true }
               : {}),
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
-            ...(this.awkwardFix2On ? { awkwardFix2: true } : {}),
           },
         ),
         (field) =>
@@ -1261,7 +1254,6 @@ class GuideV3Flow {
                 ? WRITER_TRIM_VENUE_CLOSE_SENTINELS
                 : []),
               ...(this.awkwardFixOn ? AWKWARD_FIX_WRITER_SENTINELS : []),
-              ...(this.awkwardFix2On ? AWKWARD_FIX_2_WRITER_SENTINELS : []),
               ...(this.awkwardFixOn && this.directionsPlanned
                 ? AWKWARD_FIX_DIRECTION_SENTINELS
                 : []),
@@ -1377,7 +1369,6 @@ class GuideV3Flow {
             tensionStyle: this.tensionStyleOn,
             writerTrim: this.writerTrimOn,
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
-            ...(this.awkwardFix2On ? { awkwardFix2: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage

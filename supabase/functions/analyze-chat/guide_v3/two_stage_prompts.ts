@@ -408,56 +408,13 @@ export const AWKWARD_FIX_WRITER_SENTINELS: readonly string[] = [
   "順著她的話說下去；可以自然把同樣的感受回給她",
 ];
 
-// ── 去尷尬第二刀（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX_2，只在去尷尬也開時有作用；Bruce 2026-11-22）────────────────────
-// 照比例拿掉 11/21 盲選去尷尬組還剩 7 張尷尬卡的原因（PR #121 issuecomment-7074143336 的標記、7075809743 的解盲）。寫卡這邊只
-// 改「這一步只寫訊息」兩處，A5 不動；排卡的三處在 card_directions.ts：
-// - 「對她的評價」補上三種實際出現的：評論她回的這句話（第 4 題「看到妳回這句」）、替她打分數（第 1 題「這個加分我先給你」）、
-//   說她的問題多餘或直接（第 1 題「這個問題有點多餘」；11/20 的「這題好直接」）。原本「不替她打分」只寫在帶張力那段。
-// - 被誇那一行後面多一句：她誇他的那一輪先回應誇獎，不轉去問她、不替她推論（第 12 題「應該超有成就感吧／最成功的是哪個步驟」
-//  「你自己有搶到幾支嗎」）。讀局面沒標到 B04 時排卡擋不到，所以寫卡也要講。
-
-/// 「對她的評價」那半句換成這一句（原文「對她的評價（包括評她的語氣和用字）」）。
-export const AWKWARD_FIX_2_JUDGE_PHRASE =
-  "對她的評價（包括評她的語氣和用字、評論她回的這句話、替她打分數，或說她的問題多餘、太直接）";
-
-/// 接在被誇那一行（AWKWARD_FIX_PRAISE_LINE）後面的一句。
-export const AWKWARD_FIX_2_PRAISE_SENTENCE =
-  "她誇他的那一輪，每張都先回應她的誇獎，不轉去問她的事，也不替她推論她的感受。";
-
-export const AWKWARD_FIX_2_NATURAL_EDITS: readonly LineEdit[] = [
-  {
-    startsWith: "- 直接回她說的事。",
-    edit: (l) =>
-      replaceOnce(
-        l,
-        "對她的評價（包括評她的語氣和用字）",
-        AWKWARD_FIX_2_JUDGE_PHRASE,
-      ),
-  },
-  {
-    startsWith: "- 她誇他、虧他，",
-    edit: (l) => `${l}${AWKWARD_FIX_2_PRAISE_SENTENCE}`,
-  },
-];
-
-/// 去尷尬第二刀開時卡片多比的外洩哨兵（上面兩句裡只有提示詞才會寫的說法）。
-export const AWKWARD_FIX_2_WRITER_SENTINELS: readonly string[] = [
-  "評論她回的這句話、替她打分數",
-  "說她的問題多餘、太直接",
-  "每張都先回應她的誇獎",
-  "也不替她推論她的感受",
-];
-
-/// 寫卡看到的「這一步只寫訊息」：去尷尬開時換掉被誇那一行；第二刀也開時再改兩處（只在去尷尬開時有作用）。
+/// 寫卡看到的「這一步只寫訊息」：去尷尬開時換掉被誇那一行。
 export function writeNaturalRules(
-  options: { readonly awkwardFix?: boolean; readonly awkwardFix2?: boolean } =
-    {},
+  options: { readonly awkwardFix?: boolean } = {},
 ): string {
-  if (!options.awkwardFix) return WRITE_NATURAL_RULES;
-  const fixed = applyLineEdits(WRITE_NATURAL_RULES, AWKWARD_FIX_NATURAL_EDITS);
-  return options.awkwardFix2
-    ? applyLineEdits(fixed, AWKWARD_FIX_2_NATURAL_EDITS)
-    : fixed;
+  return options.awkwardFix
+    ? applyLineEdits(WRITE_NATURAL_RULES, AWKWARD_FIX_NATURAL_EDITS)
+    : WRITE_NATURAL_RULES;
 }
 
 export const WRITE_MEDIA_RULES = `## 照片和貼圖
@@ -482,8 +439,6 @@ export function writeSystemPromptTwoStage(
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
     readonly awkwardFix?: boolean;
-    /// 去尷尬第二刀：「這一步只寫訊息」再改兩處（AWKWARD_FIX_2_NATURAL_EDITS），只在 awkwardFix 也開時有作用。
-    readonly awkwardFix2?: boolean;
   } = {},
 ): string {
   const writer = twoStageWriterSections(sections, options);
