@@ -12,6 +12,9 @@ import {
   DIRECTION_TEXT_ANSWER_FIRST,
 } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES } from "./entries.ts";
+import { planTurn } from "./plan.ts";
+import { NO_SAFETY_HITS } from "./safety.ts";
+import { toTurns } from "./turns.ts";
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
   answerableLineCount,
@@ -244,6 +247,45 @@ Deno.test("去尷尬：她心情差又在問他（不排短短接一下）：第
   assertEquals(on.stats, { kinds: 2, dropped: 1, repeated: 0 });
 });
 
+Deno.test("去尷尬：她心情差又撒嬌（甜話短回開著）時照舊三張：回甜話那張不動，另外兩張替她出氣、短短接一下（Bruce 11/23 裁決，主審第 1 輪 P2-2）", () => {
+  const t = tags({ herMoodBad: true });
+  const two: TwoStageTags = {
+    establishedCouple: true,
+    herAffection: true,
+    herHappyShare: false,
+    worthyLines: [
+      { line: 2, label: "工作", kind: "情感" },
+      { line: 1, label: "想你", kind: "撒嬌" },
+    ],
+  };
+  const turns = toTurns([
+    { isFromMe: true, content: "下班了嗎" },
+    { isFromMe: false, content: "想你" },
+    { isFromMe: false, content: "今天工作真的好煩" },
+  ]);
+  const plan = (awkwardFix: boolean) =>
+    planTurn(turns, t, NO_SAFETY_HITS, undefined, two, {
+      sweetShort: true,
+      directions: true,
+      ...(awkwardFix ? { awkwardFix: true } : {}),
+    });
+  const on = plan(true);
+  assertEquals(shape(on.specs), [
+    "共鳴:-",
+    "共鳴:站她那邊",
+    "共鳴:停在這",
+  ]);
+  assertEquals(on.specs.map((s) => s.sweetShort === true), [
+    true,
+    false,
+    false,
+  ]);
+  // 回甜話那張跟沒開一模一樣；沒開時第二張是讓她繼續說。
+  const off = plan(false);
+  assertEquals(on.specs[0], off.specs[0]);
+  assertEquals(shape(off.specs)[2], "共鳴:讓她繼續說");
+});
+
 Deno.test("去尷尬：深夜她心情差照舊（只排陪著她、三張）", () => {
   const t = tags({ herMoodBad: true, drunkOrLateNight: true });
   assertEquals(run(t, true), run(t, false));
@@ -347,6 +389,30 @@ Deno.test("去尷尬的哨兵：每一句都出自開著時的提示詞、夠長
   for (const s of AWKWARD_FIX_DIRECTION_SENTINELS) {
     assert(containsPromptLeak(`好啊 ${s}`, [s]), s);
   }
+  // 主審第 1 輪 P3：每一處新加的字，單獨照抄都擋得到（新加的四行、B04 的新寫法各至少一個片段）。
+  const live = { tensionStyle: true, writerTrim: true };
+  const off = writeSystemPromptTwoStage(undefined, undefined, undefined, live)
+    .split("\n");
+  const on = writeSystemPromptTwoStage(undefined, undefined, undefined, {
+    ...live,
+    awkwardFix: true,
+  }).split("\n");
+  const added = on.flatMap((line, i) =>
+    line === off[i] ? [] : [line.replace(off[i].replace(/。$/, ""), "")]
+  );
+  assertEquals(added.length, 4);
+  for (const text of [...added, AWKWARD_FIX_ENTRY_WRITING.B04]) {
+    assert(
+      containsPromptLeak(text, AWKWARD_FIX_WRITER_SENTINELS),
+      text,
+    );
+  }
+  assert(
+    containsPromptLeak(
+      "她問的是具體的事（在哪、怎麼去），先給答案",
+      AWKWARD_FIX_WRITER_SENTINELS,
+    ),
+  );
 });
 
 Deno.test("去尷尬的哨兵不擋正常的卡（11/20 盲選 Bruce 打勾的卡）", () => {
@@ -361,6 +427,10 @@ Deno.test("去尷尬的哨兵不擋正常的卡（11/20 盲選 Bruce 打勾的�
     "被看穿了哈哈 爺爺本人上線",
     "哈哈那我有點榮幸欸 ／ 我也覺得跟你聊天很自在",
     "還好啦 是你做得好 ／ 室友都停不下來了 看來這次很成功",
+    // 主審第 1 輪 P3：兩人在聊訪談稿、行程時的正常句子。
+    "我覺得可以把玩笑接在答案後面 聽起來比較順",
+    "你先問清楚她要不要去 再決定要點什麼吃什麼",
+    "不想選的話也沒關係 不硬塞兩個選項給你",
   ];
   const sentinels = [
     ...AWKWARD_FIX_WRITER_SENTINELS,
