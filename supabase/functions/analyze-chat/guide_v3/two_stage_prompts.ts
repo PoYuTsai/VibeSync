@@ -5,6 +5,8 @@ import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../../_shared/prompt_leak_guard.t
 import { normalizeOutgoingScript } from "../outgoing_message_text.ts";
 import {
   ANOTHER_LINE_PREFIX,
+  AWKWARD_FIX_ASK_TEXT,
+  AWKWARD_FIX_ASK_TEXT_ANSWER_FIRST,
   DIRECTION_REPEAT_NOTE,
   DIRECTION_TEXT,
   DIRECTION_TEXT_ANSWER_FIRST,
@@ -299,21 +301,26 @@ export const WRITER_TRIM_VENUE_CLOSE_SENTINELS: readonly string[] = [
 
 export function twoStageWriterSections(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
-  /// 帶張力改寫法開時，A5 在兩段式的改法之上再改帶張力那幾行（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，最後再拿掉
-  /// 「讓她也投入」那一句（WRITER_TRIM_A5_EDITS）。都沒開跟今天一字不差。
+  /// 帶張力改寫法開時，A5 在兩段式的改法之上再改帶張力那幾行（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，再拿掉
+  /// 「讓她也投入」那一句（WRITER_TRIM_A5_EDITS）；去尷尬開時，最後再改帶張力、具體邀約與問句那三行（AWKWARD_FIX_A5_EDITS）。
+  /// 都沒開跟今天一字不差。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
+    readonly awkwardFix?: boolean;
   } = {},
 ): { readonly A5: string; readonly A6: string } {
   const a5 = applyLineEdits(sections.A5, TWO_STAGE_A5_EDITS);
   const tensioned = options.tensionStyle
     ? applyLineEdits(a5, TENSION_STYLE_A5_EDITS)
     : a5;
+  const trimmed = options.writerTrim
+    ? applyLineEdits(tensioned, WRITER_TRIM_A5_EDITS)
+    : tensioned;
   return {
-    A5: options.writerTrim
-      ? applyLineEdits(tensioned, WRITER_TRIM_A5_EDITS)
-      : tensioned,
+    A5: options.awkwardFix
+      ? applyLineEdits(trimmed, AWKWARD_FIX_A5_EDITS)
+      : trimmed,
     A6: renumber(applyLineEdits(sections.A6, TWO_STAGE_A6_EDITS)),
   };
 }
@@ -326,6 +333,93 @@ export const WRITE_NATURAL_RULES = `## 這一步只寫訊息
 - 直接回她說的事。判斷、策略、招式的名稱、對她的評價（包括評她的語氣和用字），以及替自己說明心態、原則或反應的話（例如「我收到了」「我收下了」「記下了」），都不寫進訊息；為什麼這樣回，下一步會另外說明給用戶。
 - 被她誇的時候，謙虛一點帶過，例如「還好啦」，不順勢誇自己。
 - 不是每一句都要表態或用上技巧。沒有適合的時機，就像朋友一樣正常聊。`;
+
+// ── 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX，Bruce 2026-11-21）──────────────────────────────────────────────
+// Bruce 要求把 11/20 盲選 19 張尷尬卡的原因從提示詞拿掉（PR #121 issuecomment-7035668736 的標記、7039570795 的解盲）。只改寫卡看到的
+// 那一份，說明書原文（guide_text.ts、entries.ts）、讀局面與說明步驟都不改：
+// - 被誇的那一行拿掉例句「還好啦」（線上版第 12 題 5 張有 4 張照抄開頭，一張只剩「還好啦」三個字被標尷尬），也不說自己收到、
+//   收下、賺到什麼（第 10、11 題的「這評價我收得很複雜」「收下這份特別待遇」「我賺到了」）。
+// - 帶張力：她問他事情或約他時先答，不先設條件、不反過來交代她（第 1 題「你負責準時就好」、第 3 題沒給地點的「甜點我是有評分權的」）。
+// - 具體邀約：她問具體的事先給答案，不替她決定要點什麼（第 3 題「甜點我來點」；Bruce 第 5 輪第 15 題 A）。
+// - 問句：只問她正在講的事、不硬塞兩個選項（第 3、5、6、7、10 題的二選一）。
+// - B04：換成 Bruce 11/13 第 9 題核准、PR #121 開發組實跑過的寫法（不寫「收下」「接受」，卡片才不會把它說出口）。
+// 排卡的兩處（她心情差只出兩張、問下去少排幾種局面）在 card_directions.ts。
+
+/// 去尷尬開時「被她誇的時候」那一行換成這一行。
+export const AWKWARD_FIX_PRAISE_LINE =
+  "- 她誇他、虧他，或說跟他聊得很舒服時，大方地順著她的話回，可以把同樣的感受回給她；不推辭、不順勢誇自己，也不說自己收到、收下、賺到了什麼，或把她的話當成評語來回應。";
+
+export const AWKWARD_FIX_NATURAL_EDITS: readonly LineEdit[] = [
+  { startsWith: "- 被她誇的時候，", edit: () => AWKWARD_FIX_PRAISE_LINE },
+];
+
+/// 帶張力那一行後面接的一句（接在兩段式的新說法之後）。
+export const AWKWARD_FIX_TENSION_SENTENCE =
+  "她問他事情（在哪、要不要、有沒有空）或約他時，先把答案講清楚，玩笑接在答案後面；不先設條件，也不反過來交代她要做什麼。";
+
+export const AWKWARD_FIX_A5_EDITS: readonly LineEdit[] = [
+  {
+    startsWith: "- **帶張力**：",
+    edit: (l) => `${l}${AWKWARD_FIX_TENSION_SENTENCE}`,
+  },
+  {
+    startsWith: "  - 具體邀約：",
+    edit: (l) =>
+      replaceOnce(
+        replaceOnce(
+          l,
+          "由他帶，",
+          "她問的是具體的事（在哪、怎麼去），先給答案；由他帶，",
+        ),
+        "把安排攬下來；",
+        "把安排攬下來，但不替她決定要點什麼、吃什麼；",
+      ),
+  },
+  {
+    startsWith: "- 問句最多一個",
+    edit: (l) =>
+      replaceOnce(
+        l,
+        "再問一個她好回答的。",
+        "再問一個她好回答的；只問她正在講的那件事，不硬塞兩個選項讓她挑，沒有真的想知道的就不問。",
+      ),
+  },
+];
+
+/// 去尷尬開時 B04 的寫法（Bruce 11/13 第 9 題第 6-2 條；PR #121 guide_v37.ts 同一句）。觸發不改。
+export const AWKWARD_FIX_ENTRY_WRITING: Readonly<Record<string, string>> = {
+  B04:
+    "好訊號；不推辭、不解釋，順著她的話說下去；可以自然把同樣的感受回給她。簡短自信就夠，不接著撩",
+};
+
+/// 去尷尬開時寫卡看到的條目寫法：B04 換新的，其他照兩段式。
+export function awkwardFixEntryWriting(entry: GuideV3Entry): string {
+  return AWKWARD_FIX_ENTRY_WRITING[entry.id] ?? twoStageEntryWriting(entry);
+}
+
+/// 去尷尬開時卡片多比的外洩哨兵：上面新加的句子裡只有提示詞才會寫的長片段（帶「他」「她」與規格語境，給她的訊息不會這樣寫）。
+/// 主審第 1 輪 P3：原本「玩笑接在答案後面」這類通用短句會誤擋正常的卡（例如兩人聊訪談稿），具體邀約新加的那句也沒有對應片段；
+/// 改成每一處新加的字各一個長片段。
+export const AWKWARD_FIX_WRITER_SENTINELS: readonly string[] = [
+  "她誇他、虧他，或說跟他聊得很舒服時，大方地順著她的話回",
+  "也不說自己收到、收下、賺到了什麼，或把她的話當成評語來回應",
+  "她問他事情（在哪、要不要、有沒有空）或約他時",
+  "先把答案講清楚，玩笑接在答案後面；不先設條件",
+  "不先設條件，也不反過來交代她要做什麼",
+  "她問的是具體的事（在哪、怎麼去），先給答案",
+  "把安排攬下來，但不替她決定要點什麼、吃什麼",
+  "只問她正在講的那件事，不硬塞兩個選項讓她挑",
+  "不推辭、不解釋，順著她的話說下去；可以自然把同樣的感受回給她",
+];
+
+/// 寫卡看到的「這一步只寫訊息」：去尷尬開時換掉被誇那一行。
+export function writeNaturalRules(
+  options: { readonly awkwardFix?: boolean } = {},
+): string {
+  return options.awkwardFix
+    ? applyLineEdits(WRITE_NATURAL_RULES, AWKWARD_FIX_NATURAL_EDITS)
+    : WRITE_NATURAL_RULES;
+}
 
 export const WRITE_MEDIA_RULES = `## 照片和貼圖
 - 她傳照片，是想跟他分享：接她分享的這件事。
@@ -344,16 +438,17 @@ export function writeSystemPromptTwoStage(
   safetyRules: string = WRITE_SAFETY_FLOOR,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
   /// 帶張力改寫法開時，A5 的帶張力那幾行換成新的寫法（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，A5「讓她也投入」少一句
-  ///（WRITER_TRIM_A5_EDITS）。
+  ///（WRITER_TRIM_A5_EDITS）；去尷尬開時，被誇那一行（AWKWARD_FIX_NATURAL_EDITS）與 A5 三行（AWKWARD_FIX_A5_EDITS）換新的。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
+    readonly awkwardFix?: boolean;
   } = {},
 ): string {
   const writer = twoStageWriterSections(sections, options);
   return [
     "你是 VibeSync 對話分析的「寫句子」步驟：照使用者訊息裡每張卡的規格，寫他可以直接傳給她的訊息。",
-    WRITE_NATURAL_RULES,
+    writeNaturalRules(options),
     sections.A2,
     sections.A3,
     WRITE_MEDIA_RULES,
@@ -441,6 +536,7 @@ export function specAnswerParts(
 function directionParts(
   spec: CardSpec,
   herLatest: readonly string[],
+  awkwardFix: boolean,
 ): string[] {
   const main = spec.answer?.main;
   const head = main
@@ -455,7 +551,11 @@ function directionParts(
       }`
       : null
     : spec.directionAnswerFirst
-    ? DIRECTION_TEXT_ANSWER_FIRST
+    ? awkwardFix
+      ? AWKWARD_FIX_ASK_TEXT_ANSWER_FIRST
+      : DIRECTION_TEXT_ANSWER_FIRST
+    : awkwardFix && spec.direction === "問下去"
+    ? AWKWARD_FIX_ASK_TEXT
     : spec.direction
     ? DIRECTION_TEXT[spec.direction]
     : null;
@@ -471,8 +571,10 @@ export function cardSpecLineTwoStage(
   spec: CardSpec,
   n: number,
   herLatest: readonly string[],
-  /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。沒給跟今天一樣。
-  options: { readonly venueClose?: boolean } = {},
+  /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。去尷尬開時「問下去」的接下來換新的
+  ///（AWKWARD_FIX_ASK_TEXT）。沒給跟今天一樣。
+  options: { readonly venueClose?: boolean; readonly awkwardFix?: boolean } =
+    {},
 ): string {
   const parts = [
     `${n}. 任務：${
@@ -483,7 +585,7 @@ export function cardSpecLineTwoStage(
         : cardTaskText(spec)
     }`,
     ...(spec.direction
-      ? directionParts(spec, herLatest)
+      ? directionParts(spec, herLatest, options.awkwardFix === true)
       : specAnswerParts(spec, herLatest)),
     `${TWO_STAGE_METHOD_LABEL}：${cardMethodText(spec)}`,
     `口吻：${spec.voice}`,
@@ -614,16 +716,21 @@ export function writeUserPromptTwoStage(args: {
   readonly venueClose?: boolean;
   /// 走向的規格標題那一句（開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE）。沒給跟今天一樣。
   readonly directionsNote?: boolean;
+  /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：B04 的寫法與「問下去」的接下來換新的。沒給跟今天一樣。
+  readonly awkwardFix?: boolean;
 }): string {
   const herLatest = latestHerMessages(args.turns);
-  const { praise, venueClose, directionsNote, ...rest } = args;
+  const { praise, venueClose, directionsNote, awkwardFix, ...rest } = args;
   return writeUserPrompt({
     ...rest,
     variant: {
       numberLatestHerTurn: true,
-      entryWriting: twoStageEntryWriting,
+      entryWriting: awkwardFix ? awkwardFixEntryWriting : twoStageEntryWriting,
       specLine: (spec, n) =>
-        cardSpecLineTwoStage(spec, n, herLatest, { venueClose }),
+        cardSpecLineTwoStage(spec, n, herLatest, {
+          venueClose,
+          ...(awkwardFix ? { awkwardFix: true } : {}),
+        }),
       beforeCards: praise ? [praiseSection(praise)] : [],
       ...(directionsNote ? { cardsNote: DIRECTIONS_CARDS_NOTE } : {}),
     },

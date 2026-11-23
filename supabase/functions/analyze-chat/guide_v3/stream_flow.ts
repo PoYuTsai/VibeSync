@@ -8,6 +8,7 @@
 // run：pending →（扣費）charged → done；沒扣費就 failed。扣過費一定以 done 結案
 //（寫卡中途出錯就用已送出的卡）。不重生、不 retry；續看只重播（run_shape.ts）。
 import {
+  AWKWARD_FIX_DIRECTION_SENTINELS,
   DIRECTION_WRITER_SENTINELS,
   DIRECTIONS_NOTE_SENTINELS,
 } from "./card_directions.ts";
@@ -101,6 +102,7 @@ import {
 } from "./read_tags.ts";
 import { lightShortRun } from "./rules.ts";
 import {
+  AWKWARD_FIX_WRITER_SENTINELS,
   NO_IOU_READ_LEAK_SENTINELS,
   READ_TAGS_SCHEMA_TWO_STAGE_SWEET_WITH_RELATION,
   READ_TAGS_SCHEMA_TWO_STAGE_WITH_RELATION,
@@ -291,6 +293,10 @@ export interface GuideV3StreamDeps {
   directions?: boolean;
   /// 走向的規格標題那一句（開關 ANALYZE_GUIDE_V3_DIRECTIONS_NOTE，handler 把關）：只在走向開時有作用。
   directionsNote?: boolean;
+  /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX，handler 把關；Bruce 2026-11-21）：只在 twoStage 開時有作用。寫卡的系統提示詞
+  /// 被誇那一行與 A5 三行、使用者訊息的 B04 寫法換新的，卡片多比新句子的哨兵；走向也開時她心情差只出兩張、問下去少排幾種局面、
+  /// 問下去的接下來換新的。讀局面、說明步驟與 trace 不變。沒給或 false：一字不變。
+  awkwardFix?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -453,6 +459,7 @@ class GuideV3Flow {
   private directionsPlanned = false;
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
+  private awkwardFixOn = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
   /// WRITER_TRIM_VENUE_CLOSE_TASK），卡片多比那一句的哨兵（說明看不到寫卡的規格，不比）。
   private writerTrimVenueClose = false;
@@ -612,6 +619,8 @@ class GuideV3Flow {
       // B47；B44 留給寫卡（Bruce 2026-10-27 盲選：B44 舊版 4 比 1；Eric 同日「照預設」）），寫卡的系統提示詞 A5 少一句；說明與 trace
       // 照舊用原本那一份。沒開照舊。
       this.writerTrimOn = twoStage && this.deps.writerTrim === true;
+      // 去尷尬（Bruce 2026-11-21）：寫卡看到的字換新的；走向也開時排卡少兩種。沒開照舊。
+      this.awkwardFixOn = twoStage && this.deps.awkwardFix === true;
       const plan = vetPlanText(
         planTurn(
           turns,
@@ -629,6 +638,7 @@ class GuideV3Flow {
             ...(twoStage && this.deps.directions === true
               ? { directions: true }
               : {}),
+            ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
           },
         ),
         (field) =>
@@ -1229,7 +1239,8 @@ class GuideV3Flow {
           // 短版稱讚、帶張力改寫法開時：規格裡短版那段、帶張力的新寫法抄進卡片也拿掉；甜話短回排到時，規格裡短回的
           // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
-            this.writerTrimVenueClose || this.directionsPlanned
+            this.writerTrimVenueClose || this.directionsPlanned ||
+            this.awkwardFixOn
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
@@ -1241,6 +1252,10 @@ class GuideV3Flow {
                 : []),
               ...(this.writerTrimVenueClose
                 ? WRITER_TRIM_VENUE_CLOSE_SENTINELS
+                : []),
+              ...(this.awkwardFixOn ? AWKWARD_FIX_WRITER_SENTINELS : []),
+              ...(this.awkwardFixOn && this.directionsPlanned
+                ? AWKWARD_FIX_DIRECTION_SENTINELS
                 : []),
             ]
             : TWO_STAGE_WRITER_SENTINELS,
@@ -1353,6 +1368,7 @@ class GuideV3Flow {
           ? writeSystemPromptTwoStage(undefined, undefined, undefined, {
             tensionStyle: this.tensionStyleOn,
             writerTrim: this.writerTrimOn,
+            ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage
@@ -1363,6 +1379,7 @@ class GuideV3Flow {
             ...(this.directionsPlanned && this.deps.directionsNote === true
               ? { directionsNote: true }
               : {}),
+            ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
           })
           : writeUserPrompt(userArgs),
         deadlineAtMs,

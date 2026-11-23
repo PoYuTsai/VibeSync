@@ -21,6 +21,15 @@
 // 同一天 Bruce 看過新的第 10 組再回（#120）：替她出氣跟陪著她都在認同、安慰她，往下聊的方向
 // 差不多，建議其中一張換成能讓她繼續說的（Eric「照預設」）。第二張改成「讓她繼續說」，可以問一句；
 // 她在問他、踩煞車、大笑收尾、在退或紅燈時不問，那張照舊是陪著她。深夜照舊只排陪著她。
+//
+// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX；Bruce 2026-11-21 要求把 11/20 盲選 19 張尷尬卡的原因從提示詞拿掉）：
+// - 她心情差時不排「讓她繼續說」，只出替她出氣和短短接一下兩張（Eric 11/18 第二刀；Bruce 11/18「後半句的問句本身就多餘」；
+//   11/17 基準與 11/20 盲選「讓她繼續說」6 張有 5 張尷尬，3 張是二選一）。
+// - 「問下去」不再寫「問的是她話裡提到的東西」（11/20 線上版第 10、11、12 題拿她順口提到的爺爺、網友、室友來問，3 張都尷尬），
+//   改成她講的那件事裡有他真的想知道的才問、不硬塞兩個選項；她虧他、試探、誇他、示好時不排（那幾題要的是順著她，不是追問）。
+// - 她心情差又撒嬌（甜話短回開著，例如「想你」「今天工作真的好煩」）時照舊三張：回甜話那張不算可以排走向的共鳴，
+//   另外兩張是替她出氣、短短接一下（Bruce 2026-11-23 裁決，主審第 1 輪 P2-2：她兩件事都說了，維持三張）。
+// 沒開跟今天一字不差。
 
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import {
@@ -51,6 +60,15 @@ export const DIRECTION_TEXT: Readonly<
 /// 她問他問題時的「問下去」：先答再問（dir-r2：沒答就反問，例如她問店在哪，卡片反問她想吃什麼）。
 export const DIRECTION_TEXT_ANSWER_FIRST =
   "先回答她問的，再順著她這則問一個她一句就能回的小問題，問的是她話裡提到的東西";
+
+/// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）的「問下去」：她講的那件事裡有他真的想知道的才問、不硬塞兩個選項，
+/// 沒有就停。不再寫「問的是她話裡提到的東西」（寫卡會挑她順口提到的人或字眼來問）。
+export const AWKWARD_FIX_ASK_TEXT =
+  "先給一句他的反應；她講的那件事裡有他真的想知道的，才順著問一個她一句就能回的小問題，不硬塞兩個選項；沒有就停在反應";
+
+/// 去尷尬的「問下去」，她問他問題時：先答再看要不要問。
+export const AWKWARD_FIX_ASK_TEXT_ANSWER_FIRST =
+  "先回答她問的；她講的那件事裡有他真的想知道的，才順著問一個她一句就能回的小問題，不硬塞兩個選項；沒有就停在答案";
 
 /// 接另一則的開頭，後面接引她的原句。
 export const ANOTHER_LINE_PREFIX = "第二則接她的";
@@ -93,6 +111,12 @@ export const DIRECTION_WRITER_SENTINELS: readonly string[] = [
   DIRECTION_REPEAT_NOTE,
 ];
 
+/// 去尷尬開時多比的哨兵：上面兩句「問下去」只有提示詞會寫，抄進卡片就拿掉那張。
+export const AWKWARD_FIX_DIRECTION_SENTINELS: readonly string[] = [
+  AWKWARD_FIX_ASK_TEXT,
+  AWKWARD_FIX_ASK_TEXT_ANSWER_FIRST,
+];
+
 /// 規格標題那一句也開時多比的哨兵。
 export const DIRECTIONS_NOTE_SENTINELS: readonly string[] = [
   DIRECTIONS_CARDS_NOTE,
@@ -107,6 +131,22 @@ const NO_TWO_PEOPLE_ENTRIES: readonly string[] = [
   "B45",
   "B46",
 ];
+
+/// 去尷尬開時不排「問下去」的條目：她誇他（B04）、問他是不是很受歡迎（B19）、問他是不是在撩她（B24）、說他討厭（B25）、
+/// 討他的看法（B44）、對自己的投入不好意思（B46）。她在示好或鬧他，要的是順著她，追問會讓情緒斷掉（Bruce 第 4、5 輪）。
+const NO_ASK_ENTRIES: readonly string[] = [
+  "B04",
+  "B19",
+  "B24",
+  "B25",
+  "B44",
+  "B46",
+];
+
+export interface ArrangeDirectionsOptions {
+  /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：她心情差不排讓她繼續說、只出兩張；問下去少排幾種局面。沒給跟今天一樣。
+  readonly awkwardFix?: boolean;
+}
 
 export interface DirectionStats {
   /// 這組用到幾種走向。
@@ -146,15 +186,23 @@ function acceptOrder(tags: Tags, hasPush: boolean): CardDirection[] {
 }
 
 /// 共鳴的先後：第二張讓她繼續說，不能問她時照舊陪著她（Bruce 2026-11-10 #120）。
+/// 去尷尬開時（Eric 11/18 第二刀）：只有替她出氣和短短接一下兩張；不能排短短接一下時換陪著她。
 function warmOrder(
   tags: Tags,
   ok: (direction: CardDirection) => boolean,
+  awkwardFix: boolean,
 ): CardDirection[] {
   if (tags.drunkOrLateNight) return ["陪著她"];
+  if (awkwardFix) return ["站她那邊", ok("停在這") ? "停在這" : "陪著她"];
   return ["站她那邊", ok("讓她繼續說") ? "讓她繼續說" : "陪著她", "停在這"];
 }
 
-type Group = { hasPush: boolean; hasClose: boolean; sheAsked: boolean };
+type Group = {
+  hasPush: boolean;
+  hasClose: boolean;
+  sheAsked: boolean;
+  awkwardFix: boolean;
+};
 
 /// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條，與 2026-11-10 讓她繼續說的條件。
 function allowed(
@@ -164,13 +212,20 @@ function allowed(
 ): boolean {
   if (direction === "停在這") return !group.hasClose && !group.sheAsked;
   if (direction === "讓她繼續說") {
+    // 去尷尬開時不排（warmOrder 本來就不列，這裡再擋一次）。
+    if (group.awkwardFix) return false;
     // 跟問下去一樣，她煞車、大笑收尾、紅燈時不問；她在問他（要先答她）、在退時也不問。
     return !group.sheAsked && !tags.retreating && tags.herMove !== "煞車" &&
       tags.herMove !== "大笑收尾" && tags.light !== "red";
   }
   if (direction === "問下去") {
-    return tags.herMove !== "煞車" && tags.herMove !== "大笑收尾" &&
+    const base = tags.herMove !== "煞車" && tags.herMove !== "大笑收尾" &&
       !tags.herMoodBad && tags.light !== "red";
+    if (!group.awkwardFix) return base;
+    // 去尷尬：她虧他、試探他、誇他或示好時不排（11/20 盲選第 10、11、12 題）。
+    const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
+    return base && tags.herMove !== "調侃" && tags.herMove !== "試探" &&
+      !NO_ASK_ENTRIES.some((id) => matched.has(id));
   }
   if (direction === "兩個人") {
     const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
@@ -264,7 +319,9 @@ export function arrangeDirections(
   push: PushAction | null,
   twoStage: TwoStageTags,
   herLatest: readonly string[],
+  options: ArrangeDirectionsOptions = {},
 ): { readonly specs: CardSpec[]; readonly stats: DirectionStats | null } {
+  const awkwardFix = options.awkwardFix === true;
   if (specs.length < 2 || push === "換地方") {
     return { specs: [...specs], stats: null };
   }
@@ -278,7 +335,7 @@ export function arrangeDirections(
   const hasPush = base.some((spec) => spec.task === "推進");
   const hasClose = base.some((spec) => spec.task === "收");
   const sheAsked = askedHim(base, tags, twoStage);
-  const group: Group = { hasPush, hasClose, sheAsked };
+  const group: Group = { hasPush, hasClose, sheAsked, awkwardFix };
   const ok = (direction: CardDirection) => allowed(direction, tags, group);
   const allSweet = base.every((spec) => spec.sweetShort === true);
   const someSweet = base.some((spec) => spec.sweetShort === true);
@@ -306,7 +363,9 @@ export function arrangeDirections(
         : otherLines(twoStage, herLatest, firstAccept?.answer?.extra?.line),
       ok,
     );
-  const warmSlots = warmTargets >= 2 ? expand(warmOrder(tags, ok), [], ok) : [];
+  const warmSlots = warmTargets >= 2
+    ? expand(warmOrder(tags, ok, awkwardFix), [], ok)
+    : [];
   const isWarmTarget = (spec: CardSpec) => warmTargets >= 2 && isWarmCard(spec);
 
   const pools = { accept: [...acceptSlots], warm: [...warmSlots] };
@@ -323,8 +382,14 @@ export function arrangeDirections(
   });
 
   // 不夠分：從最後面拿掉，最少留 3 張；還不夠時重複這一類的第一個走向。
+  // 去尷尬開、整組都是可以排走向的共鳴卡（她心情差）時最少留 2 張（Eric 11/18 第二刀：她心情差只出兩張）。
+  // 深夜本來就只排陪著她、沒有讓她繼續說，照舊。
+  const minKeep = awkwardFix && !tags.drunkOrLateNight && warmTargets >= 2 &&
+      base.every(isWarmTarget)
+    ? 2
+    : 3;
   const unassigned = placed.filter((spec) => spec === null).length;
-  let canDrop = Math.max(0, Math.min(unassigned, base.length - 3));
+  let canDrop = Math.max(0, Math.min(unassigned, base.length - minKeep));
   const firstOf = (spec: CardSpec): Slot | undefined =>
     isAcceptTarget(spec) ? acceptSlots[0] : warmSlots[0];
   const kept: CardSpec[] = [];
