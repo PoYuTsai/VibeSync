@@ -100,6 +100,8 @@ AuxiliaryAnalysisContext _contextWith(List<Message> messages) {
   ReplyRefineDraftPort? draftPort,
   List<http.Response>? responses,
   Future<void> Function()? beforeRespond,
+  String? Function()? transportUserId,
+  String? Function()? coordinatorUserId,
 }) {
   final bodies = <Map<String, dynamic>>[];
   final client = AnalysisAuxiliaryClient(
@@ -118,6 +120,8 @@ AuxiliaryAnalysisContext _contextWith(List<Message> messages) {
     accessTokenProvider: () => 'fake-token',
     expectedTierProvider: () => null,
     revenueCatAppUserIdProvider: () async => null,
+    // 登入的就是送出的人（換帳號的情境另外測）。
+    currentUserIdProvider: transportUserId ?? () => 'owner-1',
   );
   return (
     coordinator: ReplyIterationCoordinator(
@@ -130,6 +134,7 @@ AuxiliaryAnalysisContext _contextWith(List<Message> messages) {
           ReplyRefineDraftAdapter(store: InMemoryReplyRefineDraftStore()),
       optimizeDraft: client.optimizeDraft,
       refineReply: client.refineReply,
+      currentUserId: coordinatorUserId,
     ),
     bodies: bodies,
   );
@@ -815,5 +820,117 @@ void main() {
         isNull,
       );
     });
+  });
+
+  // 2026-11-23 Codex 主審 P1：A 送出後換成 B，背景重試或結果回來都不能用 B 的身分送、也不能
+  // 把 A 的結果寫進本機或交給畫面。
+  group('換帳號', () {
+    const origin = '星期六去喝咖啡';
+    Future<RefineRoundResult?> refine(ReplyIterationCoordinator coordinator) =>
+        coordinator.runRefineRound(
+          ownerUserId: owner,
+          context: _contextWith([_msg('週末要幹嘛')]),
+          sessionContext: null,
+          currentText: origin,
+          instruction: '短一點',
+          anchorText: origin,
+          onReadyToSend: () async => true,
+          onTelemetry: (_) {},
+        );
+
+    test('送出時登入的已經不是送出的人：不送出、丟 ACCOUNT_CHANGED', () async {
+      final h = _harness(transportUserId: () => 'owner-2');
+      await expectLater(
+        () => refine(h.coordinator),
+        throwsA(isA<AnalysisException>()
+            .having((e) => e.code, 'code', 'ACCOUNT_CHANGED')),
+      );
+      expect(h.bodies, isEmpty);
+    });
+
+    test('結果回來時已經換帳號：不存稿、不交給畫面', () async {
+      final draftPort =
+          ReplyRefineDraftAdapter(store: InMemoryReplyRefineDraftStore());
+      final h = _harness(
+        draftPort: draftPort,
+        coordinatorUserId: () => 'owner-2',
+      );
+      await expectLater(
+        () => refine(h.coordinator),
+        throwsA(isA<AnalysisException>()
+            .having((e) => e.code, 'code', 'ACCOUNT_CHANGED')),
+      );
+      expect(h.bodies, hasLength(1));
+      expect(
+        await _harness(draftPort: draftPort).coordinator.restoreRefineDraft(
+              ownerUserId: owner,
+              originText: origin,
+            ),
+        isNull,
+      );
+    });
+
+    test('帳號沒換：照常存稿、交給畫面', () async {
+      final h = _harness(coordinatorUserId: () => owner);
+      final round = await refine(h.coordinator);
+      expect(round, isNotNull);
+      expect(round!.restorable, isTrue);
+    });
+  });
+
+  // 2026-11-23 Codex 主審 P2：任務卡的草稿也要分是哪段對話、哪次分析、第幾張；只用規格分區
+  // 時，不同片段裡原文與規格都相同的卡會共用草稿與 requestId。
+  test('任務卡的草稿只給同一個卡片身分（同文同規格、不同片段的卡讀不到）', () async {
+    final draftPort =
+        ReplyRefineDraftAdapter(store: InMemoryReplyRefineDraftStore());
+    const card = GuideV3RefineSpec(
+      task: 'push',
+      voice: 'default',
+      method: 'reaction',
+    );
+    const origin = '星期六去喝咖啡';
+    const identityA = 'analyze:c-1:run-1:v3:1:push';
+    const identityB = 'analyze:c-2:run-9:v3:1:push';
+    final h = _harness(
+      responseBody: Map<String, dynamic>.from(_successBody)
+        ..['optimizedMessage'] = {
+          'original': origin,
+          'optimized': '星期六去喝咖啡，我來挑地方',
+        }
+        ..['guideV3CardChecked'] = true,
+      draftPort: draftPort,
+    );
+    await h.coordinator.runRefineRound(
+      ownerUserId: owner,
+      context: _contextWith([_msg('週末要幹嘛')]),
+      sessionContext: null,
+      currentText: origin,
+      instruction: '短一點',
+      anchorText: origin,
+      onReadyToSend: () async => true,
+      onTelemetry: (_) {},
+      guideV3Card: card,
+      cardIdentity: identityA,
+    );
+    final coordinator = _harness(draftPort: draftPort).coordinator;
+    expect(
+      await coordinator.restoreRefineDraft(
+        ownerUserId: owner,
+        originText: origin,
+        guideV3Card: card,
+        cardIdentity: identityB,
+      ),
+      isNull,
+    );
+    expect(
+      (await coordinator.restoreRefineDraft(
+        ownerUserId: owner,
+        originText: origin,
+        guideV3Card: card,
+        cardIdentity: identityA,
+      ))
+          ?.refinedText,
+      '星期六去喝咖啡，我來挑地方',
+    );
   });
 }

@@ -449,6 +449,7 @@ final replyIterationCoordinatorFactoryProvider =
       ),
       optimizeDraft: auxiliaryClient.optimizeDraft,
       refineReply: auxiliaryClient.refineReply,
+      currentUserId: () => SupabaseService.currentUser?.id,
     );
   };
 });

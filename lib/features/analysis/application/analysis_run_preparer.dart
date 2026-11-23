@@ -130,6 +130,11 @@ class AnalysisRunPreparer {
   /// `MAX_MESSAGES`）。[tailOnly] 用它限制尾段；兩邊要一起改。
   static const maxRequestMessages = 120;
 
+  /// 伺服器一次最多收的訊息字數（`analysis_input_compiler.ts` 的
+  /// `MAX_TOTAL_MESSAGE_CHARS`：每則 trim 後的長度，加上引用預覽 trim 後的長度）。
+  /// [auxiliaryTail] 用它限制潤飾／微調送出的訊息；兩邊要一起改。
+  static const maxRequestChars = 20000;
+
   AnalysisRunPreparer({
     required ConversationMemoryPort memory,
     required String? Function(Conversation conversation) resolvePartnerSummary,
@@ -343,7 +348,9 @@ class AnalysisRunPreparer {
     return start;
   }
 
-  /// 潤飾／微調脈絡：全量訊息走同一套摘要感知組裝。
+  /// 潤飾／微調脈絡：全量訊息走同一套摘要感知組裝，送出前再用 [auxiliaryTail] 裁到
+  /// 伺服器一次收得下的範圍。長對話（例如只分析最後 2000 字出的卡）按「再調一下」或
+  /// 潤飾，才不會因為整段超過則數或字數上限固定被擋回（2026-11-23 Codex 主審 P2）。
   Future<AuxiliaryAnalysisContext> prepareAuxiliary({
     required Conversation conversation,
   }) async {
@@ -352,13 +359,41 @@ class AnalysisRunPreparer {
       baseMessages: conversation.messages,
     );
     return AuxiliaryAnalysisContext(
-      requestMessages: context.requestMessages,
+      requestMessages: auxiliaryTail(context.requestMessages),
       conversationSummary: context.conversationSummary,
       partnerSummary: _resolvePartnerSummary(conversation),
       effectiveStyleContext: _resolveEffectiveStyleContext(conversation),
       knownContactName: _knownContactName(conversation),
     );
   }
+
+  /// 潤飾／微調送出的訊息：則數超過 [maxMessages] 或字數（照伺服器算法）超過
+  /// [maxChars] 時，從最後往前取放得下的最長尾段；本來就放得下照原樣回。最後一則
+  /// 自己就放不下時也照原樣回，交給伺服器回原本的錯誤（不截斷單則，不改她說的話）。
+  static List<Message> auxiliaryTail(
+    List<Message> messages, {
+    int maxMessages = maxRequestMessages,
+    int maxChars = maxRequestChars,
+  }) {
+    var start = messages.length;
+    var chars = 0;
+    while (start > 0) {
+      final next = _serverChars(messages[start - 1]);
+      if (messages.length - start + 1 > maxMessages ||
+          chars + next > maxChars) {
+        break;
+      }
+      chars += next;
+      start--;
+    }
+    if (start == 0 || start == messages.length) return messages;
+    return List<Message>.unmodifiable(messages.sublist(start));
+  }
+
+  /// 伺服器算的一則字數：內容 trim 後的長度，加上引用預覽 trim 後的長度。
+  static int _serverChars(Message message) =>
+      message.content.trim().length +
+      (message.quotedReplyPreview?.trim().length ?? 0);
 
   String? _knownContactName(Conversation conversation) =>
       ScreenshotRecognitionHelper.isPlaceholderConversationName(

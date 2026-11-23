@@ -56,15 +56,32 @@ class ReplyIterationCoordinator {
     required ReplyRefineDraftPort draftStore,
     required OptimizeDraftCall optimizeDraft,
     required RefineReplyCall refineReply,
+    String? Function()? currentUserId,
   })  : _billing = billing,
         _draftStore = draftStore,
         _optimizeDraft = optimizeDraft,
-        _refineReply = refineReply;
+        _refineReply = refineReply,
+        _currentUserId = currentUserId;
 
   final OptimizeBillingPort _billing;
   final ReplyRefineDraftPort _draftStore;
   final OptimizeDraftCall _optimizeDraft;
   final RefineReplyCall _refineReply;
+
+  /// 目前登入的使用者 id（composition root 給 SupabaseService.currentUser）。結果回來後、
+  /// 落本機暫存與交給畫面之前核對：送出後換了帳號就不寫、不給（2026-11-23 Codex 主審
+  /// P1）。沒給（測試）就不核對。
+  final String? Function()? _currentUserId;
+
+  void _ensureOwnerStillSignedIn(String ownerUserId) {
+    final current = _currentUserId;
+    if (current == null || current() == ownerUserId) return;
+    throw AnalysisException(
+      '登入的帳號換了，這次的結果不會顯示，請重新操作一次。',
+      code: 'ACCOUNT_CHANGED',
+      suggestedAction: AnalysisErrorAction.relogin,
+    );
+  }
 
   OptimizeMessagePendingRequest? _pendingAwaitingPresentation;
 
@@ -120,6 +137,7 @@ class ReplyIterationCoordinator {
           knownContactName: context.knownContactName,
           userDraft: draft,
           requestId: pending.requestId,
+          expectedOwnerUserId: ownerUserId,
           onTelemetry: onTelemetry,
         );
         if (result.optimizedMessage == null ||
@@ -136,6 +154,8 @@ class ReplyIterationCoordinator {
 
     // cancelled：使用者拒絕同意或畫面已離開，什麼都沒送出也沒鑄身分。
     if (!outcome.isSuccess) return null;
+    // 送出後換了帳號：不交給畫面（pending 留在原帳號名下，換回來同一份輸入走 replay）。
+    _ensureOwnerStillSignedIn(ownerUserId);
 
     final pending = outcome.pending!;
     _pendingAwaitingPresentation = pending;
@@ -162,22 +182,27 @@ class ReplyIterationCoordinator {
     required String ownerUserId,
     required String originText,
     GuideV3RefineSpec? guideV3Card,
+    String? cardIdentity,
   }) async {
     try {
       return await _draftStore.loadFor(
         ownerUserId: ownerUserId,
         originText: originText,
-        scope: _draftScope(guideV3Card),
+        scope: _draftScope(guideV3Card, cardIdentity),
       );
     } catch (_) {
       return null;
     }
   }
 
-  /// 草稿分區：任務卡依卡片規格（任務、口吻、做法）分開，跟一般微調也分開。
-  static String? _draftScope(GuideV3RefineSpec? card) => card == null
-      ? null
-      : 'guide_v3:${card.task}:${card.voice}:${card.method}';
+  /// 草稿分區：任務卡依卡片身分（[cardIdentity]：哪段對話、哪次分析、第幾張）與卡片
+  /// 規格（任務、口吻、做法）分開，跟一般微調也分開。只用規格分區時，不同片段裡原文與
+  /// 規格都相同的卡會共用草稿與 requestId（2026-11-23 Codex 主審 P2）；存與讀要帶同一個
+  /// 身分。
+  static String? _draftScope(GuideV3RefineSpec? card, String? cardIdentity) =>
+      card == null
+          ? null
+          : 'guide_v3:${cardIdentity ?? ''}:${card.task}:${card.voice}:${card.method}';
 
   /// 回覆微調一輪：與潤飾共用同一條 exactly-once 帳本；指令進 fingerprint，
   /// 同一句話的兩種指令不會共用同一顆 requestId 而 replay 出上一輪結果。
@@ -198,6 +223,7 @@ class ReplyIterationCoordinator {
     required Future<bool> Function() onReadyToSend,
     required AnalysisTelemetryCallback onTelemetry,
     GuideV3RefineSpec? guideV3Card,
+    String? cardIdentity,
   }) async {
     final fingerprint = _billing.fingerprintFor(
       messages: context.requestMessages,
@@ -234,6 +260,7 @@ class ReplyIterationCoordinator {
             refineAnchorText: anchorText,
             guideV3Card: guideV3Card,
             requestId: pending.requestId,
+            expectedOwnerUserId: ownerUserId,
             onTelemetry: onTelemetry,
           );
           final refined = result.optimizedMessage?.optimized.trim();
@@ -264,6 +291,9 @@ class ReplyIterationCoordinator {
       rethrow;
     }
     if (!outcome.isSuccess) return null;
+    // 送出後換了帳號：不落本機暫存、不交給畫面、不動免費次數快取（pending 留在原帳號
+    // 名下，換回來同一份輸入走 replay，不重扣）。
+    _ensureOwnerStillSignedIn(ownerUserId);
 
     final pending = outcome.pending!;
     final result = outcome.result!;
@@ -282,7 +312,7 @@ class ReplyIterationCoordinator {
         originText: anchorText,
         refinedText: refinedText,
         requestId: pending.requestId,
-        scope: _draftScope(guideV3Card),
+        scope: _draftScope(guideV3Card, cardIdentity),
       );
       restorable = true;
     } catch (_) {}

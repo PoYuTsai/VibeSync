@@ -3616,6 +3616,8 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     required String originText,
     required String originCardKey,
     GuideV3RefineSpec? guideV3Card,
+    String? guideV3CardIdentity,
+    bool Function()? isStillCurrent,
     List<String> quickInstructions = kRefineQuickInstructions,
     Future<void> Function(ReplyRefineSheetResult result)? onAdopted,
   }) async {
@@ -3640,6 +3642,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       ownerUserId: ownerUserId,
       originText: origin,
       guideV3Card: guideV3Card,
+      cardIdentity: guideV3CardIdentity,
     );
     if (!mounted) return;
 
@@ -3652,6 +3655,13 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       freeRemainingStale: _replyIteration.refineFreeRemainingStale,
       quickInstructions: quickInstructions,
       onRefine: ({required currentText, required instruction}) async {
+        // 重新分析已經開始（或結果換了），舊卡不再微調（2026-11-23 Codex 主審 P2）。
+        if (isStillCurrent != null && !isStillCurrent()) {
+          throw AnalysisException(
+            '已經重新分析了，這張卡先不能微調。本次不會扣額度。',
+            code: 'ANALYSIS_RESTARTED',
+          );
+        }
         final RefineRoundResult? round;
         try {
           round = await _replyIteration.runRefineRound(
@@ -3665,6 +3675,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
             anchorText: origin,
             onReadyToSend: () async {
               if (!mounted) return false;
+              if (isStillCurrent != null && !isStillCurrent()) return false;
               return AiDataSharingConsent.ensure(
                 context,
                 featureLabel: '回覆微調',
@@ -3676,6 +3687,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
             },
             onTelemetry: _handleAnalysisTelemetry,
             guideV3Card: guideV3Card,
+            cardIdentity: guideV3CardIdentity,
           );
         } on DailyLimitExceededException catch (e) {
           // 面板原樣顯示例外的字：額度不夠換成跟潤飾同一句，照目前方案說
@@ -3699,17 +3711,20 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
           showChargeToast: false,
           chargeActionLabel: '微調',
         );
-        // durable 暫存已在 coordinator 內先落地（順序不能反：先存得回來、
-        // 才在可見幀後清掉付費身分）；存檔失敗時保留 pending 走 replay。
-        if (round.restorable) {
-          unawaited(_markRefinePendingAfterVisibleFrame(round.pending));
-        }
+        // durable 暫存已在 coordinator 內先落地（順序不能反：先存得回來、才結案付費
+        // 身分）。結案交給面板：它真的把這一版畫出來才呼叫；面板先關掉就不結案，同一份
+        // 輸入再按走 replay、不重扣（2026-11-23 Codex 主審 P1）。存檔失敗時不給，保留
+        // pending 走 replay。
+        final pending = round.pending;
         return ReplyRefineOutcome(
           refinedText: round.refinedText,
           requestId: round.pending.requestId,
           freeRemaining: round.freeRemaining,
           freeDailyLimit: round.freeDailyLimit,
           chargedQuota: round.chargedQuota,
+          onPresented: round.restorable
+              ? () => _replyIteration.acknowledgeRefinePresented(pending)
+              : null,
         );
       },
     );
@@ -3766,21 +3781,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     } catch (_) {
       // 記錄失敗不擋複製主流程。
     }
-  }
-
-  /// 微調的結果畫在面板裡，而面板是蓋在本頁上的 route，所以不能沿用
-  /// `_clearOptimizePendingAfterVisibleFrame` 的 `ModalRoute.isCurrent`
-  /// 條件——那個條件在面板開著時恆為 false，付費身分會永遠清不掉。
-  Future<void> _markRefinePendingAfterVisibleFrame(
-    OptimizeMessagePendingRequest pending,
-  ) async {
-    // 面板拿到結果後重建的那一幀。
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      return;
-    }
-    await _replyIteration.acknowledgeRefinePresented(pending);
   }
 
   @override
@@ -4326,18 +4326,27 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     final spec = card.refineSpec;
     if (spec == null) return null;
     final key = _guideV3EditKey(card);
+    // 打開面板時的那一份結果：重新分析開始或結果換了，就不再送出、也不採用到新結果上
+    // （2026-11-23 Codex 主審 P2）。
+    final resultAtOpen = _v3Result;
+    bool isStillCurrent() =>
+        mounted && !_isAnalyzing && identical(_v3Result, resultAtOpen);
     List<String>? adopted;
     await _refineReply(
       originText: _v3Versions.displayed(key, card.messages).join('\n'),
       originCardKey: _guideV3CardKey(card),
       guideV3Card: spec,
+      // 草稿只給同一段對話、同一次分析的同一張卡（2026-11-23 Codex 主審 P2）。
+      guideV3CardIdentity: _analyzeAdviceId(_guideV3CardKey(card)) ??
+          'analyze:${widget.conversationId}:${_guideV3EditKey(card)}',
+      isStillCurrent: isStillCurrent,
       quickInstructions: kGuideV3RefineQuickInstructions,
       onAdopted: (result) async {
         final version = GuideV3RefinedVersion.fromAdoptedText(
           result.adoptedText,
           requestId: result.requestId,
         );
-        if (version.messages.isEmpty || !mounted) return;
+        if (version.messages.isEmpty || !isStillCurrent()) return;
         setState(() => _v3Versions.adoptRefined(key, version));
         adopted = version.messages;
       },
@@ -4884,10 +4893,13 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
                               // kGuideV3CardRefineEnabled 打開（2026-10-18 先隱藏，
                               // 2026-11-23 Bruce 最終裁決加回來）。
                               refinedMessagesFor: _guideV3RefinedFor,
-                              onRefine:
-                                  kGuideV3CardRefineEnabled && _v3Result != null
-                                      ? _refineGuideV3Card
-                                      : null,
+                              // 重新分析開始後（等訂閱同步那段也算）舊卡不給再調
+                              // （2026-11-23 Codex 主審 P2）。
+                              onRefine: kGuideV3CardRefineEnabled &&
+                                      _v3Result != null &&
+                                      !_isAnalyzing
+                                  ? _refineGuideV3Card
+                                  : null,
                               footerFor: (card) => _buildAnalysisOutcomeBar(
                                 cardKey: _guideV3CardKey(card),
                                 label: card.task.label,

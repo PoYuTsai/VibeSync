@@ -8,6 +8,8 @@
 // 留在 analysis_screen 那條唯一路徑上；面板若自己再開一條，就等於多一個可以重複
 // 扣費的入口。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -57,6 +59,7 @@ class ReplyRefineOutcome {
     this.freeRemaining,
     this.freeDailyLimit,
     this.chargedQuota = false,
+    this.onPresented,
   });
 
   final String refinedText;
@@ -64,6 +67,11 @@ class ReplyRefineOutcome {
   final int? freeRemaining;
   final int? freeDailyLimit;
   final bool chargedQuota;
+
+  /// 面板真的把這一版畫出來之後才呼叫（結案付費身分）。面板在結果回來前就關掉、或
+  /// App 不在前景時不呼叫：使用者沒看到的結果不結案，同一份輸入再按走 replay、不重扣
+  /// （2026-11-23 Codex 主審 P1）。null＝呼叫端不需要結案（例如暫存沒存成）。
+  final Future<void> Function()? onPresented;
 }
 
 /// 呼叫端要送出的一次微調。丟出例外代表這次失敗（面板顯示訊息、版本堆疊不動）；
@@ -282,6 +290,18 @@ class _ReplyRefineSheetState extends State<ReplyRefineSheet> {
           _freeDailyLimit = outcome.freeDailyLimit!;
         }
       });
+      final onPresented = outcome.onPresented;
+      if (refined.isNotEmpty && onPresented != null) {
+        // 這一版畫出來的那一幀之後才結案；那時面板已經關掉、或 App 不在前景就不結案。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.resumed) {
+            return;
+          }
+          unawaited(onPresented());
+        });
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {

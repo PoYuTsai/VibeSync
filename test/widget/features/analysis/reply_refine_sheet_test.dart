@@ -326,4 +326,69 @@ void main() {
     expect(result?.isRefined, isTrue);
     expect(result?.requestId, 'req-1');
   });
+
+  // 2026-11-23 Codex 主審 P1：付費身分要等面板真的把這一版畫出來才結案。面板在結果回來前
+  // 就關掉時不結案，使用者重開同一張卡再按同一個指令會走 replay、不重扣。
+  testWidgets('這一版畫出來之後才結案付費身分（onPresented 只呼叫一次）', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    await pumpSheet(
+      tester,
+      onRefine: ({required currentText, required instruction}) async =>
+          ReplyRefineOutcome(
+        refinedText: '週末喝杯咖啡？',
+        requestId: 'req-1',
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.tap(_quick(kRefineQuickInstructions.first));
+    await tester.pumpAndSettle();
+    expect(find.text('週末喝杯咖啡？'), findsWidgets);
+    expect(presented, 1);
+  });
+
+  testWidgets('結果回來前面板就關掉：不結案付費身分', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var presented = 0;
+    final pending = Completer<ReplyRefineOutcome?>();
+    await pumpSheet(
+      tester,
+      onRefine: ({required currentText, required instruction}) =>
+          pending.future,
+    );
+    await tester.tap(_quick(kRefineQuickInstructions.first));
+    await tester.pump();
+    // 關掉面板（整棵樹換掉，面板 dispose），結果之後才回來。
+    await tester.pumpWidget(_wrap(const SizedBox()));
+    pending.complete(
+      ReplyRefineOutcome(
+        refinedText: '週末喝杯咖啡？',
+        requestId: 'req-1',
+        onPresented: () async => presented++,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(presented, 0);
+  });
+
+  testWidgets('App 不在前景時結果回來：不結案付費身分', (tester) async {
+    var presented = 0;
+    await pumpSheet(
+      tester,
+      onRefine: ({required currentText, required instruction}) async {
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        return ReplyRefineOutcome(
+          refinedText: '週末喝杯咖啡？',
+          requestId: 'req-1',
+          onPresented: () async => presented++,
+        );
+      },
+    );
+    await tester.tap(_quick(kRefineQuickInstructions.first));
+    await tester.pump();
+    await tester.pump();
+    expect(presented, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  });
 }

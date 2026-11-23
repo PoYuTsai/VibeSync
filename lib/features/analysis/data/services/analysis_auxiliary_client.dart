@@ -102,11 +102,29 @@ class AnalysisAuxiliaryClient {
     return true;
   }
 
+  /// 潤飾／微調帶了送出那個人的 id（[expectedOwnerUserId]）時，每次嘗試讀權杖前都核對
+  /// 登入的還是同一個帳號；換人就丟 `ACCOUNT_CHANGED`（不在自動重試清單裡，整個停掉、
+  /// 不送出），免得 A 送出的請求在背景重試時拿 B 的權杖、扣 B 的額度（2026-11-23
+  /// Codex 主審 P1）。沒帶（OCR 等）照舊不核對。
+  void _ensureOwnerStillSignedIn(String? expectedOwnerUserId) {
+    if (expectedOwnerUserId == null) return;
+    if (_currentUserIdProvider() == expectedOwnerUserId) return;
+    throw AnalysisException(
+      '登入的帳號換了，這次沒有送出，請重新操作一次。',
+      code: 'ACCOUNT_CHANGED',
+      suggestedAction: AnalysisErrorAction.relogin,
+    );
+  }
+
   final http.Client Function() _clientFactory;
   final String? Function() _accessTokenProvider;
   final String? Function() _expectedTierProvider;
   final Future<String?> Function() _revenueCatAppUserIdProvider;
   final Future<int?> Function() _clientBuildProvider;
+
+  /// 目前登入的使用者 id（預設即 SupabaseService.currentUser）。潤飾／微調每次嘗試讀
+  /// 權杖前，拿它對送出那個人的 id（見 [_ensureOwnerStillSignedIn]）。
+  final String? Function() _currentUserIdProvider;
 
   AnalysisAuxiliaryClient({
     http.Client Function()? clientFactory,
@@ -114,7 +132,10 @@ class AnalysisAuxiliaryClient {
     String? Function()? expectedTierProvider,
     Future<String?> Function()? revenueCatAppUserIdProvider,
     Future<int?> Function()? clientBuildProvider,
+    String? Function()? currentUserIdProvider,
   })  : _clientFactory = clientFactory ?? http.Client.new,
+        _currentUserIdProvider =
+            currentUserIdProvider ?? (() => SupabaseService.currentUser?.id),
         _accessTokenProvider =
             accessTokenProvider ?? (() => SupabaseService.accessToken),
         _expectedTierProvider =
@@ -156,6 +177,7 @@ class AnalysisAuxiliaryClient {
     String? effectiveStyleContext,
     String? knownContactName,
     String? requestId,
+    String? expectedOwnerUserId,
     AnalysisTelemetryCallback? onTelemetry,
   }) {
     return _analyze(
@@ -167,6 +189,7 @@ class AnalysisAuxiliaryClient {
       knownContactName: knownContactName,
       userDraft: userDraft,
       requestId: requestId,
+      expectedOwnerUserId: expectedOwnerUserId,
       onTelemetry: onTelemetry,
     );
   }
@@ -185,6 +208,7 @@ class AnalysisAuxiliaryClient {
     String? effectiveStyleContext,
     String? knownContactName,
     String? requestId,
+    String? expectedOwnerUserId,
     AnalysisTelemetryCallback? onTelemetry,
   }) {
     return _analyze(
@@ -199,6 +223,7 @@ class AnalysisAuxiliaryClient {
       refineAnchorText: refineAnchorText,
       guideV3Card: guideV3Card,
       requestId: requestId,
+      expectedOwnerUserId: expectedOwnerUserId,
       onTelemetry: onTelemetry,
     );
   }
@@ -216,6 +241,7 @@ class AnalysisAuxiliaryClient {
     String? refineAnchorText,
     GuideV3RefineSpec? guideV3Card,
     String? requestId,
+    String? expectedOwnerUserId,
     bool recognizeOnly = false,
     AnalysisProgressCallback? onProgress,
     AnalysisTelemetryCallback? onTelemetry,
@@ -269,6 +295,7 @@ class AnalysisAuxiliaryClient {
           refineAnchorText: refineAnchorText,
           guideV3Card: guideV3Card,
           requestId: logicalRequestId,
+          expectedOwnerUserId: expectedOwnerUserId,
           recognizeOnly: recognizeOnly,
           onProgress: onProgress,
           onTelemetry: onTelemetry,
@@ -320,6 +347,7 @@ class AnalysisAuxiliaryClient {
     String? refineAnchorText,
     GuideV3RefineSpec? guideV3Card,
     String? requestId,
+    String? expectedOwnerUserId,
     required bool recognizeOnly,
     AnalysisProgressCallback? onProgress,
     AnalysisTelemetryCallback? onTelemetry,
@@ -367,6 +395,8 @@ class AnalysisAuxiliaryClient {
       final timeout =
           hasImages ? kAnalyzeImageRequestTimeout : kAnalyzeTextRequestTimeout;
 
+      // 背景重試要用送出那個人的身分：讀權杖前先確認登入的還是同一個帳號。
+      _ensureOwnerStillSignedIn(expectedOwnerUserId);
       // 走注入的 provider（預設即 SupabaseService.accessToken），測試才能
       // 不初始化 Supabase 就打到 HTTP 層。
       final accessToken = _accessTokenProvider();

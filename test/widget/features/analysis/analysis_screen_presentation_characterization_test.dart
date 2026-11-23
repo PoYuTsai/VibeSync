@@ -1142,6 +1142,54 @@ void main() {
       expect(find.byKey(const ValueKey('draft-polish-entry')), findsOneWidget);
     });
 
+    // 2026-11-23 Codex 主審 P3：10/19 起免費也看全部的卡，三張都送到時三張各一個入口；
+    // 沒有卡的結果（關心、先別回、停、一張都沒送到）整頁不會長出入口。
+    testWidgets('再調一下：三張都送到時三張各一個入口', (tester) async {
+      await _pumpScreen(
+        tester,
+        seed: doneSeed(finalResult(cards: [
+          cardJson(1, 'accept', '那家我也想吃吃看'),
+          cardJson(2, 'push', '週六下午一起去？我來找位子'),
+          cardJson(3, 'tension', '那妳先說好誰請客'),
+        ])),
+      );
+      await dismissEditCoachMark(tester);
+      for (final slot in [1, 2, 3]) {
+        await tester.ensureVisible(
+          find.byKey(ValueKey('guide-v3-card-$slot-copy')),
+        );
+        expect(
+          find.byKey(ValueKey('guide-v3-card-$slot-refine')),
+          findsOneWidget,
+        );
+      }
+    });
+
+    for (final noCards in const [
+      (label: '關心', decision: 'care', careMessage: '先把安全放在第一位。'),
+      (label: '先別回', decision: 'hold', careMessage: null),
+      (label: '停', decision: 'stop', careMessage: null),
+      (label: '一張都沒送到', decision: 'send', careMessage: null),
+    ]) {
+      testWidgets('再調一下：沒有卡的結果（${noCards.label}）整頁沒有入口', (tester) async {
+        await _pumpScreen(
+          tester,
+          seed: doneSeed(finalResult(
+            decision: noCards.decision,
+            cards: const [],
+            careMessage: noCards.careMessage,
+          )),
+        );
+        expect(find.text('再調一下'), findsNothing);
+        for (final slot in [1, 2, 3]) {
+          expect(
+            find.byKey(ValueKey('guide-v3-card-$slot-refine')),
+            findsNothing,
+          );
+        }
+      });
+    }
+
     testWidgets('再調一下：還在串流時不給（卡已經能複製）', (tester) async {
       final read = GuideV3Read.fromJson(readJson())!;
       final first = GuideV3Card.fromJson(cardJson(1, 'accept', '那家我也想吃吃看'))!;
