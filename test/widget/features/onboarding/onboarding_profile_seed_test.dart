@@ -56,6 +56,8 @@ Future<void> _walkToFinish(
     catalog: _catalog,
     signedInUid: _uid,
     profileRepository: repo,
+    // 已登入也交給首頁的交接推目的地（PR #123 主審 P2）。
+    withHandoffApplier: true,
   );
   await chooseIntent(tester, intent);
   await answerOnboardingQuiz(tester, _catalog);
@@ -84,7 +86,7 @@ void main() {
 
     await tapLabel(tester, OnboardingScreen.finishLabel);
 
-    expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
+    expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
     expect(repo.saveCount, 0);
     expect(repo.byOwner[_uid], isNull);
   });
@@ -126,7 +128,7 @@ void main() {
 
     await tapLabel(tester, OnboardingScreen.finishLabel);
 
-    expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
+    expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
     expect(repo.saveCount, 0);
     expect(repo.byOwner[_uid]?.notes, '使用者自己寫的');
   });
@@ -142,7 +144,7 @@ void main() {
 
     await tapLabel(tester, OnboardingScreen.finishLabel);
 
-    expect(find.text(openerStubText), findsOneWidget);
+    expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('onboarding_completed'), isTrue);
   });

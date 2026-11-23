@@ -6,8 +6,9 @@
 //   - 「看完整說明」打開的 sheet 跟設定頁「AI 與你的隱私」同一段文字，含廠商行與
 //     登入前事件先存手機、登入後補送那兩句。
 //   - 免費額度的數字只吃 AppConstants。
-//   - 2026-11-03 改版（Bruce 2026-11-02 實作報告 A5、D2、D3）：上方主視覺依路徑換，
-//     資訊列改成「小標＋內容」兩行。
+//   - 2026-11-03 改版（Bruce 2026-11-02 實作報告 A5、D2、D3）：資訊列改成「小標＋內容」
+//     兩行。
+//   - 2026-11-23 Eric：三條路徑登入後都先去練習室抽卡，說明與主視覺一律講練習室。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,7 +19,6 @@ import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_stage.dart';
-import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_visuals.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_coach_presence.dart';
 
 import '../../../helpers/chat_quiz_test_content.dart';
@@ -60,29 +60,20 @@ void main() {
     await OnboardingService.reset();
   });
 
-  group('依第 1 頁的路徑說下一步', () {
-    for (final (intent, title, detail) in [
-      (
-        OnboardingIntent.analyze,
-        '登入後，丟一段對話截圖',
-        '先幫她建一張對象卡，建好就直接選截圖。',
-      ),
-      (
-        OnboardingIntent.opener,
-        '登入後，丟她的自介截圖',
-        '自介或照片都可以，幫你想幾句開場白。',
-      ),
-      (
-        OnboardingIntent.practice,
-        '登入後，先抽一位練習夥伴',
-        // 登入前不知道方案（Bruce 2026-10-30 真機）：付費方案用每天的免費翻牌。
-        '免費帳號第一次進練習室會先送一次翻牌；付費方案用每天的免費翻牌。',
-      ),
+  group('三條路徑登入後都先去練習室：說法一樣', () {
+    for (final intent in [
+      OnboardingIntent.analyze,
+      OnboardingIntent.opener,
+      OnboardingIntent.practice,
     ]) {
       testWidgets(intent.wire, (tester) async {
         await _pumpFinishPage(tester, intent: intent);
-        expect(find.text(title), findsOneWidget);
-        expect(find.text(detail), findsOneWidget);
+        expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
+        // 登入前不知道方案（Bruce 2026-10-30 真機）：付費方案用每天的免費翻牌。
+        expect(
+          find.text('免費帳號第一次進練習室會先送一次翻牌；付費方案用每天的免費翻牌。'),
+          findsOneWidget,
+        );
       });
     }
 
@@ -112,90 +103,52 @@ void main() {
     );
   });
 
-  group('上方主視覺依路徑換', () {
-    Finder sydneyWith(HomeCoachPose pose) => find.byWidgetPredicate(
-          (widget) => widget is OnboardingSydneyHero && widget.pose == pose,
+  group('上方主視覺：三條路徑都放百位女孩拼貼', () {
+    for (final intent in [
+      OnboardingIntent.analyze,
+      OnboardingIntent.opener,
+      OnboardingIntent.practice,
+    ]) {
+      testWidgets(intent.wire, (tester) async {
+        await _pumpFinishPage(tester, intent: intent);
+
+        expect(
+          find.byKey(const ValueKey('onboarding-finish-practice-collage')),
+          findsOneWidget,
         );
+        expect(find.byType(OnboardingSydneyHero), findsNothing);
+        expect(
+          find.byKey(const ValueKey('onboarding-finish-demo')),
+          findsNothing,
+        );
+      });
+    }
 
-    testWidgets('她回我了：示範判讀卡，一定標「示範」', (tester) async {
-      await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
-
-      expect(
-        find.byKey(const ValueKey('onboarding-finish-demo')),
-        findsOneWidget,
-      );
-      expect(find.text(OnboardingDemoVerdict.demoLabel), findsOneWidget);
-      expect(find.text('哇塞你也爬山！我最近去了抹茶山超美'), findsOneWidget);
-      expect(find.text('綠燈'), findsOneWidget);
-      expect(find.text('局面判讀'), findsOneWidget);
-      expect(find.byType(OnboardingSydneyHero), findsNothing);
-    });
-
-    testWidgets('示範卡的對話：讀屏每句都講是誰說的（主審 r1 P3）', (tester) async {
-      await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
-      final semantics = tester.ensureSemantics();
+    testWidgets('沒有路徑（不該發生）：Sydney 比讚', (tester) async {
+      await _pumpFinishPage(tester, intent: null);
 
       expect(
-        find.bySemanticsLabel(
-          '她：欸你週末都在幹嘛\n'
-          '你：看情況欸 有時候爬山有時候耍廢\n'
-          '她：哇塞你也爬山！我最近去了抹茶山超美',
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is OnboardingSydneyHero &&
+              widget.pose == HomeCoachPose.encouragement,
         ),
         findsOneWidget,
       );
-      semantics.dispose();
     });
 
-    testWidgets('她回我了但空間不夠放示範卡：改放 Sydney 比讚', (tester) async {
-      await _pumpFinishPage(
-        tester,
-        intent: OnboardingIntent.analyze,
-        size: const Size(375, 560),
-      );
-
-      expect(
-        find.byKey(const ValueKey('onboarding-finish-demo')),
-        findsNothing,
-      );
-      expect(sydneyWith(HomeCoachPose.encouragement), findsOneWidget);
-    });
-
-    testWidgets('還沒有對象：百位女孩拼貼', (tester) async {
-      await _pumpFinishPage(tester, intent: OnboardingIntent.practice);
-
-      expect(
-        find.byKey(const ValueKey('onboarding-finish-practice-collage')),
-        findsOneWidget,
-      );
-      expect(find.byType(OnboardingSydneyHero), findsNothing);
-      expect(
-        find.byKey(const ValueKey('onboarding-finish-demo')),
-        findsNothing,
-      );
-    });
-
-    testWidgets('剛配對：Sydney 比讚', (tester) async {
-      await _pumpFinishPage(tester, intent: OnboardingIntent.opener);
-
-      expect(sydneyWith(HomeCoachPose.encouragement), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('onboarding-finish-demo')),
-        findsNothing,
-      );
-    });
-
-    testWidgets('系統字級放大：不放大圖也不放示範卡，標題靠左', (tester) async {
+    testWidgets('系統字級放大：不放大圖，標題靠左', (tester) async {
       tester.platformDispatcher.textScaleFactorTestValue = 1.3;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
 
-      expect(find.byType(OnboardingSydneyHero), findsNothing);
       expect(
-        find.byKey(const ValueKey('onboarding-finish-demo')),
+        find.byKey(const ValueKey('onboarding-finish-practice-collage')),
         findsNothing,
       );
+      expect(find.byType(OnboardingSydneyHero), findsNothing);
       expect(
-        tester.widget<Text>(find.text('登入後，丟一段對話截圖')).textAlign,
+        tester.widget<Text>(find.text('登入後，先抽一位練習夥伴')).textAlign,
         TextAlign.start,
       );
       expect(tester.takeException(), isNull);

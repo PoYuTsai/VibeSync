@@ -144,7 +144,7 @@ void main() {
   testWidgets('新格式暫存：照樣補送、導到第 1 頁選的地方，套用完才清掉', (tester) async {
     await OnboardingService.stashPendingHandoff(
       intent: OnboardingIntent.analyze,
-      route: '/partner/new?next=screenshot',
+      route: '/practice-collection?guide=1',
       goalNames: const [],
       quizAnswered: 5,
       quizCorrectCount: 4,
@@ -154,7 +154,7 @@ void main() {
     final router = await _pumpHome(tester, tracker);
 
     expect(tracker.flushCalls, 1);
-    expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
+    expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
     expect(await _hasAnyStash(), isFalse);
     expect(await OnboardingService.readPendingHandoff(), isNull);
 
@@ -163,6 +163,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('home-screen'), findsOneWidget);
   });
+
+  // PR #123 Codex 主審 P3：舊版選「剛配對」「她回我了」、停在登入頁，更新後登入。
+  for (final (intent, oldRoute) in [
+    (OnboardingIntent.opener, '/opener'),
+    (OnboardingIntent.analyze, '/partner/new?next=screenshot'),
+  ]) {
+    testWidgets('更新前暫存的舊目的地（${intent.wire}）：依路徑改去練習室', (tester) async {
+      await OnboardingService.stashPendingHandoff(
+        intent: intent,
+        route: oldRoute,
+        goalNames: const [],
+        quizAnswered: 5,
+        quizCorrectCount: 4,
+      );
+
+      await _pumpHome(tester, _FlushSpyTracker());
+
+      expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
+      expect(find.text('opener-screen'), findsNothing);
+      expect(find.textContaining('partner-new-screen'), findsNothing);
+      expect(await _hasAnyStash(), isFalse);
+    });
+  }
 
   testWidgets('新格式暫存的目標：profile 全空就照選的順序種進去', (tester) async {
     await OnboardingService.stashPendingHandoff(
@@ -202,7 +225,7 @@ void main() {
   testWidgets('已有非空 profile：絕不覆蓋，照樣導頁', (tester) async {
     await OnboardingService.stashPendingHandoff(
       intent: OnboardingIntent.opener,
-      route: '/opener',
+      route: '/practice-collection?guide=1',
       goalNames: const ['softInvite'],
       quizAnswered: 0,
       quizCorrectCount: 0,
@@ -215,7 +238,7 @@ void main() {
 
     await _pumpHome(tester, _FlushSpyTracker(), repo: repo);
 
-    expect(find.text('opener-screen'), findsOneWidget);
+    expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
     expect(repo.saveCount, 0);
     expect(repo.byOwner[_uid]!.notes, '使用者自己寫的');
     expect(await _hasAnyStash(), isFalse);
@@ -224,7 +247,7 @@ void main() {
   testWidgets('種目標失敗：靜默放過，照樣導頁，暫存清掉（不會下次再導一次）', (tester) async {
     await OnboardingService.stashPendingHandoff(
       intent: OnboardingIntent.opener,
-      route: '/opener',
+      route: '/practice-collection?guide=1',
       goalNames: const ['softInvite'],
       quizAnswered: 5,
       quizCorrectCount: 4,
@@ -233,7 +256,7 @@ void main() {
 
     await _pumpHome(tester, _FlushSpyTracker(), repo: repo);
 
-    expect(find.text('opener-screen'), findsOneWidget);
+    expect(find.text('practice-collection-screen guide=1'), findsOneWidget);
     expect(await _hasAnyStash(), isFalse);
   });
 

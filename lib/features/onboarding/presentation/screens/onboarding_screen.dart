@@ -29,8 +29,6 @@ import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../learning/domain/models/chat_quiz.dart';
-import '../../../partner/presentation/screens/add_partner_screen.dart'
-    show AddPartnerScreen;
 import '../../../user_profile/data/providers/user_profile_providers.dart';
 import '../../../user_profile/domain/entities/user_profile.dart';
 import '../../data/onboarding_quiz.dart';
@@ -65,12 +63,17 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const quizScrollHint = '往下看選項';
 
   /// 第 1 頁的路徑登入後要去哪。未登入時這串原樣存進暫存、登入後才 push。
+  ///
+  /// 2026-11-23 Eric：不管選哪一條，登入後都先帶去練習室抽卡練習。guide=1：圖鑑落地
+  /// 出 Sydney 引導泡泡；免費帳號第一次進來就發首抽（第 1 步，決策 C）。選了什麼
+  /// 照樣記進漏斗與暫存的 intent。
+  static const practiceGuideRoute = '/practice-collection?guide=1';
+
   static String? routeForIntent(OnboardingIntent intent) => switch (intent) {
-        // 建好對象卡直接到選截圖（第 10 步）。
-        OnboardingIntent.analyze => AddPartnerScreen.screenshotFlowLocation,
-        OnboardingIntent.opener => '/opener',
-        // guide=1：圖鑑落地出 Sydney 引導泡泡；免費帳號第一次進來就發首抽（第 1 步，決策 C）。
-        OnboardingIntent.practice => '/practice-collection?guide=1',
+        OnboardingIntent.analyze ||
+        OnboardingIntent.opener ||
+        OnboardingIntent.practice =>
+          practiceGuideRoute,
         // 4 頁版不再送 browse（2026-11-03 拿掉「先逛逛」）；值留給伺服器白名單與舊版 App。
         OnboardingIntent.browse => null,
       };
@@ -206,7 +209,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   /// 第 4 頁「繼續」：未登入時把路徑、目標、測驗答了幾題答對幾題寫進暫存再去登入頁；
-  /// 已登入（少見：這支手機沒看過 onboarding）就直接種 profile、帶去目的地。
+  /// 已登入（少見：這支手機沒看過 onboarding）就直接種 profile、寫暫存回首頁，由首頁
+  /// 的交接帶去目的地（還沒驗齡就等驗完）。
   Future<void> _finish() async {
     if (_leaving) return;
     _leaving = true;
@@ -249,15 +253,35 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       return;
     }
     await _seedProfileFromGoals();
+    // 已登入也交給首頁的交接（OnboardingHandoffApplier）推目的地，不在這裡直接 push：
+    // 帳號還沒確認成年時 '/' 會先被導到 /age-gate，確認後回首頁才推（PR #123 Codex
+    // 主審 P2：以前直接 push 的目的地會被驗齡頁吃掉）。目標上面已經種過，暫存不再帶。
+    var handedOff = false;
+    if (intent != null && route != null) {
+      final tally = _quizTally();
+      try {
+        await OnboardingService.stashPendingHandoff(
+          intent: intent,
+          route: route,
+          goalNames: const [],
+          quizAnswered: tally.answered,
+          quizCorrectCount: tally.correct,
+        );
+        handedOff = true;
+      } catch (e) {
+        debugPrint('[OnboardingScreen] stash failed, push directly: $e');
+      }
+    }
     try {
       await OnboardingService.markCompleted();
     } catch (e) {
       debugPrint('[OnboardingScreen] markCompleted failed (ignored): $e');
     }
     if (!mounted) return;
-    // 先 go('/') 再 push：返回鍵退回首頁，不卡死（2026-07-06 案 3）。
+    // 先 go('/') 再 push：返回鍵退回首頁，不卡死（2026-07-06 案 3）。暫存寫不進去
+    // 才退回舊做法，在這裡直接 push。
     context.go('/');
-    if (route != null) context.push(route);
+    if (route != null && !handedOff) context.push(route);
   }
 
   /// 已登入時直接種目標：只在 profile 全空時種、失敗靜默、絕不擋導頁。目標全

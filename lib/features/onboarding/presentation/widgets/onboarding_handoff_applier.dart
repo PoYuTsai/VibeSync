@@ -19,9 +19,21 @@ import '../../../../core/services/funnel_tracker.dart';
 import '../../../user_profile/data/providers/user_profile_providers.dart';
 import '../../../user_profile/domain/entities/user_profile.dart';
 import '../../data/onboarding_service.dart';
+import '../screens/onboarding_screen.dart';
 
 class OnboardingHandoffApplier extends ConsumerStatefulWidget {
   const OnboardingHandoffApplier({super.key});
+
+  /// 登入後要推的目的地。暫存有第 1 頁的路徑就照現在的對應重新決定
+  /// （[OnboardingScreen.routeForIntent]）：更新 App 前就暫存、還停在登入頁的人，
+  /// 登入後也跟新版一樣先去練習室（PR #123 Codex 主審 P3）。舊鍵沒有路徑、或路徑沒有
+  /// 目的地，照存的目的地。
+  static String destinationFor(OnboardingHandoff handoff) {
+    final intent = handoff.intent;
+    final route =
+        intent == null ? null : OnboardingScreen.routeForIntent(intent);
+    return route ?? handoff.route;
+  }
 
   @override
   ConsumerState<OnboardingHandoffApplier> createState() =>
@@ -47,7 +59,7 @@ class _OnboardingHandoffApplierState
     if (!mounted) return false;
     await _seedGoals(handoff.goalNames);
     if (!mounted) return false;
-    context.push(handoff.route);
+    context.push(OnboardingHandoffApplier.destinationFor(handoff));
     return true;
   }
 

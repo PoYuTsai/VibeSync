@@ -1,7 +1,7 @@
 // lib/features/onboarding/presentation/widgets/onboarding_intent_page.dart
 //
-// onboarding 第 1 頁「你現在卡在哪一步？」三選一，決定登入後先帶他去哪裡（她回我了→
-// 選截圖、剛配對→開場救星、還沒有對象→練習室）。
+// onboarding 第 1 頁「你現在卡在哪一步？」三選一。2026-11-23 Eric：三條登入後都先去
+// 練習室抽卡；答案仍記進漏斗（onboarding_intent）與暫存。
 // 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1–A3）：上方 Sydney 招手大圖、自我介紹
 // 與標題置中、三張卡左邊加圓章、副標改講結果；拿掉「先逛逛」，不想選的人先選一條，
 // 第 2、3 頁都能跳過。右上「我有帳號」在 OnboardingScreen 的頂列，不在本頁。
@@ -41,31 +41,38 @@ class OnboardingIntentPage extends StatelessWidget {
     String title,
     String subtitle,
     IconData? icon,
+    bool featured,
   })>[
-    (
-      intent: OnboardingIntent.analyze,
-      title: '她回我了，不知道怎麼接',
-      // 「再出手」涵蓋該回、先別回、收尾，不承諾每次都給回覆卡。
-      subtitle: '丟對話截圖，看她亮什麼燈再出手',
-      icon: Icons.chat_bubble_outline,
-    ),
-    (
-      intent: OnboardingIntent.opener,
-      title: '剛配對，不知道怎麼開口',
-      subtitle: '丟她的自介截圖，第一句就不冷場',
-      icon: Icons.waving_hand_outlined,
-    ),
+    // 2026-11-23 Eric：「還沒有對象，想先練」放最上面、等比放大一點（[featured]）；
+    // 三條路徑登入後都先去練習室抽卡（OnboardingScreen.routeForIntent）。
     (
       intent: OnboardingIntent.practice,
       title: '還沒有對象，想先練',
       // 沿用舊版練習頁的「百位風格各異的女孩」；「抽一位」對上登入後的翻牌。
       subtitle: '百位風格各異的女孩，抽一位陪你練',
       icon: null,
+      featured: true,
+    ),
+    (
+      intent: OnboardingIntent.analyze,
+      title: '她回我了，不知道怎麼接',
+      // 「再出手」涵蓋該回、先別回、收尾，不承諾每次都給回覆卡。
+      subtitle: '丟對話截圖，看她亮什麼燈再出手',
+      icon: Icons.chat_bubble_outline,
+      featured: false,
+    ),
+    (
+      intent: OnboardingIntent.opener,
+      title: '剛配對，不知道怎麼開口',
+      subtitle: '丟她的自介截圖，第一句就不冷場',
+      icon: Icons.waving_hand_outlined,
+      featured: false,
     ),
   ];
 
-  /// 大圖以外的內容大約多高（自我介紹、標題、三張卡、留白）。
-  static const double contentReserve = 390;
+  /// 大圖以外的內容大約多高（自我介紹、標題、三張卡、留白）。放大的那張多約
+  /// 20pt（圓章 +12、上下留白 +8），從 390 調成 410。
+  static const double contentReserve = 410;
 
   /// 拿掉「先逛逛」後多出空間，Sydney 上限放到 260（舊版 240）。
   static const double heroMax = 260;
@@ -124,6 +131,7 @@ class OnboardingIntentPage extends StatelessWidget {
                       title: option.title,
                       subtitle: option.subtitle,
                       icon: option.icon,
+                      featured: option.featured,
                       selected: selected == option.intent,
                       onTap: () => onSelect(option.intent),
                     ),
@@ -154,6 +162,39 @@ String breakAtCommaWhenEnlarged(
     if (index < 0) return text;
   }
   return '${text.substring(0, index + 1)}\n${text.substring(index + 1)}';
+}
+
+/// 一行排不下時改在第一個逗號後換行（例如 iPhone SE 上放大卡的副標），免得第二行
+/// 只剩最後一個字。排得下、沒有逗號、或逗號前後任一段自己就排不進一行（硬換行反而
+/// 多一行）都原樣回傳。[style] 要傳畫面上實際生效的樣式（含繼承的字型、字距），
+/// 量的結果才會跟畫面一致（PR #123 Codex 主審 P3）。
+@visibleForTesting
+String breakAtCommaWhenOverflowing(
+  String text, {
+  required TextStyle style,
+  required double maxWidth,
+  TextScaler textScaler = TextScaler.noScaling,
+}) {
+  if (!maxWidth.isFinite) return text;
+  final comma = text.indexOf('，');
+  if (comma < 0) return text;
+  bool fitsOneLine(String line) {
+    final painter = TextPainter(
+      text: TextSpan(text: line, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout(maxWidth: maxWidth);
+    final fits = !painter.didExceedMaxLines;
+    painter.dispose();
+    return fits;
+  }
+
+  if (fitsOneLine(text)) return text;
+  final head = text.substring(0, comma + 1);
+  final tail = text.substring(comma + 1);
+  if (!fitsOneLine(head) || !fitsOneLine(tail)) return text;
+  return '$head\n$tail';
 }
 
 /// 放不下大圖時（字級放大或畫面太矮）的自我介紹：Sydney 小頭像＋一句話，第一印象
@@ -222,7 +263,10 @@ class _SydneyAvatar extends StatelessWidget {
 }
 
 /// 一條路徑：整張可點，左邊 48pt 圓章。選過的那張用橘框標出來（按上一頁回來時
-/// 看得到）。圓章不進讀屏，讀屏只念標題與副標的原句。
+/// 看得到）。圓章不進讀屏，讀屏只念標題與副標的原句。[featured] 的那張明顯比另外
+/// 兩張大（Eric 2026-11-23 指定的示意圖：圓章 48→60、標題 15→19pt、留白 16→18／20）；
+/// 副標排不進一行（iPhone SE）時在逗號後換行，不讓第二行只剩一個字。系統字級放大時
+/// 只留大圓章，標題與留白跟另外兩張一樣。
 class _IntentOption extends StatelessWidget {
   const _IntentOption({
     super.key,
@@ -231,9 +275,11 @@ class _IntentOption extends StatelessWidget {
     required this.icon,
     required this.selected,
     required this.onTap,
+    this.featured = false,
   });
 
   static const double badgeSize = 48;
+  static const double featuredBadgeSize = 60;
 
   final String title;
   final String subtitle;
@@ -243,10 +289,18 @@ class _IntentOption extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
+  /// 放大的主打卡（目前是「還沒有對象，想先練」）。
+  final bool featured;
+
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(22);
+    final radius = BorderRadius.circular(featured ? 24 : 22);
+    final badge = featured ? featuredBadgeSize : badgeSize;
+    final badgeIconSize = featured ? 26.0 : 22.0;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
+    // 系統字級放大時字本身已經大了：放大卡只留大圓章，標題與上下留白跟另外兩張一樣，
+    // iPhone SE 1.3 倍三張卡才都放得進一頁（PR #123 Codex 主審 P3 補的量測抓到）。
+    final roomyFeatured = featured && !OnboardingStage.textEnlarged(context);
     final icon = this.icon;
     // 裡面的 InkWell 被 excludeSemantics 排掉了，讀屏的點擊要接在這一層（主審 r1 P2）。
     return Semantics(
@@ -266,7 +320,9 @@ class _IntentOption extends StatelessWidget {
               duration: AppMotion.state,
               curve: AppMotion.easeOut,
               width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
+              padding: roomyFeatured
+                  ? const EdgeInsets.fromLTRB(18, 20, 12, 20)
+                  : const EdgeInsets.fromLTRB(16, 16, 12, 16),
               decoration: BoxDecoration(
                 color: selected
                     ? AppColors.ctaStart.withValues(alpha: 0.14)
@@ -281,22 +337,26 @@ class _IntentOption extends StatelessWidget {
               child: Row(
                 children: [
                   if (icon == null)
-                    const OnboardingPracticeCollage(
-                      key: ValueKey('onboarding-intent-practice-collage'),
-                      size: badgeSize,
+                    OnboardingPracticeCollage(
+                      key: const ValueKey('onboarding-intent-practice-collage'),
+                      size: badge,
                       grid: 3,
                       dim: 0.55,
-                      iconSize: 22,
+                      iconSize: badgeIconSize,
                     )
                   else
                     Container(
-                      width: badgeSize,
-                      height: badgeSize,
+                      width: badge,
+                      height: badge,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: AppColors.ctaStart.withValues(alpha: 0.14),
                       ),
-                      child: Icon(icon, size: 22, color: AppColors.ctaStart),
+                      child: Icon(
+                        icon,
+                        size: badgeIconSize,
+                        color: AppColors.ctaStart,
+                      ),
                     ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -305,21 +365,41 @@ class _IntentOption extends StatelessWidget {
                       children: [
                         Text(
                           breakAtCommaWhenEnlarged(title, textScale: textScale),
-                          style: AppTypography.titleMedium.copyWith(
+                          style: (roomyFeatured
+                                  ? AppTypography.titleLarge
+                                  : AppTypography.titleMedium)
+                              .copyWith(
                             color: Colors.white,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          breakAtCommaWhenEnlarged(
-                            subtitle,
-                            textScale: textScale,
-                          ),
-                          style: AppTypography.bodySmall.copyWith(
-                            color: AppColors.onBackgroundSecondary
-                                .withValues(alpha: 0.82),
-                          ),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final style = AppTypography.bodySmall.copyWith(
+                              color: AppColors.onBackgroundSecondary
+                                  .withValues(alpha: 0.82),
+                            );
+                            final enlarged = breakAtCommaWhenEnlarged(
+                              subtitle,
+                              textScale: textScale,
+                            );
+                            return Text(
+                              enlarged != subtitle
+                                  ? enlarged
+                                  : breakAtCommaWhenOverflowing(
+                                      subtitle,
+                                      // 量畫面上實際生效的樣式（含繼承的字型）。
+                                      style: DefaultTextStyle.of(context)
+                                          .style
+                                          .merge(style),
+                                      maxWidth: constraints.maxWidth,
+                                      textScaler:
+                                          MediaQuery.textScalerOf(context),
+                                    ),
+                              style: style,
+                            );
+                          },
                         ),
                       ],
                     ),

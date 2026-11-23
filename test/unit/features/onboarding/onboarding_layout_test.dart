@@ -4,6 +4,8 @@
 //   - OnboardingStage.heroHeight：大圖高度夾在下限與上限之間，太矮或字級放大就不放。
 //   - parseOnboardingScenario：題庫情境拆成對話板的泡泡，拆不出來就回退整段字。
 //   - breakAtCommaWhenEnlarged：字級放大才在逗號後換行，不斷在詞的中間。
+//   - breakAtCommaWhenOverflowing：一行排不下才在逗號後換行（放大卡的副標）。
+import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_stage.dart';
@@ -105,6 +107,70 @@ void main() {
       expect(
         breakAtCommaWhenEnlarged('沒有逗號的句子', textScale: 1.3),
         '沒有逗號的句子',
+      );
+    });
+  });
+
+  group('breakAtCommaWhenOverflowing', () {
+    const text = '百位風格各異的女孩，抽一位陪你練';
+    const style = TextStyle(fontSize: 12);
+
+    test('排得下：原樣', () {
+      expect(
+        breakAtCommaWhenOverflowing(text, style: style, maxWidth: 1000),
+        text,
+      );
+    });
+
+    test('排不下：在逗號後換行，不讓最後一個字單獨掉下去', () {
+      expect(
+        breakAtCommaWhenOverflowing(text, style: style, maxWidth: 130),
+        '百位風格各異的女孩，\n抽一位陪你練',
+      );
+    });
+
+    test('逗號前那段自己就排不進一行：不硬換行（免得多一行）', () {
+      expect(
+        breakAtCommaWhenOverflowing(text, style: style, maxWidth: 60),
+        text,
+      );
+    });
+
+    test('量的是傳進來的樣式：字距大到排不下就換行', () {
+      const spaced = TextStyle(fontSize: 12, letterSpacing: 4);
+      final plainWidth = (TextPainter(
+        text: const TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+      )..layout())
+          .width;
+      // 一般樣式剛好排得下的寬度，加了字距就排不下。
+      expect(
+        breakAtCommaWhenOverflowing(text,
+            style: style, maxWidth: plainWidth + 1),
+        text,
+      );
+      expect(
+        breakAtCommaWhenOverflowing(
+          text,
+          style: spaced,
+          maxWidth: plainWidth + 1,
+        ),
+        '百位風格各異的女孩，\n抽一位陪你練',
+      );
+    });
+
+    test('沒有逗號或寬度無限：原樣', () {
+      expect(
+        breakAtCommaWhenOverflowing('沒有逗號的句子', style: style, maxWidth: 10),
+        '沒有逗號的句子',
+      );
+      expect(
+        breakAtCommaWhenOverflowing(
+          text,
+          style: style,
+          maxWidth: double.infinity,
+        ),
+        text,
       );
     });
   });

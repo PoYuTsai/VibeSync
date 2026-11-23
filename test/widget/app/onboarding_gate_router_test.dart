@@ -22,6 +22,7 @@ import 'package:vibesync/features/learning/data/providers/chat_quiz_providers.da
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
 import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_handoff_applier.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/user_profile/data/providers/user_profile_providers.dart';
 
@@ -227,7 +228,110 @@ void main() {
       expect(find.text('login-screen'), findsOneWidget);
       final handoff = await OnboardingService.readPendingHandoff();
       expect(handoff?.intent, OnboardingIntent.opener);
-      expect(handoff?.route, '/opener');
+      // 2026-11-23 Eric：不管選哪一條，登入後都先去練習室抽卡。
+      expect(handoff?.route, '/practice-collection?guide=1');
+    });
+  });
+
+  // PR #123 Codex 主審 P2：已登入、還沒確認成年時完成 onboarding，'/' 會先被導去
+  // /age-gate。目的地要等驗完齡回首頁、由首頁的交接推一次，不能被驗齡頁吃掉。
+  group('已登入、還沒驗齡就完成 onboarding', () {
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await OnboardingService.reset();
+    });
+
+    testWidgets('驗完齡回首頁才推練習室；返回回首頁；只推一次', (t) async {
+      var adult = false;
+      final router = GoRouter(
+        initialLocation: '/',
+        redirect: (context, state) => resolveAppRedirect(
+          isLoggedIn: true,
+          isOnboardingCompleted: OnboardingService.isCompletedSync,
+          isPasswordRecovery: false,
+          isAdultConfirmed: adult,
+          matchedLocation: state.matchedLocation,
+        ),
+        routes: [
+          GoRoute(
+            path: '/onboarding',
+            builder: (_, __) => const OnboardingScreen(),
+          ),
+          GoRoute(
+            path: '/',
+            // 跟正式的 MainShell 一樣掛交接。
+            builder: (_, __) => const Scaffold(
+              body: Stack(
+                children: [OnboardingHandoffApplier(), Text('main-shell')],
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/age-gate',
+            builder: (context, __) => Scaffold(
+              body: TextButton(
+                onPressed: () {
+                  adult = true;
+                  context.go('/');
+                },
+                child: const Text('age-gate-confirm'),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/practice-collection',
+            builder: (_, state) => Scaffold(
+              body: Text(
+                'practice-collection guide=${state.uri.queryParameters['guide']}',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            funnelTrackerProvider.overrideWithValue(RecordingFunnelTracker()),
+            authUserProfileScopeProvider
+                .overrideWith((ref) => Stream<String?>.value('test-uid')),
+            chatQuizCatalogProvider
+                .overrideWith((ref) async => buildTestChatQuizCatalog()),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+
+      await t.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
+      await t.pumpAndSettle();
+      await t.tap(find.text(OnboardingScreen.skipQuizLabel));
+      await t.pumpAndSettle();
+      await t.tap(find.text(OnboardingScreen.finishLabel));
+      await t.pumpAndSettle();
+
+      // 還沒驗齡：停在驗齡頁，目的地留在暫存。
+      expect(find.text('age-gate-confirm'), findsOneWidget);
+      expect(find.textContaining('practice-collection'), findsNothing);
+      final pending = await OnboardingService.readPendingHandoff();
+      expect(pending?.route, '/practice-collection?guide=1');
+
+      await t.tap(find.text('age-gate-confirm'));
+      await t.pumpAndSettle();
+
+      expect(find.text('practice-collection guide=1'), findsOneWidget);
+      expect(await OnboardingService.readPendingHandoff(), isNull);
+
+      router.pop();
+      await t.pumpAndSettle();
+      expect(find.text('main-shell'), findsOneWidget);
+
+      // 再回首頁一次也不會再推（暫存已清）。
+      router.go('/');
+      await t.pumpAndSettle();
+      expect(find.text('main-shell'), findsOneWidget);
+      expect(find.textContaining('practice-collection'), findsNothing);
     });
   });
 }

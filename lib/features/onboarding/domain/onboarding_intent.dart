@@ -5,7 +5,8 @@
 // 白名單 ONBOARDING_INTENTS、docs/integrations/funnel-events-v1.md）與登入前
 // 暫存 JSON 的值：改值要 client、server、文件同一批改。
 
-/// 第 1 頁的四種答案。
+/// 第 1 頁的四種答案。2026-11-23 Eric：analyze／opener／practice 登入後都先去練習室
+/// 抽卡（OnboardingScreen.routeForIntent）；下面各值的註解是原本的意圖，漏斗照記。
 enum OnboardingIntent {
   /// 她回我了：建好對象卡直接選截圖。
   analyze('analyze'),
