@@ -71,7 +71,7 @@ class OnboardingIntentPage extends StatelessWidget {
   ];
 
   /// 大圖以外的內容大約多高（自我介紹、標題、三張卡、留白）。放大的那張多約
-  /// 16–20pt（圓章 +8、上下留白 +8），從 390 調成 410。
+  /// 20pt（圓章 +12、上下留白 +8），從 390 調成 410。
   static const double contentReserve = 410;
 
   /// 拿掉「先逛逛」後多出空間，Sydney 上限放到 260（舊版 240）。
@@ -164,6 +164,30 @@ String breakAtCommaWhenEnlarged(
   return '${text.substring(0, index + 1)}\n${text.substring(index + 1)}';
 }
 
+/// 一行排不下時改在第一個逗號後換行（例如 iPhone SE 上放大卡的副標），免得第二行
+/// 只剩最後一個字。排得下、或沒有逗號就原樣回傳。
+@visibleForTesting
+String breakAtCommaWhenOverflowing(
+  String text, {
+  required TextStyle style,
+  required double maxWidth,
+  TextScaler textScaler = TextScaler.noScaling,
+}) {
+  if (!maxWidth.isFinite) return text;
+  final comma = text.indexOf('，');
+  if (comma < 0) return text;
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+    maxLines: 1,
+  )..layout(maxWidth: maxWidth);
+  final overflows = painter.didExceedMaxLines;
+  painter.dispose();
+  if (!overflows) return text;
+  return '${text.substring(0, comma + 1)}\n${text.substring(comma + 1)}';
+}
+
 /// 放不下大圖時（字級放大或畫面太矮）的自我介紹：Sydney 小頭像＋一句話，第一印象
 /// 用品牌教練（2026-08-01 轉化診斷）。
 class _SydneyIntro extends StatelessWidget {
@@ -230,9 +254,9 @@ class _SydneyAvatar extends StatelessWidget {
 }
 
 /// 一條路徑：整張可點，左邊 48pt 圓章。選過的那張用橘框標出來（按上一頁回來時
-/// 看得到）。圓章不進讀屏，讀屏只念標題與副標的原句。[featured] 的那張放大一點
-/// （圓章 48→56、標題 15→19pt、上下留白 16→20）；副標維持 12pt、圓章不再加大，
-/// iPhone SE（375 寬）副標才排得進一行。
+/// 看得到）。圓章不進讀屏，讀屏只念標題與副標的原句。[featured] 的那張明顯比另外
+/// 兩張大（Eric 2026-11-23 指定的示意圖：圓章 48→60、標題 15→19pt、留白 16→18／20）；
+/// 副標排不進一行（iPhone SE）時在逗號後換行，不讓第二行只剩一個字。
 class _IntentOption extends StatelessWidget {
   const _IntentOption({
     super.key,
@@ -245,7 +269,7 @@ class _IntentOption extends StatelessWidget {
   });
 
   static const double badgeSize = 48;
-  static const double featuredBadgeSize = 56;
+  static const double featuredBadgeSize = 60;
 
   final String title;
   final String subtitle;
@@ -262,7 +286,7 @@ class _IntentOption extends StatelessWidget {
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(featured ? 24 : 22);
     final badge = featured ? featuredBadgeSize : badgeSize;
-    final badgeIconSize = featured ? 25.0 : 22.0;
+    final badgeIconSize = featured ? 26.0 : 22.0;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
     final icon = this.icon;
     // 裡面的 InkWell 被 excludeSemantics 排掉了，讀屏的點擊要接在這一層（主審 r1 P2）。
@@ -284,7 +308,7 @@ class _IntentOption extends StatelessWidget {
               curve: AppMotion.easeOut,
               width: double.infinity,
               padding: featured
-                  ? const EdgeInsets.fromLTRB(16, 20, 12, 20)
+                  ? const EdgeInsets.fromLTRB(18, 20, 12, 20)
                   : const EdgeInsets.fromLTRB(16, 16, 12, 16),
               decoration: BoxDecoration(
                 color: selected
@@ -337,15 +361,29 @@ class _IntentOption extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          breakAtCommaWhenEnlarged(
-                            subtitle,
-                            textScale: textScale,
-                          ),
-                          style: AppTypography.bodySmall.copyWith(
-                            color: AppColors.onBackgroundSecondary
-                                .withValues(alpha: 0.82),
-                          ),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final style = AppTypography.bodySmall.copyWith(
+                              color: AppColors.onBackgroundSecondary
+                                  .withValues(alpha: 0.82),
+                            );
+                            final enlarged = breakAtCommaWhenEnlarged(
+                              subtitle,
+                              textScale: textScale,
+                            );
+                            return Text(
+                              enlarged != subtitle
+                                  ? enlarged
+                                  : breakAtCommaWhenOverflowing(
+                                      subtitle,
+                                      style: style,
+                                      maxWidth: constraints.maxWidth,
+                                      textScaler:
+                                          MediaQuery.textScalerOf(context),
+                                    ),
+                              style: style,
+                            );
+                          },
                         ),
                       ],
                     ),

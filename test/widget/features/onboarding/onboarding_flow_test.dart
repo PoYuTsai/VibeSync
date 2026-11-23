@@ -112,7 +112,7 @@ void main() {
               find.byKey(const ValueKey('onboarding-intent-practice-collage')),
             )
             .width,
-        56,
+        60,
       );
     });
 
