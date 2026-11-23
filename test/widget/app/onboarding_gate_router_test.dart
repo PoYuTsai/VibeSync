@@ -227,7 +227,8 @@ void main() {
       expect(find.text('login-screen'), findsOneWidget);
       final handoff = await OnboardingService.readPendingHandoff();
       expect(handoff?.intent, OnboardingIntent.opener);
-      expect(handoff?.route, '/opener');
+      // 2026-11-23 Eric：不管選哪一條，登入後都先去練習室抽卡。
+      expect(handoff?.route, '/practice-collection?guide=1');
     });
   });
 }

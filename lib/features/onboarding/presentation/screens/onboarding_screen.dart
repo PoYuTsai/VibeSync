@@ -29,8 +29,6 @@ import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../learning/domain/models/chat_quiz.dart';
-import '../../../partner/presentation/screens/add_partner_screen.dart'
-    show AddPartnerScreen;
 import '../../../user_profile/data/providers/user_profile_providers.dart';
 import '../../../user_profile/domain/entities/user_profile.dart';
 import '../../data/onboarding_quiz.dart';
@@ -65,12 +63,17 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const quizScrollHint = '往下看選項';
 
   /// 第 1 頁的路徑登入後要去哪。未登入時這串原樣存進暫存、登入後才 push。
+  ///
+  /// 2026-11-23 Eric：不管選哪一條，登入後都先帶去練習室抽卡練習。guide=1：圖鑑落地
+  /// 出 Sydney 引導泡泡；免費帳號第一次進來就發首抽（第 1 步，決策 C）。選了什麼
+  /// 照樣記進漏斗與暫存的 intent。
+  static const practiceGuideRoute = '/practice-collection?guide=1';
+
   static String? routeForIntent(OnboardingIntent intent) => switch (intent) {
-        // 建好對象卡直接到選截圖（第 10 步）。
-        OnboardingIntent.analyze => AddPartnerScreen.screenshotFlowLocation,
-        OnboardingIntent.opener => '/opener',
-        // guide=1：圖鑑落地出 Sydney 引導泡泡；免費帳號第一次進來就發首抽（第 1 步，決策 C）。
-        OnboardingIntent.practice => '/practice-collection?guide=1',
+        OnboardingIntent.analyze ||
+        OnboardingIntent.opener ||
+        OnboardingIntent.practice =>
+          practiceGuideRoute,
         // 4 頁版不再送 browse（2026-11-03 拿掉「先逛逛」）；值留給伺服器白名單與舊版 App。
         OnboardingIntent.browse => null,
       };

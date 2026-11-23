@@ -86,6 +86,36 @@ void main() {
       expect(dots, findsNWidgets(OnboardingScreen.pageCount));
     });
 
+    testWidgets('第 1 頁：「還沒有對象，想先練」排第一、卡片放大一點（2026-11-23 Eric）', (tester) async {
+      await pumpOnboardingApp(tester, catalog: _catalog);
+
+      expect(
+        [for (final option in OnboardingIntentPage.options) option.intent],
+        [
+          OnboardingIntent.practice,
+          OnboardingIntent.analyze,
+          OnboardingIntent.opener,
+        ],
+      );
+      final practice = tester
+          .getRect(find.byKey(const ValueKey('onboarding-intent-practice')));
+      final analyze = tester
+          .getRect(find.byKey(const ValueKey('onboarding-intent-analyze')));
+      final opener = tester
+          .getRect(find.byKey(const ValueKey('onboarding-intent-opener')));
+      expect(practice.bottom, lessThanOrEqualTo(analyze.top));
+      expect(analyze.bottom, lessThanOrEqualTo(opener.top));
+      expect(practice.height, greaterThan(analyze.height));
+      expect(
+        tester
+            .getSize(
+              find.byKey(const ValueKey('onboarding-intent-practice-collage')),
+            )
+            .width,
+        56,
+      );
+    });
+
     testWidgets('功能介紹 6 頁與獨立隱私頁都拿掉了', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
 
@@ -233,11 +263,12 @@ void main() {
     });
   });
 
-  group('三條路徑的目的地（已登入：直接種、直接帶過去）', () {
-    for (final (intent, landing) in [
-      (OnboardingIntent.analyze, 'partner-new-screen next=screenshot'),
-      (OnboardingIntent.opener, openerStubText),
-      (OnboardingIntent.practice, 'practice-collection-screen guide=1'),
+  group('三條路徑的目的地（已登入：直接種、直接帶過去；2026-11-23 起都先去練習室）', () {
+    const landing = 'practice-collection-screen guide=1';
+    for (final intent in [
+      OnboardingIntent.analyze,
+      OnboardingIntent.opener,
+      OnboardingIntent.practice,
     ]) {
       testWidgets('${intent.wire} → $landing，返回回到首頁', (tester) async {
         final app = await pumpOnboardingApp(tester,
@@ -258,17 +289,18 @@ void main() {
       });
     }
 
-    test('路徑對應表：browse（舊版 App 的先逛逛）沒有目的地', () {
-      expect(
-        OnboardingScreen.routeForIntent(OnboardingIntent.analyze),
-        '/partner/new?next=screenshot',
-      );
-      expect(
-          OnboardingScreen.routeForIntent(OnboardingIntent.opener), '/opener');
-      expect(
-        OnboardingScreen.routeForIntent(OnboardingIntent.practice),
-        '/practice-collection?guide=1',
-      );
+    test('路徑對應表：三條都先去練習室抽卡（2026-11-23 Eric），browse 沒有目的地', () {
+      for (final intent in [
+        OnboardingIntent.analyze,
+        OnboardingIntent.opener,
+        OnboardingIntent.practice,
+      ]) {
+        expect(
+          OnboardingScreen.routeForIntent(intent),
+          '/practice-collection?guide=1',
+          reason: intent.wire,
+        );
+      }
       expect(OnboardingScreen.routeForIntent(OnboardingIntent.browse), isNull);
     });
   });
@@ -296,7 +328,7 @@ void main() {
       final stored = await _storedHandoff();
       expect(stored['version'], OnboardingService.pendingHandoffVersion);
       expect(stored['intent'], 'analyze');
-      expect(stored['route'], '/partner/new?next=screenshot');
+      expect(stored['route'], '/practice-collection?guide=1');
       expect(stored['goals'], ['softInvite']);
       expect(stored['quizAnswered'], 5);
       expect(stored['quizCorrectCount'], 4);
@@ -341,7 +373,7 @@ void main() {
 
       final stored = await _storedHandoff();
       expect(stored['intent'], 'opener');
-      expect(stored['route'], '/opener');
+      expect(stored['route'], '/practice-collection?guide=1');
       expect(stored['quizAnswered'], 0);
       expect(stored['quizCorrectCount'], 0);
     });

@@ -24,7 +24,6 @@ import 'package:vibesync/features/onboarding/presentation/screens/onboarding_scr
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_questionnaire_page.dart';
-import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_visuals.dart';
 
 import '../helpers/chat_quiz_test_content.dart';
 import '../helpers/onboarding_test_harness.dart';
@@ -109,7 +108,7 @@ void main() {
   }
 
   for (final device in [iPhone14Frame, iPhoneSEFrame]) {
-    testWidgets('${device.name}：她回我了（答對、選目標、示範卡、看完整說明）', (tester) async {
+    testWidgets('${device.name}：她回我了（答對、選目標、登入後先去練習室、看完整說明）', (tester) async {
       final proof = await pumpProof(tester, device);
 
       expect(find.text(OnboardingIntentPage.title), findsOneWidget);
@@ -177,7 +176,8 @@ void main() {
 
       await tester.tap(find.text(OnboardingScreen.nextLabel));
       await proof.settle();
-      expect(find.text('登入後，丟一段對話截圖'), findsOneWidget);
+      // 2026-11-23 Eric：三條路徑登入後都先去練習室抽卡。
+      expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
       expect(find.text(OnboardingFinishPage.freeQuotaLine), findsOneWidget);
       expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
       expect(
@@ -188,9 +188,6 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
-      if (device == iPhone14Frame) {
-        expect(find.text(OnboardingDemoVerdict.demoLabel), findsOneWidget);
-      }
       await proof.capture('p4-analyze');
 
       if (device == iPhone14Frame) {
@@ -221,7 +218,7 @@ void main() {
       await proof.settle();
       await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
       await proof.settle();
-      expect(find.text('登入後，丟她的自介截圖'), findsOneWidget);
+      expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
       await proof.capture('p4-opener');
     });
   }
@@ -239,7 +236,7 @@ void main() {
 
     await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
     await proof.settle();
-    expect(find.text('登入後，丟一段對話截圖'), findsOneWidget);
+    expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
     await proof.capture('p4-analyze');
   });
 }

@@ -283,7 +283,7 @@ final router = GoRouter(
     ),
     GoRoute(
       path: '/practice-collection',
-      // guide=1 只由 onboarding 第 1 頁「還沒有對象，想先練」帶進來（登入後由暫存
+      // guide=1 只由 onboarding 帶進來（2026-11-23 起三條路徑都是；登入後由暫存
       // 交接 push）：落地出 Sydney 引導泡泡。其他入口不帶參數，行為不變。
       builder: (context, state) => PracticeCollectionScreen(
         showOnboardingGuide: state.uri.queryParameters['guide'] == '1',

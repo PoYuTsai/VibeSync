@@ -1,10 +1,10 @@
 // lib/features/onboarding/presentation/widgets/onboarding_finish_page.dart
 //
 // onboarding 轉換第 12 步第 4 頁：登入前把下一步講清楚——
-//   - 上方主視覺依路徑換（2026-11-03 改版，Bruce 2026-11-02 實作報告 A5、D3）：她回我了
-//     放示範判讀卡（放不下就改放 Sydney）、還沒有對象放百位女孩拼貼、剛配對放 Sydney
-//     比讚；
-//   - 依第 1 頁的路徑一句說明登入後先做什麼（置中）；
+//   - 2026-11-23 Eric：三條路徑登入後都先去練習室抽卡，所以主視覺一律放百位女孩拼貼、
+//     說明一律講「先抽一位練習夥伴」（之前她回我了放示範判讀卡、剛配對放 Sydney 比讚；
+//     OnboardingDemoVerdict 先留著，要換回來時用）；沒有路徑（不該發生）放 Sydney 比讚；
+//   - 一句說明登入後先做什麼（置中）；
 //   - 免費額度一列（小標＋內容兩行，D2；數字只用 AppConstants，跟伺服器
 //     _shared/quota.ts 同步）；
 //   - 第 3 頁有選目標才多一列：目標存進「關於我」，只有教練 1:1 會參考；
@@ -53,31 +53,33 @@ class OnboardingFinishPage extends StatelessWidget {
 
   static const privacyLinkLabel = '看完整說明';
 
-  /// 每條路徑登入後先做什麼：標題一句，小字補實際會看到的畫面。標題壓在 12 字
-  /// 內，375 寬的 iPhone 也排得進一行，不會第二行只剩一個字。
+  /// 登入後先做什麼：標題一句，小字補實際會看到的畫面。標題壓在 12 字內，375 寬的
+  /// iPhone 也排得進一行，不會第二行只剩一個字。2026-11-23 起三條路徑登入後都先去
+  /// 練習室（OnboardingScreen.routeForIntent），說法一樣。
   static ({String title, String? detail}) nextStepCopy(
     OnboardingIntent? intent,
   ) =>
       switch (intent) {
-        OnboardingIntent.analyze => (
-            title: '登入後，丟一段對話截圖',
-            detail: '先幫她建一張對象卡，建好就直接選截圖。',
-          ),
-        OnboardingIntent.opener => (
-            title: '登入後，丟她的自介截圖',
-            detail: '自介或照片都可以，幫你想幾句開場白。',
-          ),
-        OnboardingIntent.practice => (
-            title: '登入後，先抽一位練習夥伴',
-            // 登入前不知道方案：送的那一次只給免費帳號，付費方案用每天的免費翻牌
-            // （Bruce 2026-10-30 真機、Eric 選 A）。
-            detail: '免費帳號第一次進練習室會先送一次翻牌；付費方案用每天的免費翻牌。',
-          ),
+        OnboardingIntent.analyze ||
+        OnboardingIntent.opener ||
+        OnboardingIntent.practice =>
+          practiceCopy,
         OnboardingIntent.browse || null => (
             title: '登入後就能開始',
             detail: null,
           ),
       };
+
+  static const practiceCopy = (
+    title: '登入後，先抽一位練習夥伴',
+    // 登入前不知道方案：送的那一次只給免費帳號，付費方案用每天的免費翻牌
+    // （Bruce 2026-10-30 真機、Eric 選 A）。
+    detail: '免費帳號第一次進練習室會先送一次翻牌；付費方案用每天的免費翻牌。',
+  );
+
+  /// 這條路徑登入後去練習室（主視覺放百位女孩拼貼）。
+  static bool goesToPractice(OnboardingIntent? intent) =>
+      intent != null && intent != OnboardingIntent.browse;
 
   /// 主視覺以外的內容大約多高（標題、說明、資訊列、隱私一行、留白）。
   static const double contentReserve = 330;
@@ -90,21 +92,13 @@ class OnboardingFinishPage extends StatelessWidget {
     final copy = nextStepCopy(intent);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final enlarged = OnboardingStage.textEnlarged(context);
-        // 她回我了：放得下就放示範判讀卡，字級放大或空間不夠改放 Sydney。
-        final showDemo = intent == OnboardingIntent.analyze &&
-            !enlarged &&
-            constraints.maxHeight - contentReserve >=
-                OnboardingDemoVerdict.estimatedHeight;
-        final hero = showDemo
-            ? 0.0
-            : OnboardingStage.heroHeightOf(
-                context,
-                viewportHeight: constraints.maxHeight,
-                contentReserve: contentReserve,
-                max: heroMax,
-              );
-        final staged = showDemo || hero > 0;
+        final hero = OnboardingStage.heroHeightOf(
+          context,
+          viewportHeight: constraints.maxHeight,
+          contentReserve: contentReserve,
+          max: heroMax,
+        );
+        final staged = hero > 0;
         final align = staged ? TextAlign.center : TextAlign.start;
         return SingleChildScrollView(
           child: ConstrainedBox(
@@ -118,11 +112,8 @@ class OnboardingFinishPage extends StatelessWidget {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (showDemo) ...[
-                        const OnboardingDemoVerdict(),
-                        const SizedBox(height: 24),
-                      ] else if (hero > 0) ...[
-                        if (intent == OnboardingIntent.practice)
+                      if (hero > 0) ...[
+                        if (goesToPractice(intent))
                           Center(
                             child: OnboardingPracticeCollage(
                               key: const ValueKey(
