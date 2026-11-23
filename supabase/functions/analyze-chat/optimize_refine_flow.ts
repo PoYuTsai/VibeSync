@@ -443,6 +443,8 @@ export function validateOptimizeOutcome(args: {
         optimizedMessage: {
           ...optimizedMessage,
           optimized: guideV3Refine.messages.join("\n"),
+          // 理由欄不交給 App、也不落帳（見 withoutGuideV3Reason）。
+          reason: "",
         },
       },
     };
@@ -467,11 +469,18 @@ export function checkGuideV3RefineDelivery(args: {
   alreadyCheckedText?: string | null;
 }): OptimizeOutcomeValidation {
   const { alreadyCheckedText, ...rest } = args;
+  // 帳本裡的那一份可能是舊 Edge 或修正前寫的，理由欄沒過外洩檢查：兩條回傳都清掉。
   const optimized = (args.result.optimizedMessage as
     | Record<string, unknown>
     | undefined)?.optimized;
   if (alreadyCheckedText != null && optimized === alreadyCheckedText) {
-    return { kind: "ok", result: { ...args.result, guideV3CardChecked: true } };
+    return {
+      kind: "ok",
+      result: {
+        ...withoutGuideV3Reason(args.result),
+        guideV3CardChecked: true,
+      },
+    };
   }
   const outcome = validateOptimizeOutcome({
     ...rest,
@@ -481,7 +490,27 @@ export function checkGuideV3RefineDelivery(args: {
   if (outcome.kind === "response") return outcome;
   return {
     kind: "ok",
-    result: { ...outcome.result, guideV3CardChecked: true },
+    result: {
+      ...withoutGuideV3Reason(outcome.result),
+      guideV3CardChecked: true,
+    },
+  };
+}
+
+/// 任務卡的再調不把模型寫的「理由」交給 App，也不落帳（2026-11-23 Codex 主審 P2：外洩檢查只看
+/// 定稿後的字，理由欄沒查，任務卡規則原句可能從這裡流出；App 的任務卡也沒用到理由）。一般微調與
+/// 草稿潤飾照舊帶理由。
+function withoutGuideV3Reason(
+  result: Record<string, unknown>,
+): Record<string, unknown> {
+  const optimizedMessage = result.optimizedMessage;
+  if (!optimizedMessage || typeof optimizedMessage !== "object") return result;
+  return {
+    ...result,
+    optimizedMessage: {
+      ...(optimizedMessage as Record<string, unknown>),
+      reason: "",
+    },
   };
 }
 

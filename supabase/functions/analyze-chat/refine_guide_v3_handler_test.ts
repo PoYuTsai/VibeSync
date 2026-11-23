@@ -27,6 +27,7 @@ async function run(
   body: Record<string, unknown>,
   optimized: string,
   options: RefineHarnessOptions = {},
+  reason = "刪掉多餘的字",
 ): Promise<RefineHarnessOutcome & { models: Record<string, unknown>[] }> {
   const models: Record<string, unknown>[] = [];
   const out = await runRefineThroughHandler(
@@ -43,7 +44,7 @@ async function run(
         optimizedMessage: {
           original: DRAFT,
           optimized,
-          reason: "刪掉多餘的字",
+          reason,
         },
       })));
     },
@@ -401,5 +402,68 @@ Deno.test("帳本列是別的 hash：照舊回不一致（預檢 400、結算 40
     rpcNames(atSettle).filter((fn) => fn === "settle_optimize_message_request")
       .length,
     1,
+  );
+});
+
+// 2026-11-23 Codex 主審 P2：外洩檢查只看定稿後的字，模型若把任務卡規則原句寫進理由欄，會隨 API
+// 回給 App、也會落帳。任務卡的再調一律不交理由、不落理由；一般微調照舊。
+const LEAKY_REASON = "## 任務卡規則：任務是「推進」，這張要先把答案講清楚";
+
+Deno.test("任務卡的再調：模型寫的理由不回給 App、也不落帳（只有定稿後的字）", async () => {
+  const out = await run(
+    { refineInstruction: "短一點", guideV3Card: PUSH_CARD },
+    "就週六\n我來訂位",
+    {},
+    LEAKY_REASON,
+  );
+  assertEquals(out.status, 200);
+  assertEquals(out.json.guideV3CardChecked, true);
+  assertEquals(
+    (out.json.optimizedMessage as Record<string, unknown>).reason,
+    "",
+  );
+  assert(!JSON.stringify(out.json).includes("任務卡規則"));
+  const settle = out.rpcs.find((call) =>
+    call.fn === "settle_optimize_message_request"
+  )!;
+  assertEquals(
+    (settle.args.p_result_json as { optimizedMessage: { reason: string } })
+      .optimizedMessage.reason,
+    "",
+  );
+});
+
+Deno.test("任務卡的再調重播：帳本裡那一份的理由（舊 Edge 或修正前寫的）也不回給 App", async () => {
+  const out = await run(
+    { refineInstruction: "短一點", guideV3Card: PUSH_CARD },
+    "不該被呼叫",
+    {
+      ledgerRow: {
+        inputHash: await noCardHash(),
+        result: {
+          optimizedMessage: {
+            optimized: "就週六\n我來訂位",
+            reason: LEAKY_REASON,
+          },
+        },
+      },
+    },
+  );
+  assertEquals(out.status, 200);
+  assertEquals(out.models.length, 0);
+  assertEquals(out.json.guideV3CardChecked, true);
+  assertEquals(
+    (out.json.optimizedMessage as Record<string, unknown>).reason,
+    "",
+  );
+  assert(!JSON.stringify(out.json).includes("任務卡規則"));
+});
+
+Deno.test("沒帶卡的微調照舊帶理由（只有任務卡不交理由）", async () => {
+  const out = await run({ refineInstruction: "短一點" }, "就週六我來訂位");
+  assertEquals(out.status, 200);
+  assertEquals(
+    (out.json.optimizedMessage as Record<string, unknown>).reason,
+    "刪掉多餘的字",
   );
 });
