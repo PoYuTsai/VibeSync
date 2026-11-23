@@ -4881,8 +4881,8 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
                               onCopy: _copyGuideV3Card,
                               onEdit: _editGuideV3Card,
                               // 再調只給最終結果（串流中、分析紀錄都不給），而且要
-                              // kGuideV3CardRefineEnabled 打開（Eric 2026-10-18 停損，
-                              // 今天先隱藏入口）。
+                              // kGuideV3CardRefineEnabled 打開（2026-10-18 先隱藏，
+                              // 2026-11-23 Bruce 最終裁決加回來）。
                               refinedMessagesFor: _guideV3RefinedFor,
                               onRefine:
                                   kGuideV3CardRefineEnabled && _v3Result != null

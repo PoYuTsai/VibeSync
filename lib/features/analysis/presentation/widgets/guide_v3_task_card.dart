@@ -28,8 +28,9 @@ const guideV3RefinedLabel = '已再調過';
 
 /// 結果頁的任務卡要不要給「再調一下」入口（只管畫面給不給 onRefine；伺服器、v2 回覆的
 /// 再調一下與草稿潤飾都不受影響）。
-/// Eric 2026-10-18 停損：主審第 3 輪 APPROVED_WITH_RISK，今天先隱藏入口，明天再決定。
-const bool kGuideV3CardRefineEnabled = false;
+/// 2026-10-18 Eric 停損先隱藏（主審第 3 輪 APPROVED_WITH_RISK）；2026-11-23 Bruce 最終裁決
+/// 加回來（Eric 請他裁決），接受 10/18 主審留下的四條已知限制。
+const bool kGuideV3CardRefineEnabled = true;
 
 Color guideV3TaskColor(GuideV3Task task) => switch (task) {
       GuideV3Task.accept => AppColors.info,

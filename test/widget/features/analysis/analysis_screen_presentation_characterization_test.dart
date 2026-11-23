@@ -1113,31 +1113,32 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('再調一下：入口開關關著時，最終結果的每張卡都沒有入口（卡照樣能複製）', (tester) async {
-      // 入口由 guide_v3_task_card.dart 的 kGuideV3CardRefineEnabled 控制（Eric 2026-10-18
-      // 停損：主審第 3 輪 APPROVED_WITH_RISK，今天先隱藏入口）。打開開關時，這裡改回斷言
-      // 每張送到的卡都有 guide-v3-card-N-refine、鎖住的卡沒有。
+    testWidgets('再調一下：最終結果每張送到的卡都有入口（卡照樣能複製）', (tester) async {
+      // 入口由 guide_v3_task_card.dart 的 kGuideV3CardRefineEnabled 控制：2026-10-18 Eric
+      // 停損先隱藏，2026-11-23 Bruce 最終裁決加回來。
+      expect(kGuideV3CardRefineEnabled, isTrue);
       await _pumpScreen(tester, seed: doneSeed(finalResult()));
       await dismissEditCoachMark(tester);
       await tester.ensureVisible(
-        find.byKey(const ValueKey('guide-v3-card-2-copy')),
+        find.byKey(const ValueKey('guide-v3-card-2-refine')),
       );
       expect(
           find.byKey(const ValueKey('guide-v3-card-1-copy')), findsOneWidget);
-      for (final slot in [1, 2, 3]) {
+      for (final slot in [1, 2]) {
         expect(
           find.byKey(ValueKey('guide-v3-card-$slot-refine')),
-          findsNothing,
+          findsOneWidget,
         );
       }
+      // 只送到兩張，沒有第三張的入口。
+      expect(
+          find.byKey(const ValueKey('guide-v3-card-3-refine')), findsNothing);
     });
 
-    testWidgets('再調一下入口先隱藏：v3 最終結果整頁沒有「再調一下」，草稿潤飾入口照舊', (tester) async {
-      // 開關見 guide_v3_task_card.dart 的 kGuideV3CardRefineEnabled（Eric 2026-10-18 停損）。
-      expect(kGuideV3CardRefineEnabled, isFalse);
+    testWidgets('再調一下入口打開：v3 最終結果有「再調一下」，草稿潤飾入口照舊', (tester) async {
       await _pumpScreen(tester, seed: doneSeed(finalResult()));
       await dismissEditCoachMark(tester);
-      expect(find.text('再調一下'), findsNothing);
+      expect(find.text('再調一下'), findsWidgets);
       expect(find.byKey(const ValueKey('draft-polish-entry')), findsOneWidget);
     });
 
