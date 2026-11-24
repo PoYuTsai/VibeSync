@@ -116,6 +116,7 @@ import {
   TENSION_STYLE_WRITER_SENTINELS,
   TWO_STAGE_READ_LEAK_SENTINELS,
   TWO_STAGE_WRITER_SENTINELS,
+  WRITER_SCOPED_WRITER_SENTINELS,
   WRITER_TIDY_EXPLAIN_SENTINELS,
   WRITER_TIDY_WRITER_SENTINELS,
   WRITER_TRIM_VENUE_CLOSE_SENTINELS,
@@ -313,6 +314,11 @@ export interface GuideV3StreamDeps {
   /// 讀局面標到 B22、B44 才帶「## 稱讚」那一段與短版的誇法；說明步驟看到的條目寫法跟寫卡一致；卡片與說明各多比新句子的哨兵。
   /// 讀局面、排卡與 trace 不變（計畫的 praise 沒標到時不帶）。沒給或 false：一字不變。
   writerTidy?: boolean;
+  /// 只帶這一輪用得到的段落（開關 ANALYZE_GUIDE_V3_WRITER_SCOPED，handler 把關；Bruce 2026-11-24 修改規格第 2 版字 7、字 8）：
+  /// 只在 twoStage 開時有作用。寫卡系統提示詞 A5 的任務定義與「她丟來的球」搬到使用者訊息、放在卡片規格前面，只列這一輪排到的
+  /// 任務與讀局面判的那一種球；系統提示詞多一句指引，卡片多比那一句與新標題的哨兵。讀局面、排卡、說明步驟與 trace 不變。
+  /// 沒給或 false：一字不變。
+  writerScoped?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -478,6 +484,8 @@ class GuideV3Flow {
   private awkwardFixOn = false;
   /// 寫卡除雷開著（兩段式也開）：寫卡與說明看到的字換新的，卡片與說明多比新句子的哨兵。
   private writerTidyOn = false;
+  /// 只帶這一輪用得到的段落開著（兩段式也開）：寫卡的任務定義與球的接法改放使用者訊息，卡片多比新加那兩處的哨兵。
+  private writerScopedOn = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
   /// WRITER_TRIM_VENUE_CLOSE_TASK），卡片多比那一句的哨兵（說明看不到寫卡的規格，不比）。
   private writerTrimVenueClose = false;
@@ -641,6 +649,8 @@ class GuideV3Flow {
       this.awkwardFixOn = twoStage && this.deps.awkwardFix === true;
       // 寫卡除雷（Bruce 2026-11-24 字 1–6、9）：寫卡與說明看到的字換新的，稱讚那一段標到 B22、B44 才帶。沒開照舊。
       this.writerTidyOn = twoStage && this.deps.writerTidy === true;
+      // 只帶這一輪用得到的段落（Bruce 2026-11-24 字 7、字 8）：只動寫卡兩份提示詞裡那兩段放在哪。沒開照舊。
+      this.writerScopedOn = twoStage && this.deps.writerScoped === true;
       const plan = vetPlanText(
         planTurn(
           turns,
@@ -1266,10 +1276,11 @@ class GuideV3Flow {
           spec,
           sourceText,
           // 短版稱讚、帶張力改寫法開時：規格裡短版那段、帶張力的新寫法抄進卡片也拿掉；甜話短回排到時，規格裡短回的
-          // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣；寫卡除雷開時，新換的那幾句也一樣。都沒開照舊。
+          // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣；寫卡除雷開時，新換的那幾句也一樣；只帶這一輪用得到的段落
+          // 開時，新加的那一句指引與標題也一樣。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
             this.writerTrimVenueClose || this.directionsPlanned ||
-            this.awkwardFixOn || this.writerTidyOn
+            this.awkwardFixOn || this.writerTidyOn || this.writerScopedOn
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
@@ -1287,6 +1298,7 @@ class GuideV3Flow {
                 ? AWKWARD_FIX_DIRECTION_SENTINELS
                 : []),
               ...(this.writerTidyOn ? WRITER_TIDY_WRITER_SENTINELS : []),
+              ...(this.writerScopedOn ? WRITER_SCOPED_WRITER_SENTINELS : []),
             ]
             : TWO_STAGE_WRITER_SENTINELS,
         )
@@ -1400,6 +1412,7 @@ class GuideV3Flow {
             writerTrim: this.writerTrimOn,
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
+            ...(this.writerScopedOn ? { writerScoped: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage
@@ -1412,6 +1425,15 @@ class GuideV3Flow {
               : {}),
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
+            // 那一段的字從寫卡看到的 A5 取：給跟系統提示詞同一組開關。
+            ...(this.writerScopedOn
+              ? {
+                writerScoped: {
+                  tensionStyle: this.tensionStyleOn,
+                  writerTrim: this.writerTrimOn,
+                },
+              }
+              : {}),
           })
           : writeUserPrompt(userArgs),
         deadlineAtMs,

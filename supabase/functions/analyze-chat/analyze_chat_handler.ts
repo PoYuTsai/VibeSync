@@ -103,6 +103,7 @@ import {
   shouldUseGuideV3TensionStyle,
   shouldUseGuideV3TwoStage,
   shouldUseGuideV3TypingStyle,
+  shouldUseGuideV3WriterScoped,
   shouldUseGuideV3WriterTidy,
   shouldUseGuideV3WriterTrim,
 } from "./guide_v3/routing.ts";
@@ -1972,6 +1973,13 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 例句拿掉，說明步驟的條目寫法跟寫卡一致。沒開就一字不變。
         writerTidy: twoStage && shouldUseGuideV3WriterTidy({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_TIDY")),
+          accountIsTest,
+        }),
+        // 只帶這一輪用得到的段落（開關 ANALYZE_GUIDE_V3_WRITER_SCOPED，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格
+        // 第 2 版字 7、字 8）：只在兩段式開時有作用；寫卡系統提示詞的任務定義與球的接法搬到使用者訊息，只列這一輪用得到的。
+        // 沒開就一字不變。
+        writerScoped: twoStage && shouldUseGuideV3WriterScoped({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_SCOPED")),
           accountIsTest,
         }),
         ...createGuideV3ModelCalls({

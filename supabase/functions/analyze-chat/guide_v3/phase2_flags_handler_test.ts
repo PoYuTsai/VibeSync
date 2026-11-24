@@ -20,6 +20,10 @@ import {
   AWKWARD_FIX_ENTRY_SENTINELS,
   AWKWARD_FIX_ENTRY_WRITING,
   PRAISE_TEXT,
+  WRITER_SCOPED_BALL_TITLE,
+  WRITER_SCOPED_POINTER,
+  WRITER_SCOPED_SECTION_TITLE,
+  WRITER_SCOPED_WRITER_SENTINELS,
   WRITER_TIDY_ENTRY_WRITING,
   WRITER_TIDY_EXPLAIN_SENTINELS,
   WRITER_TIDY_LIGHT_PRAISE_TEXT,
@@ -125,6 +129,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_ASK_BUDGET: undefined,
   ANALYZE_GUIDE_V3_NO_AUTO_SEED: undefined,
   ANALYZE_GUIDE_V3_WRITER_TIDY: undefined,
+  ANALYZE_GUIDE_V3_WRITER_SCOPED: undefined,
 };
 
 function analyze(args: {
@@ -553,4 +558,138 @@ Deno.test("從正式入口：寫卡除雷開：說明照抄條目的新寫法就
     ...selfie,
   });
   assertEquals(traceOf(tidyOnly).twoStage.explain.removed, []);
+});
+
+// ── 字 7、字 8：只帶這一輪用得到的段落（ANALYZE_GUIDE_V3_WRITER_SCOPED）──────────
+
+const SCOPED_ON = { ANALYZE_GUIDE_V3_WRITER_SCOPED: "on" };
+/// 使用者訊息裡那一段（標題到下一個「## 」之前）。
+const scopedSection = (out: V3HarnessOutcome) => {
+  const user = userText(bodyOf(out, "write")!);
+  const at = user.indexOf(WRITER_SCOPED_SECTION_TITLE);
+  return at === -1 ? null : user.slice(at, user.indexOf("\n\n## ", at));
+};
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_WRITER_SCOPED=on：讀局面與說明的請求一字不差；寫卡系統提示詞少了任務定義與「她丟來的球」、多一句指引；使用者訊息多一段，只列這一輪排到的接住、帶張力與她這種球的接法，卡片規格不變", async () => {
+  const on = await analyze({ env: SCOPED_ON });
+  const off = await analyze({ env: {} });
+  assertEquals(on.status, 200);
+  assertEquals(on.events.some((e) => e.type === "analysis.error"), false);
+  assert(sameBody(on, off, "read"));
+  assert(sameBody(on, off, "explain"));
+  const onSystem = systemOf(bodyOf(on, "write")!);
+  const offSystem = systemOf(bodyOf(off, "write")!);
+  assert(offSystem.includes(`**${WRITER_SCOPED_BALL_TITLE}**`));
+  assert(offSystem.includes("- **推進**：照程式給的動作寫。"));
+  assertEquals(onSystem.includes(WRITER_SCOPED_BALL_TITLE), false);
+  assert(onSystem.includes(`**任務**\n\n${WRITER_SCOPED_POINTER}\n\n`));
+  for (const gone of ["- **接住**：", "- **推進**：", "手法輪流用", "種子："]) {
+    assertEquals(onSystem.includes(gone), false, gone);
+  }
+  assert([...offSystem].length - [...onSystem].length > 1000);
+  // 這一輪排了接住、帶張力（沒有推進、共鳴、收），她在分享生活、傳了三則。
+  assertEquals(scopedSection(off), null);
+  const section = scopedSection(on)!.split("\n");
+  assertEquals(
+    section.filter((l) => !l.startsWith("  - ")).map((l) =>
+      l.match(/^- (?:\*\*)?([^*：（]+)/)?.[1] ?? l
+    ),
+    [
+      WRITER_SCOPED_SECTION_TITLE,
+      "接住",
+      "帶張力",
+      "生活、事情",
+      "一輪連發多句",
+    ],
+  );
+  assert(section.some((l) => l.startsWith("  - 手法輪流用：")));
+  // 每一行都是沒開時系統提示詞裡原本就有的字。
+  for (const line of section.slice(1)) assert(offSystem.includes(line), line);
+  // 其他字不變：拿掉那一段就等於沒開。
+  const onUser = userText(bodyOf(on, "write")!);
+  assertEquals(
+    onUser.replace(`${scopedSection(on)}\n\n`, ""),
+    userText(bodyOf(off, "write")!),
+  );
+  assertEquals(specLines(on), specLines(off));
+  const cards = (out: V3HarnessOutcome) =>
+    out.events.filter((e) => e.type === "analysis.card").length;
+  assertEquals(cards(on), cards(off));
+});
+
+Deno.test("從正式入口：只帶這一輪用得到的段落沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_WRITER_SCOPED");
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_WRITER_SCOPED: "test" },
+    email: TEST_EMAILS[0],
+  });
+  assertEquals(testAccount.status, 200);
+  assert(scopedSection(testAccount) !== null);
+});
+
+Deno.test("從正式入口：只帶這一輪用得到的段落開、她心情差（只排共鳴）：寫卡的兩份提示詞裡都看不到帶張力的手法清單與推進的寫法", async () => {
+  const messages = [
+    { isFromMe: true, content: "今天還順利嗎" },
+    { isFromMe: false, content: "超不順 客戶臨時改需求 整個下午白做" },
+  ];
+  const read = {
+    ...READ,
+    herMove: "情緒",
+    herMoodBad: true,
+    worthyBallCount: 1,
+    matchedEntries: ["B01"],
+    readForUser: "她今天工作很不順，心情不好。",
+    worthyLines: [{ line: 1, label: "白做", kind: "情感" }],
+  };
+  const off = await analyze({ env: {}, messages, read });
+  const on = await analyze({ env: SCOPED_ON, messages, read });
+  assertEquals(on.status, 200);
+  const offWrite = bodyOf(off, "write")!;
+  const onWrite = bodyOf(on, "write")!;
+  // 沒開：只排共鳴，系統提示詞照樣帶帶張力與推進的整段。
+  assert(systemOf(offWrite).includes("手法輪流用"));
+  assert(systemOf(offWrite).includes("  - 種子："));
+  const whole = `${systemOf(onWrite)}\n${userText(onWrite)}`;
+  for (
+    const gone of ["手法輪流用", "  - 種子：", "- **帶張力**：", "- **推進**："]
+  ) {
+    assertEquals(whole.includes(gone), false, gone);
+  }
+  const section = scopedSection(on)!.split("\n");
+  assertEquals(section.length, 2);
+  assert(section[1].startsWith("- **共鳴**："));
+  assertEquals(specLines(on), specLines(off));
+});
+
+Deno.test("從正式入口：只帶這一輪用得到的段落開：卡片照抄新加的指引或標題就拿掉那張（沒開不比）", async () => {
+  for (const sentinel of WRITER_SCOPED_WRITER_SENTINELS) {
+    const leaky = (card: number) => card === 3 ? `好啊 ${sentinel}` : undefined;
+    assertEquals(
+      traceOf(await analyze({ env: SCOPED_ON, cardText: leaky })).removed.map((
+        r,
+      ) => [r.slot, r.reason]),
+      [[3, "prompt_leak"]],
+      sentinel,
+    );
+    assertEquals(
+      traceOf(await analyze({ env: {}, cardText: leaky })).removed,
+      [],
+      sentinel,
+    );
+  }
+});
+
+Deno.test("從正式入口：寫卡除雷與只帶這一輪用得到的段落一起開：那一段的接住是除雷後的寫法，系統提示詞兩種改法都在", async () => {
+  const on = await analyze({ env: { ...TIDY_ON, ...SCOPED_ON } });
+  assertEquals(on.status, 200);
+  const system = systemOf(bodyOf(on, "write")!);
+  assert(system.includes("**寫卡時留意**"));
+  assert(system.includes(WRITER_SCOPED_POINTER));
+  const section = scopedSection(on)!;
+  assert(
+    section.includes(
+      "- **接住**：先接受她給的話題和設定。接住就夠，有真的反應再加，不硬加。",
+    ),
+  );
+  assertEquals(section.includes("再往上加他的反應或看法"), false);
 });

@@ -179,6 +179,19 @@ export function shouldUseGuideV3WriterTidy(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 只帶這一輪用得到的段落（Bruce 2026-11-24 修改規格第 2 版「字 7、字 8」，docs/plans/2026-11-24-reply-card-phase2-spec.md 第 4 節）：
+/// 開關 ANALYZE_GUIDE_V3_WRITER_SCOPED，off／test／on，只在兩段式開時有作用（入口把關）。寫卡的系統提示詞 A5 原本每一輪都帶
+/// 五種任務的定義與六種球的接法；開了之後這兩段搬到使用者訊息、放在卡片規格前面，只列這一輪排到的任務與讀局面判的那一種球
+///（two_stage_prompts.ts writerScopedA5、writerScopedSection），所以帶張力的手法清單只在有排帶張力的那一輪出現。字照寫卡當下
+/// 看到的那一份，一個都不另外改；系統提示詞只多一句指到使用者訊息。曖昧、他的事怎麼寫、口吻、寫卡時留意照舊在系統提示詞。
+/// 讀局面、排卡與說明步驟都不變。跟寫卡除雷各自獨立。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterScoped(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回
