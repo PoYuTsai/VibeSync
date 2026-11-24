@@ -496,6 +496,18 @@ export function praiseStyle(
   return lightShort ? "light_short" : "light";
 }
 
+/// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 修改規格第 2 版字 6）：「## 稱讚」那一段原本每一次分析都帶，
+/// 她沒傳自拍、沒討稱讚時也在寫卡眼前。開了之後讀局面標到這兩條才帶：B22（她傳自拍或照片）、B44（她討他的看法）。
+export const PRAISE_ENTRY_IDS: readonly string[] = ["B22", "B44"];
+
+/// 這一輪要不要帶稱讚那一段（寫卡除雷開時才用這個判斷；短版的誇法跟著同一個條件）。
+export function praiseWanted(
+  tags: Pick<ReadTags, "matchedEntries">,
+): boolean {
+  const matched = matchedSet(tags);
+  return PRAISE_ENTRY_IDS.some((id) => matched.has(id));
+}
+
 /// 輕輕誇的短版每幾次分析用一次（Bruce「偶爾用」；我們的預設）。
 export const LIGHT_SHORT_EVERY = 4;
 

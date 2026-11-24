@@ -11,6 +11,7 @@ import {
   DIRECTION_TEXT,
   DIRECTION_TEXT_ANSWER_FIRST,
   DIRECTIONS_CARDS_NOTE,
+  WRITER_TIDY_TWO_PEOPLE_TEXT,
 } from "./card_directions.ts";
 import { GUIDE_V3_ENTRIES, type GuideV3Entry } from "./entries.ts";
 import { GUIDE_V3_SECTIONS, type GuideV3SectionId } from "./guide_text.ts";
@@ -302,12 +303,14 @@ export const WRITER_TRIM_VENUE_CLOSE_SENTINELS: readonly string[] = [
 export function twoStageWriterSections(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
   /// 帶張力改寫法開時，A5 在兩段式的改法之上再改帶張力那幾行（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，再拿掉
-  /// 「讓她也投入」那一句（WRITER_TRIM_A5_EDITS）；去尷尬開時，最後再改帶張力、具體邀約與問句那三行（AWKWARD_FIX_A5_EDITS）。
+  /// 「讓她也投入」那一句（WRITER_TRIM_A5_EDITS）；去尷尬開時，再改帶張力、具體邀約與問句那三行（AWKWARD_FIX_A5_EDITS）；
+  /// 寫卡除雷開時，最後再改接住、標題、一則一個重點、講他自己時、讓她也投入那五行（WRITER_TIDY_A5_EDITS）。
   /// 都沒開跟今天一字不差。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
     readonly awkwardFix?: boolean;
+    readonly writerTidy?: boolean;
   } = {},
 ): { readonly A5: string; readonly A6: string } {
   const a5 = applyLineEdits(sections.A5, TWO_STAGE_A5_EDITS);
@@ -317,10 +320,13 @@ export function twoStageWriterSections(
   const trimmed = options.writerTrim
     ? applyLineEdits(tensioned, WRITER_TRIM_A5_EDITS)
     : tensioned;
+  const fixed = options.awkwardFix
+    ? applyLineEdits(trimmed, AWKWARD_FIX_A5_EDITS)
+    : trimmed;
   return {
-    A5: options.awkwardFix
-      ? applyLineEdits(trimmed, AWKWARD_FIX_A5_EDITS)
-      : trimmed,
+    A5: options.writerTidy
+      ? applyLineEdits(fixed, WRITER_TIDY_A5_EDITS)
+      : fixed,
     A6: renumber(applyLineEdits(sections.A6, TWO_STAGE_A6_EDITS)),
   };
 }
@@ -421,6 +427,153 @@ export function writeNaturalRules(
     : WRITE_NATURAL_RULES;
 }
 
+// ── 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 修改規格第 2 版「字 1–6、9」）──────────────────────────
+// 規格 docs/plans/2026-11-24-reply-card-phase2-spec.md 第 4 節。只改寫卡看到的那一份，說明書原文（guide_text.ts、entries.ts）不動：
+// - 字 1 一張卡幾則：輸出格式的範例只列一則、「1–3 則」改成「通常 1 則」；A5「一則一個重點」那一行不再說可以拆成 2–3 則
+//   （Bruce 11/13「不限則數。一件事盡量只回一則；她一段話裡可能講了不同的事，那就分開回」）。
+// - 字 2 接住：不再寫「再往上加他的反應或看法」（Bruce 11/13）。
+// - 字 3：「每張卡都要做到」的標題換成「寫卡時留意」；「讓她也投入」改成話題吻合才丟、不是每張都要（Bruce 11/13）。
+// - 字 4 兩個人的畫面：A5 那一句與走向的「接下來」都換成 Bruce 11/13 的寫法（她的話裡本來就有才連到「我們」，不憑空造場景）。
+// - 字 5 B44：換成 Bruce 11/13 的寫法（PR #121 issuecomment-6840742555、6846276140），原本的例句沒有了。
+// - 字 6 稱讚：讀局面標到 B22、B44 才帶「## 稱讚」那一段與短版的誇法（plan.ts）；輕輕誇那一句的例句拿掉（Bruce 2026-11-24
+//   「例句不留」）。
+// - 字 9：說明步驟看到的條目寫法跟寫卡一致（去尷尬的 B04、這裡的 B44；explain.ts）。
+// 讀局面與排卡不變（稱讚那一段帶不帶除外）。沒開跟今天一字不差。
+
+/// 字 2：A5「接住」那一行裡換掉的半句（照抄說明書原文；原文改了 replaceOnce 就丟錯，測試會先失敗）。
+export const WRITER_TIDY_ACCEPT_FROM = "，再往上加他的反應或看法。";
+export const WRITER_TIDY_ACCEPT_TO = "。接住就夠，有真的反應再加，不硬加。";
+
+/// 字 1：A5「一則一個重點」那一行裡換掉的那一句。
+export const WRITER_TIDY_SPLIT_FROM =
+  "每張卡可以只有一則，也可以拆成 2–3 則短訊息，每則講一件事，總量還是跟她相當。";
+export const WRITER_TIDY_SPLIT_TO =
+  "一件事盡量只回一則；她一段話裡講了不同的事，才分開回，總量還是跟她相當。";
+
+/// 字 3：「每張卡都要做到」的新標題（我們擬的；Bruce 11/13 只說這個標題要改）。
+export const WRITER_TIDY_EVERY_CARD_TITLE = "**寫卡時留意**";
+
+/// 字 3：「讓她也投入」那一行裡換掉的半句。
+export const WRITER_TIDY_ENGAGE_FROM = "丟一個她會想回應的小觀點或小挑戰；";
+export const WRITER_TIDY_ENGAGE_TO =
+  "跟當下話題自然吻合時，才丟一個她會想回應的小觀點或小挑戰，不是每張都要；";
+
+/// 字 4：「講他自己時」那一行裡換掉的那一句（走向「兩個人」的接下來另見 card_directions.ts WRITER_TIDY_TWO_PEOPLE_TEXT）。
+export const WRITER_TIDY_SCENE_FROM = "聊開後可以把兩人放進同一個好笑的場景。";
+export const WRITER_TIDY_SCENE_TO =
+  "她的話裡本來就有可以一起做的事，才輕輕連到「我們」，一句帶過，不憑空造場景。";
+
+/// 寫卡除雷開時，A5 在其他開關的改法之後再改這五行。
+export const WRITER_TIDY_A5_EDITS: readonly LineEdit[] = [
+  {
+    startsWith: "- **接住**：",
+    edit: (l) => replaceOnce(l, WRITER_TIDY_ACCEPT_FROM, WRITER_TIDY_ACCEPT_TO),
+  },
+  {
+    startsWith: "**每張卡都要做到**",
+    edit: () => WRITER_TIDY_EVERY_CARD_TITLE,
+  },
+  {
+    startsWith: "- 一則一個重點",
+    edit: (l) => replaceOnce(l, WRITER_TIDY_SPLIT_FROM, WRITER_TIDY_SPLIT_TO),
+  },
+  {
+    startsWith: "- 講他自己時",
+    edit: (l) => replaceOnce(l, WRITER_TIDY_SCENE_FROM, WRITER_TIDY_SCENE_TO),
+  },
+  {
+    startsWith: "- 讓她也投入：",
+    edit: (l) => replaceOnce(l, WRITER_TIDY_ENGAGE_FROM, WRITER_TIDY_ENGAGE_TO),
+  },
+];
+
+/// 字 1：輸出格式改兩行——範例只列一則、則數的說明換新的。
+export const WRITER_TIDY_OUTPUT_FORMAT_EDITS: readonly LineEdit[] = [
+  {
+    startsWith: '{"card": <卡片編號>',
+    edit: (l) =>
+      replaceOnce(l, '["<第 1 則>", "<第 2 則，可省略>"]', '["<訊息>"]'),
+  },
+  {
+    startsWith: "- messages 1–3 則；",
+    edit: (l) =>
+      replaceOnce(
+        l,
+        "messages 1–3 則；",
+        "messages 通常 1 則；她講了不同的事、要分開回時才 2–3 則。",
+      ),
+  },
+];
+
+/// 寫卡看到的輸出格式：寫卡除雷開時換掉上面兩行，沒開就是 WRITE_OUTPUT_FORMAT 原文。
+export function writeOutputFormat(
+  options: { readonly writerTidy?: boolean } = {},
+): string {
+  return options.writerTidy
+    ? applyLineEdits(WRITE_OUTPUT_FORMAT, WRITER_TIDY_OUTPUT_FORMAT_EDITS)
+    : WRITE_OUTPUT_FORMAT;
+}
+
+/// 字 5：寫卡除雷開時 B44 的寫法（Bruce 11/13 原文兩句；「不說『我很欣賞』」是一句不要說，不是給他照著講的例句）。觸發不改。
+export const WRITER_TIDY_ENTRY_WRITING: Readonly<Record<string, string>> = {
+  B44:
+    "她問有沒有加分，多半是開玩笑或撒嬌，順著玩就好；不給評分理由，不說「我很欣賞」。她問「你覺得我是怎樣的人」時，照實講一個印象，不列優缺點、不評分",
+};
+
+/// 寫卡看到的條目寫法：寫卡除雷開時 B44 換新的；去尷尬開時 B04 換新的；其他照兩段式。都沒開跟今天一樣。
+export function writerEntryWriting(
+  options: { readonly awkwardFix?: boolean; readonly writerTidy?: boolean } =
+    {},
+): (entry: GuideV3Entry) => string {
+  return (entry) =>
+    (options.writerTidy ? WRITER_TIDY_ENTRY_WRITING[entry.id] : undefined) ??
+      (options.awkwardFix
+        ? awkwardFixEntryWriting(entry)
+        : twoStageEntryWriting(entry));
+}
+
+/// 字 9：說明步驟看到的條目寫法。寫卡除雷開時跟寫卡用同一份改過的寫法（B44；去尷尬也開時還有 B04），卡片照新寫法寫、說明手上
+/// 就不會還是舊的道理（例如卡片回誇了她，說明卻讀到「不急著回誇」）。其他條目照說明書原文（說明步驟的 A6 也是原文的名稱）。
+/// 沒開跟今天一樣：全部照說明書原文。
+export function explainEntryWriting(
+  options: { readonly awkwardFix?: boolean; readonly writerTidy?: boolean } =
+    {},
+): (entry: GuideV3Entry) => string {
+  return (entry) =>
+    (options.writerTidy
+      ? WRITER_TIDY_ENTRY_WRITING[entry.id] ??
+        (options.awkwardFix ? AWKWARD_FIX_ENTRY_WRITING[entry.id] : undefined)
+      : undefined) ?? entry.writing;
+}
+
+/// 寫卡除雷開時卡片多比的外洩哨兵：上面每一處新加的字各一個只有提示詞才會寫的長片段（帶「她」「他」或規格語境，給她的訊息
+/// 不會這樣寫）。走向「兩個人」新的接下來（card_directions.ts WRITER_TIDY_TWO_PEOPLE_TEXT）前半句跟 A5 那一句相同，後半句另列。
+export const WRITER_TIDY_WRITER_SENTINELS: readonly string[] = [
+  "接住就夠，有真的反應再加，不硬加",
+  "一件事盡量只回一則；她一段話裡講了不同的事，才分開回",
+  "跟當下話題自然吻合時，才丟一個她會想回應的小觀點或小挑戰",
+  "她的話裡本來就有可以一起做的事，才輕輕連到「我們」",
+  "一句帶過，不憑空造場景",
+  "不憑空造場景；沒有就短短接住",
+  "messages 通常 1 則；她講了不同的事、要分開回時才 2–3 則",
+  "她問有沒有加分，多半是開玩笑或撒嬌，順著玩就好",
+  "不給評分理由，不說「我很欣賞」",
+  "照實講一個印象，不列優缺點、不評分",
+];
+
+/// 寫卡除雷開時說明多比的外洩哨兵：說明這時看得到 B44 的新寫法（字 9）。「她問有沒有加分，多半是開玩笑或撒嬌」是說明自己也會
+/// 講的白話，不當哨兵；只比帶規格語氣的兩段。去尷尬也開時再比 B04 那一句（AWKWARD_FIX_ENTRY_SENTINELS）。
+export const WRITER_TIDY_EXPLAIN_SENTINELS: readonly string[] = [
+  "不給評分理由，不說「我很欣賞」",
+  "照實講一個印象，不列優缺點、不評分",
+];
+
+/// 去尷尬的 B04 新寫法裡只有提示詞才會寫的那一段（也在 AWKWARD_FIX_WRITER_SENTINELS 裡）：寫卡除雷也開時說明看得到這一條，
+/// 照抄進說明就不給那一張的說明。
+export const AWKWARD_FIX_ENTRY_SENTINELS: readonly string[] = [
+  "不推辭、不解釋，順著她的話說下去；可以自然把同樣的感受回給她",
+];
+
 export const WRITE_MEDIA_RULES = `## 照片和貼圖
 - 她傳照片，是想跟他分享：接她分享的這件事。
 - 方括號裡的字是辨識程式寫的照片描述，不是她說的話：不照搬描述裡的用字，也不假裝看到描述以外的東西。
@@ -438,11 +591,13 @@ export function writeSystemPromptTwoStage(
   safetyRules: string = WRITE_SAFETY_FLOOR,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
   /// 帶張力改寫法開時，A5 的帶張力那幾行換成新的寫法（TENSION_STYLE_A5_EDITS）；寫卡瘦身開時，A5「讓她也投入」少一句
-  ///（WRITER_TRIM_A5_EDITS）；去尷尬開時，被誇那一行（AWKWARD_FIX_NATURAL_EDITS）與 A5 三行（AWKWARD_FIX_A5_EDITS）換新的。
+  ///（WRITER_TRIM_A5_EDITS）；去尷尬開時，被誇那一行（AWKWARD_FIX_NATURAL_EDITS）與 A5 三行（AWKWARD_FIX_A5_EDITS）換新的；
+  /// 寫卡除雷開時，A5 再改五行（WRITER_TIDY_A5_EDITS）、輸出格式改兩行（WRITER_TIDY_OUTPUT_FORMAT_EDITS）。
   options: {
     readonly tensionStyle?: boolean;
     readonly writerTrim?: boolean;
     readonly awkwardFix?: boolean;
+    readonly writerTidy?: boolean;
   } = {},
 ): string {
   const writer = twoStageWriterSections(sections, options);
@@ -454,7 +609,7 @@ export function writeSystemPromptTwoStage(
     WRITE_MEDIA_RULES,
     writer.A5,
     writer.A6,
-    WRITE_OUTPUT_FORMAT,
+    writeOutputFormat(options),
     safetyRules.trim(),
     leakDirective.trim(),
   ].join("\n\n");
@@ -537,6 +692,7 @@ function directionParts(
   spec: CardSpec,
   herLatest: readonly string[],
   awkwardFix: boolean,
+  writerTidy: boolean,
 ): string[] {
   const main = spec.answer?.main;
   const head = main
@@ -556,6 +712,8 @@ function directionParts(
       : DIRECTION_TEXT_ANSWER_FIRST
     : awkwardFix && spec.direction === "問下去"
     ? AWKWARD_FIX_ASK_TEXT
+    : writerTidy && spec.direction === "兩個人"
+    ? WRITER_TIDY_TWO_PEOPLE_TEXT
     : spec.direction
     ? DIRECTION_TEXT[spec.direction]
     : null;
@@ -572,9 +730,12 @@ export function cardSpecLineTwoStage(
   n: number,
   herLatest: readonly string[],
   /// 寫卡瘦身開著、標到 B47 時：收卡的任務字換成 WRITER_TRIM_VENUE_CLOSE_TASK。去尷尬開時「問下去」的接下來換新的
-  ///（AWKWARD_FIX_ASK_TEXT）。沒給跟今天一樣。
-  options: { readonly venueClose?: boolean; readonly awkwardFix?: boolean } =
-    {},
+  ///（AWKWARD_FIX_ASK_TEXT）；寫卡除雷開時「兩個人」的接下來換新的（WRITER_TIDY_TWO_PEOPLE_TEXT）。沒給跟今天一樣。
+  options: {
+    readonly venueClose?: boolean;
+    readonly awkwardFix?: boolean;
+    readonly writerTidy?: boolean;
+  } = {},
 ): string {
   const parts = [
     `${n}. 任務：${
@@ -585,7 +746,12 @@ export function cardSpecLineTwoStage(
         : cardTaskText(spec)
     }`,
     ...(spec.direction
-      ? directionParts(spec, herLatest, options.awkwardFix === true)
+      ? directionParts(
+        spec,
+        herLatest,
+        options.awkwardFix === true,
+        options.writerTidy === true,
+      )
       : specAnswerParts(spec, herLatest)),
     `${TWO_STAGE_METHOD_LABEL}：${cardMethodText(spec)}`,
     `口吻：${spec.voice}`,
@@ -599,6 +765,14 @@ export function cardSpecLineTwoStage(
 /// 使用者訊息，不讓寫卡自己判斷兩人到哪一步，也不把兩種寫法同時擺給它挑。
 const LIGHT_PRAISE_TEXT =
   "她傳自拍、問他好不好看或討稱讚時：輕輕誇一句、不用給太多，帶點玩笑、留一點讓她猜，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。";
+
+/// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，字 6；Bruce 2026-11-24「例句不留」）：輕輕誇那一句拿掉最後的例句，前面一字不改
+///（從上面那一句拿掉例句得出來；上面那一句改了、對不上就丟錯）。直接誇那一句本來就沒有例句。
+export const WRITER_TIDY_LIGHT_PRAISE_TEXT = replaceOnce(
+  LIGHT_PRAISE_TEXT,
+  "，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。",
+  "。",
+);
 
 export const PRAISE_TEXT: Readonly<Record<PraiseStyle, string>> = {
   direct:
@@ -699,8 +873,16 @@ export const SWEET_READ_LEAK_SENTINELS: readonly string[] = [
   ]),
 ];
 
-export function praiseSection(style: PraiseStyle): string {
-  return `## 稱讚\n${PRAISE_TEXT[style]}`;
+/// 寫卡除雷開時輕輕誇（含短版那一次）換成沒有例句的那一句；直接誇照舊。寫卡與說明用同一份。
+export function praiseSection(
+  style: PraiseStyle,
+  options: { readonly writerTidy?: boolean } = {},
+): string {
+  return `## 稱讚\n${
+    options.writerTidy && style !== "direct"
+      ? WRITER_TIDY_LIGHT_PRAISE_TEXT
+      : PRAISE_TEXT[style]
+  }`;
 }
 
 export function writeUserPromptTwoStage(args: {
@@ -718,20 +900,36 @@ export function writeUserPromptTwoStage(args: {
   readonly directionsNote?: boolean;
   /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：B04 的寫法與「問下去」的接下來換新的。沒給跟今天一樣。
   readonly awkwardFix?: boolean;
+  /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY）：B44 的寫法、「兩個人」的接下來、輕輕誇那一句（拿掉例句）換新的。稱讚那一段
+  /// 帶不帶由計畫決定（plan.ts：開了之後標到 B22、B44 才有 praise）。沒給跟今天一樣。
+  readonly writerTidy?: boolean;
 }): string {
   const herLatest = latestHerMessages(args.turns);
-  const { praise, venueClose, directionsNote, awkwardFix, ...rest } = args;
+  const {
+    praise,
+    venueClose,
+    directionsNote,
+    awkwardFix,
+    writerTidy,
+    ...rest
+  } = args;
   return writeUserPrompt({
     ...rest,
     variant: {
       numberLatestHerTurn: true,
-      entryWriting: awkwardFix ? awkwardFixEntryWriting : twoStageEntryWriting,
+      entryWriting: writerEntryWriting({
+        ...(awkwardFix ? { awkwardFix: true } : {}),
+        ...(writerTidy ? { writerTidy: true } : {}),
+      }),
       specLine: (spec, n) =>
         cardSpecLineTwoStage(spec, n, herLatest, {
           venueClose,
           ...(awkwardFix ? { awkwardFix: true } : {}),
+          ...(writerTidy ? { writerTidy: true } : {}),
         }),
-      beforeCards: praise ? [praiseSection(praise)] : [],
+      beforeCards: praise
+        ? [praiseSection(praise, writerTidy ? { writerTidy: true } : {})]
+        : [],
       ...(directionsNote ? { cardsNote: DIRECTIONS_CARDS_NOTE } : {}),
     },
   });

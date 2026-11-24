@@ -70,6 +70,13 @@ export const AWKWARD_FIX_ASK_TEXT =
 export const AWKWARD_FIX_ASK_TEXT_ANSWER_FIRST =
   "先回答她問的；她講的那件事裡有他真的想知道的，才順著問一個她一句就能回的小問題，不硬塞兩個選項；沒有就停在答案";
 
+/// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 修改規格第 2 版字 4）的「兩個人」：原本的「把他跟她放進同一個
+/// 輕鬆或好笑的畫面」就是 Bruce 11/13 說的憑空造畫面，換成他的寫法（她的話裡本來就有可以一起做的事才連到「我們」）。這張卡是
+/// 程式排的，她的話裡沒有可以一起做的事時要告訴寫卡怎麼辦，所以補「沒有就短短接住」。只換寫卡看到的字，排不排「兩個人」不變。
+/// 外洩哨兵在 two_stage_prompts.ts WRITER_TIDY_WRITER_SENTINELS。
+export const WRITER_TIDY_TWO_PEOPLE_TEXT =
+  "她的話裡本來就有可以一起做的事，才輕輕連到「我們」，一句帶過，不憑空造場景；沒有就短短接住。不約時間，也不說要替她做什麼";
+
 /// 接另一則的開頭，後面接引她的原句。
 export const ANOTHER_LINE_PREFIX = "第二則接她的";
 

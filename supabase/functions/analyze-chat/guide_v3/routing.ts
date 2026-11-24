@@ -166,6 +166,19 @@ export function shouldUseGuideV3NoAutoSeed(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 寫卡除雷（Bruce 2026-11-24 修改規格第 2 版「字 1–6、9」，docs/plans/2026-11-24-reply-card-phase2-spec.md 第 4 節；其中五處是他
+/// 2026-11-13 回過的改法）：開關 ANALYZE_GUIDE_V3_WRITER_TIDY，off／test／on，只在兩段式開時有作用（入口把關）。只改寫卡看到的字，
+/// 說明書原文不動（two_stage_prompts.ts WRITER_TIDY_*）：一張卡通常一則、接住不硬加反應、「每張卡都要做到」改成「寫卡時留意」、
+/// 「讓她也投入」不是每張都要、兩個人的畫面不憑空造、B44 換新寫法、輕輕誇那一句拿掉例句。另外兩處：讀局面標到 B22、B44 才帶
+/// 「## 稱讚」那一段與短版的誇法（plan.ts）；說明步驟看到的條目寫法跟寫卡一致（B44，去尷尬也開時還有 B04）。卡片與說明各多比
+/// 新句子的外洩哨兵。讀局面與排卡不變。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterTidy(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回

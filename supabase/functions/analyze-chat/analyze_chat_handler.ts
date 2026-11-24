@@ -103,6 +103,7 @@ import {
   shouldUseGuideV3TensionStyle,
   shouldUseGuideV3TwoStage,
   shouldUseGuideV3TypingStyle,
+  shouldUseGuideV3WriterTidy,
   shouldUseGuideV3WriterTrim,
 } from "./guide_v3/routing.ts";
 import { scanSafetyKeywords } from "./guide_v3/safety.ts";
@@ -1964,6 +1965,13 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 刀 4）：只在兩段式開時有作用；兩邊各講過兩輪不再排「推進（種子）」，她給了機會的推進照舊。沒開就一字不變。
         noAutoSeed: twoStage && shouldUseGuideV3NoAutoSeed({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_NO_AUTO_SEED")),
+          accountIsTest,
+        }),
+        // 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版字 1–6、9）：
+        // 只在兩段式開時有作用；寫卡看到的 A5 五行、輸出格式、B44、「兩個人」的接下來換新的，稱讚那一段標到 B22、B44 才帶、
+        // 例句拿掉，說明步驟的條目寫法跟寫卡一致。沒開就一字不變。
+        writerTidy: twoStage && shouldUseGuideV3WriterTidy({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_TIDY")),
           accountIsTest,
         }),
         ...createGuideV3ModelCalls({

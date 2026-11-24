@@ -102,6 +102,7 @@ import {
 } from "./read_tags.ts";
 import { lightShortRun } from "./rules.ts";
 import {
+  AWKWARD_FIX_ENTRY_SENTINELS,
   AWKWARD_FIX_WRITER_SENTINELS,
   NO_IOU_READ_LEAK_SENTINELS,
   READ_TAGS_SCHEMA_TWO_STAGE_SWEET_WITH_RELATION,
@@ -115,6 +116,8 @@ import {
   TENSION_STYLE_WRITER_SENTINELS,
   TWO_STAGE_READ_LEAK_SENTINELS,
   TWO_STAGE_WRITER_SENTINELS,
+  WRITER_TIDY_EXPLAIN_SENTINELS,
+  WRITER_TIDY_WRITER_SENTINELS,
   WRITER_TRIM_VENUE_CLOSE_SENTINELS,
   writeSystemPromptTwoStage,
   writeUserPromptTwoStage,
@@ -305,6 +308,11 @@ export interface GuideV3StreamDeps {
   /// 開時有作用。兩邊各講過兩輪不再排「推進（種子）」，那一格照沒有推進的排法；她給了機會的推進照舊。提示詞的字、卡片的哨兵、
   /// 讀局面與說明步驟都不變。沒給或 false：一字不變。
   noAutoSeed?: boolean;
+  /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，handler 把關；Bruce 2026-11-24 修改規格第 2 版字 1–6、9）：只在 twoStage 開時
+  /// 有作用。寫卡的系統提示詞 A5 五行與輸出格式兩行、使用者訊息的 B44 寫法與「兩個人」的接下來換新的，輕輕誇那一句拿掉例句；
+  /// 讀局面標到 B22、B44 才帶「## 稱讚」那一段與短版的誇法；說明步驟看到的條目寫法跟寫卡一致；卡片與說明各多比新句子的哨兵。
+  /// 讀局面、排卡與 trace 不變（計畫的 praise 沒標到時不帶）。沒給或 false：一字不變。
+  writerTidy?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -468,6 +476,8 @@ class GuideV3Flow {
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
   private awkwardFixOn = false;
+  /// 寫卡除雷開著（兩段式也開）：寫卡與說明看到的字換新的，卡片與說明多比新句子的哨兵。
+  private writerTidyOn = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
   /// WRITER_TRIM_VENUE_CLOSE_TASK），卡片多比那一句的哨兵（說明看不到寫卡的規格，不比）。
   private writerTrimVenueClose = false;
@@ -629,6 +639,8 @@ class GuideV3Flow {
       this.writerTrimOn = twoStage && this.deps.writerTrim === true;
       // 去尷尬（Bruce 2026-11-21）：寫卡看到的字換新的；走向也開時排卡少兩種。沒開照舊。
       this.awkwardFixOn = twoStage && this.deps.awkwardFix === true;
+      // 寫卡除雷（Bruce 2026-11-24 字 1–6、9）：寫卡與說明看到的字換新的，稱讚那一段標到 B22、B44 才帶。沒開照舊。
+      this.writerTidyOn = twoStage && this.deps.writerTidy === true;
       const plan = vetPlanText(
         planTurn(
           turns,
@@ -655,6 +667,7 @@ class GuideV3Flow {
             ...(twoStage && this.deps.noAutoSeed === true
               ? { noAutoSeed: true }
               : {}),
+            ...(this.writerTidyOn ? { writerTidy: true } : {}),
           },
         ),
         (field) =>
@@ -1253,10 +1266,10 @@ class GuideV3Flow {
           spec,
           sourceText,
           // 短版稱讚、帶張力改寫法開時：規格裡短版那段、帶張力的新寫法抄進卡片也拿掉；甜話短回排到時，規格裡短回的
-          // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣。都沒開照舊。
+          // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣；寫卡除雷開時，新換的那幾句也一樣。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
             this.writerTrimVenueClose || this.directionsPlanned ||
-            this.awkwardFixOn
+            this.awkwardFixOn || this.writerTidyOn
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
@@ -1273,6 +1286,7 @@ class GuideV3Flow {
               ...(this.awkwardFixOn && this.directionsPlanned
                 ? AWKWARD_FIX_DIRECTION_SENTINELS
                 : []),
+              ...(this.writerTidyOn ? WRITER_TIDY_WRITER_SENTINELS : []),
             ]
             : TWO_STAGE_WRITER_SENTINELS,
         )
@@ -1385,6 +1399,7 @@ class GuideV3Flow {
             tensionStyle: this.tensionStyleOn,
             writerTrim: this.writerTrimOn,
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
+            ...(this.writerTidyOn ? { writerTidy: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage
@@ -1396,6 +1411,7 @@ class GuideV3Flow {
               ? { directionsNote: true }
               : {}),
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
+            ...(this.writerTidyOn ? { writerTidy: true } : {}),
           })
           : writeUserPrompt(userArgs),
         deadlineAtMs,
@@ -1605,6 +1621,13 @@ class GuideV3Flow {
           entries: plan.entries,
           cards,
           ...(plan.praise ? { praise: plan.praise } : {}),
+          // 寫卡除雷（字 9）：條目的寫法跟寫卡看到的一致（B44；去尷尬也開時還有 B04），稱讚那一句不帶例句。沒開照舊。
+          ...(this.writerTidyOn
+            ? {
+              writerTidy: true,
+              ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
+            }
+            : {}),
         }),
         schema: EXPLAIN_SCHEMA,
         deadlineAtMs: startedAt + waitMs,
@@ -1676,6 +1699,11 @@ class GuideV3Flow {
           ]
           : []),
         ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
+        // 寫卡除雷開時說明看得到條目的新寫法（B44；去尷尬也開時 B04）：照抄進說明也不給。
+        ...(this.writerTidyOn ? WRITER_TIDY_EXPLAIN_SENTINELS : []),
+        ...(this.writerTidyOn && this.awkwardFixOn
+          ? AWKWARD_FIX_ENTRY_SENTINELS
+          : []),
       ]);
       if (!vetted.ok) {
         removed.push({ card: card.slot, reason: vetted.reason });

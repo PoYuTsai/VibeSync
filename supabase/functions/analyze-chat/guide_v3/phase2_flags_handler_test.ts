@@ -13,6 +13,19 @@ import { BILLING_PROTOCOL_VERSION } from "../billing.ts";
 import { ANALYSIS_CONTRACT_VERSION_V3 } from "../no_send_decision.ts";
 import { TEST_EMAILS } from "../../_shared/quota.ts";
 import {
+  DIRECTION_TEXT,
+  WRITER_TIDY_TWO_PEOPLE_TEXT,
+} from "./card_directions.ts";
+import {
+  AWKWARD_FIX_ENTRY_SENTINELS,
+  AWKWARD_FIX_ENTRY_WRITING,
+  PRAISE_TEXT,
+  WRITER_TIDY_ENTRY_WRITING,
+  WRITER_TIDY_EXPLAIN_SENTINELS,
+  WRITER_TIDY_LIGHT_PRAISE_TEXT,
+  WRITER_TIDY_WRITER_SENTINELS,
+} from "./two_stage_prompts.ts";
+import {
   fakeExplainResponse,
   fakeReadResponse,
   fakeWriteResponse,
@@ -111,6 +124,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
   ANALYZE_GUIDE_V3_ASK_BUDGET: undefined,
   ANALYZE_GUIDE_V3_NO_AUTO_SEED: undefined,
+  ANALYZE_GUIDE_V3_WRITER_TIDY: undefined,
 };
 
 function analyze(args: {
@@ -120,6 +134,8 @@ function analyze(args: {
   readonly read?: Rec;
   /// 假寫卡第幾張要寫的字（沒給照預設）：測哨兵。
   readonly cardText?: (card: number) => string | undefined;
+  /// 假說明第幾張要寫的字（沒給照預設）：測說明的哨兵。
+  readonly explainText?: (card: number) => string | undefined;
 }): Promise<V3HarnessOutcome> {
   return runGuideV3StreamThroughHandler({
     createHandler: createAnalyzeChatHandler,
@@ -152,7 +168,10 @@ function analyze(args: {
           ) => Number(m[1]));
           return Promise.resolve(
             fakeExplainResponse(
-              slots.map((card) => ({ card, text: `第 ${card} 張的道理。` })),
+              slots.map((card) => ({
+                card,
+                text: args.explainText?.(card) ?? `第 ${card} 張的道理。`,
+              })),
             ),
           );
         }
@@ -353,4 +372,185 @@ Deno.test("從正式入口：不自動排種子開、她開窗：推進（具體
   });
   assertEquals(specLines(on).map(taskOf)[0], "推進（具體邀約）");
   for (const stage of STAGES) assert(sameBody(on, off, stage), stage);
+});
+
+// ── 字 1–6、9：寫卡除雷（ANALYZE_GUIDE_V3_WRITER_TIDY）────────────────────────
+
+const traceOf = (out: V3HarnessOutcome) =>
+  out.finalResult?.guideV3Trace as {
+    removed: { slot: number; reason: string }[];
+    twoStage: { explain: { removed: { card: number; reason: string }[] } };
+  };
+const TIDY_ON = { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" };
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_WRITER_TIDY=on：讀局面的請求一字不差；寫卡的系統提示詞只換七行；使用者訊息少了整段「## 稱讚」、「兩個人」的接下來換新的，其他字不變", async () => {
+  const on = await analyze({ env: TIDY_ON });
+  const off = await analyze({ env: {} });
+  assertEquals(on.status, 200);
+  assertEquals(on.events.some((e) => e.type === "analysis.error"), false);
+  assert(sameBody(on, off, "read"));
+  const onSystem = systemOf(bodyOf(on, "write")!).split("\n");
+  const offSystem = systemOf(bodyOf(off, "write")!).split("\n");
+  assertEquals(onSystem.length, offSystem.length);
+  const changed = offSystem.flatMap((line, i) =>
+    line === onSystem[i] ? [] : [onSystem[i]]
+  );
+  assertEquals(changed.length, 7);
+  assertEquals(changed[1], "**寫卡時留意**");
+  assert(changed[0].includes("接住就夠，有真的反應再加，不硬加。"));
+  assert(changed[6].startsWith("- messages 通常 1 則；"));
+  const onUser = userText(bodyOf(on, "write")!);
+  const offUser = userText(bodyOf(off, "write")!);
+  assert(offUser.includes(`## 稱讚\n${PRAISE_TEXT.light}\n\n`));
+  assertEquals(onUser.includes("## 稱讚"), false);
+  assert(offUser.includes(`接下來：${DIRECTION_TEXT.兩個人}`));
+  assertEquals(
+    onUser,
+    offUser.replace(`## 稱讚\n${PRAISE_TEXT.light}\n\n`, "").replace(
+      DIRECTION_TEXT.兩個人,
+      WRITER_TIDY_TWO_PEOPLE_TEXT,
+    ),
+  );
+  // 說明：她沒傳自拍也沒討看法，稱讚那一段同樣不帶；其他字不變。
+  const onExplain = userText(bodyOf(on, "explain")!);
+  const offExplain = userText(bodyOf(off, "explain")!);
+  assertEquals(
+    onExplain,
+    offExplain.replace(`## 稱讚\n${PRAISE_TEXT.light}\n\n`, ""),
+  );
+  assertEquals(
+    systemOf(bodyOf(on, "explain")!),
+    systemOf(bodyOf(off, "explain")!),
+  );
+  const cards = (out: V3HarnessOutcome) =>
+    out.events.filter((e) => e.type === "analysis.card").length;
+  assertEquals(cards(on), cards(off));
+});
+
+Deno.test("從正式入口：寫卡除雷沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_WRITER_TIDY");
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_WRITER_TIDY: "test" },
+    email: TEST_EMAILS[0],
+  });
+  assertEquals(testAccount.status, 200);
+  assert(
+    systemOf(bodyOf(testAccount, "write")!).includes("**寫卡時留意**"),
+  );
+});
+
+/// 她傳自拍、問他有沒有加分，也誇了他（讀局面標到 B04、B22、B44）。
+const SELFIE_MESSAGES: readonly Msg[] = [
+  { isFromMe: true, content: "新髮型照片呢" },
+  { isFromMe: false, content: "[照片：她在髮廊鏡子前的自拍]" },
+  { isFromMe: false, content: "你上次說適合短髮 真的被你說中" },
+  { isFromMe: false, content: "那我這樣有加分嗎" },
+];
+const SELFIE_READ: Rec = {
+  ...READ,
+  herMove: "問他意見",
+  worthyBallCount: 2,
+  matchedEntries: ["B04", "B22", "B44"],
+  readForUser: "她剪了新髮型，想聽你怎麼說。",
+  worthyLines: [
+    { line: 3, label: "有加分嗎", kind: "問他" },
+    { line: 2, label: "被你說中", kind: "其他" },
+    { line: 1, label: "自拍", kind: "照片或貼圖" },
+  ],
+};
+
+Deno.test("從正式入口：寫卡除雷開、她傳自拍又討看法（B04、B22、B44）：寫卡帶「## 稱讚」那一段但沒有例句、B44 是新寫法；說明的條目跟寫卡一致（B44 新寫法、B04 去尷尬版），稱讚也沒有例句", async () => {
+  const selfie = { messages: SELFIE_MESSAGES, read: SELFIE_READ };
+  const on = await analyze({ env: TIDY_ON, ...selfie });
+  const off = await analyze({ env: {}, ...selfie });
+  assertEquals(on.status, 200);
+  assert(sameBody(on, off, "read"));
+  const onUser = userText(bodyOf(on, "write")!);
+  const offUser = userText(bodyOf(off, "write")!);
+  assert(onUser.includes(`## 稱讚\n${WRITER_TIDY_LIGHT_PRAISE_TEXT}\n`));
+  assertEquals(onUser.includes("美啊"), false);
+  assert(offUser.includes("美啊 已戀愛"));
+  assert(onUser.includes(`：${WRITER_TIDY_ENTRY_WRITING.B44}\n`));
+  assertEquals(onUser.includes("願意踩雷"), false);
+  assert(offUser.includes("願意踩雷這點我很欣賞"));
+  // 寫卡看到的 B04 開不開都是去尷尬版（去尷尬開著）。
+  assert(onUser.includes(`：${AWKWARD_FIX_ENTRY_WRITING.B04}\n`));
+  assert(offUser.includes(`：${AWKWARD_FIX_ENTRY_WRITING.B04}\n`));
+  // 說明：沒開時 B04、B44 是說明書原文、稱讚帶例句；開了跟寫卡一致。
+  const onExplain = userText(bodyOf(on, "explain")!);
+  const offExplain = userText(bodyOf(off, "explain")!);
+  assert(offExplain.includes("不急著回誇"));
+  assert(offExplain.includes("願意踩雷這點我很欣賞"));
+  assert(offExplain.includes("美啊 已戀愛"));
+  assert(onExplain.includes(`：${AWKWARD_FIX_ENTRY_WRITING.B04}\n`));
+  assert(onExplain.includes(`：${WRITER_TIDY_ENTRY_WRITING.B44}\n`));
+  assert(onExplain.includes(`## 稱讚\n${WRITER_TIDY_LIGHT_PRAISE_TEXT}\n`));
+  for (const gone of ["不急著回誇", "願意踩雷", "美啊"]) {
+    assertEquals(onExplain.includes(gone), false, gone);
+  }
+});
+
+Deno.test("從正式入口：寫卡除雷開：卡片照抄新換的句子就拿掉那張（沒開不比）；正常的卡照送", async () => {
+  for (const sentinel of WRITER_TIDY_WRITER_SENTINELS) {
+    const leaky = (card: number) => card === 2 ? `好啊 ${sentinel}` : undefined;
+    const on = await analyze({ env: TIDY_ON, cardText: leaky });
+    assertEquals(
+      traceOf(on).removed.map((r) => [r.slot, r.reason]),
+      [[2, "prompt_leak"]],
+      sentinel,
+    );
+  }
+  const leaky = (card: number) =>
+    card === 2 ? `好啊 ${WRITER_TIDY_WRITER_SENTINELS[0]}` : undefined;
+  assertEquals(
+    traceOf(await analyze({ env: {}, cardText: leaky })).removed,
+    [],
+  );
+  const natural = await analyze({
+    env: TIDY_ON,
+    cardText: (card) =>
+      card === 1 ? "主管也太會唱 下次我們一起去聽" : "笑到肚子痛也太誇張",
+  });
+  assertEquals(traceOf(natural).removed, []);
+});
+
+Deno.test("從正式入口：寫卡除雷開：說明照抄條目的新寫法就不給那一張的說明（沒開不比）；B04 那一句要去尷尬也開才比", async () => {
+  const selfie = { messages: SELFIE_MESSAGES, read: SELFIE_READ };
+  const copied = (text: string) => (card: number) =>
+    card === 1 ? `這張${text}。` : undefined;
+  for (const sentinel of WRITER_TIDY_EXPLAIN_SENTINELS) {
+    const on = await analyze({
+      env: TIDY_ON,
+      explainText: copied(sentinel),
+      ...selfie,
+    });
+    assertEquals(
+      traceOf(on).twoStage.explain.removed,
+      [{ card: 1, reason: "blocked" }],
+      sentinel,
+    );
+    const off = await analyze({
+      env: {},
+      explainText: copied(sentinel),
+      ...selfie,
+    });
+    assertEquals(traceOf(off).twoStage.explain.removed, [], sentinel);
+  }
+  const b04 = AWKWARD_FIX_ENTRY_SENTINELS[0];
+  const both = await analyze({
+    env: TIDY_ON,
+    explainText: copied(b04),
+    ...selfie,
+  });
+  assertEquals(traceOf(both).twoStage.explain.removed, [{
+    card: 1,
+    reason: "blocked",
+  }]);
+  // 去尷尬沒開時說明看到的 B04 是說明書原文，不比那一句。
+  const tidyOnly = await analyze({
+    env: { ...TIDY_ON, ANALYZE_GUIDE_V3_AWKWARD_FIX: undefined },
+    explainText: copied(b04),
+    ...selfie,
+  });
+  assertEquals(traceOf(tidyOnly).twoStage.explain.removed, []);
 });

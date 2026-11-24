@@ -18,6 +18,7 @@ import {
   pickWriterEntries,
   type PraiseStyle,
   praiseStyle,
+  praiseWanted,
   type PushAction,
   withoutCoupleSeed,
 } from "./rules.ts";
@@ -190,6 +191,9 @@ export function planTurn(
     /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，Bruce 2026-11-24 刀 4）：兩邊各講過兩輪不再排「推進（種子）」，
     /// 她給了機會的推進照舊（rules.ts decidePush）。沒給跟今天一樣。
     readonly noAutoSeed?: boolean;
+    /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 字 6）：讀局面標到 B22、B44 才有 praise（寫卡與說明才帶
+    /// 「## 稱讚」那一段），短版的誇法跟著同一個條件（rules.ts praiseWanted）。決定、排卡與其他欄位不變。沒給跟今天一樣。
+    readonly writerTidy?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -246,7 +250,9 @@ export function planTurn(
     : null;
   const answeredSpecs = directed ? directed.specs : baseSpecs;
   const judgment = judgmentFor(tags);
-  const praiseValue = twoStage
+  // 寫卡除雷：她沒傳自拍、沒討他的看法時不帶稱讚，計畫沒有 praise 這個 key，短版的誇法也不排。
+  const praiseValue = twoStage &&
+      (options.writerTidy !== true || praiseWanted(tags))
     ? praiseStyle(twoStage, options.lightShortPraise === true)
     : undefined;
   const praise = praiseValue ? { praise: praiseValue } : {};
