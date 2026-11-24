@@ -194,6 +194,8 @@ export function decidePush(
   const herTurns = turns.length - hisTurns;
   // 種子不用等綠燈（Bruce 10/13）：黃燈聊開了也種；紅燈上面已經擋掉。
   // 開關開時不種（Bruce 2026-11-13、2026-11-24）：只有她給了機會才出推進的卡。
+  // 原本種子那一格變成接住；走向開著、排不到不同的走向時會照走向的規則拿掉，比沒開少一張、最少 3 張
+  //（Bruce 2026-11-24 裁決：可以少一張，不硬補）。
   if (options.noAutoSeed === true) return null;
   if (hisTurns >= 2 && herTurns >= 2) return "種子";
   return null;

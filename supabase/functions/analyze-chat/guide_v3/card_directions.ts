@@ -237,7 +237,8 @@ function allowed(
     const base = tags.herMove !== "煞車" && tags.herMove !== "大笑收尾" &&
       !tags.herMoodBad && tags.light !== "red";
     const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
-    // 問句額度：她回得冷（黃燈，或標到 B05、B07）不排，跟去尷尬各自獨立。
+    // 問句額度：她回得冷（黃燈，或標到 B05、B07）不排，跟去尷尬各自獨立。她回得冷又反問他（「就上班啊 你呢」）時也不排：
+    // 這時「停在這」「兩個人」本來就排不到，三張會都是沒有走向、不問問題的接住（Bruce 2026-11-24 裁決：照規則，不另外例外）。
     if (
       group.askBudget &&
       (tags.light === "yellow" || COLD_ENTRIES.some((id) => matched.has(id)))
