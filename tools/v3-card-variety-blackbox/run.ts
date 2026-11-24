@@ -770,12 +770,23 @@ const FAKE_EXPLANATIONS = [1, 2, 3, 4, 5].map((card) => ({
 interface ProviderCall {
   stage: string;
   model: string;
+  /// HTTP 狀態；閘門擋下、或送出之後連線就失敗的停在 BLOCKED，有沒有送出看 sent。
   status: number | "BLOCKED";
+  /// 有沒有真的送到模型（閘門擋下的沒送）；舊紀錄沒有這一欄，用 callWasSent。
+  sent?: boolean;
   reservationUsd: number;
   actualUsd: number | null;
   usage: Record<string, number> | null;
   /// 模型回的 stop_reason（寫卡是 max_tokens 就是被上限切斷）；舊紀錄沒有這一欄。
   stopReason?: string | null;
+}
+
+/// 這個呼叫有沒有真的送到模型：被閘門（備援模型、呼叫上限、預算）擋下的沒送。舊紀錄沒有 sent：有 HTTP 狀態的，或已經預留費用的
+///（預留之後馬上就送，連線失敗的那一次狀態停在 BLOCKED）算送出。
+export function callWasSent(
+  call: Pick<ProviderCall, "sent" | "status" | "reservationUsd">,
+): boolean {
+  return call.sent ?? (call.status !== "BLOCKED" || call.reservationUsd > 0);
 }
 
 interface RunCard {
@@ -951,6 +962,108 @@ function fmt(n: number | null, digits = 2): string {
   return n === null ? "—" : n.toFixed(digits);
 }
 
+/// 卡片本身的數字：每一次實際送出的卡都算。評審有沒有成功不影響，不然評審在某一臂回了無效格式，那一題的卡就只從那一臂的分子分母
+/// 消失，各臂比的不是同一批題目（主審第 1 輪 P2）。數字一律從卡片全文重算，舊紀錄也算得出來（字數比要有她這一輪的字數）。
+function cardReport(
+  records: readonly RunRecord[],
+  arms: readonly string[],
+): string[] {
+  const lines = [
+    "",
+    "## 各臂的卡片（每一次實際送出的卡都算，跟評審有沒有成功無關）",
+    "",
+    "| 臂 | 有出卡的次數 | 題數 | 張數 | 平均張數 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 | 有問她 | 字數比（中位數） |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  ];
+  for (const arm of arms) {
+    const all = records.filter((r) => r.arm === arm);
+    const rows = all.filter((r) => r.cards.length > 0);
+    const metrics = rows.map((r) =>
+      groupMetrics(r.cards.map((c) => c.messages), r.herChars ?? 0)
+    );
+    const sum = (f: (m: GroupMetrics) => number) =>
+      metrics.reduce((s, m) => s + f(m), 0);
+    const cards = sum((m) => m.cards);
+    const pct = (n: number) =>
+      cards === 0 ? "—" : `${Math.round((n / cards) * 100)}%`;
+    const per = (n: number, of: number, digits: number) =>
+      fmt(of === 0 ? null : n / of, digits);
+    lines.push(
+      `| ${arm} | ${rows.length} | ${
+        new Set(rows.map((r) => r.caseId)).size
+      } | ${cards} | ${per(cards, rows.length, 2)} | ${
+        all.reduce((s, r) => s + (r.removed ?? 0), 0)
+      } | ${sum((m) => m.notedPhrases)} | ${pct(sum((m) => m.oneMessage))} | ${
+        pct(sum((m) => m.twoMessages))
+      } | ${pct(sum((m) => m.endsWithQuestion))} | ${
+        per(sum((m) => m.chars), cards, 1)
+      } | ${pct(sum((m) => m.asksHer))} | ${
+        fmt(median(metrics.flatMap((m) => m.lengthRatios)))
+      } |`,
+    );
+  }
+  lines.push(
+    "",
+    "各臂的次數、題數、張數不一樣時，先看是哪幾題沒出卡再比。「有問她」是程式判的（問號、句尾的嗎、你呢／對吧，或要不要這類正反問；「問句結尾」只看最後一則的問號），只拿來比同一批裡的各臂，不要跟人工數的直接比。「字數比」：卡片字數 ÷ 她這一輪的字數。",
+  );
+  return lines;
+}
+
+/// 寫卡的等待與用量（修改規格第 2 版第 5 節：思考量要先量第一張卡慢多少、有沒有被切斷）。有輪到寫卡就出這一節，整批都沒出卡也看得到。
+/// 送出沒有看請求本身（callWasSent），不看出了幾張卡：被閘門擋在送出之前的不算寫卡失敗（主審第 1 輪 P2）。
+function writeReport(
+  records: readonly RunRecord[],
+  arms: readonly string[],
+): string[] {
+  const writesOf = (r: RunRecord) =>
+    (r.providerCalls ?? []).filter((c) => c.stage === "write");
+  const reached = records.filter((r) => writesOf(r).length > 0);
+  if (reached.length === 0) return [];
+  const lines = [
+    "",
+    "## 寫卡的等待與用量",
+    "",
+    "前四個數字以一次分析計：「送出寫卡」是寫卡的請求真的送到模型；「送出但沒出卡」是逾時、第一張卡之前就被切斷、整組被拿掉這些，沒有第一張卡的秒數，要跟秒數一起看；「沒送出」是輪到寫卡，卻被呼叫上限、預算或備援模型的閘門擋在送出之前，不是寫卡失敗。第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂。後四個數字以送出的寫卡請求計：輸出 token 含思考；「沒有用量」是連線失敗、串流中斷這些拿不到用量的，不在 token 兩欄裡。「—」是沒有資料或舊紀錄沒記。",
+    "",
+    "| 臂 | 送出寫卡 | 有出卡 | 送出但沒出卡 | 沒送出 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡輸出 token 中位數 | 最大 | 沒有用量 | 被上限切斷 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
+  ];
+  for (const arm of arms) {
+    const rows = reached.filter((r) => r.arm === arm);
+    const sent = rows.filter((r) => writesOf(r).some(callWasSent));
+    const shown = sent.filter((r) => r.cards.length > 0);
+    const seconds = shown.flatMap((r) =>
+      typeof r.firstCardMs === "number" ? [r.firstCardMs / 1000] : []
+    );
+    const calls = sent.flatMap((r) => writesOf(r).filter(callWasSent));
+    const tokens = calls.flatMap((c) =>
+      typeof c.usage?.outputTokens === "number" ? [c.usage.outputTokens] : []
+    );
+    // 有沒有被切斷要看 stop_reason：一個都沒記到（舊紀錄、全部連線失敗）就不寫 0。
+    const stopped = calls.flatMap((c) =>
+      c.stopReason === undefined ? [] : [c.stopReason]
+    );
+    lines.push(
+      `| ${arm} | ${sent.length} | ${shown.length} | ${
+        sent.length - shown.length
+      } | ${rows.length - sent.length} | ${fmt(median(seconds), 1)}${
+        // 出了卡但沒有秒數（扣費之後才出錯、沒有最後結果）的不在秒數裡，寫出秒數是幾次算的。
+        seconds.length > 0 && seconds.length < shown.length
+          ? `（${seconds.length} 次有秒數）`
+          : ""} | ${fmt(percentile(seconds, 0.9), 1)} | ${
+        fmt(median(tokens), 0)
+      } | ${tokens.length ? Math.max(...tokens) : "—"} | ${
+        calls.length - tokens.length
+      } | ${
+        stopped.length === 0
+          ? "—"
+          : stopped.filter((reason) => reason === "max_tokens").length
+      } |`,
+    );
+  }
+  return lines;
+}
+
 export function summarize(
   records: readonly RunRecord[],
   calibration: readonly {
@@ -1010,8 +1123,8 @@ export function summarize(
   lines.push(
     "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
     "",
-    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 | 有問她 | 字數比（中位數） |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
+    "|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const arm of arms) {
     const rows = ok(arm);
@@ -1029,58 +1142,15 @@ export function summarize(
         pct(sum((r) => r.judge!.onTarget))
       } | ${sum((r) => r.judge!.inventsHim)} | ${
         sum((r) => r.judge!.invitesOrPromises)
-      } | ${sum((r) => r.removed)} | ${sum((r) => r.metrics!.notedPhrases)} | ${
-        pct(sum((r) => r.metrics!.oneMessage))
-      } | ${pct(sum((r) => r.metrics!.twoMessages))} | ${
-        pct(sum((r) => r.metrics!.endsWithQuestion))
-      } | ${fmt(sum((r) => r.metrics!.chars) / (cards || 1), 1)} | ${
-        // 從卡片全文重算：舊紀錄的指標沒有這一欄也算得出來。
-        pct(sum((r) => r.cards.filter((c) => asksHer(c.messages)).length))} | ${
-        fmt(median(rows.flatMap((r) => r.metrics!.lengthRatios ?? [])))
       } |`,
     );
   }
   lines.push(
     "",
-    "「有問她」是程式判的（問號、句尾的嗎、你呢／對吧，或要不要這類正反問；「問句結尾」只看最後一則的問號），只拿來比同一批裡的各臂，不要跟人工數的直接比。「字數比」：卡片字數 ÷ 她這一輪的字數。",
     "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
+    ...cardReport(records, arms),
+    ...writeReport(records, arms),
   );
-  // 寫卡的等待與用量（修改規格第 2 版第 5 節：思考量要先量第一張卡慢多少、有沒有被切斷）。只算有出卡、有紀錄到的次數。
-  const timed = (arm: string) =>
-    records.filter((r) => r.arm === arm && typeof r.firstCardMs === "number");
-  if (arms.some((arm) => timed(arm).length > 0)) {
-    lines.push(
-      "",
-      "## 寫卡的等待與用量",
-      "",
-      "第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂；只算有送出第一張卡的次數，沒出卡的另列一欄。寫卡輸出 token 含思考。",
-      "",
-      "| 臂 | 有出卡的次數 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡了但沒出卡 | 寫卡輸出 token 中位數 | 最大 | 被上限切斷 |",
-      "|---|---|---|---|---|---|---|---|",
-    );
-    for (const arm of arms) {
-      const rows = timed(arm);
-      const seconds = rows.map((r) => r.firstCardMs! / 1000);
-      const writes = records.filter((r) => r.arm === arm).flatMap((r) =>
-        r.providerCalls.filter((c) => c.stage === "write")
-      );
-      const tokens = writes.flatMap((c) =>
-        typeof c.usage?.outputTokens === "number" ? [c.usage.outputTokens] : []
-      );
-      lines.push(
-        `| ${arm} | ${rows.length} | ${fmt(median(seconds), 1)} | ${
-          fmt(percentile(seconds, 0.9), 1)
-        } | ${
-          // 打了寫卡卻一張都沒送出（逾時、被切斷、整組被拿掉）：這幾次沒有第一張卡的秒數，上面兩欄看不到它們。
-          records.filter((r) =>
-            r.arm === arm && typeof r.firstCardMs !== "number" &&
-            r.providerCalls.some((c) => c.stage === "write")
-          ).length} | ${fmt(median(tokens), 0)} | ${
-          tokens.length ? Math.max(...tokens) : "—"
-        } | ${writes.filter((c) => c.stopReason === "max_tokens").length} |`,
-      );
-    }
-  }
   // 各走向的護欄：哪一種走向在出問題。
   const byDirection = new Map<
     string,
@@ -1306,12 +1376,14 @@ async function main(): Promise<void> {
       stage: "judge",
       model: JUDGE_MODEL,
       status: "BLOCKED",
+      sent: false,
       reservationUsd: held.reservation,
       actualUsd: null,
       usage: null,
     };
     sink.push(call);
     await appendLog({ seq: held.seq, id, stage: "judge", phase: "send" });
+    call.sent = true;
     const response = await nativeFetch(
       "https://api.anthropic.com/v1/messages",
       {
@@ -1397,6 +1469,7 @@ async function main(): Promise<void> {
         stage,
         model: String(request.model),
         status: "BLOCKED",
+        sent: false,
         reservationUsd: 0,
         actualUsd: null,
         usage: null,
@@ -1416,6 +1489,7 @@ async function main(): Promise<void> {
         phase: "send",
         reservation: held.reservation,
       });
+      call.sent = true;
       const response = await nativeFetch(
         "https://api.anthropic.com/v1/messages",
         init,

@@ -6,6 +6,7 @@ import {
   ARMS,
   asksHer,
   CALIBRATION,
+  callWasSent,
   combineJudges,
   CORPUS_IDS,
   dryRunSelection,
@@ -591,59 +592,344 @@ function fakeRecord(
   } as unknown as Records[number];
 }
 
-Deno.test("總表：多「有問她」「字數比」兩欄與寫卡的等待與用量；舊紀錄（沒有新欄位）照樣算得出來、不出那一節", () => {
-  const write = (outputTokens: number, stopReason: string) => ({
-    stage: "write",
-    model: "claude-sonnet-5-5",
-    status: 200,
-    reservationUsd: 0,
-    actualUsd: 0.01,
-    usage: { inputTokens: 1, outputTokens },
-    stopReason,
-  });
-  const fresh = [900, 1100, 5000].map((tokens, i) =>
+/// 一次寫卡的請求：沒特別寫就是送出、寫完、有用量。
+const writeCall = (extra: Record<string, unknown> = {}) => ({
+  stage: "write",
+  model: "claude-sonnet-5-5",
+  status: 200,
+  sent: true,
+  reservationUsd: 0.05,
+  actualUsd: 0.01,
+  usage: { inputTokens: 1, outputTokens: 1000 },
+  stopReason: "end_turn",
+  ...extra,
+});
+/// 輪到寫卡，但被閘門（呼叫上限、預算、備援模型）擋在送出之前。
+const blockedCall = writeCall({
+  status: "BLOCKED",
+  sent: false,
+  reservationUsd: 0,
+  actualUsd: null,
+  usage: null,
+  stopReason: undefined,
+});
+const tokens = (outputTokens: number, stopReason = "end_turn") =>
+  writeCall({ usage: { inputTokens: 1, outputTokens }, stopReason });
+/// 一張卡都沒送出的那一次。
+const NO_CARDS = {
+  cards: [],
+  metrics: null,
+  judge: null,
+  firstCardMs: null,
+};
+
+/// 某一節的表格：標題到下一節之前以「| 臂名 |」開頭的那幾行，拆成欄。
+function tableRows(
+  text: string,
+  title: string,
+): Record<string, Record<string, string>> {
+  const at = text.indexOf(`\n${title}`);
+  if (at === -1) return {};
+  const body = text.slice(at + 1);
+  const next = body.indexOf("\n## ");
+  const lines = (next === -1 ? body : body.slice(0, next)).split("\n").filter((
+    l,
+  ) => l.startsWith("|"));
+  const cells = (l: string) => l.split("|").slice(1, -1).map((c) => c.trim());
+  const [head, , ...rows] = lines.map(cells);
+  return Object.fromEntries(
+    rows.map((row) => [
+      row[0],
+      Object.fromEntries(head.map((name, i) => [name, row[i]])),
+    ]),
+  );
+}
+const WRITE_TITLE = "## 寫卡的等待與用量";
+const CARD_TITLE = "## 各臂的卡片";
+const JUDGE_TITLE = "## 各臂總表";
+
+Deno.test("有沒有真的送出：新紀錄照 sent；舊紀錄（沒有這一欄）有 HTTP 狀態或已經預留費用的才算送出", () => {
+  assertEquals(
+    callWasSent({ sent: true, status: "BLOCKED", reservationUsd: 0 }),
+    true,
+  );
+  assertEquals(
+    callWasSent({ sent: false, status: 200, reservationUsd: 1 }),
+    false,
+  );
+  assertEquals(callWasSent({ status: 200, reservationUsd: 0 }), true);
+  assertEquals(callWasSent({ status: 529, reservationUsd: 0.02 }), true);
+  // 預留之後馬上就送：連線失敗的那一次停在 BLOCKED、但預留額在。
+  assertEquals(callWasSent({ status: "BLOCKED", reservationUsd: 0.02 }), true);
+  assertEquals(callWasSent({ status: "BLOCKED", reservationUsd: 0 }), false);
+});
+
+Deno.test("寫卡的等待與用量：第一張卡的秒數、輸出 token、被上限切斷；沒出卡的另外一欄數得到，它的用量照樣算進輸出 token", () => {
+  const fresh = [900, 1100, 5000].map((n, i) =>
     fakeRecord("low", i + 1, {
-      metrics: groupMetrics([["是臨時不能去嗎"], ["那也太可惜了"]], 14),
-      herChars: 14,
       firstCardMs: [4000, 5000, 12000][i],
-      providerCalls: [write(tokens, i === 2 ? "max_tokens" : "end_turn")],
+      providerCalls: [tokens(n, i === 2 ? "max_tokens" : "end_turn")],
     })
   );
-  const text = summarize(fresh, [], 0.03, 9);
-  const row = text.split("\n").find((l) => l.startsWith("| low | 3 |"))!;
-  // 6 張卡有 3 張問她；每張 7、6 個字除以 14。
-  assert(row.endsWith("| 50% | 0.46 |"), row);
-  assert(text.includes("## 寫卡的等待與用量"));
-  assert(
-    text.includes("| low | 3 | 5.0 | 12.0 | 0 | 1100 | 5000 | 1 |"),
-    text,
-  );
-  // 打了寫卡卻沒出第一張卡的那一次：不在秒數裡，另外一欄數得到；它的用量照樣算進輸出 token。
+  assertEquals(tableRows(summarize(fresh, [], 0.03, 9), WRITE_TITLE).low, {
+    "臂": "low",
+    "送出寫卡": "3",
+    "有出卡": "3",
+    "送出但沒出卡": "0",
+    "沒送出": "0",
+    "第一張卡中位數（秒）": "5.0",
+    "第 90 百分位（秒）": "12.0",
+    "寫卡輸出 token 中位數": "1100",
+    "最大": "5000",
+    "沒有用量": "0",
+    "被上限切斷": "1",
+  });
   const failed = fakeRecord("low", 4, {
-    cards: [],
+    ...NO_CARDS,
+    providerCalls: [tokens(10500, "max_tokens")],
+  });
+  assertEquals(
+    tableRows(summarize([...fresh, failed], [], 0.04, 10), WRITE_TITLE).low,
+    {
+      "臂": "low",
+      "送出寫卡": "4",
+      "有出卡": "3",
+      "送出但沒出卡": "1",
+      "沒送出": "0",
+      "第一張卡中位數（秒）": "5.0",
+      "第 90 百分位（秒）": "12.0",
+      "寫卡輸出 token 中位數": "3050",
+      "最大": "10500",
+      "沒有用量": "0",
+      "被上限切斷": "2",
+    },
+  );
+});
+
+Deno.test("寫卡的等待與用量：整批都在第一張卡之前被切斷時，這一節照樣出現（主審第 1 輪 P2）", () => {
+  const all = [1, 2, 3].map((n) =>
+    fakeRecord("medium", n, {
+      ...NO_CARDS,
+      providerCalls: [tokens(10500, "max_tokens")],
+    })
+  );
+  assertEquals(tableRows(summarize(all, [], 0.3, 6), WRITE_TITLE).medium, {
+    "臂": "medium",
+    "送出寫卡": "3",
+    "有出卡": "0",
+    "送出但沒出卡": "3",
+    "沒送出": "0",
+    "第一張卡中位數（秒）": "—",
+    "第 90 百分位（秒）": "—",
+    "寫卡輸出 token 中位數": "10500",
+    "最大": "10500",
+    "沒有用量": "0",
+    "被上限切斷": "3",
+  });
+});
+
+Deno.test("寫卡的等待與用量：讀完局面才用完呼叫上限、寫卡沒送出的那一次算「沒送出」，不算寫卡失敗（主審第 1 輪 P2）", () => {
+  const rows = tableRows(
+    summarize(
+      [
+        fakeRecord("low", 1, {
+          firstCardMs: 4000,
+          providerCalls: [tokens(900)],
+        }),
+        fakeRecord("low", 2, { ...NO_CARDS, providerCalls: [blockedCall] }),
+        // 先送出、過載失敗，備援模型再被閘門擋下：這一次有送出。
+        fakeRecord("low", 3, {
+          ...NO_CARDS,
+          providerCalls: [
+            writeCall({ status: 529, usage: null, stopReason: undefined }),
+            blockedCall,
+          ],
+        }),
+        // 讀局面就沒過、或整批停了沒跑到：沒有寫卡請求，三欄都不算。
+        fakeRecord("low", 4, { ...NO_CARDS, providerCalls: [] }),
+        // 另一臂整臂都沒送出：照樣列出來，看得到它沒有資料。
+        fakeRecord("high", 1, { ...NO_CARDS, providerCalls: [blockedCall] }),
+      ],
+      [],
+      0,
+      0,
+    ),
+    WRITE_TITLE,
+  );
+  const pick = (arm: string) =>
+    ["送出寫卡", "有出卡", "送出但沒出卡", "沒送出", "沒有用量", "被上限切斷"]
+      .map((name) => rows[arm][name]);
+  assertEquals(pick("low"), ["2", "1", "1", "1", "1", "0"]);
+  assertEquals(pick("high"), ["0", "0", "0", "1", "0", "—"]);
+});
+
+Deno.test("寫卡的等待與用量：送出卻沒有用量的（連線失敗、串流中斷）另外一欄，不混進 token；出了卡但沒有秒數的照樣算有出卡", () => {
+  const row = tableRows(
+    summarize(
+      [
+        fakeRecord("low", 1, {
+          firstCardMs: 4000,
+          providerCalls: [tokens(900)],
+        }),
+        // 送出之後連線失敗：狀態停在 BLOCKED，但真的送了。
+        fakeRecord("low", 2, {
+          ...NO_CARDS,
+          providerCalls: [
+            writeCall({
+              status: "BLOCKED",
+              usage: null,
+              stopReason: undefined,
+            }),
+          ],
+        }),
+        // 出了卡，後面才出錯、沒有最後結果：沒有秒數，但卡真的送出了。
+        fakeRecord("low", 3, {
+          firstCardMs: null,
+          providerCalls: [writeCall({ usage: null, stopReason: undefined })],
+        }),
+      ],
+      [],
+      0,
+      0,
+    ),
+    WRITE_TITLE,
+  ).low;
+  assertEquals(row["送出寫卡"], "3");
+  assertEquals(row["有出卡"], "2");
+  assertEquals(row["送出但沒出卡"], "1");
+  assertEquals(row["第一張卡中位數（秒）"], "4.0（1 次有秒數）");
+  assertEquals(row["寫卡輸出 token 中位數"], "900");
+  assertEquals(row["沒有用量"], "2");
+  assertEquals(row["被上限切斷"], "0");
+});
+
+Deno.test("寫卡的等待與用量：舊紀錄（沒有送出、秒數、stop_reason 這三欄）照樣算得出來，沒紀錄的顯示 —；完全沒有寫卡請求就不出這一節", () => {
+  const { sent: _s, stopReason: _r, ...oldCall } = writeCall();
+  const old = fakeRecord("baseline", 1, { providerCalls: [oldCall] });
+  assertEquals(
+    tableRows(summarize([old], [], 0, 0), WRITE_TITLE).baseline,
+    {
+      "臂": "baseline",
+      "送出寫卡": "1",
+      "有出卡": "1",
+      "送出但沒出卡": "0",
+      "沒送出": "0",
+      "第一張卡中位數（秒）": "—",
+      "第 90 百分位（秒）": "—",
+      "寫卡輸出 token 中位數": "1000",
+      "最大": "1000",
+      "沒有用量": "0",
+      "被上限切斷": "—",
+    },
+  );
+  for (
+    const providerCalls of [[], undefined, [{ ...oldCall, stage: "read" }]]
+  ) {
+    const none = fakeRecord("baseline", 1, { providerCalls });
+    assertEquals(
+      summarize([none], [], 0, 0).includes(WRITE_TITLE),
+      false,
+      JSON.stringify(providerCalls),
+    );
+  }
+});
+
+Deno.test("各臂的卡片：「有問她」「字數比」與其他卡片本身的數字只看實際送出的卡，跟評審有沒有成功無關（主審第 1 輪 P2）", () => {
+  const card = (slot: number, messages: string[]) => ({
+    slot,
+    task: "接住",
+    messages,
+    hasInventedDetail: false,
+  });
+  /// 三張都在問她、每張 7 個字；她這一輪 14 個字。
+  const asking = {
+    herChars: 14,
+    cards: [1, 2, 3].map((n) => card(n, ["是臨時不能去嗎"])),
+  };
+  /// 兩張都沒問她。
+  const plain = {
+    herChars: 14,
+    cards: [1, 2].map((n) => card(n, ["那也太可惜了", "下次再說"])),
+  };
+  const judged = (extra: Record<string, unknown>) => {
+    const cards = extra.cards as { messages: string[] }[];
+    return {
+      metrics: groupMetrics(cards.map((c) => c.messages), 14),
+      firstCardMs: 4000,
+      ...extra,
+    };
+  };
+  const run = (arm: string, askingJudge: Record<string, unknown>) => [
+    fakeRecord(arm, 1, { ...judged(asking), ...askingJudge }),
+    fakeRecord(arm, 2, judged(plain)),
+  ];
+  const text = summarize(
+    [
+      ...run("a", {}),
+      // 同一題在另一臂評審回了無效格式。
+      ...run("b", { judge: null }),
+    ],
+    [],
+    0,
+    0,
+  );
+  const cards = tableRows(text, CARD_TITLE);
+  const same = {
+    "有出卡的次數": "2",
+    "題數": "2",
+    "張數": "5",
+    "平均張數": "2.50",
+    "被拿掉": "0",
+    "記下了": "0",
+    "一則卡": "60%",
+    "兩則卡": "40%",
+    "問句結尾": "0%",
+    "平均字數": "8.2",
+    "有問她": "60%",
+    "字數比（中位數）": "0.50",
+  };
+  assertEquals(cards.a, { "臂": "a", ...same });
+  assertEquals(cards.b, { "臂": "b", ...same });
+  // 要評審的那張表照舊只算評審有效的組，也不再列卡片本身的數字。
+  const judgeTable = tableRows(text, JUDGE_TITLE);
+  assertEquals(judgeTable.a["組數"], "2");
+  assertEquals(judgeTable.b["組數"], "1");
+  for (const name of ["有問她", "字數比（中位數）", "一則卡", "平均字數"]) {
+    assertEquals(name in judgeTable.a, false, name);
+  }
+  assert(text.includes("「平均不同回法」只當參考"));
+  assert(text.includes("「有問她」是程式判的"));
+});
+
+Deno.test("各臂的卡片：只出一張的（婉拒收尾）也算；沒出卡的不算；被拿掉的張數照加；舊紀錄（沒有她的字數）字數比顯示 —，其他照卡片全文重算", () => {
+  const one = fakeRecord("a", 1, {
+    cards: [{
+      slot: 1,
+      task: "收",
+      messages: ["好 那你先忙"],
+      hasInventedDetail: false,
+    }],
     metrics: null,
     judge: null,
-    firstCardMs: null,
-    providerCalls: [write(10500, "max_tokens")],
+    removed: 1,
   });
-  assert(
-    summarize([...fresh, failed], [], 0.04, 10).includes(
-      "| low | 3 | 5.0 | 12.0 | 1 | 3050 | 10500 | 2 |",
-    ),
+  const none = fakeRecord("a", 2, { ...NO_CARDS, removed: 2 });
+  const again = fakeRecord("a", 1, { repeat: 2, metrics: null, judge: null });
+  const row = tableRows(summarize([one, none, again], [], 0, 0), CARD_TITLE).a;
+  assertEquals(
+    ["有出卡的次數", "題數", "張數", "被拿掉", "有問她", "字數比（中位數）"]
+      .map((name) => row[name]),
+    ["2", "1", "3", "3", "33%", "—"],
   );
-  assert(text.includes("「平均不同回法」只當參考"));
-
-  // 舊紀錄：指標沒有 asksHer、lengthRatios，也沒有 firstCardMs、stopReason。
-  const { asksHer: _a, lengthRatios: _l, ...oldMetrics } = groupMetrics(
-    [["是臨時不能去嗎"], ["那也太可惜了"]],
-  );
-  const old = [fakeRecord("baseline", 1, { metrics: oldMetrics })];
-  const oldText = summarize(old, [], 0, 0);
-  const oldRow = oldText.split("\n").find((l) =>
-    l.startsWith("| baseline | 1 |")
-  )!;
-  assert(oldRow.endsWith("| 50% | — |"), oldRow);
-  assertEquals(oldText.includes("## 寫卡的等待與用量"), false);
+  // 一臂都沒出卡：列出來、比例是 —，不會除以零。
+  const empty = tableRows(
+    summarize([fakeRecord("b", 1, NO_CARDS)], [], 0, 0),
+    CARD_TITLE,
+  ).b;
+  assertEquals(empty["有出卡的次數"], "0");
+  assertEquals(empty["有問她"], "—");
+  assertEquals(empty["平均張數"], "—");
+  assertEquals(empty["平均字數"], "—");
 });
 
 const sse = (events: Record<string, unknown>[]) =>
