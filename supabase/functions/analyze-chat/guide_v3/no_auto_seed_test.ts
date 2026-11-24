@@ -119,7 +119,7 @@ Deno.test("planTurn：沒開（沒給或 false）整份計畫跟今天一模一�
   assertEquals(plan({ noAutoSeed: false }), today);
 });
 
-Deno.test("planTurn：開了——推進是 null、第一張從種子變成接住、張數不變；這組沒有推進，後面的接住照沒有推進的先後排走向", () => {
+Deno.test("planTurn：開了——推進是 null、第一張從種子變成接住；這一題走向夠分，張數不變，後面的接住照沒有推進的先後排走向", () => {
   const today = plan({});
   const on = plan({ noAutoSeed: true });
   assertEquals(shape(today.specs), [
@@ -157,4 +157,53 @@ Deno.test("planTurn：黃燈聊開了，沒開排一張種子，開了三張都�
   const on = plan({ noAutoSeed: true }, yellow);
   assertEquals(on.specs.length, 3);
   assertEquals(on.specs.every((s) => s.task === "接住"), true);
+});
+
+Deno.test("planTurn：開了之後排出來的卡，跟同樣內容的短對話今天排的一模一樣（短對話本來就沒有種子）", () => {
+  for (
+    const t of [
+      tags(),
+      tags({ light: "yellow", replyWillingness: "medium" }),
+      tags({ herMove: "問他意見" }),
+      tags({ herMove: "調侃" }),
+      tags({ replyWillingness: "low" }),
+    ]
+  ) {
+    const long = planTurn(LONG, t, NO_SAFETY_HITS, undefined, stage(), {
+      directions: true,
+      awkwardFix: true,
+      noAutoSeed: true,
+    });
+    const short = planTurn(SHORT, t, NO_SAFETY_HITS, undefined, stage(), {
+      directions: true,
+      awkwardFix: true,
+    });
+    assertEquals(shape(long.specs), shape(short.specs), JSON.stringify(t));
+    assertEquals(long.specs, short.specs, JSON.stringify(t));
+  }
+});
+
+Deno.test("planTurn：張數不是每一題都不變——原本種子那一格變成接住之後排不到走向（例如她在問他，只排得到「問下去」）就照走向的規則拿掉，少一張，最少 3 張", () => {
+  const asking = tags({ herMove: "問他意見" });
+  const two = stage({
+    worthyLines: [{ line: 1, label: "該不該換", kind: "問他" }],
+  });
+  const plan = (options: Record<string, unknown>) =>
+    planTurn(LONG, asking, NO_SAFETY_HITS, undefined, two, {
+      directions: true,
+      awkwardFix: true,
+      ...options,
+    });
+  const today = plan({});
+  // 她直接問他：第一張排接住，種子在第二張。
+  assertEquals(shape(today.specs), [
+    "接住:-",
+    "推進(種子):-",
+    "帶張力:-",
+    "接住:問下去",
+  ]);
+  const on = plan({ noAutoSeed: true });
+  assertEquals(shape(on.specs), ["接住:-", "帶張力:-", "接住:問下去"]);
+  assertEquals(on.specs.length, today.specs.length - 1);
+  assertEquals(on.directionStats?.dropped, 1);
 });

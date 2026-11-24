@@ -327,7 +327,7 @@ const LONG_READ: Rec = {
 };
 const taskOf = (line: string) => line.match(/^\d\. 任務：([^｜]+)/)?.[1];
 
-Deno.test("從正式入口：ANALYZE_GUIDE_V3_NO_AUTO_SEED=on（兩邊各講過兩輪）：讀局面與寫卡的系統提示詞一字不差；沒開第一張是推進（種子），開了第一張是接住、整組沒有推進、張數不變", async () => {
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_NO_AUTO_SEED=on（兩邊各講過兩輪）：讀局面與寫卡的系統提示詞一字不差；沒開第一張是推進（種子），開了第一張是接住、整組沒有推進；這一題走向夠分，張數不變", async () => {
   const long = { messages: LONG_MESSAGES, read: LONG_READ };
   const off = await analyze({ env: {}, ...long });
   const on = await analyze({

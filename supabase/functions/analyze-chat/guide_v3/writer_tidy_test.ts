@@ -662,21 +662,27 @@ Deno.test("寫卡除雷的哨兵：每一句都出自開著時寫卡看到的字
   }
 });
 
-Deno.test("寫卡除雷：說明多比的哨兵都出自說明看得到的新寫法；B04 那一句跟去尷尬卡片的哨兵是同一段", () => {
+Deno.test("寫卡除雷：說明多比的哨兵是 B44 新寫法的整句——整句照抄才擋，借半句講道理不擋；B04 那一句跟去尷尬卡片的哨兵是同一段", () => {
+  // 兩句合起來就是 B44 的新寫法。
+  assertEquals(
+    WRITER_TIDY_EXPLAIN_SENTINELS.join("。"),
+    WRITER_TIDY_ENTRY_WRITING.B44,
+  );
   for (const s of WRITER_TIDY_EXPLAIN_SENTINELS) {
-    assert(WRITER_TIDY_ENTRY_WRITING.B44.includes(s), s);
-    assert(WRITER_TIDY_WRITER_SENTINELS.includes(s), s);
-    assert(containsPromptLeak(`這張 ${s}`, [s]), s);
+    assert(containsPromptLeak(`這張${s}。`, [s]), s);
   }
   for (const s of AWKWARD_FIX_ENTRY_SENTINELS) {
     assert(AWKWARD_FIX_ENTRY_WRITING.B04.includes(s), s);
     assert(AWKWARD_FIX_WRITER_SENTINELS.includes(s), s);
   }
-  // 說明自己會講的白話不擋。
+  // 說明自己會講的白話、或只借條目裡的半句：不擋（擋了那一張就沒有說明）。
   const fine = [
     "她問有沒有加分多半是在撒嬌，這張順著她玩，沒有認真幫她打分數。",
     "她誇你的時候大方接下來，再把同樣的感受回給她，兩個人都舒服。",
     "她問你覺得她是怎樣的人，這張照實講了一個印象，沒有列優缺點。",
+    "這張照實講一個印象，不列優缺點、不評分，聽起來比較像真心話。",
+    "她多半是在撒嬌，順著玩就好；不給評分理由，不說「我很欣賞」，她比較放鬆。",
+    "不推辭、不解釋，順著她的話說下去，她會覺得你接得住。",
   ];
   for (const text of fine) {
     assertEquals(
@@ -688,6 +694,13 @@ Deno.test("寫卡除雷：說明多比的哨兵都出自說明看得到的新寫
       text,
     );
   }
+  // 卡片那邊照舊比短片段：給她的訊息不會這樣寫。
+  for (
+    const part of [
+      "不給評分理由，不說「我很欣賞」",
+      "照實講一個印象，不列優缺點、不評分",
+    ]
+  ) assert(WRITER_TIDY_WRITER_SENTINELS.includes(part), part);
 });
 
 Deno.test("寫卡除雷的哨兵不擋正常的卡（講到一起做什麼、順著玩、只回一則的句子）", () => {

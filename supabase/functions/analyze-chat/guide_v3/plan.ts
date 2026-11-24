@@ -185,7 +185,8 @@ export function planTurn(
     readonly directions?: boolean;
     /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：只在走向也開時影響排卡（card_directions.ts）。沒給跟今天一樣。
     readonly awkwardFix?: boolean;
-    /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她的卡與走向「問下去」「接另一則」可以問；
+    /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她的卡與設計來問的走向（「問下去」「接另一則」，
+    /// 與去尷尬沒開時共鳴的「讓她繼續說」）可以問；
     /// 走向也開時她回得冷不排「問下去」（rules.ts arrangeCards、card_directions.ts）。沒給跟今天一樣。
     readonly askBudget?: boolean;
     /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，Bruce 2026-11-24 刀 4）：兩邊各講過兩輪不再排「推進（種子）」，

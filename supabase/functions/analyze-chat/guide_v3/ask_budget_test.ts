@@ -81,6 +81,8 @@ function run(
     readonly push?: PushAction | null;
     readonly two?: TwoStageTags;
     readonly her?: readonly string[];
+    /// 沒給是開著（線上去尷尬開著）。
+    readonly awkwardFix?: boolean;
   } = {},
 ) {
   const two = args.two ?? stage();
@@ -100,7 +102,7 @@ function run(
     return answer ? { ...s, answer } : s;
   });
   return arrangeDirections(base, t, push, two, her, {
-    awkwardFix: true,
+    ...(args.awkwardFix === false ? {} : { awkwardFix: true }),
     ...(askBudget ? { askBudget: true } : {}),
   }).specs;
 }
@@ -256,6 +258,64 @@ Deno.test("走向：綠燈但標到 B05 或 B07（她回很短、很冷）時，
       "接住:問下去:1",
     ),
   );
+});
+
+Deno.test("走向：她回得冷但反問他（黃燈、她最想聽的那句在問他）——開了沒有走向可以排：「問下去」因為她回得冷不排，「停在這」「兩個人」因為她在問他本來就不排；三張都是沒有走向、不問問題的接住。沒開照舊是先回答再問", () => {
+  const yellow = tags({
+    light: "yellow",
+    herMove: "問他的事",
+    replyWillingness: "medium",
+  });
+  const her = ["就上班啊 你呢"];
+  const two = stage({ worthyLines: ONE_ASK });
+  const off = run(yellow, false, { two, her });
+  assertEquals(shape(off), ["接住:-:1", "接住:問下去:1", "接住:問下去:1"]);
+  assertEquals(off.map((s) => s.directionAnswerFirst === true), [
+    false,
+    true,
+    true,
+  ]);
+  const on = run(yellow, true, { two, her });
+  assertEquals(shape(on), ["接住:-:0", "接住:-:0", "接住:-:0"]);
+  // 沒有走向的同規格卡，照舊靠「切入點要跟前面同規格的卡不同」分開（跟標到 B44 時今天的排法一樣）。
+  assert(on.some((s) => s.angle > 0));
+  assertEquals(on.length, off.length);
+});
+
+Deno.test("走向：綠燈但她回得冷、其他走向也排不到（回覆意願低，不排「兩個人」）時，開了少一張——少了「問下去」走向不夠分，照走向原本的規則從後面拿掉，最少 3 張", () => {
+  const cold = tags({ matchedEntries: ["B05"], replyWillingness: "low" });
+  const her = ["上班"];
+  const two = stage({
+    worthyLines: [{ line: 1, label: "上班", kind: "其他" }],
+  });
+  assertEquals(shape(run(cold, false, { two, her })), [
+    "接住:-:1",
+    "帶張力:-:1",
+    "接住:問下去:1",
+    "接住:停在這:0",
+  ]);
+  assertEquals(shape(run(cold, true, { two, her })), [
+    "接住:-:0",
+    "帶張力:-:0",
+    "接住:停在這:0",
+  ]);
+});
+
+Deno.test("走向：去尷尬沒開時，共鳴的「讓她繼續說」本來就是設計來問一句的走向，開了問句額度照留 1 個；去尷尬開著（線上）不排這個走向，兩張都不問", () => {
+  const mood = tags({ herMoodBad: true, herMove: "情緒" });
+  const her = ["被主管當眾罵了 好煩"];
+  const two = stage({
+    worthyLines: [{ line: 1, label: "被罵", kind: "情感" }],
+  });
+  assertEquals(shape(run(mood, true, { two, her, awkwardFix: false })), [
+    "共鳴:站她那邊:0",
+    "共鳴:讓她繼續說:1",
+    "共鳴:停在這:0",
+  ]);
+  assertEquals(shape(run(mood, true, { two, her })), [
+    "共鳴:站她那邊:0",
+    "共鳴:停在這:0",
+  ]);
 });
 
 Deno.test("走向：5 張具體邀約的第二張改成接住——拿到走向時照走向的額度；沒拿到走向時，開了就不沿用約她那張的額度", () => {

@@ -302,7 +302,8 @@ export interface GuideV3StreamDeps {
   /// 問下去的接下來換新的。讀局面、說明步驟與 trace 不變。沒給或 false：一字不變。
   awkwardFix?: boolean;
   /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，handler 把關；Bruce 2026-11-24 修改規格第 2 版刀 1）：只在 twoStage 開時有作用。
-  /// 只有約她（不是種子）的卡與走向「問下去」「接另一則」可以問一句，其他卡的規格是「不問問題」；走向也開時她回得冷（黃燈，
+  /// 只有約她（不是種子）的卡與走向「問下去」「接另一則」可以問一句（去尷尬沒開時共鳴的「讓她繼續說」照留），其他卡的規格是
+  /// 「不問問題」；走向也開時她回得冷（黃燈，
   /// 或標到 B05、B07）不排「問下去」。提示詞的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
   askBudget?: boolean;
   /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，handler 把關；Bruce 2026-11-24 修改規格第 2 版刀 4）：只在 twoStage
