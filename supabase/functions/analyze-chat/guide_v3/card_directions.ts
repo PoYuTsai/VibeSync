@@ -146,7 +146,14 @@ const NO_ASK_ENTRIES: readonly string[] = [
 export interface ArrangeDirectionsOptions {
   /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：她心情差不排讓她繼續說、只出兩張；問下去少排幾種局面。沒給跟今天一樣。
   readonly awkwardFix?: boolean;
+  /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：她回得冷（黃燈，或標到 B05、B07）不排「問下去」。
+  /// 沒給跟今天一樣。
+  readonly askBudget?: boolean;
 }
+
+/// 問句額度開時算「她回得冷」的條目：她回很短（B05）、有回但很冷（B07）。黃燈另外看燈號。11/22 第二刀同一條
+///（Bruce：她回很短、很冷時不排「問下去」）；她冷冷回一句「嗯 還可以 謝謝」時，卡片還追問的兩輪都被標尷尬。
+const COLD_ENTRIES: readonly string[] = ["B05", "B07"];
 
 export interface DirectionStats {
   /// 這組用到幾種走向。
@@ -202,6 +209,7 @@ type Group = {
   hasClose: boolean;
   sheAsked: boolean;
   awkwardFix: boolean;
+  askBudget: boolean;
 };
 
 /// 報告 6.2 的條件，加 dir-r1、dir-r2 後她問他問題時的兩條，與 2026-11-10 讓她繼續說的條件。
@@ -221,9 +229,14 @@ function allowed(
   if (direction === "問下去") {
     const base = tags.herMove !== "煞車" && tags.herMove !== "大笑收尾" &&
       !tags.herMoodBad && tags.light !== "red";
+    const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
+    // 問句額度：她回得冷（黃燈，或標到 B05、B07）不排，跟去尷尬各自獨立。
+    if (
+      group.askBudget &&
+      (tags.light === "yellow" || COLD_ENTRIES.some((id) => matched.has(id)))
+    ) return false;
     if (!group.awkwardFix) return base;
     // 去尷尬：她虧他、試探他、誇他或示好時不排（11/20 盲選第 10、11、12 題）。
-    const matched = new Set(tags.matchedEntries.map((m) => m.trim()));
     return base && tags.herMove !== "調侃" && tags.herMove !== "試探" &&
       !NO_ASK_ENTRIES.some((id) => matched.has(id));
   }
@@ -322,6 +335,7 @@ export function arrangeDirections(
   options: ArrangeDirectionsOptions = {},
 ): { readonly specs: CardSpec[]; readonly stats: DirectionStats | null } {
   const awkwardFix = options.awkwardFix === true;
+  const askBudget = options.askBudget === true;
   if (specs.length < 2 || push === "換地方") {
     return { specs: [...specs], stats: null };
   }
@@ -330,12 +344,16 @@ export function arrangeDirections(
   const base = specs.map((spec): CardSpec => {
     if (spec.task !== "推進") return spec;
     pushes++;
-    return pushes === 2 ? { ...spec, task: "接住", push: null } : spec;
+    if (pushes !== 2) return spec;
+    // 問句額度開時，改成接住的這張不沿用約她那張的問句額度（拿到走向時照走向的，沒拿到就不問）。
+    return askBudget
+      ? { ...spec, task: "接住", push: null, questionBudget: 0 }
+      : { ...spec, task: "接住", push: null };
   });
   const hasPush = base.some((spec) => spec.task === "推進");
   const hasClose = base.some((spec) => spec.task === "收");
   const sheAsked = askedHim(base, tags, twoStage);
-  const group: Group = { hasPush, hasClose, sheAsked, awkwardFix };
+  const group: Group = { hasPush, hasClose, sheAsked, awkwardFix, askBudget };
   const ok = (direction: CardDirection) => allowed(direction, tags, group);
   const allSweet = base.every((spec) => spec.sweetShort === true);
   const someSweet = base.some((spec) => spec.sweetShort === true);

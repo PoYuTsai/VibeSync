@@ -140,6 +140,18 @@ export function shouldUseGuideV3AwkwardFix(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 問句額度（Bruce 2026-11-24 修改規格第 2 版刀 1，docs/plans/2026-11-24-reply-card-phase2-spec.md；11/22、11/23 兩張盲選表上
+/// 四個版本 151 張卡，卡片裡有問她的 37 張有 20 張尷尬、沒問的 114 張 27 張）：開關 ANALYZE_GUIDE_V3_ASK_BUDGET，off／test／on，
+/// 只在兩段式開時有作用（入口把關）。開了之後只有約她（不是種子）的卡，和走向是「問下去」「接另一則」的卡可以問一句，其他卡的
+/// 規格都是「不問問題」；走向也開時，她回得冷（黃燈，或標到 B05、B07）不排「問下去」（見 rules.ts arrangeCards、
+/// card_directions.ts）。讀局面、寫卡的系統提示詞與說明步驟都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3AskBudget(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回

@@ -390,6 +390,9 @@ export function arrangeCards(
   twoStage?: TwoStageTags,
   /// 她這一輪有幾顆值得接的球，交給 cardCount；沒給（走向沒開）就用讀局面回的 worthyBallCount。
   worthyCount?: number,
+  /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她（不是種子）的卡留 1 個問句，接住、共鳴、
+  /// 帶張力、收都不問；走向另外替「問下去」「接另一則」留 1 個（card_directions.ts DIRECTION_QUESTIONS）。沒給跟今天一樣。
+  options: { readonly askBudget?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
   if (decision.kind === "close") {
@@ -443,8 +446,11 @@ export function arrangeCards(
       task,
       method: methods[i],
       voice: voices[i],
-      // 每張最多 1 個問句，不分卡種；種子照 v3 不加問號（Bruce 10/14）。
-      questionBudget: isSeed ? 0 : 1,
+      // 每張最多 1 個問句，不分卡種；種子照 v3 不加問號（Bruce 10/14）。問句額度開時只有約她（不是種子）的卡可以問：
+      // 額度印在規格上，寫卡多半會把它用掉，11/22、11/23 盲選被標尷尬的問句大多出在這些「只是被允許問」的卡。
+      questionBudget: options.askBudget === true
+        ? (task === "推進" && !isSeed ? 1 : 0)
+        : (isSeed ? 0 : 1),
       push: task === "推進" ? push : null,
       angle,
       ...(i === warmAt ? { note: "happy_share" as const } : {}),

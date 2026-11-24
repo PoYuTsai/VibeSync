@@ -90,6 +90,7 @@ import {
   shouldExtractGuideV3Memory,
   shouldReadGuideV3Relation,
   shouldUseGuideV3,
+  shouldUseGuideV3AskBudget,
   shouldUseGuideV3AwkwardFix,
   shouldUseGuideV3Directions,
   shouldUseGuideV3DirectionsNote,
@@ -1950,6 +1951,12 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 寫卡看到的被誇那一行、A5 三行、B04 寫法換新的，走向也開時她心情差只出兩張、問下去少排幾種局面。沒開就一字不變。
         awkwardFix: twoStage && shouldUseGuideV3AwkwardFix({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_AWKWARD_FIX")),
+          accountIsTest,
+        }),
+        // 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版刀 1）：只在
+        // 兩段式開時有作用；只有約她的卡與走向「問下去」「接另一則」可以問一句，走向也開時她回得冷不排「問下去」。沒開就一字不變。
+        askBudget: twoStage && shouldUseGuideV3AskBudget({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_ASK_BUDGET")),
           accountIsTest,
         }),
         ...createGuideV3ModelCalls({

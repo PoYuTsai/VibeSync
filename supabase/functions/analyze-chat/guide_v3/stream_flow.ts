@@ -297,6 +297,10 @@ export interface GuideV3StreamDeps {
   /// 被誇那一行與 A5 三行、使用者訊息的 B04 寫法換新的，卡片多比新句子的哨兵；走向也開時她心情差只出兩張、問下去少排幾種局面、
   /// 問下去的接下來換新的。讀局面、說明步驟與 trace 不變。沒給或 false：一字不變。
   awkwardFix?: boolean;
+  /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，handler 把關；Bruce 2026-11-24 修改規格第 2 版刀 1）：只在 twoStage 開時有作用。
+  /// 只有約她（不是種子）的卡與走向「問下去」「接另一則」可以問一句，其他卡的規格是「不問問題」；走向也開時她回得冷（黃燈，
+  /// 或標到 B05、B07）不排「問下去」。提示詞的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
+  askBudget?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -639,6 +643,10 @@ class GuideV3Flow {
               ? { directions: true }
               : {}),
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
+            // 問句額度（Bruce 2026-11-24 刀 1）：只動排卡印在規格上的問句額度與「問下去」排不排。沒開照舊。
+            ...(twoStage && this.deps.askBudget === true
+              ? { askBudget: true }
+              : {}),
           },
         ),
         (field) =>

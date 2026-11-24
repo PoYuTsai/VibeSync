@@ -1,0 +1,285 @@
+// 修改規格第 2 版（Bruce 2026-11-24；docs/plans/2026-11-24-reply-card-phase2-spec.md）的開關，從正式入口走（guide_v3/
+// v3_stream_harness.ts：假 Supabase、假模型）：env 每次請求設定。每個開關都測——開著時送給模型的請求哪裡變了；沒設、off、test 但
+// 不是測試帳號、打錯、兩段式沒開時，每一個請求都跟沒設一字不差。對話全部新寫，事件照種類找。
+//
+// 寫卡的 streaming_fallback.ts 一載入就存下 fetch：轉接器要放第一個 import，入口模組也要在 env 裝好
+// 之後才動態載入（STREAM_ANALYZE_ENABLED 是載入時讀的常數）。
+import "../test_fetch_dispatcher.ts";
+import {
+  assert,
+  assertEquals,
+} from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import { BILLING_PROTOCOL_VERSION } from "../billing.ts";
+import { ANALYSIS_CONTRACT_VERSION_V3 } from "../no_send_decision.ts";
+import { TEST_EMAILS } from "../../_shared/quota.ts";
+import {
+  fakeExplainResponse,
+  fakeReadResponse,
+  fakeWriteResponse,
+  runGuideV3StreamThroughHandler,
+  type V3HarnessOutcome,
+  v3HarnessStage,
+} from "./v3_stream_harness.ts";
+
+const IMPORT_ENV: Record<string, string> = {
+  SUPABASE_URL: "http://supabase.test",
+  SUPABASE_SERVICE_ROLE_KEY: "fake-service-key",
+  CLAUDE_API_KEY: "fake-claude-key",
+  STREAM_ANALYZE_ENABLED: "true",
+};
+const savedEnv = Object.keys(IMPORT_ENV).map((k) => [k, Deno.env.get(k)]);
+for (const [k, v] of Object.entries(IMPORT_ENV)) Deno.env.set(k, v);
+const { createAnalyzeChatHandler } = await import("../index.ts");
+for (const [k, v] of savedEnv) {
+  if (v === undefined) Deno.env.delete(k!);
+  else Deno.env.set(k!, v);
+}
+
+type Msg = { isFromMe: boolean; content: string };
+type Rec = Record<string, unknown>;
+
+/// 還沒交往、他只傳過一則：她講部門聚餐，三句都值得接（句子全新）。
+const MESSAGES: readonly Msg[] = [
+  { isFromMe: true, content: "你們部門聚餐辦在哪" },
+  { isFromMe: false, content: "在公司附近那家熱炒" },
+  { isFromMe: false, content: "結果主管唱歌唱到停不下來" },
+  { isFromMe: false, content: "我們笑到肚子痛" },
+];
+
+/// 讀局面：綠燈、她在分享生活，沒有標到條目。
+const READ: Rec = {
+  light: "green",
+  herMove: "生活",
+  herMoodBad: false,
+  drunkOrLateNight: false,
+  inviteReadiness: "沒機會",
+  cancelHasAlternative: false,
+  retreating: false,
+  declinedOrBoundary: false,
+  explicitRejection: false,
+  blocked: false,
+  risk: false,
+  selfHarmSignal: false,
+  minorSignal: false,
+  needsHisFacts: false,
+  identityQuestion: false,
+  hisStatedFacts: [],
+  hasHisVoiceSample: true,
+  replyWillingness: "high",
+  worthyBallCount: 3,
+  herTurnsPerfunctory: [],
+  matchedEntries: [],
+  readForUser: "她聊得很開心，一口氣講了三件事。",
+  waitFor: "",
+  establishedCouple: false,
+  herAffection: false,
+  herHappyShare: false,
+  worthyLines: [
+    { line: 3, label: "笑到肚子痛", kind: "情感" },
+    { line: 1, label: "熱炒", kind: "其他" },
+    { line: 2, label: "主管唱歌", kind: "其他" },
+  ],
+};
+
+function userText(body: Rec): string {
+  return (body.messages as { content: string }[])[0].content;
+}
+
+function systemOf(body: Rec): string {
+  return typeof body.system === "string"
+    ? body.system
+    : (body.system as { text?: string }[]).map((b) => b.text ?? "").join("");
+}
+
+/// 線上的組合（tools/v3-card-variety-blackbox/run.ts LIVE_ENV，加走向與去尷尬；對象記憶、上一輪、關係訊號、口吻與斷句、
+/// 改字這幾個跟這裡要測的無關，關著）。這一版的新開關預設都不設。
+const BASE_ENV: Record<string, string | undefined> = {
+  ANALYZE_GUIDE_V3: "on",
+  ANALYZE_GUIDE_V3_MEMORY: undefined,
+  ANALYZE_GUIDE_V3_PREV_ROUND: undefined,
+  ANALYZE_GUIDE_V3_RELATION: undefined,
+  ANALYZE_GUIDE_V3_TWO_STAGE: "on",
+  ANALYZE_GUIDE_V3_TYPING_STYLE: undefined,
+  ANALYZE_GUIDE_V3_SHORT_PRAISE: undefined,
+  ANALYZE_GUIDE_V3_TENSION_STYLE: "on",
+  ANALYZE_GUIDE_V3_PHRASE_TIDY: undefined,
+  ANALYZE_GUIDE_V3_SWEET_SHORT: undefined,
+  ANALYZE_GUIDE_V3_NO_IOU: undefined,
+  ANALYZE_GUIDE_V3_WRITER_TRIM: "on",
+  ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+  ANALYZE_GUIDE_V3_DIRECTIONS_NOTE: undefined,
+  ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
+  ANALYZE_GUIDE_V3_ASK_BUDGET: undefined,
+};
+
+function analyze(args: {
+  readonly env: Record<string, string | undefined>;
+  readonly email?: string;
+  readonly messages?: readonly Msg[];
+  readonly read?: Rec;
+  /// 假寫卡第幾張要寫的字（沒給照預設）：測哨兵。
+  readonly cardText?: (card: number) => string | undefined;
+}): Promise<V3HarnessOutcome> {
+  return runGuideV3StreamThroughHandler({
+    createHandler: createAnalyzeChatHandler,
+    body: {
+      responseMode: "stream",
+      messages: args.messages ?? MESSAGES,
+      billingProtocolVersion: BILLING_PROTOCOL_VERSION,
+      analysisContractVersion: ANALYSIS_CONTRACT_VERSION_V3,
+    },
+    ...(args.email ? { email: args.email } : {}),
+    env: { ...BASE_ENV, ...args.env },
+    model: (body) => {
+      switch (v3HarnessStage(body)) {
+        case "write": {
+          const n = Number(userText(body).match(/一共 (\d+) 張/)?.[1] ?? 0);
+          return Promise.resolve(fakeWriteResponse(
+            Array.from({ length: n }, (_, i) =>
+              JSON.stringify({
+                card: i + 1,
+                messages: [
+                  args.cardText?.(i + 1) ?? `也太好笑了吧 第 ${i + 1} 張`,
+                ],
+                hasInventedDetail: false,
+              })),
+          ));
+        }
+        case "explain": {
+          const slots = [...userText(body).matchAll(/### 第 (\d+) 張/g)].map((
+            m,
+          ) => Number(m[1]));
+          return Promise.resolve(
+            fakeExplainResponse(
+              slots.map((card) => ({ card, text: `第 ${card} 張的道理。` })),
+            ),
+          );
+        }
+        default:
+          return Promise.resolve(fakeReadResponse(args.read ?? READ));
+      }
+    },
+  });
+}
+
+const bodyOf = (out: V3HarnessOutcome, stage: string) =>
+  out.modelBodies.find((b) => v3HarnessStage(b) === stage);
+const specLines = (out: V3HarnessOutcome) =>
+  userText(bodyOf(out, "write")!).split("\n").filter((l) =>
+    /^\d\. 任務：/.test(l)
+  );
+const sameBody = (a: V3HarnessOutcome, b: V3HarnessOutcome, stage: string) =>
+  JSON.stringify(bodyOf(a, stage)) === JSON.stringify(bodyOf(b, stage));
+const STAGES = ["read", "write", "explain"] as const;
+
+/// 一個開關的共通檢查：off、test 但不是測試帳號、打錯（true）都跟沒設一字不差；兩段式沒開時開了也沒作用。
+async function assertFlagGated(
+  flag: string,
+  args: { readonly messages?: readonly Msg[]; readonly read?: Rec } = {},
+) {
+  const unset = await analyze({ env: {}, ...args });
+  assertEquals(unset.status, 200);
+  for (const value of ["off", "test", "true"]) {
+    const out = await analyze({ env: { [flag]: value }, ...args });
+    assertEquals(out.status, 200, `${flag}=${value}`);
+    for (const stage of STAGES) {
+      assert(sameBody(out, unset, stage), `${flag}=${value}/${stage}`);
+    }
+  }
+  const twoStageOff = { ANALYZE_GUIDE_V3_TWO_STAGE: undefined };
+  const on = await analyze({ env: { ...twoStageOff, [flag]: "on" }, ...args });
+  const off = await analyze({ env: twoStageOff, ...args });
+  assertEquals(on.status, 200);
+  for (const stage of ["read", "write"]) {
+    assert(sameBody(on, off, stage), `${flag}：兩段式沒開/${stage}`);
+  }
+}
+
+/// 規格行印的問句額度（後面可能還接「切入點要跟前面同規格的卡不同」）。
+const budgetOf = (line: string) =>
+  line.includes("｜不問問題") ? 0 : line.includes("｜問句最多 1 個") ? 1 : -1;
+
+// ── 刀 1：問句額度（ANALYZE_GUIDE_V3_ASK_BUDGET）──────────────────────────────
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_ASK_BUDGET=on：讀局面、寫卡的系統提示詞、說明的請求一字不差；規格只有第一張接住與帶張力從「問句最多 1 個」變成「不問問題」，張數與其他字不變", async () => {
+  const on = await analyze({ env: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" } });
+  const off = await analyze({ env: {} });
+  assertEquals(on.status, 200);
+  assertEquals(on.events.some((e) => e.type === "analysis.error"), false);
+  assert(sameBody(on, off, "read"));
+  assert(sameBody(on, off, "explain"));
+  assertEquals(
+    systemOf(bodyOf(on, "write")!),
+    systemOf(bodyOf(off, "write")!),
+  );
+  // 接住、帶張力、問下去、接另一則、兩個人。
+  assertEquals(specLines(off).map(budgetOf), [1, 1, 1, 1, 0]);
+  assertEquals(specLines(on).map(budgetOf), [0, 0, 1, 1, 0]);
+  const strip = (lines: string[]) =>
+    lines.map((l) => l.replace(/｜(不問問題|問句最多 1 個)/, ""));
+  assertEquals(strip(specLines(on)), strip(specLines(off)));
+  // 規格以外的使用者訊息一字不差。
+  const rest = (out: V3HarnessOutcome) =>
+    userText(bodyOf(out, "write")!).split("\n").filter((l) =>
+      !/^\d\. 任務：/.test(l)
+    );
+  assertEquals(rest(on), rest(off));
+  const cards = (out: V3HarnessOutcome) =>
+    out.events.filter((e) => e.type === "analysis.card").length;
+  assertEquals(cards(on), 5);
+  assertEquals(cards(off), 5);
+});
+
+Deno.test("從正式入口：問句額度沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_ASK_BUDGET");
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_ASK_BUDGET: "test" },
+    email: TEST_EMAILS[0],
+  });
+  assertEquals(testAccount.status, 200);
+  assertEquals(specLines(testAccount).map(budgetOf), [0, 0, 1, 1, 0]);
+});
+
+Deno.test("從正式入口：問句額度開、她冷冷回一句（黃燈）：沒開排「問下去」，開了不排，三張都不問", async () => {
+  const messages = [
+    { isFromMe: true, content: "面試結果出來了嗎" },
+    { isFromMe: false, content: "還沒 再等等吧" },
+  ];
+  const read = {
+    ...READ,
+    light: "yellow",
+    replyWillingness: "low",
+    worthyBallCount: 1,
+    matchedEntries: ["B05"],
+    readForUser: "她回得短，還在觀望。",
+    worthyLines: [{ line: 1, label: "還沒", kind: "其他" }],
+  };
+  const off = await analyze({ env: {}, messages, read });
+  const on = await analyze({
+    env: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
+    messages,
+    read,
+  });
+  assertEquals(on.status, 200);
+  assert(sameBody(on, off, "read"));
+  assertEquals(specLines(off).map(budgetOf), [1, 1, 0]);
+  assert(specLines(off)[1].includes("才順著問一個她一句就能回的小問題"));
+  assertEquals(specLines(on).map(budgetOf), [0, 0, 0]);
+  assertEquals(
+    specLines(on).some((l) => l.includes("才順著問一個她一句就能回的小問題")),
+    false,
+  );
+});
+
+Deno.test("從正式入口：問句額度開、走向沒開：排卡照舊（沒有走向），只有問句額度換新的", async () => {
+  const noDirections = { ANALYZE_GUIDE_V3_DIRECTIONS: undefined };
+  const on = await analyze({
+    env: { ...noDirections, ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
+  });
+  const off = await analyze({ env: noDirections });
+  assertEquals(on.status, 200);
+  assert(sameBody(on, off, "read"));
+  assertEquals(specLines(off).map(budgetOf), [1, 1, 1, 1, 1]);
+  assertEquals(specLines(on).map(budgetOf), [0, 0, 0, 0, 0]);
+  assertEquals(specLines(on).some((l) => l.includes("接下來：")), false);
+});
