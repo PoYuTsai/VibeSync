@@ -368,10 +368,16 @@ Deno.test("寫卡除雷：輕輕誇那一句拿掉例句、前面一字不改；
     WRITER_TIDY_LIGHT_PRAISE_TEXT,
     "她傳自拍、問他好不好看或討稱讚時：輕輕誇一句、不用給太多，帶點玩笑、留一點讓她猜。",
   );
-  assert(
-    PRAISE_TEXT.light.startsWith(WRITER_TIDY_LIGHT_PRAISE_TEXT.slice(0, -1)),
+  // 上面那一句去掉例句就是這一句。
+  assertEquals(
+    PRAISE_TEXT.light.replace(
+      "，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。",
+      "。",
+    ),
+    WRITER_TIDY_LIGHT_PRAISE_TEXT,
   );
   assert(PRAISE_TEXT.light.includes("美啊 已戀愛"));
+  assertEquals(PRAISE_TEXT.light_short, PRAISE_TEXT.light);
   for (const style of ["light", "light_short", "direct"] as PraiseStyle[]) {
     assertEquals(praiseSection(style), `## 稱讚\n${PRAISE_TEXT[style]}`);
     assertEquals(

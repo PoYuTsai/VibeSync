@@ -944,12 +944,9 @@ const LIGHT_PRAISE_TEXT =
   "她傳自拍、問他好不好看或討稱讚時：輕輕誇一句、不用給太多，帶點玩笑、留一點讓她猜，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。";
 
 /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，字 6；Bruce 2026-11-24「例句不留」）：輕輕誇那一句拿掉最後的例句，前面一字不改
-///（從上面那一句拿掉例句得出來；上面那一句改了、對不上就丟錯）。直接誇那一句本來就沒有例句。
-export const WRITER_TIDY_LIGHT_PRAISE_TEXT = replaceOnce(
-  LIGHT_PRAISE_TEXT,
-  "，像她傳自拍時回「美啊 已戀愛。哈哈哈哈 不錯啦」。",
-  "。",
-);
+///（測試會對：上面那一句去掉例句就是這一句）。直接誇那一句本來就沒有例句。
+export const WRITER_TIDY_LIGHT_PRAISE_TEXT =
+  "她傳自拍、問他好不好看或討稱讚時：輕輕誇一句、不用給太多，帶點玩笑、留一點讓她猜。";
 
 export const PRAISE_TEXT: Readonly<Record<PraiseStyle, string>> = {
   direct:
