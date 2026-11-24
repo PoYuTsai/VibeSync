@@ -142,6 +142,8 @@ function analyze(args: {
   readonly cardText?: (card: number) => string | undefined;
   /// 假說明第幾張要寫的字（沒給照預設）：測說明的哨兵。
   readonly explainText?: (card: number) => string | undefined;
+  /// 寫卡被輸出上限切斷：寫完前幾張之後（cards），再寫到一半的 tail（沒給就沒有），然後 max_tokens。沒給就照常寫完。
+  readonly cutOff?: { readonly cards: number; readonly tail?: string };
 }): Promise<V3HarnessOutcome> {
   return runGuideV3StreamThroughHandler({
     createHandler: createAnalyzeChatHandler,
@@ -157,16 +159,22 @@ function analyze(args: {
       switch (v3HarnessStage(body)) {
         case "write": {
           const n = Number(userText(body).match(/一共 (\d+) 張/)?.[1] ?? 0);
-          return Promise.resolve(fakeWriteResponse(
-            Array.from({ length: n }, (_, i) =>
-              JSON.stringify({
-                card: i + 1,
-                messages: [
-                  args.cardText?.(i + 1) ?? `也太好笑了吧 第 ${i + 1} 張`,
-                ],
-                hasInventedDetail: false,
-              })),
-          ));
+          const lines = Array.from({ length: n }, (_, i) =>
+            JSON.stringify({
+              card: i + 1,
+              messages: [
+                args.cardText?.(i + 1) ?? `也太好笑了吧 第 ${i + 1} 張`,
+              ],
+              hasInventedDetail: false,
+            }));
+          return Promise.resolve(
+            args.cutOff
+              ? fakeWriteResponse(lines.slice(0, args.cutOff.cards), {
+                stopReason: "max_tokens",
+                tail: args.cutOff.tail,
+              })
+              : fakeWriteResponse(lines),
+          );
         }
         case "explain": {
           const slots = [...userText(body).matchAll(/### 第 (\d+) 張/g)].map((
@@ -852,6 +860,108 @@ Deno.test("從正式入口：寫卡思考量沒設、off、test 但不是測試�
   });
   assertEquals(testAccount.status, 200);
   assertEquals(effortOf(bodyOf(testAccount, "write")!), "medium");
+});
+
+// 思考和卡片共用同一個輸出上限。被切斷的處理跟這個開關無關（開不開都一樣），但思考量提高之後比較可能碰到，兩條路徑都鎖住
+//（主審第 1 輪 P3）。
+const HALF_CARD = '{"card": 1, "messages": ["也太好';
+const chargesOf = (out: V3HarnessOutcome) =>
+  out.rpcs.filter((r) => r.fn === "charge_stream_analysis_run_v3");
+const eventTypes = (out: V3HarnessOutcome) => out.events.map((e) => e.type);
+
+Deno.test("從正式入口：寫卡在第一張卡送出之前就被輸出上限切斷（一個字都還沒寫、或第一張寫到一半）：整次失敗、不扣額度、沒有卡也沒有判讀，不換備援模型也不打說明", async () => {
+  for (const env of [{}, EFFORT_ON]) {
+    for (
+      const cutOff of [{ cards: 0 }, { cards: 0, tail: HALF_CARD }]
+    ) {
+      const label = JSON.stringify({ env, cutOff });
+      const out = await analyze({ env, cutOff });
+      assertEquals(out.status, 200, label);
+      const last = out.events.at(-1)!;
+      assertEquals(last.type, "analysis.error", label);
+      assertEquals(last.code, "STREAM_MAX_TOKENS", label);
+      assertEquals(last.recoverable, true, label);
+      assert(String(last.message).includes("本次不會扣額度"), label);
+      for (
+        const type of [
+          "analysis.read",
+          "analysis.card",
+          "analysis.card_explain",
+          "analysis.done",
+        ]
+      ) {
+        assertEquals(
+          eventTypes(out).includes(type),
+          false,
+          `${label}／${type}`,
+        );
+      }
+      assertEquals(chargesOf(out), [], label);
+      assertEquals(out.finalResult, null, label);
+      assertEquals(
+        out.modelBodies.map((b) => [v3HarnessStage(b), b.model]),
+        [["read", "claude-sonnet-5-5"], ["write", "claude-sonnet-5-5"]],
+        label,
+      );
+    }
+  }
+});
+
+Deno.test("從正式入口：寫卡送出第一張之後才被輸出上限切斷（寫到一半、剛好寫完最後一張）：已送出的卡留著、額度照原本規則扣一次，結果標 partial、記下 STREAM_MAX_TOKENS，說明照送出的那幾張寫", async () => {
+  for (const env of [{}, EFFORT_ON]) {
+    const full = await analyze({ env });
+    const planned = specLines(full).length;
+    assertEquals(planned, 5);
+    assertEquals(full.finalResult?.partial, false);
+    for (
+      const cutOff of [
+        { cards: 1 },
+        { cards: 2, tail: HALF_CARD },
+        { cards: planned },
+      ]
+    ) {
+      const label = JSON.stringify({ env, cutOff });
+      const out = await analyze({ env, cutOff });
+      assertEquals(out.status, 200, label);
+      assertEquals(out.events.at(-1)!.type, "analysis.done", label);
+      assertEquals(eventTypes(out).includes("analysis.error"), false, label);
+      assertEquals(
+        out.events.filter((e) => e.type === "analysis.card").map((e) => e.slot),
+        Array.from({ length: cutOff.cards }, (_, i) => i + 1),
+        label,
+      );
+      // 扣一次，內容跟照常寫完那一次一模一樣（扣在第一張卡，兩次的第一張相同）。
+      assertEquals(chargesOf(out).length, 1, label);
+      assertEquals(chargesOf(out), chargesOf(full), label);
+      assertEquals(chargesOf(out)[0].args.p_charge_quota, true, label);
+      const result = out.finalResult as {
+        partial: boolean;
+        cards: unknown[];
+        telemetry: Record<string, unknown>;
+      };
+      assertEquals(result.partial, true, label);
+      assertEquals(result.cards.length, cutOff.cards, label);
+      assertEquals(
+        [
+          result.telemetry.writeInterruptedCode,
+          result.telemetry.cardsPlanned,
+          result.telemetry.cardsDelivered,
+        ],
+        ["STREAM_MAX_TOKENS", planned, cutOff.cards],
+        label,
+      );
+      assertEquals(
+        out.events.filter((e) => e.type === "analysis.card_explain").length,
+        cutOff.cards,
+        label,
+      );
+      assertEquals(
+        out.modelBodies.map(v3HarnessStage),
+        ["read", "write", "explain"],
+        label,
+      );
+    }
+  }
 });
 
 // ── 五個開關一起開 ──────────────────────────────────────────────────────────

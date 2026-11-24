@@ -33,8 +33,9 @@ export const GUIDE_V3_WRITE_MAX_TOKENS = 2500;
 /// 調到 medium（這次只試 medium），讀局面、說明、對象記憶與其他功能照舊。寫卡提示詞最後的快檢要模型寫完回頭看，思考量低時做到
 /// 多少不知道；還沒量過，盲選也還沒比過，所以放在開關後面。
 export const GUIDE_V3_WRITE_RAISED_EFFORT: Sonnet55Effort = "medium";
-/// 思考和卡片共用同一個 max_tokens，思考變多、上限沒調，卡片可能被切斷（這個流程遇到切斷是整次失敗）。先給共用餘裕的兩倍；
-/// 這是還沒量過的暫定值，真跑量到實際用量之後再定（規格第 5 節做法 3）。上限只是天花板，沒用到的不算錢。
+/// 思考和卡片共用同一個 max_tokens，思考變多、上限沒調，卡片可能被切斷：第一張卡送出之前被切斷是整次失敗、不扣額度；送出之後才
+/// 被切斷，已送出的卡留著、照原本規則扣額度，結果標 partial（stream_flow.ts send；兩條路徑都在 phase2_flags_handler_test.ts）。
+/// 先給共用餘裕的兩倍；這是還沒量過的暫定值，真跑量到實際用量之後再定（規格第 5 節做法 3）。上限只是天花板，沒用到的不算錢。
 export const GUIDE_V3_WRITE_RAISED_THINKING_HEADROOM_TOKENS = 8000;
 const READ_ATTEMPT_TIMEOUT_MS = 30_000;
 
