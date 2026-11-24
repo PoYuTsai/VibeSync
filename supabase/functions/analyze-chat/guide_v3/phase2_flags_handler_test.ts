@@ -110,6 +110,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_DIRECTIONS_NOTE: undefined,
   ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
   ANALYZE_GUIDE_V3_ASK_BUDGET: undefined,
+  ANALYZE_GUIDE_V3_NO_AUTO_SEED: undefined,
 };
 
 function analyze(args: {
@@ -282,4 +283,74 @@ Deno.test("從正式入口：問句額度開、走向沒開：排卡照舊（沒
   assertEquals(specLines(off).map(budgetOf), [1, 1, 1, 1, 1]);
   assertEquals(specLines(on).map(budgetOf), [0, 0, 0, 0, 0]);
   assertEquals(specLines(on).some((l) => l.includes("接下來：")), false);
+});
+
+// ── 刀 4：聊開了不自動排種子（ANALYZE_GUIDE_V3_NO_AUTO_SEED）──────────────────
+
+/// 兩邊各講過兩輪的日常：她說假日去市集擺攤（句子全新）。
+const LONG_MESSAGES: readonly Msg[] = [
+  { isFromMe: true, content: "假日都在忙什麼" },
+  { isFromMe: false, content: "最近假日都去市集擺攤" },
+  { isFromMe: true, content: "賣什麼啊" },
+  { isFromMe: false, content: "賣自己做的手工皂 上週差點賣完" },
+];
+const LONG_READ: Rec = {
+  ...READ,
+  worthyBallCount: 1,
+  readForUser: "她聊到自己在做的事，講得很起勁。",
+  worthyLines: [{ line: 1, label: "手工皂", kind: "其他" }],
+};
+const taskOf = (line: string) => line.match(/^\d\. 任務：([^｜]+)/)?.[1];
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_NO_AUTO_SEED=on（兩邊各講過兩輪）：讀局面與寫卡的系統提示詞一字不差；沒開第一張是推進（種子），開了第一張是接住、整組沒有推進、張數不變", async () => {
+  const long = { messages: LONG_MESSAGES, read: LONG_READ };
+  const off = await analyze({ env: {}, ...long });
+  const on = await analyze({
+    env: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
+    ...long,
+  });
+  assertEquals(on.status, 200);
+  assertEquals(on.events.some((e) => e.type === "analysis.error"), false);
+  assert(sameBody(on, off, "read"));
+  assertEquals(
+    systemOf(bodyOf(on, "write")!),
+    systemOf(bodyOf(off, "write")!),
+  );
+  assertEquals(specLines(off).map(taskOf), [
+    "推進（種子）",
+    "接住",
+    "帶張力",
+    "接住",
+  ]);
+  assertEquals(specLines(on).map(taskOf), ["接住", "帶張力", "接住", "接住"]);
+  assertEquals(userText(bodyOf(on, "write")!).includes("種子"), false);
+  const cards = (out: V3HarnessOutcome) =>
+    out.events.filter((e) => e.type === "analysis.card").length;
+  assertEquals(cards(on), cards(off));
+});
+
+Deno.test("從正式入口：不自動排種子沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  const long = { messages: LONG_MESSAGES, read: LONG_READ };
+  await assertFlagGated("ANALYZE_GUIDE_V3_NO_AUTO_SEED", long);
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "test" },
+    email: TEST_EMAILS[0],
+    ...long,
+  });
+  assertEquals(testAccount.status, 200);
+  assertEquals(specLines(testAccount).map(taskOf)[0], "接住");
+});
+
+Deno.test("從正式入口：不自動排種子開、她開窗：推進（具體邀約）照排第一張，寫卡的請求跟沒開一字不差", async () => {
+  const open = {
+    messages: LONG_MESSAGES,
+    read: { ...LONG_READ, herMove: "開窗", matchedEntries: ["B13"] },
+  };
+  const off = await analyze({ env: {}, ...open });
+  const on = await analyze({
+    env: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
+    ...open,
+  });
+  assertEquals(specLines(on).map(taskOf)[0], "推進（具體邀約）");
+  for (const stage of STAGES) assert(sameBody(on, off, stage), stage);
 });

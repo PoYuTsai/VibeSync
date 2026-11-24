@@ -152,6 +152,20 @@ export function shouldUseGuideV3AskBudget(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 聊開了不自動排種子（Bruce 2026-11-24 修改規格第 2 版刀 4；他 2026-11-13 在第二版就同意過「聊開了就自動排一張種子卡可以
+/// 拿掉，只有她給了機會才出推進的卡」，PR #121 issuecomment-6848998184，會改掉 10/13 定的「聊開了也種」）：開關
+/// ANALYZE_GUIDE_V3_NO_AUTO_SEED，off／test／on，只在兩段式開時有作用（入口把關）。開了之後兩邊各講過兩輪不再排「推進（種子）」，
+/// 那一格照沒有推進的排法是接住；她開窗、自己提見面、含糊或明確答應、取消約會時的推進照舊（rules.ts decidePush）。種子本來
+/// 排第一張（App 掛「AI 推薦」），開了之後第一張是接住。走向也開時，這一組沒有推進，綠燈、回覆意願高的局面會排到「兩個人」
+///（Bruce 2026-11-24「兩個人的畫面稍微變多可以」），所以要跟寫卡除雷（ANALYZE_GUIDE_V3_WRITER_TIDY，兩個人的新寫法）一起開。
+/// 讀局面、提示詞的字與說明步驟都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3NoAutoSeed(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回

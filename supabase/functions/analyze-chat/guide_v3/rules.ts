@@ -160,6 +160,9 @@ export function herAskedHimDirectly(
 export function decidePush(
   turns: readonly Turn[],
   tags: ReadTags,
+  /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，Bruce 2026-11-24 刀 4）：最後那條「兩邊各講過兩輪就種子」不算，
+  /// 其他推進照舊。沒給跟今天一樣。
+  options: { readonly noAutoSeed?: boolean } = {},
 ): PushAction | null {
   const matched = matchedSet(tags);
   // B47：只出「堅持換地方」或「這次先不約」；風險標記也照出換地方的推進卡。
@@ -190,6 +193,8 @@ export function decidePush(
   const hisTurns = turns.filter((t) => t.fromMe).length;
   const herTurns = turns.length - hisTurns;
   // 種子不用等綠燈（Bruce 10/13）：黃燈聊開了也種；紅燈上面已經擋掉。
+  // 開關開時不種（Bruce 2026-11-13、2026-11-24）：只有她給了機會才出推進的卡。
+  if (options.noAutoSeed === true) return null;
   if (hisTurns >= 2 && herTurns >= 2) return "種子";
   return null;
 }

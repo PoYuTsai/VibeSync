@@ -187,6 +187,9 @@ export function planTurn(
     /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她的卡與走向「問下去」「接另一則」可以問；
     /// 走向也開時她回得冷不排「問下去」（rules.ts arrangeCards、card_directions.ts）。沒給跟今天一樣。
     readonly askBudget?: boolean;
+    /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，Bruce 2026-11-24 刀 4）：兩邊各講過兩輪不再排「推進（種子）」，
+    /// 她給了機會的推進照舊（rules.ts decidePush）。沒給跟今天一樣。
+    readonly noAutoSeed?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -194,7 +197,13 @@ export function planTurn(
   }
   if (tags.minorSignal) return carePlan("minor", true, false);
   const reply = decideReply(turns, tags);
-  const decided = reply.kind === "send" ? decidePush(turns, tags) : null;
+  const decided = reply.kind === "send"
+    ? decidePush(
+      turns,
+      tags,
+      options.noAutoSeed === true ? { noAutoSeed: true } : {},
+    )
+    : null;
   // 在排卡之前換：張數、任務、問句、甜話短回那張排在哪，以及計畫、trace 裡的 push，都照沒有推進的排法走。
   const push = options.noIou === true && twoStage
     ? withoutCoupleSeed(decided, twoStage)

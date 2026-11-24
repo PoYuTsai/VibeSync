@@ -301,6 +301,10 @@ export interface GuideV3StreamDeps {
   /// 只有約她（不是種子）的卡與走向「問下去」「接另一則」可以問一句，其他卡的規格是「不問問題」；走向也開時她回得冷（黃燈，
   /// 或標到 B05、B07）不排「問下去」。提示詞的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
   askBudget?: boolean;
+  /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，handler 把關；Bruce 2026-11-24 修改規格第 2 版刀 4）：只在 twoStage
+  /// 開時有作用。兩邊各講過兩輪不再排「推進（種子）」，那一格照沒有推進的排法；她給了機會的推進照舊。提示詞的字、卡片的哨兵、
+  /// 讀局面與說明步驟都不變。沒給或 false：一字不變。
+  noAutoSeed?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -646,6 +650,10 @@ class GuideV3Flow {
             // 問句額度（Bruce 2026-11-24 刀 1）：只動排卡印在規格上的問句額度與「問下去」排不排。沒開照舊。
             ...(twoStage && this.deps.askBudget === true
               ? { askBudget: true }
+              : {}),
+            // 聊開了不自動排種子（Bruce 2026-11-24 刀 4）：只動要不要排「推進（種子）」。沒開照舊。
+            ...(twoStage && this.deps.noAutoSeed === true
+              ? { noAutoSeed: true }
               : {}),
           },
         ),
