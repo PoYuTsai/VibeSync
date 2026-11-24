@@ -378,6 +378,29 @@ Deno.test("疊臂：用「+」把幾個臂的開關取聯集；不認得的、�
     ["awkward_fix", all],
   );
   assertThrows(() => parseOptions(["--tag=x", "--arms=awkward_fix+nope"]));
+  // 刀 4 要寫卡除雷也生效才有作用（guide_v3/stream_flow.ts）：沒一起疊的話那一臂送出去的跟沒疊一字不差，跑之前就拒絕。
+  for (
+    const bad of [
+      "no_auto_seed",
+      "awkward_fix+no_auto_seed",
+      "awkward_fix+ask_budget+no_auto_seed+writer_scoped",
+    ]
+  ) {
+    assertThrows(
+      () => parseOptions(["--tag=x", `--arms=awkward_fix,${bad}`]),
+      Error,
+      "writer_tidy",
+      bad,
+    );
+  }
+  // 要單獨看刀 4：兩臂都疊寫卡除雷，其中一臂再疊 no_auto_seed。
+  assertEquals(
+    parseOptions([
+      "--tag=x",
+      "--arms=awkward_fix+writer_tidy,awkward_fix+writer_tidy+no_auto_seed",
+    ]).arms,
+    ["awkward_fix+writer_tidy", "awkward_fix+writer_tidy+no_auto_seed"],
+  );
   assertEquals(
     dryRunSelection(
       parseOptions(["--tag=x", "--arms=awkward_fix,awkward_fix+ask_budget"]),

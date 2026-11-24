@@ -113,7 +113,8 @@ export const ARMS: Readonly<
   // 疊在對照組上（armFlags）。對照組從 awkward_fix 起算（PR #121 記錄線上 2026-11-23 起開去尷尬），之後每一輪跟上一輪定下來的
   // 版本比：
   //   第 1 輪（刀 1）        --arms=awkward_fix,awkward_fix+ask_budget
-  //   第 2 輪（刀 4＋字 1–9）對照組再疊 +no_auto_seed+writer_tidy+writer_scoped（刀 4 要跟 writer_tidy 一起，兩個人的新寫法在那裡）
+  //   第 2 輪（刀 4＋字 1–9）對照組再疊 +no_auto_seed+writer_tidy+writer_scoped（刀 4 要寫卡除雷也生效才有作用，見
+  //     armProblem；要單獨看刀 4，就兩臂都疊 writer_tidy、其中一臂再疊 no_auto_seed）
   //   第 3 輪（思考量）      對照組再疊 +writer_effort
   ask_budget: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
   no_auto_seed: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
@@ -132,6 +133,16 @@ export function armFlags(
     new Set(parts).size !== parts.length
   ) throw new Error(`不認得的臂：${arm}`);
   return Object.assign({}, ...parts.map((part) => ARMS[part]));
+}
+
+/// 這一臂跑了也是白跑的原因；沒有就是 null。程式規定寫卡除雷也生效，不自動排種子才有作用（guide_v3/stream_flow.ts）：疊了
+/// no_auto_seed、寫卡除雷卻沒開的那一臂，送出去的跟沒疊一字不差，付費比了也比不出東西。
+export function armProblem(arm: string): string | null {
+  const env = armEnv(arm);
+  return env.ANALYZE_GUIDE_V3_NO_AUTO_SEED === "on" &&
+      env.ANALYZE_GUIDE_V3_WRITER_TIDY !== "on"
+    ? `${arm}：no_auto_seed 要跟 writer_tidy 疊在一起才有作用`
+    : null;
 }
 
 /// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，
@@ -576,8 +587,11 @@ export function parseOptions(args: readonly string[]): Options {
   tagDir(tag);
   if (values.has("rejudge")) tagDir(values.get("rejudge")!);
   const arms = (values.get("arms") ?? "baseline").split(",");
-  // 每一臂都要認得（可以用「+」疊）；不認得在這裡就丟錯。
-  for (const arm of arms) armFlags(arm);
+  // 每一臂都要認得（可以用「+」疊）、而且疊了有作用；不是的話在這裡就丟錯。
+  for (const arm of arms) {
+    const problem = armProblem(arm);
+    if (problem) throw new Error(problem);
+  }
   const number = (name: string) =>
     values.has(name) ? Number(values.get(name)) : null;
   const maxCalls = number("max-calls");

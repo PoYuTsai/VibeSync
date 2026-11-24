@@ -158,7 +158,8 @@ export function shouldUseGuideV3AskBudget(args: {
 /// ANALYZE_GUIDE_V3_NO_AUTO_SEED，off／test／on，只在兩段式開時有作用（入口把關）。開了之後兩邊各講過兩輪不再排「推進（種子）」，
 /// 那一格照沒有推進的排法是接住；她開窗、自己提見面、含糊或明確答應、取消約會時的推進照舊（rules.ts decidePush）。種子本來
 /// 排第一張（App 掛「AI 推薦」），開了之後第一張是接住。走向也開時，這一組沒有推進，綠燈、回覆意願高的局面會排到「兩個人」
-///（Bruce 2026-11-24「兩個人的畫面稍微變多可以」），所以要跟寫卡除雷（ANALYZE_GUIDE_V3_WRITER_TIDY，兩個人的新寫法）一起開。
+///（Bruce 2026-11-24「兩個人的畫面稍微變多可以」），它的新寫法在寫卡除雷（ANALYZE_GUIDE_V3_WRITER_TIDY），所以程式規定：
+/// 同一個請求寫卡除雷也生效，這個開關才有作用（stream_flow.ts）；只開這一個、或寫卡除雷沒輪到這個帳號，都跟沒開一樣。
 /// 讀局面、提示詞的字與說明步驟都不變。沒開跟今天一字不差。
 export function shouldUseGuideV3NoAutoSeed(args: {
   readonly mode: GuideV3Mode;

@@ -1964,7 +1964,8 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           accountIsTest,
         }),
         // 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版
-        // 刀 4）：只在兩段式開時有作用；兩邊各講過兩輪不再排「推進（種子）」，她給了機會的推進照舊。沒開就一字不變。
+        // 刀 4）：只在兩段式與下面的寫卡除雷都生效時有作用（stream_flow.ts 把關）；兩邊各講過兩輪不再排「推進（種子）」，
+        // 她給了機會的推進照舊。沒開就一字不變。
         noAutoSeed: twoStage && shouldUseGuideV3NoAutoSeed({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_NO_AUTO_SEED")),
           accountIsTest,

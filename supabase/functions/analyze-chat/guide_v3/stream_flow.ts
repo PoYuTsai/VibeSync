@@ -307,8 +307,8 @@ export interface GuideV3StreamDeps {
   /// 或標到 B05、B07）不排「問下去」。提示詞的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
   askBudget?: boolean;
   /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，handler 把關；Bruce 2026-11-24 修改規格第 2 版刀 4）：只在 twoStage
-  /// 開時有作用。兩邊各講過兩輪不再排「推進（種子）」，那一格照沒有推進的排法；她給了機會的推進照舊。提示詞的字、卡片的哨兵、
-  /// 讀局面與說明步驟都不變。沒給或 false：一字不變。
+  /// 與 writerTidy 都開時有作用（種子拿掉之後會多排「兩個人」，它的新寫法在寫卡除雷）。兩邊各講過兩輪不再排「推進（種子）」，
+  /// 那一格照沒有推進的排法；她給了機會的推進照舊。提示詞的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
   noAutoSeed?: boolean;
   /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，handler 把關；Bruce 2026-11-24 修改規格第 2 版字 1–6、9）：只在 twoStage 開時
   /// 有作用。寫卡的系統提示詞 A5 五行與輸出格式兩行、使用者訊息的 B44 寫法與「兩個人」的接下來換新的，輕輕誇那一句拿掉例句；
@@ -674,8 +674,10 @@ class GuideV3Flow {
             ...(twoStage && this.deps.askBudget === true
               ? { askBudget: true }
               : {}),
-            // 聊開了不自動排種子（Bruce 2026-11-24 刀 4）：只動要不要排「推進（種子）」。沒開照舊。
-            ...(twoStage && this.deps.noAutoSeed === true
+            // 聊開了不自動排種子（Bruce 2026-11-24 刀 4）：只動要不要排「推進（種子）」。種子拿掉之後會多排「兩個人」，它的新寫法
+            // 在寫卡除雷，所以同一個請求寫卡除雷也生效才有作用：兩個開關各自設（例如一個 on、一個 test）時，不會有人沒了種子
+            // 卻拿到舊的「把他跟她放進同一個畫面」（主審第 1 輪 P2）。沒開照舊。
+            ...(this.writerTidyOn && this.deps.noAutoSeed === true
               ? { noAutoSeed: true }
               : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),

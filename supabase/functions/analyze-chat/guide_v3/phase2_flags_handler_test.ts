@@ -199,20 +199,25 @@ const sameBody = (a: V3HarnessOutcome, b: V3HarnessOutcome, stage: string) =>
 const STAGES = ["read", "write", "explain"] as const;
 
 /// 一個開關的共通檢查：off、test 但不是測試帳號、打錯（true）都跟沒設一字不差；兩段式沒開時開了也沒作用。
+/// env：要這個開關有作用得先開的其他開關（不自動排種子要寫卡除雷也開），沒給就是線上的組合。
 async function assertFlagGated(
   flag: string,
-  args: { readonly messages?: readonly Msg[]; readonly read?: Rec } = {},
+  { env = {}, ...args }: {
+    readonly env?: Record<string, string | undefined>;
+    readonly messages?: readonly Msg[];
+    readonly read?: Rec;
+  } = {},
 ) {
-  const unset = await analyze({ env: {}, ...args });
+  const unset = await analyze({ env, ...args });
   assertEquals(unset.status, 200);
   for (const value of ["off", "test", "true"]) {
-    const out = await analyze({ env: { [flag]: value }, ...args });
+    const out = await analyze({ env: { ...env, [flag]: value }, ...args });
     assertEquals(out.status, 200, `${flag}=${value}`);
     for (const stage of STAGES) {
       assert(sameBody(out, unset, stage), `${flag}=${value}/${stage}`);
     }
   }
-  const twoStageOff = { ANALYZE_GUIDE_V3_TWO_STAGE: undefined };
+  const twoStageOff = { ...env, ANALYZE_GUIDE_V3_TWO_STAGE: undefined };
   const on = await analyze({ env: { ...twoStageOff, [flag]: "on" }, ...args });
   const off = await analyze({ env: twoStageOff, ...args });
   assertEquals(on.status, 200);
@@ -311,6 +316,10 @@ Deno.test("從正式入口：問句額度開、走向沒開：排卡照舊（沒
 });
 
 // ── 刀 4：聊開了不自動排種子（ANALYZE_GUIDE_V3_NO_AUTO_SEED）──────────────────
+// 同一個請求寫卡除雷也生效才有作用（stream_flow.ts）：種子拿掉之後會多排「兩個人」，它的新寫法在寫卡除雷。
+
+const TIDY_ON = { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" };
+const NO_AUTO_SEED_ON = { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" };
 
 /// 兩邊各講過兩輪的日常：她說假日去市集擺攤（句子全新）。
 const LONG_MESSAGES: readonly Msg[] = [
@@ -327,11 +336,11 @@ const LONG_READ: Rec = {
 };
 const taskOf = (line: string) => line.match(/^\d\. 任務：([^｜]+)/)?.[1];
 
-Deno.test("從正式入口：ANALYZE_GUIDE_V3_NO_AUTO_SEED=on（兩邊各講過兩輪）：讀局面與寫卡的系統提示詞一字不差；沒開第一張是推進（種子），開了第一張是接住、整組沒有推進；這一題走向夠分，張數不變", async () => {
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_NO_AUTO_SEED=on（寫卡除雷也開、兩邊各講過兩輪）：讀局面與寫卡的系統提示詞跟只開寫卡除雷一字不差；沒開第一張是推進（種子），開了第一張是接住、整組沒有推進；這一題走向夠分，張數不變", async () => {
   const long = { messages: LONG_MESSAGES, read: LONG_READ };
-  const off = await analyze({ env: {}, ...long });
+  const off = await analyze({ env: TIDY_ON, ...long });
   const on = await analyze({
-    env: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
+    env: { ...TIDY_ON, ...NO_AUTO_SEED_ON },
     ...long,
   });
   assertEquals(on.status, 200);
@@ -354,11 +363,14 @@ Deno.test("從正式入口：ANALYZE_GUIDE_V3_NO_AUTO_SEED=on（兩邊各講過�
   assertEquals(cards(on), cards(off));
 });
 
-Deno.test("從正式入口：不自動排種子沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+Deno.test("從正式入口：不自動排種子（寫卡除雷也開）沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
   const long = { messages: LONG_MESSAGES, read: LONG_READ };
-  await assertFlagGated("ANALYZE_GUIDE_V3_NO_AUTO_SEED", long);
+  await assertFlagGated("ANALYZE_GUIDE_V3_NO_AUTO_SEED", {
+    env: TIDY_ON,
+    ...long,
+  });
   const testAccount = await analyze({
-    env: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "test" },
+    env: { ...TIDY_ON, ANALYZE_GUIDE_V3_NO_AUTO_SEED: "test" },
     email: TEST_EMAILS[0],
     ...long,
   });
@@ -366,18 +378,116 @@ Deno.test("從正式入口：不自動排種子沒設、off、test 但不是測�
   assertEquals(specLines(testAccount).map(taskOf)[0], "接住");
 });
 
-Deno.test("從正式入口：不自動排種子開、她開窗：推進（具體邀約）照排第一張，寫卡的請求跟沒開一字不差", async () => {
+Deno.test("從正式入口：不自動排種子與寫卡除雷各種混合設定（各自沒設、off、test、on；一般帳號與測試帳號）：兩個在同一個請求都生效才拿掉種子，這時「兩個人」一定是新寫法；寫卡除雷沒生效時，不自動排種子設成什麼都跟沒設一字不差", async () => {
+  const long = { messages: LONG_MESSAGES, read: LONG_READ };
+  const VALUES = [undefined, "off", "test", "on"] as const;
+  for (const email of [undefined, TEST_EMAILS[0]]) {
+    const account = email ? { email } : {};
+    const effective = (value: string | undefined) =>
+      value === "on" || (value === "test" && email !== undefined);
+    for (const tidy of VALUES) {
+      const without = await analyze({
+        env: { ANALYZE_GUIDE_V3_WRITER_TIDY: tidy },
+        ...account,
+        ...long,
+      });
+      assertEquals(without.status, 200);
+      assertEquals(specLines(without).map(taskOf)[0], "推進（種子）");
+      for (const seed of VALUES) {
+        const label = `${
+          email ? "測試帳號" : "一般帳號"
+        }：不自動排種子=${seed}、寫卡除雷=${tidy}`;
+        const out = await analyze({
+          env: {
+            ANALYZE_GUIDE_V3_WRITER_TIDY: tidy,
+            ANALYZE_GUIDE_V3_NO_AUTO_SEED: seed,
+          },
+          ...account,
+          ...long,
+        });
+        assertEquals(out.status, 200, label);
+        if (!(effective(seed) && effective(tidy))) {
+          for (const stage of STAGES) {
+            assert(sameBody(out, without, stage), `${label}／${stage}`);
+          }
+          continue;
+        }
+        assertEquals(
+          specLines(out).map(taskOf),
+          ["接住", "帶張力", "接住", "接住"],
+          label,
+        );
+        const user = userText(bodyOf(out, "write")!);
+        assert(user.includes(`接下來：${WRITER_TIDY_TWO_PEOPLE_TEXT}`), label);
+        assertEquals(user.includes(DIRECTION_TEXT.兩個人), false, label);
+        assertEquals(user.includes("種子"), false, label);
+      }
+    }
+  }
+});
+
+Deno.test("從正式入口：不自動排種子開（寫卡除雷也開）、她開窗：推進（具體邀約）照排第一張，每一個請求都跟只開寫卡除雷一字不差", async () => {
   const open = {
     messages: LONG_MESSAGES,
     read: { ...LONG_READ, herMove: "開窗", matchedEntries: ["B13"] },
   };
-  const off = await analyze({ env: {}, ...open });
+  const off = await analyze({ env: TIDY_ON, ...open });
   const on = await analyze({
-    env: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
+    env: { ...TIDY_ON, ...NO_AUTO_SEED_ON },
     ...open,
   });
   assertEquals(specLines(on).map(taskOf)[0], "推進（具體邀約）");
   for (const stage of STAGES) assert(sameBody(on, off, stage), stage);
+});
+
+Deno.test("從正式入口：問句額度與不自動排種子的四種組合（不自動排種子一律跟寫卡除雷一起開）——聊開了、綠燈、標到 B05、她直接問他、這一輪三則都值得接：都沒開 5 張、單開各 4 張、一起開 3 張，排了幾張就送出幾張", async () => {
+  const cold = {
+    messages: [
+      { isFromMe: true, content: "今天起得來嗎" },
+      { isFromMe: false, content: "起得來啊 六點就去游泳了" },
+      { isFromMe: true, content: "六點也太早" },
+      { isFromMe: false, content: "習慣了" },
+      { isFromMe: false, content: "下午還有課" },
+      { isFromMe: false, content: "你呢" },
+    ],
+    read: {
+      ...READ,
+      matchedEntries: ["B05"],
+      readForUser: "她回得短，但有反問你。",
+      worthyLines: [
+        { line: 3, label: "反問", kind: "問他" },
+        { line: 1, label: "習慣了", kind: "其他" },
+        { line: 2, label: "下午有課", kind: "其他" },
+      ],
+    },
+  };
+  const ASK = { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" };
+  const combos: [string, Record<string, string>, string[]][] = [
+    ["都沒開", {}, ["推進（種子）", "接住", "帶張力", "接住", "接住"]],
+    ["只開問句額度", ASK, ["推進（種子）", "接住", "帶張力", "接住"]],
+    ["只開不自動排種子", { ...TIDY_ON, ...NO_AUTO_SEED_ON }, [
+      "接住",
+      "帶張力",
+      "接住",
+      "接住",
+    ]],
+    ["兩個都開", { ...ASK, ...TIDY_ON, ...NO_AUTO_SEED_ON }, [
+      "接住",
+      "帶張力",
+      "接住",
+    ]],
+  ];
+  for (const [label, env, tasks] of combos) {
+    const out = await analyze({ env, ...cold });
+    assertEquals(out.status, 200, label);
+    assertEquals(specLines(out).map(taskOf), tasks, label);
+    assertEquals(
+      out.events.filter((e) => e.type === "analysis.card").length,
+      tasks.length,
+      label,
+    );
+    assertEquals(out.finalResult?.partial, false, label);
+  }
 });
 
 // ── 字 1–6、9：寫卡除雷（ANALYZE_GUIDE_V3_WRITER_TIDY）────────────────────────
@@ -387,7 +497,6 @@ const traceOf = (out: V3HarnessOutcome) =>
     removed: { slot: number; reason: string }[];
     twoStage: { explain: { removed: { card: number; reason: string }[] } };
   };
-const TIDY_ON = { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" };
 
 Deno.test("從正式入口：ANALYZE_GUIDE_V3_WRITER_TIDY=on：讀局面的請求一字不差；寫卡的系統提示詞只換七行；使用者訊息少了整段「## 稱讚」、「兩個人」的接下來換新的，其他字不變", async () => {
   const on = await analyze({ env: TIDY_ON });
@@ -741,7 +850,7 @@ Deno.test("從正式入口：寫卡思考量沒設、off、test 但不是測試�
 Deno.test("從正式入口：這一版五個開關一起開：照常出卡與說明、沒有錯誤；讀局面的請求跟都沒開一字不差", async () => {
   const all = {
     ANALYZE_GUIDE_V3_ASK_BUDGET: "on",
-    ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on",
+    ...NO_AUTO_SEED_ON,
     ...TIDY_ON,
     ...SCOPED_ON,
     ...EFFORT_ON,
