@@ -421,20 +421,44 @@ export const CALIBRATION: readonly {
 // ---------------------------------------------------------------------------
 
 /// 這張卡有沒有問她（修改規格第 2 版量 5）：「問句結尾」只算最後一則用問號結尾的，漏掉沒打問號的（「是臨時不能去嗎」）和問句
-/// 不在最後一則的。這裡任何一則有問號、有一句的句尾是「嗎」「呢」，或有「要不要」這類正反問，都算。只靠疑問詞（什麼、怎麼、哪）
-/// 又沒打問號的抓不到——那些字也常出現在不是問句的話裡（「怎麼這麼好笑」），寧可少算。
+/// 不在最後一則的。這裡任何一則符合下面其中一條就算：
+/// - 有問號。
+/// - 有正反問（要不要、有沒有、能不能…），而且前面不是「看看、懷疑、不知道、不管」這類詞（那是在講一件事，不是問她：
+///   「來看看這裡能不能遇到聊得來的人」）。沒打問號的「是不是」不算，它多半是反問式的感嘆（「主管是不是把你當不用充電的」）。
+/// - 有一句的句尾是「嗎」（後面可以帶哈哈、啊這類語助詞），而且那一句裡沒有「不是」（「不是應該放人回家睡覺嗎」是反問）。
+/// - 有一句的句尾是「你呢」「對吧」「是吧」。其他句尾的「呢」不算（「我才不要呢」「還早呢」不是問句）。
+/// 拿 PR #121 兩張盲選表上人工逐張數過的 151 張卡對過：147 張一致，多算 1 張、漏掉 3 張（規則就是看著這批卡調的，換一批
+/// 會再差一點）。已知抓不到的：沒打問號、只靠疑問詞的問句（「在哪」「你都怎麼跟網友聊啊」），和沒打問號的「還是」選擇問句
+///（「你想星期六還是日」）。所以這個數字只拿來比同一批裡的各臂，不要跟人工數的直接比。
 const QUESTION_MARK = /[?？]/;
-const QUESTION_PARTICLE_END = /[嗎呢][啊呀吧～~]*$/u;
 const A_NOT_A =
-  /要不要|是不是|好不好|會不會|能不能|可不可以|有沒有|對不對|行不行|想不想/;
+  /要不要|好不好|會不會|能不能|可不可以|有沒有|對不對|行不行|想不想/g;
+const EMBEDDED_BEFORE =
+  /(看看|看你|看妳|看他|看她|看情況|懷疑|不知道|不曉得|不確定|想知道|好奇|不管|無論|在想|考慮)[^，。！？?\s／]{0,12}$/u;
+const CLAUSE_BREAK = /[\s，。！、；…]+/u;
+/// 句尾的表情與標點、再來是哈哈這類語助詞，都先拿掉再看句尾。
+const TRAILING_SYMBOLS = /[^\p{L}\p{N}～~]+$/u;
+const TRAILING_FILLER = /(哈+|欸|啦|喔|耶|齁)+$/u;
+const ENDS_WITH_MA = /嗎[啊呀吧～~]*$/u;
+const ENDS_WITH_TAG = /((你|妳|你們)呢[啊呀吧～~]*|對吧|是吧)$/u;
+
+function messageAsks(message: string): boolean {
+  if (QUESTION_MARK.test(message)) return true;
+  for (const match of message.matchAll(A_NOT_A)) {
+    if (!EMBEDDED_BEFORE.test(message.slice(0, match.index))) return true;
+  }
+  return message.split(CLAUSE_BREAK).some((raw) => {
+    const clause = raw.replace(TRAILING_SYMBOLS, "").replace(
+      TRAILING_FILLER,
+      "",
+    );
+    return (ENDS_WITH_MA.test(clause) && !clause.includes("不是")) ||
+      ENDS_WITH_TAG.test(clause);
+  });
+}
 
 export function asksHer(card: readonly string[]): boolean {
-  return card.some((message) =>
-    QUESTION_MARK.test(message) || A_NOT_A.test(message) ||
-    message.split(/[\s，。！、；…]+/u).some((clause) =>
-      QUESTION_PARTICLE_END.test(clause.replace(/[^\p{L}\p{N}～~]+$/u, ""))
-    )
-  );
+  return card.some(messageAsks);
 }
 
 /// 她最新這一輪一共幾個字（跟排卡用同一份分輪；最後一輪是他的就是 0）。
@@ -834,6 +858,74 @@ function usageFrom(raw: unknown): Record<string, number> | null {
   };
 }
 
+/// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量與 stop_reason，讀完交給 onSettle（只會叫一次）。
+/// 模型一回 stop_reason（最後那個 message_delta）就先結算，不等串流讀完：handler 讀到 max_tokens 會丟錯並取消串流，這時
+/// flush 不會跑，被上限切斷的那一次原本就沒有用量——偏偏那是「寫卡輸出 token 最大」最該算進去的一次。
+/// 串流沒有任何 message_delta 就結束（flush）時 usage 是 null，照舊讓呼叫端整批停下來。
+export function writeUsageTap(
+  onSettle: (
+    usage: Record<string, number> | null,
+    stopReason: string | null,
+  ) => void,
+): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const usage: Record<string, number> = {};
+  let sawOutput = false;
+  let stopReason: string | null = null;
+  let settled = false;
+  const settleOnce = () => {
+    if (settled) return;
+    settled = true;
+    onSettle(
+      sawOutput
+        ? {
+          inputTokens: usage.inputTokens ?? 0,
+          outputTokens: usage.outputTokens ?? 0,
+          cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
+          cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
+        }
+        : null,
+      stopReason,
+    );
+  };
+  const scan = (final: boolean) => {
+    const lines = buffer.split("\n");
+    buffer = final ? "" : lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      try {
+        const event = JSON.parse(line.slice(5).trim());
+        const start = usageFrom(event?.message?.usage);
+        if (event?.type === "message_start" && start) {
+          Object.assign(usage, start);
+        }
+        if (event?.type !== "message_delta") continue;
+        if (typeof event?.usage?.output_tokens === "number") {
+          usage.outputTokens = event.usage.output_tokens;
+          sawOutput = true;
+        }
+        if (typeof event?.delta?.stop_reason === "string") {
+          stopReason = event.delta.stop_reason;
+        }
+      } catch { /* 不是 JSON 的 data 行：略過 */ }
+    }
+    if (stopReason !== null && sawOutput) settleOnce();
+  };
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buffer += decoder.decode(chunk, { stream: true });
+      scan(false);
+      controller.enqueue(chunk);
+    },
+    flush() {
+      buffer += decoder.decode();
+      scan(true);
+      settleOnce();
+    },
+  });
+}
+
 function textOf(json: unknown): string {
   const content = (json as { content?: { type?: string; text?: string }[] })
     ?.content ?? [];
@@ -936,7 +1028,7 @@ export function summarize(
   }
   lines.push(
     "",
-    "「有問她」：卡片裡任何一則有問號、句尾是嗎／呢，或有要不要這類正反問（「問句結尾」只看最後一則的問號）。「字數比」：卡片字數 ÷ 她這一輪的字數。",
+    "「有問她」是程式判的（問號、句尾的嗎、你呢／對吧，或要不要這類正反問；「問句結尾」只看最後一則的問號），只拿來比同一批裡的各臂，不要跟人工數的直接比。「字數比」：卡片字數 ÷ 她這一輪的字數。",
     "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
   );
   // 寫卡的等待與用量（修改規格第 2 版第 5 節：思考量要先量第一張卡慢多少、有沒有被切斷）。只算有出卡、有紀錄到的次數。
@@ -947,10 +1039,10 @@ export function summarize(
       "",
       "## 寫卡的等待與用量",
       "",
-      "第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂。寫卡輸出 token 含思考。",
+      "第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂；只算有送出第一張卡的次數，沒出卡的另列一欄。寫卡輸出 token 含思考。",
       "",
-      "| 臂 | 次數 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡輸出 token 中位數 | 最大 | 被上限切斷 |",
-      "|---|---|---|---|---|---|---|",
+      "| 臂 | 有出卡的次數 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡了但沒出卡 | 寫卡輸出 token 中位數 | 最大 | 被上限切斷 |",
+      "|---|---|---|---|---|---|---|---|",
     );
     for (const arm of arms) {
       const rows = timed(arm);
@@ -964,7 +1056,12 @@ export function summarize(
       lines.push(
         `| ${arm} | ${rows.length} | ${fmt(median(seconds), 1)} | ${
           fmt(percentile(seconds, 0.9), 1)
-        } | ${fmt(median(tokens), 0)} | ${
+        } | ${
+          // 打了寫卡卻一張都沒送出（逾時、被切斷、整組被拿掉）：這幾次沒有第一張卡的秒數，上面兩欄看不到它們。
+          records.filter((r) =>
+            r.arm === arm && typeof r.firstCardMs !== "number" &&
+            r.providerCalls.some((c) => c.stage === "write")
+          ).length} | ${fmt(median(tokens), 0)} | ${
           tokens.length ? Math.max(...tokens) : "—"
         } | ${writes.filter((c) => c.stopReason === "max_tokens").length} |`,
       );
@@ -1337,64 +1434,15 @@ async function main(): Promise<void> {
           headers: headersWithoutLength(response.headers),
         });
       }
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const usage: Record<string, number> = {};
-      let sawOutput = false;
-      const scan = (final: boolean) => {
-        const lines = buffer.split("\n");
-        buffer = final ? "" : lines.pop() ?? "";
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            const event = JSON.parse(line.slice(5).trim());
-            const start = usageFrom(event?.message?.usage);
-            if (event?.type === "message_start" && start) {
-              Object.assign(usage, start);
-            }
-            if (
-              event?.type === "message_delta" &&
-              typeof event?.usage?.output_tokens === "number"
-            ) {
-              usage.outputTokens = event.usage.output_tokens;
-              sawOutput = true;
-            }
-            if (
-              event?.type === "message_delta" &&
-              typeof event?.delta?.stop_reason === "string"
-            ) call.stopReason = event.delta.stop_reason;
-          } catch { /* 不是 JSON 的 data 行：略過 */ }
-        }
-      };
-      const tap = new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          buffer += decoder.decode(chunk, { stream: true });
-          scan(false);
-          controller.enqueue(chunk);
-        },
-        flush() {
-          buffer += decoder.decode();
-          scan(true);
-          settle(
-            call,
-            held.reservation,
-            total,
-            sawOutput
-              ? {
-                inputTokens: usage.inputTokens ?? 0,
-                outputTokens: usage.outputTokens ?? 0,
-                cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
-                cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
-              }
-              : null,
-          );
-          void appendLog({
-            seq: held.seq,
-            id: run.id,
-            phase: "done",
-            actualUsd: call.actualUsd,
-          });
-        },
+      const tap = writeUsageTap((usage, stopReason) => {
+        call.stopReason = stopReason;
+        settle(call, held.reservation, total, usage);
+        void appendLog({
+          seq: held.seq,
+          id: run.id,
+          phase: "done",
+          actualUsd: call.actualUsd,
+        });
       });
       return new Response(response.body.pipeThrough(tap), {
         status: response.status,
@@ -1452,7 +1500,10 @@ async function main(): Promise<void> {
       removed: old.removed ?? 0,
       judge: null,
       judgeRaw: null,
-      providerCalls: [],
+      // 原本那次分析的呼叫照留（總表的寫卡用量要用），只把舊的評審呼叫拿掉、換這次重評的。
+      providerCalls: (old.providerCalls ?? []).filter((c) =>
+        c.stage !== "judge"
+      ),
     };
     records.push(record);
     if (stopped || record.cards.length < 2) continue;

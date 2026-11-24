@@ -21,6 +21,7 @@ import {
   percentile,
   planRuns,
   summarize,
+  writeUsageTap,
 } from "./run.ts";
 import {
   balancedFlips,
@@ -432,29 +433,55 @@ Deno.test("這一版五個開關各自一臂、只帶自己那一個；疊出來
   ]);
 });
 
-Deno.test("有問她的卡：任何一則有問號、句尾是嗎／呢，或有正反問都算；沒有問句的不算", () => {
+Deno.test("有問她的卡：問號、句尾的嗎、你呢／對吧、正反問都算；反問式的感嘆、講一件事的正反問、句尾不是問句的呢不算", () => {
+  // 卡片取自 PR #121 兩張盲選表（合成對話出的卡），人工逐張數過有沒有問她。
   const asks = [
-    ["你朋友是臨時去不了嗎？"],
-    ["是臨時不能去嗎"],
-    ["你呢😂"],
-    ["那你呢～"],
+    ["有興趣 超有", "你朋友怎麼剛好有兩張票 是臨時不能去嗎"],
+    ["有啊 超有興趣", "你朋友怎麼會把票讓出來 是臨時有事嗎？"],
+    ["那就好 撐過去就可以鬆一口氣了", "後面有比較輕鬆一點嗎"],
+    ["機場睡一晚也太猛了吧", "是航班延誤還是故意的？"],
     ["你做出來的味道怎麼樣？", "我也想試試"],
     ["週末要不要一起去"],
     ["有沒有搶到幾支"],
     ["好啊", "你那邊還好嗎 我有點擔心"],
+    ["你呢😂"],
+    ["那你呢～"],
+    ["醃一晚真的差很多對吧"],
+    ["真的嗎哈哈"],
   ];
   const plain = [
     ["被看穿了哈哈 爺爺本人上線"],
     ["機場睡一晚也太猛了吧"],
+    ["辛苦了", "今天先休息吧"],
+    // 反問式的感嘆：不是在等她回答。
+    ["發燒還要進公司報告也太狠", "這根本是燒著上班 主管是不是把你當不用充電的"],
+    ["這種時候不是應該放人回家睡覺嗎 主管根本沒在看人狀態"],
+    ["那我下一句是不是要說 年輕人要早睡早起身體好", "晚點還會問你吃飽沒"],
+    // 正反問前面是看看、懷疑、不知道、不管：在講一件事。
+    ["我是來看看這裡能不能遇到聊得來的人 目前看起來運氣不錯"],
+    ["不管有沒有下雨我都會去"],
+    ["我也不知道會不會太晚"],
+    // 句尾的呢不是問句。
+    ["我才不要呢"],
+    ["還早呢 慢慢來"],
+    // 疑問詞出現在不是問句的話裡。
     ["怎麼這麼好笑"],
     ["哪有 我很認真"],
-    ["辛苦了", "今天先休息吧"],
     ["我什麼都吃"],
   ];
   for (const card of asks) assertEquals(asksHer(card), true, card.join("／"));
   for (const card of plain) assertEquals(asksHer(card), false, card.join("／"));
+  // 已知抓不到的（人工算有問）：沒打問號、只靠疑問詞的問句，和沒打問號的「還是」選擇問句。
+  const missed = [
+    ["哇 那我賺到了", "平常不太聊的話 你都怎麼跟網友聊啊"],
+    ["週末我也可以去 你想星期六還是日"],
+    ["在哪"],
+  ];
+  for (const card of missed) {
+    assertEquals(asksHer(card), false, card.join("／"));
+  }
   // 「問句結尾」只看最後一則的問號，這兩張它都漏掉。
-  const m = groupMetrics([asks[1], asks[4], plain[0]]);
+  const m = groupMetrics([asks[0], asks[4], plain[0]]);
   assertEquals(m.endsWithQuestion, 0);
   assertEquals(m.asksHer, 2);
 });
@@ -565,8 +592,21 @@ Deno.test("總表：多「有問她」「字數比」兩欄與寫卡的等待與
   assert(row.endsWith("| 50% | 0.46 |"), row);
   assert(text.includes("## 寫卡的等待與用量"));
   assert(
-    text.includes("| low | 3 | 5.0 | 12.0 | 1100 | 5000 | 1 |"),
+    text.includes("| low | 3 | 5.0 | 12.0 | 0 | 1100 | 5000 | 1 |"),
     text,
+  );
+  // 打了寫卡卻沒出第一張卡的那一次：不在秒數裡，另外一欄數得到；它的用量照樣算進輸出 token。
+  const failed = fakeRecord("low", 4, {
+    cards: [],
+    metrics: null,
+    judge: null,
+    firstCardMs: null,
+    providerCalls: [write(10500, "max_tokens")],
+  });
+  assert(
+    summarize([...fresh, failed], [], 0.04, 10).includes(
+      "| low | 3 | 5.0 | 12.0 | 1 | 3050 | 10500 | 2 |",
+    ),
   );
   assert(text.includes("「平均不同回法」只當參考"));
 
@@ -581,4 +621,93 @@ Deno.test("總表：多「有問她」「字數比」兩欄與寫卡的等待與
   )!;
   assert(oldRow.endsWith("| 50% | — |"), oldRow);
   assertEquals(oldText.includes("## 寫卡的等待與用量"), false);
+});
+
+const sse = (events: Record<string, unknown>[]) =>
+  events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+const WRITE_EVENTS = (stopReason: string, outputTokens: number) =>
+  sse([
+    {
+      type: "message_start",
+      message: {
+        usage: {
+          input_tokens: 3200,
+          output_tokens: 1,
+          cache_read_input_tokens: 2900,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    },
+    {
+      type: "content_block_delta",
+      delta: { type: "text_delta", text: '{"card": 1' },
+    },
+    {
+      type: "message_delta",
+      delta: { stop_reason: stopReason },
+      usage: { output_tokens: outputTokens },
+    },
+    { type: "message_stop" },
+  ]);
+
+function tapped(chunks: string[]) {
+  const settled: [Record<string, number> | null, string | null][] = [];
+  const encoder = new TextEncoder();
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  const stream = source.pipeThrough(
+    writeUsageTap((usage, stopReason) => settled.push([usage, stopReason])),
+  );
+  return { settled, reader: stream.getReader() };
+}
+
+Deno.test("寫卡串流的旁聽：讀完整條串流結算一次，用量與 stop_reason 都有；位元組原樣往下傳", async () => {
+  const chunks = WRITE_EVENTS("end_turn", 640);
+  const { settled, reader } = tapped(chunks);
+  let passed = "";
+  const decoder = new TextDecoder();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    passed += decoder.decode(value, { stream: true });
+  }
+  assertEquals(passed, chunks.join(""));
+  assertEquals(settled, [[{
+    inputTokens: 3200,
+    outputTokens: 640,
+    cacheReadInputTokens: 2900,
+    cacheCreationInputTokens: 0,
+  }, "end_turn"]]);
+});
+
+Deno.test("寫卡串流的旁聽：被上限切斷、下游讀到 stop_reason 就取消串流時，用量照樣結算一次（不等讀完）", async () => {
+  const { settled, reader } = tapped(WRITE_EVENTS("max_tokens", 10500));
+  // 下游（handler 的 SSE 解析）讀到 message_delta 的 max_tokens 就丟錯、取消串流，不會讀到最後。
+  for (let i = 0; i < 3; i++) await reader.read();
+  assertEquals(settled.length, 1);
+  await reader.cancel();
+  assertEquals(settled, [[{
+    inputTokens: 3200,
+    outputTokens: 10500,
+    cacheReadInputTokens: 2900,
+    cacheCreationInputTokens: 0,
+  }, "max_tokens"]]);
+});
+
+Deno.test("寫卡串流的旁聽：事件被切在兩個區塊中間也讀得到；整條串流都沒有用量時結算成 null（呼叫端照舊整批停）", async () => {
+  const whole = WRITE_EVENTS("end_turn", 77).join("");
+  const cut = Math.floor(whole.length * 0.7);
+  const split = tapped([whole.slice(0, cut), whole.slice(cut)]);
+  while (!(await split.reader.read()).done) { /* 讀完 */ }
+  assertEquals(split.settled.length, 1);
+  assertEquals(split.settled[0][0]?.outputTokens, 77);
+  assertEquals(split.settled[0][1], "end_turn");
+
+  const empty = tapped(sse([{ type: "ping" }]));
+  while (!(await empty.reader.read()).done) { /* 讀完 */ }
+  assertEquals(empty.settled, [[null, null]]);
 });
