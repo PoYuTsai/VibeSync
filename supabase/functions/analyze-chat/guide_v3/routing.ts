@@ -192,6 +192,18 @@ export function shouldUseGuideV3WriterScoped(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 寫卡提高思考量（Bruce 2026-11-24 修改規格第 2 版第 5 節，docs/plans/2026-11-24-reply-card-phase2-spec.md）：開關
+/// ANALYZE_GUIDE_V3_WRITER_EFFORT，off／test／on，只在兩段式開時有作用（入口把關）。開了之後只有寫卡那一次呼叫的 effort 從
+/// low 調到 medium、思考餘裕加大（model_calls.ts GUIDE_V3_WRITE_RAISED_*）；讀局面、說明、對象記憶與其他功能的請求不變，備援
+/// 換到 Sonnet 5、4.6 時照各自的預設。提示詞一個字都不變。思考發生在第一張卡之前，所以第一張卡會變慢、每次分析的輸出費用會
+/// 變多：Bruce 訂的過關條件是第一張卡比 low 慢不超過 7 秒（中位數與第 90 百分位），要先真跑量過才進盲選。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterEffort(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回

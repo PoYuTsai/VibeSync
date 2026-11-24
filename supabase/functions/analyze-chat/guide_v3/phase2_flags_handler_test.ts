@@ -130,6 +130,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_NO_AUTO_SEED: undefined,
   ANALYZE_GUIDE_V3_WRITER_TIDY: undefined,
   ANALYZE_GUIDE_V3_WRITER_SCOPED: undefined,
+  ANALYZE_GUIDE_V3_WRITER_EFFORT: undefined,
 };
 
 function analyze(args: {
@@ -692,4 +693,80 @@ Deno.test("從正式入口：寫卡除雷與只帶這一輪用得到的段落一
     ),
   );
   assertEquals(section.includes("再往上加他的反應或看法"), false);
+});
+
+// ── 思考量：寫卡提高思考量（ANALYZE_GUIDE_V3_WRITER_EFFORT）──────────────────────
+
+const EFFORT_ON = { ANALYZE_GUIDE_V3_WRITER_EFFORT: "on" };
+const effortOf = (body: Rec) =>
+  (body.output_config as { effort?: string } | undefined)?.effort;
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_WRITER_EFFORT=on：只有寫卡那一次的 effort 從 low 變 medium、max_tokens 從 6500 變 10500；寫卡的提示詞與讀局面、說明的請求一字不差", async () => {
+  const on = await analyze({ env: EFFORT_ON });
+  const off = await analyze({ env: {} });
+  assertEquals(on.status, 200);
+  assertEquals(on.events.some((e) => e.type === "analysis.error"), false);
+  assert(sameBody(on, off, "read"));
+  assert(sameBody(on, off, "explain"));
+  const onWrite = bodyOf(on, "write")!;
+  const offWrite = bodyOf(off, "write")!;
+  assertEquals(effortOf(offWrite), "low");
+  assertEquals(offWrite.max_tokens, 6500);
+  assertEquals(effortOf(onWrite), "medium");
+  assertEquals(onWrite.max_tokens, 10500);
+  assertEquals(onWrite.thinking, offWrite.thinking);
+  const rest = ({ output_config: _o, max_tokens: _m, ...others }: Rec) =>
+    JSON.stringify(others);
+  assertEquals(rest(onWrite), rest(offWrite));
+  // 讀局面與說明照舊是 low。
+  assertEquals(effortOf(bodyOf(on, "read")!), "low");
+  assertEquals(effortOf(bodyOf(on, "explain")!), "low");
+  const cards = (out: V3HarnessOutcome) =>
+    out.events.filter((e) => e.type === "analysis.card").length;
+  assertEquals(cards(on), cards(off));
+});
+
+Deno.test("從正式入口：寫卡思考量沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_WRITER_EFFORT");
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_WRITER_EFFORT: "test" },
+    email: TEST_EMAILS[0],
+  });
+  assertEquals(testAccount.status, 200);
+  assertEquals(effortOf(bodyOf(testAccount, "write")!), "medium");
+});
+
+// ── 五個開關一起開 ──────────────────────────────────────────────────────────
+
+Deno.test("從正式入口：這一版五個開關一起開：照常出卡與說明、沒有錯誤；讀局面的請求跟都沒開一字不差", async () => {
+  const all = {
+    ANALYZE_GUIDE_V3_ASK_BUDGET: "on",
+    ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on",
+    ...TIDY_ON,
+    ...SCOPED_ON,
+    ...EFFORT_ON,
+  };
+  for (
+    const args of [
+      {},
+      { messages: LONG_MESSAGES, read: LONG_READ },
+      { messages: SELFIE_MESSAGES, read: SELFIE_READ },
+    ]
+  ) {
+    const on = await analyze({ env: all, ...args });
+    const off = await analyze({ env: {}, ...args });
+    assertEquals(on.status, 200);
+    assertEquals(on.events.some((e) => e.type === "analysis.error"), false);
+    assert(sameBody(on, off, "read"));
+    const cards = on.events.filter((e) => e.type === "analysis.card").length;
+    assertEquals(cards, specLines(on).length);
+    assert(cards >= 3);
+    assertEquals(
+      on.events.filter((e) => e.type === "analysis.card_explain").length,
+      cards,
+    );
+    assertEquals(traceOf(on).removed, []);
+    assertEquals(effortOf(bodyOf(on, "write")!), "medium");
+    assertEquals(specLines(on).some((l) => l.includes("種子")), false);
+  }
 });

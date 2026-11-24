@@ -103,6 +103,7 @@ import {
   shouldUseGuideV3TensionStyle,
   shouldUseGuideV3TwoStage,
   shouldUseGuideV3TypingStyle,
+  shouldUseGuideV3WriterEffort,
   shouldUseGuideV3WriterScoped,
   shouldUseGuideV3WriterTidy,
   shouldUseGuideV3WriterTrim,
@@ -1994,6 +1995,12 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           }),
           // 兩段式實驗的說明步驟：跟上面的 twoStage 同一個值，沒開就不多打。
           explain: twoStage,
+          // 寫卡提高思考量（開關 ANALYZE_GUIDE_V3_WRITER_EFFORT，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版
+          // 第 5 節）：只在兩段式開時有作用；只有寫卡那一次的 effort 從 low 調到 medium、思考餘裕加大。沒開就一字不變。
+          writeEffortRaised: twoStage && shouldUseGuideV3WriterEffort({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_EFFORT")),
+            accountIsTest,
+          }),
         }),
         log: (event, metadata, level) =>
           (level === "error" ? logError : logInfo)(event, {

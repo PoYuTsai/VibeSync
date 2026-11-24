@@ -492,6 +492,88 @@ Deno.test(
   },
 );
 
+Deno.test(
+  "callClaudeStreaming applies a caller effort and thinking headroom to the Sonnet 5.5 primary only; fallback models keep their own params",
+  async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const result = await callClaudeStreaming(
+      {
+        ...streamingRequest("claude-sonnet-5-5"),
+        effort: "medium",
+        thinkingHeadroomTokens: 8000,
+      },
+      "test-api-key",
+      {
+        timeout: 5000,
+        fetchImpl: (_input, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return Promise.resolve(
+            bodies.length < 3
+              ? new Response("overloaded", { status: 529 })
+              : successfulStream("fallback"),
+          );
+        },
+      },
+    );
+    assertEquals(
+      bodies.map((b) => ({
+        model: b.model,
+        max_tokens: b.max_tokens,
+        thinking: b.thinking,
+        output_config: b.output_config,
+      })),
+      [
+        {
+          model: "claude-sonnet-5-5",
+          max_tokens: 9536,
+          thinking: { type: "adaptive", display: "omitted" },
+          output_config: { effort: "medium" },
+        },
+        {
+          model: "claude-sonnet-5",
+          max_tokens: 1536,
+          thinking: { type: "disabled" },
+          output_config: undefined,
+        },
+        {
+          model: "claude-sonnet-4-6",
+          max_tokens: 1536,
+          thinking: undefined,
+          output_config: undefined,
+        },
+      ],
+    );
+    assertEquals(result.model, "claude-sonnet-4-6");
+  },
+);
+
+Deno.test(
+  "callClaudeStreaming ignores a caller effort and headroom when the primary is not Sonnet 5.5",
+  async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const result = await callClaudeStreaming(
+      {
+        ...streamingRequest("claude-sonnet-5"),
+        effort: "medium",
+        thinkingHeadroomTokens: 8000,
+      },
+      "test-api-key",
+      {
+        timeout: 5000,
+        fetchImpl: (_input, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return Promise.resolve(successfulStream());
+        },
+      },
+    );
+    assertEquals(await collect(result.textStream), ["ok"]);
+    assertEquals(bodies.length, 1);
+    assertEquals(bodies[0].max_tokens, 1536);
+    assertEquals(bodies[0].thinking, { type: "disabled" });
+    assertEquals(bodies[0].output_config, undefined);
+  },
+);
+
 Deno.test("callClaudeStreaming keeps the fallback chain inside one total timeout", async () => {
   const models: unknown[] = [];
 
