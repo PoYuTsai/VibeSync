@@ -621,12 +621,21 @@ Deno.test("從正式入口：寫卡除雷開：卡片照抄新換的句子就拿
     traceOf(await analyze({ env: {}, cardText: leaky })).removed,
     [],
   );
+  // 第 2 張是兩個人在討論改劇本時講得通的話（主審第 1 輪 P3）：不是照抄，照送。
   const natural = await analyze({
     env: TIDY_ON,
     cardText: (card) =>
-      card === 1 ? "主管也太會唱 下次我們一起去聽" : "笑到肚子痛也太誇張",
+      card === 1
+        ? "主管也太會唱 下次我們一起去聽"
+        : card === 2
+        ? "那段就一句帶過，不憑空造場景"
+        : "笑到肚子痛也太誇張",
   });
   assertEquals(traceOf(natural).removed, []);
+  assertEquals(
+    natural.events.filter((e) => e.type === "analysis.card").length,
+    specLines(natural).length,
+  );
 });
 
 Deno.test("從正式入口：寫卡除雷開：說明照抄條目的新寫法就不給那一張的說明（沒開不比）；B04 那一句要去尷尬也開才比", async () => {
