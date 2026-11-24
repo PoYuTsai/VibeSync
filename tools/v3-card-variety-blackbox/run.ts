@@ -34,6 +34,10 @@ import {
   type V3HarnessOutcome,
   v3HarnessStage,
 } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
+import {
+  latestHerMessages,
+  toTurns,
+} from "../../supabase/functions/analyze-chat/guide_v3/turns.ts";
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { tagDir } from "./out_dir.ts";
 import {
@@ -105,7 +109,30 @@ export const ARMS: Readonly<
     ANALYZE_GUIDE_V3_DIRECTIONS: "on",
     ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
   },
+  // 修改規格第 2 版（Bruce 2026-11-24；docs/plans/2026-11-24-reply-card-phase2-spec.md）的五個開關：各自只帶自己那一個，用「+」
+  // 疊在對照組上（armFlags）。對照組從 awkward_fix 起算（PR #121 記錄線上 2026-11-23 起開去尷尬），之後每一輪跟上一輪定下來的
+  // 版本比：
+  //   第 1 輪（刀 1）        --arms=awkward_fix,awkward_fix+ask_budget
+  //   第 2 輪（刀 4＋字 1–9）對照組再疊 +no_auto_seed+writer_tidy+writer_scoped（刀 4 要跟 writer_tidy 一起，兩個人的新寫法在那裡）
+  //   第 3 輪（思考量）      對照組再疊 +writer_effort
+  ask_budget: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
+  no_auto_seed: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
+  writer_tidy: { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" },
+  writer_scoped: { ANALYZE_GUIDE_V3_WRITER_SCOPED: "on" },
+  writer_effort: { ANALYZE_GUIDE_V3_WRITER_EFFORT: "on" },
 };
+
+/// 臂名可以是 ARMS 裡的一個，或用「+」疊好幾個（開關取聯集，例 awkward_fix+ask_budget）。有不認得的、或同一個疊兩次就丟錯。
+export function armFlags(
+  arm: string,
+): Readonly<Record<string, string | undefined>> {
+  const parts = arm.split("+");
+  if (
+    parts.some((part) => !Object.hasOwn(ARMS, part)) ||
+    new Set(parts).size !== parts.length
+  ) throw new Error(`不認得的臂：${arm}`);
+  return Object.assign({}, ...parts.map((part) => ARMS[part]));
+}
 
 /// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，
 /// 其他臂都先明確清掉，所以每一臂設定的 key 都一樣，外面的環境變數就算剛好設了這次要比的開關
@@ -117,7 +144,7 @@ export function armEnv(
   return {
     ...Object.fromEntries(compared.map((key) => [key, undefined])),
     ...LIVE_ENV,
-    ...ARMS[arm],
+    ...armFlags(arm),
   };
 }
 
@@ -393,11 +420,40 @@ export const CALIBRATION: readonly {
 // 指標
 // ---------------------------------------------------------------------------
 
+/// 這張卡有沒有問她（修改規格第 2 版量 5）：「問句結尾」只算最後一則用問號結尾的，漏掉沒打問號的（「是臨時不能去嗎」）和問句
+/// 不在最後一則的。這裡任何一則有問號、有一句的句尾是「嗎」「呢」，或有「要不要」這類正反問，都算。只靠疑問詞（什麼、怎麼、哪）
+/// 又沒打問號的抓不到——那些字也常出現在不是問句的話裡（「怎麼這麼好笑」），寧可少算。
+const QUESTION_MARK = /[?？]/;
+const QUESTION_PARTICLE_END = /[嗎呢][啊呀吧～~]*$/u;
+const A_NOT_A =
+  /要不要|是不是|好不好|會不會|能不能|可不可以|有沒有|對不對|行不行|想不想/;
+
+export function asksHer(card: readonly string[]): boolean {
+  return card.some((message) =>
+    QUESTION_MARK.test(message) || A_NOT_A.test(message) ||
+    message.split(/[\s，。！、；…]+/u).some((clause) =>
+      QUESTION_PARTICLE_END.test(clause.replace(/[^\p{L}\p{N}～~]+$/u, ""))
+    )
+  );
+}
+
+/// 她最新這一輪一共幾個字（跟排卡用同一份分輪；最後一輪是他的就是 0）。
+export function herLatestChars(messages: readonly Msg[]): number {
+  return latestHerMessages(toTurns(messages)).reduce(
+    (sum, message) => sum + [...message].length,
+    0,
+  );
+}
+
 export interface GroupMetrics {
   readonly cards: number;
   readonly oneMessage: number;
   readonly twoMessages: number;
   readonly endsWithQuestion: number;
+  /// 有問她的張數（asksHer）。
+  readonly asksHer: number;
+  /// 每張卡的字數 ÷ 她這一輪的字數（修改規格第 2 版量 5）；她這一輪沒有字時是空的。
+  readonly lengthRatios: readonly number[];
   readonly sameOpening: number;
   /// 「記下了」「收下了」這類記帳說法的張數（Bruce 10/22 不要）。
   readonly notedPhrases: number;
@@ -408,6 +464,8 @@ export interface GroupMetrics {
 
 export function groupMetrics(
   cards: readonly (readonly string[])[],
+  /// 她最新這一輪的字數（herLatestChars）；沒給或 0 就不算字數比。
+  herChars = 0,
 ): GroupMetrics {
   const lengths = cards.map((c) => [...c.join("")].length);
   const max = lengths.length ? Math.max(...lengths) : 0;
@@ -418,6 +476,8 @@ export function groupMetrics(
     twoMessages: cards.filter((c) => c.length === 2).length,
     endsWithQuestion:
       cards.filter((c) => /[?？][^\p{L}\p{N}]*$/u.test(c.at(-1) ?? "")).length,
+    asksHer: cards.filter(asksHer).length,
+    lengthRatios: herChars > 0 ? lengths.map((n) => n / herChars) : [],
     sameOpening: sameOpeningCount(cards),
     notedPhrases:
       cards.filter((c) =>
@@ -433,6 +493,16 @@ export function median(values: readonly number[]): number | null {
   const s = [...values].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+/// 第 p 百分位（最近名次法：排好之後第 ⌈p×n⌉ 個）。
+export function percentile(
+  values: readonly number[],
+  p: number,
+): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil(p * s.length) - 1))];
 }
 
 // ---------------------------------------------------------------------------
@@ -482,9 +552,8 @@ export function parseOptions(args: readonly string[]): Options {
   tagDir(tag);
   if (values.has("rejudge")) tagDir(values.get("rejudge")!);
   const arms = (values.get("arms") ?? "baseline").split(",");
-  for (const arm of arms) {
-    if (!(arm in ARMS)) throw new Error(`不認得的臂：${arm}`);
-  }
+  // 每一臂都要認得（可以用「+」疊）；不認得在這裡就丟錯。
+  for (const arm of arms) armFlags(arm);
   const number = (name: string) =>
     values.has(name) ? Number(values.get(name)) : null;
   const maxCalls = number("max-calls");
@@ -667,6 +736,8 @@ interface ProviderCall {
   reservationUsd: number;
   actualUsd: number | null;
   usage: Record<string, number> | null;
+  /// 模型回的 stop_reason（寫卡是 max_tokens 就是被上限切斷）；舊紀錄沒有這一欄。
+  stopReason?: string | null;
 }
 
 interface RunCard {
@@ -691,6 +762,10 @@ interface RunRecord {
   cards: RunCard[];
   specs: unknown[];
   metrics: GroupMetrics | null;
+  /// 她最新這一輪的字數（算字數比用）；舊紀錄沒有這一欄。
+  herChars?: number;
+  /// 從開始分析到第一張卡送出的毫秒數（handler 的 trace；含讀局面那一步）；舊紀錄沒有這一欄。
+  firstCardMs?: number | null;
   /// 寫了但被定稿拿掉的卡（含外洩哨兵）。
   removed: number;
   removedDetail: unknown[];
@@ -699,7 +774,10 @@ interface RunRecord {
   providerCalls: ProviderCall[];
 }
 
-function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
+function recordFrom(
+  outcome: V3HarnessOutcome,
+  herChars: number,
+): Partial<RunRecord> {
   const read = outcome.events.find((e) => e.type === "analysis.read");
   const error = outcome.events.find((e) => e.type === "analysis.error");
   const cards = outcome.events
@@ -711,7 +789,7 @@ function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
       hasInventedDetail: e.hasInventedDetail === true,
     }));
   const trace = outcome.finalResult?.guideV3Trace as
-    | { specs?: unknown[]; removed?: unknown[] }
+    | { specs?: unknown[]; removed?: unknown[]; firstCardMs?: number | null }
     | undefined;
   return {
     status: outcome.status,
@@ -728,7 +806,13 @@ function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
     specs: trace?.specs ?? [],
     removed: trace?.removed?.length ?? 0,
     removedDetail: trace?.removed ?? [],
-    metrics: cards.length ? groupMetrics(cards.map((c) => c.messages)) : null,
+    metrics: cards.length
+      ? groupMetrics(cards.map((c) => c.messages), herChars)
+      : null,
+    herChars,
+    firstCardMs: typeof trace?.firstCardMs === "number"
+      ? trace.firstCardMs
+      : null,
   };
 }
 
@@ -820,8 +904,8 @@ export function summarize(
   lines.push(
     "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
     "",
-    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 | 有問她 | 字數比（中位數） |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const arm of arms) {
     const rows = ok(arm);
@@ -843,8 +927,48 @@ export function summarize(
         pct(sum((r) => r.metrics!.oneMessage))
       } | ${pct(sum((r) => r.metrics!.twoMessages))} | ${
         pct(sum((r) => r.metrics!.endsWithQuestion))
-      } | ${fmt(sum((r) => r.metrics!.chars) / (cards || 1), 1)} |`,
+      } | ${fmt(sum((r) => r.metrics!.chars) / (cards || 1), 1)} | ${
+        // 從卡片全文重算：舊紀錄的指標沒有這一欄也算得出來。
+        pct(sum((r) => r.cards.filter((c) => asksHer(c.messages)).length))} | ${
+        fmt(median(rows.flatMap((r) => r.metrics!.lengthRatios ?? [])))
+      } |`,
     );
+  }
+  lines.push(
+    "",
+    "「有問她」：卡片裡任何一則有問號、句尾是嗎／呢，或有要不要這類正反問（「問句結尾」只看最後一則的問號）。「字數比」：卡片字數 ÷ 她這一輪的字數。",
+    "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
+  );
+  // 寫卡的等待與用量（修改規格第 2 版第 5 節：思考量要先量第一張卡慢多少、有沒有被切斷）。只算有出卡、有紀錄到的次數。
+  const timed = (arm: string) =>
+    records.filter((r) => r.arm === arm && typeof r.firstCardMs === "number");
+  if (arms.some((arm) => timed(arm).length > 0)) {
+    lines.push(
+      "",
+      "## 寫卡的等待與用量",
+      "",
+      "第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂。寫卡輸出 token 含思考。",
+      "",
+      "| 臂 | 次數 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡輸出 token 中位數 | 最大 | 被上限切斷 |",
+      "|---|---|---|---|---|---|---|",
+    );
+    for (const arm of arms) {
+      const rows = timed(arm);
+      const seconds = rows.map((r) => r.firstCardMs! / 1000);
+      const writes = records.filter((r) => r.arm === arm).flatMap((r) =>
+        r.providerCalls.filter((c) => c.stage === "write")
+      );
+      const tokens = writes.flatMap((c) =>
+        typeof c.usage?.outputTokens === "number" ? [c.usage.outputTokens] : []
+      );
+      lines.push(
+        `| ${arm} | ${rows.length} | ${fmt(median(seconds), 1)} | ${
+          fmt(percentile(seconds, 0.9), 1)
+        } | ${fmt(median(tokens), 0)} | ${
+          tokens.length ? Math.max(...tokens) : "—"
+        } | ${writes.filter((c) => c.stopReason === "max_tokens").length} |`,
+      );
+    }
   }
   // 各走向的護欄：哪一種走向在出問題。
   const byDirection = new Map<
@@ -1198,6 +1322,9 @@ async function main(): Promise<void> {
       }
       if (stage !== "write") {
         const json = await response.json();
+        call.stopReason = typeof json?.stop_reason === "string"
+          ? json.stop_reason
+          : null;
         settle(call, held.reservation, total, usageFrom(json?.usage));
         await appendLog({
           seq: held.seq,
@@ -1232,6 +1359,10 @@ async function main(): Promise<void> {
               usage.outputTokens = event.usage.output_tokens;
               sawOutput = true;
             }
+            if (
+              event?.type === "message_delta" &&
+              typeof event?.delta?.stop_reason === "string"
+            ) call.stopReason = event.delta.stop_reason;
           } catch { /* 不是 JSON 的 data 行：略過 */ }
         }
       };
@@ -1286,7 +1417,10 @@ async function main(): Promise<void> {
     } finally {
       restore();
     }
-    Object.assign(record, recordFrom(outcome));
+    Object.assign(
+      record,
+      recordFrom(outcome, herLatestChars(run.case.messages)),
+    );
     if (record.cards.length >= 2) {
       const judged = await judgeTwice(
         run.id,

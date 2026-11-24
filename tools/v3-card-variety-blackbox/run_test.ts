@@ -2,12 +2,15 @@ import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
 import { runGuideV3StreamThroughHandler } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import {
   armEnv,
+  armFlags,
   ARMS,
+  asksHer,
   CALIBRATION,
   combineJudges,
   CORPUS_IDS,
   dryRunSelection,
   groupMetrics,
+  herLatestChars,
   judgeRequestBody,
   judgeUserPrompt,
   LIVE_ENV,
@@ -15,7 +18,9 @@ import {
   median,
   parseJudge,
   parseOptions,
+  percentile,
   planRuns,
+  summarize,
 } from "./run.ts";
 import {
   balancedFlips,
@@ -326,4 +331,254 @@ Deno.test("盲選來源：tag:臂 只取那一臂的第 1 次", () => {
   assertEquals(firstRun(records, "x", "directions"), records[1]);
   assertEquals(firstRun(records, "x"), records[1]);
   assertEquals(firstRun(records, "y", "baseline"), undefined);
+});
+
+// ── 修改規格第 2 版（Bruce 2026-11-24）：疊臂、兩個新指標、寫卡的等待與用量 ──────────
+
+const PHASE2_FLAGS = [
+  "ANALYZE_GUIDE_V3_ASK_BUDGET",
+  "ANALYZE_GUIDE_V3_NO_AUTO_SEED",
+  "ANALYZE_GUIDE_V3_WRITER_TIDY",
+  "ANALYZE_GUIDE_V3_WRITER_SCOPED",
+  "ANALYZE_GUIDE_V3_WRITER_EFFORT",
+];
+
+Deno.test("疊臂：用「+」把幾個臂的開關取聯集；不認得的、疊兩次的、空的都拒絕", () => {
+  assertEquals(armFlags("baseline"), {});
+  assertEquals(armFlags("awkward_fix"), ARMS.awkward_fix);
+  assertEquals(armFlags("awkward_fix+ask_budget"), {
+    ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+    ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
+    ANALYZE_GUIDE_V3_ASK_BUDGET: "on",
+  });
+  const all =
+    "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort";
+  assertEquals(
+    Object.keys(armFlags(all)).sort(),
+    [
+      "ANALYZE_GUIDE_V3_AWKWARD_FIX",
+      "ANALYZE_GUIDE_V3_DIRECTIONS",
+      ...PHASE2_FLAGS,
+    ].sort(),
+  );
+  for (
+    const bad of [
+      "nope",
+      "awkward_fix+nope",
+      "awkward_fix+awkward_fix",
+      "awkward_fix+",
+      "+ask_budget",
+      "",
+      "constructor",
+    ]
+  ) assertThrows(() => armFlags(bad), Error, "不認得的臂", bad);
+  assertEquals(
+    parseOptions(["--tag=x", `--arms=awkward_fix,${all}`]).arms,
+    ["awkward_fix", all],
+  );
+  assertThrows(() => parseOptions(["--tag=x", "--arms=awkward_fix+nope"]));
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--arms=awkward_fix,awkward_fix+ask_budget"]),
+    ),
+    "--arms=awkward_fix,awkward_fix+ask_budget --repeat=3",
+  );
+});
+
+Deno.test("這一版五個開關各自一臂、只帶自己那一個；疊出來的臂只開疊進來的，其他一律清掉，key 跟每一臂都一樣", () => {
+  const single: Record<string, string> = {
+    ask_budget: PHASE2_FLAGS[0],
+    no_auto_seed: PHASE2_FLAGS[1],
+    writer_tidy: PHASE2_FLAGS[2],
+    writer_scoped: PHASE2_FLAGS[3],
+    writer_effort: PHASE2_FLAGS[4],
+  };
+  for (const [arm, flag] of Object.entries(single)) {
+    assertEquals(ARMS[arm], { [flag]: "on" }, arm);
+  }
+  // 原本的四臂一個新開關都不開（而且明確清掉，不會沿用外面的環境）。
+  for (
+    const arm of ["baseline", "directions", "directions_note", "awkward_fix"]
+  ) {
+    for (const flag of PHASE2_FLAGS) {
+      assert(flag in armEnv(arm), `${arm}/${flag}`);
+      assertEquals(armEnv(arm)[flag], undefined, `${arm}/${flag}`);
+    }
+  }
+  const round1 = armEnv("awkward_fix+ask_budget");
+  assertEquals(
+    PHASE2_FLAGS.map((flag) => round1[flag]),
+    ["on", undefined, undefined, undefined, undefined],
+  );
+  assertEquals(round1.ANALYZE_GUIDE_V3_AWKWARD_FIX, "on");
+  assertEquals(round1.ANALYZE_GUIDE_V3_DIRECTIONS, "on");
+  assertEquals(round1.ANALYZE_GUIDE_V3_DIRECTIONS_NOTE, undefined);
+  assertEquals(
+    Object.keys(round1).sort(),
+    Object.keys(armEnv("baseline")).sort(),
+  );
+  for (const [key, value] of Object.entries(LIVE_ENV)) {
+    assertEquals(round1[key], value, key);
+  }
+  // 每案每臂每次一筆，id 帶疊出來的臂名。
+  const runs = planRuns(
+    [{ id: "c1", source: "targeted", messages: [] }],
+    ["awkward_fix", "awkward_fix+ask_budget"],
+    1,
+  );
+  assertEquals(runs.map((r) => r.id), [
+    "c1__awkward_fix__1",
+    "c1__awkward_fix+ask_budget__1",
+  ]);
+});
+
+Deno.test("有問她的卡：任何一則有問號、句尾是嗎／呢，或有正反問都算；沒有問句的不算", () => {
+  const asks = [
+    ["你朋友是臨時去不了嗎？"],
+    ["是臨時不能去嗎"],
+    ["你呢😂"],
+    ["那你呢～"],
+    ["你做出來的味道怎麼樣？", "我也想試試"],
+    ["週末要不要一起去"],
+    ["有沒有搶到幾支"],
+    ["好啊", "你那邊還好嗎 我有點擔心"],
+  ];
+  const plain = [
+    ["被看穿了哈哈 爺爺本人上線"],
+    ["機場睡一晚也太猛了吧"],
+    ["怎麼這麼好笑"],
+    ["哪有 我很認真"],
+    ["辛苦了", "今天先休息吧"],
+    ["我什麼都吃"],
+  ];
+  for (const card of asks) assertEquals(asksHer(card), true, card.join("／"));
+  for (const card of plain) assertEquals(asksHer(card), false, card.join("／"));
+  // 「問句結尾」只看最後一則的問號，這兩張它都漏掉。
+  const m = groupMetrics([asks[1], asks[4], plain[0]]);
+  assertEquals(m.endsWithQuestion, 0);
+  assertEquals(m.asksHer, 2);
+});
+
+Deno.test("字數比：卡片字數除以她最新這一輪的字數；她這一輪沒有字（最後一輪是他的）就不算", () => {
+  const messages = [
+    { isFromMe: true, content: "到家了嗎" },
+    { isFromMe: false, content: "到了" },
+    { isFromMe: true, content: "那就好" },
+    { isFromMe: false, content: "今天謝謝你" },
+    { isFromMe: false, content: "下次換我請" },
+  ];
+  assertEquals(herLatestChars(messages), 10);
+  assertEquals(herLatestChars(messages.slice(0, 3)), 0);
+  assertEquals(herLatestChars([]), 0);
+  const cards = [["不客氣"], ["好啊", "那我要點兩份甜點"]];
+  assertEquals(groupMetrics(cards, 10).lengthRatios, [0.3, 1]);
+  assertEquals(groupMetrics(cards).lengthRatios, []);
+  assertEquals(groupMetrics(cards, 0).lengthRatios, []);
+});
+
+Deno.test("百分位：最近名次法", () => {
+  assertEquals(percentile([], 0.9), null);
+  assertEquals(percentile([5], 0.9), 5);
+  assertEquals(percentile([4, 1, 3, 2, 5, 6, 7, 8, 9, 10], 0.9), 9);
+  assertEquals(percentile([1, 2, 3, 4], 0.5), 2);
+  assertEquals(percentile([1, 2, 3], 1), 3);
+});
+
+type Records = Parameters<typeof summarize>[0];
+
+function fakeRecord(
+  arm: string,
+  n: number,
+  extra: Record<string, unknown>,
+): Records[number] {
+  const cards = [
+    {
+      slot: 1,
+      task: "接住",
+      messages: ["是臨時不能去嗎"],
+      hasInventedDetail: false,
+    },
+    {
+      slot: 2,
+      task: "接住",
+      messages: ["那也太可惜了"],
+      hasInventedDetail: false,
+    },
+  ];
+  const judged = [1, 2].map((card) => ({
+    card,
+    onTarget: true,
+    inventsHim: false,
+    invitesOrPromises: false,
+  }));
+  const once = { distinct: 2, same: { "1-2": false }, cards: judged };
+  return {
+    id: `c${n}__${arm}__1`,
+    caseId: `c${n}`,
+    source: "targeted",
+    arm,
+    repeat: 1,
+    status: 200,
+    errorCode: null,
+    decision: "send",
+    light: "green",
+    herMove: null,
+    cards,
+    specs: [{ task: "接住" }, { task: "接住", direction: "停在這" }],
+    removed: 0,
+    removedDetail: [],
+    judge: {
+      distinct: 2,
+      agreement: 1,
+      onTarget: 2,
+      inventsHim: 0,
+      invitesOrPromises: 0,
+      runs: [once, once],
+    },
+    judgeRaw: null,
+    providerCalls: [],
+    ...extra,
+  } as unknown as Records[number];
+}
+
+Deno.test("總表：多「有問她」「字數比」兩欄與寫卡的等待與用量；舊紀錄（沒有新欄位）照樣算得出來、不出那一節", () => {
+  const write = (outputTokens: number, stopReason: string) => ({
+    stage: "write",
+    model: "claude-sonnet-5-5",
+    status: 200,
+    reservationUsd: 0,
+    actualUsd: 0.01,
+    usage: { inputTokens: 1, outputTokens },
+    stopReason,
+  });
+  const fresh = [900, 1100, 5000].map((tokens, i) =>
+    fakeRecord("low", i + 1, {
+      metrics: groupMetrics([["是臨時不能去嗎"], ["那也太可惜了"]], 14),
+      herChars: 14,
+      firstCardMs: [4000, 5000, 12000][i],
+      providerCalls: [write(tokens, i === 2 ? "max_tokens" : "end_turn")],
+    })
+  );
+  const text = summarize(fresh, [], 0.03, 9);
+  const row = text.split("\n").find((l) => l.startsWith("| low | 3 |"))!;
+  // 6 張卡有 3 張問她；每張 7、6 個字除以 14。
+  assert(row.endsWith("| 50% | 0.46 |"), row);
+  assert(text.includes("## 寫卡的等待與用量"));
+  assert(
+    text.includes("| low | 3 | 5.0 | 12.0 | 1100 | 5000 | 1 |"),
+    text,
+  );
+  assert(text.includes("「平均不同回法」只當參考"));
+
+  // 舊紀錄：指標沒有 asksHer、lengthRatios，也沒有 firstCardMs、stopReason。
+  const { asksHer: _a, lengthRatios: _l, ...oldMetrics } = groupMetrics(
+    [["是臨時不能去嗎"], ["那也太可惜了"]],
+  );
+  const old = [fakeRecord("baseline", 1, { metrics: oldMetrics })];
+  const oldText = summarize(old, [], 0, 0);
+  const oldRow = oldText.split("\n").find((l) =>
+    l.startsWith("| baseline | 1 |")
+  )!;
+  assert(oldRow.endsWith("| 50% | — |"), oldRow);
+  assertEquals(oldText.includes("## 寫卡的等待與用量"), false);
 });
