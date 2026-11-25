@@ -4,7 +4,10 @@
 // 對象記憶（開關開才有）另一個 ModelCallBudget，只打一次、不換模型。
 // 兩段式實驗的說明步驟（開關 ANALYZE_GUIDE_V3_TWO_STAGE 開才有）：同一個模型、同一條備援鏈，
 // 自己一個 ModelCallBudget（stage explain，最多 3 次），ai_logs 另記 request_type。
-import { SONNET_5_5_MODEL } from "../../_shared/model_request_params.ts";
+import {
+  type Sonnet55Effort,
+  SONNET_5_5_MODEL,
+} from "../../_shared/model_request_params.ts";
 import { callClaudeWithFallback, extractClaudeText } from "../fallback.ts";
 import {
   attemptReporter,
@@ -26,6 +29,14 @@ export const GUIDE_V3_MODEL = SONNET_5_5_MODEL;
 /// 可見輸出預算（5.5 另加思考餘裕，見 maxTokensFor）；跟原型一樣。
 export const GUIDE_V3_READ_MAX_TOKENS = 1500;
 export const GUIDE_V3_WRITE_MAX_TOKENS = 2500;
+/// 寫卡提高思考量（開關 ANALYZE_GUIDE_V3_WRITER_EFFORT；Bruce 2026-11-24 修改規格第 2 版第 5 節）：只有寫卡這一步從共用的 low
+/// 調到 medium（這次只試 medium），讀局面、說明、對象記憶與其他功能照舊。寫卡提示詞最後的快檢要模型寫完回頭看，思考量低時做到
+/// 多少不知道；還沒量過，盲選也還沒比過，所以放在開關後面。
+export const GUIDE_V3_WRITE_RAISED_EFFORT: Sonnet55Effort = "medium";
+/// 思考和卡片共用同一個 max_tokens，思考變多、上限沒調，卡片可能被切斷：第一張卡送出之前被切斷是整次失敗、不扣額度；送出之後才
+/// 被切斷，已送出的卡留著、照原本規則扣額度，結果標 partial（stream_flow.ts send；兩條路徑都在 phase2_flags_handler_test.ts）。
+/// 先給共用餘裕的兩倍；這是還沒量過的暫定值，真跑量到實際用量之後再定（規格第 5 節做法 3）。上限只是天花板，沒用到的不算錢。
+export const GUIDE_V3_WRITE_RAISED_THINKING_HEADROOM_TOKENS = 8000;
 const READ_ATTEMPT_TIMEOUT_MS = 30_000;
 
 /// 對象記憶用 Haiku 5.5：每個候選都要對到她的原句才留，模型弱只會少記、不會記錯。
@@ -55,6 +66,9 @@ export function createGuideV3ModelCalls(args: {
   readonly memoryModel?: string;
   /// 開關 ANALYZE_GUIDE_V3_TWO_STAGE 允許時才給 callExplain；沒給就不會多打這一次。
   readonly explain?: boolean;
+  /// 開關 ANALYZE_GUIDE_V3_WRITER_EFFORT 允許時：寫卡那一次用 GUIDE_V3_WRITE_RAISED_EFFORT 與較大的思考餘裕（只有主模型
+  /// Sonnet 5.5 吃這兩個值，備援換到別的模型時照各自的預設）。沒給或 false：寫卡的請求一個欄位都不變。
+  readonly writeEffortRaised?: boolean;
 }): Pick<
   GuideV3StreamDeps,
   "callRead" | "callWrite" | "callExtract" | "callExplain"
@@ -178,6 +192,13 @@ export function createGuideV3ModelCalls(args: {
           max_tokens: GUIDE_V3_WRITE_MAX_TOKENS,
           system: req.system,
           messages: [{ role: "user", content: req.user }],
+          ...(args.writeEffortRaised
+            ? {
+              effort: GUIDE_V3_WRITE_RAISED_EFFORT,
+              thinkingHeadroomTokens:
+                GUIDE_V3_WRITE_RAISED_THINKING_HEADROOM_TOKENS,
+            }
+            : {}),
         },
         args.apiKey,
         {

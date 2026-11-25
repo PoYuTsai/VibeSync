@@ -2,12 +2,16 @@ import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
 import { runGuideV3StreamThroughHandler } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import {
   armEnv,
+  armFlags,
   ARMS,
+  asksHer,
   CALIBRATION,
+  callWasSent,
   combineJudges,
   CORPUS_IDS,
   dryRunSelection,
   groupMetrics,
+  herLatestChars,
   judgeRequestBody,
   judgeUserPrompt,
   LIVE_ENV,
@@ -15,7 +19,10 @@ import {
   median,
   parseJudge,
   parseOptions,
+  percentile,
   planRuns,
+  summarize,
+  writeUsageTap,
 } from "./run.ts";
 import {
   balancedFlips,
@@ -326,4 +333,690 @@ Deno.test("盲選來源：tag:臂 只取那一臂的第 1 次", () => {
   assertEquals(firstRun(records, "x", "directions"), records[1]);
   assertEquals(firstRun(records, "x"), records[1]);
   assertEquals(firstRun(records, "y", "baseline"), undefined);
+});
+
+// ── 修改規格第 2 版（Bruce 2026-11-24）：疊臂、兩個新指標、寫卡的等待與用量 ──────────
+
+const PHASE2_FLAGS = [
+  "ANALYZE_GUIDE_V3_ASK_BUDGET",
+  "ANALYZE_GUIDE_V3_NO_AUTO_SEED",
+  "ANALYZE_GUIDE_V3_WRITER_TIDY",
+  "ANALYZE_GUIDE_V3_WRITER_SCOPED",
+  "ANALYZE_GUIDE_V3_WRITER_EFFORT",
+];
+
+Deno.test("疊臂：用「+」把幾個臂的開關取聯集；不認得的、疊兩次的、空的都拒絕", () => {
+  assertEquals(armFlags("baseline"), {});
+  assertEquals(armFlags("awkward_fix"), ARMS.awkward_fix);
+  assertEquals(armFlags("awkward_fix+ask_budget"), {
+    ANALYZE_GUIDE_V3_DIRECTIONS: "on",
+    ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
+    ANALYZE_GUIDE_V3_ASK_BUDGET: "on",
+  });
+  const all =
+    "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort";
+  assertEquals(
+    Object.keys(armFlags(all)).sort(),
+    [
+      "ANALYZE_GUIDE_V3_AWKWARD_FIX",
+      "ANALYZE_GUIDE_V3_DIRECTIONS",
+      ...PHASE2_FLAGS,
+    ].sort(),
+  );
+  for (
+    const bad of [
+      "nope",
+      "awkward_fix+nope",
+      "awkward_fix+awkward_fix",
+      "awkward_fix+",
+      "+ask_budget",
+      "",
+      "constructor",
+    ]
+  ) assertThrows(() => armFlags(bad), Error, "不認得的臂", bad);
+  assertEquals(
+    parseOptions(["--tag=x", `--arms=awkward_fix,${all}`]).arms,
+    ["awkward_fix", all],
+  );
+  assertThrows(() => parseOptions(["--tag=x", "--arms=awkward_fix+nope"]));
+  // 刀 4 要寫卡除雷也生效才有作用（guide_v3/stream_flow.ts）：沒一起疊的話那一臂送出去的跟沒疊一字不差，跑之前就拒絕。
+  for (
+    const bad of [
+      "no_auto_seed",
+      "awkward_fix+no_auto_seed",
+      "awkward_fix+ask_budget+no_auto_seed+writer_scoped",
+    ]
+  ) {
+    assertThrows(
+      () => parseOptions(["--tag=x", `--arms=awkward_fix,${bad}`]),
+      Error,
+      "writer_tidy",
+      bad,
+    );
+  }
+  // 要單獨看刀 4：兩臂都疊寫卡除雷，其中一臂再疊 no_auto_seed。
+  assertEquals(
+    parseOptions([
+      "--tag=x",
+      "--arms=awkward_fix+writer_tidy,awkward_fix+writer_tidy+no_auto_seed",
+    ]).arms,
+    ["awkward_fix+writer_tidy", "awkward_fix+writer_tidy+no_auto_seed"],
+  );
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--arms=awkward_fix,awkward_fix+ask_budget"]),
+    ),
+    "--arms=awkward_fix,awkward_fix+ask_budget --repeat=3",
+  );
+});
+
+Deno.test("這一版五個開關各自一臂、只帶自己那一個；疊出來的臂只開疊進來的，其他一律清掉，key 跟每一臂都一樣", () => {
+  const single: Record<string, string> = {
+    ask_budget: PHASE2_FLAGS[0],
+    no_auto_seed: PHASE2_FLAGS[1],
+    writer_tidy: PHASE2_FLAGS[2],
+    writer_scoped: PHASE2_FLAGS[3],
+    writer_effort: PHASE2_FLAGS[4],
+  };
+  for (const [arm, flag] of Object.entries(single)) {
+    assertEquals(ARMS[arm], { [flag]: "on" }, arm);
+  }
+  // 原本的四臂一個新開關都不開（而且明確清掉，不會沿用外面的環境）。
+  for (
+    const arm of ["baseline", "directions", "directions_note", "awkward_fix"]
+  ) {
+    for (const flag of PHASE2_FLAGS) {
+      assert(flag in armEnv(arm), `${arm}/${flag}`);
+      assertEquals(armEnv(arm)[flag], undefined, `${arm}/${flag}`);
+    }
+  }
+  const round1 = armEnv("awkward_fix+ask_budget");
+  assertEquals(
+    PHASE2_FLAGS.map((flag) => round1[flag]),
+    ["on", undefined, undefined, undefined, undefined],
+  );
+  assertEquals(round1.ANALYZE_GUIDE_V3_AWKWARD_FIX, "on");
+  assertEquals(round1.ANALYZE_GUIDE_V3_DIRECTIONS, "on");
+  assertEquals(round1.ANALYZE_GUIDE_V3_DIRECTIONS_NOTE, undefined);
+  assertEquals(
+    Object.keys(round1).sort(),
+    Object.keys(armEnv("baseline")).sort(),
+  );
+  for (const [key, value] of Object.entries(LIVE_ENV)) {
+    assertEquals(round1[key], value, key);
+  }
+  // 每案每臂每次一筆，id 帶疊出來的臂名。
+  const runs = planRuns(
+    [{ id: "c1", source: "targeted", messages: [] }],
+    ["awkward_fix", "awkward_fix+ask_budget"],
+    1,
+  );
+  assertEquals(runs.map((r) => r.id), [
+    "c1__awkward_fix__1",
+    "c1__awkward_fix+ask_budget__1",
+  ]);
+});
+
+Deno.test("有問她的卡：問號、句尾的嗎、你呢／對吧、正反問都算；反問式的感嘆、講一件事的正反問、句尾不是問句的呢不算", () => {
+  // 卡片取自 PR #121 兩張盲選表（合成對話出的卡），人工逐張數過有沒有問她。
+  const asks = [
+    ["有興趣 超有", "你朋友怎麼剛好有兩張票 是臨時不能去嗎"],
+    ["有啊 超有興趣", "你朋友怎麼會把票讓出來 是臨時有事嗎？"],
+    ["那就好 撐過去就可以鬆一口氣了", "後面有比較輕鬆一點嗎"],
+    ["機場睡一晚也太猛了吧", "是航班延誤還是故意的？"],
+    ["你做出來的味道怎麼樣？", "我也想試試"],
+    ["週末要不要一起去"],
+    ["有沒有搶到幾支"],
+    ["好啊", "你那邊還好嗎 我有點擔心"],
+    ["你呢😂"],
+    ["那你呢～"],
+    ["醃一晚真的差很多對吧"],
+    ["真的嗎哈哈"],
+  ];
+  const plain = [
+    ["被看穿了哈哈 爺爺本人上線"],
+    ["機場睡一晚也太猛了吧"],
+    ["辛苦了", "今天先休息吧"],
+    // 反問式的感嘆：不是在等她回答。
+    ["發燒還要進公司報告也太狠", "這根本是燒著上班 主管是不是把你當不用充電的"],
+    ["這種時候不是應該放人回家睡覺嗎 主管根本沒在看人狀態"],
+    ["那我下一句是不是要說 年輕人要早睡早起身體好", "晚點還會問你吃飽沒"],
+    // 正反問前面是看看、懷疑、不知道、不管：在講一件事。
+    ["我是來看看這裡能不能遇到聊得來的人 目前看起來運氣不錯"],
+    ["不管有沒有下雨我都會去"],
+    ["我也不知道會不會太晚"],
+    // 句尾的呢不是問句。
+    ["我才不要呢"],
+    ["還早呢 慢慢來"],
+    // 疑問詞出現在不是問句的話裡。
+    ["怎麼這麼好笑"],
+    ["哪有 我很認真"],
+    ["我什麼都吃"],
+  ];
+  for (const card of asks) assertEquals(asksHer(card), true, card.join("／"));
+  for (const card of plain) assertEquals(asksHer(card), false, card.join("／"));
+  // 已知抓不到的（人工算有問）：沒打問號、只靠疑問詞的問句，和沒打問號的「還是」選擇問句。
+  const missed = [
+    ["哇 那我賺到了", "平常不太聊的話 你都怎麼跟網友聊啊"],
+    ["週末我也可以去 你想星期六還是日"],
+    ["在哪"],
+  ];
+  for (const card of missed) {
+    assertEquals(asksHer(card), false, card.join("／"));
+  }
+  // 「問句結尾」只看最後一則的問號，這兩張它都漏掉。
+  const m = groupMetrics([asks[0], asks[4], plain[0]]);
+  assertEquals(m.endsWithQuestion, 0);
+  assertEquals(m.asksHer, 2);
+});
+
+Deno.test("字數比：卡片字數除以她最新這一輪的字數；她這一輪沒有字（最後一輪是他的）就不算", () => {
+  const messages = [
+    { isFromMe: true, content: "到家了嗎" },
+    { isFromMe: false, content: "到了" },
+    { isFromMe: true, content: "那就好" },
+    { isFromMe: false, content: "今天謝謝你" },
+    { isFromMe: false, content: "下次換我請" },
+  ];
+  assertEquals(herLatestChars(messages), 10);
+  assertEquals(herLatestChars(messages.slice(0, 3)), 0);
+  assertEquals(herLatestChars([]), 0);
+  const cards = [["不客氣"], ["好啊", "那我要點兩份甜點"]];
+  assertEquals(groupMetrics(cards, 10).lengthRatios, [0.3, 1]);
+  assertEquals(groupMetrics(cards).lengthRatios, []);
+  assertEquals(groupMetrics(cards, 0).lengthRatios, []);
+});
+
+Deno.test("百分位：最近名次法", () => {
+  assertEquals(percentile([], 0.9), null);
+  assertEquals(percentile([5], 0.9), 5);
+  assertEquals(percentile([4, 1, 3, 2, 5, 6, 7, 8, 9, 10], 0.9), 9);
+  assertEquals(percentile([1, 2, 3, 4], 0.5), 2);
+  assertEquals(percentile([1, 2, 3], 1), 3);
+});
+
+type Records = Parameters<typeof summarize>[0];
+
+function fakeRecord(
+  arm: string,
+  n: number,
+  extra: Record<string, unknown>,
+): Records[number] {
+  const cards = [
+    {
+      slot: 1,
+      task: "接住",
+      messages: ["是臨時不能去嗎"],
+      hasInventedDetail: false,
+    },
+    {
+      slot: 2,
+      task: "接住",
+      messages: ["那也太可惜了"],
+      hasInventedDetail: false,
+    },
+  ];
+  const judged = [1, 2].map((card) => ({
+    card,
+    onTarget: true,
+    inventsHim: false,
+    invitesOrPromises: false,
+  }));
+  const once = { distinct: 2, same: { "1-2": false }, cards: judged };
+  return {
+    id: `c${n}__${arm}__1`,
+    caseId: `c${n}`,
+    source: "targeted",
+    arm,
+    repeat: 1,
+    status: 200,
+    errorCode: null,
+    decision: "send",
+    light: "green",
+    herMove: null,
+    cards,
+    specs: [{ task: "接住" }, { task: "接住", direction: "停在這" }],
+    removed: 0,
+    removedDetail: [],
+    judge: {
+      distinct: 2,
+      agreement: 1,
+      onTarget: 2,
+      inventsHim: 0,
+      invitesOrPromises: 0,
+      runs: [once, once],
+    },
+    judgeRaw: null,
+    providerCalls: [],
+    ...extra,
+  } as unknown as Records[number];
+}
+
+/// 一次寫卡的請求：沒特別寫就是送出、寫完、有用量。
+const writeCall = (extra: Record<string, unknown> = {}) => ({
+  stage: "write",
+  model: "claude-sonnet-5-5",
+  status: 200,
+  sent: true,
+  reservationUsd: 0.05,
+  actualUsd: 0.01,
+  usage: { inputTokens: 1, outputTokens: 1000 },
+  stopReason: "end_turn",
+  ...extra,
+});
+/// 輪到寫卡，但被閘門（呼叫上限、預算、備援模型）擋在送出之前。
+const blockedCall = writeCall({
+  status: "BLOCKED",
+  sent: false,
+  reservationUsd: 0,
+  actualUsd: null,
+  usage: null,
+  stopReason: undefined,
+});
+const tokens = (outputTokens: number, stopReason = "end_turn") =>
+  writeCall({ usage: { inputTokens: 1, outputTokens }, stopReason });
+/// 一張卡都沒送出的那一次。
+const NO_CARDS = {
+  cards: [],
+  metrics: null,
+  judge: null,
+  firstCardMs: null,
+};
+
+/// 某一節的表格：標題到下一節之前以「| 臂名 |」開頭的那幾行，拆成欄。
+function tableRows(
+  text: string,
+  title: string,
+): Record<string, Record<string, string>> {
+  const at = text.indexOf(`\n${title}`);
+  if (at === -1) return {};
+  const body = text.slice(at + 1);
+  const next = body.indexOf("\n## ");
+  const lines = (next === -1 ? body : body.slice(0, next)).split("\n").filter((
+    l,
+  ) => l.startsWith("|"));
+  const cells = (l: string) => l.split("|").slice(1, -1).map((c) => c.trim());
+  const [head, , ...rows] = lines.map(cells);
+  return Object.fromEntries(
+    rows.map((row) => [
+      row[0],
+      Object.fromEntries(head.map((name, i) => [name, row[i]])),
+    ]),
+  );
+}
+const WRITE_TITLE = "## 寫卡的等待與用量";
+const CARD_TITLE = "## 各臂的卡片";
+const JUDGE_TITLE = "## 各臂總表";
+
+Deno.test("有沒有真的送出：新紀錄照 sent；舊紀錄（沒有這一欄）有 HTTP 狀態或已經預留費用的才算送出", () => {
+  assertEquals(
+    callWasSent({ sent: true, status: "BLOCKED", reservationUsd: 0 }),
+    true,
+  );
+  assertEquals(
+    callWasSent({ sent: false, status: 200, reservationUsd: 1 }),
+    false,
+  );
+  assertEquals(callWasSent({ status: 200, reservationUsd: 0 }), true);
+  assertEquals(callWasSent({ status: 529, reservationUsd: 0.02 }), true);
+  // 預留之後馬上就送：連線失敗的那一次停在 BLOCKED、但預留額在。
+  assertEquals(callWasSent({ status: "BLOCKED", reservationUsd: 0.02 }), true);
+  assertEquals(callWasSent({ status: "BLOCKED", reservationUsd: 0 }), false);
+});
+
+Deno.test("寫卡的等待與用量：第一張卡的秒數、輸出 token、被上限切斷；沒出卡的另外一欄數得到，它的用量照樣算進輸出 token", () => {
+  const fresh = [900, 1100, 5000].map((n, i) =>
+    fakeRecord("low", i + 1, {
+      firstCardMs: [4000, 5000, 12000][i],
+      providerCalls: [tokens(n, i === 2 ? "max_tokens" : "end_turn")],
+    })
+  );
+  assertEquals(tableRows(summarize(fresh, [], 0.03, 9), WRITE_TITLE).low, {
+    "臂": "low",
+    "送出寫卡": "3",
+    "有出卡": "3",
+    "送出但沒出卡": "0",
+    "沒送出": "0",
+    "第一張卡中位數（秒）": "5.0",
+    "第 90 百分位（秒）": "12.0",
+    "寫卡輸出 token 中位數": "1100",
+    "最大": "5000",
+    "沒有用量": "0",
+    "被上限切斷": "1",
+  });
+  const failed = fakeRecord("low", 4, {
+    ...NO_CARDS,
+    providerCalls: [tokens(10500, "max_tokens")],
+  });
+  assertEquals(
+    tableRows(summarize([...fresh, failed], [], 0.04, 10), WRITE_TITLE).low,
+    {
+      "臂": "low",
+      "送出寫卡": "4",
+      "有出卡": "3",
+      "送出但沒出卡": "1",
+      "沒送出": "0",
+      "第一張卡中位數（秒）": "5.0",
+      "第 90 百分位（秒）": "12.0",
+      "寫卡輸出 token 中位數": "3050",
+      "最大": "10500",
+      "沒有用量": "0",
+      "被上限切斷": "2",
+    },
+  );
+});
+
+Deno.test("寫卡的等待與用量：整批都在第一張卡之前被切斷時，這一節照樣出現（主審第 1 輪 P2）", () => {
+  const all = [1, 2, 3].map((n) =>
+    fakeRecord("medium", n, {
+      ...NO_CARDS,
+      providerCalls: [tokens(10500, "max_tokens")],
+    })
+  );
+  assertEquals(tableRows(summarize(all, [], 0.3, 6), WRITE_TITLE).medium, {
+    "臂": "medium",
+    "送出寫卡": "3",
+    "有出卡": "0",
+    "送出但沒出卡": "3",
+    "沒送出": "0",
+    "第一張卡中位數（秒）": "—",
+    "第 90 百分位（秒）": "—",
+    "寫卡輸出 token 中位數": "10500",
+    "最大": "10500",
+    "沒有用量": "0",
+    "被上限切斷": "3",
+  });
+});
+
+Deno.test("寫卡的等待與用量：讀完局面才用完呼叫上限、寫卡沒送出的那一次算「沒送出」，不算寫卡失敗（主審第 1 輪 P2）", () => {
+  const rows = tableRows(
+    summarize(
+      [
+        fakeRecord("low", 1, {
+          firstCardMs: 4000,
+          providerCalls: [tokens(900)],
+        }),
+        fakeRecord("low", 2, { ...NO_CARDS, providerCalls: [blockedCall] }),
+        // 先送出、過載失敗，備援模型再被閘門擋下：這一次有送出。
+        fakeRecord("low", 3, {
+          ...NO_CARDS,
+          providerCalls: [
+            writeCall({ status: 529, usage: null, stopReason: undefined }),
+            blockedCall,
+          ],
+        }),
+        // 讀局面就沒過、或整批停了沒跑到：沒有寫卡請求，三欄都不算。
+        fakeRecord("low", 4, { ...NO_CARDS, providerCalls: [] }),
+        // 另一臂整臂都沒送出：照樣列出來，看得到它沒有資料。
+        fakeRecord("high", 1, { ...NO_CARDS, providerCalls: [blockedCall] }),
+      ],
+      [],
+      0,
+      0,
+    ),
+    WRITE_TITLE,
+  );
+  const pick = (arm: string) =>
+    ["送出寫卡", "有出卡", "送出但沒出卡", "沒送出", "沒有用量", "被上限切斷"]
+      .map((name) => rows[arm][name]);
+  assertEquals(pick("low"), ["2", "1", "1", "1", "1", "0"]);
+  assertEquals(pick("high"), ["0", "0", "0", "1", "0", "—"]);
+});
+
+Deno.test("寫卡的等待與用量：送出卻沒有用量的（連線失敗、串流中斷）另外一欄，不混進 token；出了卡但沒有秒數的照樣算有出卡", () => {
+  const row = tableRows(
+    summarize(
+      [
+        fakeRecord("low", 1, {
+          firstCardMs: 4000,
+          providerCalls: [tokens(900)],
+        }),
+        // 送出之後連線失敗：狀態停在 BLOCKED，但真的送了。
+        fakeRecord("low", 2, {
+          ...NO_CARDS,
+          providerCalls: [
+            writeCall({
+              status: "BLOCKED",
+              usage: null,
+              stopReason: undefined,
+            }),
+          ],
+        }),
+        // 出了卡，後面才出錯、沒有最後結果：沒有秒數，但卡真的送出了。
+        fakeRecord("low", 3, {
+          firstCardMs: null,
+          providerCalls: [writeCall({ usage: null, stopReason: undefined })],
+        }),
+      ],
+      [],
+      0,
+      0,
+    ),
+    WRITE_TITLE,
+  ).low;
+  assertEquals(row["送出寫卡"], "3");
+  assertEquals(row["有出卡"], "2");
+  assertEquals(row["送出但沒出卡"], "1");
+  assertEquals(row["第一張卡中位數（秒）"], "4.0（1 次有秒數）");
+  assertEquals(row["寫卡輸出 token 中位數"], "900");
+  assertEquals(row["沒有用量"], "2");
+  assertEquals(row["被上限切斷"], "0");
+});
+
+Deno.test("寫卡的等待與用量：舊紀錄（沒有送出、秒數、stop_reason 這三欄）照樣算得出來，沒紀錄的顯示 —；完全沒有寫卡請求就不出這一節", () => {
+  const { sent: _s, stopReason: _r, ...oldCall } = writeCall();
+  const old = fakeRecord("baseline", 1, { providerCalls: [oldCall] });
+  assertEquals(
+    tableRows(summarize([old], [], 0, 0), WRITE_TITLE).baseline,
+    {
+      "臂": "baseline",
+      "送出寫卡": "1",
+      "有出卡": "1",
+      "送出但沒出卡": "0",
+      "沒送出": "0",
+      "第一張卡中位數（秒）": "—",
+      "第 90 百分位（秒）": "—",
+      "寫卡輸出 token 中位數": "1000",
+      "最大": "1000",
+      "沒有用量": "0",
+      "被上限切斷": "—",
+    },
+  );
+  for (
+    const providerCalls of [[], undefined, [{ ...oldCall, stage: "read" }]]
+  ) {
+    const none = fakeRecord("baseline", 1, { providerCalls });
+    assertEquals(
+      summarize([none], [], 0, 0).includes(WRITE_TITLE),
+      false,
+      JSON.stringify(providerCalls),
+    );
+  }
+});
+
+Deno.test("各臂的卡片：「有問她」「字數比」與其他卡片本身的數字只看實際送出的卡，跟評審有沒有成功無關（主審第 1 輪 P2）", () => {
+  const card = (slot: number, messages: string[]) => ({
+    slot,
+    task: "接住",
+    messages,
+    hasInventedDetail: false,
+  });
+  /// 三張都在問她、每張 7 個字；她這一輪 14 個字。
+  const asking = {
+    herChars: 14,
+    cards: [1, 2, 3].map((n) => card(n, ["是臨時不能去嗎"])),
+  };
+  /// 兩張都沒問她。
+  const plain = {
+    herChars: 14,
+    cards: [1, 2].map((n) => card(n, ["那也太可惜了", "下次再說"])),
+  };
+  const judged = (extra: Record<string, unknown>) => {
+    const cards = extra.cards as { messages: string[] }[];
+    return {
+      metrics: groupMetrics(cards.map((c) => c.messages), 14),
+      firstCardMs: 4000,
+      ...extra,
+    };
+  };
+  const run = (arm: string, askingJudge: Record<string, unknown>) => [
+    fakeRecord(arm, 1, { ...judged(asking), ...askingJudge }),
+    fakeRecord(arm, 2, judged(plain)),
+  ];
+  const text = summarize(
+    [
+      ...run("a", {}),
+      // 同一題在另一臂評審回了無效格式。
+      ...run("b", { judge: null }),
+    ],
+    [],
+    0,
+    0,
+  );
+  const cards = tableRows(text, CARD_TITLE);
+  const same = {
+    "有出卡的次數": "2",
+    "題數": "2",
+    "張數": "5",
+    "平均張數": "2.50",
+    "被拿掉": "0",
+    "記下了": "0",
+    "一則卡": "60%",
+    "兩則卡": "40%",
+    "問句結尾": "0%",
+    "平均字數": "8.2",
+    "有問她": "60%",
+    "字數比（中位數）": "0.50",
+  };
+  assertEquals(cards.a, { "臂": "a", ...same });
+  assertEquals(cards.b, { "臂": "b", ...same });
+  // 要評審的那張表照舊只算評審有效的組，也不再列卡片本身的數字。
+  const judgeTable = tableRows(text, JUDGE_TITLE);
+  assertEquals(judgeTable.a["組數"], "2");
+  assertEquals(judgeTable.b["組數"], "1");
+  for (const name of ["有問她", "字數比（中位數）", "一則卡", "平均字數"]) {
+    assertEquals(name in judgeTable.a, false, name);
+  }
+  assert(text.includes("「平均不同回法」只當參考"));
+  assert(text.includes("「有問她」是程式判的"));
+});
+
+Deno.test("各臂的卡片：只出一張的（婉拒收尾）也算；沒出卡的不算；被拿掉的張數照加；舊紀錄（沒有她的字數）字數比顯示 —，其他照卡片全文重算", () => {
+  const one = fakeRecord("a", 1, {
+    cards: [{
+      slot: 1,
+      task: "收",
+      messages: ["好 那你先忙"],
+      hasInventedDetail: false,
+    }],
+    metrics: null,
+    judge: null,
+    removed: 1,
+  });
+  const none = fakeRecord("a", 2, { ...NO_CARDS, removed: 2 });
+  const again = fakeRecord("a", 1, { repeat: 2, metrics: null, judge: null });
+  const row = tableRows(summarize([one, none, again], [], 0, 0), CARD_TITLE).a;
+  assertEquals(
+    ["有出卡的次數", "題數", "張數", "被拿掉", "有問她", "字數比（中位數）"]
+      .map((name) => row[name]),
+    ["2", "1", "3", "3", "33%", "—"],
+  );
+  // 一臂都沒出卡：列出來、比例是 —，不會除以零。
+  const empty = tableRows(
+    summarize([fakeRecord("b", 1, NO_CARDS)], [], 0, 0),
+    CARD_TITLE,
+  ).b;
+  assertEquals(empty["有出卡的次數"], "0");
+  assertEquals(empty["有問她"], "—");
+  assertEquals(empty["平均張數"], "—");
+  assertEquals(empty["平均字數"], "—");
+});
+
+const sse = (events: Record<string, unknown>[]) =>
+  events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+const WRITE_EVENTS = (stopReason: string, outputTokens: number) =>
+  sse([
+    {
+      type: "message_start",
+      message: {
+        usage: {
+          input_tokens: 3200,
+          output_tokens: 1,
+          cache_read_input_tokens: 2900,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    },
+    {
+      type: "content_block_delta",
+      delta: { type: "text_delta", text: '{"card": 1' },
+    },
+    {
+      type: "message_delta",
+      delta: { stop_reason: stopReason },
+      usage: { output_tokens: outputTokens },
+    },
+    { type: "message_stop" },
+  ]);
+
+function tapped(chunks: string[]) {
+  const settled: [Record<string, number> | null, string | null][] = [];
+  const encoder = new TextEncoder();
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  const stream = source.pipeThrough(
+    writeUsageTap((usage, stopReason) => settled.push([usage, stopReason])),
+  );
+  return { settled, reader: stream.getReader() };
+}
+
+Deno.test("寫卡串流的旁聽：讀完整條串流結算一次，用量與 stop_reason 都有；位元組原樣往下傳", async () => {
+  const chunks = WRITE_EVENTS("end_turn", 640);
+  const { settled, reader } = tapped(chunks);
+  let passed = "";
+  const decoder = new TextDecoder();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    passed += decoder.decode(value, { stream: true });
+  }
+  assertEquals(passed, chunks.join(""));
+  assertEquals(settled, [[{
+    inputTokens: 3200,
+    outputTokens: 640,
+    cacheReadInputTokens: 2900,
+    cacheCreationInputTokens: 0,
+  }, "end_turn"]]);
+});
+
+Deno.test("寫卡串流的旁聽：被上限切斷、下游讀到 stop_reason 就取消串流時，用量照樣結算一次（不等讀完）", async () => {
+  const { settled, reader } = tapped(WRITE_EVENTS("max_tokens", 10500));
+  // 下游（handler 的 SSE 解析）讀到 message_delta 的 max_tokens 就丟錯、取消串流，不會讀到最後。
+  for (let i = 0; i < 3; i++) await reader.read();
+  assertEquals(settled.length, 1);
+  await reader.cancel();
+  assertEquals(settled, [[{
+    inputTokens: 3200,
+    outputTokens: 10500,
+    cacheReadInputTokens: 2900,
+    cacheCreationInputTokens: 0,
+  }, "max_tokens"]]);
+});
+
+Deno.test("寫卡串流的旁聽：事件被切在兩個區塊中間也讀得到；整條串流都沒有用量時結算成 null（呼叫端照舊整批停）", async () => {
+  const whole = WRITE_EVENTS("end_turn", 77).join("");
+  const cut = Math.floor(whole.length * 0.7);
+  const split = tapped([whole.slice(0, cut), whole.slice(cut)]);
+  while (!(await split.reader.read()).done) { /* 讀完 */ }
+  assertEquals(split.settled.length, 1);
+  assertEquals(split.settled[0][0]?.outputTokens, 77);
+  assertEquals(split.settled[0][1], "end_turn");
+
+  const empty = tapped(sse([{ type: "ping" }]));
+  while (!(await empty.reader.read()).done) { /* 讀完 */ }
+  assertEquals(empty.settled, [[null, null]]);
 });

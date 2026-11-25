@@ -17,6 +17,7 @@ import {
 import {
   maxTokensFor,
   modelRequestParams,
+  type Sonnet55Effort,
 } from "../_shared/model_request_params.ts";
 
 type ClaudeMessageContent =
@@ -33,6 +34,10 @@ export interface ClaudeStreamingRequest {
   system: string;
   messages: Array<{ role: string; content: ClaudeMessageContent }>;
   thinking?: { type: "disabled" };
+  /// 只對 Sonnet 5.5 有作用：這一次呼叫的 effort；沒給照共用設定（low）。備援換到別的模型時不沿用。
+  effort?: Sonnet55Effort;
+  /// 只對 Sonnet 5.5 有作用：思考吃掉的 max_tokens 餘裕；沒給照共用設定（4000）。備援換到別的模型時不沿用。
+  thinkingHeadroomTokens?: number;
 }
 
 export interface ClaudeStreamingOptions {
@@ -489,8 +494,14 @@ export async function callClaudeStreaming(
     // fallback chain; every model gets its own default (Sonnet 5 disabled,
     // 5.5 adaptive＋effort low with max_tokens headroom, 4.6／Haiku native) so
     // hidden thinking never eats the endpoint's fixed visible-output budget.
+    // The same holds for a caller-chosen effort and its thinking headroom:
+    // they apply to the primary model only (and only Sonnet 5.5 reads them).
+    const isPrimary = currentModel === originalModel;
     const modelParams = modelRequestParams(currentModel, {
-      thinking: currentModel === originalModel ? request.thinking : undefined,
+      thinking: isPrimary ? request.thinking : undefined,
+      ...(isPrimary && request.effort !== undefined
+        ? { effort: request.effort }
+        : {}),
     });
 
     let response: Response;
@@ -505,7 +516,13 @@ export async function callClaudeStreaming(
         },
         body: JSON.stringify({
           model: currentModel,
-          max_tokens: maxTokensFor(currentModel, request.max_tokens),
+          max_tokens: isPrimary && request.thinkingHeadroomTokens !== undefined
+            ? maxTokensFor(
+              currentModel,
+              request.max_tokens,
+              request.thinkingHeadroomTokens,
+            )
+            : maxTokensFor(currentModel, request.max_tokens),
           system: buildCachedSystemPrompt(request.system),
           messages: request.messages,
           stream: true,

@@ -140,6 +140,72 @@ export function shouldUseGuideV3AwkwardFix(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 問句額度（Bruce 2026-11-24 修改規格第 2 版刀 1，docs/plans/2026-11-24-reply-card-phase2-spec.md；11/22、11/23 兩張盲選表上
+/// 四個版本 151 張卡，卡片裡有問她的 37 張有 20 張尷尬、沒問的 114 張 27 張）：開關 ANALYZE_GUIDE_V3_ASK_BUDGET，off／test／on，
+/// 只在兩段式開時有作用（入口把關）。開了之後只有約她（不是種子）的卡，和走向是「問下去」「接另一則」的卡可以問一句（去尷尬
+/// 沒開時，共鳴的「讓她繼續說」本來就是設計來問一句的走向，照留；線上去尷尬開著，不排它），其他卡的
+/// 規格都是「不問問題」；走向也開時，她回得冷（黃燈，或標到 B05、B07）不排「問下去」（見 rules.ts arrangeCards、
+/// card_directions.ts）。讀局面、寫卡的系統提示詞與說明步驟都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3AskBudget(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 聊開了不自動排種子（Bruce 2026-11-24 修改規格第 2 版刀 4；他 2026-11-13 在第二版就同意過「聊開了就自動排一張種子卡可以
+/// 拿掉，只有她給了機會才出推進的卡」，PR #121 issuecomment-6848998184，會改掉 10/13 定的「聊開了也種」）：開關
+/// ANALYZE_GUIDE_V3_NO_AUTO_SEED，off／test／on，只在兩段式開時有作用（入口把關）。開了之後兩邊各講過兩輪不再排「推進（種子）」，
+/// 那一格照沒有推進的排法是接住；她開窗、自己提見面、含糊或明確答應、取消約會時的推進照舊（rules.ts decidePush）。種子本來
+/// 排第一張（App 掛「AI 推薦」），開了之後第一張是接住。走向也開時，這一組沒有推進，綠燈、回覆意願高的局面會排到「兩個人」
+///（Bruce 2026-11-24「兩個人的畫面稍微變多可以」），它的新寫法在寫卡除雷（ANALYZE_GUIDE_V3_WRITER_TIDY），所以程式規定：
+/// 同一個請求寫卡除雷也生效，這個開關才有作用（stream_flow.ts）；只開這一個、或寫卡除雷沒輪到這個帳號，都跟沒開一樣。
+/// 讀局面、提示詞的字與說明步驟都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3NoAutoSeed(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 寫卡除雷（Bruce 2026-11-24 修改規格第 2 版「字 1–6、9」，docs/plans/2026-11-24-reply-card-phase2-spec.md 第 4 節；其中五處是他
+/// 2026-11-13 回過的改法）：開關 ANALYZE_GUIDE_V3_WRITER_TIDY，off／test／on，只在兩段式開時有作用（入口把關）。只改寫卡看到的字，
+/// 說明書原文不動（two_stage_prompts.ts WRITER_TIDY_*）：一張卡通常一則、接住不硬加反應、「每張卡都要做到」改成「寫卡時留意」、
+/// 「讓她也投入」不是每張都要、兩個人的畫面不憑空造、B44 換新寫法、輕輕誇那一句拿掉例句。另外兩處：讀局面標到 B22、B44 才帶
+/// 「## 稱讚」那一段與短版的誇法（plan.ts）；說明步驟看到的條目寫法跟寫卡一致（B44，去尷尬也開時還有 B04）。卡片與說明各多比
+/// 新句子的外洩哨兵。讀局面與排卡不變。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterTidy(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 只帶這一輪用得到的段落（Bruce 2026-11-24 修改規格第 2 版「字 7、字 8」，docs/plans/2026-11-24-reply-card-phase2-spec.md 第 4 節）：
+/// 開關 ANALYZE_GUIDE_V3_WRITER_SCOPED，off／test／on，只在兩段式開時有作用（入口把關）。寫卡的系統提示詞 A5 原本每一輪都帶
+/// 五種任務的定義與六種球的接法；開了之後這兩段搬到使用者訊息、放在卡片規格前面，只列這一輪排到的任務與讀局面判的那一種球
+///（two_stage_prompts.ts writerScopedA5、writerScopedSection），所以帶張力的手法清單只在有排帶張力的那一輪出現。字照寫卡當下
+/// 看到的那一份，一個都不另外改；系統提示詞只多一句指到使用者訊息。曖昧、他的事怎麼寫、口吻、寫卡時留意照舊在系統提示詞。
+/// 讀局面、排卡與說明步驟都不變。跟寫卡除雷各自獨立。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterScoped(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 寫卡提高思考量（Bruce 2026-11-24 修改規格第 2 版第 5 節，docs/plans/2026-11-24-reply-card-phase2-spec.md）：開關
+/// ANALYZE_GUIDE_V3_WRITER_EFFORT，off／test／on，只在兩段式開時有作用（入口把關）。開了之後只有寫卡那一次呼叫的 effort 從
+/// low 調到 medium、思考餘裕加大（model_calls.ts GUIDE_V3_WRITE_RAISED_*）；讀局面、說明、對象記憶與其他功能的請求不變，備援
+/// 換到 Sonnet 5、4.6 時照各自的預設。提示詞一個字都不變。思考發生在第一張卡之前，所以第一張卡會變慢、每次分析的輸出費用會
+/// 變多：Bruce 訂的過關條件是第一張卡比 low 慢不超過 7 秒（中位數與第 90 百分位），要先真跑量過才進盲選。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterEffort(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// 不記帳不承諾（Bruce 2026-10-22 盲選回覆：交往中她撒嬌或喊累時排「下次約」的卡「不要」，記帳、承諾補償的說法多半就出在那張；
 /// Eric 同日「回了 來處理吧」；見 rules.ts withoutCoupleSeed）：開關 ANALYZE_GUIDE_V3_NO_IOU，跟 ANALYZE_GUIDE_V3 一樣
 /// off／test／on，只在兩段式開著時才有作用（入口把關）。讀局面多一欄 herTired，交往中她撒嬌或喊累時不排推進（種子）；跟甜話短回

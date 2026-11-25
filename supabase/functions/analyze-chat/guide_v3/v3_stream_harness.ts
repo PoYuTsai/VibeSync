@@ -251,8 +251,12 @@ export function fakeReadResponse(tags: Record<string, unknown>): Response {
   );
 }
 
-/// 寫卡的假回覆：Anthropic 的 SSE，一行一張卡。
-export function fakeWriteResponse(lines: readonly string[]): Response {
+/// 寫卡的假回覆：Anthropic 的 SSE，一行一張卡。cut＝寫到一半停下來：寫完 lines 之後再寫 tail（還沒寫完的那一行，沒有換行；
+/// 沒給就沒有），最後的 stop_reason 是 cut.stopReason（例如 max_tokens）。沒給 cut 就是照常寫完。
+export function fakeWriteResponse(
+  lines: readonly string[],
+  cut?: { readonly stopReason: string; readonly tail?: string },
+): Response {
   const encoder = new TextEncoder();
   const events = [
     `data: ${
@@ -264,15 +268,22 @@ export function fakeWriteResponse(lines: readonly string[]): Response {
         },
       })
     }\n\n`,
-    ...lines.map((text) =>
-      `data: ${
-        JSON.stringify({
-          type: "content_block_delta",
-          delta: { type: "text_delta", text: `${text}\n` },
-        })
-      }\n\n`
-    ),
-    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":80}}\n\n',
+    ...[...lines.map((text) => `${text}\n`), ...(cut?.tail ? [cut.tail] : [])]
+      .map((text) =>
+        `data: ${
+          JSON.stringify({
+            type: "content_block_delta",
+            delta: { type: "text_delta", text },
+          })
+        }\n\n`
+      ),
+    `data: ${
+      JSON.stringify({
+        type: "message_delta",
+        delta: { stop_reason: cut?.stopReason ?? "end_turn" },
+        usage: { output_tokens: 80 },
+      })
+    }\n\n`,
   ];
   return new Response(
     new ReadableStream<Uint8Array>({

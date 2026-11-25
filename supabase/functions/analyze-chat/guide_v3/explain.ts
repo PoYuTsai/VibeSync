@@ -12,6 +12,7 @@ import type { CardSpec, HisMethod, PraiseStyle, Task } from "./rules.ts";
 import { cardTaskText } from "./prompts.ts";
 import {
   applyLineEdits,
+  explainEntryWriting,
   HAPPY_SHARE_TASK,
   praiseSection,
   specAnswerParts,
@@ -166,14 +167,23 @@ export function explainUserPrompt(args: {
   readonly praise?: PraiseStyle;
   /// 帶張力改寫法開時：帶張力那一條改用寫卡看到的新寫法（其他任務與做法照說明書原文）。
   readonly tensionStyle?: boolean;
+  /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 字 6、字 9）開時：條目的寫法跟寫卡看到的一致（B44；awkwardFix
+  /// 也給時還有 B04，two_stage_prompts.ts explainEntryWriting），稱讚那一句用拿掉例句的那一份。沒給跟今天一樣。
+  readonly writerTidy?: boolean;
+  /// 去尷尬開著：只在 writerTidy 也給時有作用（B04 用寫卡看到的那一份）。
+  readonly awkwardFix?: boolean;
 }): string {
   const a5 = args.a5 ?? GUIDE_V3_SECTIONS.A5;
   const her = args.herLatest.length > 0
     ? args.herLatest.map((m, i) => `${i + 1}. ${m}`).join("\n")
     : "（沒有）";
+  const writing = explainEntryWriting({
+    ...(args.writerTidy ? { writerTidy: true } : {}),
+    ...(args.awkwardFix ? { awkwardFix: true } : {}),
+  });
   // 條目不帶編號（不讓編號出現在說明裡）。
   const entries = args.entries.length > 0
-    ? args.entries.map((e) => `- ${e.trigger}：${e.writing}`).join("\n")
+    ? args.entries.map((e) => `- ${e.trigger}：${writing(e)}`).join("\n")
     : "（這一輪沒有）";
   const cards = args.cards.map(({ slot, spec, messages }) => {
     const head = [
@@ -203,7 +213,12 @@ export function explainUserPrompt(args: {
       `- 她這一輪在做什麼：${args.tags.herMove}`,
       `- 判讀：${args.tags.readForUser.trim() || "（沒有）"}`,
     ].join("\n"),
-    ...(args.praise ? [praiseSection(args.praise)] : []),
+    ...(args.praise
+      ? [praiseSection(
+        args.praise,
+        args.writerTidy ? { writerTidy: true } : {},
+      )]
+      : []),
     `## 她最新這一輪\n${her}`,
     `## 這一輪的情境做法\n${entries}`,
     `## 寫好的卡（一共 ${args.cards.length} 張）\n\n${cards.join("\n\n")}`,

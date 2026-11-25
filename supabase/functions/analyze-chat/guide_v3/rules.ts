@@ -160,6 +160,9 @@ export function herAskedHimDirectly(
 export function decidePush(
   turns: readonly Turn[],
   tags: ReadTags,
+  /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，Bruce 2026-11-24 刀 4）：最後那條「兩邊各講過兩輪就種子」不算，
+  /// 其他推進照舊。沒給跟今天一樣。
+  options: { readonly noAutoSeed?: boolean } = {},
 ): PushAction | null {
   const matched = matchedSet(tags);
   // B47：只出「堅持換地方」或「這次先不約」；風險標記也照出換地方的推進卡。
@@ -190,6 +193,10 @@ export function decidePush(
   const hisTurns = turns.filter((t) => t.fromMe).length;
   const herTurns = turns.length - hisTurns;
   // 種子不用等綠燈（Bruce 10/13）：黃燈聊開了也種；紅燈上面已經擋掉。
+  // 開關開時不種（Bruce 2026-11-13、2026-11-24）：只有她給了機會才出推進的卡。
+  // 原本種子那一格變成接住；走向開著、排不到不同的走向時會照走向的規則拿掉，比沒開少一張、最少 3 張
+  //（Bruce 2026-11-24 裁決：可以少一張，不硬補）。
+  if (options.noAutoSeed === true) return null;
   if (hisTurns >= 2 && herTurns >= 2) return "種子";
   return null;
 }
@@ -390,6 +397,10 @@ export function arrangeCards(
   twoStage?: TwoStageTags,
   /// 她這一輪有幾顆值得接的球，交給 cardCount；沒給（走向沒開）就用讀局面回的 worthyBallCount。
   worthyCount?: number,
+  /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她（不是種子）的卡留 1 個問句，接住、共鳴、
+  /// 帶張力、收都不問；走向另外替設計來問的那幾種留 1 個（「問下去」「接另一則」，與去尷尬沒開時共鳴的「讓她繼續說」；
+  /// card_directions.ts DIRECTION_QUESTIONS）。沒給跟今天一樣。
+  options: { readonly askBudget?: boolean } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
   if (decision.kind === "close") {
@@ -443,8 +454,11 @@ export function arrangeCards(
       task,
       method: methods[i],
       voice: voices[i],
-      // 每張最多 1 個問句，不分卡種；種子照 v3 不加問號（Bruce 10/14）。
-      questionBudget: isSeed ? 0 : 1,
+      // 每張最多 1 個問句，不分卡種；種子照 v3 不加問號（Bruce 10/14）。問句額度開時只有約她（不是種子）的卡可以問：
+      // 額度印在規格上，寫卡多半會把它用掉，11/22、11/23 盲選被標尷尬的問句大多出在這些「只是被允許問」的卡。
+      questionBudget: options.askBudget === true
+        ? (task === "推進" && !isSeed ? 1 : 0)
+        : (isSeed ? 0 : 1),
       push: task === "推進" ? push : null,
       angle,
       ...(i === warmAt ? { note: "happy_share" as const } : {}),
@@ -483,6 +497,18 @@ export function praiseStyle(
 ): PraiseStyle {
   if (twoStage.establishedCouple || twoStage.herAffection) return "direct";
   return lightShort ? "light_short" : "light";
+}
+
+/// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 修改規格第 2 版字 6）：「## 稱讚」那一段原本每一次分析都帶，
+/// 她沒傳自拍、沒討稱讚時也在寫卡眼前。開了之後讀局面標到這兩條才帶：B22（她傳自拍或照片）、B44（她討他的看法）。
+export const PRAISE_ENTRY_IDS: readonly string[] = ["B22", "B44"];
+
+/// 這一輪要不要帶稱讚那一段（寫卡除雷開時才用這個判斷；短版的誇法跟著同一個條件）。
+export function praiseWanted(
+  tags: Pick<ReadTags, "matchedEntries">,
+): boolean {
+  const matched = matchedSet(tags);
+  return PRAISE_ENTRY_IDS.some((id) => matched.has(id));
 }
 
 /// 輕輕誇的短版每幾次分析用一次（Bruce「偶爾用」；我們的預設）。

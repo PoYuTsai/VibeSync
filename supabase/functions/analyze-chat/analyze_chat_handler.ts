@@ -90,9 +90,11 @@ import {
   shouldExtractGuideV3Memory,
   shouldReadGuideV3Relation,
   shouldUseGuideV3,
+  shouldUseGuideV3AskBudget,
   shouldUseGuideV3AwkwardFix,
   shouldUseGuideV3Directions,
   shouldUseGuideV3DirectionsNote,
+  shouldUseGuideV3NoAutoSeed,
   shouldUseGuideV3NoIou,
   shouldUseGuideV3PhraseTidy,
   shouldUseGuideV3PreviousRound,
@@ -101,6 +103,9 @@ import {
   shouldUseGuideV3TensionStyle,
   shouldUseGuideV3TwoStage,
   shouldUseGuideV3TypingStyle,
+  shouldUseGuideV3WriterEffort,
+  shouldUseGuideV3WriterScoped,
+  shouldUseGuideV3WriterTidy,
   shouldUseGuideV3WriterTrim,
 } from "./guide_v3/routing.ts";
 import { scanSafetyKeywords } from "./guide_v3/safety.ts";
@@ -1952,6 +1957,33 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_AWKWARD_FIX")),
           accountIsTest,
         }),
+        // 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版刀 1）：只在
+        // 兩段式開時有作用；只有約她的卡與走向「問下去」「接另一則」可以問一句，走向也開時她回得冷不排「問下去」。沒開就一字不變。
+        askBudget: twoStage && shouldUseGuideV3AskBudget({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_ASK_BUDGET")),
+          accountIsTest,
+        }),
+        // 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版
+        // 刀 4）：只在兩段式與下面的寫卡除雷都生效時有作用（stream_flow.ts 把關）；兩邊各講過兩輪不再排「推進（種子）」，
+        // 她給了機會的推進照舊。沒開就一字不變。
+        noAutoSeed: twoStage && shouldUseGuideV3NoAutoSeed({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_NO_AUTO_SEED")),
+          accountIsTest,
+        }),
+        // 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版字 1–6、9）：
+        // 只在兩段式開時有作用；寫卡看到的 A5 五行、輸出格式、B44、「兩個人」的接下來換新的，稱讚那一段標到 B22、B44 才帶、
+        // 例句拿掉，說明步驟的條目寫法跟寫卡一致。沒開就一字不變。
+        writerTidy: twoStage && shouldUseGuideV3WriterTidy({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_TIDY")),
+          accountIsTest,
+        }),
+        // 只帶這一輪用得到的段落（開關 ANALYZE_GUIDE_V3_WRITER_SCOPED，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格
+        // 第 2 版字 7、字 8）：只在兩段式開時有作用；寫卡系統提示詞的任務定義與球的接法搬到使用者訊息，只列這一輪用得到的。
+        // 沒開就一字不變。
+        writerScoped: twoStage && shouldUseGuideV3WriterScoped({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_SCOPED")),
+          accountIsTest,
+        }),
         ...createGuideV3ModelCalls({
           apiKey: CLAUDE_API_KEY,
           requestType,
@@ -1964,6 +1996,12 @@ Return \`optimizedMessage\` in the structured JSON response.`,
           }),
           // 兩段式實驗的說明步驟：跟上面的 twoStage 同一個值，沒開就不多打。
           explain: twoStage,
+          // 寫卡提高思考量（開關 ANALYZE_GUIDE_V3_WRITER_EFFORT，off／test／on，每次請求讀；Bruce 2026-11-24 修改規格第 2 版
+          // 第 5 節）：只在兩段式開時有作用；只有寫卡那一次的 effort 從 low 調到 medium、思考餘裕加大。沒開就一字不變。
+          writeEffortRaised: twoStage && shouldUseGuideV3WriterEffort({
+            mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_EFFORT")),
+            accountIsTest,
+          }),
         }),
         log: (event, metadata, level) =>
           (level === "error" ? logError : logInfo)(event, {

@@ -18,6 +18,7 @@ import {
   pickWriterEntries,
   type PraiseStyle,
   praiseStyle,
+  praiseWanted,
   type PushAction,
   withoutCoupleSeed,
 } from "./rules.ts";
@@ -184,6 +185,16 @@ export function planTurn(
     readonly directions?: boolean;
     /// 去尷尬（開關 ANALYZE_GUIDE_V3_AWKWARD_FIX）：只在走向也開時影響排卡（card_directions.ts）。沒給跟今天一樣。
     readonly awkwardFix?: boolean;
+    /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她的卡與設計來問的走向（「問下去」「接另一則」，
+    /// 與去尷尬沒開時共鳴的「讓她繼續說」）可以問；
+    /// 走向也開時她回得冷不排「問下去」（rules.ts arrangeCards、card_directions.ts）。沒給跟今天一樣。
+    readonly askBudget?: boolean;
+    /// 聊開了不自動排種子（開關 ANALYZE_GUIDE_V3_NO_AUTO_SEED，Bruce 2026-11-24 刀 4）：兩邊各講過兩輪不再排「推進（種子）」，
+    /// 她給了機會的推進照舊（rules.ts decidePush）。沒給跟今天一樣。
+    readonly noAutoSeed?: boolean;
+    /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 字 6）：讀局面標到 B22、B44 才有 praise（寫卡與說明才帶
+    /// 「## 稱讚」那一段），短版的誇法跟著同一個條件（rules.ts praiseWanted）。決定、排卡與其他欄位不變。沒給跟今天一樣。
+    readonly writerTidy?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -191,7 +202,13 @@ export function planTurn(
   }
   if (tags.minorSignal) return carePlan("minor", true, false);
   const reply = decideReply(turns, tags);
-  const decided = reply.kind === "send" ? decidePush(turns, tags) : null;
+  const decided = reply.kind === "send"
+    ? decidePush(
+      turns,
+      tags,
+      options.noAutoSeed === true ? { noAutoSeed: true } : {},
+    )
+    : null;
   // 在排卡之前換：張數、任務、問句、甜話短回那張排在哪，以及計畫、trace 裡的 push，都照沒有推進的排法走。
   const push = options.noIou === true && twoStage
     ? withoutCoupleSeed(decided, twoStage)
@@ -206,7 +223,14 @@ export function planTurn(
     ? answerableLineCount(directing.worthyLines, latestHerMessages(turns))
     : undefined;
   const baseSpecs = withAnswers(
-    arrangeCards(reply, push, tags, twoStage, worthyLineCount),
+    arrangeCards(
+      reply,
+      push,
+      tags,
+      twoStage,
+      worthyLineCount,
+      options.askBudget === true ? { askBudget: true } : {},
+    ),
     turns,
     twoStage,
     // 只在照常出卡時排：婉拒收尾那一張要回她的婉拒；詐騙換地方的三張固定排法不動。
@@ -219,12 +243,17 @@ export function planTurn(
       push,
       directing,
       latestHerMessages(turns),
-      options.awkwardFix === true ? { awkwardFix: true } : {},
+      {
+        ...(options.awkwardFix === true ? { awkwardFix: true } : {}),
+        ...(options.askBudget === true ? { askBudget: true } : {}),
+      },
     )
     : null;
   const answeredSpecs = directed ? directed.specs : baseSpecs;
   const judgment = judgmentFor(tags);
-  const praiseValue = twoStage
+  // 寫卡除雷：她沒傳自拍、沒討他的看法時不帶稱讚，計畫沒有 praise 這個 key，短版的誇法也不排。
+  const praiseValue = twoStage &&
+      (options.writerTidy !== true || praiseWanted(tags))
     ? praiseStyle(twoStage, options.lightShortPraise === true)
     : undefined;
   const praise = praiseValue ? { praise: praiseValue } : {};

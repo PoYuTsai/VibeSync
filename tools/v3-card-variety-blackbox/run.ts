@@ -34,6 +34,10 @@ import {
   type V3HarnessOutcome,
   v3HarnessStage,
 } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
+import {
+  latestHerMessages,
+  toTurns,
+} from "../../supabase/functions/analyze-chat/guide_v3/turns.ts";
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { tagDir } from "./out_dir.ts";
 import {
@@ -105,7 +109,41 @@ export const ARMS: Readonly<
     ANALYZE_GUIDE_V3_DIRECTIONS: "on",
     ANALYZE_GUIDE_V3_AWKWARD_FIX: "on",
   },
+  // 修改規格第 2 版（Bruce 2026-11-24；docs/plans/2026-11-24-reply-card-phase2-spec.md）的五個開關：各自只帶自己那一個，用「+」
+  // 疊在對照組上（armFlags）。對照組從 awkward_fix 起算（PR #121 記錄線上 2026-11-23 起開去尷尬），之後每一輪跟上一輪定下來的
+  // 版本比：
+  //   第 1 輪（刀 1）        --arms=awkward_fix,awkward_fix+ask_budget
+  //   第 2 輪（刀 4＋字 1–9）對照組再疊 +no_auto_seed+writer_tidy+writer_scoped（刀 4 要寫卡除雷也生效才有作用，見
+  //     armProblem；要單獨看刀 4，就兩臂都疊 writer_tidy、其中一臂再疊 no_auto_seed）
+  //   第 3 輪（思考量）      對照組再疊 +writer_effort
+  ask_budget: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
+  no_auto_seed: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
+  writer_tidy: { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" },
+  writer_scoped: { ANALYZE_GUIDE_V3_WRITER_SCOPED: "on" },
+  writer_effort: { ANALYZE_GUIDE_V3_WRITER_EFFORT: "on" },
 };
+
+/// 臂名可以是 ARMS 裡的一個，或用「+」疊好幾個（開關取聯集，例 awkward_fix+ask_budget）。有不認得的、或同一個疊兩次就丟錯。
+export function armFlags(
+  arm: string,
+): Readonly<Record<string, string | undefined>> {
+  const parts = arm.split("+");
+  if (
+    parts.some((part) => !Object.hasOwn(ARMS, part)) ||
+    new Set(parts).size !== parts.length
+  ) throw new Error(`不認得的臂：${arm}`);
+  return Object.assign({}, ...parts.map((part) => ARMS[part]));
+}
+
+/// 這一臂跑了也是白跑的原因；沒有就是 null。程式規定寫卡除雷也生效，不自動排種子才有作用（guide_v3/stream_flow.ts）：疊了
+/// no_auto_seed、寫卡除雷卻沒開的那一臂，送出去的跟沒疊一字不差，付費比了也比不出東西。
+export function armProblem(arm: string): string | null {
+  const env = armEnv(arm);
+  return env.ANALYZE_GUIDE_V3_NO_AUTO_SEED === "on" &&
+      env.ANALYZE_GUIDE_V3_WRITER_TIDY !== "on"
+    ? `${arm}：no_auto_seed 要跟 writer_tidy 疊在一起才有作用`
+    : null;
+}
 
 /// 這一臂真跑時交給 handler 的開關：線上設定，加上這一臂自己開的。任何一臂會動到的開關，
 /// 其他臂都先明確清掉，所以每一臂設定的 key 都一樣，外面的環境變數就算剛好設了這次要比的開關
@@ -117,7 +155,7 @@ export function armEnv(
   return {
     ...Object.fromEntries(compared.map((key) => [key, undefined])),
     ...LIVE_ENV,
-    ...ARMS[arm],
+    ...armFlags(arm),
   };
 }
 
@@ -393,11 +431,64 @@ export const CALIBRATION: readonly {
 // 指標
 // ---------------------------------------------------------------------------
 
+/// 這張卡有沒有問她（修改規格第 2 版量 5）：「問句結尾」只算最後一則用問號結尾的，漏掉沒打問號的（「是臨時不能去嗎」）和問句
+/// 不在最後一則的。這裡任何一則符合下面其中一條就算：
+/// - 有問號。
+/// - 有正反問（要不要、有沒有、能不能…），而且前面不是「看看、懷疑、不知道、不管」這類詞（那是在講一件事，不是問她：
+///   「來看看這裡能不能遇到聊得來的人」）。沒打問號的「是不是」不算，它多半是反問式的感嘆（「主管是不是把你當不用充電的」）。
+/// - 有一句的句尾是「嗎」（後面可以帶哈哈、啊這類語助詞），而且那一句裡沒有「不是」（「不是應該放人回家睡覺嗎」是反問）。
+/// - 有一句的句尾是「你呢」「對吧」「是吧」。其他句尾的「呢」不算（「我才不要呢」「還早呢」不是問句）。
+/// 拿 PR #121 兩張盲選表上人工逐張數過的 151 張卡對過：147 張一致，多算 1 張、漏掉 3 張（規則就是看著這批卡調的，換一批
+/// 會再差一點）。已知抓不到的：沒打問號、只靠疑問詞的問句（「在哪」「你都怎麼跟網友聊啊」），和沒打問號的「還是」選擇問句
+///（「你想星期六還是日」）。所以這個數字只拿來比同一批裡的各臂，不要跟人工數的直接比。
+const QUESTION_MARK = /[?？]/;
+const A_NOT_A =
+  /要不要|好不好|會不會|能不能|可不可以|有沒有|對不對|行不行|想不想/g;
+const EMBEDDED_BEFORE =
+  /(看看|看你|看妳|看他|看她|看情況|懷疑|不知道|不曉得|不確定|想知道|好奇|不管|無論|在想|考慮)[^，。！？?\s／]{0,12}$/u;
+const CLAUSE_BREAK = /[\s，。！、；…]+/u;
+/// 句尾的表情與標點、再來是哈哈這類語助詞，都先拿掉再看句尾。
+const TRAILING_SYMBOLS = /[^\p{L}\p{N}～~]+$/u;
+const TRAILING_FILLER = /(哈+|欸|啦|喔|耶|齁)+$/u;
+const ENDS_WITH_MA = /嗎[啊呀吧～~]*$/u;
+const ENDS_WITH_TAG = /((你|妳|你們)呢[啊呀吧～~]*|對吧|是吧)$/u;
+
+function messageAsks(message: string): boolean {
+  if (QUESTION_MARK.test(message)) return true;
+  for (const match of message.matchAll(A_NOT_A)) {
+    if (!EMBEDDED_BEFORE.test(message.slice(0, match.index))) return true;
+  }
+  return message.split(CLAUSE_BREAK).some((raw) => {
+    const clause = raw.replace(TRAILING_SYMBOLS, "").replace(
+      TRAILING_FILLER,
+      "",
+    );
+    return (ENDS_WITH_MA.test(clause) && !clause.includes("不是")) ||
+      ENDS_WITH_TAG.test(clause);
+  });
+}
+
+export function asksHer(card: readonly string[]): boolean {
+  return card.some(messageAsks);
+}
+
+/// 她最新這一輪一共幾個字（跟排卡用同一份分輪；最後一輪是他的就是 0）。
+export function herLatestChars(messages: readonly Msg[]): number {
+  return latestHerMessages(toTurns(messages)).reduce(
+    (sum, message) => sum + [...message].length,
+    0,
+  );
+}
+
 export interface GroupMetrics {
   readonly cards: number;
   readonly oneMessage: number;
   readonly twoMessages: number;
   readonly endsWithQuestion: number;
+  /// 有問她的張數（asksHer）。
+  readonly asksHer: number;
+  /// 每張卡的字數 ÷ 她這一輪的字數（修改規格第 2 版量 5）；她這一輪沒有字時是空的。
+  readonly lengthRatios: readonly number[];
   readonly sameOpening: number;
   /// 「記下了」「收下了」這類記帳說法的張數（Bruce 10/22 不要）。
   readonly notedPhrases: number;
@@ -408,6 +499,8 @@ export interface GroupMetrics {
 
 export function groupMetrics(
   cards: readonly (readonly string[])[],
+  /// 她最新這一輪的字數（herLatestChars）；沒給或 0 就不算字數比。
+  herChars = 0,
 ): GroupMetrics {
   const lengths = cards.map((c) => [...c.join("")].length);
   const max = lengths.length ? Math.max(...lengths) : 0;
@@ -418,6 +511,8 @@ export function groupMetrics(
     twoMessages: cards.filter((c) => c.length === 2).length,
     endsWithQuestion:
       cards.filter((c) => /[?？][^\p{L}\p{N}]*$/u.test(c.at(-1) ?? "")).length,
+    asksHer: cards.filter(asksHer).length,
+    lengthRatios: herChars > 0 ? lengths.map((n) => n / herChars) : [],
     sameOpening: sameOpeningCount(cards),
     notedPhrases:
       cards.filter((c) =>
@@ -433,6 +528,16 @@ export function median(values: readonly number[]): number | null {
   const s = [...values].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+/// 第 p 百分位（最近名次法：排好之後第 ⌈p×n⌉ 個）。
+export function percentile(
+  values: readonly number[],
+  p: number,
+): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil(p * s.length) - 1))];
 }
 
 // ---------------------------------------------------------------------------
@@ -482,8 +587,10 @@ export function parseOptions(args: readonly string[]): Options {
   tagDir(tag);
   if (values.has("rejudge")) tagDir(values.get("rejudge")!);
   const arms = (values.get("arms") ?? "baseline").split(",");
+  // 每一臂都要認得（可以用「+」疊）、而且疊了有作用；不是的話在這裡就丟錯。
   for (const arm of arms) {
-    if (!(arm in ARMS)) throw new Error(`不認得的臂：${arm}`);
+    const problem = armProblem(arm);
+    if (problem) throw new Error(problem);
   }
   const number = (name: string) =>
     values.has(name) ? Number(values.get(name)) : null;
@@ -663,10 +770,23 @@ const FAKE_EXPLANATIONS = [1, 2, 3, 4, 5].map((card) => ({
 interface ProviderCall {
   stage: string;
   model: string;
+  /// HTTP 狀態；閘門擋下、或送出之後連線就失敗的停在 BLOCKED，有沒有送出看 sent。
   status: number | "BLOCKED";
+  /// 有沒有真的送到模型（閘門擋下的沒送）；舊紀錄沒有這一欄，用 callWasSent。
+  sent?: boolean;
   reservationUsd: number;
   actualUsd: number | null;
   usage: Record<string, number> | null;
+  /// 模型回的 stop_reason（寫卡是 max_tokens 就是被上限切斷）；舊紀錄沒有這一欄。
+  stopReason?: string | null;
+}
+
+/// 這個呼叫有沒有真的送到模型：被閘門（備援模型、呼叫上限、預算）擋下的沒送。舊紀錄沒有 sent：有 HTTP 狀態的，或已經預留費用的
+///（預留之後馬上就送，連線失敗的那一次狀態停在 BLOCKED）算送出。
+export function callWasSent(
+  call: Pick<ProviderCall, "sent" | "status" | "reservationUsd">,
+): boolean {
+  return call.sent ?? (call.status !== "BLOCKED" || call.reservationUsd > 0);
 }
 
 interface RunCard {
@@ -691,6 +811,10 @@ interface RunRecord {
   cards: RunCard[];
   specs: unknown[];
   metrics: GroupMetrics | null;
+  /// 她最新這一輪的字數（算字數比用）；舊紀錄沒有這一欄。
+  herChars?: number;
+  /// 從開始分析到第一張卡送出的毫秒數（handler 的 trace；含讀局面那一步）；舊紀錄沒有這一欄。
+  firstCardMs?: number | null;
   /// 寫了但被定稿拿掉的卡（含外洩哨兵）。
   removed: number;
   removedDetail: unknown[];
@@ -699,7 +823,10 @@ interface RunRecord {
   providerCalls: ProviderCall[];
 }
 
-function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
+function recordFrom(
+  outcome: V3HarnessOutcome,
+  herChars: number,
+): Partial<RunRecord> {
   const read = outcome.events.find((e) => e.type === "analysis.read");
   const error = outcome.events.find((e) => e.type === "analysis.error");
   const cards = outcome.events
@@ -711,7 +838,7 @@ function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
       hasInventedDetail: e.hasInventedDetail === true,
     }));
   const trace = outcome.finalResult?.guideV3Trace as
-    | { specs?: unknown[]; removed?: unknown[] }
+    | { specs?: unknown[]; removed?: unknown[]; firstCardMs?: number | null }
     | undefined;
   return {
     status: outcome.status,
@@ -728,7 +855,13 @@ function recordFrom(outcome: V3HarnessOutcome): Partial<RunRecord> {
     specs: trace?.specs ?? [],
     removed: trace?.removed?.length ?? 0,
     removedDetail: trace?.removed ?? [],
-    metrics: cards.length ? groupMetrics(cards.map((c) => c.messages)) : null,
+    metrics: cards.length
+      ? groupMetrics(cards.map((c) => c.messages), herChars)
+      : null,
+    herChars,
+    firstCardMs: typeof trace?.firstCardMs === "number"
+      ? trace.firstCardMs
+      : null,
   };
 }
 
@@ -750,6 +883,74 @@ function usageFrom(raw: unknown): Record<string, number> | null {
   };
 }
 
+/// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量與 stop_reason，讀完交給 onSettle（只會叫一次）。
+/// 模型一回 stop_reason（最後那個 message_delta）就先結算，不等串流讀完：handler 讀到 max_tokens 會丟錯並取消串流，這時
+/// flush 不會跑，被上限切斷的那一次原本就沒有用量——偏偏那是「寫卡輸出 token 最大」最該算進去的一次。
+/// 串流沒有任何 message_delta 就結束（flush）時 usage 是 null，照舊讓呼叫端整批停下來。
+export function writeUsageTap(
+  onSettle: (
+    usage: Record<string, number> | null,
+    stopReason: string | null,
+  ) => void,
+): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const usage: Record<string, number> = {};
+  let sawOutput = false;
+  let stopReason: string | null = null;
+  let settled = false;
+  const settleOnce = () => {
+    if (settled) return;
+    settled = true;
+    onSettle(
+      sawOutput
+        ? {
+          inputTokens: usage.inputTokens ?? 0,
+          outputTokens: usage.outputTokens ?? 0,
+          cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
+          cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
+        }
+        : null,
+      stopReason,
+    );
+  };
+  const scan = (final: boolean) => {
+    const lines = buffer.split("\n");
+    buffer = final ? "" : lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      try {
+        const event = JSON.parse(line.slice(5).trim());
+        const start = usageFrom(event?.message?.usage);
+        if (event?.type === "message_start" && start) {
+          Object.assign(usage, start);
+        }
+        if (event?.type !== "message_delta") continue;
+        if (typeof event?.usage?.output_tokens === "number") {
+          usage.outputTokens = event.usage.output_tokens;
+          sawOutput = true;
+        }
+        if (typeof event?.delta?.stop_reason === "string") {
+          stopReason = event.delta.stop_reason;
+        }
+      } catch { /* 不是 JSON 的 data 行：略過 */ }
+    }
+    if (stopReason !== null && sawOutput) settleOnce();
+  };
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buffer += decoder.decode(chunk, { stream: true });
+      scan(false);
+      controller.enqueue(chunk);
+    },
+    flush() {
+      buffer += decoder.decode();
+      scan(true);
+      settleOnce();
+    },
+  });
+}
+
 function textOf(json: unknown): string {
   const content = (json as { content?: { type?: string; text?: string }[] })
     ?.content ?? [];
@@ -759,6 +960,108 @@ function textOf(json: unknown): string {
 
 function fmt(n: number | null, digits = 2): string {
   return n === null ? "—" : n.toFixed(digits);
+}
+
+/// 卡片本身的數字：每一次實際送出的卡都算。評審有沒有成功不影響，不然評審在某一臂回了無效格式，那一題的卡就只從那一臂的分子分母
+/// 消失，各臂比的不是同一批題目（主審第 1 輪 P2）。數字一律從卡片全文重算，舊紀錄也算得出來（字數比要有她這一輪的字數）。
+function cardReport(
+  records: readonly RunRecord[],
+  arms: readonly string[],
+): string[] {
+  const lines = [
+    "",
+    "## 各臂的卡片（每一次實際送出的卡都算，跟評審有沒有成功無關）",
+    "",
+    "| 臂 | 有出卡的次數 | 題數 | 張數 | 平均張數 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 | 有問她 | 字數比（中位數） |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  ];
+  for (const arm of arms) {
+    const all = records.filter((r) => r.arm === arm);
+    const rows = all.filter((r) => r.cards.length > 0);
+    const metrics = rows.map((r) =>
+      groupMetrics(r.cards.map((c) => c.messages), r.herChars ?? 0)
+    );
+    const sum = (f: (m: GroupMetrics) => number) =>
+      metrics.reduce((s, m) => s + f(m), 0);
+    const cards = sum((m) => m.cards);
+    const pct = (n: number) =>
+      cards === 0 ? "—" : `${Math.round((n / cards) * 100)}%`;
+    const per = (n: number, of: number, digits: number) =>
+      fmt(of === 0 ? null : n / of, digits);
+    lines.push(
+      `| ${arm} | ${rows.length} | ${
+        new Set(rows.map((r) => r.caseId)).size
+      } | ${cards} | ${per(cards, rows.length, 2)} | ${
+        all.reduce((s, r) => s + (r.removed ?? 0), 0)
+      } | ${sum((m) => m.notedPhrases)} | ${pct(sum((m) => m.oneMessage))} | ${
+        pct(sum((m) => m.twoMessages))
+      } | ${pct(sum((m) => m.endsWithQuestion))} | ${
+        per(sum((m) => m.chars), cards, 1)
+      } | ${pct(sum((m) => m.asksHer))} | ${
+        fmt(median(metrics.flatMap((m) => m.lengthRatios)))
+      } |`,
+    );
+  }
+  lines.push(
+    "",
+    "各臂的次數、題數、張數不一樣時，先看是哪幾題沒出卡再比。「有問她」是程式判的（問號、句尾的嗎、你呢／對吧，或要不要這類正反問；「問句結尾」只看最後一則的問號），只拿來比同一批裡的各臂，不要跟人工數的直接比。「字數比」：卡片字數 ÷ 她這一輪的字數。",
+  );
+  return lines;
+}
+
+/// 寫卡的等待與用量（修改規格第 2 版第 5 節：思考量要先量第一張卡慢多少、有沒有被切斷）。有輪到寫卡就出這一節，整批都沒出卡也看得到。
+/// 送出沒有看請求本身（callWasSent），不看出了幾張卡：被閘門擋在送出之前的不算寫卡失敗（主審第 1 輪 P2）。
+function writeReport(
+  records: readonly RunRecord[],
+  arms: readonly string[],
+): string[] {
+  const writesOf = (r: RunRecord) =>
+    (r.providerCalls ?? []).filter((c) => c.stage === "write");
+  const reached = records.filter((r) => writesOf(r).length > 0);
+  if (reached.length === 0) return [];
+  const lines = [
+    "",
+    "## 寫卡的等待與用量",
+    "",
+    "前四個數字以一次分析計：「送出寫卡」是寫卡的請求真的送到模型；「送出但沒出卡」是逾時、第一張卡之前就被切斷、整組被拿掉這些，沒有第一張卡的秒數，要跟秒數一起看；「沒送出」是輪到寫卡，卻被呼叫上限、預算或備援模型的閘門擋在送出之前，不是寫卡失敗。第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂。後四個數字以送出的寫卡請求計：輸出 token 含思考；「沒有用量」是連線失敗、串流中斷這些拿不到用量的，不在 token 兩欄裡。「—」是沒有資料或舊紀錄沒記。",
+    "",
+    "| 臂 | 送出寫卡 | 有出卡 | 送出但沒出卡 | 沒送出 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡輸出 token 中位數 | 最大 | 沒有用量 | 被上限切斷 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
+  ];
+  for (const arm of arms) {
+    const rows = reached.filter((r) => r.arm === arm);
+    const sent = rows.filter((r) => writesOf(r).some(callWasSent));
+    const shown = sent.filter((r) => r.cards.length > 0);
+    const seconds = shown.flatMap((r) =>
+      typeof r.firstCardMs === "number" ? [r.firstCardMs / 1000] : []
+    );
+    const calls = sent.flatMap((r) => writesOf(r).filter(callWasSent));
+    const tokens = calls.flatMap((c) =>
+      typeof c.usage?.outputTokens === "number" ? [c.usage.outputTokens] : []
+    );
+    // 有沒有被切斷要看 stop_reason：一個都沒記到（舊紀錄、全部連線失敗）就不寫 0。
+    const stopped = calls.flatMap((c) =>
+      c.stopReason === undefined ? [] : [c.stopReason]
+    );
+    lines.push(
+      `| ${arm} | ${sent.length} | ${shown.length} | ${
+        sent.length - shown.length
+      } | ${rows.length - sent.length} | ${fmt(median(seconds), 1)}${
+        // 出了卡但沒有秒數（扣費之後才出錯、沒有最後結果）的不在秒數裡，寫出秒數是幾次算的。
+        seconds.length > 0 && seconds.length < shown.length
+          ? `（${seconds.length} 次有秒數）`
+          : ""} | ${fmt(percentile(seconds, 0.9), 1)} | ${
+        fmt(median(tokens), 0)
+      } | ${tokens.length ? Math.max(...tokens) : "—"} | ${
+        calls.length - tokens.length
+      } | ${
+        stopped.length === 0
+          ? "—"
+          : stopped.filter((reason) => reason === "max_tokens").length
+      } |`,
+    );
+  }
+  return lines;
 }
 
 export function summarize(
@@ -820,8 +1123,8 @@ export function summarize(
   lines.push(
     "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
     "",
-    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
+    "|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const arm of arms) {
     const rows = ok(arm);
@@ -839,13 +1142,15 @@ export function summarize(
         pct(sum((r) => r.judge!.onTarget))
       } | ${sum((r) => r.judge!.inventsHim)} | ${
         sum((r) => r.judge!.invitesOrPromises)
-      } | ${sum((r) => r.removed)} | ${sum((r) => r.metrics!.notedPhrases)} | ${
-        pct(sum((r) => r.metrics!.oneMessage))
-      } | ${pct(sum((r) => r.metrics!.twoMessages))} | ${
-        pct(sum((r) => r.metrics!.endsWithQuestion))
-      } | ${fmt(sum((r) => r.metrics!.chars) / (cards || 1), 1)} |`,
+      } |`,
     );
   }
+  lines.push(
+    "",
+    "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
+    ...cardReport(records, arms),
+    ...writeReport(records, arms),
+  );
   // 各走向的護欄：哪一種走向在出問題。
   const byDirection = new Map<
     string,
@@ -1071,12 +1376,14 @@ async function main(): Promise<void> {
       stage: "judge",
       model: JUDGE_MODEL,
       status: "BLOCKED",
+      sent: false,
       reservationUsd: held.reservation,
       actualUsd: null,
       usage: null,
     };
     sink.push(call);
     await appendLog({ seq: held.seq, id, stage: "judge", phase: "send" });
+    call.sent = true;
     const response = await nativeFetch(
       "https://api.anthropic.com/v1/messages",
       {
@@ -1162,6 +1469,7 @@ async function main(): Promise<void> {
         stage,
         model: String(request.model),
         status: "BLOCKED",
+        sent: false,
         reservationUsd: 0,
         actualUsd: null,
         usage: null,
@@ -1181,6 +1489,7 @@ async function main(): Promise<void> {
         phase: "send",
         reservation: held.reservation,
       });
+      call.sent = true;
       const response = await nativeFetch(
         "https://api.anthropic.com/v1/messages",
         init,
@@ -1198,6 +1507,9 @@ async function main(): Promise<void> {
       }
       if (stage !== "write") {
         const json = await response.json();
+        call.stopReason = typeof json?.stop_reason === "string"
+          ? json.stop_reason
+          : null;
         settle(call, held.reservation, total, usageFrom(json?.usage));
         await appendLog({
           seq: held.seq,
@@ -1210,60 +1522,15 @@ async function main(): Promise<void> {
           headers: headersWithoutLength(response.headers),
         });
       }
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const usage: Record<string, number> = {};
-      let sawOutput = false;
-      const scan = (final: boolean) => {
-        const lines = buffer.split("\n");
-        buffer = final ? "" : lines.pop() ?? "";
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            const event = JSON.parse(line.slice(5).trim());
-            const start = usageFrom(event?.message?.usage);
-            if (event?.type === "message_start" && start) {
-              Object.assign(usage, start);
-            }
-            if (
-              event?.type === "message_delta" &&
-              typeof event?.usage?.output_tokens === "number"
-            ) {
-              usage.outputTokens = event.usage.output_tokens;
-              sawOutput = true;
-            }
-          } catch { /* 不是 JSON 的 data 行：略過 */ }
-        }
-      };
-      const tap = new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          buffer += decoder.decode(chunk, { stream: true });
-          scan(false);
-          controller.enqueue(chunk);
-        },
-        flush() {
-          buffer += decoder.decode();
-          scan(true);
-          settle(
-            call,
-            held.reservation,
-            total,
-            sawOutput
-              ? {
-                inputTokens: usage.inputTokens ?? 0,
-                outputTokens: usage.outputTokens ?? 0,
-                cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
-                cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
-              }
-              : null,
-          );
-          void appendLog({
-            seq: held.seq,
-            id: run.id,
-            phase: "done",
-            actualUsd: call.actualUsd,
-          });
-        },
+      const tap = writeUsageTap((usage, stopReason) => {
+        call.stopReason = stopReason;
+        settle(call, held.reservation, total, usage);
+        void appendLog({
+          seq: held.seq,
+          id: run.id,
+          phase: "done",
+          actualUsd: call.actualUsd,
+        });
       });
       return new Response(response.body.pipeThrough(tap), {
         status: response.status,
@@ -1286,7 +1553,10 @@ async function main(): Promise<void> {
     } finally {
       restore();
     }
-    Object.assign(record, recordFrom(outcome));
+    Object.assign(
+      record,
+      recordFrom(outcome, herLatestChars(run.case.messages)),
+    );
     if (record.cards.length >= 2) {
       const judged = await judgeTwice(
         run.id,
@@ -1318,7 +1588,10 @@ async function main(): Promise<void> {
       removed: old.removed ?? 0,
       judge: null,
       judgeRaw: null,
-      providerCalls: [],
+      // 原本那次分析的呼叫照留（總表的寫卡用量要用），只把舊的評審呼叫拿掉、換這次重評的。
+      providerCalls: (old.providerCalls ?? []).filter((c) =>
+        c.stage !== "judge"
+      ),
     };
     records.push(record);
     if (stopped || record.cards.length < 2) continue;
