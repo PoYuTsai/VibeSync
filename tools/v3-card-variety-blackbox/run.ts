@@ -850,6 +850,8 @@ export async function analyzeOnce(args: {
   /// 她最新這一輪的字數。
   readonly herChars: number;
   readonly verbose?: boolean;
+  /// verbose 印出來之前遮掉金鑰（乾跑沒有真的金鑰，不給）。
+  readonly redact?: (text: string) => string;
 }): Promise<Partial<RunRecord>> {
   if (analyzing) {
     throw new Error("analyzeOnce 不能重疊：console 是整個程序共用的");
@@ -862,7 +864,14 @@ export async function analyzeOnce(args: {
       if (data[0] === OUTCOME_EVENT && data[1] && typeof data[1] === "object") {
         outcomeLog = data[1] as OutcomeLog;
       }
-      if (args.verbose) original(...data);
+      if (!args.verbose) return;
+      original(
+        ...(args.redact
+          ? data.map((d) =>
+            args.redact!(typeof d === "string" ? d : Deno.inspect(d))
+          )
+          : data),
+      );
     };
   [console.log, console.info, console.warn, console.error] = saved.map(listen);
   try {
@@ -891,9 +900,17 @@ function recordFrom(
   const trace = outcome.finalResult?.guideV3Trace as
     | { specs?: unknown[]; removed?: unknown[]; firstCardMs?: number | null }
     | undefined;
+  // 出了卡才出事的（例如被輸出上限切斷）handler 照樣結案，代碼在最後結果裡（工具主審第 3 輪 P2）。
+  const interrupted = (outcome.finalResult?.telemetry as
+    | { writeInterruptedCode?: unknown }
+    | undefined)?.writeInterruptedCode;
   return {
     status: outcome.status,
-    errorCode: error ? String(error.code) : null,
+    errorCode: error
+      ? String(error.code)
+      : typeof interrupted === "string"
+      ? interrupted
+      : null,
     decision: read ? String(read.decision) : null,
     light: read ? String(read.light) : null,
     herMove: read
@@ -952,7 +969,8 @@ export function usageFrom(raw: unknown): Record<string, number> | null {
 }
 
 /// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量、stop_reason 與文字。
-/// - onText 寫完一行就交出一行（一行一張卡，不等整段寫完，中途中止也在），最後沒換行的那一段在結束時交出。
+/// - onText 寫完一行就交出一行（一行一張卡，不等整段寫完，中途中止也在），最後沒換行的那一段在結束時交出。這兩個回呼都存好了，才把
+///   那一段往下傳：handler 看得到的卡，紀錄裡一定有（工具主審第 3 輪 P1）。
 /// - onSettle 只會叫一次，在文字都交出之後：模型一回 stop_reason（最後那個 message_delta）就結算，不等串流讀完——handler 讀到
 ///   max_tokens 會丟錯並取消串流，這時 flush 不會跑，被上限切斷的那一次就沒有用量，偏偏那是最該算進去的一次。串流沒回 stop_reason
 ///   就結束、下游先取消、上游中途斷掉時也結算。用量要看到停止原因、而且開頭（message_start）與最後那個事件都完整可信才給，缺一個就是
@@ -961,8 +979,8 @@ export function writeUsageTap(
   onSettle: (
     usage: Record<string, number> | null,
     stopReason: string | null,
-  ) => void,
-  onText: (text: string) => void = () => {},
+  ) => Promise<void> | void,
+  onText: (text: string) => Promise<void> | void = () => {},
 ): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -971,16 +989,22 @@ export function writeUsageTap(
   let stopReason: string | null = null;
   let text = "";
   let ended = false;
+  let saving: (Promise<void> | void)[] = [];
+  const saved = async () => {
+    const waiting = saving;
+    saving = [];
+    await Promise.all(waiting);
+  };
   const settleOnce = () => {
     if (ended) return;
     ended = true;
-    if (text !== "") onText(text);
-    onSettle(
+    if (text !== "") saving.push(onText(text));
+    saving.push(onSettle(
       stopReason !== null && start && outputTokens !== null
         ? { ...start, outputTokens }
         : null,
       stopReason,
-    );
+    ));
   };
   const scan = (final: boolean) => {
     const lines = buffer.split("\n");
@@ -998,7 +1022,7 @@ export function writeUsageTap(
         ) {
           text += event.delta.text;
           const at = text.lastIndexOf("\n") + 1;
-          if (at > 0) onText(text.slice(0, at));
+          if (at > 0) saving.push(onText(text.slice(0, at)));
           text = text.slice(at);
         }
         if (event?.type !== "message_delta") continue;
@@ -1014,19 +1038,22 @@ export function writeUsageTap(
     if (stopReason !== null) settleOnce();
   };
   return new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
+    async transform(chunk, controller) {
       buffer += decoder.decode(chunk, { stream: true });
       scan(false);
+      await saved();
       controller.enqueue(chunk);
     },
-    flush() {
+    async flush() {
       buffer += decoder.decode();
       scan(true);
       settleOnce();
+      await saved();
     },
     // 下游先取消、或上游中途斷掉。
-    cancel() {
+    async cancel() {
       settleOnce();
+      await saved();
     },
   });
 }
@@ -1968,9 +1995,9 @@ async function main(): Promise<void> {
         (usage, stopReason) => {
           call.stopReason = stopReason;
           gate.settle(call, held.reservation, total, usage);
-          void keepEnd();
+          return keepEnd();
         },
-        (text) => void keepText(text),
+        keepText,
       );
       return new Response(response.body.pipeThrough(tap), {
         status: response.status,
@@ -1993,6 +2020,7 @@ async function main(): Promise<void> {
           }),
         herChars: herLatestChars(run.case.messages),
         verbose: options.verbose,
+        redact: options.run ? redact : undefined,
       }),
     );
     // 評審之前先存一次，評審每回來一次再存一次：哪一步出事，前面已經花錢的都在。

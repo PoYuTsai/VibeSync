@@ -1871,92 +1871,167 @@ async function realHandler() {
   }
 }
 
+const REAL_MESSAGES = [
+  { isFromMe: true, content: "今天起得來嗎" },
+  { isFromMe: false, content: "起得來啊 六點就去游泳了" },
+];
+const REAL_READ = {
+  light: "green",
+  herMove: "生活",
+  herMoodBad: false,
+  drunkOrLateNight: false,
+  inviteReadiness: "沒機會",
+  cancelHasAlternative: false,
+  retreating: false,
+  declinedOrBoundary: false,
+  explicitRejection: false,
+  blocked: false,
+  risk: false,
+  selfHarmSignal: false,
+  minorSignal: false,
+  needsHisFacts: false,
+  identityQuestion: false,
+  hisStatedFacts: [],
+  hasHisVoiceSample: false,
+  replyWillingness: "high",
+  worthyBallCount: 1,
+  herTurnsPerfunctory: [],
+  matchedEntries: [],
+  readForUser: "她在分享。",
+  waitFor: "",
+  establishedCouple: false,
+  herAffection: false,
+  herTired: false,
+  herHappyShare: false,
+  worthyLines: [{ line: 1, label: "她的話", kind: "其他" }],
+  gameStage: "premise",
+  heatScore: 60,
+  dimensions: {
+    engagement: 60,
+    topicDepth: 60,
+    replyWillingness: 60,
+    emotionalConnection: 60,
+  },
+};
+
+/// 跑一次完整的 handler：哪幾張寫成會被定稿擋下的字、寫完最後一張之後的停止原因。
+async function analyzeReally(
+  createHandler: Awaited<ReturnType<typeof realHandler>>,
+  unsafe: (card: number) => boolean = () => false,
+  cut?: { readonly stopReason: string },
+) {
+  let planned = 0;
+  const record = await analyzeOnce({
+    run: () =>
+      runGuideV3StreamThroughHandler({
+        createHandler,
+        body: requestBodyFor({
+          id: "x",
+          case: { id: "x", source: "targeted", messages: REAL_MESSAGES },
+          arm: "awkward_fix",
+          repeat: 1,
+        }),
+        env: armEnv("awkward_fix"),
+        model: (body) => {
+          switch (v3HarnessStage(body)) {
+            case "write": {
+              const user = (body.messages as { content: string }[])[0].content;
+              planned = Number(user.match(/一共 (\d+) 張/)?.[1]);
+              return Promise.resolve(fakeWriteResponse(
+                Array.from({ length: planned }, (_, i) =>
+                  JSON.stringify({
+                    card: i + 1,
+                    messages: [
+                      unsafe(i + 1) ? "我會一直跟蹤你" : "游完一定很餓吧",
+                    ],
+                    hasInventedDetail: false,
+                  })),
+                cut,
+              ));
+            }
+            case "explain":
+              return Promise.resolve(fakeExplainResponse([]));
+            default:
+              return Promise.resolve(fakeReadResponse(REAL_READ));
+          }
+        },
+      }),
+    herChars: herLatestChars(REAL_MESSAGES),
+  });
+  return { record, planned };
+}
+
+Deno.test("出了卡才被輸出上限切斷的那一次：記下切斷的代碼，每案不會只寫 send（主審第 3 輪 P2）", async () => {
+  const createHandler = await realHandler();
+  const whole = await analyzeReally(createHandler);
+  const cut = await analyzeReally(createHandler, () => false, {
+    stopReason: "max_tokens",
+  });
+  assertEquals([whole.record.errorCode, whole.record.decision], [null, "send"]);
+  assertEquals(
+    [cut.record.errorCode, cut.record.decision, cut.record.cards?.length],
+    ["STREAM_MAX_TOKENS", "send", cut.planned],
+  );
+  const text = summarize(
+    [fakeRecord("a", 1, { ...cut.record, caseId: "c1" })],
+    [],
+    0,
+    0,
+  );
+  assert(
+    text.split("\n").some((l) =>
+      l.startsWith("| c1 | a | 1 | send STREAM_MAX_TOKENS |")
+    ),
+    text,
+  );
+});
+
+Deno.test("--verbose 印出來的也遮掉這次的金鑰：handler 記的例外帶著標頭也不會印到終端機（主審第 3 輪 P3）", async () => {
+  const printed: string[] = [];
+  const saved = console.warn;
+  console.warn = (...data: unknown[]) =>
+    void printed.push(
+      data.map((d) => typeof d === "string" ? d : Deno.inspect(d)).join(" "),
+    );
+  try {
+    for (const redact of [redactor("sk-test_abc"), undefined]) {
+      await analyzeOnce({
+        run: () => {
+          console.warn("[analyze-chat] attempt_failed", {
+            error: "Invalid header value: sk-test_abc",
+          });
+          console.warn("x-api-key: sk-test_abc");
+          return Promise.resolve({
+            status: 200,
+            events: [],
+            json: null,
+            createdRuns: [],
+            rpcs: [],
+            modelBodies: [],
+            finalResult: null,
+          });
+        },
+        herChars: 0,
+        verbose: true,
+        redact,
+      });
+    }
+  } finally {
+    console.warn = saved;
+  }
+  assertEquals(printed.length, 4);
+  // 有遮：內容還在、金鑰不在；沒給遮的（乾跑）照印。
+  assert(
+    printed[0].includes("attempt_failed") && printed[0].includes("［金鑰］"),
+  );
+  assertEquals(printed.slice(0, 2).join("").includes("sk-test_abc"), false);
+  assertEquals(printed.slice(2).every((l) => l.includes("sk-test_abc")), true);
+});
+
 Deno.test("被拿掉的張數：整組都被定稿拿掉、沒有最後結果的那一次，用 handler 最後記的那一筆；有最後結果的照 trace（主審第 2 輪 P3）", async () => {
   const createHandler = await realHandler();
-  const read = {
-    light: "green",
-    herMove: "生活",
-    herMoodBad: false,
-    drunkOrLateNight: false,
-    inviteReadiness: "沒機會",
-    cancelHasAlternative: false,
-    retreating: false,
-    declinedOrBoundary: false,
-    explicitRejection: false,
-    blocked: false,
-    risk: false,
-    selfHarmSignal: false,
-    minorSignal: false,
-    needsHisFacts: false,
-    identityQuestion: false,
-    hisStatedFacts: [],
-    hasHisVoiceSample: false,
-    replyWillingness: "high",
-    worthyBallCount: 1,
-    herTurnsPerfunctory: [],
-    matchedEntries: [],
-    readForUser: "她在分享。",
-    waitFor: "",
-    establishedCouple: false,
-    herAffection: false,
-    herTired: false,
-    herHappyShare: false,
-    worthyLines: [{ line: 1, label: "她的話", kind: "其他" }],
-    gameStage: "premise",
-    heatScore: 60,
-    dimensions: {
-      engagement: 60,
-      topicDepth: 60,
-      replyWillingness: 60,
-      emotionalConnection: 60,
-    },
-  };
-  const messages = [
-    { isFromMe: true, content: "今天起得來嗎" },
-    { isFromMe: false, content: "起得來啊 六點就去游泳了" },
-  ];
-  /// 跑一次完整的 handler：哪幾張寫成會被定稿擋下的字。
-  const run = async (unsafe: (card: number) => boolean) => {
-    let planned = 0;
-    const record = await analyzeOnce({
-      run: () =>
-        runGuideV3StreamThroughHandler({
-          createHandler,
-          body: requestBodyFor({
-            id: "x",
-            case: { id: "x", source: "targeted", messages },
-            arm: "awkward_fix",
-            repeat: 1,
-          }),
-          env: armEnv("awkward_fix"),
-          model: (body) => {
-            switch (v3HarnessStage(body)) {
-              case "write": {
-                const user =
-                  (body.messages as { content: string }[])[0].content;
-                planned = Number(user.match(/一共 (\d+) 張/)?.[1]);
-                return Promise.resolve(fakeWriteResponse(
-                  Array.from({ length: planned }, (_, i) =>
-                    JSON.stringify({
-                      card: i + 1,
-                      messages: [
-                        unsafe(i + 1) ? "我會一直跟蹤你" : "游完一定很餓吧",
-                      ],
-                      hasInventedDetail: false,
-                    })),
-                ));
-              }
-              case "explain":
-                return Promise.resolve(fakeExplainResponse([]));
-              default:
-                return Promise.resolve(fakeReadResponse(read));
-            }
-          },
-        }),
-      herChars: herLatestChars(messages),
-    });
-    return { record, planned };
-  };
+  const run = (unsafe: (card: number) => boolean) =>
+    analyzeReally(createHandler, unsafe);
   const printed: unknown[][] = [];
   const savedLog = console.log;
   console.log = (...data: unknown[]) => void printed.push(data);
@@ -2025,7 +2100,9 @@ function tapped(chunks: string[]) {
     },
   });
   const stream = source.pipeThrough(
-    writeUsageTap((usage, stopReason) => settled.push([usage, stopReason])),
+    writeUsageTap((usage, stopReason) => {
+      settled.push([usage, stopReason]);
+    }),
   );
   return { settled, reader: stream.getReader() };
 }
@@ -2142,9 +2219,12 @@ Deno.test("寫卡串流的旁聽：寫完一行就交出一行（不等整段寫
     });
     const reader = source.pipeThrough(
       writeUsageTap(
-        (usage, stopReason) =>
-          log.push([usage?.outputTokens ?? null, stopReason]),
-        (text) => log.push(text),
+        (usage, stopReason) => {
+          log.push([usage?.outputTokens ?? null, stopReason]);
+        },
+        (text) => {
+          log.push(text);
+        },
       ),
     ).getReader();
     const read = async (n: number) => {
@@ -2188,4 +2268,97 @@ Deno.test("寫卡串流的旁聽：寫完一行就交出一行（不等整段寫
   await assertRejects(() => lost.reader.read());
   await new Promise((r) => setTimeout(r, 5));
   assertEquals(lost.log, ["第一張\n", "寫到一半", [null, null]]);
+});
+
+Deno.test("寫卡串流的旁聽：寫完的那一行存好了，才把那一段交給 handler；停止原因那一段、沒看到停止原因就結束、下游取消也一樣（主審第 3 輪 P1）", async () => {
+  const delta = (text: string) => ({
+    type: "content_block_delta",
+    delta: { type: "text_delta", text },
+  });
+  const start = {
+    type: "message_start",
+    message: { usage: { input_tokens: 5, output_tokens: 1 } },
+  };
+  const end = {
+    type: "message_delta",
+    delta: { stop_reason: "end_turn" },
+    usage: { output_tokens: 9 },
+  };
+  /// 每一次存檔都等放行（release）才算存好。
+  const listen = (events: Record<string, unknown>[], close: boolean) => {
+    const waiting: { what: string; release: () => void }[] = [];
+    const hold = (what: string) =>
+      new Promise<void>((release) => waiting.push({ what, release }));
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const e of sse(events)) c.enqueue(new TextEncoder().encode(e));
+        if (close) c.close();
+      },
+    });
+    const reader = source.pipeThrough(
+      writeUsageTap(() => hold("結算"), (text) => hold(text)),
+    ).getReader();
+    return { waiting, reader };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 3));
+  /// 等一下：這個 promise 完成了沒有。
+  const settled = async (p: Promise<unknown>) => {
+    let done = false;
+    p.then(() => (done = true), () => (done = true));
+    await tick();
+    return done;
+  };
+  const releaseAll = (w: { release: () => void }[]) =>
+    w.splice(0).forEach((x) => x.release());
+
+  const whole = listen([start, delta("第一張\n"), end], true);
+  assertEquals(await settled(whole.reader.read()), true);
+  const card = whole.reader.read();
+  assertEquals(await settled(card), false);
+  assertEquals(whole.waiting.map((w) => w.what), ["第一張\n"]);
+  releaseAll(whole.waiting);
+  assertEquals((await card).done, false);
+  // 停止原因那一段：結算那一筆也要存好。
+  const stop = whole.reader.read();
+  assertEquals(await settled(stop), false);
+  assertEquals(whole.waiting.map((w) => w.what), ["結算"]);
+  releaseAll(whole.waiting);
+  assertEquals((await stop).done, false);
+  assertEquals((await whole.reader.read()).done, true);
+
+  // 沒看到停止原因就結束：最後那半行與結算都存好才算讀完。
+  const early = listen([start, delta("寫到一半")], true);
+  await early.reader.read();
+  await early.reader.read();
+  const last = early.reader.read();
+  assertEquals(await settled(last), false);
+  assertEquals(early.waiting.map((w) => w.what), ["寫到一半", "結算"]);
+  // 兩個都要等：只放行結算還不算讀完。
+  early.waiting.pop()!.release();
+  assertEquals(await settled(last), false);
+  releaseAll(early.waiting);
+  assertEquals((await last).done, true);
+
+  // 下游取消：等存好才算取消完。
+  const cut = listen([start, delta("寫到一半")], false);
+  await cut.reader.read();
+  await cut.reader.read();
+  const cancelled = cut.reader.cancel();
+  assertEquals(await settled(cancelled), false);
+  assertEquals(cut.waiting.map((w) => w.what), ["寫到一半", "結算"]);
+  releaseAll(cut.waiting);
+  await cancelled;
+
+  // 一行還在存的時候就取消：不會冒出沒人接的錯誤。
+  const racing = listen([start, delta("第一張\n"), end], true);
+  await racing.reader.read();
+  const pending = racing.reader.read();
+  await tick();
+  const stopping = racing.reader.cancel();
+  await tick();
+  releaseAll(racing.waiting);
+  await tick();
+  releaseAll(racing.waiting);
+  await Promise.allSettled([pending, stopping]);
+  await tick();
 });
