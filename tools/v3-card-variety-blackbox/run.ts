@@ -20,7 +20,9 @@
 //     --run --confirm-paid --max-calls=<dry-run 印的次數> --budget-usd=<dry-run 印的上限>
 //
 // 費用閘門沿用 tools/v3-prev-round-blackbox：送出前先預留上限，已花費＋預留超過
-// --budget-usd、或到 --max-calls 就整批停。輸出在 out/<tag>/（已 gitignore）。
+// --budget-usd、或到 --max-calls 就整批停。輸出在 out/<tag>/（已 gitignore）：records.json
+// 是整理過的紀錄，responses.jsonl 是每一筆付費回覆的原文（一到就寫，中途中止也在），
+// requests.jsonl 是送出與結算的流水。
 import {
   estimateCostUsd,
   SONNET_5_5_PRICING,
@@ -39,7 +41,7 @@ import {
   toTurns,
 } from "../../supabase/functions/analyze-chat/guide_v3/turns.ts";
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
-import { tagDir } from "./out_dir.ts";
+import { OUT_ROOT, tagDir } from "./out_dir.ts";
 import {
   type CallShape,
   estimatePlan,
@@ -308,12 +310,16 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
   if (!Array.isArray(v?.pairs) || !Array.isArray(v?.cards)) return null;
   const same: Record<string, boolean> = {};
   for (const pair of v.pairs as { a: number; b: number; same: boolean }[]) {
+    // 先看型別再比大小：編號是物件時，比大小的轉型會丟錯、中止整份報表（主審第 3 輪 P2）。
+    if (!Number.isInteger(pair?.a) || !Number.isInteger(pair?.b)) return null;
     const [a, b] = [Math.min(pair.a, pair.b), Math.max(pair.a, pair.b)];
+    const key = `${a}-${b}`;
+    // 同一對判兩次也不算數：不知道要算哪一次。
     if (
-      !Number.isInteger(a) || !Number.isInteger(b) || a < 1 ||
-      b > cardCount || a === b || typeof pair.same !== "boolean"
+      a < 1 || b > cardCount || a === b || typeof pair.same !== "boolean" ||
+      key in same
     ) return null;
-    same[`${a}-${b}`] = pair.same;
+    same[key] = pair.same;
   }
   for (let a = 1; a <= cardCount; a++) {
     for (let b = a + 1; b <= cardCount; b++) {
@@ -321,7 +327,8 @@ export function parseJudge(text: string, cardCount: number): JudgeOnce | null {
     }
   }
   const cards = v.cards as JudgedCard[];
-  const numbers = cards.map((c) => c?.card).sort((x, y) => x - y);
+  if (cards.some((c) => !Number.isInteger(c?.card))) return null;
+  const numbers = cards.map((c) => c.card).sort((x, y) => x - y);
   if (
     numbers.join() !==
       Array.from({ length: cardCount }, (_, i) => i + 1).join() ||
@@ -600,8 +607,8 @@ export function parseOptions(args: readonly string[]): Options {
   if (maxCalls !== null && !(Number.isInteger(maxCalls) && maxCalls > 0)) {
     throw new Error("--max-calls 要是正整數");
   }
-  if (budgetUsd !== null && !(budgetUsd > 0)) {
-    throw new Error("--budget-usd 要是正數");
+  if (budgetUsd !== null && !(Number.isFinite(budgetUsd) && budgetUsd > 0)) {
+    throw new Error("--budget-usd 要是有限的正數");
   }
   if (!(Number.isInteger(repeat) && repeat >= 1 && repeat <= 5)) {
     throw new Error("--repeat 要是 1–5 的整數");
@@ -714,6 +721,13 @@ function blockedResponse(message: string): Response {
   );
 }
 
+/// 分析與評審以外一律不准連網：真的要送的只走事先存下來的 fetch、過付費閘門。handler 等不到就先結案的那一步，晚一點才換模型重打時，
+/// 分析期間的攔截已經還原，沒擋的話會帶著金鑰、繞過閘門直接送出去。
+export function blockStrayFetch(): void {
+  globalThis.fetch = () =>
+    Promise.resolve(blockedResponse("blackbox: outside an analysis"));
+}
+
 /// dry-run 的假讀局面：綠燈、一般分享，流程一定走到出卡與說明。
 const FAKE_READ_TAGS = {
   light: "green",
@@ -777,7 +791,7 @@ interface ProviderCall {
   reservationUsd: number;
   actualUsd: number | null;
   usage: Record<string, number> | null;
-  /// 模型回的 stop_reason（寫卡是 max_tokens 就是被上限切斷）；舊紀錄沒有這一欄。
+  /// 模型回的 stop_reason（寫卡是 max_tokens 就是被上限切斷）；串流沒回就結束的是 null，舊紀錄沒有這一欄。
   stopReason?: string | null;
 }
 
@@ -815,7 +829,7 @@ interface RunRecord {
   herChars?: number;
   /// 從開始分析到第一張卡送出的毫秒數（handler 的 trace；含讀局面那一步）；舊紀錄沒有這一欄。
   firstCardMs?: number | null;
-  /// 寫了但被定稿拿掉的卡（含外洩哨兵）。
+  /// 寫了但被定稿拿掉的卡（含外洩哨兵）；整組都被拿掉的那一次照 handler 最後記的那一筆。
   removed: number;
   removedDetail: unknown[];
   judge: JudgeResult | null;
@@ -823,9 +837,55 @@ interface RunRecord {
   providerCalls: ProviderCall[];
 }
 
+/// handler 每次分析結束記的那一筆（logger.ts logInfo：第一個參數是事件名，第二個是欄位）。
+const OUTCOME_EVENT = "[analyze-chat] guide_v3_outcome";
+type OutcomeLog = Readonly<Record<string, unknown>>;
+/// 有一次分析正在跑（console 換掉了）。
+let analyzing = false;
+
+/// 跑一次分析，回填進紀錄的欄位。handler 的 console 收起來（verbose 照印），順手留下它最後記的 guide_v3_outcome：一張都沒出卡的那一次
+/// 沒有最後結果，被定稿拿掉幾張只有那一筆看得到（主審第 2 輪 P3）。
+export async function analyzeOnce(args: {
+  readonly run: () => Promise<V3HarnessOutcome>;
+  /// 她最新這一輪的字數。
+  readonly herChars: number;
+  readonly verbose?: boolean;
+  /// verbose 印出來之前遮掉金鑰（乾跑沒有真的金鑰，不給）。
+  readonly redact?: (text: string) => string;
+}): Promise<Partial<RunRecord>> {
+  if (analyzing) {
+    throw new Error("analyzeOnce 不能重疊：console 是整個程序共用的");
+  }
+  analyzing = true;
+  const saved = [console.log, console.info, console.warn, console.error];
+  let outcomeLog = null as OutcomeLog | null;
+  const listen =
+    (original: typeof console.log): typeof console.log => (...data) => {
+      if (data[0] === OUTCOME_EVENT && data[1] && typeof data[1] === "object") {
+        outcomeLog = data[1] as OutcomeLog;
+      }
+      if (!args.verbose) return;
+      original(
+        ...(args.redact
+          ? data.map((d) =>
+            args.redact!(typeof d === "string" ? d : Deno.inspect(d))
+          )
+          : data),
+      );
+    };
+  [console.log, console.info, console.warn, console.error] = saved.map(listen);
+  try {
+    return recordFrom(await args.run(), args.herChars, outcomeLog);
+  } finally {
+    [console.log, console.info, console.warn, console.error] = saved;
+    analyzing = false;
+  }
+}
+
 function recordFrom(
   outcome: V3HarnessOutcome,
   herChars: number,
+  outcomeLog: OutcomeLog | null,
 ): Partial<RunRecord> {
   const read = outcome.events.find((e) => e.type === "analysis.read");
   const error = outcome.events.find((e) => e.type === "analysis.error");
@@ -840,9 +900,17 @@ function recordFrom(
   const trace = outcome.finalResult?.guideV3Trace as
     | { specs?: unknown[]; removed?: unknown[]; firstCardMs?: number | null }
     | undefined;
+  // 出了卡才出事的（例如被輸出上限切斷）handler 照樣結案，代碼在最後結果裡（工具主審第 3 輪 P2）。
+  const interrupted = (outcome.finalResult?.telemetry as
+    | { writeInterruptedCode?: unknown }
+    | undefined)?.writeInterruptedCode;
   return {
     status: outcome.status,
-    errorCode: error ? String(error.code) : null,
+    errorCode: error
+      ? String(error.code)
+      : typeof interrupted === "string"
+      ? interrupted
+      : null,
     decision: read ? String(read.decision) : null,
     light: read ? String(read.light) : null,
     herMove: read
@@ -853,8 +921,11 @@ function recordFrom(
       : null,
     cards,
     specs: trace?.specs ?? [],
-    removed: trace?.removed?.length ?? 0,
-    removedDetail: trace?.removed ?? [],
+    removed: trace?.removed?.length ?? Number(outcomeLog?.cardsRemoved ?? 0),
+    removedDetail: trace?.removed ??
+      ((outcomeLog?.removedReasons ?? []) as unknown[]).map((reason) => ({
+        reason,
+      })),
     metrics: cards.length
       ? groupMetrics(cards.map((c) => c.messages), herChars)
       : null,
@@ -872,47 +943,68 @@ function headersWithoutLength(headers: Headers): Headers {
   return out;
 }
 
-function usageFrom(raw: unknown): Record<string, number> | null {
+/// 模型回的 token 數：有限的非負數。
+function isTokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/// 模型回的用量。輸入、輸出一定要有，快取兩欄沒用到時可能沒給或是 null（當 0）；有一欄不是有限的非負數就整個不算，呼叫端照沒有用量
+/// 處理：保留預留額、整批停。當成零會少算錢，硬轉會變成 NaN、跟預算比大小永遠是 false，閘門都會失效（#125 主審第 3 輪、工具主審第 1 輪）。
+export function usageFrom(raw: unknown): Record<string, number> | null {
   const u = raw as Record<string, unknown> | null | undefined;
-  if (!u || typeof u.output_tokens !== "number") return null;
+  if (!u || !isTokenCount(u.input_tokens) || !isTokenCount(u.output_tokens)) {
+    return null;
+  }
+  const [cacheRead, cacheCreation] = [
+    u.cache_read_input_tokens ?? 0,
+    u.cache_creation_input_tokens ?? 0,
+  ];
+  if (!isTokenCount(cacheRead) || !isTokenCount(cacheCreation)) return null;
   return {
-    inputTokens: Number(u.input_tokens ?? 0),
-    outputTokens: Number(u.output_tokens),
-    cacheReadInputTokens: Number(u.cache_read_input_tokens ?? 0),
-    cacheCreationInputTokens: Number(u.cache_creation_input_tokens ?? 0),
+    inputTokens: u.input_tokens,
+    outputTokens: u.output_tokens,
+    cacheReadInputTokens: cacheRead,
+    cacheCreationInputTokens: cacheCreation,
   };
 }
 
-/// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量與 stop_reason，讀完交給 onSettle（只會叫一次）。
-/// 模型一回 stop_reason（最後那個 message_delta）就先結算，不等串流讀完：handler 讀到 max_tokens 會丟錯並取消串流，這時
-/// flush 不會跑，被上限切斷的那一次原本就沒有用量——偏偏那是「寫卡輸出 token 最大」最該算進去的一次。
-/// 串流沒有任何 message_delta 就結束（flush）時 usage 是 null，照舊讓呼叫端整批停下來。
+/// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量、stop_reason 與文字。
+/// - onText 寫完一行就交出一行（一行一張卡，不等整段寫完，中途中止也在），最後沒換行的那一段在結束時交出。這兩個回呼都存好了，才把
+///   那一段往下傳：handler 看得到的卡，紀錄裡一定有（工具主審第 3 輪 P1）。
+/// - onSettle 只會叫一次，在文字都交出之後：模型一回 stop_reason（最後那個 message_delta）就結算，不等串流讀完——handler 讀到
+///   max_tokens 會丟錯並取消串流，這時 flush 不會跑，被上限切斷的那一次就沒有用量，偏偏那是最該算進去的一次。串流沒回 stop_reason
+///   就結束、下游先取消、上游中途斷掉時也結算。用量要看到停止原因、而且開頭（message_start）與最後那個事件都完整可信才給，缺一個就是
+///   null，呼叫端保留預留額、整批停：只拿輸出結算會把輸入當成零，拿中途的用量當最後的會少算（工具主審第 1、2 輪 P1）。
 export function writeUsageTap(
   onSettle: (
     usage: Record<string, number> | null,
     stopReason: string | null,
-  ) => void,
+  ) => Promise<void> | void,
+  onText: (text: string) => Promise<void> | void = () => {},
 ): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   let buffer = "";
-  const usage: Record<string, number> = {};
-  let sawOutput = false;
+  let start: Record<string, number> | null = null;
+  let outputTokens: number | null = null;
   let stopReason: string | null = null;
-  let settled = false;
+  let text = "";
+  let ended = false;
+  let saving: (Promise<void> | void)[] = [];
+  const saved = async () => {
+    const waiting = saving;
+    saving = [];
+    await Promise.all(waiting);
+  };
   const settleOnce = () => {
-    if (settled) return;
-    settled = true;
-    onSettle(
-      sawOutput
-        ? {
-          inputTokens: usage.inputTokens ?? 0,
-          outputTokens: usage.outputTokens ?? 0,
-          cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
-          cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
-        }
+    if (ended) return;
+    ended = true;
+    if (text !== "") saving.push(onText(text));
+    saving.push(onSettle(
+      stopReason !== null && start && outputTokens !== null
+        ? { ...start, outputTokens }
         : null,
       stopReason,
-    );
+    ));
   };
   const scan = (final: boolean) => {
     const lines = buffer.split("\n");
@@ -921,41 +1013,387 @@ export function writeUsageTap(
       if (!line.startsWith("data:")) continue;
       try {
         const event = JSON.parse(line.slice(5).trim());
-        const start = usageFrom(event?.message?.usage);
-        if (event?.type === "message_start" && start) {
-          Object.assign(usage, start);
+        if (event?.type === "message_start") {
+          start = usageFrom(event.message?.usage);
+        }
+        if (
+          event?.type === "content_block_delta" &&
+          typeof event.delta?.text === "string"
+        ) {
+          text += event.delta.text;
+          const at = text.lastIndexOf("\n") + 1;
+          if (at > 0) saving.push(onText(text.slice(0, at)));
+          text = text.slice(at);
         }
         if (event?.type !== "message_delta") continue;
-        if (typeof event?.usage?.output_tokens === "number") {
-          usage.outputTokens = event.usage.output_tokens;
-          sawOutput = true;
-        }
-        if (typeof event?.delta?.stop_reason === "string") {
+        // 以最後一個 message_delta 為準：它沒有可信的輸出用量就當沒有。
+        outputTokens = isTokenCount(event.usage?.output_tokens)
+          ? event.usage.output_tokens
+          : null;
+        if (typeof event.delta?.stop_reason === "string") {
           stopReason = event.delta.stop_reason;
         }
       } catch { /* 不是 JSON 的 data 行：略過 */ }
     }
-    if (stopReason !== null && sawOutput) settleOnce();
+    if (stopReason !== null) settleOnce();
   };
   return new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
+    async transform(chunk, controller) {
       buffer += decoder.decode(chunk, { stream: true });
       scan(false);
+      await saved();
       controller.enqueue(chunk);
     },
-    flush() {
+    async flush() {
       buffer += decoder.decode();
       scan(true);
       settleOnce();
+      await saved();
+    },
+    // 下游先取消、或上游中途斷掉。
+    async cancel() {
+      settleOnce();
+      await saved();
     },
   });
 }
 
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function textOf(json: unknown): string {
-  const content = (json as { content?: { type?: string; text?: string }[] })
-    ?.content ?? [];
-  return content.filter((b) => b.type === "text").map((b) => b.text ?? "")
-    .join("");
+  const content = (json as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return "";
+  return content.flatMap((b) =>
+    b?.type === "text" && typeof b.text === "string" ? [b.text] : []
+  ).join("");
+}
+
+export interface JudgeReply {
+  /// HTTP 狀態；連線就失敗的停在 BLOCKED。
+  readonly status: number | "BLOCKED";
+  /// 回覆裡可以用的用量；評審失敗但有用量時照樣帶回來結算。
+  readonly usage: Record<string, number> | null;
+  readonly raw: string | null;
+  /// 模型回的停止原因（max_tokens 就是被上限切斷、內容多半不完整）；沒回是 null。
+  readonly stopReason: string | null;
+  /// 沒拿到可以用的回覆的原因；拿到了就是 null。只有固定的代碼：原始的錯誤訊息不往外帶，標頭驗證失敗的訊息會把整個金鑰寫出來
+  ///（主審第 3 輪 P1）。
+  readonly error:
+    | "CONNECTION_FAILED"
+    | "HTTP_ERROR"
+    | "INVALID_REPLY"
+    | null;
+}
+
+/// 評審一次最多等這麼久（含讀完內容）。
+export const JUDGE_TIMEOUT_MS = 120_000;
+
+/// 打一次評審。連線失敗、逾時、不是 2xx、回覆不是 JSON、沒有文字，都當成這一次評審失敗、不丟錯：丟出去會中止整份報表，這一題已經花錢
+/// 出好的卡也跟著沒有紀錄（#125 主審第 2 輪 P2）。有可信的用量就一起帶回來結算，不管成不成功。
+export async function fetchJudge(
+  fetchImpl: typeof fetch,
+  apiKey: string,
+  body: Record<string, unknown>,
+  timeoutMs: number = JUDGE_TIMEOUT_MS,
+): Promise<JudgeReply> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let status: number | "BLOCKED" = "BLOCKED";
+  let ok: boolean;
+  let text: string;
+  try {
+    const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    status = response.status;
+    ok = response.ok;
+    text = await response.text();
+  } catch {
+    return {
+      status,
+      usage: null,
+      raw: null,
+      stopReason: null,
+      error: "CONNECTION_FAILED",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+  const reply = jsonOrNull(text) as
+    | { usage?: unknown; stop_reason?: unknown }
+    | null;
+  const usage = usageFrom(reply?.usage);
+  const stopReason = typeof reply?.stop_reason === "string"
+    ? reply.stop_reason
+    : null;
+  const raw = textOf(reply);
+  if (!ok) return { status, usage, raw: null, stopReason, error: "HTTP_ERROR" };
+  return raw === ""
+    ? { status, usage, raw: null, stopReason, error: "INVALID_REPLY" }
+    : { status, usage, raw, stopReason, error: null };
+}
+
+/// 一次評審的結果。sent＝真的送出去了（到上限、整批停就沒送）。
+export interface JudgeReplyOnce {
+  readonly result: JudgeOnce | null;
+  readonly raw: string | null;
+  readonly sent: boolean;
+}
+
+export interface JudgeGroup {
+  readonly result: JudgeResult | null;
+  readonly raw: (string | null)[];
+  /// 至少送出一次。
+  readonly sent: boolean;
+  /// 該判的都判了；第二次因為到上限、整批停沒送出時是 false，這時沒有分數不是評審的問題。
+  readonly complete: boolean;
+}
+
+/// 同一組判兩次。兩次都有效才有分數，所以第一次就不算數時不再付第二次的錢；每一次回來就交給 saved 存，不等整組判完
+///（工具主審第 1 輪 P1、P2）。
+export async function judgeGroup(
+  id: string,
+  ask: {
+    readonly once: (id: string) => Promise<JudgeReplyOnce>;
+    readonly saved: (raws: readonly (string | null)[]) => Promise<void>;
+  },
+): Promise<JudgeGroup> {
+  const raw: (string | null)[] = [null, null];
+  const results: (JudgeOnce | null)[] = [null, null];
+  for (let n = 0; n < 2; n++) {
+    const reply = await ask.once(`${id}#${n + 1}`);
+    if (!reply.sent) {
+      return { result: null, raw, sent: n > 0, complete: false };
+    }
+    raw[n] = reply.raw;
+    results[n] = reply.result;
+    await ask.saved([...raw]);
+    if (reply.result === null) break;
+  }
+  return { result: combineJudges(results), raw, sent: true, complete: true };
+}
+
+/// 評審連續幾組都沒有分數就整批停。單獨一組只是那一組不算、照跑；一直沒有代表評審壞了，再跑下去每一組都白付評審的錢。以組計：
+/// 一組裡一次有效一次無效也算沒有分數（工具主審第 1 輪 P2）。
+export const JUDGE_UNSCORED_LIMIT = 3;
+
+/// 記一組有沒有分數，回「該不該整批停」。
+export function judgeBreaker(): (scored: boolean) => boolean {
+  let unscored = 0;
+  return (scored) => {
+    unscored = scored ? 0 : unscored + 1;
+    return unscored >= JUDGE_UNSCORED_LIMIT;
+  };
+}
+
+/// 付費閘門：送出前先預留上限，到次數或預算上限就整批停；回來有完整可信的用量才換成實際花費、放掉預留，沒有就保留預留額、整批停。
+/// 一次只能有一筆沒結算：呼叫本來就是一筆接一筆，前一筆還沒結算就要送下一筆，代表它的花費不知道（斷線、串流沒讀完就被丟下、等不到就
+/// 先結案），不管是哪一條路徑都整批停。
+export function createGate(
+  limits: { readonly maxCalls: number; readonly budgetUsd: number },
+) {
+  let spentUsd = 0;
+  let calls = 0;
+  let stopped = false;
+  let unsettled = false;
+  let tokensPerChar = 2;
+  return {
+    stopped: () => stopped,
+    stop: () => {
+      stopped = true;
+    },
+    totals: () => ({ calls, spentUsd, tokensPerChar }),
+    /// 預留費用：過不了就回 null（整批停），過了回預留額與序號。
+    reserve: (chars: number, maxTokens: number) => {
+      const reservation = reservationUsd(chars, maxTokens, tokensPerChar);
+      if (
+        unsettled || stopBeforeCall({
+          stopped,
+          calls,
+          maxCalls: limits.maxCalls,
+          spentUsd,
+          reservationUsd: reservation,
+          budgetUsd: limits.budgetUsd,
+        })
+      ) {
+        stopped = true;
+        return null;
+      }
+      calls++;
+      spentUsd += reservation;
+      unsettled = true;
+      return { reservation, seq: calls };
+    },
+    settle: (
+      call: ProviderCall,
+      reservation: number,
+      chars: number,
+      usage: Record<string, number> | null,
+    ) => {
+      if (!usage) {
+        stopped = true;
+        return;
+      }
+      unsettled = false;
+      call.usage = usage;
+      call.actualUsd = estimateCostUsd(
+        {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadInputTokens: usage.cacheReadInputTokens,
+          cacheCreationInputTokens: usage.cacheCreationInputTokens,
+        },
+        SONNET_5_5_PRICING,
+      );
+      spentUsd += call.actualUsd - reservation;
+      const input = usage.inputTokens + usage.cacheReadInputTokens +
+        usage.cacheCreationInputTokens;
+      tokensPerChar = Math.max(tokensPerChar, input / Math.max(1, chars));
+    },
+  };
+}
+
+/// 一行一筆、只加不改的紀錄檔：照叫的順序寫，上一筆還沒寫完就排隊。寫不進去時通知 onError、不丟錯，不擋後面的紀錄。
+export function createJournal(
+  url: URL,
+  onError: () => void,
+  io: {
+    readonly writeTextFile: (
+      url: URL,
+      text: string,
+      options: { append: true },
+    ) => Promise<void>;
+  } = Deno,
+  redact: (text: string) => string = (text) => text,
+) {
+  let last: Promise<void> = Promise.resolve();
+  return {
+    append: (entry: Record<string, unknown>): Promise<void> => {
+      const line =
+        redact(JSON.stringify({ at: new Date().toISOString(), ...entry })) +
+        "\n";
+      last = last.then(() => io.writeTextFile(url, line, { append: true }))
+        .catch(onError);
+      return last;
+    },
+    flush: () => last,
+  };
+}
+
+/// 送出之前：等前一筆的回覆落盤、預留費用、把這一筆先記進流水，都成才准送；回 null 就不送。寫不進去時紀錄檔會叫停（onError），這裡
+/// 再看一次，不然花了錢沒有紀錄。
+export async function permitCall(
+  gate: Pick<ReturnType<typeof createGate>, "reserve" | "stopped">,
+  { requests, responses }: {
+    readonly requests: Pick<ReturnType<typeof createJournal>, "append">;
+    readonly responses: Pick<ReturnType<typeof createJournal>, "flush">;
+  },
+  call: {
+    readonly chars: number;
+    readonly maxTokens: number;
+    readonly entry: Readonly<Record<string, unknown>>;
+  },
+): Promise<{ reservation: number; seq: number } | null> {
+  await responses.flush();
+  const held = gate.reserve(call.chars, call.maxTokens);
+  if (!held) return null;
+  await requests.append({
+    seq: held.seq,
+    ...call.entry,
+    phase: "send",
+    reservation: held.reservation,
+  });
+  return gate.stopped() ? null : held;
+}
+
+/// 已經送出的請求：拿不到回覆（斷線、逾時、內容讀到一半）就整批停、只記固定代碼，預留額留著；錯誤照原樣往外丟給 handler 處理
+///（工具主審第 2 輪 P1）。
+export async function orStop<T>(
+  gate: Pick<ReturnType<typeof createGate>, "stop">,
+  requests: Pick<ReturnType<typeof createJournal>, "append">,
+  entry: Readonly<Record<string, unknown>>,
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    gate.stop();
+    await requests.append({
+      ...entry,
+      phase: "failed",
+      error: "CONNECTION_FAILED",
+    });
+    throw error;
+  }
+}
+
+/// 寫進檔案之前把這次的金鑰遮掉：上游或代理把標頭回顯在內容裡時也不會落盤（工具主審第 2 輪 P3）。
+export function redactor(apiKey: string): (text: string) => string {
+  return (text) => text.replaceAll(apiKey, "［金鑰］");
+}
+
+/// 建這次的輸出資料夾。排他建立：同一個 tag 已經有人建（包括另一個程序剛剛建）就拒絕，不會兩邊寫同一份紀錄（工具主審第 1 輪 P3）。
+export async function claimDir(
+  root: URL,
+  dir: URL,
+  io: {
+    readonly mkdir: (
+      url: URL,
+      options?: { recursive?: boolean },
+    ) => Promise<void>;
+  } = Deno,
+): Promise<void> {
+  await io.mkdir(root, { recursive: true });
+  try {
+    await io.mkdir(dir);
+  } catch (error) {
+    if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+    throw new Error(
+      `out/${
+        dir.pathname.split("/").at(-2)
+      } 已經存在，不覆寫證據；換一個 --tag`,
+    );
+  }
+}
+
+/// 金鑰檔要剛好是一行、沒有空白與看不見的字：多一行備註時標頭驗證會失敗，錯誤訊息會帶著整個金鑰。不合格就丟錯，訊息不帶內容
+///（主審第 3 輪 P1）。
+export function cleanApiKey(text: string): string {
+  const key = text.replace(/\r?\n$/, "");
+  if (!/^[\x21-\x7e]+$/.test(key)) {
+    throw new Error(
+      "~/.config/anthropic/key 要剛好是一行金鑰，不能是空的，前後與中間都不能有空白或多的換行",
+    );
+  }
+  return key;
+}
+
+/// 先寫同一個資料夾的暫存檔，成功再換過去：寫到一半出事（磁碟滿、程序中止）時，前一份完整的紀錄還在（主審第 3 輪 P2）。
+export async function writeAtomic(
+  url: URL,
+  text: string,
+  io: {
+    readonly writeTextFile: (url: URL, text: string) => Promise<void>;
+    readonly rename: (from: URL, to: URL) => Promise<void>;
+  } = Deno,
+): Promise<void> {
+  const tmp = new URL(url);
+  tmp.pathname += ".tmp";
+  await io.writeTextFile(tmp, text);
+  await io.rename(tmp, url);
 }
 
 function fmt(n: number | null, digits = 2): string {
@@ -972,8 +1410,8 @@ function cardReport(
     "",
     "## 各臂的卡片（每一次實際送出的卡都算，跟評審有沒有成功無關）",
     "",
-    "| 臂 | 有出卡的次數 | 題數 | 張數 | 平均張數 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 | 有問她 | 字數比（中位數） |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| 臂 | 沒跑到 | 有出卡的次數 | 題數 | 張數 | 平均張數 | 被拿掉 | 記下了 | 一則卡 | 兩則卡 | 問句結尾 | 平均字數 | 有問她 | 字數比（中位數） |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   for (const arm of arms) {
     const all = records.filter((r) => r.arm === arm);
@@ -989,7 +1427,9 @@ function cardReport(
     const per = (n: number, of: number, digits: number) =>
       fmt(of === 0 ? null : n / of, digits);
     lines.push(
-      `| ${arm} | ${rows.length} | ${
+      `| ${arm} | ${
+        all.filter((r) => r.status === "NOT_RUN_CAP_OR_STOP").length
+      } | ${rows.length} | ${
         new Set(rows.map((r) => r.caseId)).size
       } | ${cards} | ${per(cards, rows.length, 2)} | ${
         all.reduce((s, r) => s + (r.removed ?? 0), 0)
@@ -1004,7 +1444,7 @@ function cardReport(
   }
   lines.push(
     "",
-    "各臂的次數、題數、張數不一樣時，先看是哪幾題沒出卡再比。「有問她」是程式判的（問號、句尾的嗎、你呢／對吧，或要不要這類正反問；「問句結尾」只看最後一則的問號），只拿來比同一批裡的各臂，不要跟人工數的直接比。「字數比」：卡片字數 ÷ 她這一輪的字數。",
+    "「沒跑到」是整批停下來或到上限之後的。各臂的次數、題數、張數不一樣時，先看是哪幾題沒出卡再比。「有問她」是程式判的（問號、句尾的嗎、你呢／對吧，或要不要這類正反問；「問句結尾」只看最後一則的問號），只拿來比同一批裡的各臂，不要跟人工數的直接比。「字數比」：卡片字數 ÷ 她這一輪的字數。",
   );
   return lines;
 }
@@ -1023,10 +1463,10 @@ function writeReport(
     "",
     "## 寫卡的等待與用量",
     "",
-    "前四個數字以一次分析計：「送出寫卡」是寫卡的請求真的送到模型；「送出但沒出卡」是逾時、第一張卡之前就被切斷、整組被拿掉這些，沒有第一張卡的秒數，要跟秒數一起看；「沒送出」是輪到寫卡，卻被呼叫上限、預算或備援模型的閘門擋在送出之前，不是寫卡失敗。第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂。後四個數字以送出的寫卡請求計：輸出 token 含思考；「沒有用量」是連線失敗、串流中斷這些拿不到用量的，不在 token 兩欄裡。「—」是沒有資料或舊紀錄沒記。",
+    "前四個數字以一次分析計：「送出寫卡」是寫卡的請求真的送到模型；「送出但沒出卡」是逾時、第一張卡之前就被切斷、整組被拿掉這些，沒有第一張卡的秒數，要跟秒數一起看；「沒送出」是輪到寫卡，卻被呼叫上限、預算或備援模型的閘門擋在送出之前，不是寫卡失敗。第一張卡的秒數從開始分析算起（含讀局面那一步），是這台機器連到模型的時間，只拿來比同一批裡的各臂。後面的數字以送出的寫卡請求計：輸出 token 含思考；「沒有用量」是連線失敗、串流中斷這些拿不到用量的，不在 token 兩欄裡；「知道停止原因」是有回停止原因的／送出的，兩個數字不一樣時，「被上限切斷」只是至少這麼多次，不能當成零次。「—」是沒有資料或舊紀錄沒記。",
     "",
-    "| 臂 | 送出寫卡 | 有出卡 | 送出但沒出卡 | 沒送出 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡輸出 token 中位數 | 最大 | 沒有用量 | 被上限切斷 |",
-    "|---|---|---|---|---|---|---|---|---|---|---|",
+    "| 臂 | 送出寫卡 | 有出卡 | 送出但沒出卡 | 沒送出 | 第一張卡中位數（秒） | 第 90 百分位（秒） | 寫卡輸出 token 中位數 | 最大 | 沒有用量 | 知道停止原因 | 被上限切斷 |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   for (const arm of arms) {
     const rows = reached.filter((r) => r.arm === arm);
@@ -1039,10 +1479,9 @@ function writeReport(
     const tokens = calls.flatMap((c) =>
       typeof c.usage?.outputTokens === "number" ? [c.usage.outputTokens] : []
     );
-    // 有沒有被切斷要看 stop_reason：一個都沒記到（舊紀錄、全部連線失敗）就不寫 0。
-    const stopped = calls.flatMap((c) =>
-      c.stopReason === undefined ? [] : [c.stopReason]
-    );
+    // 有沒有被切斷只看真的有回的停止原因：沒這一欄的（舊紀錄、連線失敗）、串流沒回就結束的（null）都是不知道，不當成沒被切斷
+    //（主審第 2 輪 P2）；一個都不知道就不寫 0。
+    const reasons = calls.flatMap((c) => c.stopReason ? [c.stopReason] : []);
     lines.push(
       `| ${arm} | ${sent.length} | ${shown.length} | ${
         sent.length - shown.length
@@ -1054,23 +1493,36 @@ function writeReport(
         fmt(median(tokens), 0)
       } | ${tokens.length ? Math.max(...tokens) : "—"} | ${
         calls.length - tokens.length
-      } | ${
-        stopped.length === 0
+      } | ${reasons.length}／${calls.length} | ${
+        reasons.length === 0
           ? "—"
-          : stopped.filter((reason) => reason === "max_tokens").length
+          : reasons.filter((reason) => reason === "max_tokens").length
       } |`,
     );
   }
   return lines;
 }
 
+interface CalibrationRow {
+  readonly id: string;
+  readonly expected: number;
+  readonly distinct: number | null;
+  /// 到上限、整批停沒送出的是 false；舊紀錄沒有這一欄。
+  readonly sent?: boolean;
+  /// 該判的都判了；第二次因為到上限、整批停沒送出的是 false；舊紀錄沒有這一欄。
+  readonly complete?: boolean;
+}
+
+/// 一筆紀錄的結果：決定（沒有就是 HTTP 狀態），出錯的加錯誤代碼。
+const resultOf = (r: RunRecord) =>
+  `${r.decision ?? r.status}${r.errorCode ? ` ${r.errorCode}` : ""}`;
+
+/// 評審逐次的結果；沒評、或更早的格式（沒有逐次結果）是空的。
+const judgeRuns = (r: RunRecord): readonly JudgeOnce[] => r.judge?.runs ?? [];
+
 export function summarize(
   records: readonly RunRecord[],
-  calibration: readonly {
-    id: string;
-    expected: number;
-    distinct: number | null;
-  }[],
+  calibration: readonly CalibrationRow[],
   spentUsd: number,
   calls: number,
 ): string {
@@ -1093,7 +1545,13 @@ export function summarize(
       const rows = calibration.filter((c) => c.id === id);
       lines.push(
         `| ${id} | ${rows[0].expected} | ${
-          rows.map((c) => c.distinct ?? "無效").join("、")
+          rows.map((c) =>
+            c.distinct ?? (c.sent === false
+              ? "沒送出"
+              : c.complete === false
+              ? "只送出一次"
+              : "無效")
+          ).join("、")
         } |`,
       );
     }
@@ -1102,7 +1560,8 @@ export function summarize(
   const arms = [...new Set(records.map((r) => r.arm))];
   const ok = (arm: string) =>
     records.filter((r) =>
-      r.arm === arm && r.judge && r.metrics && r.metrics.cards >= 2
+      r.arm === arm && judgeRuns(r).length > 0 && r.metrics &&
+      r.metrics.cards >= 2
     );
   /// 同一題各次之間不同回法數的差距（最大減最小），各題平均：這一臂的自然起伏。
   const spread = (arm: string) => {
@@ -1123,25 +1582,31 @@ export function summarize(
   lines.push(
     "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
     "",
-    "| 臂 | 組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
+    "| 臂 | 有效組數／應評組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
     "|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const arm of arms) {
     const rows = ok(arm);
+    // 應評：出了兩張以上、要請評審的組。一組有效的都沒有時每一欄都是 —，不寫成 0（工具主審第 1 輪）。
+    const due = records.filter((r) => r.arm === arm && r.cards.length >= 2);
     const cards = rows.reduce((s, r) => s + r.metrics!.cards, 0);
     const sum = (f: (r: RunRecord) => number) =>
       rows.reduce((s, r) => s + f(r), 0);
-    const pct = (n: number) =>
-      cards === 0 ? "—" : `${Math.round((n / cards) * 100)}%`;
+    const per = (n: number, of: number) => fmt(of === 0 ? null : n / of);
+    const count = (n: number) => rows.length === 0 ? "—" : n;
     lines.push(
-      `| ${arm} | ${rows.length} | ${fmt(cards / (rows.length || 1))} | ${
-        fmt(sum((r) => r.judge!.distinct) / (rows.length || 1))
-      } | ${fmt(spread(arm))} | ${
-        rows.filter((r) => r.judge!.distinct <= 1).length
-      } | ${fmt(sum((r) => r.judge!.agreement) / (rows.length || 1))} | ${
-        pct(sum((r) => r.judge!.onTarget))
-      } | ${sum((r) => r.judge!.inventsHim)} | ${
-        sum((r) => r.judge!.invitesOrPromises)
+      `| ${arm} | ${rows.length}／${due.length} | ${
+        per(cards, rows.length)
+      } | ${per(sum((r) => r.judge!.distinct), rows.length)} | ${
+        fmt(spread(arm))
+      } | ${count(rows.filter((r) => r.judge!.distinct <= 1).length)} | ${
+        per(sum((r) => r.judge!.agreement), rows.length)
+      } | ${
+        cards === 0
+          ? "—"
+          : `${Math.round((sum((r) => r.judge!.onTarget) / cards) * 100)}%`
+      } | ${count(sum((r) => r.judge!.inventsHim))} | ${
+        count(sum((r) => r.judge!.invitesOrPromises))
       } |`,
     );
   }
@@ -1157,14 +1622,14 @@ export function summarize(
     { n: number; off: number; invents: number; invites: number }
   >();
   for (const r of records) {
-    if (!r.judge) continue;
+    if (judgeRuns(r).length === 0) continue;
     const specs = r.specs as { direction?: string; task?: string }[];
     r.cards.forEach((card, i) => {
       const spec = specs[card.slot - 1] ?? {};
       const key = `${r.arm}｜${spec.direction ?? card.task}`;
       const cell = byDirection.get(key) ??
         { n: 0, off: 0, invents: 0, invites: 0 };
-      const judged = r.judge!.runs.map((run) =>
+      const judged = judgeRuns(r).map((run) =>
         run.cards.find((c) => c.card === i + 1)
       );
       cell.n++;
@@ -1192,17 +1657,19 @@ export function summarize(
   for (const r of records) {
     const specs = r.specs as { direction?: string; task?: string }[];
     lines.push(
-      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${r.decision ?? r.status} | ${
+      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${resultOf(r)} | ${
         r.cards.map((c) => specs[c.slot - 1]?.direction ?? c.task).join(" ")
-      } | ${r.judge ? fmt(r.judge.distinct, 1) : "—"}／${r.cards.length} | ${
-        r.judge ? r.judge.runs.map((x) => x.distinct).join("、") : "—"
+      } | ${
+        judgeRuns(r).length ? fmt(r.judge!.distinct, 1) : "—"
+      }／${r.cards.length} | ${
+        judgeRuns(r).map((x) => x.distinct).join("、") || "—"
       } |`,
     );
   }
   lines.push("", "## 卡片全文");
   for (const r of records) {
     const specs = r.specs as { direction?: string; task?: string }[];
-    lines.push("", `### ${r.id}（${r.decision ?? r.status}）`);
+    lines.push("", `### ${r.id}（${resultOf(r)}）`);
     for (const c of r.cards) {
       lines.push(
         `- ${c.slot}. ${specs[c.slot - 1]?.direction ?? c.task}：${
@@ -1233,6 +1700,12 @@ async function main(): Promise<void> {
       ),
     )
     : null;
+  // 重評要先確認每一筆都找得到對話，跑到一半才發現就白花錢了。
+  for (const old of prior ?? []) {
+    if (old.cards.length >= 2 && !cases.some((c) => c.id === old.caseId)) {
+      throw new Error(`找不到案例 ${old.caseId}`);
+    }
+  }
   const plan = prior ? [] : planRuns(cases, options.arms, options.repeat);
 
   let head = "";
@@ -1243,8 +1716,9 @@ async function main(): Promise<void> {
     if (dirty) throw new Error("追蹤檔有未提交修改，結果對不回 commit；先提交");
     const home = Deno.env.get("HOME");
     if (!home) throw new Error("讀不到 HOME，找不到金鑰");
-    apiKey = (await Deno.readTextFile(`${home}/.config/anthropic/key`)).trim();
-    if (!apiKey) throw new Error("~/.config/anthropic/key 是空的");
+    apiKey = cleanApiKey(
+      await Deno.readTextFile(`${home}/.config/anthropic/key`),
+    );
   }
   // handler 一載入就讀 env 常數，寫卡的 streaming_fallback 也在載入時存下 fetch：先記下
   // 真的 fetch、裝轉接器、設好 env，最後才載入入口。
@@ -1266,63 +1740,43 @@ async function main(): Promise<void> {
   const { runGuideV3StreamThroughHandler } = await import(
     "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts"
   );
+  blockStrayFetch();
 
   const print = console.log.bind(console);
-  const quiet = () => {
-    if (options.verbose) return () => {};
-    const saved = [console.log, console.info, console.warn, console.error];
-    console.log =
-      console.info =
-      console.warn =
-      console.error =
-        () => {};
-    return () => {
-      [console.log, console.info, console.warn, console.error] = saved;
-    };
-  };
 
-  await Deno.mkdir(outDir, { recursive: true });
-  const requestsLog = new URL("requests.jsonl", outDir);
-  const appendLog = (entry: Record<string, unknown>) =>
-    Deno.writeTextFile(
-      requestsLog,
-      JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n",
-      { append: true },
-    );
+  await claimDir(OUT_ROOT, outDir);
+  const gate = createGate({
+    // 乾跑不會送出，閘門用不到。
+    maxCalls: options.maxCalls ?? 0,
+    budgetUsd: options.budgetUsd ?? 0,
+  });
+  /// 紀錄寫不進去：整批停，不再花錢。
+  const journalFailed = () => {
+    gate.stop();
+    print("紀錄檔寫不進去，整批停下來。");
+  };
+  // 乾跑的金鑰是固定的假字串，不用遮。
+  const redact = options.run ? redactor(apiKey) : (text: string) => text;
+  const journal = (name: string) =>
+    createJournal(new URL(name, outDir), journalFailed, Deno, redact);
+  const requests = journal("requests.jsonl");
+  const responses = journal("responses.jsonl");
+  const save = (name: string, text: string) =>
+    writeAtomic(new URL(name, outDir), redact(text));
 
   const records: RunRecord[] = [];
+  const saveRecords = () =>
+    save("records.json", JSON.stringify(records, null, 2));
+  const judgeIsBroken = judgeBreaker();
   const callShapes: CallShape[] = [];
   const systemKeys = new Set<string>();
-  let spentUsd = 0;
-  let calls = 0;
-  let stopped = false;
-  let tokensPerChar = 2;
 
-  const settle = (
-    call: ProviderCall,
-    reservation: number,
-    chars: number,
-    usage: Record<string, number> | null,
-  ) => {
-    if (!usage) {
-      stopped = true;
-      return;
-    }
-    call.usage = usage;
-    call.actualUsd = estimateCostUsd(
-      {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cacheReadInputTokens: usage.cacheReadInputTokens,
-        cacheCreationInputTokens: usage.cacheCreationInputTokens,
-      },
-      SONNET_5_5_PRICING,
-    );
-    spentUsd += call.actualUsd - reservation;
-    const input = usage.inputTokens + usage.cacheReadInputTokens +
-      usage.cacheCreationInputTokens;
-    tokensPerChar = Math.max(tokensPerChar, input / Math.max(1, chars));
-  };
+  /// 評審每回來一次就先存進這一筆紀錄。
+  const saveJudge =
+    (record: RunRecord) => async (raws: readonly (string | null)[]) => {
+      record.judgeRaw = [...raws];
+      await saveRecords();
+    };
 
   const noteShape = async (request: Record<string, unknown>) => {
     const chars = promptChars(request);
@@ -1339,39 +1793,21 @@ async function main(): Promise<void> {
     return chars;
   };
 
-  /// 預留費用：過不了就回 null（整批停），過了回預留額與序號。
-  const reserve = (chars: number, maxTokens: number) => {
-    const reservation = reservationUsd(chars, maxTokens, tokensPerChar);
-    if (
-      stopBeforeCall({
-        stopped,
-        calls,
-        maxCalls: options.maxCalls!,
-        spentUsd,
-        reservationUsd: reservation,
-        budgetUsd: options.budgetUsd!,
-      })
-    ) {
-      stopped = true;
-      return null;
-    }
-    calls++;
-    spentUsd += reservation;
-    return { reservation, seq: calls };
-  };
-
   const callJudge = async (
     id: string,
     messages: readonly Msg[],
     cards: readonly (readonly string[])[],
     sink: ProviderCall[],
-  ): Promise<{ result: JudgeOnce | null; raw: string | null }> => {
+  ): Promise<JudgeReplyOnce> => {
     const body = judgeRequestBody(messages, cards);
     const chars = await noteShape(body);
-    if (!options.run) return { result: null, raw: null };
     const total = chars.system + chars.user;
-    const held = reserve(total, JUDGE_MAX_TOKENS);
-    if (!held) return { result: null, raw: null };
+    const held = await permitCall(gate, { requests, responses }, {
+      chars: total,
+      maxTokens: JUDGE_MAX_TOKENS,
+      entry: { id, stage: "judge" },
+    });
+    if (!held) return { result: null, raw: null, sent: false };
     const call: ProviderCall = {
       stage: "judge",
       model: JUDGE_MODEL,
@@ -1382,41 +1818,38 @@ async function main(): Promise<void> {
       usage: null,
     };
     sink.push(call);
-    await appendLog({ seq: held.seq, id, stage: "judge", phase: "send" });
     call.sent = true;
-    const response = await nativeFetch(
-      "https://api.anthropic.com/v1/messages",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify(body),
-      },
-    );
-    call.status = response.status;
-    if (!response.ok) {
-      stopped = true;
-      await appendLog({
-        seq: held.seq,
-        id,
-        phase: "failed",
-        status: response.status,
-      });
-      return { result: null, raw: null };
-    }
-    const json = await response.json();
-    settle(call, held.reservation, total, usageFrom(json?.usage));
-    const raw = textOf(json);
-    await appendLog({
+    const reply = await fetchJudge(nativeFetch, apiKey, body);
+    call.status = reply.status;
+    call.stopReason = reply.stopReason;
+    // 有可信的用量就照實結算，沒有就保留預留額、整批停。
+    gate.settle(call, held.reservation, total, reply.usage);
+    if (reply.error !== null) gate.stop();
+    const result = reply.raw === null
+      ? null
+      : parseJudge(reply.raw, cards.length);
+    await responses.append({
       seq: held.seq,
       id,
-      phase: "done",
+      stage: "judge",
+      model: JUDGE_MODEL,
+      status: reply.status,
+      stopReason: reply.stopReason,
+      usage: reply.usage,
+      text: reply.raw,
+    });
+    await requests.append({
+      seq: held.seq,
+      id,
+      phase: reply.error === null ? "done" : "failed",
+      status: reply.status,
+      ...(reply.error === null ? {} : { error: reply.error }),
+      ...(reply.error === null && result === null
+        ? { judge: "INVALID_CONTENT" }
+        : {}),
       actualUsd: call.actualUsd,
     });
-    return { result: parseJudge(raw, cards.length), raw };
+    return { result, raw: reply.raw, sent: true };
   };
 
   const judgeTwice = async (
@@ -1424,13 +1857,22 @@ async function main(): Promise<void> {
     messages: readonly Msg[],
     cards: readonly (readonly string[])[],
     sink: ProviderCall[],
-  ) => {
-    const first = await callJudge(`${id}#1`, messages, cards, sink);
-    const second = await callJudge(`${id}#2`, messages, cards, sink);
-    return {
-      result: combineJudges([first.result, second.result]),
-      raw: [first.raw, second.raw],
-    };
+    saved: (raws: readonly (string | null)[]) => Promise<void> = () =>
+      Promise.resolve(),
+  ): Promise<JudgeGroup> => {
+    if (!options.run) {
+      // 乾跑：兩次都記進估價（真跑時第一次無效會省下第二次，估價抓滿）。
+      for (let n = 0; n < 2; n++) {
+        await noteShape(judgeRequestBody(messages, cards));
+      }
+      return { result: null, raw: [null, null], sent: false, complete: false };
+    }
+    const group = await judgeGroup(id, {
+      once: (one) => callJudge(one, messages, cards, sink),
+      saved,
+    });
+    if (group.complete && judgeIsBroken(group.result !== null)) gate.stop();
+    return group;
   };
 
   for (const run of plan) {
@@ -1455,7 +1897,7 @@ async function main(): Promise<void> {
       providerCalls: [],
     };
     records.push(record);
-    if (stopped) continue;
+    if (gate.stopped()) continue;
 
     const model: V3HarnessModel = async (request, init) => {
       const stage = v3HarnessStage(request);
@@ -1479,59 +1921,84 @@ async function main(): Promise<void> {
         return blockedResponse("blackbox: fallback model blocked");
       }
       const total = chars.system + chars.user;
-      const held = reserve(total, Number(request.max_tokens));
-      if (!held) return blockedResponse("blackbox: budget or call cap reached");
-      call.reservationUsd = held.reservation;
-      await appendLog({
-        seq: held.seq,
-        id: run.id,
-        stage,
-        phase: "send",
-        reservation: held.reservation,
+      const held = await permitCall(gate, { requests, responses }, {
+        chars: total,
+        maxTokens: Number(request.max_tokens),
+        entry: { id: run.id, stage },
       });
+      if (!held) {
+        return blockedResponse("blackbox: budget, call cap or journal");
+      }
+      call.reservationUsd = held.reservation;
       call.sent = true;
-      const response = await nativeFetch(
-        "https://api.anthropic.com/v1/messages",
-        init,
+      const entry = { seq: held.seq, id: run.id };
+      const response = await orStop(
+        gate,
+        requests,
+        entry,
+        () => nativeFetch("https://api.anthropic.com/v1/messages", init),
       );
       call.status = response.status;
       if (!response.ok || !response.body) {
-        stopped = true;
-        await appendLog({
-          seq: held.seq,
-          id: run.id,
+        gate.stop();
+        await requests.append({
+          ...entry,
           phase: "failed",
           status: call.status,
         });
         return response;
       }
+      /// 付費回覆的文字一到就寫：中途中止、後面的步驟出事都還在。
+      const keepText = (text: string) =>
+        responses.append({ ...entry, stage, text });
+      const keepEnd = async () => {
+        await responses.append({
+          ...entry,
+          stage,
+          end: true,
+          model: call.model,
+          status: call.status,
+          stopReason: call.stopReason ?? null,
+          usage: call.usage,
+        });
+        await requests.append({
+          ...entry,
+          phase: call.usage ? "done" : "no_usage",
+          actualUsd: call.actualUsd,
+        });
+      };
       if (stage !== "write") {
-        const json = await response.json();
+        const body = await orStop(
+          gate,
+          requests,
+          entry,
+          () => response.text(),
+        );
+        const json = jsonOrNull(body) as
+          | { usage?: unknown; stop_reason?: unknown }
+          | null;
         call.stopReason = typeof json?.stop_reason === "string"
           ? json.stop_reason
           : null;
-        settle(call, held.reservation, total, usageFrom(json?.usage));
-        await appendLog({
-          seq: held.seq,
-          id: run.id,
-          phase: "done",
-          actualUsd: call.actualUsd,
-        });
-        return new Response(JSON.stringify(json), {
+        gate.settle(call, held.reservation, total, usageFrom(json?.usage));
+        // 解析不了的內容不落盤，只記長度。
+        if (json === null) {
+          await responses.append({ ...entry, stage, notJson: body.length });
+        } else await keepText(textOf(json));
+        await keepEnd();
+        return new Response(body, {
           status: response.status,
           headers: headersWithoutLength(response.headers),
         });
       }
-      const tap = writeUsageTap((usage, stopReason) => {
-        call.stopReason = stopReason;
-        settle(call, held.reservation, total, usage);
-        void appendLog({
-          seq: held.seq,
-          id: run.id,
-          phase: "done",
-          actualUsd: call.actualUsd,
-        });
-      });
+      const tap = writeUsageTap(
+        (usage, stopReason) => {
+          call.stopReason = stopReason;
+          gate.settle(call, held.reservation, total, usage);
+          return keepEnd();
+        },
+        keepText,
+      );
       return new Response(response.body.pipeThrough(tap), {
         status: response.status,
         headers: response.headers,
@@ -1539,44 +2006,43 @@ async function main(): Promise<void> {
     };
 
     const hash = (await sha256Hex(`${run.case.id}#${run.repeat}`)).slice(0, 12);
-    const restore = quiet();
-    let outcome: V3HarnessOutcome;
-    try {
-      outcome = await runGuideV3StreamThroughHandler({
-        createHandler: createAnalyzeChatHandler,
-        body: requestBodyFor(run),
-        env: armEnv(run.arm),
-        // 短版稱讚照 runId 抽：每次不同，同一案同一次在各臂相同。
-        runId: `11111111-2222-4333-8444-${hash}`,
-        model,
-      });
-    } finally {
-      restore();
-    }
     Object.assign(
       record,
-      recordFrom(outcome, herLatestChars(run.case.messages)),
+      await analyzeOnce({
+        run: () =>
+          runGuideV3StreamThroughHandler({
+            createHandler: createAnalyzeChatHandler,
+            body: requestBodyFor(run),
+            env: armEnv(run.arm),
+            // 短版稱讚照 runId 抽：每次不同，同一案同一次在各臂相同。
+            runId: `11111111-2222-4333-8444-${hash}`,
+            model,
+          }),
+        herChars: herLatestChars(run.case.messages),
+        verbose: options.verbose,
+        redact: options.run ? redact : undefined,
+      }),
     );
+    // 評審之前先存一次，評審每回來一次再存一次：哪一步出事，前面已經花錢的都在。
+    if (options.run) await saveRecords();
     if (record.cards.length >= 2) {
       const judged = await judgeTwice(
         run.id,
         run.case.messages,
         record.cards.map((c) => c.messages),
         record.providerCalls,
+        saveJudge(record),
       );
       record.judge = judged.result;
       record.judgeRaw = judged.raw;
     }
     if (options.run) {
-      await Deno.writeTextFile(
-        new URL("records.json", outDir),
-        JSON.stringify(records, null, 2),
-      );
+      await saveRecords();
       print(
         `${run.id} → ${record.decision ?? record.status}${
           record.errorCode ? ` ${record.errorCode}` : ""
         } ${record.judge?.distinct ?? "—"}／${record.cards.length}（已花 US$${
-          spentUsd.toFixed(4)
+          gate.totals().spentUsd.toFixed(4)
         }）`,
       );
     }
@@ -1594,24 +2060,21 @@ async function main(): Promise<void> {
       ),
     };
     records.push(record);
-    if (stopped || record.cards.length < 2) continue;
-    const source = cases.find((c) => c.id === record.caseId);
-    if (!source) throw new Error(`找不到案例 ${record.caseId}`);
+    if (gate.stopped() || record.cards.length < 2) continue;
     const judged = await judgeTwice(
       record.id,
-      source.messages,
+      // 開跑前已經確認每一筆都找得到。
+      cases.find((c) => c.id === record.caseId)!.messages,
       record.cards.map((c) => c.messages),
       record.providerCalls,
+      saveJudge(record),
     );
     record.judge = judged.result;
     record.judgeRaw = judged.raw;
+    if (options.run) await saveRecords();
   }
 
-  const calibration: {
-    id: string;
-    expected: number;
-    distinct: number | null;
-  }[] = [];
+  const calibration: CalibrationRow[] = [];
   const calibrationCalls: ProviderCall[] = [];
   for (const sample of CALIBRATION) {
     for (let n = 1; n <= CALIBRATION_REPEAT; n++) {
@@ -1625,11 +2088,14 @@ async function main(): Promise<void> {
         id: sample.id,
         expected: sample.expected,
         distinct: judged.result?.distinct ?? null,
+        sent: judged.sent,
+        complete: judged.complete,
       });
     }
   }
 
   const estimate = estimatePlan(callShapes, plan.length);
+  const { calls, spentUsd, tokensPerChar } = gate.totals();
   const manifest = {
     tag: options.tag,
     mode: options.run ? "paid" : "dry-run",
@@ -1653,14 +2119,10 @@ async function main(): Promise<void> {
       }
       : {}),
   };
-  await Deno.writeTextFile(
-    new URL("manifest.json", outDir),
-    JSON.stringify(manifest, null, 2),
-  );
-  await Deno.writeTextFile(
-    new URL("records.json", outDir),
-    JSON.stringify(records, null, 2),
-  );
+  await save("manifest.json", JSON.stringify(manifest, null, 2));
+  await saveRecords();
+  await requests.flush();
+  await responses.flush();
 
   if (!options.run) {
     const stageOk = records.filter((r) =>
@@ -1692,8 +2154,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  await Deno.writeTextFile(
-    new URL("summary.md", outDir),
+  await save(
+    "summary.md",
     summarize(records, calibration, spentUsd, calls),
   );
   print(

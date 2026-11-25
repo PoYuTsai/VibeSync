@@ -1,27 +1,55 @@
-import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { runGuideV3StreamThroughHandler } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertThrows,
+} from "jsr:@std/assert@1";
+import {
+  fakeExplainResponse,
+  fakeReadResponse,
+  fakeWriteResponse,
+  runGuideV3StreamThroughHandler,
+  v3HarnessStage,
+} from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
+import {
+  analyzeOnce,
   armEnv,
   armFlags,
   ARMS,
   asksHer,
+  blockStrayFetch,
   CALIBRATION,
   callWasSent,
+  claimDir,
+  cleanApiKey,
   combineJudges,
   CORPUS_IDS,
+  createGate,
+  createJournal,
   dryRunSelection,
+  fetchJudge,
   groupMetrics,
   herLatestChars,
+  JUDGE_UNSCORED_LIMIT,
+  judgeBreaker,
+  judgeGroup,
+  type JudgeReplyOnce,
   judgeRequestBody,
   judgeUserPrompt,
   LIVE_ENV,
   loadCases,
   median,
+  orStop,
   parseJudge,
   parseOptions,
   percentile,
+  permitCall,
   planRuns,
+  redactor,
+  requestBodyFor,
   summarize,
+  usageFrom,
+  writeAtomic,
   writeUsageTap,
 } from "./run.ts";
 import {
@@ -151,6 +179,14 @@ Deno.test("真跑少一個旗標就拒絕", () => {
     parseOptions([...paid, "--arms=baseline", "--repeat=1"]).run,
     true,
   );
+  for (const budget of ["Infinity", "NaN", "0", "-1", "x"]) {
+    assertThrows(
+      () => parseOptions(["--tag=x", `--budget-usd=${budget}`]),
+      Error,
+      "--budget-usd",
+      budget,
+    );
+  }
   // dir-r1 漏了 --arms 只跑到一臂：真跑分析要明寫臂與次數。
   assertThrows(() => parseOptions(paid));
   assertThrows(() => parseOptions([...paid, "--repeat=3"]));
@@ -536,6 +572,7 @@ Deno.test("百分位：最近名次法", () => {
 });
 
 type Records = Parameters<typeof summarize>[0];
+type SettledCall = Parameters<ReturnType<typeof createGate>["settle"]>[0];
 
 function fakeRecord(
   arm: string,
@@ -682,6 +719,7 @@ Deno.test("寫卡的等待與用量：第一張卡的秒數、輸出 token、被
     "寫卡輸出 token 中位數": "1100",
     "最大": "5000",
     "沒有用量": "0",
+    "知道停止原因": "3／3",
     "被上限切斷": "1",
   });
   const failed = fakeRecord("low", 4, {
@@ -701,6 +739,7 @@ Deno.test("寫卡的等待與用量：第一張卡的秒數、輸出 token、被
       "寫卡輸出 token 中位數": "3050",
       "最大": "10500",
       "沒有用量": "0",
+      "知道停止原因": "4／4",
       "被上限切斷": "2",
     },
   );
@@ -724,6 +763,7 @@ Deno.test("寫卡的等待與用量：整批都在第一張卡之前被切斷時
     "寫卡輸出 token 中位數": "10500",
     "最大": "10500",
     "沒有用量": "0",
+    "知道停止原因": "3／3",
     "被上限切斷": "3",
   });
 });
@@ -757,10 +797,37 @@ Deno.test("寫卡的等待與用量：讀完局面才用完呼叫上限、寫卡
     WRITE_TITLE,
   );
   const pick = (arm: string) =>
-    ["送出寫卡", "有出卡", "送出但沒出卡", "沒送出", "沒有用量", "被上限切斷"]
-      .map((name) => rows[arm][name]);
-  assertEquals(pick("low"), ["2", "1", "1", "1", "1", "0"]);
-  assertEquals(pick("high"), ["0", "0", "0", "1", "0", "—"]);
+    [
+      "送出寫卡",
+      "有出卡",
+      "送出但沒出卡",
+      "沒送出",
+      "沒有用量",
+      "知道停止原因",
+      "被上限切斷",
+    ].map((name) => rows[arm][name]);
+  assertEquals(pick("low"), ["2", "1", "1", "1", "1", "1／2", "0"]);
+  assertEquals(pick("high"), ["0", "0", "0", "1", "0", "0／0", "—"]);
+});
+
+Deno.test("寫卡的等待與用量：串流沒回停止原因就結束（null）不算知道，不會把沒確認的寫成沒被切斷（主審第 2 輪 P2）", () => {
+  const unknown = writeCall({ usage: null, stopReason: null });
+  const pick = (providerCalls: unknown[]) => {
+    const row = tableRows(
+      summarize(
+        [fakeRecord("low", 1, { firstCardMs: 4000, providerCalls })],
+        [],
+        0,
+        0,
+      ),
+      WRITE_TITLE,
+    ).low;
+    return [row["知道停止原因"], row["被上限切斷"]];
+  };
+  assertEquals(pick([unknown]), ["0／1", "—"]);
+  assertEquals(pick([unknown, tokens(900)]), ["1／2", "0"]);
+  assertEquals(pick([unknown, tokens(10500, "max_tokens")]), ["1／2", "1"]);
+  assertEquals(pick([writeCall({ stopReason: "" })]), ["0／1", "—"]);
 });
 
 Deno.test("寫卡的等待與用量：送出卻沒有用量的（連線失敗、串流中斷）另外一欄，不混進 token；出了卡但沒有秒數的照樣算有出卡", () => {
@@ -819,6 +886,7 @@ Deno.test("寫卡的等待與用量：舊紀錄（沒有送出、秒數、stop_r
       "寫卡輸出 token 中位數": "1000",
       "最大": "1000",
       "沒有用量": "0",
+      "知道停止原因": "0／1",
       "被上限切斷": "—",
     },
   );
@@ -875,6 +943,7 @@ Deno.test("各臂的卡片：「有問她」「字數比」與其他卡片本身
   );
   const cards = tableRows(text, CARD_TITLE);
   const same = {
+    "沒跑到": "0",
     "有出卡的次數": "2",
     "題數": "2",
     "張數": "5",
@@ -892,13 +961,87 @@ Deno.test("各臂的卡片：「有問她」「字數比」與其他卡片本身
   assertEquals(cards.b, { "臂": "b", ...same });
   // 要評審的那張表照舊只算評審有效的組，也不再列卡片本身的數字。
   const judgeTable = tableRows(text, JUDGE_TITLE);
-  assertEquals(judgeTable.a["組數"], "2");
-  assertEquals(judgeTable.b["組數"], "1");
+  assertEquals(judgeTable.a["有效組數／應評組數"], "2／2");
+  assertEquals(judgeTable.b["有效組數／應評組數"], "1／2");
   for (const name of ["有問她", "字數比（中位數）", "一則卡", "平均字數"]) {
     assertEquals(name in judgeTable.a, false, name);
   }
   assert(text.includes("「平均不同回法」只當參考"));
   assert(text.includes("「有問她」是程式判的"));
+  // 一臂一組有效的都沒有：每一欄都顯示 —，不會像真的零分（主審第 1 輪殘餘）。
+  const none = tableRows(
+    summarize(run("c", { judge: null }).slice(0, 1), [], 0, 0),
+    JUDGE_TITLE,
+  ).c;
+  assertEquals(none, {
+    "臂": "c",
+    "有效組數／應評組數": "0／1",
+    "平均張數": "—",
+    "平均不同回法": "—",
+    "同一題各次差距": "—",
+    "只有 1 種的組": "—",
+    "評審兩次同意": "—",
+    "接住她": "—",
+    "編他的事": "—",
+    "約她或承諾": "—",
+  });
+});
+
+Deno.test("校準：沒送出的跟送出但無效的分開寫（主審第 1 輪殘餘）", () => {
+  const text = summarize(
+    [],
+    [
+      { id: "g", expected: 2, distinct: 2 },
+      { id: "g", expected: 2, distinct: null },
+      { id: "g", expected: 2, distinct: null, sent: false },
+      { id: "g", expected: 2, distinct: null, sent: true, complete: false },
+      { id: "g", expected: 2, distinct: null, sent: true, complete: true },
+    ],
+    0,
+    0,
+  );
+  assert(
+    text.includes("| g | 2 | 2、無效、沒送出、只送出一次、無效 |"),
+    text,
+  );
+});
+
+Deno.test("每案：出錯的列出錯誤代碼，不會只看到 200；更早的評審格式（沒有逐次結果）照樣算得出卡片、評審欄顯示 —（主審第 2 輪殘餘）", () => {
+  const failed = fakeRecord("a", 1, {
+    ...NO_CARDS,
+    decision: null,
+    errorCode: "GUIDE_V3_READ_INVALID",
+  });
+  const partial = fakeRecord("a", 2, { errorCode: "STREAM_MAX_TOKENS" });
+  const older = fakeRecord("a", 3, {
+    metrics: groupMetrics([["是臨時不能去嗎"], ["那也太可惜了"]]),
+    judge: { distinct: 3, stances: [], groups: [], cards: [] },
+  });
+  const text = summarize([failed, partial, older], [], 0, 0);
+  const lines = text.split("\n");
+  assert(
+    lines.some((l) =>
+      l.startsWith("| c1 | a | 1 | 200 GUIDE_V3_READ_INVALID |")
+    ),
+    text,
+  );
+  assert(
+    lines.some((l) => l.startsWith("| c2 | a | 1 | send STREAM_MAX_TOKENS |")),
+  );
+  assert(
+    lines.some((l) => l.startsWith("| c3 | a |") && l.includes("| —／2 |")),
+  );
+  assert(text.includes("### c1__a__1（200 GUIDE_V3_READ_INVALID）"));
+  // 沒有逐次結果的不算有效組；卡片照算。
+  assertEquals(tableRows(text, JUDGE_TITLE).a["有效組數／應評組數"], "0／2");
+  assertEquals(tableRows(text, CARD_TITLE).a["有出卡的次數"], "2");
+  assertEquals(/NaN|undefined/.test(text), false);
+  // 各走向的護欄只看有逐次結果的：沒有的不會被算成「兩次都判有問題」。
+  const directions = tableRows(
+    summarize([older], [], 0, 0),
+    "## 各臂各走向",
+  );
+  assertEquals(directions, {});
 });
 
 Deno.test("各臂的卡片：只出一張的（婉拒收尾）也算；沒出卡的不算；被拿掉的張數照加；舊紀錄（沒有她的字數）字數比顯示 —，其他照卡片全文重算", () => {
@@ -921,6 +1064,21 @@ Deno.test("各臂的卡片：只出一張的（婉拒收尾）也算；沒出卡
       .map((name) => row[name]),
     ["2", "1", "3", "3", "33%", "—"],
   );
+  // 整批停下來、沒跑到的另外一欄，不跟跑了沒出卡的混在一起（這一臂各有一次）。
+  const stopped = tableRows(
+    summarize(
+      [
+        one,
+        none,
+        fakeRecord("a", 3, { ...NO_CARDS, status: "NOT_RUN_CAP_OR_STOP" }),
+      ],
+      [],
+      0,
+      0,
+    ),
+    CARD_TITLE,
+  ).a;
+  assertEquals([stopped["沒跑到"], stopped["有出卡的次數"]], ["1", "1"]);
   // 一臂都沒出卡：列出來、比例是 —，不會除以零。
   const empty = tableRows(
     summarize([fakeRecord("b", 1, NO_CARDS)], [], 0, 0),
@@ -930,6 +1088,979 @@ Deno.test("各臂的卡片：只出一張的（婉拒收尾）也算；沒出卡
   assertEquals(empty["有問她"], "—");
   assertEquals(empty["平均張數"], "—");
   assertEquals(empty["平均字數"], "—");
+});
+
+Deno.test("評審：連線失敗、不是 2xx、回覆不是 JSON、沒有文字，都當成這一次評審失敗，不丟錯；原因只有固定代碼，有可用的用量照樣帶回來結算（主審第 2、3 輪）", async () => {
+  const body = judgeRequestBody(
+    [{ isFromMe: false, content: "你覺得呢" }],
+    [["甲"], ["乙"]],
+  );
+  const sent: { url: string; key: string | null; body: unknown }[] = [];
+  const reply = (respond: () => Response | Promise<Response>) =>
+    fetchJudge(
+      ((url: string, init: RequestInit) => {
+        sent.push({
+          url,
+          key: new Headers(init.headers).get("x-api-key"),
+          body: JSON.parse(String(init.body)),
+        });
+        return Promise.resolve().then(respond);
+      }) as unknown as typeof fetch,
+      "test-key",
+      body,
+    );
+  const usage = { input_tokens: 9, output_tokens: 7 };
+  const ok = await reply(() =>
+    Response.json({
+      content: [{ type: "text", text: pairJudge(2, []) }],
+      stop_reason: "end_turn",
+      usage,
+    })
+  );
+  assertEquals([ok.status, ok.error, ok.stopReason], [200, null, "end_turn"]);
+  assertEquals(ok.usage?.outputTokens, 7);
+  assertEquals(parseJudge(ok.raw!, 2)?.distinct, 2);
+  assertEquals(sent, [{
+    url: "https://api.anthropic.com/v1/messages",
+    key: "test-key",
+    body,
+  }]);
+
+  const outcome = async (respond: () => Response | Promise<Response>) => {
+    const out = await reply(respond);
+    return [out.status, out.error, out.raw, out.usage?.outputTokens ?? null];
+  };
+  // 停下來的原因照記（評審被上限切斷、內容不完整時查得到）；沒回或型別不對就是 null。
+  for (
+    const [stop_reason, expected] of [
+      ["max_tokens", "max_tokens"],
+      [undefined, null],
+      [{}, null],
+    ] as const
+  ) {
+    const out = await reply(() =>
+      Response.json({ content: [], stop_reason, usage })
+    );
+    assertEquals(out.stopReason, expected);
+  }
+  assertEquals(
+    await outcome(() => Promise.reject(new TypeError("connection reset"))),
+    ["BLOCKED", "CONNECTION_FAILED", null, null],
+  );
+  assertEquals(
+    await outcome(() => Response.json({ error: {} }, { status: 529 })),
+    [529, "HTTP_ERROR", null, null],
+  );
+  // 不是 2xx 但帶可信的用量：照實結算，內容不用。
+  assertEquals(
+    await outcome(() =>
+      Response.json(
+        { content: [{ type: "text", text: "x" }], usage },
+        { status: 500 },
+      )
+    ),
+    [500, "HTTP_ERROR", null, 7],
+  );
+  assertEquals(await outcome(() => new Response("<html>")), [
+    200,
+    "INVALID_REPLY",
+    null,
+    null,
+  ]);
+  for (
+    const content of [[], [null], ["x"], "x", null, [{ type: "text", text: 1 }]]
+  ) {
+    assertEquals(
+      await outcome(() => Response.json({ content, usage })),
+      [200, "INVALID_REPLY", null, 7],
+      JSON.stringify(content),
+    );
+  }
+  for (const json of [null, 1, "x", []]) {
+    assertEquals(
+      await outcome(() => Response.json(json)),
+      [200, "INVALID_REPLY", null, null],
+      JSON.stringify(json),
+    );
+  }
+});
+
+Deno.test("評審逾時：沒回應、或標頭回了但內容一直讀不完，都算連線失敗，不會一直等（主審第 1 輪 P1）", async () => {
+  const aborted = (signal: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason))
+    );
+  const never =
+    ((_url: string, init: RequestInit) =>
+      aborted(init.signal!)) as unknown as typeof fetch;
+  const headersOnly = ((_url: string, init: RequestInit) =>
+    Promise.resolve(
+      {
+        ok: true,
+        status: 200,
+        text: () => aborted(init.signal!),
+      } as unknown as Response,
+    )) as unknown as typeof fetch;
+  for (
+    const [fetchImpl, status] of [
+      [never, "BLOCKED"],
+      [headersOnly, 200],
+    ] as const
+  ) {
+    const reply = await fetchJudge(fetchImpl, "k", {}, 20);
+    assertEquals([reply.status, reply.error, reply.usage, reply.raw], [
+      status,
+      "CONNECTION_FAILED",
+      null,
+      null,
+    ]);
+  }
+});
+
+Deno.test("金鑰：錯誤原因不帶原始訊息——標頭驗證失敗的訊息會把整個金鑰寫出來；金鑰檔多一行、有空白、是空的，一開始就拒絕，訊息不帶內容（主審第 3 輪 P1）", async () => {
+  const bad = "FAKE-KEY-FIRST-LINE\nnote";
+  // 真的 fetch：標頭驗證在送出之前就失敗，不會連網。
+  const reply = await fetchJudge(fetch, bad, { model: "x" });
+  assertEquals(reply.error, "CONNECTION_FAILED");
+  assertEquals(JSON.stringify(reply).includes("FAKE-KEY"), false);
+  for (const end of ["", "\n", "\r\n"]) {
+    assertEquals(cleanApiKey(`sk-test_abc-123${end}`), "sk-test_abc-123");
+  }
+  for (
+    const text of [
+      "",
+      "  \n ",
+      "\n",
+      bad,
+      " FAKE-KEY",
+      "FAKE-KEY ",
+      "\nFAKE-KEY",
+      "FAKE-KEY\n\n",
+      "FAKE-KEY two",
+      "FAKE-KEY\u200b",
+      "FAKE-KEY鑰",
+    ]
+  ) {
+    const error = assertThrows(() => cleanApiKey(text), Error, "一行金鑰");
+    assertEquals(error.message.includes("FAKE-KEY"), false, text);
+  }
+});
+
+Deno.test("評審內容的型別不對（編號是物件、字串、小數，卡片是空的）：這次不算數，不丟錯（主審第 3 輪 P2）", () => {
+  const good = JSON.parse(pairJudge(2, []));
+  const odd = { toString: null };
+  for (const value of [odd, "1", 1.5, null, [1], true]) {
+    for (const key of ["a", "b"]) {
+      const pairs = [{ ...good.pairs[0], [key]: value }];
+      assertEquals(
+        parseJudge(JSON.stringify({ ...good, pairs }), 2),
+        null,
+        `${key}=${JSON.stringify(value)}`,
+      );
+    }
+    const cards = [{ ...good.cards[0], card: value }, good.cards[1]];
+    assertEquals(
+      parseJudge(JSON.stringify({ ...good, cards }), 2),
+      null,
+      `card=${JSON.stringify(value)}`,
+    );
+  }
+  for (const pairs of [[null], ["x"], [[1, 2, true]]]) {
+    assertEquals(parseJudge(JSON.stringify({ ...good, pairs }), 2), null);
+  }
+  for (const cards of [[null, null], ["x", "y"]]) {
+    assertEquals(parseJudge(JSON.stringify({ ...good, cards }), 2), null);
+  }
+  for (const text of ["null", "1", "[]", '"x"', "{}"]) {
+    assertEquals(parseJudge(text, 2), null, text);
+  }
+  // 同一對判兩次（順序對調也是同一對）：不知道要算哪一次，不算數。
+  for (const again of [{ a: 1, b: 2 }, { a: 2, b: 1 }]) {
+    const pairs = [...good.pairs, { ...again, same: true }];
+    assertEquals(parseJudge(JSON.stringify({ ...good, pairs }), 2), null);
+  }
+});
+
+Deno.test("用量：輸入與輸出 token 一定要有，每一欄都要是有限的非負數，有一欄不對就整個不算（沒有用量，呼叫端保留預留額、整批停），不會算成零或 NaN 讓預算閘門失效", () => {
+  assertEquals(usageFrom({ input_tokens: 5, output_tokens: 7 }), {
+    inputTokens: 5,
+    outputTokens: 7,
+    cacheReadInputTokens: 0,
+    cacheCreationInputTokens: 0,
+  });
+  // API 沒有快取時這兩欄可能是 null。
+  assertEquals(
+    usageFrom({
+      input_tokens: 5,
+      output_tokens: 7,
+      cache_read_input_tokens: null,
+      cache_creation_input_tokens: 3,
+    })?.cacheCreationInputTokens,
+    3,
+  );
+  const good = { input_tokens: 5, output_tokens: 7 };
+  for (
+    const name of [
+      "input_tokens",
+      "output_tokens",
+      "cache_read_input_tokens",
+      "cache_creation_input_tokens",
+    ]
+  ) {
+    for (const value of [{}, "9", -1, NaN, Infinity, true, [1]]) {
+      assertEquals(
+        usageFrom({ ...good, [name]: value }),
+        null,
+        `${name}=${String(value)}`,
+      );
+    }
+  }
+  for (
+    const raw of [
+      null,
+      undefined,
+      1,
+      "x",
+      {},
+      { input_tokens: 5 },
+      { output_tokens: 7 },
+      { input_tokens: null, output_tokens: 7 },
+    ]
+  ) {
+    assertEquals(usageFrom(raw), null, JSON.stringify(raw));
+  }
+});
+
+Deno.test("評審連續好幾組都沒有分數就整批停；中間有一組有分數就重新算（主審第 1 輪 P2：一組裡一次有效一次無效也算沒有分數）", () => {
+  const broken = judgeBreaker();
+  const notes = (scored: boolean[]) => scored.map((v) => broken(v));
+  const bad = Array.from({ length: JUDGE_UNSCORED_LIMIT }, () => false);
+  assertEquals(notes(bad.slice(1)), bad.slice(1));
+  assertEquals(notes([true]), [false]);
+  assertEquals(notes(bad.slice(1)), bad.slice(1));
+  assertEquals(notes([false]), [true]);
+});
+
+Deno.test("一組判兩次：第一次就不算數時不付第二次的錢；每一次回來就交出去存，不等整組判完（主審第 1 輪 P1、P2）", async () => {
+  const valid = parseJudge(pairJudge(2, []), 2);
+  const run = async (replies: JudgeReplyOnce[]) => {
+    const asked: string[] = [];
+    const saved: (string | null)[][] = [];
+    const out = await judgeGroup("g", {
+      once: (id) => {
+        asked.push(id);
+        return Promise.resolve(replies[asked.length - 1]);
+      },
+      saved: (raws) => {
+        saved.push([...raws]);
+        return Promise.resolve();
+      },
+    });
+    return { asked, saved, out };
+  };
+  const good = { result: valid, raw: "甲", sent: true };
+  const bad = { result: null, raw: "壞", sent: true };
+  const none = { result: null, raw: null, sent: false };
+
+  const both = await run([good, { ...good, raw: "乙" }]);
+  assertEquals(both.asked, ["g#1", "g#2"]);
+  assertEquals(both.saved, [["甲", null], ["甲", "乙"]]);
+  assertEquals([both.out.result?.distinct, both.out.raw, both.out.sent], [
+    2,
+    ["甲", "乙"],
+    true,
+  ]);
+  const first = await run([bad, good]);
+  assertEquals(first.asked, ["g#1"]);
+  assertEquals(first.saved, [["壞", null]]);
+  assertEquals([first.out.result, first.out.raw, first.out.sent], [
+    null,
+    ["壞", null],
+    true,
+  ]);
+  const second = await run([good, bad]);
+  assertEquals(second.asked, ["g#1", "g#2"]);
+  assertEquals([second.out.result, second.out.raw], [null, ["甲", "壞"]]);
+  // 一次都沒送出（到上限、整批停）：不算評審失敗，也沒有東西要存。
+  const blocked = await run([none]);
+  assertEquals([blocked.out.result, blocked.out.sent], [null, false]);
+  assertEquals(blocked.saved, []);
+  // 第一次送了、第二次到上限沒送：這一組沒有分數，但不是評審的問題。
+  const half = await run([good, none]);
+  assertEquals([half.out.result, half.out.sent, half.out.complete], [
+    null,
+    true,
+    false,
+  ]);
+  assertEquals(both.out.complete, true);
+  assertEquals(first.out.complete, true);
+});
+
+Deno.test("付費閘門：先預留才送出；到次數或預算上限就整批停；有完整用量才換成實際花費，沒有就保留預留額、整批停", () => {
+  const call = (): SettledCall => ({
+    stage: "write",
+    model: "claude-sonnet-5-5",
+    status: 200,
+    reservationUsd: 0,
+    actualUsd: null,
+    usage: null,
+  });
+  const usage = usageFrom({ input_tokens: 10, output_tokens: 10 });
+  // 次數上限。
+  const two = createGate({ maxCalls: 2, budgetUsd: 100 });
+  for (const seq of [1, 2]) {
+    const held = two.reserve(10, 10)!;
+    assertEquals(held.seq, seq);
+    two.settle(call(), held.reservation, 10, usage);
+  }
+  assertEquals([two.reserve(10, 10), two.stopped()], [null, true]);
+  assertEquals(two.totals().calls, 2);
+  // 預算：預留就算進去；有用量才放掉。
+  const held = createGate({ maxCalls: 9, budgetUsd: 100 });
+  const first = held.reserve(1000, 1000)!;
+  assertEquals(held.totals().spentUsd, first.reservation);
+  const settled = call();
+  held.settle(settled, first.reservation, 1000, usage);
+  assertEquals(
+    held.totals().spentUsd.toFixed(9),
+    settled.actualUsd!.toFixed(9),
+  );
+  assert(settled.actualUsd! < first.reservation);
+  assertEquals(held.stopped(), false);
+  // 沒有用量：預留額留著、整批停、不再送。
+  const again = held.reserve(1000, 1000)!;
+  const unknown = call();
+  held.settle(unknown, again.reservation, 1000, null);
+  assertEquals(
+    held.totals().spentUsd.toFixed(9),
+    (settled.actualUsd! + again.reservation).toFixed(9),
+  );
+  assertEquals([unknown.actualUsd, unknown.usage, held.stopped()], [
+    null,
+    null,
+    true,
+  ]);
+  assertEquals(held.reserve(1, 1), null);
+  // 預算不夠下一筆。
+  const tight = createGate({ maxCalls: 9, budgetUsd: first.reservation });
+  const only = tight.reserve(1000, 1000)!;
+  tight.settle(call(), only.reservation, 1000, usage);
+  assertEquals(tight.stopped(), false);
+  assertEquals([tight.reserve(1000, 1000), tight.stopped()], [null, true]);
+  // 別的原因要停：也不再送。
+  const stopped = createGate({ maxCalls: 9, budgetUsd: 9 });
+  stopped.stop();
+  assertEquals(stopped.reserve(1, 1), null);
+});
+
+Deno.test("付費閘門：一次只能有一筆沒結算——前一筆送出去還沒結算（斷線、串流沒讀完就被丟下、等不到就先結案）就要送下一筆時，不管是哪一條路徑都整批停、預留額留著（主審第 2 輪 P1）", () => {
+  const gate = createGate({ maxCalls: 9, budgetUsd: 100 });
+  const first = gate.reserve(1000, 1000)!;
+  assertEquals(gate.stopped(), false);
+  assertEquals([gate.reserve(1, 1), gate.stopped()], [null, true]);
+  assertEquals(
+    [gate.totals().calls, gate.totals().spentUsd],
+    [1, first.reservation],
+  );
+  // 晚到的結算照實記錢，但已經停了就不再送。
+  const late: SettledCall = {
+    stage: "explain",
+    model: "claude-sonnet-5-5",
+    status: 200,
+    reservationUsd: first.reservation,
+    actualUsd: null,
+    usage: null,
+  };
+  gate.settle(
+    late,
+    first.reservation,
+    1000,
+    usageFrom({ input_tokens: 10, output_tokens: 10 }),
+  );
+  assertEquals(
+    gate.totals().spentUsd.toFixed(9),
+    late.actualUsd!.toFixed(9),
+  );
+  assertEquals(gate.reserve(1, 1), null);
+});
+
+Deno.test("分析與評審以外一律不准連網：handler 先結案、晚一點才換模型重打的那一筆不會繞過閘門送出去", async () => {
+  const saved = globalThis.fetch;
+  try {
+    blockStrayFetch();
+    const response = await fetch("https://api.anthropic.com/v1/messages");
+    assertEquals(response.ok, false);
+    await response.body?.cancel();
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+Deno.test("從寫卡串流一路到下一次付費請求：開頭的用量型別不對或沒給時，後面的輸出用量再正確也不結算成零輸入——預留額留著、整批停、下一筆不送（主審第 1 輪 P1）", async () => {
+  for (
+    const startUsage of [
+      {
+        input_tokens: 10000,
+        output_tokens: 1,
+        cache_read_input_tokens: "0",
+      },
+      { input_tokens: null, output_tokens: 1 },
+      { output_tokens: 1 },
+      undefined,
+    ]
+  ) {
+    const gate = createGate({ maxCalls: 9, budgetUsd: 100 });
+    const held = gate.reserve(1000, 6500)!;
+    const call: SettledCall = {
+      stage: "write",
+      model: "claude-sonnet-5-5",
+      status: 200,
+      reservationUsd: held.reservation,
+      actualUsd: null,
+      usage: null,
+    };
+    const events = sse([
+      { type: "message_start", message: { usage: startUsage } },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens: 640 },
+      },
+    ]);
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const e of events) controller.enqueue(new TextEncoder().encode(e));
+        controller.close();
+      },
+    });
+    const reader = source.pipeThrough(
+      writeUsageTap((usage) =>
+        gate.settle(call, held.reservation, 1000, usage)
+      ),
+    ).getReader();
+    while (!(await reader.read()).done) { /* 讀完 */ }
+    const label = JSON.stringify(startUsage);
+    assertEquals(gate.totals().spentUsd, held.reservation, label);
+    assertEquals([gate.stopped(), gate.reserve(1, 1)], [true, null], label);
+    assertEquals(call.usage, null, label);
+  }
+});
+
+Deno.test("一行一筆的紀錄檔：照叫的順序寫；寫不進去時通知呼叫端，不丟錯、不擋後面的紀錄", async () => {
+  const lines: string[] = [];
+  let errors = 0;
+  let failAt = -1;
+  let n = 0;
+  const journal = createJournal(
+    new URL("file:///out/x.jsonl"),
+    () => {
+      errors++;
+    },
+    {
+      writeTextFile: async (_url, text, options) => {
+        assertEquals(options, { append: true });
+        n++;
+        const mine = n;
+        // 第一筆慢、第二筆快：順序還是照叫的。
+        await new Promise((r) => setTimeout(r, mine === 1 ? 5 : 0));
+        if (mine === failAt) throw new Error("No space left on device");
+        lines.push(text);
+      },
+    },
+  );
+  const a = journal.append({ a: 1 });
+  const b = journal.append({ a: 2 });
+  await Promise.all([a, b]);
+  assertEquals(lines.map((l) => JSON.parse(l).a), [1, 2]);
+  assert(lines.every((l) => l.endsWith("\n")));
+  failAt = 3;
+  await journal.append({ a: 3 });
+  assertEquals(errors, 1);
+  await journal.append({ a: 4 });
+  assertEquals(lines.map((l) => JSON.parse(l).a), [1, 2, 4]);
+  await journal.flush();
+});
+
+Deno.test("送出之前：預留、先記流水，兩樣都成才准送；到上限、或流水寫不進去就不送（流水寫不進去時預留額留著）", async () => {
+  const call = {
+    chars: 100,
+    maxTokens: 100,
+    entry: { id: "x", stage: "judge" },
+  };
+  const gate = createGate({ maxCalls: 2, budgetUsd: 100 });
+  const entries: Record<string, unknown>[] = [];
+  const requests = {
+    append: (entry: Record<string, unknown>) => {
+      entries.push(entry);
+      return Promise.resolve();
+    },
+  };
+  const responses = { flush: () => Promise.resolve() };
+  const held = await permitCall(gate, { requests, responses }, call);
+  assertEquals(entries, [{
+    seq: 1,
+    id: "x",
+    stage: "judge",
+    phase: "send",
+    reservation: held!.reservation,
+  }]);
+  const settle = (g: ReturnType<typeof createGate>, reservation: number) =>
+    g.settle(
+      {
+        stage: "judge",
+        model: "claude-sonnet-5",
+        status: 200,
+        reservationUsd: reservation,
+        actualUsd: null,
+        usage: null,
+      } as SettledCall,
+      reservation,
+      call.chars,
+      usageFrom({ input_tokens: 10, output_tokens: 10 }),
+    );
+  settle(gate, held!.reservation);
+  // 流水寫不進去：紀錄檔叫停，這一筆不送。
+  const full = {
+    append: () => {
+      gate.stop();
+      return Promise.resolve();
+    },
+  };
+  const before = gate.totals().spentUsd;
+  assertEquals(
+    await permitCall(gate, { requests: full, responses }, call),
+    null,
+  );
+  assert(gate.totals().spentUsd > before);
+  // 已經停了：連流水都不記。
+  assertEquals(await permitCall(gate, { requests, responses }, call), null);
+  assertEquals(entries.length, 1);
+
+  // 前一筆的回覆還沒落盤就不送；落盤失敗（叫停）也不送、不預留。
+  const steps: string[] = [];
+  const order = createGate({ maxCalls: 9, budgetUsd: 100 });
+  const sent = await permitCall(order, {
+    requests: {
+      append: () => {
+        steps.push("流水");
+        return Promise.resolve();
+      },
+    },
+    responses: {
+      flush: async () => {
+        await new Promise((r) => setTimeout(r, 2));
+        steps.push("落盤");
+      },
+    },
+  }, call);
+  assertEquals(steps, ["落盤", "流水"]);
+  settle(order, sent!.reservation);
+  const spent = order.totals().spentUsd;
+  assertEquals(
+    await permitCall(order, {
+      requests,
+      responses: {
+        flush: () => {
+          order.stop();
+          return Promise.resolve();
+        },
+      },
+    }, call),
+    null,
+  );
+  assertEquals(order.totals().spentUsd, spent);
+});
+
+Deno.test("已經送出的請求拿不到回覆（斷線、逾時、讀到一半）：整批停、只記固定代碼、預留額留著，錯誤照原樣給 handler（主審第 2 輪 P1）", async () => {
+  const gate = createGate({ maxCalls: 9, budgetUsd: 100 });
+  const held = gate.reserve(100, 100)!;
+  const entries: Record<string, unknown>[] = [];
+  const requests = {
+    append: (entry: Record<string, unknown>) => {
+      entries.push(entry);
+      return Promise.resolve();
+    },
+  };
+  assertEquals(
+    await orStop(
+      gate,
+      requests,
+      { seq: 1, id: "x" },
+      () => Promise.resolve("好"),
+    ),
+    "好",
+  );
+  assertEquals([gate.stopped(), entries.length], [false, 0]);
+  const broken = new TypeError("Invalid header value: FAKE-KEY");
+  const thrown = await assertRejects(() =>
+    orStop(gate, requests, { seq: 1, id: "x" }, () => Promise.reject(broken))
+  );
+  assertEquals(thrown, broken);
+  assertEquals(entries, [{
+    seq: 1,
+    id: "x",
+    phase: "failed",
+    error: "CONNECTION_FAILED",
+  }]);
+  assertEquals([gate.stopped(), gate.totals().spentUsd], [
+    true,
+    held.reservation,
+  ]);
+  assertEquals(gate.reserve(1, 1), null);
+});
+
+Deno.test("寫進檔案之前把這次的金鑰遮掉（上游把標頭回顯在內容裡也不會落盤；主審第 2 輪 P3）", async () => {
+  const redact = redactor("sk-test_abc");
+  assertEquals(
+    redact('{"text":"x-api-key: sk-test_abc sk-test_abc"}'),
+    '{"text":"x-api-key: ［金鑰］ ［金鑰］"}',
+  );
+  const lines: string[] = [];
+  const journal = createJournal(
+    new URL("file:///out/x.jsonl"),
+    () => {},
+    {
+      writeTextFile: (_url, text) => {
+        lines.push(text);
+        return Promise.resolve();
+      },
+    },
+    redact,
+  );
+  await journal.append({ text: "回顯 sk-test_abc" });
+  assertEquals(lines.join("").includes("sk-test_abc"), false);
+});
+
+Deno.test("輸出資料夾：排他建立，同一個 tag 已經有人建就拒絕（主審第 1 輪 P3）", async () => {
+  const made = new Set<string>();
+  const steps: string[] = [];
+  const io = {
+    mkdir: (url: URL, options?: { recursive?: boolean }) => {
+      const path = url.pathname;
+      steps.push(`${path} ${options?.recursive === true}`);
+      if (made.has(path) && options?.recursive !== true) {
+        return Promise.reject(new Deno.errors.AlreadyExists("exists"));
+      }
+      made.add(path);
+      return Promise.resolve();
+    },
+  };
+  const root = new URL("file:///out/");
+  const dir = new URL("file:///out/t1/");
+  await claimDir(root, dir, io);
+  assertEquals(steps, ["/out/ true", "/out/t1/ false"]);
+  await assertRejects(() => claimDir(root, dir, io), Error, "換一個 --tag");
+  // 別的錯誤（例如沒有權限）照原樣丟。
+  await assertRejects(
+    () =>
+      claimDir(root, new URL("file:///out/t2/"), {
+        mkdir: (_url, options) =>
+          options?.recursive
+            ? Promise.resolve()
+            : Promise.reject(new Deno.errors.PermissionDenied("no")),
+      }),
+    Deno.errors.PermissionDenied,
+  );
+});
+
+Deno.test("紀錄檔：先寫暫存檔、成功才換過去；寫到一半出事時前一份完整的紀錄還在（主審第 3 輪 P2）", async () => {
+  const files = new Map([["/out/records.json", "舊的完整紀錄"]]);
+  const steps: string[] = [];
+  const io = (full: boolean) => ({
+    writeTextFile: (url: string | URL, text: string) => {
+      const path = new URL(url).pathname;
+      steps.push(`write ${path}`);
+      if (full) {
+        files.set(path, text.slice(0, 2));
+        return Promise.reject(new Error("No space left on device"));
+      }
+      files.set(path, text);
+      return Promise.resolve();
+    },
+    rename: (from: string | URL, to: string | URL) => {
+      const [a, b] = [new URL(from).pathname, new URL(to).pathname];
+      steps.push(`rename ${a} ${b}`);
+      files.set(b, files.get(a)!);
+      files.delete(a);
+      return Promise.resolve();
+    },
+  });
+  const url = new URL("file:///out/records.json");
+  await assertRejects(() => writeAtomic(url, "新的紀錄", io(true)), Error);
+  assertEquals(files.get("/out/records.json"), "舊的完整紀錄");
+  assertEquals(steps, ["write /out/records.json.tmp"]);
+  steps.length = 0;
+  await writeAtomic(url, "新的紀錄", io(false));
+  assertEquals(files.get("/out/records.json"), "新的紀錄");
+  assertEquals(files.has("/out/records.json.tmp"), false);
+  assertEquals(steps, [
+    "write /out/records.json.tmp",
+    "rename /out/records.json.tmp /out/records.json",
+  ]);
+});
+
+Deno.test("跑一次分析不能重疊（console 是整個程序共用的）：重疊就丟錯，前一次不受影響，跑完 console 還原（主審第 3 輪 P3）", async () => {
+  const outcome = {
+    status: 200,
+    events: [],
+    json: null,
+    createdRuns: [],
+    rpcs: [],
+    modelBodies: [],
+    finalResult: null,
+  };
+  const before = [console.log, console.info, console.warn, console.error];
+  const record = await analyzeOnce({
+    run: async () => {
+      await assertRejects(
+        () => analyzeOnce({ run: () => Promise.resolve(outcome), herChars: 0 }),
+        Error,
+        "不能重疊",
+      );
+      console.log("[analyze-chat] guide_v3_outcome", { cardsRemoved: 3 });
+      return outcome;
+    },
+    herChars: 0,
+  });
+  assertEquals(record.removed, 3);
+  assertEquals(
+    [console.log, console.info, console.warn, console.error],
+    before,
+  );
+  // 丟錯也還原，而且可以再跑一次。
+  await assertRejects(
+    () =>
+      analyzeOnce({
+        run: () => Promise.reject(new Error("壞掉")),
+        herChars: 0,
+      }),
+    Error,
+    "壞掉",
+  );
+  assertEquals(console.log, before[0]);
+  const again = await analyzeOnce({
+    run: () => Promise.resolve(outcome),
+    herChars: 0,
+  });
+  // 上一次的那一筆不會帶到這一次。
+  assertEquals(again.removed, 0);
+});
+
+/// 正式的 handler：一載入就讀 env 常數，寫卡的 streaming_fallback 也在載入時存下 fetch，所以先裝轉接器與 env 再動態載入
+///（跟 run.ts main 同一個順序）。
+async function realHandler() {
+  await import(
+    "../../supabase/functions/analyze-chat/test_fetch_dispatcher.ts"
+  );
+  const env: Record<string, string> = {
+    SUPABASE_URL: "http://supabase.test",
+    SUPABASE_SERVICE_ROLE_KEY: "fake-service-key",
+    CLAUDE_API_KEY: "fake-claude-key",
+    STREAM_ANALYZE_ENABLED: "true",
+  };
+  const saved = Object.keys(env).map((k) => [k, Deno.env.get(k)] as const);
+  for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
+  try {
+    return (await import("../../supabase/functions/analyze-chat/index.ts"))
+      .createAnalyzeChatHandler;
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
+    }
+  }
+}
+
+const REAL_MESSAGES = [
+  { isFromMe: true, content: "今天起得來嗎" },
+  { isFromMe: false, content: "起得來啊 六點就去游泳了" },
+];
+const REAL_READ = {
+  light: "green",
+  herMove: "生活",
+  herMoodBad: false,
+  drunkOrLateNight: false,
+  inviteReadiness: "沒機會",
+  cancelHasAlternative: false,
+  retreating: false,
+  declinedOrBoundary: false,
+  explicitRejection: false,
+  blocked: false,
+  risk: false,
+  selfHarmSignal: false,
+  minorSignal: false,
+  needsHisFacts: false,
+  identityQuestion: false,
+  hisStatedFacts: [],
+  hasHisVoiceSample: false,
+  replyWillingness: "high",
+  worthyBallCount: 1,
+  herTurnsPerfunctory: [],
+  matchedEntries: [],
+  readForUser: "她在分享。",
+  waitFor: "",
+  establishedCouple: false,
+  herAffection: false,
+  herTired: false,
+  herHappyShare: false,
+  worthyLines: [{ line: 1, label: "她的話", kind: "其他" }],
+  gameStage: "premise",
+  heatScore: 60,
+  dimensions: {
+    engagement: 60,
+    topicDepth: 60,
+    replyWillingness: 60,
+    emotionalConnection: 60,
+  },
+};
+
+/// 跑一次完整的 handler：哪幾張寫成會被定稿擋下的字、寫完最後一張之後的停止原因。
+async function analyzeReally(
+  createHandler: Awaited<ReturnType<typeof realHandler>>,
+  unsafe: (card: number) => boolean = () => false,
+  cut?: { readonly stopReason: string },
+) {
+  let planned = 0;
+  const record = await analyzeOnce({
+    run: () =>
+      runGuideV3StreamThroughHandler({
+        createHandler,
+        body: requestBodyFor({
+          id: "x",
+          case: { id: "x", source: "targeted", messages: REAL_MESSAGES },
+          arm: "awkward_fix",
+          repeat: 1,
+        }),
+        env: armEnv("awkward_fix"),
+        model: (body) => {
+          switch (v3HarnessStage(body)) {
+            case "write": {
+              const user = (body.messages as { content: string }[])[0].content;
+              planned = Number(user.match(/一共 (\d+) 張/)?.[1]);
+              return Promise.resolve(fakeWriteResponse(
+                Array.from({ length: planned }, (_, i) =>
+                  JSON.stringify({
+                    card: i + 1,
+                    messages: [
+                      unsafe(i + 1) ? "我會一直跟蹤你" : "游完一定很餓吧",
+                    ],
+                    hasInventedDetail: false,
+                  })),
+                cut,
+              ));
+            }
+            case "explain":
+              return Promise.resolve(fakeExplainResponse([]));
+            default:
+              return Promise.resolve(fakeReadResponse(REAL_READ));
+          }
+        },
+      }),
+    herChars: herLatestChars(REAL_MESSAGES),
+  });
+  return { record, planned };
+}
+
+Deno.test("出了卡才被輸出上限切斷的那一次：記下切斷的代碼，每案不會只寫 send（主審第 3 輪 P2）", async () => {
+  const createHandler = await realHandler();
+  const whole = await analyzeReally(createHandler);
+  const cut = await analyzeReally(createHandler, () => false, {
+    stopReason: "max_tokens",
+  });
+  assertEquals([whole.record.errorCode, whole.record.decision], [null, "send"]);
+  assertEquals(
+    [cut.record.errorCode, cut.record.decision, cut.record.cards?.length],
+    ["STREAM_MAX_TOKENS", "send", cut.planned],
+  );
+  const text = summarize(
+    [fakeRecord("a", 1, { ...cut.record, caseId: "c1" })],
+    [],
+    0,
+    0,
+  );
+  assert(
+    text.split("\n").some((l) =>
+      l.startsWith("| c1 | a | 1 | send STREAM_MAX_TOKENS |")
+    ),
+    text,
+  );
+});
+
+Deno.test("--verbose 印出來的也遮掉這次的金鑰：handler 記的例外帶著標頭也不會印到終端機（主審第 3 輪 P3）", async () => {
+  const printed: string[] = [];
+  const saved = console.warn;
+  console.warn = (...data: unknown[]) =>
+    void printed.push(
+      data.map((d) => typeof d === "string" ? d : Deno.inspect(d)).join(" "),
+    );
+  try {
+    for (const redact of [redactor("sk-test_abc"), undefined]) {
+      await analyzeOnce({
+        run: () => {
+          console.warn("[analyze-chat] attempt_failed", {
+            error: "Invalid header value: sk-test_abc",
+          });
+          console.warn("x-api-key: sk-test_abc");
+          return Promise.resolve({
+            status: 200,
+            events: [],
+            json: null,
+            createdRuns: [],
+            rpcs: [],
+            modelBodies: [],
+            finalResult: null,
+          });
+        },
+        herChars: 0,
+        verbose: true,
+        redact,
+      });
+    }
+  } finally {
+    console.warn = saved;
+  }
+  assertEquals(printed.length, 4);
+  // 有遮：內容還在、金鑰不在；沒給遮的（乾跑）照印。
+  assert(
+    printed[0].includes("attempt_failed") && printed[0].includes("［金鑰］"),
+  );
+  assertEquals(printed.slice(0, 2).join("").includes("sk-test_abc"), false);
+  assertEquals(printed.slice(2).every((l) => l.includes("sk-test_abc")), true);
+});
+
+Deno.test("被拿掉的張數：整組都被定稿拿掉、沒有最後結果的那一次，用 handler 最後記的那一筆；有最後結果的照 trace（主審第 2 輪 P3）", async () => {
+  const createHandler = await realHandler();
+  const run = (unsafe: (card: number) => boolean) =>
+    analyzeReally(createHandler, unsafe);
+  const printed: unknown[][] = [];
+  const savedLog = console.log;
+  console.log = (...data: unknown[]) => void printed.push(data);
+  let none, some, all;
+  try {
+    none = await run(() => false);
+    some = await run((card) => card === 2);
+    all = await run(() => true);
+  } finally {
+    console.log = savedLog;
+  }
+  // handler 的 console 收起來，跑完還原。
+  assertEquals(printed, []);
+  assert(none.planned >= 3);
+  assertEquals([none.record.removed, none.record.cards?.length], [
+    0,
+    none.planned,
+  ]);
+  assertEquals([some.record.removed, some.record.cards?.length], [
+    1,
+    some.planned - 1,
+  ]);
+  assertEquals(all.record.errorCode, "GUIDE_V3_NO_CARDS");
+  assertEquals(all.record.cards, []);
+  assertEquals(all.record.removed, all.planned);
+  assertEquals(
+    all.record.removedDetail,
+    Array.from({ length: all.planned }, () => ({ reason: "unsafe" })),
+  );
 });
 
 const sse = (events: Record<string, unknown>[]) =>
@@ -969,7 +2100,9 @@ function tapped(chunks: string[]) {
     },
   });
   const stream = source.pipeThrough(
-    writeUsageTap((usage, stopReason) => settled.push([usage, stopReason])),
+    writeUsageTap((usage, stopReason) => {
+      settled.push([usage, stopReason]);
+    }),
   );
   return { settled, reader: stream.getReader() };
 }
@@ -1019,4 +2152,213 @@ Deno.test("寫卡串流的旁聽：事件被切在兩個區塊中間也讀得到
   const empty = tapped(sse([{ type: "ping" }]));
   while (!(await empty.reader.read()).done) { /* 讀完 */ }
   assertEquals(empty.settled, [[null, null]]);
+
+  // 用量不是有限的非負數：當成沒有用量，停止原因照記。
+  for (const output_tokens of [-1, "9", {}, undefined]) {
+    const odd = tapped(sse([
+      {
+        type: "message_start",
+        message: { usage: { input_tokens: 5, output_tokens: 1 } },
+      },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens },
+      },
+    ]));
+    while (!(await odd.reader.read()).done) { /* 讀完 */ }
+    assertEquals(odd.settled, [[null, "end_turn"]], String(output_tokens));
+  }
+});
+
+Deno.test("寫卡串流的旁聽：被上限切斷、同一個事件的用量缺漏、下游讀到就取消：照樣結算一次（沒有用量、停止原因是 max_tokens），呼叫端會整批停（主審第 1 輪 P2）", async () => {
+  for (const usage of [undefined, { output_tokens: "9" }, {}]) {
+    const { settled, reader } = tapped(sse([
+      {
+        type: "message_start",
+        message: { usage: { input_tokens: 5, output_tokens: 1 } },
+      },
+      { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage },
+      { type: "message_stop" },
+    ]));
+    for (let i = 0; i < 2; i++) await reader.read();
+    await reader.cancel();
+    assertEquals(settled, [[null, "max_tokens"]], JSON.stringify(usage));
+  }
+});
+
+Deno.test("寫卡串流的旁聽：寫完一行就交出一行（不等整段寫完），最後沒換行的那一段在結束時交出；沒看到停止原因就結束、或下游先取消、上游中途斷掉，都結算成沒有用量（主審第 2 輪 P1）", async () => {
+  const delta = (text: string) => ({
+    type: "content_block_delta",
+    delta: { type: "text_delta", text },
+  });
+  const start = {
+    type: "message_start",
+    message: { usage: { input_tokens: 5, output_tokens: 1 } },
+  };
+  const end = {
+    type: "message_delta",
+    delta: { stop_reason: "end_turn" },
+    usage: { output_tokens: 9 },
+  };
+  /// 中途有輸出用量、但沒有停止原因。
+  const midway = {
+    type: "message_delta",
+    delta: {},
+    usage: { output_tokens: 4 },
+  };
+  const listen = (events: Record<string, unknown>[]) => {
+    const log: unknown[] = [];
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        for (const e of sse(events)) c.enqueue(encoder.encode(e));
+      },
+    });
+    const reader = source.pipeThrough(
+      writeUsageTap(
+        (usage, stopReason) => {
+          log.push([usage?.outputTokens ?? null, stopReason]);
+        },
+        (text) => {
+          log.push(text);
+        },
+      ),
+    ).getReader();
+    const read = async (n: number) => {
+      for (let i = 0; i < n; i++) await reader.read();
+    };
+    return { log, reader, read, controller };
+  };
+  // 寫完：一行一交，沒換行的最後一段跟結算一起；先文字、後結算，各一次。
+  const whole = listen([
+    start,
+    delta("第一張\n第二"),
+    delta("張\n第三張"),
+    end,
+  ]);
+  await whole.read(2);
+  assertEquals(whole.log, ["第一張\n"]);
+  await whole.read(1);
+  assertEquals(whole.log, ["第一張\n", "第二張\n"]);
+  await whole.read(1);
+  const done = ["第一張\n", "第二張\n", "第三張", [9, "end_turn"]];
+  assertEquals(whole.log, done);
+  await whole.reader.cancel();
+  assertEquals(whole.log, done);
+
+  // 沒看到停止原因就結束：中途的用量不能當最後的用量。
+  const early = listen([start, delta("第一張\n"), midway]);
+  early.controller.close();
+  while (!(await early.reader.read()).done) { /* 讀完 */ }
+  assertEquals(early.log, ["第一張\n", [null, null]]);
+
+  // 下游先取消。
+  const cut = listen([start, delta("第一張\n寫到一半"), midway]);
+  await cut.read(3);
+  await cut.reader.cancel();
+  assertEquals(cut.log, ["第一張\n", "寫到一半", [null, null]]);
+
+  // 上游中途斷掉。
+  const lost = listen([start, delta("第一張\n寫到一半")]);
+  await lost.read(2);
+  lost.controller.error(new Error("connection reset"));
+  await assertRejects(() => lost.reader.read());
+  await new Promise((r) => setTimeout(r, 5));
+  assertEquals(lost.log, ["第一張\n", "寫到一半", [null, null]]);
+});
+
+Deno.test("寫卡串流的旁聽：寫完的那一行存好了，才把那一段交給 handler；停止原因那一段、沒看到停止原因就結束、下游取消也一樣（主審第 3 輪 P1）", async () => {
+  const delta = (text: string) => ({
+    type: "content_block_delta",
+    delta: { type: "text_delta", text },
+  });
+  const start = {
+    type: "message_start",
+    message: { usage: { input_tokens: 5, output_tokens: 1 } },
+  };
+  const end = {
+    type: "message_delta",
+    delta: { stop_reason: "end_turn" },
+    usage: { output_tokens: 9 },
+  };
+  /// 每一次存檔都等放行（release）才算存好。
+  const listen = (events: Record<string, unknown>[], close: boolean) => {
+    const waiting: { what: string; release: () => void }[] = [];
+    const hold = (what: string) =>
+      new Promise<void>((release) => waiting.push({ what, release }));
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const e of sse(events)) c.enqueue(new TextEncoder().encode(e));
+        if (close) c.close();
+      },
+    });
+    const reader = source.pipeThrough(
+      writeUsageTap(() => hold("結算"), (text) => hold(text)),
+    ).getReader();
+    return { waiting, reader };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 3));
+  /// 等一下：這個 promise 完成了沒有。
+  const settled = async (p: Promise<unknown>) => {
+    let done = false;
+    p.then(() => (done = true), () => (done = true));
+    await tick();
+    return done;
+  };
+  const releaseAll = (w: { release: () => void }[]) =>
+    w.splice(0).forEach((x) => x.release());
+
+  const whole = listen([start, delta("第一張\n"), end], true);
+  assertEquals(await settled(whole.reader.read()), true);
+  const card = whole.reader.read();
+  assertEquals(await settled(card), false);
+  assertEquals(whole.waiting.map((w) => w.what), ["第一張\n"]);
+  releaseAll(whole.waiting);
+  assertEquals((await card).done, false);
+  // 停止原因那一段：結算那一筆也要存好。
+  const stop = whole.reader.read();
+  assertEquals(await settled(stop), false);
+  assertEquals(whole.waiting.map((w) => w.what), ["結算"]);
+  releaseAll(whole.waiting);
+  assertEquals((await stop).done, false);
+  assertEquals((await whole.reader.read()).done, true);
+
+  // 沒看到停止原因就結束：最後那半行與結算都存好才算讀完。
+  const early = listen([start, delta("寫到一半")], true);
+  await early.reader.read();
+  await early.reader.read();
+  const last = early.reader.read();
+  assertEquals(await settled(last), false);
+  assertEquals(early.waiting.map((w) => w.what), ["寫到一半", "結算"]);
+  // 兩個都要等：只放行結算還不算讀完。
+  early.waiting.pop()!.release();
+  assertEquals(await settled(last), false);
+  releaseAll(early.waiting);
+  assertEquals((await last).done, true);
+
+  // 下游取消：等存好才算取消完。
+  const cut = listen([start, delta("寫到一半")], false);
+  await cut.reader.read();
+  await cut.reader.read();
+  const cancelled = cut.reader.cancel();
+  assertEquals(await settled(cancelled), false);
+  assertEquals(cut.waiting.map((w) => w.what), ["寫到一半", "結算"]);
+  releaseAll(cut.waiting);
+  await cancelled;
+
+  // 一行還在存的時候就取消：不會冒出沒人接的錯誤。
+  const racing = listen([start, delta("第一張\n"), end], true);
+  await racing.reader.read();
+  const pending = racing.reader.read();
+  await tick();
+  const stopping = racing.reader.cancel();
+  await tick();
+  releaseAll(racing.waiting);
+  await tick();
+  releaseAll(racing.waiting);
+  await Promise.allSettled([pending, stopping]);
+  await tick();
 });
