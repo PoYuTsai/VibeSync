@@ -21,6 +21,8 @@ Deno.test("讀回覆：只認代碼開頭、整行照格式的那一行；括號
     // 表上的編號印成 (8)：照著寫括號也算；括號裡有字的才是說明。
     [`${CODE} 打勾 (1) (2) 尷尬 7 (8)`, [1, 2], [7, 8]],
     [`${CODE} 打勾（1）、（2） 尷尬 （7、8）`, [1, 2], [7, 8]],
+    // 全形數字（主審第 3 輪 P1）。
+    [`${CODE} 打勾 １ 尷尬 7（８）`, [1], [7, 8]],
     [`${CODE} 打勾 1 2（3 也不錯） 尷尬 4(5 還好)（其他 24 張普通）`, [1, 2], [
       4,
     ]],
@@ -55,6 +57,8 @@ Deno.test("讀回覆：每一份的代碼都要剛好有一行；同一個檔給
   assertEquals(read([`${one}\n${two}`], codes).size, 2);
   assertEquals(read([one, two, one], codes).size, 2);
   assertThrows(() => read([one], codes), Error, "ABCDEF01");
+  // 兩份表的代碼一樣（舊版出的表）：一行會套給兩份，不收。
+  assertThrows(() => read([one], [CODE, CODE]), Error, "重複");
   assertThrows(
     () => read([one, two, `${CODE} 打勾 9 尷尬 2`], codes),
     Error,

@@ -86,13 +86,13 @@ export interface SheetKeyRow {
 /// App 上編出來的細節會提醒用戶改；表裡照實註明，免得被當成 AI 亂編。
 export const INVENTED_NOTE = "（這張有 AI 編的細節，App 會提醒用戶改成自己的）";
 
-/// 一張卡在表上佔一行：訊息之間用「／」（訊息裡本來就有的印成「/」，才看得出是幾則），訊息裡的換行收成一格，有編的細節就註明。
+/// 一張卡在表上佔一行：訊息之間用「⏎」（訊息裡不會有，字原樣印，看得出是幾則），訊息裡的換行收成一格，有編的細節就註明。
 function lineOf(
   messages: readonly string[],
   hasInventedDetail: boolean | undefined,
 ): string {
-  return messages.map((m) => m.replace(/\s*\n\s*/g, " ").replaceAll("／", "/"))
-    .join(" ／ ") + (hasInventedDetail === true ? INVENTED_NOTE : "");
+  return messages.map((m) => m.replace(/\s*\n\s*/g, " ")).join(" ⏎ ") +
+    (hasInventedDetail === true ? INVENTED_NOTE : "");
 }
 
 /// 兩張卡算不算一字不差：每一則與註明都一樣。不比表上印的那一行——拆成幾則不一樣的卡印出來可能很像（主審第 2 輪 P1）。
@@ -378,7 +378,7 @@ export async function buildSheets(args: {
     const markdown = [
       `# 第 ${p + 1} 份（共 ${args.parts} 份）`,
       "",
-      "每題是一段對話和幾張回覆卡，全部混在一起。請逐張標：會直接傳的打勾、讓人尷尬的標尷尬，其他不用寫。",
+      "每題是一段對話和幾張回覆卡，全部混在一起；一張卡有好幾則時，「⏎」是換下一則。請逐張標：會直接傳的打勾、讓人尷尬的標尷尬，其他不用寫。",
       "回這一行就好：代碼留著，把「…」換成編號；沒有就寫「無」，要補充說明放在括號裡。",
       "",
       `${code} 打勾 … 尷尬 …`,

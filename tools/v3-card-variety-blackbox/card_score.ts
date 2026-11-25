@@ -20,6 +20,11 @@ const LINE = new RegExp(
 /// 才是說明、不算（主審第 2 輪 P1：不能把 (8) 當說明丟掉）。不符合回 null。
 function parseLine(rest: string): Reply | null {
   const m = rest
+    // 全形數字先轉半形（主審第 3 輪 P1）。
+    .replace(
+      /[０-９]/g,
+      (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0),
+    )
     .replace(/[（(]\s*(\d[\d\s、，,]*)[）)]/g, " $1 ")
     .replace(/（[^（）]*）|\([^()]*\)/g, " ")
     .trim().match(LINE);
@@ -35,6 +40,9 @@ export function readReplies(
   codes: readonly string[],
   texts: readonly string[],
 ): Map<string, Reply> {
+  if (new Set(codes).size !== codes.length) {
+    throw new Error("兩份表的代碼重複，一行會套給兩份");
+  }
   const out = new Map<string, Reply>();
   for (const code of codes) {
     const found = new Map<string, Reply>();
@@ -44,7 +52,7 @@ export function readReplies(
       const rest = line.slice(code.length).trim();
       const reply = parseLine(rest);
       if (reply) found.set(JSON.stringify(reply), reply);
-      else if (/\d/.test(rest)) {
+      else if (/[\d０-９]/.test(rest)) {
         throw new Error(`${code} 有一行看不懂：${raw.trim()}`);
       }
     }

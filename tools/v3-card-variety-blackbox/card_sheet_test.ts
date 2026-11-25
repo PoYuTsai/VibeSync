@@ -179,7 +179,7 @@ Deno.test("代碼每一份都不同：兩份的內文一模一樣也不同（納
   );
 });
 
-Deno.test("拆成幾則不一樣的卡不會合成一行，表上也看得出來（一則裡的「／」印成「/」；主審第 2 輪 P1）", async () => {
+Deno.test("拆成幾則不一樣的卡不會合成一行，表上也看得出來：訊息之間用「⏎」，訊息裡的字原樣印（主審第 2 輪 P1、第 3 輪 P2）", async () => {
   const { key, parts } = await build({
     old: [],
     oldPerPart: 0,
@@ -188,16 +188,23 @@ Deno.test("拆成幾則不一樣的卡不會合成一行，表上也看得出來
       cards: r.cards.map((c) => ({
         ...c,
         messages: r.arm === NEW
-          ? ["好啊 ／ 下次約", `${c.slot}`]
+          ? ["好啊／下次約", `${c.slot}`]
+          : c.slot === 4
+          ? ["好啊/下次約", "1"]
           : ["好啊", "下次約", `${c.slot}`],
       })),
     })),
   });
-  // 新版 3 張、現在 4 張，沒有一張一樣：7 行。
+  // 新版 3 張、現在 4 張，沒有一張一樣：7 行，印出來也各不相同。
   const byPlace = Map.groupBy(key, (k) => `${k.part}-${k.question}`);
   for (const rows of byPlace.values()) assertEquals(rows.length, 7);
-  assert(parts.join("").includes("好啊 / 下次約 ／ 1"));
-  assert(parts.join("").includes("好啊 ／ 下次約 ／ 1"));
+  for (
+    const line of [
+      "好啊／下次約 ⏎ 1",
+      "好啊/下次約 ⏎ 1",
+      "好啊 ⏎ 下次約 ⏎ 1",
+    ]
+  ) assert(parts.join("").includes(line), line);
 });
 
 Deno.test("一字不差的卡只出現一行、標一次，兩版各算一張；連註明也一樣才算一字不差", async () => {
@@ -256,12 +263,13 @@ Deno.test("逐張表的文字：每一份從 (1) 連號、有照實註明 AI 編
     );
     assertEquals(
       lines.map((m) => m[2].replace(INVENTED_NOTE, "")),
-      rows.map((k) => k.messages.join(" ／ ")),
+      rows.map((k) => k.messages.join(" ⏎ ")),
     );
     assert(markdown.includes(INVENTED_NOTE));
     assert(markdown.includes(`第 ${i + 1} 份（共 3 份）`));
     assert(/^[0-9A-F]{8}$/.test(sheets[i].code));
     assert(markdown.includes(`${sheets[i].code} 打勾 … 尷尬 …`));
+    assert(markdown.includes("「⏎」是換下一則"));
     for (
       const leak of [
         BASE,
@@ -363,7 +371,7 @@ Deno.test("訊息裡有換行也只佔一行；對照表留原文", async () => 
   parts.forEach((markdown, i) => {
     const lines = [...markdown.matchAll(/^\((\d+)\) (.*)$/gm)];
     assertEquals(lines.length, key.filter((k) => k.part === i + 1).length);
-    assert(lines.every((m) => /^第 \d 張 第二句 ／ 好$/.test(m[2])));
+    assert(lines.every((m) => /^第 \d 張 第二句 ⏎ 好$/.test(m[2])));
   });
   assert(key.every((k) => /^第 \d 張 \n 第二句$/.test(k.messages[0])));
 });
