@@ -17,6 +17,7 @@ import {
   armFlags,
   ARMS,
   asksHer,
+  blockStrayFetch,
   CALIBRATION,
   callWasSent,
   claimDir,
@@ -1407,7 +1408,11 @@ Deno.test("付費閘門：先預留才送出；到次數或預算上限就整批
   const usage = usageFrom({ input_tokens: 10, output_tokens: 10 });
   // 次數上限。
   const two = createGate({ maxCalls: 2, budgetUsd: 100 });
-  assertEquals([two.reserve(10, 10)?.seq, two.reserve(10, 10)?.seq], [1, 2]);
+  for (const seq of [1, 2]) {
+    const held = two.reserve(10, 10)!;
+    assertEquals(held.seq, seq);
+    two.settle(call(), held.reservation, 10, usage);
+  }
   assertEquals([two.reserve(10, 10), two.stopped()], [null, true]);
   assertEquals(two.totals().calls, 2);
   // 預算：預留就算進去；有用量才放掉。
@@ -1438,12 +1443,57 @@ Deno.test("付費閘門：先預留才送出；到次數或預算上限就整批
   assertEquals(held.reserve(1, 1), null);
   // 預算不夠下一筆。
   const tight = createGate({ maxCalls: 9, budgetUsd: first.reservation });
-  assert(tight.reserve(1000, 1000) !== null);
+  const only = tight.reserve(1000, 1000)!;
+  tight.settle(call(), only.reservation, 1000, usage);
+  assertEquals(tight.stopped(), false);
   assertEquals([tight.reserve(1000, 1000), tight.stopped()], [null, true]);
   // 別的原因要停：也不再送。
   const stopped = createGate({ maxCalls: 9, budgetUsd: 9 });
   stopped.stop();
   assertEquals(stopped.reserve(1, 1), null);
+});
+
+Deno.test("付費閘門：一次只能有一筆沒結算——前一筆送出去還沒結算（斷線、串流沒讀完就被丟下、等不到就先結案）就要送下一筆時，不管是哪一條路徑都整批停、預留額留著（主審第 2 輪 P1）", () => {
+  const gate = createGate({ maxCalls: 9, budgetUsd: 100 });
+  const first = gate.reserve(1000, 1000)!;
+  assertEquals(gate.stopped(), false);
+  assertEquals([gate.reserve(1, 1), gate.stopped()], [null, true]);
+  assertEquals(
+    [gate.totals().calls, gate.totals().spentUsd],
+    [1, first.reservation],
+  );
+  // 晚到的結算照實記錢，但已經停了就不再送。
+  const late: SettledCall = {
+    stage: "explain",
+    model: "claude-sonnet-5-5",
+    status: 200,
+    reservationUsd: first.reservation,
+    actualUsd: null,
+    usage: null,
+  };
+  gate.settle(
+    late,
+    first.reservation,
+    1000,
+    usageFrom({ input_tokens: 10, output_tokens: 10 }),
+  );
+  assertEquals(
+    gate.totals().spentUsd.toFixed(9),
+    late.actualUsd!.toFixed(9),
+  );
+  assertEquals(gate.reserve(1, 1), null);
+});
+
+Deno.test("分析與評審以外一律不准連網：handler 先結案、晚一點才換模型重打的那一筆不會繞過閘門送出去", async () => {
+  const saved = globalThis.fetch;
+  try {
+    blockStrayFetch();
+    const response = await fetch("https://api.anthropic.com/v1/messages");
+    assertEquals(response.ok, false);
+    await response.body?.cancel();
+  } finally {
+    globalThis.fetch = saved;
+  }
 });
 
 Deno.test("從寫卡串流一路到下一次付費請求：開頭的用量型別不對或沒給時，後面的輸出用量再正確也不結算成零輸入——預留額留著、整批停、下一筆不送（主審第 1 輪 P1）", async () => {
@@ -1554,6 +1604,21 @@ Deno.test("送出之前：預留、先記流水，兩樣都成才准送；到上
     phase: "send",
     reservation: held!.reservation,
   }]);
+  const settle = (g: ReturnType<typeof createGate>, reservation: number) =>
+    g.settle(
+      {
+        stage: "judge",
+        model: "claude-sonnet-5",
+        status: 200,
+        reservationUsd: reservation,
+        actualUsd: null,
+        usage: null,
+      } as SettledCall,
+      reservation,
+      call.chars,
+      usageFrom({ input_tokens: 10, output_tokens: 10 }),
+    );
+  settle(gate, held!.reservation);
   // 流水寫不進去：紀錄檔叫停，這一筆不送。
   const full = {
     append: () => {
@@ -1574,7 +1639,7 @@ Deno.test("送出之前：預留、先記流水，兩樣都成才准送；到上
   // 前一筆的回覆還沒落盤就不送；落盤失敗（叫停）也不送、不預留。
   const steps: string[] = [];
   const order = createGate({ maxCalls: 9, budgetUsd: 100 });
-  await permitCall(order, {
+  const sent = await permitCall(order, {
     requests: {
       append: () => {
         steps.push("流水");
@@ -1589,6 +1654,7 @@ Deno.test("送出之前：預留、先記流水，兩樣都成才准送；到上
     },
   }, call);
   assertEquals(steps, ["落盤", "流水"]);
+  settle(order, sent!.reservation);
   const spent = order.totals().spentUsd;
   assertEquals(
     await permitCall(order, {

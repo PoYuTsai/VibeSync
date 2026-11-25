@@ -721,6 +721,13 @@ function blockedResponse(message: string): Response {
   );
 }
 
+/// 分析與評審以外一律不准連網：真的要送的只走事先存下來的 fetch、過付費閘門。handler 等不到就先結案的那一步，晚一點才換模型重打時，
+/// 分析期間的攔截已經還原，沒擋的話會帶著金鑰、繞過閘門直接送出去。
+export function blockStrayFetch(): void {
+  globalThis.fetch = () =>
+    Promise.resolve(blockedResponse("blackbox: outside an analysis"));
+}
+
 /// dry-run 的假讀局面：綠燈、一般分享，流程一定走到出卡與說明。
 const FAKE_READ_TAGS = {
   light: "green",
@@ -1166,12 +1173,15 @@ export function judgeBreaker(): (scored: boolean) => boolean {
 }
 
 /// 付費閘門：送出前先預留上限，到次數或預算上限就整批停；回來有完整可信的用量才換成實際花費、放掉預留，沒有就保留預留額、整批停。
+/// 一次只能有一筆沒結算：呼叫本來就是一筆接一筆，前一筆還沒結算就要送下一筆，代表它的花費不知道（斷線、串流沒讀完就被丟下、等不到就
+/// 先結案），不管是哪一條路徑都整批停。
 export function createGate(
   limits: { readonly maxCalls: number; readonly budgetUsd: number },
 ) {
   let spentUsd = 0;
   let calls = 0;
   let stopped = false;
+  let unsettled = false;
   let tokensPerChar = 2;
   return {
     stopped: () => stopped,
@@ -1183,7 +1193,7 @@ export function createGate(
     reserve: (chars: number, maxTokens: number) => {
       const reservation = reservationUsd(chars, maxTokens, tokensPerChar);
       if (
-        stopBeforeCall({
+        unsettled || stopBeforeCall({
           stopped,
           calls,
           maxCalls: limits.maxCalls,
@@ -1197,6 +1207,7 @@ export function createGate(
       }
       calls++;
       spentUsd += reservation;
+      unsettled = true;
       return { reservation, seq: calls };
     },
     settle: (
@@ -1209,6 +1220,7 @@ export function createGate(
         stopped = true;
         return;
       }
+      unsettled = false;
       call.usage = usage;
       call.actualUsd = estimateCostUsd(
         {
@@ -1701,6 +1713,7 @@ async function main(): Promise<void> {
   const { runGuideV3StreamThroughHandler } = await import(
     "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts"
   );
+  blockStrayFetch();
 
   const print = console.log.bind(console);
 
