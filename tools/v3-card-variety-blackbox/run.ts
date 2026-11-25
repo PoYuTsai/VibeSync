@@ -46,6 +46,7 @@ import {
   parseQuestionSet,
   QUESTION_SET_URL,
   questionCases,
+  roundRoles,
   ROUNDS,
   type SessionBackground,
 } from "./question_set.ts";
@@ -601,6 +602,14 @@ export function parseOptions(args: readonly string[]): Options {
   for (const name of [...values.keys(), ...flags]) {
     if (!known.includes(name)) throw new Error(`不認得的參數：--${name}`);
   }
+  // 少了值的 --round 會跑回原本的案例、少了值的 --arms 會只跑預設的一臂：要有值的沒給就丟錯（主審第 1 輪 P3）。
+  const switches = ["run", "confirm-paid", "verbose"];
+  for (const name of flags) {
+    if (!switches.includes(name)) throw new Error(`--${name} 要有值`);
+  }
+  for (const name of values.keys()) {
+    if (switches.includes(name)) throw new Error(`--${name} 不用值`);
+  }
   const tag = values.get("tag") ?? "";
   if (!tag) throw new Error("--tag 必填");
   // 兩個 tag 都只能是 out/ 底下的一層資料夾名，不合格在這裡就丟錯。
@@ -630,6 +639,11 @@ export function parseOptions(args: readonly string[]): Options {
   if (round !== null && !ROUNDS.includes(round)) {
     throw new Error(`--round 只能是 ${ROUNDS.join("、")}`);
   }
+  if (values.has("rejudge")) {
+    if (values.has("only")) {
+      throw new Error("--rejudge 是整個來源重評，不能再用 --only 篩題目");
+    }
+  } else if (round !== null) roundRoles(round, arms);
   const run = flags.has("run");
   if (
     run &&
@@ -677,6 +691,18 @@ export function dryRunSelection(
     ...round,
     ...(options.only ? [`--only=${options.only.join(",")}`] : []),
   ].join(" ");
+}
+
+/// --only 篩題目；有不在這次題目裡的就丟錯，不會默默少跑幾題（主審第 1 輪 P3）。
+export function pickCases<T extends { readonly id: string }>(
+  cases: readonly T[],
+  only: readonly string[] | null,
+): T[] {
+  const unknown = (only ?? []).filter((id) => !cases.some((c) => c.id === id));
+  if (unknown.length > 0) {
+    throw new Error(`--only 有不在這次題目裡的：${unknown.join("、")}`);
+  }
+  return cases.filter((c) => only === null || only.includes(c.id));
 }
 
 export function loadCases(
@@ -851,6 +877,8 @@ interface RunRecord {
   herChars?: number;
   /// 從開始分析到第一張卡送出的毫秒數（handler 的 trace；含讀局面那一步）；舊紀錄沒有這一欄。
   firstCardMs?: number | null;
+  /// 這次規劃幾張卡（handler 的結果）：送出的加上被拿掉的比它少，就是沒寫完；舊紀錄沒有這一欄。
+  cardsPlanned?: number | null;
   /// 寫了但被定稿拿掉的卡（含外洩哨兵）；整組都被拿掉的那一次照 handler 最後記的那一筆。
   removed: number;
   removedDetail: unknown[];
@@ -923,9 +951,13 @@ function recordFrom(
     | { specs?: unknown[]; removed?: unknown[]; firstCardMs?: number | null }
     | undefined;
   // 出了卡才出事的（例如被輸出上限切斷）handler 照樣結案，代碼在最後結果裡（工具主審第 3 輪 P2）。
-  const interrupted = (outcome.finalResult?.telemetry as
-    | { writeInterruptedCode?: unknown }
-    | undefined)?.writeInterruptedCode;
+  const telemetry = outcome.finalResult?.telemetry as
+    | { writeInterruptedCode?: unknown; cardsPlanned?: unknown }
+    | undefined;
+  const interrupted = telemetry?.writeInterruptedCode;
+  const planned = outcome.finalResult
+    ? telemetry?.cardsPlanned
+    : outcomeLog?.cardsPlanned;
   return {
     status: outcome.status,
     errorCode: error
@@ -955,6 +987,7 @@ function recordFrom(
     firstCardMs: typeof trace?.firstCardMs === "number"
       ? trace.firstCardMs
       : null,
+    cardsPlanned: typeof planned === "number" ? planned : null,
   };
 }
 
@@ -1715,10 +1748,7 @@ async function main(): Promise<void> {
   const allCases = options.round === null
     ? loadCases(JSON.parse(casesText).cases)
     : questionCases(parseQuestionSet(JSON.parse(casesText)), options.round);
-  const cases = options.only
-    ? allCases.filter((c) => options.only!.includes(c.id))
-    : allCases;
-  if (cases.length === 0) throw new Error("--only 沒有選到任何案例");
+  const cases = pickCases(allCases, options.only);
   const prior: RunRecord[] | null = options.rejudge
     ? JSON.parse(
       await Deno.readTextFile(
@@ -2131,6 +2161,8 @@ async function main(): Promise<void> {
     arms: options.arms,
     repeat: options.repeat,
     round: options.round,
+    // 重評沿用來源的卡，不是這次跑出來的（盲選表不收）。
+    rejudge: options.rejudge,
     cases: cases.map((c) => c.id),
     casesSha256: await sha256Hex(casesText),
     systemPromptSha256: [...systemKeys],

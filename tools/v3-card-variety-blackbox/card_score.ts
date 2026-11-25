@@ -1,69 +1,57 @@
 // 算逐張標的盲選表（規格 docs/plans/2026-11-24-reply-card-phase2-spec.md 第 2 節量 1、量 2、量 4）。不呼叫模型。
-//   deno run --allow-read tools/v3-card-variety-blackbox/card_score.ts --tag=<表的 tag> 1=<第 1 份的回覆檔> 2=<第 2 份的回覆檔> …
-// 回覆檔是 Bruce 回的那一則原文；只認「打勾 … 尷尬 …」兩串編號。混入的舊卡不算進任何一版，另外算同一張卡兩次標得一樣的比例。
+//   deno run --allow-read tools/v3-card-variety-blackbox/card_score.ts --tag=<表的 tag> <回覆檔> …
+// 回覆檔是 Bruce 回的原文，幾個檔、幾份放一起都可以；用每一份表上的代碼找到那一行，只認整行照格式的。表的檔案要跟出表時的雜湊一樣。
+// 混入的舊卡不算進任何一版，另外算同一張卡兩次標得一樣的比例。樣本不足就只列數字、不判定。
 import { tagDir } from "./out_dir.ts";
-import type { Label, SheetKeyRow } from "./card_sheet.ts";
+import type { Label, SheetInfo, SheetKeyRow } from "./card_sheet.ts";
+import { MIN_CARDS, MIN_REPEATS } from "./question_set.ts";
 
 export interface Reply {
   readonly ticked: readonly number[];
   readonly awkward: readonly number[];
 }
 
-const PART = /第\s*(\d+)\s*份/g;
+const NUMBERS = String.raw`(?:無|\d+(?:[\s、，,]+\d+)*)`;
+const LINE = new RegExp(
+  String.raw`^打勾\s*(${NUMBERS})\s*尷尬\s*(${NUMBERS})$`,
+);
 
-/// 「第1份 打勾 1 2 尷尬 4（說法比較女性化） 6」：括號裡的說明不算，沒有就寫「無」。有反引號只看反引號裡那一組；引用的那幾行（> 開頭，
-/// 多半是我們自己的例子）不看。看不懂就丟錯，不猜。
-export function parseReply(text: string): Reply & { part: number | null } {
-  const own = text.split("\n").filter((l) => !l.trimStart().startsWith(">"))
-    .join("\n");
-  const spans = [...own.matchAll(/`([^`]*打勾[^`]*尷尬[^`]*)`/g)]
-    .map((m) => m[1]);
-  const sources = spans.length > 0 ? spans : [own];
-  if (sources.length > 1) {
-    throw new Error("回覆裡有兩組打勾、尷尬，分不出是哪一組");
-  }
-  const clean = sources[0].replace(/（[^（）]*）|\([^()]*\)/g, " ");
-  const pairs = [...clean.matchAll(/打勾([^尷]*)尷尬([^\n]*)/g)];
-  if (pairs.length !== 1) {
-    throw new Error("回覆裡要剛好有一組「打勾 … 尷尬 …」");
-  }
-  const numbers = (s: string): number[] => {
-    const body = s.trim();
-    if (body === "無") return [];
-    if (!/^\d+(?:[\s、，,]+\d+)*$/.test(body)) {
-      throw new Error(`看不懂的編號：${body || "（空的）"}`);
-    }
-    return body.split(/[\s、，,]+/).map(Number);
-  };
-  const parts = new Set([...own.matchAll(PART)].map((m) => Number(m[1])));
-  if (parts.size > 1) throw new Error("回覆裡寫了不只一個第幾份");
-  return {
-    ticked: numbers(pairs[0][1]),
-    awkward: numbers(pairs[0][2]),
-    part: [...parts][0] ?? null,
-  };
+/// 一行回覆：代碼後面整行照「打勾 … 尷尬 …」，括號裡的說明不算，沒有就寫「無」。不符合回 null。
+function parseLine(rest: string): Reply | null {
+  const m = rest.replace(/（[^（）]*）|\([^()]*\)/g, " ").trim().match(LINE);
+  if (!m) return null;
+  const numbers = (s: string) =>
+    s === "無" ? [] : s.split(/[\s、，,]+/).map(Number);
+  return { ticked: numbers(m[1].trim()), awkward: numbers(m[2].trim()) };
 }
 
-/// 哪一份的回覆對哪一張表一律明寫（指令上的 1=檔、2=檔）；回覆裡自己有寫第幾份的要對得上。
-export function repliesByPart(
-  entries: readonly (readonly [
-    string,
-    Reply & { readonly part: number | null },
-  ])[],
-): Map<number, Reply> {
-  const out = new Map<number, Reply>();
-  for (const [name, reply] of entries) {
-    const part = Number(name);
-    if (!(Number.isInteger(part) && part >= 1)) {
-      throw new Error(`第幾份要是正整數，收到 ${name || "空的"}`);
+/// 每一份的代碼找到它的那一行。只看代碼開頭的行（引用的、統計、表格、我們自己的例子都不會被當成標記）；代碼開頭、有數字卻不照格式的
+/// 就丟錯，不猜；同一份有兩行不一樣的也丟錯（主審第 1 輪 P1）。
+export function readReplies(
+  codes: readonly string[],
+  texts: readonly string[],
+): Map<string, Reply> {
+  const out = new Map<string, Reply>();
+  for (const code of codes) {
+    const found = new Map<string, Reply>();
+    for (const raw of texts.flatMap((t) => t.split("\n"))) {
+      const line = raw.replaceAll("`", "").trim().replace(/^[-*]\s+/, "");
+      if (line.slice(0, code.length).toUpperCase() !== code) continue;
+      const rest = line.slice(code.length).trim();
+      const reply = parseLine(rest);
+      if (reply) found.set(JSON.stringify(reply), reply);
+      else if (/\d/.test(rest)) {
+        throw new Error(`${code} 有一行看不懂：${raw.trim()}`);
+      }
     }
-    if (out.has(part)) throw new Error(`第 ${part} 份給了兩次`);
-    if (reply.part !== null && reply.part !== part) {
+    if (found.size !== 1) {
       throw new Error(
-        `指令說是第 ${part} 份，回覆裡寫的是第 ${reply.part} 份`,
+        found.size === 0
+          ? `找不到 ${code} 的那一行「${code} 打勾 … 尷尬 …」`
+          : `${code} 有 ${found.size} 行不一樣的標記`,
       );
     }
-    out.set(part, reply);
+    out.set(code, [...found.values()][0]);
   }
   return out;
 }
@@ -79,6 +67,13 @@ interface ArmScore {
 }
 
 export interface Score {
+  readonly round: number;
+  readonly repeat: number;
+  /// 表上真的有的題數。
+  readonly questions: number;
+  /// 幾個「一題一次」（兩版都在）。
+  readonly pairs: number;
+  readonly drop: readonly string[];
   readonly arms: Readonly<Record<string, ArmScore>>;
   /// 新版尷尬率減舊版（百分點）；負的是變好。
   readonly awkwardDiffPp: number;
@@ -100,11 +95,37 @@ export interface Score {
   };
 }
 
-/// 規格第 2 節「怎麼判」：低 12 個百分點以上明顯變好、高 6 以上變差、中間分不出來。離門檻 2 個百分點以內另外註明。
+/// 規格第 2 節「怎麼判」：低 12 個百分點以上明顯變好、高 6 以上變差、中間分不出來。離門檻 2 個百分點以內（含）另外註明。
 export function verdict(diffPp: number): string {
   const word = diffPp <= -12 ? "明顯變好" : diffPp >= 6 ? "變差" : "分不出來";
-  const near = Math.min(Math.abs(diffPp + 12), Math.abs(diffPp - 6)) < 2;
+  const near = Math.min(Math.abs(diffPp + 12), Math.abs(diffPp - 6)) <= 2;
   return near ? `${word}（剛好在門檻附近，不要硬判）` : word;
+}
+
+/// 題目要跑滿（規格第 2 節「題庫怎麼補」）。
+const ROUND_QUESTIONS: Readonly<Record<number, number>> = {
+  1: 16,
+  2: 20,
+  3: 16,
+};
+
+function shortage(
+  score: Pick<Score, "round" | "repeat" | "questions" | "arms">,
+): string[] {
+  const out: string[] = [];
+  for (const [arm, a] of Object.entries(score.arms)) {
+    if (a.cards < MIN_CARDS) {
+      out.push(`${arm} 只有 ${a.cards} 張（要 ${MIN_CARDS} 張）`);
+    }
+  }
+  if (score.repeat < MIN_REPEATS) {
+    out.push(`同一題只跑 ${score.repeat} 次（要 ${MIN_REPEATS} 次）`);
+  }
+  const want = ROUND_QUESTIONS[score.round];
+  if (score.questions !== want) {
+    out.push(`${score.questions} 題（第 ${score.round} 輪要 ${want} 題）`);
+  }
+  return out;
 }
 
 export function scoreSheets(args: {
@@ -112,6 +133,9 @@ export function scoreSheets(args: {
   readonly replies: ReadonlyMap<number, Reply>;
   readonly base: string;
   readonly next: string;
+  readonly round: number;
+  readonly repeat: number;
+  readonly drop: readonly string[];
 }): Score {
   const labelOf = new Map<SheetKeyRow, Label>();
   const partsInKey = [...new Set(args.key.map((k) => k.part))];
@@ -124,10 +148,10 @@ export function scoreSheets(args: {
     const rows = args.key.filter((k) => k.part === part);
     const known = new Set(rows.map((r) => r.n));
     for (
-      const [name, list] of [["打勾", reply.ticked], [
-        "尷尬",
-        reply.awkward,
-      ]] as const
+      const [name, list] of [
+        ["打勾", reply.ticked],
+        ["尷尬", reply.awkward],
+      ] as const
     ) {
       const strange = list.filter((n) => !known.has(n));
       if (strange.length > 0) {
@@ -159,45 +183,63 @@ export function scoreSheets(args: {
     { cards: number; ticked: number; awkward: number }
   > = {};
   for (const arm of [args.base, args.next]) {
-    const rows = args.key.filter((k) => k.arm === arm);
-    const count = (list: readonly SheetKeyRow[], label: Label) =>
-      list.filter((r) => labelOf.get(r) === label).length;
-    const groups = Map.groupBy(rows, (r) => `${r.part}-${r.question}`);
+    // 一行是兩版一字不差的、或同一組有兩張一樣的：每一張都算，標記一樣。
+    const cards = args.key.flatMap((row) =>
+      row.sources.filter((s) => s.arm === arm).map((s) => ({
+        source: s,
+        place: `${row.caseId}#${row.repeat}`,
+        label: labelOf.get(row)!,
+      }))
+    );
+    const count = (list: typeof cards, label: Label) =>
+      list.filter((c) => c.label === label).length;
+    const groups = [...Map.groupBy(cards, (c) => c.place).values()];
     arms[arm] = {
-      cards: rows.length,
-      ticked: count(rows, "打勾"),
-      awkward: count(rows, "尷尬"),
-      plain: count(rows, "普通"),
-      groups: groups.size,
-      passed: [...groups.values()].filter((g) =>
+      cards: cards.length,
+      ticked: count(cards, "打勾"),
+      awkward: count(cards, "尷尬"),
+      plain: count(cards, "普通"),
+      groups: groups.length,
+      passed: groups.filter((g) =>
         count(g, "打勾") >= 2 && count(g, "尷尬") === 0
       ).length,
     };
-    for (const row of rows) {
-      const kind = `${arm}｜${row.direction ?? row.task ?? "—"}`;
+    for (const card of cards) {
+      const kind = `${arm}｜${
+        card.source.direction ?? card.source.task ?? "—"
+      }`;
       const cell = byKind[kind] ??= { cards: 0, ticked: 0, awkward: 0 };
       cell.cards++;
-      if (labelOf.get(row) === "打勾") {
-        cell.ticked++;
-      }
-      if (labelOf.get(row) === "尷尬") {
-        cell.awkward++;
-      }
+      if (card.label === "打勾") cell.ticked++;
+      if (card.label === "尷尬") cell.awkward++;
     }
   }
   const rate = (arm: string) =>
     arms[arm].cards === 0 ? 0 : (arms[arm].awkward / arms[arm].cards) * 100;
-  const awkwardDiffPp = Number((rate(args.next) - rate(args.base)).toFixed(6));
+  // 去掉浮點數的尾巴（剛好 −12 不要變成 −11.999999），不進位到門檻另一邊。
+  const awkwardDiffPp = Number((rate(args.next) - rate(args.base)).toFixed(9));
   const old = args.key.filter((k) => k.old).map((k) => ({
     sheet: k.old!.sheet,
     n: k.old!.n,
     before: k.old!.label,
     now: labelOf.get(k)!,
   }));
-  return {
+  const real = args.key.filter((k) => k.sources.length > 0);
+  const plan = {
+    round: args.round,
+    repeat: args.repeat,
+    questions: new Set(real.map((k) => k.caseId)).size,
     arms,
+  };
+  const missing = shortage(plan);
+  return {
+    ...plan,
+    pairs: new Set(real.map((k) => `${k.caseId}#${k.repeat}`)).size,
+    drop: args.drop,
     awkwardDiffPp,
-    verdict: verdict(awkwardDiffPp),
+    verdict: missing.length > 0
+      ? `樣本不足，不判定（${missing.join("；")}）`
+      : verdict(awkwardDiffPp),
     byKind,
     repeatability: {
       total: old.length,
@@ -207,9 +249,16 @@ export function scoreSheets(args: {
   };
 }
 
+/// 規格第 2 節：第 1、2 輪沒有變差就上，第 3 輪（思考量）要明顯變好才上。
+const ROUND_RULE: Readonly<Record<number, string>> = {
+  1: "沒有變差就上",
+  2: "沒有變差就上；變差再把刀 4 和字拆開各測一次",
+  3: "要明顯變好才上；分不出來就不值得",
+};
+
 export function report(score: Score, base: string, next: string): string {
   const pct = (n: number, of: number) =>
-    of === 0 ? "—" : `${((n / of) * 100).toFixed(0)}%`;
+    of === 0 ? "—" : `${((n / of) * 100).toFixed(1)}%`;
   const line = (name: string, arm: string) => {
     const a = score.arms[arm];
     return `| ${name}（${arm}） | ${a.cards} | ${a.awkward}（${
@@ -227,14 +276,20 @@ export function report(score: Score, base: string, next: string): string {
   };
   const r = score.repeatability;
   return [
+    `第 ${score.round} 輪：${
+      ROUND_RULE[score.round]
+    }。${score.questions} 題 × ${score.repeat} 次，實際配對 ${score.pairs} 個${
+      score.drop.length > 0 ? `（拿掉：${score.drop.join("、")}）` : ""
+    }。`,
+    "",
     "| | 張數 | 尷尬 | 打勾 | 普通 | 過關組（參考） |",
     "|---|---|---|---|---|---|",
     line("現在", base),
     line("新版", next),
     "",
     `尷尬率差（新減舊）：${
-      score.awkwardDiffPp.toFixed(1)
-    } 個百分點 → ${score.verdict}`,
+      // 三位小數：每版三百張以內，最接近門檻的差也不會被進位到另一邊。
+      score.awkwardDiffPp.toFixed(3)} 個百分點 → ${score.verdict}`,
     "",
     "| 走向或任務（張／勾／尷尬） | 現在 | 新版 |",
     "|---|---|---|",
@@ -253,26 +308,43 @@ if (import.meta.main) {
   const tag = Deno.args.find((a) => a.startsWith("--tag="))?.slice(6);
   const files = Deno.args.filter((a) => !a.startsWith("--"));
   if (!tag || files.length === 0) {
-    console.error(
-      "usage: card_score.ts --tag=<表的 tag> 1=<第 1 份的回覆檔> …",
-    );
+    console.error("usage: card_score.ts --tag=<表的 tag> <回覆檔> …");
     Deno.exit(2);
   }
   const dir = tagDir(tag);
   const key = JSON.parse(
     await Deno.readTextFile(new URL("key.json", dir)),
-  ) as { base: string; new: string; rows: SheetKeyRow[] };
-  const entries: [string, ReturnType<typeof parseReply>][] = [];
-  for (const file of files) {
-    const m = file.match(/^(\d+)=(.+)$/);
-    if (!m) throw new Error(`回覆檔要寫成「第幾份=檔」，收到 ${file}`);
-    entries.push([m[1], parseReply(await Deno.readTextFile(m[2]))]);
+  ) as {
+    base: string;
+    next: string;
+    round: number;
+    repeat: number;
+    drop: string[];
+    sheets: SheetInfo[];
+    rows: SheetKeyRow[];
+  };
+  for (const [i, sheet] of key.sheets.entries()) {
+    const bytes = await Deno.readFile(new URL(`sheet-${i + 1}.md`, dir));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hash = [...new Uint8Array(digest)]
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (hash !== sheet.sha256) {
+      throw new Error(`第 ${i + 1} 份的表跟出表時不一樣`);
+    }
   }
+  const codes = key.sheets.map((s) => s.code);
+  const found = readReplies(
+    codes,
+    await Promise.all(files.map((file) => Deno.readTextFile(file))),
+  );
   const score = scoreSheets({
     key: key.rows,
-    replies: repliesByPart(entries),
+    replies: new Map(codes.map((code, i) => [i + 1, found.get(code)!])),
     base: key.base,
-    next: key.new,
+    next: key.next,
+    round: key.round,
+    repeat: key.repeat,
+    drop: key.drop,
   });
-  console.log(report(score, key.base, key.new));
+  console.log(report(score, key.base, key.next));
 }

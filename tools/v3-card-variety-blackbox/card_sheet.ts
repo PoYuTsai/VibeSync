@@ -1,15 +1,19 @@
 // 逐張標的盲選表（規格 docs/plans/2026-11-24-reply-card-phase2-spec.md 第 2 節量 1、量 2、量 4）。不呼叫模型。
-// 每一題兩版各一組卡（A、B），同一題跑的每一次各出現一次、分在不同份；每一份混入幾張以前標過的卡、不標示。表裡不寫哪一版、哪一種
-// 卡，也不放任何數字；對照表（key.json）分開存，不進表。
+// 每一題把兩版的卡全部混在一起、打亂（一字不差的只列一次），同一題跑的每一次各出現一次、分在不同份；每一份混入幾張以前標過的卡、不標
+// 示。表裡沒有分組、不寫哪一版、哪一種卡，也不放任何數字。對照表（key.json）分開存，不進表。每一份有一個代碼，Bruce 的回覆要帶著它，
+// 算分時才對得上是哪一張表。
 //   deno run --allow-read --allow-write=tools/v3-card-variety-blackbox/out \
-//     tools/v3-card-variety-blackbox/card_sheet.ts --tag=<輸出 tag> --from=<跑出來的 tag> --base=<現在的臂> --new=<新的臂> \
-//     --seed=<整數> --parts=<份數> [--old=<以前標過的卡 JSON> --old-per-part=4] [--drop=<題#次,…>]
-// 有一題沒出卡、被切斷、少一版就不出表，列出是哪幾個；真的要拿掉的用 --drop 明講（兩版一起拿掉，寫進對照表）。
+//     tools/v3-card-variety-blackbox/card_sheet.ts --tag=<輸出 tag> --from=<跑出來的 tag> --seed=<整數> --parts=<份數> \
+//     [--old=<以前標過的卡 JSON> --old-per-part=4] [--drop=<題#次,…>]
+// 兩版是哪兩臂看來源的 manifest（run.ts --round 的 --arms 先寫現在的、再寫新的）。有一題沒出卡、沒寫完、被切斷、少一版就不出表，列出是哪
+// 幾個；真的要拿掉的用 --drop 明講（兩版一起拿掉，寫進對照表與報告）。
 import { tagDir } from "./out_dir.ts";
 import {
+  MIN_CARDS,
   parseQuestionSet,
   QUESTION_SET_URL,
   questionCases,
+  roundRoles,
 } from "./question_set.ts";
 
 type Msg = { readonly isFromMe: boolean; readonly content: string };
@@ -19,17 +23,23 @@ export interface SheetQuestion {
   readonly messages: readonly Msg[];
 }
 
+interface SheetCard {
+  readonly slot: number;
+  readonly messages: readonly string[];
+  readonly hasInventedDetail?: boolean;
+}
+
 export interface SheetRecord {
   readonly caseId: string;
   readonly arm: string;
   readonly repeat: number;
+  readonly status: number | string;
   readonly decision: string | null;
   readonly errorCode: string | null;
-  readonly cards: readonly {
-    readonly slot: number;
-    readonly messages: readonly string[];
-    readonly hasInventedDetail?: boolean;
-  }[];
+  readonly cardsPlanned?: number | null;
+  /// 寫了但被定稿拿掉的張數。
+  readonly removed?: number;
+  readonly cards: readonly SheetCard[];
   readonly specs: readonly {
     readonly task?: string;
     readonly direction?: string;
@@ -49,20 +59,24 @@ export interface OldCard {
   readonly label: Label;
 }
 
+/// 一行卡來自哪一版的第幾張（兩版一字不差、同一組有兩張一樣的，就有好幾個）。
+export interface SheetSource {
+  readonly arm: string;
+  readonly slot: number;
+  readonly task: string | null;
+  readonly direction: string | null;
+}
+
 export interface SheetKeyRow {
   readonly part: number;
   /// 這一份裡的編號（每一份從 1 起）。
   readonly n: number;
   /// 這一份裡的第幾題。
   readonly question: number;
-  readonly group: "A" | "B";
   readonly caseId: string;
   readonly repeat: number;
-  /// 哪一版；混入的舊卡是 null。
-  readonly arm: string | null;
-  readonly slot: number | null;
-  readonly task: string | null;
-  readonly direction: string | null;
+  /// 混入的舊卡是空的。
+  readonly sources: readonly SheetSource[];
   readonly messages: readonly string[];
   readonly old:
     | { readonly sheet: string; readonly n: number; readonly label: Label }
@@ -72,15 +86,36 @@ export interface SheetKeyRow {
 /// App 上編出來的細節會提醒用戶改；表裡照實註明，免得被當成 AI 亂編。
 export const INVENTED_NOTE = "（這張有 AI 編的細節，App 會提醒用戶改成自己的）";
 
+/// 一張卡在表上佔一行：訊息之間用「／」，訊息裡的換行收成一格，有編的細節就註明。
+function lineOf(
+  messages: readonly string[],
+  hasInventedDetail: boolean | undefined,
+): string {
+  return messages.map((m) => m.replace(/\s*\n\s*/g, " ")).join(" ／ ") +
+    (hasInventedDetail === true ? INVENTED_NOTE : "");
+}
+
 interface Instance {
   readonly question: SheetQuestion;
   readonly repeat: number;
-  readonly byArm: ReadonlyMap<string, SheetRecord>;
+  readonly records: readonly SheetRecord[];
 }
 
 const placeOf = (caseId: string, repeat: number) => `${caseId}#${repeat}`;
 
-/// 每一題每一次、每一版都要有出卡而且寫完的紀錄；有缺就丟錯、列出是哪幾個。drop 裡的那一次兩版一起不要。
+/// 這一筆能不能進表；不能就回為什麼。沒寫完：規劃的張數比「送出的＋被定稿拿掉的」多——模型少寫了、那一行格式不對，handler 照樣結案、
+/// 沒有錯誤代碼（主審第 1 輪 P1）。被定稿拿掉的、收尾（close）的卡照樣算。
+function problemOf(r: SheetRecord): string | null {
+  if (r.errorCode) return r.errorCode;
+  if (r.status !== 200) return `HTTP ${r.status}`;
+  if (r.cards.length === 0) return `沒出卡（${r.decision ?? "沒有決定"}）`;
+  if (typeof r.cardsPlanned !== "number") return "沒有記規劃幾張";
+  return r.cards.length + (r.removed ?? 0) < r.cardsPlanned
+    ? `沒寫完：規劃 ${r.cardsPlanned} 張、送出 ${r.cards.length} 張`
+    : null;
+}
+
+/// 每一題每一次、每一版都要有寫完的一筆紀錄；有缺就丟錯、列出是哪幾個。drop 裡的那一次兩版一起不要。
 export function completeInstances(args: {
   readonly questions: readonly SheetQuestion[];
   readonly records: readonly SheetRecord[];
@@ -88,40 +123,35 @@ export function completeInstances(args: {
   readonly repeats: number;
   readonly drop: readonly string[];
 }): Instance[] {
-  const known = new Set(
-    args.questions.flatMap((q) =>
-      Array.from({ length: args.repeats }, (_, i) => placeOf(q.id, i + 1))
-    ),
+  const places = args.questions.flatMap((question) =>
+    Array.from({ length: args.repeats }, (_, i) => ({
+      question,
+      repeat: i + 1,
+      place: placeOf(question.id, i + 1),
+    }))
   );
-  const unknown = args.drop.filter((d) => !known.has(d));
+  const unknown = args.drop.filter((d) => !places.some((p) => p.place === d));
   if (unknown.length > 0) {
     throw new Error(`--drop 裡有不認得的：${unknown.join("、")}`);
   }
   const problems: string[] = [];
   const out: Instance[] = [];
-  for (const question of args.questions) {
-    for (let repeat = 1; repeat <= args.repeats; repeat++) {
-      const place = placeOf(question.id, repeat);
-      if (args.drop.includes(place)) continue;
-      const byArm = new Map<string, SheetRecord>();
-      for (const arm of args.arms) {
-        const found = args.records.filter((r) =>
-          r.caseId === question.id && r.repeat === repeat && r.arm === arm
-        );
-        const problem = found.length === 0
-          ? "沒有紀錄"
-          : found.length > 1
-          ? `有 ${found.length} 筆紀錄`
-          : found[0].errorCode
-          ? found[0].errorCode
-          : found[0].decision !== "send" || found[0].cards.length === 0
-          ? "沒出卡"
-          : null;
-        if (problem) problems.push(`${place} ${arm} ${problem}`);
-        else byArm.set(arm, found[0]);
-      }
-      out.push({ question, repeat, byArm });
+  for (const { question, repeat, place } of places) {
+    if (args.drop.includes(place)) continue;
+    const records: SheetRecord[] = [];
+    for (const arm of args.arms) {
+      const found = args.records.filter((r) =>
+        r.caseId === question.id && r.repeat === repeat && r.arm === arm
+      );
+      const problem = found.length === 0
+        ? "沒有紀錄"
+        : found.length > 1
+        ? `有 ${found.length} 筆紀錄`
+        : problemOf(found[0]);
+      if (problem) problems.push(`${place} ${arm} ${problem}`);
+      else records.push(found[0]);
     }
+    out.push({ question, repeat, records });
   }
   if (problems.length > 0) {
     throw new Error(
@@ -132,10 +162,6 @@ export function completeInstances(args: {
   }
   return out;
 }
-
-/// 一張卡在表上佔一行：訊息之間用「／」，訊息裡的換行收成一格。
-const shown = (messages: readonly string[]) =>
-  messages.map((m) => m.replace(/\s*\n\s*/g, " ")).join(" ／ ");
 
 /// 固定的亂數：同一個種子每次一樣。
 function randomFrom(seed: number): () => number {
@@ -158,86 +184,119 @@ function shuffled<T>(items: readonly T[], next: () => number): T[] {
   return out;
 }
 
-/// 一份裡新版在哪一邊：A、B 差不超過 1、同一邊最多連續 2 題。
-function balanced(sides: readonly boolean[]): boolean {
-  const inA = sides.filter((s) => s).length;
-  if (Math.abs(inA - (sides.length - inA)) > 1) return false;
-  return sides.every((s, i) =>
-    i < 2 || s !== sides[i - 1] || s !== sides[i - 2]
-  );
-}
-
-/// 分份與左右：第 i 題第 r 次放在第 (i + r) 份，同一題的兩次一定不同份；每一份再打亂。同一題的各次左右輪流，所以各題新舊各半。
+/// 分份：第 i 題第 r 次放在第 (i + r) 份，同一題的兩次一定不同份；每一份再打亂。
 function arrange(
   instances: readonly Instance[],
   parts: number,
   next: () => number,
-): { instance: Instance; newInA: boolean }[][] {
+): Instance[][] {
   const order = shuffled(
     [...new Set(instances.map((i) => i.question.id))],
     next,
   );
-  for (let attempt = 0; attempt < 10000; attempt++) {
-    const first = new Map(order.map((id) => [id, next() < 0.5]));
-    const placed = Array.from(
-      { length: parts },
-      (): { instance: Instance; newInA: boolean }[] => [],
-    );
-    for (const instance of instances) {
-      const i = order.indexOf(instance.question.id);
-      placed[(i + instance.repeat) % parts].push({
-        instance,
-        newInA: first.get(instance.question.id)! ===
-          (instance.repeat % 2 === 1),
-      });
-    }
-    const out = placed.map((part) => shuffled(part, next));
-    if (out.every((part) => balanced(part.map((p) => p.newInA)))) return out;
+  const placed = Array.from({ length: parts }, (): Instance[] => []);
+  for (const instance of instances) {
+    const i = order.indexOf(instance.question.id);
+    placed[(i + instance.repeat) % parts].push(instance);
   }
-  throw new Error("排不出新舊各半、同一邊最多連續 2 題的順序；換一個種子");
+  return placed.map((part) => shuffled(part, next));
 }
 
-/// 這一份要混哪幾張以前標過的卡：同一題的卡、跟這一題的新卡不重複、整輪不重複、一題最多一張，標記輪流拿。
+/// 這一份要混哪幾張以前標過的卡：同一題的卡、跟這一題的卡不一樣、整輪不重複、一題最多一張，標記輪流拿。
 function pickOld(
-  part: readonly { instance: Instance }[],
+  part: readonly Instance[],
   old: readonly OldCard[],
   count: number,
   used: Set<string>,
   next: () => number,
 ): Map<number, OldCard> {
-  const picked = new Map<number, OldCard>();
-  const textOf = (messages: readonly string[]) => messages.join("\n");
+  const textOf = (c: OldCard) => lineOf(c.messages, c.hasInventedDetail);
   const candidates = shuffled(
-    part.flatMap(({ instance }, index) => {
+    part.flatMap((instance, index) => {
       const mine = new Set(
-        [...instance.byArm.values()].flatMap((r) =>
-          r.cards.map((c) => textOf(c.messages))
+        instance.records.flatMap((r) =>
+          r.cards.map((c) => lineOf(c.messages, c.hasInventedDetail))
         ),
       );
       return old.filter((o) =>
-        o.caseId === instance.question.id && !mine.has(textOf(o.messages))
+        o.caseId === instance.question.id && !mine.has(textOf(o))
       ).map((card) => ({ index, card }));
     }),
     next,
   );
+  const picked = new Map<number, OldCard>();
   for (let k = 0; picked.size < count; k++) {
-    const label = LABELS[k % LABELS.length];
     const take = (want: Label | null) =>
       candidates.find(({ index, card }) =>
-        !picked.has(index) && !used.has(textOf(card.messages)) &&
+        !picked.has(index) && !used.has(textOf(card)) &&
         (want === null || card.label === want)
       );
-    const found = take(label) ?? take(null);
-    if (!found) {
-      throw new Error(`以前標過的卡不夠：這一份要 ${count} 張`);
-    }
+    const found = take(LABELS[k % LABELS.length]) ?? take(null);
+    if (!found) throw new Error(`以前標過的卡不夠：這一份要 ${count} 張`);
     picked.set(found.index, found.card);
-    used.add(textOf(found.card.messages));
+    used.add(textOf(found.card));
   }
   return picked;
 }
 
-export function buildSheets(args: {
+/// 一題的每一行：兩版的卡混在一起打亂，一字不差的合成一行，再加上混進去的那一張舊卡。
+function linesOf(
+  instance: Instance,
+  mixed: OldCard | undefined,
+  next: () => number,
+) {
+  const lines = new Map<
+    string,
+    {
+      line: string;
+      messages: readonly string[];
+      sources: SheetSource[];
+      old: SheetKeyRow["old"];
+    }
+  >();
+  for (const r of instance.records) {
+    for (const card of r.cards) {
+      const line = lineOf(card.messages, card.hasInventedDetail);
+      const entry = lines.get(line) ??
+        { line, messages: card.messages, sources: [], old: null };
+      entry.sources.push({
+        arm: r.arm,
+        slot: card.slot,
+        task: r.specs[card.slot - 1]?.task ?? null,
+        direction: r.specs[card.slot - 1]?.direction ?? null,
+      });
+      lines.set(line, entry);
+    }
+  }
+  if (mixed) {
+    const line = lineOf(mixed.messages, mixed.hasInventedDetail);
+    lines.set(line, {
+      line,
+      messages: mixed.messages,
+      sources: [],
+      old: { sheet: mixed.sheet, n: mixed.n, label: mixed.label },
+    });
+  }
+  return shuffled([...lines.values()], next);
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export interface SheetInfo {
+  /// 這一份的代碼（內文雜湊的前 8 碼）：回覆要帶著它。
+  readonly code: string;
+  /// 整份檔案的雜湊：貼出去的、算分用的都要跟它一樣。
+  readonly sha256: string;
+}
+
+export async function buildSheets(args: {
   readonly questions: readonly SheetQuestion[];
   readonly records: readonly SheetRecord[];
   readonly base: string;
@@ -248,7 +307,13 @@ export function buildSheets(args: {
   readonly old: readonly OldCard[];
   readonly oldPerPart: number;
   readonly drop?: readonly string[];
-}): { readonly parts: string[]; readonly key: SheetKeyRow[] } {
+}): Promise<
+  {
+    readonly parts: string[];
+    readonly sheets: SheetInfo[];
+    readonly key: SheetKeyRow[];
+  }
+> {
   if (!(Number.isInteger(args.parts) && args.parts >= args.repeats)) {
     throw new Error("份數要是整數、不能少於同一題的次數");
   }
@@ -267,68 +332,49 @@ export function buildSheets(args: {
   const next = randomFrom(args.seed);
   const used = new Set<string>();
   const key: SheetKeyRow[] = [];
-  const parts = arrange(instances, args.parts, next).map((part, p) => {
+  const parts: string[] = [];
+  const sheets: SheetInfo[] = [];
+  for (const [p, part] of arrange(instances, args.parts, next).entries()) {
     const old = pickOld(part, args.old, args.oldPerPart, used, next);
-    const lines: string[] = [];
+    const body: string[] = [];
     let n = 0;
-    part.forEach(({ instance, newInA }, q) => {
-      lines.push(`**第 ${q + 1} 題**`, "");
+    part.forEach((instance, q) => {
+      body.push(`**第 ${q + 1} 題**`, "");
       for (const m of instance.question.messages) {
-        lines.push(`- ${m.isFromMe ? "他" : "她"}：${m.content}`);
+        body.push(`- ${m.isFromMe ? "他" : "她"}：${m.content}`);
       }
-      lines.push("");
-      const mixed = old.get(q);
-      const mixInA = mixed !== undefined && next() < 0.5;
-      for (const group of ["A", "B"] as const) {
-        const arm = (group === "A") === newInA ? args.next : args.base;
-        const record = instance.byArm.get(arm)!;
-        const rows = record.cards.map((card) => ({
-          messages: card.messages,
-          invented: card.hasInventedDetail === true,
-          arm: arm as string | null,
-          slot: card.slot as number | null,
-          task: record.specs[card.slot - 1]?.task ?? null,
-          direction: record.specs[card.slot - 1]?.direction ?? null,
-          old: null as SheetKeyRow["old"],
-        }));
-        if (mixed && mixInA === (group === "A")) {
-          rows.splice(Math.floor(next() * (rows.length + 1)), 0, {
-            messages: mixed.messages,
-            invented: mixed.hasInventedDetail === true,
-            arm: null,
-            slot: null,
-            task: null,
-            direction: null,
-            old: { sheet: mixed.sheet, n: mixed.n, label: mixed.label },
-          });
-        }
-        lines.push(`${group} 組`);
-        for (const row of rows) {
-          n++;
-          lines.push(
-            `(${n}) ${shown(row.messages)}${row.invented ? INVENTED_NOTE : ""}`,
-          );
-          key.push({
-            part: p + 1,
-            n,
-            question: q + 1,
-            group,
-            caseId: instance.question.id,
-            repeat: instance.repeat,
-            arm: row.arm,
-            slot: row.slot,
-            task: row.task,
-            direction: row.direction,
-            messages: row.messages,
-            old: row.old,
-          });
-        }
-        lines.push("");
+      body.push("");
+      for (const entry of linesOf(instance, old.get(q), next)) {
+        n++;
+        body.push(`(${n}) ${entry.line}`);
+        key.push({
+          part: p + 1,
+          n,
+          question: q + 1,
+          caseId: instance.question.id,
+          repeat: instance.repeat,
+          sources: entry.sources,
+          messages: entry.messages,
+          old: entry.old,
+        });
       }
+      body.push("");
     });
-    return lines.join("\n");
-  });
-  return { parts, key };
+    const code = (await sha256(body.join("\n"))).slice(0, 8).toUpperCase();
+    const markdown = [
+      `# 第 ${p + 1} 份（共 ${args.parts} 份）`,
+      "",
+      "每題是一段對話和幾張回覆卡，全部混在一起。請逐張標：會直接傳的打勾、讓人尷尬的標尷尬，其他不用寫。",
+      "回這一行就好：代碼留著，把「…」換成編號；沒有就寫「無」，要補充說明放在括號裡。",
+      "",
+      `${code} 打勾 … 尷尬 …`,
+      "",
+      ...body,
+    ].join("\n");
+    parts.push(markdown);
+    sheets.push({ code, sha256: await sha256(markdown) });
+  }
+  return { parts, sheets, key };
 }
 
 export function parseOldCards(text: string): OldCard[] {
@@ -355,13 +401,32 @@ export function parseOldCards(text: string): OldCard[] {
   return cards;
 }
 
-/// 來源：要是用 --round 真跑出來的，題庫檔跟跑的時候同一份（換過題庫的話，表上的對話跟跑的不一樣）。
+/// 各版在表上有幾張（算分的分母）；不到規格要的張數，算分時不會判定，給 Bruce 標之前就要知道。
+export function cardCounts(
+  key: readonly SheetKeyRow[],
+  arms: readonly string[],
+): {
+  readonly arm: string;
+  readonly cards: number;
+  readonly enough: boolean;
+}[] {
+  return arms.map((arm) => {
+    const cards = key.flatMap((k) => k.sources).filter((s) => s.arm === arm)
+      .length;
+    return { arm, cards, enough: cards >= MIN_CARDS };
+  });
+}
+
+/// 來源：要是用 --round 直接真跑出來的（重評沿用別次的卡，不收），題庫檔跟跑的時候同一份，兩臂照那一輪的角色。回對照與新版。
 export function checkSource(
   manifest: Readonly<Record<string, unknown>>,
   questionSetSha256: string,
-): void {
+): { readonly base: string; readonly next: string } {
   if (manifest.mode !== "paid" || typeof manifest.round !== "number") {
     throw new Error("來源要是用 --round 真跑出來的（乾跑的卡不能拿來盲選）");
+  }
+  if (manifest.rejudge !== null) {
+    throw new Error("來源是重評，卡不是這一次跑出來的");
   }
   if (manifest.casesSha256 !== questionSetSha256) {
     throw new Error("題庫跟跑的時候不是同一份");
@@ -369,36 +434,22 @@ export function checkSource(
   if (!Number.isInteger(manifest.repeat)) {
     throw new Error("來源沒有記同一題跑幾次的次數");
   }
-}
-
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
+  return roundRoles(
+    manifest.round,
+    Array.isArray(manifest.arms) ? manifest.arms.map(String) : [],
   );
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function parseArgs(args: readonly string[]): Map<string, string> {
-  const known = [
-    "tag",
-    "from",
-    "base",
-    "new",
-    "seed",
-    "parts",
-    "old",
-    "old-per-part",
-    "drop",
-  ];
+  const required = ["tag", "from", "seed", "parts"];
+  const known = [...required, "old", "old-per-part", "drop"];
   const out = new Map<string, string>();
   for (const arg of args) {
     const m = arg.match(/^--([a-z-]+)=(.*)$/);
     if (!m || !known.includes(m[1])) throw new Error(`看不懂的參數：${arg}`);
     out.set(m[1], m[2]);
   }
-  for (const name of ["tag", "from", "base", "new", "seed", "parts"]) {
+  for (const name of required) {
     if (!out.get(name)) throw new Error(`--${name} 必填`);
   }
   return out;
@@ -409,28 +460,27 @@ async function main(): Promise<void> {
   const outDir = tagDir(options.get("tag")!);
   const from = tagDir(options.get("from")!);
   const read = (name: string) => Deno.readTextFile(new URL(name, from));
-  const manifest = JSON.parse(await read("manifest.json")) as {
-    mode: string;
-    round: number;
-    repeat: number;
-    casesSha256: string;
-    head: string | null;
-  };
+  const manifest = JSON.parse(await read("manifest.json"));
   const questionSet = await Deno.readTextFile(QUESTION_SET_URL);
-  checkSource(manifest, await sha256(questionSet));
-  const set = parseQuestionSet(JSON.parse(questionSet));
+  const { base, next } = checkSource(manifest, await sha256(questionSet));
+  const questions = questionCases(
+    parseQuestionSet(JSON.parse(questionSet)),
+    manifest.round,
+  );
+  const drop = options.get("drop")?.split(",") ?? [];
+  const seed = Number(options.get("seed"));
   const oldPath = options.get("old");
-  const { parts, key } = buildSheets({
-    questions: questionCases(set, manifest.round),
+  const { parts, sheets, key } = await buildSheets({
+    questions,
     records: JSON.parse(await read("records.json")),
-    base: options.get("base")!,
-    next: options.get("new")!,
+    base,
+    next,
     repeats: manifest.repeat,
     parts: Number(options.get("parts")),
-    seed: Number(options.get("seed")),
+    seed,
     old: oldPath ? parseOldCards(await Deno.readTextFile(oldPath)) : [],
     oldPerPart: Number(options.get("old-per-part") ?? (oldPath ? 4 : 0)),
-    drop: options.get("drop")?.split(",") ?? [],
+    drop,
   });
   await Deno.mkdir(outDir);
   for (const [i, markdown] of parts.entries()) {
@@ -441,15 +491,15 @@ async function main(): Promise<void> {
     JSON.stringify(
       {
         from: options.get("from"),
-        round: manifest.round,
         head: manifest.head,
         casesSha256: manifest.casesSha256,
-        base: options.get("base"),
-        new: options.get("new"),
-        seed: Number(options.get("seed")),
-        drop: options.get("drop")?.split(",") ?? [],
-        // 貼出去的表要跟這裡的雜湊一樣，對照才算數。
-        sheetSha256: await Promise.all(parts.map(sha256)),
+        round: manifest.round,
+        repeat: manifest.repeat,
+        base,
+        next,
+        seed,
+        drop,
+        sheets,
         rows: key,
       },
       null,
@@ -457,14 +507,22 @@ async function main(): Promise<void> {
     ),
   );
   console.log(
-    parts.map((_, i) =>
-      `第 ${i + 1} 份：${
-        key.filter((k) => k.part === i + 1).length
-      } 張（其中混入 ${
-        key.filter((k) => k.part === i + 1 && k.old).length
-      } 張以前標過的）`
-    ).join("\n"),
+    sheets.map((sheet, i) => {
+      const rows = key.filter((k) => k.part === i + 1);
+      return `第 ${i + 1} 份（${sheet.code}）：${rows.length} 行，其中混入 ${
+        rows.filter((k) => k.old).length
+      } 張以前標過的`;
+    }).join("\n"),
   );
+  for (const { arm, cards, enough } of cardCounts(key, [base, next])) {
+    console.log(
+      `${arm}：${cards} 張${
+        enough
+          ? ""
+          : `——不到 ${MIN_CARDS} 張，算分時不會判定；給 Bruce 標之前先補跑一次`
+      }`,
+    );
+  }
 }
 
 if (import.meta.main) await main();

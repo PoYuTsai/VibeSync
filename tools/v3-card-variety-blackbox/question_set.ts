@@ -71,6 +71,53 @@ export function parseQuestionSet(raw: unknown): QuestionSet {
   return doc;
 }
 
+/// 每一輪比的是哪幾個開關（規格第 2 節）；第 2 輪變差要拆開測時只疊其中幾個。
+export const ROUND_ADDS: Readonly<Record<number, readonly string[]>> = {
+  1: ["ask_budget"],
+  2: ["no_auto_seed", "writer_tidy", "writer_scoped"],
+  3: ["writer_effort"],
+};
+/// 判定門檻要的樣本（規格第 2 節）：每一版 100 張以上、同一題 2 次。
+export const MIN_CARDS = 100;
+export const MIN_REPEATS = 2;
+/// 對照一定要有現在線上已經開著的去尷尬。
+const LIVE_PART = "awkward_fix";
+
+/// 這一輪的對照與新版：--arms 先寫現在的、再寫新的。新版要剛好是對照再疊這一輪的開關；寫反、疊錯、少一臂都丟錯——寫反的話尷尬率差
+/// 會變號（主審第 1 輪 P1）。
+export function roundRoles(
+  round: number,
+  arms: readonly string[],
+): { readonly base: string; readonly next: string } {
+  if (arms.length !== 2) {
+    throw new Error(`第 ${round} 輪要剛好兩臂：--arms=<現在的>,<新的>`);
+  }
+  const [base, next] = arms;
+  const [inBase, inNext] = [base, next].map((arm) => new Set(arm.split("+")));
+  if (!inBase.has(LIVE_PART) && !inNext.has(LIVE_PART)) {
+    throw new Error(`對照要有現在線上開著的 ${LIVE_PART}`);
+  }
+  const gone = [...inBase].filter((part) => !inNext.has(part));
+  if (gone.length > 0) {
+    throw new Error(
+      `新的那一臂少了 ${gone.join("、")}：--arms 先寫現在的、再寫新的`,
+    );
+  }
+  if (!inBase.has(LIVE_PART)) {
+    throw new Error(`對照要有現在線上開著的 ${LIVE_PART}`);
+  }
+  const added = [...inNext].filter((part) => !inBase.has(part));
+  const allowed = ROUND_ADDS[round] ?? [];
+  if (added.length === 0 || added.some((part) => !allowed.includes(part))) {
+    throw new Error(
+      `第 ${round} 輪只比 ${allowed.join("、")}，這次多疊的是 ${
+        added.join("、") || "（沒有）"
+      }`,
+    );
+  }
+  return { base, next };
+}
+
 /// 這一輪的題目，照檔案的順序。
 export function questionCases(set: QuestionSet, round: number): VarietyCase[] {
   if (!ROUNDS.includes(round)) throw new Error(`沒有第 ${round} 輪`);

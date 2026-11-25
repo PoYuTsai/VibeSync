@@ -5,6 +5,7 @@ import {
   QUESTION_SET_SHA256,
   QUESTION_SET_URL,
   questionCases,
+  roundRoles,
 } from "./question_set.ts";
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { requestBodyFor } from "./run.ts";
@@ -195,4 +196,37 @@ Deno.test("題庫檔不合格就丟錯", () => {
   }
   assertThrows(() => parseQuestionSet(null), Error, "題庫");
   assertThrows(() => questionCases(set, 4), Error, "輪");
+});
+
+Deno.test("新舊角色：--arms 先寫現在的、再寫新的；新版要剛好是對照再疊這一輪的開關，寫反、疊錯、少一臂都丟錯（主審第 1 輪 P1）", () => {
+  const ok: [number, string, string][] = [
+    [1, "awkward_fix", "awkward_fix+ask_budget"],
+    [
+      2,
+      "awkward_fix+ask_budget",
+      "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+    ],
+    // 第 2 輪變差要拆開測：單獨看字、單獨看刀 4（兩臂都疊寫卡除雷）。
+    [2, "awkward_fix", "awkward_fix+writer_tidy+writer_scoped"],
+    [2, "awkward_fix+writer_tidy", "awkward_fix+writer_tidy+no_auto_seed"],
+    [3, "awkward_fix+ask_budget", "awkward_fix+ask_budget+writer_effort"],
+  ];
+  for (const [round, base, next] of ok) {
+    assertEquals(roundRoles(round, [base, next]), { base, next });
+    // 寫反。
+    assertThrows(() => roundRoles(round, [next, base]), Error, "先寫現在的");
+  }
+  const bad: [string, number, string[]][] = [
+    ["兩臂", 1, ["awkward_fix"]],
+    ["兩臂", 1, ["awkward_fix", "awkward_fix+ask_budget", "baseline"]],
+    ["現在線上", 1, ["baseline", "baseline+ask_budget"]],
+    ["第 1 輪", 1, ["awkward_fix", "awkward_fix+writer_effort"]],
+    ["第 1 輪", 1, ["awkward_fix", "awkward_fix+ask_budget+writer_tidy"]],
+    ["第 1 輪", 1, ["awkward_fix", "awkward_fix"]],
+    ["第 3 輪", 3, ["awkward_fix", "awkward_fix+ask_budget"]],
+    ["先寫現在的", 1, ["awkward_fix+writer_tidy", "awkward_fix+ask_budget"]],
+  ];
+  for (const [why, round, arms] of bad) {
+    assertThrows(() => roundRoles(round, arms), Error, why, arms.join(","));
+  }
 });
