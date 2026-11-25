@@ -154,6 +154,52 @@ Deno.test("兩版的卡全部混在同一題裡、沒有分組：一題的張數
   assert(onlyBase >= 4 && onlyNew >= 3, `${onlyBase} ${onlyNew}`);
 });
 
+Deno.test("代碼每一份都不同：兩份的內文一模一樣也不同（納入出表批次與份號）；同一份表重出一樣（主審第 2 輪 P1）", async () => {
+  // 只留同一題的兩次、兩次的卡一字不差：兩份內文相同。
+  const same = RECORDS.filter((r) => r.caseId === "q1").map((r) => ({
+    ...r,
+    cardsPlanned: 1,
+    cards: [card(1, "都一樣")],
+  }));
+  const args = {
+    questions: QUESTIONS.slice(0, 1),
+    records: same,
+    parts: 2,
+    old: [],
+    oldPerPart: 0,
+  };
+  const { parts, sheets } = await build(args);
+  const body = (markdown: string) =>
+    markdown.slice(markdown.indexOf("**第 1 題**"));
+  assertEquals(body(parts[0]), body(parts[1]));
+  assert(sheets[0].code !== sheets[1].code);
+  assertEquals((await build(args)).sheets, sheets);
+  assert(
+    (await build({ ...args, batch: "b" })).sheets[0].code !== sheets[0].code,
+  );
+});
+
+Deno.test("拆成幾則不一樣的卡不會合成一行，表上也看得出來（一則裡的「／」印成「/」；主審第 2 輪 P1）", async () => {
+  const { key, parts } = await build({
+    old: [],
+    oldPerPart: 0,
+    records: RECORDS.map((r) => ({
+      ...r,
+      cards: r.cards.map((c) => ({
+        ...c,
+        messages: r.arm === NEW
+          ? ["好啊 ／ 下次約", `${c.slot}`]
+          : ["好啊", "下次約", `${c.slot}`],
+      })),
+    })),
+  });
+  // 新版 3 張、現在 4 張，沒有一張一樣：7 行。
+  const byPlace = Map.groupBy(key, (k) => `${k.part}-${k.question}`);
+  for (const rows of byPlace.values()) assertEquals(rows.length, 7);
+  assert(parts.join("").includes("好啊 / 下次約 ／ 1"));
+  assert(parts.join("").includes("好啊 ／ 下次約 ／ 1"));
+});
+
 Deno.test("一字不差的卡只出現一行、標一次，兩版各算一張；連註明也一樣才算一字不差", async () => {
   const { key } = await build({ old: [], oldPerPart: 0 });
   const same = key.filter((k) => k.messages[0].includes("一樣"));
@@ -264,7 +310,7 @@ Deno.test("混入以前標過的卡（量 4）：每一份 4 張，是同一題�
     })).key.filter((k) => k.old).map((k) => k.messages.join("\n"));
     assertEquals(new Set(picked).size, picked.length, String(seed));
   }
-  // 跟這一題的卡一字不差的舊卡不混（會變成同一行）。
+  // 這一輪任何一次（不只這一份）出現過的卡，都不拿來當舊卡：Bruce 會認出剛標過的字句（主審第 2 輪 P2）。
   const twin = QUESTIONS.map((q): OldCard => ({
     ...OLD[0],
     caseId: q.id,
@@ -272,15 +318,10 @@ Deno.test("混入以前標過的卡（量 4）：每一份 4 張，是同一題�
     messages: [`${q.id} 一樣 1`],
   }));
   const error = await build({ old: twin, oldPerPart: 1 }).then(
-    (out) => out.key.filter((k) => k.old),
+    () => null,
     (e: Error) => e,
   );
-  if (error instanceof Error) {
-    assert(error.message.includes("以前標過的卡不夠"));
-  } else {
-    // 只可能混在第 2 次（那一題的卡是「一樣 2」）。
-    assert(error.every((k) => k.repeat === 2), JSON.stringify(error));
-  }
+  assert(error?.message.includes("以前標過的卡不夠"), String(error?.message));
   assertEquals(
     (await build({ old: [], oldPerPart: 0 })).key.some((k) => k.old),
     false,
@@ -439,8 +480,10 @@ Deno.test("來源要是用 --round 直接真跑出來的（重評的不行）、
     ["題庫", good, "abd"],
     ["題庫", { ...good, casesSha256: undefined }, "abc"],
     ["次數", { ...good, repeat: undefined }, "abc"],
-    ["先寫現在的", { ...good, arms: [NEW, BASE] }, "abc"],
-    ["兩臂", { ...good, arms: [BASE] }, "abc"],
+    ["第 1 輪要", { ...good, arms: [NEW, BASE] }, "abc"],
+    ["第 1 輪要", { ...good, arms: [BASE] }, "abc"],
+    ["第 1 輪要", { ...good, arms: undefined }, "abc"],
+    ["還沒定", { ...good, round: 2 }, "abc"],
   ];
   for (const [why, manifest, sha] of bad) {
     assertThrows(

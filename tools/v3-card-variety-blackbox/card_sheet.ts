@@ -86,14 +86,18 @@ export interface SheetKeyRow {
 /// App 上編出來的細節會提醒用戶改；表裡照實註明，免得被當成 AI 亂編。
 export const INVENTED_NOTE = "（這張有 AI 編的細節，App 會提醒用戶改成自己的）";
 
-/// 一張卡在表上佔一行：訊息之間用「／」，訊息裡的換行收成一格，有編的細節就註明。
+/// 一張卡在表上佔一行：訊息之間用「／」（訊息裡本來就有的印成「/」，才看得出是幾則），訊息裡的換行收成一格，有編的細節就註明。
 function lineOf(
   messages: readonly string[],
   hasInventedDetail: boolean | undefined,
 ): string {
-  return messages.map((m) => m.replace(/\s*\n\s*/g, " ")).join(" ／ ") +
-    (hasInventedDetail === true ? INVENTED_NOTE : "");
+  return messages.map((m) => m.replace(/\s*\n\s*/g, " ").replaceAll("／", "/"))
+    .join(" ／ ") + (hasInventedDetail === true ? INVENTED_NOTE : "");
 }
+
+/// 兩張卡算不算一字不差：每一則與註明都一樣。不比表上印的那一行——拆成幾則不一樣的卡印出來可能很像（主審第 2 輪 P1）。
+const sameCardKey = (card: Pick<SheetCard, "messages" | "hasInventedDetail">) =>
+  JSON.stringify([card.messages, card.hasInventedDetail === true]);
 
 interface Instance {
   readonly question: SheetQuestion;
@@ -202,26 +206,23 @@ function arrange(
   return placed.map((part) => shuffled(part, next));
 }
 
-/// 這一份要混哪幾張以前標過的卡：同一題的卡、跟這一題的卡不一樣、整輪不重複、一題最多一張，標記輪流拿。
+/// 這一份要混哪幾張以前標過的卡：同一題的卡、不是這一輪任何一次出過的卡（Bruce 會認出剛標過的字句，主審第 2 輪 P2）、整輪不重複、一題
+/// 最多一張，標記輪流拿。
 function pickOld(
   part: readonly Instance[],
   old: readonly OldCard[],
   count: number,
+  shown: ReadonlySet<string>,
   used: Set<string>,
   next: () => number,
 ): Map<number, OldCard> {
   const textOf = (c: OldCard) => lineOf(c.messages, c.hasInventedDetail);
   const candidates = shuffled(
-    part.flatMap((instance, index) => {
-      const mine = new Set(
-        instance.records.flatMap((r) =>
-          r.cards.map((c) => lineOf(c.messages, c.hasInventedDetail))
-        ),
-      );
-      return old.filter((o) =>
-        o.caseId === instance.question.id && !mine.has(textOf(o))
-      ).map((card) => ({ index, card }));
-    }),
+    part.flatMap((instance, index) =>
+      old.filter((o) =>
+        o.caseId === instance.question.id && !shown.has(textOf(o))
+      ).map((card) => ({ index, card }))
+    ),
     next,
   );
   const picked = new Map<number, OldCard>();
@@ -256,22 +257,24 @@ function linesOf(
   >();
   for (const r of instance.records) {
     for (const card of r.cards) {
-      const line = lineOf(card.messages, card.hasInventedDetail);
-      const entry = lines.get(line) ??
-        { line, messages: card.messages, sources: [], old: null };
+      const entry = lines.get(sameCardKey(card)) ?? {
+        line: lineOf(card.messages, card.hasInventedDetail),
+        messages: card.messages,
+        sources: [],
+        old: null,
+      };
       entry.sources.push({
         arm: r.arm,
         slot: card.slot,
         task: r.specs[card.slot - 1]?.task ?? null,
         direction: r.specs[card.slot - 1]?.direction ?? null,
       });
-      lines.set(line, entry);
+      lines.set(sameCardKey(card), entry);
     }
   }
   if (mixed) {
-    const line = lineOf(mixed.messages, mixed.hasInventedDetail);
-    lines.set(line, {
-      line,
+    lines.set(`舊卡 ${sameCardKey(mixed)}`, {
+      line: lineOf(mixed.messages, mixed.hasInventedDetail),
       messages: mixed.messages,
       sources: [],
       old: { sheet: mixed.sheet, n: mixed.n, label: mixed.label },
@@ -290,7 +293,7 @@ async function sha256(text: string): Promise<string> {
 }
 
 export interface SheetInfo {
-  /// 這一份的代碼（內文雜湊的前 8 碼）：回覆要帶著它。
+  /// 這一份的代碼（出表批次、份號、內文一起雜湊的前 8 碼）：回覆要帶著它。
   readonly code: string;
   /// 整份檔案的雜湊：貼出去的、算分用的都要跟它一樣。
   readonly sha256: string;
@@ -307,6 +310,8 @@ export async function buildSheets(args: {
   readonly old: readonly OldCard[];
   readonly oldPerPart: number;
   readonly drop?: readonly string[];
+  /// 出表批次（輸出 tag、來源、commit）：不同批次、不同份的代碼一定不同。
+  readonly batch?: string;
 }): Promise<
   {
     readonly parts: string[];
@@ -331,11 +336,18 @@ export async function buildSheets(args: {
   });
   const next = randomFrom(args.seed);
   const used = new Set<string>();
+  const shown = new Set(
+    instances.flatMap((i) =>
+      i.records.flatMap((r) =>
+        r.cards.map((c) => lineOf(c.messages, c.hasInventedDetail))
+      )
+    ),
+  );
   const key: SheetKeyRow[] = [];
   const parts: string[] = [];
   const sheets: SheetInfo[] = [];
   for (const [p, part] of arrange(instances, args.parts, next).entries()) {
-    const old = pickOld(part, args.old, args.oldPerPart, used, next);
+    const old = pickOld(part, args.old, args.oldPerPart, shown, used, next);
     const body: string[] = [];
     let n = 0;
     part.forEach((instance, q) => {
@@ -360,7 +372,9 @@ export async function buildSheets(args: {
       }
       body.push("");
     });
-    const code = (await sha256(body.join("\n"))).slice(0, 8).toUpperCase();
+    const code = (await sha256(
+      JSON.stringify([args.batch ?? "", args.seed, p + 1, body]),
+    )).slice(0, 8).toUpperCase();
     const markdown = [
       `# 第 ${p + 1} 份（共 ${args.parts} 份）`,
       "",
@@ -373,6 +387,9 @@ export async function buildSheets(args: {
     ].join("\n");
     parts.push(markdown);
     sheets.push({ code, sha256: await sha256(markdown) });
+  }
+  if (new Set(sheets.map((s) => s.code)).size !== sheets.length) {
+    throw new Error("兩份表的代碼一樣；換一個種子");
   }
   return { parts, sheets, key };
 }
@@ -481,6 +498,7 @@ async function main(): Promise<void> {
     old: oldPath ? parseOldCards(await Deno.readTextFile(oldPath)) : [],
     oldPerPart: Number(options.get("old-per-part") ?? (oldPath ? 4 : 0)),
     drop,
+    batch: [options.get("tag"), options.get("from"), manifest.head].join("|"),
   });
   await Deno.mkdir(outDir);
   for (const [i, markdown] of parts.entries()) {
@@ -494,7 +512,6 @@ async function main(): Promise<void> {
         head: manifest.head,
         casesSha256: manifest.casesSha256,
         round: manifest.round,
-        repeat: manifest.repeat,
         base,
         next,
         seed,

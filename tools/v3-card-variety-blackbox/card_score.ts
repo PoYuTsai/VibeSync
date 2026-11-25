@@ -16,12 +16,16 @@ const LINE = new RegExp(
   String.raw`^打勾\s*(${NUMBERS})\s*尷尬\s*(${NUMBERS})$`,
 );
 
-/// 一行回覆：代碼後面整行照「打勾 … 尷尬 …」，括號裡的說明不算，沒有就寫「無」。不符合回 null。
+/// 一行回覆：代碼後面整行照「打勾 … 尷尬 …」，沒有就寫「無」。括號裡只有編號的照樣算（表上的編號印成 (8)，照著寫很自然）；有字的
+/// 才是說明、不算（主審第 2 輪 P1：不能把 (8) 當說明丟掉）。不符合回 null。
 function parseLine(rest: string): Reply | null {
-  const m = rest.replace(/（[^（）]*）|\([^()]*\)/g, " ").trim().match(LINE);
+  const m = rest
+    .replace(/[（(]\s*(\d[\d\s、，,]*)[）)]/g, " $1 ")
+    .replace(/（[^（）]*）|\([^()]*\)/g, " ")
+    .trim().match(LINE);
   if (!m) return null;
   const numbers = (s: string) =>
-    s === "無" ? [] : s.split(/[\s、，,]+/).map(Number);
+    s === "無" ? [] : s.split(/[\s、，,]+/).filter(Boolean).map(Number);
   return { ticked: numbers(m[1].trim()), awkward: numbers(m[2].trim()) };
 }
 
@@ -68,10 +72,8 @@ interface ArmScore {
 
 export interface Score {
   readonly round: number;
-  readonly repeat: number;
-  /// 表上真的有的題數。
+  /// 表上真的有的題數、配對數（一題一次、兩版都在）。
   readonly questions: number;
-  /// 幾個「一題一次」（兩版都在）。
   readonly pairs: number;
   readonly drop: readonly string[];
   readonly arms: Readonly<Record<string, ArmScore>>;
@@ -109,23 +111,35 @@ const ROUND_QUESTIONS: Readonly<Record<number, number>> = {
   3: 16,
 };
 
+/// 差在哪裡才不判定。每一題的次數從表上數、兩版都在才算一次，不信跑的時候設的次數：--drop 拿掉一次之後題數沒變
+///（主審第 2 輪 P1）。
 function shortage(
-  score: Pick<Score, "round" | "repeat" | "questions" | "arms">,
+  round: number,
+  arms: Readonly<Record<string, ArmScore>>,
+  pairsByQuestion: ReadonlyMap<string, number>,
 ): string[] {
   const out: string[] = [];
-  for (const [arm, a] of Object.entries(score.arms)) {
+  for (const [arm, a] of Object.entries(arms)) {
     if (a.cards < MIN_CARDS) {
       out.push(`${arm} 只有 ${a.cards} 張（要 ${MIN_CARDS} 張）`);
     }
   }
-  if (score.repeat < MIN_REPEATS) {
-    out.push(`同一題只跑 ${score.repeat} 次（要 ${MIN_REPEATS} 次）`);
+  for (const [id, n] of pairsByQuestion) {
+    if (n < MIN_REPEATS) out.push(`${id} 只有 ${n} 次（要 ${MIN_REPEATS} 次）`);
   }
-  const want = ROUND_QUESTIONS[score.round];
-  if (score.questions !== want) {
-    out.push(`${score.questions} 題（第 ${score.round} 輪要 ${want} 題）`);
+  const want = ROUND_QUESTIONS[round];
+  if (pairsByQuestion.size !== want) {
+    out.push(`${pairsByQuestion.size} 題（第 ${round} 輪要 ${want} 題）`);
   }
   return out;
+}
+
+/// 差值印兩位小數；進位會跨到門檻另一邊時改印六位（每版三百張以內，離門檻最近的差至少 0.00001 個百分點）。
+function pp(diff: number): string {
+  const crossing = [-12, 6].some((edge) =>
+    diff !== edge && Math.abs(diff - edge) < 0.01
+  );
+  return diff.toFixed(crossing ? 6 : 2);
 }
 
 export function scoreSheets(args: {
@@ -134,7 +148,6 @@ export function scoreSheets(args: {
   readonly base: string;
   readonly next: string;
   readonly round: number;
-  readonly repeat: number;
   readonly drop: readonly string[];
 }): Score {
   const labelOf = new Map<SheetKeyRow, Label>();
@@ -224,17 +237,25 @@ export function scoreSheets(args: {
     before: k.old!.label,
     now: labelOf.get(k)!,
   }));
-  const real = args.key.filter((k) => k.sources.length > 0);
-  const plan = {
-    round: args.round,
-    repeat: args.repeat,
-    questions: new Set(real.map((k) => k.caseId)).size,
-    arms,
-  };
-  const missing = shortage(plan);
+  // 每一題有幾次是兩版都在的。
+  const pairsByQuestion = new Map<string, number>();
+  const byPlace = Map.groupBy(
+    args.key.filter((k) => k.sources.length > 0),
+    (k) => JSON.stringify([k.caseId, k.repeat]),
+  );
+  for (const rows of byPlace.values()) {
+    const id = rows[0].caseId;
+    const both = [args.base, args.next].every((arm) =>
+      rows.some((r) => r.sources.some((s) => s.arm === arm))
+    );
+    pairsByQuestion.set(id, (pairsByQuestion.get(id) ?? 0) + (both ? 1 : 0));
+  }
+  const missing = shortage(args.round, arms, pairsByQuestion);
   return {
-    ...plan,
-    pairs: new Set(real.map((k) => `${k.caseId}#${k.repeat}`)).size,
+    round: args.round,
+    arms,
+    questions: pairsByQuestion.size,
+    pairs: [...pairsByQuestion.values()].reduce((a, b) => a + b, 0),
     drop: args.drop,
     awkwardDiffPp,
     verdict: missing.length > 0
@@ -278,7 +299,7 @@ export function report(score: Score, base: string, next: string): string {
   return [
     `第 ${score.round} 輪：${
       ROUND_RULE[score.round]
-    }。${score.questions} 題 × ${score.repeat} 次，實際配對 ${score.pairs} 個${
+    }。${score.questions} 題，配對 ${score.pairs} 個${
       score.drop.length > 0 ? `（拿掉：${score.drop.join("、")}）` : ""
     }。`,
     "",
@@ -288,8 +309,8 @@ export function report(score: Score, base: string, next: string): string {
     line("新版", next),
     "",
     `尷尬率差（新減舊）：${
-      // 三位小數：每版三百張以內，最接近門檻的差也不會被進位到另一邊。
-      score.awkwardDiffPp.toFixed(3)} 個百分點 → ${score.verdict}`,
+      pp(score.awkwardDiffPp)
+    } 個百分點 → ${score.verdict}`,
     "",
     "| 走向或任務（張／勾／尷尬） | 現在 | 新版 |",
     "|---|---|---|",
@@ -318,7 +339,6 @@ if (import.meta.main) {
     base: string;
     next: string;
     round: number;
-    repeat: number;
     drop: string[];
     sheets: SheetInfo[];
     rows: SheetKeyRow[];
@@ -343,7 +363,6 @@ if (import.meta.main) {
     base: key.base,
     next: key.next,
     round: key.round,
-    repeat: key.repeat,
     drop: key.drop,
   });
   console.log(report(score, key.base, key.next));

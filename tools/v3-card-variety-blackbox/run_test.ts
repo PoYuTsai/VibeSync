@@ -260,15 +260,16 @@ Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => 
 
 Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值；新舊兩臂照那一輪的角色；沒帶就是原本的案例（主審第 1 輪）", () => {
   assertEquals(parseOptions(["--tag=x"]).round, null);
-  const arms = [
-    "--arms=awkward_fix,awkward_fix+ask_budget",
-    "--arms=awkward_fix,awkward_fix+writer_tidy+no_auto_seed",
-    "--arms=awkward_fix,awkward_fix+writer_effort",
-  ];
-  [1, 2, 3].forEach((round, i) => {
-    const options = parseOptions(["--tag=x", arms[i], `--round=${round}`]);
-    assertEquals(options.round, round);
-  });
+  const arms = ["--arms=awkward_fix,awkward_fix+ask_budget"];
+  assertEquals(parseOptions(["--tag=x", arms[0], "--round=1"]).round, 1);
+  // 第 2、3 輪的兩臂要等前一輪定下來才寫進程式，現在不能跑。
+  for (const round of [2, 3]) {
+    assertThrows(
+      () => parseOptions(["--tag=x", arms[0], `--round=${round}`]),
+      Error,
+      "還沒定",
+    );
+  }
   for (const bad of ["0", "4", "1.5", "x", ""]) {
     assertThrows(
       () => parseOptions(["--tag=x", arms[0], `--round=${bad}`]),
@@ -299,9 +300,13 @@ Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值�
         "--round=1",
       ]),
     Error,
-    "先寫現在的",
+    "第 1 輪要",
   );
-  assertThrows(() => parseOptions(["--tag=x", "--round=1"]), Error, "兩臂");
+  assertThrows(
+    () => parseOptions(["--tag=x", "--round=1"]),
+    Error,
+    "第 1 輪要",
+  );
   // 重評沿用來源的卡，不重跑分析，不看兩臂。
   assertEquals(
     parseOptions(["--tag=x", "--rejudge=old", "--round=2"]).round,

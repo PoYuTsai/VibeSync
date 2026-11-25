@@ -198,33 +198,25 @@ Deno.test("題庫檔不合格就丟錯", () => {
   assertThrows(() => questionCases(set, 4), Error, "輪");
 });
 
-Deno.test("新舊角色：--arms 先寫現在的、再寫新的；新版要剛好是對照再疊這一輪的開關，寫反、疊錯、少一臂都丟錯（主審第 1 輪 P1）", () => {
-  const ok: [number, string, string][] = [
-    [1, "awkward_fix", "awkward_fix+ask_budget"],
-    [
-      2,
-      "awkward_fix+ask_budget",
-      "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
-    ],
-    // 第 2 輪變差要拆開測：單獨看字、單獨看刀 4（兩臂都疊寫卡除雷）。
-    [2, "awkward_fix", "awkward_fix+writer_tidy+writer_scoped"],
-    [2, "awkward_fix+writer_tidy", "awkward_fix+writer_tidy+no_auto_seed"],
-    [3, "awkward_fix+ask_budget", "awkward_fix+ask_budget+writer_effort"],
-  ];
-  for (const [round, base, next] of ok) {
-    assertEquals(roundRoles(round, [base, next]), { base, next });
-    // 寫反。
-    assertThrows(() => roundRoles(round, [next, base]), Error, "先寫現在的");
-  }
+Deno.test("新舊角色：那一輪比哪兩臂寫死在程式裡，--arms 要一字不差、先現在的再新的；第 2、3 輪的對照要等前一輪定下來才寫（主審第 1、2 輪 P1）", () => {
+  const base = "awkward_fix";
+  const next = "awkward_fix+ask_budget";
+  assertEquals(roundRoles(1, [base, next]), { base, next });
   const bad: [string, number, string[]][] = [
-    ["兩臂", 1, ["awkward_fix"]],
-    ["兩臂", 1, ["awkward_fix", "awkward_fix+ask_budget", "baseline"]],
-    ["現在線上", 1, ["baseline", "baseline+ask_budget"]],
-    ["第 1 輪", 1, ["awkward_fix", "awkward_fix+writer_effort"]],
-    ["第 1 輪", 1, ["awkward_fix", "awkward_fix+ask_budget+writer_tidy"]],
-    ["第 1 輪", 1, ["awkward_fix", "awkward_fix"]],
-    ["第 3 輪", 3, ["awkward_fix", "awkward_fix+ask_budget"]],
-    ["先寫現在的", 1, ["awkward_fix+writer_tidy", "awkward_fix+ask_budget"]],
+    ["第 1 輪要 --arms=awkward_fix,awkward_fix+ask_budget", 1, [next, base]],
+    // 兩臂一起多帶一個開關：那不是相對線上版的結果。
+    [
+      "第 1 輪要",
+      1,
+      ["awkward_fix+writer_tidy", "awkward_fix+writer_tidy+ask_budget"],
+    ],
+    ["第 1 輪要", 1, ["awkward_fix"]],
+    ["第 1 輪要", 1, [base, next, "baseline"]],
+    ["第 1 輪要", 1, ["baseline", "baseline+ask_budget"]],
+    ["第 1 輪要", 1, [base, "awkward_fix+writer_effort"]],
+    ["第 1 輪要", 1, [base, "ask_budget+awkward_fix"]],
+    ["第 2 輪的兩臂還沒定", 2, [base, next]],
+    ["第 3 輪的兩臂還沒定", 3, [base, "awkward_fix+writer_effort"]],
   ];
   for (const [why, round, arms] of bad) {
     assertThrows(() => roundRoles(round, arms), Error, why, arms.join(","));

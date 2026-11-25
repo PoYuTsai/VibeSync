@@ -71,51 +71,36 @@ export function parseQuestionSet(raw: unknown): QuestionSet {
   return doc;
 }
 
-/// 每一輪比的是哪幾個開關（規格第 2 節）；第 2 輪變差要拆開測時只疊其中幾個。
-export const ROUND_ADDS: Readonly<Record<number, readonly string[]>> = {
-  1: ["ask_budget"],
-  2: ["no_auto_seed", "writer_tidy", "writer_scoped"],
-  3: ["writer_effort"],
-};
-/// 判定門檻要的樣本（規格第 2 節）：每一版 100 張以上、同一題 2 次。
+/// 判定門檻要的樣本（規格第 2 節）：每一版 100 張以上、每一題 2 次。
 export const MIN_CARDS = 100;
 export const MIN_REPEATS = 2;
-/// 對照一定要有現在線上已經開著的去尷尬。
-const LIVE_PART = "awkward_fix";
 
-/// 這一輪的對照與新版：--arms 先寫現在的、再寫新的。新版要剛好是對照再疊這一輪的開關；寫反、疊錯、少一臂都丟錯——寫反的話尷尬率差
-/// 會變號（主審第 1 輪 P1）。
+/// 每一輪比哪兩臂：現在的、新的。第 2、3 輪的對照是前一輪定下來的版本，等結果出來才寫在這裡（改這裡要走審查），不讓跑的人臨時填：填反
+/// 會讓好壞顛倒，兩臂一起帶錯開關就不是相對線上版的結果（主審第 1、2 輪 P1）。
+export const ROUND_ARMS: Readonly<
+  Record<number, { readonly base: string; readonly next: string } | null>
+> = {
+  1: { base: "awkward_fix", next: "awkward_fix+ask_budget" },
+  2: null,
+  3: null,
+};
+
+/// 這一輪的對照與新版；--arms 要一字不差、先現在的再新的。
 export function roundRoles(
   round: number,
   arms: readonly string[],
 ): { readonly base: string; readonly next: string } {
-  if (arms.length !== 2) {
-    throw new Error(`第 ${round} 輪要剛好兩臂：--arms=<現在的>,<新的>`);
-  }
-  const [base, next] = arms;
-  const [inBase, inNext] = [base, next].map((arm) => new Set(arm.split("+")));
-  if (!inBase.has(LIVE_PART) && !inNext.has(LIVE_PART)) {
-    throw new Error(`對照要有現在線上開著的 ${LIVE_PART}`);
-  }
-  const gone = [...inBase].filter((part) => !inNext.has(part));
-  if (gone.length > 0) {
+  const roles = ROUND_ARMS[round];
+  if (!roles) {
     throw new Error(
-      `新的那一臂少了 ${gone.join("、")}：--arms 先寫現在的、再寫新的`,
+      `第 ${round} 輪的兩臂還沒定：等前一輪的結果，寫進 question_set.ts 的 ROUND_ARMS`,
     );
   }
-  if (!inBase.has(LIVE_PART)) {
-    throw new Error(`對照要有現在線上開著的 ${LIVE_PART}`);
+  const want = `${roles.base},${roles.next}`;
+  if (arms.join(",") !== want) {
+    throw new Error(`第 ${round} 輪要 --arms=${want}（先現在的、再新的）`);
   }
-  const added = [...inNext].filter((part) => !inBase.has(part));
-  const allowed = ROUND_ADDS[round] ?? [];
-  if (added.length === 0 || added.some((part) => !allowed.includes(part))) {
-    throw new Error(
-      `第 ${round} 輪只比 ${allowed.join("、")}，這次多疊的是 ${
-        added.join("、") || "（沒有）"
-      }`,
-    );
-  }
-  return { base, next };
+  return roles;
 }
 
 /// 這一輪的題目，照檔案的順序。

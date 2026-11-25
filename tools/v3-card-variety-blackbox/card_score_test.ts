@@ -18,6 +18,12 @@ Deno.test("讀回覆：只認代碼開頭、整行照格式的那一行；括號
     ],
     // 我們表頭那一行例子（沒有數字）被整段貼回來也不影響。
     [`${CODE} 打勾 … 尷尬 …\n${CODE} 打勾 4 尷尬 8`, [4], [8]],
+    // 表上的編號印成 (8)：照著寫括號也算；括號裡有字的才是說明。
+    [`${CODE} 打勾 (1) (2) 尷尬 7 (8)`, [1, 2], [7, 8]],
+    [`${CODE} 打勾（1）、（2） 尷尬 （7、8）`, [1, 2], [7, 8]],
+    [`${CODE} 打勾 1 2（3 也不錯） 尷尬 4(5 還好)（其他 24 張普通）`, [1, 2], [
+      4,
+    ]],
     // 同一行貼兩次。
     [`${CODE} 打勾 4 尷尬 8\n${CODE} 打勾 4 尷尬 8`, [4], [8]],
   ];
@@ -105,7 +111,6 @@ const score = (
     base: "舊",
     next: "新",
     round: 1,
-    repeat: 2,
     drop: [],
     ...over,
   });
@@ -203,7 +208,6 @@ const judge = (
     base: "舊",
     next: "新",
     round: 1,
-    repeat: 2,
     drop: [],
     ...over,
   });
@@ -216,8 +220,36 @@ Deno.test("樣本不足不給判定：每一版不到 100 張、同一題沒跑�
   assert(small.verdict.startsWith("樣本不足，不判定"), small.verdict);
   assert(small.verdict.includes("99 張"), small.verdict);
   assertEquals(small.arms.新.awkward, 10);
-  const once = judge(100, 30, 10, { repeat: 1 });
-  assert(once.verdict.includes("同一題只跑 1 次"), once.verdict);
+  // 次數也數表上真的有的：--drop 拿掉一次，題數沒變、張數夠，照樣不判定（主審第 2 輪 P1）。
+  const { key, awkward } = sized(110, 30, 10);
+  const dropped = key.filter((k) => !(k.caseId === "q3" && k.repeat === 2));
+  const once = scoreSheets({
+    key: dropped,
+    replies: new Map([[1, {
+      ticked: [],
+      awkward: awkward.filter((n) => dropped.some((k) => k.n === n)),
+    }]]),
+    base: "舊",
+    next: "新",
+    round: 1,
+    drop: ["q3#2"],
+  });
+  assert(Object.values(once.arms).every((a) => a.cards >= 100));
+  assertEquals(once.questions, 16);
+  assert(once.verdict.startsWith("樣本不足，不判定"), once.verdict);
+  assert(once.verdict.includes("q3 只有 1 次（要 2 次）"), once.verdict);
+  // 只有一版有那一次也不算。
+  const oneSide = scoreSheets({
+    key: key.filter((k) =>
+      !(k.caseId === "q3" && k.repeat === 2 && k.sources[0].arm === "新")
+    ),
+    replies: new Map([[1, { ticked: [], awkward: [] }]]),
+    base: "舊",
+    next: "新",
+    round: 1,
+    drop: [],
+  });
+  assert(oneSide.verdict.includes("q3 只有 1 次（要 2 次）"), oneSide.verdict);
   // 題數數表上真的有的（兩次都被拿掉的題不算）。
   const few = judge(100, 30, 10, {}, 15);
   assert(few.verdict.startsWith("樣本不足"), few.verdict);
@@ -254,12 +286,34 @@ Deno.test("判定照規格：低 12 個百分點以上明顯變好、高 6 以�
     base: "舊",
     next: "新",
     round: 1,
-    repeat: 2,
     drop: [],
   });
   const text = report(s, "舊", "新");
-  assert(text.includes("5.960 個百分點 → 分不出來"), text);
-  // 5.9956：兩位小數會印成 6.00。
+  assert(text.includes("5.96 個百分點 → 分不出來"), text);
+  // 20/139 對 21/103：差 5.99986，三位小數會印成 6.000（主審第 2 輪 P2）。
+  const uneven = [
+    ...sized(139, 0, 0).key.filter((k) => k.sources[0].arm === "舊"),
+    ...sized(103, 0, 0).key.filter((k) => k.sources[0].arm === "新")
+      .map((k) => ({ ...k, n: k.n + 1000 })),
+  ];
+  const skewed = scoreSheets({
+    key: uneven,
+    replies: new Map([[1, {
+      ticked: [],
+      awkward: [
+        ...uneven.filter((k) => k.sources[0].arm === "舊").slice(0, 20),
+        ...uneven.filter((k) => k.sources[0].arm === "新").slice(0, 21),
+      ].map((k) => k.n),
+    }]]),
+    base: "舊",
+    next: "新",
+    round: 1,
+    drop: [],
+  });
+  assert(
+    report(skewed, "舊", "新").includes("5.999860 個百分點 → 分不出來"),
+    report(skewed, "舊", "新"),
+  );
   const close = judge(150, 41, 50, {});
   assertEquals(close.awkwardDiffPp, 6);
   const tight = scoreSheets({
@@ -276,11 +330,10 @@ Deno.test("判定照規格：低 12 個百分點以上明顯變好、高 6 以�
     base: "舊",
     next: "新",
     round: 1,
-    repeat: 2,
     drop: [],
   });
   // (49 − 40) / 149 = 6.0403：印出來跟判定一致。
-  assert(report(tight, "舊", "新").includes("6.040 個百分點 → 變差"));
+  assert(report(tight, "舊", "新").includes("6.04 個百分點 → 變差"));
 });
 
 Deno.test("報告寫出那一輪的上線規則、題數、配對數、拿掉的那幾次與各版張數", () => {
