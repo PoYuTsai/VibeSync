@@ -48,6 +48,7 @@ import {
   planRuns,
   redactor,
   requestBodyFor,
+  sendsStage,
   summarize,
   usageFrom,
   writeAtomic,
@@ -318,6 +319,17 @@ Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值�
     Error,
     "--only",
   );
+});
+
+Deno.test("盲選輪次只打讀局面與寫卡：說明在卡都送出之後才打、評審用不到，不打；重評與原本的案例照舊全打", () => {
+  const stages = ["read", "write", "explain", "judge"] as const;
+  const sent = (args: string[]) =>
+    stages.filter((stage) => sendsStage(parseOptions(args), stage));
+  const round = ["--tag=x", "--arms=awkward_fix,awkward_fix+ask_budget"];
+  assertEquals(sent([...round, "--round=1"]), ["read", "write"]);
+  assertEquals(sent(["--tag=x"]), [...stages]);
+  assertEquals(sent(["--tag=x", "--rejudge=old"]), [...stages]);
+  assertEquals(sent(["--tag=x", "--rejudge=old", "--round=1"]), [...stages]);
 });
 
 Deno.test("--only 的題號不在這次的題目裡就丟錯、列出是哪幾個（主審第 1 輪 P3）", () => {

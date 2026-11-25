@@ -693,6 +693,16 @@ export function dryRunSelection(
   ].join(" ");
 }
 
+/// 這次要不要打這一步。盲選輪次只看卡：說明在卡都送出之後才打、不影響卡，評審用不到，都不打——少花一半以上，也少掉會讓整批停的來源
+///（2026-11-25 第 1 輪真跑在第 18 筆停下：一次說明超過 15 秒被放棄，花費不明）。重評與原本的案例照舊。
+export function sendsStage(
+  options: Pick<Options, "round" | "rejudge">,
+  stage: "read" | "write" | "explain" | "judge",
+): boolean {
+  if (options.round === null || options.rejudge !== null) return true;
+  return stage === "read" || stage === "write";
+}
+
 /// --only 篩題目；有不在這次題目裡的就丟錯，不會默默少跑幾題（主審第 1 輪 P3）。
 export function pickCases<T extends { readonly id: string }>(
   cases: readonly T[],
@@ -1957,6 +1967,9 @@ async function main(): Promise<void> {
 
     const model: V3HarnessModel = async (request, init) => {
       const stage = v3HarnessStage(request);
+      if (stage === "explain" && !sendsStage(options, stage)) {
+        return blockedResponse("blackbox: blind rounds only need the cards");
+      }
       const chars = await noteShape(request);
       if (!options.run) {
         if (stage === "read") return fakeReadResponse(FAKE_READ_TAGS);
@@ -2081,7 +2094,7 @@ async function main(): Promise<void> {
     );
     // 評審之前先存一次，評審每回來一次再存一次：哪一步出事，前面已經花錢的都在。
     if (options.run) await saveRecords();
-    if (record.cards.length >= 2) {
+    if (record.cards.length >= 2 && sendsStage(options, "judge")) {
       const judged = await judgeTwice(
         run.id,
         run.case.messages,
@@ -2132,7 +2145,7 @@ async function main(): Promise<void> {
 
   const calibration: CalibrationRow[] = [];
   const calibrationCalls: ProviderCall[] = [];
-  for (const sample of CALIBRATION) {
+  for (const sample of sendsStage(options, "judge") ? CALIBRATION : []) {
     for (let n = 1; n <= CALIBRATION_REPEAT; n++) {
       const judged = await judgeTwice(
         `${sample.id}__${n}`,
@@ -2194,9 +2207,13 @@ async function main(): Promise<void> {
     );
     print(
       [
-        `dry-run：${cases.length} 案 × ${options.arms.length} 臂 × ${options.repeat} 次＝${plan.length} 次分析，每次讀局面＋寫卡＋說明＋評審；校準 ${
-          CALIBRATION.length * CALIBRATION_REPEAT
-        } 次。共 ${callShapes.length} 次模型呼叫。`,
+        `dry-run：${cases.length} 案 × ${options.arms.length} 臂 × ${options.repeat} 次＝${plan.length} 次分析，${
+          sendsStage(options, "judge")
+            ? `每次讀局面＋寫卡＋說明＋評審；校準 ${
+              CALIBRATION.length * CALIBRATION_REPEAT
+            } 次`
+            : "每次讀局面＋寫卡（盲選輪次不打說明、評審、校準）"
+        }。共 ${callShapes.length} 次模型呼叫。`,
         `走完整條路徑：${stageOk}/${records.length} 次出卡${
           problems.length ? `；異常：\n${problems.join("\n")}` : ""
         }。`,
