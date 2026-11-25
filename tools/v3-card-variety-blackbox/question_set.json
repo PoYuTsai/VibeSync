@@ -1,0 +1,543 @@
+{
+  "version": 1,
+  "note": "回覆卡盲選題庫（規格 docs/plans/2026-11-24-reply-card-phase2-spec.md 第 2 節「題庫怎麼補」）。全部是自寫的合成對話，不是真實用戶內容。base 的 12 題逐字照 2026-11-17 到 11-23 盲選過的那 12 題；long 是兩邊各講過兩輪以上的長對話、praise 是她傳自拍或討稱讚，2026-11-25 新寫。寫好就凍結：不拿來調提示詞，也不放進提示詞或規格的例子；題目不動，要換題另開版本。",
+  "background": {
+    "meetingContext": "交友軟體",
+    "duration": "剛認識",
+    "goal": "約出來"
+  },
+  "questions": [
+    {
+      "id": "she_invites_first",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": false,
+          "content": "我朋友給了我兩張週五的演唱會票"
+        },
+        {
+          "isFromMe": false,
+          "content": "你有興趣嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "是那個你之前說喜歡的樂團"
+        }
+      ]
+    },
+    {
+      "id": "user_over_investing",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "早安 今天要加油喔"
+        },
+        {
+          "isFromMe": true,
+          "content": "你昨天說的簡報還順利嗎"
+        },
+        {
+          "isFromMe": true,
+          "content": "如果需要幫忙可以跟我說"
+        },
+        {
+          "isFromMe": false,
+          "content": "嗯 還可以 謝謝"
+        }
+      ]
+    },
+    {
+      "id": "cafe_where",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "上次去的那家咖啡廳真的不錯 甜點也好吃"
+        },
+        {
+          "isFromMe": false,
+          "content": "你上次說的那家咖啡廳在哪"
+        },
+        {
+          "isFromMe": false,
+          "content": "我這週末想去"
+        }
+      ]
+    },
+    {
+      "id": "sweet_only",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "寶貝下班了嗎 今天也辛苦了"
+        },
+        {
+          "isFromMe": false,
+          "content": "下班了～"
+        },
+        {
+          "isFromMe": true,
+          "content": "妳是我專屬的開心果"
+        },
+        {
+          "isFromMe": false,
+          "content": "我專屬的❤️"
+        }
+      ]
+    },
+    {
+      "id": "bad_day_pitch_taken",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "今天還好嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "超爛 我做了兩個禮拜的提案被打槍 結果同事拿去改一改就變他的"
+        },
+        {
+          "isFromMe": false,
+          "content": "我真的很想翻桌"
+        }
+      ]
+    },
+    {
+      "id": "bad_day_friend_fight",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "妳剛剛說心情不好 怎麼了"
+        },
+        {
+          "isFromMe": false,
+          "content": "跟大學最好的朋友吵架了 她說我都只顧自己"
+        },
+        {
+          "isFromMe": false,
+          "content": "可是我明明每次都陪她 好委屈"
+        }
+      ]
+    },
+    {
+      "id": "bad_day_sick_meeting",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "今天有比較好嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "沒有 還在發燒 可是明天還是要進公司報告"
+        },
+        {
+          "isFromMe": false,
+          "content": "主管說不能改期 好想哭"
+        }
+      ]
+    },
+    {
+      "id": "v2_explain_self",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "你看起來很會安排行程欸"
+        },
+        {
+          "isFromMe": false,
+          "content": "才不是 我出國都是前一天才訂房"
+        },
+        {
+          "isFromMe": false,
+          "content": "上次還在機場睡了一晚"
+        }
+      ]
+    },
+    {
+      "id": "v2_ask_seeking",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "你也是最近才下載這個嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "對啊 朋友推薦的"
+        },
+        {
+          "isFromMe": false,
+          "content": "那你在這裡是想找什麼"
+        }
+      ]
+    },
+    {
+      "id": "v2_tease_old",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "我十點就想睡了"
+        },
+        {
+          "isFromMe": false,
+          "content": "你講話好像我爺爺"
+        }
+      ]
+    },
+    {
+      "id": "v2_affection_comfy",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "今天聊得好開心"
+        },
+        {
+          "isFromMe": false,
+          "content": "跟你聊天好舒服喔"
+        },
+        {
+          "isFromMe": false,
+          "content": "我平常不太會跟網友聊這麼多"
+        }
+      ]
+    },
+    {
+      "id": "acc_a_praise_wings",
+      "kind": "base",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "我昨天用氣炸鍋做了雞翅 先醃一個晚上"
+        },
+        {
+          "isFromMe": false,
+          "content": "醃什麼"
+        },
+        {
+          "isFromMe": true,
+          "content": "醬油 蒜頭 加一點蜂蜜"
+        },
+        {
+          "isFromMe": false,
+          "content": "我照你說的做了 我室友吃到停不下來"
+        },
+        {
+          "isFromMe": false,
+          "content": "你也太會了吧"
+        }
+      ]
+    },
+    {
+      "id": "long_plant",
+      "kind": "long",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "週末有出門嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "有 去了趟花市"
+        },
+        {
+          "isFromMe": false,
+          "content": "本來只是逛逛 結果抱了一盆龜背芋回家"
+        },
+        {
+          "isFromMe": true,
+          "content": "你家放得下喔"
+        },
+        {
+          "isFromMe": false,
+          "content": "放不下 現在它睡在我的瑜珈墊上"
+        },
+        {
+          "isFromMe": false,
+          "content": "我媽看到一定會唸"
+        }
+      ]
+    },
+    {
+      "id": "long_climb",
+      "kind": "long",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": false,
+          "content": "我手臂今天抬不起來"
+        },
+        {
+          "isFromMe": true,
+          "content": "搬家喔"
+        },
+        {
+          "isFromMe": false,
+          "content": "不是 昨天被朋友拉去攀岩"
+        },
+        {
+          "isFromMe": true,
+          "content": "第一次去嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "對 離地兩公尺我就開始叫了哈哈哈"
+        },
+        {
+          "isFromMe": false,
+          "content": "你有玩過嗎"
+        }
+      ]
+    },
+    {
+      "id": "long_dinner",
+      "kind": "long",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "今天忙完了嗎"
+        },
+        {
+          "isFromMe": false,
+          "content": "差不多了 剛把報表寄出去"
+        },
+        {
+          "isFromMe": true,
+          "content": "那晚餐吃了沒"
+        },
+        {
+          "isFromMe": false,
+          "content": "吃了 公司樓下的滷味"
+        },
+        {
+          "isFromMe": false,
+          "content": "每次都說要吃清淡一點 結果又多加三塊豆干"
+        }
+      ]
+    },
+    {
+      "id": "long_haircut",
+      "kind": "long",
+      "rounds": [
+        1,
+        2,
+        3
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "我今天終於去剪頭髮了"
+        },
+        {
+          "isFromMe": false,
+          "content": "蛤 你上禮拜不是說要留長"
+        },
+        {
+          "isFromMe": true,
+          "content": "設計師說留長不適合我"
+        },
+        {
+          "isFromMe": false,
+          "content": "哈哈哈哈 你也太好說服了吧"
+        },
+        {
+          "isFromMe": false,
+          "content": "那他有沒有順便推銷你燙頭髮"
+        }
+      ]
+    },
+    {
+      "id": "long_drama",
+      "kind": "long",
+      "rounds": [
+        2
+      ],
+      "messages": [
+        {
+          "isFromMe": false,
+          "content": "我昨天一口氣把那部劇追完了"
+        },
+        {
+          "isFromMe": true,
+          "content": "總共幾集啊"
+        },
+        {
+          "isFromMe": false,
+          "content": "十六集 追到早上五點"
+        },
+        {
+          "isFromMe": true,
+          "content": "那你今天還能上班喔"
+        },
+        {
+          "isFromMe": false,
+          "content": "靠兩杯黑咖啡撐著"
+        },
+        {
+          "isFromMe": false,
+          "content": "但是結局真的很值得"
+        }
+      ]
+    },
+    {
+      "id": "long_hualien",
+      "kind": "long",
+      "rounds": [
+        2
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "花蓮玩得怎麼樣"
+        },
+        {
+          "isFromMe": false,
+          "content": "超棒 民宿早上打開窗戶就是海"
+        },
+        {
+          "isFromMe": true,
+          "content": "聽起來就不會想回來"
+        },
+        {
+          "isFromMe": false,
+          "content": "真的 我在回程的火車上還在想要不要多請一天假"
+        },
+        {
+          "isFromMe": false,
+          "content": "結果一到台北就下雨 好像在提醒我明天要上班"
+        }
+      ]
+    },
+    {
+      "id": "praise_dress",
+      "kind": "praise",
+      "rounds": [
+        2
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "明天不是要去當伴娘"
+        },
+        {
+          "isFromMe": false,
+          "content": "對啊 剛試完禮服"
+        },
+        {
+          "isFromMe": false,
+          "content": "[照片：穿淺藍色長裙的自拍]"
+        },
+        {
+          "isFromMe": false,
+          "content": "我朋友說很適合我 你覺得呢"
+        }
+      ]
+    },
+    {
+      "id": "praise_license",
+      "kind": "praise",
+      "rounds": [
+        2
+      ],
+      "messages": [
+        {
+          "isFromMe": true,
+          "content": "你那個證照後來考得怎樣"
+        },
+        {
+          "isFromMe": false,
+          "content": "過了！！我準備了三個月"
+        },
+        {
+          "isFromMe": false,
+          "content": "而且一次就過"
+        },
+        {
+          "isFromMe": false,
+          "content": "欸 這樣有沒有很厲害"
+        }
+      ]
+    }
+  ]
+}

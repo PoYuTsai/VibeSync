@@ -43,6 +43,13 @@ import {
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { OUT_ROOT, tagDir } from "./out_dir.ts";
 import {
+  parseQuestionSet,
+  QUESTION_SET_URL,
+  questionCases,
+  ROUNDS,
+  type SessionBackground,
+} from "./question_set.ts";
+import {
   type CallShape,
   estimatePlan,
   promptChars,
@@ -168,6 +175,8 @@ export interface VarietyCase {
   readonly source: "corpus" | "targeted";
   readonly messages: readonly Msg[];
   readonly lookFor?: string;
+  /// App 送的背景（盲選題庫的題目才有）；沒有就不帶，跟以前的紀錄一樣。
+  readonly background?: SessionBackground;
 }
 
 export interface PlannedRun {
@@ -199,6 +208,7 @@ export function requestBodyFor(run: PlannedRun): Record<string, unknown> {
     messages: run.case.messages,
     billingProtocolVersion: 3,
     analysisContractVersion: 3,
+    ...(run.case.background ? { sessionContext: run.case.background } : {}),
   };
 }
 
@@ -559,6 +569,8 @@ export interface Options {
   budgetUsd: number | null;
   repeat: number;
   only: string[] | null;
+  /// 盲選題庫（question_set.json）的第幾輪；沒給就是原本的案例（內建語料＋cases.json）。
+  round: number | null;
   /// 只重評這個 tag 已經寫好的卡，不跑分析。
   rejudge: string | null;
   verbose: boolean;
@@ -582,6 +594,7 @@ export function parseOptions(args: readonly string[]): Options {
     "budget-usd",
     "repeat",
     "only",
+    "round",
     "rejudge",
     "verbose",
   ];
@@ -613,6 +626,10 @@ export function parseOptions(args: readonly string[]): Options {
   if (!(Number.isInteger(repeat) && repeat >= 1 && repeat <= 5)) {
     throw new Error("--repeat 要是 1–5 的整數");
   }
+  const round = number("round");
+  if (round !== null && !ROUNDS.includes(round)) {
+    throw new Error(`--round 只能是 ${ROUNDS.join("、")}`);
+  }
   const run = flags.has("run");
   if (
     run &&
@@ -640,6 +657,7 @@ export function parseOptions(args: readonly string[]): Options {
     budgetUsd,
     repeat,
     only: values.get("only")?.split(",") ?? null,
+    round,
     rejudge: values.get("rejudge") ?? null,
     verbose: flags.has("verbose"),
   };
@@ -647,12 +665,16 @@ export function parseOptions(args: readonly string[]): Options {
 
 /// 乾跑印的真跑指令要帶上這次選的臂、次數與案例，整行複製才會跑同一份計畫。
 export function dryRunSelection(
-  options: Pick<Options, "arms" | "repeat" | "only" | "rejudge">,
+  options: Pick<Options, "arms" | "repeat" | "only" | "round" | "rejudge">,
 ): string {
-  if (options.rejudge) return `--rejudge=${options.rejudge}`;
+  const round = options.round === null ? [] : [`--round=${options.round}`];
+  if (options.rejudge) {
+    return [`--rejudge=${options.rejudge}`, ...round].join(" ");
+  }
   return [
     `--arms=${options.arms.join(",")}`,
     `--repeat=${options.repeat}`,
+    ...round,
     ...(options.only ? [`--only=${options.only.join(",")}`] : []),
   ].join(" ");
 }
@@ -1687,8 +1709,12 @@ async function main(): Promise<void> {
   if (await exists(outDir)) {
     throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
   }
-  const casesText = await Deno.readTextFile(CASES);
-  const allCases = loadCases(JSON.parse(casesText).cases);
+  const casesText = await Deno.readTextFile(
+    options.round === null ? CASES : QUESTION_SET_URL,
+  );
+  const allCases = options.round === null
+    ? loadCases(JSON.parse(casesText).cases)
+    : questionCases(parseQuestionSet(JSON.parse(casesText)), options.round);
   const cases = options.only
     ? allCases.filter((c) => options.only!.includes(c.id))
     : allCases;
@@ -2104,6 +2130,7 @@ async function main(): Promise<void> {
     judgeModel: JUDGE_MODEL,
     arms: options.arms,
     repeat: options.repeat,
+    round: options.round,
     cases: cases.map((c) => c.id),
     casesSha256: await sha256Hex(casesText),
     systemPromptSha256: [...systemKeys],

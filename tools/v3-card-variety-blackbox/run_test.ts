@@ -235,6 +235,34 @@ Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => 
     dryRunSelection(parseOptions(["--tag=x", "--rejudge=old"])),
     "--rejudge=old",
   );
+  // 題庫的輪次也要帶，漏了就跑到預設的案例。
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--repeat=2", "--round=1", "--only=a"]),
+    ),
+    "--arms=baseline --repeat=2 --round=1 --only=a",
+  );
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--rejudge=old", "--round=2"]),
+    ),
+    "--rejudge=old --round=2",
+  );
+});
+
+Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3；沒帶就是原本的案例", () => {
+  assertEquals(parseOptions(["--tag=x"]).round, null);
+  for (const round of [1, 2, 3]) {
+    assertEquals(parseOptions(["--tag=x", `--round=${round}`]).round, round);
+  }
+  for (const bad of ["0", "4", "1.5", "x", ""]) {
+    assertThrows(
+      () => parseOptions(["--tag=x", `--round=${bad}`]),
+      Error,
+      "--round",
+      bad,
+    );
+  }
 });
 
 Deno.test("線上設定：對象記憶關著以外都照線上", () => {
