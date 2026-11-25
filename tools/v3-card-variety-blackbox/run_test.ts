@@ -1135,6 +1135,26 @@ Deno.test("校準：沒送出的跟送出但無效的分開寫（主審第 1 輪
   );
 });
 
+Deno.test("這輪沒有安排評審的總表：不印評審那幾張表、不把它寫成 0／n；卡片、寫卡、每案照印（主審第 1 輪 P2）", () => {
+  const records = [
+    fakeRecord("a", 1, { judge: null, judgeRaw: null }),
+    fakeRecord("b", 1, { judge: null, judgeRaw: null }),
+  ];
+  const text = summarize(records, [], 0.5, 8, false);
+  assert(text.includes("這次只看卡，沒有安排評審"), text);
+  for (
+    const none of ["有效組數", "各臂總表", "各臂各走向", "評審固定", "0／"]
+  ) {
+    assertEquals(text.includes(none), false, none);
+  }
+  assert(text.includes(CARD_TITLE));
+  assert(text.includes("## 每案"));
+  assert(text.includes("## 卡片全文"));
+  assert(text.includes("| c1 | a | 1 | send |"));
+  // 平常的總表照舊有評審。
+  assert(summarize(records, [], 0.5, 8).includes("有效組數／應評組數"));
+});
+
 Deno.test("每案：出錯的列出錯誤代碼，不會只看到 200；更早的評審格式（沒有逐次結果）照樣算得出卡片、評審欄顯示 —（主審第 2 輪殘餘）", () => {
   const failed = fakeRecord("a", 1, {
     ...NO_CARDS,

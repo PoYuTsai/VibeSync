@@ -1590,13 +1590,17 @@ export function summarize(
   calibration: readonly CalibrationRow[],
   spentUsd: number,
   calls: number,
+  /// 這次有沒有安排評審（盲選輪次沒有）；沒有就不印評審那幾張表，不把它寫成 0／n（主審第 1 輪 P2）。
+  judged = true,
 ): string {
   const lines: string[] = [
     "# 回覆卡走向黑箱結果",
     "",
-    `實際 ${calls} 次呼叫，約 US$${
-      spentUsd.toFixed(4)
-    }。評審固定 Sonnet 5，兩張兩張比，同一組判兩次。`,
+    `實際 ${calls} 次呼叫，約 US$${spentUsd.toFixed(4)}。${
+      judged
+        ? "評審固定 Sonnet 5，兩張兩張比，同一組判兩次。"
+        : "這次只看卡，沒有安排評審。"
+    }`,
     "",
   ];
   if (calibration.length) {
@@ -1644,43 +1648,44 @@ export function summarize(
       ? ranges.reduce((a, b) => a + b, 0) / ranges.length
       : null;
   };
-  lines.push(
-    "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
-    "",
-    "| 臂 | 有效組數／應評組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
-    "|---|---|---|---|---|---|---|---|---|---|",
-  );
-  for (const arm of arms) {
-    const rows = ok(arm);
-    // 應評：出了兩張以上、要請評審的組。一組有效的都沒有時每一欄都是 —，不寫成 0（工具主審第 1 輪）。
-    const due = records.filter((r) => r.arm === arm && r.cards.length >= 2);
-    const cards = rows.reduce((s, r) => s + r.metrics!.cards, 0);
-    const sum = (f: (r: RunRecord) => number) =>
-      rows.reduce((s, r) => s + f(r), 0);
-    const per = (n: number, of: number) => fmt(of === 0 ? null : n / of);
-    const count = (n: number) => rows.length === 0 ? "—" : n;
+  if (judged) {
     lines.push(
-      `| ${arm} | ${rows.length}／${due.length} | ${
-        per(cards, rows.length)
-      } | ${per(sum((r) => r.judge!.distinct), rows.length)} | ${
-        fmt(spread(arm))
-      } | ${count(rows.filter((r) => r.judge!.distinct <= 1).length)} | ${
-        per(sum((r) => r.judge!.agreement), rows.length)
-      } | ${
-        cards === 0
-          ? "—"
-          : `${Math.round((sum((r) => r.judge!.onTarget) / cards) * 100)}%`
-      } | ${count(sum((r) => r.judge!.inventsHim))} | ${
-        count(sum((r) => r.judge!.invitesOrPromises))
-      } |`,
+      "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
+      "",
+      "| 臂 | 有效組數／應評組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+    );
+    for (const arm of arms) {
+      const rows = ok(arm);
+      // 應評：出了兩張以上、要請評審的組。一組有效的都沒有時每一欄都是 —，不寫成 0（工具主審第 1 輪）。
+      const due = records.filter((r) => r.arm === arm && r.cards.length >= 2);
+      const cards = rows.reduce((s, r) => s + r.metrics!.cards, 0);
+      const sum = (f: (r: RunRecord) => number) =>
+        rows.reduce((s, r) => s + f(r), 0);
+      const per = (n: number, of: number) => fmt(of === 0 ? null : n / of);
+      const count = (n: number) => rows.length === 0 ? "—" : n;
+      lines.push(
+        `| ${arm} | ${rows.length}／${due.length} | ${
+          per(cards, rows.length)
+        } | ${per(sum((r) => r.judge!.distinct), rows.length)} | ${
+          fmt(spread(arm))
+        } | ${count(rows.filter((r) => r.judge!.distinct <= 1).length)} | ${
+          per(sum((r) => r.judge!.agreement), rows.length)
+        } | ${
+          cards === 0
+            ? "—"
+            : `${Math.round((sum((r) => r.judge!.onTarget) / cards) * 100)}%`
+        } | ${count(sum((r) => r.judge!.inventsHim))} | ${
+          count(sum((r) => r.judge!.invitesOrPromises))
+        } |`,
+      );
+    }
+    lines.push(
+      "",
+      "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
     );
   }
-  lines.push(
-    "",
-    "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
-    ...cardReport(records, arms),
-    ...writeReport(records, arms),
-  );
+  lines.push(...cardReport(records, arms), ...writeReport(records, arms));
   // 各走向的護欄：哪一種走向在出問題。
   const byDirection = new Map<
     string,
@@ -1704,31 +1709,43 @@ export function summarize(
       byDirection.set(key, cell);
     });
   }
+  if (judged) {
+    lines.push(
+      "",
+      "## 各臂各走向（兩次評審都判有問題才算）",
+      "",
+      "| 臂｜走向或任務 | 張數 | 沒接住她 | 編他的事 | 約她或承諾 |",
+      "|---|---|---|---|---|",
+      ...[...byDirection.entries()].sort().map(([key, c]) =>
+        `| ${key} | ${c.n} | ${c.off} | ${c.invents} | ${c.invites} |`
+      ),
+    );
+  }
   lines.push(
-    "",
-    "## 各臂各走向（兩次評審都判有問題才算）",
-    "",
-    "| 臂｜走向或任務 | 張數 | 沒接住她 | 編他的事 | 約她或承諾 |",
-    "|---|---|---|---|---|",
-    ...[...byDirection.entries()].sort().map(([key, c]) =>
-      `| ${key} | ${c.n} | ${c.off} | ${c.invents} | ${c.invites} |`
-    ),
     "",
     "## 每案",
     "",
-    "| 案 | 臂 | 次 | 決定 | 走向 | 不同回法／張數 | 評審兩次 |",
-    "|---|---|---|---|---|---|---|",
+    judged
+      ? "| 案 | 臂 | 次 | 決定 | 走向 | 不同回法／張數 | 評審兩次 |"
+      : "| 案 | 臂 | 次 | 決定 | 走向 | 張數 |",
+    judged ? "|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|",
   );
   for (const r of records) {
     const specs = r.specs as { direction?: string; task?: string }[];
-    lines.push(
-      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${resultOf(r)} | ${
-        r.cards.map((c) => specs[c.slot - 1]?.direction ?? c.task).join(" ")
-      } | ${
+    const directions = r.cards.map((c) =>
+      specs[c.slot - 1]?.direction ?? c.task
+    ).join(" ");
+    const tail = judged
+      ? `${
         judgeRuns(r).length ? fmt(r.judge!.distinct, 1) : "—"
       }／${r.cards.length} | ${
         judgeRuns(r).map((x) => x.distinct).join("、") || "—"
-      } |`,
+      }`
+      : `${r.cards.length}`;
+    lines.push(
+      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${
+        resultOf(r)
+      } | ${directions} | ${tail} |`,
     );
   }
   lines.push("", "## 卡片全文");
@@ -2232,7 +2249,13 @@ async function main(): Promise<void> {
 
   await save(
     "summary.md",
-    summarize(records, calibration, spentUsd, calls),
+    summarize(
+      records,
+      calibration,
+      spentUsd,
+      calls,
+      sendsStage(options, "judge"),
+    ),
   );
   print(
     `完成：${calls} 次呼叫，約 US$${
