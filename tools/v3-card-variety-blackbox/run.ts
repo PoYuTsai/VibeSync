@@ -945,11 +945,11 @@ export function usageFrom(raw: unknown): Record<string, number> | null {
 }
 
 /// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量、stop_reason 與文字。
-/// - onSettle 只會叫一次：模型一回 stop_reason（最後那個 message_delta）就結算，不等串流讀完——handler 讀到 max_tokens 會丟錯並取消
-///   串流，這時 flush 不會跑，被上限切斷的那一次就沒有用量，偏偏那是最該算進去的一次。串流沒回 stop_reason 就結束時也結算（stopReason
-///   是 null）。用量要開頭（message_start）與最後那個事件都完整可信才給，缺一個就是 null，呼叫端保留預留額、整批停：只拿輸出結算會把
-///   輸入當成零，少算錢（工具主審第 1 輪 P1）。
-/// - onText 把收到的文字交出去（只會叫一次）：結算之後，或下游先取消時（已經收到的都在；取消不結算，預留額照留）。
+/// - onText 寫完一行就交出一行（一行一張卡，不等整段寫完，中途中止也在），最後沒換行的那一段在結束時交出。
+/// - onSettle 只會叫一次，在文字都交出之後：模型一回 stop_reason（最後那個 message_delta）就結算，不等串流讀完——handler 讀到
+///   max_tokens 會丟錯並取消串流，這時 flush 不會跑，被上限切斷的那一次就沒有用量，偏偏那是最該算進去的一次。串流沒回 stop_reason
+///   就結束、下游先取消、上游中途斷掉時也結算。用量要看到停止原因、而且開頭（message_start）與最後那個事件都完整可信才給，缺一個就是
+///   null，呼叫端保留預留額、整批停：只拿輸出結算會把輸入當成零，拿中途的用量當最後的會少算（工具主審第 1、2 輪 P1）。
 export function writeUsageTap(
   onSettle: (
     usage: Record<string, number> | null,
@@ -964,18 +964,16 @@ export function writeUsageTap(
   let stopReason: string | null = null;
   let text = "";
   let ended = false;
-  const handOver = () => {
-    if (ended) return;
-    ended = true;
-    onText(text);
-  };
   const settleOnce = () => {
     if (ended) return;
+    ended = true;
+    if (text !== "") onText(text);
     onSettle(
-      start && outputTokens !== null ? { ...start, outputTokens } : null,
+      stopReason !== null && start && outputTokens !== null
+        ? { ...start, outputTokens }
+        : null,
       stopReason,
     );
-    handOver();
   };
   const scan = (final: boolean) => {
     const lines = buffer.split("\n");
@@ -990,7 +988,12 @@ export function writeUsageTap(
         if (
           event?.type === "content_block_delta" &&
           typeof event.delta?.text === "string"
-        ) text += event.delta.text;
+        ) {
+          text += event.delta.text;
+          const at = text.lastIndexOf("\n") + 1;
+          if (at > 0) onText(text.slice(0, at));
+          text = text.slice(at);
+        }
         if (event?.type !== "message_delta") continue;
         // 以最後一個 message_delta 為準：它沒有可信的輸出用量就當沒有。
         outputTokens = isTokenCount(event.usage?.output_tokens)
@@ -1014,8 +1017,9 @@ export function writeUsageTap(
       scan(true);
       settleOnce();
     },
+    // 下游先取消、或上游中途斷掉。
     cancel() {
-      handOver();
+      settleOnce();
     },
   });
 }
@@ -1234,11 +1238,13 @@ export function createJournal(
       options: { append: true },
     ) => Promise<void>;
   } = Deno,
+  redact: (text: string) => string = (text) => text,
 ) {
   let last: Promise<void> = Promise.resolve();
   return {
     append: (entry: Record<string, unknown>): Promise<void> => {
-      const line = JSON.stringify({ at: new Date().toISOString(), ...entry }) +
+      const line =
+        redact(JSON.stringify({ at: new Date().toISOString(), ...entry })) +
         "\n";
       last = last.then(() => io.writeTextFile(url, line, { append: true }))
         .catch(onError);
@@ -1248,17 +1254,21 @@ export function createJournal(
   };
 }
 
-/// 送出之前：預留費用，再把這一筆先記進流水，兩樣都成才准送；回 null 就不送。流水寫不進去時紀錄檔會叫停（onError），這裡再看一次，
-/// 不然花了錢沒有紀錄。
+/// 送出之前：等前一筆的回覆落盤、預留費用、把這一筆先記進流水，都成才准送；回 null 就不送。寫不進去時紀錄檔會叫停（onError），這裡
+/// 再看一次，不然花了錢沒有紀錄。
 export async function permitCall(
   gate: Pick<ReturnType<typeof createGate>, "reserve" | "stopped">,
-  requests: Pick<ReturnType<typeof createJournal>, "append">,
+  { requests, responses }: {
+    readonly requests: Pick<ReturnType<typeof createJournal>, "append">;
+    readonly responses: Pick<ReturnType<typeof createJournal>, "flush">;
+  },
   call: {
     readonly chars: number;
     readonly maxTokens: number;
     readonly entry: Readonly<Record<string, unknown>>;
   },
 ): Promise<{ reservation: number; seq: number } | null> {
+  await responses.flush();
   const held = gate.reserve(call.chars, call.maxTokens);
   if (!held) return null;
   await requests.append({
@@ -1268,6 +1278,32 @@ export async function permitCall(
     reservation: held.reservation,
   });
   return gate.stopped() ? null : held;
+}
+
+/// 已經送出的請求：拿不到回覆（斷線、逾時、內容讀到一半）就整批停、只記固定代碼，預留額留著；錯誤照原樣往外丟給 handler 處理
+///（工具主審第 2 輪 P1）。
+export async function orStop<T>(
+  gate: Pick<ReturnType<typeof createGate>, "stop">,
+  requests: Pick<ReturnType<typeof createJournal>, "append">,
+  entry: Readonly<Record<string, unknown>>,
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    gate.stop();
+    await requests.append({
+      ...entry,
+      phase: "failed",
+      error: "CONNECTION_FAILED",
+    });
+    throw error;
+  }
+}
+
+/// 寫進檔案之前把這次的金鑰遮掉：上游或代理把標頭回顯在內容裡時也不會落盤（工具主審第 2 輪 P3）。
+export function redactor(apiKey: string): (text: string) => string {
+  return (text) => text.replaceAll(apiKey, "［金鑰］");
 }
 
 /// 建這次的輸出資料夾。排他建立：同一個 tag 已經有人建（包括另一個程序剛剛建）就拒絕，不會兩邊寫同一份紀錄（工具主審第 1 輪 P3）。
@@ -1434,7 +1470,16 @@ interface CalibrationRow {
   readonly distinct: number | null;
   /// 到上限、整批停沒送出的是 false；舊紀錄沒有這一欄。
   readonly sent?: boolean;
+  /// 該判的都判了；第二次因為到上限、整批停沒送出的是 false；舊紀錄沒有這一欄。
+  readonly complete?: boolean;
 }
+
+/// 一筆紀錄的結果：決定（沒有就是 HTTP 狀態），出錯的加錯誤代碼。
+const resultOf = (r: RunRecord) =>
+  `${r.decision ?? r.status}${r.errorCode ? ` ${r.errorCode}` : ""}`;
+
+/// 評審逐次的結果；沒評、或更早的格式（沒有逐次結果）是空的。
+const judgeRuns = (r: RunRecord): readonly JudgeOnce[] => r.judge?.runs ?? [];
 
 export function summarize(
   records: readonly RunRecord[],
@@ -1461,8 +1506,13 @@ export function summarize(
       const rows = calibration.filter((c) => c.id === id);
       lines.push(
         `| ${id} | ${rows[0].expected} | ${
-          rows.map((c) => c.distinct ?? (c.sent === false ? "沒送出" : "無效"))
-            .join("、")
+          rows.map((c) =>
+            c.distinct ?? (c.sent === false
+              ? "沒送出"
+              : c.complete === false
+              ? "只送出一次"
+              : "無效")
+          ).join("、")
         } |`,
       );
     }
@@ -1471,7 +1521,8 @@ export function summarize(
   const arms = [...new Set(records.map((r) => r.arm))];
   const ok = (arm: string) =>
     records.filter((r) =>
-      r.arm === arm && r.judge && r.metrics && r.metrics.cards >= 2
+      r.arm === arm && judgeRuns(r).length > 0 && r.metrics &&
+      r.metrics.cards >= 2
     );
   /// 同一題各次之間不同回法數的差距（最大減最小），各題平均：這一臂的自然起伏。
   const spread = (arm: string) => {
@@ -1532,14 +1583,14 @@ export function summarize(
     { n: number; off: number; invents: number; invites: number }
   >();
   for (const r of records) {
-    if (!r.judge) continue;
+    if (judgeRuns(r).length === 0) continue;
     const specs = r.specs as { direction?: string; task?: string }[];
     r.cards.forEach((card, i) => {
       const spec = specs[card.slot - 1] ?? {};
       const key = `${r.arm}｜${spec.direction ?? card.task}`;
       const cell = byDirection.get(key) ??
         { n: 0, off: 0, invents: 0, invites: 0 };
-      const judged = r.judge!.runs.map((run) =>
+      const judged = judgeRuns(r).map((run) =>
         run.cards.find((c) => c.card === i + 1)
       );
       cell.n++;
@@ -1567,17 +1618,19 @@ export function summarize(
   for (const r of records) {
     const specs = r.specs as { direction?: string; task?: string }[];
     lines.push(
-      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${r.decision ?? r.status} | ${
+      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${resultOf(r)} | ${
         r.cards.map((c) => specs[c.slot - 1]?.direction ?? c.task).join(" ")
-      } | ${r.judge ? fmt(r.judge.distinct, 1) : "—"}／${r.cards.length} | ${
-        r.judge ? r.judge.runs.map((x) => x.distinct).join("、") : "—"
+      } | ${
+        judgeRuns(r).length ? fmt(r.judge!.distinct, 1) : "—"
+      }／${r.cards.length} | ${
+        judgeRuns(r).map((x) => x.distinct).join("、") || "—"
       } |`,
     );
   }
   lines.push("", "## 卡片全文");
   for (const r of records) {
     const specs = r.specs as { direction?: string; task?: string }[];
-    lines.push("", `### ${r.id}（${r.decision ?? r.status}）`);
+    lines.push("", `### ${r.id}（${resultOf(r)}）`);
     for (const c of r.cards) {
       lines.push(
         `- ${c.slot}. ${specs[c.slot - 1]?.direction ?? c.task}：${
@@ -1662,21 +1715,18 @@ async function main(): Promise<void> {
     gate.stop();
     print("紀錄檔寫不進去，整批停下來。");
   };
-  const requests = createJournal(
-    new URL("requests.jsonl", outDir),
-    journalFailed,
-  );
-  const responses = createJournal(
-    new URL("responses.jsonl", outDir),
-    journalFailed,
-  );
+  // 乾跑的金鑰是固定的假字串，不用遮。
+  const redact = options.run ? redactor(apiKey) : (text: string) => text;
+  const journal = (name: string) =>
+    createJournal(new URL(name, outDir), journalFailed, Deno, redact);
+  const requests = journal("requests.jsonl");
+  const responses = journal("responses.jsonl");
+  const save = (name: string, text: string) =>
+    writeAtomic(new URL(name, outDir), redact(text));
 
   const records: RunRecord[] = [];
   const saveRecords = () =>
-    writeAtomic(
-      new URL("records.json", outDir),
-      JSON.stringify(records, null, 2),
-    );
+    save("records.json", JSON.stringify(records, null, 2));
   const judgeIsBroken = judgeBreaker();
   const callShapes: CallShape[] = [];
   const systemKeys = new Set<string>();
@@ -1712,7 +1762,7 @@ async function main(): Promise<void> {
     const body = judgeRequestBody(messages, cards);
     const chars = await noteShape(body);
     const total = chars.system + chars.user;
-    const held = await permitCall(gate, requests, {
+    const held = await permitCall(gate, { requests, responses }, {
       chars: total,
       maxTokens: JUDGE_MAX_TOKENS,
       entry: { id, stage: "judge" },
@@ -1831,7 +1881,7 @@ async function main(): Promise<void> {
         return blockedResponse("blackbox: fallback model blocked");
       }
       const total = chars.system + chars.user;
-      const held = await permitCall(gate, requests, {
+      const held = await permitCall(gate, { requests, responses }, {
         chars: total,
         maxTokens: Number(request.max_tokens),
         entry: { id: run.id, stage },
@@ -1841,42 +1891,49 @@ async function main(): Promise<void> {
       }
       call.reservationUsd = held.reservation;
       call.sent = true;
-      const response = await nativeFetch(
-        "https://api.anthropic.com/v1/messages",
-        init,
+      const entry = { seq: held.seq, id: run.id };
+      const response = await orStop(
+        gate,
+        requests,
+        entry,
+        () => nativeFetch("https://api.anthropic.com/v1/messages", init),
       );
       call.status = response.status;
       if (!response.ok || !response.body) {
         gate.stop();
         await requests.append({
-          seq: held.seq,
-          id: run.id,
+          ...entry,
           phase: "failed",
           status: call.status,
         });
         return response;
       }
-      /// 付費回覆的原文一到就寫：中途中止、後面的步驟出事都還在。
-      const keep = async (text: string) => {
+      /// 付費回覆的文字一到就寫：中途中止、後面的步驟出事都還在。
+      const keepText = (text: string) =>
+        responses.append({ ...entry, stage, text });
+      const keepEnd = async () => {
         await responses.append({
-          seq: held.seq,
-          id: run.id,
+          ...entry,
           stage,
+          end: true,
           model: call.model,
           status: call.status,
           stopReason: call.stopReason ?? null,
           usage: call.usage,
-          text,
         });
         await requests.append({
-          seq: held.seq,
-          id: run.id,
-          phase: "done",
+          ...entry,
+          phase: call.usage ? "done" : "no_usage",
           actualUsd: call.actualUsd,
         });
       };
       if (stage !== "write") {
-        const body = await response.text();
+        const body = await orStop(
+          gate,
+          requests,
+          entry,
+          () => response.text(),
+        );
         const json = jsonOrNull(body) as
           | { usage?: unknown; stop_reason?: unknown }
           | null;
@@ -1884,7 +1941,11 @@ async function main(): Promise<void> {
           ? json.stop_reason
           : null;
         gate.settle(call, held.reservation, total, usageFrom(json?.usage));
-        await keep(json === null ? body : textOf(json));
+        // 解析不了的內容不落盤，只記長度。
+        if (json === null) {
+          await responses.append({ ...entry, stage, notJson: body.length });
+        } else await keepText(textOf(json));
+        await keepEnd();
         return new Response(body, {
           status: response.status,
           headers: headersWithoutLength(response.headers),
@@ -1894,8 +1955,9 @@ async function main(): Promise<void> {
         (usage, stopReason) => {
           call.stopReason = stopReason;
           gate.settle(call, held.reservation, total, usage);
+          void keepEnd();
         },
-        (text) => void keep(text),
+        (text) => void keepText(text),
       );
       return new Response(response.body.pipeThrough(tap), {
         status: response.status,
@@ -1986,6 +2048,7 @@ async function main(): Promise<void> {
         expected: sample.expected,
         distinct: judged.result?.distinct ?? null,
         sent: judged.sent,
+        complete: judged.complete,
       });
     }
   }
@@ -2015,10 +2078,7 @@ async function main(): Promise<void> {
       }
       : {}),
   };
-  await writeAtomic(
-    new URL("manifest.json", outDir),
-    JSON.stringify(manifest, null, 2),
-  );
+  await save("manifest.json", JSON.stringify(manifest, null, 2));
   await saveRecords();
   await requests.flush();
   await responses.flush();
@@ -2053,8 +2113,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  await writeAtomic(
-    new URL("summary.md", outDir),
+  await save(
+    "summary.md",
     summarize(records, calibration, spentUsd, calls),
   );
   print(

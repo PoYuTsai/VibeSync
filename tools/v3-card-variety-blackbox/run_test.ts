@@ -38,11 +38,13 @@ import {
   LIVE_ENV,
   loadCases,
   median,
+  orStop,
   parseJudge,
   parseOptions,
   percentile,
   permitCall,
   planRuns,
+  redactor,
   requestBodyFor,
   summarize,
   usageFrom,
@@ -991,11 +993,54 @@ Deno.test("校準：沒送出的跟送出但無效的分開寫（主審第 1 輪
       { id: "g", expected: 2, distinct: 2 },
       { id: "g", expected: 2, distinct: null },
       { id: "g", expected: 2, distinct: null, sent: false },
+      { id: "g", expected: 2, distinct: null, sent: true, complete: false },
+      { id: "g", expected: 2, distinct: null, sent: true, complete: true },
     ],
     0,
     0,
   );
-  assert(text.includes("| g | 2 | 2、無效、沒送出 |"), text);
+  assert(
+    text.includes("| g | 2 | 2、無效、沒送出、只送出一次、無效 |"),
+    text,
+  );
+});
+
+Deno.test("每案：出錯的列出錯誤代碼，不會只看到 200；更早的評審格式（沒有逐次結果）照樣算得出卡片、評審欄顯示 —（主審第 2 輪殘餘）", () => {
+  const failed = fakeRecord("a", 1, {
+    ...NO_CARDS,
+    decision: null,
+    errorCode: "GUIDE_V3_READ_INVALID",
+  });
+  const partial = fakeRecord("a", 2, { errorCode: "STREAM_MAX_TOKENS" });
+  const older = fakeRecord("a", 3, {
+    metrics: groupMetrics([["是臨時不能去嗎"], ["那也太可惜了"]]),
+    judge: { distinct: 3, stances: [], groups: [], cards: [] },
+  });
+  const text = summarize([failed, partial, older], [], 0, 0);
+  const lines = text.split("\n");
+  assert(
+    lines.some((l) =>
+      l.startsWith("| c1 | a | 1 | 200 GUIDE_V3_READ_INVALID |")
+    ),
+    text,
+  );
+  assert(
+    lines.some((l) => l.startsWith("| c2 | a | 1 | send STREAM_MAX_TOKENS |")),
+  );
+  assert(
+    lines.some((l) => l.startsWith("| c3 | a |") && l.includes("| —／2 |")),
+  );
+  assert(text.includes("### c1__a__1（200 GUIDE_V3_READ_INVALID）"));
+  // 沒有逐次結果的不算有效組；卡片照算。
+  assertEquals(tableRows(text, JUDGE_TITLE).a["有效組數／應評組數"], "0／2");
+  assertEquals(tableRows(text, CARD_TITLE).a["有出卡的次數"], "2");
+  assertEquals(/NaN|undefined/.test(text), false);
+  // 各走向的護欄只看有逐次結果的：沒有的不會被算成「兩次都判有問題」。
+  const directions = tableRows(
+    summarize([older], [], 0, 0),
+    "## 各臂各走向",
+  );
+  assertEquals(directions, {});
 });
 
 Deno.test("各臂的卡片：只出一張的（婉拒收尾）也算；沒出卡的不算；被拿掉的張數照加；舊紀錄（沒有她的字數）字數比顯示 —，其他照卡片全文重算", () => {
@@ -1500,7 +1545,8 @@ Deno.test("送出之前：預留、先記流水，兩樣都成才准送；到上
       return Promise.resolve();
     },
   };
-  const held = await permitCall(gate, requests, call);
+  const responses = { flush: () => Promise.resolve() };
+  const held = await permitCall(gate, { requests, responses }, call);
   assertEquals(entries, [{
     seq: 1,
     id: "x",
@@ -1516,11 +1562,107 @@ Deno.test("送出之前：預留、先記流水，兩樣都成才准送；到上
     },
   };
   const before = gate.totals().spentUsd;
-  assertEquals(await permitCall(gate, full, call), null);
+  assertEquals(
+    await permitCall(gate, { requests: full, responses }, call),
+    null,
+  );
   assert(gate.totals().spentUsd > before);
   // 已經停了：連流水都不記。
-  assertEquals(await permitCall(gate, requests, call), null);
+  assertEquals(await permitCall(gate, { requests, responses }, call), null);
   assertEquals(entries.length, 1);
+
+  // 前一筆的回覆還沒落盤就不送；落盤失敗（叫停）也不送、不預留。
+  const steps: string[] = [];
+  const order = createGate({ maxCalls: 9, budgetUsd: 100 });
+  await permitCall(order, {
+    requests: {
+      append: () => {
+        steps.push("流水");
+        return Promise.resolve();
+      },
+    },
+    responses: {
+      flush: async () => {
+        await new Promise((r) => setTimeout(r, 2));
+        steps.push("落盤");
+      },
+    },
+  }, call);
+  assertEquals(steps, ["落盤", "流水"]);
+  const spent = order.totals().spentUsd;
+  assertEquals(
+    await permitCall(order, {
+      requests,
+      responses: {
+        flush: () => {
+          order.stop();
+          return Promise.resolve();
+        },
+      },
+    }, call),
+    null,
+  );
+  assertEquals(order.totals().spentUsd, spent);
+});
+
+Deno.test("已經送出的請求拿不到回覆（斷線、逾時、讀到一半）：整批停、只記固定代碼、預留額留著，錯誤照原樣給 handler（主審第 2 輪 P1）", async () => {
+  const gate = createGate({ maxCalls: 9, budgetUsd: 100 });
+  const held = gate.reserve(100, 100)!;
+  const entries: Record<string, unknown>[] = [];
+  const requests = {
+    append: (entry: Record<string, unknown>) => {
+      entries.push(entry);
+      return Promise.resolve();
+    },
+  };
+  assertEquals(
+    await orStop(
+      gate,
+      requests,
+      { seq: 1, id: "x" },
+      () => Promise.resolve("好"),
+    ),
+    "好",
+  );
+  assertEquals([gate.stopped(), entries.length], [false, 0]);
+  const broken = new TypeError("Invalid header value: FAKE-KEY");
+  const thrown = await assertRejects(() =>
+    orStop(gate, requests, { seq: 1, id: "x" }, () => Promise.reject(broken))
+  );
+  assertEquals(thrown, broken);
+  assertEquals(entries, [{
+    seq: 1,
+    id: "x",
+    phase: "failed",
+    error: "CONNECTION_FAILED",
+  }]);
+  assertEquals([gate.stopped(), gate.totals().spentUsd], [
+    true,
+    held.reservation,
+  ]);
+  assertEquals(gate.reserve(1, 1), null);
+});
+
+Deno.test("寫進檔案之前把這次的金鑰遮掉（上游把標頭回顯在內容裡也不會落盤；主審第 2 輪 P3）", async () => {
+  const redact = redactor("sk-test_abc");
+  assertEquals(
+    redact('{"text":"x-api-key: sk-test_abc sk-test_abc"}'),
+    '{"text":"x-api-key: ［金鑰］ ［金鑰］"}',
+  );
+  const lines: string[] = [];
+  const journal = createJournal(
+    new URL("file:///out/x.jsonl"),
+    () => {},
+    {
+      writeTextFile: (_url, text) => {
+        lines.push(text);
+        return Promise.resolve();
+      },
+    },
+    redact,
+  );
+  await journal.append({ text: "回顯 sk-test_abc" });
+  assertEquals(lines.join("").includes("sk-test_abc"), false);
 });
 
 Deno.test("輸出資料夾：排他建立，同一個 tag 已經有人建就拒絕（主審第 1 輪 P3）", async () => {
@@ -1902,24 +2044,7 @@ Deno.test("寫卡串流的旁聽：被上限切斷、同一個事件的用量缺
   }
 });
 
-Deno.test("寫卡串流的旁聽：收到的原文在結算時交出去；下游先取消時把已經收到的交出去、不結算（主審第 1 輪 P1）", async () => {
-  const listen = (chunks: string[]) => {
-    const texts: string[] = [];
-    const settled: unknown[] = [];
-    const encoder = new TextEncoder();
-    const source = new ReadableStream<Uint8Array>({
-      start(controller) {
-        for (const c of chunks) controller.enqueue(encoder.encode(c));
-      },
-    });
-    const reader = source.pipeThrough(
-      writeUsageTap(
-        (usage, stopReason) => settled.push([usage?.outputTokens, stopReason]),
-        (text) => texts.push(text),
-      ),
-    ).getReader();
-    return { texts, settled, reader };
-  };
+Deno.test("寫卡串流的旁聽：寫完一行就交出一行（不等整段寫完），最後沒換行的那一段在結束時交出；沒看到停止原因就結束、或下游先取消、上游中途斷掉，都結算成沒有用量（主審第 2 輪 P1）", async () => {
   const delta = (text: string) => ({
     type: "content_block_delta",
     delta: { type: "text_delta", text },
@@ -1933,17 +2058,68 @@ Deno.test("寫卡串流的旁聽：收到的原文在結算時交出去；下游
     delta: { stop_reason: "end_turn" },
     usage: { output_tokens: 9 },
   };
-  const whole = listen(sse([start, delta("第一張"), delta("第二張"), end]));
-  for (let i = 0; i < 4; i++) await whole.reader.read();
-  assertEquals(whole.texts, ["第一張第二張"]);
-  assertEquals(whole.settled, [[9, "end_turn"]]);
+  /// 中途有輸出用量、但沒有停止原因。
+  const midway = {
+    type: "message_delta",
+    delta: {},
+    usage: { output_tokens: 4 },
+  };
+  const listen = (events: Record<string, unknown>[]) => {
+    const log: unknown[] = [];
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        for (const e of sse(events)) c.enqueue(encoder.encode(e));
+      },
+    });
+    const reader = source.pipeThrough(
+      writeUsageTap(
+        (usage, stopReason) =>
+          log.push([usage?.outputTokens ?? null, stopReason]),
+        (text) => log.push(text),
+      ),
+    ).getReader();
+    const read = async (n: number) => {
+      for (let i = 0; i < n; i++) await reader.read();
+    };
+    return { log, reader, read, controller };
+  };
+  // 寫完：一行一交，沒換行的最後一段跟結算一起；先文字、後結算，各一次。
+  const whole = listen([
+    start,
+    delta("第一張\n第二"),
+    delta("張\n第三張"),
+    end,
+  ]);
+  await whole.read(2);
+  assertEquals(whole.log, ["第一張\n"]);
+  await whole.read(1);
+  assertEquals(whole.log, ["第一張\n", "第二張\n"]);
+  await whole.read(1);
+  const done = ["第一張\n", "第二張\n", "第三張", [9, "end_turn"]];
+  assertEquals(whole.log, done);
   await whole.reader.cancel();
-  assertEquals(whole.texts.length, 1);
+  assertEquals(whole.log, done);
 
-  const cut = listen(sse([start, delta("第一張"), delta("寫到一半")]));
-  for (let i = 0; i < 3; i++) await cut.reader.read();
-  assertEquals(cut.texts, []);
+  // 沒看到停止原因就結束：中途的用量不能當最後的用量。
+  const early = listen([start, delta("第一張\n"), midway]);
+  early.controller.close();
+  while (!(await early.reader.read()).done) { /* 讀完 */ }
+  assertEquals(early.log, ["第一張\n", [null, null]]);
+
+  // 下游先取消。
+  const cut = listen([start, delta("第一張\n寫到一半"), midway]);
+  await cut.read(3);
   await cut.reader.cancel();
-  assertEquals(cut.texts, ["第一張寫到一半"]);
-  assertEquals(cut.settled, []);
+  assertEquals(cut.log, ["第一張\n", "寫到一半", [null, null]]);
+
+  // 上游中途斷掉。
+  const lost = listen([start, delta("第一張\n寫到一半")]);
+  await lost.read(2);
+  lost.controller.error(new Error("connection reset"));
+  await assertRejects(() => lost.reader.read());
+  await new Promise((r) => setTimeout(r, 5));
+  assertEquals(lost.log, ["第一張\n", "寫到一半", [null, null]]);
 });
