@@ -81,7 +81,12 @@ export const ROUND_ARMS: Readonly<
   Record<number, { readonly base: string; readonly next: string } | null>
 > = {
   1: { base: "awkward_fix", next: "awkward_fix+ask_budget" },
-  2: null,
+  // 第 1 輪定下來的版本：Bruce 2026-11-26 裁決問句額度上（#125 issuecomment-7178373150），同日 Eric「照他裁決的 處理」、正式開
+  // ANALYZE_GUIDE_V3_ASK_BUDGET=on。新的再疊刀 4 與字 1–9（規格第 2 節：先合著測，變差才拆開；刀 4 要跟寫卡除雷一起才有作用）。
+  2: {
+    base: "awkward_fix+ask_budget",
+    next: "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+  },
   3: null,
 };
 

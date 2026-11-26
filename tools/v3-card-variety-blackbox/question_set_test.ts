@@ -202,6 +202,11 @@ Deno.test("新舊角色：那一輪比哪兩臂寫死在程式裡，--arms 要�
   const base = "awkward_fix";
   const next = "awkward_fix+ask_budget";
   assertEquals(roundRoles(1, [base, next]), { base, next });
+  const round2 = {
+    base: "awkward_fix+ask_budget",
+    next: "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+  };
+  assertEquals(roundRoles(2, [round2.base, round2.next]), round2);
   const bad: [string, number, string[]][] = [
     ["第 1 輪要 --arms=awkward_fix,awkward_fix+ask_budget", 1, [next, base]],
     // 兩臂一起多帶一個開關：那不是相對線上版的結果。
@@ -215,7 +220,9 @@ Deno.test("新舊角色：那一輪比哪兩臂寫死在程式裡，--arms 要�
     ["第 1 輪要", 1, ["baseline", "baseline+ask_budget"]],
     ["第 1 輪要", 1, [base, "awkward_fix+writer_effort"]],
     ["第 1 輪要", 1, [base, "ask_budget+awkward_fix"]],
-    ["第 2 輪的兩臂還沒定", 2, [base, next]],
+    // 第 2 輪的對照是第 1 輪定下來的版本（問句額度 2026-11-26 上線）。
+    ["第 2 輪要", 2, [base, next]],
+    ["第 2 輪要", 2, [`${next}+no_auto_seed+writer_tidy+writer_scoped`, next]],
     ["第 3 輪的兩臂還沒定", 3, [base, "awkward_fix+writer_effort"]],
   ];
   for (const [why, round, arms] of bad) {

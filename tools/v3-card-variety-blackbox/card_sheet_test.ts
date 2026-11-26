@@ -491,7 +491,8 @@ Deno.test("來源要是用 --round 直接真跑出來的（重評的不行）、
     ["第 1 輪要", { ...good, arms: [NEW, BASE] }, "abc"],
     ["第 1 輪要", { ...good, arms: [BASE] }, "abc"],
     ["第 1 輪要", { ...good, arms: undefined }, "abc"],
-    ["還沒定", { ...good, round: 2 }, "abc"],
+    ["第 2 輪要", { ...good, round: 2 }, "abc"],
+    ["還沒定", { ...good, round: 3 }, "abc"],
   ];
   for (const [why, manifest, sha] of bad) {
     assertThrows(

@@ -263,14 +263,26 @@ Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值�
   assertEquals(parseOptions(["--tag=x"]).round, null);
   const arms = ["--arms=awkward_fix,awkward_fix+ask_budget"];
   assertEquals(parseOptions(["--tag=x", arms[0], "--round=1"]).round, 1);
-  // 第 2、3 輪的兩臂要等前一輪定下來才寫進程式，現在不能跑。
-  for (const round of [2, 3]) {
-    assertThrows(
-      () => parseOptions(["--tag=x", arms[0], `--round=${round}`]),
-      Error,
-      "還沒定",
-    );
-  }
+  // 第 2 輪：對照是第 1 輪定下來的版本（去尷尬＋問句額度），新的再疊刀 4 與寫卡除雷、只帶用得到的段落。
+  assertEquals(
+    parseOptions([
+      "--tag=x",
+      "--arms=awkward_fix+ask_budget,awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+      "--round=2",
+    ]).round,
+    2,
+  );
+  assertThrows(
+    () => parseOptions(["--tag=x", arms[0], "--round=2"]),
+    Error,
+    "第 2 輪要",
+  );
+  // 第 3 輪的兩臂要等第 2 輪定下來才寫進程式，現在不能跑。
+  assertThrows(
+    () => parseOptions(["--tag=x", arms[0], "--round=3"]),
+    Error,
+    "還沒定",
+  );
   for (const bad of ["0", "4", "1.5", "x", ""]) {
     assertThrows(
       () => parseOptions(["--tag=x", arms[0], `--round=${bad}`]),
