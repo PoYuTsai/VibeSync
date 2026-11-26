@@ -87,7 +87,13 @@ export const ROUND_ARMS: Readonly<
     base: "awkward_fix+ask_budget",
     next: "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
   },
-  3: null,
+  // 第 2 輪定下來的版本：盲選明顯變好（尷尬率 46.7%→29.4%），2026-11-26 Eric「開 三個開關、貼解盲」、正式開 NO_AUTO_SEED、
+  // WRITER_TIDY、WRITER_SCOPED。新的再疊寫卡思考量（規格第 5 節：第一張卡慢不超過 7 秒才進盲選；要明顯變好才上）。
+  3: {
+    base: "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+    next:
+      "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+  },
 };
 
 /// 這一輪的對照與新版；--arms 要一字不差、先現在的再新的。

@@ -207,6 +207,11 @@ Deno.test("新舊角色：那一輪比哪兩臂寫死在程式裡，--arms 要�
     next: "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
   };
   assertEquals(roundRoles(2, [round2.base, round2.next]), round2);
+  const round3 = {
+    base: round2.next,
+    next: `${round2.next}+writer_effort`,
+  };
+  assertEquals(roundRoles(3, [round3.base, round3.next]), round3);
   const bad: [string, number, string[]][] = [
     ["第 1 輪要 --arms=awkward_fix,awkward_fix+ask_budget", 1, [next, base]],
     // 兩臂一起多帶一個開關：那不是相對線上版的結果。
@@ -223,7 +228,17 @@ Deno.test("新舊角色：那一輪比哪兩臂寫死在程式裡，--arms 要�
     // 第 2 輪的對照是第 1 輪定下來的版本（問句額度 2026-11-26 上線）。
     ["第 2 輪要", 2, [base, next]],
     ["第 2 輪要", 2, [`${next}+no_auto_seed+writer_tidy+writer_scoped`, next]],
-    ["第 3 輪的兩臂還沒定", 3, [base, "awkward_fix+writer_effort"]],
+    // 第 3 輪的對照是第 2 輪定下來的版本（刀 4＋字 1–9 2026-11-26 上線）。
+    ["第 3 輪要", 3, [base, "awkward_fix+writer_effort"]],
+    ["第 3 輪要", 3, [next, `${next}+writer_effort`]],
+    [
+      "第 3 輪要",
+      3,
+      [
+        `${next}+no_auto_seed+writer_tidy+writer_scoped+writer_effort`,
+        `${next}+no_auto_seed+writer_tidy+writer_scoped`,
+      ],
+    ],
   ];
   for (const [why, round, arms] of bad) {
     assertThrows(() => roundRoles(round, arms), Error, why, arms.join(","));

@@ -277,11 +277,19 @@ Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值�
     Error,
     "第 2 輪要",
   );
-  // 第 3 輪的兩臂要等第 2 輪定下來才寫進程式，現在不能跑。
+  // 第 3 輪：對照是第 2 輪定下來的版本（刀 4＋字 1–9），新的再疊寫卡思考量。
+  assertEquals(
+    parseOptions([
+      "--tag=x",
+      "--arms=awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped,awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+      "--round=3",
+    ]).round,
+    3,
+  );
   assertThrows(
     () => parseOptions(["--tag=x", arms[0], "--round=3"]),
     Error,
-    "還沒定",
+    "第 3 輪要",
   );
   for (const bad of ["0", "4", "1.5", "x", ""]) {
     assertThrows(
