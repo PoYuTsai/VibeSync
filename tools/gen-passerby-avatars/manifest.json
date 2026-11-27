@@ -1584,34 +1584,34 @@
     },
     {
       "assetId": "pb_099",
-      "batch": 8,
-      "source": "0C175273-D1B5-4A7F-826F-A11A03458521.png",
-      "sha256": "50210de18affb4eaf81e5d4ca8a0f82d3734f2d075f599853a49e4675cbdef81",
+      "batch": 9,
+      "source": "86952AB9-D69E-4603-9CAB-0186E001E70A.png",
+      "sha256": "694723af439858a32b8b060d105efef21d4dd15413dcc46effa26ff61233729b",
       "sourceSize": [
         1254,
         1254
       ],
-      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:01:14Z",
-      "note": "長輩圖｜阿嬤戴頭巾拿麥克風唱搖滾「人生下半場，照樣搖滾！」（縮小下移）",
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:20:33Z",
+      "note": "長輩圖｜戴棒球帽的阿伯比讚「爸爸笑話：為什麼爸爸的冷笑話不會冷？因為有爸爸的愛在加熱！哈哈，早安！」（縮小上移，字才不會被圓形切到）",
       "inset": {
-        "scale": 0.84,
-        "shiftY": 0.04
+        "scale": 0.78,
+        "shiftY": -0.03
       }
     },
     {
       "assetId": "pb_100",
-      "batch": 8,
-      "source": "8FD13EEC-95AF-425F-9145-AA8D6088C541.png",
-      "sha256": "e56f86b64160eeacfba02f16c2c20c6224ac63f499e4687aa78c51fd2690a2e3",
+      "batch": 9,
+      "source": "71CD2DC8-A5AB-4C72-8170-09A7752FA730.png",
+      "sha256": "0e5baa09324861001afea91d32d418e86671674d6fc870c861e02ae40c102909",
       "sourceSize": [
         1254,
         1254
       ],
-      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:01:03Z",
-      "note": "長輩圖｜阿嬤戴墨鏡比搖滾手勢「年紀大，不代表沒脾氣！」（縮小下移）",
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "長輩圖｜銀髮夫妻端著茶杯「早安！願今天的陽光照進心裡，帶來平安、健康與滿滿的幸福。」（縮小下移，字才不會被圓形切到）",
       "inset": {
-        "scale": 0.84,
-        "shiftY": 0.05
+        "scale": 0.86,
+        "shiftY": 0.06
       }
     }
   ],
@@ -1698,6 +1698,42 @@
       ],
       "backless": true,
       "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：泳池背景、回眸姿勢都已經太多；夕陽網美感也偏精修",
+      "removedOn": "2026-11-27"
+    },
+    {
+      "formerAssetId": "pb_099",
+      "batch": 8,
+      "source": "0C175273-D1B5-4A7F-826F-A11A03458521.png",
+      "sha256": "50210de18affb4eaf81e5d4ca8a0f82d3734f2d075f599853a49e4675cbdef81",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:01:14Z",
+      "note": "長輩圖｜阿嬤戴頭巾拿麥克風唱搖滾「人生下半場，照樣搖滾！」（縮小下移）",
+      "inset": {
+        "scale": 0.84,
+        "shiftY": 0.04
+      },
+      "removedReason": "Eric 決定換成自己挑的 2 張長輩圖；原本這張跟 pb_098、pb_100 同樣是「潮阿嬤」概念",
+      "removedOn": "2026-11-27"
+    },
+    {
+      "formerAssetId": "pb_100",
+      "batch": 8,
+      "source": "8FD13EEC-95AF-425F-9145-AA8D6088C541.png",
+      "sha256": "e56f86b64160eeacfba02f16c2c20c6224ac63f499e4687aa78c51fd2690a2e3",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:01:03Z",
+      "note": "長輩圖｜阿嬤戴墨鏡比搖滾手勢「年紀大，不代表沒脾氣！」（縮小下移）",
+      "inset": {
+        "scale": 0.84,
+        "shiftY": 0.05
+      },
+      "removedReason": "Eric 決定換成自己挑的 2 張長輩圖；原本這張跟 pb_098、pb_099 同樣是「潮阿嬤」概念",
       "removedOn": "2026-11-27"
     }
   ]
