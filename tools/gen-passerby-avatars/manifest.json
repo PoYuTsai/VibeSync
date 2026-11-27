@@ -1,0 +1,1809 @@
+{
+  "spec": "docs/plans/2026-11-27-practice-moments-taiwan-circle-spec.md 第 4.6 節、D30–D32",
+  "license": "docs/licenses/practice_passerby_avatars.md",
+  "numbering": "provisional=true 表示編號是依照片內容暫定的，拿到 ChatGPT 名冊後要對號改名",
+  "metadataKeys": {
+    "batch": "收件批次",
+    "provisional": "編號是依照片內容暫定的，拿到 ChatGPT 名冊後要對號改名",
+    "renumberedFrom": "改號前的暫定編號（固定角色的專屬照到了，原本暫放的圖讓出編號）",
+    "provenance": "原圖的 C2PA 來源標記狀態",
+    "swimwear": "泳裝照，佔 D33 名額（A 組上限 9、B 組上限 3）",
+    "lowNeckline": "原圖低胸，不佔 D33 名額，比照 D33 裁到胸口以上",
+    "backless": "原圖露背，不佔 D33 名額，比照 D33 裁到肩膀",
+    "note": "內容與轉檔處理的說明，給人看",
+    "retouched": "美顏或精修感較重：生成指令原本上限 3 位（pb_006、pb_016、pb_022），Eric 決定另收 4 張，共 7 張",
+    "removed": "（頂層欄位）換下來不用的圖，保留原圖指紋與裁切設定，需要時可以換回",
+    "formerAssetId": "換下前的暫定編號",
+    "removedReason": "換下的原因"
+  },
+  "output": {
+    "size": 256,
+    "format": "jpeg",
+    "quality": 82,
+    "maxBytes": 40960,
+    "maxTotalBytes": 4194304
+  },
+  "entries": [
+    {
+      "assetId": "pb_001",
+      "provisional": true,
+      "batch": 5,
+      "source": "D7B292A0-FA5F-4C0A-9FBB-E81E378A096B.png",
+      "sha256": "ebbddf817d938f9b224214701241b43c74fe68a01b7d3851210cbf3f7789d0cc",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:07:09Z",
+      "note": "男｜捷運車廂自拍、戴耳機（暫定對到阿哲：通勤族）"
+    },
+    {
+      "assetId": "pb_002",
+      "provisional": true,
+      "batch": 5,
+      "source": "2ADBCB4D-BE3F-4ECA-8E68-12A30F256054.png",
+      "sha256": "f374f2dc4d84927acb3fa7cc9806a86a0a795b33295002d2a18e5f3b545e0ef2",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:07:54Z",
+      "note": "女｜麵包店後場拿杏仁可頌自拍（暫定對到米米：烘焙學徒）"
+    },
+    {
+      "assetId": "pb_003",
+      "provisional": true,
+      "batch": 5,
+      "source": "88E0C9D7-516C-4941-88D0-4F5C76882314.png",
+      "sha256": "0f50e14c35eee61e92019afe080f57b56a179b6d0ed0b3b95eb7121bcaac2e73",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜健身房對鏡自拍、肩上圖騰刺青（暫定對到 Kevin：健身咖；裁到上半身）",
+      "crop": [
+        350,
+        0,
+        970,
+        620
+      ]
+    },
+    {
+      "assetId": "pb_004",
+      "provisional": true,
+      "batch": 3,
+      "source": "6DB2D553-9777-4A29-9ACC-CD1C3E03B2EF.png",
+      "sha256": "6819f9913b65bba468f51ebc40992ee64b638af74bf63f389f8c0e4d63f6e96d",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "迷因風｜蒸汽波石膏像戴像素墨鏡「心態無敵」（縮小上移，字不被圓形切到）",
+      "inset": {
+        "scale": 0.84,
+        "shiftY": -0.07
+      }
+    },
+    {
+      "assetId": "pb_005",
+      "provisional": true,
+      "batch": 3,
+      "source": "C99AB4C2-2960-4F69-9117-B2761FB469F5.png",
+      "sha256": "d0804882c75b2ba74319cd215f42186e7423b4d75cff0eb3b895d121654c8bea",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "長輩圖｜金色蓮花彩虹「好運自來」（略縮小）",
+      "inset": 0.93
+    },
+    {
+      "assetId": "pb_006",
+      "provisional": true,
+      "batch": 1,
+      "source": "B53B6512-DA5C-4FCC-84C9-4FDDAB5A3348.png",
+      "sha256": "1619a08f9b2d4781e8a89f443cc4a55534a270c9a783f68a2f80fe398774e1f8",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:47:48Z",
+      "note": "女｜書架前托腮微笑",
+      "retouched": true
+    },
+    {
+      "assetId": "pb_007",
+      "provisional": true,
+      "batch": 5,
+      "source": "2F917BE7-E19C-4C59-8D12-45172500ACBB.png",
+      "sha256": "1975533242e003647666964d163022641102a44c6452c1400f4321e48c50a857",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜巷口坐在機車上、整隻手臂刺青（暫定對到阿凱：外送員；裁到上半身）",
+      "crop": [
+        380,
+        0,
+        880,
+        500
+      ]
+    },
+    {
+      "assetId": "pb_008",
+      "provisional": true,
+      "batch": 1,
+      "source": "D0082A10-8139-485D-9A9D-0CBDAE80477A.png",
+      "sha256": "de9ba4e051cfddee658a5734881c3683bd889378f41e6871cdf8eea4ce710790",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "貓狗寵物｜紙箱裡吐舌的三花貓"
+    },
+    {
+      "assetId": "pb_009",
+      "provisional": true,
+      "batch": 3,
+      "source": "7012EFA8-1EC8-4AAF-8830-3061A4A5ADAC.png",
+      "sha256": "0dd4e3e2d6f7f96a91169389c3ef5d3cae54d40f35e6390b0d9bc80396850684",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜白底比讚誇張笑"
+    },
+    {
+      "assetId": "pb_010",
+      "provisional": true,
+      "batch": 5,
+      "source": "FA406D20-657E-4C44-A257-0C277A4A4876.png",
+      "sha256": "83df03d613334bf9a9dd08504acff5c4a30ad9de1634f2d980f23328bd8dca48",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:09:56Z",
+      "note": "女｜夜裡超商門口拿冰咖啡（暫定對到安安：求職中；全身照，裁到上半身）",
+      "crop": [
+        385,
+        0,
+        845,
+        460
+      ]
+    },
+    {
+      "assetId": "pb_011",
+      "provisional": true,
+      "batch": 4,
+      "source": "5A1184B5-713F-472C-A531-2258033EC9B9.png",
+      "sha256": "a221bec9cd32810266f9e8d3a0bfcee57ccb6e103f5aa030621185a12f3a772b",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:19:55Z",
+      "note": "風景／場景｜海邊礫石灘、山稜入海、太陽貼近海平面"
+    },
+    {
+      "assetId": "pb_012",
+      "provisional": true,
+      "batch": 3,
+      "source": "5E2D9208-F326-4AB8-9EC8-29F60EA8F27C.png",
+      "sha256": "caa44783c5d2435bff8814987d717c87c631a29bdc25c4ae7b69c3e6b53913e5",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:36:47Z",
+      "note": "文字 Quote｜書法「慢慢也會到」（略縮小）",
+      "inset": 0.94
+    },
+    {
+      "assetId": "pb_013",
+      "provisional": true,
+      "batch": 1,
+      "source": "3220CFF3-48AC-4C54-B138-E912AEBBD2F1.png",
+      "sha256": "d1a82dcf76806abdfea585c7dd160533a97315d2a3eb07d8567e59cd75c6449b",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜公園抱柯基自拍"
+    },
+    {
+      "assetId": "pb_014",
+      "provisional": true,
+      "batch": 1,
+      "source": "BE4AAF8A-06CD-4A0E-9CB9-B41663723229.png",
+      "sha256": "f53902a2ba3cb61cab603fe6c5f33d87d2ce343ffe7bd2979ccae9f1da5f4c84",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "像假帳號｜灰色多邊形預設頭像"
+    },
+    {
+      "assetId": "pb_015",
+      "provisional": true,
+      "batch": 1,
+      "source": "A319FF28-2ADC-4BB3-9B16-95C0D5B1C154.png",
+      "sha256": "60de972adbacb9cd4d5e9a134d51e362b6008457b01adb7e3765e33f5dd3b82f",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜早餐店側臉"
+    },
+    {
+      "assetId": "pb_016",
+      "provisional": true,
+      "batch": 1,
+      "source": "40D3CD24-20FF-48C4-8E6F-6D725E7DAFCE.png",
+      "sha256": "8a6e118566e40b5a8b34dc483260418e2e962f1b3df9fa2bfadfc5dcde34170f",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜粉色窗簾前嘟嘴（原圖自帶圓形白邊）",
+      "circleMask": true,
+      "retouched": true
+    },
+    {
+      "assetId": "pb_017",
+      "provisional": true,
+      "batch": 1,
+      "source": "13EC723E-DEBC-42C5-A234-6E9734074754.png",
+      "sha256": "3c77ee005735fcb5494e7426a4d20574d861b4f1a033abcdd85c7a2cf7daf2a7",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜港邊駕駛座自拍"
+    },
+    {
+      "assetId": "pb_018",
+      "provisional": true,
+      "batch": 1,
+      "source": "53E23667-0EA7-4707-85C2-4831C26CE7A3.png",
+      "sha256": "78d94418d6bbbb4e267dbdc466a435706d6aca0fc1adcd62216313bd929257a1",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜登頂舉雙手、山上草原與霧"
+    },
+    {
+      "assetId": "pb_019",
+      "provisional": true,
+      "batch": 1,
+      "source": "E4A15C48-D6E0-40EB-8EA8-D8FBAF066E78.png",
+      "sha256": "eaf656c3b04900c8a5a94421ef6ee1976a6acf32349b6ddd68d9014e65e4acca",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜廟埕雙手抱胸"
+    },
+    {
+      "assetId": "pb_020",
+      "provisional": true,
+      "batch": 1,
+      "source": "74673797-44D3-48E5-9AA9-D141996E1EBC.png",
+      "sha256": "9a71ab1f5366ac5339d0102f806ef8a209a0e0b3c72101f737ec47441d8c6370",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜河濱自行車道停下回頭"
+    },
+    {
+      "assetId": "pb_021",
+      "provisional": true,
+      "batch": 1,
+      "source": "F37F129B-29FC-4EC2-B5E6-93A9EE2BFFEC.png",
+      "sha256": "6d6ab609eb3f5691d0e2c1e17bb2f42b008cfd0106ea7155211b79d174c36b07",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜傳統市場被抓拍大笑"
+    },
+    {
+      "assetId": "pb_022",
+      "provisional": true,
+      "batch": 1,
+      "source": "30EB7C8B-CD37-4A49-A90B-37B1FED74030.png",
+      "sha256": "497d0697243546edfa53c1f3cdde405e037c65d7bafa3c659c65433f546dd920",
+      "sourceSize": [
+        1536,
+        1024
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:40:10Z",
+      "note": "女｜咖啡廳眼鏡托腮（原圖 3:2，裁成正方形）",
+      "crop": [
+        650,
+        10,
+        1370,
+        730
+      ],
+      "retouched": true
+    },
+    {
+      "assetId": "pb_023",
+      "provisional": true,
+      "batch": 1,
+      "source": "865BD681-C5B7-4F79-AD65-6EAC1DB38EE6.png",
+      "sha256": "998eb39e1b87429a0d28dd303f939f2228f64ff24e957cb2501e1be4187d9aa6",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:33:37Z",
+      "note": "男｜KTV 包廂比 V（電視字幕已模糊）",
+      "blur": [
+        [
+          785,
+          180,
+          1205,
+          290
+        ],
+        [
+          1165,
+          0,
+          1230,
+          45
+        ]
+      ]
+    },
+    {
+      "assetId": "pb_024",
+      "provisional": true,
+      "batch": 1,
+      "source": "354D1DC6-A230-4E43-BCC0-ADEE3E5997C3.png",
+      "sha256": "ad1df39bcc95d8785fbf7130a0e496665579ab10e7d06dc625a99e3034aa3e22",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜城市夜景回眸"
+    },
+    {
+      "assetId": "pb_025",
+      "provisional": true,
+      "batch": 1,
+      "source": "ED908FC2-D14E-492A-A9C7-5E107EC36DB9.png",
+      "sha256": "043e3c4493a6bd8fc0e6812921e88763fd3cc54103bd2a8286fa03daa9f90340",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "原創動漫｜賽博龐克少年"
+    },
+    {
+      "assetId": "pb_026",
+      "provisional": true,
+      "batch": 2,
+      "source": "F758EBDE-DF21-44F3-8039-7EFBE37024BF.png",
+      "sha256": "d1196b59cd01aa1a90eed64c97129dcf63ad53d257b33be814866aa930004a97",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜人行道素顏自拍"
+    },
+    {
+      "assetId": "pb_027",
+      "provisional": true,
+      "batch": 2,
+      "source": "134A7E1E-9678-4D71-B056-321C85A265D9.png",
+      "sha256": "f90f36477467bd6ec73437b7842cb9564ff7b74e0a55920850a2b44a5afac215",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜河濱跑步後自拍大笑（裁到鎖骨以上）",
+      "crop": [
+        310,
+        40,
+        1070,
+        800
+      ]
+    },
+    {
+      "assetId": "pb_028",
+      "provisional": true,
+      "batch": 2,
+      "source": "67CE120D-2671-4B12-BD3C-15975D491A6C.png",
+      "sha256": "87a7686fa2bbf686ddab7ae8aab1c4357a9e19c7501610c54e27c225ef13a22d",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜書店眼鏡、底片感"
+    },
+    {
+      "assetId": "pb_029",
+      "provisional": true,
+      "batch": 2,
+      "source": "D63EF812-DBF1-411D-8319-65C336079200.png",
+      "sha256": "14792dbed6c855e79e1d579a32742ce123cec13ccc5ba0590c4e3d8cd630546a",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:01:29Z",
+      "note": "原創動漫｜蒸汽龐克少女眨眼（裁到脖子以上）",
+      "crop": [
+        270,
+        0,
+        1090,
+        820
+      ]
+    },
+    {
+      "assetId": "pb_030",
+      "provisional": true,
+      "batch": 2,
+      "source": "0A73D1AC-E26A-4877-B23C-10C7F35A7053.png",
+      "sha256": "84181f059b9c90effb0917b7ffb5bdd57644d70bcf3a8572ac0f4ece1ac310bb",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜公園素顏自拍"
+    },
+    {
+      "assetId": "pb_031",
+      "provisional": true,
+      "batch": 2,
+      "source": "39ABA85E-11AF-47A1-AFAE-F4E774E6D1D8.png",
+      "sha256": "6c395437e05e6635f5c3be1905bd947839473f631af1acae2bfa3c65d5723a8f",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜書店拿著書"
+    },
+    {
+      "assetId": "pb_032",
+      "provisional": true,
+      "batch": 2,
+      "source": "41A9B922-F0E7-4891-93B6-874D8810CFA2.png",
+      "sha256": "aa0450c6ebb9d1e5dab88dc3c956ab4c35d940dbeacba400c0b61a46369dba3e",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:30:14Z",
+      "note": "男｜山頂日出自拍（山頭碑的字已模糊）",
+      "blur": [
+        [
+          895,
+          870,
+          1254,
+          1125
+        ]
+      ]
+    },
+    {
+      "assetId": "pb_033",
+      "provisional": true,
+      "batch": 2,
+      "source": "BAC7F9E3-1CFE-478C-A532-9FF5091D94AA.png",
+      "sha256": "92e1378c4371e31b6651f95b23806410f901ebb43fb11304898dedae81bbb9b4",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "swimwear": true,
+      "note": "女｜海灘走向鏡頭大笑，泳裝（裁到肩膀）",
+      "crop": [
+        520,
+        0,
+        780,
+        260
+      ]
+    },
+    {
+      "assetId": "pb_034",
+      "provisional": true,
+      "batch": 2,
+      "source": "4F8D5384-4397-48D6-BA26-2CE42B2DF414.png",
+      "sha256": "7b1c7a6667af17e3516174a6840f6e287292b53c72f04fc41b3fb276d6d90523",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "swimwear": true,
+      "note": "女｜岩岸撥頭髮，泳裝（裁到泳裝上緣以上）",
+      "crop": [
+        460,
+        70,
+        820,
+        430
+      ]
+    },
+    {
+      "assetId": "pb_035",
+      "provisional": true,
+      "batch": 2,
+      "source": "AAC804D7-1FA8-47DC-98F6-17ECE33A438E.png",
+      "sha256": "fbf4057fb2c3d66124e1da83eb73d4ac232474cbd24e31f965b0560f23c7a6cc",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "retouched": true,
+      "note": "女｜泳池邊坐著微笑，泳裝（美顏較重，Eric 決定收下；裁到鎖骨以上）",
+      "crop": [
+        437,
+        90,
+        817,
+        470
+      ],
+      "swimwear": true
+    },
+    {
+      "assetId": "pb_036",
+      "provisional": true,
+      "batch": 2,
+      "source": "DA16F1E8-C484-4749-B75A-4B66CE180D40.png",
+      "sha256": "c4fade3a38de8d257bd59e98ac71399bec104e022d9a7500a1e07f0bf94e7ce3",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27",
+      "swimwear": true,
+      "note": "女｜溫泉看向旁邊，泳裝（裁到泳裝上緣以上）",
+      "crop": [
+        500,
+        0,
+        1100,
+        600
+      ]
+    },
+    {
+      "assetId": "pb_037",
+      "provisional": true,
+      "batch": 2,
+      "source": "89492F66-5AD1-4A1A-9794-71374A5C2390.png",
+      "sha256": "21fda2e7c444d53ad5b9b5b532f1fdb180c9b59e4fcf276b4cbd4977cac32d3d",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "swimwear": true,
+      "note": "女｜海灘戴扶桑花自拍大笑，泳裝（裁到泳裝上緣以上）",
+      "crop": [
+        350,
+        50,
+        900,
+        600
+      ]
+    },
+    {
+      "assetId": "pb_038",
+      "provisional": true,
+      "batch": 2,
+      "source": "DF29FF7A-7C66-4AE3-B779-723B808C075B.png",
+      "sha256": "6f5ed1f0a076c55bfca07628a0c8c379b110297fff8b9d8159743c73cc36be7a",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "swimwear": true,
+      "note": "女｜泳池躺床微笑，泳裝（裁到泳裝上緣以上）",
+      "crop": [
+        380,
+        50,
+        880,
+        550
+      ]
+    },
+    {
+      "assetId": "pb_039",
+      "provisional": true,
+      "batch": 3,
+      "source": "DEE9921E-EBC6-4D15-BA3F-CB8B96FC9119.png",
+      "sha256": "0e4318b4f631317741d94560200971592f79fcca03ddec77b8e7cd8c9b5442e8",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "文字 Quote｜厭世上班族漫畫「活著就贏了」（縮小下移）",
+      "inset": {
+        "scale": 0.82,
+        "shiftY": 0.08
+      }
+    },
+    {
+      "assetId": "pb_040",
+      "provisional": true,
+      "batch": 3,
+      "source": "A226FAD5-6DA9-4192-9C72-0DC05FDFE396.png",
+      "sha256": "8a5666b1d4e7ea6a85ed89ec8456a23ea266e4ef8a2dbfc81235160fe5441fb6",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "文字 Quote｜復古海報山頂舉拳「不服輸」（去掉舊紙邊、縮小下移）",
+      "crop": [
+        24,
+        24,
+        1230,
+        1230
+      ],
+      "inset": {
+        "scale": 0.82,
+        "shiftY": 0.07
+      }
+    },
+    {
+      "assetId": "pb_041",
+      "provisional": true,
+      "batch": 3,
+      "source": "FDAD4897-C238-40B6-8300-DD4719C57E35.png",
+      "sha256": "85a4e11387635a9ff63d57c1440e6d1292971b3b87379d89fb4c8042ddda20bb",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "文字 Quote｜復古漫畫舉槓鈴「弱但不退」（去掉舊紙邊、縮小下移）",
+      "crop": [
+        20,
+        20,
+        1234,
+        1234
+      ],
+      "inset": {
+        "scale": 0.82,
+        "shiftY": 0.07
+      }
+    },
+    {
+      "assetId": "pb_042",
+      "provisional": true,
+      "batch": 3,
+      "source": "E34F02F0-9C84-48B5-83FA-CE86B9A2F838.png",
+      "sha256": "d9650195d2a4bbfa3120721caa0bc583742d9d92b9ee7e2d0c6752156113a219",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "迷因風｜手繪大哭臉（白底）",
+      "circleMask": false
+    },
+    {
+      "assetId": "pb_043",
+      "provisional": true,
+      "batch": 3,
+      "source": "A9EA1211-C396-4891-93F4-627800569385.png",
+      "sha256": "d3770b7f89f251d5a7331945b864f4a252ebf2d7e1c58c350baa1acc5b188fd7",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "迷因風｜超商便當長出一張臉"
+    },
+    {
+      "assetId": "pb_044",
+      "provisional": true,
+      "batch": 3,
+      "source": "F095BA15-18B3-4EF1-B47F-A5538EB67B7A.png",
+      "sha256": "bcad08cba2ce672383b6197331fcde7aae3af8b4502b33ac467a6c18457b972b",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜辦公室熬夜臉自拍"
+    },
+    {
+      "assetId": "pb_045",
+      "provisional": true,
+      "batch": 3,
+      "source": "7792D0C6-6D24-4FCC-AA97-7D2E8976FA54.png",
+      "sha256": "1b946dab7b4f2eb25e2834cd434b79c6d2c5e6a08cd3c4554066b57612b423c9",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜自製 LED 紙箱頭盔"
+    },
+    {
+      "assetId": "pb_046",
+      "provisional": true,
+      "batch": 3,
+      "source": "938F02F6-3A99-4FDF-8AD5-30E9175FC71D.png",
+      "sha256": "ded3d3a08a2643fee1495f0548085469a5d1df5f357aae1aab2080bbb69804bb",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "像假帳號｜藍底 3D 算圖人臉"
+    },
+    {
+      "assetId": "pb_047",
+      "provisional": true,
+      "batch": 3,
+      "source": "D2C059AC-2E82-4343-8F70-D6744BD80877.png",
+      "sha256": "21729fc49710988535f0b1de2b7a0c27ef1fcc5d2cfb1fa576a52ecf888b7778",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜貨車駕駛座自拍"
+    },
+    {
+      "assetId": "pb_048",
+      "provisional": true,
+      "batch": 3,
+      "source": "732E9FA1-439F-4554-9F5D-BAF207886E04.png",
+      "sha256": "6f441b7718350643ca964461ad4b34deb784ebee02cb22126e1ffb12149c4e21",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜海邊小路長髮大笑（裁近一點，臉在小圓裡才認得出來）",
+      "crop": [
+        250,
+        0,
+        1050,
+        800
+      ]
+    },
+    {
+      "assetId": "pb_049",
+      "provisional": true,
+      "batch": 3,
+      "source": "DDDDA42A-772B-42F7-A021-C942F3731C1D.png",
+      "sha256": "1ab5226de2a8176745a36b51c1dae0765ddb3f97317b75e58469fcbfd79ed17b",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜修車廠雙手抱胸"
+    },
+    {
+      "assetId": "pb_050",
+      "provisional": true,
+      "batch": 4,
+      "source": "2ED6F163-05EC-45EF-B55A-F6E2204AA2A8.png",
+      "sha256": "2a183c855fbe0ea8326cbd3d7195f9f393acef3ba3c1a88166c7e0578670fdaf",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "風景／場景｜Live house 台下比搖滾手勢（人群只有剪影）"
+    },
+    {
+      "assetId": "pb_051",
+      "provisional": true,
+      "batch": 4,
+      "source": "A20EA0AD-5479-4C13-A2DA-2AD4C3CA2575.png",
+      "sha256": "fda14ff7a0c3296d57b35bb35d72953831b5c428fc08792148d6de16105ae356",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "風景／場景｜稻田邊的柴油列車、山與雲"
+    },
+    {
+      "assetId": "pb_052",
+      "provisional": true,
+      "batch": 4,
+      "source": "D2990AB7-31DD-49E8-A060-D0CB913EB5D9.png",
+      "sha256": "254194345917b8e8741d9f34ed09136191b1918764a5b8c343bdb2216a55aa2a",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜雪場背影，抱著單板看雪山（裁近一點）",
+      "crop": [
+        170,
+        260,
+        1070,
+        1160
+      ]
+    },
+    {
+      "assetId": "pb_053",
+      "provisional": true,
+      "batch": 4,
+      "source": "44F0F63D-FE41-480E-92EB-AEE354D87417.png",
+      "sha256": "36d569052404ad606179e5d2772d55bcb7c0592f34832548f09861123180aae2",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:51:23Z",
+      "note": "風景／場景｜咖啡廳窗邊：底片相機、冰拿鐵、攤開的書"
+    },
+    {
+      "assetId": "pb_054",
+      "provisional": true,
+      "batch": 4,
+      "source": "12F9C6C1-6193-4A90-991B-050329472D09.png",
+      "sha256": "a7bb11678d554d25781d2fb977521d5d0fa7cd5409d9b90b37ef9b36d017b97b",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "像假帳號｜發光的金色虛擬幣"
+    },
+    {
+      "assetId": "pb_055",
+      "provisional": true,
+      "batch": 4,
+      "source": "16FB609A-5FFC-4FFE-9F4B-4F79EAAA2C9C.png",
+      "sha256": "83200cc810f23598e5cdc9e0765aa1d7780d7dccaec87293115913b698b7d3ad",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:51:18Z",
+      "note": "原創插畫｜Y2K 金屬圖騰"
+    },
+    {
+      "assetId": "pb_056",
+      "provisional": true,
+      "batch": 4,
+      "source": "6AC1806E-E95D-462A-9DB2-78F5B0E73430.png",
+      "sha256": "947a2719edb503eb6bd1394ed2a8a1303218e6745c20f1e4f9316114fad909e4",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜長髮眼鏡、靠老磚牆雙手抱胸（全身照，裁到上半身）",
+      "crop": [
+        410,
+        0,
+        910,
+        500
+      ]
+    },
+    {
+      "assetId": "pb_057",
+      "provisional": true,
+      "batch": 4,
+      "source": "401A1875-3C28-4DCA-B749-25B6C5602AF9.png",
+      "sha256": "bb9d3b27f12cc5fd0d703d4fc3fc31d2b57a8049b9cc053ebc891b8050e913a7",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜飯店大理石樓梯前叉腰、金錶（全身照，裁到上半身）",
+      "crop": [
+        347,
+        0,
+        847,
+        500
+      ]
+    },
+    {
+      "assetId": "pb_058",
+      "provisional": true,
+      "batch": 4,
+      "source": "A080A773-B777-4780-A6FE-56DAA1504E0F.png",
+      "sha256": "bc32cbb6773f08bb7064171a1fc30cbe0f76036ea9d228f03a6c59a892406db7",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜百貨門口金髮街頭風、比搖滾手勢（全身照，裁到上半身；海報字、櫥窗小牌、包包字樣已模糊）",
+      "crop": [
+        440,
+        0,
+        940,
+        500
+      ],
+      "blur": [
+        [
+          750,
+          280,
+          860,
+          396
+        ],
+        [
+          800,
+          426,
+          850,
+          458
+        ],
+        [
+          880,
+          294,
+          950,
+          332
+        ],
+        [
+          455,
+          500,
+          540,
+          595
+        ]
+      ]
+    },
+    {
+      "assetId": "pb_059",
+      "provisional": true,
+      "batch": 4,
+      "source": "F3B390E0-B90A-4243-9926-AC182D6F4780.png",
+      "sha256": "5c9dddf5c89c37801593c02c09b7e18dae4b1c055b054f3c28834411c989aba3",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:42:22Z",
+      "note": "男｜海邊礁岩戴墨鏡雙手抱胸（全身照，裁到上半身；對岸最高的樓裁掉）",
+      "crop": [
+        325,
+        0,
+        825,
+        500
+      ]
+    },
+    {
+      "assetId": "pb_060",
+      "provisional": true,
+      "batch": 4,
+      "source": "42E9D030-8C03-4F49-B712-4A8F256E14CC.png",
+      "sha256": "6210799cfb4182224d018db53725f0ea97fcb4b7ac8031d8de6df85de9d3371b",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜金鍊皮衣墨鏡、靠黑色休旅車（全身照，裁到上半身；雪地街景大多裁掉）",
+      "crop": [
+        327,
+        20,
+        827,
+        520
+      ]
+    },
+    {
+      "assetId": "pb_061",
+      "provisional": true,
+      "batch": 4,
+      "source": "BA1FEEEE-FCFE-4372-A5AF-74A3C38E5007.png",
+      "sha256": "d46ec9cd412a1751e3946bec7ccc7221e0fc59296d8dba9b2abadfc98b225b24",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:26:31Z",
+      "note": "男｜早餐店拿著豆漿"
+    },
+    {
+      "assetId": "pb_062",
+      "provisional": true,
+      "batch": 4,
+      "source": "901B6883-0B08-4B40-B8AA-0C6F648D1C4E.png",
+      "sha256": "2a0f41713a4d8230ba6a32521fb706cecde40e7fb2c58e11d4c7ada807c5fbcb",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:26:30Z",
+      "note": "男｜漁港邊坐著"
+    },
+    {
+      "assetId": "pb_063",
+      "provisional": true,
+      "batch": 4,
+      "source": "49605147-C538-49C0-A6AA-0793433769D7.png",
+      "sha256": "7887c09e7fa103901cc9fb227e941c91cc585e07d1cc7653da06d5b45b4e50ea",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:24:54Z",
+      "note": "原創插畫｜手寫「明天再說」＋睡覺的三花貓（原圖自帶圓框，四角黑色）",
+      "circleMask": true
+    },
+    {
+      "assetId": "pb_064",
+      "provisional": true,
+      "batch": 3,
+      "source": "3DB9A348-E1A2-4212-AC83-C6BB023EE043.png",
+      "sha256": "73b671fbbc26fa731be6c8908793ee9bfb8de959c50eff5d69f8cdcc68133234",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜辦公室低頭看手機（第 5 批改號，原 pb_001）",
+      "renumberedFrom": "pb_001"
+    },
+    {
+      "assetId": "pb_065",
+      "provisional": true,
+      "batch": 1,
+      "source": "DEDC668E-67D2-47BB-8504-B2A868BE9332.png",
+      "sha256": "c914cf61e91543e46ca95e5d754210dd6f918ff7d45b8bbfaacdcc18f84bace8",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜夜市比 V 閃光燈自拍（第 5 批改號，原 pb_002）",
+      "renumberedFrom": "pb_002"
+    },
+    {
+      "assetId": "pb_066",
+      "provisional": true,
+      "batch": 4,
+      "source": "6F476030-50F2-4CCD-B45A-BE2BD27E7AB4.png",
+      "sha256": "1e735841096ad2ba8623991626861ca795d200baa92853ef528e37fdf490ba81",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:42:19Z",
+      "note": "男｜西裝看手錶（全身照，裁到上半身；上海東方明珠塔裁掉）（第 5 批改號，原 pb_003）",
+      "crop": [
+        455,
+        60,
+        855,
+        460
+      ],
+      "renumberedFrom": "pb_003"
+    },
+    {
+      "assetId": "pb_067",
+      "provisional": true,
+      "batch": 5,
+      "source": "8D4BB528-8DBC-452D-954C-F26E20853C52.png",
+      "sha256": "b7e68ba1ae5adfc1df4ec5ee462eb91f160fa925c9660a58b906fed03a3c8153",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:09:55Z",
+      "note": "女｜夜裡車內自拍比 V（原圖低胸，裁到下巴以下、胸口以上）",
+      "crop": [
+        370,
+        100,
+        970,
+        700
+      ],
+      "lowNeckline": true
+    },
+    {
+      "assetId": "pb_068",
+      "provisional": true,
+      "batch": 5,
+      "source": "E25D0025-81C6-4A85-9274-786BE564102C.png",
+      "sha256": "f87e53519abbf2776ef938ad72ca9332f5ba87d1d2b30237758d77fa52989f18",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜路邊攤紅色塑膠椅上大笑、花臂刺青（裁到領口以上）",
+      "crop": [
+        280,
+        0,
+        860,
+        580
+      ]
+    },
+    {
+      "assetId": "pb_069",
+      "provisional": true,
+      "batch": 5,
+      "source": "21EB1638-7D3F-4EBE-AC50-EC688E91715B.png",
+      "sha256": "cc7fac003e46a79f3cd9cda191c648adca6059e0a830fe2863daa2352a11b9a6",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜頂樓欄杆、豹紋襯衫、城市夜景（遠處的紅色霓虹招牌裁掉）",
+      "crop": [
+        340,
+        40,
+        1040,
+        740
+      ]
+    },
+    {
+      "assetId": "pb_070",
+      "provisional": true,
+      "batch": 5,
+      "source": "1BD97922-4988-4254-9F08-CAA1EE899E5E.png",
+      "sha256": "de533682e09b8b2c355f3e35c75722a52f6fb8d38bfc623b3267444c9d7dcc57",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:09:40Z",
+      "note": "女｜飯店對鏡自拍、手機遮半臉（原圖低胸露肩，裁到胸口以上）",
+      "crop": [
+        330,
+        40,
+        850,
+        560
+      ],
+      "lowNeckline": true
+    },
+    {
+      "assetId": "pb_071",
+      "provisional": true,
+      "batch": 5,
+      "source": "A25BC9CE-B0B8-492A-BFCA-F3872C27986A.png",
+      "sha256": "f41b9f6460ce31424989e093bffff84da77a5a967a54c7b1b6f8810f57e26ba4",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:09:41Z",
+      "note": "女｜飯店樓梯旁倚著扶手、肩上玫瑰刺青（原圖低胸，裁到胸口以上）",
+      "crop": [
+        380,
+        40,
+        860,
+        520
+      ],
+      "lowNeckline": true
+    },
+    {
+      "assetId": "pb_072",
+      "provisional": true,
+      "batch": 5,
+      "source": "88F48CB3-5041-4228-BD21-F2568BE02E7B.png",
+      "sha256": "aab01307453d141fd16d63cfad4e033e015f315b165dc04f177a52c46de19517",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜藝廊對鏡自拍、長髮、手機遮半臉（裁到上半身）",
+      "crop": [
+        350,
+        0,
+        970,
+        620
+      ]
+    },
+    {
+      "assetId": "pb_073",
+      "provisional": true,
+      "batch": 5,
+      "source": "EAE4C98F-C1CF-43ED-A9A5-292BDB72A9F7.png",
+      "sha256": "f6858102bb638791622d669200cd05001b4de27608314a8ac52de54d3be987d4",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜漁港欄杆邊看遠方、手臂龍刺青（裁到上半身）",
+      "crop": [
+        350,
+        0,
+        870,
+        520
+      ]
+    },
+    {
+      "assetId": "pb_074",
+      "provisional": true,
+      "batch": 5,
+      "source": "A47DF455-E264-418F-BADE-C0176DE4FED6.png",
+      "sha256": "773b731d2d215fea20c683c94aa7132205e10047aea047d49544bfd13b9280e5",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:04:21Z",
+      "note": "男｜路邊攤大笑、整隻手臂刺青（裁到上半身）",
+      "crop": [
+        200,
+        0,
+        820,
+        620
+      ]
+    },
+    {
+      "assetId": "pb_075",
+      "provisional": true,
+      "batch": 5,
+      "source": "C5961FCE-D407-4A82-98D1-ED6C48FCF6B8.png",
+      "sha256": "99d2f5fcc21ffdeb19dfb54bad988801294f46c518e9be7efc6d3d7124cbba7d",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:04:15Z",
+      "note": "男｜咖啡廳窗邊閉眼聞咖啡（裁到上半身）",
+      "crop": [
+        330,
+        0,
+        950,
+        620
+      ]
+    },
+    {
+      "assetId": "pb_076",
+      "provisional": true,
+      "batch": 5,
+      "source": "2BEB946D-F775-446B-B241-FC6FC3A125B2.png",
+      "sha256": "dad9d9e79c8c098464b78e71b579c7d9c8378a4c02bf262b06574b0aceb59673",
+      "sourceSize": [
+        1536,
+        1024
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T06:02:49Z",
+      "note": "風景／場景｜芒草山頭日落、雲海（原圖 3:2，裁成正方形）",
+      "crop": [
+        256,
+        0,
+        1280,
+        1024
+      ]
+    },
+    {
+      "assetId": "pb_077",
+      "provisional": true,
+      "batch": 6,
+      "source": "748167BE-E63A-4572-8F18-53EA9EFCA578.png",
+      "sha256": "3c5da8aefb2e76762816e5aa470f525a947e440f1779565e30d91f9ffdee1cec",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "retouched": true,
+      "note": "女｜餐廳舉香檳、身旁購物袋（原圖低胸；美顏較重，Eric 決定收下；裁到胸口以上）",
+      "crop": [
+        420,
+        80,
+        900,
+        560
+      ],
+      "lowNeckline": true
+    },
+    {
+      "assetId": "pb_078",
+      "provisional": true,
+      "batch": 2,
+      "source": "C1256ED7-CC65-424C-8E2A-9CA04B8250F5.png",
+      "sha256": "d9edc1182c3bdc4ba4d99d8c3dd46c1b8b964a36aab626b5c1af721fc3f7b528",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "retouched": true,
+      "note": "女｜海邊岩岸坐著、短髮被風吹亂，泳裝（寫真感較重，Eric 決定收下；裁到鎖骨以上）",
+      "crop": [
+        492,
+        0,
+        892,
+        400
+      ],
+      "swimwear": true
+    },
+    {
+      "assetId": "pb_079",
+      "provisional": true,
+      "batch": 6,
+      "source": "F77A2408-9FEC-4654-8437-810B85928079.png",
+      "sha256": "c4f0f44bfbeeed4bd3708d0fa797b7fbdd460536614e05c57aedd572727a3a45",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜夜裡路邊蹲著比手勢、花臂刺青（原圖低胸，裁到胸口以上）",
+      "crop": [
+        340,
+        40,
+        820,
+        520
+      ],
+      "lowNeckline": true
+    },
+    {
+      "assetId": "pb_080",
+      "provisional": true,
+      "batch": 6,
+      "source": "BD7A05D2-E25A-4F6A-B1E7-E4D92E500831.png",
+      "sha256": "e227bbab252e83697da6ff97eccdad502c68cf475ced1519b7ac5a26f6bc6011",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜地下停車場白 T 撥頭髮（全身照，裁到上半身）",
+      "crop": [
+        440,
+        0,
+        820,
+        380
+      ]
+    },
+    {
+      "assetId": "pb_081",
+      "provisional": true,
+      "batch": 2,
+      "source": "BC9A57BC-5A7B-48B9-AA19-C051DE84411B.png",
+      "sha256": "1de923d4ba24e5c12630f986f43da1390146f305b9693f7491008181d15136d6",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:17:21Z",
+      "retouched": true,
+      "note": "女｜頂樓泳池夜景，泳裝（美顏較重，Eric 決定收下；裁到鎖骨以上）",
+      "crop": [
+        432,
+        70,
+        822,
+        460
+      ],
+      "swimwear": true
+    },
+    {
+      "assetId": "pb_082",
+      "provisional": true,
+      "batch": 6,
+      "source": "36B96575-4C9D-4E28-AD44-A33801231AA9.png",
+      "sha256": "85da0d5c8dc48fc078d8b2411e8bd50afc7d172b156b6e95dc5c91bd55cc7a98",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:23:12Z",
+      "note": "男｜夜裡跑車駕駛座看向窗外（裁到上半身）",
+      "crop": [
+        150,
+        130,
+        750,
+        730
+      ]
+    },
+    {
+      "assetId": "pb_083",
+      "provisional": true,
+      "batch": 6,
+      "source": "05D8BE01-F4C0-407A-950A-221D3008C967.png",
+      "sha256": "ca2db046abb84d829bddfae5b85f31af52a3b48a00a3d98978ae67cac939c518",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜靠著白色超跑雙手抱胸、手臂刺青（全身照，裁到上半身；車子大多裁掉）",
+      "crop": [
+        420,
+        0,
+        880,
+        460
+      ]
+    },
+    {
+      "assetId": "pb_084",
+      "provisional": true,
+      "batch": 6,
+      "source": "DBC13BB9-61C4-4C4B-9410-CDE5D5E79D6F.png",
+      "sha256": "0060c2b9fbc22493ab73102fc57cc3e03057b489b0f2856444c3703606e8b098",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜庭院樹下看書、圓框眼鏡（裁到上半身；書本裁掉）",
+      "crop": [
+        340,
+        60,
+        900,
+        620
+      ]
+    },
+    {
+      "assetId": "pb_085",
+      "provisional": true,
+      "batch": 6,
+      "source": "18ABD989-2FE8-4203-B47D-F4B14C2E7DC2.png",
+      "sha256": "8e3b76b154304bab4b87f005789a82a9955937f0c672c602cf93706262a9ed0c",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "男｜遊艇甲板夕陽、灰白頭髮（裁到上半身）",
+      "crop": [
+        200,
+        0,
+        780,
+        580
+      ]
+    },
+    {
+      "assetId": "pb_086",
+      "provisional": true,
+      "batch": 7,
+      "source": "03990BFB-CD7F-4ED7-8049-41544E39FC2C.png",
+      "sha256": "50fbdfc400b9b10725c9f0c37b93f76cb7be0741050708930b2aa08ed929b250",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜夜市拿兩串烤肉眨眼大叫（裁到上半身；背景兩側的路人臉在框外）",
+      "crop": [
+        370,
+        140,
+        910,
+        680
+      ]
+    },
+    {
+      "assetId": "pb_087",
+      "provisional": true,
+      "batch": 7,
+      "source": "869D024F-8E47-4022-B91A-B1D130FE4A45.png",
+      "sha256": "285bc143a77e6f508ff7d57685c5bae0409f417ed9bd79580b70e1d8bcf4c544",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜傳統市場抱著青菜聳肩（裁到上半身）",
+      "crop": [
+        410,
+        70,
+        970,
+        630
+      ]
+    },
+    {
+      "assetId": "pb_088",
+      "provisional": true,
+      "batch": 7,
+      "source": "A4EA4A2A-96FC-4F2D-BF83-18800E7091DE.png",
+      "sha256": "f77363637a48a16790d0e57c6912c886307717b1521ccaeaf7cee33fe61d5f36",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜辦公室靠在椅背上舉雙手（裁到上半身；筆電、手機、筆記本裁掉）",
+      "crop": [
+        250,
+        0,
+        830,
+        580
+      ]
+    },
+    {
+      "assetId": "pb_089",
+      "provisional": true,
+      "batch": 7,
+      "source": "6EEF0D8E-2FCF-44EF-A93B-C3A25CABD32F.png",
+      "sha256": "25a7f1bbaff5945ae46ad021ae0e302893ccf3d805d111afabf798afec9b6dfc",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜捷運拉著吊環閉眼鼓臉（裁到上半身；背景乘客大多裁掉）",
+      "crop": [
+        350,
+        50,
+        930,
+        630
+      ]
+    },
+    {
+      "assetId": "pb_090",
+      "provisional": true,
+      "batch": 7,
+      "source": "1C811ACC-9FEB-42EA-BEE9-81408D377E78.png",
+      "sha256": "266e95f0d31d62e18fde57c123f1cc2454a6e332c12b00716ba8dad9fbea9a14",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜泰國嘟嘟車旁比手槍、做鬼臉（全身照，裁到領口以上）",
+      "crop": [
+        290,
+        0,
+        730,
+        440
+      ]
+    },
+    {
+      "assetId": "pb_091",
+      "provisional": true,
+      "batch": 7,
+      "source": "7DFE96CC-E633-46CA-9E20-3A08E9FC0C28.png",
+      "sha256": "00cf14cf63c1c08f5fdfb2bc10debed8853032dfb85245220aa2154093b6a34f",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:50:10Z",
+      "note": "女｜音樂祭比搖滾手勢大笑（裁到上半身；啤酒杯與上衣圖案裁掉）",
+      "crop": [
+        360,
+        60,
+        960,
+        660
+      ]
+    },
+    {
+      "assetId": "pb_092",
+      "provisional": true,
+      "batch": 7,
+      "source": "DB5FB46B-0C7E-428A-97DD-A1E3D2EE9BD4.png",
+      "sha256": "39de761513782799e7ebeccea5b8a1ef6b05db3415895b32b6f1fade5c366e99",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "寵物｜米克斯歪頭"
+    },
+    {
+      "assetId": "pb_093",
+      "provisional": true,
+      "batch": 7,
+      "source": "04628998-0035-4F6D-B9FB-FBB75826EF46.png",
+      "sha256": "e3651777b4be7a2555961ba11dd60b24250e2876a3c56f56321145b06ee4f3a1",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "寵物｜黑貓正面（耳朵貼近上緣，縮小置中）",
+      "inset": 0.85
+    },
+    {
+      "assetId": "pb_094",
+      "provisional": true,
+      "batch": 7,
+      "source": "5A523C32-11CF-4FEA-9534-077236B5CEA7.png",
+      "sha256": "ce71f43047ad8f72fec0f8275b46d72baead58526128fe281bfa60a678103b59",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "寵物｜豹紋守宮微笑"
+    },
+    {
+      "assetId": "pb_095",
+      "provisional": true,
+      "batch": 7,
+      "source": "6E6F81DA-F835-4392-8D33-85692C09A226.png",
+      "sha256": "8d7993caf2f496ab1cafc0400adec581c8c95f451c7efbd491c739ad7145373e",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "寵物｜柴犬吐舌笑"
+    },
+    {
+      "assetId": "pb_096",
+      "provisional": true,
+      "batch": 7,
+      "source": "D3E2A271-A84B-44BA-9E3D-8CDE219049BC.png",
+      "sha256": "38332ef0d24ae1a47407a2f9c88e2c70270ea6cdb64e91599b50d8e474337b25",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:37:33Z",
+      "note": "寵物｜橘貓吐舌頭"
+    },
+    {
+      "assetId": "pb_097",
+      "provisional": true,
+      "batch": 7,
+      "source": "C8661D6C-E1F0-4416-A892-95DD0ED8C169.png",
+      "sha256": "026f407bc3e0479a4a77383c61d5bde54b60b38cb85f6b13273ba86c6a66baa4",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "寵物｜玄鳳鸚鵡歪頭（冠羽貼近右上角，縮小下移）",
+      "inset": {
+        "scale": 0.86,
+        "shiftY": 0.06
+      }
+    },
+    {
+      "assetId": "pb_098",
+      "provisional": true,
+      "batch": 8,
+      "source": "DD2BB383-3CB6-4218-9C1D-5060E9E34227.png",
+      "sha256": "a3a2cfa791b29c349ccecf72d66ca85956d96f566dd7d15f600546af4b059698",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "長輩圖｜紫髮潮阿嬤在夜市比讚「我不是老派，我只是有自己的風格！」（縮小上移，字不被圓形切到）",
+      "inset": {
+        "scale": 0.82,
+        "shiftY": -0.05
+      }
+    },
+    {
+      "assetId": "pb_099",
+      "provisional": true,
+      "batch": 8,
+      "source": "0C175273-D1B5-4A7F-826F-A11A03458521.png",
+      "sha256": "50210de18affb4eaf81e5d4ca8a0f82d3734f2d075f599853a49e4675cbdef81",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:01:14Z",
+      "note": "長輩圖｜阿嬤戴頭巾拿麥克風唱搖滾「人生下半場，照樣搖滾！」（縮小下移）",
+      "inset": {
+        "scale": 0.84,
+        "shiftY": 0.04
+      }
+    },
+    {
+      "assetId": "pb_100",
+      "provisional": true,
+      "batch": 8,
+      "source": "8FD13EEC-95AF-425F-9145-AA8D6088C541.png",
+      "sha256": "e56f86b64160eeacfba02f16c2c20c6224ac63f499e4687aa78c51fd2690a2e3",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T09:01:03Z",
+      "note": "長輩圖｜阿嬤戴墨鏡比搖滾手勢「年紀大，不代表沒脾氣！」（縮小下移）",
+      "inset": {
+        "scale": 0.84,
+        "shiftY": 0.05
+      }
+    }
+  ],
+  "removed": [
+    {
+      "formerAssetId": "pb_035",
+      "provisional": true,
+      "batch": 2,
+      "source": "68F00F58-5735-4CB9-936C-2D12A264B37A.png",
+      "sha256": "941279dc77319c2fad50bcc5ad66f7b0b5550e26e71c3311c7f87b7f2623e39e",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "swimwear": true,
+      "note": "女｜泳池邊回眸，泳裝（裁到肩膀）",
+      "crop": [
+        520,
+        20,
+        1000,
+        500
+      ],
+      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟收下的 AAC804D7 同樣是泳池邊的泳裝照；兩張都留，泳池背景會到 5 張",
+      "removedOn": "2026-11-27"
+    },
+    {
+      "formerAssetId": "pb_077",
+      "provisional": true,
+      "batch": 6,
+      "source": "7CA425C2-DCFE-4667-B89F-959D649A2A87.png",
+      "sha256": "81d63cac5ad982433ea9d64ae44733dfdac16dc0d48b250b3b859ea234e9c7d8",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜夜裡跑車紅色座椅上撥頭髮（原圖低胸、短裙翹腳，裁到胸口以上）",
+      "crop": [
+        190,
+        90,
+        650,
+        550
+      ],
+      "lowNeckline": true,
+      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟 pb_067 都是夜裡車內自拍、低胸；妝感也偏精修",
+      "removedOn": "2026-11-27"
+    },
+    {
+      "formerAssetId": "pb_078",
+      "provisional": true,
+      "batch": 6,
+      "source": "404BF7DC-8116-47C4-A3BF-7D5491719CAA.png",
+      "sha256": "e6aa19c708b97522dad16434bd330f9d42eaa9b96b0be85449b1f09775cce6bb",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
+      "note": "女｜飯店房間對鏡自拍（原圖深 V、高衩，裁到胸口以上）",
+      "crop": [
+        460,
+        0,
+        820,
+        360
+      ],
+      "lowNeckline": true,
+      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟 pb_070 幾乎一樣：都是飯店對鏡自拍、手機遮臉、低胸",
+      "removedOn": "2026-11-27"
+    },
+    {
+      "formerAssetId": "pb_081",
+      "provisional": true,
+      "batch": 6,
+      "source": "047A876D-468D-430B-93C0-B8A21C8FA2F3.png",
+      "sha256": "93488489cd5e4570bf5ca4435bbb59b2e5ddbaf66c84773d2487e489afd9cda9",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T08:18:09Z",
+      "note": "女｜度假村無邊際泳池夕陽回眸、肩上蝴蝶刺青（原圖露背，裁到肩膀）",
+      "crop": [
+        300,
+        40,
+        780,
+        520
+      ],
+      "backless": true,
+      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：泳池背景、回眸姿勢都已經太多；夕陽網美感也偏精修",
+      "removedOn": "2026-11-27"
+    }
+  ]
+}
