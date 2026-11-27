@@ -615,7 +615,7 @@ C 組帳號主人的設定性別是女 15、男 15，所以名冊的男女仍各
 | `status` | TEXT | `reserved`／`ready`／`exhausted` |
 | `attempts` | SMALLINT | 0–3，認領就 +1（同現行） |
 | `body` | TEXT NULL | `ready` 必有，1–300 字（縱深防禦；產品守門見 6.2） |
-| `image_id` | TEXT NULL | 沿用場景圖 allowlist；第一期配圖機率 0.1 |
+| `image_id` | TEXT NULL | 用動態配圖圖庫，依領域挑（`docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）；第一期配圖機率 0.1 |
 | `generation_token`、`reserved_at`、`model`、`created_at`、`updated_at` | — | 同現行 |
 
 PK `(author_id, post_date, slot)`，索引 `(post_date DESC, author_id)`、`(topic_tag, post_date DESC)`。
@@ -1154,7 +1154,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | 流量 | 1.4 GB／月 | 13.5 GB／月 | 135 GB／月 | 250 GB，與既有流量共用 |
 
 - 3 萬人規模時流量約佔 Pro 共用額度的一半；超量單價約每 GB $0.09（未在 Supabase 官方頁確認）。
-- 路人貼文的配圖用 bundled 場景圖，不產生生圖費與 Storage 流量。若改成生成配圖，要另外估。
+- 路人貼文的配圖用動態配圖圖庫（放 Storage，見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`），不產生生圖費；挑不到就純文字，不走 Fal.ai。流量在 Supabase 的額度內。
 
 ### 11A.7 敏感度：哪些因素會讓成本變高或變低
 
