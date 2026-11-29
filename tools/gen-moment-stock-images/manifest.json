@@ -112,6 +112,68 @@
       "review": "審核清單 8 項通過"
     },
     {
+      "assetId": "stock_004",
+      "group": 4,
+      "batch": 2,
+      "source": "095cbb26-image.png",
+      "sha256": "a851a17db5d5e4dbdf9a2ffe98fda5ca14779e333d04be217d2f9690f06d6455",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 4 組），2026-11-29 第 2 批上傳",
+        "originalName": "A829DAFB…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "鹽酥雞紙袋放在機車腳踏板上",
+      "tags": [
+        "food",
+        "night"
+      ],
+      "domains": [
+        "D12",
+        "D22"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；背景店面是光斑、腳踏板上的壓印讀不出來，保留"
+    },
+    {
+      "assetId": "stock_005",
+      "group": 5,
+      "batch": 2,
+      "source": "a966741e-image.png",
+      "sha256": "004157476fa08778dd0e9a7464ee427253a760cceb3d117afe9832f8ec3997d8",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 5 組），2026-11-29 第 2 批上傳",
+        "originalName": "DBBB57F9…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "熱炒店滿桌的菜和幾罐啤酒",
+      "tags": [
+        "food",
+        "night"
+      ],
+      "domains": [
+        "D12",
+        "D03"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；綠色啤酒罐上只有白色弧線和糊掉的細字，不像任何品牌，保留"
+    },
+    {
       "assetId": "stock_022",
       "group": 1,
       "batch": 1,
@@ -143,6 +205,47 @@
       "season": "冬",
       "blur": [],
       "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_026",
+      "group": 5,
+      "batch": 2,
+      "source": "2b4e86fe-image.png",
+      "sha256": "6a8edd453c04b39e059722d0e86e3e68015db5dfecc11f3718516909cb8e7b91",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 5 組），2026-11-29 第 2 批上傳",
+        "originalName": "69410D99…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "烤箱裡塌掉的戚風蛋糕",
+      "tags": [
+        "cooking",
+        "dessert"
+      ],
+      "domains": [
+        "D22"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [
+        [
+          1120,
+          700,
+          1254,
+          1254,
+          9
+        ]
+      ],
+      "review": "審核清單 8 項通過；烤箱控制面板上的「溫度」「230」「時間」看得懂，整排面板（含旋鈕）輕度模糊，像畫面邊緣失焦"
     },
     {
       "assetId": "stock_027",
@@ -212,6 +315,72 @@
       "review": "審核清單 8 項通過"
     },
     {
+      "assetId": "stock_031",
+      "group": 6,
+      "batch": 2,
+      "source": "62bb0740-image.png",
+      "sha256": "7ef0f0ef3d9df440178d299c96ecda381b28b68ed7f7fb513d541e7ba138c5a6",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 6 組），2026-11-29 第 2 批上傳",
+        "originalName": "9404C075…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-27T18:47:44Z"
+      },
+      "status": "ready",
+      "description": "離職打包的紙箱：馬克杯、盆栽和桌燈",
+      "tags": [
+        "work"
+      ],
+      "domains": [
+        "D04",
+        "D23"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_039",
+      "group": 4,
+      "batch": 2,
+      "source": "d4e959c3-image.png",
+      "sha256": "189a803d5e6b5f4984c12479f08e1d8dfd2c732f2fc70cee7669f1c474259c87",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 4 組），2026-11-29 第 2 批上傳",
+        "originalName": "34D75EB9…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "玄關疊了好幾個網購紙箱",
+      "tags": [
+        "calm"
+      ],
+      "domains": [
+        "D24",
+        "D14"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
       "assetId": "stock_044",
       "group": 2,
       "batch": 1,
@@ -235,6 +404,73 @@
       ],
       "dayPart": "晚上",
       "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_047",
+      "group": 4,
+      "batch": 2,
+      "source": "d2ba6bde-image.png",
+      "sha256": "a713b44772533420a566bfd43d2a06e1ba5dd83b4c7f96df0ca6b2a075c39d49",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 4 組），2026-11-29 第 2 批上傳",
+        "originalName": "FAE97B7C…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-27T18:40:47Z"
+      },
+      "status": "ready",
+      "description": "電影院空位子上的一桶爆米花",
+      "tags": [
+        "night"
+      ],
+      "domains": [
+        "D09",
+        "D01"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；銀幕畫面是糊的，看不出內容，保留"
+    },
+    {
+      "assetId": "stock_051",
+      "group": 5,
+      "batch": 2,
+      "source": "229f1910-image.png",
+      "sha256": "85f573ba3c250ec4029ca6043a1df25374aaf7223d22b3e97b6e14f6c04e9d96",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 5 組），2026-11-29 第 2 批上傳",
+        "originalName": "EF6D38A3…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-27T18:45:29Z"
+      },
+      "status": "ready",
+      "description": "茶几上拼到一半的拼圖",
+      "tags": [
+        "calm",
+        "art"
+      ],
+      "domains": [
+        "D22",
+        "D23"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
         "early_evening",
         "evening",
         "late_night"
@@ -317,6 +553,44 @@
       "review": "審核清單 8 項通過；月台門的廣告看板上有兩個卡通人物和紅色標誌，整塊看板輕度模糊成景深；看板文字與指標文字本來就是糊的"
     },
     {
+      "assetId": "stock_055",
+      "group": 5,
+      "batch": 2,
+      "source": "63ffd3f4-image.png",
+      "sha256": "1182f81333c296d57d7f3cc542e4b8c71ec078e728c839ef2f63cff462f8ac75",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 5 組），2026-11-29 第 2 批上傳",
+        "originalName": "993BE0DE…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "捷運站出口外停滿的機車",
+      "tags": [
+        "commute",
+        "city"
+      ],
+      "domains": [
+        "D13"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "blur": [
+        [
+          705,
+          278,
+          1150,
+          415,
+          10
+        ]
+      ],
+      "review": "審核清單 8 項通過；捷運站出口招牌上的「捷運站 MRT Station」與出口號碼看得懂，整條招牌輕度模糊，像背景失焦；機車從正面拍，沒有車牌"
+    },
+    {
       "assetId": "stock_056",
       "group": 2,
       "batch": 1,
@@ -381,6 +655,195 @@
       "review": "審核清單 8 項通過"
     },
     {
+      "assetId": "stock_065",
+      "group": 5,
+      "batch": 2,
+      "source": "9afe855d-image.png",
+      "sha256": "0b95ca9f7d914d977a247157811ccb690e7e5c5bdba2a35e1058320ddb0c8a6e",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 5 組），2026-11-29 第 2 批上傳",
+        "originalName": "B71BBC1E…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "夏天藍天裡一朵超大的雲",
+      "tags": [
+        "sky"
+      ],
+      "domains": [
+        "D21",
+        "D23"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "夏",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_068",
+      "group": 4,
+      "batch": 2,
+      "source": "d72f5a37-image.png",
+      "sha256": "4a4d50c7f722759081f6d24d33515bf3c44eb0974888d9ca834769f7bf8480c2",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 4 組），2026-11-29 第 2 批上傳",
+        "originalName": "84A0F49F…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "步道上滿地的油桐花",
+      "tags": [
+        "nature",
+        "walk"
+      ],
+      "domains": [
+        "D21",
+        "D17"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "春",
+      "blur": [],
+      "soften": 0.9,
+      "review": "審核清單 8 項通過；滿地細碎的花和碎石，品質 75 仍有 362 KB；縮圖後輕微柔化（半徑 0.9）再壓，手機尺寸看不出差別"
+    },
+    {
+      "assetId": "stock_071",
+      "group": 3,
+      "batch": 2,
+      "source": "418ab2e2-image.png",
+      "sha256": "a418fdf9932023e3207312b0fbf26f09acc5f2b8d44b02ad0d13e898ee8e05ff",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 3 組），2026-11-29 第 2 批上傳",
+        "originalName": "B465589D…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "剛搬家的空房間和一堆紙箱",
+      "tags": [
+        "calm"
+      ],
+      "domains": [
+        "D14"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；冷氣面板上有一小塊糊掉的標誌，讀不出來，保留"
+    },
+    {
+      "assetId": "stock_072",
+      "group": 4,
+      "batch": 2,
+      "source": "f483d2ca-image.png",
+      "sha256": "19c96020be8f31bf8f60e10f1e58a1f51121ead52c5d8cfa83500b4efb7d820a",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 4 組），2026-11-29 第 2 批上傳",
+        "originalName": "48FC3B23…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "陽台晾著的衣服",
+      "tags": [
+        "calm"
+      ],
+      "domains": [
+        "D14"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_076",
+      "group": 6,
+      "batch": 2,
+      "source": "6e5ad3fd-image.png",
+      "sha256": "be8da32c5c50b5dd1f56973e3e8c4435ce8cbfd9e94e16f61c6fded387505c1c",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 6 組），2026-11-29 第 2 批上傳",
+        "originalName": "901AC546…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-27T18:47:43Z"
+      },
+      "status": "ready",
+      "description": "沙發上的抱枕和薄毯",
+      "tags": [
+        "calm"
+      ],
+      "domains": [
+        "D14",
+        "D23",
+        "D09"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_078",
+      "group": 4,
+      "batch": 2,
+      "source": "43d08845-image.png",
+      "sha256": "88f3a4c93a306ec0d101e0ab023db3e2917bf35bed1acadc7e0fb366a0d63934",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 4 組），2026-11-29 第 2 批上傳",
+        "originalName": "52480352…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "趴在玄關等出門的狗",
+      "tags": [
+        "pet"
+      ],
+      "domains": [
+        "D16"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
       "assetId": "stock_082",
       "group": 1,
       "batch": 1,
@@ -405,6 +868,38 @@
         "morning",
         "noon",
         "afternoon"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_083",
+      "group": 5,
+      "batch": 2,
+      "source": "4d6a3485-image.png",
+      "sha256": "239ea19e2ca58fb14cc06dbb6e02a32bf4355a8ac52d04601ccd65455478fa0b",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 5 組），2026-11-29 第 2 批上傳",
+        "originalName": "CE2DCB78…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-27T18:45:29Z"
+      },
+      "status": "ready",
+      "description": "飯店床上攤開的行李箱",
+      "tags": [
+        "travel"
+      ],
+      "domains": [
+        "D17"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
       ],
       "season": "全年",
       "blur": [],
@@ -523,6 +1018,38 @@
       "domains": [
         "D01",
         "D23"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_099",
+      "group": 3,
+      "batch": 2,
+      "source": "6d19ddd2-image.png",
+      "sha256": "58ceda36758f8ffcb9c0aba028cfeeb847bffd62da0a6815d2f44fccadb52c8e",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 3 組），2026-11-29 第 2 批上傳",
+        "originalName": "1A96F377…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "從頂樓看出去的城市夜景",
+      "tags": [
+        "night",
+        "city",
+        "sky"
+      ],
+      "domains": [
+        "D23",
+        "D01"
       ],
       "dayPart": "晚上",
       "dayParts": [

@@ -14,6 +14,7 @@
 - blur：要模糊的框 [x0, y0, x1, y1]（原圖座標），用在不該入鏡的人像、字或標誌。
   第 5 個數字可指定模糊半徑；不寫就依框的大小自動決定。整塊看板這種大框要指定，
   不然會糊成一片色塊。
+- soften：縮圖後再套的輕微高斯模糊半徑，只給細節太多、品質 75 仍超過 200 KB 的圖用。
 - status：ready 才轉；pending_redraw 表示等重畫，這次跳過。
 - 其他欄位（描述、標籤、領域、時段、季節、審核、來源）給圖庫目錄與授權紀錄用，轉檔不讀。
 
@@ -126,6 +127,8 @@ def main() -> int:
             continue
         image = blur_boxes(image, entry.get("blur", []))
         image = image.resize(size, Image.Resampling.LANCZOS)
+        if entry.get("soften"):
+            image = image.filter(ImageFilter.GaussianBlur(float(entry["soften"])))
         try:
             data, used = encode_webp(image, output)
         except ValueError as error:
