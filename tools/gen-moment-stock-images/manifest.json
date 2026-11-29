@@ -615,15 +615,15 @@
     {
       "assetId": "stock_019",
       "group": 15,
-      "batch": 6,
-      "source": "6029cd77-image.png",
-      "sha256": "2a05269910213e69ebf4d353c00f17f88d47177628fd7aa1088a019da4def984",
+      "batch": 8,
+      "source": "cc2c13bb-image.png",
+      "sha256": "d6e9e579dfa15c5b1705f20cda0154eb0290a27a06d04c26fa87737c0e510857",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
-        "originalName": "C53D1131…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "00E8E579…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "咖啡廳角落闔上的筆電和一杯美式",
       "tags": [
         "coffee",
@@ -646,7 +646,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：筆電上蓋正中間是真實品牌的標誌，窗外黑板寫著看得懂的「手沖咖啡 甜點 外帶 85 折」；標誌在主體正中央，場景改寫成上蓋全素面的筆電靠著素白牆面，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 2 段第 2 張）：筆電上蓋全素面，靠著素白牆面，插座是台灣規格"
     },
     {
       "assetId": "stock_020",
@@ -1079,15 +1079,15 @@
     {
       "assetId": "stock_032",
       "group": 13,
-      "batch": 5,
-      "source": "701edaec-image.png",
-      "sha256": "81295e6af3d41905b06e57cf637e739b06406f9d63d93641fb91b9559d0f7b09",
+      "batch": 8,
+      "source": "2a27ceab-image.png",
+      "sha256": "aea17a920e443168f3aac1a7e434108a1e9fea59a1e4deae1b4cbb9284304f32",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 13 組），2026-11-29 第 5 批上傳",
-        "originalName": "E906EE82…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "01B21BEA…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "闔上的筆電、耳機和一杯水",
       "tags": [
         "desk",
@@ -1108,20 +1108,20 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：筆電上蓋正中間是真實品牌的標誌；標誌在主體正中央，模糊會像打碼，場景改寫成上蓋全素面的筆電，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 1 段第 4 張）：筆電上蓋全素面；耳機看不到標誌"
     },
     {
       "assetId": "stock_033",
       "group": 11,
-      "batch": 4,
-      "source": "35b6cf34-image.png",
-      "sha256": "e30214223600e3fb773feb986cd2d42b72e761d2f45f1db0cc146df90ec1a387",
+      "batch": 8,
+      "source": "c80d95b6-image.png",
+      "sha256": "4c518652e7491509c7c97a11e684fc92865e926532bd435dc82480ee03c5e9e2",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 11 組），2026-11-29 第 4 批上傳",
-        "originalName": "A878D42E…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "7E8274FA…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "圖書館長桌上的筆記和螢光筆",
       "tags": [
         "desk",
@@ -1141,7 +1141,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：筆記本兩頁寫滿看起來像中文、其實看不懂的假字，放大看很明顯是生成的；筆記本是主體，場景改寫成從桌子對面低角度拍、頁面糊成色塊，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 1 段第 3 張）：頁面糊成粉彩色塊，前面的螢光筆清楚；後面的書架是糊的"
     },
     {
       "assetId": "stock_034",
@@ -1175,15 +1175,15 @@
     {
       "assetId": "stock_035",
       "group": 16,
-      "batch": 6,
-      "source": "c3183657-image.png",
-      "sha256": "b6a3d8ae57caadd458254ae8477fd571a22f1fbdbe89fe214c640d99a04557af",
+      "batch": 8,
+      "source": "5c511bdf-image.png",
+      "sha256": "b02549ca65464ededb49487959693ed6862ed276b63e7bbeb72d9876beb50eec",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
-        "originalName": "6D7DD058…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "6B4F13D1…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "宿舍書桌上的檯燈和一疊講義",
       "tags": [
         "desk",
@@ -1201,7 +1201,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2、4 項：講義寫滿看起來像中文、其實讀不懂的假字，便利貼也是；牆上的插座是大陸規格，不是台灣的；講義是主體，場景改寫成講義翻到背面、靠著素面木架，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 2 段第 3 張）：講義最上面是空白的，靠著素面木架，看不到插座"
     },
     {
       "assetId": "stock_036",
@@ -1277,15 +1277,15 @@
     {
       "assetId": "stock_038",
       "group": 7,
-      "batch": 3,
-      "source": "a3e22818-image.png",
-      "sha256": "263ef1f726f5f3702c578cdbef62c2805299c1d236c5206109a05a9477fe9b19",
+      "batch": 8,
+      "source": "489a3f35-image.png",
+      "sha256": "dfbbc32c2492bc8a8b339afc0758299700f190519a59199100e5c5d5b2f7663a",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 7 組），2026-11-29 第 3 批上傳",
-        "originalName": "6EC8F339…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "338487BB…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "計算機和一疊皺皺的發票",
       "tags": [
         "desk",
@@ -1306,7 +1306,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：發票正面印著看得懂的「電子發票證明聯」「113年07-08月」「交易明細」和金額，年份也會讓照片過時；場景改寫成發票翻到背面，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 1 段第 1 張）：發票翻到背面，只看得到白紙；計算機按鍵上的「3」「+」「=」是按鍵符號，保留"
     },
     {
       "assetId": "stock_039",
@@ -1451,15 +1451,15 @@
     {
       "assetId": "stock_043",
       "group": 10,
-      "batch": 4,
-      "source": "cb5b13b3-image.png",
-      "sha256": "6a8b32af985778ef52852017aa2249ee0c1f8baa9917225d86120df5e7a8d4cd",
+      "batch": 8,
+      "source": "5cb5e6b8-image.png",
+      "sha256": "7f67fcb21b4470fef783642c1c39af116d6061f6d1dc01c6ab5a579de3473191",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 10 組），2026-11-29 第 4 批上傳",
-        "originalName": "700A850E…",
-        "c2pa": "已移除"
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "9B0AC582…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-29T15:16:33Z"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "沙發上的遊戲手把和一包洋芋片",
       "tags": [
         "calm"
@@ -1475,7 +1475,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：手把的造型、按鍵符號和中間的標誌一看就是真實的遊戲機手把；手把是主體，模糊會像後製，場景改寫成素面黑色手把配空白圓鈕，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 2 段第 1 張）：素面黑色手把配空白圓鈕，洋芋片袋是素面銀色"
     },
     {
       "assetId": "stock_044",
@@ -1544,15 +1544,15 @@
     {
       "assetId": "stock_046",
       "group": 8,
-      "batch": 3,
-      "source": "a92abd06-image.png",
-      "sha256": "fec212e707b25171407dc1b04100e3f096cce5a229033f30aea3934d12c4aad6",
+      "batch": 8,
+      "source": "88bdaa41-image.png",
+      "sha256": "129b8880e2abf8eb41cbe2dd51b1abbd8f758e6a3bc0b942da3b0a2d139d9909",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 8 組），2026-11-29 第 3 批上傳",
-        "originalName": "2561C767…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "9FE7C24E…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "平板架在棉被上追劇",
       "tags": [
         "calm",
@@ -1570,7 +1570,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：平板螢幕亮著，看得到影片畫面和播放列；場景改寫成從背後拍、只看得到螢幕光，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 1 段第 2 張）：平板從背後拍，只看得到素面保護殼和螢幕光"
     },
     {
       "assetId": "stock_047",
@@ -1640,15 +1640,15 @@
     {
       "assetId": "stock_049",
       "group": 15,
-      "batch": 6,
-      "source": "263c06ba-image.png",
-      "sha256": "2b4b9a2808d136bf555a42dbc1562c5c240f043c64f9294702c3a28c821c580e",
+      "batch": 8,
+      "source": "4f8d22b4-image.png",
+      "sha256": "ef1f5ce74387846eaf4bdc7b34dad5a8c2efdec5ea16748a072171118841992a",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
-        "originalName": "C2C1F29B…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "AADF5267…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "棒球場外野的空看台",
       "tags": [
         "outdoor"
@@ -1664,7 +1664,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：大螢幕上是真實職棒球隊的隊名與隊徽，外野牆滿是真實連鎖店、購物網站與廠商的廣告，球場本身也認得出來；整片都是，模糊不完，場景改寫成近拍一排空座位、球場和外野牆糊成色塊，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 1 段第 6 張）：近拍一排空座位，球場和素面的外野牆糊成綠色色塊"
     },
     {
       "assetId": "stock_050",
@@ -3165,15 +3165,15 @@
     {
       "assetId": "stock_092",
       "group": 12,
-      "batch": 5,
-      "source": "88c65897-image.png",
-      "sha256": "92a770eb3585192b5d9d13331ce95d5da7bb7c45635c4162d61b97d3485da03c",
+      "batch": 8,
+      "source": "d21bc79b-image.png",
+      "sha256": "de6d68285fb3a695c4057a5097767d106f0166c61bb40012ce2e024523e36824",
       "provenance": {
-        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 12 組），2026-11-29 第 5 批上傳",
-        "originalName": "13703B86…",
+        "from": "Bruce 用 ChatGPT 重畫（重畫指令合併版），2026-11-29 第 8 批上傳",
+        "originalName": "2905972E…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "description": "便利商店門口排成一排的雨傘",
       "tags": [
         "rain",
@@ -3194,7 +3194,7 @@
       ],
       "season": "全年",
       "blur": [],
-      "review": "未通過第 2 項：玻璃上一整排綠色弧線貼紙、門上的咖啡海報，加上店裡清楚的貨架，一看就像真實的連鎖便利商店；指令原本要店裡糊成光，畫出來卻是清楚的；貼紙在玻璃上、跟雨傘同一個距離，模糊會像後製，場景改寫成近拍、店裡糊成白光，等重畫"
+      "review": "審核清單 8 項通過；重畫版（第 1 段第 5 張）：近拍雨傘，店裡隔著雨滴糊成光和色塊，看不到招牌或貼紙"
     },
     {
       "assetId": "stock_093",
@@ -3449,6 +3449,89 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過"
+    }
+  ],
+  "replaced": [
+    {
+      "assetId": "stock_019",
+      "batch": 6,
+      "source": "6029cd77-image.png",
+      "sha256": "2a05269910213e69ebf4d353c00f17f88d47177628fd7aa1088a019da4def984",
+      "originalName": "C53D1131…",
+      "reason": "未通過第 2 項：筆電上蓋正中間是真實品牌的標誌，窗外黑板寫著看得懂的「手沖咖啡 甜點 外帶 85 折」；標誌在主體正中央，場景改寫成上蓋全素面的筆電靠著素白牆面，等重畫",
+      "replacedBy": "第 8 批 cc2c13bb-image.png"
+    },
+    {
+      "assetId": "stock_032",
+      "batch": 5,
+      "source": "701edaec-image.png",
+      "sha256": "81295e6af3d41905b06e57cf637e739b06406f9d63d93641fb91b9559d0f7b09",
+      "originalName": "E906EE82…",
+      "reason": "未通過第 2 項：筆電上蓋正中間是真實品牌的標誌；標誌在主體正中央，模糊會像打碼，場景改寫成上蓋全素面的筆電，等重畫",
+      "replacedBy": "第 8 批 2a27ceab-image.png"
+    },
+    {
+      "assetId": "stock_033",
+      "batch": 4,
+      "source": "35b6cf34-image.png",
+      "sha256": "e30214223600e3fb773feb986cd2d42b72e761d2f45f1db0cc146df90ec1a387",
+      "originalName": "A878D42E…",
+      "reason": "未通過第 2 項：筆記本兩頁寫滿看起來像中文、其實看不懂的假字，放大看很明顯是生成的；筆記本是主體，場景改寫成從桌子對面低角度拍、頁面糊成色塊，等重畫",
+      "replacedBy": "第 8 批 c80d95b6-image.png"
+    },
+    {
+      "assetId": "stock_035",
+      "batch": 6,
+      "source": "c3183657-image.png",
+      "sha256": "b6a3d8ae57caadd458254ae8477fd571a22f1fbdbe89fe214c640d99a04557af",
+      "originalName": "6D7DD058…",
+      "reason": "未通過第 2、4 項：講義寫滿看起來像中文、其實讀不懂的假字，便利貼也是；牆上的插座是大陸規格，不是台灣的；講義是主體，場景改寫成講義翻到背面、靠著素面木架，等重畫",
+      "replacedBy": "第 8 批 5c511bdf-image.png"
+    },
+    {
+      "assetId": "stock_038",
+      "batch": 3,
+      "source": "a3e22818-image.png",
+      "sha256": "263ef1f726f5f3702c578cdbef62c2805299c1d236c5206109a05a9477fe9b19",
+      "originalName": "6EC8F339…",
+      "reason": "未通過第 2 項：發票正面印著看得懂的「電子發票證明聯」「113年07-08月」「交易明細」和金額，年份也會讓照片過時；場景改寫成發票翻到背面，等重畫",
+      "replacedBy": "第 8 批 489a3f35-image.png"
+    },
+    {
+      "assetId": "stock_043",
+      "batch": 4,
+      "source": "cb5b13b3-image.png",
+      "sha256": "6a8b32af985778ef52852017aa2249ee0c1f8baa9917225d86120df5e7a8d4cd",
+      "originalName": "700A850E…",
+      "reason": "未通過第 2 項：手把的造型、按鍵符號和中間的標誌一看就是真實的遊戲機手把；手把是主體，模糊會像後製，場景改寫成素面黑色手把配空白圓鈕，等重畫",
+      "replacedBy": "第 8 批 5cb5e6b8-image.png"
+    },
+    {
+      "assetId": "stock_046",
+      "batch": 3,
+      "source": "a92abd06-image.png",
+      "sha256": "fec212e707b25171407dc1b04100e3f096cce5a229033f30aea3934d12c4aad6",
+      "originalName": "2561C767…",
+      "reason": "未通過第 2 項：平板螢幕亮著，看得到影片畫面和播放列；場景改寫成從背後拍、只看得到螢幕光，等重畫",
+      "replacedBy": "第 8 批 88bdaa41-image.png"
+    },
+    {
+      "assetId": "stock_049",
+      "batch": 6,
+      "source": "263c06ba-image.png",
+      "sha256": "2b4b9a2808d136bf555a42dbc1562c5c240f043c64f9294702c3a28c821c580e",
+      "originalName": "C2C1F29B…",
+      "reason": "未通過第 2 項：大螢幕上是真實職棒球隊的隊名與隊徽，外野牆滿是真實連鎖店、購物網站與廠商的廣告，球場本身也認得出來；整片都是，模糊不完，場景改寫成近拍一排空座位、球場和外野牆糊成色塊，等重畫",
+      "replacedBy": "第 8 批 4f8d22b4-image.png"
+    },
+    {
+      "assetId": "stock_092",
+      "batch": 5,
+      "source": "88c65897-image.png",
+      "sha256": "92a770eb3585192b5d9d13331ce95d5da7bb7c45635c4162d61b97d3485da03c",
+      "originalName": "13703B86…",
+      "reason": "未通過第 2 項：玻璃上一整排綠色弧線貼紙、門上的咖啡海報，加上店裡清楚的貨架，一看就像真實的連鎖便利商店；指令原本要店裡糊成光，畫出來卻是清楚的；貼紙在玻璃上、跟雨傘同一個距離，模糊會像後製，場景改寫成近拍、店裡糊成白光，等重畫",
+      "replacedBy": "第 8 批 d21bc79b-image.png"
     }
   ]
 }
