@@ -77,6 +77,9 @@ Fal.ai 失敗時照舊只發文字，不拿圖庫的圖去補。
 
 - 新生成 100 張：`stock_001`…`stock_100`，場景見生成指令文件。
 - 加上現有 20 張（`moment_coffee_cup` 等）：一起上傳到 `stock/v1/`，補寫中文描述，跟新圖走同一條網址路徑。
+- **爆文專屬圖**（2026-11-29）：`viral_01`…`viral_20`，也放 `stock/v1/`，1200×800（3:2）。
+  - 每張只配自己那一則爆文、只用一次，不進挑圖輪替；可以有人和對白（生活圈規格 4A.9、D35）。
+  - 轉檔工具與授權紀錄分開：`tools/gen-circle-viral-images/`、`docs/licenses/practice_circle_viral_images.md`。
 - 每張在目錄裡的資料：
   - id、檔名；
   - 標籤（她們的貼文用，沿用現有 23 個場景標籤，`self` 除外；沒有標籤的只給路人貼文用）；
@@ -208,7 +211,7 @@ Fal.ai 失敗時照舊只發文字，不拿圖庫的圖去補。
 | S1 | 本規劃＋生成指令；用 census 工具驗證配額 | R1 | — |
 | — | Eric 用 ChatGPT 生成 100 張、分批上傳；Claude 審核與轉檔 | — | 換圖決定 |
 | S2 | 圖庫素材（120 張 WebP，放 `supabase/storage/practice-moment-images/stock/v1/`，不打包進 App）、轉檔工具、manifest、授權紀錄、素材測試（張數、尺寸、大小、id 唯一、每個可配圖主題在每個時段都有候選） | R1 | push |
-| 正式 A | 上傳 120 張到 Storage `stock/v1/`：Eric 從 Supabase 後台上傳資料夾，或由持有 service role 的人跑上傳腳本；再跑腳本確認 120 個公開網址都打得開、大小相符 | 正式資料 | 上傳 |
+| 正式 A | 上傳 120 張（連同爆文的 20 張）到 Storage `stock/v1/`：Eric 從 Supabase 後台上傳資料夾，或由持有 service role 的人跑上傳腳本；再跑腳本確認全部公開網址都打得開、大小相符 | 正式資料 | 上傳 |
 | S3 | Edge：圖庫目錄（由 manifest 產生）、`pickStockImage` 純函式、14 天用量查詢、先選圖再寫文字、回應組網址、`MOMENT_STOCK_IMAGES` 開關、守門測試（庫存 id 不進 `image_path`、清理不碰 `stock/`、Fal.ai 失敗仍是純文字、命名避開 `fallback` 等禁用字） | R2（AI prompt 與成本路徑；加 RPC 則 R3） | push、合併 |
 | 正式 B | push `main` 部署 Edge（開關關著，行為不變）→ 打開 `MOMENT_STOCK_IMAGES` → 觀察一週 | 正式部署 | push `main`、改開關 |
 | S4（可選） | App：遠端圖加 `memCacheWidth`；確認沒有舊貼文用到之後，移除 App 裡打包的 20 張（省約 0.9 MB） | R1 | push |
