@@ -110,7 +110,7 @@ export interface CirclePlanOptions {
 /**
  * 從上線日起每天固定 2 則，照一個固定順序發；季節不符的順延（V09 只在 5–9 月）。
  * 停用的那則在排到的那天直接跳過，不重排歷史，已經發過的不會因為停用而錯位。
- * 爆文是 Eric 逐則看過的手寫內容，不受 `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` 影響；
+ * 爆文是 Bruce 提供、逐則看過的固定原文（D40，待 Eric 確認），不受 `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` 影響；
  * 要下架用 `CIRCLE_VIRAL_DISABLED`。
  */
 export function circleViralPostsOn(
