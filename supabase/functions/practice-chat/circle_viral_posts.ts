@@ -341,9 +341,9 @@ export const CIRCLE_VIRAL_POSTS: readonly CircleViralPost[] = [
   },
   {
     id: "V19",
-    title: "主管看到我的發文",
+    title: "主管發現員工的 Threads",
     text:
-      "昨天在這裡抱怨主管很愛開沒意義的會議。\n\n今天主管開了一場會。\n\n討論員工為什麼覺得會議沒有意義。\n\n開了兩個小時。",
+      "昨天在脆上抱怨主管很愛開沒意義的會議。\n\n今天主管開了一場會。\n\n討論員工為什麼覺得會議沒有意義。\n\n開了兩個小時。",
     authorId: "pb_088",
     topicTag: "D03",
     extraTags: ["D20"],

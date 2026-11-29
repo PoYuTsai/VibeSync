@@ -64,18 +64,19 @@ Deno.test("領域、時段、季節都是合法值；只有 V09 限夏天", () =
   );
 });
 
-Deno.test("原文：1–300 字（DB 上限）、分段、改掉了真名與平台名", () => {
+Deno.test("原文：1–300 字（DB 上限）、分段、改掉了真名與品牌（「脆」D26 允許）", () => {
   for (const post of CIRCLE_VIRAL_POSTS) {
     assert(
       post.text.length >= 1 && post.text.length <= 300,
       `${post.id} length ${post.text.length}`,
     );
     assert(post.text.includes("\n\n"), `${post.id} paragraphs`);
-    for (const banned of ["金城武", "Uber", "YouTube", "脆"]) {
+    for (const banned of ["金城武", "Uber", "YouTube"]) {
       assert(!post.text.includes(banned), `${post.id} ${banned}`);
     }
   }
   assert(circleViralPost("V11")?.text.startsWith("剛剛叫車，"));
+  assert(circleViralPost("V19")?.text.startsWith("昨天在脆上抱怨"));
 });
 
 Deno.test("配圖都在 Storage 素材資料夾裡", async () => {
