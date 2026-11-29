@@ -2,10 +2,14 @@
 
 - 日期：2026-11-27（第三版：全部改成正面指令，分成每組 6 張的獨立指令）
 - 用途：「她們的動態」貼文配圖的庫存圖庫，她們的貼文和路人貼文共用（規劃見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）
-- 狀態：指令已備好，等 Bruce 生成上傳
+- 狀態：收件中。第 1 批 16 張已審核並轉檔（2026-11-29，第 1、2 組與第 3 組前 4 張）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
 - 要守的規則跟舊圖庫一樣（`docs/plans/2026-08-24-practice-moments-scene-image-prompts.md`），寫法改成正面指令
 
 ## 版本紀錄
+
+**收件後的調整**
+
+- stock_056（第 1 批）：畫出來是雨天，描述改成「下雨天公車窗外流過的街景」；標籤、時段不變。
 
 **第三版**
 
@@ -661,7 +665,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_053 | 靠在床邊的木吉他 | music、calm | D23 | 全時段 | 全年 | 1 | A plain wooden acoustic guitar leaning against the side of a bed. Shot at eye level, even indoor light. |
 | stock_054 | 空蕩蕩的捷運月台候車線 | commute | D13 | 全時段 | 全年 | 3 | An empty metro platform with yellow waiting lines on the floor and glass platform doors, the far end softly out of focus. Shot at eye level along the platform, even station light. |
 | stock_055 | 捷運站出口外停滿的機車 | commute、city | D13 | 白天 | 全年 | 5 | Rows of parked scooters seen from the front, packed along a sidewalk outside a metro exit, helmets resting on the seats, the exit behind softly out of focus. Wide snapshot at eye level, overcast daylight. |
-| stock_056 | 公車窗外流過的街景 | commute、city | D13 | 白天 | 全年 | 2 | The view through a bus window of a Taiwanese street streaked with motion blur, a seat handle in the foreground. Shot through the window, overcast daylight. |
+| stock_056 | 下雨天公車窗外流過的街景 | commute、city | D13 | 白天 | 全年 | 2 | The view through a bus window of a Taiwanese street streaked with motion blur, a seat handle in the foreground. Shot through the window, overcast daylight. |
 | stock_057 | 捷運高架段窗外的天空和遠處的山 | commute、sky | D13 | 白天 | 全年 | 11 | The view from an elevated metro train window of a wide sky, rooftops and distant green hills, a slight reflection on the glass. Shot through the window, soft daylight. |
 | stock_058 | 掛在機車後照鏡上的安全帽 | commute、city | D13、D22 | 全時段 | 全年 | 9 | A plain solid-color helmet hanging on the mirror of a scooter parked under a Taiwanese arcade, tiled floor. Shot at eye level, soft shade under the arcade. |
 | stock_059 | 河濱自行車道旁停著一台腳踏車 | commute、walk、outdoor | D13、D18 | 白天 | 全年 | 10 | A plain bicycle parked beside a riverside bike path with a bridge in the distance. Wide shot, bright overcast daylight. |
