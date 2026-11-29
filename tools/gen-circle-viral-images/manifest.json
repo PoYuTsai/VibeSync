@@ -323,17 +323,17 @@
     {
       "assetId": "viral_18",
       "postId": "V18",
-      "source": "454acdc3-image.png",
-      "sha256": "9f578ce5a88f68fe26e2dfec35dc2336d8a727997ef110caf3bd9f4fc8f2680e",
+      "source": "27f731fc-image.png",
+      "sha256": "f842da55244d2bbb468cd0b0b685093769b2739e3d592cfca075ac3dc634a5bc",
       "provenance": {
-        "from": "Eric 用 ChatGPT 生成，2026-11-29 上傳",
-        "originalName": "E313D744…",
+        "from": "Eric 用 ChatGPT 重畫，2026-11-29 上傳",
+        "originalName": "8B7C9534…",
         "c2pa": "已移除"
       },
-      "status": "pending_redraw",
+      "status": "ready",
       "blur": [],
       "mosaic": [],
-      "notes": "等 Eric 重畫：原圖有 7-ELEVEN、Durex、五月花、Hershey's（D36）"
+      "notes": "重畫版（D36）：去掉品牌，店員改成男生（原文寫「他」）"
     },
     {
       "assetId": "viral_19",
@@ -364,6 +364,15 @@
       "blur": [],
       "mosaic": [],
       "notes": "小瑕疵先保留：海報寫「現在市價（2025年）」"
+    }
+  ],
+  "replaced": [
+    {
+      "assetId": "viral_18",
+      "source": "454acdc3-image.png",
+      "sha256": "9f578ce5a88f68fe26e2dfec35dc2336d8a727997ef110caf3bd9f4fc8f2680e",
+      "originalName": "E313D744…",
+      "reason": "便利商店招牌與制服、保險套、衛生紙、巧克力共 4 個真實品牌，打碼不掉（D36），2026-11-29 換成重畫版"
     }
   ]
 }
