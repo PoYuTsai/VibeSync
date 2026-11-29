@@ -13,7 +13,7 @@
 - sha256：必須跟原圖相符，不符就跳過，避免換錯圖。
 - blur：要模糊的框 [x0, y0, x1, y1]（原圖座標），用在照片裡的真實品牌標誌、路牌。
 - mosaic：要打馬賽克的框，用在截圖裡的網址這類「發文的人自己會打碼」的地方。
-- status：ready 才轉；pending_redraw 表示等 Eric 重畫，這次跳過。
+- status：ready 才轉；pending_redraw 表示等重畫，這次跳過。
 - 其他欄位（postId、provenance、notes）只是紀錄，轉檔不讀。
 
 輸出 3:2 原比例，不裁切：爆文圖上有對白，App 端整張顯示（規格 4A.9）。
