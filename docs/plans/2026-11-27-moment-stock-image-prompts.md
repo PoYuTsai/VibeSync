@@ -2,7 +2,7 @@
 
 - 日期：2026-11-27（第三版：全部改成正面指令，分成每組 6 張的獨立指令）
 - 用途：「她們的動態」貼文配圖的庫存圖庫，她們的貼文和路人貼文共用（規劃見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）
-- 狀態：收件中。已收 6 批共 96 張，87 張通過並轉檔、9 張等重畫（2026-11-29，第 1–16 組）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
+- 狀態：第一輪收齊。7 批共 100 張，91 張通過並轉檔、9 張等重畫（2026-11-29）；重畫用的指令見「重畫指令」；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
 - 要守的規則跟舊圖庫一樣（`docs/plans/2026-08-24-practice-moments-scene-image-prompts.md`），寫法改成正面指令
 
 ## 版本紀錄

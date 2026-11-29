@@ -279,6 +279,40 @@
       "review": "審核清單 8 項通過；蓋子打開、菜裝得滿滿，跟「蓋不起來」不一致；描述改成「自助餐夾了滿滿一盒，炸雞排壓在飯上」"
     },
     {
+      "assetId": "stock_009",
+      "group": 17,
+      "batch": 7,
+      "source": "aa8fc93d-image.png",
+      "sha256": "3ac5f05ec0216a307edfb52a68eacfe72d94c63c02721e61285550de89bd4d22",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 17 組），2026-11-29 第 7 批上傳",
+        "originalName": "EABB0516…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "拉花失敗的熱拿鐵，愛心歪成一團",
+      "tags": [
+        "coffee",
+        "cafe"
+      ],
+      "domains": [
+        "D12",
+        "D22"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
       "assetId": "stock_010",
       "group": 9,
       "batch": 4,
@@ -450,6 +484,36 @@
       "season": "中秋",
       "blur": [],
       "review": "審核清單 8 項通過；信箱上的小標籤是糊的，讀不出字，保留"
+    },
+    {
+      "assetId": "stock_015",
+      "group": 17,
+      "batch": 7,
+      "source": "113fc221-image.png",
+      "sha256": "cbc59736e5c90b8a8722fd9cf1d9b8c9ae2b085d9a9312d95938ae90d025e16c",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 17 組），2026-11-29 第 7 批上傳",
+        "originalName": "ECB2ED1B…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "年夜飯桌上的一整條魚和一鍋湯",
+      "tags": [
+        "food"
+      ],
+      "domains": [
+        "D12",
+        "D15"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "農曆年",
+      "blur": [],
+      "review": "審核清單 8 項通過；牆上斗方的「福」字看得懂，但它是過年的裝飾，跟這張標的農曆年一致，不是招牌、品牌或日期，保留；紅包上的金色花紋和櫃子上的禮盒是糊的，保留"
     },
     {
       "assetId": "stock_016",
@@ -1540,6 +1604,38 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過；銀幕畫面是糊的，看不出內容，保留"
+    },
+    {
+      "assetId": "stock_048",
+      "group": 17,
+      "batch": 7,
+      "source": "be2879fe-image.png",
+      "sha256": "c78409e278acaec9d2b752ca8b2c74ae4d147165b896ac6c038007b453ab9312",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 17 組），2026-11-29 第 7 批上傳",
+        "originalName": "5A7BA465…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "演唱會手燈放在托特包上",
+      "tags": [
+        "music"
+      ],
+      "domains": [
+        "D08"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
     },
     {
       "assetId": "stock_049",
@@ -3194,6 +3290,39 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過；手機背面套著素面手機殼，看不到品牌標誌；後面的酒瓶是糊的，保留"
+    },
+    {
+      "assetId": "stock_096",
+      "group": 17,
+      "batch": 7,
+      "source": "e63eb811-image.png",
+      "sha256": "1cb929cf8e52ca30b7aeb012a5687eff0ea21bde758f87463d730520474b99b7",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 17 組），2026-11-29 第 7 批上傳",
+        "originalName": "9C3161BA…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "咖啡廳小桌上面對面的兩杯咖啡",
+      "tags": [
+        "coffee",
+        "cafe"
+      ],
+      "domains": [
+        "D01"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；窗外的公車站牌和牆上的黑白照片都是糊的，讀不出字、看不出是哪裡，保留"
     },
     {
       "assetId": "stock_097",
