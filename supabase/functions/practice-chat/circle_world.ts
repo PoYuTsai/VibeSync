@@ -5,7 +5,8 @@
 // （D26），要寫劇情、八卦、改版、戰績或評價時，仍然用這套虛構世界。
 //
 // 命名規則：不得與真實人物、團體、作品、品牌同名或近似，也不做明顯諧音與影射。
-// 上線前要逐一搜尋覆核（PR-2 的待辦），名冊測試另外比對禁用名單。
+// 2026-11-29 已逐一上網搜尋：換掉 4 個撞名、6 個近似的名稱，紀錄在
+// docs/reviews/2026-11-29-circle-fictional-name-check.md。新增名稱時照同一流程。
 
 import type { CircleDomainCode } from "./circle_content_types.ts";
 import {
@@ -143,15 +144,15 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_show_02",
     kind: "show",
-    name: "第七次心動",
+    name: "心動延長賽",
     category: "韓式愛情劇",
-    persona: "男女主角錯過六次才在一起的愛情劇，大家都在等第七次。",
+    persona: "男女主角錯過好幾次才在一起的愛情劇，大家都在等延長賽的結局。",
     domains: ["D09", "D01"],
   },
   {
     id: "w_show_03",
     kind: "show",
-    name: "下一站，出道",
+    name: "出道倒數一百天",
     category: "選秀節目",
     persona: "練習生選秀，每週公布排名，評審的毒舌評語常上熱搜。",
     domains: ["D08", "D09"],
@@ -232,7 +233,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_game_03",
     kind: "game",
-    name: "零點突擊",
+    name: "黎明封鎖線",
     category: "射擊遊戲",
     persona: "戰術射擊遊戲，每次改版都有槍枝平衡性爭議。",
     domains: ["D10"],
@@ -256,7 +257,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_game_06",
     kind: "game",
-    name: "像素大冒險",
+    name: "點點島歷險",
     category: "懷舊遊戲",
     persona: "像素風的懷舊冒險遊戲重製版，老玩家一邊玩一邊回憶童年。",
     domains: ["D10", "D15"],
@@ -264,7 +265,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_game_07",
     kind: "game",
-    name: "貓咪快遞社",
+    name: "肉球跑腿團",
     category: "休閒手遊",
     persona: "操控貓咪送貨的休閒遊戲，貓奴玩家特別多。",
     domains: ["D10", "D16"],
@@ -272,7 +273,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_game_08",
     kind: "game",
-    name: "深淵料理王",
+    name: "鍋氣大亂鬥",
     category: "料理對戰",
     persona: "料理對戰遊戲，黑暗料理的組合常被做成迷因。",
     domains: ["D10", "D12"],
@@ -330,7 +331,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_brand_01",
     kind: "brand",
-    name: "好鄰居超商",
+    name: "厝邊超商",
     category: "便利商店",
     persona: "巷口一定有一家的便利商店，集點活動永遠集不滿。",
     domains: ["D24", "D12"],
@@ -346,7 +347,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_brand_03",
     kind: "brand",
-    name: "飛毛腿外送",
+    name: "飯到了外送",
     category: "外送平台",
     persona: "外送平台，送餐速度跟天氣成反比。",
     domains: ["D12", "D13"],
@@ -370,7 +371,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_brand_06",
     kind: "brand",
-    name: "漢堡星球",
+    name: "咕嚕堡",
     category: "速食",
     persona: "速食店，期間限定的口味常讓人想試又怕踩雷。",
     domains: ["D12"],
@@ -386,7 +387,7 @@ export const CIRCLE_WORLD: readonly CircleWorldEntity[] = [
   {
     id: "w_brand_08",
     kind: "brand",
-    name: "字裡行間書店",
+    name: "紙上散步書店",
     category: "書店",
     persona: "文青書店，比起買書更多人來拍照。",
     domains: ["D09", "D24"],
@@ -474,7 +475,7 @@ export const CIRCLE_STORIES: readonly CircleStory[] = [
     entityId: "w_show_03",
     domain: "D08",
     episodes: [
-      { beat: "下一站，出道公布晉級名單，有人爆冷落榜。" },
+      { beat: "出道倒數一百天公布晉級名單，有人爆冷落榜。" },
       { beat: "評審的毒舌評語被剪成片段，網友吵評審公不公平。" },
       { beat: "決賽前的淘汰賽，粉絲瘋狂投票拉票。" },
       { beat: "冠軍出爐，限定團 Lumen Nine 確定成員，大家開始倒數合約。" },
