@@ -549,6 +549,42 @@
       "review": "審核清單 8 項通過；牆上的冰品海報是糊的，沒有可讀的字，保留"
     },
     {
+      "assetId": "stock_019",
+      "group": 15,
+      "batch": 6,
+      "source": "6029cd77-image.png",
+      "sha256": "2a05269910213e69ebf4d353c00f17f88d47177628fd7aa1088a019da4def984",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
+        "originalName": "C53D1131…",
+        "c2pa": "已移除"
+      },
+      "status": "pending_redraw",
+      "description": "咖啡廳角落闔上的筆電和一杯美式",
+      "tags": [
+        "coffee",
+        "cafe",
+        "desk",
+        "work"
+      ],
+      "domains": [
+        "D03",
+        "D04"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "未通過第 2 項：筆電上蓋正中間是真實品牌的標誌，窗外黑板寫著看得懂的「手沖咖啡 甜點 外帶 85 折」；標誌在主體正中央，場景改寫成上蓋全素面的筆電靠著素白牆面，等重畫"
+    },
+    {
       "assetId": "stock_020",
       "group": 6,
       "batch": 3,
@@ -690,6 +726,40 @@
         ]
       ],
       "review": "審核清單 8 項通過；左邊瓶子和果醬罐標籤上的假字輕度模糊"
+    },
+    {
+      "assetId": "stock_024",
+      "group": 16,
+      "batch": 6,
+      "source": "c17cdfde-image.png",
+      "sha256": "9fd424110ca522e72d4441f71e4b0ef3898b76167533f8213623d37f02b7af38",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
+        "originalName": "91EAE5BE…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "瓦斯爐上鍋裡的番茄炒蛋",
+      "tags": [
+        "cooking",
+        "food"
+      ],
+      "domains": [
+        "D12",
+        "D14"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；左邊罐子的標籤只露出一角，讀不出字，保留"
     },
     {
       "assetId": "stock_025",
@@ -843,6 +913,36 @@
         "early_evening",
         "evening",
         "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_029",
+      "group": 15,
+      "batch": 6,
+      "source": "796eb909-image.png",
+      "sha256": "1db93a5003d90118a92c67e4f7ede99173a49d17a0a5b535cae0bf9028dabbca",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
+        "originalName": "B35A067C…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-29T04:33:26Z"
+      },
+      "status": "ready",
+      "description": "空著的會議室，白板什麼都沒寫",
+      "tags": [
+        "work"
+      ],
+      "domains": [
+        "D03",
+        "D04"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
       ],
       "season": "全年",
       "blur": [],
@@ -1007,6 +1107,37 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_035",
+      "group": 16,
+      "batch": 6,
+      "source": "c3183657-image.png",
+      "sha256": "b6a3d8ae57caadd458254ae8477fd571a22f1fbdbe89fe214c640d99a04557af",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
+        "originalName": "6D7DD058…",
+        "c2pa": "已移除"
+      },
+      "status": "pending_redraw",
+      "description": "宿舍書桌上的檯燈和一疊講義",
+      "tags": [
+        "desk",
+        "book",
+        "night"
+      ],
+      "domains": [
+        "D19"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "未通過第 2、4 項：講義寫滿看起來像中文、其實讀不懂的假字，便利貼也是；牆上的插座是大陸規格，不是台灣的；講義是主體，場景改寫成講義翻到背面、靠著素面木架，等重畫"
     },
     {
       "assetId": "stock_036",
@@ -1409,6 +1540,66 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過；銀幕畫面是糊的，看不出內容，保留"
+    },
+    {
+      "assetId": "stock_049",
+      "group": 15,
+      "batch": 6,
+      "source": "263c06ba-image.png",
+      "sha256": "2b4b9a2808d136bf555a42dbc1562c5c240f043c64f9294702c3a28c821c580e",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
+        "originalName": "C2C1F29B…",
+        "c2pa": "已移除"
+      },
+      "status": "pending_redraw",
+      "description": "棒球場外野的空看台",
+      "tags": [
+        "outdoor"
+      ],
+      "domains": [
+        "D07"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "未通過第 2 項：大螢幕上是真實職棒球隊的隊名與隊徽，外野牆滿是真實連鎖店、購物網站與廠商的廣告，球場本身也認得出來；整片都是，模糊不完，場景改寫成近拍一排空座位、球場和外野牆糊成色塊，等重畫"
+    },
+    {
+      "assetId": "stock_050",
+      "group": 14,
+      "batch": 6,
+      "source": "9c19d967-image.png",
+      "sha256": "14bff45d523e423a8995c31eb55dfd3b9d11e50dd471bfd62aae387598b61948",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 14 組），2026-11-29 第 6 批上傳",
+        "originalName": "7264A1A3…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "籃球場邊的籃球和水壺",
+      "tags": [
+        "fitness",
+        "outdoor"
+      ],
+      "domains": [
+        "D07",
+        "D18"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；籃球和水壺上看不到品牌字樣；後面的車被樹叢擋住，看不到車牌，保留"
     },
     {
       "assetId": "stock_051",
@@ -1994,6 +2185,38 @@
       "review": "審核清單 8 項通過；電線桿上的兩塊編號牌輕度模糊"
     },
     {
+      "assetId": "stock_067",
+      "group": 15,
+      "batch": 6,
+      "source": "9594117d-image.png",
+      "sha256": "6bb24c2d433a0660df4a9e6b7bdc4f3eb21e57f4b0b4fafe8fda40a56ca35621",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
+        "originalName": "9422D13F…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "山上起霧的櫻花樹",
+      "tags": [
+        "nature",
+        "outdoor"
+      ],
+      "domains": [
+        "D21",
+        "D17"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "春",
+      "blur": [],
+      "soften": 0.3,
+      "review": "審核清單 8 項通過；滿山細碎的花，品質 75 仍有 202 KB；縮圖後輕微柔化（半徑 0.3）再壓，手機尺寸看不出差別"
+    },
+    {
       "assetId": "stock_068",
       "group": 4,
       "batch": 2,
@@ -2024,6 +2247,37 @@
       "blur": [],
       "soften": 0.9,
       "review": "審核清單 8 項通過；滿地細碎的花和碎石，品質 75 仍有 362 KB；縮圖後輕微柔化（半徑 0.9）再壓，手機尺寸看不出差別"
+    },
+    {
+      "assetId": "stock_069",
+      "group": 16,
+      "batch": 6,
+      "source": "39c3e416-image.png",
+      "sha256": "ab5a9d7a0360bebedf2e31b4547bb356ef6250f0267c60f4b399d390affdc8a9",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
+        "originalName": "4E2DEF72…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "風中搖晃的芒草山坡",
+      "tags": [
+        "nature",
+        "outdoor"
+      ],
+      "domains": [
+        "D21",
+        "D17"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "秋",
+      "blur": [],
+      "review": "審核清單 8 項通過"
     },
     {
       "assetId": "stock_070",
@@ -2117,6 +2371,103 @@
       "review": "審核清單 8 項通過"
     },
     {
+      "assetId": "stock_073",
+      "group": 14,
+      "batch": 6,
+      "source": "ed7a3ca4-image.png",
+      "sha256": "eee1ac0c6633dafeaf0b204e63848c7a4b779e6d6383eb2b9c390c66945c923d",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 14 組），2026-11-29 第 6 批上傳",
+        "originalName": "354DEA15…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "雨天騎樓地上的積水倒映著燈光",
+      "tags": [
+        "rain",
+        "walk",
+        "city"
+      ],
+      "domains": [
+        "D21",
+        "D13"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [
+        [
+          945,
+          0,
+          1105,
+          112,
+          10
+        ],
+        [
+          722,
+          172,
+          888,
+          240,
+          9
+        ],
+        [
+          1118,
+          272,
+          1226,
+          432,
+          9
+        ]
+      ],
+      "review": "審核清單 8 項通過；騎樓吊牌上的「小日子」、牆上「文具・選物 Stationery & Select」招牌和立式黑板上的假字都看得懂或像字，輕度模糊成背景失焦；遠處的紅色招牌本來就是糊的，保留"
+    },
+    {
+      "assetId": "stock_074",
+      "group": 15,
+      "batch": 6,
+      "source": "6eb741d0-image.png",
+      "sha256": "0f92ac7ac01a6b728490d243e10725f51dabc683e4e05293d902b3ccc6b16657",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
+        "originalName": "FF7D3E00…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "阿嬤家客廳的藤椅和電風扇",
+      "tags": [
+        "calm"
+      ],
+      "domains": [
+        "D15"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [
+        [
+          452,
+          328,
+          500,
+          378,
+          7
+        ]
+      ],
+      "review": "審核清單 8 項通過；電風扇中間的圓牌印著真實家電品牌「大同」，圓牌輕度模糊；餅乾鐵盒的花紋不是品牌，保留"
+    },
+    {
       "assetId": "stock_075",
       "group": 12,
       "batch": 5,
@@ -2183,6 +2534,48 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_077",
+      "group": 14,
+      "batch": 6,
+      "source": "a72e30dc-image.png",
+      "sha256": "7300f55af4318775569590899eefe4a6efbec56c5914e316033fa28f5d39e311",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 14 組），2026-11-29 第 6 批上傳",
+        "originalName": "6B89116A…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "貓躺在筆電鍵盤上",
+      "tags": [
+        "pet",
+        "desk"
+      ],
+      "domains": [
+        "D16",
+        "D22"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [
+        [
+          535,
+          22,
+          685,
+          175,
+          12
+        ]
+      ],
+      "review": "審核清單 8 項通過；牆上明信片印著台北 101，屬於可辨識的真實地標，整張明信片模糊掉；筆電沒有標誌，鍵盤上的小字讀不出來，保留"
     },
     {
       "assetId": "stock_078",
@@ -2257,6 +2650,39 @@
         ]
       ],
       "review": "審核清單 8 項通過；機車側蓋上的「VIVACE」字樣模糊掉"
+    },
+    {
+      "assetId": "stock_080",
+      "group": 16,
+      "batch": 6,
+      "source": "a1050be6-image.png",
+      "sha256": "89bdf6db57774770e3752d979ad471a2bdeba1a4bfb182e5222a2bc5fd84795e",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
+        "originalName": "E3508000…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "公園樹幹上的松鼠",
+      "tags": [
+        "pet",
+        "outdoor",
+        "nature"
+      ],
+      "domains": [
+        "D16",
+        "D22"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "blur": [],
+      "soften": 0.4,
+      "review": "審核清單 8 項通過；樹皮和松鼠毛的細節多，品質 75 仍有 206 KB；縮圖後輕微柔化（半徑 0.4）再壓，手機尺寸看不出差別"
     },
     {
       "assetId": "stock_081",
@@ -2491,6 +2917,35 @@
       "review": "審核清單 8 項通過；跑鞋和手錶上看不到品牌標誌，保留"
     },
     {
+      "assetId": "stock_088",
+      "group": 16,
+      "batch": 6,
+      "source": "4a17b38a-image.png",
+      "sha256": "2b11918fba410fc015cf424c3d712fb1c5f8a3296842095792ff13841d5397d9",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
+        "originalName": "214FD399…",
+        "c2pa": "OpenAI（ChatGPT），建立於 2026-11-29T04:36:04Z"
+      },
+      "status": "ready",
+      "description": "診所候診區的空椅子",
+      "tags": [
+        "calm"
+      ],
+      "domains": [
+        "D18"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；牆上的海報、櫃台上方的指示牌都在景深外，讀不出字，保留"
+    },
+    {
       "assetId": "stock_089",
       "group": 1,
       "batch": 1,
@@ -2521,6 +2976,54 @@
       "season": "全年",
       "blur": [],
       "review": "審核清單 8 項通過；啞鈴端面壓印「10KG」（倒過來）：是重量標示，不是品牌，保留"
+    },
+    {
+      "assetId": "stock_090",
+      "group": 16,
+      "batch": 6,
+      "source": "8178c3d6-image.png",
+      "sha256": "ce0035004eb92daf3ef696778431ed7ab6f847a970f91acacb628be4a83bc8df",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 16 組），2026-11-29 第 6 批上傳",
+        "originalName": "599FE122…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "一隻拖鞋孤零零留在巷子中間",
+      "tags": [
+        "city"
+      ],
+      "domains": [
+        "D22"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [
+        [
+          250,
+          0,
+          304,
+          228,
+          8
+        ],
+        [
+          712,
+          404,
+          757,
+          432,
+          6
+        ]
+      ],
+      "soften": 0.3,
+      "review": "審核清單 8 項通過；門上紅紙的字和遠處機車的車牌看得懂，都輕度模糊；水泥地的細節多，品質 75 仍有 208 KB，縮圖後輕微柔化（半徑 0.3）再壓"
     },
     {
       "assetId": "stock_091",
@@ -2661,6 +3164,38 @@
       "review": "審核清單 8 項通過"
     },
     {
+      "assetId": "stock_095",
+      "group": 14,
+      "batch": 6,
+      "source": "12a41ae1-image.png",
+      "sha256": "abb45020bbfd39a5a99dea1b1d08c5256bd54dc00bf9f4b38ab79a9ed4a32c7a",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 14 組），2026-11-29 第 6 批上傳",
+        "originalName": "C3416DA5…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "吧台上螢幕朝下的手機和半杯調酒",
+      "tags": [
+        "night",
+        "calm"
+      ],
+      "domains": [
+        "D20",
+        "D23",
+        "D01"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過；手機背面套著素面手機殼，看不到品牌標誌；後面的酒瓶是糊的，保留"
+    },
+    {
       "assetId": "stock_097",
       "group": 11,
       "batch": 4,
@@ -2744,6 +3279,37 @@
       "domains": [
         "D23",
         "D01"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "blur": [],
+      "review": "審核清單 8 項通過"
+    },
+    {
+      "assetId": "stock_100",
+      "group": 15,
+      "batch": 6,
+      "source": "87ea8bfa-image.png",
+      "sha256": "7318ea0966fea72d8641fd4c5f1337b71d5b2957aed62c28744d55eb81937ada",
+      "provenance": {
+        "from": "Bruce 用 ChatGPT 生成（生成指令第三版第 15 組），2026-11-29 第 6 批上傳",
+        "originalName": "72868394…",
+        "c2pa": "已移除"
+      },
+      "status": "ready",
+      "description": "床頭的一疊書和小夜燈",
+      "tags": [
+        "book",
+        "calm",
+        "night"
+      ],
+      "domains": [
+        "D23"
       ],
       "dayPart": "晚上",
       "dayParts": [

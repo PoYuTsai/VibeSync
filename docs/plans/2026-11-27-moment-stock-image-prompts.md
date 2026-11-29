@@ -2,7 +2,7 @@
 
 - 日期：2026-11-27（第三版：全部改成正面指令，分成每組 6 張的獨立指令）
 - 用途：「她們的動態」貼文配圖的庫存圖庫，她們的貼文和路人貼文共用（規劃見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）
-- 狀態：收件中。已收 5 批共 80 張，74 張通過並轉檔、6 張等重畫（2026-11-29，第 1–13 組與第 14 組 2 張）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
+- 狀態：收件中。已收 6 批共 96 張，87 張通過並轉檔、9 張等重畫（2026-11-29，第 1–16 組）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
 - 要守的規則跟舊圖庫一樣（`docs/plans/2026-08-24-practice-moments-scene-image-prompts.md`），寫法改成正面指令
 
 ## 版本紀錄
@@ -12,6 +12,7 @@
 - stock_056（第 1 批）：畫出來是雨天，描述改成「下雨天公車窗外流過的街景」；標籤、時段不變。
 - stock_006（第 3 批）：畫出來是微波義大利麵，描述改成「租屋處小摺疊桌上的微波義大利麵」。
 - stock_008（第 3 批）：蓋子是打開的、菜裝得滿滿，描述改成「自助餐夾了滿滿一盒，炸雞排壓在飯上」；標籤、領域不變。
+- stock_019、stock_049、stock_035（第 6 批）：筆電上蓋有真實品牌的標誌、窗外黑板寫著看得懂的字；棒球場滿是真實球隊和廠商的標誌與廣告；講義寫滿讀不懂的假中文字、插座是大陸規格。場景改寫成上蓋全素面的筆電靠著素白牆面、近拍一排空座位讓球場和外野牆糊成色塊、講義翻到背面靠著素面木架；分組指令與場景表同步更新，重畫用的指令見「重畫指令」。
 - stock_040（第 5 批）：氣泡紙大多還在箱子裡，描述改成「剛拆開的包裹，氣泡紙裡露出白色盒子」。
 - stock_032、stock_092（第 5 批）：筆電上蓋有真實品牌的標誌、便利商店的玻璃貼紙和店內海報一看就像真實的連鎖店，場景改寫成上蓋全素面的筆電，以及近拍、店裡糊成白光的雨傘；分組指令與場景表同步更新，重畫用的指令見「重畫指令」。
 - stock_086（第 4 批）：畫出來是起霧的山上、桌面濕濕的，描述改成「起霧的山上，露營帳篷前的小桌和咖啡壺」。
@@ -485,9 +486,9 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 
 Style for every image: a casual smartphone photo taken in Taiwan, present day, shared on social media. Candid and lived-in, casual slightly tilted framing, natural phone-camera colors, soft natural exposure, gentle sensor noise, natural phone-lens depth of field, photorealistic. A quiet, empty scene of objects and space only. Plain solid-color surfaces; storefronts melt into soft bokeh. Full-bleed square photo.
 
-第 1 張：A closed laptop and a plain cup of black coffee on a small table in the corner of a cafe, a power outlet and a charger cable nearby. Shot from slightly above, soft even cafe light.
+第 1 張：A closed plain matte gray laptop with a completely blank, smooth lid and a plain cup of black coffee on a small table in the corner of a cafe, against a plain white wall with a power outlet and a charger cable. Shot from slightly above, soft even cafe light.
 第 2 張：An empty meeting room with a long table, chairs pushed in and a clean blank whiteboard. Wide shot from the doorway, daylight through the blinds.
-第 3 張：Empty green outfield seats at a baseball stadium with the green field beyond, the far stands softly out of focus. Wide shot from the stands, bright overcast daylight.
+第 3 張：A row of empty green plastic outfield seats at a baseball stadium, shot close along the row at seat height with a shallow depth of field, so the green field and the plain dark green outfield wall beyond melt into soft blurred color. Bright overcast daylight.
 第 4 張：Pink cherry blossom trees on a misty mountain slope in Taiwan in early spring. Wide shot, soft misty light.
 第 5 張：A retro Taiwanese living room from decades ago: a rattan chair, an old pale green electric fan, a plain wall and a lace doily on a side table. Shot at eye level, soft indoor light.
 第 6 張：A stack of books with plain cloth spines on a bedside table, lit by a small night lamp. Close-up, warm lamp light in a dark room.
@@ -516,7 +517,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 Style for every image: a casual smartphone photo taken in Taiwan, present day, shared on social media. Candid and lived-in, casual slightly tilted framing, natural phone-camera colors, soft natural exposure, gentle sensor noise, natural phone-lens depth of field, photorealistic. A quiet, empty scene of objects and space only. Plain solid-color surfaces; storefronts melt into soft bokeh. Full-bleed square photo.
 
 第 1 張：Tomato and scrambled eggs in a wok on a gas stove in a small old apartment kitchen, tiled wall behind. Shot from above at a slight tilt, a single fluorescent tube light.
-第 2 張：A dorm desk at night with a lamp, a stack of handouts covered in faint gray lines and a plain silver drink can. Shot at a 45-degree angle, warm desk lamp light in a dark room.
+第 2 張：A dorm desk at night with a lamp, a stack of handouts lying face down so only their blank white backs show, and a plain silver drink can, against a plain wooden shelf. Shot at a 45-degree angle, warm desk lamp light in a dark room.
 第 3 張：Silver grass swaying on a hillside under a cloudy autumn sky. Wide shot, slight motion in the grass, cool overcast light.
 第 4 張：A squirrel clinging to a tree trunk in a Taiwanese city park. Close-up, dappled daylight.
 第 5 張：Rows of empty chairs in a clinic waiting area, the far wall softly out of focus. Shot at eye level, flat fluorescent light.
@@ -633,6 +634,33 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 第 2 張：A long row of umbrellas leaning against the plain clear glass front of a convenience store on a rainy day. Shot close at umbrella height with a shallow depth of field, so the store behind the glass melts into soft white light and blurred color, gray rainy light.
 ````
 
+### 第 4 次重畫（第 6 批的 stock_019、stock_049、stock_035）
+
+這段的檔名依序是：`stock_019`、`stock_049`、`stock_035`
+
+````text
+請照順序畫下面 3 個場景，每個場景各畫成一張獨立的正方形照片，一共 3 張。
+
+這些照片是台灣 Threads 上隨手分享的貼文附圖，像用手機順手拍下、直接貼上去的那種。這 3 張是 3 則各自獨立的貼文，每張的地點、角度、光線、色調都各有變化。
+
+每張都這樣畫：
+1. 正方形 1:1 的滿版照片。主體放在畫面中央，約佔中間 70%，四邊留一點背景。
+2. 手機隨手拍的原始照片：照片寫實、手機相機的原色、自然曝光、一點點雜訊、手機鏡頭的自然景深。角度可以有點歪，構圖隨性。
+3. 室內的桌面留著生活痕跡：紙巾、包裝袋、水漬、吃到一半、隨手放的雜物。
+4. 畫面裡只有物品和空間，四周安靜空蕩。物品都是放著的：放在桌上、地上、椅子上或架上。
+5. 物品表面都是素面純色，或只有簡單的色塊和花紋。街上的店面虛化成柔和的色塊和光斑。
+6. 地點是隨處可見的台灣日常：老公寓、騎樓、巷弄、小吃店、早餐店、便利商店、捷運、機車、河濱、鐵窗、亞熱帶植物。
+7. 角度、光線、時段、季節都照場景寫的來畫；場景寫了節日或季節，才畫出那個季節，其餘的畫成一年四季都會看到的樣子。
+8. 場景寫到失敗、好笑、被吹翻的，就照實拍出那種狼狽的真實感。
+9. 色調柔和，亮部和暗部都保留細節，放在深色畫面上也舒服。
+
+Style for every image: a casual smartphone photo taken in Taiwan, present day, shared on social media. Candid and lived-in, casual slightly tilted framing, natural phone-camera colors, soft natural exposure, gentle sensor noise, natural phone-lens depth of field, photorealistic. A quiet, empty scene of objects and space only. Plain solid-color surfaces; storefronts melt into soft bokeh. Full-bleed square photo.
+
+第 1 張：A closed plain matte gray laptop with a completely blank, smooth lid and a plain cup of black coffee on a small table in the corner of a cafe, against a plain white wall with a power outlet and a charger cable. Shot from slightly above, soft even cafe light.
+第 2 張：A row of empty green plastic outfield seats at a baseball stadium, shot close along the row at seat height with a shallow depth of field, so the green field and the plain dark green outfield wall beyond melt into soft blurred color. Bright overcast daylight.
+第 3 張：A dorm desk at night with a lamp, a stack of handouts lying face down so only their blank white backs show, and a plain silver drink can, against a plain wooden shelf. Shot at a 45-degree angle, warm desk lamp light in a dark room.
+````
+
 ## 審核對照（不用貼給 ChatGPT）
 
 規則跟舊圖庫一樣，只是改成正面寫法。審核時照右欄逐張檢查。
@@ -717,7 +745,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_016 | 盤子上剛剝開的粽子 | food | D12、D15 | 全時段 | 端午 | 13 | A freshly peeled Taiwanese rice dumpling on a plate, its bamboo leaves opened, a small dish of sauce beside it. Close-up, even indoor light. |
 | stock_017 | 辦公桌上排成一排的空手搖杯 | dessert、desk | D03、D12 | 全時段 | 全年 | 14 | Four empty plain clear plastic bubble tea cups lined up on an office desk at the end of the day, a few tapioca pearls left at the bottom of each. Shot at eye level along the desk, flat office fluorescent light. |
 | stock_018 | 一碗芒果冰，煉乳流下來 | dessert | D12、D21 | 白天 | 夏 | 7 | A heaped bowl of mango shaved ice with condensed milk running down the side, on a table at a shaved-ice shop, the shop interior softly out of focus. Shot at a 45-degree angle, bright summer daylight from the open shopfront. |
-| stock_019 | 咖啡廳角落闔上的筆電和一杯美式 | coffee、cafe、desk、work | D03、D04 | 全時段 | 全年 | 15 | A closed laptop and a plain cup of black coffee on a small table in the corner of a cafe, a power outlet and a charger cable nearby. Shot from slightly above, soft even cafe light. |
+| stock_019 | 咖啡廳角落闔上的筆電和一杯美式 | coffee、cafe、desk、work | D03、D04 | 全時段 | 全年 | 15 | A closed plain matte gray laptop with a completely blank, smooth lid and a plain cup of black coffee on a small table in the corner of a cafe, against a plain white wall with a power outlet and a charger cable. Shot from slightly above, soft even cafe light. |
 | stock_020 | 剛吹熄的生日蠟燭還在冒煙 | dessert、night | D23、D01 | 晚上 | 全年 | 6 | A small plain cream cake topped with fruit, candles just blown out and thin smoke rising, on a home table. Close-up in dim warm light at night. |
 | stock_021 | 冰拿鐵和一塊巴斯克蛋糕 | coffee、cafe、dessert | D12 | 全時段 | 全年 | 10 | An iced latte in a clear glass and a slice of burnt Basque cheesecake on a wooden table in an indie cafe. Shot from directly above, soft even light. |
 | stock_022 | 塞得滿滿的一袋紅豆餅 | dessert、city | D12 | 全時段 | 冬 | 1 | A plain paper bag stuffed with freshly made red bean wheel cakes on a street stall counter, steam rising in the cold air, the stall behind softly out of focus. Close-up, overcast winter light. |
@@ -733,7 +761,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_032 | 闔上的筆電、耳機和一杯水 | desk、work | D03、D11 | 全時段 | 全年 | 13 | A closed plain matte gray laptop with a completely blank, smooth lid, plain black headphones and a glass of water on a home desk, a few plants nearby. Shot from slightly above, even indoor light. |
 | stock_033 | 圖書館長桌上的筆記和螢光筆 | desk、book | D19 | 全時段 | 全年 | 11 | An open notebook with pastel highlighter stripes over faint ruled lines on a long library table, highlighters scattered in front of it. Shot at a low angle from across the table with a shallow depth of field, so the pages melt into soft pastel stripes while the highlighters in front stay sharp, soft even library light. |
 | stock_034 | 教室最後一排的空課桌椅 | desk | D19 | 白天 | 全年 | 8 | Empty desks and chairs in the back row of a university classroom, a clean blank blackboard far ahead. Shot at eye level from the back row, daylight from the side windows. |
-| stock_035 | 宿舍書桌上的檯燈和一疊講義 | desk、book、night | D19 | 晚上 | 全年 | 16 | A dorm desk at night with a lamp, a stack of handouts covered in faint gray lines and a plain silver drink can. Shot at a 45-degree angle, warm desk lamp light in a dark room. |
+| stock_035 | 宿舍書桌上的檯燈和一疊講義 | desk、book、night | D19 | 晚上 | 全年 | 16 | A dorm desk at night with a lamp, a stack of handouts lying face down so only their blank white backs show, and a plain silver drink can, against a plain wooden shelf. Shot at a 45-degree angle, warm desk lamp light in a dark room. |
 | stock_036 | 茶水間的咖啡機和一排馬克杯 | coffee、work | D03 | 全時段 | 全年 | 7 | An office pantry counter with a plain stainless coffee machine and a row of mismatched solid-color mugs. Shot at eye level, flat fluorescent light. |
 | stock_037 | 小豬撲滿和一小堆銅板 | — | D05 | 全時段 | 全年 | 14 | A ceramic piggy bank next to a small pile of coins on a desk. Close-up, even indoor light. |
 | stock_038 | 計算機和一疊皺皺的發票 | desk、work | D05、D24 | 全時段 | 全年 | 7 | A small pile of crumpled thermal-paper receipts lying face down on an office desk, so only their blank white backs show, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light. |
@@ -747,7 +775,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_046 | 平板架在棉被上追劇 | calm、night | D09、D08 | 晚上 | 全年 | 8 | A tablet propped up on a rumpled blanket in bed, seen from behind at a low angle, so only the back of its plain dark case shows while the screen's cool glow spills onto the blanket and the wall in a dark room. |
 | stock_047 | 電影院空位子上的一桶爆米花 | night | D09、D01 | 全時段 | 全年 | 4 | A plain red-and-white striped bucket of popcorn on an empty cinema seat in a dim theater, the big screen a soft blurred glow far ahead. Shot at eye level from the next seat. |
 | stock_048 | 演唱會手燈放在托特包上 | music | D08 | 全時段 | 全年 | 17 | A glowing plain light stick resting on a plain canvas tote bag on a chair. Close-up, even indoor light, the light stick's soft glow. |
-| stock_049 | 棒球場外野的空看台 | outdoor | D07 | 白天 | 全年 | 15 | Empty green outfield seats at a baseball stadium with the green field beyond, the far stands softly out of focus. Wide shot from the stands, bright overcast daylight. |
+| stock_049 | 棒球場外野的空看台 | outdoor | D07 | 白天 | 全年 | 15 | A row of empty green plastic outfield seats at a baseball stadium, shot close along the row at seat height with a shallow depth of field, so the green field and the plain dark green outfield wall beyond melt into soft blurred color. Bright overcast daylight. |
 | stock_050 | 籃球場邊的籃球和水壺 | fitness、outdoor | D07、D18 | 白天 | 全年 | 14 | A worn orange basketball and a water bottle at the edge of an outdoor neighborhood court. Shot from a low angle, bright daylight. |
 | stock_051 | 茶几上拼到一半的拼圖 | calm、art | D22、D23 | 全時段 | 全年 | 5 | A half-finished jigsaw puzzle of a blue sky and sea on a coffee table, loose pieces scattered around. Shot from directly above, even indoor light. |
 | stock_052 | 木桌上的底片相機和幾卷底片 | art | D11 | 全時段 | 全年 | 9 | A plain black film camera and a few plain film canisters on a wooden table. Close-up at a 45-degree angle, soft even light. |
