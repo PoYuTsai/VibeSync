@@ -3533,5 +3533,568 @@
       "reason": "未通過第 2 項：玻璃上一整排綠色弧線貼紙、門上的咖啡海報，加上店裡清楚的貨架，一看就像真實的連鎖便利商店；指令原本要店裡糊成光，畫出來卻是清楚的；貼紙在玻璃上、跟雨傘同一個距離，模糊會像後製，場景改寫成近拍、店裡糊成白光，等重畫",
       "replacedBy": "第 8 批 d21bc79b-image.png"
     }
+  ],
+  "legacyLicense": "docs/licenses/practice_moment_scene_assets.md",
+  "legacy": [
+    {
+      "assetId": "moment_coffee_cup",
+      "source": "assets/images/practice_moments/moment_coffee_cup.webp",
+      "sha256": "a719299722b9675633a97e0364c1cb147c5ef93200f5329bf28d5e16353bff53",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "木桌上一杯熱咖啡，杯墊上留著咖啡漬",
+      "tags": [
+        "coffee",
+        "cafe",
+        "calm"
+      ],
+      "domains": [
+        "D12"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_cafe_corner",
+      "source": "assets/images/practice_moments/moment_cafe_corner.webp",
+      "sha256": "e4be5b8a95151173c5f8a092699d29242084e6cac7791d722695937c351ff1b6",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "咖啡廳窗邊角落的小木桌和吊燈",
+      "tags": [
+        "cafe",
+        "work",
+        "desk"
+      ],
+      "domains": [
+        "D12",
+        "D03"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_dessert_plate",
+      "source": "assets/images/practice_moments/moment_dessert_plate.webp",
+      "sha256": "1272b6e1914c2101744c364da8778b3d2d1b3bca078b6923af3ea2f512ab1f58",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "吃到一半的蛋糕和一杯熱茶",
+      "tags": [
+        "dessert",
+        "cafe",
+        "food"
+      ],
+      "domains": [
+        "D12"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_home_cooking",
+      "source": "assets/images/practice_moments/moment_home_cooking.webp",
+      "sha256": "49ef0064253b832e8395c52062bceb72df0e83e9632593211c12661e04b66667",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "瓦斯爐上鍋裡炒著青菜，砧板上切好的蔥",
+      "tags": [
+        "cooking",
+        "food"
+      ],
+      "domains": [
+        "D12",
+        "D14"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_late_night_snack",
+      "source": "assets/images/practice_moments/moment_late_night_snack.webp",
+      "sha256": "1a6473f1b681d73279ad30aa4133d9164d1866eba7d9b0d19bdd6a338a553e49",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "深夜桌燈下一碗冒著熱氣的泡麵",
+      "tags": [
+        "food",
+        "night"
+      ],
+      "domains": [
+        "D12",
+        "D23"
+      ],
+      "dayPart": "深夜",
+      "dayParts": [
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_street_night",
+      "source": "assets/images/practice_moments/moment_street_night.webp",
+      "sha256": "4a7c88eeae170ae084c0d132e67228ee5d3ca787f9ddde835c0ec41f218df386",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "雨後老街騎樓下停滿機車的夜景",
+      "tags": [
+        "night",
+        "city",
+        "walk"
+      ],
+      "domains": [
+        "D13",
+        "D23"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_sunset_sky",
+      "source": "assets/images/practice_moments/moment_sunset_sky.webp",
+      "sha256": "d5bf6af0ab7df68de3ab75b613b9a145fc0f81938b98a31c53f59d02512bd6a3",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "傍晚的粉紫色晚霞和頂樓水塔",
+      "tags": [
+        "sky",
+        "calm",
+        "outdoor"
+      ],
+      "domains": [
+        "D21",
+        "D23"
+      ],
+      "dayPart": "傍晚",
+      "dayParts": [
+        "afternoon",
+        "early_evening"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_sea_view",
+      "source": "assets/images/practice_moments/moment_sea_view.webp",
+      "sha256": "bb0cb41b83f2066c4cd09306326c9f64c2bcf2fe472ef49cb4556d1a1e1aa0eb",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "陰天的海岸礁石和浪花",
+      "tags": [
+        "sea",
+        "travel",
+        "outdoor"
+      ],
+      "domains": [
+        "D17",
+        "D21"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_mountain_trail",
+      "source": "assets/images/practice_moments/moment_mountain_trail.webp",
+      "sha256": "78e26cce077452103e87415e6f94fbe700b4b6b8ac87b536e9446f942b13866b",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "竹林步道上的石階",
+      "tags": [
+        "outdoor",
+        "nature",
+        "fitness"
+      ],
+      "domains": [
+        "D17",
+        "D18"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_gym_corner",
+      "source": "assets/images/practice_moments/moment_gym_corner.webp",
+      "sha256": "560ba474d329cd416152cc1e2aaa165116b1936ae22461f630f109ab7be5ec7a",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "健身房角落的啞鈴架和長椅",
+      "tags": [
+        "fitness"
+      ],
+      "domains": [
+        "D18",
+        "D07"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_yoga_mat",
+      "source": "assets/images/practice_moments/moment_yoga_mat.webp",
+      "sha256": "fe576d05b0b33058dcf86631c243a47b722fd4558243bc9b23303a037300e106",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "木地板上的瑜伽墊、毛巾和水壺",
+      "tags": [
+        "fitness",
+        "calm"
+      ],
+      "domains": [
+        "D18"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_cat_nap",
+      "source": "assets/images/practice_moments/moment_cat_nap.webp",
+      "sha256": "040e454c4f7e57192887ebd7c0c1f8c19a7d1411dacf385f0340431ca629a161",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "貓窩在沙發毯子上睡覺",
+      "tags": [
+        "pet",
+        "calm"
+      ],
+      "domains": [
+        "D16"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_dog_walk",
+      "source": "assets/images/practice_moments/moment_dog_walk.webp",
+      "sha256": "0c193fde3a16e28ef83e87a8a9cc508a06aa999c66d111cec5d4d7a2b59739c0",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "河濱步道上散步的柴犬背影",
+      "tags": [
+        "pet",
+        "outdoor",
+        "walk"
+      ],
+      "domains": [
+        "D16"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_bookshelf",
+      "source": "assets/images/practice_moments/moment_bookshelf.webp",
+      "sha256": "a7e12d0fada5d92c2072a28834e6c1fe8e0939b738b7520b69038c390b338ce6",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "書架旁的小桌上攤開的書和一杯咖啡",
+      "tags": [
+        "book",
+        "calm"
+      ],
+      "domains": [
+        "D23"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_desk_work",
+      "source": "assets/images/practice_moments/moment_desk_work.webp",
+      "sha256": "46cbb6bfa55b71c1d5af1f66b33985597faa810fb36ca2fc657dbe758858522d",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "夜裡桌燈下打開的筆電和散落的便條紙",
+      "tags": [
+        "desk",
+        "work"
+      ],
+      "domains": [
+        "D03"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_exhibition_wall",
+      "source": "assets/images/practice_moments/moment_exhibition_wall.webp",
+      "sha256": "a04546f641a9ced9bab17c40c8a1c08184784f3c791053249b4a6293fd53c73e",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "展覽空間白牆上的三幅抽象畫",
+      "tags": [
+        "art",
+        "city"
+      ],
+      "domains": [
+        "D23"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_live_stage",
+      "source": "assets/images/practice_moments/moment_live_stage.webp",
+      "sha256": "36eb1456cd8f3f267f2c7f7182109b527f1da2cb71f64fe875be6dc5c14f9e4a",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "小型展演空間的舞台，紅色燈光打在麥克風上",
+      "tags": [
+        "music",
+        "night"
+      ],
+      "domains": [
+        "D08",
+        "D23"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md；舞台下方有不可辨識的觀眾頭部黑影，舊圖庫規格允許，沿用"
+    },
+    {
+      "assetId": "moment_flower_bunch",
+      "source": "assets/images/practice_moments/moment_flower_bunch.webp",
+      "sha256": "d07a55c424e3b674dab2f6776032140dccccfa54de8d0f107eadf85227a05f6b",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "流理台上用牛皮紙包著的一束花",
+      "tags": [
+        "calm",
+        "nature"
+      ],
+      "domains": [
+        "D01",
+        "D23"
+      ],
+      "dayPart": "全時段",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon",
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_rainy_window",
+      "source": "assets/images/practice_moments/moment_rainy_window.webp",
+      "sha256": "71603d32558ac68055f7746bfa8fc65dcbfa2c2e7629ab0458db58fb0dc0c8d8",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "下雨天的窗上滿是水滴，窗外的路燈糊成光點",
+      "tags": [
+        "rain",
+        "calm"
+      ],
+      "domains": [
+        "D21"
+      ],
+      "dayPart": "晚上",
+      "dayParts": [
+        "early_evening",
+        "evening",
+        "late_night"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    },
+    {
+      "assetId": "moment_train_window",
+      "source": "assets/images/practice_moments/moment_train_window.webp",
+      "sha256": "54e836ca6463dc733607fb7ee5856f6bf39b453436f39c6e781145f77e633202",
+      "size": [
+        960,
+        720
+      ],
+      "status": "ready",
+      "description": "火車窗外的稻田和遠山",
+      "tags": [
+        "commute",
+        "travel"
+      ],
+      "domains": [
+        "D13",
+        "D17"
+      ],
+      "dayPart": "白天",
+      "dayParts": [
+        "morning",
+        "noon",
+        "afternoon"
+      ],
+      "season": "全年",
+      "review": "沿用 2026-08-24 的舊圖庫（App 內建），原樣複製；授權與審核見 docs/licenses/practice_moment_scene_assets.md"
+    }
   ]
 }

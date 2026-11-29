@@ -20,6 +20,10 @@
 
 方形母檔直接縮到 1080×1080，不裁切；App 的 4:3 配圖框自己置中裁切。
 品質 80，單張目標 160 KB；超過硬上限 200 KB 才把品質降到 75，再超過就算失敗。
+
+manifest 的 legacy 是舊圖庫的 20 張（App 內建的 assets/images/practice_moments）。
+它們不重新轉檔：核對 sha256 後原樣複製到同一個輸出資料夾，檔名是 <assetId>.webp，
+跟新圖走同一條 Storage 網址（圖庫規劃 3.3）。App 內建的檔案不動。
 安裝：pip install Pillow
 """
 
@@ -139,7 +143,28 @@ def main() -> int:
         note = "" if len(data) <= target_bytes else f" (over {output['targetKB']} KB target)"
         print(f"ok   {asset_id}: {len(data) // 1024} KB q{used}{note}")
 
-    stray = sorted(p.name for p in out_dir.glob("stock_*.webp") if p.name not in expected)
+    for entry in manifest.get("legacy", []):
+        asset_id = entry["assetId"]
+        expected.add(f"{asset_id}.webp")
+        if only and asset_id not in only:
+            continue
+        source = ROOT / entry["source"]
+        if not source.is_file() or sha256_of(source) != entry["sha256"]:
+            print(f"FAIL {asset_id}: legacy source missing or sha256 mismatch", file=sys.stderr)
+            failures += 1
+            continue
+        target = out_dir / f"{asset_id}.webp"
+        data = source.read_bytes()
+        if not target.is_file() or target.read_bytes() != data:
+            target.write_bytes(data)
+        print(f"copy {asset_id}: {len(data) // 1024} KB")
+
+    stray = sorted(
+        p.name
+        for pattern in ("stock_*.webp", "moment_*.webp")
+        for p in out_dir.glob(pattern)
+        if p.name not in expected
+    )
     for name in stray:
         print(f"WARN stray file {name}", file=sys.stderr)
     return 1 if failures else 0

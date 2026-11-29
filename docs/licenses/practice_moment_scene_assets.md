@@ -4,6 +4,11 @@ Date: 2026-08-24
 
 Scope:
 - `assets/images/practice_moments/*.webp`（20 張情境圖）
+- 2026-11-29 起，同一批 20 張的位元組相同副本也放在
+  `supabase/storage/practice-moment-images/stock/v1/<id>.webp`，跟第二版圖庫一起上傳 Storage、
+  走同一條網址（`docs/plans/2026-11-27-practice-moments-stock-images-plan.md` 3.3）。
+  App 內建的檔案不變；副本的中文描述、領域與時段記在 `tools/gen-moment-stock-images/manifest.json`
+  的 `legacy`，授權與審核仍以本文件為準。
 
 Source:
 - 由 OpenAI gpt-image 2.0（ChatGPT 內建 imagegen）生成，非取自第三方圖庫或影片。

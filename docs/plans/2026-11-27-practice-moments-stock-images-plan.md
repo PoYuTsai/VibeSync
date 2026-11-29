@@ -2,6 +2,7 @@
 
 - 日期：2026-11-27
 - 狀態：規劃，Bruce 已選定（2026-11-27、11-29，見第 10 節），待 Eric 確認。零程式改動、零模型呼叫、零正式環境操作。
+- 進度（2026-11-29）：S2 素材備齊（PR #131）：新圖 100 張、舊圖庫 20 張副本、轉檔工具、manifest、授權紀錄與素材測試；待 Eric 終審。S3 以後還沒開始。
 - 需求（Bruce）：用 ChatGPT 生成的 100 張情境圖當庫存，取代 Fal.ai 自動生成的圖；Fal.ai 當備用。
 - 生成指令：`docs/plans/2026-11-27-moment-stock-image-prompts.md`（第三版：全部改成正面指令，分成每組 6 張的獨立指令；配合生活圈改版，更像真實 Threads 的貼文附圖；100 張的場景、中文描述、標籤、領域、時段、季節都已定好）
 - 相關：原設計 `docs/plans/2026-08-21-practice-moments-design.md`、生圖設計 `docs/plans/2026-08-25-practice-moments-generated-images.md`、重複率分析 `docs/plans/2026-08-25-practice-moments-image-duplication.md`、舊圖庫規範 `docs/plans/2026-08-24-practice-moments-scene-image-prompts.md`、上線手冊 `docs/practice-moment-image-activation-runbook.md`

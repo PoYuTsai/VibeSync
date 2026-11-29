@@ -6,6 +6,8 @@
 放在 `supabase/storage/practice-moment-images/stock/v1/stock_001.webp`…`stock_100.webp`。
 這些圖不打包進 App；部署時連同爆文的 20 張一起上傳 Storage。上傳屬於正式環境動作，要 Eric 同意（規劃第 7 節「正式 A」）。
 
+圖庫上線時共 120 張：這 100 張，加上舊圖庫 20 張的位元組相同副本（`moment_*.webp`，同一個資料夾）。舊圖庫的授權與審核見 `practice_moment_scene_assets.md`，它們的中文描述、領域與時段記在 manifest 的 `legacy`。素材測試 `tools/gen-moment-stock-images/stock_assets_test.ts` 守住張數、尺寸、大小、編號，以及每個配圖題材在每個時段都有候選。
+
 - 規劃：`docs/plans/2026-11-27-practice-moments-stock-images-plan.md`
 - 生成指令與場景表：`docs/plans/2026-11-27-moment-stock-image-prompts.md`（第三版）
 - 轉檔工具與 manifest：`tools/gen-moment-stock-images/`
