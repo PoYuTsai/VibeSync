@@ -2,7 +2,7 @@
 
 - 日期：2026-11-27（第三版：全部改成正面指令，分成每組 6 張的獨立指令）
 - 用途：「她們的動態」貼文配圖的庫存圖庫，她們的貼文和路人貼文共用（規劃見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）
-- 狀態：收件中。已收 4 批共 64 張，60 張通過並轉檔、4 張等重畫（2026-11-29，第 1–10 組與第 11 組 4 張）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
+- 狀態：收件中。已收 5 批共 80 張，74 張通過並轉檔、6 張等重畫（2026-11-29，第 1–13 組與第 14 組 2 張）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
 - 要守的規則跟舊圖庫一樣（`docs/plans/2026-08-24-practice-moments-scene-image-prompts.md`），寫法改成正面指令
 
 ## 版本紀錄
@@ -12,6 +12,8 @@
 - stock_056（第 1 批）：畫出來是雨天，描述改成「下雨天公車窗外流過的街景」；標籤、時段不變。
 - stock_006（第 3 批）：畫出來是微波義大利麵，描述改成「租屋處小摺疊桌上的微波義大利麵」。
 - stock_008（第 3 批）：蓋子是打開的、菜裝得滿滿，描述改成「自助餐夾了滿滿一盒，炸雞排壓在飯上」；標籤、領域不變。
+- stock_040（第 5 批）：氣泡紙大多還在箱子裡，描述改成「剛拆開的包裹，氣泡紙裡露出白色盒子」。
+- stock_032、stock_092（第 5 批）：筆電上蓋有真實品牌的標誌、便利商店的玻璃貼紙和店內海報一看就像真實的連鎖店，場景改寫成上蓋全素面的筆電，以及近拍、店裡糊成白光的雨傘；分組指令與場景表同步更新，重畫用的指令見「重畫指令」。
 - stock_086（第 4 批）：畫出來是起霧的山上、桌面濕濕的，描述改成「起霧的山上，露營帳篷前的小桌和咖啡壺」。
 - stock_033、stock_043（第 4 批）：筆記本寫滿看不懂的假中文字、手把一看就是真實的遊戲機手把，場景改寫成從桌子對面低角度拍、讓頁面糊成色塊，以及素面黑色手把配空白圓鈕；分組指令與場景表同步更新，重畫用的指令見「重畫指令」。
 - stock_038、stock_046（第 3 批）：發票正面印滿看得懂的字、平板螢幕亮著影片畫面，場景改寫成發票翻到背面、平板從背後拍，分組指令與場景表同步更新；重畫用的指令見「重畫指令」。
@@ -398,7 +400,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 第 3 張：An opened package on the floor with bubble wrap spilling out and a plain white gadget box. Shot from directly above, even indoor light.
 第 4 張：A plate of neatly cut fruit under plastic wrap on a dining table, a small fork beside it. Shot at a 45-degree angle, soft indoor light.
 第 5 張：A pair of plain solid-color running shoes and a sports watch with a dark face on a doorstep mat. Shot from directly above, even light.
-第 6 張：A long row of umbrellas leaning against a convenience store entrance on a rainy day, the store's bright light glowing softly out of focus behind them. Shot at eye level, gray rainy light.
+第 6 張：A long row of umbrellas leaning against the plain clear glass front of a convenience store on a rainy day. Shot close at umbrella height with a shallow depth of field, so the store behind the glass melts into soft white light and blurred color, gray rainy light.
 ````
 
 ### 第 13 組
@@ -425,7 +427,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 
 第 1 張：A freshly peeled Taiwanese rice dumpling on a plate, its bamboo leaves opened, a small dish of sauce beside it. Close-up, even indoor light.
 第 2 張：A plain white classic rice cooker steaming on a kitchen counter, the steam clearly visible. Shot at eye level, flat kitchen light.
-第 3 張：A closed laptop with plain black headphones and a glass of water on a home desk, a few plants nearby. Shot from slightly above, even indoor light.
+第 3 張：A closed plain matte gray laptop with a completely blank, smooth lid, plain black headphones and a glass of water on a home desk, a few plants nearby. Shot from slightly above, even indoor light.
 第 4 張：A new phone lying with its dark glass screen up beside its plain white box and cables on a desk. Shot from directly above, even indoor light.
 第 5 張：Wet asphalt after rain reflecting traffic lights and shop lights as long colorful streaks of bokeh. Shot from a low angle near the ground, night street light.
 第 6 張：An open scooter seat storage compartment stuffed with a raincoat, a helmet and snack bags in solid colors. Shot from directly above, soft shade.
@@ -605,6 +607,32 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 第 2 張：A plain matte black game controller with blank round buttons and a simple rounded shape, next to an open plain silver bag of chips on a sofa cushion, lit by the bluish glow of a TV just out of frame. Shot from slightly above in a dark room.
 ````
 
+### 第 3 次重畫（第 5 批的 stock_032、stock_092）
+
+這段的檔名依序是：`stock_032`、`stock_092`
+
+````text
+請照順序畫下面 2 個場景，每個場景各畫成一張獨立的正方形照片，一共 2 張。
+
+這些照片是台灣 Threads 上隨手分享的貼文附圖，像用手機順手拍下、直接貼上去的那種。這 2 張是 2 則各自獨立的貼文，每張的地點、角度、光線、色調都各有變化。
+
+每張都這樣畫：
+1. 正方形 1:1 的滿版照片。主體放在畫面中央，約佔中間 70%，四邊留一點背景。
+2. 手機隨手拍的原始照片：照片寫實、手機相機的原色、自然曝光、一點點雜訊、手機鏡頭的自然景深。角度可以有點歪，構圖隨性。
+3. 室內的桌面留著生活痕跡：紙巾、包裝袋、水漬、吃到一半、隨手放的雜物。
+4. 畫面裡只有物品和空間，四周安靜空蕩。物品都是放著的：放在桌上、地上、椅子上或架上。
+5. 物品表面都是素面純色，或只有簡單的色塊和花紋。街上的店面虛化成柔和的色塊和光斑。
+6. 地點是隨處可見的台灣日常：老公寓、騎樓、巷弄、小吃店、早餐店、便利商店、捷運、機車、河濱、鐵窗、亞熱帶植物。
+7. 角度、光線、時段、季節都照場景寫的來畫；場景寫了節日或季節，才畫出那個季節，其餘的畫成一年四季都會看到的樣子。
+8. 場景寫到失敗、好笑、被吹翻的，就照實拍出那種狼狽的真實感。
+9. 色調柔和，亮部和暗部都保留細節，放在深色畫面上也舒服。
+
+Style for every image: a casual smartphone photo taken in Taiwan, present day, shared on social media. Candid and lived-in, casual slightly tilted framing, natural phone-camera colors, soft natural exposure, gentle sensor noise, natural phone-lens depth of field, photorealistic. A quiet, empty scene of objects and space only. Plain solid-color surfaces; storefronts melt into soft bokeh. Full-bleed square photo.
+
+第 1 張：A closed plain matte gray laptop with a completely blank, smooth lid, plain black headphones and a glass of water on a home desk, a few plants nearby. Shot from slightly above, even indoor light.
+第 2 張：A long row of umbrellas leaning against the plain clear glass front of a convenience store on a rainy day. Shot close at umbrella height with a shallow depth of field, so the store behind the glass melts into soft white light and blurred color, gray rainy light.
+````
+
 ## 審核對照（不用貼給 ChatGPT）
 
 規則跟舊圖庫一樣，只是改成正面寫法。審核時照右欄逐張檢查。
@@ -702,7 +730,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_029 | 空著的會議室，白板什麼都沒寫 | work | D03、D04 | 白天 | 全年 | 15 | An empty meeting room with a long table, chairs pushed in and a clean blank whiteboard. Wide shot from the doorway, daylight through the blinds. |
 | stock_030 | 下班後的辦公室只剩一盞桌燈亮著 | work、night | D03、D04 | 晚上 | 全年 | 12 | A dark open-plan office after hours, dark monitors and empty chairs, one desk lamp still on. Wide shot at eye level, the single lamp the only light. |
 | stock_031 | 離職打包的紙箱：馬克杯、盆栽和桌燈 | work | D04、D23 | 全時段 | 全年 | 6 | A plain cardboard box on a desk holding a mug, a small potted plant and a desk lamp, packed up as if on the last day at a job. Shot at eye level, flat office light. |
-| stock_032 | 闔上的筆電、耳機和一杯水 | desk、work | D03、D11 | 全時段 | 全年 | 13 | A closed laptop with plain black headphones and a glass of water on a home desk, a few plants nearby. Shot from slightly above, even indoor light. |
+| stock_032 | 闔上的筆電、耳機和一杯水 | desk、work | D03、D11 | 全時段 | 全年 | 13 | A closed plain matte gray laptop with a completely blank, smooth lid, plain black headphones and a glass of water on a home desk, a few plants nearby. Shot from slightly above, even indoor light. |
 | stock_033 | 圖書館長桌上的筆記和螢光筆 | desk、book | D19 | 全時段 | 全年 | 11 | An open notebook with pastel highlighter stripes over faint ruled lines on a long library table, highlighters scattered in front of it. Shot at a low angle from across the table with a shallow depth of field, so the pages melt into soft pastel stripes while the highlighters in front stay sharp, soft even library light. |
 | stock_034 | 教室最後一排的空課桌椅 | desk | D19 | 白天 | 全年 | 8 | Empty desks and chairs in the back row of a university classroom, a clean blank blackboard far ahead. Shot at eye level from the back row, daylight from the side windows. |
 | stock_035 | 宿舍書桌上的檯燈和一疊講義 | desk、book、night | D19 | 晚上 | 全年 | 16 | A dorm desk at night with a lamp, a stack of handouts covered in faint gray lines and a plain silver drink can. Shot at a 45-degree angle, warm desk lamp light in a dark room. |
@@ -710,7 +738,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_037 | 小豬撲滿和一小堆銅板 | — | D05 | 全時段 | 全年 | 14 | A ceramic piggy bank next to a small pile of coins on a desk. Close-up, even indoor light. |
 | stock_038 | 計算機和一疊皺皺的發票 | desk、work | D05、D24 | 全時段 | 全年 | 7 | A small pile of crumpled thermal-paper receipts lying face down on an office desk, so only their blank white backs show, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light. |
 | stock_039 | 玄關疊了好幾個網購紙箱 | calm | D24、D14 | 全時段 | 全年 | 4 | Several plain brown cardboard boxes sealed with clear packing tape, stacked by an apartment door. Shot at a 45-degree angle, flat hallway light. |
-| stock_040 | 拆開的包裹和滿地氣泡紙 | calm | D24、D11 | 全時段 | 全年 | 12 | An opened package on the floor with bubble wrap spilling out and a plain white gadget box. Shot from directly above, even indoor light. |
+| stock_040 | 剛拆開的包裹，氣泡紙裡露出白色盒子 | calm | D24、D11 | 全時段 | 全年 | 12 | An opened package on the floor with bubble wrap spilling out and a plain white gadget box. Shot from directly above, even indoor light. |
 | stock_041 | 桌上幾個紅包袋 | — | D05、D15 | 全時段 | 農曆年 | 8 | A few plain red envelopes with a simple gold foil pattern, fanned out on a wooden table. Close-up from above, warm even indoor light. |
 | stock_042 | 夾娃娃機裡的一堆布偶 | city、night | D22、D24、D10 | 全時段 | 全年 | 6 | A claw machine full of plush toys in simple original round animal shapes and solid pastel colors, reflections on the glass, the shop's bright lights glowing. Shot through the glass at eye level. |
 | stock_043 | 沙發上的遊戲手把和一包洋芋片 | calm | D10 | 晚上 | 全年 | 10 | A plain matte black game controller with blank round buttons and a simple rounded shape, next to an open plain silver bag of chips on a sofa cushion, lit by the bluish glow of a TV just out of frame. Shot from slightly above in a dark room. |
@@ -762,7 +790,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_089 | 地墊上的啞鈴和毛巾 | fitness | D18 | 全時段 | 全年 | 1 | A pair of plain black dumbbells and a towel on a rubber mat in a small gym. Shot from a low angle, flat gym light. |
 | stock_090 | 一隻拖鞋孤零零留在巷子中間 | city | D22 | 全時段 | 全年 | 16 | A single blue-and-white rubber slipper lying alone in the middle of a quiet alley. Shot from a low angle, overcast light. |
 | stock_091 | 被丟在人行道上的沙發 | city | D22、D14 | 全時段 | 全年 | 8 | An old sofa left on a sidewalk beside a lamp post. A quick snapshot while walking, overcast light. |
-| stock_092 | 便利商店門口排成一排的雨傘 | rain、city | D22、D21 | 全時段 | 全年 | 12 | A long row of umbrellas leaning against a convenience store entrance on a rainy day, the store's bright light glowing softly out of focus behind them. Shot at eye level, gray rainy light. |
+| stock_092 | 便利商店門口排成一排的雨傘 | rain、city | D22、D21 | 全時段 | 全年 | 12 | A long row of umbrellas leaning against the plain clear glass front of a convenience store on a rainy day. Shot close at umbrella height with a shallow depth of field, so the store behind the glass melts into soft white light and blurred color, gray rainy light. |
 | stock_093 | 電線上停了一整排鴿子 | sky、city | D22 | 白天 | 全年 | 2 | A long row of pigeons sitting on a power line above a residential street. Shot looking up, flat overcast sky. |
 | stock_094 | 塞滿東西的機車置物箱 | commute | D22、D13 | 全時段 | 全年 | 13 | An open scooter seat storage compartment stuffed with a raincoat, a helmet and snack bags in solid colors. Shot from directly above, soft shade. |
 | stock_095 | 吧台上螢幕朝下的手機和半杯調酒 | night、calm | D20、D23、D01 | 晚上 | 全年 | 14 | A smartphone lying face down on a bar counter next to a half-finished cocktail. Close-up, dim amber bar light at night. |
