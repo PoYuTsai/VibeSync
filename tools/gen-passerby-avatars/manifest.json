@@ -1,7 +1,7 @@
 {
   "spec": "docs/plans/2026-11-27-practice-moments-taiwan-circle-spec.md 第 4.6 節、D30–D32",
   "license": "docs/licenses/practice_passerby_avatars.md",
-  "numbering": "編號已定案（2026-11-27）：Eric 決定不等 ChatGPT 名冊，人設照編號補在 docs/plans/2026-11-27-passerby-roster.md",
+  "numbering": "編號已定案（2026-11-27）：Bruce 決定不等 ChatGPT 名冊，人設照編號補在 docs/plans/2026-11-27-passerby-roster.md",
   "metadataKeys": {
     "batch": "收件批次",
     "renumberedFrom": "改號前的暫定編號（固定角色的專屬照到了，原本暫放的圖讓出編號）",
@@ -10,7 +10,7 @@
     "lowNeckline": "原圖低胸，不佔 D33 名額，比照 D33 裁到胸口以上",
     "backless": "原圖露背，不佔 D33 名額，比照 D33 裁到肩膀",
     "note": "內容與轉檔處理的說明，給人看",
-    "retouched": "美顏或精修感較重：生成指令原本上限 3 位（pb_006、pb_016、pb_022），Eric 決定另收 4 張，共 7 張",
+    "retouched": "美顏或精修感較重：生成指令原本上限 3 位（pb_006、pb_016、pb_022），Bruce 決定另收 4 張，共 7 張",
     "removed": "（頂層欄位）換下來不用的圖，保留原圖指紋與裁切設定，需要時可以換回",
     "formerAssetId": "換下前的暫定編號",
     "removedReason": "換下的原因"
@@ -524,7 +524,7 @@
       ],
       "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
       "retouched": true,
-      "note": "女｜泳池邊坐著微笑，泳裝（美顏較重，Eric 決定收下；裁到鎖骨以上）",
+      "note": "女｜泳池邊坐著微笑，泳裝（美顏較重，Bruce 決定收下；裁到鎖骨以上）",
       "crop": [
         437,
         90,
@@ -1223,7 +1223,7 @@
       ],
       "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
       "retouched": true,
-      "note": "女｜餐廳舉香檳、身旁購物袋（原圖低胸；美顏較重，Eric 決定收下；裁到胸口以上）",
+      "note": "女｜餐廳舉香檳、身旁購物袋（原圖低胸；美顏較重，Bruce 決定收下；裁到胸口以上）",
       "crop": [
         420,
         80,
@@ -1243,7 +1243,7 @@
       ],
       "provenance": "收到的檔案經 iOS 另存，C2PA 已被移除",
       "retouched": true,
-      "note": "女｜海邊岩岸坐著、短髮被風吹亂，泳裝（寫真感較重，Eric 決定收下；裁到鎖骨以上）",
+      "note": "女｜海邊岩岸坐著、短髮被風吹亂，泳裝（寫真感較重，Bruce 決定收下；裁到鎖骨以上）",
       "crop": [
         492,
         0,
@@ -1300,7 +1300,7 @@
       ],
       "provenance": "C2PA：ChatGPT（gpt-image），OpenAI 簽章，建立於 2026-11-27T07:17:21Z",
       "retouched": true,
-      "note": "女｜頂樓泳池夜景，泳裝（美顏較重，Eric 決定收下；裁到鎖骨以上）",
+      "note": "女｜頂樓泳池夜景，泳裝（美顏較重，Bruce 決定收下；裁到鎖骨以上）",
       "crop": [
         432,
         70,
@@ -1634,7 +1634,7 @@
         1000,
         500
       ],
-      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟收下的 AAC804D7 同樣是泳池邊的泳裝照；兩張都留，泳池背景會到 5 張",
+      "removedReason": "Bruce 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟收下的 AAC804D7 同樣是泳池邊的泳裝照；兩張都留，泳池背景會到 5 張",
       "removedOn": "2026-11-27"
     },
     {
@@ -1655,7 +1655,7 @@
         550
       ],
       "lowNeckline": true,
-      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟 pb_067 都是夜裡車內自拍、低胸；妝感也偏精修",
+      "removedReason": "Bruce 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟 pb_067 都是夜裡車內自拍、低胸；妝感也偏精修",
       "removedOn": "2026-11-27"
     },
     {
@@ -1676,7 +1676,7 @@
         360
       ],
       "lowNeckline": true,
-      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟 pb_070 幾乎一樣：都是飯店對鏡自拍、手機遮臉、低胸",
+      "removedReason": "Bruce 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：跟 pb_070 幾乎一樣：都是飯店對鏡自拍、手機遮臉、低胸",
       "removedOn": "2026-11-27"
     },
     {
@@ -1697,7 +1697,7 @@
         520
       ],
       "backless": true,
-      "removedReason": "Eric 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：泳池背景、回眸姿勢都已經太多；夕陽網美感也偏精修",
+      "removedReason": "Bruce 決定收下美顏較重的 4 張，女生名額已滿，換下跟其他照片最像的：泳池背景、回眸姿勢都已經太多；夕陽網美感也偏精修",
       "removedOn": "2026-11-27"
     },
     {
@@ -1715,7 +1715,7 @@
         "scale": 0.84,
         "shiftY": 0.04
       },
-      "removedReason": "Eric 決定換成自己挑的 2 張長輩圖；原本這張跟 pb_098、pb_100 同樣是「潮阿嬤」概念",
+      "removedReason": "Bruce 決定換成自己挑的 2 張長輩圖；原本這張跟 pb_098、pb_100 同樣是「潮阿嬤」概念",
       "removedOn": "2026-11-27"
     },
     {
@@ -1733,7 +1733,7 @@
         "scale": 0.84,
         "shiftY": 0.05
       },
-      "removedReason": "Eric 決定換成自己挑的 2 張長輩圖；原本這張跟 pb_098、pb_099 同樣是「潮阿嬤」概念",
+      "removedReason": "Bruce 決定換成自己挑的 2 張長輩圖；原本這張跟 pb_098、pb_099 同樣是「潮阿嬤」概念",
       "removedOn": "2026-11-27"
     }
   ]
