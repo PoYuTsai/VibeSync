@@ -2,7 +2,7 @@
 
 - 日期：2026-11-27（第三版：全部改成正面指令，分成每組 6 張的獨立指令）
 - 用途：「她們的動態」貼文配圖的庫存圖庫，她們的貼文和路人貼文共用（規劃見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）
-- 狀態：收件中。已收 2 批共 32 張，都已審核並轉檔（2026-11-29，第 1–5 組全部與第 6 組 2 張）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
+- 狀態：收件中。已收 3 批共 48 張，46 張通過並轉檔、2 張等重畫（2026-11-29，第 1–8 組）；收件與審核紀錄見 `docs/licenses/practice_moment_stock_images.md`
 - 要守的規則跟舊圖庫一樣（`docs/plans/2026-08-24-practice-moments-scene-image-prompts.md`），寫法改成正面指令
 
 ## 版本紀錄
@@ -10,6 +10,9 @@
 **收件後的調整**
 
 - stock_056（第 1 批）：畫出來是雨天，描述改成「下雨天公車窗外流過的街景」；標籤、時段不變。
+- stock_006（第 3 批）：畫出來是微波義大利麵，描述改成「租屋處小摺疊桌上的微波義大利麵」。
+- stock_008（第 3 批）：蓋子是打開的、菜裝得滿滿，描述改成「自助餐夾了滿滿一盒，炸雞排壓在飯上」；標籤、領域不變。
+- stock_038、stock_046（第 3 批）：發票正面印滿看得懂的字、平板螢幕亮著影片畫面，場景改寫成發票翻到背面、平板從背後拍，分組指令與場景表同步更新；重畫用的指令見「重畫指令」。
 
 **第三版**
 
@@ -241,7 +244,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 第 1 張：A plain white cup of instant noodles with a smartphone lying face down on the lid to hold it shut, on a desk late at night. Close-up, lit only by a small warm desk lamp in a dark room.
 第 2 張：A heaped bowl of mango shaved ice with condensed milk running down the side, on a table at a shaved-ice shop, the shop interior softly out of focus. Shot at a 45-degree angle, bright summer daylight from the open shopfront.
 第 3 張：An office pantry counter with a plain stainless coffee machine and a row of mismatched solid-color mugs. Shot at eye level, flat fluorescent light.
-第 4 張：A pile of crumpled thermal-paper receipts covered in faint gray lines on a desk, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light.
+第 4 張：A small pile of crumpled thermal-paper receipts lying face down on an office desk, so only their blank white backs show, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light.
 第 5 張：Decorative iron window grilles with potted plants in a quiet residential alley. Shot from a low angle looking up, soft daylight.
 第 6 張：A black stray dog napping on the stone steps of a temple courtyard beside a plain red wooden pillar. Shot at a 45-degree angle, soft daylight.
 ````
@@ -271,7 +274,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 第 1 張：An overfilled Taiwanese buffet takeaway box in plain kraft paper, side dishes piled so high over the rice that the lid stays propped open. Shot from directly above, flat fluorescent light.
 第 2 張：Empty desks and chairs in the back row of a university classroom, a clean blank blackboard far ahead. Shot at eye level from the back row, daylight from the side windows.
 第 3 張：A few plain red envelopes with a simple gold foil pattern, fanned out on a wooden table. Close-up from above, warm even indoor light.
-第 4 張：A tablet propped on a blanket in bed, seen from the side so its screen light spills onto the blanket in a dark room. Shot at a low angle from the bed.
+第 4 張：A tablet propped up on a rumpled blanket in bed, seen from behind at a low angle, so only the back of its plain dark case shows while the screen's cool glow spills onto the blanket and the wall in a dark room.
 第 5 張：A traditional market vegetable stall early in the morning, piles of greens and fruit in crates, the alley behind softly out of focus. Shot at a 45-degree angle, a bare bulb hanging over the stall.
 第 6 張：An old sofa left on a sidewalk beside a lamp post. A quick snapshot while walking, overcast light.
 ````
@@ -544,6 +547,36 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 第 4 張：Two plain cups of coffee facing each other on a small cafe table, both chairs empty. Shot at eye level across the table, soft even cafe light.
 ````
 
+## 重畫指令
+
+收件審核沒過的，在這裡給重畫用的完整指令，貼法跟分組指令一樣。
+
+### 第 1 次重畫（第 3 批的 stock_038、stock_046）
+
+這段的檔名依序是：`stock_038`、`stock_046`
+
+````text
+請照順序畫下面 2 個場景，每個場景各畫成一張獨立的正方形照片，一共 2 張。
+
+這些照片是台灣 Threads 上隨手分享的貼文附圖，像用手機順手拍下、直接貼上去的那種。這 2 張是 2 則各自獨立的貼文，每張的地點、角度、光線、色調都各有變化。
+
+每張都這樣畫：
+1. 正方形 1:1 的滿版照片。主體放在畫面中央，約佔中間 70%，四邊留一點背景。
+2. 手機隨手拍的原始照片：照片寫實、手機相機的原色、自然曝光、一點點雜訊、手機鏡頭的自然景深。角度可以有點歪，構圖隨性。
+3. 室內的桌面留著生活痕跡：紙巾、包裝袋、水漬、吃到一半、隨手放的雜物。
+4. 畫面裡只有物品和空間，四周安靜空蕩。物品都是放著的：放在桌上、地上、椅子上或架上。
+5. 物品表面都是素面純色，或只有簡單的色塊和花紋。街上的店面虛化成柔和的色塊和光斑。
+6. 地點是隨處可見的台灣日常：老公寓、騎樓、巷弄、小吃店、早餐店、便利商店、捷運、機車、河濱、鐵窗、亞熱帶植物。
+7. 角度、光線、時段、季節都照場景寫的來畫；場景寫了節日或季節，才畫出那個季節，其餘的畫成一年四季都會看到的樣子。
+8. 場景寫到失敗、好笑、被吹翻的，就照實拍出那種狼狽的真實感。
+9. 色調柔和，亮部和暗部都保留細節，放在深色畫面上也舒服。
+
+Style for every image: a casual smartphone photo taken in Taiwan, present day, shared on social media. Candid and lived-in, casual slightly tilted framing, natural phone-camera colors, soft natural exposure, gentle sensor noise, natural phone-lens depth of field, photorealistic. A quiet, empty scene of objects and space only. Plain solid-color surfaces; storefronts melt into soft bokeh. Full-bleed square photo.
+
+第 1 張：A small pile of crumpled thermal-paper receipts lying face down on an office desk, so only their blank white backs show, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light.
+第 2 張：A tablet propped up on a rumpled blanket in bed, seen from behind at a low angle, so only the back of its plain dark case shows while the screen's cool glow spills onto the blanket and the wall in a dark room.
+````
+
 ## 審核對照（不用貼給 ChatGPT）
 
 規則跟舊圖庫一樣，只是改成正面寫法。審核時照右欄逐張檢查。
@@ -615,9 +648,9 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_003 | 早餐店鐵盤上的蘿蔔糕和一大杯冰奶茶 | food | D12 | 白天 | 全年 | 3 | Pan-fried turnip cake on a metal breakfast-shop plate, a large plain cup of iced milk tea and a plain squeeze bottle of sauce nearby. Shot quickly from directly above, bright daylight from the open shopfront. |
 | stock_004 | 鹽酥雞紙袋放在機車腳踏板上 | food、night | D12、D22 | 晚上 | 全年 | 4 | An open paper bag of Taiwanese popcorn chicken with bamboo skewers, resting on the footboard of a parked scooter at night. Shot from above, harsh orange street light. |
 | stock_005 | 熱炒店滿桌的菜和幾罐啤酒 | food、night | D12、D03 | 晚上 | 全年 | 5 | A stir-fry restaurant table crowded with dishes, plain green beer cans and glasses, red plastic stools around it, an after-work dinner mess. Shot at a 45-degree angle, bright white restaurant light at night. |
-| stock_006 | 租屋處小摺疊桌上的微波便當 | food | D12、D14 | 全時段 | 全年 | 6 | A microwaved convenience-store meal in a plain clear plastic container on a small folding table in a tiny rented room, the edge of a bed in the frame. Shot from above at a slight tilt, flat ceiling light. |
+| stock_006 | 租屋處小摺疊桌上的微波義大利麵 | food | D12、D14 | 全時段 | 全年 | 6 | A microwaved convenience-store meal in a plain clear plastic container on a small folding table in a tiny rented room, the edge of a bed in the frame. Shot from above at a slight tilt, flat ceiling light. |
 | stock_007 | 深夜的泡麵，蓋子上壓著手機 | food、night | D12、D20、D23 | 深夜 | 全年 | 7 | A plain white cup of instant noodles with a smartphone lying face down on the lid to hold it shut, on a desk late at night. Close-up, lit only by a small warm desk lamp in a dark room. |
-| stock_008 | 自助餐夾太多菜，便當盒蓋不起來 | food | D12、D22 | 全時段 | 全年 | 8 | An overfilled Taiwanese buffet takeaway box in plain kraft paper, side dishes piled so high over the rice that the lid stays propped open. Shot from directly above, flat fluorescent light. |
+| stock_008 | 自助餐夾了滿滿一盒，炸雞排壓在飯上 | food | D12、D22 | 全時段 | 全年 | 8 | An overfilled Taiwanese buffet takeaway box in plain kraft paper, side dishes piled so high over the rice that the lid stays propped open. Shot from directly above, flat fluorescent light. |
 | stock_009 | 拉花失敗的熱拿鐵，愛心歪成一團 | coffee、cafe | D12、D22 | 全時段 | 全年 | 17 | A hot latte with failed latte art, the heart shape smeared into a lopsided blob, on a saucer at a cafe table. Close-up from above at a casual tilt, soft even cafe light. |
 | stock_010 | 騎樓下機車坐墊上的一杯外帶咖啡 | coffee、commute、city | D13、D12 | 全時段 | 全年 | 9 | A plain white paper cup of takeaway coffee resting on the seat of a parked scooter under a Taiwanese arcade, tiled floor around it. Shot at seat level, soft shade under the arcade. |
 | stock_011 | 早午餐的鬆餅，糖漿滴到盤子外 | food、cafe | D12、D01 | 白天 | 全年 | 10 | A brunch plate of pancakes with syrup dripping off the edge, a fork resting on the table. Shot at a 45-degree angle, bright soft window light. |
@@ -647,7 +680,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_035 | 宿舍書桌上的檯燈和一疊講義 | desk、book、night | D19 | 晚上 | 全年 | 16 | A dorm desk at night with a lamp, a stack of handouts covered in faint gray lines and a plain silver drink can. Shot at a 45-degree angle, warm desk lamp light in a dark room. |
 | stock_036 | 茶水間的咖啡機和一排馬克杯 | coffee、work | D03 | 全時段 | 全年 | 7 | An office pantry counter with a plain stainless coffee machine and a row of mismatched solid-color mugs. Shot at eye level, flat fluorescent light. |
 | stock_037 | 小豬撲滿和一小堆銅板 | — | D05 | 全時段 | 全年 | 14 | A ceramic piggy bank next to a small pile of coins on a desk. Close-up, even indoor light. |
-| stock_038 | 計算機和一疊皺皺的發票 | desk、work | D05、D24 | 全時段 | 全年 | 7 | A pile of crumpled thermal-paper receipts covered in faint gray lines on a desk, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light. |
+| stock_038 | 計算機和一疊皺皺的發票 | desk、work | D05、D24 | 全時段 | 全年 | 7 | A small pile of crumpled thermal-paper receipts lying face down on an office desk, so only their blank white backs show, a calculator softly out of focus at the edge of the frame. Shot from above at a slight tilt, even indoor light. |
 | stock_039 | 玄關疊了好幾個網購紙箱 | calm | D24、D14 | 全時段 | 全年 | 4 | Several plain brown cardboard boxes sealed with clear packing tape, stacked by an apartment door. Shot at a 45-degree angle, flat hallway light. |
 | stock_040 | 拆開的包裹和滿地氣泡紙 | calm | D24、D11 | 全時段 | 全年 | 12 | An opened package on the floor with bubble wrap spilling out and a plain white gadget box. Shot from directly above, even indoor light. |
 | stock_041 | 桌上幾個紅包袋 | — | D05、D15 | 全時段 | 農曆年 | 8 | A few plain red envelopes with a simple gold foil pattern, fanned out on a wooden table. Close-up from above, warm even indoor light. |
@@ -655,7 +688,7 @@ Style for every image: a casual smartphone photo taken in Taiwan, present day, s
 | stock_043 | 沙發上的遊戲手把和一包洋芋片 | calm | D10 | 晚上 | 全年 | 10 | A game controller and an open plain silver bag of chips on a sofa cushion, lit by the bluish glow of a TV just out of frame. Shot from slightly above in a dark room. |
 | stock_044 | 電競桌上發光的鍵盤，螢幕關著 | desk、night | D10、D11、D20 | 晚上 | 全年 | 2 | A gaming desk at night with a backlit RGB keyboard with blank keycaps and a mouse, the monitor dark. Shot at a 45-degree angle, the keyboard's colored glow the main light. |
 | stock_045 | 剛拆開的新手機和白色盒子 | desk | D11 | 全時段 | 全年 | 13 | A new phone lying with its dark glass screen up beside its plain white box and cables on a desk. Shot from directly above, even indoor light. |
-| stock_046 | 平板架在棉被上追劇 | calm、night | D09、D08 | 晚上 | 全年 | 8 | A tablet propped on a blanket in bed, seen from the side so its screen light spills onto the blanket in a dark room. Shot at a low angle from the bed. |
+| stock_046 | 平板架在棉被上追劇 | calm、night | D09、D08 | 晚上 | 全年 | 8 | A tablet propped up on a rumpled blanket in bed, seen from behind at a low angle, so only the back of its plain dark case shows while the screen's cool glow spills onto the blanket and the wall in a dark room. |
 | stock_047 | 電影院空位子上的一桶爆米花 | night | D09、D01 | 全時段 | 全年 | 4 | A plain red-and-white striped bucket of popcorn on an empty cinema seat in a dim theater, the big screen a soft blurred glow far ahead. Shot at eye level from the next seat. |
 | stock_048 | 演唱會手燈放在托特包上 | music | D08 | 全時段 | 全年 | 17 | A glowing plain light stick resting on a plain canvas tote bag on a chair. Close-up, even indoor light, the light stick's soft glow. |
 | stock_049 | 棒球場外野的空看台 | outdoor | D07 | 白天 | 全年 | 15 | Empty green outfield seats at a baseball stadium with the green field beyond, the far stands softly out of focus. Wide shot from the stands, bright overcast daylight. |
