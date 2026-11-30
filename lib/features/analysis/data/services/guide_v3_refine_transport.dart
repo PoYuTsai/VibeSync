@@ -16,11 +16,8 @@ import 'package:http/http.dart' as http;
 import '../../../../core/config/environment.dart';
 import '../../../../core/services/message_calculator.dart';
 import '../../../../core/services/supabase_service.dart';
-import '../../../conversation/domain/entities/message.dart';
-import '../../../conversation/domain/entities/session_context.dart';
 import '../../domain/entities/analysis_models.dart';
-import '../../domain/entities/guide_v3_refine.dart';
-import '../../domain/entities/guide_v3_result.dart';
+import '../../application/ports/guide_v3_refine_send_port.dart';
 import 'analysis_auxiliary_client.dart' show kAnalyzeTextRequestTimeout;
 import 'analysis_transport_support.dart';
 
@@ -47,119 +44,42 @@ GuideV3RefineSessionSnapshot? defaultGuideV3RefineSession() {
   );
 }
 
-sealed class GuideV3RefineHttpOutcome {
-  const GuideV3RefineHttpOutcome();
-}
-
-/// 伺服器回 200。
-final class GuideV3RefineHttpSuccess extends GuideV3RefineHttpOutcome {
-  const GuideV3RefineHttpSuccess({required this.body, required this.result});
-
-  final Map<String, dynamic> body;
-  final AnalysisResult result;
-}
-
-/// 伺服器回了確定的答案（不是 200）。
-final class GuideV3RefineHttpRejected extends GuideV3RefineHttpOutcome {
-  const GuideV3RefineHttpRejected({
-    required this.status,
-    required this.code,
-    required this.message,
-    required this.body,
-  });
-
-  final int status;
-  final String? code;
-  final String message;
-  final Map<String, dynamic> body;
-}
-
-/// 至少送出過一次，重試用完（或中途換了帳號、畫面不要了）還是沒有確定的答案：可能已經算過 1 次免費。
-final class GuideV3RefineHttpUncertain extends GuideV3RefineHttpOutcome {
-  const GuideV3RefineHttpUncertain(
-      {this.lastCode, this.accountChanged = false});
-
-  final String? lastCode;
-  final bool accountChanged;
-}
-
-/// 一次都沒送出（沒網路、還沒送就發現換帳號、登入失效、畫面不要了）：一定沒算。
-final class GuideV3RefineHttpNotSent extends GuideV3RefineHttpOutcome {
-  const GuideV3RefineHttpNotSent({required this.code});
-
-  /// `NETWORK_ERROR`、`ACCOUNT_CHANGED`、`UNAUTHORIZED`、`CANCELLED`。
-  final String code;
-}
-
-/// 一次任務卡再調送出的內容（App 的 body）。
-class GuideV3RefineRequest {
-  const GuideV3RefineRequest({
-    required this.messages,
-    required this.userDraft,
-    required this.refineInstruction,
-    required this.anchorText,
-    required this.spec,
-    required this.quick,
-    required this.requestId,
-    required this.expectedUserId,
-    this.sessionContext,
-    this.conversationSummary,
-    this.partnerSummary,
-    this.effectiveStyleContext,
-    this.knownContactName,
-  });
-
-  final List<Message> messages;
-  final String userDraft;
-  final String refineInstruction;
-  final String anchorText;
-  final GuideV3RefineSpec spec;
-  final GuideV3RefineQuick? quick;
-  final String requestId;
-  final String expectedUserId;
-  final SessionContext? sessionContext;
-  final String? conversationSummary;
-  final String? partnerSummary;
-  final String? effectiveStyleContext;
-  final String? knownContactName;
-
-  /// 帳號、App 版本與訂閱資料之外的部分（每一次重試都一樣）。指令照原樣送：按快捷指令時就是那一顆的固定文字。
-  Map<String, dynamic> toJson() {
-    final draft = userDraft.trim();
-    final anchor = anchorText.trim();
-    String? optional(String? value) {
-      final trimmed = value?.trim();
-      return trimmed == null || trimmed.isEmpty ? null : trimmed;
-    }
-
-    final context = sessionContext;
-    final note = optional(context?.analysisContextNote);
-    return {
-      'messages': messages.map(analysisMessagePayload).toList(),
-      if (context != null)
-        'sessionContext': {
-          'meetingContext': context.meetingContext.label,
-          'duration': context.duration.label,
-          'goal': context.goal.label,
-          if (note != null) 'analysisContextNote': note,
-        },
-      if (optional(conversationSummary) != null)
-        'conversationSummary': optional(conversationSummary),
-      if (optional(partnerSummary) != null)
-        'partnerSummary': optional(partnerSummary),
-      if (optional(effectiveStyleContext) != null)
-        'effectiveStyleContext': optional(effectiveStyleContext),
-      if (optional(knownContactName) != null)
-        'knownContactName': optional(knownContactName),
-      'userDraft': draft,
-      'refineInstruction': refineInstruction,
-      if (anchor.isNotEmpty && anchor != draft) 'refineAnchorText': anchor,
-      'guideV3Card': spec.toRequestJson(quick: quick?.wire),
-      'expectedUserId': expectedUserId,
-      'requestId': requestId,
-      'billingProtocolVersion': MessageCalculator.billingProtocolVersion,
-    };
+/// 帳號、App 版本與訂閱資料之外的部分（每一次重試都一樣）。指令照原樣送：按快捷指令時就是那一顆的固定文字。
+Map<String, dynamic> guideV3RefineRequestJson(GuideV3RefineRequest request) {
+  final draft = request.userDraft.trim();
+  final anchor = request.anchorText.trim();
+  String? optional(String? value) {
+    final trimmed = value?.trim();
+    return trimmed == null || trimmed.isEmpty ? null : trimmed;
   }
+
+  final context = request.sessionContext;
+  final note = optional(context?.analysisContextNote);
+  return {
+    'messages': request.messages.map(analysisMessagePayload).toList(),
+    if (context != null)
+      'sessionContext': {
+        'meetingContext': context.meetingContext.label,
+        'duration': context.duration.label,
+        'goal': context.goal.label,
+        if (note != null) 'analysisContextNote': note,
+      },
+    if (optional(request.conversationSummary) != null)
+      'conversationSummary': optional(request.conversationSummary),
+    if (optional(request.partnerSummary) != null)
+      'partnerSummary': optional(request.partnerSummary),
+    if (optional(request.effectiveStyleContext) != null)
+      'effectiveStyleContext': optional(request.effectiveStyleContext),
+    if (optional(request.knownContactName) != null)
+      'knownContactName': optional(request.knownContactName),
+    'userDraft': draft,
+    'refineInstruction': request.refineInstruction,
+    if (anchor.isNotEmpty && anchor != draft) 'refineAnchorText': anchor,
+    'guideV3Card': request.spec.toRequestJson(quick: request.quick?.wire),
+    'expectedUserId': request.expectedUserId,
+    'requestId': request.requestId,
+    'billingProtocolVersion': MessageCalculator.billingProtocolVersion,
+  };
 }
 
 /// 送出後沒拿到確定答案、可以用同一個 requestId 再送的伺服器代碼。
@@ -225,7 +145,7 @@ class GuideV3RefineTransport {
     GuideV3RefineRequest request, {
     bool Function()? stillWanted,
   }) async {
-    final base = request.toJson();
+    final base = guideV3RefineRequestJson(request);
     var sent = false;
     String? lastCode;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
@@ -300,6 +220,7 @@ class GuideV3RefineTransport {
             code: code,
             message: message,
             body: data,
+            sentBefore: attempt > 0,
           );
         }
         lastCode = code ?? 'HTTP_$status';

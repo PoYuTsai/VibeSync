@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:vibesync/features/analysis/application/ports/guide_v3_refine_send_port.dart';
 import 'package:vibesync/features/analysis/data/services/guide_v3_refine_transport.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
