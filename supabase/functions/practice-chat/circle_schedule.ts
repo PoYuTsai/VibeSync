@@ -680,6 +680,16 @@ export function circleScheduledViral(post: CirclePlannedPost): {
   };
 }
 
+/**
+ * 已經發布的爆文（feed 從 DB 讀到 `post_type_id` 是 V01–V20）串要套的演員規則。爆文庫仍只經
+ * 排程讀；這裡只回規則，不回原文，也不能拿來發文。
+ */
+export function circleScheduledViralThreadRules(
+  viralId: string,
+): readonly CircleViralThreadRule[] {
+  return circleViralPost(viralId)?.threadRules ?? [];
+}
+
 /** 生活圈貼文的鍵（5.1）：`c:{authorId}:{postDate}:{slot}`。 */
 export function circlePostKey(
   post: Pick<CirclePlannedPost, "authorId" | "postDate" | "slot">,
