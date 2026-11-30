@@ -53,8 +53,8 @@ export const CIRCLE_COST_WRITE_TIMEOUT_MS = 2_500;
  * DeepSeek 尖峰時段（台北時間，左閉右開，只算平日週一到週五）：09–12 點與 14–18 點，
  * 也就是 UTC 01–04 點與 06–10 點（規格 11A.1）。尖峰單價是離峰的 2 倍。
  * 這兩段的 UTC 日期跟台北日期相同，所以看台北的星期幾就等於看 UTC 的星期幾。
- * 2026-11 多個第三方價格頁都寫週一到週五、週末全天離峰；有一處另外寫中國國定
- * 假日也算離峰，這裡不處理，那幾天只會估高。上線前 Eric 核對單價時一併確認。
+ * 2026-11-30 Eric 方對過官方價格頁（#134）：週一到週五才有尖峰，週末全天離峰。官方
+ * 另外寫中國國定假日整天算離峰，這裡不處理，那幾天只會估高。
  */
 export const DEEPSEEK_PEAK_HOURS_TAIPEI: ReadonlyArray<
   readonly [number, number]
@@ -132,6 +132,20 @@ interface DbResult {
   error: { message: string } | null;
 }
 
+/**
+ * 逾時時通知呼叫端（telemetry 用）。回呼本身丟錯也不能讓保險絲跟著丟錯：吞掉、記一行
+ * warn，照樣回 fail-open 的結果（#134 主審 P2）。
+ */
+function notifyTimeout(onTimeout: (() => void) | undefined): void {
+  try {
+    onTimeout?.();
+  } catch (e) {
+    logWarn("practice_circle_cost_on_timeout_failed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 /** 髒值（null／字串亂碼／NaN）一律當成讀不到。 */
 function finiteNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -190,14 +204,16 @@ export async function readCircleSpentUsdToday(
     return spent;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    if (message === "circle_cost_timeout") onTimeout?.();
+    if (message === "circle_cost_timeout") notifyTimeout(onTimeout);
     logWarn("practice_circle_cost_read_failed", { day, error: message });
     return null;
   }
 }
 
 /**
- * 把一筆花費累加進今天，回傳 `{ usd, before, after }`。`after` 來自單一 statement
+ * 把一筆花費累加進今天，回傳 `{ usd, before, after }`。
+ * 注意：死線不會取消底層的 DB 請求，逾時回 null 時那一筆仍可能已經寫進去；呼叫端
+ * 不要把逾時當成「沒寫進去」重送（#134 主審的殘餘風險）。`after` 來自單一 statement
  * 的 upsert（`add_practice_circle_cost`），所以 `before < budget <= after` 可以判斷
  * 「這一次剛好跨過門檻」。`usd <= 0` 時完全不打 RPC；失敗一律回 null ＋ 一行 warn。
  */
@@ -231,7 +247,7 @@ export async function recordCircleCost(
     return { usd, before: after - usd, after };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    if (message === "circle_cost_timeout") onTimeout?.();
+    if (message === "circle_cost_timeout") notifyTimeout(onTimeout);
     logWarn("practice_circle_cost_write_failed", { day, error: message });
     return null;
   }

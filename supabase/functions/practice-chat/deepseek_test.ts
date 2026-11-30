@@ -307,6 +307,29 @@ Deno.test("parseDeepSeekUsage：讀不出可靠的數字就回 null（呼叫端�
       { prompt_cache_hit_tokens: 384, completion_tokens: 20 },
       { prompt_cache_miss_tokens: 116, completion_tokens: 20 },
       { prompt_tokens: "500", completion_tokens: 20 },
+      // 數字互相矛盾（#134 主審 P2）：照收的話，對不上的那段輸入會漏算。
+      {
+        prompt_tokens: 500,
+        prompt_cache_hit_tokens: 0,
+        prompt_cache_miss_tokens: 0,
+        completion_tokens: 20,
+      },
+      {
+        prompt_tokens: 500,
+        prompt_cache_hit_tokens: 100,
+        prompt_cache_miss_tokens: 300,
+        completion_tokens: 20,
+      },
+      {
+        prompt_tokens: 500,
+        prompt_cache_hit_tokens: 600,
+        completion_tokens: 20,
+      },
+      {
+        prompt_tokens: 500,
+        prompt_cache_miss_tokens: 600,
+        completion_tokens: 20,
+      },
     ]
   ) {
     assertEquals(parseDeepSeekUsage(raw), null, JSON.stringify(raw));
