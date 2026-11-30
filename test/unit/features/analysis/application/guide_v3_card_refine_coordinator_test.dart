@@ -573,6 +573,35 @@ void main() {
     expect(h.records.calls, ['load', 'savePending:req-1']);
   });
 
+  test(
+      '同一張卡兩筆排隊，清理之後才放行第一筆（刪帳號：帳號還在）：第一筆回來被擋，第二筆進門就停，沒有送出、沒有存待確認（#136 程式主審第 1 輪 P2-1）',
+      () async {
+    final h = _Harness([
+      () => _success('第一筆'),
+      () => _success('第二筆'),
+    ]);
+    h.gate = Completer<void>();
+    final first = h.refine();
+    await Future<void>.delayed(Duration.zero);
+    expect(h.requests, hasLength(1));
+    // 第二筆帶著清理前的背景資料排隊。
+    final second = h.refine();
+    await Future<void>.delayed(Duration.zero);
+    expect(h.session.isBusy(_identity.key), isTrue);
+
+    h.clearLocalData(signOut: false);
+    h.gate!.complete();
+
+    expect(_stopped(await first).reason, GuideV3CardRefineStop.accountChanged);
+    final queued = _stopped(await second);
+    expect(queued.reason, GuideV3CardRefineStop.accountChanged);
+    expect(queued.message, '帳號已切換，這次沒有送出，不會用掉免費次數。');
+    expect(h.requests, hasLength(1));
+    expect(h.records.calls, ['load', 'savePending:req-1']);
+    expect(h.records.inner.records, isEmpty);
+    expect((await h.coordinator.loadCard(_identity)).pending, isNull);
+  });
+
   test('讀紀錄的時候本機資料被清掉了：不送、不存待確認（程式主審第 2 輪 P2-3）', () async {
     for (final signOut in [true, false]) {
       final h = _Harness([() => _success('x')]);

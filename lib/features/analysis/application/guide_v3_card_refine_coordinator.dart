@@ -307,12 +307,20 @@ class GuideV3CardRefineCoordinator {
     required bool Function() isStillCurrent,
     required bool Function() isPanelOpen,
   }) {
+    // 按下去那一刻的本機資料世代，在排隊之前就記下來。之後換了帳號，或登出、刪帳號清掉了本機資料（世代變了），這一筆
+    // 就不再寫任何東西、不交給畫面，不會把清掉的計數、待確認和背景資料寫回去（程式主審第 2 輪 P2-3）。排隊等門的時候
+    // 被清掉，進門時馬上比得出來（#136 程式主審第 1 輪 P2-1：原本進門後才記，排隊中的那一筆會記到清理後的世代，把舊的
+    // 背景資料存回去）。每一次寫入都是核對完馬上呼叫，中間沒有 await；Hive 那一份從呼叫到進盒子也沒有 await，清理又是
+    // 一開始就換世代。
+    final epoch = _localDataEpoch();
     return _session.withCardLane(identity.key, () async {
       if (!isStillCurrent()) {
         return const GuideV3CardRefineStopped(GuideV3CardRefineStop.cancelled);
       }
       final owner = identity.ownerUserId;
-      if (_currentUserId() != owner) {
+      bool stale() => _currentUserId() != owner || _localDataEpoch() != epoch;
+      // 進門時馬上核對：不是原帳號，或排隊的時候本機資料被清掉了，就不讀、不送、不寫。
+      if (stale()) {
         return GuideV3CardRefineStopped(
           GuideV3CardRefineStop.accountChanged,
           message: operation == null
@@ -320,11 +328,6 @@ class GuideV3CardRefineCoordinator {
               : GuideV3CardRefineTexts.notSentAccountChanged,
         );
       }
-      // 這一次開始時的本機資料世代。之後換了帳號，或登出、刪帳號清掉了本機資料（世代變了），這一筆就不再寫任何
-      // 東西、不交給畫面，不會把清掉的計數、待確認和背景資料寫回去（程式主審第 2 輪 P2-3）。每一次寫入都是核對完
-      // 馬上呼叫，中間沒有 await；Hive 那一份從呼叫到進盒子也沒有 await，清理又是一開始就換世代。
-      final epoch = _localDataEpoch();
-      bool stale() => _currentUserId() != owner || _localDataEpoch() != epoch;
 
       // 拿到門之後重讀：等著的面板不能用自己手上的舊計數送出第 4 次。
       final record = await _loadQuietly(identity);
