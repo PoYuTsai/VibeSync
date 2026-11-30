@@ -45,9 +45,11 @@ import {
 import {
   type CircleGenerationConfig,
   type CircleGenerationDeps,
+  type CircleStop,
   type CircleThreadTarget,
   fillCirclePosts,
   fillCircleThreads,
+  newCircleStop,
 } from "./circle_generate.ts";
 import { circleCityAccount, circlePasserby } from "./circle_roster.ts";
 import { circleScheduledViralThreadRules } from "./circle_schedule.ts";
@@ -72,6 +74,7 @@ import {
   type MomentsHandlerDeps,
   type MomentsSupabaseClient,
 } from "./moments_handler.ts";
+import { FEED_WINDOW_DAYS } from "./moments_constants.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { getPracticeGirlProfile } from "./practice_persona.ts";
 import type { TaipeiDayPart } from "./time_context.ts";
@@ -468,21 +471,26 @@ function chunksOf<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
+/** 各貼文已經 ready 的波次。`complete` 是每一塊都讀到了（回覆分頁要靠它決定游標）。 */
 async function threadsFor(
   supabase: CircleHandlerSupabase,
   keys: readonly string[],
-): Promise<Map<string, CircleThreadWave[]>> {
-  const all = new Map<string, CircleThreadWave[]>();
+): Promise<{ waves: Map<string, CircleThreadWave[]>; complete: boolean }> {
+  const waves = new Map<string, CircleThreadWave[]>();
   const results = await Promise.all(
     chunksOf(keys, CIRCLE_LIST_THREADS_MAX_KEYS).map((chunk) =>
       listCircleThreads(supabase, chunk)
     ),
   );
+  let complete = true;
   for (const chunk of results) {
-    if (chunk === null) continue; // 讀不到就當成還沒有串，照樣回貼文。
-    for (const [key, waves] of chunk) all.set(key, waves);
+    if (chunk === null) {
+      complete = false; // feed 與單串照樣回貼文，當成還沒有串。
+      continue;
+    }
+    for (const [key, list] of chunk) waves.set(key, list);
   }
-  return all;
+  return { waves, complete };
 }
 
 interface PageThreads {
@@ -495,7 +503,10 @@ async function pageThreads(
   supabase: CircleHandlerSupabase,
   posts: readonly FeedPost[],
 ): Promise<PageThreads> {
-  const waves = await threadsFor(supabase, posts.map((p) => p.candidate.key));
+  const { waves } = await threadsFor(
+    supabase,
+    posts.map((p) => p.candidate.key),
+  );
   const waiting = posts.filter((p) => {
     if (waves.has(p.candidate.key)) return false;
     const target = threadTarget(p);
@@ -537,14 +548,15 @@ function backgroundScheduler(
 
 /**
  * 回應送出後背景再補（8.2、6.3）：熱度 2 以上與爆文的長串放不進請求內的 8 秒，
- * 在這裡完成（25 秒）。
+ * 在這裡完成（25 秒）。跟請求共用停止狀態：請求內已經確認超支就不排（#137 主審 P2）。
  */
 function scheduleBackgroundThreads(
   deps: CircleHandlerDeps,
   targets: readonly CircleThreadTarget[],
   now: Date,
+  stop: CircleStop,
 ): void {
-  if (!deps.generation || targets.length === 0) return;
+  if (!deps.generation || targets.length === 0 || stop.blown) return;
   const schedule = backgroundScheduler(deps);
   if (!schedule) return;
   const task = fillCircleThreads({
@@ -553,6 +565,7 @@ function scheduleBackgroundThreads(
     now,
     deadlineAt: Date.now() +
       (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS),
+    stop,
   }).then(() => undefined).catch((e) => {
     logWarn("practice_circle_background_threads_failed", {
       error: e instanceof Error ? e.message : String(e),
@@ -648,6 +661,8 @@ async function feed(args: {
     (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS);
   const since = windowStart(now);
   const base = deps.storagePublicUrlBase;
+  // 這個請求的各批生成（貼文、請求內的串、背景的串）共用一個停止狀態。
+  const stop = newCircleStop();
 
   // 她的貼文：話題篩選不含她；第一頁走 practice_moments（補位照舊），翻頁只讀。
   // 生活圈貼文的補生成同時跑，共用請求內的死線。
@@ -658,7 +673,7 @@ async function feed(args: {
       ? herPostsWithFill(deps, userId, now)
       : herPostsReadOnly(deps, userId, since),
     tab === "for_you" && deps.generation
-      ? fillCirclePosts({ deps: deps.generation, now, deadlineAt })
+      ? fillCirclePosts({ deps: deps.generation, now, deadlineAt, stop })
       : Promise.resolve(null),
   ]);
   const herPosts = (herSource ?? []).filter((p) =>
@@ -724,10 +739,11 @@ async function feed(args: {
       targets,
       now,
       deadlineAt,
+      stop,
     });
   }
   const threads = await pageThreads(deps.supabase, page);
-  scheduleBackgroundThreads(deps, targets, now);
+  scheduleBackgroundThreads(deps, targets, now, stop);
 
   // 任何一邊讀不到就不給游標：不能跳過還沒讀到的那一段，重新整理再試。
   const sourcesComplete = fetched !== null && herSource !== null;
@@ -748,7 +764,13 @@ async function feed(args: {
   };
 }
 
-/** 從貼文鍵找到那一則（生活圈或已抽到的她）；看不到回 null。 */
+/**
+ * 從貼文鍵找到那一則（生活圈或已抽到的她）；看不到回 null。只讀那一天（#137 主審
+ * P2）：
+ * - 生活圈：這位作者在那一個台北日、而且已經到時間的貼文（最多兩格）。
+ * - 她：先確認抽到；moments 的 RPC 只能從某天往後讀，所以只接受 moments 自己 14 天
+ *   範圍內的鍵（更早的直接當成找不到、不讀），範圍內再照鍵找，還沒到時間的不給看。
+ */
 async function findPost(
   deps: CircleHandlerDeps,
   userId: string,
@@ -762,6 +784,9 @@ async function findPost(
     const drawn = await drawnProfileIds(deps.supabase, userId);
     if (drawn === null) return "error";
     if (!drawn.has(author.id)) return null;
+    if (postDate < addDaysToIsoDate(taipeiDay(now), -(FEED_WINDOW_DAYS - 1))) {
+      return null;
+    }
     const posts = await listHerPosts(
       deps.supabase,
       [author.id],
@@ -769,15 +794,20 @@ async function findPost(
       deps.storagePublicUrlBase,
     );
     if (posts === null) return "error";
-    return posts.find((p) => p.candidate.key === key) ?? null;
+    const post = posts.find((p) => p.candidate.key === key) ?? null;
+    return post && Date.parse(post.candidate.postedAt) <= now.getTime()
+      ? post
+      : null;
   }
+  const dayEnd = Date.parse(`${addDaysToIsoDate(postDate, 1)}T00:00:00+08:00`) -
+    1;
   const posts = await listCirclePage(deps.supabase, {
     since: postDate,
-    until: now,
+    until: new Date(Math.min(now.getTime(), dayEnd)),
     topic: null,
     authorId: author.id,
     cursor: null,
-    limit: 100,
+    limit: 2,
     base: deps.storagePublicUrlBase,
   });
   if (posts === null) return "error";
@@ -805,6 +835,7 @@ async function thread(args: {
   // 放不進這 8 秒的長串（爆文、熱度 3）交給背景。
   if (deps.generation && post.postDate >= windowStart(now)) {
     const target = threadTarget(post);
+    const stop = newCircleStop();
     const report = await fillCircleThreads({
       deps: deps.generation,
       targets: [target],
@@ -812,9 +843,10 @@ async function thread(args: {
       deadlineAt: Date.now() +
         (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS),
       maxThreads: 1,
+      stop,
     });
     if (report.outcomes.some((o) => o.outcome === "deadline")) {
-      scheduleBackgroundThreads(deps, [target], now);
+      scheduleBackgroundThreads(deps, [target], now, stop);
     }
   }
   const threads = await pageThreads(deps.supabase, [post]);
@@ -925,6 +957,9 @@ async function profile(args: {
     since,
     base,
   );
+  // 任何一塊讀不到（她的貼文、某一頁生活圈貼文、某一塊串）就不給游標：那一次沒讀到
+  // 的較新留言，往下翻就翻不到了（#137 主審 P2）。
+  let readsComplete = herPosts !== null;
   const circlePosts: FeedPost[] = [];
   if (kind !== "her") {
     let pageCursor: CircleCursor | null = null;
@@ -953,6 +988,7 @@ async function profile(args: {
       logWarn("practice_circle_replies_incomplete", {
         posts: circlePosts.length,
       });
+      readsComplete = false;
     }
   }
   const posts = [...circlePosts, ...(herPosts ?? [])].filter((p) =>
@@ -963,9 +999,10 @@ async function profile(args: {
     deps.supabase,
     posts.map((p) => p.candidate.key),
   );
+  if (!threads.complete) readsComplete = false;
   const replies: Array<{ comment: CircleCommentView; post: FeedPost }> = [];
   for (const post of posts) {
-    const waves = threads.get(post.candidate.key);
+    const waves = threads.waves.get(post.candidate.key);
     if (!waves) continue;
     for (
       const comment of circleCommentViews({
@@ -1003,7 +1040,7 @@ async function profile(args: {
           postedAt: post.candidate.postedAt,
         },
       })),
-      nextCursor: sorted.length > page.length && last
+      nextCursor: readsComplete && sorted.length > page.length && last
         ? encodeCircleCursor(last)
         : null,
       serverNow: now.toISOString(),
