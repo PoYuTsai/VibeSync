@@ -29,8 +29,9 @@ export type {
 
 /**
  * DeepSeek 精簡分類器的**觀測單價**（USD／次呼叫），不是 token 牌價。
- * 只有評測工具用得到（Edge 端不估 DeepSeek 成本，保險絲只保 Anthropic），
- * 所以留在工具側，沒有跟著搬進 `_shared/`。
+ * 只有評測工具用得到，所以留在工具側，沒有跟著搬進 `_shared/`。練習聊天的保險絲
+ * 只保 Anthropic；Edge 端唯一估 DeepSeek 成本的是生活圈的保險絲，它用
+ * `_shared/model_pricing.ts` 的 token 牌價 `DEEPSEEK_FLASH_PRICING`，不用這個觀測單價。
  *
  * 來源：README Phase 4.3 用餘額差反推的 $0.0002027／次，Phase 4.5b 沿用同一個
  * 數字估臂 B 的 420 次分類器呼叫。之所以用觀測單價而不是 token 牌價：這批

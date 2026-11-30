@@ -15,7 +15,7 @@
 - 修訂十一（2026-11-29）：更正決策人。修訂一到十的指示與選擇題，都是 Bruce 在這份規格的 Claude Code session 裡做的，原本誤記成 Eric；100 張路人頭像、20 則爆文與梗圖也都是 Bruce 提供的。第 2 節 D1–D42 改成「Bruce 選定、待 Eric 確認」；Eric 確認或推翻後，再更新第 2 節與第 19 節。
 - 修訂十二（2026-11-30）：Eric 在 #129 合併前確認第 2 節 D1–D42 全部照 Bruce 的選擇定案，包括 PR 說明點名的 D8、D9、D26、D27、D33、D36、D37、D38，以及 D21、D22 的政治與性別觀點題材；「待 Eric 確認」改成已確認。頭像終審、圖片上傳 Storage、D9 上線前的隱私政策與 App Store 隱私標示、DeepSeek 單價核對、真機驗收仍由 Eric 處理。
 - 修訂十三（2026-11-30）：PR-3 實作 M1（`supabase/migrations/20261130140000_practice_circle_global.sql`）時，把 5.2 沒寫死的地方定案，細節見 5.2 末的「M1 實作定案」：貼文多一欄 `posted_at`；留言串的 `wave` 可以是 2（爆文第三波）；帳本日期由 DB 用認領當下的台北日計算，硬上限寫進 CHECK；新增爆文專用的 publish 與審稿帳本的 claim 兩支 RPC；留言的結構與「她只出現在自己的貼文串」由 DB 檢查。這些都是實作細節，第 2 節的決策一項都沒改。
-- 修訂十四（2026-11-30，Bruce 選定、待 Eric 確認）：Bruce 用選擇題定三件事。(1) PR-4 拆成三張依序做：PR-4a 花費估算與 D27 保險絲（R2）、PR-4b 路人貼文與留言串生成（含審稿關卡與爆文，R2）、PR-4c feed／thread／profile 唯讀查詢與個人頁「回覆」分頁（要新的 migration，R3），見第 15 節。(2) S3 做好 D38 的每日 6 張計數之前，路人貼文一律只發文字；D38 本身不變。(3) 「回覆」分頁在 PR-4c 做，不往後延。另外，PR-4a 對官方文件確認了 DeepSeek 的用量欄位（11A.8），並把 #132 主審留給 PR-4 的事項分到三張（5.2「留給後面的 PR」）。第 2 節的決策一項都沒改。
+- 修訂十四（2026-11-30，Bruce 選定、待 Eric 確認）：Bruce 用選擇題定三件事。(1) PR-4 拆成三張依序做：PR-4a 花費估算與 D27 保險絲（R2）、PR-4b 路人貼文與留言串生成（含審稿關卡與爆文，R2）、PR-4c feed／thread／profile 唯讀查詢與個人頁「回覆」分頁（要新的 migration，R3），見第 15 節。(2) S3 做好 D38 的每日 6 張計數之前，路人貼文一律只發文字；D38 本身不變。(3) 「回覆」分頁在 PR-4c 做，不往後延。另外，PR-4a 透過網路搜尋對過 DeepSeek 用量欄位的官方文件，也定了拿不到用量時的保守估值（11A.8），並把 #132 主審留給 PR-4 的事項分到三張（5.2「留給後面的 PR」）。第 2 節的決策一項都沒改。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -1249,7 +1249,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 
 ### 11A.8 成本控制（寫進實作）
 
-1. **用實際 usage 估花費**：每次 DeepSeek 呼叫都用回應裡的 usage（快取命中與未命中的輸入 tokens、輸出 tokens；PR-4a 已對官方文件確認欄位名稱：`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、`completion_tokens`，`prompt_tokens` 是前兩者合計，修訂十四）乘上單價，依呼叫時間判斷尖峰或離峰。結果寫進 `ai_logs` 與新的每日花費帳本 `practice_circle_daily_cost`。
+1. **用實際 usage 估花費**：每次 DeepSeek 呼叫都用回應裡的 usage（快取命中與未命中的輸入 tokens、輸出 tokens）乘上單價，依呼叫時間判斷尖峰或離峰。欄位名稱 PR-4a 透過網路搜尋對過官方文件：`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、`completion_tokens`，`prompt_tokens` 是前兩者合計。回應沒有可靠的用量（欄位不全）或逾時時，每次記保守估值 $0.0014（11A.2 最貴一列的全尖峰成本），不記成 0（修訂十四）。結果寫進 `ai_logs` 與新的每日花費帳本 `practice_circle_daily_cost`。
 2. **單價常數**：在 `_shared/model_pricing.ts`（TS 側唯一定價來源）新增 `DEEPSEEK_FLASH_PRICING`，包含離峰、尖峰、快取命中與未命中，附來源與日期。
 3. **保險絲（D27）**：`CIRCLE_DEEPSEEK_DAILY_USD`，例如 3。
    - 今天的估算花費超過就停掉全域生成與 per-user 回覆生成。

@@ -220,7 +220,7 @@ Deno.test("截斷與空回覆照樣計費：錯誤訊息不變，錯誤上帶著
   }
 });
 
-Deno.test("parseDeepSeekUsage：欄位缺漏時寧可估高；完全讀不到回 null", () => {
+Deno.test("parseDeepSeekUsage：欄位缺一個時寧可估高", () => {
   // 只有 prompt_tokens：整個 prompt 當快取未命中（比較貴的那一格）。
   assertEquals(
     parseDeepSeekUsage({ prompt_tokens: 500, completion_tokens: 20 }),
@@ -231,7 +231,7 @@ Deno.test("parseDeepSeekUsage：欄位缺漏時寧可估高；完全讀不到回
       completionTokens: 20,
     },
   );
-  // 只有命中數：未命中＝prompt − 命中。
+  // 缺未命中：未命中＝prompt − 命中。
   assertEquals(
     parseDeepSeekUsage({
       prompt_tokens: 500,
@@ -245,22 +245,70 @@ Deno.test("parseDeepSeekUsage：欄位缺漏時寧可估高；完全讀不到回
       completionTokens: 20,
     },
   );
+  // 缺命中：命中＝prompt − 未命中（不是當成 0、整段漏算）。
+  assertEquals(
+    parseDeepSeekUsage({
+      prompt_tokens: 500,
+      prompt_cache_miss_tokens: 116,
+      completion_tokens: 20,
+    }),
+    {
+      promptTokens: 500,
+      promptCacheHitTokens: 384,
+      promptCacheMissTokens: 116,
+      completionTokens: 20,
+    },
+  );
+  // 缺 prompt_tokens、但命中與未命中都在：總數是兩者合計。
+  assertEquals(
+    parseDeepSeekUsage({
+      prompt_cache_hit_tokens: 384,
+      prompt_cache_miss_tokens: 116,
+      completion_tokens: 20,
+    }),
+    {
+      promptTokens: 500,
+      promptCacheHitTokens: 384,
+      promptCacheMissTokens: 116,
+      completionTokens: 20,
+    },
+  );
   // 負數、NaN、字串當成讀不到；小數無條件捨去。
   assertEquals(
     parseDeepSeekUsage({
-      prompt_tokens: "500",
+      prompt_tokens: 500.7,
       prompt_cache_hit_tokens: -3,
-      prompt_cache_miss_tokens: 12.9,
-      completion_tokens: Number.NaN,
+      prompt_cache_miss_tokens: "116",
+      completion_tokens: 20.9,
     }),
     {
-      promptTokens: 12,
+      promptTokens: 500,
       promptCacheHitTokens: 0,
-      promptCacheMissTokens: 12,
-      completionTokens: 0,
+      promptCacheMissTokens: 500,
+      completionTokens: 20,
     },
   );
-  for (const raw of [undefined, null, "usage", 42, {}, { total_tokens: 9 }]) {
+});
+
+Deno.test("parseDeepSeekUsage：讀不出可靠的數字就回 null（呼叫端改用保守估值，不記成 0）", () => {
+  for (
+    const raw of [
+      undefined,
+      null,
+      "usage",
+      42,
+      {},
+      { total_tokens: 9 },
+      // 沒有輸出數：輸出是最貴的一格，不能當 0。
+      { prompt_tokens: 500, prompt_cache_hit_tokens: 384 },
+      { prompt_tokens: 500, completion_tokens: Number.NaN },
+      // 只有輸出數，或 prompt 總數算不出來。
+      { completion_tokens: 20 },
+      { prompt_cache_hit_tokens: 384, completion_tokens: 20 },
+      { prompt_cache_miss_tokens: 116, completion_tokens: 20 },
+      { prompt_tokens: "500", completion_tokens: 20 },
+    ]
+  ) {
     assertEquals(parseDeepSeekUsage(raw), null, JSON.stringify(raw));
   }
 });

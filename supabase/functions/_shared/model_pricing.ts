@@ -1,4 +1,4 @@
-// Anthropic 模型的 token 單價與估價函式——**TypeScript 側的唯一定價來源**。
+// 模型的 token 單價與估價函式（Anthropic；檔尾另有 DeepSeek）——**TypeScript 側的唯一定價來源**。
 //
 // 為什麼放在 `_shared/` 而不是 `tools/`：Phase 4.5c 把單價收成一份時，唯一的
 // 消費端是黑箱評測（`tools/practice-agency-eval/pricing.ts`）。Phase 5 WP2 的
@@ -149,8 +149,9 @@ export interface DeepSeekTokenPricing {
  *
  * 來源：2026-11 多個第三方價格頁數字一致；官方價格頁在開發環境的網路白名單外，
  * **上線前要由 Eric 在 DeepSeek 主控台核對一次**（規格 11A.1「開工前要做的事」）。
- * DeepSeek 2026 年調過好幾次價；數字變了就改這裡，並同步改規格 11A.1——
- * `circle_cost_test.ts` 會拿兩邊比對。
+ * DeepSeek 2026 年調過好幾次價；數字變了，這裡、`practice-chat/circle_cost_test.ts`
+ * 照抄的字面常數，以及規格 11A.1／11A.2 要一起改。那支測試也在部署前關卡跑，
+ * 所以不讀規格，只能靠這條註解維持一致。
  */
 export const DEEPSEEK_FLASH_PRICING: {
   readonly offPeak: DeepSeekTokenPricing;

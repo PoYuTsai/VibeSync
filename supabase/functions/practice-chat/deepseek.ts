@@ -25,7 +25,9 @@ export interface DeepSeekArgs {
 /**
  * 一次呼叫的 token 用量，讀自回應的 `usage`：
  * `prompt_tokens`、`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、
- * `completion_tokens`（2026-11 對過官方 Chat Completions 文件與 KV cache 指南）。
+ * `completion_tokens`。`prompt_tokens` 是命中與未命中的合計。2026-11 經網路搜尋
+ * 對過官方 Chat Completions 文件與 KV cache 指南的內容（開發環境連不到 DeepSeek
+ * 文件網站）。
  * `completion_tokens` 含 reasoning tokens；本專案預設關 thinking。
  * 生活圈的花費保險絲用它估價（`circle_cost.ts`）。
  */
@@ -64,28 +66,30 @@ function nonNegativeCount(value: unknown): number | null {
 }
 
 /**
- * 從回應的 `usage` 讀出用量；`usage` 不是物件、或四個欄位都讀不到就回 null。
- * 快取命中缺值當 0；快取未命中缺值時用 `prompt_tokens − 命中`，再缺就當 0。
- * 結果是「寧可估高、不要估低」：命中與未命中都缺時，整個 prompt 都算未命中價。
+ * 從回應的 `usage` 讀出用量。讀不出可靠的數字就回 null，讓呼叫端改用保守估值
+ * （生活圈保險絲見 `circle_cost.ts` 的 `CIRCLE_COST_MISSING_USAGE_USD`），不要記成 0：
+ * - `usage` 不是物件、讀不到 `completion_tokens`，或算不出 prompt 總數
+ *   （沒有 `prompt_tokens`，命中與未命中也沒有兩個都在）→ null。
+ * - 命中或未命中缺一個時，用 prompt 總數減掉另一個；兩個都缺時，整個 prompt
+ *   都算未命中（比較貴的那一格），寧可估高。
+ * 負數、NaN、字串一律當成讀不到；小數無條件捨去。
  */
 export function parseDeepSeekUsage(raw: unknown): DeepSeekUsage | null {
   if (raw === null || typeof raw !== "object") return null;
   const usage = raw as Record<string, unknown>;
-  const prompt = nonNegativeCount(usage.prompt_tokens);
   const completion = nonNegativeCount(usage.completion_tokens);
   const hit = nonNegativeCount(usage.prompt_cache_hit_tokens);
   const miss = nonNegativeCount(usage.prompt_cache_miss_tokens);
-  if (prompt === null && completion === null && hit === null && miss === null) {
-    return null;
-  }
-  const hitTokens = hit ?? 0;
-  const missTokens = miss ??
-    (prompt !== null ? Math.max(0, prompt - hitTokens) : 0);
+  const prompt = nonNegativeCount(usage.prompt_tokens) ??
+    (hit !== null && miss !== null ? hit + miss : null);
+  if (completion === null || prompt === null) return null;
+  const hitTokens = hit ?? (miss !== null ? Math.max(0, prompt - miss) : 0);
+  const missTokens = miss ?? Math.max(0, prompt - hitTokens);
   return {
-    promptTokens: prompt ?? hitTokens + missTokens,
+    promptTokens: prompt,
     promptCacheHitTokens: hitTokens,
     promptCacheMissTokens: missTokens,
-    completionTokens: completion ?? 0,
+    completionTokens: completion,
   };
 }
 
