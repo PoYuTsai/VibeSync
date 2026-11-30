@@ -10,6 +10,13 @@
 // 不同，不會撞到。這個推法上線後不能改：改了，上線前後同一次請求的重試就對不上帳本與授權紀錄。
 export const GUIDE_V3_REFINE_REQUEST_ID_PREFIX = "guide_v3_card_refine:v1:";
 
+/// UUID 的版本是 8（第三段的第一個字）。任務卡專用編號一定是第 8 版；一般微調和潤飾的 requestId 是第 8 版就擋下
+/// （#128 Eric 預審 A）：改過的 App 不能把某一筆任務卡的專用編號直接當成一般微調的 requestId，兩種請求的帳本列與
+/// 授權紀錄才永遠不會重疊。App 產生的都是第 4 版，不受影響。
+export function hasGuideV3RefineIdVersion(requestId: string): boolean {
+  return requestId.length === 36 && requestId[14] === "8";
+}
+
 export async function guideV3RefineRequestId(
   requestId: string,
 ): Promise<string> {

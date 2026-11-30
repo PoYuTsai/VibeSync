@@ -627,6 +627,45 @@ Deno.test("專用編號：任務卡先拿到最後一次，同一個 requestId �
   assertEquals(state.claims.get(claimKey(REQUEST_ID))?.granted, false);
 });
 
+Deno.test("專用編號的版本：沒帶卡的微調、潤飾帶 UUID 第 8 版的 requestId 回 400，沒有授權、沒有落帳、不呼叫模型；任務卡照收（Eric 預審 A）", async () => {
+  // 改過的 App 拿某一筆任務卡的專用編號當一般微調的 requestId：擋下，不會跟任務卡共用授權。
+  const derived = await guideV3RefineRequestId(REQUEST_ID);
+  const state = initialRefineHarnessState({ freeAllowance: 9 });
+  const polish = {
+    messages: MESSAGES,
+    userDraft: DRAFT,
+    requestId: derived,
+    billingProtocolVersion: 3,
+  };
+  for (
+    const [label, request] of [
+      ["一般微調", { ...GENERAL, requestId: derived }],
+      ["一般微調（大寫）", { ...GENERAL, requestId: derived.toUpperCase() }],
+      ["潤飾", polish],
+    ] as const
+  ) {
+    const out = await run(request, "不該被呼叫", {}, state);
+    assertEquals(out.status, 400, label);
+    assertEquals(out.json.code, "INVALID_OPTIMIZE_MESSAGE_REQUEST_ID", label);
+    assertNoWork(out, label);
+    assert(!tables(out).includes("optimize_message_requests"), label);
+    assert(!tables(out).includes("refine_free_claims"), label);
+  }
+  assertEquals(state.claims.size, 0);
+  assertEquals(state.ledger.size, 0);
+
+  // 任務卡的 requestId 本身是第 8 版也照收（帳本用從它推出來的編號）；之後同一筆任務卡照樣只有它自己的授權。
+  const task = await run(
+    body({ requestId: derived }),
+    "那就週六\n我來訂位",
+    {},
+    state,
+  );
+  assertEquals(task.status, 200);
+  assertEquals(state.claims.size, 1);
+  assert(state.claims.has(claimKey(await guideV3RefineRequestId(derived))));
+});
+
 Deno.test("專用雜湊：同一個 requestId、同樣輸入的一般微調帳本列，任務卡重播不到（今天剩 0 時也一樣）", async () => {
   const generalHash = await computeOptimizeMessageInputHash({
     messages: MESSAGES,

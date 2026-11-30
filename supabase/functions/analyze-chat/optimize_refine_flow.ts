@@ -38,7 +38,10 @@ import {
   type GuideV3RefineRequest,
   isGuideV3RefineSafetyRejection,
 } from "./guide_v3/refine_card.ts";
-import { guideV3RefineRequestId } from "./guide_v3/refine_request_id.ts";
+import {
+  guideV3RefineRequestId,
+  hasGuideV3RefineIdVersion,
+} from "./guide_v3/refine_request_id.ts";
 import { buildQuotaExceededPayload } from "../_shared/quota.ts";
 import { jsonResponse } from "./http_response.ts";
 import { logError, logInfo, logWarn, summarizeUser } from "./logger.ts";
@@ -97,9 +100,12 @@ export async function resolveOptimizeIdentity(args: {
   // Missing requestId is allowed only for old clients. Current clients
   // always send a UUID; malformed identities fail closed instead of
   // silently losing retry idempotency.
+  // 沒帶卡的微調和潤飾不收 UUID 第 8 版：那是任務卡專用編號的版本，收了就可能跟某一筆任務卡共用帳本列與免費授權
+  // （#128 Eric 預審 A；App 產生的都是第 4 版）。
   if (
     args.rawRequestId != null &&
-    !isValidOptimizeMessageRequestId(args.rawRequestId)
+    (!isValidOptimizeMessageRequestId(args.rawRequestId) ||
+      (!args.guideV3 && hasGuideV3RefineIdVersion(args.rawRequestId)))
   ) {
     return {
       kind: "response",
