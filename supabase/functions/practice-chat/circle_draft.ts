@@ -58,15 +58,19 @@ function guardVisibleText(body: string): void {
   }
 }
 
-/** 這種形式可接受的字數範圍（含 ±10% 容差，不超過 DB 上限）。 */
+/**
+ * 這種形式可接受的字數範圍：下限的 90% 到上限的 110%（整數運算，避開浮點誤差），
+ * 不超過 DB 上限。
+ */
 export function circlePostLengthRange(
   format: CircleFormatCode,
 ): readonly [number, number] {
   const spec = circleFormat(format);
+  const percent = Math.round(CIRCLE_LENGTH_TOLERANCE * 100);
   return [
-    Math.floor(spec.minChars * (1 - CIRCLE_LENGTH_TOLERANCE)),
+    Math.ceil((spec.minChars * (100 - percent)) / 100),
     Math.min(
-      Math.ceil(spec.maxChars * (1 + CIRCLE_LENGTH_TOLERANCE)),
+      Math.floor((spec.maxChars * (100 + percent)) / 100),
       CIRCLE_POST_BODY_DB_MAX_CHARS,
     ),
   ];

@@ -47,6 +47,7 @@ import {
   type CirclePlanOptions,
   circlePostKey,
   type CircleRecentPost,
+  circleScheduledViral,
 } from "./circle_schedule.ts";
 import {
   type CircleSupabaseClient,
@@ -73,7 +74,6 @@ import {
   circleThreadWaveDueAt,
   circleThreadWaveSize,
 } from "./circle_thread_plan.ts";
-import { circleViralPost } from "./circle_viral_posts.ts";
 import type { CostFuseSupabaseClient } from "./cost_fuse.ts";
 import {
   DEEPSEEK_MODEL,
@@ -377,16 +377,16 @@ async function publishViral(
   post: CirclePlannedPost,
   postedAt: Date,
 ): Promise<string> {
-  const viral = post.viralId ? circleViralPost(post.viralId) : undefined;
+  const viral = circleScheduledViral(post);
   if (!viral) return "viral_unknown";
   const result = await publishCircleViralPost(deps.supabase, post, {
     postedAt,
-    body: viral.text,
+    body: viral.body,
     imageId: viral.imageId,
   });
   if (result.kind === "error") {
     logWarn("practice_circle_viral_publish_error", {
-      viralId: viral.id,
+      viralId: post.viralId,
       error: result.message,
     });
     return "viral_error";

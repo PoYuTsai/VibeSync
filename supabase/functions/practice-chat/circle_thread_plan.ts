@@ -26,7 +26,7 @@ import {
   CIRCLE_PASSERSBY,
   type CirclePasserby,
 } from "./circle_roster.ts";
-import type { CircleViralThreadRule } from "./circle_viral_posts.ts";
+import type { CircleViralThreadRule } from "./circle_schedule.ts";
 
 export type CircleThreadPostKind = "passerby" | "city" | "viral";
 
@@ -184,10 +184,8 @@ function rolesFor(
   const required: CircleThreadRole[] = [];
   let pool: CircleThreadRole[];
   if (post.kind === "viral") {
-    required.push("spectator", "sequel");
-    if (post.threadRules.includes("d02_actor_rules")) {
-      required.push("pro", "con");
-    }
+    // 爆文是熱度 3 的吵架串，另外加看戲仔與求後續（4A.9）。
+    required.push("pro", "con", "spectator", "sequel");
     pool = ["snark", "fan", "sharer", "asker", "spectator"];
   } else if (heat >= 2) {
     required.push("pro", "con");
