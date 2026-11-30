@@ -640,7 +640,7 @@ Deno.test("optimize-message replay preflight enforces the seven-day window", () 
   );
   const replayReturn = requiredIndex(
     indexSource,
-    "replayResult: hydratedReplay",
+    'return { kind: "replay", result: hydratedReplay }',
     replayValidation,
   );
   assert(

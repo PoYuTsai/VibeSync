@@ -41,7 +41,10 @@ import {
   buildRefineUserSection,
   sanitizeRefineInstructionForPrompt,
 } from "./refine_prompt.ts";
-import { parseGuideV3RefineCard } from "./guide_v3/refine_card.ts";
+import {
+  checkGuideV3RefineEntry,
+  GUIDE_V3_CARD_REFINE_FLAG,
+} from "./guide_v3/refine_gate.ts";
 import {
   computeBillingPayloadHash,
   MAX_BILLABLE_CHARS,
@@ -128,9 +131,14 @@ import {
 } from "./recognize_flow.ts";
 import {
   buildOptimizeReplayResponse,
+  checkGuideV3RefineAllowance,
   checkGuideV3RefineDelivery,
+  consumeGuideV3RefineAllowance,
   consumeRefineFreeAllowanceForUser,
+  guideV3RefineExhaustedResponse,
+  guideV3RefineUnavailableResponse,
   projectRefineFreeAllowanceForUser,
+  readGuideV3RefineAllowance,
   resolveOptimizeIdentity,
   settleOptimizeMessage,
   validateOptimizeOutcome,
@@ -365,7 +373,6 @@ async function handleAnalyzeChat(
       userDraft: rawUserDraft,
       refineInstruction: rawRefineInstruction,
       refineAnchorText: rawRefineAnchorText,
-      guideV3Card: rawGuideV3Card,
       forceModel: rawForceModel,
       analyzeMode: rawAnalyzeMode,
       recognizeOnly: rawRecognizeOnly,
@@ -385,6 +392,31 @@ async function handleAnalyzeChat(
       analysisRunId: rawAnalysisRunId,
       analysisContractVersion: rawAnalysisContractVersion,
     } = requestBody;
+
+    // 任務卡的「再調一下」（#128 規格 2.1）：有 guideV3Card 這個鍵（連 null）就是任務卡請求。分類請求和第一次讀
+    // 訂閱之前，依序檢查伺服器開關、帳號、組合、卡片格式、快捷指令的組合；任何一步不過都不讀訂閱、帳本、免費
+    // 次數，不呼叫模型，不扣。
+    const guideV3Entry = checkGuideV3RefineEntry({
+      body: requestBody as Record<string, unknown>,
+      tokenUserId: user.id,
+      flag: Deno.env.get(GUIDE_V3_CARD_REFINE_FLAG),
+    });
+    if (guideV3Entry.kind === "reject") {
+      logInfo("guide_v3_refine_rejected_at_entry", {
+        user: summarizeUser(user.id),
+        code: guideV3Entry.code,
+      });
+      return jsonResponse({
+        error: guideV3Entry.code,
+        code: guideV3Entry.code,
+        message: guideV3Entry.message,
+        shouldChargeQuota: false,
+      }, guideV3Entry.status);
+    }
+    const guideV3Request = guideV3Entry.kind === "ok"
+      ? guideV3Entry.request
+      : null;
+    const isGuideV3CardRefine = guideV3Request !== null;
 
     const shapeResolution = classifyAnalyzeChatRequest({
       recognizeOnly: rawRecognizeOnly,
@@ -914,24 +946,7 @@ async function handleAnalyzeChat(
       ? rawRefineAnchorText.trim().slice(0, MAX_USER_DRAFT_LENGTH)
       : undefined;
 
-    // 任務卡的再調（Eric 2026-10-18）：只在微調時看；帶了就要是出卡用的代碼，
-    // 否則 400、0 扣費。潤飾請求帶了也不理。卡片規格不進伺服器 input hash
-    // （新舊 Edge 同一次請求同一個 hash，見 optimize_message_billing.ts）。
-    const guideV3CardParse =
-      refineInstruction === undefined || rawGuideV3Card == null
-        ? { kind: "absent" as const }
-        : parseGuideV3RefineCard(rawGuideV3Card);
-    if (guideV3CardParse.kind === "error") {
-      return jsonResponse({
-        error: "Invalid guideV3Card",
-        code: "INVALID_GUIDE_V3_CARD",
-        message: "這張卡的資料格式有誤，請更新 App 後再試。本次不會扣額度。",
-        shouldChargeQuota: false,
-      }, 400);
-    }
-    const guideV3Request = guideV3CardParse.kind === "ok"
-      ? guideV3CardParse.request
-      : null;
+    // 任務卡的再調在入口就驗完了（guideV3Request，見上面 checkGuideV3RefineEntry）。
     // 任務卡定稿的英文詞檢查要對話全文（她跟他傳過的字）。
     const guideV3SourceText = guideV3Request
       ? messages.map((m) => m.content).join("\n")
@@ -1190,11 +1205,19 @@ ${recentText}`;
           forceModel: typeof forceModel === "string" ? forceModel : null,
           refineInstruction: refineInstruction ?? null,
         },
+        guideV3: guideV3Request
+          ? {
+            request: guideV3Request,
+            rawRefineInstruction: rawRefineInstruction as string,
+            refineAnchorText: refineAnchorText ?? null,
+          }
+          : null,
       });
       if (optimizeIdentity.kind === "response") {
         return optimizeIdentity.response;
       }
-      optimizeRequestId = optimizeIdentity.requestId;
+      // 帳本、免費授權、結算都用這個編號（任務卡是專用編號，#128 規格 2.1）。
+      optimizeRequestId = optimizeIdentity.ledgerRequestId;
       optimizeInputHash = optimizeIdentity.inputHash;
       optimizeReplayResult = optimizeIdentity.replayResult;
     }
@@ -1275,7 +1298,24 @@ ${recentText}`;
     // 一律樂觀當免費，最壞只是多打一次模型；授權那一段仍然說了算，不可能
     // 因為投影樂觀而多扣錢。測試帳號本來就豁免，不去動它的免費計數。
     let refineFreeProjection: RefineFreeProjection | null = null;
-    if (isRefineReplyMode && !accountIsTest && optimizeReplayResult === null) {
+    if (
+      isGuideV3CardRefine && !accountIsTest && optimizeReplayResult === null
+    ) {
+      // 任務卡（#128 規格 2.2 第 2、3 步）：查授權紀錄、讀今天的次數，分得出讀不到；剩 0 回 403 前再查一次。
+      // 都在模型限流之前，不佔限流名額。測試帳號照現在不看免費次數。
+      const allowance = await checkGuideV3RefineAllowance({
+        supabase,
+        userId: user.id,
+        ledgerRequestId: optimizeRequestId!,
+        inputHash: optimizeInputHash!,
+        userDraft: userDraft!,
+      });
+      if (allowance.kind === "response") return allowance.response;
+      if (allowance.kind === "replay") optimizeReplayResult = allowance.result;
+      else refineFreeProjection = allowance.projection;
+    } else if (
+      isRefineReplyMode && !accountIsTest && optimizeReplayResult === null
+    ) {
       refineFreeProjection = await projectRefineFreeAllowanceForUser({
         supabase,
         userId: user.id,
@@ -1287,6 +1327,7 @@ ${recentText}`;
       accountIsTest,
       estimatedMessageCount,
       refineIsFree: refineFreeProjection?.willBeFree ?? false,
+      guideV3CardRefine: isGuideV3CardRefine,
     });
     let projectedMonthlyUsage = sub.monthly_messages_used +
       quotaUsage.chargedMessageCount;
@@ -2519,7 +2560,25 @@ Return \`optimizedMessage\` in the structured JSON response.`,
     let refineFreeGranted: boolean | null = null;
     let refineFreeRemaining: number | null = refineFreeProjection?.remaining ??
       null;
-    if (isRefineReplyMode && !accountIsTest) {
+    let refineFreeDayUtc: string | null = null;
+    if (isGuideV3CardRefine && !accountIsTest) {
+      // 任務卡（#128 規格 2.2 第 5 步）：授權成功才落帳交結果；已經用完（兩筆同時搶最後一次）、授權故障都不交
+      // 結果、不落帳、不扣。同一個 requestId 重試時，授權函式沿用已經成立的授權，不會用掉兩次。
+      const consumption = await consumeGuideV3RefineAllowance({
+        supabase,
+        userId: user.id,
+        ledgerRequestId: optimizeRequestId!,
+      });
+      if (consumption.kind === "exhausted") {
+        return guideV3RefineExhaustedResponse(
+          await readGuideV3RefineAllowance({ supabase, userId: user.id }),
+        );
+      }
+      if (consumption.kind === "unavailable") {
+        return guideV3RefineUnavailableResponse();
+      }
+      refineFreeGranted = true;
+    } else if (isRefineReplyMode && !accountIsTest) {
       const consumption = await consumeRefineFreeAllowanceForUser({
         supabase,
         userId: user.id,
@@ -2579,6 +2638,19 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         if (delivered.kind === "response") return delivered.response;
         result = delivered.result;
       }
+    }
+
+    // 任務卡（#128 規格 2.2 第 6 步）：回應前重讀一次今天的投影，剩餘次數與日期都取這一次讀到的那一組（跨日沿用
+    // 前一天的授權時，授權函式回的是今天的剩餘次數、授權紀錄記的卻是前一天，不能拼在一起）。讀失敗就不帶這兩個欄位。
+    if (isGuideV3CardRefine && !accountIsTest) {
+      const snapshot = await readGuideV3RefineAllowance({
+        supabase,
+        userId: user.id,
+      });
+      refineFreeRemaining = snapshot.kind === "ok"
+        ? snapshot.projection.remaining
+        : null;
+      refineFreeDayUtc = snapshot.kind === "ok" ? snapshot.dayUtc : null;
     }
 
     // Update usage count（測試帳號、純識別模式不扣額度）。Streaming
@@ -2663,6 +2735,8 @@ Return \`optimizedMessage\` in the structured JSON response.`,
       // 不會把別的請求的剩餘數誤記進微調面板。
       refineFreeRemaining: isRefineReplyMode ? refineFreeRemaining : null,
       refineFreeDailyLimit: isRefineReplyMode ? REFINE_FREE_DAILY_LIMIT : null,
+      // 任務卡才有：伺服器的 UTC 日期，跟 refineFreeRemaining 同一次讀取（App 照這一組更新、同一天只往下）。
+      ...(refineFreeDayUtc !== null ? { refineFreeDayUtc } : {}),
     };
 
     result.telemetry = {
