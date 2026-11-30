@@ -9,8 +9,8 @@ import 'package:http/testing.dart';
 import 'package:vibesync/features/analysis/application/ports/guide_v3_refine_send_port.dart';
 import 'package:vibesync/features/analysis/data/services/guide_v3_refine_transport.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine.dart';
+import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine_context.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
-import 'package:vibesync/features/conversation/domain/entities/message.dart';
 
 const _owner = '11111111-1111-4111-8111-111111111111';
 const _other = '22222222-2222-4222-8222-222222222222';
@@ -31,14 +31,11 @@ GuideV3RefineRequest _request({
   String instruction = '先不約',
 }) =>
     GuideV3RefineRequest(
-      messages: [
-        Message(
-          id: '1',
-          content: '那家拉麵好想吃',
-          isFromMe: false,
-          timestamp: DateTime(2026, 11, 30, 12),
-        ),
-      ],
+      context: const GuideV3RefineContext(
+        messages: [
+          GuideV3RefineContextMessage(isFromMe: false, content: '那家拉麵好想吃'),
+        ],
+      ),
       userDraft: draft,
       refineInstruction: instruction,
       anchorText: anchor,
@@ -128,6 +125,105 @@ void main() {
       isFalse,
     );
     expect(typed.bodies.single['refineAnchorText'], '週六要不要一起去？');
+  });
+
+  test('背景資料從快照組：對話照送出時的欄位、情境送那幾個字、摘要去頭尾空白（空的不送）', () async {
+    final h = _Harness([() => _json(200, _success)]);
+    await h.transport().send(
+          GuideV3RefineRequest(
+            context: const GuideV3RefineContext(
+              messages: [
+                GuideV3RefineContextMessage(
+                  isFromMe: false,
+                  content: ' 那家拉麵好想吃 ',
+                  quotedReplyPreview: '  你上次說的那家  ',
+                  quotedReplyPreviewIsFromMe: true,
+                ),
+                GuideV3RefineContextMessage(
+                  isFromMe: true,
+                  content: '我也想吃',
+                  quotedReplyPreview: '   ',
+                  quotedReplyPreviewIsFromMe: false,
+                ),
+              ],
+              session: GuideV3RefineContextSession(
+                meetingContext: '交友軟體',
+                duration: '剛認識',
+                goal: '約出來',
+                analysisContextNote: ' 她剛換工作 ',
+              ),
+              conversationSummary: ' 聊過週末 ',
+              partnerSummary: '   ',
+              knownContactName: '小美',
+            ),
+            userDraft: '週六要不要一起去？',
+            refineInstruction: '先不約',
+            anchorText: '週六要不要一起去？',
+            spec: _spec,
+            quick: GuideV3RefineQuick.noInvite,
+            requestId: _requestId,
+            expectedUserId: _owner,
+          ),
+        );
+    final body = h.bodies.single;
+    expect(body['messages'], [
+      {
+        'isFromMe': false,
+        'content': ' 那家拉麵好想吃 ',
+        'quotedReplyPreview': '你上次說的那家',
+        'quotedReplyPreviewIsFromMe': true,
+      },
+      {'isFromMe': true, 'content': '我也想吃'},
+    ]);
+    expect(body['sessionContext'], {
+      'meetingContext': '交友軟體',
+      'duration': '剛認識',
+      'goal': '約出來',
+      'analysisContextNote': '她剛換工作',
+    });
+    expect(body['conversationSummary'], '聊過週末');
+    expect(body.containsKey('partnerSummary'), isFalse);
+    expect(body.containsKey('effectiveStyleContext'), isFalse);
+    expect(body['knownContactName'], '小美');
+  });
+
+  test('沒有代碼的閘道 502 不算確定的答案：照樣重試（程式主審第 1 輪 P1-2）；伺服器帶了代碼的 502 才是', () async {
+    final gateway = _Harness([
+      () => http.Response('bad gateway', 502),
+      () => _json(200, _success),
+    ]);
+    expect(await gateway.transport().send(_request()),
+        isA<GuideV3RefineHttpSuccess>());
+    expect(gateway.bodies, hasLength(2));
+
+    final allGateway = _Harness(
+      List.generate(3, (_) => () => http.Response('bad gateway', 502)),
+    );
+    final out = await allGateway.transport().send(_request());
+    expect(out, isA<GuideV3RefineHttpUncertain>());
+
+    final coded = _Harness([
+      () => _json(502, {'code': 'OPTIMIZE_MESSAGE_RESULT_INVALID'}),
+    ]);
+    final rejected = await coded.transport().send(_request());
+    expect(rejected, isA<GuideV3RefineHttpRejected>());
+    expect(coded.bodies, hasLength(1));
+  });
+
+  test('重試時才被擋：帶著「之前送出過」交回（協調器據此保留待確認）', () async {
+    final h = _Harness([
+      () => TimeoutException('x'),
+      () => _json(401, {'code': 'UNAUTHORIZED'}),
+    ]);
+    final out = await h.transport().send(_request());
+    expect(out, isA<GuideV3RefineHttpRejected>());
+    expect((out as GuideV3RefineHttpRejected).sentBefore, isTrue);
+    final first = _Harness([
+      () => _json(401, {'code': 'UNAUTHORIZED'})
+    ]);
+    final firstOut =
+        await first.transport().send(_request()) as GuideV3RefineHttpRejected;
+    expect(firstOut.sentBefore, isFalse);
   });
 
   test('每一次 HTTP 前才讀登入狀態：等 App 版本時換了帳號就不送（一次都沒送出）', () async {

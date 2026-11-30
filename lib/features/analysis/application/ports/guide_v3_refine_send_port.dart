@@ -2,10 +2,9 @@
 /// `GuideV3RefineTransport`。
 library;
 
-import '../../../conversation/domain/entities/message.dart';
-import '../../../conversation/domain/entities/session_context.dart';
 import '../../domain/entities/analysis_models.dart';
 import '../../domain/entities/guide_v3_refine.dart';
+import '../../domain/entities/guide_v3_refine_context.dart';
 import '../../domain/entities/guide_v3_result.dart';
 
 sealed class GuideV3RefineHttpOutcome {
@@ -56,10 +55,11 @@ final class GuideV3RefineHttpNotSent extends GuideV3RefineHttpOutcome {
   final String code;
 }
 
-/// 一次任務卡再調送出的內容（App 的 body）。
+/// 一次任務卡再調送出的內容（App 的 body）。背景資料用快照（[context]）：新的一次與查回都從同一份組，查回時跟當時送出的
+/// 一字不差（程式主審第 1 輪 P1-1）。
 class GuideV3RefineRequest {
   const GuideV3RefineRequest({
-    required this.messages,
+    required this.context,
     required this.userDraft,
     required this.refineInstruction,
     required this.anchorText,
@@ -67,14 +67,9 @@ class GuideV3RefineRequest {
     required this.quick,
     required this.requestId,
     required this.expectedUserId,
-    this.sessionContext,
-    this.conversationSummary,
-    this.partnerSummary,
-    this.effectiveStyleContext,
-    this.knownContactName,
   });
 
-  final List<Message> messages;
+  final GuideV3RefineContext context;
   final String userDraft;
   final String refineInstruction;
   final String anchorText;
@@ -82,11 +77,6 @@ class GuideV3RefineRequest {
   final GuideV3RefineQuick? quick;
   final String requestId;
   final String expectedUserId;
-  final SessionContext? sessionContext;
-  final String? conversationSummary;
-  final String? partnerSummary;
-  final String? effectiveStyleContext;
-  final String? knownContactName;
 }
 
 typedef GuideV3RefineSend = Future<GuideV3RefineHttpOutcome> Function(

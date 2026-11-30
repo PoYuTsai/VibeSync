@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:vibesync/features/analysis/data/services/guide_v3_card_refine_store.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine.dart';
+import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine_context.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine_record.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
 
@@ -31,6 +32,29 @@ const _spec = GuideV3RefineSpec(
   questionCount: 1,
 );
 
+/// 當時送出的背景資料（查回原樣重送，程式主審第 1 輪 P1-1）。
+const _context = GuideV3RefineContext(
+  messages: [
+    GuideV3RefineContextMessage(
+      isFromMe: false,
+      content: '那家拉麵好想吃',
+      quotedReplyPreview: '你上次說的那家',
+      quotedReplyPreviewIsFromMe: true,
+    ),
+    GuideV3RefineContextMessage(isFromMe: true, content: '我也想吃'),
+  ],
+  session: GuideV3RefineContextSession(
+    meetingContext: '交友軟體',
+    duration: '剛認識',
+    goal: '約出來',
+    analysisContextNote: '她剛換工作',
+  ),
+  conversationSummary: '聊過週末',
+  partnerSummary: '喜歡拉麵',
+  effectiveStyleContext: '幽默但不油',
+  knownContactName: '小美',
+);
+
 GuideV3RefinePending _pending(String requestId, DateTime at) =>
     GuideV3RefinePending(
       requestId: requestId,
@@ -41,6 +65,7 @@ GuideV3RefinePending _pending(String requestId, DateTime at) =>
         spec: _spec,
         anchorText: '週六要不要一起去？',
       ),
+      context: _context,
       sentAt: at,
     );
 
@@ -88,6 +113,8 @@ void main() {
     expect(record.pending!.operation.quick, GuideV3RefineQuick.noInvite);
     expect(record.pending!.operation.spec, _spec);
     expect(record.pending!.operation.resultEffectiveTask, 'accept');
+    // 當時的背景資料整份存著（查回原樣重送）。
+    expect(record.pending!.context.toJson(), _context.toJson());
     // 清別的 requestId 不動；成功時清掉同一筆。
     await store().clearPending(id, 'req-other');
     expect((await store().load(id))!.pending, isNotNull);

@@ -115,7 +115,8 @@ GuideV3RefineHttpRejected _rejected(
 
 /// 包住 InMemory 那一份，可以讓某一步寫不進去。
 class _Records implements GuideV3CardRefinePort {
-  _Records() : inner = InMemoryGuideV3CardRefineStore(now: () => _now);
+  _Records({DateTime Function()? now})
+      : inner = InMemoryGuideV3CardRefineStore(now: now ?? () => _now);
 
   final InMemoryGuideV3CardRefineStore inner;
   final calls = <String>[];
@@ -169,6 +170,7 @@ class _Records implements GuideV3CardRefinePort {
 class _Drafts implements ReplyRefineDraftPort {
   final saves = <Map<String, Object?>>[];
   void Function()? onSave;
+  bool failSave = false;
 
   @override
   Future<ReplyRefineDraftSnapshot?> loadFor({
@@ -199,6 +201,7 @@ class _Drafts implements ReplyRefineDraftPort {
     String? scope,
     String? effectiveTask,
   }) async {
+    if (failSave) throw StateError('draft save');
     saves.add({
       'owner': ownerUserId,
       'origin': originText,
@@ -212,13 +215,22 @@ class _Drafts implements ReplyRefineDraftPort {
 }
 
 class _Harness {
-  _Harness(List<GuideV3RefineHttpOutcome Function()> outcomes)
-      : _outcomes = outcomes;
+  /// [records]、[drafts] 傳進來＝同一份本機儲存（模擬 App 重開：新的協調器與共用狀態，Hive 照舊）。
+  _Harness(
+    List<GuideV3RefineHttpOutcome Function()> outcomes, {
+    _Records? records,
+    _Drafts? drafts,
+  })  : _outcomes = outcomes,
+        records = records ?? _Records(),
+        drafts = drafts ?? _Drafts();
 
   final List<GuideV3RefineHttpOutcome Function()> _outcomes;
-  final records = _Records();
-  final drafts = _Drafts();
-  final session = GuideV3RefineSession(now: () => _now);
+  final _Records records;
+  final _Drafts drafts;
+  late final session = GuideV3RefineSession(now: () => clock);
+
+  /// 協調器與共用狀態看的時鐘（可以往後撥）。
+  DateTime clock = _now;
   final requests = <GuideV3RefineRequest>[];
   final events = <String>[];
   var currentUser = _owner;
@@ -240,18 +252,19 @@ class _Harness {
     session: session,
     newRequestId: () => 'req-${++nextId}',
     currentUserId: () => currentUser,
-    now: () => _now,
+    now: () => clock,
   );
 
   Future<GuideV3CardRefineOutcome> refine({
     GuideV3RefineOperation operation = _operation,
+    AuxiliaryAnalysisContext? context,
     bool Function()? isStillCurrent,
     bool Function()? isPanelOpen,
   }) =>
       coordinator.refine(
         identity: _identity,
         operation: operation,
-        context: _context,
+        context: context ?? _context,
         sessionContext: null,
         isStillCurrent: isStillCurrent ?? () => true,
         isPanelOpen: isPanelOpen ?? () => true,
@@ -259,8 +272,6 @@ class _Harness {
 
   Future<GuideV3CardRefineOutcome> resume() => coordinator.resumePending(
         identity: _identity,
-        context: _context,
-        sessionContext: null,
         isStillCurrent: () => true,
         isPanelOpen: () => true,
       );
@@ -272,8 +283,9 @@ GuideV3CardRefineStopped _stopped(GuideV3CardRefineOutcome outcome) {
 }
 
 void main() {
-  test('成功：新的 requestId、按下去的帳號、完整操作；先存待確認再送，記計數、存草稿後才交出，次數照回應那一組', () async {
+  test('成功：新的 requestId、按下去的帳號、完整操作；先存待確認再送，存好結果、記好計數後才交出，次數照回應那一組', () async {
     final h = _Harness([() => _success('那家我也一直想吃\n下次一起')]);
+    h.drafts.onSave = () => h.records.calls.add('draft');
     final outcome = await h.refine();
     expect(outcome, isA<GuideV3CardRefineDelivered>());
     final delivered = outcome as GuideV3CardRefineDelivered;
@@ -293,13 +305,20 @@ void main() {
     expect(request.quick, GuideV3RefineQuick.noInvite);
     expect(request.spec, _spec);
     expect(request.anchorText, _operation.anchorText);
-    expect(request.messages, _context.requestMessages);
-    expect(request.conversationSummary, '摘要');
-    expect(request.knownContactName, '小美');
+    // 背景資料是這一次的快照（待確認存同一份，查回原樣重送）。
+    expect(
+      request.context.toJson(),
+      GuideV3CardRefineCoordinator.contextSnapshot(_context, null).toJson(),
+    );
+    expect(request.context.messages.single.content, '那家拉麵好想吃');
+    expect(request.context.conversationSummary, '摘要');
+    expect(request.context.knownContactName, '小美');
 
+    // 先存結果（草稿）才記計數、清待確認（程式主審第 1 輪 P2-1）。
     expect(h.records.calls, [
       'load',
       'savePending:req-1',
+      'draft',
       'record:req-1',
     ]);
     final draft = h.drafts.saves.single;
@@ -359,8 +378,10 @@ void main() {
     expect(delivered.counted, isFalse);
     expect(delivered.card.exhausted, isTrue);
     expect(h.session.isMarkedExhausted(_identity.key), isTrue);
-    // 待確認也清掉了（不會顯示「上一次沒拿到結果」）。
-    expect((await h.records.inner.load(_identity))?.pending, isNull);
+    // 計數寫不進去時待確認留在原處（結果草稿已經存了；App 重開之後還能查回，見下面那條）。
+    expect(
+        (await h.records.inner.load(_identity))?.pending?.requestId, 'req-1');
+    expect(h.drafts.saves, hasLength(1));
 
     final again = _stopped(await h.refine());
     expect(again.reason, GuideV3CardRefineStop.cardExhausted);
@@ -678,7 +699,7 @@ void main() {
     });
   });
 
-  test('錯誤代碼的文案各自不同，都清掉待確認、不記計數', () async {
+  test('第一次送出就被擋（這個 requestId 只送過這一次）：文案各自不同，清掉待確認、不記計數', () async {
     final cases = <(GuideV3RefineHttpRejected, GuideV3CardRefineStop, String)>[
       (
         _rejected(503, 'GUIDE_V3_REFINE_DISABLED'),
@@ -701,9 +722,14 @@ void main() {
         '帳號已切換，這次沒有用掉免費次數。',
       ),
       (
-        _rejected(409, 'ACCOUNT_MISMATCH', sentBefore: true),
-        GuideV3CardRefineStop.accountChanged,
-        '帳號已切換，已停止重送。',
+        _rejected(401, 'UNAUTHORIZED'),
+        GuideV3CardRefineStop.relogin,
+        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+      ),
+      (
+        _rejected(429, 'RATE_LIMITED'),
+        GuideV3CardRefineStop.failed,
+        '這次沒有送成，請再按一次。',
       ),
       (
         _rejected(400, 'INVALID_EXPECTED_USER_ID'),
@@ -745,6 +771,112 @@ void main() {
         rejected.code == 'GUIDE_V3_REFINE_DISABLED',
         reason: rejected.code,
       );
+    }
+  });
+
+  test('之前送出過（重試時才被擋）：只有今天用完、確認已計次、對不上算結案；其他拒絕都只說明這一次沒處理，待確認留著（程式主審第 1 輪 P1-2）',
+      () async {
+    final keeps = <(GuideV3RefineHttpRejected, GuideV3CardRefineStop, String)>[
+      (
+        _rejected(401, 'UNAUTHORIZED', sentBefore: true),
+        GuideV3CardRefineStop.relogin,
+        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+      ),
+      (
+        _rejected(409, 'ACCOUNT_MISMATCH', sentBefore: true),
+        GuideV3CardRefineStop.accountChanged,
+        '帳號已切換，已停止重送。',
+      ),
+      (
+        _rejected(400, 'INVALID_EXPECTED_USER_ID', sentBefore: true),
+        GuideV3CardRefineStop.relogin,
+        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+      ),
+      (
+        _rejected(429, 'RATE_LIMITED', sentBefore: true),
+        GuideV3CardRefineStop.failed,
+        '這次沒有送成，請再按一次。',
+      ),
+      (
+        _rejected(400, 'INVALID_GUIDE_V3_CARD', sentBefore: true),
+        GuideV3CardRefineStop.failed,
+        '這個功能暫時不能用。',
+      ),
+      (
+        _rejected(502, 'OPTIMIZE_MESSAGE_RESULT_INVALID', sentBefore: true),
+        GuideV3CardRefineStop.failed,
+        '這次沒有調出可用的版本，請再試一次。',
+      ),
+      (
+        _rejected(503, 'GUIDE_V3_REFINE_DISABLED', sentBefore: true),
+        GuideV3CardRefineStop.disabled,
+        '這個功能暫時不能用。',
+      ),
+    ];
+    for (final (rejected, reason, message) in keeps) {
+      final h = _Harness([() => rejected]);
+      final outcome = _stopped(await h.refine());
+      expect(outcome.reason, reason, reason: rejected.code);
+      expect(outcome.message, message, reason: rejected.code);
+      final state = await h.coordinator.loadCard(_identity);
+      expect(state.pending?.requestId, 'req-1', reason: rejected.code);
+      expect(state.used, 0, reason: rejected.code);
+      expect(
+        h.session.allowanceFor(_owner).kind,
+        GuideV3RefineAllowanceKind.pending,
+        reason: rejected.code,
+      );
+    }
+
+    // 伺服器查過帳本與授權紀錄才回的答案：結案。
+    final orphaned = _Harness([
+      () => _rejected(409, 'GUIDE_V3_REFINE_CLAIM_ORPHANED', sentBefore: true),
+    ]);
+    expect(_stopped(await orphaned.refine()).reason,
+        GuideV3CardRefineStop.confirmedCounted);
+    expect((await orphaned.coordinator.loadCard(_identity)).pending, isNull);
+
+    final exhausted = _Harness([
+      () => _rejected(403, 'GUIDE_V3_REFINE_FREE_EXHAUSTED', sentBefore: true),
+    ]);
+    expect(_stopped(await exhausted.refine()).reason,
+        GuideV3CardRefineStop.freeExhausted);
+    expect((await exhausted.coordinator.loadCard(_identity)).pending, isNull);
+
+    // 對不上：帳本裡這個 requestId 已經有一筆，之前那一次算過、拿不回來。
+    final mismatch = _Harness([
+      () => _rejected(
+            409,
+            'OPTIMIZE_MESSAGE_REQUEST_REPLAY_MISMATCH',
+            sentBefore: true,
+          ),
+    ]);
+    final mismatchOut = _stopped(await mismatch.refine());
+    expect(mismatchOut.reason, GuideV3CardRefineStop.confirmedCounted);
+    expect(mismatchOut.message, '上一次沒有完成，已經算過 1 次免費，結果拿不回來。要再試請再按一次（會算新的一次）。');
+    expect((await mismatch.coordinator.loadCard(_identity)).pending, isNull);
+  });
+
+  test('查回中被擋（登入失效、功能停用、帳號不符、限流、定稿沒過）：待確認一律留著，之後還能再查回', () async {
+    for (final rejected in [
+      _rejected(401, 'UNAUTHORIZED'),
+      _rejected(503, 'GUIDE_V3_REFINE_DISABLED'),
+      _rejected(409, 'ACCOUNT_MISMATCH'),
+      _rejected(429, 'RATE_LIMITED'),
+      _rejected(502, 'OPTIMIZE_MESSAGE_RESULT_INVALID'),
+      _rejected(400, 'INVALID_GUIDE_V3_REFINE_REQUEST'),
+    ]) {
+      final h = _Harness([
+        () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+        () => rejected,
+      ]);
+      await h.refine();
+      final out = _stopped(await h.resume());
+      expect(out.reason, isNot(GuideV3CardRefineStop.confirmedCounted),
+          reason: rejected.code);
+      expect(
+          (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1',
+          reason: rejected.code);
     }
   });
 
@@ -809,5 +941,167 @@ void main() {
     h.records.failLoad = true;
     expect((await h.coordinator.loadCard(_identity)).used, 0);
     expect(await h.refine(), isA<GuideV3CardRefineDelivered>());
+  });
+
+  // ---- 程式主審第 1 輪 ----
+
+  test('查回重送當時的整份內容：對話、名稱、背景資料之後變了，App 重開（協調器重建）也一樣；拿到原結果、只算一次（P1-1）',
+      () async {
+    final first = _Harness([
+      () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+    ]);
+    await first.refine();
+    final sentContext = first.requests.single.context.toJson();
+    // 待確認存了當時的整份背景資料。
+    final stored = await first.records.inner.load(_identity);
+    expect(stored!.pending!.context.toJson(), sentContext);
+
+    // App 重開：新的協調器與共用狀態，本機紀錄照舊；這之間對話多了一則、名稱也改了。
+    final restarted = _Harness(
+      [() => _success('那家我也一直想吃', replay: true)],
+      records: first.records,
+      drafts: first.drafts,
+    );
+    final changed = AuxiliaryAnalysisContext(
+      requestMessages: [
+        ..._context.requestMessages,
+        Message(
+          id: '2',
+          content: '你週末有空嗎',
+          isFromMe: false,
+          timestamp: DateTime(2026, 11, 30, 13),
+        ),
+      ],
+      conversationSummary: '新的摘要',
+      partnerSummary: null,
+      effectiveStyleContext: null,
+      knownContactName: '小美美',
+    );
+    final changedSnapshot =
+        GuideV3CardRefineCoordinator.contextSnapshot(changed, null).toJson();
+    expect(changedSnapshot, isNot(sentContext));
+
+    final resumed = await restarted.resume() as GuideV3CardRefineDelivered;
+    final request = restarted.requests.single;
+    expect(request.requestId, 'req-1');
+    expect(request.context.toJson(), sentContext);
+    expect(request.refineInstruction, '先不約');
+    expect(resumed.requestId, 'req-1');
+    final record = await restarted.records.inner.load(_identity);
+    expect(record!.succeeded, ['req-1']);
+    expect(record.pending, isNull);
+  });
+
+  test('先存結果再結案：草稿寫不進去時，計數照記、待確認留著；就算這張卡滿 3 次也能查回同一版、不多算（P2-1）', () async {
+    final h = _Harness([
+      () => _success('一'),
+      () => _success('二'),
+      () => _success('三'),
+      () => _success('三', replay: true),
+    ]);
+    await h.refine();
+    await h.refine();
+    h.drafts.failSave = true;
+    final third = await h.refine() as GuideV3CardRefineDelivered;
+    expect(third.counted, isTrue);
+    expect(third.card.used, 3);
+    var record = await h.records.inner.load(_identity);
+    expect(record!.successCount, 3);
+    // 結果沒存下來：待確認留著，查回的路還在。
+    expect(record.pending?.requestId, 'req-3');
+
+    h.drafts.failSave = false;
+    final resumed = await h.resume() as GuideV3CardRefineDelivered;
+    expect(resumed.requestId, 'req-3');
+    expect(h.requests.last.requestId, 'req-3');
+    record = await h.records.inner.load(_identity);
+    expect(record!.successCount, 3);
+    expect(record.pending, isNull);
+    expect(h.drafts.saves.last['requestId'], 'req-3');
+
+    // 已經用完、又沒有待確認：新的一次照樣不送。
+    expect(
+        _stopped(await h.refine()).reason, GuideV3CardRefineStop.cardExhausted);
+  });
+
+  test('結果存了、計數還沒寫進去就中斷（App 被關掉）：待確認還在；重開之後看得到那一版，查回只算一次（P2-1）', () async {
+    final first = _Harness([() => _success('那家我也一直想吃')]);
+    first.records.failRecord = true;
+    await first.refine();
+    expect(first.drafts.saves, hasLength(1));
+    expect((await first.records.inner.load(_identity))?.pending?.requestId,
+        'req-1');
+
+    first.records.failRecord = false;
+    final restarted = _Harness(
+      [() => _success('那家我也一直想吃', replay: true)],
+      records: first.records,
+      drafts: first.drafts,
+    );
+    final state = await restarted.coordinator.loadCard(_identity);
+    expect(state.pending?.requestId, 'req-1');
+    expect(state.exhausted, isFalse);
+    final draft = await restarted.coordinator.restoreDraft(
+      identity: _identity,
+      originText: _operation.anchorText,
+      spec: _spec,
+    );
+    expect(draft?.refinedText, '那家我也一直想吃');
+    await restarted.resume();
+    final record = await restarted.records.inner.load(_identity);
+    expect(record!.succeeded, ['req-1']);
+    expect(record.pending, isNull);
+  });
+
+  test('記憶體裡的待確認：只有 Hive 寫不進去時才用，一天後不算（協調器不重建也一樣）（P2-2）', () async {
+    final h = _Harness([
+      () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+      () => _success('那家我也一直想吃'),
+    ]);
+    h.records.failSavePending = true;
+    await h.refine();
+    expect(
+        (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1');
+    h.clock = _now.add(const Duration(hours: 23, minutes: 59));
+    expect((await h.coordinator.loadCard(_identity)).pending, isNotNull);
+    h.clock = _now.add(const Duration(hours: 24));
+    expect((await h.coordinator.loadCard(_identity)).pending, isNull);
+    // 過期之後新的一次照常送（不會被舊的待確認擋住）。
+    h.records.failSavePending = false;
+    expect(await h.refine(), isA<GuideV3CardRefineDelivered>());
+  });
+
+  test('Hive 存好的待確認跟整份紀錄一起過期（第一筆起一天）：不會從記憶體復活（P2-2）', () async {
+    var clock = _now;
+    final records = _Records(now: () => clock);
+    final h = _Harness(
+      [
+        () => _success('那家我也一直想吃'),
+        () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+      ],
+      records: records,
+    );
+    // 第一筆（紀錄從這時候起算一天）。
+    await h.refine();
+    // 12 小時後的待確認：Hive 存好了，記憶體不留。
+    clock = _now.add(const Duration(hours: 12));
+    h.clock = clock;
+    await h.refine(
+      operation: const GuideV3RefineOperation(
+        startText: '那家我也一直想吃',
+        instruction: '短一點',
+        quick: GuideV3RefineQuick.shorter,
+        spec: _spec,
+        anchorText: '週六要不要一起去？',
+      ),
+    );
+    expect(
+        (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-2');
+    // 第一筆起滿一天：整份紀錄清掉，待確認不會從記憶體回來。
+    clock = _now.add(const Duration(hours: 24));
+    h.clock = clock;
+    final state = await h.coordinator.loadCard(_identity);
+    expect(state.pending, isNull);
+    expect(state.used, 0);
   });
 }

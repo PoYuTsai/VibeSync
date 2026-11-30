@@ -4,6 +4,7 @@
 library;
 
 import 'guide_v3_refine.dart';
+import 'guide_v3_refine_context.dart';
 import 'guide_v3_result.dart';
 
 /// 每張卡最多成功調 3 次（Bruce 2026-11-27、Eric `1 可以`）。只在 App 擋；伺服器擋的是每天 10 次。
@@ -112,21 +113,31 @@ class GuideV3RefineOperation {
 }
 
 /// 送出後還沒拿到確定結果的那一次（#128 規格 3.3「可能已計次」）：每一次送出前先存，拿到成功或「一定沒算」就清掉；
-/// 只有「可能已計次」留著，讓使用者「查回上一次的結果」（同一個 requestId、同一份操作再送）或「放棄，重新調」。
+/// 只有「可能已計次」留著，讓使用者「查回上一次的結果」或「放棄，重新調」。查回用同一個 requestId、同一份操作、
+/// 同一份背景資料（[context]，程式主審第 1 輪 P1-1）原樣重送。
 class GuideV3RefinePending {
   const GuideV3RefinePending({
     required this.requestId,
     required this.operation,
+    required this.context,
     required this.sentAt,
   });
 
   final String requestId;
   final GuideV3RefineOperation operation;
+
+  /// 當時送出的背景資料（對話、情境、摘要、風格、名稱）。
+  final GuideV3RefineContext context;
   final DateTime sentAt;
+
+  /// 一天後跟整份紀錄一樣不算了。
+  bool expiredAt(DateTime now) =>
+      now.toUtc().difference(sentAt) >= kGuideV3CardRefineRecordTtl;
 
   Map<String, Object?> toJson() => {
         'requestId': requestId,
         'operation': operation.toJson(),
+        'context': context.toJson(),
         'sentAt': sentAt.toUtc().toIso8601String(),
       };
 
@@ -134,16 +145,19 @@ class GuideV3RefinePending {
     if (json is! Map) return null;
     final requestId = json['requestId'];
     final operation = GuideV3RefineOperation.fromJson(json['operation']);
+    final context = GuideV3RefineContext.fromJson(json['context']);
     final sentAt = DateTime.tryParse(json['sentAt']?.toString() ?? '');
     if (requestId is! String ||
         requestId.isEmpty ||
         operation == null ||
+        context == null ||
         sentAt == null) {
       return null;
     }
     return GuideV3RefinePending(
       requestId: requestId,
       operation: operation,
+      context: context,
       sentAt: sentAt.toUtc(),
     );
   }

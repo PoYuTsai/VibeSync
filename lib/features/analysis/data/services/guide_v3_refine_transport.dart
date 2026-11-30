@@ -53,25 +53,29 @@ Map<String, dynamic> guideV3RefineRequestJson(GuideV3RefineRequest request) {
     return trimmed == null || trimmed.isEmpty ? null : trimmed;
   }
 
-  final context = request.sessionContext;
-  final note = optional(context?.analysisContextNote);
+  // 背景資料一律從快照組（新的一次與查回都是），查回時跟當時送出的一字不差（程式主審第 1 輪 P1-1）。
+  final context = request.context;
+  final session = context.session;
+  final note = optional(session?.analysisContextNote);
   return {
-    'messages': request.messages.map(analysisMessagePayload).toList(),
-    if (context != null)
+    'messages': context.messages
+        .map((message) => analysisMessagePayload(message.toMessage()))
+        .toList(),
+    if (session != null)
       'sessionContext': {
-        'meetingContext': context.meetingContext.label,
-        'duration': context.duration.label,
-        'goal': context.goal.label,
+        'meetingContext': session.meetingContext,
+        'duration': session.duration,
+        'goal': session.goal,
         if (note != null) 'analysisContextNote': note,
       },
-    if (optional(request.conversationSummary) != null)
-      'conversationSummary': optional(request.conversationSummary),
-    if (optional(request.partnerSummary) != null)
-      'partnerSummary': optional(request.partnerSummary),
-    if (optional(request.effectiveStyleContext) != null)
-      'effectiveStyleContext': optional(request.effectiveStyleContext),
-    if (optional(request.knownContactName) != null)
-      'knownContactName': optional(request.knownContactName),
+    if (optional(context.conversationSummary) != null)
+      'conversationSummary': optional(context.conversationSummary),
+    if (optional(context.partnerSummary) != null)
+      'partnerSummary': optional(context.partnerSummary),
+    if (optional(context.effectiveStyleContext) != null)
+      'effectiveStyleContext': optional(context.effectiveStyleContext),
+    if (optional(context.knownContactName) != null)
+      'knownContactName': optional(context.knownContactName),
     'userDraft': draft,
     'refineInstruction': request.refineInstruction,
     if (anchor.isNotEmpty && anchor != draft) 'refineAnchorText': anchor,
@@ -89,10 +93,12 @@ const _retryableCodes = {
   'OPTIMIZE_MESSAGE_SETTLEMENT_RETRYABLE',
 };
 
-/// 確定的答案：不重試。
+/// 這一次 HTTP 有確定的答案：不重試（是不是「原本那個 requestId 結案了」由協調器看代碼決定）。
 bool _definitive(int status, String? code) {
   if (status < 500) return true;
-  if (status == 502) return true;
+  // 502 只有伺服器自己帶了代碼（例如定稿沒過）才算；沒有代碼的是閘道錯誤，請求可能已經處理了，照樣重試
+  // （程式主審第 1 輪 P1-2）。
+  if (status == 502) return code != null;
   if (status == 503 && code == 'GUIDE_V3_REFINE_DISABLED') return true;
   return false;
 }

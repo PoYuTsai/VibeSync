@@ -9,6 +9,7 @@ import 'package:vibesync/features/analysis/application/guide_v3_card_refine_coor
 import 'package:vibesync/features/analysis/application/guide_v3_refine_session.dart';
 import 'package:vibesync/features/analysis/application/ports/reply_refine_draft_port.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine.dart';
+import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine_context.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine_record.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
 import 'package:vibesync/features/analysis/presentation/widgets/guide_v3_card_refine_sheet.dart';
@@ -114,6 +115,12 @@ GuideV3CardRefineDelivered _delivered(
         exhausted: used >= kGuideV3CardRefineMaxRounds,
       ),
     );
+
+const _pendingContext = GuideV3RefineContext(
+  messages: [
+    GuideV3RefineContextMessage(isFromMe: false, content: '那家拉麵好想吃'),
+  ],
+);
 
 const _pendingOperation = GuideV3RefineOperation(
   startText: '週六要不要一起去？',
@@ -368,6 +375,7 @@ void main() {
         pending: GuideV3RefinePending(
           requestId: 'req-1',
           operation: _pendingOperation,
+          context: _pendingContext,
           sentAt: DateTime.utc(2026, 11, 30, 2),
         ),
       ),
@@ -403,6 +411,7 @@ void main() {
       pending: GuideV3RefinePending(
         requestId: 'req-1',
         operation: _pendingOperation,
+        context: _pendingContext,
         sentAt: DateTime.utc(2026, 11, 30, 2),
       ),
     );
@@ -442,6 +451,7 @@ void main() {
       pending: GuideV3RefinePending(
         requestId: 'req-1',
         operation: _pendingOperation,
+        context: _pendingContext,
         sentAt: DateTime.utc(2026, 11, 30, 2),
       ),
     );

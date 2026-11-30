@@ -4369,22 +4369,13 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     if (!mounted || !isStillCurrent()) return null;
 
     var panelOpen = true;
-    Future<GuideV3CardRefineOutcome> send(
-      Future<GuideV3CardRefineOutcome> Function(
-        AuxiliaryAnalysisContext analysisContext,
-      ) run,
+    Future<GuideV3CardRefineOutcome> withConsent(
+      Future<GuideV3CardRefineOutcome> Function() run,
     ) async {
-      final prepared = analysisContext;
-      if (prepared == null) {
-        return const GuideV3CardRefineStopped(
-          GuideV3CardRefineStop.failed,
-          message: GuideV3CardRefineTexts.tooLong,
-        );
-      }
       if (!await _ensureGuideV3RefineConsent(isStillCurrent)) {
         return const GuideV3CardRefineStopped(GuideV3CardRefineStop.cancelled);
       }
-      return run(prepared);
+      return run();
     }
 
     final adoption = await showGuideV3CardRefineSheet(
@@ -4399,21 +4390,31 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       tooLong: analysisContext == null,
       accountChanges: _guideV3AccountChanges(),
       actions: GuideV3CardRefineSheetActions(
-        refine: (operation) => send(
-          (prepared) => coordinator.refine(
+        refine: (operation) {
+          final prepared = analysisContext;
+          if (prepared == null) {
+            return Future.value(
+              const GuideV3CardRefineStopped(
+                GuideV3CardRefineStop.failed,
+                message: GuideV3CardRefineTexts.tooLong,
+              ),
+            );
+          }
+          return withConsent(
+            () => coordinator.refine(
+              identity: identity,
+              operation: operation,
+              context: prepared,
+              sessionContext: conversation.sessionContext,
+              isStillCurrent: isStillCurrent,
+              isPanelOpen: () => panelOpen,
+            ),
+          );
+        },
+        // 查回重送當時存下的整份內容，不用現在的對話與背景資料（程式主審第 1 輪 P1-1）。
+        resume: () => withConsent(
+          () => coordinator.resumePending(
             identity: identity,
-            operation: operation,
-            context: prepared,
-            sessionContext: conversation.sessionContext,
-            isStillCurrent: isStillCurrent,
-            isPanelOpen: () => panelOpen,
-          ),
-        ),
-        resume: () => send(
-          (prepared) => coordinator.resumePending(
-            identity: identity,
-            context: prepared,
-            sessionContext: conversation.sessionContext,
             isStillCurrent: isStillCurrent,
             isPanelOpen: () => panelOpen,
           ),

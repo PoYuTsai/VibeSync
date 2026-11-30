@@ -472,10 +472,13 @@ final guideV3RefineCurrentUserIdProvider = Provider<String? Function()>(
 );
 
 /// 任務卡「再調一下」的協調器：每張卡的紀錄跟微調草稿都在加密的 settings box（登出、刪帳號時
-/// `StorageService.clearAll()` 一起清），傳輸每一次 HTTP 前才從同一份登入狀態取帳號和權杖。整個 App 一份
-/// （待確認那一筆在記憶體也留一份，Hive 寫不進去時這次開 App 期間照樣能查回）。
+/// `StorageService.clearAll()` 一起清），傳輸每一次 HTTP 前才從同一份登入狀態取帳號和權杖。同一個帳號登入期間一份
+/// （Hive 寫不進去的待確認記在它的記憶體裡，這次開 App 期間照樣能查回）。
 final guideV3CardRefineCoordinatorProvider =
     Provider<GuideV3CardRefineCoordinator>((ref) {
+  // 登入的帳號換了（含登出）就重建：記憶體裡的待確認跟著清掉，不會留到下一個帳號或同一個帳號重新登入之後
+  // （程式主審第 1 輪 P2-2）。Hive 那一份照舊由 `StorageService.clearAll()` 清。
+  ref.watch(authConversationScopeProvider.select((auth) => auth.valueOrNull));
   return GuideV3CardRefineCoordinator(
     records: HiveGuideV3CardRefineStore(() => StorageService.settingsBox),
     drafts: ReplyRefineDraftAdapter(

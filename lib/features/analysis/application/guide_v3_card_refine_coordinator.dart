@@ -14,6 +14,7 @@ import 'dart:convert';
 
 import '../../conversation/domain/entities/session_context.dart';
 import '../domain/entities/guide_v3_refine.dart';
+import '../domain/entities/guide_v3_refine_context.dart';
 import '../domain/entities/guide_v3_refine_record.dart';
 import '../domain/entities/guide_v3_result.dart';
 import 'analysis_run_preparer.dart';
@@ -173,7 +174,8 @@ class GuideV3CardRefineCoordinator {
   final String? Function() _currentUserId;
   final DateTime Function() _now;
 
-  /// 待確認那一筆也記在記憶體：Hive 寫不進去時，這次開 App 期間照樣能查回（App 被關掉之後才查不回）。
+  /// Hive 寫不進去的待確認才記在記憶體：這次開 App 期間照樣能查回（App 被關掉之後才查不回）。一天後不算（跟整份紀錄
+  /// 一樣），帳號換了就跟著協調器一起重建（composition root）。
   final Map<String, GuideV3RefinePending> _pendingInMemory = {};
 
   GuideV3RefineSession get session => _session;
@@ -245,34 +247,48 @@ class GuideV3CardRefineCoordinator {
       _run(
         identity: identity,
         operation: operation,
-        context: context,
-        sessionContext: sessionContext,
+        freshContext: contextSnapshot(context, sessionContext),
         isStillCurrent: isStillCurrent,
         isPanelOpen: isPanelOpen,
       );
 
-  /// 按「查回上一次的結果」：用待確認那一筆的 requestId 和完整操作再送一次（照樣排隊、重讀次數）。
+  /// 按「查回上一次的結果」：用待確認那一筆的 requestId、完整操作與當時的背景資料原樣再送一次（照樣排隊、重讀次數；
+  /// 程式主審第 1 輪 P1-1）。現在的對話、名稱、背景資料變了也不影響。
   Future<GuideV3CardRefineOutcome> resumePending({
     required GuideV3CardIdentity identity,
-    required AuxiliaryAnalysisContext context,
-    required SessionContext? sessionContext,
     required bool Function() isStillCurrent,
     required bool Function() isPanelOpen,
   }) =>
       _run(
         identity: identity,
         operation: null,
-        context: context,
-        sessionContext: sessionContext,
+        freshContext: null,
         isStillCurrent: isStillCurrent,
         isPanelOpen: isPanelOpen,
+      );
+
+  /// 這一次送出的背景資料快照（對話、情境、摘要、風格、名稱都在任務卡的重播雜湊裡）。
+  static GuideV3RefineContext contextSnapshot(
+    AuxiliaryAnalysisContext context,
+    SessionContext? sessionContext,
+  ) =>
+      GuideV3RefineContext(
+        messages: List.unmodifiable(
+          context.requestMessages.map(GuideV3RefineContextMessage.fromMessage),
+        ),
+        session: sessionContext == null
+            ? null
+            : GuideV3RefineContextSession.fromSessionContext(sessionContext),
+        conversationSummary: context.conversationSummary,
+        partnerSummary: context.partnerSummary,
+        effectiveStyleContext: context.effectiveStyleContext,
+        knownContactName: context.knownContactName,
       );
 
   Future<GuideV3CardRefineOutcome> _run({
     required GuideV3CardIdentity identity,
     required GuideV3RefineOperation? operation,
-    required AuxiliaryAnalysisContext context,
-    required SessionContext? sessionContext,
+    required GuideV3RefineContext? freshContext,
     required bool Function() isStillCurrent,
     required bool Function() isPanelOpen,
   }) {
@@ -290,27 +306,29 @@ class GuideV3CardRefineCoordinator {
 
       // 拿到門之後重讀：等著的面板不能用自己手上的舊計數送出第 4 次。
       final record = await _loadQuietly(identity);
-      if (_session.isMarkedExhausted(identity.key) ||
-          (record?.exhausted ?? false)) {
+      final existing = _pendingOf(identity, record);
+      final resume = operation == null;
+      // 查回一個已經記過計數的 requestId 不會多算一次（伺服器重播），滿 3 次也照樣能查回（程式主審第 1 輪 P2-1）。
+      final replayOfCounted = resume &&
+          existing != null &&
+          (record?.succeeded.contains(existing.requestId) ?? false);
+      if (!replayOfCounted &&
+          (_session.isMarkedExhausted(identity.key) ||
+              (record?.exhausted ?? false))) {
         return const GuideV3CardRefineStopped(
           GuideV3CardRefineStop.cardExhausted,
           message: GuideV3CardRefineTexts.cardExhausted,
         );
       }
 
-      final resume = operation == null;
-      final existing = _pendingOf(identity, record);
-      final String requestId;
-      final GuideV3RefineOperation op;
+      final GuideV3RefinePending pending;
       if (resume) {
-        final pending = existing;
-        if (pending == null) {
+        if (existing == null) {
           return const GuideV3CardRefineStopped(
             GuideV3CardRefineStop.nothingPending,
           );
         }
-        requestId = pending.requestId;
-        op = pending.operation;
+        pending = existing;
       } else {
         if (existing != null) {
           return const GuideV3CardRefineStopped(
@@ -318,26 +336,24 @@ class GuideV3CardRefineCoordinator {
             message: GuideV3CardRefineTexts.maybeCounted,
           );
         }
-        requestId = _newRequestId();
-        op = operation;
-        // 送出前先存成待確認；寫不進去照樣送（只是 App 被關掉之後查不回）。
-        final pending = GuideV3RefinePending(
-          requestId: requestId,
-          operation: op,
+        // 送出前先存成待確認（連同這一次的背景資料）；寫不進去照樣送（只是 App 被關掉之後查不回）。
+        pending = GuideV3RefinePending(
+          requestId: _newRequestId(),
+          operation: operation,
+          context: freshContext!,
           sentAt: _now().toUtc(),
         );
-        _pendingInMemory[identity.key] = pending;
-        try {
-          await _records.savePending(identity, pending);
-        } catch (_) {}
+        await _savePendingQuietly(identity, pending);
       }
+      final requestId = pending.requestId;
+      final op = pending.operation;
 
       _session.beginSend(owner);
       GuideV3RefineHttpOutcome outcome;
       try {
         outcome = await _send(
           GuideV3RefineRequest(
-            messages: context.requestMessages,
+            context: pending.context,
             userDraft: op.startText,
             refineInstruction: op.instruction,
             anchorText: op.anchorText,
@@ -345,11 +361,6 @@ class GuideV3CardRefineCoordinator {
             quick: op.quick,
             requestId: requestId,
             expectedUserId: owner,
-            sessionContext: sessionContext,
-            conversationSummary: context.conversationSummary,
-            partnerSummary: context.partnerSummary,
-            effectiveStyleContext: context.effectiveStyleContext,
-            knownContactName: context.knownContactName,
           ),
           stillWanted: isStillCurrent,
         );
@@ -361,8 +372,7 @@ class GuideV3CardRefineCoordinator {
       return switch (outcome) {
         GuideV3RefineHttpSuccess() => _onSuccess(
             identity: identity,
-            requestId: requestId,
-            operation: op,
+            pending: pending,
             record: record,
             success: outcome,
             isPanelOpen: isPanelOpen,
@@ -391,13 +401,14 @@ class GuideV3CardRefineCoordinator {
 
   Future<GuideV3CardRefineOutcome> _onSuccess({
     required GuideV3CardIdentity identity,
-    required String requestId,
-    required GuideV3RefineOperation operation,
+    required GuideV3RefinePending pending,
     required GuideV3CardRefineRecord? record,
     required GuideV3RefineHttpSuccess success,
     required bool Function() isPanelOpen,
   }) async {
     final owner = identity.ownerUserId;
+    final requestId = pending.requestId;
+    final operation = pending.operation;
     // 先核對帳號：換了就不交給畫面、不更新次數、不記計數。待確認留著，原帳號回來還能查回（伺服器會重播）。
     if (_currentUserId() != owner) {
       _session.endSend(owner);
@@ -424,17 +435,11 @@ class GuideV3CardRefineCoordinator {
       );
     }
 
-    // 先記再給：計數 → 草稿 → 再核對帳號 → 交給畫面。
-    var counted = true;
-    try {
-      await _records.recordSuccess(identity, requestId);
-      _forgetPending(identity, requestId);
-    } catch (_) {
-      counted = false;
-      _session.markExhausted(identity.key);
-      await _clearPendingQuietly(identity, requestId);
-    }
+    // 先記再給：先存結果（草稿）→ 記計數並清待確認 → 再核對帳號 → 交給畫面，都在放開門之前。結果存下來之前待確認
+    // 一直留著：中間 App 被關掉或草稿寫不進去，之後還能用同一個 requestId 查回（伺服器重播、不再計次；
+    // 程式主審第 1 輪 P2-1）。
     final text = lines.join('\n');
+    var resultSaved = false;
     try {
       await _drafts.save(
         ownerUserId: owner,
@@ -444,7 +449,23 @@ class GuideV3CardRefineCoordinator {
         scope: draftScope(identity, operation.spec),
         effectiveTask: operation.resultEffectiveTask,
       );
+      resultSaved = true;
     } catch (_) {}
+    var counted = true;
+    try {
+      // 同一個 requestId 的待確認一併清掉。
+      await _records.recordSuccess(identity, requestId);
+    } catch (_) {
+      // 計數寫不進去：這張卡這次開 App 期間當成用完；待確認留在原處。
+      counted = false;
+      _session.markExhausted(identity.key);
+    }
+    if (resultSaved) {
+      _forgetPending(identity, requestId);
+    } else if (counted) {
+      // 結果沒存下來：把待確認寫回去，之後還查得回這一版。
+      await _savePendingQuietly(identity, pending);
+    }
 
     if (_currentUserId() != owner) {
       _session.endSend(owner);
@@ -503,31 +524,13 @@ class GuideV3CardRefineCoordinator {
     final owner = identity.ownerUserId;
     final code = rejected.code;
     final status = rejected.status;
-
-    // 帳號不符、登入失效：伺服器沒有處理這一次。查回時待確認那一筆還沒有答案，留著。
-    if (code == 'ACCOUNT_MISMATCH') {
-      if (!resume) await _clearPendingQuietly(identity, requestId);
-      _session.endSend(owner);
-      return GuideV3CardRefineStopped(
-        GuideV3CardRefineStop.accountChanged,
-        message: rejected.sentBefore || resume
-            ? GuideV3CardRefineTexts.stoppedAfterSend
-            : GuideV3CardRefineTexts.firstSendAccountMismatch,
-      );
-    }
-    if (code == 'INVALID_EXPECTED_USER_ID' || status == 401) {
-      if (!resume) await _clearPendingQuietly(identity, requestId);
-      _session.endSend(owner);
-      return const GuideV3CardRefineStopped(
-        GuideV3CardRefineStop.relogin,
-        message: GuideV3CardRefineTexts.relogin,
-      );
-    }
-
-    // 其他確定的答案都回答了這一個 requestId：清掉待確認。
-    await _clearPendingQuietly(identity, requestId);
+    // 查回中、或這一次之前已經送出過（例如先逾時、重試才被擋）：原本那個 requestId 可能已經有結果。只有伺服器查過帳本
+    // 與授權紀錄才回的答案（今天用完、確認已計次、對不上）算結案；其他拒絕只說明「這一次 HTTP 沒處理」，待確認留著
+    // （程式主審第 1 輪 P1-2）。第一次送出就被擋：這個 requestId 只送過這一次，一定沒算，清掉。
+    final earlierMayCount = resume || rejected.sentBefore;
 
     if (code == 'GUIDE_V3_REFINE_FREE_EXHAUSTED') {
+      await _clearPendingQuietly(identity, requestId);
       // 照回應那一組更新（不硬改成 0）；沒帶就改成「送出後更新」。
       final pair = _allowancePair(rejected.body);
       if (isPanelOpen() && _currentUserId() == owner) {
@@ -547,14 +550,46 @@ class GuideV3CardRefineCoordinator {
         message: GuideV3CardRefineTexts.freeExhausted,
       );
     }
+    if (code == 'GUIDE_V3_REFINE_CLAIM_ORPHANED') {
+      await _clearPendingQuietly(identity, requestId);
+      _session.endSend(owner);
+      return const GuideV3CardRefineStopped(
+        GuideV3CardRefineStop.confirmedCounted,
+        message: GuideV3CardRefineTexts.confirmedCounted,
+      );
+    }
+    if (code == 'OPTIMIZE_MESSAGE_REQUEST_REPLAY_MISMATCH') {
+      // 帳本裡這個 requestId 已經有一筆、內容對不上：拿不回來。之前送出過（或查回）就是那一次已經算過。
+      await _clearPendingQuietly(identity, requestId);
+      _session.endSend(owner);
+      return earlierMayCount
+          ? const GuideV3CardRefineStopped(
+              GuideV3CardRefineStop.confirmedCounted,
+              message: GuideV3CardRefineTexts.confirmedCounted,
+            )
+          : const GuideV3CardRefineStopped(
+              GuideV3CardRefineStop.failed,
+              message: GuideV3CardRefineTexts.replayMismatch,
+            );
+    }
 
+    if (!earlierMayCount) await _clearPendingQuietly(identity, requestId);
     _session.endSend(owner);
+    if (code == 'ACCOUNT_MISMATCH') {
+      return GuideV3CardRefineStopped(
+        GuideV3CardRefineStop.accountChanged,
+        message: earlierMayCount
+            ? GuideV3CardRefineTexts.stoppedAfterSend
+            : GuideV3CardRefineTexts.firstSendAccountMismatch,
+      );
+    }
+    if (code == 'INVALID_EXPECTED_USER_ID' || status == 401) {
+      return const GuideV3CardRefineStopped(
+        GuideV3CardRefineStop.relogin,
+        message: GuideV3CardRefineTexts.relogin,
+      );
+    }
     switch (code) {
-      case 'GUIDE_V3_REFINE_CLAIM_ORPHANED':
-        return const GuideV3CardRefineStopped(
-          GuideV3CardRefineStop.confirmedCounted,
-          message: GuideV3CardRefineTexts.confirmedCounted,
-        );
       case 'GUIDE_V3_REFINE_DISABLED':
         _session.disable();
         return const GuideV3CardRefineStopped(
@@ -566,11 +601,6 @@ class GuideV3CardRefineCoordinator {
         return const GuideV3CardRefineStopped(
           GuideV3CardRefineStop.failed,
           message: GuideV3CardRefineTexts.disabled,
-        );
-      case 'OPTIMIZE_MESSAGE_REQUEST_REPLAY_MISMATCH':
-        return const GuideV3CardRefineStopped(
-          GuideV3CardRefineStop.failed,
-          message: GuideV3CardRefineTexts.replayMismatch,
         );
       case 'CONTENT_TOO_LONG_FOR_ANALYSIS':
         return const GuideV3CardRefineStopped(
@@ -676,12 +706,34 @@ class GuideV3CardRefineCoordinator {
     }
   }
 
-  /// Hive 那一份優先；Hive 沒有（或讀不到）才看記憶體。
+  /// 存進 Hive；寫不進去才記在記憶體（這次開 App 期間照樣能查回）。
+  Future<void> _savePendingQuietly(
+    GuideV3CardIdentity identity,
+    GuideV3RefinePending pending,
+  ) async {
+    try {
+      await _records.savePending(identity, pending);
+      _pendingInMemory.remove(identity.key);
+    } catch (_) {
+      _pendingInMemory[identity.key] = pending;
+    }
+  }
+
+  /// Hive 那一份優先；Hive 沒有才看記憶體（只有 Hive 寫不進去的那一筆），一天後不算（程式主審第 1 輪 P2-2）。
   GuideV3RefinePending? _pendingOf(
     GuideV3CardIdentity identity,
     GuideV3CardRefineRecord? record,
-  ) =>
-      record?.pending ?? _pendingInMemory[identity.key];
+  ) {
+    final stored = record?.pending;
+    if (stored != null) return stored;
+    final inMemory = _pendingInMemory[identity.key];
+    if (inMemory == null) return null;
+    if (inMemory.expiredAt(_now())) {
+      _pendingInMemory.remove(identity.key);
+      return null;
+    }
+    return inMemory;
+  }
 
   GuideV3CardRefineCardState _stateOf(
     GuideV3CardIdentity identity,
