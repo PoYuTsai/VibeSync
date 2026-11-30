@@ -1,4 +1,4 @@
-// Anthropic 模型的 token 單價與估價函式——**TypeScript 側的唯一定價來源**。
+// 模型的 token 單價與估價函式（Anthropic；檔尾另有 DeepSeek）——**TypeScript 側的唯一定價來源**。
 //
 // 為什麼放在 `_shared/` 而不是 `tools/`：Phase 4.5c 把單價收成一份時，唯一的
 // 消費端是黑箱評測（`tools/practice-agency-eval/pricing.ts`）。Phase 5 WP2 的
@@ -124,5 +124,66 @@ export function estimateCostUsd(
       usage.outputTokens * pricing.outputPerMTok +
       usage.cacheReadInputTokens * pricing.cacheReadPerMTok +
       usage.cacheCreationInputTokens * pricing.cacheWritePerMTok) / 1_000_000
+  );
+}
+
+// ── DeepSeek（生活圈 D27 保險絲用）───────────────────────────────────────────
+//
+// DeepSeek 的計價跟 Anthropic 不同：輸入分「快取命中」與「快取未命中」兩種價、
+// 沒有快取寫入費，另外分尖峰與離峰兩種時段。所以另開一個形狀，不硬塞進
+// `TokenPricing`。單位一樣是 USD／1M token。練習室既有的 DeepSeek 呼叫（聊天、
+// 分類器、她的貼文）目前沒有計價，這組單價只給生活圈的保險絲用
+// （`practice-chat/circle_cost.ts`）。
+
+/** DeepSeek 一個時段的三格單價（USD／1M token）。 */
+export interface DeepSeekTokenPricing {
+  readonly inputCacheMissPerMTok: number;
+  readonly inputCacheHitPerMTok: number;
+  readonly outputPerMTok: number;
+}
+
+/**
+ * `deepseek-flash`（V4.1-Flash）的單價，照生活圈規格 11A.1（2026-11）：
+ * - 離峰：輸入（快取未命中）$0.15、輸入（快取命中）$0.003、輸出 $0.60（每 1M token）。
+ * - 尖峰：全部 ×2。尖峰時段的判斷在 `practice-chat/circle_cost.ts`。
+ *
+ * 來源：2026-11 多個第三方價格頁數字一致；官方價格頁在開發環境的網路白名單外，
+ * **上線前要由 Eric 在 DeepSeek 主控台核對一次**（規格 11A.1「開工前要做的事」）。
+ * DeepSeek 2026 年調過好幾次價；數字變了，這裡、`practice-chat/circle_cost_test.ts`
+ * 照抄的字面常數，以及規格 11A.1／11A.2 要一起改。那支測試也在部署前關卡跑，
+ * 所以不讀規格，只能靠這條註解維持一致。
+ */
+export const DEEPSEEK_FLASH_PRICING: {
+  readonly offPeak: DeepSeekTokenPricing;
+  readonly peak: DeepSeekTokenPricing;
+} = {
+  offPeak: {
+    inputCacheMissPerMTok: 0.15,
+    inputCacheHitPerMTok: 0.003,
+    outputPerMTok: 0.6,
+  },
+  peak: {
+    inputCacheMissPerMTok: 0.3,
+    inputCacheHitPerMTok: 0.006,
+    outputPerMTok: 1.2,
+  },
+};
+
+/** DeepSeek 回應的三格 token 數（`practice-chat/deepseek.ts` 的 `DeepSeekUsage` 符合這個形狀）。 */
+export interface DeepSeekTokenCounts {
+  readonly promptCacheHitTokens: number;
+  readonly promptCacheMissTokens: number;
+  readonly completionTokens: number;
+}
+
+/** 三格 token 數 × 一個時段的三格單價 → USD。 */
+export function estimateDeepSeekCostUsd(
+  usage: DeepSeekTokenCounts,
+  pricing: DeepSeekTokenPricing,
+): number {
+  return (
+    (usage.promptCacheMissTokens * pricing.inputCacheMissPerMTok +
+      usage.promptCacheHitTokens * pricing.inputCacheHitPerMTok +
+      usage.completionTokens * pricing.outputPerMTok) / 1_000_000
   );
 }
