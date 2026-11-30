@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/core/services/storage_service.dart';
+import 'package:vibesync/features/analysis/data/services/guide_v3_card_refine_store.dart';
+import 'package:vibesync/features/analysis/data/services/reply_refine_draft_store.dart';
 import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
 import 'package:vibesync/features/coach_chat/domain/entities/coach_chat_result.dart';
 import 'package:vibesync/features/coach_chat/domain/entities/unified_coach_result.dart';
@@ -621,5 +623,24 @@ void main() {
     expect(StorageService.unifiedCoachResultsBox.isEmpty, isTrue);
     expect(StorageService.coachChatResultsBox.isEmpty, isTrue);
     expect(StorageService.coachFollowUpResultsBox.isEmpty, isTrue);
+  });
+
+  test('登出時只清任務卡「再調一下」的紀錄：草稿和其他設定都留著（#128 規格 3.2）', () async {
+    await Hive.openBox(AppConstants.settingsBox);
+    final box = StorageService.settingsBox;
+    const cardA = '${HiveGuideV3CardRefineStore.storageKeyPrefix}aaa';
+    const cardB = '${HiveGuideV3CardRefineStore.storageKeyPrefix}bbb';
+    const draft = '${HiveReplyRefineDraftStore.storageKeyPrefix}owner:digest';
+    await box.put(cardA, '{"owner":"a"}');
+    await box.put(cardB, '{"owner":"b"}');
+    await box.put(draft, '{"draft":true}');
+    await box.put('seen_onboarding', true);
+
+    await StorageService.clearGuideV3CardRefineRecords();
+
+    expect(box.containsKey(cardA), isFalse);
+    expect(box.containsKey(cardB), isFalse);
+    expect(box.get(draft), '{"draft":true}');
+    expect(box.get('seen_onboarding'), isTrue);
   });
 }

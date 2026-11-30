@@ -11,9 +11,10 @@ String guideV3CardRefineStorageKey(GuideV3CardIdentity identity) =>
     '${HiveGuideV3CardRefineStore.storageKeyPrefix}'
     '${sha256.convert(utf8.encode(identity.key))}';
 
-/// 存在既有的 AES-256 加密 settings box（跟微調草稿同一個盒子、另一種鍵）；登出／刪除帳號走
-/// `StorageService.clearAll()` 時一併清掉。讀不出來、帳號對不上或過期就當沒有並清掉：這是體驗上的上限，
-/// 不是安全邊界（伺服器擋每天 10 次）。
+/// 存在既有的 AES-256 加密 settings box（跟微調草稿同一個盒子、另一種鍵）。登出時清掉
+/// （`StorageService.clearGuideV3CardRefineRecords()`，由 `GuideV3CardRefineSignOutCleanup` 聽 signedOut 觸發），
+/// 刪帳號跟整個盒子一起清（`StorageService.clearAll()`）。讀不出來、帳號對不上或過期就當沒有並清掉：這是體驗上的
+/// 上限，不是安全邊界（伺服器擋每天 10 次）。
 class HiveGuideV3CardRefineStore implements GuideV3CardRefinePort {
   HiveGuideV3CardRefineStore(this._openBox, {DateTime Function()? now})
       : _now = now ?? DateTime.now;

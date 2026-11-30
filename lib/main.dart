@@ -12,6 +12,7 @@ import 'core/services/storage_service.dart';
 import 'core/services/revenuecat_service.dart';
 import 'core/services/keyboard_token_bridge.dart';
 import 'core/services/supabase_service.dart';
+import 'features/analysis/data/services/guide_v3_card_refine_sign_out_cleanup.dart';
 import 'features/follow_up_notification/data/local_notification_gateway.dart';
 import 'features/follow_up_notification/data/providers/follow_up_notification_service.dart';
 import 'features/onboarding/data/onboarding_service.dart';
@@ -57,6 +58,13 @@ Future<void> _bootstrapApp() async {
   } catch (error) {
     debugPrint('Account deletion cleanup replay failed: $error');
   }
+
+  // 任務卡「再調一下」的本機紀錄：登出（任何一條路）就清掉；啟動時沒有人登入也清一次（#128 規格 3.2）。
+  await GuideV3CardRefineSignOutCleanup.start(
+    authStateChanges: SupabaseService.authStateChanges,
+    currentUserId: () => SupabaseService.currentUser?.id,
+    clear: StorageService.clearGuideV3CardRefineRecords,
+  );
 
   // Prime onboarding completion into memory before the router evaluates
   // redirects, so a returning user is never misrouted back to onboarding.
