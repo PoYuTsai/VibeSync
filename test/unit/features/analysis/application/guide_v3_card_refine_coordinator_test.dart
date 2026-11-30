@@ -524,11 +524,14 @@ void main() {
   test(
       '存草稿時換帳號：草稿存在原帳號名下，但不記計數、不交給畫面、不更新次數；待確認留著，原帳號回來還能查回（規格 3.4、程式主審第 2 輪 P2-3）',
       () async {
-    final h = _Harness([() => _success('那家我也一直想吃')]);
+    final h = _Harness([
+      () => _success('那家我也一直想吃'),
+      () => _success('那家我也一直想吃', replay: true),
+    ]);
     h.drafts.onSave = () => h.currentUser = _other;
     final outcome = _stopped(await h.refine());
     expect(outcome.reason, GuideV3CardRefineStop.accountChanged);
-    final record = (await h.records.inner.load(_identity))!;
+    var record = (await h.records.inner.load(_identity))!;
     expect(record.succeeded, isEmpty);
     expect(record.pending?.requestId, 'req-1');
     expect(h.records.calls, ['load', 'savePending:req-1']);
@@ -537,6 +540,17 @@ void main() {
       h.session.allowanceFor(_owner).kind,
       GuideV3RefineAllowanceKind.pending,
     );
+
+    // 真的切回原帳號查回（#136 程式主審第 1 輪的殘餘風險）：同一個 requestId、伺服器重播，這張卡只算一次。
+    h.drafts.onSave = null;
+    h.currentUser = _owner;
+    final resumed = await h.resume() as GuideV3CardRefineDelivered;
+    expect(resumed.requestId, 'req-1');
+    expect(h.requests.map((request) => request.requestId), ['req-1', 'req-1']);
+    expect(resumed.card.used, 1);
+    record = (await h.records.inner.load(_identity))!;
+    expect(record.succeeded, ['req-1']);
+    expect(record.pending, isNull);
   });
 
   test(
