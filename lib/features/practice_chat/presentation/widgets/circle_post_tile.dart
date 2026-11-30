@@ -1,0 +1,482 @@
+// 生活圈 feed 的一則貼文（規格 14.2 的 CirclePostTile）。
+//
+// 沿用 [PracticeMomentTile] 的 Threads 版面規則（D5b）：文字優先、頭像靠左、細分隔線、
+// 不包卡片、一屏至少 3 則純文字。另加話題標籤、她的「已抽到」標記、動作列（♡、💬
+// 只顯示數字；✈︎ 私訊只在可以私訊時出現）與串預覽（最多 2 則）。版面照 UI 規格頁的
+// mockup：帳號名（@…）留給個人頁（下一張 PR），feed 不顯示。
+//
+// 這一版唯讀：貼文本身不能點（串詳情與個人頁在下一張 PR），按讚與留言也還沒有。
+// 唯一能按的是私訊她，以及爆文的梗圖可以點開看大圖。
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/app_typography.dart';
+import '../../domain/entities/practice_circle_feed.dart';
+import '../../domain/entities/practice_moment_image.dart';
+import '../../domain/entities/practice_moment_relative_time.dart';
+import '../../domain/entities/practice_profile.dart';
+import 'circle_author_avatar.dart';
+import 'practice_moment_tile.dart';
+
+/// 留言預覽的小頭像直徑。
+const double kCirclePreviewAvatarSize = 22;
+
+/// 爆文梗圖的長寬比（1200×800，4A.9）。
+const double kCircleViralImageAspectRatio = 3 / 2;
+
+/// 私訊按鈕要不要出現（規格 14.4 雙重保險）：server 說她可以私訊（只有已抽到的她），
+/// 而且她真的在這個帳號的圖鑑裡。路人與城市帳號永遠沒有。
+bool circlePostShowsDm(CirclePost post, Set<String> unlockedProfileIds) {
+  final author = post.author;
+  return author.isHer &&
+      author.canDm &&
+      unlockedProfileIds.contains(author.id);
+}
+
+/// 讚數與留言數的短標籤：一萬以下照寫（千分位），一萬以上寫「1.2萬」。
+String circleCountLabel(int count) {
+  if (count < 0) return '0';
+  if (count < 10000) {
+    final digits = count.toString();
+    final buffer = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
+      buffer.write(digits[i]);
+    }
+    return buffer.toString();
+  }
+  final tenThousands = (count / 1000).floor() / 10;
+  final text = tenThousands == tenThousands.roundToDouble()
+      ? tenThousands.toInt().toString()
+      : tenThousands.toStringAsFixed(1);
+  return '$text萬';
+}
+
+class CirclePostTile extends StatelessWidget {
+  const CirclePostTile({
+    super.key,
+    required this.post,
+    required this.now,
+    this.onDm,
+  });
+
+  final CirclePost post;
+
+  /// 相對時間的基準（整屏一致，測試可注入固定時鐘）。
+  final DateTime now;
+
+  /// null＝不顯示私訊按鈕（用 [circlePostShowsDm] 決定）。
+  final VoidCallback? onDm;
+
+  @override
+  Widget build(BuildContext context) {
+    final author = post.author;
+    return Padding(
+      key: ValueKey('circle-post-${post.key}'),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAuthorAvatar(author: author, size: kMomentAvatarSize),
+          const SizedBox(width: kMomentAvatarGap),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _AuthorLine(
+                  author: author,
+                  postedAt: post.postedAt,
+                  now: now,
+                  topicTag: post.topicTag,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  post.body,
+                  style: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.onBackgroundPrimary,
+                    height: 1.45,
+                  ),
+                ),
+                ..._image(context),
+                const SizedBox(height: 8),
+                _ActionRow(post: post, onDm: onDm),
+                if (post.preview.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  for (final comment in post.preview)
+                    _CommentPreview(comment: comment),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 她的貼文：同舊的動態畫面（生成配圖→圖鑑照片或情境圖→純文字）。
+  /// 路人與城市帳號：只有爆文帶圖，整張 3:2 顯示；之後的庫存配圖走舊的 4:3 版面。
+  /// 無圖時完全不留空塊。
+  List<Widget> _image(BuildContext context) {
+    final remote = resolveMomentImageUrl(post.imageUrl);
+    if (post.author.isHer) {
+      final source = remote != null
+          ? MomentRemoteImage(remote)
+          : resolveMomentImage(post.imageId);
+      if (source == null) return const [];
+      return [
+        const SizedBox(height: 10),
+        PracticeMomentImage(
+          source: source,
+          profile: girlProfileById(post.author.id),
+          displayName: post.author.displayName,
+        ),
+      ];
+    }
+    if (remote == null) return const [];
+    return [
+      const SizedBox(height: 10),
+      post.hasViralImage
+          ? CircleViralImage(url: remote)
+          : PracticeMomentImage(
+              source: MomentRemoteImage(remote),
+              profile: null,
+              displayName: post.author.displayName,
+            ),
+    ];
+  }
+}
+
+/// 名字、已抽到標記、相對時間、話題標籤（同 UI 規格頁 mockup 的一行）。
+class _AuthorLine extends StatelessWidget {
+  const _AuthorLine({
+    required this.author,
+    required this.postedAt,
+    required this.now,
+    required this.topicTag,
+  });
+
+  final CircleAuthor author;
+  final DateTime postedAt;
+  final DateTime now;
+  final String? topicTag;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Flexible(
+          child: Text(
+            author.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.titleMedium.copyWith(
+              color: AppColors.onBackgroundPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (author.isHer) ...[
+          const SizedBox(width: 6),
+          const CircleDrawnBadge(),
+        ],
+        const SizedBox(width: 6),
+        Text(
+          '· ${momentRelativeLabel(postedAt, now)}',
+          style: AppTypography.caption.copyWith(
+            color: AppColors.onBackgroundSecondary.withValues(alpha: 0.68),
+          ),
+        ),
+        if (topicTag != null) ...[
+          const SizedBox(width: 8),
+          _TopicTag(label: topicTag!),
+        ],
+      ],
+    );
+  }
+}
+
+/// 貼文的話題標籤（領域顯示名）。
+class _TopicTag extends StatelessWidget {
+  const _TopicTag({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        style: AppTypography.caption.copyWith(
+          color: AppColors.onBackgroundSecondary.withValues(alpha: 0.82),
+          height: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+/// 她的名字旁的「已抽到」標記（4.6：跟路人一眼分得出誰能私訊）。
+class CircleDrawnBadge extends StatelessWidget {
+  const CircleDrawnBadge({super.key});
+
+  static const label = '已抽到';
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: AppColors.ctaStart.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppColors.ctaStart.withValues(alpha: 0.45)),
+      ),
+      child: Text(
+        label,
+        style: AppTypography.caption.copyWith(
+          color: AppColors.ctaStart,
+          fontWeight: FontWeight.w700,
+          height: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+/// ♡ 讚數、💬 留言數（這一版只顯示），✈︎ 私訊她（只在 [onDm] 不是 null 時）。
+class _ActionRow extends StatelessWidget {
+  const _ActionRow({required this.post, required this.onDm});
+
+  final CirclePost post;
+  final VoidCallback? onDm;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppColors.onBackgroundSecondary.withValues(alpha: 0.72);
+    return Row(
+      children: [
+        _Count(
+          icon: Icons.favorite_border_rounded,
+          count: post.likes,
+          semanticsLabel: '${post.likes} 個讚',
+          color: color,
+        ),
+        const SizedBox(width: 16),
+        _Count(
+          icon: Icons.chat_bubble_outline_rounded,
+          count: post.replies,
+          semanticsLabel: '${post.replies} 則留言',
+          color: color,
+        ),
+        if (onDm != null) ...[
+          const SizedBox(width: 8),
+          Semantics(
+            button: true,
+            label: '私訊她',
+            excludeSemantics: true,
+            child: InkWell(
+              key: ValueKey('circle-dm-${post.key}'),
+              onTap: onDm,
+              borderRadius: BorderRadius.circular(999),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.send_outlined,
+                      size: 18,
+                      color: AppColors.ctaStart,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '私訊',
+                      style: AppTypography.caption.copyWith(
+                        color: AppColors.ctaStart,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _Count extends StatelessWidget {
+  const _Count({
+    required this.icon,
+    required this.count,
+    required this.semanticsLabel,
+    required this.color,
+  });
+
+  final IconData icon;
+  final int count;
+  final String semanticsLabel;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: semanticsLabel,
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 4),
+          Text(
+            circleCountLabel(count),
+            style: AppTypography.caption.copyWith(color: color),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 串預覽的一則留言：小頭像、名字、內文（最多兩行）。
+class _CommentPreview extends StatelessWidget {
+  const _CommentPreview({required this.comment});
+
+  final CircleCommentPreview comment;
+
+  @override
+  Widget build(BuildContext context) {
+    final author = comment.author;
+    return Padding(
+      key: ValueKey('circle-comment-${comment.key}'),
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAuthorAvatar(author: author, size: kCirclePreviewAvatarSize),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: author.displayName,
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.onBackgroundPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (author.isHer)
+                    TextSpan(
+                      text: '（${CircleDrawnBadge.label}）',
+                      style: AppTypography.bodySmall.copyWith(
+                        color: AppColors.ctaStart,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  TextSpan(
+                    text: '  ${comment.body}',
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.onBackgroundSecondary,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 爆文的梗圖：文字欄全寬、3:2、整張顯示不裁切（圖上有對白），點開看大圖（4A.9）。
+/// 載入中用素色塊佔住 3:2 空間（防版面跳動）；載不出就整塊收掉，降級成純文字。
+class CircleViralImage extends StatelessWidget {
+  const CircleViralImage({super.key, required this.url});
+
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.of(context).disableAnimations;
+    return Semantics(
+      button: true,
+      label: '點開看大圖',
+      child: GestureDetector(
+        key: const ValueKey('circle-viral-image'),
+        onTap: () => showCircleImageViewer(context, url),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: AspectRatio(
+            aspectRatio: kCircleViralImageAspectRatio,
+            child: CachedNetworkImage(
+              imageUrl: url,
+              fit: BoxFit.contain,
+              fadeInDuration:
+                  reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
+              fadeOutDuration: Duration.zero,
+              placeholder: (_, __) => ColoredBox(
+                color: AppColors.glassBorder.withValues(alpha: 0.35),
+              ),
+              errorWidget: (_, __, ___) => const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 全螢幕看大圖：可以縮放，點一下或按關閉離開。
+Future<void> showCircleImageViewer(BuildContext context, String url) {
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.92),
+    builder: (dialogContext) => GestureDetector(
+      key: const ValueKey('circle-image-viewer'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => Navigator.of(dialogContext).pop(),
+      child: Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: SafeArea(
+          child: Stack(
+            children: [
+              Center(
+                child: InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 3,
+                  child: CachedNetworkImage(
+                    imageUrl: url,
+                    fit: BoxFit.contain,
+                    errorWidget: (_, __, ___) => const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: IconButton(
+                  tooltip: '關閉',
+                  icon: const Icon(Icons.close, color: Colors.white),
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
