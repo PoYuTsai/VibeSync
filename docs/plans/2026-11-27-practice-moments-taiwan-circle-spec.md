@@ -1,7 +1,7 @@
 # 「她們的動態」台灣生活圈：實作規格
 
 - 日期：2026-11-27
-- 狀態：**實作規格，第 2 節的決策由 Bruce 選定、Eric 2026-11-30 確認（修訂十二）**；實作照第 15 節分 PR 進行：PR-1（#129）、PR-2（#130）已合併，PR-3（M1，修訂十三）待合併。目前還沒有接到任何 handler，也零模型呼叫。
+- 狀態：**實作規格，第 2 節的決策由 Bruce 選定、Eric 2026-11-30 確認（修訂十二）**；實作照第 15 節分 PR 進行：PR-1（#129）、PR-2（#130）、PR-3（#132，M1，修訂十三）已合併，M1 的 production 套用由 Eric 另外處理；PR-4 拆成 4a、4b、4c 三張依序做（修訂十四），PR-4a（花費估算與保險絲）實作中。目前還沒有接到任何 handler，也零模型呼叫。
 - 修訂一（2026-11-27）：依 Bruce 指示，路人題材從「生活小事」放寬到政治議題、運動、股市、娛樂圈、遊戲、職涯、產業、性別觀點、荒謬言論等上百種社群常見貼文。新增第 4A 節（內容系統：三軸組合、分級、虛構世界觀、娛樂性、多樣性規則）、附錄 C（130 種貼文類型）、高風險題材的審稿關卡、話題靜音、吵架串規則，以及 12.5 節法規與上架風險。第 2、3.3、5、6、8、11、13、15–17、19 節同步更新。
 - 修訂二（2026-11-27）：依 Bruce 指示加上成本計算。新增第 11A 節：單價與來源、每次呼叫的 token 與成本、全域固定成本、每位使用者的變動成本、三種規模的情境總表、基礎設施、敏感度、成本控制。另外新增 D27（DeepSeek 每日花費保險絲）、D28（足跡記憶放進快取前綴）。第 0、2、5、11、13、15、16、18、19 節同步更新。
 - 修訂三（2026-11-27）：依 Bruce 指示縮小規模：路人從 200 位改 100 位；feed 不做「滑不完」，只看最近 7 天、不往回補生成；每日路人貼文 40 則、城市帳號 4 則、每人每天最多 1 則；帳本上限、保留期、成本全部重算。留言串會長、可以一直回下去這兩點維持。
@@ -15,6 +15,7 @@
 - 修訂十一（2026-11-29）：更正決策人。修訂一到十的指示與選擇題，都是 Bruce 在這份規格的 Claude Code session 裡做的，原本誤記成 Eric；100 張路人頭像、20 則爆文與梗圖也都是 Bruce 提供的。第 2 節 D1–D42 改成「Bruce 選定、待 Eric 確認」；Eric 確認或推翻後，再更新第 2 節與第 19 節。
 - 修訂十二（2026-11-30）：Eric 在 #129 合併前確認第 2 節 D1–D42 全部照 Bruce 的選擇定案，包括 PR 說明點名的 D8、D9、D26、D27、D33、D36、D37、D38，以及 D21、D22 的政治與性別觀點題材；「待 Eric 確認」改成已確認。頭像終審、圖片上傳 Storage、D9 上線前的隱私政策與 App Store 隱私標示、DeepSeek 單價核對、真機驗收仍由 Eric 處理。
 - 修訂十三（2026-11-30）：PR-3 實作 M1（`supabase/migrations/20261130140000_practice_circle_global.sql`）時，把 5.2 沒寫死的地方定案，細節見 5.2 末的「M1 實作定案」：貼文多一欄 `posted_at`；留言串的 `wave` 可以是 2（爆文第三波）；帳本日期由 DB 用認領當下的台北日計算，硬上限寫進 CHECK；新增爆文專用的 publish 與審稿帳本的 claim 兩支 RPC；留言的結構與「她只出現在自己的貼文串」由 DB 檢查。這些都是實作細節，第 2 節的決策一項都沒改。
+- 修訂十四（2026-11-30，Bruce 選定、待 Eric 確認）：Bruce 用選擇題定三件事。(1) PR-4 拆成三張依序做：PR-4a 花費估算與 D27 保險絲（R2）、PR-4b 路人貼文與留言串生成（含審稿關卡與爆文，R2）、PR-4c feed／thread／profile 唯讀查詢與個人頁「回覆」分頁（要新的 migration，R3），見第 15 節。(2) S3 做好 D38 的每日 6 張計數之前，路人貼文一律只發文字；D38 本身不變。(3) 「回覆」分頁在 PR-4c 做，不往後延。另外，PR-4a 對官方文件確認了 DeepSeek 的用量欄位（11A.8），並把 #132 主審留給 PR-4 的事項分到三張（5.2「留給後面的 PR」）。第 2 節的決策一項都沒改。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -154,7 +155,7 @@ D1–D29 由 Bruce 用選擇題選定（修訂七）：D8、D26 改成 Bruce 選
 | D35 | 爆文配圖（修訂八） | 可以有寫實的虛構人物與對話泡泡，只限爆文；每張只配自己那一則，不進一般圖庫輪替；真實品牌、標誌、網址、真實路名一律打碼或重畫 | PR-4、PR-5 |
 | D36 | 爆文 V18（修訂八） | 保留原情境（買保險套的社會性死亡，輕微性暗示）；圖重畫、去掉品牌 | PR-4 |
 | D37 | 爆文 V04、V06 的圖（修訂八） | 照原樣保留：V04 媽祖神像托腮偷笑、V06 手機裡的臉像真實藝人。Claude 提出風險，Bruce 看過後決定保留；可用 `CIRCLE_VIRAL_DISABLED` 隨時下架（4A.9） | — |
-| D38 | 情境圖每日上限（修訂九） | 動態配圖圖庫（新的 100 張加舊的 20 張）一天合計最多 6 張，她們與路人共用、先到先用；用完後她們改用 Fal.ai，路人只發文字（配圖規劃 3.4） | PR-4 |
+| D38 | 情境圖每日上限（修訂九） | 動態配圖圖庫（新的 100 張加舊的 20 張）一天合計最多 6 張，她們與路人共用、先到先用；用完後她們改用 Fal.ai，路人只發文字（配圖規劃 3.4） | S3；路人貼文在 S3 之前只發文字（修訂十四） |
 | D39 | 爆文節奏（修訂九） | 每天固定 2 則（梗圖一天最多 2 張），20 則 10 天發完；季節不符的順延 | PR-4 |
 | D40 | 爆文與有條件領域開關（修訂十） | 爆文不受 `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` 影響：V13、V18 屬於 D22，D22 沒開也照排；要下架用 `CIRCLE_VIRAL_DISABLED` | PR-2、PR-4 |
 | D41 | 季節加權（修訂十） | 梅雨季、颱風季、期末考、畢業季、開學期間，相關領域配額 ×1.25；同一天有日曆事件時用事件的加倍，不疊加 | PR-2 |
@@ -666,7 +667,7 @@ Bruce 提供 20 則模仿台灣 Threads 爆文的虛構貼文，各配一張用 
 | `status` | TEXT | `reserved`／`ready`／`exhausted` |
 | `attempts` | SMALLINT | 0–3，認領就 +1（同現行） |
 | `body` | TEXT NULL | `ready` 必有，1–300 字（縱深防禦；產品守門見 6.2） |
-| `image_id` | TEXT NULL | 用動態配圖圖庫，依領域挑（`docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）；第一期配圖機率 0.1；跟她們共用每天 6 張的上限（D38），額度用完就只發文字 |
+| `image_id` | TEXT NULL | 用動態配圖圖庫，依領域挑（`docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）；第一期配圖機率 0.1；跟她們共用每天 6 張的上限（D38），額度用完就只發文字。S3 做好每日計數之前，路人貼文一律只發文字，`image_id` 是 NULL（修訂十四） |
 | `generation_token`、`reserved_at`、`model`、`created_at`、`updated_at` | — | 同現行 |
 
 PK `(author_id, post_date, slot)`，索引 `(post_date DESC, author_id)`、`(topic_tag, post_date DESC)`。
@@ -736,10 +737,12 @@ RPC：`add_practice_circle_cost(p_day, p_usd)` 原子累加；Edge 先讀當日�
 - **狀態查詢**：`list_practice_circle_post_states`、`list_practice_circle_thread_states` 唯讀回報既有的列能不能再認領。少了它們，Edge 分不出「還沒生成」與「已耗盡」，會一直對耗盡的列呼叫 reserve；每請求最多補 4 則，可能永遠卡在同一批。陣列參數只收一維，用 `cardinality` 算總數。
 - **DB 不保證、仍由 Edge 保證**：作者在名冊裡（DB 只驗 `pb_NNN`／`city_*` 格式）、`post_date` 與 `posted_at` 是計畫裡的值（DB 只驗 `posted_at` 落在 `post_date` 那個台北日）、內容過了詞表與守門（DB 只驗長度與結構）。
 - **留給後面的 PR**（M1 刻意不做）：
-  - PR-4：個人頁的「回覆」分頁要列出某位路人在別人串裡的留言，M1 沒有這支查詢，PR-4 要另外補。花費帳本的日期由 Edge 傳，要傳台北日（D27 在台北午夜重置），不是 `cost_fuse.ts` 用的 UTC 日。
+  - PR-4a：花費帳本的日期由 Edge 傳，要傳台北日（D27 在台北午夜重置），不是 `cost_fuse.ts` 用的 UTC 日。`circle_cost.ts` 用 `taipeiDay()` 照做，測試釘住台北午夜的日界（修訂十四）。
+  - PR-4b：reserve 的 token 由 Edge 產生。每次認領（含重試、接手）都用新的隨機 token（`crypto.randomUUID()`），並加測試確認每次都不同；這是 Eric 接受 #132 主審第二個 P2 的條件（修訂十四）。
+  - PR-4c：個人頁的「回覆」分頁要列出某位路人在別人串裡的留言。M1 沒有這支查詢，PR-4c 另外補一支 migration（R3，修訂十四）。
   - M3（PR-6）：爆文「每則全站一次」靠部分唯一索引；30 天保留期刪掉爆文列之後就擋不住重發，M3 要保留爆文列，或另外記哪些爆文已經發過。
   - S3：情境圖每天 6 張（D38）是她們與路人共用的計數，不放在這張帳本，照圖庫規劃在 S3 的 migration 做。
-- **套用**：production migration 照 `docs/shared-agent-rules.md` 的定向流程，由 Eric 另外授權；要在 PR-4 合進 `main` 之前套用（第 15 節）。合併 PR-3 本身不會套用 migration，因為沒有任何工作流程會動 `supabase/migrations`。檔案沿用 repo 既有 migration 的寫法，沒有包 BEGIN／COMMIT：要是套用工具逐句執行，又剛好停在 CREATE TABLE 與 REVOKE 之間，新表會短暫對 client 開放，所以要整份一次套用。
+- **套用**：production migration 照 `docs/shared-agent-rules.md` 的定向流程，由 Eric 另外授權；要在 PR-4b 合進 `main` 之前套用（第 15 節）。PR-4a 的 `circle_cost.ts` 還沒有呼叫端，執行期不碰 M1（修訂十四）。合併 PR-3 本身不會套用 migration，因為沒有任何工作流程會動 `supabase/migrations`。檔案沿用 repo 既有 migration 的寫法，沒有包 BEGIN／COMMIT：要是套用工具逐句執行，又剛好停在 CREATE TABLE 與 REVOKE 之間，新表會短暫對 client 開放，所以要整份一次套用。
 
 ### 5.3 per-user 表（migration M2：`…_practice_circle_user_layer.sql`）
 
@@ -1231,7 +1234,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | 流量 | 1.4 GB／月 | 13.5 GB／月 | 135 GB／月 | 250 GB，與既有流量共用 |
 
 - 3 萬人規模時流量約佔 Pro 共用額度的一半；超量單價約每 GB $0.09（未在 Supabase 官方頁確認）。
-- 路人貼文的配圖用動態配圖圖庫（放 Storage，見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`），不產生生圖費；跟她們共用每天 6 張的上限（D38），挑不到或額度用完就純文字，不走 Fal.ai。流量在 Supabase 的額度內。
+- 路人貼文的配圖用動態配圖圖庫（放 Storage，見 `docs/plans/2026-11-27-practice-moments-stock-images-plan.md`），不產生生圖費；跟她們共用每天 6 張的上限（D38），挑不到或額度用完就純文字，不走 Fal.ai。S3 做好每日計數之前一律純文字（修訂十四）。流量在 Supabase 的額度內。
 
 ### 11A.7 敏感度：哪些因素會讓成本變高或變低
 
@@ -1246,7 +1249,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 
 ### 11A.8 成本控制（寫進實作）
 
-1. **用實際 usage 估花費**：每次 DeepSeek 呼叫都用回應裡的 usage（快取命中與未命中的輸入 tokens、輸出 tokens；欄位名稱實作時對官方文件確認）乘上單價，依呼叫時間判斷尖峰或離峰。結果寫進 `ai_logs` 與新的每日花費帳本 `practice_circle_daily_cost`。
+1. **用實際 usage 估花費**：每次 DeepSeek 呼叫都用回應裡的 usage（快取命中與未命中的輸入 tokens、輸出 tokens；PR-4a 已對官方文件確認欄位名稱：`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、`completion_tokens`，`prompt_tokens` 是前兩者合計，修訂十四）乘上單價，依呼叫時間判斷尖峰或離峰。結果寫進 `ai_logs` 與新的每日花費帳本 `practice_circle_daily_cost`。
 2. **單價常數**：在 `_shared/model_pricing.ts`（TS 側唯一定價來源）新增 `DEEPSEEK_FLASH_PRICING`，包含離峰、尖峰、快取命中與未命中，附來源與日期。
 3. **保險絲（D27）**：`CIRCLE_DEEPSEEK_DAILY_USD`，例如 3。
    - 今天的估算花費超過就停掉全域生成與 per-user 回覆生成。
@@ -1356,9 +1359,9 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 - `_shared/model_rate_limit.ts`：新增 scope `practice_circle_reply: { perMinute: 6, perDay: 60 }`。
 - `visible_text_guard.ts`：登記新標籤。
 - `moments_handler.ts`：抽出她的貼文補位函式供新 feed 共用。**行為不變**，既有測試全綠。
-- `_shared/model_pricing.ts`（修訂二）：新增 `DEEPSEEK_FLASH_PRICING`（離峰、尖峰、快取命中與未命中），附來源與日期；這支檔維持 TS 側唯一定價來源。
-- `deepseek.ts`（修訂二）：回傳文字之外，也回傳 usage（快取命中與未命中的輸入 tokens、輸出 tokens），讓呼叫端能估花費。既有呼叫端只拿文字，行為不變。
-- 新檔 `circle_cost.ts`（修訂二）：花費估算（含尖峰判斷）與 D27 保險絲，比照 `cost_fuse.ts` 的三條鐵則。
+- `_shared/model_pricing.ts`（修訂二）：新增 `DEEPSEEK_FLASH_PRICING`（離峰、尖峰、快取命中與未命中），附來源與日期；這支檔維持 TS 側唯一定價來源。PR-4a 已加 `DEEPSEEK_FLASH_PRICING` 與 `estimateDeepSeekCostUsd`。
+- `deepseek.ts`（修訂二）：回傳文字之外，也回傳 usage（快取命中與未命中的輸入 tokens、輸出 tokens），讓呼叫端能估花費。既有呼叫端只拿文字，行為不變。PR-4a 已加 `callDeepSeekWithUsage`；截斷（`deepseek_max_tokens`）與空回覆（`deepseek_empty_content`）DeepSeek 照樣計費，所以這兩種錯誤改丟帶著用量的 `DeepSeekCallError`，訊息字串不變。
+- 新檔 `circle_cost.ts`（修訂二）：花費估算（含尖峰判斷）與 D27 保險絲，比照 `cost_fuse.ts` 的三條鐵則。PR-4a 已加，還沒有呼叫端：PR-4b 接到全域生成，PR-7 接到 per-user 回覆。
 - `claude.ts`／`prompt.ts`（修訂二）：`herCircleFootprint` 與 `herCircleOpening` 放進穩定前綴 block（D28）。
 
 ### 13.3 旗標
@@ -1436,7 +1439,9 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | PR-1 | 本規格 | — | 文件審閱 |
 | PR-2 | 純函式與資料：名冊、日曆、計畫、模擬數字、決策閘、內容系統（類型清單、相容表、選題演算法）、虛構世界觀、擴充詞表、爆文庫資料（4A.9）（零 DB、零模型、零 UI） | R1 | `deno test`；名冊男女各 50、每領域常發者門檻、名稱禁用表、日曆對官方公告、配額與多樣性分布 |
 | PR-3 | M1 全域表與 RPC（含每日花費帳本 `practice_circle_daily_cost`、爆文的部分唯一索引）＋migration 原始碼測試與 Postgres 測試 | R3 | 常數雙向比對、ACL、RLS、帳本上限、花費原子累加 |
-| PR-4 | Edge：路人貼文與留言串生成（含熱度與吵架串、爆文排程與下架開關）、審稿關卡、`practice_circle_feed`／`thread`／`profile`（唯讀，旗標關；有條件領域預設不開）；`DEEPSEEK_FLASH_PRICING`、`deepseek.ts` 回傳 usage、`circle_cost.ts` 花費估算與 D27 保險絲（全域生成） | R2 | handler mock 測試、隱私原始碼測試、過濾測試、審稿流程測試、花費估算與保險絲測試 |
+| PR-4a | Edge：`DEEPSEEK_FLASH_PRICING`、`deepseek.ts` 回傳 usage、`circle_cost.ts` 花費估算與 D27 保險絲（修訂十四）。還沒有呼叫端，零模型呼叫、零 DB 讀寫 | R2 | 單價與尖峰時段對 11A.1、11A.2 成本表逐列重算、保險絲三條鐵則、既有 `callDeepSeek` 行為不變 |
+| PR-4b | Edge：路人貼文與留言串生成（含熱度與吵架串、爆文排程與下架開關）、審稿關卡；全域生成接上 D27 保險絲；路人貼文在 S3 之前只發文字（修訂十四） | R2 | handler mock 測試、審稿流程測試、保險絲燒斷時停止生成、每次認領用新的 token |
+| PR-4c | Edge：`practice_circle_feed`／`thread`／`profile`（唯讀，旗標關；有條件領域預設不開）；個人頁「回覆」分頁的查詢與它的 migration（修訂十四） | R3 | 隱私原始碼測試、過濾測試、migration 原始碼測試與 Postgres 測試 |
 | PR-5a | 頭像素材（修訂四）：100 張 256×256 JPEG、轉檔工具、`pubspec.yaml` 資產宣告、授權紀錄定稿 | R1 | 素材測試：100 個 `assetId` 都有檔案、尺寸、單檔與總量上限；D32 審核紀錄 |
 | PR-5 | App：新 feed、串詳情、個人頁（唯讀）＋說明卡；爆文圖 3:2 整張顯示；`CircleAvatar` 讀圖片（修訂四） | R1–R2 | `flutter analyze`、widget test（私訊按鈕只在 `canDm`、讀不到圖退回字加漸層）；**第一個真機里程碑** |
 | PR-6 | M2 per-user 表與 RPC、M3 保留期 | R3 | Postgres 測試：用量閘只在 `claimed=true` 計數、cascade |
@@ -1447,11 +1452,13 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | PR-11（第三期） | 角色社交圖譜：她們在路人串與彼此貼文底下留言，per-user 過濾子樹 | R2 | 未抽到角色零外洩測試 |
 | PR-12（第四期，可選） | hint／debrief 讀足跡、Sydney 教練帳號 | R2 | — |
 
+第 2 節決策表與其他章節寫的「PR-4」，指 PR-4a 到 PR-4c 三張合起來（修訂十四）。
+
 **指令環境**：Flutter 與 Git 依 `.agent/environment.json` 走 WSL；Deno 測試照 `flutter-ci.yml` 既有形式。
 
 **交付順序**：
 
-- migration 先於依賴它的 Edge 程式。M1 在 PR-4 合進 `main` 前套用，M2 在 PR-7 之前。
+- migration 先於依賴它的 Edge 程式。M1 在 PR-4b 合進 `main` 前套用（PR-4a 還沒有呼叫端，執行期不碰 M1）；「回覆」分頁的 migration 在 PR-4c 之前；M2 在 PR-7 之前。
 - production migration 依 `docs/shared-agent-rules.md` 的定向流程，每一支各自取得 Eric 授權；不跑 `supabase db push`。
 - 例行 PR 不跑 Build & Distribute。
 
@@ -1476,7 +1483,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | 素材（修訂四） | 名冊 100 個 `assetId` 都有對應檔案；每張 256×256；單檔 ≤ 40 KB、總量 ≤ 4 MB；資料夾裡沒有名冊以外的檔案 |
 | 爆文庫（修訂八） | 20 則 id 唯一；作者都在名冊、彼此不重複；20 張配圖都在 manifest 且 status 為 ready；文字過詞表與 L4 守門（只有 V18 豁免性暗示）；每則只排一次；每天正好 2 則（季節不符時可以少）；時段與季節符合；`CIRCLE_VIRAL_DISABLED` 跳過與隱藏；`circle_viral_posts.ts` 只被 `circle_schedule.ts` 匯入（不當補位） |
 | 配圖額度（修訂九） | 庫存圖全站每天最多 6 張，同時挑也不超過（原子計數）；額度用完時路人只發文字；爆文專屬圖不算在 6 張裡 |
-| 離線品質抽檢（需 Eric 授權花費） | 抽 200 串：真人、政黨、品牌零命中；男女都有；她的公開回覆零違反邊界；路人零調情。另外有條件領域各抽 50 則人工看，娛樂性也打分（好笑、像真的、會想留言）。PR-4 與 PR-7 各一次 |
+| 離線品質抽檢（需 Eric 授權花費） | 抽 200 串：真人、政黨、品牌零命中；男女都有；她的公開回覆零違反邊界；路人零調情。另外有條件領域各抽 50 則人工看，娛樂性也打分（好笑、像真的、會想留言）。PR-4b 與 PR-7 各一次 |
 
 ---
 
