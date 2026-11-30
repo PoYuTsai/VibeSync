@@ -46,6 +46,7 @@ import '../../data/providers/analysis_record_providers.dart';
 import '../../application/analysis_persistence_coordinator.dart';
 import '../../application/analysis_run_preparer.dart';
 import '../../application/analysis_session_controller.dart';
+import '../../application/guide_v3_card_refine_coordinator.dart';
 import '../../application/reply_iteration_coordinator.dart';
 import '../../application/screenshot_import_coordinator.dart';
 import '../../data/providers/analysis_providers.dart';
@@ -61,9 +62,11 @@ import '../../data/services/analysis_telemetry_guardrail_helper.dart';
 import '../../data/services/optimize_message_request_session.dart';
 import '../../domain/coach/coach_action_policy.dart';
 import '../../domain/entities/analysis_models.dart';
+import '../../domain/entities/guide_v3_refine_record.dart';
 import '../../domain/entities/guide_v3_result.dart';
 import '../../domain/entities/persistable_analysis.dart';
 import '../sections/guide_v3_result_section.dart';
+import '../widgets/guide_v3_card_refine_sheet.dart';
 import '../widgets/guide_v3_task_card.dart';
 import '../../domain/entities/enthusiasm_level.dart';
 import '../../domain/entities/game_stage.dart';
@@ -233,6 +236,9 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
   List<GuideV3Card> _v3Cards = const [];
   GuideV3Result? _v3Result;
   String? _v3RunId;
+
+  /// 這份 v3 結果的擁有者（套用結果時的分析紀錄擁有者）：任務卡「再調一下」只給這個帳號（#128 規格 3.4）。
+  String? _v3ResultOwnerUserId;
 
   /// 每張卡的「為什麼這樣回」（slot → 說明；Bruce 2026-10-19 路線二）：串流中從 notifier
   /// 鏡射，最終結果與重開畫面從結果（快照）帶。
@@ -1232,6 +1238,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
   /// round-2). Must be called inside the caller's `setState`.
   void _clearDetailedAnalysisStateForStreamingAnalyzePartial() {
     _v3Result = null;
+    _v3ResultOwnerUserId = null;
     _v3Read = null;
     _v3Cards = const [];
     _v3RunId = null;
@@ -1683,6 +1690,9 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     _clearDetailedAnalysisStateForStreamingAnalyzePartial();
     _analysisRunKey = const Uuid().v4();
     _v3Result = result;
+    final conversation = ref.read(conversationProvider(widget.conversationId));
+    _v3ResultOwnerUserId =
+        conversation == null ? null : _persistence.recordOwnerFor(conversation);
     _v3Read = result.read;
     _v3Cards = result.cards;
     _v3RunId = runId;
@@ -1696,6 +1706,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     bool resetFeedbackState = true,
   }) {
     _v3Result = null;
+    _v3ResultOwnerUserId = null;
     _v3Read = null;
     _v3Cards = const [];
     _v3RunId = null;
@@ -4318,31 +4329,167 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     return edited;
   }
 
-  /// v3 任務卡的「再調一下」（Eric 2026-10-18）：沿用 [_refineReply] 的面板、同意書、
-  /// 計費與冪等，帶卡片規格讓伺服器保住任務、跑出卡的檢查；幾則照舊是幾則。選定的
-  /// 版本不直接進剪貼簿：先存成這張卡的再調版本（編的細節提醒照留），回傳給卡片
-  /// 照複製規則走（還有「＿」就先填）。
+  /// v3 任務卡的「再調一下」（#128）：自己的面板與協調器——伺服器一律不扣則數、每張卡最多 3 次、跟一般回覆共用
+  /// 每天 10 次免費，綁住這份分析結果的擁有者（規格 3.1–3.7）。選定的版本不直接進剪貼簿：先存成這張卡的再調版本
+  /// （編的細節提醒照留），回傳給卡片照複製規則走（還有「＿」就先填）。
   Future<List<String>?> _refineGuideV3Card(GuideV3Card card) async {
     final spec = card.refineSpec;
-    if (spec == null) return null;
+    final runId = _v3RunId;
+    final owner = _guideV3RefineOwner();
+    final coordinator = ref.read(guideV3CardRefineCoordinatorProvider);
+    if (spec == null ||
+        runId == null ||
+        runId.isEmpty ||
+        owner == null ||
+        coordinator.session.disabled) {
+      return null;
+    }
+    final conversation = ref.read(conversationProvider(widget.conversationId));
+    if (conversation == null) return null;
     final key = _guideV3EditKey(card);
-    List<String>? adopted;
-    await _refineReply(
-      originText: _v3Versions.displayed(key, card.messages).join('\n'),
-      originCardKey: _guideV3CardKey(card),
-      guideV3Card: spec,
-      quickInstructions: kGuideV3RefineQuickInstructions,
-      onAdopted: (result) async {
-        final version = GuideV3RefinedVersion.fromAdoptedText(
-          result.adoptedText,
-          requestId: result.requestId,
-        );
-        if (version.messages.isEmpty || !mounted) return;
-        setState(() => _v3Versions.adoptRefined(key, version));
-        adopted = version.messages;
-      },
+    final origin = _v3Versions.displayed(key, card.messages).join('\n').trim();
+    if (origin.isEmpty) return null;
+
+    // 打開面板時的那一份結果：重新分析開始（或升級刷新中）、結果換了、帳號換了，就不再送出、也不採用。
+    final resultAtOpen = _v3Result;
+    bool isStillCurrent() =>
+        mounted &&
+        !_isAnalyzing &&
+        !_isRefreshingPremiumReplies &&
+        identical(_v3Result, resultAtOpen) &&
+        SupabaseService.currentUser?.id == owner;
+
+    final identity = GuideV3CardIdentity(
+      ownerUserId: owner,
+      conversationId: widget.conversationId,
+      runId: runId,
+      slot: card.slot,
+      task: card.task.wire,
     );
-    return adopted;
+    // 開面板要等兩件事：準備對話（只送最後一段）、讀這張卡的紀錄與草稿。等完之後、建面板之前再核對一次。
+    final analysisContext = await ref
+        .read(analysisRunPreparerProvider)
+        .prepareGuideV3CardRefine(conversation: conversation);
+    final cardState = await coordinator.loadCard(identity);
+    final restored = await coordinator.restoreDraft(
+      identity: identity,
+      originText: origin,
+      spec: spec,
+    );
+    if (!mounted || !isStillCurrent()) return null;
+
+    var panelOpen = true;
+    Future<GuideV3CardRefineOutcome> send(
+      Future<GuideV3CardRefineOutcome> Function(
+        AuxiliaryAnalysisContext analysisContext,
+      ) run,
+    ) async {
+      final prepared = analysisContext;
+      if (prepared == null) {
+        return const GuideV3CardRefineStopped(
+          GuideV3CardRefineStop.failed,
+          message: GuideV3CardRefineTexts.tooLong,
+        );
+      }
+      if (!await _ensureGuideV3RefineConsent(isStillCurrent)) {
+        return const GuideV3CardRefineStopped(GuideV3CardRefineStop.cancelled);
+      }
+      return run(prepared);
+    }
+
+    final adoption = await showGuideV3CardRefineSheet(
+      context,
+      originalText: origin,
+      spec: spec,
+      cardKey: identity.key,
+      ownerUserId: owner,
+      session: coordinator.session,
+      initialCard: cardState,
+      restored: restored,
+      tooLong: analysisContext == null,
+      accountChanges: _guideV3AccountChanges(),
+      actions: GuideV3CardRefineSheetActions(
+        refine: (operation) => send(
+          (prepared) => coordinator.refine(
+            identity: identity,
+            operation: operation,
+            context: prepared,
+            sessionContext: conversation.sessionContext,
+            isStillCurrent: isStillCurrent,
+            isPanelOpen: () => panelOpen,
+          ),
+        ),
+        resume: () => send(
+          (prepared) => coordinator.resumePending(
+            identity: identity,
+            context: prepared,
+            sessionContext: conversation.sessionContext,
+            isStillCurrent: isStillCurrent,
+            isPanelOpen: () => panelOpen,
+          ),
+        ),
+        abandon: (requestId) => coordinator.abandonPending(identity, requestId),
+        reloadCard: () => coordinator.loadCard(identity),
+        reloadDraft: () => coordinator.restoreDraft(
+          identity: identity,
+          originText: origin,
+          spec: spec,
+        ),
+      ),
+    );
+    panelOpen = false;
+    // 功能停用之後這次開 App 期間不再給入口：面板關掉時重畫一次入口。
+    if (mounted) setState(() {});
+    // 按「用這一版」前再核對一次。
+    if (adoption == null || !isStillCurrent()) return null;
+    await coordinator.adopt(identity, effectiveTask: adoption.effectiveTask);
+    final version = GuideV3RefinedVersion.fromAdoptedText(
+      adoption.text,
+      requestId: adoption.requestId,
+    );
+    if (version.messages.isEmpty || !isStillCurrent()) return null;
+    setState(() => _v3Versions.adoptRefined(key, version));
+    return version.messages;
+  }
+
+  /// 任務卡再調的原帳號＝這份分析結果的擁有者；對話有擁有者時要一致，也要是現在登入的帳號，不然不給入口
+  /// （#128 規格 3.4）。
+  String? _guideV3RefineOwner() {
+    final owner = _v3ResultOwnerUserId?.trim();
+    if (owner == null || owner.isEmpty) return null;
+    final conversation = ref.read(conversationProvider(widget.conversationId));
+    final conversationOwner = conversation?.ownerUserId?.trim();
+    if (conversationOwner != null &&
+        conversationOwner.isNotEmpty &&
+        conversationOwner != owner) {
+      return null;
+    }
+    if (SupabaseService.currentUser?.id != owner) return null;
+    return owner;
+  }
+
+  /// 登入的帳號（任務卡面板開著時換了就關掉）。Supabase 還沒初始化（測試）就沒有變化。
+  Stream<String?> _guideV3AccountChanges() {
+    try {
+      return SupabaseService.authStateChanges
+          .map((state) => state.session?.user.id);
+    } catch (_) {
+      return const Stream<String?>.empty();
+    }
+  }
+
+  /// 跟回覆微調同一份資料分享同意；同意書開著的時候也可能開始重新分析，關掉後再核對一次。
+  Future<bool> _ensureGuideV3RefineConsent(
+      bool Function() isStillCurrent) async {
+    if (!isStillCurrent()) return false;
+    final consented = await AiDataSharingConsent.ensure(
+      context,
+      featureLabel: '回覆微調',
+      consentKey: AiDataSharingConsent.optimizeReplayConsentKey,
+      dataDescription: AiDataSharingConsent.optimizeReplayDataDescription,
+      purposeText: AiDataSharingConsent.optimizeReplayPurposeText,
+    );
+    return consented && isStillCurrent();
   }
 
   Future<void> _recordAnalysisCopy({
@@ -4884,10 +5031,19 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
                               // kGuideV3CardRefineEnabled 打開（Eric 2026-10-18 停損，
                               // 今天先隱藏入口）。
                               refinedMessagesFor: _guideV3RefinedFor,
-                              onRefine:
-                                  kGuideV3CardRefineEnabled && _v3Result != null
-                                      ? _refineGuideV3Card
-                                      : null,
+                              // 再調只給最終結果，而且要有伺服器的 v3RunId、原帳號，不在重新分析或
+                              // 升級刷新中，伺服器沒說停用（#128 規格 3.2、3.4、3.7、3.8）。
+                              onRefine: kGuideV3CardRefineEnabled &&
+                                      _v3Result != null &&
+                                      (_v3RunId?.isNotEmpty ?? false) &&
+                                      !_isAnalyzing &&
+                                      !_isRefreshingPremiumReplies &&
+                                      !ref
+                                          .read(guideV3RefineSessionProvider)
+                                          .disabled &&
+                                      _guideV3RefineOwner() != null
+                                  ? _refineGuideV3Card
+                                  : null,
                               footerFor: (card) => _buildAnalysisOutcomeBar(
                                 cardKey: _guideV3CardKey(card),
                                 label: card.task.label,
