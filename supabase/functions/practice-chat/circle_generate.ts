@@ -837,6 +837,11 @@ async function generateReservedWave(
     const bodies = parseCircleThreadDraft(
       model.text,
       skeleton.map((item) => circleCommentRef(item.n)),
+      new Set(
+        skeleton.filter((item) => item.authorKind === "her").map((item) =>
+          circleCommentRef(item.n)
+        ),
+      ),
     );
     if (bodies === null) return await release("invalid_json");
 

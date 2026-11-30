@@ -10,7 +10,10 @@ import {
   CIRCLE_POST_BODY_DB_MAX_CHARS,
 } from "./circle_db_contract.ts";
 import { CIRCLE_PROMPT_SENTINELS } from "./circle_prompt.ts";
-import { findCircleBannedTerms } from "./circle_validate.ts";
+import {
+  findCircleBannedTerms,
+  findHerPublicReplyBannedTerms,
+} from "./circle_validate.ts";
 import {
   rejectL4UnsafeVisibleText,
   rejectVisibleInternalLabelLeak,
@@ -105,8 +108,14 @@ export function validateCirclePostDraft(opts: {
   return body;
 }
 
-/** 驗證一則留言的文字；不合格回 null（呼叫端丟掉那一則）。 */
-export function validateCircleCommentText(text: unknown): string | null {
+/**
+ * 驗證一則留言的文字；不合格回 null（呼叫端丟掉那一則）。她本人的回覆另外過
+ * 「她的公開回覆」詞表（親密稱呼、導私訊等，規格 3.2）。
+ */
+export function validateCircleCommentText(
+  text: unknown,
+  opts: { her?: boolean } = {},
+): string | null {
   if (typeof text !== "string") return null;
   const body = toTraditionalChinese(text).trim();
   const length = [...body].length;
@@ -122,6 +131,7 @@ export function validateCircleCommentText(text: unknown): string | null {
   } catch {
     return null;
   }
+  if (opts.her && findHerPublicReplyBannedTerms(body).length > 0) return null;
   return body;
 }
 
@@ -132,6 +142,8 @@ export function validateCircleCommentText(text: unknown): string | null {
 export function parseCircleThreadDraft(
   raw: string,
   refs: readonly string[],
+  /** 她本人寫的那幾則（多過她的公開回覆詞表）。 */
+  herRefs: ReadonlySet<string> = new Set(),
 ): Map<string, string> | null {
   const draft = parseObject(raw);
   if (!draft || !Array.isArray(draft.comments)) return null;
@@ -145,6 +157,7 @@ export function parseCircleThreadDraft(
     seen.add(ref);
     const body = validateCircleCommentText(
       (item as Record<string, unknown>).text,
+      { her: herRefs.has(ref) },
     );
     if (body !== null) bodies.set(ref, body);
   }

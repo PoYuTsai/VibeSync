@@ -137,3 +137,18 @@ Deno.test("內部代號只擋名冊 id 與骨架代號：「D12棟」「F15戰�
   assertEquals(validateCircleCommentText("回覆c12的那個人"), null);
   assertEquals(validateCircleCommentText("我同意 c2"), null);
 });
+
+Deno.test("她本人的回覆另外過她的公開回覆詞表（親密稱呼不行）", () => {
+  assertEquals(validateCircleCommentText("謝謝寶貝"), "謝謝寶貝");
+  assertEquals(validateCircleCommentText("謝謝寶貝", { her: true }), null);
+  const raw = JSON.stringify({
+    comments: [{ ref: "c1", text: "謝謝寶貝" }, {
+      ref: "c2",
+      text: "謝謝寶貝",
+    }],
+  });
+  assertEquals(
+    [...parseCircleThreadDraft(raw, ["c1", "c2"], new Set(["c2"]))!.keys()],
+    ["c1"],
+  );
+});

@@ -16,6 +16,7 @@ import {
   parseCircleGenerationConfig,
 } from "./circle_generate.ts";
 import { circlePasserby, isCircleAuthorId } from "./circle_roster.ts";
+import { GIRL_PROFILES } from "./practice_persona.ts";
 import { circleDailyPlan, circlePostKey } from "./circle_schedule.ts";
 import {
   circleThreadCast,
@@ -1249,4 +1250,48 @@ Deno.test("爆文串審稿時帶上演員規則的專屬規則（V11 套 D02）�
   assert(user.includes("這次可能出現的虛構名稱"));
   const author = circlePasserby(viralTarget().authorId);
   if (author) assert(user.includes(author.displayName));
+});
+
+Deno.test("她的貼文串：她本人的留言是 her、只回別人；熱度 0–1 不審稿", async () => {
+  const girl = GIRL_PROFILES[0];
+  const { db, deps } = setup();
+  const targets: CircleThreadTarget[] = [0, 1, 2, 3, 4, 5].map((slot) => ({
+    postKey: `g:${girl.profileId}:2026-12-${
+      String(4 + slot).padStart(2, "0")
+    }:0`,
+    kind: "her",
+    authorId: girl.profileId,
+    topicTag: "D23",
+    format: "her",
+    threadRules: [],
+    postedAt: new Date("2026-12-10T01:00:00Z"),
+    body: "今天下班看到很美的晚霞",
+  }));
+  const report = await fillCircleThreads({
+    deps,
+    targets,
+    now: NOW,
+    deadlineAt: FAR(),
+    maxThreads: 6,
+  });
+  assert(report.outcomes.length > 0);
+  assert(
+    report.outcomes.every((o) => o.outcome === "committed"),
+    JSON.stringify(report.outcomes),
+  );
+  assertEquals(db.reviewClaims, 0);
+  let own = 0;
+  for (const commit of db.calls("commit_practice_circle_thread")) {
+    assertEquals(commit.p_review_status, null);
+    for (const c of commit.p_comments as CircleStoredComment[]) {
+      if (c.author_kind === "her") {
+        own++;
+        assertEquals(c.author_id, girl.profileId);
+        assert(c.parent_n !== null);
+      } else {
+        assert(c.author_kind === "passerby" || c.author_kind === "city");
+      }
+    }
+  }
+  assert(own > 0, "她都沒出來回");
 });

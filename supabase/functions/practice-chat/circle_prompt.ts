@@ -35,6 +35,8 @@ import {
   circleStoryEpisodesOn,
   circleWorldEntitiesFor,
 } from "./circle_world.ts";
+import { momentPersonaVoice } from "./moments_prompt.ts";
+import { getPracticeGirlProfile } from "./practice_persona.ts";
 import type { ChatMessage } from "./prompt.ts";
 import type { TaipeiDayPart } from "./time_context.ts";
 
@@ -131,8 +133,17 @@ const THREAD_SYSTEM = [
 
 // ── 卡片 ───────────────────────────────────────────────────────────────────
 
-/** 路人或城市帳號的名冊卡（給模型看語感，不含頭像與數字）。 */
+/** 路人、城市帳號或她的名冊卡（給模型看語感，不含頭像與數字）。 */
 export function circleAuthorCard(authorId: string): string {
+  const girl = getPracticeGirlProfile(authorId);
+  if (girl) {
+    return [
+      `暱稱：${girl.displayName}`,
+      `年齡與城市：${girl.age} 歲，${girl.city}`,
+      `職業：${girl.professionLabel}`,
+      `說話的樣子：${momentPersonaVoice(girl.personaId)}`,
+    ].join("\n");
+  }
   const passerby = circlePasserby(authorId);
   if (passerby) {
     const gender = passerby.gender === "male" ? "男" : "女";
@@ -159,8 +170,21 @@ export function circleAuthorCard(authorId: string): string {
 
 function displayNameOf(authorId: string): string {
   return circlePasserby(authorId)?.displayName ??
-    circleCityAccount(authorId)?.displayName ?? authorId;
+    circleCityAccount(authorId)?.displayName ??
+    getPracticeGirlProfile(authorId)?.displayName ?? authorId;
 }
+
+/** 她在公開場合的硬邊界（規格 3.2），她本人回覆時放進留言串 prompt。 */
+const HER_PUBLIC_RULES = [
+  "不提私訊內容，也不提私下聊過什麼。",
+  "不用「我們」描述共同經歷，不承認沒發生過的共同回憶。",
+  "不約、不答應約、不給聯絡方式或地址。",
+  "不叫任何人私訊她。",
+  "不用暱稱或親密稱呼；最多是熟人互虧的分寸。",
+  "不談工作上的隱私（例如病人、客戶、同事的事）。",
+  "回覆要短，像隨手回網友。",
+  "不碰政治、性別論戰、投資明牌這類話題。",
+];
 
 function conditionalRulesLines(domain: CircleDomainCode): string[] {
   const rules = CIRCLE_CONDITIONAL_RULES[domain];
@@ -317,6 +341,14 @@ export function buildCircleThreadMessages(opts: {
     );
   }
 
+  if (post.kind === "her") {
+    lines.push(
+      "",
+      "【作者是她】她本人回覆時要守這些規矩：",
+      ...HER_PUBLIC_RULES.map((rule, index) => `${index + 1}. ${rule}`),
+      "留言者對她要友善：不性化、不追求、不搭訕。",
+    );
+  }
   if (heat >= 2) {
     lines.push(
       "",

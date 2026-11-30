@@ -10,7 +10,9 @@ import {
   circlePasserby,
   isCircleAuthorId,
 } from "./circle_roster.ts";
+import { GIRL_PROFILES } from "./practice_persona.ts";
 import {
+  CIRCLE_HER_POST_TOPIC,
   circleThreadCast,
   circleThreadHeat,
   circleThreadMaxLayers,
@@ -52,6 +54,15 @@ function posts(count: number): CircleThreadPostInfo[] {
       authorId: "city_taipei",
       topicTag: DOMAINS[(i + 1) % DOMAINS.length],
       format: FORMATS[(i + 3) % FORMATS.length],
+      threadRules: [],
+    });
+    const girl = GIRL_PROFILES[i % GIRL_PROFILES.length].profileId;
+    result.push({
+      postKey: `g:${girl}:${date}:${i % 2}`,
+      kind: "her",
+      authorId: girl,
+      topicTag: CIRCLE_HER_POST_TOPIC,
+      format: "her",
       threadRules: [],
     });
     result.push({
@@ -277,4 +288,43 @@ Deno.test("串會有人回覆別人，爆文的第一波一定有作者本人出
   }
   assert(replies > SAMPLE.length, `回覆太少：${replies}`);
   assert(authorReplies > SAMPLE.length / 2, `作者回覆太少：${authorReplies}`);
+});
+
+Deno.test("她的貼文串：熱度 0–1、最多兩波、留言者都友善；她本人回 1–2 則，只出現在她自己的串", () => {
+  let herReplies = 0;
+  for (const post of SAMPLE.filter((p) => p.kind === "her")) {
+    const heat = circleThreadHeat(post);
+    assert(heat <= 1, post.postKey);
+    assertEquals(circleThreadMaxWave(post), 1);
+    const cast = circleThreadCast(post, heat);
+    assert(
+      cast.every((a) => ["fan", "asker", "sharer"].includes(a.role)),
+      post.postKey,
+    );
+    const skeleton = circleThreadSkeleton({
+      post,
+      heat,
+      wave: 0,
+      cast,
+      existing: [],
+    });
+    const own = skeleton.filter((c) => c.authorKind === "her");
+    assert(
+      own.every((c) => c.authorId === post.authorId && c.parentN !== null),
+    );
+    if (heat === 1) assert(own.length <= 2);
+    herReplies += own.length;
+  }
+  assert(herReplies > 0, "她都沒出來回");
+  for (const post of SAMPLE.filter((p) => p.kind !== "her")) {
+    const heat = circleThreadHeat(post);
+    const skeleton = circleThreadSkeleton({
+      post,
+      heat,
+      wave: 0,
+      cast: circleThreadCast(post, heat),
+      existing: [],
+    });
+    assert(skeleton.every((c) => c.authorKind !== "her"));
+  }
 });

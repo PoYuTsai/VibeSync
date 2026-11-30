@@ -2,14 +2,15 @@
 // 骨架（誰回誰、第幾則、什麼時候）。純函式，全部由貼文鍵當種子決定，重算一定一樣。
 // 模型只負責照骨架寫每一則的文字，結構不讓模型決定。
 //
-// 她的貼文底下的串放在 PR-4c，跟 feed 合併她的貼文一起做（修訂十五）；這裡只處理
-// 路人、城市帳號與爆文的貼文。
+// 她的貼文底下的串（kind 是 `her`）在 PR-4c 加入（修訂十五）：熱度 0–1、最多兩波，
+// 留言者對她友善，她本人回其中 1–2 則（6.3、3.3 第 3 條）。
 import type {
   CircleDomainCode,
   CircleFormatCode,
 } from "./circle_content_types.ts";
 import {
   CIRCLE_COMMENT_OFFSET_MAX_MINUTES,
+  CIRCLE_HER_THREAD_MAX_WAVE,
   CIRCLE_THREAD_MAX_COMMENTS_PER_WAVE,
   CIRCLE_THREAD_MAX_HEAT,
   CIRCLE_THREAD_MAX_WAVE,
@@ -28,7 +29,10 @@ import {
 } from "./circle_roster.ts";
 import type { CircleViralThreadRule } from "./circle_schedule.ts";
 
-export type CircleThreadPostKind = "passerby" | "city" | "viral";
+export type CircleThreadPostKind = "passerby" | "city" | "viral" | "her";
+
+/** 她的貼文沒有領域代碼；挑留言者時用「人生與心情」當預設。 */
+export const CIRCLE_HER_POST_TOPIC: CircleDomainCode = "D23";
 
 /** 產生串所需的貼文資訊（feed 或生成流程從貼文列組出來）。 */
 export interface CircleThreadPostInfo {
@@ -36,8 +40,8 @@ export interface CircleThreadPostInfo {
   kind: CircleThreadPostKind;
   authorId: string;
   topicTag: CircleDomainCode;
-  /** 爆文是 `"viral"`。 */
-  format: CircleFormatCode | "viral";
+  /** 爆文是 `"viral"`，她的貼文是 `"her"`。 */
+  format: CircleFormatCode | "viral" | "her";
   /** 爆文的演員規則（V11、V16 套 D02；V01、V14、V20 套 D05），其他是空陣列。 */
   threadRules: readonly CircleViralThreadRule[];
 }
@@ -54,6 +58,8 @@ const BATTLE_DOMAINS: ReadonlySet<string> = new Set(["D02", "D05", "D06"]);
 type HeatWeights = readonly [number, number, number, number];
 
 function heatWeights(post: CircleThreadPostInfo): HeatWeights {
+  // 她的貼文串熱度 0–1（6.3：她不會被捲進吵架串）。
+  if (post.kind === "her") return [0.6, 0.4, 0, 0];
   if (CALM_FORMATS.has(post.format)) return [0.7, 0.3, 0, 0];
   if (FIGHT_FORMATS.has(post.format)) {
     return BATTLE_DOMAINS.has(post.topicTag)
@@ -74,9 +80,10 @@ export function circleThreadHeat(post: CircleThreadPostInfo): number {
   ) ?? 0;
 }
 
-/** 這種貼文最多幾波（wave 從 0 起算）：爆文 3 波（0–2），其他 2 波（0–1）。 */
+/** 這種貼文最多幾波（wave 從 0 起算）：爆文 3 波（0–2），她的貼文與其他 2 波（0–1）。 */
 export function circleThreadMaxWave(post: CircleThreadPostInfo): number {
-  return post.kind === "viral" ? CIRCLE_THREAD_MAX_WAVE : 1;
+  if (post.kind === "viral") return CIRCLE_THREAD_MAX_WAVE;
+  return post.kind === "her" ? CIRCLE_HER_THREAD_MAX_WAVE : 1;
 }
 
 const FIRST_WAVE_RANGE: Readonly<Record<number, readonly [number, number]>> = {
@@ -183,6 +190,15 @@ function rolesFor(
 ): CircleThreadRole[] {
   const required: CircleThreadRole[] = [];
   let pool: CircleThreadRole[];
+  if (post.kind === "her") {
+    // 對她的留言要友善、不性化、不追求（3.3 第 3 條）：只有同好、問問題、分享經驗。
+    pool = ["fan", "asker", "sharer"];
+    const roles: CircleThreadRole[] = [];
+    for (let index = 0; index < size; index++) {
+      roles.push(pool[intBetween(`${seed}|role|${index}`, 0, pool.length - 1)]);
+    }
+    return roles;
+  }
   if (post.kind === "viral") {
     // 爆文是熱度 3 的吵架串，另外加看戲仔與求後續（4A.9）。
     required.push("pro", "con", "spectator", "sequel");
@@ -277,7 +293,8 @@ export interface CircleSkeletonComment {
   n: number;
   /** 回覆哪一則（可以是前幾波的留言）；null＝直接留在貼文底下。 */
   parentN: number | null;
-  authorKind: "passerby" | "city";
+  /** `her` 只會出現在她自己的貼文串（M1 由 DB 檢查）。 */
+  authorKind: "passerby" | "city" | "her";
   authorId: string;
   /** 作者本人回覆時是 `"author"`。 */
   role: CircleThreadRole | "author";
@@ -302,6 +319,8 @@ function authorReplyCount(
   const seed = `${post.postKey}|circle|wave${wave}|author_replies`;
   const [min, max] = post.kind === "viral"
     ? [1, 3]
+    : post.kind === "her"
+    ? [1, 2]
     : heat === 0
     ? [0, 1]
     : heat === 3
@@ -336,7 +355,11 @@ export function circleThreadSkeleton(opts: {
   if (size === 0 || cast.length === 0) return [];
   const seed = `${post.postKey}|circle|wave${wave}|skeleton`;
   const maxDepth = circleThreadMaxLayers(post, heat) - 1;
-  const authorKind = post.kind === "city" ? "city" : "passerby";
+  const authorKind = post.kind === "city"
+    ? "city"
+    : post.kind === "her"
+    ? "her"
+    : "passerby";
 
   interface Node {
     n: number;
