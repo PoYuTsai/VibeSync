@@ -6,11 +6,13 @@ import {
 import type { CircleDomainCode } from "./circle_content_types.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
 import {
+  CIRCLE_CURSOR_KEY_MAX,
   CIRCLE_FEED_CONDITIONAL_PER_PAGE,
   circleAuthorOfKey,
   circleAuthorView,
   circleCommentViews,
   type CircleFeedCandidate,
+  circleFeedWindow,
   circleThreadPreview,
   circleTrending,
   circleVisibleComments,
@@ -18,6 +20,7 @@ import {
   decodeCircleCursor,
   encodeCircleCursor,
   isAfterCursor,
+  isCalendarDate,
   parseCircleTopic,
   rankCircleForYou,
 } from "./circle_feed.ts";
@@ -73,10 +76,71 @@ Deno.test("游標：來回編碼一致、URL 安全；讀不懂的一律當成�
       "!!!",
       "x".repeat(600),
       btoa('{"p":"nope","k":"a"}'),
+      // DB 的 p_before_post_key 最長 80 字：超過就當成沒給，不讓 RPC 丟錯。
+      encodeCircleCursor({
+        postedAt: cursor.postedAt,
+        key: "k".repeat(CIRCLE_CURSOR_KEY_MAX + 1),
+      }),
+      encodeCircleCursor({ postedAt: cursor.postedAt, key: "" }),
     ]
   ) {
     assertEquals(decodeCircleCursor(raw), null, String(raw));
   }
+  const longest = { postedAt: cursor.postedAt, key: "k".repeat(80) };
+  assertEquals(decodeCircleCursor(encodeCircleCursor(longest)), longest);
+  assertEquals(
+    decodeCircleCursor(
+      encodeCircleCursor({ postedAt: cursor.postedAt, key: "k".repeat(81) }),
+    ),
+    null,
+  );
+});
+
+Deno.test("游標鍵長上限跟 M1 的 list_practice_circle_posts 一致", async () => {
+  const sql = await Deno.readTextFile(
+    new URL(
+      "../../migrations/20261130140000_practice_circle_global.sql",
+      import.meta.url,
+    ),
+  );
+  const match = /char_length\(p_before_post_key\) > (\d+)/.exec(sql);
+  assertEquals(Number(match?.[1]), CIRCLE_CURSOR_KEY_MAX);
+  assertEquals(CIRCLE_CURSOR_KEY_MAX, 80);
+});
+
+Deno.test("一頁的視窗：跳過看不到的、拿滿就停；游標在看過的最後一則，沒有更多就不給", () => {
+  const items = Array.from({ length: 7 }, (_, i) => ({
+    postedAt: new Date(NOW.getTime() - i * 60_000).toISOString(),
+    key: `k${i}`,
+    hidden: i === 1 || i === 2,
+  }));
+  type Item = { postedAt: string; key: string; hidden: boolean };
+  const position = (item: Item) => item;
+  const visible = (item: Item) => !item.hidden;
+  const page = circleFeedWindow(items, position, visible, 3, true);
+  assertEquals(page.window.map((i) => i.key), ["k0", "k3", "k4"]);
+  assertEquals(page.nextCursor?.key, "k4");
+  // 剩下的都看過了而且是完整的：不給游標。
+  const all = circleFeedWindow(items, position, visible, 10, true);
+  assertEquals(all.window.length, 5);
+  assertEquals(all.nextCursor, null);
+  // 撈到上限（不完整）：就算這一頁沒拿滿，也從看過的最後一則接著讀。
+  const partial = circleFeedWindow(items, position, visible, 10, false);
+  assertEquals(partial.nextCursor?.key, "k6");
+  // 最後幾則都看不到：游標照樣往後移，下一頁不會重看。
+  const tail = circleFeedWindow(
+    items.map((i) => ({ ...i, hidden: i.key !== "k0" })),
+    position,
+    visible,
+    1,
+    true,
+  );
+  assertEquals(tail.window.map((i) => i.key), ["k0"]);
+  assertEquals(tail.nextCursor?.key, "k0");
+  assertEquals(
+    circleFeedWindow([], position, visible, 3, false).nextCursor,
+    null,
+  );
 });
 
 Deno.test("排序與游標：新到舊，同時間比鍵；游標之後的才屬於下一頁", () => {
@@ -183,10 +247,16 @@ Deno.test("作者卡：路人、城市帳號、她；不在名冊回 null；只�
       "x:pb_1:2026-12-10:0",
       "c:pb_017:2026-12-10:2",
       "c:PB_017:2026-12-10:0",
+      "c:pb_017:2026-99-99:0",
+      "c:pb_017:2026-02-30:0",
+      "c:pb_017:2026-13-01:0",
     ]
   ) {
     assertEquals(circleAuthorOfKey(bad), null, bad);
   }
+  assert(isCalendarDate("2028-02-29"));
+  assert(!isCalendarDate("2026-02-29"));
+  assert(!isCalendarDate("2026-1-01"));
 });
 
 const COMMENTS: CircleStoredComment[] = [

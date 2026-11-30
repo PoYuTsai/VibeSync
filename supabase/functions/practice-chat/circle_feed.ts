@@ -21,8 +21,13 @@ export type CircleFeedTab = "following" | "for_you";
 /** feed 只看最近 7 天（D29），不做滑不完。 */
 export const CIRCLE_FEED_WINDOW_DAYS = 7;
 export const CIRCLE_FEED_PAGE_SIZE = 20;
-/** 每頁先撈 40 則候選，排序後回 20 則（8.1）。 */
+/**
+ * 每頁最多撈 40 則生活圈貼文，好略過看不到的（有條件領域沒開、停用的爆文），湊滿
+ * 20 則看得到的；排序只在這 20 則裡做（8.1，修訂十六）。
+ */
 export const CIRCLE_FEED_CANDIDATES = 40;
+/** 游標裡的鍵最長 80 字，跟 `list_practice_circle_posts` 的 `p_before_post_key` 一致。 */
+export const CIRCLE_CURSOR_KEY_MAX = 80;
 /** 每頁裡有條件領域最多 3 則；性別觀點與公共議題合計最多 1 則（8.1 題材節奏）。 */
 export const CIRCLE_FEED_CONDITIONAL_PER_PAGE = 3;
 export const CIRCLE_FEED_HEATED_PER_PAGE = 1;
@@ -75,7 +80,8 @@ export function decodeCircleCursor(raw: unknown): CircleCursor | null {
     const parsed = JSON.parse(new TextDecoder().decode(bytes));
     if (
       typeof parsed?.p !== "string" || typeof parsed?.k !== "string" ||
-      !Number.isFinite(Date.parse(parsed.p)) || parsed.k.length > 200
+      !Number.isFinite(Date.parse(parsed.p)) || parsed.k.length === 0 ||
+      parsed.k.length > CIRCLE_CURSOR_KEY_MAX
     ) {
       return null;
     }
@@ -103,6 +109,34 @@ export function isAfterCursor(
   return cursor === null || compareNewestFirst(cursor, item) < 0;
 }
 
+/**
+ * 一頁的視窗（修訂十六，Bruce 選定）：`pool` 已經新到舊排好，從頭依序看，跳過看不到
+ * 的，拿滿 `pageSize` 則看得到的就停。游標設在看過的最後一則，所以比游標新的每一則
+ * 不是在這一頁，就是刻意不顯示（看不到、或被題材節奏刷掉）；翻頁不會跳漏，也不會重複。
+ * `complete` 表示 `pool` 已經包含游標之後全部的內容（撈到上限時是 false）。
+ */
+export function circleFeedWindow<T>(
+  pool: readonly T[],
+  positionOf: (item: T) => CircleCursor,
+  visible: (item: T) => boolean,
+  pageSize: number,
+  complete: boolean,
+): { window: T[]; nextCursor: CircleCursor | null } {
+  const window: T[] = [];
+  let seen = 0;
+  while (seen < pool.length && window.length < pageSize) {
+    const item = pool[seen++];
+    if (visible(item)) window.push(item);
+  }
+  const more = seen < pool.length || !complete;
+  if (!more || seen === 0) return { window, nextCursor: null };
+  const last = positionOf(pool[seen - 1]);
+  return {
+    window,
+    nextCursor: { postedAt: last.postedAt, key: last.key },
+  };
+}
+
 // ── 為你推薦的同頁輕排序（8.1）────────────────────────────────────────────
 
 /** 時間衰減：一天後剩一半左右。 */
@@ -119,7 +153,7 @@ function accountType(candidate: CircleFeedCandidate): CircleFeedAuthorKind {
  * - 分數＝時間衰減 ×（她的貼文 2.0）。
  * - 同一作者不連續出現；同類型帳號不連三則（軟規則：排不開時放寬）。
  * - 有條件領域每頁最多 3 則，其中性別觀點與公共議題合計最多 1 則（硬規則）。
- * 超過題材節奏的就不顯示（游標照規格設在候選中最舊的那一則，不回頭補）。
+ * 呼叫端只給一頁的視窗（`circleFeedWindow`），超過題材節奏的就不顯示、也不回頭補。
  */
 export function rankCircleForYou(
   candidates: readonly CircleFeedCandidate[],
@@ -268,11 +302,19 @@ export function circleAuthorView(
 }
 
 /** 貼文鍵的作者：`c:{authorId}:…` 或 `g:{profileId}:…`。 */
+/** `YYYY-MM-DD` 而且是真的日期（`2026-99-99`、`2026-02-30` 都不算）。 */
+export function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value;
+}
+
 export function circleAuthorOfKey(
   key: string,
 ): { kind: CircleFeedAuthorKind; id: string } | null {
-  const match = /^([cg]):([a-z0-9_]+):\d{4}-\d{2}-\d{2}:[01]$/.exec(key);
-  if (!match) return null;
+  const match = /^([cg]):([a-z0-9_]+):(\d{4}-\d{2}-\d{2}):[01]$/.exec(key);
+  if (!match || !isCalendarDate(match[3])) return null;
   if (match[1] === "g") return { kind: "her", id: match[2] };
   return {
     kind: match[2].startsWith("city_") ? "city" : "passerby",
