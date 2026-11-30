@@ -70,6 +70,7 @@ class _ThrowingDraftPort implements ReplyRefineDraftPort {
     required String refinedText,
     String? requestId,
     String? scope,
+    String? effectiveTask,
   }) async =>
       throw StateError('save failed');
 }

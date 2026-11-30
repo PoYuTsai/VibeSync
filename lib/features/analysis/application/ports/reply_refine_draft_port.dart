@@ -5,9 +5,13 @@ class ReplyRefineDraftSnapshot {
   final String refinedText;
   final String? requestId;
 
+  /// 任務卡：這一版的有效任務（只用來顯示那一版的快捷指令）。
+  final String? effectiveTask;
+
   const ReplyRefineDraftSnapshot({
     required this.refinedText,
     this.requestId,
+    this.effectiveTask,
   });
 }
 
@@ -25,5 +29,6 @@ abstract class ReplyRefineDraftPort {
     required String refinedText,
     String? requestId,
     String? scope,
+    String? effectiveTask,
   });
 }
