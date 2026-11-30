@@ -8,7 +8,6 @@ library;
 import '../../../conversation/domain/entities/message.dart';
 import '../../../conversation/domain/entities/session_context.dart';
 import '../../domain/entities/analysis_models.dart';
-import '../../domain/entities/guide_v3_result.dart';
 import '../../domain/entities/optimize_message_pending_request.dart';
 
 class OptimizeBillingOutcome {

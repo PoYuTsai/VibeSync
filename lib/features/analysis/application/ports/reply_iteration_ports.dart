@@ -8,7 +8,6 @@ import '../../../conversation/domain/entities/message.dart';
 import '../../../conversation/domain/entities/session_context.dart';
 import '../../domain/entities/analysis_models.dart';
 import '../../domain/entities/analysis_telemetry.dart';
-import '../../domain/entities/guide_v3_result.dart';
 
 typedef OptimizeDraftCall = Future<AnalysisResult> Function({
   required List<Message> messages,

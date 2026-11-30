@@ -279,12 +279,6 @@ class _GuideV3CardRefineSheetState extends State<GuideV3CardRefineSheet> {
     });
   }
 
-  Future<void> _reloadCard() async {
-    final card = await widget.actions.reloadCard();
-    if (!mounted) return;
-    setState(() => _card = card);
-  }
-
   _CardVersion get _selected => _versions[_selectedIndex];
 
   GuideV3RefineAllowanceView get _allowance =>

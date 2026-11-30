@@ -11,7 +11,6 @@ import '../../../conversation/domain/entities/message.dart';
 import '../../../conversation/domain/entities/session_context.dart';
 import '../../domain/entities/analysis_models.dart';
 import '../../domain/entities/analysis_telemetry.dart';
-import '../../domain/entities/guide_v3_result.dart';
 
 export '../../domain/entities/analysis_telemetry.dart';
 import 'analysis_exceptions.dart';

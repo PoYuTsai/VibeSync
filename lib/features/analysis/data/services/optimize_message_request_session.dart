@@ -5,7 +5,6 @@ import 'package:hive_ce/hive_ce.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../conversation/domain/entities/message.dart';
-import '../../domain/entities/guide_v3_result.dart';
 import '../../domain/entities/optimize_message_pending_request.dart';
 
 export '../../domain/entities/optimize_message_pending_request.dart';
