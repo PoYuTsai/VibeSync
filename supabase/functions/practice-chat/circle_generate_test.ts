@@ -6,6 +6,7 @@ import {
   assertEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { addDaysToIsoDate } from "./circle_calendar.ts";
+import { deepseekCostUsd } from "./circle_cost.ts";
 import {
   circleCanonicalPlan,
   type CircleGenerationConfig,
@@ -14,6 +15,7 @@ import {
   type CircleThreadTarget,
   fillCirclePosts,
   fillCircleThreads,
+  newCircleStop,
   parseCircleGenerationConfig,
 } from "./circle_generate.ts";
 import { circlePasserby, isCircleAuthorId } from "./circle_roster.ts";
@@ -66,6 +68,13 @@ class FakeCircleDb {
   beforeRpc: (fn: string, params: Params) => void = () => {};
   /** 讀花費帳本時回這個錯誤（測 fail-open）。 */
   costReadError: string | null = null;
+  /**
+   * 讀花費帳本時先等它（測讀取與記帳交錯）。值在呼叫當下就取好，等完才回：模擬讀到
+   * 舊值。
+   */
+  costReadGate: (() => Promise<void>) | null = null;
+  /** 某支 RPC 回應前先等它回傳的 promise（模擬卡住的 DB）；null＝照常回。 */
+  rpcGate: (fn: string) => Promise<void> | null = () => null;
   reserveErrorFor: (key: string) => string | null = () => null;
 
   calls(fn: string): Params[] {
@@ -79,12 +88,15 @@ class FakeCircleDb {
       rpc(fn: string, params: Params) {
         db.log.push({ fn, params });
         db.beforeRpc(fn, params);
-        const failure = db.failRpc.get(fn);
-        if (failure) {
-          return Promise.resolve({ data: null, error: { message: failure } });
-        }
+        const respond = () => {
+          const failure = db.failRpc.get(fn);
+          if (failure) return { data: null, error: { message: failure } };
+          return { data: db.handle(fn, params), error: null };
+        };
+        const gate = db.rpcGate(fn);
+        if (gate) return gate.then(respond);
         try {
-          return Promise.resolve({ data: db.handle(fn, params), error: null });
+          return Promise.resolve(respond());
         } catch (e) {
           return Promise.reject(e);
         }
@@ -101,18 +113,16 @@ class FakeCircleDb {
               maybeSingle() {
                 db.costReads++;
                 assertEquals(table, "practice_circle_daily_cost");
-                if (db.costReadError !== null) {
-                  return Promise.resolve({
-                    data: null,
-                    error: { message: db.costReadError },
-                  });
-                }
-                return Promise.resolve({
-                  data: db.cost.has(day)
-                    ? { spent_usd: db.cost.get(day) }
-                    : null,
-                  error: null,
-                });
+                const reply = db.costReadError !== null
+                  ? { data: null, error: { message: db.costReadError } }
+                  : {
+                    data: db.cost.has(day)
+                      ? { spent_usd: db.cost.get(day) }
+                      : null,
+                    error: null,
+                  };
+                const gate = db.costReadGate;
+                return gate ? gate().then(() => reply) : Promise.resolve(reply);
               },
             };
             return builder;
@@ -928,8 +938,8 @@ function readyTargets(db: FakeCircleDb, count: number): CircleThreadTarget[] {
   });
 }
 
-function viralTarget(): CircleThreadTarget {
-  const viral = circleViralPost("V11")!;
+function viralTarget(id = "V11"): CircleThreadTarget {
+  const viral = circleViralPost(id)!;
   return {
     postKey: `c:${viral.authorId}:${TODAY}:0`,
     kind: "viral",
@@ -1890,4 +1900,187 @@ Deno.test("留言串第三次嘗試碰到死線（認領後、模型逾時、審
     const row = db.threads.get(waveKey)!;
     assertEquals([row.status, row.attempts], ["exhausted", 3], c.name);
   }
+});
+
+// ── #137 主審（含 #135 第 2 輪留下的）─────────────────────────────────────
+
+Deno.test("等保險絲重讀的時候，別的分支已經確認超支：讀回舊值或讀不到，都不再打審稿", async () => {
+  const callCost = deepseekCostUsd(USAGE, NOW);
+  for (const readFails of [false, true]) {
+    const deepseek: FakeDeepSeekOptions = {};
+    const { db, model, deps } = setup({ deepseek });
+    // 第一筆生成記帳還沒到預算，第二筆才跨過。
+    db.cost.set(TODAY, 3 - callCost * 1.5);
+    if (readFails) db.costReadError = "boom";
+    let releaseSecond!: () => void;
+    const secondHeld = new Promise<void>((resolve) => releaseSecond = resolve);
+    let openRead!: () => void;
+    const readHeld = new Promise<void>((resolve) => openRead = resolve);
+    let generations = 0;
+    deepseek.beforeGenerationReply = async () => {
+      if (++generations === 1) {
+        // A 生成完、審稿前讀保險絲時卡住；這時才放 B 回來。
+        db.costReadGate = () => {
+          db.costReadGate = null;
+          releaseSecond();
+          return readHeld;
+        };
+        return;
+      }
+      await secondHeld;
+    };
+    // B 記帳跨過預算、把自己 release 掉之後，A 的讀取才回來（舊值或失敗）。
+    db.beforeRpc = (fn) => {
+      if (fn === "release_practice_circle_thread") openRead();
+    };
+    const report = await fillCircleThreads({
+      deps,
+      targets: [viralTarget("V11"), viralTarget("V16")],
+      now: NOW,
+      deadlineAt: FAR(),
+      maxThreads: 2,
+    });
+    const label = readFails ? "讀不到" : "讀到舊值";
+    assertEquals(model.calls.filter((c) => c.kind === "thread").length, 2);
+    assertEquals(
+      model.calls.filter((c) => c.kind === "review").length,
+      0,
+      label,
+    );
+    assertEquals(
+      report.outcomes.map((o) => o.outcome),
+      ["fuse_blown", "fuse_blown"],
+      label,
+    );
+    assertEquals(db.calls("commit_practice_circle_thread").length, 0, label);
+  }
+});
+
+Deno.test("同一個請求共用停止狀態：前一批已經確認超支，後面的批次讀不到保險絲也不再打模型", async () => {
+  const { db, model, deps } = setup();
+  db.cost.set(TODAY, ALMOST_SPENT);
+  const stop = newCircleStop();
+  const posts = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: FAR(),
+    stop,
+  });
+  assertEquals(stop.blown, true, "貼文那一批跨過預算");
+  assertEquals(posts.fuseBlown, true);
+  const calls = model.calls.length;
+  // 下一批讀保險絲剛好失敗（fail-open），但同一個請求已經有超支的證據。
+  db.costReadError = "boom";
+  const reads = db.costReads;
+  const threads = await fillCircleThreads({
+    deps,
+    targets: [viralTarget()],
+    now: NOW,
+    deadlineAt: FAR(),
+    stop,
+  });
+  assertEquals(threads.fuseBlown, true);
+  assertEquals(model.calls.length, calls, "不再打模型");
+  assertEquals(db.costReads, reads, "也不必再讀 DB");
+  assertEquals(db.calls("reserve_practice_circle_thread").length, 0);
+  // 沒有共用（沒有超支的證據）時照舊 fail-open。
+  const fresh = await fillCircleThreads({
+    deps,
+    targets: [viralTarget()],
+    now: NOW,
+    deadlineAt: FAR(),
+  });
+  assert(model.calls.length > calls, "讀不到照舊 fail-open，去打模型");
+  assert(fresh.outcomes.length > 0);
+});
+
+Deno.test("第三次碰到死線的清理最多等一下：release 卡住或報錯都回 deadline_cleanup_pending，不當成已經用完", async () => {
+  for (const mode of ["hang", "error"] as const) {
+    const { db, deps, clock } = setup({ timeBudget: ZERO_BUDGET });
+    seedSecondAttempts(db);
+    stallOn(db, clock, "reserve_practice_circle_post");
+    if (mode === "hang") {
+      db.rpcGate = (fn) =>
+        fn === "release_practice_circle_post" ? new Promise(() => {}) : null;
+    } else {
+      db.failRpc.set("release_practice_circle_post", "boom");
+    }
+    const report = await fillCirclePosts({
+      deps: { ...deps, deadlineCleanupMs: 0 },
+      now: NOW,
+      deadlineAt: clock.t + 100,
+    });
+    const [reserve] = db.calls("reserve_practice_circle_post");
+    const key = postKeyOf(reserve);
+    assertEquals(
+      report.outcomes.find((o) => o.key === key)?.outcome,
+      "deadline_cleanup_pending",
+      mode,
+    );
+    assertEquals(db.calls("release_practice_circle_post").length, 1, mode);
+    assertEquals(db.posts.get(key)!.status, "reserved", "沒確認就不算用完");
+  }
+  // 留言串也一樣。
+  const { db, deps, clock } = setup({ timeBudget: ZERO_BUDGET });
+  const target = viralTarget();
+  db.threads.set(`${target.postKey}#0`, {
+    status: "reserved",
+    token: "stale-token",
+    attempts: 2,
+    active: false,
+    heat: 3,
+  });
+  stallOn(db, clock, "reserve_practice_circle_thread");
+  db.rpcGate = (fn) =>
+    fn === "release_practice_circle_thread" ? new Promise(() => {}) : null;
+  const report = await fillCircleThreads({
+    deps: { ...deps, deadlineCleanupMs: 0 },
+    targets: [target],
+    now: NOW,
+    deadlineAt: clock.t + 100,
+  });
+  assertEquals(report.outcomes, [{
+    key: `${target.postKey}#0`,
+    outcome: "deadline_cleanup_pending",
+  }]);
+});
+
+Deno.test("認領連續報錯 3 次就整批停，不把到時間的候選一則一則試完", async () => {
+  const posts = setup();
+  posts.db.reserveErrorFor = () => "reserve_practice_circle_post: boom";
+  const report = await fillCirclePosts({
+    deps: posts.deps,
+    now: NOW,
+    deadlineAt: FAR(),
+    maxPosts: 50,
+  });
+  assertEquals(posts.db.calls("reserve_practice_circle_post").length, 3);
+  assertEquals(
+    report.outcomes.filter((o) => o.outcome === "reserve_error").length,
+    3,
+  );
+  assertEquals(posts.model.calls.length, 0);
+
+  const threads = setup();
+  threads.db.reserveErrorFor = () => "reserve_practice_circle_thread: boom";
+  await fillCircleThreads({
+    deps: threads.deps,
+    targets: readyTargets(threads.db, 12),
+    now: NOW,
+    deadlineAt: FAR(),
+    maxThreads: 12,
+  });
+  assertEquals(threads.db.calls("reserve_practice_circle_thread").length, 3);
+  assertEquals(threads.model.calls.length, 0);
+});
+
+Deno.test("認領報錯中間只要有一次成功，就重新計數：隔一則報一次錯，照樣補滿 4 則", async () => {
+  const { db, deps } = setup();
+  let attempts = 0;
+  db.reserveErrorFor = () =>
+    attempts++ % 2 === 0 ? "reserve_practice_circle_post: boom" : null;
+  const report = await fillCirclePosts({ deps, now: NOW, deadlineAt: FAR() });
+  const regular = report.outcomes.filter((o) => !o.outcome.startsWith("viral"));
+  assertEquals(regular.filter((o) => o.outcome === "committed").length, 4);
+  assert(regular.filter((o) => o.outcome === "reserve_error").length >= 3);
 });
