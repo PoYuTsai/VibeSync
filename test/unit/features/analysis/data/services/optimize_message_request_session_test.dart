@@ -309,65 +309,6 @@ void main() {
       );
     });
 
-    test('v3 card spec only joins the fingerprint when present', () {
-      String fingerprint({GuideV3RefineSpec? card}) =>
-          OptimizeMessageRequestIdSession.fingerprintFor(
-            messages: [_message('嗨')],
-            userDraft: '好啊\n週六見',
-            refineInstruction: '短一點',
-            guideV3Card: card,
-          );
-      const push = GuideV3RefineSpec(
-        task: 'push',
-        voice: 'default',
-        method: 'reaction',
-        questionBudget: 0,
-        questionCount: 0,
-      );
-
-      final plain = fingerprint();
-      final withCard = fingerprint(card: push);
-      expect(fingerprint(card: null), plain);
-      expect(withCard, isNot(plain));
-      expect(
-        fingerprint(
-          card: const GuideV3RefineSpec(
-            task: 'push',
-            voice: 'default',
-            method: 'reaction',
-            questionBudget: 0,
-            questionCount: 0,
-          ),
-        ),
-        withCard,
-      );
-      for (final other in const [
-        GuideV3RefineSpec(
-          task: 'tension',
-          voice: 'default',
-          method: 'reaction',
-          questionBudget: 0,
-          questionCount: 0,
-        ),
-        GuideV3RefineSpec(
-          task: 'push',
-          voice: 'his',
-          method: 'reaction',
-          questionBudget: 0,
-          questionCount: 0,
-        ),
-        GuideV3RefineSpec(
-          task: 'push',
-          voice: 'default',
-          method: 'blank',
-          questionBudget: 0,
-          questionCount: 0,
-        ),
-      ]) {
-        expect(fingerprint(card: other), isNot(withCard));
-      }
-    });
-
     test('success and explicit reset rotate the next attempt', () async {
       final session = OptimizeMessageRequestIdSession();
       const fingerprint = 'same-payload';

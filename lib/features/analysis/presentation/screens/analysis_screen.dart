@@ -3621,14 +3621,10 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
   /// 微調對象一律是**單一則回覆**，不是整組合併後的文字：整組的「短一點」語意
   /// 不清，而且多輪迭代很快就會撞到 server 的 userDraft 長度上限。
   ///
-  /// v3 任務卡另外帶 [guideV3Card]（伺服器保住任務並跑出卡的檢查）、自己的
-  /// [quickInstructions]，並用 [onAdopted] 接手選定的版本（不直接進剪貼簿）。
+  /// v3 任務卡不走這裡（[_refineGuideV3Card]：自己的面板與協調器，不扣則數）。
   Future<void> _refineReply({
     required String originText,
     required String originCardKey,
-    GuideV3RefineSpec? guideV3Card,
-    List<String> quickInstructions = kRefineQuickInstructions,
-    Future<void> Function(ReplyRefineSheetResult result)? onAdopted,
   }) async {
     final origin = originText.trim();
     if (origin.isEmpty) return;
@@ -3650,7 +3646,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     final restored = await _replyIteration.restoreRefineDraft(
       ownerUserId: ownerUserId,
       originText: origin,
-      guideV3Card: guideV3Card,
     );
     if (!mounted) return;
 
@@ -3661,7 +3656,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       restoredRequestId: restored?.requestId,
       freeRemaining: _replyIteration.refineFreeRemaining,
       freeRemainingStale: _replyIteration.refineFreeRemainingStale,
-      quickInstructions: quickInstructions,
       onRefine: ({required currentText, required instruction}) async {
         final RefineRoundResult? round;
         try {
@@ -3686,7 +3680,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
               );
             },
             onTelemetry: _handleAnalysisTelemetry,
-            guideV3Card: guideV3Card,
           );
         } on DailyLimitExceededException catch (e) {
           // 面板原樣顯示例外的字：額度不夠換成跟潤飾同一句，照目前方案說
@@ -3726,10 +3719,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     );
 
     if (!mounted || sheetResult == null || !sheetResult.isRefined) return;
-    if (onAdopted != null) {
-      await onAdopted(sheetResult);
-      return;
-    }
     AppHaptics.light();
     await Clipboard.setData(ClipboardData(text: sheetResult.adoptedText));
     unawaited(

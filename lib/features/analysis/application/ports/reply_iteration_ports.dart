@@ -27,7 +27,6 @@ typedef RefineReplyCall = Future<AnalysisResult> Function({
   required String userDraft,
   required String refineInstruction,
   String? refineAnchorText,
-  GuideV3RefineSpec? guideV3Card,
   SessionContext? sessionContext,
   String? conversationSummary,
   String? partnerSummary,

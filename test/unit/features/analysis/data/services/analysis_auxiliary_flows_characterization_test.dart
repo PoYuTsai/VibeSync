@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vibesync/features/analysis/data/services/analysis_service.dart';
-import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 
 Message _msg(String content, {bool fromMe = false}) {
@@ -104,50 +103,16 @@ void main() {
     });
   });
 
-  group('任務卡的再調 guideV3Card', () {
-    const spec = GuideV3RefineSpec(
-      task: 'tension',
-      voice: 'his',
-      method: 'invented',
-      questionBudget: 0,
-      questionCount: 0,
+  test('一般微調的請求不帶任務卡的卡片規格（任務卡另走 GuideV3RefineTransport）', () async {
+    final bodies = <Map<String, dynamic>>[];
+    await _service(bodies).refineReply(
+      messages: [_msg('最近有空嗎？')],
+      userDraft: '妳這樣說我會當真喔\n週末見',
+      refineInstruction: '更幽默',
+      requestId: requestId,
     );
-
-    test('跟指令一起送：卡片規格包成 version 2 上 wire', () async {
-      final bodies = <Map<String, dynamic>>[];
-      await _service(bodies).refineReply(
-        messages: [_msg('最近有空嗎？')],
-        userDraft: '妳這樣說我會當真喔\n週末見',
-        refineInstruction: '更幽默',
-        guideV3Card: spec,
-        requestId: requestId,
-      );
-      expect(bodies.single['guideV3Card'], {
-        'version': 2,
-        'spec': {
-          'task': 'tension',
-          'effectiveTask': 'tension',
-          'voice': 'his',
-          'method': 'invented',
-          'questionBudget': 0,
-          'questionCount': 0,
-        },
-      });
-      expect(bodies.single['userDraft'], '妳這樣說我會當真喔\n週末見');
-    });
-
-    test('指令是空白時不送（不會變成帶卡片規格的潤飾）', () async {
-      final bodies = <Map<String, dynamic>>[];
-      await _service(bodies).refineReply(
-        messages: [_msg('最近有空嗎？')],
-        userDraft: '週末見',
-        refineInstruction: '   ',
-        guideV3Card: spec,
-        requestId: requestId,
-      );
-      expect(bodies.single.containsKey('refineInstruction'), isFalse);
-      expect(bodies.single.containsKey('guideV3Card'), isFalse);
-    });
+    expect(bodies.single.containsKey('guideV3Card'), isFalse);
+    expect(bodies.single.containsKey('expectedUserId'), isFalse);
   });
 
   group('OCR recognizeOnly wire 形狀', () {

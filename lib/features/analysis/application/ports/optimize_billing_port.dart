@@ -29,7 +29,7 @@ class OptimizeBillingOutcome {
 
 abstract class OptimizeBillingPort {
   /// 同一份輸入的決定論 fingerprint；指令必須參與（同稿不同指令不得
-  /// 共用 requestId），任務卡的卡片規格也是。
+  /// 共用 requestId）。
   String fingerprintFor({
     required List<Message> messages,
     required String userDraft,
@@ -39,7 +39,6 @@ abstract class OptimizeBillingPort {
     String? effectiveStyleContext,
     String? knownContactName,
     String? refineInstruction,
-    GuideV3RefineSpec? guideV3Card,
   });
 
   Future<OptimizeBillingOutcome> run({
