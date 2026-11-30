@@ -97,7 +97,12 @@ const READS: Record<string, string[]> = {
     "posted_at",
     "post_key",
   ],
-  reserve_practice_circle_post: ["claimed", "token", "cap_reached"],
+  reserve_practice_circle_post: [
+    "claimed",
+    "token",
+    "attempt_count",
+    "cap_reached",
+  ],
   commit_practice_circle_post: ["committed"],
   release_practice_circle_post: [],
   publish_practice_circle_viral_post: ["published", "reason"],
@@ -109,7 +114,12 @@ const READS: Record<string, string[]> = {
     "claimable",
   ],
   list_practice_circle_threads: ["post_key", "wave", "heat", "comments"],
-  reserve_practice_circle_thread: ["claimed", "token", "cap_reached"],
+  reserve_practice_circle_thread: [
+    "claimed",
+    "token",
+    "attempt_count",
+    "cap_reached",
+  ],
   commit_practice_circle_thread: ["committed"],
   release_practice_circle_thread: [],
 };
@@ -172,8 +182,20 @@ Deno.test("每支包裝呼叫的函式名、參數名、讀的回傳欄位都在
   }
 });
 
-Deno.test("認領：claimed 拿回 DB 的 token；沒認領分得出帳本滿了；錯誤與例外都回傳不丟", async () => {
+Deno.test("認領：claimed 拿回 DB 的 token 與第幾次嘗試；沒認領分得出帳本滿了；錯誤與例外都回傳不丟", async () => {
   const reply = (data: unknown): CircleRpcResult => ({ data, error: null });
+  assertEquals(
+    await reserveCirclePost(
+      new Recorder(() =>
+        reply([{ claimed: true, token: "db-token", attempt_count: 3 }])
+      ),
+      POST,
+      new Date(),
+      "t",
+    ),
+    { kind: "claimed", token: "db-token", attemptCount: 3 },
+  );
+  // 沒帶 attempt_count（M1 一定會帶）當成第一次：死線時不 release，留給租約逾時。
   assertEquals(
     await reserveCirclePost(
       new Recorder(() => reply([{ claimed: true, token: "db-token" }])),
@@ -181,7 +203,7 @@ Deno.test("認領：claimed 拿回 DB 的 token；沒認領分得出帳本滿了
       new Date(),
       "t",
     ),
-    { kind: "claimed", token: "db-token" },
+    { kind: "claimed", token: "db-token", attemptCount: 1 },
   );
   assertEquals(
     await reserveCirclePost(

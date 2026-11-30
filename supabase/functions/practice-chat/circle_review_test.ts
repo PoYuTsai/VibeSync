@@ -51,6 +51,47 @@ Deno.test("parseCircleReview：只有 ok 而且沒有違規才通過", () => {
   }
 });
 
+Deno.test("parseCircleReview：違規清單裡有任何一項不是字串，整份當成讀不懂（#135 主審 P2）", () => {
+  for (
+    const raw of [
+      '{"ok": true, "violations": [{"code": "slur"}]}',
+      '{"ok": true, "violations": [null]}',
+      '{"ok": true, "violations": [1]}',
+      '{"ok": true, "violations": [["slur"]]}',
+      '{"ok": true, "violations": ["slur", {"code": "x"}]}',
+      '{"ok": false, "violations": [null]}',
+      '{"ok": true, "violations": "slur"}',
+      '{"ok": true, "violations": null}',
+    ]
+  ) {
+    assertEquals(parseCircleReview(raw), {
+      ok: false,
+      violations: ["unreadable"],
+    }, raw);
+  }
+  // 全部是字串的照舊：空的才通過，有違規就帶回違規代碼。
+  assertEquals(
+    parseCircleReview('{"ok": true, "violations": ["slur", "doxx"]}'),
+    {
+      ok: false,
+      violations: ["slur", "doxx"],
+    },
+  );
+});
+
+Deno.test("runCircleReview：記帳的呼叫時刻看注入的時鐘", async () => {
+  const at = Date.parse("2026-12-10T15:50:00Z");
+  const run = await runCircleReview({
+    callDeepSeek: () =>
+      Promise.resolve({ text: '{"ok": true, "violations": []}', usage: USAGE }),
+    apiKey: "k",
+    domain: "D02",
+    texts: ["x"],
+    now: () => at,
+  });
+  assertEquals(run.calledAt.getTime(), at);
+});
+
 Deno.test("審稿 prompt：列出全部違規代碼、題材的專屬規則，要審的文字逐則編號", () => {
   const [system, user] = buildCircleReviewMessages({
     domain: "D06",
