@@ -1,0 +1,386 @@
+// 生活圈 feed 的純函式（PR-4c，規格 8.1、8.3、8.4）：游標、「為你推薦」的同頁輕排序
+// 與多樣性、題材節奏、熱門話題、作者卡、可見留言與串預覽。不碰 DB、不呼叫模型。
+//
+// 個人化的部分（你按過的讚、你的分支、靜音、你近 14 天互動過的話題）要等 M2
+// （PR-6），這裡先不加權，回傳的 `likedByMe`、`myBranchCount` 一律是預設值。
+import {
+  circleDomain,
+  type CircleDomainCode,
+  isCircleDomainCode,
+} from "./circle_content_types.ts";
+import {
+  circleCommentLikeCount,
+  circlePostLikeCount,
+} from "./circle_counts.ts";
+import type { CircleStoredComment } from "./circle_db_contract.ts";
+import { circleCityAccount, circlePasserby } from "./circle_roster.ts";
+import { getPracticeGirlProfile } from "./practice_persona.ts";
+
+export type CircleFeedTab = "following" | "for_you";
+
+/** feed 只看最近 7 天（D29），不做滑不完。 */
+export const CIRCLE_FEED_WINDOW_DAYS = 7;
+export const CIRCLE_FEED_PAGE_SIZE = 20;
+/** 每頁先撈 40 則候選，排序後回 20 則（8.1）。 */
+export const CIRCLE_FEED_CANDIDATES = 40;
+/** 每頁裡有條件領域最多 3 則；性別觀點與公共議題合計最多 1 則（8.1 題材節奏）。 */
+export const CIRCLE_FEED_CONDITIONAL_PER_PAGE = 3;
+export const CIRCLE_FEED_HEATED_PER_PAGE = 1;
+const HEATED_TOPICS: ReadonlySet<string> = new Set(["D02", "D06"]);
+/** 她的貼文在「為你推薦」裡的加權（8.1）。 */
+export const CIRCLE_FEED_HER_WEIGHT = 2.0;
+/** 串預覽最多幾則（14 節）。 */
+export const CIRCLE_THREAD_PREVIEW_SIZE = 2;
+
+export type CircleFeedAuthorKind = "her" | "passerby" | "city";
+
+/** feed 裡的一則貼文（排序前的候選）。 */
+export interface CircleFeedCandidate {
+  /** `c:…`（生活圈）或 `g:…`（她的貼文）。 */
+  key: string;
+  authorKind: CircleFeedAuthorKind;
+  authorId: string;
+  /** ISO 時間。 */
+  postedAt: string;
+  /** 她的貼文沒有領域代碼。 */
+  topic: CircleDomainCode | null;
+  viral: boolean;
+}
+
+// ── 游標（keyset：posted_at、key，新到舊）────────────────────────────────
+
+export interface CircleCursor {
+  postedAt: string;
+  key: string;
+}
+
+export function encodeCircleCursor(cursor: CircleCursor): string {
+  return btoa(
+    String.fromCharCode(
+      ...new TextEncoder().encode(
+        JSON.stringify({ p: cursor.postedAt, k: cursor.key }),
+      ),
+    ),
+  ).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+/** 讀不懂的游標一律當成沒給（從頭開始），不報錯。 */
+export function decodeCircleCursor(raw: unknown): CircleCursor | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 512) {
+    return null;
+  }
+  try {
+    const padded = raw.replaceAll("-", "+").replaceAll("_", "/");
+    const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    if (
+      typeof parsed?.p !== "string" || typeof parsed?.k !== "string" ||
+      !Number.isFinite(Date.parse(parsed.p)) || parsed.k.length > 200
+    ) {
+      return null;
+    }
+    return { postedAt: new Date(parsed.p).toISOString(), key: parsed.k };
+  } catch {
+    return null;
+  }
+}
+
+/** (postedAt, key) 新到舊的比較：a 排在 b 前面回負數。 */
+export function compareNewestFirst(
+  a: { postedAt: string; key: string },
+  b: { postedAt: string; key: string },
+): number {
+  const diff = Date.parse(b.postedAt) - Date.parse(a.postedAt);
+  if (diff !== 0) return diff;
+  return a.key < b.key ? 1 : a.key > b.key ? -1 : 0;
+}
+
+/** 這則在游標之後（比游標舊）才屬於下一頁。 */
+export function isAfterCursor(
+  item: { postedAt: string; key: string },
+  cursor: CircleCursor | null,
+): boolean {
+  return cursor === null || compareNewestFirst(cursor, item) < 0;
+}
+
+// ── 為你推薦的同頁輕排序（8.1）────────────────────────────────────────────
+
+/** 時間衰減：一天後剩一半左右。 */
+export function circleTimeDecay(hoursAgo: number): number {
+  return Math.exp(-Math.max(0, hoursAgo) / 36);
+}
+
+function accountType(candidate: CircleFeedCandidate): CircleFeedAuthorKind {
+  return candidate.authorKind;
+}
+
+/**
+ * 從一頁的候選裡挑出要顯示的，依分數排好：
+ * - 分數＝時間衰減 ×（她的貼文 2.0）。
+ * - 同一作者不連續出現；同類型帳號不連三則。
+ * - 有條件領域每頁最多 3 則，其中性別觀點與公共議題合計最多 1 則。
+ * 放不進去的就不顯示（游標照規格設在候選中最舊的那一則，不回頭補）。
+ */
+export function rankCircleForYou(
+  candidates: readonly CircleFeedCandidate[],
+  now: Date,
+  pageSize: number = CIRCLE_FEED_PAGE_SIZE,
+  conditionalDomains: ReadonlySet<string> = new Set(),
+): CircleFeedCandidate[] {
+  const scored = candidates.map((candidate) => ({
+    candidate,
+    score: circleTimeDecay(
+      (now.getTime() - Date.parse(candidate.postedAt)) / 3_600_000,
+    ) * (candidate.authorKind === "her" ? CIRCLE_FEED_HER_WEIGHT : 1),
+  })).sort((a, b) =>
+    b.score - a.score || compareNewestFirst(a.candidate, b.candidate)
+  );
+
+  const page: CircleFeedCandidate[] = [];
+  let conditional = 0;
+  let heated = 0;
+  const remaining = [...scored];
+  while (page.length < pageSize && remaining.length > 0) {
+    const last = page[page.length - 1];
+    const secondLast = page[page.length - 2];
+    const index = remaining.findIndex(({ candidate }) => {
+      if (last && last.authorId === candidate.authorId) return false;
+      if (
+        last && secondLast &&
+        accountType(last) === accountType(candidate) &&
+        accountType(secondLast) === accountType(candidate)
+      ) {
+        return false;
+      }
+      const topic = candidate.topic;
+      if (topic && conditionalDomains.has(topic)) {
+        if (conditional >= CIRCLE_FEED_CONDITIONAL_PER_PAGE) return false;
+        if (HEATED_TOPICS.has(topic) && heated >= CIRCLE_FEED_HEATED_PER_PAGE) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (index < 0) break;
+    const [{ candidate }] = remaining.splice(index, 1);
+    if (candidate.topic && conditionalDomains.has(candidate.topic)) {
+      conditional++;
+      if (HEATED_TOPICS.has(candidate.topic)) heated++;
+    }
+    page.push(candidate);
+  }
+  return page;
+}
+
+/** 熱門話題：最近 24 小時貼文最多的 5 個領域（她的貼文沒有領域，不算）。 */
+export function circleTrending(
+  candidates: readonly CircleFeedCandidate[],
+  now: Date,
+  size = 5,
+): Array<{ topic: CircleDomainCode; label: string }> {
+  const counts = new Map<CircleDomainCode, number>();
+  for (const candidate of candidates) {
+    if (!candidate.topic) continue;
+    if (now.getTime() - Date.parse(candidate.postedAt) > 24 * 3_600_000) {
+      continue;
+    }
+    counts.set(candidate.topic, (counts.get(candidate.topic) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, size)
+    .map(([topic]) => ({ topic, label: circleDomain(topic).name }));
+}
+
+/** 請求裡的話題篩選：只收認得的領域代碼。 */
+export function parseCircleTopic(raw: unknown): CircleDomainCode | null {
+  return typeof raw === "string" && isCircleDomainCode(raw) ? raw : null;
+}
+
+// ── 作者卡（8.4）────────────────────────────────────────────────────────────
+
+export interface CircleAuthorView {
+  kind: CircleFeedAuthorKind;
+  id: string;
+  displayName: string;
+  handle: string | null;
+  /** App 讀打包的頭像；讀不到時用一個字加漸層。她的頭像由 App 依 id 讀既有素材。 */
+  avatar:
+    | { assetId: string | null; glyph: string; a: string; b: string }
+    | null;
+  /** 只有已抽到的她可以私訊（D1）。 */
+  canDm: boolean;
+  /** 路人與城市帳號的個人頁顯示「AI 模擬帳號」（3.5）。 */
+  simulated: true;
+}
+
+/** 名冊裡找不到就回 null（呼叫端略過那一則，不讓不認得的帳號出現）。 */
+export function circleAuthorView(
+  kind: CircleFeedAuthorKind,
+  id: string,
+): CircleAuthorView | null {
+  if (kind === "passerby") {
+    const p = circlePasserby(id);
+    if (!p) return null;
+    return {
+      kind,
+      id,
+      displayName: p.displayName,
+      handle: p.handle,
+      avatar: {
+        assetId: p.avatar.assetId,
+        glyph: p.avatar.glyph,
+        a: p.avatar.colorA,
+        b: p.avatar.colorB,
+      },
+      canDm: false,
+      simulated: true,
+    };
+  }
+  if (kind === "city") {
+    const c = circleCityAccount(id);
+    if (!c) return null;
+    return {
+      kind,
+      id,
+      displayName: c.displayName,
+      handle: c.handle,
+      avatar: { assetId: null, glyph: c.glyph, a: c.colorA, b: c.colorB },
+      canDm: false,
+      simulated: true,
+    };
+  }
+  const girl = getPracticeGirlProfile(id);
+  if (!girl) return null;
+  return {
+    kind,
+    id,
+    displayName: girl.displayName,
+    handle: null,
+    avatar: null,
+    canDm: true,
+    simulated: true,
+  };
+}
+
+/** 貼文鍵的作者：`c:{authorId}:…` 或 `g:{profileId}:…`。 */
+export function circleAuthorOfKey(
+  key: string,
+): { kind: CircleFeedAuthorKind; id: string } | null {
+  const match = /^([cg]):([a-z0-9_]+):\d{4}-\d{2}-\d{2}:[01]$/.exec(key);
+  if (!match) return null;
+  if (match[1] === "g") return { kind: "her", id: match[2] };
+  return {
+    kind: match[2].startsWith("city_") ? "city" : "passerby",
+    id: match[2],
+  };
+}
+
+// ── 留言（6.3、8.3）────────────────────────────────────────────────────────
+
+/** 已經到時間的留言（貼文時刻＋offset_min ≤ 現在），依編號排序。串會隨時間長出來。 */
+export function circleVisibleComments(
+  comments: readonly CircleStoredComment[],
+  postedAt: Date,
+  now: Date,
+): CircleStoredComment[] {
+  const nowMs = now.getTime();
+  const visible = comments.filter((c) =>
+    postedAt.getTime() + c.offset_min * 60_000 <= nowMs
+  ).sort((a, b) => a.n - b.n);
+  // 回覆對象還沒出現的留言先不顯示（offset 遞增，正常不會發生）。
+  const shown = new Set<number>();
+  return visible.filter((c) => {
+    if (c.parent_n !== null && !shown.has(c.parent_n)) return false;
+    shown.add(c.n);
+    return true;
+  });
+}
+
+export interface CircleCommentView {
+  key: string;
+  n: number;
+  parentN: number | null;
+  author: CircleAuthorView;
+  body: string;
+  postedAt: string;
+  likes: number;
+  likedByMe: false;
+}
+
+/** 留言的對外格式：鍵是 `{postKey}#w{wave}.{n}`（5.1）；作者不在名冊的整則略過。 */
+export function circleCommentViews(opts: {
+  postKey: string;
+  waves: ReadonlyArray<
+    { wave: number; comments: readonly CircleStoredComment[] }
+  >;
+  postedAt: Date;
+  now: Date;
+  isViral: boolean;
+}): CircleCommentView[] {
+  const waveOf = new Map<number, number>();
+  const all: CircleStoredComment[] = [];
+  for (const wave of opts.waves) {
+    for (const c of wave.comments) {
+      waveOf.set(c.n, wave.wave);
+      all.push(c);
+    }
+  }
+  const views: CircleCommentView[] = [];
+  const dropped = new Set<number>();
+  circleVisibleComments(all, opts.postedAt, opts.now).forEach(
+    (c, position) => {
+      const author = circleAuthorView(c.author_kind, c.author_id);
+      if (!author || (c.parent_n !== null && dropped.has(c.parent_n))) {
+        dropped.add(c.n);
+        return;
+      }
+      const key = `${opts.postKey}#w${waveOf.get(c.n) ?? 0}.${c.n}`;
+      views.push({
+        key,
+        n: c.n,
+        parentN: c.parent_n,
+        author,
+        body: c.body,
+        postedAt: new Date(opts.postedAt.getTime() + c.offset_min * 60_000)
+          .toISOString(),
+        likes: circleCommentLikeCount({
+          commentKey: key,
+          position,
+          postIsViral: opts.isViral,
+          postedAtMs: opts.postedAt.getTime(),
+          nowMs: opts.now.getTime(),
+        }),
+        likedByMe: false,
+      });
+    },
+  );
+  return views;
+}
+
+/** 串預覽：最前面的兩則（優先直接留在貼文底下的）。 */
+export function circleThreadPreview(
+  views: readonly CircleCommentView[],
+  size = CIRCLE_THREAD_PREVIEW_SIZE,
+): CircleCommentView[] {
+  const topLevel = views.filter((v) => v.parentN === null);
+  return (topLevel.length >= size ? topLevel : views).slice(0, size);
+}
+
+/** 貼文的模擬讚數（6.4）。 */
+export function circlePostLikes(opts: {
+  key: string;
+  author: { kind: CircleFeedAuthorKind; id: string };
+  postedAt: Date;
+  now: Date;
+  isViral: boolean;
+}): number {
+  return circlePostLikeCount({
+    postKey: opts.key,
+    authorId: opts.author.id,
+    authorKind: opts.author.kind,
+    isViral: opts.isViral,
+    postedAtMs: opts.postedAt.getTime(),
+    nowMs: opts.now.getTime(),
+  });
+}
