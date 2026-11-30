@@ -11,7 +11,7 @@
 
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../_shared/prompt_leak_guard.ts";
 import {
-  type GuideV3RefineCard,
+  type GuideV3RefineRequest,
   guideV3RefineSection,
   splitCardMessages,
 } from "./guide_v3/refine_card.ts";
@@ -113,14 +113,14 @@ const REFINE_PROMPT_OUTPUT = `Return JSON only with this exact schema:
 export const REFINE_REPLY_SYSTEM_PROMPT =
   `${REFINE_PROMPT_BODY}\n\n${REFINE_PROMPT_OUTPUT}`;
 
-/// 任務卡的再調在輸出格式之前多一段任務卡規則，外洩守門照舊放最後；沒帶卡就是
-/// 原本那一份，一字不差（refine_prompt_test.ts 鎖長度與 SHA-256）。
+/// 任務卡的再調在輸出格式之前多一段任務卡規則（優先順序、動作例外都在那一段，#128 規格 2.9），外洩守門照舊
+/// 放最後；沒帶卡就是原本那一份，一字不差（refine_prompt_test.ts 鎖長度與 SHA-256）。
 export function buildRefineSystemPrompt(
-  card: GuideV3RefineCard | null,
+  request: GuideV3RefineRequest | null,
 ): string {
-  if (card === null) return REFINE_REPLY_SYSTEM_PROMPT;
+  if (request === null) return REFINE_REPLY_SYSTEM_PROMPT;
   return `${REFINE_PROMPT_BODY}\n\n${
-    guideV3RefineSection(card)
+    guideV3RefineSection(request)
   }\n\n${REFINE_PROMPT_OUTPUT}`;
 }
 

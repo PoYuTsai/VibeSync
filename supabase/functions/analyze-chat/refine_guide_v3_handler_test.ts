@@ -21,7 +21,17 @@ const MESSAGES = [
   { isFromMe: false, content: "還沒耶 一直想去" },
 ];
 const DRAFT = "那就週六\n我來訂位";
-const PUSH_CARD = { task: "push", voice: "default", method: "reaction" };
+const PUSH_CARD = {
+  version: 2,
+  spec: {
+    task: "push",
+    effectiveTask: "push",
+    voice: "default",
+    method: "reaction",
+    questionBudget: 0,
+    questionCount: 0,
+  },
+};
 
 async function run(
   body: Record<string, unknown>,

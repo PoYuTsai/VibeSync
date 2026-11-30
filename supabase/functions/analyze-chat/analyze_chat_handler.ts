@@ -917,9 +917,10 @@ async function handleAnalyzeChat(
     // 任務卡的再調（Eric 2026-10-18）：只在微調時看；帶了就要是出卡用的代碼，
     // 否則 400、0 扣費。潤飾請求帶了也不理。卡片規格不進伺服器 input hash
     // （新舊 Edge 同一次請求同一個 hash，見 optimize_message_billing.ts）。
-    const guideV3CardParse = refineInstruction === undefined
-      ? { kind: "absent" as const }
-      : parseGuideV3RefineCard(rawGuideV3Card);
+    const guideV3CardParse =
+      refineInstruction === undefined || rawGuideV3Card == null
+        ? { kind: "absent" as const }
+        : parseGuideV3RefineCard(rawGuideV3Card);
     if (guideV3CardParse.kind === "error") {
       return jsonResponse({
         error: "Invalid guideV3Card",
@@ -928,11 +929,11 @@ async function handleAnalyzeChat(
         shouldChargeQuota: false,
       }, 400);
     }
-    const guideV3Card = guideV3CardParse.kind === "ok"
-      ? guideV3CardParse.card
+    const guideV3Request = guideV3CardParse.kind === "ok"
+      ? guideV3CardParse.request
       : null;
     // 任務卡定稿的英文詞檢查要對話全文（她跟他傳過的字）。
-    const guideV3SourceText = guideV3Card
+    const guideV3SourceText = guideV3Request
       ? messages.map((m) => m.content).join("\n")
       : "";
 
@@ -1383,10 +1384,10 @@ ${recentText}`;
       let replayResult = optimizeReplayResult;
       // 任務卡的再調（主審第 2 輪）：帳本裡的那一份可能是還沒升版的 Edge 給的，照這次的
       // 卡片規格再定稿、通過才標記；沒過回跟新結果一樣的擋下碼，重播不扣。
-      if (isRefineReplyMode && guideV3Card) {
+      if (isRefineReplyMode && guideV3Request) {
         const delivered = checkGuideV3RefineDelivery({
           result: replayResult,
-          guideV3Card,
+          guideV3Request,
           userDraft,
           requestId: optimizeRequestId,
           userId: user.id,
@@ -1597,7 +1598,7 @@ ${recentText}`;
     const systemPrompt = recognizeOnly
       ? OCR_RECOGNIZE_ONLY_SYSTEM_PROMPT
       : (isRefineReplyMode
-        ? buildRefineSystemPrompt(guideV3Card)
+        ? buildRefineSystemPrompt(guideV3Request)
         : (isOptimizeMessageMode
           ? OPTIMIZE_MESSAGE_PROMPT
           : (isMyMessageMode ? MY_MESSAGE_PROMPT : SYSTEM_PROMPT)));
@@ -1698,7 +1699,7 @@ ${recentText}`;
             draft: userDraft.trim(),
             instruction: refineInstruction!,
             anchorText: refineAnchorText,
-            cardMessages: guideV3Card !== null,
+            cardMessages: guideV3Request !== null,
           }),
         )
         : joinPromptSections(
@@ -1772,7 +1773,7 @@ Return \`optimizedMessage\` in the structured JSON response.`,
       // 只記「有沒有帶指令」與「打模型前剩幾次免費」，指令文字絕不進 ai_logs。
       hasRefineInstruction: isRefineReplyMode,
       // 任務卡的再調只記任務代碼（固定值、不含字）；一般微調是 null。
-      guideV3RefineTask: guideV3Card?.task ?? null,
+      guideV3RefineTask: guideV3Request?.card.task ?? null,
       refineFreeRemainingBefore: refineFreeProjection?.remaining ?? null,
       imageCount: hasImages ? images.length : 0,
       totalImageBytes: Math.round(totalImageBytes),
@@ -2432,14 +2433,14 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         requestId: optimizeRequestId,
         userId: user.id,
         actualModel,
-        guideV3Card,
+        guideV3Request,
         sourceText: guideV3SourceText,
       });
       if (optimizeOutcome.kind === "response") return optimizeOutcome.response;
       result = optimizeOutcome.result;
     }
     // 任務卡的再調：剛定稿、要交給結算的那一份（結算拿回的若不是它，就是帳本裡別次寫的）。
-    const guideV3CheckedText = isRefineReplyMode && guideV3Card
+    const guideV3CheckedText = isRefineReplyMode && guideV3Request
       ? (result.optimizedMessage as Record<string, unknown>).optimized as string
       : null;
     const warnings = Array.isArray((result as { warnings?: unknown }).warnings)
@@ -2564,10 +2565,10 @@ Return \`optimizedMessage\` in the structured JSON response.`,
       // 任務卡的再調：結算拿回的就是剛定稿的那一份就直接標記；不一樣的話是並行重試時
       // 別次請求寫進帳本的那一列（可能是還沒升版的 Edge），照這次的規格再定稿——沒過回
       // 擋下的碼，這次沒有另外扣（帳本已有那一列，結算不會再扣）。
-      if (isRefineReplyMode && guideV3Card) {
+      if (isRefineReplyMode && guideV3Request) {
         const delivered = checkGuideV3RefineDelivery({
           result,
-          guideV3Card,
+          guideV3Request,
           userDraft,
           requestId: optimizeRequestId,
           userId: user.id,

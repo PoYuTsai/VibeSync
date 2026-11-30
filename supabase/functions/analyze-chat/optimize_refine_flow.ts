@@ -32,7 +32,7 @@ import {
 import { hasOutboundSafetyWarning } from "./guardrails.ts";
 import {
   finalizeRefinedCard,
-  type GuideV3RefineCard,
+  type GuideV3RefineRequest,
   type GuideV3RefineOutcome,
   isGuideV3RefineSafetyRejection,
 } from "./guide_v3/refine_card.ts";
@@ -321,8 +321,8 @@ export function validateOptimizeOutcome(args: {
   requestId: string | null;
   userId: string;
   actualModel: string;
-  /// 任務卡的再調（只有微調會帶）。
-  guideV3Card?: GuideV3RefineCard | null;
+  /// 任務卡的再調（只有微調會帶）：卡片規格與這次的快捷指令。
+  guideV3Request?: GuideV3RefineRequest | null;
   /// 對話全文（她跟他傳過的字），任務卡定稿的英文詞檢查用。
   sourceText?: string;
   /// 重播（帳本裡的那一份）：不查微調輸出長度（見 refineOutputTooLong）。
@@ -362,7 +362,7 @@ export function validateOptimizeOutcome(args: {
   // 不扣費的路；這裡在授權免費額度與結算之前，所以也不佔免費次數。
   let guideV3Refine: GuideV3RefineOutcome | null = null;
   if (
-    args.isRefineReplyMode && args.guideV3Card &&
+    args.isRefineReplyMode && args.guideV3Request &&
     hasUsableOptimizedMessage(args.result) &&
     optimizeClientShapeViolations.length === 0 && !refineOutputTooLong
   ) {
@@ -370,7 +370,7 @@ export function validateOptimizeOutcome(args: {
       draft: args.userDraft ?? "",
       optimized: (args.result.optimizedMessage as Record<string, unknown>)
         .optimized as string,
-      card: args.guideV3Card,
+      request: args.guideV3Request,
       sourceText: args.sourceText ?? "",
     });
   }
@@ -457,7 +457,7 @@ export function validateOptimizeOutcome(args: {
 /// 因此不會被直接用掉。
 export function checkGuideV3RefineDelivery(args: {
   result: Record<string, unknown>;
-  guideV3Card: GuideV3RefineCard;
+  guideV3Request: GuideV3RefineRequest;
   userDraft: string | undefined;
   requestId: string | null;
   userId: string;
