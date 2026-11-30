@@ -1,7 +1,7 @@
 # 「她們的動態」台灣生活圈：實作規格
 
 - 日期：2026-11-27
-- 狀態：**實作規格，第 2 節的決策由 Bruce 選定、Eric 2026-11-30 確認（修訂十二）**；目前零程式改動、零模型呼叫，實作照第 15 節分 PR 進行。
+- 狀態：**實作規格，第 2 節的決策由 Bruce 選定、Eric 2026-11-30 確認（修訂十二）**；實作照第 15 節分 PR 進行：PR-1（#129）、PR-2（#130）已合併，PR-3（M1，修訂十三）待合併。目前還沒有接到任何 handler，也零模型呼叫。
 - 修訂一（2026-11-27）：依 Bruce 指示，路人題材從「生活小事」放寬到政治議題、運動、股市、娛樂圈、遊戲、職涯、產業、性別觀點、荒謬言論等上百種社群常見貼文。新增第 4A 節（內容系統：三軸組合、分級、虛構世界觀、娛樂性、多樣性規則）、附錄 C（130 種貼文類型）、高風險題材的審稿關卡、話題靜音、吵架串規則，以及 12.5 節法規與上架風險。第 2、3.3、5、6、8、11、13、15–17、19 節同步更新。
 - 修訂二（2026-11-27）：依 Bruce 指示加上成本計算。新增第 11A 節：單價與來源、每次呼叫的 token 與成本、全域固定成本、每位使用者的變動成本、三種規模的情境總表、基礎設施、敏感度、成本控制。另外新增 D27（DeepSeek 每日花費保險絲）、D28（足跡記憶放進快取前綴）。第 0、2、5、11、13、15、16、18、19 節同步更新。
 - 修訂三（2026-11-27）：依 Bruce 指示縮小規模：路人從 200 位改 100 位；feed 不做「滑不完」，只看最近 7 天、不往回補生成；每日路人貼文 40 則、城市帳號 4 則、每人每天最多 1 則；帳本上限、保留期、成本全部重算。留言串會長、可以一直回下去這兩點維持。
@@ -14,6 +14,7 @@
 - 修訂十（2026-11-29）：PR-2（#130）實作時，Bruce 用選擇題確認三件事：爆文不受有條件領域開關影響（D40）、季節期間相關領域配額 ×1.25（D41）、詞表只收出現就越線的詞並看上下文（D42）。
 - 修訂十一（2026-11-29）：更正決策人。修訂一到十的指示與選擇題，都是 Bruce 在這份規格的 Claude Code session 裡做的，原本誤記成 Eric；100 張路人頭像、20 則爆文與梗圖也都是 Bruce 提供的。第 2 節 D1–D42 改成「Bruce 選定、待 Eric 確認」；Eric 確認或推翻後，再更新第 2 節與第 19 節。
 - 修訂十二（2026-11-30）：Eric 在 #129 合併前確認第 2 節 D1–D42 全部照 Bruce 的選擇定案，包括 PR 說明點名的 D8、D9、D26、D27、D33、D36、D37、D38，以及 D21、D22 的政治與性別觀點題材；「待 Eric 確認」改成已確認。頭像終審、圖片上傳 Storage、D9 上線前的隱私政策與 App Store 隱私標示、DeepSeek 單價核對、真機驗收仍由 Eric 處理。
+- 修訂十三（2026-11-30）：PR-3 實作 M1（`supabase/migrations/20261130140000_practice_circle_global.sql`）時，把 5.2 沒寫死的地方定案，細節見 5.2 末的「M1 實作定案」：貼文多一欄 `posted_at`；留言串的 `wave` 可以是 2（爆文第三波）；帳本日期由 DB 用認領當下的台北日計算，硬上限寫進 CHECK；新增爆文專用的 publish 與審稿帳本的 claim 兩支 RPC；留言的結構與「她只出現在自己的貼文串」由 DB 檢查。這些都是實作細節，第 2 節的決策一項都沒改。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -652,6 +653,7 @@ Bruce 提供 20 則模仿台灣 Threads 爆文的虛構貼文，各配一張用 
 | `author_id` | TEXT | `pb_*` 或 `city_*`，Edge 以名冊驗證 |
 | `post_date` | DATE | 台北日 |
 | `slot` | SMALLINT | 0–1 |
+| `posted_at` | TIMESTAMPTZ | 發文時刻，Edge 依計畫與種子算好，要落在 `post_date` 那個台北日。feed 的 keyset 游標與「時刻未到不顯示」靠它（修訂十三） |
 | `day_part` | TEXT | 時段 |
 | `topic_tag` | TEXT | 24 個領域代碼之一（CHECK） |
 | `post_type_id` | TEXT | 附錄 C 的類型代碼；爆文是 `V01`–`V20`，部分唯一索引保證每則全站只有一列（4A.9） |
@@ -659,7 +661,7 @@ Bruce 提供 20 則模仿台灣 Threads 爆文的虛構貼文，各配一張用 
 | `tone` | TEXT | 10 種語氣之一；爆文是 `viral` |
 | `risk_tier` | TEXT | `open`／`conditional` |
 | `story_id` | TEXT NULL | 世界觀週更劇情（4A.4） |
-| `review_status` | TEXT NULL | 有條件領域必為 `passed` 才能 `ready`；開放領域為 NULL |
+| `review_status` | TEXT NULL | 有條件領域必為 `passed` 才能 `ready`；開放領域為 NULL；爆文是 `curated`（人工選定、不過模型審稿，修訂十三） |
 | `event_id` | TEXT NULL | 日曆事件 |
 | `status` | TEXT | `reserved`／`ready`／`exhausted` |
 | `attempts` | SMALLINT | 0–3，認領就 +1（同現行） |
@@ -674,9 +676,9 @@ PK `(author_id, post_date, slot)`，索引 `(post_date DESC, author_id)`、`(top
 | 欄位 | 說明 |
 | --- | --- |
 | `post_key` | 5.1 的貼文鍵 |
-| `wave` | 0（初始）或 1（第二波） |
+| `wave` | 0 初始、1 第二波、2 只給爆文的第三波（4A.9，修訂十三） |
 | `status`、`attempts`（0–3）、`generation_token`、`reserved_at`、`model` | 同上 |
-| `comments` | JSONB 陣列：`[{n, parent_n, author_kind, author_id, body, offset_min}]` |
+| `comments` | JSONB 陣列：`[{n, parent_n, author_kind, author_id, body, offset_min}]`；`author_kind` 是 `passerby`／`city`／`her`（修訂十三） |
 | `heat` | SMALLINT 0–3（4A.5），決定留言數、巢狀深度、波數 |
 | `review_status` | 熱度 2 以上必為 `passed` 才能 `ready` |
 | `created_at`、`updated_at` | — |
@@ -691,7 +693,7 @@ PK `(post_key, wave)`。留言 commit 後不可改。`offset_min` 是留言相�
 | `kind` | `post`、`thread` 或 `review`，PK 之一 |
 | `claimed` | INTEGER，CHECK `claimed <= cap` |
 
-`reserve_*` RPC 在同一筆交易內 `claimed + 1`，超過上限就整筆 rollback。這讓**全站每日上限由 DB 強制**，比現行貼文只靠 Edge allowlist 更硬（第 11 節）。
+`reserve_*` RPC 在同一筆交易內 `claimed + 1`，超過上限就整筆 rollback。這讓**全站每日上限由 DB 強制**，比現行貼文只靠 Edge allowlist 更硬（第 11 節）。修訂十三定案：`ledger_date` 是認領當下的台北日，由 DB 計算；硬上限寫進 CHECK（貼文 132、留言串 400、審稿 200）；帳本滿時 RPC 回 `cap_reached`，不留任何列。
 
 **`practice_circle_daily_cost`**（修訂二）：生活圈的 DeepSeek 每日估算花費，給 D27 保險絲用，結構比照 `cost_fuse.ts` 讀寫的那張 Anthropic 帳本。
 
@@ -707,12 +709,37 @@ RPC：`add_practice_circle_cost(p_day, p_usd)` 原子累加；Edge 先讀當日�
 
 | RPC | 職責 |
 | --- | --- |
-| `reserve_practice_circle_post(author_id, post_date, slot, token, lease_seconds, daily_cap)` | 狀態轉移表同 `reserve_practice_moment_slot`，另外扣帳本 |
-| `commit_practice_circle_post(…, token, body, topic_tag, image_id, model)` | 持 token 才能寫 `ready` |
+| `reserve_practice_circle_post(author_id, post_date, slot, posted_at, day_part, topic_tag, post_type_id, format, tone, risk_tier, story_id, event_id, token, daily_cap, max_attempts, lease_seconds)` | 狀態轉移表同 `reserve_practice_moment_slot`，另外扣帳本；回 `claimed`、`token`、`attempt_count`、`cap_reached` |
+| `commit_practice_circle_post(…, token, body, image_id, review_status, model)` | 持 token 才能寫 `ready`；有條件領域要 `review_status = passed` |
 | `release_practice_circle_post(…, token)` | 失敗釋放；attempts 用完轉 `exhausted`；不刪列、不寫罐頭 |
-| `list_practice_circle_posts(since, until, topic, limit, before_posted_at)` | 只回 `ready`，給分頁用 |
-| `reserve/commit/release_practice_circle_thread(post_key, wave, …)` | 同上模式；commit 時寫 `comments` |
-| `list_practice_circle_threads(post_keys TEXT[])` | 一次拿一頁貼文的串 |
+| `publish_practice_circle_viral_post(author_id, post_date, slot, posted_at, day_part, topic_tag, post_type_id, risk_tier, body, image_id)` | 爆文原文原圖直接 `ready`，不呼叫模型、不扣帳本；沒寫進去時回原因：`already_published`（發過了）或 `slot_taken`（作者那格被佔走）（修訂十三） |
+| `list_practice_circle_posts(since, until, topic, author_id, before_posted_at, before_post_key, limit)` | 只回 `ready`、`posted_at <= until`，新到舊，keyset 游標 `(posted_at, post_key)`；`author_id` 給個人頁用（修訂十三） |
+| `reserve_practice_circle_thread(post_key, wave, heat, token, daily_cap, max_attempts, lease_seconds)` | 同上模式，另外檢查串的結構規則（見下） |
+| `commit/release_practice_circle_thread(post_key, wave, token, …)` | commit 時逐則驗 `comments`；熱度 2 以上要 `review_status = passed` |
+| `list_practice_circle_threads(post_keys TEXT[])` | 一次拿一頁貼文的串，最多 100 個鍵 |
+| `list_practice_circle_post_states(since, until, max_attempts, lease_seconds)`、`list_practice_circle_thread_states(post_keys, max_attempts, lease_seconds)` | 唯讀：既有的列是什麼狀態、現在能不能再認領；補生成前先查，不鎖帳本（同 `list_practice_moment_slot_states`，修訂十三） |
+| `claim_practice_circle_review(daily_cap)` | 每次 4A.7 審稿前扣審稿帳本（修訂十三） |
+
+**M1 實作定案（修訂十三）**：`supabase/migrations/20261130140000_practice_circle_global.sql`，TS 側常數在 `circle_db_contract.ts`，兩邊由原始碼測試雙向比對。
+
+- **權限**：四張表開 RLS、沒有 policy，並收回 anon、authenticated 的表權限；Edge 只透過 RPC 讀寫，只有花費帳本另外給 service_role 直接 SELECT（同 `cost_fuse.ts`）。每支 RPC 都照第 5 節開頭的慣例：先用 INVOKER 建立，完成 REVOKE 後才切成 DEFINER。`search_path` 是 `pg_catalog, pg_temp`：空字串的話暫存 schema 會被排在最前面，呼叫端可以用暫存型別劫持 `TEXT` 這類型別名稱。
+- **帳本**：日期是認領當下的台北日，由 DB 從 `now()` 算，不吃 Edge 傳的日期。補昨天的貼文也算今天的花費，Edge 傳錯日期也繞不過上限。帳本只在真的認領到時加一（首次 INSERT 或接手）。帳本列先 `FOR UPDATE` 鎖住，同一天的認領排隊經過，併發也不會超過上限；鎖之前帳本列不見（例如被手動刪掉）就報錯，不當成 0 放行。
+- **審稿與分級**：風險分級跟著領域走，D02、D05、D06、D08、D18、D22 是有條件，由 CHECK 綁定，呼叫端不能把它們標成 open 來跳過審稿。審稿的兩條 CHECK 寫成不怕 NULL：`review_status` 是 NULL 時一定擋下，直接寫表也一樣。串的熱度在第一次認領時定下，接手時不能改。
+- **爆文**：只能經 `publish_practice_circle_viral_post` 寫入。`format`、`tone` 固定是 `viral`，`model`、`review_status` 是 `curated`，`attempts` 是 0。一般 reserve 收到爆文 id 直接拒絕。梗圖只能配它自己那一則（`viral_07` 只能在 V07），一般貼文不能用爆文梗圖。沒寫進去時 publish 會回原因，Edge 才分得出「發過了」與「作者那格被佔走」。
+- **留言串的結構規則**（違反就拒絕，或在條件還沒成立時不認領）：
+  - 貼文要先 `ready` 才能認領它的串：生活圈貼文看 `practice_circle_posts`，她的貼文看 `practice_moment_posts`。
+  - 後一波要等前一波 `ready`，熱度跟前一波一致；熱度 0 只有一波；第三波只給爆文。
+  - 她的貼文串熱度 0–1、最多兩波（6.3）。
+  - 她的留言只能出現在她自己的貼文串（D10）。第一期的全域串不做逐人過濾，所以由 DB 擋。第三期（PR-11）要讓她們到別人的串留言時，要另外一支 migration 放寬。
+- **留言內容**：每則 `{n, parent_n, author_kind, author_id, body, offset_min}`，六個欄位都要有，不收其他欄位。`n` 是整數、嚴格遞增，而且跨波接續：第二波的第一則要比前一波最大的 `n` 還大。`parent_n` 是 null，或是一則已經存在的留言（本波前面或前幾波）。內文頭尾不能有空白（Edge 先 trim，DB 驗它真的 trim 過），長度 1–80 字（產品守門仍是 2–60 字）；`offset_min` 0–5760（第三波在第三天，取 4 天當天花板）。一波最多 16 則。
+- **空白**：DB 去頭尾空白用的字元集跟 JS 的 `trim` 相同（`circle_db_contract.ts` 的 `CIRCLE_DB_TRIM_PATTERN`）。PG 的 `btrim` 只去 ASCII 空格，只有換行或全形空白的內文會被當成有內容。
+- **狀態查詢**：`list_practice_circle_post_states`、`list_practice_circle_thread_states` 唯讀回報既有的列能不能再認領。少了它們，Edge 分不出「還沒生成」與「已耗盡」，會一直對耗盡的列呼叫 reserve；每請求最多補 4 則，可能永遠卡在同一批。陣列參數只收一維，用 `cardinality` 算總數。
+- **DB 不保證、仍由 Edge 保證**：作者在名冊裡（DB 只驗 `pb_NNN`／`city_*` 格式）、`post_date` 與 `posted_at` 是計畫裡的值（DB 只驗 `posted_at` 落在 `post_date` 那個台北日）、內容過了詞表與守門（DB 只驗長度與結構）。
+- **留給後面的 PR**（M1 刻意不做）：
+  - PR-4：個人頁的「回覆」分頁要列出某位路人在別人串裡的留言，M1 沒有這支查詢，PR-4 要另外補。花費帳本的日期由 Edge 傳，要傳台北日（D27 在台北午夜重置），不是 `cost_fuse.ts` 用的 UTC 日。
+  - M3（PR-6）：爆文「每則全站一次」靠部分唯一索引；30 天保留期刪掉爆文列之後就擋不住重發，M3 要保留爆文列，或另外記哪些爆文已經發過。
+  - S3：情境圖每天 6 張（D38）是她們與路人共用的計數，不放在這張帳本，照圖庫規劃在 S3 的 migration 做。
+- **套用**：production migration 照 `docs/shared-agent-rules.md` 的定向流程，由 Eric 另外授權；要在 PR-4 合進 `main` 之前套用（第 15 節）。合併 PR-3 本身不會套用 migration，因為沒有任何工作流程會動 `supabase/migrations`。檔案沿用 repo 既有 migration 的寫法，沒有包 BEGIN／COMMIT：要是套用工具逐句執行，又剛好停在 CREATE TABLE 與 REVOKE 之間，新表會短暫對 client 開放，所以要整份一次套用。
 
 ### 5.3 per-user 表（migration M2：`…_practice_circle_user_layer.sql`）
 

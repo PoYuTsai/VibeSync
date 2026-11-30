@@ -67,6 +67,8 @@ const DAY_PARTS: readonly TaipeiDayPart[] = [
   "evening",
   "late_night",
 ];
+/** 生活圈貼文可用的時段（清晨不發）；M1 的 day_part CHECK 跟它雙向比對。 */
+export const CIRCLE_DAY_PARTS: readonly TaipeiDayPart[] = DAY_PARTS;
 
 export type CirclePlannedPostKind = "passerby" | "city" | "viral";
 
