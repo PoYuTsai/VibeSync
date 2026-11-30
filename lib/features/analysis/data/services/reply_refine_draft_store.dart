@@ -147,8 +147,8 @@ class InMemoryReplyRefineDraftStore implements ReplyRefineDraftStore {
   }
 }
 
-/// 存在既有的 AES-256 加密 settings box；登出／刪除帳號走
-/// `StorageService.clearAll()` 時一併清掉。
+/// 存在既有的 AES-256 加密 settings box；刪除帳號走 `StorageService.clearAll()` 時一併清掉。
+/// 登出不清（照帳號分開，過期就不用）。
 class HiveReplyRefineDraftStore implements ReplyRefineDraftStore {
   HiveReplyRefineDraftStore(this._openBox, {DateTime Function()? now})
       : _now = now ?? DateTime.now;
@@ -220,7 +220,8 @@ class HiveReplyRefineDraftStore implements ReplyRefineDraftStore {
     for (final key in box.keys) {
       if (key is! String || !key.startsWith(storageKeyPrefix)) continue;
       final draft = _decode(box.get(key));
-      if (draft == null || now.difference(draft.savedAt) >= kReplyRefineDraftTtl) {
+      if (draft == null ||
+          now.difference(draft.savedAt) >= kReplyRefineDraftTtl) {
         expiredKeys.add(key);
       }
     }

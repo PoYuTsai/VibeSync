@@ -1,6 +1,6 @@
 /// 任務卡「再調一下」在本機記的東西（#128 規格 3.2、3.3）：卡片身分、產生一個版本的完整操作、送出後還沒拿到確定結果的
 /// 那一次，以及一張卡的紀錄（已經成功的 requestId、現在的有效任務、待確認的那一次）。只存在本機加密的 Hive，一天後清掉，
-/// 登出、刪帳號時跟草稿一起清（`StorageService.clearAll()`）。
+/// 登出時清掉（`StorageService.clearGuideV3CardRefineRecords()`），刪帳號跟整個盒子一起清（`StorageService.clearAll()`）。
 library;
 
 import 'guide_v3_refine.dart';
@@ -190,14 +190,20 @@ class GuideV3CardRefineRecord {
   bool expiredAt(DateTime now) =>
       now.toUtc().difference(createdAt) >= kGuideV3CardRefineRecordTtl;
 
-  GuideV3CardRefineRecord withSuccess(String requestId) =>
+  /// 記一次成功。[keepPending]：結果還沒存下來，待確認換成這一筆、跟計數一起留著（不先清再補）；沒給就清掉同一個
+  /// requestId 的待確認。
+  GuideV3CardRefineRecord withSuccess(
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  }) =>
       GuideV3CardRefineRecord(
         createdAt: createdAt,
         succeeded: succeeded.contains(requestId)
             ? succeeded
             : [...succeeded, requestId],
         effectiveTask: effectiveTask,
-        pending: pending?.requestId == requestId ? null : pending,
+        pending:
+            keepPending ?? (pending?.requestId == requestId ? null : pending),
       );
 
   GuideV3CardRefineRecord withEffectiveTask(String value) =>

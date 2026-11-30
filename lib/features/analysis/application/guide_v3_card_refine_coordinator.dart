@@ -34,9 +34,16 @@ abstract final class GuideV3CardRefineTexts {
   static const disabled = '這個功能暫時不能用。';
   static const replayMismatch = '這次沒有送成，請再按一次。';
   static const notSentAccountChanged = '帳號已切換，這次沒有送出，不會用掉免費次數。';
+
+  /// 查回時：上一次那一筆可能已經算過，不能說「不會用掉」（程式主審第 2 輪 P2-2）。
+  static const notSentAccountChangedMaybeCounted =
+      '帳號已切換，這次沒有送出。上一次可能已經算過 1 次免費。';
   static const firstSendAccountMismatch = '帳號已切換，這次沒有用掉免費次數。';
   static const stoppedAfterSend = '帳號已切換，已停止重送。';
   static const relogin = '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。';
+
+  /// 之前送出過或查回中：上一次那一筆可能已經算過，不能說「不會用掉」（程式主審第 2 輪 P2-2）。
+  static const reloginMaybeCounted = '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。';
   static const offline = '沒有連上網路，這次沒有送出。';
   static const invalidResult = '這次沒有調出可用的版本，請再試一次。';
   static const tooLong = '這段對話太長，這張卡沒辦法再調';
@@ -157,6 +164,7 @@ class GuideV3CardRefineCoordinator {
     required GuideV3RefineSession session,
     required String Function() newRequestId,
     required String? Function() currentUserId,
+    int Function()? localDataEpoch,
     DateTime Function()? now,
   })  : _records = records,
         _drafts = drafts,
@@ -164,6 +172,7 @@ class GuideV3CardRefineCoordinator {
         _session = session,
         _newRequestId = newRequestId,
         _currentUserId = currentUserId,
+        _localDataEpoch = localDataEpoch ?? _noLocalDataEpoch,
         _now = now ?? DateTime.now;
 
   final GuideV3CardRefinePort _records;
@@ -172,11 +181,17 @@ class GuideV3CardRefineCoordinator {
   final GuideV3RefineSession _session;
   final String Function() _newRequestId;
   final String? Function() _currentUserId;
+
+  /// 本機資料的世代（`StorageService.localDataEpoch`）：登出、刪帳號清掉本機資料時一開始就往前。
+  final int Function() _localDataEpoch;
   final DateTime Function() _now;
 
+  static int _noLocalDataEpoch() => 0;
+
   /// Hive 寫不進去的待確認才記在記憶體：這次開 App 期間照樣能查回（App 被關掉之後才查不回）。一天後不算（跟整份紀錄
-  /// 一樣），帳號換了就跟著協調器一起重建（composition root）。
-  final Map<String, GuideV3RefinePending> _pendingInMemory = {};
+  /// 一樣），帳號換了就跟著協調器一起重建（composition root），本機資料被清掉之後（世代變了）也不算。
+  final Map<String, ({GuideV3RefinePending pending, int epoch})>
+      _pendingInMemory = {};
 
   GuideV3RefineSession get session => _session;
 
@@ -292,15 +307,25 @@ class GuideV3CardRefineCoordinator {
     required bool Function() isStillCurrent,
     required bool Function() isPanelOpen,
   }) {
+    // 按下去那一刻的本機資料世代，在排隊之前就記下來。之後換了帳號，或登出、刪帳號清掉了本機資料（世代變了），這一筆
+    // 就不再寫任何東西、不交給畫面，不會把清掉的計數、待確認和背景資料寫回去（程式主審第 2 輪 P2-3）。排隊等門的時候
+    // 被清掉，進門時馬上比得出來（#136 程式主審第 1 輪 P2-1：原本進門後才記，排隊中的那一筆會記到清理後的世代，把舊的
+    // 背景資料存回去）。每一次寫入都是核對完馬上呼叫，中間沒有 await；Hive 那一份從呼叫到進盒子也沒有 await，清理又是
+    // 一開始就換世代。
+    final epoch = _localDataEpoch();
     return _session.withCardLane(identity.key, () async {
       if (!isStillCurrent()) {
         return const GuideV3CardRefineStopped(GuideV3CardRefineStop.cancelled);
       }
       final owner = identity.ownerUserId;
-      if (_currentUserId() != owner) {
-        return const GuideV3CardRefineStopped(
+      bool stale() => _currentUserId() != owner || _localDataEpoch() != epoch;
+      // 進門時馬上核對：不是原帳號，或排隊的時候本機資料被清掉了，就不讀、不送、不寫。
+      if (stale()) {
+        return GuideV3CardRefineStopped(
           GuideV3CardRefineStop.accountChanged,
-          message: GuideV3CardRefineTexts.notSentAccountChanged,
+          message: operation == null
+              ? GuideV3CardRefineTexts.notSentAccountChangedMaybeCounted
+              : GuideV3CardRefineTexts.notSentAccountChanged,
         );
       }
 
@@ -336,14 +361,25 @@ class GuideV3CardRefineCoordinator {
             message: GuideV3CardRefineTexts.maybeCounted,
           );
         }
-        // 送出前先存成待確認（連同這一次的背景資料）；寫不進去照樣送（只是 App 被關掉之後查不回）。
         pending = GuideV3RefinePending(
           requestId: _newRequestId(),
           operation: operation,
           context: freshContext!,
           sentAt: _now().toUtc(),
         );
-        await _savePendingQuietly(identity, pending);
+      }
+      // 讀紀錄的時候換了帳號，或本機資料被清掉了：不送、不寫。
+      if (stale()) {
+        return GuideV3CardRefineStopped(
+          GuideV3CardRefineStop.accountChanged,
+          message: resume
+              ? GuideV3CardRefineTexts.notSentAccountChangedMaybeCounted
+              : GuideV3CardRefineTexts.notSentAccountChanged,
+        );
+      }
+      if (!resume) {
+        // 送出前先存成待確認（連同這一次的背景資料）；寫不進去照樣送（只是 App 被關掉之後查不回）。
+        await _savePendingQuietly(identity, pending, stale: stale);
       }
       final requestId = pending.requestId;
       final op = pending.operation;
@@ -376,6 +412,7 @@ class GuideV3CardRefineCoordinator {
             record: record,
             success: outcome,
             isPanelOpen: isPanelOpen,
+            stale: stale,
           ),
         GuideV3RefineHttpRejected() => _onRejected(
             identity: identity,
@@ -383,6 +420,7 @@ class GuideV3CardRefineCoordinator {
             resume: resume,
             rejected: outcome,
             isPanelOpen: isPanelOpen,
+            stale: stale,
           ),
         GuideV3RefineHttpUncertain() => _onUncertain(
             owner: owner,
@@ -394,6 +432,7 @@ class GuideV3CardRefineCoordinator {
             requestId: requestId,
             resume: resume,
             notSent: outcome,
+            stale: stale,
           ),
       };
     });
@@ -405,18 +444,14 @@ class GuideV3CardRefineCoordinator {
     required GuideV3CardRefineRecord? record,
     required GuideV3RefineHttpSuccess success,
     required bool Function() isPanelOpen,
+    required bool Function() stale,
   }) async {
     final owner = identity.ownerUserId;
     final requestId = pending.requestId;
     final operation = pending.operation;
-    // 先核對帳號：換了就不交給畫面、不更新次數、不記計數。待確認留著，原帳號回來還能查回（伺服器會重播）。
-    if (_currentUserId() != owner) {
-      _session.endSend(owner);
-      return const GuideV3CardRefineStopped(
-        GuideV3CardRefineStop.accountChanged,
-        message: GuideV3CardRefineTexts.stoppedAfterSend,
-      );
-    }
+    // 先核對：換了帳號，或本機資料被清掉了（登出、刪帳號），就不交給畫面、不更新次數、不寫任何東西。待確認留在原處，
+    // 原帳號回來還能查回（伺服器會重播）；被清掉了就是清掉了。
+    if (stale()) return _stoppedAfterSend(identity, requestId);
 
     final refined = success.result.optimizedMessage?.optimized.trim() ?? '';
     final lines = guideV3SplitCardMessages(refined);
@@ -427,7 +462,7 @@ class GuideV3CardRefineCoordinator {
           guideV3SplitCardMessages(operation.startText),
           lines,
         )) {
-      await _clearPendingQuietly(identity, requestId);
+      await _clearPendingQuietly(identity, requestId, stale: stale);
       _endSendWithUsage(owner, success.body, isPanelOpen);
       return const GuideV3CardRefineStopped(
         GuideV3CardRefineStop.failed,
@@ -435,9 +470,9 @@ class GuideV3CardRefineCoordinator {
       );
     }
 
-    // 先記再給：先存結果（草稿）→ 記計數並清待確認 → 再核對帳號 → 交給畫面，都在放開門之前。結果存下來之前待確認
-    // 一直留著：中間 App 被關掉或草稿寫不進去，之後還能用同一個 requestId 查回（伺服器重播、不再計次；
-    // 程式主審第 1 輪 P2-1）。
+    // 先記再給：先存結果（草稿）→ 再核對 → 記計數 → 再核對 → 交給畫面，都在放開門之前。結果存下來之前待確認一直
+    // 留著：中間 App 被關掉或草稿寫不進去，之後還能用同一個 requestId 查回（伺服器重播、不再計次；程式主審第 1 輪
+    // P2-1）。上面核對完到存草稿中間沒有 await。
     final text = lines.join('\n');
     var resultSaved = false;
     try {
@@ -451,29 +486,27 @@ class GuideV3CardRefineCoordinator {
       );
       resultSaved = true;
     } catch (_) {}
+    // 存草稿的時候換了帳號，或本機資料被清掉了：計數、待確認都不再寫（不然會把清掉的背景資料寫回去），也不交給畫面
+    // （規格 3.4「存完草稿再核對一次」；程式主審第 2 輪 P2-3）。
+    if (stale()) return _stoppedAfterSend(identity, requestId);
     var counted = true;
     try {
-      // 同一個 requestId 的待確認一併清掉。
-      await _records.recordSuccess(identity, requestId);
+      // 結果存下來了才清掉同一個 requestId 的待確認；沒存下來，計數和這一筆待確認在同一次寫入裡一起寫進去，不先清
+      // 再補（程式主審第 2 輪 P2-1）。核對完到這裡中間沒有 await。
+      await _records.recordSuccess(
+        identity,
+        requestId,
+        keepPending: resultSaved ? null : pending,
+      );
     } catch (_) {
       // 計數寫不進去：這張卡這次開 App 期間當成用完；待確認留在原處。
       counted = false;
       _session.markExhausted(identity.key);
     }
-    if (resultSaved) {
-      _forgetPending(identity, requestId);
-    } else if (counted) {
-      // 結果沒存下來：把待確認寫回去，之後還查得回這一版。
-      await _savePendingQuietly(identity, pending);
-    }
+    // 結果存下來了，或待確認已經跟計數一起寫進 Hive：記憶體那一份不用了。
+    if (resultSaved || counted) _forgetPending(identity, requestId);
 
-    if (_currentUserId() != owner) {
-      _session.endSend(owner);
-      return const GuideV3CardRefineStopped(
-        GuideV3CardRefineStop.accountChanged,
-        message: GuideV3CardRefineTexts.stoppedAfterSend,
-      );
-    }
+    if (stale()) return _stoppedAfterSend(identity, requestId);
     _endSendWithUsage(owner, success.body, isPanelOpen);
 
     final alreadyCounted = record?.succeeded.contains(requestId) ?? false;
@@ -488,6 +521,19 @@ class GuideV3CardRefineCoordinator {
         exhausted: !counted || used >= kGuideV3CardRefineMaxRounds,
         effectiveTask: record?.effectiveTask,
       ),
+    );
+  }
+
+  /// 換了帳號或本機資料被清掉了：放開這一次、不交給畫面。盒子不再碰；記憶體那一份（Hive 寫不進去才有）也不留。
+  GuideV3CardRefineStopped _stoppedAfterSend(
+    GuideV3CardIdentity identity,
+    String requestId,
+  ) {
+    _forgetPending(identity, requestId);
+    _session.endSend(identity.ownerUserId);
+    return const GuideV3CardRefineStopped(
+      GuideV3CardRefineStop.accountChanged,
+      message: GuideV3CardRefineTexts.stoppedAfterSend,
     );
   }
 
@@ -520,6 +566,7 @@ class GuideV3CardRefineCoordinator {
     required bool resume,
     required GuideV3RefineHttpRejected rejected,
     required bool Function() isPanelOpen,
+    required bool Function() stale,
   }) async {
     final owner = identity.ownerUserId;
     final code = rejected.code;
@@ -530,7 +577,7 @@ class GuideV3CardRefineCoordinator {
     final earlierMayCount = resume || rejected.sentBefore;
 
     if (code == 'GUIDE_V3_REFINE_FREE_EXHAUSTED') {
-      await _clearPendingQuietly(identity, requestId);
+      await _clearPendingQuietly(identity, requestId, stale: stale);
       // 照回應那一組更新（不硬改成 0）；沒帶就改成「送出後更新」。
       final pair = _allowancePair(rejected.body);
       if (isPanelOpen() && _currentUserId() == owner) {
@@ -551,7 +598,7 @@ class GuideV3CardRefineCoordinator {
       );
     }
     if (code == 'GUIDE_V3_REFINE_CLAIM_ORPHANED') {
-      await _clearPendingQuietly(identity, requestId);
+      await _clearPendingQuietly(identity, requestId, stale: stale);
       _session.endSend(owner);
       return const GuideV3CardRefineStopped(
         GuideV3CardRefineStop.confirmedCounted,
@@ -560,7 +607,7 @@ class GuideV3CardRefineCoordinator {
     }
     if (code == 'OPTIMIZE_MESSAGE_REQUEST_REPLAY_MISMATCH') {
       // 帳本裡這個 requestId 已經有一筆、內容對不上：拿不回來。之前送出過（或查回）就是那一次已經算過。
-      await _clearPendingQuietly(identity, requestId);
+      await _clearPendingQuietly(identity, requestId, stale: stale);
       _session.endSend(owner);
       return earlierMayCount
           ? const GuideV3CardRefineStopped(
@@ -573,7 +620,9 @@ class GuideV3CardRefineCoordinator {
             );
     }
 
-    if (!earlierMayCount) await _clearPendingQuietly(identity, requestId);
+    if (!earlierMayCount) {
+      await _clearPendingQuietly(identity, requestId, stale: stale);
+    }
     _session.endSend(owner);
     if (code == 'ACCOUNT_MISMATCH') {
       return GuideV3CardRefineStopped(
@@ -584,9 +633,11 @@ class GuideV3CardRefineCoordinator {
       );
     }
     if (code == 'INVALID_EXPECTED_USER_ID' || status == 401) {
-      return const GuideV3CardRefineStopped(
+      return GuideV3CardRefineStopped(
         GuideV3CardRefineStop.relogin,
-        message: GuideV3CardRefineTexts.relogin,
+        message: earlierMayCount
+            ? GuideV3CardRefineTexts.reloginMaybeCounted
+            : GuideV3CardRefineTexts.relogin,
       );
     }
     switch (code) {
@@ -645,18 +696,24 @@ class GuideV3CardRefineCoordinator {
     required String requestId,
     required bool resume,
     required GuideV3RefineHttpNotSent notSent,
+    required bool Function() stale,
   }) async {
-    // 一次都沒送出：這一次一定沒算，數字不動。查回時待確認那一筆還沒有答案，留著。
-    if (!resume) await _clearPendingQuietly(identity, requestId);
+    // 一次都沒送出：這一次一定沒算，數字不動。查回時待確認那一筆還沒有答案，留著，提示也不能說「不會用掉」
+    // （程式主審第 2 輪 P2-2）。
+    if (!resume) await _clearPendingQuietly(identity, requestId, stale: stale);
     _session.endSend(identity.ownerUserId, unchanged: true);
     return switch (notSent.code) {
-      'ACCOUNT_CHANGED' => const GuideV3CardRefineStopped(
+      'ACCOUNT_CHANGED' => GuideV3CardRefineStopped(
           GuideV3CardRefineStop.accountChanged,
-          message: GuideV3CardRefineTexts.notSentAccountChanged,
+          message: resume
+              ? GuideV3CardRefineTexts.notSentAccountChangedMaybeCounted
+              : GuideV3CardRefineTexts.notSentAccountChanged,
         ),
-      'UNAUTHORIZED' => const GuideV3CardRefineStopped(
+      'UNAUTHORIZED' => GuideV3CardRefineStopped(
           GuideV3CardRefineStop.relogin,
-          message: GuideV3CardRefineTexts.relogin,
+          message: resume
+              ? GuideV3CardRefineTexts.reloginMaybeCounted
+              : GuideV3CardRefineTexts.relogin,
         ),
       'CANCELLED' =>
         const GuideV3CardRefineStopped(GuideV3CardRefineStop.cancelled),
@@ -690,36 +747,45 @@ class GuideV3CardRefineCoordinator {
     }
   }
 
+  /// [stale]：送出的那一筆換了帳號或本機資料被清掉了，就不再碰盒子（清待確認也是寫入，會把清掉的紀錄寫回去）。
   Future<void> _clearPendingQuietly(
     GuideV3CardIdentity identity,
-    String requestId,
-  ) async {
+    String requestId, {
+    bool Function()? stale,
+  }) async {
     _forgetPending(identity, requestId);
+    if (stale?.call() ?? false) return;
     try {
       await _records.clearPending(identity, requestId);
     } catch (_) {}
   }
 
   void _forgetPending(GuideV3CardIdentity identity, String requestId) {
-    if (_pendingInMemory[identity.key]?.requestId == requestId) {
+    if (_pendingInMemory[identity.key]?.pending.requestId == requestId) {
       _pendingInMemory.remove(identity.key);
     }
   }
 
-  /// 存進 Hive；寫不進去才記在記憶體（這次開 App 期間照樣能查回）。
+  /// 存進 Hive；寫不進去才記在記憶體（這次開 App 期間照樣能查回）。換了帳號或本機資料被清掉了就都不記。
   Future<void> _savePendingQuietly(
     GuideV3CardIdentity identity,
-    GuideV3RefinePending pending,
-  ) async {
+    GuideV3RefinePending pending, {
+    required bool Function() stale,
+  }) async {
+    if (stale()) return;
+    final epoch = _localDataEpoch();
     try {
       await _records.savePending(identity, pending);
       _pendingInMemory.remove(identity.key);
     } catch (_) {
-      _pendingInMemory[identity.key] = pending;
+      if (!stale()) {
+        _pendingInMemory[identity.key] = (pending: pending, epoch: epoch);
+      }
     }
   }
 
-  /// Hive 那一份優先；Hive 沒有才看記憶體（只有 Hive 寫不進去的那一筆），一天後不算（程式主審第 1 輪 P2-2）。
+  /// Hive 那一份優先；Hive 沒有才看記憶體（只有 Hive 寫不進去的那一筆），一天後不算（程式主審第 1 輪 P2-2），本機
+  /// 資料被清掉之後（世代變了）也不算（程式主審第 2 輪 P2-3）。
   GuideV3RefinePending? _pendingOf(
     GuideV3CardIdentity identity,
     GuideV3CardRefineRecord? record,
@@ -728,11 +794,12 @@ class GuideV3CardRefineCoordinator {
     if (stored != null) return stored;
     final inMemory = _pendingInMemory[identity.key];
     if (inMemory == null) return null;
-    if (inMemory.expiredAt(_now())) {
+    if (inMemory.pending.expiredAt(_now()) ||
+        inMemory.epoch != _localDataEpoch()) {
       _pendingInMemory.remove(identity.key);
       return null;
     }
-    return inMemory;
+    return inMemory.pending;
   }
 
   GuideV3CardRefineCardState _stateOf(

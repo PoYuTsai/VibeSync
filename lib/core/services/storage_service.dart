@@ -8,6 +8,7 @@ import '../../features/coach_chat/domain/entities/unified_coach_result.dart';
 import '../../features/coach_follow_up/domain/entities/coach_follow_up_result.dart';
 import '../../features/analysis_history/domain/entities/analysis_history_event.dart';
 import '../../features/analysis_history/data/repositories/analysis_history_repository_impl.dart';
+import '../../features/analysis/data/services/guide_v3_card_refine_store.dart';
 import '../../features/coaching_memory/domain/entities/coaching_outcome_event.dart';
 import '../../features/conversation/domain/entities/conversation.dart';
 import '../../features/practice_chat/data/repositories/practice_draw_draft_store.dart';
@@ -25,6 +26,12 @@ import 'conversation_box_backup.dart';
 class StorageService {
   static const _encryptionKeyName = 'vibesync_encryption_key';
   static final _secureStorage = const FlutterSecureStorage();
+
+  /// 本機資料的世代：清掉帳號的本機資料（[clearAll]、[clearGuideV3CardRefineRecords]）時，一開始、在任何 await
+  /// 之前就加一。還在跑的舊工作（任務卡「再調一下」）在每次寫入前核對它，清理開始之後就不再把資料寫回去
+  /// （#128 程式主審第 2 輪 P2-3）。
+  static int _localDataEpoch = 0;
+  static int get localDataEpoch => _localDataEpoch;
 
   static Future<void> initialize() async {
     await Hive.initFlutter();
@@ -223,6 +230,7 @@ class StorageService {
   /// coach chat results, unified coach results, coaching outcome events,
   /// analysis history events, practice sessions, settings, usage).
   static Future<void> clearAll() async {
+    _localDataEpoch++;
     await conversationsBox.clear();
     await partnersBox.clear();
     await userProfileBox.clear();
@@ -238,6 +246,22 @@ class StorageService {
     await clearPracticeRoomState();
     await settingsBox.clear();
     await usageBox.clear();
+  }
+
+  /// 登出時清掉任務卡「再調一下」的本機紀錄：次數、待確認（含當時送出的背景資料）、有效任務（#128 規格 3.2）。
+  /// 調好的版本（草稿）跟一般回覆的草稿存在一起、分不開，不在這裡清。刪帳號走 [clearAll]（整個盒子一起清）。
+  static Future<void> clearGuideV3CardRefineRecords() async {
+    _localDataEpoch++;
+    final box = settingsBox;
+    final keys = box.keys
+        .where(
+          (key) =>
+              key is String &&
+              key.startsWith(HiveGuideV3CardRefineStore.storageKeyPrefix),
+        )
+        .toList();
+    if (keys.isEmpty) return;
+    await box.deleteAll(keys);
   }
 
   /// Clear only conversation data
