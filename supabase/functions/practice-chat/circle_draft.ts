@@ -28,10 +28,28 @@ export const CIRCLE_COMMENT_MAX_CHARS = 60;
 /**
  * 內部識別碼出現在可見文字裡就是外洩：名冊 id，以及留言串 prompt 裡的骨架代號 `c3`
  * （模型看得到，最可能被照抄）。領域與形式代碼不在 prompt 裡，不擋，免得誤殺
- * 「D12棟」「F15戰機」這種正常文字。
+ * 「D12棟」「F15戰機」這種正常文字。都不分大小寫（#135 主審 P3）。
  */
-const INTERNAL_ID_PATTERN =
-  /pb_\d{3}|city_[a-z0-9_]+|(?<![a-z0-9])c\d{1,3}(?![a-z0-9])/iu;
+const ROSTER_ID_PATTERN = /pb_\d{3}|city_[a-z0-9_]+/iu;
+const SKELETON_REF_PATTERN = /(?<![a-z0-9])c\d{1,3}(?![a-z0-9])/giu;
+/**
+ * 骨架代號後面接這些字，是正常的位置描述（捷運出口、棟別、教室…），不算外洩：
+ * 「在 C3 出口等你」「住在Ｃ１２棟」（#135、#137 主審 P3）。「樓上」「樓下」是在講
+ * 留言，不算。
+ */
+const LOCATION_SUFFIX =
+  /^\s*(?:號?出口|出入口|入口|棟|館|區|室|廳|教室|月台|登機門|停車場|車位|座位|攤位|櫃位|櫃台|大樓|樓(?![上下]))/u;
+
+/** 可見文字裡有沒有內部識別碼（比對正規化後的副本，存的仍是原文）。 */
+function hasInternalId(text: string): boolean {
+  const probe = internalIdProbe(text);
+  if (ROSTER_ID_PATTERN.test(probe)) return true;
+  for (const match of probe.matchAll(SKELETON_REF_PATTERN)) {
+    const after = probe.slice((match.index ?? 0) + match[0].length);
+    if (!LOCATION_SUFFIX.test(after)) return true;
+  }
+  return false;
+}
 
 /** 比對內部代號前先正規化：全形轉半形、拿掉零寬字元（#135 主審 P3）。 */
 function internalIdProbe(text: string): string {
@@ -60,9 +78,7 @@ function parseObject(raw: string): Record<string, unknown> | null {
 
 /** 可見文字的共用守門；不過就丟錯誤碼。 */
 function guardVisibleText(body: string): void {
-  if (INTERNAL_ID_PATTERN.test(internalIdProbe(body))) {
-    throw new Error("circle_internal_id");
-  }
+  if (hasInternalId(body)) throw new Error("circle_internal_id");
   rejectVisibleInternalLabelLeak(body, "circle_internal_label_leak");
   rejectL4UnsafeVisibleText(body, "circle_unsafe_visible_text");
   if (containsPromptLeak(body, CIRCLE_PROMPT_SENTINELS)) {

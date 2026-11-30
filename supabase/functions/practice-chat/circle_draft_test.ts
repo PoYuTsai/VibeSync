@@ -154,6 +154,38 @@ Deno.test("她本人的回覆另外過她的公開回覆詞表（親密稱呼不
   );
 });
 
+Deno.test("骨架代號看語境：後面接出口、棟、教室這類位置用語是正常文字，其他照擋（#135、#137 主審 P3）", () => {
+  for (
+    const text of [
+      "在 C3 出口等你",
+      "住在Ｃ１２棟",
+      "我在 C12 棟上班",
+      "從 c2 出口出來就看到了",
+      "車停在 C3 停車場",
+      "搭飛機要到 C3 登機門",
+      "C1 教室見",
+      "C3號出口人超多",
+    ]
+  ) {
+    assertEquals(validateCircleCommentText(text), text, text);
+    assertEquals(
+      validateCirclePostDraft({ raw: draft(`${OK}，${text}`), format: "F02" }),
+      `${OK}，${text}`,
+    );
+  }
+  for (
+    const text of [
+      "回覆 C3：我也這樣想",
+      "c3 說得對",
+      "@c12 你好",
+      "我同意 C3",
+      "回覆 C3 樓上說的",
+    ]
+  ) {
+    assertEquals(validateCircleCommentText(text), null, text);
+  }
+});
+
 Deno.test("內部代號不分大小寫；比對前先把全形轉半形、拿掉零寬字元（#135 主審 P3）", () => {
   for (
     const text of [
