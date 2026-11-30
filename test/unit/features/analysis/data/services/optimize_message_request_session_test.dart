@@ -321,6 +321,8 @@ void main() {
         task: 'push',
         voice: 'default',
         method: 'reaction',
+        questionBudget: 0,
+        questionCount: 0,
       );
 
       final plain = fingerprint();
@@ -333,15 +335,34 @@ void main() {
             task: 'push',
             voice: 'default',
             method: 'reaction',
+            questionBudget: 0,
+            questionCount: 0,
           ),
         ),
         withCard,
       );
       for (final other in const [
         GuideV3RefineSpec(
-            task: 'tension', voice: 'default', method: 'reaction'),
-        GuideV3RefineSpec(task: 'push', voice: 'his', method: 'reaction'),
-        GuideV3RefineSpec(task: 'push', voice: 'default', method: 'blank'),
+          task: 'tension',
+          voice: 'default',
+          method: 'reaction',
+          questionBudget: 0,
+          questionCount: 0,
+        ),
+        GuideV3RefineSpec(
+          task: 'push',
+          voice: 'his',
+          method: 'reaction',
+          questionBudget: 0,
+          questionCount: 0,
+        ),
+        GuideV3RefineSpec(
+          task: 'push',
+          voice: 'default',
+          method: 'blank',
+          questionBudget: 0,
+          questionCount: 0,
+        ),
       ]) {
         expect(fingerprint(card: other), isNot(withCard));
       }

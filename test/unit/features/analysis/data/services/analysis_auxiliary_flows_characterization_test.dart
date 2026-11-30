@@ -109,9 +109,11 @@ void main() {
       task: 'tension',
       voice: 'his',
       method: 'invented',
+      questionBudget: 0,
+      questionCount: 0,
     );
 
-    test('跟指令一起送：三個代碼原樣上 wire', () async {
+    test('跟指令一起送：卡片規格包成 version 2 上 wire', () async {
       final bodies = <Map<String, dynamic>>[];
       await _service(bodies).refineReply(
         messages: [_msg('最近有空嗎？')],
@@ -121,9 +123,15 @@ void main() {
         requestId: requestId,
       );
       expect(bodies.single['guideV3Card'], {
-        'task': 'tension',
-        'voice': 'his',
-        'method': 'invented',
+        'version': 2,
+        'spec': {
+          'task': 'tension',
+          'effectiveTask': 'tension',
+          'voice': 'his',
+          'method': 'invented',
+          'questionBudget': 0,
+          'questionCount': 0,
+        },
       });
       expect(bodies.single['userDraft'], '妳這樣說我會當真喔\n週末見');
     });

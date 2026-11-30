@@ -1,6 +1,7 @@
 // 結果頁 v3 任務卡的版本：自己改的、再調選定的、伺服器原樣，三者的先後與複製紀錄的
 // 來源（Eric 2026-10-18：再調的版本不放進自己改的那一份）。
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine.dart';
 import 'package:vibesync/features/analysis/application/reply_iteration_coordinator.dart';
 import 'package:vibesync/features/analysis/presentation/helpers/guide_v3_card_versions.dart';
 
@@ -15,6 +16,19 @@ void main() {
     );
     expect(version.messages, ['我做＿＿的', '你呢？']);
     expect(version.requestId, 'req-1');
+  });
+
+  test('採用跟伺服器定稿同一套拆則：字面 \\n、CRLF、空行拆出來的則數與字都一樣（#128 規格 2.9）', () {
+    for (final text in [
+      '我做＿＿的\n你呢？',
+      r'我做＿＿的\n你呢？',
+      '我做＿＿的\r\n\r\n你呢？',
+      ' 我做＿＿的 \n 你呢？ ',
+    ]) {
+      final version = GuideV3RefinedVersion.fromAdoptedText(text);
+      expect(version.messages, guideV3SplitCardMessages(text), reason: text);
+      expect(version.messages, ['我做＿＿的', '你呢？'], reason: text);
+    }
   });
 
   test('顯示：自己改的 > 再調的 > 伺服器原樣', () {

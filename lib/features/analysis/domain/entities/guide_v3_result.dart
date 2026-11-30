@@ -410,34 +410,138 @@ class GuideV3Read {
 const _guideV3VoiceWires = {'his', 'default'};
 const _guideV3MethodWires = {'reaction', 'his_facts', 'blank', 'invented'};
 
-/// 「再調一下」帶給伺服器的卡片規格：任務、口吻、「有他」做法（伺服器
-/// `guide_v3/refine_card.ts` 只收出卡用的代碼，用來保住這張卡的任務與口吻）。
+/// 伺服器 `TASK_CODE`。
+const _guideV3TaskWires = {'accept', 'resonate', 'tension', 'push', 'close'};
+
+/// 伺服器 `DIRECTION_CODE`（回覆卡的走向；App 不顯示，只照原樣帶回去）。
+const guideV3DirectionWires = {
+  'share_his',
+  'ask_more',
+  'other_line',
+  'together',
+  'stop_here',
+  'her_side',
+  'let_her_talk',
+  'stay_with_her',
+};
+
+/// JSON 讀回來的整數：int，或剛好是整數的 num（數字 0 也是有值）。
+int? _jsonInt(Object? value) {
+  if (value is int) return value;
+  if (value is num && value.isFinite && value == value.roundToDouble()) {
+    return value.round();
+  }
+  return null;
+}
+
+/// 「再調一下」帶給伺服器的卡片規格（#128 規格 2.1 的 guideV3Card.spec）：出卡的任務（認卡片身分與計數，不會變）、
+/// 這次有效的任務（降級過的卡是接住）、口吻、「有他」做法、走向（有排才有）、問句額度與出卡那一版的問句數。
 class GuideV3RefineSpec {
   const GuideV3RefineSpec({
     required this.task,
+    String? effectiveTask,
     required this.voice,
     required this.method,
-  });
+    this.direction,
+    required this.questionBudget,
+    required this.questionCount,
+  }) : effectiveTask = effectiveTask ?? task;
 
   final String task;
+  final String effectiveTask;
   final String voice;
   final String method;
+  final String? direction;
+  final int questionBudget;
+  final int questionCount;
 
-  Map<String, String> toJson() => {
+  GuideV3RefineSpec withEffectiveTask(String value) => GuideV3RefineSpec(
+        task: task,
+        effectiveTask: value,
+        voice: voice,
+        method: method,
+        direction: direction,
+        questionBudget: questionBudget,
+        questionCount: questionCount,
+      );
+
+  /// guideV3Card.spec：沒有走向就不放 direction 這個鍵。
+  Map<String, Object> toJson() => {
         'task': task,
+        'effectiveTask': effectiveTask,
         'voice': voice,
         'method': method,
+        if (direction != null) 'direction': direction!,
+        'questionBudget': questionBudget,
+        'questionCount': questionCount,
       };
+
+  /// 請求裡的 guideV3Card（version 2）；按快捷指令時帶那一顆的代碼，自己打字不帶。
+  Map<String, Object> toRequestJson({String? quick}) => {
+        'version': 2,
+        'spec': toJson(),
+        if (quick != null) 'quick': quick,
+      };
+
+  /// 讀回 [toJson] 存的那一份（每一版記下的完整操作）；不合法回 null。
+  static GuideV3RefineSpec? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final task = json['task'];
+    final effectiveTask = json['effectiveTask'];
+    final voice = json['voice'];
+    final method = json['method'];
+    final direction = json['direction'];
+    final questionBudget = _jsonInt(json['questionBudget']);
+    final questionCount = _jsonInt(json['questionCount']);
+    if (task is! String ||
+        !_guideV3TaskWires.contains(task) ||
+        effectiveTask is! String ||
+        !_guideV3TaskWires.contains(effectiveTask) ||
+        voice is! String ||
+        !_guideV3VoiceWires.contains(voice) ||
+        method is! String ||
+        !_guideV3MethodWires.contains(method) ||
+        (direction != null &&
+            (direction is! String ||
+                !guideV3DirectionWires.contains(direction))) ||
+        (questionBudget != 0 && questionBudget != 1) ||
+        questionCount == null ||
+        questionCount < 0 ||
+        questionCount > 3) {
+      return null;
+    }
+    return GuideV3RefineSpec(
+      task: task,
+      effectiveTask: effectiveTask,
+      voice: voice,
+      method: method,
+      direction: direction as String?,
+      questionBudget: questionBudget!,
+      questionCount: questionCount,
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
       other is GuideV3RefineSpec &&
       other.task == task &&
+      other.effectiveTask == effectiveTask &&
       other.voice == voice &&
-      other.method == method;
+      other.method == method &&
+      other.direction == direction &&
+      other.questionBudget == questionBudget &&
+      other.questionCount == questionCount;
 
   @override
-  int get hashCode => Object.hash(task, voice, method);
+  int get hashCode => Object.hash(
+        task,
+        effectiveTask,
+        voice,
+        method,
+        direction,
+        questionBudget,
+        questionCount,
+      );
 }
 
 /// 一張任務卡（`analysis.card` 事件，也在最終結果的 `cards`）。
@@ -469,17 +573,35 @@ class GuideV3Card {
   /// 整張複製：跟 v2 回覆卡同樣用換行接起來。
   String get copyText => messages.join('\n');
 
-  /// 「再調一下」要帶的規格；舊快照缺口吻或做法、或代碼不認得就回 null（不給再調）。
+  /// 「再調一下」要帶的規格（出卡時伺服器放進卡片，App 照原樣帶回去，#128 規格 2.4）。數字 `0` 是有值；舊快照缺
+  /// 口吻、做法、問句額度或出卡那一版的問句數，型別不對、問句數超過 3、或代碼不認得就回 null（不給再調）。
   GuideV3RefineSpec? get refineSpec {
     final voice = raw['voice'];
     final method = raw['method'];
+    final direction = raw['direction'];
+    final questionBudget = _jsonInt(raw['questionBudget']);
+    final questionCount = _jsonInt(raw['questionCount']);
     if (voice is! String ||
         method is! String ||
         !_guideV3VoiceWires.contains(voice) ||
-        !_guideV3MethodWires.contains(method)) {
+        !_guideV3MethodWires.contains(method) ||
+        (questionBudget != 0 && questionBudget != 1) ||
+        questionCount == null ||
+        questionCount < 0 ||
+        questionCount > 3 ||
+        (direction != null &&
+            (direction is! String ||
+                !guideV3DirectionWires.contains(direction)))) {
       return null;
     }
-    return GuideV3RefineSpec(task: task.wire, voice: voice, method: method);
+    return GuideV3RefineSpec(
+      task: task.wire,
+      voice: voice,
+      method: method,
+      direction: direction as String?,
+      questionBudget: questionBudget!,
+      questionCount: questionCount,
+    );
   }
 
   static GuideV3Card? fromJson(Object? json) {

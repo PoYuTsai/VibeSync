@@ -12,6 +12,7 @@ library;
 import '../../conversation/domain/entities/session_context.dart';
 import '../domain/entities/analysis_models.dart';
 import '../domain/entities/analysis_telemetry.dart';
+import '../domain/entities/guide_v3_refine.dart';
 import '../domain/entities/guide_v3_result.dart';
 import '../domain/entities/optimize_message_pending_request.dart';
 import '../domain/errors/analysis_exceptions.dart';
@@ -298,12 +299,8 @@ class ReplyIterationCoordinator {
     );
   }
 
-  /// 任務卡的幾則用換行接成一段送（伺服器回來也是一則一行）。
-  static List<String> _cardLines(String text) => text
-      .split('\n')
-      .map((line) => line.trim())
-      .where((line) => line.isNotEmpty)
-      .toList();
+  /// 任務卡的幾則用換行接成一段送（伺服器回來也是一則一行）；拆則跟伺服器同一套（#128 規格 2.9）。
+  static List<String> _cardLines(String text) => guideV3SplitCardMessages(text);
 
   /// 微調後複製的獨立事件 key。原卡的 adviceId 是決定論的，覆寫它污染的
   /// 不只是統計：outcome digest 會回注 coach prompt，教練會以為你送出的是

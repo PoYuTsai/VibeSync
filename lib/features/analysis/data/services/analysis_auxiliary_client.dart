@@ -410,7 +410,7 @@ class AnalysisAuxiliaryClient {
         if (hasRefineAnchor) 'refineAnchorText': trimmedRefineAnchor,
         // 任務卡的再調：只跟指令一起送（舊 Edge 不認得會忽略，退回一般微調）。
         if (hasRefineInstruction && guideV3Card != null)
-          'guideV3Card': guideV3Card.toJson(),
+          'guideV3Card': guideV3Card.toRequestJson(),
         if (requestId != null) 'requestId': requestId,
         if (recognizeOnly) 'recognizeOnly': true,
         // ADR #19 定案 #6 capability contract：所有 analyze 請求必送。

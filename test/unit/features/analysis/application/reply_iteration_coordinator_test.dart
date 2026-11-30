@@ -312,6 +312,8 @@ void main() {
         task: 'push',
         voice: 'default',
         method: 'reaction',
+        questionBudget: 0,
+        questionCount: 0,
       );
       Future<RefineRoundResult?> round({GuideV3RefineSpec? card}) =>
           h.coordinator.runRefineRound(
@@ -330,9 +332,15 @@ void main() {
       final plain = await round();
 
       expect(h.bodies[0]['guideV3Card'], {
-        'task': 'push',
-        'voice': 'default',
-        'method': 'reaction',
+        'version': 2,
+        'spec': {
+          'task': 'push',
+          'effectiveTask': 'push',
+          'voice': 'default',
+          'method': 'reaction',
+          'questionBudget': 0,
+          'questionCount': 0,
+        },
       });
       expect(h.bodies[0]['userDraft'], '好啊\n那就週六');
       expect(h.bodies[0]['refineInstruction'], '更直接');
@@ -356,6 +364,8 @@ void main() {
         task: 'accept',
         voice: 'default',
         method: 'blank',
+        questionBudget: 0,
+        questionCount: 0,
       );
       final messages = [_msg('你是做什麼的？')];
 
@@ -416,11 +426,15 @@ void main() {
         task: 'push',
         voice: 'default',
         method: 'reaction',
+        questionBudget: 0,
+        questionCount: 0,
       );
       const tension = GuideV3RefineSpec(
         task: 'tension',
         voice: 'default',
         method: 'reaction',
+        questionBudget: 0,
+        questionCount: 0,
       );
       const origin = '星期六去喝咖啡';
       Future<void> round({
@@ -513,6 +527,8 @@ void main() {
         task: 'push',
         voice: 'default',
         method: 'reaction',
+        questionBudget: 0,
+        questionCount: 0,
       );
       Future<RefineRoundResult?> round({GuideV3RefineSpec? card}) =>
           h.coordinator.runRefineRound(
