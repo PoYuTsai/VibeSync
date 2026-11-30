@@ -131,6 +131,32 @@ void main() {
     expect(record.successCount, 1);
   });
 
+  test('結果還沒存下來：計數和待確認在同一次寫入裡一起寫進去（不先清再補），之後讀回兩個都在（程式主審第 2 輪 P2-1）', () async {
+    final id = _identity();
+    await store().savePending(id, _pending('req-1', now));
+    var puts = 0;
+    final subscription = box.watch().listen((_) => puts++);
+    addTearDown(subscription.cancel);
+
+    await store().recordSuccess(
+      id,
+      'req-1',
+      keepPending: _pending('req-1', now),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(puts, 1);
+    var record = (await store().load(id))!;
+    expect(record.succeeded, ['req-1']);
+    expect(record.pending?.requestId, 'req-1');
+    expect(record.pending?.context.toJson(), _context.toJson());
+
+    // 之後結果存下來了：一般的記成功（同一個 requestId 不重複算）才清掉待確認。
+    await store().recordSuccess(id, 'req-1');
+    record = (await store().load(id))!;
+    expect(record.succeeded, ['req-1']);
+    expect(record.pending, isNull);
+  });
+
   test('第一筆起 24 小時清掉（計數、有效任務、待確認一起）；之後同一張卡可以再調', () async {
     final id = _identity();
     await store().recordSuccess(id, 'req-1');

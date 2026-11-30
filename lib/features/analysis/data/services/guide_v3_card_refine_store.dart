@@ -36,8 +36,15 @@ class HiveGuideV3CardRefineStore implements GuideV3CardRefinePort {
   }
 
   @override
-  Future<void> recordSuccess(GuideV3CardIdentity identity, String requestId) =>
-      _update(identity, (record) => record.withSuccess(requestId));
+  Future<void> recordSuccess(
+    GuideV3CardIdentity identity,
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  }) =>
+      _update(
+        identity,
+        (record) => record.withSuccess(requestId, keepPending: keepPending),
+      );
 
   @override
   Future<void> setEffectiveTask(
@@ -144,8 +151,15 @@ class InMemoryGuideV3CardRefineStore implements GuideV3CardRefinePort {
   }
 
   @override
-  Future<void> recordSuccess(GuideV3CardIdentity identity, String requestId) =>
-      _update(identity, (record) => record.withSuccess(requestId));
+  Future<void> recordSuccess(
+    GuideV3CardIdentity identity,
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  }) =>
+      _update(
+        identity,
+        (record) => record.withSuccess(requestId, keepPending: keepPending),
+      );
 
   @override
   Future<void> setEffectiveTask(

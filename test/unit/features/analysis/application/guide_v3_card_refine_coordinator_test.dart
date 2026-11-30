@@ -124,6 +124,14 @@ class _Records implements GuideV3CardRefinePort {
   bool failSavePending = false;
   bool failLoad = false;
 
+  /// 計數寫進去之後 App 馬上被關掉：之後的寫入都不會落地。
+  bool dieAfterRecord = false;
+  bool _dead = false;
+
+  void _checkAlive(String step) {
+    if (_dead) throw StateError('app killed before $step');
+  }
+
   @override
   Future<GuideV3CardRefineRecord?> load(GuideV3CardIdentity identity) {
     calls.add('load');
@@ -134,20 +142,28 @@ class _Records implements GuideV3CardRefinePort {
   @override
   Future<void> recordSuccess(
     GuideV3CardIdentity identity,
-    String requestId,
-  ) async {
-    calls.add('record:$requestId');
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  }) async {
+    calls.add(
+      keepPending == null
+          ? 'record:$requestId'
+          : 'record+pending:$requestId/${keepPending.requestId}',
+    );
+    _checkAlive('record');
     if (failRecord) throw StateError('record');
-    await inner.recordSuccess(identity, requestId);
+    await inner.recordSuccess(identity, requestId, keepPending: keepPending);
+    if (dieAfterRecord) _dead = true;
   }
 
   @override
   Future<void> setEffectiveTask(
     GuideV3CardIdentity identity,
     String effectiveTask,
-  ) {
+  ) async {
     calls.add('effective:$effectiveTask');
-    return inner.setEffectiveTask(identity, effectiveTask);
+    _checkAlive('effective');
+    await inner.setEffectiveTask(identity, effectiveTask);
   }
 
   @override
@@ -156,14 +172,19 @@ class _Records implements GuideV3CardRefinePort {
     GuideV3RefinePending pending,
   ) async {
     calls.add('savePending:${pending.requestId}');
+    _checkAlive('savePending');
     if (failSavePending) throw StateError('savePending');
     await inner.savePending(identity, pending);
   }
 
   @override
-  Future<void> clearPending(GuideV3CardIdentity identity, String requestId) {
+  Future<void> clearPending(
+    GuideV3CardIdentity identity,
+    String requestId,
+  ) async {
     calls.add('clearPending:$requestId');
-    return inner.clearPending(identity, requestId);
+    _checkAlive('clearPending');
+    await inner.clearPending(identity, requestId);
   }
 }
 
@@ -1051,6 +1072,44 @@ void main() {
     final record = await restarted.records.inner.load(_identity);
     expect(record!.succeeded, ['req-1']);
     expect(record.pending, isNull);
+  });
+
+  test('草稿寫不進去、計數一寫進去 App 就被關掉：計數和待確認是同一次寫入，重開之後照樣查回同一版、只算一次（程式主審第 2 輪 P2-1）',
+      () async {
+    final first = _Harness([() => _success('那家我也一直想吃')]);
+    first.drafts.failSave = true;
+    first.records.dieAfterRecord = true;
+    final delivered = await first.refine() as GuideV3CardRefineDelivered;
+    expect(delivered.counted, isTrue);
+    // 不先清再補：計數那一次寫入就帶著待確認，之後沒有再寫待確認。
+    expect(first.records.calls, [
+      'load',
+      'savePending:req-1',
+      'record+pending:req-1/req-1',
+    ]);
+    var record = await first.records.inner.load(_identity);
+    expect(record!.succeeded, ['req-1']);
+    expect(record.pending?.requestId, 'req-1');
+    expect(record.pending?.context.toJson(),
+        GuideV3CardRefineCoordinator.contextSnapshot(_context, null).toJson());
+
+    // App 重開：新的協調器（記憶體是空的），Hive 照舊。
+    first.drafts.failSave = false;
+    final restarted = _Harness(
+      [() => _success('那家我也一直想吃', replay: true)],
+      records: _Records()..inner.records.addAll(first.records.inner.records),
+      drafts: first.drafts,
+    );
+    final state = await restarted.coordinator.loadCard(_identity);
+    expect(state.pending?.requestId, 'req-1');
+    expect(state.used, 1);
+    final resumed = await restarted.resume() as GuideV3CardRefineDelivered;
+    expect(resumed.requestId, 'req-1');
+    expect(restarted.requests.single.requestId, 'req-1');
+    record = await restarted.records.inner.load(_identity);
+    expect(record!.succeeded, ['req-1']);
+    expect(record.pending, isNull);
+    expect(restarted.drafts.saves.single['requestId'], 'req-1');
   });
 
   test('記憶體裡的待確認：只有 Hive 寫不進去時才用，一天後不算（協調器不重建也一樣）（P2-2）', () async {

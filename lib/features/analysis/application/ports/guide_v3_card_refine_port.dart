@@ -8,7 +8,14 @@ abstract class GuideV3CardRefinePort {
   Future<GuideV3CardRefineRecord?> load(GuideV3CardIdentity identity);
 
   /// 把成功的 requestId 記進這張卡（用 requestId 去重）；同一個 requestId 的待確認一併清掉。
-  Future<void> recordSuccess(GuideV3CardIdentity identity, String requestId);
+  ///
+  /// 結果還沒存下來時傳 [keepPending]：計數和這一筆待確認在同一次寫入裡一起寫進去，不先清再補（中間 App 被關掉，
+  /// 之後照樣查得回；程式主審第 2 輪 P2-1）。
+  Future<void> recordSuccess(
+    GuideV3CardIdentity identity,
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  });
 
   /// 按「用這一版」：寫入那一版的有效任務。
   Future<void> setEffectiveTask(

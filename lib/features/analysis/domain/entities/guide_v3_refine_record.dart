@@ -190,14 +190,20 @@ class GuideV3CardRefineRecord {
   bool expiredAt(DateTime now) =>
       now.toUtc().difference(createdAt) >= kGuideV3CardRefineRecordTtl;
 
-  GuideV3CardRefineRecord withSuccess(String requestId) =>
+  /// 記一次成功。[keepPending]：結果還沒存下來，待確認換成這一筆、跟計數一起留著（不先清再補）；沒給就清掉同一個
+  /// requestId 的待確認。
+  GuideV3CardRefineRecord withSuccess(
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  }) =>
       GuideV3CardRefineRecord(
         createdAt: createdAt,
         succeeded: succeeded.contains(requestId)
             ? succeeded
             : [...succeeded, requestId],
         effectiveTask: effectiveTask,
-        pending: pending?.requestId == requestId ? null : pending,
+        pending:
+            keepPending ?? (pending?.requestId == requestId ? null : pending),
       );
 
   GuideV3CardRefineRecord withEffectiveTask(String value) =>

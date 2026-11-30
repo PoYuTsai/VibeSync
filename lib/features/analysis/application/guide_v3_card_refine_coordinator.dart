@@ -435,9 +435,8 @@ class GuideV3CardRefineCoordinator {
       );
     }
 
-    // 先記再給：先存結果（草稿）→ 記計數並清待確認 → 再核對帳號 → 交給畫面，都在放開門之前。結果存下來之前待確認
-    // 一直留著：中間 App 被關掉或草稿寫不進去，之後還能用同一個 requestId 查回（伺服器重播、不再計次；
-    // 程式主審第 1 輪 P2-1）。
+    // 先記再給：先存結果（草稿）→ 記計數 → 再核對帳號 → 交給畫面，都在放開門之前。結果存下來之前待確認一直留著：
+    // 中間 App 被關掉或草稿寫不進去，之後還能用同一個 requestId 查回（伺服器重播、不再計次；程式主審第 1 輪 P2-1）。
     final text = lines.join('\n');
     var resultSaved = false;
     try {
@@ -453,19 +452,20 @@ class GuideV3CardRefineCoordinator {
     } catch (_) {}
     var counted = true;
     try {
-      // 同一個 requestId 的待確認一併清掉。
-      await _records.recordSuccess(identity, requestId);
+      // 結果存下來了才清掉同一個 requestId 的待確認；沒存下來，計數和這一筆待確認在同一次寫入裡一起寫進去，不先清
+      // 再補（程式主審第 2 輪 P2-1）。
+      await _records.recordSuccess(
+        identity,
+        requestId,
+        keepPending: resultSaved ? null : pending,
+      );
     } catch (_) {
       // 計數寫不進去：這張卡這次開 App 期間當成用完；待確認留在原處。
       counted = false;
       _session.markExhausted(identity.key);
     }
-    if (resultSaved) {
-      _forgetPending(identity, requestId);
-    } else if (counted) {
-      // 結果沒存下來：把待確認寫回去，之後還查得回這一版。
-      await _savePendingQuietly(identity, pending);
-    }
+    // 結果存下來了，或待確認已經跟計數一起寫進 Hive：記憶體那一份不用了。
+    if (resultSaved || counted) _forgetPending(identity, requestId);
 
     if (_currentUserId() != owner) {
       _session.endSend(owner);
