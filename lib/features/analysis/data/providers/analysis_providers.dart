@@ -471,13 +471,14 @@ final guideV3RefineCurrentUserIdProvider = Provider<String? Function()>(
   (ref) => () => SupabaseService.currentUser?.id,
 );
 
-/// 任務卡「再調一下」的協調器：每張卡的紀錄跟微調草稿都在加密的 settings box（登出、刪帳號時
-/// `StorageService.clearAll()` 一起清），傳輸每一次 HTTP 前才從同一份登入狀態取帳號和權杖。同一個帳號登入期間一份
+/// 任務卡「再調一下」的協調器：每張卡的紀錄跟微調草稿都在加密的 settings box（每張卡的紀錄登出時清掉，刪帳號時
+/// `StorageService.clearAll()` 整個清；草稿登出後留著，照帳號分開），傳輸每一次 HTTP 前才從同一份登入狀態取帳號和權杖。同一個帳號登入期間一份
 /// （Hive 寫不進去的待確認記在它的記憶體裡，這次開 App 期間照樣能查回）。
 final guideV3CardRefineCoordinatorProvider =
     Provider<GuideV3CardRefineCoordinator>((ref) {
   // 登入的帳號換了（含登出）就重建：記憶體裡的待確認跟著清掉，不會留到下一個帳號或同一個帳號重新登入之後
-  // （程式主審第 1 輪 P2-2）。Hive 那一份照舊由 `StorageService.clearAll()` 清。
+  // （程式主審第 1 輪 P2-2）。Hive 那一份登出時由 `GuideV3CardRefineSignOutCleanup` 清，刪帳號由
+  // `StorageService.clearAll()` 清。
   ref.watch(authConversationScopeProvider.select((auth) => auth.valueOrNull));
   return GuideV3CardRefineCoordinator(
     records: HiveGuideV3CardRefineStore(() => StorageService.settingsBox),
@@ -488,5 +489,7 @@ final guideV3CardRefineCoordinatorProvider =
     session: ref.watch(guideV3RefineSessionProvider),
     newRequestId: () => const Uuid().v4(),
     currentUserId: ref.watch(guideV3RefineCurrentUserIdProvider),
+    // 登出、刪帳號清掉本機資料時一開始就往前：還在跑的舊工作之後不再寫回去（程式主審第 2 輪 P2-3）。
+    localDataEpoch: () => StorageService.localDataEpoch,
   );
 });

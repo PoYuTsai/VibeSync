@@ -124,9 +124,21 @@ class _Records implements GuideV3CardRefinePort {
   bool failSavePending = false;
   bool failLoad = false;
 
+  /// 計數寫進去之後 App 馬上被關掉：之後的寫入都不會落地。
+  bool dieAfterRecord = false;
+  bool _dead = false;
+
+  void _checkAlive(String step) {
+    if (_dead) throw StateError('app killed before $step');
+  }
+
+  /// 讀紀錄的時候發生的事（例如登出清掉了本機資料）。
+  void Function()? onLoad;
+
   @override
   Future<GuideV3CardRefineRecord?> load(GuideV3CardIdentity identity) {
     calls.add('load');
+    onLoad?.call();
     if (failLoad) throw StateError('load');
     return inner.load(identity);
   }
@@ -134,20 +146,28 @@ class _Records implements GuideV3CardRefinePort {
   @override
   Future<void> recordSuccess(
     GuideV3CardIdentity identity,
-    String requestId,
-  ) async {
-    calls.add('record:$requestId');
+    String requestId, {
+    GuideV3RefinePending? keepPending,
+  }) async {
+    calls.add(
+      keepPending == null
+          ? 'record:$requestId'
+          : 'record+pending:$requestId/${keepPending.requestId}',
+    );
+    _checkAlive('record');
     if (failRecord) throw StateError('record');
-    await inner.recordSuccess(identity, requestId);
+    await inner.recordSuccess(identity, requestId, keepPending: keepPending);
+    if (dieAfterRecord) _dead = true;
   }
 
   @override
   Future<void> setEffectiveTask(
     GuideV3CardIdentity identity,
     String effectiveTask,
-  ) {
+  ) async {
     calls.add('effective:$effectiveTask');
-    return inner.setEffectiveTask(identity, effectiveTask);
+    _checkAlive('effective');
+    await inner.setEffectiveTask(identity, effectiveTask);
   }
 
   @override
@@ -156,20 +176,28 @@ class _Records implements GuideV3CardRefinePort {
     GuideV3RefinePending pending,
   ) async {
     calls.add('savePending:${pending.requestId}');
+    _checkAlive('savePending');
     if (failSavePending) throw StateError('savePending');
     await inner.savePending(identity, pending);
   }
 
   @override
-  Future<void> clearPending(GuideV3CardIdentity identity, String requestId) {
+  Future<void> clearPending(
+    GuideV3CardIdentity identity,
+    String requestId,
+  ) async {
     calls.add('clearPending:$requestId');
-    return inner.clearPending(identity, requestId);
+    _checkAlive('clearPending');
+    await inner.clearPending(identity, requestId);
   }
 }
 
 class _Drafts implements ReplyRefineDraftPort {
   final saves = <Map<String, Object?>>[];
   void Function()? onSave;
+
+  /// 存草稿的時候（寫進去或失敗之前）發生的事。
+  void Function()? whileSaving;
   bool failSave = false;
 
   @override
@@ -201,6 +229,7 @@ class _Drafts implements ReplyRefineDraftPort {
     String? scope,
     String? effectiveTask,
   }) async {
+    whileSaving?.call();
     if (failSave) throw StateError('draft save');
     saves.add({
       'owner': ownerUserId,
@@ -233,8 +262,18 @@ class _Harness {
   DateTime clock = _now;
   final requests = <GuideV3RefineRequest>[];
   final events = <String>[];
-  var currentUser = _owner;
+  String? currentUser = _owner;
   var nextId = 0;
+
+  /// 本機資料的世代（`StorageService.localDataEpoch`）。
+  var epoch = 0;
+
+  /// 登出（帳號變成沒有）或刪帳號（帳號還在、資料先清）：一開始就換世代，再清掉任務卡紀錄。
+  void clearLocalData({required bool signOut}) {
+    epoch++;
+    records.inner.records.clear();
+    if (signOut) currentUser = null;
+  }
 
   /// 每一筆送出前可以先等這個（測排隊）。
   Completer<void>? gate;
@@ -252,6 +291,7 @@ class _Harness {
     session: session,
     newRequestId: () => 'req-${++nextId}',
     currentUserId: () => currentUser,
+    localDataEpoch: () => epoch,
     now: () => clock,
   );
 
@@ -481,17 +521,144 @@ void main() {
     );
   });
 
-  test('存草稿時換帳號：計數記了、草稿存在原帳號名下，但不交給畫面、不更新次數', () async {
-    final h = _Harness([() => _success('那家我也一直想吃')]);
+  test(
+      '存草稿時換帳號：草稿存在原帳號名下，但不記計數、不交給畫面、不更新次數；待確認留著，原帳號回來還能查回（規格 3.4、程式主審第 2 輪 P2-3）',
+      () async {
+    final h = _Harness([
+      () => _success('那家我也一直想吃'),
+      () => _success('那家我也一直想吃', replay: true),
+    ]);
     h.drafts.onSave = () => h.currentUser = _other;
     final outcome = _stopped(await h.refine());
     expect(outcome.reason, GuideV3CardRefineStop.accountChanged);
-    expect((await h.records.inner.load(_identity))!.succeeded, ['req-1']);
+    var record = (await h.records.inner.load(_identity))!;
+    expect(record.succeeded, isEmpty);
+    expect(record.pending?.requestId, 'req-1');
+    expect(h.records.calls, ['load', 'savePending:req-1']);
     expect(h.drafts.saves.single['owner'], _owner);
     expect(
       h.session.allowanceFor(_owner).kind,
       GuideV3RefineAllowanceKind.pending,
     );
+
+    // 真的切回原帳號查回（#136 程式主審第 1 輪的殘餘風險）：同一個 requestId、伺服器重播，這張卡只算一次。
+    h.drafts.onSave = null;
+    h.currentUser = _owner;
+    final resumed = await h.resume() as GuideV3CardRefineDelivered;
+    expect(resumed.requestId, 'req-1');
+    expect(h.requests.map((request) => request.requestId), ['req-1', 'req-1']);
+    expect(resumed.card.used, 1);
+    record = (await h.records.inner.load(_identity))!;
+    expect(record.succeeded, ['req-1']);
+    expect(record.pending, isNull);
+  });
+
+  test(
+      '等草稿時登出或刪帳號清掉了本機資料、接著草稿寫不進去：不記計數、不把待確認和背景資料寫回去，記憶體也不留，不交給畫面（程式主審第 2 輪 P2-3）',
+      () async {
+    for (final signOut in [true, false]) {
+      final h = _Harness([() => _success('那家我也一直想吃')]);
+      h.drafts.whileSaving = () => h.clearLocalData(signOut: signOut);
+      h.drafts.failSave = true;
+      final outcome = _stopped(await h.refine());
+      expect(outcome.reason, GuideV3CardRefineStop.accountChanged,
+          reason: 'signOut=$signOut');
+      // 清掉之後沒有任何寫入：沒有計數、沒有待確認（背景資料）被寫回去。
+      expect(h.records.inner.records, isEmpty, reason: 'signOut=$signOut');
+      expect(h.records.calls, ['load', 'savePending:req-1'],
+          reason: 'signOut=$signOut');
+      expect(h.drafts.saves, isEmpty, reason: 'signOut=$signOut');
+      expect((await h.coordinator.loadCard(_identity)).pending, isNull,
+          reason: 'signOut=$signOut');
+      expect(
+        h.session.allowanceFor(_owner).kind,
+        GuideV3RefineAllowanceKind.pending,
+        reason: 'signOut=$signOut',
+      );
+    }
+  });
+
+  test('存草稿的時候刪帳號清掉了本機資料（草稿已經寫出去）：之後不記計數、不交給畫面（程式主審第 2 輪 P2-3）', () async {
+    final h = _Harness([() => _success('那家我也一直想吃')]);
+    h.drafts.whileSaving = () => h.clearLocalData(signOut: false);
+    final outcome = _stopped(await h.refine());
+    expect(outcome.reason, GuideV3CardRefineStop.accountChanged);
+    expect(h.records.inner.records, isEmpty);
+    expect(h.records.calls, ['load', 'savePending:req-1']);
+  });
+
+  test(
+      '同一張卡兩筆排隊，清理之後才放行第一筆（刪帳號：帳號還在）：第一筆回來被擋，第二筆進門就停，沒有送出、沒有存待確認（#136 程式主審第 1 輪 P2-1）',
+      () async {
+    final h = _Harness([
+      () => _success('第一筆'),
+      () => _success('第二筆'),
+    ]);
+    h.gate = Completer<void>();
+    final first = h.refine();
+    await Future<void>.delayed(Duration.zero);
+    expect(h.requests, hasLength(1));
+    // 第二筆帶著清理前的背景資料排隊。
+    final second = h.refine();
+    await Future<void>.delayed(Duration.zero);
+    expect(h.session.isBusy(_identity.key), isTrue);
+
+    h.clearLocalData(signOut: false);
+    h.gate!.complete();
+
+    expect(_stopped(await first).reason, GuideV3CardRefineStop.accountChanged);
+    final queued = _stopped(await second);
+    expect(queued.reason, GuideV3CardRefineStop.accountChanged);
+    expect(queued.message, '帳號已切換，這次沒有送出，不會用掉免費次數。');
+    expect(h.requests, hasLength(1));
+    expect(h.records.calls, ['load', 'savePending:req-1']);
+    expect(h.records.inner.records, isEmpty);
+    expect((await h.coordinator.loadCard(_identity)).pending, isNull);
+  });
+
+  test('讀紀錄的時候本機資料被清掉了：不送、不存待確認（程式主審第 2 輪 P2-3）', () async {
+    for (final signOut in [true, false]) {
+      final h = _Harness([() => _success('x')]);
+      var cleared = false;
+      h.records.onLoad = () {
+        if (cleared) return;
+        cleared = true;
+        h.clearLocalData(signOut: signOut);
+      };
+      final outcome = _stopped(await h.refine());
+      expect(outcome.reason, GuideV3CardRefineStop.accountChanged,
+          reason: 'signOut=$signOut');
+      expect(outcome.message, '帳號已切換，這次沒有送出，不會用掉免費次數。',
+          reason: 'signOut=$signOut');
+      expect(h.requests, isEmpty, reason: 'signOut=$signOut');
+      expect(h.records.calls, ['load'], reason: 'signOut=$signOut');
+      expect(h.records.inner.records, isEmpty, reason: 'signOut=$signOut');
+    }
+  });
+
+  test('送出後、回應前本機資料被清掉了：被擋也不清待確認（清也是寫入，會把紀錄寫回去）（程式主審第 2 輪 P2-3）', () async {
+    final h = _Harness([() => _rejected(400, 'INVALID_GUIDE_V3_CARD')]);
+    h.gate = Completer<void>();
+    final running = h.refine();
+    await Future<void>.delayed(Duration.zero);
+    expect(h.requests, hasLength(1));
+    h.clearLocalData(signOut: false);
+    h.gate!.complete();
+    await running;
+    expect(h.records.calls, ['load', 'savePending:req-1']);
+    expect(h.records.inner.records, isEmpty);
+  });
+
+  test('Hive 寫不進去、記在記憶體的待確認：本機資料被清掉之後（世代變了）就不算（程式主審第 2 輪 P2-3）', () async {
+    final h = _Harness([
+      () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+    ]);
+    h.records.failSavePending = true;
+    await h.refine();
+    expect(
+        (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1');
+    h.clearLocalData(signOut: false);
+    expect((await h.coordinator.loadCard(_identity)).pending, isNull);
   });
 
   test('一開始就不是原帳號：不送（一次都沒送出）', () async {
@@ -780,7 +947,8 @@ void main() {
       (
         _rejected(401, 'UNAUTHORIZED', sentBefore: true),
         GuideV3CardRefineStop.relogin,
-        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+        // 之前那一次可能已經算過：不說「不會用掉」（程式主審第 2 輪 P2-2）。
+        '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。',
       ),
       (
         _rejected(409, 'ACCOUNT_MISMATCH', sentBefore: true),
@@ -790,7 +958,7 @@ void main() {
       (
         _rejected(400, 'INVALID_EXPECTED_USER_ID', sentBefore: true),
         GuideV3CardRefineStop.relogin,
-        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+        '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。',
       ),
       (
         _rejected(429, 'RATE_LIMITED', sentBefore: true),
@@ -878,6 +1046,68 @@ void main() {
           (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1',
           reason: rejected.code);
     }
+  });
+
+  test('查回中遇到登入問題或帳號切換：提示說上一次可能已經算過，不說「不會用掉免費次數」；待確認留著（程式主審第 2 輪 P2-2）',
+      () async {
+    const relogin = '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。';
+    const switched = '帳號已切換，這次沒有送出。上一次可能已經算過 1 次免費。';
+    final cases = <(GuideV3RefineHttpOutcome, GuideV3CardRefineStop, String)>[
+      (
+        _rejected(401, 'UNAUTHORIZED'),
+        GuideV3CardRefineStop.relogin,
+        relogin,
+      ),
+      (
+        _rejected(400, 'INVALID_EXPECTED_USER_ID'),
+        GuideV3CardRefineStop.relogin,
+        relogin,
+      ),
+      // 查回時一次都沒送出就發現登入失效、帳號切換。
+      (
+        const GuideV3RefineHttpNotSent(code: 'UNAUTHORIZED'),
+        GuideV3CardRefineStop.relogin,
+        relogin,
+      ),
+      (
+        const GuideV3RefineHttpNotSent(code: 'ACCOUNT_CHANGED'),
+        GuideV3CardRefineStop.accountChanged,
+        switched,
+      ),
+    ];
+    for (final (outcome, reason, message) in cases) {
+      final h = _Harness([
+        () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+        () => outcome,
+      ]);
+      await h.refine();
+      final out = _stopped(await h.resume());
+      expect(out.reason, reason, reason: '$outcome');
+      expect(out.message, message, reason: '$outcome');
+      expect(
+          (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1',
+          reason: '$outcome');
+    }
+
+    // 查回前就發現不是原帳號（一次都沒送出）。
+    final h = _Harness([
+      () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+    ]);
+    await h.refine();
+    h.currentUser = _other;
+    final out = _stopped(await h.resume());
+    expect(out.reason, GuideV3CardRefineStop.accountChanged);
+    expect(out.message, switched);
+    expect(h.requests, hasLength(1));
+
+    // 新的一次、一次都沒送出：這一次一定沒算，照舊說不會用掉。
+    final fresh = _Harness([
+      () => const GuideV3RefineHttpNotSent(code: 'UNAUTHORIZED'),
+      () => const GuideV3RefineHttpNotSent(code: 'ACCOUNT_CHANGED'),
+    ]);
+    expect(
+        _stopped(await fresh.refine()).message, '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。');
+    expect(_stopped(await fresh.refine()).message, '帳號已切換，這次沒有送出，不會用掉免費次數。');
   });
 
   test('伺服器沒標「已過任務卡定稿」、原稿的空格不見：不交出、不記計數，次數照回應那一組', () async {
@@ -1051,6 +1281,44 @@ void main() {
     final record = await restarted.records.inner.load(_identity);
     expect(record!.succeeded, ['req-1']);
     expect(record.pending, isNull);
+  });
+
+  test('草稿寫不進去、計數一寫進去 App 就被關掉：計數和待確認是同一次寫入，重開之後照樣查回同一版、只算一次（程式主審第 2 輪 P2-1）',
+      () async {
+    final first = _Harness([() => _success('那家我也一直想吃')]);
+    first.drafts.failSave = true;
+    first.records.dieAfterRecord = true;
+    final delivered = await first.refine() as GuideV3CardRefineDelivered;
+    expect(delivered.counted, isTrue);
+    // 不先清再補：計數那一次寫入就帶著待確認，之後沒有再寫待確認。
+    expect(first.records.calls, [
+      'load',
+      'savePending:req-1',
+      'record+pending:req-1/req-1',
+    ]);
+    var record = await first.records.inner.load(_identity);
+    expect(record!.succeeded, ['req-1']);
+    expect(record.pending?.requestId, 'req-1');
+    expect(record.pending?.context.toJson(),
+        GuideV3CardRefineCoordinator.contextSnapshot(_context, null).toJson());
+
+    // App 重開：新的協調器（記憶體是空的），Hive 照舊。
+    first.drafts.failSave = false;
+    final restarted = _Harness(
+      [() => _success('那家我也一直想吃', replay: true)],
+      records: _Records()..inner.records.addAll(first.records.inner.records),
+      drafts: first.drafts,
+    );
+    final state = await restarted.coordinator.loadCard(_identity);
+    expect(state.pending?.requestId, 'req-1');
+    expect(state.used, 1);
+    final resumed = await restarted.resume() as GuideV3CardRefineDelivered;
+    expect(resumed.requestId, 'req-1');
+    expect(restarted.requests.single.requestId, 'req-1');
+    record = await restarted.records.inner.load(_identity);
+    expect(record!.succeeded, ['req-1']);
+    expect(record.pending, isNull);
+    expect(restarted.drafts.saves.single['requestId'], 'req-1');
   });
 
   test('記憶體裡的待確認：只有 Hive 寫不進去時才用，一天後不算（協調器不重建也一樣）（P2-2）', () async {
