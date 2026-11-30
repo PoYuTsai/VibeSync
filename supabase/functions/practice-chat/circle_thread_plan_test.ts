@@ -108,7 +108,7 @@ Deno.test("熱度：爆文固定 3；感謝文、求推薦、開箱不會吵起�
   assert(counts.fightHot / counts.fight > 0.3, JSON.stringify(counts));
 });
 
-Deno.test("每波則數照規格：第一波依熱度、第二波依熱度、第三波只給爆文", () => {
+Deno.test("每波則數照規格：第一波依熱度（她的貼文至少 2 則）、第二波依熱度、第三波只給爆文", () => {
   const ranges: Record<number, [number, number]> = {
     0: [0, 4],
     1: [2, 6],
@@ -126,7 +126,15 @@ Deno.test("每波則數照規格：第一波依熱度、第二波依熱度、第
         assert(third >= 2 && third <= 5);
         continue;
       }
-      assert(first >= ranges[heat][0] && first <= ranges[heat][1]);
+      if (post.kind === "her") {
+        // 她的串熱度只有 0–1；第一波至少 2 則，她才回得到別人。
+        const her = ({ 0: [2, 4], 1: [2, 6] } as Record<number, number[]>)[
+          heat
+        ];
+        if (her) assert(first >= her[0] && first <= her[1], post.postKey);
+      } else {
+        assert(first >= ranges[heat][0] && first <= ranges[heat][1]);
+      }
       if (heat === 0) assertEquals(second, 0);
       if (heat === 1) assert(second >= 0 && second <= 2);
       if (heat >= 2) assert(second >= 2 && second <= 5);
@@ -240,8 +248,10 @@ Deno.test("骨架：編號跨波接續、回覆對象存在、層數不超過上
   assert(checked > 3_000, `只檢查了 ${checked} 則`);
 });
 
-Deno.test("熱度 0 的串全部直接留在貼文底下；作者在熱度 1 以上才會出來回", () => {
-  for (const post of SAMPLE.filter((p) => p.kind !== "viral")) {
+Deno.test("熱度 0 的串全部直接留在貼文底下；作者在熱度 1 以上才會出來回（她的貼文例外，見下）", () => {
+  for (
+    const post of SAMPLE.filter((p) => p.kind !== "viral" && p.kind !== "her")
+  ) {
     const cast = circleThreadCast(post, 0);
     const skeleton = circleThreadSkeleton({
       post,
@@ -290,9 +300,10 @@ Deno.test("串會有人回覆別人，爆文的第一波一定有作者本人出
   assert(authorReplies > SAMPLE.length / 2, `作者回覆太少：${authorReplies}`);
 });
 
-Deno.test("她的貼文串：熱度 0–1、最多兩波、留言者都友善；她本人回 1–2 則，只出現在她自己的串", () => {
-  let herReplies = 0;
-  for (const post of SAMPLE.filter((p) => p.kind === "her")) {
+Deno.test("她的貼文串：熱度 0–1、最多兩波、留言者都友善；每一串她本人都回 1–2 則（第一波就回），只回別人的頂層留言", () => {
+  const herPosts = SAMPLE.filter((p) => p.kind === "her");
+  assert(herPosts.length >= 300);
+  for (const post of herPosts) {
     const heat = circleThreadHeat(post);
     assert(heat <= 1, post.postKey);
     assertEquals(circleThreadMaxWave(post), 1);
@@ -301,21 +312,48 @@ Deno.test("她的貼文串：熱度 0–1、最多兩波、留言者都友善；
       cast.every((a) => ["fan", "asker", "sharer"].includes(a.role)),
       post.postKey,
     );
-    const skeleton = circleThreadSkeleton({
+    const first = circleThreadSkeleton({
       post,
       heat,
       wave: 0,
       cast,
       existing: [],
     });
-    const own = skeleton.filter((c) => c.authorKind === "her");
+    assert(first.length >= 2, `${post.postKey} 第一波只有 ${first.length} 則`);
+    const stored: CircleStoredComment[] = first.map((c) => ({
+      n: c.n,
+      parent_n: c.parentN,
+      author_kind: c.authorKind,
+      author_id: c.authorId,
+      body: "這個我懂",
+      offset_min: c.offsetMin,
+    }));
+    const second = circleThreadSkeleton({
+      post,
+      heat,
+      wave: 1,
+      cast,
+      existing: stored,
+    });
+    if (heat === 0) assertEquals(second.length, 0, "熱度 0 只有一波");
+    const all = [...first, ...second];
+    const own = all.filter((c) => c.authorKind === "her");
     assert(
-      own.every((c) => c.authorId === post.authorId && c.parentN !== null),
+      own.length >= 1 && own.length <= 2,
+      `${post.postKey} 她回了 ${own.length} 則`,
     );
-    if (heat === 1) assert(own.length <= 2);
-    herReplies += own.length;
+    assert(first.some((c) => c.authorKind === "her"), "第一波就要回");
+    const byN = new Map(all.map((c) => [c.n, c]));
+    for (const c of own) {
+      assertEquals(c.authorId, post.authorId);
+      const parent = c.parentN === null ? undefined : byN.get(c.parentN);
+      assert(
+        parent !== undefined && parent.authorKind !== "her" &&
+          parent.parentN === null,
+        `${post.postKey} 她只回別人的頂層留言`,
+      );
+    }
   }
-  assert(herReplies > 0, "她都沒出來回");
   for (const post of SAMPLE.filter((p) => p.kind !== "her")) {
     const heat = circleThreadHeat(post);
     const skeleton = circleThreadSkeleton({

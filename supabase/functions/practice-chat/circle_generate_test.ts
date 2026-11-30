@@ -1545,6 +1545,42 @@ Deno.test("她的貼文串：她本人的留言是 her、只回別人；熱度 0
   assert(own > 0, "她都沒出來回");
 });
 
+Deno.test("她的回覆另外過她的公開回覆詞表：親密稱呼的那幾則丟掉，路人的照收", async () => {
+  const girl = GIRL_PROFILES[0];
+  const { db, deps } = setup({
+    deepseek: { commentText: () => "謝謝寶貝，今天也辛苦了" },
+  });
+  const targets: CircleThreadTarget[] = [0, 1, 2, 3, 4, 5].map((slot) => ({
+    postKey: `g:${girl.profileId}:2026-12-${
+      String(4 + slot).padStart(2, "0")
+    }:0`,
+    kind: "her",
+    authorId: girl.profileId,
+    topicTag: "D23",
+    format: "her",
+    threadRules: [],
+    postedAt: new Date("2026-12-10T01:00:00Z"),
+    body: "今天下班看到很美的晚霞",
+  }));
+  await fillCircleThreads({
+    deps,
+    targets,
+    now: NOW,
+    deadlineAt: FAR(),
+    maxThreads: 6,
+  });
+  const commits = db.calls("commit_practice_circle_thread");
+  assert(commits.length > 0, "路人的留言照收，至少有串 commit");
+  for (const commit of commits) {
+    const comments = commit.p_comments as CircleStoredComment[];
+    assert(comments.length > 0);
+    assert(
+      comments.every((c) => c.author_kind !== "her"),
+      "她說「寶貝」的回覆要丟掉",
+    );
+  }
+});
+
 // ── 保險絲：同一批跨過預算就停（#135 主審 P2）──────────────────────────────
 
 /** 今天已經花到只差一點點：開工時保險絲還沒燒斷，一次生成就會跨過預算 3。 */

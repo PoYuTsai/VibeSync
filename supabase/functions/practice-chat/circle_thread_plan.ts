@@ -93,9 +93,21 @@ const FIRST_WAVE_RANGE: Readonly<Record<number, readonly [number, number]>> = {
   3: [8, 12],
 };
 
+/** 她的貼文串第一波的則數：至少 2 則，她才有別人的留言可以回（6.3）。 */
+const HER_FIRST_WAVE_RANGE: Readonly<
+  Record<number, readonly [number, number]>
+> = {
+  0: [2, 4],
+  1: [2, 6],
+};
+/** 她本人在自己的串裡，兩波合計回幾則（6.3、修訂十六）。 */
+export const CIRCLE_HER_REPLIES_MIN = 1;
+export const CIRCLE_HER_REPLIES_MAX = 2;
+
 /**
  * 某一波有幾則留言；0＝這一波（以及之後）不生成。
- * - 第一波：熱度 0 是 0–4、1 是 2–6、2 是 4–10、3 是 8–12；爆文 10–16。
+ * - 第一波：熱度 0 是 0–4、1 是 2–6、2 是 4–10、3 是 8–12；爆文 10–16。她的貼文
+ *   至少 2 則（熱度 0 是 2–4、1 是 2–6），她才回得到別人。
  * - 第二波：熱度 1 有一半機率長 0–2 則，熱度 2–3 一定長 2–5 則；爆文 2–5 則。
  * - 第三波只給爆文，2–5 則。
  */
@@ -110,7 +122,9 @@ export function circleThreadWaveSize(
     return wave === 0 ? intBetween(seed, 10, 16) : intBetween(seed, 2, 5);
   }
   if (wave === 0) {
-    const [min, max] = FIRST_WAVE_RANGE[heat] ?? [0, 0];
+    const [min, max] = (post.kind === "her"
+      ? HER_FIRST_WAVE_RANGE[heat]
+      : FIRST_WAVE_RANGE[heat]) ?? [0, 0];
     return intBetween(seed, min, max);
   }
   if (heat === 0) return 0;
@@ -120,12 +134,16 @@ export function circleThreadWaveSize(
   return intBetween(seed, 2, 5);
 }
 
-/** 最多幾層（1＝全部直接留在貼文底下）：熱度 0 一層、1–2 兩層、3 與爆文三層。 */
+/**
+ * 最多幾層（1＝全部直接留在貼文底下）：熱度 0 一層、1–2 兩層、3 與爆文三層。她的
+ * 貼文一律兩層：她要回別人的留言，熱度 0 也一樣。
+ */
 export function circleThreadMaxLayers(
   post: CircleThreadPostInfo,
   heat: number,
 ): number {
   if (post.kind === "viral" || heat >= 3) return 3;
+  if (post.kind === "her") return 2;
   return heat === 0 ? 1 : 2;
 }
 
@@ -309,25 +327,32 @@ const REPLY_RATE: Readonly<Record<number, number>> = {
   3: 0.6,
 };
 
-/** 作者本人在這一波回幾則。 */
+/**
+ * 作者本人在這一波回幾則。`existing` 是作者在前幾波已經回的則數：她的貼文兩波合計
+ * 回 1–2 則（第一波至少 2 則，所以第一波一定回得到）。
+ */
 function authorReplyCount(
   post: CircleThreadPostInfo,
   heat: number,
   wave: number,
   size: number,
+  existing: number,
 ): number {
   const seed = `${post.postKey}|circle|wave${wave}|author_replies`;
+  // 作者只回覆別人，所以至少要留一則給別人；第二波以後最多 1 則。
+  const cap = wave === 0 ? Math.max(0, size - 1) : Math.min(1, size - 1);
+  if (post.kind === "her") {
+    const remaining = Math.max(0, CIRCLE_HER_REPLIES_MAX - existing);
+    const min = wave === 0 ? CIRCLE_HER_REPLIES_MIN : 0;
+    return Math.min(intBetween(seed, Math.min(min, remaining), remaining), cap);
+  }
   const [min, max] = post.kind === "viral"
     ? [1, 3]
-    : post.kind === "her"
-    ? [1, 2]
     : heat === 0
     ? [0, 1]
     : heat === 3
     ? [1, 3]
     : [1, 2];
-  // 作者只回覆別人，所以至少要留一則給別人；第二波以後最多 1 則。
-  const cap = wave === 0 ? Math.max(0, size - 1) : Math.min(1, size - 1);
   return Math.min(intBetween(seed, min, max), cap);
 }
 
@@ -378,7 +403,13 @@ export function circleThreadSkeleton(opts: {
   let nextN = existing.reduce((max, c) => Math.max(max, c.n), 0) + 1;
 
   // 哪幾則由作者本人回：不能是這一波的第一則（作者只回覆別人）。
-  const authorReplies = authorReplyCount(post, heat, wave, size);
+  const authorReplies = authorReplyCount(
+    post,
+    heat,
+    wave,
+    size,
+    existing.filter((c) => c.author_id === post.authorId).length,
+  );
   const authorSlots = new Set(
     shuffleSeeded(
       Array.from({ length: Math.max(0, size - 1) }, (_, i) => i + 1),
