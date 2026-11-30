@@ -23,10 +23,79 @@ export interface DeepSeekArgs {
 }
 
 /**
- * 呼叫 DeepSeek，回傳 assistant 訊息純文字。
+ * 一次呼叫的 token 用量，讀自回應的 `usage`：
+ * `prompt_tokens`、`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、
+ * `completion_tokens`（2026-11 對過官方 Chat Completions 文件與 KV cache 指南）。
+ * `completion_tokens` 含 reasoning tokens；本專案預設關 thinking。
+ * 生活圈的花費保險絲用它估價（`circle_cost.ts`）。
+ */
+export interface DeepSeekUsage {
+  promptTokens: number;
+  promptCacheHitTokens: number;
+  promptCacheMissTokens: number;
+  completionTokens: number;
+}
+
+export interface DeepSeekResult {
+  text: string;
+  /** 回應沒有可讀的 `usage` 時是 null（呼叫端自己決定怎麼估）。 */
+  usage: DeepSeekUsage | null;
+}
+
+/**
+ * 拿到 HTTP 200、但內容不能用的失敗（`deepseek_max_tokens`、`deepseek_empty_content`）。
+ * 這兩種 DeepSeek 照樣計費，所以錯誤上帶著用量，讓保險絲不會漏算。
+ * 訊息字串跟以前完全一樣，既有呼叫端照舊用 `message` 判斷。
+ */
+export class DeepSeekCallError extends Error {
+  readonly usage: DeepSeekUsage | null;
+
+  constructor(message: string, usage: DeepSeekUsage | null) {
+    super(message);
+    this.name = "DeepSeekCallError";
+    this.usage = usage;
+  }
+}
+
+function nonNegativeCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+}
+
+/**
+ * 從回應的 `usage` 讀出用量；`usage` 不是物件、或四個欄位都讀不到就回 null。
+ * 快取命中缺值當 0；快取未命中缺值時用 `prompt_tokens − 命中`，再缺就當 0。
+ * 結果是「寧可估高、不要估低」：命中與未命中都缺時，整個 prompt 都算未命中價。
+ */
+export function parseDeepSeekUsage(raw: unknown): DeepSeekUsage | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const usage = raw as Record<string, unknown>;
+  const prompt = nonNegativeCount(usage.prompt_tokens);
+  const completion = nonNegativeCount(usage.completion_tokens);
+  const hit = nonNegativeCount(usage.prompt_cache_hit_tokens);
+  const miss = nonNegativeCount(usage.prompt_cache_miss_tokens);
+  if (prompt === null && completion === null && hit === null && miss === null) {
+    return null;
+  }
+  const hitTokens = hit ?? 0;
+  const missTokens = miss ??
+    (prompt !== null ? Math.max(0, prompt - hitTokens) : 0);
+  return {
+    promptTokens: prompt ?? hitTokens + missTokens,
+    promptCacheHitTokens: hitTokens,
+    promptCacheMissTokens: missTokens,
+    completionTokens: completion ?? 0,
+  };
+}
+
+/**
+ * 呼叫 DeepSeek，回傳 assistant 訊息純文字與 token 用量。
  * 任何 HTTP / 逾時 / 空回覆都丟出帶可讀訊息的 Error，由 handler 轉 5xx（未扣額度）。
  */
-export async function callDeepSeek(args: DeepSeekArgs): Promise<string> {
+export async function callDeepSeekWithUsage(
+  args: DeepSeekArgs,
+): Promise<DeepSeekResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), args.timeoutMs);
   try {
@@ -67,15 +136,16 @@ export async function callDeepSeek(args: DeepSeekArgs): Promise<string> {
     }
 
     const json = await res.json();
+    const usage = parseDeepSeekUsage(json?.usage);
     const choice = json?.choices?.[0];
     if (choice?.finish_reason === "length") {
-      throw new Error("deepseek_max_tokens");
+      throw new DeepSeekCallError("deepseek_max_tokens", usage);
     }
     const content = choice?.message?.content;
     if (typeof content !== "string" || content.trim().length === 0) {
-      throw new Error("deepseek_empty_content");
+      throw new DeepSeekCallError("deepseek_empty_content", usage);
     }
-    return content.trim();
+    return { text: content.trim(), usage };
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") {
       throw new Error("deepseek_timeout");
@@ -84,4 +154,12 @@ export async function callDeepSeek(args: DeepSeekArgs): Promise<string> {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * 呼叫 DeepSeek，回傳 assistant 訊息純文字（既有呼叫端用這支，行為不變）。
+ * 任何 HTTP / 逾時 / 空回覆都丟出帶可讀訊息的 Error，由 handler 轉 5xx（未扣額度）。
+ */
+export async function callDeepSeek(args: DeepSeekArgs): Promise<string> {
+  return (await callDeepSeekWithUsage(args)).text;
 }

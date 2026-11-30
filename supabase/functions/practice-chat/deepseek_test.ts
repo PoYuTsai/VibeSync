@@ -2,10 +2,16 @@
 // 跑法：deno test supabase/functions/practice-chat/deepseek_test.ts
 
 import {
+  assert,
   assertEquals,
   assertStringIncludes,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
-import { callDeepSeek } from "./deepseek.ts";
+import {
+  callDeepSeek,
+  callDeepSeekWithUsage,
+  DeepSeekCallError,
+  parseDeepSeekUsage,
+} from "./deepseek.ts";
 
 async function expectThrowMessage(fn: () => Promise<unknown>): Promise<string> {
   try {
@@ -114,5 +120,147 @@ Deno.test("DeepSeek V4 thinking 預設關閉，只有呼叫端明講才打開", 
     assertEquals(bodies[2].thinking, { type: "enabled" });
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+// ── token 用量（生活圈的花費保險絲用；2026-11-30）────────────────────────────
+
+function stubDeepSeek(payload: unknown): () => void {
+  const original = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
+  return () => {
+    globalThis.fetch = original;
+  };
+}
+
+const ARGS = {
+  apiKey: "k",
+  messages: [],
+  maxTokens: 10,
+  temperature: 0.5,
+  timeoutMs: 1000,
+};
+
+Deno.test("callDeepSeekWithUsage：回傳文字與 usage（快取命中、未命中、輸出）", async () => {
+  const restore = stubDeepSeek({
+    choices: [{ finish_reason: "stop", message: { content: "  你好  " } }],
+    usage: {
+      prompt_tokens: 1300,
+      prompt_cache_hit_tokens: 1024,
+      prompt_cache_miss_tokens: 276,
+      completion_tokens: 88,
+      total_tokens: 1388,
+    },
+  });
+  try {
+    assertEquals(await callDeepSeekWithUsage(ARGS), {
+      text: "你好",
+      usage: {
+        promptTokens: 1300,
+        promptCacheHitTokens: 1024,
+        promptCacheMissTokens: 276,
+        completionTokens: 88,
+      },
+    });
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("callDeepSeek：既有呼叫端照舊只拿到去掉頭尾空白的文字", async () => {
+  const restore = stubDeepSeek({
+    choices: [{ finish_reason: "stop", message: { content: "  好喔 " } }],
+    usage: { prompt_tokens: 10, completion_tokens: 2 },
+  });
+  try {
+    assertEquals(await callDeepSeek(ARGS), "好喔");
+  } finally {
+    restore();
+  }
+});
+
+Deno.test("截斷與空回覆照樣計費：錯誤訊息不變，錯誤上帶著用量", async () => {
+  const usage = {
+    prompt_tokens: 900,
+    prompt_cache_miss_tokens: 900,
+    completion_tokens: 10,
+  };
+  for (
+    const [choice, message] of [
+      [
+        { finish_reason: "length", message: { content: "寫到一半" } },
+        "deepseek_max_tokens",
+      ],
+      [
+        { finish_reason: "stop", message: { content: "   " } },
+        "deepseek_empty_content",
+      ],
+    ] as const
+  ) {
+    const restore = stubDeepSeek({ choices: [choice], usage });
+    try {
+      let caught: unknown = null;
+      try {
+        await callDeepSeekWithUsage(ARGS);
+      } catch (e) {
+        caught = e;
+      }
+      assert(caught instanceof DeepSeekCallError, message);
+      assertEquals(caught.message, message);
+      assertEquals(caught.usage, {
+        promptTokens: 900,
+        promptCacheHitTokens: 0,
+        promptCacheMissTokens: 900,
+        completionTokens: 10,
+      });
+    } finally {
+      restore();
+    }
+  }
+});
+
+Deno.test("parseDeepSeekUsage：欄位缺漏時寧可估高；完全讀不到回 null", () => {
+  // 只有 prompt_tokens：整個 prompt 當快取未命中（比較貴的那一格）。
+  assertEquals(
+    parseDeepSeekUsage({ prompt_tokens: 500, completion_tokens: 20 }),
+    {
+      promptTokens: 500,
+      promptCacheHitTokens: 0,
+      promptCacheMissTokens: 500,
+      completionTokens: 20,
+    },
+  );
+  // 只有命中數：未命中＝prompt − 命中。
+  assertEquals(
+    parseDeepSeekUsage({
+      prompt_tokens: 500,
+      prompt_cache_hit_tokens: 384,
+      completion_tokens: 20,
+    }),
+    {
+      promptTokens: 500,
+      promptCacheHitTokens: 384,
+      promptCacheMissTokens: 116,
+      completionTokens: 20,
+    },
+  );
+  // 負數、NaN、字串當成讀不到；小數無條件捨去。
+  assertEquals(
+    parseDeepSeekUsage({
+      prompt_tokens: "500",
+      prompt_cache_hit_tokens: -3,
+      prompt_cache_miss_tokens: 12.9,
+      completion_tokens: Number.NaN,
+    }),
+    {
+      promptTokens: 12,
+      promptCacheHitTokens: 0,
+      promptCacheMissTokens: 12,
+      completionTokens: 0,
+    },
+  );
+  for (const raw of [undefined, null, "usage", 42, {}, { total_tokens: 9 }]) {
+    assertEquals(parseDeepSeekUsage(raw), null, JSON.stringify(raw));
   }
 });
