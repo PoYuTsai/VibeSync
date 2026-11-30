@@ -7,7 +7,7 @@
 - 配圖授權與收件紀錄：`docs/licenses/practice_circle_viral_images.md`
 - 配圖轉檔：`tools/gen-circle-viral-images/`（manifest 記原圖 sha256 與打碼框），輸出 `supabase/storage/practice-moment-images/stock/v1/viral_XX.webp`
 
-## Bruce 的決定（2026-11-29，選擇題；待 Eric 確認）
+## Bruce 的決定（2026-11-29，選擇題；Eric 2026-11-30 確認）
 
 | 編號 | 題目 | 決定 |
 | --- | --- | --- |

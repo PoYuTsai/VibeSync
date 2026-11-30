@@ -17,6 +17,8 @@
 # - 其他函式維持逐檔列出，範圍跟改版前相同。其中 practice-chat 的
 #   index_test.ts 與 prompt_test.ts 是 1:1 記憶接線（PR D）動到聊天主路徑時的
 #   迴歸證據；在那之前這兩支不在清單裡，聊天主路徑在 PR CI 完全沒有守門。
+# - practice-chat 的 circle_*_test.ts 是生活圈 PR-2 的純函式與資料測試（不碰 DB、不連網）；
+#   名冊與爆文測試會讀 assets/ 與 supabase/storage/ 底下的圖檔確認存在。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -71,6 +73,16 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/standard_agency_classifier_test.ts \
   supabase/functions/practice-chat/prompt_test.ts \
   supabase/functions/practice-chat/practice_persona_test.ts \
+  supabase/functions/practice-chat/circle_content_types_test.ts \
+  supabase/functions/practice-chat/circle_roster_test.ts \
+  supabase/functions/practice-chat/circle_viral_posts_test.ts \
+  supabase/functions/practice-chat/circle_viral_source_test.ts \
+  supabase/functions/practice-chat/circle_calendar_test.ts \
+  supabase/functions/practice-chat/circle_world_test.ts \
+  supabase/functions/practice-chat/circle_schedule_test.ts \
+  supabase/functions/practice-chat/circle_counts_test.ts \
+  supabase/functions/practice-chat/circle_policy_test.ts \
+  supabase/functions/practice-chat/circle_validate_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
