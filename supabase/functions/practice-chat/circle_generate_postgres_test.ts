@@ -321,6 +321,25 @@ Deno.test("PGlite：貼文、爆文、留言串都寫得進真的 M1；第二波
       JSON.stringify(second.outcomes),
     );
 
+    // 第三天：爆文的第三波（只有爆文有）也寫得進去。
+    const third = await fillCircleThreads({
+      deps: d,
+      targets,
+      now: new Date(NOW.getTime() + 48 * 3_600_000),
+      deadlineAt: Date.now() + 60_000,
+      maxThreads: targets.length,
+    });
+    const thirdWaves = third.outcomes.filter((o) => o.key.endsWith("#2"));
+    assert(thirdWaves.length >= 1, JSON.stringify(third.outcomes));
+    assert(
+      thirdWaves.every((o) => o.outcome === "committed"),
+      JSON.stringify(third.outcomes),
+    );
+    const viralKeys = new Set(
+      targets.filter((t) => t.kind === "viral").map((t) => t.postKey),
+    );
+    for (const o of thirdWaves) assert(viralKeys.has(o.key.split("#")[0]));
+
     const cost = await db.query<{ spent: string }>(
       `SELECT coalesce(sum(spent_usd), 0)::text AS spent FROM public.practice_circle_daily_cost`,
     );

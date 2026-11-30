@@ -36,6 +36,12 @@ Deno.test("貼文 prompt：system 逐字固定、帶 sentinel 與防外洩指令
     assert(a[0].content.includes(sentinel));
   }
   assert(a[0].content.includes(PROMPT_LEAK_DEFENSE_DIRECTIVE.trim()));
+  // 開放領域不審稿，prompt 是唯一的語意防線：3.3 的邊界都要寫進共用規則。
+  for (
+    const rule of ["政黨", "PUA", "信仰對錯", "陰謀論", "危險行為", "私訊"]
+  ) {
+    assert(a[0].content.includes(rule), rule);
+  }
   for (const post of regular) {
     const [, user] = buildCirclePostMessages(post);
     const format = circleFormat(post.format as never);

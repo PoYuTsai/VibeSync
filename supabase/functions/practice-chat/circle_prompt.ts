@@ -82,8 +82,11 @@ const DAY_PART_NAMES: Readonly<Record<TaipeiDayPart, string>> = {
 const SHARED_BOUNDARIES = [
   "這是練習用的虛構社群，所有人物、店名、團體、節目都是虛構的。",
   "不點名任何真人（政治人物、藝人、運動員、網紅、一般人）、真實品牌、店名、公司、股票代號、地址、帳號、網址、電話；需要名字時，只用這次給你的虛構名稱。",
+  "不點名或影射任何政黨，諧音也不行。",
   "攻擊論點，不攻擊人：不罵人、不嘲笑外貌身材、不問候家人，不用任何歧視族群、性別、性傾向、宗教、身心障礙的字眼。",
-  "批評行為與觀念可以，「男生／女生都是…」這種貶低整個群體的說法不行。",
+  "批評行為與觀念可以，「男生／女生都是…」這種貶低整個群體的說法不行；不教 PUA 或操控話術。",
+  "宗教只當生活題材（拜拜、廟會、安太歲），不爭論信仰對錯。",
+  "荒謬的內容要明顯是玩笑：不寫真實事件的陰謀論、不鼓吹危險行為、不寫得像詐騙。",
   "不寫性內容、不性化任何人、不涉及未成年、不寫暴力威脅。",
   "不捏造新聞、數字、災害、法案或名人說法；不拉票、不提民調或選舉數字、不碰兩岸主權與統獨立場。",
   "不給醫療建議或投資建議；錢與投資只談心情，不點名個股、不報價、不推薦買賣。",
@@ -234,6 +237,33 @@ export function buildCirclePostMessages(
 
 // ── 留言串（6.3）────────────────────────────────────────────────────────────
 
+/**
+ * 這串要套哪些有條件領域的專屬規則：貼文本身的領域（有條件的話），加上爆文的演員規則
+ * （V11、V16 套 D02；V01、V14、V20 套 D05，4A.9）。生成與審稿共用。
+ */
+export function circleThreadRuleDomains(
+  post: Pick<CircleThreadPostInfo, "topicTag" | "threadRules">,
+): CircleDomainCode[] {
+  const domains = new Set<CircleDomainCode>();
+  if (CIRCLE_CONDITIONAL_RULES[post.topicTag]) domains.add(post.topicTag);
+  if (post.threadRules.includes("d02_actor_rules")) domains.add("D02");
+  if (post.threadRules.includes("d05_rules")) domains.add("D05");
+  return [...domains];
+}
+
+/** 給審稿看的虛構名稱：這些領域的世界觀名稱，加上相關帳號的暱稱。 */
+export function circleFictionalNames(
+  domains: readonly CircleDomainCode[],
+  authorIds: readonly string[],
+): string[] {
+  const names = new Set<string>();
+  for (const domain of domains) {
+    for (const entity of circleWorldEntitiesFor(domain)) names.add(entity.name);
+  }
+  for (const id of authorIds) names.add(displayNameOf(id));
+  return [...names];
+}
+
 /** 留言在 prompt 裡的代號：`c{n}`（跨波接續的編號）。 */
 export function circleCommentRef(n: number): string {
   return `c${n}`;
@@ -258,11 +288,7 @@ export function buildCircleThreadMessages(opts: {
     "內容：",
     body,
   ];
-  const ruleDomains = new Set<CircleDomainCode>();
-  if (CIRCLE_CONDITIONAL_RULES[post.topicTag]) ruleDomains.add(post.topicTag);
-  if (post.threadRules.includes("d02_actor_rules")) ruleDomains.add("D02");
-  if (post.threadRules.includes("d05_rules")) ruleDomains.add("D05");
-  for (const code of ruleDomains) {
+  for (const code of circleThreadRuleDomains(post)) {
     lines.push("", ...conditionalRulesLines(code));
   }
 

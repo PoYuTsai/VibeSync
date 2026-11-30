@@ -22,8 +22,13 @@ export const CIRCLE_LENGTH_TOLERANCE = 0.1;
 export const CIRCLE_COMMENT_MIN_CHARS = 2;
 export const CIRCLE_COMMENT_MAX_CHARS = 60;
 
-/** 名冊 id、領域與類型代碼是內部識別碼，出現在可見文字裡就是外洩。 */
-const INTERNAL_ID_PATTERN = /pb_\d{3}|city_[a-z0-9_]+|\bD\d{2}\b|\bF\d{2}\b/u;
+/**
+ * 內部識別碼出現在可見文字裡就是外洩：名冊 id，以及留言串 prompt 裡的骨架代號 `c3`
+ * （模型看得到，最可能被照抄）。領域與形式代碼不在 prompt 裡，不擋，免得誤殺
+ * 「D12棟」「F15戰機」這種正常文字。
+ */
+const INTERNAL_ID_PATTERN =
+  /pb_\d{3}|city_[a-z0-9_]+|(?<![A-Za-z0-9])c\d{1,3}(?![A-Za-z0-9])/u;
 
 function stripCodeFence(value: string): string {
   const trimmed = value.trim();

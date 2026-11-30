@@ -72,7 +72,7 @@ Deno.test("貼文草稿：壞 JSON、沒有 text、詞表、內部代號、promp
     [draft(`${OK}，下班去全家買咖啡`), "circle_banned_term"],
     [draft(`${OK}，有興趣加賴`), "circle_banned_term"],
     [draft(`${OK}，pb_017 也這樣說`), "circle_internal_id"],
-    [draft(`${OK}，這篇是 D05 的題材`), "circle_internal_id"],
+    [draft(`${OK}，回覆 c3：我也這樣覺得`), "circle_internal_id"],
     [draft(`${CIRCLE_PROMPT_SENTINELS[0]}一則路人貼文`), "circle_prompt_leak"],
   ];
   for (const [raw, code] of cases) {
@@ -125,4 +125,15 @@ Deno.test("留言串草稿：只收骨架裡的 ref、同一個 ref 只看第一
     parseCircleThreadDraft(JSON.stringify({ comments: "x" }), ["c1"]),
     null,
   );
+});
+
+Deno.test("內部代號只擋名冊 id 與骨架代號：「D12棟」「F15戰機」這種正常文字照收", () => {
+  for (const text of [`${OK}，住在D12棟`, `${OK}，航空展看到F15戰機`]) {
+    assertEquals(
+      validateCirclePostDraft({ raw: draft(text), format: "F02" }),
+      text,
+    );
+  }
+  assertEquals(validateCircleCommentText("回覆c12的那個人"), null);
+  assertEquals(validateCircleCommentText("我同意 c2"), null);
 });

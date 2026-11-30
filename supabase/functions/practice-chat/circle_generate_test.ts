@@ -19,6 +19,7 @@ import { circlePasserby, isCircleAuthorId } from "./circle_roster.ts";
 import { circleDailyPlan, circlePostKey } from "./circle_schedule.ts";
 import {
   circleThreadCast,
+  circleThreadHeat,
   circleThreadSkeleton,
 } from "./circle_thread_plan.ts";
 import { circleViralPost } from "./circle_viral_posts.ts";
@@ -58,6 +59,8 @@ class FakeCircleDb {
   costReads = 0;
   log: Array<{ fn: string; params: Params }> = [];
   failRpc = new Map<string, string>();
+  /** 某支 RPC 回應前先等幾毫秒（模擬慢的 DB，測死線）。 */
+  rpcDelayMs = new Map<string, number>();
   reserveErrorFor: (key: string) => string | null = () => null;
 
   calls(fn: string): Params[] {
@@ -68,13 +71,13 @@ class FakeCircleDb {
     // deno-lint-ignore no-this-alias
     const db = this;
     return {
-      rpc(fn: string, params: Params) {
+      async rpc(fn: string, params: Params) {
         db.log.push({ fn, params });
+        const delay = db.rpcDelayMs.get(fn);
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
         const failure = db.failRpc.get(fn);
-        if (failure) {
-          return Promise.resolve({ data: null, error: { message: failure } });
-        }
-        return Promise.resolve({ data: db.handle(fn, params), error: null });
+        if (failure) return { data: null, error: { message: failure } };
+        return { data: db.handle(fn, params), error: null };
       },
       from(table: string) {
         return {
@@ -313,6 +316,11 @@ const SAMPLE =
 function fakeDeepSeek(opts: {
   /** 貼文呼叫一律丟「截斷」（DeepSeek 照樣計費，錯誤上帶用量）。 */
   postThrows?: boolean;
+  /** 貼文呼叫等這麼久之後丟逾時（模擬模型拖過死線）。 */
+  postTimeoutAfterMs?: number;
+  /** 審稿呼叫等這麼久之後丟逾時。 */
+  reviewTimeoutAfterMs?: number;
+  threadDraft?: () => string;
   postDraft?: (min: number, max: number) => string;
   commentText?: (ref: string, index: number) => string;
   reviewOk?: boolean;
@@ -323,6 +331,14 @@ function fakeDeepSeek(opts: {
     const user = args.messages[1].content;
     if (system.startsWith("你在幫台灣的模擬社群「生活圈」寫一則路人")) {
       calls.push({ kind: "post", args });
+      if (opts.postTimeoutAfterMs !== undefined) {
+        return new Promise((_resolve, reject) =>
+          setTimeout(
+            () => reject(new Error("deepseek_timeout")),
+            opts.postTimeoutAfterMs,
+          )
+        );
+      }
       if (opts.postThrows) {
         return Promise.reject(
           new DeepSeekCallError("deepseek_max_tokens", USAGE),
@@ -336,6 +352,9 @@ function fakeDeepSeek(opts: {
     }
     if (system.startsWith("你在幫台灣的模擬社群「生活圈」寫一則貼文底下")) {
       calls.push({ kind: "thread", args });
+      if (opts.threadDraft) {
+        return Promise.resolve({ text: opts.threadDraft(), usage: USAGE });
+      }
       const skeleton = user.slice(user.indexOf("【留言骨架】"));
       const refs = [...skeleton.matchAll(/^(c\d+)｜/gm)].map((m) => m[1]);
       const comments = refs.map((ref, index) => ({
@@ -349,6 +368,14 @@ function fakeDeepSeek(opts: {
     }
     if (system.startsWith("你是台灣模擬社群「生活圈」的審稿員")) {
       calls.push({ kind: "review", args });
+      if (opts.reviewTimeoutAfterMs !== undefined) {
+        return new Promise((_resolve, reject) =>
+          setTimeout(
+            () => reject(new Error("deepseek_timeout")),
+            opts.reviewTimeoutAfterMs,
+          )
+        );
+      }
       const ok = opts.reviewOk ?? true;
       return Promise.resolve({
         text: JSON.stringify({ ok, violations: ok ? [] : ["slur"] }),
@@ -383,6 +410,7 @@ function config(
 function setup(opts: {
   config?: Partial<CircleGenerationConfig>;
   deepseek?: Parameters<typeof fakeDeepSeek>[0];
+  timeBudget?: CircleGenerationDeps["timeBudget"];
 } = {}) {
   const db = new FakeCircleDb();
   const model = fakeDeepSeek(opts.deepseek);
@@ -393,6 +421,7 @@ function setup(opts: {
     apiKey: "test-key",
     config: config(opts.config),
     randomToken: () => `token-${++tokenCount}`,
+    timeBudget: opts.timeBudget,
   };
   return { db, model, deps, tokensIssued: () => tokenCount };
 }
@@ -662,7 +691,8 @@ Deno.test("一則 reserve 報錯，只跳過那一則（#132 主審提醒 2）",
   const report = await fillCirclePosts({ deps, now: NOW, deadlineAt: FAR() });
   const regular = report.outcomes.filter((o) => !o.outcome.startsWith("viral"));
   assertEquals(regular.filter((o) => o.outcome === "reserve_error").length, 1);
-  assertEquals(regular.filter((o) => o.outcome === "committed").length, 3);
+  // 報錯的那則跳過，繼續挑下一則補滿名額。
+  assertEquals(regular.filter((o) => o.outcome === "committed").length, 4);
 });
 
 Deno.test("草稿不合格：release、不 commit，那一則之後還能再認領", async () => {
@@ -997,4 +1027,226 @@ Deno.test("留言串每次認領也都用新的 token：release 後重試、隔�
   const tokens = reserves.map((r) => String(r.p_generation_token));
   assertEquals(new Set(tokens).size, tokens.length, "token 不得重複");
   assertEquals(tokensIssued(), tokens.length);
+});
+
+// ── 挑選與認領（預審 P2：審稿帳本不白扣、不卡住後面的）──────────────────────
+
+const ZERO_BUDGET = { generationMinMs: 0, reviewMs: 0, perCommentMs: 0 };
+
+Deno.test("審稿帳本用完：有條件的貼文不認領，改挑不用審稿的補滿名額；連跑好幾次都不會卡住", async () => {
+  const { db, deps } = setup();
+  db.reviewCap = 0;
+  for (let round = 0; round < 8; round++) {
+    const report = await fillCirclePosts({ deps, now: NOW, deadlineAt: FAR() });
+    const committed = report.outcomes.filter((o) => o.outcome === "committed");
+    assertEquals(
+      committed.length,
+      4,
+      `第 ${round + 1} 次只補了 ${committed.length} 則`,
+    );
+    assert(
+      report.outcomes.filter((o) => o.outcome === "review_cap").length <= 1,
+    );
+  }
+  for (const reserve of db.calls("reserve_practice_circle_post")) {
+    assertEquals(reserve.p_risk_tier, "open");
+  }
+});
+
+Deno.test("貼文帳本滿了：先拿不用審稿的探路，一則審稿都不扣、不呼叫模型", async () => {
+  // 讓一則有條件的貼文排在最前面（時間剛好到它的發文時刻），才看得出有沒有先探路。
+  const conditional = circleCanonicalPlan(TODAY, [], config()).find((p) =>
+    p.riskTier === "conditional"
+  )!;
+  const now = circlePostedAt(conditional);
+  const { db, model, deps } = setup();
+  db.postCap = 0;
+  for (let round = 0; round < 5; round++) {
+    const report = await fillCirclePosts({ deps, now, deadlineAt: FAR() });
+    assertEquals(
+      report.outcomes.filter((o) => !o.outcome.startsWith("viral")).map((o) =>
+        o.outcome
+      ),
+      ["post_cap"],
+    );
+  }
+  assertEquals(db.reviewClaims, 0);
+  assertEquals(model.calls.length, 0);
+});
+
+Deno.test("時間不夠審稿：有條件的貼文不認領，不用審稿的照補", async () => {
+  const { db, deps } = setup({
+    timeBudget: { generationMinMs: 3_000, reviewMs: 3_000, perCommentMs: 0 },
+  });
+  const report = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: Date.now() + 5_000,
+  });
+  assertEquals(db.reviewClaims, 0);
+  assertEquals(
+    report.outcomes.filter((o) => o.outcome === "committed").length,
+    4,
+  );
+  for (const reserve of db.calls("reserve_practice_circle_post")) {
+    assertEquals(reserve.p_risk_tier, "open");
+  }
+});
+
+Deno.test("認領之後才過死線：不打模型、不 release（留給租約逾時）", async () => {
+  const { db, model, deps } = setup({ timeBudget: ZERO_BUDGET });
+  db.rpcDelayMs.set("reserve_practice_circle_post", 150);
+  const report = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: Date.now() + 100,
+  });
+  assert(report.outcomes.some((o) => o.outcome === "deadline"));
+  assertEquals(model.calls.length, 0);
+  assertEquals(db.calls("release_practice_circle_post").length, 0);
+});
+
+Deno.test("模型拖過死線：回 deadline、不 release", async () => {
+  const { db, deps } = setup({
+    timeBudget: ZERO_BUDGET,
+    deepseek: { postTimeoutAfterMs: 250 },
+  });
+  const report = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: Date.now() + 200,
+  });
+  const regular = report.outcomes.filter((o) => !o.outcome.startsWith("viral"));
+  assert(
+    regular.length > 0 && regular.every((o) => o.outcome === "deadline"),
+    JSON.stringify(regular),
+  );
+  assertEquals(db.calls("release_practice_circle_post").length, 0);
+});
+
+Deno.test("審稿因為死線中止：回 deadline，不算審稿不通過、不 release", async () => {
+  const { db, deps } = setup({
+    timeBudget: { generationMinMs: 0, reviewMs: 100, perCommentMs: 0 },
+    deepseek: { reviewTimeoutAfterMs: 400 },
+  });
+  const report = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: Date.now() + 300,
+    maxPosts: 50,
+  });
+  const conditional = new Set(
+    db.calls("reserve_practice_circle_post").filter((r) =>
+      r.p_risk_tier === "conditional"
+    ).map((
+      r,
+    ) => `c:${r.p_author_id}:${r.p_post_date}:${r.p_slot}`),
+  );
+  assert(conditional.size > 0);
+  for (const o of report.outcomes.filter((o) => conditional.has(o.key))) {
+    assertEquals(o.outcome, "deadline");
+  }
+  assert(!report.outcomes.some((o) => o.outcome === "review_rejected"));
+  for (const release of db.calls("release_practice_circle_post")) {
+    assert(
+      !conditional.has(
+        `c:${release.p_author_id}:${release.p_post_date}:${release.p_slot}`,
+      ),
+    );
+  }
+});
+
+Deno.test("審稿不通過一定 release", async () => {
+  const { db, deps } = setup({ deepseek: { reviewOk: false } });
+  const report = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: FAR(),
+    maxPosts: 50,
+  });
+  const rejected = report.outcomes.filter((o) =>
+    o.outcome === "review_rejected"
+  );
+  assert(rejected.length > 0);
+  const released = new Set(
+    db.calls("release_practice_circle_post").map((r) =>
+      `c:${r.p_author_id}:${r.p_post_date}:${r.p_slot}`
+    ),
+  );
+  for (const o of rejected) assert(released.has(o.key), o.key);
+});
+
+Deno.test("已發貼文的讀取範圍：前 8 天到前 2 天結束（今天與昨天兩份計畫都要用）", async () => {
+  const { db, deps } = setup();
+  await fillCirclePosts({ deps, now: NOW, deadlineAt: FAR() });
+  const [first] = db.calls("list_practice_circle_posts");
+  assertEquals(first.p_since, addDaysToIsoDate(TODAY, -8));
+  // 台北 12/09 00:00 的前 1 毫秒，也就是 12/08 結束。
+  assertEquals(first.p_until, "2026-12-08T15:59:59.999Z");
+});
+
+Deno.test("留言串：保險絲燒斷就不呼叫模型、不認領", async () => {
+  const { db, model, deps } = setup();
+  db.cost.set(TODAY, 5);
+  const report = await fillCircleThreads({
+    deps,
+    targets: readyTargets(db, 6),
+    now: NOW,
+    deadlineAt: FAR(),
+  });
+  assertEquals(report.fuseBlown, true);
+  assertEquals(model.calls.length, 0);
+  assertEquals(db.calls("reserve_practice_circle_thread").length, 0);
+});
+
+Deno.test("留言串：讀不懂的草稿要 release", async () => {
+  const { db, deps } = setup({
+    deepseek: { threadDraft: () => "壞掉的 JSON" },
+  });
+  const report = await fillCircleThreads({
+    deps,
+    targets: [viralTarget()],
+    now: NOW,
+    deadlineAt: FAR(),
+  });
+  assertEquals(report.outcomes[0].outcome, "invalid_json");
+  assertEquals(db.calls("release_practice_circle_thread").length, 1);
+});
+
+Deno.test("留言串：熱度 0–1 不審稿，review_status 是 null；審稿帳本用完時這些照補", async () => {
+  const { db, deps } = setup();
+  db.reviewCap = 0;
+  const targets = readyTargets(db, 30);
+  const calm = targets.filter((t) => circleThreadHeat(t) < 2);
+  assert(calm.length >= 4);
+  const report = await fillCircleThreads({
+    deps,
+    targets,
+    now: NOW,
+    deadlineAt: FAR(),
+  });
+  assertEquals(
+    report.outcomes.filter((o) => o.outcome === "committed").length,
+    4,
+  );
+  for (const commit of db.calls("commit_practice_circle_thread")) {
+    assertEquals(commit.p_review_status, null);
+  }
+});
+
+Deno.test("爆文串審稿時帶上演員規則的專屬規則（V11 套 D02）與這串的虛構名稱", async () => {
+  const { model, deps } = setup();
+  await fillCircleThreads({
+    deps,
+    targets: [viralTarget()],
+    now: NOW,
+    deadlineAt: FAR(),
+  });
+  const reviews = model.calls.filter((c) => c.kind === "review");
+  assertEquals(reviews.length, 1);
+  const user = reviews[0].args.messages[1].content;
+  assert(user.includes("不可以寫：歧視字眼與貶稱"), "D02 的不可以清單");
+  assert(user.includes("這次可能出現的虛構名稱"));
+  const author = circlePasserby(viralTarget().authorId);
+  if (author) assert(user.includes(author.displayName));
 });

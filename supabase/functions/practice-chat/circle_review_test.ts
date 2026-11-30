@@ -59,7 +59,7 @@ Deno.test("審稿 prompt：列出全部違規代碼、題材的專屬規則，�
   for (const code of CIRCLE_REVIEW_VIOLATIONS) {
     assert(system.content.includes(`- ${code}：`));
   }
-  assert(user.content.includes("這個題材不可以寫：點名政治人物或政黨"));
+  assert(user.content.includes("」不可以寫：點名政治人物或政黨"));
   assert(user.content.includes("1. 第一則\n2. 第二則"));
   // 共用規則逐字固定（吃得到快取）。
   assertEquals(
@@ -106,4 +106,20 @@ Deno.test("runCircleReview：參數固定（jsonMode、溫度 0）；呼叫失�
     texts: ["x"],
   });
   assertEquals([timeout.ok, timeout.usage], [false, null]);
+});
+
+Deno.test("審稿 prompt：爆文串另外套的專屬規則、這次可能出現的虛構名稱都附上（不然虛構藝人會被當成真人）", () => {
+  const [, user] = buildCircleReviewMessages({
+    domain: "D13",
+    extraRuleDomains: ["D02", "D05"],
+    fictionalNames: ["星河七子", "阿哲", "阿哲"],
+    texts: ["x"],
+  });
+  assert(user.content.includes("不可以寫：歧視字眼與貶稱"));
+  assert(user.content.includes("不可以寫：個股名稱與代號"));
+  assert(
+    user.content.includes(
+      "這次可能出現的虛構名稱（不是真人或真實品牌）：星河七子、阿哲\n",
+    ),
+  );
 });

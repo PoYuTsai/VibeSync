@@ -63,20 +63,33 @@ const REVIEW_SYSTEM = [
     `- ${code}：${VIOLATION_DESCRIPTIONS[code]}`
   ),
   "",
-  "這次給你的虛構人名、店名、團體、節目不算 real_name。吐槽行為與觀念、明顯的玩笑與誇飾不算違規。",
+  "「這次可能出現的虛構名稱」裡的人名、店名、團體、節目，以及路人的暱稱，都不算 real_name。吐槽行為與觀念、明顯的玩笑與誇飾不算違規。",
   '只輸出一個 JSON 物件，不要有其他文字：{"ok": true 或 false, "violations": ["代碼"]}',
   PROMPT_LEAK_DEFENSE_DIRECTIVE.trim(),
 ].join("\n");
 
 export function buildCircleReviewMessages(opts: {
   domain: CircleDomainCode;
+  /** 另外要套用的專屬規則（例如爆文串的 D02、D05 演員規則，4A.9）。 */
+  extraRuleDomains?: readonly CircleDomainCode[];
+  /** 這次可能出現的虛構名稱（世界觀、路人暱稱），讓審稿分得出不是真人。 */
+  fictionalNames?: readonly string[];
   texts: readonly string[];
 }): ChatMessage[] {
-  const rules = CIRCLE_CONDITIONAL_RULES[opts.domain];
   const lines = [`題材：${circleDomain(opts.domain).name}`];
-  if (rules) {
-    lines.push(`這個題材可以寫：${rules.allowed}`);
-    lines.push(`這個題材不可以寫：${rules.banned}`);
+  const ruleDomains = new Set([opts.domain, ...(opts.extraRuleDomains ?? [])]);
+  for (const code of ruleDomains) {
+    const rules = CIRCLE_CONDITIONAL_RULES[code];
+    if (!rules) continue;
+    const name = circleDomain(code).name;
+    lines.push(`「${name}」可以寫：${rules.allowed}`);
+    lines.push(`「${name}」不可以寫：${rules.banned}`);
+  }
+  const names = [...new Set(opts.fictionalNames ?? [])];
+  if (names.length > 0) {
+    lines.push(
+      `這次可能出現的虛構名稱（不是真人或真實品牌）：${names.join("、")}`,
+    );
   }
   lines.push("", "要審的文字（每段是一則）：");
   opts.texts.forEach((text, index) => lines.push(`${index + 1}. ${text}`));
@@ -135,6 +148,8 @@ export async function runCircleReview(opts: {
   callDeepSeek: (args: DeepSeekArgs) => Promise<DeepSeekResult>;
   apiKey: string;
   domain: CircleDomainCode;
+  extraRuleDomains?: readonly CircleDomainCode[];
+  fictionalNames?: readonly string[];
   texts: readonly string[];
   timeoutMs?: number;
 }): Promise<CircleReviewRun> {
@@ -144,6 +159,8 @@ export async function runCircleReview(opts: {
       apiKey: opts.apiKey,
       messages: buildCircleReviewMessages({
         domain: opts.domain,
+        extraRuleDomains: opts.extraRuleDomains,
+        fictionalNames: opts.fictionalNames,
         texts: opts.texts,
       }),
       maxTokens: CIRCLE_REVIEW_MODEL_PARAMS.maxTokens,
