@@ -11,6 +11,9 @@
 # - revenuecat-webhook 整個目錄也跑：付費 webhook 寫進 webhook_logs／revenue_events
 #   的欄位（含取消原因）與訂閱判斷要在部署前守住（Onboarding 第 7 步）。在那之前
 #   subscription_update_test.ts、tiers_test.ts 不在清單裡，付費 webhook 在 CI 沒有守門。
+# - tools/gen-moment-stock-images/stock_assets_test.ts 守動態配圖圖庫的素材（張數、尺寸、大小、
+#   編號、每個配圖題材在每個時段都有候選）。它放在 tools/，不在 supabase/functions/，
+#   所以素材 PR 合併時不會觸發 Edge 部署。
 # - 其他函式維持逐檔列出，範圍跟改版前相同。其中 practice-chat 的
 #   index_test.ts 與 prompt_test.ts 是 1:1 記憶接線（PR D）動到聊天主路徑時的
 #   迴歸證據；在那之前這兩支不在清單裡，聊天主路徑在 PR CI 完全沒有守門。
@@ -69,5 +72,6 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/prompt_test.ts \
   supabase/functions/practice-chat/practice_persona_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
+  tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
   tools/new-topic-two-stage-eval/run_test.ts
