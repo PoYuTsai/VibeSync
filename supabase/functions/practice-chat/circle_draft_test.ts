@@ -73,6 +73,7 @@ Deno.test("貼文草稿：壞 JSON、沒有 text、詞表、內部代號、promp
     [draft(`${OK}，有興趣加賴`), "circle_banned_term"],
     [draft(`${OK}，pb_017 也這樣說`), "circle_internal_id"],
     [draft(`${OK}，回覆 c3：我也這樣覺得`), "circle_internal_id"],
+    [draft(`${OK}，回覆 C3：我也這樣覺得`), "circle_internal_id"],
     [draft(`${CIRCLE_PROMPT_SENTINELS[0]}一則路人貼文`), "circle_prompt_leak"],
   ];
   for (const [raw, code] of cases) {
@@ -151,4 +152,45 @@ Deno.test("她本人的回覆另外過她的公開回覆詞表（親密稱呼不
     [...parseCircleThreadDraft(raw, ["c1", "c2"], new Set(["c2"]))!.keys()],
     ["c1"],
   );
+});
+
+Deno.test("內部代號不分大小寫；比對前先把全形轉半形、拿掉零寬字元（#135 主審 P3）", () => {
+  for (
+    const text of [
+      "回覆 C3：我也這樣想",
+      "回覆 ｃ３：我也這樣想",
+      "回覆 Ｃ１２ 的那位",
+      "回覆 c\u200B3：我也這樣想",
+      "回覆 c\u20603 的那位",
+      "跟 PB_017 一樣",
+      "跟 ｐｂ＿０１７ 一樣",
+      "跟 pb\u200D_017 一樣",
+      "跟 p\uFEFFb_017 一樣",
+      "CITY_TAIPEI 說的",
+      "city\u200C_taipei 說的",
+    ]
+  ) {
+    assertEquals(validateCircleCommentText(text), null, text);
+    assertThrows(
+      () =>
+        validateCirclePostDraft({
+          raw: draft(`${OK}，${text}`),
+          format: "F02",
+        }),
+      Error,
+      "circle_internal_id",
+    );
+  }
+  // 正常文字照收；存下來的是原文，不是正規化之後的版本。
+  for (
+    const text of [
+      "3C產品又漲價了",
+      "多吃維他命C比較不會感冒",
+      "C2C 平台賣二手",
+      "星爆氣流斬 C8763",
+      "住在Ｄ１２棟",
+    ]
+  ) {
+    assertEquals(validateCircleCommentText(text), text);
+  }
 });

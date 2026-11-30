@@ -27,6 +27,7 @@ import {
 } from "./circle_cost.ts";
 import {
   CIRCLE_CONDITIONAL_DOMAIN_CODES,
+  CIRCLE_MAX_ATTEMPTS,
   type CircleStoredComment,
 } from "./circle_db_contract.ts";
 import {
@@ -77,7 +78,7 @@ import {
   circleThreadWaveDueAt,
   circleThreadWaveSize,
 } from "./circle_thread_plan.ts";
-import type { CostFuseSupabaseClient } from "./cost_fuse.ts";
+import { type CostFuseSupabaseClient, shouldDegrade } from "./cost_fuse.ts";
 import {
   DEEPSEEK_MODEL,
   type DeepSeekArgs,
@@ -175,6 +176,11 @@ export interface CircleGenerationDeps {
   randomToken?: () => string;
   /** 測試注入；預設 `CIRCLE_TIME_BUDGET`。 */
   timeBudget?: CircleTimeBudget;
+  /**
+   * 測試注入的時鐘（毫秒）；預設 `Date.now`。死線、時間預算與記帳的呼叫時刻都看它，
+   * 測試不必靠真實時間（#135 主審 P2）。
+   */
+  now?: () => number;
 }
 
 export interface CircleGenerationReport {
@@ -192,36 +198,73 @@ function budgetOf(deps: CircleGenerationDeps): CircleTimeBudget {
   return deps.timeBudget ?? CIRCLE_TIME_BUDGET;
 }
 
+function clockMs(deps: CircleGenerationDeps): number {
+  return (deps.now ?? Date.now)();
+}
+
+/**
+ * 同一次補生成共用的保險絲狀態：任何一筆記帳讓今天到達預算，這一批後面的模型呼叫
+ * 都停（#135 主審 P2）。生成在同一刻平行開始（一批最多 4 則），所以實際被停掉的是
+ * 生成之後的審稿；下一批開工時另外讀 DB 上的保險絲。
+ */
+interface CircleBatch {
+  blown: boolean;
+}
+
+/** 記帳的回傳（保險絲關或寫入失敗是 null）到達預算，就讓這一批停下。 */
+function markIfBlown(
+  deps: CircleGenerationDeps,
+  batch: CircleBatch,
+  record: { after: number } | null,
+): void {
+  const budget = deps.config.costBudgetUsd;
+  if (
+    record !== null && budget !== null && shouldDegrade(record.after, budget)
+  ) {
+    batch.blown = true;
+  }
+}
+
 /** 呼叫 DeepSeek 並把花費記進 D27 帳本（成功、失敗都記；拿不到用量記保守估值）。 */
 async function callModel(
   deps: CircleGenerationDeps,
+  batch: CircleBatch,
   args: Omit<DeepSeekArgs, "apiKey">,
 ): Promise<{ text: string } | { error: string }> {
-  const calledAt = new Date();
+  const calledAt = new Date(clockMs(deps));
   try {
     const result = await deps.callDeepSeek({ ...args, apiKey: deps.apiKey });
-    await recordCircleCall({
-      supabase: deps.supabase,
-      budgetUsd: deps.config.costBudgetUsd,
-      usage: result.usage,
-      calledAt,
-    });
+    markIfBlown(
+      deps,
+      batch,
+      await recordCircleCall({
+        supabase: deps.supabase,
+        budgetUsd: deps.config.costBudgetUsd,
+        usage: result.usage,
+        calledAt,
+      }),
+    );
     return { text: result.text };
   } catch (e) {
-    await recordCircleCall({
-      supabase: deps.supabase,
-      budgetUsd: deps.config.costBudgetUsd,
-      usage: e instanceof DeepSeekCallError ? e.usage : null,
-      calledAt,
-    });
+    markIfBlown(
+      deps,
+      batch,
+      await recordCircleCall({
+        supabase: deps.supabase,
+        budgetUsd: deps.config.costBudgetUsd,
+        usage: e instanceof DeepSeekCallError ? e.usage : null,
+        calledAt,
+      }),
+    );
     return { error: e instanceof Error ? e.message : String(e) };
   }
 }
 
-type ReviewOutcome = { ok: true } | { ok: false; violations: string[] } | {
-  ok: false;
-  deadline: true;
-};
+type ReviewOutcome =
+  | { ok: true }
+  | { ok: false; violations: string[] }
+  | { ok: false; deadline: true }
+  | { ok: false; fuse: true };
 
 /**
  * 審稿並記帳。死線已過就不呼叫；審稿因為死線中止（呼叫失敗而且已經過了死線）回
@@ -229,6 +272,7 @@ type ReviewOutcome = { ok: true } | { ok: false; violations: string[] } | {
  */
 async function review(
   deps: CircleGenerationDeps,
+  batch: CircleBatch,
   opts: {
     domain: CircleDomainCode;
     extraRuleDomains: readonly CircleDomainCode[];
@@ -237,28 +281,51 @@ async function review(
   },
   deadlineAt: number,
 ): Promise<ReviewOutcome> {
-  if (deadlineAt - Date.now() <= 0) return { ok: false, deadline: true };
+  // 審稿前再看一次保險絲：這一批前面的記帳已經到達預算，或 DB 上今天已經燒斷，
+  // 就不再呼叫模型（讀不到 DB 照舊 fail-open）。
+  if (batch.blown) return { ok: false, fuse: true };
+  const fuse = await readCircleFuse({
+    supabase: deps.supabase,
+    budgetUsd: deps.config.costBudgetUsd,
+    now: new Date(clockMs(deps)),
+  });
+  if (fuse.blown) {
+    batch.blown = true;
+    return { ok: false, fuse: true };
+  }
+  if (deadlineAt - clockMs(deps) <= 0) return { ok: false, deadline: true };
   const run = await runCircleReview({
     callDeepSeek: deps.callDeepSeek,
     apiKey: deps.apiKey,
     ...opts,
-    timeoutMs: remainingTimeout(deadlineAt, 10_000),
+    timeoutMs: remainingTimeout(deps, deadlineAt, 10_000),
+    now: deps.now,
   });
-  await recordCircleCall({
-    supabase: deps.supabase,
-    budgetUsd: deps.config.costBudgetUsd,
-    usage: run.usage,
-    calledAt: run.calledAt,
-  });
+  markIfBlown(
+    deps,
+    batch,
+    await recordCircleCall({
+      supabase: deps.supabase,
+      budgetUsd: deps.config.costBudgetUsd,
+      usage: run.usage,
+      calledAt: run.calledAt,
+    }),
+  );
   if (run.ok) return { ok: true };
-  if (run.violations.includes("model_error") && Date.now() >= deadlineAt) {
+  if (
+    run.violations.includes("model_error") && clockMs(deps) >= deadlineAt
+  ) {
     return { ok: false, deadline: true };
   }
   return { ok: false, violations: run.violations };
 }
 
-function remainingTimeout(deadlineAt: number, cap: number): number {
-  return Math.max(1, Math.min(cap, deadlineAt - Date.now()));
+function remainingTimeout(
+  deps: CircleGenerationDeps,
+  deadlineAt: number,
+  cap: number,
+): number {
+  return Math.max(1, Math.min(cap, deadlineAt - clockMs(deps)));
 }
 
 /** 把第一個符合條件的項目移到最前面，其他照原順序（拿它先探路）。 */
@@ -352,6 +419,8 @@ interface DuePost {
 
 interface ReservedPost extends DuePost {
   token: string;
+  /** 這次是第幾次嘗試（最後一次碰到死線也要 release，才會轉 exhausted）。 */
+  attemptCount: number;
   needsReview: boolean;
 }
 
@@ -445,7 +514,7 @@ export async function fillCirclePosts(opts: {
     if (needsReview && reviewBlocked) continue;
     const required = budget.generationMinMs +
       (needsReview ? budget.reviewMs : 0);
-    if (deadlineAt - Date.now() < required) {
+    if (deadlineAt - clockMs(deps) < required) {
       // 要審稿的需要比較多時間；不用審稿的都放不下，就整批停。
       if (needsReview) continue;
       report.outcomes.push({ key: item.key, outcome: "deadline" });
@@ -491,17 +560,24 @@ export async function fillCirclePosts(opts: {
       if (reserved.capReached) break;
       continue;
     }
-    selected.push({ ...item, token: reserved.token, needsReview });
+    selected.push({
+      ...item,
+      token: reserved.token,
+      attemptCount: reserved.attemptCount,
+      needsReview,
+    });
   }
 
+  const batch: CircleBatch = { blown: false };
   const outcomes = await Promise.all(
     selected.map((item) =>
-      generateReservedPost(deps, item, deadlineAt, budget)
+      generateReservedPost(deps, batch, item, deadlineAt, budget)
     ),
   );
   selected.forEach((item, index) =>
     report.outcomes.push({ key: item.key, outcome: outcomes[index] })
   );
+  if (batch.blown) report.fuseBlown = true;
   return report;
 }
 
@@ -532,11 +608,12 @@ async function publishViral(
 /** 已經認領到的一則：生成 → 守門 →（審稿）→ commit。不丟例外。 */
 async function generateReservedPost(
   deps: CircleGenerationDeps,
+  batch: CircleBatch,
   item: ReservedPost,
   deadlineAt: number,
   budget: CircleTimeBudget,
 ): Promise<string> {
-  const { post, token, needsReview, key } = item;
+  const { post, token, needsReview, key, attemptCount } = item;
   const release = async (outcome: string) => {
     const error = await releaseCirclePost(deps.supabase, post, token);
     if (error) {
@@ -544,24 +621,31 @@ async function generateReservedPost(
     }
     return outcome;
   };
+  // 死線中止一般不 release（留給租約逾時接手，免得馬上又被別的請求多燒一次 attempt；
+  // 同 moments_handler）。最後一次嘗試例外：不 release 的話那一列永遠停在 reserved，
+  // 走不到轉 exhausted 的那一段（#135 主審 P3）。
+  const deadline = () =>
+    attemptCount >= CIRCLE_MAX_ATTEMPTS
+      ? release("deadline")
+      : Promise.resolve("deadline");
   try {
     // 要審稿的，生成要把審稿的時間留下來。
     const generationDeadline = deadlineAt - (needsReview ? budget.reviewMs : 0);
-    // 認領之後也可能已經過了死線：不打模型、不 release（留給租約逾時接手，免得
-    // 馬上又被別的請求多燒一次 attempt；同 moments_handler）。
-    if (generationDeadline - Date.now() <= 0) return "deadline";
-    const model = await callModel(deps, {
+    // 認領之後也可能已經過了死線：不打模型。
+    if (generationDeadline - clockMs(deps) <= 0) return await deadline();
+    const model = await callModel(deps, batch, {
       messages: buildCirclePostMessages(post),
       maxTokens: CIRCLE_POST_MODEL_PARAMS.maxTokens,
       temperature: CIRCLE_POST_MODEL_PARAMS.temperature,
       jsonMode: true,
       timeoutMs: remainingTimeout(
+        deps,
         generationDeadline,
         CIRCLE_POST_MODEL_PARAMS.timeoutMs,
       ),
     });
     if ("error" in model) {
-      if (Date.now() >= generationDeadline) return "deadline";
+      if (clockMs(deps) >= generationDeadline) return await deadline();
       return await release("model_error");
     }
 
@@ -578,14 +662,15 @@ async function generateReservedPost(
     }
 
     if (needsReview) {
-      const verdict = await review(deps, {
+      const verdict = await review(deps, batch, {
         domain: post.topicTag,
         extraRuleDomains: [],
         fictionalNames: circleFictionalNames([post.topicTag], [post.authorId]),
         texts: [body],
       }, deadlineAt);
       if (!verdict.ok) {
-        if ("deadline" in verdict) return "deadline";
+        if ("deadline" in verdict) return await deadline();
+        if ("fuse" in verdict) return await release("fuse_blown");
         logWarn("practice_circle_post_review_rejected", {
           post: key,
           violations: verdict.violations,
@@ -640,6 +725,7 @@ interface ThreadJob {
 
 interface ReservedWave extends ThreadJob {
   token: string;
+  attemptCount: number;
 }
 
 /**
@@ -716,7 +802,7 @@ export async function fillCircleThreads(opts: {
     if (job.needsReview && reviewBlocked) continue;
     const required = budget.generationMinMs + budget.perCommentMs * job.size +
       (job.needsReview ? budget.reviewMs : 0);
-    if (deadlineAt - Date.now() < required) {
+    if (deadlineAt - clockMs(deps) < required) {
       // 長串放不下，短的可能放得下：跳過這一串，繼續挑。
       report.outcomes.push({ key, outcome: "deadline" });
       continue;
@@ -762,11 +848,18 @@ export async function fillCircleThreads(opts: {
       if (reserved.capReached) break;
       continue;
     }
-    selected.push({ ...job, token: reserved.token });
+    selected.push({
+      ...job,
+      token: reserved.token,
+      attemptCount: reserved.attemptCount,
+    });
   }
 
+  const batch: CircleBatch = { blown: false };
   const outcomes = await Promise.all(
-    selected.map((job) => generateReservedWave(deps, job, deadlineAt, budget)),
+    selected.map((job) =>
+      generateReservedWave(deps, batch, job, deadlineAt, budget)
+    ),
   );
   selected.forEach((job, index) =>
     report.outcomes.push({
@@ -774,17 +867,20 @@ export async function fillCircleThreads(opts: {
       outcome: outcomes[index],
     })
   );
+  if (batch.blown) report.fuseBlown = true;
   return report;
 }
 
 /** 已經認領到的一波：照骨架生成 → 守門 →（審稿）→ commit。不丟例外。 */
 async function generateReservedWave(
   deps: CircleGenerationDeps,
+  batch: CircleBatch,
   job: ReservedWave,
   deadlineAt: number,
   budget: CircleTimeBudget,
 ): Promise<string> {
-  const { target, wave, heat, existing, token, needsReview } = job;
+  const { target, wave, heat, existing, token, needsReview, attemptCount } =
+    job;
   const key = circleThreadWaveKey(target.postKey, wave);
   const release = async (outcome: string) => {
     const error = await releaseCircleThread(deps.supabase, {
@@ -797,9 +893,13 @@ async function generateReservedWave(
     }
     return outcome;
   };
+  const deadline = () =>
+    attemptCount >= CIRCLE_MAX_ATTEMPTS
+      ? release("deadline")
+      : Promise.resolve("deadline");
   try {
     const generationDeadline = deadlineAt - (needsReview ? budget.reviewMs : 0);
-    if (generationDeadline - Date.now() <= 0) return "deadline";
+    if (generationDeadline - clockMs(deps) <= 0) return await deadline();
 
     const cast = circleThreadCast(target, heat);
     const skeleton = circleThreadSkeleton({
@@ -811,7 +911,7 @@ async function generateReservedWave(
     });
     if (skeleton.length === 0) return await release("empty_skeleton");
 
-    const model = await callModel(deps, {
+    const model = await callModel(deps, batch, {
       messages: buildCircleThreadMessages({
         post: target,
         body: target.body,
@@ -825,12 +925,13 @@ async function generateReservedWave(
       temperature: CIRCLE_THREAD_MODEL_PARAMS.temperature,
       jsonMode: true,
       timeoutMs: remainingTimeout(
+        deps,
         generationDeadline,
         CIRCLE_THREAD_MODEL_PARAMS.timeoutMs,
       ),
     });
     if ("error" in model) {
-      if (Date.now() >= generationDeadline) return "deadline";
+      if (clockMs(deps) >= generationDeadline) return await deadline();
       return await release("model_error");
     }
 
@@ -872,7 +973,7 @@ async function generateReservedWave(
 
     if (needsReview) {
       const ruleDomains = circleThreadRuleDomains(target);
-      const verdict = await review(deps, {
+      const verdict = await review(deps, batch, {
         domain: target.topicTag,
         extraRuleDomains: ruleDomains.filter((d) => d !== target.topicTag),
         fictionalNames: circleFictionalNames(
@@ -882,7 +983,8 @@ async function generateReservedWave(
         texts: kept.map((c) => c.body),
       }, deadlineAt);
       if (!verdict.ok) {
-        if ("deadline" in verdict) return "deadline";
+        if ("deadline" in verdict) return await deadline();
+        if ("fuse" in verdict) return await release("fuse_blown");
         logWarn("practice_circle_thread_review_rejected", {
           thread: key,
           violations: verdict.violations,

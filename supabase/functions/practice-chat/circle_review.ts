@@ -124,8 +124,11 @@ export function parseCircleReview(raw: string): CircleReviewVerdict {
     return { ok: false, violations: ["unreadable"] };
   }
   const record = parsed as Record<string, unknown>;
-  const violations = Array.isArray(record.violations)
-    ? record.violations.filter((v): v is string => typeof v === "string")
+  // 違規清單要整個都是字串才算讀得懂；先濾掉怪項目再看是不是空的，會把
+  // `[{"code":"slur"}]`、`[null]` 誤判成通過（#135 主審 P2）。
+  const violations = Array.isArray(record.violations) &&
+      record.violations.every((v) => typeof v === "string")
+    ? record.violations as string[]
     : null;
   if (typeof record.ok !== "boolean" || violations === null) {
     return { ok: false, violations: ["unreadable"] };
@@ -152,8 +155,10 @@ export async function runCircleReview(opts: {
   fictionalNames?: readonly string[];
   texts: readonly string[];
   timeoutMs?: number;
+  /** 測試注入的時鐘（毫秒），決定記帳的呼叫時刻；預設 `Date.now`。 */
+  now?: () => number;
 }): Promise<CircleReviewRun> {
-  const calledAt = new Date();
+  const calledAt = new Date((opts.now ?? Date.now)());
   try {
     const result = await opts.callDeepSeek({
       apiKey: opts.apiKey,

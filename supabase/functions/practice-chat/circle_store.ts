@@ -71,7 +71,7 @@ function isoDateOf(value: unknown): string | null {
 // ── 認領的共用結果 ─────────────────────────────────────────────────────────
 
 export type CircleReserveResult =
-  | { kind: "claimed"; token: string }
+  | { kind: "claimed"; token: string; attemptCount: number }
   | { kind: "unclaimed"; capReached: boolean }
   | { kind: "error"; message: string };
 
@@ -88,6 +88,7 @@ function reserveResultOf(
   return {
     kind: "claimed",
     token: typeof row.token === "string" ? row.token : sentToken,
+    attemptCount: typeof row.attempt_count === "number" ? row.attempt_count : 1,
   };
 }
 

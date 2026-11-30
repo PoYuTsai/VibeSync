@@ -31,7 +31,12 @@ export const CIRCLE_COMMENT_MAX_CHARS = 60;
  * 「D12棟」「F15戰機」這種正常文字。
  */
 const INTERNAL_ID_PATTERN =
-  /pb_\d{3}|city_[a-z0-9_]+|(?<![A-Za-z0-9])c\d{1,3}(?![A-Za-z0-9])/u;
+  /pb_\d{3}|city_[a-z0-9_]+|(?<![a-z0-9])c\d{1,3}(?![a-z0-9])/iu;
+
+/** 比對內部代號前先正規化：全形轉半形、拿掉零寬字元（#135 主審 P3）。 */
+function internalIdProbe(text: string): string {
+  return text.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/gu, "");
+}
 
 function stripCodeFence(value: string): string {
   const trimmed = value.trim();
@@ -55,7 +60,9 @@ function parseObject(raw: string): Record<string, unknown> | null {
 
 /** 可見文字的共用守門；不過就丟錯誤碼。 */
 function guardVisibleText(body: string): void {
-  if (INTERNAL_ID_PATTERN.test(body)) throw new Error("circle_internal_id");
+  if (INTERNAL_ID_PATTERN.test(internalIdProbe(body))) {
+    throw new Error("circle_internal_id");
+  }
   rejectVisibleInternalLabelLeak(body, "circle_internal_label_leak");
   rejectL4UnsafeVisibleText(body, "circle_unsafe_visible_text");
   if (containsPromptLeak(body, CIRCLE_PROMPT_SENTINELS)) {
