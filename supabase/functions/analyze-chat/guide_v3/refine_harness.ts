@@ -263,6 +263,18 @@ function fakeSupabase(
     if (!state.allowance || state.allowance.day_utc !== today) {
       state.allowance = { day_utc: today, used_count: 0 };
     }
+    // 跟正式授權函式一樣：先刪掉這個帳號 7 天前的授權紀錄（`20260729000000_refine_free_allowance.sql` 的 DELETE），
+    // 再找同一個編號。過期的舊授權不能沿用（程式主審第 1 輪 P2-4）。
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const userPrefix = `${String(args.p_user_id)}:`;
+    for (const [storedKey, claim] of state.claims) {
+      if (
+        storedKey.startsWith(userPrefix) &&
+        Date.parse(claim.created_at) < cutoff
+      ) {
+        state.claims.delete(storedKey);
+      }
+    }
     const claimKey = key(args.p_user_id, args.p_request_id);
     const existing = state.claims.get(claimKey);
     const used = state.allowance.used_count;

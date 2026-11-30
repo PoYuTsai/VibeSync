@@ -508,16 +508,42 @@ Deno.test("授權紀錄是沒授權：403；前一天被拒的編號今天再送
   assertNoWork(out);
 });
 
-Deno.test("授權紀錄只看 7 天內：8 天前的紀錄不看，照常調", async () => {
+Deno.test("授權紀錄只看 7 天內：8 天前的授權不沿用——照正式授權函式先刪掉、重新授權一次、今天用量 +1；之後同一個 requestId 重播不再加（程式主審第 1 輪 P2-4）", async () => {
   const ledgerId = await guideV3RefineRequestId(REQUEST_ID);
-  const out = await run(body(), "那就週六\n我來訂位", {
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    .toISOString();
+  const state = initialRefineHarnessState({
+    freeAllowance: 3,
     claims: [{
       requestId: ledgerId,
       granted: true,
-      createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+      dayUtc: eightDaysAgo.slice(0, 10),
+      createdAt: eightDaysAgo,
     }],
   });
+  const out = await run(body(), "那就週六\n我來訂位", {}, state);
   assertEquals(out.status, 200);
+  const consume = out.rpcs.filter((r) =>
+    r.fn === "consume_refine_free_allowance"
+  );
+  assertEquals(consume.length, 1);
+  // 新的一筆授權：今天的日期、剛剛建立，今天用量 +1。
+  const claim = state.claims.get(claimKey(ledgerId))!;
+  assertEquals(claim.granted, true);
+  assertEquals(claim.day_utc, TODAY);
+  assert(Date.parse(claim.created_at) > Date.now() - 60_000);
+  assertEquals(state.allowance?.used_count, 4);
+  assertEquals(
+    (out.json.usage as Record<string, unknown>).refineFreeRemaining,
+    6,
+  );
+
+  // 同一個 requestId 再送：帳本已經有了，重播、不再授權，用量不變。
+  const replay = await run(body(), "不該被呼叫", {}, state);
+  assertEquals(replay.status, 200);
+  assertEquals(replay.models.length, 0);
+  assert(!rpcNames(replay).includes("consume_refine_free_allowance"));
+  assertEquals(state.allowance?.used_count, 4);
 });
 
 Deno.test("剩 0 時，第 2 步查不到、這之間授權剛好成立：不回 403，照「處理中」處理；帳本剛好有了就重播", async () => {
