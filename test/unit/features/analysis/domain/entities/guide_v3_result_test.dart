@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/analysis/domain/entities/game_stage.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
@@ -532,6 +534,35 @@ void main() {
       }
       // 新伺服器上線前出的卡（沒有這兩欄）不給入口。
       expect(GuideV3Card.fromJson(_card(4))!.refineSpec, isNull);
+    });
+
+    test('同一張卡從串流事件、最後結果、存檔再重開讀到的走向、問句額度、問句數都一樣，送出的規格也一樣（#128 規格 5）', () {
+      final event = {
+        ..._card(2, task: 'push', messages: ['週六要不要一起去？']),
+        'direction': 'together',
+        'questionBudget': 1,
+        'questionCount': 1,
+      };
+      final fromStream = GuideV3Card.fromJson(event)!;
+      final fromFinal =
+          GuideV3Result.fromJson(_final(cards: [event]))!.cards.single;
+      // 存檔＝整份回應的 JSON；重開時再解析一次。
+      final saved = jsonDecode(
+        jsonEncode(GuideV3Result.fromJson(_final(cards: [event]))!.rawResponse),
+      );
+      final reopened = GuideV3Result.fromJson(saved)!.cards.single;
+      final specs = [fromStream, fromFinal, reopened].map((c) => c.refineSpec);
+      expect(specs.toSet(), hasLength(1));
+      final spec = specs.first!;
+      expect(spec.direction, 'together');
+      expect(spec.questionBudget, 1);
+      expect(spec.questionCount, 1);
+      expect(
+        [fromStream, fromFinal, reopened]
+            .map((c) => jsonEncode(c.refineSpec!.toRequestJson()))
+            .toSet(),
+        hasLength(1),
+      );
     });
 
     test('再調結果要照則留住空格：原稿有空格才查，則數與每一則的段數都要一樣', () {

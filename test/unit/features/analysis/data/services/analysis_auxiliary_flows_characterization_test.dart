@@ -115,6 +115,43 @@ void main() {
     expect(bodies.single.containsKey('expectedUserId'), isFalse);
   });
 
+  test('截圖辨識照舊（#128 規格 3.4）：權杖在等 App 版本之前就取好，等的時候換帳號也帶原本的權杖；單次送出、不重送；不帶任務卡的欄位',
+      () async {
+    final bodies = <Map<String, dynamic>>[];
+    final tokens = <String?>[];
+    var token = 'token-a';
+    final service = AnalysisAuxiliaryClient(
+      clientFactory: () => MockClient((request) async {
+        bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        tokens.add(request.headers['Authorization']);
+        return http.Response(
+          jsonEncode({'code': 'AI_SERVICE_UNAVAILABLE', 'message': '忙碌'}),
+          503,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+      accessTokenProvider: () => token,
+      expectedTierProvider: () => null,
+      revenueCatAppUserIdProvider: () async => null,
+      clientBuildProvider: () async {
+        token = 'token-b';
+        return 552;
+      },
+    );
+    await expectLater(
+      service.recognizeScreenshots(images: [
+        Uint8List.fromList([1, 2, 3])
+      ]),
+      throwsA(anything),
+    );
+    expect(tokens, ['Bearer token-a']);
+    final body = bodies.single;
+    expect(body['recognizeOnly'], isTrue);
+    for (final key in ['expectedUserId', 'guideV3Card', 'quick']) {
+      expect(body.containsKey(key), isFalse, reason: key);
+    }
+  });
+
   group('OCR recognizeOnly wire 形狀', () {
     test('圖片依序編 1..n、mediaType 固定 jpeg、recognizeOnly 旗標在場', () async {
       final bodies = <Map<String, dynamic>>[];
