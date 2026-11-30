@@ -19,6 +19,7 @@ import {
   circleDailyPlan,
   type CirclePlannedPost,
   circlePostKey,
+  circleScheduledViral,
   circleViralPostsOn,
   highEntertainmentShare,
 } from "./circle_schedule.ts";
@@ -299,4 +300,20 @@ Deno.test("貼文鍵照 5.1 的格式", () => {
     circlePostKey({ authorId: "pb_017", postDate: "2026-11-27", slot: 1 }),
     "c:pb_017:2026-11-27:1",
   );
+});
+
+Deno.test("circleScheduledViral：只認排程真的排到的爆文格子，一般貼文與對不上的作者回 null", () => {
+  const plan = circleDailyPlan("2026-12-10", { viralLaunchDate: "2026-12-09" });
+  const viral = plan.find((post) => post.kind === "viral")!;
+  const content = circleScheduledViral(viral);
+  assert(content);
+  assert(content.body.length > 0);
+  assert(content.imageId.startsWith("viral_"));
+  const regular = plan.find((post) => post.kind !== "viral")!;
+  assertEquals(circleScheduledViral(regular), null);
+  assertEquals(
+    circleScheduledViral({ ...viral, authorId: regular.authorId }),
+    null,
+  );
+  assertEquals(circleScheduledViral({ ...viral, viralId: null }), null);
 });

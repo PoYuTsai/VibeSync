@@ -25,6 +25,9 @@
 #   釘死（這份清單也是部署前關卡，所以測試不讀 docs/），帳本與 RPC 的名字對 M1 migration，
 #   旗標關＝零 DB 讀寫、DB 壞掉 fail-open。deepseek_test.ts 守 DeepSeek 呼叫與用量解析
 #   （stub fetch，不連網）。兩支在生活圈 PR-4a 加入；在那之前 deepseek.ts 在 CI 沒有守門。
+# - 生活圈 PR-4b 的生成測試：circle_store_test.ts 把 RPC 名稱、參數與回傳欄位對 M1 migration；
+#   circle_generate_test.ts 用記憶體版的假 DB 與假 DeepSeek 驗生成流程（先扣審稿帳本、保險絲、
+#   每次認領用新 token）；其他四支是留言串結構、prompt、審稿與草稿守門。都不讀 docs/、不連網。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -92,6 +95,12 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_global_migration_source_test.ts \
   supabase/functions/practice-chat/circle_cost_test.ts \
   supabase/functions/practice-chat/deepseek_test.ts \
+  supabase/functions/practice-chat/circle_store_test.ts \
+  supabase/functions/practice-chat/circle_thread_plan_test.ts \
+  supabase/functions/practice-chat/circle_prompt_test.ts \
+  supabase/functions/practice-chat/circle_review_test.ts \
+  supabase/functions/practice-chat/circle_draft_test.ts \
+  supabase/functions/practice-chat/circle_generate_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
