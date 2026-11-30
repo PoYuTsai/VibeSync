@@ -1,9 +1,10 @@
 // 伺服器退回舊版的驗證（#128 規格第 7 節，設計審第 3 輪 P1-2 與新發現）：從 git worktree 載入指定 SHA 的
 // analyze-chat handler，自己注入假依賴——今天的免費次數已用完、授權一律拒絕、則數也已用完（不用舊版 harness 的
 // 預設值：舊 harness 回空投影與成功授權，照用驗不到「已用完」的前提）——送一次新 App 的 version 2 任務卡請求：
-// 要回 400 INVALID_GUIDE_V3_CARD，授權 RPC、模型、結算、加扣則數的呼叫都是 0。帶 --ocr 時另外送一次截圖辨識：
-// 則數用完的帳號要照樣被擋、不呼叫模型（退回目標要保有現行的截圖辨識額度守門；44022609 沒有，所以它只拿來驗
-// 舊解析器、不能部署）。
+// 要回 400 INVALID_GUIDE_V3_CARD，授權 RPC、模型、結算、加扣則數的呼叫都是 0。帶 --ocr 時另外送兩次截圖辨識
+// （本月則數用完、今天則數用完各一次）：都要被額度守門擋下——回 429、對應的 error 與剩餘 0，不呼叫模型、不進 OCR
+// 計次（退回目標要保有現行的截圖辨識額度守門；44022609 沒有，所以它只拿來驗舊解析器、不能部署）。其他錯誤（400、
+// 401、500）不算擋下（程式主審第 1 輪 P2-3）。
 //
 //   git worktree add /tmp/vs-44022609 44022609
 //   deno run --no-prompt --allow-read --allow-env \
@@ -32,7 +33,12 @@ export interface RollbackRun {
   readonly code: string | null;
   readonly modelCalls: number;
   readonly rpcs: readonly RollbackRpc[];
+  /// 回應的 JSON（截圖辨識要看 error 與剩餘次數）。
+  readonly body?: Record<string, unknown>;
 }
+
+/// 注入哪一種則數用完：任務卡兩種都用完；截圖辨識分開驗本月、今天。
+export type QuotaExhausted = "both" | "monthly" | "daily";
 
 // deno-lint-ignore no-explicit-any
 export type HandlerFactory = (deps: { createSupabaseClient: () => any }) => (
@@ -76,15 +82,20 @@ export function ocrRequestBody(): Record<string, unknown> {
   };
 }
 
-/// 免費次數已用完、授權一律拒絕、則數也已用完的假 Supabase（照舊版 handler 會讀的表）。
+/// 免費次數已用完、授權一律拒絕、則數也已用完的假 Supabase（照舊版 handler 會讀的表）。[quota] 決定用完的是本月、
+/// 今天，還是兩個都用完；重設時間是現在，handler 不會把它歸零。
 // deno-lint-ignore no-explicit-any
-export function exhaustedSupabase(rpcs: RollbackRpc[]): any {
+export function exhaustedSupabase(
+  rpcs: RollbackRpc[],
+  quota: QuotaExhausted = "both",
+  // deno-lint-ignore no-explicit-any
+): any {
   const nowIso = new Date().toISOString();
   const today = nowIso.slice(0, 10);
   const subscription = {
     tier: "free",
-    monthly_messages_used: 100000,
-    daily_messages_used: 100000,
+    monthly_messages_used: quota === "daily" ? 0 : 100000,
+    daily_messages_used: quota === "monthly" ? 0 : 100000,
     daily_reset_at: nowIso,
     monthly_reset_at: nowIso,
   };
@@ -143,11 +154,12 @@ export function exhaustedSupabase(rpcs: RollbackRpc[]): any {
 export async function runOnce(
   createHandler: HandlerFactory,
   body: Record<string, unknown>,
+  quota: QuotaExhausted = "both",
 ): Promise<RollbackRun> {
   const rpcs: RollbackRpc[] = [];
   let modelCalls = 0;
   const handler = createHandler({
-    createSupabaseClient: () => exhaustedSupabase(rpcs),
+    createSupabaseClient: () => exhaustedSupabase(rpcs, quota),
   });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL, _init?: RequestInit) => {
@@ -201,6 +213,7 @@ export async function runOnce(
       code: typeof json?.code === "string" ? json.code : null,
       modelCalls,
       rpcs,
+      body: json && typeof json === "object" ? json : {},
     };
   } finally {
     globalThis.fetch = originalFetch;
@@ -225,14 +238,49 @@ export function taskCardFailures(run: RollbackRun): string[] {
   return failures;
 }
 
-/// 截圖辨識的驗收：則數用完的帳號照樣被擋，不呼叫模型。
-export function ocrFailures(run: RollbackRun): string[] {
+/// 截圖辨識的額度守門：本月、今天則數用完各自回的 429（基準 `analyze_chat_handler.ts:648–657` 那兩段）。
+export const OCR_QUOTA_GATES = {
+  monthly: { error: "Monthly limit exceeded", remaining: "monthlyRemaining" },
+  daily: { error: "Daily limit exceeded", remaining: "dailyRemaining" },
+} as const;
+
+/// 進了 OCR 計次或加扣則數：額度守門擋下時一次都不能有。
+export const OCR_FORBIDDEN_RPCS = ["increment_ocr_usage", "increment_usage"];
+
+/// 截圖辨識的驗收：一定要是額度守門擋下（429、對應的 error、剩餘 0），不呼叫模型、不進 OCR 計次。400、401、500
+/// 這些別的錯誤不算（程式主審第 1 輪 P2-3）。
+export function ocrFailures(
+  run: RollbackRun,
+  quota: "monthly" | "daily",
+): string[] {
   const failures: string[] = [];
-  if (run.status === 200) {
-    failures.push("則數用完的帳號截圖辨識沒有被擋（200）");
+  const gate = OCR_QUOTA_GATES[quota];
+  const label = quota === "monthly" ? "本月" : "今天";
+  if (run.status !== 429) {
+    failures.push(
+      `${label}則數用完的帳號截圖辨識要被額度守門擋下（429），實際 ${run.status}`,
+    );
+  }
+  if (run.body?.error !== gate.error) {
+    failures.push(
+      `${label}則數用完要回「${gate.error}」，實際 ${String(run.body?.error)}`,
+    );
+  }
+  if (run.body?.[gate.remaining] !== 0) {
+    failures.push(
+      `${label}則數用完時 ${gate.remaining} 要是 0，實際 ${
+        String(run.body?.[gate.remaining])
+      }`,
+    );
   }
   if (run.modelCalls !== 0) {
-    failures.push(`則數用完的帳號截圖辨識呼叫了模型 ${run.modelCalls} 次`);
+    failures.push(
+      `${label}則數用完的帳號截圖辨識呼叫了模型 ${run.modelCalls} 次`,
+    );
+  }
+  for (const fn of OCR_FORBIDDEN_RPCS) {
+    const n = run.rpcs.filter((r) => r.fn === fn).length;
+    if (n > 0) failures.push(`${label}則數用完的截圖辨識呼叫了 ${fn} ${n} 次`);
   }
   return failures;
 }
@@ -270,17 +318,38 @@ async function main(): Promise<void> {
     console.error =
       () => {};
   let card: RollbackRun;
-  let ocrRun: RollbackRun | null = null;
+  let ocrMonthly: RollbackRun | null = null;
+  let ocrDaily: RollbackRun | null = null;
   try {
     card = await runOnce(createAnalyzeChatHandler, taskCardRequestBody());
-    if (ocr) ocrRun = await runOnce(createAnalyzeChatHandler, ocrRequestBody());
+    if (ocr) {
+      ocrMonthly = await runOnce(
+        createAnalyzeChatHandler,
+        ocrRequestBody(),
+        "monthly",
+      );
+      ocrDaily = await runOnce(
+        createAnalyzeChatHandler,
+        ocrRequestBody(),
+        "daily",
+      );
+    }
   } finally {
     [console.log, console.info, console.warn, console.error] = saved;
   }
   const failures = [
     ...taskCardFailures(card),
-    ...(ocrRun ? ocrFailures(ocrRun) : []),
+    ...(ocrMonthly ? ocrFailures(ocrMonthly, "monthly") : []),
+    ...(ocrDaily ? ocrFailures(ocrDaily, "daily") : []),
   ];
+  const ocrSummary = (run: RollbackRun) => ({
+    status: run.status,
+    error: run.body?.error ?? null,
+    monthlyRemaining: run.body?.monthlyRemaining ?? null,
+    dailyRemaining: run.body?.dailyRemaining ?? null,
+    modelCalls: run.modelCalls,
+    rpcs: run.rpcs.map((r) => r.fn),
+  });
   print(JSON.stringify(
     {
       worktree,
@@ -290,13 +359,10 @@ async function main(): Promise<void> {
         modelCalls: card.modelCalls,
         rpcs: card.rpcs.map((r) => r.fn),
       },
-      ...(ocrRun
+      ...(ocrMonthly && ocrDaily
         ? {
-          ocr: {
-            status: ocrRun.status,
-            code: ocrRun.code,
-            modelCalls: ocrRun.modelCalls,
-          },
+          ocrMonthlyExhausted: ocrSummary(ocrMonthly),
+          ocrDailyExhausted: ocrSummary(ocrDaily),
         }
         : {}),
       failures,
