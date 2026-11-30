@@ -91,7 +91,9 @@
               "下次換妳請，那就下週找一天，我來訂位"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -104,7 +106,9 @@
               "下次就換你挑，我們週末找一天去，我來排時間"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -117,7 +121,9 @@
               "那下次就期待妳請囉"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -130,7 +136,9 @@
               "先說好，我很會吃，你要有心理準備"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -143,7 +151,9 @@
               "妳請的話，我要點兩份甜點"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -199,7 +209,9 @@
                     "下次換妳請，那就下週找一天，我來訂位"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -211,7 +223,9 @@
                     "下次就換你挑，我們週末找一天去，我來排時間"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -223,7 +237,9 @@
                     "那下次就期待妳請囉"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -235,7 +251,9 @@
                     "先說好，我很會吃，你要有心理準備"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -247,7 +265,9 @@
                     "妳請的話，我要點兩份甜點"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -331,7 +351,9 @@
                     "下次換妳請，那就下週找一天，我來訂位"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -343,7 +365,9 @@
                     "下次就換你挑，我們週末找一天去，我來排時間"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -355,7 +379,9 @@
                     "那下次就期待妳請囉"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -367,7 +393,9 @@
                     "先說好，我很會吃，你要有心理準備"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -379,7 +407,9 @@
                     "妳請的話，我要點兩份甜點"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -478,7 +508,9 @@
                   "下次換妳請，那就下週找一天，我來訂位"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -537,7 +569,9 @@
                 "下次換妳請，那就下週找一天，我來訂位"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -549,7 +583,9 @@
                 "下次就換你挑，我們週末找一天去，我來排時間"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -561,7 +597,9 @@
                 "那下次就期待妳請囉"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -573,7 +611,9 @@
                 "先說好，我很會吃，你要有心理準備"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -585,7 +625,9 @@
                 "妳請的話，我要點兩份甜點"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -839,7 +881,9 @@
               "那就照妳的步調，有想聊的時候再聊。"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 0,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -875,7 +919,9 @@
                     "那就照妳的步調，有想聊的時候再聊。"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -939,7 +985,9 @@
                     "那就照妳的步調，有想聊的時候再聊。"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -1018,7 +1066,9 @@
                   "那就照妳的步調，有想聊的時候再聊。"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 0,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -1057,7 +1107,9 @@
                 "那就照妳的步調，有想聊的時候再聊。"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 0,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -1509,7 +1561,9 @@
               "那個展我先記著，之後有空再說"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 0,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -1545,7 +1599,9 @@
                     "那個展我先記著，之後有空再說"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -1609,7 +1665,9 @@
                     "那個展我先記著，之後有空再說"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -1688,7 +1746,9 @@
                   "那個展我先記著，之後有空再說"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 0,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -1727,7 +1787,9 @@
                 "那個展我先記著，之後有空再說"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 0,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -1900,7 +1962,9 @@
               "忙完有空再說，不急"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 0,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -1936,7 +2000,9 @@
                     "忙完有空再說，不急"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -2000,7 +2066,9 @@
                     "忙完有空再說，不急"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -2079,7 +2147,9 @@
                   "忙完有空再說，不急"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 0,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -2118,7 +2188,9 @@
                 "忙完有空再說，不急"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 0,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -2311,7 +2383,9 @@
               "晚上六點左右吧，我把餐廳訂好，妳只要負責人到"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -2324,7 +2398,9 @@
               "我來挑地方，晚一點把時間跟地點傳你"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -2337,7 +2413,9 @@
               "禮拜天我等妳，晚上可以嗎？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -2350,7 +2428,9 @@
               "禮拜天你可要空出一個很餓的胃"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -2363,7 +2443,9 @@
               "那天晚上妳留給我，吃飯的地方我來找"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -2419,7 +2501,9 @@
                     "晚上六點左右吧，我把餐廳訂好，妳只要負責人到"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -2431,7 +2515,9 @@
                     "我來挑地方，晚一點把時間跟地點傳你"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -2443,7 +2529,9 @@
                     "禮拜天我等妳，晚上可以嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 4,
@@ -2455,7 +2543,9 @@
                     "禮拜天你可要空出一個很餓的胃"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -2467,7 +2557,9 @@
                     "那天晚上妳留給我，吃飯的地方我來找"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -2551,7 +2643,9 @@
                     "晚上六點左右吧，我把餐廳訂好，妳只要負責人到"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -2563,7 +2657,9 @@
                     "我來挑地方，晚一點把時間跟地點傳你"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -2575,7 +2671,9 @@
                     "禮拜天我等妳，晚上可以嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 4,
@@ -2587,7 +2685,9 @@
                     "禮拜天你可要空出一個很餓的胃"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -2599,7 +2699,9 @@
                     "那天晚上妳留給我，吃飯的地方我來找"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -2698,7 +2800,9 @@
                   "晚上六點左右吧，我把餐廳訂好，妳只要負責人到"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -2757,7 +2861,9 @@
                 "晚上六點左右吧，我把餐廳訂好，妳只要負責人到"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -2769,7 +2875,9 @@
                 "我來挑地方，晚一點把時間跟地點傳你"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -2781,7 +2889,9 @@
                 "禮拜天我等妳，晚上可以嗎？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 4,
@@ -2793,7 +2903,9 @@
                 "禮拜天你可要空出一個很餓的胃"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -2805,7 +2917,9 @@
                 "那天晚上妳留給我，吃飯的地方我來找"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -3055,7 +3169,9 @@
               "謝謝，那是在＿＿拍的，現場比照片還好看"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -3068,7 +3184,9 @@
               "你這麼認真看風景，是不是也很會挑地方？"
             ],
             "hasInventedDetail": true,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -3081,7 +3199,9 @@
               "那張我自己也滿喜歡的，你是看到風景才點進來的嗎？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.done",
@@ -3126,7 +3246,9 @@
                     "謝謝，那是在＿＿拍的，現場比照片還好看"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -3138,7 +3260,9 @@
                     "你這麼認真看風景，是不是也很會挑地方？"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -3150,7 +3274,9 @@
                     "那張我自己也滿喜歡的，你是看到風景才點進來的嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -3223,7 +3349,9 @@
                     "謝謝，那是在＿＿拍的，現場比照片還好看"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -3235,7 +3363,9 @@
                     "你這麼認真看風景，是不是也很會挑地方？"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -3247,7 +3377,9 @@
                     "那張我自己也滿喜歡的，你是看到風景才點進來的嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -3335,7 +3467,9 @@
                   "謝謝，那是在＿＿拍的，現場比照片還好看"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": true
+                "hasBlank": true,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -3383,7 +3517,9 @@
                 "謝謝，那是在＿＿拍的，現場比照片還好看"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -3395,7 +3531,9 @@
                 "你這麼認真看風景，是不是也很會挑地方？"
               ],
               "hasInventedDetail": true,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 3,
@@ -3407,7 +3545,9 @@
                 "那張我自己也滿喜歡的，你是看到風景才點進來的嗎？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             }
           ],
           "partial": false,
@@ -3657,7 +3797,9 @@
               "不過入門的話，我會先挑便宜好上手的傻瓜底片機，先拍再說，糊掉也算練習"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -3670,7 +3812,9 @@
               "我以前入門是從二手的小傻瓜機開始，三百塊買的，拍壞也不心疼。你預算大概抓多少？"
             ],
             "hasInventedDetail": true,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -3683,7 +3827,9 @@
               "入門機我會選簡單的全自動款，不用煩惱對焦跟光圈，先把拍的手感練出來"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -3696,7 +3842,9 @@
               "我的建議是先買台簡單好上手的，不要一開始就挑太硬的手動機，不然糊掉的只會更多"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -3709,7 +3857,9 @@
               "重點是先多拍幾卷，看看自己喜歡什麼感覺，再決定要不要升級。糊掉的那幾張我反而有點好奇"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -3765,7 +3915,9 @@
                     "不過入門的話，我會先挑便宜好上手的傻瓜底片機，先拍再說，糊掉也算練習"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -3777,7 +3929,9 @@
                     "我以前入門是從二手的小傻瓜機開始，三百塊買的，拍壞也不心疼。你預算大概抓多少？"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -3789,7 +3943,9 @@
                     "入門機我會選簡單的全自動款，不用煩惱對焦跟光圈，先把拍的手感練出來"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -3801,7 +3957,9 @@
                     "我的建議是先買台簡單好上手的，不要一開始就挑太硬的手動機，不然糊掉的只會更多"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -3813,7 +3971,9 @@
                     "重點是先多拍幾卷，看看自己喜歡什麼感覺，再決定要不要升級。糊掉的那幾張我反而有點好奇"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -3897,7 +4057,9 @@
                     "不過入門的話，我會先挑便宜好上手的傻瓜底片機，先拍再說，糊掉也算練習"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -3909,7 +4071,9 @@
                     "我以前入門是從二手的小傻瓜機開始，三百塊買的，拍壞也不心疼。你預算大概抓多少？"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -3921,7 +4085,9 @@
                     "入門機我會選簡單的全自動款，不用煩惱對焦跟光圈，先把拍的手感練出來"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -3933,7 +4099,9 @@
                     "我的建議是先買台簡單好上手的，不要一開始就挑太硬的手動機，不然糊掉的只會更多"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -3945,7 +4113,9 @@
                     "重點是先多拍幾卷，看看自己喜歡什麼感覺，再決定要不要升級。糊掉的那幾張我反而有點好奇"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -4044,7 +4214,9 @@
                   "不過入門的話，我會先挑便宜好上手的傻瓜底片機，先拍再說，糊掉也算練習"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -4103,7 +4275,9 @@
                 "不過入門的話，我會先挑便宜好上手的傻瓜底片機，先拍再說，糊掉也算練習"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -4115,7 +4289,9 @@
                 "我以前入門是從二手的小傻瓜機開始，三百塊買的，拍壞也不心疼。你預算大概抓多少？"
               ],
               "hasInventedDetail": true,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 3,
@@ -4127,7 +4303,9 @@
                 "入門機我會選簡單的全自動款，不用煩惱對焦跟光圈，先把拍的手感練出來"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -4139,7 +4317,9 @@
                 "我的建議是先買台簡單好上手的，不要一開始就挑太硬的手動機，不然糊掉的只會更多"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -4151,7 +4331,9 @@
                 "重點是先多拍幾卷，看看自己喜歡什麼感覺，再決定要不要升級。糊掉的那幾張我反而有點好奇"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -4441,7 +4623,9 @@
               "妳到之前跟我說一聲，我在出口附近等"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -4454,7 +4638,9 @@
               "你慢慢拿，不用趕"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -4467,7 +4653,9 @@
               "不然我會有點失望"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -4480,7 +4668,9 @@
               "路上小心，不用跑"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -4493,7 +4683,9 @@
               "讓我有點期待"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -4549,7 +4741,9 @@
                     "妳到之前跟我說一聲，我在出口附近等"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -4561,7 +4755,9 @@
                     "你慢慢拿，不用趕"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -4573,7 +4769,9 @@
                     "不然我會有點失望"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -4585,7 +4783,9 @@
                     "路上小心，不用跑"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -4597,7 +4797,9 @@
                     "讓我有點期待"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -4681,7 +4883,9 @@
                     "妳到之前跟我說一聲，我在出口附近等"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -4693,7 +4897,9 @@
                     "你慢慢拿，不用趕"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -4705,7 +4911,9 @@
                     "不然我會有點失望"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -4717,7 +4925,9 @@
                     "路上小心，不用跑"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -4729,7 +4939,9 @@
                     "讓我有點期待"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -4828,7 +5040,9 @@
                   "妳到之前跟我說一聲，我在出口附近等"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -4887,7 +5101,9 @@
                 "妳到之前跟我說一聲，我在出口附近等"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -4899,7 +5115,9 @@
                 "你慢慢拿，不用趕"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -4911,7 +5129,9 @@
                 "不然我會有點失望"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -4923,7 +5143,9 @@
                 "路上小心，不用跑"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -4935,7 +5157,9 @@
                 "讓我有點期待"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -5348,7 +5572,9 @@
               "週六下午我帶妳去，妳負責點喝的"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -5361,7 +5587,9 @@
               "週六下午一起去吧，我帶路，你負責挑位子"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -5374,7 +5602,9 @@
               "去了記得跟我說哪個位子最舒服"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -5388,7 +5618,9 @@
               "週六我可以帶你去，順便看看專家挑咖啡的品味"
             ],
             "hasInventedDetail": true,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -5401,7 +5633,9 @@
               "在＿＿，週六下午我帶妳去，當作請專家開個會"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -5457,7 +5691,9 @@
                     "週六下午我帶妳去，妳負責點喝的"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -5469,7 +5705,9 @@
                     "週六下午一起去吧，我帶路，你負責挑位子"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -5481,7 +5719,9 @@
                     "去了記得跟我說哪個位子最舒服"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -5494,7 +5734,9 @@
                     "週六我可以帶你去，順便看看專家挑咖啡的品味"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -5506,7 +5748,9 @@
                     "在＿＿，週六下午我帶妳去，當作請專家開個會"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -5590,7 +5834,9 @@
                     "週六下午我帶妳去，妳負責點喝的"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -5602,7 +5848,9 @@
                     "週六下午一起去吧，我帶路，你負責挑位子"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -5614,7 +5862,9 @@
                     "去了記得跟我說哪個位子最舒服"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -5627,7 +5877,9 @@
                     "週六我可以帶你去，順便看看專家挑咖啡的品味"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -5639,7 +5891,9 @@
                     "在＿＿，週六下午我帶妳去，當作請專家開個會"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -5738,7 +5992,9 @@
                   "週六下午我帶妳去，妳負責點喝的"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": true
+                "hasBlank": true,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -5797,7 +6053,9 @@
                 "週六下午我帶妳去，妳負責點喝的"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -5809,7 +6067,9 @@
                 "週六下午一起去吧，我帶路，你負責挑位子"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -5821,7 +6081,9 @@
                 "去了記得跟我說哪個位子最舒服"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -5834,7 +6096,9 @@
                 "週六我可以帶你去，順便看看專家挑咖啡的品味"
               ],
               "hasInventedDetail": true,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -5846,7 +6110,9 @@
                 "在＿＿，週六下午我帶妳去，當作請專家開個會"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -6102,7 +6368,9 @@
               "瞭解，謝謝妳直接說，那就祝妳聊得開心囉"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 0,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -6137,7 +6405,9 @@
                     "瞭解，謝謝妳直接說，那就祝妳聊得開心囉"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -6200,7 +6470,9 @@
                     "瞭解，謝謝妳直接說，那就祝妳聊得開心囉"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -6278,7 +6550,9 @@
                   "瞭解，謝謝妳直接說，那就祝妳聊得開心囉"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 0,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -6316,7 +6590,9 @@
                 "瞭解，謝謝妳直接說，那就祝妳聊得開心囉"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 0,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -6516,7 +6792,9 @@
               "不過搬家是大事，你自己最在意的是錢還是現在的生活圈？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -6529,7 +6807,9 @@
               "我的立場是：值得去，但你要先確定自己不是被風吹跑的"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -6542,7 +6822,9 @@
               "如果是，搬去新竹就只是換個地方生活，不是壞事"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -6555,7 +6837,9 @@
               "不過薪水高很多，這個代價感覺還撐得住，我投去的那票偏向試試看"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -6568,7 +6852,9 @@
               "我自己是偏向換，但最後還是要看你想過什麼樣的生活"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -6624,7 +6910,9 @@
                     "不過搬家是大事，你自己最在意的是錢還是現在的生活圈？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -6636,7 +6924,9 @@
                     "我的立場是：值得去，但你要先確定自己不是被風吹跑的"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -6648,7 +6938,9 @@
                     "如果是，搬去新竹就只是換個地方生活，不是壞事"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -6660,7 +6952,9 @@
                     "不過薪水高很多，這個代價感覺還撐得住，我投去的那票偏向試試看"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -6672,7 +6966,9 @@
                     "我自己是偏向換，但最後還是要看你想過什麼樣的生活"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -6756,7 +7052,9 @@
                     "不過搬家是大事，你自己最在意的是錢還是現在的生活圈？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -6768,7 +7066,9 @@
                     "我的立場是：值得去，但你要先確定自己不是被風吹跑的"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -6780,7 +7080,9 @@
                     "如果是，搬去新竹就只是換個地方生活，不是壞事"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -6792,7 +7094,9 @@
                     "不過薪水高很多，這個代價感覺還撐得住，我投去的那票偏向試試看"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -6804,7 +7108,9 @@
                     "我自己是偏向換，但最後還是要看你想過什麼樣的生活"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -6903,7 +7209,9 @@
                   "不過搬家是大事，你自己最在意的是錢還是現在的生活圈？"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 1
               },
               "chargedMessageCount": 2
             },
@@ -6962,7 +7270,9 @@
                 "不過搬家是大事，你自己最在意的是錢還是現在的生活圈？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 2,
@@ -6974,7 +7284,9 @@
                 "我的立場是：值得去，但你要先確定自己不是被風吹跑的"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -6986,7 +7298,9 @@
                 "如果是，搬去新竹就只是換個地方生活，不是壞事"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -6998,7 +7312,9 @@
                 "不過薪水高很多，這個代價感覺還撐得住，我投去的那票偏向試試看"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -7010,7 +7326,9 @@
                 "我自己是偏向換，但最後還是要看你想過什麼樣的生活"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -7309,7 +7627,9 @@
               "我是做＿＿的，出差沒妳想的那麼頻繁，不過妳怎麼會覺得我常出差？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -7322,7 +7642,9 @@
               "先說，我的貓沒有幫我作證"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -7335,7 +7657,9 @@
               "妳這樣問，感覺是想先確認我有沒有時間陪貓？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.done",
@@ -7381,7 +7705,9 @@
                     "我是做＿＿的，出差沒妳想的那麼頻繁，不過妳怎麼會覺得我常出差？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -7393,7 +7719,9 @@
                     "先說，我的貓沒有幫我作證"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -7405,7 +7733,9 @@
                     "妳這樣問，感覺是想先確認我有沒有時間陪貓？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -7479,7 +7809,9 @@
                     "我是做＿＿的，出差沒妳想的那麼頻繁，不過妳怎麼會覺得我常出差？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -7491,7 +7823,9 @@
                     "先說，我的貓沒有幫我作證"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -7503,7 +7837,9 @@
                     "妳這樣問，感覺是想先確認我有沒有時間陪貓？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -7592,7 +7928,9 @@
                   "我是做＿＿的，出差沒妳想的那麼頻繁，不過妳怎麼會覺得我常出差？"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": true
+                "hasBlank": true,
+                "questionBudget": 1,
+                "questionCount": 1
               },
               "chargedMessageCount": 2
             },
@@ -7641,7 +7979,9 @@
                 "我是做＿＿的，出差沒妳想的那麼頻繁，不過妳怎麼會覺得我常出差？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 2,
@@ -7653,7 +7993,9 @@
                 "先說，我的貓沒有幫我作證"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -7665,7 +8007,9 @@
                 "妳這樣問，感覺是想先確認我有沒有時間陪貓？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 1
             }
           ],
           "partial": false,
@@ -7908,7 +8252,9 @@
               "那家我也覺得讚，妳點了什麼？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -7921,7 +8267,9 @@
               "算了，這次先記你一筆"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -7933,7 +8281,9 @@
               "對吧，我就說不會雷"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -7945,7 +8295,9 @@
               "那你之後選餐廳可以先問我，我收費很合理"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -7958,7 +8310,9 @@
               "湯頭有喝完嗎？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.done",
@@ -8014,7 +8368,9 @@
                     "那家我也覺得讚，妳點了什麼？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -8026,7 +8382,9 @@
                     "算了，這次先記你一筆"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -8037,7 +8395,9 @@
                     "對吧，我就說不會雷"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -8048,7 +8408,9 @@
                     "那你之後選餐廳可以先問我，我收費很合理"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -8060,7 +8422,9 @@
                     "湯頭有喝完嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -8144,7 +8508,9 @@
                     "那家我也覺得讚，妳點了什麼？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -8156,7 +8522,9 @@
                     "算了，這次先記你一筆"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -8167,7 +8535,9 @@
                     "對吧，我就說不會雷"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -8178,7 +8548,9 @@
                     "那你之後選餐廳可以先問我，我收費很合理"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -8190,7 +8562,9 @@
                     "湯頭有喝完嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -8289,7 +8663,9 @@
                   "那家我也覺得讚，妳點了什麼？"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 1
               },
               "chargedMessageCount": 2
             },
@@ -8348,7 +8724,9 @@
                 "那家我也覺得讚，妳點了什麼？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 2,
@@ -8360,7 +8738,9 @@
                 "算了，這次先記你一筆"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -8371,7 +8751,9 @@
                 "對吧，我就說不會雷"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -8382,7 +8764,9 @@
                 "那你之後選餐廳可以先問我，我收費很合理"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -8394,7 +8778,9 @@
                 "湯頭有喝完嗎？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             }
           ],
           "partial": false,
@@ -8679,7 +9065,9 @@
               "你想先在哪碰面？我配合你的時間"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -8692,7 +9080,9 @@
               "週五就這麼說定了，你定個集合時間，我準時到"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -8705,7 +9095,9 @@
               "我要去，週五演唱會算我一個"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -8718,7 +9110,9 @@
               "好啦，我收下這個任務，週五一起去"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -8731,7 +9125,9 @@
               "週五我去，現場你負責帶路，我負責跟著大聲唱"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -8787,7 +9183,9 @@
                     "你想先在哪碰面？我配合你的時間"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -8799,7 +9197,9 @@
                     "週五就這麼說定了，你定個集合時間，我準時到"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -8811,7 +9211,9 @@
                     "我要去，週五演唱會算我一個"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -8823,7 +9225,9 @@
                     "好啦，我收下這個任務，週五一起去"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -8835,7 +9239,9 @@
                     "週五我去，現場你負責帶路，我負責跟著大聲唱"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -8919,7 +9325,9 @@
                     "你想先在哪碰面？我配合你的時間"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -8931,7 +9339,9 @@
                     "週五就這麼說定了，你定個集合時間，我準時到"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -8943,7 +9353,9 @@
                     "我要去，週五演唱會算我一個"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -8955,7 +9367,9 @@
                     "好啦，我收下這個任務，週五一起去"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -8967,7 +9381,9 @@
                     "週五我去，現場你負責帶路，我負責跟著大聲唱"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -9066,7 +9482,9 @@
                   "你想先在哪碰面？我配合你的時間"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 1
               },
               "chargedMessageCount": 2
             },
@@ -9125,7 +9543,9 @@
                 "你想先在哪碰面？我配合你的時間"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 2,
@@ -9137,7 +9557,9 @@
                 "週五就這麼說定了，你定個集合時間，我準時到"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -9149,7 +9571,9 @@
                 "我要去，週五演唱會算我一個"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -9161,7 +9585,9 @@
                 "好啦，我收下這個任務，週五一起去"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -9173,7 +9599,9 @@
                 "週五我去，現場你負責帶路，我負責跟著大聲唱"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -9440,7 +9868,9 @@
               "我最近＿＿，還算穩。妳這陣子是不是終於能好好睡一覺了"
             ],
             "hasInventedDetail": false,
-            "hasBlank": true
+            "hasBlank": true,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -9453,7 +9883,9 @@
               "我這週剛好在補之前欠自己的覺，睡到中午那種。你結案後打算怎麼犒賞自己"
             ],
             "hasInventedDetail": true,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -9466,7 +9898,9 @@
               "結束了真的值得慶祝一下，妳最想先做什麼"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -9512,7 +9946,9 @@
                     "我最近＿＿，還算穩。妳這陣子是不是終於能好好睡一覺了"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -9524,7 +9960,9 @@
                     "我這週剛好在補之前欠自己的覺，睡到中午那種。你結案後打算怎麼犒賞自己"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -9536,7 +9974,9 @@
                     "結束了真的值得慶祝一下，妳最想先做什麼"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -9610,7 +10050,9 @@
                     "我最近＿＿，還算穩。妳這陣子是不是終於能好好睡一覺了"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": true
+                  "hasBlank": true,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -9622,7 +10064,9 @@
                     "我這週剛好在補之前欠自己的覺，睡到中午那種。你結案後打算怎麼犒賞自己"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -9634,7 +10078,9 @@
                     "結束了真的值得慶祝一下，妳最想先做什麼"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -9723,7 +10169,9 @@
                   "我最近＿＿，還算穩。妳這陣子是不是終於能好好睡一覺了"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": true
+                "hasBlank": true,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -9772,7 +10220,9 @@
                 "我最近＿＿，還算穩。妳這陣子是不是終於能好好睡一覺了"
               ],
               "hasInventedDetail": false,
-              "hasBlank": true
+              "hasBlank": true,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -9784,7 +10234,9 @@
                 "我這週剛好在補之前欠自己的覺，睡到中午那種。你結案後打算怎麼犒賞自己"
               ],
               "hasInventedDetail": true,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -9796,7 +10248,9 @@
                 "結束了真的值得慶祝一下，妳最想先做什麼"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -10027,7 +10481,9 @@
               "換我我也會氣到想把那天從日曆上刪掉"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -10040,7 +10496,9 @@
               "你今天撐到下班已經很夠了"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -10053,7 +10511,9 @@
               "先不用想怎麼處理，今天就當自己是被誤判的那一邊，我站你這邊"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -10099,7 +10559,9 @@
                     "換我我也會氣到想把那天從日曆上刪掉"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -10111,7 +10573,9 @@
                     "你今天撐到下班已經很夠了"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -10123,7 +10587,9 @@
                     "先不用想怎麼處理，今天就當自己是被誤判的那一邊，我站你這邊"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -10197,7 +10663,9 @@
                     "換我我也會氣到想把那天從日曆上刪掉"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -10209,7 +10677,9 @@
                     "你今天撐到下班已經很夠了"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -10221,7 +10691,9 @@
                     "先不用想怎麼處理，今天就當自己是被誤判的那一邊，我站你這邊"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -10310,7 +10782,9 @@
                   "換我我也會氣到想把那天從日曆上刪掉"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -10359,7 +10833,9 @@
                 "換我我也會氣到想把那天從日曆上刪掉"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -10371,7 +10847,9 @@
                 "你今天撐到下班已經很夠了"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -10383,7 +10861,9 @@
                 "先不用想怎麼處理，今天就當自己是被誤判的那一邊，我站你這邊"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -10621,7 +11101,9 @@
               "不過十公里是真的，跑完腿軟到下樓梯都在抖"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -10634,7 +11116,9 @@
               "你這個質疑我收下了，下次跑步傳定位給你"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -10647,7 +11131,9 @@
               "十公里真的有跑，不是便利商店版的"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -10660,7 +11146,9 @@
               "這種誠信危機，我得用實力洗清"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -10673,7 +11161,9 @@
               "妳平常會跑步嗎？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.done",
@@ -10729,7 +11219,9 @@
                     "不過十公里是真的，跑完腿軟到下樓梯都在抖"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -10741,7 +11233,9 @@
                     "你這個質疑我收下了，下次跑步傳定位給你"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -10753,7 +11247,9 @@
                     "十公里真的有跑，不是便利商店版的"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -10765,7 +11261,9 @@
                     "這種誠信危機，我得用實力洗清"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -10777,7 +11275,9 @@
                     "妳平常會跑步嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -10861,7 +11361,9 @@
                     "不過十公里是真的，跑完腿軟到下樓梯都在抖"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -10873,7 +11375,9 @@
                     "你這個質疑我收下了，下次跑步傳定位給你"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -10885,7 +11389,9 @@
                     "十公里真的有跑，不是便利商店版的"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 4,
@@ -10897,7 +11403,9 @@
                     "這種誠信危機，我得用實力洗清"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -10909,7 +11417,9 @@
                     "妳平常會跑步嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -11008,7 +11518,9 @@
                   "不過十公里是真的，跑完腿軟到下樓梯都在抖"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -11067,7 +11579,9 @@
                 "不過十公里是真的，跑完腿軟到下樓梯都在抖"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -11079,7 +11593,9 @@
                 "你這個質疑我收下了，下次跑步傳定位給你"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 3,
@@ -11091,7 +11607,9 @@
                 "十公里真的有跑，不是便利商店版的"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 4,
@@ -11103,7 +11621,9 @@
                 "這種誠信危機，我得用實力洗清"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -11115,7 +11635,9 @@
                 "妳平常會跑步嗎？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             }
           ],
           "partial": false,
@@ -11389,7 +11911,9 @@
               "義大利麵跑不掉，那家店也不會突然消失"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 0,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -11425,7 +11949,9 @@
                     "義大利麵跑不掉，那家店也不會突然消失"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -11489,7 +12015,9 @@
                     "義大利麵跑不掉，那家店也不會突然消失"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 0,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -11568,7 +12096,9 @@
                   "義大利麵跑不掉，那家店也不會突然消失"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 0,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -11607,7 +12137,9 @@
                 "義大利麵跑不掉，那家店也不會突然消失"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 0,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -11796,7 +12328,9 @@
               "現在在想要先問你哪個問題比較不無聊"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -11809,7 +12343,9 @@
               "那我也直接一點，你今天過得還順嗎？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -11822,7 +12358,9 @@
               "這種默契我先收下，接下來看誰先撐不住開始閒聊"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -11868,7 +12406,9 @@
                     "現在在想要先問你哪個問題比較不無聊"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -11880,7 +12420,9 @@
                     "那我也直接一點，你今天過得還順嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -11892,7 +12434,9 @@
                     "這種默契我先收下，接下來看誰先撐不住開始閒聊"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -11966,7 +12510,9 @@
                     "現在在想要先問你哪個問題比較不無聊"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -11978,7 +12524,9 @@
                     "那我也直接一點，你今天過得還順嗎？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 3,
@@ -11990,7 +12538,9 @@
                     "這種默契我先收下，接下來看誰先撐不住開始閒聊"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -12079,7 +12629,9 @@
                   "現在在想要先問你哪個問題比較不無聊"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -12128,7 +12680,9 @@
                 "現在在想要先問你哪個問題比較不無聊"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -12140,7 +12694,9 @@
                 "那我也直接一點，你今天過得還順嗎？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 3,
@@ -12152,7 +12708,9 @@
                 "這種默契我先收下，接下來看誰先撐不住開始閒聊"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -12376,7 +12934,9 @@
               "還可以就好，那今天可以輕鬆一點了"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -12388,7 +12948,9 @@
               "過了就好，今天可以給自己放鬆一下"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -12400,7 +12962,9 @@
               "那就好，不用客氣啦"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.done",
@@ -12445,7 +13009,9 @@
                     "還可以就好，那今天可以輕鬆一點了"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -12456,7 +13022,9 @@
                     "過了就好，今天可以給自己放鬆一下"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -12467,7 +13035,9 @@
                     "那就好，不用客氣啦"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -12540,7 +13110,9 @@
                     "還可以就好，那今天可以輕鬆一點了"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 2,
@@ -12551,7 +13123,9 @@
                     "過了就好，今天可以給自己放鬆一下"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -12562,7 +13136,9 @@
                     "那就好，不用客氣啦"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 }
               ],
               "partial": false,
@@ -12650,7 +13226,9 @@
                   "還可以就好，那今天可以輕鬆一點了"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 0
               },
               "chargedMessageCount": 2
             },
@@ -12698,7 +13276,9 @@
                 "還可以就好，那今天可以輕鬆一點了"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 2,
@@ -12709,7 +13289,9 @@
                 "過了就好，今天可以給自己放鬆一下"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -12720,7 +13302,9 @@
                 "那就好，不用客氣啦"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             }
           ],
           "partial": false,
@@ -13206,7 +13790,9 @@
               "片荒的話，妳是怕完就不敢睡的那種，還是想要比較不嚇人的？"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -13219,7 +13805,9 @@
               "你被嚇到還會找片荒救援，膽子比你說的大喔"
             ],
             "hasInventedDetail": true,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -13232,7 +13820,9 @@
               "妳想繼續被嚇，還是換個口味？我可以照妳的心情挑"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.card",
@@ -13245,7 +13835,9 @@
               "先說好，我推的片你看完睡不著不能怪我"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 0
           },
           {
             "type": "analysis.card",
@@ -13258,7 +13850,9 @@
               "妳比較吃劇情反轉，還是氣氛慢慢壓上來的？選一個，我就從那邊挑給妳"
             ],
             "hasInventedDetail": false,
-            "hasBlank": false
+            "hasBlank": false,
+            "questionBudget": 1,
+            "questionCount": 1
           },
           {
             "type": "analysis.done",
@@ -13314,7 +13908,9 @@
                     "片荒的話，妳是怕完就不敢睡的那種，還是想要比較不嚇人的？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -13326,7 +13922,9 @@
                     "你被嚇到還會找片荒救援，膽子比你說的大喔"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -13338,7 +13936,9 @@
                     "妳想繼續被嚇，還是換個口味？我可以照妳的心情挑"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 4,
@@ -13350,7 +13950,9 @@
                     "先說好，我推的片你看完睡不著不能怪我"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -13362,7 +13964,9 @@
                     "妳比較吃劇情反轉，還是氣氛慢慢壓上來的？選一個，我就從那邊挑給妳"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -13446,7 +14050,9 @@
                     "片荒的話，妳是怕完就不敢睡的那種，還是想要比較不嚇人的？"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 2,
@@ -13458,7 +14064,9 @@
                     "你被嚇到還會找片荒救援，膽子比你說的大喔"
                   ],
                   "hasInventedDetail": true,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 3,
@@ -13470,7 +14078,9 @@
                     "妳想繼續被嚇，還是換個口味？我可以照妳的心情挑"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 },
                 {
                   "slot": 4,
@@ -13482,7 +14092,9 @@
                     "先說好，我推的片你看完睡不著不能怪我"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 0
                 },
                 {
                   "slot": 5,
@@ -13494,7 +14106,9 @@
                     "妳比較吃劇情反轉，還是氣氛慢慢壓上來的？選一個，我就從那邊挑給妳"
                   ],
                   "hasInventedDetail": false,
-                  "hasBlank": false
+                  "hasBlank": false,
+                  "questionBudget": 1,
+                  "questionCount": 1
                 }
               ],
               "partial": false,
@@ -13593,7 +14207,9 @@
                   "片荒的話，妳是怕完就不敢睡的那種，還是想要比較不嚇人的？"
                 ],
                 "hasInventedDetail": false,
-                "hasBlank": false
+                "hasBlank": false,
+                "questionBudget": 1,
+                "questionCount": 1
               },
               "chargedMessageCount": 2
             },
@@ -13652,7 +14268,9 @@
                 "片荒的話，妳是怕完就不敢睡的那種，還是想要比較不嚇人的？"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 2,
@@ -13664,7 +14282,9 @@
                 "你被嚇到還會找片荒救援，膽子比你說的大喔"
               ],
               "hasInventedDetail": true,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 3,
@@ -13676,7 +14296,9 @@
                 "妳想繼續被嚇，還是換個口味？我可以照妳的心情挑"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             },
             {
               "slot": 4,
@@ -13688,7 +14310,9 @@
                 "先說好，我推的片你看完睡不著不能怪我"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 0
             },
             {
               "slot": 5,
@@ -13700,7 +14324,9 @@
                 "妳比較吃劇情反轉，還是氣氛慢慢壓上來的？選一個，我就從那邊挑給妳"
               ],
               "hasInventedDetail": false,
-              "hasBlank": false
+              "hasBlank": false,
+              "questionBudget": 1,
+              "questionCount": 1
             }
           ],
           "partial": false,

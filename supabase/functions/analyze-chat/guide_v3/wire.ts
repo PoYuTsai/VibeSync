@@ -4,7 +4,7 @@ import type { DirectionStats } from "./card_directions.ts";
 import type { TypingChanges, TypingHabits } from "./typing_style.ts";
 import type { PhraseTidyChanges } from "./phrase_tidy.ts";
 import type { V3CardTaskCode } from "../stream_run_store.ts";
-import type { CardChecks } from "./cards.ts";
+import { type CardChecks, countQuestions } from "./cards.ts";
 import { GUIDE_V3_VERSION } from "./guide_text.ts";
 import type { GuideV3MemoryTrace } from "./memory.ts";
 import type {
@@ -25,7 +25,13 @@ import type {
   GuideV3RelationTrace,
   RelationRead,
 } from "./relation.ts";
-import type { CardSpec, HisMethod, Task, Voice } from "./rules.ts";
+import type {
+  CardDirection,
+  CardSpec,
+  HisMethod,
+  Task,
+  Voice,
+} from "./rules.ts";
 import type { SafetyKeywordHits } from "./safety.ts";
 
 export const GUIDE_V3_READ_EVENT = "analysis.read";
@@ -55,6 +61,28 @@ export type VoiceCode = "his" | "default";
 export const VOICE_CODE: Readonly<Record<Voice, VoiceCode>> = {
   照他: "his",
   預設: "default",
+};
+
+/// 回覆卡的走向 → 出卡帶給 App 的代碼（#128 規格 2.4）：App 不顯示，任務卡「再調一下」時照原樣帶回來，
+/// 伺服器用它在提示詞寫固定版的走向（refine_card.ts）。跟 TASK_CODE 一樣只送英文代碼，不送中文。
+export type DirectionCode =
+  | "share_his"
+  | "ask_more"
+  | "other_line"
+  | "together"
+  | "stop_here"
+  | "her_side"
+  | "let_her_talk"
+  | "stay_with_her";
+export const DIRECTION_CODE: Readonly<Record<CardDirection, DirectionCode>> = {
+  說他的: "share_his",
+  問下去: "ask_more",
+  接另一則: "other_line",
+  兩個人: "together",
+  停在這: "stop_here",
+  站她那邊: "her_side",
+  讓她繼續說: "let_her_talk",
+  陪著她: "stay_with_her",
 };
 
 /// 邀約進度 → App 用的代碼（Eric 2026-10-18 燈號紀錄＋邀約進度）。中文類別名之後可能改，
@@ -198,6 +226,14 @@ export interface GuideV3CardView {
   readonly messages: readonly string[];
   readonly hasInventedDetail: boolean;
   readonly hasBlank: boolean;
+  /// 以下三欄給任務卡「再調一下」照原樣帶回來（#128 規格 2.4），舊版 App 不看。
+  /// 走向：有排走向才有。
+  readonly direction?: DirectionCode;
+  /// 問句額度（rules.ts CardSpec.questionBudget）。
+  readonly questionBudget: 0 | 1;
+  /// 送出的這一版有幾個問句（cards.ts countQuestions，連在一起的問號算一個）。用的是整理後實際送出的
+  /// messages（stream_flow.ts 在口吻、斷句、措辭整理之後才呼叫 cardView），不是寫卡的原始輸出。
+  readonly questionCount: number;
 }
 
 export function readView(
@@ -248,6 +284,9 @@ export function cardView(
     messages,
     hasInventedDetail,
     hasBlank: messages.some((m) => BLANK_PATTERN.test(m)),
+    ...(spec.direction ? { direction: DIRECTION_CODE[spec.direction] } : {}),
+    questionBudget: spec.questionBudget,
+    questionCount: countQuestions(messages),
   };
 }
 

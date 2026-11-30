@@ -227,6 +227,15 @@ function copiesAny(
   });
 }
 
+/// 問句數：連在一起的問號算一個（「？？」「??」算一個；「?!?」中間隔了驚嘆號，算兩個）。出卡的 C5 記錄、
+/// 出卡欄位 questionCount（wire.ts）與任務卡「再調一下」的問句上限（refine_card.ts）共用這一個（#128 規格 2.4）。
+export function countQuestions(messages: readonly string[]): number {
+  return messages.reduce(
+    (n, m) => n + (m.match(/[？?]+/g)?.length ?? 0),
+    0,
+  );
+}
+
 /// hisMessages：他在對話裡傳過的原始訊息（不含引用前綴）。
 export function cardChecks(
   slot: number,
@@ -238,10 +247,7 @@ export function cardChecks(
   const lastCore = last.replace(TRAILING_NON_TEXT, "");
   return {
     slot,
-    questions: messages.reduce(
-      (n, m) => n + (m.match(/[？?]+/g)?.length ?? 0),
-      0,
-    ),
+    questions: countQuestions(messages),
     endsWithNiNe: ENDS_WITH_NI_NE.test(last),
     emoji: messages.reduce((n, m) => n + (m.match(EMOJI)?.length ?? 0), 0),
     chars: messages.reduce((n, m) => n + charCount(m), 0),
