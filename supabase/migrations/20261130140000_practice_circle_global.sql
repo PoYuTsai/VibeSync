@@ -18,14 +18,18 @@
 --       補昨天的貼文算今天的花費，Edge 傳錯日期也繞不過上限。
 --   I4  attempts 每列最多 3；首次 INSERT 明寫 1；release 不刪列、不寫內容、不退 attempts。
 --   I5  token fencing：只有持有當前 token 的 worker 能 commit／release，舊 token 回 FALSE。
---   I6  ready 一定有真內容；有條件領域的貼文要審稿 passed（爆文是人工選定的 curated）；
---       熱度 2 以上的串要審稿 passed。
+--   I6  ready 一定有真內容（頭尾空白跟 JS 的 trim 一樣去掉後還有字）；有條件領域的貼文
+--       要審稿 passed（爆文是人工選定的 curated）；熱度 2 以上的串要審稿 passed。
+--       風險分級跟著領域走（D02、D05、D06、D08、D18、D22 是有條件），呼叫端不能把它降成 open；
+--       串的熱度在第一次認領時定下，接手不能改。
 --   I7  每則爆文全站只有一列（部分唯一索引）；只能經 publish RPC 寫入：直接 ready、
 --       不呼叫模型、不扣帳本；爆文梗圖只能配它自己那一則。
 --   I8  留言串：貼文要先 ready；後一波要等前一波 ready、熱度一致；熱度 0 只有一波；
 --       第三波只給爆文；她的貼文熱度 0–1、最多兩波；她的留言只出現在她自己的貼文串。
+--       留言編號跨波接續、嚴格遞增；回覆的對象一定是已經存在的留言（本波前面或前幾波）。
 --   I9  RPC 只有 service_role 能執行；表開 RLS、沒有 policy，anon／authenticated 沒有
---       表權限；definer 函式的 search_path 是空的。
+--       表權限；definer 函式的 search_path 是 pg_catalog, pg_temp（暫存 schema 明寫在最後，
+--       呼叫端就不能用暫存型別劫持 TEXT 這類型別名稱）。
 --   I10 花費累加只收有限的非負數，回傳累加後的總額（單一 statement 的 upsert）。
 --
 -- DB 不保證、要由 Edge 保證的（同 practice_moment_posts 的分工）：
@@ -46,7 +50,15 @@
 --   後一波在前一波 ready 之前認領                 claimed=false，帳本不變
 --   非爆文要第三波、她的貼文熱度 2                RAISE
 --   她的留言出現在別人的貼文串                    RAISE
+--   第二波的留言編號從 1 重來、回覆不存在的留言    RAISE
+--   接手時傳了不同的熱度、把 D22 標成 open         RAISE
+--   今天的帳本列在認領途中不見（例如被手動刪）    RAISE，不放行
 --   花費傳 NaN／負數／Infinity                    RAISE，不留列
+--
+-- 另有兩支唯讀的狀態查詢（list_practice_circle_post_states、list_practice_circle_thread_states），
+-- 讓 Edge 不必為了找出「已耗盡、租約中」的列而去鎖帳本（同 list_practice_moment_slot_states）。
+--
+-- 去頭尾空白用一個跟 JS `String.prototype.trim` 相同的字元集（btrim 只去 ASCII 空格）。
 --
 -- 契約測試：
 --   supabase/functions/practice-chat/circle_global_migration_source_test.ts
@@ -109,12 +121,19 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_posts (
   -- curated 只給爆文，爆文一律 curated。
   CONSTRAINT practice_circle_posts_curated_only_viral
     CHECK ((post_type_id LIKE 'V%') = (review_status IS NOT DISTINCT FROM 'curated')),
-  -- no-canned 的資料層版本：ready 一定有真的內容。
+  -- no-canned 的資料層版本：ready 一定有真的內容（空白字元集同 JS 的 trim）。
   CONSTRAINT practice_circle_posts_ready_has_body
-    CHECK (status <> 'ready' OR (body IS NOT NULL AND char_length(btrim(body)) > 0)),
+    CHECK (status <> 'ready'
+           OR (body IS NOT NULL
+               AND char_length(regexp_replace(body, '^[\s   -     　﻿]+|[\s   -     　﻿]+$', '', 'g')) > 0)),
+  -- review_status 是 NULL 時 `IN` 得到 NULL，CHECK 會放行，所以先 coalesce。
   CONSTRAINT practice_circle_posts_ready_conditional_reviewed
     CHECK (status <> 'ready' OR risk_tier = 'open'
-           OR review_status IN ('passed', 'curated')),
+           OR coalesce(review_status, '') IN ('passed', 'curated')),
+  -- 風險分級跟著領域走（4A.3），呼叫端不能把有條件領域標成 open 來跳過審稿。
+  CONSTRAINT practice_circle_posts_risk_tier_by_topic
+    CHECK ((risk_tier = 'conditional')
+           = (topic_tag IN ('D02', 'D05', 'D06', 'D08', 'D18', 'D22'))),
   -- 爆文梗圖只配它自己那一則：viral_07 只能出現在 V07。
   CONSTRAINT practice_circle_posts_viral_image_own_post
     CHECK (image_id IS NULL OR image_id NOT LIKE 'viral%'
@@ -169,8 +188,9 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_threads (
     CHECK (heat >= 1 OR wave = 0),
   CONSTRAINT practice_circle_threads_ready_has_comments
     CHECK (status <> 'ready' OR comments IS NOT NULL),
+  -- 用 IS NOT DISTINCT FROM：review_status 是 NULL 時 `=` 得到 NULL，CHECK 會放行。
   CONSTRAINT practice_circle_threads_ready_heated_reviewed
-    CHECK (status <> 'ready' OR heat < 2 OR review_status = 'passed')
+    CHECK (status <> 'ready' OR heat < 2 OR review_status IS NOT DISTINCT FROM 'passed')
 );
 
 ALTER TABLE public.practice_circle_threads ENABLE ROW LEVEL SECURITY;
@@ -255,8 +275,9 @@ LANGUAGE plpgsql
 -- statement-by-statement runner 安全：先用 caller 權限建立，完成 REVOKE 後
 -- 才在檔尾切成 definer，避免 migration 中途留下 PUBLIC 可執行的 definer RPC。
 SECURITY INVOKER
--- definer 函式不留可搜尋 schema：表名全限定、now() 寫成 pg_catalog.now()。
-SET search_path = ''
+-- definer 函式只搜尋 pg_catalog，pg_temp 明寫在最後：沒寫的話暫存 schema 會被排在最前面，
+-- 呼叫端可以用暫存型別劫持 TEXT 這類型別名稱。表名一律全限定、now() 寫成 pg_catalog.now()。
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_row         public.practice_circle_posts%ROWTYPE;
@@ -346,6 +367,10 @@ BEGIN
   WHERE l.ledger_date = v_ledger_date
     AND l.kind = 'post'
   FOR UPDATE;
+  -- 帳本列在 INSERT 與鎖之間不見（例如被手動刪掉）：不能當成 0 放行。
+  IF v_used IS NULL THEN
+    RAISE EXCEPTION 'reserve_practice_circle_post: ledger row missing';
+  END IF;
 
   SELECT p.* INTO v_row
   FROM public.practice_circle_posts AS p
@@ -500,7 +525,7 @@ CREATE OR REPLACE FUNCTION public.commit_practice_circle_post(
 RETURNS TABLE(committed BOOLEAN)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_row  public.practice_circle_posts%ROWTYPE;
@@ -523,7 +548,7 @@ BEGIN
     RAISE EXCEPTION 'commit_practice_circle_post: invalid p_generation_token';
   END IF;
 
-  v_body := btrim(coalesce(p_body, ''));
+  v_body := regexp_replace(coalesce(p_body, ''), '^[\s   -     　﻿]+|[\s   -     　﻿]+$', '', 'g');
   IF char_length(v_body) = 0 OR char_length(v_body) > 300 THEN
     RAISE EXCEPTION 'commit_practice_circle_post: invalid p_body';
   END IF;
@@ -593,7 +618,7 @@ CREATE OR REPLACE FUNCTION public.release_practice_circle_post(
 RETURNS TABLE(released BOOLEAN)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_row public.practice_circle_posts%ROWTYPE;
@@ -654,7 +679,8 @@ $$;
 -- 爆文 publish：原文原圖直接 ready，不呼叫模型、不扣帳本（4A.9、I7）
 -- ---------------------------------------------------------------------------
 -- ON CONFLICT 不指定目標：同一個 (author_id, post_date, slot) 已有列、或同一則爆文
--- 已經發過（部分唯一索引），都回 published = FALSE，不報錯、不覆寫。
+-- 已經發過（部分唯一索引），都回 published = FALSE，不報錯、不覆寫；reason 分開兩種：
+-- already_published（這則發過了）、slot_taken（作者那一格被一般貼文佔走，要 Edge 處理）。
 CREATE OR REPLACE FUNCTION public.publish_practice_circle_viral_post(
   p_author_id    TEXT,
   p_post_date    DATE,
@@ -667,10 +693,10 @@ CREATE OR REPLACE FUNCTION public.publish_practice_circle_viral_post(
   p_body         TEXT,
   p_image_id     TEXT DEFAULT NULL
 )
-RETURNS TABLE(published BOOLEAN)
+RETURNS TABLE(published BOOLEAN, reason TEXT)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_body     TEXT;
@@ -704,7 +730,7 @@ BEGIN
   IF p_risk_tier IS NULL OR p_risk_tier NOT IN ('open', 'conditional') THEN
     RAISE EXCEPTION 'publish_practice_circle_viral_post: invalid p_risk_tier';
   END IF;
-  v_body := btrim(coalesce(p_body, ''));
+  v_body := regexp_replace(coalesce(p_body, ''), '^[\s   -     　﻿]+|[\s   -     　﻿]+$', '', 'g');
   IF char_length(v_body) = 0 OR char_length(v_body) > 300 THEN
     RAISE EXCEPTION 'publish_practice_circle_viral_post: invalid p_body';
   END IF;
@@ -726,7 +752,19 @@ BEGIN
   ON CONFLICT DO NOTHING;
   GET DIAGNOSTICS v_inserted = ROW_COUNT;
 
-  published := v_inserted = 1;
+  IF v_inserted = 1 THEN
+    published := TRUE;
+    reason := 'published';
+  ELSIF EXISTS (
+    SELECT 1 FROM public.practice_circle_posts AS p
+    WHERE p.post_type_id = p_post_type_id
+  ) THEN
+    published := FALSE;
+    reason := 'already_published';
+  ELSE
+    published := FALSE;
+    reason := 'slot_taken';
+  END IF;
   RETURN NEXT;
 END;
 $$;
@@ -765,7 +803,7 @@ RETURNS TABLE(
 LANGUAGE plpgsql
 STABLE
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   IF p_since IS NULL THEN
@@ -854,7 +892,7 @@ CREATE OR REPLACE FUNCTION public.reserve_practice_circle_thread(
 RETURNS TABLE(claimed BOOLEAN, token TEXT, attempt_count SMALLINT, cap_reached BOOLEAN)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_parts       TEXT[];
@@ -969,6 +1007,10 @@ BEGIN
   WHERE l.ledger_date = v_ledger_date
     AND l.kind = 'thread'
   FOR UPDATE;
+  -- 帳本列在 INSERT 與鎖之間不見（例如被手動刪掉）：不能當成 0 放行。
+  IF v_used IS NULL THEN
+    RAISE EXCEPTION 'reserve_practice_circle_thread: ledger row missing';
+  END IF;
 
   SELECT t.* INTO v_row
   FROM public.practice_circle_threads AS t
@@ -1063,11 +1105,15 @@ BEGIN
     RETURN;
   END IF;
 
+  -- 熱度在第一次認領時定下：接手時改熱度，等於能把熱度 3 降成 1 來跳過審稿（I6）。
+  IF v_row.heat <> p_heat THEN
+    RAISE EXCEPTION 'reserve_practice_circle_thread: heat is fixed at the first reservation';
+  END IF;
+
   UPDATE public.practice_circle_threads AS t
   SET attempts = v_row.attempts + 1,
       generation_token = p_generation_token,
       reserved_at = pg_catalog.now(),
-      heat = p_heat::SMALLINT,
       updated_at = pg_catalog.now()
   WHERE t.post_key = p_post_key
     AND t.wave = p_wave::SMALLINT
@@ -1090,12 +1136,12 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 留言串 commit：驗每一則留言的結構，持 token 才能寫成 ready
 -- ---------------------------------------------------------------------------
--- 每則留言：{n, parent_n, author_kind, author_id, body, offset_min}，不收其他欄位。
---   · n 是整數、嚴格遞增（跨波連號，所以 parent_n 可以指向前一波）。
---   · parent_n 是 null 或比 n 小的正整數。
+-- 每則留言：{n, parent_n, author_kind, author_id, body, offset_min}，六個欄位都要有、不收其他欄位。
+--   · n 是整數、嚴格遞增，而且跨波接續：第二波的第一則要比前一波最大的 n 還大。
+--   · parent_n 是 null，或是一則已經存在的留言（本波前面或前幾波），所以一定比 n 小。
 --   · author_kind 是 passerby／city／her；她只能出現在她自己的貼文串（D10：未抽到的
 --     角色不能出現在任何地方，第一期的全域串不做逐人過濾，所以在這裡擋）。
---   · body 去掉頭尾空白後 1–80 字；offset_min 是 0–5760 的整數。
+--   · body 頭尾不能有空白（Edge 先 trim，DB 驗它真的 trim 過），1–80 字；offset_min 是 0–5760 的整數。
 CREATE OR REPLACE FUNCTION public.commit_practice_circle_thread(
   p_post_key         TEXT,
   p_wave             INTEGER,
@@ -1107,12 +1153,13 @@ CREATE OR REPLACE FUNCTION public.commit_practice_circle_thread(
 RETURNS TABLE(committed BOOLEAN)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_row    public.practice_circle_threads%ROWTYPE;
   v_parts  TEXT[];
   v_her_id TEXT;
+  v_known  INTEGER[];
   v_item   JSONB;
   v_n      NUMERIC;
   v_prev_n NUMERIC := 0;
@@ -1156,6 +1203,16 @@ BEGIN
 
   v_her_id := CASE WHEN v_parts[1] = 'g' THEN v_parts[2] ELSE NULL END;
 
+  -- 前幾波已經存在的留言編號：這一波要接著編，回覆也只能指向存在的留言。
+  SELECT coalesce(array_agg((e.value ->> 'n')::INTEGER), ARRAY[]::INTEGER[])
+    INTO v_known
+  FROM public.practice_circle_threads AS t
+  CROSS JOIN LATERAL jsonb_array_elements(t.comments) AS e(value)
+  WHERE t.post_key = p_post_key
+    AND t.wave < p_wave
+    AND t.status = 'ready';
+  v_prev_n := coalesce((SELECT max(k.n) FROM unnest(v_known) AS k(n)), 0);
+
   FOR v_item IN
     SELECT e.value FROM pg_catalog.jsonb_array_elements(p_comments) AS e(value)
   LOOP
@@ -1178,13 +1235,18 @@ BEGIN
       RAISE EXCEPTION 'commit_practice_circle_thread: comment numbers must be increasing integers';
     END IF;
 
-    IF coalesce(jsonb_typeof(v_item -> 'parent_n'), 'null') <> 'null' THEN
+    -- 頂層留言也要明寫 parent_n: null，讀的一方才不會拿到 undefined。
+    IF NOT (v_item ? 'parent_n') THEN
+      RAISE EXCEPTION 'commit_practice_circle_thread: parent_n is required';
+    END IF;
+    IF jsonb_typeof(v_item -> 'parent_n') <> 'null' THEN
       IF jsonb_typeof(v_item -> 'parent_n') <> 'number' THEN
         RAISE EXCEPTION 'commit_practice_circle_thread: parent_n must be a number';
       END IF;
       v_parent := (v_item ->> 'parent_n')::NUMERIC;
-      IF v_parent <> trunc(v_parent) OR v_parent < 1 OR v_parent >= v_n THEN
-        RAISE EXCEPTION 'commit_practice_circle_thread: parent_n must point to an earlier comment';
+      IF v_parent <> trunc(v_parent) OR v_parent < 1 OR v_parent > 999
+         OR NOT (v_parent::INTEGER = ANY (v_known)) THEN
+        RAISE EXCEPTION 'commit_practice_circle_thread: parent_n must point to an existing earlier comment';
       END IF;
     END IF;
 
@@ -1213,7 +1275,10 @@ BEGIN
     IF jsonb_typeof(v_item -> 'body') IS DISTINCT FROM 'string' THEN
       RAISE EXCEPTION 'commit_practice_circle_thread: comment body must be a string';
     END IF;
-    v_body := btrim(v_item ->> 'body');
+    v_body := v_item ->> 'body';
+    IF regexp_replace(v_body, '^[\s   -     　﻿]+|[\s   -     　﻿]+$', '', 'g') <> v_body THEN
+      RAISE EXCEPTION 'commit_practice_circle_thread: comment body must be trimmed';
+    END IF;
     IF char_length(v_body) = 0 OR char_length(v_body) > 80 THEN
       RAISE EXCEPTION 'commit_practice_circle_thread: invalid comment body length';
     END IF;
@@ -1227,6 +1292,7 @@ BEGIN
     END IF;
 
     v_prev_n := v_n;
+    v_known := v_known || v_n::INTEGER;
   END LOOP;
 
   SELECT t.* INTO v_row
@@ -1276,7 +1342,7 @@ CREATE OR REPLACE FUNCTION public.release_practice_circle_thread(
 RETURNS TABLE(released BOOLEAN)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_row public.practice_circle_threads%ROWTYPE;
@@ -1344,14 +1410,15 @@ RETURNS TABLE(
 LANGUAGE plpgsql
 STABLE
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF p_post_keys IS NULL OR array_length(p_post_keys, 1) IS NULL THEN
+  -- cardinality 算全部元素：array_length(…, 1) 只看第一維，二維陣列會繞過上限。
+  IF p_post_keys IS NULL OR cardinality(p_post_keys) = 0 THEN
     RETURN;
   END IF;
-  IF array_length(p_post_keys, 1) > 100 THEN
-    RAISE EXCEPTION 'list_practice_circle_threads: too many p_post_keys';
+  IF array_ndims(p_post_keys) <> 1 OR cardinality(p_post_keys) > 100 THEN
+    RAISE EXCEPTION 'list_practice_circle_threads: invalid p_post_keys';
   END IF;
 
   RETURN QUERY
@@ -1368,6 +1435,106 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- 狀態查詢：唯讀判斷既有的列還值不值得再認領（同 list_practice_moment_slot_states）
+-- ---------------------------------------------------------------------------
+-- Edge 補生成時要先知道哪些列已經 ready、已耗盡、或租約中；只看 list 的話分不出
+-- 「還沒生成」與「已耗盡」，會一直對耗盡的列呼叫 reserve（每次都鎖帳本）。
+-- 查詢與 reserve 之間仍可能有競態，Edge 之後一定要再走 reserve，帳本與 attempts 的
+-- 原子 gate 不變。
+CREATE OR REPLACE FUNCTION public.list_practice_circle_post_states(
+  p_since         DATE,
+  p_until         DATE,
+  p_max_attempts  INTEGER DEFAULT 3,
+  p_lease_seconds INTEGER DEFAULT 120
+)
+RETURNS TABLE(
+  author_id TEXT,
+  post_date DATE,
+  slot      SMALLINT,
+  status    TEXT,
+  claimable BOOLEAN
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_since IS NULL OR p_until IS NULL THEN
+    RAISE EXCEPTION 'list_practice_circle_post_states: p_since and p_until are required';
+  END IF;
+  IF p_until < p_since OR p_until - p_since > 7 THEN
+    RAISE EXCEPTION 'list_practice_circle_post_states: invalid date range';
+  END IF;
+  IF p_max_attempts IS NULL OR p_max_attempts <= 0 OR p_max_attempts > 3 THEN
+    RAISE EXCEPTION 'list_practice_circle_post_states: invalid p_max_attempts';
+  END IF;
+  IF p_lease_seconds IS NULL OR p_lease_seconds <= 0 OR p_lease_seconds > 3600 THEN
+    RAISE EXCEPTION 'list_practice_circle_post_states: invalid p_lease_seconds';
+  END IF;
+
+  RETURN QUERY
+  SELECT cp.author_id,
+         cp.post_date,
+         cp.slot,
+         cp.status,
+         (cp.status = 'reserved'
+          AND cp.attempts < p_max_attempts
+          AND (cp.generation_token IS NULL
+               OR cp.reserved_at <= pg_catalog.now() - make_interval(secs => p_lease_seconds)))
+           AS claimable
+  FROM public.practice_circle_posts AS cp
+  WHERE cp.post_date BETWEEN p_since AND p_until
+  ORDER BY cp.post_date, cp.author_id, cp.slot;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.list_practice_circle_thread_states(
+  p_post_keys     TEXT[],
+  p_max_attempts  INTEGER DEFAULT 3,
+  p_lease_seconds INTEGER DEFAULT 120
+)
+RETURNS TABLE(
+  post_key  TEXT,
+  wave      SMALLINT,
+  status    TEXT,
+  claimable BOOLEAN
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_post_keys IS NULL OR cardinality(p_post_keys) = 0 THEN
+    RETURN;
+  END IF;
+  IF array_ndims(p_post_keys) <> 1 OR cardinality(p_post_keys) > 100 THEN
+    RAISE EXCEPTION 'list_practice_circle_thread_states: invalid p_post_keys';
+  END IF;
+  IF p_max_attempts IS NULL OR p_max_attempts <= 0 OR p_max_attempts > 3 THEN
+    RAISE EXCEPTION 'list_practice_circle_thread_states: invalid p_max_attempts';
+  END IF;
+  IF p_lease_seconds IS NULL OR p_lease_seconds <= 0 OR p_lease_seconds > 3600 THEN
+    RAISE EXCEPTION 'list_practice_circle_thread_states: invalid p_lease_seconds';
+  END IF;
+
+  RETURN QUERY
+  SELECT t.post_key,
+         t.wave,
+         t.status,
+         (t.status = 'reserved'
+          AND t.attempts < p_max_attempts
+          AND (t.generation_token IS NULL
+               OR t.reserved_at <= pg_catalog.now() - make_interval(secs => p_lease_seconds)))
+           AS claimable
+  FROM public.practice_circle_threads AS t
+  WHERE t.post_key = ANY (p_post_keys)
+  ORDER BY t.post_key, t.wave;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- 審稿 claim：每次 4A.7 審稿前扣今天的審稿帳本（上限 200）
 -- ---------------------------------------------------------------------------
 -- 單一 UPDATE 帶 `claimed < p_daily_cap` 條件：列鎖讓併發也不會超過上限。
@@ -1378,7 +1545,7 @@ CREATE OR REPLACE FUNCTION public.claim_practice_circle_review(
 RETURNS TABLE(claimed BOOLEAN, claimed_count INTEGER)
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_ledger_date DATE;
@@ -1434,7 +1601,7 @@ CREATE OR REPLACE FUNCTION public.add_practice_circle_cost(
 RETURNS NUMERIC
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_total NUMERIC;
@@ -1582,6 +1749,32 @@ REVOKE ALL ON FUNCTION public.list_practice_circle_threads(TEXT[]) FROM anon, au
 GRANT EXECUTE ON FUNCTION public.list_practice_circle_threads(TEXT[]) TO service_role;
 ALTER FUNCTION public.list_practice_circle_threads(TEXT[]) SECURITY DEFINER;
 
+REVOKE ALL ON FUNCTION public.list_practice_circle_post_states(
+  DATE, DATE, INTEGER, INTEGER
+) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.list_practice_circle_post_states(
+  DATE, DATE, INTEGER, INTEGER
+) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_practice_circle_post_states(
+  DATE, DATE, INTEGER, INTEGER
+) TO service_role;
+ALTER FUNCTION public.list_practice_circle_post_states(
+  DATE, DATE, INTEGER, INTEGER
+) SECURITY DEFINER;
+
+REVOKE ALL ON FUNCTION public.list_practice_circle_thread_states(
+  TEXT[], INTEGER, INTEGER
+) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.list_practice_circle_thread_states(
+  TEXT[], INTEGER, INTEGER
+) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_practice_circle_thread_states(
+  TEXT[], INTEGER, INTEGER
+) TO service_role;
+ALTER FUNCTION public.list_practice_circle_thread_states(
+  TEXT[], INTEGER, INTEGER
+) SECURITY DEFINER;
+
 REVOKE ALL ON FUNCTION public.claim_practice_circle_review(INTEGER) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.claim_practice_circle_review(INTEGER) FROM anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_practice_circle_review(INTEGER) TO service_role;
@@ -1607,17 +1800,21 @@ IS 'Token-fenced commit of a generated circle post. Conditional-tier posts requi
 COMMENT ON FUNCTION public.release_practice_circle_post(TEXT, DATE, INTEGER, TEXT, INTEGER)
 IS 'Token-fenced release after a failed generation or review. Never deletes the row, never writes a body, never refunds attempts.';
 COMMENT ON FUNCTION public.publish_practice_circle_viral_post(TEXT, DATE, INTEGER, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT)
-IS 'Publishes a curated viral post as ready without a model call or ledger claim. Each viral id can exist once globally; a repeat returns published = false.';
+IS 'Publishes a curated viral post as ready without a model call or ledger claim. Each viral id can exist once globally; a repeat returns published = false with reason already_published, and a taken slot returns reason slot_taken.';
 COMMENT ON FUNCTION public.list_practice_circle_posts(DATE, TIMESTAMPTZ, TEXT, TEXT, TIMESTAMPTZ, TEXT, INTEGER)
 IS 'Reads ready circle posts newest first with a (posted_at, post_key) keyset cursor; posts scheduled after p_until stay hidden.';
 COMMENT ON FUNCTION public.reserve_practice_circle_thread(TEXT, INTEGER, INTEGER, TEXT, INTEGER, INTEGER, INTEGER)
 IS 'Leases one thread wave after checking the post is ready and the wave rules hold. A successful claim increments the Taipei-day thread ledger in the same transaction.';
 COMMENT ON FUNCTION public.commit_practice_circle_thread(TEXT, INTEGER, TEXT, JSONB, TEXT, TEXT)
-IS 'Token-fenced commit of one thread wave after validating every comment. Heat 2+ requires review_status passed.';
+IS 'Token-fenced commit of one thread wave after validating every comment: numbers continue across waves, parents must exist, bodies must be trimmed. Heat 2+ requires review_status passed.';
 COMMENT ON FUNCTION public.release_practice_circle_thread(TEXT, INTEGER, TEXT, INTEGER)
 IS 'Token-fenced release of a thread wave. Never deletes the row, never writes comments, never refunds attempts.';
 COMMENT ON FUNCTION public.list_practice_circle_threads(TEXT[])
 IS 'Reads ready thread waves for up to 100 post keys.';
+COMMENT ON FUNCTION public.list_practice_circle_post_states(DATE, DATE, INTEGER, INTEGER)
+IS 'Read-only status of existing circle post rows in a date range (at most 8 days), with whether each is claimable now; Edge still has to reserve afterwards.';
+COMMENT ON FUNCTION public.list_practice_circle_thread_states(TEXT[], INTEGER, INTEGER)
+IS 'Read-only status of existing thread waves for up to 100 post keys, with whether each is claimable now.';
 COMMENT ON FUNCTION public.claim_practice_circle_review(INTEGER)
 IS 'Claims one review call from the Taipei-day review ledger if it is below the cap.';
 COMMENT ON FUNCTION public.add_practice_circle_cost(DATE, NUMERIC)

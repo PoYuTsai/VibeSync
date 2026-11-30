@@ -61,6 +61,27 @@ export const CIRCLE_LIST_THREADS_MAX_KEYS = 100;
 export const CIRCLE_RESERVE_LEASE_DEFAULT_SECONDS = 120;
 export const CIRCLE_RESERVE_LEASE_MAX_SECONDS = 3600;
 
+/** 貼文狀態查詢一次最多跨幾天（p_until − p_since），跟 feed 的 7 天一致。 */
+export const CIRCLE_STATE_LIST_MAX_DAY_SPAN = 7;
+
+/**
+ * DB 去頭尾空白用的樣式，字元集跟 JS 的 `String.prototype.trim` 相同
+ * （PG 的 btrim 只去 ASCII 空格，換行與全形空白會被當成內容）。
+ * 用法：`regexp_replace(x, CIRCLE_DB_TRIM_PATTERN, '', 'g')`。
+ */
+export const CIRCLE_DB_TRIM_PATTERN = String
+  .raw`^[\s   -     　﻿]+|[\s   -     　﻿]+$`;
+
+/** 有條件領域（4A.3）；M1 的 risk_tier CHECK 跟它雙向比對。 */
+export const CIRCLE_CONDITIONAL_DOMAIN_CODES = [
+  "D02",
+  "D05",
+  "D06",
+  "D08",
+  "D18",
+  "D22",
+] as const;
+
 /** 爆文寫進 DB 的固定值（4A.9）：不呼叫模型、人工選定。 */
 export const CIRCLE_VIRAL_FORMAT = "viral";
 export const CIRCLE_VIRAL_TONE = "viral";

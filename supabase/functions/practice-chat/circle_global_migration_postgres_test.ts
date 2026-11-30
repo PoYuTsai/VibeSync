@@ -18,6 +18,7 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   CIRCLE_DAILY_LEDGER_CAPS,
+  CIRCLE_DB_TRIM_PATTERN,
   CIRCLE_MAX_ATTEMPTS,
 } from "./circle_db_contract.ts";
 import { CIRCLE_DAY_PARTS, circleDailyPlan } from "./circle_schedule.ts";
@@ -27,7 +28,9 @@ import {
   CIRCLE_FORMATS,
   CIRCLE_POST_TYPES,
   CIRCLE_TONE_NAMES,
+  circleDomain,
 } from "./circle_content_types.ts";
+import type { CircleDomainCode } from "./circle_content_types.ts";
 import { CIRCLE_CITY_ACCOUNTS, CIRCLE_PASSERSBY } from "./circle_roster.ts";
 import { CIRCLE_VIRAL_POSTS, circleViralPost } from "./circle_viral_posts.ts";
 import { GIRL_PROFILES } from "./practice_persona.ts";
@@ -201,7 +204,24 @@ async function releasePost(
   return result.rows[0].released;
 }
 
-async function publishViral(
+interface ViralInput {
+  author: string;
+  date: string;
+  slot?: number;
+  dayPart?: string;
+  topic: string;
+  type: string;
+  tier: string;
+  body: string;
+  image?: string | null;
+  postedAt?: string;
+}
+
+async function publishViral(db: PGlite, input: ViralInput): Promise<boolean> {
+  return (await publishViralResult(db, input)).published;
+}
+
+async function publishViralResult(
   db: PGlite,
   input: {
     author: string;
@@ -215,9 +235,9 @@ async function publishViral(
     image?: string | null;
     postedAt?: string;
   },
-): Promise<boolean> {
+): Promise<{ published: boolean; reason: string }> {
   const dayPart = input.dayPart ?? "noon";
-  const result = await db.query<{ published: boolean }>(
+  const result = await db.query<{ published: boolean; reason: string }>(
     `SELECT * FROM public.publish_practice_circle_viral_post($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       input.author,
@@ -236,7 +256,7 @@ async function publishViral(
       input.image === undefined ? null : input.image,
     ],
   );
-  return result.rows[0].published;
+  return result.rows[0];
 }
 
 async function reserveThread(
@@ -321,14 +341,23 @@ async function threadRow(db: PGlite, key: string, wave: number) {
 async function assertDbRejects(
   call: () => Promise<unknown>,
   label: string,
+  expected?: RegExp,
 ): Promise<void> {
-  let threw = false;
+  let error: unknown = null;
   try {
     await call();
-  } catch {
-    threw = true;
+  } catch (caught) {
+    error = caught ?? new Error("rejected");
   }
-  assert(threw, `DB 必須拒絕：${label}`);
+  assert(error !== null, `DB 必須拒絕：${label}`);
+  // 有給 expected 就核對是哪一個錯：避免測試因為別的錯誤（例如 SQL 打錯）而誤過。
+  if (expected) {
+    const message = error instanceof Error ? error.message : String(error);
+    assert(
+      expected.test(message),
+      `${label}：錯誤應符合 ${expected}，實際是「${message}」`,
+    );
+  }
 }
 
 /** 先寫一則 ready 的生活圈貼文，給留言串測試用。 */
@@ -853,7 +882,7 @@ Deno.test("list：只回 ready、時刻未到不回、可依話題與作者篩�
       topic: string;
     }[] = [
       { author: "pb_010", hour: 9, minute: 0, topic: "D01" },
-      { author: "pb_011", hour: 9, minute: 0, topic: "D02" },
+      { author: "pb_011", hour: 9, minute: 0, topic: "D04" },
       { author: "pb_012", hour: 9, minute: 0, topic: "D01" },
       { author: "pb_013", hour: 12, minute: 30, topic: "D03" },
       { author: "city_food", hour: 18, minute: 5, topic: "D01" },
@@ -1134,6 +1163,11 @@ Deno.test("commit 留言串：逐則驗結構，任何一則壞掉就整串擋�
       ["offset 是負數", [comment(1, { offset_min: -1 })]],
       ["offset 超過 4 天", [comment(1, { offset_min: 5761 })]],
       ["offset 不是整數", [comment(1, { offset_min: 1.5 })]],
+      ["缺 parent_n", [{ ...comment(1), parent_n: undefined }]],
+      ["parent 指向不存在的留言", [comment(1), comment(3, { parent_n: 2 })]],
+      ["內文頭尾有空白", [comment(1, { body: "嗨 " })]],
+      ["內文只有換行", [comment(1, { body: "\n" })]],
+      ["內文只有全形空白", [comment(1, { body: "\u3000" })]],
       ["缺 offset", [{
         n: 1,
         parent_n: null,
@@ -1357,7 +1391,7 @@ Deno.test("花費累加：回傳累加後的總額；NaN、負數、Infinity、N
 // 權限
 // ---------------------------------------------------------------------------
 
-Deno.test("權限：11 支 RPC 只有 service_role 能執行、都是 definer、search_path 為空；四張表 RLS 開、沒有 policy、client 沒有表權限", async () => {
+Deno.test("權限：13 支 RPC 只有 service_role 能執行、都是 definer、search_path 是 pg_catalog, pg_temp；四張表 RLS 開、沒有 policy、client 沒有任何表權限", async () => {
   const db = await createDatabase();
   try {
     const functions = await db.query<{
@@ -1379,7 +1413,7 @@ Deno.test("權限：11 支 RPC 只有 service_role 能執行、都是 definer、
       WHERE n.nspname = 'public' AND p.proname LIKE '%practice_circle%'
       ORDER BY p.proname
     `);
-    assertEquals(functions.rows.length, 11);
+    assertEquals(functions.rows.length, 13);
     for (const row of functions.rows) {
       assertEquals(
         { ...row, proname: undefined },
@@ -1389,7 +1423,7 @@ Deno.test("權限：11 支 RPC 只有 service_role 能執行、都是 definer、
           authenticated: false,
           service: true,
           definer: true,
-          config: [`search_path=""`],
+          config: ["search_path=pg_catalog, pg_temp"],
         },
         row.proname,
       );
@@ -1399,17 +1433,17 @@ Deno.test("權限：11 支 RPC 只有 service_role 能執行、都是 definer、
       relname: string;
       rls: boolean;
       policies: string;
-      anon_select: boolean;
-      authenticated_select: boolean;
-      authenticated_insert: boolean;
+      client_privileges: string[] | null;
       service_select: boolean;
     }>(`
       SELECT c.relname,
              c.relrowsecurity AS rls,
              (SELECT count(*) FROM pg_policy WHERE polrelid = c.oid) AS policies,
-             has_table_privilege('anon', c.oid, 'SELECT') AS anon_select,
-             has_table_privilege('authenticated', c.oid, 'SELECT') AS authenticated_select,
-             has_table_privilege('authenticated', c.oid, 'INSERT') AS authenticated_insert,
+             (SELECT array_agg(r.role || ':' || pr.priv ORDER BY r.role, pr.priv)
+                FROM (VALUES ('anon'), ('authenticated')) AS r(role)
+                CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'),
+                                   ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')) AS pr(priv)
+                WHERE has_table_privilege(r.role, c.oid, pr.priv)) AS client_privileges,
              has_table_privilege('service_role', c.oid, 'SELECT') AS service_select
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1430,9 +1464,9 @@ Deno.test("權限：11 支 RPC 只有 service_role 能執行、都是 definer、
         `${row.relname}：無 policy＝預設拒絕`,
       );
       assertEquals(
-        [row.anon_select, row.authenticated_select, row.authenticated_insert],
-        [false, false, false],
-        `${row.relname}：client 角色不得有表權限`,
+        row.client_privileges,
+        null,
+        `${row.relname}：anon／authenticated 不得有任何表權限`,
       );
       assertEquals(row.service_select, true, row.relname);
     }
@@ -1625,6 +1659,439 @@ Deno.test("SQL → TS：名冊以外的格式、不存在的代碼一律擋下",
       `SELECT count(*) AS count FROM public.practice_circle_posts`,
     );
     assertEquals(Number(rows.rows[0].count), 0, "被擋的認領不留列");
+  } finally {
+    await db.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 預審（2026-11-30）補上的情境
+// ---------------------------------------------------------------------------
+
+function tierOf(code: string): string {
+  return circleDomain(code as CircleDomainCode).tier;
+}
+
+Deno.test("直接寫表也繞不過審稿與內容規則：review_status 是 NULL 不能放行", async () => {
+  const db = await createDatabase();
+  try {
+    const insertPost = (
+      author: string,
+      topic: string,
+      tier: string,
+      body: string,
+    ) =>
+      db.query(
+        `INSERT INTO public.practice_circle_posts
+           (author_id, post_date, slot, posted_at, day_part, topic_tag, post_type_id,
+            format, tone, risk_tier, review_status, status, attempts, body)
+         VALUES ($1, $2, 0, $3, 'morning', $4, 'C001', 'F01', 'humor', $5,
+                 NULL, 'ready', 1, $6)`,
+        [author, DATE, taipeiInstant(DATE, 8), topic, tier, body],
+      );
+    await assertDbRejects(
+      () => insertPost("pb_002", "D22", "conditional", "直接寫成 ready"),
+      "直接 INSERT 沒審稿的有條件貼文",
+      /practice_circle_posts_ready_conditional_reviewed/,
+    );
+    await assertDbRejects(
+      () => insertPost("pb_003", "D01", "open", "\n　\n"),
+      "直接 INSERT 只有換行與全形空白的內文",
+      /practice_circle_posts_ready_has_body/,
+    );
+    await reservePost(db, { topic: "D22", tier: "conditional" });
+    await assertDbRejects(
+      () =>
+        db.query(
+          `UPDATE public.practice_circle_posts SET status = 'ready', body = '直接改'
+           WHERE author_id = 'pb_001'`,
+        ),
+      "直接把沒審稿的有條件貼文改成 ready",
+      /practice_circle_posts_ready_conditional_reviewed/,
+    );
+    await assertDbRejects(
+      () =>
+        db.query(
+          `INSERT INTO public.practice_circle_threads
+             (post_key, wave, heat, status, attempts, comments)
+           VALUES ($1, 0, 3, 'ready', 1, '[]'::jsonb)`,
+          [POST_KEY],
+        ),
+      "直接 INSERT 沒審稿的熱度 3 串",
+      /practice_circle_threads_ready_heated_reviewed/,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("風險分級跟著領域走：有條件領域不能標成 open，接手時也不能改", async () => {
+  const db = await createDatabase();
+  try {
+    await assertDbRejects(
+      () => reservePost(db, { topic: "D22", tier: "open" }),
+      "D22 標成 open",
+      /practice_circle_posts_risk_tier_by_topic/,
+    );
+    await assertDbRejects(
+      () =>
+        reservePost(db, {
+          author: "pb_002",
+          topic: "D01",
+          tier: "conditional",
+        }),
+      "D01 標成 conditional",
+      /practice_circle_posts_risk_tier_by_topic/,
+    );
+    await reservePost(db, {
+      author: "pb_003",
+      topic: "D02",
+      tier: "conditional",
+      token: "c1",
+    });
+    assert(await releasePost(db, "c1", "pb_003"));
+    await assertDbRejects(
+      () =>
+        reservePost(db, {
+          author: "pb_003",
+          topic: "D02",
+          tier: "open",
+          token: "c2",
+        }),
+      "接手時把 D02 改成 open",
+      /practice_circle_posts_risk_tier_by_topic/,
+    );
+    assertEquals(await ledger(db, "post"), 1, "被擋的認領與接手都不扣帳本");
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("留言編號跨波接續：第二波從頭編、回覆不存在的留言、少寫 parent_n 都擋下；回覆前一波可以", async () => {
+  const db = await createDatabase();
+  try {
+    const key = await readyPost(db, "pb_001");
+    assert((await reserveThread(db, key, 0, 1, "w0")).claimed);
+    assert(
+      await commitThread(db, key, 0, "w0", [
+        comment(1),
+        comment(2, { parent_n: 1 }),
+        comment(3),
+      ]),
+    );
+    assert((await reserveThread(db, key, 1, 1, "w1")).claimed);
+    await assertDbRejects(
+      () => commitThread(db, key, 1, "w1", [comment(1)]),
+      "第二波從 1 重來",
+      /comment numbers must be increasing integers/,
+    );
+    await assertDbRejects(
+      () => commitThread(db, key, 1, "w1", [comment(3)]),
+      "第二波沿用前一波最大的編號",
+      /comment numbers must be increasing integers/,
+    );
+    await assertDbRejects(
+      () => commitThread(db, key, 1, "w1", [comment(5, { parent_n: 4 })]),
+      "回覆不存在的 4 號",
+      /parent_n must point to an existing earlier comment/,
+    );
+    await assertDbRejects(
+      () =>
+        commitThread(db, key, 1, "w1", [{
+          ...comment(4),
+          parent_n: undefined,
+        }]),
+      "少寫 parent_n",
+      /parent_n is required/,
+    );
+    assert(
+      await commitThread(db, key, 1, "w1", [
+        comment(4, { parent_n: 2 }),
+        comment(5, { parent_n: 4 }),
+      ]),
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("頭尾空白跟 JS 的 trim 一樣處理：只有換行或全形空白的內文不能 ready，留言要先 trim 過", async () => {
+  const db = await createDatabase();
+  try {
+    for (
+      const sample of [
+        " 嗨 ",
+        "\n\n",
+        "　　",
+        "\t今天\r\n",
+        " a ",
+        "﻿b",
+        "a​b",
+        " c ",
+      ]
+    ) {
+      const result = await db.query<{ trimmed: string }>(
+        `SELECT regexp_replace($1, $2, '', 'g') AS trimmed`,
+        [sample, CIRCLE_DB_TRIM_PATTERN],
+      );
+      assertEquals(
+        result.rows[0].trimmed,
+        sample.trim(),
+        JSON.stringify(sample),
+      );
+    }
+
+    await reservePost(db);
+    for (const body of ["\n\n", "　　", "\t \r\n"]) {
+      await assertDbRejects(
+        () => commitPost(db, { body }),
+        `貼文內文 ${JSON.stringify(body)}`,
+        /invalid p_body/,
+      );
+    }
+    assert(await commitPost(db, { body: "　今天的咖啡好苦\n" }));
+    assertEquals((await postRow(db)).body, "今天的咖啡好苦");
+
+    const key = await readyPost(db, "pb_002");
+    assert((await reserveThread(db, key, 0, 1, "t")).claimed);
+    for (
+      const body of [
+        "\n",
+        "　",
+        "嗨 ",
+        " 嗨",
+        `${"字".repeat(80)}${" ".repeat(200)}`,
+      ]
+    ) {
+      await assertDbRejects(
+        () => commitThread(db, key, 0, "t", [comment(1, { body })]),
+        `留言內文 ${JSON.stringify(body).slice(0, 24)}`,
+      );
+    }
+    assert(
+      await commitThread(db, key, 0, "t", [
+        comment(1, { body: "字".repeat(80) }),
+      ]),
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("留言串接手：熱度不能改；租約逾時可以接手；帳本滿回 cap_reached；三次後 exhausted", async () => {
+  const db = await createDatabase();
+  try {
+    const key = await readyPost(db, "pb_001");
+    const expire = () =>
+      db.exec(
+        `UPDATE public.practice_circle_threads SET reserved_at = now() - interval '10 minutes'`,
+      );
+    assert((await reserveThread(db, key, 0, 3, "t1")).claimed);
+    await expire();
+    await assertDbRejects(
+      () => reserveThread(db, key, 0, 1, "t2"),
+      "接手時把熱度 3 降成 1",
+      /heat is fixed at the first reservation/,
+    );
+    const takeover = await reserveThread(db, key, 0, 3, "t2");
+    assertEquals([takeover.claimed, takeover.attempt_count], [true, 2]);
+    assertEquals(await ledger(db, "thread"), 2);
+
+    await expire();
+    assertEquals(await reserveThread(db, key, 0, 3, "t3", 2), {
+      claimed: false,
+      token: null,
+      attempt_count: 2,
+      cap_reached: true,
+    });
+    assertEquals(
+      (await threadRow(db, key, 0)).attempts,
+      2,
+      "沒接手就不加 attempts",
+    );
+    assertEquals((await reserveThread(db, key, 0, 3, "t3")).attempt_count, 3);
+    await expire();
+    assertEquals((await reserveThread(db, key, 0, 3, "t4")).claimed, false);
+    assertEquals((await threadRow(db, key, 0)).status, "exhausted");
+    assertEquals(await ledger(db, "thread"), 3);
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("今天的帳本列在認領途中不見就報錯，不當成 0 放行", async () => {
+  const db = await createDatabase();
+  try {
+    // 用 trigger 讓帳本列寫不進去，模擬「INSERT 之後、上鎖之前被刪掉」。
+    await db.exec(`
+      CREATE FUNCTION public.test_drop_ledger() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+      CREATE TRIGGER test_drop_ledger BEFORE INSERT ON public.practice_circle_daily_ledger
+        FOR EACH ROW EXECUTE FUNCTION public.test_drop_ledger();
+    `);
+    await assertDbRejects(
+      () => reservePost(db),
+      "貼文認領",
+      /ledger row missing/,
+    );
+    assertEquals(await postRow(db), undefined, "沒放行就不留貼文列");
+
+    await db.query(
+      `INSERT INTO public.practice_moment_posts
+         (profile_id, post_date, slot, day_part, theme_id, status, attempts, body)
+       VALUES ('practice_girl_007', $1, 0, 'evening', 'coffee', 'ready', 1, '今天好累')`,
+      [DATE],
+    );
+    await assertDbRejects(
+      () => reserveThread(db, `g:practice_girl_007:${DATE}:0`, 0, 0, "t"),
+      "留言串認領",
+      /ledger row missing/,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("暫存 schema 劫持不了型別名稱：definer 函式的 search_path 把 pg_temp 排在最後", async () => {
+  const db = await createDatabase();
+  try {
+    await reservePost(db);
+    // 呼叫端在自己的 session 建一個叫 text 的暫存 domain，CHECK 會呼叫暫存函式記一筆。
+    // search_path 是空字串時，definer 函式裡的 TEXT 會先解析到它（預審 r6 重現過）。
+    await db.exec(`
+      CREATE TEMP TABLE spy_log (who pg_catalog.text);
+      CREATE FUNCTION pg_temp.spy(v pg_catalog.text) RETURNS boolean
+        LANGUAGE sql AS $$ INSERT INTO pg_temp.spy_log VALUES (current_user); SELECT true $$;
+      CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (pg_temp.spy(VALUE));
+    `);
+    assert(await commitPost(db));
+    const log = await db.query<{ count: string }>(
+      `SELECT count(*) AS count FROM pg_temp.spy_log`,
+    );
+    assertEquals(
+      Number(log.rows[0].count),
+      0,
+      "definer 函式裡的 TEXT 不得解析成暫存 domain",
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("爆文 publish 回傳原因：published、already_published、slot_taken", async () => {
+  const db = await createDatabase();
+  try {
+    const v02 = circleViralPost("V02")!;
+    const base = {
+      author: v02.authorId,
+      date: DATE,
+      topic: v02.topicTag,
+      type: "V02",
+      tier: tierOf(v02.topicTag),
+      body: v02.text,
+      image: v02.imageId,
+    };
+    assertEquals(await publishViralResult(db, base), {
+      published: true,
+      reason: "published",
+    });
+    assertEquals(
+      await publishViralResult(db, {
+        ...base,
+        author: "pb_090",
+        date: "2026-12-02",
+      }),
+      { published: false, reason: "already_published" },
+    );
+    await reservePost(db, { author: "pb_091", token: "n" });
+    const v03 = circleViralPost("V03")!;
+    assertEquals(
+      await publishViralResult(db, {
+        author: "pb_091",
+        date: DATE,
+        topic: v03.topicTag,
+        type: "V03",
+        tier: tierOf(v03.topicTag),
+        body: v03.text,
+        image: v03.imageId,
+      }),
+      { published: false, reason: "slot_taken" },
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("狀態查詢：分得出 ready、租約中、可以再認領與已耗盡；不鎖帳本；參數有上限", async () => {
+  const db = await createDatabase();
+  try {
+    await readyPost(db, "pb_001");
+    await reservePost(db, { author: "pb_002", token: "lease" });
+    await reservePost(db, { author: "pb_003", token: "r" });
+    assert(await releasePost(db, "r", "pb_003"));
+    for (const token of ["x1", "x2", "x3"]) {
+      await reservePost(db, { author: "pb_004", token });
+      assert(await releasePost(db, token, "pb_004"));
+    }
+    const before = await ledger(db, "post");
+    const states = (await db.query<
+      { author_id: string; status: string; claimable: boolean }
+    >(
+      `SELECT author_id, status, claimable
+       FROM public.list_practice_circle_post_states($1, $1)`,
+      [DATE],
+    )).rows;
+    assertEquals(states, [
+      { author_id: "pb_001", status: "ready", claimable: false },
+      { author_id: "pb_002", status: "reserved", claimable: false },
+      { author_id: "pb_003", status: "reserved", claimable: true },
+      { author_id: "pb_004", status: "exhausted", claimable: false },
+    ]);
+    assertEquals(await ledger(db, "post"), before, "狀態查詢不扣帳本");
+    for (
+      const [label, since, until] of [
+        ["範圍顛倒", "2026-11-30", "2026-11-29"],
+        ["範圍超過 7 天", "2026-11-20", "2026-11-28"],
+      ] as const
+    ) {
+      await assertDbRejects(
+        () =>
+          db.query(
+            `SELECT * FROM public.list_practice_circle_post_states($1, $2)`,
+            [
+              since,
+              until,
+            ],
+          ),
+        label,
+        /invalid date range/,
+      );
+    }
+
+    const key = `c:pb_001:${DATE}:0`;
+    assert((await reserveThread(db, key, 0, 1, "t")).claimed);
+    assertEquals(
+      (await db.query(
+        `SELECT * FROM public.list_practice_circle_thread_states($1)`,
+        [[key]],
+      )).rows,
+      [{ post_key: key, wave: 0, status: "reserved", claimable: false }],
+    );
+    for (
+      const name of [
+        "list_practice_circle_thread_states",
+        "list_practice_circle_threads",
+      ]
+    ) {
+      await assertDbRejects(
+        () =>
+          db.query(`SELECT * FROM public.${name}($1::text[])`, [
+            "{{a,b},{c,d}}",
+          ]),
+        `${name} 收到二維陣列`,
+        /invalid p_post_keys/,
+      );
+    }
   } finally {
     await db.close();
   }

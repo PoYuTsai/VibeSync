@@ -84,6 +84,8 @@ const FUNCTIONS: Readonly<Record<string, string>> = {
   commit_practice_circle_thread: "TEXT, INTEGER, TEXT, JSONB, TEXT, TEXT",
   release_practice_circle_thread: "TEXT, INTEGER, TEXT, INTEGER",
   list_practice_circle_threads: "TEXT[]",
+  list_practice_circle_post_states: "DATE, DATE, INTEGER, INTEGER",
+  list_practice_circle_thread_states: "TEXT[], INTEGER, INTEGER",
   claim_practice_circle_review: "INTEGER",
   add_practice_circle_cost: "DATE, NUMERIC",
 };
@@ -192,7 +194,7 @@ Deno.test("全域表與 RPC 沒有任何使用者欄位或概念（規格 12.3 �
   }
 });
 
-Deno.test("每支 RPC 先用 INVOKER 建立、search_path 清空、now() 全限定，檔尾才切成 DEFINER", () => {
+Deno.test("每支 RPC 先用 INVOKER 建立、search_path 只留 pg_catalog 與排在最後的 pg_temp、now() 全限定，檔尾才切成 DEFINER", () => {
   const created = [
     ...executable.matchAll(/CREATE OR REPLACE FUNCTION public\.([a-z_]+)\(/g),
   ].map((match) => match[1]);
@@ -206,12 +208,12 @@ Deno.test("每支 RPC 先用 INVOKER 建立、search_path 清空、now() 全限�
     );
     assert(!body.includes("SECURITY DEFINER"), `${name}：DEFINER 只能在檔尾切`);
     assert(
-      body.includes("SET search_path = ''"),
-      `${name}：search_path 要清空`,
+      body.includes("SET search_path = pg_catalog, pg_temp"),
+      `${name}：search_path 只留 pg_catalog，pg_temp 明寫在最後`,
     );
     assert(
       !/\bnow\(\)/.test(body.replace(/pg_catalog\.now\(\)/g, "")),
-      `${name}：search_path 清空後 now() 必須寫成 pg_catalog.now()`,
+      `${name}：now() 必須寫成 pg_catalog.now()`,
     );
     for (
       const statement of [
@@ -236,6 +238,10 @@ Deno.test("每支 RPC 先用 INVOKER 建立、search_path 清空、now() 全限�
   assert(
     !executable.includes("SET search_path = public"),
     "definer 函式不得把 public 留在 search_path",
+  );
+  assert(
+    !executable.includes("SET search_path = ''"),
+    "search_path 空字串時 pg_temp 會被排在最前面，暫存型別可以劫持 TEXT 這類型別名稱",
   );
 });
 
@@ -566,8 +572,9 @@ const NUMERIC_CHECKS: Readonly<Record<string, (value: number) => void>> = {
     assertEquals(
       soleNumber(
         executable,
-        /array_length\(p_post_keys, 1\) > (\d+) THEN/g,
+        /cardinality\(p_post_keys\) > (\d+) THEN/g,
         "p_post_keys 上界",
+        2,
       ),
       value,
     );
@@ -585,7 +592,17 @@ const NUMERIC_CHECKS: Readonly<Record<string, (value: number) => void>> = {
   },
   CIRCLE_RESERVE_LEASE_MAX_SECONDS: (value) => {
     assertEquals(
-      soleNumber(executable, /p_lease_seconds > (\d+) THEN/g, "租約上界", 2),
+      soleNumber(executable, /p_lease_seconds > (\d+) THEN/g, "租約上界", 4),
+      value,
+    );
+  },
+  CIRCLE_STATE_LIST_MAX_DAY_SPAN: (value) => {
+    assertEquals(
+      soleNumber(
+        executable,
+        /p_until - p_since > (\d+) THEN/g,
+        "狀態查詢的天數範圍",
+      ),
       value,
     );
   },
@@ -782,4 +799,107 @@ Deno.test("作者、類型、爆文、劇情、事件、圖片、貼文鍵：TS 
   ) {
     assert(!postKey.test(bad), `不該接受貼文鍵 ${bad}`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 預審（2026-11-30）補上的守門
+// ---------------------------------------------------------------------------
+
+Deno.test("GRANT 只給 service_role：每支 RPC 一個 EXECUTE，加上花費帳本的 SELECT", () => {
+  const grants = flat
+    .split(";")
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.startsWith("GRANT "))
+    .map((statement) => statement.replace("( ", "(").replace(" )", ")"))
+    .sort();
+  assertEquals(
+    grants,
+    [
+      ...Object.entries(FUNCTIONS).map(([name, signature]) =>
+        `GRANT EXECUTE ON FUNCTION public.${name}(${signature}) TO service_role`
+      ),
+      "GRANT SELECT ON TABLE public.practice_circle_daily_cost TO service_role",
+    ].sort(),
+  );
+});
+
+Deno.test("審稿的兩條 CHECK 不怕 NULL（review_status 是 NULL 時不能放行）", () => {
+  assert(
+    flat.includes("OR coalesce(review_status, '') IN ('passed', 'curated'))"),
+    "貼文：NULL IN (...) 是 NULL，CHECK 會放行，要先 coalesce",
+  );
+  assert(
+    flat.includes("OR review_status IS NOT DISTINCT FROM 'passed')"),
+    "留言串：NULL = 'passed' 是 NULL，CHECK 會放行",
+  );
+});
+
+Deno.test("風險分級跟著領域走：CHECK 的有條件領域清單等於 TS", () => {
+  assertEquals(
+    quotedList(/\(topic_tag IN \(([^)]*)\)\)/, "risk_tier_by_topic CHECK"),
+    [...contract.CIRCLE_CONDITIONAL_DOMAIN_CODES],
+  );
+  assertEquals(
+    [...contract.CIRCLE_CONDITIONAL_DOMAIN_CODES].sort(),
+    CIRCLE_DOMAINS.filter((domain) => domain.tier === "conditional")
+      .map((domain) => domain.code)
+      .sort(),
+  );
+});
+
+Deno.test("去頭尾空白：四個地方都用 TS 常數那個樣式，不再用只去 ASCII 空格的 btrim", () => {
+  assertEquals(
+    executable.split(contract.CIRCLE_DB_TRIM_PATTERN).length - 1,
+    4,
+    "貼文的 ready CHECK、commit 貼文、publish 爆文、commit 留言",
+  );
+  assert(!/\bbtrim\(/.test(executable), "btrim 只去 ASCII 空格");
+});
+
+Deno.test("帳本列不見就報錯，不當成 0 放行", () => {
+  for (
+    const name of [
+      "reserve_practice_circle_post",
+      "reserve_practice_circle_thread",
+    ]
+  ) {
+    assert(functionBody(name).includes("IF v_used IS NULL THEN"), name);
+  }
+});
+
+Deno.test("留言串：編號跨波接續、回覆要指向存在的留言、parent_n 一定要寫", () => {
+  const body = functionBody("commit_practice_circle_thread");
+  assert(body.includes("AND t.wave < p_wave"), "要讀前幾波已有的編號");
+  assert(body.includes("v_known := v_known || v_n::INTEGER;"));
+  assert(body.includes("NOT (v_parent::INTEGER = ANY (v_known))"));
+  assert(body.includes("IF NOT (v_item ? 'parent_n') THEN"));
+  assertEquals(
+    soleNumber(executable, /v_parent > (\d+)/g, "parent_n 上界"),
+    contract.CIRCLE_COMMENT_NUMBER_MAX,
+  );
+});
+
+Deno.test("接手時熱度不能改；陣列參數只收一維、用 cardinality 算總數", () => {
+  const reserve = functionBody("reserve_practice_circle_thread");
+  assert(reserve.includes("IF v_row.heat <> p_heat THEN"));
+  assert(!/\bheat = p_heat/.test(reserve), "接手不得覆寫熱度");
+  for (
+    const name of [
+      "list_practice_circle_threads",
+      "list_practice_circle_thread_states",
+    ]
+  ) {
+    const body = functionBody(name);
+    assert(body.includes("array_ndims(p_post_keys) <> 1"), name);
+    assert(!body.includes("array_length(p_post_keys"), name);
+  }
+});
+
+Deno.test("貼文鍵的 slot 寫死成 [01]，所以 CIRCLE_SLOT_COUNT 必須是 2", () => {
+  assertEquals(contract.CIRCLE_SLOT_COUNT, 2);
+  assertEquals(
+    [...executable.matchAll(/:\(\[01\]\)\$'|:\[01\]\$'/g)].length,
+    3,
+    "threads 的 CHECK 與兩支 RPC 的貼文鍵樣式",
+  );
 });
