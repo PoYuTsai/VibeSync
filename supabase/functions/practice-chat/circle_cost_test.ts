@@ -301,15 +301,32 @@ function fakeClient(opts: {
   return { client, calls };
 }
 
-/** 一碰就紅的 client：旗標關時保險絲不得讀寫 DB（鐵則 3）。 */
-const untouchable: CostFuseSupabaseClient = {
-  from() {
-    throw new Error("旗標關時不得讀 DB");
-  },
-  rpc() {
-    throw new Error("旗標關時不得寫 DB");
-  },
-};
+/**
+ * 數讀寫次數的 client：保險絲關時不得讀寫 DB（鐵則 3）。用次數斷言，不靠丟錯，因為
+ * 受測函式會吞掉 DB 的例外，丟錯的假 client 抓不到違規（#134 主審 P2）。
+ */
+function countingClient(): {
+  client: CostFuseSupabaseClient;
+  counts: { reads: number; writes: number };
+} {
+  const counts = { reads: 0, writes: 0 };
+  const client: CostFuseSupabaseClient = {
+    from(_table: string) {
+      counts.reads++;
+      const builder = {
+        select: () => builder,
+        eq: () => builder,
+        maybeSingle: () => Promise.resolve({ data: null, error: null }),
+      };
+      return builder;
+    },
+    rpc() {
+      counts.writes++;
+      return Promise.resolve({ data: 1, error: null });
+    },
+  };
+  return { client, counts };
+}
 
 /** 永不 settle 的 client：只有死線能讓呼叫回來。 */
 function stuckClient(): CostFuseSupabaseClient {
@@ -350,14 +367,16 @@ const USAGE = {
 // ── readCircleFuse ──────────────────────────────────────────────────────────
 
 Deno.test("readCircleFuse：旗標關＝完全不讀 DB、沒燒斷", async () => {
+  const { client, counts } = countingClient();
   assertEquals(
     await readCircleFuse({
-      supabase: untouchable,
+      supabase: client,
       budgetUsd: null,
       now: new Date(),
     }),
     { budgetUsd: null, spentUsd: null, blown: false },
   );
+  assertEquals(counts, { reads: 0, writes: 0 });
 });
 
 Deno.test("readCircleFuse：讀台北日那一列；到達預算就算燒斷（>=）", async () => {
@@ -413,10 +432,11 @@ Deno.test("readCircleFuse：DB 錯誤、丟例外、髒值都 fail-open（沒燒
 });
 
 Deno.test("預算不是有限的正數就當成關：不碰 DB、不燒斷、不記帳（呼叫端傳錯也不會變成永遠停生成）", async () => {
+  const { client, counts } = countingClient();
   for (const budgetUsd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
     assertEquals(
       await readCircleFuse({
-        supabase: untouchable,
+        supabase: client,
         budgetUsd,
         now: new Date(),
       }),
@@ -425,7 +445,7 @@ Deno.test("預算不是有限的正數就當成關：不碰 DB、不燒斷、不
     );
     assertEquals(
       await recordCircleCall({
-        supabase: untouchable,
+        supabase: client,
         budgetUsd,
         usage: USAGE,
         calledAt: new Date(),
@@ -434,20 +454,22 @@ Deno.test("預算不是有限的正數就當成關：不碰 DB、不燒斷、不
       String(budgetUsd),
     );
   }
+  assertEquals(counts, { reads: 0, writes: 0 });
 });
 
 Deno.test("時間無效時不丟錯、不碰 DB：讀端當成沒燒斷，寫端回 null，各記一行 warn", async () => {
   const invalid = new Date(Number.NaN);
+  const { client, counts } = countingClient();
   let status = null as Awaited<ReturnType<typeof readCircleFuse>> | null;
   let record: unknown = 0;
   const warns = await warnsOf(async () => {
     status = await readCircleFuse({
-      supabase: untouchable,
+      supabase: client,
       budgetUsd: 3,
       now: invalid,
     });
     record = await recordCircleCall({
-      supabase: untouchable,
+      supabase: client,
       budgetUsd: 3,
       usage: USAGE,
       calledAt: invalid,
@@ -455,6 +477,7 @@ Deno.test("時間無效時不丟錯、不碰 DB：讀端當成沒燒斷，寫端
   });
   assertEquals(status, { budgetUsd: 3, spentUsd: null, blown: false });
   assertEquals(record, null);
+  assertEquals(counts, { reads: 0, writes: 0 });
   assertEquals(warns.length, 2);
   assert(warns[0].includes("practice_circle_cost_read_failed"));
   assert(warns[1].includes("practice_circle_cost_write_failed"));
@@ -478,14 +501,41 @@ Deno.test("readCircleSpentUsdToday：撞死線 → null ＋ onTimeout 響一次"
 // ── recordCircleCall ────────────────────────────────────────────────────────
 
 Deno.test("recordCircleCall：旗標關＝完全不寫 DB", async () => {
+  const { client, counts } = countingClient();
   assertEquals(
     await recordCircleCall({
-      supabase: untouchable,
+      supabase: client,
       budgetUsd: null,
       usage: USAGE,
       calledAt: new Date(),
     }),
     null,
+  );
+  assertEquals(counts, { reads: 0, writes: 0 });
+});
+
+Deno.test("逾時回呼丟錯也不讓保險絲丟錯：照樣回 fail-open 的結果（#134 主審 P2）", async () => {
+  const boom = () => {
+    throw new Error("telemetry down");
+  };
+  let read: unknown = 0;
+  let write: unknown = 0;
+  let fuse = null as Awaited<ReturnType<typeof readCircleFuse>> | null;
+  const warns = await warnsOf(async () => {
+    read = await readCircleSpentUsdToday(stuckClient(), "2026-12-01", boom);
+    write = await recordCircleCost(stuckClient(), "2026-12-01", 0.5, boom);
+    fuse = await readCircleFuse({
+      supabase: stuckClient(),
+      budgetUsd: 3,
+      now: new Date(),
+      onTimeout: boom,
+    });
+  });
+  assertEquals(read, null);
+  assertEquals(write, null);
+  assertEquals(fuse, { budgetUsd: 3, spentUsd: null, blown: false });
+  assert(
+    warns.some((w) => w.includes("practice_circle_cost_on_timeout_failed")),
   );
 });
 

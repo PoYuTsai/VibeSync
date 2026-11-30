@@ -29,7 +29,11 @@ import {
   CIRCLE_VIRAL_POSTS,
   CIRCLE_VIRAL_POSTS_PER_DAY,
   type CircleViralPost,
+  circleViralPost,
+  type CircleViralThreadRule,
 } from "./circle_viral_posts.ts";
+
+export type { CircleViralThreadRule };
 import {
   addDaysToIsoDate,
   circleEventsOn,
@@ -654,6 +658,26 @@ function comparePlannedPosts(
   const part = DAY_PARTS.indexOf(a.dayPart) - DAY_PARTS.indexOf(b.dayPart);
   if (part !== 0) return part;
   return a.authorId < b.authorId ? -1 : a.authorId > b.authorId ? 1 : 0;
+}
+
+/**
+ * 排程排到的爆文要發布的原文、專屬梗圖與串的演員規則（4A.9）。爆文庫只能經過排程讀
+ * （`circle_viral_source_test.ts`），生成流程只拿得到計畫裡真的排到的那一格，不能拿
+ * 爆文去補生成失敗的位子。不是爆文格子、或作者對不上，回 null。
+ */
+export function circleScheduledViral(post: CirclePlannedPost): {
+  body: string;
+  imageId: string;
+  threadRules: readonly CircleViralThreadRule[];
+} | null {
+  if (post.kind !== "viral" || post.viralId === null) return null;
+  const viral = circleViralPost(post.viralId);
+  if (!viral || viral.authorId !== post.authorId) return null;
+  return {
+    body: viral.text,
+    imageId: viral.imageId,
+    threadRules: viral.threadRules,
+  };
 }
 
 /** 生活圈貼文的鍵（5.1）：`c:{authorId}:{postDate}:{slot}`。 */

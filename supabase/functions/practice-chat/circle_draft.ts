@@ -1,0 +1,159 @@
+// 生活圈模型輸出的解析與守門（PR-4b，規格 6.2「驗證」、6.3「驗證」）。
+//
+// 失敗一律不落盤：貼文不合格就整則 release；留言不合格就丟掉那一則，丟超過一半
+// 由生成流程整串 release。詞表在 `circle_validate.ts`，這裡只負責把守門串起來。
+import { containsPromptLeak } from "../_shared/prompt_leak_guard.ts";
+import { toTraditionalChinese } from "../_shared/traditional_chinese.ts";
+import { circleFormat, type CircleFormatCode } from "./circle_content_types.ts";
+import {
+  CIRCLE_COMMENT_BODY_DB_MAX_CHARS,
+  CIRCLE_POST_BODY_DB_MAX_CHARS,
+} from "./circle_db_contract.ts";
+import { CIRCLE_PROMPT_SENTINELS } from "./circle_prompt.ts";
+import { findCircleBannedTerms } from "./circle_validate.ts";
+import {
+  rejectL4UnsafeVisibleText,
+  rejectVisibleInternalLabelLeak,
+} from "./visible_text_guard.ts";
+
+/** 長度容差（規格 6.2：±10%，理由同 moments 三層長度）。 */
+export const CIRCLE_LENGTH_TOLERANCE = 0.1;
+/** 留言長度（規格 6.3）。 */
+export const CIRCLE_COMMENT_MIN_CHARS = 2;
+export const CIRCLE_COMMENT_MAX_CHARS = 60;
+
+/**
+ * 內部識別碼出現在可見文字裡就是外洩：名冊 id，以及留言串 prompt 裡的骨架代號 `c3`
+ * （模型看得到，最可能被照抄）。領域與形式代碼不在 prompt 裡，不擋，免得誤殺
+ * 「D12棟」「F15戰機」這種正常文字。
+ */
+const INTERNAL_ID_PATTERN =
+  /pb_\d{3}|city_[a-z0-9_]+|(?<![a-z0-9])c\d{1,3}(?![a-z0-9])/iu;
+
+/** 比對內部代號前先正規化：全形轉半形、拿掉零寬字元（#135 主審 P3）。 */
+function internalIdProbe(text: string): string {
+  return text.normalize("NFKC").replace(/[\u200B-\u200D\u2060\uFEFF]/gu, "");
+}
+
+function stripCodeFence(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("```")) return trimmed;
+  const withoutOpen = trimmed.replace(/^```[a-zA-Z]*\s*/u, "");
+  const closeAt = withoutOpen.lastIndexOf("```");
+  return (closeAt >= 0 ? withoutOpen.slice(0, closeAt) : withoutOpen).trim();
+}
+
+function parseObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(stripCodeFence(raw));
+    return parsed !== null && typeof parsed === "object" &&
+        !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 可見文字的共用守門；不過就丟錯誤碼。 */
+function guardVisibleText(body: string): void {
+  if (INTERNAL_ID_PATTERN.test(internalIdProbe(body))) {
+    throw new Error("circle_internal_id");
+  }
+  rejectVisibleInternalLabelLeak(body, "circle_internal_label_leak");
+  rejectL4UnsafeVisibleText(body, "circle_unsafe_visible_text");
+  if (containsPromptLeak(body, CIRCLE_PROMPT_SENTINELS)) {
+    throw new Error("circle_prompt_leak");
+  }
+  if (findCircleBannedTerms(body).length > 0) {
+    throw new Error("circle_banned_term");
+  }
+}
+
+/**
+ * 這種形式可接受的字數範圍：下限的 90% 到上限的 110%（整數運算，避開浮點誤差），
+ * 不超過 DB 上限。
+ */
+export function circlePostLengthRange(
+  format: CircleFormatCode,
+): readonly [number, number] {
+  const spec = circleFormat(format);
+  const percent = Math.round(CIRCLE_LENGTH_TOLERANCE * 100);
+  return [
+    Math.ceil((spec.minChars * (100 - percent)) / 100),
+    Math.min(
+      Math.floor((spec.maxChars * (100 + percent)) / 100),
+      CIRCLE_POST_BODY_DB_MAX_CHARS,
+    ),
+  ];
+}
+
+/**
+ * 驗證路人貼文草稿 `{"text": "…"}`。通過回最後要存的內文（已繁體化、已 trim）；
+ * 任何一條不過就丟錯誤碼，呼叫端 release。
+ */
+export function validateCirclePostDraft(opts: {
+  raw: string;
+  format: CircleFormatCode;
+}): string {
+  const draft = parseObject(opts.raw);
+  if (!draft) throw new Error("circle_invalid_json");
+  if (typeof draft.text !== "string" || draft.text.trim() === "") {
+    throw new Error("circle_missing_text");
+  }
+  // 繁體化是 1:1 字元對映，不改字數；先轉才讓守門看到最後要存的文字。
+  const body = toTraditionalChinese(draft.text).trim();
+  const [min, max] = circlePostLengthRange(opts.format);
+  const length = [...body].length;
+  if (length < min || length > max) {
+    throw new Error("circle_length_out_of_range");
+  }
+  guardVisibleText(body);
+  return body;
+}
+
+/** 驗證一則留言的文字；不合格回 null（呼叫端丟掉那一則）。 */
+export function validateCircleCommentText(text: unknown): string | null {
+  if (typeof text !== "string") return null;
+  const body = toTraditionalChinese(text).trim();
+  const length = [...body].length;
+  if (
+    length < CIRCLE_COMMENT_MIN_CHARS ||
+    length >
+      Math.min(CIRCLE_COMMENT_MAX_CHARS, CIRCLE_COMMENT_BODY_DB_MAX_CHARS)
+  ) {
+    return null;
+  }
+  try {
+    guardVisibleText(body);
+  } catch {
+    return null;
+  }
+  return body;
+}
+
+/**
+ * 解析留言串草稿 `{"comments": [{"ref": "c1", "text": "…"}]}`，回 ref → 合格內文。
+ * 不在骨架裡的 ref、重複的 ref、不合格的文字都略過。整份讀不懂回 null。
+ */
+export function parseCircleThreadDraft(
+  raw: string,
+  refs: readonly string[],
+): Map<string, string> | null {
+  const draft = parseObject(raw);
+  if (!draft || !Array.isArray(draft.comments)) return null;
+  const allowed = new Set(refs);
+  const bodies = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const item of draft.comments) {
+    if (item === null || typeof item !== "object") continue;
+    const ref = (item as Record<string, unknown>).ref;
+    if (typeof ref !== "string" || !allowed.has(ref) || seen.has(ref)) continue;
+    seen.add(ref);
+    const body = validateCircleCommentText(
+      (item as Record<string, unknown>).text,
+    );
+    if (body !== null) bodies.set(ref, body);
+  }
+  return bodies;
+}
