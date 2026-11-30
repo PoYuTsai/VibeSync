@@ -1,7 +1,7 @@
 # 「她們的動態」台灣生活圈：實作規格
 
 - 日期：2026-11-27
-- 狀態：**實作規格，第 2 節的決策由 Bruce 選定、Eric 2026-11-30 確認（修訂十二）**；實作照第 15 節分 PR 進行：PR-1（#129）、PR-2（#130）、PR-3（#132，M1，修訂十三）已合併，M1 的 production 套用由 Eric 另外處理；PR-4 拆成 4a、4b、4c 三張依序做（修訂十四）：PR-4a（花費估算與保險絲，#134）待主審，PR-4b（全域生成，修訂十五）疊在 4a 上實作中。目前還沒有接到任何 handler，也零模型呼叫。
+- 狀態：**實作規格，第 2 節的決策由 Bruce 選定、Eric 2026-11-30 確認（修訂十二）**；實作照第 15 節分 PR 進行：PR-1（#129）、PR-2（#130）、PR-3（#132，M1，修訂十三）已合併，M1 的 production 套用由 Eric 另外處理；PR-4 拆成 4a、4b、4c 三張依序做（修訂十四）：PR-4a（花費估算與保險絲，#134）待主審，PR-4b（全域生成，修訂十五，#135）待主審，PR-4c（讀取 mode，修訂十六）疊在 4b 上實作中。目前還沒有接到任何 handler，也零模型呼叫。
 - 修訂一（2026-11-27）：依 Bruce 指示，路人題材從「生活小事」放寬到政治議題、運動、股市、娛樂圈、遊戲、職涯、產業、性別觀點、荒謬言論等上百種社群常見貼文。新增第 4A 節（內容系統：三軸組合、分級、虛構世界觀、娛樂性、多樣性規則）、附錄 C（130 種貼文類型）、高風險題材的審稿關卡、話題靜音、吵架串規則，以及 12.5 節法規與上架風險。第 2、3.3、5、6、8、11、13、15–17、19 節同步更新。
 - 修訂二（2026-11-27）：依 Bruce 指示加上成本計算。新增第 11A 節：單價與來源、每次呼叫的 token 與成本、全域固定成本、每位使用者的變動成本、三種規模的情境總表、基礎設施、敏感度、成本控制。另外新增 D27（DeepSeek 每日花費保險絲）、D28（足跡記憶放進快取前綴）。第 0、2、5、11、13、15、16、18、19 節同步更新。
 - 修訂三（2026-11-27）：依 Bruce 指示縮小規模：路人從 200 位改 100 位；feed 不做「滑不完」，只看最近 7 天、不往回補生成；每日路人貼文 40 則、城市帳號 4 則、每人每天最多 1 則；帳本上限、保留期、成本全部重算。留言串會長、可以一直回下去這兩點維持。
@@ -17,6 +17,7 @@
 - 修訂十三（2026-11-30）：PR-3 實作 M1（`supabase/migrations/20261130140000_practice_circle_global.sql`）時，把 5.2 沒寫死的地方定案，細節見 5.2 末的「M1 實作定案」：貼文多一欄 `posted_at`；留言串的 `wave` 可以是 2（爆文第三波）；帳本日期由 DB 用認領當下的台北日計算，硬上限寫進 CHECK；新增爆文專用的 publish 與審稿帳本的 claim 兩支 RPC；留言的結構與「她只出現在自己的貼文串」由 DB 檢查。這些都是實作細節，第 2 節的決策一項都沒改。
 - 修訂十四（2026-11-30，Bruce 選定、待 Eric 確認）：Bruce 用選擇題定三件事。(1) PR-4 拆成三張依序做：PR-4a 花費估算與 D27 保險絲（R2）、PR-4b 路人貼文與留言串生成（含審稿關卡與爆文，R2）、PR-4c feed／thread／profile 唯讀查詢與個人頁「回覆」分頁（要新的 migration，R3），見第 15 節。(2) S3 做好 D38 的每日 6 張計數之前，路人貼文一律只發文字；D38 本身不變。(3) 「回覆」分頁在 PR-4c 做，不往後延。另外，PR-4a 透過網路搜尋對過 DeepSeek 用量欄位的官方文件，也定了拿不到用量時的保守估值（11A.8），並把 #132 主審留給 PR-4 的事項分到三張（5.2「留給後面的 PR」）。第 2 節的決策一項都沒改。
 - 修訂十五（2026-11-30）：PR-4b 實作全域生成時定案的細節，第 2 節的決策一項都沒改。(1) 4b 只提供生成函式（`circle_generate.ts`），由 4c 的 feed 在請求內與背景呼叫；`MOMENT_CIRCLE_GEN_ENABLED` 由呼叫端判斷。(2) 計畫要可重現（6.1）：選題冷卻只用前 6 天到前 2 天已發的貼文（補生成只到昨天，這幾天不會再變），前 1 天用它的淺計畫代替。(3) 留言串的結構（熱度、則數、演員與角色、誰回誰、時間）全部由種子決定，模型只照骨架寫每則的文字，所以 6.3 的輸出改成 `{"comments":[{"ref","text"}]}`。(4) 要審稿的貼文與串，先扣審稿帳本、扣到才認領；審稿讀不懂或呼叫失敗都當成不通過。審稿 prompt 附上這次可能出現的虛構名稱，爆文串另外套 D02、D05 的專屬規則。(5) 爆文的串是熱度 3 的吵架串，正反兩方之外再加看戲仔與求後續。(6) 生成流程只經 `circle_schedule.ts` 的 `circleScheduledViral` 拿到排程排到的爆文，爆文庫仍只被排程匯入（原始碼測試不變）。(7) 她的貼文底下的串移到 4c，跟 feed 合併她的貼文一起做。(8) 每次模型呼叫（含失敗）都記進 D27 帳本。(9) 長度容差：下限的 90%（無條件進位）到上限的 110%（無條件捨去）。(10) #134（PR-4a）主審的三個 P2 由 Eric 接受風險、在 4b 修掉：用量的數字互相矛盾時回 null 走保守估值；逾時回呼丟錯也照樣 fail-open；「旗標關＝零 DB 讀寫」的測試改用呼叫次數計數。DeepSeek 單價已由 Eric 方對過官方價格頁（11A.1）。(11) 照 4b 預審：挑選與認領改成依序進行（便宜的 RPC），再平行生成。先拿一則不用審稿的探路，帳本滿了就整批停、不先扣審稿；審稿帳本扣不到就改挑不用審稿的，不讓要審稿的項目卡住後面。認領前要剩足夠時間（生成下限、要審稿的另加審稿時間、留言串依則數加），數字是保守估計，4c 接上 feed 時用真實延遲校正；長串與熱度 2 以上的串建議放在背景生成。(12) 熱度算法改版前，要先處理卡在 reserved 的留言串列：接手時 DB 會拒絕不同的熱度，那一列不會自己變成 exhausted。
+- 修訂十六（2026-11-30）：PR-4c 實作讀取 mode 時定案的細節，第 2 節的決策一項都沒改。(1) 個人頁「回覆」分頁不加 migration（Bruce 選定）：讀最近 7 天的串再挑出那位的留言，只看得到最近 7 天，跟 feed 一致；4c 因此維持 R2，不用正式套用新的 migration。量變大再加專用查詢。(2) 她的貼文底下的串（Bruce 選定放在 4c）：熱度 0–1、最多兩波，留言者只有同好、問問題、分享經驗，她本人回 1–2 則；挑留言者用「人生與心情」（D23）當預設領域；她的回覆另外過她的公開回覆詞表；prompt 附上 3.2 的公開邊界與她的聲音。(3) feed 裡她的貼文直接沿用 `practice_moments` 的流程（補位、配圖、使用量限制都不變），兩邊共用同一組依賴。(4) 個人化（按讚、分支、靜音、互動話題加權）等 M2（PR-6）：`likedByMe`、`myBranchCount` 先回預設值，`features` 是 `{circle: true, replies: false, dmQuote: false}`。(5) 回應格式：話題同時回 `topicCode`（領域代碼）與 `topicTag`（顯示名稱）；作者卡多一個 `simulated`（3.5 的 AI 模擬帳號標示）；串的 `status` 是 `ready` 或 `pending`；個人頁的回覆分頁每筆是 `{kind: "reply", comment, post}`。(6) 同頁輕排序：題材節奏是硬規則；同一作者不連續、同類型帳號不連三則是軟規則，候選少、排不開時放寬，不讓內容消失。(7) 生成：全域生成的旗標開著時，feed 請求內補貼文與這一頁的串，其餘交給背景（25 秒）；打開單串時同步補缺的那一波。(8) 錯誤：鍵格式錯回 400；找不到、沒抽到的她、有條件領域沒開或停用的爆文回 404；缺串時照樣回貼文。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -740,7 +741,7 @@ RPC：`add_practice_circle_cost(p_day, p_usd)` 原子累加；Edge 先讀當日�
 - **留給後面的 PR**（M1 刻意不做）：
   - PR-4a：花費帳本的日期由 Edge 傳，要傳台北日（D27 在台北午夜重置），不是 `cost_fuse.ts` 用的 UTC 日。`circle_cost.ts` 用 `taipeiDay()` 照做，測試釘住台北午夜的日界（修訂十四）。
   - PR-4b：reserve 的 token 由 Edge 產生。每次認領（含重試、接手）都用新的隨機 token（`crypto.randomUUID()`），並加測試確認每次都不同；這是 Eric 接受 #132 主審第二個 P2 的條件（修訂十四）。PR-4b 照做，貼文與留言串各有一條測試（`circle_generate_test.ts`，修訂十五）。
-  - PR-4c：個人頁的「回覆」分頁要列出某位路人在別人串裡的留言。M1 沒有這支查詢，PR-4c 另外補一支 migration（R3，修訂十四）。
+  - PR-4c：個人頁的「回覆」分頁要列出某位路人在別人串裡的留言。M1 沒有這支查詢；PR-4c 不加 migration，改成讀最近 7 天的串再篩（Bruce 選定，修訂十六）。
   - M3（PR-6）：爆文「每則全站一次」靠部分唯一索引；30 天保留期刪掉爆文列之後就擋不住重發，M3 要保留爆文列，或另外記哪些爆文已經發過。
   - S3：情境圖每天 6 張（D38）是她們與路人共用的計數，不放在這張帳本，照圖庫規劃在 S3 的 migration 做。
 - **套用**：production migration 照 `docs/shared-agent-rules.md` 的定向流程，由 Eric 另外授權；要在 PR-4b 合進 `main` 之前套用（第 15 節）。PR-4a 的 `circle_cost.ts` 還沒有呼叫端，執行期不碰 M1（修訂十四）。合併 PR-3 本身不會套用 migration，因為沒有任何工作流程會動 `supabase/migrations`。檔案沿用 repo 既有 migration 的寫法，沒有包 BEGIN／COMMIT：要是套用工具逐句執行，又剛好停在 CREATE TABLE 與 REVOKE 之間，新表會短暫對 client 開放，所以要整份一次套用。
@@ -757,7 +758,7 @@ RPC：`add_practice_circle_cost(p_day, p_usd)` 原子累加；Edge 先讀當日�
 | `user_id` | FK cascade |
 | `post_key` | 屬於哪一串 |
 | `parent_ref` | 回覆對象：貼文鍵、全域留言鍵或 `u:{uuid}` |
-| `author_kind` | `user`／`girl`／`passerby`／`city` |
+| `author_kind` | `user`／`her`／`passerby`／`city`（她的種類跟 M1 一致叫 `her`，修訂十六） |
 | `author_id` | 使用者回覆時為 NULL |
 | `body` | 使用者 ≤140 字（CHECK）；AI 回覆 ≤80 字；AI 的 `action` 是 `like`／`ignore` 時為 NULL |
 | `status` | 使用者：`posted`。AI：`pending`／`ready`／`skipped`／`exhausted` |
@@ -1358,6 +1359,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | `circle_thread_plan.ts`（修訂十五） | 留言串的熱度、則數、演員表、骨架與時間（純函式，PR-4b） |
 | `circle_draft.ts`（修訂十五） | 模型輸出的解析與守門（PR-4b） |
 | `circle_generate.ts`（修訂十五） | 全域生成：補貼文、發布爆文、補下一波留言（PR-4b） |
+| `circle_feed.ts`（修訂十六） | feed 的純函式：游標、同頁輕排序、題材節奏、熱門話題、作者卡、可見留言（PR-4c） |
 
 每個檔案都有對應的 `*_test.ts`。
 
@@ -1449,7 +1451,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | PR-3 | M1 全域表與 RPC（含每日花費帳本 `practice_circle_daily_cost`、爆文的部分唯一索引）＋migration 原始碼測試與 Postgres 測試 | R3 | 常數雙向比對、ACL、RLS、帳本上限、花費原子累加 |
 | PR-4a | Edge：`DEEPSEEK_FLASH_PRICING`、`deepseek.ts` 回傳 usage、`circle_cost.ts` 花費估算與 D27 保險絲（修訂十四）。還沒有呼叫端，零模型呼叫、零 DB 讀寫 | R2 | 單價與尖峰時段對 11A.1、11A.2 成本表逐列重算、保險絲三條鐵則、既有 `callDeepSeek` 行為不變 |
 | PR-4b | Edge：路人貼文與留言串生成（含熱度與吵架串、爆文排程與下架開關）、審稿關卡；全域生成接上 D27 保險絲；路人貼文在 S3 之前只發文字（修訂十四） | R2 | handler mock 測試、審稿流程測試、保險絲燒斷時停止生成、每次認領用新的 token |
-| PR-4c | Edge：`practice_circle_feed`／`thread`／`profile`（唯讀，旗標關；有條件領域預設不開）；個人頁「回覆」分頁的查詢與它的 migration（修訂十四）；她的貼文底下的串（修訂十五） | R3 | 隱私原始碼測試、過濾測試、migration 原始碼測試與 Postgres 測試 |
+| PR-4c | Edge：`practice_circle_feed`／`thread`／`profile`（唯讀，旗標關；有條件領域預設不開）；個人頁「回覆」分頁（不加 migration，讀最近 7 天的串，修訂十六）；她的貼文底下的串（修訂十五、十六） | R2 | handler mock 測試（只顯示抽到的她、過濾、分頁）、隱私原始碼測試、旗標關等價測試、PGlite（她的貼文串） |
 | PR-5a | 頭像素材（修訂四）：100 張 256×256 JPEG、轉檔工具、`pubspec.yaml` 資產宣告、授權紀錄定稿 | R1 | 素材測試：100 個 `assetId` 都有檔案、尺寸、單檔與總量上限；D32 審核紀錄 |
 | PR-5 | App：新 feed、串詳情、個人頁（唯讀）＋說明卡；爆文圖 3:2 整張顯示；`CircleAvatar` 讀圖片（修訂四） | R1–R2 | `flutter analyze`、widget test（私訊按鈕只在 `canDm`、讀不到圖退回字加漸層）；**第一個真機里程碑** |
 | PR-6 | M2 per-user 表與 RPC、M3 保留期 | R3 | Postgres 測試：用量閘只在 `claimed=true` 計數、cascade |
@@ -1466,7 +1468,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 
 **交付順序**：
 
-- migration 先於依賴它的 Edge 程式。M1 在 PR-4b 合進 `main` 前套用（PR-4a 還沒有呼叫端，執行期不碰 M1）；「回覆」分頁的 migration 在 PR-4c 之前；M2 在 PR-7 之前。
+- migration 先於依賴它的 Edge 程式。M1 在 PR-4b 合進 `main` 前套用（PR-4a 還沒有呼叫端，執行期不碰 M1）；PR-4c 不加 migration（修訂十六）；M2 在 PR-7 之前。
 - production migration 依 `docs/shared-agent-rules.md` 的定向流程，每一支各自取得 Eric 授權；不跑 `supabase db push`。
 - 例行 PR 不跑 Build & Distribute。
 
