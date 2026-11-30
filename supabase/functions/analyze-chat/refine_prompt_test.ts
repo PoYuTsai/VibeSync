@@ -4,7 +4,10 @@ import {
   assertStringIncludes,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../_shared/prompt_leak_guard.ts";
-import { guideV3RefineSection } from "./guide_v3/refine_card.ts";
+import {
+  type GuideV3RefineRequest,
+  guideV3RefineSection,
+} from "./guide_v3/refine_card.ts";
 import {
   buildRefineInstructionSection,
   buildRefineSystemPrompt,
@@ -250,11 +253,18 @@ async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
-const PUSH_CARD = {
-  task: "push",
-  voice: "default",
-  method: "reaction",
-} as const;
+const PUSH_CARD: GuideV3RefineRequest = {
+  card: {
+    task: "push",
+    effectiveTask: "push",
+    voice: "default",
+    method: "reaction",
+    direction: null,
+    questionBudget: 0,
+    questionCount: 0,
+  },
+  quick: null,
+};
 
 Deno.test("refine prompt：一般微調的 system prompt 跟任務卡上線前一字不差", async () => {
   // 2026-10-18 拆成本文＋輸出格式兩段組回之前算的值（41f597c2）。
@@ -287,7 +297,14 @@ Deno.test("refine prompt：任務卡的再調在輸出格式之前多一段規�
   );
   // 不同規格的卡，段落不同。
   assert(
-    buildRefineSystemPrompt({ ...PUSH_CARD, task: "tension" }) !== prompt,
+    buildRefineSystemPrompt({
+      ...PUSH_CARD,
+      card: { ...PUSH_CARD.card, task: "tension", effectiveTask: "tension" },
+    }) !== prompt,
+  );
+  // 同一張卡按了帶動作例外的代碼，段落也不同（快取看整段系統提示詞）。
+  assert(
+    buildRefineSystemPrompt({ ...PUSH_CARD, quick: "no_invite" }) !== prompt,
   );
 });
 

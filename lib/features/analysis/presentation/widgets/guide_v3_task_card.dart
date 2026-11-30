@@ -28,8 +28,10 @@ const guideV3RefinedLabel = '已再調過';
 
 /// 結果頁的任務卡要不要給「再調一下」入口（只管畫面給不給 onRefine；伺服器、v2 回覆的
 /// 再調一下與草稿潤飾都不受影響）。
-/// Eric 2026-10-18 停損：主審第 3 輪 APPROVED_WITH_RISK，今天先隱藏入口，明天再決定。
-const bool kGuideV3CardRefineEnabled = false;
+/// 2026-10-18 先隱藏；#128（只用每天免費次數、每張卡最多 3 次）的最後一個 commit 打開。伺服器開關
+/// `ANALYZE_GUIDE_V3_CARD_REFINE` 沒設＝關著時，任務卡請求一律 503，面板說「這個功能暫時不能用。」並在這次開 App
+/// 期間收起入口；要整個停用，先把伺服器開關改 off，這個常數改回 false 出新版是最後一層（規格 2.6、第 7 節）。
+const bool kGuideV3CardRefineEnabled = true;
 
 Color guideV3TaskColor(GuideV3Task task) => switch (task) {
       GuideV3Task.accept => AppColors.info,

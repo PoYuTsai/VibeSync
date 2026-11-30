@@ -10,8 +10,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibesync/features/analysis/application/analysis_run_preparer.dart';
+import 'package:vibesync/features/analysis/application/guide_v3_card_refine_coordinator.dart';
+import 'package:vibesync/features/analysis/application/ports/conversation_memory_port.dart';
+import 'package:vibesync/features/analysis/application/guide_v3_refine_session.dart';
+import 'package:vibesync/features/analysis/application/ports/guide_v3_refine_send_port.dart';
+import 'package:vibesync/features/analysis/data/services/guide_v3_card_refine_store.dart';
+import 'package:vibesync/features/analysis/data/services/reply_refine_draft_adapter.dart';
+import 'package:vibesync/features/analysis/data/services/reply_refine_draft_store.dart';
+import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine.dart';
+import 'package:vibesync/features/analysis/domain/entities/guide_v3_refine_record.dart';
 import 'package:vibesync/features/analysis/data/notifiers/streaming_analyze_notifier.dart';
 import 'package:vibesync/features/analysis/data/providers/analysis_providers.dart';
+import 'package:vibesync/features/analysis/data/providers/analysis_record_providers.dart';
 import 'package:vibesync/features/analysis/data/services/analyze_stream_client.dart';
 import 'package:vibesync/features/analysis/domain/entities/analysis_models.dart';
 import 'package:vibesync/features/analysis/domain/entities/analysis_recommendation_preview.dart';
@@ -44,6 +55,7 @@ import 'package:vibesync/features/subscription/data/providers/subscription_provi
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 import 'package:vibesync/features/subscription/presentation/paywall_entry.dart';
 import 'package:vibesync/features/subscription/presentation/screens/paywall_screen.dart';
+import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 import 'package:vibesync/shared/widgets/image_picker_widget.dart';
 import 'package:vibesync/shared/widgets/scroll_card_ticks.dart';
 
@@ -90,6 +102,29 @@ class _PremiumSubscriptionNotifier extends SubscriptionNotifier {
     required int dailyRemaining,
     bool isTestAccount = false,
   }) {}
+}
+
+/// 不碰 Hive 的對話記憶（任務卡再調準備對話時用）。
+class _NoopConversationMemory implements ConversationMemoryPort {
+  @override
+  String? persistedHistoricalSummary(Conversation conversation) => null;
+
+  @override
+  Future<String> formatEphemeralSummary(
+    Conversation conversation,
+    int olderRounds,
+  ) async =>
+      '';
+
+  @override
+  List<Message> clipToRecentRounds(List<Message> messages, int maxRounds) =>
+      messages;
+
+  @override
+  int get maxRecentRounds => 15;
+
+  @override
+  int get minRoundsPerSummary => 3;
 }
 
 class _InertAnalyzeStreamClient extends AnalyzeStreamClient {
@@ -174,11 +209,16 @@ class _EmptyCoachChatRepository extends CoachChatRepository {
   Future<bool> deleteUnified(String id) async => false;
 }
 
-Conversation _conversation({List<Message>? messages, String? partnerId}) {
+Conversation _conversation({
+  List<Message>? messages,
+  String? partnerId,
+  String? ownerUserId,
+}) {
   return Conversation(
     id: _conversationId,
     name: '小雲',
     partnerId: partnerId,
+    ownerUserId: ownerUserId,
     messages: messages ??
         [
           Message(
@@ -1113,32 +1153,293 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('再調一下：入口開關關著時，最終結果的每張卡都沒有入口（卡照樣能複製）', (tester) async {
-      // 入口由 guide_v3_task_card.dart 的 kGuideV3CardRefineEnabled 控制（Eric 2026-10-18
-      // 停損：主審第 3 輪 APPROVED_WITH_RISK，今天先隱藏入口）。打開開關時，這裡改回斷言
-      // 每張送到的卡都有 guide-v3-card-N-refine、鎖住的卡沒有。
-      await _pumpScreen(tester, seed: doneSeed(finalResult()));
+    // ---- 任務卡「再調一下」（#128）：入口條件與從卡片一路到面板 ----
+
+    const owner = '11111111-1111-4111-8111-111111111111';
+
+    /// 現在登入的帳號（分析紀錄的擁有者跟著它）；null＝沒登入。
+    List<Override> signedInAs(String? userId) => [
+          analysisRecordOwnerProvider.overrideWithValue(userId),
+          guideV3RefineCurrentUserIdProvider.overrideWithValue(() => userId),
+        ];
+
+    /// 帶再調欄位（問句額度、問句數）的卡；沒有這兩個欄位的舊卡不給入口（規格 2.4）。
+    Map<String, dynamic> refinableCardJson(
+      int slot,
+      String task,
+      String text, {
+      int questionCount = 0,
+    }) =>
+        {
+          ...cardJson(slot, task, text),
+          'questionBudget': 1,
+          'questionCount': questionCount,
+        };
+
+    GuideV3Result refinableResult() => finalResult(cards: [
+          refinableCardJson(1, 'accept', '那家我也想吃吃看'),
+          refinableCardJson(2, 'push', '週六下午一起去？我來找位子', questionCount: 1),
+        ]);
+
+    testWidgets('再調一下（#128）：最終結果每張送到、帶再調欄位的卡各一個入口；沒有欄位的舊卡、鎖住的卡沒有',
+        (tester) async {
+      await _pumpScreen(
+        tester,
+        seed: doneSeed(finalResult(cards: [
+          refinableCardJson(1, 'accept', '那家我也想吃吃看'),
+          cardJson(2, 'push', '週六下午一起去？我來找位子'),
+        ])),
+        extraOverrides: signedInAs(owner),
+      );
       await dismissEditCoachMark(tester);
       await tester.ensureVisible(
         find.byKey(const ValueKey('guide-v3-card-2-copy')),
       );
       expect(
-          find.byKey(const ValueKey('guide-v3-card-1-copy')), findsOneWidget);
-      for (final slot in [1, 2, 3]) {
-        expect(
-          find.byKey(ValueKey('guide-v3-card-$slot-refine')),
-          findsNothing,
-        );
-      }
+        find.byKey(const ValueKey('guide-v3-card-1-refine')),
+        findsOneWidget,
+      );
+      // 舊快照的卡沒有問句欄位：沒有入口（卡照樣能複製）。
+      expect(
+        find.byKey(const ValueKey('guide-v3-card-2-refine')),
+        findsNothing,
+      );
+      expect(
+          find.byKey(const ValueKey('guide-v3-card-2-copy')), findsOneWidget);
+      // 第 3 張是鎖住的（沒送到）：沒有入口。
+      expect(
+        find.byKey(const ValueKey('guide-v3-card-3-refine')),
+        findsNothing,
+      );
     });
 
-    testWidgets('再調一下入口先隱藏：v3 最終結果整頁沒有「再調一下」，草稿潤飾入口照舊', (tester) async {
-      // 開關見 guide_v3_task_card.dart 的 kGuideV3CardRefineEnabled（Eric 2026-10-18 停損）。
-      expect(kGuideV3CardRefineEnabled, isFalse);
-      await _pumpScreen(tester, seed: doneSeed(finalResult()));
+    testWidgets('再調一下入口打開了（規格 3.9）；草稿潤飾入口照舊', (tester) async {
+      expect(kGuideV3CardRefineEnabled, isTrue);
+      await _pumpScreen(
+        tester,
+        seed: doneSeed(refinableResult()),
+        extraOverrides: signedInAs(owner),
+      );
       await dismissEditCoachMark(tester);
-      expect(find.text('再調一下'), findsNothing);
+      expect(find.text('再調一下'), findsWidgets);
       expect(find.byKey(const ValueKey('draft-polish-entry')), findsOneWidget);
+    });
+
+    // 每一種情況各自從頭開一個畫面（同一個測試裡重開會沿用上一個畫面的狀態）。
+    for (final (label, seed, conversation, overrides) in <(
+      String,
+      StreamingAnalysisState Function(),
+      Conversation? Function(),
+      List<Override> Function(),
+    )>[
+      (
+        '沒有 v3RunId 的舊紀錄',
+        () {
+          final result = refinableResult();
+          return StreamingAnalysisState(
+            phase: StreamingAnalyzePhase.done,
+            isGuideV3Run: true,
+            guideV3Read: result.read,
+            guideV3Cards: result.cards,
+            guideV3Result: result,
+          );
+        },
+        () => null,
+        () => signedInAs(owner),
+      ),
+      (
+        '沒登入',
+        () => doneSeed(refinableResult()),
+        () => null,
+        () => signedInAs(null),
+      ),
+      (
+        '對話是別的帳號的',
+        () => doneSeed(refinableResult()),
+        () => _conversation(ownerUserId: 'someone-else'),
+        () => signedInAs(owner),
+      ),
+      (
+        '分析紀錄是這個帳號的，但現在登入的是別人',
+        () => doneSeed(refinableResult()),
+        () => null,
+        () => [
+              analysisRecordOwnerProvider.overrideWithValue(owner),
+              guideV3RefineCurrentUserIdProvider
+                  .overrideWithValue(() => 'someone-else'),
+            ],
+      ),
+    ]) {
+      testWidgets('再調一下：$label，沒有入口（規格 3.2、3.4）', (tester) async {
+        await _pumpScreen(
+          tester,
+          seed: seed(),
+          conversation: conversation(),
+          extraOverrides: overrides(),
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('guide-v3-card-2-copy')),
+        );
+        expect(
+          find.byKey(const ValueKey('guide-v3-card-2-copy')),
+          findsOneWidget,
+        );
+        for (final slot in [1, 2]) {
+          expect(
+            find.byKey(ValueKey('guide-v3-card-$slot-refine')),
+            findsNothing,
+          );
+        }
+      });
+    }
+
+    testWidgets('再調一下：入口出現之後對話被指給別的帳號，按下去不開面板（按的當下再核對一次）', (tester) async {
+      final conversation = _conversation();
+      await _pumpScreen(
+        tester,
+        seed: doneSeed(refinableResult()),
+        conversation: conversation,
+        extraOverrides: [
+          ...signedInAs(owner),
+          analysisRunPreparerProvider.overrideWithValue(
+            AnalysisRunPreparer(
+              memory: _NoopConversationMemory(),
+              resolvePartnerSummary: (_) => null,
+              resolveEffectiveStyleContext: (_) => null,
+            ),
+          ),
+        ],
+      );
+      await dismissEditCoachMark(tester);
+      final entry = find.byKey(const ValueKey('guide-v3-card-2-refine'));
+      await tester.ensureVisible(entry);
+      expect(entry, findsOneWidget);
+      conversation.ownerUserId = 'someone-else';
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('guide-v3-refine-count')), findsNothing);
+    });
+
+    testWidgets('再調一下：從卡片打開面板，按「先不約」拿到新的一版、次數更新；按「用這一版」卡片換成那一版、寫進有效任務',
+        (tester) async {
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+      // 測試裡沒有登入的 Supabase 帳號，同意存在裝置那一把。
+      SharedPreferences.setMockInitialValues({
+        AiDataSharingConsent.optimizeReplayConsentKey: true,
+      });
+
+      final store = InMemoryGuideV3CardRefineStore();
+      final sent = <GuideV3RefineRequest>[];
+      final today = guideV3RefineUtcDay(DateTime.now());
+      final coordinator = GuideV3CardRefineCoordinator(
+        records: store,
+        drafts: ReplyRefineDraftAdapter(store: InMemoryReplyRefineDraftStore()),
+        send: (request, {stillWanted}) async {
+          sent.add(request);
+          final body = <String, dynamic>{
+            'optimizedMessage': {
+              'original': request.userDraft,
+              'optimized': '週六下午我會在那附近，順路的話跟妳說',
+              'reason': '',
+            },
+            'guideV3CardChecked': true,
+            'usage': {
+              'quotaReason': 'refine_free_daily',
+              'refineFreeRemaining': 7,
+              'refineFreeDayUtc': today,
+            },
+          };
+          return GuideV3RefineHttpSuccess(
+            body: body,
+            result: AnalysisResult.fromJson(body),
+          );
+        },
+        session: GuideV3RefineSession(),
+        newRequestId: () => '123e4567-e89b-42d3-a456-426614174abc',
+        currentUserId: () => owner,
+      );
+
+      await _pumpScreen(
+        tester,
+        seed: doneSeed(refinableResult()),
+        extraOverrides: [
+          ...signedInAs(owner),
+          guideV3CardRefineCoordinatorProvider.overrideWithValue(coordinator),
+          analysisRunPreparerProvider.overrideWithValue(
+            AnalysisRunPreparer(
+              memory: _NoopConversationMemory(),
+              resolvePartnerSummary: (_) => null,
+              resolveEffectiveStyleContext: (_) => null,
+            ),
+          ),
+        ],
+      );
+      await dismissEditCoachMark(tester);
+      final entry = find.byKey(const ValueKey('guide-v3-card-2-refine'));
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+
+      expect(find.text('這張卡還能調 3 次・今天前 10 次免費'), findsOneWidget);
+      // 推進卡、有問句：先不約、短一點、自然一點、不要問；沒有更直接、更幽默。
+      for (final quick in [
+        GuideV3RefineQuick.noInvite,
+        GuideV3RefineQuick.shorter,
+        GuideV3RefineQuick.natural,
+        GuideV3RefineQuick.noQuestion,
+      ]) {
+        expect(
+          find.byKey(ValueKey('guide-v3-refine-quick-${quick.wire}')),
+          findsOneWidget,
+          reason: quick.wire,
+        );
+      }
+      expect(find.text('更直接'), findsNothing);
+
+      await tester
+          .tap(find.byKey(const ValueKey('guide-v3-refine-quick-no_invite')));
+      await tester.pumpAndSettle();
+
+      final request = sent.single;
+      expect(request.quick, GuideV3RefineQuick.noInvite);
+      expect(request.refineInstruction, '先不約');
+      expect(request.expectedUserId, owner);
+      expect(request.userDraft, '週六下午一起去？我來找位子');
+      expect(request.spec.task, 'push');
+      expect(request.spec.questionCount, 1);
+      expect(find.text('這張卡還能調 2 次・今天還有 7 次免費'), findsOneWidget);
+      expect(find.text('週六下午我會在那附近，順路的話跟妳說'), findsWidgets);
+
+      await tester.tap(find.byKey(const ValueKey('guide-v3-refine-adopt')));
+      await tester.pumpAndSettle();
+      expect(find.text('這張卡還能調 2 次・今天還有 7 次免費'), findsNothing);
+      expect(find.text('週六下午我會在那附近，順路的話跟妳說'), findsWidgets);
+      expect(find.text(guideV3RefinedLabel), findsOneWidget);
+      expect(copied, ['週六下午我會在那附近，順路的話跟妳說']);
+      final record = await store.load(
+        const GuideV3CardIdentity(
+          ownerUserId: owner,
+          conversationId: _conversationId,
+          runId: 'run_v3',
+          slot: 2,
+          task: 'push',
+        ),
+      );
+      expect(record?.successCount, 1);
+      expect(record?.effectiveTask, 'accept');
+      // 複製的提示排隊顯示：一格一格等到收掉再結束。
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
     });
 
     testWidgets('再調一下：還在串流時不給（卡已經能複製）', (tester) async {

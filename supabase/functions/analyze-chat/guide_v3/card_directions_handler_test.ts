@@ -204,6 +204,11 @@ const planned = (out: V3HarnessOutcome) =>
   }[]).map((p) => p.task);
 const cardsOf = (out: V3HarnessOutcome) =>
   out.events.filter((e) => e.type === "analysis.card");
+/// 走向開著時，有排走向的卡多帶 direction 代碼（#128 規格 2.4）；拿掉它再跟沒開的比。
+const withoutDirection = (card: Record<string, unknown>) => {
+  const { direction: _direction, ...rest } = card;
+  return rest;
+};
 const chargeOf = (out: V3HarnessOutcome) =>
   out.rpcs.filter((r) => r.fn === "charge_stream_analysis_run_v3").map((r) =>
     r.args
@@ -277,8 +282,19 @@ Deno.test("從正式入口：ANALYZE_GUIDE_V3_DIRECTIONS=on、她在分享：讀
     traceOf(on).specs.map((s) => s.direction ?? null),
     [null, null, null, "問下去", "停在這"],
   );
-  // 送出的卡、判讀、扣費的那一筆都一樣（假寫卡每張寫一樣的字）。
-  assertEquals(cardsOf(on), cardsOf(off));
+  // 送出的卡、判讀、扣費的那一筆都一樣（假寫卡每張寫一樣的字）；卡只差有排走向的第 4、5 張多帶走向代碼，
+  // 第 5 張（短短接一下）的問句額度跟規格一樣是 0（#128 規格 2.4，給任務卡「再調一下」帶回來）。
+  assertEquals(
+    cardsOf(on).map((c) => c.direction ?? null),
+    [null, null, null, "ask_more", "stop_here"],
+  );
+  assertEquals(cardsOf(on).map((c) => c.questionBudget), [0, 1, 1, 1, 0]);
+  assertEquals(cardsOf(off).map((c) => c.questionBudget), [0, 1, 1, 1, 1]);
+  const withoutBudget = (card: Record<string, unknown>) => {
+    const { questionBudget: _budget, ...rest } = withoutDirection(card);
+    return rest;
+  };
+  assertEquals(cardsOf(on).map(withoutBudget), cardsOf(off).map(withoutBudget));
   assertEquals(
     on.events.find((e) => e.type === "analysis.read")!.judgment,
     off.events.find((e) => e.type === "analysis.read")!.judgment,
@@ -421,7 +437,12 @@ Deno.test("從正式入口：走向開、她問他意見：第一張接住一字
   assertEquals(traceOf(on).worthyLineCount, 2);
   // 送出 4 張，跟沒開的前 4 張一樣；扣費只有一筆：種類、扣的則數、第一張都一樣，只差帶著的排卡清單少最後那一張。
   assertEquals(cardsOf(on).length, 4);
-  assertEquals(cardsOf(on), cardsOf(off).slice(0, 4));
+  // 只差第 4 張多帶走向代碼（#128 規格 2.4）。
+  assertEquals(
+    cardsOf(on).map((c) => c.direction ?? null),
+    [null, null, null, "ask_more"],
+  );
+  assertEquals(cardsOf(on).map(withoutDirection), cardsOf(off).slice(0, 4));
   assertEquals(chargeOf(on).length, 1);
   assertEquals(chargeOf(off).length, 1);
   const expectedCharge = structuredClone(chargeOf(off)[0]) as {

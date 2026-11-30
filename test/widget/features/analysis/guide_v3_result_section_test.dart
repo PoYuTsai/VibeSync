@@ -54,6 +54,8 @@ GuideV3Card _card(
       'messages': messages,
       'hasInventedDetail': invented,
       'hasBlank': false,
+      'questionBudget': 1,
+      'questionCount': 0,
     })!;
 
 class _Calls {
