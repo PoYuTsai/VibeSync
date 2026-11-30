@@ -45,6 +45,26 @@ void main() {
     expect(clears, 1);
   });
 
+  test(
+      '登入狀態的串流出錯：不當成登出、不清，也沒有未處理的例外；訂閱留著，之後收到 signedOut 照樣清（#136 程式主審第 1 輪 P2-2）',
+      () async {
+    final uncaught = <Object>[];
+    await runZonedGuarded(() async {
+      cleanup = await GuideV3CardRefineSignOutCleanup.start(
+        authStateChanges: auth.stream,
+        currentUserId: () => 'user-a',
+        clear: () async => clears++,
+      );
+      auth.addError(StateError('auth stream broke'));
+      await Future<void>.delayed(Duration.zero);
+      expect(clears, 0);
+
+      await emit(AuthChangeEvent.signedOut);
+      expect(clears, 1);
+    }, (error, stackTrace) => uncaught.add(error));
+    expect(uncaught, isEmpty);
+  });
+
   test('啟動時沒有人登入（登出後還沒清完 App 就被關掉）：先清一次', () async {
     cleanup = await GuideV3CardRefineSignOutCleanup.start(
       authStateChanges: auth.stream,

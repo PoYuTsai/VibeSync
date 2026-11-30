@@ -23,11 +23,19 @@ class GuideV3CardRefineSignOutCleanup {
   }) async {
     await _active?.dispose();
     final cleanup = GuideV3CardRefineSignOutCleanup._(
-      authStateChanges.listen((state) {
-        if (state.event == AuthChangeEvent.signedOut) {
-          unawaited(_clearQuietly(clear));
-        }
-      }),
+      authStateChanges.listen(
+        (state) {
+          if (state.event == AuthChangeEvent.signedOut) {
+            unawaited(_clearQuietly(clear));
+          }
+        },
+        // 登入狀態的串流出錯：記下來就好，不當成登出、不清資料；訂閱留著，之後的 signedOut 照樣清
+        // （#136 程式主審第 1 輪 P2-2）。
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint(
+              'Guide v3 card refine sign-out cleanup: auth error: $error');
+        },
+      ),
     );
     _active = cleanup;
     if (currentUserId() == null) await _clearQuietly(clear);
