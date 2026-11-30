@@ -1,14 +1,19 @@
-// 任務卡「再調一下」黑箱（2026-10-18；這次只準備，付費真跑要 Eric 當次說「跑」）。
+// 任務卡「再調一下」黑箱（2026-10-18；#128 第 5 版改成新格式；付費真跑要 Eric 當次說「跑」）。
 //
-// 從 v3 重播錄音（supabase/functions/analyze-chat/testdata/guide_v3_replay_fixtures.json）照
-// 固定規則挑 20 張卡：全部推進、全部有空格的、收與共鳴各一張、一張照樣寫＋標示。每張用四顆
-// 快捷指令（跟 App 的 kGuideV3RefineQuickInstructions 同一組）各跑一次正式的微調路徑：整個
-// analyze-chat handler（guide_v3/refine_harness.ts，假 Supabase、免費次數一律授權），模型那一跳
-// dry-run 回假的（原句照抄），真跑才打 Anthropic。
+// 從 v3 重播錄音（supabase/functions/analyze-chat/testdata/guide_v3_replay_fixtures.json）照固定規則挑 20 張卡：全部
+// 推進、全部有空格的、收與共鳴各一張、一張照樣寫＋標示。每張卡照它的任務可以顯示的那一組快捷指令（#128 規格 2.9 的
+// 對照表；有問句的卡多「不要問」）各跑一次正式的微調路徑：整個 analyze-chat handler（guide_v3/refine_harness.ts，假
+// Supabase、開關設成 on、帶假帳號當 expectedUserId），請求用 version 2 的卡片規格（錄音裡出卡帶的 direction、
+// questionBudget、questionCount 照原樣放進去；舊錄音沒有這三欄會直接報錯，要先用 tools/ci/regen-guide-v3-replay-
+// fixtures.ts 重產）。
 //
-// 每次檢查：伺服器有沒有擋下（原因）、則數有沒有變、空格有沒有少、推進卡最後一句有沒有變成
-// 徵求同意的問句（原卡本來就是的不算退步）、預設口吻有沒有「妳」、到底有沒有改。帶張力的
-// 「繃緊再鬆開」沒辦法機械判斷，summary.md 列出前後對照給人看。
+// dry-run 的假模型依代碼給可預期的輸出：每一次各跑一個「該過」（問句壓在這次的上限內）與一個「該擋」（多出一個問句）
+// 的版本，伺服器要分別回 200 與 502；另外量一組每一欄都到上限的長輸入，記下使用者那段的實際組成，並記下每一張卡、
+// 每一種代碼組出的系統提示詞雜湊（哪些代碼之間一字不差、可以讀快取）。真跑才打 Anthropic。
+//
+// 每次檢查：伺服器有沒有擋下（原因）、則數有沒有變、空格有沒有少、問句有沒有超過這次的上限、推進卡最後一句有沒有
+// 變成徵求同意的問句（原卡本來就是的不算退步）、預設口吻有沒有「妳」、到底有沒有改。帶張力的「繃緊再鬆開」沒辦法
+// 機械判斷，summary.md 列出前後對照給人看。
 //
 // dry-run（不花錢、不連網、不讀金鑰；寫 out/<tag>/plan.json、manifest.json，印出估價與真跑指令）：
 //   deno run --no-prompt --allow-read --allow-env \
@@ -32,8 +37,21 @@ import {
 } from "../../supabase/functions/_shared/model_pricing.ts";
 import { OPTIMIZE_MESSAGE_MAX_TOKENS } from "../../supabase/functions/analyze-chat/optimize_message_prompt.ts";
 import type { RefineHarnessModel } from "../../supabase/functions/analyze-chat/guide_v3/refine_harness.ts";
+import { countQuestions } from "../../supabase/functions/analyze-chat/guide_v3/cards.ts";
+import {
+  GUIDE_V3_REFINE_QUICK_TEXT,
+  guideV3RefineQuestionLimit,
+  type GuideV3RefineQuick,
+  guideV3RefineQuickOptions,
+  type GuideV3RefineRequest,
+  parseGuideV3RefineCard,
+} from "../../supabase/functions/analyze-chat/guide_v3/refine_card.ts";
+import type { V3CardTaskCode } from "../../supabase/functions/analyze-chat/stream_run_store.ts";
 
-export const CHIPS = ["短一點", "自然一點", "更直接", "更幽默"] as const;
+/// 任務卡的伺服器開關（refine_gate.ts）：工具跑的時候設成 on。
+export const GUIDE_V3_CARD_REFINE_ENV = {
+  ANALYZE_GUIDE_V3_CARD_REFINE: "on",
+} as const;
 export const MODEL = "claude-sonnet-5";
 export const TOKENS_PER_CHAR = 1.5;
 export const TYPICAL_OUTPUT_TOKENS = 250;
@@ -54,6 +72,10 @@ export interface FixtureCard {
   readonly voice: string;
   readonly messages: readonly string[];
   readonly hasBlank: boolean;
+  /// 出卡帶給任務卡再調的三欄（#128 規格 2.4）：舊錄音沒有，要先重產。
+  readonly direction?: string;
+  readonly questionBudget?: number;
+  readonly questionCount?: number;
 }
 
 export interface PickedCard {
@@ -107,33 +129,111 @@ export function selectCards(
 export interface PlannedRefine {
   readonly id: string;
   readonly picked: PickedCard;
-  readonly chip: typeof CHIPS[number];
+  readonly quick: GuideV3RefineQuick;
+}
+
+/// 這張卡可以顯示的快捷指令（伺服器同一套對照表；有問句的卡多「不要問」）。
+export function quickOptionsFor(card: FixtureCard): GuideV3RefineQuick[] {
+  return guideV3RefineQuickOptions(
+    card.task as V3CardTaskCode,
+    card.messages.join("\n"),
+  );
 }
 
 export function planRefines(cards: readonly PickedCard[]): PlannedRefine[] {
   return cards.flatMap((picked) =>
-    CHIPS.map((chip) => ({
-      id: `${picked.caseName}#${picked.card.slot}|${chip}`,
+    quickOptionsFor(picked.card).map((quick) => ({
+      id: `${picked.caseName}#${picked.card.slot}|${quick}`,
       picked,
-      chip,
+      quick,
     }))
   );
 }
 
-/// App 送的 body（PR 的 analysis_auxiliary_client.dart 一樣的欄位）。
+/// 錄音的卡片少了哪幾欄（直接送會回 400 INVALID_GUIDE_V3_CARD）。
+export function missingRefineFields(card: FixtureCard): string[] {
+  return (["questionBudget", "questionCount"] as const).filter((field) =>
+    typeof card[field] !== "number"
+  );
+}
+
+/// App 照原樣放進 guideV3Card.spec 的卡片規格：出卡的欄位有什麼就帶什麼，不替舊錄音補值（沒有走向就不放）。
+export function specFromFixture(card: FixtureCard): Record<string, unknown> {
+  return {
+    task: card.task,
+    effectiveTask: card.task,
+    voice: card.voice,
+    method: card.method,
+    ...(card.direction !== undefined ? { direction: card.direction } : {}),
+    ...(card.questionBudget !== undefined
+      ? { questionBudget: card.questionBudget }
+      : {}),
+    ...(card.questionCount !== undefined
+      ? { questionCount: card.questionCount }
+      : {}),
+  };
+}
+
+/// App 送的 body（analysis_auxiliary_client.dart 一樣的欄位）：version 2 的卡片規格、按的快捷指令與它的固定文字、
+/// 按下去的帳號。
 export function requestBodyFor(
   refine: PlannedRefine,
   requestId: string,
+  expectedUserId: string,
 ): Record<string, unknown> {
   const { card, conversation } = refine.picked;
   return {
     messages: conversation,
     userDraft: card.messages.join("\n"),
-    refineInstruction: refine.chip,
-    guideV3Card: { task: card.task, voice: card.voice, method: card.method },
+    refineInstruction: GUIDE_V3_REFINE_QUICK_TEXT[refine.quick],
+    guideV3Card: {
+      version: 2,
+      spec: specFromFixture(card),
+      quick: refine.quick,
+    },
+    expectedUserId,
     requestId,
     billingProtocolVersion: 3,
   };
+}
+
+/// 伺服器解析出來的這一次規格（問句上限照它算）。錄音少欄位時丟例外。
+export function refineRequestOf(refine: PlannedRefine): GuideV3RefineRequest {
+  const parsed = parseGuideV3RefineCard({
+    version: 2,
+    spec: specFromFixture(refine.picked.card),
+    quick: refine.quick,
+  });
+  if (parsed.kind !== "ok") {
+    throw new Error(`${refine.id}：卡片規格解析不了（舊錄音？）`);
+  }
+  return parsed.request;
+}
+
+/// dry-run 的假模型：pass＝問句壓在這次的上限內（多的從後面拿掉），fail＝比上限多一個問句。則數、空格都不動。
+export type FakeOutcome = "pass" | "fail";
+
+export function fakeOptimized(
+  refine: PlannedRefine,
+  outcome: FakeOutcome,
+): string {
+  const limit = guideV3RefineQuestionLimit(refineRequestOf(refine));
+  const messages = [...refine.picked.card.messages];
+  let extra = countQuestions(messages) - limit;
+  for (let i = messages.length - 1; i >= 0 && extra > 0; i--) {
+    while (extra > 0 && /[？?]+/.test(messages[i])) {
+      messages[i] = messages[i].replace(/[？?]+(?!.*[？?])/, "");
+      extra--;
+    }
+  }
+  if (outcome === "fail") {
+    const needed = limit + 1 - countQuestions(messages);
+    messages[messages.length - 1] += Array.from(
+      { length: needed },
+      () => " 真的嗎？",
+    ).join("");
+  }
+  return messages.join("\n");
 }
 
 export function splitLines(text: string): string[] {
@@ -165,6 +265,8 @@ export function endsWithPermissionAsk(messages: readonly string[]): boolean {
 export interface RefineChecks {
   readonly countKept: boolean;
   readonly blanksKept: boolean;
+  /// 問句沒有超過這次的上限（#128 規格 2.4，連在一起的問號算一個）。
+  readonly questionsWithinLimit: boolean;
   readonly changed: boolean;
   readonly defaultVoiceHasNi: boolean;
   /// 只有推進卡有值。
@@ -179,10 +281,12 @@ export interface RefineChecks {
 export function inspect(
   card: FixtureCard,
   after: readonly string[],
+  questionLimit = Infinity,
 ): RefineChecks {
   const before = card.messages;
   return {
     countKept: after.length === before.length,
+    questionsWithinLimit: countQuestions(after) <= questionLimit,
     // 跟伺服器 finalizeRefinedCard 同一條：每一則的空格段數都跟原本一樣。
     blanksKept: after.length === before.length &&
       before.every((m, i) => blankRuns(m) === blankRuns(after[i])),
@@ -364,7 +468,7 @@ async function git(args: string[]): Promise<string> {
   return new TextDecoder().decode(out.stdout).trim();
 }
 
-function modelReplyEcho(draft: string): Response {
+function modelReply(draft: string, optimized: string): Response {
   return new Response(
     JSON.stringify({
       id: "msg_refine_dry_run",
@@ -376,8 +480,8 @@ function modelReplyEcho(draft: string): Response {
         text: JSON.stringify({
           optimizedMessage: {
             original: draft,
-            optimized: draft,
-            reason: "dry-run：原句照抄",
+            optimized,
+            reason: "dry-run：假模型",
           },
         }),
       }],
@@ -413,7 +517,10 @@ interface RefineRecord {
   task: string;
   method: string;
   voice: string;
-  chip: string;
+  quick: GuideV3RefineQuick;
+  /// dry-run 的假模型給的是哪一種（真跑是 null）。
+  fake: FakeOutcome | null;
+  questionLimit: number;
   before: readonly string[];
   status: number | "NOT_RUN_CAP_OR_STOP";
   code: string | null;
@@ -456,6 +563,9 @@ function summarize(
     `- 空格沒少：${
       pct(ok.filter((r) => r.checks!.blanksKept).length, ok.length)
     }`,
+    `- 問句沒超過這次的上限：${
+      pct(ok.filter((r) => r.checks!.questionsWithinLimit).length, ok.length)
+    }`,
     `- 真的有改：${pct(ok.filter((r) => r.checks!.changed).length, ok.length)}`,
     `- 預設口吻出現「妳」：${
       ok.filter((r) => r.checks!.defaultVoiceHasNi).length
@@ -482,13 +592,17 @@ function summarize(
     "",
     "| 指令 | 跑 | 給結果 | 真的有改 |",
     "| :-- | --: | --: | --: |",
-    ...CHIPS.map((chip) => {
-      const rows = ran.filter((r) => r.chip === chip);
-      const good = rows.filter((r) => r.status === 200 && r.checks);
-      return `| ${chip} | ${rows.length} | ${good.length} | ${
-        good.filter((r) => r.checks!.changed).length
-      } |`;
-    }),
+    ...(Object.keys(GUIDE_V3_REFINE_QUICK_TEXT) as GuideV3RefineQuick[]).map(
+      (quick) => {
+        const rows = ran.filter((r) => r.quick === quick);
+        const good = rows.filter((r) => r.status === 200 && r.checks);
+        return `| ${
+          GUIDE_V3_REFINE_QUICK_TEXT[quick]
+        } | ${rows.length} | ${good.length} | ${
+          good.filter((r) => r.checks!.changed).length
+        } |`;
+      },
+    ),
   ];
   for (const task of ["push", "tension"]) {
     lines.push(
@@ -509,6 +623,61 @@ function summarize(
   return lines.join("\n") + "\n";
 }
 
+/// 每一欄都到上限的長輸入（#128 規格 8.1）：App 裁尾後的對話 4,000 字（不含引用預覽）、對話摘要 5,000、對象摘要
+/// 2,000、風格 1,200、情境欄位各 300、名稱 40、起點 1,500、錨點 1,500。只在 dry-run 量提示詞的組成。
+export function longInputBody(expectedUserId: string): Record<string, unknown> {
+  const filler = (n: number, seed: string) =>
+    seed.repeat(Math.ceil(n / seed.length)).slice(0, n);
+  const messages = Array.from({ length: 20 }, (_, i) => ({
+    isFromMe: i % 2 === 1,
+    content: filler(
+      200,
+      i % 2 ? "我覺得那家店不錯，週末人很多" : "今天加班到好晚，好想吃拉麵",
+    ),
+  }));
+  const draft = [
+    filler(740, "那就週六一起去吃吧"),
+    filler(740, "我先看看哪一家"),
+  ]
+    .join("\n");
+  return {
+    messages,
+    sessionContext: {
+      meetingContext: filler(300, "交友軟體"),
+      duration: filler(300, "兩週"),
+      goal: filler(300, "約出來"),
+      targetDescription: filler(300, "喜歡拉麵"),
+      analysisContextNote: filler(300, "她最近很忙"),
+    },
+    conversationSummary: filler(5000, "她最近工作很忙，喜歡吃拉麵。"),
+    partnerSummary: filler(2000, "喜歡貓、拉麵、看展。"),
+    effectiveStyleContext: filler(1200, "講話直接、不太用表情。"),
+    knownContactName: filler(40, "小美"),
+    userDraft: draft,
+    refineAnchorText: [
+      filler(740, "週六一起去吃拉麵吧"),
+      filler(740, "我來訂位"),
+    ]
+      .join("\n"),
+    refineInstruction: GUIDE_V3_REFINE_QUICK_TEXT.shorter,
+    guideV3Card: {
+      version: 2,
+      spec: {
+        task: "push",
+        effectiveTask: "push",
+        voice: "default",
+        method: "reaction",
+        questionBudget: 0,
+        questionCount: 0,
+      },
+      quick: "shorter",
+    },
+    expectedUserId,
+    requestId: crypto.randomUUID(),
+    billingProtocolVersion: 3,
+  };
+}
+
 async function main(): Promise<void> {
   const options = parseOptions(Deno.args);
   const outDir = new URL(`${options.tag}/`, OUT_ROOT);
@@ -516,7 +685,16 @@ async function main(): Promise<void> {
     throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
   }
   const fixtures = JSON.parse(await Deno.readTextFile(FIXTURES)) as FixtureFile;
-  const plan = planRefines(selectCards(fixtures));
+  const cards = selectCards(fixtures);
+  const stale = cards.filter((p) => missingRefineFields(p.card).length > 0);
+  if (stale.length > 0) {
+    throw new Error(
+      `錄音的卡片沒有 questionBudget／questionCount（${
+        stale.map((p) => `${p.caseName}#${p.card.slot}`).join("、")
+      }），直接送會回 400；先跑 tools/ci/regen-guide-v3-replay-fixtures.ts 重產錄音`,
+    );
+  }
+  const plan = planRefines(cards);
 
   let head = "";
   if (options.run) {
@@ -532,7 +710,7 @@ async function main(): Promise<void> {
     Deno.env.set("CLAUDE_API_KEY", key);
   }
   const realFetch = globalThis.fetch;
-  const { runRefineThroughHandler } = await import(
+  const { runRefineThroughHandler, REFINE_HARNESS_USER_ID } = await import(
     "../../supabase/functions/analyze-chat/guide_v3/refine_harness.ts"
   );
 
@@ -564,13 +742,23 @@ async function main(): Promise<void> {
   const promptStats: { systemChars: number; userChars: number }[] = [];
   const systemKeys: string[] = [];
   const systemTexts = new Map<string, string>();
+  /// 每張卡、每個代碼組出的系統提示詞雜湊（看哪些代碼之間一字不差、可以讀快取，#128 規格 8.1）。
+  const systemByCase = new Map<string, Map<GuideV3RefineQuick, string>>();
   let spentUsd = 0;
   let calls = 0;
   let stopped = false;
   let tokensPerChar = TOKENS_PER_CHAR;
 
-  for (const refine of plan) {
+  const runs: { refine: PlannedRefine; fake: FakeOutcome | null }[] = plan
+    .flatMap((refine): { refine: PlannedRefine; fake: FakeOutcome | null }[] =>
+      options.run
+        ? [{ refine, fake: null }]
+        : [{ refine, fake: "pass" }, { refine, fake: "fail" }]
+    );
+
+  for (const { refine, fake } of runs) {
     const card = refine.picked.card;
+    const questionLimit = guideV3RefineQuestionLimit(refineRequestOf(refine));
     const record: RefineRecord = {
       id: refine.id,
       caseName: refine.picked.caseName,
@@ -578,7 +766,9 @@ async function main(): Promise<void> {
       task: card.task,
       method: card.method,
       voice: card.voice,
-      chip: refine.chip,
+      quick: refine.quick,
+      fake,
+      questionLimit,
       before: card.messages,
       status: "NOT_RUN_CAP_OR_STOP",
       code: null,
@@ -589,7 +779,11 @@ async function main(): Promise<void> {
     };
     records.push(record);
     if (stopped) continue;
-    const body = requestBodyFor(refine, crypto.randomUUID());
+    const body = requestBodyFor(
+      refine,
+      crypto.randomUUID(),
+      REFINE_HARNESS_USER_ID,
+    );
     let firstRequestSeen = false;
 
     const model: RefineHarnessModel = async (request, init) => {
@@ -599,13 +793,21 @@ async function main(): Promise<void> {
         firstRequestSeen = true;
         const systemKey = await sha256(system);
         systemTexts.set(systemKey, system);
-        systemKeys.push(systemKey);
-        promptStats.push({
-          systemChars: system.length,
-          userChars: chars - system.length,
-        });
+        if (fake !== "fail") {
+          systemKeys.push(systemKey);
+          promptStats.push({
+            systemChars: system.length,
+            userChars: chars - system.length,
+          });
+          const cardKey = `${refine.picked.caseName}#${card.slot}`;
+          const byQuick = systemByCase.get(cardKey) ?? new Map();
+          byQuick.set(refine.quick, systemKey);
+          systemByCase.set(cardKey, byQuick);
+        }
       }
-      if (!options.run) return modelReplyEcho(String(body.userDraft));
+      if (fake !== null) {
+        return modelReply(String(body.userDraft), fakeOptimized(refine, fake));
+      }
       const reservation = reservationUsd(chars, tokensPerChar);
       if (request.model !== MODEL) {
         record.providerCalls.push({
@@ -679,7 +881,9 @@ async function main(): Promise<void> {
     const restore = quiet();
     let outcome;
     try {
-      outcome = await runRefineThroughHandler(body, model);
+      outcome = await runRefineThroughHandler(body, model, {
+        env: GUIDE_V3_CARD_REFINE_ENV,
+      });
     } finally {
       restore();
     }
@@ -690,7 +894,7 @@ async function main(): Promise<void> {
       record.reason = typeof message.reason === "string"
         ? message.reason
         : null;
-      record.checks = inspect(card, record.after);
+      record.checks = inspect(card, record.after, questionLimit);
     } else {
       record.code = typeof outcome.json.code === "string"
         ? outcome.json.code
@@ -709,6 +913,66 @@ async function main(): Promise<void> {
     }
   }
 
+  // 每張卡的代碼依系統提示詞分組：同一組裡一字不差，換來換去讀得到快取。
+  const cacheGroups = Object.fromEntries(
+    [...systemByCase].map(([cardKey, byQuick]) => {
+      const groups = new Map<string, GuideV3RefineQuick[]>();
+      for (const [quick, key] of byQuick) {
+        groups.set(key, [...(groups.get(key) ?? []), quick]);
+      }
+      return [cardKey, [...groups.values()]];
+    }),
+  );
+
+  // 長輸入：只在 dry-run 量組成（不打模型、不花錢）。
+  let longInput: Record<string, unknown> | null = null;
+  if (!options.run) {
+    const longBody = longInputBody(REFINE_HARNESS_USER_ID);
+    let measured: { systemChars: number; userChars: number } | null = null;
+    const restore = quiet();
+    let longOutcome;
+    try {
+      longOutcome = await runRefineThroughHandler(
+        longBody,
+        (request) => {
+          const system = (request.system as { text: string }[])[0]?.text ?? "";
+          measured = {
+            systemChars: system.length,
+            userChars: promptChars(request) - system.length,
+          };
+          return Promise.resolve(
+            modelReply(String(longBody.userDraft), String(longBody.userDraft)),
+          );
+        },
+        { env: GUIDE_V3_CARD_REFINE_ENV },
+      );
+    } finally {
+      restore();
+    }
+    const field = (name: string) => {
+      const value = longBody[name];
+      return typeof value === "string" ? value.length : null;
+    };
+    longInput = {
+      status: longOutcome.status,
+      code: longOutcome.json.code ?? null,
+      prompt: measured,
+      parts: {
+        conversationChars: (longBody.messages as { content: string }[])
+          .reduce((n, m) => n + m.content.length, 0),
+        conversationSummary: field("conversationSummary"),
+        partnerSummary: field("partnerSummary"),
+        effectiveStyleContext: field("effectiveStyleContext"),
+        knownContactName: field("knownContactName"),
+        sessionContextChars: Object.values(
+          longBody.sessionContext as Record<string, string>,
+        ).reduce((n, v) => n + v.length, 0),
+        userDraft: field("userDraft"),
+        refineAnchorText: field("refineAnchorText"),
+      },
+    };
+  }
+
   const estimate = estimatePlan(promptStats, systemKeys);
   const manifest = {
     tag: options.tag,
@@ -716,12 +980,14 @@ async function main(): Promise<void> {
     head: options.run ? head : null,
     model: MODEL,
     maxTokens: OPTIMIZE_MESSAGE_MAX_TOKENS,
-    chips: CHIPS,
-    cards: selectCards(fixtures).map((p) =>
+    quickCodes: GUIDE_V3_REFINE_QUICK_TEXT,
+    cards: cards.map((p) =>
       `${p.caseName}#${p.card.slot} ${p.card.task}/${p.card.method}/${p.card.voice}`
     ),
     fixturesSha256: await sha256(await Deno.readTextFile(FIXTURES)),
     systemPromptSha256: [...systemTexts.keys()],
+    cacheGroups,
+    ...(longInput ? { longInput } : {}),
     estimate,
     ...(options.run
       ? {
@@ -742,26 +1008,36 @@ async function main(): Promise<void> {
     await Deno.writeTextFile(
       new URL("plan.json", outDir),
       JSON.stringify(
-        plan.map((p) => ({ id: p.id, before: p.picked.card.messages })),
+        plan.map((p) => ({
+          id: p.id,
+          before: p.picked.card.messages,
+          questionLimit: guideV3RefineQuestionLimit(refineRequestOf(p)),
+        })),
         null,
         2,
       ),
     );
-    // dry-run 的假模型照抄原句：每一次都應該拿到 200、則數與空格不變。
+    // 「該過」的要拿到 200 且則數、空格、問句上限都對；「該擋」的要被伺服器以 502 擋下。
     const notOk = records.filter((r) =>
-      r.status !== 200 || !r.checks?.countKept || !r.checks?.blanksKept
+      r.fake === "pass"
+        ? r.status !== 200 || !r.checks?.countKept || !r.checks?.blanksKept ||
+          !r.checks?.questionsWithinLimit
+        : r.status !== 502
     );
     const budget = Math.ceil(estimate.upperBoundUsd * 2) / 2;
     print(
       [
-        `dry-run：${estimate.refines} 次微調（${
-          selectCards(fixtures).length
-        } 張卡 × ${CHIPS.length} 顆指令），最多 ${estimate.maxCalls} 次模型呼叫。`,
+        `dry-run：${estimate.refines} 次微調（${cards.length} 張卡各自合格的快捷指令），最多 ${estimate.maxCalls} 次模型呼叫。`,
         `走完整條路徑：${
           records.length - notOk.length
-        }/${records.length} 次拿到 200 且則數、空格不變${
-          notOk.length ? `；異常：${notOk.map((r) => r.id).join("、")}` : ""
+        }/${records.length} 次照預期（每次各跑該過、該擋兩種）${
+          notOk.length
+            ? `；異常：${notOk.map((r) => `${r.id}(${r.fake})`).join("、")}`
+            : ""
         }。`,
+        `長輸入：${
+          longInput ? JSON.stringify(longInput.prompt) : "—"
+        }（細目在 manifest.json 的 longInput）。`,
         `估價：一般約 US$${estimate.typicalUsd.toFixed(2)}；上限 US$${
           estimate.upperBoundUsd.toFixed(2)
         }（input 全用快取寫入價、output ${OPTIMIZE_MESSAGE_MAX_TOKENS} 全滿、每次微調兩次呼叫）。`,

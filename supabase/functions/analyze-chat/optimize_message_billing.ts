@@ -1,4 +1,5 @@
 import { classifyQuotaRpcError } from "../_shared/quota.ts";
+import type { GuideV3RefineRequest } from "./guide_v3/refine_card.ts";
 
 export const OPTIMIZE_MESSAGE_COST = 1;
 export const OPTIMIZE_MESSAGE_REPLAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -50,10 +51,68 @@ export async function computeOptimizeMessageInputHash(input: {
     // 只有非空才 append。寫成 `input.refineInstruction ?? null` 會讓陣列永遠
     // 是 9 元素，舊請求的 hash 立刻全變，7 天窗內的 pending 全毀。
     ...(refineInstruction ? [refineInstruction] : []),
-    // 任務卡的卡片規格刻意不進來（主審第 2 輪）：還沒升版的 Edge 不認 guideV3Card，
-    // 新舊 Edge 對同一次請求必須算出同一個 hash，兩個方向的重試才都能 replay、不重扣。
-    // 不同規格不會共用 requestId，靠的是 App 的 fingerprint；重播的結果交出前還會照
-    // 這次的規格再定稿一次（optimize_refine_flow.ts checkGuideV3RefineDelivery）。
+    // 任務卡的再調不走這一顆：改用 computeGuideV3RefineInputHash（#128 規格 2.5，含完整卡片規格），
+    // 帳本列也用任務卡專用編號找。這裡維持一般微調與潤飾的原值，一行不改。
+  ]);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical),
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/// 任務卡專用雜湊的版本字串（#128 規格 2.5）。改了任何欄位或順序就要換版本：上線中的重試會對不上帳本列。
+export const GUIDE_V3_REFINE_HASH_VERSION = "guide_v3_card_refine:2";
+
+/**
+ * 任務卡「再調一下」自己的重播雜湊（#128 規格 2.5，Bruce 2026-11-29「改」）。一般微調、潤飾的
+ * computeOptimizeMessageInputHash 一行不改；任務卡改用這一個，所以一般微調或潤飾留下的帳本列，任務卡請求一定
+ * 重播不到（另外帳本列也是用任務卡專用編號找，guide_v3/refine_request_id.ts）。舊伺服器解析不了 version 2，
+ * 不會替任務卡請求算雜湊，所以不必跟舊伺服器算出同一顆。
+ *
+ * 內容：版本字串；一般雜湊用到的全部欄位；refineInstruction 的原始欄位（不去頭尾空白，跟快捷指令的比對一致）；
+ * 錨點；正規化後的完整卡片規格；quick。同一個 requestId 換了按鈕、自己打了跟按鈕一樣的字、改了卡片規格或錨點，
+ * 都算不同輸入（「對不上」、不重播）。
+ */
+export async function computeGuideV3RefineInputHash(input: {
+  messages: unknown;
+  userDraft: string;
+  sessionContext?: unknown;
+  conversationSummary?: string | null;
+  partnerSummary?: string | null;
+  effectiveStyleContext?: string | null;
+  knownContactName?: string | null;
+  forceModel?: string | null;
+  rawRefineInstruction: string;
+  refineAnchorText?: string | null;
+  request: GuideV3RefineRequest;
+}): Promise<string> {
+  const { card, quick } = input.request;
+  const canonical = JSON.stringify([
+    GUIDE_V3_REFINE_HASH_VERSION,
+    input.messages,
+    input.userDraft,
+    input.sessionContext ?? null,
+    input.conversationSummary ?? null,
+    input.partnerSummary ?? null,
+    input.effectiveStyleContext ?? null,
+    input.knownContactName ?? null,
+    input.forceModel ?? null,
+    input.rawRefineInstruction,
+    input.refineAnchorText ?? null,
+    // 固定順序的陣列，不靠物件鍵的順序。
+    [
+      card.task,
+      card.effectiveTask,
+      card.voice,
+      card.method,
+      card.direction,
+      card.questionBudget,
+      card.questionCount,
+    ],
+    quick,
   ]);
   const digest = await crypto.subtle.digest(
     "SHA-256",

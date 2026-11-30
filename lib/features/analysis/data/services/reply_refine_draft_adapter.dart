@@ -26,6 +26,7 @@ class ReplyRefineDraftAdapter implements ReplyRefineDraftPort {
     return ReplyRefineDraftSnapshot(
       refinedText: draft.refinedText,
       requestId: draft.requestId,
+      effectiveTask: draft.effectiveTask,
     );
   }
 
@@ -36,6 +37,7 @@ class ReplyRefineDraftAdapter implements ReplyRefineDraftPort {
     required String refinedText,
     String? requestId,
     String? scope,
+    String? effectiveTask,
   }) {
     return _store.save(
       ownerUserId: ownerUserId,
@@ -43,6 +45,7 @@ class ReplyRefineDraftAdapter implements ReplyRefineDraftPort {
       refinedText: refinedText,
       requestId: requestId,
       scope: scope,
+      effectiveTask: effectiveTask,
     );
   }
 }

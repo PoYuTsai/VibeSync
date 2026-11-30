@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:vibesync/features/analysis/data/services/optimize_message_request_session.dart';
-import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 import 'package:vibesync/features/conversation/domain/entities/session_context.dart';
 
@@ -307,44 +306,6 @@ void main() {
         OptimizeMessageRequestIdSession.digestFingerprint(fingerprint),
         '103b28f69b173c009989551913bfee4620b8561daee23c403efc4feaeef1c622',
       );
-    });
-
-    test('v3 card spec only joins the fingerprint when present', () {
-      String fingerprint({GuideV3RefineSpec? card}) =>
-          OptimizeMessageRequestIdSession.fingerprintFor(
-            messages: [_message('嗨')],
-            userDraft: '好啊\n週六見',
-            refineInstruction: '短一點',
-            guideV3Card: card,
-          );
-      const push = GuideV3RefineSpec(
-        task: 'push',
-        voice: 'default',
-        method: 'reaction',
-      );
-
-      final plain = fingerprint();
-      final withCard = fingerprint(card: push);
-      expect(fingerprint(card: null), plain);
-      expect(withCard, isNot(plain));
-      expect(
-        fingerprint(
-          card: const GuideV3RefineSpec(
-            task: 'push',
-            voice: 'default',
-            method: 'reaction',
-          ),
-        ),
-        withCard,
-      );
-      for (final other in const [
-        GuideV3RefineSpec(
-            task: 'tension', voice: 'default', method: 'reaction'),
-        GuideV3RefineSpec(task: 'push', voice: 'his', method: 'reaction'),
-        GuideV3RefineSpec(task: 'push', voice: 'default', method: 'blank'),
-      ]) {
-        expect(fingerprint(card: other), isNot(withCard));
-      }
     });
 
     test('success and explicit reset rotate the next attempt', () async {

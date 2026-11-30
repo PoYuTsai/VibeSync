@@ -226,35 +226,8 @@ void main() {
     }
   });
 
-  testWidgets('v3 任務卡用自己的四顆快捷指令；一般回覆那一組不變', (tester) async {
+  testWidgets('一般回覆的快捷指令那一組不變（任務卡有自己的面板）', (tester) async {
     expect(kRefineQuickInstructions, ['太油了，自然一點', '短一點', '白話一點', '語氣溫和一點']);
-    expect(kGuideV3RefineQuickInstructions, ['短一點', '自然一點', '更直接', '更幽默']);
-
-    final sent = <String>[];
-    await pumpSheet(
-      tester,
-      originalText: '好啊\n那就週六，我來訂位',
-      quickInstructions: kGuideV3RefineQuickInstructions,
-      onRefine: ({required currentText, required instruction}) async {
-        sent.add('$instruction|$currentText');
-        return const ReplyRefineOutcome(
-          refinedText: '好啊\n週六我來訂位',
-          requestId: 'req-v3',
-        );
-      },
-    );
-    for (final chip in kGuideV3RefineQuickInstructions) {
-      expect(_quick(chip), findsOneWidget, reason: chip);
-    }
-    expect(_quick('語氣溫和一點'), findsNothing);
-    expect(_quick('太油了，自然一點'), findsNothing);
-    // 多則卡的每一則各占一行。
-    expect(find.text('好啊\n那就週六，我來訂位'), findsOneWidget);
-
-    await tester.tap(_quick('更直接'));
-    await tester.pumpAndSettle();
-    expect(sent, ['更直接|好啊\n那就週六，我來訂位']);
-    expect(find.text('好啊\n週六我來訂位'), findsWidgets);
   });
 
   testWidgets('接回 24 小時內的上一版：直接從那一版繼續調', (tester) async {
