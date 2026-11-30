@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/analysis/domain/entities/game_stage.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
@@ -457,40 +459,110 @@ void main() {
       expect(card.raw['method'], 'reaction');
     });
 
-    test('再調用的卡片規格：任務、口吻、做法都是伺服器的代碼；舊快照缺欄位就不給', () {
-      final card = GuideV3Card.fromJson(_card(1, task: 'push'))!;
+    test('再調用的卡片規格（#128 規格 2.4）：照原樣帶出卡的欄位；數字 0 是有值；舊快照缺欄位、型別不對或超過 3 就不給', () {
+      Map<String, dynamic> withRefineFields(
+        Map<String, dynamic> card, [
+        Map<String, Object?> extra = const {},
+      ]) =>
+          {...card, 'questionBudget': 0, 'questionCount': 0, ...extra};
+      final card =
+          GuideV3Card.fromJson(withRefineFields(_card(1, task: 'push')))!;
       expect(
         card.refineSpec,
         const GuideV3RefineSpec(
           task: 'push',
           voice: 'default',
           method: 'reaction',
+          questionBudget: 0,
+          questionCount: 0,
         ),
       );
+      // 沒有走向就不放 direction；有效任務一開始等於出卡的任務。
       expect(card.refineSpec!.toJson(), {
         'task': 'push',
+        'effectiveTask': 'push',
         'voice': 'default',
         'method': 'reaction',
+        'questionBudget': 0,
+        'questionCount': 0,
       });
-      final his = GuideV3Card.fromJson({
-        ..._card(2, task: 'tension'),
-        'voice': 'his',
-        'method': 'blank',
-      })!;
+      expect(card.refineSpec!.toRequestJson(quick: 'no_invite'), {
+        'version': 2,
+        'spec': card.refineSpec!.toJson(),
+        'quick': 'no_invite',
+      });
+      expect(card.refineSpec!.toRequestJson().containsKey('quick'), isFalse);
+      final his = GuideV3Card.fromJson(withRefineFields(
+        {..._card(2, task: 'tension'), 'voice': 'his', 'method': 'blank'},
+        {'direction': 'ask_more', 'questionBudget': 1, 'questionCount': 3},
+      ))!;
       expect(his.refineSpec!.voice, 'his');
       expect(his.refineSpec!.method, 'blank');
-      for (final broken in [
+      expect(his.refineSpec!.direction, 'ask_more');
+      expect(his.refineSpec!.questionBudget, 1);
+      expect(his.refineSpec!.questionCount, 3);
+      expect(his.refineSpec!.toJson()['direction'], 'ask_more');
+      // 讀回存的那一份；降級改的是有效任務。
+      expect(
+          GuideV3RefineSpec.fromJson(his.refineSpec!.toJson()), his.refineSpec);
+      final down = his.refineSpec!.withEffectiveTask('accept');
+      expect(down.task, 'tension');
+      expect(down.effectiveTask, 'accept');
+      expect(GuideV3RefineSpec.fromJson(down.toJson()), down);
+      expect(down, isNot(his.refineSpec));
+      for (final broken in <Map<String, Object?>>[
         {'voice': null},
         {'method': null},
         {'voice': '照他'},
         {'method': '留空格'},
         {'method': 3},
+        {'questionBudget': null},
+        {'questionCount': null},
+        {'questionBudget': '0'},
+        {'questionCount': '1'},
+        {'questionBudget': 2},
+        {'questionCount': 4},
+        {'questionCount': -1},
+        {'questionCount': 1.5},
+        {'direction': 'elsewhere'},
+        {'direction': 3},
       ]) {
-        final raw = {..._card(3), ...broken}
+        final raw = withRefineFields(_card(3), broken)
           ..removeWhere((_, value) => value == null);
         expect(GuideV3Card.fromJson(raw)!.refineSpec, isNull,
             reason: '$broken');
       }
+      // 新伺服器上線前出的卡（沒有這兩欄）不給入口。
+      expect(GuideV3Card.fromJson(_card(4))!.refineSpec, isNull);
+    });
+
+    test('同一張卡從串流事件、最後結果、存檔再重開讀到的走向、問句額度、問句數都一樣，送出的規格也一樣（#128 規格 5）', () {
+      final event = {
+        ..._card(2, task: 'push', messages: ['週六要不要一起去？']),
+        'direction': 'together',
+        'questionBudget': 1,
+        'questionCount': 1,
+      };
+      final fromStream = GuideV3Card.fromJson(event)!;
+      final fromFinal =
+          GuideV3Result.fromJson(_final(cards: [event]))!.cards.single;
+      // 存檔＝整份回應的 JSON；重開時再解析一次。
+      final saved = jsonDecode(
+        jsonEncode(GuideV3Result.fromJson(_final(cards: [event]))!.rawResponse),
+      );
+      final reopened = GuideV3Result.fromJson(saved)!.cards.single;
+      final specs = [fromStream, fromFinal, reopened].map((c) => c.refineSpec);
+      expect(specs.toSet(), hasLength(1));
+      final spec = specs.first!;
+      expect(spec.direction, 'together');
+      expect(spec.questionBudget, 1);
+      expect(spec.questionCount, 1);
+      expect(
+        [fromStream, fromFinal, reopened]
+            .map((c) => jsonEncode(c.refineSpec!.toRequestJson()))
+            .toSet(),
+        hasLength(1),
+      );
     });
 
     test('再調結果要照則留住空格：原稿有空格才查，則數與每一則的段數都要一樣', () {

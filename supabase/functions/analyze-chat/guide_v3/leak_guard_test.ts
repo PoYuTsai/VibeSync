@@ -19,13 +19,20 @@ import {
   finalizeRefinedCard,
   GUIDE_V3_REFINE_SENTINELS,
   GUIDE_V3_REFINE_SENTINELS_NORMALIZED,
-  type GuideV3RefineCard,
+  type GuideV3RefineRequest,
 } from "./refine_card.ts";
 
-const ACCEPT: GuideV3RefineCard = {
-  task: "accept",
-  voice: "default",
-  method: "reaction",
+const ACCEPT: GuideV3RefineRequest = {
+  card: {
+    task: "accept",
+    effectiveTask: "accept",
+    voice: "default",
+    method: "reaction",
+    direction: null,
+    questionBudget: 1,
+    questionCount: 0,
+  },
+  quick: null,
 };
 
 Deno.test("再調一下：主審的簡體照抄「调完的则数跟原本一样，不合并…」整次不給", () => {
@@ -33,7 +40,7 @@ Deno.test("再調一下：主審的簡體照抄「调完的则数跟原本一样
     finalizeRefinedCard({
       draft: "週六見",
       optimized: "调完的则数跟原本一样，不合并、不拆开、顺序不变",
-      card: ACCEPT,
+      request: ACCEPT,
       sourceText: "",
     }),
     { ok: false, reason: "prompt_leak" },
@@ -47,7 +54,7 @@ Deno.test("再調一下：主審 r2 逐字插空白的簡體照抄，結尾接�
     finalizeRefinedCard({
       draft: "週六見",
       optimized: [...copy].join(" "),
-      card: ACCEPT,
+      request: ACCEPT,
       sourceText: "",
     }),
     { ok: false, reason: "prompt_leak" },
@@ -71,7 +78,7 @@ Deno.test("再調一下：任務卡規則的每一句，各種照抄寫法經過
       const out = finalizeRefinedCard({
         draft: "週六見",
         optimized: text,
-        card: ACCEPT,
+        request: ACCEPT,
         sourceText: "",
       });
       if (out.ok || out.reason !== "prompt_leak") {
@@ -85,7 +92,7 @@ Deno.test("再調一下：任務卡規則的每一句，各種照抄寫法經過
     finalizeRefinedCard({
       draft: "週六見",
       optimized: "那就週六見",
-      card: ACCEPT,
+      request: ACCEPT,
       sourceText: "",
     }).ok,
   );

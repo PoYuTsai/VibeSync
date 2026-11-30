@@ -184,4 +184,31 @@ void main() {
     );
     expect(stored?.refinedText, '新的版本');
   });
+
+  test('任務卡的草稿多記那一版的有效任務（#128 規格 3.8）；一般微調沒有', () async {
+    await store().save(
+      ownerUserId: _ownerA,
+      originText: '週六要不要一起去？',
+      refinedText: '那家我也一直想吃',
+      requestId: 'req-1',
+      scope: 'guide_v3:card',
+      effectiveTask: 'accept',
+    );
+    final draft = await store().loadFor(
+      ownerUserId: _ownerA,
+      originText: '週六要不要一起去？',
+      scope: 'guide_v3:card',
+    );
+    expect(draft!.effectiveTask, 'accept');
+    await store().save(
+      ownerUserId: _ownerA,
+      originText: '一般回覆',
+      refinedText: '調過的',
+    );
+    expect(
+      (await store().loadFor(ownerUserId: _ownerA, originText: '一般回覆'))!
+          .effectiveTask,
+      isNull,
+    );
+  });
 }

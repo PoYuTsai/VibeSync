@@ -4,6 +4,7 @@
 // client 的組裝都在這裡；application coordinator 只拿到具名注入的
 // callable／instance，不自行解析 provider。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 import '../../../../core/services/funnel_tracker.dart';
 import '../../../../core/services/revenuecat_service.dart';
 import '../../../../core/services/storage_service.dart';
@@ -35,12 +36,16 @@ import '../../domain/services/screenshot_session_context_defaults.dart';
 import '../../presentation/helpers/analysis_stream_content_display.dart';
 import '../../application/analysis_run_preparer.dart';
 import '../../application/analysis_session_controller.dart';
+import '../../application/guide_v3_card_refine_coordinator.dart';
+import '../../application/guide_v3_refine_session.dart';
 import '../../application/reply_iteration_coordinator.dart';
 import '../../application/screenshot_import_coordinator.dart';
 import '../notifiers/streaming_analyze_notifier.dart';
 import '../repositories/analysis_record_port_adapter.dart';
 import '../services/analysis_auxiliary_client.dart';
 import '../services/conversation_memory_adapter.dart';
+import '../services/guide_v3_card_refine_store.dart';
+import '../services/guide_v3_refine_transport.dart';
 import '../services/imported_conversation_writer.dart';
 import '../services/ocr_recognition_cache_adapter.dart';
 import '../services/optimize_billing_adapter.dart';
@@ -451,4 +456,37 @@ final replyIterationCoordinatorFactoryProvider =
       refineReply: auxiliaryClient.refineReply,
     );
   };
+});
+
+/// 任務卡「再調一下」整個 App 共用的狀態（#128 規格 3.2、3.5、3.7）：同一張卡的門、這次開 App 期間當成用完的卡、
+/// 每個帳號今天的免費次數、功能停用。整個 App 只有一份（不跟著畫面消失）。
+final guideV3RefineSessionProvider = Provider<GuideV3RefineSession>((ref) {
+  final session = GuideV3RefineSession();
+  ref.onDispose(session.dispose);
+  return session;
+});
+
+/// 現在登入的帳號（任務卡「再調一下」的帳號核對：入口、開面板、每次 HTTP 前、回程、採用前）。測試可以換掉。
+final guideV3RefineCurrentUserIdProvider = Provider<String? Function()>(
+  (ref) => () => SupabaseService.currentUser?.id,
+);
+
+/// 任務卡「再調一下」的協調器：每張卡的紀錄跟微調草稿都在加密的 settings box（登出、刪帳號時
+/// `StorageService.clearAll()` 一起清），傳輸每一次 HTTP 前才從同一份登入狀態取帳號和權杖。同一個帳號登入期間一份
+/// （Hive 寫不進去的待確認記在它的記憶體裡，這次開 App 期間照樣能查回）。
+final guideV3CardRefineCoordinatorProvider =
+    Provider<GuideV3CardRefineCoordinator>((ref) {
+  // 登入的帳號換了（含登出）就重建：記憶體裡的待確認跟著清掉，不會留到下一個帳號或同一個帳號重新登入之後
+  // （程式主審第 1 輪 P2-2）。Hive 那一份照舊由 `StorageService.clearAll()` 清。
+  ref.watch(authConversationScopeProvider.select((auth) => auth.valueOrNull));
+  return GuideV3CardRefineCoordinator(
+    records: HiveGuideV3CardRefineStore(() => StorageService.settingsBox),
+    drafts: ReplyRefineDraftAdapter(
+      store: HiveReplyRefineDraftStore(() => StorageService.settingsBox),
+    ),
+    send: GuideV3RefineTransport().send,
+    session: ref.watch(guideV3RefineSessionProvider),
+    newRequestId: () => const Uuid().v4(),
+    currentUserId: ref.watch(guideV3RefineCurrentUserIdProvider),
+  );
 });

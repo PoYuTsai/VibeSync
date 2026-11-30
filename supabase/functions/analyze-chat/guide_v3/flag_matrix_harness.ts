@@ -450,10 +450,45 @@ export function withoutCompletedAt(value: unknown): unknown {
   return withoutKeys(value, ["completedAt"]);
 }
 
+/// 出卡在 #128（任務卡「再調一下」）多帶的三欄。對照雜湊都是加這三欄之前的快照算的，比對前從卡片
+/// （有 slot、task、method、voice、messages、hasBlank 的物件：analysis.card 事件、結果裡的卡、扣費的第一張）
+/// 拿掉；卡片規格（trace 的 specs）裡本來就有的 questionBudget、direction 不動。三欄本身另有測試鎖住
+///（flow_parts_test.ts、card_directions_handler_test.ts、replay 錄音）。
+export const REFINE_CARD_VIEW_KEYS = [
+  "direction",
+  "questionBudget",
+  "questionCount",
+] as const;
+
+function isCardView(value: Record<string, unknown>): boolean {
+  return ["slot", "task", "method", "voice", "messages", "hasBlank"].every((
+    key,
+  ) => key in value);
+}
+
+export function withoutRefineCardFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutRefineCardFields);
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const card = isCardView(record);
+    return Object.fromEntries(
+      Object.entries(record)
+        .filter(([key]) =>
+          !card ||
+          !(REFINE_CARD_VIEW_KEYS as readonly string[]).includes(key)
+        )
+        .map(([key, v]) => [key, withoutRefineCardFields(v)]),
+    );
+  }
+  return value;
+}
+
 export async function outcomeDigest(outcome: unknown): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(JSON.stringify(outcome)),
+    new TextEncoder().encode(
+      JSON.stringify(withoutRefineCardFields(outcome)),
+    ),
   );
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0"))
     .join("");

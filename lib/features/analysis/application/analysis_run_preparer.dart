@@ -130,6 +130,16 @@ class AnalysisRunPreparer {
   /// `MAX_MESSAGES`）。[tailOnly] 用它限制尾段；兩邊要一起改。
   static const maxRequestMessages = 120;
 
+  /// 伺服器一次最多收的訊息字數（`analysis_input_compiler.ts` 的 `MAX_TOTAL_MESSAGE_CHARS`：每則 trim 後的長度，
+  /// 加上引用預覽 trim 後的長度）。[guideV3CardRefineTail] 用它；兩邊要一起改。
+  static const maxRequestChars = 20000;
+
+  /// 伺服器一則訊息、一則引用預覽各自的上限（`analysis_input_compiler.ts` 的 `MAX_MESSAGE_LENGTH`、
+  /// `MAX_QUOTED_REPLY_PREVIEW_LENGTH`，trim 後算）。[guideV3CardRefineTail] 遇到超過的那一則就停在它後面；
+  /// 兩邊要一起改。
+  static const maxMessageChars = 2000;
+  static const maxQuotedReplyPreviewChars = 300;
+
   AnalysisRunPreparer({
     required ConversationMemoryPort memory,
     required String? Function(Conversation conversation) resolvePartnerSummary,
@@ -358,6 +368,56 @@ class AnalysisRunPreparer {
       effectiveStyleContext: _resolveEffectiveStyleContext(conversation),
       knownContactName: _knownContactName(conversation),
     );
+  }
+
+  /// 任務卡「再調一下」的脈絡（#128 規格 3.6）：跟潤飾／一般微調同一套組裝，再用 [guideV3CardRefineTail] 只留最後
+  /// 一段。回 null＝最新一則本身就超過上限，不送出（「這段對話太長，這張卡沒辦法再調」，不用掉次數）。一般微調和潤飾
+  /// 不裁（照現在）。
+  Future<AuxiliaryAnalysisContext?> prepareGuideV3CardRefine({
+    required Conversation conversation,
+  }) async {
+    final context = await prepareAuxiliary(conversation: conversation);
+    final tail = guideV3CardRefineTail(context.requestMessages);
+    if (tail == null) return null;
+    return AuxiliaryAnalysisContext(
+      requestMessages: tail,
+      conversationSummary: context.conversationSummary,
+      partnerSummary: context.partnerSummary,
+      effectiveStyleContext: context.effectiveStyleContext,
+      knownContactName: context.knownContactName,
+    );
+  }
+
+  /// 任務卡「再調一下」只送最後一段（#128 規格 3.6）：從最新一則往前取，碰到任何一個上限就停——
+  /// - 計費字數 [MessageCalculator.maxBillableChars]（4,000 字，跟伺服器同一套算法：每則 trim 後的長度），
+  ///   引用預覽也算進去（比伺服器的計費字數更嚴，送到模型的對話本身最多約 4,000 字）；
+  /// - [maxRequestMessages] 則、[maxRequestChars] 字（含引用預覽）；
+  /// - 單則超過 [maxMessageChars] 字、或引用預覽超過 [maxQuotedReplyPreviewChars] 字，就停在它後面。
+  ///
+  /// 不截斷單則（不改她說的話）。回 null＝最新一則本身就超過上限。沒有訊息就照原樣回（交給伺服器回原本的錯誤）。
+  static List<Message>? guideV3CardRefineTail(List<Message> messages) {
+    if (messages.isEmpty) return messages;
+    const maxChars = MessageCalculator.maxBillableChars < maxRequestChars
+        ? MessageCalculator.maxBillableChars
+        : maxRequestChars;
+    var start = messages.length;
+    var chars = 0;
+    while (start > 0) {
+      final message = messages[start - 1];
+      final content = message.content.trim().length;
+      final preview = message.quotedReplyPreview?.trim().length ?? 0;
+      if (messages.length - start + 1 > maxRequestMessages ||
+          content > maxMessageChars ||
+          preview > maxQuotedReplyPreviewChars ||
+          chars + content + preview > maxChars) {
+        break;
+      }
+      chars += content + preview;
+      start--;
+    }
+    if (start == messages.length) return null;
+    if (start == 0) return messages;
+    return List<Message>.unmodifiable(messages.sublist(start));
   }
 
   String? _knownContactName(Conversation conversation) =>

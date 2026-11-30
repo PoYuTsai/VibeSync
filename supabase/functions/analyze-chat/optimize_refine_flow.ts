@@ -5,6 +5,7 @@
 
 import {
   buildOptimizeMessageLedgerResult,
+  computeGuideV3RefineInputHash,
   computeOptimizeMessageInputHash,
   hasUsableOptimizedMessage,
   hydrateOptimizeMessageReplayResult,
@@ -25,6 +26,7 @@ import {
   classifyRefineFreeConsumption,
   projectRefineFreeAllowance,
   REFINE_FREE_DAILY_LIMIT,
+  type RefineFreeConsumption,
   type RefineFreeProjection,
   refineQuotaOutcomeFor,
   utcDayString,
@@ -32,10 +34,14 @@ import {
 import { hasOutboundSafetyWarning } from "./guardrails.ts";
 import {
   finalizeRefinedCard,
-  type GuideV3RefineCard,
   type GuideV3RefineOutcome,
+  type GuideV3RefineRequest,
   isGuideV3RefineSafetyRejection,
 } from "./guide_v3/refine_card.ts";
+import {
+  guideV3RefineRequestId,
+  hasGuideV3RefineIdVersion,
+} from "./guide_v3/refine_request_id.ts";
 import { buildQuotaExceededPayload } from "../_shared/quota.ts";
 import { jsonResponse } from "./http_response.ts";
 import { logError, logInfo, logWarn, summarizeUser } from "./logger.ts";
@@ -56,6 +62,9 @@ export type OptimizeIdentityResolution =
   | {
     kind: "ok";
     requestId: string | null;
+    /// 帳本、免費授權、結算用的編號：一般微調與潤飾就是 requestId；任務卡是從它推出來的專用編號
+    ///（guide_v3/refine_request_id.ts，#128 規格 2.1）。
+    ledgerRequestId: string | null;
     inputHash: string | null;
     replayResult: Record<string, unknown> | null;
   }
@@ -80,13 +89,23 @@ export async function resolveOptimizeIdentity(args: {
     forceModel: string | null;
     refineInstruction: string | null;
   };
+  /// 任務卡的再調（#128 規格 2.1、2.5）：帳本列用專用編號找，雜湊用任務卡專用雜湊。
+  guideV3?: {
+    request: GuideV3RefineRequest;
+    /// refineInstruction 的原始欄位（不去頭尾空白）。
+    rawRefineInstruction: string;
+    refineAnchorText: string | null;
+  } | null;
 }): Promise<OptimizeIdentityResolution> {
   // Missing requestId is allowed only for old clients. Current clients
   // always send a UUID; malformed identities fail closed instead of
   // silently losing retry idempotency.
+  // 沒帶卡的微調和潤飾不收 UUID 第 8 版：那是任務卡專用編號的版本，收了就可能跟某一筆任務卡共用帳本列與免費授權
+  // （#128 Eric 預審 A；App 產生的都是第 4 版）。
   if (
     args.rawRequestId != null &&
-    !isValidOptimizeMessageRequestId(args.rawRequestId)
+    (!isValidOptimizeMessageRequestId(args.rawRequestId) ||
+      (!args.guideV3 && hasGuideV3RefineIdVersion(args.rawRequestId)))
   ) {
     return {
       kind: "response",
@@ -121,7 +140,45 @@ export async function resolveOptimizeIdentity(args: {
     logWarn("optimize_message_request_id_missing_legacy", {
       user: summarizeUser(args.userId),
     });
-    return { kind: "ok", requestId, inputHash: null, replayResult: null };
+    return {
+      kind: "ok",
+      requestId,
+      ledgerRequestId: requestId,
+      inputHash: null,
+      replayResult: null,
+    };
+  }
+
+  if (args.guideV3) {
+    const ledgerRequestId = await guideV3RefineRequestId(requestId);
+    const inputHash = await computeGuideV3RefineInputHash({
+      messages: args.hashContext.messages,
+      userDraft: args.userDraft,
+      sessionContext: args.hashContext.sessionContext,
+      conversationSummary: args.hashContext.conversationSummary,
+      partnerSummary: args.hashContext.partnerSummary,
+      effectiveStyleContext: args.hashContext.effectiveStyleContext,
+      knownContactName: args.hashContext.knownContactName,
+      forceModel: args.hashContext.forceModel,
+      rawRefineInstruction: args.guideV3.rawRefineInstruction,
+      refineAnchorText: args.guideV3.refineAnchorText,
+      request: args.guideV3.request,
+    });
+    const replay = await readOptimizeReplay({
+      supabase: args.supabase,
+      userId: args.userId,
+      ledgerRequestId,
+      inputHash,
+      userDraft: args.userDraft,
+    });
+    if (replay.kind === "response") return replay;
+    return {
+      kind: "ok",
+      requestId,
+      ledgerRequestId,
+      inputHash,
+      replayResult: replay.kind === "replay" ? replay.result : null,
+    };
   }
 
   const inputHash = await computeOptimizeMessageInputHash({
@@ -137,6 +194,39 @@ export async function resolveOptimizeIdentity(args: {
     // request id 的帳本列，第二次會 replay 出第一次的結果。
     refineInstruction: args.hashContext.refineInstruction,
   });
+  const replay = await readOptimizeReplay({
+    supabase: args.supabase,
+    userId: args.userId,
+    ledgerRequestId: requestId,
+    inputHash,
+    userDraft: args.userDraft,
+  });
+  if (replay.kind === "response") return replay;
+  return {
+    kind: "ok",
+    requestId,
+    ledgerRequestId: requestId,
+    inputHash,
+    replayResult: replay.kind === "replay" ? replay.result : null,
+  };
+}
+
+export type OptimizeReplayRead =
+  | { kind: "response"; response: Response }
+  | { kind: "fresh" }
+  | { kind: "replay"; result: Record<string, unknown> };
+
+/// 帳本裡這個編號 7 天內的那一列：沒有是 fresh；雜湊不同回「對不上」；同一顆就重播（讀失敗 fail-closed，
+/// 絕不當 fresh）。任務卡傳的是專用編號（回 403 之前也再查一次，#128 規格 2.2 第 3 步）。
+export async function readOptimizeReplay(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  userId: string;
+  ledgerRequestId: string;
+  inputHash: string;
+  userDraft: string;
+}): Promise<OptimizeReplayRead> {
+  const requestId = args.ledgerRequestId;
   const { data: replayRow, error: replayReadError } = await args.supabase
     .from("optimize_message_requests")
     .select("input_hash, result_json, created_at")
@@ -164,7 +254,7 @@ export async function resolveOptimizeIdentity(args: {
   }
   const replay = classifyOptimizeMessageReplayPreflight(
     replayRow as OptimizeMessageReplayRow | null,
-    inputHash,
+    args.inputHash,
   );
   if (replay.kind === "mismatch") {
     return {
@@ -204,9 +294,9 @@ export async function resolveOptimizeIdentity(args: {
         }, 500),
       };
     }
-    return { kind: "ok", requestId, inputHash, replayResult: hydratedReplay };
+    return { kind: "replay", result: hydratedReplay };
   }
-  return { kind: "ok", requestId, inputHash, replayResult: null };
+  return { kind: "fresh" };
 }
 
 /// 已付費 replay 的無扣費回應：同步權威用量後回 stored result。
@@ -307,6 +397,274 @@ export async function projectRefineFreeAllowanceForUser(args: {
   });
 }
 
+/// 任務卡「再調一下」的免費次數（#128 規格 2.2）：拿到明確的授權才交結果，一律不扣則數。
+///
+/// 一般微調的投影「讀不到就樂觀當免費」；任務卡要分得出讀不到（回 503、不呼叫模型）和今天還沒用過。
+/// 原本那筆授權後還在落帳的等待門檻：文字請求的模型期限 50 秒、App 最多等 65 秒。2 分鐘只是等待門檻，
+/// 不能證明原本那筆已經停了。
+export const GUIDE_V3_REFINE_SETTLING_MS = 2 * 60 * 1000;
+
+export type GuideV3RefineAllowanceRead =
+  | {
+    kind: "ok";
+    projection: RefineFreeProjection;
+    /// 伺服器這一次讀的 UTC 日期（YYYY-MM-DD）；剩餘次數與日期一定一起從這一次讀取回給 App。
+    dayUtc: string;
+  }
+  | { kind: "unavailable" };
+
+export async function readGuideV3RefineAllowance(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  userId: string;
+  now?: Date;
+}): Promise<GuideV3RefineAllowanceRead> {
+  const { data, error } = await args.supabase
+    .from("refine_free_allowance")
+    .select("day_utc, used_count")
+    .eq("user_id", args.userId)
+    .maybeSingle();
+  if (error) {
+    logWarn("guide_v3_refine_allowance_read_failed", {
+      user: summarizeUser(args.userId),
+      error: error.message,
+    });
+    return { kind: "unavailable" };
+  }
+  const dayUtc = utcDayString(args.now ?? new Date());
+  return {
+    kind: "ok",
+    projection: projectRefineFreeAllowance({ row: data, todayUtc: dayUtc }),
+    dayUtc,
+  };
+}
+
+export type GuideV3RefineClaimRead =
+  | { kind: "none" }
+  | { kind: "found"; granted: boolean; createdAt: string }
+  | { kind: "unavailable" };
+
+/// 這筆請求（專用編號）的授權紀錄：只讀、不改資料庫；只看 7 天內的，跟授權函式的有效窗一樣。
+export async function readGuideV3RefineClaim(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  userId: string;
+  ledgerRequestId: string;
+  now?: Date;
+}): Promise<GuideV3RefineClaimRead> {
+  const { data, error } = await args.supabase
+    .from("refine_free_claims")
+    .select("granted, created_at")
+    .eq("user_id", args.userId)
+    .eq("request_id", args.ledgerRequestId)
+    .gte("created_at", optimizeMessageReplayCutoffIso(args.now))
+    .maybeSingle();
+  if (error) {
+    logWarn("guide_v3_refine_claim_read_failed", {
+      user: summarizeUser(args.userId),
+      requestId: args.ledgerRequestId,
+      error: error.message,
+    });
+    return { kind: "unavailable" };
+  }
+  if (!data) return { kind: "none" };
+  if (
+    typeof data.granted !== "boolean" || typeof data.created_at !== "string"
+  ) {
+    logWarn("guide_v3_refine_claim_malformed", {
+      user: summarizeUser(args.userId),
+      requestId: args.ledgerRequestId,
+    });
+    return { kind: "unavailable" };
+  }
+  return { kind: "found", granted: data.granted, createdAt: data.created_at };
+}
+
+export function guideV3RefineUnavailableResponse(): Response {
+  return jsonResponse({
+    error: "GUIDE_V3_REFINE_ALLOWANCE_UNAVAILABLE",
+    code: "GUIDE_V3_REFINE_ALLOWANCE_UNAVAILABLE",
+    message: "暫時忙碌，請稍後再試。這次不會扣則數。",
+    retryable: true,
+    shouldChargeQuota: false,
+  }, 503);
+}
+
+/// 403：今天的免費次數用完（或這筆請求當時就被拒）。剩餘次數與日期取同一次讀取的今天的狀態；讀不到就不帶。
+export function guideV3RefineExhaustedResponse(
+  snapshot: GuideV3RefineAllowanceRead,
+): Response {
+  return jsonResponse({
+    error: "GUIDE_V3_REFINE_FREE_EXHAUSTED",
+    code: "GUIDE_V3_REFINE_FREE_EXHAUSTED",
+    message: "今天的免費次數用完了，早上 8 點重新計算。這次不會扣則數。",
+    shouldChargeQuota: false,
+    ...(snapshot.kind === "ok"
+      ? {
+        refineFreeRemaining: snapshot.projection.remaining,
+        refineFreeDayUtc: snapshot.dayUtc,
+      }
+      : {}),
+  }, 403);
+}
+
+function guideV3RefineSettlingResponse(): Response {
+  return jsonResponse({
+    error: "GUIDE_V3_REFINE_SETTLING",
+    code: "GUIDE_V3_REFINE_SETTLING",
+    message: "上一次的調整還在處理，請稍候再試。這次不會扣則數。",
+    retryable: true,
+    retryAfterMs: 3000,
+    shouldChargeQuota: false,
+  }, 503);
+}
+
+function guideV3RefineOrphanedResponse(): Response {
+  return jsonResponse({
+    error: "GUIDE_V3_REFINE_CLAIM_ORPHANED",
+    code: "GUIDE_V3_REFINE_CLAIM_ORPHANED",
+    message:
+      "上一次沒有完成，已經算過 1 次免費，結果拿不回來。要再試請再按一次（會算新的一次）。",
+    shouldChargeQuota: false,
+  }, 409);
+}
+
+export type GuideV3RefineAllowanceCheck =
+  | { kind: "proceed"; projection: RefineFreeProjection }
+  | { kind: "replay"; result: Record<string, unknown> }
+  | { kind: "response"; response: Response };
+
+async function guideV3RefineClaimOutcome(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  userId: string;
+  claim: { granted: boolean; createdAt: string };
+  now: Date;
+}): Promise<GuideV3RefineAllowanceCheck> {
+  if (!args.claim.granted) {
+    // 前一次被拒（當時已經用完）：剩餘次數取今天重讀的那一組，前一天的紀錄不能讓今天顯示 0。
+    return {
+      kind: "response",
+      response: guideV3RefineExhaustedResponse(
+        await readGuideV3RefineAllowance({
+          supabase: args.supabase,
+          userId: args.userId,
+          now: args.now,
+        }),
+      ),
+    };
+  }
+  const age = args.now.getTime() - Date.parse(args.claim.createdAt);
+  // 授權不到 2 分鐘：原本那筆可能還在落帳，等它落帳後同一個 requestId 就能重播。時間解析不了也當成還在處理。
+  if (!(age >= GUIDE_V3_REFINE_SETTLING_MS)) {
+    return { kind: "response", response: guideV3RefineSettlingResponse() };
+  }
+  // 超過 2 分鐘還沒落帳：授權紀錄核對不了原本的輸入，所以不重新產生。
+  logWarn("guide_v3_refine_claim_orphaned", {
+    user: summarizeUser(args.userId),
+    ageMs: age,
+  });
+  return { kind: "response", response: guideV3RefineOrphanedResponse() };
+}
+
+/// 預檢重播（resolveOptimizeIdentity）沒有帳本列之後的第 2、3 步：先查這筆請求的授權紀錄，再讀今天的次數；剩 0 時
+/// 回 403 之前再查一次帳本和授權紀錄（同一筆第 10 次授權可能剛好在這之間成立）。都在模型限流之前、不呼叫模型。
+export async function checkGuideV3RefineAllowance(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  userId: string;
+  ledgerRequestId: string;
+  inputHash: string;
+  userDraft: string;
+  now?: () => Date;
+}): Promise<GuideV3RefineAllowanceCheck> {
+  const now = args.now ?? (() => new Date());
+  const claimRead = () =>
+    readGuideV3RefineClaim({
+      supabase: args.supabase,
+      userId: args.userId,
+      ledgerRequestId: args.ledgerRequestId,
+      now: now(),
+    });
+  const claim = await claimRead();
+  if (claim.kind === "unavailable") {
+    return { kind: "response", response: guideV3RefineUnavailableResponse() };
+  }
+  if (claim.kind === "found") {
+    return await guideV3RefineClaimOutcome({
+      supabase: args.supabase,
+      userId: args.userId,
+      claim,
+      now: now(),
+    });
+  }
+  const allowance = await readGuideV3RefineAllowance({
+    supabase: args.supabase,
+    userId: args.userId,
+    now: now(),
+  });
+  if (allowance.kind === "unavailable") {
+    return { kind: "response", response: guideV3RefineUnavailableResponse() };
+  }
+  if (allowance.projection.remaining > 0) {
+    return { kind: "proceed", projection: allowance.projection };
+  }
+  const replay = await readOptimizeReplay({
+    supabase: args.supabase,
+    userId: args.userId,
+    ledgerRequestId: args.ledgerRequestId,
+    inputHash: args.inputHash,
+    userDraft: args.userDraft,
+  });
+  if (replay.kind === "response") return replay;
+  if (replay.kind === "replay") {
+    return { kind: "replay", result: replay.result };
+  }
+  const again = await claimRead();
+  if (again.kind === "unavailable") {
+    return { kind: "response", response: guideV3RefineUnavailableResponse() };
+  }
+  if (again.kind === "found") {
+    return await guideV3RefineClaimOutcome({
+      supabase: args.supabase,
+      userId: args.userId,
+      claim: again,
+      now: now(),
+    });
+  }
+  return {
+    kind: "response",
+    response: guideV3RefineExhaustedResponse(allowance),
+  };
+}
+
+/// 任務卡的授權（#128 規格 2.2 第 5 步，傳專用編號）：結果交給呼叫端分三種處理——授權成功才落帳交結果；
+/// 已經用完、授權故障都不交結果、不落帳、不扣。不改 quotaUsage（任務卡從頭到尾不扣則數）。
+export async function consumeGuideV3RefineAllowance(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  userId: string;
+  ledgerRequestId: string;
+}): Promise<RefineFreeConsumption> {
+  const { data, error } = await args.supabase.rpc(
+    "consume_refine_free_allowance",
+    {
+      p_user_id: args.userId,
+      p_daily_limit: REFINE_FREE_DAILY_LIMIT,
+      p_request_id: args.ledgerRequestId,
+    },
+  );
+  const consumption = classifyRefineFreeConsumption(data, error);
+  if (consumption.kind === "unavailable") {
+    logError("guide_v3_refine_allowance_consume_failed", {
+      user: summarizeUser(args.userId),
+      requestId: args.ledgerRequestId,
+      error: consumption.message,
+    });
+  }
+  return consumption;
+}
+
 export type OptimizeOutcomeValidation =
   | { kind: "response"; response: Response }
   | { kind: "ok"; result: Record<string, unknown> };
@@ -321,8 +679,8 @@ export function validateOptimizeOutcome(args: {
   requestId: string | null;
   userId: string;
   actualModel: string;
-  /// 任務卡的再調（只有微調會帶）。
-  guideV3Card?: GuideV3RefineCard | null;
+  /// 任務卡的再調（只有微調會帶）：卡片規格與這次的快捷指令。
+  guideV3Request?: GuideV3RefineRequest | null;
   /// 對話全文（她跟他傳過的字），任務卡定稿的英文詞檢查用。
   sourceText?: string;
   /// 重播（帳本裡的那一份）：不查微調輸出長度（見 refineOutputTooLong）。
@@ -362,7 +720,7 @@ export function validateOptimizeOutcome(args: {
   // 不扣費的路；這裡在授權免費額度與結算之前，所以也不佔免費次數。
   let guideV3Refine: GuideV3RefineOutcome | null = null;
   if (
-    args.isRefineReplyMode && args.guideV3Card &&
+    args.isRefineReplyMode && args.guideV3Request &&
     hasUsableOptimizedMessage(args.result) &&
     optimizeClientShapeViolations.length === 0 && !refineOutputTooLong
   ) {
@@ -370,7 +728,7 @@ export function validateOptimizeOutcome(args: {
       draft: args.userDraft ?? "",
       optimized: (args.result.optimizedMessage as Record<string, unknown>)
         .optimized as string,
-      card: args.guideV3Card,
+      request: args.guideV3Request,
       sourceText: args.sourceText ?? "",
     });
   }
@@ -443,6 +801,8 @@ export function validateOptimizeOutcome(args: {
         optimizedMessage: {
           ...optimizedMessage,
           optimized: guideV3Refine.messages.join("\n"),
+          // 任務卡的再調不把模型寫的 reason 交給 App，也不落帳（#128 規格 2.7）。
+          reason: "",
         },
       },
     };
@@ -457,7 +817,7 @@ export function validateOptimizeOutcome(args: {
 /// 因此不會被直接用掉。
 export function checkGuideV3RefineDelivery(args: {
   result: Record<string, unknown>;
-  guideV3Card: GuideV3RefineCard;
+  guideV3Request: GuideV3RefineRequest;
   userDraft: string | undefined;
   requestId: string | null;
   userId: string;
@@ -471,7 +831,17 @@ export function checkGuideV3RefineDelivery(args: {
     | Record<string, unknown>
     | undefined)?.optimized;
   if (alreadyCheckedText != null && optimized === alreadyCheckedText) {
-    return { kind: "ok", result: { ...args.result, guideV3CardChecked: true } };
+    return {
+      kind: "ok",
+      result: {
+        ...args.result,
+        optimizedMessage: {
+          ...(args.result.optimizedMessage as Record<string, unknown>),
+          reason: "",
+        },
+        guideV3CardChecked: true,
+      },
+    };
   }
   const outcome = validateOptimizeOutcome({
     ...rest,
