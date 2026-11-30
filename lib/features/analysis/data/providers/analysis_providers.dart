@@ -466,6 +466,11 @@ final guideV3RefineSessionProvider = Provider<GuideV3RefineSession>((ref) {
   return session;
 });
 
+/// 現在登入的帳號（任務卡「再調一下」的帳號核對：入口、開面板、每次 HTTP 前、回程、採用前）。測試可以換掉。
+final guideV3RefineCurrentUserIdProvider = Provider<String? Function()>(
+  (ref) => () => SupabaseService.currentUser?.id,
+);
+
 /// 任務卡「再調一下」的協調器：每張卡的紀錄跟微調草稿都在加密的 settings box（登出、刪帳號時
 /// `StorageService.clearAll()` 一起清），傳輸每一次 HTTP 前才從同一份登入狀態取帳號和權杖。整個 App 一份
 /// （待確認那一筆在記憶體也留一份，Hive 寫不進去時這次開 App 期間照樣能查回）。
@@ -479,6 +484,6 @@ final guideV3CardRefineCoordinatorProvider =
     send: GuideV3RefineTransport().send,
     session: ref.watch(guideV3RefineSessionProvider),
     newRequestId: () => const Uuid().v4(),
-    currentUserId: () => SupabaseService.currentUser?.id,
+    currentUserId: ref.watch(guideV3RefineCurrentUserIdProvider),
   );
 });

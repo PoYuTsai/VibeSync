@@ -4341,12 +4341,13 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
 
     // 打開面板時的那一份結果：重新分析開始（或升級刷新中）、結果換了、帳號換了，就不再送出、也不採用。
     final resultAtOpen = _v3Result;
+    final currentUserId = ref.read(guideV3RefineCurrentUserIdProvider);
     bool isStillCurrent() =>
         mounted &&
         !_isAnalyzing &&
         !_isRefreshingPremiumReplies &&
         identical(_v3Result, resultAtOpen) &&
-        SupabaseService.currentUser?.id == owner;
+        currentUserId() == owner;
 
     final identity = GuideV3CardIdentity(
       ownerUserId: owner,
@@ -4453,7 +4454,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
         conversationOwner != owner) {
       return null;
     }
-    if (SupabaseService.currentUser?.id != owner) return null;
+    if (ref.read(guideV3RefineCurrentUserIdProvider)() != owner) return null;
     return owner;
   }
 
