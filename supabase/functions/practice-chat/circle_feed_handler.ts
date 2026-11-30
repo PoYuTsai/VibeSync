@@ -631,7 +631,7 @@ async function thread(args: {
   deps: CircleHandlerDeps;
 }): Promise<CircleHandlerResult> {
   const { body, userId, now, deps } = args;
-  if (typeof body.postKey !== "string") {
+  if (typeof body.postKey !== "string" || !circleAuthorOfKey(body.postKey)) {
     return { body: { error: "invalid_post_key" }, status: 400 };
   }
   const post = await findPost(deps, userId, body.postKey, now);

@@ -258,3 +258,31 @@ Deno.test("留言：只回到時間的；回覆對象被拿掉時整個子樹一
   assert(views.every((v) => v.likedByMe === false && v.likes >= 0));
   assertEquals(circleThreadPreview(views).map((v) => v.n), [1, 2]);
 });
+
+Deno.test("為你推薦：候選很少、排不開時放寬錯開規則，不讓內容消失；題材節奏照樣守", () => {
+  const few: CircleFeedCandidate[] = ["pb_001", "pb_002", "pb_003", "pb_004"]
+    .map((id, i) => ({
+      key: `c:${id}:2026-12-10:0`,
+      authorKind: "passerby",
+      authorId: id,
+      postedAt: new Date(NOW.getTime() - i * 3_600_000).toISOString(),
+      topic: i === 3 ? "D06" : "D12",
+      viral: false,
+    }));
+  assertEquals(rankCircleForYou(few, NOW, 20, new Set()).length, 4);
+  const paced = rankCircleForYou(
+    [...few, {
+      ...few[3],
+      key: "c:pb_005:2026-12-10:0",
+      authorId: "pb_005",
+      topic: "D02",
+    }],
+    NOW,
+    20,
+    CONDITIONAL,
+  );
+  assertEquals(
+    paced.filter((c) => c.topic === "D02" || c.topic === "D06").length,
+    1,
+  );
+});

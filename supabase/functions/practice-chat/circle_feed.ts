@@ -117,9 +117,9 @@ function accountType(candidate: CircleFeedCandidate): CircleFeedAuthorKind {
 /**
  * 從一頁的候選裡挑出要顯示的，依分數排好：
  * - 分數＝時間衰減 ×（她的貼文 2.0）。
- * - 同一作者不連續出現；同類型帳號不連三則。
- * - 有條件領域每頁最多 3 則，其中性別觀點與公共議題合計最多 1 則。
- * 放不進去的就不顯示（游標照規格設在候選中最舊的那一則，不回頭補）。
+ * - 同一作者不連續出現；同類型帳號不連三則（軟規則：排不開時放寬）。
+ * - 有條件領域每頁最多 3 則，其中性別觀點與公共議題合計最多 1 則（硬規則）。
+ * 超過題材節奏的就不顯示（游標照規格設在候選中最舊的那一則，不回頭補）。
  */
 export function rankCircleForYou(
   candidates: readonly CircleFeedCandidate[],
@@ -140,27 +140,31 @@ export function rankCircleForYou(
   let conditional = 0;
   let heated = 0;
   const remaining = [...scored];
-  while (page.length < pageSize && remaining.length > 0) {
+  // 題材節奏是硬規則；作者與帳號類型的錯開是軟規則：排不開時放寬，照分數補上，
+  // 不讓候選少的時候整批內容消失（8.2：缺內容時照樣回已有的）。
+  const pacingAllows = (candidate: CircleFeedCandidate) => {
+    const topic = candidate.topic;
+    if (!topic || !conditionalDomains.has(topic)) return true;
+    if (conditional >= CIRCLE_FEED_CONDITIONAL_PER_PAGE) return false;
+    return !(HEATED_TOPICS.has(topic) && heated >= CIRCLE_FEED_HEATED_PER_PAGE);
+  };
+  const diverse = (candidate: CircleFeedCandidate) => {
     const last = page[page.length - 1];
     const secondLast = page[page.length - 2];
-    const index = remaining.findIndex(({ candidate }) => {
-      if (last && last.authorId === candidate.authorId) return false;
-      if (
-        last && secondLast &&
-        accountType(last) === accountType(candidate) &&
-        accountType(secondLast) === accountType(candidate)
-      ) {
-        return false;
-      }
-      const topic = candidate.topic;
-      if (topic && conditionalDomains.has(topic)) {
-        if (conditional >= CIRCLE_FEED_CONDITIONAL_PER_PAGE) return false;
-        if (HEATED_TOPICS.has(topic) && heated >= CIRCLE_FEED_HEATED_PER_PAGE) {
-          return false;
-        }
-      }
-      return true;
-    });
+    if (last && last.authorId === candidate.authorId) return false;
+    return !(
+      last && secondLast &&
+      accountType(last) === accountType(candidate) &&
+      accountType(secondLast) === accountType(candidate)
+    );
+  };
+  while (page.length < pageSize && remaining.length > 0) {
+    let index = remaining.findIndex(({ candidate }) =>
+      pacingAllows(candidate) && diverse(candidate)
+    );
+    if (index < 0) {
+      index = remaining.findIndex(({ candidate }) => pacingAllows(candidate));
+    }
     if (index < 0) break;
     const [{ candidate }] = remaining.splice(index, 1);
     if (candidate.topic && conditionalDomains.has(candidate.topic)) {
