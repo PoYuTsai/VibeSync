@@ -619,7 +619,9 @@ Deno.test("測試帳號照現在不看免費次數：不查授權紀錄、不讀
 
 // ---- 專用編號與專用雜湊（規格 2.1、2.5；設計審第 3 輪 P1-1） ----
 
-Deno.test("專用編號：同一個 requestId 的一般微調先拿到最後一次，任務卡 403、拿不到一般微調那一筆授權", async () => {
+// 下面兩條是依序跑的：只驗兩種請求用的是不同的授權編號，誰先誰後都拿不到對方那一筆。兩筆同時搶最後一次只有一筆
+// 拿到，靠的是正式授權函式的帳號列鎖（SQL），不是這兩條測試（程式主審第 1 輪的提醒）。
+Deno.test("專用編號（依序）：同一個 requestId 的一般微調先拿到最後一次，任務卡 403、拿不到一般微調那一筆授權", async () => {
   const state = initialRefineHarnessState({ freeAllowance: 9 });
   const general = await run(GENERAL, "那就週六\n我來訂位", {}, state);
   assertEquals(general.status, 200);
@@ -637,7 +639,7 @@ Deno.test("專用編號：同一個 requestId 的一般微調先拿到最後一�
   assert(state.claims.has(claimKey(REQUEST_ID)));
 });
 
-Deno.test("專用編號：任務卡先拿到最後一次，同一個 requestId 的一般微調照現在的規則改扣 1 則", async () => {
+Deno.test("專用編號（依序）：任務卡先拿到最後一次，同一個 requestId 的一般微調照現在的規則改扣 1 則", async () => {
   const state = initialRefineHarnessState({ freeAllowance: 9 });
   const task = await run(body(), "那就週六\n我來訂位", {}, state);
   assertEquals(task.status, 200);
