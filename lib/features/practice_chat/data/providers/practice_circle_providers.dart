@@ -168,10 +168,16 @@ class PracticeCircleFeedNotifier
   /// build 與 refresh 的唯一取資料路徑，兩邊都吃到 timeout（同
   /// [PracticeMomentsNotifier] 的教訓）。[read] 區分 watch／read：build 要 watch
   /// owner 才能在換帳號時重建。
+  ///
+  /// watch 用 `selectAsync`，只在登入者換人（含登出）時重建：Supabase 每次更新 token
+  /// 都會再送一次同一個 id，直接 watch `.future` 會讓每個分頁都打回第一頁、丟掉
+  /// 已經載到的後面幾頁（預審 P2）。
   Future<CircleFeedState> _loadFirstPage({required bool read}) async {
     final owner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
-        : await ref.watch(practiceCollectionOwnerProvider.future);
+        : await ref.watch(
+            practiceCollectionOwnerProvider.selectAsync((id) => id),
+          );
     // 未登入不抓、也不沿用上一個帳號的 feed。
     if (owner == null || owner.trim().isEmpty) return const CircleFeedState();
     // ref 一律在等網路之前讀（同 loadMore）。

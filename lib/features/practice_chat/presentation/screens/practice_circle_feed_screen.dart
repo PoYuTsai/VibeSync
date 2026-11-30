@@ -316,7 +316,9 @@ class _CircleFeedBody extends StatelessWidget {
         message: '第一次進來可能要等一下，她們正在寫。',
       );
     }
-    if (state.items.isEmpty) {
+    // 第一頁全被過濾掉、但還有下一頁時（例如最新的 40 則都是沒開的領域），不說「沒有
+    // 動態」，照樣走列表，讓底部自動往下讀（預審 P3）。
+    if (state.items.isEmpty && !state.hasMore) {
       final (title, message) = switch (query) {
         (tab: CircleFeedTab.following, topic: _) => (
             '追蹤中還沒有動態',

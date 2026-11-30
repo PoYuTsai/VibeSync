@@ -134,15 +134,15 @@ class CirclePostTile extends StatelessWidget {
       ];
     }
     if (remote == null) return const [];
+    // 爆文的梗圖自己帶上方間距：載不出時連間距一起收掉。
+    if (post.hasViralImage) return [CircleViralImage(url: remote)];
     return [
       const SizedBox(height: 10),
-      post.hasViralImage
-          ? CircleViralImage(url: remote)
-          : PracticeMomentImage(
-              source: MomentRemoteImage(remote),
-              profile: null,
-              displayName: post.author.displayName,
-            ),
+      PracticeMomentImage(
+        source: MomentRemoteImage(remote),
+        profile: null,
+        displayName: post.author.displayName,
+      ),
     ];
   }
 }
@@ -165,7 +165,10 @@ class _AuthorLine extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
+        // 名字與話題標籤都可以縮：長的領域名（例如「公共議題與生活政治」）在窄螢幕或
+        // 放大字級時只截斷標籤，名字至少留三分之二的空間（預審 P3）。
         Flexible(
+          flex: 2,
           child: Text(
             author.displayName,
             maxLines: 1,
@@ -189,7 +192,7 @@ class _AuthorLine extends StatelessWidget {
         ),
         if (topicTag != null) ...[
           const SizedBox(width: 8),
-          _TopicTag(label: topicTag!),
+          Flexible(child: _TopicTag(label: topicTag!)),
         ],
       ],
     );
@@ -213,6 +216,7 @@ class _TopicTag extends StatelessWidget {
       child: Text(
         label,
         maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: AppTypography.caption.copyWith(
           color: AppColors.onBackgroundSecondary.withValues(alpha: 0.82),
           height: 1.2,
@@ -402,37 +406,51 @@ class _CommentPreview extends StatelessWidget {
 }
 
 /// 爆文的梗圖：文字欄全寬、3:2、整張顯示不裁切（圖上有對白），點開看大圖（4A.9）。
-/// 載入中用素色塊佔住 3:2 空間（防版面跳動）；載不出就整塊收掉，降級成純文字。
+///
+/// 載入中用素色塊佔住 3:2 空間（防版面跳動）；載不出就連上方的間距一起收掉，降級成
+/// 純文字。3:2 的框只包在「載入中」與「載好的圖」外面：包在最外層的話，失敗時會留下
+/// 一塊點了沒反應的空白（預審 P2）。
 class CircleViralImage extends StatelessWidget {
   const CircleViralImage({super.key, required this.url});
 
   final String url;
 
+  /// 圖與內文之間的間距（跟圖一起收掉）。
+  static const double gap = 10;
+
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.of(context).disableAnimations;
-    return Semantics(
-      button: true,
-      label: '點開看大圖',
-      child: GestureDetector(
-        key: const ValueKey('circle-viral-image'),
-        onTap: () => showCircleImageViewer(context, url),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
-          child: AspectRatio(
-            aspectRatio: kCircleViralImageAspectRatio,
-            child: CachedNetworkImage(
-              imageUrl: url,
-              fit: BoxFit.contain,
-              fadeInDuration:
-                  reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
-              fadeOutDuration: Duration.zero,
-              placeholder: (_, __) => ColoredBox(
-                color: AppColors.glassBorder.withValues(alpha: 0.35),
-              ),
-              errorWidget: (_, __, ___) => const SizedBox.shrink(),
-            ),
-          ),
+    return CachedNetworkImage(
+      key: const ValueKey('circle-viral-image'),
+      imageUrl: url,
+      fadeInDuration:
+          reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
+      fadeOutDuration: Duration.zero,
+      placeholder: (_, __) => _frame(
+        ColoredBox(color: AppColors.glassBorder.withValues(alpha: 0.35)),
+      ),
+      imageBuilder: (context, image) => Semantics(
+        button: true,
+        label: '點開看大圖',
+        child: GestureDetector(
+          key: const ValueKey('circle-viral-image-loaded'),
+          onTap: () => showCircleImageViewer(context, url),
+          child: _frame(Image(image: image, fit: BoxFit.contain)),
+        ),
+      ),
+      errorWidget: (_, __, ___) => const SizedBox.shrink(),
+    );
+  }
+
+  static Widget _frame(Widget child) {
+    return Padding(
+      padding: const EdgeInsets.only(top: gap),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: AspectRatio(
+          aspectRatio: kCircleViralImageAspectRatio,
+          child: child,
         ),
       ),
     );

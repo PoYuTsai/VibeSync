@@ -8,6 +8,7 @@
 //
 // 只換掉最外層的網路呼叫與登入身分，中間的 provider、notifier、API 對應都是產品程式碼。
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
@@ -197,6 +198,7 @@ Widget _app(
   _FakeServer server, {
   PracticeCircleIntroStore? intro,
   Widget home = const PracticeCircleFeedScreen(),
+  Stream<String?>? owner,
 }) {
   final router = GoRouter(
     routes: [
@@ -212,7 +214,7 @@ Widget _app(
   return ProviderScope(
     overrides: [
       practiceCollectionOwnerProvider.overrideWith(
-        (ref) => Stream<String?>.value('user-1'),
+        (ref) => owner ?? Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
         PracticeChatApiService(invoker: server.invoke),
@@ -456,6 +458,43 @@ void main() {
       expect(find.text('全部的貼文'), findsOneWidget);
       expect(server.circleCalls, hasLength(2));
     });
+
+    testWidgets('篩選中的話題掉出熱門（例如換帳號後重抓）：chip 照樣在、照樣點得回全部',
+        (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      var trending = <Object?>[
+        {'topic': 'D01', 'label': '美食'},
+        {'topic': 'D05', 'label': '通勤'},
+      ];
+      final server = _FakeServer((body) => _ok(_page(
+            [_post(body: body['topic'] == 'D05' ? '只有通勤' : '全部的貼文')],
+            trending: body['topic'] == 'D05'
+                ? [
+                    {'topic': 'D05', 'label': '通勤'},
+                  ]
+                : trending,
+          )));
+      await tester.pumpWidget(_app(server, owner: owner.stream));
+      owner.add('user-1');
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+      await _settle(tester);
+      expect(find.text('只有通勤'), findsOneWidget);
+
+      trending = [
+        {'topic': 'D01', 'label': '美食'},
+      ];
+      owner.add('user-2');
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('circle-topic-D05')), findsOneWidget);
+      expect(find.text('#通勤'), findsOneWidget, reason: '標籤照舊，不會變成代碼');
+
+      await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+      await _settle(tester);
+      expect(find.text('全部的貼文'), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-topic-D05')), findsNothing);
+    });
   });
 
   group('載入更多', () {
@@ -497,6 +536,27 @@ void main() {
       await _settle(tester, 10);
       expect(find.text('第二頁'), findsOneWidget);
       expect(find.byKey(PracticeCircleFeedScreen.endKey), findsOneWidget);
+    });
+
+    testWidgets('第一頁全被過濾掉但還有下一頁：不說沒有動態，自動往下讀', (tester) async {
+      final server = _FakeServer((body) => body['cursor'] == null
+          ? _ok(_page(const [], nextCursor: 'c1'))
+          : _ok(_page([_post(body: '第二頁才有的貼文')])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 10);
+      expect(server.circleCalls.map((c) => c['cursor']), [null, 'c1']);
+      expect(find.text('第二頁才有的貼文'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsNothing);
+    });
+
+    testWidgets('載入更多時 server 把生活圈關了：畫面退回舊的動態畫面', (tester) async {
+      final server = _FakeServer((body) => body['cursor'] == null
+          ? _ok(_page([_post(body: '第一頁')], nextCursor: 'c1'))
+          : _invalidMode);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 10);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.tabsKey), findsNothing);
     });
   });
 
@@ -577,6 +637,20 @@ void main() {
       expect(find.byType(PracticeMomentsScreen), findsOneWidget);
       expect(find.text('排了四十分鐘的蔥油餅，老闆說今天最後一鍋'), findsNothing);
     });
+
+    testWidgets('切到另一個分頁才遇到舊 server：同樣退回舊畫面', (tester) async {
+      final server = _FakeServer((body) => body['tab'] == 'following'
+          ? _invalidMode
+          : _ok(_page([_post(body: '為你推薦的貼文')])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.text('為你推薦的貼文'), findsOneWidget);
+
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(find.text('為你推薦的貼文'), findsNothing);
+    });
   });
 
   group('說明卡（3.5）', () {
@@ -643,7 +717,7 @@ void main() {
           ),
         );
 
-    testWidgets('爆文的梗圖：文字欄全寬、3:2、整張顯示；點開看大圖', (tester) async {
+    testWidgets('爆文的梗圖：載入中佔住 3:2；3:2 的框不包在圖片元件外面', (tester) async {
       await tester.pumpWidget(tile(_post(
         imageId: 'viral_01',
         imageUrl: viralUrl,
@@ -655,16 +729,62 @@ void main() {
           matching: find.byType(AspectRatio),
         ),
       );
-      expect(ratio.aspectRatio, 1.5);
-      final image = tester.widget<CachedNetworkImage>(
-        find.descendant(
-          of: find.byType(CircleViralImage),
-          matching: find.byType(CachedNetworkImage),
+      expect(ratio.aspectRatio, 1.5, reason: '載入中的佔位是 3:2');
+      // 包在最外層的話，載不出時會留下一塊空白（預審 P2）。
+      expect(
+        find.ancestor(
+          of: find.byType(CachedNetworkImage),
+          matching: find.byType(AspectRatio),
         ),
+        findsNothing,
       );
-      expect(image.fit, BoxFit.contain, reason: '圖上有對白，不能裁切');
+    });
 
-      await tester.tap(find.byType(CircleViralImage));
+    testWidgets('爆文的梗圖載不出：整塊收掉（連上方間距），降級成純文字', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: viralUrl,
+      )));
+      final image = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      final context = tester.element(find.byType(CachedNetworkImage));
+      final error = image.errorWidget!(context, viralUrl, Exception('404'));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 300, child: error),
+          ),
+        ),
+      ));
+      expect(tester.getSize(find.byWidget(error)).height, 0);
+    });
+
+    testWidgets('爆文的梗圖載好：3:2、整張顯示不裁切，點開看大圖', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: viralUrl,
+      )));
+      final image = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => image.imageBuilder!(
+              context,
+              MemoryImage(Uint8List.fromList(_transparentPng)),
+            ),
+          ),
+        ),
+      ));
+      final ratio = tester.widget<AspectRatio>(find.byType(AspectRatio));
+      expect(ratio.aspectRatio, 1.5);
+      final picture = tester.widget<Image>(find.byType(Image));
+      expect(picture.fit, BoxFit.contain, reason: '圖上有對白，不能裁切');
+
+      await tester.tap(find.byKey(const ValueKey('circle-viral-image-loaded')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('circle-image-viewer')), findsOneWidget);
@@ -696,4 +816,65 @@ void main() {
       expect(find.byType(PracticeGirlPhoto), findsNothing);
     });
   });
+
+  group('窄螢幕與放大字級', () {
+    // 測試環境的字型每個字都是一個全形寬（數字也是），寬度比真機悲觀：這裡只驗
+    // 「不會擠爆」與「名字優先」，真機的樣子看 visual_proof 的截圖。
+    Future<({double name, double tag})> layout(
+      WidgetTester tester, {
+      required double width,
+      required double scale,
+    }) async {
+      await tester.binding.setSurfaceSize(Size(width, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            size: Size(width, 640),
+            textScaler: TextScaler.linear(scale),
+          ),
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: CirclePostTile(
+                post: CirclePost.fromJson(_post(
+                  author: _passerbyAuthor(displayName: '荒謬廢文王'),
+                  topicTag: '公共議題與生活政治',
+                  ago: const Duration(hours: 20),
+                ))!,
+                now: DateTime.now(),
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(tester.takeException(), isNull, reason: '不能 overflow');
+      return (
+        name: tester.getSize(find.text('荒謬廢文王')).width,
+        tag: tester.getSize(find.text('公共議題與生活政治')).width,
+      );
+    }
+
+    testWidgets('320 pt 寬、1.4 倍字：長的話題名不會擠爆，先截斷的是標籤不是名字',
+        (tester) async {
+      final widths = await layout(tester, width: 320, scale: 1.4);
+      expect(widths.name, greaterThan(widths.tag));
+    });
+
+    testWidgets('一般手機寬度：名字完整顯示，標籤截斷', (tester) async {
+      final widths = await layout(tester, width: 375, scale: 1);
+      // 測試字型一個字 15 pt：五個字的名字完整放得下。
+      expect(widths.name, greaterThanOrEqualTo(5 * 15));
+      expect(widths.tag, lessThan(9 * 12), reason: '九個字的標籤被截斷');
+    });
+  });
 }
+
+/// 1×1 透明 PNG（只拿來餵 imageBuilder，不在乎畫出什麼）。
+const List<int> _transparentPng = [
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+  0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];

@@ -553,6 +553,42 @@ void main() {
       expect(state.unavailable, isFalse);
       expect(state.items, hasLength(1));
     });
+
+    test('同一個帳號的 token 更新（owner 再送一次同一個 id）：不打回第一頁，已載到的留著',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final invoker = _FakeInvoker((body) => body['cursor'] == null
+          ? _ok(_page(
+              items: [_post(key: 'c:pb_002:2026-11-27:1')],
+              nextCursor: 'c1',
+            ))
+          : _ok(_page(items: [_post(key: 'c:pb_003:2026-11-26:0')])));
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-1');
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      await container.read(practiceCircleFeedProvider(_forYou).notifier).loadMore();
+
+      owner.add('user-1');
+      await pumpEventQueue();
+      final state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.items.map((p) => p.key), [
+        'c:pb_002:2026-11-27:1',
+        'c:pb_003:2026-11-26:0',
+      ]);
+      expect(invoker.calls.where((c) => c['cursor'] == null), hasLength(1));
+
+      // 換人才重抓。
+      owner.add('user-2');
+      await pumpEventQueue();
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      expect(invoker.calls.where((c) => c['cursor'] == null), hasLength(2));
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.items,
+        hasLength(1),
+      );
+    });
   });
 
   group('PracticeCircleAvailabilityMemo', () {
