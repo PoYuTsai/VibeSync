@@ -664,7 +664,7 @@ class _PendingBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppColors.ctaStart.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.ctaStart.withValues(alpha: 0.4)),
       ),
       child: Column(
