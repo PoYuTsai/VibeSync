@@ -801,7 +801,8 @@ void main() {
       (
         _rejected(401, 'UNAUTHORIZED', sentBefore: true),
         GuideV3CardRefineStop.relogin,
-        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+        // 之前那一次可能已經算過：不說「不會用掉」（程式主審第 2 輪 P2-2）。
+        '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。',
       ),
       (
         _rejected(409, 'ACCOUNT_MISMATCH', sentBefore: true),
@@ -811,7 +812,7 @@ void main() {
       (
         _rejected(400, 'INVALID_EXPECTED_USER_ID', sentBefore: true),
         GuideV3CardRefineStop.relogin,
-        '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。',
+        '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。',
       ),
       (
         _rejected(429, 'RATE_LIMITED', sentBefore: true),
@@ -899,6 +900,68 @@ void main() {
           (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1',
           reason: rejected.code);
     }
+  });
+
+  test('查回中遇到登入問題或帳號切換：提示說上一次可能已經算過，不說「不會用掉免費次數」；待確認留著（程式主審第 2 輪 P2-2）',
+      () async {
+    const relogin = '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。';
+    const switched = '帳號已切換，這次沒有送出。上一次可能已經算過 1 次免費。';
+    final cases = <(GuideV3RefineHttpOutcome, GuideV3CardRefineStop, String)>[
+      (
+        _rejected(401, 'UNAUTHORIZED'),
+        GuideV3CardRefineStop.relogin,
+        relogin,
+      ),
+      (
+        _rejected(400, 'INVALID_EXPECTED_USER_ID'),
+        GuideV3CardRefineStop.relogin,
+        relogin,
+      ),
+      // 查回時一次都沒送出就發現登入失效、帳號切換。
+      (
+        const GuideV3RefineHttpNotSent(code: 'UNAUTHORIZED'),
+        GuideV3CardRefineStop.relogin,
+        relogin,
+      ),
+      (
+        const GuideV3RefineHttpNotSent(code: 'ACCOUNT_CHANGED'),
+        GuideV3CardRefineStop.accountChanged,
+        switched,
+      ),
+    ];
+    for (final (outcome, reason, message) in cases) {
+      final h = _Harness([
+        () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+        () => outcome,
+      ]);
+      await h.refine();
+      final out = _stopped(await h.resume());
+      expect(out.reason, reason, reason: '$outcome');
+      expect(out.message, message, reason: '$outcome');
+      expect(
+          (await h.coordinator.loadCard(_identity)).pending?.requestId, 'req-1',
+          reason: '$outcome');
+    }
+
+    // 查回前就發現不是原帳號（一次都沒送出）。
+    final h = _Harness([
+      () => const GuideV3RefineHttpUncertain(lastCode: 'TIMEOUT'),
+    ]);
+    await h.refine();
+    h.currentUser = _other;
+    final out = _stopped(await h.resume());
+    expect(out.reason, GuideV3CardRefineStop.accountChanged);
+    expect(out.message, switched);
+    expect(h.requests, hasLength(1));
+
+    // 新的一次、一次都沒送出：這一次一定沒算，照舊說不會用掉。
+    final fresh = _Harness([
+      () => const GuideV3RefineHttpNotSent(code: 'UNAUTHORIZED'),
+      () => const GuideV3RefineHttpNotSent(code: 'ACCOUNT_CHANGED'),
+    ]);
+    expect(
+        _stopped(await fresh.refine()).message, '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。');
+    expect(_stopped(await fresh.refine()).message, '帳號已切換，這次沒有送出，不會用掉免費次數。');
   });
 
   test('伺服器沒標「已過任務卡定稿」、原稿的空格不見：不交出、不記計數，次數照回應那一組', () async {

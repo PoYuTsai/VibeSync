@@ -34,9 +34,16 @@ abstract final class GuideV3CardRefineTexts {
   static const disabled = '這個功能暫時不能用。';
   static const replayMismatch = '這次沒有送成，請再按一次。';
   static const notSentAccountChanged = '帳號已切換，這次沒有送出，不會用掉免費次數。';
+
+  /// 查回時：上一次那一筆可能已經算過，不能說「不會用掉」（程式主審第 2 輪 P2-2）。
+  static const notSentAccountChangedMaybeCounted =
+      '帳號已切換，這次沒有送出。上一次可能已經算過 1 次免費。';
   static const firstSendAccountMismatch = '帳號已切換，這次沒有用掉免費次數。';
   static const stoppedAfterSend = '帳號已切換，已停止重送。';
   static const relogin = '登入狀態有問題，請重新登入後再試。這次不會用掉免費次數。';
+
+  /// 之前送出過或查回中：上一次那一筆可能已經算過，不能說「不會用掉」（程式主審第 2 輪 P2-2）。
+  static const reloginMaybeCounted = '登入狀態有問題，請重新登入後再試。上一次可能已經算過 1 次免費。';
   static const offline = '沒有連上網路，這次沒有送出。';
   static const invalidResult = '這次沒有調出可用的版本，請再試一次。';
   static const tooLong = '這段對話太長，這張卡沒辦法再調';
@@ -298,9 +305,11 @@ class GuideV3CardRefineCoordinator {
       }
       final owner = identity.ownerUserId;
       if (_currentUserId() != owner) {
-        return const GuideV3CardRefineStopped(
+        return GuideV3CardRefineStopped(
           GuideV3CardRefineStop.accountChanged,
-          message: GuideV3CardRefineTexts.notSentAccountChanged,
+          message: operation == null
+              ? GuideV3CardRefineTexts.notSentAccountChangedMaybeCounted
+              : GuideV3CardRefineTexts.notSentAccountChanged,
         );
       }
 
@@ -584,9 +593,11 @@ class GuideV3CardRefineCoordinator {
       );
     }
     if (code == 'INVALID_EXPECTED_USER_ID' || status == 401) {
-      return const GuideV3CardRefineStopped(
+      return GuideV3CardRefineStopped(
         GuideV3CardRefineStop.relogin,
-        message: GuideV3CardRefineTexts.relogin,
+        message: earlierMayCount
+            ? GuideV3CardRefineTexts.reloginMaybeCounted
+            : GuideV3CardRefineTexts.relogin,
       );
     }
     switch (code) {
@@ -646,17 +657,22 @@ class GuideV3CardRefineCoordinator {
     required bool resume,
     required GuideV3RefineHttpNotSent notSent,
   }) async {
-    // 一次都沒送出：這一次一定沒算，數字不動。查回時待確認那一筆還沒有答案，留著。
+    // 一次都沒送出：這一次一定沒算，數字不動。查回時待確認那一筆還沒有答案，留著，提示也不能說「不會用掉」
+    // （程式主審第 2 輪 P2-2）。
     if (!resume) await _clearPendingQuietly(identity, requestId);
     _session.endSend(identity.ownerUserId, unchanged: true);
     return switch (notSent.code) {
-      'ACCOUNT_CHANGED' => const GuideV3CardRefineStopped(
+      'ACCOUNT_CHANGED' => GuideV3CardRefineStopped(
           GuideV3CardRefineStop.accountChanged,
-          message: GuideV3CardRefineTexts.notSentAccountChanged,
+          message: resume
+              ? GuideV3CardRefineTexts.notSentAccountChangedMaybeCounted
+              : GuideV3CardRefineTexts.notSentAccountChanged,
         ),
-      'UNAUTHORIZED' => const GuideV3CardRefineStopped(
+      'UNAUTHORIZED' => GuideV3CardRefineStopped(
           GuideV3CardRefineStop.relogin,
-          message: GuideV3CardRefineTexts.relogin,
+          message: resume
+              ? GuideV3CardRefineTexts.reloginMaybeCounted
+              : GuideV3CardRefineTexts.relogin,
         ),
       'CANCELLED' =>
         const GuideV3CardRefineStopped(GuideV3CardRefineStop.cancelled),
