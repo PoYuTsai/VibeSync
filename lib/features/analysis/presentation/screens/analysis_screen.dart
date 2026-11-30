@@ -5017,12 +5017,11 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
                               editedMessagesFor: _guideV3EditedFor,
                               onCopy: _copyGuideV3Card,
                               onEdit: _editGuideV3Card,
-                              // 再調只給最終結果（串流中、分析紀錄都不給），而且要
-                              // kGuideV3CardRefineEnabled 打開（Eric 2026-10-18 停損，
-                              // 今天先隱藏入口）。
                               refinedMessagesFor: _guideV3RefinedFor,
-                              // 再調只給最終結果，而且要有伺服器的 v3RunId、原帳號，不在重新分析或
-                              // 升級刷新中，伺服器沒說停用（#128 規格 3.2、3.4、3.7、3.8）。
+                              // 再調只給最終結果（串流中、分析紀錄都不給），而且要
+                              // kGuideV3CardRefineEnabled 打開、有伺服器的 v3RunId、原帳號，
+                              // 不在重新分析或升級刷新中，伺服器沒說停用（#128 規格 3.2、3.4、
+                              // 3.7、3.8、3.9）。
                               onRefine: kGuideV3CardRefineEnabled &&
                                       _v3Result != null &&
                                       (_v3RunId?.isNotEmpty ?? false) &&
