@@ -6,7 +6,9 @@ import {
 import {
   buildOptimizeMessageLedgerResult,
   classifyOptimizeMessageReplayPreflight,
+  computeGuideV3RefineInputHash,
   computeOptimizeMessageInputHash,
+  GUIDE_V3_REFINE_HASH_VERSION,
   hasUsableOptimizedMessage,
   hydrateOptimizeMessageReplayResult,
   isOptimizeDraftUnreadable,
@@ -183,6 +185,97 @@ Deno.test("任務卡規格不進伺服器 hash：帶不帶 guideV3Card 都是上
     await computeOptimizeMessageInputHash(polishWithCard),
     LEGACY_GOLDEN_FULL_HASH,
   );
+});
+
+const GUIDE_V3_REFINE_INPUT = {
+  ...LEGACY_GOLDEN_FULL_INPUT,
+  rawRefineInstruction: "先不約",
+  refineAnchorText: "週六一起去看展\n我來買票",
+  request: {
+    card: {
+      task: "push",
+      effectiveTask: "push",
+      voice: "default",
+      method: "reaction",
+      direction: null,
+      questionBudget: 0,
+      questionCount: 1,
+    },
+    quick: "no_invite",
+  },
+} as const satisfies Parameters<typeof computeGuideV3RefineInputHash>[0];
+
+Deno.test("任務卡專用雜湊（#128 規格 2.5）：值鎖住；跟同一份輸入的一般微調雜湊不同；一般雜湊一行不改", async () => {
+  assertEquals(GUIDE_V3_REFINE_HASH_VERSION, "guide_v3_card_refine:2");
+  const hash = await computeGuideV3RefineInputHash(GUIDE_V3_REFINE_INPUT);
+  assertEquals(
+    hash,
+    "c0df72e4df0ffbbb56d856ca68ae6ab039d82611132ca9d6b9ae82d2010be5cf",
+  );
+  assertEquals(
+    await computeGuideV3RefineInputHash(GUIDE_V3_REFINE_INPUT),
+    hash,
+  );
+  const general = await computeOptimizeMessageInputHash({
+    ...LEGACY_GOLDEN_FULL_INPUT,
+    refineInstruction: "先不約",
+  });
+  assert(general !== hash);
+  // 一般微調、潤飾照舊（上線前的值）。
+  assertEquals(
+    await computeOptimizeMessageInputHash({
+      ...LEGACY_GOLDEN_FULL_INPUT,
+      refineInstruction: "再幽默一點",
+    }),
+    REFINE_GOLDEN_HASH,
+  );
+  assertEquals(
+    await computeOptimizeMessageInputHash(LEGACY_GOLDEN_FULL_INPUT),
+    LEGACY_GOLDEN_FULL_HASH,
+  );
+});
+
+Deno.test("任務卡專用雜湊：指令原始欄位（含前後空白）、錨點、卡片規格每一欄、quick 改了都是不同輸入", async () => {
+  const base = await computeGuideV3RefineInputHash(GUIDE_V3_REFINE_INPUT);
+  const card = GUIDE_V3_REFINE_INPUT.request.card;
+  const variants: Parameters<typeof computeGuideV3RefineInputHash>[0][] = [
+    { ...GUIDE_V3_REFINE_INPUT, rawRefineInstruction: " 先不約" },
+    { ...GUIDE_V3_REFINE_INPUT, rawRefineInstruction: "先不約 " },
+    { ...GUIDE_V3_REFINE_INPUT, refineAnchorText: null },
+    { ...GUIDE_V3_REFINE_INPUT, refineAnchorText: "週六一起去看展" },
+    { ...GUIDE_V3_REFINE_INPUT, userDraft: "要不要一起去看展？" },
+    { ...GUIDE_V3_REFINE_INPUT, forceModel: null },
+    ...([
+      { task: "tension", effectiveTask: "tension" },
+      { effectiveTask: "accept" },
+      { voice: "his" },
+      { method: "blank" },
+      { direction: "ask_more" },
+      { questionBudget: 1 },
+      { questionCount: 0 },
+    ] as const).map((change) => ({
+      ...GUIDE_V3_REFINE_INPUT,
+      request: {
+        ...GUIDE_V3_REFINE_INPUT.request,
+        card: { ...card, ...change },
+      },
+    })),
+    // 同樣的字：按按鈕（帶代碼）跟自己打（沒帶代碼）是不同輸入。
+    {
+      ...GUIDE_V3_REFINE_INPUT,
+      request: { ...GUIDE_V3_REFINE_INPUT.request, quick: null },
+    },
+    {
+      ...GUIDE_V3_REFINE_INPUT,
+      request: { ...GUIDE_V3_REFINE_INPUT.request, quick: "shorter" },
+    },
+  ];
+  const seen = new Set([base]);
+  for (const variant of variants) {
+    const hash = await computeGuideV3RefineInputHash(variant);
+    assert(!seen.has(hash), JSON.stringify(variant).slice(0, 200));
+    seen.add(hash);
+  }
 });
 
 Deno.test("optimize-message replay preflight returns cached result or mismatch", () => {
