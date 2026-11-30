@@ -489,5 +489,7 @@ final guideV3CardRefineCoordinatorProvider =
     session: ref.watch(guideV3RefineSessionProvider),
     newRequestId: () => const Uuid().v4(),
     currentUserId: ref.watch(guideV3RefineCurrentUserIdProvider),
+    // 登出、刪帳號清掉本機資料時一開始就往前：還在跑的舊工作之後不再寫回去（程式主審第 2 輪 P2-3）。
+    localDataEpoch: () => StorageService.localDataEpoch,
   );
 });

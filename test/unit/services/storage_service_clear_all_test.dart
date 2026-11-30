@@ -625,7 +625,8 @@ void main() {
     expect(StorageService.coachFollowUpResultsBox.isEmpty, isTrue);
   });
 
-  test('登出時只清任務卡「再調一下」的紀錄：草稿和其他設定都留著（#128 規格 3.2）', () async {
+  test('登出時只清任務卡「再調一下」的紀錄：草稿和其他設定都留著；一開始就換本機資料的世代（#128 規格 3.2、程式主審第 2 輪 P2-3）',
+      () async {
     await Hive.openBox(AppConstants.settingsBox);
     final box = StorageService.settingsBox;
     const cardA = '${HiveGuideV3CardRefineStore.storageKeyPrefix}aaa';
@@ -635,12 +636,48 @@ void main() {
     await box.put(cardB, '{"owner":"b"}');
     await box.put(draft, '{"draft":true}');
     await box.put('seen_onboarding', true);
+    final before = StorageService.localDataEpoch;
 
-    await StorageService.clearGuideV3CardRefineRecords();
+    final clearing = StorageService.clearGuideV3CardRefineRecords();
+    // 一開始、還沒 await 就換世代：之後舊工作的寫入核對得到。
+    expect(StorageService.localDataEpoch, before + 1);
+    await clearing;
 
     expect(box.containsKey(cardA), isFalse);
     expect(box.containsKey(cardB), isFalse);
     expect(box.get(draft), '{"draft":true}');
     expect(box.get('seen_onboarding'), isTrue);
+
+    // 沒有紀錄也照樣換世代。
+    await StorageService.clearGuideV3CardRefineRecords();
+    expect(StorageService.localDataEpoch, before + 2);
+  });
+
+  test('刪帳號的 clearAll 一開始、還沒 await 就換本機資料的世代（程式主審第 2 輪 P2-3）', () async {
+    await Hive.openBox<Conversation>(AppConstants.conversationsBox);
+    await Hive.openBox<Partner>(AppConstants.partnersBox);
+    await Hive.openBox<UserProfile>('user_profile');
+    await Hive.openBox<PartnerStyleOverride>('partner_style_overrides');
+    await Hive.openBox<PartnerDataQualityState>(
+      'partner_data_quality_states',
+    );
+    await Hive.openBox<CoachFollowUpResult>('coach_follow_up_results');
+    await Hive.openBox<CoachChatResult>('coach_chat_results');
+    await Hive.openBox<UnifiedCoachResult>('unified_coach_results');
+    await Hive.openBox<CoachingOutcomeEvent>(
+      AppConstants.coachingOutcomeEventsBox,
+    );
+    await Hive.openBox<AnalysisHistoryEvent>(
+      AppConstants.analysisHistoryEventsBox,
+    );
+    await Hive.openBox<PracticeSession>('practice_sessions');
+    await Hive.openBox(AppConstants.settingsBox);
+    await Hive.openBox(AppConstants.usageBox);
+    final before = StorageService.localDataEpoch;
+
+    final clearing = StorageService.clearAll();
+    expect(StorageService.localDataEpoch, before + 1);
+    await clearing;
+    expect(StorageService.settingsBox.isEmpty, isTrue);
   });
 }

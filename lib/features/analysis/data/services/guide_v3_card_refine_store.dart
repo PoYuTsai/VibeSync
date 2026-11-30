@@ -66,19 +66,32 @@ class HiveGuideV3CardRefineStore implements GuideV3CardRefinePort {
     GuideV3CardIdentity identity,
     String requestId,
   ) async {
-    final current = await load(identity);
+    final current = _currentForWrite(identity);
     if (current?.pending?.requestId != requestId) return;
     await _put(identity, current!.withPending(null));
   }
 
+  /// 寫入：從呼叫到進盒子中間沒有 await（讀現在那一份也是同步的）。協調器在呼叫前核對「帳號沒換、本機資料沒被
+  /// 清掉」，清理（登出、刪帳號）又是一開始就換世代（`StorageService.localDataEpoch`），所以清理開始之後不會有
+  /// 舊工作的寫入落地（程式主審第 2 輪 P2-3）。
   Future<void> _update(
     GuideV3CardIdentity identity,
     GuideV3CardRefineRecord Function(GuideV3CardRefineRecord record) change,
   ) async {
-    final current = await load(identity) ??
+    final current = _currentForWrite(identity) ??
         GuideV3CardRefineRecord(createdAt: _now().toUtc());
     await _put(identity, change(current));
     await _purgeExpired(_openBox());
+  }
+
+  /// 寫入用的同步讀：讀不出來、帳號對不上或過期就當沒有（新的一份直接蓋過去，不用先刪）。
+  GuideV3CardRefineRecord? _currentForWrite(GuideV3CardIdentity identity) {
+    final record = _decode(
+      _openBox().get(guideV3CardRefineStorageKey(identity)),
+      identity,
+    );
+    if (record == null || record.expiredAt(_now())) return null;
+    return record;
   }
 
   Future<void> _put(

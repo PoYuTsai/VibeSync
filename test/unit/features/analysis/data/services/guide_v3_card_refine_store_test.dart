@@ -1,5 +1,7 @@
 // 任務卡「再調一下」每張卡的本機紀錄（#128 規格 3.2、3.3）：成功的 requestId（去重、最多算 3 次）、有效任務、待確認的
 // 那一次；第一筆起 24 小時清掉；帳號分開；鑰匙不放字。
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:vibesync/features/analysis/data/services/guide_v3_card_refine_store.dart';
@@ -155,6 +157,43 @@ void main() {
     record = (await store().load(id))!;
     expect(record.succeeded, ['req-1']);
     expect(record.pending, isNull);
+  });
+
+  test(
+      '每一種寫入從呼叫到進盒子中間都沒有 await：還沒等它寫完，盒子裡就是新的一份（協調器核對完馬上寫，清理一開始就換世代，所以清理開始之後不會有舊工作的寫入落地；程式主審第 2 輪 P2-3）',
+      () async {
+    final id = _identity();
+    final key = guideV3CardRefineStorageKey(id);
+    Map<String, dynamic> stored() =>
+        (jsonDecode(box.get(key) as String) as Map)['record']
+            as Map<String, dynamic>;
+
+    final saving = store().savePending(id, _pending('req-1', now));
+    expect((stored()['pending'] as Map)['requestId'], 'req-1');
+    await saving;
+
+    final recording = store().recordSuccess(
+      id,
+      'req-1',
+      keepPending: _pending('req-1', now),
+    );
+    expect(stored()['succeeded'], ['req-1']);
+    expect((stored()['pending'] as Map)['requestId'], 'req-1');
+    await recording;
+
+    final clearing = store().clearPending(id, 'req-1');
+    expect(stored().containsKey('pending'), isFalse);
+    await clearing;
+
+    final adopting = store().setEffectiveTask(id, 'accept');
+    expect(stored()['effectiveTask'], 'accept');
+    await adopting;
+
+    // 過期的那一份也不用先刪：新的一份直接蓋過去。
+    now = now.add(const Duration(hours: 24));
+    final fresh = store().recordSuccess(id, 'req-2');
+    expect(stored()['succeeded'], ['req-2']);
+    await fresh;
   });
 
   test('第一筆起 24 小時清掉（計數、有效任務、待確認一起）；之後同一張卡可以再調', () async {
