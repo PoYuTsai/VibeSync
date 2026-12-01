@@ -162,7 +162,7 @@ class _NoComments extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       key: PracticeCircleThreadScreen.noCommentsKey,
-      padding: const EdgeInsets.fromLTRB(16, 28, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
       child: Text(
         pending ? '留言還在路上，晚點再來看看。' : '還沒有人留言。',
         textAlign: TextAlign.center,

@@ -4,7 +4,8 @@
 // - 分頁、話題篩選、載入更多與到底提示、三種狀態與 AI 揭露。
 // - 舊 server（新 mode 回 400 invalid_mode）或 features.circle 關：退回舊的動態畫面。
 // - 第一次進來跳說明卡，看過的版本記下來；讀寫記錄失敗不擋 feed。
-// - 點貼文進串詳情、點頭像或名字進個人頁（鍵經過 encode 原樣帶過去）。
+// - 點貼文進串詳情、點頭像或名字進個人頁（鍵經過 encode 原樣帶過去）。螢幕閱讀器：一則
+//   貼文一個元素、名字先念，進個人頁是自訂動作；水波紋畫在品牌背景上面。
 // - 換帳號的第一個 frame 就不顯示前一個帳號的內容；同一個帳號下拉重整時內容留著；
 //   空白的帳號 id 不會卡在載入中。
 //
@@ -14,6 +15,7 @@ import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -29,6 +31,7 @@ import 'package:vibesync/features/practice_chat/presentation/screens/practice_mo
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_girl_photo.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_moment_tile.dart';
+import 'package:vibesync/shared/widgets/brand/brand_kit.dart';
 
 const _her = 'practice_girl_001';
 
@@ -375,6 +378,63 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('circle-author-$key')));
       await tester.pumpAndSettle();
       expect(find.text('profile:pb_002'), findsOneWidget);
+    });
+
+    testWidgets('螢幕閱讀器：一則貼文一個元素，名字先念；點兩下進串詳情，自訂動作進個人頁',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      const key = 'g:$_her:2026-11-27:0';
+      final server = _FakeServer((_) => _ok(_page([
+            _post(key: key, author: _herAuthor(), body: '剪到第三小時，該睡了'),
+          ])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+
+      final node = tester.getSemantics(find.byKey(const ValueKey('circle-post-$key')));
+      final data = node.getSemanticsData();
+      expect(data.label.indexOf('她本人'), lessThan(data.label.indexOf('剪到第三小時')));
+      expect(data.label, contains('已抽到'));
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      final actions = [
+        for (final id in data.customSemanticsActionIds ?? const <int>[])
+          CustomSemanticsAction.getAction(id)!,
+      ];
+      expect(
+        actions.where((a) => a.action == SemanticsAction.tap).single.hint,
+        '看這則貼文的留言',
+      );
+      final profile = actions.where((a) => a.label != null).single;
+      expect(profile.label, '看她本人的個人頁');
+      expect(find.bySemanticsLabel('看她本人的個人頁'), findsNothing,
+          reason: '頭像與名字不再各自是元素，不會念兩次');
+      expect(find.bySemanticsLabel('看這則貼文的留言'), findsNothing,
+          reason: '動作說明是提示，不是內容');
+
+      // 私訊是自己的按鈕，而且真的點得到（不靠模擬點擊座標）。
+      final dm = tester.getSemantics(find.byKey(const ValueKey('circle-dm-$key')));
+      expect(dm.getSemanticsData().label, '私訊她');
+      expect(dm.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+      // 水波紋畫在品牌背景上面那層 Material（不然會被漸層蓋住）。
+      final material = find
+          .ancestor(
+            of: find.byKey(const ValueKey('circle-post-$key')),
+            matching: find.byType(Material),
+          )
+          .first;
+      expect(
+        find.descendant(of: find.byType(BrandPageBackground), matching: material),
+        findsOneWidget,
+      );
+
+      node.owner!.performAction(
+        node.id,
+        SemanticsAction.customAction,
+        CustomSemanticsAction.getIdentifier(profile),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('profile:$_her'), findsOneWidget);
+      handle.dispose();
     });
 
     testWidgets('點私訊不會順便進串詳情', (tester) async {

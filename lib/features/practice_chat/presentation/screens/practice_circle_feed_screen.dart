@@ -190,55 +190,59 @@ class _PracticeCircleFeedScreenState
         iconTheme: const IconThemeData(color: AppColors.onBackgroundPrimary),
       ),
       body: BrandPageBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              const PracticeMomentsAiDisclosure(),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: BrandSegmentedButton<CircleFeedTab>(
-                  key: PracticeCircleFeedScreen.tabsKey,
-                  segments: const [
-                    BrandSegment(
-                      value: CircleFeedTab.following,
-                      label: '追蹤中',
-                    ),
-                    BrandSegment(value: CircleFeedTab.forYou, label: '為你推薦'),
-                  ],
-                  selected: _tab,
-                  onChanged: _selectTab,
-                ),
-              ),
-              if (_tab == CircleFeedTab.forYou &&
-                  (trending.isNotEmpty || _topic != null))
-                _TrendingRow(
-                  topics: trending,
-                  selected: _topic,
-                  onSelected: _selectTopic,
-                ),
-              Expanded(
-                child: RefreshIndicator(
-                  key: const ValueKey('circle-refresh'),
-                  color: AppColors.ctaStart,
-                  backgroundColor: AppColors.brandSurface,
-                  onRefresh: notifier.refresh,
-                  child: _CircleFeedBody(
-                    query: query,
-                    feed: feed,
-                    state: visible,
-                    now: now,
-                    dmProfileIds: ref.watch(practiceCircleDmProfileIdsProvider),
-                    onRetry: notifier.refresh,
-                    onLoadMore: () => notifier.loadMore(),
-                    onContinue: () => notifier.loadMore(manual: true),
-                    onOpenPost: (post) => openCircleThread(context, post.key),
-                    onOpenAuthor: (author) =>
-                        openCircleProfile(context, author.id),
-                    onDm: (post) => openCircleDm(context, ref, post.author.id),
+        // 透明的 Material 放在漸層上面：點貼文、私訊的水波紋才畫得出來（預審 P3）。
+        child: Material(
+          type: MaterialType.transparency,
+          child: SafeArea(
+            child: Column(
+              children: [
+                const PracticeMomentsAiDisclosure(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: BrandSegmentedButton<CircleFeedTab>(
+                    key: PracticeCircleFeedScreen.tabsKey,
+                    segments: const [
+                      BrandSegment(
+                        value: CircleFeedTab.following,
+                        label: '追蹤中',
+                      ),
+                      BrandSegment(value: CircleFeedTab.forYou, label: '為你推薦'),
+                    ],
+                    selected: _tab,
+                    onChanged: _selectTab,
                   ),
                 ),
-              ),
-            ],
+                if (_tab == CircleFeedTab.forYou &&
+                    (trending.isNotEmpty || _topic != null))
+                  _TrendingRow(
+                    topics: trending,
+                    selected: _topic,
+                    onSelected: _selectTopic,
+                  ),
+                Expanded(
+                  child: RefreshIndicator(
+                    key: const ValueKey('circle-refresh'),
+                    color: AppColors.ctaStart,
+                    backgroundColor: AppColors.brandSurface,
+                    onRefresh: notifier.refresh,
+                    child: _CircleFeedBody(
+                      query: query,
+                      feed: feed,
+                      state: visible,
+                      now: now,
+                      dmProfileIds: ref.watch(practiceCircleDmProfileIdsProvider),
+                      onRetry: notifier.refresh,
+                      onLoadMore: () => notifier.loadMore(),
+                      onContinue: () => notifier.loadMore(manual: true),
+                      onOpenPost: (post) => openCircleThread(context, post.key),
+                      onOpenAuthor: (author) =>
+                          openCircleProfile(context, author.id),
+                      onDm: (post) => openCircleDm(context, ref, post.author.id),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

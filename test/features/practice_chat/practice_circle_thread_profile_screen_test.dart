@@ -5,11 +5,15 @@
 //   有「已抽到」與「私訊她」（不在圖鑑就沒有）；兩個分頁，切分頁時卡片不閃掉。
 // - 點貼文、點回覆進串詳情；點頭像或名字進個人頁；鍵與 id 經過 encode 原樣到 server。
 // - 兩頁都有 AI 揭露；換帳號時前一個帳號的內容馬上不見；空白的帳號 id 不會卡在載入中。
+// - 下拉重整：等待時內容留著；失敗時顯示錯誤，不留著舊內容。
+// - 螢幕閱讀器：每則留言、每則貼文、每則回覆各是一個元素，念得出誰說了什麼；點貼文、
+//   回覆的水波紋畫在品牌背景上面；放大字級與窄螢幕不會擠爆。
 //
 // 只換掉最外層的網路呼叫與登入身分；路由用正式的 builder（routes.dart）。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -17,14 +21,17 @@ import 'package:go_router/go_router.dart';
 import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/presentation/circle_navigation.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_thread_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_author_avatar.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_comment_tree.dart'
-    show kCircleCommentAvatarSize, kCircleThreadLineWidth;
+    show CircleCommentTree, kCircleCommentAvatarSize, kCircleThreadLineWidth;
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_load_more_footer.dart';
+import 'package:vibesync/shared/widgets/brand/brand_kit.dart';
 
 const _her = 'practice_girl_001';
 const _postKey = 'c:pb_002:2026-11-27:1';
@@ -265,6 +272,45 @@ Future<void> _settle(WidgetTester tester, [int frames = 6]) async {
 Future<void> _navigate(WidgetTester tester) => _settle(tester, 40);
 
 const _disclosure = ValueKey('moments-ai-disclosure');
+
+/// 一個元素的語意資料（標籤、動作、提示）。
+SemanticsData _semantics(WidgetTester tester, Finder finder) =>
+    tester.getSemantics(finder).getSemanticsData();
+
+List<CustomSemanticsAction> _actionsOf(SemanticsData data) => [
+      for (final id in data.customSemanticsActionIds ?? const <int>[])
+        CustomSemanticsAction.getAction(id)!,
+    ];
+
+/// 這個元素的自訂動作（例如「看米米的個人頁」）。點擊的提示也存成一個「覆寫」動作，
+/// 它沒有 label，這裡不算。
+List<String> _customActions(SemanticsData data) => [
+      for (final action in _actionsOf(data))
+        if (action.label != null) action.label!,
+    ];
+
+/// 點兩下的提示（Semantics 的 onTapHint）。
+String? _tapHint(SemanticsData data) {
+  for (final action in _actionsOf(data)) {
+    if (action.action == SemanticsAction.tap) return action.hint;
+  }
+  return null;
+}
+
+/// 點擊的水波紋畫在哪一層 Material：要在品牌背景上面，不然會被漸層蓋住。
+void _expectRippleAboveBackground(WidgetTester tester, Finder tappable) {
+  final material = find
+      .ancestor(of: tappable, matching: find.byType(Material))
+      .first;
+  expect(
+    find.descendant(of: find.byType(BrandPageBackground), matching: material),
+    findsOneWidget,
+  );
+}
+
+/// 拿到畫面上的 ProviderContainer，直接呼叫 notifier（等同下拉重整）。
+ProviderContainer _containerOf(WidgetTester tester, Type screen) =>
+    ProviderScope.containerOf(tester.element(find.byType(screen)));
 
 void main() {
   group('串詳情', () {
@@ -541,6 +587,93 @@ void main() {
       expect(find.byKey(PracticeCircleThreadScreen.loadingKey), findsNothing);
       expect(find.byKey(PracticeCircleThreadScreen.notFoundKey), findsOneWidget);
       expect(server.callsOf('practice_circle_thread'), isEmpty);
+    });
+
+    testWidgets('螢幕閱讀器：每則留言一個元素，念得出誰、回誰、說什麼；點兩下進作者的個人頁',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      final server = _FakeServer(
+        thread: (_) => _ok(_thread(comments: [
+          _comment(1, name: '阿凱'),
+          _comment(3, parentN: 1, name: '米米'),
+          _comment(4, parentN: 3, name: '小魚'),
+        ])),
+        profile: (body) => _ok(_profile(
+          author: _passerby(id: body['authorId'] as String, displayName: '小魚'),
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+
+      const flattenedKey = ValueKey('circle-comment-$_postKey#w0.4');
+      final flattened = _semantics(tester, find.byKey(flattenedKey));
+      expect(flattened.label, startsWith('小魚，'));
+      expect(flattened.label, contains('回覆 米米：第 4 則留言'));
+      expect(flattened.label, endsWith('4 個讚'));
+      expect(flattened.label, isNot(contains('第 1 則留言')));
+      expect(flattened.label, isNot(contains('第 3 則留言')));
+      expect(flattened.hasAction(SemanticsAction.tap), isTrue);
+      expect(_tapHint(flattened), '看小魚的個人頁');
+
+      final root = _semantics(
+        tester,
+        find.byKey(const ValueKey('circle-comment-$_postKey#w0.1')),
+      );
+      expect(root.label, startsWith('阿凱，'));
+      expect(root.label, contains('第 1 則留言'));
+      expect(root.label, isNot(contains('回覆')));
+      expect(find.bySemanticsLabel('看阿凱的個人頁'), findsNothing,
+          reason: '頭像與名字不再各自是元素');
+
+      // 最上面的貼文：名字先念、內文在後；不能再點，進個人頁是自訂動作。
+      final post = _semantics(
+        tester,
+        find.byKey(const ValueKey('circle-post-$_postKey')),
+      );
+      expect(post.label, startsWith('米米'), reason: '頭像上的「米」不念，先念名字');
+      expect(post.label.indexOf('米米'), lessThan(post.label.indexOf('排了四十分鐘')));
+      expect(post.hasAction(SemanticsAction.tap), isFalse);
+      expect(_customActions(post), ['看米米的個人頁']);
+
+      final node = tester.getSemantics(find.byKey(flattenedKey));
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await _navigate(tester);
+      expect(server.callsOf('practice_circle_profile').last['authorId'], 'pb_014');
+      handle.dispose();
+    });
+
+    testWidgets('下拉重整：等待時留言留著；失敗就顯示錯誤，不留著舊的串', (tester) async {
+      final second = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer(thread: (_) {
+        calls++;
+        return calls == 1
+            ? _ok(_thread(comments: [_comment(1, body: '重整前的留言')]))
+            : second.future;
+      });
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.textContaining('重整前的留言'), findsOneWidget);
+
+      final refreshing = _containerOf(tester, PracticeCircleThreadScreen)
+          .read(practiceCircleThreadProvider(_postKey).notifier)
+          .refresh();
+      await _settle(tester);
+      expect(server.callsOf('practice_circle_thread'), hasLength(2));
+      expect(find.textContaining('重整前的留言'), findsOneWidget);
+      expect(find.byKey(PracticeCircleThreadScreen.loadingKey), findsNothing);
+
+      second.complete(_serverError);
+      await refreshing;
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsOneWidget);
+      expect(find.textContaining('重整前的留言'), findsNothing);
     });
   });
 
@@ -856,6 +989,175 @@ void main() {
       expect(find.byKey(PracticeCircleProfileScreen.loadingKey), findsNothing);
       expect(find.byKey(PracticeCircleProfileScreen.notFoundKey), findsOneWidget);
       expect(server.callsOf('practice_circle_profile'), isEmpty);
+    });
+
+    testWidgets('螢幕閱讀器：回覆一則一個元素，先念回誰、原貼文，再念回覆；點貼文、回覆有水波紋',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      final server = _FakeServer(
+        profile: (body) => body['tab'] == 'replies'
+            ? _ok(_profile(tab: 'replies', items: [_reply()]))
+            : _ok(_profile(items: [_post()])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+      _expectRippleAboveBackground(
+        tester,
+        find.byKey(const ValueKey('circle-post-$_postKey')),
+      );
+      final post = _semantics(
+        tester,
+        find.byKey(const ValueKey('circle-post-$_postKey')),
+      );
+      expect(post.hasAction(SemanticsAction.tap), isTrue);
+      expect(_tapHint(post), '看這則貼文的留言');
+      expect(_customActions(post), isEmpty, reason: '已經在這位的個人頁');
+
+      await tester.tap(find.descendant(
+        of: find.byKey(PracticeCircleProfileScreen.tabsKey),
+        matching: find.text('回覆'),
+      ));
+      await _settle(tester);
+      const replyKey = ValueKey('circle-profile-reply-c:pb_031:2026-11-27:0#w0.2');
+      _expectRippleAboveBackground(tester, find.byKey(replyKey));
+      final reply = _semantics(tester, find.byKey(replyKey));
+      expect(reply.label.indexOf('回覆 阿凱'), greaterThanOrEqualTo(0));
+      expect(
+        reply.label.indexOf('今天的捷運也太擠'),
+        lessThan(reply.label.indexOf('我每天都在那班車上')),
+      );
+      expect(reply.hasAction(SemanticsAction.tap), isTrue);
+      expect(_tapHint(reply), '看這則回覆所在的貼文');
+      expect(find.bySemanticsLabel('看這則回覆所在的貼文'), findsNothing,
+          reason: '動作說明是提示，不是內容');
+      handle.dispose();
+    });
+
+    testWidgets('下拉重整失敗：卡片留著，貼文換成錯誤與重試，不留著舊的貼文', (tester) async {
+      final second = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer(profile: (_) {
+        calls++;
+        return calls == 1
+            ? _ok(_profile(items: [_post(body: '重整前的貼文')]))
+            : second.future;
+      });
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+
+      final refreshing = _containerOf(tester, PracticeCircleProfileScreen)
+          .read(practiceCircleProfileProvider(
+            (authorId: 'pb_002', tab: CircleProfileTab.posts),
+          ).notifier)
+          .refresh();
+      await _settle(tester);
+      expect(find.text('重整前的貼文'), findsOneWidget, reason: '等待時內容留著');
+      expect(find.byKey(PracticeCircleProfileScreen.tabLoadingKey), findsNothing);
+
+      second.complete(_serverError);
+      await refreshing;
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleProfileScreen.tabErrorKey), findsOneWidget);
+      expect(find.text('重整前的貼文'), findsNothing);
+    });
+  });
+
+  group('窄螢幕與放大字級', () {
+    // 測試環境的字型每個字都是一個全形寬（數字也是），寬度比真機悲觀：這裡只驗「不會擠爆」。
+    const sizes = [(320.0, 1.4), (320.0, 2.0), (375.0, 3.0)];
+
+    Future<void> pumpSized(
+      WidgetTester tester,
+      Widget child, {
+      required double width,
+      required double scale,
+    }) async {
+      await tester.binding.setSurfaceSize(Size(width, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            size: Size(width, 1200),
+            textScaler: TextScaler.linear(scale),
+          ),
+          child: Scaffold(body: SingleChildScrollView(child: child)),
+        ),
+      ));
+      expect(tester.takeException(), isNull, reason: '$width pt、$scale 倍字');
+    }
+
+    CircleComment comment(int n, {int? parentN, CircleAuthor? author}) =>
+        CircleComment(
+          key: '$_postKey#w0.$n',
+          n: n,
+          parentN: parentN,
+          author: author ??
+              CircleAuthor(
+                kind: CircleAuthorKind.passerby,
+                id: 'pb_0${10 + n}',
+                displayName: '荒謬廢文王第$n號',
+              ),
+          body: '第 $n 則留言',
+          postedAt: DateTime.now()
+              .toUtc()
+              .subtract(const Duration(hours: 20)),
+          likes: 12345,
+        );
+
+    testWidgets('留言樹：她攤平上來的回覆、長名字都不擠爆', (tester) async {
+      const her = CircleAuthor(
+        kind: CircleAuthorKind.her,
+        id: _her,
+        displayName: '她本人的名字也很長',
+        canDm: true,
+      );
+      for (final (width, scale) in sizes) {
+        await pumpSized(
+          tester,
+          CircleCommentTree(
+            comments: [
+              comment(1),
+              comment(2, parentN: 1),
+              comment(3, parentN: 2, author: her),
+            ],
+            now: DateTime.now(),
+            onAuthorTap: (_) {},
+          ),
+          width: width,
+          scale: scale,
+        );
+      }
+    });
+
+    testWidgets('個人頁的回覆：回誰、時間那一行不擠爆', (tester) async {
+      for (final (width, scale) in sizes) {
+        await pumpSized(
+          tester,
+          CircleProfileReplyTile(
+            reply: CircleProfileReply(
+              comment: comment(2),
+              postKey: 'c:pb_031:2026-11-27:0',
+              postAuthor: const CircleAuthor(
+                kind: CircleAuthorKind.passerby,
+                id: 'pb_031',
+                displayName: '理性勸架仔的分身帳號',
+              ),
+              postBody: '今天的捷運也太擠',
+            ),
+            now: DateTime.now(),
+            onTap: () {},
+          ),
+          width: width,
+          scale: scale,
+        );
+      }
     });
   });
 

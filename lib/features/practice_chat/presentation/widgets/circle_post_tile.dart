@@ -7,8 +7,12 @@
 //
 // 唯讀：點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚與留言還沒有。
 // 另外能按的是私訊她，以及爆文的梗圖可以點開看大圖。
+//
+// 螢幕閱讀器：一則貼文是一個元素，照畫面順序念（名字、時間、話題、內文、讚數與留言數），
+// 點兩下進串詳情；進個人頁是這個元素的自訂動作。私訊與梗圖各自是按鈕。
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
@@ -95,9 +99,11 @@ class CirclePostTile extends StatelessWidget {
         children: [
           _AuthorTapTarget(
             key: ValueKey('circle-author-${post.key}'),
-            author: author,
             onTap: onAuthorTap,
-            child: CircleAuthorAvatar(author: author, size: kMomentAvatarSize),
+            // 頭像的字（字加漸層的那個字）不念：名字緊接著就會念到。
+            child: ExcludeSemantics(
+              child: CircleAuthorAvatar(author: author, size: kMomentAvatarSize),
+            ),
           ),
           const SizedBox(width: kMomentAvatarGap),
           Expanded(
@@ -105,7 +111,6 @@ class CirclePostTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _AuthorTapTarget(
-                  author: author,
                   onTap: onAuthorTap,
                   child: _AuthorLine(
                     author: author,
@@ -137,15 +142,22 @@ class CirclePostTile extends StatelessWidget {
       ),
     );
     final tap = onTap;
+    final authorTap = onAuthorTap;
     return KeyedSubtree(
       key: ValueKey('circle-post-${post.key}'),
-      child: tap == null
-          ? content
-          : Semantics(
-              button: true,
-              label: '看這則貼文的留言',
-              child: InkWell(onTap: tap, child: content),
-            ),
+      child: Semantics(
+        container: true,
+        button: tap != null,
+        // 動作說明放 hint：label 留給內容，念的順序才是名字在前（預審 P3）。
+        onTapHint: tap == null ? null : '看這則貼文的留言',
+        customSemanticsActions: authorTap == null
+            ? null
+            : {
+                CustomSemanticsAction(label: '看${author.displayName}的個人頁'):
+                    authorTap,
+              },
+        child: tap == null ? content : InkWell(onTap: tap, child: content),
+      ),
     );
   }
 
@@ -182,16 +194,15 @@ class CirclePostTile extends StatelessWidget {
   }
 }
 
-/// 頭像或名字：可以點的時候進個人頁。
+/// 頭像或名字：可以點的時候進個人頁。螢幕閱讀器走整則貼文的自訂動作，這裡不另外成為
+/// 元素（不然同一個「看誰的個人頁」會出現兩次，名字也會跑到內文後面才念）。
 class _AuthorTapTarget extends StatelessWidget {
   const _AuthorTapTarget({
     super.key,
-    required this.author,
     required this.onTap,
     required this.child,
   });
 
-  final CircleAuthor author;
   final VoidCallback? onTap;
   final Widget child;
 
@@ -199,14 +210,11 @@ class _AuthorTapTarget extends StatelessWidget {
   Widget build(BuildContext context) {
     final tap = onTap;
     if (tap == null) return child;
-    return Semantics(
-      button: true,
-      label: '看${author.displayName}的個人頁',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: tap,
-        child: child,
-      ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: tap,
+      child: child,
     );
   }
 }
@@ -348,6 +356,8 @@ class _ActionRow extends StatelessWidget {
             button: true,
             label: '私訊她',
             excludeSemantics: true,
+            // excludeSemantics 也蓋掉了 InkWell 的點擊動作：這裡自己帶上。
+            onTap: onDm,
             child: InkWell(
               key: ValueKey('circle-dm-${post.key}'),
               onTap: onDm,

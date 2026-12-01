@@ -161,6 +161,21 @@ class _CircleCommentTreeState extends State<CircleCommentTree> {
   }
 }
 
+/// 螢幕閱讀器念的一則留言：誰（她多一個「已抽到」）、什麼時候、回誰（攤平上來的才有）、
+/// 內文、讚數。整則是一個元素，念得出誰說了什麼（預審 P2）。
+String circleCommentSemanticsLabel(CircleCommentRow row, DateTime now) {
+  final comment = row.comment;
+  final author = comment.author;
+  final replyTo = row.replyTo;
+  final who = [
+    author.displayName,
+    if (author.isHer) CircleDrawnBadge.label,
+    momentRelativeLabel(comment.postedAt, now),
+    if (replyTo != null) '回覆 ${replyTo.displayName}',
+  ].join('，');
+  return '$who：${comment.body}。${comment.likes} 個讚';
+}
+
 class _CommentNode extends StatelessWidget {
   const _CommentNode({
     required this.row,
@@ -177,19 +192,16 @@ class _CommentNode extends StatelessWidget {
     final comment = row.comment;
     final author = comment.author;
     final secondary = AppColors.onBackgroundSecondary.withValues(alpha: 0.72);
+    void openAuthor() => onAuthorTap(author);
     final node = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Semantics(
-          button: true,
-          label: '看${author.displayName}的個人頁',
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => onAuthorTap(author),
-            child: CircleAuthorAvatar(
-              author: author,
-              size: kCircleCommentAvatarSize,
-            ),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: openAuthor,
+          child: CircleAuthorAvatar(
+            author: author,
+            size: kCircleCommentAvatarSize,
           ),
         ),
         const SizedBox(width: 8),
@@ -199,25 +211,23 @@ class _CommentNode extends StatelessWidget {
             children: [
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => onAuthorTap(author),
-                child: Row(
+                onTap: openAuthor,
+                // 放大字級或窄螢幕時換行，不擠爆：名字太長就截斷，標記與時間掉到下一行。
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Flexible(
-                      child: Text(
-                        author.displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.bodySmall.copyWith(
-                          color: AppColors.onBackgroundPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
+                    Text(
+                      author.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.bodySmall.copyWith(
+                        color: AppColors.onBackgroundPrimary,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    if (author.isHer) ...[
-                      const SizedBox(width: 6),
-                      const CircleDrawnBadge(),
-                    ],
-                    const SizedBox(width: 6),
+                    if (author.isHer) const CircleDrawnBadge(),
                     Text(
                       '· ${momentRelativeLabel(comment.postedAt, now)}',
                       style: AppTypography.caption.copyWith(color: secondary),
@@ -230,10 +240,11 @@ class _CommentNode extends StatelessWidget {
                 TextSpan(
                   children: [
                     if (row.replyTo != null)
+                      // 只是資訊、不能點：用中性色，橘色留給動作（DESIGN.md §1）。
                       TextSpan(
                         text: '回覆 @${row.replyTo!.displayName}  ',
                         style: AppTypography.bodySmall.copyWith(
-                          color: AppColors.ctaStart,
+                          color: AppColors.onBackgroundSecondary,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -248,57 +259,63 @@ class _CommentNode extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 4),
-              Semantics(
-                label: '${comment.likes} 個讚',
-                excludeSemantics: true,
-                child: Row(
-                  children: [
-                    Icon(Icons.favorite_border_rounded, size: 14, color: secondary),
-                    const SizedBox(width: 4),
-                    Text(
-                      circleCountLabel(comment.likes),
-                      style: AppTypography.caption.copyWith(color: secondary),
-                    ),
-                  ],
-                ),
+              Row(
+                children: [
+                  Icon(Icons.favorite_border_rounded, size: 14, color: secondary),
+                  const SizedBox(width: 4),
+                  Text(
+                    circleCountLabel(comment.likes),
+                    style: AppTypography.caption.copyWith(color: secondary),
+                  ),
+                ],
               ),
             ],
           ),
         ),
       ],
     );
-    final key = ValueKey('circle-comment-${comment.key}');
+    final Widget body;
     if (row.depth == 0) {
-      return Padding(
-        key: key,
+      body = Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: node,
       );
-    }
-    // 第二層：連接線落在第一層頭像的中線上；上下間距放在線的裡面，相鄰的回覆才連成
-    // 一條。頭像仍然縮 [kCircleCommentIndent]。
-    const lineLeft =
-        16 + kCircleCommentAvatarSize / 2 - kCircleThreadLineWidth / 2;
-    const contentLeft = kCircleCommentIndent -
-        kCircleCommentAvatarSize / 2 -
-        kCircleThreadLineWidth / 2;
-    return Padding(
-      key: key,
-      padding: const EdgeInsets.only(left: lineLeft, right: 16),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(
-            left: BorderSide(
-              color: Colors.white.withValues(alpha: 0.12),
-              width: kCircleThreadLineWidth,
+    } else {
+      // 第二層：連接線落在第一層頭像的中線上；上下間距放在線的裡面，相鄰的回覆才連成
+      // 一條。頭像仍然縮 [kCircleCommentIndent]。
+      const lineLeft =
+          16 + kCircleCommentAvatarSize / 2 - kCircleThreadLineWidth / 2;
+      const contentLeft = kCircleCommentIndent -
+          kCircleCommentAvatarSize / 2 -
+          kCircleThreadLineWidth / 2;
+      body = Padding(
+        padding: const EdgeInsets.only(left: lineLeft, right: 16),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(
+                color: Colors.white.withValues(alpha: 0.12),
+                width: kCircleThreadLineWidth,
+              ),
             ),
           ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(contentLeft, 8, 0, 8),
+            child: node,
+          ),
         ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(contentLeft, 8, 0, 8),
-          child: node,
-        ),
-      ),
+      );
+    }
+    // 整則一個元素（預審 P2）：念完整的「誰、何時、回誰：內文、讚數」；點兩下進作者的
+    // 個人頁（同點頭像或名字）。裡面的頭像與名字不再各自成為元素。
+    return Semantics(
+      key: ValueKey('circle-comment-${comment.key}'),
+      container: true,
+      label: circleCommentSemanticsLabel(row, now),
+      excludeSemantics: true,
+      onTap: openAuthor,
+      onTapHint: '看${author.displayName}的個人頁',
+      child: body,
     );
   }
 }

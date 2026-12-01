@@ -765,6 +765,39 @@ void main() {
       expect(state.hasMore, isFalse, reason: 'c4 回到讀過的 c1：當作到底');
     });
 
+    test('換帳號時還在路上的「載入更多」回來就丟掉，不接到 B 的第一頁後面', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final slow = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker((body) => body['cursor'] == 'a1'
+          ? slow.future
+          : _ok(_profile(
+              items: [_post(key: 'c:pb_002:2026-11-27:0')],
+              nextCursor: 'a1',
+            )));
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleProfileProvider(_posts), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleProfileProvider(_posts).future);
+      final loading =
+          container.read(practiceCircleProfileProvider(_posts).notifier).loadMore();
+      await pumpEventQueue();
+
+      owner.add('user-b');
+      await pumpEventQueue();
+      final b = await container.read(practiceCircleProfileProvider(_posts).future);
+      expect(b.owner, 'user-b');
+
+      slow.complete(_ok(_profile(items: [_post(key: 'c:pb_002:2026-11-01:0')])));
+      await loading;
+      await pumpEventQueue();
+      final after = container.read(practiceCircleProfileProvider(_posts)).value!;
+      expect(after.owner, 'user-b');
+      expect(after.posts.map((p) => p.key), ['c:pb_002:2026-11-27:0']);
+      expect(after.loadingMore, isFalse);
+      expect(after.nextCursor, 'a1');
+    });
+
     test('換帳號：A 的晚回應蓋不掉 B，B 讀自己的第一頁', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);

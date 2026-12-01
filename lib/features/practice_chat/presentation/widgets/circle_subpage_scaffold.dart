@@ -55,12 +55,17 @@ class CircleSubpageScaffold extends StatelessWidget {
         iconTheme: const IconThemeData(color: AppColors.onBackgroundPrimary),
       ),
       body: BrandPageBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              const PracticeMomentsAiDisclosure(),
-              Expanded(child: body),
-            ],
+        // 透明的 Material 放在漸層上面：點貼文、回覆的水波紋才畫得出來（畫在 Scaffold 的
+        // Material 上會被漸層蓋住，預審 P3）。
+        child: Material(
+          type: MaterialType.transparency,
+          child: SafeArea(
+            child: Column(
+              children: [
+                const PracticeMomentsAiDisclosure(),
+                Expanded(child: body),
+              ],
+            ),
           ),
         ),
       ),

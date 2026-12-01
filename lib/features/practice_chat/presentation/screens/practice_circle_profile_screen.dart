@@ -317,7 +317,7 @@ class _ProfileHeader extends StatelessWidget {
                 author: author,
                 size: kCircleProfileAvatarSize,
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -365,9 +365,9 @@ class _ProfileHeader extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 10,
+            spacing: 8,
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
@@ -379,7 +379,7 @@ class _ProfileHeader extends StatelessWidget {
             ],
           ),
           if (onDm != null) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             BrandPrimaryButton(
               key: PracticeCircleProfileScreen.dmKey,
               label: PracticeCircleProfileScreen.dmText,
@@ -402,7 +402,7 @@ class _AiAccountTag extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       key: PracticeCircleProfileScreen.aiTagKey,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(999),
@@ -450,9 +450,11 @@ class CircleProfileReplyTile extends StatelessWidget {
     final secondary = AppColors.onBackgroundSecondary.withValues(alpha: 0.72);
     return KeyedSubtree(
       key: ValueKey('circle-profile-reply-${comment.key}'),
+      // 一則一個元素，照畫面順序念（回誰、時間、原貼文、回覆、讚數）；動作說明放 hint。
       child: Semantics(
+        container: true,
         button: true,
-        label: '看這則回覆所在的貼文',
+        onTapHint: '看這則回覆所在的貼文',
         child: InkWell(
           onTap: onTap,
           child: Padding(
@@ -460,22 +462,24 @@ class CircleProfileReplyTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                // 放大字級或窄螢幕時換行，不擠爆。
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Icon(Icons.reply_rounded, size: 14, color: secondary),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        '回覆 ${reply.postAuthor.displayName}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.caption.copyWith(
-                          color: secondary,
-                          fontWeight: FontWeight.w700,
-                        ),
+                    ExcludeSemantics(
+                      child: Icon(Icons.reply_rounded, size: 14, color: secondary),
+                    ),
+                    Text(
+                      '回覆 ${reply.postAuthor.displayName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.caption.copyWith(
+                        color: secondary,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 6),
                     Text(
                       '· ${momentRelativeLabel(comment.postedAt, now)}',
                       style: AppTypography.caption.copyWith(color: secondary),
@@ -485,7 +489,7 @@ class CircleProfileReplyTile extends StatelessWidget {
                 const SizedBox(height: 6),
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.fromLTRB(10, 2, 0, 2),
+                  padding: const EdgeInsets.fromLTRB(8, 2, 0, 2),
                   decoration: BoxDecoration(
                     border: Border(
                       left: BorderSide(
@@ -571,7 +575,7 @@ class _TabError extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       key: PracticeCircleProfileScreen.tabErrorKey,
-      padding: const EdgeInsets.fromLTRB(16, 28, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
       child: Column(
         children: [
           Text(
@@ -603,7 +607,7 @@ class _TabEmpty extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       key: PracticeCircleProfileScreen.emptyKey,
-      padding: const EdgeInsets.fromLTRB(16, 28, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
       child: Text(
         tab == CircleProfileTab.posts ? '最近 7 天還沒有貼文' : '最近 7 天還沒有回覆',
         textAlign: TextAlign.center,
