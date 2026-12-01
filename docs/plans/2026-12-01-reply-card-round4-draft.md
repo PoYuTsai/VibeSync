@@ -1,8 +1,8 @@
 # 回覆卡第 4 輪盲選：題目草稿
 
-> 2026-12-01，Bruce 的 Claude Code 寫，依 #127 規格第 8 節。沒有改工具、沒有呼叫模型、沒有花錢。付費真跑要 Eric 核准，跑完 Bruce 標卡。
+> 2026-12-01，Bruce 的 Claude Code 寫，依 #127 規格第 8 節。量測工具在同一張 PR 改好（最後一節）；還沒呼叫模型、沒有花錢。付費真跑要 Eric 核准，跑完 Bruce 標卡。
 >
-> **Bruce 2026-12-01 定案**：18 題照這份；加上「她真的約他」那題，共 19 題；每題每版取樣 2 次；量測工具請 Eric 把電腦上的新版推上來，接在那版上改。
+> **Bruce 2026-12-01 定案**：18 題照這份；加上「她真的約他」那題，共 19 題；每題每版取樣 2 次；量測工具請 Eric 把電腦上的新版推上來，接在那版上改；舊卡改混第 2、3 輪逐張標過的整組；每組那兩題從逐張的標記算。
 
 ## 一頁看完
 
@@ -61,17 +61,48 @@
 
 ## 怎麼出表、怎麼量（照規格第 8 節）
 
-- **照 App 的樣子出題**：每題每版只給一次產生的那一組卡；兩版各取樣 2 次（Bruce 定案）；組的順序打亂、不標版本；同一題的幾組不放在一起。
-- **每組多問兩題**：「這組有沒有一張你會直接傳？」「有沒有一張讓你尷尬？」
-- **兩版**：對照是當時的線上版；新版把四個開關一起開（刀 2、刀 5、刀 3a、字 10–13），像第 2 輪那樣包成一包測。檢的離線驗證沒過門檻（#140 `check-r1`），照規格不做線上版，這輪不放。
-- **舊卡照樣混進去**，量前後標得一不一致。
-- **出表前**先量第一張卡的等待時間，中位數與第 90 百分位都不能超過 7 秒。
+- **照 App 的樣子出題**：一組就是一次分析給的整組卡，照 App 上的順序排，附上那一段對話；交往中的兩題在組的開頭印「（背景：已是伴侶、一個月+、維持熱度）」。兩版各取樣 2 次（Bruce 定案）。同一題的 4 組（兩版 × 2 次）分在 4 份，每份裡的組打亂、不標版本，同一題的組不相鄰。
+- **每組那兩題從逐張的標記算**（Bruce 2026-12-01）：前兩輪表上寫的就是「會直接傳的打勾」，所以一組裡有一張打勾，就是「有會直接傳的卡」；有一張尷尬，就是「有尷尬」。Bruce 照舊逐張標，回覆格式跟前兩輪一樣：`代碼 打勾 … 尷尬 …`。
+- **兩版**：對照是現在的線上版（跟第 3 輪的對照一樣，寫卡思考量沒上）；新版把四個開關一起開（刀 2、刀 5、刀 3a、字 10–13），像第 2 輪那樣包成一包測。檢的離線驗證沒過門檻（#140 `check-r1`），照規格不做線上版，這輪不放。對象記憶線上開著，但它是讀完另打一次、不擋出卡也不改卡片，盲選又只送讀局面與寫卡，兩版都跟第 1–3 輪一樣不開。
+- **舊組混進去**（Bruce 2026-12-01）：第 4 輪都是新題，沒有同一題的舊卡可混，改成每份混 2 組第 2、3 輪 Bruce 逐張標過的整組（不標示），量前後標得一不一致。舊組從第 2、3 輪的對照表、紀錄與 Bruce 的回覆拼回，每一題最多一組。
+- **出表前先量第一張卡的等待**（跟第 3 輪一樣，第二階段規格第 5 節）：新版的中位數與第 90 百分位都比現在多不超過 7 秒，不過就不出表。
 - **指標**：
-  - 主：每張卡的尷尬率。低 12 個百分點以上算明顯變好，高 6 以上算變差。
-  - 副：整組有尷尬卡的比例、整組有會直接傳的卡的比例。
+  - 主：每張卡的尷尬率。低 12 個百分點以上算明顯變好，高 6 以上算變差；每一版不到 100 張、題數不是 19 題、有一題沒有兩次兩版都在，就只列數字不判定。
+  - 副：整組有尷尬卡的比例、整組有會直接傳的卡的比例；另外分局面（她問他事情、撒嬌示好、分享生活小事、對照、她真的約他）列尷尬率。
+  - 舊組：同一張卡兩次標得一樣的比例。
+- **過了之後**：照規格 9.2，過門檻才由 Eric 把四個開關改成 `on`。
 
-## 改工具時要先處理的
+## 量測工具（2026-12-01 做好，在 #142）
 
-第 2、3 輪的盲選表是 Eric 電腦上的新版工具出的（`key.json` 有一列一列的來源、混進去的舊卡），repo 裡的 `blind.ts` 還是舊版。這輪還要加「一題一組」與「每組多問兩題」。Bruce 決定請 Eric 把新版推上來，接在那版上改，格式才跟前兩輪一致；推上來之前這邊先不改工具。
+Eric 把出第 2、3 輪盲選表的新版工具推在 `claude/blind-question-set`（`57e40df`），合進這張再改。
 
-另外，出表時要留下每張卡的對話與卡片文字（跟 `tools/v3-card-check-eval/data/cards.json` 同樣的欄位）。Bruce 決定第 4 輪標完再看要不要用新標記重驗檢的「只看自己攬下安排、吐槽她」，到時候不用另外標。
+- `question_set_r4.json`：這 19 題，另存一份、鎖 sha256；第 1–3 輪那一份照舊凍結。
+- `run.ts --round=4`：讀第 4 輪的題庫，兩版照 `question_set.ts` 的 `ROUND_ARMS[4]`。
+- `set_sheet.ts`：一組一組出表與 `key.json`，出表前先量第一張卡；舊組用 `--old` 與 `--old-replies` 給。
+- `card_score.ts`：照舊算分；第 4 輪多列整組的兩個數字與各局面。
+- 這支工具的測試加進 CI（`tools/ci/edge-contract-tests.sh`），順手修掉 main 上就有、新版 Deno 才會出現的串流測試錯誤。
+
+乾跑（不花錢、不連網）：76 次分析、152 次模型呼叫，估計一般約 US$1.01、最壞約 US$12.36，工具建議 `--budget-usd=2`。
+
+跑法（在 repo 根目錄；真跑要 Eric 當次說「跑」）：
+
+```sh
+BASE=awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped
+NEXT=$BASE+joke_gate+open_window_strict+sweet_two+writer_tidy2
+# 1. 乾跑：確認 152 次與花費
+deno run --no-prompt --allow-read --allow-env --allow-write=tools/v3-card-variety-blackbox/out \
+  tools/v3-card-variety-blackbox/run.ts --tag=r4-dry --round=4 --arms=$BASE,$NEXT --repeat=2
+# 2. 真跑（整行照乾跑印的那一行）
+deno run --no-prompt --allow-read --allow-env --allow-run=git --allow-write=tools/v3-card-variety-blackbox/out \
+  --allow-net=api.anthropic.com tools/v3-card-variety-blackbox/run.ts --tag=r4-r1 --arms=$BASE,$NEXT \
+  --repeat=2 --round=4 --run --confirm-paid --max-calls=152 --budget-usd=2
+# 3. 出表（out/ 裡要有第 2、3 輪的 r2-r1、r2-r1-sheet、r3-r1、r3-r1-sheet）
+deno run --no-prompt --allow-read --allow-write=tools/v3-card-variety-blackbox/out \
+  tools/v3-card-variety-blackbox/set_sheet.ts --tag=r4-r1-sheet --from=r4-r1 --seed=<整數> --parts=4 \
+  --old=r2-r1-sheet,r3-r1-sheet --old-replies=docs/reviews/2026-12-01-reply-card-phase3-records-check.md
+# 4. Bruce 標完，算分
+deno run --no-prompt --allow-read tools/v3-card-variety-blackbox/card_score.ts --tag=r4-r1-sheet <Bruce 回覆的檔>
+```
+
+- 解盲要靠 `records.json` 與 `key.json`，真跑之後留在 Eric 那邊，Bruce 標完才給。
+- 要用第 4 輪的新標記重驗檢的「只看自己攬下安排、吐槽她」時，`records.json`、`key.json` 加 Bruce 的回覆就夠，不用另外標（Bruce 決定第 4 輪標完再看）。
