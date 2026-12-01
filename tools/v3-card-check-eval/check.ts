@@ -16,15 +16,18 @@
 //     --allow-write=tools/v3-card-check-eval/out --allow-net=api.anthropic.com \
 //     tools/v3-card-check-eval/check.ts --tag=check-r1 \
 //     --run --confirm-paid --max-calls=<乾跑印的次數> --budget-usd=<乾跑印的上限>
-// 中途停下來（出錯、到上限）時，換一個 tag、加 --resume-from=<之前的 tag> 接著跑：之前已經有答案的卡不再花錢。
+// 中途停下來（出錯、到上限）時，換一個 tag、加 --resume-from=<上一次的 tag> 接著跑：會往回追上一次接著誰跑、一路追到最早那次，
+// 已經有有效答案的卡不再花錢（答案以流水為準，回覆寫進去、results.json 來不及更新就停掉的那張也算）。只有送出紀錄、沒留下結果的
+// 卡（可能已經付費）會再送一次，乾跑先列出來、results.json 記在 resent。卡片或對話改過（編號沒變）的舊答案不沿用。
 //
-// 報表（不花錢、不連網、不寫檔；接著跑過就把幾個 tag 一起給）：
+// 報表（不花錢、不連網、不寫檔；接著跑過只要給最後一次的 tag，會往回追）：
 //   deno run --no-prompt --allow-read=tools/v3-card-check-eval tools/v3-card-check-eval/check.ts --report=check-r1
 //
 // 付費閘門沿用 tools/v3-card-variety-blackbox（#126）：送出前先預留上限（輸入全用快取寫入單價、輸出用 max_tokens 全滿），
 // 已花費＋預留超過 --budget-usd、或到 --max-calls 就整批停；回覆有完整可信的用量才換成實際花費，沒有就保留預留額、整批停；
 // 一次只能有一筆沒結算；連線失敗、不是 2xx、沒有文字都整批停；連續 3 張的回覆不合格也整批停。每一筆回覆的原文一到就寫進
-// responses.jsonl（寫好才送下一筆），results.json 每張卡回來就先存（先寫暫存檔再換過去），寫進檔案前遮掉金鑰。
+// responses.jsonl（寫好才送下一筆），送出紀錄帶著那張卡請求的雜湊；results.json 開跑前先存一份、每張卡回來再存（先寫暫存檔再換
+// 過去），也記下三份資料檔的雜湊；寫進檔案前一律遮掉金鑰。
 import {
   estimateCostUsd,
   HAIKU_5_5_LONG_CONTEXT_PRICING,
@@ -297,6 +300,24 @@ export async function checkVersion(): Promise<string> {
   );
 }
 
+/// 一張卡實際送出去的請求（含新舊批）的雜湊：記在送出紀錄與結果裡，接著跑、出報表時跟現在的資料比，卡片或對話改過（編號沒變）
+/// 的舊答案就不沿用（Codex 主審第 1 輪 P2-3）。
+export async function cardRequestSha256(
+  card: Pick<CheckCard, "batch" | "conversation" | "card">,
+): Promise<string> {
+  return await sha256Hex(
+    JSON.stringify({ batch: card.batch, body: checkRequestBody(card) }),
+  );
+}
+
+export async function requestHashes(
+  cards: readonly CheckCard[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const card of cards) out.set(card.id, await cardRequestSha256(card));
+  return out;
+}
+
 /// 回覆要剛好是三個 true／false 的 JSON；包了一層 ```json 也收。其他都不合格（回 null）。
 export function parseCheck(text: string): Answer | null {
   const body = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
@@ -478,6 +499,8 @@ export interface CheckResult {
   readonly batch: Batch;
   status: CheckStatus;
   answer: Answer | null;
+  /// 這次送出去的請求的雜湊（cardRequestSha256）；沒送就是 null。
+  requestSha256: string | null;
   /// 從送出到拿到整個回覆的毫秒數。
   ms: number | null;
   httpStatus: number | "BLOCKED" | null;
@@ -508,6 +531,7 @@ function notRun(card: CheckCard, status: CheckStatus): CheckResult {
     batch: card.batch,
     status,
     answer: null,
+    requestSha256: null,
     ms: null,
     httpStatus: null,
     stopReason: null,
@@ -517,19 +541,26 @@ function notRun(card: CheckCard, status: CheckStatus): CheckResult {
   };
 }
 
-/// 一張接一張送。送之前過閘門（等前一筆的回覆落盤、預留、記進流水），回來先結算、把原文寫進 responses.jsonl，再整份存 results。
-/// 連線失敗、不是 2xx、沒有文字都整批停；連續 3 張回覆不合格（模型沒照格式）也整批停，不再白花錢。
-export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
-  const results = deps.cards.map((card) =>
-    notRun(
-      card,
-      deps.done.has(card.id) ? "DONE_EARLIER" : "NOT_RUN_CAP_OR_STOP",
-    )
+/// 還沒送之前的結果：之前已經有答案的記 DONE_EARLIER（答案在來源 tag 的流水裡），其他記還沒跑。
+export function initialResults(
+  cards: readonly CheckCard[],
+  done: ReadonlySet<string>,
+): CheckResult[] {
+  return cards.map((card) =>
+    notRun(card, done.has(card.id) ? "DONE_EARLIER" : "NOT_RUN_CAP_OR_STOP")
   );
+}
+
+/// 一張接一張送。送之前過閘門（等前一筆的回覆落盤、預留、把這一筆連同請求的雜湊記進流水），回來先結算、把原文寫進
+/// responses.jsonl，再整份存 results。連線失敗、不是 2xx、沒有文字都整批停；連續 3 張回覆不合格（模型沒照格式）也整批停，不再
+/// 白花錢。
+export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
+  const results = initialResults(deps.cards, deps.done);
   const invalidStreak = judgeBreaker();
   for (const [i, card] of deps.cards.entries()) {
     if (deps.done.has(card.id) || deps.gate.stopped()) continue;
     const body = checkRequestBody(card);
+    const requestSha256 = await cardRequestSha256(card);
     const chars = promptChars(body);
     const total = chars.system + chars.user;
     const held = await permitCall(deps.gate, {
@@ -538,7 +569,7 @@ export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
     }, {
       chars: total,
       maxTokens: MAX_TOKENS,
-      entry: { id: card.id },
+      entry: { id: card.id, requestSha256 },
     });
     if (!held) continue;
     const call: ProviderCall = {
@@ -579,6 +610,7 @@ export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
       batch: card.batch,
       status: reply.error ?? (answer === null ? "INVALID_CONTENT" : "OK"),
       answer,
+      requestSha256,
       ms,
       httpStatus: reply.status,
       stopReason: reply.stopReason,
@@ -605,7 +637,8 @@ export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
   return results;
 }
 
-/// results.json 的內容：檢查設定的雜湊、commit 與每張卡的結果。
+/// results.json 的內容：檢查設定的雜湊、commit、跑的時候三份資料檔的雜湊、接著誰跑、這次重送了哪些只有送出紀錄的卡，與每張卡
+/// 的結果。答案以流水（requests.jsonl、responses.jsonl）為準，這份是方便看的整理。
 export interface ResultsFile {
   readonly tool: "v3-card-check-eval";
   readonly model: string;
@@ -614,34 +647,323 @@ export interface ResultsFile {
   readonly tag: string;
   readonly resumeFrom: readonly string[];
   readonly startedAt: string;
+  readonly dataSha256: DataVersions;
+  /// 之前送出過、卻沒留下結果（可能已經付費）的卡，這次又送了一次。
+  readonly resent: readonly string[];
   readonly cards: readonly CheckResult[];
+}
+
+/// 三份資料檔的 sha256。
+export interface DataVersions {
+  readonly cards: string;
+  readonly labels: string;
+  readonly analysts: string;
 }
 
 function isResultsFile(v: unknown): v is ResultsFile {
   return isRecord(v) && v.tool === "v3-card-check-eval" &&
     typeof v.model === "string" && typeof v.version === "string" &&
+    typeof v.tag === "string" && Array.isArray(v.resumeFrom) &&
+    v.resumeFrom.every((t) => typeof t === "string") &&
+    isRecord(v.dataSha256) && Array.isArray(v.resent) &&
     Array.isArray(v.cards);
 }
 
-/// 幾個 tag 的結果合成一份：同一張卡以第一個有答案的為準。檢查設定不一樣（模型、提示詞、格式改過）就丟錯，不混在一起算。
-export function mergeResults(
-  files: readonly ResultsFile[],
-  version: string,
-): Map<string, CheckResult> {
-  const merged = new Map<string, CheckResult>();
-  for (const file of files) {
-    if (file.version !== version || file.model !== MODEL) {
-      throw new Error(
-        `out/${file.tag} 用的檢查設定跟現在不一樣（模型或提示詞改過），不能混在一起算`,
-      );
-    }
-    for (const result of file.cards) {
-      if (result.status === "OK" && result.answer && !merged.has(result.id)) {
-        merged.set(result.id, result);
-      }
+export interface RecorderIo {
+  readonly writeTextFile: (
+    url: URL,
+    text: string,
+    options?: { append?: boolean },
+  ) => Promise<void>;
+  readonly rename: (from: URL, to: URL) => Promise<void>;
+}
+
+/// 這次的紀錄檔：兩份流水與 results.json。寫進檔案之前一律遮掉這次的金鑰（回覆原文、錯誤、結果都一樣）。
+export function createRunRecorder(args: {
+  readonly outDir: URL;
+  readonly apiKey: string;
+  readonly onJournalError: () => void;
+  readonly io?: RecorderIo;
+}) {
+  const io = args.io ?? Deno;
+  const redact = redactor(args.apiKey);
+  const journal = (name: string) =>
+    createJournal(new URL(name, args.outDir), args.onJournalError, io, redact);
+  return {
+    requests: journal("requests.jsonl"),
+    responses: journal("responses.jsonl"),
+    save: (file: ResultsFile) =>
+      writeAtomic(
+        new URL("results.json", args.outDir),
+        redact(JSON.stringify(file, null, 1)),
+        io,
+      ),
+  };
+}
+
+// ── 讀回之前跑過的（接著跑、報表）─────────────────────────────────────────────
+
+/// 一次呼叫的結果（從流水讀回來）：UNKNOWN＝有送出紀錄、沒有回覆也沒有失敗紀錄（中途停掉；可能已經付費）。
+export type CallOutcome =
+  | "OK"
+  | "INVALID_CONTENT"
+  | "HTTP_ERROR"
+  | "INVALID_REPLY"
+  | "CONNECTION_FAILED"
+  | "UNKNOWN";
+
+export interface CallRecord {
+  readonly tag: string;
+  readonly seq: number;
+  readonly id: string;
+  readonly requestSha256: string | null;
+  readonly reservationUsd: number | null;
+  readonly outcome: CallOutcome;
+  readonly answer: Answer | null;
+  readonly ms: number | null;
+  readonly usage: Record<string, number> | null;
+  /// 有可信的用量才有；沒有就是預留額還留著（未結算）。
+  readonly actualUsd: number | null;
+}
+
+/// 一行一筆的流水；寫到一半就停掉的那一行（不是完整的 JSON 物件）跳過、記數。
+export function parseJournal(
+  text: string,
+): { readonly entries: Record<string, unknown>[]; readonly broken: number } {
+  const entries: Record<string, unknown>[] = [];
+  let broken = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    try {
+      const value = JSON.parse(line);
+      if (isRecord(value)) entries.push(value);
+      else broken++;
+    } catch {
+      broken++;
     }
   }
-  return merged;
+  return { entries, broken };
+}
+
+function usageOf(raw: unknown): Record<string, number> | null {
+  if (!isRecord(raw)) return null;
+  const keys = [
+    "inputTokens",
+    "outputTokens",
+    "cacheReadInputTokens",
+    "cacheCreationInputTokens",
+  ];
+  return keys.every((k) =>
+      typeof raw[k] === "number" && Number.isFinite(raw[k] as number) &&
+      (raw[k] as number) >= 0
+    )
+    ? Object.fromEntries(keys.map((k) => [k, raw[k] as number]))
+    : null;
+}
+
+export function costOf(usage: Record<string, number>): number {
+  const input = usage.inputTokens + usage.cacheReadInputTokens +
+    usage.cacheCreationInputTokens;
+  return estimateCostUsd({
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cacheReadInputTokens: usage.cacheReadInputTokens,
+    cacheCreationInputTokens: usage.cacheCreationInputTokens,
+  }, pricingFor(input));
+}
+
+/// 把一個 tag 的兩份流水對成一筆一筆的呼叫（照 seq）。答案以 responses.jsonl 為準：回覆寫進去之後、results.json 來不及更新就停掉
+/// 的那一張，這裡照樣找得回來（Codex 主審第 1 輪 P2-2）。
+export function callsFromJournals(
+  tag: string,
+  requestsText: string,
+  responsesText: string,
+): { readonly calls: CallRecord[]; readonly broken: number } {
+  const requests = parseJournal(requestsText);
+  const responses = parseJournal(responsesText);
+  const bySeq = new Map<number, {
+    send?: Record<string, unknown>;
+    failed?: Record<string, unknown>;
+    response?: Record<string, unknown>;
+  }>();
+  const slot = (seq: number) => {
+    if (!bySeq.has(seq)) bySeq.set(seq, {});
+    return bySeq.get(seq)!;
+  };
+  for (const entry of requests.entries) {
+    if (typeof entry.seq !== "number") continue;
+    if (entry.phase === "send") slot(entry.seq).send = entry;
+    else if (entry.phase === "failed") slot(entry.seq).failed = entry;
+  }
+  for (const entry of responses.entries) {
+    if (typeof entry.seq === "number") slot(entry.seq).response = entry;
+  }
+  const calls: CallRecord[] = [];
+  for (
+    const [seq, { send, failed, response }] of [...bySeq].sort((a, b) =>
+      a[0] - b[0]
+    )
+  ) {
+    const id = send?.id ?? response?.id;
+    if (typeof id !== "string") continue;
+    const text = typeof response?.text === "string" ? response.text : null;
+    const answer = text === null ? null : parseCheck(text);
+    const usage = usageOf(response?.usage);
+    const failedCode = typeof failed?.error === "string" ? failed.error : null;
+    let outcome: CallOutcome;
+    if (response) {
+      if (response.status === 200 && answer) outcome = "OK";
+      else if (response.status === 200 && text !== null) {
+        outcome = "INVALID_CONTENT";
+      } else if (
+        failedCode === "HTTP_ERROR" || failedCode === "INVALID_REPLY"
+      ) {
+        outcome = failedCode;
+      } else outcome = response.status === 200 ? "INVALID_REPLY" : "HTTP_ERROR";
+    } else outcome = failed ? "CONNECTION_FAILED" : "UNKNOWN";
+    calls.push({
+      tag,
+      seq,
+      id,
+      requestSha256: typeof send?.requestSha256 === "string"
+        ? send.requestSha256
+        : null,
+      reservationUsd: typeof send?.reservation === "number"
+        ? send.reservation
+        : null,
+      outcome,
+      answer: outcome === "OK" ? answer : null,
+      ms: typeof response?.ms === "number" ? response.ms : null,
+      usage,
+      actualUsd: usage ? costOf(usage) : null,
+    });
+  }
+  return { calls, broken: requests.broken + responses.broken };
+}
+
+export interface LoadedRun {
+  readonly tag: string;
+  readonly file: ResultsFile;
+  readonly calls: readonly CallRecord[];
+  /// 流水裡寫到一半的行數。
+  readonly broken: number;
+}
+
+export interface ReaderIo {
+  readonly readTextFile: (url: URL) => Promise<string>;
+}
+
+async function readOr(io: ReaderIo, url: URL, fallback: string) {
+  try {
+    return await io.readTextFile(url);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return fallback;
+    throw error;
+  }
+}
+
+/// 讀一個 tag：results.json 一定要在（不然不知道是哪一版的檢查），兩份流水沒有就當空的（那次還沒送出任何一筆）。
+export async function loadRun(
+  tag: string,
+  io: ReaderIo = Deno,
+): Promise<LoadedRun> {
+  const dir = tagDir(tag);
+  let file: unknown;
+  try {
+    file = JSON.parse(await io.readTextFile(new URL("results.json", dir)));
+  } catch {
+    throw new Error(
+      `讀不到 out/${tag}/results.json（tag 打錯，或那次還沒開始跑）`,
+    );
+  }
+  if (!isResultsFile(file) || file.tag !== tag) {
+    throw new Error(`out/${tag}/results.json 不是這支工具這個 tag 的結果`);
+  }
+  file.resumeFrom.forEach(tagDir);
+  const { calls, broken } = callsFromJournals(
+    tag,
+    await readOr(io, new URL("requests.jsonl", dir), ""),
+    await readOr(io, new URL("responses.jsonl", dir), ""),
+  );
+  return { tag, file, calls, broken };
+}
+
+/// 從給的 tag 往回追它接著誰跑（results.json 的 resumeFrom），一路追到最早那次：去重、繞成一圈就丟錯。回傳的順序是先跑的在前
+///（Codex 主審第 1 輪 P2-1：A、B、C 連續接著跑時，C 只給 B 也找得到 A 的答案）。
+export async function resolveRuns(
+  tags: readonly string[],
+  load: (tag: string) => Promise<LoadedRun>,
+): Promise<LoadedRun[]> {
+  const loaded = new Map<string, LoadedRun>();
+  const order: LoadedRun[] = [];
+  const visit = async (tag: string, path: readonly string[]) => {
+    if (path.includes(tag)) {
+      throw new Error(
+        `接著跑的來源繞成一圈：${[...path, tag].join(" → ")}`,
+      );
+    }
+    if (loaded.has(tag)) return;
+    const run = await load(tag);
+    for (const parent of run.file.resumeFrom) {
+      await visit(parent, [...path, tag]);
+    }
+    loaded.set(tag, run);
+    order.push(run);
+  };
+  for (const tag of tags) await visit(tag, []);
+  return order;
+}
+
+export interface Collected {
+  /// 每張卡第一個有效答案（先跑的在前、同一次照 seq），請求的雜湊要跟現在的資料一樣。
+  readonly answers: ReadonlyMap<string, CallRecord>;
+  /// 這次選的卡的每一次呼叫（含失敗、重送、沒留下結果的）。
+  readonly calls: readonly CallRecord[];
+  /// 只有送出紀錄、沒有結果，也沒有別的有效答案的卡：接著跑會再送一次（照實標出來）。
+  readonly unknown: readonly string[];
+  /// 只有舊答案、但卡片或對話改過（請求的雜湊不同）的卡：不沿用。
+  readonly stale: readonly string[];
+  readonly broken: number;
+}
+
+/// 幾次的結果合在一起：檢查設定（模型、提示詞、格式）不一樣就丟錯；每張卡以第一個有效、而且請求跟現在的資料一樣的答案為準。
+export function collectRuns(
+  runs: readonly LoadedRun[],
+  cards: readonly CheckCard[],
+  hashes: ReadonlyMap<string, string>,
+  version: string,
+): Collected {
+  const ids = new Set(cards.map((c) => c.id));
+  for (const run of runs) {
+    if (run.file.version !== version || run.file.model !== MODEL) {
+      throw new Error(
+        `out/${run.tag} 用的檢查設定跟現在不一樣（模型或提示詞改過），不能混在一起算`,
+      );
+    }
+  }
+  const answers = new Map<string, CallRecord>();
+  const calls: CallRecord[] = [];
+  const stale = new Set<string>();
+  const unknown = new Set<string>();
+  for (const run of runs) {
+    for (const call of run.calls) {
+      if (!ids.has(call.id)) continue;
+      calls.push(call);
+      if (call.outcome === "OK") {
+        if (call.requestSha256 !== hashes.get(call.id)) stale.add(call.id);
+        else if (!answers.has(call.id)) answers.set(call.id, call);
+      } else if (call.outcome === "UNKNOWN") unknown.add(call.id);
+    }
+  }
+  const open = (set: Set<string>) =>
+    cards.map((c) => c.id).filter((id) => set.has(id) && !answers.has(id));
+  return {
+    answers,
+    calls,
+    unknown: open(unknown),
+    stale: open(stale),
+    broken: runs.reduce((sum, run) => sum + run.broken, 0),
+  };
 }
 
 // ── 報表 ──────────────────────────────────────────────────────────────────────
@@ -661,6 +983,17 @@ export function cohenKappa(
   return chance === 1 ? null : (agree - chance) / (1 - chance);
 }
 
+/// 中位數：張數是偶數時取中間兩個的平均（Codex 主審第 1 輪 P3）。
+export function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((x, y) => x - y);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/// 第 p 百分位（最近名次法：排序後第 ⌈p×n⌉ 個）。
 export function percentile(
   values: readonly number[],
   p: number,
@@ -711,6 +1044,14 @@ function kappaText(k: number | null): string {
   return k === null ? "—" : k.toFixed(2);
 }
 
+function seconds(ms: number | null): string {
+  return ms === null ? "—" : `${(ms / 1000).toFixed(2)} 秒`;
+}
+
+function dollars(usd: number, digits = 4): string {
+  return `$${usd.toFixed(digits)}`;
+}
+
 function statsRow(name: string, s: HitStats, agreement: string): string {
   return `| ${name} | ${s.hits}（${pct(s.hits, s.cards)}） | ${
     pct(s.hitAwkward, s.hits)
@@ -719,29 +1060,83 @@ function statsRow(name: string, s: HitStats, agreement: string): string {
   }） | ${agreement} |`;
 }
 
-/// 報表：每一批的命中、命中的卡裡尷尬與打勾的比例、打勾的卡被拿掉的比例、跟研究分析員的一致度，以及耗時與花費。全部的卡都有答案
-/// 才判門檻；有沒答到的卡時照樣列數字，但不下結論。
-export function renderReport(input: {
+const OUTCOME_NAME: Readonly<Record<CallOutcome, string>> = {
+  OK: "有效答案",
+  INVALID_CONTENT: "回覆不合格",
+  HTTP_ERROR: "不是 2xx",
+  INVALID_REPLY: "沒有文字",
+  CONNECTION_FAILED: "連線失敗",
+  UNKNOWN: "只有送出紀錄、沒留下結果",
+};
+
+export interface ReportInput {
+  /// 照先後排的 tag（給最後一個就會往回追到最早那次）。
   readonly tags: readonly string[];
   readonly version: string;
   readonly cards: readonly CheckCard[];
-  readonly results: ReadonlyMap<string, CheckResult>;
+  readonly collected: Collected;
   readonly labels: ReadonlyMap<string, Label>;
   readonly analysts: ReadonlyMap<string, ReadonlyMap<string, Answer>>;
-}): string {
-  const { cards, results, labels, analysts } = input;
+  /// 現在這三份資料檔的雜湊，與每一次跑的時候記下來的（Codex 主審第 1 輪 P2-3：報表不悄悄換用另一份基準）。
+  readonly dataNow: DataVersions;
+  readonly dataAtRun: readonly {
+    readonly tag: string;
+    readonly data: DataVersions;
+  }[];
+}
+
+/// 報表：每一批的命中、命中的卡裡尷尬與打勾的比例、打勾的卡被拿掉的比例、跟研究分析員的一致度；耗時與花費分成「每張卡第一個
+/// 有效答案」與「所有呼叫」兩份（Codex 主審第 1 輪 P2-4）。一批還沒答完就只列數字、不判那一批（P2-5）；全部的卡都有答案才下結論。
+export function renderReport(input: ReportInput): string {
+  const { cards, collected, labels, analysts } = input;
+  const { answers } = collected;
   const lines: string[] = [];
-  const answered = cards.filter((c) => results.has(c.id));
+  const answered = cards.filter((c) => answers.has(c.id));
   const missing = cards.length - answered.length;
   lines.push(`# 回覆卡三項檢查：離線驗證報表`);
   lines.push("");
   lines.push(
     `- 結果：${
-      input.tags.map((t) => `out/${t}`).join("、")
-    }；模型 \`${MODEL}\`（思考量 ${EFFORT}），檢查設定 \`${
+      input.tags.map((t) => `out/${t}`).join(" → ")
+    }（照先後）；模型 \`${MODEL}\`（思考量 ${EFFORT}），檢查設定 \`${
       input.version.slice(0, 12)
     }\`。`,
   );
+  const short = (sha: string) => sha.slice(0, 12);
+  lines.push(
+    `- 資料：cards.json \`${short(input.dataNow.cards)}\`、labels.json \`${
+      short(input.dataNow.labels)
+    }\`、analysts.json \`${short(input.dataNow.analysts)}\`。`,
+  );
+  for (const { tag, data } of input.dataAtRun) {
+    const changed = (["cards", "labels", "analysts"] as const).filter((k) =>
+      data[k] !== input.dataNow[k]
+    );
+    if (changed.length > 0) {
+      lines.push(
+        `- **out/${tag} 跑的時候 ${
+          changed.map((k) => `${k}.json`).join("、")
+        } 跟現在不一樣**：標記與分析員用的是現在這份；卡片或對話改過的答案不沿用（見下一行）。`,
+      );
+    }
+  }
+  if (collected.stale.length > 0) {
+    lines.push(
+      `- 卡片或對話改過、舊答案不沿用的：${collected.stale.length} 張（${
+        collected.stale.join("、")
+      }），算成沒有答案。`,
+    );
+  }
+  if (collected.unknown.length > 0) {
+    lines.push(
+      `- 只有送出紀錄、沒留下結果的（中途停掉，可能已經付費）：${collected.unknown.length} 張（${
+        collected.unknown.join("、")
+      }），算成沒有答案；接著跑會再送一次。`,
+    );
+  }
+  if (collected.broken > 0) {
+    lines.push(`- 流水裡寫到一半的行：${collected.broken} 行（跳過）。`);
+  }
   lines.push(
     `- 有答案 ${answered.length}／${cards.length} 張${
       missing > 0 ? `；**還有 ${missing} 張沒有答案，門檻先不判**` : ""
@@ -756,10 +1151,11 @@ export function renderReport(input: {
   );
   const verdicts: boolean[] = [];
   for (const batch of BATCHES) {
-    const pool = answered.filter((c) => c.batch === batch);
-    if (pool.length === 0) continue;
-    const ids = pool.map((c) => c.id);
-    const answer = (id: string) => results.get(id)!.answer!;
+    const all = cards.filter((c) => c.batch === batch);
+    if (all.length === 0) continue;
+    const ids = all.filter((c) => answers.has(c.id)).map((c) => c.id);
+    const open = all.length - ids.length;
+    const answer = (id: string) => answers.get(id)!.answer!;
     const coders = ANALYSTS_OF[batch].filter((name) => analysts.has(name));
     const agreement = (pick: (a: Answer) => boolean) =>
       coders.map((name) => {
@@ -774,12 +1170,15 @@ export function renderReport(input: {
           )
         }`;
       }).join("、") || "—";
+    const allIds = all.map((c) => c.id);
     lines.push("");
     lines.push(
-      `## ${BATCH_NAME[batch]}（${pool.length} 張；尷尬 ${
-        pct(ids.filter((id) => labels.get(id) === "awk").length, ids.length)
+      `## ${
+        BATCH_NAME[batch]
+      }（共 ${all.length} 張、有答案 ${ids.length} 張；這一批尷尬 ${
+        pct(allIds.filter((id) => labels.get(id) === "awk").length, all.length)
       }、打勾 ${
-        pct(ids.filter((id) => labels.get(id) === "ok").length, ids.length)
+        pct(allIds.filter((id) => labels.get(id) === "ok").length, all.length)
       }）`,
     );
     lines.push("");
@@ -809,40 +1208,65 @@ export function renderReport(input: {
         "—",
       ));
     }
+    lines.push("");
+    if (open > 0) {
+      lines.push(
+        `這一批：還沒答完（還有 ${open} 張沒有答案），上面只是目前的數字，不判。`,
+      );
+      continue;
+    }
     const ok = passes(any);
     verdicts.push(ok);
-    lines.push("");
     lines.push(
       `這一批：${ok ? "過" : "沒過"}（命中的卡裡尷尬 ${
         pct(any.hitAwkward, any.hits)
       }，打勾的卡被拿掉 ${pct(any.okHit, any.okCards)}）。`,
     );
   }
-  const answeredResults = answered.map((c) => results.get(c.id)!);
-  const ms = answeredResults.flatMap((r) => r.ms === null ? [] : [r.ms]);
-  const usd = answeredResults.flatMap((r) =>
+  const chosen = answered.map((c) => answers.get(c.id)!);
+  const chosenMs = chosen.flatMap((r) => r.ms === null ? [] : [r.ms]);
+  const chosenUsd = chosen.flatMap((r) =>
     r.actualUsd === null ? [] : [r.actualUsd]
   );
-  const p50 = percentile(ms, 0.5);
-  const p90 = percentile(ms, 0.9);
+  const sum = (xs: readonly number[]) => xs.reduce((x, y) => x + y, 0);
   lines.push("");
-  lines.push("## 耗時與花費（給線上版估等待時間與錢）");
+  lines.push("## 耗時與花費");
   lines.push("");
   lines.push(
-    `- 每張卡從送出到拿到整個回覆：中位數 ${
-      p50 === null ? "—" : `${(p50 / 1000).toFixed(2)} 秒`
-    }、第 90 百分位 ${
-      p90 === null ? "—" : `${(p90 / 1000).toFixed(2)} 秒`
-    }（線上版建議的逾時是 ${
+    `線上版建議的逾時是 ${
       ONLINE_TIMEOUT_MS / 1000
-    } 秒；這裡是一張接一張送，沒有平行）。`,
+    } 秒；這裡是一張接一張送，沒有平行。耗時是從送出到拿到整個回覆。`,
   );
+  lines.push("");
   lines.push(
-    `- 花費：平均每張 $${
-      usd.length === 0
+    `- **每張卡第一個有效答案**（${chosen.length} 張，估線上每張卡的等待與花費）：耗時中位數 ${
+      seconds(median(chosenMs))
+    }、第 90 百分位 ${seconds(percentile(chosenMs, 0.9))}；平均每張 ${
+      chosenUsd.length === 0
         ? "—"
-        : (usd.reduce((x, y) => x + y, 0) / usd.length).toFixed(6)
-    }，${usd.length} 張合計 $${usd.reduce((x, y) => x + y, 0).toFixed(4)}。`,
+        : dollars(sum(chosenUsd) / chosenUsd.length, 6)
+    }。`,
+  );
+  const calls = collected.calls;
+  const callMs = calls.flatMap((c) => c.ms === null ? [] : [c.ms]);
+  const known = calls.flatMap((c) => c.actualUsd === null ? [] : [c.actualUsd]);
+  const held = calls.flatMap((c) =>
+    c.actualUsd === null && c.reservationUsd !== null ? [c.reservationUsd] : []
+  );
+  const counts = (Object.keys(OUTCOME_NAME) as CallOutcome[])
+    .map((o) => [o, calls.filter((c) => c.outcome === o).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([o, n]) => `${OUTCOME_NAME[o]} ${n}`);
+  lines.push(
+    `- **所有呼叫**（${calls.length} 次，包含不合格、失敗、重送與沒留下結果的）：${
+      counts.join("、") || "—"
+    }；有可信用量的花費合計 ${
+      dollars(sum(known))
+    }，沒有可信用量、預留額還留著的 ${held.length} 次合計 ${
+      dollars(sum(held))
+    }；有耗時的 ${callMs.length} 次中位數 ${
+      seconds(median(callMs))
+    }、第 90 百分位 ${seconds(percentile(callMs, 0.9))}。`,
   );
   lines.push("");
   lines.push("## 結論");
@@ -978,25 +1402,6 @@ async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
-async function readJson(url: URL): Promise<unknown> {
-  return JSON.parse(await Deno.readTextFile(url));
-}
-
-async function readResults(tag: string): Promise<ResultsFile> {
-  let json: unknown;
-  try {
-    json = await readJson(new URL("results.json", tagDir(tag)));
-  } catch {
-    throw new Error(
-      `讀不到 out/${tag}/results.json（tag 打錯，或那次還沒開始跑）`,
-    );
-  }
-  if (!isResultsFile(json)) {
-    throw new Error(`out/${tag}/results.json 不是這支工具的結果`);
-  }
-  return json;
-}
-
 async function git(args: string[]): Promise<string> {
   const out = await new Deno.Command("git", { args, cwd: ROOT }).output();
   if (!out.success) throw new Error(`git ${args.join(" ")} 失敗`);
@@ -1007,47 +1412,162 @@ function money(usd: number): string {
   return `$${usd.toFixed(4)}`;
 }
 
+export interface ResumePlan {
+  readonly runs: readonly LoadedRun[];
+  readonly collected: Collected;
+  /// 已經有有效答案的卡：這次不送。
+  readonly done: ReadonlySet<string>;
+  readonly todo: readonly CheckCard[];
+}
+
+/// 接著跑：往回追來源的 tag（resolveRuns），找出已經有有效答案的卡（這次不送）與要送的卡；這次的 tag 不能出現在來源裡。
+export async function planResume(args: {
+  readonly tag: string;
+  readonly resumeFrom: readonly string[];
+  readonly cards: readonly CheckCard[];
+  readonly hashes: ReadonlyMap<string, string>;
+  readonly version: string;
+  readonly load: (tag: string) => Promise<LoadedRun>;
+}): Promise<ResumePlan> {
+  const runs = args.resumeFrom.length > 0
+    ? await resolveRuns(args.resumeFrom, args.load)
+    : [];
+  if (runs.some((run) => run.tag === args.tag)) {
+    throw new Error(
+      `這次的 tag ${args.tag} 已經在接著跑的來源裡：換一個新的 tag`,
+    );
+  }
+  const collected = collectRuns(runs, args.cards, args.hashes, args.version);
+  const done = new Set(collected.answers.keys());
+  return {
+    runs,
+    collected,
+    done,
+    todo: args.cards.filter((card) => !done.has(card.id)),
+  };
+}
+
+/// 真跑的本體（main 與測試走同一條）：先存一份還沒送的 results.json（中途停掉也找得到這次跑了什麼），再一張接一張送，最後再存一次、
+/// 等流水寫完。之前只有送出紀錄、沒留下結果的卡這次會再送，記在 resent。
+export async function executeRun(args: {
+  readonly tag: string;
+  readonly resumeFrom: readonly string[];
+  readonly plan: ResumePlan;
+  readonly cards: readonly CheckCard[];
+  readonly version: string;
+  readonly head: string;
+  readonly dataNow: DataVersions;
+  readonly startedAt: string;
+  readonly gate: CheckGate;
+  readonly recorder: ReturnType<typeof createRunRecorder>;
+  readonly send: (body: Record<string, unknown>) => Promise<JudgeReply>;
+  readonly now: () => number;
+}): Promise<CheckResult[]> {
+  const save = (cards: readonly CheckResult[]) =>
+    args.recorder.save({
+      tool: "v3-card-check-eval",
+      model: MODEL,
+      version: args.version,
+      head: args.head,
+      tag: args.tag,
+      resumeFrom: args.resumeFrom,
+      startedAt: args.startedAt,
+      dataSha256: args.dataNow,
+      resent: args.plan.collected.unknown,
+      cards,
+    });
+  await save(initialResults(args.cards, args.plan.done));
+  const results = await runChecks({
+    cards: args.cards,
+    done: args.plan.done,
+    gate: args.gate,
+    requests: args.recorder.requests,
+    responses: args.recorder.responses,
+    send: args.send,
+    save,
+    now: args.now,
+  });
+  await save(results);
+  await args.recorder.requests.flush();
+  await args.recorder.responses.flush();
+  return results;
+}
+
 async function main(args: readonly string[]): Promise<void> {
   const options = parseOptions(args);
-  const all = loadCards(await readJson(new URL("cards.json", DATA)));
+  const read = (name: string) => Deno.readTextFile(new URL(name, DATA));
+  const texts = {
+    cards: await read("cards.json"),
+    labels: await read("labels.json"),
+    analysts: await read("analysts.json"),
+  };
+  const dataNow: DataVersions = {
+    cards: await sha256Hex(texts.cards),
+    labels: await sha256Hex(texts.labels),
+    analysts: await sha256Hex(texts.analysts),
+  };
+  const all = loadCards(JSON.parse(texts.cards));
   const cards = options.only
     ? all.filter((c) => c.batch === options.only)
     : all;
+  const hashes = await requestHashes(cards);
   const version = await checkVersion();
   const print = console.log.bind(console);
+  const load = (tag: string) => loadRun(tag);
 
   if (options.report) {
-    const files = await Promise.all(options.report.map(readResults));
+    const runs = await resolveRuns(options.report, load);
     print(renderReport({
-      tags: options.report,
+      tags: runs.map((run) => run.tag),
       version,
       cards,
-      results: mergeResults(files, version),
-      labels: loadLabels(await readJson(new URL("labels.json", DATA)), all),
-      analysts: loadAnalysts(
-        await readJson(new URL("analysts.json", DATA)),
-        all,
-      ),
+      collected: collectRuns(runs, cards, hashes, version),
+      labels: loadLabels(JSON.parse(texts.labels), all),
+      analysts: loadAnalysts(JSON.parse(texts.analysts), all),
+      dataNow,
+      dataAtRun: runs.map((run) => ({
+        tag: run.tag,
+        data: run.file.dataSha256,
+      })),
     }));
     return;
   }
 
-  const earlier = await Promise.all(options.resumeFrom.map(readResults));
-  const done = new Set(mergeResults(earlier, version).keys());
-  const todo = cards.filter((c) => !done.has(c.id));
-  const estimate = estimateRun(todo);
   const tag = options.tag!;
+  const plan = await planResume({
+    tag,
+    resumeFrom: options.resumeFrom,
+    cards,
+    hashes,
+    version,
+    load,
+  });
+  const estimate = estimateRun(plan.todo);
 
   if (!options.run) {
     const count = (batch: Batch) =>
-      todo.filter((c) => c.batch === batch).length;
+      plan.todo.filter((c) => c.batch === batch).length;
     print(
-      `乾跑：要送 ${todo.length} 張卡（現在這一版 ${count("current")}、舊版 ${
-        count("old")
-      }${
-        done.size > 0 ? `；之前已經有答案的 ${done.size} 張不送` : ""
+      `乾跑：要送 ${plan.todo.length} 張卡（現在這一版 ${
+        count("current")
+      }、舊版 ${count("old")}${
+        plan.done.size > 0 ? `；之前已經有答案的 ${plan.done.size} 張不送` : ""
       }），每張一次 ${MODEL}（思考量 ${EFFORT}）。沒有花錢、沒有連網。`,
     );
+    if (plan.collected.unknown.length > 0) {
+      print(
+        `其中 ${plan.collected.unknown.length} 張之前送出過、卻沒留下結果（中途停掉，可能已經付費），這次會再送一次：${
+          plan.collected.unknown.join("、")
+        }`,
+      );
+    }
+    if (plan.collected.stale.length > 0) {
+      print(
+        `其中 ${plan.collected.stale.length} 張的卡片或對話改過，舊答案不沿用，這次會再送：${
+          plan.collected.stale.join("、")
+        }`,
+      );
+    }
     print(`檢查設定 ${version.slice(0, 12)}`);
     print(
       `估計：一般 ${money(estimate.typicalUsd)}，上限 ${
@@ -1087,46 +1607,29 @@ async function main(args: readonly string[]): Promise<void> {
     maxCalls: options.maxCalls!,
     budgetUsd: options.budgetUsd!,
   });
-  const redact = redactor(apiKey);
-  const journalFailed = () => {
-    gate.stop();
-    print("紀錄檔寫不進去，整批停下來。");
-  };
-  const journal = (name: string) =>
-    createJournal(new URL(name, outDir), journalFailed, Deno, redact);
-  const requests = journal("requests.jsonl");
-  const responses = journal("responses.jsonl");
-  const startedAt = new Date().toISOString();
-  const save = (results: readonly CheckResult[]) => {
-    const file: ResultsFile = {
-      tool: "v3-card-check-eval",
-      model: MODEL,
-      version,
-      head,
-      tag,
-      resumeFrom: options.resumeFrom,
-      startedAt,
-      cards: results,
-    };
-    return writeAtomic(
-      new URL("results.json", outDir),
-      redact(JSON.stringify(file, null, 1)),
-    );
-  };
+  const recorder = createRunRecorder({
+    outDir,
+    apiKey,
+    onJournalError: () => {
+      gate.stop();
+      print("紀錄檔寫不進去，整批停下來。");
+    },
+  });
   const nativeFetch = globalThis.fetch;
-  const results = await runChecks({
+  const results = await executeRun({
+    tag,
+    resumeFrom: options.resumeFrom,
+    plan,
     cards,
-    done,
+    version,
+    head,
+    dataNow,
+    startedAt: new Date().toISOString(),
     gate,
-    requests,
-    responses,
+    recorder,
     send: (body) => fetchJudge(nativeFetch, apiKey, body),
-    save,
     now: () => performance.now(),
   });
-  await save(results);
-  await requests.flush();
-  await responses.flush();
   const totals = gate.totals();
   const counts = new Map<CheckStatus, number>();
   for (const r of results) {
@@ -1138,9 +1641,7 @@ async function main(args: readonly string[]): Promise<void> {
     }。`,
   );
   print(
-    `結果在 out/${tag}/results.json；報表：--report=${
-      [...options.resumeFrom, tag].join(",")
-    }`,
+    `結果在 out/${tag}/；報表：--report=${tag}（會往回追接著跑的來源）`,
   );
 }
 
