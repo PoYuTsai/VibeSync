@@ -3,8 +3,10 @@
 // - 頭像：路人讀打包的圖，讀不到退回字加漸層；她有細環；城市帳號是字加漸層。
 // - 分頁、話題篩選、載入更多與到底提示、三種狀態與 AI 揭露。
 // - 舊 server（新 mode 回 400 invalid_mode）或 features.circle 關：退回舊的動態畫面。
-// - 第一次進來跳說明卡，看過的版本記下來。
+// - 第一次進來跳說明卡，看過的版本記下來；讀寫記錄失敗不擋 feed。
 // - 這一版貼文不能點。
+// - 換帳號的第一個 frame 就不顯示前一個帳號的內容；同一個帳號下拉重整時內容留著；
+//   空白的帳號 id 不會卡在載入中。
 //
 // 只換掉最外層的網路呼叫與登入身分，中間的 provider、notifier、API 對應都是產品程式碼。
 import 'dart:async';
@@ -18,6 +20,7 @@ import 'package:go_router/go_router.dart';
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -153,6 +156,27 @@ class _FakeServer {
 
   int get momentsCalls =>
       calls.where((c) => c['mode'] == 'practice_moments').length;
+}
+
+/// 讀或寫說明卡記錄會失敗的 store（#138 主審留下的殘餘測試）。
+class _FailingIntroStore implements PracticeCircleIntroStore {
+  _FailingIntroStore({this.readFails = false, this.writeFails = false});
+
+  final bool readFails;
+  final bool writeFails;
+  int writes = 0;
+
+  @override
+  Future<int> seenVersion() async {
+    if (readFails) throw StateError('read failed');
+    return 0;
+  }
+
+  @override
+  Future<void> markSeen(int version) async {
+    writes++;
+    if (writeFails) throw StateError('write failed');
+  }
 }
 
 /// 可以離開再進來的殼（同一個 ProviderScope），驗「生活圈開關的短期記憶」。
@@ -618,7 +642,10 @@ void main() {
           findsOneWidget);
 
       owner.add('user-b');
-      await _settle(tester);
+      // 第一個 pump 把換帳號的事件送進去（排下一個 frame），第二個畫出換帳號後的第一個
+      // frame：那一個 frame 就不能有 A 的貼文（#138 主審留下的殘餘測試）。
+      await tester.pump();
+      await tester.pump();
       expect(find.text('A 看到的她的貼文'), findsNothing,
           reason: 'B 的請求還沒回來，A 的貼文不能留在畫面上');
       expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')),
@@ -642,6 +669,49 @@ void main() {
       await _settle(tester);
       expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-28:0')),
           findsOneWidget);
+    });
+
+    testWidgets('同一個帳號下拉重整：重抓的那段時間內容留著，不閃成載入中', (tester) async {
+      final second = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer((_) {
+        calls++;
+        return calls == 1
+            ? _ok(_page([_post(body: '重整前的貼文')]))
+            : second.future;
+      });
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.text('重整前的貼文'), findsOneWidget);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCircleFeedScreen)),
+      );
+      final refreshing = container
+          .read(practiceCircleFeedProvider(
+            (tab: CircleFeedTab.forYou, topic: null),
+          ).notifier)
+          .refresh();
+      await _settle(tester);
+      expect(server.circleCalls, hasLength(2));
+      expect(find.text('重整前的貼文'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing);
+
+      second.complete(_ok(_page([_post(body: '重整後的貼文')])));
+      await refreshing;
+      await _settle(tester);
+      expect(find.text('重整後的貼文'), findsOneWidget);
+      expect(find.text('重整前的貼文'), findsNothing);
+    });
+
+    testWidgets('空白的帳號 id：當成沒登入，顯示空的，不卡在載入中（#138 主審第 2 輪 P3）',
+        (tester) async {
+      final server = _FakeServer((_) => _ok(_page([_post()])));
+      await tester.pumpWidget(_app(server, owner: Stream<String?>.value(' ')));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsOneWidget);
+      expect(server.circleCalls, isEmpty);
     });
   });
 
@@ -818,6 +888,34 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
       expect(await intro.seenVersion(), 0);
+    });
+
+    testWidgets('讀不到說明卡的記錄：這次先不跳，feed 照常', (tester) async {
+      final intro = _FailingIntroStore(readFails: true);
+      final server = _FakeServer((_) => _ok(_page([_post(body: '照常顯示')])));
+      await tester.pumpWidget(_app(server, intro: intro));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+      expect(find.text('照常顯示'), findsOneWidget);
+      expect(intro.writes, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('寫不進說明卡的記錄：卡片照樣關得掉，feed 照常（頂多下次再跳）', (tester) async {
+      final intro = _FailingIntroStore(writeFails: true);
+      final server = _FakeServer((_) => _ok(_page([_post(body: '照常顯示')])));
+      await tester.pumpWidget(_app(server, intro: intro));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('circle-intro-ok')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+      expect(intro.writes, 1);
+      expect(find.text('照常顯示'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 

@@ -216,8 +216,8 @@ class PracticeCircleFeedNotifier
         : await ref.watch(
             practiceCollectionOwnerProvider.selectAsync((id) => id),
           );
-    // 未登入不抓、也不沿用上一個帳號的 feed。
-    if (owner == null || owner.trim().isEmpty) return const CircleFeedState();
+    // 未登入不抓、也不沿用上一個帳號的 feed。空白的 id 也當成未登入，畫面才對得上。
+    if (practiceOwnerId(owner) == null) return const CircleFeedState();
     // ref 一律在等網路之前讀（同 loadMore）。
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);

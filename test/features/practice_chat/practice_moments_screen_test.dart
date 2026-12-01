@@ -540,6 +540,54 @@ void main() {
       expect(find.byKey(_emptyKey), findsOneWidget);
     });
 
+    testWidgets('同一個帳號的 token 更新（再送一次同一個 id）：不重抓，貼文留著', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      var calls = 0;
+      Future<PracticeInvokeResponse> invoker(
+        String fn, {
+        required Map<String, dynamic> body,
+      }) async {
+        calls++;
+        return PracticeInvokeResponse(status: 200, data: {
+          'posts': [
+            {
+              'profileId': 'practice_girl_001',
+              'postDate': '2026-11-27',
+              'slot': 0,
+              'dayPart': 'evening',
+              'postedAt': DateTime.now().toUtc().toIso8601String(),
+              'body': 'A 看到的動態',
+            },
+          ],
+        });
+      }
+
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider.overrideWith((ref) => owner.stream),
+          practiceChatApiServiceProvider.overrideWithValue(
+            PracticeChatApiService(invoker: invoker),
+          ),
+        ],
+        child: const MaterialApp(home: PracticeMomentsScreen()),
+      ));
+      owner.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('A 看到的動態'), findsOneWidget);
+      expect(calls, 1);
+
+      owner.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(calls, 1, reason: '同一個人：不打回第一頁');
+      expect(find.textContaining('A 看到的動態'), findsOneWidget);
+      expect(find.byKey(_loadingKey), findsNothing);
+    });
+
     testWidgets('換成 B 之後 B 載入失敗，按重試的那段時間也不會冒出 A 的貼文', (tester) async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);

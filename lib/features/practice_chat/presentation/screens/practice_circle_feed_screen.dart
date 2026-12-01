@@ -131,9 +131,9 @@ class _PracticeCircleFeedScreenState
     final query = _query;
     _visited.add(query);
     // 只在登入者換人時變（token 更新會再送同一個 id）。
-    final owner = ref.watch(
+    final owner = practiceOwnerId(ref.watch(
       practiceCollectionOwnerProvider.select((value) => value.valueOrNull),
-    );
+    ));
     late AsyncValue<CircleFeedState> feed;
     var unavailable = false;
     for (final visited in _visited) {
