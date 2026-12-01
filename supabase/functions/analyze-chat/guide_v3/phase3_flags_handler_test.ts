@@ -195,8 +195,13 @@ const specLines = (out: V3HarnessOutcome) =>
     /^\d\. 任務：/.test(l)
   );
 const taskOf = (line: string) => line.match(/^\d\. 任務：([^｜]+)/)?.[1];
-const sameBody = (a: V3HarnessOutcome, b: V3HarnessOutcome, stage: string) =>
-  JSON.stringify(bodyOf(a, stage)) === JSON.stringify(bodyOf(b, stage));
+/// 兩邊那一步的請求一字不差。有一邊根本沒送那一步（例如讀局面解析失敗、流程在排卡之前就結束）時不算一樣，免得兩個
+/// undefined 比成功（Codex 主審第 1 輪 P3）。
+const sameBody = (a: V3HarnessOutcome, b: V3HarnessOutcome, stage: string) => {
+  const [left, right] = [bodyOf(a, stage), bodyOf(b, stage)];
+  return left !== undefined && right !== undefined &&
+    JSON.stringify(left) === JSON.stringify(right);
+};
 const STAGES = ["read", "write", "explain"] as const;
 const cardEvents = (out: V3HarnessOutcome) =>
   out.events.filter((e) => e.type === "analysis.card");
@@ -471,12 +476,40 @@ Deno.test("從正式入口：撒嬌只出兩張沒設、off、test 但不是測�
     ...sweetArgs,
   });
   assertEquals(cardCountOf(testAccount), 2);
-  // 甜話短回沒開：撒嬌只出兩張設成 on 也跟都沒設一字不差（讀局面的 schema 沒有撒嬌，假讀局面照樣回，排卡照舊）。
-  const sweetOff = await analyze({ env: {}, ...sweetArgs });
+  // 甜話短回沒開：撒嬌只出兩張設成 on 也跟都沒設一字不差。這時讀局面的 kind 沒有「撒嬌」，假讀局面要回那時合法的
+  //（想他那句標「情感」），不然解析失敗、流程在排卡之前就結束，比的是兩邊都沒有的請求（Codex 主審第 1 輪 P3）。
+  const plainRead = {
+    ...SWEET_READ,
+    worthyLines: [
+      { line: 1, label: "想他", kind: "情感" },
+      { line: 2, label: "加班", kind: "其他" },
+    ],
+  };
+  const sweetOff = await analyze({
+    env: {},
+    messages: SWEET_MESSAGES,
+    read: plainRead,
+  });
   const onlyTwo = await analyze({
     env: { ANALYZE_GUIDE_V3_SWEET_TWO: "on" },
-    ...sweetArgs,
+    messages: SWEET_MESSAGES,
+    read: plainRead,
   });
+  for (
+    const [label, out] of [["沒設", sweetOff], ["只開這個", onlyTwo]] as const
+  ) {
+    assertEquals(out.status, 200, label);
+    assertEquals(
+      out.events.some((e) => e.type === "analysis.error"),
+      false,
+      label,
+    );
+    assert(cardEvents(out).length > 0, `${label}：沒有出卡`);
+    for (const stage of STAGES) {
+      assert(bodyOf(out, stage) !== undefined, `${label}：沒有送 ${stage}`);
+    }
+  }
+  assertEquals(cardEvents(onlyTwo).length, cardEvents(sweetOff).length);
   for (const stage of STAGES) {
     assert(sameBody(onlyTwo, sweetOff, stage), `甜話短回沒開/${stage}`);
   }
