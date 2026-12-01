@@ -11,8 +11,8 @@
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import {
   CIRCLE_CONDITIONAL_RULES,
-  circleDomain,
   type CircleDomainCode,
+  circleDomainLabel,
   type CircleFormatCode,
   isCircleDomainCode,
 } from "./circle_content_types.ts";
@@ -420,7 +420,7 @@ function feedItem(
     imageUrl: post.imageUrl,
     imageId: post.imageId,
     topicCode: post.topicCode,
-    topicTag: post.topicCode ? circleDomain(post.topicCode).name : null,
+    topicTag: post.topicCode ? circleDomainLabel(post.topicCode) : null,
     eventId: post.eventId,
     counts: {
       likes: circlePostLikes({

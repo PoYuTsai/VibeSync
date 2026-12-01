@@ -12,6 +12,7 @@ import {
   CIRCLE_POST_TYPES,
   CIRCLE_TONE_NAMES,
   circleDomain,
+  circleDomainLabel,
   circlePostType,
   circlePostTypesIn,
   isCompatibleCombo,
@@ -138,5 +139,15 @@ Deno.test("每個領域都有不限作者的類型，或領域裡每位常發者
         `${author.id} cannot write anything in ${domain.code}`,
       );
     }
+  }
+});
+
+Deno.test("話題的顯示名：娛樂圈在 App 上只顯示「娛樂圈」，prompt 照舊用完整名稱（Bruce 選定，PR-5 預審 P3）", () => {
+  assertEquals(circleDomainLabel("D08"), "娛樂圈");
+  assertEquals(circleDomain("D08").name, "娛樂圈（虛構世界觀）");
+  for (const domain of CIRCLE_DOMAINS) {
+    const label = circleDomainLabel(domain.code);
+    assert(!/[（(]/.test(label), `${domain.code} 的顯示名不帶括號：${label}`);
+    if (domain.code !== "D08") assertEquals(label, domain.name, domain.code);
   }
 });

@@ -4,8 +4,8 @@
 // 個人化的部分（你按過的讚、你的分支、靜音、你近 14 天互動過的話題）要等 M2
 // （PR-6），這裡先不加權，回傳的 `likedByMe`、`myBranchCount` 一律是預設值。
 import {
-  circleDomain,
   type CircleDomainCode,
+  circleDomainLabel,
   isCircleDomainCode,
 } from "./circle_content_types.ts";
 import {
@@ -227,7 +227,7 @@ export function circleTrending(
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
     .slice(0, size)
-    .map(([topic]) => ({ topic, label: circleDomain(topic).name }));
+    .map(([topic]) => ({ topic, label: circleDomainLabel(topic) }));
 }
 
 /** 請求裡的話題篩選：只收認得的領域代碼。 */

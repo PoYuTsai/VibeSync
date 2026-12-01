@@ -329,6 +329,30 @@ Deno.test("為你推薦：她（只有抽到的）＋路人＋城市帳號；有
   assertEquals(json.serverNow, NOW.toISOString());
 });
 
+Deno.test("話題名：娛樂圈只顯示「娛樂圈」，括號裡的說明留給 prompt（Bruce 選定，PR-5 預審 P3）", async () => {
+  const res = await call(
+    "practice_circle_feed",
+    {},
+    {
+      ...BASIC,
+      circlePosts: [
+        circleRow({ author: "pb_006", hour: 9, topic: "D08" }),
+        ...(BASIC.circlePosts ?? []),
+      ],
+    },
+    { config: config({ enabledConditionalDomains: ["D08"] }) },
+  );
+  assertEquals(res.status, 200);
+  const item = res.json.items.find((i: { key: string }) =>
+    i.key === `c:pb_006:${TODAY}:0`
+  );
+  assertEquals([item.topicCode, item.topicTag], ["D08", "娛樂圈"]);
+  const trend = res.json.trending.find((t: { topic: string }) =>
+    t.topic === "D08"
+  );
+  assertEquals(trend?.label, "娛樂圈");
+});
+
 Deno.test("有條件領域開了才顯示；追蹤中只有她的貼文；話題篩選不含她的貼文", async () => {
   const enabled = await call("practice_circle_feed", {}, BASIC, {
     config: config({ enabledConditionalDomains: ["D06"] }),
