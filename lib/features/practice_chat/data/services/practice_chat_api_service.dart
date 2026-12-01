@@ -337,6 +337,14 @@ class PracticeApiException implements Exception {
   String toString() => 'PracticeApiException($status): $message';
 }
 
+/// 生活圈的串或個人頁看不到了（server 回 404：貼文不在、沒抽到的她、不認得的帳號）。
+/// 跟讀取失敗分開，畫面顯示「看不到了」，不給重試。
+class PracticeCircleNotFoundException implements Exception {
+  const PracticeCircleNotFoundException();
+  @override
+  String toString() => 'PracticeCircleNotFoundException';
+}
+
 class PracticeQuotaExceededException implements Exception {
   final String message;
   final int? used;
@@ -1137,11 +1145,7 @@ class PracticeChatApiService {
       },
     );
     final data = response.data;
-    if (response.status == 400 &&
-        data is Map &&
-        data['error'] == 'invalid_mode') {
-      return null;
-    }
+    if (_isCircleOff(response)) return null;
     if (response.status != 200 || data is! Map) {
       throw PracticeGenerationFailedException('practice_circle_feed_failed');
     }
@@ -1150,6 +1154,73 @@ class PracticeChatApiService {
       throw PracticeGenerationFailedException('practice_circle_feed_failed');
     }
     return page.features.circle ? page : null;
+  }
+
+  /// 一串的詳情（規格 8.5 的 `practice_circle_thread`）：貼文與整串已經到時間的留言。
+  ///
+  /// 回 null＝這個 server 沒有生活圈（400 `invalid_mode` 或 `features.circle` 不是 true）。
+  /// 404，或鍵的格式不對（400 `invalid_post_key`，只有手打的壞網址會這樣）丟
+  /// [PracticeCircleNotFoundException]：再試也不會好；其他失敗丟例外，畫面顯示重試。
+  Future<CircleThreadDetail?> fetchPracticeCircleThread(String postKey) async {
+    final response = await _invoke(
+      _functionName,
+      body: {'mode': 'practice_circle_thread', 'postKey': postKey},
+    );
+    final data = response.data;
+    if (_isCircleOff(response)) return null;
+    if (response.status == 404 ||
+        (response.status == 400 &&
+            data is Map &&
+            data['error'] == 'invalid_post_key')) {
+      throw const PracticeCircleNotFoundException();
+    }
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('practice_circle_thread_failed');
+    }
+    final detail = CircleThreadDetail.fromJson(data);
+    if (detail == null) {
+      throw PracticeGenerationFailedException('practice_circle_thread_failed');
+    }
+    return detail.features.circle ? detail : null;
+  }
+
+  /// 個人頁的一頁（規格 8.5 的 `practice_circle_profile`）：卡片，加上貼文或回覆分頁。
+  ///
+  /// 回 null＝這個 server 沒有生活圈（400 `invalid_mode`）。404 丟
+  /// [PracticeCircleNotFoundException]（沒抽到的她、不認得的帳號）；其他失敗丟例外。
+  Future<CircleProfilePage?> fetchPracticeCircleProfile({
+    required String authorId,
+    required CircleProfileTab tab,
+    String? cursor,
+  }) async {
+    final response = await _invoke(
+      _functionName,
+      body: {
+        'mode': 'practice_circle_profile',
+        'authorId': authorId,
+        'tab': tab.wireName,
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      },
+    );
+    final data = response.data;
+    if (_isCircleOff(response)) return null;
+    if (response.status == 404) throw const PracticeCircleNotFoundException();
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('practice_circle_profile_failed');
+    }
+    final page = CircleProfilePage.fromJson(data, tab);
+    if (page == null) {
+      throw PracticeGenerationFailedException('practice_circle_profile_failed');
+    }
+    return page;
+  }
+
+  /// 舊 server 或旗標關：生活圈的 mode 走到聊天的驗證，回 400 `invalid_mode`。
+  static bool _isCircleOff(PracticeInvokeResponse response) {
+    final data = response.data;
+    return response.status == 400 &&
+        data is Map &&
+        data['error'] == 'invalid_mode';
   }
 
   /// 每日翻牌：server 選一位新對象並原子扣費（免費額度／付費額外）。

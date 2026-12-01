@@ -4,7 +4,7 @@
 // - 分頁、話題篩選、載入更多與到底提示、三種狀態與 AI 揭露。
 // - 舊 server（新 mode 回 400 invalid_mode）或 features.circle 關：退回舊的動態畫面。
 // - 第一次進來跳說明卡，看過的版本記下來；讀寫記錄失敗不擋 feed。
-// - 這一版貼文不能點。
+// - 點貼文進串詳情、點頭像或名字進個人頁（鍵經過 encode 原樣帶過去）。
 // - 換帳號的第一個 frame 就不顯示前一個帳號的內容；同一個帳號下拉重整時內容留著；
 //   空白的帳號 id 不會卡在載入中。
 //
@@ -233,6 +233,20 @@ Widget _app(
           body: Text('chat:${state.uri.queryParameters['profileId']}'),
         ),
       ),
+      GoRoute(
+        path: '/practice-moments/thread',
+        builder: (_, state) => Scaffold(
+          appBar: AppBar(),
+          body: Text('thread:${state.uri.queryParameters['key']}'),
+        ),
+      ),
+      GoRoute(
+        path: '/practice-moments/profile',
+        builder: (_, state) => Scaffold(
+          appBar: AppBar(),
+          body: Text('profile:${state.uri.queryParameters['id']}'),
+        ),
+      ),
     ],
   );
   return ProviderScope(
@@ -338,16 +352,41 @@ void main() {
       expect(find.text('chat:$_her'), findsOneWidget);
     });
 
-    testWidgets('這一版貼文不能點：點內文不會換頁', (tester) async {
+    testWidgets('點貼文進串詳情；點名字或頭像進個人頁（鍵原樣帶過去）', (tester) async {
+      const key = 'c:pb_002:2026-11-27:1';
       final server = _FakeServer((_) => _ok(_page([
-            _post(author: _herAuthor(), body: '點我也不會換頁'),
+            _post(key: key, body: '點我看留言'),
           ])));
       await tester.pumpWidget(_app(server));
       await _settle(tester);
-      await tester.tap(find.text('點我也不會換頁'));
+
+      await tester.tap(find.text('點我看留言'));
+      await tester.pumpAndSettle();
+      expect(find.text('thread:$key'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('米米'));
+      await tester.pumpAndSettle();
+      expect(find.text('profile:pb_002'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('circle-author-$key')));
+      await tester.pumpAndSettle();
+      expect(find.text('profile:pb_002'), findsOneWidget);
+    });
+
+    testWidgets('點私訊不會順便進串詳情', (tester) async {
+      final server = _FakeServer((_) => _ok(_page([
+            _post(key: 'g:$_her:2026-11-27:0', author: _herAuthor()),
+          ])));
+      await tester.pumpWidget(_app(server));
       await _settle(tester);
-      expect(find.text('點我也不會換頁'), findsOneWidget);
-      expect(find.textContaining('chat:'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')));
+      await tester.pumpAndSettle();
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.textContaining('thread:'), findsNothing);
     });
 
     testWidgets('串預覽最多兩則，名字與內容都畫出來', (tester) async {

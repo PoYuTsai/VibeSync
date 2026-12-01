@@ -1,0 +1,889 @@
+// 生活圈的串詳情與個人頁（規格 14.1、16 的 App 列）：
+// - 串詳情：貼文本身不重複畫串預覽；留言樹最多兩層縮排，更深的攤平成「回覆 @名字」；
+//   回覆多時收起來，點了展開；看不到了／連不上／生活圈關了／留言還沒到各有說法。
+// - 個人頁：卡片（帳號名、自介、追蹤數）；路人有「AI 模擬帳號」、沒有私訊；已抽到的她
+//   有「已抽到」與「私訊她」（不在圖鑑就沒有）；兩個分頁，切分頁時卡片不閃掉。
+// - 點貼文、點回覆進串詳情；點頭像或名字進個人頁；鍵與 id 經過 encode 原樣到 server。
+// - 兩頁都有 AI 揭露；換帳號時前一個帳號的內容馬上不見；空白的帳號 id 不會卡在載入中。
+//
+// 只換掉最外層的網路呼叫與登入身分；路由用正式的 builder（routes.dart）。
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+import 'package:vibesync/app/routes.dart'
+    show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
+import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/presentation/circle_navigation.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_thread_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_author_avatar.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_comment_tree.dart'
+    show kCircleCommentAvatarSize, kCircleThreadLineWidth;
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_load_more_footer.dart';
+
+const _her = 'practice_girl_001';
+const _postKey = 'c:pb_002:2026-11-27:1';
+const _herPostKey = 'g:$_her:2026-11-27:0';
+
+Map<String, Object?> _passerby({
+  String id = 'pb_002',
+  String displayName = '米米',
+  String handle = 'mimi_bakes03',
+}) =>
+    {
+      'kind': 'passerby',
+      'id': id,
+      'displayName': displayName,
+      'handle': handle,
+      // 不帶 assetId：測試不讀打包的圖，退回字加漸層。
+      'avatar': {
+        'assetId': null,
+        'glyph': displayName.substring(0, 1),
+        'a': '#FFD27A',
+        'b': '#FF9F43',
+      },
+      'canDm': false,
+      'simulated': true,
+    };
+
+Map<String, Object?> _cityAuthor() => {
+      'kind': 'city',
+      'id': 'city_taipei',
+      'displayName': '台北日常',
+      'handle': 'taipei_daily',
+      'avatar': {'assetId': null, 'glyph': '北', 'a': '#9FC7E8', 'b': '#4F86C6'},
+      'canDm': false,
+      'simulated': true,
+    };
+
+Map<String, Object?> _herAuthor({String id = _her, bool canDm = true}) => {
+      'kind': 'her',
+      'id': id,
+      'displayName': '她本人',
+      'handle': null,
+      'avatar': null,
+      'canDm': canDm,
+      'simulated': true,
+    };
+
+Map<String, Object?> _comment(
+  int n, {
+  int? parentN,
+  String? name,
+  String? body,
+  String postKey = _postKey,
+}) =>
+    {
+      'key': '$postKey#w0.$n',
+      'n': n,
+      'parentN': parentN,
+      'author': _passerby(id: 'pb_0${10 + n}', displayName: name ?? '路人$n'),
+      'body': body ?? '第 $n 則留言',
+      'postedAt': DateTime.now().toUtc().toIso8601String(),
+      'likes': n,
+      'likedByMe': false,
+    };
+
+Map<String, Object?> _post({
+  String key = _postKey,
+  Map<String, Object?>? author,
+  String body = '排了四十分鐘的蔥油餅，老闆說今天最後一鍋',
+  String status = 'ready',
+  List<Object?> preview = const [],
+}) =>
+    {
+      'kind': 'post',
+      'key': key,
+      'author': author ?? _passerby(),
+      'postedAt': DateTime.now()
+          .toUtc()
+          .subtract(const Duration(minutes: 32))
+          .toIso8601String(),
+      'body': body,
+      'imageUrl': null,
+      'imageId': null,
+      'topicCode': 'D01',
+      'topicTag': author?['kind'] == 'her' ? null : '美食',
+      'eventId': null,
+      'counts': {'likes': 41, 'replies': 6},
+      'likedByMe': false,
+      'thread': {'status': status, 'preview': preview, 'myBranchCount': 0},
+    };
+
+Map<String, Object?> _thread({
+  Map<String, Object?>? post,
+  List<Object?> comments = const [],
+}) =>
+    {
+      'post': post ?? _post(),
+      'comments': comments,
+      'features': {'circle': true, 'replies': false, 'dmQuote': false},
+      'serverNow': DateTime.now().toUtc().toIso8601String(),
+    };
+
+Map<String, Object?> _profile({
+  Map<String, Object?>? author,
+  String? bio = '台北人，喜歡烤吐司',
+  int followers = 1280,
+  String tab = 'posts',
+  List<Object?> items = const [],
+  String? nextCursor,
+}) =>
+    {
+      'profile': {
+        'author': author ?? _passerby(),
+        'bio': bio,
+        'followers': followers,
+      },
+      'tab': tab,
+      'items': items,
+      'nextCursor': nextCursor,
+      'serverNow': DateTime.now().toUtc().toIso8601String(),
+    };
+
+Map<String, Object?> _reply({
+  String commentKey = 'c:pb_031:2026-11-27:0#w0.2',
+  String postKey = 'c:pb_031:2026-11-27:0',
+  String body = '我每天都在那班車上',
+}) =>
+    {
+      'kind': 'reply',
+      'comment': {
+        ..._comment(2, body: body, postKey: postKey),
+        'key': commentKey,
+        'author': _passerby(),
+      },
+      'post': {
+        'key': postKey,
+        'author': _passerby(id: 'pb_031', displayName: '阿凱'),
+        'body': '今天的捷運也太擠',
+        'postedAt': DateTime.now().toUtc().toIso8601String(),
+      },
+    };
+
+PracticeInvokeResponse _ok(Object? data) =>
+    PracticeInvokeResponse(status: 200, data: data);
+
+const _invalidMode = PracticeInvokeResponse(
+  status: 400,
+  data: {'error': 'invalid_mode'},
+);
+
+const _serverError = PracticeInvokeResponse(status: 500, data: {'error': 'x'});
+
+typedef _Respond = FutureOr<PracticeInvokeResponse> Function(
+  Map<String, dynamic> body,
+);
+
+/// 假的 practice-chat：串詳情、個人頁、圖鑑三個 mode。每一次呼叫都記下來。
+class _FakeServer {
+  _FakeServer({_Respond? thread, _Respond? profile, Set<String>? collection})
+      : thread = thread ?? ((_) => _ok(_thread())),
+        profile = profile ?? ((_) => _ok(_profile())),
+        collection = collection ?? {_her};
+
+  _Respond thread;
+  _Respond profile;
+  final Set<String> collection;
+  final List<Map<String, dynamic>> calls = [];
+
+  Future<PracticeInvokeResponse> invoke(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async {
+    calls.add(body);
+    switch (body['mode']) {
+      case 'practice_collection':
+        return _ok({'profileIds': collection.toList()});
+      case 'practice_circle_thread':
+        return thread(body);
+      case 'practice_circle_profile':
+        return profile(body);
+    }
+    return _invalidMode;
+  }
+
+  List<Map<String, dynamic>> callsOf(String mode) =>
+      calls.where((c) => c['mode'] == mode).toList();
+}
+
+Widget _app(
+  _FakeServer server, {
+  required String location,
+  Stream<String?>? owner,
+}) {
+  final router = GoRouter(
+    initialLocation: location,
+    routes: [
+      GoRoute(
+        path: '/practice-moments',
+        builder: (_, __) => const Scaffold(body: Text('feed')),
+      ),
+      GoRoute(
+        path: '/practice-moments/thread',
+        builder: (_, state) => buildPracticeCircleThreadScreen(state.uri),
+      ),
+      GoRoute(
+        path: '/practice-moments/profile',
+        builder: (_, state) => buildPracticeCircleProfileScreen(state.uri),
+      ),
+      GoRoute(
+        path: '/practice-chat',
+        builder: (_, state) => Scaffold(
+          body: Text('chat:${state.uri.queryParameters['profileId']}'),
+        ),
+      ),
+    ],
+  );
+  return ProviderScope(
+    overrides: [
+      practiceCollectionOwnerProvider.overrideWith(
+        (ref) => owner ?? Stream<String?>.value('user-1'),
+      ),
+      practiceChatApiServiceProvider.overrideWithValue(
+        PracticeChatApiService(invoker: server.invoke),
+      ),
+    ],
+    child: MaterialApp.router(routerConfig: router),
+  );
+}
+
+/// 讓假 server 的回應（microtask）跑完並畫出來。列表底部的轉圈會讓 pumpAndSettle
+/// 永遠等不到，所以用固定幾個 frame。
+Future<void> _settle(WidgetTester tester, [int frames = 6]) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+}
+
+/// 換頁的轉場（約 300ms）跑完。
+Future<void> _navigate(WidgetTester tester) => _settle(tester, 40);
+
+const _disclosure = ValueKey('moments-ai-disclosure');
+
+void main() {
+  group('串詳情', () {
+    testWidgets('貼文在上（不重複畫串預覽）；留言樹兩層縮排，更深的攤平並標「回覆 @名字」',
+        (tester) async {
+      final server = _FakeServer(
+        thread: (_) => _ok(_thread(
+          post: _post(preview: [_comment(1, name: '阿凱')]),
+          comments: [
+            _comment(1, name: '阿凱'),
+            _comment(2),
+            _comment(3, parentN: 1, name: '米米'),
+            _comment(4, parentN: 3, name: '小魚'),
+          ],
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+
+      expect(server.callsOf('practice_circle_thread').single['postKey'], _postKey);
+      expect(find.text('排了四十分鐘的蔥油餅，老闆說今天最後一鍋'), findsOneWidget);
+      expect(find.textContaining('第 1 則留言'), findsOneWidget,
+          reason: '串預覽關掉：整串就在下面，不畫兩次');
+      expect(find.byKey(_disclosure), findsOneWidget);
+
+      final root = tester.getTopLeft(find.textContaining('第 1 則留言')).dx;
+      final otherRoot = tester.getTopLeft(find.textContaining('第 2 則留言')).dx;
+      final second = tester.getTopLeft(find.textContaining('第 3 則留言')).dx;
+      final third = tester.getTopLeft(find.textContaining('第 4 則留言')).dx;
+      expect(otherRoot, root);
+      expect(second - root, greaterThanOrEqualTo(kCircleCommentAvatarSize),
+          reason: '第二層縮排一次，至少一個頭像寬，一眼看得出是回覆');
+      expect(third, second, reason: '第三層攤平在第二層，不再往右縮');
+      expect(find.text('回覆 @米米  第 4 則留言'), findsOneWidget);
+      expect(find.textContaining('回覆 @阿凱'), findsNothing,
+          reason: '第二層讀得出在回誰，不標');
+
+      // 連接線：落在第一層頭像的中線上，相鄰的回覆連成一條（中間沒有斷開）。
+      Finder line(int n) => find
+          .descendant(
+            of: find.byKey(ValueKey('circle-comment-$_postKey#w0.$n')),
+            matching: find.byType(DecoratedBox),
+          )
+          .first;
+      final rootAvatar = find.descendant(
+        of: find.byKey(const ValueKey('circle-comment-$_postKey#w0.1')),
+        matching: find.byType(CircleAuthorAvatar),
+      );
+      expect(
+        tester.getTopLeft(line(3)).dx + kCircleThreadLineWidth / 2,
+        moreOrLessEquals(tester.getCenter(rootAvatar).dx, epsilon: 0.5),
+      );
+      expect(tester.getBottomLeft(line(3)).dy, tester.getTopLeft(line(4)).dy);
+    });
+
+    testWidgets('同一則底下超過 3 則回覆：先收起來，點「查看另外 N 則回覆」展開', (tester) async {
+      final server = _FakeServer(
+        thread: (_) => _ok(_thread(comments: [
+          _comment(1),
+          for (var n = 2; n <= 6; n++) _comment(n, parentN: 1),
+        ])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+
+      expect(find.textContaining('第 4 則留言'), findsOneWidget);
+      expect(find.textContaining('第 5 則留言'), findsNothing);
+      expect(find.textContaining('第 6 則留言'), findsNothing);
+      await tester.tap(find.text('查看另外 2 則回覆'));
+      await _settle(tester);
+      expect(find.textContaining('第 5 則留言'), findsOneWidget);
+      expect(find.textContaining('第 6 則留言'), findsOneWidget);
+      expect(find.textContaining('查看另外'), findsNothing);
+    });
+
+    testWidgets('私訊：只有在圖鑑裡、server 說可以的她；路人沒有', (tester) async {
+      final server = _FakeServer(
+        thread: (body) => _ok(_thread(
+          post: body['postKey'] == _herPostKey
+              ? _post(key: _herPostKey, author: _herAuthor())
+              : _post(),
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_herPostKey),
+      ));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('circle-dm-$_herPostKey')));
+      await _navigate(tester);
+      expect(find.text('chat:$_her'), findsOneWidget);
+
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('circle-dm-$_postKey')), findsNothing);
+    });
+
+    testWidgets('她不在這個帳號的圖鑑、或 server 說不行：串詳情也沒有私訊', (tester) async {
+      for (final (author, collection) in [
+        (_herAuthor(), <String>{}),
+        (_herAuthor(canDm: false), {_her}),
+      ]) {
+        final server = _FakeServer(
+          thread: (_) => _ok(_thread(
+            post: _post(key: _herPostKey, author: author),
+          )),
+          collection: collection,
+        );
+        await tester.pumpWidget(_app(
+          server,
+          location: circleThreadLocation(_herPostKey),
+        ));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleThreadScreen.listKey), findsOneWidget);
+        expect(find.byKey(const ValueKey('circle-dm-$_herPostKey')), findsNothing,
+            reason: '$collection ${author['canDm']}');
+      }
+    });
+
+    testWidgets('點貼文作者或留言者進個人頁（帳號 id 原樣送到 server）', (tester) async {
+      final server = _FakeServer(
+        thread: (_) => _ok(_thread(comments: [_comment(1, name: '阿凱')])),
+        profile: (body) => _ok(_profile(
+          author: _passerby(id: body['authorId'] as String, displayName: '某人'),
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+
+      await tester.tap(find.text('阿凱'));
+      await _navigate(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_profile').last['authorId'], 'pb_011');
+
+      await tester.tap(find.byTooltip('返回'));
+      await _navigate(tester);
+      await tester.tap(find.byKey(const ValueKey('circle-author-$_postKey')));
+      await _navigate(tester);
+      expect(server.callsOf('practice_circle_profile').last['authorId'], 'pb_002');
+    });
+
+    testWidgets('看不到了（404）：說看不到，不給重試', (tester) async {
+      final server = _FakeServer(
+        thread: (_) => const PracticeInvokeResponse(
+          status: 404,
+          data: {'error': 'post_not_found'},
+        ),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.notFoundKey), findsOneWidget);
+      expect(find.text(PracticeCircleThreadScreen.notFoundTitle), findsOneWidget);
+      expect(find.byKey(PracticeCircleThreadScreen.retryKey), findsNothing);
+      expect(find.byKey(_disclosure), findsOneWidget);
+    });
+
+    testWidgets('網址沒有帶鍵：直接說看不到，不打 API', (tester) async {
+      final server = _FakeServer();
+      await tester.pumpWidget(_app(server, location: '/practice-moments/thread'));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.notFoundKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_thread'), isEmpty);
+    });
+
+    testWidgets('連不上：錯誤與重試；重試成功換成內容', (tester) async {
+      var fail = true;
+      final server = _FakeServer(
+        thread: (_) => fail ? _serverError : _ok(_thread()),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsOneWidget);
+
+      fail = false;
+      await tester.tap(find.byKey(PracticeCircleThreadScreen.retryKey));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.listKey), findsOneWidget);
+      expect(find.text('排了四十分鐘的蔥油餅，老闆說今天最後一鍋'), findsOneWidget);
+    });
+
+    testWidgets('生活圈關了（invalid_mode）：顯示休息中，不顯示錯誤', (tester) async {
+      final server = _FakeServer(thread: (_) => _invalidMode);
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.unavailableKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsNothing);
+    });
+
+    testWidgets('還沒有留言：串還在長就說還在路上，長完了就說還沒有人留言', (tester) async {
+      final server = _FakeServer(
+        thread: (body) => _ok(_thread(
+          post: _post(
+            key: body['postKey'] as String,
+            status: body['postKey'] == _postKey ? 'pending' : 'ready',
+          ),
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.text('留言還在路上，晚點再來看看。'), findsOneWidget);
+
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation('c:pb_002:2026-11-26:0'),
+      ));
+      await _settle(tester);
+      expect(find.text('還沒有人留言。'), findsOneWidget);
+    });
+
+    testWidgets('換帳號：B 的還沒回來，A 的串在下一個 frame 就不見', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final bThread = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer(thread: (_) {
+        calls++;
+        return calls == 1
+            ? _ok(_thread(comments: [_comment(1, body: 'A 看到的留言')]))
+            : bThread.future;
+      });
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+        owner: owner.stream,
+      ));
+      owner.add('user-a');
+      await _settle(tester);
+      expect(find.textContaining('A 看到的留言'), findsOneWidget);
+
+      owner.add('user-b');
+      // 第一個 pump 把換帳號的事件送進去（排下一個 frame），第二個畫出換帳號後的第一個 frame。
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('A 看到的留言'), findsNothing);
+      expect(find.byKey(PracticeCircleThreadScreen.loadingKey), findsOneWidget);
+
+      bThread.complete(_ok(_thread(comments: [_comment(1, body: 'B 看到的留言')])));
+      await _settle(tester);
+      expect(find.textContaining('B 看到的留言'), findsOneWidget);
+    });
+
+    testWidgets('空白的帳號 id：不卡在載入中（#138 主審第 2 輪 P3）', (tester) async {
+      final server = _FakeServer();
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+        owner: Stream<String?>.value('  '),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.loadingKey), findsNothing);
+      expect(find.byKey(PracticeCircleThreadScreen.notFoundKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_thread'), isEmpty);
+    });
+  });
+
+  group('個人頁', () {
+    testWidgets('路人：帳號名、自介、追蹤數、「AI 模擬帳號」；沒有私訊；點貼文進串詳情',
+        (tester) async {
+      final server = _FakeServer(
+        profile: (_) => _ok(_profile(items: [_post()])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+
+      final header = find.byKey(PracticeCircleProfileScreen.headerKey);
+      Finder inHeader(Finder f) => find.descendant(of: header, matching: f);
+      expect(inHeader(find.text('米米')), findsOneWidget);
+      expect(inHeader(find.text('@mimi_bakes03')), findsOneWidget);
+      expect(inHeader(find.text('台北人，喜歡烤吐司')), findsOneWidget);
+      expect(inHeader(find.text('1,280 位追蹤者')), findsOneWidget);
+      expect(find.byKey(PracticeCircleProfileScreen.aiTagKey), findsOneWidget);
+      expect(find.text(PracticeCircleProfileScreen.aiTagText), findsOneWidget);
+      expect(find.byKey(PracticeCircleProfileScreen.dmKey), findsNothing);
+      expect(find.byKey(_disclosure), findsOneWidget);
+      expect(server.callsOf('practice_circle_profile').single, {
+        'mode': 'practice_circle_profile',
+        'authorId': 'pb_002',
+        'tab': 'posts',
+      });
+
+      await tester.tap(find.text('排了四十分鐘的蔥油餅，老闆說今天最後一鍋'));
+      await _navigate(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.listKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_thread').single['postKey'], _postKey);
+    });
+
+    testWidgets('城市帳號也標「AI 模擬帳號」', (tester) async {
+      final server = _FakeServer(
+        profile: (_) => _ok(_profile(author: _cityAuthor(), bio: null)),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('city_taipei'),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.aiTagKey), findsOneWidget);
+      expect(find.text('@taipei_daily'), findsOneWidget);
+    });
+
+    testWidgets('已抽到的她：「已抽到」與「私訊她」，按下去進練習聊天；沒有「AI 模擬帳號」',
+        (tester) async {
+      final server = _FakeServer(
+        profile: (_) => _ok(_profile(author: _herAuthor(), bio: '喜歡剪片')),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation(_her),
+      ));
+      await _settle(tester);
+
+      final header = find.byKey(PracticeCircleProfileScreen.headerKey);
+      expect(
+        find.descendant(of: header, matching: find.text('已抽到')),
+        findsOneWidget,
+      );
+      expect(find.byKey(PracticeCircleProfileScreen.aiTagKey), findsNothing);
+      await tester.tap(find.byKey(PracticeCircleProfileScreen.dmKey));
+      await _navigate(tester);
+      expect(find.text('chat:$_her'), findsOneWidget);
+    });
+
+    testWidgets('她不在這個帳號的圖鑑、或 server 說不行：沒有「私訊她」', (tester) async {
+      for (final (author, collection) in [
+        (_herAuthor(), <String>{}),
+        (_herAuthor(canDm: false), {_her}),
+      ]) {
+        final server = _FakeServer(
+          profile: (_) => _ok(_profile(author: author)),
+          collection: collection,
+        );
+        await tester.pumpWidget(_app(
+          server,
+          location: circleProfileLocation(_her),
+        ));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsOneWidget);
+        expect(find.byKey(PracticeCircleProfileScreen.dmKey), findsNothing);
+      }
+    });
+
+    testWidgets('切到回覆：載入時卡片留著；回覆帶著原貼文，點了進那則貼文的串', (tester) async {
+      final replies = Completer<PracticeInvokeResponse>();
+      final server = _FakeServer(
+        profile: (body) => body['tab'] == 'replies'
+            ? replies.future
+            : _ok(_profile(items: [_post()])),
+        thread: (body) => _ok(_thread(
+          post: _post(
+            key: body['postKey'] as String,
+            author: _passerby(id: 'pb_031', displayName: '阿凱'),
+            body: '今天的捷運也太擠',
+          ),
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+
+      await tester.tap(find.descendant(
+        of: find.byKey(PracticeCircleProfileScreen.tabsKey),
+        matching: find.text('回覆'),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsOneWidget,
+          reason: '回覆分頁還沒回來，卡片借貼文分頁的，不閃掉');
+      expect(find.byKey(PracticeCircleProfileScreen.tabLoadingKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_profile').last['tab'], 'replies');
+
+      replies.complete(_ok(_profile(tab: 'replies', items: [_reply()])));
+      await _settle(tester);
+      expect(find.text('回覆 阿凱'), findsOneWidget);
+      expect(find.text('今天的捷運也太擠'), findsOneWidget);
+      expect(find.text('我每天都在那班車上'), findsOneWidget);
+
+      await tester.tap(find.text('我每天都在那班車上'));
+      await _navigate(tester);
+      expect(
+        server.callsOf('practice_circle_thread').single['postKey'],
+        'c:pb_031:2026-11-27:0',
+      );
+    });
+
+    testWidgets('兩個分頁都空：各自的說法，不說看完了', (tester) async {
+      final server = _FakeServer(
+        profile: (body) => _ok(_profile(tab: body['tab'] as String)),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+      expect(find.text('最近 7 天還沒有貼文'), findsOneWidget);
+      expect(find.byKey(CircleEndOfList.endKey), findsNothing);
+
+      await tester.tap(find.descendant(
+        of: find.byKey(PracticeCircleProfileScreen.tabsKey),
+        matching: find.text('回覆'),
+      ));
+      await _settle(tester);
+      expect(find.text('最近 7 天還沒有回覆'), findsOneWidget);
+    });
+
+    testWidgets('捲到底自動載下一頁，接在後面；最後顯示到底提示', (tester) async {
+      final server = _FakeServer(
+        profile: (body) => body['cursor'] == null
+            ? _ok(_profile(items: [_post()], nextCursor: 'c1'))
+            : _ok(_profile(items: [
+                _post(key: 'c:pb_002:2026-11-26:0', body: '第二頁的貼文'),
+              ])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester, 12);
+      expect(server.callsOf('practice_circle_profile').map((c) => c['cursor']),
+          [null, 'c1']);
+      expect(find.text('第二頁的貼文'), findsOneWidget);
+      expect(find.byKey(CircleEndOfList.endKey), findsOneWidget);
+    });
+
+    testWidgets('第一頁全被過濾掉但還有下一頁：不說沒有貼文，自動往下讀', (tester) async {
+      final server = _FakeServer(
+        profile: (body) => body['cursor'] == null
+            ? _ok(_profile(nextCursor: 'c1'))
+            : _ok(_profile(items: [_post(body: '第二頁才有的貼文')])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester, 12);
+      expect(find.text('最近 7 天還沒有貼文'), findsNothing);
+      expect(find.text('第二頁才有的貼文'), findsOneWidget);
+    });
+
+    testWidgets('看不到（沒抽到的她、不認得的帳號）：說看不到；生活圈關了：休息中', (tester) async {
+      final missing = _FakeServer(
+        profile: (_) => const PracticeInvokeResponse(
+          status: 404,
+          data: {'error': 'author_not_found'},
+        ),
+      );
+      await tester.pumpWidget(_app(
+        missing,
+        location: circleProfileLocation('practice_girl_009'),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.notFoundKey), findsOneWidget);
+      expect(find.text(PracticeCircleProfileScreen.notFoundTitle), findsOneWidget);
+      expect(find.byKey(PracticeCircleProfileScreen.retryKey), findsNothing);
+
+      final off = _FakeServer(profile: (_) => _invalidMode);
+      await tester.pumpWidget(_app(
+        off,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+      expect(
+        find.byKey(PracticeCircleProfileScreen.unavailableKey),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('網址沒有帶 id：直接說看不到，不打 API', (tester) async {
+      final server = _FakeServer();
+      await tester.pumpWidget(_app(server, location: '/practice-moments/profile'));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.notFoundKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_profile'), isEmpty);
+    });
+
+    testWidgets('第一次就連不上：整頁錯誤與重試；重試成功換成卡片', (tester) async {
+      var fail = true;
+      final server = _FakeServer(
+        profile: (_) => fail ? _serverError : _ok(_profile()),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.errorKey), findsOneWidget);
+
+      fail = false;
+      await tester.tap(find.byKey(PracticeCircleProfileScreen.retryKey));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsOneWidget);
+    });
+
+    testWidgets('另一個分頁連不上：卡片留著，只有分頁內容換成錯誤與重試', (tester) async {
+      var failReplies = true;
+      final server = _FakeServer(
+        profile: (body) => body['tab'] == 'replies'
+            ? (failReplies
+                ? _serverError
+                : _ok(_profile(tab: 'replies', items: [_reply()])))
+            : _ok(_profile(items: [_post()])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+      ));
+      await _settle(tester);
+      await tester.tap(find.descendant(
+        of: find.byKey(PracticeCircleProfileScreen.tabsKey),
+        matching: find.text('回覆'),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleProfileScreen.tabErrorKey), findsOneWidget);
+
+      failReplies = false;
+      await tester.tap(find.byKey(PracticeCircleProfileScreen.tabRetryKey));
+      await _settle(tester);
+      expect(find.text('我每天都在那班車上'), findsOneWidget);
+    });
+
+    testWidgets('換帳號：B 的還沒回來，A 的卡片與貼文在下一個 frame 就不見', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final bProfile = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer(profile: (_) {
+        calls++;
+        return calls == 1
+            ? _ok(_profile(items: [_post(body: 'A 看到的貼文')]))
+            : bProfile.future;
+      });
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+        owner: owner.stream,
+      ));
+      owner.add('user-a');
+      await _settle(tester);
+      expect(find.text('A 看到的貼文'), findsOneWidget);
+
+      owner.add('user-b');
+      // 第一個 pump 把換帳號的事件送進去（排下一個 frame），第二個畫出換帳號後的第一個 frame。
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('A 看到的貼文'), findsNothing);
+      expect(find.byKey(PracticeCircleProfileScreen.headerKey), findsNothing);
+      expect(find.byKey(PracticeCircleProfileScreen.loadingKey), findsOneWidget);
+
+      bProfile.complete(_ok(_profile(items: [_post(body: 'B 看到的貼文')])));
+      await _settle(tester);
+      expect(find.text('B 看到的貼文'), findsOneWidget);
+    });
+
+    testWidgets('空白的帳號 id：不卡在載入中（#138 主審第 2 輪 P3）', (tester) async {
+      final server = _FakeServer();
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation('pb_002'),
+        owner: Stream<String?>.value(''),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleProfileScreen.loadingKey), findsNothing);
+      expect(find.byKey(PracticeCircleProfileScreen.notFoundKey), findsOneWidget);
+      expect(server.callsOf('practice_circle_profile'), isEmpty);
+    });
+  });
+
+  group('路由與 encode', () {
+    test('鍵含 `:` 與 `#`、id 含特殊字元：encode 後經過路由原樣拿回來', () {
+      const commentKey = 'c:pb_002:2026-11-27:1#w0.3';
+      final thread = Uri.parse(circleThreadLocation(commentKey));
+      expect(thread.path, '/practice-moments/thread');
+      expect(thread.fragment, isEmpty, reason: '# 沒有被當成網址的錨點');
+      expect(buildPracticeCircleThreadScreen(thread).postKey, commentKey);
+
+      const odd = 'pb_002&tab=replies';
+      final profile = Uri.parse(circleProfileLocation(odd));
+      expect(profile.path, '/practice-moments/profile');
+      expect(buildPracticeCircleProfileScreen(profile).authorId, odd);
+    });
+
+    test('沒帶參數：拿到空字串（畫面直接說看不到）', () {
+      expect(
+        buildPracticeCircleThreadScreen(Uri.parse('/practice-moments/thread'))
+            .postKey,
+        '',
+      );
+      expect(
+        buildPracticeCircleProfileScreen(Uri.parse('/practice-moments/profile'))
+            .authorId,
+        '',
+      );
+    });
+  });
+}

@@ -7,8 +7,8 @@
 // （預設為你推薦）→ 熱門話題列（只在為你推薦）→ Threads 版面的貼文列表，捲到底自動
 // 載入下一頁，最近 7 天看完時顯示「你已經看完最近 7 天了」。
 //
-// 這一版唯讀：貼文不能點（串詳情與個人頁在下一張 PR），按讚與留言也還沒有。唯一的動作
-// 是私訊已抽到的她，以及點開爆文的梗圖。第一次進來時跳一張說明卡（3.5）。
+// 這一版唯讀：點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚與留言還沒有。
+// 另外能按的是私訊已抽到的她，以及點開爆文的梗圖。第一次進來時跳一張說明卡（3.5）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -20,7 +20,9 @@ import '../../data/providers/practice_chat_providers.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/repositories/practice_circle_intro_store.dart';
 import '../../domain/entities/practice_circle_feed.dart';
+import '../circle_navigation.dart';
 import '../widgets/circle_intro_sheet.dart';
+import '../widgets/circle_load_more_footer.dart';
 import '../widgets/circle_post_tile.dart';
 import '../widgets/practice_moment_tile.dart';
 import '../widgets/practice_moments_ai_disclosure.dart';
@@ -49,13 +51,13 @@ class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   static const emptyKey = ValueKey('circle-empty');
   static const errorKey = ValueKey('circle-error');
   static const retryKey = ValueKey('circle-retry');
-  static const endKey = ValueKey('circle-end');
-  static const loadMoreKey = ValueKey('circle-load-more');
-  static const loadMoreRetryKey = ValueKey('circle-load-more-retry');
-  static const loadMoreContinueKey = ValueKey('circle-load-more-continue');
+  static const endKey = CircleEndOfList.endKey;
+  static const loadMoreKey = CircleLoadMoreFooter.loadingKey;
+  static const loadMoreRetryKey = CircleLoadMoreFooter.retryKey;
+  static const loadMoreContinueKey = CircleLoadMoreFooter.continueKey;
 
   /// 到底的提示（規格 8.1、17 真機驗收第 1 項）。
-  static const endText = '你已經看完最近 7 天了';
+  static const endText = CircleEndOfList.text;
 
   @override
   ConsumerState<PracticeCircleFeedScreen> createState() =>
@@ -112,16 +114,6 @@ class _PracticeCircleFeedScreenState
       // 按鈕、滑掉、點外面都算看過。寫不進去頂多下次再跳一次。
       await store.markSeen(kPracticeCircleIntroVersion);
     } catch (_) {}
-  }
-
-  /// 私訊她：跟圖鑑點已抽到的卡一樣進練習聊天（D15：就是一場正常練習）。
-  /// 這一版不帶貼文引用（`features.dmQuote` 還是 false，引用在之後的 PR）。
-  void _openDm(CirclePost post) {
-    final profileId = Uri.encodeQueryComponent(post.author.id);
-    context.push('/practice-chat?profileId=$profileId').then((_) {
-      // 聊完回來場次可能少了一場，跟圖鑑一樣重新查。
-      if (mounted) ref.invalidate(practiceFreeTrialStatusProvider);
-    });
   }
 
   @override
@@ -239,7 +231,10 @@ class _PracticeCircleFeedScreenState
                     onRetry: notifier.refresh,
                     onLoadMore: () => notifier.loadMore(),
                     onContinue: () => notifier.loadMore(manual: true),
-                    onDm: _openDm,
+                    onOpenPost: (post) => openCircleThread(context, post.key),
+                    onOpenAuthor: (author) =>
+                        openCircleProfile(context, author.id),
+                    onDm: (post) => openCircleDm(context, ref, post.author.id),
                   ),
                 ),
               ),
@@ -315,6 +310,8 @@ class _CircleFeedBody extends StatelessWidget {
     required this.onRetry,
     required this.onLoadMore,
     required this.onContinue,
+    required this.onOpenPost,
+    required this.onOpenAuthor,
     required this.onDm,
   });
 
@@ -334,6 +331,12 @@ class _CircleFeedBody extends StatelessWidget {
 
   /// 使用者點「繼續載入」或「再試」（自動載入暫停、或上次失敗時）。
   final Future<void> Function() onContinue;
+
+  /// 點貼文：進串詳情。
+  final void Function(CirclePost post) onOpenPost;
+
+  /// 點頭像或名字：進個人頁。
+  final void Function(CircleAuthor author) onOpenAuthor;
   final void Function(CirclePost post) onDm;
 
   @override
@@ -394,119 +397,24 @@ class _CircleFeedBody extends StatelessWidget {
       itemBuilder: (context, index) {
         if (index == items.length) {
           return state.hasMore
-              ? _LoadMoreFooter(
+              ? CircleLoadMoreFooter(
                   loading: state.loadingMore,
                   failed: state.loadMoreFailed,
                   paused: state.autoLoadPaused,
                   onLoadMore: onLoadMore,
                   onContinue: onContinue,
                 )
-              : const _EndOfFeed();
+              : const CircleEndOfList();
         }
         final post = items[index];
         return CirclePostTile(
           post: post,
           now: now,
+          onTap: () => onOpenPost(post),
+          onAuthorTap: () => onOpenAuthor(post.author),
           onDm: circlePostShowsDm(post, dmProfileIds) ? () => onDm(post) : null,
         );
       },
-    );
-  }
-}
-
-/// 列表底部：出現在畫面附近時自動載入下一頁；失敗時改成點一下重試；連續幾次都沒有新的
-/// 貼文時暫停自動載入，改成點一下繼續（#138 主審第 1 輪 P2）。
-class _LoadMoreFooter extends StatefulWidget {
-  const _LoadMoreFooter({
-    required this.loading,
-    required this.failed,
-    required this.paused,
-    required this.onLoadMore,
-    required this.onContinue,
-  });
-
-  final bool loading;
-  final bool failed;
-  final bool paused;
-  final Future<void> Function() onLoadMore;
-  final Future<void> Function() onContinue;
-
-  @override
-  State<_LoadMoreFooter> createState() => _LoadMoreFooterState();
-}
-
-class _LoadMoreFooterState extends State<_LoadMoreFooter> {
-  @override
-  void initState() {
-    super.initState();
-    _maybeLoad();
-  }
-
-  @override
-  void didUpdateWidget(covariant _LoadMoreFooter oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _maybeLoad();
-  }
-
-  bool get _canAutoLoad =>
-      !widget.loading && !widget.failed && !widget.paused;
-
-  /// 底部被建出來＝快捲到底了（列表只建畫面附近的項目）。下一頁很短、底部還在畫面上
-  /// 時，載完會再觸發一次，直到填滿、到底，或連續幾次沒有新貼文而暫停。失敗或暫停後
-  /// 不自動重打，等使用者點。
-  void _maybeLoad() {
-    if (!_canAutoLoad) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _canAutoLoad) widget.onLoadMore();
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.loading && (widget.failed || widget.paused)) {
-      return Center(
-        child: TextButton(
-          key: widget.failed
-              ? PracticeCircleFeedScreen.loadMoreRetryKey
-              : PracticeCircleFeedScreen.loadMoreContinueKey,
-          onPressed: widget.onContinue,
-          style: TextButton.styleFrom(foregroundColor: AppColors.ctaStart),
-          child: Text(widget.failed ? '載入失敗，點一下再試' : '點一下繼續載入'),
-        ),
-      );
-    }
-    return const Padding(
-      key: PracticeCircleFeedScreen.loadMoreKey,
-      padding: EdgeInsets.symmetric(vertical: 16),
-      child: Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(
-            strokeWidth: 2,
-            color: AppColors.ctaStart,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EndOfFeed extends StatelessWidget {
-  const _EndOfFeed();
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      key: PracticeCircleFeedScreen.endKey,
-      padding: const EdgeInsets.symmetric(vertical: 24),
-      child: Text(
-        PracticeCircleFeedScreen.endText,
-        textAlign: TextAlign.center,
-        style: AppTypography.bodySmall.copyWith(
-          color: AppColors.onBackgroundSecondary.withValues(alpha: 0.75),
-        ),
-      ),
     );
   }
 }

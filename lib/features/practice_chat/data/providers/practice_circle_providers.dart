@@ -10,6 +10,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_feed.dart';
+import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
 
 /// 生活圈 feed 的請求 timeout。server 端最壞是 8 秒的請求內死線（貼文與串的補生成
@@ -21,6 +22,25 @@ const Duration kPracticeCircleFeedRequestTimeout = Duration(seconds: 16);
 /// 自動載入連續幾次都沒有新的貼文就暫停，改成點一下才繼續（#138 主審第 1 輪 P2）：
 /// server 一直回空頁、或游標每次不同卻都是重複的貼文時，底部不會一直打下去。
 const int kCircleAutoLoadStallLimit = 3;
+
+/// 讀完一頁之後的游標與計數（feed 與個人頁共用，#138 主審第 1 輪 P2）：游標繞回讀過的
+/// （含原地不動）就當作到底，不會一直打轉；這一頁沒有新的就把「連續沒有新貼文」加一，
+/// 有新的就歸零。
+({String? nextCursor, Set<String> usedCursors, int stalledLoads})
+    circleAdvancePaging({
+  required String cursor,
+  required String? next,
+  required Set<String> usedCursors,
+  required int stalledLoads,
+  required int added,
+}) {
+  final used = Set<String>.unmodifiable({...usedCursors, cursor});
+  return (
+    nextCursor: next == null || used.contains(next) ? null : next,
+    usedCursors: used,
+    stalledLoads: added == 0 ? stalledLoads + 1 : 0,
+  );
+}
 
 /// 一個 feed 的查詢：分頁＋話題篩選（只有為你推薦會帶話題）。
 typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
@@ -182,16 +202,20 @@ class PracticeCircleFeedNotifier
       final latest = state.valueOrNull ?? current;
       final seen = {for (final post in latest.items) post.key};
       final added = page.items.where((post) => seen.add(post.key)).toList();
-      final used = {...latest.usedCursors, cursor};
-      final next = page.nextCursor;
+      final paging = circleAdvancePaging(
+        cursor: cursor,
+        next: page.nextCursor,
+        usedCursors: latest.usedCursors,
+        stalledLoads: latest.stalledLoads,
+        added: added.length,
+      );
       state = AsyncData(latest.copyWith(
         items: List.unmodifiable([...latest.items, ...added]),
-        // 游標繞回讀過的（含原地不動）就當作到底：不會一直打轉。
-        nextCursor: () => next == null || used.contains(next) ? null : next,
+        nextCursor: () => paging.nextCursor,
         loadingMore: false,
         loadMoreFailed: false,
-        usedCursors: Set.unmodifiable(used),
-        stalledLoads: added.isEmpty ? latest.stalledLoads + 1 : 0,
+        usedCursors: paging.usedCursors,
+        stalledLoads: paging.stalledLoads,
       ));
     } catch (_) {
       if (generation != _generation) return;
@@ -258,3 +282,260 @@ final practiceCircleDmProfileIdsProvider =
   if (collection.isLoading || collection.hasError) return const <String>{};
   return collection.valueOrNull ?? const <String>{};
 });
+
+// ── 串詳情（規格 14.1、14.3）─────────────────────────────────────────────────
+
+/// 一串的詳情畫面的內容。跟 feed 一樣帶著是哪個帳號載的，畫面只顯示目前帳號的。
+class CircleThreadView {
+  const CircleThreadView({
+    this.owner,
+    this.detail,
+    this.unavailable = false,
+    this.notFound = false,
+  });
+
+  /// 這份內容是哪個帳號載的；null＝未登入。
+  final String? owner;
+  final CircleThreadDetail? detail;
+
+  /// server 沒有生活圈（舊 server、旗標關、或中途關掉）。
+  final bool unavailable;
+
+  /// 這則貼文看不到了（server 回 404）。
+  final bool notFound;
+}
+
+class PracticeCircleThreadNotifier
+    extends AutoDisposeFamilyAsyncNotifier<CircleThreadView, String> {
+  int _generation = 0;
+
+  @override
+  Future<CircleThreadView> build(String arg) {
+    _generation++;
+    return _load(read: false);
+  }
+
+  /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。
+  Future<void> refresh() async {
+    final generation = ++_generation;
+    state = const AsyncLoading<CircleThreadView>().copyWithPrevious(state);
+    final next = await AsyncValue.guard(() => _load(read: true));
+    if (generation != _generation) return;
+    state = next;
+  }
+
+  Future<CircleThreadView> _load({required bool read}) async {
+    final rawOwner = read
+        ? await ref.read(practiceCollectionOwnerProvider.future)
+        : await ref.watch(
+            practiceCollectionOwnerProvider.selectAsync((id) => id),
+          );
+    final owner = practiceOwnerId(rawOwner);
+    if (owner == null) return const CircleThreadView();
+    final api = ref.read(practiceChatApiServiceProvider);
+    try {
+      final detail = await api
+          .fetchPracticeCircleThread(arg)
+          .timeout(kPracticeCircleFeedRequestTimeout);
+      if (detail == null) {
+        return CircleThreadView(owner: owner, unavailable: true);
+      }
+      return CircleThreadView(owner: owner, detail: detail);
+    } on PracticeCircleNotFoundException {
+      return CircleThreadView(owner: owner, notFound: true);
+    }
+  }
+}
+
+/// autoDispose：離開串詳情就丟掉，下次進來重抓（留言會隨時間長出來）。鍵是貼文鍵。
+final practiceCircleThreadProvider = AsyncNotifierProvider.autoDispose
+    .family<PracticeCircleThreadNotifier, CircleThreadView, String>(
+  PracticeCircleThreadNotifier.new,
+);
+
+// ── 個人頁（規格 14.1、14.3）─────────────────────────────────────────────────
+
+/// 一個個人頁的查詢：作者＋分頁（貼文／回覆）。
+typedef CircleProfileQuery = ({String authorId, CircleProfileTab tab});
+
+/// 個人頁一個分頁目前載到的內容。
+class CircleProfileState {
+  const CircleProfileState({
+    this.owner,
+    this.card,
+    this.posts = const <CirclePost>[],
+    this.replies = const <CircleProfileReply>[],
+    this.nextCursor,
+    this.loadingMore = false,
+    this.loadMoreFailed = false,
+    this.unavailable = false,
+    this.notFound = false,
+    this.usedCursors = const <String>{},
+    this.stalledLoads = 0,
+  });
+
+  final String? owner;
+  final CircleProfileCard? card;
+  final List<CirclePost> posts;
+  final List<CircleProfileReply> replies;
+  final String? nextCursor;
+  final bool loadingMore;
+  final bool loadMoreFailed;
+  final bool unavailable;
+
+  /// 這個帳號看不到（沒抽到的她、不認得的帳號，server 回 404）。
+  final bool notFound;
+  final Set<String> usedCursors;
+  final int stalledLoads;
+
+  bool get hasMore => nextCursor != null;
+  bool get autoLoadPaused => stalledLoads >= kCircleAutoLoadStallLimit;
+  int get itemCount => posts.length + replies.length;
+
+  CircleProfileState copyWith({
+    List<CirclePost>? posts,
+    List<CircleProfileReply>? replies,
+    String? Function()? nextCursor,
+    bool? loadingMore,
+    bool? loadMoreFailed,
+    Set<String>? usedCursors,
+    int? stalledLoads,
+  }) {
+    return CircleProfileState(
+      owner: owner,
+      card: card,
+      posts: posts ?? this.posts,
+      replies: replies ?? this.replies,
+      nextCursor: nextCursor != null ? nextCursor() : this.nextCursor,
+      loadingMore: loadingMore ?? this.loadingMore,
+      loadMoreFailed: loadMoreFailed ?? this.loadMoreFailed,
+      unavailable: unavailable,
+      notFound: notFound,
+      usedCursors: usedCursors ?? this.usedCursors,
+      stalledLoads: stalledLoads ?? this.stalledLoads,
+    );
+  }
+}
+
+class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
+    CircleProfileState, CircleProfileQuery> {
+  int _generation = 0;
+
+  @override
+  Future<CircleProfileState> build(CircleProfileQuery arg) {
+    _generation++;
+    return _loadFirstPage(read: false);
+  }
+
+  /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。
+  Future<void> refresh() async {
+    final generation = ++_generation;
+    state = const AsyncLoading<CircleProfileState>().copyWithPrevious(state);
+    final next = await AsyncValue.guard(() => _loadFirstPage(read: true));
+    if (generation != _generation) return;
+    state = next;
+  }
+
+  /// 捲到底時載入下一頁；規則同 feed（暫停上限、游標繞回就到底、世代比對）。
+  Future<void> loadMore({bool manual = false}) async {
+    final current = state.valueOrNull;
+    if (state.isLoading ||
+        current == null ||
+        current.unavailable ||
+        current.notFound ||
+        current.loadingMore ||
+        !current.hasMore ||
+        (current.autoLoadPaused && !manual)) {
+      return;
+    }
+    final cursor = current.nextCursor!;
+    final generation = _generation;
+    final api = ref.read(practiceChatApiServiceProvider);
+    state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
+    try {
+      final page = await api
+          .fetchPracticeCircleProfile(
+            authorId: arg.authorId,
+            tab: arg.tab,
+            cursor: cursor,
+          )
+          .timeout(kPracticeCircleFeedRequestTimeout);
+      if (generation != _generation) return;
+      if (page == null) {
+        state = AsyncData(
+          CircleProfileState(owner: current.owner, unavailable: true),
+        );
+        return;
+      }
+      final latest = state.valueOrNull ?? current;
+      final seen = {
+        for (final post in latest.posts) post.key,
+        for (final reply in latest.replies) reply.comment.key,
+      };
+      final posts = page.posts.where((p) => seen.add(p.key)).toList();
+      final replies =
+          page.replies.where((r) => seen.add(r.comment.key)).toList();
+      final paging = circleAdvancePaging(
+        cursor: cursor,
+        next: page.nextCursor,
+        usedCursors: latest.usedCursors,
+        stalledLoads: latest.stalledLoads,
+        added: posts.length + replies.length,
+      );
+      state = AsyncData(latest.copyWith(
+        posts: List.unmodifiable([...latest.posts, ...posts]),
+        replies: List.unmodifiable([...latest.replies, ...replies]),
+        nextCursor: () => paging.nextCursor,
+        loadingMore: false,
+        loadMoreFailed: false,
+        usedCursors: paging.usedCursors,
+        stalledLoads: paging.stalledLoads,
+      ));
+    } on PracticeCircleNotFoundException {
+      if (generation != _generation) return;
+      state = AsyncData(CircleProfileState(owner: current.owner, notFound: true));
+    } catch (_) {
+      if (generation != _generation) return;
+      final latest = state.valueOrNull ?? current;
+      state = AsyncData(latest.copyWith(
+        loadingMore: false,
+        loadMoreFailed: true,
+      ));
+    }
+  }
+
+  Future<CircleProfileState> _loadFirstPage({required bool read}) async {
+    final rawOwner = read
+        ? await ref.read(practiceCollectionOwnerProvider.future)
+        : await ref.watch(
+            practiceCollectionOwnerProvider.selectAsync((id) => id),
+          );
+    final owner = practiceOwnerId(rawOwner);
+    if (owner == null) return const CircleProfileState();
+    final api = ref.read(practiceChatApiServiceProvider);
+    try {
+      final page = await api
+          .fetchPracticeCircleProfile(authorId: arg.authorId, tab: arg.tab)
+          .timeout(kPracticeCircleFeedRequestTimeout);
+      if (page == null) {
+        return CircleProfileState(owner: owner, unavailable: true);
+      }
+      return CircleProfileState(
+        owner: owner,
+        card: page.card,
+        posts: page.posts,
+        replies: page.replies,
+        nextCursor: page.nextCursor,
+      );
+    } on PracticeCircleNotFoundException {
+      return CircleProfileState(owner: owner, notFound: true);
+    }
+  }
+}
+
+/// autoDispose：離開個人頁就丟掉。兩個分頁各自一份狀態。
+final practiceCircleProfileProvider = AsyncNotifierProvider.autoDispose
+    .family<PracticeCircleProfileNotifier, CircleProfileState,
+        CircleProfileQuery>(
+  PracticeCircleProfileNotifier.new,
+);
