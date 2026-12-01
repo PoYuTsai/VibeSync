@@ -110,6 +110,9 @@ class _CollectionTimeoutApi {
   /// 伺服器那邊首抽發下來了沒（[_ServerDrawController] 的翻牌照它收場）。
   bool granted = false;
 
+  /// 設了就是已經換成付費方案：draw_status 照這個數字回這一窗的免費翻牌次數，不看首抽。
+  int? planAllowance;
+
   PracticeChatApiService api() => PracticeChatApiService(
         invoker: (name, {required body}) async {
           switch (body['mode']) {
@@ -124,13 +127,14 @@ class _CollectionTimeoutApi {
                 data: {'granted': true, 'consumed': false},
               );
             case 'draw_status':
+              final allowance = planAllowance ?? (granted ? 1 : 0);
               return PracticeInvokeResponse(
                 status: 200,
                 data: {
                   'draw': {
-                    'freeAllowance': granted ? 1 : 0,
+                    'freeAllowance': allowance,
                     'freeUsed': 0,
-                    'freeRemaining': granted ? 1 : 0,
+                    'freeRemaining': allowance,
                     'nextResetAt': '2999-01-01T04:00:00.000Z',
                   },
                 },
@@ -522,26 +526,6 @@ Widget collectionRouterApp({
   PracticeCollectionNotifier? collectionNotifier,
   List<Override> overrides = const [],
 }) {
-  final router = GoRouter(
-    routes: [
-      GoRoute(
-        path: '/',
-        builder: (context, state) => const PracticeCollectionScreen(),
-      ),
-      GoRoute(
-        path: '/paywall',
-        // 替身把入口印出來：翻牌撞牆要帶 practiceDraw（Onboarding 第 2 步）。
-        builder: (context, state) => Scaffold(
-          body: Column(
-            children: [
-              const Text('paywall-stub', key: ValueKey('paywall-stub')),
-              Text('entry:${PaywallEntry.fromRouteExtra(state.extra).name}'),
-            ],
-          ),
-        ),
-      ),
-    ],
-  );
   return ProviderScope(
     overrides: [
       ..._collectionOverrides(
@@ -555,9 +539,31 @@ Widget collectionRouterApp({
       ),
       ...overrides,
     ],
-    child: MaterialApp.router(routerConfig: router),
+    child: MaterialApp.router(routerConfig: _collectionTestRouter()),
   );
 }
+
+/// 圖鑑＋/paywall 替身的路由（[collectionRouterApp] 與自己帶 container 的測試共用）。
+GoRouter _collectionTestRouter() => GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, state) => const PracticeCollectionScreen(),
+        ),
+        GoRoute(
+          path: '/paywall',
+          // 替身把入口印出來：翻牌撞牆要帶 practiceDraw（Onboarding 第 2 步）。
+          builder: (context, state) => Scaffold(
+            body: Column(
+              children: [
+                const Text('paywall-stub', key: ValueKey('paywall-stub')),
+                Text('entry:${PaywallEntry.fromRouteExtra(state.extra).name}'),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
 
 void main() {
   // practice_girl_001 = Alice（slow_worker → N）
@@ -3531,11 +3537,13 @@ void main() {
       required _CollectionTimeoutApi api,
       required PracticeChatController controller,
       SubscriptionState subscription = const SubscriptionState(),
+      SubscriptionNotifier? subscriptionNotifier,
     }) {
       return collectionRouterApp(
         controller: controller,
         api: api.api(),
         subscription: subscription,
+        subscriptionNotifier: subscriptionNotifier,
         collectionNotifier: PracticeCollectionNotifier(),
         overrides: [
           practiceCollectionOwnerProvider
@@ -3662,9 +3670,11 @@ void main() {
       expect(find.byKey(paywall), findsNothing);
     });
 
-    testWidgets('首抽還在等圖鑑時按翻牌：先轉圈等；圖鑑逾時後停在「先讓圖鑑讀到」，不送、不進付費頁', (tester) async {
+    testWidgets('首抽還在等圖鑑時按翻牌：先轉圈等；圖鑑逾時後停在「先讓圖鑑讀到」，重試讀到、補發完再按就抽得到',
+        (tester) async {
       final api = _CollectionTimeoutApi([
         () => Completer<PracticeInvokeResponse>().future,
+        () async => _collectionOf(const {}),
       ]);
       final controller = serverDraws(api);
       await pumpApp(tester, routerApp(api: api, controller: controller));
@@ -3683,6 +3693,276 @@ void main() {
       expect(controller.drawCalls, 0, reason: '圖鑑讀不到、首抽的資格還沒確認：不送');
       expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
       expect(find.byKey(paywall), findsNothing);
+
+      // 接著重試讀到、補發首抽：額度列照伺服器寫「剩 1 次」，再按就抽得到。
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(api.grantCalls, 1);
+      expect(find.text('免費首抽 剩 1 次'), findsOneWidget);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1);
+      expect(controller.drawsWithoutGrant, 0);
+      expect(find.byKey(paywall), findsNothing);
+    });
+
+    // #143 主審第 3 輪 P2：要不要先擋看的是按下去這一刻的方案與額度，不是裝監聽時的 Free 判定。
+    testWidgets('Free 進頁、圖鑑讀不到之後升級：方案還在讀、讀到錯誤時照樣先擋；確定付費、額度補回之後照付費走，不擋',
+        (tester) async {
+      final subscription =
+          _SwitchableSubscriptionNotifier(const SubscriptionState());
+      final api = _CollectionTimeoutApi([
+        () => Completer<PracticeInvokeResponse>().future,
+      ]);
+      final controller = _ServerDrawController(
+        _lockedSeed(),
+        api.api(),
+        serverGranted: () => api.granted || api.planAllowance != null,
+      );
+      await pumpApp(
+        tester,
+        routerApp(
+          api: api,
+          controller: controller,
+          subscriptionNotifier: subscription,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(
+        kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
+      );
+      expect(find.byKey(errorKey), findsOneWidget);
+
+      // 買完回來、方案還在讀：還不算確定付費。
+      subscription.switchTo(const SubscriptionState(
+        tier: SubscriptionTierHelper.essential,
+        isLoading: true,
+      ));
+      await pressDraw(tester);
+      expect(controller.drawCalls, 0);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+
+      // 方案讀到錯誤：一樣不算確定。
+      subscription.switchTo(const SubscriptionState(
+        tier: SubscriptionTierHelper.essential,
+        error: 'sync_failed',
+      ));
+      await pressDraw(tester);
+      expect(controller.drawCalls, 0);
+
+      // 確定是 Essential、這一窗的額度補回來了；圖鑑還是讀不到。
+      api.planAllowance = 2;
+      subscription.switchTo(_essentialSubscription);
+      unawaited(controller.refreshDrawQuotaForNewTier());
+      await tester.pump();
+      await tester.pump();
+      expect(controller.currentState.drawFreeRemaining, 2);
+      expect(find.byKey(errorKey), findsOneWidget);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1, reason: '不需要首抽，照付費的方案與額度走');
+      expect(controller.drawsWithoutGrant, 0);
+      expect(find.byKey(paywall), findsNothing);
+      expect(api.grantCalls, 0);
+    });
+
+    testWidgets('等圖鑑的時候升級、之後圖鑑才逾時（監聽照樣裝上）：這一窗的免費翻牌剩 0 次也照付費走、交給伺服器，不擋',
+        (tester) async {
+      final subscription =
+          _SwitchableSubscriptionNotifier(const SubscriptionState());
+      final api = _CollectionTimeoutApi([
+        () => Completer<PracticeInvokeResponse>().future,
+      ]);
+      final controller = _ServerDrawController(
+        _lockedSeed(),
+        api.api(),
+        serverGranted: () => api.granted || api.planAllowance != null,
+      );
+      await pumpApp(
+        tester,
+        routerApp(
+          api: api,
+          controller: controller,
+          subscriptionNotifier: subscription,
+        ),
+      );
+      await tester.pump();
+
+      // 第 5 秒升級（發首抽的那一次已經確認是 Free、正在等圖鑑）。這一窗的免費翻牌已經
+      // 用完：額度列幫不上忙，只有「確定付費」能放行。
+      await tester.pump(const Duration(seconds: 5));
+      api.planAllowance = 0;
+      subscription.switchTo(_essentialSubscription);
+      unawaited(controller.refreshDrawQuotaForNewTier());
+      await tester.pump();
+      await tester.pump();
+      expect(controller.currentState.drawFreeRemaining, 0);
+
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pump();
+      expect(find.byKey(errorKey), findsOneWidget);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsNothing);
+      expect(find.byKey(paywall), findsNothing);
+    });
+
+    testWidgets('Free 但首抽已經領了還沒用（額度列「剩 1 次」）：圖鑑讀到之前一樣先擋（可用性取捨），重試讀到後再按就抽得到',
+        (tester) async {
+      final api = _CollectionTimeoutApi([
+        () => Completer<PracticeInvokeResponse>().future,
+        () async => _collectionOf(const {}),
+      ])
+        ..granted = true; // 之前就發下來了
+      final controller = serverDraws(api);
+      await pumpApp(tester, routerApp(api: api, controller: controller));
+      await tester.pump();
+      await tester.pump(
+        kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
+      );
+      expect(find.byKey(errorKey), findsOneWidget);
+      expect(find.text('免費首抽 剩 1 次'), findsOneWidget);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 0, reason: '只看方案：Free 在圖鑑讀到之前照樣先擋');
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsNothing);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1);
+      expect(controller.drawsWithoutGrant, 0);
+      expect(find.byKey(paywall), findsNothing);
+    });
+
+    testWidgets('還沒有任何一份收藏、讀不到之後又重新讀取（狀態列照樣有連不上與重試）：提示照樣請他按重試', (tester) async {
+      final owners = StreamController<String?>();
+      addTearDown(owners.close);
+      final reload = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () => Completer<PracticeInvokeResponse>().future,
+        () => reload.future,
+      ]);
+      final controller = serverDraws(api);
+      await pumpApp(
+        tester,
+        collectionRouterApp(
+          controller: controller,
+          api: api.api(),
+          collectionNotifier: PracticeCollectionNotifier(),
+          overrides: [
+            practiceCollectionOwnerProvider
+                .overrideWith((ref) => owners.stream),
+          ],
+        ),
+      );
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(
+        kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
+      );
+      expect(find.byKey(errorKey), findsOneWidget);
+
+      // 同一個帳號的登入狀態更新：重新讀取，錯誤跟著帶進讀取中、沒有任何一份收藏。
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 2);
+      final collection = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCollectionScreen)),
+      ).read(practiceCollectionProvider);
+      expect(collection.isLoading && collection.hasError, isTrue);
+      expect(collection.hasValue, isFalse);
+      expect(retryButton(), findsOneWidget);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 0);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+      expect(find.text(kFirstDrawCollectionReloadingMessage), findsNothing);
+
+      // 收尾：讓重新讀取結束。
+      reload.complete(_collectionOf(const {}));
+      await tester.pump();
+      await tester.pump();
+    });
+
+    // #143 主審第 3 輪 P3：帶著上次的收藏重新讀取時狀態列不畫，提示不能叫人按不存在的重試。
+    testWidgets('常駐的圖鑑已經是「舊值＋錯誤」、進頁後又重新讀取（狀態列不畫）：按翻牌只請他等一下', (tester) async {
+      final owners = StreamController<String?>();
+      addTearDown(owners.close);
+      final reload = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => Completer<PracticeInvokeResponse>().future, // 重建卡住 → 逾時
+        () => reload.future, // 進頁之後又重建：重新讀取中
+      ]);
+      final controller = serverDraws(api);
+      final container = ProviderContainer(
+        overrides: [
+          ..._collectionOverrides(
+            controller: controller,
+            api: api.api(),
+            collectionNotifier: PracticeCollectionNotifier(),
+          ),
+          practiceCollectionOwnerProvider.overrideWith((ref) => owners.stream),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 進頁之前：常駐的 provider 先讀到一份，之後同一個帳號重建時逾時。
+      container.listen(practiceCollectionProvider, (_, __) {});
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(
+        kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
+      );
+      final before = container.read(practiceCollectionProvider);
+      expect(before.hasError && before.hasValue && !before.isLoading, isTrue);
+
+      await tester.binding.setSurfaceSize(const Size(500, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(routerConfig: _collectionTestRouter()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsOneWidget);
+
+      // 同一個帳號的登入狀態更新：帶著上次的收藏重新讀取，狀態列整條不畫。
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 3);
+      expect(find.byKey(errorKey), findsNothing);
+      expect(find.text('重試'), findsNothing);
+
+      await pressDraw(tester);
+      expect(controller.drawCalls, 0);
+      expect(find.text(kFirstDrawCollectionReloadingMessage), findsOneWidget);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsNothing);
+      expect(find.byKey(paywall), findsNothing);
+
+      // 讀完：監聽收掉；補發的檢查看到已經有角色，不發。
+      reload.complete(_collectionOf(const {'practice_girl_001'}));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsNothing);
+      expect(api.grantCalls, 0);
     });
 
     testWidgets('對照：同一套替身在伺服器沒有首抽時真的會進付費頁（首抽卡住超過等候上限才送出，舊的取捨沒改）',
