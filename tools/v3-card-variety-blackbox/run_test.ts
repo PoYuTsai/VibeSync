@@ -259,7 +259,7 @@ Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => 
   );
 });
 
-Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值；新舊兩臂照那一輪的角色；沒帶就是原本的案例（主審第 1 輪）", () => {
+Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、4、要有值；新舊兩臂照那一輪的角色；沒帶就是原本的案例（主審第 1 輪）", () => {
   assertEquals(parseOptions(["--tag=x"]).round, null);
   const arms = ["--arms=awkward_fix,awkward_fix+ask_budget"];
   assertEquals(parseOptions(["--tag=x", arms[0], "--round=1"]).round, 1);
@@ -291,7 +291,16 @@ Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值�
     Error,
     "第 3 輪要",
   );
-  for (const bad of ["0", "4", "1.5", "x", ""]) {
+  // 第 4 輪（#127）：對照照第 3 輪（思考量沒上），新的再疊刀 2、刀 5、刀 3a、字 10–13。
+  const round4 =
+    "--arms=awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped,awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+joke_gate+open_window_strict+sweet_two+writer_tidy2";
+  assertEquals(parseOptions(["--tag=x", round4, "--round=4"]).round, 4);
+  assertThrows(
+    () => parseOptions(["--tag=x", arms[0], "--round=4"]),
+    Error,
+    "第 4 輪要",
+  );
+  for (const bad of ["0", "5", "1.5", "x", ""]) {
     assertThrows(
       () => parseOptions(["--tag=x", arms[0], `--round=${bad}`]),
       Error,

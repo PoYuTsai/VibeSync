@@ -44,8 +44,8 @@ import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { OUT_ROOT, tagDir } from "./out_dir.ts";
 import {
   parseQuestionSet,
-  QUESTION_SET_URL,
   questionCases,
+  questionSetFor,
   roundRoles,
   ROUNDS,
   type SessionBackground,
@@ -126,11 +126,18 @@ export const ARMS: Readonly<
   //   第 2 輪（刀 4＋字 1–9）對照組再疊 +no_auto_seed+writer_tidy+writer_scoped（刀 4 要寫卡除雷也生效才有作用，見
   //     armProblem；要單獨看刀 4，就兩臂都疊 writer_tidy、其中一臂再疊 no_auto_seed）
   //   第 3 輪（思考量）      對照組再疊 +writer_effort
+  //   第 4 輪（#127）        對照組照第 3 輪，新的再疊 +joke_gate+open_window_strict+sweet_two+writer_tidy2
   ask_budget: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
   no_auto_seed: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
   writer_tidy: { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" },
   writer_scoped: { ANALYZE_GUIDE_V3_WRITER_SCOPED: "on" },
   writer_effort: { ANALYZE_GUIDE_V3_WRITER_EFFORT: "on" },
+  // #127 第三階段的四個開關（docs/plans/2026-11-27-reply-card-phase3-spec.md 第 2–5 節）：刀 2 玩笑卡看時機、刀 5 她說想去
+  // 不算約、刀 3a 撒嬌只出兩張、字 10–13 寫卡提示詞第二批。都只在兩段式開時有作用（線上開著）。
+  joke_gate: { ANALYZE_GUIDE_V3_JOKE_GATE: "on" },
+  open_window_strict: { ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: "on" },
+  sweet_two: { ANALYZE_GUIDE_V3_SWEET_TWO: "on" },
+  writer_tidy2: { ANALYZE_GUIDE_V3_WRITER_TIDY2: "on" },
 };
 
 /// 臂名可以是 ARMS 裡的一個，或用「+」疊好幾個（開關取聯集，例 awkward_fix+ask_budget）。有不認得的、或同一個疊兩次就丟錯。
@@ -570,7 +577,7 @@ export interface Options {
   budgetUsd: number | null;
   repeat: number;
   only: string[] | null;
-  /// 盲選題庫（question_set.json）的第幾輪；沒給就是原本的案例（內建語料＋cases.json）。
+  /// 盲選題庫的第幾輪（第 1–3 輪 question_set.json、第 4 輪 question_set_r4.json）；沒給就是原本的案例（內建語料＋cases.json）。
   round: number | null;
   /// 只重評這個 tag 已經寫好的卡，不跑分析。
   rejudge: string | null;
@@ -744,6 +751,21 @@ export function loadCases(
 
 const ROOT = new URL("../../", import.meta.url);
 const CASES = new URL("tools/v3-card-variety-blackbox/cases.json", ROOT);
+
+/// 這次的題目與題庫原文（manifest 記原文的雜湊，出表時拿來對）。盲選輪次讀那一輪的題庫（第 4 輪是 question_set_r4.json），沒給
+/// 就是原本的案例。
+export async function loadRunCases(
+  round: number | null,
+  readText: (url: URL) => Promise<string> = Deno.readTextFile,
+): Promise<{ readonly casesText: string; readonly cases: VarietyCase[] }> {
+  const casesText = await readText(
+    round === null ? CASES : questionSetFor(round).url,
+  );
+  const cases = round === null
+    ? loadCases(JSON.parse(casesText).cases)
+    : questionCases(parseQuestionSet(JSON.parse(casesText)), round);
+  return { casesText, cases };
+}
 
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -1773,12 +1795,7 @@ async function main(): Promise<void> {
   if (await exists(outDir)) {
     throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
   }
-  const casesText = await Deno.readTextFile(
-    options.round === null ? CASES : QUESTION_SET_URL,
-  );
-  const allCases = options.round === null
-    ? loadCases(JSON.parse(casesText).cases)
-    : questionCases(parseQuestionSet(JSON.parse(casesText)), options.round);
+  const { casesText, cases: allCases } = await loadRunCases(options.round);
   const cases = pickCases(allCases, options.only);
   const prior: RunRecord[] | null = options.rejudge
     ? JSON.parse(

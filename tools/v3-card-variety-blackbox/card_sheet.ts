@@ -478,6 +478,11 @@ async function main(): Promise<void> {
   const from = tagDir(options.get("from")!);
   const read = (name: string) => Deno.readTextFile(new URL(name, from));
   const manifest = JSON.parse(await read("manifest.json"));
+  if (manifest.round === 4) {
+    throw new Error(
+      "第 4 輪照 App 的樣子一組一組出（#127 規格第 8 節），改用 set_sheet.ts",
+    );
+  }
   const questionSet = await Deno.readTextFile(QUESTION_SET_URL);
   const { base, next } = checkSource(manifest, await sha256(questionSet));
   const questions = questionCases(
