@@ -1950,6 +1950,13 @@ Deno.test("按讚：看不到的不收——超過 7 天、沒抽到的她、沒
       LIKES_ON,
     );
     assertEquals(res.status, 200, JSON.stringify(body));
+    const write = res.calls.find((c) => c.fn === "set_practice_circle_like");
+    assertEquals(write?.params, {
+      p_user_id: USER,
+      p_target_key: body.targetKey,
+      p_target_kind: body.targetKind,
+      p_liked: true,
+    }, "寫進 DB 的是這一個對象與它的種類");
   }
 });
 
@@ -1972,6 +1979,7 @@ Deno.test("取消讚不看對象：不讀貼文也不讀串，計完限流就寫
       "increment_model_usage",
       "set_practice_circle_like",
     ]);
+    assertEquals(res.calls[1].params.p_target_kind, body.targetKind);
   }
 });
 
