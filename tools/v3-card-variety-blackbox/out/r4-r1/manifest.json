@@ -1,0 +1,68 @@
+{
+  "tag": "r4-r1",
+  "mode": "paid",
+  "head": "e05ee10ecc79a997be49233668eb58c89459f9af",
+  "model": "claude-sonnet-5-5",
+  "judgeModel": "claude-sonnet-5",
+  "arms": [
+    "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+    "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+joke_gate+open_window_strict+sweet_two+writer_tidy2"
+  ],
+  "repeat": 2,
+  "round": 4,
+  "rejudge": null,
+  "cases": [
+    "r4_ask_where_ramen",
+    "r4_ask_weekend",
+    "r4_ask_job_opinion",
+    "r4_ask_seeking",
+    "r4_ask_movie",
+    "r4_sweet_miss",
+    "r4_sweet_cook",
+    "r4_praise_jacket",
+    "r4_stay_up",
+    "r4_sticker_praise",
+    "r4_burst_day",
+    "r4_cat_cable",
+    "r4_flat_cake",
+    "r4_morning_run",
+    "r4_coffee_machine",
+    "r4_ctrl_tease",
+    "r4_ctrl_bad_mood",
+    "r4_ctrl_cold",
+    "r4_real_invite"
+  ],
+  "casesSha256": "a187242ffd03a40bca882f501b2f4c9973c191248514d02f372d9dba4adf167c",
+  "systemPromptSha256": [
+    "77b2a4e401af15ac263d2ad982e6d23f5debfac2cf0d3924d9355d97f4a0db5d",
+    "0a9aef623f76cec11c4ac6089e1be22e5bb854dc1a8693566b23dc5725fbc7a0",
+    "e4d7b0a32afab0826cd310a08a63f12dc442e17ae0db840152a3a32fe795a0a8",
+    "deb21586972961039f4284f5ef5f22d379725cc70d7de2f2e38f72a2d170ffaa"
+  ],
+  "liveEnv": {
+    "ANALYZE_GUIDE_V3": "on",
+    "ANALYZE_GUIDE_V3_NO_IOU": "on",
+    "ANALYZE_GUIDE_V3_PHRASE_TIDY": "on",
+    "ANALYZE_GUIDE_V3_PREV_ROUND": "on",
+    "ANALYZE_GUIDE_V3_RELATION": "on",
+    "ANALYZE_GUIDE_V3_SHORT_PRAISE": "on",
+    "ANALYZE_GUIDE_V3_SWEET_SHORT": "on",
+    "ANALYZE_GUIDE_V3_TENSION_STYLE": "on",
+    "ANALYZE_GUIDE_V3_TWO_STAGE": "on",
+    "ANALYZE_GUIDE_V3_TYPING_STYLE": "on",
+    "ANALYZE_GUIDE_V3_WRITER_TRIM": "on",
+    "ANALYZE_STREAM_SONNET_55": "true"
+  },
+  "estimate": {
+    "runs": 76,
+    "maxCalls": 148,
+    "typicalUsd": 0.9576451999999998,
+    "upperBoundUsd": 12.003214999999999,
+    "suggestedBudgetUsd": 2
+  },
+  "calls": 148,
+  "spentUsd": 0.7683002000000005,
+  "tokensPerChar": 2,
+  "maxCalls": 152,
+  "budgetUsd": 2
+}
