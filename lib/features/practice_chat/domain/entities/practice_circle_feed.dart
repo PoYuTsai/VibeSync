@@ -402,6 +402,30 @@ class CircleFeedPage {
   }
 }
 
+final RegExp _circlePostKeyPattern =
+    RegExp(r'^[cg]:[a-z0-9_]+:(\d{4})-(\d{2})-(\d{2}):[01]$');
+
+/// 貼文鍵的格式（同 server 的 `circleAuthorOfKey`）：`c:{作者}:{YYYY-MM-DD}:{0|1}`（路人、
+/// 城市帳號）或 `g:{她}:{…}`，日期要是真的日期。串詳情拿到格式不對的鍵就直接說看不到、
+/// 不打 API（#141 主審 P3）；看不看得到還是 server 決定。
+bool isCirclePostKey(String key) {
+  final match = _circlePostKeyPattern.firstMatch(key);
+  if (match == null) return false;
+  final year = int.parse(match[1]!);
+  final month = int.parse(match[2]!);
+  final day = int.parse(match[3]!);
+  final date = DateTime.utc(year, month, day);
+  // DateTime 會把 2 月 30 日進位成 3 月 2 日：對不回去就不是真的日期。
+  return date.year == year && date.month == month && date.day == day;
+}
+
+final RegExp _circleAuthorIdPattern =
+    RegExp(r'^(?:pb_\d{3}|city_[a-z0-9_]+|practice_girl_\d{3})$');
+
+/// 個人頁的帳號 id：路人 `pb_NNN`、城市帳號 `city_…`、她 `practice_girl_NNN`。格式不對就
+/// 直接說看不到、不打 API（#141 主審 P3）。
+bool isCircleAuthorId(String id) => _circleAuthorIdPattern.hasMatch(id);
+
 /// 分頁游標只收 null 或非空字串；其他型別代表回應壞掉（#138 主審第 1 輪 P2）。
 bool _isValidCursor(Object? raw) =>
     raw == null || (raw is String && raw.trim().isNotEmpty);

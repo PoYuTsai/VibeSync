@@ -935,6 +935,53 @@ void main() {
     });
   });
 
+  group('網址參數的格式（#141 主審 P3）', () {
+    test('貼文鍵：同 server 的格式，日期要是真的日期', () {
+      for (final key in [
+        'c:pb_002:2026-11-27:1',
+        'g:practice_girl_001:2026-11-27:0',
+        'c:city_food:2024-02-29:1',
+      ]) {
+        expect(isCirclePostKey(key), isTrue, reason: key);
+      }
+      for (final key in [
+        'bogus',
+        '',
+        'c:pb_002:2026-02-30:1', // 沒有 2 月 30 日
+        'c:pb_002:2026-13-01:1',
+        'c:pb_002:2026-11-27:2', // 一天只有 0、1 兩格
+        'x:pb_002:2026-11-27:1',
+        'c:PB_002:2026-11-27:1',
+        'c:pb 002:2026-11-27:1',
+        'c:pb_002:2026-11-27:1#w0.1', // 留言鍵不是貼文鍵
+        'c:../bad:2026-11-27:1',
+        ' c:pb_002:2026-11-27:1',
+      ]) {
+        expect(isCirclePostKey(key), isFalse, reason: key);
+      }
+    });
+
+    test('帳號 id：路人 pb_NNN、城市帳號 city_…、她 practice_girl_NNN', () {
+      for (final id in ['pb_002', 'city_food', 'city_weather', 'practice_girl_001']) {
+        expect(isCircleAuthorId(id), isTrue, reason: id);
+      }
+      for (final id in [
+        'bogus',
+        '',
+        '../bad',
+        'pb_02',
+        'pb_0002',
+        'PB_002',
+        'city_',
+        'city_../x',
+        'practice_girl_1',
+        'pb_002&tab=replies',
+      ]) {
+        expect(isCircleAuthorId(id), isFalse, reason: id);
+      }
+    });
+  });
+
   group('留言樹的攤平', () {
     test('第一層照編號；底下照深度優先；第三層以後攤平並標回覆對象；接不上的不顯示', () {
       final groups = circleCommentGroups([

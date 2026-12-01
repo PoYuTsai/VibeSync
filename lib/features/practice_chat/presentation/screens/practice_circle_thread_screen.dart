@@ -33,7 +33,8 @@ CircleThreadView? circleThreadViewFor(
 class PracticeCircleThreadScreen extends StatelessWidget {
   const PracticeCircleThreadScreen({super.key, required this.postKey});
 
-  /// 路由帶進來的貼文鍵（已經 decode）；空的＝網址壞了，直接顯示看不到。
+  /// 路由帶進來的貼文鍵（已經 decode）；空的或格式不對（[isCirclePostKey]）＝網址壞了，
+  /// 直接顯示看不到、不打 API。
   final String postKey;
 
   static const loadingKey = ValueKey('circle-thread-loading');
@@ -51,7 +52,9 @@ class PracticeCircleThreadScreen extends StatelessWidget {
     final key = postKey.trim();
     return CircleSubpageScaffold(
       title: '貼文',
-      body: key.isEmpty ? const _ThreadNotFound() : _ThreadBody(postKey: key),
+      body: isCirclePostKey(key)
+          ? _ThreadBody(postKey: key)
+          : const _ThreadNotFound(),
     );
   }
 }

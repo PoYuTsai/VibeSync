@@ -490,6 +490,21 @@ void main() {
       expect(server.callsOf('practice_circle_thread'), isEmpty);
     });
 
+    testWidgets('鍵不是空的、但格式不對：一樣直接說看不到，不打 API（#141 主審 P3）',
+        (tester) async {
+      for (final key in ['bogus', 'c:pb_002:2026-02-30:1', '../../etc']) {
+        final server = _FakeServer();
+        await tester.pumpWidget(_app(
+          server,
+          location: circleThreadLocation(key),
+        ));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleThreadScreen.notFoundKey), findsOneWidget,
+            reason: key);
+        expect(server.callsOf('practice_circle_thread'), isEmpty, reason: key);
+      }
+    });
+
     testWidgets('連不上：錯誤與重試；重試成功換成內容', (tester) async {
       var fail = true;
       final server = _FakeServer(
@@ -933,6 +948,21 @@ void main() {
       await _settle(tester);
       expect(find.byKey(PracticeCircleProfileScreen.notFoundKey), findsOneWidget);
       expect(server.callsOf('practice_circle_profile'), isEmpty);
+    });
+
+    testWidgets('id 不是空的、但格式不對：一樣直接說看不到，不打 API（#141 主審 P3）',
+        (tester) async {
+      for (final id in ['bogus', '../bad', 'pb_002&tab=replies']) {
+        final server = _FakeServer();
+        await tester.pumpWidget(_app(
+          server,
+          location: circleProfileLocation(id),
+        ));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleProfileScreen.notFoundKey), findsOneWidget,
+            reason: id);
+        expect(server.callsOf('practice_circle_profile'), isEmpty, reason: id);
+      }
     });
 
     testWidgets('第一次就連不上：整頁錯誤與重試；重試成功換成卡片', (tester) async {
