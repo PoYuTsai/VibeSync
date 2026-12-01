@@ -1192,6 +1192,24 @@ export const OPEN_WINDOW_READ_LEAK_SENTINELS: readonly string[] = [
 export const OPEN_WINDOW_STRICT_B13_TRIGGER =
   "她開窗（問他時間、說她有空、問他要不要一起）";
 
+/// 上面那一句的外洩哨兵（Codex 主審第 1 輪 P2）：開關開時這一句進讀局面的條目，選中 B13 時也進寫卡與說明；模型照抄、又沒帶
+/// 「B13」編號時，原本的檢查擋不住。開頭與括號裡那一串各一條（模型可能只抄括號裡的），都帶只有提示詞才會寫的記號（「她開窗（」
+/// 這種條目寫法、用「他」「她」並列三種開窗的說法）；判讀、卡片、說明都是對著「你」講，不會這樣寫。
+export const OPEN_WINDOW_STRICT_TRIGGER_SENTINELS: readonly string[] = [
+  "她開窗（問他時間",
+  "問他時間、說她有空、問他要不要一起",
+];
+
+/// 她說想去不算約開時讀局面、寫卡、說明都多比的那一份（原樣與簡轉繁整理過的，去掉重複）。
+export const OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS: readonly string[] = [
+  ...new Set([
+    ...OPEN_WINDOW_STRICT_TRIGGER_SENTINELS,
+    ...OPEN_WINDOW_STRICT_TRIGGER_SENTINELS.map((s) =>
+      normalizeOutgoingScript(s) ?? s
+    ),
+  ]),
+];
+
 /// 開關開時讀局面與計畫用的條目：只把 B13 的觸發換成 OPEN_WINDOW_STRICT_B13_TRIGGER，其他一字不動。說明書的 B13 不是「她開窗（」
 /// 開頭、或不是剛好一條時丟錯：Bruce 改了說明書、這裡沒跟著改時，測試會先失敗，不會悄悄換錯。
 export function openWindowStrictEntries(

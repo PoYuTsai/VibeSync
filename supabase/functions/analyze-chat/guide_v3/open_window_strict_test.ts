@@ -8,7 +8,8 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { leakVariants } from "../../_shared/prompt_leak_harness.ts";
 import { GUIDE_V3_ENTRIES } from "./entries.ts";
-import { vetPlanText } from "./finalize.ts";
+import { vetExplanation } from "./explain.ts";
+import { finalizeCard, vetPlanText } from "./finalize.ts";
 import { type GuideV3Plan, HOLD_WAIT_FALLBACK, planTurn } from "./plan.ts";
 import type { ReadTags, TwoStageTags } from "./read_tags.ts";
 import { decidePush } from "./rules.ts";
@@ -19,11 +20,14 @@ import {
   OPEN_WINDOW_READ_SENTINELS,
   OPEN_WINDOW_STRICT_B13_TRIGGER,
   OPEN_WINDOW_STRICT_NOTE,
+  OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS,
+  OPEN_WINDOW_STRICT_TRIGGER_SENTINELS,
   openWindowStrictEntries,
   READ_TWO_STAGE_NOTES,
   readSystemPromptTwoStage,
   readSystemPromptTwoStageWithRelation,
   readTwoStageNotes,
+  TWO_STAGE_WRITER_SENTINELS,
 } from "./two_stage_prompts.ts";
 
 /// 說明書原文的 B13（不動）。
@@ -293,4 +297,112 @@ Deno.test("判讀檢查：照抄「開窗」那一段的各種寫法都不給；
   // 沒開：照抄那一段也不在這份檢查裡（跟今天一樣，只比原本的哨兵）。
   const copied = `她在問你。${OPEN_WINDOW_READ_SENTINELS[2]}。`;
   assertEquals(vetted(copied, "", []).judgment, copied);
+});
+
+// ── B13 新觸發句的外洩哨兵（Codex 主審第 1 輪 P2）─────────────────────────────
+
+Deno.test("B13 新觸發句的哨兵：每條照抄自新觸發、帶只有提示詞才會寫的記號、至少 8 個字；整理過的那份一起比", () => {
+  assertEquals(OPEN_WINDOW_STRICT_TRIGGER_SENTINELS.length, 2);
+  for (const sentinel of OPEN_WINDOW_STRICT_TRIGGER_SENTINELS) {
+    assert(OPEN_WINDOW_STRICT_B13_TRIGGER.includes(sentinel), sentinel);
+    assert(
+      sentinel.startsWith("她開窗（") || sentinel.includes("、說她有空、"),
+      `沒有提示詞記號：${sentinel}`,
+    );
+    assert(
+      [...sentinel.normalize("NFKC").replace(/\s+/g, "")].length >= 8,
+      sentinel,
+    );
+    assert(
+      OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS.includes(sentinel),
+      sentinel,
+    );
+  }
+});
+
+function writtenCard(message: string) {
+  return {
+    card: 1,
+    messages: [message],
+    hasInventedDetail: false,
+    expectedReaction: "",
+  };
+}
+
+/// 開關開時三邊多比的哨兵：讀局面是「開窗」那一段加 B13 新觸發句，寫卡與說明是 B13 新觸發句（stream_flow.ts）。
+const READ_EXTRA = [
+  ...OPEN_WINDOW_READ_LEAK_SENTINELS,
+  ...OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS,
+];
+const WRITER_EXTRA = [
+  ...TWO_STAGE_WRITER_SENTINELS,
+  ...OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS,
+];
+
+Deno.test("判讀、卡片、說明照抄 B13 新觸發句（整句與各種寫法）都不給；同一段字沒給這份哨兵（沒開）時照給；一般的判讀、卡片、說明照給", () => {
+  const copies = [
+    OPEN_WINDOW_STRICT_B13_TRIGGER,
+    ...OPEN_WINDOW_STRICT_TRIGGER_SENTINELS.flatMap((s) => leakVariants(s)),
+  ];
+  const missed: string[] = [];
+  for (const copy of copies) {
+    const judgment = `她在約你，${copy}，可以接著聊。`;
+    if (vetted(judgment, "", READ_EXTRA).judgment !== "") {
+      missed.push(`判讀：${copy}`);
+    }
+    if (vetted(judgment, "", OPEN_WINDOW_READ_LEAK_SENTINELS).judgment === "") {
+      missed.push(`判讀（沒有這份哨兵也擋，測不到）：${copy}`);
+    }
+    const card = finalizeCard(
+      writtenCard(`${copy} 那就這週末吧`),
+      { voice: "預設" },
+      "",
+      WRITER_EXTRA,
+    );
+    if (card.ok || card.reason !== "prompt_leak") missed.push(`卡片：${copy}`);
+    const control = finalizeCard(
+      writtenCard(`${copy} 那就這週末吧`),
+      { voice: "預設" },
+      "",
+      TWO_STAGE_WRITER_SENTINELS,
+    );
+    if (!control.ok) missed.push(`卡片（沒有這份哨兵也擋，測不到）：${copy}`);
+    const explanation = `她${copy}，所以可以直接約。`;
+    if (
+      vetExplanation(explanation, OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS).ok
+    ) {
+      missed.push(`說明：${copy}`);
+    }
+    if (!vetExplanation(explanation).ok) {
+      missed.push(`說明（沒有這份哨兵也擋，測不到）：${copy}`);
+    }
+  }
+  assertEquals(missed, []);
+  for (const judgment of ORDINARY_JUDGMENTS) {
+    assertEquals(vetted(judgment, "", READ_EXTRA).judgment, judgment);
+  }
+  for (
+    const message of [
+      "你哪天有空 我們一起去吃",
+      "週六我有空 要不要一起去",
+      "我問一下時間 再跟你說",
+    ]
+  ) {
+    assert(
+      finalizeCard(writtenCard(message), { voice: "預設" }, "", WRITER_EXTRA)
+        .ok,
+      message,
+    );
+  }
+  for (
+    const explanation of [
+      "她問你什麼時候有空，直接給時間就好。",
+      "她說她週六有空，這是她在給你機會。",
+    ]
+  ) {
+    assert(
+      vetExplanation(explanation, OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS).ok,
+      explanation,
+    );
+  }
 });

@@ -16,6 +16,7 @@ import {
   OPEN_WINDOW_READ_SENTINELS,
   OPEN_WINDOW_STRICT_B13_TRIGGER,
   OPEN_WINDOW_STRICT_NOTE,
+  OPEN_WINDOW_STRICT_TRIGGER_SENTINELS,
   SWEET_SHORT_CARD_PART,
   SWEET_TWO_NEXT_TEXT,
   WRITER_TIDY2_AMOUNT_FROM,
@@ -356,6 +357,62 @@ Deno.test("從正式入口：她說想去不算約開：判讀照抄「開窗」
       }),
     ),
     ordinary,
+  );
+});
+
+/// 只開兩段式（線上其他開關都不設）：測只開這一個開關時哨兵照樣擋，不靠同時開別的開關（Codex 主審第 1 輪 P2）。
+const TWO_STAGE_ONLY: Record<string, string | undefined> = {
+  ...Object.fromEntries(Object.keys(BASE_ENV).map((k) => [k, undefined])),
+  ANALYZE_GUIDE_V3: "on",
+  ANALYZE_GUIDE_V3_TWO_STAGE: "on",
+};
+const slotsOf = (out: V3HarnessOutcome) =>
+  cardEvents(out).map((e) => e.slot as number);
+const explainedOf = (out: V3HarnessOutcome) =>
+  out.events.filter((e) => e.type === "analysis.card_explain").map((e) =>
+    e.card as number
+  );
+
+Deno.test("從正式入口：只開兩段式與她說想去不算約（其他開關都沒設）、標到開窗與 B13：判讀、卡片、說明照抄 B13 的新觸發句都不給；同樣只開兩段式、這個開關沒開時照給", async () => {
+  const read = {
+    ...READ,
+    herMove: "開窗",
+    matchedEntries: ["B13"],
+    readForUser: `她在約你。${OPEN_WINDOW_STRICT_B13_TRIGGER}。`,
+  };
+  const args = {
+    read,
+    cardText: (card: number) =>
+      card === 1 ? `${OPEN_WINDOW_STRICT_B13_TRIGGER} 那就這週末` : undefined,
+    explainText: (card: number) =>
+      card === 2
+        ? `她${OPEN_WINDOW_STRICT_TRIGGER_SENTINELS[1]}，所以可以直接約。`
+        : undefined,
+  };
+  const off = await analyze({ env: TWO_STAGE_ONLY, ...args });
+  const on = await analyze({
+    env: { ...TWO_STAGE_ONLY, ...OPEN_WINDOW_ON },
+    ...args,
+  });
+  assertEquals(off.status, 200);
+  assertEquals(on.status, 200);
+  // 這個開關有作用：寫卡與說明看到的是新的觸發句（真的走到了寫卡與說明）。
+  assert(
+    userText(bodyOf(on, "write")!).includes(OPEN_WINDOW_STRICT_B13_TRIGGER),
+  );
+  assert(
+    userText(bodyOf(on, "explain")!).includes(OPEN_WINDOW_STRICT_B13_TRIGGER),
+  );
+  // 沒開：照抄的字不在檢查裡，照給。
+  assertEquals(judgmentOf(off), read.readForUser);
+  assert(slotsOf(off).includes(1), JSON.stringify(slotsOf(off)));
+  assert(explainedOf(off).includes(2), JSON.stringify(explainedOf(off)));
+  // 開了：判讀不給、第 1 張拿掉、第 2 張的說明不給；其他照送。
+  assertEquals(judgmentOf(on), "");
+  assertEquals(slotsOf(on), slotsOf(off).filter((slot) => slot !== 1));
+  assertEquals(
+    explainedOf(on),
+    explainedOf(off).filter((card) => card !== 1 && card !== 2),
   );
 });
 
