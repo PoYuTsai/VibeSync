@@ -145,7 +145,9 @@ class _MomentsBody extends StatelessWidget {
         onRetry: onRetry,
       );
     }
-    if (feed.isLoading && !feed.hasValue) {
+    // 換帳號重抓中（依賴改變的重建，Riverpod 會留著前一個帳號的值）：不顯示那些貼文，
+    // 當成還在載入（生活圈 #138 主審第 1 輪 P1，同一個形狀）。下拉重整不算，照舊留著。
+    if (feed.isLoading && (!feed.hasValue || feed.isReloading)) {
       return const PracticeMomentsMessage(
         stateKey: loadingKey,
         icon: Icons.hourglass_empty_rounded,
