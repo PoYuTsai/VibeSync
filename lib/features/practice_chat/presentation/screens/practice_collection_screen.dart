@@ -63,6 +63,11 @@ const String kDrawQuotaUnconfirmedMessage = '翻牌次數還在更新，請稍�
 const String kFirstDrawCollectionUnconfirmedMessage =
     '圖鑑還沒讀到，先按下面的「重試」，讀到之後再翻牌。';
 
+/// 同上，但狀態列上沒有「重試」可按（帶著上次的收藏重新讀取時整條不畫）：只請他等一下
+/// （#143 主審第 3 輪 P3）。
+@visibleForTesting
+const String kFirstDrawCollectionReloadingMessage = '圖鑑正在重新讀取，請稍後再翻牌。';
+
 /// 發光時間軸（0→1）映強度：前 8%（約 120 ms）快速亮起，接住光球落位那一下 →
 /// 停留到 40% → 淡出，收尾歸 0 不殘留。
 @visibleForTesting
@@ -126,7 +131,7 @@ class _PracticeCollectionScreenState
   Future<void>? _firstDrawGrant;
 
   /// 圖鑑讀不到、首抽先沒發時，等圖鑑之後讀成功再試一次的監聽（#143 主審 P2）。還在等
-  /// （不是 null）＝首抽的資格還沒確認，翻牌先不送（#143 主審第 2 輪 P2）。
+  /// （不是 null）＝首抽的資格還沒確認；翻牌要不要先擋見 [_firstDrawBlockedByCollection]。
   ProviderSubscription<AsyncValue<Set<String>>>? _collectionRecovery;
 
   /// 跑一次發首抽，並記在 [_firstDrawGrant]：翻牌鈕在它結束之前會先等。
@@ -143,7 +148,7 @@ class _PracticeCollectionScreenState
   /// 成功），再走一次同樣的檢查（帳號沒換、確定是 Free、圖鑑是空的）。圖鑑加了 15 秒
   /// 的 timeout 之後，慢一點的那次不會晚點成功了，不補這一步，這一頁裡就發不到首抽，
   /// 按翻牌會直接進付費頁（#143 主審 P2）。伺服器那邊冪等，多試一次也不會多發。監聽
-  /// 還在等的時候按翻牌先不送、請他先讓圖鑑讀到（[_onDrawPressed]）。
+  /// 還在等的時候，翻牌要不要先擋見 [_firstDrawBlockedByCollection]。
   void _retryFirstDrawWhenCollectionLoads() {
     _collectionRecovery?.close();
     _collectionRecovery = ref.listenManual<AsyncValue<Set<String>>>(
@@ -509,13 +514,15 @@ class _PracticeCollectionScreenState
       unawaited(_drawAfterFirstDrawGrant(pendingGrant));
       return;
     }
-    // 圖鑑讀不到、首抽的資格還沒確認（監聽在等圖鑑恢復，見
-    // [_retryFirstDrawWhenCollectionLoads]）：先不送。還沒領首抽的新 Free 使用者送出去，
-    // 伺服器會回 402、把人送進付費頁；錯誤狀態下的零張也不能當成空圖鑑直接發首抽。請他
-    // 先讓圖鑑讀到：讀到之後會補發，再按就翻得到。按了重試、結果還沒回來時也一樣（#143
-    // 主審第 2 輪 P2）。
-    if (_collectionRecovery != null) {
-      _showDrawSnackBar(kFirstDrawCollectionUnconfirmedMessage);
+    // 圖鑑讀不到、首抽的資格還沒確認：先不送（見 [_firstDrawBlockedByCollection]）。
+    // 請他先讓圖鑑讀到：讀到之後會補發，再按就翻得到。狀態列上沒有「重試」可按（帶著上次
+    // 的收藏重新讀取中）就不叫人按，只請他等一下。
+    if (_firstDrawBlockedByCollection()) {
+      _showDrawSnackBar(
+        _CollectionLoadState.showsRetry(ref.read(practiceCollectionProvider))
+            ? kFirstDrawCollectionUnconfirmedMessage
+            : kFirstDrawCollectionReloadingMessage,
+      );
       return;
     }
 
@@ -606,6 +613,22 @@ class _PracticeCollectionScreenState
   /// 付費前判斷就不拿它擋人，交給伺服器裁決。
   int? _knownFreeRemaining(PracticeChatState state) =>
       _drawQuotaSnapshotExpired(state) ? null : state.drawFreeRemaining;
+
+  /// 翻牌要先擋、等圖鑑讀到（#143 主審第 2 輪 P2）：圖鑑讀不到時裝上的監聽還在等
+  /// （[_collectionRecovery]），送出去可能因為還沒有首抽被伺服器回 402、把人送進付費頁。
+  /// 看的是按下去這一刻的方案，不是當初裝監聽時的 Free 判定（#143 主審第 3 輪 P2）：
+  /// 現在確定是付費（例如從 SR 券的入口買完回來，或等圖鑑的時候升級）就不需要首抽，放行，
+  /// 走原本的方案與額度判斷。方案讀的是現在登入的帳號；還在讀、讀到錯誤都不算確定，照樣
+  /// 先擋。首抽領了還沒用的 Free 使用者也照樣先擋，圖鑑讀到就解除（#143 主審第 3 輪列的
+  /// 可用性取捨）。
+  bool _firstDrawBlockedByCollection() {
+    if (_collectionRecovery == null) return false;
+    final subscription = ref.read(subscriptionProvider);
+    final confirmedPaid = !subscription.isLoading &&
+        subscription.error == null &&
+        !subscription.isFreeUser;
+    return !confirmedPaid;
+  }
 
   /// 這一翻已知會扣額度：伺服器說今天的免費翻牌剩 0 次、可以扣額度加抽，而且還沒過下一次
   /// 重置點（過了就是新的一窗，剩 0 是舊數字）。剩幾次不知道、重置點讀不懂、不能加抽，
@@ -731,7 +754,8 @@ class _PracticeCollectionScreenState
   /// 首抽還在發的時候按了翻牌：翻牌鈕轉圈等它回來（最多 [kFirstDrawGrantWait]），
   /// 再照常走一次翻牌判斷。發放失敗或逾時也照常送出、由 server 裁決，402 → 付費頁的
   /// 後備路徑不變；逾時之後首抽才到，補水會解除 402 的鎖。等的時候圖鑑讀不到（那一次
-  /// 因此結束），再走一次判斷時會停在「先讓圖鑑讀到」，不送出。
+  /// 因此結束），再走一次判斷時會停在「先讓圖鑑讀到」（[_firstDrawBlockedByCollection]），
+  /// 不送出。
   Future<void> _drawAfterFirstDrawGrant(Future<void> grant) async {
     setState(() => _waitingForFirstDrawGrant = true);
     await grant.timeout(kFirstDrawGrantWait, onTimeout: () {});
@@ -2114,6 +2138,12 @@ class _CollectionLoadState extends StatelessWidget {
   final AsyncValue<Set<String>> collection;
   final VoidCallback onRetry;
 
+  /// 狀態列上有沒有「重試」可按：讀不到、而且不是帶著上次的收藏重新讀取中（那時整條
+  /// 不畫）。[build] 照它畫按鈕，翻牌的提示也照它決定要不要叫人按重試，兩邊不會說不一樣
+  /// （#143 主審第 3 輪 P3）。
+  static bool showsRetry(AsyncValue<Set<String>> collection) =>
+      collection.hasError && !(collection.hasValue && collection.isLoading);
+
   @override
   Widget build(BuildContext context) {
     final failed = collection.hasError;
@@ -2142,7 +2172,7 @@ class _CollectionLoadState extends StatelessWidget {
               ),
             ),
           ),
-          if (failed)
+          if (showsRetry(collection))
             TextButton(
               onPressed: onRetry,
               style: TextButton.styleFrom(
