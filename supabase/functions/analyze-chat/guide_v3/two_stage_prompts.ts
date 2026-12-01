@@ -88,12 +88,12 @@ export const TWO_STAGE_READ_LEAK_SENTINELS: readonly string[] = [
 ];
 
 /// 讀局面兩段式的欄位說明：甜話短回開時 worthyLines 那一條換成多「撒嬌」的寫法、不記帳不承諾開時 herAffection 下面多 herTired
-/// 那一行（readTwoStageNotes），都沒開跟今天一字不差。
+/// 那一行、她說想去不算約開時最後多「開窗」的定義（readTwoStageNotes），都沒開跟今天一字不差。
 export function readSystemPromptTwoStage(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
   entries: readonly GuideV3Entry[] = GUIDE_V3_ENTRIES,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
-  options: { readonly sweetShort?: boolean; readonly noIou?: boolean } = {},
+  options: ReadTwoStageNoteOptions = {},
 ): string {
   return readSystemPrompt(
     sections,
@@ -109,7 +109,7 @@ export function readSystemPromptTwoStageWithRelation(
   sections: Readonly<Record<GuideV3SectionId, string>> = GUIDE_V3_SECTIONS,
   entries: readonly GuideV3Entry[] = GUIDE_V3_ENTRIES,
   leakDirective: string = PROMPT_LEAK_DEFENSE_DIRECTIVE,
-  options: { readonly sweetShort?: boolean; readonly noIou?: boolean } = {},
+  options: ReadTwoStageNoteOptions = {},
 ): string {
   return readSystemPrompt(
     sections,
@@ -1012,8 +1012,15 @@ export const NO_IOU_READ_LEAK_SENTINELS: readonly string[] = [
 /// 讀局面兩段式的欄位說明：甜話短回開時 worthyLines 那一條換成 SWEET_WORTHY_LINES_NOTE、不記帳不承諾開時 herAffection 那一行
 /// 下面多 HER_TIRED_NOTE（兩個各自獨立，都開就兩處都改；原文那一行對不上就丟錯，測試會先失敗）；都沒開就是 READ_TWO_STAGE_NOTES
 /// 原文。
+export interface ReadTwoStageNoteOptions {
+  readonly sweetShort?: boolean;
+  readonly noIou?: boolean;
+  /// 她說想去不算約（開關 ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，#127 刀 5）：最後多一段「開窗」的定義（OPEN_WINDOW_STRICT_NOTE）。
+  readonly openWindowStrict?: boolean;
+}
+
 export function readTwoStageNotes(
-  options: { readonly sweetShort?: boolean; readonly noIou?: boolean } = {},
+  options: ReadTwoStageNoteOptions = {},
 ): string {
   const edits: LineEdit[] = [
     // 回兩行＝那一行照留、下面插一行。
@@ -1027,9 +1034,55 @@ export function readTwoStageNotes(
       ? [{ startsWith: "- worthyLines：", edit: () => SWEET_WORTHY_LINES_NOTE }]
       : []),
   ];
-  return edits.length > 0
+  const notes = edits.length > 0
     ? applyLineEdits(READ_TWO_STAGE_NOTES, edits)
     : READ_TWO_STAGE_NOTES;
+  return options.openWindowStrict
+    ? `${notes}\n\n${OPEN_WINDOW_STRICT_NOTE}`
+    : notes;
+}
+
+/// 她說想去不算約（開關 ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，#127 規格第 3 節「刀 5」；Bruce 2026-12-01「照規格的預設」）：讀局面看到的
+/// 「開窗」加一句定義，接在兩段式欄位說明的最後（readTwoStageNotes）。只改讀局面那一份，說明書原文（guide_text.ts）不動。研究：她說
+/// 「我這週末想去」容易被標成開窗、排出「週末我帶你去 時間我來排」，自己攬下安排的卡兩批都是 75–79% 尷尬。
+export const OPEN_WINDOW_STRICT_NOTE = `## herMove 的「開窗」
+開窗：她問他什麼時候有空、說她哪天有空、問他要不要一起，或主動提可以一起去。她只是說自己想去某個地方、問地點或怎麼去，不算開窗，算問他的事。`;
+
+/// 上面那一段的外洩哨兵（開關開時，判讀與要等她做什麼照抄就不給，比的位置跟 SWEET_READ_LEAK_SENTINELS 一樣）：照抄自那一段，
+/// 而且帶只有提示詞才會寫的記號（欄位名、「不算開窗，算問他的事」這種判法）；一般判讀自己也會講的話（「她只是說自己想去那家店」）
+/// 不當哨兵。
+export const OPEN_WINDOW_READ_SENTINELS: readonly string[] = [
+  "herMove 的「開窗」",
+  "說她哪天有空、問他要不要一起，或主動提可以一起去",
+  "問地點或怎麼去，不算開窗，算問他的事",
+];
+
+/// 她說想去不算約開時交給 vetPlanText 多比的哨兵（原樣與簡轉繁整理過的，去掉重複）。
+export const OPEN_WINDOW_READ_LEAK_SENTINELS: readonly string[] = [
+  ...new Set([
+    ...OPEN_WINDOW_READ_SENTINELS,
+    ...OPEN_WINDOW_READ_SENTINELS.map((s) => normalizeOutgoingScript(s) ?? s),
+  ]),
+];
+
+/// 刀 5 的 B13 觸發（讀局面與寫卡看到的那份；說明書 entries.ts 原文不動）：跟「開窗」的定義同一個說法。
+export const OPEN_WINDOW_STRICT_B13_TRIGGER =
+  "她開窗（問他時間、說她有空、問他要不要一起）";
+
+/// 開關開時讀局面與計畫用的條目：只把 B13 的觸發換成 OPEN_WINDOW_STRICT_B13_TRIGGER，其他一字不動。說明書的 B13 不是「她開窗（」
+/// 開頭、或不是剛好一條時丟錯：Bruce 改了說明書、這裡沒跟著改時，測試會先失敗，不會悄悄換錯。
+export function openWindowStrictEntries(
+  entries: readonly GuideV3Entry[] = GUIDE_V3_ENTRIES,
+): GuideV3Entry[] {
+  const b13 = entries.filter((e) => e.id === "B13");
+  if (b13.length !== 1 || !b13[0].trigger.startsWith("她開窗（")) {
+    throw new Error(
+      "two_stage_prompts: expected one B13 starting with 她開窗（",
+    );
+  }
+  return entries.map((e) =>
+    e.id === "B13" ? { ...e, trigger: OPEN_WINDOW_STRICT_B13_TRIGGER } : e
+  );
 }
 
 /// 上面那一條新加的說法的外洩哨兵（甜話短回開時，判讀與要等她做什麼照抄就不給，跟 TWO_STAGE_READ_SENTINELS 同一套）：每句都

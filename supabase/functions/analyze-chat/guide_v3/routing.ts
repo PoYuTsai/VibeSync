@@ -243,6 +243,18 @@ export function shouldUseGuideV3JokeGate(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 她說想去不算約（#127 規格第 3 節「刀 5」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：開關
+/// ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，off／test／on，只在兩段式開時有作用（入口把關）。讀局面看到的「開窗」加一句定義：她問他什麼時候
+/// 有空、說她哪天有空、問他要不要一起，或主動提可以一起去才算；她只是說自己想去某個地方、問地點或怎麼去，算問他的事
+///（two_stage_prompts.ts OPEN_WINDOW_STRICT_NOTE）。讀局面與計畫的 B13 觸發換成同一個說法（openWindowStrictEntries）。說明書原文、
+/// 排卡規則（decidePush：標對了就不會排推進）都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3OpenWindowStrict(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// F04 不算費的上限：她最後一則之後他連續傳的，最多 5 則、合計 300 字（字數照
 /// billing.ts 的 trim 後長度）。超過、或整段對話都是他的，就照舊全部算費——
 /// 不然可以把大段內容標成「他傳的」放在最後，免費分析還繞過 4000 字上限。

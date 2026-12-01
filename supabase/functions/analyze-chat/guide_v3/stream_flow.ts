@@ -105,6 +105,8 @@ import {
   AWKWARD_FIX_ENTRY_SENTINELS,
   AWKWARD_FIX_WRITER_SENTINELS,
   NO_IOU_READ_LEAK_SENTINELS,
+  OPEN_WINDOW_READ_LEAK_SENTINELS,
+  openWindowStrictEntries,
   READ_TAGS_SCHEMA_TWO_STAGE_SWEET_WITH_RELATION,
   READ_TAGS_SCHEMA_TWO_STAGE_WITH_RELATION,
   readSystemPromptTwoStage,
@@ -324,6 +326,11 @@ export interface GuideV3StreamDeps {
   /// 有作用。綠燈、她沒在玩（不是調侃、試探、大笑收尾，也沒標到 B19、B24、B25）時，帶張力那一格不出，少一張、最少 3 張。提示詞
   /// 的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
   jokeGate?: boolean;
+  /// 她說想去不算約（開關 ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，handler 把關；#127 刀 5，Bruce 2026-12-01「照規格的預設」）：只在
+  /// twoStage 開時有作用。讀局面的欄位說明最後多「開窗」的定義（她只是說自己想去、問地點或怎麼去，不算開窗，算問他的事），讀局面
+  /// 與計畫的 B13 觸發換成同一個說法（寫卡與說明看到的條目跟著換）；判讀與要等她做什麼多比那一段的哨兵。排卡規則（decidePush）
+  /// 不變。沒給或 false：一字不變。
+  openWindowStrict?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -553,6 +560,15 @@ class GuideV3Flow {
       // 排卡在交往中她撒嬌或喊累時不排種子（plan.ts）。跟甜話短回各自獨立；沒開照舊。
       const noIouOn = twoStage && this.deps.noIou === true;
       const readOptions = { sweetShort: sweetShortOn, noIou: noIouOn };
+      // 她說想去不算約（#127 刀 5）：讀局面多「開窗」的定義，讀局面與計畫的 B13 觸發換成同一個說法。沒開照舊（undefined＝預設條目）。
+      const openWindowStrictOn = twoStage &&
+        this.deps.openWindowStrict === true;
+      const readEntries = openWindowStrictOn
+        ? openWindowStrictEntries()
+        : undefined;
+      const readPromptOptions = openWindowStrictOn
+        ? { ...readOptions, openWindowStrict: true }
+        : readOptions;
       const readSchema = twoStage
         ? withRelation
           ? sweetShortOn
@@ -571,15 +587,15 @@ class GuideV3Flow {
             ? withRelation
               ? readSystemPromptTwoStageWithRelation(
                 undefined,
+                readEntries,
                 undefined,
-                undefined,
-                readOptions,
+                readPromptOptions,
               )
               : readSystemPromptTwoStage(
                 undefined,
+                readEntries,
                 undefined,
-                undefined,
-                readOptions,
+                readPromptOptions,
               )
             : withRelation
             ? readSystemPromptWithRelation()
@@ -661,7 +677,7 @@ class GuideV3Flow {
           turns,
           tags,
           this.hits,
-          undefined,
+          readEntries,
           twoStageTags ?? undefined,
           {
             ...(this.shortPraiseOn
@@ -704,6 +720,7 @@ class GuideV3Flow {
           ...(withRelation ? RELATION_LEAK_SENTINELS : []),
           ...(sweetShortOn ? SWEET_READ_LEAK_SENTINELS : []),
           ...(noIouOn ? NO_IOU_READ_LEAK_SENTINELS : []),
+          ...(openWindowStrictOn ? OPEN_WINDOW_READ_LEAK_SENTINELS : []),
         ],
       );
       this.sweetShortPlanned = sweetShortOn &&

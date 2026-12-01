@@ -13,6 +13,11 @@ import { BILLING_PROTOCOL_VERSION } from "../billing.ts";
 import { ANALYSIS_CONTRACT_VERSION_V3 } from "../no_send_decision.ts";
 import { TEST_EMAILS } from "../../_shared/quota.ts";
 import {
+  OPEN_WINDOW_READ_SENTINELS,
+  OPEN_WINDOW_STRICT_B13_TRIGGER,
+  OPEN_WINDOW_STRICT_NOTE,
+} from "./two_stage_prompts.ts";
+import {
   fakeExplainResponse,
   fakeReadResponse,
   fakeWriteResponse,
@@ -115,6 +120,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_WRITER_SCOPED: "on",
   ANALYZE_GUIDE_V3_WRITER_EFFORT: undefined,
   ANALYZE_GUIDE_V3_JOKE_GATE: undefined,
+  ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: undefined,
 };
 
 function analyze(args: {
@@ -244,4 +250,87 @@ Deno.test("從正式入口：玩笑卡看時機開、她在虧他（調侃）或
     }
     assertEquals(specLines(on).map(taskOf).includes("帶張力"), true);
   }
+});
+
+// ── 刀 5：她說想去不算約（ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT）─────────────────
+
+const OPEN_WINDOW_ON = { ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: "on" };
+/// 說明書原文的 B13（不動）。
+const ORIGINAL_B13 = "她開窗（想去、說有空、問他時間）";
+const judgmentOf = (out: V3HarnessOutcome) =>
+  out.events.find((e) => e.type === "analysis.read")?.judgment;
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT=on：讀局面的系統提示詞只差 B13 那一行與最後多的「開窗」那一段，使用者訊息與 schema 一字不差；沒標到 B13 時寫卡與說明一字不差", async () => {
+  const off = await analyze({ env: {} });
+  const on = await analyze({ env: OPEN_WINDOW_ON });
+  assertEquals(on.status, 200);
+  const offSystem = systemOf(bodyOf(off, "read")!);
+  const onSystem = systemOf(bodyOf(on, "read")!);
+  assert(offSystem.includes(`- B13：${ORIGINAL_B13}`));
+  assert(onSystem.includes(`- B13：${OPEN_WINDOW_STRICT_B13_TRIGGER}`));
+  assert(onSystem.includes(OPEN_WINDOW_STRICT_NOTE));
+  assertEquals(
+    onSystem
+      .replace(`\n\n${OPEN_WINDOW_STRICT_NOTE}`, "")
+      .replace(
+        `- B13：${OPEN_WINDOW_STRICT_B13_TRIGGER}`,
+        `- B13：${ORIGINAL_B13}`,
+      ),
+    offSystem,
+  );
+  const readBody = (out: V3HarnessOutcome) => {
+    const { system: _system, ...rest } = bodyOf(out, "read")!;
+    return JSON.stringify(rest);
+  };
+  assertEquals(readBody(on), readBody(off));
+  assert(sameBody(on, off, "write"));
+  assert(sameBody(on, off, "explain"));
+});
+
+Deno.test("從正式入口：她說想去不算約開、讀局面標到開窗與 B13：寫卡與說明看到的 B13 是新的觸發；推進照排（排卡規則不變）", async () => {
+  const read = { ...READ, herMove: "開窗", matchedEntries: ["B13"] };
+  const off = await analyze({ env: {}, read });
+  const on = await analyze({ env: OPEN_WINDOW_ON, read });
+  const writeOff = userText(bodyOf(off, "write")!);
+  const writeOn = userText(bodyOf(on, "write")!);
+  assert(writeOff.includes(`B13（${ORIGINAL_B13}）`));
+  assert(writeOn.includes(`B13（${OPEN_WINDOW_STRICT_B13_TRIGGER}）`));
+  assertEquals(
+    writeOn.replace(OPEN_WINDOW_STRICT_B13_TRIGGER, ORIGINAL_B13),
+    writeOff,
+  );
+  const explainOn = userText(bodyOf(on, "explain")!);
+  assert(explainOn.includes(OPEN_WINDOW_STRICT_B13_TRIGGER));
+  assert(!explainOn.includes(ORIGINAL_B13));
+  assertEquals(specLines(on).map(taskOf), specLines(off).map(taskOf));
+  assert(specLines(on).some((line) => taskOf(line)?.startsWith("推進")));
+});
+
+Deno.test("從正式入口：她說想去不算約沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT");
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: "test" },
+    email: TEST_EMAILS[0],
+  });
+  assertEquals(testAccount.status, 200);
+  assert(
+    systemOf(bodyOf(testAccount, "read")!).includes(OPEN_WINDOW_STRICT_NOTE),
+  );
+});
+
+Deno.test("從正式入口：她說想去不算約開：判讀照抄「開窗」那一段就不給（沒開照給）；一般判讀照給", async () => {
+  const copied = `她在問你。${OPEN_WINDOW_READ_SENTINELS[2]}。`;
+  const read = { ...READ, readForUser: copied };
+  assertEquals(judgmentOf(await analyze({ env: {}, read })), copied);
+  assertEquals(judgmentOf(await analyze({ env: OPEN_WINDOW_ON, read })), "");
+  const ordinary = "她只是說自己想去那家甜點店，還沒有在約你。";
+  assertEquals(
+    judgmentOf(
+      await analyze({
+        env: OPEN_WINDOW_ON,
+        read: { ...READ, readForUser: ordinary },
+      }),
+    ),
+    ordinary,
+  );
 });

@@ -100,6 +100,7 @@ import {
   shouldUseGuideV3JokeGate,
   shouldUseGuideV3NoAutoSeed,
   shouldUseGuideV3NoIou,
+  shouldUseGuideV3OpenWindowStrict,
   shouldUseGuideV3PhraseTidy,
   shouldUseGuideV3PreviousRound,
   shouldUseGuideV3ShortPraise,
@@ -2032,6 +2033,14 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 少一張、最少 3 張。沒開就一字不變。
         jokeGate: twoStage && shouldUseGuideV3JokeGate({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_JOKE_GATE")),
+          accountIsTest,
+        }),
+        // 她說想去不算約（開關 ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，off／test／on，每次請求讀；#127 規格刀 5，Bruce 2026-12-01「照規格
+        // 的預設」）：只在兩段式開時有作用；讀局面多「開窗」的定義，B13 觸發換成同一個說法，排卡規則不變。沒開就一字不變。
+        openWindowStrict: twoStage && shouldUseGuideV3OpenWindowStrict({
+          mode: guideV3Mode(
+            Deno.env.get("ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT"),
+          ),
           accountIsTest,
         }),
         ...createGuideV3ModelCalls({
