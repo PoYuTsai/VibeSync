@@ -14,6 +14,7 @@ import {
   lineOf,
   type OldBlock,
   oldBlocksFrom,
+  sha256,
   type SheetKeyRow,
   type SheetQuestion,
   type SheetRecord,
@@ -168,7 +169,29 @@ Deno.test("題目自己的背景印在題目開頭，沒有的不印；AI 編的
   assertEquals(all.split(INVENTED_NOTE).length - 1, 1);
 });
 
-Deno.test("沒有舊題要混時，跟改之前的逐張表一字不差：用改之前（a2ab56b）的 card_sheet.ts 算同一份輸入，兩份表的代碼與雜湊鎖在這裡（第 1–3 輪不受影響）", async () => {
+/// 表頭的回覆說明：#142 主審第 2 輪 P1 之前與之後。
+const OLD_INSTRUCTION =
+  "回這一行就好：代碼留著，把「…」換成編號；沒有就寫「無」，要補充說明放在括號裡。";
+const NEW_INSTRUCTION =
+  "回這一行就好：代碼留著，把「…」換成編號；沒有就寫「無」。代碼那一行只寫編號，要補充說明請另起一行。";
+
+/// 代碼（只雜湊表的內文）跟改之前一樣；整份表把說明那一句換回舊的，雜湊也跟改之前一樣。
+async function sameAsBefore(
+  out: Awaited<ReturnType<typeof buildSheets>>,
+  before: readonly (readonly [string, string])[],
+): Promise<void> {
+  assertEquals(out.sheets.map((s) => s.code), before.map(([code]) => code));
+  for (const [i, markdown] of out.parts.entries()) {
+    assert(markdown.includes(NEW_INSTRUCTION));
+    assertEquals(
+      await sha256(markdown.replace(NEW_INSTRUCTION, OLD_INSTRUCTION)),
+      before[i][1],
+    );
+    assertEquals(await sha256(markdown), out.sheets[i].sha256);
+  }
+}
+
+Deno.test("沒有舊題要混時，跟改之前的逐張表一字不差：用改之前（a2ab56b）的 card_sheet.ts 算同一份輸入，兩份表的代碼與雜湊鎖在這裡；只有表頭回覆說明那一句改過（#142 主審第 2 輪 P1），換回舊的那句就跟當時的雜湊一樣（第 1–3 輪不受影響）", async () => {
   const questions = Q.map(({ id, messages }) => ({ id, messages }));
   const old = Q.flatMap((q, i) => [
     {
@@ -194,31 +217,27 @@ Deno.test("沒有舊題要混時，跟改之前的逐張表一字不差：用改
     },
   ]);
   const plain = await build({ questions, batch: "lock" });
-  assertEquals(plain.sheets, [
-    {
-      code: "6759416B",
-      sha256:
-        "827d0c6b44f0b9016d4bd65be625b7929dbc4df1a4b9647c268f08e6a1f6fc45",
-    },
-    {
-      code: "164592C3",
-      sha256:
-        "75e5eeb42f8049d76e916bcdb665d2008f7a858824456291cade32282a5abb6a",
-    },
+  await sameAsBefore(plain, [
+    [
+      "6759416B",
+      "827d0c6b44f0b9016d4bd65be625b7929dbc4df1a4b9647c268f08e6a1f6fc45",
+    ],
+    [
+      "164592C3",
+      "75e5eeb42f8049d76e916bcdb665d2008f7a858824456291cade32282a5abb6a",
+    ],
   ]);
   // 混同一題的舊卡（第 1–3 輪的做法）也一樣。
   const withOld = await build({ questions, old, oldPerPart: 1, batch: "lock" });
-  assertEquals(withOld.sheets, [
-    {
-      code: "49388FAD",
-      sha256:
-        "9276bf8dcf4f2a209cf27345f41fd04a1f8274ffbd7490f05f92d87ef7cc0fd4",
-    },
-    {
-      code: "F0C86F60",
-      sha256:
-        "651fa715a28534718eb44b020bb3e6c8e63ae17ae5c45c40cda5828df365c531",
-    },
+  await sameAsBefore(withOld, [
+    [
+      "49388FAD",
+      "9276bf8dcf4f2a209cf27345f41fd04a1f8274ffbd7490f05f92d87ef7cc0fd4",
+    ],
+    [
+      "F0C86F60",
+      "651fa715a28534718eb44b020bb3e6c8e63ae17ae5c45c40cda5828df365c531",
+    ],
   ]);
   // 明寫不混舊題，結果一樣。
   assertEquals(

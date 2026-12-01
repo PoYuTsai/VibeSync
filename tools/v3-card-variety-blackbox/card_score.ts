@@ -23,32 +23,31 @@ const LINE = new RegExp(
   String.raw`^打勾\s*(${NUMBERS})\s*尷尬\s*(${NUMBERS})$`,
 );
 
-/// 一行回覆：代碼後面整行照「打勾 … 尷尬 …」，沒有就寫「無」。括號裡只有編號的照樣算（表上的編號印成 (8)，照著寫很自然）；有字的
-/// 才是說明、不算（主審第 2 輪 P1：不能把 (8) 當說明丟掉）。不符合回 null。
-const NOTE = /（[^（）]*）|\([^()]*\)/g;
-
+/// 一行回覆：代碼後面整行照「打勾 … 尷尬 …」，沒有就寫「無」。括號裡只有編號的照樣算（表上的編號印成 (8)，照著寫很自然；主審第
+/// 2 輪 P1）。代碼那一行只收編號：括號裡只要不是純編號（說明、圈號、羅馬數字、中文數字、範圍、斜線……）整行不認，要補充說明請另起
+/// 一行。「括號裡可以放說明」這個判斷前後五次被找到會悄悄漏算（(8)、（８）、（８－１０）、圈號、中文數字），所以整個拿掉，不再補規則
+///（#142 主審第 2 輪 P1）。不符合回 null。
 function parseLine(rest: string): Reply | null {
-  const expanded = rest
+  const m = rest
     // 全形數字先轉半形（主審第 3 輪 P1）。
     .replace(
       /[０-９]/g,
       (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0),
     )
-    .replace(/[（(]\s*(\d[\d\s、，,]*)[）)]/g, " $1 ");
-  // 剩下的括號是說明。說明裡有數字（範圍「8-10」、斜線「8/9」、「3 也不錯」）看起來像編號，當說明丟掉會悄悄漏算、甚至翻過判定，
-  // 整行不認，請回覆的人把編號直接寫出來（#142 主審第 1 輪 P1）。
-  if ((expanded.match(NOTE) ?? []).some((note) => /\d/.test(note))) {
-    return null;
-  }
-  const m = expanded.replace(NOTE, " ").trim().match(LINE);
+    .replace(/[（(]\s*(\d[\d\s、，,]*)[）)]/g, " $1 ")
+    .trim().match(LINE);
   if (!m) return null;
   const numbers = (s: string) =>
     s === "無" ? [] : s.split(/[\s、，,]+/).filter(Boolean).map(Number);
   return { ticked: numbers(m[1].trim()), awkward: numbers(m[2].trim()) };
 }
 
-/// 每一份的代碼找到它的那一行。只看代碼開頭的行（引用的、統計、表格、我們自己的例子都不會被當成標記）；代碼開頭、有數字卻不照格式的
-/// 就丟錯，不猜；同一份有兩行不一樣的也丟錯（主審第 1 輪 P1）。
+/// 表上印的那一行範例（「代碼 打勾 … 尷尬 …」）：整份表貼回來時會出現，不算標記。
+const TEMPLATE = /^打勾\s*(?:…|\.{3})\s*尷尬\s*(?:…|\.{3})$/;
+
+/// 每一份的代碼找到它的那一行。只看代碼開頭的行（引用的、統計、表格、我們自己的例子、另起一行的說明都不會被當成標記）；代碼開頭卻
+/// 不照格式的（表上那一行範例除外）就丟錯，不猜——不管有沒有阿拉伯數字，圈號、中文數字也一樣（#142 主審第 2 輪 P1）；同一份有兩行
+/// 不一樣的也丟錯（主審第 1 輪 P1）。
 export function readReplies(
   codes: readonly string[],
   texts: readonly string[],
@@ -63,13 +62,14 @@ export function readReplies(
       const line = raw.replaceAll("`", "").trim().replace(/^[-*]\s+/, "");
       if (line.slice(0, code.length).toUpperCase() !== code) continue;
       const rest = line.slice(code.length).trim();
+      if (TEMPLATE.test(rest)) continue;
       const reply = parseLine(rest);
-      if (reply) found.set(JSON.stringify(reply), reply);
-      else if (/[\d０-９]/.test(rest)) {
+      if (!reply) {
         throw new Error(
-          `${code} 有一行看不懂：${raw.trim()}（編號要直接寫出來；括號裡只能放編號，或不帶數字的說明）`,
+          `${code} 有一行看不懂：${raw.trim()}（代碼那一行只寫編號，例：${code} 打勾 1 3 尷尬 2；括號裡只能放編號，要補充說明請另起一行）`,
         );
       }
+      found.set(JSON.stringify(reply), reply);
     }
     if (found.size !== 1) {
       throw new Error(
