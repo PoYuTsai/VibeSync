@@ -1107,7 +1107,11 @@ export function writeUsageTap(
       buffer += decoder.decode(chunk, { stream: true });
       scan(false);
       await saved();
-      controller.enqueue(chunk);
+      // 等存檔的時候下游可能已經取消：這一段沒有人要了，交不出去不是錯（用量 cancel 那邊已經結算）。不接住的話，新版 Deno 會把
+      // 「Readable stream is unavailable」當成沒人接的錯丟出來。
+      try {
+        controller.enqueue(chunk);
+      } catch { /* 下游已經取消 */ }
     },
     async flush() {
       buffer += decoder.decode();
