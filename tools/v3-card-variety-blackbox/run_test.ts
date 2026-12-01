@@ -44,9 +44,11 @@ import {
   parseOptions,
   percentile,
   permitCall,
+  pickCases,
   planRuns,
   redactor,
   requestBodyFor,
+  sendsStage,
   summarize,
   usageFrom,
   writeAtomic,
@@ -235,6 +237,153 @@ Deno.test("乾跑印的真跑指令帶上臂、次數、案例或重評", () => 
     dryRunSelection(parseOptions(["--tag=x", "--rejudge=old"])),
     "--rejudge=old",
   );
+  // 題庫的輪次也要帶，漏了就跑到預設的案例。
+  const arms = "--arms=awkward_fix,awkward_fix+ask_budget";
+  assertEquals(
+    dryRunSelection(
+      parseOptions([
+        "--tag=x",
+        arms,
+        "--repeat=2",
+        "--round=1",
+        "--only=long_plant",
+      ]),
+    ),
+    `${arms} --repeat=2 --round=1 --only=long_plant`,
+  );
+  assertEquals(
+    dryRunSelection(
+      parseOptions(["--tag=x", "--rejudge=old", "--round=2"]),
+    ),
+    "--rejudge=old --round=2",
+  );
+});
+
+Deno.test("--round：盲選題庫的第幾輪，只能是 1、2、3、要有值；新舊兩臂照那一輪的角色；沒帶就是原本的案例（主審第 1 輪）", () => {
+  assertEquals(parseOptions(["--tag=x"]).round, null);
+  const arms = ["--arms=awkward_fix,awkward_fix+ask_budget"];
+  assertEquals(parseOptions(["--tag=x", arms[0], "--round=1"]).round, 1);
+  // 第 2 輪：對照是第 1 輪定下來的版本（去尷尬＋問句額度），新的再疊刀 4 與寫卡除雷、只帶用得到的段落。
+  assertEquals(
+    parseOptions([
+      "--tag=x",
+      "--arms=awkward_fix+ask_budget,awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+      "--round=2",
+    ]).round,
+    2,
+  );
+  assertThrows(
+    () => parseOptions(["--tag=x", arms[0], "--round=2"]),
+    Error,
+    "第 2 輪要",
+  );
+  // 第 3 輪：對照是第 2 輪定下來的版本（刀 4＋字 1–9），新的再疊寫卡思考量。
+  assertEquals(
+    parseOptions([
+      "--tag=x",
+      "--arms=awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped,awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+      "--round=3",
+    ]).round,
+    3,
+  );
+  assertThrows(
+    () => parseOptions(["--tag=x", arms[0], "--round=3"]),
+    Error,
+    "第 3 輪要",
+  );
+  for (const bad of ["0", "4", "1.5", "x", ""]) {
+    assertThrows(
+      () => parseOptions(["--tag=x", arms[0], `--round=${bad}`]),
+      Error,
+      "--round",
+      bad,
+    );
+  }
+  // 沒有值：以前會被當成旗標、跑回原本的案例。
+  for (const name of ["round", "tag", "arms", "only", "repeat", "max-calls"]) {
+    assertThrows(
+      () => parseOptions(["--tag=x", arms[0], `--${name}`]),
+      Error,
+      `--${name} 要有值`,
+    );
+  }
+  assertThrows(
+    () => parseOptions(["--tag=x", "--run=1"]),
+    Error,
+    "--run 不用值",
+  );
+  // 新舊寫反、只有一臂、沒寫 --arms。
+  assertThrows(
+    () =>
+      parseOptions([
+        "--tag=x",
+        "--arms=awkward_fix+ask_budget,awkward_fix",
+        "--round=1",
+      ]),
+    Error,
+    "第 1 輪要",
+  );
+  assertThrows(
+    () => parseOptions(["--tag=x", "--round=1"]),
+    Error,
+    "第 1 輪要",
+  );
+  // 重評沿用來源的卡，不重跑分析，不看兩臂。
+  assertEquals(
+    parseOptions(["--tag=x", "--rejudge=old", "--round=2"]).round,
+    2,
+  );
+  // 重評是整個來源，不能再篩題目。
+  assertThrows(
+    () => parseOptions(["--tag=x", "--rejudge=old", "--only=a"]),
+    Error,
+    "--only",
+  );
+});
+
+Deno.test("盲選輪次只打讀局面與寫卡：說明在卡都送出之後才打、評審用不到，不打；重評與原本的案例照舊全打", () => {
+  const stages = ["read", "write", "explain", "judge"] as const;
+  const sent = (args: string[]) =>
+    stages.filter((stage) => sendsStage(parseOptions(args), stage));
+  const round = ["--tag=x", "--arms=awkward_fix,awkward_fix+ask_budget"];
+  assertEquals(sent([...round, "--round=1"]), ["read", "write"]);
+  assertEquals(sent(["--tag=x"]), [...stages]);
+  assertEquals(sent(["--tag=x", "--rejudge=old"]), [...stages]);
+  assertEquals(sent(["--tag=x", "--rejudge=old", "--round=1"]), [...stages]);
+});
+
+Deno.test("--only 的題號不在這次的題目裡就丟錯、列出是哪幾個（主審第 1 輪 P3）", () => {
+  const cases = [{ id: "a" }, { id: "b" }];
+  assertEquals(pickCases(cases, null), cases);
+  assertEquals(pickCases(cases, ["b"]), [{ id: "b" }]);
+  assertThrows(() => pickCases(cases, ["b", "zz"]), Error, "zz");
+});
+
+Deno.test("紀錄記下規劃幾張：從最後結果取；沒有最後結果的從 handler 最後記的那一筆取（主審第 1 輪 P1：沒寫滿要看得出來）", async () => {
+  const outcome = (finalResult: Record<string, unknown> | null) => ({
+    status: 200,
+    events: [],
+    json: null,
+    createdRuns: [],
+    rpcs: [],
+    modelBodies: [],
+    finalResult,
+  });
+  const planned = async (
+    finalResult: Record<string, unknown> | null,
+    log?: Record<string, unknown>,
+  ) =>
+    (await analyzeOnce({
+      run: () => {
+        if (log) console.log("[analyze-chat] guide_v3_outcome", log);
+        return Promise.resolve(outcome(finalResult));
+      },
+      herChars: 0,
+    })).cardsPlanned;
+  assertEquals(await planned({ telemetry: { cardsPlanned: 4 } }), 4);
+  assertEquals(await planned(null, { cardsPlanned: 3 }), 3);
+  assertEquals(await planned({ telemetry: {} }), null);
+  assertEquals(await planned(null), null);
 });
 
 Deno.test("線上設定：對象記憶關著以外都照線上", () => {
@@ -1004,6 +1153,26 @@ Deno.test("校準：沒送出的跟送出但無效的分開寫（主審第 1 輪
     text.includes("| g | 2 | 2、無效、沒送出、只送出一次、無效 |"),
     text,
   );
+});
+
+Deno.test("這輪沒有安排評審的總表：不印評審那幾張表、不把它寫成 0／n；卡片、寫卡、每案照印（主審第 1 輪 P2）", () => {
+  const records = [
+    fakeRecord("a", 1, { judge: null, judgeRaw: null }),
+    fakeRecord("b", 1, { judge: null, judgeRaw: null }),
+  ];
+  const text = summarize(records, [], 0.5, 8, false);
+  assert(text.includes("這次只看卡，沒有安排評審"), text);
+  for (
+    const none of ["有效組數", "各臂總表", "各臂各走向", "評審固定", "0／"]
+  ) {
+    assertEquals(text.includes(none), false, none);
+  }
+  assert(text.includes(CARD_TITLE));
+  assert(text.includes("## 每案"));
+  assert(text.includes("## 卡片全文"));
+  assert(text.includes("| c1 | a | 1 | send |"));
+  // 平常的總表照舊有評審。
+  assert(summarize(records, [], 0.5, 8).includes("有效組數／應評組數"));
 });
 
 Deno.test("每案：出錯的列出錯誤代碼，不會只看到 200；更早的評審格式（沒有逐次結果）照樣算得出卡片、評審欄顯示 —（主審第 2 輪殘餘）", () => {
