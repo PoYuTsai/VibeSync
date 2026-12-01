@@ -15,6 +15,7 @@ import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
 import {
   assert,
   assertEquals,
+  assertRejects,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   CIRCLE_DAILY_LEDGER_CAPS,
@@ -102,10 +103,12 @@ async function createDatabase(): Promise<PGlite> {
   const db = new PGlite();
   // 忠實重現 Supabase 的角色與預設授權：新建的表與函式會自動給 anon、authenticated、
   // service_role，所以 migration 裡的 REVOKE 有沒有效，只有在這個前提下才驗得準。
+  // service_role 跟 Supabase 一樣有 BYPASSRLS：表開了 RLS、沒有 policy，Edge 讀花費表
+  // 靠的就是它（#132 主審）。
   await db.exec(`
     CREATE ROLE anon;
     CREATE ROLE authenticated;
-    CREATE ROLE service_role;
+    CREATE ROLE service_role BYPASSRLS;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public
       GRANT ALL ON TABLES TO anon, authenticated, service_role;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public
@@ -1390,6 +1393,92 @@ Deno.test("花費累加：回傳累加後的總額；NaN、負數、Infinity、N
 // ---------------------------------------------------------------------------
 // 權限
 // ---------------------------------------------------------------------------
+
+Deno.test("權限實測：以 service_role 身分呼叫 RPC、讀到已存在的花費；anon、authenticated 呼叫 RPC 與讀表都被拒（#132 主審）", async () => {
+  const db = await createDatabase();
+  const day = "2026-11-30";
+  const until = "2026-11-30T15:59:59.999Z";
+  try {
+    // 之前的請求記過一筆帳（以擁有者寫入）。
+    await db.query(`SELECT public.add_practice_circle_cost($1, 0.5)`, [day]);
+
+    // Edge 的身分：呼叫 definer 的讀取 RPC、記帳 RPC，並直接 select 花費表（同 cost_fuse）。
+    await db.exec("SET ROLE service_role");
+    const listed = await db.query(
+      `SELECT * FROM public.list_practice_circle_posts($1, $2)`,
+      [day, until],
+    );
+    assertEquals(listed.rows.length, 0, "呼叫得到（還沒有貼文）");
+    const added = await db.query<{ total: string }>(
+      `SELECT public.add_practice_circle_cost($1, 0.25) AS total`,
+      [day],
+    );
+    assertEquals(Number(added.rows[0].total), 0.75);
+    const read = await db.query<{ spent_usd: string }>(
+      `SELECT spent_usd FROM public.practice_circle_daily_cost WHERE cost_date = $1`,
+      [day],
+    );
+    assertEquals(read.rows.map((r) => Number(r.spent_usd)), [0.75]);
+    await db.exec("RESET ROLE");
+
+    // client 角色：RPC 與表都碰不到。
+    for (const role of ["anon", "authenticated"]) {
+      await db.exec(`SET ROLE ${role}`);
+      try {
+        await assertRejects(
+          () =>
+            db.query(
+              `SELECT * FROM public.list_practice_circle_posts($1, $2)`,
+              [day, until],
+            ),
+          Error,
+          "permission denied",
+          role,
+        );
+        await assertRejects(
+          () =>
+            db.query(`SELECT public.add_practice_circle_cost($1, 1)`, [day]),
+          Error,
+          "permission denied",
+          role,
+        );
+        await assertRejects(
+          () =>
+            db.query(`SELECT spent_usd FROM public.practice_circle_daily_cost`),
+          Error,
+          "permission denied",
+          role,
+        );
+      } finally {
+        await db.exec("RESET ROLE");
+      }
+    }
+
+    // 對照：有 SELECT、沒有 BYPASSRLS 的角色一列都讀不到（RLS 開著、沒有 policy）。
+    // service_role 讀得到，靠的是 BYPASSRLS，不是表權限。
+    await db.exec(`
+      CREATE ROLE rls_probe;
+      GRANT SELECT ON public.practice_circle_daily_cost TO rls_probe;
+      SET ROLE rls_probe;
+    `);
+    const hidden = await db.query(
+      `SELECT spent_usd FROM public.practice_circle_daily_cost`,
+    );
+    assertEquals(hidden.rows.length, 0);
+    await db.exec("RESET ROLE");
+    const total = await db.query<{ spent_usd: string }>(
+      `SELECT spent_usd FROM public.practice_circle_daily_cost WHERE cost_date = $1`,
+      [day],
+    );
+    assertEquals(
+      total.rows.map((r) => Number(r.spent_usd)),
+      [0.75],
+      "client 的嘗試沒有記到帳",
+    );
+  } finally {
+    await db.close();
+  }
+});
 
 Deno.test("權限：13 支 RPC 只有 service_role 能執行、都是 definer、search_path 是 pg_catalog, pg_temp；四張表 RLS 開、沒有 policy、client 沒有任何表權限", async () => {
   const db = await createDatabase();
