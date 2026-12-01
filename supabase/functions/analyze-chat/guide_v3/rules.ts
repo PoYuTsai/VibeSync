@@ -147,6 +147,25 @@ function matchedSet(tags: Pick<ReadTags, "matchedEntries">): Set<string> {
   return new Set(tags.matchedEntries.map((m) => m.trim()));
 }
 
+/// 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，#127 規格第 2 節「刀 2」；Bruce 2026-12-01「照規格的預設」）：綠燈的帶張力只在
+/// 她虧他、試探他、大笑收尾，或標到 B19（問他是不是很受女生歡迎）、B24（「你是不是在撩我」）、B25（「你好討厭」「你很壞欸」）時排。
+/// 研究（docs/reviews/2026-11-27-reply-card-residual-awkwardness-research.md）：其他局面的玩笑卡 54%／58% 尷尬，同局面沒玩笑 31%／42%。
+export const JOKE_GATE_MOVES: readonly ReadTags["herMove"][] = [
+  "調侃",
+  "試探",
+  "大笑收尾",
+];
+export const JOKE_GATE_ENTRIES: readonly string[] = ["B19", "B24", "B25"];
+
+/// 她這一輪有在玩（刀 2 的條件）。
+export function tensionInvited(
+  tags: Pick<ReadTags, "herMove" | "matchedEntries">,
+): boolean {
+  const matched = matchedSet(tags);
+  return JOKE_GATE_MOVES.includes(tags.herMove) ||
+    JOKE_GATE_ENTRIES.some((id) => matched.has(id));
+}
+
 /// 她直接問他：跟 arrangeCards「第一張排接住」同一個判斷（herMove 在 DIRECT_QUESTION_MOVES 裡，或標到她直接問的條目）。
 export function herAskedHimDirectly(
   tags: Pick<ReadTags, "herMove" | "matchedEntries">,
@@ -298,6 +317,9 @@ function tasksFor(
   push: PushAction | null,
   n: number,
   twoStage?: TwoStageTags,
+  /// 玩笑卡看時機（刀 2）：綠燈的帶張力那一格不出。少一張，最少 3 張；少於 3 張時那一格照接住。
+  /// 推進的張數照原本的 n 算，不受影響。沒給跟今天一樣。
+  dropTension = false,
 ): Task[] {
   // B47：推進（換地方）、收（這次先不約）、推進（換個切入點）。
   if (push === "換地方") return ["推進", "收", "推進"];
@@ -332,8 +354,11 @@ function tasksFor(
     tasks.push(...Array(n >= 5 && push === "具體邀約" ? 2 : 1).fill("推進"));
   }
   // 兩段式實驗：綠燈最多一張（研究 §2.2：刻意句 76%、擺姿態 9/10 都在帶張力；Eric 2026-10-19）。
-  const tension = tags.light === "green" ? (n >= 4 && !twoStage ? 2 : 1) : 0;
-  const rest = n - tasks.length;
+  const green = tags.light === "green";
+  const tension = green && !dropTension ? (n >= 4 && !twoStage ? 2 : 1) : 0;
+  // 刀 2：那一格直接不出、不換成別的卡；拿掉之後少於 3 張時，那一格照接住。
+  const dropSlot = green && dropTension && n - 1 >= 3;
+  const rest = n - tasks.length - (dropSlot ? 1 : 0);
   // 接住、帶張力交錯；放不下就從後面補滿帶張力的張數。
   const fill: Task[] = Array(rest).fill("接住");
   let placed = 0;
@@ -400,7 +425,13 @@ export function arrangeCards(
   /// 問句額度（開關 ANALYZE_GUIDE_V3_ASK_BUDGET，Bruce 2026-11-24 刀 1）：只有約她（不是種子）的卡留 1 個問句，接住、共鳴、
   /// 帶張力、收都不問；走向另外替設計來問的那幾種留 1 個（「問下去」「接另一則」，與去尷尬沒開時共鳴的「讓她繼續說」；
   /// card_directions.ts DIRECTION_QUESTIONS）。沒給跟今天一樣。
-  options: { readonly askBudget?: boolean } = {},
+  options: {
+    readonly askBudget?: boolean;
+    /// 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，#127 刀 2）：只在兩段式開時有作用。綠燈、她沒在玩（tensionInvited）時，
+    /// 帶張力那一格不出，少一張、最少 3 張。已經不排帶張力的局面（B43–B46、已經交往、她撒嬌示愛：照今天換成接住）不受影響。
+    /// 沒給跟今天一樣。
+    readonly jokeGate?: boolean;
+  } = {},
 ): CardSpec[] {
   const voiceOnly: Voice = tags.hasHisVoiceSample ? "照他" : "預設";
   if (decision.kind === "close") {
@@ -421,9 +452,12 @@ export function arrangeCards(
   const noTension = NO_TENSION_ENTRIES.some((id) => matched.has(id)) ||
     (twoStage !== undefined &&
       (twoStage.establishedCouple || twoStage.herAffection));
-  const tasks = tasksFor(tags, push, n, twoStage).map((t): Task =>
-    noTension && t === "帶張力" ? "接住" : t
-  );
+  // 刀 2：她沒在玩時帶張力那一格不出（不換成接住）。已經換成接住的局面照今天。
+  const dropTension = options.jokeGate === true && twoStage !== undefined &&
+    !noTension && !tensionInvited(tags);
+  const tasks = tasksFor(tags, push, n, twoStage, dropTension).map((
+    t,
+  ): Task => noTension && t === "帶張力" ? "接住" : t);
   // v3.3：她直接問他（問他的事、問他意見、認真問，或標到她直接問的條目）時，第一張排接住。
   const directQuestion = herAskedHimDirectly(tags);
   if (directQuestion && push !== "換地方" && tasks[0] === "推進") {

@@ -97,6 +97,7 @@ import {
   shouldUseGuideV3AwkwardFix,
   shouldUseGuideV3Directions,
   shouldUseGuideV3DirectionsNote,
+  shouldUseGuideV3JokeGate,
   shouldUseGuideV3NoAutoSeed,
   shouldUseGuideV3NoIou,
   shouldUseGuideV3PhraseTidy,
@@ -2024,6 +2025,13 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 沒開就一字不變。
         writerScoped: twoStage && shouldUseGuideV3WriterScoped({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_SCOPED")),
+          accountIsTest,
+        }),
+        // 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，off／test／on，每次請求讀；#127 規格刀 2，Bruce 2026-12-01「照規格的
+        // 預設」）：只在兩段式開時有作用；綠燈、她沒在玩（不是調侃、試探、大笑收尾，也沒標到 B19、B24、B25）時帶張力那一格不出，
+        // 少一張、最少 3 張。沒開就一字不變。
+        jokeGate: twoStage && shouldUseGuideV3JokeGate({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_JOKE_GATE")),
           accountIsTest,
         }),
         ...createGuideV3ModelCalls({

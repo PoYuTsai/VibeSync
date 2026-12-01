@@ -195,6 +195,9 @@ export function planTurn(
     /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 字 6）：讀局面標到 B22、B44 才有 praise（寫卡與說明才帶
     /// 「## 稱讚」那一段），短版的誇法跟著同一個條件（rules.ts praiseWanted）。決定、排卡與其他欄位不變。沒給跟今天一樣。
     readonly writerTidy?: boolean;
+    /// 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，#127 刀 2）：綠燈、她沒在玩時帶張力那一格不出，少一張、最少 3 張
+    ///（rules.ts arrangeCards、tensionInvited）。沒給跟今天一樣。
+    readonly jokeGate?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -229,7 +232,10 @@ export function planTurn(
       tags,
       twoStage,
       worthyLineCount,
-      options.askBudget === true ? { askBudget: true } : {},
+      {
+        ...(options.askBudget === true ? { askBudget: true } : {}),
+        ...(options.jokeGate === true ? { jokeGate: true } : {}),
+      },
     ),
     turns,
     twoStage,

@@ -320,6 +320,10 @@ export interface GuideV3StreamDeps {
   /// 任務與讀局面判的那一種球；系統提示詞多一句指引，卡片多比那一句與新標題的哨兵。讀局面、排卡、說明步驟與 trace 不變。
   /// 沒給或 false：一字不變。
   writerScoped?: boolean;
+  /// 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，handler 把關；#127 刀 2，Bruce 2026-12-01「照規格的預設」）：只在 twoStage 開時
+  /// 有作用。綠燈、她沒在玩（不是調侃、試探、大笑收尾，也沒標到 B19、B24、B25）時，帶張力那一格不出，少一張、最少 3 張。提示詞
+  /// 的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
+  jokeGate?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -681,6 +685,10 @@ class GuideV3Flow {
               ? { noAutoSeed: true }
               : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
+            // 玩笑卡看時機（#127 刀 2）：只動綠燈的帶張力那一格排不排。沒開照舊。
+            ...(twoStage && this.deps.jokeGate === true
+              ? { jokeGate: true }
+              : {}),
           },
         ),
         (field) =>
