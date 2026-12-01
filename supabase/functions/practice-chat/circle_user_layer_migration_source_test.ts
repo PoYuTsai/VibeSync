@@ -22,7 +22,10 @@ import {
   CIRCLE_CLOCK_SKEW_MINUTES,
   CIRCLE_FOOTPRINT_MAX_ROWS,
   CIRCLE_FOOTPRINT_MAX_WINDOW_DAYS,
+  CIRCLE_INTERACTIONS_MAX_ROWS,
+  CIRCLE_INTERACTIONS_MAX_WINDOW_DAYS,
   CIRCLE_LIKE_DAILY_CAP,
+  CIRCLE_LIKES_LIST_MAX_KEYS,
   CIRCLE_LIKE_TARGET_KINDS,
   CIRCLE_MUTE_KINDS,
   CIRCLE_MUTED_AUTHORS_MAX,
@@ -34,6 +37,7 @@ import {
   CIRCLE_REPLY_TIER_DAILY_QUOTAS,
   CIRCLE_REPORT_DAILY_CAP,
   CIRCLE_REPORT_REASONS,
+  CIRCLE_THREAD_DAILY_AI_REPLY_CAP,
   CIRCLE_USER_REPLY_DAILY_HARD_CAP,
   CIRCLE_USER_REPLY_MAX_CHARS,
   circleBranchNodeRef,
@@ -85,13 +89,16 @@ const TABLES = [
 const FUNCTIONS: Readonly<Record<string, string>> = {
   insert_practice_circle_user_reply:
     "UUID, UUID, TEXT, TEXT, TEXT, INTEGER, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TIMESTAMPTZ, INTEGER",
-  reserve_practice_circle_ai_reply: "UUID, UUID, TEXT, INTEGER, INTEGER, INTEGER",
+  reserve_practice_circle_ai_reply:
+    "UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER",
   commit_practice_circle_ai_reply: "UUID, UUID, TEXT, TEXT, TEXT, BOOLEAN, TEXT",
   release_practice_circle_ai_reply: "UUID, UUID, TEXT",
   list_practice_circle_branch: "UUID, TEXT[]",
   list_practice_circle_pending_ai_replies: "UUID, TEXT[], INTEGER",
   list_practice_circle_footprint: "UUID, TEXT, TIMESTAMPTZ",
   list_practice_circle_activity: "UUID, TIMESTAMPTZ, UUID, INTEGER",
+  list_practice_circle_likes: "UUID, TEXT[]",
+  list_practice_circle_interactions: "UUID, TIMESTAMPTZ",
   get_practice_circle_user_state: "UUID",
   mark_practice_circle_seen: "UUID, TIMESTAMPTZ, BOOLEAN",
   set_practice_circle_mute: "UUID, TEXT, TEXT, BOOLEAN",
@@ -296,6 +303,10 @@ Deno.test("M2 只在 reserve 呼叫 increment_model_usage，scope 是 practice_c
   }
   const update = reserve.indexOf("SET attempts = v_row.attempts + 1");
   assert(update > call, "attempts 在計用量之後才加：超限 RAISE 時整筆不生效");
+  const guard = reserve.indexOf("IF p_count_user_usage THEN");
+  assert(guard > 0 && guard < call, "測試帳號（p_count_user_usage = FALSE）不計用量");
+  const reuse = reserve.indexOf("generation token reused");
+  assert(reuse > 0 && reuse < call, "拿舊 token 接手在計用量之前就擋下");
 });
 
 Deno.test("M2 的每日上限都從台北日的 00:00 算，寫入前先用 advisory lock 排隊", () => {
@@ -404,8 +415,16 @@ Deno.test("M2 的時間與讀取上限：深度 255、visible_at 最多晚 900 �
     CIRCLE_CLOCK_SKEW_MINUTES,
   );
   assertEquals(
-    soleNumber(flat, /make_interval\(days => (\d+)\)/g, "足跡最長窗口"),
+    soleNumber(functionBody("list_practice_circle_footprint"), /make_interval\(days => (\d+)\)/g, "足跡最長窗口"),
     CIRCLE_FOOTPRINT_MAX_WINDOW_DAYS,
+  );
+  assertEquals(
+    soleNumber(functionBody("list_practice_circle_interactions"), /make_interval\(days => (\d+)\)/g, "互動最長窗口"),
+    CIRCLE_INTERACTIONS_MAX_WINDOW_DAYS,
+  );
+  assertEquals(
+    soleNumber(functionBody("list_practice_circle_interactions"), /LIMIT (\d+);/g, "互動筆數"),
+    CIRCLE_INTERACTIONS_MAX_ROWS,
   );
   assertEquals(
     soleNumber(functionBody("list_practice_circle_footprint"), /LIMIT (\d+);/g, "足跡筆數"),
@@ -421,6 +440,14 @@ Deno.test("M2 的批次與租約上限：分支 100 串、活動頁 50 筆、租
   assertEquals(
     soleNumber(flat, /p_limit > (\d+)/g, "活動頁一頁"),
     CIRCLE_ACTIVITY_PAGE_MAX,
+  );
+  assertEquals(
+    soleNumber(flat, /cardinality\(p_target_keys\) > (\d+)/g, "likedByMe 一次幾個鍵"),
+    CIRCLE_LIKES_LIST_MAX_KEYS,
+  );
+  assertEquals(
+    soleNumber(flat, /v_thread_ai >= (\d+)/g, "同一串一天 AI 最多回幾次"),
+    CIRCLE_THREAD_DAILY_AI_REPLY_CAP,
   );
   assertEquals(
     soleNumber(flat, /p_lease_seconds INTEGER DEFAULT (\d+)/g, "租約預設", 2),
@@ -506,6 +533,21 @@ Deno.test("M2 的鍵格式跟 M1 一致，名冊、她的角色與領域都過�
   assert(node.test(ref), "circleBranchNodeRef 產生的鍵（小寫）過得了 DB 格式");
 });
 
+Deno.test("M2 的留言鍵是正規形：編號 1–999、不能補 0，接在貼文鍵後面而且只接一段", () => {
+  assert(!migration.includes("{1,3}"), "不再用會收前導 0 的 [0-9]{1,3}");
+  const canonical = (migration.match(/\[1-9\]\[0-9\]\{0,2\}/g) ?? []).length;
+  assert(canonical >= 7, `CHECK、函式與 comment_ready 都用 [1-9][0-9]{0,2}（找到 ${canonical} 處）`);
+  assert(
+    flat.includes("pg_catalog.substr(parent_ref, char_length(post_key) + 1) ~ '^#w[0-2]\\.[1-9][0-9]{0,2}$'"),
+    "回覆對象的留言鍵：貼文鍵後面整段要剛好是 #w{wave}.{n}",
+  );
+  const comment = /^#w[0-2]\.[1-9][0-9]{0,2}$/;
+  for (const ok of ["#w0.1", "#w2.999"]) assert(comment.test(ok), ok);
+  for (const bad of ["#w0.0", "#w0.03", "#w3.1", "#X#w0.1", "##w0.1", "#w0.1000"]) {
+    assert(!comment.test(bad), bad);
+  }
+});
+
 Deno.test("M2 的去頭尾空白跟 M1、JS 的 trim 同一個字元集", () => {
   // 從原文剖：樣式本身就有空白字元，壓過空白的 flat 會把它弄壞。
   const patterns = [...executable.matchAll(/regexp_replace\([^,]+,\s*'([^']+)',\s*'',\s*'g'\)/g)]
@@ -539,10 +581,15 @@ Deno.test("M2 的讀取只回自己的列，AI 只回 ready 而且到了顯示�
       "list_practice_circle_pending_ai_replies",
       "list_practice_circle_activity",
       "get_practice_circle_user_state",
+      "list_practice_circle_interactions",
     ]
   ) {
     assert(functionBody(name).includes("r.user_id = p_user_id"), `${name} 只讀這位使用者的列`);
   }
+  assert(
+    functionBody("list_practice_circle_likes").includes("l.user_id = p_user_id"),
+    "likedByMe 只讀這位使用者的讚",
+  );
   const branch = functionBody("list_practice_circle_branch");
   assert(
     branch.includes("r.author_kind = 'user'") &&

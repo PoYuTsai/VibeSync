@@ -22,9 +22,9 @@
 --       別人的分支。
 --   U4  她的 AI 回覆只會出現在她自己貼文的分支（同 M1 的 I8）。
 --   U5  AI 回覆只有真的認領到（claimed）才在同一筆交易計 per-user 用量
---       （increment_model_usage，scope practice_circle_reply）；超限 RAISE、整筆 rollback，
---       attempts 也不會加。p_minute_limit、p_daily_limit 超過硬上限（每分鐘 6、每天 60）
---       就直接拒絕。
+--       （increment_model_usage，scope practice_circle_reply；測試帳號不計，同她的貼文）；
+--       超限 RAISE、整筆 rollback，attempts 也不會加。p_minute_limit、p_daily_limit 超過
+--       硬上限（每分鐘 6、每天 60）就直接拒絕。接手一定要用新的 token。
 --   U6  每則 AI 回覆最多 2 次模型呼叫（7.2）：第二次也失敗（release），或最後一次的租約
 --       過期，就轉成 exhausted，那一則永遠不回，不寫罐頭。
 --   U7  token fencing：只有持有當前 token 的 worker 能 commit／release，舊 token 回 FALSE。
@@ -32,26 +32,32 @@
 --       u:{使用者的回覆}、ready 的 reply 一定有內文 1–80 字、like 與 ignore 沒有內文；
 --       內文頭尾不能有空白（跟 JS 的 trim 同一個字元集）。
 --   U9  讀取只回這位使用者自己的列；AI 回覆只回 ready、而且 visible_at 已經到的（7.5）。
+--       晚到的 commit 從 commit 那一刻才看得到；活動頁與未讀數不算靜音的帳號。
 --   U10 按讚每個台北日最多 500 個、回報最多 50 則；靜音的帳號最多 200 個。
 --   U11 RPC 只有 service_role 能執行；表開 RLS、沒有 policy，anon／authenticated 沒有
 --       權限；search_path 是 pg_catalog, pg_temp（同 M1 的 I9）。
 --   U12 每一張表的 user_id 都 REFERENCES auth.users ON DELETE CASCADE（D9）。
+--   U13 同一串、同一位使用者、同一個台北日，走模型的 AI 回覆最多 6 次（7.4）：由 DB 在寫入時
+--       同一把鎖底下數（Edge 看不到還沒到顯示時刻的 AI 列），滿了照樣存回覆、不建 AI 列。
 --
 -- DB 不保證、要由 Edge 保證的：
 --   · 使用者看得到那則貼文與留言（抽到的她、沒有被靜音、留言的 offset 已經到）。
---   · 誰來回（7.3）、決策閘（7.4）、延遲（7.5）、同一串同一天 AI 最多回 6 次、深度遞減。
+--   · 誰來回（7.3）、決策閘（7.4）、延遲（7.5）、深度遞減。
 --   · 內文過了守門與詞表；方案對應的每日額度數字（Free 5、Starter 20、Essential 40）。
+--   · 按讚來回切換的次數（U10 數的是今天按下、還在的讚；切換本身由 Edge 限流）。
 --
 -- 失敗情境對照：
 --   情境                                           結果
 --   今天已經送滿額度                               inserted=false、outcome=quota_exceeded，不留列
 --   p_daily_quota 超過 100、或分鐘／每日上限超過硬上限 RAISE，整筆不生效
 --   同一個回覆 id 重送                             inserted=false、outcome=duplicate，回原本的 AI 列
+--   這一串今天已經回滿 6 次                         照樣存回覆、不建 AI 列，outcome=ai_capped
 --   回覆的貼文、留言、AI 回覆不存在或還看不到      outcome=post_not_found／parent_not_found，不留列
 --   回自己的回覆、回別人分支的節點                 outcome=parent_not_found
 --   她的 AI 回覆掛在別人的貼文                     RAISE
 --   認領 AI 回覆時超過 per-user 限流               RAISE（MODEL_RATE_LIMITED_*），attempts 不變
 --   租約還有效時再認領                             claimed=false、outcome=leased
+--   拿舊的 token 接手                               RAISE
 --   第二次也失敗、或最後一次租約過期後再認領       exhausted，永遠不回
 --   被接手後舊 worker commit／release              回 FALSE，不覆寫
 --   按讚超過每日上限、回報超過每日上限             outcome=cap_reached，不留列
@@ -87,7 +93,7 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_replies (
   public_hostile   BOOLEAN     NOT NULL DEFAULT FALSE,
   -- AI 的列：這條分支裡 AI 已經回過幾次（深度遞減用，7.4）。
   depth            SMALLINT    CHECK (depth IS NULL OR depth BETWEEN 0 AND 255),
-  -- AI 的列：這個時刻之後才顯示（7.5）。建立時定，commit 不改。
+  -- AI 的列：這個時刻之後才顯示（7.5）。建立時定；晚到的 commit 推到 commit 的時刻（U9）。
   visible_at       TIMESTAMPTZ,
   -- AI 的列：已消耗的模型呼叫次數，認領就 +1。
   attempts         SMALLINT    NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 2),
@@ -99,9 +105,9 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_replies (
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT practice_circle_replies_parent_shape CHECK (
     parent_ref = post_key
-    OR (pg_catalog.starts_with(parent_ref, post_key || '#')
-        AND parent_ref ~ '#w[0-2]\.[0-9]{1,3}$'
-        AND char_length(parent_ref) <= char_length(post_key) + 8)
+    OR (pg_catalog.starts_with(parent_ref, post_key)
+        AND pg_catalog.substr(parent_ref, char_length(post_key) + 1)
+            ~ '^#w[0-2]\.[1-9][0-9]{0,2}$')
     OR parent_ref ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   ),
   -- 頭尾空白的字元集跟 JS 的 trim 相同（circle_db_contract.ts 的 CIRCLE_DB_TRIM_PATTERN）。
@@ -119,7 +125,7 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_replies (
   ),
   CONSTRAINT practice_circle_replies_ai_shape CHECK (
     author_kind = 'user' OR (
-      action IS NOT NULL AND status <> 'posted'
+      author_id IS NOT NULL AND action IS NOT NULL AND status <> 'posted'
       AND parent_ref ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       AND depth IS NOT NULL AND visible_at IS NOT NULL
       AND boundary = FALSE AND public_hostile = FALSE
@@ -158,9 +164,6 @@ CREATE INDEX IF NOT EXISTS practice_circle_replies_user_post_idx
   ON public.practice_circle_replies (user_id, post_key);
 CREATE INDEX IF NOT EXISTS practice_circle_replies_user_created_idx
   ON public.practice_circle_replies (user_id, created_at DESC);
--- 足跡記憶（第 10 節）：某位使用者對某位她的互動。
-CREATE INDEX IF NOT EXISTS practice_circle_replies_user_author_idx
-  ON public.practice_circle_replies (user_id, author_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS practice_circle_replies_user_parent_idx
   ON public.practice_circle_replies (user_id, parent_ref);
 -- 活動頁：AI 回你、AI 按你讚，依顯示時刻。
@@ -181,7 +184,7 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_likes (
     (target_kind = 'post'
       AND target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$')
     OR (target_kind = 'comment'
-      AND target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]#w[0-2]\.[0-9]{1,3}$')
+      AND target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]#w[0-2]\.[1-9][0-9]{0,2}$')
     OR (target_kind = 'reply'
       AND target_key ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
   )
@@ -228,7 +231,7 @@ CREATE TABLE IF NOT EXISTS public.practice_circle_reports (
   user_id     UUID        NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   -- 貼文、全域留言、分支節點，或帳號（頭像像真實人物要回報帳號本身）。
   target_key  TEXT        NOT NULL
-                CHECK (target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01](#w[0-2]\.[0-9]{1,3})?$'
+                CHECK (target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01](#w[0-2]\.[1-9][0-9]{0,2})?$'
                        OR target_key ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                        OR target_key ~ '^(practice_girl_[0-9]{3}|pb_[0-9]{3}|city_[a-z_]{1,32})$'),
   reason      TEXT        NOT NULL
@@ -330,7 +333,7 @@ DECLARE
 BEGIN
   v_parts := pg_catalog.regexp_match(
     p_comment_key,
-    '^((g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01])#w([0-2])\.([0-9]{1,3})$'
+    '^((g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01])#w([0-2])\.([1-9][0-9]{0,2})$'
   );
   IF v_parts IS NULL THEN
     RETURN FALSE;
@@ -422,6 +425,8 @@ DECLARE
   v_existing  public.practice_circle_replies%ROWTYPE;
   v_day_start TIMESTAMPTZ;
   v_count     INTEGER;
+  v_thread_ai INTEGER;
+  v_ai_capped BOOLEAN;
   v_ai_id     UUID;
   v_now       TIMESTAMPTZ := pg_catalog.now();
 BEGIN
@@ -438,9 +443,9 @@ BEGIN
   IF p_parent_ref IS NULL
      OR NOT (
        p_parent_ref = p_post_key
-       OR (pg_catalog.starts_with(p_parent_ref, p_post_key || '#')
-           AND p_parent_ref ~ '#w[0-2]\.[0-9]{1,3}$'
-           AND char_length(p_parent_ref) <= char_length(p_post_key) + 8)
+       OR (pg_catalog.starts_with(p_parent_ref, p_post_key)
+           AND pg_catalog.substr(p_parent_ref, char_length(p_post_key) + 1)
+               ~ '^#w[0-2]\.[1-9][0-9]{0,2}$')
        OR p_parent_ref ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
      ) THEN
     RAISE EXCEPTION 'insert_practice_circle_user_reply: invalid p_parent_ref';
@@ -555,6 +560,22 @@ BEGIN
     RETURN;
   END IF;
 
+  -- 同一串、同一位使用者、同一個台北日，AI 最多回 6 次（7.4）。數的是走模型的 AI 列
+  -- （還在等、已經 commit、用完次數的都算；決策閘直接給的按讚不算）。滿了就照樣存使用者的
+  -- 回覆、不建 AI 列，回 ai_capped（對方像真人一樣慢慢不回）。Edge 看不到還沒到顯示時刻的
+  -- AI 列，所以由 DB 在同一把鎖底下數（預審 P2-2）。
+  v_ai_capped := FALSE;
+  IF p_ai_action = 'reply' THEN
+    SELECT pg_catalog.count(*)::INTEGER INTO v_thread_ai
+    FROM public.practice_circle_replies AS r
+    WHERE r.user_id = p_user_id
+      AND r.post_key = p_post_key
+      AND r.author_kind <> 'user'
+      AND r.created_at >= v_day_start
+      AND (r.model IS NOT NULL OR r.status IN ('pending', 'exhausted'));
+    v_ai_capped := v_thread_ai >= 6;
+  END IF;
+
   INSERT INTO public.practice_circle_replies AS r (
     id, user_id, post_key, parent_ref, author_kind, body, status,
     boundary, public_hostile, created_at, updated_at
@@ -564,7 +585,7 @@ BEGIN
   );
 
   v_ai_id := NULL;
-  IF p_ai_action IN ('reply', 'like') THEN
+  IF p_ai_action = 'like' OR (p_ai_action = 'reply' AND NOT v_ai_capped) THEN
     v_ai_id := gen_random_uuid();
     INSERT INTO public.practice_circle_replies AS r (
       id, user_id, post_key, parent_ref, author_kind, author_id, status, action,
@@ -578,7 +599,7 @@ BEGIN
   END IF;
 
   inserted := TRUE;
-  outcome := NULL;
+  outcome := CASE WHEN v_ai_capped THEN 'ai_capped' ELSE NULL END;
   ai_reply_id := v_ai_id;
   replies_today := v_count + 1;
   RETURN NEXT;
@@ -588,12 +609,15 @@ $$;
 -- ---------------------------------------------------------------------------
 -- AI 回覆的認領、commit、release（U5–U7）
 -- ---------------------------------------------------------------------------
+-- p_count_user_usage：測試帳號不計 per-user 用量（同 reserve_practice_moment_slot 與
+-- Edge 的 enforceModelRateLimit 對測試帳號的豁免）；其他帳號一律傳 TRUE。
 CREATE OR REPLACE FUNCTION public.reserve_practice_circle_ai_reply(
   p_user_id          UUID,
   p_ai_reply_id      UUID,
   p_generation_token TEXT,
   p_minute_limit     INTEGER,
   p_daily_limit      INTEGER,
+  p_count_user_usage BOOLEAN,
   p_lease_seconds    INTEGER DEFAULT 120
 )
 RETURNS TABLE(claimed BOOLEAN, outcome TEXT, attempt_count SMALLINT)
@@ -621,6 +645,9 @@ BEGIN
   END IF;
   IF p_daily_limit IS NULL OR p_daily_limit <= 0 OR p_daily_limit > 60 THEN
     RAISE EXCEPTION 'reserve_practice_circle_ai_reply: invalid p_daily_limit';
+  END IF;
+  IF p_count_user_usage IS NULL THEN
+    RAISE EXCEPTION 'reserve_practice_circle_ai_reply: p_count_user_usage is required';
   END IF;
   IF p_lease_seconds IS NULL OR p_lease_seconds <= 0 OR p_lease_seconds > 3600 THEN
     RAISE EXCEPTION 'reserve_practice_circle_ai_reply: invalid p_lease_seconds';
@@ -658,6 +685,13 @@ BEGIN
     RETURN;
   END IF;
 
+  -- 接手一定要用新的 token（同 PR-4b 對 M1 的要求）：拿舊 token 接手，死掉的 worker 回來
+  -- 就能用同一個 token commit。
+  IF v_row.generation_token IS NOT NULL
+     AND v_row.generation_token = p_generation_token THEN
+    RAISE EXCEPTION 'reserve_practice_circle_ai_reply: generation token reused';
+  END IF;
+
   -- 最後一次的租約過期（worker 中途死掉）：次數用完，這一則永遠不回（U6）。
   IF v_row.attempts >= 2 THEN
     UPDATE public.practice_circle_replies AS r
@@ -674,9 +708,11 @@ BEGIN
   END IF;
 
   -- 真的認領到才計 per-user 用量；超限 RAISE，整筆 rollback（U5）。
-  PERFORM public.increment_model_usage(
-    p_user_id, 'practice_circle_reply', p_minute_limit, p_daily_limit
-  );
+  IF p_count_user_usage THEN
+    PERFORM public.increment_model_usage(
+      p_user_id, 'practice_circle_reply', p_minute_limit, p_daily_limit
+    );
+  END IF;
 
   UPDATE public.practice_circle_replies AS r
   SET attempts = v_row.attempts + 1,
@@ -755,10 +791,16 @@ BEGIN
     RETURN;
   END IF;
 
+  -- 晚到的 commit（懶補在顯示時刻過了才寫進來）從現在才看得到：visible_at 往後推到現在，
+  -- 活動頁的未讀與排序才不會漏掉它。還沒到預定時刻就 commit 的，照預定時刻。
   UPDATE public.practice_circle_replies AS r
   SET action = p_action,
       status = CASE WHEN p_action = 'ignore' THEN 'skipped' ELSE 'ready' END,
       body = CASE WHEN p_action = 'reply' THEN p_body ELSE NULL END,
+      visible_at = CASE
+        WHEN p_action = 'ignore' THEN r.visible_at
+        ELSE GREATEST(r.visible_at, v_now)
+      END,
       model = p_model,
       generation_token = NULL,
       reserved_at = NULL,
@@ -860,6 +902,10 @@ BEGIN
   IF p_user_id IS NULL THEN
     RAISE EXCEPTION 'list_practice_circle_branch: p_user_id is required';
   END IF;
+  -- 空陣列回空結果（同 M1 的 list_practice_circle_threads）。
+  IF p_post_keys IS NOT NULL AND pg_catalog.cardinality(p_post_keys) = 0 THEN
+    RETURN;
+  END IF;
   IF p_post_keys IS NULL
      OR pg_catalog.array_ndims(p_post_keys) IS DISTINCT FROM 1
      OR pg_catalog.cardinality(p_post_keys) > 100
@@ -885,14 +931,22 @@ BEGIN
 END;
 $$;
 
--- 懶補（7.2）：這幾串裡還在等生成的 AI 回覆，附「現在能不能認領」。唯讀，Edge 之後
--- 還是要 reserve（同 M1 的 list_practice_circle_thread_states）。
+-- 懶補（7.2）：這幾串裡還在等生成的 AI 回覆，附「現在能不能認領」與預定的顯示時刻，
+-- 最早該出現的排前面（懶補先補它）。唯讀，Edge 之後還是要 reserve（同 M1 的
+-- list_practice_circle_thread_states）。次數已經用完的不算能認領（它只會在 reserve 時轉成
+-- exhausted，不必佔懶補的名額）。
 CREATE OR REPLACE FUNCTION public.list_practice_circle_pending_ai_replies(
   p_user_id       UUID,
   p_post_keys     TEXT[],
   p_lease_seconds INTEGER DEFAULT 120
 )
-RETURNS TABLE(id UUID, post_key TEXT, attempt_count SMALLINT, claimable BOOLEAN)
+RETURNS TABLE(
+  id            UUID,
+  post_key      TEXT,
+  attempt_count SMALLINT,
+  claimable     BOOLEAN,
+  visible_at    TIMESTAMPTZ
+)
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
@@ -900,6 +954,10 @@ AS $$
 BEGIN
   IF p_user_id IS NULL THEN
     RAISE EXCEPTION 'list_practice_circle_pending_ai_replies: p_user_id is required';
+  END IF;
+  -- 空陣列回空結果（同 M1 的 list_practice_circle_threads）。
+  IF p_post_keys IS NOT NULL AND pg_catalog.cardinality(p_post_keys) = 0 THEN
+    RETURN;
   END IF;
   IF p_post_keys IS NULL
      OR pg_catalog.array_ndims(p_post_keys) IS DISTINCT FROM 1
@@ -917,34 +975,42 @@ BEGIN
 
   RETURN QUERY
   SELECT r.id, r.post_key, r.attempts,
-         (r.generation_token IS NULL
-           OR r.reserved_at + pg_catalog.make_interval(secs => p_lease_seconds)
-              <= pg_catalog.now())
+         (r.attempts < 2
+           AND (r.generation_token IS NULL
+                OR r.reserved_at + pg_catalog.make_interval(secs => p_lease_seconds)
+                   <= pg_catalog.now())),
+         r.visible_at
   FROM public.practice_circle_replies AS r
   WHERE r.user_id = p_user_id
     AND r.post_key = ANY (p_post_keys)
     AND r.author_kind <> 'user'
     AND r.status = 'pending'
-  ORDER BY r.created_at, r.id;
+  ORDER BY r.visible_at, r.id;
 END;
 $$;
 
--- 足跡記憶（第 10 節）：這位使用者對這位她在 p_since 之後的公開互動，新的在前，最多 30 筆。
--- reply：他在她貼文底下的回覆，附她看得到的回應（reply 的內文、like，或 ignore）；
--- 還沒生成或還沒到顯示時刻的回應當成沒有。like：他按了她貼文的讚。
+-- 足跡記憶（第 10 節）：這位使用者對這位她在 p_since 之後的公開互動，最多 30 筆。越界的
+-- 排最前面（10.1 的第一優先，不會因為比較舊被擠掉），其餘新的在前。
+-- reply：他在她貼文底下的回覆，附他回的對象（parent_ref）與對象是誰（parent_author_kind：
+-- 回貼文本身算 her；回留言看那則留言的作者；回分支節點看那則 AI 回覆的作者），分得出是
+-- 回她還是回路人；再附她看得到的回應（reply 的內文、like，或 ignore），還沒生成或還沒到
+-- 顯示時刻的回應當成沒有。
+-- like：他按了她貼文的讚。
 CREATE OR REPLACE FUNCTION public.list_practice_circle_footprint(
   p_user_id    UUID,
   p_profile_id TEXT,
   p_since      TIMESTAMPTZ
 )
 RETURNS TABLE(
-  kind        TEXT,
-  post_key    TEXT,
-  occurred_at TIMESTAMPTZ,
-  user_body   TEXT,
-  her_action  TEXT,
-  her_body    TEXT,
-  boundary    BOOLEAN
+  kind               TEXT,
+  post_key           TEXT,
+  parent_ref         TEXT,
+  parent_author_kind TEXT,
+  occurred_at        TIMESTAMPTZ,
+  user_body          TEXT,
+  her_action         TEXT,
+  her_body           TEXT,
+  boundary           BOOLEAN
 )
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -968,11 +1034,32 @@ BEGIN
   v_prefix := 'g:' || p_profile_id || ':';
 
   RETURN QUERY
-  SELECT f.kind, f.post_key, f.occurred_at, f.user_body, f.her_action, f.her_body,
-         f.boundary
+  SELECT f.kind, f.post_key, f.parent_ref, f.parent_author_kind, f.occurred_at, f.user_body,
+         f.her_action, f.her_body, f.boundary
   FROM (
     SELECT 'reply'::TEXT AS kind,
            u.post_key,
+           u.parent_ref,
+           CASE
+             WHEN u.parent_ref = u.post_key THEN 'her'::TEXT
+             WHEN pg_catalog.starts_with(u.parent_ref, 'u:') THEN (
+               SELECT n.author_kind
+               FROM public.practice_circle_replies AS n
+               WHERE n.user_id = p_user_id
+                 AND n.id = pg_catalog.substr(u.parent_ref, 3)::UUID
+             )
+             ELSE (
+               SELECT c.elem ->> 'author_kind'
+               FROM public.practice_circle_threads AS t,
+                    pg_catalog.jsonb_array_elements(t.comments) AS c(elem)
+               WHERE t.post_key = u.post_key
+                 AND t.wave = (pg_catalog.regexp_match(
+                       u.parent_ref, '#w([0-2])\.([1-9][0-9]{0,2})$'))[1]::SMALLINT
+                 AND (c.elem ->> 'n') = (pg_catalog.regexp_match(
+                       u.parent_ref, '#w([0-2])\.([1-9][0-9]{0,2})$'))[2]
+               LIMIT 1
+             )
+           END AS parent_author_kind,
            u.created_at AS occurred_at,
            u.body AS user_body,
            h.action AS her_action,
@@ -998,6 +1085,8 @@ BEGIN
     UNION ALL
     SELECT 'like'::TEXT AS kind,
            l.target_key AS post_key,
+           NULL::TEXT AS parent_ref,
+           NULL::TEXT AS parent_author_kind,
            l.created_at AS occurred_at,
            NULL::TEXT AS user_body,
            NULL::TEXT AS her_action,
@@ -1009,12 +1098,13 @@ BEGIN
       AND pg_catalog.starts_with(l.target_key, v_prefix)
       AND l.created_at >= p_since
   ) AS f
-  ORDER BY f.occurred_at DESC
+  ORDER BY f.boundary DESC, f.occurred_at DESC
   LIMIT 30;
 END;
 $$;
 
 -- 活動頁（8.5）：AI 回你、AI 按你讚，依顯示時刻新的在前；keyset 游標 (visible_at, id)。
+-- 靜音的帳號不列（跟未讀數一致）。
 CREATE OR REPLACE FUNCTION public.list_practice_circle_activity(
   p_user_id           UUID,
   p_before_visible_at TIMESTAMPTZ,
@@ -1054,6 +1144,11 @@ BEGIN
     AND r.author_kind <> 'user'
     AND r.status = 'ready'
     AND r.visible_at <= pg_catalog.now()
+    AND NOT EXISTS (
+      SELECT 1 FROM public.practice_circle_user_state AS s
+      WHERE s.user_id = p_user_id
+        AND s.muted_authors @> pg_catalog.jsonb_build_array(r.author_id)
+    )
     AND (p_before_visible_at IS NULL
          OR (r.visible_at, r.id) < (p_before_visible_at, p_before_id))
   ORDER BY r.visible_at DESC, r.id DESC
@@ -1061,18 +1156,114 @@ BEGIN
 END;
 $$;
 
+-- 這位使用者按過讚的對象（8.4、8.5 的 likedByMe）：從給的鍵裡挑出按過的。一次最多 500 個鍵
+-- （一頁貼文加上一串的留言與分支節點都放得下）；空陣列回空結果。
+CREATE OR REPLACE FUNCTION public.list_practice_circle_likes(
+  p_user_id     UUID,
+  p_target_keys TEXT[]
+)
+RETURNS TABLE(target_key TEXT, target_kind TEXT)
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'list_practice_circle_likes: p_user_id is required';
+  END IF;
+  IF p_target_keys IS NOT NULL AND pg_catalog.cardinality(p_target_keys) = 0 THEN
+    RETURN;
+  END IF;
+  IF p_target_keys IS NULL
+     OR pg_catalog.array_ndims(p_target_keys) IS DISTINCT FROM 1
+     OR pg_catalog.cardinality(p_target_keys) > 500
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.unnest(p_target_keys) AS k(key)
+       WHERE k.key IS NULL
+          OR NOT (
+            k.key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01](#w[0-2]\.[1-9][0-9]{0,2})?$'
+            OR k.key ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          )
+     ) THEN
+    RAISE EXCEPTION 'list_practice_circle_likes: invalid p_target_keys';
+  END IF;
+
+  RETURN QUERY
+  SELECT l.target_key, l.target_kind
+  FROM public.practice_circle_likes AS l
+  WHERE l.user_id = p_user_id
+    AND l.target_key = ANY (p_target_keys)
+  ORDER BY l.target_key;
+END;
+$$;
+
+-- 這位使用者最近按讚與回覆過的貼文（8.1 的互動話題加權：近 14 天，DB 容許到 15 天），新的在前、
+-- 最多 500 筆。留言與分支節點的讚換成它所在的那則貼文；話題由 Edge 依貼文去對。
+CREATE OR REPLACE FUNCTION public.list_practice_circle_interactions(
+  p_user_id UUID,
+  p_since   TIMESTAMPTZ
+)
+RETURNS TABLE(kind TEXT, post_key TEXT, occurred_at TIMESTAMPTZ)
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now TIMESTAMPTZ := pg_catalog.now();
+BEGIN
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'list_practice_circle_interactions: p_user_id is required';
+  END IF;
+  IF p_since IS NULL
+     OR p_since < v_now - pg_catalog.make_interval(days => 15)
+     OR p_since > v_now THEN
+    RAISE EXCEPTION 'list_practice_circle_interactions: invalid p_since';
+  END IF;
+
+  RETURN QUERY
+  SELECT i.kind, i.post_key, i.occurred_at
+  FROM (
+    SELECT 'reply'::TEXT AS kind, r.post_key, r.created_at AS occurred_at
+    FROM public.practice_circle_replies AS r
+    WHERE r.user_id = p_user_id
+      AND r.author_kind = 'user'
+      AND r.created_at >= p_since
+    UNION ALL
+    SELECT 'like'::TEXT AS kind,
+           CASE
+             WHEN l.target_kind = 'post' THEN l.target_key
+             WHEN l.target_kind = 'comment' THEN pg_catalog.split_part(l.target_key, '#', 1)
+             ELSE n.post_key
+           END AS post_key,
+           l.created_at AS occurred_at
+    FROM public.practice_circle_likes AS l
+    LEFT JOIN public.practice_circle_replies AS n
+      ON l.target_kind = 'reply'
+     AND n.user_id = p_user_id
+     AND n.id = pg_catalog.substr(l.target_key, 3)::UUID
+    WHERE l.user_id = p_user_id
+      AND l.created_at >= p_since
+  ) AS i
+  WHERE i.post_key IS NOT NULL
+  ORDER BY i.occurred_at DESC
+  LIMIT 500;
+END;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 使用者狀態
 -- ---------------------------------------------------------------------------
 
--- 讀狀態；沒有列時回預設值。unread_activity：看得到、而且比 activity_seen_at 新的 AI 回應數。
+-- 讀狀態；沒有列時回預設值。unread_activity：看得到、比 activity_seen_at 新、不是靜音帳號的
+-- AI 回應數；replies_today：今天（台北日）已經送出的回覆數。
 CREATE OR REPLACE FUNCTION public.get_practice_circle_user_state(p_user_id UUID)
 RETURNS TABLE(
   activity_seen_at TIMESTAMPTZ,
   intro_seen_at    TIMESTAMPTZ,
   muted_authors    JSONB,
   muted_topics     JSONB,
-  unread_activity  INTEGER
+  unread_activity  INTEGER,
+  replies_today    INTEGER
 )
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -1099,7 +1290,15 @@ BEGIN
     AND r.author_kind <> 'user'
     AND r.status = 'ready'
     AND r.visible_at <= pg_catalog.now()
-    AND (v_state.activity_seen_at IS NULL OR r.visible_at > v_state.activity_seen_at);
+    AND (v_state.activity_seen_at IS NULL OR r.visible_at > v_state.activity_seen_at)
+    AND NOT (COALESCE(v_state.muted_authors, '[]'::JSONB)
+             @> pg_catalog.jsonb_build_array(r.author_id));
+  -- 今天（台北日）已經送了幾則：App 送出前就能顯示額度用完（D8、11.4）。
+  SELECT pg_catalog.count(*)::INTEGER INTO replies_today
+  FROM public.practice_circle_replies AS r
+  WHERE r.user_id = p_user_id
+    AND r.author_kind = 'user'
+    AND r.created_at >= public.practice_circle_taipei_day_start();
   RETURN NEXT;
 END;
 $$;
@@ -1267,7 +1466,7 @@ BEGIN
      OR (p_target_kind = 'post'
          AND p_target_key !~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$')
      OR (p_target_kind = 'comment'
-         AND p_target_key !~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]#w[0-2]\.[0-9]{1,3}$')
+         AND p_target_key !~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]#w[0-2]\.[1-9][0-9]{0,2}$')
      OR (p_target_kind = 'reply'
          AND p_target_key !~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') THEN
     RAISE EXCEPTION 'set_practice_circle_like: invalid p_target_key';
@@ -1355,7 +1554,7 @@ BEGIN
   END IF;
   IF p_target_key IS NULL
      OR NOT (
-       p_target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01](#w[0-2]\.[0-9]{1,3})?$'
+       p_target_key ~ '^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01](#w[0-2]\.[1-9][0-9]{0,2})?$'
        OR p_target_key ~ '^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
        OR p_target_key ~ '^(practice_girl_[0-9]{3}|pb_[0-9]{3}|city_[a-z_]{1,32})$'
      ) THEN
@@ -1438,16 +1637,16 @@ ALTER FUNCTION public.insert_practice_circle_user_reply(
 ) SECURITY DEFINER;
 
 REVOKE ALL ON FUNCTION public.reserve_practice_circle_ai_reply(
-  UUID, UUID, TEXT, INTEGER, INTEGER, INTEGER
+  UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER
 ) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.reserve_practice_circle_ai_reply(
-  UUID, UUID, TEXT, INTEGER, INTEGER, INTEGER
+  UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER
 ) FROM anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.reserve_practice_circle_ai_reply(
-  UUID, UUID, TEXT, INTEGER, INTEGER, INTEGER
+  UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER
 ) TO service_role;
 ALTER FUNCTION public.reserve_practice_circle_ai_reply(
-  UUID, UUID, TEXT, INTEGER, INTEGER, INTEGER
+  UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER
 ) SECURITY DEFINER;
 
 REVOKE ALL ON FUNCTION public.commit_practice_circle_ai_reply(
@@ -1488,6 +1687,16 @@ REVOKE ALL ON FUNCTION public.list_practice_circle_activity(UUID, TIMESTAMPTZ, U
 GRANT EXECUTE ON FUNCTION public.list_practice_circle_activity(UUID, TIMESTAMPTZ, UUID, INTEGER) TO service_role;
 ALTER FUNCTION public.list_practice_circle_activity(UUID, TIMESTAMPTZ, UUID, INTEGER) SECURITY DEFINER;
 
+REVOKE ALL ON FUNCTION public.list_practice_circle_likes(UUID, TEXT[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.list_practice_circle_likes(UUID, TEXT[]) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_practice_circle_likes(UUID, TEXT[]) TO service_role;
+ALTER FUNCTION public.list_practice_circle_likes(UUID, TEXT[]) SECURITY DEFINER;
+
+REVOKE ALL ON FUNCTION public.list_practice_circle_interactions(UUID, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.list_practice_circle_interactions(UUID, TIMESTAMPTZ) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_practice_circle_interactions(UUID, TIMESTAMPTZ) TO service_role;
+ALTER FUNCTION public.list_practice_circle_interactions(UUID, TIMESTAMPTZ) SECURITY DEFINER;
+
 REVOKE ALL ON FUNCTION public.get_practice_circle_user_state(UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.get_practice_circle_user_state(UUID) FROM anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_practice_circle_user_state(UUID) TO service_role;
@@ -1522,23 +1731,27 @@ IS 'Per-user circle state: activity seen marker, intro card seen marker, muted a
 COMMENT ON TABLE public.practice_circle_reports
 IS 'User reports on AI circle content with a fixed reason list, reviewed manually each week. One row per user, target and reason.';
 COMMENT ON FUNCTION public.insert_practice_circle_user_reply(UUID, UUID, TEXT, TEXT, TEXT, INTEGER, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TIMESTAMPTZ, INTEGER)
-IS 'Stores one user reply under the Taipei-day quota (posted replies, hard cap 100) and, per the decision gate, a pending AI reply or an AI like in the same transaction. Replaying the same reply id is idempotent.';
-COMMENT ON FUNCTION public.reserve_practice_circle_ai_reply(UUID, UUID, TEXT, INTEGER, INTEGER, INTEGER)
-IS 'Leases one pending AI reply. Only a real claim increments attempts and the practice_circle_reply per-user rate limit, in the same transaction; a rate limit error rolls the claim back.';
+IS 'Stores one user reply under the Taipei-day quota (posted replies, hard cap 100) and, per the decision gate, a pending AI reply or an AI like in the same transaction. At most 6 model-path AI replies per thread, user and Taipei day (ai_capped). Replaying the same reply id is idempotent.';
+COMMENT ON FUNCTION public.reserve_practice_circle_ai_reply(UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER)
+IS 'Leases one pending AI reply. Only a real claim increments attempts and, unless the caller is a test account, the practice_circle_reply per-user rate limit, in the same transaction; a rate limit error rolls the claim back. A takeover must use a fresh token.';
 COMMENT ON FUNCTION public.commit_practice_circle_ai_reply(UUID, UUID, TEXT, TEXT, TEXT, BOOLEAN, TEXT)
-IS 'Token-fenced commit of the model decision: reply (with body) or like becomes ready, ignore becomes skipped. A boundary verdict is recorded on the user''s reply.';
+IS 'Token-fenced commit of the model decision: reply (with body) or like becomes ready and visible no earlier than now, ignore becomes skipped. A boundary verdict is recorded on the user''s reply.';
 COMMENT ON FUNCTION public.release_practice_circle_ai_reply(UUID, UUID, TEXT)
 IS 'Token-fenced release after a failed generation. Never writes a body, never refunds attempts or usage; the second failure makes the row exhausted.';
 COMMENT ON FUNCTION public.list_practice_circle_branch(UUID, TEXT[])
 IS 'Reads one user''s branch rows for up to 100 posts: all of the user''s replies, and AI rows only when ready and visible.';
 COMMENT ON FUNCTION public.list_practice_circle_pending_ai_replies(UUID, TEXT[], INTEGER)
-IS 'Read-only list of pending AI replies for up to 100 posts, with whether each is claimable now; Edge still has to reserve afterwards.';
+IS 'Read-only list of pending AI replies for up to 100 posts, earliest scheduled visibility first, with whether each is claimable now; Edge still has to reserve afterwards.';
 COMMENT ON FUNCTION public.list_practice_circle_footprint(UUID, TEXT, TIMESTAMPTZ)
-IS 'Footprint memory input: one user''s public interactions with one of her posts since a time within the last 8 days, newest first, at most 30 rows. Her responses count only once visible.';
+IS 'Footprint memory input: one user''s public interactions with her posts since a time within the last 8 days, boundary rows first then newest, at most 30 rows, with the parent each reply addressed and who wrote that parent. Her responses count only once visible.';
 COMMENT ON FUNCTION public.list_practice_circle_activity(UUID, TIMESTAMPTZ, UUID, INTEGER)
-IS 'Activity page: visible AI replies and likes for one user, newest first, with a (visible_at, id) keyset cursor.';
+IS 'Activity page: visible AI replies and likes from unmuted authors for one user, newest first, with a (visible_at, id) keyset cursor.';
+COMMENT ON FUNCTION public.list_practice_circle_likes(UUID, TEXT[])
+IS 'Returns which of up to 500 given post, comment or branch node keys one user has liked (likedByMe).';
+COMMENT ON FUNCTION public.list_practice_circle_interactions(UUID, TIMESTAMPTZ)
+IS 'Posts one user liked or replied to since a time within the last 15 days, newest first, at most 500 rows; comment and branch node likes map to their post.';
 COMMENT ON FUNCTION public.get_practice_circle_user_state(UUID)
-IS 'Reads one user''s circle state with defaults, plus the number of visible AI responses newer than the activity seen marker.';
+IS 'Reads one user''s circle state with defaults, the number of visible AI responses from unmuted authors newer than the activity seen marker, and today''s (Taipei day) sent replies.';
 COMMENT ON FUNCTION public.mark_practice_circle_seen(UUID, TIMESTAMPTZ, BOOLEAN)
 IS 'Moves the activity seen marker forward only and records the first time the intro card was seen.';
 COMMENT ON FUNCTION public.set_practice_circle_mute(UUID, TEXT, TEXT, BOOLEAN)

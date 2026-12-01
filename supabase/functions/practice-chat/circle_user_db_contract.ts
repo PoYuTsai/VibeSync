@@ -45,6 +45,12 @@ export const CIRCLE_MUTED_TOPICS_MAX = 24;
 export const CIRCLE_AI_REPLY_MAX_DEPTH = 255;
 
 /**
+ * 同一串、同一位使用者、同一個台北日，走模型的 AI 回覆最多幾次（7.4）。DB 在寫入時數，
+ * 滿了照樣存使用者的回覆、不建 AI 列（outcome ai_capped）。決策閘直接給的按讚不算。
+ */
+export const CIRCLE_THREAD_DAILY_AI_REPLY_CAP = 6;
+
+/**
  * AI 回覆的 visible_at 最多比現在晚幾分鐘：延遲最長 14 小時（7.5），多留 1 小時緩衝。
  * 也容許比現在早一點（兩邊時鐘差）。
  */
@@ -57,6 +63,13 @@ export const CIRCLE_ACTIVITY_PAGE_MAX = 50;
 export const CIRCLE_FOOTPRINT_MAX_ROWS = 30;
 /** 足跡記憶讀近 7 天（10.1），DB 容許到 8 天。 */
 export const CIRCLE_FOOTPRINT_MAX_WINDOW_DAYS = 8;
+
+/** likedByMe 一次最多查幾個鍵（一頁貼文加上一串的留言與分支節點都放得下）。 */
+export const CIRCLE_LIKES_LIST_MAX_KEYS = 500;
+
+/** 互動話題加權（8.1）讀近 14 天，DB 容許到 15 天；最多 500 筆。 */
+export const CIRCLE_INTERACTIONS_MAX_WINDOW_DAYS = 15;
+export const CIRCLE_INTERACTIONS_MAX_ROWS = 500;
 
 /** AI 回覆認領的租約（秒）：預設 120、最長 3600，同 M1。 */
 export const CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS = 120;
