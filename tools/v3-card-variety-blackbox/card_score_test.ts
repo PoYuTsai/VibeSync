@@ -128,6 +128,8 @@ Deno.test("算分：尷尬率、打勾率以張計；一字不差的那一行兩
     plain: 1,
     groups: 2,
     passed: 0,
+    withTicked: 1,
+    withAwkward: 2,
   });
   assertEquals(s.arms.新, {
     cards: 5,
@@ -136,6 +138,8 @@ Deno.test("算分：尷尬率、打勾率以張計；一字不差的那一行兩
     plain: 1,
     groups: 2,
     passed: 0,
+    withTicked: 1,
+    withAwkward: 2,
   });
   assertEquals(s.pairs, 2);
   assertEquals(s.repeatability, {

@@ -87,7 +87,7 @@ export interface SheetKeyRow {
 export const INVENTED_NOTE = "（這張有 AI 編的細節，App 會提醒用戶改成自己的）";
 
 /// 一張卡在表上佔一行：訊息之間用「⏎」（訊息裡不會有，字原樣印，看得出是幾則），訊息裡的換行收成一格，有編的細節就註明。
-function lineOf(
+export function lineOf(
   messages: readonly string[],
   hasInventedDetail: boolean | undefined,
 ): string {
@@ -168,7 +168,7 @@ export function completeInstances(args: {
 }
 
 /// 固定的亂數：同一個種子每次一樣。
-function randomFrom(seed: number): () => number {
+export function randomFrom(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -179,7 +179,7 @@ function randomFrom(seed: number): () => number {
   };
 }
 
-function shuffled<T>(items: readonly T[], next: () => number): T[] {
+export function shuffled<T>(items: readonly T[], next: () => number): T[] {
   const out = [...items];
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(next() * (i + 1));
@@ -283,7 +283,7 @@ function linesOf(
   return shuffled([...lines.values()], next);
 }
 
-async function sha256(text: string): Promise<string> {
+export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(text),

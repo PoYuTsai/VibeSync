@@ -2,9 +2,16 @@
 //   deno run --allow-read tools/v3-card-variety-blackbox/card_score.ts --tag=<表的 tag> <回覆檔> …
 // 回覆檔是 Bruce 回的原文，幾個檔、幾份放一起都可以；用每一份表上的代碼找到那一行，只認整行照格式的。表的檔案要跟出表時的雜湊一樣。
 // 混入的舊卡不算進任何一版，另外算同一張卡兩次標得一樣的比例。樣本不足就只列數字、不判定。
+// 第 4 輪（set_sheet.ts 一組一組出的表，key.json 同一種格式）另外列整組的兩個數字（#127 規格第 8 節的副指標）與各局面的數字。
 import { tagDir } from "./out_dir.ts";
 import type { Label, SheetInfo, SheetKeyRow } from "./card_sheet.ts";
-import { MIN_CARDS, MIN_REPEATS } from "./question_set.ts";
+import {
+  MIN_CARDS,
+  MIN_REPEATS,
+  parseQuestionSet,
+  type Question,
+  QUESTION_SET_R4_URL,
+} from "./question_set.ts";
 
 export interface Reply {
   readonly ticked: readonly number[];
@@ -76,6 +83,9 @@ interface ArmScore {
   /// 幾組（一題一次一版是一組）、過關幾組：至少 2 張打勾、沒有尷尬。只當參考。
   groups: number;
   passed: number;
+  /// 整組裡有一張會直接傳（打勾）的組數、有一張尷尬的組數（#127 規格第 8 節的副指標，從逐張的標記算，Bruce 2026-12-01）。
+  withTicked: number;
+  withAwkward: number;
 }
 
 export interface Score {
@@ -91,6 +101,13 @@ export interface Score {
   /// 「版｜走向或任務」的張數、打勾、尷尬。
   readonly byKind: Readonly<
     Record<string, { cards: number; ticked: number; awkward: number }>
+  >;
+  /// 「版｜局面」（第 4 輪題庫的 kind）的張數、尷尬，與組數、有尷尬的組數；沒給局面就是空的。
+  readonly bySituation: Readonly<
+    Record<
+      string,
+      { cards: number; awkward: number; groups: number; withAwkward: number }
+    >
   >;
   /// 同一張舊卡兩次標得一樣的比例（量 4）。
   readonly repeatability: {
@@ -117,6 +134,7 @@ const ROUND_QUESTIONS: Readonly<Record<number, number>> = {
   1: 16,
   2: 20,
   3: 16,
+  4: 19,
 };
 
 /// 差在哪裡才不判定。每一題的次數從表上數、兩版都在才算一次，不信跑的時候設的次數：--drop 拿掉一次之後題數沒變
@@ -157,6 +175,8 @@ export function scoreSheets(args: {
   readonly next: string;
   readonly round: number;
   readonly drop: readonly string[];
+  /// 題目 → 局面（第 4 輪題庫的 kind）；給了才分局面算。
+  readonly situationOf?: ReadonlyMap<string, string>;
 }): Score {
   const labelOf = new Map<SheetKeyRow, Label>();
   const partsInKey = [...new Set(args.key.map((k) => k.part))];
@@ -203,11 +223,16 @@ export function scoreSheets(args: {
     string,
     { cards: number; ticked: number; awkward: number }
   > = {};
+  const bySituation: Record<
+    string,
+    { cards: number; awkward: number; groups: number; withAwkward: number }
+  > = {};
   for (const arm of [args.base, args.next]) {
     // 一行是兩版一字不差的、或同一組有兩張一樣的：每一張都算，標記一樣。
     const cards = args.key.flatMap((row) =>
       row.sources.filter((s) => s.arm === arm).map((s) => ({
         source: s,
+        caseId: row.caseId,
         place: `${row.caseId}#${row.repeat}`,
         label: labelOf.get(row)!,
       }))
@@ -224,7 +249,24 @@ export function scoreSheets(args: {
       passed: groups.filter((g) =>
         count(g, "打勾") >= 2 && count(g, "尷尬") === 0
       ).length,
+      withTicked: groups.filter((g) => count(g, "打勾") > 0).length,
+      withAwkward: groups.filter((g) => count(g, "尷尬") > 0).length,
     };
+    if (args.situationOf) {
+      for (const g of groups) {
+        const situation = args.situationOf.get(g[0].caseId) ?? "—";
+        const cell = bySituation[`${arm}｜${situation}`] ??= {
+          cards: 0,
+          awkward: 0,
+          groups: 0,
+          withAwkward: 0,
+        };
+        cell.cards += g.length;
+        cell.awkward += count(g, "尷尬");
+        cell.groups++;
+        if (count(g, "尷尬") > 0) cell.withAwkward++;
+      }
+    }
     for (const card of cards) {
       const kind = `${arm}｜${
         card.source.direction ?? card.source.task ?? "—"
@@ -270,6 +312,7 @@ export function scoreSheets(args: {
       ? `樣本不足，不判定（${missing.join("；")}）`
       : verdict(awkwardDiffPp),
     byKind,
+    bySituation,
     repeatability: {
       total: old.length,
       same: old.filter((o) => o.before === o.now).length,
@@ -283,7 +326,69 @@ const ROUND_RULE: Readonly<Record<number, string>> = {
   1: "沒有變差就上",
   2: "沒有變差就上；變差再把刀 4 和字拆開各測一次",
   3: "要明顯變好才上；分不出來就不值得",
+  4: "#127 規格 9.2：過門檻才由 Eric 把四個開關改成 on",
 };
+
+/// 第 4 輪題庫的局面（question_set.ts 的 kind）在報表上的名字。
+export const SITUATIONS: Readonly<Record<string, string>> = {
+  ask: "她問他事情",
+  sweet: "她撒嬌示好",
+  share: "她分享生活小事",
+  control: "對照（已經解決的局面）",
+  invite: "她真的約他",
+};
+
+/// 第 4 輪：題目 → 局面。
+export function situationsOf(
+  questions: readonly Pick<Question, "id" | "kind">[],
+): Map<string, string> {
+  return new Map(questions.map((q) => [q.id, SITUATIONS[q.kind] ?? q.kind]));
+}
+
+/// 第 4 輪多列的：整組的兩個副指標，與各局面的尷尬率。
+function setLines(score: Score, base: string, next: string): string[] {
+  const pct = (n: number, of: number) =>
+    of === 0 ? "—" : `${((n / of) * 100).toFixed(1)}%`;
+  const row = (name: string, arm: string) => {
+    const a = score.arms[arm];
+    return `| ${name} | ${a.groups} | ${a.withTicked}（${
+      pct(a.withTicked, a.groups)
+    }） | ${a.withAwkward}（${pct(a.withAwkward, a.groups)}） |`;
+  };
+  // 照題庫的局面順序列（SITUATIONS），不認得的排最後。
+  const rank = (s: string) => {
+    const i = Object.values(SITUATIONS).indexOf(s);
+    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  const situations = [
+    ...new Set(
+      Object.keys(score.bySituation).map((k) => k.split("｜")[1]),
+    ),
+  ].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const cell = (arm: string, situation: string) => {
+    const c = score.bySituation[`${arm}｜${situation}`];
+    return c
+      ? `${c.awkward}／${c.cards}（${
+        pct(c.awkward, c.cards)
+      }）；${c.withAwkward}／${c.groups} 組`
+      : "—";
+  };
+  return [
+    "| 整組（副指標） | 組數 | 有會直接傳的卡 | 有尷尬的卡 |",
+    "|---|---|---|---|",
+    row("現在", base),
+    row("新版", next),
+    "",
+    ...(situations.length === 0 ? [] : [
+      "| 局面（尷尬／張；有尷尬的組） | 現在 | 新版 |",
+      "|---|---|---|",
+      ...situations.map((s) =>
+        `| ${s} | ${cell(base, s)} | ${cell(next, s)} |`
+      ),
+      "",
+    ]),
+  ];
+}
 
 export function report(score: Score, base: string, next: string): string {
   const pct = (n: number, of: number) =>
@@ -324,6 +429,7 @@ export function report(score: Score, base: string, next: string): string {
     "|---|---|---|",
     ...kinds.map((k) => `| ${k} | ${cell(base, k)} | ${cell(next, k)} |`),
     "",
+    ...(score.round >= 4 ? setLines(score, base, next) : []),
     `同一張舊卡兩次標得一樣：${r.same}／${r.total}`,
     ...r.rows.map((o) =>
       `- ${o.sheet} (${o.n})：${o.before} → ${o.now}${
@@ -365,6 +471,13 @@ if (import.meta.main) {
     codes,
     await Promise.all(files.map((file) => Deno.readTextFile(file))),
   );
+  const situationOf = key.round === 4
+    ? situationsOf(
+      parseQuestionSet(
+        JSON.parse(await Deno.readTextFile(QUESTION_SET_R4_URL)),
+      ).questions,
+    )
+    : undefined;
   const score = scoreSheets({
     key: key.rows,
     replies: new Map(codes.map((code, i) => [i + 1, found.get(code)!])),
@@ -372,6 +485,7 @@ if (import.meta.main) {
     next: key.next,
     round: key.round,
     drop: key.drop,
+    ...(situationOf ? { situationOf } : {}),
   });
   console.log(report(score, key.base, key.next));
 }
