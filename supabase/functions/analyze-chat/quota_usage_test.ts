@@ -171,3 +171,37 @@ Deno.test("quota usage: optimize-message remains free for test accounts", () => 
     },
   );
 });
+
+Deno.test("quota usage: 任務卡的再調從頭就不扣則數（不看投影說免不免費），一般微調照舊", () => {
+  const free = {
+    shouldChargeQuota: false,
+    quotaReason: "refine_free_daily",
+    quotaUnit: "messages",
+    chargedMessageCount: 0,
+    estimatedMessageCount: 0,
+  };
+  for (const refineIsFree of [true, false]) {
+    assertEquals(
+      buildQuotaUsageMetadata({
+        requestType: "refine_reply",
+        recognizeOnly: false,
+        accountIsTest: false,
+        estimatedMessageCount: 20,
+        refineIsFree,
+        guideV3CardRefine: true,
+      }),
+      free,
+      String(refineIsFree),
+    );
+  }
+  assertEquals(
+    buildQuotaUsageMetadata({
+      requestType: "refine_reply",
+      recognizeOnly: false,
+      accountIsTest: false,
+      estimatedMessageCount: 20,
+      refineIsFree: false,
+    }).shouldChargeQuota,
+    true,
+  );
+});

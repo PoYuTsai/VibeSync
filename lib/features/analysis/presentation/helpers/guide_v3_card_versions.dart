@@ -8,22 +8,20 @@
 /// 紀錄的來源。
 library;
 
+import '../../domain/entities/guide_v3_refine.dart';
+
 /// 「再調一下」選定的版本。
 class GuideV3RefinedVersion {
   const GuideV3RefinedVersion({required this.messages, this.requestId});
 
-  /// 面板帶回來的字是一則一行（伺服器定稿後用換行接），拆回每一則。
+  /// 面板帶回來的字是一則一行（伺服器定稿後用換行接），拆回每一則。跟伺服器、面板的顯示、送出與空格檢查用同一套
+  /// 拆則（字面 `\n`、CRLF、空行；#128 規格 2.9），採用的則數才不會跟伺服器定稿的不一樣。
   factory GuideV3RefinedVersion.fromAdoptedText(
     String text, {
     String? requestId,
   }) {
     return GuideV3RefinedVersion(
-      messages: List.unmodifiable(
-        text
-            .split('\n')
-            .map((line) => line.trim())
-            .where((line) => line.isNotEmpty),
-      ),
+      messages: List.unmodifiable(guideV3SplitCardMessages(text)),
       requestId: requestId,
     );
   }

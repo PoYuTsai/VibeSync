@@ -10,6 +10,7 @@ import {
   assert,
   assertEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import { withoutRefineCardFields } from "./flag_matrix_harness.ts";
 import { readSystemPrompt, readUserPrompt } from "./prompts.ts";
 import { READ_TAGS_SCHEMA } from "./read_tags.ts";
 import {
@@ -44,8 +45,11 @@ for (const [k, v] of savedEnv) {
 
 const FLAG = "ANALYZE_GUIDE_V3_RELATION";
 
+/// 對照雜湊是 afa50d6f 算的，比對前拿掉出卡在 #128 才多帶的三欄（flag_matrix_harness.ts）。
 async function sha256(value: unknown): Promise<string> {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const text = typeof value === "string"
+    ? value
+    : JSON.stringify(withoutRefineCardFields(value));
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(text),

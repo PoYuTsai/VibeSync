@@ -1,0 +1,1593 @@
+// 生活圈讀取 mode 的 mock 測試（零網路、零真 DB）：只顯示抽到的她、有條件領域與停用爆文
+// 的過濾、游標分頁、單串、個人頁回覆分頁，以及旗標關時既有路徑不變、生成不碰使用者資料。
+import {
+  assert,
+  assertEquals,
+} from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import { addDaysToIsoDate } from "./circle_calendar.ts";
+import type { CircleStoredComment } from "./circle_db_contract.ts";
+import {
+  type CircleHandlerDeps,
+  type CircleHandlerSupabase,
+  handlePracticeCircle,
+} from "./circle_feed_handler.ts";
+import type {
+  CircleGenerationConfig,
+  CircleGenerationDeps,
+} from "./circle_generate.ts";
+import { circleDomain } from "./circle_content_types.ts";
+import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
+import {
+  circleThreadHeat,
+  circleThreadWaveSize,
+} from "./circle_thread_plan.ts";
+import { circleViralPost } from "./circle_viral_posts.ts";
+import type { DeepSeekArgs, DeepSeekResult } from "./deepseek.ts";
+import { run } from "./handler_test_fake.ts";
+import { momentPostedAtFor } from "./moments_time.ts";
+import { GIRL_PROFILES } from "./practice_persona.ts";
+
+type Row = Record<string, unknown>;
+
+/** 台北 2026-12-10 23:50。 */
+const NOW = new Date("2026-12-10T15:50:00Z");
+const TODAY = "2026-12-10";
+const BASE =
+  "https://example.test/storage/v1/object/public/practice-moment-images";
+const DRAWN = GIRL_PROFILES[0].profileId;
+const UNDRAWN = GIRL_PROFILES[1].profileId;
+const USER = "user-1";
+const OTHER_USER = "user-2";
+
+interface FakeOptions {
+  circlePosts?: Row[];
+  herPosts?: Row[];
+  threads?: Row[];
+  /** `list_practice_circle_thread_states` 回的列（判斷串是不是已經放棄）。 */
+  threadStates?: Row[];
+  drawn?: string[];
+  /** 模擬 M1 的生成用 RPC：認領、commit、審稿帳本都成功。 */
+  generation?: boolean;
+}
+
+function circleRow(opts: {
+  author: string;
+  date?: string;
+  slot?: number;
+  hour: number;
+  topic: string;
+  type?: string;
+  image?: string | null;
+}): Row {
+  const date = opts.date ?? TODAY;
+  const slot = opts.slot ?? 0;
+  return {
+    post_key: `c:${opts.author}:${date}:${slot}`,
+    author_id: opts.author,
+    post_date: date,
+    slot,
+    posted_at: new Date(
+      `${date}T${String(opts.hour).padStart(2, "0")}:00:00+08:00`,
+    ).toISOString(),
+    day_part: "evening",
+    topic_tag: opts.topic,
+    post_type_id: opts.type ?? "C001",
+    format: "F02",
+    tone: "humor",
+    risk_tier: "open",
+    story_id: null,
+    event_id: null,
+    body: `${opts.author} 的貼文`,
+    image_id: opts.image ?? null,
+  };
+}
+
+function herRow(
+  profileId: string,
+  date = TODAY,
+  slot = 0,
+  dayPart = "noon",
+): Row {
+  return {
+    profile_id: profileId,
+    post_date: date,
+    slot,
+    day_part: dayPart,
+    theme_id: "coffee",
+    body: `${profileId} 的動態`,
+    image_id: null,
+    image_status: null,
+    image_path: null,
+    created_at: `${date}T04:00:00Z`,
+  };
+}
+
+function fakeSupabase(options: FakeOptions) {
+  const calls: Array<{ fn: string; params: Row }> = [];
+  const drawn = options.drawn ?? [DRAWN];
+  // 另一位使用者抽到全部角色：只讀登入者自己抽到的這個條件，拿掉就會被測試抓到。
+  const drawRows: Row[] = [
+    ...drawn.map((id) => ({ user_id: USER, profile_id: id })),
+    ...GIRL_PROFILES.map((g) => ({
+      user_id: OTHER_USER,
+      profile_id: g.profileId,
+    })),
+  ].map((row) => ({ ...row, created_at: "2026-11-01T00:00:00Z" }));
+  const client = {
+    from(table: string) {
+      return {
+        select(_columns: string) {
+          const filters: Array<[string, unknown]> = [];
+          const builder = {
+            eq(column: string, value: unknown) {
+              filters.push([column, value]);
+              return builder;
+            },
+            then(resolve: (value: { data: Row[]; error: null }) => unknown) {
+              assertEquals(table, "practice_profile_draw_events");
+              return Promise.resolve({
+                data: drawRows.filter((row) =>
+                  filters.every(([column, value]) => row[column] === value)
+                ),
+                error: null,
+              }).then(resolve);
+            },
+            maybeSingle() {
+              return Promise.resolve({ data: null, error: null });
+            },
+          };
+          return builder;
+        },
+      };
+    },
+    rpc(fn: string, params: Row) {
+      calls.push({ fn, params });
+      let data: unknown = [];
+      if (fn === "list_practice_moment_posts") {
+        const ids = params.p_profile_ids as string[];
+        data = (options.herPosts ?? []).filter((r) =>
+          ids.includes(String(r.profile_id)) &&
+          String(r.post_date) >= String(params.p_since)
+        );
+      } else if (fn === "list_practice_circle_posts") {
+        let rows = (options.circlePosts ?? []).filter((r) =>
+          String(r.post_date) >= String(params.p_since) &&
+          String(r.posted_at) <= String(params.p_until) &&
+          (params.p_topic === null || r.topic_tag === params.p_topic) &&
+          (params.p_author_id === null || r.author_id === params.p_author_id)
+        );
+        if (params.p_before_posted_at !== null) {
+          rows = rows.filter((r) =>
+            String(r.posted_at) < String(params.p_before_posted_at) ||
+            (r.posted_at === params.p_before_posted_at &&
+              String(r.post_key) < String(params.p_before_post_key))
+          );
+        }
+        data = rows.sort((a, b) =>
+          String(b.posted_at).localeCompare(String(a.posted_at)) ||
+          String(b.post_key).localeCompare(String(a.post_key))
+        ).slice(0, Number(params.p_limit));
+      } else if (fn === "list_practice_circle_threads") {
+        const keys = params.p_post_keys as string[];
+        data = (options.threads ?? []).filter((r) =>
+          keys.includes(String(r.post_key))
+        );
+      } else if (fn === "list_practice_circle_thread_states") {
+        const keys = params.p_post_keys as string[];
+        data = (options.threadStates ?? []).filter((r) =>
+          keys.includes(String(r.post_key))
+        );
+      } else if (options.generation) {
+        if (fn.startsWith("reserve_practice_circle_")) {
+          data = [{
+            claimed: true,
+            token: params.p_generation_token,
+            attempt_count: 1,
+            cap_reached: false,
+          }];
+        } else if (fn.startsWith("commit_practice_circle_")) {
+          data = [{ committed: true }];
+        } else if (fn.startsWith("release_practice_circle_")) {
+          data = [{ released: true }];
+        } else if (fn === "claim_practice_circle_review") {
+          data = [{ claimed: true, claimed_count: 1 }];
+        } else if (fn === "publish_practice_circle_viral_post") {
+          data = [{ published: true, reason: null }];
+        } else if (fn === "add_practice_circle_cost") {
+          data = 0.001;
+        }
+      }
+      return Promise.resolve({ data, error: null });
+    },
+  };
+  return { client: client as unknown as CircleHandlerSupabase, calls };
+}
+
+function config(
+  overrides: Partial<CircleGenerationConfig> = {},
+): CircleGenerationConfig {
+  return {
+    enabled: false,
+    enabledConditionalDomains: [],
+    viralLaunchDate: null,
+    disabledViralIds: [],
+    costBudgetUsd: null,
+    ...overrides,
+  };
+}
+
+function deps(
+  supabase: CircleHandlerSupabase,
+  overrides: Partial<CircleHandlerDeps> = {},
+): CircleHandlerDeps {
+  return {
+    supabase,
+    moments: {
+      deps: {
+        apiKey: "",
+        callDeepSeek: () =>
+          Promise.reject(new Error("moments fill disabled in test")),
+        fillDeadlineMs: 0,
+        storagePublicUrlBase: BASE,
+      },
+      isTestAccount: false,
+    },
+    generation: null,
+    config: config(),
+    storagePublicUrlBase: BASE,
+    ...overrides,
+  };
+}
+
+type CircleTestMode =
+  | "practice_circle_feed"
+  | "practice_circle_thread"
+  | "practice_circle_profile";
+
+async function call(
+  mode: CircleTestMode,
+  body: Row,
+  options: FakeOptions,
+  overrides:
+    | Partial<CircleHandlerDeps>
+    | ((supabase: CircleHandlerSupabase) => Partial<CircleHandlerDeps>) = {},
+) {
+  const fake = fakeSupabase(options);
+  const result = await handlePracticeCircle({
+    mode,
+    body,
+    userId: USER,
+    now: NOW,
+    deps: deps(
+      fake.client,
+      typeof overrides === "function" ? overrides(fake.client) : overrides,
+    ),
+  });
+  // deno-lint-ignore no-explicit-any
+  return { ...result, json: result.body as any, calls: fake.calls };
+}
+
+const BASIC: FakeOptions = {
+  circlePosts: [
+    circleRow({ author: "pb_001", hour: 9, topic: "D12" }),
+    circleRow({ author: "pb_002", hour: 10, topic: "D13" }),
+    circleRow({ author: "pb_003", hour: 11, topic: "D06" }),
+    circleRow({
+      author: "pb_004",
+      hour: 12,
+      topic: "D01",
+      type: "V03",
+      image: "viral_03",
+    }),
+    circleRow({
+      author: "pb_005",
+      hour: 13,
+      topic: "D01",
+      type: "V07",
+      image: "viral_07",
+    }),
+    circleRow({ author: "city_taipei", hour: 14, topic: "D21" }),
+  ],
+  herPosts: [herRow(DRAWN), herRow(UNDRAWN)],
+};
+
+Deno.test("為你推薦：她（只有抽到的）＋路人＋城市帳號；有條件領域沒開與停用的爆文不顯示", async () => {
+  const { status, json } = await call("practice_circle_feed", {}, BASIC, {
+    config: config({ disabledViralIds: ["V03"] }),
+  });
+  assertEquals(status, 200);
+  const keys = json.items.map((i: { key: string }) => i.key);
+  assert(
+    keys.some((k: string) => k.startsWith(`g:${DRAWN}:`)),
+    "抽到的她要出現",
+  );
+  assert(!keys.some((k: string) => k.includes(UNDRAWN)), "沒抽到的她不能出現");
+  assert(!keys.includes(`c:pb_003:${TODAY}:0`), "D06 沒開就不顯示");
+  assert(!keys.includes(`c:pb_004:${TODAY}:0`), "停用的爆文不顯示");
+  const viral = json.items.find((i: { key: string }) =>
+    i.key === `c:pb_005:${TODAY}:0`
+  );
+  assertEquals(viral.imageUrl, `${BASE}/stock/v1/viral_07.webp`);
+  const her = json.items.find((i: { key: string }) => i.key.startsWith("g:"));
+  assertEquals([her.author.kind, her.author.canDm, her.topicTag], [
+    "her",
+    true,
+    null,
+  ]);
+  const passerby = json.items.find((i: { key: string }) =>
+    i.key === `c:pb_001:${TODAY}:0`
+  );
+  assertEquals([passerby.author.canDm, passerby.topicCode, passerby.topicTag], [
+    false,
+    "D12",
+    "美食",
+  ]);
+  assertEquals([passerby.likedByMe, passerby.thread.myBranchCount], [false, 0]);
+  assertEquals(json.features, { circle: true, replies: false, dmQuote: false });
+  assertEquals(json.nextCursor, null);
+  assert(json.trending.length > 0);
+  assertEquals(json.serverNow, NOW.toISOString());
+});
+
+Deno.test("有條件領域開了才顯示；追蹤中只有她的貼文；話題篩選不含她的貼文", async () => {
+  const enabled = await call("practice_circle_feed", {}, BASIC, {
+    config: config({ enabledConditionalDomains: ["D06"] }),
+  });
+  assert(
+    enabled.json.items.some((i: { key: string }) =>
+      i.key === `c:pb_003:${TODAY}:0`
+    ),
+  );
+  const following = await call(
+    "practice_circle_feed",
+    { tab: "following" },
+    BASIC,
+  );
+  assert(following.json.items.length > 0);
+  assert(
+    following.json.items.every((i: { key: string }) =>
+      i.key.startsWith(`g:${DRAWN}:`)
+    ),
+  );
+  assert(!following.calls.some((c) => c.fn === "list_practice_circle_posts"));
+  const topic = await call("practice_circle_feed", { topic: "D12" }, BASIC);
+  assertEquals(topic.json.items.map((i: { key: string }) => i.key), [
+    `c:pb_001:${TODAY}:0`,
+  ]);
+});
+
+Deno.test("游標分頁：第二頁只有比第一頁候選更舊的，不重複", async () => {
+  const many: Row[] = [];
+  for (let i = 0; i < 60; i++) {
+    const day = String(4 + Math.floor(i / 12)).padStart(2, "0");
+    many.push(circleRow({
+      author: `pb_${String(10 + (i % 60)).padStart(3, "0")}`,
+      date: `2026-12-${day}`,
+      slot: i % 2,
+      hour: 8 + (i % 12),
+      topic: ["D12", "D13", "D01", "D21"][i % 4],
+    }));
+  }
+  const first = await call("practice_circle_feed", {}, {
+    circlePosts: many,
+    herPosts: [],
+  });
+  assert(first.json.nextCursor);
+  const firstKeys = new Set(
+    first.json.items.map((i: { key: string }) => i.key),
+  );
+  const second = await call("practice_circle_feed", {
+    cursor: first.json.nextCursor,
+  }, {
+    circlePosts: many,
+    herPosts: [],
+  });
+  assert(second.json.items.length > 0);
+  for (const item of second.json.items) {
+    assert(!firstKeys.has(item.key), item.key);
+  }
+  const oldestFirst = Math.min(
+    ...first.json.items.map((i: { postedAt: string }) =>
+      Date.parse(i.postedAt)
+    ),
+  );
+  for (const item of second.json.items) {
+    assert(Date.parse(item.postedAt) <= oldestFirst);
+  }
+});
+
+function threadRow(
+  postKey: string,
+  wave: number,
+  comments: CircleStoredComment[],
+  heat = 1,
+): Row {
+  return {
+    post_key: postKey,
+    wave,
+    heat,
+    comments,
+    updated_at: "2026-12-10T05:00:00Z",
+  };
+}
+
+const POST_KEY = `c:pb_001:${TODAY}:0`;
+const COMMENTS: CircleStoredComment[] = [
+  {
+    n: 1,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: "pb_002",
+    body: "一",
+    offset_min: 10,
+  },
+  {
+    n: 2,
+    parent_n: 1,
+    author_kind: "passerby",
+    author_id: "pb_003",
+    body: "二",
+    offset_min: 20,
+  },
+  {
+    n: 3,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: "pb_004",
+    body: "還沒到時間",
+    offset_min: 5000,
+  },
+];
+
+Deno.test("單串：只回到時間的留言；鍵格式錯 400、找不到 404、沒抽到的她 404", async () => {
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+  };
+  const ok = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+  );
+  assertEquals(ok.status, 200);
+  assertEquals(ok.json.comments.map((c: { n: number }) => c.n), [1, 2]);
+  assertEquals(ok.json.post.counts.replies, 2);
+  assertEquals(ok.json.post.thread.status, "ready");
+  assertEquals(
+    (await call("practice_circle_thread", { postKey: "nope" }, options)).status,
+    400,
+  );
+  assertEquals(
+    (await call(
+      "practice_circle_thread",
+      { postKey: `c:pb_099:${TODAY}:1` },
+      options,
+    )).status,
+    404,
+  );
+  assertEquals(
+    (await call("practice_circle_thread", {
+      postKey: `g:${UNDRAWN}:${TODAY}:0`,
+    }, options)).status,
+    404,
+  );
+  const her = await call("practice_circle_thread", {
+    postKey: `g:${DRAWN}:${TODAY}:0`,
+  }, options);
+  assertEquals(her.status, 200);
+  assertEquals(her.json.post.author.kind, "her");
+});
+
+Deno.test("個人頁：路人的貼文分頁與回覆分頁（只含他的留言，不含沒抽到的她的串）", async () => {
+  const herKey = `g:${DRAWN}:${TODAY}:0`;
+  const undrawnKey = `g:${UNDRAWN}:${TODAY}:0`;
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [
+      threadRow(POST_KEY, 0, COMMENTS),
+      threadRow(herKey, 0, [
+        {
+          n: 1,
+          parent_n: null,
+          author_kind: "passerby",
+          author_id: "pb_003",
+          body: "她的串",
+          offset_min: 15,
+        },
+      ]),
+      threadRow(undrawnKey, 0, [
+        {
+          n: 1,
+          parent_n: null,
+          author_kind: "passerby",
+          author_id: "pb_003",
+          body: "沒抽到的她的串",
+          offset_min: 15,
+        },
+      ]),
+    ],
+  };
+  const posts = await call(
+    "practice_circle_profile",
+    { authorId: "pb_001" },
+    options,
+  );
+  assertEquals(posts.status, 200);
+  assertEquals(posts.json.profile.author.displayName.length > 0, true);
+  assert(posts.json.profile.followers > 0);
+  assertEquals(posts.json.items.map((i: { key: string }) => i.key), [POST_KEY]);
+  const replies = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, options);
+  assertEquals(replies.status, 200);
+  const bodies = replies.json.items.map((i: { comment: { body: string } }) =>
+    i.comment.body
+  ).sort();
+  assertEquals(bodies, ["二", "她的串"]);
+  assert(
+    replies.json.items.every((i: { post: { key: string } }) =>
+      i.post.key !== undrawnKey
+    ),
+  );
+});
+
+Deno.test("個人頁：沒抽到的她、不認得的帳號 404；抽到的她回她自己的貼文", async () => {
+  assertEquals(
+    (await call("practice_circle_profile", { authorId: UNDRAWN }, BASIC))
+      .status,
+    404,
+  );
+  assertEquals(
+    (await call("practice_circle_profile", { authorId: "pb_999" }, BASIC))
+      .status,
+    404,
+  );
+  const her = await call("practice_circle_profile", { authorId: DRAWN }, BASIC);
+  assertEquals(her.status, 200);
+  assertEquals(her.json.profile.author.canDm, true);
+  assert(
+    her.json.items.every((i: { key: string }) =>
+      i.key.startsWith(`g:${DRAWN}:`)
+    ),
+  );
+});
+
+Deno.test("全域生成的旗標關：只讀不補，不碰任何生成用的 RPC", async () => {
+  const { calls } = await call("practice_circle_feed", {}, BASIC);
+  for (
+    const fn of [
+      "list_practice_circle_post_states",
+      "reserve_practice_circle_post",
+      "reserve_practice_circle_thread",
+      "claim_practice_circle_review",
+    ]
+  ) {
+    assert(!calls.some((c) => c.fn === fn), fn);
+  }
+});
+
+Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的三個 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
+  const bodies: Row[] = [
+    { mode: "practice_circle_feed" },
+    { mode: "practice_circle_thread", postKey: `c:pb_001:${TODAY}:0` },
+    { mode: "practice_circle_profile", authorId: "pb_001" },
+  ];
+  for (const flag of [undefined, "", "1", "TRUE"]) {
+    const unknown = await run({ env: { MOMENT_CIRCLE_ENABLED: flag } }, {
+      mode: "practice_unknown_mode",
+    });
+    for (const body of bodies) {
+      const circle = await run(
+        { env: { MOMENT_CIRCLE_ENABLED: flag } },
+        body,
+      );
+      const label = `${String(flag)} ${body.mode}`;
+      assertEquals(circle.response.status, unknown.response.status, label);
+      assertEquals(circle.json, unknown.json, label);
+      assert(
+        !circle.state.rpcCalls.some((c) => c.fn.includes("practice_circle")),
+        label,
+      );
+    }
+  }
+  const on = await run(
+    { env: { MOMENT_CIRCLE_ENABLED: "true" }, drawEvents: [] },
+    { mode: "practice_circle_feed" },
+  );
+  assertEquals(on.response.status, 200);
+  assertEquals(on.json.features.circle, true);
+});
+
+Deno.test('handler：MOMENT_CIRCLE_GEN_ENABLED 只有 "true" 才接上全域生成；其他值只讀不補', async () => {
+  for (const flag of [undefined, "", "1", "TRUE", "true"]) {
+    const res = await run(
+      {
+        env: {
+          MOMENT_CIRCLE_ENABLED: "true",
+          MOMENT_CIRCLE_GEN_ENABLED: flag,
+        },
+        drawEvents: [],
+      },
+      { mode: "practice_circle_feed" },
+    );
+    assertEquals(res.response.status, 200, String(flag));
+    const generated = res.state.rpcCalls.some((c) =>
+      c.fn === "list_practice_circle_post_states"
+    );
+    assertEquals(generated, flag === "true", String(flag));
+  }
+});
+
+Deno.test("隱私原始碼守門：生成用的檔案不碰任何使用者資料", async () => {
+  for (
+    const file of [
+      "circle_generate.ts",
+      "circle_prompt.ts",
+      "circle_review.ts",
+      "circle_thread_plan.ts",
+      "circle_draft.ts",
+    ]
+  ) {
+    const source = await Deno.readTextFile(
+      new URL(`./${file}`, import.meta.url),
+    );
+    for (
+      const pattern of [
+        /userId/,
+        /user_id/,
+        /\buser\./,
+        /practice_relationship_threads/,
+        /messages_/,
+      ]
+    ) {
+      assert(!pattern.test(source), `${file} 出現 ${pattern}`);
+    }
+  }
+  const handler = await Deno.readTextFile(
+    new URL("./circle_feed_handler.ts", import.meta.url),
+  );
+  for (
+    const call of handler.matchAll(
+      /fill(?:CirclePosts|CircleThreads)\(\{[\s\S]*?\}\)/g,
+    )
+  ) {
+    assert(!/userId/.test(call[0]), "生成呼叫不能帶 userId");
+  }
+});
+
+// 讓 momentPostedAtFor 的匯入有用處：她的貼文時間跟 moments 一致。
+Deno.test("她的貼文時刻跟 practice_moments 算法一致", async () => {
+  const { json } = await call(
+    "practice_circle_feed",
+    { tab: "following" },
+    BASIC,
+  );
+  const item = json.items[0];
+  const expected = momentPostedAtFor({
+    profileId: DRAWN,
+    isoDate: TODAY,
+    slot: 0,
+    dayPart: "noon",
+  });
+  assertEquals(item.postedAt, expected.toISOString());
+});
+
+// ── 翻頁不跳漏、不重複（預審 P1-1，修訂十六）────────────────────────────────
+
+const OPEN_TOPICS = ["D12", "D13", "D01", "D21"];
+const DRAWN_THREE = GIRL_PROFILES.slice(0, 3).map((g) => g.profileId);
+
+/** 7 天、每天 11 則生活圈貼文（作者都在名冊）；超過一次撈的 40 則上限。 */
+function weekOfCirclePosts(): Row[] {
+  const rows: Row[] = [];
+  const authors = CIRCLE_PASSERSBY.slice(0, 40).map((p) => p.id);
+  for (let d = 0; d < 7; d++) {
+    for (let i = 0; i < 11; i++) {
+      rows.push(circleRow({
+        author: authors[(d * 11 + i) % authors.length],
+        date: addDaysToIsoDate(TODAY, -d),
+        slot: i % 2,
+        hour: 8 + i,
+        topic: OPEN_TOPICS[i % OPEN_TOPICS.length],
+      }));
+    }
+  }
+  return rows;
+}
+
+/** 抽到的三位、7 天、每天兩則；另外一位沒抽到的也有貼文。 */
+function weekOfHerPosts(): Row[] {
+  const rows: Row[] = [];
+  for (const id of [...DRAWN_THREE, GIRL_PROFILES[3].profileId]) {
+    for (let d = 0; d < 7; d++) {
+      for (const slot of [0, 1]) {
+        rows.push(herRow(id, addDaysToIsoDate(TODAY, -d), slot));
+      }
+    }
+  }
+  return rows;
+}
+
+async function walkFeed(
+  tab: "for_you" | "following",
+  options: FakeOptions,
+): Promise<string[]> {
+  const keys: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 30; page++) {
+    const res = await call(
+      "practice_circle_feed",
+      cursor ? { tab, cursor } : { tab },
+      options,
+    );
+    assertEquals(res.status, 200);
+    keys.push(...res.json.items.map((i: { key: string }) => i.key));
+    cursor = res.json.nextCursor;
+    if (!cursor) return keys;
+  }
+  throw new Error("翻了 30 頁還沒到底");
+}
+
+Deno.test("為你推薦一路翻到底：生活圈貼文與抽到的她的貼文，每則剛好出現一次（撈到 40 則上限也不跳漏）", async () => {
+  const options: FakeOptions = {
+    circlePosts: weekOfCirclePosts(),
+    herPosts: weekOfHerPosts(),
+    drawn: DRAWN_THREE,
+  };
+  const keys = await walkFeed("for_you", options);
+  const expected = new Set([
+    ...options.circlePosts!.map((r) => String(r.post_key)),
+    ...options.herPosts!.filter((r) =>
+      DRAWN_THREE.includes(String(r.profile_id))
+    ).map((r) => `g:${r.profile_id}:${r.post_date}:${r.slot}`),
+  ]);
+  assertEquals(keys.length, new Set(keys).size, "不能重複");
+  assertEquals(new Set(keys), expected);
+  assertEquals(expected.size, 77 + 42);
+});
+
+Deno.test("追蹤中一路翻到底：抽到的她的貼文每則剛好出現一次，依時間新到舊", async () => {
+  const options: FakeOptions = {
+    herPosts: weekOfHerPosts(),
+    drawn: DRAWN_THREE,
+  };
+  const keys = await walkFeed("following", options);
+  assertEquals(keys.length, 42);
+  assertEquals(new Set(keys).size, 42);
+  assert(keys.every((k) => DRAWN_THREE.some((id) => k.startsWith(`g:${id}:`))));
+});
+
+Deno.test("翻頁只讀她的貼文（不再跑 practice_moments 的補位）；話題篩選完全不讀她的貼文", async () => {
+  const options: FakeOptions = {
+    circlePosts: weekOfCirclePosts(),
+    herPosts: weekOfHerPosts(),
+    drawn: DRAWN_THREE,
+  };
+  const since = addDaysToIsoDate(TODAY, -6);
+  const momentReads = (calls: Array<{ fn: string; params: Row }>) =>
+    calls.filter((c) => c.fn === "list_practice_moment_posts").map((c) =>
+      String(c.params.p_since)
+    );
+  // 第一頁走 practice_moments（它讀 14 天）；翻頁只讀 7 天，不再補位。
+  const first = await call("practice_circle_feed", {}, options);
+  const firstReads = momentReads(first.calls);
+  assertEquals(firstReads.length, 1);
+  assert(firstReads[0] < since, "第一頁要走 practice_moments");
+  const second = await call("practice_circle_feed", {
+    cursor: first.json.nextCursor,
+  }, options);
+  assertEquals(momentReads(second.calls), [since]);
+  assert(
+    !second.calls.some((c) =>
+      c.fn === "list_practice_moment_slot_states" ||
+      c.fn.startsWith("reserve_practice_moment")
+    ),
+  );
+  const topic = await call("practice_circle_feed", { topic: "D12" }, options);
+  assert(!topic.calls.some((c) => c.fn.includes("_moment_")));
+  assert(
+    topic.json.items.every((i: { topicCode: string }) => i.topicCode === "D12"),
+  );
+});
+
+Deno.test("7 天範圍看台北日：最早那天清晨的她的貼文看得到，第 8 天前的看不到；生活圈貼文也從第 7 天前讀起", async () => {
+  const since = addDaysToIsoDate(TODAY, -6);
+  const dawn = herRow(DRAWN, since, 0, "dawn");
+  // 清晨 5–7 點發的，UTC 還是前一天：用 posted_at 的 UTC 日期比會被誤刪。
+  assert(
+    momentPostedAtFor({
+      profileId: DRAWN,
+      isoDate: since,
+      slot: 0,
+      dayPart: "dawn",
+    }).toISOString().slice(0, 10) < since,
+  );
+  const old = herRow(DRAWN, addDaysToIsoDate(TODAY, -7), 1);
+  const res = await call("practice_circle_feed", { tab: "following" }, {
+    herPosts: [dawn, old],
+  });
+  assertEquals(res.json.items.map((i: { key: string }) => i.key), [
+    `g:${DRAWN}:${since}:0`,
+  ]);
+  const forYou = await call("practice_circle_feed", {}, BASIC);
+  const read = forYou.calls.find((c) => c.fn === "list_practice_circle_posts")!;
+  assertEquals(read.params.p_since, since);
+});
+
+Deno.test("讀不到生活圈貼文時不給游標（不能跳過沒讀到的那一段）", async () => {
+  const fake = fakeSupabase(BASIC);
+  const rpc = fake.client.rpc.bind(fake.client);
+  (fake.client as unknown as { rpc: unknown }).rpc = (
+    fn: string,
+    params: Row,
+  ) =>
+    fn === "list_practice_circle_posts"
+      ? Promise.resolve({ data: null, error: { message: "boom" } })
+      : rpc(fn, params);
+  const result = await handlePracticeCircle({
+    mode: "practice_circle_feed",
+    body: {},
+    userId: USER,
+    now: NOW,
+    deps: deps(fake.client),
+  });
+  assertEquals(result.status, 200);
+  // deno-lint-ignore no-explicit-any
+  const json = result.body as any;
+  assert(json.items.length > 0, "她的貼文照樣回");
+  assertEquals(json.nextCursor, null);
+});
+
+// ── 過濾（預審 P2-2）──────────────────────────────────────────────────────
+
+const V11 = circleViralPost("V11")!;
+const V13 = circleViralPost("V13")!;
+const HIDDEN: FakeOptions = {
+  circlePosts: [
+    circleRow({ author: "pb_001", hour: 9, topic: "D12" }),
+    circleRow({ author: "pb_003", hour: 11, topic: "D06" }),
+    circleRow({
+      author: "pb_080",
+      hour: 12,
+      topic: "D03",
+      type: "V03",
+      image: "viral_03",
+    }),
+    circleRow({
+      author: V13.authorId,
+      hour: 13,
+      topic: V13.topicTag,
+      type: "V13",
+      image: V13.imageId,
+    }),
+  ],
+  herPosts: [],
+};
+const HIDDEN_CONFIG = config({ disabledViralIds: ["V03"] });
+
+Deno.test("爆文不受有條件領域影響（D40）：V13 是 D22，有條件領域全關也照樣顯示", async () => {
+  assertEquals(V13.topicTag, "D22");
+  const res = await call("practice_circle_feed", {}, HIDDEN, {
+    config: HIDDEN_CONFIG,
+  });
+  const keys = res.json.items.map((i: { key: string }) => i.key);
+  assert(keys.includes(`c:${V13.authorId}:${TODAY}:0`));
+  assert(!keys.includes(`c:pb_003:${TODAY}:0`));
+  assert(!keys.includes(`c:pb_080:${TODAY}:0`));
+});
+
+Deno.test("單串與個人頁也不顯示看不到的貼文：有條件領域沒開、停用的爆文都是 404／不列", async () => {
+  for (const key of [`c:pb_003:${TODAY}:0`, `c:pb_080:${TODAY}:0`]) {
+    const res = await call("practice_circle_thread", { postKey: key }, HIDDEN, {
+      config: HIDDEN_CONFIG,
+    });
+    assertEquals(res.status, 404, key);
+  }
+  for (const author of ["pb_003", "pb_080"]) {
+    const res = await call(
+      "practice_circle_profile",
+      { authorId: author },
+      HIDDEN,
+      {
+        config: HIDDEN_CONFIG,
+      },
+    );
+    assertEquals(res.status, 200);
+    assertEquals(res.json.items, [], author);
+  }
+});
+
+Deno.test("回覆分頁：只列這位在別人串裡的留言；看不到的貼文底下的不列；游標翻頁不重複", async () => {
+  const replyIn = (postKey: string, n: number): CircleStoredComment[] => [
+    {
+      n: 1,
+      parent_n: null,
+      author_kind: "passerby",
+      author_id: "pb_002",
+      body: "開頭",
+      offset_min: 5,
+    },
+    {
+      n: 2,
+      parent_n: 1,
+      author_kind: "passerby",
+      author_id: "pb_009",
+      body: `回覆 ${postKey.slice(2, 8)} ${n}`,
+      offset_min: 10 + n,
+    },
+  ];
+  const posts: Row[] = [];
+  const threads: Row[] = [];
+  for (let i = 0; i < 25; i++) {
+    const author = CIRCLE_PASSERSBY[10 + i].id;
+    const row = circleRow({
+      author,
+      date: addDaysToIsoDate(TODAY, -(i % 6)),
+      hour: 8 + (i % 10),
+      topic: "D12",
+    });
+    posts.push(row);
+    threads.push(
+      threadRow(String(row.post_key), 0, replyIn(String(row.post_key), i)),
+    );
+  }
+  // pb_009 自己的貼文串、看不到的貼文串裡的留言都不列。
+  const own = circleRow({ author: "pb_009", hour: 9, topic: "D12" });
+  const hidden = circleRow({ author: "pb_003", hour: 10, topic: "D06" });
+  posts.push(own, hidden);
+  threads.push(
+    threadRow(String(own.post_key), 0, replyIn(String(own.post_key), 90)),
+    threadRow(String(hidden.post_key), 0, replyIn(String(hidden.post_key), 91)),
+  );
+  const options: FakeOptions = { circlePosts: posts, threads, herPosts: [] };
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 5; page++) {
+    const res = await call(
+      "practice_circle_profile",
+      cursor
+        ? { authorId: "pb_009", tab: "replies", cursor }
+        : { authorId: "pb_009", tab: "replies" },
+      options,
+    );
+    assertEquals(res.status, 200);
+    for (const item of res.json.items) {
+      assertEquals(item.comment.author.id, "pb_009");
+      seen.push(item.post.key);
+    }
+    cursor = res.json.nextCursor;
+    if (!cursor) break;
+  }
+  assertEquals(seen.length, 25);
+  assertEquals(new Set(seen).size, 25);
+  assert(!seen.includes(String(own.post_key)), "自己的串不列");
+  assert(!seen.includes(String(hidden.post_key)), "看不到的貼文不列");
+});
+
+// ── 串的狀態與鍵（預審 P3）────────────────────────────────────────────────
+
+Deno.test("串的狀態：已經有留言、本來就沒有留言、第一波已經放棄都是 ready；還在等的是 pending", async () => {
+  const res = await call("practice_circle_feed", {}, {
+    circlePosts: weekOfCirclePosts().slice(0, 30),
+    herPosts: [],
+    threadStates: weekOfCirclePosts().slice(0, 30).map((r, i) => ({
+      post_key: r.post_key,
+      wave: 0,
+      status: i % 2 === 0 ? "exhausted" : "reserved",
+      claimable: false,
+    })),
+  });
+  const statuses = new Map<string, string>(
+    res.json.items.map((i: { key: string; thread: { status: string } }) => [
+      i.key,
+      i.thread.status,
+    ]),
+  );
+  const rows = weekOfCirclePosts().slice(0, 30);
+  let exhausted = 0;
+  let waiting = 0;
+  for (const [i, row] of rows.entries()) {
+    const status = statuses.get(String(row.post_key));
+    if (status === undefined) continue;
+    if (i % 2 === 0) {
+      assertEquals(status, "ready", "放棄的不轉圈");
+      exhausted++;
+    } else if (status === "pending") {
+      waiting++;
+    }
+  }
+  assert(exhausted > 0 && waiting > 0);
+  // 第一波規劃 0 則的串（熱度 0 有機會）一開始就是 ready。
+  const zero =
+    res.json.items.filter((i: { thread: { status: string } }) =>
+      i.thread.status === "ready"
+    ).length;
+  assert(zero >= exhausted);
+});
+
+Deno.test("鍵的日期不是真的日期（2026-99-99、2026-02-30）回 400，不碰 DB", async () => {
+  for (const key of ["c:pb_001:2026-99-99:0", "c:pb_001:2026-02-30:0"]) {
+    const res = await call("practice_circle_thread", { postKey: key }, BASIC);
+    assertEquals(res.status, 400, key);
+    assertEquals(res.calls.length, 0);
+  }
+});
+
+Deno.test("她的貼文有一筆 day_part 壞掉：跳過那一則，不讓個人頁 500", async () => {
+  const res = await call("practice_circle_profile", { authorId: DRAWN }, {
+    herPosts: [
+      herRow(DRAWN, TODAY, 0, "not_a_day_part"),
+      herRow(DRAWN, TODAY, 1),
+    ],
+  });
+  assertEquals(res.status, 200);
+  assertEquals(res.json.items.map((i: { key: string }) => i.key), [
+    `g:${DRAWN}:${TODAY}:1`,
+  ]);
+});
+
+// ── 生成：請求內、單串、背景（預審 P1-2、P2-2）───────────────────────────────
+
+const LONG_TEXT =
+  "今天下班的路上突然下雨只好躲在騎樓等雨停順便滑手機看大家都在聊什麼結果越看越餓決定回家煮泡麵配蛋人生就是這麼簡單又樸實明天還要早起上班真的好想請假在家睡一整天";
+
+/** 回合格內容的假 DeepSeek；記下每次呼叫。 */
+function generationModel() {
+  const calls: Array<{ kind: string; args: DeepSeekArgs }> = [];
+  const call = (args: DeepSeekArgs): Promise<DeepSeekResult> => {
+    const system = args.messages[0].content;
+    const user = args.messages[1].content;
+    if (system.includes("審稿員")) {
+      calls.push({ kind: "review", args });
+      return Promise.resolve({
+        text: '{"ok": true, "violations": []}',
+        usage: null,
+      });
+    }
+    if (user.includes("【留言骨架】")) {
+      calls.push({ kind: "thread", args });
+      const skeleton = user.slice(user.indexOf("【留言骨架】"));
+      const comments = [...skeleton.matchAll(/^(c\d+)｜/gm)].map((m) => ({
+        ref: m[1],
+        text: "這個我懂，之前也遇過一樣的事",
+      }));
+      return Promise.resolve({
+        text: JSON.stringify({ comments }),
+        usage: null,
+      });
+    }
+    calls.push({ kind: "post", args });
+    const [, min, max] = /長度：(\d+)–(\d+) 字/.exec(user)!.map(Number);
+    return Promise.resolve({
+      text: JSON.stringify({
+        text: [...LONG_TEXT].slice(0, Math.min(max, min + 6)).join(""),
+      }),
+      usage: null,
+    });
+  };
+  return { call, calls };
+}
+
+function generationDeps(
+  supabase: CircleHandlerSupabase,
+  model: ReturnType<typeof generationModel>,
+  overrides: Partial<CircleGenerationDeps> = {},
+): CircleGenerationDeps {
+  let tokens = 0;
+  return {
+    supabase,
+    callDeepSeek: model.call,
+    apiKey: "test-key",
+    config: config({ enabled: true }),
+    randomToken: () => `token-${++tokens}`,
+    timeBudget: { generationMinMs: 0, reviewMs: 0, perCommentMs: 0 },
+    ...overrides,
+  };
+}
+
+const V11_ROW = circleRow({
+  author: V11.authorId,
+  hour: 13,
+  topic: V11.topicTag,
+  type: "V11",
+  image: V11.imageId,
+});
+
+Deno.test("全域生成開著：feed 請求內補貼文與這一頁的串、單串同步補，三處都真的有呼叫", async () => {
+  const model = generationModel();
+  const feed = await call("practice_circle_feed", {}, {
+    ...BASIC,
+    generation: true,
+  }, (supabase) => ({ generation: generationDeps(supabase, model) }));
+  assertEquals(feed.status, 200);
+  assert(feed.calls.some((c) => c.fn === "reserve_practice_circle_post"));
+  assert(feed.calls.some((c) => c.fn === "reserve_practice_circle_thread"));
+  assert(model.calls.some((c) => c.kind === "post"));
+  assert(model.calls.some((c) => c.kind === "thread"));
+  // 一次補生成最多 4 則貼文、4 串（不覆寫上限）。
+  assert(
+    feed.calls.filter((c) => c.fn === "reserve_practice_circle_post").length <=
+      4,
+  );
+  assert(
+    feed.calls.filter((c) => c.fn === "reserve_practice_circle_thread")
+      .length <= 4,
+  );
+
+  const single = await call(
+    "practice_circle_thread",
+    {
+      postKey: `c:pb_001:${TODAY}:0`,
+    },
+    { ...BASIC, generation: true },
+    (supabase) => ({
+      generation: generationDeps(supabase, generationModel()),
+    }),
+  );
+  assertEquals(single.status, 200);
+  assert(single.calls.some((c) => c.fn === "reserve_practice_circle_thread"));
+});
+
+Deno.test("爆文串的演員規則傳得下去：V11 的題材是 D13，審稿照樣套 D02 的規則", async () => {
+  assertEquals(V11.topicTag, "D13");
+  const model = generationModel();
+  const res = await call(
+    "practice_circle_thread",
+    {
+      postKey: String(V11_ROW.post_key),
+    },
+    { circlePosts: [V11_ROW], herPosts: [], generation: true },
+    (supabase) => ({
+      generation: generationDeps(supabase, model),
+    }),
+  );
+  assertEquals(res.status, 200);
+  const review = model.calls.find((c) => c.kind === "review");
+  assert(review, "爆文串要審稿");
+  assert(review.args.messages[1].content.includes("不可以寫：歧視字眼與貶稱"));
+});
+
+Deno.test("全域生成的旗標關（generation 是 null）：單串、個人頁也只讀不補", async () => {
+  const single = await call("practice_circle_thread", {
+    postKey: `c:pb_001:${TODAY}:0`,
+  }, { ...BASIC, generation: true });
+  assert(!single.calls.some((c) => c.fn.startsWith("reserve_practice_circle")));
+});
+
+Deno.test("單串超過 7 天：照樣讀得到，但不再替它生成", async () => {
+  const oldRow = circleRow({
+    author: "pb_001",
+    date: addDaysToIsoDate(TODAY, -8),
+    hour: 9,
+    topic: "D12",
+  });
+  const res = await call(
+    "practice_circle_thread",
+    {
+      postKey: String(oldRow.post_key),
+    },
+    { circlePosts: [oldRow], herPosts: [], generation: true },
+    (supabase) => ({
+      generation: generationDeps(supabase, generationModel()),
+    }),
+  );
+  assertEquals(res.status, 200);
+  assert(!res.calls.some((c) => c.fn.startsWith("reserve_practice_circle")));
+});
+
+Deno.test("背景補串：沒有注入 waitUntil 時用 EdgeRuntime.waitUntil；爆文的長串放不進請求內的死線，交給背景補完", async () => {
+  const tasks: Promise<void>[] = [];
+  const g = globalThis as unknown as { EdgeRuntime?: unknown };
+  const previous = g.EdgeRuntime;
+  g.EdgeRuntime = { waitUntil: (task: Promise<void>) => tasks.push(task) };
+  try {
+    for (
+      const mode of ["practice_circle_feed", "practice_circle_thread"] as const
+    ) {
+      tasks.length = 0;
+      const model = generationModel();
+      const res = await call(
+        mode,
+        mode === "practice_circle_feed"
+          ? {}
+          : { postKey: String(V11_ROW.post_key) },
+        { circlePosts: [V11_ROW], herPosts: [], generation: true },
+        (supabase) => ({
+          // 用正式的時間預算：爆文第一波 10–16 則要 9 秒以上，請求內給 2 秒放不下。
+          generation: generationDeps(supabase, model, {
+            timeBudget: undefined,
+          }),
+          requestDeadlineMs: 2_000,
+        }),
+      );
+      assertEquals(res.status, 200, mode);
+      assertEquals(tasks.length, 1, `${mode} 要排背景`);
+      await Promise.all(tasks);
+      // 只生成一次，而且是背景那次：給模型的逾時超過請求內的 2 秒。
+      const threadCalls = model.calls.filter((c) => c.kind === "thread");
+      assertEquals(threadCalls.length, 1, `${mode} 背景補了爆文的串`);
+      assert(threadCalls[0].args.timeoutMs > 2_000, mode);
+    }
+  } finally {
+    g.EdgeRuntime = previous;
+  }
+});
+
+// ── 預審突變補強 ──────────────────────────────────────────────────────────
+
+Deno.test("撈到 40 則上限、前面幾乎都看不到時：比撈到的最舊那則還舊的她的貼文先不放，翻頁照樣不跳漏", async () => {
+  // 她昨晚的一則貼文；生活圈貼文排在它前後：最新的 40 則只有第 1 則看得到（其餘是
+  // 沒開的 D06），而且都比她那則新；第 41 則（看得到）比她新、但沒撈到。少了上限
+  // 的處理，第一頁會把她那則放進來、游標停在她那裡，第 41 則就永遠看不到。
+  const yesterday = addDaysToIsoDate(TODAY, -1);
+  const herAt = momentPostedAtFor({
+    profileId: DRAWN,
+    isoDate: yesterday,
+    slot: 0,
+    dayPart: "evening",
+  }).getTime();
+  const at = (i: number) =>
+    i < 40
+      ? herAt + (40 - i) * 10 * 60_000 + 5 * 60_000
+      : i === 40
+      ? herAt + 2 * 60_000
+      : herAt - (i - 40) * 10 * 60_000;
+  const posts: Row[] = [];
+  for (let i = 0; i < 45; i++) {
+    const postedAt = new Date(at(i));
+    const date = new Date(postedAt.getTime() + 8 * 3_600_000).toISOString()
+      .slice(0, 10);
+    posts.push({
+      ...circleRow({
+        author: CIRCLE_PASSERSBY[i].id,
+        date,
+        hour: 9,
+        topic: i === 0 || i >= 40 ? "D12" : "D06",
+      }),
+      posted_at: postedAt.toISOString(),
+    });
+  }
+  assert(posts.every((r) => Date.parse(String(r.posted_at)) <= NOW.getTime()));
+  const options: FakeOptions = {
+    circlePosts: posts,
+    herPosts: [herRow(DRAWN, yesterday, 0, "evening")],
+  };
+  const keys = await walkFeed("for_you", options);
+  assertEquals(keys.length, new Set(keys).size);
+  assertEquals(
+    new Set(keys),
+    new Set([
+      ...posts.filter((r) => r.topic_tag === "D12").map((r) =>
+        String(r.post_key)
+      ),
+      `g:${DRAWN}:${yesterday}:0`,
+    ]),
+  );
+});
+
+Deno.test("讀不到任何一邊就不給游標：她的貼文讀不到、生活圈貼文讀不到都一樣", async () => {
+  const failing = (fn: string, options: FakeOptions) => {
+    const fake = fakeSupabase(options);
+    const rpc = fake.client.rpc.bind(fake.client);
+    (fake.client as unknown as { rpc: unknown }).rpc = (
+      name: string,
+      params: Row,
+    ) =>
+      name === fn
+        ? Promise.resolve({ data: null, error: { message: "boom" } })
+        : rpc(name, params);
+    return fake.client;
+  };
+  // 她的貼文多到一頁放不下，但生活圈貼文讀不到。
+  const herOnly = await handlePracticeCircle({
+    mode: "practice_circle_feed",
+    body: {},
+    userId: USER,
+    now: NOW,
+    deps: deps(
+      failing("list_practice_circle_posts", {
+        herPosts: weekOfHerPosts(),
+        drawn: DRAWN_THREE,
+      }),
+    ),
+  });
+  // deno-lint-ignore no-explicit-any
+  const herJson = herOnly.body as any;
+  assertEquals(herJson.items.length, 20);
+  assertEquals(herJson.nextCursor, null);
+  // 翻頁時她的貼文讀不到（生活圈貼文多到一頁放不下）。
+  const first = await call("practice_circle_feed", {}, {
+    circlePosts: weekOfCirclePosts(),
+    herPosts: weekOfHerPosts(),
+    drawn: DRAWN_THREE,
+  });
+  const circleOnly = await handlePracticeCircle({
+    mode: "practice_circle_feed",
+    body: { cursor: first.json.nextCursor },
+    userId: USER,
+    now: NOW,
+    deps: deps(
+      failing("list_practice_moment_posts", {
+        circlePosts: weekOfCirclePosts(),
+        herPosts: weekOfHerPosts(),
+        drawn: DRAWN_THREE,
+      }),
+    ),
+  });
+  // deno-lint-ignore no-explicit-any
+  const circleJson = circleOnly.body as any;
+  assertEquals(circleJson.items.length, 20);
+  assertEquals(circleJson.nextCursor, null);
+});
+
+Deno.test("串的狀態：第一波規劃 0 則的串一開始就是 ready；該有留言、還沒生成的是 pending", async () => {
+  const plannedOf = (row: Row) => {
+    const target = {
+      postKey: String(row.post_key),
+      kind: "passerby" as const,
+      authorId: String(row.author_id),
+      topicTag: row.topic_tag as "D12",
+      format: "F02" as const,
+      threadRules: [],
+    };
+    return circleThreadWaveSize(target, circleThreadHeat(target), 0);
+  };
+  const zero: Row[] = [];
+  const some: Row[] = [];
+  for (const [i, passerby] of CIRCLE_PASSERSBY.entries()) {
+    for (let d = 0; d < 7 && zero.length < 3; d++) {
+      const row = circleRow({
+        author: passerby.id,
+        date: addDaysToIsoDate(TODAY, -d),
+        slot: i % 2,
+        hour: 8 + (i % 12),
+        topic: "D12",
+      });
+      (plannedOf(row) === 0 ? zero : some).push(row);
+    }
+  }
+  assert(zero.length >= 3 && some.length >= 3, `${zero.length} ${some.length}`);
+  const rows = [...zero.slice(0, 3), ...some.slice(0, 3)];
+  const res = await call("practice_circle_feed", {}, {
+    circlePosts: rows,
+    herPosts: [],
+  });
+  const statuses = new Map<string, string>(
+    res.json.items.map((i: { key: string; thread: { status: string } }) => [
+      i.key,
+      i.thread.status,
+    ]),
+  );
+  assertEquals(statuses.size, 6);
+  for (const row of zero.slice(0, 3)) {
+    assertEquals(statuses.get(String(row.post_key)), "ready");
+  }
+  for (const row of some.slice(0, 3)) {
+    assertEquals(statuses.get(String(row.post_key)), "pending");
+  }
+});
+
+Deno.test("個人頁貼文：還沒到時間的她的貼文不列", async () => {
+  const res = await call("practice_circle_profile", { authorId: DRAWN }, {
+    herPosts: [
+      herRow(DRAWN, TODAY, 0),
+      herRow(DRAWN, addDaysToIsoDate(TODAY, 1), 0),
+    ],
+  });
+  assertEquals(res.json.items.map((i: { key: string }) => i.key), [
+    `g:${DRAWN}:${TODAY}:0`,
+  ]);
+});
+
+Deno.test("她的貼文串用「人生與心情」（D23）當題材生成", async () => {
+  const model = generationModel();
+  const res = await call(
+    "practice_circle_thread",
+    {
+      postKey: `g:${DRAWN}:${TODAY}:0`,
+    },
+    { herPosts: [herRow(DRAWN)], generation: true },
+    (supabase) => ({
+      generation: generationDeps(supabase, model),
+    }),
+  );
+  assertEquals(res.status, 200);
+  const thread = model.calls.find((c) => c.kind === "thread");
+  assert(thread, "她的串要生成");
+  assert(
+    thread.args.messages[1].content.includes(
+      `題材：${circleDomain("D23").name}`,
+    ),
+  );
+});
+
+// ── #137 主審第 1 輪 ──────────────────────────────────────────────────────
+
+Deno.test("只讀登入者自己抽到的：別的使用者抽到的她，這位看不到（feed、單串、個人頁）", async () => {
+  const options: FakeOptions = { ...BASIC, drawn: [DRAWN] };
+  const feed = await call("practice_circle_feed", {}, options);
+  assert(
+    !feed.json.items.some((i: { key: string }) => i.key.includes(UNDRAWN)),
+  );
+  const single = await call("practice_circle_thread", {
+    postKey: `g:${UNDRAWN}:${TODAY}:0`,
+  }, options);
+  assertEquals(single.status, 404);
+  const profile = await call("practice_circle_profile", {
+    authorId: UNDRAWN,
+  }, options);
+  assertEquals(profile.status, 404);
+});
+
+/** 140 則生活圈貼文（7 天內）；pb_009 在最新的 25 則底下各留一則。 */
+function repliesFixture(): FakeOptions {
+  const posts: Row[] = [];
+  const threads: Row[] = [];
+  for (let i = 0; i < 140; i++) {
+    const postedAt = new Date(NOW.getTime() - (i + 1) * 30 * 60_000);
+    const date = new Date(postedAt.getTime() + 8 * 3_600_000).toISOString()
+      .slice(0, 10);
+    const row: Row = {
+      ...circleRow({
+        author: CIRCLE_PASSERSBY[10 + (i % 70)].id,
+        date,
+        hour: 9,
+        topic: "D12",
+      }),
+      posted_at: postedAt.toISOString(),
+    };
+    posts.push(row);
+    if (i < 25) {
+      threads.push(threadRow(String(row.post_key), 0, [
+        {
+          n: 1,
+          parent_n: null,
+          author_kind: "passerby",
+          author_id: "pb_002",
+          body: "開頭",
+          offset_min: 5,
+        },
+        {
+          n: 2,
+          parent_n: 1,
+          author_kind: "passerby",
+          author_id: "pb_009",
+          body: `第 ${i} 則回覆`,
+          offset_min: 10,
+        },
+      ]));
+    }
+  }
+  return { circlePosts: posts, threads, herPosts: [] };
+}
+
+/** 讓某支 RPC 的第 n 次呼叫失敗。 */
+async function callFailing(
+  body: Row,
+  options: FakeOptions,
+  fn: string,
+  nth: number,
+) {
+  const fake = fakeSupabase(options);
+  const rpc = fake.client.rpc.bind(fake.client);
+  let seen = 0;
+  (fake.client as unknown as { rpc: unknown }).rpc = (
+    name: string,
+    params: Row,
+  ) => {
+    if (name === fn && ++seen === nth) {
+      fake.calls.push({ fn: name, params });
+      return Promise.resolve({ data: null, error: { message: "boom" } });
+    }
+    return rpc(name, params);
+  };
+  const result = await handlePracticeCircle({
+    mode: "practice_circle_profile",
+    body,
+    userId: USER,
+    now: NOW,
+    deps: deps(fake.client),
+  });
+  // deno-lint-ignore no-explicit-any
+  return { ...result, json: result.body as any, calls: fake.calls };
+}
+
+Deno.test("回覆分頁讀到一半失敗就不給游標：她的貼文、某一頁生活圈貼文、某一塊串讀不到都一樣", async () => {
+  const body = { authorId: "pb_009", tab: "replies" };
+  const ok = await call("practice_circle_profile", body, repliesFixture());
+  assertEquals(ok.json.items.length, 20);
+  assert(ok.json.nextCursor, "全部讀到時要有游標");
+  for (
+    const [fn, nth] of [
+      ["list_practice_moment_posts", 1],
+      ["list_practice_circle_posts", 2],
+      ["list_practice_circle_threads", 2],
+    ] as const
+  ) {
+    const res = await callFailing(body, repliesFixture(), fn, nth);
+    assertEquals(res.status, 200, fn);
+    assertEquals(res.json.items.length, 20, fn);
+    assertEquals(res.json.nextCursor, null, `${fn} 讀不到時不給游標`);
+    assert(res.calls.filter((c) => c.fn === fn).length >= nth, fn);
+  }
+});
+
+Deno.test("單串照鍵只讀那一天：作者前面已經有 100 則以上更新的貼文也找得到", async () => {
+  const target = circleRow({
+    author: "pb_001",
+    date: addDaysToIsoDate(TODAY, -60),
+    hour: 9,
+    topic: "D12",
+  });
+  const newer: Row[] = [];
+  for (let d = -60; d <= 0; d++) {
+    for (const slot of [0, 1]) {
+      if (d === -60 && slot === 0) continue;
+      newer.push(circleRow({
+        author: "pb_001",
+        date: addDaysToIsoDate(TODAY, d),
+        slot,
+        hour: 10 + slot,
+        topic: "D12",
+      }));
+    }
+  }
+  assert(newer.length > 100);
+  const res = await call("practice_circle_thread", {
+    postKey: String(target.post_key),
+  }, { circlePosts: [target, ...newer], herPosts: [] });
+  assertEquals(res.status, 200);
+  assertEquals(res.json.post.key, target.post_key);
+  const read = res.calls.find((c) => c.fn === "list_practice_circle_posts")!;
+  assertEquals(read.params.p_since, addDaysToIsoDate(TODAY, -60));
+  assertEquals(
+    read.params.p_until,
+    new Date(
+      Date.parse(`${addDaysToIsoDate(TODAY, -59)}T00:00:00+08:00`) - 1,
+    ).toISOString(),
+    "只讀那一個台北日",
+  );
+});
+
+Deno.test("單串的早期鍵：生活圈只查那一天、找不到 404；她的超過 14 天直接 404，不讀歷史；還沒到時間的她的貼文 404", async () => {
+  const circle = await call("practice_circle_thread", {
+    postKey: "c:pb_001:2025-01-01:0",
+  }, BASIC);
+  assertEquals(circle.status, 404);
+  const read = circle.calls.find((c) => c.fn === "list_practice_circle_posts")!;
+  assertEquals(read.params.p_since, "2025-01-01");
+  assertEquals(read.params.p_until, "2025-01-01T15:59:59.999Z");
+  assertEquals(read.params.p_limit, 2);
+
+  const her = await call("practice_circle_thread", {
+    postKey: `g:${DRAWN}:2025-01-01:0`,
+  }, BASIC);
+  assertEquals(her.status, 404);
+  assert(!her.calls.some((c) => c.fn === "list_practice_moment_posts"));
+
+  const tomorrow = addDaysToIsoDate(TODAY, 1);
+  const future = await call("practice_circle_thread", {
+    postKey: `g:${DRAWN}:${tomorrow}:0`,
+  }, { herPosts: [herRow(DRAWN, tomorrow, 0)] });
+  assertEquals(future.status, 404);
+});
+
+Deno.test("同一個請求共用停止狀態：貼文那一批已經超支，請求內的串與背景都不再打模型", async () => {
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  const res = await call("practice_circle_feed", {}, {
+    ...BASIC,
+    generation: true,
+  }, (supabase) => ({
+    generation: generationDeps(supabase, model, {
+      // 假 DB 的記帳每筆回 0.001：第一筆就跨過 0.0005 的預算。
+      config: config({ enabled: true, costBudgetUsd: 0.0005 }),
+    }),
+    waitUntil: (task) => tasks.push(task),
+  }));
+  assertEquals(res.status, 200);
+  assert(model.calls.some((c) => c.kind === "post"), "貼文照常生成");
+  assertEquals(model.calls.filter((c) => c.kind === "thread").length, 0);
+  assertEquals(tasks.length, 0, "已經超支就不排背景");
+});

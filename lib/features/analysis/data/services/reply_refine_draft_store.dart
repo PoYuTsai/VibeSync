@@ -19,6 +19,7 @@ class ReplyRefineDraft {
     required this.refinedText,
     required this.savedAt,
     this.requestId,
+    this.effectiveTask,
   });
 
   final String ownerUserId;
@@ -27,12 +28,16 @@ class ReplyRefineDraft {
   final DateTime savedAt;
   final String? requestId;
 
+  /// 任務卡：這一版的有效任務（#128 規格 3.8，只用來顯示那一版的快捷指令）；一般微調沒有。
+  final String? effectiveTask;
+
   Map<String, dynamic> toJson() => {
         'ownerUserId': ownerUserId,
         'originDigest': originDigest,
         'refinedText': refinedText,
         'savedAt': savedAt.toUtc().toIso8601String(),
         if (requestId != null) 'requestId': requestId,
+        if (effectiveTask != null) 'effectiveTask': effectiveTask,
       };
 
   static ReplyRefineDraft? fromJson(dynamic raw) {
@@ -43,6 +48,7 @@ class ReplyRefineDraft {
     final refinedText = json['refinedText'];
     final savedAt = DateTime.tryParse(json['savedAt']?.toString() ?? '');
     final requestId = json['requestId'];
+    final effectiveTask = json['effectiveTask'];
     if (ownerUserId is! String ||
         ownerUserId.trim().isEmpty ||
         originDigest is! String ||
@@ -58,6 +64,9 @@ class ReplyRefineDraft {
       refinedText: refinedText,
       savedAt: savedAt.toUtc(),
       requestId: requestId is String && requestId.isNotEmpty ? requestId : null,
+      effectiveTask: effectiveTask is String && effectiveTask.isNotEmpty
+          ? effectiveTask
+          : null,
     );
   }
 }
@@ -78,6 +87,7 @@ abstract class ReplyRefineDraftStore {
     required String refinedText,
     String? requestId,
     String? scope,
+    String? effectiveTask,
   });
 }
 
@@ -123,6 +133,7 @@ class InMemoryReplyRefineDraftStore implements ReplyRefineDraftStore {
     required String refinedText,
     String? requestId,
     String? scope,
+    String? effectiveTask,
   }) async {
     final originDigest = replyRefineOriginDigest(originText, scope: scope);
     _drafts[_key(ownerUserId, originDigest)] = ReplyRefineDraft(
@@ -131,12 +142,13 @@ class InMemoryReplyRefineDraftStore implements ReplyRefineDraftStore {
       refinedText: refinedText,
       savedAt: _now().toUtc(),
       requestId: requestId,
+      effectiveTask: effectiveTask,
     );
   }
 }
 
-/// 存在既有的 AES-256 加密 settings box；登出／刪除帳號走
-/// `StorageService.clearAll()` 時一併清掉。
+/// 存在既有的 AES-256 加密 settings box；刪除帳號走 `StorageService.clearAll()` 時一併清掉。
+/// 登出不清（照帳號分開，過期就不用）。
 class HiveReplyRefineDraftStore implements ReplyRefineDraftStore {
   HiveReplyRefineDraftStore(this._openBox, {DateTime Function()? now})
       : _now = now ?? DateTime.now;
@@ -182,6 +194,7 @@ class HiveReplyRefineDraftStore implements ReplyRefineDraftStore {
     required String refinedText,
     String? requestId,
     String? scope,
+    String? effectiveTask,
   }) async {
     final box = _openBox();
     final originDigest = replyRefineOriginDigest(originText, scope: scope);
@@ -191,6 +204,7 @@ class HiveReplyRefineDraftStore implements ReplyRefineDraftStore {
       refinedText: refinedText,
       savedAt: _now().toUtc(),
       requestId: requestId,
+      effectiveTask: effectiveTask,
     );
     await box.put(
       _storageKey(draft.ownerUserId, originDigest),
@@ -206,7 +220,8 @@ class HiveReplyRefineDraftStore implements ReplyRefineDraftStore {
     for (final key in box.keys) {
       if (key is! String || !key.startsWith(storageKeyPrefix)) continue;
       final draft = _decode(box.get(key));
-      if (draft == null || now.difference(draft.savedAt) >= kReplyRefineDraftTtl) {
+      if (draft == null ||
+          now.difference(draft.savedAt) >= kReplyRefineDraftTtl) {
         expiredKeys.add(key);
       }
     }

@@ -35,6 +35,7 @@ export function buildQuotaUsageMetadata({
   accountIsTest,
   estimatedMessageCount,
   refineIsFree = false,
+  guideV3CardRefine = false,
 }: {
   requestType: string;
   recognizeOnly: boolean;
@@ -43,6 +44,9 @@ export function buildQuotaUsageMetadata({
   /// 只對 `refine_reply` 有意義：這次是否落在今天的免費額度內。
   /// 預設 false，其餘 requestType 的行為與今日一字不差。
   refineIsFree?: boolean;
+  /// 任務卡的「再調一下」（#128 規格 2.1）：只用每天的免費次數，從建立計費資料開始就不扣則數、計費 0 則，
+  /// 所以永遠不會跑則數的月／日預檢。免費次數用完是擋下（403），不是改扣則數。
+  guideV3CardRefine?: boolean;
 }) {
   if (recognizeOnly) {
     return {
@@ -73,8 +77,8 @@ export function buildQuotaUsageMetadata({
   }
 
   if (requestType === "refine_reply") {
-    // 額度用完不是拒絕，是轉為扣 1 則走既有 optimize_message 帳本。
-    return refineIsFree
+    // 額度用完不是拒絕，是轉為扣 1 則走既有 optimize_message 帳本（任務卡例外：一律不扣）。
+    return refineIsFree || guideV3CardRefine
       ? {
         shouldChargeQuota: false,
         quotaReason: "refine_free_daily",

@@ -27,6 +27,25 @@ void main() {
   HiveReplyRefineDraftStore store() =>
       HiveReplyRefineDraftStore(() => box, now: () => now);
 
+  test(
+      '存稿從呼叫到進盒子中間沒有 await：還沒等它寫完，盒子裡就有這一版（任務卡協調器核對完馬上存，清理開始之後不會有舊工作的稿落地；#128 程式主審第 2 輪 P2-3）',
+      () async {
+    final saving = store().save(
+      ownerUserId: _ownerA,
+      originText: '這週要不要一起喝杯咖啡？',
+      refinedText: '週末有空喝杯咖啡嗎',
+      requestId: 'req-1',
+    );
+    final keys = box.keys
+        .whereType<String>()
+        .where(
+            (key) => key.startsWith(HiveReplyRefineDraftStore.storageKeyPrefix))
+        .toList();
+    expect(keys, hasLength(1));
+    expect(box.get(keys.single), contains('週末有空喝杯咖啡嗎'));
+    await saving;
+  });
+
   test('存下的最後一版在 24 小時內讀得回來', () async {
     await store().save(
       ownerUserId: _ownerA,
@@ -183,5 +202,32 @@ void main() {
       jsonDecode(box.get(refineKeys.single) as String),
     );
     expect(stored?.refinedText, '新的版本');
+  });
+
+  test('任務卡的草稿多記那一版的有效任務（#128 規格 3.8）；一般微調沒有', () async {
+    await store().save(
+      ownerUserId: _ownerA,
+      originText: '週六要不要一起去？',
+      refinedText: '那家我也一直想吃',
+      requestId: 'req-1',
+      scope: 'guide_v3:card',
+      effectiveTask: 'accept',
+    );
+    final draft = await store().loadFor(
+      ownerUserId: _ownerA,
+      originText: '週六要不要一起去？',
+      scope: 'guide_v3:card',
+    );
+    expect(draft!.effectiveTask, 'accept');
+    await store().save(
+      ownerUserId: _ownerA,
+      originText: '一般回覆',
+      refinedText: '調過的',
+    );
+    expect(
+      (await store().loadFor(ownerUserId: _ownerA, originText: '一般回覆'))!
+          .effectiveTask,
+      isNull,
+    );
   });
 }

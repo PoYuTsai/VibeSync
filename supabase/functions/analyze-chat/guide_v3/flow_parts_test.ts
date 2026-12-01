@@ -6,7 +6,12 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import type { AnalysisStreamRun } from "../stream_run_store.ts";
 import { isBlockedOutgoingCard } from "../guardrails.ts";
-import { createLineSplitter, parseWrittenCardLine } from "./cards.ts";
+import {
+  cardChecks,
+  countQuestions,
+  createLineSplitter,
+  parseWrittenCardLine,
+} from "./cards.ts";
 import {
   finalizeCard,
   GUIDE_V3_SENTINELS,
@@ -53,6 +58,7 @@ import { toTurns } from "./turns.ts";
 import {
   cardView,
   CARE_MESSAGE,
+  DIRECTION_CODE,
   INVITE_READINESS_CODE,
   MINOR_MESSAGE,
   readView,
@@ -518,7 +524,42 @@ Deno.test("送給 App 的卡：任務、做法、口吻轉成代碼，有「＿�
     messages: ["我週＿＿有空"],
     hasInventedDetail: true,
     hasBlank: true,
+    questionBudget: 1,
+    questionCount: 0,
   });
+});
+
+Deno.test("送給 App 的卡：有排走向才帶走向代碼，問句額度照規格、問句數照送出的字算（#128 規格 2.4）", () => {
+  const withDirection = cardView(
+    1,
+    spec({ questionBudget: 0, direction: "問下去" }),
+    ["真的假的？？", "你那天幾點到?!?"],
+    false,
+  );
+  assertEquals(withDirection.direction, "ask_more");
+  assertEquals(withDirection.questionBudget, 0);
+  // 「？？」連在一起算一個；「?!?」中間隔了驚嘆號，算兩個。
+  assertEquals(withDirection.questionCount, 3);
+  const plain = cardView(1, spec(), ["好喔"], false);
+  assertEquals("direction" in plain, false);
+  assertEquals(plain.questionCount, 0);
+  // 每一種走向都有自己的代碼，不重複。
+  assertEquals(
+    new Set(Object.values(DIRECTION_CODE)).size,
+    Object.keys(DIRECTION_CODE).length,
+  );
+});
+
+Deno.test("問句數：出卡的 C5 記錄與出卡欄位用同一個數法", () => {
+  assertEquals(countQuestions([]), 0);
+  assertEquals(countQuestions(["？？", "??"]), 2);
+  assertEquals(countQuestions(["?!?"]), 2);
+  assertEquals(countQuestions(["你呢？好嗎?"]), 2);
+  const messages = ["週末去哪？？", "要不要一起?!?"];
+  assertEquals(
+    cardChecks(1, messages, spec(), []).questions,
+    countQuestions(messages),
+  );
 });
 
 Deno.test("判讀事件：先別回帶 waitFor、關心帶固定文案，其他不帶", () => {

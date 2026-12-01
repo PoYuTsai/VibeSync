@@ -11,9 +11,26 @@
 # - revenuecat-webhook 整個目錄也跑：付費 webhook 寫進 webhook_logs／revenue_events
 #   的欄位（含取消原因）與訂閱判斷要在部署前守住（Onboarding 第 7 步）。在那之前
 #   subscription_update_test.ts、tiers_test.ts 不在清單裡，付費 webhook 在 CI 沒有守門。
+# - tools/gen-moment-stock-images/stock_assets_test.ts 守動態配圖圖庫的素材（張數、尺寸、大小、
+#   編號、每個配圖題材在每個時段都有候選）。它放在 tools/，不在 supabase/functions/，
+#   所以素材 PR 合併時不會觸發 Edge 部署。
 # - 其他函式維持逐檔列出，範圍跟改版前相同。其中 practice-chat 的
 #   index_test.ts 與 prompt_test.ts 是 1:1 記憶接線（PR D）動到聊天主路徑時的
 #   迴歸證據；在那之前這兩支不在清單裡，聊天主路徑在 PR CI 完全沒有守門。
+# - practice-chat 的 circle_*_test.ts 是生活圈 PR-2 的純函式與資料測試（不碰 DB、不連網）；
+#   名冊與爆文測試會讀 assets/ 與 supabase/storage/ 底下的圖檔確認存在。
+# - circle_global_migration_source_test.ts 守生活圈 M1 migration 的權限樣板與常數雙向比對；
+#   它的 PGlite 版（circle_global_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
+# - circle_cost_test.ts 守生活圈 D27 花費保險絲：單價、尖峰時段與成本表照抄規格 11A.1／11A.2
+#   釘死（這份清單也是部署前關卡，所以測試不讀 docs/），帳本與 RPC 的名字對 M1 migration，
+#   旗標關＝零 DB 讀寫、DB 壞掉 fail-open。deepseek_test.ts 守 DeepSeek 呼叫與用量解析
+#   （stub fetch，不連網）。兩支在生活圈 PR-4a 加入；在那之前 deepseek.ts 在 CI 沒有守門。
+# - 生活圈 PR-4b 的生成測試：circle_store_test.ts 把 RPC 名稱、參數與回傳欄位對 M1 migration；
+#   circle_generate_test.ts 用記憶體版的假 DB 與假 DeepSeek 驗生成流程（先扣審稿帳本、保險絲、
+#   每次認領用新 token）；其他四支是留言串結構、prompt、審稿與草稿守門。都不讀 docs/、不連網。
+#   它的真 Postgres 版（circle_generate_postgres_test.ts，套上 M1 實際呼叫 RPC）在 CI 的 Postgres 步驟跑。
+# - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
+#   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -68,6 +85,28 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/standard_agency_classifier_test.ts \
   supabase/functions/practice-chat/prompt_test.ts \
   supabase/functions/practice-chat/practice_persona_test.ts \
+  supabase/functions/practice-chat/circle_content_types_test.ts \
+  supabase/functions/practice-chat/circle_roster_test.ts \
+  supabase/functions/practice-chat/circle_viral_posts_test.ts \
+  supabase/functions/practice-chat/circle_viral_source_test.ts \
+  supabase/functions/practice-chat/circle_calendar_test.ts \
+  supabase/functions/practice-chat/circle_world_test.ts \
+  supabase/functions/practice-chat/circle_schedule_test.ts \
+  supabase/functions/practice-chat/circle_counts_test.ts \
+  supabase/functions/practice-chat/circle_policy_test.ts \
+  supabase/functions/practice-chat/circle_validate_test.ts \
+  supabase/functions/practice-chat/circle_global_migration_source_test.ts \
+  supabase/functions/practice-chat/circle_cost_test.ts \
+  supabase/functions/practice-chat/deepseek_test.ts \
+  supabase/functions/practice-chat/circle_store_test.ts \
+  supabase/functions/practice-chat/circle_thread_plan_test.ts \
+  supabase/functions/practice-chat/circle_prompt_test.ts \
+  supabase/functions/practice-chat/circle_review_test.ts \
+  supabase/functions/practice-chat/circle_draft_test.ts \
+  supabase/functions/practice-chat/circle_generate_test.ts \
+  supabase/functions/practice-chat/circle_feed_test.ts \
+  supabase/functions/practice-chat/circle_feed_handler_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
+  tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
   tools/new-topic-two-stage-eval/run_test.ts

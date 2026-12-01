@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vibesync/features/analysis/data/services/analysis_service.dart';
-import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 
 Message _msg(String content, {bool fromMe = false}) {
@@ -104,42 +103,53 @@ void main() {
     });
   });
 
-  group('任務卡的再調 guideV3Card', () {
-    const spec = GuideV3RefineSpec(
-      task: 'tension',
-      voice: 'his',
-      method: 'invented',
+  test('一般微調的請求不帶任務卡的卡片規格（任務卡另走 GuideV3RefineTransport）', () async {
+    final bodies = <Map<String, dynamic>>[];
+    await _service(bodies).refineReply(
+      messages: [_msg('最近有空嗎？')],
+      userDraft: '妳這樣說我會當真喔\n週末見',
+      refineInstruction: '更幽默',
+      requestId: requestId,
     );
+    expect(bodies.single.containsKey('guideV3Card'), isFalse);
+    expect(bodies.single.containsKey('expectedUserId'), isFalse);
+  });
 
-    test('跟指令一起送：三個代碼原樣上 wire', () async {
-      final bodies = <Map<String, dynamic>>[];
-      await _service(bodies).refineReply(
-        messages: [_msg('最近有空嗎？')],
-        userDraft: '妳這樣說我會當真喔\n週末見',
-        refineInstruction: '更幽默',
-        guideV3Card: spec,
-        requestId: requestId,
-      );
-      expect(bodies.single['guideV3Card'], {
-        'task': 'tension',
-        'voice': 'his',
-        'method': 'invented',
-      });
-      expect(bodies.single['userDraft'], '妳這樣說我會當真喔\n週末見');
-    });
-
-    test('指令是空白時不送（不會變成帶卡片規格的潤飾）', () async {
-      final bodies = <Map<String, dynamic>>[];
-      await _service(bodies).refineReply(
-        messages: [_msg('最近有空嗎？')],
-        userDraft: '週末見',
-        refineInstruction: '   ',
-        guideV3Card: spec,
-        requestId: requestId,
-      );
-      expect(bodies.single.containsKey('refineInstruction'), isFalse);
-      expect(bodies.single.containsKey('guideV3Card'), isFalse);
-    });
+  test('截圖辨識照舊（#128 規格 3.4）：權杖在等 App 版本之前就取好，等的時候換帳號也帶原本的權杖；單次送出、不重送；不帶任務卡的欄位',
+      () async {
+    final bodies = <Map<String, dynamic>>[];
+    final tokens = <String?>[];
+    var token = 'token-a';
+    final service = AnalysisAuxiliaryClient(
+      clientFactory: () => MockClient((request) async {
+        bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        tokens.add(request.headers['Authorization']);
+        return http.Response(
+          jsonEncode({'code': 'AI_SERVICE_UNAVAILABLE', 'message': '忙碌'}),
+          503,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+      accessTokenProvider: () => token,
+      expectedTierProvider: () => null,
+      revenueCatAppUserIdProvider: () async => null,
+      clientBuildProvider: () async {
+        token = 'token-b';
+        return 552;
+      },
+    );
+    await expectLater(
+      service.recognizeScreenshots(images: [
+        Uint8List.fromList([1, 2, 3])
+      ]),
+      throwsA(anything),
+    );
+    expect(tokens, ['Bearer token-a']);
+    final body = bodies.single;
+    expect(body['recognizeOnly'], isTrue);
+    for (final key in ['expectedUserId', 'guideV3Card', 'quick']) {
+      expect(body.containsKey(key), isFalse, reason: key);
+    }
   });
 
   group('OCR recognizeOnly wire 形狀', () {
