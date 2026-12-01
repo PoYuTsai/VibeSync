@@ -471,7 +471,10 @@ function chunksOf<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-/** 各貼文已經 ready 的波次。`complete` 是每一塊都讀到了（回覆分頁要靠它決定游標）。 */
+/**
+ * 各貼文已經 ready 的波次。`complete` 是每一塊都讀到了：回覆分頁讀不完整就回錯誤；feed 與
+ * 單串照樣回貼文，讀不到的當成還沒有串。
+ */
 async function threadsFor(
   supabase: CircleHandlerSupabase,
   keys: readonly string[],

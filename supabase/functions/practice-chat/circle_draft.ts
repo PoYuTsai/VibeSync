@@ -40,9 +40,14 @@ const SKELETON_REF_PATTERN = /(?<![a-z0-9])c\d{1,3}(?![a-z0-9])/giu;
  * 留言（#137 主審第 2 輪 P3）。「大樓」照收。
  */
 const LOCATION_SUFFIX =
-  /^\s*(?:號?出口|出入口|入口|棟|館|區|室|廳|教室|月台|登機門|停車場|車位|座位|攤位|櫃位|櫃台|大樓)/u;
-/** 代號前面是回覆的語境時，後面接什麼都當成在指留言（「回覆 C3 出口那位」）。 */
-const REPLY_CONTEXT = /(?:回覆|回應|回复|@)\s*$/u;
+  /^\s*(?:號?出口|出入口|入口|棟|館|區|室|廳|教室|月台|登機門|停車場|車位|座位|攤位|櫃位|櫃台|大樓|樓梯|樓層)/u;
+/**
+ * 代號前面是回覆的語境時，後面接什麼都當成在指留言（「回覆 C3 出口那位」）。看代號前面
+ * 6 個字；回覆與代號之間可以夾空白或冒號（NFKC 已把全形冒號轉成半形）。簡體的「回复」在
+ * 守門之前已經轉成繁體，不必另外列。
+ */
+const REPLY_CONTEXT = /(?:回覆|回復|回應)[\s:]*$|@\s*$/u;
+const REPLY_CONTEXT_WINDOW = 6;
 
 /** 可見文字裡有沒有內部識別碼（比對正規化後的副本，存的仍是原文）。 */
 function hasInternalId(text: string): boolean {
@@ -50,7 +55,10 @@ function hasInternalId(text: string): boolean {
   if (ROSTER_ID_PATTERN.test(probe)) return true;
   for (const match of probe.matchAll(SKELETON_REF_PATTERN)) {
     const start = match.index ?? 0;
-    const before = probe.slice(Math.max(0, start - 4), start);
+    const before = probe.slice(
+      Math.max(0, start - REPLY_CONTEXT_WINDOW),
+      start,
+    );
     const after = probe.slice(start + match[0].length);
     if (REPLY_CONTEXT.test(before) || !LOCATION_SUFFIX.test(after)) return true;
   }

@@ -166,6 +166,8 @@ Deno.test("骨架代號看語境：後面接出口、棟、教室這類位置用
       "C1 教室見",
       "C3號出口人超多",
       "在 C3 大樓樓下等",
+      "C3 樓梯口見",
+      "C3 樓層的廁所在修",
     ]
   ) {
     assertEquals(validateCircleCommentText(text), text, text);
@@ -188,6 +190,10 @@ Deno.test("骨架代號看語境：後面接出口、棟、教室這類位置用
       // 前面是回覆的語境，後面接位置用語也照擋。
       "回覆 C3 出口那位",
       "@C3 棟的鄰居",
+      // 預審 P3：「回復」的寫法、回覆與代號之間夾冒號或多個空白也一樣。
+      "回復 c3 出口那位",
+      "回覆：c3 出口那位",
+      "回覆   c3 出口那位",
     ]
   ) {
     assertEquals(validateCircleCommentText(text), null, text);
