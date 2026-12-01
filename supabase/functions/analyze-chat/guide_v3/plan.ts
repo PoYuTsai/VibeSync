@@ -107,6 +107,8 @@ function withAnswers(
   twoStage: TwoStageTags | undefined,
   /// 甜話短回（開關 ANALYZE_GUIDE_V3_SWEET_SHORT）：她最新那句是很短的甜話時改排（rules.ts arrangeSweetShort）。
   sweetShort = false,
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：甜話短回成立時只出 2 張（rules.ts sweetTwoCards）。
+  sweetTwo = false,
 ): CardSpec[] {
   if (!twoStage || specs.length === 0) return specs;
   const herLatest = latestHerMessages(turns);
@@ -120,7 +122,12 @@ function withAnswers(
     return answer ? { ...spec, answer } : spec;
   });
   return sweetShort
-    ? arrangeSweetShort(answered, twoStage, herLatest)
+    ? arrangeSweetShort(
+      answered,
+      twoStage,
+      herLatest,
+      sweetTwo ? { two: true } : {},
+    )
     : answered;
 }
 
@@ -195,6 +202,13 @@ export function planTurn(
     /// 寫卡除雷（開關 ANALYZE_GUIDE_V3_WRITER_TIDY，Bruce 2026-11-24 字 6）：讀局面標到 B22、B44 才有 praise（寫卡與說明才帶
     /// 「## 稱讚」那一段），短版的誇法跟著同一個條件（rules.ts praiseWanted）。決定、排卡與其他欄位不變。沒給跟今天一樣。
     readonly writerTidy?: boolean;
+    /// 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，#127 刀 2）：綠燈、她沒在玩時帶張力那一格不出，少一張、最少 3 張
+    ///（rules.ts arrangeCards、tensionInvited）。沒給跟今天一樣。
+    readonly jokeGate?: boolean;
+    /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：只在甜話短回也開時有作用。甜話短回成立、她心情不差、沒有推進
+    /// 時只出 2 張：甜話短回那張，加一張接住、走向「停在這」（rules.ts sweetTwoCards）。她心情差又撒嬌照今天三張（Bruce 11/23
+    /// 裁決），有推進照今天。沒給跟今天一樣。
+    readonly sweetTwo?: boolean;
   } = {},
 ): GuideV3Plan {
   if (tags.selfHarmSignal || hits.selfHarmWords) {
@@ -229,12 +243,17 @@ export function planTurn(
       tags,
       twoStage,
       worthyLineCount,
-      options.askBudget === true ? { askBudget: true } : {},
+      {
+        ...(options.askBudget === true ? { askBudget: true } : {}),
+        ...(options.jokeGate === true ? { jokeGate: true } : {}),
+      },
     ),
     turns,
     twoStage,
     // 只在照常出卡時排：婉拒收尾那一張要回她的婉拒；詐騙換地方的三張固定排法不動。
     options.sweetShort === true && reply.kind === "send" && push !== "換地方",
+    // 撒嬌只出兩張：她心情差（照今天三張）、有推進（照今天）時不給。
+    options.sweetTwo === true && !tags.herMoodBad && push === null,
   );
   const directed = directing
     ? arrangeDirections(

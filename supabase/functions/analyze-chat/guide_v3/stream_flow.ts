@@ -105,6 +105,9 @@ import {
   AWKWARD_FIX_ENTRY_SENTINELS,
   AWKWARD_FIX_WRITER_SENTINELS,
   NO_IOU_READ_LEAK_SENTINELS,
+  OPEN_WINDOW_READ_LEAK_SENTINELS,
+  OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS,
+  openWindowStrictEntries,
   READ_TAGS_SCHEMA_TWO_STAGE_SWEET_WITH_RELATION,
   READ_TAGS_SCHEMA_TWO_STAGE_WITH_RELATION,
   readSystemPromptTwoStage,
@@ -113,10 +116,13 @@ import {
   SHORT_PRAISE_WRITER_SENTINELS,
   SWEET_READ_LEAK_SENTINELS,
   SWEET_SHORT_WRITER_SENTINELS,
+  SWEET_TWO_WRITER_SENTINELS,
   TENSION_STYLE_WRITER_SENTINELS,
   TWO_STAGE_READ_LEAK_SENTINELS,
   TWO_STAGE_WRITER_SENTINELS,
   WRITER_SCOPED_WRITER_SENTINELS,
+  WRITER_TIDY2_EXPLAIN_SENTINELS,
+  WRITER_TIDY2_WRITER_SENTINELS,
   WRITER_TIDY_EXPLAIN_SENTINELS,
   WRITER_TIDY_WRITER_SENTINELS,
   WRITER_TRIM_VENUE_CLOSE_SENTINELS,
@@ -320,6 +326,24 @@ export interface GuideV3StreamDeps {
   /// 任務與讀局面判的那一種球；系統提示詞多一句指引，卡片多比那一句與新標題的哨兵。讀局面、排卡、說明步驟與 trace 不變。
   /// 沒給或 false：一字不變。
   writerScoped?: boolean;
+  /// 玩笑卡看時機（開關 ANALYZE_GUIDE_V3_JOKE_GATE，handler 把關；#127 刀 2，Bruce 2026-12-01「照規格的預設」）：只在 twoStage 開時
+  /// 有作用。綠燈、她沒在玩（不是調侃、試探、大笑收尾，也沒標到 B19、B24、B25）時，帶張力那一格不出，少一張、最少 3 張。提示詞
+  /// 的字、卡片的哨兵、讀局面與說明步驟都不變。沒給或 false：一字不變。
+  jokeGate?: boolean;
+  /// 她說想去不算約（開關 ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，handler 把關；#127 刀 5，Bruce 2026-12-01「照規格的預設」）：只在
+  /// twoStage 開時有作用。讀局面的欄位說明最後多「開窗」的定義（她只是說自己想去、問地點或怎麼去，不算開窗，算問他的事），讀局面
+  /// 與計畫的 B13 觸發換成同一個說法（寫卡與說明看到的條目跟著換）；判讀與要等她做什麼多比那一段的哨兵。排卡規則（decidePush）
+  /// 不變。沒給或 false：一字不變。
+  openWindowStrict?: boolean;
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，handler 把關；#127 刀 3a，Bruce 2026-12-01「照規格的預設」）：只在 twoStage 與
+  /// sweetShort 都開時有作用。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的
+  /// 感受。她心情差又撒嬌、有推進照今天。提示詞的字、讀局面與說明步驟都不變。沒給或 false：一字不變。
+  sweetTwo?: boolean;
+  /// 寫卡提示詞第二批（開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，handler 把關；#127 字 10–13，Bruce 2026-12-01「照規格的預設」）：只在
+  /// twoStage 開時有作用。寫卡的 A5 改四行（帶張力的材料與手法、份量相當、接住那一行她問地點或資訊時），B28 的寫法換新的、標到 B28
+  /// 時第一張接住多「可以帶一句想見面聊聊看（不給時間）」；說明看到的 B28 跟寫卡一致；卡片與說明各多比新句子的哨兵。讀局面與排卡
+  /// 不變。沒給或 false：一字不變。
+  writerTidy2?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -479,6 +503,8 @@ class GuideV3Flow {
   /// 甜話短回開著（兩段式也開）、而且這一輪真的排到（有卡的規格寫了短回的指示）：卡片多比那一段的哨兵（說明不比，見
   /// explainCards）。沒排到時寫卡看不到那一段，跟沒開一樣不比。
   private sweetShortPlanned = false;
+  /// 撒嬌只出兩張排到了（第二張的接下來是 SWEET_TWO_NEXT_TEXT）：卡片多比那一句的哨兵。
+  private sweetTwoPlanned = false;
   private directionsPlanned = false;
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
@@ -487,6 +513,11 @@ class GuideV3Flow {
   private writerTidyOn = false;
   /// 只帶這一輪用得到的段落開著（兩段式也開）：寫卡的任務定義與球的接法改放使用者訊息，卡片多比新加那兩處的哨兵。
   private writerScopedOn = false;
+  /// 寫卡提示詞第二批（#127 字 10–13）。
+  private writerTidy2On = false;
+  /// 她說想去不算約開著（兩段式也開，#127 刀 5）：B13 的新觸發句會進寫卡（選中 B13 時）與說明，卡片與說明多比那一句的哨兵
+  ///（Codex 主審第 1 輪 P2）。只開這一個開關也比。
+  private openWindowStrictOn = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
   /// WRITER_TRIM_VENUE_CLOSE_TASK），卡片多比那一句的哨兵（說明看不到寫卡的規格，不比）。
   private writerTrimVenueClose = false;
@@ -549,6 +580,16 @@ class GuideV3Flow {
       // 排卡在交往中她撒嬌或喊累時不排種子（plan.ts）。跟甜話短回各自獨立；沒開照舊。
       const noIouOn = twoStage && this.deps.noIou === true;
       const readOptions = { sweetShort: sweetShortOn, noIou: noIouOn };
+      // 她說想去不算約（#127 刀 5）：讀局面多「開窗」的定義，讀局面與計畫的 B13 觸發換成同一個說法。沒開照舊（undefined＝預設條目）。
+      const openWindowStrictOn = twoStage &&
+        this.deps.openWindowStrict === true;
+      this.openWindowStrictOn = openWindowStrictOn;
+      const readEntries = openWindowStrictOn
+        ? openWindowStrictEntries()
+        : undefined;
+      const readPromptOptions = openWindowStrictOn
+        ? { ...readOptions, openWindowStrict: true }
+        : readOptions;
       const readSchema = twoStage
         ? withRelation
           ? sweetShortOn
@@ -567,15 +608,15 @@ class GuideV3Flow {
             ? withRelation
               ? readSystemPromptTwoStageWithRelation(
                 undefined,
+                readEntries,
                 undefined,
-                undefined,
-                readOptions,
+                readPromptOptions,
               )
               : readSystemPromptTwoStage(
                 undefined,
+                readEntries,
                 undefined,
-                undefined,
-                readOptions,
+                readPromptOptions,
               )
             : withRelation
             ? readSystemPromptWithRelation()
@@ -652,18 +693,24 @@ class GuideV3Flow {
       this.writerTidyOn = twoStage && this.deps.writerTidy === true;
       // 只帶這一輪用得到的段落（Bruce 2026-11-24 字 7、字 8）：只動寫卡兩份提示詞裡那兩段放在哪。沒開照舊。
       this.writerScopedOn = twoStage && this.deps.writerScoped === true;
+      // 寫卡提示詞第二批（#127 字 10–13）：只動寫卡看到的字與說明看到的 B28。沒開照舊。
+      this.writerTidy2On = twoStage && this.deps.writerTidy2 === true;
       const plan = vetPlanText(
         planTurn(
           turns,
           tags,
           this.hits,
-          undefined,
+          readEntries,
           twoStageTags ?? undefined,
           {
             ...(this.shortPraiseOn
               ? { lightShortPraise: lightShortRun(this.runId) }
               : {}),
             ...(sweetShortOn ? { sweetShort: true } : {}),
+            // 撒嬌只出兩張（#127 刀 3a）：只在甜話短回也開時有作用。沒開照舊。
+            ...(sweetShortOn && this.deps.sweetTwo === true
+              ? { sweetTwo: true }
+              : {}),
             ...(noIouOn ? { noIou: true } : {}),
             ...(this.writerTrimOn ? { writerTrim: true } : {}),
             ...(twoStage && this.deps.directions === true
@@ -681,6 +728,10 @@ class GuideV3Flow {
               ? { noAutoSeed: true }
               : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
+            // 玩笑卡看時機（#127 刀 2）：只動綠燈的帶張力那一格排不排。沒開照舊。
+            ...(twoStage && this.deps.jokeGate === true
+              ? { jokeGate: true }
+              : {}),
           },
         ),
         (field) =>
@@ -690,16 +741,23 @@ class GuideV3Flow {
           }, "error"),
         // 讀局面多了關係狀態那一段：判讀照抄那一段也不給（主審第 1 輪 P2）；兩段式多的欄位說明也一樣
         //（兩段式主審第 1 輪 P2），兩個都開就兩份一起比。甜話短回開時 worthyLines 那一條新加的說法也比；不記帳不承諾開時
-        // herTired 那一行也比。都沒開照舊。
+        // herTired 那一行也比；她說想去不算約開時「開窗」那一段與 B13 的新觸發句也比。都沒開照舊。
         [
           ...(twoStage ? TWO_STAGE_READ_LEAK_SENTINELS : []),
           ...(withRelation ? RELATION_LEAK_SENTINELS : []),
           ...(sweetShortOn ? SWEET_READ_LEAK_SENTINELS : []),
           ...(noIouOn ? NO_IOU_READ_LEAK_SENTINELS : []),
+          ...(openWindowStrictOn
+            ? [
+              ...OPEN_WINDOW_READ_LEAK_SENTINELS,
+              ...OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS,
+            ]
+            : []),
         ],
       );
       this.sweetShortPlanned = sweetShortOn &&
         plan.specs.some((s) => s.sweetShort === true);
+      this.sweetTwoPlanned = plan.specs.some((s) => s.sameFeeling === true);
       this.directionsPlanned = plan.specs.some((s) =>
         s.direction !== undefined
       );
@@ -1280,15 +1338,17 @@ class GuideV3Flow {
           sourceText,
           // 短版稱讚、帶張力改寫法開時：規格裡短版那段、帶張力的新寫法抄進卡片也拿掉；甜話短回排到時，規格裡短回的
           // 指示也一樣；寫卡瘦身標到 B47 時，收卡那句固定說明也一樣；寫卡除雷開時，新換的那幾句也一樣；只帶這一輪用得到的段落
-          // 開時，新加的那一句指引與標題也一樣。都沒開照舊。
+          // 開時，新加的那一句指引與標題也一樣；她說想去不算約開時，B13 的新觸發句也一樣（只開這一個也比）。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
             this.writerTrimVenueClose || this.directionsPlanned ||
-            this.awkwardFixOn || this.writerTidyOn || this.writerScopedOn
+            this.awkwardFixOn || this.writerTidyOn || this.writerScopedOn ||
+            this.writerTidy2On || this.openWindowStrictOn
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
               ...(this.tensionStyleOn ? TENSION_STYLE_WRITER_SENTINELS : []),
               ...(this.sweetShortPlanned ? SWEET_SHORT_WRITER_SENTINELS : []),
+              ...(this.sweetTwoPlanned ? SWEET_TWO_WRITER_SENTINELS : []),
               ...(this.directionsPlanned ? DIRECTION_WRITER_SENTINELS : []),
               ...(this.directionsPlanned && this.deps.directionsNote === true
                 ? DIRECTIONS_NOTE_SENTINELS
@@ -1302,6 +1362,10 @@ class GuideV3Flow {
                 : []),
               ...(this.writerTidyOn ? WRITER_TIDY_WRITER_SENTINELS : []),
               ...(this.writerScopedOn ? WRITER_SCOPED_WRITER_SENTINELS : []),
+              ...(this.writerTidy2On ? WRITER_TIDY2_WRITER_SENTINELS : []),
+              ...(this.openWindowStrictOn
+                ? OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS
+                : []),
             ]
             : TWO_STAGE_WRITER_SENTINELS,
         )
@@ -1416,6 +1480,7 @@ class GuideV3Flow {
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
             ...(this.writerScopedOn ? { writerScoped: true } : {}),
+            ...(this.writerTidy2On ? { writerTidy2: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage
@@ -1428,6 +1493,7 @@ class GuideV3Flow {
               : {}),
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
+            ...(this.writerTidy2On ? { writerTidy2: true } : {}),
             // 那一段的字從寫卡看到的 A5 取：給跟系統提示詞同一組開關。
             ...(this.writerScopedOn
               ? {
@@ -1653,6 +1719,8 @@ class GuideV3Flow {
               ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             }
             : {}),
+          // 寫卡提示詞第二批（#127 字 11）：B28 的寫法跟寫卡看到的一致。沒開照舊。
+          ...(this.writerTidy2On ? { writerTidy2: true } : {}),
         }),
         schema: EXPLAIN_SCHEMA,
         deadlineAtMs: startedAt + waitMs,
@@ -1728,6 +1796,12 @@ class GuideV3Flow {
         ...(this.writerTidyOn ? WRITER_TIDY_EXPLAIN_SENTINELS : []),
         ...(this.writerTidyOn && this.awkwardFixOn
           ? AWKWARD_FIX_ENTRY_SENTINELS
+          : []),
+        // 寫卡提示詞第二批開時說明看得到 B28 的新寫法：整句照抄進說明也不給。
+        ...(this.writerTidy2On ? WRITER_TIDY2_EXPLAIN_SENTINELS : []),
+        // 她說想去不算約開時說明看得到 B13 的新觸發句（選中 B13 時）：照抄進說明也不給。
+        ...(this.openWindowStrictOn
+          ? OPEN_WINDOW_STRICT_TRIGGER_LEAK_SENTINELS
           : []),
       ]);
       if (!vetted.ok) {

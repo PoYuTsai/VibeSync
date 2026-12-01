@@ -231,6 +231,55 @@ export function shouldUseGuideV3WriterTrim(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 玩笑卡看時機（#127 規格第 2 節「刀 2」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 11/24 決定不動刀 2，11/27 的研究
+/// 建議重開，Bruce 2026-12-01「照規格的預設」：照重開寫、開關預設關，用第 4 輪盲選決定上不上）：開關 ANALYZE_GUIDE_V3_JOKE_GATE，
+/// off／test／on，只在兩段式開時有作用（入口把關）。綠燈的帶張力只在她虧他、試探他、大笑收尾，或標到 B19、B24、B25 時照排；其他
+/// 綠燈局面那一格直接不出、不換成別的卡，少一張、最少 3 張（rules.ts arrangeCards、tensionInvited）。已經不排帶張力的局面
+///（B43–B46、已經交往、她撒嬌示愛）照今天換成接住。讀局面、提示詞的字、說明步驟都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3JokeGate(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 她說想去不算約（#127 規格第 3 節「刀 5」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：開關
+/// ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，off／test／on，只在兩段式開時有作用（入口把關）。讀局面看到的「開窗」加一句定義：她問他什麼時候
+/// 有空、說她哪天有空、問他要不要一起，或主動提可以一起去才算；她只是說自己想去某個地方、問地點或怎麼去，算問他的事
+///（two_stage_prompts.ts OPEN_WINDOW_STRICT_NOTE）。讀局面與計畫的 B13 觸發換成同一個說法（openWindowStrictEntries）。說明書原文、
+/// 排卡規則（decidePush：標對了就不會排推進）都不變。沒開跟今天一字不差。
+export function shouldUseGuideV3OpenWindowStrict(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 撒嬌只出兩張（#127 規格第 4 節「刀 3a」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：開關
+/// ANALYZE_GUIDE_V3_SWEET_TWO，off／test／on，只在兩段式開時有作用（入口把關），而且要甜話短回（ANALYZE_GUIDE_V3_SWEET_SHORT）也生效
+///（stream_flow.ts）。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的感受
+///（rules.ts sweetTwoCards）。她心情差又撒嬌照今天三張（Bruce 11/23 裁決），有推進照今天。讀局面、提示詞的字、說明步驟都不變。
+/// 沒開跟今天一字不差。
+export function shouldUseGuideV3SweetTwo(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
+/// 寫卡提示詞第二批（#127 規格第 5 節「字 10–13」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：
+/// 開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，off／test／on，只在兩段式開時有作用（入口把關）。只改寫卡看到的那一份，說明書原文不動
+///（two_stage_prompts.ts WRITER_TIDY2_*）：帶張力的材料只從她話裡誇張、好笑的地方來、拿掉三種手法、加她虧他與試探時怎麼接（字 10）；
+/// B28 的寫法只講清楚想找什麼，「可以帶一句想見面聊聊看（不給時間）」只寫在第一張接住的規格上（字 11）；連發好幾則時挑一個接
+///（字 12）；她問地點或資訊時先給答案、再加一個小提醒（字 13）。說明看到的 B28 跟寫卡一致。卡片與說明各多比新句子的外洩哨兵。讀局面
+/// 與排卡不變。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterTidy2(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// F04 不算費的上限：她最後一則之後他連續傳的，最多 5 則、合計 300 字（字數照
 /// billing.ts 的 trim 後長度）。超過、或整段對話都是他的，就照舊全部算費——
 /// 不然可以把大段內容標成「他傳的」放在最後，免費分析還繞過 4000 字上限。
