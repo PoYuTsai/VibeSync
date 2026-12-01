@@ -1,0 +1,63 @@
+{
+  "tag": "r3-r1",
+  "mode": "paid",
+  "head": "57e40dffe1492399c14b09c8565acbf6203f0ad9",
+  "model": "claude-sonnet-5-5",
+  "judgeModel": "claude-sonnet-5",
+  "arms": [
+    "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+    "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort"
+  ],
+  "repeat": 2,
+  "round": 3,
+  "rejudge": null,
+  "cases": [
+    "she_invites_first",
+    "user_over_investing",
+    "cafe_where",
+    "sweet_only",
+    "bad_day_pitch_taken",
+    "bad_day_friend_fight",
+    "bad_day_sick_meeting",
+    "v2_explain_self",
+    "v2_ask_seeking",
+    "v2_tease_old",
+    "v2_affection_comfy",
+    "acc_a_praise_wings",
+    "long_plant",
+    "long_climb",
+    "long_dinner",
+    "long_haircut"
+  ],
+  "casesSha256": "c1626afbdce17bdbf589bd61a2896129a1a33c189d48db5818c853618142f6af",
+  "systemPromptSha256": [
+    "77b2a4e401af15ac263d2ad982e6d23f5debfac2cf0d3924d9355d97f4a0db5d",
+    "0a9aef623f76cec11c4ac6089e1be22e5bb854dc1a8693566b23dc5725fbc7a0"
+  ],
+  "liveEnv": {
+    "ANALYZE_GUIDE_V3": "on",
+    "ANALYZE_GUIDE_V3_NO_IOU": "on",
+    "ANALYZE_GUIDE_V3_PHRASE_TIDY": "on",
+    "ANALYZE_GUIDE_V3_PREV_ROUND": "on",
+    "ANALYZE_GUIDE_V3_RELATION": "on",
+    "ANALYZE_GUIDE_V3_SHORT_PRAISE": "on",
+    "ANALYZE_GUIDE_V3_SWEET_SHORT": "on",
+    "ANALYZE_GUIDE_V3_TENSION_STYLE": "on",
+    "ANALYZE_GUIDE_V3_TWO_STAGE": "on",
+    "ANALYZE_GUIDE_V3_TYPING_STYLE": "on",
+    "ANALYZE_GUIDE_V3_WRITER_TRIM": "on",
+    "ANALYZE_STREAM_SONNET_55": "true"
+  },
+  "estimate": {
+    "runs": 64,
+    "maxCalls": 128,
+    "typicalUsd": 0.8418912,
+    "upperBoundUsd": 11.69988,
+    "suggestedBudgetUsd": 1.5
+  },
+  "calls": 128,
+  "spentUsd": 0.6774724000000002,
+  "tokensPerChar": 2,
+  "maxCalls": 128,
+  "budgetUsd": 2
+}

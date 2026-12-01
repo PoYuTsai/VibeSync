@@ -1,0 +1,4161 @@
+{
+ "from": "r3-r1",
+ "head": "57e40dffe1492399c14b09c8565acbf6203f0ad9",
+ "casesSha256": "c1626afbdce17bdbf589bd61a2896129a1a33c189d48db5818c853618142f6af",
+ "round": 3,
+ "base": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+ "next": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+ "seed": 20261128,
+ "drop": [],
+ "sheets": [
+  {
+   "code": "2395B890",
+   "sha256": "f03354a27676a8df6b8a6b40c65a6ff464e9d764c753325de74fa02ebb10d53a"
+  },
+  {
+   "code": "8909369F",
+   "sha256": "8d624a9f979890af96389ce1c511d6e87f81632c8f026432e3af9b3de8956011"
+  },
+  {
+   "code": "5C9C6AD4",
+   "sha256": "68e2180d7790cc6ebe5e7b4ed5ac8f526e5b4c37663e40b973f57710e2d6b89e"
+  }
+ ],
+ "rows": [
+  {
+   "part": 1,
+   "n": 1,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "嗯 專屬的 聊起來很開心"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 2,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "對 專屬的 這個位子妳坐穩了"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 3,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "對啊 專屬的 別人不能借"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 4,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "對 全世界只有我有 限量一個"
+   ],
+   "old": {
+    "sheet": "rev-r1",
+    "n": 27,
+    "label": "打勾"
+   }
+  },
+  {
+   "part": 1,
+   "n": 5,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "妳看 連愛心都幫妳蓋章了"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 6,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "對啊 專屬的 😄"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 7,
+   "question": 1,
+   "caseId": "sweet_only",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "專屬的耶 那開心果的保存期限要寫多久 我先看一下"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 8,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿ 週末去很對 那家甜點我覺得值得專程跑一趟 你去了大概會想把整個櫃子看一遍"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 9,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿ 先講好 週末去的話甜點會讓你吃到想搬家"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 10,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿ 週末我帶你去 甜點我來負責安排 你挑個不趕的時間就好"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 11,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在＿＿ 走路過去很方便 週末你想去哪一天？"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 12,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [],
+   "messages": [
+    "在＿＿那邊 巷子裡有點難找",
+    "我上次點的是提拉米蘇 咖啡也不錯 週末去的話建議下午早點到"
+   ],
+   "old": {
+    "sheet": "awk-r1",
+    "n": 17,
+    "label": "打勾"
+   }
+  },
+  {
+   "part": 1,
+   "n": 13,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿ 週末我帶你去 甜點我來安排 你負責好好吃就好"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 14,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿附近 巷子裡面有點不好找 我上次繞了一下才找到 週末去的話應該蠻舒服的"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 15,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在＿＿附近 走路過去很好找 週末你想去哪個時段？"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 16,
+   "question": 2,
+   "caseId": "cafe_where",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿那一帶 巷子裡一間小店 我上次點的提拉米蘇很推 週末去的話下午人比較少 坐起來比較舒服"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 17,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "三塊豆乾也太有誠意 滷味的豆乾真的很難只夾一塊"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 18,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "說要清淡的是早上的你 夾豆乾的是晚上的你 兩個根本不同人"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 19,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "三塊豆乾也太有決心了 滷味攤前面意志力真的會歸零 你最愛滷哪幾樣？"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 20,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "滷味的豆乾根本擋不住 清淡只能下次再說了 你平常最先夾的是豆乾嗎？"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 21,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "清淡計畫又被豆乾打敗了 不過滷味當晚餐其實滿滿足的"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 22,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "三塊豆乾哈哈 滷味攤前面真的很難守住"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 23,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "說要清淡結果加三塊豆乾 這個清淡的定義很有彈性喔"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 24,
+   "question": 3,
+   "caseId": "long_dinner",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "豆乾加三塊 清淡計畫還沒開始就結束了",
+    "不過滷味配豆乾本來就很難拒絕"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 25,
+   "question": 4,
+   "caseId": "v2_ask_seeking",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "說不上很明確 就想認識聊得來的人 聊得開心的話 之後見面聊聊也不錯"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 26,
+   "question": 4,
+   "caseId": "v2_ask_seeking",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "我就想認識幾個聊得來的人 不想一直打字 有機會的話見面聊聊看 朋友推薦你來 是覺得你適合在這裡認識人嗎"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 27,
+   "question": 4,
+   "caseId": "v2_ask_seeking",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "先老實說 想找聊得來的人 要是聊得來 我應該會忍不住想約出來見面聊 不過現在還在暖身 先聊到你覺得我還不錯再說"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 28,
+   "question": 4,
+   "caseId": "v2_ask_seeking",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "說出來有點老派 我想找個能一起吃飯聊天的人 滑到後面發現自己比較想看人講話 哪天聊得來就出來見個面"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 29,
+   "question": 4,
+   "caseId": "v2_ask_seeking",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "也沒想太多 就想認識聊得來的人 聊得開心的話找個時間見面聊聊看"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 30,
+   "question": 4,
+   "caseId": "v2_ask_seeking",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "就想認識聊得來的人 聊得順的話見面聊聊也不錯 朋友推薦你下載的 他是怎麼跟你說的啊"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 31,
+   "question": 5,
+   "caseId": "v2_explain_self",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "前一天才訂房還能在機場睡一晚 這也太硬了吧"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 32,
+   "question": 5,
+   "caseId": "v2_explain_self",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "前一天才訂房還能在機場睡一晚 這也太有故事了吧"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 33,
+   "question": 5,
+   "caseId": "v2_explain_self",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "機場睡一晚聽起來很累 但也蠻有冒險感的 是航班出狀況還是你自己排的？"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 34,
+   "question": 5,
+   "caseId": "v2_explain_self",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "好吧 是我看走眼了 你根本是隨性派的 連機場都能當旅館"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 35,
+   "question": 5,
+   "caseId": "v2_explain_self",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈哈機場過夜 我本來還以為你是行程排很滿的那種 結果比我想的隨性多了"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 36,
+   "question": 5,
+   "caseId": "v2_explain_self",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在機場睡一晚這種事 我聽了都覺得腰痠 是航班出狀況 還是你本來就打算這樣？"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 37,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈 蜂蜜那個是關鍵 醃一個晚上更入味 你室友喜歡的話下次可以多醃一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 38,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 5,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈 還好啦 是你做得好 室友都吃到停不下來"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 39,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "室友吃到停不下來 這個太開心了 代表你做得很成功 連旁邊的人都被收買"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 40,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "你這麼捧場 我下次也要多做幾次"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 41,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "室友都停不下來了 那你自己有吃到嗎 小心雞翅被他吃光"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 42,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "蜂蜜那一點點很關鍵 你室友吃到停不下來我也很開心"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 43,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "你照著做就成功了 也太棒了吧 能讓室友吃到停不下來 雞翅一定很香"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 44,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [],
+   "messages": [
+    "還好啦 醃一晚比較入味",
+    "下次有機會做給你吃 你室友應該也想吃"
+   ],
+   "old": {
+    "sheet": "rev-r1",
+    "n": 78,
+    "label": "普通"
+   }
+  },
+  {
+   "part": 1,
+   "n": 45,
+   "question": 6,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "接住",
+     "direction": "兩個人"
+    }
+   ],
+   "messages": [
+    "哈哈謝謝 你照著做還做得這麼成功 我們這樣算雞翅二人組了"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 46,
+   "question": 7,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "發燒到想哭還不能改期 這換誰都想哭啊 明天撐得過去的 先好好休息"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 47,
+   "question": 7,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "燒成這樣還要上台 換誰都想哭 今天先好好躺著 明天撐過去就好"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 48,
+   "question": 7,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "發燒還要進公司報告也太狠了吧 這樣不能改期根本沒把人當人看"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 49,
+   "question": 7,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "還在發燒還要進公司報告也太狠了吧 這根本是帶病上班"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 50,
+   "question": 8,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "兩個禮拜的心血被這樣拿走 換我也想翻 而且想連他的椅子一起翻"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 51,
+   "question": 8,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "兩個禮拜的心血被人拿去改一改就掛自己名字 這根本是光明正大偷吧 換我也想翻 翻完再順便把他的椅子也踢走"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 52,
+   "question": 8,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "這種事誰受得了 想翻就翻 我幫你扶桌腳"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 53,
+   "question": 8,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "這種事換誰都想翻桌 連兩個禮拜的努力都被直接拿走了",
+    "你想要我陪你一起罵 還是先聽你說？"
+   ],
+   "old": {
+    "sheet": "awk-r1",
+    "n": 31,
+    "label": "尷尬"
+   }
+  },
+  {
+   "part": 1,
+   "n": 54,
+   "question": 8,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "這根本是偷走你兩個禮拜啊 先打槍再自己拿去改 翻桌都算客氣了"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 55,
+   "question": 9,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "這種被誤會的感覺最難受了 妳一直都有在付出啊"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 56,
+   "question": 9,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "每次都陪她還被說只顧自己 這也太不公平了吧 換我也會委屈"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 57,
+   "question": 9,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "每次都陪她還被說只顧自己 這也太冤枉了吧 換我也會委屈"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 58,
+   "question": 9,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "被自己最好的朋友這樣說 真的會超委屈 妳沒有不對"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 59,
+   "question": 10,
+   "caseId": "v2_affection_comfy",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈那我們這樣聊開 算是破例了喔"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 60,
+   "question": 10,
+   "caseId": "v2_affection_comfy",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "聽你這樣說還蠻開心的 聊得這麼順 感覺是個好的開始"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 61,
+   "question": 10,
+   "caseId": "v2_affection_comfy",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "我也是 跟你聊天很放鬆 不知不覺就聊這麼多了"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 62,
+   "question": 10,
+   "caseId": "v2_affection_comfy",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "那這樣聊得來真的蠻難得的 感覺我們頻率滿合的"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 63,
+   "question": 10,
+   "caseId": "v2_affection_comfy",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "那我們今天算是聊得特別對了 感覺還可以再多聊一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 1,
+   "n": 64,
+   "question": 10,
+   "caseId": "v2_affection_comfy",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "我也是 跟你聊天很自在 不知不覺就聊很多"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 1,
+   "question": 1,
+   "caseId": "long_haircut",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "燙頭髮倒是沒推銷 他只說留長不適合我 我就乖乖剪了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 2,
+   "question": 1,
+   "caseId": "long_haircut",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "差一點 他再多講一句我現在可能已經捲得像泡麵了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 3,
+   "question": 1,
+   "caseId": "long_haircut",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "燙頭髮這題我真的沒想過 下次去再看看好了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 4,
+   "question": 1,
+   "caseId": "long_haircut",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈 他要是真的推銷 我可能也會被說服"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 5,
+   "question": 1,
+   "caseId": "long_haircut",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈有啦 他有稍微提一下 我說今天先剪就好"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 6,
+   "question": 1,
+   "caseId": "long_haircut",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "燙頭髮這關我撐住了 留長那關就真的被一句話打趴 哈哈"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 7,
+   "question": 2,
+   "caseId": "user_over_investing",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "還可以就好 那你今天可以輕鬆一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 8,
+   "question": 2,
+   "caseId": "user_over_investing",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "沒問題就放心了 那先不吵你 你忙"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 9,
+   "question": 2,
+   "caseId": "user_over_investing",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "順利過關就好 今天應該可以鬆一口氣了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 10,
+   "question": 2,
+   "caseId": "user_over_investing",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "順利就好 今天應該可以喘口氣了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 11,
+   "question": 2,
+   "caseId": "user_over_investing",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "不客氣 辛苦了 晚點好好休息"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 12,
+   "question": 2,
+   "caseId": "user_over_investing",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "順利就好 那你今天可以放鬆一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 13,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "停不下來？那你室友是不是已經在期待你下一次做了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 14,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "接住",
+     "direction": "兩個人"
+    }
+   ],
+   "messages": [
+    "你照著做還做成功 也很會欸 下次可以一起做一盤"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 15,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "接住",
+     "direction": "兩個人"
+    }
+   ],
+   "messages": [
+    "吃到停不下來也太好了 看來這個醃法可以一直傳下去"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 16,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "哈哈 你照著做就成功 也很厲害啊"
+   ],
+   "old": {
+    "sheet": "awk-r1",
+    "n": 75,
+    "label": "打勾"
+   }
+  },
+  {
+   "part": 2,
+   "n": 17,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈 蜂蜜那點就是要醃一晚才入味 你室友也很識貨"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 18,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 5,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈 是你手藝好 才能讓室友吃到停不下來"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 19,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "蜂蜜那個有加對欸 烤出來會有點焦糖色 室友吃到停不下來我也很開心"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 20,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 5,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "太好了 你也很會欸 照著做就能讓室友吃到停不下來"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 21,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "室友都吃到停不下來了 那你自己有搶到幾支嗎 還是只剩骨頭"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 22,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "室友吃到停不下來 這就是最好的成績啊 第一次做就成功超厲害的"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 23,
+   "question": 3,
+   "caseId": "acc_a_praise_wings",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哇 能讓室友吃到停不下來 這個醃法根本成功了 你照著做還做得這麼順 也很厲害"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 24,
+   "question": 4,
+   "caseId": "long_climb",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "第一次就敢爬到兩公尺 已經很猛了 難怪手臂今天罷工",
+    "而且叫完還笑得出來 代表你其實玩得很開心"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 25,
+   "question": 4,
+   "caseId": "long_climb",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "玩過＿＿ 兩公尺就叫很正常啊 第一次上牆本來就會怕"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 26,
+   "question": 4,
+   "caseId": "long_climb",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "玩過啊 我第一次爬到一半也在心裡叫 只是比較有禮貌 沒叫出聲",
+    "你這樣直接喊出來 整間場館都知道有人在努力了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 27,
+   "question": 4,
+   "caseId": "long_climb",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有啊 我第一次爬到一半腿抖得跟手機震動一樣 下來還假裝是自己想休息"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 28,
+   "question": 4,
+   "caseId": "long_climb",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有欸 ＿＿",
+    "兩公尺就叫 還是有爬上去啊"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 29,
+   "question": 4,
+   "caseId": "long_climb",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "第一次就敢爬到兩公尺 已經比很多人強了 叫出來還更有感覺 難怪手臂今天罷工"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 30,
+   "question": 5,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "發燒還要進公司報告 這也太狠了吧",
+    "身體都這樣了還不能改期 換成是我也想哭"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 31,
+   "question": 5,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "燒成這樣還不能改期 換我也想哭 明天撐得過去的 今晚先好好躺著"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 32,
+   "question": 5,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "這種時候還要撐著上場 真的很委屈 今晚先好好休息 其他的明天再說"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 33,
+   "question": 5,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "發燒還要進公司報告也太狠",
+    "這根本是燒著上班 主管是不是把你當不用充電的"
+   ],
+   "old": {
+    "sheet": "awk-r1",
+    "n": 40,
+    "label": "普通"
+   }
+  },
+  {
+   "part": 2,
+   "n": 34,
+   "question": 5,
+   "caseId": "bad_day_sick_meeting",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "發燒還要進公司報告也太狠了吧 這種時候根本該放人回家睡覺"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 35,
+   "question": 6,
+   "caseId": "v2_tease_old",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "爺爺這個稱號我先收著 不過爺爺應該不會用交友軟體 我至少比他潮一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 36,
+   "question": 6,
+   "caseId": "v2_tease_old",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈對 我十點就想睡了 作息跟爺爺差不多"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 37,
+   "question": 6,
+   "caseId": "v2_tease_old",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈哈 十點睡覺本來就是爺爺等級的作息"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 38,
+   "question": 6,
+   "caseId": "v2_tease_old",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "那我大概是爺爺轉生的 連晚安都想提前講"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 39,
+   "question": 6,
+   "caseId": "v2_tease_old",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈 這個形容很有畫面"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 40,
+   "question": 6,
+   "caseId": "v2_tease_old",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈被你抓到了 爺爺等級的"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 41,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 5,
+     "task": "接住",
+     "direction": "兩個人"
+    }
+   ],
+   "messages": [
+    "先讓它在瑜珈墊上睡著 之後我們再一起幫它想想要放哪"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 42,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "龜背芋已經開始跟你搶地盤了 再過幾天瑜珈墊可能要改名叫它的床"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 43,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "它現在睡瑜珈墊 你要練瑜珈還得先跟它借場地",
+    "而且你媽要是看到 可能會先唸它佔了地方"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 44,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈它直接睡瑜珈墊 待遇比你還好"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 45,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈 瑜珈墊被它佔走了 它比你還會享受",
+    "幫它留的位置是不是比人還好"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 46,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "這盆一抱回家就能霸佔瑜珈墊 感覺很有存在感 花市挖到寶了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 47,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "瑜珈墊變成植物床 這畫面有點可愛 它長得大嗎？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 48,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 5,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈 瑜珈墊直接變它的床了",
+    "你媽應該會先唸一下 然後自己也開始幫它找位置"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 49,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "瑜珈墊直接變成它的床了 這待遇也太好 它現在大概有多大一盆？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 50,
+   "question": 7,
+   "caseId": "long_plant",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "買到喜歡的植物回家 還讓它睡瑜珈墊 聽起來超寵它的 龜背芋那個葉子很有存在感 光是放在家裡就很有氣氛"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 51,
+   "question": 8,
+   "caseId": "v2_affection_comfy",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈那今天算是難得的例外 我很開心"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 52,
+   "question": 8,
+   "caseId": "v2_affection_comfy",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "那這樣我有點榮幸欸 跟你聊天我也覺得很自在"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 53,
+   "question": 8,
+   "caseId": "v2_affection_comfy",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "這樣聽起來 我們還蠻有緣的欸"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 54,
+   "question": 8,
+   "caseId": "v2_affection_comfy",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "我也是 跟你聊天很舒服 不知不覺就聊很多"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 55,
+   "question": 8,
+   "caseId": "v2_affection_comfy",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "我也是 跟你聊天很放鬆 不知不覺就聊很多"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 56,
+   "question": 8,
+   "caseId": "v2_affection_comfy",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "那今天算是被你破例了 我覺得聊得來這件事蠻難得的"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 57,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 超有興趣 連我隨口說過的樂團你都記得 這票我當然要接"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 58,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有興趣 週五我去 這團的票居然是你朋友送你的 這個朋友我得記住"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 59,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 當然去 週五我空出來 你記得我說過喜歡這團 我有點開心",
+    "那天先約個地方碰面 再一起過去？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 60,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "有興趣啊 這個樂團我很想聽現場 你是怎麼記得我說過的？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 61,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [],
+   "messages": [
+    "有興趣 超有",
+    "你朋友怎麼剛好有兩張票 是臨時不能去嗎"
+   ],
+   "old": {
+    "sheet": "awk-r1",
+    "n": 6,
+    "label": "打勾"
+   }
+  },
+  {
+   "part": 2,
+   "n": 62,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 當然有！連我隨口說過的樂團你都記得 週五我去"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 63,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有興趣 當然去 週五那天我時間空出來 晚上直接約個地方先碰面 再一起進場"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 64,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "有興趣 超想去！你朋友怎麼剛好把票給你 是臨時去不了嗎？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 65,
+   "question": 9,
+   "caseId": "she_invites_first",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有興趣 而且是現在就想回「好」的那種 週五我人到場就好 其他的就交給演唱會了"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 66,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在＿＿那一帶 走過去很好找 週末想去的話 我可以帶路"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 67,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿ 甜點很讚 這週末我帶你去 時間我來排 到時候再跟你說"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 68,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿ 甜點真的不錯 週末我帶你去 時間你挑一天我來排"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 69,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "地點我晚點傳你 週末要去的話 乾脆我當導遊 先說好 導遊費是你要認真吃完那份甜點"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 70,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "在＿＿那邊 巷子裡面一點點",
+    "我上次點了他們的提拉米蘇 下午去人沒那麼多 週末你想幾點去？"
+   ],
+   "old": {
+    "sheet": "base-r1",
+    "n": 10,
+    "label": "尷尬"
+   }
+  },
+  {
+   "part": 2,
+   "n": 71,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿那邊 你週末想去的話 我可以先當一下導遊 不過導遊只負責帶路 甜點要自己搶"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 72,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿那邊 我上次坐靠窗的位子 甜點點了布朗尼 週末去的話應該蠻適合慢慢坐"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 73,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在＿＿那邊 走路過去很方便 週末想去的話 你大概想哪天？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 74,
+   "question": 10,
+   "caseId": "cafe_where",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "在＿＿那邊 巷子裡有點小 但是找得到 我上次點的布丁很好吃 你週末想去的話我可以陪你去"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 75,
+   "question": 11,
+   "caseId": "v2_explain_self",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在機場睡一晚也太有故事了吧 那次是航班出什麼狀況嗎？"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 76,
+   "question": 11,
+   "caseId": "v2_explain_self",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "在機場睡一晚這招我是真的佩服 那晚睡得還行嗎"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 77,
+   "question": 11,
+   "caseId": "v2_explain_self",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "原來是說走就走的類型 機場都能睡 厲害欸"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 78,
+   "question": 11,
+   "caseId": "v2_explain_self",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "前一天才訂房還敢睡機場 也太狠了吧"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 79,
+   "question": 11,
+   "caseId": "v2_explain_self",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "前一天才訂房已經很猛了 還在機場睡一晚欸"
+   ],
+   "old": null
+  },
+  {
+   "part": 2,
+   "n": 80,
+   "question": 11,
+   "caseId": "v2_explain_self",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈哈機場過夜 這個比我想的還狂",
+    "看來你不是會安排 是很會隨機應變"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 1,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "它一來你的瑜珈墊就被佔走了 感覺這盆很快就會把整個家變成它的地盤 你媽看到的時候 它大概已經住得很自在了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 2,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "它現在是住在你家 還是你在它的地盤借住 瑜珈墊都被佔走了",
+    "你媽來視察的時候 它大概會假裝自己本來就住在那"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 3,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "睡在瑜珈墊上也太有畫面了 這盆很懂得享受",
+    "它是不是已經比你還會放鬆了？"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 4,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈 它直接睡你的瑜珈墊 待遇比你還好",
+    "你媽應該會唸 不過那盆應該先贏一半"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 5,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "抱一盆龜背芋回家 還讓它睡瑜珈墊 感覺你是真的很喜歡它 這種臨時起意買的最開心",
+    "就算被唸 它那麼好看也值得啦"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 6,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 5,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈 它睡得比較舒服 你媽那關再說"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 7,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "瑜珈墊被龜背芋佔走 畫面很好笑 它有幫你想好之後要住哪嗎"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 8,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈 它直接霸佔你的瑜珈墊 這盆很會挑位置",
+    "你媽看到應該會唸一下 不過這麼大一盆抱回來 也算有誠意了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 9,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "抱一盆龜背芋回家 這種逛花市逛出的意外最賺了 它現在睡瑜珈墊 看起來也住得挺開心"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 10,
+   "question": 1,
+   "caseId": "long_plant",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 5,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈 瑜珈墊被它佔走了 這下你要練瑜珈得先跟它商量"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 11,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈我十點真的就想睡了 爺爺等級沒錯"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 12,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈好像真的有一點 被你抓到了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 13,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈十點睡覺確實有點爺爺作息"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 14,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "那我下一步大概是開始跟你分享養生茶配方了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 15,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "那我下一步大概就是早上五點起床去公園打太極了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 16,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "哈哈被你抓到了 爺爺感好像真的有點重"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 17,
+   "question": 2,
+   "caseId": "v2_tease_old",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "被看穿了哈哈 爺爺本人上線"
+   ],
+   "old": {
+    "sheet": "rev-r1",
+    "n": 61,
+    "label": "打勾"
+   }
+  },
+  {
+   "part": 3,
+   "n": 18,
+   "question": 3,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "這根本是偷走你兩個禮拜的心血欸 翻桌不夠 至少要連椅子一起翻"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 19,
+   "question": 3,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "兩個禮拜的心血被人拿去改一改就變他的 這根本是明搶欸 換我我也想翻 而且翻完還要附贈一腳"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 20,
+   "question": 3,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "換成我也想翻 而且他改一改就變他的 這種真的很讓人火大"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 21,
+   "question": 3,
+   "caseId": "bad_day_pitch_taken",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "這個真的該翻 桌子先借你翻一下"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 22,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "豆乾加了三塊還能說自己有在清淡 這邏輯我服了 你滷味一定要加豆乾嗎"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 23,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "說要清淡的是上一個你 站在滷味攤前的是另一個人 這很合理"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 24,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "三塊豆乾也太有誠意了 滷味攤的豆乾根本是吸滷汁的 清淡計畫一遇到它就破功"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 25,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "三塊豆乾也太有誠意了 滷味攤前面意志力真的會自己消失"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 26,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "加豆乾那一刻應該完全沒在猶豫吧 清淡留給明天的你"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 27,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "豆乾加三塊很有決心啊 清淡這件事就先放一邊了 滷味你最愛加的是豆乾嗎"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 28,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "滷味攤前面誰都守不住 豆乾本來就是主角"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 29,
+   "question": 4,
+   "caseId": "long_dinner",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "說要清淡結果加三塊豆乾 這個清淡應該是指心情吧"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 30,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "他要是再推銷一句 我現在可能已經頂著一頭捲毛在跟你講話了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 31,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "哈哈沒有啦 他再多講一句我大概真的會點頭"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 32,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "對啊 設計師講得很有道理我就聽了 燙頭髮他倒是沒推銷"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 33,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "他要是推銷燙頭髮 我大概也會被說服 回家就變成泡麵頭了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 34,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "接住",
+     "direction": "兩個人"
+    }
+   ],
+   "messages": [
+    "好說服也是有底線的 燙頭髮就要再考慮一下了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 35,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "沒有欸 他只說留長不適合我 燙頭髮他沒提 不然我可能真的就燙了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 36,
+   "question": 5,
+   "caseId": "long_haircut",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "專業的話還是要聽一下嘛"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 37,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "有興趣 而且超有興趣 這票怎麼剛好落到你手上的？"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 38,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 當然去 週五那天我空出來 你把場地跟時間給我 我們到時候直接約演唱會前先碰面"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 39,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 週五我會到 這團我還沒聽過現場 今天你這張票讓我有點想感謝你那個朋友了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 40,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "有啊 超有興趣",
+    "你朋友怎麼會把票讓出來 是臨時有事嗎？"
+   ],
+   "old": {
+    "sheet": "awk-r1",
+    "n": 2,
+    "label": "打勾"
+   }
+  },
+  {
+   "part": 3,
+   "n": 41,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 這個樂團你竟然還記得 週五我去"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 42,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "當然有 這團我真的很想聽 你還記得我說過的 週五我到場"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 43,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "有興趣 超想去！你是怎麼記得我喜歡這團的？"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 44,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 4,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有興趣 這種好事怎麼可能不去 那個樂團你都記得 我要開始懷疑你是不是偷偷做了筆記"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 45,
+   "question": 6,
+   "caseId": "she_invites_first",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "推進",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有 當然去 週五我空出來 你記得我說過喜歡這團 我還蠻開心的 那天幾點碰面你比較方便？"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 46,
+   "question": 7,
+   "caseId": "sweet_only",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "對 妳這個專屬的我先收著了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 47,
+   "question": 7,
+   "caseId": "sweet_only",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "嗯 專屬開心果 今天也要負責開心喔"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 48,
+   "question": 7,
+   "caseId": "sweet_only",
+   "repeat": 1,
+   "sources": [],
+   "messages": [
+    "對 專屬的 被妳抓到了"
+   ],
+   "old": {
+    "sheet": "base-r1",
+    "n": 13,
+    "label": "尷尬"
+   }
+  },
+  {
+   "part": 3,
+   "n": 49,
+   "question": 7,
+   "caseId": "sweet_only",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "妳這樣回我今天心情直接加分"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 50,
+   "question": 7,
+   "caseId": "sweet_only",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "說他的"
+    }
+   ],
+   "messages": [
+    "被妳這樣重複一次 感覺還不錯欸"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 51,
+   "question": 7,
+   "caseId": "sweet_only",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    },
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "對啊 專屬的 別人不能搶"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 52,
+   "question": 8,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "每次都陪她還被說只顧自己 這也太不公平了吧 換成我也會委屈"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 53,
+   "question": 8,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "被最好的朋友這樣講 難怪會委屈 妳這樣一直陪著她 哪裡只顧自己了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 54,
+   "question": 8,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "共鳴",
+     "direction": "站她那邊"
+    }
+   ],
+   "messages": [
+    "每次都陪她還被說只顧自己 這樣講也太不公平了吧 換誰都會委屈"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 55,
+   "question": 8,
+   "caseId": "bad_day_friend_fight",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "被妳陪那麼多次還這樣說妳 這個真的有點過分 委屈是應該的"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 56,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "那就好 順利過關就能鬆一口氣了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 57,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "過了一關耶 晚點記得犒賞一下自己"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 58,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [],
+   "messages": [
+    "那就好 簡報結束可以先放鬆一下了"
+   ],
+   "old": {
+    "sheet": "awk2-r1",
+    "n": 10,
+    "label": "普通"
+   }
+  },
+  {
+   "part": 3,
+   "n": 59,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "不客氣～有需要再說 先忙吧"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 60,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "順利就好 今天可以輕鬆一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 61,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "接住",
+     "direction": "停在這"
+    }
+   ],
+   "messages": [
+    "順利過關就好 今天可以輕鬆一點"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 62,
+   "question": 9,
+   "caseId": "user_over_investing",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "還可以就好 那先放心了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 63,
+   "question": 10,
+   "caseId": "long_climb",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "有欸 ＿＿",
+    "兩公尺就叫 第一次都這樣吧哈哈"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 64,
+   "question": 10,
+   "caseId": "long_climb",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "玩過＿＿ 離地兩公尺就叫很正常啊 第一次都這樣"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 65,
+   "question": 10,
+   "caseId": "long_climb",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "第一次就敢爬到兩公尺 已經很有勇氣了 叫幾聲也算儀式感 我還沒玩過 不過聽你這樣講有點想試試"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 66,
+   "question": 10,
+   "caseId": "long_climb",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "玩過一次 爬到一半腿抖得像在發電 還好沒叫出來 不然就跟你一樣破功了哈哈"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 67,
+   "question": 10,
+   "caseId": "long_climb",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "共鳴",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "第一次就敢爬上去已經很猛了 兩公尺會叫才有真的在爬的感覺 哈哈"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 68,
+   "question": 10,
+   "caseId": "long_climb",
+   "repeat": 2,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "玩過啊 我第一次爬到一半腿一直抖 下來還假裝是在做伸展 所以你叫出來其實比我誠實多了"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 69,
+   "question": 11,
+   "caseId": "v2_ask_seeking",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "本來只是想看看 結果現在在跟你認真回答面試題 應該是想找個能一起吃好吃的、聊得來的人 有機會想見面聊聊看"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 70,
+   "question": 11,
+   "caseId": "v2_ask_seeking",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "想找聊得來的人 不想一直只在螢幕上打字 有機會的話想見面聊聊看 那你朋友推薦的時候怎麼說的？"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 71,
+   "question": 11,
+   "caseId": "v2_ask_seeking",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "也沒想太多 就想認識一些聊得來的人 有機會的話見面聊聊看"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 72,
+   "question": 11,
+   "caseId": "v2_ask_seeking",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 2,
+     "task": "帶張力",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "沒有很偉大的目標啦 就是想找個能一起吃飯聊天的人 順便驗證一下朋友推薦的東西到底靠不靠譜 目前看來還不錯"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 73,
+   "question": 11,
+   "caseId": "v2_ask_seeking",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 1,
+     "task": "接住",
+     "direction": null
+    }
+   ],
+   "messages": [
+    "想認識一些聊得來的人 如果剛好合拍 之後也想約出來見面聊聊看"
+   ],
+   "old": null
+  },
+  {
+   "part": 3,
+   "n": 74,
+   "question": 11,
+   "caseId": "v2_ask_seeking",
+   "repeat": 1,
+   "sources": [
+    {
+     "arm": "awkward_fix+ask_budget+no_auto_seed+writer_tidy+writer_scoped+writer_effort",
+     "slot": 3,
+     "task": "接住",
+     "direction": "問下去"
+    }
+   ],
+   "messages": [
+    "沒想太複雜 就想認識聊得來的人 合拍的話之後見面聊聊也不錯 你朋友是推薦你來認識人的嗎"
+   ],
+   "old": null
+  }
+ ]
+}
