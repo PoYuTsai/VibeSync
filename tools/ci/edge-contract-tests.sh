@@ -31,6 +31,9 @@
 #   它的真 Postgres 版（circle_generate_postgres_test.ts，套上 M1 實際呼叫 RPC）在 CI 的 Postgres 步驟跑。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
+# - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
+#   卡片文字、付費閘門（沿用 #126 的規則）、一張接一張送的流程、合併與報表。假的 fetch 與假的檔案，不連網、不寫檔；
+#   它放在 tools/，合併時不會觸發 Edge 部署。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -109,4 +112,5 @@ deno test --allow-env --allow-read \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
-  tools/new-topic-two-stage-eval/run_test.ts
+  tools/new-topic-two-stage-eval/run_test.ts \
+  tools/v3-card-check-eval/check_test.ts

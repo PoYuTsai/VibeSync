@@ -94,3 +94,6 @@ tools/opener-plan-write-eval/out/
 # 任務卡「再調一下」黑箱輸出（含模型原文）
 tools/v3-card-refine-blackbox/out/
 tools/v3-card-variety-blackbox/out/
+
+# 回覆卡三項檢查離線驗證輸出（含模型原文）
+tools/v3-card-check-eval/out/
