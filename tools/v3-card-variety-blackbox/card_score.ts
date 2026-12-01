@@ -1,8 +1,9 @@
 // 算逐張標的盲選表（規格 docs/plans/2026-11-24-reply-card-phase2-spec.md 第 2 節量 1、量 2、量 4）。不呼叫模型。
 //   deno run --allow-read tools/v3-card-variety-blackbox/card_score.ts --tag=<表的 tag> <回覆檔> …
-// 回覆檔是 Bruce 回的原文，幾個檔、幾份放一起都可以；用每一份表上的代碼找到那一行，只認整行照格式的。表的檔案要跟出表時的雜湊一樣。
-// 混入的舊卡不算進任何一版，另外算同一張卡兩次標得一樣的比例。樣本不足就只列數字、不判定。
-// 第 4 輪（set_sheet.ts 一組一組出的表，key.json 同一種格式）另外列整組的兩個數字（#127 規格第 8 節的副指標）與各局面的數字。
+// 回覆檔只能放標記那幾行：每一行非空白的內容都要是這一批表的「代碼 打勾 … 尷尬 …」，整行照格式就採用，不然工具停下來報錯（#142 主審
+// 第 3 輪：沒有先整理再解析，也沒有看不懂就不看）。Bruce 在留言裡的說明、引用、表上的範例行都不要放進回覆檔；幾個檔、幾份放一起都可以。
+// 表的檔案要跟出表時的雜湊一樣。混入的舊卡不算進任何一版，另外算同一張卡兩次標得一樣的比例。樣本不足就只列數字、不判定。
+// 第 4 輪（card_sheet.ts 逐張混排出的表）另外列整組的兩個數字（#127 規格第 8 節的副指標）與各局面的數字。
 import { tagDir } from "./out_dir.ts";
 import type { Label, SheetInfo, SheetKeyRow } from "./card_sheet.ts";
 import {
@@ -42,12 +43,10 @@ function parseLine(rest: string): Reply | null {
   return { ticked: numbers(m[1].trim()), awkward: numbers(m[2].trim()) };
 }
 
-/// 表上印的那一行範例（「代碼 打勾 … 尷尬 …」）：整份表貼回來時會出現，不算標記。
-const TEMPLATE = /^打勾\s*(?:…|\.{3})\s*尷尬\s*(?:…|\.{3})$/;
-
-/// 每一份的代碼找到它的那一行。只看代碼開頭的行（引用的、統計、表格、我們自己的例子、另起一行的說明都不會被當成標記）；代碼開頭卻
-/// 不照格式的（表上那一行範例除外）就丟錯，不猜——不管有沒有阿拉伯數字，圈號、中文數字也一樣（#142 主審第 2 輪 P1）；同一份有兩行
-/// 不一樣的也丟錯（主審第 1 輪 P1）。
+/// 讀回覆檔。每一行只去頭尾空白：空白行略過；其他每一行都要以這一批表的代碼開頭（大小寫不拘），後面整行照「打勾 … 尷尬 …」，
+/// 才採用；不然就停下來報錯，印出那一行。不刪反引號、不去清單符號，引用、表上的範例行、別批的代碼也不跳過——回覆檔裡只能放標記
+/// 那幾行（#142 主審第 3 輪：之前每補一種「先整理再解析」或「看不懂就不看」，就會再被找到另一種會悄悄改號或漏行的寫法）。每一份
+/// 要剛好有一種標記：一樣的行貼兩次可以，內容不一樣就丟錯（主審第 1 輪 P1）。
 export function readReplies(
   codes: readonly string[],
   texts: readonly string[],
@@ -55,30 +54,34 @@ export function readReplies(
   if (new Set(codes).size !== codes.length) {
     throw new Error("兩份表的代碼重複，一行會套給兩份");
   }
-  const out = new Map<string, Reply>();
-  for (const code of codes) {
-    const found = new Map<string, Reply>();
-    for (const raw of texts.flatMap((t) => t.split("\n"))) {
-      const line = raw.replaceAll("`", "").trim().replace(/^[-*]\s+/, "");
-      if (line.slice(0, code.length).toUpperCase() !== code) continue;
-      const rest = line.slice(code.length).trim();
-      if (TEMPLATE.test(rest)) continue;
-      const reply = parseLine(rest);
-      if (!reply) {
-        throw new Error(
-          `${code} 有一行看不懂：${raw.trim()}（代碼那一行只寫編號，例：${code} 打勾 1 3 尷尬 2；括號裡只能放編號，要補充說明請另起一行）`,
-        );
-      }
-      found.set(JSON.stringify(reply), reply);
-    }
-    if (found.size !== 1) {
+  const found = new Map(codes.map((code) => [code, new Map<string, Reply>()]));
+  for (const raw of texts.flatMap((t) => t.split("\n"))) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const code = codes.find((c) => line.slice(0, c.length).toUpperCase() === c);
+    const reply = code === undefined
+      ? null
+      : parseLine(line.slice(code.length).trim());
+    if (code === undefined || reply === null) {
       throw new Error(
-        found.size === 0
-          ? `找不到 ${code} 的那一行「${code} 打勾 … 尷尬 …」`
-          : `${code} 有 ${found.size} 行不一樣的標記`,
+        `回覆檔有一行${
+          code === undefined ? "不是這一批表的代碼開頭" : "看不懂"
+        }：${line}（回覆檔只放標記那幾行，每一行都是「代碼 打勾 … 尷尬 …」，代碼那一行只寫編號；說明不要放進回覆檔）`,
       );
     }
-    out.set(code, [...found.values()][0]);
+    found.get(code)!.set(JSON.stringify(reply), reply);
+  }
+  const out = new Map<string, Reply>();
+  for (const code of codes) {
+    const replies = found.get(code)!;
+    if (replies.size !== 1) {
+      throw new Error(
+        replies.size === 0
+          ? `找不到 ${code} 的那一行「${code} 打勾 … 尷尬 …」`
+          : `${code} 有 ${replies.size} 行不一樣的標記`,
+      );
+    }
+    out.set(code, [...replies.values()][0]);
   }
   return out;
 }

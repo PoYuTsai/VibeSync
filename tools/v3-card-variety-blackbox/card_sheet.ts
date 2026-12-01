@@ -13,7 +13,7 @@
 //     tools/v3-card-variety-blackbox/card_sheet.ts --tag=<輸出 tag> --from=<第 4 輪跑出來的 tag> --seed=<整數> --parts=<份數> \
 //     [--old-blocks=<第 2、3 輪出表的 tag，逗號分開> --old-replies=<Bruce 回的標記檔> --old-blocks-per-part=1] [--drop=<題#次,…>]
 import { tagDir } from "./out_dir.ts";
-import { readReplies } from "./card_score.ts";
+import { readReplies, type Reply } from "./card_score.ts";
 import { median, percentile } from "./run.ts";
 import {
   loadQuestionSet,
@@ -486,7 +486,8 @@ const backgroundLine = (b: SessionBackground) =>
   `（背景：${b.meetingContext}、${b.duration}、${b.goal}）`;
 
 /// 從第 2、3 輪的對照表、那一輪的紀錄與 Bruce 的回覆，拼回當時每一題每一次的那一塊。那一題那一次兩版都要整組上表（每一張卡都有
-/// 一行），有缺的不收；卡片跟對照表的字不一樣、回覆少一份或寫法不對就丟錯，不拿對不上的資料量一致性。「AI 編的細節」照紀錄註明。
+/// 一行），有缺的不收；卡片跟對照表的字不一樣、回覆少一份或編號不對就丟錯，不拿對不上的資料量一致性。「AI 編的細節」照紀錄註明。
+/// 回覆先用 readReplies 一次讀好（舊題的回覆檔只有第 2、3 輪那幾行，用全部舊表的代碼讀；#142 主審第 3 輪），這裡拿讀好的結果。
 export function oldBlocksFrom(args: {
   readonly key: {
     readonly from: string;
@@ -497,13 +498,18 @@ export function oldBlocksFrom(args: {
   readonly records: readonly SheetRecord[];
   /// 第 1–3 輪題庫的對話（caseId → 訊息）。
   readonly questions: ReadonlyMap<string, readonly Msg[]>;
-  readonly replies: readonly string[];
+  /// 讀好的回覆（代碼 → 標記），要有這一張對照表每一份的那一行。
+  readonly replies: ReadonlyMap<string, Reply>;
 }): OldBlock[] {
   const codes = args.key.sheets.map((s) => s.code);
-  const found = readReplies(codes, args.replies);
   const labelOf = new Map<SheetKeyRow, Label>();
   for (const [i, code] of codes.entries()) {
-    const reply = found.get(code)!;
+    const reply = args.replies.get(code);
+    if (!reply) {
+      throw new Error(
+        `沒有 ${code} 的回覆：舊題的回覆檔要有每一份舊表的那一行`,
+      );
+    }
     const rows = args.key.rows.filter((r) => r.part === i + 1);
     const known = new Set(rows.map((r) => r.n));
     const listed = [...reply.ticked, ...reply.awkward];
@@ -805,11 +811,19 @@ async function main(): Promise<void> {
     const oldQuestions = new Map(
       (await loadQuestionSet(1)).set.questions.map((q) => [q.id, q.messages]),
     );
-    const replies = [await Deno.readTextFile(options.get("old-replies")!)];
+    const oldKeys = [];
     for (const tag of oldBlockTags) {
-      const oldKey = JSON.parse(
-        await Deno.readTextFile(new URL("key.json", tagDir(tag))),
+      oldKeys.push(
+        JSON.parse(await Deno.readTextFile(new URL("key.json", tagDir(tag)))),
       );
+    }
+    // 舊題的回覆檔（old_replies_r2_r3.txt）只放第 2、3 輪那幾行，一次用全部舊表的代碼讀：每一行都要是其中一份的標記（#142 主審
+    // 第 3 輪）。
+    const replies = readReplies(
+      oldKeys.flatMap((k) => k.sheets.map((s: SheetInfo) => s.code)),
+      [await Deno.readTextFile(options.get("old-replies")!)],
+    );
+    for (const oldKey of oldKeys) {
       oldBlocks.push(...oldBlocksFrom({
         key: oldKey,
         records: JSON.parse(

@@ -340,13 +340,13 @@ const OLD_QUESTIONS = new Map([
   ["old_z", [{ isFromMe: false, content: "舊題 z" }]],
 ]);
 // 當時的標記：1、4 打勾，6 尷尬，其他普通。
-const OLD_REPLY = `附錄\n\n${OLD_CODE} 打勾 1 4 尷尬 6\n`;
+const OLD_REPLY = readReplies([OLD_CODE], [`${OLD_CODE} 打勾 1 4 尷尬 6\n`]);
 const oldBlocks = (over: Partial<Parameters<typeof oldBlocksFrom>[0]> = {}) =>
   oldBlocksFrom({
     key: OLD_KEY,
     records: OLD_RECORDS,
     questions: OLD_QUESTIONS,
-    replies: [OLD_REPLY],
+    replies: OLD_REPLY,
     ...over,
   });
 
@@ -375,29 +375,67 @@ Deno.test("舊題：從對照表、那一輪的紀錄與 Bruce 的回覆，拼�
   assertEquals(blocks[1].cards.map((c) => c.label), ["普通", "尷尬"]);
 });
 
-Deno.test("舊題：字對不上、回覆少一份、編號不在表上、同一張寫兩次、括號裡像編號，都丟錯，不拿對不上的資料量一致性", () => {
+Deno.test("舊題：字對不上、回覆少一份、編號不在表上、同一張寫兩次，都丟錯，不拿對不上的資料量一致性；舊標記跟新回覆用同一個讀法", () => {
   const changed = OLD_RECORDS.map((r) =>
     r.caseId === "old_y" && r.arm === "乙"
       ? { ...r, cards: [{ slot: 1, messages: ["改過的字"] }] }
       : r
   );
   assertThrows(() => oldBlocks({ records: changed }), Error, "字不一樣");
-  assertThrows(() => oldBlocks({ replies: ["沒有標記"] }), Error, OLD_CODE);
+  assertThrows(() => oldBlocks({ replies: new Map() }), Error, OLD_CODE);
   assertThrows(
-    () => oldBlocks({ replies: [`${OLD_CODE} 打勾 9 尷尬 無`] }),
+    () =>
+      oldBlocks({
+        replies: new Map([[OLD_CODE, { ticked: [9], awkward: [] }]]),
+      }),
     Error,
     "表上沒有",
   );
   assertThrows(
-    () => oldBlocks({ replies: [`${OLD_CODE} 打勾 1 尷尬 1`] }),
+    () =>
+      oldBlocks({
+        replies: new Map([[OLD_CODE, { ticked: [1], awkward: [1] }]]),
+      }),
     Error,
     "寫了兩次",
   );
-  // 舊標記跟算分用同一個解析器：括號裡看起來像編號的也整行不認（#142 主審第 1 輪 P1）。
+  // 舊題的回覆也是 readReplies 讀的：別的文字、括號裡像編號的都停下來（#142 主審第 1–3 輪）。
   assertThrows(
-    () => oldBlocks({ replies: [`${OLD_CODE} 打勾 1 尷尬 6（２－３）`] }),
+    () => readReplies([OLD_CODE], [`附錄\n${OLD_CODE} 打勾 1 4 尷尬 6`]),
+    Error,
+    "不是這一批表的代碼開頭",
+  );
+  assertThrows(
+    () => readReplies([OLD_CODE], [`${OLD_CODE} 打勾 1 尷尬 6（２－３）`]),
     Error,
     "看不懂",
+  );
+});
+
+Deno.test("舊題的回覆檔 old_replies_r2_r3.txt：就是查核文件附錄那七行、一字不差；要用第 2、3 輪全部的代碼一次讀，只用一輪的代碼讀會停下來", async () => {
+  const file = await Deno.readTextFile(
+    new URL("./old_replies_r2_r3.txt", import.meta.url),
+  );
+  const doc = await Deno.readTextFile(
+    new URL(
+      "../../docs/reviews/2026-12-01-reply-card-phase3-records-check.md",
+      import.meta.url,
+    ),
+  );
+  const lines = file.trim().split("\n");
+  assertEquals(lines.length, 7);
+  assertEquals(
+    lines,
+    doc.split("\n").filter((line) => /^[0-9A-F]{8} 打勾 /.test(line)),
+  );
+  const round2 = ["73A901DB", "69CFDE21", "A2A593A3", "F1AAF29D"];
+  const round3 = ["2395B890", "8909369F", "5C9C6AD4"];
+  const replies = readReplies([...round2, ...round3], [file]);
+  assertEquals(replies.size, 7);
+  assertThrows(
+    () => readReplies(round2, [file]),
+    Error,
+    "不是這一批表的代碼開頭",
   );
 });
 
