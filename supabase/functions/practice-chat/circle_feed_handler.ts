@@ -6,8 +6,9 @@
 // - 只顯示已抽到的她（D10）：她的貼文只取抽到的；未抽到的她的貼文與個人頁一律 404。
 // - 有條件領域沒開的貼文不顯示（爆文除外，D40）；停用的爆文從 feed 隱藏（4A.9）。
 // - 缺內容時照樣回已有的，不塞罐頭、不報錯（8.2）。
-// - 按讚（PR-7）：`MOMENT_CIRCLE_LIKES_ENABLED` 是 "true" 才讀 `likedByMe`、收按讚；關著時
-//   一律預設值、完全不碰 M2。按讚只收 7 天內、他看得到的對象（M3 的要求），取消讚不看對象。
+// - 按讚（PR-7）：`MOMENT_CIRCLE_LIKES_ENABLED` 是 "true" 才讀 `likedByMe`、收按讚、帶
+//   `canLike`；關著時回應跟 PR-4c 一樣、完全不碰 M2。按讚只收 7 天內、他看得到的對象（M3 的
+//   要求），取消讚不看對象。
 // - 分支、靜音、互動話題加權等 PR-7 之後；`myBranchCount` 一律預設值。
 // - 不把任何使用者資料送進模型：生成的輸入只有計畫、名冊與全站共用的貼文內容。
 import { addDaysToIsoDate } from "./circle_calendar.ts";
@@ -380,6 +381,8 @@ interface FeedItem {
   eventId: string | null;
   counts: { likes: number; replies: number };
   likedByMe: boolean;
+  /** 按讚的旗標開著才有：這則現在收不收按讚（feed 的 7 天內）。關著時沒有這個鍵。 */
+  canLike?: boolean;
   thread: {
     status: "ready" | "pending";
     preview: CircleCommentView[];
@@ -411,6 +414,7 @@ function feedItem(
   post: FeedPost,
   thread: PageThreads,
   now: Date,
+  likesEnabled = false,
 ): FeedItem | null {
   const waves = thread.waves.get(post.candidate.key);
   const author = circleAuthorView(
@@ -451,6 +455,7 @@ function feedItem(
       replies: comments.length,
     },
     likedByMe: false,
+    ...(likesEnabled ? { canLike: post.postDate >= windowStart(now) } : {}),
     thread: {
       status: threadStatusOf(post, waves, thread.states),
       preview: circleThreadPreview(comments),
@@ -664,13 +669,10 @@ export async function handlePracticeCircle(args: {
   }
 }
 
+/** 旗標關著時跟 PR-4c 逐位元組一樣（13.3），不多出 `likes` 這個鍵；開著才加 `likes: true`。 */
 function featuresOf(deps: CircleHandlerDeps) {
-  return {
-    circle: true,
-    replies: false,
-    dmQuote: false,
-    likes: deps.likesEnabled === true,
-  };
+  const base = { circle: true, replies: false, dmQuote: false };
+  return deps.likesEnabled === true ? { ...base, likes: true } : base;
 }
 
 /**
@@ -815,7 +817,7 @@ async function feed(args: {
   const threads = await pageThreads(deps.supabase, page);
   scheduleBackgroundThreads(deps, targets, now, stop);
 
-  const items = page.map((p) => feedItem(p, threads, now))
+  const items = page.map((p) => feedItem(p, threads, now, deps.likesEnabled))
     .filter((item): item is FeedItem => item !== null);
   await markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview));
   return {
@@ -919,7 +921,7 @@ async function thread(args: {
   }
   const threads = await pageThreads(deps.supabase, [post]);
   const waves = threads.waves.get(post.candidate.key);
-  const item = feedItem(post, threads, now);
+  const item = feedItem(post, threads, now, deps.likesEnabled);
   if (!item) return { body: { error: "post_not_found" }, status: 404 };
   const comments = circleCommentViews({
     postKey: post.candidate.key,
@@ -1003,7 +1005,7 @@ async function profile(args: {
     const page = visible.slice(0, CIRCLE_FEED_PAGE_SIZE);
     const threads = await pageThreads(deps.supabase, page);
     const last = page[page.length - 1]?.candidate;
-    const items = page.map((p) => feedItem(p, threads, now))
+    const items = page.map((p) => feedItem(p, threads, now, deps.likesEnabled))
       .filter((item): item is FeedItem => item !== null);
     await markLiked(
       deps,
@@ -1195,6 +1197,10 @@ async function likeTargetVisible(
   const post = await findPost(deps, userId, request.postKey, now);
   if (post === "error") return "error";
   if (post === null || post.postDate < windowStart(now)) return false;
+  // 作者要在名冊裡（feed 與單串對不在名冊的作者也是整則不顯示）。
+  if (!circleAuthorView(post.candidate.authorKind, post.candidate.authorId)) {
+    return false;
+  }
   if (request.targetKind === "post") return true;
   if (request.targetKind === "comment") {
     const { waves, complete } = await threadsFor(deps.supabase, [
@@ -1218,16 +1224,14 @@ async function likeTargetVisible(
   return ids.has(request.targetKey.slice(2));
 }
 
-const CIRCLE_LIKE_CAP_PAYLOAD = {
-  error: "practice_circle_like_cap",
-  code: "CIRCLE_LIKE_CAP_REACHED",
-  message: "今天按讚的數量到上限了，明天再來。",
-  retryable: false,
-} as const;
-
 /**
  * `practice_circle_like`：按讚或取消讚，冪等（App 樂觀更新，失敗回滾）。回
- * `{liked, changed}`。按讚不叫模型；每次切換都計 per-user 限流。
+ * `{liked, changed, capped}`。按讚不叫模型；每次切換都計 per-user 限流。
+ *
+ * 每日 500 個讚滿了（M2 的 cap_reached）回 200 `{liked: false, changed: false, capped: true}`，
+ * 不用 429：App 的 practice-chat 把 `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完
+ * （PR-7a 預審 P2），上限不是付費牆。來回切換太快仍回 429 `MODEL_RATE_LIMITED`，App 會顯示
+ * 稍等。
  */
 async function like(args: {
   body: Record<string, unknown>;
@@ -1260,7 +1264,20 @@ async function like(args: {
     if (visible === "error") {
       return { body: { error: "practice_circle_failed" }, status: 500 };
     }
-    if (!visible) return { body: { error: "target_not_found" }, status: 404 };
+    if (!visible) {
+      // 已經按過的照樣回「按過了」：剛好跨過 7 天邊界時重送（上一次的回應掉了），不會
+      // 讓 App 以為沒按到（PR-7a 預審 P3）。只回他自己的狀態，不洩漏看不到的內容。
+      const already = await listCircleLikedKeys(deps.supabase, userId, [
+        request.targetKey,
+      ]);
+      if (already?.has(request.targetKey)) {
+        return {
+          body: { liked: true, changed: false, capped: false },
+          status: 200,
+        };
+      }
+      return { body: { error: "target_not_found" }, status: 404 };
+    }
   }
 
   const result = await setCircleLike(deps.supabase, {
@@ -1271,7 +1288,7 @@ async function like(args: {
   });
   if (result.kind === "ok") {
     return {
-      body: { liked: result.liked, changed: result.changed },
+      body: { liked: result.liked, changed: result.changed, capped: false },
       status: 200,
     };
   }
@@ -1279,7 +1296,10 @@ async function like(args: {
     return { body: { error: "target_not_found" }, status: 404 };
   }
   if (result.kind === "cap_reached") {
-    return { body: CIRCLE_LIKE_CAP_PAYLOAD, status: 429 };
+    return {
+      body: { liked: false, changed: false, capped: true },
+      status: 200,
+    };
   }
   logWarn("practice_circle_like_failed", { error: result.message });
   return { body: { error: "practice_circle_failed" }, status: 500 };
