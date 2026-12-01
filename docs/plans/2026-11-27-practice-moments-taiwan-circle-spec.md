@@ -1434,7 +1434,7 @@ PR-5 第二張（唯讀）實作時定的細節（修訂十九），第 2 節的
   - `circleThreadProvider(key)`、`circleProfileProvider(kind, id)`、`circleActivityProvider`。
 - owner 綁 `practiceCollectionOwnerProvider`，換帳號或刪帳號自動清空。
 - 重整（修訂二十）：第一次載入還沒回來時，下拉重整不另外打一次，等它回來就好；重整回來時世代對不上（換了帳號、或又重整了一次）就丟掉。圖鑑的重整也照這兩條。
-- 網址參數（修訂二十）：串詳情的貼文鍵照 server 的格式（`c|g:{帳號}:{YYYY-MM-DD}:{0|1}`，日期要是真的日期），個人頁的帳號 id 是 `pb_NNN`、`city_…` 或 `practice_girl_NNN`；格式不對就直接說看不到、不打 API。
+- 網址參數（修訂二十）：串詳情的貼文鍵照 server 的格式（`c|g:{帳號}:{YYYY-MM-DD}:{0|1}`，日期要是真的日期），個人頁的帳號 id 只看前綴與字元（`pb_…`、`city_…`、`practice_girl_…`，不限位數，名冊以後多到四位數也打得開）；格式不對就直接說看不到、不打 API。圖鑑讀取有 15 秒 timeout，卡住的那次會變成錯誤，重試才不會一直等。
 - 按讚樂觀更新、失敗回滾；回覆樂觀插入，server 確認後換成正式節點。
 - entity 的 `fromJson` 遇到壞資料就跳過那一則，不讓整頁消失（沿用 `PracticeMomentPost.fromJson` 的原則）。
 - 載入失敗丟例外，**不假裝沒資料**（沿用 `fetchPracticeCollection` 的原則）。
