@@ -120,6 +120,8 @@ import {
   TWO_STAGE_READ_LEAK_SENTINELS,
   TWO_STAGE_WRITER_SENTINELS,
   WRITER_SCOPED_WRITER_SENTINELS,
+  WRITER_TIDY2_EXPLAIN_SENTINELS,
+  WRITER_TIDY2_WRITER_SENTINELS,
   WRITER_TIDY_EXPLAIN_SENTINELS,
   WRITER_TIDY_WRITER_SENTINELS,
   WRITER_TRIM_VENUE_CLOSE_SENTINELS,
@@ -336,6 +338,11 @@ export interface GuideV3StreamDeps {
   /// sweetShort 都開時有作用。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的
   /// 感受。她心情差又撒嬌、有推進照今天。提示詞的字、讀局面與說明步驟都不變。沒給或 false：一字不變。
   sweetTwo?: boolean;
+  /// 寫卡提示詞第二批（開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，handler 把關；#127 字 10–13，Bruce 2026-12-01「照規格的預設」）：只在
+  /// twoStage 開時有作用。寫卡的 A5 改四行（帶張力的材料與手法、份量相當、接住那一行她問地點或資訊時），B28 的寫法換新的、標到 B28
+  /// 時第一張接住多「可以帶一句想見面聊聊看（不給時間）」；說明看到的 B28 跟寫卡一致；卡片與說明各多比新句子的哨兵。讀局面與排卡
+  /// 不變。沒給或 false：一字不變。
+  writerTidy2?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -505,6 +512,8 @@ class GuideV3Flow {
   private writerTidyOn = false;
   /// 只帶這一輪用得到的段落開著（兩段式也開）：寫卡的任務定義與球的接法改放使用者訊息，卡片多比新加那兩處的哨兵。
   private writerScopedOn = false;
+  /// 寫卡提示詞第二批（#127 字 10–13）。
+  private writerTidy2On = false;
   /// 寫卡瘦身開著、而且標到 B47（排卡是推進換地方、收、推進）：收卡的任務字換成固定說明（two_stage_prompts.ts
   /// WRITER_TRIM_VENUE_CLOSE_TASK），卡片多比那一句的哨兵（說明看不到寫卡的規格，不比）。
   private writerTrimVenueClose = false;
@@ -679,6 +688,8 @@ class GuideV3Flow {
       this.writerTidyOn = twoStage && this.deps.writerTidy === true;
       // 只帶這一輪用得到的段落（Bruce 2026-11-24 字 7、字 8）：只動寫卡兩份提示詞裡那兩段放在哪。沒開照舊。
       this.writerScopedOn = twoStage && this.deps.writerScoped === true;
+      // 寫卡提示詞第二批（#127 字 10–13）：只動寫卡看到的字與說明看到的 B28。沒開照舊。
+      this.writerTidy2On = twoStage && this.deps.writerTidy2 === true;
       const plan = vetPlanText(
         planTurn(
           turns,
@@ -1320,7 +1331,8 @@ class GuideV3Flow {
           // 開時，新加的那一句指引與標題也一樣。都沒開照舊。
           this.shortPraiseOn || this.tensionStyleOn || this.sweetShortPlanned ||
             this.writerTrimVenueClose || this.directionsPlanned ||
-            this.awkwardFixOn || this.writerTidyOn || this.writerScopedOn
+            this.awkwardFixOn || this.writerTidyOn || this.writerScopedOn ||
+            this.writerTidy2On
             ? [
               ...TWO_STAGE_WRITER_SENTINELS,
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
@@ -1340,6 +1352,7 @@ class GuideV3Flow {
                 : []),
               ...(this.writerTidyOn ? WRITER_TIDY_WRITER_SENTINELS : []),
               ...(this.writerScopedOn ? WRITER_SCOPED_WRITER_SENTINELS : []),
+              ...(this.writerTidy2On ? WRITER_TIDY2_WRITER_SENTINELS : []),
             ]
             : TWO_STAGE_WRITER_SENTINELS,
         )
@@ -1454,6 +1467,7 @@ class GuideV3Flow {
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
             ...(this.writerScopedOn ? { writerScoped: true } : {}),
+            ...(this.writerTidy2On ? { writerTidy2: true } : {}),
           })
           : writeSystemPrompt(),
         user: twoStage
@@ -1466,6 +1480,7 @@ class GuideV3Flow {
               : {}),
             ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             ...(this.writerTidyOn ? { writerTidy: true } : {}),
+            ...(this.writerTidy2On ? { writerTidy2: true } : {}),
             // 那一段的字從寫卡看到的 A5 取：給跟系統提示詞同一組開關。
             ...(this.writerScopedOn
               ? {
@@ -1691,6 +1706,8 @@ class GuideV3Flow {
               ...(this.awkwardFixOn ? { awkwardFix: true } : {}),
             }
             : {}),
+          // 寫卡提示詞第二批（#127 字 11）：B28 的寫法跟寫卡看到的一致。沒開照舊。
+          ...(this.writerTidy2On ? { writerTidy2: true } : {}),
         }),
         schema: EXPLAIN_SCHEMA,
         deadlineAtMs: startedAt + waitMs,
@@ -1767,6 +1784,8 @@ class GuideV3Flow {
         ...(this.writerTidyOn && this.awkwardFixOn
           ? AWKWARD_FIX_ENTRY_SENTINELS
           : []),
+        // 寫卡提示詞第二批開時說明看得到 B28 的新寫法：整句照抄進說明也不給。
+        ...(this.writerTidy2On ? WRITER_TIDY2_EXPLAIN_SENTINELS : []),
       ]);
       if (!vetted.ok) {
         removed.push({ card: card.slot, reason: vetted.reason });

@@ -112,6 +112,7 @@ import {
   shouldUseGuideV3WriterEffort,
   shouldUseGuideV3WriterScoped,
   shouldUseGuideV3WriterTidy,
+  shouldUseGuideV3WriterTidy2,
   shouldUseGuideV3WriterTrim,
 } from "./guide_v3/routing.ts";
 import { scanSafetyKeywords } from "./guide_v3/safety.ts";
@@ -2042,6 +2043,13 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 只在兩段式與甜話短回都生效時有作用（stream_flow.ts 把關）；甜話短回成立、她心情不差、沒有推進時只出 2 張。沒開就一字不變。
         sweetTwo: twoStage && shouldUseGuideV3SweetTwo({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_SWEET_TWO")),
+          accountIsTest,
+        }),
+        // 寫卡提示詞第二批（開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，off／test／on，每次請求讀；#127 規格字 10–13，Bruce 2026-12-01「照規格
+        // 的預設」）：只在兩段式開時有作用；寫卡看到的 A5 四行與 B28 換新的、標到 B28 時第一張接住多一段，說明的 B28 跟寫卡一致。
+        // 沒開就一字不變。
+        writerTidy2: twoStage && shouldUseGuideV3WriterTidy2({
+          mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_WRITER_TIDY2")),
           accountIsTest,
         }),
         openWindowStrict: twoStage && shouldUseGuideV3OpenWindowStrict({

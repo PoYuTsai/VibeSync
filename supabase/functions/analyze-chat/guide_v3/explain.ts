@@ -172,6 +172,8 @@ export function explainUserPrompt(args: {
   readonly writerTidy?: boolean;
   /// 去尷尬開著：只在 writerTidy 也給時有作用（B04 用寫卡看到的那一份）。
   readonly awkwardFix?: boolean;
+  /// 寫卡提示詞第二批（開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，#127 字 11）：B28 的寫法跟寫卡看到的一致。沒給跟今天一樣。
+  readonly writerTidy2?: boolean;
 }): string {
   const a5 = args.a5 ?? GUIDE_V3_SECTIONS.A5;
   const her = args.herLatest.length > 0
@@ -180,6 +182,7 @@ export function explainUserPrompt(args: {
   const writing = explainEntryWriting({
     ...(args.writerTidy ? { writerTidy: true } : {}),
     ...(args.awkwardFix ? { awkwardFix: true } : {}),
+    ...(args.writerTidy2 ? { writerTidy2: true } : {}),
   });
   // 條目不帶編號（不讓編號出現在說明裡）。
   const entries = args.entries.length > 0

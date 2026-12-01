@@ -267,6 +267,19 @@ export function shouldUseGuideV3SweetTwo(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 寫卡提示詞第二批（#127 規格第 5 節「字 10–13」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：
+/// 開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，off／test／on，只在兩段式開時有作用（入口把關）。只改寫卡看到的那一份，說明書原文不動
+///（two_stage_prompts.ts WRITER_TIDY2_*）：帶張力的材料只從她話裡誇張、好笑的地方來、拿掉三種手法、加她虧他與試探時怎麼接（字 10）；
+/// B28 的寫法只講清楚想找什麼，「可以帶一句想見面聊聊看（不給時間）」只寫在第一張接住的規格上（字 11）；連發好幾則時挑一個接
+///（字 12）；她問地點或資訊時先給答案、再加一個小提醒（字 13）。說明看到的 B28 跟寫卡一致。卡片與說明各多比新句子的外洩哨兵。讀局面
+/// 與排卡不變。沒開跟今天一字不差。
+export function shouldUseGuideV3WriterTidy2(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// F04 不算費的上限：她最後一則之後他連續傳的，最多 5 則、合計 300 字（字數照
 /// billing.ts 的 trim 後長度）。超過、或整段對話都是他的，就照舊全部算費——
 /// 不然可以把大段內容標成「他傳的」放在最後，免費分析還繞過 4000 字上限。

@@ -18,6 +18,15 @@ import {
   OPEN_WINDOW_STRICT_NOTE,
   SWEET_SHORT_CARD_PART,
   SWEET_TWO_NEXT_TEXT,
+  WRITER_TIDY2_AMOUNT_FROM,
+  WRITER_TIDY2_AMOUNT_TO,
+  WRITER_TIDY2_ASK_TO,
+  WRITER_TIDY2_B28_CARD_PART,
+  WRITER_TIDY2_DROPPED_METHODS,
+  WRITER_TIDY2_ENTRY_WRITING,
+  WRITER_TIDY2_MATERIAL_LINE,
+  WRITER_TIDY2_TEASE_LINE,
+  WRITER_TIDY2_WRITER_SENTINELS,
 } from "./two_stage_prompts.ts";
 import {
   fakeExplainResponse,
@@ -124,6 +133,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_JOKE_GATE: undefined,
   ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: undefined,
   ANALYZE_GUIDE_V3_SWEET_TWO: undefined,
+  ANALYZE_GUIDE_V3_WRITER_TIDY2: undefined,
 };
 
 function analyze(args: {
@@ -133,6 +143,8 @@ function analyze(args: {
   readonly read?: Rec;
   /// 假寫卡第幾張要寫的字（沒給照預設）：測哨兵。
   readonly cardText?: (card: number) => string | undefined;
+  /// 假說明第幾張要寫的字（沒給照預設）：測說明的哨兵。
+  readonly explainText?: (card: number) => string | undefined;
 }): Promise<V3HarnessOutcome> {
   return runGuideV3StreamThroughHandler({
     createHandler: createAnalyzeChatHandler,
@@ -162,7 +174,10 @@ function analyze(args: {
             m,
           ) => Number(m[1]));
           return Promise.resolve(fakeExplainResponse(
-            slots.map((card) => ({ card, text: `第 ${card} 張的道理。` })),
+            slots.map((card) => ({
+              card,
+              text: args.explainText?.(card) ?? `第 ${card} 張的道理。`,
+            })),
           ));
         }
         default:
@@ -428,4 +443,120 @@ Deno.test("從正式入口：撒嬌只出兩張開：卡片照抄「回她同樣
   assertEquals(cardEvents(on).length, 1);
   const normal = await analyze({ env: SWEET_TWO_ON, ...sweetArgs });
   assertEquals(cardEvents(normal).length, 2);
+});
+
+// ── 字 10–13：寫卡提示詞第二批（ANALYZE_GUIDE_V3_WRITER_TIDY2）────────────────
+
+const TIDY2_ON = { ANALYZE_GUIDE_V3_WRITER_TIDY2: "on" };
+const explainEvents = (out: V3HarnessOutcome) =>
+  out.events.filter((e) => e.type === "analysis.card_explain");
+/// 她問他在這裡找什麼（標到 B28）；他只傳過一則（句子全新）。
+const B28_MESSAGES: readonly Msg[] = [
+  { isFromMe: true, content: "你的狗好可愛" },
+  { isFromMe: false, content: "謝謝" },
+  { isFromMe: false, content: "你在這裡是想找什麼樣的人" },
+];
+const B28_READ: Rec = {
+  ...READ,
+  herMove: "認真問",
+  worthyBallCount: 1,
+  matchedEntries: ["B28"],
+  readForUser: "她直接問你想找什麼樣的人。",
+  worthyLines: [{ line: 2, label: "想找什麼", kind: "問他" }],
+};
+const b28Args = { messages: B28_MESSAGES, read: B28_READ } as const;
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_WRITER_TIDY2=on、她在分享生活（有排帶張力）：讀局面與說明的請求一字不差；寫卡系統提示詞只差「份量相當」那一行；使用者訊息那一段的接住、帶張力的材料與手法是新的寫法", async () => {
+  const off = await analyze({ env: {} });
+  const on = await analyze({ env: TIDY2_ON });
+  assertEquals(on.status, 200);
+  assert(sameBody(on, off, "read"));
+  assert(sameBody(on, off, "explain"));
+  assert(systemOf(bodyOf(on, "write")!).includes(WRITER_TIDY2_AMOUNT_TO));
+  assert(!systemOf(bodyOf(off, "write")!).includes(WRITER_TIDY2_AMOUNT_TO));
+  assertEquals(
+    systemOf(bodyOf(on, "write")!).replace(
+      WRITER_TIDY2_AMOUNT_TO,
+      WRITER_TIDY2_AMOUNT_FROM,
+    ),
+    systemOf(bodyOf(off, "write")!),
+  );
+  const userOn = userText(bodyOf(on, "write")!);
+  const userOff = userText(bodyOf(off, "write")!);
+  assert(specLines(on).map(taskOf).includes("帶張力"));
+  for (
+    const text of [
+      WRITER_TIDY2_ASK_TO,
+      WRITER_TIDY2_MATERIAL_LINE,
+      WRITER_TIDY2_TEASE_LINE,
+    ]
+  ) {
+    assert(userOn.includes(text), text);
+    assert(!userOff.includes(text), text);
+  }
+  for (const dropped of WRITER_TIDY2_DROPPED_METHODS) {
+    assert(!userOn.includes(dropped), dropped);
+    assert(userOff.includes(dropped), dropped);
+  }
+  assertEquals(specLines(on), specLines(off));
+});
+
+Deno.test("從正式入口：寫卡提示詞第二批開、她問他想找什麼（B28）：寫卡與說明看到的 B28 是新寫法；只有第一張接住的規格多「可以帶一句想見面聊聊看（不給時間）」", async () => {
+  const off = await analyze({ env: {}, ...b28Args });
+  const on = await analyze({ env: TIDY2_ON, ...b28Args });
+  const writeOn = userText(bodyOf(on, "write")!);
+  assert(
+    writeOn.includes(
+      `B28（「你在找什麼」）：${WRITER_TIDY2_ENTRY_WRITING.B28}`,
+    ),
+  );
+  assert(!writeOn.includes("順勢帶一句想見面聊聊看"));
+  const lines = specLines(on);
+  const firstAccept = lines.findIndex((l) => taskOf(l) === "接住");
+  assertEquals(
+    lines.map((l) => l.includes(WRITER_TIDY2_B28_CARD_PART)),
+    lines.map((_, i) => i === firstAccept),
+  );
+  assertEquals(
+    lines.map((l) => l.replace(`｜${WRITER_TIDY2_B28_CARD_PART}`, "")),
+    specLines(off),
+  );
+  const explainOn = userText(bodyOf(on, "explain")!);
+  assert(explainOn.includes(`：${WRITER_TIDY2_ENTRY_WRITING.B28}`));
+  assert(
+    !userText(bodyOf(off, "explain")!).includes(WRITER_TIDY2_ENTRY_WRITING.B28),
+  );
+});
+
+Deno.test("從正式入口：寫卡提示詞第二批沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_WRITER_TIDY2");
+  await assertFlagGated("ANALYZE_GUIDE_V3_WRITER_TIDY2", b28Args);
+  const testAccount = await analyze({
+    env: { ANALYZE_GUIDE_V3_WRITER_TIDY2: "test" },
+    email: TEST_EMAILS[0],
+  });
+  assert(userText(bodyOf(testAccount, "write")!).includes(WRITER_TIDY2_ASK_TO));
+});
+
+Deno.test("從正式入口：寫卡提示詞第二批開：卡片照抄新加的字就拿掉那張（沒開不比）；說明整句照抄 B28 新寫法就不給那張的說明", async () => {
+  for (
+    const sentinel of [
+      WRITER_TIDY2_WRITER_SENTINELS[0],
+      WRITER_TIDY2_WRITER_SENTINELS[7],
+    ]
+  ) {
+    const copied = (card: number) => card === 2 ? `嗯 ${sentinel}` : undefined;
+    const off = await analyze({ env: {}, cardText: copied });
+    const on = await analyze({ env: TIDY2_ON, cardText: copied });
+    assertEquals(cardEvents(on).length, cardEvents(off).length - 1, sentinel);
+  }
+  const explained = (card: number) =>
+    card === 1 ? `這張照著寫：${WRITER_TIDY2_ENTRY_WRITING.B28}。` : undefined;
+  const off = await analyze({ env: {}, ...b28Args, explainText: explained });
+  const on = await analyze({
+    env: TIDY2_ON,
+    ...b28Args,
+    explainText: explained,
+  });
+  assertEquals(explainEvents(on).length, explainEvents(off).length - 1);
 });
