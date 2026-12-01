@@ -1956,6 +1956,36 @@ Deno.test("等保險絲重讀的時候，別的分支已經確認超支：讀回
   }
 });
 
+Deno.test("已經確認超支：生成函式一進來就停，任何 DB 都不讀（#137 主審第 2 輪 P2）", async () => {
+  const { db, model, deps } = setup();
+  const stop = newCircleStop();
+  stop.blown = true;
+  // 停止之後的前置 RPC 一被呼叫就失敗；另外也數所有 DB 呼叫。
+  db.beforeRpc = (fn) => {
+    throw new Error(`停止之後不該呼叫 ${fn}`);
+  };
+  const posts = await fillCirclePosts({
+    deps,
+    now: NOW,
+    deadlineAt: FAR(),
+    stop,
+  });
+  const threads = await fillCircleThreads({
+    deps,
+    targets: [viralTarget()],
+    now: NOW,
+    deadlineAt: FAR(),
+    stop,
+  });
+  assertEquals(posts.fuseBlown, true);
+  assertEquals(threads.fuseBlown, true);
+  assertEquals(posts.outcomes, [], "不是 state_unavailable，是已知的停止");
+  assertEquals(threads.outcomes, []);
+  assertEquals(db.log.length, 0, "沒有呼叫任何 RPC");
+  assertEquals(db.costReads, 0, "也沒讀花費帳本");
+  assertEquals(model.calls.length, 0);
+});
+
 Deno.test("同一個請求共用停止狀態：前一批已經確認超支，後面的批次讀不到保險絲也不再打模型", async () => {
   const { db, model, deps } = setup();
   db.cost.set(TODAY, ALMOST_SPENT);

@@ -493,6 +493,12 @@ export async function fillCirclePosts(opts: {
 }): Promise<CircleGenerationReport> {
   const { deps, now, deadlineAt } = opts;
   const report: CircleGenerationReport = { fuseBlown: false, outcomes: [] };
+  // 同一個請求前面的批次已經確認超支：一進來就停，任何 DB 都不讀（#137 主審第 2 輪
+  // P2）。DB 卡住時，已經不必生成的工作才不會拖住 feed。
+  if (opts.stop?.blown) {
+    report.fuseBlown = true;
+    return report;
+  }
   const today = taipeiDay(now);
   const yesterday = addDaysToIsoDate(today, -1);
 
@@ -810,6 +816,11 @@ export async function fillCircleThreads(opts: {
 }): Promise<CircleGenerationReport> {
   const { deps, targets, now, deadlineAt } = opts;
   const report: CircleGenerationReport = { fuseBlown: false, outcomes: [] };
+  // 同 fillCirclePosts：已經確認超支就在讀串的狀態之前停（#137 主審第 2 輪 P2）。
+  if (opts.stop?.blown) {
+    report.fuseBlown = true;
+    return report;
+  }
   if (targets.length === 0) return report;
   const keys = targets.map((t) => t.postKey);
   const [states, threads] = await Promise.all([
