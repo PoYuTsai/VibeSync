@@ -720,6 +720,10 @@ export function makeFake(options: FakeOptions = {}) {
     handler: createPracticeChatHandler({
       createSupabaseClient: () => client as PracticeSupabaseClient,
       callDeepSeek: deepSeek,
+      // 生活圈的全域生成用（只有 MOMENT_CIRCLE_GEN_ENABLED 是 "true" 才會接上）；
+      // 這裡只驗旗標的接線，模型呼叫一律失敗。
+      callDeepSeekWithUsage: () =>
+        Promise.reject(new Error("circle generation is off in this fake")),
       callClaude: claude,
       getEnv: (name) => {
         if (Object.hasOwn(options.env ?? {}, name)) return options.env?.[name];

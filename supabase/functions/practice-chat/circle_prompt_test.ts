@@ -14,6 +14,7 @@ import {
   circleThreadMaxTokens,
 } from "./circle_prompt.ts";
 import { circlePasserby } from "./circle_roster.ts";
+import { GIRL_PROFILES } from "./practice_persona.ts";
 import { circleDailyPlan } from "./circle_schedule.ts";
 import {
   circleThreadCast,
@@ -119,4 +120,47 @@ Deno.test("留言串的 maxTokens 依則數，有上限", () => {
   assertEquals(circleThreadMaxTokens(4), 400);
   assertEquals(circleThreadMaxTokens(16), 1_360);
   assertEquals(circleThreadMaxTokens(40), 1_400);
+});
+
+Deno.test("她的貼文串 prompt：附上她的公開邊界與說話的樣子，留言者要友善", () => {
+  const girl = GIRL_PROFILES[0];
+  const post: CircleThreadPostInfo = {
+    postKey: `g:${girl.profileId}:2026-12-10:0`,
+    kind: "her",
+    authorId: girl.profileId,
+    topicTag: "D23",
+    format: "her",
+    threadRules: [],
+  };
+  const cast = circleThreadCast(post, 1);
+  const skeleton = circleThreadSkeleton({
+    post,
+    heat: 1,
+    wave: 0,
+    cast,
+    existing: [],
+  });
+  const [, user] = buildCircleThreadMessages({
+    post,
+    body: "今天下班看到很美的晚霞",
+    heat: 1,
+    wave: 0,
+    cast,
+    skeleton,
+    existing: [],
+  });
+  assert(user.content.includes(`作者：${girl.displayName}`));
+  assert(user.content.includes("說話的樣子："));
+  assert(user.content.includes("【作者是她】"));
+  for (
+    const rule of [
+      "不提私訊內容",
+      "不叫任何人私訊她",
+      "不用暱稱或親密稱呼",
+      "不碰政治",
+    ]
+  ) {
+    assert(user.content.includes(rule), rule);
+  }
+  assert(user.content.includes("留言者對她要友善"));
 });

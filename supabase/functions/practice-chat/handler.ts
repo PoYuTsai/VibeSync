@@ -44,8 +44,15 @@ import {
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import {
   handlePracticeMoments,
+  type MomentsHandlerDeps,
   type MomentsSupabaseClient,
 } from "./moments_handler.ts";
+import {
+  type CircleHandlerSupabase,
+  handlePracticeCircle,
+  isCircleMode,
+} from "./circle_feed_handler.ts";
+import { parseCircleGenerationConfig } from "./circle_generate.ts";
 import { MOMENT_IMAGE_BUCKET } from "./moments_constants.ts";
 import {
   type AppliedHintDecision,
@@ -133,7 +140,11 @@ import {
   practiceFreeTrialStatusBody,
   readPracticeFreeTrialUsage,
 } from "./free_trial.ts";
-import { DEEPSEEK_MODEL, type DeepSeekArgs } from "./deepseek.ts";
+import {
+  DEEPSEEK_MODEL,
+  type DeepSeekArgs,
+  type DeepSeekResult,
+} from "./deepseek.ts";
 import {
   DEBRIEF_QUALITY_SCHEMA_VERSION,
   type DebriefCard,
@@ -540,6 +551,8 @@ export interface PracticeSupabaseClient {
 export interface PracticeChatHandlerDeps {
   createSupabaseClient: () => PracticeSupabaseClient;
   callDeepSeek: DeepSeekCaller;
+  /** 回傳文字與用量的 DeepSeek 呼叫（生活圈的全域生成記花費用）；沒給就不生成。 */
+  callDeepSeekWithUsage?: (args: DeepSeekArgs) => Promise<DeepSeekResult>;
   callClaude?: ClaudeCaller;
   getEnv: (name: string) => string | undefined;
   now?: () => Date;
@@ -2439,7 +2452,9 @@ export function createPracticeChatHandler(
       return jsonResponse(collectionResult.body, collectionResult.status);
     }
 
-    if (isPlainObject(rawBody) && rawBody.mode === "practice_moments") {
+    // 她的貼文 feed（practice_moments）與生活圈（practice_circle_*）共用同一組 moments
+    // 依賴：補位、生成配圖、過期清掃都一樣。只在呼叫時才組，沒用到就不讀環境變數。
+    const buildMomentsDeps = (): MomentsHandlerDeps => {
       // 模擬社群動態 feed：唯讀 + 有界補生成。與 chat/hint/debrief 完全隔離，
       // 生成輸入只有 server profile + 日期 + 題材（隱私鐵則）。
       //
@@ -2452,44 +2467,89 @@ export function createPracticeChatHandler(
       const momentImageGenEnabled =
         (deps.getEnv("MOMENT_IMAGE_GEN_ENABLED") ?? "") === "true";
       const supabaseUrl = deps.getEnv("SUPABASE_URL") ?? "";
+      return {
+        apiKey: momentsDeepSeekKey,
+        callDeepSeek: deps.callDeepSeek,
+        waitUntil: deps.waitUntil,
+        // 貼文全域可見：只有 "true" 才開 style 層（"test" 不影響貼文）。
+        replyStyleEnabled:
+          deps.getEnv("PRACTICE_REPLY_STYLE_ENABLED") === "true",
+        storagePublicUrlBase: supabaseUrl.length > 0
+          ? `${supabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
+          : undefined,
+        imageGen: momentImageGenEnabled && falApiKey.length > 0 &&
+            momentsDeepSeekKey.length > 0
+          ? {
+            falApiKey,
+            deepSeekApiKey: momentsDeepSeekKey,
+            callDeepSeek: deps.callDeepSeek,
+            // upsert:false——路徑以 token 隔離、永不覆寫（複審 P1-1）。
+            uploadImage: (path, bytes, contentType) =>
+              momentImageStorage(supabase).upload(path, bytes, contentType),
+            removeImage: (path) => momentImageStorage(supabase).remove([path]),
+          }
+          : undefined,
+        imageSweep: {
+          listImages: (prefix, opts) =>
+            momentImageStorage(supabase).list(prefix, opts),
+          listPrefixes: (opts) =>
+            momentImageStorage(supabase).listPrefixes(opts),
+          removeImages: (paths) => momentImageStorage(supabase).remove(paths),
+        },
+      };
+    };
+
+    if (isPlainObject(rawBody) && rawBody.mode === "practice_moments") {
+      // 模擬社群動態 feed：唯讀 + 有界補生成。與 chat/hint/debrief 完全隔離，
+      // 生成輸入只有 server profile + 日期 + 題材（隱私鐵則）。
       const momentsResult = await handlePracticeMoments({
         supabase: supabase as unknown as MomentsSupabaseClient,
         userId: user.id,
         now: deps.now?.() ?? new Date(),
         isTestAccount: TEST_EMAILS.includes(user.email || ""),
-        deps: {
-          apiKey: momentsDeepSeekKey,
-          callDeepSeek: deps.callDeepSeek,
-          waitUntil: deps.waitUntil,
-          // 貼文全域可見：只有 "true" 才開 style 層（"test" 不影響貼文）。
-          replyStyleEnabled:
-            deps.getEnv("PRACTICE_REPLY_STYLE_ENABLED") === "true",
-          storagePublicUrlBase: supabaseUrl.length > 0
-            ? `${supabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
-            : undefined,
-          imageGen: momentImageGenEnabled && falApiKey.length > 0 &&
-              momentsDeepSeekKey.length > 0
-            ? {
-              falApiKey,
-              deepSeekApiKey: momentsDeepSeekKey,
-              callDeepSeek: deps.callDeepSeek,
-              // upsert:false——路徑以 token 隔離、永不覆寫（複審 P1-1）。
-              uploadImage: (path, bytes, contentType) =>
-                momentImageStorage(supabase).upload(path, bytes, contentType),
-              removeImage: (path) =>
-                momentImageStorage(supabase).remove([path]),
-            }
-            : undefined,
-          imageSweep: {
-            listImages: (prefix, opts) =>
-              momentImageStorage(supabase).list(prefix, opts),
-            listPrefixes: (opts) =>
-              momentImageStorage(supabase).listPrefixes(opts),
-            removeImages: (paths) => momentImageStorage(supabase).remove(paths),
-          },
-        },
+        deps: buildMomentsDeps(),
       });
       return jsonResponse(momentsResult.body, momentsResult.status);
+    }
+
+    if (
+      isPlainObject(rawBody) && isCircleMode(rawBody.mode) &&
+      (deps.getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true"
+    ) {
+      // 生活圈（PR-4c）：唯讀＋有界補生成。旗標不是 "true" 時完全不進這裡，
+      // 這幾個 mode 照舊走後面的路徑（既有行為逐位元組不變）。
+      const circleConfig = parseCircleGenerationConfig(deps.getEnv);
+      const circleDeepSeekKey = deps.getEnv("DEEPSEEK_API_KEY") ?? "";
+      const circleSupabaseUrl = deps.getEnv("SUPABASE_URL") ?? "";
+      const circleSupabase = supabase as unknown as CircleHandlerSupabase;
+      const circleResult = await handlePracticeCircle({
+        mode: rawBody.mode,
+        body: rawBody,
+        userId: user.id,
+        now: deps.now?.() ?? new Date(),
+        deps: {
+          supabase: circleSupabase,
+          moments: {
+            deps: buildMomentsDeps(),
+            isTestAccount: TEST_EMAILS.includes(user.email || ""),
+          },
+          generation: circleConfig.enabled && deps.callDeepSeekWithUsage &&
+              circleDeepSeekKey.length > 0
+            ? {
+              supabase: circleSupabase,
+              callDeepSeek: deps.callDeepSeekWithUsage,
+              apiKey: circleDeepSeekKey,
+              config: circleConfig,
+            }
+            : null,
+          config: circleConfig,
+          waitUntil: deps.waitUntil,
+          storagePublicUrlBase: circleSupabaseUrl.length > 0
+            ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
+            : undefined,
+        },
+      });
+      return jsonResponse(circleResult.body, circleResult.status);
     }
 
     if (isPlainObject(rawBody) && rawBody.mode === "draw_profile") {

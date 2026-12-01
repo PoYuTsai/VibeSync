@@ -21,7 +21,9 @@ import {
 } from "./circle_generate.ts";
 import { circlePostKey } from "./circle_schedule.ts";
 import { commitCirclePost, commitCircleThread } from "./circle_store.ts";
+import { CIRCLE_HER_POST_TOPIC } from "./circle_thread_plan.ts";
 import { circleViralPost } from "./circle_viral_posts.ts";
+import { GIRL_PROFILES } from "./practice_persona.ts";
 import type { DeepSeekArgs, DeepSeekResult } from "./deepseek.ts";
 
 const momentPostsMigration = await Deno.readTextFile(
@@ -379,6 +381,60 @@ Deno.test("PGlite：貼文、爆文、留言串都寫得進真的 M1；第二波
     assertEquals(cost.rows.map((r) => r.day), [TODAY]);
     assert(Number(cost.rows[0].spent) > 0);
     assertEquals(model.count() > 0, true);
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("PGlite：她的貼文串寫得進 M1，她本人的留言是 her、只回別人", async () => {
+  const db = await createDatabase();
+  try {
+    const girl = GIRL_PROFILES[0];
+    // 這個鍵的熱度是 1、第一波有她本人的回覆（換鍵前先確認，見下面的斷言）。
+    const date = "2026-12-02";
+    await db.query(
+      `INSERT INTO public.practice_moment_posts
+         (profile_id, post_date, slot, day_part, theme_id, status, attempts, body)
+       VALUES ($1, $2, 1, 'evening', 'coffee', 'ready', 1, '今天下班看到很美的晚霞')`,
+      [girl.profileId, date],
+    );
+    const model = fakeDeepSeek();
+    const d = deps(db, model);
+    const target: CircleThreadTarget = {
+      postKey: `g:${girl.profileId}:${date}:1`,
+      kind: "her",
+      authorId: girl.profileId,
+      topicTag: CIRCLE_HER_POST_TOPIC,
+      format: "her",
+      threadRules: [],
+      postedAt: new Date(`${date}T11:30:00Z`),
+      body: "今天下班看到很美的晚霞",
+    };
+    const report = await fillCircleThreads({
+      deps: d,
+      targets: [target],
+      now: NOW,
+      deadlineAt: FAR,
+    });
+    assertEquals(report.outcomes, [{
+      key: `${target.postKey}#0`,
+      outcome: "committed",
+    }]);
+    const rows = await db.query<{
+      comments: Array<
+        { author_kind: string; author_id: string; parent_n: number | null }
+      >;
+    }>(
+      `SELECT comments FROM public.practice_circle_threads WHERE post_key = $1 AND status = 'ready'`,
+      [target.postKey],
+    );
+    assertEquals(rows.rows.length, 1);
+    const own = rows.rows[0].comments.filter((c) => c.author_kind === "her");
+    assert(own.length >= 1, "這個鍵應該有她本人的回覆");
+    for (const c of own) {
+      assertEquals(c.author_id, girl.profileId);
+      assert(c.parent_n !== null);
+    }
   } finally {
     await db.close();
   }

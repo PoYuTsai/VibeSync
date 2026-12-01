@@ -29,6 +29,8 @@
 #   circle_generate_test.ts 用記憶體版的假 DB 與假 DeepSeek 驗生成流程（先扣審稿帳本、保險絲、
 #   每次認領用新 token）；其他四支是留言串結構、prompt、審稿與草稿守門。都不讀 docs/、不連網。
 #   它的真 Postgres 版（circle_generate_postgres_test.ts，套上 M1 實際呼叫 RPC）在 CI 的 Postgres 步驟跑。
+# - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
+#   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -102,6 +104,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_review_test.ts \
   supabase/functions/practice-chat/circle_draft_test.ts \
   supabase/functions/practice-chat/circle_generate_test.ts \
+  supabase/functions/practice-chat/circle_feed_test.ts \
+  supabase/functions/practice-chat/circle_feed_handler_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
