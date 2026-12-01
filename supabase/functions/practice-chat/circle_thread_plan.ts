@@ -2,14 +2,15 @@
 // 骨架（誰回誰、第幾則、什麼時候）。純函式，全部由貼文鍵當種子決定，重算一定一樣。
 // 模型只負責照骨架寫每一則的文字，結構不讓模型決定。
 //
-// 她的貼文底下的串放在 PR-4c，跟 feed 合併她的貼文一起做（修訂十五）；這裡只處理
-// 路人、城市帳號與爆文的貼文。
+// 她的貼文底下的串（kind 是 `her`）在 PR-4c 加入（修訂十五）：熱度 0–1、最多兩波，
+// 留言者對她友善，她本人回其中 1–2 則（6.3、3.3 第 3 條）。
 import type {
   CircleDomainCode,
   CircleFormatCode,
 } from "./circle_content_types.ts";
 import {
   CIRCLE_COMMENT_OFFSET_MAX_MINUTES,
+  CIRCLE_HER_THREAD_MAX_WAVE,
   CIRCLE_THREAD_MAX_COMMENTS_PER_WAVE,
   CIRCLE_THREAD_MAX_HEAT,
   CIRCLE_THREAD_MAX_WAVE,
@@ -28,7 +29,10 @@ import {
 } from "./circle_roster.ts";
 import type { CircleViralThreadRule } from "./circle_schedule.ts";
 
-export type CircleThreadPostKind = "passerby" | "city" | "viral";
+export type CircleThreadPostKind = "passerby" | "city" | "viral" | "her";
+
+/** 她的貼文沒有領域代碼；挑留言者時用「人生與心情」當預設。 */
+export const CIRCLE_HER_POST_TOPIC: CircleDomainCode = "D23";
 
 /** 產生串所需的貼文資訊（feed 或生成流程從貼文列組出來）。 */
 export interface CircleThreadPostInfo {
@@ -36,8 +40,8 @@ export interface CircleThreadPostInfo {
   kind: CircleThreadPostKind;
   authorId: string;
   topicTag: CircleDomainCode;
-  /** 爆文是 `"viral"`。 */
-  format: CircleFormatCode | "viral";
+  /** 爆文是 `"viral"`，她的貼文是 `"her"`。 */
+  format: CircleFormatCode | "viral" | "her";
   /** 爆文的演員規則（V11、V16 套 D02；V01、V14、V20 套 D05），其他是空陣列。 */
   threadRules: readonly CircleViralThreadRule[];
 }
@@ -54,6 +58,8 @@ const BATTLE_DOMAINS: ReadonlySet<string> = new Set(["D02", "D05", "D06"]);
 type HeatWeights = readonly [number, number, number, number];
 
 function heatWeights(post: CircleThreadPostInfo): HeatWeights {
+  // 她的貼文串熱度 0–1（6.3：她不會被捲進吵架串）。
+  if (post.kind === "her") return [0.6, 0.4, 0, 0];
   if (CALM_FORMATS.has(post.format)) return [0.7, 0.3, 0, 0];
   if (FIGHT_FORMATS.has(post.format)) {
     return BATTLE_DOMAINS.has(post.topicTag)
@@ -74,9 +80,10 @@ export function circleThreadHeat(post: CircleThreadPostInfo): number {
   ) ?? 0;
 }
 
-/** 這種貼文最多幾波（wave 從 0 起算）：爆文 3 波（0–2），其他 2 波（0–1）。 */
+/** 這種貼文最多幾波（wave 從 0 起算）：爆文 3 波（0–2），她的貼文與其他 2 波（0–1）。 */
 export function circleThreadMaxWave(post: CircleThreadPostInfo): number {
-  return post.kind === "viral" ? CIRCLE_THREAD_MAX_WAVE : 1;
+  if (post.kind === "viral") return CIRCLE_THREAD_MAX_WAVE;
+  return post.kind === "her" ? CIRCLE_HER_THREAD_MAX_WAVE : 1;
 }
 
 const FIRST_WAVE_RANGE: Readonly<Record<number, readonly [number, number]>> = {
@@ -86,9 +93,21 @@ const FIRST_WAVE_RANGE: Readonly<Record<number, readonly [number, number]>> = {
   3: [8, 12],
 };
 
+/** 她的貼文串第一波的則數：至少 2 則，她才有別人的留言可以回（6.3）。 */
+const HER_FIRST_WAVE_RANGE: Readonly<
+  Record<number, readonly [number, number]>
+> = {
+  0: [2, 4],
+  1: [2, 6],
+};
+/** 她本人在自己的串裡，兩波合計回幾則（6.3、修訂十六）。 */
+export const CIRCLE_HER_REPLIES_MIN = 1;
+export const CIRCLE_HER_REPLIES_MAX = 2;
+
 /**
  * 某一波有幾則留言；0＝這一波（以及之後）不生成。
- * - 第一波：熱度 0 是 0–4、1 是 2–6、2 是 4–10、3 是 8–12；爆文 10–16。
+ * - 第一波：熱度 0 是 0–4、1 是 2–6、2 是 4–10、3 是 8–12；爆文 10–16。她的貼文
+ *   至少 2 則（熱度 0 是 2–4、1 是 2–6），她才回得到別人。
  * - 第二波：熱度 1 有一半機率長 0–2 則，熱度 2–3 一定長 2–5 則；爆文 2–5 則。
  * - 第三波只給爆文，2–5 則。
  */
@@ -103,7 +122,9 @@ export function circleThreadWaveSize(
     return wave === 0 ? intBetween(seed, 10, 16) : intBetween(seed, 2, 5);
   }
   if (wave === 0) {
-    const [min, max] = FIRST_WAVE_RANGE[heat] ?? [0, 0];
+    const [min, max] = (post.kind === "her"
+      ? HER_FIRST_WAVE_RANGE[heat]
+      : FIRST_WAVE_RANGE[heat]) ?? [0, 0];
     return intBetween(seed, min, max);
   }
   if (heat === 0) return 0;
@@ -113,12 +134,16 @@ export function circleThreadWaveSize(
   return intBetween(seed, 2, 5);
 }
 
-/** 最多幾層（1＝全部直接留在貼文底下）：熱度 0 一層、1–2 兩層、3 與爆文三層。 */
+/**
+ * 最多幾層（1＝全部直接留在貼文底下）：熱度 0 一層、1–2 兩層、3 與爆文三層。她的
+ * 貼文一律兩層：她要回別人的留言，熱度 0 也一樣。
+ */
 export function circleThreadMaxLayers(
   post: CircleThreadPostInfo,
   heat: number,
 ): number {
   if (post.kind === "viral" || heat >= 3) return 3;
+  if (post.kind === "her") return 2;
   return heat === 0 ? 1 : 2;
 }
 
@@ -183,6 +208,15 @@ function rolesFor(
 ): CircleThreadRole[] {
   const required: CircleThreadRole[] = [];
   let pool: CircleThreadRole[];
+  if (post.kind === "her") {
+    // 對她的留言要友善、不性化、不追求（3.3 第 3 條）：只有同好、問問題、分享經驗。
+    pool = ["fan", "asker", "sharer"];
+    const roles: CircleThreadRole[] = [];
+    for (let index = 0; index < size; index++) {
+      roles.push(pool[intBetween(`${seed}|role|${index}`, 0, pool.length - 1)]);
+    }
+    return roles;
+  }
   if (post.kind === "viral") {
     // 爆文是熱度 3 的吵架串，另外加看戲仔與求後續（4A.9）。
     required.push("pro", "con", "spectator", "sequel");
@@ -277,7 +311,8 @@ export interface CircleSkeletonComment {
   n: number;
   /** 回覆哪一則（可以是前幾波的留言）；null＝直接留在貼文底下。 */
   parentN: number | null;
-  authorKind: "passerby" | "city";
+  /** `her` 只會出現在她自己的貼文串（M1 由 DB 檢查）。 */
+  authorKind: "passerby" | "city" | "her";
   authorId: string;
   /** 作者本人回覆時是 `"author"`。 */
   role: CircleThreadRole | "author";
@@ -292,14 +327,25 @@ const REPLY_RATE: Readonly<Record<number, number>> = {
   3: 0.6,
 };
 
-/** 作者本人在這一波回幾則。 */
+/**
+ * 作者本人在這一波回幾則。`existing` 是作者在前幾波已經回的則數：她的貼文兩波合計
+ * 回 1–2 則（第一波至少 2 則，所以第一波一定回得到）。
+ */
 function authorReplyCount(
   post: CircleThreadPostInfo,
   heat: number,
   wave: number,
   size: number,
+  existing: number,
 ): number {
   const seed = `${post.postKey}|circle|wave${wave}|author_replies`;
+  // 作者只回覆別人，所以至少要留一則給別人；第二波以後最多 1 則。
+  const cap = wave === 0 ? Math.max(0, size - 1) : Math.min(1, size - 1);
+  if (post.kind === "her") {
+    const remaining = Math.max(0, CIRCLE_HER_REPLIES_MAX - existing);
+    const min = wave === 0 ? CIRCLE_HER_REPLIES_MIN : 0;
+    return Math.min(intBetween(seed, Math.min(min, remaining), remaining), cap);
+  }
   const [min, max] = post.kind === "viral"
     ? [1, 3]
     : heat === 0
@@ -307,8 +353,6 @@ function authorReplyCount(
     : heat === 3
     ? [1, 3]
     : [1, 2];
-  // 作者只回覆別人，所以至少要留一則給別人；第二波以後最多 1 則。
-  const cap = wave === 0 ? Math.max(0, size - 1) : Math.min(1, size - 1);
   return Math.min(intBetween(seed, min, max), cap);
 }
 
@@ -336,7 +380,11 @@ export function circleThreadSkeleton(opts: {
   if (size === 0 || cast.length === 0) return [];
   const seed = `${post.postKey}|circle|wave${wave}|skeleton`;
   const maxDepth = circleThreadMaxLayers(post, heat) - 1;
-  const authorKind = post.kind === "city" ? "city" : "passerby";
+  const authorKind = post.kind === "city"
+    ? "city"
+    : post.kind === "her"
+    ? "her"
+    : "passerby";
 
   interface Node {
     n: number;
@@ -355,7 +403,13 @@ export function circleThreadSkeleton(opts: {
   let nextN = existing.reduce((max, c) => Math.max(max, c.n), 0) + 1;
 
   // 哪幾則由作者本人回：不能是這一波的第一則（作者只回覆別人）。
-  const authorReplies = authorReplyCount(post, heat, wave, size);
+  const authorReplies = authorReplyCount(
+    post,
+    heat,
+    wave,
+    size,
+    existing.filter((c) => c.author_id === post.authorId).length,
+  );
   const authorSlots = new Set(
     shuffleSeeded(
       Array.from({ length: Math.max(0, size - 1) }, (_, i) => i + 1),

@@ -73,6 +73,11 @@ const PERSONA_VOICE: Readonly<Record<PersonaId, string>> = {
     "句子乾脆，說完就完，不解釋。",
 };
 
+/** 這種 persona 的聲音（生活圈的留言串用；只讀，不改 moments 的 prompt）。 */
+export function momentPersonaVoice(personaId: PersonaId): string {
+  return PERSONA_VOICE[personaId];
+}
+
 const CONTENT_KIND_LABEL: Readonly<Record<MomentContentKind, string>> = {
   daily_life: "生活片段",
   social_observation: "社會觀察",
