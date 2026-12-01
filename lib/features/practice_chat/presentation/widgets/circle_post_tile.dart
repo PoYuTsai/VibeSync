@@ -5,10 +5,14 @@
 // 只顯示數字；✈︎ 私訊只在可以私訊時出現）與串預覽（最多 2 則）。版面照 UI 規格頁的
 // mockup：帳號名（@…）留給個人頁（下一張 PR），feed 不顯示。
 //
-// 這一版唯讀：貼文本身不能點（串詳情與個人頁在下一張 PR），按讚與留言也還沒有。
-// 唯一能按的是私訊她，以及爆文的梗圖可以點開看大圖。
+// 唯讀：點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚與留言還沒有。
+// 另外能按的是私訊她，以及爆文的梗圖可以點開看大圖。
+//
+// 螢幕閱讀器：一則貼文是一個元素，照畫面順序念（名字、時間、話題、內文、讚數與留言數），
+// 點兩下進串詳情；進個人頁是這個元素的自訂動作。私訊與梗圖各自是按鈕。
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
@@ -26,13 +30,17 @@ const double kCirclePreviewAvatarSize = 22;
 const double kCircleViralImageAspectRatio = 3 / 2;
 
 /// 私訊按鈕要不要出現（規格 14.4 雙重保險）：server 說她可以私訊（只有已抽到的她），
-/// 而且她真的在這個帳號的圖鑑裡。路人與城市帳號永遠沒有。
-bool circlePostShowsDm(CirclePost post, Set<String> unlockedProfileIds) {
-  final author = post.author;
+/// 而且她真的在這個帳號的圖鑑裡。路人與城市帳號永遠沒有。貼文的 ✈︎ 與個人頁的「私訊
+/// 她」共用。
+bool circleAuthorShowsDm(CircleAuthor author, Set<String> unlockedProfileIds) {
   return author.isHer &&
       author.canDm &&
       unlockedProfileIds.contains(author.id);
 }
+
+/// 貼文的 ✈︎：看作者（[circleAuthorShowsDm]）。
+bool circlePostShowsDm(CirclePost post, Set<String> unlockedProfileIds) =>
+    circleAuthorShowsDm(post.author, unlockedProfileIds);
 
 /// 讚數與留言數的短標籤：一萬以下照寫（千分位），一萬以上寫「1.2萬」。
 String circleCountLabel(int count) {
@@ -59,6 +67,9 @@ class CirclePostTile extends StatelessWidget {
     required this.post,
     required this.now,
     this.onDm,
+    this.onTap,
+    this.onAuthorTap,
+    this.showPreview = true,
   });
 
   final CirclePost post;
@@ -69,26 +80,44 @@ class CirclePostTile extends StatelessWidget {
   /// null＝不顯示私訊按鈕（用 [circlePostShowsDm] 決定）。
   final VoidCallback? onDm;
 
+  /// 點貼文（進串詳情）；null＝不能點（例如串詳情最上面的那則）。
+  final VoidCallback? onTap;
+
+  /// 點頭像或名字（進個人頁）；null＝不能點。
+  final VoidCallback? onAuthorTap;
+
+  /// 顯示串預覽（最多 2 則）。串詳情最上面的那則關掉：整串就在下面。
+  final bool showPreview;
+
   @override
   Widget build(BuildContext context) {
     final author = post.author;
-    return Padding(
-      key: ValueKey('circle-post-${post.key}'),
+    final content = Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAuthorAvatar(author: author, size: kMomentAvatarSize),
+          _AuthorTapTarget(
+            key: ValueKey('circle-author-${post.key}'),
+            onTap: onAuthorTap,
+            // 頭像的字（字加漸層的那個字）不念：名字緊接著就會念到。
+            child: ExcludeSemantics(
+              child: CircleAuthorAvatar(author: author, size: kMomentAvatarSize),
+            ),
+          ),
           const SizedBox(width: kMomentAvatarGap),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _AuthorLine(
-                  author: author,
-                  postedAt: post.postedAt,
-                  now: now,
-                  topicTag: post.topicTag,
+                _AuthorTapTarget(
+                  onTap: onAuthorTap,
+                  child: _AuthorLine(
+                    author: author,
+                    postedAt: post.postedAt,
+                    now: now,
+                    topicTag: post.topicTag,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -101,7 +130,7 @@ class CirclePostTile extends StatelessWidget {
                 ..._image(context),
                 const SizedBox(height: 8),
                 _ActionRow(post: post, onDm: onDm),
-                if (post.preview.isNotEmpty) ...[
+                if (showPreview && post.preview.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   for (final comment in post.preview)
                     _CommentPreview(comment: comment),
@@ -110,6 +139,24 @@ class CirclePostTile extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+    final tap = onTap;
+    final authorTap = onAuthorTap;
+    return KeyedSubtree(
+      key: ValueKey('circle-post-${post.key}'),
+      child: Semantics(
+        container: true,
+        button: tap != null,
+        // 動作說明放 hint：label 留給內容，念的順序才是名字在前（預審 P3）。
+        onTapHint: tap == null ? null : '看這則貼文的留言',
+        customSemanticsActions: authorTap == null
+            ? null
+            : {
+                CustomSemanticsAction(label: '看${author.displayName}的個人頁'):
+                    authorTap,
+              },
+        child: tap == null ? content : InkWell(onTap: tap, child: content),
       ),
     );
   }
@@ -144,6 +191,31 @@ class CirclePostTile extends StatelessWidget {
         displayName: post.author.displayName,
       ),
     ];
+  }
+}
+
+/// 頭像或名字：可以點的時候進個人頁。螢幕閱讀器走整則貼文的自訂動作，這裡不另外成為
+/// 元素（不然同一個「看誰的個人頁」會出現兩次，名字也會跑到內文後面才念）。
+class _AuthorTapTarget extends StatelessWidget {
+  const _AuthorTapTarget({
+    super.key,
+    required this.onTap,
+    required this.child,
+  });
+
+  final VoidCallback? onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tap = onTap;
+    if (tap == null) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: tap,
+      child: child,
+    );
   }
 }
 
@@ -284,6 +356,8 @@ class _ActionRow extends StatelessWidget {
             button: true,
             label: '私訊她',
             excludeSemantics: true,
+            // excludeSemantics 也蓋掉了 InkWell 的點擊動作：這裡自己帶上。
+            onTap: onDm,
             child: InkWell(
               key: ValueKey('circle-dm-${post.key}'),
               onTap: onDm,
@@ -354,7 +428,7 @@ class _Count extends StatelessWidget {
 class _CommentPreview extends StatelessWidget {
   const _CommentPreview({required this.comment});
 
-  final CircleCommentPreview comment;
+  final CircleComment comment;
 
   @override
   Widget build(BuildContext context) {

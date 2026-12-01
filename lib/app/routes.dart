@@ -26,6 +26,8 @@ import '../features/opener/presentation/screens/opening_rescue_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_chat_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_collection_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
+import '../features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
+import '../features/practice_chat/presentation/screens/practice_circle_thread_screen.dart';
 import '../features/night_market/presentation/screens/night_market_screen.dart';
 import '../features/onboarding/data/onboarding_service.dart';
 import '../features/onboarding/presentation/screens/onboarding_screen.dart';
@@ -131,6 +133,17 @@ PracticeCollectionScreen buildPracticeCollectionScreen(Uri uri) =>
     PracticeCollectionScreen(
       showOnboardingGuide: uri.queryParameters['guide'] == '1',
     );
+
+/// 生活圈的串詳情與個人頁（唯讀，生活圈規格 14.1）：鍵與帳號 id 都走查詢參數（貼文鍵含
+/// `:` 與 `#`），由 `circle_navigation.dart` 統一 encode。抽成函式，測試才驗得到正式路由
+/// 真的把參數接上。
+@visibleForTesting
+PracticeCircleThreadScreen buildPracticeCircleThreadScreen(Uri uri) =>
+    PracticeCircleThreadScreen(postKey: uri.queryParameters['key'] ?? '');
+
+@visibleForTesting
+PracticeCircleProfileScreen buildPracticeCircleProfileScreen(Uri uri) =>
+    PracticeCircleProfileScreen(authorId: uri.queryParameters['id'] ?? '');
 
 /// 跟進提醒本地通知的 deep-link：導到對象詳情頁並聚焦 coach 跟進區。
 /// 用 [PartnerDetailScreen] 的常數組字串，避免 query 參數與路由分歧。
@@ -300,6 +313,15 @@ final router = GoRouter(
     GoRoute(
       path: '/practice-moments',
       builder: (context, state) => const PracticeCircleFeedScreen(),
+    ),
+    // 生活圈的串詳情與個人頁（唯讀，規格 14.1）。
+    GoRoute(
+      path: '/practice-moments/thread',
+      builder: (context, state) => buildPracticeCircleThreadScreen(state.uri),
+    ),
+    GoRoute(
+      path: '/practice-moments/profile',
+      builder: (context, state) => buildPracticeCircleProfileScreen(state.uri),
     ),
     GoRoute(
       path: '/practice-night-market',

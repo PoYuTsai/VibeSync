@@ -151,10 +151,14 @@ class CircleAuthor {
   }
 }
 
-/// 串預覽裡的一則留言（規格 8.4 的 `thread.preview[]`）。
-class CircleCommentPreview {
-  const CircleCommentPreview({
+/// 一則留言（規格 8.4 的 `thread.preview[]`、8.5 串詳情的 `comments[]`）。
+/// [n] 是這串裡的編號，[parentN] 是回覆對象的編號（null＝直接留在貼文底下），串詳情靠
+/// 這兩個欄位組成留言樹。
+class CircleComment {
+  const CircleComment({
     required this.key,
+    required this.n,
+    this.parentN,
     required this.author,
     required this.body,
     required this.postedAt,
@@ -162,30 +166,58 @@ class CircleCommentPreview {
   });
 
   final String key;
+  final int n;
+  final int? parentN;
   final CircleAuthor author;
   final String body;
   final DateTime postedAt;
   final int likes;
 
-  static CircleCommentPreview? fromJson(Object? raw) {
+  static CircleComment? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final key = _nonEmptyString(raw['key']);
+    final n = raw['n'];
+    final parentN = raw['parentN'];
     final author = CircleAuthor.fromJson(raw['author']);
     final body = _nonEmptyString(raw['body']);
     final postedAtRaw = raw['postedAt'];
     final postedAt =
         postedAtRaw is String ? DateTime.tryParse(postedAtRaw) : null;
-    if (key == null || author == null || body == null || postedAt == null) {
+    if (key == null ||
+        n is! int ||
+        n < 1 ||
+        (parentN != null && (parentN is! int || parentN < 1)) ||
+        author == null ||
+        body == null ||
+        postedAt == null) {
       return null;
     }
-    return CircleCommentPreview(
+    return CircleComment(
       key: key,
+      n: n,
+      parentN: parentN as int?,
       author: author,
       body: body,
       postedAt: postedAt.toUtc(),
       likes: _nonNegativeInt(raw['likes']),
     );
   }
+}
+
+/// 一串留言：壞掉的那一則連同它底下的回覆一起略過（回覆對象不在，就接不上），編號
+/// 重複的只留第一則。順序照 server（依編號）。
+List<CircleComment> parseCircleComments(List<Object?> raw) {
+  final kept = <int>{};
+  final comments = <CircleComment>[];
+  for (final item in raw) {
+    final comment = CircleComment.fromJson(item);
+    if (comment == null) continue;
+    final parent = comment.parentN;
+    if (parent != null && !kept.contains(parent)) continue;
+    if (!kept.add(comment.n)) continue;
+    comments.add(comment);
+  }
+  return List.unmodifiable(comments);
 }
 
 /// 串的狀態：ready＝留言都到了（或這串本來就沒有留言）；pending＝還在等生成。
@@ -205,7 +237,7 @@ class CirclePost {
     this.likes = 0,
     this.replies = 0,
     this.threadStatus = CircleThreadStatus.ready,
-    this.preview = const <CircleCommentPreview>[],
+    this.preview = const <CircleComment>[],
   });
 
   /// 預覽最多幾則（規格 14.2：串預覽最多 2 則）。
@@ -230,7 +262,7 @@ class CirclePost {
   final int likes;
   final int replies;
   final CircleThreadStatus threadStatus;
-  final List<CircleCommentPreview> preview;
+  final List<CircleComment> preview;
 
   /// 爆文的梗圖（`viral_01`…）：3:2、圖上有對白，要整張顯示不裁切（4A.9）。
   bool get hasViralImage =>
@@ -252,10 +284,10 @@ class CirclePost {
     final counts = raw['counts'];
     final thread = raw['thread'];
     final previewRaw = thread is Map ? thread['preview'] : null;
-    final preview = <CircleCommentPreview>[];
+    final preview = <CircleComment>[];
     if (previewRaw is List) {
       for (final item in previewRaw) {
-        final comment = CircleCommentPreview.fromJson(item);
+        final comment = CircleComment.fromJson(item);
         if (comment != null) preview.add(comment);
         if (preview.length >= maxPreview) break;
       }
@@ -346,9 +378,7 @@ class CircleFeedPage {
     final itemsRaw = raw['items'];
     if (itemsRaw is! List) return null;
     final cursorRaw = raw['nextCursor'];
-    if (cursorRaw != null && (cursorRaw is! String || cursorRaw.trim().isEmpty)) {
-      return null;
-    }
+    if (!_isValidCursor(cursorRaw)) return null;
     final seen = <String>{};
     final items = <CirclePost>[];
     for (final item in itemsRaw) {
@@ -368,6 +398,152 @@ class CircleFeedPage {
       nextCursor: cursorRaw as String?,
       trending: List.unmodifiable(trending),
       features: CircleFeatures.fromJson(raw['features']),
+    );
+  }
+}
+
+/// 分頁游標只收 null 或非空字串；其他型別代表回應壞掉（#138 主審第 1 輪 P2）。
+bool _isValidCursor(Object? raw) =>
+    raw == null || (raw is String && raw.trim().isNotEmpty);
+
+/// 串詳情（規格 8.5 的 `practice_circle_thread`）：貼文本身、整串已經到時間的留言。
+class CircleThreadDetail {
+  const CircleThreadDetail({
+    required this.post,
+    required this.comments,
+    required this.features,
+  });
+
+  final CirclePost post;
+  final List<CircleComment> comments;
+  final CircleFeatures features;
+
+  /// 貼文壞掉、或 `comments` 不是陣列：整份壞掉，回 null（由呼叫端當成讀取失敗）。
+  static CircleThreadDetail? fromJson(Map<Object?, Object?> raw) {
+    final post = CirclePost.fromJson(raw['post']);
+    final commentsRaw = raw['comments'];
+    if (post == null || commentsRaw is! List) return null;
+    return CircleThreadDetail(
+      post: post,
+      comments: parseCircleComments(commentsRaw),
+      features: CircleFeatures.fromJson(raw['features']),
+    );
+  }
+}
+
+/// 個人頁的分頁（規格 14.1）：貼文、回覆。
+enum CircleProfileTab {
+  posts('posts'),
+  replies('replies');
+
+  const CircleProfileTab(this.wireName);
+
+  final String wireName;
+}
+
+/// 個人頁的卡片：作者、自介、模擬追蹤數。
+class CircleProfileCard {
+  const CircleProfileCard({
+    required this.author,
+    this.bio,
+    this.followers = 0,
+  });
+
+  final CircleAuthor author;
+  final String? bio;
+  final int followers;
+
+  static CircleProfileCard? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final author = CircleAuthor.fromJson(raw['author']);
+    if (author == null) return null;
+    return CircleProfileCard(
+      author: author,
+      bio: _nonEmptyString(raw['bio']),
+      followers: _nonNegativeInt(raw['followers']),
+    );
+  }
+}
+
+/// 回覆分頁的一則：這位的留言，加上它留在哪一則貼文底下。
+class CircleProfileReply {
+  const CircleProfileReply({
+    required this.comment,
+    required this.postKey,
+    required this.postAuthor,
+    required this.postBody,
+  });
+
+  final CircleComment comment;
+  final String postKey;
+  final CircleAuthor postAuthor;
+  final String postBody;
+
+  static CircleProfileReply? fromJson(Object? raw) {
+    if (raw is! Map || raw['kind'] != 'reply') return null;
+    final comment = CircleComment.fromJson(raw['comment']);
+    final post = raw['post'];
+    if (comment == null || post is! Map) return null;
+    final postKey = _nonEmptyString(post['key']);
+    final postAuthor = CircleAuthor.fromJson(post['author']);
+    final postBody = _nonEmptyString(post['body']);
+    if (postKey == null || postAuthor == null || postBody == null) return null;
+    return CircleProfileReply(
+      comment: comment,
+      postKey: postKey,
+      postAuthor: postAuthor,
+      postBody: postBody,
+    );
+  }
+}
+
+/// 個人頁的一頁（規格 8.5 的 `practice_circle_profile`）。貼文分頁用 [posts]，回覆分頁用
+/// [replies]；另一個是空的。
+class CircleProfilePage {
+  const CircleProfilePage({
+    required this.card,
+    required this.tab,
+    this.posts = const <CirclePost>[],
+    this.replies = const <CircleProfileReply>[],
+    this.nextCursor,
+  });
+
+  final CircleProfileCard card;
+  final CircleProfileTab tab;
+  final List<CirclePost> posts;
+  final List<CircleProfileReply> replies;
+  final String? nextCursor;
+
+  /// 卡片壞掉、`items` 不是陣列、游標型別不對：整份壞掉，回 null。單則壞掉只丟那一則，
+  /// 重複的鍵只留第一則。
+  static CircleProfilePage? fromJson(
+    Map<Object?, Object?> raw,
+    CircleProfileTab tab,
+  ) {
+    final card = CircleProfileCard.fromJson(raw['profile']);
+    final itemsRaw = raw['items'];
+    final cursorRaw = raw['nextCursor'];
+    if (card == null || itemsRaw is! List || !_isValidCursor(cursorRaw)) {
+      return null;
+    }
+    final seen = <String>{};
+    final posts = <CirclePost>[];
+    final replies = <CircleProfileReply>[];
+    for (final item in itemsRaw) {
+      if (tab == CircleProfileTab.posts) {
+        final post = CirclePost.fromJson(item);
+        if (post != null && seen.add(post.key)) posts.add(post);
+      } else {
+        final reply = CircleProfileReply.fromJson(item);
+        if (reply != null && seen.add(reply.comment.key)) replies.add(reply);
+      }
+    }
+    return CircleProfilePage(
+      card: card,
+      tab: tab,
+      posts: List.unmodifiable(posts),
+      replies: List.unmodifiable(replies),
+      nextCursor: cursorRaw as String?,
     );
   }
 }

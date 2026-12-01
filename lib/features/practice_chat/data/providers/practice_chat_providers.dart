@@ -3203,11 +3203,17 @@ final practicePendingDrawStoreProvider =
   return HivePracticePendingDrawStore(() => StorageService.settingsBox);
 });
 
+/// 登入者 id 的正規化：null、空字串、只有空白都當成未登入（null）。生活圈拿登入者比對
+/// 「這份內容是誰的」，空白的 id 不能變成一個永遠對不上的帳號（#138 主審第 2 輪 P3）。
+String? practiceOwnerId(String? raw) =>
+    raw == null || raw.trim().isEmpty ? null : raw;
+
 /// 圖鑑歸屬帳號：登入者換人／登出時整份重抓（比照 conversation／chat_quiz）。
+/// 空白的 id 在這裡就當成 null（[practiceOwnerId]）。
 final practiceCollectionOwnerProvider = StreamProvider<String?>((ref) async* {
-  yield SupabaseService.currentUser?.id;
+  yield practiceOwnerId(SupabaseService.currentUser?.id);
   yield* SupabaseService.authStateChanges
-      .map((authState) => authState.session?.user.id);
+      .map((authState) => practiceOwnerId(authState.session?.user.id));
 });
 
 /// 已解鎖 profileId 集合（角色圖鑑）。**唯一真相源是 server 的翻牌事件**：
