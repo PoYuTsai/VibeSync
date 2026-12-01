@@ -23,6 +23,7 @@ import {
   shuffled,
 } from "./card_sheet.ts";
 import { readReplies } from "./card_score.ts";
+import { median, percentile } from "./run.ts";
 import {
   MIN_CARDS,
   parseQuestionSet,
@@ -35,6 +36,50 @@ import {
 } from "./question_set.ts";
 
 type Msg = { readonly isFromMe: boolean; readonly content: string };
+
+/// 第一張卡的等待（#127 規格第 8 節第 7 點「跟第 3 輪一樣」；第 3 輪的定義在 docs/plans/2026-11-24-reply-card-phase2-spec.md
+/// 第 5 節）：新版的中位數與第 90 百分位都比現在多不超過 7 秒，過了才出表。秒數是跑的那台機器連到模型的時間（從開始分析算到第一張卡
+/// 送出，含讀局面），只拿來比同一批的兩版。
+export const FIRST_CARD_SLOWER_LIMIT_MS = 7000;
+
+export interface FirstCardStats {
+  /// 有秒數的次數、出了卡卻沒有秒數的次數。
+  readonly count: number;
+  readonly missing: number;
+  readonly medianMs: number | null;
+  readonly p90Ms: number | null;
+}
+
+export function firstCardCheck(
+  records: readonly (SheetRecord & { readonly firstCardMs?: number | null })[],
+  base: string,
+  next: string,
+): {
+  readonly base: FirstCardStats;
+  readonly next: FirstCardStats;
+  readonly ok: boolean;
+} {
+  const stats = (arm: string): FirstCardStats => {
+    const shown = records.filter((r) => r.arm === arm && r.cards.length > 0);
+    const ms = shown.flatMap((r) =>
+      typeof r.firstCardMs === "number" ? [r.firstCardMs] : []
+    );
+    return {
+      count: ms.length,
+      missing: shown.length - ms.length,
+      medianMs: median(ms),
+      p90Ms: percentile(ms, 0.9),
+    };
+  };
+  const b = stats(base);
+  const n = stats(next);
+  // 量不到（任一版一次秒數都沒有）就不算過。
+  const ok = b.medianMs !== null && n.medianMs !== null &&
+    b.p90Ms !== null && n.p90Ms !== null &&
+    n.medianMs - b.medianMs <= FIRST_CARD_SLOWER_LIMIT_MS &&
+    n.p90Ms - b.p90Ms <= FIRST_CARD_SLOWER_LIMIT_MS;
+  return { base: b, next: n, ok };
+}
 
 export interface SetQuestion {
   readonly id: string;
@@ -409,6 +454,30 @@ async function main(): Promise<void> {
     throw new Error("第 4 輪的題庫跟鎖住的那一份不一樣");
   }
   const { base, next } = checkSource(manifest, questionSetSha);
+  const records = JSON.parse(await read(from, "records.json"));
+  const wait = firstCardCheck(records, base, next);
+  const seconds = (ms: number | null) =>
+    ms === null ? "—" : (ms / 1000).toFixed(1);
+  for (
+    const [name, arm, st] of [["現在", base, wait.base], [
+      "新版",
+      next,
+      wait.next,
+    ]] as const
+  ) {
+    console.log(
+      `第一張卡（${name}，${arm}）：中位數 ${
+        seconds(st.medianMs)
+      } 秒、第 90 百分位 ${seconds(st.p90Ms)} 秒（${st.count} 次${
+        st.missing > 0 ? `，另有 ${st.missing} 次出了卡沒有秒數` : ""
+      }）`,
+    );
+  }
+  if (!wait.ok) {
+    throw new Error(
+      "第一張卡新版比現在慢超過 7 秒（或量不到）：照 #127 規格第 8 節不出表",
+    );
+  }
   const set = parseQuestionSet(JSON.parse(questionSetText));
   const questions: SetQuestion[] = questionCases(set, 4).map((c) => {
     const own = set.questions.find((q) => q.id === c.id)!.background;
@@ -448,7 +517,7 @@ async function main(): Promise<void> {
   );
   const { parts, sheets, key } = await buildSetSheets({
     questions,
-    records: JSON.parse(await read(from, "records.json")),
+    records,
     base,
     next,
     repeats: manifest.repeat,

@@ -6,7 +6,12 @@ import {
   assertRejects,
   assertThrows,
 } from "jsr:@std/assert@1";
-import { buildSetSheets, type OldSet, oldSetsFrom } from "./set_sheet.ts";
+import {
+  buildSetSheets,
+  firstCardCheck,
+  type OldSet,
+  oldSetsFrom,
+} from "./set_sheet.ts";
 import {
   INVENTED_NOTE,
   lineOf,
@@ -590,4 +595,74 @@ Deno.test("第 4 輪的題庫照真的出：19 題 × 兩版 × 2 次、4 份，
   ].map(at);
   assert(order.every((i) => i > 0), JSON.stringify(order));
   assertEquals([...order].sort((a, b) => a - b), order);
+});
+
+// ---------------------------------------------------------------------------
+// 第一張卡的等待（#127 規格第 8 節第 7 點；跟第 3 輪一樣：新版比現在多不超過 7 秒）
+// ---------------------------------------------------------------------------
+
+const timed = (arm: string, ms: (number | null)[], cards = 2) =>
+  ms.map((firstCardMs, i) => ({
+    ...record(`t${i}`, arm, 1, Array.from({ length: cards }, () => "普")),
+    firstCardMs,
+  }));
+
+Deno.test("第一張卡：新版的中位數與第 90 百分位都比現在多不超過 7 秒才過；剛好 7 秒算過", () => {
+  const base = timed(BASE, [3000, 3200, 3400, 4000, 9000]);
+  const ok = firstCardCheck(
+    [...base, ...timed(NEXT, [5000, 5200, 5400, 6000, 16000])],
+    BASE,
+    NEXT,
+  );
+  assertEquals(ok.base, {
+    count: 5,
+    missing: 0,
+    medianMs: 3400,
+    p90Ms: 9000,
+  });
+  assertEquals([ok.next.medianMs, ok.next.p90Ms], [5400, 16000]);
+  assert(ok.ok);
+  // 中位數剛好多 7000 毫秒：過。
+  assert(
+    firstCardCheck(
+      [...base, ...timed(NEXT, [9000, 9000, 10400, 11000, 12000])],
+      BASE,
+      NEXT,
+    ).ok,
+  );
+  // 第 90 百分位多 7001 毫秒：不過。
+  assert(
+    !firstCardCheck(
+      [...base, ...timed(NEXT, [5000, 5200, 5400, 6000, 16001])],
+      BASE,
+      NEXT,
+    ).ok,
+  );
+  // 中位數多 7001 毫秒：不過。
+  assert(
+    !firstCardCheck(
+      [...base, ...timed(NEXT, [9000, 9000, 10401, 11000, 12000])],
+      BASE,
+      NEXT,
+    ).ok,
+  );
+});
+
+Deno.test("第一張卡：沒出卡的不算；出了卡沒有秒數的另外記；一版一次秒數都沒有就不算過", () => {
+  const base = timed(BASE, [3000, 3000, 3000]);
+  const next = [
+    ...timed(NEXT, [4000, null]),
+    ...timed(NEXT, [60000], 0),
+  ];
+  const check = firstCardCheck([...base, ...next], BASE, NEXT);
+  assertEquals(check.next, {
+    count: 1,
+    missing: 1,
+    medianMs: 4000,
+    p90Ms: 4000,
+  });
+  assert(check.ok);
+  assert(
+    !firstCardCheck([...base, ...timed(NEXT, [null, null])], BASE, NEXT).ok,
+  );
 });
