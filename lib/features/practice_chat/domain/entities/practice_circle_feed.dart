@@ -338,11 +338,17 @@ class CircleFeedPage {
   final List<CircleTrendingTopic> trending;
   final CircleFeatures features;
 
-  /// server 回應（已確認是 200 的 Map）→ 一頁。`items` 不是陣列回 null（整份壞掉，
-  /// 由呼叫端當成讀取失敗）；單則壞掉只丟那一則，同一頁重複的鍵只留第一則。
+  /// server 回應（已確認是 200 的 Map）→ 一頁。分頁欄位跟單則貼文的容錯分開：
+  /// - `items` 不是陣列、`nextCursor` 不是 null 也不是非空字串：整份壞掉，回 null，由
+  ///   呼叫端當成讀取失敗（顯示重試）。游標壞掉不能當成「看完了」（#138 主審第 1 輪 P2）。
+  /// - 單則壞掉只丟那一則，同一頁重複的鍵只留第一則。
   static CircleFeedPage? fromJson(Map<Object?, Object?> raw) {
     final itemsRaw = raw['items'];
     if (itemsRaw is! List) return null;
+    final cursorRaw = raw['nextCursor'];
+    if (cursorRaw != null && (cursorRaw is! String || cursorRaw.trim().isEmpty)) {
+      return null;
+    }
     final seen = <String>{};
     final items = <CirclePost>[];
     for (final item in itemsRaw) {
@@ -359,7 +365,7 @@ class CircleFeedPage {
     }
     return CircleFeedPage(
       items: List.unmodifiable(items),
-      nextCursor: _nonEmptyString(raw['nextCursor']),
+      nextCursor: cursorRaw as String?,
       trending: List.unmodifiable(trending),
       features: CircleFeatures.fromJson(raw['features']),
     );

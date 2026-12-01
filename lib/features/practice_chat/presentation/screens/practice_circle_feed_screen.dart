@@ -30,6 +30,16 @@ import 'practice_moments_screen.dart';
 /// 為你推薦、不篩話題：熱門話題列的來源（篩了話題之後，那一頁的熱門只剩那個話題）。
 const CircleFeedQuery _forYouAll = (tab: CircleFeedTab.forYou, topic: null);
 
+/// 可以顯示的內容：只有目前登入者載的才算（#138 主審第 1 輪 P1）。換帳號重抓中、或重抓
+/// 失敗時，Riverpod 會留著前一個帳號的值；那些一律不顯示，畫面當成還在載入。
+CircleFeedState? circleFeedStateFor(
+  AsyncValue<CircleFeedState> feed,
+  String? owner,
+) {
+  final state = feed.valueOrNull;
+  return state != null && state.owner == owner ? state : null;
+}
+
 class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   const PracticeCircleFeedScreen({super.key});
 
@@ -42,6 +52,7 @@ class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   static const endKey = ValueKey('circle-end');
   static const loadMoreKey = ValueKey('circle-load-more');
   static const loadMoreRetryKey = ValueKey('circle-load-more-retry');
+  static const loadMoreContinueKey = ValueKey('circle-load-more-continue');
 
   /// 到底的提示（規格 8.1、17 真機驗收第 1 項）。
   static const endText = '你已經看完最近 7 天了';
@@ -89,11 +100,18 @@ class _PracticeCircleFeedScreenState
 
   Future<void> _maybeShowIntro() async {
     final store = ref.read(practiceCircleIntroStoreProvider);
-    if (await store.seenVersion() >= kPracticeCircleIntroVersion) return;
+    try {
+      if (await store.seenVersion() >= kPracticeCircleIntroVersion) return;
+    } catch (_) {
+      // 讀不到記錄就先不跳：說明卡不擋 feed，下次進來再試。
+      return;
+    }
     if (!mounted) return;
     await showPracticeCircleIntroSheet(context);
-    // 按鈕、滑掉、點外面都算看過。
-    await store.markSeen(kPracticeCircleIntroVersion);
+    try {
+      // 按鈕、滑掉、點外面都算看過。寫不進去頂多下次再跳一次。
+      await store.markSeen(kPracticeCircleIntroVersion);
+    } catch (_) {}
   }
 
   /// 私訊她：跟圖鑑點已抽到的卡一樣進練習聊天（D15：就是一場正常練習）。
@@ -112,11 +130,17 @@ class _PracticeCircleFeedScreenState
 
     final query = _query;
     _visited.add(query);
+    // 只在登入者換人時變（token 更新會再送同一個 id）。
+    final owner = ref.watch(
+      practiceCollectionOwnerProvider.select((value) => value.valueOrNull),
+    );
     late AsyncValue<CircleFeedState> feed;
     var unavailable = false;
     for (final visited in _visited) {
       final value = ref.watch(practiceCircleFeedProvider(visited));
-      if (value.valueOrNull?.unavailable ?? false) unavailable = true;
+      if (circleFeedStateFor(value, owner)?.unavailable ?? false) {
+        unavailable = true;
+      }
       if (visited == query) feed = value;
     }
     if (unavailable) {
@@ -125,7 +149,8 @@ class _PracticeCircleFeedScreenState
       return const PracticeMomentsScreen();
     }
 
-    if (!_introChecked && feed.hasValue && !feed.hasError) {
+    final visible = circleFeedStateFor(feed, owner);
+    if (!_introChecked && visible != null && !feed.hasError) {
       _introChecked = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _maybeShowIntro();
@@ -134,7 +159,10 @@ class _PracticeCircleFeedScreenState
 
     final notifier = ref.read(practiceCircleFeedProvider(query).notifier);
     final trending = _tab == CircleFeedTab.forYou
-        ? ref.watch(practiceCircleFeedProvider(_forYouAll)).valueOrNull?.trending ??
+        ? circleFeedStateFor(
+              ref.watch(practiceCircleFeedProvider(_forYouAll)),
+              owner,
+            )?.trending ??
             const <CircleTrendingTopic>[]
         : const <CircleTrendingTopic>[];
     // 相對時間的基準取一次，整屏一致。
@@ -205,10 +233,12 @@ class _PracticeCircleFeedScreenState
                   child: _CircleFeedBody(
                     query: query,
                     feed: feed,
+                    state: visible,
                     now: now,
-                    unlocked: ref.watch(practiceUnlockedProfileIdsProvider),
+                    dmProfileIds: ref.watch(practiceCircleDmProfileIdsProvider),
                     onRetry: notifier.refresh,
-                    onLoadMore: notifier.loadMore,
+                    onLoadMore: () => notifier.loadMore(),
+                    onContinue: () => notifier.loadMore(manual: true),
                     onDm: _openDm,
                   ),
                 ),
@@ -279,19 +309,31 @@ class _CircleFeedBody extends StatelessWidget {
   const _CircleFeedBody({
     required this.query,
     required this.feed,
+    required this.state,
     required this.now,
-    required this.unlocked,
+    required this.dmProfileIds,
     required this.onRetry,
     required this.onLoadMore,
+    required this.onContinue,
     required this.onDm,
   });
 
   final CircleFeedQuery query;
   final AsyncValue<CircleFeedState> feed;
+
+  /// 可以顯示的內容（[circleFeedStateFor]）；null＝還沒有目前帳號的內容。
+  final CircleFeedState? state;
   final DateTime now;
-  final Set<String> unlocked;
+
+  /// 可以私訊的她（只有載好的、目前帳號的圖鑑）。
+  final Set<String> dmProfileIds;
   final Future<void> Function() onRetry;
+
+  /// 底部自動載入下一頁。
   final Future<void> Function() onLoadMore;
+
+  /// 使用者點「繼續載入」或「再試」（自動載入暫停、或上次失敗時）。
+  final Future<void> Function() onContinue;
   final void Function(CirclePost post) onDm;
 
   @override
@@ -307,7 +349,7 @@ class _CircleFeedBody extends StatelessWidget {
         onRetry: onRetry,
       );
     }
-    final state = feed.valueOrNull;
+    final state = this.state;
     if (state == null) {
       return const PracticeMomentsMessage(
         stateKey: PracticeCircleFeedScreen.loadingKey,
@@ -355,7 +397,9 @@ class _CircleFeedBody extends StatelessWidget {
               ? _LoadMoreFooter(
                   loading: state.loadingMore,
                   failed: state.loadMoreFailed,
+                  paused: state.autoLoadPaused,
                   onLoadMore: onLoadMore,
+                  onContinue: onContinue,
                 )
               : const _EndOfFeed();
         }
@@ -363,24 +407,29 @@ class _CircleFeedBody extends StatelessWidget {
         return CirclePostTile(
           post: post,
           now: now,
-          onDm: circlePostShowsDm(post, unlocked) ? () => onDm(post) : null,
+          onDm: circlePostShowsDm(post, dmProfileIds) ? () => onDm(post) : null,
         );
       },
     );
   }
 }
 
-/// 列表底部：出現在畫面附近時自動載入下一頁；失敗時改成點一下重試。
+/// 列表底部：出現在畫面附近時自動載入下一頁；失敗時改成點一下重試；連續幾次都沒有新的
+/// 貼文時暫停自動載入，改成點一下繼續（#138 主審第 1 輪 P2）。
 class _LoadMoreFooter extends StatefulWidget {
   const _LoadMoreFooter({
     required this.loading,
     required this.failed,
+    required this.paused,
     required this.onLoadMore,
+    required this.onContinue,
   });
 
   final bool loading;
   final bool failed;
+  final bool paused;
   final Future<void> Function() onLoadMore;
+  final Future<void> Function() onContinue;
 
   @override
   State<_LoadMoreFooter> createState() => _LoadMoreFooterState();
@@ -399,24 +448,30 @@ class _LoadMoreFooterState extends State<_LoadMoreFooter> {
     _maybeLoad();
   }
 
+  bool get _canAutoLoad =>
+      !widget.loading && !widget.failed && !widget.paused;
+
   /// 底部被建出來＝快捲到底了（列表只建畫面附近的項目）。下一頁很短、底部還在畫面上
-  /// 時，載完會再觸發一次，直到填滿或到底。失敗後不自動重打，等使用者點。
+  /// 時，載完會再觸發一次，直到填滿、到底，或連續幾次沒有新貼文而暫停。失敗或暫停後
+  /// 不自動重打，等使用者點。
   void _maybeLoad() {
-    if (widget.loading || widget.failed) return;
+    if (!_canAutoLoad) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !widget.loading && !widget.failed) widget.onLoadMore();
+      if (mounted && _canAutoLoad) widget.onLoadMore();
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.failed) {
+    if (!widget.loading && (widget.failed || widget.paused)) {
       return Center(
         child: TextButton(
-          key: PracticeCircleFeedScreen.loadMoreRetryKey,
-          onPressed: widget.onLoadMore,
+          key: widget.failed
+              ? PracticeCircleFeedScreen.loadMoreRetryKey
+              : PracticeCircleFeedScreen.loadMoreContinueKey,
+          onPressed: widget.onContinue,
           style: TextButton.styleFrom(foregroundColor: AppColors.ctaStart),
-          child: const Text('載入失敗，點一下再試'),
+          child: Text(widget.failed ? '載入失敗，點一下再試' : '點一下繼續載入'),
         ),
       );
     }

@@ -8,12 +8,14 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_moment_post.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
 
 Map<String, Object?> _passerby({
@@ -361,6 +363,53 @@ void main() {
     });
   });
 
+  group('分頁欄位壞掉不能當成看完（#138 主審第 1 輪 P2）', () {
+    test('nextCursor 不是字串、或是空字串：整頁當成讀取失敗', () async {
+      for (final cursor in <Object?>[42, {'k': 'v'}, <Object?>[], '', '   ', true]) {
+        final api = PracticeChatApiService(
+          invoker: _FakeInvoker(
+            (_) => _ok({..._page(items: [_post()]), 'nextCursor': cursor}),
+          ).call,
+        );
+        await expectLater(
+          api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: '$cursor',
+        );
+      }
+    });
+
+    test('nextCursor 是 null 或正常字串照收', () {
+      expect(CircleFeedPage.fromJson(_page(items: [_post()]))!.nextCursor,
+          isNull);
+      expect(
+        CircleFeedPage.fromJson(_page(items: [_post()], nextCursor: 'c1'))!
+            .nextCursor,
+        'c1',
+      );
+    });
+  });
+
+  test('functions_client 對 400 invalid_mode 丟的例外：照樣當成沒有生活圈（回 null）', () async {
+    final api = PracticeChatApiService(
+      invoker: (_, {required body}) async => throw const FunctionException(
+        status: 400,
+        details: {'error': 'invalid_mode'},
+      ),
+    );
+    expect(await api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou), isNull);
+    final other = PracticeChatApiService(
+      invoker: (_, {required body}) async => throw const FunctionException(
+        status: 401,
+        details: {'error': 'unauthorized'},
+      ),
+    );
+    await expectLater(
+      other.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
+      throwsA(isA<PracticeGenerationFailedException>()),
+    );
+  });
+
   group('PracticeCircleFeedNotifier', () {
     test('第一頁：綁登入者；沒登入時回空、不打 API', () async {
       final invoker = _FakeInvoker((_) => _ok(_page(items: [_post()])));
@@ -588,6 +637,223 @@ void main() {
         container.read(practiceCircleFeedProvider(_forYou)).value!.items,
         hasLength(1),
       );
+    });
+  });
+
+  group('換帳號的隔離（#138 主審第 1 輪 P1）', () {
+    test('A 的下拉重整還沒回來、換成 B 而且 B 先載完：A 最後回來也蓋不掉 B', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final slowRefresh = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        if (calls == 1) return _ok(_page(items: [_post(key: 'c:pb_001:2026-11-27:0')]));
+        if (calls == 2) return slowRefresh.future; // A 的重整
+        return _ok(_page(items: [_post(key: 'c:pb_002:2026-11-27:0')])); // B
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      final a = await container.read(practiceCircleFeedProvider(_forYou).future);
+      expect(a.owner, 'user-a');
+
+      final pendingRefresh =
+          container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      owner.add('user-b');
+      await pumpEventQueue();
+      final b = await container.read(practiceCircleFeedProvider(_forYou).future);
+      expect(b.owner, 'user-b');
+
+      slowRefresh.complete(
+        _ok(_page(items: [_post(key: 'c:pb_009:2026-11-27:0')])),
+      );
+      await pendingRefresh;
+      final state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.owner, 'user-b');
+      expect(state.items.map((p) => p.key), ['c:pb_002:2026-11-27:0']);
+    });
+
+    test('A 的下拉重整還沒回來就登出：回來也不會把 A 的貼文放回去', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final slowRefresh = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1
+            ? _ok(_page(items: [_post()]))
+            : slowRefresh.future;
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      final pendingRefresh =
+          container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      owner.add(null);
+      await pumpEventQueue();
+      final signedOut =
+          await container.read(practiceCircleFeedProvider(_forYou).future);
+      expect(signedOut.owner, isNull);
+      expect(signedOut.items, isEmpty);
+
+      slowRefresh.complete(_ok(_page(items: [_post(key: 'c:pb_009:2026-11-27:0')])));
+      await pendingRefresh;
+      final state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.owner, isNull);
+      expect(state.items, isEmpty);
+    });
+
+    test('私訊用的圖鑑：載入中或讀取失敗（會留著前一個帳號的值）一律當成空的', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final secondCollection = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((body) {
+        if (body['mode'] != 'practice_collection') return _ok(_page());
+        calls++;
+        return calls == 1
+            ? _ok({'profileIds': ['practice_girl_001']})
+            : secondCollection.future;
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleDmProfileIdsProvider, (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCollectionProvider.future);
+      expect(container.read(practiceCircleDmProfileIdsProvider),
+          {'practice_girl_001'});
+
+      owner.add('user-b');
+      await pumpEventQueue();
+      expect(container.read(practiceCircleDmProfileIdsProvider), isEmpty,
+          reason: '換帳號重抓中不能沿用 A 的圖鑑');
+      secondCollection.complete(
+        const PracticeInvokeResponse(status: 500, data: {}),
+      );
+      await pumpEventQueue();
+      expect(container.read(practiceCollectionProvider).hasError, isTrue);
+      expect(container.read(practiceCircleDmProfileIdsProvider), isEmpty,
+          reason: '讀取失敗時 Riverpod 留著 A 的值，也不能用');
+    });
+
+    test('舊的動態也一樣：A 的下拉重整晚回來蓋不掉 B', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final slowRefresh = Completer<PracticeInvokeResponse>();
+      Map<String, Object?> moment(String profileId) => {
+            'profileId': profileId,
+            'postDate': '2026-11-27',
+            'slot': 0,
+            'dayPart': 'evening',
+            'postedAt': '2026-11-27T12:00:00.000Z',
+            'body': '$profileId 的貼文',
+          };
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        if (calls == 1) return _ok({'posts': [moment('practice_girl_001')]});
+        if (calls == 2) return slowRefresh.future;
+        return _ok({'posts': [moment('practice_girl_002')]});
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceMomentsProvider, (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceMomentsProvider.future);
+      final pendingRefresh =
+          container.read(practiceMomentsProvider.notifier).refresh();
+      await pumpEventQueue();
+      owner.add('user-b');
+      await pumpEventQueue();
+      await container.read(practiceMomentsProvider.future);
+      slowRefresh.complete(_ok({'posts': [moment('practice_girl_009')]}));
+      await pendingRefresh;
+      final posts = container.read(practiceMomentsProvider).value!;
+      expect(posts.map((PracticeMomentPost p) => p.profileId),
+          ['practice_girl_002']);
+    });
+  });
+
+  group('自動載入的上限（#138 主審第 1 輪 P2）', () {
+    test('連續 3 次都沒有新的貼文（空頁）：暫停自動載入，點一下才再讀一頁', () async {
+      var page = 0;
+      final invoker = _FakeInvoker((body) {
+        if (body['cursor'] == null) {
+          return _ok(_page(items: [_post()], nextCursor: 'c0'));
+        }
+        page++;
+        return _ok(_page(nextCursor: 'c$page'));
+      });
+      final container = _container(invoker);
+      await _firstPage(container);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      for (var i = 0; i < 5; i++) {
+        await notifier.loadMore();
+      }
+      var state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(invoker.calls, hasLength(1 + kCircleAutoLoadStallLimit));
+      expect(state.autoLoadPaused, isTrue);
+      expect(state.hasMore, isTrue, reason: '還有下一頁，只是先停下來');
+
+      await notifier.loadMore(manual: true);
+      expect(invoker.calls, hasLength(2 + kCircleAutoLoadStallLimit));
+      state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.autoLoadPaused, isTrue);
+    });
+
+    test('全部跟已經載到的重複也算沒有新的；有新的就重新計數', () async {
+      var page = 0;
+      final invoker = _FakeInvoker((body) {
+        if (body['cursor'] == null) {
+          return _ok(_page(items: [_post()], nextCursor: 'c0'));
+        }
+        page++;
+        return _ok(_page(
+          items: [
+            page == 2
+                ? _post(key: 'c:pb_003:2026-11-26:0')
+                : _post(), // 跟第一頁重複
+          ],
+          nextCursor: 'c$page',
+        ));
+      });
+      final container = _container(invoker);
+      await _firstPage(container);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.loadMore();
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.stalledLoads,
+        1,
+      );
+      await notifier.loadMore();
+      final state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.stalledLoads, 0, reason: '第二頁有新的貼文');
+      expect(state.items, hasLength(2));
+    });
+
+    test('游標繞回讀過的（A、B、A）：當作到底，不會一直打轉', () async {
+      final invoker = _FakeInvoker((body) {
+        final cursor = body['cursor'];
+        if (cursor == null) return _ok(_page(items: [_post()], nextCursor: 'A'));
+        return _ok(_page(
+          items: [_post(key: 'c:pb_00${cursor == 'A' ? 3 : 4}:2026-11-26:0')],
+          nextCursor: cursor == 'A' ? 'B' : 'A',
+        ));
+      });
+      final container = _container(invoker);
+      await _firstPage(container);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.loadMore(); // 讀 A，下一個是 B
+      await notifier.loadMore(); // 讀 B，下一個又是 A
+      final state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.hasMore, isFalse);
+      await notifier.loadMore();
+      expect(invoker.calls.map((c) => c['cursor']), [null, 'A', 'B']);
     });
   });
 

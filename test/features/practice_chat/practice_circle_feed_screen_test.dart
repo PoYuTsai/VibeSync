@@ -560,6 +560,125 @@ void main() {
     });
   });
 
+  group('換帳號（#138 主審第 1 輪 P1）', () {
+    testWidgets('換成 B、B 的 feed 與圖鑑都還沒回來：A 的貼文與私訊按鈕馬上不見', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final bFeed = Completer<PracticeInvokeResponse>();
+      final bCollection = Completer<PracticeInvokeResponse>();
+      var feedCalls = 0;
+      var collectionCalls = 0;
+      final server = _FakeServer((_) {
+        feedCalls++;
+        return feedCalls == 1
+            ? _ok(_page([
+                _post(
+                  key: 'g:$_her:2026-11-27:0',
+                  author: _herAuthor(),
+                  body: 'A 看到的她的貼文',
+                ),
+              ]))
+            : bFeed.future;
+      });
+      final collectionInvoke = server.invoke;
+      final app = ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider.overrideWith((ref) => owner.stream),
+          practiceChatApiServiceProvider.overrideWithValue(
+            PracticeChatApiService(
+              invoker: (fn, {required body}) {
+                if (body['mode'] == 'practice_collection') {
+                  collectionCalls++;
+                  if (collectionCalls > 1) return bCollection.future;
+                }
+                return collectionInvoke(fn, body: body);
+              },
+            ),
+          ),
+          practiceCircleIntroStoreProvider.overrideWithValue(
+            InMemoryPracticeCircleIntroStore(
+              seenVersion: kPracticeCircleIntroVersion,
+            ),
+          ),
+        ],
+        child: MaterialApp.router(
+          routerConfig: GoRouter(routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, __) => const PracticeCircleFeedScreen(),
+            ),
+          ]),
+        ),
+      );
+      await tester.pumpWidget(app);
+      owner.add('user-a');
+      await _settle(tester);
+      expect(find.text('A 看到的她的貼文'), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')),
+          findsOneWidget);
+
+      owner.add('user-b');
+      await _settle(tester);
+      expect(find.text('A 看到的她的貼文'), findsNothing,
+          reason: 'B 的請求還沒回來，A 的貼文不能留在畫面上');
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')),
+          findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+
+      bFeed.complete(_ok(_page([
+        _post(
+          key: 'g:$_her:2026-11-28:0',
+          author: _herAuthor(),
+          body: 'B 看到的她的貼文',
+        ),
+      ])));
+      await _settle(tester);
+      expect(find.text('B 看到的她的貼文'), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-28:0')),
+          findsNothing,
+          reason: 'B 的圖鑑還沒載好，私訊按鈕先不顯示');
+
+      bCollection.complete(_ok({'profileIds': [_her]}));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-28:0')),
+          findsOneWidget);
+    });
+  });
+
+  group('自動載入的上限與壞掉的游標（#138 主審第 1 輪 P2）', () {
+    testWidgets('一直回空頁：自動載入停在第 3 次，改成「點一下繼續載入」', (tester) async {
+      var page = 0;
+      final server = _FakeServer((body) {
+        if (body['cursor'] == null) {
+          return _ok(_page([_post(body: '第一頁')], nextCursor: 'c0'));
+        }
+        page++;
+        return _ok(_page(const [], nextCursor: 'c$page'));
+      });
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 20);
+      expect(server.circleCalls, hasLength(1 + 3));
+      expect(find.byKey(PracticeCircleFeedScreen.loadMoreContinueKey),
+          findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadMoreKey), findsNothing);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.loadMoreContinueKey));
+      await _settle(tester, 10);
+      expect(server.circleCalls, hasLength(1 + 4), reason: '點一下只多讀一頁');
+    });
+
+    testWidgets('nextCursor 型別不對：顯示錯誤與重試，不說沒有動態、也不說看完了', (tester) async {
+      final server = _FakeServer(
+        (_) => _ok({..._page([_post()]), 'nextCursor': 42}),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.endKey), findsNothing);
+    });
+  });
+
   group('三種狀態', () {
     testWidgets('載入中：顯示載入狀態與揭露；逾時落到錯誤畫面，不會永遠轉圈', (tester) async {
       final server =
