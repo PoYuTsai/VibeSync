@@ -36,7 +36,10 @@ export type CircleRiskTier = "open" | "conditional";
 
 export interface CircleDomain {
   code: CircleDomainCode;
+  /** 完整名稱，給 prompt 與審稿用（可能帶說明，例如「（虛構世界觀）」）。 */
   name: string;
+  /** App 上的話題標籤與熱門話題；沒寫就用 [name]（Bruce 選定，PR-5 預審 P3）。 */
+  label?: string;
   /** 佔當天路人貼文的比例（0–1）。 */
   dailyShare: number;
   /** true＝`dailyShare` 是上限，不是目標（表中標「≤」）。 */
@@ -97,6 +100,7 @@ export const CIRCLE_DOMAINS: readonly CircleDomain[] = [
   {
     code: "D08",
     name: "娛樂圈（虛構世界觀）",
+    label: "娛樂圈",
     dailyShare: 0.04,
     shareIsCap: false,
     tier: "conditional",
@@ -1646,6 +1650,12 @@ export function circleDomain(code: CircleDomainCode): CircleDomain {
   const domain = DOMAIN_BY_CODE.get(code);
   if (!domain) throw new RangeError(`unknown circle domain ${code}`);
   return domain;
+}
+
+/** App 上顯示的話題名（話題標籤、熱門話題）。 */
+export function circleDomainLabel(code: CircleDomainCode): string {
+  const domain = circleDomain(code);
+  return domain.label ?? domain.name;
 }
 
 export function circleFormat(code: CircleFormatCode): CircleFormat {
