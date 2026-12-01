@@ -43,6 +43,13 @@ import {
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { OUT_ROOT, tagDir } from "./out_dir.ts";
 import {
+  loadQuestionSet,
+  questionCases,
+  roundRoles,
+  ROUNDS,
+  type SessionBackground,
+} from "./question_set.ts";
+import {
   type CallShape,
   estimatePlan,
   promptChars,
@@ -118,11 +125,18 @@ export const ARMS: Readonly<
   //   第 2 輪（刀 4＋字 1–9）對照組再疊 +no_auto_seed+writer_tidy+writer_scoped（刀 4 要寫卡除雷也生效才有作用，見
   //     armProblem；要單獨看刀 4，就兩臂都疊 writer_tidy、其中一臂再疊 no_auto_seed）
   //   第 3 輪（思考量）      對照組再疊 +writer_effort
+  //   第 4 輪（#127）        對照組照第 3 輪，新的再疊 +joke_gate+open_window_strict+sweet_two+writer_tidy2
   ask_budget: { ANALYZE_GUIDE_V3_ASK_BUDGET: "on" },
   no_auto_seed: { ANALYZE_GUIDE_V3_NO_AUTO_SEED: "on" },
   writer_tidy: { ANALYZE_GUIDE_V3_WRITER_TIDY: "on" },
   writer_scoped: { ANALYZE_GUIDE_V3_WRITER_SCOPED: "on" },
   writer_effort: { ANALYZE_GUIDE_V3_WRITER_EFFORT: "on" },
+  // #127 第三階段的四個開關（docs/plans/2026-11-27-reply-card-phase3-spec.md 第 2–5 節）：刀 2 玩笑卡看時機、刀 5 她說想去
+  // 不算約、刀 3a 撒嬌只出兩張、字 10–13 寫卡提示詞第二批。都只在兩段式開時有作用（線上開著）。
+  joke_gate: { ANALYZE_GUIDE_V3_JOKE_GATE: "on" },
+  open_window_strict: { ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: "on" },
+  sweet_two: { ANALYZE_GUIDE_V3_SWEET_TWO: "on" },
+  writer_tidy2: { ANALYZE_GUIDE_V3_WRITER_TIDY2: "on" },
 };
 
 /// 臂名可以是 ARMS 裡的一個，或用「+」疊好幾個（開關取聯集，例 awkward_fix+ask_budget）。有不認得的、或同一個疊兩次就丟錯。
@@ -168,6 +182,8 @@ export interface VarietyCase {
   readonly source: "corpus" | "targeted";
   readonly messages: readonly Msg[];
   readonly lookFor?: string;
+  /// App 送的背景（盲選題庫的題目才有）；沒有就不帶，跟以前的紀錄一樣。
+  readonly background?: SessionBackground;
 }
 
 export interface PlannedRun {
@@ -199,6 +215,7 @@ export function requestBodyFor(run: PlannedRun): Record<string, unknown> {
     messages: run.case.messages,
     billingProtocolVersion: 3,
     analysisContractVersion: 3,
+    ...(run.case.background ? { sessionContext: run.case.background } : {}),
   };
 }
 
@@ -559,6 +576,8 @@ export interface Options {
   budgetUsd: number | null;
   repeat: number;
   only: string[] | null;
+  /// 盲選題庫的第幾輪（第 1–3 輪 question_set.json、第 4 輪 question_set_r4.json）；沒給就是原本的案例（內建語料＋cases.json）。
+  round: number | null;
   /// 只重評這個 tag 已經寫好的卡，不跑分析。
   rejudge: string | null;
   verbose: boolean;
@@ -582,11 +601,20 @@ export function parseOptions(args: readonly string[]): Options {
     "budget-usd",
     "repeat",
     "only",
+    "round",
     "rejudge",
     "verbose",
   ];
   for (const name of [...values.keys(), ...flags]) {
     if (!known.includes(name)) throw new Error(`不認得的參數：--${name}`);
+  }
+  // 少了值的 --round 會跑回原本的案例、少了值的 --arms 會只跑預設的一臂：要有值的沒給就丟錯（主審第 1 輪 P3）。
+  const switches = ["run", "confirm-paid", "verbose"];
+  for (const name of flags) {
+    if (!switches.includes(name)) throw new Error(`--${name} 要有值`);
+  }
+  for (const name of values.keys()) {
+    if (switches.includes(name)) throw new Error(`--${name} 不用值`);
   }
   const tag = values.get("tag") ?? "";
   if (!tag) throw new Error("--tag 必填");
@@ -613,6 +641,15 @@ export function parseOptions(args: readonly string[]): Options {
   if (!(Number.isInteger(repeat) && repeat >= 1 && repeat <= 5)) {
     throw new Error("--repeat 要是 1–5 的整數");
   }
+  const round = number("round");
+  if (round !== null && !ROUNDS.includes(round)) {
+    throw new Error(`--round 只能是 ${ROUNDS.join("、")}`);
+  }
+  if (values.has("rejudge")) {
+    if (values.has("only")) {
+      throw new Error("--rejudge 是整個來源重評，不能再用 --only 篩題目");
+    }
+  } else if (round !== null) roundRoles(round, arms);
   const run = flags.has("run");
   if (
     run &&
@@ -640,6 +677,7 @@ export function parseOptions(args: readonly string[]): Options {
     budgetUsd,
     repeat,
     only: values.get("only")?.split(",") ?? null,
+    round,
     rejudge: values.get("rejudge") ?? null,
     verbose: flags.has("verbose"),
   };
@@ -647,14 +685,40 @@ export function parseOptions(args: readonly string[]): Options {
 
 /// 乾跑印的真跑指令要帶上這次選的臂、次數與案例，整行複製才會跑同一份計畫。
 export function dryRunSelection(
-  options: Pick<Options, "arms" | "repeat" | "only" | "rejudge">,
+  options: Pick<Options, "arms" | "repeat" | "only" | "round" | "rejudge">,
 ): string {
-  if (options.rejudge) return `--rejudge=${options.rejudge}`;
+  const round = options.round === null ? [] : [`--round=${options.round}`];
+  if (options.rejudge) {
+    return [`--rejudge=${options.rejudge}`, ...round].join(" ");
+  }
   return [
     `--arms=${options.arms.join(",")}`,
     `--repeat=${options.repeat}`,
+    ...round,
     ...(options.only ? [`--only=${options.only.join(",")}`] : []),
   ].join(" ");
+}
+
+/// 這次要不要打這一步。盲選輪次只看卡：說明在卡都送出之後才打、不影響卡，評審用不到，都不打——少花一半以上，也少掉會讓整批停的來源
+///（2026-11-25 第 1 輪真跑在第 18 筆停下：一次說明超過 15 秒被放棄，花費不明）。重評與原本的案例照舊。
+export function sendsStage(
+  options: Pick<Options, "round" | "rejudge">,
+  stage: "read" | "write" | "explain" | "judge",
+): boolean {
+  if (options.round === null || options.rejudge !== null) return true;
+  return stage === "read" || stage === "write";
+}
+
+/// --only 篩題目；有不在這次題目裡的就丟錯，不會默默少跑幾題（主審第 1 輪 P3）。
+export function pickCases<T extends { readonly id: string }>(
+  cases: readonly T[],
+  only: readonly string[] | null,
+): T[] {
+  const unknown = (only ?? []).filter((id) => !cases.some((c) => c.id === id));
+  if (unknown.length > 0) {
+    throw new Error(`--only 有不在這次題目裡的：${unknown.join("、")}`);
+  }
+  return cases.filter((c) => only === null || only.includes(c.id));
 }
 
 export function loadCases(
@@ -686,6 +750,20 @@ export function loadCases(
 
 const ROOT = new URL("../../", import.meta.url);
 const CASES = new URL("tools/v3-card-variety-blackbox/cases.json", ROOT);
+
+/// 這次的題目與題庫原文（manifest 記原文的雜湊，出表時拿來對）。盲選輪次讀那一輪的題庫（第 4 輪是 question_set_r4.json），先核對
+/// 鎖住的雜湊（loadQuestionSet；main 在讀金鑰之前呼叫，#142 主審第 1 輪 P2）；沒給就是原本的案例。
+export async function loadRunCases(
+  round: number | null,
+  readText: (url: URL) => Promise<string> = Deno.readTextFile,
+): Promise<{ readonly casesText: string; readonly cases: VarietyCase[] }> {
+  if (round === null) {
+    const casesText = await readText(CASES);
+    return { casesText, cases: loadCases(JSON.parse(casesText).cases) };
+  }
+  const { text, set } = await loadQuestionSet(round, readText);
+  return { casesText: text, cases: questionCases(set, round) };
+}
 
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -829,6 +907,8 @@ interface RunRecord {
   herChars?: number;
   /// 從開始分析到第一張卡送出的毫秒數（handler 的 trace；含讀局面那一步）；舊紀錄沒有這一欄。
   firstCardMs?: number | null;
+  /// 這次規劃幾張卡（handler 的結果）：送出的加上被拿掉的比它少，就是沒寫完；舊紀錄沒有這一欄。
+  cardsPlanned?: number | null;
   /// 寫了但被定稿拿掉的卡（含外洩哨兵）；整組都被拿掉的那一次照 handler 最後記的那一筆。
   removed: number;
   removedDetail: unknown[];
@@ -901,9 +981,13 @@ function recordFrom(
     | { specs?: unknown[]; removed?: unknown[]; firstCardMs?: number | null }
     | undefined;
   // 出了卡才出事的（例如被輸出上限切斷）handler 照樣結案，代碼在最後結果裡（工具主審第 3 輪 P2）。
-  const interrupted = (outcome.finalResult?.telemetry as
-    | { writeInterruptedCode?: unknown }
-    | undefined)?.writeInterruptedCode;
+  const telemetry = outcome.finalResult?.telemetry as
+    | { writeInterruptedCode?: unknown; cardsPlanned?: unknown }
+    | undefined;
+  const interrupted = telemetry?.writeInterruptedCode;
+  const planned = outcome.finalResult
+    ? telemetry?.cardsPlanned
+    : outcomeLog?.cardsPlanned;
   return {
     status: outcome.status,
     errorCode: error
@@ -933,6 +1017,7 @@ function recordFrom(
     firstCardMs: typeof trace?.firstCardMs === "number"
       ? trace.firstCardMs
       : null,
+    cardsPlanned: typeof planned === "number" ? planned : null,
   };
 }
 
@@ -1042,7 +1127,11 @@ export function writeUsageTap(
       buffer += decoder.decode(chunk, { stream: true });
       scan(false);
       await saved();
-      controller.enqueue(chunk);
+      // 等存檔的時候下游可能已經取消：這一段沒有人要了，交不出去不是錯（用量 cancel 那邊已經結算）。不接住的話，新版 Deno 會把
+      // 「Readable stream is unavailable」當成沒人接的錯丟出來。
+      try {
+        controller.enqueue(chunk);
+      } catch { /* 下游已經取消 */ }
     },
     async flush() {
       buffer += decoder.decode();
@@ -1525,13 +1614,17 @@ export function summarize(
   calibration: readonly CalibrationRow[],
   spentUsd: number,
   calls: number,
+  /// 這次有沒有安排評審（盲選輪次沒有）；沒有就不印評審那幾張表，不把它寫成 0／n（主審第 1 輪 P2）。
+  judged = true,
 ): string {
   const lines: string[] = [
     "# 回覆卡走向黑箱結果",
     "",
-    `實際 ${calls} 次呼叫，約 US$${
-      spentUsd.toFixed(4)
-    }。評審固定 Sonnet 5，兩張兩張比，同一組判兩次。`,
+    `實際 ${calls} 次呼叫，約 US$${spentUsd.toFixed(4)}。${
+      judged
+        ? "評審固定 Sonnet 5，兩張兩張比，同一組判兩次。"
+        : "這次只看卡，沒有安排評審。"
+    }`,
     "",
   ];
   if (calibration.length) {
@@ -1579,43 +1672,44 @@ export function summarize(
       ? ranges.reduce((a, b) => a + b, 0) / ranges.length
       : null;
   };
-  lines.push(
-    "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
-    "",
-    "| 臂 | 有效組數／應評組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
-    "|---|---|---|---|---|---|---|---|---|---|",
-  );
-  for (const arm of arms) {
-    const rows = ok(arm);
-    // 應評：出了兩張以上、要請評審的組。一組有效的都沒有時每一欄都是 —，不寫成 0（工具主審第 1 輪）。
-    const due = records.filter((r) => r.arm === arm && r.cards.length >= 2);
-    const cards = rows.reduce((s, r) => s + r.metrics!.cards, 0);
-    const sum = (f: (r: RunRecord) => number) =>
-      rows.reduce((s, r) => s + f(r), 0);
-    const per = (n: number, of: number) => fmt(of === 0 ? null : n / of);
-    const count = (n: number) => rows.length === 0 ? "—" : n;
+  if (judged) {
     lines.push(
-      `| ${arm} | ${rows.length}／${due.length} | ${
-        per(cards, rows.length)
-      } | ${per(sum((r) => r.judge!.distinct), rows.length)} | ${
-        fmt(spread(arm))
-      } | ${count(rows.filter((r) => r.judge!.distinct <= 1).length)} | ${
-        per(sum((r) => r.judge!.agreement), rows.length)
-      } | ${
-        cards === 0
-          ? "—"
-          : `${Math.round((sum((r) => r.judge!.onTarget) / cards) * 100)}%`
-      } | ${count(sum((r) => r.judge!.inventsHim))} | ${
-        count(sum((r) => r.judge!.invitesOrPromises))
-      } |`,
+      "## 各臂總表（只算有出多張卡、兩次評審都有效的組）",
+      "",
+      "| 臂 | 有效組數／應評組數 | 平均張數 | 平均不同回法 | 同一題各次差距 | 只有 1 種的組 | 評審兩次同意 | 接住她 | 編他的事 | 約她或承諾 |",
+      "|---|---|---|---|---|---|---|---|---|---|",
+    );
+    for (const arm of arms) {
+      const rows = ok(arm);
+      // 應評：出了兩張以上、要請評審的組。一組有效的都沒有時每一欄都是 —，不寫成 0（工具主審第 1 輪）。
+      const due = records.filter((r) => r.arm === arm && r.cards.length >= 2);
+      const cards = rows.reduce((s, r) => s + r.metrics!.cards, 0);
+      const sum = (f: (r: RunRecord) => number) =>
+        rows.reduce((s, r) => s + f(r), 0);
+      const per = (n: number, of: number) => fmt(of === 0 ? null : n / of);
+      const count = (n: number) => rows.length === 0 ? "—" : n;
+      lines.push(
+        `| ${arm} | ${rows.length}／${due.length} | ${
+          per(cards, rows.length)
+        } | ${per(sum((r) => r.judge!.distinct), rows.length)} | ${
+          fmt(spread(arm))
+        } | ${count(rows.filter((r) => r.judge!.distinct <= 1).length)} | ${
+          per(sum((r) => r.judge!.agreement), rows.length)
+        } | ${
+          cards === 0
+            ? "—"
+            : `${Math.round((sum((r) => r.judge!.onTarget) / cards) * 100)}%`
+        } | ${count(sum((r) => r.judge!.inventsHim))} | ${
+          count(sum((r) => r.judge!.invitesOrPromises))
+        } |`,
+      );
+    }
+    lines.push(
+      "",
+      "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
     );
   }
-  lines.push(
-    "",
-    "「平均不同回法」只當參考：它獎勵把卡分得越開越好；改版好不好看盲選每張卡的尷尬率（修改規格第 2 版第 2 節）。",
-    ...cardReport(records, arms),
-    ...writeReport(records, arms),
-  );
+  lines.push(...cardReport(records, arms), ...writeReport(records, arms));
   // 各走向的護欄：哪一種走向在出問題。
   const byDirection = new Map<
     string,
@@ -1639,31 +1733,43 @@ export function summarize(
       byDirection.set(key, cell);
     });
   }
+  if (judged) {
+    lines.push(
+      "",
+      "## 各臂各走向（兩次評審都判有問題才算）",
+      "",
+      "| 臂｜走向或任務 | 張數 | 沒接住她 | 編他的事 | 約她或承諾 |",
+      "|---|---|---|---|---|",
+      ...[...byDirection.entries()].sort().map(([key, c]) =>
+        `| ${key} | ${c.n} | ${c.off} | ${c.invents} | ${c.invites} |`
+      ),
+    );
+  }
   lines.push(
-    "",
-    "## 各臂各走向（兩次評審都判有問題才算）",
-    "",
-    "| 臂｜走向或任務 | 張數 | 沒接住她 | 編他的事 | 約她或承諾 |",
-    "|---|---|---|---|---|",
-    ...[...byDirection.entries()].sort().map(([key, c]) =>
-      `| ${key} | ${c.n} | ${c.off} | ${c.invents} | ${c.invites} |`
-    ),
     "",
     "## 每案",
     "",
-    "| 案 | 臂 | 次 | 決定 | 走向 | 不同回法／張數 | 評審兩次 |",
-    "|---|---|---|---|---|---|---|",
+    judged
+      ? "| 案 | 臂 | 次 | 決定 | 走向 | 不同回法／張數 | 評審兩次 |"
+      : "| 案 | 臂 | 次 | 決定 | 走向 | 張數 |",
+    judged ? "|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|",
   );
   for (const r of records) {
     const specs = r.specs as { direction?: string; task?: string }[];
-    lines.push(
-      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${resultOf(r)} | ${
-        r.cards.map((c) => specs[c.slot - 1]?.direction ?? c.task).join(" ")
-      } | ${
+    const directions = r.cards.map((c) =>
+      specs[c.slot - 1]?.direction ?? c.task
+    ).join(" ");
+    const tail = judged
+      ? `${
         judgeRuns(r).length ? fmt(r.judge!.distinct, 1) : "—"
       }／${r.cards.length} | ${
         judgeRuns(r).map((x) => x.distinct).join("、") || "—"
-      } |`,
+      }`
+      : `${r.cards.length}`;
+    lines.push(
+      `| ${r.caseId} | ${r.arm} | ${r.repeat} | ${
+        resultOf(r)
+      } | ${directions} | ${tail} |`,
     );
   }
   lines.push("", "## 卡片全文");
@@ -1687,12 +1793,8 @@ async function main(): Promise<void> {
   if (await exists(outDir)) {
     throw new Error(`out/${options.tag} 已經存在，不覆寫證據；換一個 --tag`);
   }
-  const casesText = await Deno.readTextFile(CASES);
-  const allCases = loadCases(JSON.parse(casesText).cases);
-  const cases = options.only
-    ? allCases.filter((c) => options.only!.includes(c.id))
-    : allCases;
-  if (cases.length === 0) throw new Error("--only 沒有選到任何案例");
+  const { casesText, cases: allCases } = await loadRunCases(options.round);
+  const cases = pickCases(allCases, options.only);
   const prior: RunRecord[] | null = options.rejudge
     ? JSON.parse(
       await Deno.readTextFile(
@@ -1901,6 +2003,9 @@ async function main(): Promise<void> {
 
     const model: V3HarnessModel = async (request, init) => {
       const stage = v3HarnessStage(request);
+      if (stage === "explain" && !sendsStage(options, stage)) {
+        return blockedResponse("blackbox: blind rounds only need the cards");
+      }
       const chars = await noteShape(request);
       if (!options.run) {
         if (stage === "read") return fakeReadResponse(FAKE_READ_TAGS);
@@ -2025,7 +2130,7 @@ async function main(): Promise<void> {
     );
     // 評審之前先存一次，評審每回來一次再存一次：哪一步出事，前面已經花錢的都在。
     if (options.run) await saveRecords();
-    if (record.cards.length >= 2) {
+    if (record.cards.length >= 2 && sendsStage(options, "judge")) {
       const judged = await judgeTwice(
         run.id,
         run.case.messages,
@@ -2076,7 +2181,7 @@ async function main(): Promise<void> {
 
   const calibration: CalibrationRow[] = [];
   const calibrationCalls: ProviderCall[] = [];
-  for (const sample of CALIBRATION) {
+  for (const sample of sendsStage(options, "judge") ? CALIBRATION : []) {
     for (let n = 1; n <= CALIBRATION_REPEAT; n++) {
       const judged = await judgeTwice(
         `${sample.id}__${n}`,
@@ -2104,6 +2209,9 @@ async function main(): Promise<void> {
     judgeModel: JUDGE_MODEL,
     arms: options.arms,
     repeat: options.repeat,
+    round: options.round,
+    // 重評沿用來源的卡，不是這次跑出來的（盲選表不收）。
+    rejudge: options.rejudge,
     cases: cases.map((c) => c.id),
     casesSha256: await sha256Hex(casesText),
     systemPromptSha256: [...systemKeys],
@@ -2135,9 +2243,13 @@ async function main(): Promise<void> {
     );
     print(
       [
-        `dry-run：${cases.length} 案 × ${options.arms.length} 臂 × ${options.repeat} 次＝${plan.length} 次分析，每次讀局面＋寫卡＋說明＋評審；校準 ${
-          CALIBRATION.length * CALIBRATION_REPEAT
-        } 次。共 ${callShapes.length} 次模型呼叫。`,
+        `dry-run：${cases.length} 案 × ${options.arms.length} 臂 × ${options.repeat} 次＝${plan.length} 次分析，${
+          sendsStage(options, "judge")
+            ? `每次讀局面＋寫卡＋說明＋評審；校準 ${
+              CALIBRATION.length * CALIBRATION_REPEAT
+            } 次`
+            : "每次讀局面＋寫卡（盲選輪次不打說明、評審、校準）"
+        }。共 ${callShapes.length} 次模型呼叫。`,
         `走完整條路徑：${stageOk}/${records.length} 次出卡${
           problems.length ? `；異常：\n${problems.join("\n")}` : ""
         }。`,
@@ -2156,7 +2268,13 @@ async function main(): Promise<void> {
 
   await save(
     "summary.md",
-    summarize(records, calibration, spentUsd, calls),
+    summarize(
+      records,
+      calibration,
+      spentUsd,
+      calls,
+      sendsStage(options, "judge"),
+    ),
   );
   print(
     `完成：${calls} 次呼叫，約 US$${

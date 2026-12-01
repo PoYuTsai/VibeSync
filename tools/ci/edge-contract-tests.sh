@@ -34,6 +34,9 @@
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
 #   卡片文字、付費閘門（沿用 #126 的規則）、一張接一張送的流程、合併與報表。假的 fetch 與假的檔案，不連網、不寫檔；
 #   它放在 tools/，合併時不會觸發 Edge 部署。
+# - tools/v3-card-variety-blackbox 的六支測試守回覆卡盲選工具（#125、#127 規格第 8 節）：真跑的付費閘門與兩臂開關、寫卡串流
+#   的旁聽、題庫、逐張標的盲選表（含第 4 輪的舊題與第一張卡）、算分。假的 fetch 與記憶體裡的資料，不連網、不寫檔；也放在 tools/，
+#   不會觸發 Edge 部署。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -113,4 +116,10 @@ deno test --allow-env --allow-read \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
   tools/new-topic-two-stage-eval/run_test.ts \
-  tools/v3-card-check-eval/check_test.ts
+  tools/v3-card-check-eval/check_test.ts \
+  tools/v3-card-variety-blackbox/run_test.ts \
+  tools/v3-card-variety-blackbox/out_dir_test.ts \
+  tools/v3-card-variety-blackbox/question_set_test.ts \
+  tools/v3-card-variety-blackbox/card_sheet_test.ts \
+  tools/v3-card-variety-blackbox/card_sheet_r4_test.ts \
+  tools/v3-card-variety-blackbox/card_score_test.ts
