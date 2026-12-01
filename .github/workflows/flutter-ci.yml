@@ -25,7 +25,9 @@ jobs:
   edge-contracts:
     name: Edge contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 2026-12-01 有好幾次跑到 9 分半以上、一次 10 分 16 秒被取消（測試都過，卡在後面的 Postgres 那一步）；#142 又加了盲選工具的
+    # 測試。調到 20 分，免得出現不是測試壞掉的紅燈（Eric 在 #142 主審第 1 輪的請求）。
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
