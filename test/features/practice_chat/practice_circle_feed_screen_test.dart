@@ -1,0 +1,999 @@
+// 生活圈 feed 畫面（規格 14、16 的 App 列）：
+// - 私訊按鈕只給 server 說可以、而且在圖鑑裡的她；路人與城市帳號永遠沒有。
+// - 頭像：路人讀打包的圖，讀不到退回字加漸層；她有細環；城市帳號是字加漸層。
+// - 分頁、話題篩選、載入更多與到底提示、三種狀態與 AI 揭露。
+// - 舊 server（新 mode 回 400 invalid_mode）或 features.circle 關：退回舊的動態畫面。
+// - 第一次進來跳說明卡，看過的版本記下來。
+// - 這一版貼文不能點。
+//
+// 只換掉最外層的網路呼叫與登入身分，中間的 provider、notifier、API 對應都是產品程式碼。
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+import 'package:vibesync/core/config/environment.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_moments_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/practice_girl_photo.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/practice_moment_tile.dart';
+
+const _her = 'practice_girl_001';
+
+Map<String, Object?> _passerbyAuthor({
+  String id = 'pb_002',
+  String displayName = '米米',
+  String? assetId = 'pb_002',
+  bool canDm = false,
+}) =>
+    {
+      'kind': 'passerby',
+      'id': id,
+      'displayName': displayName,
+      'handle': 'mimi_bakes03',
+      'avatar': {
+        'assetId': assetId,
+        'glyph': displayName.characters.first,
+        'a': '#FFD27A',
+        'b': '#FF9F43',
+      },
+      'canDm': canDm,
+      'simulated': true,
+    };
+
+Map<String, Object?> _cityAuthor() => {
+      'kind': 'city',
+      'id': 'city_taipei',
+      'displayName': '台北日常',
+      'handle': 'taipei_daily',
+      'avatar': {'assetId': null, 'glyph': '北', 'a': '#9FC7E8', 'b': '#4F86C6'},
+      'canDm': false,
+      'simulated': true,
+    };
+
+Map<String, Object?> _herAuthor({String id = _her, bool canDm = true}) => {
+      'kind': 'her',
+      'id': id,
+      'displayName': '她本人',
+      'handle': null,
+      'avatar': null,
+      'canDm': canDm,
+      'simulated': true,
+    };
+
+int _seq = 0;
+
+Map<String, Object?> _post({
+  String? key,
+  Map<String, Object?>? author,
+  String body = '排了四十分鐘的蔥油餅，老闆說今天最後一鍋',
+  Duration ago = const Duration(minutes: 32),
+  String? topicTag = '美食',
+  String? imageId,
+  String? imageUrl,
+  List<Object?> preview = const [],
+}) {
+  final who = author ?? _passerbyAuthor();
+  return {
+    'kind': 'post',
+    'key': key ??
+        '${who['kind'] == 'her' ? 'g' : 'c'}:${who['id']}:2026-11-${10 + (_seq++ % 18)}:${_seq % 2}',
+    'author': who,
+    'postedAt': DateTime.now().toUtc().subtract(ago).toIso8601String(),
+    'body': body,
+    'imageUrl': imageUrl,
+    'imageId': imageId,
+    'topicCode': topicTag == null ? null : 'D01',
+    'topicTag': who['kind'] == 'her' ? null : topicTag,
+    'eventId': null,
+    'counts': {'likes': 41, 'replies': 6},
+    'likedByMe': false,
+    'thread': {'status': 'ready', 'preview': preview, 'myBranchCount': 0},
+  };
+}
+
+Map<String, Object?> _page(
+  List<Object?> items, {
+  String? nextCursor,
+  List<Object?> trending = const [],
+  bool circle = true,
+}) =>
+    {
+      'items': items,
+      'nextCursor': nextCursor,
+      'trending': trending,
+      'features': {'circle': circle, 'replies': false, 'dmQuote': false},
+      'serverNow': DateTime.now().toUtc().toIso8601String(),
+    };
+
+PracticeInvokeResponse _ok(Object? data) =>
+    PracticeInvokeResponse(status: 200, data: data);
+
+const _invalidMode = PracticeInvokeResponse(
+  status: 400,
+  data: {'error': 'invalid_mode'},
+);
+
+/// 假的 practice-chat：生活圈、舊的動態、圖鑑三個 mode。每一次呼叫都記下來。
+class _FakeServer {
+  _FakeServer(this.circle, {Set<String>? collection})
+      : collection = collection ?? {_her};
+
+  FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body) circle;
+  final Set<String> collection;
+  final List<Map<String, dynamic>> calls = [];
+
+  Future<PracticeInvokeResponse> invoke(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async {
+    calls.add(body);
+    switch (body['mode']) {
+      case 'practice_collection':
+        return _ok({'profileIds': collection.toList()});
+      case 'practice_moments':
+        return _ok({'posts': const []});
+      case 'practice_circle_feed':
+        return circle(body);
+    }
+    return _invalidMode;
+  }
+
+  List<Map<String, dynamic>> get circleCalls =>
+      calls.where((c) => c['mode'] == 'practice_circle_feed').toList();
+
+  int get momentsCalls =>
+      calls.where((c) => c['mode'] == 'practice_moments').length;
+}
+
+/// 可以離開再進來的殼（同一個 ProviderScope），驗「生活圈開關的短期記憶」。
+class _EnterLeaveHost extends StatefulWidget {
+  const _EnterLeaveHost();
+
+  @override
+  State<_EnterLeaveHost> createState() => _EnterLeaveHostState();
+}
+
+class _EnterLeaveHostState extends State<_EnterLeaveHost> {
+  bool _showing = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Row(
+          children: [
+            TextButton(
+              key: const ValueKey('leave'),
+              onPressed: () => setState(() => _showing = false),
+              child: const Text('離開'),
+            ),
+            TextButton(
+              key: const ValueKey('enter'),
+              onPressed: () => setState(() => _showing = true),
+              child: const Text('進入'),
+            ),
+          ],
+        ),
+        Expanded(
+          child: _showing
+              ? const PracticeCircleFeedScreen()
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+}
+
+Widget _app(
+  _FakeServer server, {
+  PracticeCircleIntroStore? intro,
+  Widget home = const PracticeCircleFeedScreen(),
+  Stream<String?>? owner,
+}) {
+  final router = GoRouter(
+    routes: [
+      GoRoute(path: '/', builder: (_, __) => home),
+      GoRoute(
+        path: '/practice-chat',
+        builder: (_, state) => Scaffold(
+          body: Text('chat:${state.uri.queryParameters['profileId']}'),
+        ),
+      ),
+    ],
+  );
+  return ProviderScope(
+    overrides: [
+      practiceCollectionOwnerProvider.overrideWith(
+        (ref) => owner ?? Stream<String?>.value('user-1'),
+      ),
+      practiceChatApiServiceProvider.overrideWithValue(
+        PracticeChatApiService(invoker: server.invoke),
+      ),
+      practiceCircleIntroStoreProvider.overrideWithValue(
+        intro ??
+            InMemoryPracticeCircleIntroStore(
+              seenVersion: kPracticeCircleIntroVersion,
+            ),
+      ),
+    ],
+    child: MaterialApp.router(routerConfig: router),
+  );
+}
+
+/// 讓假 server 的回應（microtask）跑完並畫出來。列表底部的轉圈會讓 pumpAndSettle
+/// 永遠等不到，所以用固定幾個 frame。
+Future<void> _settle(WidgetTester tester, [int frames = 6]) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+}
+
+const _disclosure = ValueKey('moments-ai-disclosure');
+
+void main() {
+  group('列表與私訊', () {
+    testWidgets('預設是為你推薦：貼文、熱門話題、到底提示與 AI 揭露都在', (tester) async {
+      final server = _FakeServer((_) => _ok(_page(
+            [
+              _post(body: '捷運上有人外放影片，全車廂被迫一起追劇'),
+              _post(author: _herAuthor(), body: '剪到第三小時，該睡了'),
+              _post(author: _cityAuthor(), body: '週末大稻埕有市集', topicTag: '在地'),
+            ],
+            trending: [
+              {'topic': 'D01', 'label': '美食'},
+              {'topic': 'D05', 'label': '通勤'},
+            ],
+          )));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+
+      expect(server.circleCalls.single['tab'], 'for_you');
+      expect(find.text('捷運上有人外放影片，全車廂被迫一起追劇'), findsOneWidget);
+      expect(find.text('剪到第三小時，該睡了'), findsOneWidget);
+      expect(find.text('週末大稻埕有市集'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.trendingKey), findsOneWidget);
+      expect(find.text('#美食'), findsOneWidget);
+      expect(find.text('#通勤'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.endKey), findsOneWidget);
+      expect(find.text(PracticeCircleFeedScreen.endText), findsOneWidget);
+      expect(find.byKey(_disclosure), findsOneWidget);
+      // 她的名字旁有「已抽到」，路人沒有。
+      expect(find.text('已抽到'), findsOneWidget);
+    });
+
+    testWidgets('私訊：只有在圖鑑裡、server 說可以的她有；按下去進練習聊天', (tester) async {
+      final server = _FakeServer(
+        (_) => _ok(_page([
+          _post(key: 'g:$_her:2026-11-27:0', author: _herAuthor()),
+          _post(
+            key: 'g:practice_girl_002:2026-11-27:0',
+            author: _herAuthor(id: 'practice_girl_002'),
+          ),
+          _post(
+            key: 'g:practice_girl_003:2026-11-27:0',
+            author: _herAuthor(id: 'practice_girl_003', canDm: false),
+          ),
+          _post(
+            key: 'c:pb_002:2026-11-27:0',
+            author: _passerbyAuthor(canDm: true),
+          ),
+        ])),
+        collection: {_her, 'practice_girl_003', 'pb_002'},
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')),
+          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('circle-dm-g:practice_girl_002:2026-11-27:0')),
+        findsNothing,
+        reason: '不在圖鑑裡',
+      );
+      expect(
+        find.byKey(const ValueKey('circle-dm-g:practice_girl_003:2026-11-27:0')),
+        findsNothing,
+        reason: 'server 說不行',
+      );
+      expect(find.byKey(const ValueKey('circle-dm-c:pb_002:2026-11-27:0')),
+          findsNothing,
+          reason: '路人永遠沒有私訊');
+
+      await tester.tap(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')));
+      await tester.pumpAndSettle();
+      expect(find.text('chat:$_her'), findsOneWidget);
+    });
+
+    testWidgets('這一版貼文不能點：點內文不會換頁', (tester) async {
+      final server = _FakeServer((_) => _ok(_page([
+            _post(author: _herAuthor(), body: '點我也不會換頁'),
+          ])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await tester.tap(find.text('點我也不會換頁'));
+      await _settle(tester);
+      expect(find.text('點我也不會換頁'), findsOneWidget);
+      expect(find.textContaining('chat:'), findsNothing);
+    });
+
+    testWidgets('串預覽最多兩則，名字與內容都畫出來', (tester) async {
+      Map<String, Object?> comment(String key, String body) => {
+            'key': key,
+            'n': 1,
+            'parentN': null,
+            'author': _passerbyAuthor(id: 'pb_003', displayName: '阿凱'),
+            'body': body,
+            'postedAt': DateTime.now().toUtc().toIso8601String(),
+            'likes': 2,
+            'likedByMe': false,
+          };
+      final server = _FakeServer((_) => _ok(_page([
+            _post(preview: [
+              comment('k#w0.1', '值得排，但四十分鐘我會先餓昏'),
+              comment('k#w0.2', '下次帶椅子'),
+              comment('k#w0.3', '第三則不該出現'),
+            ]),
+          ])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.textContaining('值得排，但四十分鐘我會先餓昏'), findsOneWidget);
+      expect(find.textContaining('下次帶椅子'), findsOneWidget);
+      expect(find.textContaining('第三則不該出現'), findsNothing);
+    });
+  });
+
+  group('頭像', () {
+    testWidgets('路人讀打包的圖；形狀不對或檔案不在就退回字加漸層；城市帳號是字；她有環',
+        (tester) async {
+      final server = _FakeServer((_) => _ok(_page([
+            _post(author: _passerbyAuthor()),
+            _post(
+              author: _passerbyAuthor(
+                id: 'pb_050',
+                displayName: '小安',
+                assetId: '../pb_050',
+              ),
+            ),
+            _post(
+              author: _passerbyAuthor(
+                id: 'pb_999',
+                displayName: '阿九',
+                assetId: 'pb_999',
+              ),
+            ),
+            _post(author: _cityAuthor()),
+            _post(author: _herAuthor()),
+          ])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      // 讀檔是真的 I/O：讓讀不到的那張走到 errorBuilder。
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      );
+      await _settle(tester);
+
+      expect(find.byKey(const ValueKey('circle-avatar-image-pb_002')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-avatar-glyph-pb_002')),
+          findsNothing,
+          reason: '圖在，不該退回字');
+      expect(find.byKey(const ValueKey('circle-avatar-image-pb_050')),
+          findsNothing,
+          reason: '形狀不對的 assetId 不拿去組路徑');
+      expect(find.byKey(const ValueKey('circle-avatar-glyph-pb_050')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-avatar-glyph-pb_999')),
+          findsOneWidget,
+          reason: '檔案不在：errorBuilder 退回字加漸層');
+      expect(find.byKey(const ValueKey('circle-avatar-glyph-city_taipei')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-avatar-her-$_her')),
+          findsOneWidget);
+      expect(find.byType(PracticeGirlPhoto), findsOneWidget);
+    });
+  });
+
+  group('分頁與話題', () {
+    testWidgets('切到追蹤中打 following；切回為你推薦沿用已經載到的，不重打', (tester) async {
+      final server = _FakeServer((body) => _ok(_page([
+            _post(
+              author: _herAuthor(),
+              body: body['tab'] == 'following' ? '追蹤中的貼文' : '為你推薦的貼文',
+            ),
+          ])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.text('為你推薦的貼文'), findsOneWidget);
+
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      expect(server.circleCalls.last['tab'], 'following');
+      expect(find.text('追蹤中的貼文'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.trendingKey), findsNothing);
+
+      await tester.tap(find.text('為你推薦'));
+      await _settle(tester);
+      expect(find.text('為你推薦的貼文'), findsOneWidget);
+      expect(server.circleCalls, hasLength(2));
+    });
+
+    testWidgets('點話題只看那個話題；再點一次回到全部（不重打）', (tester) async {
+      // 跟 server 一樣：篩了話題的那一頁，熱門只剩那個話題。
+      final server = _FakeServer((body) => _ok(_page(
+            [
+              _post(body: body['topic'] == 'D05' ? '只有通勤' : '全部的貼文'),
+            ],
+            trending: body['topic'] == 'D05'
+                ? [
+                    {'topic': 'D05', 'label': '通勤'},
+                  ]
+                : [
+                    {'topic': 'D01', 'label': '美食'},
+                    {'topic': 'D05', 'label': '通勤'},
+                  ],
+          )));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+
+      await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+      await _settle(tester);
+      expect(server.circleCalls.last['topic'], 'D05');
+      expect(find.text('只有通勤'), findsOneWidget);
+      // 熱門列照舊是不篩話題那一頁的熱門：別的話題也還點得到，也點得回全部。
+      expect(find.byKey(const ValueKey('circle-topic-D05')), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-topic-D01')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+      await _settle(tester);
+      expect(find.text('全部的貼文'), findsOneWidget);
+      expect(server.circleCalls, hasLength(2));
+    });
+
+    testWidgets('篩選中的話題掉出熱門（例如換帳號後重抓）：chip 照樣在、照樣點得回全部',
+        (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      var trending = <Object?>[
+        {'topic': 'D01', 'label': '美食'},
+        {'topic': 'D05', 'label': '通勤'},
+      ];
+      final server = _FakeServer((body) => _ok(_page(
+            [_post(body: body['topic'] == 'D05' ? '只有通勤' : '全部的貼文')],
+            trending: body['topic'] == 'D05'
+                ? [
+                    {'topic': 'D05', 'label': '通勤'},
+                  ]
+                : trending,
+          )));
+      await tester.pumpWidget(_app(server, owner: owner.stream));
+      owner.add('user-1');
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+      await _settle(tester);
+      expect(find.text('只有通勤'), findsOneWidget);
+
+      trending = [
+        {'topic': 'D01', 'label': '美食'},
+      ];
+      owner.add('user-2');
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('circle-topic-D05')), findsOneWidget);
+      expect(find.text('#通勤'), findsOneWidget, reason: '標籤照舊，不會變成代碼');
+
+      await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+      await _settle(tester);
+      expect(find.text('全部的貼文'), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-topic-D05')), findsNothing);
+    });
+  });
+
+  group('載入更多', () {
+    testWidgets('捲到底自動載下一頁，接在後面；最後顯示到底提示', (tester) async {
+      final server = _FakeServer((body) => body['cursor'] == null
+          ? _ok(_page([_post(body: '第一頁')], nextCursor: 'c1'))
+          : _ok(_page([_post(body: '第二頁')])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 10);
+
+      expect(server.circleCalls.map((c) => c['cursor']), [null, 'c1']);
+      expect(find.text('第一頁'), findsOneWidget);
+      expect(find.text('第二頁'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.endKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadMoreKey), findsNothing);
+    });
+
+    testWidgets('載入更多失敗：留著已經載到的，點一下重試', (tester) async {
+      var failed = false;
+      final server = _FakeServer((body) {
+        if (body['cursor'] == null) {
+          return _ok(_page([_post(body: '第一頁')], nextCursor: 'c1'));
+        }
+        if (!failed) {
+          failed = true;
+          return const PracticeInvokeResponse(status: 500, data: {});
+        }
+        return _ok(_page([_post(body: '第二頁')]));
+      });
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 10);
+
+      expect(find.text('第一頁'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey),
+          findsOneWidget);
+      expect(server.circleCalls, hasLength(2), reason: '失敗後不自動重打');
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey));
+      await _settle(tester, 10);
+      expect(find.text('第二頁'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.endKey), findsOneWidget);
+    });
+
+    testWidgets('第一頁全被過濾掉但還有下一頁：不說沒有動態，自動往下讀', (tester) async {
+      final server = _FakeServer((body) => body['cursor'] == null
+          ? _ok(_page(const [], nextCursor: 'c1'))
+          : _ok(_page([_post(body: '第二頁才有的貼文')])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 10);
+      expect(server.circleCalls.map((c) => c['cursor']), [null, 'c1']);
+      expect(find.text('第二頁才有的貼文'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsNothing);
+    });
+
+    testWidgets('載入更多時 server 把生活圈關了：畫面退回舊的動態畫面', (tester) async {
+      final server = _FakeServer((body) => body['cursor'] == null
+          ? _ok(_page([_post(body: '第一頁')], nextCursor: 'c1'))
+          : _invalidMode);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 10);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.tabsKey), findsNothing);
+    });
+  });
+
+  group('換帳號（#138 主審第 1 輪 P1）', () {
+    testWidgets('換成 B、B 的 feed 與圖鑑都還沒回來：A 的貼文與私訊按鈕馬上不見', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final bFeed = Completer<PracticeInvokeResponse>();
+      final bCollection = Completer<PracticeInvokeResponse>();
+      var feedCalls = 0;
+      var collectionCalls = 0;
+      final server = _FakeServer((_) {
+        feedCalls++;
+        return feedCalls == 1
+            ? _ok(_page([
+                _post(
+                  key: 'g:$_her:2026-11-27:0',
+                  author: _herAuthor(),
+                  body: 'A 看到的她的貼文',
+                ),
+              ]))
+            : bFeed.future;
+      });
+      final collectionInvoke = server.invoke;
+      final app = ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider.overrideWith((ref) => owner.stream),
+          practiceChatApiServiceProvider.overrideWithValue(
+            PracticeChatApiService(
+              invoker: (fn, {required body}) {
+                if (body['mode'] == 'practice_collection') {
+                  collectionCalls++;
+                  if (collectionCalls > 1) return bCollection.future;
+                }
+                return collectionInvoke(fn, body: body);
+              },
+            ),
+          ),
+          practiceCircleIntroStoreProvider.overrideWithValue(
+            InMemoryPracticeCircleIntroStore(
+              seenVersion: kPracticeCircleIntroVersion,
+            ),
+          ),
+        ],
+        child: MaterialApp.router(
+          routerConfig: GoRouter(routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, __) => const PracticeCircleFeedScreen(),
+            ),
+          ]),
+        ),
+      );
+      await tester.pumpWidget(app);
+      owner.add('user-a');
+      await _settle(tester);
+      expect(find.text('A 看到的她的貼文'), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')),
+          findsOneWidget);
+
+      owner.add('user-b');
+      await _settle(tester);
+      expect(find.text('A 看到的她的貼文'), findsNothing,
+          reason: 'B 的請求還沒回來，A 的貼文不能留在畫面上');
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-27:0')),
+          findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+
+      bFeed.complete(_ok(_page([
+        _post(
+          key: 'g:$_her:2026-11-28:0',
+          author: _herAuthor(),
+          body: 'B 看到的她的貼文',
+        ),
+      ])));
+      await _settle(tester);
+      expect(find.text('B 看到的她的貼文'), findsOneWidget);
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-28:0')),
+          findsNothing,
+          reason: 'B 的圖鑑還沒載好，私訊按鈕先不顯示');
+
+      bCollection.complete(_ok({'profileIds': [_her]}));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('circle-dm-g:$_her:2026-11-28:0')),
+          findsOneWidget);
+    });
+  });
+
+  group('自動載入的上限與壞掉的游標（#138 主審第 1 輪 P2）', () {
+    testWidgets('一直回空頁：自動載入停在第 3 次，改成「點一下繼續載入」', (tester) async {
+      var page = 0;
+      final server = _FakeServer((body) {
+        if (body['cursor'] == null) {
+          return _ok(_page([_post(body: '第一頁')], nextCursor: 'c0'));
+        }
+        page++;
+        return _ok(_page(const [], nextCursor: 'c$page'));
+      });
+      await tester.pumpWidget(_app(server));
+      await _settle(tester, 20);
+      expect(server.circleCalls, hasLength(1 + 3));
+      expect(find.byKey(PracticeCircleFeedScreen.loadMoreContinueKey),
+          findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadMoreKey), findsNothing);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.loadMoreContinueKey));
+      await _settle(tester, 10);
+      expect(server.circleCalls, hasLength(1 + 4), reason: '點一下只多讀一頁');
+    });
+
+    testWidgets('nextCursor 型別不對：顯示錯誤與重試，不說沒有動態、也不說看完了', (tester) async {
+      final server = _FakeServer(
+        (_) => _ok({..._page([_post()]), 'nextCursor': 42}),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.endKey), findsNothing);
+    });
+  });
+
+  group('三種狀態', () {
+    testWidgets('載入中：顯示載入狀態與揭露；逾時落到錯誤畫面，不會永遠轉圈', (tester) async {
+      final server =
+          _FakeServer((_) => Completer<PracticeInvokeResponse>().future);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+      expect(find.byKey(_disclosure), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 17));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget);
+      expect(find.byKey(_disclosure), findsOneWidget);
+    });
+
+    testWidgets('錯誤：可以重試，成功後換成列表', (tester) async {
+      var fail = true;
+      final server = _FakeServer((_) {
+        if (fail) {
+          fail = false;
+          return const PracticeInvokeResponse(status: 500, data: {});
+        }
+        return _ok(_page([_post(body: '重試成功')]));
+      });
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget);
+      expect(find.byKey(_disclosure), findsOneWidget);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.retryKey));
+      await _settle(tester);
+      expect(find.text('重試成功'), findsOneWidget);
+    });
+
+    testWidgets('空的：兩個分頁各自的說法，不塞假貼文', (tester) async {
+      final server = _FakeServer((_) => _ok(_page(const [])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsOneWidget);
+      expect(find.text('最近 7 天還沒有動態'), findsOneWidget);
+      expect(find.byKey(_disclosure), findsOneWidget);
+
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      expect(find.text('追蹤中還沒有動態'), findsOneWidget);
+    });
+  });
+
+  group('舊 server 相容（14.5）', () {
+    testWidgets('新 mode 回 400 invalid_mode：退回舊的動態畫面；10 分鐘內再進來直接走舊畫面',
+        (tester) async {
+      final server = _FakeServer((_) => _invalidMode);
+      await tester.pumpWidget(_app(server, home: const _EnterLeaveHost()));
+      await _settle(tester);
+
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(server.momentsCalls, 1);
+      expect(find.byKey(_disclosure), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.tabsKey), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('leave')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('enter')));
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(server.circleCalls, hasLength(1), reason: '剛確認過沒有，不再多問一次');
+      expect(server.momentsCalls, 2);
+    });
+
+    testWidgets('features.circle 不是 true：同樣退回舊畫面', (tester) async {
+      final server =
+          _FakeServer((_) => _ok(_page([_post()], circle: false)));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(find.text('排了四十分鐘的蔥油餅，老闆說今天最後一鍋'), findsNothing);
+    });
+
+    testWidgets('切到另一個分頁才遇到舊 server：同樣退回舊畫面', (tester) async {
+      final server = _FakeServer((body) => body['tab'] == 'following'
+          ? _invalidMode
+          : _ok(_page([_post(body: '為你推薦的貼文')])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.text('為你推薦的貼文'), findsOneWidget);
+
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+      expect(find.text('為你推薦的貼文'), findsNothing);
+    });
+  });
+
+  group('說明卡（3.5）', () {
+    testWidgets('第一次進來跳說明卡（唯讀版的字）；按知道了記下版本，下次不再跳', (tester) async {
+      final intro = InMemoryPracticeCircleIntroStore();
+      final server = _FakeServer((_) => _ok(_page([_post()])));
+      await tester.pumpWidget(_app(server, intro: intro, home: const _EnterLeaveHost()));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsOneWidget);
+      expect(find.text(kPracticeCircleIntroText), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('circle-intro-ok')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+      expect(await intro.seenVersion(), kPracticeCircleIntroVersion);
+
+      await tester.tap(find.byKey(const ValueKey('leave')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('enter')));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+    });
+
+    testWidgets('滑掉也算看過', (tester) async {
+      final intro = InMemoryPracticeCircleIntroStore();
+      final server = _FakeServer((_) => _ok(_page([_post()])));
+      await tester.pumpWidget(_app(server, intro: intro));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsOneWidget);
+
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+      expect(await intro.seenVersion(), kPracticeCircleIntroVersion);
+    });
+
+    testWidgets('退回舊畫面時不跳生活圈的說明卡', (tester) async {
+      final intro = InMemoryPracticeCircleIntroStore();
+      final server = _FakeServer((_) => _invalidMode);
+      await tester.pumpWidget(_app(server, intro: intro));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+      expect(await intro.seenVersion(), 0);
+    });
+  });
+
+  group('配圖', () {
+    final viralUrl =
+        '${AppConfig.supabaseUrl}/storage/v1/object/public/practice-moment-images/stock/v1/viral_01.webp';
+
+    Widget tile(Map<String, Object?> json) => MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CirclePostTile(
+                post: CirclePost.fromJson(json)!,
+                now: DateTime.now(),
+              ),
+            ),
+          ),
+        );
+
+    testWidgets('爆文的梗圖：載入中佔住 3:2；3:2 的框不包在圖片元件外面', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: viralUrl,
+      )));
+      expect(find.byType(CircleViralImage), findsOneWidget);
+      final ratio = tester.widget<AspectRatio>(
+        find.descendant(
+          of: find.byType(CircleViralImage),
+          matching: find.byType(AspectRatio),
+        ),
+      );
+      expect(ratio.aspectRatio, 1.5, reason: '載入中的佔位是 3:2');
+      // 包在最外層的話，載不出時會留下一塊空白（預審 P2）。
+      expect(
+        find.ancestor(
+          of: find.byType(CachedNetworkImage),
+          matching: find.byType(AspectRatio),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('爆文的梗圖載不出：整塊收掉（連上方間距），降級成純文字', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: viralUrl,
+      )));
+      final image = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      final context = tester.element(find.byType(CachedNetworkImage));
+      final error = image.errorWidget!(context, viralUrl, Exception('404'));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 300, child: error),
+          ),
+        ),
+      ));
+      expect(tester.getSize(find.byWidget(error)).height, 0);
+    });
+
+    testWidgets('爆文的梗圖載好：3:2、整張顯示不裁切，點開看大圖', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: viralUrl,
+      )));
+      final image = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => image.imageBuilder!(
+              context,
+              MemoryImage(Uint8List.fromList(_transparentPng)),
+            ),
+          ),
+        ),
+      ));
+      final ratio = tester.widget<AspectRatio>(find.byType(AspectRatio));
+      expect(ratio.aspectRatio, 1.5);
+      final picture = tester.widget<Image>(find.byType(Image));
+      expect(picture.fit, BoxFit.contain, reason: '圖上有對白，不能裁切');
+
+      await tester.tap(find.byKey(const ValueKey('circle-viral-image-loaded')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('circle-image-viewer')), findsOneWidget);
+    });
+
+    testWidgets('不是本 app 的圖片網址：整張不畫（降級成純文字）', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: 'https://evil.example.com/viral_01.webp',
+      )));
+      expect(find.byType(CircleViralImage), findsNothing);
+      expect(find.byType(CachedNetworkImage), findsNothing);
+    });
+
+    testWidgets('她的貼文照舊的規則：圖鑑照片配圖用 PracticeMomentImage', (tester) async {
+      await tester.pumpWidget(tile(_post(
+        author: _herAuthor(),
+        imageId: 'moment_self_portrait',
+      )));
+      expect(find.byType(PracticeMomentImage), findsOneWidget);
+      expect(find.byType(CircleViralImage), findsNothing);
+      // 頭像 1 ＋ 配圖 1。
+      expect(find.byType(PracticeGirlPhoto), findsNWidgets(2));
+    });
+
+    testWidgets('路人貼文沒有圖網址時，不拿 imageId 去畫圖鑑照片', (tester) async {
+      await tester.pumpWidget(tile(_post(imageId: 'moment_self_portrait')));
+      expect(find.byType(PracticeMomentImage), findsNothing);
+      expect(find.byType(PracticeGirlPhoto), findsNothing);
+    });
+  });
+
+  group('窄螢幕與放大字級', () {
+    // 測試環境的字型每個字都是一個全形寬（數字也是），寬度比真機悲觀：這裡只驗
+    // 「不會擠爆」與「名字優先」，真機的樣子看 visual_proof 的截圖。
+    Future<({double name, double tag})> layout(
+      WidgetTester tester, {
+      required double width,
+      required double scale,
+    }) async {
+      await tester.binding.setSurfaceSize(Size(width, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            size: Size(width, 640),
+            textScaler: TextScaler.linear(scale),
+          ),
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: CirclePostTile(
+                post: CirclePost.fromJson(_post(
+                  author: _passerbyAuthor(displayName: '荒謬廢文王'),
+                  topicTag: '公共議題與生活政治',
+                  ago: const Duration(hours: 20),
+                ))!,
+                now: DateTime.now(),
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(tester.takeException(), isNull, reason: '不能 overflow');
+      return (
+        name: tester.getSize(find.text('荒謬廢文王')).width,
+        tag: tester.getSize(find.text('公共議題與生活政治')).width,
+      );
+    }
+
+    testWidgets('320 pt 寬、1.4 倍字：長的話題名不會擠爆，先截斷的是標籤不是名字',
+        (tester) async {
+      final widths = await layout(tester, width: 320, scale: 1.4);
+      expect(widths.name, greaterThan(widths.tag));
+    });
+
+    testWidgets('一般手機寬度：名字完整顯示，標籤截斷', (tester) async {
+      final widths = await layout(tester, width: 375, scale: 1);
+      // 測試字型一個字 15 pt：五個字的名字完整放得下。
+      expect(widths.name, greaterThanOrEqualTo(5 * 15));
+      expect(widths.tag, lessThan(9 * 12), reason: '九個字的標籤被截斷');
+    });
+  });
+}
+
+/// 1×1 透明 PNG（只拿來餵 imageBuilder，不在乎畫出什麼）。
+const List<int> _transparentPng = [
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+  0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];

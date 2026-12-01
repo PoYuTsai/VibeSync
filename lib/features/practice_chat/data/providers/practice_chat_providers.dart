@@ -3254,25 +3254,45 @@ final practiceCollectionProvider =
 /// [practiceCollectionProvider] 一致（2026-08-13 ADR #40 刻意收掉本機副本）。
 class PracticeMomentsNotifier
     extends AutoDisposeAsyncNotifier<List<PracticeMomentPost>> {
+  /// 每次重新載入就加一：下拉重整回來時世代對不上就丟掉（生活圈 #138 主審第 1 輪
+  /// P1，同一個形狀）。等的期間換了帳號，前一個帳號的貼文不能蓋掉新帳號的。
+  int _generation = 0;
+
   @override
-  Future<List<PracticeMomentPost>> build() => _load(read: false);
+  Future<List<PracticeMomentPost>> build() {
+    _generation++;
+    return _load(read: false);
+  }
 
   /// 下拉重整／錯誤重試。失敗時 state 轉 AsyncError，畫面顯示重試
   /// （絕不吞成空 feed 假裝她們今天沒發文）。
+  ///
+  /// 從錯誤重試時不帶前一個值：換帳號後載入失敗的 AsyncError 裡留著前一個帳號的
+  /// 貼文，帶過去會在重試中把它們顯示出來。
   Future<void> refresh() async {
-    state = const AsyncLoading<List<PracticeMomentPost>>().copyWithPrevious(
-      state,
-    );
-    state = await AsyncValue.guard(() => _load(read: true));
+    final generation = ++_generation;
+    state = state.hasError
+        ? const AsyncLoading<List<PracticeMomentPost>>()
+        : const AsyncLoading<List<PracticeMomentPost>>().copyWithPrevious(
+            state,
+          );
+    final next = await AsyncValue.guard(() => _load(read: true));
+    if (generation != _generation) return;
+    state = next;
   }
 
   /// build 與 refresh 的唯一取資料路徑，兩邊都必然吃到 timeout——
   /// 拆成兩份實作的話，補了一邊漏另一邊正是複審 P1 的形狀。
   /// [read] 區分 watch／read：build 要 watch owner 才能在換帳號時重建。
+  ///
+  /// watch 用 `selectAsync`，只在登入者換人（含登出）時重建：token 更新會再送同一個
+  /// id，不必整頁重抓；畫面也因此可以把「重建中」當成換了帳號，不顯示前一個帳號的貼文。
   Future<List<PracticeMomentPost>> _load({required bool read}) async {
     final owner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
-        : await ref.watch(practiceCollectionOwnerProvider.future);
+        : await ref.watch(
+            practiceCollectionOwnerProvider.selectAsync((id) => id),
+          );
     // 未登入不抓、也不沿用上一個帳號的 feed。
     if (owner == null || owner.trim().isEmpty) {
       return const <PracticeMomentPost>[];
