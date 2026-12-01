@@ -95,6 +95,37 @@ class _GrantRecorder {
       );
 }
 
+/// 真的圖鑑 notifier 用的 API 替身（#143 主審 P2）：practice_collection 第 i 次照
+/// [collections]`[i]` 回（回一個永遠不完成的 Future＝卡住，讓 15 秒的 timeout 觸發）；
+/// 進場發首抽照樣記次數、回成功。
+class _CollectionTimeoutApi {
+  _CollectionTimeoutApi(this.collections);
+
+  final List<Future<PracticeInvokeResponse> Function()> collections;
+  int collectionCalls = 0;
+  int grantCalls = 0;
+
+  PracticeChatApiService api() => PracticeChatApiService(
+        invoker: (name, {required body}) async {
+          switch (body['mode']) {
+            case 'practice_collection':
+              return collections[collectionCalls++]();
+            case 'grant_onboarding_draw_bonus':
+              grantCalls++;
+              return const PracticeInvokeResponse(
+                status: 200,
+                data: {'granted': true, 'consumed': false},
+              );
+            default:
+              throw UnimplementedError('圖鑑逾時測試不接 ${body['mode']}');
+          }
+        },
+      );
+}
+
+PracticeInvokeResponse _collectionOf(Set<String> ids) =>
+    PracticeInvokeResponse(status: 200, data: {'profileIds': ids.toList()});
+
 /// 首抽發放與第一次翻牌的競態（Codex 主審第 1 輪 P2）：發放卡在 [grant] 完成之前；
 /// draw_status 照 server 的樣子回——首抽發下來之前 0 次，發下來之後「剩 1 次」。
 class _DelayedGrantApi {
@@ -3394,6 +3425,128 @@ void main() {
       await tester.pumpAndSettle();
       expect(countScale(tester), 1);
       await tester.pump(const Duration(milliseconds: 250));
+    });
+  });
+
+  // #143 主審 P2：圖鑑讀取加了 15 秒 timeout 之後的兩條路。用真的圖鑑 notifier，才走得到
+  // timeout（覆寫 build() 的替身走不到）。
+  group('圖鑑讀取逾時之後', () {
+    const drawButton = ValueKey('collection-draw-button');
+    const errorKey = ValueKey('collection-load-state-error');
+
+    Widget app({
+      required _CollectionTimeoutApi api,
+      required PracticeChatController controller,
+      required Stream<String?> owners,
+    }) {
+      return ProviderScope(
+        overrides: [
+          ..._collectionOverrides(
+            controller: controller,
+            api: api.api(),
+            collectionNotifier: PracticeCollectionNotifier(),
+          ),
+          practiceCollectionOwnerProvider.overrideWith((ref) => owners),
+        ],
+        child: const MaterialApp(home: PracticeCollectionScreen()),
+      );
+    }
+
+    Future<void> pumpApp(WidgetTester tester, Widget widget) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(widget);
+      await tester.pump();
+    }
+
+    Finder retryButton() => find.descendant(
+          of: find.byKey(errorKey),
+          matching: find.text('重試'),
+        );
+
+    testWidgets('免費新用戶：第一次讀取逾時，按重試成功後首抽照樣發一次，翻牌送得出去',
+        (tester) async {
+      final api = _CollectionTimeoutApi([
+        () => Completer<PracticeInvokeResponse>().future, // 卡住：15 秒後逾時
+        () async => _collectionOf(const {}),
+      ]);
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        app(
+          api: api,
+          controller: controller,
+          owners: Stream<String?>.value('user-a'),
+        ),
+      );
+      await tester.pump();
+      expect(api.collectionCalls, 1);
+      expect(api.grantCalls, 0, reason: '圖鑑還沒讀到，先不發');
+
+      await tester.pump(
+        kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
+      );
+      expect(find.byKey(errorKey), findsOneWidget);
+      expect(api.grantCalls, 0);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 2);
+      expect(api.grantCalls, 1, reason: '圖鑑讀到了、而且一張都沒有：補發首抽');
+      expect(controller.quotaStatusRefreshCalls, 2, reason: '進場一次＋發完首抽一次');
+      expect(find.byKey(errorKey), findsNothing);
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(controller.drawCalls, 1, reason: '首抽發下來了，翻牌照常送出');
+      expect(api.grantCalls, 1, reason: '只補發這一次');
+    });
+
+    testWidgets('已經有圖鑑、同一個帳號重建時逾時：留著上次的收藏，但講出來、給重試，按了就恢復',
+        (tester) async {
+      final owners = StreamController<String?>();
+      addTearDown(owners.close);
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => Completer<PracticeInvokeResponse>().future, // 重建卡住
+        () async => _collectionOf(const {'practice_girl_001', 'practice_girl_004'}),
+      ]);
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        app(api: api, controller: controller, owners: owners.stream),
+      );
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 1);
+      expect(find.byKey(errorKey), findsNothing);
+
+      // 同一個帳號的登入狀態更新（例如 token 更新）：圖鑑重建，這一次卡住。
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 2);
+      expect(find.byKey(errorKey), findsNothing, reason: '帶著舊的一份重新讀取中，不打擾');
+
+      await tester.pump(
+        kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
+      );
+      expect(find.byKey(errorKey), findsOneWidget);
+      expect(find.text('連不上，圖鑑沒有更新，先顯示上次的收藏。'), findsOneWidget);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 3);
+      expect(find.byKey(errorKey), findsNothing);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCollectionScreen)),
+      );
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_001', 'practice_girl_004'});
     });
   });
 }
