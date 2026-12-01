@@ -839,7 +839,7 @@ Deno.test("7 天範圍看台北日：最早那天清晨的她的貼文看得到�
   assertEquals(read.params.p_since, since);
 });
 
-Deno.test("讀不到生活圈貼文時不給游標（不能跳過沒讀到的那一段）", async () => {
+Deno.test("讀不到生活圈貼文：回錯誤，不回只有她的貼文的殘缺一頁（Bruce 選定，PR-5 預審 P2）", async () => {
   const fake = fakeSupabase(BASIC);
   const rpc = fake.client.rpc.bind(fake.client);
   (fake.client as unknown as { rpc: unknown }).rpc = (
@@ -856,11 +856,8 @@ Deno.test("讀不到生活圈貼文時不給游標（不能跳過沒讀到的那
     now: NOW,
     deps: deps(fake.client),
   });
-  assertEquals(result.status, 200);
-  // deno-lint-ignore no-explicit-any
-  const json = result.body as any;
-  assert(json.items.length > 0, "她的貼文照樣回");
-  assertEquals(json.nextCursor, null);
+  assertEquals(result.status, 500);
+  assertEquals(result.body, { error: "practice_circle_failed" });
 });
 
 // ── 過濾（預審 P2-2）──────────────────────────────────────────────────────
@@ -1290,7 +1287,7 @@ Deno.test("撈到 40 則上限、前面幾乎都看不到時：比撈到的最�
   );
 });
 
-Deno.test("讀不到任何一邊就不給游標：她的貼文讀不到、生活圈貼文讀不到都一樣", async () => {
+Deno.test("任何一邊讀不到就回錯誤：第一頁、翻頁、追蹤中都一樣；話題篩選不讀她的貼文，照樣回（Bruce 選定，PR-5 預審 P2）", async () => {
   const failing = (fn: string, options: FakeOptions) => {
     const fake = fakeSupabase(options);
     const rpc = fake.client.rpc.bind(fake.client);
@@ -1303,46 +1300,47 @@ Deno.test("讀不到任何一邊就不給游標：她的貼文讀不到、生活
         : rpc(name, params);
     return fake.client;
   };
-  // 她的貼文多到一頁放不下，但生活圈貼文讀不到。
-  const herOnly = await handlePracticeCircle({
-    mode: "practice_circle_feed",
-    body: {},
-    userId: USER,
-    now: NOW,
-    deps: deps(
-      failing("list_practice_circle_posts", {
-        herPosts: weekOfHerPosts(),
-        drawn: DRAWN_THREE,
-      }),
-    ),
-  });
-  // deno-lint-ignore no-explicit-any
-  const herJson = herOnly.body as any;
-  assertEquals(herJson.items.length, 20);
-  assertEquals(herJson.nextCursor, null);
-  // 翻頁時她的貼文讀不到（生活圈貼文多到一頁放不下）。
-  const first = await call("practice_circle_feed", {}, {
+  const feed = (body: Row, supabase: CircleHandlerSupabase) =>
+    handlePracticeCircle({
+      mode: "practice_circle_feed",
+      body,
+      userId: USER,
+      now: NOW,
+      deps: deps(supabase),
+    });
+  const options = {
     circlePosts: weekOfCirclePosts(),
     herPosts: weekOfHerPosts(),
     drawn: DRAWN_THREE,
-  });
-  const circleOnly = await handlePracticeCircle({
-    mode: "practice_circle_feed",
-    body: { cursor: first.json.nextCursor },
-    userId: USER,
-    now: NOW,
-    deps: deps(
-      failing("list_practice_moment_posts", {
-        circlePosts: weekOfCirclePosts(),
-        herPosts: weekOfHerPosts(),
-        drawn: DRAWN_THREE,
-      }),
-    ),
-  });
-  // deno-lint-ignore no-explicit-any
-  const circleJson = circleOnly.body as any;
-  assertEquals(circleJson.items.length, 20);
-  assertEquals(circleJson.nextCursor, null);
+  };
+  // 第一頁：生活圈貼文讀不到（她的貼文多到一頁放不下也一樣）。
+  const circleDown = await feed(
+    {},
+    failing("list_practice_circle_posts", options),
+  );
+  assertEquals(circleDown.status, 500);
+  assertEquals(circleDown.body, { error: "practice_circle_failed" });
+  // 翻頁：她的貼文讀不到（生活圈貼文多到一頁放不下）。
+  const first = await call("practice_circle_feed", {}, options);
+  assertEquals(first.status, 200);
+  assert(first.json.nextCursor, "都讀得到時照常給游標");
+  const herDown = await feed(
+    { cursor: first.json.nextCursor },
+    failing("list_practice_moment_posts", options),
+  );
+  assertEquals(herDown.status, 500);
+  // 追蹤中：她的貼文是唯一的來源，讀不到不能回「沒有動態」。
+  const followingDown = await feed(
+    { tab: "following", cursor: first.json.nextCursor },
+    failing("list_practice_moment_posts", options),
+  );
+  assertEquals(followingDown.status, 500);
+  // 話題篩選：本來就不讀她的貼文，她的貼文讀不到也照樣回。
+  const topic = await feed(
+    { topic: "D12" },
+    failing("list_practice_moment_posts", options),
+  );
+  assertEquals(topic.status, 200);
 });
 
 Deno.test("串的狀態：第一波規劃 0 則的串一開始就是 ready；該有留言、還沒生成的是 pending", async () => {
@@ -1517,7 +1515,7 @@ async function callFailing(
   return { ...result, json: result.body as any, calls: fake.calls };
 }
 
-Deno.test("回覆分頁讀到一半失敗就不給游標：她的貼文、某一頁生活圈貼文、某一塊串讀不到都一樣", async () => {
+Deno.test("回覆分頁讀到一半失敗就回錯誤：她的貼文、某一頁生活圈貼文、某一塊串讀不到都一樣（Bruce 選定，PR-5 預審 P2）", async () => {
   const body = { authorId: "pb_009", tab: "replies" };
   const ok = await call("practice_circle_profile", body, repliesFixture());
   assertEquals(ok.json.items.length, 20);
@@ -1530,9 +1528,8 @@ Deno.test("回覆分頁讀到一半失敗就不給游標：她的貼文、某一
     ] as const
   ) {
     const res = await callFailing(body, repliesFixture(), fn, nth);
-    assertEquals(res.status, 200, fn);
-    assertEquals(res.json.items.length, 20, fn);
-    assertEquals(res.json.nextCursor, null, `${fn} 讀不到時不給游標`);
+    assertEquals(res.status, 500, `${fn} 讀不到時回錯誤`);
+    assertEquals(res.json, { error: "practice_circle_failed" }, fn);
     assert(res.calls.filter((c) => c.fn === fn).length >= nth, fn);
   }
 });

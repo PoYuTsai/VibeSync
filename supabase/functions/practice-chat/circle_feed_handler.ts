@@ -676,7 +676,12 @@ async function feed(args: {
       ? fillCirclePosts({ deps: deps.generation, now, deadlineAt, stop })
       : Promise.resolve(null),
   ]);
-  const herPosts = (herSource ?? []).filter((p) =>
+  if (herSource === null) {
+    // 需要她的貼文卻讀不到：回錯誤讓 App 顯示重試，不回殘缺的一頁（追蹤中會變成「沒有
+    // 動態」，為你推薦會提早出現結束提示；Bruce 選定，PR-5 預審 P2）。
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
+  const herPosts = herSource.filter((p) =>
     p.postDate >= since &&
     Date.parse(p.candidate.postedAt) <= now.getTime() &&
     isAfterCursor(p.candidate, cursor)
@@ -693,8 +698,12 @@ async function feed(args: {
       base,
     })
     : [];
-  if (fetched === null) logWarn("practice_circle_posts_unavailable", {});
-  const circlePosts = fetched ?? [];
+  if (fetched === null) {
+    // 同上：生活圈貼文讀不到就回錯誤，不回只有她的貼文的殘缺一頁。
+    logWarn("practice_circle_posts_unavailable", {});
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
+  const circlePosts = fetched;
   // 生活圈貼文撈到上限時，比撈到的最舊那則還舊的部分不完整（可能還有沒撈到的），
   // 先不放進這一頁。
   const truncated = circlePosts.length >= CIRCLE_FEED_CANDIDATES;
@@ -745,15 +754,11 @@ async function feed(args: {
   const threads = await pageThreads(deps.supabase, page);
   scheduleBackgroundThreads(deps, targets, now, stop);
 
-  // 任何一邊讀不到就不給游標：不能跳過還沒讀到的那一段，重新整理再試。
-  const sourcesComplete = fetched !== null && herSource !== null;
   return {
     body: {
       items: page.map((p) => feedItem(p, threads, now))
         .filter((item): item is FeedItem => item !== null),
-      nextCursor: sourcesComplete && nextCursor
-        ? encodeCircleCursor(nextCursor)
-        : null,
+      nextCursor: nextCursor ? encodeCircleCursor(nextCursor) : null,
       trending: tab === "for_you"
         ? circleTrending(pool.filter(visible).map((p) => p.candidate), now)
         : [],
@@ -957,9 +962,11 @@ async function profile(args: {
     since,
     base,
   );
-  // 任何一塊讀不到（她的貼文、某一頁生活圈貼文、某一塊串）就不給游標：那一次沒讀到
-  // 的較新留言，往下翻就翻不到了（#137 主審 P2）。
-  let readsComplete = herPosts !== null;
+  // 任何一塊讀不到（她的貼文、某一頁生活圈貼文、某一塊串）就回錯誤：殘缺的清單會讓
+  // App 以為看完了，沒讀到的那些留言也翻不到（#137 主審 P2；Bruce 選定回錯誤，PR-5
+  // 預審 P2）。一讀不到就停，不再讀後面的。
+  const failed = { body: { error: "practice_circle_failed" }, status: 500 };
+  if (herPosts === null) return failed;
   const circlePosts: FeedPost[] = [];
   if (kind !== "her") {
     let pageCursor: CircleCursor | null = null;
@@ -988,10 +995,10 @@ async function profile(args: {
       logWarn("practice_circle_replies_incomplete", {
         posts: circlePosts.length,
       });
-      readsComplete = false;
+      return failed;
     }
   }
-  const posts = [...circlePosts, ...(herPosts ?? [])].filter((p) =>
+  const posts = [...circlePosts, ...herPosts].filter((p) =>
     isVisiblePost(p, deps.config) &&
     (kind === "her" || p.candidate.authorId !== authorId)
   );
@@ -999,7 +1006,7 @@ async function profile(args: {
     deps.supabase,
     posts.map((p) => p.candidate.key),
   );
-  if (!threads.complete) readsComplete = false;
+  if (!threads.complete) return failed;
   const replies: Array<{ comment: CircleCommentView; post: FeedPost }> = [];
   for (const post of posts) {
     const waves = threads.waves.get(post.candidate.key);
@@ -1040,7 +1047,7 @@ async function profile(args: {
           postedAt: post.candidate.postedAt,
         },
       })),
-      nextCursor: readsComplete && sorted.length > page.length && last
+      nextCursor: sorted.length > page.length && last
         ? encodeCircleCursor(last)
         : null,
       serverNow: now.toISOString(),
