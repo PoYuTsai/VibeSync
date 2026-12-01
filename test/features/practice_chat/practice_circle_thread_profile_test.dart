@@ -831,6 +831,204 @@ void main() {
     });
   });
 
+  group('第一次載入還沒回來就重整（#141 主審 P2）', () {
+    test('串詳情：不另外打一次，等它回來；它失敗就是錯誤，之後重試才打第二次', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1
+            ? first.future
+            : _ok(_thread(comments: [_comment(1, body: '第二次')]));
+      });
+      final container = _container(invoker);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1));
+
+      final notifier = container.read(practiceCircleThreadProvider(_postKey).notifier);
+      final refreshing = notifier.refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '第一次還在路上：不另外打一次');
+
+      first.complete(
+        const PracticeInvokeResponse(status: 500, data: {'error': 'x'}),
+      );
+      await refreshing;
+      expect(container.read(practiceCircleThreadProvider(_postKey)).hasError, isTrue);
+      expect(invoker.calls, hasLength(1));
+
+      await notifier.refresh();
+      expect(invoker.calls, hasLength(2));
+      expect(
+        container.read(practiceCircleThreadProvider(_postKey)).value!.detail!.comments.single.body,
+        '第二次',
+      );
+    });
+
+    test('換帳號時兩次載入都還在路上：舊的那次先回來，重整照樣等新的那次', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final a = Completer<PracticeInvokeResponse>();
+      final b = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        if (calls == 1) return a.future;
+        if (calls == 2) return b.future;
+        return _ok(_thread(comments: [_comment(1, body: '多打的一次')]));
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await pumpEventQueue();
+      owner.add('user-b');
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2));
+
+      // 舊帳號那次晚回來：Riverpod 已經不理它，但不能讓「載入中」的標記跟著被清掉。
+      a.complete(_ok(_thread(comments: [_comment(1, body: 'A 看到的')])));
+      await pumpEventQueue();
+      final refreshing =
+          container.read(practiceCircleThreadProvider(_postKey).notifier).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2), reason: '新帳號那次還在路上：不另外打一次');
+
+      b.complete(_ok(_thread(comments: [_comment(1, body: 'B 看到的')])));
+      await refreshing;
+      final view = container.read(practiceCircleThreadProvider(_postKey)).value!;
+      expect(view.owner, 'user-b');
+      expect(view.detail!.comments.single.body, 'B 看到的');
+    });
+
+    test('同一個 frame 裡剛換帳號、還沒重建就重整：先跑完重建，不另外打一次（預審 P3）', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final invoker = _FakeInvoker((_) => _ok(_thread()));
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      // 畫面拿的是 build 時的 notifier.refresh：換帳號之前就拿到了。
+      final notifier = container.read(practiceCircleThreadProvider(_postKey).notifier);
+
+      owner.add('user-b');
+      // 只跑 microtask：換帳號的事件送到了、provider 已經過期，但重建排在下一輪事件迴圈。
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.microtask(() {});
+      }
+      expect(invoker.calls, hasLength(1), reason: '還沒重建');
+
+      await notifier.refresh();
+      expect(invoker.calls, hasLength(2), reason: '只有新帳號的那一次，重整不另外打');
+      expect(
+        container.read(practiceCircleThreadProvider(_postKey)).value!.owner,
+        'user-b',
+      );
+    });
+
+    test('重整在等第一次載入時離開畫面：重整照樣結束，不會一直轉', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker((_) => first.future);
+      final container = _container(invoker);
+      final sub = container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await pumpEventQueue();
+      final refreshing =
+          container.read(practiceCircleThreadProvider(_postKey).notifier).refresh();
+      sub.close(); // 最後一個監聽者離開：autoDispose 會把它丟掉
+      await pumpEventQueue();
+      first.complete(_ok(_thread()));
+      await refreshing.timeout(const Duration(seconds: 2));
+      expect(invoker.calls, hasLength(1));
+    });
+
+    test('個人頁：不另外打一次，等它回來；它成功就顯示它', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1
+            ? first.future
+            : _ok(_profile(items: [_post(key: 'c:pb_002:2026-11-28:0')]));
+      });
+      final container = _container(invoker);
+      container.listen(practiceCircleProfileProvider(_posts), (_, __) {});
+      await pumpEventQueue();
+
+      final notifier = container.read(practiceCircleProfileProvider(_posts).notifier);
+      final refreshing = notifier.refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '第一次還在路上：不另外打一次');
+
+      first.complete(_ok(_profile(items: [_post(key: 'c:pb_002:2026-11-27:1')])));
+      await refreshing;
+      expect(
+        container.read(practiceCircleProfileProvider(_posts)).value!.posts.map((p) => p.key),
+        ['c:pb_002:2026-11-27:1'],
+      );
+
+      await notifier.refresh();
+      expect(invoker.calls, hasLength(2));
+      expect(
+        container.read(practiceCircleProfileProvider(_posts)).value!.posts.map((p) => p.key),
+        ['c:pb_002:2026-11-28:0'],
+      );
+    });
+  });
+
+  group('網址參數的格式（#141 主審 P3）', () {
+    test('貼文鍵：同 server 的格式，日期要是真的日期', () {
+      for (final key in [
+        'c:pb_002:2026-11-27:1',
+        'g:practice_girl_001:2026-11-27:0',
+        'c:city_food:2024-02-29:1',
+      ]) {
+        expect(isCirclePostKey(key), isTrue, reason: key);
+      }
+      for (final key in [
+        'bogus',
+        '',
+        'c:pb_002:2026-02-30:1', // 沒有 2 月 30 日
+        'c:pb_002:2026-13-01:1',
+        'c:pb_002:2026-11-27:2', // 一天只有 0、1 兩格
+        'x:pb_002:2026-11-27:1',
+        'c:PB_002:2026-11-27:1',
+        'c:pb 002:2026-11-27:1',
+        'c:pb_002:2026-11-27:1#w0.1', // 留言鍵不是貼文鍵
+        'c:../bad:2026-11-27:1',
+        ' c:pb_002:2026-11-27:1',
+      ]) {
+        expect(isCirclePostKey(key), isFalse, reason: key);
+      }
+    });
+
+    test('帳號 id：路人 pb_…、城市帳號 city_…、她 practice_girl_…；不限位數', () {
+      for (final id in [
+        'pb_002',
+        'pb_1024', // 名冊以後多到四位數也打得開（預審 P3）
+        'city_food',
+        'city_weather',
+        'practice_girl_001',
+      ]) {
+        expect(isCircleAuthorId(id), isTrue, reason: id);
+      }
+      for (final id in [
+        'bogus',
+        '',
+        '../bad',
+        'pb_',
+        'pb_x1',
+        'PB_002',
+        'city_',
+        'city_../x',
+        'practice_girl_',
+        'pb_002&tab=replies',
+      ]) {
+        expect(isCircleAuthorId(id), isFalse, reason: id);
+      }
+    });
+  });
+
   group('留言樹的攤平', () {
     test('第一層照編號；底下照深度優先；第三層以後攤平並標回覆對象；接不上的不顯示', () {
       final groups = circleCommentGroups([

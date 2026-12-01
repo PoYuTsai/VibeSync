@@ -57,6 +57,12 @@ const Duration kDrawQuotaRefreshWait = Duration(seconds: 5);
 @visibleForTesting
 const String kDrawQuotaUnconfirmedMessage = '翻牌次數還在更新，請稍後再按一次。';
 
+/// 圖鑑讀不到、首抽的資格還沒確認時按翻牌的提示：先不送，請他先讓圖鑑讀到（狀態列的
+/// 「重試」在翻牌鈕下面）。讀到之後會補發首抽，再按就翻得到（#143 主審第 2 輪 P2）。
+@visibleForTesting
+const String kFirstDrawCollectionUnconfirmedMessage =
+    '圖鑑還沒讀到，先按下面的「重試」，讀到之後再翻牌。';
+
 /// 發光時間軸（0→1）映強度：前 8%（約 120 ms）快速亮起，接住光球落位那一下 →
 /// 停留到 40% → 淡出，收尾歸 0 不殘留。
 @visibleForTesting
@@ -112,14 +118,44 @@ class _PracticeCollectionScreenState
             .read(practiceChatControllerProvider.notifier)
             .refreshDrawQuotaStatus(),
       );
-      final grant = _maybeGrantFirstDraw();
-      _firstDrawGrant = grant;
-      unawaited(grant.whenComplete(() => _firstDrawGrant = null));
+      _startFirstDrawGrant();
     });
   }
 
   /// 進場發首抽還在路上（付費帳號、已有角色時馬上就結束）；結束就清掉。
   Future<void>? _firstDrawGrant;
+
+  /// 圖鑑讀不到、首抽先沒發時，等圖鑑之後讀成功再試一次的監聽（#143 主審 P2）。還在等
+  /// （不是 null）＝首抽的資格還沒確認，翻牌先不送（#143 主審第 2 輪 P2）。
+  ProviderSubscription<AsyncValue<Set<String>>>? _collectionRecovery;
+
+  /// 跑一次發首抽，並記在 [_firstDrawGrant]：翻牌鈕在它結束之前會先等。
+  void _startFirstDrawGrant() {
+    final grant = _maybeGrantFirstDraw();
+    _firstDrawGrant = grant;
+    unawaited(grant.whenComplete(() {
+      // 只清自己這一次：圖鑑恢復後的那一次可能已經接手。
+      if (identical(_firstDrawGrant, grant)) _firstDrawGrant = null;
+    }));
+  }
+
+  /// 圖鑑讀不到（逾時、連不上）時首抽先不發；等它之後讀成功（按狀態列的重試、或重建
+  /// 成功），再走一次同樣的檢查（帳號沒換、確定是 Free、圖鑑是空的）。圖鑑加了 15 秒
+  /// 的 timeout 之後，慢一點的那次不會晚點成功了，不補這一步，這一頁裡就發不到首抽，
+  /// 按翻牌會直接進付費頁（#143 主審 P2）。伺服器那邊冪等，多試一次也不會多發。監聽
+  /// 還在等的時候按翻牌先不送、請他先讓圖鑑讀到（[_onDrawPressed]）。
+  void _retryFirstDrawWhenCollectionLoads() {
+    _collectionRecovery?.close();
+    _collectionRecovery = ref.listenManual<AsyncValue<Set<String>>>(
+      practiceCollectionProvider,
+      (_, next) {
+        if (next.isLoading || next.hasError || !next.hasValue) return;
+        _collectionRecovery?.close();
+        _collectionRecovery = null;
+        if (mounted) _startFirstDrawGrant();
+      },
+    );
+  }
 
   /// 按了翻牌、正在等首抽發完：翻牌鈕轉圈、先不送出（Codex 主審第 1 輪 P2）。
   bool _waitingForFirstDrawGrant = false;
@@ -141,8 +177,14 @@ class _PracticeCollectionScreenState
     try {
       final accountId = SupabaseService.currentUser?.id;
       if (!await _confirmedFreeUser()) return;
-      // 圖鑑還在讀時的 0 不算數：等讀完、確定一張都沒有才發；讀不到就不發。
-      await ref.read(practiceCollectionProvider.future);
+      // 圖鑑還在讀時的 0 不算數：等讀完、確定一張都沒有才發。讀不到就先不發，等它之後
+      // 讀成功再試一次。
+      try {
+        await ref.read(practiceCollectionProvider.future);
+      } catch (_) {
+        if (mounted) _retryFirstDrawWhenCollectionLoads();
+        return;
+      }
       if (!mounted) return;
       final subscription = ref.read(subscriptionProvider);
       if (subscription.isLoading ||
@@ -249,6 +291,7 @@ class _PracticeCollectionScreenState
 
   @override
   void dispose() {
+    _collectionRecovery?.close();
     _drawPulse.dispose();
     _highlight.dispose();
     _countBump.dispose();
@@ -466,6 +509,15 @@ class _PracticeCollectionScreenState
       unawaited(_drawAfterFirstDrawGrant(pendingGrant));
       return;
     }
+    // 圖鑑讀不到、首抽的資格還沒確認（監聽在等圖鑑恢復，見
+    // [_retryFirstDrawWhenCollectionLoads]）：先不送。還沒領首抽的新 Free 使用者送出去，
+    // 伺服器會回 402、把人送進付費頁；錯誤狀態下的零張也不能當成空圖鑑直接發首抽。請他
+    // 先讓圖鑑讀到：讀到之後會補發，再按就翻得到。按了重試、結果還沒回來時也一樣（#143
+    // 主審第 2 輪 P2）。
+    if (_collectionRecovery != null) {
+      _showDrawSnackBar(kFirstDrawCollectionUnconfirmedMessage);
+      return;
+    }
 
     final notifier = ref.read(practiceChatControllerProvider.notifier);
     // 上一次翻牌沒拿到結果、還能用同一個 requestId 重送：直接重送，不做下面的付費前判斷、
@@ -678,13 +730,16 @@ class _PracticeCollectionScreenState
 
   /// 首抽還在發的時候按了翻牌：翻牌鈕轉圈等它回來（最多 [kFirstDrawGrantWait]），
   /// 再照常走一次翻牌判斷。發放失敗或逾時也照常送出、由 server 裁決，402 → 付費頁的
-  /// 後備路徑不變；逾時之後首抽才到，補水會解除 402 的鎖。
+  /// 後備路徑不變；逾時之後首抽才到，補水會解除 402 的鎖。等的時候圖鑑讀不到（那一次
+  /// 因此結束），再走一次判斷時會停在「先讓圖鑑讀到」，不送出。
   Future<void> _drawAfterFirstDrawGrant(Future<void> grant) async {
     setState(() => _waitingForFirstDrawGrant = true);
     await grant.timeout(kFirstDrawGrantWait, onTimeout: () {});
     if (!mounted) return;
     setState(() => _waitingForFirstDrawGrant = false);
-    _firstDrawGrant = null; // 逾時也只等這一次
+    // 逾時也只等這一次；只清自己等的那一次（同 [_startFirstDrawGrant]），圖鑑恢復後
+    // 重新開始的那一次要留著讓翻牌等。
+    if (identical(_firstDrawGrant, grant)) _firstDrawGrant = null;
     _onDrawPressed();
   }
 
@@ -2061,8 +2116,19 @@ class _CollectionLoadState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (collection.hasValue) return const SizedBox.shrink();
     final failed = collection.hasError;
+    // 手上有上次讀到的收藏時，重新讀取中不打擾；但讀不到（錯誤已經落定）一定要講、給
+    // 重試：重建逾時時錯誤裡還留著舊的一份，原本整條不畫，連重試鈕都沒有，圖鑑就停在
+    // 舊的那一份（#143 主審 P2）。
+    final stale = collection.hasValue;
+    if (stale && !(failed && !collection.isLoading)) {
+      return const SizedBox.shrink();
+    }
+    final message = !failed
+        ? '正在讀取你的收藏…'
+        : stale
+            ? '連不上，圖鑑沒有更新，先顯示上次的收藏。'
+            : '連不上，圖鑑先顯示不出來。';
     return Padding(
       key: failed ? errorKey : loadingKey,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
@@ -2070,7 +2136,7 @@ class _CollectionLoadState extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-              failed ? '連不上，圖鑑先顯示不出來。' : '正在讀取你的收藏…',
+              message,
               style: AppTypography.caption.copyWith(
                 color: AppColors.onBackgroundSecondary,
               ),

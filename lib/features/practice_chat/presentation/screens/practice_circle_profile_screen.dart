@@ -41,7 +41,8 @@ CircleProfileState? circleProfileStateFor(
 class PracticeCircleProfileScreen extends ConsumerStatefulWidget {
   const PracticeCircleProfileScreen({super.key, required this.authorId});
 
-  /// 路由帶進來的帳號 id（已經 decode）；空的＝網址壞了，直接顯示看不到。
+  /// 路由帶進來的帳號 id（已經 decode）；空的或格式不對（[isCircleAuthorId]）＝網址壞了，
+  /// 直接顯示看不到、不打 API。
   final String authorId;
 
   static const loadingKey = ValueKey('circle-profile-loading');
@@ -85,7 +86,9 @@ class _PracticeCircleProfileScreenState
     final authorId = widget.authorId.trim();
     return CircleSubpageScaffold(
       title: '個人頁',
-      body: authorId.isEmpty ? const _ProfileNotFound() : _body(authorId),
+      body: isCircleAuthorId(authorId)
+          ? _body(authorId)
+          : const _ProfileNotFound(),
     );
   }
 

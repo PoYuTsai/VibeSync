@@ -640,6 +640,70 @@ void main() {
     });
   });
 
+  group('第一次載入還沒回來就重整（#141 主審 P2）', () {
+    test('不另外打一次，等它回來；回來之後再重整才真的打', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1
+            ? first.future
+            : _ok(_page(items: [_post(key: 'c:pb_002:2026-11-28:0')]));
+      });
+      final container = _container(invoker);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1));
+
+      final refreshing =
+          container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '第一次還在路上：不另外打一次');
+
+      first.complete(_ok(_page(items: [_post(key: 'c:pb_002:2026-11-27:1')])));
+      await refreshing;
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.items.map((p) => p.key),
+        ['c:pb_002:2026-11-27:1'],
+      );
+
+      await container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      expect(invoker.calls, hasLength(2));
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.items.map((p) => p.key),
+        ['c:pb_002:2026-11-28:0'],
+      );
+    });
+
+    test('它失敗：顯示錯誤，不會被晚到的結果蓋回；之後重試才打第二次', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1 ? first.future : _ok(_page(items: [_post()]));
+      });
+      final container = _container(invoker);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await pumpEventQueue();
+
+      final refreshing =
+          container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      first.complete(
+        const PracticeInvokeResponse(status: 500, data: {'error': 'x'}),
+      );
+      await refreshing;
+      expect(container.read(practiceCircleFeedProvider(_forYou)).hasError, isTrue);
+      expect(invoker.calls, hasLength(1));
+
+      await container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      expect(invoker.calls, hasLength(2));
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.items,
+        hasLength(1),
+      );
+    });
+  });
+
   group('換帳號的隔離（#138 主審第 1 輪 P1）', () {
     test('A 的下拉重整還沒回來、換成 B 而且 B 先載完：A 最後回來也蓋不掉 B', () async {
       final owner = StreamController<String?>();
