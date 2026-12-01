@@ -16,6 +16,7 @@ import {
 } from "../v3-card-variety-blackbox/run.ts";
 import {
   type Answer,
+  CHECK_EXAMPLES,
   CHECK_SCHEMA,
   CHECK_SYSTEM,
   type CheckCard,
@@ -774,6 +775,38 @@ Deno.test("renderReport：兩批都過門檻寫可以另開 PR；有一批沒過
     analysts: new Map(),
   });
   assert(oneBatch.includes("只看了一批"), oneBatch);
+});
+
+Deno.test("提示詞的例子：都在提示詞裡，跟 690 張受測卡最長的共同片段都不到 5 個字（Codex 主審第 1 輪觀察，Bruce 決定換掉原本跟受測卡重疊的例子）", async () => {
+  const cards = loadCards(await readData("cards.json"));
+  const texts = cards.map((c) => c.card.join("").replace(/\s+/g, ""));
+  const longestCommon = (a: string, b: string) => {
+    let best = 0;
+    let prev = new Array(b.length + 1).fill(0);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = new Array(b.length + 1).fill(0);
+      for (let j = 1; j <= b.length; j++) {
+        if (a[i - 1] === b[j - 1]) {
+          cur[j] = prev[j - 1] + 1;
+          best = Math.max(best, cur[j]);
+        }
+      }
+      prev = cur;
+    }
+    return best;
+  };
+  assertEquals(CHECK_EXAMPLES.length, 4);
+  for (const example of CHECK_EXAMPLES) {
+    assert(CHECK_SYSTEM.includes(`「${example}」`), example);
+    const compact = example.replace(/\s+/g, "");
+    const worst = Math.max(...texts.map((t) => longestCommon(compact, t)));
+    assert(worst < 5, `${example}：最長共同片段 ${worst} 個字`);
+  }
+  // 原本的第 1 題例子就會被這條擋下來（10 張受測卡幾乎一字不差）。
+  assert(
+    Math.max(...texts.map((t) => longestCommon("週末我帶你去時間我來排", t))) >=
+      5,
+  );
 });
 
 // ── 命令列 ──────────────────────────────────────────────────────────────────
