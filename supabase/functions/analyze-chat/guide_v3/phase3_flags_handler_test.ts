@@ -560,3 +560,38 @@ Deno.test("從正式入口：寫卡提示詞第二批開：卡片照抄新加的
   });
   assertEquals(explainEvents(on).length, explainEvents(off).length - 1);
 });
+
+// ── 這一版四個開關一起開 ──────────────────────────────────────────────────────
+
+const ALL_PHASE3_ON = {
+  ...JOKE_GATE_ON,
+  ...OPEN_WINDOW_ON,
+  ...SWEET_TWO_ON,
+  ...TIDY2_ON,
+};
+
+Deno.test("從正式入口：這一版四個開關一起開（加甜話短回，第二階段照線上）——分享生活、撒嬌、她問他想找什麼都照常出卡與說明、沒有錯誤；排了幾張就送出幾張", async () => {
+  const scenarios: [string, { messages?: readonly Msg[]; read?: Rec }][] = [
+    ["分享生活", {}],
+    ["撒嬌", sweetArgs],
+    ["她問他想找什麼", b28Args],
+  ];
+  for (const [label, args] of scenarios) {
+    const out = await analyze({ env: ALL_PHASE3_ON, ...args });
+    assertEquals(out.status, 200, label);
+    assertEquals(
+      out.events.filter((e) => e.type === "analysis.error").length,
+      0,
+      label,
+    );
+    const planned = specLines(out).length;
+    assert(planned >= 2, label);
+    assertEquals(cardEvents(out).length, planned, label);
+    assertEquals(explainEvents(out).length, planned, label);
+  }
+  // 撒嬌：兩張；分享生活：沒有帶張力。
+  const sweet = await analyze({ env: ALL_PHASE3_ON, ...sweetArgs });
+  assertEquals(specLines(sweet).length, 2);
+  const daily = await analyze({ env: ALL_PHASE3_ON });
+  assertEquals(specLines(daily).map(taskOf).includes("帶張力"), false);
+});
