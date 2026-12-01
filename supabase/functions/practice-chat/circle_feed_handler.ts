@@ -1,12 +1,14 @@
-// 生活圈的讀取 mode（PR-4c，規格 8.1–8.5）：`practice_circle_feed`、
-// `practice_circle_thread`、`practice_circle_profile`。
+// 生活圈的 mode（PR-4c、PR-7，規格 7.1、8.1–8.5）：讀取的 `practice_circle_feed`、
+// `practice_circle_thread`、`practice_circle_profile`，與按讚的 `practice_circle_like`。
 //
 // - 唯讀＋有界補生成：她的貼文沿用 `practice_moments` 的流程（補位與配圖不變）；生活圈
 //   貼文與留言串由 `circle_generate.ts` 補（全域生成的旗標關時完全不補）。
 // - 只顯示已抽到的她（D10）：她的貼文只取抽到的；未抽到的她的貼文與個人頁一律 404。
 // - 有條件領域沒開的貼文不顯示（爆文除外，D40）；停用的爆文從 feed 隱藏（4A.9）。
 // - 缺內容時照樣回已有的，不塞罐頭、不報錯（8.2）。
-// - 個人化（按讚、分支、靜音）等 M2（PR-6），`likedByMe`、`myBranchCount` 一律預設值。
+// - 按讚（PR-7）：`MOMENT_CIRCLE_LIKES_ENABLED` 是 "true" 才讀 `likedByMe`、收按讚；關著時
+//   一律預設值、完全不碰 M2。按讚只收 7 天內、他看得到的對象（M3 的要求），取消讚不看對象。
+// - 分支、靜音、互動話題加權等 PR-7 之後；`myBranchCount` 一律預設值。
 // - 不把任何使用者資料送進模型：生成的輸入只有計畫、名冊與全站共用的貼文內容。
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import {
@@ -78,11 +80,19 @@ import { FEED_WINDOW_DAYS } from "./moments_constants.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { getPracticeGirlProfile } from "./practice_persona.ts";
 import type { TaipeiDayPart } from "./time_context.ts";
+import type { CircleLikeTargetKind } from "./circle_user_db_contract.ts";
+import {
+  countCircleLikeToggle,
+  listCircleLikedKeys,
+  listVisibleAiReplyIds,
+  setCircleLike,
+} from "./circle_user_store.ts";
 
 export const CIRCLE_MODES = [
   "practice_circle_feed",
   "practice_circle_thread",
   "practice_circle_profile",
+  "practice_circle_like",
 ] as const;
 export type CircleMode = (typeof CIRCLE_MODES)[number];
 
@@ -111,6 +121,11 @@ export interface CircleHandlerDeps {
   generation: CircleGenerationDeps | null;
   /** 有條件領域與停用的爆文（生成關的時候也要用來過濾）。 */
   config: CircleGenerationConfig;
+  /**
+   * `MOMENT_CIRCLE_LIKES_ENABLED` 是 "true"：讀 `likedByMe`、收 `practice_circle_like`
+   * （PR-7）。沒給或 false 時完全不碰 M2，回應跟 PR-4c 一樣（`features.likes` 是 false）。
+   */
+  likesEnabled?: boolean;
   waitUntil?: (task: Promise<void>) => void;
   /** Storage public URL 前綴（…/object/public/<bucket>），爆文梗圖用。 */
   storagePublicUrlBase?: string;
@@ -364,7 +379,7 @@ interface FeedItem {
   topicTag: string | null;
   eventId: string | null;
   counts: { likes: number; replies: number };
-  likedByMe: false;
+  likedByMe: boolean;
   thread: {
     status: "ready" | "pending";
     preview: CircleCommentView[];
@@ -638,6 +653,7 @@ export async function handlePracticeCircle(args: {
   try {
     if (args.mode === "practice_circle_feed") return await feed(args);
     if (args.mode === "practice_circle_thread") return await thread(args);
+    if (args.mode === "practice_circle_like") return await like(args);
     return await profile(args);
   } catch (e) {
     logWarn("practice_circle_unexpected", {
@@ -648,7 +664,49 @@ export async function handlePracticeCircle(args: {
   }
 }
 
-const FEATURES = { circle: true, replies: false, dmQuote: false } as const;
+function featuresOf(deps: CircleHandlerDeps) {
+  return {
+    circle: true,
+    replies: false,
+    dmQuote: false,
+    likes: deps.likesEnabled === true,
+  };
+}
+
+/**
+ * 按讚的旗標開著時，把這位使用者按過讚的貼文與留言標上 `likedByMe`，讚數加上他自己那一個
+ * （模擬的讚數不含他；不加的話他按讚之後重整，數字會倒退一格）。讀不到就照預設值回，
+ * 不擋整頁（按讚是個人化，不是內容）。
+ */
+async function markLiked(
+  deps: CircleHandlerDeps,
+  userId: string,
+  posts: ReadonlyArray<
+    { key: string; likedByMe: boolean; counts: { likes: number } }
+  >,
+  comments: readonly CircleCommentView[],
+): Promise<void> {
+  if (!deps.likesEnabled) return;
+  const keys = [...posts.map((p) => p.key), ...comments.map((c) => c.key)];
+  if (keys.length === 0) return;
+  const liked = await listCircleLikedKeys(deps.supabase, userId, keys);
+  if (liked === null) {
+    logWarn("practice_circle_likes_unavailable", { keys: keys.length });
+    return;
+  }
+  for (const post of posts) {
+    if (!post.likedByMe && liked.has(post.key)) {
+      post.likedByMe = true;
+      post.counts.likes += 1;
+    }
+  }
+  for (const comment of comments) {
+    if (!comment.likedByMe && liked.has(comment.key)) {
+      comment.likedByMe = true;
+      comment.likes += 1;
+    }
+  }
+}
 
 async function feed(args: {
   body: Record<string, unknown>;
@@ -757,15 +815,17 @@ async function feed(args: {
   const threads = await pageThreads(deps.supabase, page);
   scheduleBackgroundThreads(deps, targets, now, stop);
 
+  const items = page.map((p) => feedItem(p, threads, now))
+    .filter((item): item is FeedItem => item !== null);
+  await markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview));
   return {
     body: {
-      items: page.map((p) => feedItem(p, threads, now))
-        .filter((item): item is FeedItem => item !== null),
+      items,
       nextCursor: nextCursor ? encodeCircleCursor(nextCursor) : null,
       trending: tab === "for_you"
         ? circleTrending(pool.filter(visible).map((p) => p.candidate), now)
         : [],
-      features: FEATURES,
+      features: featuresOf(deps),
       serverNow: now.toISOString(),
     },
     status: 200,
@@ -861,17 +921,19 @@ async function thread(args: {
   const waves = threads.waves.get(post.candidate.key);
   const item = feedItem(post, threads, now);
   if (!item) return { body: { error: "post_not_found" }, status: 404 };
+  const comments = circleCommentViews({
+    postKey: post.candidate.key,
+    waves: waves ?? [],
+    postedAt: new Date(post.candidate.postedAt),
+    now,
+    isViral: post.candidate.viral,
+  });
+  await markLiked(deps, userId, [item], [...comments, ...item.thread.preview]);
   return {
     body: {
       post: item,
-      comments: circleCommentViews({
-        postKey: post.candidate.key,
-        waves: waves ?? [],
-        postedAt: new Date(post.candidate.postedAt),
-        now,
-        isViral: post.candidate.viral,
-      }),
-      features: FEATURES,
+      comments,
+      features: featuresOf(deps),
       serverNow: now.toISOString(),
     },
     status: 200,
@@ -941,12 +1003,19 @@ async function profile(args: {
     const page = visible.slice(0, CIRCLE_FEED_PAGE_SIZE);
     const threads = await pageThreads(deps.supabase, page);
     const last = page[page.length - 1]?.candidate;
+    const items = page.map((p) => feedItem(p, threads, now))
+      .filter((item): item is FeedItem => item !== null);
+    await markLiked(
+      deps,
+      userId,
+      items,
+      items.flatMap((i) => i.thread.preview),
+    );
     return {
       body: {
         profile: card,
         tab,
-        items: page.map((p) => feedItem(p, threads, now))
-          .filter((item): item is FeedItem => item !== null),
+        items,
         nextCursor: visible.length > page.length && last
           ? encodeCircleCursor({ postedAt: last.postedAt, key: last.key })
           : null,
@@ -1033,6 +1102,7 @@ async function profile(args: {
     .sort((a, b) => compareNewestFirst(a.order, b.order));
   const page = sorted.slice(0, CIRCLE_FEED_PAGE_SIZE);
   const last = page[page.length - 1]?.order;
+  await markLiked(deps, userId, [], page.map((r) => r.comment));
   return {
     body: {
       profile: card,
@@ -1057,4 +1127,160 @@ async function profile(args: {
     },
     status: 200,
   };
+}
+
+// ── 按讚（7.1，PR-7）──────────────────────────────────────────────────────
+
+/** 貼文鍵、留言的後綴、分支節點的鍵：跟 M2 的 CHECK 同一個形（留言編號 1–999、不補 0）。 */
+const CIRCLE_POST_KEY_RE =
+  /^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$/;
+const CIRCLE_COMMENT_SUFFIX_RE = /^#w[0-2]\.[1-9][0-9]{0,2}$/;
+const CIRCLE_NODE_REF_RE =
+  /^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+interface CircleLikeRequest {
+  targetKey: string;
+  targetKind: CircleLikeTargetKind;
+  liked: boolean;
+  /** 對象所在的貼文：貼文與留言從鍵就看得出來；分支節點要 App 帶（取消讚可以不帶）。 */
+  postKey: string | null;
+}
+
+function isCirclePostKey(key: unknown): key is string {
+  return typeof key === "string" && CIRCLE_POST_KEY_RE.test(key) &&
+    circleAuthorOfKey(key) !== null;
+}
+
+/** `{targetKey, targetKind, liked, postKey?}`；格式不對回 null（400）。 */
+function parseLikeRequest(body: Record<string, unknown>): CircleLikeRequest | null {
+  const { targetKey, targetKind, liked } = body;
+  if (typeof targetKey !== "string" || typeof liked !== "boolean") return null;
+  if (targetKind === "post") {
+    return isCirclePostKey(targetKey)
+      ? { targetKey, targetKind, liked, postKey: targetKey }
+      : null;
+  }
+  if (targetKind === "comment") {
+    const hash = targetKey.indexOf("#");
+    const postKey = hash > 0 ? targetKey.slice(0, hash) : "";
+    return isCirclePostKey(postKey) &&
+        CIRCLE_COMMENT_SUFFIX_RE.test(targetKey.slice(hash))
+      ? { targetKey, targetKind, liked, postKey }
+      : null;
+  }
+  if (targetKind === "reply") {
+    if (!CIRCLE_NODE_REF_RE.test(targetKey)) return null;
+    const postKey = body.postKey;
+    if (postKey === undefined || postKey === null) {
+      return liked ? null : { targetKey, targetKind, liked, postKey: null };
+    }
+    return isCirclePostKey(postKey)
+      ? { targetKey, targetKind, liked, postKey }
+      : null;
+  }
+  return null;
+}
+
+/**
+ * 按讚的對象現在看得到，而且所在的貼文在 feed 的 7 天內（M3 的要求：快到期的分支不再收
+ * 寫入）：貼文要抽到、沒被篩掉、到了發文時刻；留言要已經到時間；分支節點要是他這一串
+ * 看得到的 AI 回覆。讀不到回 "error"（App 可以重試）。
+ */
+async function likeTargetVisible(
+  deps: CircleHandlerDeps,
+  userId: string,
+  request: CircleLikeRequest & { postKey: string },
+  now: Date,
+): Promise<boolean | "error"> {
+  const post = await findPost(deps, userId, request.postKey, now);
+  if (post === "error") return "error";
+  if (post === null || post.postDate < windowStart(now)) return false;
+  if (request.targetKind === "post") return true;
+  if (request.targetKind === "comment") {
+    const { waves, complete } = await threadsFor(deps.supabase, [
+      post.candidate.key,
+    ]);
+    if (!complete) return "error";
+    return circleCommentViews({
+      postKey: post.candidate.key,
+      waves: waves.get(post.candidate.key) ?? [],
+      postedAt: new Date(post.candidate.postedAt),
+      now,
+      isViral: post.candidate.viral,
+    }).some((comment) => comment.key === request.targetKey);
+  }
+  const ids = await listVisibleAiReplyIds(
+    deps.supabase,
+    userId,
+    post.candidate.key,
+  );
+  if (ids === null) return "error";
+  return ids.has(request.targetKey.slice(2));
+}
+
+const CIRCLE_LIKE_CAP_PAYLOAD = {
+  error: "practice_circle_like_cap",
+  code: "CIRCLE_LIKE_CAP_REACHED",
+  message: "今天按讚的數量到上限了，明天再來。",
+  retryable: false,
+} as const;
+
+/**
+ * `practice_circle_like`：按讚或取消讚，冪等（App 樂觀更新，失敗回滾）。回
+ * `{liked, changed}`。按讚不叫模型；每次切換都計 per-user 限流。
+ */
+async function like(args: {
+  body: Record<string, unknown>;
+  userId: string;
+  now: Date;
+  deps: CircleHandlerDeps;
+}): Promise<CircleHandlerResult> {
+  const { body, userId, now, deps } = args;
+  if (!deps.likesEnabled) {
+    return { body: { error: "practice_circle_likes_unavailable" }, status: 404 };
+  }
+  const request = parseLikeRequest(body);
+  if (!request) return { body: { error: "invalid_like_request" }, status: 400 };
+
+  const rate = await countCircleLikeToggle(deps.supabase, userId);
+  if (rate.kind === "limited") return { body: rate.payload, status: 429 };
+  if (rate.kind === "failOpen") {
+    logWarn("practice_circle_like_rate_unavailable", {
+      error: rate.errorMessage,
+    });
+  }
+
+  if (request.liked) {
+    const visible = await likeTargetVisible(
+      deps,
+      userId,
+      { ...request, postKey: request.postKey! },
+      now,
+    );
+    if (visible === "error") {
+      return { body: { error: "practice_circle_failed" }, status: 500 };
+    }
+    if (!visible) return { body: { error: "target_not_found" }, status: 404 };
+  }
+
+  const result = await setCircleLike(deps.supabase, {
+    userId,
+    targetKey: request.targetKey,
+    targetKind: request.targetKind,
+    liked: request.liked,
+  });
+  if (result.kind === "ok") {
+    return {
+      body: { liked: result.liked, changed: result.changed },
+      status: 200,
+    };
+  }
+  if (result.kind === "target_not_found") {
+    return { body: { error: "target_not_found" }, status: 404 };
+  }
+  if (result.kind === "cap_reached") {
+    return { body: CIRCLE_LIKE_CAP_PAYLOAD, status: 429 };
+  }
+  logWarn("practice_circle_like_failed", { error: result.message });
+  return { body: { error: "practice_circle_failed" }, status: 500 };
 }

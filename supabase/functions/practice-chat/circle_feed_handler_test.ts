@@ -48,6 +48,17 @@ interface FakeOptions {
   drawn?: string[];
   /** 模擬 M1 的生成用 RPC：認領、commit、審稿帳本都成功。 */
   generation?: boolean;
+  /** M2：USER 按過讚的鍵（list_practice_circle_likes 從這裡挑；別的使用者一個都沒有）。 */
+  likedKeys?: string[];
+  /** M2：list_practice_circle_likes 回錯誤。 */
+  likesReadError?: boolean;
+  /** M2：set_practice_circle_like 回的列（預設照 p_liked 回 changed=true）。 */
+  setLikeRow?: Row;
+  setLikeError?: boolean;
+  /** M2：list_practice_circle_branch 回的列。 */
+  branchRows?: Row[];
+  /** increment_model_usage 回的錯誤訊息（例如 MODEL_RATE_LIMITED_MINUTE）。 */
+  rateLimitError?: string;
 }
 
 function circleRow(opts: {
@@ -177,6 +188,37 @@ function fakeSupabase(options: FakeOptions) {
         data = (options.threadStates ?? []).filter((r) =>
           keys.includes(String(r.post_key))
         );
+      } else if (fn === "list_practice_circle_likes") {
+        if (options.likesReadError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        const keys = params.p_target_keys as string[];
+        data = params.p_user_id === USER
+          ? (options.likedKeys ?? []).filter((k) => keys.includes(k)).map((
+            k,
+          ) => ({ target_key: k, target_kind: "post" }))
+          : [];
+      } else if (fn === "set_practice_circle_like") {
+        if (options.setLikeError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        data = [
+          options.setLikeRow ??
+            { liked: params.p_liked, changed: true, outcome: null },
+        ];
+      } else if (fn === "list_practice_circle_branch") {
+        const keys = params.p_post_keys as string[];
+        data = (options.branchRows ?? []).filter((r) =>
+          params.p_user_id === USER && keys.includes(String(r.post_key))
+        );
+      } else if (fn === "increment_model_usage") {
+        if (options.rateLimitError) {
+          return Promise.resolve({
+            data: null,
+            error: { message: options.rateLimitError },
+          });
+        }
+        data = null;
       } else if (options.generation) {
         if (fn.startsWith("reserve_practice_circle_")) {
           data = [{
@@ -242,7 +284,8 @@ function deps(
 type CircleTestMode =
   | "practice_circle_feed"
   | "practice_circle_thread"
-  | "practice_circle_profile";
+  | "practice_circle_profile"
+  | "practice_circle_like";
 
 async function call(
   mode: CircleTestMode,
@@ -323,7 +366,12 @@ Deno.test("為你推薦：她（只有抽到的）＋路人＋城市帳號；有
     "美食",
   ]);
   assertEquals([passerby.likedByMe, passerby.thread.myBranchCount], [false, 0]);
-  assertEquals(json.features, { circle: true, replies: false, dmQuote: false });
+  assertEquals(json.features, {
+    circle: true,
+    replies: false,
+    dmQuote: false,
+    likes: false,
+  });
   assertEquals(json.nextCursor, null);
   assert(json.trending.length > 0);
   assertEquals(json.serverNow, NOW.toISOString());
@@ -591,11 +639,17 @@ Deno.test("全域生成的旗標關：只讀不補，不碰任何生成用的 RP
   }
 });
 
-Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的三個 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
+Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的四個 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
   const bodies: Row[] = [
     { mode: "practice_circle_feed" },
     { mode: "practice_circle_thread", postKey: `c:pb_001:${TODAY}:0` },
     { mode: "practice_circle_profile", authorId: "pb_001" },
+    {
+      mode: "practice_circle_like",
+      targetKey: `c:pb_001:${TODAY}:0`,
+      targetKind: "post",
+      liked: true,
+    },
   ];
   for (const flag of [undefined, "", "1", "TRUE"]) {
     const unknown = await run({ env: { MOMENT_CIRCLE_ENABLED: flag } }, {
@@ -663,6 +717,12 @@ Deno.test("隱私原始碼守門：生成用的檔案不碰任何使用者資料
         /\buser\./,
         /practice_relationship_threads/,
         /messages_/,
+        // M2 的使用者資料（按讚、分支）與它的模組（PR-7）：生成永遠讀不到。
+        /circle_user_store/,
+        /circle_user_db_contract/,
+        /practice_circle_likes/,
+        /practice_circle_replies/,
+        /practice_circle_branch/,
       ]
     ) {
       assert(!pattern.test(source), `${file} 出現 ${pattern}`);
@@ -1611,4 +1671,358 @@ Deno.test("同一個請求共用停止狀態：貼文那一批已經超支，請
   assert(model.calls.some((c) => c.kind === "post"), "貼文照常生成");
   assertEquals(model.calls.filter((c) => c.kind === "thread").length, 0);
   assertEquals(tasks.length, 0, "已經超支就不排背景");
+});
+
+// ── 按讚（PR-7）────────────────────────────────────────────────────────────
+
+const LIKES_ON: Partial<CircleHandlerDeps> = { likesEnabled: true };
+const NODE = "0b9f6a2e-4c1d-4e8a-9f3b-5d6c7e8f9a0b";
+const M2_CALLS = [
+  "list_practice_circle_likes",
+  "set_practice_circle_like",
+  "list_practice_circle_branch",
+  "increment_model_usage",
+];
+
+Deno.test('handler：MOMENT_CIRCLE_LIKES_ENABLED 只有 "true" 才開按讚；其他值 features.likes 是 false、按讚回 404、不碰 M2', async () => {
+  for (const flag of [undefined, "", "1", "TRUE", " true"]) {
+    const env = { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: flag };
+    const feed = await run({ env, drawEvents: [] }, { mode: "practice_circle_feed" });
+    assertEquals(feed.json.features.likes, false, String(flag));
+    const liked = await run({ env, drawEvents: [] }, {
+      mode: "practice_circle_like",
+      targetKey: `c:pb_001:${TODAY}:0`,
+      targetKind: "post",
+      liked: true,
+    });
+    assertEquals(
+      [liked.response.status, liked.json.error],
+      [404, "practice_circle_likes_unavailable"],
+      String(flag),
+    );
+    assert(
+      !liked.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)),
+      String(flag),
+    );
+  }
+  const on = await run({
+    env: { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: "true" },
+    drawEvents: [],
+  }, { mode: "practice_circle_feed" });
+  assertEquals(on.json.features.likes, true);
+});
+
+Deno.test("按讚的旗標關著：likedByMe 一律 false、不讀 M2；按讚 mode 回 404，什麼都不讀不寫", async () => {
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    likedKeys: [POST_KEY, `${POST_KEY}#w0.1`],
+  };
+  const feed = await call("practice_circle_feed", {}, options);
+  const item = feed.json.items.find((i: { key: string }) => i.key === POST_KEY);
+  assertEquals(item.likedByMe, false);
+  assert(item.thread.preview.every((c: { likedByMe: boolean }) => !c.likedByMe));
+  assert(!feed.calls.some((c) => M2_CALLS.includes(c.fn)));
+  const liked = await call("practice_circle_like", {
+    targetKey: POST_KEY,
+    targetKind: "post",
+    liked: true,
+  }, options);
+  assertEquals([liked.status, liked.json.error], [
+    404,
+    "practice_circle_likes_unavailable",
+  ]);
+  assertEquals(liked.calls, []);
+});
+
+Deno.test("旗標開著：feed 標出他按過讚的貼文與預覽留言，讚數加上他自己那一個；只讀他自己的、一次讀完", async () => {
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    likedKeys: [POST_KEY, `${POST_KEY}#w0.1`],
+  };
+  const off = await call("practice_circle_feed", {}, options);
+  const on = await call("practice_circle_feed", {}, options, LIKES_ON);
+  assertEquals(on.json.features.likes, true);
+  const before = off.json.items.find((i: { key: string }) => i.key === POST_KEY);
+  const after = on.json.items.find((i: { key: string }) => i.key === POST_KEY);
+  assertEquals([after.likedByMe, after.counts.likes], [
+    true,
+    before.counts.likes + 1,
+  ]);
+  const commentKey = `${POST_KEY}#w0.1`;
+  const previewBefore = before.thread.preview.find((c: { key: string }) =>
+    c.key === commentKey
+  );
+  const previewAfter = after.thread.preview.find((c: { key: string }) =>
+    c.key === commentKey
+  );
+  assertEquals([previewAfter.likedByMe, previewAfter.likes], [
+    true,
+    previewBefore.likes + 1,
+  ]);
+  const other = on.json.items.find((i: { key: string }) =>
+    i.key === `c:pb_002:${TODAY}:0`
+  );
+  assertEquals(other.likedByMe, false);
+  const reads = on.calls.filter((c) => c.fn === "list_practice_circle_likes");
+  assertEquals(reads.length, 1);
+  assertEquals(reads[0].params.p_user_id, USER);
+  const keys = reads[0].params.p_target_keys as string[];
+  assert(keys.includes(POST_KEY) && keys.includes(commentKey));
+  assertEquals(new Set(keys).size, keys.length, "鍵不重複");
+});
+
+Deno.test("旗標開著但讀不到按讚：照預設值回整頁，不擋", async () => {
+  const options: FakeOptions = {
+    ...BASIC,
+    likedKeys: [POST_KEY],
+    likesReadError: true,
+  };
+  const off = await call("practice_circle_feed", {}, options);
+  const on = await call("practice_circle_feed", {}, options, LIKES_ON);
+  assertEquals(on.status, 200);
+  assertEquals(
+    on.json.items.map((i: { key: string; likedByMe: boolean; counts: { likes: number } }) => [i.key, i.likedByMe, i.counts.likes]),
+    off.json.items.map((i: { key: string; counts: { likes: number } }) => [i.key, false, i.counts.likes]),
+  );
+});
+
+Deno.test("旗標開著：單串的貼文、留言、串預覽都標出他按過的讚；個人頁兩個分頁也是", async () => {
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    likedKeys: [POST_KEY, `${POST_KEY}#w0.1`, `${POST_KEY}#w0.2`],
+  };
+  const thread = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    LIKES_ON,
+  );
+  assertEquals(thread.json.post.likedByMe, true);
+  assertEquals(thread.json.features.likes, true);
+  assertEquals(
+    thread.json.comments.map((c: { n: number; likedByMe: boolean }) => [c.n, c.likedByMe]),
+    [[1, true], [2, true]],
+  );
+  assert(
+    thread.json.post.thread.preview.every((c: { likedByMe: boolean }) => c.likedByMe),
+  );
+  const posts = await call(
+    "practice_circle_profile",
+    { authorId: "pb_001" },
+    options,
+    LIKES_ON,
+  );
+  assertEquals(
+    posts.json.items.find((i: { key: string }) => i.key === POST_KEY).likedByMe,
+    true,
+  );
+  const replies = await call(
+    "practice_circle_profile",
+    { authorId: "pb_002", tab: "replies" },
+    options,
+    LIKES_ON,
+  );
+  assertEquals(
+    replies.json.items.map((i: { comment: { key: string; likedByMe: boolean } }) => [i.comment.key, i.comment.likedByMe]),
+    [[`${POST_KEY}#w0.1`, true]],
+  );
+});
+
+Deno.test("按讚：看得到、7 天內的貼文照寫，回 {liked, changed}；先計限流（scope 與上限照常數），再讀、再寫", async () => {
+  const ok = await call("practice_circle_like", {
+    targetKey: POST_KEY,
+    targetKind: "post",
+    liked: true,
+  }, BASIC, LIKES_ON);
+  assertEquals([ok.status, ok.json], [200, { liked: true, changed: true }]);
+  const order = ok.calls.map((c) => c.fn);
+  const rate = order.indexOf("increment_model_usage");
+  const read = order.indexOf("list_practice_circle_posts");
+  const write = order.indexOf("set_practice_circle_like");
+  assert(rate >= 0 && rate < read && read < write, order.join(","));
+  assertEquals(ok.calls[rate].params, {
+    p_user_id: USER,
+    p_scope: "practice_circle_like",
+    p_minute_limit: 30,
+    p_daily_limit: 1000,
+  });
+  assertEquals(ok.calls[write].params, {
+    p_user_id: USER,
+    p_target_key: POST_KEY,
+    p_target_kind: "post",
+    p_liked: true,
+  });
+  const her = await call("practice_circle_like", {
+    targetKey: `g:${DRAWN}:${TODAY}:0`,
+    targetKind: "post",
+    liked: true,
+  }, BASIC, LIKES_ON);
+  assertEquals(her.status, 200);
+});
+
+Deno.test("按讚：格式不對回 400，什麼都不讀不寫", async () => {
+  const bodies: Row[] = [
+    {},
+    { targetKey: POST_KEY, targetKind: "post" },
+    { targetKey: POST_KEY, targetKind: "post", liked: "true" },
+    { targetKey: POST_KEY, targetKind: "share", liked: true },
+    { targetKey: "c:pb_001:2026-02-30:0", targetKind: "post", liked: true },
+    { targetKey: "c:pb_1:2026-12-10:0", targetKind: "post", liked: true },
+    { targetKey: `${POST_KEY}#w0.01`, targetKind: "comment", liked: true },
+    { targetKey: `${POST_KEY}#w3.1`, targetKind: "comment", liked: true },
+    { targetKey: `${POST_KEY}#X#w0.1`, targetKind: "comment", liked: true },
+    { targetKey: POST_KEY, targetKind: "comment", liked: true },
+    { targetKey: `u:${NODE}`, targetKind: "reply", liked: true },
+    { targetKey: `u:${NODE.toUpperCase()}`, targetKind: "reply", liked: false },
+    { targetKey: `u:${NODE}`, targetKind: "reply", liked: true, postKey: "nope" },
+  ];
+  for (const body of bodies) {
+    const res = await call("practice_circle_like", body, BASIC, LIKES_ON);
+    assertEquals(res.status, 400, JSON.stringify(body));
+    assertEquals(res.json.error, "invalid_like_request");
+    assertEquals(res.calls, [], JSON.stringify(body));
+  }
+});
+
+Deno.test("按讚：看不到的不收——超過 7 天、沒抽到的她、沒開的領域、還沒到時間或不存在的留言、別串或不是回覆的節點", async () => {
+  const eighthDay = addDaysToIsoDate(TODAY, -7);
+  const options: FakeOptions = {
+    ...BASIC,
+    circlePosts: [
+      ...BASIC.circlePosts!,
+      circleRow({ author: "pb_006", date: eighthDay, hour: 9, topic: "D12" }),
+    ],
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    branchRows: [
+      { id: NODE, post_key: POST_KEY, author_kind: "passerby", action: "reply" },
+      {
+        id: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        post_key: POST_KEY,
+        author_kind: "passerby",
+        action: "like",
+      },
+    ],
+  };
+  const hidden: Row[] = [
+    { targetKey: `c:pb_006:${eighthDay}:0`, targetKind: "post" },
+    { targetKey: `g:${UNDRAWN}:${TODAY}:0`, targetKind: "post" },
+    { targetKey: `c:pb_003:${TODAY}:0`, targetKind: "post" },
+    { targetKey: `${POST_KEY}#w0.3`, targetKind: "comment" },
+    { targetKey: `${POST_KEY}#w0.9`, targetKind: "comment" },
+    {
+      targetKey: `u:${NODE}`,
+      targetKind: "reply",
+      postKey: `c:pb_002:${TODAY}:0`,
+    },
+    {
+      targetKey: "u:1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+      targetKind: "reply",
+      postKey: POST_KEY,
+    },
+  ];
+  for (const body of hidden) {
+    const res = await call(
+      "practice_circle_like",
+      { ...body, liked: true },
+      options,
+      LIKES_ON,
+    );
+    assertEquals([res.status, res.json.error], [404, "target_not_found"], JSON.stringify(body));
+    assert(
+      !res.calls.some((c) => c.fn === "set_practice_circle_like"),
+      JSON.stringify(body),
+    );
+  }
+  for (
+    const body of [
+      { targetKey: `${POST_KEY}#w0.1`, targetKind: "comment" },
+      { targetKey: `u:${NODE}`, targetKind: "reply", postKey: POST_KEY },
+      { targetKey: `c:pb_005:${TODAY}:0`, targetKind: "post" },
+    ]
+  ) {
+    const res = await call(
+      "practice_circle_like",
+      { ...body, liked: true },
+      options,
+      LIKES_ON,
+    );
+    assertEquals(res.status, 200, JSON.stringify(body));
+  }
+});
+
+Deno.test("取消讚不看對象：不讀貼文也不讀串，計完限流就寫；分支節點可以不帶 postKey", async () => {
+  for (
+    const body of [
+      { targetKey: "c:pb_006:2026-10-01:0", targetKind: "post" },
+      { targetKey: `g:${UNDRAWN}:${TODAY}:0#w0.1`, targetKind: "comment" },
+      { targetKey: `u:${NODE}`, targetKind: "reply" },
+    ]
+  ) {
+    const res = await call(
+      "practice_circle_like",
+      { ...body, liked: false },
+      BASIC,
+      LIKES_ON,
+    );
+    assertEquals([res.status, res.json], [200, { liked: false, changed: true }]);
+    assertEquals(res.calls.map((c) => c.fn), [
+      "increment_model_usage",
+      "set_practice_circle_like",
+    ]);
+  }
+});
+
+Deno.test("按讚：DB 的結果照實轉成回應（找不到 404、每日上限 429 不帶付費牆的鍵、錯誤與看不懂的結果 500）", async () => {
+  const body = { targetKey: POST_KEY, targetKind: "post", liked: true };
+  const notFound = await call("practice_circle_like", body, {
+    ...BASIC,
+    setLikeRow: { liked: false, changed: false, outcome: "target_not_found" },
+  }, LIKES_ON);
+  assertEquals([notFound.status, notFound.json.error], [404, "target_not_found"]);
+  const cap = await call("practice_circle_like", body, {
+    ...BASIC,
+    setLikeRow: { liked: false, changed: false, outcome: "cap_reached" },
+  }, LIKES_ON);
+  assertEquals(cap.status, 429);
+  assertEquals([cap.json.code, cap.json.retryable], ["CIRCLE_LIKE_CAP_REACHED", false]);
+  for (const key of ["monthlyLimit", "dailyLimit", "remaining", "quotaNeeded"]) {
+    assert(!(key in cap.json), `429 不帶 ${key}，App 才不會當成付費牆`);
+  }
+  const failed = await call("practice_circle_like", body, {
+    ...BASIC,
+    setLikeError: true,
+  }, LIKES_ON);
+  assertEquals([failed.status, failed.json.error], [500, "practice_circle_failed"]);
+  const odd = await call("practice_circle_like", body, {
+    ...BASIC,
+    setLikeRow: { liked: true, changed: true, outcome: "surprise" },
+  }, LIKES_ON);
+  assertEquals(odd.status, 500);
+  const again = await call("practice_circle_like", body, {
+    ...BASIC,
+    setLikeRow: { liked: true, changed: false, outcome: null },
+  }, LIKES_ON);
+  assertEquals([again.status, again.json], [200, { liked: true, changed: false }]);
+});
+
+Deno.test("按讚的限流：超過就 429（不讀不寫）；計數表壞掉照常寫", async () => {
+  const body = { targetKey: POST_KEY, targetKind: "post", liked: true };
+  for (const [message, reason] of [["MODEL_RATE_LIMITED_MINUTE", "一分鐘"], ["MODEL_RATE_LIMITED_DAILY", "明天"]]) {
+    const limited = await call("practice_circle_like", body, {
+      ...BASIC,
+      rateLimitError: `ERROR: ${message}`,
+    }, LIKES_ON);
+    assertEquals([limited.status, limited.json.code], [429, "MODEL_RATE_LIMITED"]);
+    assert(String(limited.json.message).includes(reason));
+    assertEquals(limited.calls.map((c) => c.fn), ["increment_model_usage"]);
+  }
+  const broken = await call("practice_circle_like", body, {
+    ...BASIC,
+    rateLimitError: "connection reset",
+  }, LIKES_ON);
+  assertEquals(broken.status, 200);
+  assert(broken.calls.some((c) => c.fn === "set_practice_circle_like"));
 });
