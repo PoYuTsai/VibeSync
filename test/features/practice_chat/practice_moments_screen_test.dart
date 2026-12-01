@@ -481,4 +481,129 @@ void main() {
       );
     });
   });
+
+  group('換帳號（生活圈 #138 主審第 1 輪 P1，同一個形狀）', () {
+    testWidgets('換成 B、B 的動態還沒回來：A 的貼文馬上不見，顯示載入中', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final bMoments = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      Future<PracticeInvokeResponse> invoker(
+        String fn, {
+        required Map<String, dynamic> body,
+      }) async {
+        calls++;
+        if (calls == 1) {
+          return PracticeInvokeResponse(status: 200, data: {
+            'posts': [
+              {
+                'profileId': 'practice_girl_001',
+                'postDate': '2026-11-27',
+                'slot': 0,
+                'dayPart': 'evening',
+                'postedAt': DateTime.now().toUtc().toIso8601String(),
+                'body': 'A 看到的動態',
+              },
+            ],
+          });
+        }
+        return bMoments.future;
+      }
+
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider.overrideWith((ref) => owner.stream),
+          practiceChatApiServiceProvider.overrideWithValue(
+            PracticeChatApiService(invoker: invoker),
+          ),
+        ],
+        child: const MaterialApp(home: PracticeMomentsScreen()),
+      ));
+      owner.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('A 看到的動態'), findsOneWidget);
+
+      owner.add('user-b');
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('A 看到的動態'), findsNothing);
+      expect(find.byKey(_loadingKey), findsOneWidget);
+
+      bMoments.complete(const PracticeInvokeResponse(
+        status: 200,
+        data: {'posts': []},
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(_emptyKey), findsOneWidget);
+    });
+
+    testWidgets('換成 B 之後 B 載入失敗，按重試的那段時間也不會冒出 A 的貼文', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final retry = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      Future<PracticeInvokeResponse> invoker(
+        String fn, {
+        required Map<String, dynamic> body,
+      }) async {
+        calls++;
+        if (calls == 1) {
+          return PracticeInvokeResponse(status: 200, data: {
+            'posts': [
+              {
+                'profileId': 'practice_girl_001',
+                'postDate': '2026-11-27',
+                'slot': 0,
+                'dayPart': 'evening',
+                'postedAt': DateTime.now().toUtc().toIso8601String(),
+                'body': 'A 看到的動態',
+              },
+            ],
+          });
+        }
+        if (calls == 2) {
+          return const PracticeInvokeResponse(status: 500, data: {});
+        }
+        return retry.future;
+      }
+
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider.overrideWith((ref) => owner.stream),
+          practiceChatApiServiceProvider.overrideWithValue(
+            PracticeChatApiService(invoker: invoker),
+          ),
+        ],
+        child: const MaterialApp(home: PracticeMomentsScreen()),
+      ));
+      owner.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('A 看到的動態'), findsOneWidget);
+
+      owner.add('user-b');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(_errorKey), findsOneWidget, reason: 'B 載入失敗');
+
+      await tester.tap(find.byKey(const ValueKey('moments-retry')));
+      await tester.pump();
+      expect(find.textContaining('A 看到的動態'), findsNothing,
+          reason: '錯誤裡留著 A 的值，重試時不能拿出來顯示');
+      expect(find.byKey(_loadingKey), findsOneWidget);
+
+      retry.complete(const PracticeInvokeResponse(
+        status: 200,
+        data: {'posts': []},
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(_emptyKey), findsOneWidget);
+    });
+  });
 }

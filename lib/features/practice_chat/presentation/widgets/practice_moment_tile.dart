@@ -103,7 +103,7 @@ class PracticeMomentTile extends StatelessWidget {
                 // 無圖時完全不留空塊——這是 Threads 與朋友圈最大的差別。
                 if (imageSource != null) ...[
                   const SizedBox(height: 10),
-                  _MomentImage(
+                  PracticeMomentImage(
                     source: imageSource,
                     profile: profile,
                     displayName: displayName,
@@ -163,8 +163,10 @@ class _MomentAvatar extends StatelessWidget {
 
 /// 單張配圖：寬度上限＝文字欄的 [kMomentImageWidthRatio]，高度再夾一次
 /// [kMomentImageMaxHeight]，貼齊文字欄左緣。**永遠不會全寬。**
-class _MomentImage extends StatelessWidget {
-  const _MomentImage({
+/// 生活圈 feed 的她的貼文也用這一個（同一套降級規則）。
+class PracticeMomentImage extends StatelessWidget {
+  const PracticeMomentImage({
+    super.key,
     required this.source,
     required this.profile,
     required this.displayName,

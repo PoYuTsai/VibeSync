@@ -25,7 +25,7 @@ import '../features/keyboard/presentation/screens/keyboard_setup_screen.dart';
 import '../features/opener/presentation/screens/opening_rescue_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_chat_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_collection_screen.dart';
-import '../features/practice_chat/presentation/screens/practice_moments_screen.dart';
+import '../features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
 import '../features/night_market/presentation/screens/night_market_screen.dart';
 import '../features/onboarding/data/onboarding_service.dart';
 import '../features/onboarding/presentation/screens/onboarding_screen.dart';
@@ -295,10 +295,11 @@ final router = GoRouter(
       // 交接 push）：落地出 Sydney 引導泡泡。其他入口不帶參數，行為不變。
       builder: (context, state) => buildPracticeCollectionScreen(state.uri),
     ),
-    // 模擬社群動態（Threads 版面）：唯讀 feed，只顯示已抽到角色的貼文。
+    // 「她們的動態」：server 有生活圈就走生活圈 feed（唯讀），沒有（舊 server、旗標關）
+    // 就退回舊的動態畫面（生活圈規格 14.1、14.5）。
     GoRoute(
       path: '/practice-moments',
-      builder: (context, state) => const PracticeMomentsScreen(),
+      builder: (context, state) => const PracticeCircleFeedScreen(),
     ),
     GoRoute(
       path: '/practice-night-market',

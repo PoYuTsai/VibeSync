@@ -106,6 +106,8 @@ flutter:
     - assets/images/practice/
     - assets/images/practice_girls/
     - assets/images/practice_moments/
+    # 生活圈路人頭像（100 張 256×256 JPEG，規格 4.6、D31；授權紀錄 docs/licenses/practice_passerby_avatars.md）
+    - assets/images/practice_passersby/
     - assets/articles/
     - assets/learning/ebooks/
     - assets/learning/quizzes/

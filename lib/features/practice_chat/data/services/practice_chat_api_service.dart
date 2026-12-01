@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_catalog.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
@@ -1112,6 +1113,43 @@ class PracticeChatApiService {
     }
     parsed.sort((a, b) => b.postedAt.compareTo(a.postedAt));
     return parsed;
+  }
+
+  /// 生活圈 feed 的一頁（唯讀，規格 8.1／8.4）。誰看得到、7 天範圍、過濾與排序都由
+  /// server 裁決，client 只呈現。
+  ///
+  /// 回 null＝這個 server 沒有生活圈：舊 server 或旗標關時新 mode 回
+  /// 400 `invalid_mode`，或 `features.circle` 不是 true。畫面據此退回舊的動態畫面
+  /// （規格 14.5）。其他失敗丟例外，由畫面顯示重試——**絕不退回空頁假裝沒有動態**
+  /// （沿用 [fetchPracticeMoments] 的原則）。
+  Future<CircleFeedPage?> fetchPracticeCircleFeed({
+    required CircleFeedTab tab,
+    String? cursor,
+    String? topic,
+  }) async {
+    final response = await _invoke(
+      _functionName,
+      body: {
+        'mode': 'practice_circle_feed',
+        'tab': tab.wireName,
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+        if (topic != null && topic.isNotEmpty) 'topic': topic,
+      },
+    );
+    final data = response.data;
+    if (response.status == 400 &&
+        data is Map &&
+        data['error'] == 'invalid_mode') {
+      return null;
+    }
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('practice_circle_feed_failed');
+    }
+    final page = CircleFeedPage.fromJson(data);
+    if (page == null) {
+      throw PracticeGenerationFailedException('practice_circle_feed_failed');
+    }
+    return page.features.circle ? page : null;
   }
 
   /// 每日翻牌：server 選一位新對象並原子扣費（免費額度／付費額外）。
