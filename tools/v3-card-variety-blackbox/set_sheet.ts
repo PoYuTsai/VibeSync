@@ -25,12 +25,8 @@ import {
 import { readReplies } from "./card_score.ts";
 import { median, percentile } from "./run.ts";
 import {
+  loadQuestionSet,
   MIN_CARDS,
-  parseQuestionSet,
-  QUESTION_SET_R4_SHA256,
-  QUESTION_SET_R4_URL,
-  QUESTION_SET_SHA256,
-  QUESTION_SET_URL,
   questionCases,
   type SessionBackground,
 } from "./question_set.ts";
@@ -43,13 +39,15 @@ type Msg = { readonly isFromMe: boolean; readonly content: string };
 export const FIRST_CARD_SLOWER_LIMIT_MS = 7000;
 
 export interface FirstCardStats {
-  /// 有秒數的次數、出了卡卻沒有秒數的次數。
+  /// 有秒數的次數。
   readonly count: number;
-  readonly missing: number;
   readonly medianMs: number | null;
   readonly p90Ms: number | null;
 }
 
+/// 計時的母體：真跑裡每一筆出了卡、分析有跑完的紀錄（狀態 200、沒有錯誤代碼），不管之後有沒有用 --drop 從表上拿掉——拿掉的只是
+/// 表上不放，那一次的等待照樣算。分析中途出錯的沒有完整的計時，本來就進不了表（出表會列出來，要重跑或明講 --drop）。母體裡每一筆
+/// 都要有有限、非負的秒數；缺了就不出表，列出是哪一題、哪一次、哪一臂（#142 主審第 1 輪 P2）。
 export function firstCardCheck(
   records: readonly (SheetRecord & { readonly firstCardMs?: number | null })[],
   base: string,
@@ -57,28 +55,39 @@ export function firstCardCheck(
 ): {
   readonly base: FirstCardStats;
   readonly next: FirstCardStats;
+  /// 母體裡沒有秒數（或不是有限、非負的數字）的：「題#次 臂」。
+  readonly missing: readonly string[];
   readonly ok: boolean;
 } {
-  const stats = (arm: string): FirstCardStats => {
-    const shown = records.filter((r) => r.arm === arm && r.cards.length > 0);
-    const ms = shown.flatMap((r) =>
-      typeof r.firstCardMs === "number" ? [r.firstCardMs] : []
+  const timed = (r: { readonly firstCardMs?: number | null }) =>
+    typeof r.firstCardMs === "number" && Number.isFinite(r.firstCardMs) &&
+    r.firstCardMs >= 0;
+  const counted = (arm: string) =>
+    records.filter((r) =>
+      r.arm === arm && r.cards.length > 0 && r.status === 200 && !r.errorCode
     );
+  const missing = [base, next].flatMap((arm) =>
+    counted(arm).filter((r) => !timed(r)).map((r) =>
+      `${r.caseId}#${r.repeat} ${arm}`
+    )
+  );
+  const stats = (arm: string): FirstCardStats => {
+    const ms = counted(arm).filter(timed).map((r) => r.firstCardMs as number);
     return {
       count: ms.length,
-      missing: shown.length - ms.length,
       medianMs: median(ms),
       p90Ms: percentile(ms, 0.9),
     };
   };
   const b = stats(base);
   const n = stats(next);
-  // 量不到（任一版一次秒數都沒有）就不算過。
-  const ok = b.medianMs !== null && n.medianMs !== null &&
+  // 有缺的、量不到的（任一版一次秒數都沒有）都不算過。
+  const ok = missing.length === 0 &&
+    b.medianMs !== null && n.medianMs !== null &&
     b.p90Ms !== null && n.p90Ms !== null &&
     n.medianMs - b.medianMs <= FIRST_CARD_SLOWER_LIMIT_MS &&
     n.p90Ms - b.p90Ms <= FIRST_CARD_SLOWER_LIMIT_MS;
-  return { base: b, next: n, ok };
+  return { base: b, next: n, missing, ok };
 }
 
 export interface SetQuestion {
@@ -448,12 +457,9 @@ async function main(): Promise<void> {
   if (manifest.round !== 4) {
     throw new Error("set_sheet.ts 只出第 4 輪；第 1–3 輪用 card_sheet.ts");
   }
-  const questionSetText = await Deno.readTextFile(QUESTION_SET_R4_URL);
-  const questionSetSha = await sha256(questionSetText);
-  if (questionSetSha !== QUESTION_SET_R4_SHA256) {
-    throw new Error("第 4 輪的題庫跟鎖住的那一份不一樣");
-  }
-  const { base, next } = checkSource(manifest, questionSetSha);
+  // 題庫先核對鎖住的雜湊（loadQuestionSet），再跟跑的時候記下的比。
+  const { text: questionSetText, set } = await loadQuestionSet(4);
+  const { base, next } = checkSource(manifest, await sha256(questionSetText));
   const records = JSON.parse(await read(from, "records.json"));
   const wait = firstCardCheck(records, base, next);
   const seconds = (ms: number | null) =>
@@ -468,9 +474,14 @@ async function main(): Promise<void> {
     console.log(
       `第一張卡（${name}，${arm}）：中位數 ${
         seconds(st.medianMs)
-      } 秒、第 90 百分位 ${seconds(st.p90Ms)} 秒（${st.count} 次${
-        st.missing > 0 ? `，另有 ${st.missing} 次出了卡沒有秒數` : ""
-      }）`,
+      } 秒、第 90 百分位 ${seconds(st.p90Ms)} 秒（${st.count} 次）`,
+    );
+  }
+  if (wait.missing.length > 0) {
+    throw new Error(
+      `這幾筆出了卡、分析也跑完了，卻沒有第一張卡的秒數，量不了等待，不出表（重跑）：${
+        wait.missing.join("、")
+      }`,
     );
   }
   if (!wait.ok) {
@@ -478,7 +489,6 @@ async function main(): Promise<void> {
       "第一張卡新版比現在慢超過 7 秒（或量不到）：照 #127 規格第 8 節不出表",
     );
   }
-  const set = parseQuestionSet(JSON.parse(questionSetText));
   const questions: SetQuestion[] = questionCases(set, 4).map((c) => {
     const own = set.questions.find((q) => q.id === c.id)!.background;
     return {
@@ -490,14 +500,8 @@ async function main(): Promise<void> {
   const oldTags = options.get("old")?.split(",").filter(Boolean) ?? [];
   const pool: OldSet[] = [];
   if (oldTags.length > 0) {
-    const oldSetText = await Deno.readTextFile(QUESTION_SET_URL);
-    if (await sha256(oldSetText) !== QUESTION_SET_SHA256) {
-      throw new Error("第 1–3 輪的題庫跟鎖住的那一份不一樣");
-    }
     const oldQuestions = new Map(
-      parseQuestionSet(JSON.parse(oldSetText)).questions.map((
-        q,
-      ) => [q.id, q.messages]),
+      (await loadQuestionSet(1)).set.questions.map((q) => [q.id, q.messages]),
     );
     const replies = [await Deno.readTextFile(options.get("old-replies")!)];
     for (const tag of oldTags) {

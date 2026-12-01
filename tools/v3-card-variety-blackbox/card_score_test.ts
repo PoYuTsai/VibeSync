@@ -1,6 +1,18 @@
-import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { readReplies, report, scoreSheets, verdict } from "./card_score.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertThrows,
+} from "jsr:@std/assert@1";
+import {
+  readReplies,
+  report,
+  scoreSheets,
+  situationsFor,
+  verdict,
+} from "./card_score.ts";
 import type { SheetKeyRow, SheetSource } from "./card_sheet.ts";
+import { QUESTION_SET_R4_SHA256 } from "./question_set.ts";
 
 const CODE = "7Q2F9C01";
 const read = (text: string | string[], codes = [CODE]) =>
@@ -23,9 +35,8 @@ Deno.test("讀回覆：只認代碼開頭、整行照格式的那一行；括號
     [`${CODE} 打勾（1）、（2） 尷尬 （7、8）`, [1, 2], [7, 8]],
     // 全形數字（主審第 3 輪 P1）。
     [`${CODE} 打勾 １ 尷尬 7（８）`, [1], [7, 8]],
-    [`${CODE} 打勾 1 2（3 也不錯） 尷尬 4(5 還好)（其他 24 張普通）`, [1, 2], [
-      4,
-    ]],
+    // 不帶數字的說明照樣不算。
+    [`${CODE} 打勾 1 2（也不錯） 尷尬 4(還好)（其他都普通）`, [1, 2], [4]],
     // 同一行貼兩次。
     [`${CODE} 打勾 4 尷尬 8\n${CODE} 打勾 4 尷尬 8`, [4], [8]],
   ];
@@ -46,6 +57,15 @@ Deno.test("讀回覆：只認代碼開頭、整行照格式的那一行；括號
     `${CODE} 打勾 1 尷尬 2\n${CODE} 打勾 3 尷尬 4`,
     `${CODE} 打勾 1 尷尬 2\n${CODE} 打勾 1-3 尷尬 4`,
     `${CODE} 打勾 1（沒有收尾的括號 尷尬 2`,
+    // 括號裡有數字、卻不是只有編號：看起來像編號，不能當說明丟掉（#142 主審第 1 輪 P1）。
+    `${CODE} 打勾 無 尷尬 7（８－１０）`,
+    `${CODE} 打勾 無 尷尬 7(8-10)`,
+    `${CODE} 打勾 無 尷尬 7（8~10）`,
+    `${CODE} 打勾 無 尷尬 7（8/9）`,
+    `${CODE} 打勾 無 尷尬 7（８／９）`,
+    `${CODE} 打勾 1 2（3 也不錯） 尷尬 4`,
+    `${CODE} 打勾 1 尷尬 4（其他 24 張普通）`,
+    `${CODE} 打勾 1 尷尬 4(第3張也怪)`,
   ];
   for (const text of bad) assertThrows(() => read(text), Error, CODE, text);
 });
@@ -361,4 +381,38 @@ Deno.test("報告寫出那一輪的上線規則、題數、配對數、拿掉的
     ]
   ) assert(text.includes(want), `${want}\n${text}`);
   assert(report(judge(100, 30, 10), "舊", "新").includes("沒有變差就上"));
+});
+
+Deno.test("算分的局面：只有第 4 輪有；題庫先核對鎖住的雜湊，再跟 key.json 記的比，出表之後題庫改了就不算（#142 主審第 1 輪 P2）", async () => {
+  assertEquals(await situationsFor({ round: 2 }), undefined);
+  const ok = await situationsFor({
+    round: 4,
+    casesSha256: QUESTION_SET_R4_SHA256,
+  });
+  assertEquals(ok?.size, 19);
+  assertEquals(ok?.get("r4_real_invite"), "她真的約他");
+  await assertRejects(
+    () => situationsFor({ round: 4, casesSha256: "別的題庫" }),
+    Error,
+    "key.json 記的題庫雜湊",
+  );
+  await assertRejects(
+    () => situationsFor({ round: 4 }),
+    Error,
+    "key.json 記的題庫雜湊",
+  );
+  // 本機題庫的 kind 改了：雜湊對不上，擋下。
+  const tampered = (url: URL) =>
+    Deno.readTextFile(url).then((text) =>
+      text.replace('"kind": "invite"', '"kind": "ask"')
+    );
+  await assertRejects(
+    () =>
+      situationsFor(
+        { round: 4, casesSha256: QUESTION_SET_R4_SHA256 },
+        tampered,
+      ),
+    Error,
+    "跟鎖住的那一份不一樣",
+  );
 });

@@ -358,6 +358,12 @@ Deno.test("舊組：字對不上、回覆少一份、編號不在表上、同一
     Error,
     "寫了兩次",
   );
+  // 舊標記跟算分用同一個解析器：括號裡看起來像編號的也整行不認（#142 主審第 1 輪 P1）。
+  assertThrows(
+    () => oldSets({ replies: [`${OLD_CODE} 打勾 1 尷尬 4（２－３）`] }),
+    Error,
+    "看不懂",
+  );
 });
 
 Deno.test("混進去的舊組：每一份 N 組、每一題最多一組、不標示；key 帶當時的代碼、編號與標記，來源是空的；不夠就丟錯", async () => {
@@ -614,12 +620,8 @@ Deno.test("第一張卡：新版的中位數與第 90 百分位都比現在多�
     BASE,
     NEXT,
   );
-  assertEquals(ok.base, {
-    count: 5,
-    missing: 0,
-    medianMs: 3400,
-    p90Ms: 9000,
-  });
+  assertEquals(ok.base, { count: 5, medianMs: 3400, p90Ms: 9000 });
+  assertEquals(ok.missing, []);
   assertEquals([ok.next.medianMs, ok.next.p90Ms], [5400, 16000]);
   assert(ok.ok);
   // 中位數剛好多 7000 毫秒：過。
@@ -648,20 +650,59 @@ Deno.test("第一張卡：新版的中位數與第 90 百分位都比現在多�
   );
 });
 
-Deno.test("第一張卡：沒出卡的不算；出了卡沒有秒數的另外記；一版一次秒數都沒有就不算過", () => {
+Deno.test("第一張卡：母體是出了卡、分析跑完的每一筆（含之後用 --drop 拿掉的）；母體裡缺秒數或秒數不合理就不過，列出題、次、臂（#142 主審第 1 輪 P2）", () => {
   const base = timed(BASE, [3000, 3000, 3000]);
-  const next = [
-    ...timed(NEXT, [4000, null]),
-    ...timed(NEXT, [60000], 0),
-  ];
-  const check = firstCardCheck([...base, ...next], BASE, NEXT);
-  assertEquals(check.next, {
-    count: 1,
-    missing: 1,
-    medianMs: 4000,
-    p90Ms: 4000,
-  });
-  assert(check.ok);
+  // 沒出卡的不在母體裡。
+  const noCard = timed(NEXT, [60000], 0);
+  const fine = firstCardCheck(
+    [...base, ...timed(NEXT, [4000]), ...noCard],
+    BASE,
+    NEXT,
+  );
+  assertEquals(fine.next, { count: 1, medianMs: 4000, p90Ms: 4000 });
+  assertEquals(fine.missing, []);
+  assert(fine.ok);
+  // 有卡卻沒有秒數、負的、不是有限的：都不過，列出是哪一筆。
+  for (const bad of [null, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const check = firstCardCheck(
+      [...base, ...timed(NEXT, [4000, bad])],
+      BASE,
+      NEXT,
+    );
+    assertEquals(check.missing, [`t1#1 ${NEXT}`], String(bad));
+    assertEquals(check.next, { count: 1, medianMs: 4000, p90Ms: 4000 });
+    assert(!check.ok, String(bad));
+  }
+  // 對照缺也一樣。
+  assertEquals(
+    firstCardCheck([...timed(BASE, [null]), ...timed(NEXT, [4000])], BASE, NEXT)
+      .missing,
+    [`t0#1 ${BASE}`],
+  );
+  // 分析中途出錯的不在母體裡（本來就進不了表）。
+  const errored = timed(NEXT, [null]).map((r) => ({
+    ...r,
+    caseId: "err",
+    errorCode: "STREAM_ERROR",
+  }));
+  assert(
+    firstCardCheck([...base, ...timed(NEXT, [4000]), ...errored], BASE, NEXT)
+      .ok,
+  );
+  // 沒寫完、會被 --drop 拿掉的那一筆照樣算：它很慢，新版的第 90 百分位就跟著變慢。
+  const slowDropped = timed(NEXT, [30000]).map((r) => ({
+    ...r,
+    caseId: "dropped",
+    cardsPlanned: 5,
+  }));
+  const withDropped = firstCardCheck(
+    [...base, ...timed(NEXT, [4000, 4000]), ...slowDropped],
+    BASE,
+    NEXT,
+  );
+  assertEquals(withDropped.next.p90Ms, 30000);
+  assert(!withDropped.ok);
+  // 一版一次秒數都沒有（全部缺）：不過。
   assert(
     !firstCardCheck([...base, ...timed(NEXT, [null, null])], BASE, NEXT).ok,
   );

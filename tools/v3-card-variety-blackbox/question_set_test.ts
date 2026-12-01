@@ -1,5 +1,11 @@
-import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
 import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertThrows,
+} from "jsr:@std/assert@1";
+import {
+  loadQuestionSet,
   parseQuestionSet,
   type Question,
   QUESTION_SET_R4_SHA256,
@@ -411,4 +417,27 @@ Deno.test("真跑讀題目：第 4 輪讀第 4 輪的題庫（manifest 記的雜
     assertEquals(old.cases.length, n, String(round));
     assertEquals(await sha256Hex(old.casesText), QUESTION_SET_SHA256);
   }
+});
+
+Deno.test("題庫的雜湊鎖貫穿讀題：題庫改過（就算已經提交）在讀題時就擋下，真跑不會等到錢花完才發現（#142 主審第 1 輪 P2）", async () => {
+  // 只改一個字（第 4 輪：交往題的背景；第 1–3 輪：預設背景）。
+  const tampered = (url: URL) =>
+    Deno.readTextFile(url).then((text) => text.replace("約出來", "約出去"));
+  for (const round of [1, 2, 3, 4]) {
+    await loadQuestionSet(round);
+    await assertRejects(
+      () => loadQuestionSet(round, tampered),
+      Error,
+      "跟鎖住的那一份不一樣",
+      String(round),
+    );
+    await assertRejects(
+      () => loadRunCases(round, tampered),
+      Error,
+      "跟鎖住的那一份不一樣",
+      String(round),
+    );
+  }
+  // 沒給輪次的原本案例不受影響。
+  assert((await loadRunCases(null)).cases.length > 0);
 });

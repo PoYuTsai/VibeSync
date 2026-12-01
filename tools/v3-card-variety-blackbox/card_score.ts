@@ -6,11 +6,11 @@
 import { tagDir } from "./out_dir.ts";
 import type { Label, SheetInfo, SheetKeyRow } from "./card_sheet.ts";
 import {
+  loadQuestionSet,
   MIN_CARDS,
   MIN_REPEATS,
-  parseQuestionSet,
   type Question,
-  QUESTION_SET_R4_URL,
+  QUESTION_SET_R4_SHA256,
 } from "./question_set.ts";
 
 export interface Reply {
@@ -25,16 +25,22 @@ const LINE = new RegExp(
 
 /// 一行回覆：代碼後面整行照「打勾 … 尷尬 …」，沒有就寫「無」。括號裡只有編號的照樣算（表上的編號印成 (8)，照著寫很自然）；有字的
 /// 才是說明、不算（主審第 2 輪 P1：不能把 (8) 當說明丟掉）。不符合回 null。
+const NOTE = /（[^（）]*）|\([^()]*\)/g;
+
 function parseLine(rest: string): Reply | null {
-  const m = rest
+  const expanded = rest
     // 全形數字先轉半形（主審第 3 輪 P1）。
     .replace(
       /[０-９]/g,
       (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0),
     )
-    .replace(/[（(]\s*(\d[\d\s、，,]*)[）)]/g, " $1 ")
-    .replace(/（[^（）]*）|\([^()]*\)/g, " ")
-    .trim().match(LINE);
+    .replace(/[（(]\s*(\d[\d\s、，,]*)[）)]/g, " $1 ");
+  // 剩下的括號是說明。說明裡有數字（範圍「8-10」、斜線「8/9」、「3 也不錯」）看起來像編號，當說明丟掉會悄悄漏算、甚至翻過判定，
+  // 整行不認，請回覆的人把編號直接寫出來（#142 主審第 1 輪 P1）。
+  if ((expanded.match(NOTE) ?? []).some((note) => /\d/.test(note))) {
+    return null;
+  }
+  const m = expanded.replace(NOTE, " ").trim().match(LINE);
   if (!m) return null;
   const numbers = (s: string) =>
     s === "無" ? [] : s.split(/[\s、，,]+/).filter(Boolean).map(Number);
@@ -60,7 +66,9 @@ export function readReplies(
       const reply = parseLine(rest);
       if (reply) found.set(JSON.stringify(reply), reply);
       else if (/[\d０-９]/.test(rest)) {
-        throw new Error(`${code} 有一行看不懂：${raw.trim()}`);
+        throw new Error(
+          `${code} 有一行看不懂：${raw.trim()}（編號要直接寫出來；括號裡只能放編號，或不帶數字的說明）`,
+        );
       }
     }
     if (found.size !== 1) {
@@ -345,6 +353,22 @@ export function situationsOf(
   return new Map(questions.map((q) => [q.id, SITUATIONS[q.kind] ?? q.kind]));
 }
 
+/// 算分時的局面：只有第 4 輪有。題庫先核對鎖住的雜湊，再跟出表時 key.json 記的題庫雜湊比——出表之後本機題庫改了（例如 kind），
+/// 各局面的數字就不是那一批卡的，不算（#142 主審第 1 輪 P2）。
+export async function situationsFor(
+  key: { readonly round: number; readonly casesSha256?: unknown },
+  readText: (url: URL) => Promise<string> = Deno.readTextFile,
+): Promise<Map<string, string> | undefined> {
+  if (key.round !== 4) return undefined;
+  const { set } = await loadQuestionSet(4, readText);
+  if (key.casesSha256 !== QUESTION_SET_R4_SHA256) {
+    throw new Error(
+      "key.json 記的題庫雜湊跟第 4 輪鎖住的題庫不一樣：這份表不是用這份題庫出的",
+    );
+  }
+  return situationsOf(set.questions);
+}
+
 /// 第 4 輪多列的：整組的兩個副指標，與各局面的尷尬率。
 function setLines(score: Score, base: string, next: string): string[] {
   const pct = (n: number, of: number) =>
@@ -454,6 +478,7 @@ if (import.meta.main) {
     next: string;
     round: number;
     drop: string[];
+    casesSha256?: string;
     sheets: SheetInfo[];
     rows: SheetKeyRow[];
   };
@@ -471,13 +496,7 @@ if (import.meta.main) {
     codes,
     await Promise.all(files.map((file) => Deno.readTextFile(file))),
   );
-  const situationOf = key.round === 4
-    ? situationsOf(
-      parseQuestionSet(
-        JSON.parse(await Deno.readTextFile(QUESTION_SET_R4_URL)),
-      ).questions,
-    )
-    : undefined;
+  const situationOf = await situationsFor(key);
   const score = scoreSheets({
     key: key.rows,
     replies: new Map(codes.map((code, i) => [i + 1, found.get(code)!])),

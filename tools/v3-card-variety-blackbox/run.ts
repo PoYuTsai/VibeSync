@@ -43,9 +43,8 @@ import {
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
 import { OUT_ROOT, tagDir } from "./out_dir.ts";
 import {
-  parseQuestionSet,
+  loadQuestionSet,
   questionCases,
-  questionSetFor,
   roundRoles,
   ROUNDS,
   type SessionBackground,
@@ -752,19 +751,18 @@ export function loadCases(
 const ROOT = new URL("../../", import.meta.url);
 const CASES = new URL("tools/v3-card-variety-blackbox/cases.json", ROOT);
 
-/// 這次的題目與題庫原文（manifest 記原文的雜湊，出表時拿來對）。盲選輪次讀那一輪的題庫（第 4 輪是 question_set_r4.json），沒給
-/// 就是原本的案例。
+/// 這次的題目與題庫原文（manifest 記原文的雜湊，出表時拿來對）。盲選輪次讀那一輪的題庫（第 4 輪是 question_set_r4.json），先核對
+/// 鎖住的雜湊（loadQuestionSet；main 在讀金鑰之前呼叫，#142 主審第 1 輪 P2）；沒給就是原本的案例。
 export async function loadRunCases(
   round: number | null,
   readText: (url: URL) => Promise<string> = Deno.readTextFile,
 ): Promise<{ readonly casesText: string; readonly cases: VarietyCase[] }> {
-  const casesText = await readText(
-    round === null ? CASES : questionSetFor(round).url,
-  );
-  const cases = round === null
-    ? loadCases(JSON.parse(casesText).cases)
-    : questionCases(parseQuestionSet(JSON.parse(casesText)), round);
-  return { casesText, cases };
+  if (round === null) {
+    const casesText = await readText(CASES);
+    return { casesText, cases: loadCases(JSON.parse(casesText).cases) };
+  }
+  const { text, set } = await loadQuestionSet(round, readText);
+  return { casesText: text, cases: questionCases(set, round) };
 }
 
 async function sha256Hex(text: string): Promise<string> {

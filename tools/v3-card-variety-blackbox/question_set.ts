@@ -18,6 +18,30 @@ export const QUESTION_SET_R4_URL = new URL(
 export const QUESTION_SET_R4_SHA256 =
   "a187242ffd03a40bca882f501b2f4c9973c191248514d02f372d9dba4adf167c";
 
+/// 讀這一輪的題庫，先核對鎖住的 sha256 再解析：題庫改過（就算已經提交）就在這裡擋下，不會等到錢花完、出表或算分時才發現
+///（#142 主審第 1 輪 P2）。真跑在讀金鑰之前就呼叫它。
+export async function loadQuestionSet(
+  round: number,
+  readText: (url: URL) => Promise<string> = Deno.readTextFile,
+): Promise<{ readonly text: string; readonly set: QuestionSet }> {
+  const { url, sha256 } = questionSetFor(round);
+  const text = await readText(url);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  const actual = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (actual !== sha256) {
+    throw new Error(
+      `第 ${round} 輪的題庫跟鎖住的那一份不一樣（${
+        url.pathname.split("/").at(-1)
+      }）：題庫寫好就凍結，要換題另開版本`,
+    );
+  }
+  return { text, set: parseQuestionSet(JSON.parse(text)) };
+}
+
 /// 這一輪用哪一份題庫：第 1–3 輪是 question_set.json，第 4 輪是 question_set_r4.json。
 export function questionSetFor(
   round: number,
