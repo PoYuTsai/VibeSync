@@ -22,7 +22,7 @@
 - 修訂十八（2026-12-01，Bruce 選定）：#137 合併後的小 server PR，第 2 節的決策一項都沒改。(1) #137 主審第 2 輪的 P2：同一個請求已經確認超支時，貼文與串的生成函式一進來就停，任何 DB 都不讀。(2) 同一輪的 P3：骨架代號後面接單一個「樓」不再算位置（「C3 樓主」「回覆 C3 樓的留言」是在講留言），「大樓」照收；代號前面是「回覆」「回應」「@」時一律擋。(3) PR-5 預審的 P2，Bruce 選定：feed 需要的貼文（她的貼文、生活圈貼文）讀不到時回錯誤，App 顯示「連不上」與重試，不回殘缺的一頁；個人頁「回覆」分頁讀到一半失敗也一樣（8.2），取代修訂十六 (6)、(9) 的「不給游標」。feed 與單串在串的留言讀不到時照舊回貼文、串當成還在生成（回覆分頁除外：它要靠串的內容列出留言，讀不到就回錯誤）。(4) PR-5 預審的 P3，Bruce 選定：D08 在 App 上的話題標籤與熱門話題只顯示「娛樂圈」，括號裡的「虛構世界觀」只留在 prompt 與審稿。(5) #132 主審留下的缺口：M1 的 PGlite 測試照 Supabase 把 `service_role` 設成 `BYPASSRLS`，並實際切換身分驗證 service_role 呼叫得到 RPC、讀得到花費表，anon 與 authenticated 都被拒。
 - 修訂十九（2026-12-01）：App 端 PR-5 第二張（串詳情與個人頁，唯讀；feed 的貼文改成可以點），第 2 節的決策一項都沒改。(1) 實作細節記在 14.1 表下：個人頁路由只帶 `id`（帳號種類看前綴，server 也只收 id）；留言樹第二層縮排一次，第三層以後攤平才標「回覆 @名字」，同一則底下超過 3 則回覆先收起來；看不到（404、壞掉的鍵）與連不上分開，看不到不給重試；生活圈中途關掉時兩頁顯示休息中。(2) 螢幕閱讀器：每則貼文、留言、回覆各是一個元素，名字先念。(3) #138 主審第 2 輪 P3：登入者 id 在來源就正規化，空白的 id 當成未登入。(4) 路人頭像授權紀錄定稿：Eric 2026-12-01 終審通過（「頭像OK」）。
 - 修訂二十（2026-12-01）：#141 主審的 P2 與 P3，第 2 節的決策一項都沒改。(1) P2（Eric 合併 #141 的條件，要在打開生活圈旗標之前合併）：第一次載入還沒回來時下拉重整，第一次的結果晚回來會蓋掉比較新的重整結果；現在第一次載入還沒回來時，重整不另外打一次，等它回來就好。串詳情、個人頁、生活圈 feed、舊的動態畫面與圖鑑一起改。(2) 圖鑑的重整補上帳號與世代保護：重整還沒回來就換帳號時，前一個帳號的圖鑑不會蓋掉新帳號的。(3) P3：串詳情與個人頁拿到格式不對的貼文鍵或帳號 id（不是空的也一樣），直接說看不到、不打 API；看不看得到還是 server 決定。見 14.3。
-- 修訂二十二（2026-12-01，Bruce 選定）：PR-6 開工（只在本機做，等 Eric 在手機上看過唯讀版、確認按讚與留言的方向，再推送）。Bruce 用選擇題定三件事：(1) 每日留言額度算「送出的留言」，每送一則扣一次，不管 AI 最後有沒有回；(2) 回報原因固定五個：不舒服或冒犯、色情或騷擾、頭像像真實人物、假消息或誤導、其他；(3) PR-6 拆兩張：PR-6a 做 M2（per-user 表與 RPC），PR-6b 做 M3（保留期）。M2 實作定案見 5.3 末，第 2 節的決策一項都沒改。
+- 修訂二十二（2026-12-01，Bruce 選定）：PR-6 開工（只在本機做，等 Eric 在手機上看過唯讀版、確認按讚與留言的方向，再推送）。Bruce 用選擇題定三件事：(1) 每日留言額度算「送出的留言」，每送一則扣一次，不管 AI 最後有沒有回；(2) 回報原因固定五個：不舒服或冒犯、色情或騷擾、頭像像真實人物、假消息或誤導、其他；(3) PR-6 拆兩張：PR-6a 做 M2（per-user 表與 RPC），PR-6b 做 M3（保留期）。M2 實作定案見 5.3 末（含本機預審後的修正）。第 2 節只有 D7 括號裡的算法跟著 (1) 改：原本寫「會得到 AI 回應的回覆數」，現在是送出的回覆數，額度數字與硬上限不變，要請 Eric 確認；其他決策都沒改。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -131,7 +131,7 @@ D1–D29 由 Bruce 用選擇題選定（修訂七）：D8、D26 改成 Bruce 選
 | D4 | 留言串形狀 | 依熱度 0–3 決定（4A.5）：留言 0–12 則、巢狀最多 3 層、最多 2 波；一般貼文多半熱度 0–1 | PR-4 |
 | D5 | 使用者能做的動作 | 按讚、回覆；不做轉發、引用、發文 | PR-7 |
 | D6 | 每則使用者回覆最多觸發幾則 AI 回覆 | 1 則（被回覆的人，偶爾換成同串另一人插話） | PR-7 |
-| D7 | 每日回覆額度（會得到 AI 回應的回覆數） | Free 5、Starter 20、Essential 40；硬上限每分鐘 6、每天 60 | PR-7 |
+| D7 | 每日回覆額度（送出的回覆數；修訂二十二 Bruce 選定，原本寫「會得到 AI 回應的回覆數」，待 Eric 確認） | Free 5、Starter 20、Essential 40；硬上限每分鐘 6、每天 60 | PR-7 |
 | D8 | 額度用完時 | 輸入框只顯示什麼時候恢復，不跳付費牆，也不放升級入口（Bruce 選擇） | PR-8 |
 | D9 | 使用者留言原文存哪 | **存 server**，30 天保留，刪帳號連帶刪除（理由見 12.1；與前一份報告的「只存手機」不同） | PR-6 |
 | D10 | 未抽到的角色 | 生活圈任何地方都不出現（留言串含子樹一併過濾） | PR-4 |
@@ -800,16 +800,18 @@ RPC：`add_practice_circle_cost(p_day, p_usd)` 原子累加；Edge 先讀當日�
 - **回覆的 id 由 Edge 產生**：決策閘的種子要用 replyId（7.4），所以 Edge 先產生 UUID 再寫入。重送同一個 id 是冪等的：不再寫、不再扣額度，回原本那筆的 AI 列。
 - **AI 列跟使用者的回覆同一筆交易建立**：`insert_practice_circle_user_reply` 也收決策閘的結果。reply 建一筆 pending 的 AI 列（之後背景 reserve → 模型 → commit）；like 直接建一筆 ready 的 AI 按讚、不叫模型；ignore 不建。AI 列的 id 由 DB 產生、回給 Edge。這樣不會有「回覆寫進去了、AI 列沒建」的空窗，所以規格表沒列的「建 AI 列」RPC 不另外做。
 - **回覆對象一定存在**：貼文本身要 ready（她的貼文看 `practice_moment_posts`；生活圈貼文看 `practice_circle_posts`，而且發文時刻已經到）；全域留言要那一波 ready、編號在裡面；分支節點要是自己這一串、已經看得到的 AI 回覆。不能回自己的回覆（7.3），也碰不到別人的分支；不存在時回 `post_not_found`、`parent_not_found`。使用者看不看得到那則貼文與留言（抽到的她、靜音、留言的 offset）仍由 Edge 判斷。
-- **她的 AI 回覆只在她自己貼文的分支**：同 M1 的 I8，DB 用 CHECK 鎖死。
-- **AI 回覆的認領**：每則最多 2 次模型呼叫。只有真的認領到才在同一筆交易呼叫 `increment_model_usage`（scope `practice_circle_reply`，硬上限每分鐘 6、每天 60）；超限 RAISE、整筆 rollback，attempts 也不加。第二次也失敗（release），或最後一次的租約過期後再認領，就轉成 exhausted、那一則永遠不回。這個限流的日窗跟其他 scope 一樣是 UTC 日；方案的每日額度則在台北午夜重置。
-- **commit**：模型可以把閘的 reply 改成 like 或 ignore（7.4）。reply 寫成 ready、有內文 1–80 字；like 寫成 ready、沒有內文；ignore 寫成 skipped。模型判定使用者越界時，記在使用者自己的那一列（足跡要用）。visible_at 在建立時定，commit 不改，所以 commit 不收 visible_at。
-- **讀取**：`list_practice_circle_branch` 回自己的回覆全部，AI 只回 ready 而且到了顯示時刻的（reply 與 like）。另外加 `list_practice_circle_pending_ai_replies` 給懶補用（唯讀，附「現在能不能認領」，同 M1 的狀態查詢）。活動頁用 `(visible_at, id)` 游標。足跡最多 30 筆、窗口最長 8 天，她的回應要到顯示時刻才算。
-- **使用者狀態拆成三支**：規格表的 `upsert_practice_circle_user_state` 拆成 `get_practice_circle_user_state`（附活動頁未讀數）、`mark_practice_circle_seen`（已讀時刻只往後推、說明卡只記第一次）、`set_practice_circle_mute`（帳號或話題，冪等；帳號最多 200 個）。一次只改一項，避免兩個請求互相蓋掉整份陣列。
-- **按讚**：對象要存在才能按（貼文、留言、自己看得到的 AI 回覆），取消讚不看對象。每個台北日最多 500 個。
+- **她的 AI 回覆只在她自己貼文的分支**：同 M1 的 I8，DB 用 CHECK 鎖死。AI 的列一定有作者 id，NULL 繞不過這個檢查（預審 P3）。
+- **同一串每天 AI 最多回 6 次**（7.4）：由 DB 在寫入時、同一把鎖底下數，因為 Edge 看不到還沒到顯示時刻的 AI 列，自己數會漏（預審 P2-2）。數的是同一位使用者、同一串、同一個台北日走模型的 AI 列：還在等的、已經 commit 的（包括模型改成 like 或 ignore 的）、次數用完的都算；決策閘直接給的按讚不算。滿了照樣存使用者的回覆（照樣扣當天額度），但不建 AI 列，回 `ai_capped`，對方像真人一樣慢慢不回。
+- **留言鍵只收正規形**：全域留言的鍵是 `{post_key}#w{wave}.{n}`，編號 1–999、不能補 0，接在貼文鍵後面而且只接一段。回覆對象、按讚、回報、likedByMe 都只收這個形，同一則留言只有一種寫法（預審 P3）。
+- **AI 回覆的認領**：每則最多 2 次模型呼叫。只有真的認領到才在同一筆交易呼叫 `increment_model_usage`（scope `practice_circle_reply`，硬上限每分鐘 6、每天 60）；超限 RAISE、整筆 rollback，attempts 也不加。第二次也失敗（release），或最後一次的租約過期後再認領，就轉成 exhausted、那一則永遠不回。這個限流的日窗跟其他 scope 一樣是 UTC 日；方案的每日額度則在台北午夜重置。測試帳號不計 per-user 用量（`p_count_user_usage` 傳 FALSE，同她的貼文與 Edge 的 `enforceModelRateLimit`），其他帳號一律傳 TRUE（預審 P3）。接手一定要用新的 token，拿舊 token 接手直接 RAISE（同 PR-4b 對 M1 的要求）。
+- **commit**：模型可以把閘的 reply 改成 like 或 ignore（7.4）。reply 寫成 ready、有內文 1–80 字；like 寫成 ready、沒有內文；ignore 寫成 skipped。模型判定使用者越界時，記在使用者自己的那一列（足跡要用）。visible_at 在建立時定，commit 不收 visible_at；但晚到的 commit（懶補在顯示時刻過了才寫進來）會把 visible_at 往後推到 commit 的時刻，活動頁的未讀與排序才不會漏掉它，ignore 不改（預審 P3）。
+- **讀取**：`list_practice_circle_branch` 回自己的回覆全部，AI 只回 ready 而且到了顯示時刻的（reply 與 like）。另外加三支：`list_practice_circle_pending_ai_replies` 給懶補用（唯讀，附「現在能不能認領」與預定的顯示時刻，最早該出現的排前面，同 M1 的狀態查詢；次數用完的不算能認領）；`list_practice_circle_likes` 給 8.4 的 likedByMe（從給的鍵裡挑出按過讚的，一次最多 500 個鍵）；`list_practice_circle_interactions` 給 8.1 的互動話題加權（近 14 天、DB 容許到 15 天、最多 500 筆；留言與分支節點的讚換成它所在的貼文，話題由 Edge 依貼文去對）。後兩支與狀態裡的今天已送則數是預審 P2-1 補的：PR-7 不用直接讀表、也不用再加 migration。陣列參數給空陣列回空結果（同 M1）。活動頁用 `(visible_at, id)` 游標，跟未讀數一樣不算靜音的帳號。足跡最多 30 筆、窗口最長 8 天：越界的排最前面（10.1 的第一優先，不會因為比較舊被 30 筆擠掉），每則回覆附他回的對象與對象是誰（`parent_author_kind`：回貼文本身算她；回留言看那則留言的作者；回分支節點看那則 AI 回覆的作者），分得出是回她還是回路人，路人接話不會被當成「她沒回」；她的回應要到顯示時刻才算。索引：規格表列的 `(user_id, author_id, created_at DESC)` 不建，足跡查詢用不到它（預審 P3），足跡走 `(user_id, created_at DESC)`。
+- **使用者狀態拆成三支**：規格表的 `upsert_practice_circle_user_state` 拆成 `get_practice_circle_user_state`（附活動頁未讀數，與今天已經送了幾則：App 送出前就能顯示額度用完）、`mark_practice_circle_seen`（已讀時刻只往後推、說明卡只記第一次）、`set_practice_circle_mute`（帳號或話題，冪等；帳號最多 200 個）。一次只改一項，避免兩個請求互相蓋掉整份陣列。
+- **按讚**：對象要存在才能按（貼文、留言、自己看得到的 AI 回覆），取消讚不看對象。每個台北日最多 500 個：數的是今天按下、還在的讚，取消再按會重新計入，所以存下來的讚不會超過；來回切換的次數 DB 不設限（只寫一列、不叫模型），要擋濫用由 PR-7 的 Edge 限流處理（預審 P3，接受）。
 - **回報**（Bruce 選定）：原因固定 `offensive`、`sexual_or_harassment`、`avatar_real_person`、`misinformation`、`other`。同一個對象、同一個原因只記一次；每個台北日最多 50 則。對象可以是貼文、留言、自己看得到的 AI 回覆，或帳號本身（頭像像真實人物）。
 - **刪帳號**：四張表的 `user_id` 都 `REFERENCES auth.users ON DELETE CASCADE`。`delete-account` 最後呼叫的 `auth.admin.deleteUser` 會連帶刪掉，所以 Edge 不用改。
 - **權限**：同 M1。表開 RLS、沒有 policy；RPC 只有 service_role 能執行，先以 invoker 建立、最後切成 definer，search_path 是 `pg_catalog, pg_temp`。內部工具（台北日、貼文與留言存在、AI 回覆看得到、排隊）誰都不能直接呼叫。
-- **不在 M2 做的**：保留期（M3，PR-6b）、Edge 的按讚與回覆（PR-7）、App（PR-8）、上線前更新隱私說明（12.1，Eric）。合併 PR-6a 不會套用 migration；正式套用照 `docs/shared-agent-rules.md` 的定向流程，由 Eric 另外授權，而且要在 PR-7 合併之前。
+- **不在 M2 做的**：保留期（M3，PR-6b）、Edge 的按讚與回覆（PR-7）、App（PR-8）、上線前更新隱私說明（12.1，Eric）。合併 PR-6a 不會套用 migration；正式套用照 `docs/shared-agent-rules.md` 的定向流程，由 Eric 另外授權，而且要在 PR-7 合併之前。M3 也要在 PR-7 上線前套用，12.1 承諾的 30 天刪除才成立（預審 P3）。
 
 ### 5.4 保留期（migration M3：`…_practice_circle_retention.sql`）
 
