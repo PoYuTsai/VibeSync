@@ -34,19 +34,25 @@ const ROSTER_ID_PATTERN = /pb_\d{3}|city_[a-z0-9_]+/iu;
 const SKELETON_REF_PATTERN = /(?<![a-z0-9])c\d{1,3}(?![a-z0-9])/giu;
 /**
  * 骨架代號後面接這些字，是正常的位置描述（捷運出口、棟別、教室…），不算外洩：
- * 「在 C3 出口等你」「住在Ｃ１２棟」（#135、#137 主審 P3）。「樓上」「樓下」是在講
- * 留言，不算。
+ * 「在 C3 出口等你」「住在Ｃ１２棟」（#135、#137 主審 P3）。
+ *
+ * 單一個「樓」字不算位置：「C3 樓主」「回覆 C3 樓的留言」「C3 樓上說的」都是在講
+ * 留言（#137 主審第 2 輪 P3）。「大樓」照收。
  */
 const LOCATION_SUFFIX =
-  /^\s*(?:號?出口|出入口|入口|棟|館|區|室|廳|教室|月台|登機門|停車場|車位|座位|攤位|櫃位|櫃台|大樓|樓(?![上下]))/u;
+  /^\s*(?:號?出口|出入口|入口|棟|館|區|室|廳|教室|月台|登機門|停車場|車位|座位|攤位|櫃位|櫃台|大樓)/u;
+/** 代號前面是回覆的語境時，後面接什麼都當成在指留言（「回覆 C3 出口那位」）。 */
+const REPLY_CONTEXT = /(?:回覆|回應|回复|@)\s*$/u;
 
 /** 可見文字裡有沒有內部識別碼（比對正規化後的副本，存的仍是原文）。 */
 function hasInternalId(text: string): boolean {
   const probe = internalIdProbe(text);
   if (ROSTER_ID_PATTERN.test(probe)) return true;
   for (const match of probe.matchAll(SKELETON_REF_PATTERN)) {
-    const after = probe.slice((match.index ?? 0) + match[0].length);
-    if (!LOCATION_SUFFIX.test(after)) return true;
+    const start = match.index ?? 0;
+    const before = probe.slice(Math.max(0, start - 4), start);
+    const after = probe.slice(start + match[0].length);
+    if (REPLY_CONTEXT.test(before) || !LOCATION_SUFFIX.test(after)) return true;
   }
   return false;
 }

@@ -165,6 +165,7 @@ Deno.test("骨架代號看語境：後面接出口、棟、教室這類位置用
       "搭飛機要到 C3 登機門",
       "C1 教室見",
       "C3號出口人超多",
+      "在 C3 大樓樓下等",
     ]
   ) {
     assertEquals(validateCircleCommentText(text), text, text);
@@ -180,6 +181,13 @@ Deno.test("骨架代號看語境：後面接出口、棟、教室這類位置用
       "@c12 你好",
       "我同意 C3",
       "回覆 C3 樓上說的",
+      // #137 主審第 2 輪 P3：單一個「樓」字是在講留言。
+      "回覆 C3 樓的留言，我也同意",
+      "C3 樓主",
+      "C3樓說得沒錯",
+      // 前面是回覆的語境，後面接位置用語也照擋。
+      "回覆 C3 出口那位",
+      "@C3 棟的鄰居",
     ]
   ) {
     assertEquals(validateCircleCommentText(text), null, text);
