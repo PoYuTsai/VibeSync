@@ -645,6 +645,42 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('第一次載入還沒回來就下拉重整：不另外打一次，回來就顯示（#141 主審 P2）',
+        (tester) async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer(thread: (_) {
+        calls++;
+        return calls == 1
+            ? first.future
+            : _ok(_thread(comments: [_comment(1, body: '第二次的留言')]));
+      });
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_postKey),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.loadingKey), findsOneWidget);
+
+      // 載入中的那一屏可以捲：真的拉下去觸發重整。
+      await tester.fling(
+        find.byKey(PracticeCircleThreadScreen.loadingKey),
+        const Offset(0, 400),
+        1000,
+      );
+      await _settle(tester, 30);
+      expect(find.byType(RefreshProgressIndicator), findsOneWidget,
+          reason: '重整真的開始了');
+      expect(server.callsOf('practice_circle_thread'), hasLength(1),
+          reason: '第一次還在路上：不另外打一次');
+
+      first.complete(_ok(_thread(comments: [_comment(1, body: '第一次的留言')])));
+      await _settle(tester, 40);
+      expect(find.textContaining('第一次的留言'), findsOneWidget);
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+      expect(server.callsOf('practice_circle_thread'), hasLength(1));
+    });
+
     testWidgets('下拉重整：等待時留言留著；失敗就顯示錯誤，不留著舊的串', (tester) async {
       final second = Completer<PracticeInvokeResponse>();
       var calls = 0;

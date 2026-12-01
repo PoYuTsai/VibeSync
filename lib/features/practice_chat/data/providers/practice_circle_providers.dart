@@ -146,18 +146,23 @@ class PracticeCircleFeedNotifier
   /// 每次重新載入第一頁就加一：比它舊的「載入更多」回來時直接丟掉，不會接到新的
   /// 第一頁後面（下拉重整與載入更多同時進行、或換帳號時）。
   int _generation = 0;
+  final PracticeBuildTracker _builds = PracticeBuildTracker();
 
   @override
   Future<CircleFeedState> build(CircleFeedQuery arg) {
     _generation++;
-    return _loadFirstPage(read: false);
+    return _builds.track(_loadFirstPage(read: false));
   }
 
   /// 下拉重整／錯誤重試。失敗時 state 轉 AsyncError，畫面顯示重試。
   ///
   /// 回來時世代對不上就丟掉（#138 主審第 1 輪 P1）：等的期間換了帳號（重建會加世代）
   /// 或又重整了一次，前一個帳號、前一次的結果都不能蓋掉現在的。
+  ///
+  /// 第一次載入還沒回來時不另外打一次，等它回來就好（#141 主審 P2）：Riverpod 不會因為
+  /// 手動設定 state 就放棄 build 的 Future，它晚回來會蓋掉重整的結果。
   Future<void> refresh() async {
+    if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
     state = const AsyncLoading<CircleFeedState>().copyWithPrevious(state);
     final next = await AsyncValue.guard(() => _loadFirstPage(read: true));
@@ -308,15 +313,18 @@ class CircleThreadView {
 class PracticeCircleThreadNotifier
     extends AutoDisposeFamilyAsyncNotifier<CircleThreadView, String> {
   int _generation = 0;
+  final PracticeBuildTracker _builds = PracticeBuildTracker();
 
   @override
   Future<CircleThreadView> build(String arg) {
     _generation++;
-    return _load(read: false);
+    return _builds.track(_load(read: false));
   }
 
-  /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。
+  /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。第一次載入還沒回來時等它
+  /// 就好，不另外打一次（#141 主審 P2）。
   Future<void> refresh() async {
+    if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
     state = const AsyncLoading<CircleThreadView>().copyWithPrevious(state);
     final next = await AsyncValue.guard(() => _load(read: true));
@@ -420,15 +428,18 @@ class CircleProfileState {
 class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
     CircleProfileState, CircleProfileQuery> {
   int _generation = 0;
+  final PracticeBuildTracker _builds = PracticeBuildTracker();
 
   @override
   Future<CircleProfileState> build(CircleProfileQuery arg) {
     _generation++;
-    return _loadFirstPage(read: false);
+    return _builds.track(_loadFirstPage(read: false));
   }
 
-  /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。
+  /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。第一次載入還沒回來時等它
+  /// 就好，不另外打一次（#141 主審 P2）。
   Future<void> refresh() async {
+    if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
     state = const AsyncLoading<CircleProfileState>().copyWithPrevious(state);
     final next = await AsyncValue.guard(() => _loadFirstPage(read: true));

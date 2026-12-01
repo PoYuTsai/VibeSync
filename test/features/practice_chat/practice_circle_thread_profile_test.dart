@@ -831,6 +831,110 @@ void main() {
     });
   });
 
+  group('第一次載入還沒回來就重整（#141 主審 P2）', () {
+    test('串詳情：不另外打一次，等它回來；它失敗就是錯誤，之後重試才打第二次', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1
+            ? first.future
+            : _ok(_thread(comments: [_comment(1, body: '第二次')]));
+      });
+      final container = _container(invoker);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1));
+
+      final notifier = container.read(practiceCircleThreadProvider(_postKey).notifier);
+      final refreshing = notifier.refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '第一次還在路上：不另外打一次');
+
+      first.complete(
+        const PracticeInvokeResponse(status: 500, data: {'error': 'x'}),
+      );
+      await refreshing;
+      expect(container.read(practiceCircleThreadProvider(_postKey)).hasError, isTrue);
+      expect(invoker.calls, hasLength(1));
+
+      await notifier.refresh();
+      expect(invoker.calls, hasLength(2));
+      expect(
+        container.read(practiceCircleThreadProvider(_postKey)).value!.detail!.comments.single.body,
+        '第二次',
+      );
+    });
+
+    test('換帳號時兩次載入都還在路上：舊的那次先回來，重整照樣等新的那次', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final a = Completer<PracticeInvokeResponse>();
+      final b = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        if (calls == 1) return a.future;
+        if (calls == 2) return b.future;
+        return _ok(_thread(comments: [_comment(1, body: '多打的一次')]));
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await pumpEventQueue();
+      owner.add('user-b');
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2));
+
+      // 舊帳號那次晚回來：Riverpod 已經不理它，但不能讓「載入中」的標記跟著被清掉。
+      a.complete(_ok(_thread(comments: [_comment(1, body: 'A 看到的')])));
+      await pumpEventQueue();
+      final refreshing =
+          container.read(practiceCircleThreadProvider(_postKey).notifier).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2), reason: '新帳號那次還在路上：不另外打一次');
+
+      b.complete(_ok(_thread(comments: [_comment(1, body: 'B 看到的')])));
+      await refreshing;
+      final view = container.read(practiceCircleThreadProvider(_postKey)).value!;
+      expect(view.owner, 'user-b');
+      expect(view.detail!.comments.single.body, 'B 看到的');
+    });
+
+    test('個人頁：不另外打一次，等它回來；它成功就顯示它', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return calls == 1
+            ? first.future
+            : _ok(_profile(items: [_post(key: 'c:pb_002:2026-11-28:0')]));
+      });
+      final container = _container(invoker);
+      container.listen(practiceCircleProfileProvider(_posts), (_, __) {});
+      await pumpEventQueue();
+
+      final notifier = container.read(practiceCircleProfileProvider(_posts).notifier);
+      final refreshing = notifier.refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '第一次還在路上：不另外打一次');
+
+      first.complete(_ok(_profile(items: [_post(key: 'c:pb_002:2026-11-27:1')])));
+      await refreshing;
+      expect(
+        container.read(practiceCircleProfileProvider(_posts)).value!.posts.map((p) => p.key),
+        ['c:pb_002:2026-11-27:1'],
+      );
+
+      await notifier.refresh();
+      expect(invoker.calls, hasLength(2));
+      expect(
+        container.read(practiceCircleProfileProvider(_posts)).value!.posts.map((p) => p.key),
+        ['c:pb_002:2026-11-28:0'],
+      );
+    });
+  });
+
   group('留言樹的攤平', () {
     test('第一層照編號；底下照深度優先；第三層以後攤平並標回覆對象；接不上的不顯示', () {
       final groups = circleCommentGroups([

@@ -482,6 +482,61 @@ void main() {
     });
   });
 
+  group('第一次載入還沒回來就重整（生活圈 #141 主審 P2，同一個形狀）', () {
+    test('不另外打一次，等它回來；它失敗就是錯誤，之後重試才打第二次', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      Future<PracticeInvokeResponse> invoker(
+        String fn, {
+        required Map<String, dynamic> body,
+      }) {
+        calls++;
+        if (calls == 1) return first.future;
+        return Future.value(PracticeInvokeResponse(status: 200, data: {
+          'posts': [
+            {
+              'profileId': 'practice_girl_001',
+              'postDate': '2026-11-27',
+              'slot': 0,
+              'dayPart': 'evening',
+              'postedAt': DateTime.now().toUtc().toIso8601String(),
+              'body': '重試之後的動態',
+            },
+          ],
+        }));
+      }
+
+      final container = ProviderContainer(overrides: [
+        practiceCollectionOwnerProvider.overrideWith(
+          (ref) => Stream<String?>.value('user-a'),
+        ),
+        practiceChatApiServiceProvider.overrideWithValue(
+          PracticeChatApiService(invoker: invoker),
+        ),
+      ]);
+      addTearDown(container.dispose);
+      container.listen(practiceMomentsProvider, (_, __) {});
+      await pumpEventQueue();
+      expect(calls, 1);
+
+      final refreshing = container.read(practiceMomentsProvider.notifier).refresh();
+      await pumpEventQueue();
+      expect(calls, 1, reason: '第一次還在路上：不另外打一次');
+
+      first.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await refreshing;
+      expect(container.read(practiceMomentsProvider).hasError, isTrue);
+      expect(calls, 1);
+
+      await container.read(practiceMomentsProvider.notifier).refresh();
+      expect(calls, 2);
+      expect(
+        container.read(practiceMomentsProvider).value!.single.body,
+        '重試之後的動態',
+      );
+    });
+  });
+
   group('換帳號（生活圈 #138 主審第 1 輪 P1，同一個形狀）', () {
     testWidgets('換成 B、B 的動態還沒回來：A 的貼文馬上不見，顯示載入中', (tester) async {
       final owner = StreamController<String?>();

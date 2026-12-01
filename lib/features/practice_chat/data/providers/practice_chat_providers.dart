@@ -3208,6 +3208,41 @@ final practicePendingDrawStoreProvider =
 String? practiceOwnerId(String? raw) =>
     raw == null || raw.trim().isEmpty ? null : raw;
 
+/// 記得 build 那一次載入回來了沒（#141 主審 P2）。
+///
+/// Riverpod 不會因為手動設定 state 就放棄 build 的 Future：第一次載入還在路上時另外重整，
+/// 重整先回來、build 後回來，build 的結果（舊的、失敗或逾時）會蓋掉比較新的重整結果。
+/// 所以 build 還沒回來時，重整不另外打一次，等它回來就好（[pending]）。
+class PracticeBuildTracker {
+  int _token = 0;
+  int? _pending;
+
+  /// 包住 build 的載入。被新的 build 取代時（例如換帳號），舊的那次回來不會清掉新的
+  /// 那次的標記。
+  Future<T> track<T>(Future<T> load) async {
+    final token = ++_token;
+    _pending = token;
+    try {
+      return await load;
+    } finally {
+      if (_pending == token) _pending = null;
+    }
+  }
+
+  /// build 的載入還沒回來。
+  bool get pending => _pending != null;
+}
+
+/// 重整時 build 還沒回來：等 [future] 結束就好，成功失敗都交給 build 寫進 state（下拉
+/// 重整的轉圈只要等到它結束）。
+Future<void> practiceAwaitPendingBuild<T>(Future<T> future) async {
+  try {
+    await future;
+  } catch (_) {
+    // build 失敗時 state 已經是 AsyncError，畫面顯示重試；這裡不再丟。
+  }
+}
+
 /// 圖鑑歸屬帳號：登入者換人／登出時整份重抓（比照 conversation／chat_quiz）。
 /// 空白的 id 在這裡就當成 null（[practiceOwnerId]）。
 final practiceCollectionOwnerProvider = StreamProvider<String?>((ref) async* {
@@ -3221,11 +3256,21 @@ final practiceCollectionOwnerProvider = StreamProvider<String?>((ref) async* {
 /// 「還原舊場」偷偷 seed），刪帳號清得掉磁碟卻清不掉這份常駐快取，帳號與
 /// 圖鑑必然對不上（2026-08-13 ADR #40 的已知未解，本次收掉）。
 class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
+  /// 每次 build 或重整就加一：重整回來時世代對不上就丟掉。等的期間換了帳號（重建會加
+  /// 世代），前一個帳號的圖鑑不能蓋掉新帳號的（私訊按鈕靠它決定要不要出現）。
+  int _generation = 0;
+  final PracticeBuildTracker _builds = PracticeBuildTracker();
+
   @override
-  Future<Set<String>> build() async {
+  Future<Set<String>> build() {
+    _generation++;
+    return _builds.track(_load());
+  }
+
+  Future<Set<String>> _load() async {
     final owner = await ref.watch(practiceCollectionOwnerProvider.future);
     // 未登入不抓、也不沿用上一個帳號的集合。
-    if (owner == null || owner.trim().isEmpty) return const <String>{};
+    if (practiceOwnerId(owner) == null) return const <String>{};
     return ref.read(practiceChatApiServiceProvider).fetchPracticeCollection();
   }
 
@@ -3238,12 +3283,20 @@ class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
     state = AsyncData({...current, profileId});
   }
 
+  /// 重新向 server 對帳（連不上時的重試）。build 還沒回來就等它（#141 主審 P2）；回來時
+  /// 世代對不上（換了帳號、或又重整了一次）就丟掉。
   Future<void> refresh() async {
-    state = await AsyncValue.guard(() async {
+    if (_builds.pending) return practiceAwaitPendingBuild(future);
+    final generation = ++_generation;
+    // ref 一律在等網路之前讀：等的期間換了帳號，Riverpod 不准再用 ref。
+    final api = ref.read(practiceChatApiServiceProvider);
+    final next = await AsyncValue.guard(() async {
       final owner = await ref.read(practiceCollectionOwnerProvider.future);
-      if (owner == null || owner.trim().isEmpty) return const <String>{};
-      return ref.read(practiceChatApiServiceProvider).fetchPracticeCollection();
+      if (practiceOwnerId(owner) == null) return const <String>{};
+      return api.fetchPracticeCollection();
     });
+    if (generation != _generation) return;
+    state = next;
   }
 }
 
@@ -3263,11 +3316,12 @@ class PracticeMomentsNotifier
   /// 每次重新載入就加一：下拉重整回來時世代對不上就丟掉（生活圈 #138 主審第 1 輪
   /// P1，同一個形狀）。等的期間換了帳號，前一個帳號的貼文不能蓋掉新帳號的。
   int _generation = 0;
+  final PracticeBuildTracker _builds = PracticeBuildTracker();
 
   @override
   Future<List<PracticeMomentPost>> build() {
     _generation++;
-    return _load(read: false);
+    return _builds.track(_load(read: false));
   }
 
   /// 下拉重整／錯誤重試。失敗時 state 轉 AsyncError，畫面顯示重試
@@ -3275,7 +3329,11 @@ class PracticeMomentsNotifier
   ///
   /// 從錯誤重試時不帶前一個值：換帳號後載入失敗的 AsyncError 裡留著前一個帳號的
   /// 貼文，帶過去會在重試中把它們顯示出來。
+  ///
+  /// 第一次載入還沒回來時不另外打一次，等它回來就好：不然它晚回來會蓋掉重整的結果
+  /// （#141 主審 P2，同一個形狀）。
   Future<void> refresh() async {
+    if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
     state = state.hasError
         ? const AsyncLoading<List<PracticeMomentPost>>()
