@@ -162,9 +162,12 @@ class PracticeCircleFeedNotifier
   /// 第一次載入還沒回來時不另外打一次，等它回來就好（#141 主審 P2）：Riverpod 不會因為
   /// 手動設定 state 就放棄 build 的 Future，它晚回來會蓋掉重整的結果。
   Future<void> refresh() async {
+    // 先讀一次 state：同一個 frame 裡剛換帳號、還沒重建時，讀它會先跑完重建，下一行才
+    // 判斷得到「第一次載入還沒回來」（畫面拿的是 build 時的 notifier.refresh，預審 P3）。
+    final previous = state;
     if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
-    state = const AsyncLoading<CircleFeedState>().copyWithPrevious(state);
+    state = const AsyncLoading<CircleFeedState>().copyWithPrevious(previous);
     final next = await AsyncValue.guard(() => _loadFirstPage(read: true));
     if (generation != _generation) return;
     state = next;
@@ -324,9 +327,12 @@ class PracticeCircleThreadNotifier
   /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。第一次載入還沒回來時等它
   /// 就好，不另外打一次（#141 主審 P2）。
   Future<void> refresh() async {
+    // 先讀一次 state：同一個 frame 裡剛換帳號、還沒重建時，讀它會先跑完重建，下一行才
+    // 判斷得到「第一次載入還沒回來」（畫面拿的是 build 時的 notifier.refresh，預審 P3）。
+    final previous = state;
     if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
-    state = const AsyncLoading<CircleThreadView>().copyWithPrevious(state);
+    state = const AsyncLoading<CircleThreadView>().copyWithPrevious(previous);
     final next = await AsyncValue.guard(() => _load(read: true));
     if (generation != _generation) return;
     state = next;
@@ -439,9 +445,12 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
   /// 下拉重整／錯誤重試；回來時世代對不上就丟掉（同 feed）。第一次載入還沒回來時等它
   /// 就好，不另外打一次（#141 主審 P2）。
   Future<void> refresh() async {
+    // 先讀一次 state：同一個 frame 裡剛換帳號、還沒重建時，讀它會先跑完重建，下一行才
+    // 判斷得到「第一次載入還沒回來」（畫面拿的是 build 時的 notifier.refresh，預審 P3）。
+    final previous = state;
     if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
-    state = const AsyncLoading<CircleProfileState>().copyWithPrevious(state);
+    state = const AsyncLoading<CircleProfileState>().copyWithPrevious(previous);
     final next = await AsyncValue.guard(() => _loadFirstPage(read: true));
     if (generation != _generation) return;
     state = next;

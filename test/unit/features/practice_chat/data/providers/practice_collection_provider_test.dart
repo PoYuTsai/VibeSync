@@ -244,4 +244,39 @@ void main() {
     expect(container.read(practiceCollectionProvider).value,
         {'practice_girl_030'});
   });
+
+  testWidgets('讀取卡住：逾時變成錯誤，等著它的重試也跟著結束；再按一次才重打（預審 P3）',
+      (tester) async {
+    final stuck = Completer<Set<String>>();
+    final api = _GatedCollectionApi([
+      stuck.future,
+      Future.value({'practice_girl_004'}),
+    ]);
+    final container = makeContainer(
+      api: api,
+      owners: Stream<String?>.value('user-a'),
+    );
+    final sub = container.listen(practiceCollectionProvider, (_, __) {});
+    addTearDown(sub.close);
+    await tester.pump();
+    expect(api.calls, 1);
+
+    var retried = false;
+    unawaited(container
+        .read(practiceCollectionProvider.notifier)
+        .refresh()
+        .then((_) => retried = true));
+    await tester.pump(const Duration(seconds: 1));
+    expect(retried, isFalse, reason: '還在等第一次');
+
+    await tester.pump(kPracticeCollectionRequestTimeout);
+    expect(container.read(practiceCollectionProvider).hasError, isTrue);
+    expect(retried, isTrue, reason: '第一次逾時，等它的重試也結束了');
+    expect(api.calls, 1);
+
+    await container.read(practiceCollectionProvider.notifier).refresh();
+    expect(api.calls, 2);
+    expect(container.read(practiceCollectionProvider).value,
+        {'practice_girl_004'});
+  });
 }

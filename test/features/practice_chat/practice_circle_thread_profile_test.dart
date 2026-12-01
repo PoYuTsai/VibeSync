@@ -901,6 +901,47 @@ void main() {
       expect(view.detail!.comments.single.body, 'B 看到的');
     });
 
+    test('同一個 frame 裡剛換帳號、還沒重建就重整：先跑完重建，不另外打一次（預審 P3）', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final invoker = _FakeInvoker((_) => _ok(_thread()));
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      // 畫面拿的是 build 時的 notifier.refresh：換帳號之前就拿到了。
+      final notifier = container.read(practiceCircleThreadProvider(_postKey).notifier);
+
+      owner.add('user-b');
+      // 只跑 microtask：換帳號的事件送到了、provider 已經過期，但重建排在下一輪事件迴圈。
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.microtask(() {});
+      }
+      expect(invoker.calls, hasLength(1), reason: '還沒重建');
+
+      await notifier.refresh();
+      expect(invoker.calls, hasLength(2), reason: '只有新帳號的那一次，重整不另外打');
+      expect(
+        container.read(practiceCircleThreadProvider(_postKey)).value!.owner,
+        'user-b',
+      );
+    });
+
+    test('重整在等第一次載入時離開畫面：重整照樣結束，不會一直轉', () async {
+      final first = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker((_) => first.future);
+      final container = _container(invoker);
+      final sub = container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await pumpEventQueue();
+      final refreshing =
+          container.read(practiceCircleThreadProvider(_postKey).notifier).refresh();
+      sub.close(); // 最後一個監聽者離開：autoDispose 會把它丟掉
+      await pumpEventQueue();
+      first.complete(_ok(_thread()));
+      await refreshing.timeout(const Duration(seconds: 2));
+      expect(invoker.calls, hasLength(1));
+    });
+
     test('個人頁：不另外打一次，等它回來；它成功就顯示它', () async {
       final first = Completer<PracticeInvokeResponse>();
       var calls = 0;
@@ -961,20 +1002,26 @@ void main() {
       }
     });
 
-    test('帳號 id：路人 pb_NNN、城市帳號 city_…、她 practice_girl_NNN', () {
-      for (final id in ['pb_002', 'city_food', 'city_weather', 'practice_girl_001']) {
+    test('帳號 id：路人 pb_…、城市帳號 city_…、她 practice_girl_…；不限位數', () {
+      for (final id in [
+        'pb_002',
+        'pb_1024', // 名冊以後多到四位數也打得開（預審 P3）
+        'city_food',
+        'city_weather',
+        'practice_girl_001',
+      ]) {
         expect(isCircleAuthorId(id), isTrue, reason: id);
       }
       for (final id in [
         'bogus',
         '',
         '../bad',
-        'pb_02',
-        'pb_0002',
+        'pb_',
+        'pb_x1',
         'PB_002',
         'city_',
         'city_../x',
-        'practice_girl_1',
+        'practice_girl_',
         'pb_002&tab=replies',
       ]) {
         expect(isCircleAuthorId(id), isFalse, reason: id);

@@ -420,10 +420,12 @@ bool isCirclePostKey(String key) {
 }
 
 final RegExp _circleAuthorIdPattern =
-    RegExp(r'^(?:pb_\d{3}|city_[a-z0-9_]+|practice_girl_\d{3})$');
+    RegExp(r'^(?:pb_\d+|city_[a-z0-9_]+|practice_girl_\d+)$');
 
-/// 個人頁的帳號 id：路人 `pb_NNN`、城市帳號 `city_…`、她 `practice_girl_NNN`。格式不對就
-/// 直接說看不到、不打 API（#141 主審 P3）。
+/// 個人頁的帳號 id：路人 `pb_…`、城市帳號 `city_…`、她 `practice_girl_…`。格式不對就直接說
+/// 看不到、不打 API（#141 主審 P3）。只看前綴與字元，不限位數：名冊以後多到四位數也照樣
+/// 打得開（預審 P3）；新的帳號種類 App 本來就畫不出來（`CircleAuthor.fromJson` 不認），
+/// 到時候兩邊一起改。
 bool isCircleAuthorId(String id) => _circleAuthorIdPattern.hasMatch(id);
 
 /// 分頁游標只收 null 或非空字串；其他型別代表回應壞掉（#138 主審第 1 輪 P2）。

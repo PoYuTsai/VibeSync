@@ -69,6 +69,11 @@ const Duration kPracticeDrawRequestTimeout = Duration(seconds: 45);
 /// 逾時走 AsyncError → 既有的錯誤／重試畫面。
 const Duration kPracticeMomentsRequestTimeout = Duration(seconds: 14);
 
+/// 圖鑑讀取的 timeout：純 DB 查詢，沒有模型呼叫，15 秒已經很寬。理由同上（loading 下
+/// await 網路一律 .timeout 的鐵則）：第一次載入還沒回來時，重試會等它（#141 主審 P2），
+/// 沒有 timeout 的話 TCP 停滯時重試鈕就怎麼按都沒反應（預審 P3）。
+const Duration kPracticeCollectionRequestTimeout = Duration(seconds: 15);
+
 /// Hint prefetch 暫時性失敗（網路／timeout／503 retryable）延遲後用**同一
 /// requestId** 重試恰一次。server 端失敗會釋放 latch，同 id 重 claim 是設計
 /// 上的冪等路徑；若首次其實已 settle，preflight 回 opaqueAck 不重複生成。
@@ -3271,7 +3276,10 @@ class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
     final owner = await ref.watch(practiceCollectionOwnerProvider.future);
     // 未登入不抓、也不沿用上一個帳號的集合。
     if (practiceOwnerId(owner) == null) return const <String>{};
-    return ref.read(practiceChatApiServiceProvider).fetchPracticeCollection();
+    return ref
+        .read(practiceChatApiServiceProvider)
+        .fetchPracticeCollection()
+        .timeout(kPracticeCollectionRequestTimeout);
   }
 
   /// 翻牌成功即時 +1（樂觀）。尚未載到集合時不硬造一份只有一張卡的圖鑑，
@@ -3293,7 +3301,9 @@ class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
     final next = await AsyncValue.guard(() async {
       final owner = await ref.read(practiceCollectionOwnerProvider.future);
       if (practiceOwnerId(owner) == null) return const <String>{};
-      return api.fetchPracticeCollection();
+      return api
+          .fetchPracticeCollection()
+          .timeout(kPracticeCollectionRequestTimeout);
     });
     if (generation != _generation) return;
     state = next;
