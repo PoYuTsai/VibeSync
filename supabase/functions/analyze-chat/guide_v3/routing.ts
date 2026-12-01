@@ -255,6 +255,18 @@ export function shouldUseGuideV3OpenWindowStrict(args: {
   return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
 }
 
+/// 撒嬌只出兩張（#127 規格第 4 節「刀 3a」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：開關
+/// ANALYZE_GUIDE_V3_SWEET_TWO，off／test／on，只在兩段式開時有作用（入口把關），而且要甜話短回（ANALYZE_GUIDE_V3_SWEET_SHORT）也生效
+///（stream_flow.ts）。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的感受
+///（rules.ts sweetTwoCards）。她心情差又撒嬌照今天三張（Bruce 11/23 裁決），有推進照今天。讀局面、提示詞的字、說明步驟都不變。
+/// 沒開跟今天一字不差。
+export function shouldUseGuideV3SweetTwo(args: {
+  readonly mode: GuideV3Mode;
+  readonly accountIsTest: boolean;
+}): boolean {
+  return args.mode === "on" || (args.mode === "test" && args.accountIsTest);
+}
+
 /// F04 不算費的上限：她最後一則之後他連續傳的，最多 5 則、合計 300 字（字數照
 /// billing.ts 的 trim 後長度）。超過、或整段對話都是他的，就照舊全部算費——
 /// 不然可以把大段內容標成「他傳的」放在最後，免費分析還繞過 4000 字上限。

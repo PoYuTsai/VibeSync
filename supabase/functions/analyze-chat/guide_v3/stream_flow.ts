@@ -115,6 +115,7 @@ import {
   SHORT_PRAISE_WRITER_SENTINELS,
   SWEET_READ_LEAK_SENTINELS,
   SWEET_SHORT_WRITER_SENTINELS,
+  SWEET_TWO_WRITER_SENTINELS,
   TENSION_STYLE_WRITER_SENTINELS,
   TWO_STAGE_READ_LEAK_SENTINELS,
   TWO_STAGE_WRITER_SENTINELS,
@@ -331,6 +332,10 @@ export interface GuideV3StreamDeps {
   /// 與計畫的 B13 觸發換成同一個說法（寫卡與說明看到的條目跟著換）；判讀與要等她做什麼多比那一段的哨兵。排卡規則（decidePush）
   /// 不變。沒給或 false：一字不變。
   openWindowStrict?: boolean;
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，handler 把關；#127 刀 3a，Bruce 2026-12-01「照規格的預設」）：只在 twoStage 與
+  /// sweetShort 都開時有作用。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的
+  /// 感受。她心情差又撒嬌、有推進照今天。提示詞的字、讀局面與說明步驟都不變。沒給或 false：一字不變。
+  sweetTwo?: boolean;
   /// 兩段式實驗的說明步驟（卡都送完才打一次）；twoStage 開但沒給就不說明。
   callExplain?(
     req: GuideV3ExplainRequest,
@@ -490,6 +495,8 @@ class GuideV3Flow {
   /// 甜話短回開著（兩段式也開）、而且這一輪真的排到（有卡的規格寫了短回的指示）：卡片多比那一段的哨兵（說明不比，見
   /// explainCards）。沒排到時寫卡看不到那一段，跟沒開一樣不比。
   private sweetShortPlanned = false;
+  /// 撒嬌只出兩張排到了（第二張的接下來是 SWEET_TWO_NEXT_TEXT）：卡片多比那一句的哨兵。
+  private sweetTwoPlanned = false;
   private directionsPlanned = false;
   /// 寫卡瘦身開著（兩段式也開）：寫卡的系統提示詞 A5 少一句（使用者訊息的條目由計畫的 writerEntries 帶）。說明照舊。
   private writerTrimOn = false;
@@ -684,6 +691,10 @@ class GuideV3Flow {
               ? { lightShortPraise: lightShortRun(this.runId) }
               : {}),
             ...(sweetShortOn ? { sweetShort: true } : {}),
+            // 撒嬌只出兩張（#127 刀 3a）：只在甜話短回也開時有作用。沒開照舊。
+            ...(sweetShortOn && this.deps.sweetTwo === true
+              ? { sweetTwo: true }
+              : {}),
             ...(noIouOn ? { noIou: true } : {}),
             ...(this.writerTrimOn ? { writerTrim: true } : {}),
             ...(twoStage && this.deps.directions === true
@@ -725,6 +736,7 @@ class GuideV3Flow {
       );
       this.sweetShortPlanned = sweetShortOn &&
         plan.specs.some((s) => s.sweetShort === true);
+      this.sweetTwoPlanned = plan.specs.some((s) => s.sameFeeling === true);
       this.directionsPlanned = plan.specs.some((s) =>
         s.direction !== undefined
       );
@@ -1314,6 +1326,7 @@ class GuideV3Flow {
               ...(this.shortPraiseOn ? SHORT_PRAISE_WRITER_SENTINELS : []),
               ...(this.tensionStyleOn ? TENSION_STYLE_WRITER_SENTINELS : []),
               ...(this.sweetShortPlanned ? SWEET_SHORT_WRITER_SENTINELS : []),
+              ...(this.sweetTwoPlanned ? SWEET_TWO_WRITER_SENTINELS : []),
               ...(this.directionsPlanned ? DIRECTION_WRITER_SENTINELS : []),
               ...(this.directionsPlanned && this.deps.directionsNote === true
                 ? DIRECTIONS_NOTE_SENTINELS

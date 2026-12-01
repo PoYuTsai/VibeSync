@@ -16,6 +16,8 @@ import {
   OPEN_WINDOW_READ_SENTINELS,
   OPEN_WINDOW_STRICT_B13_TRIGGER,
   OPEN_WINDOW_STRICT_NOTE,
+  SWEET_SHORT_CARD_PART,
+  SWEET_TWO_NEXT_TEXT,
 } from "./two_stage_prompts.ts";
 import {
   fakeExplainResponse,
@@ -121,6 +123,7 @@ const BASE_ENV: Record<string, string | undefined> = {
   ANALYZE_GUIDE_V3_WRITER_EFFORT: undefined,
   ANALYZE_GUIDE_V3_JOKE_GATE: undefined,
   ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT: undefined,
+  ANALYZE_GUIDE_V3_SWEET_TWO: undefined,
 };
 
 function analyze(args: {
@@ -128,6 +131,8 @@ function analyze(args: {
   readonly email?: string;
   readonly messages?: readonly Msg[];
   readonly read?: Rec;
+  /// 假寫卡第幾張要寫的字（沒給照預設）：測哨兵。
+  readonly cardText?: (card: number) => string | undefined;
 }): Promise<V3HarnessOutcome> {
   return runGuideV3StreamThroughHandler({
     createHandler: createAnalyzeChatHandler,
@@ -147,7 +152,7 @@ function analyze(args: {
             Array.from({ length: n }, (_, i) =>
               JSON.stringify({
                 card: i + 1,
-                messages: [`真的假的 第 ${i + 1} 張`],
+                messages: [args.cardText?.(i + 1) ?? `真的假的 第 ${i + 1} 張`],
                 hasInventedDetail: false,
               })),
           ));
@@ -183,18 +188,22 @@ const cardEvents = (out: V3HarnessOutcome) =>
 /// 一個開關的共通檢查：off、test 但不是測試帳號、打錯（true）都跟沒設一字不差；兩段式沒開時開了也沒作用。
 async function assertFlagGated(
   flag: string,
-  args: { readonly messages?: readonly Msg[]; readonly read?: Rec } = {},
+  { env = {}, ...args }: {
+    readonly env?: Record<string, string | undefined>;
+    readonly messages?: readonly Msg[];
+    readonly read?: Rec;
+  } = {},
 ) {
-  const unset = await analyze({ env: {}, ...args });
+  const unset = await analyze({ env, ...args });
   assertEquals(unset.status, 200);
   for (const value of ["off", "test", "true"]) {
-    const out = await analyze({ env: { [flag]: value }, ...args });
+    const out = await analyze({ env: { ...env, [flag]: value }, ...args });
     assertEquals(out.status, 200, `${flag}=${value}`);
     for (const stage of STAGES) {
       assert(sameBody(out, unset, stage), `${flag}=${value}/${stage}`);
     }
   }
-  const twoStageOff = { ANALYZE_GUIDE_V3_TWO_STAGE: undefined };
+  const twoStageOff = { ...env, ANALYZE_GUIDE_V3_TWO_STAGE: undefined };
   const on = await analyze({ env: { ...twoStageOff, [flag]: "on" }, ...args });
   const off = await analyze({ env: twoStageOff, ...args });
   assertEquals(on.status, 200);
@@ -333,4 +342,90 @@ Deno.test("從正式入口：她說想去不算約開：判讀照抄「開窗」
     ),
     ordinary,
   );
+});
+
+// ── 刀 3a：撒嬌只出兩張（ANALYZE_GUIDE_V3_SWEET_TWO）──────────────────────────
+
+const SWEET_ON = { ANALYZE_GUIDE_V3_SWEET_SHORT: "on" };
+const SWEET_TWO_ON = { ...SWEET_ON, ANALYZE_GUIDE_V3_SWEET_TWO: "on" };
+/// 已經在交往、他只傳過一則：她先撒嬌一句很短的甜話，再說加班加到很晚（句子全新）。
+const SWEET_MESSAGES: readonly Msg[] = [
+  { isFromMe: true, content: "還在公司嗎" },
+  { isFromMe: false, content: "想你🥺" },
+  { isFromMe: false, content: "今天加班加到好晚" },
+];
+const SWEET_READ: Rec = {
+  ...READ,
+  worthyBallCount: 2,
+  readForUser: "你們在交往，她跟你撒嬌說想你，也說加班加到很晚。",
+  establishedCouple: true,
+  herAffection: true,
+  worthyLines: [
+    { line: 1, label: "想他", kind: "撒嬌" },
+    { line: 2, label: "加班", kind: "其他" },
+  ],
+};
+const sweetArgs = { messages: SWEET_MESSAGES, read: SWEET_READ } as const;
+const cardCountOf = (out: V3HarnessOutcome) =>
+  Number(userText(bodyOf(out, "write")!).match(/一共 (\d+) 張/)?.[1] ?? 0);
+
+Deno.test("從正式入口：ANALYZE_GUIDE_V3_SWEET_TWO=on（甜話短回也開）、她撒嬌又說了別的：讀局面與寫卡的系統提示詞一字不差；沒開排三張以上，開了只排兩張——甜話短回，加一張接住、接下來是回她同樣的感受", async () => {
+  const off = await analyze({ env: SWEET_ON, ...sweetArgs });
+  const on = await analyze({ env: SWEET_TWO_ON, ...sweetArgs });
+  assertEquals(on.status, 200);
+  assert(sameBody(on, off, "read"));
+  assertEquals(
+    systemOf(bodyOf(on, "write")!),
+    systemOf(bodyOf(off, "write")!),
+  );
+  assert(cardCountOf(off) > 2);
+  assertEquals(cardCountOf(on), 2);
+  const [first, second] = specLines(on);
+  assert(first.includes(SWEET_SHORT_CARD_PART), first);
+  assert(second.includes(`接下來：${SWEET_TWO_NEXT_TEXT}`), second);
+  assert(second.includes("不問問題"), second);
+  assert(!second.includes(SWEET_SHORT_CARD_PART), second);
+  assertEquals(cardEvents(on).length, 2);
+});
+
+Deno.test("從正式入口：撒嬌只出兩張沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開；甜話短回沒開時開了也沒作用", async () => {
+  await assertFlagGated("ANALYZE_GUIDE_V3_SWEET_TWO", {
+    env: SWEET_ON,
+    ...sweetArgs,
+  });
+  const testAccount = await analyze({
+    env: { ...SWEET_ON, ANALYZE_GUIDE_V3_SWEET_TWO: "test" },
+    email: TEST_EMAILS[0],
+    ...sweetArgs,
+  });
+  assertEquals(cardCountOf(testAccount), 2);
+  // 甜話短回沒開：撒嬌只出兩張設成 on 也跟都沒設一字不差（讀局面的 schema 沒有撒嬌，假讀局面照樣回，排卡照舊）。
+  const sweetOff = await analyze({ env: {}, ...sweetArgs });
+  const onlyTwo = await analyze({
+    env: { ANALYZE_GUIDE_V3_SWEET_TWO: "on" },
+    ...sweetArgs,
+  });
+  for (const stage of STAGES) {
+    assert(sameBody(onlyTwo, sweetOff, stage), `甜話短回沒開/${stage}`);
+  }
+});
+
+Deno.test("從正式入口：撒嬌只出兩張開、她心情差又撒嬌：每一個請求都跟沒開一字不差（照今天三張）", async () => {
+  const read = { ...SWEET_READ, herMoodBad: true };
+  const off = await analyze({ env: SWEET_ON, ...sweetArgs, read });
+  const on = await analyze({ env: SWEET_TWO_ON, ...sweetArgs, read });
+  for (const stage of STAGES) assert(sameBody(on, off, stage), stage);
+});
+
+Deno.test("從正式入口：撒嬌只出兩張開：卡片照抄「回她同樣的感受」那一句就拿掉那張（沒開不比）；正常的卡照送", async () => {
+  const copied = (card: number) =>
+    card === 2 ? `我也是 ${SWEET_TWO_NEXT_TEXT}` : undefined;
+  const on = await analyze({
+    env: SWEET_TWO_ON,
+    ...sweetArgs,
+    cardText: copied,
+  });
+  assertEquals(cardEvents(on).length, 1);
+  const normal = await analyze({ env: SWEET_TWO_ON, ...sweetArgs });
+  assertEquals(cardEvents(normal).length, 2);
 });

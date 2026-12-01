@@ -274,6 +274,9 @@ export interface CardSpec {
   readonly directionRepeat?: true;
   /// 她問他問題時的「問下去」：先回答她問的，再反問（dir-r2 後，Eric 2026-11-09「改完就跑」）。
   readonly directionAnswerFirst?: true;
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）的第二張：走向「停在這」，接下來換成也要回她同樣的感受
+  ///（two_stage_prompts.ts SWEET_TWO_NEXT_TEXT）。其他時候沒有這個欄位。
+  readonly sameFeeling?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的
@@ -785,6 +788,9 @@ export function arrangeSweetShort(
   specs: readonly CardSpec[],
   twoStage: TwoStageTags,
   herLatest: readonly string[],
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：甜話短回成立時只出 2 張（sweetTwoCards）。她心情差、有推進時
+  /// 呼叫端不給（plan.ts）。沒給跟今天一樣。
+  options: { readonly two?: boolean } = {},
 ): CardSpec[] {
   const picked = pickSweetShort(twoStage, herLatest);
   if (!picked || specs.length === 0) return [...specs];
@@ -796,6 +802,7 @@ export function arrangeSweetShort(
     answer: { main: sweet },
     sweetShort: true,
   });
+  if (options.two === true) return sweetTwoCards(specs, sweet, sweetCard);
   if (assignAnswers(1, others, herLatest)[0] === null) {
     return specs.slice(0, SWEET_SHORT_CARD_COUNT).map((spec) => ({
       ...sweetCard(spec),
@@ -811,6 +818,43 @@ export function arrangeSweetShort(
       i === at ? sweetCard(spec) : { ...spec, answer: rest[next++]! }
     ),
   );
+}
+
+/// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 規格第 4 節「刀 3a」；Bruce 2026-12-01「照規格的預設」）：甜話短回成立（她撒嬌、
+/// 有一句很短的甜話）、她心情不差、沒有推進時，只出 2 張：
+/// 1. 甜話短回那張（sweetCardAt 挑的那張，跟今天一樣）；
+/// 2. 一張接住，走向是「停在這」：短短一兩句、不開新話題，回她同樣的感受。它也回那句甜話（不另外回她別的句子），不帶短回的指示，
+///    不問問題（「停在這」本來就不問，card_directions.ts DIRECTION_QUESTIONS）。
+/// 研究：「我專屬的❤️」那題 59% 尷尬，尷尬的多是評論她的話和加料比喻；打勾的都是短短順著她的甜話，或回同樣的感受。
+/// 走向開時 arrangeDirections 把這張當成第一張接住、原樣留著（不換走向、不補張數）。
+function sweetTwoCards(
+  specs: readonly CardSpec[],
+  sweet: AnswerLine,
+  sweetCard: (spec: CardSpec) => CardSpec,
+): CardSpec[] {
+  const at = sweetCardAt(specs);
+  const base = specs.find((spec, i) => i !== at && spec.task === "接住") ??
+    specs[at];
+  const {
+    sweetShort: _sweet,
+    note: _note,
+    shortPraise: _praise,
+    directionRepeat: _repeat,
+    directionAnswerFirst: _first,
+    ...rest
+  } = base;
+  return withAngles([
+    sweetCard(specs[at]),
+    {
+      ...rest,
+      task: "接住",
+      push: null,
+      answer: { main: sweet },
+      questionBudget: 0,
+      direction: "停在這",
+      sameFeeling: true,
+    },
+  ]);
 }
 
 const ENTRY_PRIORITY: readonly (readonly string[])[] = [

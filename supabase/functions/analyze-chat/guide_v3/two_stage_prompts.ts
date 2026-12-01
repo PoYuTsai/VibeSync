@@ -894,6 +894,8 @@ function directionParts(
     ? AWKWARD_FIX_ASK_TEXT
     : writerTidy && spec.direction === "兩個人"
     ? WRITER_TIDY_TWO_PEOPLE_TEXT
+    : spec.sameFeeling && spec.direction === "停在這"
+    ? SWEET_TWO_NEXT_TEXT
     : spec.direction
     ? DIRECTION_TEXT[spec.direction]
     : null;
@@ -981,6 +983,18 @@ export const SWEET_SHORT_CARD_PART = "短短回她一句就好";
 /// 規格的結構仍由說明自己的哨兵（explain.ts EXPLAIN_SENTINELS）擋。
 export const SWEET_SHORT_WRITER_SENTINELS: readonly string[] = [
   SWEET_SHORT_CARD_PART,
+];
+
+/// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 規格第 4 節「刀 3a」）的第二張的接下來：照規格「短短一兩句、不開新話題，回她
+/// 同樣的感受」——「停在這」原本的寫法（DIRECTION_TEXT）多「回她同樣的感受」。研究：「跟你聊天好舒服喔」那題，打勾的 5 張裡 4 張是
+/// 回同樣的感受（「我也是 跟你聊天很放鬆…」）。不放例句（例句會被照抄）。
+export const SWEET_TWO_NEXT_TEXT =
+  "短短一兩句就好，回她同樣的感受，不另外開新的話題";
+
+/// 撒嬌只出兩張排到時，卡片多比的外洩哨兵：上面那一句裡新加的說法（給她的訊息不會用「她」稱呼她，正常的卡不會有）。只比卡片。
+export const SWEET_TWO_WRITER_SENTINELS: readonly string[] = [
+  "短短一兩句就好，回她同樣的感受",
+  "回她同樣的感受，不另外開新的話題",
 ];
 
 /// 甜話短回開時讀局面 worthyLines 那一條（Codex 主審第 1 輪 P2：「情感」也包含難過、生氣、痛，「腿好痛」「想你」都標情感時
