@@ -1,0 +1,1209 @@
+// 生活圈 M2（per-user 表與 RPC）的真 Postgres 契約測試。
+//
+// 為什麼要用 PGlite：每日額度在寫入時擋、AI 回覆只有真的認領到才計用量、超限 RAISE
+// 讓整筆 rollback、token fencing、刪帳號連帶刪除、anon 碰不到——這些只有在真的
+// Postgres 交易語義與權限下才驗得出來。PGlite 是 WASM 版 Postgres，跑在測試行程內，
+// 範式沿用 circle_global_migration_postgres_test.ts。
+//
+// 本檔直接載入 migration 原始 SQL（先套 increment_model_usage、她的貼文表與 M1），
+// 所以它同時是「M2 真的能套用在 M1 之上」的煙霧測試。
+import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+} from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import {
+  CIRCLE_AI_REPLY_MAX_ATTEMPTS,
+  CIRCLE_LIKE_DAILY_CAP,
+  CIRCLE_MUTED_AUTHORS_MAX,
+  CIRCLE_REPLY_RATE_SCOPE,
+  CIRCLE_REPORT_DAILY_CAP,
+  CIRCLE_USER_REPLY_DAILY_HARD_CAP,
+  CIRCLE_USER_REPLY_MAX_CHARS,
+} from "./circle_user_db_contract.ts";
+
+async function readMigration(name: string): Promise<string> {
+  return await Deno.readTextFile(
+    new URL(`../../migrations/${name}`, import.meta.url),
+  );
+}
+
+const rateLimitMigration = await readMigration(
+  "20260703170000_model_call_rate_limit.sql",
+);
+const momentPostsMigration = await readMigration(
+  "20260822120000_practice_moment_posts.sql",
+);
+const circleGlobalMigration = await readMigration(
+  "20261130140000_practice_circle_global.sql",
+);
+const userLayerMigration = await readMigration(
+  "20261201120000_practice_circle_user_layer.sql",
+);
+
+const USER = "11111111-2222-3333-4444-555555555555";
+const OTHER = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const HER = "practice_girl_042";
+const OTHER_HER = "practice_girl_007";
+const PASSERBY = "pb_017";
+
+const TABLES = [
+  "practice_circle_replies",
+  "practice_circle_likes",
+  "practice_circle_user_state",
+  "practice_circle_reports",
+] as const;
+
+async function createDatabase(): Promise<PGlite> {
+  const db = new PGlite();
+  // 忠實重現 Supabase 的角色與預設授權：新建的表與函式會自動給 anon、authenticated、
+  // service_role，所以 migration 裡的 REVOKE 有沒有效，只有在這個前提下才驗得準。
+  // service_role 跟 Supabase 一樣有 BYPASSRLS。
+  await db.exec(`
+    CREATE SCHEMA auth;
+    CREATE TABLE auth.users (id UUID PRIMARY KEY);
+    CREATE ROLE anon;
+    CREATE ROLE authenticated;
+    CREATE ROLE service_role BYPASSRLS;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public
+      GRANT ALL ON TABLES TO anon, authenticated, service_role;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public
+      GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+  `);
+  await db.exec(rateLimitMigration);
+  await db.exec(momentPostsMigration);
+  await db.exec(circleGlobalMigration);
+  await db.exec(userLayerMigration);
+  await db.query(`INSERT INTO auth.users(id) VALUES ($1), ($2)`, [USER, OTHER]);
+  return db;
+}
+
+async function withDb(run: (db: PGlite) => Promise<void>): Promise<void> {
+  const db = await createDatabase();
+  try {
+    await run(db);
+  } finally {
+    await db.close();
+  }
+}
+
+/** DB 時鐘的台北今天（YYYY-MM-DD）與相對天數。 */
+async function taipeiDate(db: PGlite, offsetDays = 0): Promise<string> {
+  const result = await db.query<{ d: string }>(
+    `SELECT to_char(((now() AT TIME ZONE 'Asia/Taipei')::DATE + $1::INTEGER), 'YYYY-MM-DD') AS d`,
+    [offsetDays],
+  );
+  return result.rows[0].d;
+}
+
+function herKey(date: string, slot = 0, profile = HER): string {
+  return `g:${profile}:${date}:${slot}`;
+}
+
+function circleKey(date: string, slot = 0, author = PASSERBY): string {
+  return `c:${author}:${date}:${slot}`;
+}
+
+async function seedHerPost(
+  db: PGlite,
+  date: string,
+  options: { slot?: number; profile?: string; status?: string } = {},
+): Promise<string> {
+  const slot = options.slot ?? 0;
+  const profile = options.profile ?? HER;
+  const status = options.status ?? "ready";
+  await db.query(
+    `INSERT INTO public.practice_moment_posts
+       (profile_id, post_date, slot, day_part, theme_id, status, attempts, body)
+     VALUES ($1, $2::DATE, $3, 'afternoon', 'coffee_break', $4, 1,
+             CASE WHEN $4 = 'ready' THEN '今天的咖啡好苦' ELSE NULL END)`,
+    [profile, date, slot, status],
+  );
+  return herKey(date, slot, profile);
+}
+
+/** 生活圈貼文；posted_at 預設是那個台北日的 00:00（一定已經過了，也一定在同一天）。 */
+async function seedCirclePost(
+  db: PGlite,
+  date: string,
+  options: { slot?: number; author?: string; status?: string; postedAtHour?: number } = {},
+): Promise<string> {
+  const slot = options.slot ?? 0;
+  const author = options.author ?? PASSERBY;
+  const status = options.status ?? "ready";
+  const hour = options.postedAtHour ?? 0;
+  await db.query(
+    `INSERT INTO public.practice_circle_posts
+       (author_id, post_date, slot, posted_at, day_part, topic_tag, post_type_id, format,
+        tone, risk_tier, status, attempts, body)
+     VALUES ($1, $2::DATE, $3,
+             (($2::DATE)::TIMESTAMP + make_interval(hours => $5)) AT TIME ZONE 'Asia/Taipei',
+             'morning', 'D01', 'C001', 'F01', 'humor', 'open', $4, 1,
+             CASE WHEN $4 = 'ready' THEN '早餐店阿姨又記住我了' ELSE NULL END)`,
+    [author, date, slot, status, hour],
+  );
+  return circleKey(date, slot, author);
+}
+
+async function seedThread(
+  db: PGlite,
+  postKey: string,
+  numbers: number[],
+  options: { wave?: number; status?: string } = {},
+): Promise<void> {
+  const comments = numbers.map((n) => ({
+    n,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: "pb_001",
+    body: `留言${n}`,
+    offset_min: n * 5,
+  }));
+  await db.query(
+    `INSERT INTO public.practice_circle_threads
+       (post_key, wave, heat, status, attempts, comments)
+     VALUES ($1, $2, 0, $3, 1, $4::JSONB)`,
+    [postKey, options.wave ?? 0, options.status ?? "ready", JSON.stringify(comments)],
+  );
+}
+
+interface InsertResult {
+  inserted: boolean;
+  outcome: string | null;
+  ai_reply_id: string | null;
+  replies_today: number;
+}
+
+interface InsertOptions {
+  user?: string;
+  replyId?: string;
+  postKey: string;
+  parentRef?: string;
+  body?: string;
+  quota?: number;
+  boundary?: boolean;
+  hostile?: boolean;
+  aiAction?: "reply" | "like" | "ignore";
+  aiKind?: string | null;
+  aiId?: string | null;
+  /** AI 回覆相對現在幾分鐘後顯示；預設 -1（馬上看得到）。 */
+  visibleInMinutes?: number | null;
+  depth?: number | null;
+}
+
+async function insertReply(db: PGlite, options: InsertOptions): Promise<InsertResult> {
+  const action = options.aiAction ?? "reply";
+  const ignore = action === "ignore";
+  const visible = options.visibleInMinutes === undefined ? -1 : options.visibleInMinutes;
+  const result = await db.query<InsertResult>(
+    `SELECT * FROM public.insert_practice_circle_user_reply(
+       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+       CASE WHEN $12::INTEGER IS NULL THEN NULL
+            ELSE now() + make_interval(mins => $12::INTEGER) END,
+       $13)`,
+    [
+      options.user ?? USER,
+      options.replyId ?? crypto.randomUUID(),
+      options.postKey,
+      options.parentRef ?? options.postKey,
+      options.body ?? "也太苦了吧",
+      // 預設用硬上限，避免一條測試寫好幾則時意外撞到額度；額度另有專門的測試。
+      options.quota ?? CIRCLE_USER_REPLY_DAILY_HARD_CAP,
+      options.boundary ?? false,
+      options.hostile ?? false,
+      action,
+      options.aiKind !== undefined ? options.aiKind : (ignore ? null : "her"),
+      options.aiId !== undefined ? options.aiId : (ignore ? null : HER),
+      ignore && options.visibleInMinutes === undefined ? null : visible,
+      options.depth !== undefined ? options.depth : (ignore ? null : 0),
+    ],
+  );
+  return result.rows[0];
+}
+
+interface ReserveResult {
+  claimed: boolean;
+  outcome: string | null;
+  attempt_count: number | null;
+}
+
+async function reserve(
+  db: PGlite,
+  aiId: string,
+  token: string,
+  options: { user?: string; minute?: number; daily?: number; lease?: number } = {},
+): Promise<ReserveResult> {
+  const result = await db.query<ReserveResult>(
+    `SELECT * FROM public.reserve_practice_circle_ai_reply($1, $2, $3, $4, $5, $6)`,
+    [
+      options.user ?? USER,
+      aiId,
+      token,
+      options.minute ?? 6,
+      options.daily ?? 60,
+      options.lease ?? 120,
+    ],
+  );
+  return result.rows[0];
+}
+
+async function commit(
+  db: PGlite,
+  aiId: string,
+  token: string,
+  action: string,
+  body: string | null,
+  options: { user?: string; boundary?: boolean } = {},
+): Promise<boolean> {
+  const result = await db.query<{ committed: boolean }>(
+    `SELECT * FROM public.commit_practice_circle_ai_reply($1, $2, $3, $4, $5, $6, 'deepseek-chat')`,
+    [options.user ?? USER, aiId, token, action, body, options.boundary ?? false],
+  );
+  return result.rows[0].committed;
+}
+
+async function release(db: PGlite, aiId: string, token: string, user = USER): Promise<boolean> {
+  const result = await db.query<{ released: boolean }>(
+    `SELECT * FROM public.release_practice_circle_ai_reply($1, $2, $3)`,
+    [user, aiId, token],
+  );
+  return result.rows[0].released;
+}
+
+interface ReplyRow {
+  id: string;
+  author_kind: string;
+  status: string;
+  action: string | null;
+  body: string | null;
+  attempts: number;
+  generation_token: string | null;
+  boundary: boolean;
+}
+
+async function replyRow(db: PGlite, id: string): Promise<ReplyRow> {
+  const result = await db.query<ReplyRow>(
+    `SELECT id, author_kind, status, action, body, attempts, generation_token, boundary
+     FROM public.practice_circle_replies WHERE id = $1`,
+    [id],
+  );
+  assertEquals(result.rows.length, 1, `找不到列 ${id}`);
+  return result.rows[0];
+}
+
+async function countRows(db: PGlite, table: string, user = USER): Promise<number> {
+  const result = await db.query<{ n: number }>(
+    `SELECT count(*)::INTEGER AS n FROM public.${table} WHERE user_id = $1`,
+    [user],
+  );
+  return result.rows[0].n;
+}
+
+async function usageRow(
+  db: PGlite,
+  user = USER,
+): Promise<{ minute_count: number; day_count: number } | null> {
+  const result = await db.query<{ minute_count: number; day_count: number }>(
+    `SELECT minute_count, day_count FROM public.model_call_rate_limits
+     WHERE user_id = $1 AND scope = $2`,
+    [user, CIRCLE_REPLY_RATE_SCOPE],
+  );
+  return result.rows[0] ?? null;
+}
+
+/** 一則她會回的使用者回覆，回 AI 列的 id。 */
+async function pendingAiReply(db: PGlite, postKey: string, user = USER): Promise<string> {
+  const inserted = await insertReply(db, { postKey, user });
+  assert(inserted.inserted && inserted.ai_reply_id, "要建出一筆 pending 的 AI 列");
+  return inserted.ai_reply_id;
+}
+
+/** 一則已經看得到的 AI 回覆（reply），回它的 id。 */
+async function visibleAiReply(db: PGlite, postKey: string, user = USER): Promise<string> {
+  const aiId = await pendingAiReply(db, postKey, user);
+  const token = crypto.randomUUID();
+  assert((await reserve(db, aiId, token, { user })).claimed);
+  assert(await commit(db, aiId, token, "reply", "對啊苦到想哭", { user }));
+  return aiId;
+}
+
+async function setTodayRowsToYesterday(db: PGlite, table: string, user = USER): Promise<void> {
+  await db.query(
+    `UPDATE public.${table}
+     SET created_at = (((now() AT TIME ZONE 'Asia/Taipei')::DATE)::TIMESTAMP
+                       AT TIME ZONE 'Asia/Taipei') - INTERVAL '1 minute'
+     WHERE user_id = $1`,
+    [user],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 送出回覆（U1–U4、U8）
+// ---------------------------------------------------------------------------
+
+Deno.test("回她的貼文：寫一筆 posted 的使用者列，同一筆交易建一筆 pending 的 AI 列", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const replyId = crypto.randomUUID();
+    const result = await insertReply(db, { postKey: key, replyId, visibleInMinutes: 30, depth: 0 });
+    assertEquals(result.inserted, true);
+    assertEquals(result.outcome, null);
+    assertEquals(result.replies_today, 1);
+    assert(result.ai_reply_id);
+
+    const user = await replyRow(db, replyId);
+    assertEquals([user.author_kind, user.status, user.action, user.body], [
+      "user",
+      "posted",
+      null,
+      "也太苦了吧",
+    ]);
+    const ai = await db.query<{ parent_ref: string; author_kind: string; author_id: string; status: string; action: string; body: string | null; depth: number }>(
+      `SELECT parent_ref, author_kind, author_id, status, action, body, depth
+       FROM public.practice_circle_replies WHERE id = $1`,
+      [result.ai_reply_id],
+    );
+    assertEquals(ai.rows[0], {
+      parent_ref: `u:${replyId}`,
+      author_kind: "her",
+      author_id: HER,
+      status: "pending",
+      action: "reply",
+      body: null,
+      depth: 0,
+    });
+  });
+});
+
+Deno.test("決策閘說 like：建一筆 ready 的 AI 按讚、沒有內文；說 ignore：不建 AI 列", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const liked = await insertReply(db, { postKey: key, aiAction: "like" });
+    assert(liked.inserted && liked.ai_reply_id);
+    const like = await replyRow(db, liked.ai_reply_id);
+    assertEquals([like.status, like.action, like.body], ["ready", "like", null]);
+
+    const ignored = await insertReply(db, { postKey: key, aiAction: "ignore" });
+    assertEquals([ignored.inserted, ignored.ai_reply_id], [true, null]);
+    assertEquals(await countRows(db, "practice_circle_replies"), 3, "兩則使用者回覆＋一筆 AI 按讚");
+
+    await assertRejects(
+      () => insertReply(db, { postKey: key, aiAction: "ignore", aiKind: "her", aiId: HER }),
+      Error,
+      "ignore takes no AI fields",
+    );
+  });
+});
+
+Deno.test("同一個回覆 id 重送是冪等的：不再寫、不再扣額度，回原本那筆的 AI 列（U2）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const replyId = crypto.randomUUID();
+    const first = await insertReply(db, { postKey: key, replyId });
+    const again = await insertReply(db, { postKey: key, replyId, quota: 1 });
+    assertEquals(again.inserted, false);
+    assertEquals(again.outcome, "duplicate");
+    assertEquals(again.ai_reply_id, first.ai_reply_id);
+    assertEquals(again.replies_today, 1);
+    assertEquals(await countRows(db, "practice_circle_replies"), 2);
+
+    await assertRejects(
+      () => insertReply(db, { postKey: key, replyId, user: OTHER }),
+      Error,
+      "belongs to another row",
+    );
+  });
+});
+
+Deno.test("每日額度算送出的留言：滿了回 quota_exceeded、不留列；昨天的與別人的不算（U1）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    // 昨天（台北日）送了 3 則：不算今天的額度。
+    for (let i = 0; i < 3; i++) await insertReply(db, { postKey: key });
+    await setTodayRowsToYesterday(db, "practice_circle_replies");
+    // 別人今天送了 2 則：不算我的。
+    await insertReply(db, { postKey: key, user: OTHER });
+    await insertReply(db, { postKey: key, user: OTHER });
+
+    assertEquals((await insertReply(db, { postKey: key, quota: 2 })).replies_today, 1);
+    assertEquals((await insertReply(db, { postKey: key, quota: 2 })).replies_today, 2);
+    const blocked = await insertReply(db, { postKey: key, quota: 2 });
+    assertEquals([blocked.inserted, blocked.outcome, blocked.replies_today], [
+      false,
+      "quota_exceeded",
+      2,
+    ]);
+    assertEquals(
+      (await db.query<{ n: number }>(
+        `SELECT count(*)::INTEGER AS n FROM public.practice_circle_replies
+         WHERE user_id = $1 AND author_kind = 'user'`,
+        [USER],
+      )).rows[0].n,
+      5,
+      "昨天 3 則＋今天 2 則，被擋的那則沒有寫",
+    );
+  });
+});
+
+Deno.test("每日額度超過硬上限或不是正數：直接 RAISE（不讓 Edge 傳錯數字繞過）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    for (const quota of [CIRCLE_USER_REPLY_DAILY_HARD_CAP + 1, 0, -1]) {
+      await assertRejects(
+        () => insertReply(db, { postKey: key, quota }),
+        Error,
+        "invalid p_daily_quota",
+      );
+    }
+    assert((await insertReply(db, { postKey: key, quota: CIRCLE_USER_REPLY_DAILY_HARD_CAP })).inserted);
+  });
+});
+
+Deno.test("使用者回覆的內文：1–140 字、頭尾不能有空白（跟 JS 的 trim 同一個字元集）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    assert((await insertReply(db, { postKey: key, body: "好".repeat(CIRCLE_USER_REPLY_MAX_CHARS) })).inserted);
+    for (const body of ["好".repeat(CIRCLE_USER_REPLY_MAX_CHARS + 1), " 好苦", "好苦\n", "好苦　", " 好苦", ""]) {
+      await assertRejects(() => insertReply(db, { postKey: key, body }), Error, "invalid p_body");
+    }
+  });
+});
+
+Deno.test("回覆的貼文要 ready（生活圈貼文還要到了發文時刻），不然回 post_not_found、不留列", async () => {
+  await withDb(async (db) => {
+    const today = await taipeiDate(db);
+    const missing = herKey(today, 1);
+    const reservedKey = await seedHerPost(db, today, { slot: 1, profile: OTHER_HER, status: "reserved" });
+    const circleReady = await seedCirclePost(db, today);
+    const tomorrow = await taipeiDate(db, 1);
+    const circleFuture = await seedCirclePost(db, tomorrow, { slot: 1, postedAtHour: 8 });
+
+    for (const postKey of [missing, reservedKey, circleFuture]) {
+      const result = await insertReply(db, {
+        postKey,
+        aiKind: "passerby",
+        aiId: "pb_001",
+      });
+      assertEquals([result.inserted, result.outcome], [false, "post_not_found"], postKey);
+    }
+    assertEquals(await countRows(db, "practice_circle_replies"), 0);
+
+    const ok = await insertReply(db, { postKey: circleReady, aiKind: "passerby", aiId: PASSERBY });
+    assertEquals(ok.inserted, true, "發文時刻已經到的生活圈貼文可以回");
+  });
+});
+
+Deno.test("回全域留言：那一波要 ready、編號要在裡面；別的貼文的留言鍵直接 RAISE（U3）", async () => {
+  await withDb(async (db) => {
+    const today = await taipeiDate(db);
+    const key = await seedHerPost(db, today);
+    await seedThread(db, key, [1, 2]);
+    const other = await seedHerPost(db, today, { slot: 1 });
+    await seedThread(db, other, [1], { status: "reserved" });
+
+    assert((await insertReply(db, { postKey: key, parentRef: `${key}#w0.2` })).inserted);
+    for (const parentRef of [`${key}#w0.3`, `${key}#w1.1`]) {
+      const result = await insertReply(db, { postKey: key, parentRef });
+      assertEquals(result.outcome, "parent_not_found", parentRef);
+    }
+    assertEquals(
+      (await insertReply(db, { postKey: other, parentRef: `${other}#w0.1` })).outcome,
+      "parent_not_found",
+      "那一波還沒 ready",
+    );
+    await assertRejects(
+      () => insertReply(db, { postKey: key, parentRef: `${other}#w0.1` }),
+      Error,
+      "invalid p_parent_ref",
+    );
+  });
+});
+
+Deno.test("回分支節點：只能回自己這一串、已經看得到的 AI 回覆；自己的回覆與別人的分支都不行（U3）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const visible = await visibleAiReply(db, key);
+    assert((await insertReply(db, { postKey: key, parentRef: `u:${visible}`, depth: 1 })).inserted);
+
+    const mine = crypto.randomUUID();
+    await insertReply(db, { postKey: key, replyId: mine });
+    const hidden = (await insertReply(db, { postKey: key, visibleInMinutes: 60 })).ai_reply_id!;
+    const hiddenToken = crypto.randomUUID();
+    assert((await reserve(db, hidden, hiddenToken)).claimed);
+    assert(await commit(db, hidden, hiddenToken, "reply", "晚點再說"));
+    const liked = (await insertReply(db, { postKey: key, aiAction: "like" })).ai_reply_id!;
+    const others = await visibleAiReply(db, key, OTHER);
+
+    for (const [parent, label] of [
+      [mine, "自己的回覆"],
+      [hidden, "還沒到顯示時刻的 AI 回覆"],
+      [liked, "AI 的按讚"],
+      [others, "別人分支裡的 AI 回覆"],
+    ] as const) {
+      const result = await insertReply(db, { postKey: key, parentRef: `u:${parent}` });
+      assertEquals(result.outcome, "parent_not_found", label);
+    }
+  });
+});
+
+Deno.test("她的 AI 回覆只在她自己貼文的分支（U4）：別人的貼文或別位她都 RAISE", async () => {
+  await withDb(async (db) => {
+    const today = await taipeiDate(db);
+    const circle = await seedCirclePost(db, today);
+    const hers = await seedHerPost(db, today);
+    await assertRejects(
+      () => insertReply(db, { postKey: circle, aiKind: "her", aiId: HER }),
+      Error,
+      "her reply outside her own post",
+    );
+    await assertRejects(
+      () => insertReply(db, { postKey: hers, aiKind: "her", aiId: OTHER_HER }),
+      Error,
+      "her reply outside her own post",
+    );
+    // 直接寫表也擋得住（CHECK）。
+    await assertRejects(
+      () =>
+        db.query(
+          `INSERT INTO public.practice_circle_replies
+             (id, user_id, post_key, parent_ref, author_kind, author_id, status, action,
+              depth, visible_at)
+           VALUES ($1, $2, $3, $4, 'her', $5, 'pending', 'reply', 0, now())`,
+          [crypto.randomUUID(), USER, circle, `u:${crypto.randomUUID()}`, HER],
+        ),
+      Error,
+      "practice_circle_replies_ai_author",
+    );
+  });
+});
+
+Deno.test("AI 列的顯示時刻與深度有界：最多晚 15 小時、早 5 分鐘，深度 0–255", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    assert((await insertReply(db, { postKey: key, visibleInMinutes: 14 * 60 })).inserted);
+    for (const visibleInMinutes of [15 * 60 + 1, -6]) {
+      await assertRejects(
+        () => insertReply(db, { postKey: key, visibleInMinutes }),
+        Error,
+        "invalid p_ai_visible_at",
+      );
+    }
+    await assertRejects(() => insertReply(db, { postKey: key, depth: 256 }), Error, "invalid p_ai_depth");
+    await assertRejects(() => insertReply(db, { postKey: key, depth: -1 }), Error, "invalid p_ai_depth");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AI 回覆的認領、commit、release（U5–U7）
+// ---------------------------------------------------------------------------
+
+Deno.test("認領到才計用量：attempts 加一、拿到 token，practice_circle_reply 的分鐘與每日計數各加一（U5）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    assertEquals(await usageRow(db), null, "還沒認領，不計用量");
+
+    const claim = await reserve(db, aiId, "tok-1");
+    assertEquals([claim.claimed, claim.outcome, claim.attempt_count], [true, null, 1]);
+    const row = await replyRow(db, aiId);
+    assertEquals([row.attempts, row.generation_token, row.status], [1, "tok-1", "pending"]);
+    assertEquals(await usageRow(db), { minute_count: 1, day_count: 1 });
+  });
+});
+
+Deno.test("不認領的分支都不動用量：租約有效、已經 ready、別人的列、不存在的列", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    assert((await reserve(db, aiId, "tok-1")).claimed);
+
+    assertEquals((await reserve(db, aiId, "tok-2")).outcome, "leased");
+    const liked = (await insertReply(db, { postKey: key, aiAction: "like" })).ai_reply_id!;
+    assertEquals((await reserve(db, liked, "tok-3")).outcome, "ready");
+    assertEquals((await reserve(db, aiId, "tok-4", { user: OTHER })).outcome, "not_found");
+    assertEquals((await reserve(db, crypto.randomUUID(), "tok-5")).outcome, "not_found");
+
+    assertEquals(await usageRow(db), { minute_count: 1, day_count: 1 }, "只有第一次真的認領計了用量");
+    assertEquals((await replyRow(db, aiId)).generation_token, "tok-1", "租約中的 token 沒被換掉");
+  });
+});
+
+Deno.test("超過 per-user 限流：RAISE、整筆 rollback，attempts 不加、token 不寫、用量不變（U5）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const first = await pendingAiReply(db, key);
+    const second = await pendingAiReply(db, key);
+    assert((await reserve(db, first, "tok-1", { minute: 1 })).claimed);
+
+    await assertRejects(
+      () => reserve(db, second, "tok-2", { minute: 1 }),
+      Error,
+      "MODEL_RATE_LIMITED_MINUTE",
+    );
+    const row = await replyRow(db, second);
+    assertEquals([row.attempts, row.generation_token, row.status], [0, null, "pending"]);
+    assertEquals(await usageRow(db), { minute_count: 1, day_count: 1 });
+
+    for (const [minute, daily] of [[7, 60], [6, 61], [0, 60], [6, 0]]) {
+      await assertRejects(
+        () => reserve(db, second, "tok-3", { minute, daily }),
+        Error,
+        minute === 7 || minute === 0 ? "invalid p_minute_limit" : "invalid p_daily_limit",
+      );
+    }
+  });
+});
+
+Deno.test("commit：reply 寫成 ready 有內文、like 寫成 ready 沒內文、ignore 寫成 skipped；舊 token 回 FALSE（U7）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const replied = await pendingAiReply(db, key);
+    assert((await reserve(db, replied, "tok-r")).claimed);
+    assertEquals(await commit(db, replied, "wrong", "reply", "哈哈"), false, "token 不對不能寫");
+    assert(await commit(db, replied, "tok-r", "reply", "對啊苦到想哭"));
+    let row = await replyRow(db, replied);
+    assertEquals([row.status, row.action, row.body, row.generation_token], ["ready", "reply", "對啊苦到想哭", null]);
+    assertEquals(await commit(db, replied, "tok-r", "reply", "再寫一次"), false, "已經 ready 不能再寫");
+
+    const liked = await pendingAiReply(db, key);
+    assert((await reserve(db, liked, "tok-l")).claimed);
+    assert(await commit(db, liked, "tok-l", "like", null));
+    row = await replyRow(db, liked);
+    assertEquals([row.status, row.action, row.body], ["ready", "like", null]);
+
+    const ignored = await pendingAiReply(db, key);
+    assert((await reserve(db, ignored, "tok-i")).claimed);
+    assert(await commit(db, ignored, "tok-i", "ignore", null));
+    row = await replyRow(db, ignored);
+    assertEquals([row.status, row.action, row.body], ["skipped", "ignore", null]);
+  });
+});
+
+Deno.test("commit 的內文：reply 要 1–80 字而且 trim 過；like、ignore 不能帶內文", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    assert((await reserve(db, aiId, "tok")).claimed);
+    for (const body of ["好".repeat(81), " 哈", "哈 ", null]) {
+      await assertRejects(() => commit(db, aiId, "tok", "reply", body), Error, "invalid p_body");
+    }
+    await assertRejects(() => commit(db, aiId, "tok", "like", "哈"), Error, "take no body");
+    await assertRejects(() => commit(db, aiId, "tok", "ignore", "哈"), Error, "take no body");
+    assert(await commit(db, aiId, "tok", "reply", "好".repeat(80)));
+  });
+});
+
+Deno.test("越界：決策閘在寫入時標、或模型在 commit 時判，都記在使用者自己的那則回覆", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const gated = crypto.randomUUID();
+    await insertReply(db, { postKey: key, replyId: gated, boundary: true, aiAction: "ignore" });
+    assertEquals((await replyRow(db, gated)).boundary, true);
+
+    const replyId = crypto.randomUUID();
+    const aiId = (await insertReply(db, { postKey: key, replyId })).ai_reply_id!;
+    assertEquals((await replyRow(db, replyId)).boundary, false);
+    assert((await reserve(db, aiId, "tok")).claimed);
+    assert(await commit(db, aiId, "tok", "ignore", null, { boundary: true }));
+    assertEquals((await replyRow(db, replyId)).boundary, true);
+    assertEquals((await replyRow(db, aiId)).boundary, false, "AI 列本身不記越界");
+  });
+});
+
+Deno.test("release：第一次失敗回 pending、不退 attempts 不退用量；第二次失敗就 exhausted，之後不再認領（U6）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    assert((await reserve(db, aiId, "tok-1")).claimed);
+    assertEquals(await release(db, aiId, "wrong"), false);
+    assert(await release(db, aiId, "tok-1"));
+    let row = await replyRow(db, aiId);
+    assertEquals([row.status, row.attempts, row.generation_token, row.body], ["pending", 1, null, null]);
+
+    assert((await reserve(db, aiId, "tok-2")).claimed);
+    assert(await release(db, aiId, "tok-2"));
+    row = await replyRow(db, aiId);
+    assertEquals([row.status, row.attempts], ["exhausted", CIRCLE_AI_REPLY_MAX_ATTEMPTS]);
+    assertEquals((await reserve(db, aiId, "tok-3")).outcome, "exhausted");
+    assertEquals(await usageRow(db), { minute_count: 2, day_count: 2 }, "兩次真的認領，用量不退");
+  });
+});
+
+Deno.test("租約過期可以接手：新 token、attempts 加一，舊 worker 的 commit 與 release 都回 FALSE（U7）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    assert((await reserve(db, aiId, "old")).claimed);
+    assertEquals((await reserve(db, aiId, "new")).outcome, "leased", "租約有效時不能接手");
+    await db.query(
+      `UPDATE public.practice_circle_replies SET reserved_at = now() - INTERVAL '10 minutes' WHERE id = $1`,
+      [aiId],
+    );
+    const takeover = await reserve(db, aiId, "new");
+    assertEquals([takeover.claimed, takeover.attempt_count], [true, 2]);
+    assertEquals(await commit(db, aiId, "old", "reply", "舊的"), false);
+    assertEquals(await release(db, aiId, "old"), false);
+    assert(await commit(db, aiId, "new", "reply", "新的"));
+  });
+});
+
+Deno.test("最後一次的租約過期（worker 中途死掉）：再認領時轉成 exhausted，不再計用量（U6）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    assert((await reserve(db, aiId, "tok-1")).claimed);
+    assert(await release(db, aiId, "tok-1"));
+    assert((await reserve(db, aiId, "tok-2")).claimed);
+    await db.query(
+      `UPDATE public.practice_circle_replies SET reserved_at = now() - INTERVAL '10 minutes' WHERE id = $1`,
+      [aiId],
+    );
+    const result = await reserve(db, aiId, "tok-3");
+    assertEquals([result.claimed, result.outcome], [false, "exhausted"]);
+    const row = await replyRow(db, aiId);
+    assertEquals([row.status, row.generation_token], ["exhausted", null]);
+    assertEquals(await usageRow(db), { minute_count: 2, day_count: 2 });
+    assertEquals(await commit(db, aiId, "tok-2", "reply", "太晚了"), false, "死掉的 worker 回來也寫不進去");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 讀取（U9）
+// ---------------------------------------------------------------------------
+
+interface BranchRow {
+  id: string;
+  author_kind: string;
+  action: string | null;
+  body: string | null;
+}
+
+async function branch(db: PGlite, keys: string[], user = USER): Promise<BranchRow[]> {
+  const result = await db.query<BranchRow>(
+    `SELECT id, author_kind, action, body FROM public.list_practice_circle_branch($1, $2::TEXT[])`,
+    [user, keys],
+  );
+  return result.rows;
+}
+
+Deno.test("分支：自己的回覆全部，AI 只回 ready 而且到了顯示時刻的；別人的分支看不到", async () => {
+  await withDb(async (db) => {
+    const today = await taipeiDate(db);
+    const key = await seedHerPost(db, today);
+    const otherKey = await seedHerPost(db, today, { slot: 1 });
+    const visible = await visibleAiReply(db, key);
+    const pending = await pendingAiReply(db, key);
+    const later = (await insertReply(db, { postKey: key, visibleInMinutes: 60 })).ai_reply_id!;
+    assert((await reserve(db, later, "tok-l")).claimed);
+    assert(await commit(db, later, "tok-l", "reply", "晚點"));
+    const skipped = await pendingAiReply(db, key);
+    assert((await reserve(db, skipped, "tok-s")).claimed);
+    assert(await commit(db, skipped, "tok-s", "ignore", null));
+    const liked = (await insertReply(db, { postKey: key, aiAction: "like" })).ai_reply_id!;
+    await visibleAiReply(db, key, OTHER);
+    await insertReply(db, { postKey: otherKey });
+
+    const rows = await branch(db, [key]);
+    const ids = new Set(rows.map((row) => row.id));
+    assert(ids.has(visible) && ids.has(liked), "看得到的 reply 與 like");
+    for (const hidden of [pending, later, skipped]) assert(!ids.has(hidden), `不回 ${hidden}`);
+    assertEquals(rows.filter((row) => row.author_kind === "user").length, 5, "我在這一串的 5 則回覆");
+    assertEquals(rows.filter((row) => row.author_kind !== "user").length, 2);
+    assertEquals((await branch(db, [key], OTHER)).length, 2, "別人只看到自己的那一則與回覆");
+  });
+});
+
+Deno.test("分支與懶補清單的串鍵：最多 100 串、格式要對、一維、不能有 NULL", async () => {
+  await withDb(async (db) => {
+    const key = herKey(await taipeiDate(db));
+    const tooMany = Array.from({ length: 101 }, (_, i) => herKey("2026-12-01", i % 2, `practice_girl_${String(i).padStart(3, "0")}`));
+    for (const keys of [tooMany, ["bogus"], [key, null]]) {
+      await assertRejects(
+        () => db.query(`SELECT * FROM public.list_practice_circle_branch($1, $2::TEXT[])`, [USER, keys]),
+        Error,
+        "invalid p_post_keys",
+      );
+      await assertRejects(
+        () => db.query(`SELECT * FROM public.list_practice_circle_pending_ai_replies($1, $2::TEXT[])`, [USER, keys]),
+        Error,
+        "invalid p_post_keys",
+      );
+    }
+    await assertRejects(
+      () => db.query(`SELECT * FROM public.list_practice_circle_branch($1, ARRAY[ARRAY[$2]]::TEXT[])`, [USER, key]),
+      Error,
+      "invalid p_post_keys",
+    );
+    assertEquals((await branch(db, [key])).length, 0);
+  });
+});
+
+Deno.test("懶補清單：只列 pending 的 AI 回覆，租約中的標成不能認領，過期後又能認領", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const aiId = await pendingAiReply(db, key);
+    await visibleAiReply(db, key);
+    const list = async () =>
+      (await db.query<{ id: string; claimable: boolean; attempt_count: number }>(
+        `SELECT id, claimable, attempt_count FROM public.list_practice_circle_pending_ai_replies($1, $2::TEXT[])`,
+        [USER, [key]],
+      )).rows;
+
+    assertEquals(await list(), [{ id: aiId, claimable: true, attempt_count: 0 }]);
+    assert((await reserve(db, aiId, "tok")).claimed);
+    assertEquals(await list(), [{ id: aiId, claimable: false, attempt_count: 1 }]);
+    await db.query(
+      `UPDATE public.practice_circle_replies SET reserved_at = now() - INTERVAL '10 minutes' WHERE id = $1`,
+      [aiId],
+    );
+    assertEquals(await list(), [{ id: aiId, claimable: true, attempt_count: 1 }]);
+  });
+});
+
+Deno.test("活動頁：只有看得到的 AI 回覆與按讚，新的在前，(visible_at, id) 游標翻頁不重複", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const ids: string[] = [];
+    for (const minutes of [-4, -3, -2]) {
+      const aiId = (await insertReply(db, { postKey: key, visibleInMinutes: minutes, aiAction: "like" })).ai_reply_id!;
+      ids.push(aiId);
+    }
+    await pendingAiReply(db, key);
+    await insertReply(db, { postKey: key, visibleInMinutes: 30, aiAction: "like" });
+
+    const page = async (beforeAt: string | null, beforeId: string | null, limit: number) =>
+      (await db.query<{ id: string; visible_at: Date }>(
+        `SELECT id, visible_at FROM public.list_practice_circle_activity($1, $2, $3, $4)`,
+        [USER, beforeAt, beforeId, limit],
+      )).rows;
+
+    const first = await page(null, null, 2);
+    assertEquals(first.map((row) => row.id), [ids[2], ids[1]]);
+    const last = first[first.length - 1];
+    const second = await page(last.visible_at.toISOString(), last.id, 2);
+    assertEquals(second.map((row) => row.id), [ids[0]]);
+
+    await assertRejects(() => page(last.visible_at.toISOString(), null, 2), Error, "cursor needs both parts");
+    await assertRejects(() => page(null, null, 51), Error, "invalid p_limit");
+  });
+});
+
+Deno.test("足跡：他在她貼文底下的回覆（附她看得到的回應）與他按的讚；別位她的貼文、還看不到的回應都不算", async () => {
+  await withDb(async (db) => {
+    const today = await taipeiDate(db);
+    const hers = await seedHerPost(db, today);
+    const otherHers = await seedHerPost(db, today, { profile: OTHER_HER });
+    await visibleAiReply(db, hers);
+    const hiddenReply = (await insertReply(db, { postKey: hers, visibleInMinutes: 60 })).ai_reply_id!;
+    assert((await reserve(db, hiddenReply, "tok")).claimed);
+    assert(await commit(db, hiddenReply, "tok", "reply", "晚點回你"));
+    await insertReply(db, { postKey: otherHers, aiKind: "her", aiId: OTHER_HER });
+    await db.query(`SELECT * FROM public.set_practice_circle_like($1, $2, 'post', TRUE)`, [USER, hers]);
+    await db.query(`SELECT * FROM public.set_practice_circle_like($1, $2, 'post', TRUE)`, [USER, otherHers]);
+
+    const rows = (await db.query<{ kind: string; post_key: string; her_action: string | null; her_body: string | null }>(
+      `SELECT kind, post_key, her_action, her_body
+       FROM public.list_practice_circle_footprint($1, $2, now() - INTERVAL '7 days')`,
+      [USER, HER],
+    )).rows;
+    assertEquals(rows.length, 3, "兩則回覆＋一個讚，別位她的都不算");
+    assert(rows.every((row) => row.post_key === hers));
+    const replies = rows.filter((row) => row.kind === "reply");
+    assertEquals(
+      replies.map((row) => [row.her_action, row.her_body]).sort(),
+      [["reply", "對啊苦到想哭"], [null, null]].sort(),
+      "還沒到顯示時刻的回應當成沒有",
+    );
+    assertEquals(rows.filter((row) => row.kind === "like").length, 1);
+
+    for (const since of ["now() - INTERVAL '9 days'", "now() + INTERVAL '1 hour'"]) {
+      await assertRejects(
+        () => db.query(`SELECT * FROM public.list_practice_circle_footprint($1, $2, ${since})`, [USER, HER]),
+        Error,
+        "invalid p_since",
+      );
+    }
+    await assertRejects(
+      () => db.query(`SELECT * FROM public.list_practice_circle_footprint($1, 'pb_017', now())`, [USER]),
+      Error,
+      "invalid p_profile_id",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 使用者狀態（D14、D24）
+// ---------------------------------------------------------------------------
+
+interface StateRow {
+  activity_seen_at: Date | null;
+  intro_seen_at: Date | null;
+  muted_authors: string[];
+  muted_topics: string[];
+  unread_activity: number;
+}
+
+async function state(db: PGlite, user = USER): Promise<StateRow> {
+  return (await db.query<StateRow>(`SELECT * FROM public.get_practice_circle_user_state($1)`, [user])).rows[0];
+}
+
+Deno.test("狀態：沒有列時回預設值；已讀時刻只往後推、說明卡只記第一次；未讀數只算比已讀新、看得到的", async () => {
+  await withDb(async (db) => {
+    assertEquals(await state(db), {
+      activity_seen_at: null,
+      intro_seen_at: null,
+      muted_authors: [],
+      muted_topics: [],
+      unread_activity: 0,
+    });
+    const key = await seedHerPost(db, await taipeiDate(db));
+    for (const minutes of [-4, -2]) {
+      await insertReply(db, { postKey: key, visibleInMinutes: minutes, aiAction: "like" });
+    }
+    await insertReply(db, { postKey: key, visibleInMinutes: 30, aiAction: "like" });
+    assertEquals((await state(db)).unread_activity, 2);
+
+    await db.query(
+      `SELECT * FROM public.mark_practice_circle_seen($1, now() - INTERVAL '3 minutes', TRUE)`,
+      [USER],
+    );
+    const seen = await state(db);
+    assertEquals(seen.unread_activity, 1, "只剩 -2 分鐘那一則比已讀新");
+    assert(seen.intro_seen_at);
+
+    await db.query(
+      `SELECT * FROM public.mark_practice_circle_seen($1, now() - INTERVAL '1 day', TRUE)`,
+      [USER],
+    );
+    const again = await state(db);
+    assertEquals(again.activity_seen_at?.getTime(), seen.activity_seen_at?.getTime(), "已讀時刻不倒退");
+    assertEquals(again.intro_seen_at?.getTime(), seen.intro_seen_at?.getTime(), "說明卡只記第一次");
+    await assertRejects(
+      () => db.query(`SELECT * FROM public.mark_practice_circle_seen($1, now() + INTERVAL '1 hour', FALSE)`, [USER]),
+      Error,
+      "invalid p_activity_seen_at",
+    );
+  });
+});
+
+Deno.test("靜音：帳號與話題都冪等，取消時保留其他的順序；帳號最多 200 個；格式不對就 RAISE", async () => {
+  await withDb(async (db) => {
+    const mute = async (kind: string, value: string, muted: boolean) =>
+      (await db.query<{ muted: boolean; changed: boolean; outcome: string | null }>(
+        `SELECT * FROM public.set_practice_circle_mute($1, $2, $3, $4)`,
+        [USER, kind, value, muted],
+      )).rows[0];
+
+    assertEquals(await mute("author", PASSERBY, true), { muted: true, changed: true, outcome: null });
+    assertEquals(await mute("author", PASSERBY, true), { muted: true, changed: false, outcome: null });
+    await mute("author", "city_taipei_mrt", true);
+    await mute("author", "pb_018", true);
+    await mute("topic", "D02", true);
+    assertEquals(await mute("author", "city_taipei_mrt", false), { muted: false, changed: true, outcome: null });
+    assertEquals((await state(db)).muted_authors, [PASSERBY, "pb_018"]);
+    assertEquals((await state(db)).muted_topics, ["D02"]);
+
+    await db.query(
+      `UPDATE public.practice_circle_user_state
+       SET muted_authors = (SELECT jsonb_agg('pb_' || lpad(i::TEXT, 3, '0')) FROM generate_series(100, 299) AS i)
+       WHERE user_id = $1`,
+      [USER],
+    );
+    assertEquals((await state(db)).muted_authors.length, CIRCLE_MUTED_AUTHORS_MAX);
+    assertEquals(await mute("author", "pb_999", true), { muted: false, changed: false, outcome: "cap_reached" });
+    assertEquals((await mute("author", "pb_100", false)).changed, true);
+    assertEquals((await mute("author", "pb_999", true)).changed, true);
+
+    for (const [kind, value] of [["topic", "D25"], ["topic", "D00"], ["author", "pb_17"], ["author", "bogus"], ["bogus", "D02"]]) {
+      await assertRejects(() => mute(kind, value, true), Error, "invalid p_");
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 按讚與回報（U10）
+// ---------------------------------------------------------------------------
+
+async function like(
+  db: PGlite,
+  key: string,
+  kind: string,
+  liked: boolean,
+  user = USER,
+): Promise<{ liked: boolean; changed: boolean; outcome: string | null }> {
+  return (await db.query<{ liked: boolean; changed: boolean; outcome: string | null }>(
+    `SELECT * FROM public.set_practice_circle_like($1, $2, $3, $4)`,
+    [user, key, kind, liked],
+  )).rows[0];
+}
+
+Deno.test("按讚冪等；對象要存在（貼文、留言、自己看得到的 AI 回覆），取消讚不看對象", async () => {
+  await withDb(async (db) => {
+    const today = await taipeiDate(db);
+    const key = await seedHerPost(db, today);
+    await seedThread(db, key, [1]);
+    assertEquals(await like(db, key, "post", true), { liked: true, changed: true, outcome: null });
+    assertEquals(await like(db, key, "post", true), { liked: true, changed: false, outcome: null });
+    assertEquals(await like(db, key, "post", false), { liked: false, changed: true, outcome: null });
+    assertEquals(await like(db, key, "post", false), { liked: false, changed: false, outcome: null });
+
+    assertEquals((await like(db, `${key}#w0.1`, "comment", true)).changed, true);
+    assertEquals((await like(db, `${key}#w0.2`, "comment", true)).outcome, "target_not_found");
+
+    const visible = await visibleAiReply(db, key);
+    assertEquals((await like(db, `u:${visible}`, "reply", true)).changed, true);
+    const mine = crypto.randomUUID();
+    await insertReply(db, { postKey: key, replyId: mine });
+    const pending = await pendingAiReply(db, key);
+    const others = await visibleAiReply(db, key, OTHER);
+    for (const target of [mine, pending, others]) {
+      assertEquals((await like(db, `u:${target}`, "reply", true)).outcome, "target_not_found");
+    }
+    const gone = herKey(today, 1);
+    assertEquals((await like(db, gone, "post", true)).outcome, "target_not_found");
+    assertEquals(await like(db, gone, "post", false), { liked: false, changed: false, outcome: null });
+
+    await assertRejects(() => like(db, `${key}#w0.1`, "post", true), Error, "invalid p_target_key");
+    await assertRejects(() => like(db, key, "comment", true), Error, "invalid p_target_key");
+  });
+});
+
+Deno.test("按讚每個台北日最多 500 個：滿了回 cap_reached、不留列；昨天的不算", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    await db.query(
+      `INSERT INTO public.practice_circle_likes (user_id, target_key, target_kind)
+       SELECT $1, 'c:pb_' || lpad((i / 2)::TEXT, 3, '0') || ':2026-11-01:' || (i % 2), 'post'
+       FROM generate_series(0, $2::INTEGER - 1) AS i`,
+      [USER, CIRCLE_LIKE_DAILY_CAP],
+    );
+    assertEquals(await like(db, key, "post", true), { liked: false, changed: false, outcome: "cap_reached" });
+    assertEquals(await countRows(db, "practice_circle_likes"), CIRCLE_LIKE_DAILY_CAP);
+    await setTodayRowsToYesterday(db, "practice_circle_likes");
+    assertEquals((await like(db, key, "post", true)).changed, true);
+  });
+});
+
+Deno.test("回報：固定原因、同一個對象同一個原因只記一次；分支節點要是自己看得到的 AI 回覆；帳號可以回報", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    const report = async (target: string, reason: string, user = USER) =>
+      (await db.query<{ reported: boolean; outcome: string | null }>(
+        `SELECT * FROM public.insert_practice_circle_report($1, $2, $3)`,
+        [user, target, reason],
+      )).rows[0];
+
+    assertEquals(await report(key, "offensive"), { reported: true, outcome: null });
+    assertEquals(await report(key, "offensive"), { reported: false, outcome: "duplicate" });
+    assertEquals((await report(key, "misinformation")).reported, true);
+    assertEquals((await report(`${key}#w0.3`, "other")).reported, true, "留言只驗格式（可能已經不在 feed）");
+    assertEquals((await report(PASSERBY, "avatar_real_person")).reported, true);
+
+    const visible = await visibleAiReply(db, key);
+    assertEquals((await report(`u:${visible}`, "sexual_or_harassment")).reported, true);
+    const others = await visibleAiReply(db, key, OTHER);
+    assertEquals((await report(`u:${others}`, "offensive")).outcome, "target_not_found");
+
+    await assertRejects(() => report(key, "spam"), Error, "invalid p_reason");
+    await assertRejects(() => report("bogus", "other"), Error, "invalid p_target_key");
+  });
+});
+
+Deno.test("回報每個台北日最多 50 則：滿了回 cap_reached；昨天的不算", async () => {
+  await withDb(async (db) => {
+    await db.query(
+      `INSERT INTO public.practice_circle_reports (user_id, target_key, reason)
+       SELECT $1, 'pb_' || lpad(i::TEXT, 3, '0'), 'other'
+       FROM generate_series(1, $2::INTEGER) AS i`,
+      [USER, CIRCLE_REPORT_DAILY_CAP],
+    );
+    const report = async () =>
+      (await db.query<{ reported: boolean; outcome: string | null }>(
+        `SELECT * FROM public.insert_practice_circle_report($1, 'city_taipei_mrt', 'other')`,
+        [USER],
+      )).rows[0];
+    assertEquals(await report(), { reported: false, outcome: "cap_reached" });
+    await setTodayRowsToYesterday(db, "practice_circle_reports");
+    assertEquals(await report(), { reported: true, outcome: null });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 權限與刪帳號（U11、U12）
+// ---------------------------------------------------------------------------
+
+Deno.test("anon 與 authenticated 讀不到任何一張表、也呼叫不了 RPC；service_role 呼叫得到 RPC，但碰不到內部工具", async () => {
+  await withDb(async (db) => {
+    for (const role of ["anon", "authenticated"]) {
+      await db.exec(`SET ROLE ${role}`);
+      try {
+        for (const table of TABLES) {
+          await assertRejects(() => db.query(`SELECT * FROM public.${table}`), Error, "permission denied");
+        }
+        await assertRejects(
+          () => db.query(`SELECT * FROM public.get_practice_circle_user_state($1)`, [USER]),
+          Error,
+          "permission denied",
+        );
+      } finally {
+        await db.exec("RESET ROLE");
+      }
+    }
+
+    await db.exec("SET ROLE service_role");
+    try {
+      const result = await db.query<{ unread_activity: number }>(
+        `SELECT unread_activity FROM public.get_practice_circle_user_state($1)`,
+        [USER],
+      );
+      assertEquals(result.rows[0].unread_activity, 0);
+      await assertRejects(
+        () => db.query(`SELECT public.practice_circle_post_ready('g:practice_girl_042:2026-12-01:0')`),
+        Error,
+        "permission denied",
+      );
+      await assertRejects(
+        () => db.query(`SELECT public.practice_circle_lock_user($1)`, [USER]),
+        Error,
+        "permission denied",
+      );
+    } finally {
+      await db.exec("RESET ROLE");
+    }
+  });
+});
+
+Deno.test("service_role 經 definer RPC 就能完成整條流程（寫回覆、認領、commit、讀分支）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    await db.exec("SET ROLE service_role");
+    try {
+      const aiId = await pendingAiReply(db, key);
+      assert((await reserve(db, aiId, "tok")).claimed);
+      assert(await commit(db, aiId, "tok", "reply", "好喔"));
+      assertEquals((await branch(db, [key])).length, 2);
+    } finally {
+      await db.exec("RESET ROLE");
+    }
+  });
+});
+
+Deno.test("刪帳號連帶刪除：四張表裡這位使用者的列全部不見，別人的照舊（D9）", async () => {
+  await withDb(async (db) => {
+    const key = await seedHerPost(db, await taipeiDate(db));
+    for (const user of [USER, OTHER]) {
+      await visibleAiReply(db, key, user);
+      await like(db, key, "post", true, user);
+      await db.query(`SELECT * FROM public.set_practice_circle_mute($1, 'author', $2, TRUE)`, [user, PASSERBY]);
+      await db.query(`SELECT * FROM public.insert_practice_circle_report($1, $2, 'other')`, [user, key]);
+    }
+    for (const table of TABLES) assert((await countRows(db, table)) > 0, `${table} 先有資料`);
+
+    await db.query(`DELETE FROM auth.users WHERE id = $1`, [USER]);
+    for (const table of TABLES) {
+      assertEquals(await countRows(db, table), 0, `${table} 跟著刪掉`);
+      assert((await countRows(db, table, OTHER)) > 0, `${table} 別人的列還在`);
+    }
+  });
+});
