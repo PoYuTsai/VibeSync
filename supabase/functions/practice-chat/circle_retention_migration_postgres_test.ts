@@ -16,8 +16,14 @@ import {
 import {
   CIRCLE_GLOBAL_RETENTION_DAYS,
   CIRCLE_REPORT_RETENTION_DAYS,
+  CIRCLE_RETENTION_MARGIN_MINUTES,
   CIRCLE_USER_DATA_RETENTION_DAYS,
 } from "./circle_retention_db_contract.ts";
+
+/** 排程每小時一次、提前一小時刪：比保留期少半小時的會刪，少兩小時的還留著。 */
+const MARGIN_DAYS = CIRCLE_RETENTION_MARGIN_MINUTES / (24 * 60);
+const JUST_EXPIRED = (days: number) => days - MARGIN_DAYS / 2;
+const STILL_KEPT = (days: number) => days - MARGIN_DAYS * 2;
 
 async function readMigration(name: string): Promise<string> {
   return await Deno.readTextFile(
@@ -41,7 +47,7 @@ const HER = "practice_girl_042";
 const PASSERBY = "pb_017";
 
 /** Supabase 的角色與預設授權（同 M2 的 PGlite 測試），再依序套用 migration。 */
-async function createDatabase(options: { allowMissingCron?: boolean } = {}): Promise<PGlite> {
+async function createDatabase(): Promise<PGlite> {
   const db = new PGlite();
   await db.exec(`
     CREATE SCHEMA auth;
@@ -55,9 +61,7 @@ async function createDatabase(options: { allowMissingCron?: boolean } = {}): Pro
       GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
   `);
   for (const sql of MIGRATIONS) await db.exec(sql);
-  if (options.allowMissingCron ?? true) {
-    await db.exec("SET app.allow_missing_pg_cron = 'pglite-contract-test'");
-  }
+  await db.exec("SET app.allow_missing_pg_cron = 'pglite-contract-test'");
   await db.exec(retentionMigration);
   await db.query(`INSERT INTO auth.users(id) VALUES ($1), ($2)`, [USER, OTHER]);
   return db;
@@ -212,9 +216,23 @@ Deno.test("爆文不刪：60 天前的爆文與它的留言串都留著，之後
     await seedThread(db, viral, 1);
     const ordinary = await seedCirclePost(db, oldDate);
     await seedThread(db, ordinary);
+    // 同一位作者、同一天、另一格的一般貼文照刪（爆文那一列只保護它自己）。
+    const sameAuthor = await seedCirclePost(db, oldDate, 0, "pb_031");
+    await seedThread(db, sameAuthor);
+    // 還在認領、已經放棄的舊貼文也照刪。
+    for (const [author, status] of [["pb_040", "reserved"], ["pb_041", "exhausted"]]) {
+      await db.query(
+        `INSERT INTO public.practice_circle_posts
+           (author_id, post_date, slot, posted_at, day_part, topic_tag, post_type_id, format,
+            tone, risk_tier, status, attempts)
+         VALUES ($1, $2::DATE, 0, ($2::DATE)::TIMESTAMP AT TIME ZONE 'Asia/Taipei',
+                 'morning', 'D01', 'C001', 'F01', 'humor', 'open', $3, 3)`,
+        [author, oldDate, status],
+      );
+    }
 
     const result = await purge(db);
-    assertEquals([result.deleted_posts, result.deleted_threads], [1, 1]);
+    assertEquals([result.deleted_posts, result.deleted_threads], [4, 2]);
     assertEquals(
       await keys(db, `SELECT post_type_id AS k FROM public.practice_circle_posts`),
       ["V07"],
@@ -254,20 +272,29 @@ Deno.test("她的貼文永遠不刪；她貼文底下的留言串照貼文日期
   });
 });
 
-Deno.test("分支以（使用者、貼文）為單位：最早的一列滿 30 天，整個分支連比較新的回覆一起刪", async () => {
+Deno.test("分支以（使用者、貼文）為單位：最早的一列快滿 30 天，整個分支連比較新的回覆與租約中的 AI 列一起刪", async () => {
   await withDb(async (db) => {
     const post = await seedCirclePost(db, await taipeiDate(db, 0));
     const second = await seedCirclePost(db, await taipeiDate(db, 0), 1);
-    // USER 在 post 的分支：最早一則 31 天前，AI 30.5 天前回，他 2 天前再回那則 AI → 三列都刪。
-    const root = await seedUserReply(db, post, CIRCLE_USER_DATA_RETENTION_DAYS + 1);
-    const ai = await seedAiReply(db, post, root, CIRCLE_USER_DATA_RETENTION_DAYS + 0.5);
-    await seedUserReply(db, post, 2, { parentRef: `u:${ai}` });
-    // USER 在 second 的分支 29 天前，留著；OTHER 在 post 的分支 1 天前，留著。
-    const keptMine = await seedUserReply(db, second, CIRCLE_USER_DATA_RETENTION_DAYS - 1);
+    // USER 在 post 的分支：最早一則差半小時滿 30 天，AI 晚一點回，他 2 天前再回那則 AI，
+    // 還有一筆正在生成（握著租約）的 AI 列 → 四列都刪。
+    const root = await seedUserReply(db, post, JUST_EXPIRED(CIRCLE_USER_DATA_RETENTION_DAYS));
+    const ai = await seedAiReply(db, post, root, CIRCLE_USER_DATA_RETENTION_DAYS - 1);
+    const child = await seedUserReply(db, post, 2, { parentRef: `u:${ai}` });
+    await db.query(
+      `INSERT INTO public.practice_circle_replies
+         (id, user_id, post_key, parent_ref, author_kind, author_id, status, action, depth,
+          visible_at, attempts, generation_token, reserved_at)
+       VALUES ($1, $2, $3, $4, 'passerby', $5, 'pending', 'reply', 1, now() + INTERVAL '1 hour',
+               1, 'tok-live', now())`,
+      [crypto.randomUUID(), USER, post, `u:${child}`, PASSERBY],
+    );
+    // USER 在 second 的分支差兩小時才滿 30 天，留著；OTHER 在 post 的分支 1 天前，留著。
+    const keptMine = await seedUserReply(db, second, STILL_KEPT(CIRCLE_USER_DATA_RETENTION_DAYS));
     const keptOther = await seedUserReply(db, post, 1, { user: OTHER });
 
     const result = await purge(db);
-    assertEquals(result.deleted_replies, 3);
+    assertEquals(result.deleted_replies, 4);
     assertEquals(
       await keys(db, `SELECT id::TEXT AS k FROM public.practice_circle_replies`),
       [keptMine, keptOther].sort(),
@@ -275,26 +302,26 @@ Deno.test("分支以（使用者、貼文）為單位：最早的一列滿 30 �
   });
 });
 
-Deno.test("按讚滿 30 天刪、回報滿 180 天刪；使用者狀態與兩本帳本不動", async () => {
+Deno.test("按讚快滿 30 天、回報快滿 180 天就刪（差半小時刪、差兩小時留）；使用者狀態與兩本帳本不動", async () => {
   await withDb(async (db) => {
     const post = await taipeiDate(db, 0);
     await db.query(
       `INSERT INTO public.practice_circle_likes (user_id, target_key, target_kind, created_at) VALUES
-         ($1, $2, 'post', now() - make_interval(days => $3)),
-         ($1, $4, 'post', now() - make_interval(days => $5))`,
+         ($1, $2, 'post', now() - make_interval(secs => $3::DOUBLE PRECISION * 86400)),
+         ($1, $4, 'post', now() - make_interval(secs => $5::DOUBLE PRECISION * 86400))`,
       [
         USER,
         `c:${PASSERBY}:${post}:0`,
-        CIRCLE_USER_DATA_RETENTION_DAYS + 1,
+        JUST_EXPIRED(CIRCLE_USER_DATA_RETENTION_DAYS),
         `c:${PASSERBY}:${post}:1`,
-        CIRCLE_USER_DATA_RETENTION_DAYS - 1,
+        STILL_KEPT(CIRCLE_USER_DATA_RETENTION_DAYS),
       ],
     );
     await db.query(
       `INSERT INTO public.practice_circle_reports (user_id, target_key, reason, created_at) VALUES
-         ($1, 'pb_017', 'other', now() - make_interval(days => $2)),
-         ($1, 'pb_018', 'other', now() - make_interval(days => $3))`,
-      [USER, CIRCLE_REPORT_RETENTION_DAYS + 1, CIRCLE_REPORT_RETENTION_DAYS - 1],
+         ($1, 'pb_017', 'other', now() - make_interval(secs => $2::DOUBLE PRECISION * 86400)),
+         ($1, 'pb_018', 'other', now() - make_interval(secs => $3::DOUBLE PRECISION * 86400))`,
+      [USER, JUST_EXPIRED(CIRCLE_REPORT_RETENTION_DAYS), STILL_KEPT(CIRCLE_REPORT_RETENTION_DAYS)],
     );
     await db.query(
       `INSERT INTO public.practice_circle_user_state (user_id, activity_seen_at, muted_authors, updated_at)
@@ -342,11 +369,24 @@ Deno.test("重跑是冪等的：第二次什麼都不刪", async () => {
 });
 
 Deno.test("沒有 pg_cron、也沒有放行時，migration 直接失敗", async () => {
-  await assertRejects(
-    () => createDatabase({ allowMissingCron: false }),
-    Error,
-    "pg_cron is required to schedule practice circle retention",
-  );
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users (id UUID PRIMARY KEY);
+      CREATE ROLE anon;
+      CREATE ROLE authenticated;
+      CREATE ROLE service_role BYPASSRLS;
+    `);
+    for (const sql of MIGRATIONS) await db.exec(sql);
+    await assertRejects(
+      () => db.exec(retentionMigration),
+      Error,
+      "pg_cron is required to schedule practice circle retention",
+    );
+  } finally {
+    await db.close();
+  }
 });
 
 Deno.test("只有 service_role 能執行刪除；anon 與 authenticated 被拒", async () => {

@@ -12,19 +12,25 @@
 export const CIRCLE_GLOBAL_RETENTION_DAYS = 30;
 
 /**
- * 使用者的分支與按讚（D9、12.1）：滿這麼多天就刪。分支以「一位使用者在一則貼文底下」為
- * 單位，最早的一列滿了就整個分支一起刪。
+ * 使用者的分支與按讚（D9、12.1）：不會留超過這麼多天。分支以「一位使用者在一則貼文底下」為
+ * 單位，最早的一列快到期就整個分支一起刪。
  */
 export const CIRCLE_USER_DATA_RETENTION_DAYS = 30;
 
-/** 回報（D14）：每週人工看一次，留這麼多天（5.4）。 */
+/** 回報（D14）：每週人工看一次，不會留超過這麼多天（5.4）。 */
 export const CIRCLE_REPORT_RETENTION_DAYS = 180;
+
+/**
+ * 排程每小時一次，所以提前這麼多分鐘刪：兩次排程之間到期的，也不會留超過保留期。
+ * 只用在使用者的資料與回報（看 created_at）；貼文與留言串看日期，不需要。
+ */
+export const CIRCLE_RETENTION_MARGIN_MINUTES = 60;
 
 /** pg_cron 的 job 名稱。重跑 migration 時先 unschedule 同名的，不會排出兩個。 */
 export const CIRCLE_RETENTION_JOB_NAME = "purge-practice-circle-expired";
 
 /**
- * 每天一次的排程（pg_cron 用 UTC）：UTC 20:23＝台北 04:23。避開整點，也不跟既有的
- * cleanup job（每小時 :17、每天 04:10 UTC）撞在同一分鐘。
+ * 排程：每小時的 :53。某一次失敗，下一小時會再刪一次。這一分鐘沒有其他 pg_cron job 用
+ * （原始碼測試掃過所有 migration 的排程）。
  */
-export const CIRCLE_RETENTION_CRON = "23 20 * * *";
+export const CIRCLE_RETENTION_CRON = "53 * * * *";

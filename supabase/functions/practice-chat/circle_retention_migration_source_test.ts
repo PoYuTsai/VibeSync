@@ -14,16 +14,14 @@ import {
   CIRCLE_REPORT_RETENTION_DAYS,
   CIRCLE_RETENTION_CRON,
   CIRCLE_RETENTION_JOB_NAME,
+  CIRCLE_RETENTION_MARGIN_MINUTES,
   CIRCLE_USER_DATA_RETENTION_DAYS,
 } from "./circle_retention_db_contract.ts";
 import * as contract from "./circle_retention_db_contract.ts";
 
-const migration = await Deno.readTextFile(
-  new URL(
-    "../../migrations/20261201130000_practice_circle_retention.sql",
-    import.meta.url,
-  ),
-);
+const MIGRATION_NAME = "20261201130000_practice_circle_retention.sql";
+const migrationsDir = new URL("../../migrations/", import.meta.url);
+const migration = await Deno.readTextFile(new URL(MIGRATION_NAME, migrationsDir));
 
 /** 去掉行註解，讓「不得出現」類斷言與數字剖析不會被說明文字誤判。 */
 function withoutComments(sql: string): string {
@@ -71,27 +69,45 @@ function constantIn(name: string): number {
   return Number(match[1]);
 }
 
-Deno.test("M3 的天數等於 TS 常數（SQL → TS）", () => {
+function count(source: string, pattern: RegExp): number {
+  return (source.match(pattern) ?? []).length;
+}
+
+/** 其他 migration 排的 pg_cron job：{ job 名稱 → 排程 }。 */
+async function otherCronJobs(): Promise<Map<string, string>> {
+  const jobs = new Map<string, string>();
+  for await (const entry of Deno.readDir(migrationsDir)) {
+    if (!entry.isFile || !entry.name.endsWith(".sql") || entry.name === MIGRATION_NAME) continue;
+    const sql = withoutComments(await Deno.readTextFile(new URL(entry.name, migrationsDir)));
+    for (const match of sql.matchAll(/cron\.schedule\(\s*'([^']+)',\s*'([^']+)'/g)) {
+      jobs.set(match[1], match[2]);
+    }
+  }
+  return jobs;
+}
+
+Deno.test("M3 的天數與提前量等於 TS 常數（SQL → TS），本體裡不寫死數字", () => {
   assertEquals(constantIn("v_global_days"), CIRCLE_GLOBAL_RETENTION_DAYS);
   assertEquals(constantIn("v_user_days"), CIRCLE_USER_DATA_RETENTION_DAYS);
   assertEquals(constantIn("v_report_days"), CIRCLE_REPORT_RETENTION_DAYS);
-  // 天數只從常數來，本體裡不准再寫死數字天數。
-  assertEquals(
-    (bodyFlat.match(/make_interval\(days => (\d+)\)/g) ?? []).length,
-    0,
-    "make_interval 只收常數，不寫死數字",
-  );
+  assertEquals(constantIn("v_margin_minutes"), CIRCLE_RETENTION_MARGIN_MINUTES);
+  assertEquals(count(bodyFlat, /make_interval\((days|mins) => \d+\)/g), 0, "make_interval 只收常數");
   assert(bodyFlat.includes("::DATE - v_global_days;"), "貼文的截止日用 v_global_days");
-  assertEquals(
-    (bodyFlat.match(/make_interval\(days => v_user_days\)/g) ?? []).length,
-    2,
-    "分支與按讚都用 v_user_days",
+  assert(
+    bodyFlat.includes(
+      "v_user_cutoff := v_now - pg_catalog.make_interval(days => v_user_days) + pg_catalog.make_interval(mins => v_margin_minutes);",
+    ),
+    "使用者資料的截止時刻：30 天前再往後一小時",
   );
-  assertEquals(
-    (bodyFlat.match(/make_interval\(days => v_report_days\)/g) ?? []).length,
-    1,
-    "回報用 v_report_days",
+  assert(
+    bodyFlat.includes(
+      "v_report_cutoff := v_now - pg_catalog.make_interval(days => v_report_days) + pg_catalog.make_interval(mins => v_margin_minutes);",
+    ),
+    "回報的截止時刻：180 天前再往後一小時",
   );
+  assertEquals(count(bodyFlat, /make_interval\(days => v_user_days\)/g), 1);
+  assertEquals(count(bodyFlat, /make_interval\(days => v_report_days\)/g), 1);
+  assertEquals(count(bodyFlat, /make_interval\(mins => v_margin_minutes\)/g), 2);
 });
 
 Deno.test("M3 的排程與 job 名稱等於 TS 常數；常數檔裡每一個常數都在 SQL 找得到（TS → SQL）", () => {
@@ -101,7 +117,7 @@ Deno.test("M3 的排程與 job 名稱等於 TS 常數；常數檔裡每一個常
   assert(scheduled, "cron.schedule 要排 purge_practice_circle_expired");
   assertEquals(scheduled[1], CIRCLE_RETENTION_JOB_NAME);
   assertEquals(scheduled[2], CIRCLE_RETENTION_CRON);
-  assertEquals((schedule.match(/cron\.schedule\(/g) ?? []).length, 1, "只排一個 job");
+  assertEquals(count(schedule, /cron\.schedule\(/g), 1, "只排一個 job");
 
   for (const [name, value] of Object.entries(contract)) {
     if (typeof value === "number") {
@@ -110,10 +126,21 @@ Deno.test("M3 的排程與 job 名稱等於 TS 常數；常數檔裡每一個常
       assert(executable.includes(`'${value}'`), `${name}=${value} 在 SQL 找不到`);
     }
   }
-  // pg_cron 用 UTC：20:23 UTC 是台北 04:23（避開整點與既有的 cleanup job）。
-  const [minute, hour] = CIRCLE_RETENTION_CRON.split(" ").map(Number);
-  assertEquals((hour + 8) % 24, 4, "台北凌晨 4 點");
-  assert(minute !== 0 && minute !== 10 && minute !== 17, "避開整點與既有 job 的分鐘");
+});
+
+Deno.test("M3 每小時跑一次，提前量剛好蓋住兩次排程的間隔；那一分鐘沒有其他 pg_cron job", async () => {
+  const [minute, hour, ...rest] = CIRCLE_RETENTION_CRON.split(" ");
+  assert(/^[0-5]?[0-9]$/.test(minute), "固定在某一分鐘");
+  assertEquals([hour, ...rest], ["*", "*", "*", "*"], "每小時一次");
+  assertEquals(CIRCLE_RETENTION_MARGIN_MINUTES, 60, "提前量等於排程間隔");
+  assert(Number(minute) !== 0, "避開整點");
+
+  const others = await otherCronJobs();
+  assert(others.size > 0, "要掃得到其他 migration 的排程");
+  assert(!others.has(CIRCLE_RETENTION_JOB_NAME), "job 名稱沒有跟別的 migration 撞");
+  for (const [name, cron] of others) {
+    assert(cron.split(" ")[0] !== minute, `${name}（${cron}）跟保留期排在同一分鐘`);
+  }
 });
 
 Deno.test("M3 的排程沿用 repo 慣例：沒有 pg_cron 就失敗，只有 PGlite 測試放行；重跑先 unschedule 同名的", () => {
@@ -134,7 +161,10 @@ Deno.test("M3 的排程沿用 repo 慣例：沒有 pg_cron 就失敗，只有 PG
   const create = schedule.indexOf("CREATE EXTENSION IF NOT EXISTS pg_cron;");
   const unschedule = schedule.indexOf("PERFORM cron.unschedule(v_job_id);");
   const scheduleCall = schedule.indexOf("PERFORM cron.schedule(");
-  assert(missingCheck < raise && raise < create && create < unschedule && unschedule < scheduleCall, "順序：檢查 → 失敗 → 建擴充 → 拿掉同名 → 排程");
+  assert(
+    missingCheck < raise && raise < create && create < unschedule && unschedule < scheduleCall,
+    "順序：檢查 → 失敗 → 建擴充 → 拿掉同名 → 排程",
+  );
   assert(
     schedule.includes(`SELECT jobid FROM cron.job WHERE jobname = '${CIRCLE_RETENTION_JOB_NAME}'`),
     "拿掉的是同名的 job",
@@ -153,7 +183,7 @@ Deno.test("M3 的權限：只有 service_role 能執行；先以 invoker 建立�
   const grant = flat.indexOf(`GRANT EXECUTE ON FUNCTION ${SIGNATURE} TO service_role;`);
   const definer = flat.indexOf(`ALTER FUNCTION ${SIGNATURE} SECURITY DEFINER;`);
   assert(definer > grant, "權限收好之後才切成 definer");
-  assertEquals((flat.match(/GRANT [A-Z ,]+ ON /g) ?? []).length, 1, "唯一的 GRANT 是給 service_role 的 EXECUTE");
+  assertEquals(count(flat, /GRANT [A-Z ,]+ ON /g), 1, "唯一的 GRANT 是給 service_role 的 EXECUTE");
   assert(!/GRANT[^;]*\b(anon|authenticated|PUBLIC)\b/.test(flat), "不授權給 anon、authenticated、PUBLIC");
   assert(flat.includes(`COMMENT ON FUNCTION ${SIGNATURE}`), "有 COMMENT");
   assert(!/\bEXECUTE\s+(format|'|\$)/.test(bodyFlat), "沒有動態 SQL");
@@ -198,13 +228,19 @@ Deno.test("M3 的爆文不刪：貼文與它的留言串都排除 V 開頭的類
   );
 });
 
-Deno.test("M3 的分支以（使用者、貼文）為單位整個刪；按讚與回報看自己的 created_at", () => {
+Deno.test("M3 的分支以（使用者、貼文）為單位整個刪；按讚與回報看自己的 created_at；有刪就寫 log", () => {
   const replies = bodyFlat.slice(bodyFlat.indexOf("DELETE FROM public.practice_circle_replies"));
   const replyDelete = replies.slice(0, replies.indexOf("GET DIAGNOSTICS"));
-  assert(replyDelete.includes("SELECT DISTINCT o.user_id, o.post_key"), "先找出最早一列滿期的分支");
+  assert(replyDelete.includes("SELECT DISTINCT o.user_id, o.post_key"), "先找出最早一列到期的分支");
+  assert(replyDelete.includes("WHERE o.created_at < v_user_cutoff"), "分支看最早一列的 created_at");
   assert(replyDelete.includes("WHERE r.user_id = expired.user_id AND r.post_key = expired.post_key"), "整個分支一起刪");
-  assert(bodyFlat.includes("WHERE l.created_at < v_now - pg_catalog.make_interval(days => v_user_days)"), "按讚看 created_at");
-  assert(bodyFlat.includes("WHERE rp.created_at < v_now - pg_catalog.make_interval(days => v_report_days)"), "回報看 created_at");
+  assert(bodyFlat.includes("WHERE l.created_at < v_user_cutoff;"), "按讚看 created_at");
+  assert(bodyFlat.includes("WHERE rp.created_at < v_report_cutoff;"), "回報看 created_at");
+  assert(
+    /RAISE LOG 'purge_practice_circle_expired: posts=% threads=% replies=% likes=% reports=%', deleted_posts, deleted_threads, deleted_replies, deleted_likes, deleted_reports;/
+      .test(bodyFlat),
+    "刪了幾列寫進 Postgres 的 log",
+  );
   // 刪除要用得上索引：M2 的索引都以 user_id 開頭。
   assert(flat.includes("CREATE INDEX IF NOT EXISTS practice_circle_replies_created_idx ON public.practice_circle_replies (created_at);"));
   assert(flat.includes("CREATE INDEX IF NOT EXISTS practice_circle_likes_created_idx ON public.practice_circle_likes (created_at);"));
