@@ -473,7 +473,8 @@ interface ReservedPost extends DuePost {
 }
 
 /**
- * 補今天與昨天（D29）已經到發文時刻、還沒有內容的貼文。爆文直接發布、不呼叫模型。
+ * 補今天與昨天（D29）已經到發文時刻、還沒有內容的貼文。爆文直接發布、不呼叫模型；
+ * 但同一個請求的停止狀態一進來就已經燒斷時整批不做（不讀任何 DB），爆文留給下一個請求。
  *
  * 一般貼文分兩段，免得審稿帳本被白扣、也免得排在前面的項目卡住後面的：
  * 1. 依序挑選並認領（便宜的 RPC，一則一則來）：
@@ -493,6 +494,12 @@ export async function fillCirclePosts(opts: {
 }): Promise<CircleGenerationReport> {
   const { deps, now, deadlineAt } = opts;
   const report: CircleGenerationReport = { fuseBlown: false, outcomes: [] };
+  // 同一個請求前面的批次已經確認超支：一進來就停，任何 DB 都不讀（#137 主審第 2 輪
+  // P2）。DB 卡住時，已經不必生成的工作才不會拖住 feed。
+  if (opts.stop?.blown) {
+    report.fuseBlown = true;
+    return report;
+  }
   const today = taipeiDay(now);
   const yesterday = addDaysToIsoDate(today, -1);
 
@@ -810,6 +817,11 @@ export async function fillCircleThreads(opts: {
 }): Promise<CircleGenerationReport> {
   const { deps, targets, now, deadlineAt } = opts;
   const report: CircleGenerationReport = { fuseBlown: false, outcomes: [] };
+  // 同 fillCirclePosts：已經確認超支就在讀串的狀態之前停（#137 主審第 2 輪 P2）。
+  if (opts.stop?.blown) {
+    report.fuseBlown = true;
+    return report;
+  }
   if (targets.length === 0) return report;
   const keys = targets.map((t) => t.postKey);
   const [states, threads] = await Promise.all([
