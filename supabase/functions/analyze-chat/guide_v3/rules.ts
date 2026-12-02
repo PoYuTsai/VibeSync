@@ -277,6 +277,9 @@ export interface CardSpec {
   /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）的第二張：走向「停在這」，接下來換成也要回她同樣的感受
   ///（two_stage_prompts.ts SWEET_TWO_NEXT_TEXT）。其他時候沒有這個欄位。
   readonly sameFeeling?: true;
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）她還說了帶情緒的話時多的第三張：接住、走向「停在這」、只回她那句
+  /// 帶情緒的話（sweetTwoCards；Bruce 2026-12-02）。走向開時照原樣留著（card_directions.ts arrangeDirections）。其他時候沒有這個欄位。
+  readonly herState?: true;
 }
 
 /// 兩段式實驗：她最新這一輪的第幾則（1 起算）。with＝併進這一則一起看的照片、貼圖或只有表情的
@@ -788,8 +791,8 @@ export function arrangeSweetShort(
   specs: readonly CardSpec[],
   twoStage: TwoStageTags,
   herLatest: readonly string[],
-  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：甜話短回成立時只出 2 張（sweetTwoCards）。她心情差、有推進時
-  /// 呼叫端不給（plan.ts）。沒給跟今天一樣。
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：甜話短回成立時只出 2 張，她還說了帶情緒的話時 3 張
+  ///（sweetTwoCards）。她心情差、有推進時呼叫端不給（plan.ts）。沒給跟今天一樣。
   options: { readonly two?: boolean } = {},
 ): CardSpec[] {
   const picked = pickSweetShort(twoStage, herLatest);
@@ -802,7 +805,9 @@ export function arrangeSweetShort(
     answer: { main: sweet },
     sweetShort: true,
   });
-  if (options.two === true) return sweetTwoCards(specs, sweet, sweetCard);
+  if (options.two === true) {
+    return sweetTwoCards(specs, sweet, sweetCard, others, herLatest);
+  }
   if (assignAnswers(1, others, herLatest)[0] === null) {
     return specs.slice(0, SWEET_SHORT_CARD_COUNT).map((spec) => ({
       ...sweetCard(spec),
@@ -827,10 +832,18 @@ export function arrangeSweetShort(
 ///    不問問題（「停在這」本來就不問，card_directions.ts DIRECTION_QUESTIONS）。
 /// 研究：「我專屬的❤️」那題 59% 尷尬，尷尬的多是評論她的話和加料比喻；打勾的都是短短順著她的甜話，或回同樣的感受。
 /// 走向開時 arrangeDirections 把這張當成第一張接住、原樣留著（不換走向、不補張數）。
+///
+/// 她除了甜話還說了帶情緒的話（讀局面標「情感」的句子，例如累、睏、痛、難過、開心）時多一張，共 3 張（Bruce 2026-12-02 iPhone
+/// 試：兩張比較自然，但會忽略她當下的狀態；選「有狀態就多一張」「只接帶情緒的」）：
+/// 3. 一張接住，走向也是「停在這」，回她那句帶情緒的話：只回那一句（不帶順帶、不併照片貼圖；好幾句時取她後傳的，跟 assignAnswers
+///    同一套），不問問題。接下來用「停在這」原本的寫法，不加新句子。只看讀局面標的種類、不比對內容：她別的句子都標「其他」
+///   （例如只說自己在做什麼）或「照片或貼圖」時照兩張。走向開時這張也原樣留著（herState）。
 function sweetTwoCards(
   specs: readonly CardSpec[],
   sweet: AnswerLine,
   sweetCard: (spec: CardSpec) => CardSpec,
+  others: readonly WorthyLine[],
+  herLatest: readonly string[],
 ): CardSpec[] {
   const at = sweetCardAt(specs);
   const base = specs.find((spec, i) => i !== at && spec.task === "接住") ??
@@ -843,17 +856,24 @@ function sweetTwoCards(
     directionAnswerFirst: _first,
     ...rest
   } = base;
+  const stop = {
+    ...rest,
+    task: "接住",
+    push: null,
+    questionBudget: 0,
+    direction: "停在這",
+  } as const;
+  const state = assignAnswers(
+    1,
+    others.filter((w) => w.kind === "情感"),
+    herLatest,
+  )[0]?.main;
   return withAngles([
     sweetCard(specs[at]),
-    {
-      ...rest,
-      task: "接住",
-      push: null,
-      answer: { main: sweet },
-      questionBudget: 0,
-      direction: "停在這",
-      sameFeeling: true,
-    },
+    { ...stop, answer: { main: sweet }, sameFeeling: true },
+    ...(state
+      ? [{ ...stop, answer: { main: state }, herState: true as const }]
+      : []),
   ]);
 }
 
