@@ -196,6 +196,77 @@ Deno.test("listVisibleAiReplyIds：只收這一串、AI 的 reply 節點（不�
   );
 });
 
+Deno.test("listCircleLikedKeys 與 listVisibleAiReplyIds：回應的形狀不對就回 null，不當成「沒有讚」或「沒有節點」", async () => {
+  // #148 主審 P3：{data: null, error: null} 或缺欄位的列，原本會被整理成空集合。
+  const key = "c:pb_001:2026-12-10:0";
+  for (
+    const data of [null, undefined, "oops", { target_key: key }, [{ target_kind: "post" }], [{ target_key: 1 }], [null]]
+  ) {
+    assertEquals(
+      await listCircleLikedKeys(new Recorder(() => ({ data, error: null })), "u", [key]),
+      null,
+      JSON.stringify(data) ?? "undefined",
+    );
+  }
+  for (
+    const data of [
+      null,
+      "oops",
+      { id: "a", post_key: key, author_kind: "her" },
+      [{ post_key: key, author_kind: "her", action: "reply" }],
+      [{ id: "a", author_kind: "her", action: "reply" }],
+      [{ id: "a", post_key: key, action: "reply" }],
+      [null],
+    ]
+  ) {
+    assertEquals(
+      await listVisibleAiReplyIds(new Recorder(() => ({ data, error: null })), "u", key),
+      null,
+      JSON.stringify(data),
+    );
+  }
+  // 空陣列才是真的沒有。
+  assertEquals(
+    await listCircleLikedKeys(new Recorder(() => ({ data: [], error: null })), "u", [key]),
+    new Set(),
+  );
+  assertEquals(
+    await listVisibleAiReplyIds(new Recorder(() => ({ data: [], error: null })), "u", key),
+    new Set(),
+  );
+});
+
+Deno.test("listCircleLikedKeys：給了 signal 就接到查詢上（supabase-js 會中斷請求）；已經取消就不再送", async () => {
+  const controller = new AbortController();
+  const seen: AbortSignal[] = [];
+  let sent = 0;
+  const client = {
+    rpc() {
+      sent += 1;
+      const result = Promise.resolve({ data: [], error: null });
+      return Object.assign(result, {
+        abortSignal(signal: AbortSignal) {
+          seen.push(signal);
+          return result;
+        },
+      });
+    },
+  } as unknown as CircleSupabaseClient;
+  assertEquals(
+    await listCircleLikedKeys(client, "u", ["k"], { signal: controller.signal }),
+    new Set(),
+  );
+  assertEquals(seen, [controller.signal]);
+  assertEquals(await listCircleLikedKeys(client, "u", ["k"]), new Set(), "沒給 signal 照常");
+  assertEquals(seen.length, 1, "沒給 signal 就不接");
+  controller.abort();
+  assertEquals(
+    await listCircleLikedKeys(client, "u", ["k"], { signal: controller.signal }),
+    null,
+  );
+  assertEquals(sent, 2, "取消之後不再送");
+});
+
 Deno.test("countCircleLikeToggle：用 increment_model_usage 的 scope 與上限；超限分得出分鐘與每天；計數表壞掉放行", async () => {
   assert(CIRCLE_LIKE_RATE_SCOPE.length <= 32, "scope 最長 32 字（increment_model_usage 的 CHECK）");
   const allowed = new Recorder(() => ({ data: null, error: null }));

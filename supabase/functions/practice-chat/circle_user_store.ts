@@ -36,13 +36,24 @@ function rowsOf(data: unknown): Row[] {
   return data !== null && typeof data === "object" ? [data as Row] : [];
 }
 
+/** supabase-js 的查詢可以接 AbortSignal（`.abortSignal()`）；測試的假 client 可能沒有。 */
+type AbortableQuery = PromiseLike<CircleRpcResult> & {
+  abortSignal?: (signal: AbortSignal) => PromiseLike<CircleRpcResult>;
+};
+
 async function call(
   supabase: CircleSupabaseClient,
   fn: string,
   params: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<CircleRpcResult> {
   try {
-    return await supabase.rpc(fn, params);
+    const query = supabase.rpc(fn, params) as AbortableQuery;
+    // 給了 signal 就接上：呼叫端的期限到了會真的取消這個請求（#148 主審 P2）。
+    const bounded = signal && typeof query.abortSignal === "function"
+      ? query.abortSignal(signal)
+      : query;
+    return await bounded;
   } catch (e) {
     return {
       data: null,
@@ -91,23 +102,32 @@ export async function setCircleLike(
 
 /**
  * `list_practice_circle_likes`：從給的鍵裡挑出這位使用者按過讚的。鍵去重後每 500 個一批；
- * 任何一批讀不到就回 null（呼叫端當成都沒按過，不擋整頁）。
+ * 任何一批讀不到、或回應的形狀不對（不是陣列、列沒有 `target_key`）就回 null，分得出
+ * 「沒有讚」與「回應壞了」（#148 主審 P3）。給了 `signal` 就在取消時停下來。
  */
 export async function listCircleLikedKeys(
   supabase: CircleSupabaseClient,
   userId: string,
   keys: readonly string[],
+  opts: { signal?: AbortSignal } = {},
 ): Promise<Set<string> | null> {
   const unique = [...new Set(keys)];
   const liked = new Set<string>();
   for (let i = 0; i < unique.length; i += CIRCLE_LIKES_LIST_MAX_KEYS) {
+    if (opts.signal?.aborted) return null;
     const result = await call(supabase, "list_practice_circle_likes", {
       p_user_id: userId,
       p_target_keys: unique.slice(i, i + CIRCLE_LIKES_LIST_MAX_KEYS),
-    });
-    if (result.error) return null;
-    for (const row of rowsOf(result.data)) {
-      if (typeof row.target_key === "string") liked.add(row.target_key);
+    }, opts.signal);
+    if (result.error || !Array.isArray(result.data)) return null;
+    for (const row of result.data) {
+      if (
+        row === null || typeof row !== "object" ||
+        typeof (row as Row).target_key !== "string"
+      ) {
+        return null;
+      }
+      liked.add((row as Row).target_key as string);
     }
   }
   return liked;
@@ -128,9 +148,20 @@ export async function listVisibleAiReplyIds(
     p_user_id: userId,
     p_post_keys: [postKey],
   });
-  if (result.error) return null;
+  // 形狀不對（不是陣列、列缺了要用的欄位）就回 null，不當成「沒有節點」（#148 主審 P3）。
+  if (result.error || !Array.isArray(result.data)) return null;
   const ids = new Set<string>();
-  for (const row of rowsOf(result.data)) {
+  for (const row of result.data as unknown[]) {
+    if (
+      row === null || typeof row !== "object" ||
+      typeof (row as Row).id !== "string" ||
+      typeof (row as Row).post_key !== "string" ||
+      typeof (row as Row).author_kind !== "string"
+    ) {
+      return null;
+    }
+  }
+  for (const row of result.data as Row[]) {
     if (
       typeof row.id === "string" && row.post_key === postKey &&
       row.author_kind !== "user" && row.action === "reply"
