@@ -1769,6 +1769,29 @@ Deno.test('handler：MOMENT_CIRCLE_LIKES_ENABLED 只有 "true" 才開按讚；�
     );
     assert(!liked.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)), String(flag));
   }
+  // 兩個旗標都開：按讚真的進到 like()（先算限流），不是 400 invalid_mode（預審 P3）。
+  const bothOn = makeFake({
+    env: { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: "true" },
+    drawEvents: [],
+  });
+  const bothOnResponse = await bothOn.handler(makeRequest(likeBody));
+  assert(bothOnResponse.status !== 400, `兩個都開時不走原本的驗證（${bothOnResponse.status}）`);
+  assert((await bothOnResponse.text()) !== '{"error":"invalid_mode"}');
+  assert(bothOn.state.rpcCalls.some((c) => c.fn === "increment_model_usage"), "按讚先算限流");
+  // 生活圈關著、按讚開著：生活圈整個不進來，照舊 400，跟基準一樣。
+  for (const circle of [undefined, "false"]) {
+    const env = { MOMENT_CIRCLE_ENABLED: circle, MOMENT_CIRCLE_LIKES_ENABLED: "true" };
+    const liked = makeFake({ env, drawEvents: [] });
+    const likedResponse = await liked.handler(makeRequest(likeBody));
+    const base = makeFake({ env, drawEvents: [] });
+    await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [likedResponse.status, await likedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(circle),
+    );
+    assertEquals(handlerTrace(liked.state), handlerTrace(base.state), String(circle));
+  }
   const on = await run({
     env: { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: "true" },
     drawEvents: [],
@@ -1863,6 +1886,7 @@ Deno.test("likedByMe 的讀取過了期限：照預設值回整頁、不等它�
     ["practice_circle_feed", {}],
     ["practice_circle_thread", { postKey: POST_KEY }],
     ["practice_circle_profile", { authorId: "pb_001" }],
+    ["practice_circle_profile", { authorId: "pb_003", tab: "replies" }],
   ] as const;
   for (const [mode, body] of reads) {
     for (const honorsAbort of [false, true]) {
@@ -2262,14 +2286,54 @@ Deno.test("canLike：旗標開著才有；串詳情打開她第 8 天的貼文�
 });
 
 /**
+ * 拿掉註解，只留程式：行首的 `//` 整行不看；行首的 `/*` 開一段區塊註解，同一行收掉時後面的程式
+ * 照看，沒收掉就一直不看到 `*` + `/` 那一行為止，收尾那行後面的程式也照看。`*` 開頭的行只有在
+ * 區塊註解裡才算註解（不然可能是換行的乘號，預審 P3）。行中間的註解留著：多看不會漏，最多讓
+ * 下面的掃描誤判而失敗（安全的方向）。區塊註解一直沒收尾就丟例外。
+ */
+function withoutLeadingComments(source: string, label: string): string {
+  const out: string[] = [];
+  let inBlock = false;
+  for (const raw of source.split("\n")) {
+    let line = raw;
+    if (inBlock) {
+      const end = line.indexOf("*/");
+      if (end < 0) {
+        out.push("");
+        continue;
+      }
+      line = line.slice(end + 2);
+      inBlock = false;
+    }
+    for (;;) {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith("//")) {
+        line = "";
+        break;
+      }
+      if (!trimmed.startsWith("/*")) break;
+      const open = line.indexOf("/*");
+      const end = line.indexOf("*/", open + 2);
+      if (end < 0) {
+        inBlock = true;
+        line = "";
+        break;
+      }
+      line = line.slice(end + 2);
+    }
+    out.push(line);
+  }
+  if (inBlock) throw new Error(`${label}：區塊註解沒有收尾`);
+  return out.join("\n");
+}
+
+/**
  * 一支檔案裡所有的 import 與 export-from 引用的本地模組（./、../ 開頭）。遇到認不得的寫法就丟
  * 例外，讓測試失敗（#148 主審 P3：原本只認雙引號的 `from "./…ts"`，動態 import、只有副作用的
- * import、單引號都看不到）。註解行（`//`、`*`、`/*` 開頭）不看；`import.meta` 不算 import。
+ * import、單引號都看不到）。`import.meta` 不算 import。
  */
 function localImportsOf(source: string, label: string): string[] {
-  const code = source.split("\n")
-    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
-    .join("\n");
+  const code = withoutLeadingComments(source, label);
   const spec = String.raw`(["'])([^"'\n]+)\1`;
   const importForms = [
     new RegExp(String.raw`import\s+(?:type\s+)?[\w$*{},\s]+?\s+from\s+` + spec, "y"),
@@ -2332,11 +2396,39 @@ Deno.test("隱私牆的 import 掃描：單雙引號、副作用、動態、type
     `  i,`,
     `  j,`,
     `} from "../ij.ts";`,
+    `/* 同一行收掉的區塊註解 */ import "./k.ts";`,
+    `/**`,
+    ` * 多行的區塊註解 import "./not-code.ts"`,
+    ` */ import "./l.ts";`,
+    `const n = 2`,
+    `  * (await import("./m.ts")).k;`,
+    `import`,
+    `  * as ns from "./o.ts";`,
   ].join("\n");
   assertEquals(
     localImportsOf(source, "t").sort(),
-    ["../ij.ts", "./a.ts", "./b.ts", "./c.ts", "./d.ts", "./e.ts", "./f.ts", "./g.ts"],
+    [
+      "../ij.ts",
+      "./a.ts",
+      "./b.ts",
+      "./c.ts",
+      "./d.ts",
+      "./e.ts",
+      "./f.ts",
+      "./g.ts",
+      "./k.ts",
+      "./l.ts",
+      "./m.ts",
+      "./o.ts",
+    ],
   );
+  // export 的名字是字串（ES2022）這種認不得的 from 寫法，由 from 的檢查擋下。
+  assertThrows(
+    () => localImportsOf(`export { x as "y" } from "./a.ts";`, "t"),
+    Error,
+    "認不得的 from 寫法",
+  );
+  assertThrows(() => localImportsOf(`/* 沒收尾\nimport "./a.ts";`, "t"), Error, "區塊註解沒有收尾");
   for (
     const bad of [
       "const m = await import(name);",
