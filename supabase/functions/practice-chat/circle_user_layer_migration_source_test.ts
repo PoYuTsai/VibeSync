@@ -574,6 +574,66 @@ Deno.test("M2 鎖死她的 AI 回覆只在她自己貼文的分支（U4），CHE
   );
 });
 
+Deno.test("M2 把表欄位轉成 UUID 時一定包在 CASE 裡：JOIN 的 ON 或子查詢誰先算不保證（#146 主審 P2）", () => {
+  // 裸的 `= pg_catalog.substr(別名.欄位, 3)::UUID` 會在 Hash Join 或換索引時對每一列都轉型，
+  // 貼文與留言的鍵不是 UUID 就整支報錯。plpgsql 變數（v_、p_ 開頭）只算一次，不在此限。
+  const bare = [...flat.matchAll(/= pg_catalog\.substr\(([a-z_]+)\.[a-z_]+, 3\)::UUID/g)]
+    .filter((match) => !/^(v|p)_/.test(match[1]));
+  assertEquals(bare.map((match) => match[0]), [], "表欄位的轉型要寫成 CASE WHEN … THEN …::UUID END");
+  const interactions = withoutComments(functionBody("list_practice_circle_interactions")).replace(/\s+/g, " ");
+  assert(
+    interactions.includes(
+      "n.id = CASE WHEN l.target_kind = 'reply' THEN pg_catalog.substr(l.target_key, 3)::UUID END",
+    ),
+    "互動清單只把分支節點的讚轉型",
+  );
+  const footprint = withoutComments(functionBody("list_practice_circle_footprint")).replace(/\s+/g, " ");
+  assert(
+    footprint.includes(
+      "n.id = CASE WHEN pg_catalog.starts_with(u.parent_ref, 'u:') THEN pg_catalog.substr(u.parent_ref, 3)::UUID END",
+    ),
+    "足跡只把回分支節點的回覆轉型",
+  );
+});
+
+Deno.test("M2 的未讀不會被越過：commit 用實際寫入的時刻，已讀時刻最多記到現在而且 NULL 不記（#146 主審 P2）", () => {
+  const commit = withoutComments(functionBody("commit_practice_circle_ai_reply")).replace(/\s+/g, " ");
+  assert(
+    commit.includes("ELSE GREATEST(r.visible_at, pg_catalog.clock_timestamp())"),
+    "commit 的 visible_at 用 clock_timestamp()，不用交易開始的 now()",
+  );
+  const seen = withoutComments(functionBody("mark_practice_circle_seen")).replace(/\s+/g, " ");
+  // 整段 VALUES 逐字比：已讀時刻只經過這個 CASE 才寫進表（LEAST 會略過 NULL，所以 NULL 要先判）。
+  assert(
+    seen.includes(
+      "VALUES ( p_user_id, CASE WHEN p_activity_seen_at IS NULL THEN NULL ELSE LEAST(p_activity_seen_at, v_now) END, " +
+        "CASE WHEN p_intro_seen THEN v_now ELSE NULL END, v_now )",
+    ),
+    "已讀時刻最多記到現在，沒帶就不記",
+  );
+});
+
+Deno.test("M2 的 reserve 認領到時回生成要用的欄位，insert 的時間窗在判重之後（#146 主審 P3）", () => {
+  const reserve = functionBody("reserve_practice_circle_ai_reply");
+  const returns = reserve.slice(reserve.indexOf("RETURNS TABLE("), reserve.indexOf("LANGUAGE plpgsql"));
+  for (const column of ["post_key TEXT", "parent_ref TEXT", "author_kind TEXT", "author_id TEXT", "depth SMALLINT"]) {
+    assert(returns.replace(/\s+/g, " ").includes(column), `reserve 回 ${column}`);
+  }
+  const claimedAt = reserve.indexOf("claimed := TRUE;");
+  for (const field of ["post_key", "parent_ref", "author_kind", "author_id", "depth"]) {
+    const assigned = reserve.indexOf(`${field} := v_row.${field};`);
+    assert(assigned > claimedAt, `${field} 只在認領到的分支給`);
+    assertEquals(reserve.indexOf(`${field} := v_row.${field};`, assigned + 1), -1, `${field} 只給一次`);
+  }
+
+  const insert = functionBody("insert_practice_circle_user_reply");
+  const duplicate = insert.indexOf("outcome := 'duplicate';");
+  const window = insert.indexOf("p_ai_visible_at < v_now - pg_catalog.make_interval(mins =>");
+  assert(duplicate > 0 && window > duplicate, "時間窗在判重之後：隔很久重送也拿得回原本的結果");
+  const quota = insert.indexOf("IF v_count >= p_daily_quota THEN");
+  assert(window < quota, "新的回覆照樣先驗時間窗，才看額度與寫入");
+});
+
 Deno.test("M2 的讀取只回自己的列，AI 只回 ready 而且到了顯示時刻的（U9）", () => {
   for (
     const name of [
