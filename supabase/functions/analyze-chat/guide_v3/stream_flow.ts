@@ -337,7 +337,7 @@ export interface GuideV3StreamDeps {
   openWindowStrict?: boolean;
   /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，handler 把關；#127 刀 3a，Bruce 2026-12-01「照規格的預設」）：只在 twoStage 與
   /// sweetShort 都開時有作用。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的
-  /// 感受；她還說了帶情緒的話時再加一張接那句（Bruce 2026-12-02）。她心情差又撒嬌、有推進照今天。提示詞的字、讀局面與說明步驟都不變。沒給或 false：一字不變。
+  /// 感受。她心情差又撒嬌、有推進照今天。提示詞的字、讀局面與說明步驟都不變。沒給或 false：一字不變。
   sweetTwo?: boolean;
   /// 寫卡提示詞第二批（開關 ANALYZE_GUIDE_V3_WRITER_TIDY2，handler 把關；#127 字 10–13，Bruce 2026-12-01「照規格的預設」）：只在
   /// twoStage 開時有作用。寫卡的 A5 改四行（帶張力的材料與手法、份量相當、接住那一行她問地點或資訊時），B28 的寫法換新的、標到 B28
