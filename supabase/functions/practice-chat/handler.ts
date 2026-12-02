@@ -2543,6 +2543,9 @@ export function createPracticeChatHandler(
             }
             : null,
           config: circleConfig,
+          // 按讚（PR-7）：要嚴格是 "true"；關著時完全不碰 M2（M2 套用之前也安全）。
+          likesEnabled: (deps.getEnv("MOMENT_CIRCLE_LIKES_ENABLED") ?? "") ===
+            "true",
           waitUntil: deps.waitUntil,
           storagePublicUrlBase: circleSupabaseUrl.length > 0
             ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`

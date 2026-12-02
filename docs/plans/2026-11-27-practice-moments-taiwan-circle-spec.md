@@ -25,6 +25,7 @@
 - 修訂二十一（2026-12-01，Bruce 選定）：#143、#144 合併後，新增打開與關閉生活圈的 runbook（`docs/practice-circle-activation-runbook.md`），寫給 Eric：建議分兩步開（先只開新畫面，再先設生活圈的每日估算花費門檻、後開全域生成）、手機上看哪裡、怎麼關。13.3 的表下加連結。#145 主審第 1 輪（Eric 決定照改）後補上：開關是正式環境的全域設定，送 App Store 前要決定開或關、先做第 12 節的上架檢查；第 1 步不啟動生活圈新增的生成，但她們原有的貼文照舊可能補生成；`CIRCLE_DEEPSEEK_DAILY_USD` 只是生活圈的估算門檻，M1 另有每日認領次數上限；關閉不取消在途工作，整個收起來要兩個開關都關；App 的 10 分鐘是記憶的期限，不是自動切換；串詳情也會補留言串；有條件題材不管爆文（D40）；爆文的 20 張圖上傳是設上線日的前提。第 2 節的決策一項都沒改。
 - 修訂二十二（2026-12-01，Bruce 選定）：PR-6 開工（只在本機做，等 Eric 在手機上看過唯讀版、確認按讚與留言的方向，再推送）。Bruce 用選擇題定三件事：(1) 每日留言額度算「送出的留言」，每送一則扣一次，不管 AI 最後有沒有回；(2) 回報原因固定五個：不舒服或冒犯、色情或騷擾、頭像像真實人物、假消息或誤導、其他；(3) PR-6 拆兩張：PR-6a 做 M2（per-user 表與 RPC），PR-6b 做 M3（保留期）。M2 實作定案見 5.3 末（含本機預審後的修正）。第 2 節只有 D7 括號裡的算法跟著 (1) 改：原本寫「會得到 AI 回應的回覆數」，現在是送出的回覆數，額度數字與硬上限不變；Eric 2026-12-02 在 #146 主審第 1 輪確認照這樣。其他決策都沒改。#146 主審第 1 輪後補上（見 5.3 末）：互動清單把 UUID 轉型包進 CASE，換了查詢計畫也不報錯；commit 的顯示時刻用實際寫入的時刻，已讀時刻最多記到現在；reserve 認領到時回生成要用的欄位；重送先判重、再驗時間窗。午夜等鎖的日期歸屬、晚到回覆與已讀的殘餘空窗、release 後重用 token 列為已知風險，PR-7 要遵守的事也列在 5.3 末。
 - 修訂二十三（2026-12-01，Bruce 選定）：等 Eric 回覆 #145 與在手機上看唯讀版的時候，先在本機做 PR-6b（M3 保留期），一樣等 Eric 看過再推送。照 5.4 的表做，另外定了幾件事：爆文的貼文與留言串不刪（「每則全站一次」要靠那一列）；使用者的分支以一位使用者在一則貼文底下為單位，最早的一列快到期就整個分支一起刪；貼文與留言串看貼文的台北日期；使用者狀態與兩本帳本不刪。本機預審後改成每小時跑、提前一小時刪（不會留超過 30 天），並把「PR-7 只接受 7 天內貼文的寫入」列成要求；12.1 的隱私說明補上回報留 180 天、靜音與已讀留到刪帳號。Bruce 2026-12-02 用選擇題確認：自動刪除照這樣做（每小時檢查、同一則貼文底下的整串以最早那則為準一起刪、爆文保留），PR-7 的按讚與留言只收 7 天內的貼文。實作定案見 5.4 末，第 2 節的決策一項都沒改。
+- 修訂二十四（2026-12-02，Bruce 選定）：等 Eric 在手機上看唯讀版的時候，先在本機做 PR-7 的按讚（伺服器端），一樣等 Eric 看過再推送。新增旗標 `MOMENT_CIRCLE_LIKES_ENABLED`，按讚只收 7 天內、看得到的對象，來回切換加 per-user 限流（每分鐘 30、每天 1000），likedByMe 帶上讚數加一。本機預審後：每日按讚上限改回 200 `capped`（App 會把其他 429 當成付費牆），旗標關著時回應逐位元組不變，加 `canLike`，並列出 PR-8 要照做的事。Bruce 2026-12-02 用選擇題確認按讚的上限照這樣（每天 500 個讚；切換每分鐘 30、每天 1000）。實作定案見 7.1 末；回覆與 App 還沒做。第 2 節的決策一項都沒改。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -928,6 +929,17 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
 - `mode: practice_circle_like`，冪等，App 端樂觀更新，失敗回滾。
 - 她的貼文被按讚會進足跡記憶（第 10 節）；按讚不叫模型。
 
+**PR-7 按讚實作定案**（修訂二十四；`circle_feed_handler.ts` 的 `practice_circle_like`、M2 的包裝 `circle_user_store.ts`）：
+
+- **旗標**：`MOMENT_CIRCLE_LIKES_ENABLED` 要嚴格是 `"true"`（13.3）。關著時完全不碰 M2，回應跟 PR-4c 逐位元組一樣：`features` 不多出 `likes`、貼文沒有 `canLike`、`likedByMe` 一律 false，`practice_circle_like` 回 404 `practice_circle_likes_unavailable`。打開之前要先套 M2 與 M3（5.4：30 天刪除才成立），也要先更新隱私說明（12.1）。
+- **請求與回應**：`{mode: "practice_circle_like", targetKey, targetKind: "post"|"comment"|"reply", liked: true|false, postKey?}`，回 200 `{liked, changed, capped}`，冪等。分支節點（`u:{uuid}`）按讚要帶 `postKey`（節點所在的那一串），取消讚可以不帶。格式不對回 400 `invalid_like_request`；看不到回 404 `target_not_found`；讀寫失敗回 500 `practice_circle_failed`。
+- **只收看得到、7 天內的對象**（5.4 的 PR-7 要求）：貼文要抽到（她的）、作者在名冊裡、沒被有條件領域或停用爆文篩掉、到了發文時刻，而且在 feed 的 7 天內；留言要已經到時間；分支節點要是他這一串看得到的 AI 回覆。取消讚不看對象，不讀貼文也不讀串。看不到、但他其實已經按過的（例如剛好跨過 7 天邊界時重送），回 200 `{liked: true, changed: false}`，不會讓 App 以為沒按到。
+- **兩道上限**：M2 的每個台北日 500 個讚，滿了回 200 `{liked: false, changed: false, capped: true}`，不用 429：App 的 practice-chat 把 `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完（PR-7a 預審 P2），上限不是付費牆。另外是來回切換的 per-user 限流：每分鐘 30 次、每天 1000 次（`increment_model_usage` 的 scope `practice_circle_like`，日窗是 UTC 日），超過回 429 `MODEL_RATE_LIMITED`，App 既有的處理會顯示稍等；計數表壞掉就放行、記 log。限流先算、再讀、再寫，濫用的人不會先觸發讀取。
+- **likedByMe 與 canLike**：旗標開著時，動態、單串、個人頁（貼文與回覆分頁）都帶 `likedByMe`，包括串預覽的留言；他按過讚的那一則讚數加上他自己那一個，重整後數字不會倒退。讀不到按讚就照預設值回，不擋整頁。一頁的鍵去重後每 500 個一次讀。每則貼文另帶 `canLike`（在 feed 的 7 天內才是 true）：串詳情可以用貼文鍵打開更舊的貼文（她 8–14 天的貼文、爆文），那些不收按讚。
+- **隱私牆**（12.3）：生成用的檔案與它們 import 的每一支，都不准出現 M2 的任何表名、函式名，也不准 import `circle_user_store.ts`、`circle_user_db_contract.ts`；原始碼測試沿著 import 鏈檢查。
+- **PR-8 要照做的**：按讚按鈕看 `features.likes`（不是 `features.replies`，App 的 `CircleFeatures.replies` 註解要改）；`capped: true` 時回滾並提示今天按讚到上限；`canLike` 是 false 就不顯示按讚；同一個對象的按讚與取消要排隊送（按讚要先讀再寫、取消直接寫，快速連點可能顛倒順序）。
+- **不在這裡做的**：回覆、決策閘、懶補與額度（PR-7 的其餘部分）、App 的按讚按鈕（PR-8）、靜音與回報的 mode。
+
 ### 7.2 回覆流程
 
 ```
@@ -1044,11 +1056,12 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
     "body": "…", "imageUrl": null, "imageId": null, "topicTag": "美食", "eventId": null,
     "counts": {"likes": 41, "replies": 6},
     "likedByMe": false,
+    "canLike": true,
     "thread": {"status": "ready", "preview": [], "myBranchCount": 0}
   }],
   "nextCursor": "…",
   "trending": [{"topic": "美食", "label": "美食"}],
-  "features": {"circle": true, "replies": true, "dmQuote": true},
+  "features": {"circle": true, "replies": true, "dmQuote": true, "likes": true},
   "serverNow": "…"
 }
 ```
@@ -1433,6 +1446,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | `MOMENT_CIRCLE_ENABLED` | 新 feed 是否回應 `features.circle` |
 | `MOMENT_CIRCLE_GEN_ENABLED` | 全域生成 |
 | `MOMENT_CIRCLE_REPLIES_ENABLED` | per-user 回覆 |
+| `MOMENT_CIRCLE_LIKES_ENABLED`（修訂二十四） | 按讚：讀 `likedByMe`、收 `practice_circle_like`、帶 `features.likes` 與 `canLike`。打開前要先套 M2、M3，並更新隱私說明（12.1）。關著時完全不碰 M2，回應跟 PR-4c 一樣 |
 | `MOMENT_CIRCLE_FRIENDLY_INVITE` | D11 的競爭者行為 |
 | `MOMENT_CIRCLE_DM_QUOTE_ENABLED` | 私訊引用 |
 | `MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED` | 足跡記憶 |

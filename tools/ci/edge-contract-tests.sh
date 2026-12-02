@@ -34,6 +34,8 @@
 #   circle_generate_test.ts 用記憶體版的假 DB 與假 DeepSeek 驗生成流程（先扣審稿帳本、保險絲、
 #   每次認領用新 token）；其他四支是留言串結構、prompt、審稿與草稿守門。都不讀 docs/、不連網。
 #   它的真 Postgres 版（circle_generate_postgres_test.ts，套上 M1 實際呼叫 RPC）在 CI 的 Postgres 步驟跑。
+# - 生活圈 PR-7 的按讚：circle_user_store_test.ts 把 M2 RPC 的名稱、參數與回傳欄位對 M2 migration；
+#   按讚 mode 與 likedByMe 的行為在 circle_feed_handler_test.ts。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
@@ -119,6 +121,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_generate_test.ts \
   supabase/functions/practice-chat/circle_feed_test.ts \
   supabase/functions/practice-chat/circle_feed_handler_test.ts \
+  supabase/functions/practice-chat/circle_user_store_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \

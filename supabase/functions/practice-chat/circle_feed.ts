@@ -351,7 +351,8 @@ export interface CircleCommentView {
   body: string;
   postedAt: string;
   likes: number;
-  likedByMe: false;
+  /** 這位使用者按過讚沒有；按讚的旗標關著、或讀不到時一律 false（PR-7）。 */
+  likedByMe: boolean;
 }
 
 /** 留言的對外格式：鍵是 `{postKey}#w{wave}.{n}`（5.1）；作者不在名冊的整則略過。 */
