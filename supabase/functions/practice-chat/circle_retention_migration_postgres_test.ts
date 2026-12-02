@@ -76,6 +76,22 @@ async function withDb(run: (db: PGlite) => Promise<void>): Promise<void> {
   }
 }
 
+/**
+ * 跟日期有關的案例整段在同一筆交易裡跑：交易裡的 now() 固定在交易開始，建資料、清理與斷言看到的
+ * 是同一個「今天」。分開的查詢跨過台北午夜時，第 30 天的資料在清理看來已經是第 31 天，正確的實作
+ * 也會刪掉（#147 主審 P3）。只放不會故意出錯的案例：交易裡一出錯，後面的查詢都會失敗。
+ */
+async function withFrozenDb(run: (db: PGlite) => Promise<void>): Promise<void> {
+  await withDb(async (db) => {
+    await db.exec("BEGIN");
+    try {
+      await run(db);
+    } finally {
+      await db.exec("ROLLBACK");
+    }
+  });
+}
+
 /** DB 時鐘的台北今天往前 offset 天（YYYY-MM-DD）。 */
 async function taipeiDate(db: PGlite, offsetDays: number): Promise<string> {
   const result = await db.query<{ d: string }>(
@@ -190,8 +206,18 @@ async function keys(db: PGlite, sql: string): Promise<string[]> {
   return (await db.query<{ k: string }>(sql)).rows.map((row) => row.k).sort();
 }
 
+Deno.test("日期案例在同一筆交易裡跑：withFrozenDb 裡分開的查詢看到同一個 now()（拿掉 BEGIN 就紅）", async () => {
+  await withFrozenDb(async (db) => {
+    const first = (await db.query<{ t: string }>(`SELECT now()::TEXT AS t`)).rows[0].t;
+    await db.query(`SELECT pg_sleep(0.02)`);
+    await purge(db);
+    const second = (await db.query<{ t: string }>(`SELECT now()::TEXT AS t`)).rows[0].t;
+    assertEquals(second, first);
+  });
+});
+
 Deno.test("生活圈貼文與留言串：比今天早超過 30 天的刪掉，第 30 天的留著（台北日）", async () => {
-  await withDb(async (db) => {
+  await withFrozenDb(async (db) => {
     const expired = await seedCirclePost(db, await taipeiDate(db, CIRCLE_GLOBAL_RETENTION_DAYS + 1));
     const edge = await seedCirclePost(db, await taipeiDate(db, CIRCLE_GLOBAL_RETENTION_DAYS));
     const today = await seedCirclePost(db, await taipeiDate(db, 0));
@@ -209,7 +235,7 @@ Deno.test("生活圈貼文與留言串：比今天早超過 30 天的刪掉，�
 });
 
 Deno.test("爆文不刪：60 天前的爆文與它的留言串都留著，之後也不能重發同一則", async () => {
-  await withDb(async (db) => {
+  await withFrozenDb(async (db) => {
     const oldDate = await taipeiDate(db, 60);
     const viral = await seedViralPost(db, oldDate);
     await seedThread(db, viral);
@@ -255,7 +281,7 @@ Deno.test("爆文不刪：60 天前的爆文與它的留言串都留著，之後
 });
 
 Deno.test("她的貼文永遠不刪；她貼文底下的留言串照貼文日期 30 天刪", async () => {
-  await withDb(async (db) => {
+  await withFrozenDb(async (db) => {
     const old = await seedHerPost(db, await taipeiDate(db, 90));
     const expiredThreadKey = await seedHerPost(db, await taipeiDate(db, CIRCLE_GLOBAL_RETENTION_DAYS + 1));
     const keptThreadKey = await seedHerPost(db, await taipeiDate(db, CIRCLE_GLOBAL_RETENTION_DAYS));
@@ -273,7 +299,7 @@ Deno.test("她的貼文永遠不刪；她貼文底下的留言串照貼文日期
 });
 
 Deno.test("分支以（使用者、貼文）為單位：最早的一列快滿 30 天，整個分支連比較新的回覆與租約中的 AI 列一起刪", async () => {
-  await withDb(async (db) => {
+  await withFrozenDb(async (db) => {
     const post = await seedCirclePost(db, await taipeiDate(db, 0));
     const second = await seedCirclePost(db, await taipeiDate(db, 0), 1);
     // USER 在 post 的分支：最早一則差半小時滿 30 天，AI 晚一點回，他 2 天前再回那則 AI，
@@ -303,7 +329,7 @@ Deno.test("分支以（使用者、貼文）為單位：最早的一列快滿 30
 });
 
 Deno.test("按讚快滿 30 天、回報快滿 180 天就刪（差半小時刪、差兩小時留）；使用者狀態與兩本帳本不動", async () => {
-  await withDb(async (db) => {
+  await withFrozenDb(async (db) => {
     const post = await taipeiDate(db, 0);
     await db.query(
       `INSERT INTO public.practice_circle_likes (user_id, target_key, target_kind, created_at) VALUES
@@ -352,7 +378,7 @@ Deno.test("按讚快滿 30 天、回報快滿 180 天就刪（差半小時刪、
 });
 
 Deno.test("重跑是冪等的：第二次什麼都不刪", async () => {
-  await withDb(async (db) => {
+  await withFrozenDb(async (db) => {
     const expired = await seedCirclePost(db, await taipeiDate(db, 45));
     await seedThread(db, expired);
     await seedUserReply(db, expired, 40);
