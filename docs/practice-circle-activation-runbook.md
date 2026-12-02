@@ -1,22 +1,25 @@
 # 生活圈（她們的動態新版）：開啟與關閉 runbook
 
-一句話：**生活圈的伺服器與 App 程式都已合併；伺服器已部署，M1 已套用到 production。生活圈的開關都還沒設，所以生活圈新增的生成（路人、城市帳號的貼文與留言串）目前不會呼叫模型；她們原有的動態、配圖與聊天照舊在跑。這份 runbook 寫給 Eric：開之前要先知道什麼、怎麼分兩步打開、手機上看哪裡、怎麼關掉。production 的 secret 由 Eric 自己設；agent 沒有 Eric 當次明確同意，不改 secret。**
+一句話：**生活圈的伺服器與 App 程式都已合併；伺服器已部署，M1 已套用到 production。2026-12-02 起新畫面與路人生成都已經打開（第 3 節的第 1 步、第 2 步；爆文與有條件題材沒開），現況見第 1 節；她們原有的動態、配圖與聊天照舊在跑。這份 runbook 寫給 Eric：開之前要先知道什麼、怎麼分兩步打開、手機上看哪裡、怎麼關掉。production 的 secret 由 Eric 自己設；agent 沒有 Eric 當次明確同意，不改 secret。**
 
 - 對應規格：`docs/plans/2026-11-27-practice-moments-taiwan-circle-spec.md`（旗標見 13.3，每日花費保險絲見 D27 與 11A，App 的相容與退回見 14.5，上架前的檢查見第 12 節）
-- 寫於 2026-12-01，當時 `main` 在 `e05ee10`（#144）；同一天依 #145 主審第 1 輪改寫
+- 寫於 2026-12-01，當時 `main` 在 `e05ee10`（#144）；同一天依 #145 主審第 1 輪改寫；2026-12-02 更新第 1 節的現況（開關已開）與第 3 節開頭的說明
 
 ---
 
-## 1. 目前狀態（2026-12-01）
+## 1. 目前狀態（2026-12-02）
 
 | 項目 | 狀態 |
 | --- | --- |
-| 伺服器程式（PR-2～PR-4c、#139）合併並部署 | ✅ 合併時自動觸發的 `Deploy Edge Function` 都成功了（#137 `eb5b78d`、#139 `90fa95a`）。Eric 那邊唯讀看過，`practice-chat` 是 v500 |
+| 伺服器程式（PR-2～PR-4c、#139）合併並部署 | ✅ 合併時自動觸發的 `Deploy Edge Function` 都成功了（#137 `eb5b78d`、#139 `90fa95a`），之後這支函式沒有再部署過。2026-12-02 唯讀看到 `practice-chat` 是 v503：v500 之後的三號是改設定時平台跳的，程式沒有變 |
 | M1（全域表與 RPC，含每日花費帳本 `practice_circle_daily_cost`） | ✅ Eric 已套用到 production |
 | App（PR-5 兩張：#138、#141；另有 #143、#144） | ✅ 已合併。手機要裝 `e05ee10` 之後出的 TestFlight 版本 |
 | `DEEPSEEK_API_KEY` | ✅ 有設（舊的動態功能本來就在用；只看名稱，不輸出值） |
-| 生活圈的六個變數：`MOMENT_CIRCLE_ENABLED`、`MOMENT_CIRCLE_GEN_ENABLED`、`CIRCLE_DEEPSEEK_DAILY_USD`、`CIRCLE_LAUNCH_DATE`、`MOMENT_CIRCLE_CONDITIONAL_DOMAINS`、`CIRCLE_VIRAL_DISABLED` | ⬜ 都還沒設（Eric 那邊唯讀確認） |
-| 爆文的 20 張圖（Storage `practice-moment-images` 的 `stock/v1/viral_01.webp`～`viral_20.webp`） | ⬜ 還沒上傳：公開網址都回 `NoSuchKey`。圖庫計畫（`docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）第 7 節的「正式 A」還沒做 |
+| 已經設的三個變數：`CIRCLE_DEEPSEEK_DAILY_USD`、`MOMENT_CIRCLE_ENABLED`、`MOMENT_CIRCLE_GEN_ENABLED` | ✅ 2026-12-02 台北 10:14–10:15 設好，值依序是 `3`、`true`、`true`（先設門檻與新畫面，確認值對了才開生成）。Eric 當次同意後由 agent 用 Supabase Management API 設，設完讀回：只多這三個，其他 secret 沒有變 |
+| 還沒設的三個變數：`CIRCLE_LAUNCH_DATE`、`MOMENT_CIRCLE_CONDITIONAL_DOMAINS`、`CIRCLE_VIRAL_DISABLED` | ⬜ 沒設：不排爆文（圖還沒上傳，見下一列），有條件題材不開 |
+| 爆文的 20 張圖（Storage `practice-moment-images` 的 `stock/v1/viral_01.webp`～`viral_20.webp`） | ⬜ 還沒上傳（2026-12-02 再查，20 張的公開網址都讀不到）。圖庫計畫（`docs/plans/2026-11-27-practice-moments-stock-images-plan.md`）第 7 節的「正式 A」還沒做 |
+| 誰看得到 | 裝了含生活圈畫面的版本、登入後進動態頁的人：TestFlight 556 起有動態牆；`e05ee10` 之後出的版本才有串詳情、個人頁與 #143、#144 的修正。正式網頁版要等含這些畫面的版本部署上去才有 |
+| 手機上看過了嗎 | ⬜ 還沒有。設之前四張全域表都是 0 筆；沒有人用登入的帳號打過 feed，新畫面與路人貼文有沒有照預期出來，要等 Eric 在手機上看 |
 
 ---
 
@@ -33,6 +36,8 @@
 ---
 
 ## 3. 開啟（建議分兩步）
+
+> 2026-12-02：這兩步已經做完（現況見第 1 節）。下面的步驟留給之後關掉再重開時用。
 
 開關是 `practice-chat` Edge Function 讀的環境變數。值必須是**全小寫的 `true`**（`TRUE`、`1`、`yes` 都不會開）。設完不用重新部署 Edge Function。
 
