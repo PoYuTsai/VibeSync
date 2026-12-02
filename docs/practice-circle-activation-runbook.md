@@ -118,19 +118,27 @@ npx.cmd --yes supabase secrets list --project-ref fcmwrmwdoqiqdnbisdpg
 
 M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（規格 5.4）。整支在同一筆交易裡：任何一句逾時或死結，這一次就整份退回、什麼都沒刪，下一小時再刪同一批。排程一直失敗的那段時間，留言與按讚會留超過 12.1 說的 30 天。
 
-- **誰看、多久看一次**：Eric 那邊（#147 主審第 1 輪說好由他們固定看）。建議每週一次，跟 12.2 回報的人工檢查同一天；剛套用的第一週每天看一次；套用 migration 或改排程之後，當天再看一次。
+- **誰看、多久看一次**：Eric 或 Eric 授權的 agent（#147 主審第 1 輪說好由 Eric 這邊固定看）。建議每週一看一次；剛套用的第一週每天看；套用 migration 或改排程之後，當天再看一次。
+- **什麼時候才真的有東西刪**：路人貼文從 2026-12-02 開始生成，最早一批約在 2027-01-01 才滿 30 天；留言與按讚要等按讚、留言的開關打開後約 30 天。在那之前第 3 項一定是 0，只能證明排程有在跑；第一次真的刪資料的那幾天，改成每天看。
 - **看三件事**（都是唯讀查詢，在 Supabase 的 SQL Editor 跑）：
-  1. 排程還在，而且開著。正常是一列：`53 * * * *`、`postgres`、`active` 是 `true`。
+  1. 排程還在，而且開著。正常是一列：`53 * * * *`、`postgres`、`active` 是 `true`，`command` 是 `SELECT * FROM public.purge_practice_circle_expired();`，`database` 是 `postgres`。
 
      ```sql
-     SELECT jobid, schedule, username, active
+     SELECT jobid, schedule, command, database, username, active
      FROM cron.job
      WHERE jobname = 'purge-practice-circle-expired';
      ```
 
-  2. 最近的執行都成功，最新一次在一個多小時內。
+  2. 最近一週都有跑、而且都成功。正常只有一列 `succeeded`，次數約 168（每小時一次），最新一次在一個多小時內。出現 `failed` 時，用第二段查詢看最近幾次的 `return_message`。
 
      ```sql
+     SELECT d.status, count(*) AS runs, max(d.start_time) AS last_run
+     FROM cron.job_run_details AS d
+     JOIN cron.job AS j ON j.jobid = d.jobid
+     WHERE j.jobname = 'purge-practice-circle-expired'
+       AND d.start_time > now() - INTERVAL '7 days'
+     GROUP BY d.status;
+
      SELECT d.status, d.start_time, d.end_time, d.return_message
      FROM cron.job_run_details AS d
      JOIN cron.job AS j ON j.jobid = d.jobid
@@ -155,10 +163,20 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
      ```
 
 - **發現失敗或留過頭時**：
-  - 當天在 SQL Editor 手動跑一次：`SELECT * FROM public.purge_practice_circle_expired();`，會回這次各刪了幾列。用 SQL Editor 預設的 `postgres` 角色跑。
+  - 當天在 SQL Editor 手動跑一次：`SELECT * FROM public.purge_practice_circle_expired();`，會回這次各刪了幾列。避開每小時的第 50 到 59 分（排程第 53 分會跑），免得兩次搶同一批。這支函式只開放 `service_role` 執行，SQL Editor 預設的 `postgres` 能跑，是因為它是函式的擁有者（排程也是用 `postgres` 跑）。
   - 手動跑也失敗時看錯誤訊息。逾時或死結會整份退回，可以換個時間再跑；正式環境的 `statement_timeout` 是 120 秒，包含等鎖的時間。一直逾時代表一次要刪的量太大，請告訴 Bruce 改成分批刪（M3 現在不分批）。
-  - 排程被關掉（`active` 是 `false`）：`SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobname = 'purge-practice-circle-expired';`
-  - 排程不見了：用跟既有排程同一個角色（`postgres`）重新排：`SELECT cron.schedule('purge-practice-circle-expired', '53 * * * *', 'SELECT * FROM public.purge_practice_circle_expired();');`。換了角色會看不到原本那一個，可能排出兩個（規格 5.4）。
+  - 排程開著、卻好幾個小時都沒有新的執行紀錄：可能是 pg_cron 本身停了。用第 2 項的查詢把 `jobname` 換成 `cleanup-expired-analysis-stream-runs`（每小時第 17 分跑）比對；它也停了的話，問題不在 M3，要找 Supabase（看專案狀態或聯絡支援）。手動跑只能補一次。
+  - 排程被關掉（`active` 是 `false`）：先問一下是不是有人故意暫停的，確認不是才打開：`SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobname = 'purge-practice-circle-expired';`
+  - 排程不見了：一樣先確認不是故意拿掉的，再用跟既有排程同一個角色（`postgres`）重新排：`SELECT cron.schedule('purge-practice-circle-expired', '53 * * * *', 'SELECT * FROM public.purge_practice_circle_expired();');`。換了角色會看不到原本那一個，可能排出兩個（規格 5.4）。
+- **要暫停自動刪除時**（例如要回復 M3）：先關掉排程：`SELECT cron.alter_job(jobid, active := false) FROM cron.job WHERE jobname = 'purge-practice-circle-expired';`，再確認沒有正在跑的那一次（下面這句查不到東西才算），之後才動函式。已經刪掉的資料回不來。
+
+  ```sql
+  SELECT pid, state, query_start, left(query, 80) AS query
+  FROM pg_stat_activity
+  WHERE query ILIKE '%purge_practice_circle_expired%'
+    AND pid <> pg_backend_pid();
+  ```
+
 - 函式回傳的列數不會進 `cron.job_run_details`；有刪到東西時，另外用 `RAISE LOG` 寫進 Postgres 的 log（搜 `purge_practice_circle_expired`）。
 
 ---

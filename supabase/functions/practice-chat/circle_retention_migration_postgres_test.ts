@@ -206,7 +206,7 @@ async function keys(db: PGlite, sql: string): Promise<string[]> {
   return (await db.query<{ k: string }>(sql)).rows.map((row) => row.k).sort();
 }
 
-Deno.test("日期案例的時鐘是固定的：同一筆交易裡分開的查詢、清理函式看到同一個 now()", async () => {
+Deno.test("日期案例在同一筆交易裡跑：withFrozenDb 裡分開的查詢看到同一個 now()（拿掉 BEGIN 就紅）", async () => {
   await withFrozenDb(async (db) => {
     const first = (await db.query<{ t: string }>(`SELECT now()::TEXT AS t`)).rows[0].t;
     await db.query(`SELECT pg_sleep(0.02)`);
