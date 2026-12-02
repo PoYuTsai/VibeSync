@@ -21,6 +21,9 @@
 #   名冊與爆文測試會讀 assets/ 與 supabase/storage/ 底下的圖檔確認存在。
 # - circle_global_migration_source_test.ts 守生活圈 M1 migration 的權限樣板與常數雙向比對；
 #   它的 PGlite 版（circle_global_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
+# - circle_user_layer_migration_source_test.ts 守生活圈 M2（per-user 表與 RPC，PR-6a）的權限樣板、
+#   隱私牆與常數雙向比對；它的 PGlite 版（circle_user_layer_migration_postgres_test.ts）在 CI 的
+#   Postgres 步驟跑。
 # - circle_cost_test.ts 守生活圈 D27 花費保險絲：單價、尖峰時段與成本表照抄規格 11A.1／11A.2
 #   釘死（這份清單也是部署前關卡，所以測試不讀 docs/），帳本與 RPC 的名字對 M1 migration，
 #   旗標關＝零 DB 讀寫、DB 壞掉 fail-open。deepseek_test.ts 守 DeepSeek 呼叫與用量解析
@@ -102,6 +105,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_policy_test.ts \
   supabase/functions/practice-chat/circle_validate_test.ts \
   supabase/functions/practice-chat/circle_global_migration_source_test.ts \
+  supabase/functions/practice-chat/circle_user_layer_migration_source_test.ts \
   supabase/functions/practice-chat/circle_cost_test.ts \
   supabase/functions/practice-chat/deepseek_test.ts \
   supabase/functions/practice-chat/circle_store_test.ts \
