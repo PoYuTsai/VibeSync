@@ -372,10 +372,8 @@ export function arrangeDirections(
     spec.sweetShort !== true;
   const warmTargets = base.filter(isWarmCard).length;
 
-  // 撒嬌只出兩張多的第三張（接她帶情緒的那句、走向「停在這」，rules.ts sweetTwoCards）照原樣留著，不換走向。
   const isAcceptTarget = (spec: CardSpec) =>
-    spec.task === "接住" && (allSweet || spec.sweetShort !== true) &&
-    spec.herState !== true;
+    spec.task === "接住" && (allSweet || spec.sweetShort !== true);
   // 第一張接住（D6 從推進改來的那張不算）維持現況、不給走向。她只傳了甜話時照 D5，三張都分。
   const keepIndex = allSweet ? -1 : specs.findIndex(isAcceptTarget);
   const firstAccept = keepIndex >= 0 ? base[keepIndex] : undefined;

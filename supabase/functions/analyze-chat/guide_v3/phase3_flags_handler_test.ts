@@ -37,7 +37,6 @@ import {
   type V3HarnessOutcome,
   v3HarnessStage,
 } from "./v3_stream_harness.ts";
-import { DIRECTION_TEXT } from "./card_directions.ts";
 
 const IMPORT_ENV: Record<string, string> = {
   SUPABASE_URL: "http://supabase.test",
@@ -464,41 +463,6 @@ Deno.test("從正式入口：ANALYZE_GUIDE_V3_SWEET_TWO=on（甜話短回也開�
   assert(second.includes("不問問題"), second);
   assert(!second.includes(SWEET_SHORT_CARD_PART), second);
   assertEquals(cardEvents(on).length, 2);
-});
-
-Deno.test("從正式入口：撒嬌只出兩張開、她撒嬌又說了帶情緒的話：排三張——第三張接住她那句、接下來是「停在這」原本的寫法、不問問題；讀局面與寫卡的系統提示詞一字不差", async () => {
-  // 她先撒嬌一句很短的甜話，再說累到頭痛（句子全新；讀局面標情感）。Bruce 2026-12-02：兩張比較自然，但會忽略她當下的狀態。
-  const messages: readonly Msg[] = [
-    { isFromMe: true, content: "還在公司嗎" },
-    { isFromMe: false, content: "想你🥺" },
-    { isFromMe: false, content: "今天累到頭好痛" },
-  ];
-  const read: Rec = {
-    ...SWEET_READ,
-    readForUser: "你們在交往，她跟你撒嬌說想你，也說累到頭痛。",
-    worthyLines: [
-      { line: 1, label: "想他", kind: "撒嬌" },
-      { line: 2, label: "累到頭痛", kind: "情感" },
-    ],
-  };
-  const off = await analyze({ env: SWEET_ON, messages, read });
-  const on = await analyze({ env: SWEET_TWO_ON, messages, read });
-  assertEquals(on.status, 200);
-  assert(sameBody(on, off, "read"));
-  assertEquals(
-    systemOf(bodyOf(on, "write")!),
-    systemOf(bodyOf(off, "write")!),
-  );
-  assertEquals(cardCountOf(on), 3);
-  const [first, second, third] = specLines(on);
-  assert(first.includes(SWEET_SHORT_CARD_PART), first);
-  assert(second.includes(`接下來：${SWEET_TWO_NEXT_TEXT}`), second);
-  assert(third.includes("今天累到頭好痛"), third);
-  assert(third.includes(`接下來：${DIRECTION_TEXT["停在這"]}`), third);
-  assert(third.includes("不問問題"), third);
-  assert(!third.includes(SWEET_TWO_NEXT_TEXT), third);
-  assert(!third.includes(SWEET_SHORT_CARD_PART), third);
-  assertEquals(cardEvents(on).length, 3);
 });
 
 Deno.test("從正式入口：撒嬌只出兩張沒設、off、test 但不是測試帳號、打錯、兩段式沒開：每一個請求都跟沒設一字不差；test 加測試帳號就開；甜話短回沒開時開了也沒作用", async () => {

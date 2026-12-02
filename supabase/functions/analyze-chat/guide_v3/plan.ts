@@ -107,8 +107,7 @@ function withAnswers(
   twoStage: TwoStageTags | undefined,
   /// 甜話短回（開關 ANALYZE_GUIDE_V3_SWEET_SHORT）：她最新那句是很短的甜話時改排（rules.ts arrangeSweetShort）。
   sweetShort = false,
-  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：甜話短回成立時只出 2 張，她還說了帶情緒的話時 3 張
-  ///（rules.ts sweetTwoCards）。
+  /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：甜話短回成立時只出 2 張（rules.ts sweetTwoCards）。
   sweetTwo = false,
 ): CardSpec[] {
   if (!twoStage || specs.length === 0) return specs;
@@ -207,8 +206,8 @@ export function planTurn(
     ///（rules.ts arrangeCards、tensionInvited）。沒給跟今天一樣。
     readonly jokeGate?: boolean;
     /// 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，#127 刀 3a）：只在甜話短回也開時有作用。甜話短回成立、她心情不差、沒有推進
-    /// 時只出 2 張：甜話短回那張，加一張接住、走向「停在這」；她還說了帶情緒的話時再加一張接那句（rules.ts sweetTwoCards，
-    /// Bruce 2026-12-02）。她心情差又撒嬌照今天三張（Bruce 11/23 裁決），有推進照今天。沒給跟今天一樣。
+    /// 時只出 2 張：甜話短回那張，加一張接住、走向「停在這」（rules.ts sweetTwoCards）。她心情差又撒嬌照今天三張（Bruce 11/23
+    /// 裁決），有推進照今天。沒給跟今天一樣。
     readonly sweetTwo?: boolean;
   } = {},
 ): GuideV3Plan {

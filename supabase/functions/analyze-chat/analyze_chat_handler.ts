@@ -2040,8 +2040,7 @@ Return \`optimizedMessage\` in the structured JSON response.`,
         // 她說想去不算約（開關 ANALYZE_GUIDE_V3_OPEN_WINDOW_STRICT，off／test／on，每次請求讀；#127 規格刀 5，Bruce 2026-12-01「照規格
         // 的預設」）：只在兩段式開時有作用；讀局面多「開窗」的定義，B13 觸發換成同一個說法，排卡規則不變。沒開就一字不變。
         // 撒嬌只出兩張（開關 ANALYZE_GUIDE_V3_SWEET_TWO，off／test／on，每次請求讀；#127 規格刀 3a，Bruce 2026-12-01「照規格的預設」）：
-        // 只在兩段式與甜話短回都生效時有作用（stream_flow.ts 把關）；甜話短回成立、她心情不差、沒有推進時只出 2 張（她還說了帶情緒
-        // 的話時 3 張）。沒開就一字不變。
+        // 只在兩段式與甜話短回都生效時有作用（stream_flow.ts 把關）；甜話短回成立、她心情不差、沒有推進時只出 2 張。沒開就一字不變。
         sweetTwo: twoStage && shouldUseGuideV3SweetTwo({
           mode: guideV3Mode(Deno.env.get("ANALYZE_GUIDE_V3_SWEET_TWO")),
           accountIsTest,
