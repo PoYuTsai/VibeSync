@@ -105,6 +105,11 @@ export function isCircleMode(value: unknown): value is CircleMode {
 /** 請求內的死線（8.2：總死線 8 秒）；背景補生成另給一段。 */
 export const CIRCLE_REQUEST_DEADLINE_MS = 8_000;
 export const CIRCLE_BACKGROUND_DEADLINE_MS = 25_000;
+/**
+ * 讀 likedByMe 的期限（#148 主審 P2）：動態、串詳情、個人頁都要等它；查詢變慢或連線停住時，
+ * 過了就取消、記一筆、照預設值回，已經組好的那一頁不被它拖住。正常一次查詢遠低於這個數。
+ */
+export const CIRCLE_LIKES_READ_DEADLINE_MS = 1_500;
 /** 回覆分頁一次讀 100 則貼文，最多讀 10 次（7 天最多 924 則，讀得完）。 */
 const CIRCLE_REPLIES_PAGE_LIMIT = 100;
 const CIRCLE_REPLIES_MAX_PAGES = 10;
@@ -133,6 +138,7 @@ export interface CircleHandlerDeps {
   /** 測試注入：縮短死線。 */
   requestDeadlineMs?: number;
   backgroundDeadlineMs?: number;
+  likesReadDeadlineMs?: number;
 }
 
 export interface CircleHandlerResult {
@@ -676,6 +682,36 @@ function featuresOf(deps: CircleHandlerDeps) {
 }
 
 /**
+ * 在期限內讀按過讚的鍵；過了期限就取消這次讀取（supabase-js 會中斷請求），回 "timeout"。
+ * 讀取先回來時清掉計時器，不留下掛著的 timer。
+ */
+async function readLikedKeysWithin(
+  deps: CircleHandlerDeps,
+  userId: string,
+  keys: readonly string[],
+  deadlineMs: number,
+): Promise<Set<string> | null | "timeout"> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve("timeout");
+    }, Math.max(1, deadlineMs));
+  });
+  try {
+    return await Promise.race([
+      listCircleLikedKeys(deps.supabase, userId, keys, {
+        signal: controller.signal,
+      }),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * 按讚的旗標開著時，把這位使用者按過讚的貼文與留言標上 `likedByMe`，讚數加上他自己那一個
  * （模擬的讚數不含他；不加的話他按讚之後重整，數字會倒退一格）。讀不到就照預設值回，
  * 不擋整頁（按讚是個人化，不是內容）。
@@ -691,7 +727,12 @@ async function markLiked(
   if (!deps.likesEnabled) return;
   const keys = [...posts.map((p) => p.key), ...comments.map((c) => c.key)];
   if (keys.length === 0) return;
-  const liked = await listCircleLikedKeys(deps.supabase, userId, keys);
+  const deadlineMs = deps.likesReadDeadlineMs ?? CIRCLE_LIKES_READ_DEADLINE_MS;
+  const liked = await readLikedKeysWithin(deps, userId, keys, deadlineMs);
+  if (liked === "timeout") {
+    logWarn("practice_circle_likes_timeout", { keys: keys.length, deadlineMs });
+    return;
+  }
   if (liked === null) {
     logWarn("practice_circle_likes_unavailable", { keys: keys.length });
     return;
@@ -1240,6 +1281,7 @@ async function like(args: {
   deps: CircleHandlerDeps;
 }): Promise<CircleHandlerResult> {
   const { body, userId, now, deps } = args;
+  // 第二道防線：handler 在按讚的旗標關著時不會送進來（走原本的驗證、回 400 invalid_mode）。
   if (!deps.likesEnabled) {
     return { body: { error: "practice_circle_likes_unavailable" }, status: 404 };
   }
@@ -1270,7 +1312,13 @@ async function like(args: {
       const already = await listCircleLikedKeys(deps.supabase, userId, [
         request.targetKey,
       ]);
-      if (already?.has(request.targetKey)) {
+      if (already === null) {
+        // 讀不到他按過沒有：不能回「對象不存在」，資料庫裡可能真的有這個讚，App 會回滾成
+        // 沒按。照一般的失敗回 500（#148 主審 P2）。
+        logWarn("practice_circle_like_replay_check_failed", {});
+        return { body: { error: "practice_circle_failed" }, status: 500 };
+      }
+      if (already.has(request.targetKey)) {
         return {
           body: { liked: true, changed: false, capped: false },
           status: 200,

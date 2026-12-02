@@ -3,6 +3,7 @@
 import {
   assert,
   assertEquals,
+  assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
@@ -23,7 +24,7 @@ import {
 } from "./circle_thread_plan.ts";
 import { circleViralPost } from "./circle_viral_posts.ts";
 import type { DeepSeekArgs, DeepSeekResult } from "./deepseek.ts";
-import { run } from "./handler_test_fake.ts";
+import { makeFake, makeRequest, run } from "./handler_test_fake.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { GIRL_PROFILES } from "./practice_persona.ts";
 
@@ -52,6 +53,8 @@ interface FakeOptions {
   likedKeys?: string[];
   /** M2：list_practice_circle_likes 回錯誤。 */
   likesReadError?: boolean;
+  /** M2：list_practice_circle_likes 卡住（見 LikesStall）。 */
+  likesReadStall?: LikesStall;
   /** M2：set_practice_circle_like 回的列（預設照 p_liked 回 changed=true）。 */
   setLikeRow?: Row;
   setLikeError?: boolean;
@@ -63,6 +66,16 @@ interface FakeOptions {
   circlePostsError?: boolean;
   threadsError?: boolean;
   branchError?: boolean;
+}
+
+/**
+ * 讀讚卡住：等 `release` 才回。`honorsAbort` 時查詢支援 `.abortSignal()`（同 supabase-js），
+ * 取消就立刻回錯誤並記下 `aborted`；不支援時取消沒有用，只能靠呼叫端不等它。
+ */
+interface LikesStall {
+  release: Promise<void>;
+  honorsAbort: boolean;
+  aborted: boolean;
 }
 
 function circleRow(opts: {
@@ -208,6 +221,29 @@ function fakeSupabase(options: FakeOptions) {
             k,
           ) => ({ target_key: k, target_kind: "post" }))
           : [];
+        const stall = options.likesReadStall;
+        if (stall) {
+          type Reply = { data: unknown; error: { message: string } | null };
+          let settle!: (value: Reply) => void;
+          const pending = new Promise<Reply>((resolve) => {
+            settle = resolve;
+          });
+          const result: Reply = { data, error: null };
+          stall.release.then(() => settle(result));
+          const query = {
+            then: pending.then.bind(pending),
+            abortSignal(signal: AbortSignal) {
+              if (stall.honorsAbort) {
+                signal.addEventListener("abort", () => {
+                  stall.aborted = true;
+                  settle({ data: null, error: { message: "AbortError" } });
+                });
+              }
+              return query;
+            },
+          };
+          return query;
+        }
       } else if (fn === "set_practice_circle_like") {
         if (options.setLikeError) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
@@ -1692,8 +1728,23 @@ const M2_CALLS = [
   "increment_model_usage",
 ];
 
-Deno.test('handler：MOMENT_CIRCLE_LIKES_ENABLED 只有 "true" 才開按讚；其他值 features 沒有 likes、按讚回 404、不碰 M2', async () => {
-  for (const flag of [undefined, "", "1", "TRUE", " true"]) {
+/** 假 handler 的呼叫紀錄（資料庫讀寫、RPC、模型呼叫、事件），比對兩次請求走的路是否一樣。 */
+function handlerTrace(state: ReturnType<typeof makeFake>["state"]) {
+  const { backgroundTasks: _tasks, ...rest } = state;
+  return rest;
+}
+
+Deno.test('handler：MOMENT_CIRCLE_LIKES_ENABLED 只有 "true" 才開按讚；其他值 features 沒有 likes，按讚的請求跟還沒有這個 mode 時逐位元組一樣', async () => {
+  const likeBody = {
+    mode: "practice_circle_like",
+    targetKey: `c:pb_001:${TODAY}:0`,
+    targetKind: "post",
+    liked: true,
+  };
+  // 基準：不存在的 mode 走的路，就是合併按讚之前 main 對 practice_circle_like 走的路
+  // （validateRequest → 400 invalid_mode）（#148 主審 P2）。
+  const unknownBody = { ...likeBody, mode: "practice_circle_no_such_mode" };
+  for (const flag of [undefined, "", "1", "TRUE", " true", "false"]) {
     const env = { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: flag };
     const feed = await run({ env, drawEvents: [] }, { mode: "practice_circle_feed" });
     assertEquals(
@@ -1701,21 +1752,45 @@ Deno.test('handler：MOMENT_CIRCLE_LIKES_ENABLED 只有 "true" 才開按讚；�
       { circle: true, replies: false, dmQuote: false },
       `${String(flag)}：關著時跟 PR-4c 逐位元組一樣，不多出 likes`,
     );
-    const liked = await run({ env, drawEvents: [] }, {
-      mode: "practice_circle_like",
-      targetKey: `c:pb_001:${TODAY}:0`,
-      targetKind: "post",
-      liked: true,
-    });
+    const liked = makeFake({ env, drawEvents: [] });
+    const likedResponse = await liked.handler(makeRequest(likeBody));
+    const base = makeFake({ env, drawEvents: [] });
+    const baseResponse = await base.handler(makeRequest(unknownBody));
     assertEquals(
-      [liked.response.status, liked.json.error],
-      [404, "practice_circle_likes_unavailable"],
+      [likedResponse.status, await likedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
       String(flag),
     );
-    assert(
-      !liked.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)),
-      String(flag),
+    assertEquals([baseResponse.status, await baseResponse.text()], [400, '{"error":"invalid_mode"}']);
+    assertEquals(
+      handlerTrace(liked.state),
+      handlerTrace(base.state),
+      `${String(flag)}：資料庫、RPC 與模型的呼叫也跟基準一樣`,
     );
+    assert(!liked.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)), String(flag));
+  }
+  // 兩個旗標都開：按讚真的進到 like()（先算限流），不是 400 invalid_mode（預審 P3）。
+  const bothOn = makeFake({
+    env: { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: "true" },
+    drawEvents: [],
+  });
+  const bothOnResponse = await bothOn.handler(makeRequest(likeBody));
+  assert(bothOnResponse.status !== 400, `兩個都開時不走原本的驗證（${bothOnResponse.status}）`);
+  assert((await bothOnResponse.text()) !== '{"error":"invalid_mode"}');
+  assert(bothOn.state.rpcCalls.some((c) => c.fn === "increment_model_usage"), "按讚先算限流");
+  // 生活圈關著、按讚開著：生活圈整個不進來，照舊 400，跟基準一樣。
+  for (const circle of [undefined, "false"]) {
+    const env = { MOMENT_CIRCLE_ENABLED: circle, MOMENT_CIRCLE_LIKES_ENABLED: "true" };
+    const liked = makeFake({ env, drawEvents: [] });
+    const likedResponse = await liked.handler(makeRequest(likeBody));
+    const base = makeFake({ env, drawEvents: [] });
+    await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [likedResponse.status, await likedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(circle),
+    );
+    assertEquals(handlerTrace(liked.state), handlerTrace(base.state), String(circle));
   }
   const on = await run({
     env: { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_LIKES_ENABLED: "true" },
@@ -1804,6 +1879,50 @@ Deno.test("旗標開著但讀不到按讚：照預設值回整頁，不擋", asy
     on.json.items.map((i: { key: string; likedByMe: boolean; counts: { likes: number } }) => [i.key, i.likedByMe, i.counts.likes]),
     off.json.items.map((i: { key: string; counts: { likes: number } }) => [i.key, false, i.counts.likes]),
   );
+});
+
+Deno.test("likedByMe 的讀取過了期限：照預設值回整頁、不等它；查詢支援取消時真的取消（動態、串詳情、個人頁）", async () => {
+  const reads = [
+    ["practice_circle_feed", {}],
+    ["practice_circle_thread", { postKey: POST_KEY }],
+    ["practice_circle_profile", { authorId: "pb_001" }],
+    ["practice_circle_profile", { authorId: "pb_003", tab: "replies" }],
+  ] as const;
+  for (const [mode, body] of reads) {
+    for (const honorsAbort of [false, true]) {
+      const label = `${mode}／${honorsAbort ? "支援取消" : "不支援取消"}`;
+      let release!: () => void;
+      const stall: LikesStall = {
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+        honorsAbort,
+        aborted: false,
+      };
+      // 卡住的讀取 1 秒後才放行：沒有期限的話這一頁會等到那時候。
+      const releaseTimer = setTimeout(() => release(), 1_000);
+      const base: FakeOptions = {
+        ...BASIC,
+        threads: [threadRow(POST_KEY, 0, COMMENTS)],
+      };
+      const started = Date.now();
+      const slow = await call(
+        mode,
+        body,
+        { ...base, likedKeys: [POST_KEY], likesReadStall: stall },
+        { ...LIKES_ON, likesReadDeadlineMs: 20 },
+      );
+      const elapsed = Date.now() - started;
+      clearTimeout(releaseTimer);
+      release();
+      assertEquals(slow.status, 200, label);
+      assert(elapsed < 800, `${label}：沒有等卡住的讀取（${elapsed}ms）`);
+      assertEquals(stall.aborted, honorsAbort, `${label}：期限到了就取消`);
+      // 照預設值：跟他一個讚都沒按過時的回應一模一樣。
+      const none = await call(mode, body, { ...base, likedKeys: [] }, LIKES_ON);
+      assertEquals(slow.json, none.json, label);
+    }
+  }
 });
 
 Deno.test("旗標開著：單串的貼文、留言、串預覽都標出他按過的讚；個人頁兩個分頁也是", async () => {
@@ -2053,7 +2172,7 @@ Deno.test("按讚的限流：超過就 429（不讀不寫）；計數表壞掉�
   assert(broken.calls.some((c) => c.fn === "set_practice_circle_like"));
 });
 
-Deno.test("按讚：剛好跨過 7 天邊界重送，已經按過的回「按過了」不寫；沒按過的照樣 404", async () => {
+Deno.test("按讚：剛好跨過 7 天邊界重送，已經按過的回「按過了」不寫；沒按過的照樣 404；讀不到有沒有按過回 500", async () => {
   const eighthDay = addDaysToIsoDate(TODAY, -7);
   const oldKey = `c:pb_006:${eighthDay}:0`;
   const options: FakeOptions = {
@@ -2079,7 +2198,9 @@ Deno.test("按讚：剛好跨過 7 天邊界重送，已經按過的回「按過
     ...options,
     likesReadError: true,
   }, LIKES_ON);
-  assertEquals(unreadable.status, 404, "查不到原本有沒有按，就照看不到回");
+  // 讀不到原本有沒有按：不能說對象不存在（他可能真的按過），照一般的失敗回（#148 主審 P2）。
+  assertEquals([unreadable.status, unreadable.json.error], [500, "practice_circle_failed"]);
+  assert(!unreadable.calls.some((c) => c.fn === "set_practice_circle_like"), "不寫");
 });
 
 Deno.test("按讚：讀不到貼文、串或分支時回 500，絕不跳過檢查直接寫", async () => {
@@ -2164,6 +2285,160 @@ Deno.test("canLike：旗標開著才有；串詳情打開她第 8 天的貼文�
   assert(!("canLike" in off.json.post));
 });
 
+/**
+ * 拿掉註解，只留程式：行首的 `//` 整行不看；行首的 `/*` 開一段區塊註解，同一行收掉時後面的程式
+ * 照看，沒收掉就一直不看到 `*` + `/` 那一行為止，收尾那行後面的程式也照看。`*` 開頭的行只有在
+ * 區塊註解裡才算註解（不然可能是換行的乘號，預審 P3）。行中間的註解留著：多看不會漏，最多讓
+ * 下面的掃描誤判而失敗（安全的方向）。區塊註解一直沒收尾就丟例外。
+ */
+function withoutLeadingComments(source: string, label: string): string {
+  const out: string[] = [];
+  let inBlock = false;
+  for (const raw of source.split("\n")) {
+    let line = raw;
+    if (inBlock) {
+      const end = line.indexOf("*/");
+      if (end < 0) {
+        out.push("");
+        continue;
+      }
+      line = line.slice(end + 2);
+      inBlock = false;
+    }
+    for (;;) {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith("//")) {
+        line = "";
+        break;
+      }
+      if (!trimmed.startsWith("/*")) break;
+      const open = line.indexOf("/*");
+      const end = line.indexOf("*/", open + 2);
+      if (end < 0) {
+        inBlock = true;
+        line = "";
+        break;
+      }
+      line = line.slice(end + 2);
+    }
+    out.push(line);
+  }
+  if (inBlock) throw new Error(`${label}：區塊註解沒有收尾`);
+  return out.join("\n");
+}
+
+/**
+ * 一支檔案裡所有的 import 與 export-from 引用的本地模組（./、../ 開頭）。遇到認不得的寫法就丟
+ * 例外，讓測試失敗（#148 主審 P3：原本只認雙引號的 `from "./…ts"`，動態 import、只有副作用的
+ * import、單引號都看不到）。`import.meta` 不算 import。
+ */
+function localImportsOf(source: string, label: string): string[] {
+  const code = withoutLeadingComments(source, label);
+  const spec = String.raw`(["'])([^"'\n]+)\1`;
+  const importForms = [
+    new RegExp(String.raw`import\s+(?:type\s+)?[\w$*{},\s]+?\s+from\s+` + spec, "y"),
+    new RegExp(String.raw`import\s+` + spec, "y"),
+    new RegExp(String.raw`import\s*\(\s*` + spec + String.raw`\s*\)`, "y"),
+  ];
+  const exportFrom = new RegExp(
+    String.raw`export\s+(?:type\s+)?[\w$*{},\s]+?\s+from\s+` + spec,
+    "y",
+  );
+  const specs: string[] = [];
+  const covered: Array<[number, number]> = [];
+  for (const match of code.matchAll(/\bimport\b/g)) {
+    const at = match.index!;
+    if (/^import\s*\.\s*meta\b/.test(code.slice(at))) continue;
+    let hit: RegExpExecArray | null = null;
+    for (const form of importForms) {
+      form.lastIndex = at;
+      hit = form.exec(code);
+      if (hit) break;
+    }
+    if (!hit) {
+      throw new Error(`${label}：認不得的 import 寫法：${code.slice(at, at + 60)}`);
+    }
+    specs.push(hit[hit.length - 1]);
+    covered.push([at, at + hit[0].length]);
+  }
+  for (const match of code.matchAll(/\bexport\b/g)) {
+    exportFrom.lastIndex = match.index!;
+    const hit = exportFrom.exec(code);
+    if (hit) {
+      specs.push(hit[2]);
+      covered.push([match.index!, match.index! + hit[0].length]);
+    }
+  }
+  for (const match of code.matchAll(/\bfrom\s*["']/g)) {
+    const at = match.index!;
+    if (!covered.some(([start, end]) => at >= start && at < end)) {
+      throw new Error(
+        `${label}：認不得的 from 寫法：${code.slice(Math.max(0, at - 40), at + 40)}`,
+      );
+    }
+  }
+  return specs.filter((s) => s.startsWith("./") || s.startsWith("../"));
+}
+
+Deno.test("隱私牆的 import 掃描：單雙引號、副作用、動態、type、多行、re-export 都認得；認不得的寫法讓測試失敗", () => {
+  const source = [
+    `import { a } from "./a.ts";`,
+    `import b from './b.ts';`,
+    `import "./c.ts";`,
+    `import type { D } from "./d.ts";`,
+    `export * from './e.ts';`,
+    `export { f } from "./f.ts";`,
+    `const g = await import('./g.ts');`,
+    `import { h } from "https://deno.land/std@0.168.0/h.ts";`,
+    `const url = import.meta.url;`,
+    `// import "./commented.ts";`,
+    `import {`,
+    `  i,`,
+    `  j,`,
+    `} from "../ij.ts";`,
+    `/* 同一行收掉的區塊註解 */ import "./k.ts";`,
+    `/**`,
+    ` * 多行的區塊註解 import "./not-code.ts"`,
+    ` */ import "./l.ts";`,
+    `const n = 2`,
+    `  * (await import("./m.ts")).k;`,
+    `import`,
+    `  * as ns from "./o.ts";`,
+  ].join("\n");
+  assertEquals(
+    localImportsOf(source, "t").sort(),
+    [
+      "../ij.ts",
+      "./a.ts",
+      "./b.ts",
+      "./c.ts",
+      "./d.ts",
+      "./e.ts",
+      "./f.ts",
+      "./g.ts",
+      "./k.ts",
+      "./l.ts",
+      "./m.ts",
+      "./o.ts",
+    ],
+  );
+  // export 的名字是字串（ES2022）這種認不得的 from 寫法，由 from 的檢查擋下。
+  assertThrows(
+    () => localImportsOf(`export { x as "y" } from "./a.ts";`, "t"),
+    Error,
+    "認不得的 from 寫法",
+  );
+  assertThrows(() => localImportsOf(`/* 沒收尾\nimport "./a.ts";`, "t"), Error, "區塊註解沒有收尾");
+  for (
+    const bad of [
+      "const m = await import(name);",
+      "const m = await import(`./${x}.ts`);",
+    ]
+  ) {
+    assertThrows(() => localImportsOf(bad, "t"), Error, "認不得的 import 寫法");
+  }
+});
+
 Deno.test("隱私原始碼守門：生成用的檔案與它們 import 的每一支，都碰不到 M2 的任何表、函式與模組", async () => {
   const m2 = await Deno.readTextFile(
     new URL(
@@ -2194,8 +2469,8 @@ Deno.test("隱私原始碼守門：生成用的檔案與它們 import 的每一�
     for (const name of forbidden) {
       assert(!source.includes(name), `${href.split("/functions/")[1]} 碰到 ${name}`);
     }
-    for (const match of source.matchAll(/from\s+"(\.{1,2}\/[^"]+\.ts)"/g)) {
-      queue.push(new URL(match[1], href).href);
+    for (const spec of localImportsOf(source, href.split("/functions/")[1])) {
+      queue.push(new URL(spec, href).href);
     }
   }
   assert(seen.size > 5, `要真的走過 import 鏈（走了 ${seen.size} 支）`);

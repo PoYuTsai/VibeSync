@@ -929,14 +929,15 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
 - `mode: practice_circle_like`，冪等，App 端樂觀更新，失敗回滾。
 - 她的貼文被按讚會進足跡記憶（第 10 節）；按讚不叫模型。
 
-**PR-7 按讚實作定案**（修訂二十四；`circle_feed_handler.ts` 的 `practice_circle_like`、M2 的包裝 `circle_user_store.ts`）：
+**PR-7 按讚實作定案**（修訂二十四；#148 主審第 1 輪的修正另記在各條；`circle_feed_handler.ts` 的 `practice_circle_like`、M2 的包裝 `circle_user_store.ts`）：
 
-- **旗標**：`MOMENT_CIRCLE_LIKES_ENABLED` 要嚴格是 `"true"`（13.3）。關著時完全不碰 M2，回應跟 PR-4c 逐位元組一樣：`features` 不多出 `likes`、貼文沒有 `canLike`、`likedByMe` 一律 false，`practice_circle_like` 回 404 `practice_circle_likes_unavailable`。打開之前要先套 M2 與 M3（5.4：30 天刪除才成立），也要先更新隱私說明（12.1）。
+- **旗標**：`MOMENT_CIRCLE_LIKES_ENABLED` 要嚴格是 `"true"`（13.3）。關著時完全不碰 M2，回應跟 PR-4c 逐位元組一樣：`features` 不多出 `likes`、貼文沒有 `canLike`、`likedByMe` 一律 false。`practice_circle_like` 這個 mode 在 handler 就不收，照舊走原本的驗證、回 400 `invalid_mode`，跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2，Bruce 2026-12-02 選定；測試拿一個不存在的 mode 當基準，比對狀態碼、回應文字與每一次資料庫呼叫）。`circle_feed_handler.ts` 裡直接呼叫時仍回 404 `practice_circle_likes_unavailable`，當第二道防線。打開之前要先套 M2 與 M3（5.4：30 天刪除才成立；Eric 2026-12-02 台北 21:50、21:51 已套用到 production，見 #148 的留言），也要先更新隱私說明（12.1）。
 - **請求與回應**：`{mode: "practice_circle_like", targetKey, targetKind: "post"|"comment"|"reply", liked: true|false, postKey?}`，回 200 `{liked, changed, capped}`，冪等。分支節點（`u:{uuid}`）按讚要帶 `postKey`（節點所在的那一串），取消讚可以不帶。格式不對回 400 `invalid_like_request`；看不到回 404 `target_not_found`；讀寫失敗回 500 `practice_circle_failed`。
-- **只收看得到、7 天內的對象**（5.4 的 PR-7 要求）：貼文要抽到（她的）、作者在名冊裡、沒被有條件領域或停用爆文篩掉、到了發文時刻，而且在 feed 的 7 天內；留言要已經到時間；分支節點要是他這一串看得到的 AI 回覆。取消讚不看對象，不讀貼文也不讀串。看不到、但他其實已經按過的（例如剛好跨過 7 天邊界時重送），回 200 `{liked: true, changed: false}`，不會讓 App 以為沒按到。
+- **只收看得到、7 天內的對象**（5.4 的 PR-7 要求）：貼文要抽到（她的）、作者在名冊裡、沒被有條件領域或停用爆文篩掉、到了發文時刻，而且在 feed 的 7 天內；留言要已經到時間；分支節點要是他這一串看得到的 AI 回覆。取消讚不看對象，不讀貼文也不讀串。看不到、但他其實已經按過的（例如剛好跨過 7 天邊界時重送），回 200 `{liked: true, changed: false}`，不會讓 App 以為沒按到。查有沒有按過的那一次讀不到時回 500 `practice_circle_failed` 並記 log，不回 404：資料庫裡可能真的有這個讚（#148 主審 P2）。
 - **兩道上限**：M2 的每個台北日 500 個讚，滿了回 200 `{liked: false, changed: false, capped: true}`，不用 429：App 的 practice-chat 把 `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完（PR-7a 預審 P2），上限不是付費牆。另外是來回切換的 per-user 限流：每分鐘 30 次、每天 1000 次（`increment_model_usage` 的 scope `practice_circle_like`，日窗是 UTC 日），超過回 429 `MODEL_RATE_LIMITED`，App 既有的處理會顯示稍等；計數表壞掉就放行、記 log。限流先算、再讀、再寫，濫用的人不會先觸發讀取。
-- **likedByMe 與 canLike**：旗標開著時，動態、單串、個人頁（貼文與回覆分頁）都帶 `likedByMe`，包括串預覽的留言；他按過讚的那一則讚數加上他自己那一個，重整後數字不會倒退。讀不到按讚就照預設值回，不擋整頁。一頁的鍵去重後每 500 個一次讀。每則貼文另帶 `canLike`（在 feed 的 7 天內才是 true）：串詳情可以用貼文鍵打開更舊的貼文（她 8–14 天的貼文、爆文），那些不收按讚。
-- **隱私牆**（12.3）：生成用的檔案與它們 import 的每一支，都不准出現 M2 的任何表名、函式名，也不准 import `circle_user_store.ts`、`circle_user_db_contract.ts`；原始碼測試沿著 import 鏈檢查。
+- **likedByMe 與 canLike**：旗標開著時，動態、單串、個人頁（貼文與回覆分頁）都帶 `likedByMe`，包括串預覽的留言；他按過讚的那一則讚數加上他自己那一個，重整後數字不會倒退。讀不到按讚就照預設值回，不擋整頁。這次讀取有 1.5 秒的期限（`CIRCLE_LIKES_READ_DEADLINE_MS`）：查詢變慢或連線停住時，過了就取消請求（supabase-js 的 `abortSignal`）、記一筆 `practice_circle_likes_timeout`、照預設值回，已經組好的那一頁不被它拖住（#148 主審 P2）。它排在請求內的生成（8 秒死線）之後，最壞情況下整頁多等這 1.5 秒，仍在 App 的 16 秒逾時內；PR-8 要把 `practice_circle_providers.dart` 逾時註解裡的伺服器最壞時間加上這 1.5 秒。回應的形狀不對（不是陣列、列缺了欄位）也當成讀不到，不當成「沒有讚」（#148 主審 P3）。一頁的鍵去重後每 500 個一次讀。每則貼文另帶 `canLike`（在 feed 的 7 天內才是 true）：串詳情可以用貼文鍵打開更舊的貼文（她 8–14 天的貼文、爆文），那些不收按讚。
+- **隱私牆**（12.3）：生成用的檔案與它們 import 的每一支，都不准出現 M2 的任何表名、函式名，也不准 import `circle_user_store.ts`、`circle_user_db_contract.ts`；原始碼測試沿著 import 鏈檢查。單引號、只有副作用的 import、動態 import、re-export 都跟著走，行首的註解（包括收尾那行後面還有程式的區塊註解）照實拿掉；遇到認不得的 import 或 from 寫法、或區塊註解沒收尾，就讓測試失敗（#148 主審 P3）。
+- **打開旗標之前還剩的**（2026-12-02）：#148 主審的三個 P2 與兩個 P3 都在這裡修了；剩下隱私說明（12.1）更新與 PR-8 上線。主審另外提醒：同一個對象「先按、後取消」同時送到時，伺服器不保證照送達的順序完成，最後可能留下讚，要靠 PR-8 排隊送（下一條）。
 - **PR-8 要照做的**：按讚按鈕看 `features.likes`（不是 `features.replies`，App 的 `CircleFeatures.replies` 註解要改）；`capped: true` 時回滾並提示今天按讚到上限；`canLike` 是 false 就不顯示按讚；同一個對象的按讚與取消要排隊送（按讚要先讀再寫、取消直接寫，快速連點可能顛倒順序）。
 - **不在這裡做的**：回覆、決策閘、懶補與額度（PR-7 的其餘部分）、App 的按讚按鈕（PR-8）、靜音與回報的 mode。
 

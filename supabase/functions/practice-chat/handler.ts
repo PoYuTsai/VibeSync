@@ -279,6 +279,13 @@ const TEMPERATURE_JUDGE_TEMPERATURE = 0.2;
 const DEEPSEEK_TIMEOUT_MS = 30000;
 const TELEMETRY_PERSIST_TIMEOUT_MS = 1500;
 
+/** 生活圈按讚的旗標（13.3）：要嚴格是 "true" 才開，`TRUE`、`1`、前後有空白都不算。 */
+function circleLikesFlagOn(
+  getEnv: (name: string) => string | undefined,
+): boolean {
+  return (getEnv("MOMENT_CIRCLE_LIKES_ENABLED") ?? "") === "true";
+}
+
 function elapsedMilliseconds(startedAt: number): number {
   return Math.max(0, Math.round(performance.now() - startedAt));
 }
@@ -2514,7 +2521,10 @@ export function createPracticeChatHandler(
 
     if (
       isPlainObject(rawBody) && isCircleMode(rawBody.mode) &&
-      (deps.getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true"
+      (deps.getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
+      // 按讚的 mode 只在按讚的旗標開著時進來；關著時照舊走後面的驗證，回 400 invalid_mode，
+      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。
+      (rawBody.mode !== "practice_circle_like" || circleLikesFlagOn(deps.getEnv))
     ) {
       // 生活圈（PR-4c）：唯讀＋有界補生成。旗標不是 "true" 時完全不進這裡，
       // 這幾個 mode 照舊走後面的路徑（既有行為逐位元組不變）。
@@ -2544,8 +2554,7 @@ export function createPracticeChatHandler(
             : null,
           config: circleConfig,
           // 按讚（PR-7）：要嚴格是 "true"；關著時完全不碰 M2（M2 套用之前也安全）。
-          likesEnabled: (deps.getEnv("MOMENT_CIRCLE_LIKES_ENABLED") ?? "") ===
-            "true",
+          likesEnabled: circleLikesFlagOn(deps.getEnv),
           waitUntil: deps.waitUntil,
           storagePublicUrlBase: circleSupabaseUrl.length > 0
             ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
