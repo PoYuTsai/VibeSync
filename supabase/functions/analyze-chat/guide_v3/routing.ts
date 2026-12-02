@@ -257,8 +257,8 @@ export function shouldUseGuideV3OpenWindowStrict(args: {
 
 /// 撒嬌只出兩張（#127 規格第 4 節「刀 3a」，docs/plans/2026-11-27-reply-card-phase3-spec.md；Bruce 2026-12-01「照規格的預設」）：開關
 /// ANALYZE_GUIDE_V3_SWEET_TWO，off／test／on，只在兩段式開時有作用（入口把關），而且要甜話短回（ANALYZE_GUIDE_V3_SWEET_SHORT）也生效
-///（stream_flow.ts）。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的感受
-///（rules.ts sweetTwoCards）。她心情差又撒嬌照今天三張（Bruce 11/23 裁決），有推進照今天。讀局面、提示詞的字、說明步驟都不變。
+///（stream_flow.ts）。甜話短回成立、她心情不差、沒有推進時只出 2 張：甜話短回那張，加一張接住、走向「停在這」回她同樣的感受；
+/// 她還說了帶情緒的話時再加一張接那句（rules.ts sweetTwoCards，Bruce 2026-12-02）。她心情差又撒嬌照今天三張（Bruce 11/23 裁決），有推進照今天。讀局面、提示詞的字、說明步驟都不變。
 /// 沒開跟今天一字不差。
 export function shouldUseGuideV3SweetTwo(args: {
   readonly mode: GuideV3Mode;
