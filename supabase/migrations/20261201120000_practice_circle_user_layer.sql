@@ -484,9 +484,8 @@ BEGIN
        AND NOT pg_catalog.starts_with(p_post_key, 'g:' || p_ai_author_id || ':') THEN
       RAISE EXCEPTION 'insert_practice_circle_user_reply: her reply outside her own post';
     END IF;
-    IF p_ai_visible_at IS NULL
-       OR p_ai_visible_at < v_now - pg_catalog.make_interval(mins => 5)
-       OR p_ai_visible_at > v_now + pg_catalog.make_interval(mins => 900) THEN
+    -- 時間窗等判重之後才檢查（見下面）；這裡只擋沒給。
+    IF p_ai_visible_at IS NULL THEN
       RAISE EXCEPTION 'insert_practice_circle_user_reply: invalid p_ai_visible_at';
     END IF;
     IF p_ai_depth IS NULL OR p_ai_depth < 0 OR p_ai_depth > 255 THEN
@@ -524,6 +523,14 @@ BEGIN
     replies_today := v_count;
     RETURN NEXT;
     RETURN;
+  END IF;
+
+  -- 時間窗在判重之後：隔很久才重送同一個 id，也拿得回原本的結果，不會先被時間擋掉
+  -- （#146 主審 P3）。新的回覆照樣要在容許的範圍內。
+  IF p_ai_action <> 'ignore'
+     AND (p_ai_visible_at < v_now - pg_catalog.make_interval(mins => 5)
+          OR p_ai_visible_at > v_now + pg_catalog.make_interval(mins => 900)) THEN
+    RAISE EXCEPTION 'insert_practice_circle_user_reply: invalid p_ai_visible_at';
   END IF;
 
   IF v_count >= p_daily_quota THEN
@@ -620,7 +627,17 @@ CREATE OR REPLACE FUNCTION public.reserve_practice_circle_ai_reply(
   p_count_user_usage BOOLEAN,
   p_lease_seconds    INTEGER DEFAULT 120
 )
-RETURNS TABLE(claimed BOOLEAN, outcome TEXT, attempt_count SMALLINT)
+RETURNS TABLE(
+  claimed       BOOLEAN,
+  outcome       TEXT,
+  attempt_count SMALLINT,
+  -- 認領到時一併回生成要用的欄位（懶補不用再讀表；#146 主審 P3）；沒認領到都是 NULL。
+  post_key      TEXT,
+  parent_ref    TEXT,
+  author_kind   TEXT,
+  author_id     TEXT,
+  depth         SMALLINT
+)
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
@@ -724,6 +741,11 @@ BEGIN
   claimed := TRUE;
   outcome := NULL;
   attempt_count := v_row.attempts + 1;
+  post_key := v_row.post_key;
+  parent_ref := v_row.parent_ref;
+  author_kind := v_row.author_kind;
+  author_id := v_row.author_id;
+  depth := v_row.depth;
   RETURN NEXT;
 END;
 $$;
@@ -799,7 +821,9 @@ BEGIN
       body = CASE WHEN p_action = 'reply' THEN p_body ELSE NULL END,
       visible_at = CASE
         WHEN p_action = 'ignore' THEN r.visible_at
-        ELSE GREATEST(r.visible_at, v_now)
+        -- 用實際寫入的時刻，不用交易開始的時刻：commit 等鎖或做事的這段時間，使用者如果
+        -- 剛好標了已讀，回覆的 visible_at 不會早於已讀時間而被跳過（#146 主審 P2）。
+        ELSE GREATEST(r.visible_at, pg_catalog.clock_timestamp())
       END,
       model = p_model,
       generation_token = NULL,
@@ -1046,7 +1070,10 @@ BEGIN
                SELECT n.author_kind
                FROM public.practice_circle_replies AS n
                WHERE n.user_id = p_user_id
-                 AND n.id = pg_catalog.substr(u.parent_ref, 3)::UUID
+                 AND n.id = CASE
+                              WHEN pg_catalog.starts_with(u.parent_ref, 'u:')
+                                THEN pg_catalog.substr(u.parent_ref, 3)::UUID
+                            END
              )
              ELSE (
                SELECT c.elem ->> 'author_kind'
@@ -1237,10 +1264,15 @@ BEGIN
            END AS post_key,
            l.created_at AS occurred_at
     FROM public.practice_circle_likes AS l
+    -- 轉型包在 CASE 裡：ON 的條件誰先算 SQL 不保證，換成 Hash Join 時貼文與留言的鍵也會被
+    -- 轉成 UUID 而整支報錯（#146 主審 P2）。CASE 保證只有分支節點的鍵才轉型。
     LEFT JOIN public.practice_circle_replies AS n
       ON l.target_kind = 'reply'
      AND n.user_id = p_user_id
-     AND n.id = pg_catalog.substr(l.target_key, 3)::UUID
+     AND n.id = CASE
+                  WHEN l.target_kind = 'reply'
+                    THEN pg_catalog.substr(l.target_key, 3)::UUID
+                END
     WHERE l.user_id = p_user_id
       AND l.created_at >= p_since
   ) AS i
@@ -1332,7 +1364,12 @@ BEGIN
     user_id, activity_seen_at, intro_seen_at, updated_at
   ) VALUES (
     p_user_id,
-    p_activity_seen_at,
+    -- 最多記到現在：時鐘差容許的未來 5 分鐘內新出現的回覆，不會直接算已讀（#146 主審 P2）。
+    -- 不能直接寫 LEAST：它會略過 NULL，只標說明卡時就會被記成全部已讀。
+    CASE
+      WHEN p_activity_seen_at IS NULL THEN NULL
+      ELSE LEAST(p_activity_seen_at, v_now)
+    END,
     CASE WHEN p_intro_seen THEN v_now ELSE NULL END,
     v_now
   )
@@ -1733,9 +1770,9 @@ IS 'User reports on AI circle content with a fixed reason list, reviewed manuall
 COMMENT ON FUNCTION public.insert_practice_circle_user_reply(UUID, UUID, TEXT, TEXT, TEXT, INTEGER, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, TIMESTAMPTZ, INTEGER)
 IS 'Stores one user reply under the Taipei-day quota (posted replies, hard cap 100) and, per the decision gate, a pending AI reply or an AI like in the same transaction. At most 6 model-path AI replies per thread, user and Taipei day (ai_capped). Replaying the same reply id is idempotent.';
 COMMENT ON FUNCTION public.reserve_practice_circle_ai_reply(UUID, UUID, TEXT, INTEGER, INTEGER, BOOLEAN, INTEGER)
-IS 'Leases one pending AI reply. Only a real claim increments attempts and, unless the caller is a test account, the practice_circle_reply per-user rate limit, in the same transaction; a rate limit error rolls the claim back. A takeover must use a fresh token.';
+IS 'Leases one pending AI reply. Only a real claim increments attempts and, unless the caller is a test account, the practice_circle_reply per-user rate limit, in the same transaction; a rate limit error rolls the claim back. A takeover must use a fresh token. A successful claim also returns the post key, parent, author and depth the generation needs.';
 COMMENT ON FUNCTION public.commit_practice_circle_ai_reply(UUID, UUID, TEXT, TEXT, TEXT, BOOLEAN, TEXT)
-IS 'Token-fenced commit of the model decision: reply (with body) or like becomes ready and visible no earlier than now, ignore becomes skipped. A boundary verdict is recorded on the user''s reply.';
+IS 'Token-fenced commit of the model decision: reply (with body) or like becomes ready and visible no earlier than the actual write time, ignore becomes skipped. A boundary verdict is recorded on the user''s reply.';
 COMMENT ON FUNCTION public.release_practice_circle_ai_reply(UUID, UUID, TEXT)
 IS 'Token-fenced release after a failed generation. Never writes a body, never refunds attempts or usage; the second failure makes the row exhausted.';
 COMMENT ON FUNCTION public.list_practice_circle_branch(UUID, TEXT[])
