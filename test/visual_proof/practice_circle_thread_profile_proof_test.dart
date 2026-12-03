@@ -4,6 +4,7 @@
 // 2. 路人的個人頁：帳號名、自介、追蹤數、「AI 模擬帳號」，沒有私訊。
 // 3. 她的個人頁：已抽到、「私訊她」。
 // 4. 個人頁的回覆分頁：每則帶著它回的那則貼文。
+// 5. 串詳情、按讚開了（PR-8a）：貼文與留言都有愛心；server 說按過的、剛點的都是實心橘色。
 //
 // 只換掉最外層的網路呼叫與登入身分，畫面、provider、API 對應、路由 builder 都是產品程式碼。
 // 產出落在 build/visual_proof/。
@@ -229,11 +230,24 @@ Map<String, Object?> _profile(
       'serverNow': _now.toIso8601String(),
     };
 
+PracticeChatInvoker _invokeWith({required bool likes}) => (
+      String functionName, {
+      required Map<String, dynamic> body,
+    }) =>
+        _invoke(functionName, body: body, likes: likes);
+
 Future<PracticeInvokeResponse> _invoke(
   String functionName, {
   required Map<String, dynamic> body,
+  bool likes = false,
 }) async {
   switch (body['mode']) {
+    case 'practice_circle_like':
+      return PracticeInvokeResponse(status: 200, data: {
+        'liked': body['liked'],
+        'changed': true,
+        'capped': false,
+      });
     case 'practice_collection':
       return const PracticeInvokeResponse(
         status: 200,
@@ -243,9 +257,20 @@ Future<PracticeInvokeResponse> _invoke(
       );
     case 'practice_circle_thread':
       return PracticeInvokeResponse(status: 200, data: {
-        'post': _mimiPost,
-        'comments': _comments,
-        'features': const {'circle': true, 'replies': false, 'dmQuote': false},
+        // 按讚開了的版本：貼文收按讚；阿凱第一則留言 server 說按過了（讚數已經含他那一個）。
+        'post': likes ? {..._mimiPost, 'canLike': true} : _mimiPost,
+        'comments': likes
+            ? [
+                for (final (i, comment) in _comments.indexed)
+                  {...comment! as Map<String, Object?>, 'likedByMe': i == 0},
+              ]
+            : _comments,
+        'features': {
+          'circle': true,
+          if (likes) 'likes': true,
+          'replies': false,
+          'dmQuote': false,
+        },
         'serverNow': _now.toIso8601String(),
       });
     case 'practice_circle_profile':
@@ -279,7 +304,7 @@ Future<PracticeInvokeResponse> _invoke(
   );
 }
 
-Widget _app(String location) {
+Widget _app(String location, {bool likes = false}) {
   final router = GoRouter(
     initialLocation: location,
     routes: [
@@ -299,7 +324,7 @@ Widget _app(String location) {
         (ref) => Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: _invoke),
+        PracticeChatApiService(invoker: _invokeWith(likes: likes)),
       ),
     ],
     child: MaterialApp.router(
@@ -325,6 +350,20 @@ void main() {
       child: _app(circleThreadLocation(_postKey)),
       rasterDecodeWait: const Duration(milliseconds: 900),
       outPath: outPath('practice_circle_thread.png'),
+    );
+  });
+
+  testWidgets('生活圈串詳情：按讚（貼文與留言都有愛心）', (tester) async {
+    await pumpAndCapture(
+      tester,
+      child: _app(circleThreadLocation(_postKey), likes: true),
+      rasterDecodeWait: const Duration(milliseconds: 900),
+      beforeCapture: (tester) async {
+        await tester.tap(find.byKey(const ValueKey('circle-like-$_postKey#w0.2')));
+        // 點擊的水波紋跑完再截。
+        await _frames(tester, 20);
+      },
+      outPath: outPath('practice_circle_thread_likes.png'),
     );
   });
 

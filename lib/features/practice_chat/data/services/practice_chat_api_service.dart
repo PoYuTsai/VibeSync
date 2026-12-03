@@ -1135,6 +1135,8 @@ class PracticeChatApiService {
     String? cursor,
     String? topic,
   }) async {
+    // 送出之前記下按讚的時鐘：之後結束的一輪按讚，這份資料不一定含（[CircleLikesClock]）。
+    final likesReadAt = CircleLikesClock.now;
     final response = await _invoke(
       _functionName,
       body: {
@@ -1149,7 +1151,7 @@ class PracticeChatApiService {
     if (response.status != 200 || data is! Map) {
       throw PracticeGenerationFailedException('practice_circle_feed_failed');
     }
-    final page = CircleFeedPage.fromJson(data);
+    final page = CircleFeedPage.fromJson(data, likesReadAt: likesReadAt);
     if (page == null) {
       throw PracticeGenerationFailedException('practice_circle_feed_failed');
     }
@@ -1162,6 +1164,7 @@ class PracticeChatApiService {
   /// 404，或鍵的格式不對（400 `invalid_post_key`，只有手打的壞網址會這樣）丟
   /// [PracticeCircleNotFoundException]：再試也不會好；其他失敗丟例外，畫面顯示重試。
   Future<CircleThreadDetail?> fetchPracticeCircleThread(String postKey) async {
+    final likesReadAt = CircleLikesClock.now;
     final response = await _invoke(
       _functionName,
       body: {'mode': 'practice_circle_thread', 'postKey': postKey},
@@ -1177,7 +1180,8 @@ class PracticeChatApiService {
     if (response.status != 200 || data is! Map) {
       throw PracticeGenerationFailedException('practice_circle_thread_failed');
     }
-    final detail = CircleThreadDetail.fromJson(data);
+    final detail =
+        CircleThreadDetail.fromJson(data, likesReadAt: likesReadAt);
     if (detail == null) {
       throw PracticeGenerationFailedException('practice_circle_thread_failed');
     }
@@ -1193,6 +1197,7 @@ class PracticeChatApiService {
     required CircleProfileTab tab,
     String? cursor,
   }) async {
+    final likesReadAt = CircleLikesClock.now;
     final response = await _invoke(
       _functionName,
       body: {
@@ -1208,11 +1213,60 @@ class PracticeChatApiService {
     if (response.status != 200 || data is! Map) {
       throw PracticeGenerationFailedException('practice_circle_profile_failed');
     }
-    final page = CircleProfilePage.fromJson(data, tab);
+    final page =
+        CircleProfilePage.fromJson(data, tab, likesReadAt: likesReadAt);
     if (page == null) {
       throw PracticeGenerationFailedException('practice_circle_profile_failed');
     }
     return page;
+  }
+
+  /// 按讚或取消讚（規格 7.1 的 `practice_circle_like`）。冪等；畫面先樂觀更新，失敗再回滾。
+  ///
+  /// 不丟例外，一律回 [CircleLikeResult]：按讚不走 [_guardStatus]——那裡把
+  /// `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完，按讚的上限不是付費牆。
+  /// - 200 `{liked, changed, capped}`：`capped` 是今天按讚到上限，沒有按到。
+  /// - 429：按太快（server 只回 `MODEL_RATE_LIMITED`，其他 429 也一樣當成太快）。
+  /// - 404：看不到了。400 `invalid_mode`：server 沒開按讚。其他（500、連線、回應壞掉）：失敗。
+  Future<CircleLikeResult> setPracticeCircleLike({
+    required String targetKey,
+    required CircleLikeTargetKind kind,
+    required bool liked,
+  }) async {
+    final PracticeInvokeResponse response;
+    try {
+      response = await _invoke(
+        _functionName,
+        body: {
+          'mode': 'practice_circle_like',
+          'targetKey': targetKey,
+          'targetKind': kind.wireName,
+          'liked': liked,
+        },
+      );
+    } catch (_) {
+      return const CircleLikeResult(CircleLikeStatus.failed);
+    }
+    final data = response.data;
+    if (response.status == 200 && data is Map) {
+      final serverLiked = data['liked'];
+      final capped = data['capped'];
+      if (serverLiked is! bool || data['changed'] is! bool || capped is! bool) {
+        return const CircleLikeResult(CircleLikeStatus.failed);
+      }
+      if (capped) return const CircleLikeResult(CircleLikeStatus.capped);
+      return CircleLikeResult(CircleLikeStatus.ok, liked: serverLiked);
+    }
+    if (response.status == 429) {
+      return const CircleLikeResult(CircleLikeStatus.rateLimited);
+    }
+    if (response.status == 404) {
+      return const CircleLikeResult(CircleLikeStatus.notFound);
+    }
+    if (_isCircleOff(response)) {
+      return const CircleLikeResult(CircleLikeStatus.unavailable);
+    }
+    return const CircleLikeResult(CircleLikeStatus.failed);
   }
 
   /// 舊 server 或旗標關：生活圈的 mode 走到聊天的驗證，回 400 `invalid_mode`。

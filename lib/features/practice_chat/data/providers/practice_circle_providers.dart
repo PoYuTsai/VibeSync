@@ -14,8 +14,10 @@ import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
 
 /// 生活圈 feed 的請求 timeout。server 端最壞是 8 秒的請求內死線（貼文與串的補生成
-/// 共用，她的貼文補位同時跑）、死線後最多 1 秒的收尾，再加幾次 DB 讀取；16 秒留了
-/// 網路來回的裕度。理由同 [kPracticeMomentsRequestTimeout]：沒有它，TCP 停滯時畫面
+/// 共用，她的貼文補位同時跑）、死線後最多 1 秒的收尾，再加幾次 DB 讀取；按讚開著時，
+/// 讀「我按過哪些讚」這一段最多再多等約 1.5 秒（server 的 `CIRCLE_LIKES_READ_DEADLINE_MS`，
+/// 規格 7.1）。16 秒留了網路來回的裕度，但 server 沒有整頁共用的期限，整頁的時間另外驗
+/// （#152 主審 P3）。理由同 [kPracticeMomentsRequestTimeout]：沒有它，TCP 停滯時畫面
 /// 會永遠停在載入中。
 const Duration kPracticeCircleFeedRequestTimeout = Duration(seconds: 16);
 

@@ -414,6 +414,7 @@ class _CircleFeedBody extends StatelessWidget {
         return CirclePostTile(
           post: post,
           now: now,
+          likeable: state.features.likes && post.canLike,
           onTap: () => onOpenPost(post),
           onAuthorTap: () => onOpenAuthor(post.author),
           onDm: circlePostShowsDm(post, dmProfileIds) ? () => onDm(post) : null,

@@ -15,6 +15,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_likes_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import '../../domain/entities/practice_moment_relative_time.dart';
@@ -267,6 +268,9 @@ class _ProfileList extends ConsumerWidget {
           item = CirclePostTile(
             post: post,
             now: now,
+            // 個人頁的回應沒有 features：canLike 只在 server 開了按讚時才有，它是 true 就
+            // 代表可以按（PR-8a）。回覆分頁的貼文沒有 canLike，留言的讚數照舊只顯示。
+            likeable: post.canLike,
             onTap: () => openCircleThread(context, post.key),
             // 已經在這位的個人頁：點頭像不再開一次。
             onDm: circlePostShowsDm(post, dmProfileIds)
@@ -520,23 +524,44 @@ class CircleProfileReplyTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Semantics(
-                  label: '${comment.likes} 個讚',
-                  excludeSemantics: true,
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.favorite_border_rounded,
-                        size: 14,
-                        color: secondary,
+                // 只顯示、不能按（回覆分頁的貼文沒有 canLike）。讚數與愛心照三個畫面共用的
+                // 按讚狀態：在串詳情按過讚，回到這裡也一致（預審 P3）。
+                Consumer(
+                  builder: (context, ref, _) {
+                    final likes = ref.watch(practiceCircleLikesProvider);
+                    final liked = likes.likedFor(
+                      comment.key,
+                      serverLiked: comment.likedByMe,
+                      readAt: comment.likesReadAt,
+                    );
+                    final count = likes.likesFor(
+                      comment.key,
+                      serverLiked: comment.likedByMe,
+                      serverLikes: comment.likes,
+                      readAt: comment.likesReadAt,
+                    );
+                    return Semantics(
+                      label: '$count 個讚${liked ? '，你按過讚' : ''}',
+                      excludeSemantics: true,
+                      child: Row(
+                        children: [
+                          Icon(
+                            liked
+                                ? Icons.favorite_rounded
+                                : Icons.favorite_border_rounded,
+                            size: 14,
+                            color: liked ? AppColors.ctaStart : secondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            circleCountLabel(count),
+                            style: AppTypography.caption
+                                .copyWith(color: secondary),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 4),
-                      Text(
-                        circleCountLabel(comment.likes),
-                        style: AppTypography.caption.copyWith(color: secondary),
-                      ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ],
             ),

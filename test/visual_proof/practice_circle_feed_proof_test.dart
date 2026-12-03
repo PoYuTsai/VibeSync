@@ -4,6 +4,7 @@
 //    串預覽、到底提示。驗 Threads 密度：一屏至少 3 則純文字。
 // 2. 追蹤中：只有抽到的她。
 // 3. 第一次進來的說明卡（唯讀版的字）。
+// 4. 按讚開了（PR-8a）：server 說按過的是實心橘色愛心；點一下立刻變實心、讚數加一。
 //
 // 只換掉最外層的網路呼叫與登入身分，畫面、provider、API 對應都是產品程式碼。
 // 產出落在 build/visual_proof/。
@@ -178,11 +179,34 @@ final List<Object?> _following = [
   ),
 ];
 
+/// 按讚開了的版本：每則都收按讚，米米那則 server 說按過了（讚數已經含他那一個）。
+List<Object?> _likeable(List<Object?> items) => [
+      for (final (i, item) in items.indexed)
+        {
+          ...item! as Map<String, Object?>,
+          'canLike': true,
+          'likedByMe': i == 0,
+        },
+    ];
+
+PracticeChatInvoker _invokeWith({required bool likes}) => (
+      String functionName, {
+      required Map<String, dynamic> body,
+    }) =>
+        _invoke(functionName, body: body, likes: likes);
+
 Future<PracticeInvokeResponse> _invoke(
   String functionName, {
   required Map<String, dynamic> body,
+  bool likes = false,
 }) async {
   switch (body['mode']) {
+    case 'practice_circle_like':
+      return PracticeInvokeResponse(status: 200, data: {
+        'liked': body['liked'],
+        'changed': true,
+        'capped': false,
+      });
     case 'practice_collection':
       return const PracticeInvokeResponse(
         status: 200,
@@ -191,8 +215,9 @@ Future<PracticeInvokeResponse> _invoke(
         },
       );
     case 'practice_circle_feed':
+      final items = body['tab'] == 'following' ? _following : _forYou;
       return PracticeInvokeResponse(status: 200, data: {
-        'items': body['tab'] == 'following' ? _following : _forYou,
+        'items': likes ? _likeable(items) : items,
         'nextCursor': null,
         'trending': const [
           {'topic': 'D01', 'label': '美食'},
@@ -200,7 +225,12 @@ Future<PracticeInvokeResponse> _invoke(
           {'topic': 'D09', 'label': '寵物'},
           {'topic': 'D11', 'label': '職場'},
         ],
-        'features': const {'circle': true, 'replies': false, 'dmQuote': false},
+        'features': {
+          'circle': true,
+          if (likes) 'likes': true,
+          'replies': false,
+          'dmQuote': false,
+        },
         'serverNow': _now.toIso8601String(),
       });
   }
@@ -210,7 +240,7 @@ Future<PracticeInvokeResponse> _invoke(
   );
 }
 
-Widget _app({required bool introSeen}) {
+Widget _app({required bool introSeen, bool likes = false}) {
   final router = GoRouter(
     routes: [
       GoRoute(
@@ -225,7 +255,7 @@ Widget _app({required bool introSeen}) {
         (ref) => Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: _invoke),
+        PracticeChatApiService(invoker: _invokeWith(likes: likes)),
       ),
       practiceCircleIntroStoreProvider.overrideWithValue(
         InMemoryPracticeCircleIntroStore(
@@ -287,6 +317,20 @@ void main() {
         await tester.pump();
       },
       outPath: outPath('practice_circle_following.png'),
+    );
+  });
+
+  testWidgets('生活圈 feed：按讚（server 說按過的、剛點的都是實心橘色愛心）', (tester) async {
+    await pumpAndCapture(
+      tester,
+      child: _app(introSeen: true, likes: true),
+      rasterDecodeWait: const Duration(milliseconds: 900),
+      beforeCapture: (tester) async {
+        await tester.tap(find.byKey(const ValueKey('circle-like-c:pb_001:2026-11-30:0')));
+        // 點擊的水波紋跑完再截。
+        await _frames(tester, 20);
+      },
+      outPath: outPath('practice_circle_feed_likes.png'),
     );
   });
 

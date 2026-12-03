@@ -1147,13 +1147,20 @@ void main() {
     }) async {
       await tester.binding.setSurfaceSize(Size(width, 1200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(MaterialApp(
-        home: MediaQuery(
-          data: MediaQueryData(
-            size: Size(width, 1200),
-            textScaler: TextScaler.linear(scale),
+      // 個人頁的回覆讀三個畫面共用的按讚狀態（PR-8a），要有 ProviderScope。
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider
+              .overrideWith((ref) => Stream<String?>.value('user-1')),
+        ],
+        child: MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: Size(width, 1200),
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: Scaffold(body: SingleChildScrollView(child: child)),
           ),
-          child: Scaffold(body: SingleChildScrollView(child: child)),
         ),
       ));
       expect(tester.takeException(), isNull, reason: '$width pt、$scale 倍字');
