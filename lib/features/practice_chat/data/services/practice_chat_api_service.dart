@@ -1135,8 +1135,9 @@ class PracticeChatApiService {
     String? cursor,
     String? topic,
   }) async {
-    // 送出之前記下按讚的時鐘：之後結束的一輪按讚，這份資料不一定含（[CircleLikesClock]）。
-    final likesReadAt = CircleLikesClock.now;
+    // 送出之前拿一個按讚的時鐘值：之後結束的一輪按讚，這份資料不一定含；兩份讀取也照送出的
+    // 先後分新舊（[CircleLikesClock]）。
+    final likesReadAt = CircleLikesClock.tick();
     final response = await _invoke(
       _functionName,
       body: {
@@ -1164,7 +1165,7 @@ class PracticeChatApiService {
   /// 404，或鍵的格式不對（400 `invalid_post_key`，只有手打的壞網址會這樣）丟
   /// [PracticeCircleNotFoundException]：再試也不會好；其他失敗丟例外，畫面顯示重試。
   Future<CircleThreadDetail?> fetchPracticeCircleThread(String postKey) async {
-    final likesReadAt = CircleLikesClock.now;
+    final likesReadAt = CircleLikesClock.tick();
     final response = await _invoke(
       _functionName,
       body: {'mode': 'practice_circle_thread', 'postKey': postKey},
@@ -1197,7 +1198,7 @@ class PracticeChatApiService {
     required CircleProfileTab tab,
     String? cursor,
   }) async {
-    final likesReadAt = CircleLikesClock.now;
+    final likesReadAt = CircleLikesClock.tick();
     final response = await _invoke(
       _functionName,
       body: {

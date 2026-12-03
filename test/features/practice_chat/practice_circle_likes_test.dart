@@ -4,6 +4,8 @@
 // - 按讚的 429 被當成付費牆、上限被當成成功、server 沒開按讚時還出現愛心。
 // - 快速連點時兩個請求同時在路上（server 先讀再寫、取消直接寫，順序可能顛倒）。
 // - 沒按成功卻停在按過的樣子；換帳號後前一個帳號的請求寫進新帳號。
+// - 沒按成功（回應掉了，server 其實寫了）之後，新的讀取沒有校正共用的那一份：留著舊資料的
+//   畫面跟新畫面相反，兩邊按送出相反的方向（#153 主審 P2）。
 // - server 開了按讚、這則也收按讚才出現愛心；其他時候讚數照舊只顯示。
 //
 // 只換掉最外層的網路呼叫與登入身分，中間的 provider、notifier、API 對應都是產品程式碼。
@@ -22,6 +24,7 @@ import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_likes_provider.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -308,13 +311,16 @@ void main() {
   });
 
   group('API：讀取記下按讚的時鐘', () {
-    test('記的是送出請求那一刻的值：讀取在路上時結束的一輪不算在裡面（預審 P2）', () async {
+    test('每次讀取送出前拿一個新的鐘值：比之前的都大、每次不同；讀取在路上時結束的一輪比它新（預審 P2、#153 主審 P2）',
+        () async {
       Completer<PracticeInvokeResponse>? reply;
       final server = _Server(
           read: (_) => (reply = Completer<PracticeInvokeResponse>()).future);
       final api = PracticeChatApiService(invoker: server.invoke);
+      final sent = <int>[];
       Future<T> read<T>(Future<T> request, Map<String, Object?> data) async {
         await pumpEventQueue();
+        sent.add(CircleLikesClock.now); // 請求已經送出：這次讀取拿到的值
         CircleLikesClock.tick(); // 讀取在路上時，一輪按讚結束
         reply!.complete(_ok(data));
         return request;
@@ -322,7 +328,7 @@ void main() {
 
       // 從不是 0 開始：沒帶到（預設 0）的才分得出來。
       CircleLikesClock.tick();
-      final feedAt = CircleLikesClock.now;
+      final before = CircleLikesClock.now;
       final page = (await read(
         api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
         _feed([
@@ -336,10 +342,9 @@ void main() {
           },
         ], _likesOn),
       ))!;
-      expect(page.items.single.likesReadAt, feedAt);
-      expect(page.items.single.preview.single.likesReadAt, feedAt);
+      expect(page.items.single.likesReadAt, sent[0]);
+      expect(page.items.single.preview.single.likesReadAt, sent[0]);
 
-      final threadAt = CircleLikesClock.now;
       final detail = (await read(
         api.fetchPracticeCircleThread(_postKey),
         {
@@ -348,10 +353,9 @@ void main() {
           'features': _likesOn
         },
       ))!;
-      expect(detail.post.likesReadAt, threadAt);
-      expect(detail.comments.single.likesReadAt, threadAt);
+      expect(detail.post.likesReadAt, sent[1]);
+      expect(detail.comments.single.likesReadAt, sent[1]);
 
-      final postsAt = CircleLikesClock.now;
       final posts = (await read(
         api.fetchPracticeCircleProfile(
             authorId: 'pb_002', tab: CircleProfileTab.posts),
@@ -362,9 +366,8 @@ void main() {
           'nextCursor': null,
         },
       ))!;
-      expect(posts.posts.single.likesReadAt, postsAt);
+      expect(posts.posts.single.likesReadAt, sent[2]);
 
-      final repliesAt = CircleLikesClock.now;
       final replies = (await read(
         api.fetchPracticeCircleProfile(
             authorId: 'pb_002', tab: CircleProfileTab.replies),
@@ -375,8 +378,14 @@ void main() {
           'nextCursor': null,
         },
       ))!;
-      expect(replies.replies.single.comment.likesReadAt, repliesAt);
-      expect(CircleLikesClock.now, greaterThan(repliesAt));
+      expect(replies.replies.single.comment.likesReadAt, sent[3]);
+
+      // 每次都拿新的值：比送出前的大，而且照送出的先後一次比一次大（中間結束的那一輪也算）。
+      expect(sent.first, greaterThan(before));
+      for (var i = 1; i < sent.length; i++) {
+        expect(sent[i], greaterThan(sent[i - 1] + 1));
+      }
+      expect(CircleLikesClock.now, greaterThan(sent.last));
     });
   });
 
@@ -849,8 +858,358 @@ void main() {
     });
   });
 
+  group('讀取校正沒按成功的那幾筆（#153 主審 P2）', () {
+    const failed = PracticeInvokeResponse(
+        status: 500, data: {'error': 'practice_circle_failed'});
+
+    CircleLikeRead read(bool liked, int readAt, {String key = _postKey}) =>
+        (key: key, liked: liked, readAt: readAt);
+
+    /// 按讚但沒按成功：共用的那一筆回滾成沒按，server 的狀態不確定。
+    Future<void> failTap(
+      PracticeCircleLikesNotifier notifier, {
+      String key = _postKey,
+      CircleLikeTargetKind kind = CircleLikeTargetKind.post,
+    }) async {
+      expect(
+        await notifier.toggle(
+          targetKey: key,
+          kind: kind,
+          serverLiked: false,
+          readAt: _old,
+        ),
+        isNotNull,
+      );
+    }
+
+    bool likedOnOldScreen(ProviderContainer c, [String key = _postKey]) => c
+        .read(practiceCircleLikesProvider)
+        .likedFor(key, serverLiked: false, readAt: _old);
+
+    test('逾時（server 其實寫進去了）：之後才送出的讀取校正共用的那一份，留著舊資料的畫面跟著變，下一次按送對的方向', () async {
+      final server =
+          _Server(like: (_) => Completer<PracticeInvokeResponse>().future);
+      final c = _container(server, timeout: const Duration(milliseconds: 30));
+      final notifier = await _ready(c);
+      CircleLikesState state() => c.read(practiceCircleLikesProvider);
+      // 動態的資料（沒按、41）是先讀的；按讚逾時，回滾成沒按。
+      final feed = CircleLikesClock.tick();
+      expect(
+        await notifier.toggle(
+          targetKey: _postKey,
+          kind: CircleLikeTargetKind.post,
+          serverLiked: false,
+          readAt: feed,
+        ),
+        CircleLikeFeedback.failed,
+      );
+      expect(state().likedFor(_postKey, serverLiked: false, readAt: feed),
+          isFalse);
+
+      // 打開串詳情：之後才送出的讀取說按過了（42）。
+      final thread = CircleLikesClock.tick();
+      notifier.syncFromRead(owner: 'user-1', reads: [read(true, thread)]);
+
+      // 回到動態：跟串詳情一樣是按過、42。
+      expect(
+          state().likedFor(_postKey, serverLiked: false, readAt: feed), isTrue);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: false, serverLikes: 41, readAt: feed),
+          42);
+      expect(state().likedFor(_postKey, serverLiked: true, readAt: thread),
+          isTrue);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: true, serverLikes: 42, readAt: thread),
+          42);
+
+      // 在動態再按：收回，兩個畫面都跟著變。
+      server.like = (body) => _liked(body['liked'] as bool);
+      expect(
+        await notifier.toggle(
+          targetKey: _postKey,
+          kind: CircleLikeTargetKind.post,
+          serverLiked: false,
+          readAt: feed,
+        ),
+        isNull,
+      );
+      expect(server.likeCalls.map((call) => call['liked']), [true, false]);
+      expect(state().likedFor(_postKey, serverLiked: false, readAt: feed),
+          isFalse);
+      expect(state().likedFor(_postKey, serverLiked: true, readAt: thread),
+          isFalse);
+    });
+
+    test('比較舊、或時間一樣的讀取不校正；回來的順序顛倒時，舊的蓋不掉新的', () async {
+      final c = _container(_Server(like: (_) => failed));
+      final notifier = await _ready(c);
+      final before = CircleLikesClock.tick(); // 按之前就送出的讀取
+      await failTap(notifier);
+      notifier.syncFromRead(owner: 'user-1', reads: [read(true, before)]);
+      expect(likedOnOldScreen(c), isFalse, reason: '按之前送出的讀取不知道這一輪');
+
+      final first = CircleLikesClock.tick();
+      final second = CircleLikesClock.tick();
+      notifier.syncFromRead(owner: 'user-1', reads: [read(true, second)]);
+      expect(likedOnOldScreen(c), isTrue);
+      notifier.syncFromRead(owner: 'user-1', reads: [read(false, first)]);
+      expect(likedOnOldScreen(c), isTrue, reason: '比較早送出、比較晚回來的不蓋掉');
+      notifier.syncFromRead(owner: 'user-1', reads: [read(false, second)]);
+      expect(likedOnOldScreen(c), isTrue, reason: '讀取時間跟它一樣的不算比較新');
+    });
+
+    test('校正過的還能被更新的讀取再校正（逾時的請求沒有取消，可能比讀取晚寫進 server）', () async {
+      final c = _container(_Server(like: (_) => failed));
+      final notifier = await _ready(c);
+      await failTap(notifier);
+      notifier.syncFromRead(
+          owner: 'user-1', reads: [read(false, CircleLikesClock.tick())]);
+      expect(likedOnOldScreen(c), isFalse);
+      notifier.syncFromRead(
+          owner: 'user-1', reads: [read(true, CircleLikesClock.tick())]);
+      expect(likedOnOldScreen(c), isTrue);
+    });
+
+    test('正在送的不被讀取校正；送的期間送出的讀取，那一輪結束後也不算', () async {
+      final gate = _Gate();
+      final server = _Server(like: (_) => failed);
+      final c = _container(server);
+      final notifier = await _ready(c);
+      await failTap(notifier); // 不確定的那一筆：沒按
+      server.like = gate.call;
+      final round = notifier.toggle(
+        targetKey: _postKey,
+        kind: CircleLikeTargetKind.post,
+        serverLiked: false,
+        readAt: _old,
+      ); // 再按讚
+      final during = CircleLikesClock.tick();
+      notifier.syncFromRead(owner: 'user-1', reads: [read(false, during)]);
+      expect(likedOnOldScreen(c), isTrue, reason: '送的期間照我們按的');
+      gate.pending.single.complete(failed);
+      expect(await round, CircleLikeFeedback.failed);
+      expect(likedOnOldScreen(c), isFalse);
+      notifier.syncFromRead(owner: 'user-1', reads: [read(true, during)]);
+      expect(likedOnOldScreen(c), isFalse, reason: '送的期間送出的讀取不一定含這一輪');
+      notifier.syncFromRead(
+          owner: 'user-1', reads: [read(true, CircleLikesClock.tick())]);
+      expect(likedOnOldScreen(c), isTrue);
+    });
+
+    test('按成功的不被讀取改：server 讀太慢或讀不到時回的「沒按」不擴散到別的畫面（Bruce 選定）', () async {
+      final c = _container(_Server());
+      final notifier = await _ready(c);
+      expect(
+        await notifier.toggle(
+          targetKey: _postKey,
+          kind: CircleLikeTargetKind.post,
+          serverLiked: false,
+          readAt: _old,
+        ),
+        isNull,
+      );
+      notifier.syncFromRead(
+          owner: 'user-1', reads: [read(false, CircleLikesClock.tick())]);
+      expect(likedOnOldScreen(c), isTrue);
+    });
+
+    test('各種沒按成功（今天用完、太快、看不到了、失敗、server 說的不一樣）都可以被之後的讀取校正', () async {
+      final cases = <FutureOr<PracticeInvokeResponse> Function()>[
+        () => _liked(false, capped: true),
+        () => const PracticeInvokeResponse(
+            status: 429, data: {'code': 'MODEL_RATE_LIMITED'}),
+        () => const PracticeInvokeResponse(
+            status: 404, data: {'error': 'target_not_found'}),
+        () => failed,
+        () => _liked(false),
+      ];
+      for (final respond in cases) {
+        final c = _container(_Server(like: (_) => respond()));
+        final notifier = await _ready(c);
+        await failTap(notifier);
+        notifier.syncFromRead(
+            owner: 'user-1', reads: [read(true, CircleLikesClock.tick())]);
+        expect(likedOnOldScreen(c), isTrue);
+      }
+    });
+
+    test('別的帳號、沒有帳號的讀取不校正；換帳號後，前一個帳號的讀取晚回來也不碰新帳號', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final c = _container(_Server(like: (_) => failed), owner: owner.stream);
+      owner.add('user-1');
+      final notifier = await _ready(c);
+      await failTap(notifier);
+      for (final other in ['user-2', null]) {
+        notifier.syncFromRead(
+            owner: other, reads: [read(true, CircleLikesClock.tick())]);
+        expect(likedOnOldScreen(c), isFalse, reason: '$other');
+      }
+
+      final late = CircleLikesClock.tick(); // user-1 送出的讀取，還在路上
+      owner.add('user-2');
+      await pumpEventQueue();
+      await failTap(notifier); // user-2 自己也有一筆沒按成功的
+      notifier.syncFromRead(owner: 'user-1', reads: [
+        read(true, late),
+        read(true, CircleLikesClock.tick()),
+      ]);
+      expect(likedOnOldScreen(c), isFalse);
+      expect(c.read(practiceCircleLikesProvider).owner, 'user-2');
+    });
+
+    test('沒按過的對象不多建一筆（每個畫面照舊用自己的資料），也不換一份新的狀態', () async {
+      final c = _container(_Server(like: (_) => failed));
+      final notifier = await _ready(c);
+      await failTap(notifier);
+      final before = c.read(practiceCircleLikesProvider);
+      notifier.syncFromRead(owner: 'user-1', reads: [
+        read(true, CircleLikesClock.tick(), key: _commentKey),
+      ]);
+      final after = c.read(practiceCircleLikesProvider);
+      expect(identical(after, before), isTrue);
+      expect(after.entries.keys, [_postKey]);
+    });
+  });
+
+  group('讀取回來時交給共用的按讚狀態（#153 主審 P2）', () {
+    const failed = PracticeInvokeResponse(
+        status: 500, data: {'error': 'practice_circle_failed'});
+    const otherKey = 'c:pb_002:2026-12-02:1';
+
+    Future<void> failTap(
+      PracticeCircleLikesNotifier notifier,
+      String key, [
+      CircleLikeTargetKind kind = CircleLikeTargetKind.post,
+    ]) async {
+      expect(
+        await notifier.toggle(
+            targetKey: key, kind: kind, serverLiked: false, readAt: _old),
+        CircleLikeFeedback.failed,
+      );
+    }
+
+    bool likedOnOldScreen(ProviderContainer c, String key) => c
+        .read(practiceCircleLikesProvider)
+        .likedFor(key, serverLiked: false, readAt: _old);
+
+    Map<String, Object?> feedPage(
+            List<Map<String, Object?>> items, String? next) =>
+        {..._feed(items, _likesOn), 'nextCursor': next};
+
+    Map<String, Object?> profilePage(
+            String tab, List<Map<String, Object?>> items, String? next) =>
+        {
+          'profile': {'author': _author()},
+          'tab': tab,
+          'items': items,
+          'nextCursor': next,
+        };
+
+    test('動態：第一頁與載入更多', () async {
+      final server = _Server(
+        read: (body) => _ok(body['cursor'] == null
+            ? feedPage([_post(likedByMe: true, likes: 42)], 'c1')
+            : feedPage([_post(key: otherKey, likedByMe: true)], null)),
+        like: (_) => failed,
+      );
+      final c = _container(server);
+      final notifier = await _ready(c);
+      await failTap(notifier, _postKey);
+      await failTap(notifier, otherKey);
+      const query = (tab: CircleFeedTab.forYou, topic: null);
+      c.listen(practiceCircleFeedProvider(query), (_, __) {});
+      await c.read(practiceCircleFeedProvider(query).future);
+      expect(likedOnOldScreen(c, _postKey), isTrue);
+      expect(likedOnOldScreen(c, otherKey), isFalse);
+      await c.read(practiceCircleFeedProvider(query).notifier).loadMore();
+      expect(likedOnOldScreen(c, otherKey), isTrue);
+    });
+
+    test('動態：貼文底下預覽的留言也校正（server 也標了預覽的按讚）', () async {
+      final server = _Server(
+        read: (_) => _ok(feedPage([
+          {
+            ..._post(likes: 42),
+            'thread': {
+              'status': 'ready',
+              'preview': [_comment(likedByMe: true, likes: 4)],
+              'myBranchCount': 0,
+            },
+          },
+        ], null)),
+        like: (_) => failed,
+      );
+      final c = _container(server);
+      final notifier = await _ready(c);
+      await failTap(notifier, _commentKey, CircleLikeTargetKind.comment);
+      expect(likedOnOldScreen(c, _commentKey), isFalse);
+      const query = (tab: CircleFeedTab.forYou, topic: null);
+      c.listen(practiceCircleFeedProvider(query), (_, __) {});
+      await c.read(practiceCircleFeedProvider(query).future);
+      expect(likedOnOldScreen(c, _commentKey), isTrue);
+    });
+
+    test('串詳情：貼文與留言', () async {
+      final server = _Server(
+        read: (_) => _ok({
+          'post': _post(likedByMe: true, likes: 42),
+          'comments': [_comment(likedByMe: true, likes: 4)],
+          'features': _likesOn,
+        }),
+        like: (_) => failed,
+      );
+      final c = _container(server);
+      final notifier = await _ready(c);
+      await failTap(notifier, _postKey);
+      await failTap(notifier, _commentKey, CircleLikeTargetKind.comment);
+      c.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await c.read(practiceCircleThreadProvider(_postKey).future);
+      expect(likedOnOldScreen(c, _postKey), isTrue);
+      expect(likedOnOldScreen(c, _commentKey), isTrue);
+    });
+
+    test('個人頁：貼文分頁的第一頁與載入更多、回覆分頁的留言', () async {
+      final server = _Server(
+        read: (body) => _ok(switch ((body['tab'], body['cursor'])) {
+          ('posts', null) =>
+            profilePage('posts', [_post(likedByMe: true, likes: 42)], 'c1'),
+          ('posts', _) =>
+            profilePage('posts', [_post(key: otherKey, likedByMe: true)], null),
+          _ => profilePage(
+              'replies',
+              [
+                {..._reply(), 'comment': _comment(likedByMe: true, likes: 4)}
+              ],
+              null),
+        }),
+        like: (_) => failed,
+      );
+      final c = _container(server);
+      final notifier = await _ready(c);
+      await failTap(notifier, _postKey);
+      await failTap(notifier, otherKey);
+      await failTap(notifier, _commentKey, CircleLikeTargetKind.comment);
+      const posts = (authorId: 'pb_002', tab: CircleProfileTab.posts);
+      const replies = (authorId: 'pb_002', tab: CircleProfileTab.replies);
+      c.listen(practiceCircleProfileProvider(posts), (_, __) {});
+      await c.read(practiceCircleProfileProvider(posts).future);
+      expect(likedOnOldScreen(c, _postKey), isTrue);
+      expect(likedOnOldScreen(c, otherKey), isFalse);
+      await c.read(practiceCircleProfileProvider(posts).notifier).loadMore();
+      expect(likedOnOldScreen(c, otherKey), isTrue);
+      expect(likedOnOldScreen(c, _commentKey), isFalse);
+      // 回覆分頁開始聽才會讀。
+      c.listen(practiceCircleProfileProvider(replies), (_, __) {});
+      await c.read(practiceCircleProfileProvider(replies).future);
+      expect(likedOnOldScreen(c, _commentKey), isTrue);
+    });
+  });
+
   group('畫面', () {
-    Widget app(_Server server, {required String location}) {
+    Widget app(_Server server, {required String location, Duration? timeout}) {
       final router = GoRouter(
         initialLocation: location,
         routes: [
@@ -878,6 +1237,8 @@ void main() {
             InMemoryPracticeCircleIntroStore(
                 seenVersion: kPracticeCircleIntroVersion),
           ),
+          if (timeout != null)
+            circleLikeRequestTimeoutProvider.overrideWithValue(timeout),
         ],
         child: MaterialApp.router(routerConfig: router),
       );
@@ -1247,6 +1608,56 @@ void main() {
       await tester.tap(find.byKey(like).first);
       await settle(tester);
       expect(find.text('42'), findsNWidgets(2));
+    });
+
+    testWidgets('留著舊資料的動態、串詳情用新的讀取校正、回到動態：愛心、讚數、下一次送出的方向都跟串詳情一樣（#153 主審 P2）',
+        (tester) async {
+      var likeCalls = 0;
+      final server = _Server(
+        read: (body) => _ok(body['mode'] == 'practice_circle_thread'
+            ? {
+                'post': _post(likedByMe: true, likes: 42),
+                'comments': const <Object?>[],
+                'features': _likesOn,
+              }
+            : _feed([_post()], _likesOn)),
+        // 第一次按讚：server 寫進去了，回應卻沒回來（逾時）。之後照常回。
+        like: (body) => likeCalls++ == 0
+            ? Completer<PracticeInvokeResponse>().future
+            : _liked(body['liked'] as bool),
+      );
+      await tester.pumpWidget(app(server,
+          location: '/', timeout: const Duration(milliseconds: 30)));
+      await settle(tester);
+      await tester.tap(find.byKey(like));
+      await tester.pump(const Duration(milliseconds: 50));
+      await settle(tester);
+      expect(find.text('沒按成功'), findsOneWidget);
+      expect(find.text('41'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+
+      // 打開串詳情：新的讀取說按過了。
+      await tester.tap(find.text('排了四十分鐘的蔥油餅，老闆說今天最後一鍋'));
+      await settle(tester, 40);
+      expect(find.text('42'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+
+      // 回到還留著舊資料的動態（沒有重讀）：跟串詳情一樣。
+      await tester.tap(find.byTooltip('返回'));
+      await settle(tester, 40);
+      expect(
+        server.calls.where((call) => call['mode'] == 'practice_circle_feed'),
+        hasLength(1),
+      );
+      expect(find.text('42'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+
+      // 在動態再按一下：收回，跟在串詳情按會送的一樣。
+      await tester.tap(find.byKey(like));
+      await settle(tester);
+      expect(server.likeCalls.map((call) => call['liked']), [true, false]);
+      expect(find.text('41'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsNothing);
     });
   });
 }

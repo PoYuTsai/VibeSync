@@ -7,11 +7,15 @@
 //
 // 換帳號的隔離（#138 主審第 1 輪 P1）：狀態帶著它是哪個帳號載的（[CircleFeedState.owner]），
 // 畫面只顯示目前帳號的；手動的請求（下拉重整、載入更多）回來時，世代對不上就丟掉。
+//
+// 每一次讀取成功，都把讀到的 `likedByMe` 交給共用的按讚狀態校正沒按成功的那幾筆
+// （[PracticeCircleLikesNotifier.syncFromRead]，#153 主審 P2）；這一頁要不要顯示都交。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_feed.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
+import 'practice_circle_likes_provider.dart';
 
 /// 生活圈 feed 的請求 timeout。server 端最壞是 8 秒的請求內死線（貼文與串的補生成
 /// 共用，她的貼文補位同時跑）、死線後最多 1 秒的收尾，再加幾次 DB 讀取；按讚開著時，
@@ -193,6 +197,7 @@ class PracticeCircleFeedNotifier
     // ref 一律在 await 之前讀：等網路的期間換了帳號，Riverpod 不准再用 ref。
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
     state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
     try {
       final page = await api
@@ -202,6 +207,12 @@ class PracticeCircleFeedNotifier
             topic: arg.topic,
           )
           .timeout(kPracticeCircleFeedRequestTimeout);
+      if (page != null) {
+        likes.syncFromRead(
+          owner: current.owner,
+          reads: circleLikeReads(posts: page.items),
+        );
+      }
       if (generation != _generation) return;
       if (page == null) {
         // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。
@@ -255,6 +266,7 @@ class PracticeCircleFeedNotifier
     // ref 一律在等網路之前讀（同 loadMore）。
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
     final page = await api
         .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
         .timeout(kPracticeCircleFeedRequestTimeout);
@@ -263,6 +275,7 @@ class PracticeCircleFeedNotifier
       return CircleFeedState.unavailable(owner: owner);
     }
     memo.markAvailable();
+    likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
     return CircleFeedState(
       owner: owner,
       items: page.items,
@@ -349,6 +362,7 @@ class PracticeCircleThreadNotifier
     final owner = practiceOwnerId(rawOwner);
     if (owner == null) return const CircleThreadView();
     final api = ref.read(practiceChatApiServiceProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
     try {
       final detail = await api
           .fetchPracticeCircleThread(arg)
@@ -356,6 +370,10 @@ class PracticeCircleThreadNotifier
       if (detail == null) {
         return CircleThreadView(owner: owner, unavailable: true);
       }
+      likes.syncFromRead(
+        owner: owner,
+        reads: circleLikeReads(posts: [detail.post], comments: detail.comments),
+      );
       return CircleThreadView(owner: owner, detail: detail);
     } on PracticeCircleNotFoundException {
       return CircleThreadView(owner: owner, notFound: true);
@@ -473,6 +491,7 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
     final cursor = current.nextCursor!;
     final generation = _generation;
     final api = ref.read(practiceChatApiServiceProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
     state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
     try {
       final page = await api
@@ -482,6 +501,9 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
             cursor: cursor,
           )
           .timeout(kPracticeCircleFeedRequestTimeout);
+      if (page != null) {
+        likes.syncFromRead(owner: current.owner, reads: _likeReads(page));
+      }
       if (generation != _generation) return;
       if (page == null) {
         state = AsyncData(
@@ -535,6 +557,7 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
     final owner = practiceOwnerId(rawOwner);
     if (owner == null) return const CircleProfileState();
     final api = ref.read(practiceChatApiServiceProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
     try {
       final page = await api
           .fetchPracticeCircleProfile(authorId: arg.authorId, tab: arg.tab)
@@ -542,6 +565,7 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
       if (page == null) {
         return CircleProfileState(owner: owner, unavailable: true);
       }
+      likes.syncFromRead(owner: owner, reads: _likeReads(page));
       return CircleProfileState(
         owner: owner,
         card: page.card,
@@ -554,6 +578,12 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
     }
   }
 }
+
+/// 個人頁一頁裡的貼文與回覆的留言（回覆分頁的按讚只顯示，一樣會被校正）。
+Iterable<CircleLikeRead> _likeReads(CircleProfilePage page) => circleLikeReads(
+      posts: page.posts,
+      comments: page.replies.map((reply) => reply.comment),
+    );
 
 /// autoDispose：離開個人頁就丟掉。兩個分頁各自一份狀態。
 final practiceCircleProfileProvider = AsyncNotifierProvider.autoDispose
