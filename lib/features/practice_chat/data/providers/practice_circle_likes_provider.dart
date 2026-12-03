@@ -60,7 +60,7 @@ class CircleLikeEntry {
   /// 最後一輪沒按成功（逾時、連線斷了、server 拒絕或回應壞掉）：回滾到最後確認的狀態，
   /// 但 server 現在是哪個狀態不確定（回應掉了的話，其實寫進去了）。之後才送出的讀取會用
   /// server 的值校正它（[PracticeCircleLikesNotifier.syncFromRead]）。按成功的不校正：
-  /// server 讀「按過哪些」太慢時會全部回沒按，不讓它擴散到別的畫面（Bruce 2026-12-03 選定）。
+  /// server 讀「按過哪些」太慢或讀不到時會全部回沒按，不讓它擴散到別的畫面（Bruce 2026-12-03 選定）。
   final bool unsure;
 }
 

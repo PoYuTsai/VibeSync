@@ -998,7 +998,7 @@ void main() {
       expect(likedOnOldScreen(c), isTrue);
     });
 
-    test('按成功的不被讀取改：server 讀太慢回的「沒按」不擴散到別的畫面（Bruce 選定）', () async {
+    test('按成功的不被讀取改：server 讀太慢或讀不到時回的「沒按」不擴散到別的畫面（Bruce 選定）', () async {
       final c = _container(_Server());
       final notifier = await _ready(c);
       expect(
