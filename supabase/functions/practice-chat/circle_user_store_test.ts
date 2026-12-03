@@ -6,15 +6,23 @@ import {
   assertEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import type { CircleRpcResult, CircleSupabaseClient } from "./circle_store.ts";
-import { CIRCLE_LIKES_LIST_MAX_KEYS } from "./circle_user_db_contract.ts";
+import {
+  CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS,
+  CIRCLE_LIKES_LIST_MAX_KEYS,
+  CIRCLE_REPLY_RATE_LIMITS,
+} from "./circle_user_db_contract.ts";
 import {
   CIRCLE_LIKE_RATE_LIMITS,
   CIRCLE_LIKE_RATE_SCOPE,
+  commitCircleAiReply,
   countCircleLikeToggle,
   insertCircleUserReply,
   listCircleBranch,
   listCircleLikedKeys,
+  listCirclePendingAiReplies,
   listVisibleAiReplyIds,
+  releaseCircleAiReply,
+  reserveCircleAiReply,
   setCircleLike,
 } from "./circle_user_store.ts";
 
@@ -40,12 +48,14 @@ function sqlFunctions(sql: string): Map<string, SqlFunction> {
   const result = new Map<string, SqlFunction>();
   const pattern =
     /CREATE OR REPLACE FUNCTION public\.(\w+)\(([\s\S]*?)\)\s*RETURNS\s+(TABLE\s*\(([\s\S]*?)\)|\w+)/g;
+  // 簽名裡的 `--` 註解先拿掉（reserve 的 RETURNS TABLE 中間有一行註解）。
+  const columnsOf = (text: string) =>
+    text.replace(/--[^\n]*/g, "").split(",").map((col) =>
+      col.trim().split(/\s+/)[0]
+    ).filter((name) => name.length > 0);
   for (const match of sql.matchAll(pattern)) {
-    const params = match[2].split(",").map((line) => line.trim().split(/\s+/)[0])
-      .filter((name) => name.length > 0);
-    const returns = match[4]
-      ? match[4].split(",").map((col) => col.trim().split(/\s+/)[0])
-      : [];
+    const params = columnsOf(match[2]);
+    const returns = match[4] ? columnsOf(match[4]) : [];
     result.set(match[1], { params, returns });
   }
   return result;
@@ -466,7 +476,7 @@ Deno.test("listCircleBranch：任何一批讀不到、回應不是陣列、有�
 
 Deno.test("insertCircleUserReply：13 個參數照 M2 的名字；ignore 時 AI 欄位全是 null；reply／like 照決策閘帶", async () => {
   const returns = SQL.get("insert_practice_circle_user_reply")!.returns;
-  for (const column of ["inserted", "outcome", "replies_today"]) {
+  for (const column of ["inserted", "outcome", "ai_reply_id", "replies_today"]) {
     assert(returns.includes(column), column);
   }
   const recorder = new Recorder(() => ({
@@ -488,10 +498,12 @@ Deno.test("insertCircleUserReply：13 個參數照 M2 的名字；ignore 時 AI 
     boundary: false,
     publicHostile: true,
   };
+  // AI 那一列的 id 只給 Edge 排背景生成用（不回給 App）。
   assertEquals(await insertCircleUserReply(recorder, { ...base, ai: null }), {
     kind: "posted",
     aiCapped: false,
     repliesToday: 3,
+    aiReplyId: "0000000a-0000-4000-a000-000000000009",
   });
   assertEquals(
     await insertCircleUserReply(recorder, {
@@ -506,7 +518,12 @@ Deno.test("insertCircleUserReply：13 個參數照 M2 的名字；ignore 時 AI 
         depth: 2,
       },
     }),
-    { kind: "posted", aiCapped: false, repliesToday: 3 },
+    {
+      kind: "posted",
+      aiCapped: false,
+      repliesToday: 3,
+      aiReplyId: "0000000a-0000-4000-a000-000000000009",
+    },
   );
   assertMatchesMigration(recorder);
   assertEquals(recorder.calls[0].params, {
@@ -554,11 +571,16 @@ Deno.test("insertCircleUserReply：M2 的結果照實轉；不認得的結果、
       publicHostile: false,
       ai: null,
     });
-  const row = (inserted: unknown, outcome: unknown, repliesToday: unknown) => ({
+  const row = (
+    inserted: unknown,
+    outcome: unknown,
+    repliesToday: unknown,
+    aiReplyId: unknown = null,
+  ) => ({
     data: [{
       inserted,
       outcome,
-      ai_reply_id: null,
+      ai_reply_id: aiReplyId,
       replies_today: repliesToday,
     }],
     error: null,
@@ -567,7 +589,26 @@ Deno.test("insertCircleUserReply：M2 的結果照實轉；不認得的結果、
     kind: "posted",
     aiCapped: true,
     repliesToday: 4,
+    aiReplyId: null,
   });
+  // id 一律小寫；形狀不對的 id 當成沒有（回覆已經寫進去了，那一則交給懶補，不回錯誤）。
+  assertEquals(
+    await send(row(true, null, 2, "0000000A-0000-4000-A000-00000000000B")),
+    {
+      kind: "posted",
+      aiCapped: false,
+      repliesToday: 2,
+      aiReplyId: "0000000a-0000-4000-a000-00000000000b",
+    },
+  );
+  for (const bad of ["not-a-uuid", 7, ""]) {
+    assertEquals(await send(row(true, null, 2, bad)), {
+      kind: "posted",
+      aiCapped: false,
+      repliesToday: 2,
+      aiReplyId: null,
+    });
+  }
   assertEquals(await send(row(false, "duplicate", 2)), {
     kind: "duplicate",
     repliesToday: 2,
@@ -617,4 +658,409 @@ Deno.test("insertCircleUserReply：M2 的結果照實轉；不認得的結果、
     })).kind,
     "error",
   );
+});
+
+// ── AI 回覆的生成（PR-7c）──────────────────────────────────────────────────
+
+const AI_ID = "0000000a-0000-4000-a000-0000000000a1";
+const TOKEN = "11111111-2222-4333-8444-555555555555";
+
+function claimedRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    claimed: true,
+    outcome: null,
+    attempt_count: 1,
+    post_key: POST,
+    parent_ref: `u:${REPLY_ID}`,
+    author_kind: "passerby",
+    author_id: "pb_001",
+    depth: 2,
+    ...over,
+  };
+}
+
+Deno.test("reserveCircleAiReply：7 個參數照 M2 的名字（含有預設值的租約秒數）；限流用回覆的 scope 上限；讀的欄位都在 RETURNS TABLE", async () => {
+  const returns = SQL.get("reserve_practice_circle_ai_reply")!.returns;
+  for (
+    const column of [
+      "claimed",
+      "outcome",
+      "attempt_count",
+      "post_key",
+      "parent_ref",
+      "author_kind",
+      "author_id",
+      "depth",
+    ]
+  ) {
+    assert(returns.includes(column), column);
+  }
+  const recorder = new Recorder(() => ({
+    data: [claimedRow({ parent_ref: `u:${REPLY_ID.toUpperCase()}` })],
+    error: null,
+  }));
+  assertEquals(
+    await reserveCircleAiReply(recorder, {
+      userId: "u",
+      aiReplyId: AI_ID,
+      token: TOKEN,
+      countUserUsage: true,
+    }),
+    {
+      kind: "claimed",
+      attemptCount: 1,
+      postKey: POST,
+      // 節點鍵一律小寫（跟 circleBranchNodeRef 比對）。
+      parentRef: `u:${REPLY_ID}`,
+      authorKind: "passerby",
+      authorId: "pb_001",
+      depth: 2,
+    },
+  );
+  // 測試帳號不計 per-user 用量。
+  await reserveCircleAiReply(recorder, {
+    userId: "u",
+    aiReplyId: AI_ID,
+    token: TOKEN,
+    countUserUsage: false,
+  });
+  assertMatchesMigration(recorder);
+  assertEquals(recorder.calls[0].params, {
+    p_user_id: "u",
+    p_ai_reply_id: AI_ID,
+    p_generation_token: TOKEN,
+    p_minute_limit: CIRCLE_REPLY_RATE_LIMITS.perMinute,
+    p_daily_limit: CIRCLE_REPLY_RATE_LIMITS.perDay,
+    p_count_user_usage: true,
+    p_lease_seconds: CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS,
+  });
+  assertEquals(recorder.calls[1].params.p_count_user_usage, false);
+  // M2 的上限是每分鐘 6、每天 60，租約 1–3600 秒：常數超出就會整筆 RAISE。
+  assert(CIRCLE_REPLY_RATE_LIMITS.perMinute <= 6);
+  assert(CIRCLE_REPLY_RATE_LIMITS.perDay <= 60);
+  assert(
+    CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS > 0 &&
+      CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS <= 3600,
+  );
+});
+
+Deno.test("reserveCircleAiReply：沒認領到照實回 outcome；超限分得出分鐘與每天；形狀不對、讀不到、丟例外都是 error", async () => {
+  const reserve = (client: CircleSupabaseClient) =>
+    reserveCircleAiReply(client, {
+      userId: "u",
+      aiReplyId: AI_ID,
+      token: TOKEN,
+      countUserUsage: true,
+    });
+  for (const outcome of ["not_found", "leased", "exhausted", "ready", "skipped"]) {
+    assertEquals(
+      await reserve(new Recorder(() => ({
+        data: [{
+          claimed: false,
+          outcome,
+          attempt_count: outcome === "not_found" ? null : 1,
+          post_key: null,
+          parent_ref: null,
+          author_kind: null,
+          author_id: null,
+          depth: null,
+        }],
+        error: null,
+      }))),
+      { kind: "unclaimed", outcome },
+    );
+  }
+  for (
+    const [message, reason] of [
+      ["MODEL_RATE_LIMITED_MINUTE", "minute"],
+      ["MODEL_RATE_LIMITED_DAILY", "daily"],
+    ] as const
+  ) {
+    assertEquals(
+      await reserve(
+        new Recorder(() => ({ data: null, error: { message: `ERROR: ${message}` } })),
+      ),
+      { kind: "rate_limited", reason },
+    );
+  }
+  const bad: Array<Record<string, unknown>> = [
+    { claimed: "yes" },
+    { claimed: null },
+    { claimed: false, outcome: null },
+    { claimed: false, outcome: "" },
+    { attempt_count: 0 },
+    { attempt_count: 3 },
+    { attempt_count: 1.5 },
+    { attempt_count: "1" },
+    { attempt_count: null },
+    { post_key: null },
+    { parent_ref: POST },
+    { parent_ref: "u:not-a-uuid" },
+    { parent_ref: null },
+    { author_kind: "user" },
+    { author_kind: "admin" },
+    { author_id: "" },
+    { author_id: null },
+    { depth: -1 },
+    { depth: 256 },
+    { depth: 1.5 },
+    { depth: null },
+  ];
+  for (const over of bad) {
+    assertEquals(
+      (await reserve(new Recorder(() => ({ data: [claimedRow(over)], error: null })))).kind,
+      "error",
+      JSON.stringify(over),
+    );
+  }
+  for (
+    const reply of [
+      { data: [], error: null },
+      { data: null, error: null },
+      { data: null, error: { message: "generation token reused" } },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals((await reserve(new Recorder(() => reply))).kind, "error", JSON.stringify(reply));
+  }
+  const throwing: CircleSupabaseClient = {
+    rpc() {
+      throw new Error("network down");
+    },
+  };
+  assertEquals((await reserve(throwing)).kind, "error");
+});
+
+Deno.test("commitCircleAiReply：7 個參數照 M2 的名字；只有 reply 帶內文；committed 照實轉成 done／rejected；其他都是 error", async () => {
+  assert(SQL.get("commit_practice_circle_ai_reply")!.returns.includes("committed"));
+  const recorder = new Recorder(() => ({ data: [{ committed: true }], error: null }));
+  const base = {
+    userId: "u",
+    aiReplyId: AI_ID,
+    token: TOKEN,
+    boundary: false,
+    model: "deepseek-flash",
+  };
+  assertEquals(
+    await commitCircleAiReply(recorder, { ...base, action: "reply", body: "真的假的" }),
+    { kind: "done" },
+  );
+  // like／ignore 不帶內文（M2 帶了會 RAISE），即使呼叫端誤給。
+  await commitCircleAiReply(recorder, { ...base, action: "like", body: "多的" });
+  await commitCircleAiReply(recorder, {
+    ...base,
+    action: "ignore",
+    body: null,
+    boundary: true,
+  });
+  assertMatchesMigration(recorder);
+  assertEquals(recorder.calls[0].params, {
+    p_user_id: "u",
+    p_ai_reply_id: AI_ID,
+    p_generation_token: TOKEN,
+    p_action: "reply",
+    p_body: "真的假的",
+    p_boundary: false,
+    p_model: "deepseek-flash",
+  });
+  assertEquals(recorder.calls[1].params.p_body, null);
+  assertEquals(recorder.calls[1].params.p_action, "like");
+  assertEquals(recorder.calls[2].params.p_body, null);
+  assertEquals(recorder.calls[2].params.p_boundary, true);
+  const commit = (reply: CircleRpcResult) =>
+    commitCircleAiReply(new Recorder(() => reply), {
+      ...base,
+      action: "reply",
+      body: "真的假的",
+    });
+  assertEquals(await commit({ data: [{ committed: false }], error: null }), {
+    kind: "rejected",
+  });
+  for (
+    const reply of [
+      { data: [{ committed: "true" }], error: null },
+      { data: [{}], error: null },
+      { data: [], error: null },
+      { data: null, error: { message: "invalid p_body" } },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals((await commit(reply)).kind, "error", JSON.stringify(reply));
+  }
+  const throwing: CircleSupabaseClient = {
+    rpc() {
+      throw new Error("network down");
+    },
+  };
+  assertEquals(
+    (await commitCircleAiReply(throwing, { ...base, action: "like", body: null })).kind,
+    "error",
+  );
+});
+
+Deno.test("releaseCircleAiReply：3 個參數照 M2 的名字；released 照實轉成 done／rejected；其他都是 error", async () => {
+  assert(SQL.get("release_practice_circle_ai_reply")!.returns.includes("released"));
+  const recorder = new Recorder(() => ({ data: [{ released: true }], error: null }));
+  const opts = { userId: "u", aiReplyId: AI_ID, token: TOKEN };
+  assertEquals(await releaseCircleAiReply(recorder, opts), { kind: "done" });
+  assertMatchesMigration(recorder);
+  assertEquals(recorder.calls[0].params, {
+    p_user_id: "u",
+    p_ai_reply_id: AI_ID,
+    p_generation_token: TOKEN,
+  });
+  assertEquals(
+    await releaseCircleAiReply(
+      new Recorder(() => ({ data: [{ released: false }], error: null })),
+      opts,
+    ),
+    { kind: "rejected" },
+  );
+  for (
+    const reply of [
+      { data: [{ released: 1 }], error: null },
+      { data: [], error: null },
+      { data: null, error: { message: "boom" } },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      (await releaseCircleAiReply(new Recorder(() => reply), opts)).kind,
+      "error",
+      JSON.stringify(reply),
+    );
+  }
+  const throwing: CircleSupabaseClient = {
+    rpc() {
+      throw new Error("network down");
+    },
+  };
+  assertEquals((await releaseCircleAiReply(throwing, opts)).kind, "error");
+});
+
+function pendingRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: AI_ID,
+    post_key: POST,
+    attempt_count: 0,
+    claimable: true,
+    visible_at: "2026-12-10T05:12:00+00:00",
+    ...over,
+  };
+}
+
+Deno.test("listCirclePendingAiReplies：參數照 M2 的名字（含租約秒數）、讀的欄位都在 RETURNS TABLE；鍵去重、每 100 個一批；整理成型別", async () => {
+  const returns = SQL.get("list_practice_circle_pending_ai_replies")!.returns;
+  for (const column of ["id", "post_key", "attempt_count", "claimable", "visible_at"]) {
+    assert(returns.includes(column), column);
+  }
+  const recorder = new Recorder((_fn, params) => ({
+    data: (params.p_post_keys as string[]).includes(POST)
+      ? [
+        pendingRow({ id: AI_ID.toUpperCase() }),
+        pendingRow({
+          id: "0000000a-0000-4000-a000-0000000000a2",
+          attempt_count: 1,
+          claimable: false,
+          visible_at: "2026-12-10T06:00:00Z",
+        }),
+      ]
+      : [],
+    error: null,
+  }));
+  const keys = [
+    POST,
+    POST,
+    ...Array.from(
+      { length: 120 },
+      (_, i) => `c:pb_${String(i + 2).padStart(3, "0")}:2026-12-10:${i % 2}`,
+    ),
+  ];
+  const rows = await listCirclePendingAiReplies(recorder, "u", keys);
+  assertMatchesMigration(recorder);
+  const unique = [...new Set(keys)];
+  assertEquals(
+    recorder.calls.map((c) => c.params.p_post_keys),
+    [unique.slice(0, 100), unique.slice(100)],
+  );
+  assert(
+    recorder.calls.every((c) =>
+      c.params.p_user_id === "u" &&
+      c.params.p_lease_seconds === CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS
+    ),
+  );
+  assertEquals(rows, [
+    {
+      id: AI_ID,
+      postKey: POST,
+      attemptCount: 0,
+      claimable: true,
+      visibleAt: "2026-12-10T05:12:00.000Z",
+    },
+    {
+      id: "0000000a-0000-4000-a000-0000000000a2",
+      postKey: POST,
+      attemptCount: 1,
+      claimable: false,
+      visibleAt: "2026-12-10T06:00:00.000Z",
+    },
+  ]);
+  // 沒有鍵不呼叫。
+  const idle = new Recorder(() => ({ data: [], error: null }));
+  assertEquals(await listCirclePendingAiReplies(idle, "u", []), []);
+  assertEquals(idle.calls.length, 0);
+});
+
+Deno.test("listCirclePendingAiReplies：任何一批讀不到、回應不是陣列、有一列形狀不對就回 null（這次不懶補）", async () => {
+  const bad: Array<Record<string, unknown>> = [
+    { id: "not-a-uuid" },
+    { id: null },
+    { post_key: 5 },
+    { attempt_count: -1 },
+    { attempt_count: 1.5 },
+    { attempt_count: "0" },
+    { claimable: "true" },
+    { claimable: null },
+    { visible_at: "壞掉" },
+    { visible_at: null },
+  ];
+  for (const over of bad) {
+    assertEquals(
+      await listCirclePendingAiReplies(
+        new Recorder(() => ({ data: [pendingRow(), pendingRow(over)], error: null })),
+        "u",
+        [POST],
+      ),
+      null,
+      JSON.stringify(over),
+    );
+  }
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: { id: AI_ID }, error: null },
+      { data: null, error: null },
+      { data: [null], error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      await listCirclePendingAiReplies(new Recorder(() => reply), "u", [POST]),
+      null,
+      JSON.stringify(reply),
+    );
+  }
+  let n = 0;
+  const secondFails = new Recorder(() =>
+    n++ === 0
+      ? { data: [pendingRow()], error: null }
+      : { data: null, error: { message: "boom" } }
+  );
+  const many = Array.from(
+    { length: 101 },
+    (_, i) => `c:pb_${String(i + 2).padStart(3, "0")}:2026-12-10:0`,
+  );
+  assertEquals(await listCirclePendingAiReplies(secondFails, "u", [POST, ...many]), null);
+  const throwing: CircleSupabaseClient = {
+    rpc() {
+      throw new Error("network down");
+    },
+  };
+  assertEquals(await listCirclePendingAiReplies(throwing, "u", [POST]), null);
 });
