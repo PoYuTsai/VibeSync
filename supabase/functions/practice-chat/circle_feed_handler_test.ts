@@ -92,6 +92,13 @@ interface FakeOptions {
   /** M2：insert_practice_circle_user_reply 回的列（預設寫進去了、今天第 1 則）。 */
   insertReplyRow?: Row;
   insertReplyError?: boolean;
+  /**
+   * M2（PR-7c）：等生成的 AI 列，id → 認領時回的欄位（post_key、parent_ref、author_kind、
+   * author_id、depth）。沒有的回 not_found。
+   */
+  aiReplies?: Record<string, Row>;
+  /** M2：list_practice_circle_pending_ai_replies 回的列（照 p_post_keys 挑）。 */
+  pendingAiReplies?: Row[];
 }
 
 /**
@@ -334,6 +341,26 @@ function fakeSupabase(options: FakeOptions) {
           });
         }
         data = null;
+      } else if (fn === "reserve_practice_circle_ai_reply") {
+        const row = params.p_user_id === USER
+          ? options.aiReplies?.[String(params.p_ai_reply_id)]
+          : undefined;
+        data = [
+          row
+            ? { claimed: true, outcome: null, attempt_count: 1, ...row }
+            : { claimed: false, outcome: "not_found", attempt_count: null },
+        ];
+      } else if (fn === "commit_practice_circle_ai_reply") {
+        data = [{ committed: true }];
+      } else if (fn === "release_practice_circle_ai_reply") {
+        data = [{ released: true }];
+      } else if (fn === "list_practice_circle_pending_ai_replies") {
+        const keys = params.p_post_keys as string[];
+        data = params.p_user_id === USER
+          ? (options.pendingAiReplies ?? []).filter((r) =>
+            keys.includes(String(r.post_key))
+          )
+          : [];
       } else if (options.generation) {
         if (fn.startsWith("reserve_practice_circle_")) {
           data = [{
@@ -3818,9 +3845,14 @@ function withoutLeadingComments(source: string, label: string): string {
 /**
  * 一支檔案裡所有的 import 與 export-from 引用的本地模組（./、../ 開頭）。遇到認不得的寫法就丟
  * 例外，讓測試失敗（#148 主審 P3：原本只認雙引號的 `from "./…ts"`，動態 import、只有副作用的
- * import、單引號都看不到）。`import.meta` 不算 import。
+ * import、單引號都看不到）。`import.meta` 不算 import。`runtimeOnly`：整句 `import type`、
+ * `export type` 不算（執行時不會載入）；`import { type A, b }` 這種混在一起的照算（保守）。
  */
-function localImportsOf(source: string, label: string): string[] {
+function localImportsOf(
+  source: string,
+  label: string,
+  opts: { runtimeOnly?: boolean } = {},
+): string[] {
   const code = withoutLeadingComments(source, label);
   const spec = String.raw`(["'])([^"'\n]+)\1`;
   const importForms = [
@@ -3846,15 +3878,17 @@ function localImportsOf(source: string, label: string): string[] {
     if (!hit) {
       throw new Error(`${label}：認不得的 import 寫法：${code.slice(at, at + 60)}`);
     }
-    specs.push(hit[hit.length - 1]);
     covered.push([at, at + hit[0].length]);
+    if (opts.runtimeOnly && /^import\s+type\s/.test(hit[0])) continue;
+    specs.push(hit[hit.length - 1]);
   }
   for (const match of code.matchAll(/\bexport\b/g)) {
     exportFrom.lastIndex = match.index!;
     const hit = exportFrom.exec(code);
     if (hit) {
-      specs.push(hit[2]);
       covered.push([match.index!, match.index! + hit[0].length]);
+      if (opts.runtimeOnly && /^export\s+type\s/.test(hit[0])) continue;
+      specs.push(hit[2]);
     }
   }
   for (const match of code.matchAll(/\bfrom\s*["']/g)) {
@@ -3910,6 +3944,32 @@ Deno.test("隱私牆的 import 掃描：單雙引號、副作用、動態、type
       "./o.ts",
     ],
   );
+  // 只看執行時：整句的 import type、export type 不算；混著 type 的照算。
+  assertEquals(
+    localImportsOf(
+      [
+        source,
+        `export type { P } from "./p.ts";`,
+        `import { type Q, q } from "./q.ts";`,
+      ].join("\n"),
+      "t",
+      { runtimeOnly: true },
+    ).sort(),
+    [
+      "../ij.ts",
+      "./a.ts",
+      "./b.ts",
+      "./c.ts",
+      "./e.ts",
+      "./f.ts",
+      "./g.ts",
+      "./k.ts",
+      "./l.ts",
+      "./m.ts",
+      "./o.ts",
+      "./q.ts",
+    ],
+  );
   // export 的名字是字串（ES2022）這種認不得的 from 寫法，由 from 的檢查擋下。
   assertThrows(
     () => localImportsOf(`export { x as "y" } from "./a.ts";`, "t"),
@@ -3962,4 +4022,430 @@ Deno.test("隱私原始碼守門：生成用的檔案與它們 import 的每一�
     }
   }
   assert(seen.size > 5, `要真的走過 import 鏈（走了 ${seen.size} 支）`);
+});
+
+// ── AI 回覆的生成（PR-7c）─────────────────────────────────────────────────
+
+const AI_REPLY_TEXT = "哈哈對啊";
+const REVIEW_SYSTEM = "你是台灣模擬社群「生活圈」的審稿員";
+
+/** 假的 DeepSeek：回覆一律回一則合格的留言，審稿一律過（不帶用量；保險絲關）。 */
+function replyModel(
+  text = JSON.stringify({ action: "reply", text: AI_REPLY_TEXT }),
+) {
+  const calls: DeepSeekArgs[] = [];
+  return {
+    calls,
+    replies: () =>
+      calls.filter((c) => !c.messages[0].content.startsWith(REVIEW_SYSTEM)),
+    call: (args: DeepSeekArgs): Promise<DeepSeekResult> => {
+      calls.push(args);
+      const review = args.messages[0].content.startsWith(REVIEW_SYSTEM);
+      return Promise.resolve({
+        text: review ? JSON.stringify({ ok: true, violations: [] }) : text,
+        usage: null,
+      });
+    },
+  };
+}
+
+/** 留言與 AI 回覆的生成都開；背景工作收進 tasks（測試等它們跑完再看）。 */
+function replyGenOn(
+  model: ReturnType<typeof replyModel>,
+  tasks: Promise<void>[],
+  overrides: Partial<CircleHandlerDeps> = {},
+) {
+  return (supabase: CircleHandlerSupabase): Partial<CircleHandlerDeps> => ({
+    ...REPLIES_ON,
+    replyGeneration: {
+      supabase,
+      callDeepSeek: model.call,
+      apiKey: "test-key",
+      costBudgetUsd: null,
+      countUserUsage: true,
+      replyStyleEnabled: false,
+      randomToken: () => "token-1",
+      now: () => NOW.getTime(),
+    },
+    waitUntil: (task) => tasks.push(task),
+    ...overrides,
+  });
+}
+
+const AI_GEN_CALLS = [
+  "reserve_practice_circle_ai_reply",
+  "commit_practice_circle_ai_reply",
+  "release_practice_circle_ai_reply",
+  "list_practice_circle_pending_ai_replies",
+];
+
+function genCallsOf(calls: Array<{ fn: string; params: Row }>) {
+  return calls.filter((c) => AI_GEN_CALLS.includes(c.fn));
+}
+
+/** 第一個讓計畫走到這個決定的 replyId。 */
+function replyIdFor(
+  decision: "reply" | "like" | "ignore",
+  responder: CircleReplyResponder,
+  herStanding?: CircleHerStanding,
+): string {
+  for (let n = 0; n < 2000; n++) {
+    const id = replyIdOf(n);
+    if (planFor({ replyId: id, responder, herStanding }).decision === decision) {
+      return id;
+    }
+  }
+  throw new Error(`找不到計畫是 ${decision} 的 id`);
+}
+
+Deno.test("AI 回覆的生成：閘說 reply 時，回應送出之後在背景生成那一則（認領 → 模型 → 寫入）；回應跟生成關著時一樣", async () => {
+  const replyId = replyIdFor("reply", PB_001);
+  const body = replyBody({ replyId });
+  const options: FakeOptions = {
+    ...BASIC,
+    aiReplies: {
+      [NODE]: {
+        post_key: POST_KEY,
+        parent_ref: `u:${replyId}`,
+        author_kind: "passerby",
+        author_id: "pb_001",
+        depth: 0,
+      },
+    },
+  };
+  const off = await call("practice_circle_reply", body, options, REPLIES_ON);
+  const model = replyModel();
+  const tasks: Promise<void>[] = [];
+  const on = await call(
+    "practice_circle_reply",
+    body,
+    options,
+    replyGenOn(model, tasks),
+  );
+  assertEquals([on.status, on.json], [off.status, off.json]);
+  assertEquals(genCallsOf(off.calls), []);
+  assertEquals(tasks.length, 1);
+  await Promise.all(tasks);
+  const gen = genCallsOf(on.calls);
+  assertEquals(gen.map((c) => c.fn), [
+    "reserve_practice_circle_ai_reply",
+    "commit_practice_circle_ai_reply",
+  ]);
+  assertEquals(
+    [gen[0].params.p_user_id, gen[0].params.p_ai_reply_id],
+    [USER, NODE],
+  );
+  assertEquals(gen[0].params.p_count_user_usage, true);
+  assertEquals(
+    [gen[1].params.p_action, gen[1].params.p_body, gen[1].params.p_boundary],
+    ["reply", AI_REPLY_TEXT, false],
+  );
+  assert(
+    on.calls.indexOf(gen[0]) >
+      on.calls.findIndex((c) => c.fn === "insert_practice_circle_user_reply"),
+    "你的回覆寫進去之後才認領",
+  );
+  assertEquals(model.replies().length, 1);
+  const prompt = model.replies()[0].messages[1].content;
+  assert(
+    prompt.includes("<user_reply_untrusted>好可愛</user_reply_untrusted>"),
+    "剛寫進去的那一則接得上（去掉頭尾空白）",
+  );
+  for (const secret of [USER, replyId, NODE, POST_KEY]) {
+    assert(!prompt.includes(secret), secret);
+  }
+});
+
+Deno.test("AI 回覆的生成：按讚、不回、重送、今天這串 AI 已經回滿都不生成", async () => {
+  const model = replyModel();
+  const tasks: Promise<void>[] = [];
+  const reply = replyIdFor("reply", PB_001);
+  const cases: Array<[string, Row, FakeOptions]> = [
+    ["按讚", replyBody({ replyId: replyIdFor("like", PB_001) }), BASIC],
+    ["不回", replyBody({ replyId: replyIdFor("ignore", PB_001) }), BASIC],
+    ["重送", replyBody({ replyId: reply }), {
+      ...BASIC,
+      branchRows: [branchRow(reply)],
+    }],
+    ["AI 回滿", replyBody({ replyId: reply }), {
+      ...BASIC,
+      insertReplyRow: {
+        inserted: true,
+        outcome: "ai_capped",
+        ai_reply_id: null,
+        replies_today: 1,
+      },
+    }],
+  ];
+  for (const [label, body, options] of cases) {
+    const res = await call(
+      "practice_circle_reply",
+      body,
+      options,
+      replyGenOn(model, tasks),
+    );
+    assertEquals([res.status, res.json.posted], [200, true], label);
+    assertEquals(genCallsOf(res.calls), [], label);
+  }
+  assertEquals(tasks.length, 0);
+  assertEquals(model.calls.length, 0);
+});
+
+Deno.test("AI 回覆的生成：她回的時候沿用送出時讀的那一條關係，不再讀一次", async () => {
+  const herKey = `g:${DRAWN}:${TODAY}:0`;
+  const relationshipRows: Row[] = [{
+    user_id: USER,
+    profile_id: DRAWN,
+    familiarity_score: 90,
+    temperature_score: 80,
+    partner_mood: "warm",
+    updated_at: "2026-12-09T00:00:00Z",
+  }];
+  const standing = circleHerStandingFromRows(relationshipRows);
+  assertEquals(standing, { relationship: "flirt", guarded: false });
+  const her: CircleReplyResponder = {
+    kind: "her",
+    id: DRAWN,
+    swapped: false,
+    aiRepliesInBranch: 0,
+  };
+  const replyId = replyIdFor("reply", her, standing);
+  const model = replyModel();
+  const tasks: Promise<void>[] = [];
+  const res = await call(
+    "practice_circle_reply",
+    replyBody({ replyId, postKey: herKey, parentKey: herKey }),
+    {
+      ...BASIC,
+      relationshipRows,
+      aiReplies: {
+        [NODE]: {
+          post_key: herKey,
+          parent_ref: `u:${replyId}`,
+          author_kind: "her",
+          author_id: DRAWN,
+          depth: 0,
+        },
+      },
+    },
+    replyGenOn(model, tasks),
+  );
+  assertEquals(res.status, 200);
+  await Promise.all(tasks);
+  assertEquals(
+    res.selects.filter((s) => s.table === "practice_relationship_threads")
+      .length,
+    1,
+  );
+  assertEquals(genCallsOf(res.calls).map((c) => c.fn), [
+    "reserve_practice_circle_ai_reply",
+    "commit_practice_circle_ai_reply",
+  ]);
+  assert(
+    model.replies()[0].messages[1].content.includes("你們很熟了"),
+    "用的是送出時讀的關係（熟）",
+  );
+});
+
+Deno.test("AI 回覆的懶補：打開串詳情時，你有還沒看到回應、39 小時內的回覆才讀等著的列，在背景補；回應不變", async () => {
+  const mine = branchRow(replyIdOf(1), { created_at: "2026-12-10T15:00:00Z" });
+  const options: FakeOptions = {
+    ...BASIC,
+    branchRows: [mine],
+    pendingAiReplies: [{
+      id: NODE,
+      post_key: POST_KEY,
+      attempt_count: 0,
+      claimable: true,
+      visible_at: "2026-12-10T16:00:00Z",
+    }],
+    aiReplies: {
+      [NODE]: {
+        post_key: POST_KEY,
+        parent_ref: `u:${mine.id}`,
+        author_kind: "passerby",
+        author_id: "pb_001",
+        depth: 0,
+      },
+    },
+  };
+  const body = { postKey: POST_KEY };
+  const off = await call("practice_circle_thread", body, options, REPLIES_ON);
+  const model = replyModel();
+  const tasks: Promise<void>[] = [];
+  const on = await call(
+    "practice_circle_thread",
+    body,
+    options,
+    replyGenOn(model, tasks),
+  );
+  assertEquals([on.status, on.json], [off.status, off.json]);
+  assertEquals(tasks.length, 1);
+  await Promise.all(tasks);
+  const gen = genCallsOf(on.calls);
+  assertEquals(gen.map((c) => c.fn), [
+    "list_practice_circle_pending_ai_replies",
+    "reserve_practice_circle_ai_reply",
+    "commit_practice_circle_ai_reply",
+  ]);
+  assertEquals(gen[0].params.p_post_keys, [POST_KEY]);
+  assert(
+    model.replies()[0].messages[1].content.includes(
+      "<user_reply_untrusted>我的留言</user_reply_untrusted>",
+    ),
+  );
+
+  // 剛好 39 小時前的那一則照樣補；再早一分鐘的、AI 已經回了（看得到）的不讀等著的列。
+  const edge = branchRow(replyIdOf(2), { created_at: "2026-12-09T00:50:00Z" });
+  const old = branchRow(replyIdOf(3), { created_at: "2026-12-09T00:49:00Z" });
+  const cases: Array<[string, Row[], boolean]> = [
+    ["剛好 39 小時", [edge], true],
+    ["超過 39 小時", [old], false],
+    ["AI 已經回了", [mine, aiBranchRow("0b9f6a2e-4c1d-4e8a-9f3b-000000000001", mine)], false],
+    ["沒有你的回覆", [], false],
+  ];
+  for (const [label, branchRows, filled] of cases) {
+    const before = tasks.length;
+    const res = await call(
+      "practice_circle_thread",
+      body,
+      { ...options, branchRows },
+      replyGenOn(model, tasks),
+    );
+    assertEquals(res.status, 200, label);
+    await Promise.all(tasks);
+    assertEquals(tasks.length - before, filled ? 1 : 0, label);
+    assertEquals(
+      res.calls.some((c) => c.fn === "list_practice_circle_pending_ai_replies"),
+      filled,
+      label,
+    );
+  }
+
+  // 留言的旗標關著：不讀分支，也不補。
+  const repliesOff = await call(
+    "practice_circle_thread",
+    body,
+    options,
+    replyGenOn(model, tasks, { repliesEnabled: false }),
+  );
+  assertEquals(repliesOff.status, 200);
+  assertEquals(
+    repliesOff.calls.filter((c) =>
+      c.fn === "list_practice_circle_branch" || AI_GEN_CALLS.includes(c.fn)
+    ),
+    [],
+  );
+});
+
+Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也開著、有 DeepSeek 金鑰）才接上 AI 回覆的生成；其他值的回應與呼叫跟沒設一樣', async () => {
+  const date = "2026-06-28";
+  const key = `c:pb_001:${date}:0`;
+  const rpc = {
+    list_practice_circle_posts: [{
+      data: [circleRow({ author: "pb_001", date, hour: 9, topic: "D12" })],
+    }],
+    list_practice_circle_branch: [{
+      data: [branchRow(replyIdOf(1), {
+        post_key: key,
+        parent_ref: key,
+        created_at: "2026-06-28T03:00:00Z",
+      })],
+    }],
+  };
+  const request = { mode: "practice_circle_thread", postKey: key };
+  const runWith = async (env: Record<string, string | undefined>) => {
+    const fake = makeFake({ env, drawEvents: [], rpc });
+    const response = await fake.handler(makeRequest(request));
+    const text = await response.text();
+    await Promise.all(fake.state.backgroundTasks);
+    return {
+      fake,
+      status: response.status,
+      text,
+      filled: fake.state.rpcCalls.some((c) =>
+        c.fn === "list_practice_circle_pending_ai_replies"
+      ),
+    };
+  };
+  const repliesOn = {
+    MOMENT_CIRCLE_ENABLED: "true",
+    MOMENT_CIRCLE_REPLIES_ENABLED: "true",
+  };
+  const base = await runWith(repliesOn);
+  assertEquals(base.status, 200);
+  assertEquals(base.filled, false);
+  for (const flag of [undefined, "", "1", "TRUE", " true", "false", "true"]) {
+    const res = await runWith({
+      ...repliesOn,
+      MOMENT_CIRCLE_REPLY_GEN_ENABLED: flag,
+    });
+    assertEquals([res.status, res.text], [base.status, base.text], String(flag));
+    assertEquals(res.filled, flag === "true", String(flag));
+    if (flag !== "true") {
+      assertEquals(
+        handlerTrace(res.fake.state),
+        handlerTrace(base.fake.state),
+        String(flag),
+      );
+    }
+  }
+  // 留言關著、或沒有 DeepSeek 金鑰：生成的開關是 "true" 也不接。
+  for (
+    const env of [
+      { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true" },
+      {
+        ...repliesOn,
+        MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true",
+        DEEPSEEK_API_KEY: "",
+      },
+    ]
+  ) {
+    const res = await runWith(env);
+    assertEquals(res.status, 200, JSON.stringify(env));
+    assertEquals(res.filled, false, JSON.stringify(env));
+  }
+});
+
+Deno.test("隱私牆（PR-7c）：AI 回覆的生成與它執行時載入的每一支，都碰不到私訊的記憶、逐字稿與提示紀錄，也不載入全域生成與私訊的 prompt", async () => {
+  const forbiddenWords = [
+    "memory_summary",
+    "memorySummary",
+    "recent_facts",
+    "recentFacts",
+    "practice_chat_sessions",
+    "practice_relationship_threads",
+    "practice_hint_requests",
+  ];
+  const forbiddenModules = [
+    "practice-chat/prompt.ts",
+    "practice-chat/handler.ts",
+    "practice-chat/circle_feed_handler.ts",
+    "practice-chat/circle_generate.ts",
+    "practice-chat/circle_store.ts",
+  ];
+  const seen = new Set<string>();
+  const queue = ["circle_reply_gen.ts", "circle_reply_prompt.ts"].map((file) =>
+    new URL(`./${file}`, import.meta.url).href
+  );
+  while (queue.length > 0) {
+    const href = queue.shift()!;
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const label = href.split("/functions/")[1];
+    assert(!forbiddenModules.includes(label), `執行時載入了 ${label}`);
+    const source = await Deno.readTextFile(new URL(href));
+    const code = withoutLeadingComments(source, label);
+    for (const word of forbiddenWords) {
+      assert(!code.includes(word), `${label} 碰到 ${word}`);
+    }
+    for (const spec of localImportsOf(source, label, { runtimeOnly: true })) {
+      queue.push(new URL(spec, href).href);
+    }
+  }
+  assert(seen.size > 10, `要真的走過 import 鏈（走了 ${seen.size} 支）`);
+  assert(
+    [...seen].some((href) => href.endsWith("/circle_user_store.ts")),
+    "生成真的經過 M2 的封裝（不是繞過）",
+  );
 });

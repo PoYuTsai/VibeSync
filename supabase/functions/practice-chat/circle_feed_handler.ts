@@ -12,11 +12,14 @@
 //   要求），取消讚不看對象。
 // - 留言（PR-7b）：`MOMENT_CIRCLE_REPLIES_ENABLED` 是 "true" 才收 `practice_circle_reply`、
 //   單串才帶你的分支（`myBranch`）、貼文才帶 `canReply`；關著時回應跟之前一樣、完全不碰分支。
-//   送出時 Edge 決定誰回、回不回、什麼時候出現，跟你的回覆一起交給 M2 同一筆交易寫入；AI 的
-//   回覆內容在 PR-7c 生成。
+//   送出時 Edge 決定誰回、回不回、什麼時候出現，跟你的回覆一起交給 M2 同一筆交易寫入。
+// - AI 回覆的生成（PR-7c，`circle_reply_gen.ts`）：另有自己的開關
+//   `MOMENT_CIRCLE_REPLY_GEN_ENABLED`（留言的旗標也要開）。開著時，送出後在背景生成那一則、
+//   打開串詳情時在背景懶補；回應的內容不變。關著時 AI 列照樣等著（沒有回）。
 // - 動態與個人頁的分支筆數、串預覽優先顯示你參與的子串、靜音、互動話題加權在 PR-7d；那裡的
 //   `myBranchCount` 仍是 0。
-// - 不把任何使用者資料送進模型：生成的輸入只有計畫、名冊與全站共用的貼文內容。
+// - 全域生成的輸入只有計畫、名冊與全站共用的貼文內容。AI 回覆你的那一則另外帶你在這一串的
+//   回覆路徑（包在不可信的信封裡），她回的時候帶關係階段與 mood；不讀私訊的記憶與逐字稿（12.3）。
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import {
   CIRCLE_CONDITIONAL_RULES,
@@ -75,6 +78,14 @@ import {
   circleThreadHeat,
   circleThreadWaveSize,
 } from "./circle_thread_plan.ts";
+import {
+  type CircleReplyGenerationDeps,
+  circleReplyMayNeedFill,
+  type CircleReplyThread,
+  fillCircleAiReplies,
+  generateCircleAiReply,
+  newCircleReplyStop,
+} from "./circle_reply_gen.ts";
 import type { CostFuseSupabaseClient } from "./cost_fuse.ts";
 import { logInfo, logWarn } from "./logger.ts";
 import {
@@ -167,6 +178,12 @@ export interface CircleHandlerDeps {
    * 貼文帶 `canReply`、`features.replies` 是 true（PR-7b）。沒給或 false 時完全不碰分支。
    */
   repliesEnabled?: boolean;
+  /**
+   * AI 回覆的生成（PR-7c）：`MOMENT_CIRCLE_REPLY_GEN_ENABLED` 是 "true"、留言的旗標開著、有
+   * DeepSeek 才給。null 或沒給：送出照收、AI 列照樣等著，打開串詳情也不懶補（完全不碰模型與
+   * 等著的列）。
+   */
+  replyGeneration?: CircleReplyGenerationDeps | null;
   waitUntil?: (task: Promise<void>) => void;
   /** Storage public URL 前綴（…/object/public/<bucket>），爆文梗圖用。 */
   storagePublicUrlBase?: string;
@@ -649,6 +666,61 @@ function scheduleBackgroundThreads(
   }
 }
 
+/**
+ * AI 回覆的背景生成（7.2）：送出後生成那一則、打開串詳情時懶補，都在回應送出之後做（25 秒）。
+ * 生成關著、或沒有排程器（本機測試）就不做；那一則照樣等著，下次打開串詳情再補。
+ */
+function scheduleReplyGeneration(
+  deps: CircleHandlerDeps,
+  run: (gen: CircleReplyGenerationDeps, deadlineAt: number) => Promise<unknown>,
+): void {
+  const gen = deps.replyGeneration;
+  if (!gen) return;
+  const schedule = backgroundScheduler(deps);
+  if (!schedule) return;
+  const deadlineAt = (gen.now ?? Date.now)() +
+    (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS);
+  const task = run(gen, deadlineAt).then(() => undefined).catch((e) => {
+    logWarn("practice_circle_reply_gen_failed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  });
+  try {
+    schedule(task);
+  } catch (e) {
+    logWarn("practice_circle_background_schedule_failed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
+/**
+ * 生成 AI 回覆要用的這一串：貼文、熱度（第一波存的，還沒有留言時照算）、看得到的留言、你的
+ * 分支。她回的時候才讀關係；送出時已經讀過的同一位就不再讀。
+ */
+function replyThreadOf(opts: {
+  deps: CircleHandlerDeps;
+  userId: string;
+  post: FeedPost;
+  waves: readonly CircleThreadWave[] | undefined;
+  comments: readonly CircleCommentView[];
+  branch: readonly CircleBranchRow[];
+  known?: { herId: string; standing: CircleHerStanding };
+}): CircleReplyThread {
+  const target = threadTarget(opts.post);
+  const known = opts.known;
+  return {
+    post: target,
+    heat: opts.waves?.[0]?.heat ?? circleThreadHeat(target),
+    comments: opts.comments,
+    branch: opts.branch,
+    herStanding: (herId) =>
+      known && known.herId === herId
+        ? Promise.resolve(known.standing)
+        : readHerStanding(opts.deps.supabase, opts.userId, herId),
+  };
+}
+
 /** 7 天範圍的第一天（台北日）。 */
 function windowStart(now: Date): string {
   return addDaysToIsoDate(taipeiDay(now), -(CIRCLE_FEED_WINDOW_DAYS - 1));
@@ -1043,6 +1115,27 @@ async function thread(args: {
   if (myBranch) {
     item.counts.replies += myBranch.length;
     item.thread.myBranchCount = myBranch.length;
+  }
+  // 懶補（7.2）：這一串還在等的 AI 回覆，回應送出之後在背景補；下次打開才看得到。
+  if (
+    deps.replyGeneration && branchRows &&
+    circleReplyMayNeedFill(branchRows, post.candidate.key, now)
+  ) {
+    const replyThread = replyThreadOf({
+      deps,
+      userId,
+      post,
+      waves,
+      comments,
+      branch: branchRows,
+    });
+    scheduleReplyGeneration(deps, (gen, deadlineAt) =>
+      fillCircleAiReplies({
+        deps: gen,
+        userId,
+        thread: replyThread,
+        deadlineAt,
+      }));
   }
   await markLiked(deps, userId, [item], [
     ...comments,
@@ -1575,6 +1668,7 @@ async function reply(args: {
   // 城市帳號的貼文本身用不到，不讀。讀不完整就回錯誤（App 用同一個 id 重試）。
   const parent = request.parent;
   let comments: CircleCommentView[] = [];
+  let postWaves: CircleThreadWave[] | undefined;
   if (parent.kind !== "post" || post.candidate.authorKind === "passerby") {
     const { waves, complete } = await threadsFor(deps.supabase, [
       post.candidate.key,
@@ -1586,9 +1680,10 @@ async function reply(args: {
         status: 500,
       });
     }
+    postWaves = waves.get(post.candidate.key);
     comments = circleCommentViews({
       postKey: post.candidate.key,
-      waves: waves.get(post.candidate.key) ?? [],
+      waves: postWaves ?? [],
       postedAt: new Date(post.candidate.postedAt),
       now,
       isViral: post.candidate.viral,
@@ -1666,6 +1761,46 @@ async function reply(args: {
     swapped: responder?.swapped ?? false,
     decision: plan.decision,
   });
+  // 決策閘說 reply、M2 建好了等生成的那一列：回應送出之後在背景生成（7.2）。重送與按讚不用。
+  if (
+    result.kind === "posted" && result.aiReplyId !== null &&
+    plan.ai?.action === "reply"
+  ) {
+    const aiReplyId = result.aiReplyId;
+    const replyThread = replyThreadOf({
+      deps,
+      userId,
+      post,
+      waves: postWaves,
+      comments,
+      // 剛寫進去的這一則不在先前讀的分支裡，補上（AI 回的就是它）。
+      branch: [...branch, {
+        id: request.replyId,
+        postKey: request.postKey,
+        parentRef: request.parentRef,
+        authorKind: "user",
+        authorId: null,
+        body: request.text,
+        action: null,
+        depth: null,
+        createdAt: now.toISOString(),
+        visibleAt: null,
+      }],
+      known: responder?.kind === "her" && herStanding
+        ? { herId: responder.id, standing: herStanding }
+        : undefined,
+    });
+    scheduleReplyGeneration(deps, (gen, deadlineAt) =>
+      generateCircleAiReply({
+        deps: gen,
+        userId,
+        aiReplyId,
+        thread: replyThread,
+        deadlineAt,
+        stop: newCircleReplyStop(),
+        source: "send",
+      }));
+  }
   return replyResult(result, request.replyId, limit, now);
 }
 
