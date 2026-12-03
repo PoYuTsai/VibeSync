@@ -2579,9 +2579,11 @@ export function createPracticeChatHandler(
           likesEnabled: circleLikesFlagOn(deps.getEnv),
           // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
-          // AI 回覆的生成（PR-7c）：自己的開關；花費跟全域生成共用 D27 的每日預算。
+          // AI 回覆的生成（PR-7c）：自己的開關；花費跟全域生成共用 D27 的每日預算。沒設預算就不
+          // 生成：per-user 的生成沒有全站的認領上限，只靠保險絲擋總花費（預審 P3-5）。
           replyGeneration: circleReplyGenFlagOn(deps.getEnv) &&
-              deps.callDeepSeekWithUsage && circleDeepSeekKey.length > 0
+              deps.callDeepSeekWithUsage && circleDeepSeekKey.length > 0 &&
+              circleConfig.costBudgetUsd !== null
             ? {
               supabase: circleSupabase,
               callDeepSeek: deps.callDeepSeekWithUsage,

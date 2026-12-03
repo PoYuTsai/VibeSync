@@ -14,8 +14,8 @@
 //   單串才帶你的分支（`myBranch`）、貼文才帶 `canReply`；關著時回應跟之前一樣、完全不碰分支。
 //   送出時 Edge 決定誰回、回不回、什麼時候出現，跟你的回覆一起交給 M2 同一筆交易寫入。
 // - AI 回覆的生成（PR-7c，`circle_reply_gen.ts`）：另有自己的開關
-//   `MOMENT_CIRCLE_REPLY_GEN_ENABLED`（留言的旗標也要開）。開著時，送出後在背景生成那一則、
-//   打開串詳情時在背景懶補；回應的內容不變。關著時 AI 列照樣等著（沒有回）。
+//   `MOMENT_CIRCLE_REPLY_GEN_ENABLED`（留言的旗標也要開，也要設 D27 的每日預算）。開著時，
+//   送出後在背景生成那一則、打開串詳情時在背景懶補；回應的內容不變。關著時 AI 列照樣等著（沒有回）。
 // - 動態與個人頁的分支筆數、串預覽優先顯示你參與的子串、靜音、互動話題加權在 PR-7d；那裡的
 //   `myBranchCount` 仍是 0。
 // - 全域生成的輸入只有計畫、名冊與全站共用的貼文內容。AI 回覆你的那一則另外帶你在這一串的
@@ -180,8 +180,8 @@ export interface CircleHandlerDeps {
   repliesEnabled?: boolean;
   /**
    * AI 回覆的生成（PR-7c）：`MOMENT_CIRCLE_REPLY_GEN_ENABLED` 是 "true"、留言的旗標開著、有
-   * DeepSeek 才給。null 或沒給：送出照收、AI 列照樣等著，打開串詳情也不懶補（完全不碰模型與
-   * 等著的列）。
+   * DeepSeek、設了 `CIRCLE_DEEPSEEK_DAILY_USD` 才給。null 或沒給：送出照收、AI 列照樣等著，打開
+   * 串詳情也不懶補（完全不碰模型與等著的列）。
    */
   replyGeneration?: CircleReplyGenerationDeps | null;
   waitUntil?: (task: Promise<void>) => void;

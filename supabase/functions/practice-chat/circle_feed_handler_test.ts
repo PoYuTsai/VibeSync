@@ -4464,7 +4464,7 @@ Deno.test("AI 回覆的懶補：只補 7 天內的貼文；第 8 天的串照樣
   }
 });
 
-Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也開著、有 DeepSeek 金鑰）才接上 AI 回覆的生成；其他值的回應與呼叫跟沒設一樣', async () => {
+Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也開著、有 DeepSeek 金鑰、設了每日預算）才接上 AI 回覆的生成；其他值的回應與呼叫跟沒設一樣', async () => {
   const date = "2026-06-28";
   const key = `c:pb_001:${date}:0`;
   const rpc = {
@@ -4497,6 +4497,7 @@ Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也�
   const repliesOn = {
     MOMENT_CIRCLE_ENABLED: "true",
     MOMENT_CIRCLE_REPLIES_ENABLED: "true",
+    CIRCLE_DEEPSEEK_DAILY_USD: "3",
   };
   const base = await runWith(repliesOn);
   assertEquals(base.status, 200);
@@ -4516,21 +4517,43 @@ Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也�
       );
     }
   }
-  // 留言關著、或沒有 DeepSeek 金鑰：生成的開關是 "true" 也不接。
+  // 留言關著、沒有 DeepSeek 金鑰、或沒設每日預算（空、未設、非正數＝保險絲關，預審 P3-5）：
+  // 生成的開關是 "true" 也不接，回應與呼叫跟生成關著時一樣。
+  const { CIRCLE_DEEPSEEK_DAILY_USD: _budget, ...noBudget } = repliesOn;
   for (
     const env of [
-      { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true" },
+      {
+        MOMENT_CIRCLE_ENABLED: "true",
+        MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true",
+        CIRCLE_DEEPSEEK_DAILY_USD: "3",
+      },
       {
         ...repliesOn,
         MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true",
         DEEPSEEK_API_KEY: "",
       },
+      { ...noBudget, MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true" },
+      { ...repliesOn, MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true", CIRCLE_DEEPSEEK_DAILY_USD: "" },
+      { ...repliesOn, MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true", CIRCLE_DEEPSEEK_DAILY_USD: "0" },
     ]
   ) {
     const res = await runWith(env);
     assertEquals(res.status, 200, JSON.stringify(env));
     assertEquals(res.filled, false, JSON.stringify(env));
   }
+  const offWithoutBudget = await runWith(noBudget);
+  const onWithoutBudget = await runWith({
+    ...noBudget,
+    MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true",
+  });
+  assertEquals(
+    [onWithoutBudget.status, onWithoutBudget.text],
+    [offWithoutBudget.status, offWithoutBudget.text],
+  );
+  assertEquals(
+    handlerTrace(onWithoutBudget.fake.state),
+    handlerTrace(offWithoutBudget.fake.state),
+  );
 });
 
 Deno.test("隱私牆（PR-7c）：AI 回覆的生成與它執行時載入的每一支，都碰不到私訊的記憶、逐字稿與提示紀錄，也不載入全域生成與私訊的 prompt", async () => {
