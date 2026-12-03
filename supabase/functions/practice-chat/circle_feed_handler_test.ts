@@ -4156,6 +4156,93 @@ Deno.test("AI 回覆的生成：閘說 reply 時，回應送出之後在背景�
   }
 });
 
+/** 等 promise 最多 ms 毫秒；等不到回 "timeout"（計時器一定清掉）。 */
+async function within<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<T | "timeout"> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+Deno.test("AI 回覆的生成：不拖住回應——模型還沒回，回應已經送出；模型回了才寫入（預審 P3-4）", async () => {
+  const replyId = replyIdFor("reply", PB_001);
+  const options: FakeOptions = {
+    ...BASIC,
+    aiReplies: {
+      [NODE]: {
+        post_key: POST_KEY,
+        parent_ref: `u:${replyId}`,
+        author_kind: "passerby",
+        author_id: "pb_001",
+        depth: 0,
+      },
+    },
+  };
+  let reachModel!: () => void;
+  const modelReached = new Promise<void>((resolve) => (reachModel = resolve));
+  let answer: ((result: DeepSeekResult) => void) | undefined;
+  const draft = {
+    text: JSON.stringify({ action: "reply", text: AI_REPLY_TEXT }),
+    usage: null,
+  };
+  // 回你的那一句先不回（模擬模型很慢）；這串熱度高，之後的審稿照常回。
+  const model = {
+    ...replyModel(),
+    call: (args: DeepSeekArgs): Promise<DeepSeekResult> => {
+      if (args.messages[0].content.startsWith(REVIEW_SYSTEM)) {
+        return Promise.resolve({
+          text: JSON.stringify({ ok: true, violations: [] }),
+          usage: null,
+        });
+      }
+      reachModel();
+      return new Promise((resolve) => (answer = resolve));
+    },
+  };
+  const tasks: Promise<void>[] = [];
+  const handled = call(
+    "practice_circle_reply",
+    replyBody({ replyId }),
+    options,
+    replyGenOn(model, tasks),
+  );
+  const res = await within(handled, 2_000);
+  if (res === "timeout") {
+    // 回應在等生成：先放行模型讓請求收尾，再報錯。
+    await within(modelReached, 2_000);
+    answer?.(draft);
+    await handled;
+    throw new Error("回應在等背景生成");
+  }
+  assertEquals(res.status, 200);
+  assertEquals(tasks.length, 1);
+  let settled = false;
+  const task = tasks[0].then(() => {
+    settled = true;
+  });
+  assertEquals(await within(modelReached, 2_000), undefined, "背景工作走到模型");
+  assert(!settled, "回應送出時，生成還在等模型");
+  assertEquals(genCallsOf(res.calls).map((c) => c.fn), [
+    "reserve_practice_circle_ai_reply",
+  ]);
+  answer!(draft);
+  await task;
+  assertEquals(genCallsOf(res.calls).map((c) => c.fn), [
+    "reserve_practice_circle_ai_reply",
+    "commit_practice_circle_ai_reply",
+  ]);
+});
+
 Deno.test("AI 回覆的生成：按讚、不回、重送、今天這串 AI 已經回滿都不生成", async () => {
   const model = replyModel();
   const tasks: Promise<void>[] = [];
