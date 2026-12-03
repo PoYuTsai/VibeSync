@@ -97,3 +97,6 @@ tools/v3-card-variety-blackbox/out/
 
 # 回覆卡三項檢查離線驗證輸出（含模型原文）
 tools/v3-card-check-eval/out/
+
+# 生活圈 AI 回覆離線抽檢輸出（含模型原文）
+tools/circle-reply-sample/out/
