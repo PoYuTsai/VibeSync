@@ -357,6 +357,7 @@ class _ActionRow extends StatelessWidget {
               kind: CircleLikeTargetKind.post,
               serverLiked: post.likedByMe,
               serverLikes: post.likes,
+              readAt: post.likesReadAt,
               color: color,
             ),
           )

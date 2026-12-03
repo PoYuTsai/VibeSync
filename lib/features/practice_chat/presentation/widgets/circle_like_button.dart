@@ -18,6 +18,7 @@ class CircleLikeButton extends ConsumerWidget {
     required this.kind,
     required this.serverLiked,
     required this.serverLikes,
+    required this.readAt,
     this.iconSize = 18,
     this.verticalPadding = 6,
     required this.color,
@@ -26,9 +27,11 @@ class CircleLikeButton extends ConsumerWidget {
   final String targetKey;
   final CircleLikeTargetKind kind;
 
-  /// server 給的 `likedByMe` 與讚數（他按過讚時已經含他自己那一個）。
+  /// server 給的 `likedByMe` 與讚數（他按過讚時已經含他自己那一個），以及這份資料的讀取
+  /// 時間（`likesReadAt`）。
   final bool serverLiked;
   final int serverLikes;
+  final int readAt;
   final double iconSize;
 
   /// 上下內距（點擊範圍）。貼文用 6，跟同一列的私訊按鈕一樣高；留言用小一點，免得每則
@@ -41,11 +44,13 @@ class CircleLikeButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final likes = ref.watch(practiceCircleLikesProvider);
-    final liked = likes.likedFor(targetKey, serverLiked: serverLiked);
+    final liked =
+        likes.likedFor(targetKey, serverLiked: serverLiked, readAt: readAt);
     final count = likes.likesFor(
       targetKey,
       serverLiked: serverLiked,
       serverLikes: serverLikes,
+      readAt: readAt,
     );
     final heartColor = liked ? AppColors.ctaStart : color;
     return Semantics(
@@ -90,6 +95,7 @@ class CircleLikeButton extends ConsumerWidget {
         targetKey: targetKey,
         kind: kind,
         serverLiked: serverLiked,
+        readAt: readAt,
       );
 }
 
@@ -101,6 +107,7 @@ Future<void> circleLikeTapped(
   required String targetKey,
   required CircleLikeTargetKind kind,
   required bool serverLiked,
+  required int readAt,
 }) async {
   AppHaptics.tap();
   final messenger = ScaffoldMessenger.maybeOf(context);
@@ -108,6 +115,7 @@ Future<void> circleLikeTapped(
         targetKey: targetKey,
         kind: kind,
         serverLiked: serverLiked,
+        readAt: readAt,
       );
   if (feedback == null || messenger == null) return;
   messenger

@@ -5,8 +5,10 @@
 // - 樂觀更新：一按就變，server 回來不對再回滾到 server 最後確認的狀態。
 // - 同一個對象排隊送：一次只有一個請求在路上；按的期間又按，等前一個回來再送最後想要的
 //   狀態，中間的來回不送。server 的按讚要先讀再寫、取消直接寫，同時送可能顛倒順序。
-// - 綁帳號：換帳號或登出就整份清空，路上的請求回來也不寫進新帳號的狀態。
-// - server 的資料比我們按的時候新（重整後 likedByMe 變了），就以 server 為準。
+// - 綁帳號：換帳號或登出就整份清空；路上的請求回來時先確認登入者沒換，才寫入、提示、
+//   送排隊的下一個（Riverpod 的重建是延後的，不能只靠重建換世代，預審 P2）。
+// - 資料新舊看讀取的時間（[CircleLikesClock]），不看值：一輪結束之後才送出的讀取以 server
+//   為準；之前讀的（包括別的畫面留著的舊資料）照我們按的（預審 P2）。
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,20 +38,20 @@ enum CircleLikeFeedback {
 /// 一個對象目前的「我按的」。
 class CircleLikeEntry {
   const CircleLikeEntry({
-    required this.baseline,
     required this.liked,
     required this.pending,
+    this.settledAt = 0,
   });
-
-  /// 第一次按下去時畫面拿到的 server 值。之後畫面拿到的 server 值跟它不一樣，代表 server
-  /// 的資料已經比我們按的時候新，以 server 為準。
-  final bool baseline;
 
   /// 畫面該顯示的：樂觀的，或 server 確認過的。
   final bool liked;
 
   /// 還有請求在路上（或排著隊）。
   final bool pending;
+
+  /// 最後一輪結束時 [CircleLikesClock] 的值。讀取時間不早於它的資料，server 已經寫完
+  /// 這一輪，以 server 為準。
+  final int settledAt;
 }
 
 class CircleLikesState {
@@ -62,11 +64,17 @@ class CircleLikesState {
   final String? owner;
   final Map<String, CircleLikeEntry> entries;
 
-  /// 畫面該顯示的按讚狀態。
-  bool likedFor(String key, {required bool serverLiked}) {
+  /// 畫面該顯示的按讚狀態。[serverLiked] 與 [readAt] 是畫面這份資料的 `likedByMe` 與
+  /// `likesReadAt`。
+  bool likedFor(
+    String key, {
+    required bool serverLiked,
+    required int readAt,
+  }) {
     final entry = entries[key];
     if (entry == null) return serverLiked;
-    if (!entry.pending && serverLiked != entry.baseline) return serverLiked;
+    // 還在送：照我們按的。這一輪結束之後才讀的資料：server 已經寫完，以它為準。
+    if (!entry.pending && readAt >= entry.settledAt) return serverLiked;
     return entry.liked;
   }
 
@@ -75,9 +83,10 @@ class CircleLikesState {
     String key, {
     required bool serverLiked,
     required int serverLikes,
+    required int readAt,
   }) {
     final others = serverLikes - (serverLiked ? 1 : 0);
-    final liked = likedFor(key, serverLiked: serverLiked);
+    final liked = likedFor(key, serverLiked: serverLiked, readAt: readAt);
     return (others < 0 ? 0 : others) + (liked ? 1 : 0);
   }
 }
@@ -103,28 +112,26 @@ class PracticeCircleLikesNotifier extends Notifier<CircleLikesState> {
     return CircleLikesState(owner: owner);
   }
 
-  /// 按一下：畫面立刻換成相反的狀態，再排隊送給 server。[serverLiked] 是畫面拿到的
-  /// server 值（`likedByMe`）。回傳要給使用者看的提示（null＝不用提示）；同一個對象已經
-  /// 在送的時候，這次按的會併進正在送的那一輪，提示由第一次按的那一個回傳。
+  /// 按一下：畫面立刻換成相反的狀態，再排隊送給 server。[serverLiked] 與 [readAt] 是畫面
+  /// 這份資料的 `likedByMe` 與 `likesReadAt`。回傳要給使用者看的提示（null＝不用提示）；
+  /// 同一個對象已經在送的時候，這次按的會併進正在送的那一輪，提示由第一次按的那一個回傳。
   Future<CircleLikeFeedback?> toggle({
     required String targetKey,
     required CircleLikeTargetKind kind,
     required bool serverLiked,
+    required int readAt,
   }) async {
-    if (state.owner == null) return null;
+    // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
+    final owner = state.owner;
+    if (owner == null) return null;
     final generation = _generation;
-    final current = state.likedFor(targetKey, serverLiked: serverLiked);
-    final existing = state.entries[targetKey];
-    // 這一輪還在送（送的期間又按）就沿用第一次按的時候畫面拿到的 server 值；不然用這次的。
-    final baseline =
-        existing != null && existing.pending ? existing.baseline : serverLiked;
+    final current =
+        state.likedFor(targetKey, serverLiked: serverLiked, readAt: readAt);
     final running = _inFlight.contains(targetKey);
     if (!running) _confirmed[targetKey] = current;
     _desired[targetKey] = !current;
-    _put(
-      targetKey,
-      CircleLikeEntry(baseline: baseline, liked: !current, pending: true),
-    );
+    // 送的期間一律照我們按的（[CircleLikesState.likedFor]），用不到上一輪的 settledAt。
+    _put(targetKey, CircleLikeEntry(liked: !current, pending: true));
     if (running) return null;
 
     _inFlight.add(targetKey);
@@ -145,8 +152,10 @@ class PracticeCircleLikesNotifier extends Notifier<CircleLikesState> {
         } on TimeoutException {
           result = const CircleLikeResult(CircleLikeStatus.failed);
         }
-        // 等的期間換了帳號：這個結果不屬於現在的帳號。
-        if (generation != _generation) return null;
+        // 等的期間換了帳號：這個結果不屬於現在的帳號。換帳號後 Riverpod 要到下一次讀取或
+        // 下一個 frame 才重建（沒有畫面在看時更晚），所以先讀 state 把重建做完再比；不然
+        // 世代還沒變，前一個帳號的結果會寫進新帳號、排隊的下一個請求也會送出去（預審 P2）。
+        if (state.owner != owner || generation != _generation) return null;
         if (result.status == CircleLikeStatus.ok && result.liked == want) {
           _confirmed[targetKey] = want;
           continue;
@@ -170,9 +179,9 @@ class PracticeCircleLikesNotifier extends Notifier<CircleLikesState> {
     _put(
       targetKey,
       CircleLikeEntry(
-        baseline: state.entries[targetKey]?.baseline ?? baseline,
         liked: confirmed,
         pending: false,
+        settledAt: CircleLikesClock.tick(),
       ),
     );
     return feedback;

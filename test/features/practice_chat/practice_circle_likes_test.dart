@@ -25,7 +25,11 @@ import 'package:vibesync/features/practice_chat/data/providers/practice_circle_l
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_profile_screen.dart'
+    show CircleProfileReplyTile;
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_comment_tree.dart'
+    show CircleCommentTree;
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
 
 const _postKey = 'c:pb_002:2026-12-02:0';
@@ -37,7 +41,12 @@ Map<String, Object?> _author({String id = 'pb_002', String name = '米米'}) => 
       'displayName': name,
       'handle': 'mimi_bakes03',
       // 不帶 assetId：測試不讀打包的圖，退回字加漸層。
-      'avatar': const {'assetId': null, 'glyph': '米', 'a': '#FFD27A', 'b': '#FF9F43'},
+      'avatar': const {
+        'assetId': null,
+        'glyph': '米',
+        'a': '#FFD27A',
+        'b': '#FF9F43'
+      },
       'canDm': false,
       'simulated': true,
     };
@@ -76,10 +85,31 @@ Map<String, Object?> _comment({int likes = 3, bool likedByMe = false}) => {
       'likedByMe': likedByMe,
     };
 
-const _likesOn = {'circle': true, 'likes': true, 'replies': false, 'dmQuote': false};
+Map<String, Object?> _reply() => {
+      'kind': 'reply',
+      'comment': _comment(),
+      'post': {
+        'key': _postKey,
+        'author': _author(),
+        'body': '排了四十分鐘的蔥油餅',
+        'postedAt': '2026-12-02T04:12:00.000Z',
+      },
+    };
+
+/// 畫面的資料是在任何一輪按讚結束之前讀的（0＝很舊）；比它新的用 [CircleLikesClock.now]。
+const _old = 0;
+
+const _likesOn = {
+  'circle': true,
+  'likes': true,
+  'replies': false,
+  'dmQuote': false
+};
 const _likesOff = {'circle': true, 'replies': false, 'dmQuote': false};
 
-Map<String, Object?> _feed(List<Map<String, Object?>> items, Object? features) => {
+Map<String, Object?> _feed(
+        List<Map<String, Object?>> items, Object? features) =>
+    {
       'items': items,
       'nextCursor': null,
       'trending': const [],
@@ -131,6 +161,7 @@ ProviderContainer _container(
   _Server server, {
   Stream<String?>? owner,
   Duration? timeout,
+  bool listen = true,
 }) {
   final container = ProviderContainer(overrides: [
     practiceCollectionOwnerProvider.overrideWith(
@@ -139,10 +170,12 @@ ProviderContainer _container(
     practiceChatApiServiceProvider.overrideWithValue(
       PracticeChatApiService(invoker: server.invoke),
     ),
-    if (timeout != null) circleLikeRequestTimeoutProvider.overrideWithValue(timeout),
+    if (timeout != null)
+      circleLikeRequestTimeoutProvider.overrideWithValue(timeout),
   ]);
   addTearDown(container.dispose);
-  container.listen(practiceCircleLikesProvider, (_, __) {});
+  // 有畫面在看（按讚按鈕）。沒有畫面在看時 Riverpod 的重建更晚，另外測。
+  if (listen) container.listen(practiceCircleLikesProvider, (_, __) {});
   return container;
 }
 
@@ -151,7 +184,8 @@ Map<String, int> _customActions(WidgetTester tester, Finder finder) {
   final data = tester.getSemantics(finder).getSemanticsData();
   return {
     for (final id in data.customSemanticsActionIds ?? const <int>[])
-      if (CustomSemanticsAction.getAction(id)?.label case final String label) label: id,
+      if (CustomSemanticsAction.getAction(id)?.label case final String label)
+        label: id,
   };
 }
 
@@ -166,11 +200,13 @@ void main() {
     test('貼文與留言讀 likedByMe、canLike；features 讀 likes；沒有或型別不對都當 false', () {
       final post = CirclePost.fromJson(_post(likedByMe: true, canLike: true))!;
       expect([post.likedByMe, post.canLike, post.likes], [true, true, 41]);
-      final old = CirclePost.fromJson(_post(includeCanLike: false, likedByMe: null))!;
+      final old =
+          CirclePost.fromJson(_post(includeCanLike: false, likedByMe: null))!;
       expect([old.likedByMe, old.canLike], [false, false]);
       final junk = CirclePost.fromJson(_post(likedByMe: 'yes', canLike: 1))!;
       expect([junk.likedByMe, junk.canLike], [false, false]);
-      expect(CircleComment.fromJson(_comment(likedByMe: true))!.likedByMe, isTrue);
+      expect(
+          CircleComment.fromJson(_comment(likedByMe: true))!.likedByMe, isTrue);
       expect(CircleFeatures.fromJson(_likesOn).likes, isTrue);
       expect(CircleFeatures.fromJson(_likesOff).likes, isFalse);
       expect(CircleFeatures.fromJson({'likes': 'true'}).likes, isFalse);
@@ -178,9 +214,11 @@ void main() {
   });
 
   group('API：setPracticeCircleLike', () {
-    Future<CircleLikeResult> send(FutureOr<PracticeInvokeResponse> Function() respond) {
+    Future<CircleLikeResult> send(
+        FutureOr<PracticeInvokeResponse> Function() respond) {
       final server = _Server(like: (_) => respond());
-      return PracticeChatApiService(invoker: server.invoke).setPracticeCircleLike(
+      return PracticeChatApiService(invoker: server.invoke)
+          .setPracticeCircleLike(
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         liked: true,
@@ -189,7 +227,8 @@ void main() {
 
     test('送的欄位照規格 7.1', () async {
       final server = _Server();
-      await PracticeChatApiService(invoker: server.invoke).setPracticeCircleLike(
+      await PracticeChatApiService(invoker: server.invoke)
+          .setPracticeCircleLike(
         targetKey: _commentKey,
         kind: CircleLikeTargetKind.comment,
         liked: false,
@@ -203,11 +242,16 @@ void main() {
     });
 
     test('各種回應對到結果；429 不管 code 是什麼都是太快，絕不丟付費牆的例外', () async {
-      final cases = <(PracticeInvokeResponse Function(), CircleLikeStatus, bool)>[
+      final cases =
+          <(PracticeInvokeResponse Function(), CircleLikeStatus, bool)>[
         (() => _liked(true), CircleLikeStatus.ok, true),
         (() => _liked(false), CircleLikeStatus.ok, false),
         (() => _liked(false, capped: true), CircleLikeStatus.capped, false),
-        (() => _ok({'liked': true, 'capped': false}), CircleLikeStatus.failed, false),
+        (
+          () => _ok({'liked': true, 'capped': false}),
+          CircleLikeStatus.failed,
+          false
+        ),
         (
           () => const PracticeInvokeResponse(
                 status: 429,
@@ -225,28 +269,33 @@ void main() {
           false,
         ),
         (
-          () => const PracticeInvokeResponse(status: 404, data: {'error': 'target_not_found'}),
+          () => const PracticeInvokeResponse(
+              status: 404, data: {'error': 'target_not_found'}),
           CircleLikeStatus.notFound,
           false,
         ),
         (
-          () => const PracticeInvokeResponse(status: 400, data: {'error': 'invalid_mode'}),
+          () => const PracticeInvokeResponse(
+              status: 400, data: {'error': 'invalid_mode'}),
           CircleLikeStatus.unavailable,
           false,
         ),
         (
-          () => const PracticeInvokeResponse(status: 400, data: {'error': 'invalid_like_request'}),
+          () => const PracticeInvokeResponse(
+              status: 400, data: {'error': 'invalid_like_request'}),
           CircleLikeStatus.failed,
           false,
         ),
         (
-          () => const PracticeInvokeResponse(status: 500, data: {'error': 'practice_circle_failed'}),
+          () => const PracticeInvokeResponse(
+              status: 500, data: {'error': 'practice_circle_failed'}),
           CircleLikeStatus.failed,
           false,
         ),
         (() => throw StateError('offline'), CircleLikeStatus.failed, false),
         (
-          () => throw FunctionException(status: 429, details: {'code': 'MODEL_RATE_LIMITED'}),
+          () => throw FunctionException(
+              status: 429, details: {'code': 'MODEL_RATE_LIMITED'}),
           CircleLikeStatus.rateLimited,
           false,
         ),
@@ -255,6 +304,79 @@ void main() {
         final result = await send(respond);
         expect([result.status, result.liked], [status, liked]);
       }
+    });
+  });
+
+  group('API：讀取記下按讚的時鐘', () {
+    test('記的是送出請求那一刻的值：讀取在路上時結束的一輪不算在裡面（預審 P2）', () async {
+      Completer<PracticeInvokeResponse>? reply;
+      final server = _Server(
+          read: (_) => (reply = Completer<PracticeInvokeResponse>()).future);
+      final api = PracticeChatApiService(invoker: server.invoke);
+      Future<T> read<T>(Future<T> request, Map<String, Object?> data) async {
+        await pumpEventQueue();
+        CircleLikesClock.tick(); // 讀取在路上時，一輪按讚結束
+        reply!.complete(_ok(data));
+        return request;
+      }
+
+      // 從不是 0 開始：沒帶到（預設 0）的才分得出來。
+      CircleLikesClock.tick();
+      final feedAt = CircleLikesClock.now;
+      final page = (await read(
+        api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
+        _feed([
+          {
+            ..._post(),
+            'thread': {
+              'status': 'ready',
+              'preview': [_comment()],
+              'myBranchCount': 0,
+            },
+          },
+        ], _likesOn),
+      ))!;
+      expect(page.items.single.likesReadAt, feedAt);
+      expect(page.items.single.preview.single.likesReadAt, feedAt);
+
+      final threadAt = CircleLikesClock.now;
+      final detail = (await read(
+        api.fetchPracticeCircleThread(_postKey),
+        {
+          'post': _post(),
+          'comments': [_comment()],
+          'features': _likesOn
+        },
+      ))!;
+      expect(detail.post.likesReadAt, threadAt);
+      expect(detail.comments.single.likesReadAt, threadAt);
+
+      final postsAt = CircleLikesClock.now;
+      final posts = (await read(
+        api.fetchPracticeCircleProfile(
+            authorId: 'pb_002', tab: CircleProfileTab.posts),
+        {
+          'profile': {'author': _author()},
+          'tab': 'posts',
+          'items': [_post()],
+          'nextCursor': null,
+        },
+      ))!;
+      expect(posts.posts.single.likesReadAt, postsAt);
+
+      final repliesAt = CircleLikesClock.now;
+      final replies = (await read(
+        api.fetchPracticeCircleProfile(
+            authorId: 'pb_002', tab: CircleProfileTab.replies),
+        {
+          'profile': {'author': _author()},
+          'tab': 'replies',
+          'items': [_reply()],
+          'nextCursor': null,
+        },
+      ))!;
+      expect(replies.replies.single.comment.likesReadAt, repliesAt);
+      expect(CircleLikesClock.now, greaterThan(repliesAt));
     });
   });
 
@@ -268,6 +390,7 @@ void main() {
           targetKey: _postKey,
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
+          readAt: _old,
         ),
         isNull,
       );
@@ -286,44 +409,61 @@ void main() {
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
+        readAt: _old,
       );
-      expect(state().likedFor(_postKey, serverLiked: false), isTrue);
-      expect(state().likesFor(_postKey, serverLiked: false, serverLikes: 41), 42);
+      expect(
+          state().likedFor(_postKey, serverLiked: false, readAt: _old), isTrue);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: false, serverLikes: 41, readAt: _old),
+          42);
       expect(server.likeCalls.single['liked'], isTrue);
       gate.pending.single.complete(_liked(true));
       expect(await done, isNull);
       expect(state().entries[_postKey]!.pending, isFalse);
-      expect(state().likedFor(_postKey, serverLiked: false), isTrue, reason: '畫面的資料還沒重整');
+      expect(
+          state().likedFor(_postKey, serverLiked: false, readAt: _old), isTrue,
+          reason: '畫面的資料還沒重整');
 
       // server 原本就說他按過（讚數已經含他那一個），收回讚：減一。
       final undo = notifier.toggle(
         targetKey: _commentKey,
         kind: CircleLikeTargetKind.comment,
         serverLiked: true,
+        readAt: _old,
       );
-      expect(state().likesFor(_commentKey, serverLiked: true, serverLikes: 4), 3);
+      expect(
+          state().likesFor(_commentKey,
+              serverLiked: true, serverLikes: 4, readAt: _old),
+          3);
       gate.pending.last.complete(_liked(false));
       expect(await undo, isNull);
-      expect(state().likedFor(_commentKey, serverLiked: true), isFalse);
+      expect(state().likedFor(_commentKey, serverLiked: true, readAt: _old),
+          isFalse);
     });
 
     test('沒按成功就回滾到 server 最後確認的狀態，並給對的提示（Bruce 選的短字）', () async {
-      final cases = <(FutureOr<PracticeInvokeResponse> Function(), CircleLikeFeedback)>[
+      final cases =
+          <(FutureOr<PracticeInvokeResponse> Function(), CircleLikeFeedback)>[
         (() => _liked(false, capped: true), CircleLikeFeedback.capped),
         (
-          () => const PracticeInvokeResponse(status: 429, data: {'code': 'MODEL_RATE_LIMITED'}),
+          () => const PracticeInvokeResponse(
+              status: 429, data: {'code': 'MODEL_RATE_LIMITED'}),
           CircleLikeFeedback.rateLimited,
         ),
         (
-          () => const PracticeInvokeResponse(status: 404, data: {'error': 'target_not_found'}),
+          () => const PracticeInvokeResponse(
+              status: 404, data: {'error': 'target_not_found'}),
           CircleLikeFeedback.notFound,
         ),
         (
-          () => const PracticeInvokeResponse(status: 400, data: {'error': 'invalid_mode'}),
+          () => const PracticeInvokeResponse(
+              status: 400, data: {'error': 'invalid_mode'}),
           CircleLikeFeedback.failed,
         ),
         (
-          () => const PracticeInvokeResponse(status: 500, data: {'error': 'practice_circle_failed'}),
+          () => const PracticeInvokeResponse(
+              status: 500, data: {'error': 'practice_circle_failed'}),
           CircleLikeFeedback.failed,
         ),
         // server 說的跟要的不一樣（不該發生）：以 server 為準，也不再重送。
@@ -337,11 +477,16 @@ void main() {
           targetKey: _postKey,
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
+          readAt: _old,
         );
         expect(result, feedback);
         final state = c.read(practiceCircleLikesProvider);
-        expect(state.likedFor(_postKey, serverLiked: false), isFalse);
-        expect(state.likesFor(_postKey, serverLiked: false, serverLikes: 41), 41);
+        expect(state.likedFor(_postKey, serverLiked: false, readAt: _old),
+            isFalse);
+        expect(
+            state.likesFor(_postKey,
+                serverLiked: false, serverLikes: 41, readAt: _old),
+            41);
         expect(server.likeCalls, hasLength(1), reason: '回滾之後不再重送');
       }
       expect(
@@ -351,7 +496,8 @@ void main() {
     });
 
     test('逾時當成沒按成功', () async {
-      final server = _Server(like: (_) => Completer<PracticeInvokeResponse>().future);
+      final server =
+          _Server(like: (_) => Completer<PracticeInvokeResponse>().future);
       final c = _container(server, timeout: const Duration(milliseconds: 30));
       final notifier = await _ready(c);
       expect(
@@ -359,14 +505,22 @@ void main() {
           targetKey: _postKey,
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
+          readAt: _old,
         ),
         CircleLikeFeedback.failed,
       );
       final state = c.read(practiceCircleLikesProvider);
-      expect(state.likedFor(_postKey, serverLiked: false), isFalse);
-      // server 其實寫進去了：重整後 likedByMe 變成 true，就以 server 為準（不卡在沒按的樣子）。
-      expect(state.likedFor(_postKey, serverLiked: true), isTrue);
-      expect(state.likesFor(_postKey, serverLiked: true, serverLikes: 42), 42);
+      expect(
+          state.likedFor(_postKey, serverLiked: false, readAt: _old), isFalse);
+      // server 其實寫進去了：之後才送出的讀取說按過了，就以 server 為準（不卡在沒按的樣子）。
+      final refreshed = CircleLikesClock.now;
+      expect(state.likedFor(_postKey, serverLiked: true, readAt: refreshed),
+          isTrue);
+      expect(
+        state.likesFor(_postKey,
+            serverLiked: true, serverLikes: 42, readAt: refreshed),
+        42,
+      );
     });
 
     test('快速連點：一次只有一個請求在路上，前一個回來才送最後想要的；來回抵銷就不送', () async {
@@ -374,12 +528,14 @@ void main() {
       final server = _Server(like: gate.call);
       final c = _container(server);
       final notifier = await _ready(c);
-      bool liked() =>
-          c.read(practiceCircleLikesProvider).likedFor(_postKey, serverLiked: false);
+      bool liked() => c
+          .read(practiceCircleLikesProvider)
+          .likedFor(_postKey, serverLiked: false, readAt: _old);
       Future<CircleLikeFeedback?> tap() => notifier.toggle(
             targetKey: _postKey,
             kind: CircleLikeTargetKind.post,
             serverLiked: false,
+            readAt: _old,
           );
 
       final first = tap(); // 想要按讚
@@ -414,21 +570,116 @@ void main() {
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
+        readAt: _old,
       );
       await notifier.toggle(
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
+        readAt: _old,
       );
       gate.pending.single.complete(
-        const PracticeInvokeResponse(status: 500, data: {'error': 'practice_circle_failed'}),
+        const PracticeInvokeResponse(
+            status: 500, data: {'error': 'practice_circle_failed'}),
       );
       expect(await first, CircleLikeFeedback.failed);
       expect(gate.pending, hasLength(1));
       expect(
-        c.read(practiceCircleLikesProvider).likedFor(_postKey, serverLiked: false),
+        c
+            .read(practiceCircleLikesProvider)
+            .likedFor(_postKey, serverLiked: false, readAt: _old),
         isFalse,
       );
+    });
+
+    test('換帳號後還沒重建（沒有畫面在看）就回來：不寫進新帳號、不提示、不送排隊的（預審 P2）', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final gate = _Gate();
+      final server = _Server(like: gate.call);
+      final c = _container(server, owner: owner.stream, listen: false);
+      owner.add('user-1');
+      final notifier = await _ready(c);
+      final post = notifier.toggle(
+        targetKey: _postKey,
+        kind: CircleLikeTargetKind.post,
+        serverLiked: false,
+        readAt: _old,
+      );
+      // 排隊：送的期間又按（收回）。
+      await notifier.toggle(
+        targetKey: _postKey,
+        kind: CircleLikeTargetKind.post,
+        serverLiked: false,
+        readAt: _old,
+      );
+      final comment = notifier.toggle(
+        targetKey: _commentKey,
+        kind: CircleLikeTargetKind.comment,
+        serverLiked: false,
+        readAt: _old,
+      );
+      // 登出換帳號：按讚按鈕都不在了，Riverpod 不會馬上重建這份狀態。
+      owner.add('user-2');
+      await pumpEventQueue();
+      gate.pending[0].complete(_liked(true));
+      gate.pending[1].complete(
+        const PracticeInvokeResponse(
+            status: 500, data: {'error': 'practice_circle_failed'}),
+      );
+      expect(await post, isNull);
+      expect(await comment, isNull, reason: '前一個帳號沒按成功，不在新帳號跳提示');
+      await pumpEventQueue();
+      expect(server.likeCalls, hasLength(2), reason: '排隊的收回不在新帳號送出');
+      final state = c.read(practiceCircleLikesProvider);
+      expect(state.owner, 'user-2');
+      expect(state.entries, isEmpty);
+    });
+
+    test('登出又登入同一個帳號：前一輪回來也不寫、不提示、不送排隊的、不出錯', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final gate = _Gate();
+      final server = _Server(like: gate.call);
+      final c = _container(server, owner: owner.stream);
+      owner.add('user-1');
+      final notifier = await _ready(c);
+      final post = notifier.toggle(
+        targetKey: _postKey,
+        kind: CircleLikeTargetKind.post,
+        serverLiked: false,
+        readAt: _old,
+      );
+      // 排隊：送的期間又按（收回）。
+      await notifier.toggle(
+        targetKey: _postKey,
+        kind: CircleLikeTargetKind.post,
+        serverLiked: false,
+        readAt: _old,
+      );
+      final comment = notifier.toggle(
+        targetKey: _commentKey,
+        kind: CircleLikeTargetKind.comment,
+        serverLiked: false,
+        readAt: _old,
+      );
+      // 帳號一樣，但已經是新的一份狀態：看世代，不能只看登入者。
+      owner.add(null);
+      await pumpEventQueue();
+      owner.add('user-1');
+      await pumpEventQueue();
+      gate.pending[0].complete(_liked(true));
+      gate.pending[1].complete(
+        const PracticeInvokeResponse(
+            status: 500, data: {'error': 'practice_circle_failed'}),
+      );
+      expect(await post, isNull);
+      expect(await comment, isNull);
+      await pumpEventQueue();
+      expect(server.likeCalls, hasLength(2), reason: '排隊的收回不送');
+      final state = c.read(practiceCircleLikesProvider);
+      expect(state.owner, 'user-1');
+      expect(state.entries, isEmpty);
     });
 
     test('換帳號：清空，路上的請求回來不寫進新帳號；新帳號自己按會另外送', () async {
@@ -443,6 +694,7 @@ void main() {
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
+        readAt: _old,
       );
       owner.add('user-2');
       await pumpEventQueue();
@@ -452,9 +704,11 @@ void main() {
             targetKey: _postKey,
             kind: CircleLikeTargetKind.post,
             serverLiked: false,
+            readAt: _old,
           );
-      bool liked() =>
-          c.read(practiceCircleLikesProvider).likedFor(_postKey, serverLiked: false);
+      bool liked() => c
+          .read(practiceCircleLikesProvider)
+          .likedFor(_postKey, serverLiked: false, readAt: _old);
 
       final mine = tap();
       expect(gate.pending, hasLength(2), reason: '前一個帳號的請求不擋新帳號');
@@ -473,27 +727,123 @@ void main() {
       expect(liked(), isFalse);
     });
 
-    test('server 的資料比我們按的時候新（重整後 likedByMe 變了）就以 server 為準', () async {
+    test('資料新舊看讀取的時間：一輪結束之後才讀的以 server 為準，之前讀的照我們按的', () async {
       final server = _Server();
       final c = _container(server);
       final notifier = await _ready(c);
+      CircleLikesState state() => c.read(practiceCircleLikesProvider);
       await notifier.toggle(
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
+        readAt: _old,
       );
-      final state = c.read(practiceCircleLikesProvider);
-      expect(state.likedFor(_postKey, serverLiked: true), isTrue);
-      expect(state.likesFor(_postKey, serverLiked: true, serverLikes: 42), 42, reason: '不重複加');
-      // 重整後 server 說按過了；再按一次是收回。
+      // 之前讀的（還沒按）：照我們按的。
+      expect(
+          state().likedFor(_postKey, serverLiked: false, readAt: _old), isTrue);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: false, serverLikes: 41, readAt: _old),
+          42);
+      // 之後才讀的（按過了，讚數含他那一個）：以 server 為準，不重複加。
+      final refreshed = CircleLikesClock.now;
+      expect(state().likedFor(_postKey, serverLiked: true, readAt: refreshed),
+          isTrue);
+      expect(
+        state().likesFor(_postKey,
+            serverLiked: true, serverLikes: 42, readAt: refreshed),
+        42,
+      );
+      // 在重整過的畫面再按一次：收回。
       await notifier.toggle(
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: true,
+        readAt: refreshed,
       );
       expect(server.likeCalls.map((call) => call['liked']), [true, false]);
+      expect(state().likedFor(_postKey, serverLiked: true, readAt: refreshed),
+          isFalse);
+      expect(state().likedFor(_postKey, serverLiked: false, readAt: _old),
+          isFalse);
+      // 收回之後才讀的：以 server 為準。
       expect(
-        c.read(practiceCircleLikesProvider).likedFor(_postKey, serverLiked: true),
+        state().likedFor(_postKey,
+            serverLiked: false, readAt: CircleLikesClock.now),
+        isFalse,
+      );
+    });
+
+    test('別的畫面留著的舊資料，不會蓋掉後來在新畫面按的（預審 P2）', () async {
+      final server = _Server();
+      final c = _container(server);
+      final notifier = await _ready(c);
+      CircleLikesState state() => c.read(practiceCircleLikesProvider);
+      Future<void> tap({required bool serverLiked, required int readAt}) =>
+          notifier.toggle(
+            targetKey: _postKey,
+            kind: CircleLikeTargetKind.post,
+            serverLiked: serverLiked,
+            readAt: readAt,
+          );
+
+      // 動態（舊資料：沒按過、41）按讚；之後打開串詳情（新資料：按過了、42），收回再按回來。
+      final feed = CircleLikesClock.now;
+      await tap(serverLiked: false, readAt: feed);
+      final thread = CircleLikesClock.now;
+      await tap(serverLiked: true, readAt: thread);
+      await tap(serverLiked: true, readAt: thread);
+      expect(
+          server.likeCalls.map((call) => call['liked']), [true, false, true]);
+      // 回到動態：還是按過、42，跟 server 和串詳情一致。
+      expect(
+          state().likedFor(_postKey, serverLiked: false, readAt: feed), isTrue);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: false, serverLikes: 41, readAt: feed),
+          42);
+      expect(state().likedFor(_postKey, serverLiked: true, readAt: thread),
+          isTrue);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: true, serverLikes: 42, readAt: thread),
+          42);
+
+      // 反過來：串詳情收回、按回來、再收回，回到動態是沒按。
+      final thread2 = CircleLikesClock.now;
+      await tap(serverLiked: true, readAt: thread2);
+      expect(state().likedFor(_postKey, serverLiked: false, readAt: feed),
+          isFalse);
+      expect(
+          state().likesFor(_postKey,
+              serverLiked: false, serverLikes: 41, readAt: feed),
+          41);
+    });
+
+    test('一輪排隊送的途中讀到的資料，不會蓋掉這一輪最後的結果', () async {
+      final gate = _Gate();
+      final server = _Server(like: gate.call);
+      final c = _container(server);
+      final notifier = await _ready(c);
+      Future<CircleLikeFeedback?> tap() => notifier.toggle(
+            targetKey: _postKey,
+            kind: CircleLikeTargetKind.post,
+            serverLiked: false,
+            readAt: _old,
+          );
+      final round = tap(); // 按讚
+      await tap(); // 送的期間收回
+      gate.pending[0].complete(_liked(true));
+      await pumpEventQueue();
+      // 這時畫面剛好重整：server 那時是按過的。
+      final midRound = CircleLikesClock.now;
+      gate.pending[1].complete(_liked(false));
+      expect(await round, isNull);
+      // 這一輪最後是收回：途中讀到的「按過了」不算數。
+      expect(
+        c
+            .read(practiceCircleLikesProvider)
+            .likedFor(_postKey, serverLiked: true, readAt: midRound),
         isFalse,
       );
     });
@@ -504,7 +854,8 @@ void main() {
       final router = GoRouter(
         initialLocation: location,
         routes: [
-          GoRoute(path: '/', builder: (_, __) => const PracticeCircleFeedScreen()),
+          GoRoute(
+              path: '/', builder: (_, __) => const PracticeCircleFeedScreen()),
           GoRoute(
             path: '/practice-moments/thread',
             builder: (_, state) => buildPracticeCircleThreadScreen(state.uri),
@@ -524,7 +875,8 @@ void main() {
             PracticeChatApiService(invoker: server.invoke),
           ),
           practiceCircleIntroStoreProvider.overrideWithValue(
-            InMemoryPracticeCircleIntroStore(seenVersion: kPracticeCircleIntroVersion),
+            InMemoryPracticeCircleIntroStore(
+                seenVersion: kPracticeCircleIntroVersion),
           ),
         ],
         child: MaterialApp.router(routerConfig: router),
@@ -561,14 +913,17 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (call) async {
-          if (call.method == 'HapticFeedback.vibrate') haptics.add(call.arguments as String?);
+          if (call.method == 'HapticFeedback.vibrate') {
+            haptics.add(call.arguments as String?);
+          }
           return null;
         },
       );
       addTearDown(() => tester.binding.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, null));
       final gate = _Gate();
-      final server = _Server(read: (_) => _ok(_feed([_post()], _likesOn)), like: gate.call);
+      final server = _Server(
+          read: (_) => _ok(_feed([_post()], _likesOn)), like: gate.call);
       await tester.pumpWidget(app(server, location: '/'));
       await settle(tester);
 
@@ -606,12 +961,15 @@ void main() {
       });
 
       gate.pending.single.complete(
-        const PracticeInvokeResponse(status: 429, data: {'code': 'MODEL_RATE_LIMITED'}),
+        const PracticeInvokeResponse(
+            status: 429, data: {'code': 'MODEL_RATE_LIMITED'}),
       );
       await settle(tester);
       expect(find.text('太快了，稍等一下'), findsOneWidget);
       expect(
-        find.descendant(of: find.byKey(like), matching: find.byIcon(Icons.favorite_border_rounded)),
+        find.descendant(
+            of: find.byKey(like),
+            matching: find.byIcon(Icons.favorite_border_rounded)),
         findsOneWidget,
       );
       expect(find.text('41'), findsOneWidget);
@@ -635,21 +993,25 @@ void main() {
       );
       await tester.pumpWidget(app(
         server,
-        location: '/practice-moments/thread?key=${Uri.encodeComponent(_postKey)}',
+        location:
+            '/practice-moments/thread?key=${Uri.encodeComponent(_postKey)}',
       ));
       await settle(tester);
       expect(find.byKey(like), findsOneWidget);
       const commentLike = ValueKey('circle-like-$_commentKey');
       expect(find.byKey(commentLike), findsOneWidget);
       const commentNode = ValueKey('circle-comment-$_commentKey');
-      expect(tester.getSemantics(find.byKey(commentNode)).label, endsWith('3 個讚'));
-      expect(_customActions(tester, find.byKey(commentNode)).keys, contains('按讚'));
+      expect(
+          tester.getSemantics(find.byKey(commentNode)).label, endsWith('3 個讚'));
+      expect(
+          _customActions(tester, find.byKey(commentNode)).keys, contains('按讚'));
 
       await tester.tap(find.byKey(commentLike));
       await settle(tester);
       expect(server.likeCalls.single['targetKind'], 'comment');
       expect(server.likeCalls.single['targetKey'], _commentKey);
-      expect(tester.getSemantics(find.byKey(commentNode)).label, endsWith('4 個讚，你按過讚'));
+      expect(tester.getSemantics(find.byKey(commentNode)).label,
+          endsWith('4 個讚，你按過讚'));
 
       // 螢幕閱讀器用自訂動作收回讚：跟點愛心走同一條路。
       final undo = _customActions(tester, find.byKey(commentNode))['收回讚']!;
@@ -657,7 +1019,8 @@ void main() {
       node.owner!.performAction(node.id, SemanticsAction.customAction, undo);
       await settle(tester);
       expect(server.likeCalls.map((call) => call['liked']), [true, false]);
-      expect(tester.getSemantics(find.byKey(commentNode)).label, endsWith('3 個讚'));
+      expect(
+          tester.getSemantics(find.byKey(commentNode)).label, endsWith('3 個讚'));
       semantics.dispose();
     });
 
@@ -679,11 +1042,13 @@ void main() {
         );
         await tester.pumpWidget(app(
           server,
-          location: '/practice-moments/thread?key=${Uri.encodeComponent(_postKey)}',
+          location:
+              '/practice-moments/thread?key=${Uri.encodeComponent(_postKey)}',
         ));
         await settle(tester);
         expect(find.byKey(like), findsNothing);
-        expect(find.byKey(const ValueKey('circle-like-$_commentKey')), findsNothing);
+        expect(find.byKey(const ValueKey('circle-like-$_commentKey')),
+            findsNothing);
         final actions = _customActions(
           tester,
           find.byKey(const ValueKey('circle-comment-$_commentKey')),
@@ -696,7 +1061,10 @@ void main() {
     });
 
     testWidgets('個人頁：回應沒有 features，貼文帶 canLike 就可以按；沒帶就只顯示', (tester) async {
-      for (final (post, shown) in [(_post(), true), (_post(includeCanLike: false), false)]) {
+      for (final (post, shown) in [
+        (_post(), true),
+        (_post(includeCanLike: false), false)
+      ]) {
         final server = _Server(
           read: (_) => _ok({
             'profile': {'author': _author(), 'bio': '早餐店常客', 'followers': 120},
@@ -705,18 +1073,156 @@ void main() {
             'nextCursor': null,
           }),
         );
-        await tester.pumpWidget(app(server, location: '/practice-moments/profile?id=pb_002'));
+        await tester.pumpWidget(
+            app(server, location: '/practice-moments/profile?id=pb_002'));
         await settle(tester);
         expect(find.byKey(like), shown ? findsOneWidget : findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
       }
     });
 
+    testWidgets('個人頁回覆分頁：只顯示；讚數與愛心跟著共用的按讚狀態（預審 P3）', (tester) async {
+      final server = _Server();
+      final reply = CircleProfileReply.fromJson(_reply())!;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          practiceCollectionOwnerProvider
+              .overrideWith((ref) => Stream<String?>.value('user-1')),
+          practiceChatApiServiceProvider.overrideWithValue(
+            PracticeChatApiService(invoker: server.invoke),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: CircleProfileReplyTile(
+              reply: reply,
+              now: DateTime.utc(2026, 12, 2, 5),
+              onTap: () {},
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('3'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      final label =
+          tester.getSemantics(find.byType(CircleProfileReplyTile)).label;
+      expect(label, contains('3 個讚'));
+      expect(label, isNot(contains('你按過讚')));
+      expect(
+          find.byKey(const ValueKey('circle-like-$_commentKey')), findsNothing,
+          reason: '不能按');
+
+      // 在串詳情按了這則留言的讚：回到個人頁也一致。
+      final c = ProviderScope.containerOf(
+          tester.element(find.byType(CircleProfileReplyTile)));
+      unawaited(c.read(practiceCircleLikesProvider.notifier).toggle(
+            targetKey: _commentKey,
+            kind: CircleLikeTargetKind.comment,
+            serverLiked: false,
+            readAt: reply.comment.likesReadAt,
+          ));
+      await tester.pump();
+      expect(find.text('4'), findsOneWidget);
+      // 送完以後：這份回覆是按讚之前讀的，照樣顯示按過的。
+      await settle(tester);
+      expect(server.likeCalls, hasLength(1));
+      expect(find.text('4'), findsOneWidget);
+      final heart = find.byIcon(Icons.favorite_rounded);
+      expect(heart, findsOneWidget);
+      expect(tester.widget<Icon>(heart).color, AppColors.ctaStart);
+      expect(tester.getSemantics(find.byType(CircleProfileReplyTile)).label,
+          contains('4 個讚，你按過讚'));
+    });
+
+    testWidgets('畫面用自己那份資料的讀取時間：逾時跳回沒按；之後才讀的資料說按過就顯示按過，再按是收回（預審 P2）',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      final gate = _Gate();
+      final server = _Server(like: gate.call);
+      final now = DateTime.utc(2026, 12, 2, 5);
+      Widget app({required int readAt, required bool liked}) => ProviderScope(
+            overrides: [
+              practiceCollectionOwnerProvider
+                  .overrideWith((ref) => Stream<String?>.value('user-1')),
+              practiceChatApiServiceProvider.overrideWithValue(
+                PracticeChatApiService(invoker: server.invoke),
+              ),
+              circleLikeRequestTimeoutProvider
+                  .overrideWithValue(const Duration(milliseconds: 30)),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    CirclePostTile(
+                      post: CirclePost.fromJson(
+                        _post(likedByMe: liked, likes: liked ? 42 : 41),
+                        likesReadAt: readAt,
+                      )!,
+                      now: now,
+                      likeable: true,
+                    ),
+                    CircleCommentTree(
+                      comments: parseCircleComments(
+                        [_comment(likedByMe: liked, likes: liked ? 4 : 3)],
+                        likesReadAt: readAt,
+                      ),
+                      now: now,
+                      onAuthorTap: (_) {},
+                      likeable: true,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+      const commentLike = ValueKey('circle-like-$_commentKey');
+      const commentNode = ValueKey('circle-comment-$_commentKey');
+
+      await tester.pumpWidget(app(readAt: _old, liked: false));
+      await tester.pump();
+      // 貼文與留言都按讚，都逾時：跳回沒按（server 其實寫進去了）。
+      await tester.tap(find.byKey(like));
+      await tester.tap(find.byKey(commentLike));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump();
+      expect(gate.pending, hasLength(2));
+      expect(find.text('41'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+
+      // 重整：之後才讀的資料說按過了，就照 server 顯示按過。
+      await tester.pumpWidget(app(readAt: CircleLikesClock.now, liked: true));
+      await tester.pump();
+      expect(find.text('42'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsNWidgets(2));
+      expect(tester.getSemantics(find.byKey(commentNode)).label,
+          endsWith('4 個讚，你按過讚'));
+
+      // 再按是收回：貼文點愛心，留言用螢幕閱讀器的自訂動作。
+      await tester.tap(find.byKey(like));
+      final undo = _customActions(tester, find.byKey(commentNode))['收回讚']!;
+      final node = tester.getSemantics(find.byKey(commentNode));
+      node.owner!.performAction(node.id, SemanticsAction.customAction, undo);
+      await tester.pump();
+      expect(server.likeCalls.map((call) => call['liked']),
+          [true, true, false, false]);
+      gate.pending[2].complete(_liked(false));
+      gate.pending[3].complete(_liked(false));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('41'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      semantics.dispose();
+    });
+
     testWidgets('同一則在不同畫面共用一份按讚狀態', (tester) async {
       final server = _Server(read: (_) => _ok(_feed([_post()], _likesOn)));
       await tester.pumpWidget(ProviderScope(
         overrides: [
-          practiceCollectionOwnerProvider.overrideWith((ref) => Stream<String?>.value('user-1')),
+          practiceCollectionOwnerProvider
+              .overrideWith((ref) => Stream<String?>.value('user-1')),
           practiceChatApiServiceProvider.overrideWithValue(
             PracticeChatApiService(invoker: server.invoke),
           ),

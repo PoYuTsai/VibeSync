@@ -164,6 +164,7 @@ class CircleComment {
     required this.postedAt,
     this.likes = 0,
     this.likedByMe = false,
+    this.likesReadAt = 0,
   });
 
   final String key;
@@ -179,7 +180,10 @@ class CircleComment {
   /// 這位使用者按過讚沒有；server 的按讚旗標關著時一律 false。
   final bool likedByMe;
 
-  static CircleComment? fromJson(Object? raw) {
+  /// 這份資料是在 [CircleLikesClock] 走到多少時送出讀取的（0＝不知道，當成很舊）。
+  final int likesReadAt;
+
+  static CircleComment? fromJson(Object? raw, {int likesReadAt = 0}) {
     if (raw is! Map) return null;
     final key = _nonEmptyString(raw['key']);
     final n = raw['n'];
@@ -207,17 +211,21 @@ class CircleComment {
       postedAt: postedAt.toUtc(),
       likes: _nonNegativeInt(raw['likes']),
       likedByMe: raw['likedByMe'] == true,
+      likesReadAt: likesReadAt,
     );
   }
 }
 
 /// 一串留言：壞掉的那一則連同它底下的回覆一起略過（回覆對象不在，就接不上），編號
 /// 重複的只留第一則。順序照 server（依編號）。
-List<CircleComment> parseCircleComments(List<Object?> raw) {
+List<CircleComment> parseCircleComments(
+  List<Object?> raw, {
+  int likesReadAt = 0,
+}) {
   final kept = <int>{};
   final comments = <CircleComment>[];
   for (final item in raw) {
-    final comment = CircleComment.fromJson(item);
+    final comment = CircleComment.fromJson(item, likesReadAt: likesReadAt);
     if (comment == null) continue;
     final parent = comment.parentN;
     if (parent != null && !kept.contains(parent)) continue;
@@ -245,6 +253,7 @@ class CirclePost {
     this.replies = 0,
     this.likedByMe = false,
     this.canLike = false,
+    this.likesReadAt = 0,
     this.threadStatus = CircleThreadStatus.ready,
     this.preview = const <CircleComment>[],
   });
@@ -278,6 +287,9 @@ class CirclePost {
   /// 這則現在收不收按讚（feed 的 7 天內）。server 的按讚旗標開著才帶這個鍵，關著時沒有
   /// ＝false，所以它是 true 也代表 server 有開按讚。
   final bool canLike;
+
+  /// 這份資料是在 [CircleLikesClock] 走到多少時送出讀取的（0＝不知道，當成很舊）。
+  final int likesReadAt;
   final CircleThreadStatus threadStatus;
   final List<CircleComment> preview;
 
@@ -285,7 +297,7 @@ class CirclePost {
   bool get hasViralImage =>
       imageId != null && RegExp(r'^viral_\d{2}$').hasMatch(imageId!);
 
-  static CirclePost? fromJson(Object? raw) {
+  static CirclePost? fromJson(Object? raw, {int likesReadAt = 0}) {
     if (raw is! Map) return null;
     // 之後可能有別種 item（例如提示卡）：舊版 App 不認得就略過，不讓整頁消失。
     if (raw['kind'] != 'post') return null;
@@ -304,7 +316,7 @@ class CirclePost {
     final preview = <CircleComment>[];
     if (previewRaw is List) {
       for (final item in previewRaw) {
-        final comment = CircleComment.fromJson(item);
+        final comment = CircleComment.fromJson(item, likesReadAt: likesReadAt);
         if (comment != null) preview.add(comment);
         if (preview.length >= maxPreview) break;
       }
@@ -322,6 +334,7 @@ class CirclePost {
       replies: counts is Map ? _nonNegativeInt(counts['replies']) : 0,
       likedByMe: raw['likedByMe'] == true,
       canLike: raw['canLike'] == true,
+      likesReadAt: likesReadAt,
       threadStatus: thread is Map && thread['status'] == 'pending'
           ? CircleThreadStatus.pending
           : CircleThreadStatus.ready,
@@ -399,7 +412,10 @@ class CircleFeedPage {
   /// - `items` 不是陣列、`nextCursor` 不是 null 也不是非空字串：整份壞掉，回 null，由
   ///   呼叫端當成讀取失敗（顯示重試）。游標壞掉不能當成「看完了」（#138 主審第 1 輪 P2）。
   /// - 單則壞掉只丟那一則，同一頁重複的鍵只留第一則。
-  static CircleFeedPage? fromJson(Map<Object?, Object?> raw) {
+  static CircleFeedPage? fromJson(
+    Map<Object?, Object?> raw, {
+    int likesReadAt = 0,
+  }) {
     final itemsRaw = raw['items'];
     if (itemsRaw is! List) return null;
     final cursorRaw = raw['nextCursor'];
@@ -407,7 +423,7 @@ class CircleFeedPage {
     final seen = <String>{};
     final items = <CirclePost>[];
     for (final item in itemsRaw) {
-      final post = CirclePost.fromJson(item);
+      final post = CirclePost.fromJson(item, likesReadAt: likesReadAt);
       if (post != null && seen.add(post.key)) items.add(post);
     }
     final trendingRaw = raw['trending'];
@@ -470,13 +486,16 @@ class CircleThreadDetail {
   final CircleFeatures features;
 
   /// 貼文壞掉、或 `comments` 不是陣列：整份壞掉，回 null（由呼叫端當成讀取失敗）。
-  static CircleThreadDetail? fromJson(Map<Object?, Object?> raw) {
-    final post = CirclePost.fromJson(raw['post']);
+  static CircleThreadDetail? fromJson(
+    Map<Object?, Object?> raw, {
+    int likesReadAt = 0,
+  }) {
+    final post = CirclePost.fromJson(raw['post'], likesReadAt: likesReadAt);
     final commentsRaw = raw['comments'];
     if (post == null || commentsRaw is! List) return null;
     return CircleThreadDetail(
       post: post,
-      comments: parseCircleComments(commentsRaw),
+      comments: parseCircleComments(commentsRaw, likesReadAt: likesReadAt),
       features: CircleFeatures.fromJson(raw['features']),
     );
   }
@@ -530,9 +549,10 @@ class CircleProfileReply {
   final CircleAuthor postAuthor;
   final String postBody;
 
-  static CircleProfileReply? fromJson(Object? raw) {
+  static CircleProfileReply? fromJson(Object? raw, {int likesReadAt = 0}) {
     if (raw is! Map || raw['kind'] != 'reply') return null;
-    final comment = CircleComment.fromJson(raw['comment']);
+    final comment =
+        CircleComment.fromJson(raw['comment'], likesReadAt: likesReadAt);
     final post = raw['post'];
     if (comment == null || post is! Map) return null;
     final postKey = _nonEmptyString(post['key']);
@@ -569,8 +589,9 @@ class CircleProfilePage {
   /// 重複的鍵只留第一則。
   static CircleProfilePage? fromJson(
     Map<Object?, Object?> raw,
-    CircleProfileTab tab,
-  ) {
+    CircleProfileTab tab, {
+    int likesReadAt = 0,
+  }) {
     final card = CircleProfileCard.fromJson(raw['profile']);
     final itemsRaw = raw['items'];
     final cursorRaw = raw['nextCursor'];
@@ -582,10 +603,10 @@ class CircleProfilePage {
     final replies = <CircleProfileReply>[];
     for (final item in itemsRaw) {
       if (tab == CircleProfileTab.posts) {
-        final post = CirclePost.fromJson(item);
+        final post = CirclePost.fromJson(item, likesReadAt: likesReadAt);
         if (post != null && seen.add(post.key)) posts.add(post);
       } else {
-        final reply = CircleProfileReply.fromJson(item);
+        final reply = CircleProfileReply.fromJson(item, likesReadAt: likesReadAt);
         if (reply != null && seen.add(reply.comment.key)) replies.add(reply);
       }
     }
@@ -597,6 +618,21 @@ class CircleProfilePage {
       nextCursor: cursorRaw as String?,
     );
   }
+}
+
+/// 按讚的時鐘（PR-8a）：每一輪按讚結束就加一，只增不減。讀生活圈的資料時記下送出請求
+/// 那一刻的值（[CirclePost.likesReadAt]、[CircleComment.likesReadAt]），畫面就分得出這份
+/// 資料是在那一輪結束之前還是之後讀的：之後才送出的讀取，server 一定已經寫完那一輪
+/// （預審 P2：比值猜新舊，會把另一個畫面較舊的資料當成較新）。換帳號也不歸零：只拿來比
+/// 先後。
+abstract final class CircleLikesClock {
+  static int _now = 0;
+
+  /// 現在的值。送出讀取請求之前記下來。
+  static int get now => _now;
+
+  /// 一輪按讚結束時呼叫，回傳這一輪的值。
+  static int tick() => ++_now;
 }
 
 /// 按讚的對象（規格 7.1 的 `targetKind`）。分支節點（AI 給你的回覆）等留言上線再加。

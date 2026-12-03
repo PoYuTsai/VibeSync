@@ -219,8 +219,11 @@ class _CommentNode extends StatelessWidget {
       builder: (context, ref, _) {
         final comment = row.comment;
         final likes = ref.watch(practiceCircleLikesProvider);
-        final liked =
-            likes.likedFor(comment.key, serverLiked: comment.likedByMe);
+        final liked = likes.likedFor(
+          comment.key,
+          serverLiked: comment.likedByMe,
+          readAt: comment.likesReadAt,
+        );
         return _node(
           context,
           likeAction: (
@@ -229,6 +232,7 @@ class _CommentNode extends StatelessWidget {
               comment.key,
               serverLiked: comment.likedByMe,
               serverLikes: comment.likes,
+              readAt: comment.likesReadAt,
             ),
             toggle: () => circleLikeTapped(
                   context,
@@ -236,6 +240,7 @@ class _CommentNode extends StatelessWidget {
                   targetKey: comment.key,
                   kind: CircleLikeTargetKind.comment,
                   serverLiked: comment.likedByMe,
+                  readAt: comment.likesReadAt,
                 ),
           ),
         );
@@ -327,6 +332,7 @@ class _CommentNode extends StatelessWidget {
                     kind: CircleLikeTargetKind.comment,
                     serverLiked: comment.likedByMe,
                     serverLikes: comment.likes,
+                    readAt: comment.likesReadAt,
                     iconSize: 14,
                     verticalPadding: 4,
                     color: secondary,
