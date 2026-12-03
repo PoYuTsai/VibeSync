@@ -5,14 +5,19 @@
 // - 第二層左邊有一條連接線，對齊第一層頭像的中線；相鄰的回覆連成一條。
 // - 同一則底下的回覆超過 [kCircleRepliesShownBeforeExpand] 則時，先收起來，點「查看另外
 //   N 則回覆」再展開。
-// - 唯讀：讚數只顯示；點頭像或名字進個人頁。
+// - 點頭像或名字進個人頁。server 開了按讚、這則貼文也收按讚時，留言可以按讚（PR-8a）；
+//   不然讚數只顯示。
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import '../../domain/entities/practice_moment_relative_time.dart';
+import '../../data/providers/practice_circle_likes_provider.dart';
 import 'circle_author_avatar.dart';
+import 'circle_like_button.dart';
 import 'circle_post_tile.dart';
 
 /// 留言的頭像直徑。
@@ -99,11 +104,15 @@ class CircleCommentTree extends StatefulWidget {
     required this.comments,
     required this.now,
     required this.onAuthorTap,
+    this.likeable = false,
   });
 
   final List<CircleComment> comments;
   final DateTime now;
   final void Function(CircleAuthor author) onAuthorTap;
+
+  /// 留言可以按讚：呼叫端在 server 開了按讚、這則貼文也收按讚時才傳 true。
+  final bool likeable;
 
   @override
   State<CircleCommentTree> createState() => _CircleCommentTreeState();
@@ -135,9 +144,15 @@ class _CircleCommentTreeState extends State<CircleCommentTree> {
         row: CircleCommentRow(comment: group.root, depth: 0),
         now: widget.now,
         onAuthorTap: widget.onAuthorTap,
+        likeable: widget.likeable,
       ),
       for (final row in shown)
-        _CommentNode(row: row, now: widget.now, onAuthorTap: widget.onAuthorTap),
+        _CommentNode(
+          row: row,
+          now: widget.now,
+          onAuthorTap: widget.onAuthorTap,
+          likeable: widget.likeable,
+        ),
       if (!expanded && hidden > 0)
         Padding(
           padding: const EdgeInsets.only(
@@ -162,8 +177,14 @@ class _CircleCommentTreeState extends State<CircleCommentTree> {
 }
 
 /// 螢幕閱讀器念的一則留言：誰（她多一個「已抽到」）、什麼時候、回誰（攤平上來的才有）、
-/// 內文、讚數。整則是一個元素，念得出誰說了什麼（預審 P2）。
-String circleCommentSemanticsLabel(CircleCommentRow row, DateTime now) {
+/// 內文、讚數。整則是一個元素，念得出誰說了什麼（預審 P2）。可以按讚時讚數照畫面顯示的
+/// （[likes]），按過讚的多念一句。
+String circleCommentSemanticsLabel(
+  CircleCommentRow row,
+  DateTime now, {
+  int? likes,
+  bool liked = false,
+}) {
   final comment = row.comment;
   final author = comment.author;
   final replyTo = row.replyTo;
@@ -173,7 +194,8 @@ String circleCommentSemanticsLabel(CircleCommentRow row, DateTime now) {
     momentRelativeLabel(comment.postedAt, now),
     if (replyTo != null) '回覆 ${replyTo.displayName}',
   ].join('，');
-  return '$who：${comment.body}。${comment.likes} 個讚';
+  final likeText = '${likes ?? comment.likes} 個讚${liked ? '，你按過讚' : ''}';
+  return '$who：${comment.body}。$likeText';
 }
 
 class _CommentNode extends StatelessWidget {
@@ -181,14 +203,51 @@ class _CommentNode extends StatelessWidget {
     required this.row,
     required this.now,
     required this.onAuthorTap,
+    required this.likeable,
   });
 
   final CircleCommentRow row;
   final DateTime now;
   final void Function(CircleAuthor author) onAuthorTap;
+  final bool likeable;
 
   @override
   Widget build(BuildContext context) {
+    if (!likeable) return _node(context, likeAction: null);
+    // 可以按讚：讚數、愛心與念的內容都照三個畫面共用的按讚狀態。
+    return Consumer(
+      builder: (context, ref, _) {
+        final comment = row.comment;
+        final likes = ref.watch(practiceCircleLikesProvider);
+        final liked =
+            likes.likedFor(comment.key, serverLiked: comment.likedByMe);
+        return _node(
+          context,
+          likeAction: (
+            liked: liked,
+            count: likes.likesFor(
+              comment.key,
+              serverLiked: comment.likedByMe,
+              serverLikes: comment.likes,
+            ),
+            toggle: () => circleLikeTapped(
+                  context,
+                  ref,
+                  targetKey: comment.key,
+                  kind: CircleLikeTargetKind.comment,
+                  serverLiked: comment.likedByMe,
+                ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// [likeAction] 是 null＝讚數只顯示。
+  Widget _node(
+    BuildContext context, {
+    required ({bool liked, int count, VoidCallback toggle})? likeAction,
+  }) {
     final comment = row.comment;
     final author = comment.author;
     final secondary = AppColors.onBackgroundSecondary.withValues(alpha: 0.72);
@@ -258,17 +317,38 @@ class _CommentNode extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Icon(Icons.favorite_border_rounded, size: 14, color: secondary),
-                  const SizedBox(width: 4),
-                  Text(
-                    circleCountLabel(comment.likes),
-                    style: AppTypography.caption.copyWith(color: secondary),
+              if (likeAction != null)
+                // 按鈕自己帶 6 的左右、4 的上下內距（點擊範圍）：往左挪回來，愛心仍然對齊
+                // 內文；上方的內距取代原本 4 的間隔，愛心的位置跟只顯示讚數時一樣。
+                Transform.translate(
+                  offset: const Offset(-6, 0),
+                  child: CircleLikeButton(
+                    targetKey: comment.key,
+                    kind: CircleLikeTargetKind.comment,
+                    serverLiked: comment.likedByMe,
+                    serverLikes: comment.likes,
+                    iconSize: 14,
+                    verticalPadding: 4,
+                    color: secondary,
                   ),
-                ],
-              ),
+                )
+              else ...[
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.favorite_border_rounded,
+                      size: 14,
+                      color: secondary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      circleCountLabel(comment.likes),
+                      style: AppTypography.caption.copyWith(color: secondary),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -307,14 +387,29 @@ class _CommentNode extends StatelessWidget {
       );
     }
     // 整則一個元素（預審 P2）：念完整的「誰、何時、回誰：內文、讚數」；點兩下進作者的
-    // 個人頁（同點頭像或名字）。裡面的頭像與名字不再各自成為元素。
+    // 個人頁（同點頭像或名字）。裡面的頭像、名字與愛心不再各自成為元素：按讚是這個元素的
+    // 自訂動作。
+    final action = likeAction;
     return Semantics(
       key: ValueKey('circle-comment-${comment.key}'),
       container: true,
-      label: circleCommentSemanticsLabel(row, now),
+      label: action == null
+          ? circleCommentSemanticsLabel(row, now)
+          : circleCommentSemanticsLabel(
+              row,
+              now,
+              likes: action.count,
+              liked: action.liked,
+            ),
       excludeSemantics: true,
       onTap: openAuthor,
       onTapHint: '看${author.displayName}的個人頁',
+      customSemanticsActions: action == null
+          ? null
+          : {
+              CustomSemanticsAction(label: action.liked ? '收回讚' : '按讚'):
+                  action.toggle,
+            },
       child: body,
     );
   }

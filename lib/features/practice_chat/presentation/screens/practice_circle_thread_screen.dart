@@ -123,6 +123,8 @@ class _ThreadBody extends ConsumerWidget {
     if (visible.notFound || detail == null) return const _ThreadNotFound();
 
     final post = detail.post;
+    // 按讚（PR-8a）：server 開了按讚、這則也收按讚，貼文與留言才可以按。
+    final likeable = detail.features.likes && post.canLike;
     final dmProfileIds = ref.watch(practiceCircleDmProfileIdsProvider);
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
@@ -136,6 +138,7 @@ class _ThreadBody extends ConsumerWidget {
           post: post,
           now: now,
           showPreview: false,
+          likeable: likeable,
           onAuthorTap: () => openCircleProfile(context, post.author.id),
           onDm: circlePostShowsDm(post, dmProfileIds)
               ? () => openCircleDm(context, ref, post.author.id)
@@ -148,6 +151,7 @@ class _ThreadBody extends ConsumerWidget {
           CircleCommentTree(
             comments: detail.comments,
             now: now,
+            likeable: likeable,
             onAuthorTap: (author) => openCircleProfile(context, author.id),
           ),
       ],

@@ -6,7 +6,7 @@
 // - 認不得的值一律降級：頭像退回字加漸層、圖退回純文字、不認得的 kind 整則略過。
 // - client 不自己判斷誰看得到：只顯示抽到的她、7 天範圍、過濾都由 server 裁決。
 //
-// 這一版沒有任何寫入路徑（按讚、留言在之後的 PR）。
+// 寫入只有按讚（PR-8a，`mode: practice_circle_like`，規格 7.1）；留言在之後的 PR。
 
 /// feed 的分頁（規格 8.1）：追蹤中＝抽到的她；為你推薦＝她＋路人＋城市帳號。
 enum CircleFeedTab {
@@ -163,6 +163,7 @@ class CircleComment {
     required this.body,
     required this.postedAt,
     this.likes = 0,
+    this.likedByMe = false,
   });
 
   final String key;
@@ -171,7 +172,12 @@ class CircleComment {
   final CircleAuthor author;
   final String body;
   final DateTime postedAt;
+
+  /// 讚數；他按過讚時已經含他自己那一個（server 加的，規格 7.1）。
   final int likes;
+
+  /// 這位使用者按過讚沒有；server 的按讚旗標關著時一律 false。
+  final bool likedByMe;
 
   static CircleComment? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -200,6 +206,7 @@ class CircleComment {
       body: body,
       postedAt: postedAt.toUtc(),
       likes: _nonNegativeInt(raw['likes']),
+      likedByMe: raw['likedByMe'] == true,
     );
   }
 }
@@ -236,6 +243,8 @@ class CirclePost {
     this.topicTag,
     this.likes = 0,
     this.replies = 0,
+    this.likedByMe = false,
+    this.canLike = false,
     this.threadStatus = CircleThreadStatus.ready,
     this.preview = const <CircleComment>[],
   });
@@ -259,8 +268,16 @@ class CirclePost {
   final String? topicCode;
   final String? topicTag;
 
+  /// 讚數；他按過讚時已經含他自己那一個（server 加的，規格 7.1）。
   final int likes;
   final int replies;
+
+  /// 這位使用者按過讚沒有；server 的按讚旗標關著時一律 false。
+  final bool likedByMe;
+
+  /// 這則現在收不收按讚（feed 的 7 天內）。server 的按讚旗標開著才帶這個鍵，關著時沒有
+  /// ＝false，所以它是 true 也代表 server 有開按讚。
+  final bool canLike;
   final CircleThreadStatus threadStatus;
   final List<CircleComment> preview;
 
@@ -303,6 +320,8 @@ class CirclePost {
       topicTag: _nonEmptyString(raw['topicTag']),
       likes: counts is Map ? _nonNegativeInt(counts['likes']) : 0,
       replies: counts is Map ? _nonNegativeInt(counts['replies']) : 0,
+      likedByMe: raw['likedByMe'] == true,
+      canLike: raw['canLike'] == true,
       threadStatus: thread is Map && thread['status'] == 'pending'
           ? CircleThreadStatus.pending
           : CircleThreadStatus.ready,
@@ -331,6 +350,7 @@ class CircleTrendingTopic {
 class CircleFeatures {
   const CircleFeatures({
     this.circle = false,
+    this.likes = false,
     this.replies = false,
     this.dmQuote = false,
   });
@@ -338,7 +358,11 @@ class CircleFeatures {
   /// 生活圈本身；不是 true 時 App 退回舊的動態畫面（14.5）。
   final bool circle;
 
-  /// 按讚與留言（之後的 PR）。
+  /// 按讚（`MOMENT_CIRCLE_LIKES_ENABLED`，規格 7.1）：不是 true 時不顯示按讚按鈕，讚數照舊
+  /// 只顯示。
+  final bool likes;
+
+  /// 留言（之後的 PR）。
   final bool replies;
 
   /// 私訊時帶上貼文引用（之後的 PR）。
@@ -348,6 +372,7 @@ class CircleFeatures {
     if (raw is! Map) return const CircleFeatures();
     return CircleFeatures(
       circle: raw['circle'] == true,
+      likes: raw['likes'] == true,
       replies: raw['replies'] == true,
       dmQuote: raw['dmQuote'] == true,
     );
@@ -572,4 +597,45 @@ class CircleProfilePage {
       nextCursor: cursorRaw as String?,
     );
   }
+}
+
+/// 按讚的對象（規格 7.1 的 `targetKind`）。分支節點（AI 給你的回覆）等留言上線再加。
+enum CircleLikeTargetKind {
+  post('post'),
+  comment('comment');
+
+  const CircleLikeTargetKind(this.wireName);
+
+  /// 送給 server 的值。
+  final String wireName;
+}
+
+/// 一次按讚或取消讚的結果。
+enum CircleLikeStatus {
+  /// server 照做了（或本來就是這個狀態）；[CircleLikeResult.liked] 是 server 說的現況。
+  ok,
+
+  /// 今天按讚到上限（server 回 200 `capped: true`，不是 429）：沒有按到。
+  capped,
+
+  /// 按太快（429 `MODEL_RATE_LIMITED`）。按讚的 429 一律當成這個，絕不當成付費牆。
+  rateLimited,
+
+  /// 這則看不到了（404）。
+  notFound,
+
+  /// server 沒開按讚（400 `invalid_mode`）。
+  unavailable,
+
+  /// 其他失敗（500、連線、回應壞掉）。
+  failed,
+}
+
+class CircleLikeResult {
+  const CircleLikeResult(this.status, {this.liked = false});
+
+  final CircleLikeStatus status;
+
+  /// [CircleLikeStatus.ok] 時 server 說的現況；其他狀態沒有意義。
+  final bool liked;
 }

@@ -267,6 +267,9 @@ class _ProfileList extends ConsumerWidget {
           item = CirclePostTile(
             post: post,
             now: now,
+            // 個人頁的回應沒有 features：canLike 只在 server 開了按讚時才有，它是 true 就
+            // 代表可以按（PR-8a）。回覆分頁的貼文沒有 canLike，留言的讚數照舊只顯示。
+            likeable: post.canLike,
             onTap: () => openCircleThread(context, post.key),
             // 已經在這位的個人頁：點頭像不再開一次。
             onDm: circlePostShowsDm(post, dmProfileIds)

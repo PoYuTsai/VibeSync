@@ -1,15 +1,15 @@
 // 生活圈 feed 的一則貼文（規格 14.2 的 CirclePostTile）。
 //
 // 沿用 [PracticeMomentTile] 的 Threads 版面規則（D5b）：文字優先、頭像靠左、細分隔線、
-// 不包卡片、一屏至少 3 則純文字。另加話題標籤、她的「已抽到」標記、動作列（♡、💬
-// 只顯示數字；✈︎ 私訊只在可以私訊時出現）與串預覽（最多 2 則）。版面照 UI 規格頁的
-// mockup：帳號名（@…）留給個人頁（下一張 PR），feed 不顯示。
+// 不包卡片、一屏至少 3 則純文字。另加話題標籤、她的「已抽到」標記、動作列（♡ 可以按讚時
+// 是按鈕、不然只顯示數字；💬 只顯示數字；✈︎ 私訊只在可以私訊時出現）與串預覽（最多 2 則）。
+// 版面照 UI 規格頁的 mockup：帳號名（@…）留給個人頁，feed 不顯示。
 //
-// 唯讀：點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚與留言還沒有。
-// 另外能按的是私訊她，以及爆文的梗圖可以點開看大圖。
+// 點貼文進串詳情、點頭像或名字進個人頁；server 開了按讚、這則也收按讚時可以按讚
+// （PR-8a）。留言還沒有。另外能按的是私訊她，以及爆文的梗圖可以點開看大圖。
 //
 // 螢幕閱讀器：一則貼文是一個元素，照畫面順序念（名字、時間、話題、內文、讚數與留言數），
-// 點兩下進串詳情；進個人頁是這個元素的自訂動作。私訊與梗圖各自是按鈕。
+// 點兩下進串詳情；進個人頁是這個元素的自訂動作。按讚、私訊與梗圖各自是按鈕。
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -21,6 +21,7 @@ import '../../domain/entities/practice_moment_image.dart';
 import '../../domain/entities/practice_moment_relative_time.dart';
 import '../../domain/entities/practice_profile.dart';
 import 'circle_author_avatar.dart';
+import 'circle_like_button.dart';
 import 'practice_moment_tile.dart';
 
 /// 留言預覽的小頭像直徑。
@@ -70,6 +71,7 @@ class CirclePostTile extends StatelessWidget {
     this.onTap,
     this.onAuthorTap,
     this.showPreview = true,
+    this.likeable = false,
   });
 
   final CirclePost post;
@@ -88,6 +90,10 @@ class CirclePostTile extends StatelessWidget {
 
   /// 顯示串預覽（最多 2 則）。串詳情最上面的那則關掉：整串就在下面。
   final bool showPreview;
+
+  /// 讚數變成可以按的愛心（規格 7.1）：呼叫端在 server 開了按讚、這則也收按讚
+  /// （[CirclePost.canLike]）時才傳 true；其他時候讚數照舊只顯示。
+  final bool likeable;
 
   @override
   Widget build(BuildContext context) {
@@ -129,7 +135,7 @@ class CirclePostTile extends StatelessWidget {
                 ),
                 ..._image(context),
                 const SizedBox(height: 8),
-                _ActionRow(post: post, onDm: onDm),
+                _ActionRow(post: post, onDm: onDm, likeable: likeable),
                 if (showPreview && post.preview.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   for (final comment in post.preview)
@@ -325,25 +331,43 @@ class CircleDrawnBadge extends StatelessWidget {
   }
 }
 
-/// ♡ 讚數、💬 留言數（這一版只顯示），✈︎ 私訊她（只在 [onDm] 不是 null 時）。
+/// ♡ 讚數（[likeable] 時可以按）、💬 留言數（只顯示），✈︎ 私訊她（只在 [onDm] 不是 null 時）。
 class _ActionRow extends StatelessWidget {
-  const _ActionRow({required this.post, required this.onDm});
+  const _ActionRow({
+    required this.post,
+    required this.onDm,
+    required this.likeable,
+  });
 
   final CirclePost post;
   final VoidCallback? onDm;
+  final bool likeable;
 
   @override
   Widget build(BuildContext context) {
     final color = AppColors.onBackgroundSecondary.withValues(alpha: 0.72);
     return Row(
       children: [
-        _Count(
-          icon: Icons.favorite_border_rounded,
-          count: post.likes,
-          semanticsLabel: '${post.likes} 個讚',
-          color: color,
-        ),
-        const SizedBox(width: 16),
+        if (likeable)
+          // 按鈕自己帶 6 的左右內距（點擊範圍）：往左挪回來，愛心跟留言數仍然對齊內文。
+          Transform.translate(
+            offset: const Offset(-6, 0),
+            child: CircleLikeButton(
+              targetKey: post.key,
+              kind: CircleLikeTargetKind.post,
+              serverLiked: post.likedByMe,
+              serverLikes: post.likes,
+              color: color,
+            ),
+          )
+        else
+          _Count(
+            icon: Icons.favorite_border_rounded,
+            count: post.likes,
+            semanticsLabel: '${post.likes} 個讚',
+            color: color,
+          ),
+        SizedBox(width: likeable ? 4 : 16),
         _Count(
           icon: Icons.chat_bubble_outline_rounded,
           count: post.replies,

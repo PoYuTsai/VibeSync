@@ -1215,6 +1215,54 @@ class PracticeChatApiService {
     return page;
   }
 
+  /// 按讚或取消讚（規格 7.1 的 `practice_circle_like`）。冪等；畫面先樂觀更新，失敗再回滾。
+  ///
+  /// 不丟例外，一律回 [CircleLikeResult]：按讚不走 [_guardStatus]——那裡把
+  /// `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完，按讚的上限不是付費牆。
+  /// - 200 `{liked, changed, capped}`：`capped` 是今天按讚到上限，沒有按到。
+  /// - 429：按太快（server 只回 `MODEL_RATE_LIMITED`，其他 429 也一樣當成太快）。
+  /// - 404：看不到了。400 `invalid_mode`：server 沒開按讚。其他（500、連線、回應壞掉）：失敗。
+  Future<CircleLikeResult> setPracticeCircleLike({
+    required String targetKey,
+    required CircleLikeTargetKind kind,
+    required bool liked,
+  }) async {
+    final PracticeInvokeResponse response;
+    try {
+      response = await _invoke(
+        _functionName,
+        body: {
+          'mode': 'practice_circle_like',
+          'targetKey': targetKey,
+          'targetKind': kind.wireName,
+          'liked': liked,
+        },
+      );
+    } catch (_) {
+      return const CircleLikeResult(CircleLikeStatus.failed);
+    }
+    final data = response.data;
+    if (response.status == 200 && data is Map) {
+      final serverLiked = data['liked'];
+      final capped = data['capped'];
+      if (serverLiked is! bool || data['changed'] is! bool || capped is! bool) {
+        return const CircleLikeResult(CircleLikeStatus.failed);
+      }
+      if (capped) return const CircleLikeResult(CircleLikeStatus.capped);
+      return CircleLikeResult(CircleLikeStatus.ok, liked: serverLiked);
+    }
+    if (response.status == 429) {
+      return const CircleLikeResult(CircleLikeStatus.rateLimited);
+    }
+    if (response.status == 404) {
+      return const CircleLikeResult(CircleLikeStatus.notFound);
+    }
+    if (_isCircleOff(response)) {
+      return const CircleLikeResult(CircleLikeStatus.unavailable);
+    }
+    return const CircleLikeResult(CircleLikeStatus.failed);
+  }
+
   /// 舊 server 或旗標關：生活圈的 mode 走到聊天的驗證，回 400 `invalid_mode`。
   static bool _isCircleOff(PracticeInvokeResponse response) {
     final data = response.data;
