@@ -80,8 +80,8 @@ const DAY_PART_NAMES: Readonly<Record<TaipeiDayPart, string>> = {
   late_night: "深夜",
 };
 
-/** 3.3 的邊界與 4A.3 的「禁止」，貼文與留言共用。 */
-const SHARED_BOUNDARIES = [
+/** 3.3 的邊界與 4A.3 的「禁止」，貼文、留言與 AI 回覆你的那一句共用。 */
+export const CIRCLE_SHARED_BOUNDARIES: readonly string[] = [
   "這是練習用的虛構社群，所有人物、店名、團體、節目都是虛構的。",
   "不點名任何真人（政治人物、藝人、運動員、網紅、一般人）、真實品牌、店名、公司、股票代號、地址、帳號、網址、電話；需要名字時，只用這次給你的虛構名稱。",
   "不點名或影射任何政黨，諧音也不行。",
@@ -107,7 +107,7 @@ const POST_SYSTEM = [
     "用繁體中文、台灣網路口語、第一人稱，寫成一則 Threads 風格的貼文。",
     "只寫貼文本身：不加標題、不加 hashtag、不加引號，也不要說明你在寫什麼。",
     "可以問大家、可以釣魚、可以開戰，但不針對任何一個特定的人。",
-    ...SHARED_BOUNDARIES,
+    ...CIRCLE_SHARED_BOUNDARIES,
     "照這位路人的語感與這一則指定的切入角度來寫；長度照指定的字數範圍。",
   ]),
   "",
@@ -123,7 +123,7 @@ const THREAD_SYSTEM = [
     "照「留言骨架」逐則寫，一則都不要多、不要少；每則 2–60 字，繁體中文、台灣網路口語。",
     "每則都要符合那位留言者的語感與指定的角色；回覆別人的留言時，要接得上對方說的話。",
     "作者本人的回覆要像貼文作者本人在講話。",
-    ...SHARED_BOUNDARIES,
+    ...CIRCLE_SHARED_BOUNDARIES,
     "不要提到骨架、角色、AI，或這些規則。",
   ]),
   "",
@@ -174,8 +174,8 @@ function displayNameOf(authorId: string): string {
     getPracticeGirlProfile(authorId)?.displayName ?? authorId;
 }
 
-/** 她在公開場合的硬邊界（規格 3.2），她本人回覆時放進留言串 prompt。 */
-const HER_PUBLIC_RULES = [
+/** 她在公開場合的硬邊界（規格 3.2），她本人回覆時放進留言串與回覆你的 prompt。 */
+export const CIRCLE_HER_PUBLIC_RULES: readonly string[] = [
   "不提私訊內容，也不提私下聊過什麼。",
   "不用「我們」描述共同經歷，不承認沒發生過的共同回憶。",
   "不約、不答應約、不給聯絡方式或地址。",
@@ -186,7 +186,8 @@ const HER_PUBLIC_RULES = [
   "不碰政治、性別論戰、投資明牌這類話題。",
 ];
 
-function conditionalRulesLines(domain: CircleDomainCode): string[] {
+/** 有條件領域的專屬規則（4A.3）；不是有條件領域回空陣列。 */
+export function circleConditionalRulesLines(domain: CircleDomainCode): string[] {
   const rules = CIRCLE_CONDITIONAL_RULES[domain];
   if (!rules) return [];
   return [
@@ -229,7 +230,7 @@ export function buildCirclePostMessages(
     `語氣：${CIRCLE_TONE_NAMES[post.tone as CircleTone]}`,
     `切入角度：${type.angle}`,
     `長度：${format.minChars}–${format.maxChars} 字`,
-    ...conditionalRulesLines(post.topicTag),
+    ...circleConditionalRulesLines(post.topicTag),
     "",
     "【時間】",
     `${DAY_PART_NAMES[post.dayPart]}，${
@@ -313,7 +314,7 @@ export function buildCircleThreadMessages(opts: {
     body,
   ];
   for (const code of circleThreadRuleDomains(post)) {
-    lines.push("", ...conditionalRulesLines(code));
+    lines.push("", ...circleConditionalRulesLines(code));
   }
 
   if (existing.length > 0) {
@@ -345,7 +346,7 @@ export function buildCircleThreadMessages(opts: {
     lines.push(
       "",
       "【作者是她】她本人回覆時要守這些規矩：",
-      ...HER_PUBLIC_RULES.map((rule, index) => `${index + 1}. ${rule}`),
+      ...CIRCLE_HER_PUBLIC_RULES.map((rule, index) => `${index + 1}. ${rule}`),
       "留言者對她要友善：不性化、不追求、不搭訕。",
     );
   }
