@@ -1763,10 +1763,11 @@ async function reply(args: {
     swapped: responder?.swapped ?? false,
     decision: plan.decision,
   });
-  // 決策閘說 reply、M2 建好了等生成的那一列：回應送出之後在背景生成（7.2）。重送與按讚不用。
+  // 決策閘說 reply、M2 建好了等生成的那一列：回應送出之後在背景生成（7.2）。重送與按讚不用；
+  // 生成關著時連這一串都不組。
   if (
-    result.kind === "posted" && result.aiReplyId !== null &&
-    plan.ai?.action === "reply"
+    deps.replyGeneration && result.kind === "posted" &&
+    result.aiReplyId !== null && plan.ai?.action === "reply"
   ) {
     const aiReplyId = result.aiReplyId;
     const replyThread = replyThreadOf({
