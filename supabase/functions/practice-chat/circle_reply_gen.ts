@@ -246,6 +246,25 @@ function responderKnown(
     : circleCityAccount(id) !== undefined;
 }
 
+/**
+ * prompt 裡出現的帳號（審稿要知道它們的暱稱是虛構的，不然會被當成真人）：貼文作者、回應者、
+ * 路徑上每一位 AI 留言者。只留名冊裡找得到的（找不到的在 prompt 裡是「某位網友」）。
+ */
+function replyCastIds(
+  post: CircleThreadPostInfo,
+  responderId: string,
+  path: NonNullable<ReturnType<typeof circleReplyPath>>,
+): string[] {
+  const ids = new Set<string>([post.authorId, responderId]);
+  for (const node of path.nodes) {
+    if (node.authorId !== null) ids.add(node.authorId);
+  }
+  return [...ids].filter((id) =>
+    circlePasserby(id) !== undefined || circleCityAccount(id) !== undefined ||
+    getPracticeGirlProfile(id) !== undefined
+  );
+}
+
 /** 一次生成的結果（log 與測試用）：哪一步停下、誰回、第幾次、有沒有審稿。 */
 interface CircleReplyGenTrace {
   responder: string | null;
@@ -474,9 +493,10 @@ async function generateClaimed(opts: {
       apiKey: deps.apiKey,
       domain: post.topicTag,
       extraRuleDomains: ruleDomains.filter((d) => d !== post.topicTag),
+      // prompt 裡的帳號都是虛構的：貼文作者、回應者，加上路徑上每一位留言者（預審 P3-3）。
       fictionalNames: circleFictionalNames(
         [post.topicTag, ...ruleDomains],
-        [post.authorId, claim.authorId],
+        replyCastIds(post, claim.authorId, path),
       ),
       texts: [decision.text],
       timeoutMs: remainingTimeout(deps, opts.deadlineAt, 10_000),

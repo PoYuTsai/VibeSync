@@ -978,6 +978,40 @@ Deno.test("審稿：路人與城市帳號在吵架串（熱度 2 或條件領域
   assertEquals(rejected.db.calls("commit_practice_circle_ai_reply").length, 0);
 });
 
+Deno.test("審稿：虛構名稱涵蓋 prompt 裡的每一位帳號（貼文作者、回應者、路徑上的留言者），不然會被當成真人；名冊找不到的不列（預審 P3-3）", async () => {
+  const env = setup();
+  const pb3 = CIRCLE_PASSERSBY[2];
+  const top = `${PB_POST}#w0.1`;
+  const second = `${PB_POST}#w0.2`;
+  const comments: CircleReplyCommentNode[] = [
+    { key: top, n: 1, parentN: null, author: { id: "pb_999" }, body: "這家我也吃過" },
+    { key: second, n: 2, parentN: 1, author: { id: pb3.id }, body: "排隊排好久" },
+  ];
+  const row = seedAi(env, 1, PB_POST, { kind: "passerby", id: PB2.id });
+  assertEquals(
+    await generate(
+      env,
+      row.id,
+      makeThread(pbPost(), {
+        heat: 2,
+        comments,
+        branch: [userNode(1, second, "你們都住附近嗎", PB_POST)],
+      }),
+    ),
+    "committed",
+  );
+  const review = env.model.calls.find((c) => c.kind === "review");
+  assert(review, "熱度 2 的路人要審");
+  const names = review.args.messages[1].content.split("\n").find((line) =>
+    line.startsWith("這次可能出現的虛構名稱")
+  );
+  assert(names, "審稿 prompt 有虛構名稱那一行");
+  for (const account of [PB, PB2, pb3]) {
+    assert(names.includes(account.displayName), account.id);
+  }
+  assert(!names.includes("pb_999"), "名冊找不到的不列（prompt 裡是「某位網友」）");
+});
+
 Deno.test("審稿前保險絲：生成這一筆讓今天到達預算 → 不審、交還", async () => {
   const env = setup();
   env.db.cost.set(TODAY, BUDGET - 0.00001);
