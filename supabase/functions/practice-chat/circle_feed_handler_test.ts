@@ -4161,7 +4161,7 @@ async function within<T>(
   promise: Promise<T>,
   ms: number,
 ): Promise<T | "timeout"> {
-  let timer: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
