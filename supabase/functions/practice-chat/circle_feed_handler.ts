@@ -1,5 +1,6 @@
-// 生活圈的 mode（PR-4c、PR-7，規格 7.1、8.1–8.5）：讀取的 `practice_circle_feed`、
-// `practice_circle_thread`、`practice_circle_profile`，與按讚的 `practice_circle_like`。
+// 生活圈的 mode（PR-4c、PR-7，規格 7.1–7.5、8.1–8.5）：讀取的 `practice_circle_feed`、
+// `practice_circle_thread`、`practice_circle_profile`，按讚的 `practice_circle_like`，與送出
+// 留言的 `practice_circle_reply`。
 //
 // - 唯讀＋有界補生成：她的貼文沿用 `practice_moments` 的流程（補位與配圖不變）；生活圈
 //   貼文與留言串由 `circle_generate.ts` 補（全域生成的旗標關時完全不補）。
@@ -9,7 +10,12 @@
 // - 按讚（PR-7）：`MOMENT_CIRCLE_LIKES_ENABLED` 是 "true" 才讀 `likedByMe`、收按讚、帶
 //   `canLike`；關著時回應跟 PR-4c 一樣、完全不碰 M2。按讚只收 7 天內、他看得到的對象（M3 的
 //   要求），取消讚不看對象。
-// - 分支、靜音、互動話題加權等 PR-7 之後；`myBranchCount` 一律預設值。
+// - 留言（PR-7b）：`MOMENT_CIRCLE_REPLIES_ENABLED` 是 "true" 才收 `practice_circle_reply`、
+//   單串才帶你的分支（`myBranch`）、貼文才帶 `canReply`；關著時回應跟之前一樣、完全不碰分支。
+//   送出時 Edge 決定誰回、回不回、什麼時候出現，跟你的回覆一起交給 M2 同一筆交易寫入；AI 的
+//   回覆內容在 PR-7c 生成。
+// - 動態與個人頁的分支筆數、串預覽優先顯示你參與的子串、靜音、互動話題加權在 PR-7d；那裡的
+//   `myBranchCount` 仍是 0。
 // - 不把任何使用者資料送進模型：生成的輸入只有計畫、名冊與全站共用的貼文內容。
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import {
@@ -70,7 +76,7 @@ import {
   circleThreadWaveSize,
 } from "./circle_thread_plan.ts";
 import type { CostFuseSupabaseClient } from "./cost_fuse.ts";
-import { logWarn } from "./logger.ts";
+import { logInfo, logWarn } from "./logger.ts";
 import {
   handlePracticeMoments,
   type MomentFeedPost,
@@ -83,17 +89,41 @@ import { getPracticeGirlProfile } from "./practice_persona.ts";
 import type { TaipeiDayPart } from "./time_context.ts";
 import type { CircleLikeTargetKind } from "./circle_user_db_contract.ts";
 import {
+  type CircleInsertReplyResult,
   countCircleLikeToggle,
+  insertCircleUserReply,
+  listCircleBranch,
   listCircleLikedKeys,
   listVisibleAiReplyIds,
   setCircleLike,
 } from "./circle_user_store.ts";
+import {
+  CIRCLE_COMMENT_SUFFIX_RE,
+  CIRCLE_HER_THREAD_COLUMNS,
+  CIRCLE_NODE_REF_RE,
+  circleAiRepliesToday,
+  type CircleBranchNodeView,
+  type CircleBranchRow,
+  circleBranchViews,
+  type CircleHerStanding,
+  circleHerStandingFromRows,
+  circleReplyDailyQuota,
+  type CircleReplyPlan,
+  circleReplyPlan,
+  circleReplyQuotaResetsAt,
+  circleReplyResponder,
+  type CircleReplyTarget,
+  isCirclePostKey,
+  parseCircleReplyRequest,
+} from "./circle_reply.ts";
+import { normalizeTier, type TierName } from "../_shared/quota.ts";
 
 export const CIRCLE_MODES = [
   "practice_circle_feed",
   "practice_circle_thread",
   "practice_circle_profile",
   "practice_circle_like",
+  "practice_circle_reply",
 ] as const;
 export type CircleMode = (typeof CIRCLE_MODES)[number];
 
@@ -132,6 +162,11 @@ export interface CircleHandlerDeps {
    * （PR-7）。沒給或 false 時完全不碰 M2，回應跟 PR-4c 一樣（`features.likes` 是 false）。
    */
   likesEnabled?: boolean;
+  /**
+   * `MOMENT_CIRCLE_REPLIES_ENABLED` 是 "true"：收 `practice_circle_reply`、單串帶你的分支、
+   * 貼文帶 `canReply`、`features.replies` 是 true（PR-7b）。沒給或 false 時完全不碰分支。
+   */
+  repliesEnabled?: boolean;
   waitUntil?: (task: Promise<void>) => void;
   /** Storage public URL 前綴（…/object/public/<bucket>），爆文梗圖用。 */
   storagePublicUrlBase?: string;
@@ -389,10 +424,13 @@ interface FeedItem {
   likedByMe: boolean;
   /** 按讚的旗標開著才有：這則現在收不收按讚（feed 的 7 天內）。關著時沒有這個鍵。 */
   canLike?: boolean;
+  /** 留言的旗標開著才有：這則現在收不收留言（同 `canLike` 的 7 天內）。關著時沒有這個鍵。 */
+  canReply?: boolean;
   thread: {
     status: "ready" | "pending";
     preview: CircleCommentView[];
-    myBranchCount: 0;
+    /** 你在這串的分支有幾則（單串、留言的旗標開著才算；動態與個人頁在 PR-7d 之前是 0）。 */
+    myBranchCount: number;
   };
 }
 
@@ -420,8 +458,9 @@ function feedItem(
   post: FeedPost,
   thread: PageThreads,
   now: Date,
-  likesEnabled = false,
+  flags: Pick<CircleHandlerDeps, "likesEnabled" | "repliesEnabled">,
 ): FeedItem | null {
+  const inWindow = post.postDate >= windowStart(now);
   const waves = thread.waves.get(post.candidate.key);
   const author = circleAuthorView(
     post.candidate.authorKind,
@@ -461,7 +500,8 @@ function feedItem(
       replies: comments.length,
     },
     likedByMe: false,
-    ...(likesEnabled ? { canLike: post.postDate >= windowStart(now) } : {}),
+    ...(flags.likesEnabled === true ? { canLike: inWindow } : {}),
+    ...(flags.repliesEnabled === true ? { canReply: inWindow } : {}),
     thread: {
       status: threadStatusOf(post, waves, thread.states),
       preview: circleThreadPreview(comments),
@@ -665,6 +705,7 @@ export async function handlePracticeCircle(args: {
     if (args.mode === "practice_circle_feed") return await feed(args);
     if (args.mode === "practice_circle_thread") return await thread(args);
     if (args.mode === "practice_circle_like") return await like(args);
+    if (args.mode === "practice_circle_reply") return await reply(args);
     return await profile(args);
   } catch (e) {
     logWarn("practice_circle_unexpected", {
@@ -675,9 +716,16 @@ export async function handlePracticeCircle(args: {
   }
 }
 
-/** 旗標關著時跟 PR-4c 逐位元組一樣（13.3），不多出 `likes` 這個鍵；開著才加 `likes: true`。 */
+/**
+ * 旗標關著時跟 PR-4c 逐位元組一樣（13.3）：`replies` 是 false、不多出 `likes` 這個鍵。留言的
+ * 旗標開著時 `replies` 是 true（鍵的位置不變）；按讚的開著才加 `likes: true`。
+ */
 function featuresOf(deps: CircleHandlerDeps) {
-  const base = { circle: true, replies: false, dmQuote: false };
+  const base = {
+    circle: true,
+    replies: deps.repliesEnabled === true,
+    dmQuote: false,
+  };
   return deps.likesEnabled === true ? { ...base, likes: true } : base;
 }
 
@@ -712,9 +760,9 @@ async function readLikedKeysWithin(
 }
 
 /**
- * 按讚的旗標開著時，把這位使用者按過讚的貼文與留言標上 `likedByMe`，讚數加上他自己那一個
- * （模擬的讚數不含他；不加的話他按讚之後重整，數字會倒退一格）。讀不到就照預設值回，
- * 不擋整頁（按讚是個人化，不是內容）。
+ * 按讚的旗標開著時，把這位使用者按過讚的貼文與留言（含分支裡 AI 給他的回覆）標上
+ * `likedByMe`，讚數加上他自己那一個（模擬的讚數不含他；不加的話他按讚之後重整，數字會倒退
+ * 一格）。讀不到就照預設值回，不擋整頁（按讚是個人化，不是內容）。
  */
 async function markLiked(
   deps: CircleHandlerDeps,
@@ -722,7 +770,7 @@ async function markLiked(
   posts: ReadonlyArray<
     { key: string; likedByMe: boolean; counts: { likes: number } }
   >,
-  comments: readonly CircleCommentView[],
+  comments: ReadonlyArray<{ key: string; likedByMe: boolean; likes: number }>,
 ): Promise<void> {
   if (!deps.likesEnabled) return;
   const keys = [...posts.map((p) => p.key), ...comments.map((c) => c.key)];
@@ -858,7 +906,7 @@ async function feed(args: {
   const threads = await pageThreads(deps.supabase, page);
   scheduleBackgroundThreads(deps, targets, now, stop);
 
-  const items = page.map((p) => feedItem(p, threads, now, deps.likesEnabled))
+  const items = page.map((p) => feedItem(p, threads, now, deps))
     .filter((item): item is FeedItem => item !== null);
   await markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview));
   return {
@@ -960,9 +1008,22 @@ async function thread(args: {
       scheduleBackgroundThreads(deps, [target], now, stop);
     }
   }
-  const threads = await pageThreads(deps.supabase, [post]);
+  // 你的分支跟串一起讀；留言的旗標關著時不讀（完全不碰 M2），這時是 null。
+  const repliesOn = deps.repliesEnabled === true;
+  const [threads, branchRows] = await Promise.all([
+    pageThreads(deps.supabase, [post]),
+    repliesOn
+      ? listCircleBranch(deps.supabase, userId, [post.candidate.key])
+      : null,
+  ]);
+  if (repliesOn && branchRows === null) {
+    // 讀不到你的分支就回錯誤讓 App 重試，不回少了你自己留言的串（少了你會以為沒送出，
+    // 再送一次）。
+    logWarn("practice_circle_branch_unavailable", {});
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
   const waves = threads.waves.get(post.candidate.key);
-  const item = feedItem(post, threads, now, deps.likesEnabled);
+  const item = feedItem(post, threads, now, deps);
   if (!item) return { body: { error: "post_not_found" }, status: 404 };
   const comments = circleCommentViews({
     postKey: post.candidate.key,
@@ -971,11 +1032,29 @@ async function thread(args: {
     now,
     isViral: post.candidate.viral,
   });
-  await markLiked(deps, userId, [item], [...comments, ...item.thread.preview]);
+  // 8.3、8.5：分支接在貼文與看得到的留言底下；回覆數加上分支的筆數。
+  const myBranch: CircleBranchNodeView[] | null = branchRows
+    ? circleBranchViews({
+      postKey: post.candidate.key,
+      rows: branchRows,
+      commentKeys: new Set(comments.map((c) => c.key)),
+    })
+    : null;
+  if (myBranch) {
+    item.counts.replies += myBranch.length;
+    item.thread.myBranchCount = myBranch.length;
+  }
+  await markLiked(deps, userId, [item], [
+    ...comments,
+    ...item.thread.preview,
+    // AI 給你的回覆可以按讚；你自己的回覆不行（它的讚數是 AI 按的那一個）。
+    ...(myBranch ?? []).filter((node) => !node.mine),
+  ]);
   return {
     body: {
       post: item,
       comments,
+      ...(myBranch ? { myBranch } : {}),
       features: featuresOf(deps),
       serverNow: now.toISOString(),
     },
@@ -1046,7 +1125,7 @@ async function profile(args: {
     const page = visible.slice(0, CIRCLE_FEED_PAGE_SIZE);
     const threads = await pageThreads(deps.supabase, page);
     const last = page[page.length - 1]?.candidate;
-    const items = page.map((p) => feedItem(p, threads, now, deps.likesEnabled))
+    const items = page.map((p) => feedItem(p, threads, now, deps))
       .filter((item): item is FeedItem => item !== null);
     await markLiked(
       deps,
@@ -1173,13 +1252,7 @@ async function profile(args: {
 }
 
 // ── 按讚（7.1，PR-7）──────────────────────────────────────────────────────
-
-/** 貼文鍵、留言的後綴、分支節點的鍵：跟 M2 的 CHECK 同一個形（留言編號 1–999、不補 0）。 */
-const CIRCLE_POST_KEY_RE =
-  /^(g:practice_girl_[0-9]{3}|c:(pb_[0-9]{3}|city_[a-z_]{1,32})):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$/;
-const CIRCLE_COMMENT_SUFFIX_RE = /^#w[0-2]\.[1-9][0-9]{0,2}$/;
-const CIRCLE_NODE_REF_RE =
-  /^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// 貼文鍵、留言的後綴、分支節點的鍵跟 M2 的 CHECK 同一個形，在 `circle_reply.ts`（留言共用）。
 
 interface CircleLikeRequest {
   targetKey: string;
@@ -1187,11 +1260,6 @@ interface CircleLikeRequest {
   liked: boolean;
   /** 對象所在的貼文：貼文與留言從鍵就看得出來；分支節點要 App 帶（取消讚可以不帶）。 */
   postKey: string | null;
-}
-
-function isCirclePostKey(key: unknown): key is string {
-  return typeof key === "string" && CIRCLE_POST_KEY_RE.test(key) &&
-    circleAuthorOfKey(key) !== null;
 }
 
 /** `{targetKey, targetKind, liked, postKey?}`；格式不對回 null（400）。 */
@@ -1351,4 +1419,296 @@ async function like(args: {
   }
   logWarn("practice_circle_like_failed", { error: result.message });
   return { body: { error: "practice_circle_failed" }, status: 500 };
+}
+
+// ── 留言（7.2–7.5，PR-7b）─────────────────────────────────────────────────
+
+/**
+ * 方案：伺服器讀 `subscriptions.tier`（不信 App，同 `ensure_subscription_sr_ticket`）；沒有列
+ * 當 free。讀不到回 null。
+ */
+async function readCircleTier(
+  supabase: CircleHandlerSupabase,
+  userId: string,
+): Promise<TierName | null> {
+  try {
+    const { data, error } = await supabase
+      .from("subscriptions")
+      .select("tier")
+      .eq("user_id", userId);
+    if (error || !Array.isArray(data)) return null;
+    return normalizeTier(data[0]?.tier);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 她跟這位使用者目前的關係（3.2）：只讀 `CIRCLE_HER_THREAD_COLUMNS` 那四欄，記憶摘要、近況、
+ * 逐字稿都不讀（12.3）。沒有列當陌生；讀不到回 null。
+ */
+async function readHerStanding(
+  supabase: CircleHandlerSupabase,
+  userId: string,
+  profileId: string,
+): Promise<CircleHerStanding | null> {
+  try {
+    const { data, error } = await supabase
+      .from("practice_relationship_threads")
+      .select(CIRCLE_HER_THREAD_COLUMNS)
+      .eq("user_id", userId)
+      .eq("profile_id", profileId);
+    if (error || !Array.isArray(data)) return null;
+    return circleHerStandingFromRows(data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `practice_circle_reply`（7.2）：送出一則留言。請求 `{replyId, postKey, parentKey, body}`：
+ * `replyId` 是 App 產生的小寫 UUID，重送用同一個；`parentKey` 是貼文鍵、全域留言鍵，或你的
+ * 分支裡 AI 給你的回覆（`u:{uuid}`）；`body` 去掉頭尾空白後 1–140 字。回 200
+ * `{posted, capped, replyKey, quota: {used, limit, resetsAt}}`。
+ *
+ * - 只收看得到、7 天內的對象（同按讚）：貼文要抽到（她的）、作者在名冊裡、沒被篩掉、到了
+ *   發文時刻；留言要已經到時間；分支節點要是你這一串看得到、接得上的 AI 回覆（不能回自己
+ *   的回覆，7.3）。看不到回 404 `post_not_found`／`parent_not_found`。
+ * - Edge 決定誰回、回不回、什麼時候出現（7.3–7.5），跟你的回覆一起交給 M2 同一筆交易寫入。
+ *   回應不帶這些（App 不該知道對方會不會回）。
+ * - 每日額度（方案；測試帳號 100）用完回 200 `{posted: false, capped: true}`，不用 429：App
+ *   的 practice-chat 把 `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完，這裡不是付費牆
+ *   （D8）。
+ * - 同一個 `replyId` 重送（上一次的回應掉了）：原本那筆已經在，就回「送出了」，不再看貼文與
+ *   對象、不再扣額度（剛好跨過 7 天邊界時也不會讓 App 以為沒送出）。
+ */
+async function reply(args: {
+  body: Record<string, unknown>;
+  userId: string;
+  now: Date;
+  deps: CircleHandlerDeps;
+}): Promise<CircleHandlerResult> {
+  const { body, userId, now, deps } = args;
+  // 第二道防線：handler 在留言的旗標關著時不會送進來（走原本的驗證、回 400 invalid_mode）。
+  if (!deps.repliesEnabled) {
+    return {
+      body: { error: "practice_circle_replies_unavailable" },
+      status: 404,
+    };
+  }
+  const request = parseCircleReplyRequest(body);
+  if (!request) return { body: { error: "invalid_reply_request" }, status: 400 };
+
+  const [branch, tier, post] = await Promise.all([
+    listCircleBranch(deps.supabase, userId, [request.postKey]),
+    readCircleTier(deps.supabase, userId),
+    findPost(deps, userId, request.postKey, now),
+  ]);
+  if (branch === null || tier === null) {
+    logWarn("practice_circle_reply_read_failed", {
+      branch: branch === null,
+      tier: tier === null,
+    });
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
+  const limit = circleReplyDailyQuota(tier, deps.moments.isTestAccount);
+  const insert = (
+    plan: Pick<CircleReplyPlan, "boundary" | "publicHostile" | "ai">,
+  ) =>
+    insertCircleUserReply(deps.supabase, {
+      userId,
+      replyId: request.replyId,
+      postKey: request.postKey,
+      parentRef: request.parentRef,
+      body: request.text,
+      dailyQuota: limit,
+      boundary: plan.boundary,
+      publicHostile: plan.publicHostile,
+      ai: plan.ai,
+    });
+
+  const alreadyPosted = (rows: readonly CircleBranchRow[]) =>
+    rows.some((r) => r.id === request.replyId && r.authorKind === "user");
+  const resend = async (raced: boolean): Promise<CircleHandlerResult> => {
+    // M2 先判重：回原本那筆的結果與今天的則數，不再寫。
+    const result = await insert({
+      boundary: false,
+      publicHostile: false,
+      ai: null,
+    });
+    logInfo("practice_circle_reply", {
+      outcome: result.kind,
+      resend: true,
+      raced,
+    });
+    return replyResult(result, request.replyId, limit, now);
+  };
+  if (alreadyPosted(branch)) return await resend(false);
+  // 同時重送：上一次的請求可能還在 M2 的交易裡，上面讀分支時還沒寫進去。這次要是剛好跨過
+  // 7 天、名冊變了或串讀不完整，就會回 404／500，App 卻已經送出了。回錯之前再看一次分支，
+  // 那一筆已經在就當重送。窗口縮小了，沒有完全關掉（第一筆還沒 commit 時照樣回錯）。
+  const failed = async (
+    failure: CircleHandlerResult,
+  ): Promise<CircleHandlerResult> => {
+    const again = await listCircleBranch(deps.supabase, userId, [
+      request.postKey,
+    ]);
+    return again !== null && alreadyPosted(again)
+      ? await resend(true)
+      : failure;
+  };
+
+  if (post === "error") {
+    return await failed({
+      body: { error: "practice_circle_failed" },
+      status: 500,
+    });
+  }
+  if (
+    post === null || post.postDate < windowStart(now) ||
+    !circleAuthorView(post.candidate.authorKind, post.candidate.authorId)
+  ) {
+    return await failed({ body: { error: "post_not_found" }, status: 404 });
+  }
+
+  // 全域留言：回留言、回分支節點（確認它接得上看得到的串）、路人貼文的插話人選都要；回她或
+  // 城市帳號的貼文本身用不到，不讀。讀不完整就回錯誤（App 用同一個 id 重試）。
+  const parent = request.parent;
+  let comments: CircleCommentView[] = [];
+  if (parent.kind !== "post" || post.candidate.authorKind === "passerby") {
+    const { waves, complete } = await threadsFor(deps.supabase, [
+      post.candidate.key,
+    ]);
+    if (!complete) {
+      logWarn("practice_circle_reply_thread_unavailable", {});
+      return await failed({
+        body: { error: "practice_circle_failed" },
+        status: 500,
+      });
+    }
+    comments = circleCommentViews({
+      postKey: post.candidate.key,
+      waves: waves.get(post.candidate.key) ?? [],
+      postedAt: new Date(post.candidate.postedAt),
+      now,
+      isViral: post.candidate.viral,
+    });
+  }
+
+  let target: CircleReplyTarget;
+  if (parent.kind === "post") {
+    target = {
+      kind: "post",
+      postAuthor: {
+        kind: post.candidate.authorKind,
+        id: post.candidate.authorId,
+      },
+      comments,
+    };
+  } else if (parent.kind === "comment") {
+    const comment = comments.find((c) => c.key === parent.key);
+    if (!comment) {
+      return await failed({ body: { error: "parent_not_found" }, status: 404 });
+    }
+    target = { kind: "comment", comment, comments };
+  } else {
+    // 要是串詳情裡看得到的 AI 回覆：接得上貼文或看得到的留言、作者還在名冊裡（接不上的，
+    // 你回了也看不到）。
+    const node = branch.find((r) => r.id === parent.id);
+    const visible = circleBranchViews({
+      postKey: post.candidate.key,
+      rows: branch,
+      commentKeys: new Set(comments.map((c) => c.key)),
+    }).some((view) => !view.mine && view.key === request.parentRef);
+    if (!node || !visible) {
+      return await failed({ body: { error: "parent_not_found" }, status: 404 });
+    }
+    target = { kind: "node", node };
+  }
+
+  const responder = circleReplyResponder({
+    userId,
+    replyId: request.replyId,
+    postKey: post.candidate.key,
+    target,
+  });
+  let herStanding: CircleHerStanding | null = null;
+  if (responder?.kind === "her") {
+    herStanding = await readHerStanding(deps.supabase, userId, responder.id);
+    if (herStanding === null) {
+      logWarn("practice_circle_reply_standing_unavailable", {});
+      return await failed({
+        body: { error: "practice_circle_failed" },
+        status: 500,
+      });
+    }
+  }
+  const plan = circleReplyPlan({
+    userId,
+    replyId: request.replyId,
+    text: request.text,
+    now,
+    responder,
+    herStanding,
+    aiRepliesTodayInThread: circleAiRepliesToday(
+      branch,
+      post.candidate.key,
+      now,
+    ),
+  });
+  const result = await insert(plan);
+  // 監控回覆率用（PR-7c 的離線抽樣也看它）：只記決定與回應者的種類，不記內文與帳號。
+  logInfo("practice_circle_reply", {
+    outcome: result.kind === "posted" && result.aiCapped
+      ? "ai_capped"
+      : result.kind,
+    responder: responder?.kind ?? null,
+    swapped: responder?.swapped ?? false,
+    decision: plan.decision,
+  });
+  return replyResult(result, request.replyId, limit, now);
+}
+
+/** M2 的結果換成回應；AI 有沒有要回、哪一位、什麼時候都不往外交。 */
+function replyResult(
+  result: CircleInsertReplyResult,
+  replyId: string,
+  limit: number,
+  now: Date,
+): CircleHandlerResult {
+  const quota = (used: number) => ({
+    used,
+    limit,
+    resetsAt: circleReplyQuotaResetsAt(now),
+  });
+  switch (result.kind) {
+    case "posted":
+    case "duplicate":
+      return {
+        body: {
+          posted: true,
+          capped: false,
+          replyKey: `u:${replyId}`,
+          quota: quota(result.repliesToday),
+        },
+        status: 200,
+      };
+    case "quota_exceeded":
+      return {
+        body: {
+          posted: false,
+          capped: true,
+          replyKey: null,
+          quota: quota(result.repliesToday),
+        },
+        status: 200,
+      };
+    case "post_not_found":
+      return { body: { error: "post_not_found" }, status: 404 };
+    case "parent_not_found":
+      return { body: { error: "parent_not_found" }, status: 404 };
+    case "error":
+      logWarn("practice_circle_reply_failed", { error: result.message });
+      return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
 }

@@ -11,6 +11,8 @@ import {
   CIRCLE_LIKE_RATE_LIMITS,
   CIRCLE_LIKE_RATE_SCOPE,
   countCircleLikeToggle,
+  insertCircleUserReply,
+  listCircleBranch,
   listCircleLikedKeys,
   listVisibleAiReplyIds,
   setCircleLike,
@@ -295,5 +297,324 @@ Deno.test("countCircleLikeToggle：用 increment_model_usage 的 scope 與上限
       "u",
     )).kind,
     "failOpen",
+  );
+});
+
+// ── 分支與送出回覆（PR-7b）──────────────────────────────────────────────────
+
+const POST = "c:pb_001:2026-12-10:0";
+const REPLY_ID = "0000000a-0000-4000-a000-000000000001";
+
+function branchRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: REPLY_ID,
+    post_key: POST,
+    parent_ref: POST,
+    author_kind: "user",
+    author_id: null,
+    body: "好吃嗎",
+    action: null,
+    depth: null,
+    boundary: false,
+    created_at: "2026-12-10T05:00:00+00:00",
+    visible_at: null,
+    ...over,
+  };
+}
+
+Deno.test("listCircleBranch：參數照 M2 的名字、讀的欄位都在 RETURNS TABLE；鍵去重、每 100 個一批；整理成型別", async () => {
+  const returns = SQL.get("list_practice_circle_branch")!.returns;
+  for (
+    const column of [
+      "id",
+      "post_key",
+      "parent_ref",
+      "author_kind",
+      "author_id",
+      "body",
+      "action",
+      "depth",
+      "created_at",
+      "visible_at",
+    ]
+  ) {
+    assert(returns.includes(column), column);
+  }
+  const ai = branchRow({
+    id: "0000000A-0000-4000-A000-000000000002",
+    parent_ref: `u:${REPLY_ID}`,
+    author_kind: "passerby",
+    author_id: "pb_001",
+    body: "超好吃",
+    action: "reply",
+    depth: 0,
+    visible_at: "2026-12-10T05:12:00+00:00",
+  });
+  const recorder = new Recorder((_fn, params) => ({
+    data: (params.p_post_keys as string[]).includes(POST)
+      ? [branchRow(), ai]
+      : [],
+    error: null,
+  }));
+  const keys = [
+    POST,
+    POST,
+    ...Array.from(
+      { length: 120 },
+      (_, i) => `c:pb_${String(i + 2).padStart(3, "0")}:2026-12-10:${i % 2}`,
+    ),
+  ];
+  const rows = await listCircleBranch(recorder, "u", keys);
+  assertMatchesMigration(recorder);
+  const unique = [...new Set(keys)];
+  assertEquals(unique.length, 121);
+  assertEquals(
+    recorder.calls.map((c) => c.params.p_post_keys),
+    [unique.slice(0, 100), unique.slice(100)],
+  );
+  assert(recorder.calls.every((c) => c.params.p_user_id === "u"));
+  assertEquals(rows, [
+    {
+      id: REPLY_ID,
+      postKey: POST,
+      parentRef: POST,
+      authorKind: "user",
+      authorId: null,
+      body: "好吃嗎",
+      action: null,
+      depth: null,
+      createdAt: "2026-12-10T05:00:00.000Z",
+      visibleAt: null,
+    },
+    {
+      // id 一律小寫（跟 `u:{uuid}` 的鍵比對）；時間一律轉成 ISO。
+      id: "0000000a-0000-4000-a000-000000000002",
+      postKey: POST,
+      parentRef: `u:${REPLY_ID}`,
+      authorKind: "passerby",
+      authorId: "pb_001",
+      body: "超好吃",
+      action: "reply",
+      depth: 0,
+      createdAt: "2026-12-10T05:00:00.000Z",
+      visibleAt: "2026-12-10T05:12:00.000Z",
+    },
+  ]);
+  // 沒有鍵不呼叫。
+  const idle = new Recorder(() => ({ data: [], error: null }));
+  assertEquals(await listCircleBranch(idle, "u", []), []);
+  assertEquals(idle.calls.length, 0);
+});
+
+Deno.test("listCircleBranch：任何一批讀不到、回應不是陣列、有一列形狀不對就回 null（不回少了列的分支）", async () => {
+  const bad: Array<Record<string, unknown>> = [
+    { id: "not-a-uuid" },
+    { id: 42 },
+    { post_key: null },
+    { parent_ref: undefined },
+    { author_kind: "admin" },
+    { author_id: 5 },
+    { body: 5 },
+    { action: "shout" },
+    { depth: 1.5 },
+    { depth: "1" },
+    { created_at: "壞掉" },
+    { created_at: null },
+    { visible_at: "壞掉" },
+  ];
+  for (const over of bad) {
+    const recorder = new Recorder(() => ({
+      data: [branchRow(), branchRow(over)],
+      error: null,
+    }));
+    assertEquals(
+      await listCircleBranch(recorder, "u", [POST]),
+      null,
+      JSON.stringify(over),
+    );
+  }
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: { id: REPLY_ID }, error: null },
+      { data: null, error: null },
+      { data: [null], error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      await listCircleBranch(new Recorder(() => reply), "u", [POST]),
+      null,
+      JSON.stringify(reply),
+    );
+  }
+  // 第二批失敗也是 null。
+  let n = 0;
+  const secondFails = new Recorder(() =>
+    n++ === 0
+      ? { data: [branchRow()], error: null }
+      : { data: null, error: { message: "boom" } }
+  );
+  const many = Array.from(
+    { length: 101 },
+    (_, i) => `c:pb_${String(i + 2).padStart(3, "0")}:2026-12-10:0`,
+  );
+  assertEquals(
+    await listCircleBranch(secondFails, "u", [POST, ...many]),
+    null,
+  );
+});
+
+Deno.test("insertCircleUserReply：13 個參數照 M2 的名字；ignore 時 AI 欄位全是 null；reply／like 照決策閘帶", async () => {
+  const returns = SQL.get("insert_practice_circle_user_reply")!.returns;
+  for (const column of ["inserted", "outcome", "replies_today"]) {
+    assert(returns.includes(column), column);
+  }
+  const recorder = new Recorder(() => ({
+    data: [{
+      inserted: true,
+      outcome: null,
+      ai_reply_id: "0000000a-0000-4000-a000-000000000009",
+      replies_today: 3,
+    }],
+    error: null,
+  }));
+  const base = {
+    userId: "u",
+    replyId: REPLY_ID,
+    postKey: POST,
+    parentRef: `${POST}#w1.2`,
+    body: "好吃嗎",
+    dailyQuota: 5,
+    boundary: false,
+    publicHostile: true,
+  };
+  assertEquals(await insertCircleUserReply(recorder, { ...base, ai: null }), {
+    kind: "posted",
+    aiCapped: false,
+    repliesToday: 3,
+  });
+  assertEquals(
+    await insertCircleUserReply(recorder, {
+      ...base,
+      boundary: true,
+      publicHostile: false,
+      ai: {
+        action: "reply",
+        authorKind: "passerby",
+        authorId: "pb_001",
+        visibleAt: "2026-12-10T05:12:00.000Z",
+        depth: 2,
+      },
+    }),
+    { kind: "posted", aiCapped: false, repliesToday: 3 },
+  );
+  assertMatchesMigration(recorder);
+  assertEquals(recorder.calls[0].params, {
+    p_user_id: "u",
+    p_reply_id: REPLY_ID,
+    p_post_key: POST,
+    p_parent_ref: `${POST}#w1.2`,
+    p_body: "好吃嗎",
+    p_daily_quota: 5,
+    p_boundary: false,
+    p_public_hostile: true,
+    p_ai_action: "ignore",
+    p_ai_author_kind: null,
+    p_ai_author_id: null,
+    p_ai_visible_at: null,
+    p_ai_depth: null,
+  });
+  assertEquals(recorder.calls[1].params, {
+    p_user_id: "u",
+    p_reply_id: REPLY_ID,
+    p_post_key: POST,
+    p_parent_ref: `${POST}#w1.2`,
+    p_body: "好吃嗎",
+    p_daily_quota: 5,
+    p_boundary: true,
+    p_public_hostile: false,
+    p_ai_action: "reply",
+    p_ai_author_kind: "passerby",
+    p_ai_author_id: "pb_001",
+    p_ai_visible_at: "2026-12-10T05:12:00.000Z",
+    p_ai_depth: 2,
+  });
+});
+
+Deno.test("insertCircleUserReply：M2 的結果照實轉；不認得的結果、形狀不對、讀不到都是 error（不往外丟）", async () => {
+  const send = (reply: CircleRpcResult) =>
+    insertCircleUserReply(new Recorder(() => reply), {
+      userId: "u",
+      replyId: REPLY_ID,
+      postKey: POST,
+      parentRef: POST,
+      body: "好吃嗎",
+      dailyQuota: 5,
+      boundary: false,
+      publicHostile: false,
+      ai: null,
+    });
+  const row = (inserted: unknown, outcome: unknown, repliesToday: unknown) => ({
+    data: [{
+      inserted,
+      outcome,
+      ai_reply_id: null,
+      replies_today: repliesToday,
+    }],
+    error: null,
+  });
+  assertEquals(await send(row(true, "ai_capped", 4)), {
+    kind: "posted",
+    aiCapped: true,
+    repliesToday: 4,
+  });
+  assertEquals(await send(row(false, "duplicate", 2)), {
+    kind: "duplicate",
+    repliesToday: 2,
+  });
+  assertEquals(await send(row(false, "quota_exceeded", 5)), {
+    kind: "quota_exceeded",
+    repliesToday: 5,
+  });
+  assertEquals(await send(row(false, "post_not_found", 1)), {
+    kind: "post_not_found",
+  });
+  assertEquals(await send(row(false, "parent_not_found", 1)), {
+    kind: "parent_not_found",
+  });
+  for (
+    const reply of [
+      row(true, "duplicate", 1),
+      row(false, null, 1),
+      row(false, "something_new", 1),
+      row(true, "something_new", 1),
+      row("yes", null, 1),
+      row(true, null, -1),
+      row(true, null, 1.5),
+      row(true, null, "1"),
+      { data: [], error: null },
+      { data: null, error: { message: "boom" } },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals((await send(reply)).kind, "error", JSON.stringify(reply));
+  }
+  const throwing: CircleSupabaseClient = {
+    rpc() {
+      throw new Error("network down");
+    },
+  };
+  assertEquals(
+    (await insertCircleUserReply(throwing, {
+      userId: "u",
+      replyId: REPLY_ID,
+      postKey: POST,
+      parentRef: POST,
+      body: "好吃嗎",
+      dailyQuota: 5,
+      boundary: false,
+      publicHostile: false,
+      ai: null,
+    })).kind,
+    "error",
   );
 });

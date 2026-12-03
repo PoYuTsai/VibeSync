@@ -50,7 +50,8 @@ function pad2(value: number): string {
   return value.toString().padStart(2, "0");
 }
 
-function dayPartFor(hour: number): TaipeiDayPart {
+/** 台北時間某個整點（0–23）屬於哪個時段（生活圈算「她幾點下班」也用這一份切點）。 */
+export function dayPartFor(hour: number): TaipeiDayPart {
   if (hour >= 5 && hour < 7) return "dawn";
   if (hour >= 7 && hour < 11) return "morning";
   if (hour >= 11 && hour < 14) return "noon";
