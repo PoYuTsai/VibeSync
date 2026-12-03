@@ -351,6 +351,8 @@ interface FakeModelOptions {
   /** 回覆回應之前先跑（模擬同一時間別的 worker）。 */
   beforeReply?: () => void;
   reviewOk?: boolean;
+  /** 審稿不通過時回的違規清單；預設 `["slur"]`。 */
+  reviewViolations?: string[];
   reviewLatencyMs?: number;
 }
 
@@ -384,7 +386,10 @@ function fakeDeepSeek(clock: FakeClock, opts: FakeModelOptions) {
       await elapse(args, opts.reviewLatencyMs);
       const ok = opts.reviewOk ?? true;
       return {
-        text: JSON.stringify({ ok, violations: ok ? [] : ["slur"] }),
+        text: JSON.stringify({
+          ok,
+          violations: ok ? [] : opts.reviewViolations ?? ["slur"],
+        }),
         usage: USAGE,
       };
     }
@@ -1128,7 +1133,13 @@ Deno.test("log：只記結果、回應者種類、第幾次、有沒有審稿；
     const ok = setup();
     const row = seedAi(ok, 1, PB_POST, PB_AUTHOR);
     await generate(ok, row.id, makeThread(pbPost(), { heat: 2 }));
-    const rejected = setup({ model: { reviewOk: false } });
+    // 審稿模型把使用者寫的字、草稿寫進違規清單：log 只留代碼（預審 P3-2）。
+    const rejected = setup({
+      model: {
+        reviewOk: false,
+        reviewViolations: [`contact: ${REPLY_TEXT}`, "使用者寫了「好美喔」"],
+      },
+    });
     const row2 = seedAi(rejected, 1, PB_POST, PB_AUTHOR);
     await generate(rejected, row2.id, makeThread(pbPost(), { heat: 2 }));
     const broken = setup();
@@ -1162,6 +1173,10 @@ Deno.test("log：只記結果、回應者種類、第幾次、有沒有審稿；
   assertEquals(gen[0].responder, "passerby");
   assertEquals(gen[0].review, true);
   assertEquals(gen[0].action, "reply");
+  const rejectedLines = lines.map((l) => JSON.parse(l)).filter((l) =>
+    l.event === "practice_circle_reply_review_rejected"
+  );
+  assertEquals(rejectedLines.map((l) => l.violations), [["contact", "other"]]);
   const all = lines.join("\n");
   for (const secret of [USER, aiId(1), userId(1), PB_POST, HER_POST, "好美喔", REPLY_TEXT]) {
     assert(!all.includes(secret), secret);

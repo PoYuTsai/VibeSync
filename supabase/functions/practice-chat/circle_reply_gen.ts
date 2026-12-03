@@ -29,7 +29,7 @@ import {
   circleReplyPath,
   parseCircleReplyDraft,
 } from "./circle_reply_prompt.ts";
-import { runCircleReview } from "./circle_review.ts";
+import { circleReviewViolationCodes, runCircleReview } from "./circle_review.ts";
 import { circleCityAccount, circlePasserby } from "./circle_roster.ts";
 import type { CircleSupabaseClient } from "./circle_store.ts";
 import type { CircleThreadPostInfo } from "./circle_thread_plan.ts";
@@ -499,8 +499,9 @@ async function generateClaimed(opts: {
       ) {
         return await deadline();
       }
+      // 違規清單是審稿模型寫的，可能夾帶使用者寫的字或草稿：只記代碼（12.3）。
       logWarn("practice_circle_reply_review_rejected", {
-        violations: run.violations,
+        violations: circleReviewViolationCodes(run.violations),
       });
       return await release("review_rejected");
     }

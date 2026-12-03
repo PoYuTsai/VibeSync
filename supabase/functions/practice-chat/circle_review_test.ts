@@ -6,6 +6,7 @@ import {
 import {
   buildCircleReviewMessages,
   CIRCLE_REVIEW_VIOLATIONS,
+  circleReviewViolationCodes,
   parseCircleReview,
   runCircleReview,
 } from "./circle_review.ts";
@@ -77,6 +78,30 @@ Deno.test("parseCircleReview：違規清單裡有任何一項不是字串，整�
       violations: ["slur", "doxx"],
     },
   );
+});
+
+Deno.test("circleReviewViolationCodes：log 只留認得的代碼，其他一律 other，不帶模型寫的原文（PR-7c 預審 P3-2）", () => {
+  assertEquals(
+    circleReviewViolationCodes([
+      "slur",
+      " Contact ",
+      "contact: 使用者的 LINE 是 my_line_id_123",
+      "slurs",
+      "real_name（王小明）",
+      "unreadable",
+      "model_error",
+      "not_ok",
+      "使用者說 abc",
+      "",
+    ]),
+    ["slur", "contact", "other", "real_name", "unreadable", "model_error", "not_ok"],
+  );
+  // 每個違規代碼本身都認得。
+  assertEquals(
+    circleReviewViolationCodes([...CIRCLE_REVIEW_VIOLATIONS]),
+    [...CIRCLE_REVIEW_VIOLATIONS],
+  );
+  assertEquals(circleReviewViolationCodes([]), []);
 });
 
 Deno.test("runCircleReview：記帳的呼叫時刻看注入的時鐘", async () => {
