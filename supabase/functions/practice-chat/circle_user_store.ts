@@ -4,17 +4,21 @@
 // `{ kind: "error" }` 或 null，不丟例外（同 circle_store.ts）。RPC 的名字、參數名與回傳欄位
 // 由 circle_user_store_test.ts 對 M2 migration 原文比對。
 //
-// 這裡讀寫的是使用者自己的資料（按讚、分支），只給讀取 mode 與按讚 mode 用；生成的模組
-// （circle_generate.ts、circle_prompt.ts）不准 import 這支（12.3 的牆）。
+// 這裡讀寫的是使用者自己的資料（按讚、回覆、分支），只給讀取 mode、按讚與回覆的 mode 用；
+// 生成的模組（circle_generate.ts、circle_prompt.ts）不准 import 這支（12.3 的牆）。
 import {
   buildModelRateLimitedPayload,
   classifyModelRateLimitError,
   type ModelRateLimitReason,
 } from "../_shared/model_rate_limit.ts";
 import {
+  CIRCLE_BRANCH_LIST_MAX_KEYS,
   CIRCLE_LIKES_LIST_MAX_KEYS,
+  CIRCLE_REPLY_AUTHOR_KINDS,
+  CIRCLE_AI_REPLY_ACTIONS,
   type CircleLikeTargetKind,
 } from "./circle_user_db_contract.ts";
+import type { CircleBranchRow } from "./circle_reply.ts";
 import type { CircleRpcResult, CircleSupabaseClient } from "./circle_store.ts";
 
 /**
@@ -170,6 +174,168 @@ export async function listVisibleAiReplyIds(
     }
   }
   return ids;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function isoOf(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+/** 一列分支；形狀不對回 null（整次讀取就當成讀不到，不當成「沒有這一列」）。 */
+function branchRowOf(row: unknown): CircleBranchRow | null {
+  if (row === null || typeof row !== "object") return null;
+  const r = row as Row;
+  const id = typeof r.id === "string" ? r.id.toLowerCase() : null;
+  const createdAt = isoOf(r.created_at);
+  if (
+    id === null || !UUID_RE.test(id) || typeof r.post_key !== "string" ||
+    typeof r.parent_ref !== "string" || createdAt === null ||
+    !(CIRCLE_REPLY_AUTHOR_KINDS as readonly unknown[]).includes(r.author_kind)
+  ) {
+    return null;
+  }
+  if (r.author_id !== null && typeof r.author_id !== "string") return null;
+  if (r.body !== null && typeof r.body !== "string") return null;
+  if (
+    r.action !== null &&
+    !(CIRCLE_AI_REPLY_ACTIONS as readonly unknown[]).includes(r.action)
+  ) {
+    return null;
+  }
+  if (r.depth !== null && !Number.isInteger(r.depth)) return null;
+  const visibleAt = r.visible_at === null ? null : isoOf(r.visible_at);
+  if (r.visible_at !== null && visibleAt === null) return null;
+  return {
+    id,
+    postKey: r.post_key,
+    parentRef: r.parent_ref,
+    authorKind: r.author_kind as CircleBranchRow["authorKind"],
+    authorId: r.author_id as string | null,
+    body: r.body as string | null,
+    action: r.action as CircleBranchRow["action"],
+    depth: r.depth as number | null,
+    createdAt,
+    visibleAt,
+  };
+}
+
+/**
+ * `list_practice_circle_branch`：這位使用者在這幾串的分支（自己的回覆全部；AI 只回 ready、
+ * 到了顯示時刻的回覆與按讚）。鍵去重後每 100 個一批；任何一批讀不到、或有一列形狀不對就回
+ * null（串詳情與送出回覆都要它，讀不到就回錯誤讓 App 重試，不回少了自己回覆的串）。
+ */
+export async function listCircleBranch(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  postKeys: readonly string[],
+): Promise<CircleBranchRow[] | null> {
+  const unique = [...new Set(postKeys)];
+  const rows: CircleBranchRow[] = [];
+  for (let i = 0; i < unique.length; i += CIRCLE_BRANCH_LIST_MAX_KEYS) {
+    const result = await call(supabase, "list_practice_circle_branch", {
+      p_user_id: userId,
+      p_post_keys: unique.slice(i, i + CIRCLE_BRANCH_LIST_MAX_KEYS),
+    });
+    if (result.error || !Array.isArray(result.data)) return null;
+    for (const raw of result.data as unknown[]) {
+      const row = branchRowOf(raw);
+      if (!row) return null;
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+// ── 送出回覆 ───────────────────────────────────────────────────────────────
+
+export type CircleInsertReplyResult =
+  /** 寫進去了。`aiCapped`：這一串今天 AI 已經回滿 6 次，沒建 AI 列。 */
+  | { kind: "posted"; aiCapped: boolean; repliesToday: number }
+  /** 同一個 id 重送：原本那筆已經在，不再寫、不再扣額度。 */
+  | { kind: "duplicate"; repliesToday: number }
+  | { kind: "quota_exceeded"; repliesToday: number }
+  | { kind: "post_not_found" }
+  | { kind: "parent_not_found" }
+  | { kind: "error"; message: string };
+
+/**
+ * `insert_practice_circle_user_reply`：寫使用者的回覆，同一筆交易依決策閘的結果建 AI 的列
+ * （reply 建 pending、like 建 ready 的按讚、ignore 不建）。額度與同一串每天 6 次由 DB 在同一把
+ * 鎖底下數（5.3）。AI 列的 id 不往外交：App 不該知道對方會不會回。
+ */
+export async function insertCircleUserReply(
+  supabase: CircleSupabaseClient,
+  opts: {
+    userId: string;
+    replyId: string;
+    postKey: string;
+    parentRef: string;
+    body: string;
+    dailyQuota: number;
+    boundary: boolean;
+    publicHostile: boolean;
+    ai: {
+      action: "reply" | "like";
+      authorKind: "her" | "passerby" | "city";
+      authorId: string;
+      visibleAt: string;
+      depth: number;
+    } | null;
+  },
+): Promise<CircleInsertReplyResult> {
+  const result = await call(supabase, "insert_practice_circle_user_reply", {
+    p_user_id: opts.userId,
+    p_reply_id: opts.replyId,
+    p_post_key: opts.postKey,
+    p_parent_ref: opts.parentRef,
+    p_body: opts.body,
+    p_daily_quota: opts.dailyQuota,
+    p_boundary: opts.boundary,
+    p_public_hostile: opts.publicHostile,
+    p_ai_action: opts.ai?.action ?? "ignore",
+    p_ai_author_kind: opts.ai?.authorKind ?? null,
+    p_ai_author_id: opts.ai?.authorId ?? null,
+    p_ai_visible_at: opts.ai?.visibleAt ?? null,
+    p_ai_depth: opts.ai?.depth ?? null,
+  });
+  if (result.error) return { kind: "error", message: result.error.message };
+  const row = rowsOf(result.data)[0];
+  if (!row) {
+    return { kind: "error", message: "insert_practice_circle_user_reply: no row" };
+  }
+  if (row.outcome === "post_not_found") return { kind: "post_not_found" };
+  if (row.outcome === "parent_not_found") return { kind: "parent_not_found" };
+  const repliesToday = row.replies_today;
+  if (
+    typeof row.inserted !== "boolean" || !Number.isInteger(repliesToday) ||
+    (repliesToday as number) < 0
+  ) {
+    return { kind: "error", message: "insert_practice_circle_user_reply: bad row" };
+  }
+  const today = repliesToday as number;
+  if (row.inserted) {
+    if (row.outcome === null || row.outcome === undefined) {
+      return { kind: "posted", aiCapped: false, repliesToday: today };
+    }
+    if (row.outcome === "ai_capped") {
+      return { kind: "posted", aiCapped: true, repliesToday: today };
+    }
+  } else {
+    if (row.outcome === "duplicate") {
+      return { kind: "duplicate", repliesToday: today };
+    }
+    if (row.outcome === "quota_exceeded") {
+      return { kind: "quota_exceeded", repliesToday: today };
+    }
+  }
+  return {
+    kind: "error",
+    message: `unknown outcome ${String(row.outcome)} (inserted ${String(row.inserted)})`,
+  };
 }
 
 // ── 限流 ───────────────────────────────────────────────────────────────────

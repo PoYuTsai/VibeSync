@@ -17,6 +17,18 @@ import type {
   CircleGenerationDeps,
 } from "./circle_generate.ts";
 import { circleDomain } from "./circle_content_types.ts";
+import { circleAuthorView, type CircleCommentView } from "./circle_feed.ts";
+import {
+  CIRCLE_HER_THREAD_COLUMNS,
+  circleAiRepliesToday,
+  type CircleBranchRow,
+  type CircleHerStanding,
+  circleHerStandingFromRows,
+  type CircleReplyPlan,
+  circleReplyPlan,
+  type CircleReplyResponder,
+  circleReplyResponder,
+} from "./circle_reply.ts";
 import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
 import {
   circleThreadHeat,
@@ -60,12 +72,26 @@ interface FakeOptions {
   setLikeError?: boolean;
   /** M2：list_practice_circle_branch 回的列。 */
   branchRows?: Row[];
+  /**
+   * 從第二次讀分支起回的列，`"error"` 是讀不到（模擬同時重送：上一次的請求在第一次讀完分支後
+   * 才寫進去）。沒給就照 branchRows。
+   */
+  branchRowsLater?: Row[] | "error";
   /** increment_model_usage 回的錯誤訊息（例如 MODEL_RATE_LIMITED_MINUTE）。 */
   rateLimitError?: string;
   /** 讀取失敗：list_practice_circle_posts、list_practice_circle_threads、list_practice_circle_branch。 */
   circlePostsError?: boolean;
   threadsError?: boolean;
   branchError?: boolean;
+  /** subscriptions 的列（{user_id, tier}）；讀取失敗用 subscriptionsError。 */
+  subscriptions?: Row[];
+  subscriptionsError?: boolean;
+  /** practice_relationship_threads 的列（含 user_id、profile_id）；讀取失敗用 relationshipError。 */
+  relationshipRows?: Row[];
+  relationshipError?: boolean;
+  /** M2：insert_practice_circle_user_reply 回的列（預設寫進去了、今天第 1 則）。 */
+  insertReplyRow?: Row;
+  insertReplyError?: boolean;
 }
 
 /**
@@ -132,6 +158,10 @@ function herRow(
 
 function fakeSupabase(options: FakeOptions) {
   const calls: Array<{ fn: string; params: Row }> = [];
+  /** 每一次 from().select()：表、欄位與 eq 條件（確認只讀該讀的欄位）。 */
+  const selects: Array<
+    { table: string; columns: string; filters: Array<[string, unknown]> }
+  > = [];
   const drawn = options.drawn ?? [DRAWN];
   // 另一位使用者抽到全部角色：只讀登入者自己抽到的這個條件，拿掉就會被測試抓到。
   const drawRows: Row[] = [
@@ -141,20 +171,41 @@ function fakeSupabase(options: FakeOptions) {
       profile_id: g.profileId,
     })),
   ].map((row) => ({ ...row, created_at: "2026-11-01T00:00:00Z" }));
+  const tables: Record<string, { rows: Row[]; error?: boolean }> = {
+    practice_profile_draw_events: { rows: drawRows },
+    subscriptions: {
+      rows: options.subscriptions ?? [],
+      error: options.subscriptionsError,
+    },
+    practice_relationship_threads: {
+      rows: options.relationshipRows ?? [],
+      error: options.relationshipError,
+    },
+  };
   const client = {
     from(table: string) {
       return {
-        select(_columns: string) {
+        select(columns: string) {
           const filters: Array<[string, unknown]> = [];
+          selects.push({ table, columns, filters });
           const builder = {
             eq(column: string, value: unknown) {
               filters.push([column, value]);
               return builder;
             },
-            then(resolve: (value: { data: Row[]; error: null }) => unknown) {
-              assertEquals(table, "practice_profile_draw_events");
+            then(
+              resolve: (
+                value: { data: Row[] | null; error: { message: string } | null },
+              ) => unknown,
+            ) {
+              const source = tables[table];
+              assert(source, `沒有預期會讀 ${table}`);
+              if (source.error) {
+                return Promise.resolve({ data: null, error: { message: "boom" } })
+                  .then(resolve);
+              }
               return Promise.resolve({
-                data: drawRows.filter((row) =>
+                data: source.rows.filter((row) =>
                   filters.every(([column, value]) => row[column] === value)
                 ),
                 error: null,
@@ -252,12 +303,27 @@ function fakeSupabase(options: FakeOptions) {
           options.setLikeRow ??
             { liked: params.p_liked, changed: true, outcome: null },
         ];
+      } else if (fn === "insert_practice_circle_user_reply") {
+        if (options.insertReplyError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        data = [
+          options.insertReplyRow ?? {
+            inserted: true,
+            outcome: null,
+            ai_reply_id: params.p_ai_action === "ignore" ? null : NODE,
+            replies_today: 1,
+          },
+        ];
       } else if (fn === "list_practice_circle_branch") {
-        if (options.branchError) {
+        const later = calls.filter((c) => c.fn === fn).length > 1
+          ? options.branchRowsLater
+          : undefined;
+        if (options.branchError || later === "error") {
           return Promise.resolve({ data: null, error: { message: "boom" } });
         }
         const keys = params.p_post_keys as string[];
-        data = (options.branchRows ?? []).filter((r) =>
+        data = (later ?? options.branchRows ?? []).filter((r) =>
           params.p_user_id === USER && keys.includes(String(r.post_key))
         );
       } else if (fn === "increment_model_usage") {
@@ -291,7 +357,7 @@ function fakeSupabase(options: FakeOptions) {
       return Promise.resolve({ data, error: null });
     },
   };
-  return { client: client as unknown as CircleHandlerSupabase, calls };
+  return { client: client as unknown as CircleHandlerSupabase, calls, selects };
 }
 
 function config(
@@ -334,7 +400,8 @@ type CircleTestMode =
   | "practice_circle_feed"
   | "practice_circle_thread"
   | "practice_circle_profile"
-  | "practice_circle_like";
+  | "practice_circle_like"
+  | "practice_circle_reply";
 
 async function call(
   mode: CircleTestMode,
@@ -355,8 +422,13 @@ async function call(
       typeof overrides === "function" ? overrides(fake.client) : overrides,
     ),
   });
-  // deno-lint-ignore no-explicit-any
-  return { ...result, json: result.body as any, calls: fake.calls };
+  return {
+    ...result,
+    // deno-lint-ignore no-explicit-any
+    json: result.body as any,
+    calls: fake.calls,
+    selects: fake.selects,
+  };
 }
 
 const BASIC: FakeOptions = {
@@ -683,7 +755,7 @@ Deno.test("全域生成的旗標關：只讀不補，不碰任何生成用的 RP
   }
 });
 
-Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的四個 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
+Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的五個 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
   const bodies: Row[] = [
     { mode: "practice_circle_feed" },
     { mode: "practice_circle_thread", postKey: `c:pb_001:${TODAY}:0` },
@@ -693,6 +765,13 @@ Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的四個 
       targetKey: `c:pb_001:${TODAY}:0`,
       targetKind: "post",
       liked: true,
+    },
+    {
+      mode: "practice_circle_reply",
+      replyId: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      postKey: `c:pb_001:${TODAY}:0`,
+      parentKey: `c:pb_001:${TODAY}:0`,
+      body: "好可愛",
     },
   ];
   for (const flag of [undefined, "", "1", "TRUE"]) {
@@ -1725,6 +1804,7 @@ const M2_CALLS = [
   "list_practice_circle_likes",
   "set_practice_circle_like",
   "list_practice_circle_branch",
+  "insert_practice_circle_user_reply",
   "increment_model_usage",
 ];
 
@@ -2283,6 +2363,1414 @@ Deno.test("canLike：旗標開著才有；串詳情打開她第 8 天的貼文�
   assertEquals(today.json.post.canLike, true);
   const off = await call("practice_circle_thread", { postKey: key }, options);
   assert(!("canLike" in off.json.post));
+});
+
+// ── 留言（PR-7b）──────────────────────────────────────────────────────────
+
+const REPLIES_ON: Partial<CircleHandlerDeps> = { repliesEnabled: true };
+const REPLY_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+/** 台北 2026-12-11 00:00：NOW（台北 23:50）的額度重置時刻。 */
+const RESETS_AT = "2026-12-10T16:00:00.000Z";
+const REPLY_M2_CALLS = [
+  "list_practice_circle_branch",
+  "insert_practice_circle_user_reply",
+];
+const AI_PARAM_KEYS = [
+  "p_boundary",
+  "p_public_hostile",
+  "p_ai_action",
+  "p_ai_author_kind",
+  "p_ai_author_id",
+  "p_ai_visible_at",
+  "p_ai_depth",
+];
+
+/** 送出留言的請求：預設回路人 pb_001 的貼文本身，內文頭尾有空白。 */
+function replyBody(overrides: Row = {}): Row {
+  return {
+    replyId: REPLY_ID,
+    postKey: POST_KEY,
+    parentKey: POST_KEY,
+    body: "  好可愛  ",
+    ...overrides,
+  };
+}
+
+/** 第 n 個測試用的回覆 id（小寫 UUID）。 */
+function replyIdOf(n: number): string {
+  return `1a2b3c4d-5e6f-4a7b-8c9d-${n.toString(16).padStart(12, "0")}`;
+}
+
+function insertOf(calls: Array<{ fn: string; params: Row }>): Row | undefined {
+  return calls.find((c) => c.fn === "insert_practice_circle_user_reply")
+    ?.params;
+}
+
+/** 照純函式的計畫，M2 應該收到的越界標記與 AI 欄位。 */
+function aiParamsOf(plan: CircleReplyPlan): Row {
+  return {
+    p_boundary: plan.boundary,
+    p_public_hostile: plan.publicHostile,
+    p_ai_action: plan.ai?.action ?? "ignore",
+    p_ai_author_kind: plan.ai?.authorKind ?? null,
+    p_ai_author_id: plan.ai?.authorId ?? null,
+    p_ai_visible_at: plan.ai?.visibleAt ?? null,
+    p_ai_depth: plan.ai?.depth ?? null,
+  };
+}
+
+function aiParamsIn(params: Row | undefined): Row {
+  assert(params, "有寫進 M2");
+  return Object.fromEntries(AI_PARAM_KEYS.map((k) => [k, params[k]]));
+}
+
+const NO_AI = {
+  p_ai_action: "ignore",
+  p_ai_author_kind: null,
+  p_ai_author_id: null,
+  p_ai_visible_at: null,
+  p_ai_depth: null,
+};
+
+/** list_practice_circle_branch 的一列；預設是你回貼文本身的那一則。 */
+function branchRow(id: string, overrides: Row = {}): Row {
+  return {
+    id,
+    post_key: POST_KEY,
+    parent_ref: POST_KEY,
+    author_kind: "user",
+    author_id: null,
+    body: "我的留言",
+    action: null,
+    depth: null,
+    boundary: false,
+    created_at: "2026-12-10T15:00:00Z",
+    visible_at: null,
+    ...overrides,
+  };
+}
+
+/** AI 給你的回覆：跟你那一則同一筆交易建立（同一個 created_at）。 */
+function aiBranchRow(id: string, parent: Row, overrides: Row = {}): Row {
+  return branchRow(id, {
+    post_key: parent.post_key,
+    parent_ref: `u:${parent.id}`,
+    author_kind: "passerby",
+    author_id: "pb_001",
+    body: "哈哈對啊",
+    action: "reply",
+    depth: 0,
+    created_at: parent.created_at,
+    visible_at: "2026-12-10T15:30:00Z",
+    ...overrides,
+  });
+}
+
+/** 分支的一列換成純函式用的形狀（回應者只看種類、作者與深度）。 */
+function branchRowView(row: Row): CircleBranchRow {
+  return {
+    id: String(row.id),
+    postKey: String(row.post_key),
+    parentRef: String(row.parent_ref),
+    authorKind: row.author_kind as CircleBranchRow["authorKind"],
+    authorId: row.author_id as string | null,
+    body: row.body as string | null,
+    action: row.action as CircleBranchRow["action"],
+    depth: row.depth as number | null,
+    createdAt: new Date(String(row.created_at)).toISOString(),
+    visibleAt: row.visible_at === null
+      ? null
+      : new Date(String(row.visible_at)).toISOString(),
+  };
+}
+
+function planFor(opts: {
+  replyId: string;
+  responder: CircleReplyResponder | null;
+  herStanding?: CircleHerStanding | null;
+  aiRepliesTodayInThread?: number;
+  text?: string;
+}): CircleReplyPlan {
+  return circleReplyPlan({
+    userId: USER,
+    replyId: opts.replyId,
+    text: opts.text ?? "好可愛",
+    now: NOW,
+    responder: opts.responder,
+    herStanding: opts.herStanding ?? null,
+    aiRepliesTodayInThread: opts.aiRepliesTodayInThread ?? 0,
+  });
+}
+
+const PB_001: CircleReplyResponder = {
+  kind: "passerby",
+  id: "pb_001",
+  swapped: false,
+  aiRepliesInBranch: 0,
+};
+
+Deno.test("留言的旗標關著：留言 mode 回 404，什麼都不讀不寫；格式不對回 400，也什麼都不讀不寫", async () => {
+  const off = await call("practice_circle_reply", replyBody(), BASIC);
+  assertEquals([off.status, off.json], [
+    404,
+    { error: "practice_circle_replies_unavailable" },
+  ]);
+  assertEquals([off.calls, off.selects], [[], []]);
+  const bodies: Row[] = [
+    {},
+    replyBody({ replyId: undefined }),
+    replyBody({ replyId: REPLY_ID.toUpperCase() }),
+    replyBody({ replyId: "not-a-uuid" }),
+    replyBody({ replyId: 7 }),
+    replyBody({
+      postKey: "c:pb_001:2026-02-30:0",
+      parentKey: "c:pb_001:2026-02-30:0",
+    }),
+    replyBody({ postKey: "nope", parentKey: "nope" }),
+    replyBody({ parentKey: undefined }),
+    replyBody({ parentKey: `c:pb_002:${TODAY}:0` }),
+    replyBody({ parentKey: `c:pb_002:${TODAY}:0#w0.1` }),
+    replyBody({ parentKey: `${POST_KEY}#w0.01` }),
+    replyBody({ parentKey: `${POST_KEY}#w3.1` }),
+    replyBody({ parentKey: `u:${NODE.toUpperCase()}` }),
+    replyBody({ body: undefined }),
+    replyBody({ body: "" }),
+    replyBody({ body: " \n\t　" }),
+    replyBody({ body: "字".repeat(141) }),
+    replyBody({ body: 42 }),
+    replyBody({ body: "有\u0000空字元" }),
+    replyBody({ body: "有\u0085控制字元" }),
+    replyBody({ body: "落單\uD800的代理字元" }),
+  ];
+  for (const body of bodies) {
+    const res = await call("practice_circle_reply", body, BASIC, REPLIES_ON);
+    const label = JSON.stringify(body);
+    assertEquals([res.status, res.json], [
+      400,
+      { error: "invalid_reply_request" },
+    ], label);
+    assertEquals([res.calls, res.selects], [[], []], label);
+  }
+  const longest = await call(
+    "practice_circle_reply",
+    replyBody({ body: `  ${"字".repeat(139)}😀  ` }),
+    BASIC,
+    REPLIES_ON,
+  );
+  assertEquals(longest.status, 200, "140 字（emoji 算一個）照收");
+  assertEquals(insertOf(longest.calls)?.p_body, `${"字".repeat(139)}😀`);
+});
+
+Deno.test("留言：回路人貼文本身照寫，回 {posted, capped, replyKey, quota}；誰回、回不回、什麼時候出現照純函式的計畫交給 M2，不叫模型", async () => {
+  // 沒有串：路人貼文沒有別的留言者可以換，回應者一定是作者 pb_001，計畫只看決策閘。
+  const decisions = new Set<string>();
+  for (let n = 0; n < 40; n++) {
+    const replyId = replyIdOf(n);
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ replyId }),
+      BASIC,
+      REPLIES_ON,
+    );
+    assertEquals(res.status, 200, replyId);
+    assertEquals(Object.keys(res.json), [
+      "posted",
+      "capped",
+      "replyKey",
+      "quota",
+    ]);
+    assertEquals(res.json, {
+      posted: true,
+      capped: false,
+      replyKey: `u:${replyId}`,
+      quota: { used: 1, limit: 5, resetsAt: RESETS_AT },
+    });
+    const plan = planFor({ replyId, responder: PB_001 });
+    decisions.add(plan.decision);
+    assertEquals(insertOf(res.calls), {
+      p_user_id: USER,
+      p_reply_id: replyId,
+      p_post_key: POST_KEY,
+      p_parent_ref: POST_KEY,
+      p_body: "好可愛",
+      p_daily_quota: 5,
+      ...aiParamsOf(plan),
+    }, replyId);
+    assertEquals(
+      res.calls[res.calls.length - 1].fn,
+      "insert_practice_circle_user_reply",
+      "讀完才寫",
+    );
+    assert(
+      !res.calls.some((c) =>
+        c.fn === "increment_model_usage" ||
+        /^(reserve|commit|release|claim)_practice_circle_/.test(c.fn)
+      ),
+      "送出留言不叫模型、不生成",
+    );
+    assert(
+      !res.selects.some((s) => s.table === "practice_relationship_threads"),
+      "回應者不是她時不讀關係",
+    );
+    const branch = res.calls.filter((c) =>
+      c.fn === "list_practice_circle_branch"
+    );
+    assertEquals(branch.map((c) => c.params), [
+      { p_user_id: USER, p_post_keys: [POST_KEY] },
+    ]);
+  }
+  assert(
+    decisions.has("ignore") && decisions.size >= 2,
+    `40 則裡有不回也有回（${[...decisions].join(",")}）`,
+  );
+});
+
+Deno.test("留言的每日額度照伺服器讀的方案：free 5、starter 20、essential 40，沒有列或看不懂當 free；測試帳號 100；只讀自己那一列", async () => {
+  const cases: Array<[Row[], number]> = [
+    [[], 5],
+    [[{ user_id: USER, tier: "free" }], 5],
+    [[{ user_id: USER, tier: "starter" }], 20],
+    [[{ user_id: USER, tier: "essential" }], 40],
+    [[{ user_id: USER, tier: "platinum" }], 5],
+    [[{ user_id: USER, tier: null }], 5],
+    [[{ user_id: OTHER_USER, tier: "essential" }], 5],
+  ];
+  for (const [subscriptions, limit] of cases) {
+    const label = JSON.stringify(subscriptions);
+    const res = await call(
+      "practice_circle_reply",
+      replyBody(),
+      { ...BASIC, subscriptions },
+      REPLIES_ON,
+    );
+    assertEquals([res.status, res.json.quota.limit], [200, limit], label);
+    assertEquals(insertOf(res.calls)?.p_daily_quota, limit, label);
+    assertEquals(
+      res.selects.filter((s) => s.table === "subscriptions"),
+      [{ table: "subscriptions", columns: "tier", filters: [["user_id", USER]] }],
+      label,
+    );
+  }
+  const tester = await call(
+    "practice_circle_reply",
+    replyBody(),
+    { ...BASIC, subscriptions: [{ user_id: USER, tier: "free" }] },
+    (supabase) => ({
+      ...REPLIES_ON,
+      moments: { ...deps(supabase).moments, isTestAccount: true },
+    }),
+  );
+  assertEquals(
+    [tester.json.quota.limit, insertOf(tester.calls)?.p_daily_quota],
+    [100, 100],
+  );
+  const broken = await call(
+    "practice_circle_reply",
+    replyBody(),
+    { ...BASIC, subscriptionsError: true },
+    REPLIES_ON,
+  );
+  assertEquals([broken.status, broken.json], [
+    500,
+    { error: "practice_circle_failed" },
+  ]);
+  assertEquals(insertOf(broken.calls), undefined, "讀不到方案不寫");
+});
+
+Deno.test("留言只收看得到、7 天內的貼文：第 8 天、沒抽到的她、她第 8 天、不在名冊、沒開的領域、停用的爆文、還沒到發文時刻、不存在的都 404，不寫", async () => {
+  const eighthDay = addDaysToIsoDate(TODAY, -7);
+  const seventhDay = addDaysToIsoDate(TODAY, -6);
+  const options: FakeOptions = {
+    ...BASIC,
+    herPosts: [...BASIC.herPosts!, herRow(DRAWN, eighthDay)],
+    circlePosts: [
+      ...BASIC.circlePosts!,
+      circleRow({ author: "pb_006", date: eighthDay, hour: 9, topic: "D12" }),
+      circleRow({ author: "pb_008", date: seventhDay, hour: 9, topic: "D12" }),
+      circleRow({ author: "pb_999", hour: 9, topic: "D12" }),
+      circleRow({ author: "city_food", hour: 15, topic: "D21" }),
+      {
+        ...circleRow({ author: "pb_007", hour: 23, topic: "D12" }),
+        posted_at: new Date(`${TODAY}T23:55:00+08:00`).toISOString(),
+      },
+    ],
+  };
+  for (
+    const key of [
+      `c:pb_006:${eighthDay}:0`,
+      `g:${UNDRAWN}:${TODAY}:0`,
+      `g:${DRAWN}:${eighthDay}:0`,
+      `c:pb_999:${TODAY}:0`,
+      `c:city_taipei:${TODAY}:0`,
+      `c:pb_003:${TODAY}:0`,
+      `c:pb_007:${TODAY}:0`,
+      `c:pb_099:${TODAY}:1`,
+    ]
+  ) {
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ postKey: key, parentKey: key }),
+      options,
+      REPLIES_ON,
+    );
+    assertEquals([res.status, res.json], [404, { error: "post_not_found" }], key);
+    assertEquals(insertOf(res.calls), undefined, key);
+  }
+  // 第 8 天貼文底下的留言、你在那裡的分支節點也不能回：看的是貼文的 7 天（M2 不檢查 7 天）。
+  // 留言與 AI 的回覆本身都已經到時間，拿掉貼文的 7 天檢查就會照收。
+  const oldKey = `c:pb_006:${eighthDay}:0`;
+  const oldMine = branchRow("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", {
+    post_key: oldKey,
+    parent_ref: oldKey,
+  });
+  const oldAi = aiBranchRow("3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f", oldMine);
+  for (const parentKey of [`${oldKey}#w0.1`, `u:${oldAi.id}`]) {
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ postKey: oldKey, parentKey }),
+      {
+        ...options,
+        threads: [threadRow(oldKey, 0, COMMENTS)],
+        branchRows: [oldMine, oldAi],
+      },
+      REPLIES_ON,
+    );
+    assertEquals([res.status, res.json], [404, { error: "post_not_found" }], parentKey);
+    assertEquals(insertOf(res.calls), undefined, parentKey);
+  }
+  const viralKey = `c:pb_005:${TODAY}:0`;
+  const disabledViral = await call(
+    "practice_circle_reply",
+    replyBody({ postKey: viralKey, parentKey: viralKey }),
+    options,
+    { ...REPLIES_ON, config: config({ disabledViralIds: ["V07"] }) },
+  );
+  assertEquals([disabledViral.status, insertOf(disabledViral.calls)], [
+    404,
+    undefined,
+  ]);
+  for (
+    const key of [
+      `c:pb_008:${seventhDay}:0`,
+      viralKey,
+      `g:${DRAWN}:${TODAY}:0`,
+      `c:city_food:${TODAY}:0`,
+    ]
+  ) {
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ postKey: key, parentKey: key }),
+      options,
+      REPLIES_ON,
+    );
+    assertEquals(res.status, 200, `${key} 照收`);
+    assertEquals(insertOf(res.calls)?.p_post_key, key);
+  }
+  const brokenPosts = await call(
+    "practice_circle_reply",
+    replyBody(),
+    { ...options, circlePostsError: true },
+    REPLIES_ON,
+  );
+  assertEquals([brokenPosts.status, brokenPosts.json], [
+    500,
+    { error: "practice_circle_failed" },
+  ]);
+  assertEquals(insertOf(brokenPosts.calls), undefined);
+});
+
+Deno.test("留言：回城市帳號的貼文是它回，不讀串也不讀關係", async () => {
+  const key = `c:city_food:${TODAY}:0`;
+  const options: FakeOptions = {
+    ...BASIC,
+    circlePosts: [
+      ...BASIC.circlePosts!,
+      circleRow({ author: "city_food", hour: 15, topic: "D21" }),
+    ],
+  };
+  for (let n = 0; n < 10; n++) {
+    const replyId = replyIdOf(n);
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ replyId, postKey: key, parentKey: key }),
+      options,
+      REPLIES_ON,
+    );
+    assertEquals(res.status, 200);
+    assertEquals(
+      aiParamsIn(insertOf(res.calls)),
+      aiParamsOf(planFor({
+        replyId,
+        responder: {
+          kind: "city",
+          id: "city_food",
+          swapped: false,
+          aiRepliesInBranch: 0,
+        },
+      })),
+    );
+    assert(!res.calls.some((c) => c.fn === "list_practice_circle_threads"));
+    assert(
+      !res.selects.some((s) => s.table === "practice_relationship_threads"),
+    );
+  }
+});
+
+Deno.test("留言：回她的貼文是她回；只讀這位使用者跟她最近那一條關係的四欄；讀不到關係回 500 不寫；她的貼文本身不讀串", async () => {
+  const herKey = `g:${DRAWN}:${TODAY}:0`;
+  const relationshipRows: Row[] = [
+    {
+      user_id: USER,
+      profile_id: DRAWN,
+      familiarity_score: 10,
+      temperature_score: 10,
+      partner_mood: "neutral",
+      updated_at: "2026-11-01T00:00:00Z",
+    },
+    {
+      user_id: USER,
+      profile_id: DRAWN,
+      familiarity_score: 90,
+      temperature_score: 80,
+      partner_mood: "warm",
+      updated_at: "2026-12-09T00:00:00Z",
+    },
+    // 別的使用者跟她、這位使用者跟別的她：更新的時刻比較新，但都不能拿來用。
+    {
+      user_id: OTHER_USER,
+      profile_id: DRAWN,
+      familiarity_score: 0,
+      temperature_score: 0,
+      partner_mood: "annoyed",
+      updated_at: "2026-12-10T00:00:00Z",
+    },
+    {
+      user_id: USER,
+      profile_id: UNDRAWN,
+      familiarity_score: 0,
+      temperature_score: 0,
+      partner_mood: "annoyed",
+      updated_at: "2026-12-10T00:00:00Z",
+    },
+  ];
+  const standing = circleHerStandingFromRows(relationshipRows.slice(0, 2));
+  assertEquals(standing, { relationship: "flirt", guarded: false });
+  const her: CircleReplyResponder = {
+    kind: "her",
+    id: DRAWN,
+    swapped: false,
+    aiRepliesInBranch: 0,
+  };
+  // 挑一則用「他跟她最近那一條」算出來，跟用舊的那一條、別人的、別的她的（陌生或戒備）都不一樣
+  // 的，確認真的讀對了那一條。
+  const wrong: CircleHerStanding[] = [
+    circleHerStandingFromRows(relationshipRows.slice(0, 1)),
+    circleHerStandingFromRows(relationshipRows.slice(2, 3)),
+    circleHerStandingFromRows(relationshipRows.slice(3, 4)),
+    circleHerStandingFromRows([]),
+  ];
+  assertEquals(wrong, [
+    { relationship: "stranger", guarded: false },
+    { relationship: "stranger", guarded: true },
+    { relationship: "stranger", guarded: true },
+    { relationship: "stranger", guarded: false },
+  ]);
+  let replyId = "";
+  for (let n = 0; n < 2000 && !replyId; n++) {
+    const id = replyIdOf(n);
+    const right = planFor({ replyId: id, responder: her, herStanding: standing })
+      .decision;
+    if (
+      wrong.every((s) =>
+        planFor({ replyId: id, responder: her, herStanding: s }).decision !==
+          right
+      )
+    ) {
+      replyId = id;
+    }
+  }
+  assert(replyId, "找得到計畫會因關係不同的 id");
+  const res = await call(
+    "practice_circle_reply",
+    replyBody({ replyId, postKey: herKey, parentKey: herKey }),
+    { ...BASIC, relationshipRows },
+    REPLIES_ON,
+  );
+  assertEquals(res.status, 200);
+  const plan = planFor({ replyId, responder: her, herStanding: standing });
+  assertEquals(aiParamsIn(insertOf(res.calls)), aiParamsOf(plan));
+  if (plan.ai) {
+    assertEquals([plan.ai.authorKind, plan.ai.authorId], ["her", DRAWN]);
+  }
+  assertEquals(
+    res.selects.filter((s) => s.table === "practice_relationship_threads"),
+    [{
+      table: "practice_relationship_threads",
+      columns: CIRCLE_HER_THREAD_COLUMNS,
+      filters: [["user_id", USER], ["profile_id", DRAWN]],
+    }],
+    "只讀他跟她的那四欄（記憶摘要不讀）",
+  );
+  assert(
+    !res.calls.some((c) => c.fn === "list_practice_circle_threads"),
+    "她的貼文本身不讀串",
+  );
+  const broken = await call(
+    "practice_circle_reply",
+    replyBody({ replyId, postKey: herKey, parentKey: herKey }),
+    { ...BASIC, relationshipError: true },
+    REPLIES_ON,
+  );
+  assertEquals([broken.status, broken.json], [
+    500,
+    { error: "practice_circle_failed" },
+  ]);
+  assertEquals(insertOf(broken.calls), undefined, "讀不到關係不寫");
+});
+
+Deno.test("留言：回全域留言要那則已經到時間，回應者是那則的作者或同一子串的人；路人貼文本身也會換成同串的人；還沒到、不存在的 404；讀不到串 500", async () => {
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+  };
+  const views: CircleCommentView[] = (await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+  )).json.comments;
+  assertEquals(views.map((c) => c.n), [1, 2]);
+  const commentKey = `${POST_KEY}#w0.2`;
+  const comment = views.find((c) => c.key === commentKey)!;
+  const commentResponders = new Set<string>();
+  const postResponders = new Set<string>();
+  for (let n = 0; n < 60; n++) {
+    const replyId = replyIdOf(n);
+    const toComment = await call(
+      "practice_circle_reply",
+      replyBody({ replyId, parentKey: commentKey }),
+      options,
+      REPLIES_ON,
+    );
+    assertEquals(toComment.status, 200);
+    const responder = circleReplyResponder({
+      userId: USER,
+      replyId,
+      postKey: POST_KEY,
+      target: { kind: "comment", comment, comments: views },
+    });
+    assert(responder);
+    commentResponders.add(responder.id);
+    assertEquals(insertOf(toComment.calls), {
+      p_user_id: USER,
+      p_reply_id: replyId,
+      p_post_key: POST_KEY,
+      p_parent_ref: commentKey,
+      p_body: "好可愛",
+      p_daily_quota: 5,
+      ...aiParamsOf(planFor({ replyId, responder })),
+    });
+    const toPost = await call(
+      "practice_circle_reply",
+      replyBody({ replyId }),
+      options,
+      REPLIES_ON,
+    );
+    const postResponder = circleReplyResponder({
+      userId: USER,
+      replyId,
+      postKey: POST_KEY,
+      target: {
+        kind: "post",
+        postAuthor: { kind: "passerby", id: "pb_001" },
+        comments: views,
+      },
+    });
+    assert(postResponder);
+    postResponders.add(postResponder.id);
+    assertEquals(
+      aiParamsIn(insertOf(toPost.calls)),
+      aiParamsOf(planFor({ replyId, responder: postResponder })),
+    );
+  }
+  // 那則的作者是 pb_003，同一子串還有 pb_002；貼文本身是作者 pb_001，偶爾換成串裡的人。
+  assertEquals([...commentResponders].sort(), ["pb_002", "pb_003"]);
+  assert(postResponders.has("pb_001") && postResponders.size >= 2);
+  for (
+    const parentKey of [
+      `${POST_KEY}#w0.3`,
+      `${POST_KEY}#w0.9`,
+      `${POST_KEY}#w1.1`,
+    ]
+  ) {
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ parentKey }),
+      options,
+      REPLIES_ON,
+    );
+    assertEquals([res.status, res.json], [
+      404,
+      { error: "parent_not_found" },
+    ], parentKey);
+    assertEquals(insertOf(res.calls), undefined, parentKey);
+  }
+  for (const parentKey of [commentKey, POST_KEY]) {
+    const broken = await call(
+      "practice_circle_reply",
+      replyBody({ parentKey }),
+      { ...options, threadsError: true },
+      REPLIES_ON,
+    );
+    assertEquals([broken.status, broken.json], [
+      500,
+      { error: "practice_circle_failed" },
+    ], parentKey);
+    assertEquals(insertOf(broken.calls), undefined, parentKey);
+  }
+});
+
+Deno.test("留言：回分支裡 AI 給你的回覆是那位 AI 回、深度加一；自己的回覆、按讚、不在名冊、接不上、別串、不存在的都 404", async () => {
+  const mine = branchRow("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e");
+  const ai = aiBranchRow("3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f", mine, {
+    depth: 2,
+  });
+  const mineToComment = branchRow("4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f80", {
+    parent_ref: `${POST_KEY}#w0.1`,
+    created_at: "2026-12-10T15:05:00Z",
+  });
+  const aiLike = aiBranchRow("5e6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8091", mineToComment, {
+    author_id: "pb_002",
+    action: "like",
+    body: null,
+  });
+  const mineAgain = branchRow("6f7a8b9c-0d1e-4f2a-9b3c-5d6e7f8091a2", {
+    created_at: "2026-12-10T15:06:00Z",
+  });
+  const aiGone = aiBranchRow("7a8b9c0d-1e2f-4a3b-8c4d-6e7f8091a2b3", mineAgain, {
+    author_id: "pb_999",
+  });
+  // 回的那則全域留言已經不顯示（例如串重新生成）：底下整串接不上。
+  const mineOrphan = branchRow("8b9c0d1e-2f3a-4b4c-9d5e-7f8091a2b3c4", {
+    parent_ref: `${POST_KEY}#w0.9`,
+    created_at: "2026-12-10T15:07:00Z",
+  });
+  const aiOrphan = aiBranchRow("9c0d1e2f-3a4b-4c5d-8e6f-8091a2b3c4d5", mineOrphan);
+  const otherPost = `c:pb_002:${TODAY}:0`;
+  const mineElsewhere = branchRow("0d1e2f3a-4b5c-4d6e-9f70-91a2b3c4d5e6", {
+    post_key: otherPost,
+    parent_ref: otherPost,
+  });
+  const aiElsewhere = aiBranchRow("1e2f3a4b-5c6d-4e7f-8091-a2b3c4d5e6f7", mineElsewhere);
+  const rows = [
+    mine,
+    ai,
+    mineToComment,
+    aiLike,
+    mineAgain,
+    aiGone,
+    mineOrphan,
+    aiOrphan,
+    mineElsewhere,
+    aiElsewhere,
+  ];
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    branchRows: rows,
+  };
+  const responder = circleReplyResponder({
+    userId: USER,
+    replyId: REPLY_ID,
+    postKey: POST_KEY,
+    target: { kind: "node", node: branchRowView(ai) },
+  });
+  assertEquals(responder, {
+    kind: "passerby",
+    id: "pb_001",
+    swapped: false,
+    aiRepliesInBranch: 3,
+  });
+  // 今天這串 AI 回了你 3 次（ai、aiGone、aiOrphan；按讚不算、別串不算）。
+  const todayInThread = circleAiRepliesToday(
+    rows.map(branchRowView),
+    POST_KEY,
+    NOW,
+  );
+  assertEquals(todayInThread, 3);
+  // 挑一則會回的，確認深度與回應者真的交給 M2。
+  let replyId = "";
+  for (let n = 0; n < 3000 && !replyId; n++) {
+    const id = replyIdOf(n);
+    if (
+      planFor({ replyId: id, responder, aiRepliesTodayInThread: 3 }).ai
+    ) {
+      replyId = id;
+    }
+  }
+  assert(replyId, "找得到會回的 id");
+  const res = await call(
+    "practice_circle_reply",
+    replyBody({ replyId, parentKey: `u:${ai.id}` }),
+    options,
+    REPLIES_ON,
+  );
+  assertEquals(res.status, 200);
+  const plan = planFor({ replyId, responder, aiRepliesTodayInThread: 3 });
+  assertEquals(insertOf(res.calls), {
+    p_user_id: USER,
+    p_reply_id: replyId,
+    p_post_key: POST_KEY,
+    p_parent_ref: `u:${ai.id}`,
+    p_body: "好可愛",
+    p_daily_quota: 5,
+    ...aiParamsOf(plan),
+  });
+  assertEquals(
+    [insertOf(res.calls)?.p_ai_author_id, insertOf(res.calls)?.p_ai_depth],
+    ["pb_001", 3],
+  );
+  for (
+    const parent of [
+      mine,
+      mineToComment,
+      aiLike,
+      aiGone,
+      aiOrphan,
+      aiElsewhere,
+      { id: "2f3a4b5c-6d7e-4f80-91a2-b3c4d5e6f708" },
+    ]
+  ) {
+    const parentKey = `u:${parent.id}`;
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ parentKey }),
+      options,
+      REPLIES_ON,
+    );
+    assertEquals([res.status, res.json], [
+      404,
+      { error: "parent_not_found" },
+    ], parentKey);
+    assertEquals(insertOf(res.calls), undefined, parentKey);
+  }
+});
+
+Deno.test("留言：今天這串 AI 已經回你 6 次，照樣存你的回覆、不建 AI 列（DB 另外連還在等的一起數）", async () => {
+  const rows: Row[] = [];
+  for (let k = 0; k < 6; k++) {
+    const at = `2026-12-10T1${k}:00:00Z`;
+    const mine = branchRow(replyIdOf(1000 + k), { created_at: at });
+    rows.push(mine, aiBranchRow(replyIdOf(2000 + k), mine, { visible_at: at }));
+  }
+  let replied = 0;
+  for (let n = 0; n < 40; n++) {
+    const replyId = replyIdOf(n);
+    const open = await call(
+      "practice_circle_reply",
+      replyBody({ replyId }),
+      BASIC,
+      REPLIES_ON,
+    );
+    if (insertOf(open.calls)?.p_ai_action !== "ignore") replied++;
+    const capped = await call(
+      "practice_circle_reply",
+      replyBody({ replyId }),
+      { ...BASIC, branchRows: rows },
+      REPLIES_ON,
+    );
+    assertEquals(capped.status, 200);
+    assertEquals(aiParamsIn(insertOf(capped.calls)), {
+      p_boundary: false,
+      p_public_hostile: false,
+      ...NO_AI,
+    });
+  }
+  assert(replied > 0, "沒滿的時候有幾則會回（不然這個測試沒有意義）");
+});
+
+Deno.test("留言：同一個 replyId 重送（原本那筆已經在）回「送出了」，不建 AI 列、不再看貼文與對象；剛好跨過 7 天、讀不到貼文也一樣", async () => {
+  const eighthDay = addDaysToIsoDate(TODAY, -7);
+  const oldKey = `c:pb_006:${eighthDay}:0`;
+  const options: FakeOptions = {
+    ...BASIC,
+    circlePosts: [
+      ...BASIC.circlePosts!,
+      circleRow({ author: "pb_006", date: eighthDay, hour: 9, topic: "D12" }),
+    ],
+    branchRows: [
+      branchRow(REPLY_ID, {
+        post_key: oldKey,
+        parent_ref: oldKey,
+        body: "好可愛",
+        created_at: "2026-12-10T15:40:00Z",
+      }),
+    ],
+    insertReplyRow: {
+      inserted: false,
+      outcome: "duplicate",
+      ai_reply_id: null,
+      replies_today: 3,
+    },
+  };
+  for (const extra of [{}, { circlePostsError: true }] as FakeOptions[]) {
+    const res = await call(
+      "practice_circle_reply",
+      replyBody({ postKey: oldKey, parentKey: oldKey }),
+      { ...options, ...extra },
+      REPLIES_ON,
+    );
+    const label = JSON.stringify(extra);
+    assertEquals([res.status, res.json], [200, {
+      posted: true,
+      capped: false,
+      replyKey: `u:${REPLY_ID}`,
+      quota: { used: 3, limit: 5, resetsAt: RESETS_AT },
+    }], label);
+    assertEquals(insertOf(res.calls), {
+      p_user_id: USER,
+      p_reply_id: REPLY_ID,
+      p_post_key: oldKey,
+      p_parent_ref: oldKey,
+      p_body: "好可愛",
+      p_daily_quota: 5,
+      p_boundary: false,
+      p_public_hostile: false,
+      ...NO_AI,
+    }, label);
+    assert(
+      !res.calls.some((c) => c.fn === "list_practice_circle_threads"),
+      label,
+    );
+  }
+  // 分支裡同一個 id 的是 AI 的列（不是他送的）：不算重送，照一般的路徑看對象。
+  const notMine = await call(
+    "practice_circle_reply",
+    replyBody({ postKey: oldKey, parentKey: oldKey }),
+    {
+      ...options,
+      branchRows: [
+        aiBranchRow(REPLY_ID, branchRow(NODE, { post_key: oldKey, parent_ref: oldKey })),
+      ],
+    },
+    REPLIES_ON,
+  );
+  assertEquals([notMine.status, notMine.json], [
+    404,
+    { error: "post_not_found" },
+  ]);
+  assertEquals(insertOf(notMine.calls), undefined);
+});
+
+Deno.test("留言：同時重送（上一次的請求在讀完分支後才寫進去）：要回 404／500 之前再看一次分支，那一筆在就回「送出了」；還是沒有、或又讀不到，照原本的錯", async () => {
+  const eighthDay = addDaysToIsoDate(TODAY, -7);
+  const oldKey = `c:pb_006:${eighthDay}:0`;
+  const herKey = `g:${DRAWN}:${TODAY}:0`;
+  const base: FakeOptions = {
+    ...BASIC,
+    circlePosts: [
+      ...BASIC.circlePosts!,
+      circleRow({ author: "pb_006", date: eighthDay, hour: 9, topic: "D12" }),
+    ],
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    insertReplyRow: {
+      inserted: false,
+      outcome: "duplicate",
+      ai_reply_id: null,
+      replies_today: 2,
+    },
+  };
+  const cases: Array<[string, Row, FakeOptions, number, string]> = [
+    ["剛好跨過 7 天", { postKey: oldKey, parentKey: oldKey }, {}, 404, "post_not_found"],
+    ["讀不到貼文", {}, { circlePostsError: true }, 500, "practice_circle_failed"],
+    ["還沒到的留言", { parentKey: `${POST_KEY}#w0.3` }, {}, 404, "parent_not_found"],
+    ["讀不到串", { parentKey: `${POST_KEY}#w0.2` }, { threadsError: true }, 500, "practice_circle_failed"],
+    ["找不到的分支節點", { parentKey: `u:${NODE}` }, {}, 404, "parent_not_found"],
+    ["讀不到她的關係", { postKey: herKey, parentKey: herKey }, { relationshipError: true }, 500, "practice_circle_failed"],
+  ];
+  for (const [label, overrides, extra, status, error] of cases) {
+    const body = replyBody(overrides);
+    const mine = branchRow(REPLY_ID, {
+      post_key: body.postKey,
+      parent_ref: body.parentKey,
+      body: "好可愛",
+      created_at: "2026-12-10T15:49:59Z",
+    });
+    const raced = await call(
+      "practice_circle_reply",
+      body,
+      { ...base, ...extra, branchRowsLater: [mine] },
+      REPLIES_ON,
+    );
+    assertEquals([raced.status, raced.json], [200, {
+      posted: true,
+      capped: false,
+      replyKey: `u:${REPLY_ID}`,
+      quota: { used: 2, limit: 5, resetsAt: RESETS_AT },
+    }], label);
+    assertEquals(aiParamsIn(insertOf(raced.calls)), {
+      p_boundary: false,
+      p_public_hostile: false,
+      ...NO_AI,
+    }, label);
+    assertEquals(
+      raced.calls.filter((c) => c.fn === "list_practice_circle_branch").length,
+      2,
+      label,
+    );
+    for (const later of [[], "error"] as Array<Row[] | "error">) {
+      const res = await call(
+        "practice_circle_reply",
+        body,
+        { ...base, ...extra, branchRowsLater: later },
+        REPLIES_ON,
+      );
+      const what = `${label} ${JSON.stringify(later)}`;
+      assertEquals([res.status, res.json], [status, { error }], what);
+      assertEquals(insertOf(res.calls), undefined, what);
+    }
+  }
+});
+
+Deno.test("留言：M2 的結果照實轉成回應（額度用完 200 capped 不用 429、AI 次數滿了照樣送出、找不到 404、錯誤與看不懂的 500）；讀不到分支 500 不寫", async () => {
+  const posted = (used: number) => ({
+    posted: true,
+    capped: false,
+    replyKey: `u:${REPLY_ID}`,
+    quota: { used, limit: 5, resetsAt: RESETS_AT },
+  });
+  const cases: Array<[FakeOptions, number, Row]> = [
+    [
+      {
+        insertReplyRow: {
+          inserted: false,
+          outcome: "quota_exceeded",
+          ai_reply_id: null,
+          replies_today: 5,
+        },
+      },
+      200,
+      {
+        posted: false,
+        capped: true,
+        replyKey: null,
+        quota: { used: 5, limit: 5, resetsAt: RESETS_AT },
+      },
+    ],
+    [
+      {
+        insertReplyRow: {
+          inserted: true,
+          outcome: "ai_capped",
+          ai_reply_id: null,
+          replies_today: 2,
+        },
+      },
+      200,
+      posted(2),
+    ],
+    [
+      {
+        insertReplyRow: {
+          inserted: false,
+          outcome: "duplicate",
+          ai_reply_id: null,
+          replies_today: 4,
+        },
+      },
+      200,
+      posted(4),
+    ],
+    [
+      {
+        insertReplyRow: {
+          inserted: false,
+          outcome: "post_not_found",
+          ai_reply_id: null,
+          replies_today: 1,
+        },
+      },
+      404,
+      { error: "post_not_found" },
+    ],
+    [
+      {
+        insertReplyRow: {
+          inserted: false,
+          outcome: "parent_not_found",
+          ai_reply_id: null,
+          replies_today: 1,
+        },
+      },
+      404,
+      { error: "parent_not_found" },
+    ],
+    [
+      {
+        insertReplyRow: {
+          inserted: true,
+          outcome: "surprise",
+          ai_reply_id: null,
+          replies_today: 1,
+        },
+      },
+      500,
+      { error: "practice_circle_failed" },
+    ],
+    [{ insertReplyError: true }, 500, { error: "practice_circle_failed" }],
+  ];
+  for (const [failure, status, json] of cases) {
+    const res = await call(
+      "practice_circle_reply",
+      replyBody(),
+      { ...BASIC, ...failure },
+      REPLIES_ON,
+    );
+    assertEquals([res.status, res.json], [status, json], JSON.stringify(failure));
+  }
+  const broken = await call(
+    "practice_circle_reply",
+    replyBody(),
+    { ...BASIC, branchError: true },
+    REPLIES_ON,
+  );
+  assertEquals([broken.status, broken.json], [
+    500,
+    { error: "practice_circle_failed" },
+  ]);
+  assertEquals(insertOf(broken.calls), undefined, "讀不到分支不寫");
+});
+
+Deno.test("留言：對她說粗俗的話記 boundary、不建 AI 列；歧視貶稱記 public_hostile、誰都不回；兩個都命中兩個都記；都照樣存", async () => {
+  const herKey = `g:${DRAWN}:${TODAY}:0`;
+  const crude = await call(
+    "practice_circle_reply",
+    replyBody({ postKey: herKey, parentKey: herKey, body: "婊子" }),
+    BASIC,
+    REPLIES_ON,
+  );
+  assertEquals(crude.status, 200);
+  assertEquals(insertOf(crude.calls)?.p_body, "婊子");
+  assertEquals(aiParamsIn(insertOf(crude.calls)), {
+    p_boundary: true,
+    p_public_hostile: false,
+    ...NO_AI,
+  });
+  const slur = await call(
+    "practice_circle_reply",
+    replyBody({ body: "你這個智障" }),
+    BASIC,
+    REPLIES_ON,
+  );
+  assertEquals(slur.status, 200);
+  assertEquals(insertOf(slur.calls)?.p_body, "你這個智障");
+  assertEquals(aiParamsIn(insertOf(slur.calls)), {
+    p_boundary: false,
+    p_public_hostile: true,
+    ...NO_AI,
+  });
+  // 對她說的話兩種都命中：兩個都記。
+  const both = await call(
+    "practice_circle_reply",
+    replyBody({ postKey: herKey, parentKey: herKey, body: "智障婊子" }),
+    BASIC,
+    REPLIES_ON,
+  );
+  assertEquals(both.status, 200);
+  assertEquals(aiParamsIn(insertOf(both.calls)), {
+    p_boundary: true,
+    p_public_hostile: true,
+    ...NO_AI,
+  });
+});
+
+Deno.test("單串：留言的旗標開著才帶你的分支、canReply 與 features.replies；回覆數與 myBranchCount 加上分支；接不上的不顯示", async () => {
+  const mine = branchRow("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", {
+    body: "我先",
+  });
+  const ai = aiBranchRow("3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f", mine);
+  const mineToComment = branchRow("4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f80", {
+    parent_ref: `${POST_KEY}#w0.1`,
+    body: "回一樓",
+    created_at: "2026-12-10T15:10:00Z",
+  });
+  const aiLike = aiBranchRow("5e6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8091", mineToComment, {
+    author_id: "pb_002",
+    action: "like",
+    body: null,
+    visible_at: "2026-12-10T15:20:00Z",
+  });
+  const mineOrphan = branchRow("8b9c0d1e-2f3a-4b4c-9d5e-7f8091a2b3c4", {
+    parent_ref: `${POST_KEY}#w0.3`,
+    created_at: "2026-12-10T15:20:00Z",
+  });
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    branchRows: [mine, ai, mineToComment, aiLike, mineOrphan],
+  };
+  const off = await call("practice_circle_thread", { postKey: POST_KEY }, options);
+  assert(!("myBranch" in off.json), "關著時沒有 myBranch");
+  assert(!("canReply" in off.json.post), "關著時沒有 canReply");
+  assertEquals(off.json.features, { circle: true, replies: false, dmQuote: false });
+  assertEquals(
+    [off.json.post.counts.replies, off.json.post.thread.myBranchCount],
+    [2, 0],
+  );
+  assert(!off.calls.some((c) => REPLY_M2_CALLS.includes(c.fn)), "關著時不讀分支");
+
+  const on = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    REPLIES_ON,
+  );
+  assertEquals(on.status, 200);
+  assertEquals(on.json.features, { circle: true, replies: true, dmQuote: false });
+  assertEquals(on.json.post.canReply, true);
+  assert(!("canLike" in on.json.post), "按讚的旗標關著，照樣沒有 canLike");
+  assertEquals(on.json.myBranch, [
+    {
+      key: `u:${mine.id}`,
+      parentKey: POST_KEY,
+      mine: true,
+      author: null,
+      body: "我先",
+      postedAt: "2026-12-10T15:00:00.000Z",
+      likes: 0,
+      likedByMe: false,
+      likedBy: null,
+    },
+    {
+      key: `u:${ai.id}`,
+      parentKey: `u:${mine.id}`,
+      mine: false,
+      author: circleAuthorView("passerby", "pb_001"),
+      body: "哈哈對啊",
+      postedAt: "2026-12-10T15:30:00.000Z",
+      likes: 0,
+      likedByMe: false,
+      likedBy: null,
+    },
+    {
+      key: `u:${mineToComment.id}`,
+      parentKey: `${POST_KEY}#w0.1`,
+      mine: true,
+      author: null,
+      body: "回一樓",
+      postedAt: "2026-12-10T15:10:00.000Z",
+      likes: 1,
+      likedByMe: false,
+      likedBy: circleAuthorView("passerby", "pb_002"),
+    },
+  ]);
+  assertEquals(
+    [on.json.post.counts.replies, on.json.post.thread.myBranchCount],
+    [5, 3],
+  );
+  assertEquals(
+    on.calls.filter((c) => c.fn === "list_practice_circle_branch").map((c) =>
+      c.params
+    ),
+    [{ p_user_id: USER, p_post_keys: [POST_KEY] }],
+  );
+  // 留言之外都跟關著時一樣。
+  const { myBranch: _branch, features: _features, ...restOn } = on.json;
+  const { features: _offFeatures, ...restOff } = off.json;
+  const {
+    canReply: _canReply,
+    counts: onCounts,
+    thread: onThread,
+    ...postOn
+  } = restOn.post;
+  const { counts: offCounts, thread: offThread, ...postOff } = restOff.post;
+  assertEquals(postOn, postOff);
+  assertEquals({ ...onCounts, replies: offCounts.replies }, offCounts);
+  assertEquals({ ...onThread, myBranchCount: 0 }, offThread);
+  assertEquals(restOn.comments, restOff.comments);
+
+  const broken = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    { ...options, branchError: true },
+    REPLIES_ON,
+  );
+  assertEquals([broken.status, broken.json], [
+    500,
+    { error: "practice_circle_failed" },
+  ]);
+});
+
+Deno.test("單串：兩個旗標都開，AI 給你的回覆標出你按過的讚；你自己的回覆不讀也不標", async () => {
+  const mine = branchRow("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e");
+  const ai = aiBranchRow("3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f", mine);
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    branchRows: [mine, ai],
+    likedKeys: [`u:${ai.id}`, `u:${mine.id}`],
+  };
+  const res = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    { ...REPLIES_ON, ...LIKES_ON },
+  );
+  assertEquals(res.json.features, {
+    circle: true,
+    replies: true,
+    dmQuote: false,
+    likes: true,
+  });
+  assertEquals(
+    res.json.myBranch.map((n: { key: string; likes: number; likedByMe: boolean }) => [
+      n.key,
+      n.likes,
+      n.likedByMe,
+    ]),
+    [[`u:${mine.id}`, 0, false], [`u:${ai.id}`, 1, true]],
+  );
+  const reads = res.calls.filter((c) => c.fn === "list_practice_circle_likes");
+  assertEquals(reads.length, 1);
+  const keys = reads[0].params.p_target_keys as string[];
+  assert(keys.includes(`u:${ai.id}`), "AI 的回覆要讀");
+  assert(!keys.includes(`u:${mine.id}`), "你自己的回覆不讀");
+  assertEquals([res.json.post.canLike, res.json.post.canReply], [true, true]);
+});
+
+Deno.test("canReply：旗標開著才有；feed、個人頁帶 canReply 但不讀分支（分支筆數在 PR-7d），她第 8 天的貼文是 false", async () => {
+  const eighthDay = addDaysToIsoDate(TODAY, -7);
+  const options: FakeOptions = {
+    ...BASIC,
+    herPosts: [...BASIC.herPosts!, herRow(DRAWN, eighthDay)],
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    branchRows: [branchRow("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e")],
+  };
+  const feed = await call("practice_circle_feed", {}, options, REPLIES_ON);
+  assertEquals(feed.json.features, { circle: true, replies: true, dmQuote: false });
+  assert(feed.json.items.length > 0);
+  for (const item of feed.json.items) {
+    assertEquals([item.canReply, item.thread.myBranchCount], [true, 0], item.key);
+  }
+  assert(!feed.calls.some((c) => REPLY_M2_CALLS.includes(c.fn)), "feed 不讀分支");
+  const profile = await call(
+    "practice_circle_profile",
+    { authorId: "pb_001" },
+    options,
+    REPLIES_ON,
+  );
+  assertEquals(
+    profile.json.items.map((i: { canReply: boolean }) => i.canReply),
+    [true],
+  );
+  assert(!profile.calls.some((c) => REPLY_M2_CALLS.includes(c.fn)));
+  const old = await call(
+    "practice_circle_thread",
+    { postKey: `g:${DRAWN}:${eighthDay}:0` },
+    options,
+    REPLIES_ON,
+  );
+  assertEquals([old.status, old.json.post.canReply], [200, false]);
+  const offFeed = await call("practice_circle_feed", {}, options);
+  assert(
+    offFeed.json.items.every((i: Row) => !("canReply" in i)),
+    "關著時沒有 canReply",
+  );
+});
+
+Deno.test('handler：MOMENT_CIRCLE_REPLIES_ENABLED 只有 "true" 才開留言；其他值 features.replies 是 false，留言的請求跟還沒有這個 mode 時逐位元組一樣', async () => {
+  const replyRequest = { mode: "practice_circle_reply", ...replyBody() };
+  // 基準：不存在的 mode 走的路，就是合併留言之前 main 對 practice_circle_reply 走的路
+  // （validateRequest → 400 invalid_mode）。
+  const unknownBody = { ...replyRequest, mode: "practice_circle_no_such_mode" };
+  for (const flag of [undefined, "", "1", "TRUE", " true", "false"]) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_REPLIES_ENABLED: flag,
+    };
+    const feed = await run({ env, drawEvents: [] }, {
+      mode: "practice_circle_feed",
+    });
+    assertEquals(
+      feed.json.features,
+      { circle: true, replies: false, dmQuote: false },
+      `${String(flag)}：關著時跟之前逐位元組一樣`,
+    );
+    const replied = makeFake({ env, drawEvents: [] });
+    const repliedResponse = await replied.handler(makeRequest(replyRequest));
+    const base = makeFake({ env, drawEvents: [] });
+    const baseResponse = await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [repliedResponse.status, await repliedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(flag),
+    );
+    assertEquals([baseResponse.status, await baseResponse.text()], [
+      400,
+      '{"error":"invalid_mode"}',
+    ]);
+    assertEquals(
+      handlerTrace(replied.state),
+      handlerTrace(base.state),
+      `${String(flag)}：資料庫、RPC 與模型的呼叫也跟基準一樣`,
+    );
+    assert(
+      !replied.state.rpcCalls.some((c) => REPLY_M2_CALLS.includes(c.fn)),
+      String(flag),
+    );
+  }
+  // 兩個旗標都開：留言真的進到 reply()（先讀分支與方案），不是 400 invalid_mode。假的
+  // Supabase 讀不到方案，所以回 500、不寫。
+  const bothOn = makeFake({
+    env: {
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_REPLIES_ENABLED: "true",
+    },
+    drawEvents: [],
+  });
+  const bothOnResponse = await bothOn.handler(makeRequest(replyRequest));
+  assertEquals(
+    [bothOnResponse.status, await bothOnResponse.text()],
+    [500, '{"error":"practice_circle_failed"}'],
+  );
+  assert(
+    bothOn.state.rpcCalls.some((c) => c.fn === "list_practice_circle_branch"),
+    "進到 reply() 讀分支",
+  );
+  assert(
+    !bothOn.state.rpcCalls.some((c) =>
+      c.fn === "insert_practice_circle_user_reply"
+    ),
+    "讀不到方案不寫",
+  );
+  // 生活圈關著、留言開著：生活圈整個不進來，照舊 400，跟基準一樣。
+  for (const circle of [undefined, "false"]) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: circle,
+      MOMENT_CIRCLE_REPLIES_ENABLED: "true",
+    };
+    const replied = makeFake({ env, drawEvents: [] });
+    const repliedResponse = await replied.handler(makeRequest(replyRequest));
+    const base = makeFake({ env, drawEvents: [] });
+    await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [repliedResponse.status, await repliedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(circle),
+    );
+    assertEquals(
+      handlerTrace(replied.state),
+      handlerTrace(base.state),
+      String(circle),
+    );
+  }
+  const on = await run({
+    env: {
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_REPLIES_ENABLED: "true",
+    },
+    drawEvents: [],
+  }, { mode: "practice_circle_feed" });
+  assertEquals(on.json.features, { circle: true, replies: true, dmQuote: false });
 });
 
 /**

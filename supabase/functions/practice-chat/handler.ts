@@ -286,6 +286,13 @@ function circleLikesFlagOn(
   return (getEnv("MOMENT_CIRCLE_LIKES_ENABLED") ?? "") === "true";
 }
 
+/** 生活圈的留言（PR-7b）：要嚴格是 "true"；關著時完全不碰 M2 的分支。 */
+function circleRepliesFlagOn(
+  getEnv: (name: string) => string | undefined,
+): boolean {
+  return (getEnv("MOMENT_CIRCLE_REPLIES_ENABLED") ?? "") === "true";
+}
+
 function elapsedMilliseconds(startedAt: number): number {
   return Math.max(0, Math.round(performance.now() - startedAt));
 }
@@ -2523,8 +2530,11 @@ export function createPracticeChatHandler(
       isPlainObject(rawBody) && isCircleMode(rawBody.mode) &&
       (deps.getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
       // 按讚的 mode 只在按讚的旗標開著時進來；關著時照舊走後面的驗證，回 400 invalid_mode，
-      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。
-      (rawBody.mode !== "practice_circle_like" || circleLikesFlagOn(deps.getEnv))
+      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。留言的 mode 同理（PR-7b）。
+      (rawBody.mode !== "practice_circle_like" ||
+        circleLikesFlagOn(deps.getEnv)) &&
+      (rawBody.mode !== "practice_circle_reply" ||
+        circleRepliesFlagOn(deps.getEnv))
     ) {
       // 生活圈（PR-4c）：唯讀＋有界補生成。旗標不是 "true" 時完全不進這裡，
       // 這幾個 mode 照舊走後面的路徑（既有行為逐位元組不變）。
@@ -2555,6 +2565,8 @@ export function createPracticeChatHandler(
           config: circleConfig,
           // 按讚（PR-7）：要嚴格是 "true"；關著時完全不碰 M2（M2 套用之前也安全）。
           likesEnabled: circleLikesFlagOn(deps.getEnv),
+          // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。
+          repliesEnabled: circleRepliesFlagOn(deps.getEnv),
           waitUntil: deps.waitUntil,
           storagePublicUrlBase: circleSupabaseUrl.length > 0
             ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`

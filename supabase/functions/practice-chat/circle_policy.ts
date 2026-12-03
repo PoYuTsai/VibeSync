@@ -4,7 +4,7 @@
 // 模型仍可以回 like 或 ignore（7.4）；這裡只決定要不要叫模型。
 
 import { intBetween, pickFrom, rollUnit } from "./circle_random.ts";
-import type { TaipeiDayPart } from "./time_context.ts";
+import { dayPartFor, type TaipeiDayPart } from "./time_context.ts";
 
 export type CircleResponderKind = "her" | "passerby" | "city";
 
@@ -100,7 +100,8 @@ export function circleReplyGate(input: CircleGateInput): CircleGateResult {
   if (input.hostile) {
     return {
       decision: "ignore",
-      boundary: false,
+      // 兩件事分開記（3.2、7.4）：同時有粗俗詞時，對她照樣記 boundary。
+      boundary: input.crude && input.responderKind === "her",
       publicHostile: true,
       replyProbability: 0,
     };
@@ -210,33 +211,78 @@ export interface CircleDelayInput {
   replyId: string;
   responderKind: CircleResponderKind;
   dayPart: TaipeiDayPart;
-  /** 台北時間的小時（0–23），算「延到隔天早上」用。 */
+  /** 台北時間的時與分，算「延到下班後」「延到隔天早上」用；分鐘沒給當 0。 */
   taipeiHour: number;
+  taipeiMinute?: number;
   nightOwl?: boolean;
-  herWorking?: boolean;
+  /**
+   * 她的安靜時段（`moments_schedule.ts` 的作息表，跟她什麼時候發文同一份；路人與城市帳號
+   * 不看）。現在的時段在裡面，就是上班或輪班中。
+   */
+  herQuietDayParts?: readonly TaipeiDayPart[];
 }
 
-function minutesUntilHour(fromHour: number, targetHour: number): number {
-  const diff = (targetHour - fromHour + 24) % 24;
-  return (diff === 0 ? 24 : diff) * 60;
+const DAY_MINUTES = 24 * 60;
+
+/** 從 時:分 到下一個 targetHour 整點還有幾分鐘；剛好整點時算到隔天。 */
+function minutesUntilHour(
+  fromHour: number,
+  fromMinute: number,
+  targetHour: number,
+): number {
+  const diff = (targetHour * 60 - (fromHour * 60 + fromMinute) + DAY_MINUTES) %
+    DAY_MINUTES;
+  return diff === 0 ? DAY_MINUTES : diff;
+}
+
+/**
+ * 她這一段上班在幾點結束：從現在往後一個整點一個整點看，第一個不在她安靜時段裡、或已經是
+ * 深夜的整點。深夜一律照深夜那一欄（7.5），所以一路上班到深夜的，下班算深夜開始的 23 點。
+ * 只在白天呼叫；往後最多 23 個整點一定碰到深夜，迴圈一定會停。
+ */
+function herWorkEndHour(
+  taipeiHour: number,
+  quiet: ReadonlySet<TaipeiDayPart>,
+): number {
+  let hour = taipeiHour;
+  let part: TaipeiDayPart;
+  do {
+    hour = (hour + 1) % 24;
+    part = dayPartFor(hour);
+  } while (quiet.has(part) && !LATE_PARTS.has(part));
+  return hour;
 }
 
 /** 回覆要等幾分鐘才出現。由種子決定，最長 14 小時。 */
 export function circleReplyDelayMinutes(input: CircleDelayInput): number {
   const seed = `${input.userId}|${input.replyId}|delay`;
   const late = LATE_PARTS.has(input.dayPart);
+  const untilHour = (target: number) =>
+    minutesUntilHour(input.taipeiHour, input.taipeiMinute ?? 0, target);
   let minutes: number;
   if (input.responderKind === "her") {
+    const quiet = new Set(input.herQuietDayParts ?? []);
     if (late) {
       minutes = input.nightOwl
         ? intBetween(seed, 5, 30)
-        : minutesUntilHour(input.taipeiHour, 8) + intBetween(seed, 0, 120);
-    } else if (input.herWorking) {
-      // 上班或輪班中：延到下班後（約 18–20 點）。
-      minutes = Math.max(
-        intBetween(seed, 10, 90),
-        minutesUntilHour(input.taipeiHour, 18) + intBetween(seed, 0, 120),
-      );
+        : untilHour(8) + intBetween(seed, 0, 120);
+    } else if (quiet.has(input.dayPart)) {
+      // 上班或輪班中：延到這一段安靜時段結束（作息表下一個不安靜的時段開始）。
+      const endHour = herWorkEndHour(input.taipeiHour, quiet);
+      const untilEnd = untilHour(endHour);
+      if (LATE_PARTS.has(dayPartFor(endHour))) {
+        // 下班已經是深夜：照深夜那一欄，從下班那一刻算。夜貓型下班後 5–30 分鐘；作息規律的
+        // 延到隔天早上 8–10 點（從傍晚算會超過 14 小時，照下面的上限）。
+        minutes = input.nightOwl
+          ? untilEnd + intBetween(seed, 5, 30)
+          : untilEnd + minutesUntilHour(endHour, 0, 8) +
+            intBetween(seed, 0, 120);
+      } else {
+        minutes = Math.max(
+          intBetween(seed, 10, 90),
+          untilEnd + intBetween(seed, 0, 120),
+        );
+      }
     } else {
       minutes = intBetween(seed, 10, 90);
     }
@@ -246,7 +292,7 @@ export function circleReplyDelayMinutes(input: CircleDelayInput): number {
       : intBetween(seed, 1, 30);
   } else {
     minutes = late
-      ? minutesUntilHour(input.taipeiHour, 9) + intBetween(seed, 0, 180)
+      ? untilHour(9) + intBetween(seed, 0, 180)
       : intBetween(seed, 30, 240);
   }
   return Math.min(CIRCLE_REPLY_DELAY_MAX_MINUTES, Math.max(1, minutes));
