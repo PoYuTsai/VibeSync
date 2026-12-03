@@ -27,6 +27,7 @@ import {
   type CircleReplyDecision,
   circleReplyNeedsReview,
   circleReplyPath,
+  circleReplyThreadMayNeedReview,
   parseCircleReplyDraft,
 } from "./circle_reply_prompt.ts";
 import { circleReviewViolationCodes, runCircleReview } from "./circle_review.ts";
@@ -307,9 +308,11 @@ export async function generateCircleAiReply(opts: {
   let claim: CircleReplyClaim;
   try {
     if (await fuseBlown(deps, stop)) return done("fuse_blown");
-    if (opts.deadlineAt - clockMs(deps) < budget.generationMinMs) {
-      return done("no_time");
-    }
+    // 認領前還不知道回應者是誰：這一串可能要審稿時，連審稿的時間一起要夠，免得認領了（用掉一次
+    // 嘗試與一格限流）卻來不及叫模型（預審 P3-6）。她在自己的串裡不審，這裡會保守一點。
+    const minMs = budget.generationMinMs +
+      (circleReplyThreadMayNeedReview(opts.thread) ? budget.reviewMs : 0);
+    if (opts.deadlineAt - clockMs(deps) < minMs) return done("no_time");
     const token = (deps.randomToken ?? (() => crypto.randomUUID()))();
     const reserved = await reserveCircleAiReply(deps.supabase, {
       userId: opts.userId,

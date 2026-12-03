@@ -288,8 +288,15 @@ export function circleReplyNeedsReview(opts: {
   heat: number;
   responderKind: CircleReplyResponderKind;
 }): boolean {
-  return opts.responderKind !== "her" &&
-    (circleThreadRuleDomains(opts.post).length > 0 || opts.heat >= 2);
+  return opts.responderKind !== "her" && circleReplyThreadMayNeedReview(opts);
+}
+
+/** 這一串有沒有可能要審（有條件領域或熱度 2 以上）；認領前還不知道回應者是誰時用。 */
+export function circleReplyThreadMayNeedReview(opts: {
+  post: Pick<CircleThreadPostInfo, "topicTag" | "threadRules">;
+  heat: number;
+}): boolean {
+  return circleThreadRuleDomains(opts.post).length > 0 || opts.heat >= 2;
 }
 
 function herLines(

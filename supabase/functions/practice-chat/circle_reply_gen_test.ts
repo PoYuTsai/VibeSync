@@ -721,7 +721,7 @@ Deno.test("保險絲：今天已經燒斷 → 不認領、不呼叫模型（那�
   assertEquals(off.db.tables, []);
 });
 
-Deno.test("時間：剩下的不夠一次生成就不認領", async () => {
+Deno.test("時間：剩下的不夠一次生成就不認領；這一串可能要審稿時，連審稿的時間一起要夠（預審 P3-6）", async () => {
   const env = setup();
   const row = seedAi(env, 1, HER_POST, HER_AUTHOR);
   assertEquals(
@@ -732,6 +732,39 @@ Deno.test("時間：剩下的不夠一次生成就不認領", async () => {
   );
   assertEquals(env.db.calls("reserve_practice_circle_ai_reply").length, 0);
   assertEquals(row.attempts, 0);
+
+  // 剩 5.999 秒：吵架串（熱度 2、條件領域）不認領，不用掉嘗試與限流；平靜的串照樣生成。
+  const cases: Array<[string, CircleReplyThread, string]> = [
+    ["熱度 2", makeThread(pbPost(), { heat: 2 }), "no_time"],
+    ["條件領域", makeThread(pbPost("D06")), "no_time"],
+    ["平靜的串", makeThread(pbPost()), "committed"],
+  ];
+  for (const [label, thread, outcome] of cases) {
+    const tight = setup();
+    const pb = seedAi(tight, 1, PB_POST, PB_AUTHOR);
+    assertEquals(
+      await generate(tight, pb.id, thread, {
+        deadlineAt: tight.clock.t + 5_999,
+      }),
+      outcome,
+      label,
+    );
+    assertEquals(
+      tight.db.calls("reserve_practice_circle_ai_reply").length,
+      outcome === "no_time" ? 0 : 1,
+      label,
+    );
+  }
+  // 剛好夠生成加審稿：照樣認領、審稿、寫入。
+  const enough = setup();
+  const pb = seedAi(enough, 1, PB_POST, PB_AUTHOR);
+  assertEquals(
+    await generate(enough, pb.id, makeThread(pbPost(), { heat: 2 }), {
+      deadlineAt: enough.clock.t + 6_000,
+    }),
+    "committed",
+  );
+  assertEquals(enough.model.calls.map((c) => c.kind), ["reply", "review"]);
 });
 
 // ── 認領 ───────────────────────────────────────────────────────────────────
