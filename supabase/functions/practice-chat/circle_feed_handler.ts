@@ -1116,9 +1116,11 @@ async function thread(args: {
     item.counts.replies += myBranch.length;
     item.thread.myBranchCount = myBranch.length;
   }
-  // 懶補（7.2）：這一串還在等的 AI 回覆，回應送出之後在背景補；下次打開才看得到。
+  // 懶補（7.2）：這一串還在等的 AI 回覆，回應送出之後在背景補；下次打開才看得到。只補 7 天內的
+  // 貼文（M3：快到期的分支不會再有寫入，預審 P3-1）；過了的照樣讀得到，那一則就是沒有回。
   if (
     deps.replyGeneration && branchRows &&
+    post.postDate >= windowStart(now) &&
     circleReplyMayNeedFill(branchRows, post.candidate.key, now)
   ) {
     const replyThread = replyThreadOf({

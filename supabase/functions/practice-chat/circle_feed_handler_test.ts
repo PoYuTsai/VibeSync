@@ -4338,6 +4338,45 @@ Deno.test("AI 回覆的懶補：打開串詳情時，你有還沒看到回應、
   );
 });
 
+Deno.test("AI 回覆的懶補：只補 7 天內的貼文；第 8 天的串照樣讀得到你的分支，但不讀等著的列、不補（M3，預審 P3-1）", async () => {
+  const model = replyModel();
+  // 你在貼文第 7 天的深夜回覆（送出時的生成失敗），隔天打開：那則貼文已經是第 8 天。
+  const cases: Array<[string, number, boolean]> = [
+    ["第 7 天", -6, true],
+    ["第 8 天", -7, false],
+  ];
+  for (const [label, days, filled] of cases) {
+    const row = circleRow({
+      author: "pb_001",
+      date: addDaysToIsoDate(TODAY, days),
+      hour: 9,
+      topic: "D12",
+    });
+    const key = String(row.post_key);
+    const mine = branchRow(replyIdOf(1), {
+      post_key: key,
+      parent_ref: key,
+      created_at: "2026-12-09T15:00:00Z",
+    });
+    const tasks: Promise<void>[] = [];
+    const res = await call(
+      "practice_circle_thread",
+      { postKey: key },
+      { circlePosts: [row], herPosts: [], branchRows: [mine] },
+      replyGenOn(model, tasks),
+    );
+    assertEquals(res.status, 200, label);
+    assertEquals(res.json.myBranch.length, 1, label);
+    await Promise.all(tasks);
+    assertEquals(tasks.length, filled ? 1 : 0, label);
+    assertEquals(
+      res.calls.some((c) => c.fn === "list_practice_circle_pending_ai_replies"),
+      filled,
+      label,
+    );
+  }
+});
+
 Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也開著、有 DeepSeek 金鑰）才接上 AI 回覆的生成；其他值的回應與呼叫跟沒設一樣', async () => {
   const date = "2026-06-28";
   const key = `c:pb_001:${date}:0`;
