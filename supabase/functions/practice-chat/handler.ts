@@ -2554,6 +2554,16 @@ export function createPracticeChatHandler(
       const circleDeepSeekKey = deps.getEnv("DEEPSEEK_API_KEY") ?? "";
       const circleSupabaseUrl = deps.getEnv("SUPABASE_URL") ?? "";
       const circleSupabase = supabase as unknown as CircleHandlerSupabase;
+      // AI 回覆的生成開關開著卻沒設每日預算：不生成（預審 P3-5）。送出與串詳情各記一筆，查得到
+      // 為什麼沒有回（預審第 2 輪 P3-B）；只記事件名，不記帳號與內容。
+      if (
+        circleReplyGenFlagOn(deps.getEnv) &&
+        circleConfig.costBudgetUsd === null &&
+        (rawBody.mode === "practice_circle_reply" ||
+          rawBody.mode === "practice_circle_thread")
+      ) {
+        logWarn("practice_circle_reply_gen_needs_budget", {});
+      }
       const circleResult = await handlePracticeCircle({
         mode: rawBody.mode,
         body: rawBody,

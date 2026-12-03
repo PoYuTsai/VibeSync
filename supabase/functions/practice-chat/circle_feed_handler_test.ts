@@ -4588,6 +4588,51 @@ Deno.test('handler：MOMENT_CIRCLE_REPLY_GEN_ENABLED 只有 "true"（留言也�
     handlerTrace(onWithoutBudget.fake.state),
     handlerTrace(offWithoutBudget.fake.state),
   );
+
+  // 開著卻沒設預算：串詳情與送出各記一筆 warn，查得到為什麼沒有回（預審第 2 輪 P3-B）；
+  // feed 不記，設了預算或開關關著也不記。
+  const needsBudget = async (
+    env: Record<string, string | undefined>,
+    request: Record<string, unknown>,
+  ) => {
+    const lines: string[] = [];
+    const original = console.warn;
+    console.warn = (line: string) => lines.push(String(line));
+    try {
+      const fake = makeFake({ env, drawEvents: [], rpc });
+      await (await fake.handler(makeRequest(request))).text();
+      await Promise.all(fake.state.backgroundTasks);
+    } finally {
+      console.warn = original;
+    }
+    return lines.filter((line) =>
+      line.includes("practice_circle_reply_gen_needs_budget")
+    );
+  };
+  const genOnNoBudget = { ...noBudget, MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true" };
+  const replyRequest = {
+    mode: "practice_circle_reply",
+    replyId: replyIdOf(2),
+    postKey: key,
+    parentKey: key,
+    body: "好可愛",
+  };
+  const warned = await needsBudget(genOnNoBudget, request);
+  assertEquals(warned.map((line) => JSON.parse(line)), [{
+    level: "warn",
+    event: "practice_circle_reply_gen_needs_budget",
+  }]);
+  assertEquals((await needsBudget(genOnNoBudget, replyRequest)).length, 1);
+  assertEquals(
+    (await needsBudget(genOnNoBudget, { mode: "practice_circle_feed" })).length,
+    0,
+  );
+  assertEquals(
+    (await needsBudget({ ...repliesOn, MOMENT_CIRCLE_REPLY_GEN_ENABLED: "true" }, request))
+      .length,
+    0,
+  );
+  assertEquals((await needsBudget(noBudget, request)).length, 0);
 });
 
 Deno.test("隱私牆（PR-7c）：AI 回覆的生成與它執行時載入的每一支，都碰不到私訊的記憶、逐字稿與提示紀錄，也不載入全域生成與私訊的 prompt", async () => {
