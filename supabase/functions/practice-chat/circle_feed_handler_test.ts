@@ -4174,73 +4174,107 @@ async function within<T>(
   }
 }
 
-Deno.test("AI 回覆的生成：不拖住回應——模型還沒回，回應已經送出；模型回了才寫入（預審 P3-4）", async () => {
+Deno.test("AI 回覆的生成：送出與懶補都不拖住回應——模型還沒回，回應已經送出；模型回了才寫入（預審 P3-4、第 2 輪 P3-A）", async () => {
   const replyId = replyIdFor("reply", PB_001);
-  const options: FakeOptions = {
-    ...BASIC,
-    aiReplies: {
-      [NODE]: {
-        post_key: POST_KEY,
-        parent_ref: `u:${replyId}`,
-        author_kind: "passerby",
-        author_id: "pb_001",
-        depth: 0,
-      },
+  const mine = branchRow(replyIdOf(1), { created_at: "2026-12-10T15:00:00Z" });
+  const aiRow = (parent: string) => ({
+    [NODE]: {
+      post_key: POST_KEY,
+      parent_ref: `u:${parent}`,
+      author_kind: "passerby",
+      author_id: "pb_001",
+      depth: 0,
     },
-  };
-  let reachModel!: () => void;
-  const modelReached = new Promise<void>((resolve) => (reachModel = resolve));
-  let answer: ((result: DeepSeekResult) => void) | undefined;
+  });
+  const cases: Array<{
+    label: string;
+    mode: "practice_circle_reply" | "practice_circle_thread";
+    body: Row;
+    options: FakeOptions;
+    waiting: string[];
+  }> = [
+    {
+      label: "送出",
+      mode: "practice_circle_reply",
+      body: replyBody({ replyId }),
+      options: { ...BASIC, aiReplies: aiRow(replyId) },
+      waiting: ["reserve_practice_circle_ai_reply"],
+    },
+    {
+      label: "懶補",
+      mode: "practice_circle_thread",
+      body: { postKey: POST_KEY },
+      options: {
+        ...BASIC,
+        branchRows: [mine],
+        pendingAiReplies: [{
+          id: NODE,
+          post_key: POST_KEY,
+          attempt_count: 0,
+          claimable: true,
+          visible_at: "2026-12-10T16:00:00Z",
+        }],
+        aiReplies: aiRow(String(mine.id)),
+      },
+      waiting: [
+        "list_practice_circle_pending_ai_replies",
+        "reserve_practice_circle_ai_reply",
+      ],
+    },
+  ];
   const draft = {
     text: JSON.stringify({ action: "reply", text: AI_REPLY_TEXT }),
     usage: null,
   };
-  // 回你的那一句先不回（模擬模型很慢）；這串熱度高，之後的審稿照常回。
-  const model = {
-    ...replyModel(),
-    call: (args: DeepSeekArgs): Promise<DeepSeekResult> => {
-      if (args.messages[0].content.startsWith(REVIEW_SYSTEM)) {
-        return Promise.resolve({
-          text: JSON.stringify({ ok: true, violations: [] }),
-          usage: null,
-        });
-      }
-      reachModel();
-      return new Promise((resolve) => (answer = resolve));
-    },
-  };
-  const tasks: Promise<void>[] = [];
-  const handled = call(
-    "practice_circle_reply",
-    replyBody({ replyId }),
-    options,
-    replyGenOn(model, tasks),
-  );
-  const res = await within(handled, 2_000);
-  if (res === "timeout") {
-    // 回應在等生成：先放行模型讓請求收尾，再報錯。
-    await within(modelReached, 2_000);
-    answer?.(draft);
-    await handled;
-    throw new Error("回應在等背景生成");
+  for (const { label, mode, body, options, waiting } of cases) {
+    let reachModel!: () => void;
+    const modelReached = new Promise<void>((resolve) => (reachModel = resolve));
+    let answer: ((result: DeepSeekResult) => void) | undefined;
+    // 回你的那一句先不回（模擬模型很慢）；這串熱度高，之後的審稿照常回。
+    const model = {
+      ...replyModel(),
+      call: (args: DeepSeekArgs): Promise<DeepSeekResult> => {
+        if (args.messages[0].content.startsWith(REVIEW_SYSTEM)) {
+          return Promise.resolve({
+            text: JSON.stringify({ ok: true, violations: [] }),
+            usage: null,
+          });
+        }
+        reachModel();
+        return new Promise((resolve) => (answer = resolve));
+      },
+    };
+    const tasks: Promise<void>[] = [];
+    const handled = call(mode, body, options, replyGenOn(model, tasks));
+    const res = await within(handled, 2_000);
+    if (res === "timeout") {
+      // 回應在等生成：先放行模型讓請求收尾，再報錯。
+      await within(modelReached, 2_000);
+      answer?.(draft);
+      await handled;
+      throw new Error(`${label}：回應在等背景生成`);
+    }
+    assertEquals(res.status, 200, label);
+    assertEquals(tasks.length, 1, label);
+    let settled = false;
+    const task = tasks[0].then(() => {
+      settled = true;
+    });
+    assertEquals(
+      await within(modelReached, 2_000),
+      undefined,
+      `${label}：背景工作走到模型`,
+    );
+    assert(!settled, `${label}：回應送出時，生成還在等模型`);
+    assertEquals(genCallsOf(res.calls).map((c) => c.fn), waiting, label);
+    answer!(draft);
+    await task;
+    assertEquals(
+      genCallsOf(res.calls).map((c) => c.fn),
+      [...waiting, "commit_practice_circle_ai_reply"],
+      label,
+    );
   }
-  assertEquals(res.status, 200);
-  assertEquals(tasks.length, 1);
-  let settled = false;
-  const task = tasks[0].then(() => {
-    settled = true;
-  });
-  assertEquals(await within(modelReached, 2_000), undefined, "背景工作走到模型");
-  assert(!settled, "回應送出時，生成還在等模型");
-  assertEquals(genCallsOf(res.calls).map((c) => c.fn), [
-    "reserve_practice_circle_ai_reply",
-  ]);
-  answer!(draft);
-  await task;
-  assertEquals(genCallsOf(res.calls).map((c) => c.fn), [
-    "reserve_practice_circle_ai_reply",
-    "commit_practice_circle_ai_reply",
-  ]);
 });
 
 Deno.test("AI 回覆的生成：按讚、不回、重送、今天這串 AI 已經回滿都不生成", async () => {
