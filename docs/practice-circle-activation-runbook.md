@@ -106,7 +106,7 @@ npx.cmd --yes supabase secrets list --project-ref fcmwrmwdoqiqdnbisdpg
 npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-ref fcmwrmwdoqiqdnbisdpg
 ```
 
-- 打開後動態、串詳情、個人頁每次多讀一次使用者狀態（靜音名單）。讀不到或過了 1.5 秒就回錯誤，App 顯示重試，不會顯示被靜音的內容。M2 有狀況、動態一直連不上時，先關掉這個開關（第 6 節）。
+- 打開後動態、串詳情、個人頁與送出留言每次多讀一次使用者狀態（靜音名單）。讀不到或過了 1.5 秒就回錯誤，App 顯示重試，不會顯示被靜音的內容，送出的留言也不會寫進去。M2 有狀況、動態一直連不上時，先關掉這個開關（第 6 節）。
 
 ---
 
@@ -130,8 +130,9 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
   - `practice_circle_cost_read_failed`、`practice_circle_cost_write_failed`：花費帳本讀寫失敗。照規格會照常生成（fail-open），這段時間的花費可能少記。
   - `practice_circle_cost_usage_missing`：DeepSeek 沒回傳用量，這次改記保守估值。
   - 回報與靜音打開之後（第 3 節）：
-    - `practice_circle_report`：每一則回報的結果、對象種類與原因，不記帳號與對象。
-    - `practice_circle_mute_unavailable`、`practice_circle_mute_timeout`：讀不到靜音名單，那一次動態、串或個人頁回了錯誤。一直出現就是 M2 有狀況，見第 6 節。
+    - `practice_circle_report`：每一則回報的結果、對象種類與原因，不記帳號與對象；看不到（`target_not_found`）、太快（`rate_limited`）、讀不到（`error`）也記。
+    - `practice_circle_report_invalid`：回報或靜音的請求格式不對，只有事件名。一直出現代表 App 送錯格式。
+    - `practice_circle_mute_unavailable`、`practice_circle_mute_timeout`：讀不到靜音名單，那一次動態、串、個人頁或送出留言回了錯誤（送出的留言沒有寫進去）。一直出現就是 M2 有狀況，見第 6 節。
     - `practice_circle_report_failed`、`practice_circle_mute_failed`：回報或靜音寫不進去，App 會顯示沒成功。
     - `practice_circle_report_rate_unavailable`：回報與靜音的限流計數讀寫失敗，這段時間照常放行。
 
@@ -218,9 +219,11 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 - **鍵怎麼看**（規格 5.1）：`c:pb_002:2026-11-27:1` 是路人 pb_002 那天的第 2 則貼文（slot 從 0 算）；後面接 `#w0.3` 是那一串第一波的第 3 則留言；`g:practice_girl_…` 開頭的是她的貼文；`u:…` 是 AI 給那位使用者的回覆（`practice_circle_replies` 的 id）；只有帳號 id（例如 `pb_002`）是回報帳號本身，通常是頭像像真實人物。
 - **現在有的處理手段**：
   - 頭像像真實人物：照規格 12.1A 換圖。
-  - 爆文：用 `CIRCLE_VIRAL_DISABLED` 下架那一則（第 3 節的選填）。
+  - 爆文與它底下的留言：用 `CIRCLE_VIRAL_DISABLED` 下架那一則（第 3 節的選填），整串一起看不到。爆文與它的留言串不會被自動刪（規格 5.4），只能這樣下架。
   - 某個有條件題材一直被回報：從 `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` 拿掉那個領域。
-  - 單則路人貼文、留言或 AI 回覆：目前沒有下架單則的開關，內容照保留期在 30 天內刪；要提早拿掉時告訴 Bruce。同一種問題一直出現，代表 prompt 或守門要調（規格 12.4）。
+  - 她的貼文（`g:` 開頭）：沿用原本的「她們的動態」，生活圈裡看得到 14 天；不歸生活圈的自動刪除管（M3 不碰），目前也沒有下架單則的開關。
+  - 其他單則路人貼文、留言或 AI 回覆：目前沒有下架單則的開關，照保留期在 30 天內刪。
+  - 要提早拿掉單則內容時告訴 Bruce。同一種問題一直出現，代表 prompt 或守門要調（規格 12.4）。
 
 ---
 
