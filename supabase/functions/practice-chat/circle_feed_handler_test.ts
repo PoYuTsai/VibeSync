@@ -159,6 +159,22 @@ interface LikesStall {
   aborted: boolean;
 }
 
+/**
+ * 假的 M2 比時刻用：從 epoch 起算的微秒（timestamptz 的精度）。自己解析，不經過被測的
+ * `circleExactTimestamp`。
+ */
+function microsOf(value: unknown): number {
+  const text = String(value);
+  const fraction = /:\d{2}\.(\d+)/.exec(text);
+  const digits = fraction?.[1] ?? "";
+  // 秒以下拿掉再解析（整數秒），小數另外照 6 位加回去。
+  const ms = Date.parse(
+    fraction ? text.replace(fraction[0], fraction[0].slice(0, 3)) : text,
+  );
+  assert(Number.isFinite(ms), `假的 M2 讀不懂時刻 ${text}`);
+  return ms * 1000 + Number(digits.padEnd(6, "0").slice(0, 6));
+}
+
 type StallReply = { data: unknown; error: { message: string } | null };
 
 /** 照 `stall` 卡住的查詢：放行時回 `result`。 */
@@ -417,16 +433,17 @@ function fakeSupabase(options: FakeOptions) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
         }
         let rows = params.p_user_id === USER ? options.activityRows ?? [] : [];
+        // 同 M2：時刻照微秒比（同一毫秒裡的先後也分得出來）。
         if (params.p_before_visible_at !== null) {
-          const before = Date.parse(String(params.p_before_visible_at));
+          const before = microsOf(params.p_before_visible_at);
           rows = rows.filter((r) => {
-            const at = Date.parse(String(r.visible_at));
+            const at = microsOf(r.visible_at);
             return at < before ||
               (at === before && String(r.id) < String(params.p_before_id));
           });
         }
         data = [...rows].sort((a, b) =>
-          Date.parse(String(b.visible_at)) - Date.parse(String(a.visible_at)) ||
+          microsOf(b.visible_at) - microsOf(a.visible_at) ||
           String(b.id).localeCompare(String(a.id))
         ).slice(0, Number(params.p_limit));
       } else if (fn === "mark_practice_circle_seen") {
@@ -6627,7 +6644,8 @@ Deno.test("活動頁的已讀（PR-7e）：第一頁帶 markSeen 才標，標到
   ]);
   assertEquals(callsOf(seen.calls, "mark_practice_circle_seen").map((c) => c.params), [{
     p_user_id: USER,
-    p_activity_seen_at: "2026-12-10T15:30:00.000Z",
+    // 精確到微秒（同 M2 比未讀的精度，預審 P2）。
+    p_activity_seen_at: "2026-12-10T15:30:00.000000Z",
     p_intro_seen: false,
   }]);
   // 標的是這一頁讀到之前的狀態：這次回應裡的未讀照舊（App 打開時看得到哪些是新的）。
@@ -6653,7 +6671,7 @@ Deno.test("活動頁的已讀（PR-7e）：第一頁帶 markSeen 才標，標到
   const laterRead = callsOf(later.calls, "list_practice_circle_activity")[0];
   assertEquals(
     [laterRead.params.p_before_visible_at, laterRead.params.p_before_id],
-    ["2026-12-10T15:30:00.000Z", ACT_A],
+    ["2026-12-10T15:30:00.000000Z", ACT_A],
   );
 
   const empty = await call("practice_circle_activity", { markSeen: true }, {
@@ -6672,7 +6690,7 @@ Deno.test("活動頁的已讀（PR-7e）：第一頁帶 markSeen 才標，標到
   assertEquals(hidden.json.items, []);
   assertEquals(
     callsOf(hidden.calls, "mark_practice_circle_seen")[0].params.p_activity_seen_at,
-    "2026-12-10T15:30:00.000Z",
+    "2026-12-10T15:30:00.000000Z",
   );
 
   for (const options of [{ markSeenError: true }, { markSeenRow: { updated: false } }]) {
@@ -6763,6 +6781,61 @@ Deno.test("活動頁翻頁的未讀（PR-7e）：照第一頁讀到的已讀時�
   );
   assertEquals(callsOf(unknownNext.calls, "get_practice_circle_user_state").length, 1);
   assertEquals(unknownNext.json.items.map((i: Row) => i.unread), [true, false, false]);
+});
+
+Deno.test("活動頁的微秒（PR-7e，預審 P2）：標已讀、翻頁游標、未讀都照 M2 的微秒；同一毫秒裡比較早的那一筆在下一頁，不會被跳過", async () => {
+  const id = (i: number) =>
+    `ab000000-0000-4000-8000-0000000003${String(i).padStart(2, "0")}`;
+  const rows = [
+    activityRow(id(0), { visible_at: "2026-12-10T15:30:00.123456+00:00" }),
+    ...Array.from({ length: 18 }, (_, i) =>
+      activityRow(id(i + 1), {
+        visible_at: new Date(Date.parse("2026-12-10T15:29:00Z") - i * 60_000)
+          .toISOString(),
+      })),
+    // 第一頁最後一筆與第二頁第一筆在同一毫秒（.700）。
+    activityRow(id(19), { visible_at: "2026-12-10T15:00:00.700400+00:00" }),
+    activityRow(id(20), { visible_at: "2026-12-10T15:00:00.700100+00:00" }),
+    // 跟上次看到的時刻（.500200）在同一毫秒：晚一點的是未讀，早一點的不是。
+    activityRow(id(21), { visible_at: "2026-12-10T15:00:00.500300+00:00" }),
+    activityRow(id(22), { visible_at: "2026-12-10T15:00:00.500100+00:00" }),
+  ];
+  const options: FakeOptions = {
+    ...ACTIVITY,
+    activityRows: rows,
+    userState: { activity_seen_at: "2026-12-10T15:00:00.500200+00:00" },
+  };
+  const first = await call("practice_circle_activity", { markSeen: true }, options, REPLIES_ON);
+  assertEquals([first.status, first.json.seen], [200, true]);
+  assertEquals(
+    callsOf(first.calls, "mark_practice_circle_seen")[0].params.p_activity_seen_at,
+    "2026-12-10T15:30:00.123456Z",
+  );
+  assertEquals(first.json.items.length, 20);
+  assert(first.json.items.every((i: Row) => i.unread === true));
+  // 對外的時刻照樣是毫秒（同其他時刻欄位）。
+  assertEquals(first.json.items[0].at, "2026-12-10T15:30:00.123Z");
+
+  // 第一頁標完之後 M2 記的是 .123456；第二頁照第一頁的 .500200 算未讀（游標帶著）。
+  const second = await call(
+    "practice_circle_activity",
+    { cursor: first.json.nextCursor },
+    { ...options, userState: { activity_seen_at: "2026-12-10T15:30:00.123456+00:00" } },
+    REPLIES_ON,
+  );
+  const read = callsOf(second.calls, "list_practice_circle_activity")[0];
+  assertEquals(
+    [read.params.p_before_visible_at, read.params.p_before_id],
+    ["2026-12-10T15:00:00.700400Z", id(19)],
+  );
+  assertEquals(second.json.items.map((i: Row) => i.key), [
+    `u:${id(20)}`,
+    `u:${id(21)}`,
+    `u:${id(22)}`,
+  ]);
+  assertEquals(second.json.items.map((i: Row) => i.unread), [true, true, false]);
+  assertEquals(callsOf(second.calls, "get_practice_circle_user_state").length, 0);
+  assertEquals(second.json.nextCursor, null);
 });
 
 Deno.test("活動頁讀不到（PR-7e）：清單讀不到或有一列形狀不對回 500 讓 App 重試；已讀時刻讀不到全部當已讀；你的回覆讀不到 target 是 null", async () => {

@@ -39,12 +39,13 @@ function activityRow(over: Partial<CircleActivityRow> = {}): CircleActivityRow {
 }
 
 Deno.test("活動頁的游標：來回編碼一致、URL 安全；帶著第一頁的已讀時刻（從沒看過是 null、不知道就不帶）；讀不懂的一律當成沒給（從最新的開始）", () => {
-  const before = { visibleAt: "2026-12-10T15:30:00.000Z", id: ID_A };
+  // 時刻都留著微秒（預審 P2）。
+  const before = { visibleAt: "2026-12-10T15:30:00.123456Z", id: ID_A };
   for (
     const cursor of [
       { before },
       { before, seenAt: null },
-      { before, seenAt: "2026-12-10T15:10:00.000Z" },
+      { before, seenAt: "2026-12-10T15:10:00.000001Z" },
     ]
   ) {
     const encoded = encodeCircleActivityCursor(cursor);
@@ -52,17 +53,17 @@ Deno.test("活動頁的游標：來回編碼一致、URL 安全；帶著第一�
     assert(encoded.length <= 256, encoded);
     assertEquals(decodeCircleActivityCursor(encoded), cursor);
   }
-  // 時刻正規化成 ISO（同一個時刻的別種寫法）。
+  // 時刻正規化成 UTC、6 位小數（同一個時刻的別種寫法；微秒不丟）。
   const offset = btoa(
     JSON.stringify({
-      v: "2026-12-10T23:30:00+08:00",
+      v: "2026-12-10T23:30:00.123456+08:00",
       i: ID_A,
       s: "2026-12-10T23:10:00+08:00",
     }),
   ).replaceAll("=", "");
   assertEquals(decodeCircleActivityCursor(offset), {
     before,
-    seenAt: "2026-12-10T15:10:00.000Z",
+    seenAt: "2026-12-10T15:10:00.000000Z",
   });
   const bad = (value: unknown) => btoa(JSON.stringify(value));
   for (
@@ -102,7 +103,7 @@ Deno.test("活動頁的請求：markSeen 要嚴格是 true 才標；游標讀不
     );
   }
   const cursor = {
-    before: { visibleAt: "2026-12-10T15:30:00.000Z", id: ID_B },
+    before: { visibleAt: "2026-12-10T15:30:00.000000Z", id: ID_B },
     seenAt: null,
   };
   assertEquals(
@@ -198,6 +199,28 @@ Deno.test("活動頁的未讀：比上次看到的時刻新的才是；從沒看
   assertEquals(unread("2026-12-10T14:00:00.000Z"), [true, true]);
 });
 
+Deno.test("活動頁的未讀照微秒比（預審 P2，同 M2 數未讀）：同一毫秒裡比已讀時刻晚的才是未讀；對外的時刻照樣是毫秒", () => {
+  const rows = [
+    activityRow({ visibleAt: "2026-12-10T15:30:00.123456+00:00" }),
+    activityRow({ id: ID_B, visibleAt: "2026-12-10T15:30:00.123100+00:00" }),
+  ];
+  const unread = (seenAt: string) =>
+    circleActivityItems({ rows, ownReplies: null, seenAt }).map((i) =>
+      i.unread
+    );
+  assertEquals(unread("2026-12-10T15:30:00.123100Z"), [true, false]);
+  assertEquals(unread("2026-12-10T15:30:00.123456Z"), [false, false]);
+  assertEquals(unread("2026-12-10T15:30:00.123099Z"), [true, true]);
+  // 別種寫法的已讀時刻也照同一個時刻比。
+  assertEquals(unread("2026-12-10T23:30:00.1231+08:00"), [true, false]);
+  assertEquals(
+    circleActivityItems({ rows, ownReplies: null, seenAt: null }).map((i) =>
+      i.at
+    ),
+    ["2026-12-10T15:30:00.123Z", "2026-12-10T15:30:00.123Z"],
+  );
+});
+
 Deno.test("活動頁的已讀標到哪裡：讀到的列裡最新的出現時刻（略過的列也算）；沒有列不用標", () => {
   assertEquals(circleActivitySeenAt([]), null);
   assertEquals(
@@ -210,7 +233,16 @@ Deno.test("活動頁的已讀標到哪裡：讀到的列裡最新的出現時刻
       }),
       activityRow({ id: MINE, visibleAt: "2026-12-10T15:30:00.000Z" }),
     ]),
-    "2026-12-10T15:45:00.000Z",
+    "2026-12-10T15:45:00.000000Z",
+  );
+  // 同一毫秒裡照微秒挑最晚的（截成毫秒的話，M2 會把晚一點的那一筆一直算成未讀，預審 P2）。
+  assertEquals(
+    circleActivitySeenAt([
+      activityRow({ visibleAt: "2026-12-10T15:45:00.123100+00:00" }),
+      activityRow({ id: ID_B, visibleAt: "2026-12-10T15:45:00.123456+00:00" }),
+      activityRow({ id: MINE, visibleAt: "2026-12-10T15:45:00.123+00:00" }),
+    ]),
+    "2026-12-10T15:45:00.123456Z",
   );
 });
 
@@ -225,7 +257,10 @@ Deno.test("活動頁的下一頁：讀滿一頁才給，設在讀到的最後一
       visibleAt: new Date(Date.parse("2026-12-10T15:30:00Z") - i * 60_000)
         .toISOString(),
     }));
-  const before = { visibleAt: full[2].visibleAt, id: full[2].id };
+  const before = {
+    visibleAt: full[2].visibleAt.replace(".000Z", ".000000Z"),
+    id: full[2].id,
+  };
   assertEquals(circleActivityNextCursor(full, 3), { before });
   assertEquals(circleActivityNextCursor(full, 3, "unknown"), { before });
   assertEquals(circleActivityNextCursor(full, 3, null), {
@@ -238,4 +273,12 @@ Deno.test("活動頁的下一頁：讀滿一頁才給，設在讀到的最後一
   );
   assertEquals(circleActivityNextCursor(full, 4), null);
   assertEquals(circleActivityNextCursor([], 3), null);
+  // 游標留著最後一列的微秒：截成毫秒的話，同一毫秒裡比較早的列會被下一頁跳過（預審 P2）。
+  const sameMs = [
+    activityRow({ visibleAt: "2026-12-10T15:30:00.123456+00:00" }),
+    activityRow({ id: ID_B, visibleAt: "2026-12-10T15:30:00.123400+00:00" }),
+  ];
+  assertEquals(circleActivityNextCursor(sameMs, 2), {
+    before: { visibleAt: "2026-12-10T15:30:00.123400Z", id: ID_B },
+  });
 });

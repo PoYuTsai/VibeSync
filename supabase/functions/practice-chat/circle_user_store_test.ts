@@ -20,6 +20,7 @@ import {
   commitCircleAiReply,
   countCircleLikeToggle,
   countCircleReportAction,
+  circleExactTimestamp,
   getCircleMuteState,
   getCircleUserState,
   insertCircleReport,
@@ -1318,7 +1319,7 @@ Deno.test("getCircleUserState：讀的欄位都在 RETURNS TABLE；靜音、已�
   }
   const ok = new Recorder(() => ({
     data: [stateRow({
-      activity_seen_at: "2026-12-10T05:00:00+00:00",
+      activity_seen_at: "2026-12-10T05:00:00.123456+00:00",
       muted_authors: ["pb_002"],
       muted_topics: ["D12"],
       unread_activity: 3,
@@ -1328,7 +1329,8 @@ Deno.test("getCircleUserState：讀的欄位都在 RETURNS TABLE；靜音、已�
   }));
   assertEquals(await getCircleUserState(ok, "u"), {
     mute: { authors: new Set(["pb_002"]), topics: new Set(["D12"]) },
-    activitySeenAt: "2026-12-10T05:00:00.000Z",
+    // 已讀時刻留著微秒（同 M2 比未讀的精度，預審 P2）。
+    activitySeenAt: "2026-12-10T05:00:00.123456Z",
     unreadActivity: 3,
     repliesToday: 4,
   });
@@ -1436,6 +1438,30 @@ function activityRow(over: Record<string, unknown> = {}): Record<string, unknown
   };
 }
 
+Deno.test("circleExactTimestamp（預審 P2）：留著微秒、轉成 UTC、固定 6 位小數；同一種寫法可以直接比大小；讀不懂回 null", () => {
+  const cases: Array<[unknown, string | null]> = [
+    ["2026-12-10T15:30:54.123456+00:00", "2026-12-10T15:30:54.123456Z"],
+    // JS 的 Date 只到毫秒（多的直接捨去）；這裡照原字串補回後 3 位。
+    ["2026-12-10T15:30:54.123999Z", "2026-12-10T15:30:54.123999Z"],
+    ["2026-12-10T23:30:54.1+08:00", "2026-12-10T15:30:54.100000Z"],
+    ["2026-12-10T15:30:54+00:00", "2026-12-10T15:30:54.000000Z"],
+    ["2026-12-10 15:30:54.123456+00", "2026-12-10T15:30:54.123456Z"],
+    ["2026-12-10T15:30:54.1234567+00:00", "2026-12-10T15:30:54.123456Z"],
+    ["2026-12-10T15:30:54.123Z", "2026-12-10T15:30:54.123000Z"],
+    ["not a date", null],
+    ["", null],
+    [42, null],
+    [null, null],
+  ];
+  for (const [input, expected] of cases) {
+    assertEquals(circleExactTimestamp(input), expected, String(input));
+  }
+  // 同一毫秒裡的先後照微秒排（M2 也是）。
+  const earlier = circleExactTimestamp("2026-12-10T15:30:54.123100+00:00")!;
+  const later = circleExactTimestamp("2026-12-10T23:30:54.123456+08:00")!;
+  assert(later > earlier);
+});
+
 Deno.test("listCircleActivity：4 個參數照 M2 的名字；讀的欄位都在 RETURNS TABLE；游標兩段一起帶；整理成型別", async () => {
   const returns = SQL.get("list_practice_circle_activity")!.returns;
   for (
@@ -1461,7 +1487,7 @@ Deno.test("listCircleActivity：4 個參數照 M2 的名字；讀的欄位都在
         author_id: "practice_girl_001",
         action: "like",
         body: null,
-        visible_at: "2026-12-10T04:00:00+00:00",
+        visible_at: "2026-12-10T04:00:00.654321+00:00",
       }),
     ],
     error: null,
@@ -1476,7 +1502,7 @@ Deno.test("listCircleActivity：4 個參數照 M2 的名字；讀的欄位都在
   });
   assertEquals(rows, [
     {
-      // id 與 parent_ref 一律小寫；時間一律轉成 ISO。
+      // id 與 parent_ref 一律小寫；時間一律轉成 UTC、留著微秒（預審 P2：標已讀與游標要跟 M2 一樣精確）。
       id: AI_ROW_ID,
       postKey: POST,
       parentRef: `u:${REPLY_ID}`,
@@ -1484,7 +1510,7 @@ Deno.test("listCircleActivity：4 個參數照 M2 的名字；讀的欄位都在
       authorId: "pb_001",
       action: "reply",
       body: "超好吃",
-      visibleAt: "2026-12-10T05:12:00.000Z",
+      visibleAt: "2026-12-10T05:12:00.000000Z",
     },
     {
       id: "0000000a-0000-4000-a000-000000000003",
@@ -1494,14 +1520,15 @@ Deno.test("listCircleActivity：4 個參數照 M2 的名字；讀的欄位都在
       authorId: "practice_girl_001",
       action: "like",
       body: null,
-      visibleAt: "2026-12-10T04:00:00.000Z",
+      visibleAt: "2026-12-10T04:00:00.654321Z",
     },
   ]);
   await listCircleActivity(recorder, "u", {
-    before: { visibleAt: "2026-12-10T04:00:00.000Z", id: AI_ROW_ID },
+    before: { visibleAt: "2026-12-10T04:00:00.654321Z", id: AI_ROW_ID },
     limit: 20,
   });
-  assertEquals(recorder.calls[1].params.p_before_visible_at, "2026-12-10T04:00:00.000Z");
+  // 游標的時刻原樣帶給 M2，不截成毫秒。
+  assertEquals(recorder.calls[1].params.p_before_visible_at, "2026-12-10T04:00:00.654321Z");
   assertEquals(recorder.calls[1].params.p_before_id, AI_ROW_ID);
   // 按讚的列就算帶著內文也不往外交（AI 按讚沒有內文）。
   const liked = await listCircleActivity(

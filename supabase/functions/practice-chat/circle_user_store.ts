@@ -163,7 +163,9 @@ function stringListOf(value: unknown): string[] | null {
 /** 使用者狀態（`get_practice_circle_user_state` 的一列）。 */
 export interface CircleUserState {
   mute: CircleMuteState;
-  /** 活動頁看到哪裡（PR-7e）；沒有列、沒標過或形狀不對是 null。 */
+  /**
+   * 活動頁看到哪裡（PR-7e；`circleExactTimestamp`，精確到微秒）；沒有列、沒標過或形狀不對是 null。
+   */
   activitySeenAt: string | null;
   /** 活動頁的未讀數（不算靜音的帳號，M2 數）；形狀不對是 null。 */
   unreadActivity: number | null;
@@ -202,7 +204,7 @@ export async function getCircleUserState(
   if (authors === null || topics === null) return null;
   return {
     mute: { authors: new Set(authors), topics: new Set(topics) },
-    activitySeenAt: isoOf(row.activity_seen_at),
+    activitySeenAt: circleExactTimestamp(row.activity_seen_at),
     unreadActivity: countOf(row.unread_activity),
     repliesToday: countOf(row.replies_today),
   };
@@ -339,6 +341,26 @@ function isoOf(value: unknown): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
+/**
+ * 精確到微秒的時刻：UTC、小數點後固定 6 位，例如 `2026-12-10T15:30:54.123456Z`。M2 的 timestamptz
+ * 有微秒（AI 回覆晚到時用 `clock_timestamp()`），JS 的 `Date` 只到毫秒（多的位數直接捨去）；活動頁的
+ * 已讀與游標要跟 M2 用同一個精度比，所以照原字串留下微秒（PR-7e 預審 P2）。都是這個寫法的字串可以
+ * 直接比大小。讀不懂回 null；超過 6 位的小數捨去（Postgres 不會給）。
+ */
+export function circleExactTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const fraction = /:\d{2}\.(\d+)/.exec(value);
+  const digits = fraction?.[1] ?? "";
+  const ms = Date.parse(
+    fraction
+      ? value.replace(fraction[0], fraction[0].slice(0, 4 + Math.min(3, digits.length)))
+      : value,
+  );
+  if (!Number.isFinite(ms)) return null;
+  const micros = digits.padEnd(6, "0").slice(3, 6);
+  return `${new Date(ms).toISOString().slice(0, -1)}${micros}Z`;
+}
+
 /** 一列分支；形狀不對回 null（整次讀取就當成讀不到，不當成「沒有這一列」）。 */
 function branchRowOf(row: unknown): CircleBranchRow | null {
   if (row === null || typeof row !== "object") return null;
@@ -420,10 +442,11 @@ export interface CircleActivityRow {
   action: "reply" | "like";
   /** reply 的內文；like 是 null。 */
   body: string | null;
+  /** 出現的時刻，精確到微秒（`circleExactTimestamp`）：標已讀與游標都要跟 M2 一樣精確。 */
   visibleAt: string;
 }
 
-/** 活動頁的游標：`(visible_at, id)`，新到舊。 */
+/** 活動頁的游標：`(visible_at, id)`，新到舊；`visibleAt` 精確到微秒（同上）。 */
 export interface CircleActivityCursor {
   visibleAt: string;
   id: string;
@@ -436,7 +459,7 @@ function activityRowOf(row: unknown): CircleActivityRow | null {
   const parentRef = typeof r.parent_ref === "string"
     ? r.parent_ref.toLowerCase()
     : null;
-  const visibleAt = isoOf(r.visible_at);
+  const visibleAt = circleExactTimestamp(r.visible_at);
   if (
     id === null || !UUID_RE.test(id) || typeof r.post_key !== "string" ||
     parentRef === null || !NODE_REF_RE.test(parentRef) ||

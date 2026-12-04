@@ -8,7 +8,11 @@ import {
   type CircleAuthorView,
   circleAuthorView,
 } from "./circle_feed.ts";
-import type { CircleActivityCursor, CircleActivityRow } from "./circle_user_store.ts";
+import {
+  type CircleActivityCursor,
+  type CircleActivityRow,
+  circleExactTimestamp,
+} from "./circle_user_store.ts";
 
 /** 活動頁一頁幾筆（M2 一頁最多 50）。 */
 export const CIRCLE_ACTIVITY_PAGE_SIZE = 20;
@@ -19,7 +23,8 @@ const UUID_RE =
 /**
  * 翻頁的游標：M2 的 `(visible_at, id)`，加上第一頁算未讀用的已讀時刻。第一頁帶 `markSeen` 時已經
  * 把已讀推到最新那一筆；後面幾頁若照現在的已讀時刻算，還沒看過的也會全部變成已讀，所以翻頁照第一頁
- * 的時刻算。`seenAt` 是 null＝從沒看過；沒有這個欄位＝第一頁也不知道（讀不到），翻頁時自己讀。
+ * 的時刻算。`seenAt` 是 null＝從沒看過；沒有這個欄位＝第一頁也不知道（讀不到），翻頁時自己讀。兩個
+ * 時刻都精確到微秒（`circleExactTimestamp`）：截成毫秒的話，同一毫秒裡比較早的列會被翻頁跳過。
  */
 export interface CircleActivityPageCursor {
   before: CircleActivityCursor;
@@ -50,22 +55,18 @@ export function decodeCircleActivityCursor(
     const parsed = JSON.parse(
       atob(raw.replaceAll("-", "+").replaceAll("_", "/")),
     );
+    const visibleAt = circleExactTimestamp(parsed?.v);
     if (
-      typeof parsed?.v !== "string" || !Number.isFinite(Date.parse(parsed.v)) ||
-      typeof parsed?.i !== "string" || !UUID_RE.test(parsed.i)
+      visibleAt === null || typeof parsed?.i !== "string" ||
+      !UUID_RE.test(parsed.i)
     ) {
       return null;
     }
-    const before = {
-      visibleAt: new Date(parsed.v).toISOString(),
-      id: parsed.i,
-    };
+    const before = { visibleAt, id: parsed.i };
     if (!("s" in parsed)) return { before };
     if (parsed.s === null) return { before, seenAt: null };
-    if (typeof parsed.s !== "string" || !Number.isFinite(Date.parse(parsed.s))) {
-      return null;
-    }
-    return { before, seenAt: new Date(parsed.s).toISOString() };
+    const seenAt = circleExactTimestamp(parsed.s);
+    return seenAt === null ? null : { before, seenAt };
   } catch {
     return null;
   }
@@ -105,7 +106,7 @@ export interface CircleActivityItem {
   postAuthor: CircleAuthorView | null;
   /** AI 回應的是你的哪一則；讀不到你的那一則（分支讀不到、已經刪了）時是 null。 */
   target: { key: string; body: string } | null;
-  /** 出現的時刻（M2 的 visible_at）。 */
+  /** 出現的時刻（M2 的 visible_at；同其他時刻欄位，精確到毫秒）。 */
   at: string;
   /** 比你上次看到的時刻新（沒看過就是 true）。 */
   unread: boolean;
@@ -127,9 +128,10 @@ export function circleActivityItems(opts: {
   ownReplies: ReadonlyMap<string, string> | null;
   seenAt: string | null | "unknown";
 }): CircleActivityItem[] {
-  const seenMs = opts.seenAt === null || opts.seenAt === "unknown"
+  // 照微秒比（同 M2 數未讀）：同一毫秒裡比已讀時刻晚的那一筆也是未讀。
+  const seen = opts.seenAt === null || opts.seenAt === "unknown"
     ? null
-    : Date.parse(opts.seenAt);
+    : exact(opts.seenAt);
   const items: CircleActivityItem[] = [];
   for (const row of opts.rows) {
     const author = circleAuthorView(row.authorKind, row.authorId);
@@ -146,29 +148,34 @@ export function circleActivityItems(opts: {
       target: targetBody === undefined
         ? null
         : { key: row.parentRef, body: targetBody },
-      at: row.visibleAt,
+      at: new Date(Date.parse(row.visibleAt)).toISOString(),
       unread: opts.seenAt === "unknown"
         ? false
-        : seenMs === null || Date.parse(row.visibleAt) > seenMs,
+        : seen === null || exact(row.visibleAt) > seen,
     });
   }
   return items;
 }
 
 /**
- * 這一頁要標到哪裡：讀到的列裡最新的出現時刻（略過的列也算：它們看不到，不該一直算未讀）。沒有
- * 列回 null（不用標）。
+ * 這一頁要標到哪裡：讀到的列裡最新的出現時刻（略過的列也算：它們看不到，不該一直算未讀）。精確到
+ * 微秒：截成毫秒的話，M2 會把同一毫秒裡晚一點的那一筆一直算成未讀（鈴鐺停在 1）。沒有列回 null
+ * （不用標）。
  */
 export function circleActivitySeenAt(
   rows: readonly CircleActivityRow[],
 ): string | null {
   let newest: string | null = null;
   for (const row of rows) {
-    if (newest === null || Date.parse(row.visibleAt) > Date.parse(newest)) {
-      newest = row.visibleAt;
-    }
+    const at = exact(row.visibleAt);
+    if (newest === null || at > newest) newest = at;
   }
   return newest;
+}
+
+/** 精確到微秒的寫法（讀不懂時照原字串，呼叫端給的都是 M2 讀回來的時刻）。 */
+function exact(timestamp: string): string {
+  return circleExactTimestamp(timestamp) ?? timestamp;
 }
 
 /**
@@ -182,6 +189,6 @@ export function circleActivityNextCursor(
 ): CircleActivityPageCursor | null {
   if (rows.length < limit || rows.length === 0) return null;
   const last = rows[rows.length - 1];
-  const before = { visibleAt: last.visibleAt, id: last.id };
+  const before = { visibleAt: exact(last.visibleAt), id: last.id };
   return seenAt === "unknown" ? { before } : { before, seenAt };
 }
