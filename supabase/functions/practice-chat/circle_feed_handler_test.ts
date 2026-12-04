@@ -6859,6 +6859,29 @@ Deno.test("活動頁讀不到（PR-7e）：清單讀不到或有一列形狀不�
   assertEquals(noState.status, 200);
   assertEquals(noState.json.items.map((i: Row) => i.unread), [false, false]);
   assert(eventsIn(lines).includes("practice_circle_activity_state_unavailable"));
+  // 讀不到已讀時刻時帶 markSeen 也不標：這一頁全部當已讀顯示，你沒看到哪幾筆是新的，未讀不該就這樣
+  // 被清掉；`seen` 是 false，下次打開再標（預審 P3）。
+  const { result: noStateSeen, lines: noStateSeenLines } = await withLogs(() =>
+    call(
+      "practice_circle_activity",
+      { markSeen: true },
+      { ...ACTIVITY, muteReadError: true },
+      REPLIES_ON,
+    )
+  );
+  assertEquals([noStateSeen.status, noStateSeen.json.seen], [200, false]);
+  assertEquals(noStateSeen.json.items.map((i: Row) => i.unread), [false, false]);
+  assertEquals(callsOf(noStateSeen.calls, "mark_practice_circle_seen").length, 0);
+  assert(eventsIn(noStateSeenLines).includes("practice_circle_activity_state_unavailable"));
+  assert(!eventsIn(noStateSeenLines).includes("practice_circle_activity_seen_failed"));
+  // 一筆都沒有時本來就不用標，照樣是 true。
+  const noStateEmpty = await call(
+    "practice_circle_activity",
+    { markSeen: true },
+    { ...ACTIVITY, activityRows: [], muteReadError: true },
+    REPLIES_ON,
+  );
+  assertEquals([noStateEmpty.json.items, noStateEmpty.json.seen], [[], true]);
   const noBranch = await call("practice_circle_activity", {}, {
     ...ACTIVITY,
     branchError: true,

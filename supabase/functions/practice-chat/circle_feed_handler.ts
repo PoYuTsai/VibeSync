@@ -2502,7 +2502,8 @@ function replyResult(
  *   不受第一頁標已讀影響。
  * - 已讀（`markSeen`，只看第一頁）：標到這一頁最新那一筆的出現時刻（M2 只往後推、最多記到現在，
  *   精確到微秒），之後才出現的照樣是未讀。App 預先載入時不帶，打開活動頁才帶。一筆都沒有時不用標，
- *   `seen` 是 true。已讀只改這位使用者自己的一列，不另計限流。
+ *   `seen` 是 true；讀不到已讀時刻（這一頁全部當已讀顯示）時不標，`seen` 是 false，下次打開再標。
+ *   已讀只改這位使用者自己的一列，不另計限流。
  * - 讀不到清單回 500 讓 App 重試。留言的旗標關著時 handler 不會送進來（照舊回 400
  *   `invalid_mode`）；這裡直接呼叫回 404。
  */
@@ -2565,10 +2566,16 @@ async function activity(args: {
   let seen: boolean | null = null;
   if (markSeen) {
     const newest = circleActivitySeenAt(rows);
-    seen = newest === null
-      ? true
-      : await markCircleActivitySeen(deps.supabase, userId, newest);
-    if (!seen) logWarn("practice_circle_activity_seen_failed", {});
+    if (newest === null) {
+      seen = true;
+    } else if (seenAt === "unknown") {
+      // 讀不到已讀時刻：這一頁全部當已讀顯示，你沒看到哪幾筆是新的；不標，下次打開再標（未讀不會
+      // 沒看到就被清掉）。讀不到已經記了 `practice_circle_activity_state_*`。
+      seen = false;
+    } else {
+      seen = await markCircleActivitySeen(deps.supabase, userId, newest);
+      if (!seen) logWarn("practice_circle_activity_seen_failed", {});
+    }
   }
   const next = circleActivityNextCursor(
     rows,
