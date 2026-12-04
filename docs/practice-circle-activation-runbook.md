@@ -3,7 +3,7 @@
 一句話：**生活圈的伺服器與 App 程式都已合併；伺服器已部署，M1、M2、M3 都已套用到 production。2026-12-02 起新畫面與路人生成都已經打開（第 3 節的第 1 步、第 2 步；爆文與有條件題材沒開），現況見第 1 節；她們原有的動態、配圖與聊天照舊在跑。這份 runbook 寫給 Eric：開之前要先知道什麼、怎麼分兩步打開、手機上看哪裡、怎麼關掉。production 的 secret 由 Eric 自己設；agent 沒有 Eric 當次明確同意，不改 secret。**
 
 - 對應規格：`docs/plans/2026-11-27-practice-moments-taiwan-circle-spec.md`（旗標見 13.3，每日花費保險絲見 D27 與 11A，App 的相容與退回見 14.5，上架前的檢查見第 12 節）
-- 寫於 2026-12-01，當時 `main` 在 `e05ee10`（#144）；同一天依 #145 主審第 1 輪改寫；2026-12-02 更新第 1 節的現況（開關已開）與第 3 節開頭的說明；同一天晚上補上 M2、M3 與按讚的現況，第 5 節加上自動刪除的檢查（#147 主審第 1 輪）
+- 寫於 2026-12-01，當時 `main` 在 `e05ee10`（#144）；同一天依 #145 主審第 1 輪改寫；2026-12-02 更新第 1 節的現況（開關已開）與第 3 節開頭的說明；同一天晚上補上 M2、M3 與按讚的現況，第 5 節加上自動刪除的檢查（#147 主審第 1 輪）；2026-12-04 加上回報與靜音的開關（PR-7d，規格修訂三十一）：第 3 節的打開步驟、第 5 節的 log 與每週看回報、第 6 節的關閉
 
 ---
 
@@ -92,6 +92,22 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_GEN_ENABLED=true --project-ref 
 npx.cmd --yes supabase secrets list --project-ref fcmwrmwdoqiqdnbisdpg
 ```
 
+### 回報與靜音（PR-7d 合併之後才有）
+
+開關是 `MOMENT_CIRCLE_REPORTS_ENABLED`（規格 13.3、8.5 末）。開著時使用者可以回報 AI 的貼文、留言、回覆與帳號，也可以靜音帳號或話題，動態、串詳情與個人頁會拿掉被靜音的內容。它跟留言、按讚的開關各自獨立，不叫模型、沒有模型花費。
+
+**打開之前**：
+
+- App 要有回報選單與靜音（PR-8），手機要裝含這些畫面的版本。沒有 App 的畫面時打開，沒有人用得到，只是每次讀取多一次查詢。
+- 隱私說明要先公開回報（留 180 天）與靜音的句子（規格 12.1，草稿見規格修訂三十，#158）；比留言先開的話，要先公開這幾句。App 隱私標示一起看。
+- 定好誰每週看回報（規格 12.2），做法見第 5 節。
+
+```
+npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-ref fcmwrmwdoqiqdnbisdpg
+```
+
+- 打開後動態、串詳情、個人頁每次多讀一次使用者狀態（靜音名單）。讀不到或過了 1.5 秒就回錯誤，App 顯示重試，不會顯示被靜音的內容。M2 有狀況、動態一直連不上時，先關掉這個開關（第 6 節）。
+
 ---
 
 ## 4. 手機上看哪裡
@@ -113,6 +129,11 @@ npx.cmd --yes supabase secrets list --project-ref fcmwrmwdoqiqdnbisdpg
 - 在 `practice-chat` 的 Edge Function logs 搜 `practice_circle_`：
   - `practice_circle_cost_read_failed`、`practice_circle_cost_write_failed`：花費帳本讀寫失敗。照規格會照常生成（fail-open），這段時間的花費可能少記。
   - `practice_circle_cost_usage_missing`：DeepSeek 沒回傳用量，這次改記保守估值。
+  - 回報與靜音打開之後（第 3 節）：
+    - `practice_circle_report`：每一則回報的結果、對象種類與原因，不記帳號與對象。
+    - `practice_circle_mute_unavailable`、`practice_circle_mute_timeout`：讀不到靜音名單，那一次動態、串或個人頁回了錯誤。一直出現就是 M2 有狀況，見第 6 節。
+    - `practice_circle_report_failed`、`practice_circle_mute_failed`：回報或靜音寫不進去，App 會顯示沒成功。
+    - `practice_circle_report_rate_unavailable`：回報與靜音的限流計數讀寫失敗，這段時間照常放行。
 
 ### 自動刪除（M3）的檢查
 
@@ -179,6 +200,28 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 
 - 函式回傳的列數不會進 `cron.job_run_details`；有刪到東西時，另外用 `RAISE LOG` 寫進 Postgres 的 log（搜 `purge_practice_circle_expired`）。
 
+### 每週看回報（回報與靜音打開之後）
+
+規格 12.2：回報每週人工看一次。回報表只存帳號、對象的鍵、原因與時間，不存原文（規格 5.3、5.4），內容要照鍵另外查。
+
+- **看什麼**（唯讀，在 SQL Editor 跑）：最近 7 天每個對象因為什麼原因被回報、幾個人。同一個人對同一個對象、同一個原因只記一次，所以 `reports` 就是人數。
+
+  ```sql
+  SELECT target_key, reason, count(*) AS reports, min(created_at) AS first_at
+  FROM public.practice_circle_reports
+  WHERE created_at > now() - INTERVAL '7 days'
+  GROUP BY target_key, reason
+  ORDER BY reports DESC, first_at
+  LIMIT 50;
+  ```
+
+- **鍵怎麼看**（規格 5.1）：`c:pb_002:2026-11-27:1` 是路人 pb_002 那天的第 2 則貼文（slot 從 0 算）；後面接 `#w0.3` 是那一串第一波的第 3 則留言；`g:practice_girl_…` 開頭的是她的貼文；`u:…` 是 AI 給那位使用者的回覆（`practice_circle_replies` 的 id）；只有帳號 id（例如 `pb_002`）是回報帳號本身，通常是頭像像真實人物。
+- **現在有的處理手段**：
+  - 頭像像真實人物：照規格 12.1A 換圖。
+  - 爆文：用 `CIRCLE_VIRAL_DISABLED` 下架那一則（第 3 節的選填）。
+  - 某個有條件題材一直被回報：從 `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` 拿掉那個領域。
+  - 單則路人貼文、留言或 AI 回覆：目前沒有下架單則的開關，內容照保留期在 30 天內刪；要提早拿掉時告訴 Bruce。同一種問題一直出現，代表 prompt 或守門要調（規格 12.4）。
+
 ---
 
 ## 6. 關閉
@@ -187,6 +230,7 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 | --- | --- | --- |
 | 停止生活圈新增的生成 | `npx.cmd --yes supabase secrets unset MOMENT_CIRCLE_GEN_ENABLED --project-ref fcmwrmwdoqiqdnbisdpg`（或設成 `false`） | 之後的請求不再啟動生活圈新增的生成，已經有的內容照樣看得到 |
 | 整個收起來 | 先 `unset MOMENT_CIRCLE_GEN_ENABLED`，再 `unset MOMENT_CIRCLE_ENABLED`（指令同上，換變數名稱；或都設成 `false`） | 動態頁退回原本的「她們的動態」，串詳情與個人頁顯示「生活圈暫時休息中」（時機見第 4 節） |
+| 停止回報與靜音 | `unset MOMENT_CIRCLE_REPORTS_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 不再收回報、不再讀靜音名單：使用者靜音過的帳號與話題會重新出現在動態與串裡，App 的回報與靜音收起來（App 看 `features.reports`）。已經存的回報與名單不刪（回報留 180 天，名單留到刪帳號），再打開時名單照舊有效 |
 
 - 兩種做法都**不會取消已經開始的工作**：正在跑的請求與背景生成仍可能做完並計費。也都不管她們原有的動態、配圖與聊天。
 - 生效時間沒有核實（第 2 節）。改完到 logs 與帳本確認不再有新的生活圈生成。
