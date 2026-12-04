@@ -1,8 +1,9 @@
 // 生活圈 feed 的純函式（PR-4c，規格 8.1、8.3、8.4）：游標、「為你推薦」的同頁輕排序
 // 與多樣性、題材節奏、熱門話題、作者卡、可見留言與串預覽。不碰 DB、不呼叫模型。
 //
-// 個人化的部分（你按過的讚、你的分支、你近 14 天互動過的話題）由 handler 接 M2 之後補上，這裡
-// 不加權，回傳的 `likedByMe`、`myBranchCount` 一律是預設值。靜音（PR-7d）由呼叫端給名單。
+// 個人化的資料（你按過的讚、你的分支、你近 14 天互動過的話題）由 handler 從 M2 讀好再交進來：
+// 「為你推薦」的分支與話題加權、串預覽優先放你參與的子串都在 PR-7e（留言的旗標開著才給）；沒給
+// 時照 PR-4c 排，回傳的 `likedByMe` 一律是預設值。靜音（PR-7d）由呼叫端給名單。
 import {
   type CircleDomainCode,
   circleDomainLabel,
@@ -34,6 +35,17 @@ export const CIRCLE_FEED_HEATED_PER_PAGE = 1;
 const HEATED_TOPICS: ReadonlySet<string> = new Set(["D02", "D06"]);
 /** 她的貼文在「為你推薦」裡的加權（8.1）。 */
 export const CIRCLE_FEED_HER_WEIGHT = 2.0;
+/** 你有分支（你在那一串留過言）的串（8.1，PR-7e）。 */
+export const CIRCLE_FEED_BRANCH_WEIGHT = 1.5;
+/** 你近 14 天按讚或留言過的話題（8.1，PR-7e）。 */
+export const CIRCLE_FEED_TOPIC_WEIGHT = 1.3;
+/** 互動話題看近幾天（8.1；M2 的互動清單容許到 15 天）。 */
+export const CIRCLE_FEED_TOPIC_WINDOW_DAYS = 14;
+/**
+ * 互動過的貼文不在這次讀到的候選裡時，另外查它的話題；最多查最近互動過的幾則（Bruce 選定：不加
+ * migration，每頁最多多 10 次小查詢）。
+ */
+export const CIRCLE_FEED_TOPIC_LOOKUPS_MAX = 10;
 /** 串預覽最多幾則（14 節）。 */
 export const CIRCLE_THREAD_PREVIEW_SIZE = 2;
 
@@ -148,24 +160,54 @@ function accountType(candidate: CircleFeedCandidate): CircleFeedAuthorKind {
   return candidate.authorKind;
 }
 
+/** 「為你推薦」的個人化加權（PR-7e；留言的旗標開著、讀得到才給）。 */
+export interface CircleFeedPersonal {
+  /** 你在這一串留過言的貼文鍵（×1.5）。 */
+  branchKeys: ReadonlySet<string>;
+  /** 你近 14 天按讚或留言過的話題（領域代碼，×1.3）。 */
+  topics: ReadonlySet<string>;
+}
+
+export const CIRCLE_NO_PERSONAL: CircleFeedPersonal = {
+  branchKeys: new Set(),
+  topics: new Set(),
+};
+
+/**
+ * 一則候選的加權（8.1）：她的貼文 ×2.0、你有分支的串 ×1.5、你互動過的話題 ×1.3，同時符合就相乘。
+ * 她的貼文沒有領域代碼，不會再乘話題。
+ */
+export function circleForYouWeight(
+  candidate: CircleFeedCandidate,
+  personal: CircleFeedPersonal = CIRCLE_NO_PERSONAL,
+): number {
+  return (candidate.authorKind === "her" ? CIRCLE_FEED_HER_WEIGHT : 1) *
+    (personal.branchKeys.has(candidate.key) ? CIRCLE_FEED_BRANCH_WEIGHT : 1) *
+    (candidate.topic !== null && personal.topics.has(candidate.topic)
+      ? CIRCLE_FEED_TOPIC_WEIGHT
+      : 1);
+}
+
 /**
  * 從一頁的候選裡挑出要顯示的，依分數排好：
- * - 分數＝時間衰減 ×（她的貼文 2.0）。
+ * - 分數＝時間衰減 × 加權（`circleForYouWeight`；沒給個人化時只有她的貼文 2.0）。
  * - 同一作者不連續出現；同類型帳號不連三則（軟規則：排不開時放寬）。
  * - 有條件領域每頁最多 3 則，其中性別觀點與公共議題合計最多 1 則（硬規則）。
- * 呼叫端只給一頁的視窗（`circleFeedWindow`），超過題材節奏的就不顯示、也不回頭補。
+ * 呼叫端只給一頁的視窗（`circleFeedWindow`），超過題材節奏的就不顯示、也不回頭補。加權只在這一頁
+ * 的視窗裡排先後（題材節奏刷掉哪幾則也照這個順序），不改視窗本身，游標照時間走。
  */
 export function rankCircleForYou(
   candidates: readonly CircleFeedCandidate[],
   now: Date,
   pageSize: number = CIRCLE_FEED_PAGE_SIZE,
   conditionalDomains: ReadonlySet<string> = new Set(),
+  personal: CircleFeedPersonal = CIRCLE_NO_PERSONAL,
 ): CircleFeedCandidate[] {
   const scored = candidates.map((candidate) => ({
     candidate,
     score: circleTimeDecay(
       (now.getTime() - Date.parse(candidate.postedAt)) / 3_600_000,
-    ) * (candidate.authorKind === "her" ? CIRCLE_FEED_HER_WEIGHT : 1),
+    ) * circleForYouWeight(candidate, personal),
   })).sort((a, b) =>
     b.score - a.score || compareNewestFirst(a.candidate, b.candidate)
   );
@@ -413,13 +455,58 @@ export function circleCommentViews(opts: {
   return views;
 }
 
-/** 串預覽：最前面的兩則（優先直接留在貼文底下的）。 */
+/**
+ * 串預覽：最前面的兩則（優先直接留在貼文底下的）。`joinedRoots` 是你參與的子串（你的分支接在它
+ * 底下的頂層留言編號，8.3，PR-7e）：有的話那幾則頂層留言排最前面，其餘照原本的順序補滿；沒有時
+ * 跟 PR-4c 一樣。預覽仍只放全域留言，你自己的回覆由 `myBranchCount` 表示。
+ */
 export function circleThreadPreview(
   views: readonly CircleCommentView[],
   size = CIRCLE_THREAD_PREVIEW_SIZE,
+  joinedRoots: ReadonlySet<number> = new Set(),
 ): CircleCommentView[] {
   const topLevel = views.filter((v) => v.parentN === null);
-  return (topLevel.length >= size ? topLevel : views).slice(0, size);
+  const base = topLevel.length >= size ? topLevel : views;
+  const joined = topLevel.filter((v) => joinedRoots.has(v.n));
+  if (joined.length === 0) return base.slice(0, size);
+  return [...joined, ...base.filter((v) => !joined.includes(v))].slice(0, size);
+}
+
+/** 互動清單裡的一列（`list_practice_circle_interactions`；同 circle_user_store 的形狀）。 */
+export interface CircleInteractionLike {
+  postKey: string;
+  occurredAt: string;
+}
+
+/**
+ * 互動話題加權要的話題（8.1，PR-7e）：從你近 14 天按讚與留言過的貼文挑出生活圈的（她的貼文沒有領域
+ * 代碼，不算），依最近互動的先後去重。`known` 是這次已經讀到的貼文（鍵 → 領域代碼），它們的話題
+ * 直接算；不在裡面的，最近的最多 `maxLookups` 則交給呼叫端去查（Bruce 選定：不加 migration）。
+ */
+export function circleInteractionTopicPlan(
+  interactions: readonly CircleInteractionLike[],
+  known: ReadonlyMap<string, CircleDomainCode | null>,
+  maxLookups: number = CIRCLE_FEED_TOPIC_LOOKUPS_MAX,
+): { topics: Set<CircleDomainCode>; lookups: string[] } {
+  const topics = new Set<CircleDomainCode>();
+  const lookups: string[] = [];
+  const seen = new Set<string>();
+  const ordered = [...interactions].sort((a, b) =>
+    Date.parse(b.occurredAt) - Date.parse(a.occurredAt)
+  );
+  for (const { postKey } of ordered) {
+    if (seen.has(postKey)) continue;
+    seen.add(postKey);
+    const author = circleAuthorOfKey(postKey);
+    if (!author || author.kind === "her") continue;
+    if (known.has(postKey)) {
+      const topic = known.get(postKey);
+      if (topic) topics.add(topic);
+      continue;
+    }
+    if (lookups.length < maxLookups) lookups.push(postKey);
+  }
+  return { topics, lookups };
 }
 
 /** 貼文的模擬讚數（6.4）。 */
