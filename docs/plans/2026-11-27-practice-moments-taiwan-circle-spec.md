@@ -30,6 +30,7 @@
 - 修訂二十六（2026-12-03，Bruce 選定）：PR-8 拆開做，先做 PR-8a：App 的按讚按鈕（動態、串詳情、個人頁的貼文分頁，加上串詳情的留言）。第 2 節的決策一項都沒改。Bruce 用選擇題選定三件事：(1) 說明卡等留言也上線再改成完整的字，版本也到那時才加一（PR-8a 只有按讚）；(2) 沒按成功的提示用短的字：到上限「今天的讚用完了」、太快「太快了，稍等一下」、看不到「看不到了」、其他「沒按成功」；(3) 按讚時輕輕震一下，照使用者的震動設定。實作定案見 7.1 末；14.3 的按讚那條指過去。本機預審（APPROVED_WITH_RISK）之後修了兩個 P2 與一個 P3：請求回來時先確認登入者沒換；資料新舊改看讀取的時間，不看值；個人頁回覆分頁的讚數與愛心跟著共用的按讚狀態。另外兩個 P3 寫進 7.1 末的已知限制。
 - 修訂二十七（2026-12-03，Bruce 提議，Eric 合併這張即同意）：按讚上線不改隱私權政策，隱私說明改在留言上線前一次更新（12.1）。按讚只存帳號、對象的鍵、類型與時間，只有本人看得到（生活圈裡其他人都是 AI），不送任何模型，30 天內刪除、刪帳號連帶刪除；現行政策的練習室範圍、伺服器資料保留與刪帳號幾條已經涵蓋，App 隱私標示的「使用資料：產品互動（連結帳號）」也涵蓋。留言（使用者的原文存 server、送 DeepSeek）、回報（留 180 天）、足跡記憶（互動摘要送模型，那時按讚也會進模型）上線前再更新。`MOMENT_CIRCLE_LIKES_ENABLED` 打開前的條件跟著改（7.1 PR-7a 那條、13.3、runbook 第 2 節）。
 - 修訂二十八（2026-12-03，Bruce 選定）：PR-7 剩下的部分拆三張依序做（Bruce 用選擇題選定）：PR-7b 送出留言、串詳情看得到自己的分支；PR-7c AI 的延遲回覆（背景生成、懶補、D27 保險絲套到 per-user 回覆、模型呼叫的限流），加上約 200 則回覆的離線品質抽檢（估計不到 $0.2，要 Eric 先授權花費）；PR-7d 活動頁、回報、靜音、動態與個人頁的分支筆數。隱私說明的草稿 PR 放在 PR-7c 之後、打開 `MOMENT_CIRCLE_REPLIES_ENABLED` 之前。PR-7b 的實作定案見 7.2 末（旗標、額度、誰回、重送、分支怎麼接在串裡）；5.3 的「回覆的 id 由 Edge 產生」更正成 App 產生、Edge 驗格式（回應掉了重送才能用同一個 id）。13.3 的旗標、第 15 節的 PR-7 那列、第 16 節的離線抽檢跟著改。PR-7b 預審（APPROVED_WITH_RISK，兩個 P2）在這張修掉：粗俗詞與歧視貶稱同時命中時，對她照樣記 `boundary`（之前只記 `public_hostile`）；她上班中的延遲改成延到這一段安靜時段結束（之前寫死 18 點，傍晚班與晚班的她一律延 14 小時）。另外補上同時重送的重查；「輪班」單獨不算夜貓型。第 2 節的決策一項都沒改。
+- 修訂二十九（2026-12-03，Bruce 選定）：PR-7c 做 AI 的延遲回覆（背景生成、懶補、D27 保險絲套到 per-user 回覆、模型呼叫的限流），第 2 節的決策一項都沒改。Bruce 用選擇題定兩件事：(1) 作息規律的她深夜收到留言，維持隔天早上 8–10 點回，不看她早上的安靜時段（`circle_policy.ts` 不改，7.5）；(2) 懶補不補預定顯示時刻已經過了 24 小時以上的 AI 回覆。其他實作定案見 7.2 末的「PR-7c 定案」：新增只管生成的開關 `MOMENT_CIRCLE_REPLY_GEN_ENABLED`，留言的旗標也開著才生成（13.3、11.3）；送出後與打開串詳情時都在回應送出之後的背景做，回應內容不變；她判斷使用者越界（`boundary`）記在使用者那一則，按讚又說越界當成不回；她的打字習慣只在 `PRACTICE_REPLY_STYLE_ENABLED` 是 `"true"` 時帶；審稿跟生成共用同一次認領（不另外扣額度），花費照樣記進 D27；新注入的標籤只有 `<user_reply_untrusted>`，已登記到可見輸出守門（7.6）。8.2、11.1、11.3、12.3、13.1–13.3、16、18 跟著改；13.2 的限流更正成在 M2 認領時計（PR-6a 就是這樣做的，`_shared/model_rate_limit.ts` 沒改）。離線抽檢的腳本在這張（`tools/circle-reply-sample/`），預設不連網；真的呼叫模型要 Eric 先授權花費（16）。預審（另一個 Claude 子代理）之後再改五處，都寫在 7.2 末：生成的開關也要配上每日預算 `CIRCLE_DEEPSEEK_DAILY_USD` 才接，沒設時送出與串詳情記一筆 warn（13.3）；懶補只補 7 天內的貼文（M3 那一節）；可能要審稿的串，認領前要剩 6 秒；審稿的虛構名單涵蓋路徑上每一位留言者；審稿沒過時 log 只記違規代碼。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -988,13 +989,28 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
 - **每日額度**（D7、D8、11.4）：方案由伺服器讀 `subscriptions.tier`，不信 App；沒有列或看不懂當 free。free 5、starter 20、essential 40；測試帳號給 M2 每天存放的硬上限 100（同練習室其他功能的豁免，測試帳號也是伺服器依登入的帳號判斷）。台北午夜重置，算送出的則數（修訂二十二）。用完回 200 `{posted: false, capped: true, replyKey: null}`，不用 429：App 的 practice-chat 把 `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完，這裡不是付費牆。讀不到方案回 500、不寫。D7 的「每分鐘 6、每天 60」是模型呼叫的限流，在 M2 認領 AI 回覆時計（5.3），跟生成一起在 PR-7c 接上；送出本身不另外限流（不叫模型，上限是每日額度）。
 - **誰來回**（7.3）：她的貼文是她；路人的貼文是作者，15% 換成同串另一位留言者；城市帳號的貼文是它；某則留言是那則的作者，15% 換成同一子串的另一人；AI 給你的回覆是那位 AI，深度加一。回留言、回 AI 給你的回覆、回路人的貼文（要找插話的人）才讀串；回她或城市帳號的貼文本身不讀。讀不完整回 500，App 用同一個 id 重試。
 - **她的關係與作息**（3.2、7.5）：關係讀這位使用者跟她的 `practice_relationship_threads`，同一位有好幾條時用最近更新的那一條，只讀熟悉度、溫度、`partner_mood` 與 `updated_at` 四欄（記憶摘要、近況都不讀，12.3）；沒有列當陌生，讀不到回 500、不寫。上班看 `moments_schedule.ts` 的安靜時段（跟她什麼時候發文同一份）。夜貓型是深夜也是她的工作時段，或生活習慣有熬夜、深夜、半夜、晚班、夜班、夜貓、補眠；「週末補眠」不算（平日忙，不是晚睡），「輪班」單獨也不算（輪的可能是早班；「輪班補眠」靠補眠算）。
-- **決策閘與延遲**（7.4、7.5）：照 `circle_policy.ts`，種子是使用者與 `replyId`，同一則重送結果不變。今天這一串 AI 回了幾次，Edge 數分支裡看得到的；DB 另外連還在等的一起數，滿 6 次照樣存你的回覆、不建 AI 列（M2 回 `ai_capped`）。粗俗詞（含羞辱型）對她記 `boundary`，歧視貶稱記 `public_hostile`，兩個都命中就兩個都記（對她的 `boundary` 不因為有貶稱就不記）；這些都不建 AI 列，你的回覆照樣存。她上班中（現在的時段在她的安靜時段裡）時，延到這一段安靜時段結束（作息表下一個不安靜的時段開始）再加 0–120 分鐘，至少照白天的 10–90 分鐘：日班的她早上收到，午休（11–13 點）才回；下午收到，17–19 點回；傍晚上班的髮型師 19–21 點回。這一段一路到深夜的（晚上的課、晚班），下班算 23 點，照深夜那一欄：夜貓型 23:05–23:30，作息規律的延到隔天早上 8–10 點；傍晚送出的到隔天 8 點超過 14 小時，照上限（隔天 7 點多到 9 點）。延到幾點都照分鐘算。深夜那一欄的隔天 8–10 點沒看她早上的安靜時段，早上上班或上課的她（日班、瑜伽老師、健身教練）會在上班中回；這照 7.5 的字面、改之前就是這樣，PR-7c 再決定要不要改（預審 P3）。顯示時刻一定在 M2 容許的範圍內（現在起 900 分鐘內；延遲最長 840 分鐘）。
+- **決策閘與延遲**（7.4、7.5）：照 `circle_policy.ts`，種子是使用者與 `replyId`，同一則重送結果不變。今天這一串 AI 回了幾次，Edge 數分支裡看得到的；DB 另外連還在等的一起數，滿 6 次照樣存你的回覆、不建 AI 列（M2 回 `ai_capped`）。粗俗詞（含羞辱型）對她記 `boundary`，歧視貶稱記 `public_hostile`，兩個都命中就兩個都記（對她的 `boundary` 不因為有貶稱就不記）；這些都不建 AI 列，你的回覆照樣存。她上班中（現在的時段在她的安靜時段裡）時，延到這一段安靜時段結束（作息表下一個不安靜的時段開始）再加 0–120 分鐘，至少照白天的 10–90 分鐘：日班的她早上收到，午休（11–13 點）才回；下午收到，17–19 點回；傍晚上班的髮型師 19–21 點回。這一段一路到深夜的（晚上的課、晚班），下班算 23 點，照深夜那一欄：夜貓型 23:05–23:30，作息規律的延到隔天早上 8–10 點；傍晚送出的到隔天 8 點超過 14 小時，照上限（隔天 7 點多到 9 點）。延到幾點都照分鐘算。深夜那一欄的隔天 8–10 點沒看她早上的安靜時段，早上上班或上課的她（日班、瑜伽老師、健身教練）會在上班中回；這照 7.5 的字面、改之前就是這樣，PR-7c 再決定要不要改（預審 P3）；Bruce 選定維持（修訂二十九）。顯示時刻一定在 M2 容許的範圍內（現在起 900 分鐘內；延遲最長 840 分鐘）。
 - **重送**：回應掉了、App 用同一個 `replyId` 重送時，你這一串的分支裡已經有這一則，就不再看貼文與對象、不再算誰回，直接交給 M2 判重：回 200「送出了」與今天的則數，不再扣額度、不建 AI 列。剛好跨過 7 天邊界、或貼文讀不到時也一樣，不會讓 App 以為沒送出。分支裡同一個 id 的是 AI 的列時不算重送。同時重送（上一次的請求還在 M2 的交易裡，讀分支時還沒寫進去）時，這次要回 404／500 之前再看一次分支，那一筆已經在就當重送；窗口縮小了，沒有完全關掉（第一筆還沒 commit 時照樣回錯，App 用同一個 id 再送一次就好）。
 - **已知限制**（`replyId` 由 App 產生）：改過的 App 可以多換幾個 id，挑會讓 AI 回的那一個（決策閘的種子用 id）。只影響他自己，每一則照樣扣額度，額度就是上限。要擋得改成伺服器產生 id（重送就不冪等）或加伺服器密鑰，這次不做。
 - **單串的分支**（8.3、8.5）：旗標開著時，單串一起讀你這一串的分支（M2 的 `list_practice_circle_branch`：你的回覆全部，AI 只有到了顯示時刻的回覆與按讚），回 `myBranch`，每一則是 `{key, parentKey, mine, author, body, postedAt, likes, likedByMe, likedBy}`。分支從貼文本身與看得到的全域留言往下長：你的回覆底下只接 AI 的回應，AI 的回覆底下只接你的；接不上的（回的那則留言不顯示了、AI 不在名冊）連同底下整串不顯示，跟全域留言的規則一樣。AI 的按讚掛在你那一則的 `likedBy`（讚數 1）。照建立的時刻排，同一刻你的排前面；AI 回覆的 `postedAt` 是它出現的時刻。貼文的回覆數加上分支的則數，`thread.myBranchCount` 是分支的則數。按讚的旗標也開著時，AI 給你的回覆帶 `likedByMe`；你自己的回覆不讀也不標（它的讚是 AI 按的）。讀不到分支回 500 讓 App 重試，不回少了你自己留言的串（少了會以為沒送出、再送一次）。貼文帶 `canReply`（旗標開著才有；在 feed 的 7 天內才是 true，同 `canLike`）。
 - **log**：每次送出記一筆 `practice_circle_reply`：結果、回應者的種類、有沒有換人、閘的決定，不記內文與帳號（監控回覆率用，PR-7c 的離線抽檢也看它）。
 - **PR-8 要照做的**：回覆框看 `features.replies` 與貼文的 `canReply`；`replyId` 用小寫 UUID，重送用同一個；`capped: true` 時顯示 D8 的字（「今天的回覆次數用完了，明天 00:00 重置」）；404 是看不到了；自己的回覆不出現回覆按鈕（7.3）；送出成功就用 `replyKey` 把樂觀插入的那一則換成正式節點。
 - **不在 PR-7b 做的**：AI 回覆的生成、背景與懶補、D27 保險絲、模型呼叫的限流（PR-7c；那裡另外設一個只管生成的開關：留言的旗標一關，你自己的回覆 `myBranch` 也跟著不見，不適合當生成的殺開關）；動態與個人頁的分支筆數、「串預覽優先顯示有你參與的子串」（8.3），那裡的 `myBranchCount` 仍是 0；活動頁、回報、靜音（送出時也要擋被靜音的帳號）、把今天的留言則數放進使用者狀態（PR-7d）。
+
+**PR-7c AI 回覆生成定案**（修訂二十九；`circle_reply_prompt.ts` 的祖先路徑、prompt、輸出解析與要不要審稿，`circle_reply_gen.ts` 的生成與懶補，都由 `circle_feed_handler.ts` 呼叫）：
+
+- **開關**：`MOMENT_CIRCLE_REPLY_GEN_ENABLED` 要嚴格是 `"true"`，而且留言的旗標也開著、有 DeepSeek 的 key、設了 D27 的每日預算 `CIRCLE_DEEPSEEK_DAILY_USD`，才會生成（13.3）。沒設預算就不生成（預審 P3-5）：全域生成另有 M1 每天的認領上限，per-user 的回覆沒有全站的上限，只靠保險絲擋總花費。開關開著卻沒設預算時，送出與串詳情各記一筆 `practice_circle_reply_gen_needs_budget`（只有事件名），查得到為什麼沒有回（預審第 2 輪 P3-B）。關著時留言照收、決策閘照算，AI 列照樣建好等著（就是「沒有回」），不叫模型、不讀等著的列；回應跟開著時一樣，App 分不出來。它是 per-user 生成的殺開關（11.3）：一關，新的生成就停，使用者自己的回覆照樣看得到。再打開時，關著那段時間建的列，預定時刻還沒過 24 小時的，打開串詳情時照樣補。
+- **兩個時機，都在回應送出之後的背景**（`waitUntil`，同全域生成的 25 秒），不拖慢回應：
+  - 送出：M2 建了等生成的那一列（閘說 reply）就馬上生成那一則。重送、按讚、ignore、`ai_capped` 不生成；背景沒做完的交給懶補。
+  - 打開串詳情（懶補）：只補 7 天內的貼文（M3 那一節；過了的串照樣讀得到你的分支，那一則就是沒有回，預審 P3-1）。你在這一串有還沒等到 AI 回應、建立不到 39 小時的回覆（AI 最晚 15 小時後出現，再加 24 小時），才讀等著的列，多數請求省掉這次讀取。挑同一串、能認領（還沒用完 2 次、沒有人租著）、預定顯示時刻沒過 24 小時的，照該出現的順序最多 2 則。超過 24 小時就不補（Bruce 選定）：隔一天以上才冒出來的回覆反而奇怪。懶補生成的，預定時刻已經過了就在生成完的那一刻出現（M2 的 commit 取比較晚的那個），下次打開看得到；還沒到的照原本的時刻。動態與個人頁不懶補（它們到 PR-7d 才有分支）。
+- **每一則**：D27 保險絲 → 認領（每次用新的 token；M2 同一筆交易計模型呼叫的限流，每位使用者每分鐘 6、每天 60，測試帳號不計，5.3）→ 接上祖先路徑 → 她回的時候讀關係（送出時讀過同一位就不再讀）→ 模型（JSON、最多 200 tokens、溫度 0.9）→ 守門（7.6）→ 要審稿的先再看一次保險絲、再審稿 → commit。失敗一律 release、不寫罐頭；第二次失敗 M2 轉 exhausted，那一則永遠不回。被限流時沒有認領，那一列照樣等著，之後懶補。保險絲燒斷時不認領，同一個請求裡後面的也不認領（同全域生成），那一則就是「沒有回」。認領之後的意外錯誤也 release，不留著租約。commit 失敗或被 M2 拒絕時不 release：租約 2 分鐘過期後懶補可以接手。
+- **時間**：剩不到 3 秒就不認領（付了限流卻來不及 commit）；認領前還不知道回應者是誰，這一串可能要審稿（有條件領域或熱度 2 以上）時要剩 6 秒，不然認領了也來不及叫模型（預審 P3-6）；要審稿的，生成要在死線前 3 秒結束，留時間給審稿。碰到死線時，還有第二次機會的不 release，租約過期後懶補接手；最後一次才 release（轉 exhausted），最多等 1 秒（同全域生成）。
+- **她判斷越界**：模型回的 `boundary` 只對她有用，記在使用者那一則（M2 的 `p_boundary`，足跡記憶用），回或不回都記；路人與城市帳號的不記。按讚又說越界是矛盾的，當成不回（不對越界的留言按讚）。
+- **審稿**（7.6、4A.7）：她以外的回應者，在有條件領域或熱度 2 以上的串裡，而且模型決定回一句時才審（按讚、不回不審）。審稿跟生成共用同一次認領，不另外扣額度，也不佔 M1 的全域審稿帳本；花費照樣記進 D27。審稿的虛構名單是 prompt 裡出現的每一位帳號：貼文作者、回應者、路徑上每一位 AI 留言者（只列名冊找得到的；不然草稿提到路徑上別的留言者會被當成真人，預審 P3-3）。沒過就 release；log 只記違規代碼，認不得的一律 `other`，不記審稿模型寫的原文（它可能夾帶使用者寫的字，預審 P3-2）。她只在自己的貼文底下回，她的貼文熱度最多 1、不在有條件領域，所以不審。
+- **她的打字習慣**：`PRACTICE_REPLY_STYLE_ENABLED` 是 `"true"` 才帶（同 Moments；`"test"` 不影響公開的內容），只帶打字表面（標點、哈哈、表情符號、語尾助詞、錯字），不帶私訊的節奏與邀約反應。
+- **熱度**：用這一串第一波存的；還沒有留言時照算（同全域生成，爆文是最高）。
+- **花費與 log**：每次模型呼叫（成功或失敗）與審稿都照實際用量記進 D27 的帳本，跟全域生成共用每日預算 `CIRCLE_DEEPSEEK_DAILY_USD`。每次生成記一筆 `practice_circle_reply_gen`：來源（送出或懶補）、結果、回應者的種類、第幾次、有沒有審稿、模型的決定；不記帳號、貼文與內文。
+- **寫入範圍**：只呼叫 M2 的四支 AI 回覆 RPC（認領、commit、release、列出等著的）與 D27 的帳本，只讀花費表（原始碼測試守住，12.3）。
 
 ### 7.3 誰來回
 
@@ -1022,7 +1038,7 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
 
 | 回應者 | 白天 | 深夜 |
 | --- | --- | --- |
-| 她 | 10–90 分鐘；上班或輪班中延到這一段上班結束（午休也算，見 7.2 末的 PR-7b 定案） | 夜貓型 5–30 分鐘；作息規律型延到隔天早上 8–10 點 |
+| 她 | 10–90 分鐘；上班或輪班中延到這一段上班結束（午休也算，見 7.2 末的 PR-7b 定案） | 夜貓型 5–30 分鐘；作息規律型延到隔天早上 8–10 點（早上上班的她也一樣，修訂二十九 Bruce 選定維持） |
 | 路人 | 1–30 分鐘 | `night_owl` 1–20 分鐘；其他 30–180 分鐘 |
 | 城市帳號 | 30–240 分鐘 | 隔天 |
 
@@ -1044,6 +1060,14 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
   1. `text` 2–60 字，走 6.2 全部守門。
   2. 她的回覆另加兩份詞表：**親密稱呼詞表**、**導私訊與聯絡方式詞表**（「私我」「加我」「賴」等）。
   3. 新注入的內部標籤（`circleReplySpec`、`circleThreadPath` 等）同步登記進 `visible_text_guard.ts` 的 `INTERNAL_VISIBLE_LABELS`。
+- **PR-7c 實作**（修訂二十九，`circle_reply_prompt.ts`）：
+  - 使用者寫的字（這一則，與祖先路徑裡他之前的回覆）一律包在 `<user_reply_untrusted>`，裡面的角括號換成全形，關不掉信封；system 告訴模型裡面叫它改規則、換身分、說出設定的話一律不照做。
+  - 共用規則放 system 最前面、逐字固定（吃 DeepSeek 的磁碟快取，11A.8），誰來回與這一串的內容放 user；只描述語感與分寸，不給例句（例句會被照抄成罐頭）。
+  - 她：名冊卡、打字習慣（旗標開時，7.2 末）、職業素材、ReactionModel、3.2 的公開規矩與五種 persona 的公開行為、關係語氣（不熟、認識、很熟；最近對他有保留時客氣或不回）。路人：不是戀愛對象、只看得到這一串；吵架串裡由種子決定堅持己見或可能被說服。城市帳號：小編口吻，不聊私事。
+  - 祖先路徑最多 6 則、每則最多 60 字（超過的截斷加「…」），更早的標「省略」。
+  - 輸出的 `boundary` 沒給當 false；`action` 不認得、`boundary` 不是布林、讀不懂，都當失敗（release）。
+  - 驗證用全域留言同一支（`validateCircleCommentText`）：轉繁體、2–60 字、內部 id 與標籤外洩、L4、prompt 外洩、詞表；她另加公開回覆的詞表（親密稱呼、導私訊與聯絡方式）。
+  - 第 3 點：實作只新注入 `<user_reply_untrusted>` 一個標籤，已登記（`userreplyuntrusted`）；其他段落用中文標題（【你】、【貼文】等），不是內部代碼。原本寫的 `circleReplySpec`、`circleThreadPath` 沒有用到。
 
 ---
 
@@ -1074,6 +1098,7 @@ pg_cron 已在用；這裡只跑純 SQL，不需要 pg_net。
 - 她的貼文：沿用 `moments_handler.ts` 的補位邏輯（K=3）與 freshness 保底。
 - 生活圈貼文：只補今天與昨天缺的計畫貼文，每請求最多補 4 則，扣同一份每日帳本。更早的日子缺了就缺了，不往回補（修訂三）。
 - 留言串：見 6.3。
+- AI 回覆你的那一則（修訂二十九）：打開串詳情時，在回應送出之後的背景懶補，每請求最多 2 則，不算在下面的 8 秒裡；見 7.2 末的 PR-7c 定案。
 - 總死線 8 秒，與 K 無關；未完成的留給下次請求或背景 job。
 - 缺內容時照樣回已有的，**不塞罐頭、不報錯**。這裡的「缺」是還沒生成；需要的貼文讀不到（DB 錯誤）時回錯誤，讓 App 顯示重試，不回殘缺的一頁（修訂十八，Bruce 選定）。
 
@@ -1204,7 +1229,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | 路人與城市貼文 | 全域 | **DB 帳本**：每天最多 44 則 × 3 attempts＝132 次認領 | 約 50 次／天 |
 | 留言串 | 全域 | **DB 帳本**：每天最多 400 次認領 | 約 143 次／天 |
 | 審稿（4A.7） | 全域 | **DB 帳本**：每天最多 200 次 | 約 45 次／天 |
-| AI 回覆 | per-user | 方案額度（D7）＋ `practice_circle_reply` 每分鐘 6、每天 60 | 依使用者活躍度 |
+| AI 回覆 | per-user | 方案額度（D7）＋ 模型呼叫的限流每分鐘 6、每天 60（scope `practice_circle_reply`，M2 認領時計）；每則最多認領 2 次；D27 保險絲（修訂二十九） | 依使用者活躍度 |
 | 按讚、已讀、計數、排序 | 狀態 | 不叫模型 | — |
 
 ### 11.2 Token 量級
@@ -1227,7 +1252,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 - DB 帳本（全域）。
 - per-user 額度與限流。
 - **DeepSeek 每日花費保險絲**（D27，修訂二）：依實際 usage 估算當日花費，超過 `CIRCLE_DEEPSEEK_DAILY_USD` 就停掉新生成（11A.8）。
-- 殺開關：`MOMENT_CIRCLE_REPLIES_ENABLED=false` 立刻停掉 per-user 生成；`MOMENT_CIRCLE_GEN_ENABLED=false` 停掉全域生成，只讀既有內容。
+- 殺開關：`MOMENT_CIRCLE_REPLY_GEN_ENABLED` 不是 `"true"` 就停掉 per-user 生成，使用者照樣能留言、看得到自己的回覆，只是沒有人回（修訂二十九）；`MOMENT_CIRCLE_REPLIES_ENABLED` 關掉連留言一起停；`MOMENT_CIRCLE_GEN_ENABLED=false` 停掉全域生成，只讀既有內容。
 
 ### 11.4 額度與方案
 
@@ -1419,6 +1444,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 - `circle_prompt.ts` 的貼文與串生成函式不得 import 任何 per-user 型別或模組（turns、thread、memory、replies、likes）。
 - 她的公開回覆 prompt 不得 import 私訊逐字稿、`memorySummary`、`recent_facts` 相關模組；只准拿關係階段與 mood。
 - per-user 生成的輸出只能寫 `practice_circle_replies`，永遠不寫全域表。
+- PR-7c（修訂二十九）：`circle_reply_gen.ts` 與 `circle_reply_prompt.ts` 執行期 import 得到的所有模組，碰不到私訊的 prompt 與 handler、全域生成與 M1 的寫入（`prompt.ts`、`handler.ts`、`circle_feed_handler.ts`、`circle_generate.ts`、`circle_store.ts`），原始碼裡也不出現 `memory_summary`、`recent_facts`、`practice_chat_sessions`、`practice_relationship_threads`、`practice_hint_requests` 這些字。她的關係由 `circle_feed_handler.ts` 讀好（只讀四欄，7.2 末），只把關係階段與 mood 傳進來。生成只呼叫 M2 的四支 AI 回覆 RPC 與 D27 的帳本（測試數過每一次呼叫）。
 
 ### 12.4 內容安全
 
@@ -1459,7 +1485,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | `circle_prompt.ts` | 路人貼文、留言串、AI 回覆的 prompt |
 | `circle_validate.ts` | JSON 解析、長度、守門、四份詞表 |
 | `circle_feed_handler.ts` | feed、thread、profile、activity、like、report |
-| `circle_reply_handler.ts` | 回覆寫入、決策閘、背景生成、懶補 |
+| `circle_reply_handler.ts` | 回覆寫入、決策閘、背景生成、懶補（實作沒有這支，修訂二十九：拆成 `circle_reply.ts`（PR-7b）、`circle_reply_prompt.ts` 與 `circle_reply_gen.ts`（PR-7c），都由 `circle_feed_handler.ts` 呼叫） |
 | `circle_footprint_memory.ts` | 聊天端足跡記憶與開場引用 |
 | `circle_cost.ts`（修訂十四） | DeepSeek 花費估算與 D27 保險絲（PR-4a） |
 | `circle_store.ts`（修訂十五） | M1 RPC 的型別包裝（PR-4b） |
@@ -1467,14 +1493,16 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | `circle_draft.ts`（修訂十五） | 模型輸出的解析與守門（PR-4b） |
 | `circle_generate.ts`（修訂十五） | 全域生成：補貼文、發布爆文、補下一波留言（PR-4b） |
 | `circle_feed.ts`（修訂十六） | feed 的純函式：游標、同頁輕排序、題材節奏、熱門話題、作者卡、可見留言（PR-4c） |
+| `circle_reply_prompt.ts`（修訂二十九） | AI 回覆你的那一則：祖先路徑、prompt、輸出解析與守門、要不要審稿（純函式，PR-7c） |
+| `circle_reply_gen.ts`（修訂二十九） | AI 回覆的生成與懶補：保險絲、認領、模型、審稿、commit、release（PR-7c） |
 
 每個檔案都有對應的 `*_test.ts`。
 
 ### 13.2 改動既有檔（純加法）
 
 - `handler.ts`：新 mode dispatch；chat 路徑加 `quotedMomentRef` 驗證與兩個記憶區塊。
-- `_shared/model_rate_limit.ts`：新增 scope `practice_circle_reply: { perMinute: 6, perDay: 60 }`。
-- `visible_text_guard.ts`：登記新標籤。
+- `_shared/model_rate_limit.ts`：新增 scope `practice_circle_reply: { perMinute: 6, perDay: 60 }`。（修訂二十九更正：這支沒改。限流由 M2 的 `reserve_practice_circle_ai_reply` 在認領時呼叫 `increment_model_usage` 計，上限從 `circle_user_db_contract.ts` 的 `CIRCLE_REPLY_RATE_LIMITS` 帶進去，5.3。）
+- `visible_text_guard.ts`：登記新標籤（PR-7c 登記 `userreplyuntrusted`，修訂二十九）。
 - `moments_handler.ts`：抽出她的貼文補位函式供新 feed 共用。**行為不變**，既有測試全綠。
 - `_shared/model_pricing.ts`（修訂二）：新增 `DEEPSEEK_FLASH_PRICING`（離峰、尖峰、快取命中與未命中），附來源與日期；這支檔維持 TS 側唯一定價來源。PR-4a 已加 `DEEPSEEK_FLASH_PRICING` 與 `estimateDeepSeekCostUsd`。
 - `deepseek.ts`（修訂二）：回傳文字之外，也回傳 usage（快取命中與未命中的輸入 tokens、輸出 tokens），讓呼叫端能估花費。既有呼叫端只拿文字，行為不變。PR-4a 已加 `callDeepSeekWithUsage`；截斷（`deepseek_max_tokens`）與空回覆（`deepseek_empty_content`）DeepSeek 照樣計費，所以這兩種錯誤改丟帶著用量的 `DeepSeekCallError`，訊息字串不變。
@@ -1487,13 +1515,14 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | --- | --- |
 | `MOMENT_CIRCLE_ENABLED` | 新 feed 是否回應 `features.circle` |
 | `MOMENT_CIRCLE_GEN_ENABLED` | 全域生成 |
-| `MOMENT_CIRCLE_REPLIES_ENABLED` | per-user 回覆（PR-7b 起，修訂二十八）：收 `practice_circle_reply`、單串帶 `myBranch`、貼文帶 `canReply`、`features.replies` 是 true。打開前要先有 PR-7c（AI 回覆的生成）、更新隱私說明（12.1）與 App 的回覆框（PR-8）。關著時完全不碰分支，回應跟之前一樣；也是 per-user 生成的殺開關（11.3），PR-7c 另外設一個只管生成的開關（它一關，使用者自己的回覆也看不到） |
+| `MOMENT_CIRCLE_REPLIES_ENABLED` | per-user 回覆（PR-7b 起，修訂二十八）：收 `practice_circle_reply`、單串帶 `myBranch`、貼文帶 `canReply`、`features.replies` 是 true。打開前要先有 PR-7c（AI 回覆的生成）、更新隱私說明（12.1）與 App 的回覆框（PR-8）。關著時完全不碰分支，回應跟之前一樣。關掉它，per-user 生成也跟著停，但連使用者自己的回覆都看不到；只停生成用下一列（修訂二十九） |
+| `MOMENT_CIRCLE_REPLY_GEN_ENABLED`（修訂二十九） | AI 回覆的生成（PR-7c）：要嚴格是 `"true"`、留言的旗標也開著、有 DeepSeek 的 key、設了 `CIRCLE_DEEPSEEK_DAILY_USD` 才生成；送出後與打開串詳情時在回應送出之後的背景做，花費跟全域生成共用 `CIRCLE_DEEPSEEK_DAILY_USD`。關著時留言照收、AI 列照樣等著（沒有回），不叫模型、不讀等著的列，回應不變。這是 per-user 生成的殺開關（11.3）。沒設每日預算就不生成（per-user 的生成沒有全站的認領上限，預審 P3-5），送出與串詳情記一筆 `practice_circle_reply_gen_needs_budget`。打開前先看過離線抽檢（16） |
 | `MOMENT_CIRCLE_LIKES_ENABLED`（修訂二十四） | 按讚：讀 `likedByMe`、收 `practice_circle_like`、帶 `features.likes` 與 `canLike`。打開前要先套 M2、M3；隱私說明不用為按讚改（12.1，修訂二十七）。關著時完全不碰 M2，回應跟 PR-4c 一樣 |
 | `MOMENT_CIRCLE_FRIENDLY_INVITE` | D11 的競爭者行為 |
 | `MOMENT_CIRCLE_DM_QUOTE_ENABLED` | 私訊引用 |
 | `MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED` | 足跡記憶 |
 | `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` | 開哪些有條件領域，逗號分隔（例如 `D02,D05,D06,D08,D18,D22`）；留空＝全部不開。要關掉政治或性別題材，改這個值就好，不必改程式 |
-| `CIRCLE_DEEPSEEK_DAILY_USD`（修訂二） | D27 保險絲的每日預算（USD），例如 `3`；空、未設或非正數＝保險絲關、零 DB 讀寫（同 `PRACTICE_COST_FUSE_DAILY_USD` 慣例） |
+| `CIRCLE_DEEPSEEK_DAILY_USD`（修訂二） | D27 保險絲的每日預算（USD），例如 `3`；空、未設或非正數＝保險絲關、零 DB 讀寫（同 `PRACTICE_COST_FUSE_DAILY_USD` 慣例）。AI 回覆的生成沒設就不接（修訂二十九） |
 | `CIRCLE_LAUNCH_DATE`（修訂十） | 生活圈上線日（台北日期），爆文排程從這天起算；沒設就不排爆文（4A.9） |
 | `CIRCLE_VIRAL_DISABLED`（修訂八） | 停用的爆文 id，逗號分隔；排程在排到的那天跳過，已發的從 feed 隱藏（4A.9） |
 
@@ -1611,7 +1640,7 @@ PR-5 第二張（唯讀）實作時定的細節（修訂十九），第 2 節的
 | 素材（修訂四） | 名冊 100 個 `assetId` 都有對應檔案；每張 256×256；單檔 ≤ 40 KB、總量 ≤ 4 MB；資料夾裡沒有名冊以外的檔案 |
 | 爆文庫（修訂八） | 20 則 id 唯一；作者都在名冊、彼此不重複；20 張配圖都在 manifest 且 status 為 ready；文字過詞表與 L4 守門（只有 V18 豁免性暗示）；每則只排一次；每天正好 2 則（季節不符時可以少）；時段與季節符合；`CIRCLE_VIRAL_DISABLED` 跳過與隱藏；`circle_viral_posts.ts` 只被 `circle_schedule.ts` 匯入（不當補位） |
 | 配圖額度（修訂九） | 庫存圖全站每天最多 6 張，同時挑也不超過（原子計數）；額度用完時路人只發文字；爆文專屬圖不算在 6 張裡 |
-| 離線品質抽檢（需 Eric 授權花費） | 抽 200 串：真人、政黨、品牌零命中；男女都有；她的公開回覆零違反邊界；路人零調情。另外有條件領域各抽 50 則人工看，娛樂性也打分（好笑、像真的、會想留言）。PR-4b 與 PR-7c 各一次（PR-7c 那次抽約 200 則 AI 回覆，估計不到 $0.2，修訂二十八） |
+| 離線品質抽檢（需 Eric 授權花費） | 抽 200 串：真人、政黨、品牌零命中；男女都有；她的公開回覆零違反邊界；路人零調情。另外有條件領域各抽 50 則人工看，娛樂性也打分（好笑、像真的、會想留言）。PR-4b 與 PR-7c 各一次（PR-7c 那次抽約 200 則 AI 回覆，估計不到 $0.2，修訂二十八）。PR-7c 的腳本在 `tools/circle-reply-sample/`（修訂二十九）：預設不連網，用假模型跑完整條流程、印出則數與估計花費；要同時帶 `--run --confirm-paid --max-calls=<上限> --budget-usd=<上限>` 而且有 key 才真的呼叫 DeepSeek，每次呼叫前先預留最壞情況的花費，到了上限就停；Eric 授權後才跑 |
 
 ---
 
@@ -1641,6 +1670,7 @@ PR-5 第二張（唯讀）實作時定的細節（修訂十九），第 2 節的
 - **telemetry**：`ai_logs` 新 mode 標記 `circle_post`、`circle_thread`、`circle_reply`。另記：
   - 守門打回原因分布、`exhausted` 比例。
   - 每人每日回覆數分布、AI 回覆的 reply／like／ignore 比例。
+  - AI 回覆的生成結果（`practice_circle_reply_gen` 的 `outcome`：committed、各種 release、fuse_blown、rate_limited、deadline），送出與懶補分開看（修訂二十九）。
   - 從貼文進私訊的轉換率。
 - **第一週要看的數字**：
   - 守門打回率 < 5%。

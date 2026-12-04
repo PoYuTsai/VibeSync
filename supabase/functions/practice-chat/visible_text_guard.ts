@@ -100,6 +100,9 @@ const INTERNAL_VISIBLE_LABELS = [
   // 可見輸出守門。難度名稱本身（輕鬆／一般／挑戰）不進表：是自然中文詞，
   // 會外洩的只有標籤本身。
   "difficultycoachingstandard",
+  // 生活圈 AI 回覆你的 prompt（circle_reply_prompt.ts，規格 7.6）把使用者寫的字
+  // 包在 <user_reply_untrusted>；鐵則＝注入內部詞必同步擴可見輸出守門。
+  "userreplyuntrusted",
 ];
 
 // ── 第二刀（2026-08-24 Eric 拍板）：L4 拆兩類 ─────────────────────────

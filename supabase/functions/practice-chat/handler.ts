@@ -53,6 +53,7 @@ import {
   isCircleMode,
 } from "./circle_feed_handler.ts";
 import { parseCircleGenerationConfig } from "./circle_generate.ts";
+import { CIRCLE_REPLY_GEN_ENV } from "./circle_reply_gen.ts";
 import { MOMENT_IMAGE_BUCKET } from "./moments_constants.ts";
 import {
   type AppliedHintDecision,
@@ -291,6 +292,17 @@ function circleRepliesFlagOn(
   getEnv: (name: string) => string | undefined,
 ): boolean {
   return (getEnv("MOMENT_CIRCLE_REPLIES_ENABLED") ?? "") === "true";
+}
+
+/**
+ * AI 回覆的生成（PR-7c，13.3 的生成專用開關）：要嚴格是 "true"，而且留言的旗標也開著。
+ * 關著時留言照收、AI 列照樣等著（沒有回），完全不呼叫模型。
+ */
+function circleReplyGenFlagOn(
+  getEnv: (name: string) => string | undefined,
+): boolean {
+  return circleRepliesFlagOn(getEnv) &&
+    (getEnv(CIRCLE_REPLY_GEN_ENV) ?? "") === "true";
 }
 
 function elapsedMilliseconds(startedAt: number): number {
@@ -2542,6 +2554,16 @@ export function createPracticeChatHandler(
       const circleDeepSeekKey = deps.getEnv("DEEPSEEK_API_KEY") ?? "";
       const circleSupabaseUrl = deps.getEnv("SUPABASE_URL") ?? "";
       const circleSupabase = supabase as unknown as CircleHandlerSupabase;
+      // AI 回覆的生成開關開著卻沒設每日預算：不生成（預審 P3-5）。送出與串詳情各記一筆，查得到
+      // 為什麼沒有回（預審第 2 輪 P3-B）；只記事件名，不記帳號與內容。
+      if (
+        circleReplyGenFlagOn(deps.getEnv) &&
+        circleConfig.costBudgetUsd === null &&
+        (rawBody.mode === "practice_circle_reply" ||
+          rawBody.mode === "practice_circle_thread")
+      ) {
+        logWarn("practice_circle_reply_gen_needs_budget", {});
+      }
       const circleResult = await handlePracticeCircle({
         mode: rawBody.mode,
         body: rawBody,
@@ -2567,6 +2589,23 @@ export function createPracticeChatHandler(
           likesEnabled: circleLikesFlagOn(deps.getEnv),
           // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
+          // AI 回覆的生成（PR-7c）：自己的開關；花費跟全域生成共用 D27 的每日預算。沒設預算就不
+          // 生成：per-user 的生成沒有全站的認領上限，只靠保險絲擋總花費（預審 P3-5）。
+          replyGeneration: circleReplyGenFlagOn(deps.getEnv) &&
+              deps.callDeepSeekWithUsage && circleDeepSeekKey.length > 0 &&
+              circleConfig.costBudgetUsd !== null
+            ? {
+              supabase: circleSupabase,
+              callDeepSeek: deps.callDeepSeekWithUsage,
+              apiKey: circleDeepSeekKey,
+              costBudgetUsd: circleConfig.costBudgetUsd,
+              // 測試帳號不計 per-user 用量（同 moments 的 isTestAccount）。
+              countUserUsage: !TEST_EMAILS.includes(user.email || ""),
+              // 同 Moments：只有 "true" 才帶她的打字習慣（"test" 不影響公開的內容）。
+              replyStyleEnabled:
+                deps.getEnv("PRACTICE_REPLY_STYLE_ENABLED") === "true",
+            }
+            : null,
           waitUntil: deps.waitUntil,
           storagePublicUrlBase: circleSupabaseUrl.length > 0
             ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`

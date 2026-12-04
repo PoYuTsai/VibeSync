@@ -140,6 +140,32 @@ export function parseCircleReview(raw: string): CircleReviewVerdict {
   };
 }
 
+/** 審稿結果自己帶的代碼（不是模型寫的）：呼叫失敗、讀不懂、ok 是 false 卻沒列原因。 */
+const CIRCLE_REVIEW_OUTCOME_CODES = ["model_error", "unreadable", "not_ok"];
+
+/**
+ * 給 log 用的違規代碼。違規清單是審稿模型寫的字串，可能夾帶它看到的內文（AI 回你的那一句是在回
+ * 使用者寫的字）：只留認得的代碼（整個是代碼，或開頭是代碼、後面接的不是英數字或底線），其他
+ * 一律 `other`，不記原文（12.3）。
+ */
+export function circleReviewViolationCodes(
+  violations: readonly string[],
+): string[] {
+  const known: readonly string[] = [
+    ...CIRCLE_REVIEW_VIOLATIONS,
+    ...CIRCLE_REVIEW_OUTCOME_CODES,
+  ];
+  const codes = new Set<string>();
+  for (const violation of violations) {
+    const text = violation.trim().toLowerCase();
+    const code = known.find((c) =>
+      text.startsWith(c) && !/^[a-z0-9_]/.test(text.slice(c.length))
+    );
+    codes.add(code ?? "other");
+  }
+  return [...codes];
+}
+
 export interface CircleReviewRun extends CircleReviewVerdict {
   /** 這次審稿呼叫的用量（給花費保險絲記帳）；拿不到是 null。 */
   usage: DeepSeekUsage | null;

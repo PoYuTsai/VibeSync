@@ -4,18 +4,24 @@
 // `{ kind: "error" }` 或 null，不丟例外（同 circle_store.ts）。RPC 的名字、參數名與回傳欄位
 // 由 circle_user_store_test.ts 對 M2 migration 原文比對。
 //
-// 這裡讀寫的是使用者自己的資料（按讚、回覆、分支），只給讀取 mode、按讚與回覆的 mode 用；
-// 生成的模組（circle_generate.ts、circle_prompt.ts）不准 import 這支（12.3 的牆）。
+// 這裡讀寫的是使用者自己的資料（按讚、回覆、分支），給讀取 mode、按讚與回覆的 mode，以及
+// per-user 的 AI 回覆生成（circle_reply_gen.ts，PR-7c）用。全域生成的模組（circle_generate.ts、
+// circle_prompt.ts 與它們 import 的每一支）不准 import 這支（12.3 的牆）。
 import {
   buildModelRateLimitedPayload,
   classifyModelRateLimitError,
   type ModelRateLimitReason,
 } from "../_shared/model_rate_limit.ts";
 import {
+  CIRCLE_AI_REPLY_ACTIONS,
+  CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS,
+  CIRCLE_AI_REPLY_MAX_ATTEMPTS,
+  CIRCLE_AI_REPLY_MAX_DEPTH,
   CIRCLE_BRANCH_LIST_MAX_KEYS,
   CIRCLE_LIKES_LIST_MAX_KEYS,
   CIRCLE_REPLY_AUTHOR_KINDS,
-  CIRCLE_AI_REPLY_ACTIONS,
+  CIRCLE_REPLY_RATE_LIMITS,
+  type CircleAiReplyAction,
   type CircleLikeTargetKind,
 } from "./circle_user_db_contract.ts";
 import type { CircleBranchRow } from "./circle_reply.ts";
@@ -253,8 +259,17 @@ export async function listCircleBranch(
 // ── 送出回覆 ───────────────────────────────────────────────────────────────
 
 export type CircleInsertReplyResult =
-  /** 寫進去了。`aiCapped`：這一串今天 AI 已經回滿 6 次，沒建 AI 列。 */
-  | { kind: "posted"; aiCapped: boolean; repliesToday: number }
+  /**
+   * 寫進去了。`aiCapped`：這一串今天 AI 已經回滿 6 次，沒建 AI 列。`aiReplyId`：這次建的 AI 列
+   * （閘說 reply 是等生成的列、說 like 是 AI 的按讚；沒建是 null）。只給 Edge 排背景生成用，
+   * 不往 App 交（PR-7c）。
+   */
+  | {
+    kind: "posted";
+    aiCapped: boolean;
+    repliesToday: number;
+    aiReplyId: string | null;
+  }
   /** 同一個 id 重送：原本那筆已經在，不再寫、不再扣額度。 */
   | { kind: "duplicate"; repliesToday: number }
   | { kind: "quota_exceeded"; repliesToday: number }
@@ -318,11 +333,17 @@ export async function insertCircleUserReply(
   }
   const today = repliesToday as number;
   if (row.inserted) {
+    // AI 列的 id 形狀不對就當成沒有：留言已經寫進去了，不能回錯讓 App 以為沒送出；那一則
+    // 要是在等生成，下次打開這一串時懶補（PR-7c）。
+    const aiReplyId = typeof row.ai_reply_id === "string" &&
+        UUID_RE.test(row.ai_reply_id.toLowerCase())
+      ? row.ai_reply_id.toLowerCase()
+      : null;
     if (row.outcome === null || row.outcome === undefined) {
-      return { kind: "posted", aiCapped: false, repliesToday: today };
+      return { kind: "posted", aiCapped: false, repliesToday: today, aiReplyId };
     }
     if (row.outcome === "ai_capped") {
-      return { kind: "posted", aiCapped: true, repliesToday: today };
+      return { kind: "posted", aiCapped: true, repliesToday: today, aiReplyId };
     }
   } else {
     if (row.outcome === "duplicate") {
@@ -336,6 +357,226 @@ export async function insertCircleUserReply(
     kind: "error",
     message: `unknown outcome ${String(row.outcome)} (inserted ${String(row.inserted)})`,
   };
+}
+
+// ── AI 回覆的生成（PR-7c）──────────────────────────────────────────────────
+
+const AI_AUTHOR_KINDS = ["her", "passerby", "city"] as const;
+/** 分支裡回使用者的 AI 作者（CIRCLE_REPLY_AUTHOR_KINDS 去掉 user）。 */
+export type CircleAiAuthorKind = (typeof AI_AUTHOR_KINDS)[number];
+const NODE_REF_RE =
+  /^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export type CircleReserveAiReplyResult =
+  /** 認領到了：一併回生成要用的欄位（M2 在同一筆交易計了 per-user 用量）。 */
+  | {
+    kind: "claimed";
+    attemptCount: number;
+    postKey: string;
+    /** 回的是使用者的哪一則：`u:{uuid}`。 */
+    parentRef: string;
+    authorKind: CircleAiAuthorKind;
+    authorId: string;
+    depth: number;
+  }
+  /**
+   * 沒認領到：`not_found`、`leased`（別的請求正在生成）、`exhausted`（次數用完，包括這次才轉的），
+   * 或已經不是 pending（`ready`、`skipped`）。
+   */
+  | { kind: "unclaimed"; outcome: string }
+  /** per-user 的模型呼叫限流（每分鐘 6、每天 60）：整筆 rollback，那一列照樣 pending。 */
+  | { kind: "rate_limited"; reason: ModelRateLimitReason }
+  | { kind: "error"; message: string };
+
+/**
+ * `reserve_practice_circle_ai_reply`：認領一則等生成的 AI 回覆。每次認領都要用新的 token（M2 拿
+ * 舊 token 接手會 RAISE）。測試帳號不計 per-user 用量（`countUserUsage` false，伺服器依登入的
+ * 帳號判斷）。
+ */
+export async function reserveCircleAiReply(
+  supabase: CircleSupabaseClient,
+  opts: {
+    userId: string;
+    aiReplyId: string;
+    token: string;
+    countUserUsage: boolean;
+  },
+): Promise<CircleReserveAiReplyResult> {
+  const result = await call(supabase, "reserve_practice_circle_ai_reply", {
+    p_user_id: opts.userId,
+    p_ai_reply_id: opts.aiReplyId,
+    p_generation_token: opts.token,
+    p_minute_limit: CIRCLE_REPLY_RATE_LIMITS.perMinute,
+    p_daily_limit: CIRCLE_REPLY_RATE_LIMITS.perDay,
+    p_count_user_usage: opts.countUserUsage,
+    p_lease_seconds: CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS,
+  });
+  if (result.error) {
+    const reason = classifyModelRateLimitError(result.error.message);
+    return reason
+      ? { kind: "rate_limited", reason }
+      : { kind: "error", message: result.error.message };
+  }
+  const row = rowsOf(result.data)[0];
+  if (!row || typeof row.claimed !== "boolean") {
+    return { kind: "error", message: "reserve_practice_circle_ai_reply: bad row" };
+  }
+  if (!row.claimed) {
+    return typeof row.outcome === "string" && row.outcome !== ""
+      ? { kind: "unclaimed", outcome: row.outcome }
+      : {
+        kind: "error",
+        message: "reserve_practice_circle_ai_reply: unclaimed without outcome",
+      };
+  }
+  const attempt = row.attempt_count;
+  const depth = row.depth;
+  const parentRef = typeof row.parent_ref === "string"
+    ? row.parent_ref.toLowerCase()
+    : null;
+  if (
+    !Number.isInteger(attempt) || (attempt as number) < 1 ||
+    (attempt as number) > CIRCLE_AI_REPLY_MAX_ATTEMPTS ||
+    typeof row.post_key !== "string" || parentRef === null ||
+    !NODE_REF_RE.test(parentRef) ||
+    !(AI_AUTHOR_KINDS as readonly unknown[]).includes(row.author_kind) ||
+    typeof row.author_id !== "string" || row.author_id === "" ||
+    !Number.isInteger(depth) || (depth as number) < 0 ||
+    (depth as number) > CIRCLE_AI_REPLY_MAX_DEPTH
+  ) {
+    return { kind: "error", message: "reserve_practice_circle_ai_reply: bad claimed row" };
+  }
+  return {
+    kind: "claimed",
+    attemptCount: attempt as number,
+    postKey: row.post_key,
+    parentRef,
+    authorKind: row.author_kind as CircleAiAuthorKind,
+    authorId: row.author_id,
+    depth: depth as number,
+  };
+}
+
+export type CircleAiReplyWriteResult =
+  | { kind: "done" }
+  /** token 對不上或那一列已經不是 pending（例如租約過期、被別的請求接手）：什麼都沒寫。 */
+  | { kind: "rejected" }
+  | { kind: "error"; message: string };
+
+function writeResultOf(
+  result: CircleRpcResult,
+  fn: string,
+  column: "committed" | "released",
+): CircleAiReplyWriteResult {
+  if (result.error) return { kind: "error", message: result.error.message };
+  const row = rowsOf(result.data)[0];
+  if (!row || typeof row[column] !== "boolean") {
+    return { kind: "error", message: `${fn}: bad row` };
+  }
+  return row[column] ? { kind: "done" } : { kind: "rejected" };
+}
+
+/**
+ * `commit_practice_circle_ai_reply`：寫入模型的決定。reply 帶內文（1–80 字，產品守門 2–60 字），
+ * like 與 ignore 不帶內文。`boundary`：模型判定使用者那一則越界（記在使用者的列，足跡用）。
+ */
+export async function commitCircleAiReply(
+  supabase: CircleSupabaseClient,
+  opts: {
+    userId: string;
+    aiReplyId: string;
+    token: string;
+    action: CircleAiReplyAction;
+    body: string | null;
+    boundary: boolean;
+    model: string;
+  },
+): Promise<CircleAiReplyWriteResult> {
+  const fn = "commit_practice_circle_ai_reply";
+  const result = await call(supabase, fn, {
+    p_user_id: opts.userId,
+    p_ai_reply_id: opts.aiReplyId,
+    p_generation_token: opts.token,
+    p_action: opts.action,
+    p_body: opts.action === "reply" ? opts.body : null,
+    p_boundary: opts.boundary,
+    p_model: opts.model,
+  });
+  return writeResultOf(result, fn, "committed");
+}
+
+/**
+ * `release_practice_circle_ai_reply`：生成或驗證失敗時交還。不寫內文、不退次數與用量；第二次
+ * 失敗 M2 就轉成 exhausted，那一則永遠不回（不寫罐頭）。
+ */
+export async function releaseCircleAiReply(
+  supabase: CircleSupabaseClient,
+  opts: { userId: string; aiReplyId: string; token: string },
+): Promise<CircleAiReplyWriteResult> {
+  const fn = "release_practice_circle_ai_reply";
+  const result = await call(supabase, fn, {
+    p_user_id: opts.userId,
+    p_ai_reply_id: opts.aiReplyId,
+    p_generation_token: opts.token,
+  });
+  return writeResultOf(result, fn, "released");
+}
+
+/** 懶補的候選：這幾串裡還在等生成的 AI 回覆。 */
+export interface CirclePendingAiReply {
+  id: string;
+  postKey: string;
+  attemptCount: number;
+  /** 現在能不能認領（次數還沒用完，而且沒有人拿著租約）。 */
+  claimable: boolean;
+  /** 預定的顯示時刻。 */
+  visibleAt: string;
+}
+
+/**
+ * `list_practice_circle_pending_ai_replies`：唯讀，最早該出現的排前面。鍵去重後每 100 個一批；
+ * 任何一批讀不到、或有一列形狀不對就回 null（懶補這次就不做）。
+ */
+export async function listCirclePendingAiReplies(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  postKeys: readonly string[],
+): Promise<CirclePendingAiReply[] | null> {
+  const unique = [...new Set(postKeys)];
+  const rows: CirclePendingAiReply[] = [];
+  for (let i = 0; i < unique.length; i += CIRCLE_BRANCH_LIST_MAX_KEYS) {
+    const result = await call(
+      supabase,
+      "list_practice_circle_pending_ai_replies",
+      {
+        p_user_id: userId,
+        p_post_keys: unique.slice(i, i + CIRCLE_BRANCH_LIST_MAX_KEYS),
+        p_lease_seconds: CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS,
+      },
+    );
+    if (result.error || !Array.isArray(result.data)) return null;
+    for (const raw of result.data as unknown[]) {
+      if (raw === null || typeof raw !== "object") return null;
+      const r = raw as Row;
+      const id = typeof r.id === "string" ? r.id.toLowerCase() : null;
+      const visibleAt = isoOf(r.visible_at);
+      if (
+        id === null || !UUID_RE.test(id) || typeof r.post_key !== "string" ||
+        !Number.isInteger(r.attempt_count) || (r.attempt_count as number) < 0 ||
+        typeof r.claimable !== "boolean" || visibleAt === null
+      ) {
+        return null;
+      }
+      rows.push({
+        id,
+        postKey: r.post_key,
+        attemptCount: r.attempt_count as number,
+        claimable: r.claimable,
+        visibleAt,
+      });
+    }
+  }
+  return rows;
 }
 
 // ── 限流 ───────────────────────────────────────────────────────────────────
