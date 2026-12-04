@@ -4,8 +4,8 @@
 // `{ kind: "error" }` 或 null，不丟例外（同 circle_store.ts）。RPC 的名字、參數名與回傳欄位
 // 由 circle_user_store_test.ts 對 M2 migration 原文比對。
 //
-// 這裡讀寫的是使用者自己的資料（按讚、回覆、分支），給讀取 mode、按讚與回覆的 mode，以及
-// per-user 的 AI 回覆生成（circle_reply_gen.ts，PR-7c）用。全域生成的模組（circle_generate.ts、
+// 這裡讀寫的是使用者自己的資料（按讚、回覆、分支、靜音、回報），給讀取 mode、按讚、回覆與回報的
+// mode，以及 per-user 的 AI 回覆生成（circle_reply_gen.ts，PR-7c）用。全域生成的模組（circle_generate.ts、
 // circle_prompt.ts 與它們 import 的每一支）不准 import 這支（12.3 的牆）。
 import {
   buildModelRateLimitedPayload,
@@ -23,8 +23,11 @@ import {
   CIRCLE_REPLY_RATE_LIMITS,
   type CircleAiReplyAction,
   type CircleLikeTargetKind,
+  type CircleMuteKind,
+  type CircleReportReason,
 } from "./circle_user_db_contract.ts";
 import type { CircleBranchRow } from "./circle_reply.ts";
+import type { CircleMuteState } from "./circle_report.ts";
 import type { CircleRpcResult, CircleSupabaseClient } from "./circle_store.ts";
 
 /**
@@ -34,6 +37,12 @@ import type { CircleRpcResult, CircleSupabaseClient } from "./circle_store.ts";
  */
 export const CIRCLE_LIKE_RATE_SCOPE = "practice_circle_like";
 export const CIRCLE_LIKE_RATE_LIMITS = { perMinute: 30, perDay: 1000 } as const;
+/**
+ * 回報、靜音與取消靜音的 per-user 限流（PR-7d）：同按讚，不叫模型，擋的是濫用的寫入（靜音來回
+ * 切換 DB 不設限；回報每天 50 則由 M2 擋）。帳號最多靜音 200 個，每天 300 次夠用。
+ */
+export const CIRCLE_REPORT_RATE_SCOPE = "practice_circle_report";
+export const CIRCLE_REPORT_RATE_LIMITS = { perMinute: 30, perDay: 300 } as const;
 
 type Row = Record<string, unknown>;
 
@@ -141,6 +150,111 @@ export async function listCircleLikedKeys(
     }
   }
   return liked;
+}
+
+// ── 靜音與回報（D14、D24，PR-7d）─────────────────────────────────────────────
+
+function stringListOf(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((v) => typeof v === "string")
+    ? value as string[]
+    : null;
+}
+
+/**
+ * `get_practice_circle_user_state`：只取靜音的兩欄（未讀數與今天送了幾則給活動頁，PR-7e）。沒有
+ * 列時 M2 回空陣列。讀不到、或形狀不對（不是剛好一列、靜音的欄位不是字串陣列）回 null：呼叫端
+ * 分得出「沒有靜音」與「讀不到」（讀不到就回錯誤，不回含有被靜音內容的一頁）。給了 signal 就接到
+ * 查詢上，呼叫端的期限到了會真的取消（同 `listCircleLikedKeys`）。
+ */
+export async function getCircleMuteState(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<CircleMuteState | null> {
+  const result = await call(supabase, "get_practice_circle_user_state", {
+    p_user_id: userId,
+  }, opts.signal);
+  if (result.error || !Array.isArray(result.data)) return null;
+  const rows = rowsOf(result.data);
+  if (rows.length !== 1 || result.data.length !== 1) return null;
+  const authors = stringListOf(rows[0].muted_authors);
+  const topics = stringListOf(rows[0].muted_topics);
+  if (authors === null || topics === null) return null;
+  return { authors: new Set(authors), topics: new Set(topics) };
+}
+
+export type CircleSetMuteResult =
+  | { kind: "ok"; muted: boolean; changed: boolean }
+  | { kind: "cap_reached" }
+  | { kind: "error"; message: string };
+
+/**
+ * `set_practice_circle_mute`：靜音或取消靜音一個帳號（作者 id）或話題（領域代碼），冪等。帳號
+ * 最多 200 個，滿了回 cap_reached（取消靜音不受影響）。
+ */
+export async function setCircleMute(
+  supabase: CircleSupabaseClient,
+  opts: {
+    userId: string;
+    kind: CircleMuteKind;
+    value: string;
+    muted: boolean;
+  },
+): Promise<CircleSetMuteResult> {
+  const result = await call(supabase, "set_practice_circle_mute", {
+    p_user_id: opts.userId,
+    p_kind: opts.kind,
+    p_value: opts.value,
+    p_muted: opts.muted,
+  });
+  if (result.error) return { kind: "error", message: result.error.message };
+  const row = rowsOf(result.data)[0];
+  if (!row) return { kind: "error", message: "set_practice_circle_mute: no row" };
+  if (row.outcome === "cap_reached") return { kind: "cap_reached" };
+  if (row.outcome !== null && row.outcome !== undefined) {
+    return { kind: "error", message: `unknown outcome ${String(row.outcome)}` };
+  }
+  if (typeof row.muted !== "boolean" || typeof row.changed !== "boolean") {
+    return { kind: "error", message: "set_practice_circle_mute: bad row" };
+  }
+  return { kind: "ok", muted: row.muted, changed: row.changed };
+}
+
+export type CircleReportResult =
+  | { kind: "reported" }
+  | { kind: "duplicate" }
+  | { kind: "target_not_found" }
+  | { kind: "cap_reached" }
+  | { kind: "error"; message: string };
+
+/**
+ * `insert_practice_circle_report`：記一筆回報（帳號、對象的鍵、原因與時間；不存原文）。同一個
+ * 對象、同一個原因只記一次（duplicate）；每個台北日最多 50 則（cap_reached）。分支節點（`u:`）
+ * 要是自己看得到的 AI 回覆，不是回 target_not_found；貼文、留言與帳號 M2 只驗格式，看不看得到
+ * 由 Edge 判斷。
+ */
+export async function insertCircleReport(
+  supabase: CircleSupabaseClient,
+  opts: { userId: string; targetKey: string; reason: CircleReportReason },
+): Promise<CircleReportResult> {
+  const result = await call(supabase, "insert_practice_circle_report", {
+    p_user_id: opts.userId,
+    p_target_key: opts.targetKey,
+    p_reason: opts.reason,
+  });
+  if (result.error) return { kind: "error", message: result.error.message };
+  const row = rowsOf(result.data)[0];
+  if (!row) {
+    return { kind: "error", message: "insert_practice_circle_report: no row" };
+  }
+  const noOutcome = row.outcome === null || row.outcome === undefined;
+  if (row.reported === true && noOutcome) return { kind: "reported" };
+  if (row.reported === false) {
+    if (row.outcome === "duplicate") return { kind: "duplicate" };
+    if (row.outcome === "target_not_found") return { kind: "target_not_found" };
+    if (row.outcome === "cap_reached") return { kind: "cap_reached" };
+  }
+  return { kind: "error", message: "insert_practice_circle_report: bad row" };
 }
 
 // ── 分支 ───────────────────────────────────────────────────────────────────
@@ -581,7 +695,7 @@ export async function listCirclePendingAiReplies(
 
 // ── 限流 ───────────────────────────────────────────────────────────────────
 
-export type CircleLikeRateResult =
+export type CircleActionRateResult =
   | { kind: "allowed" }
   | {
     kind: "limited";
@@ -594,15 +708,42 @@ export type CircleLikeRateResult =
  * 每次按讚或取消讚計一次（不分成功失敗）。超限回 limited；計數表本身壞掉就放行
  * （按讚不花錢，同 enforceModelRateLimit 的 fail-open），呼叫端記 log。
  */
-export async function countCircleLikeToggle(
+export function countCircleLikeToggle(
   supabase: CircleSupabaseClient,
   userId: string,
-): Promise<CircleLikeRateResult> {
+): Promise<CircleActionRateResult> {
+  return countCircleAction(
+    supabase,
+    userId,
+    CIRCLE_LIKE_RATE_SCOPE,
+    CIRCLE_LIKE_RATE_LIMITS,
+  );
+}
+
+/** 每次回報、靜音或取消靜音計一次（不分成功失敗）；同按讚，計數表壞掉就放行（PR-7d）。 */
+export function countCircleReportAction(
+  supabase: CircleSupabaseClient,
+  userId: string,
+): Promise<CircleActionRateResult> {
+  return countCircleAction(
+    supabase,
+    userId,
+    CIRCLE_REPORT_RATE_SCOPE,
+    CIRCLE_REPORT_RATE_LIMITS,
+  );
+}
+
+async function countCircleAction(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  scope: string,
+  limits: { perMinute: number; perDay: number },
+): Promise<CircleActionRateResult> {
   const result = await call(supabase, "increment_model_usage", {
     p_user_id: userId,
-    p_scope: CIRCLE_LIKE_RATE_SCOPE,
-    p_minute_limit: CIRCLE_LIKE_RATE_LIMITS.perMinute,
-    p_daily_limit: CIRCLE_LIKE_RATE_LIMITS.perDay,
+    p_scope: scope,
+    p_minute_limit: limits.perMinute,
+    p_daily_limit: limits.perDay,
   });
   if (!result.error) return { kind: "allowed" };
   const reason = classifyModelRateLimitError(result.error.message);

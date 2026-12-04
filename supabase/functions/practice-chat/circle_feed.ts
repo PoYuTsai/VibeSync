@@ -1,8 +1,8 @@
 // 生活圈 feed 的純函式（PR-4c，規格 8.1、8.3、8.4）：游標、「為你推薦」的同頁輕排序
 // 與多樣性、題材節奏、熱門話題、作者卡、可見留言與串預覽。不碰 DB、不呼叫模型。
 //
-// 個人化的部分（你按過的讚、你的分支、靜音、你近 14 天互動過的話題）要等 M2
-// （PR-6），這裡先不加權，回傳的 `likedByMe`、`myBranchCount` 一律是預設值。
+// 個人化的部分（你按過的讚、你的分支、你近 14 天互動過的話題）由 handler 接 M2 之後補上，這裡
+// 不加權，回傳的 `likedByMe`、`myBranchCount` 一律是預設值。靜音（PR-7d）由呼叫端給名單。
 import {
   type CircleDomainCode,
   circleDomainLabel,
@@ -355,7 +355,10 @@ export interface CircleCommentView {
   likedByMe: boolean;
 }
 
-/** 留言的對外格式：鍵是 `{postKey}#w{wave}.{n}`（5.1）；作者不在名冊的整則略過。 */
+/**
+ * 留言的對外格式：鍵是 `{postKey}#w{wave}.{n}`（5.1）。作者不在名冊、或被你靜音（8.3，PR-7d）的
+ * 整則略過，接在底下的回覆跟著略過。讚數照全部到時間的留言排位算，靜音不會讓別則的讚數變動。
+ */
 export function circleCommentViews(opts: {
   postKey: string;
   waves: ReadonlyArray<
@@ -364,6 +367,8 @@ export function circleCommentViews(opts: {
   postedAt: Date;
   now: Date;
   isViral: boolean;
+  /** 被你靜音的帳號（回報與靜音的旗標關著時不給）。 */
+  mutedAuthors?: ReadonlySet<string>;
 }): CircleCommentView[] {
   const waveOf = new Map<number, number>();
   const all: CircleStoredComment[] = [];
@@ -378,7 +383,10 @@ export function circleCommentViews(opts: {
   circleVisibleComments(all, opts.postedAt, opts.now).forEach(
     (c, position) => {
       const author = circleAuthorView(c.author_kind, c.author_id);
-      if (!author || (c.parent_n !== null && dropped.has(c.parent_n))) {
+      if (
+        !author || opts.mutedAuthors?.has(c.author_id) ||
+        (c.parent_n !== null && dropped.has(c.parent_n))
+      ) {
         dropped.add(c.n);
         return;
       }

@@ -8,6 +8,8 @@ import {
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
 import {
+  CIRCLE_LIKES_READ_DEADLINE_MS,
+  CIRCLE_MUTE_READ_DEADLINE_MS,
   type CircleHandlerDeps,
   type CircleHandlerSupabase,
   handlePracticeCircle,
@@ -17,7 +19,11 @@ import type {
   CircleGenerationDeps,
 } from "./circle_generate.ts";
 import { circleDomain } from "./circle_content_types.ts";
-import { circleAuthorView, type CircleCommentView } from "./circle_feed.ts";
+import {
+  circleAuthorView,
+  type CircleCommentView,
+  circleCommentViews,
+} from "./circle_feed.ts";
 import {
   CIRCLE_HER_THREAD_COLUMNS,
   circleAiRepliesToday,
@@ -30,6 +36,7 @@ import {
   circleReplyResponder,
 } from "./circle_reply.ts";
 import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
+import { CIRCLE_REPORT_REASONS } from "./circle_user_db_contract.ts";
 import {
   circleThreadHeat,
   circleThreadWaveSize,
@@ -99,16 +106,57 @@ interface FakeOptions {
   aiReplies?: Record<string, Row>;
   /** M2：list_practice_circle_pending_ai_replies 回的列（照 p_post_keys 挑）。 */
   pendingAiReplies?: Row[];
+  /**
+   * M2（PR-7d）：USER 靜音的帳號與話題（get_practice_circle_user_state 回的；別的使用者都是
+   * 空的）。
+   */
+  muted?: { authors?: string[]; topics?: string[] };
+  /** M2：get_practice_circle_user_state 回錯誤。 */
+  muteReadError?: boolean;
+  /** M2：get_practice_circle_user_state 卡住（見 LikesStall）。 */
+  muteReadStall?: LikesStall;
+  /** M2：set_practice_circle_mute 回的列（預設照 p_muted 回 changed=true）。 */
+  setMuteRow?: Row;
+  setMuteError?: boolean;
+  /** M2：insert_practice_circle_report 回的列（預設記下來了）。 */
+  reportRow?: Row;
+  reportError?: boolean;
+  /** 讀 practice_profile_draw_events 失敗（抽到哪幾位她）。 */
+  drawError?: boolean;
 }
 
 /**
- * 讀讚卡住：等 `release` 才回。`honorsAbort` 時查詢支援 `.abortSignal()`（同 supabase-js），
- * 取消就立刻回錯誤並記下 `aborted`；不支援時取消沒有用，只能靠呼叫端不等它。
+ * 讀取卡住（讀讚、讀靜音名單）：等 `release` 才回。`honorsAbort` 時查詢支援 `.abortSignal()`（同
+ * supabase-js），取消就立刻回錯誤並記下 `aborted`；不支援時取消沒有用，只能靠呼叫端不等它。
  */
 interface LikesStall {
   release: Promise<void>;
   honorsAbort: boolean;
   aborted: boolean;
+}
+
+type StallReply = { data: unknown; error: { message: string } | null };
+
+/** 照 `stall` 卡住的查詢：放行時回 `result`。 */
+function stalledQuery(stall: LikesStall, result: StallReply) {
+  let settle!: (value: StallReply) => void;
+  const pending = new Promise<StallReply>((resolve) => {
+    settle = resolve;
+  });
+  stall.release.then(() => settle(result));
+  const query = {
+    then: pending.then.bind(pending),
+    abortSignal(signal: AbortSignal) {
+      if (stall.honorsAbort) {
+        signal.addEventListener("abort", () => {
+          stall.aborted = true;
+          settle({ data: null, error: { message: "AbortError" } });
+        });
+      }
+      return query;
+    },
+  };
+  return query;
 }
 
 function circleRow(opts: {
@@ -179,7 +227,7 @@ function fakeSupabase(options: FakeOptions) {
     })),
   ].map((row) => ({ ...row, created_at: "2026-11-01T00:00:00Z" }));
   const tables: Record<string, { rows: Row[]; error?: boolean }> = {
-    practice_profile_draw_events: { rows: drawRows },
+    practice_profile_draw_events: { rows: drawRows, error: options.drawError },
     subscriptions: {
       rows: options.subscriptions ?? [],
       error: options.subscriptionsError,
@@ -279,28 +327,8 @@ function fakeSupabase(options: FakeOptions) {
             k,
           ) => ({ target_key: k, target_kind: "post" }))
           : [];
-        const stall = options.likesReadStall;
-        if (stall) {
-          type Reply = { data: unknown; error: { message: string } | null };
-          let settle!: (value: Reply) => void;
-          const pending = new Promise<Reply>((resolve) => {
-            settle = resolve;
-          });
-          const result: Reply = { data, error: null };
-          stall.release.then(() => settle(result));
-          const query = {
-            then: pending.then.bind(pending),
-            abortSignal(signal: AbortSignal) {
-              if (stall.honorsAbort) {
-                signal.addEventListener("abort", () => {
-                  stall.aborted = true;
-                  settle({ data: null, error: { message: "AbortError" } });
-                });
-              }
-              return query;
-            },
-          };
-          return query;
+        if (options.likesReadStall) {
+          return stalledQuery(options.likesReadStall, { data, error: null });
         }
       } else if (fn === "set_practice_circle_like") {
         if (options.setLikeError) {
@@ -333,6 +361,36 @@ function fakeSupabase(options: FakeOptions) {
         data = (later ?? options.branchRows ?? []).filter((r) =>
           params.p_user_id === USER && keys.includes(String(r.post_key))
         );
+      } else if (fn === "get_practice_circle_user_state") {
+        if (options.muteReadError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        // 跟 M2 一樣：沒有列也回剛好一列，靜音的兩欄是空陣列。
+        const mine = params.p_user_id === USER;
+        data = [{
+          activity_seen_at: null,
+          intro_seen_at: null,
+          muted_authors: mine ? options.muted?.authors ?? [] : [],
+          muted_topics: mine ? options.muted?.topics ?? [] : [],
+          unread_activity: 0,
+          replies_today: 0,
+        }];
+        if (options.muteReadStall) {
+          return stalledQuery(options.muteReadStall, { data, error: null });
+        }
+      } else if (fn === "set_practice_circle_mute") {
+        if (options.setMuteError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        data = [
+          options.setMuteRow ??
+            { muted: params.p_muted, changed: true, outcome: null },
+        ];
+      } else if (fn === "insert_practice_circle_report") {
+        if (options.reportError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        data = [options.reportRow ?? { reported: true, outcome: null }];
       } else if (fn === "increment_model_usage") {
         if (options.rateLimitError) {
           return Promise.resolve({
@@ -428,7 +486,8 @@ type CircleTestMode =
   | "practice_circle_thread"
   | "practice_circle_profile"
   | "practice_circle_like"
-  | "practice_circle_reply";
+  | "practice_circle_reply"
+  | "practice_circle_report";
 
 async function call(
   mode: CircleTestMode,
@@ -1833,6 +1892,9 @@ const M2_CALLS = [
   "list_practice_circle_branch",
   "insert_practice_circle_user_reply",
   "increment_model_usage",
+  "get_practice_circle_user_state",
+  "set_practice_circle_mute",
+  "insert_practice_circle_report",
 ];
 
 /** 假 handler 的呼叫紀錄（資料庫讀寫、RPC、模型呼叫、事件），比對兩次請求走的路是否一樣。 */
@@ -4676,4 +4738,1106 @@ Deno.test("隱私牆（PR-7c）：AI 回覆的生成與它執行時載入的每�
     [...seen].some((href) => href.endsWith("/circle_user_store.ts")),
     "生成真的經過 M2 的封裝（不是繞過）",
   );
+});
+
+// ── 回報與靜音（PR-7d）──────────────────────────────────────────────────────
+
+const REPORTS_ON: Partial<CircleHandlerDeps> = { reportsEnabled: true };
+const REPORT_M2_CALLS = [
+  "get_practice_circle_user_state",
+  "set_practice_circle_mute",
+  "insert_practice_circle_report",
+];
+/** 有串的基本資料：pb_001 的貼文底下，一樓是 pb_002、二樓是 pb_003（回一樓）。 */
+/** 另加一則名冊裡的城市帳號的貼文（BASIC 的 city_taipei 不在名冊，本來就不顯示）。 */
+const MUTE_THREADS: FakeOptions = {
+  ...BASIC,
+  circlePosts: [
+    ...BASIC.circlePosts!,
+    circleRow({ author: "city_weather", hour: 15, topic: "D21" }),
+  ],
+  threads: [threadRow(POST_KEY, 0, COMMENTS)],
+};
+const PB_002_POST = `c:pb_002:${TODAY}:0`;
+const CITY_POST = `c:city_weather:${TODAY}:0`;
+
+/** 回報的請求：預設回報路人 pb_001 的貼文冒犯。 */
+function reportBody(overrides: Row = {}): Row {
+  return {
+    action: "report",
+    targetKey: POST_KEY,
+    reason: "offensive",
+    ...overrides,
+  };
+}
+
+function reportOf(calls: Array<{ fn: string; params: Row }>): Row | undefined {
+  return calls.find((c) => c.fn === "insert_practice_circle_report")?.params;
+}
+
+function muteOf(calls: Array<{ fn: string; params: Row }>): Row | undefined {
+  return calls.find((c) => c.fn === "set_practice_circle_mute")?.params;
+}
+
+function keysOf(items: ReadonlyArray<{ key: string }>): string[] {
+  return items.map((i) => i.key);
+}
+
+function muteReadsOf(calls: Array<{ fn: string; params: Row }>): Row[] {
+  return calls.filter((c) => c.fn === "get_practice_circle_user_state").map((
+    c,
+  ) => c.params);
+}
+
+/** 跑一次，收這段期間 console.log 與 console.warn 印的每一行。 */
+async function withLogs<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
+  const log = console.log;
+  const warn = console.warn;
+  console.log = (line: string) => lines.push(String(line));
+  console.warn = (line: string) => lines.push(String(line));
+  try {
+    return { result: await run(), lines };
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+}
+
+Deno.test("回報與靜音的旗標關著：回報 mode 回 404，什麼都不讀不寫；名單裡有東西，動態、串與個人頁也不讀不套用", async () => {
+  const options: FakeOptions = {
+    ...MUTE_THREADS,
+    muted: { authors: ["pb_002", "pb_003", DRAWN], topics: ["D12", "D21"] },
+  };
+  for (
+    const body of [reportBody(), { action: "mute", topic: "D12", muted: true }, {}]
+  ) {
+    const off = await call("practice_circle_report", body, options, {
+      ...LIKES_ON,
+      ...REPLIES_ON,
+    });
+    assertEquals([off.status, off.json], [
+      404,
+      { error: "practice_circle_reports_unavailable" },
+    ], JSON.stringify(body));
+    assertEquals([off.calls, off.selects], [[], []], JSON.stringify(body));
+  }
+  const reads: Array<[CircleTestMode, Row]> = [
+    ["practice_circle_feed", {}],
+    ["practice_circle_feed", { tab: "following" }],
+    ["practice_circle_feed", { topic: "D21" }],
+    ["practice_circle_thread", { postKey: POST_KEY }],
+    ["practice_circle_thread", { postKey: PB_002_POST }],
+    ["practice_circle_profile", { authorId: "pb_002" }],
+    ["practice_circle_profile", { authorId: "pb_003", tab: "replies" }],
+  ];
+  for (const [mode, body] of reads) {
+    const label = `${mode} ${JSON.stringify(body)}`;
+    const off = await call(mode, body, options, REPLIES_ON);
+    const unmuted = await call(
+      mode,
+      body,
+      { ...options, muted: undefined },
+      REPLIES_ON,
+    );
+    assertEquals(off.status, 200, label);
+    assertEquals(off.json, unmuted.json, `${label}：名單裡有東西也不套用`);
+    assert(!off.calls.some((c) => REPORT_M2_CALLS.includes(c.fn)), label);
+    assert(!("reports" in (off.json.features ?? {})), label);
+    assert(!("muted" in (off.json.profile ?? {})), label);
+  }
+});
+
+Deno.test("回報與靜音的旗標開著、什麼都沒靜音：動態、串與個人頁除了 features.reports 與 profile.muted，跟關著時逐欄一樣；名單只讀一次、只讀他自己的", async () => {
+  const flags = { ...LIKES_ON, ...REPLIES_ON };
+  const reads: Array<[CircleTestMode, Row]> = [
+    ["practice_circle_feed", {}],
+    ["practice_circle_feed", { tab: "following" }],
+    ["practice_circle_feed", { topic: "D12" }],
+    ["practice_circle_thread", { postKey: POST_KEY }],
+    ["practice_circle_profile", { authorId: "pb_001" }],
+    ["practice_circle_profile", { authorId: "pb_003", tab: "replies" }],
+  ];
+  for (const [mode, body] of reads) {
+    const label = `${mode} ${JSON.stringify(body)}`;
+    const off = await call(mode, body, MUTE_THREADS, flags);
+    const on = await call(mode, body, MUTE_THREADS, {
+      ...flags,
+      ...REPORTS_ON,
+    });
+    assertEquals(on.status, 200, label);
+    const { features, profile, ...rest } = on.json;
+    const { features: offFeatures, profile: offProfile, ...offRest } = off.json;
+    assertEquals(rest, offRest, label);
+    if (features) {
+      assertEquals(features, { ...offFeatures, reports: true }, label);
+    }
+    if (profile) {
+      assertEquals(profile, { ...offProfile, muted: false }, label);
+    }
+    assertEquals(muteReadsOf(on.calls), [{ p_user_id: USER }], label);
+  }
+});
+
+Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與靜音；其他值 features 沒有 reports、不讀靜音名單，回報的請求跟還沒有這個 mode 時逐位元組一樣', async () => {
+  const reportRequest = { mode: "practice_circle_report", ...reportBody() };
+  // 基準：不存在的 mode 走的路，就是合併回報之前 main 對 practice_circle_report 走的路
+  // （validateRequest → 400 invalid_mode）。
+  const unknownBody = { ...reportRequest, mode: "practice_circle_no_such_mode" };
+  for (const flag of [undefined, "", "1", "TRUE", " true", "false"]) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_REPORTS_ENABLED: flag,
+    };
+    const feed = await run({ env, drawEvents: [] }, {
+      mode: "practice_circle_feed",
+    });
+    assertEquals(
+      [feed.response.status, feed.json.features],
+      [200, { circle: true, replies: false, dmQuote: false }],
+      `${String(flag)}：關著時跟之前逐位元組一樣`,
+    );
+    assert(
+      !feed.state.rpcCalls.some((c) => REPORT_M2_CALLS.includes(c.fn)),
+      `${String(flag)}：不讀靜音名單`,
+    );
+    const reported = makeFake({ env, drawEvents: [] });
+    const reportedResponse = await reported.handler(makeRequest(reportRequest));
+    const base = makeFake({ env, drawEvents: [] });
+    const baseResponse = await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [reportedResponse.status, await reportedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(flag),
+    );
+    assertEquals([baseResponse.status, await baseResponse.text()], [
+      400,
+      '{"error":"invalid_mode"}',
+    ]);
+    assertEquals(
+      handlerTrace(reported.state),
+      handlerTrace(base.state),
+      `${String(flag)}：資料庫、RPC 與模型的呼叫也跟基準一樣`,
+    );
+    assert(
+      !reported.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)),
+      String(flag),
+    );
+  }
+  // 兩個旗標都開：真的進到 report()（先算限流、再寫），不是 400 invalid_mode。
+  const bothOnEnv = {
+    MOMENT_CIRCLE_ENABLED: "true",
+    MOMENT_CIRCLE_REPORTS_ENABLED: "true",
+  };
+  const bothOn = makeFake({
+    env: bothOnEnv,
+    drawEvents: [],
+    rpc: {
+      set_practice_circle_mute: [{
+        data: [{ muted: true, changed: true, outcome: null }],
+      }],
+    },
+  });
+  const bothOnResponse = await bothOn.handler(makeRequest({
+    mode: "practice_circle_report",
+    action: "mute",
+    topic: "D12",
+    muted: true,
+  }));
+  assertEquals(
+    [bothOnResponse.status, await bothOnResponse.text()],
+    [200, '{"muted":true,"changed":true,"capped":false}'],
+  );
+  assertEquals(
+    bothOn.state.rpcCalls.map((c) => c.fn).filter((fn) =>
+      fn === "increment_model_usage" || fn === "set_practice_circle_mute"
+    ),
+    ["increment_model_usage", "set_practice_circle_mute"],
+    "先算限流再寫",
+  );
+  assertEquals(
+    bothOn.state.rpcCalls.find((c) => c.fn === "increment_model_usage")
+      ?.params.p_scope,
+    "practice_circle_report",
+  );
+  // 生活圈關著、回報開著：生活圈整個不進來，照舊 400，跟基準一樣。
+  for (const circle of [undefined, "false"]) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: circle,
+      MOMENT_CIRCLE_REPORTS_ENABLED: "true",
+    };
+    const reported = makeFake({ env, drawEvents: [] });
+    const reportedResponse = await reported.handler(makeRequest(reportRequest));
+    const base = makeFake({ env, drawEvents: [] });
+    await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [reportedResponse.status, await reportedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(circle),
+    );
+    assertEquals(
+      handlerTrace(reported.state),
+      handlerTrace(base.state),
+      String(circle),
+    );
+  }
+  // 開著：features 多一個 reports，動態讀靜音名單；名單的形狀不對（假的 Supabase 預設回 true）
+  // 就回錯誤，不回可能含有被靜音內容的一頁。
+  const on = await run({
+    env: bothOnEnv,
+    drawEvents: [],
+    rpc: {
+      get_practice_circle_user_state: [{
+        data: [{
+          activity_seen_at: null,
+          intro_seen_at: null,
+          muted_authors: [],
+          muted_topics: [],
+          unread_activity: 0,
+          replies_today: 0,
+        }],
+      }],
+    },
+  }, { mode: "practice_circle_feed" });
+  assertEquals([on.response.status, on.json.features], [200, {
+    circle: true,
+    replies: false,
+    dmQuote: false,
+    reports: true,
+  }]);
+  const unreadable = await run({ env: bothOnEnv, drawEvents: [] }, {
+    mode: "practice_circle_feed",
+  });
+  assertEquals([unreadable.response.status, unreadable.json], [500, {
+    error: "practice_circle_failed",
+  }]);
+});
+
+Deno.test("靜音（動態）：拿掉被靜音帳號與話題的貼文，熱門話題也不列；預覽拿掉被靜音帳號的留言，連同接在底下的回覆", async () => {
+  const base = await call("practice_circle_feed", {}, MUTE_THREADS, REPORTS_ON);
+  const baseKeys = keysOf(base.json.items);
+  for (const key of [PB_002_POST, CITY_POST, POST_KEY]) {
+    assert(baseKeys.includes(key), `基準要有 ${key}`);
+  }
+  assert(baseKeys.some((k) => k.startsWith(`g:${DRAWN}:`)), "基準要有她");
+  const topicsOf = (res: { json: { trending: Array<{ topic: string }> } }) =>
+    res.json.trending.map((t) => t.topic);
+  assert(
+    topicsOf(base).includes("D13") && topicsOf(base).includes("D21"),
+    JSON.stringify(topicsOf(base)),
+  );
+  const basePost = base.json.items.find((i: { key: string }) =>
+    i.key === POST_KEY
+  );
+  assertEquals(keysOf(basePost.thread.preview), [
+    `${POST_KEY}#w0.1`,
+    `${POST_KEY}#w0.2`,
+  ]);
+  assertEquals(basePost.counts.replies, 2);
+
+  const res = await call("practice_circle_feed", {}, {
+    ...MUTE_THREADS,
+    muted: { authors: ["pb_002", DRAWN], topics: ["D21"] },
+  }, REPORTS_ON);
+  assertEquals(res.status, 200);
+  assertEquals(res.json.features, {
+    circle: true,
+    replies: false,
+    dmQuote: false,
+    reports: true,
+  });
+  assertEquals(
+    keysOf(res.json.items).sort(),
+    baseKeys.filter((k) =>
+      k !== PB_002_POST && k !== CITY_POST && !k.startsWith(`g:${DRAWN}:`)
+    ).sort(),
+    "pb_002 的貼文、D21 的貼文與她的貼文都拿掉",
+  );
+  assertEquals(
+    topicsOf(res),
+    topicsOf(base).filter((t) => t !== "D13" && t !== "D21"),
+    "熱門話題只算看得到的貼文",
+  );
+  const post = res.json.items.find((i: { key: string }) => i.key === POST_KEY);
+  assertEquals(post.thread.preview, [], "一樓是 pb_002，接在底下的二樓（pb_003）也不顯示");
+  assertEquals(post.counts.replies, 0);
+  assertEquals(muteReadsOf(res.calls), [{ p_user_id: USER }]);
+
+  // 追蹤中只有她的貼文：她被靜音就是空的。
+  const following = await call("practice_circle_feed", { tab: "following" }, {
+    ...MUTE_THREADS,
+    muted: { authors: [DRAWN] },
+  }, REPORTS_ON);
+  assertEquals([following.status, following.json.items], [200, []]);
+});
+
+Deno.test("靜音（動態的話題篩選）：用被靜音的話題篩選直接回空的一頁、不讀貼文；沒被靜音的話題照常", async () => {
+  const options: FakeOptions = { ...MUTE_THREADS, muted: { topics: ["D21"] } };
+  const base = await call("practice_circle_feed", { topic: "D21" }, MUTE_THREADS, REPORTS_ON);
+  assertEquals(keysOf(base.json.items), [CITY_POST], "基準：D21 篩得到城市帳號的貼文");
+  const muted = await call("practice_circle_feed", { topic: "D21" }, options, REPORTS_ON);
+  assertEquals([muted.status, muted.json], [200, {
+    items: [],
+    nextCursor: null,
+    trending: [],
+    features: { circle: true, replies: false, dmQuote: false, reports: true },
+    serverNow: NOW.toISOString(),
+  }]);
+  assert(!muted.calls.some((c) => c.fn === "list_practice_circle_posts"), "不讀貼文");
+  const other = await call("practice_circle_feed", { topic: "D12" }, options, REPORTS_ON);
+  assertEquals(keysOf(other.json.items), [POST_KEY]);
+});
+
+Deno.test("靜音名單讀不到或形狀不對：動態、串、個人頁回 500；送出留言回 500、不寫；回報與靜音本身不讀名單，照常", async () => {
+  const broken: FakeOptions = { ...MUTE_THREADS, muteReadError: true };
+  const reads: Array<[CircleTestMode, Row]> = [
+    ["practice_circle_feed", {}],
+    ["practice_circle_feed", { tab: "following" }],
+    ["practice_circle_feed", { topic: "D12" }],
+    ["practice_circle_thread", { postKey: POST_KEY }],
+    ["practice_circle_profile", { authorId: "pb_001" }],
+    ["practice_circle_profile", { authorId: "pb_003", tab: "replies" }],
+  ];
+  for (const [mode, body] of reads) {
+    const res = await call(mode, body, broken, REPORTS_ON);
+    assertEquals(
+      [res.status, res.json],
+      [500, { error: "practice_circle_failed" }],
+      `${mode} ${JSON.stringify(body)}`,
+    );
+  }
+  const reply = await call("practice_circle_reply", replyBody(), broken, {
+    ...REPLIES_ON,
+    ...REPORTS_ON,
+  });
+  assertEquals([reply.status, reply.json], [500, {
+    error: "practice_circle_failed",
+  }]);
+  assertEquals(insertOf(reply.calls), undefined, "不寫");
+  for (const body of [reportBody(), { action: "mute", topic: "D12", muted: true }]) {
+    const res = await call("practice_circle_report", body, broken, REPORTS_ON);
+    assertEquals(res.status, 200, JSON.stringify(body));
+    assertEquals(muteReadsOf(res.calls), [], JSON.stringify(body));
+  }
+});
+
+Deno.test("讀讚與讀靜音名單的預設期限都是 1.5 秒（規格 7.1、8.5 末；測試注入的短期限蓋不到預設值）", () => {
+  assertEquals(CIRCLE_LIKES_READ_DEADLINE_MS, 1_500);
+  assertEquals(CIRCLE_MUTE_READ_DEADLINE_MS, 1_500);
+});
+
+Deno.test("讀靜音名單卡住：過了期限就取消、回 500 讓 App 重試，不等它（同讀讚的期限）；送出留言不寫", async () => {
+  const cases: Array<[CircleTestMode, Row]> = [
+    ["practice_circle_feed", {}],
+    ["practice_circle_thread", { postKey: POST_KEY }],
+    ["practice_circle_profile", { authorId: "pb_001" }],
+    ["practice_circle_reply", replyBody()],
+  ];
+  for (const [mode, body] of cases) {
+    for (const honorsAbort of [false, true]) {
+      const label = `${mode}／${honorsAbort ? "支援取消" : "不支援取消"}`;
+      let release!: () => void;
+      const stall: LikesStall = {
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+        honorsAbort,
+        aborted: false,
+      };
+      // 卡住的讀取 1 秒後才放行：沒有期限的話會等到那時候。
+      const releaseTimer = setTimeout(() => release(), 1_000);
+      const started = Date.now();
+      const { result: res, lines } = await withLogs(() =>
+        call(mode, body, { ...MUTE_THREADS, muteReadStall: stall }, {
+          ...REPLIES_ON,
+          ...REPORTS_ON,
+          muteReadDeadlineMs: 20,
+        })
+      );
+      const elapsed = Date.now() - started;
+      clearTimeout(releaseTimer);
+      release();
+      assertEquals(
+        [res.status, res.json],
+        [500, { error: "practice_circle_failed" }],
+        label,
+      );
+      assert(elapsed < 800, `${label}：沒有等卡住的讀取（${elapsed}ms）`);
+      assertEquals(stall.aborted, honorsAbort, `${label}：期限到了就取消`);
+      assert(
+        lines.some((line) =>
+          JSON.parse(line).event === "practice_circle_mute_timeout"
+        ),
+        `${label}：記一筆`,
+      );
+      assertEquals(insertOf(res.calls), undefined, `${label}：不寫`);
+    }
+  }
+});
+
+Deno.test("靜音（串詳情）：被靜音帳號的留言連同底下的回覆不顯示；它給你的回覆與按讚不顯示，接在它底下的你的回覆也不顯示；你自己的照常", async () => {
+  const mine = branchRow("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", {
+    body: "我先",
+  });
+  const aiMuted = aiBranchRow("3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f", mine, {
+    author_id: "pb_004",
+  });
+  const mineUnderMuted = branchRow("4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f80", {
+    parent_ref: `u:${aiMuted.id}`,
+    body: "回它",
+    created_at: "2026-12-10T15:40:00Z",
+  });
+  const mineToSecond = branchRow("5e6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8091", {
+    parent_ref: `${POST_KEY}#w0.2`,
+    body: "回二樓",
+    created_at: "2026-12-10T15:05:00Z",
+  });
+  const mineToFirst = branchRow("6f7a8b9c-0d1e-4f2a-9b3c-5d6e7f8091a2", {
+    parent_ref: `${POST_KEY}#w0.1`,
+    body: "回一樓",
+    created_at: "2026-12-10T15:10:00Z",
+  });
+  const likeMuted = aiBranchRow(
+    "7a8b9c0d-1e2f-4a3b-8c4d-6e7f8091a2b3",
+    mineToFirst,
+    {
+      author_id: "pb_004",
+      action: "like",
+      body: null,
+      visible_at: "2026-12-10T15:20:00Z",
+    },
+  );
+  const mineAgain = branchRow("8b9c0d1e-2f3a-4b4c-9d5e-7f8091a2b3c4", {
+    body: "再一則",
+    created_at: "2026-12-10T15:15:00Z",
+  });
+  const aiShown = aiBranchRow("9c0d1e2f-3a4b-4c5d-8e6f-8091a2b3c4d5", mineAgain, {
+    visible_at: "2026-12-10T15:45:00Z",
+  });
+  const options: FakeOptions = {
+    ...MUTE_THREADS,
+    branchRows: [
+      mine,
+      aiMuted,
+      mineUnderMuted,
+      mineToSecond,
+      mineToFirst,
+      likeMuted,
+      mineAgain,
+      aiShown,
+    ],
+  };
+  const flags = { ...REPLIES_ON, ...REPORTS_ON };
+  const body = { postKey: POST_KEY };
+  const nodeKeys = (res: { json: { myBranch: Array<{ key: string }> } }) =>
+    keysOf(res.json.myBranch).sort();
+  const firstReplyOf = (res: { json: { myBranch: Array<Row> } }) =>
+    res.json.myBranch.find((n) => n.key === `u:${mineToFirst.id}`)!;
+
+  const base = await call("practice_circle_thread", body, options, flags);
+  assertEquals(base.status, 200);
+  assertEquals(keysOf(base.json.comments), [
+    `${POST_KEY}#w0.1`,
+    `${POST_KEY}#w0.2`,
+  ]);
+  assertEquals(
+    nodeKeys(base),
+    [mine, aiMuted, mineUnderMuted, mineToSecond, mineToFirst, mineAgain, aiShown]
+      .map((r) => `u:${r.id}`).sort(),
+  );
+  assertEquals(
+    [firstReplyOf(base).likes, firstReplyOf(base).likedBy],
+    [1, circleAuthorView("passerby", "pb_004")],
+  );
+
+  const res = await call("practice_circle_thread", body, {
+    ...options,
+    muted: { authors: ["pb_003", "pb_004"] },
+  }, flags);
+  assertEquals(res.status, 200);
+  assertEquals(keysOf(res.json.comments), [`${POST_KEY}#w0.1`], "二樓（pb_003）不顯示");
+  assertEquals(
+    nodeKeys(res),
+    [mine, mineToFirst, mineAgain, aiShown].map((r) => `u:${r.id}`).sort(),
+    "pb_004 給你的回覆、你回它的、你回二樓的都不顯示",
+  );
+  assertEquals(
+    [firstReplyOf(res).likes, firstReplyOf(res).likedBy],
+    [0, null],
+    "pb_004 按的讚不顯示",
+  );
+  assertEquals(
+    [res.json.post.counts.replies, res.json.post.thread.myBranchCount],
+    [5, 4],
+  );
+  assertEquals(res.json.post.canReply, true);
+  assertEquals(muteReadsOf(res.calls), [{ p_user_id: USER }]);
+
+  // 被靜音帳號的貼文：自己點進來照樣打得開，但整串不收留言。
+  const authorMuted = await call("practice_circle_thread", {
+    postKey: PB_002_POST,
+  }, { ...MUTE_THREADS, muted: { authors: ["pb_002"] } }, flags);
+  assertEquals(authorMuted.status, 200);
+  assertEquals(
+    [authorMuted.json.post.author.id, authorMuted.json.post.canReply],
+    ["pb_002", false],
+  );
+  const authorShown = await call("practice_circle_thread", {
+    postKey: PB_002_POST,
+  }, MUTE_THREADS, flags);
+  assertEquals(authorShown.json.post.canReply, true);
+});
+
+Deno.test("靜音不影響 AI 回覆的生成：你回一樓之後才靜音一樓的帳號，串詳情不顯示那一段，懶補照樣用沒過濾的上文生成", async () => {
+  const mine = branchRow(replyIdOf(1), {
+    parent_ref: `${POST_KEY}#w0.1`,
+    body: "回一樓",
+    created_at: "2026-12-10T15:00:00Z",
+  });
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, [{
+      n: 1,
+      parent_n: null,
+      author_kind: "passerby",
+      author_id: "pb_002",
+      body: "被靜音的一樓",
+      offset_min: 10,
+    }])],
+    muted: { authors: ["pb_002"] },
+    branchRows: [mine],
+    pendingAiReplies: [{
+      id: NODE,
+      post_key: POST_KEY,
+      attempt_count: 0,
+      claimable: true,
+      visible_at: "2026-12-10T16:00:00Z",
+    }],
+    aiReplies: {
+      [NODE]: {
+        post_key: POST_KEY,
+        parent_ref: `u:${mine.id}`,
+        author_kind: "passerby",
+        author_id: "pb_002",
+        depth: 0,
+      },
+    },
+  };
+  const model = replyModel();
+  const tasks: Promise<void>[] = [];
+  const res = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    replyGenOn(model, tasks, REPORTS_ON),
+  );
+  assertEquals(res.status, 200);
+  assertEquals(
+    [res.json.comments, res.json.myBranch],
+    [[], []],
+    "一樓連同你回它的那一則都不顯示",
+  );
+  assertEquals(tasks.length, 1, "照樣懶補");
+  await Promise.all(tasks);
+  assertEquals(genCallsOf(res.calls).map((c) => c.fn), [
+    "list_practice_circle_pending_ai_replies",
+    "reserve_practice_circle_ai_reply",
+    "commit_practice_circle_ai_reply",
+  ]);
+  const prompt = model.replies()[0].messages[1].content;
+  assert(prompt.includes("被靜音的一樓"), "上文接得上被靜音的一樓");
+  assert(prompt.includes("<user_reply_untrusted>回一樓</user_reply_untrusted>"));
+});
+
+Deno.test("靜音（個人頁）：被靜音的帳號照樣打得開、回 muted；貼文照常列（話題靜音只管動態），預覽拿掉被靜音帳號的留言；回覆分頁拿掉被靜音帳號的留言與接在底下的", async () => {
+  const options: FakeOptions = {
+    ...MUTE_THREADS,
+    muted: { authors: ["pb_001", "pb_003"], topics: ["D12"] },
+  };
+  const own = await call("practice_circle_profile", { authorId: "pb_001" }, options, REPORTS_ON);
+  assertEquals(own.status, 200);
+  assertEquals(own.json.profile.muted, true);
+  assertEquals(keysOf(own.json.items), [POST_KEY], "作者與話題都被靜音，個人頁照樣列");
+  assertEquals(
+    keysOf(own.json.items[0].thread.preview),
+    [`${POST_KEY}#w0.1`],
+    "二樓（pb_003）不顯示",
+  );
+  const other = await call("practice_circle_profile", { authorId: "pb_002" }, options, REPORTS_ON);
+  assertEquals(other.json.profile.muted, false);
+  const commentKeysOf = (res: { json: { items: Array<{ comment: { key: string } }> } }) =>
+    res.json.items.map((i) => i.comment.key);
+
+  const base = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, MUTE_THREADS, REPORTS_ON);
+  assertEquals(commentKeysOf(base), [`${POST_KEY}#w0.2`]);
+  assertEquals(base.json.profile.muted, false);
+  const mutedSelf = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, options, REPORTS_ON);
+  assertEquals([mutedSelf.status, mutedSelf.json.items], [200, []], "被靜音帳號自己的回覆分頁是空的");
+  assertEquals(mutedSelf.json.profile.muted, true);
+  const mutedParent = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, { ...MUTE_THREADS, muted: { authors: ["pb_002"] } }, REPORTS_ON);
+  assertEquals(mutedParent.json.items, [], "二樓接在被靜音的一樓底下，也不列");
+  assertEquals(mutedParent.json.profile.muted, false);
+  // 預審 P2：每一筆都帶著貼文的作者與內文，貼文的作者被靜音就不列（你點進來的是 pb_003 的頁面）。
+  const mutedPostAuthor = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, { ...MUTE_THREADS, muted: { authors: ["pb_001"] } }, REPORTS_ON);
+  assertEquals(
+    [mutedPostAuthor.status, mutedPostAuthor.json.items, mutedPostAuthor.json.nextCursor],
+    [200, [], null],
+    "貼文的作者被靜音：不列，不帶出那則貼文",
+  );
+  assertEquals(mutedPostAuthor.json.profile.muted, false);
+  const mutedPostTopic = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, { ...MUTE_THREADS, muted: { topics: ["D12"] } }, REPORTS_ON);
+  assertEquals(commentKeysOf(mutedPostTopic), [`${POST_KEY}#w0.2`], "話題靜音只管動態");
+});
+
+Deno.test("靜音（送出留言）：被靜音帳號的貼文回 409 author_muted；被靜音帳號的留言、接在底下的留言與它給你的回覆回 404；都不寫", async () => {
+  const flags = { ...REPLIES_ON, ...REPORTS_ON };
+  const postReply = replyBody({ postKey: PB_002_POST, parentKey: PB_002_POST });
+  const authorMuted = await call("practice_circle_reply", postReply, {
+    ...MUTE_THREADS,
+    muted: { authors: ["pb_002"] },
+  }, flags);
+  assertEquals([authorMuted.status, authorMuted.json], [409, {
+    error: "author_muted",
+  }]);
+  assertEquals(insertOf(authorMuted.calls), undefined);
+  const authorShown = await call("practice_circle_reply", postReply, MUTE_THREADS, flags);
+  assertEquals(authorShown.status, 200, "沒靜音時收");
+
+  const mine = branchRow(replyIdOf(1), { created_at: "2026-12-10T15:00:00Z" });
+  const aiMuted = aiBranchRow(NODE, mine, { author_id: "pb_004" });
+  const options: FakeOptions = {
+    ...MUTE_THREADS,
+    branchRows: [mine, aiMuted],
+    muted: { authors: ["pb_002", "pb_004"] },
+  };
+  const parents: Array<[string, string]> = [
+    ["被靜音帳號的留言", `${POST_KEY}#w0.1`],
+    ["接在被靜音帳號底下的留言", `${POST_KEY}#w0.2`],
+    ["被靜音帳號給你的回覆", `u:${NODE}`],
+  ];
+  for (const [label, parentKey] of parents) {
+    const res = await call("practice_circle_reply", replyBody({ parentKey }), options, flags);
+    assertEquals([res.status, res.json], [404, { error: "parent_not_found" }], label);
+    assertEquals(insertOf(res.calls), undefined, label);
+    const shown = await call("practice_circle_reply", replyBody({ parentKey }), {
+      ...options,
+      muted: undefined,
+    }, flags);
+    assertEquals(shown.status, 200, `${label}：沒靜音時收`);
+  }
+});
+
+Deno.test("靜音（送出留言）：插話的人選不含被靜音的帳號", async () => {
+  const views = circleCommentViews({
+    postKey: POST_KEY,
+    waves: [{ wave: 0, comments: COMMENTS }],
+    postedAt: new Date(`${TODAY}T09:00:00+08:00`),
+    now: NOW,
+    isViral: false,
+  });
+  const responderFor = (replyId: string, comments: CircleCommentView[]) =>
+    circleReplyResponder({
+      userId: USER,
+      replyId,
+      postKey: POST_KEY,
+      target: {
+        kind: "post",
+        postAuthor: { kind: "passerby", id: "pb_001" },
+        comments,
+      },
+    });
+  // 找一個 replyId：沒靜音時換成二樓的 pb_003 來回，而且決策閘說要回應（會帶 AI 的作者）。
+  let replyId: string | null = null;
+  for (let n = 0; n < 2000 && replyId === null; n++) {
+    const id = replyIdOf(n);
+    const responder = responderFor(id, views);
+    if (
+      responder?.swapped && responder.id === "pb_003" &&
+      planFor({ replyId: id, responder }).ai !== null
+    ) {
+      replyId = id;
+    }
+  }
+  assert(replyId, "找得到換成 pb_003、而且會回應的 replyId");
+  const flags = { ...REPLIES_ON, ...REPORTS_ON };
+  const base = await call("practice_circle_reply", replyBody({ replyId }), MUTE_THREADS, flags);
+  assertEquals(base.status, 200);
+  assertEquals(insertOf(base.calls)?.p_ai_author_id, "pb_003", "沒靜音時換成 pb_003");
+  const muted = await call("practice_circle_reply", replyBody({ replyId }), {
+    ...MUTE_THREADS,
+    muted: { authors: ["pb_003"] },
+  }, flags);
+  assertEquals(muted.status, 200);
+  const insert = insertOf(muted.calls);
+  assert(insert, "照樣寫進去");
+  assert(insert.p_ai_author_id !== "pb_003", "不會換成被靜音的帳號");
+  const expected = responderFor(
+    replyId,
+    views.filter((c) => c.author.id !== "pb_003"),
+  );
+  assertEquals(
+    aiParamsIn(insert),
+    aiParamsOf(planFor({ replyId, responder: expected })),
+    "照拿掉被靜音帳號之後的人選算",
+  );
+});
+
+Deno.test("回報：貼文、留言、AI 給你的回覆與帳號都收；只送帳號、鍵與原因；不限 7 天；靜音之前看到的留言也能回報；log 不記帳號與鍵", async () => {
+  const oldDate = addDaysToIsoDate(TODAY, -30);
+  const herDay8 = addDaysToIsoDate(TODAY, -7);
+  const options: FakeOptions = {
+    ...MUTE_THREADS,
+    circlePosts: [
+      ...MUTE_THREADS.circlePosts!,
+      circleRow({ author: "pb_001", date: oldDate, hour: 9, topic: "D12" }),
+    ],
+    herPosts: [...BASIC.herPosts!, herRow(DRAWN, herDay8, 0)],
+    muted: { authors: ["pb_002"] },
+  };
+  const cases: Array<[string, string, string]> = [
+    ["路人的貼文", POST_KEY, "post"],
+    ["城市帳號的貼文", CITY_POST, "post"],
+    ["她的貼文", `g:${DRAWN}:${TODAY}:0`, "post"],
+    ["第 8 天的她的貼文", `g:${DRAWN}:${herDay8}:0`, "post"],
+    ["30 天前的貼文", `c:pb_001:${oldDate}:0`, "post"],
+    ["看得到的留言", `${POST_KEY}#w0.2`, "comment"],
+    ["被靜音帳號的留言（靜音之前看到的）", `${POST_KEY}#w0.1`, "comment"],
+    ["AI 給你的回覆（M2 確認）", `u:${NODE}`, "node"],
+    ["路人帳號", "pb_001", "account"],
+    ["被靜音的帳號", "pb_002", "account"],
+    ["城市帳號", "city_weather", "account"],
+    ["抽到的她", DRAWN, "account"],
+  ];
+  for (const [label, targetKey, target] of cases) {
+    const { result: res, lines } = await withLogs(() =>
+      call(
+        "practice_circle_report",
+        reportBody({ targetKey, reason: "avatar_real_person" }),
+        options,
+        REPORTS_ON,
+      )
+    );
+    assertEquals([res.status, res.json], [200, {
+      reported: true,
+      duplicate: false,
+      capped: false,
+    }], label);
+    assertEquals(reportOf(res.calls), {
+      p_user_id: USER,
+      p_target_key: targetKey,
+      p_reason: "avatar_real_person",
+    }, label);
+    assertEquals(
+      res.calls.filter((c) => c.fn === "increment_model_usage").map((c) =>
+        c.params
+      ),
+      [{
+        p_user_id: USER,
+        p_scope: "practice_circle_report",
+        p_minute_limit: 30,
+        p_daily_limit: 300,
+      }],
+      label,
+    );
+    assertEquals(muteReadsOf(res.calls), [], `${label}：回報不讀靜音名單`);
+    assertEquals(lines.map((line) => JSON.parse(line)), [{
+      level: "info",
+      event: "practice_circle_report",
+      outcome: "reported",
+      target,
+      reason: "avatar_real_person",
+    }], label);
+    for (const line of lines) {
+      assert(!line.includes(targetKey) && !line.includes(USER), `${label}：${line}`);
+    }
+  }
+  for (const reason of CIRCLE_REPORT_REASONS) {
+    const res = await call("practice_circle_report", reportBody({ reason }), options, REPORTS_ON);
+    assertEquals([res.status, reportOf(res.calls)?.p_reason], [200, reason]);
+  }
+});
+
+/** 這次請求印的 log 裡，事件是 `event` 的那幾行（解析成物件）。 */
+function eventsOf(lines: string[], event: string): Row[] {
+  return lines.map((line) => JSON.parse(line) as Row).filter((l) => l.event === event);
+}
+
+Deno.test("回報：看不到的對象回 404、不寫；格式不對回 400，什麼都不讀不寫；讀不到回 500、不寫；每一種都記一筆（不記帳號與鍵）", async () => {
+  const notFound: Array<[string, string, string]> = [
+    ["沒抽到的她的貼文", `g:${UNDRAWN}:${TODAY}:0`, "post"],
+    ["她超過 14 天的貼文", `g:${DRAWN}:${addDaysToIsoDate(TODAY, -14)}:0`, "post"],
+    ["沒抽到的她", UNDRAWN, "account"],
+    ["不在名冊的路人", "pb_999", "account"],
+    ["不在名冊的城市帳號", "city_nowhere", "account"],
+    ["不在名冊的她", "practice_girl_999", "account"],
+    ["找不到的貼文", `c:pb_001:${TODAY}:1`, "post"],
+    ["明天的貼文", `c:pb_001:${addDaysToIsoDate(TODAY, 1)}:0`, "post"],
+    ["有條件領域沒開的貼文", `c:pb_003:${TODAY}:0`, "post"],
+    ["還沒到時間的留言", `${POST_KEY}#w0.3`, "comment"],
+    ["沒有這則留言", `${POST_KEY}#w0.9`, "comment"],
+    ["沒有這一波", `${POST_KEY}#w1.1`, "comment"],
+    ["看不到的貼文底下的留言", `c:pb_003:${TODAY}:0#w0.1`, "comment"],
+  ];
+  for (const [label, targetKey, target] of notFound) {
+    const { result: res, lines } = await withLogs(() =>
+      call(
+        "practice_circle_report",
+        reportBody({ targetKey }),
+        MUTE_THREADS,
+        REPORTS_ON,
+      )
+    );
+    assertEquals([res.status, res.json], [404, { error: "target_not_found" }], label);
+    assertEquals(reportOf(res.calls), undefined, label);
+    assertEquals(eventsOf(lines, "practice_circle_report"), [{
+      level: "info",
+      event: "practice_circle_report",
+      outcome: "target_not_found",
+      target,
+      reason: "offensive",
+    }], label);
+  }
+
+  const invalid: Row[] = [
+    {},
+    { action: "report" },
+    { action: "unreport", targetKey: POST_KEY, reason: "offensive" },
+    reportBody({ reason: "spam" }),
+    reportBody({ reason: "OFFENSIVE" }),
+    reportBody({ reason: undefined }),
+    reportBody({ targetKey: undefined }),
+    reportBody({ targetKey: 7 }),
+    reportBody({ targetKey: "nope" }),
+    reportBody({ targetKey: "" }),
+    reportBody({ targetKey: `${POST_KEY} ` }),
+    reportBody({ targetKey: "c:pb_001:2026-02-30:0" }),
+    reportBody({ targetKey: `${POST_KEY}#w0.01` }),
+    reportBody({ targetKey: `${POST_KEY}#w3.1` }),
+    reportBody({ targetKey: `${POST_KEY}#w0.1#w0.1` }),
+    reportBody({ targetKey: `#w0.1` }),
+    reportBody({ targetKey: `u:${NODE.toUpperCase()}` }),
+    reportBody({ targetKey: NODE }),
+    reportBody({ targetKey: "PB_001" }),
+    reportBody({ targetKey: "pb_1" }),
+  ];
+  for (const body of invalid) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", body, MUTE_THREADS, REPORTS_ON)
+    );
+    assertEquals([res.status, res.json], [400, { error: "invalid_report_request" }], JSON.stringify(body));
+    assertEquals([res.calls, res.selects], [[], []], JSON.stringify(body));
+    assertEquals(lines.map((line) => JSON.parse(line)), [{
+      level: "info",
+      event: "practice_circle_report_invalid",
+    }], `只記事件名：${JSON.stringify(body)}`);
+  }
+
+  const broken: Array<[string, string, FakeOptions]> = [
+    ["貼文讀不到", POST_KEY, { ...MUTE_THREADS, circlePostsError: true }],
+    ["串讀不到", `${POST_KEY}#w0.1`, { ...MUTE_THREADS, threadsError: true }],
+    ["她抽到哪幾位讀不到（帳號）", DRAWN, { ...MUTE_THREADS, drawError: true }],
+    ["她抽到哪幾位讀不到（貼文）", `g:${DRAWN}:${TODAY}:0`, { ...MUTE_THREADS, drawError: true }],
+  ];
+  for (const [label, targetKey, options] of broken) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", reportBody({ targetKey }), options, REPORTS_ON)
+    );
+    assertEquals([res.status, res.json], [500, { error: "practice_circle_failed" }], label);
+    assertEquals(reportOf(res.calls), undefined, label);
+    assertEquals(
+      eventsOf(lines, "practice_circle_report").map((l) => l.outcome),
+      ["error"],
+      label,
+    );
+  }
+});
+
+Deno.test("回報：同一個對象同一個原因再回報算回報了；每天滿了回 capped（不用 429）；M2 說看不到的分支節點 404；寫不進去或回傳不對 500；太快 429、計數表壞掉照常寫", async () => {
+  const node = reportBody({ targetKey: `u:${NODE}` });
+  const cases: Array<[string, FakeOptions, number, Row]> = [
+    ["已經回報過", { reportRow: { reported: false, outcome: "duplicate" } }, 200, {
+      reported: true,
+      duplicate: true,
+      capped: false,
+    }],
+    ["今天滿了", { reportRow: { reported: false, outcome: "cap_reached" } }, 200, {
+      reported: false,
+      duplicate: false,
+      capped: true,
+    }],
+    ["M2 說看不到", { reportRow: { reported: false, outcome: "target_not_found" } }, 404, {
+      error: "target_not_found",
+    }],
+    ["寫不進去", { reportError: true }, 500, { error: "practice_circle_failed" }],
+    ["回傳不對", { reportRow: { reported: true, outcome: "duplicate" } }, 500, {
+      error: "practice_circle_failed",
+    }],
+    ["不認得的結果", { reportRow: { reported: false, outcome: "surprise" } }, 500, {
+      error: "practice_circle_failed",
+    }],
+  ];
+  const outcomes = ["duplicate", "cap_reached", "target_not_found", "error", "error", "error"];
+  for (const [i, [label, options, status, json]] of cases.entries()) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", node, { ...MUTE_THREADS, ...options }, REPORTS_ON)
+    );
+    assertEquals([res.status, res.json], [status, json], label);
+    assertEquals(reportOf(res.calls)?.p_target_key, `u:${NODE}`, label);
+    assertEquals(eventsOf(lines, "practice_circle_report"), [{
+      level: "info",
+      event: "practice_circle_report",
+      outcome: outcomes[i],
+      target: "node",
+      reason: "offensive",
+    }], label);
+  }
+  for (const [message, reason] of [["MODEL_RATE_LIMITED_MINUTE", "一分鐘"], ["MODEL_RATE_LIMITED_DAILY", "明天"]]) {
+    const { result: limited, lines } = await withLogs(() =>
+      call("practice_circle_report", reportBody(), {
+        ...MUTE_THREADS,
+        rateLimitError: `ERROR: ${message}`,
+      }, REPORTS_ON)
+    );
+    assertEquals([limited.status, limited.json.code], [429, "MODEL_RATE_LIMITED"]);
+    assert(String(limited.json.message).includes(reason));
+    assertEquals(limited.calls.map((c) => c.fn), ["increment_model_usage"], "超限就不讀不寫");
+    assertEquals(
+      eventsOf(lines, "practice_circle_report").map((l) => [l.outcome, l.target]),
+      [["rate_limited", "post"]],
+      "太快也記一筆",
+    );
+  }
+  const { result: failOpen, lines } = await withLogs(() =>
+    call("practice_circle_report", reportBody(), {
+      ...MUTE_THREADS,
+      rateLimitError: "connection reset",
+    }, REPORTS_ON)
+  );
+  assertEquals(failOpen.status, 200);
+  assert(reportOf(failOpen.calls), "計數表壞掉照常寫（不花錢，同按讚）");
+  assert(lines.some((line) => line.includes("practice_circle_report_rate_unavailable")));
+});
+
+Deno.test("靜音與取消靜音：帳號要在名冊裡（她要抽到）才能靜音，取消不看對象；話題只收 D01–D24；送給 M2 的參數照請求", async () => {
+  const ok: Array<[string, Row, Row, boolean]> = [
+    ["靜音路人", { authorId: "pb_002", muted: true }, { p_kind: "author", p_value: "pb_002", p_muted: true }, false],
+    ["靜音城市帳號", { authorId: "city_weather", muted: true }, { p_kind: "author", p_value: "city_weather", p_muted: true }, false],
+    ["靜音抽到的她", { authorId: DRAWN, muted: true }, { p_kind: "author", p_value: DRAWN, p_muted: true }, true],
+    ["取消靜音沒抽到的她（不看對象）", { authorId: UNDRAWN, muted: false }, { p_kind: "author", p_value: UNDRAWN, p_muted: false }, false],
+    ["取消靜音不在名冊的帳號", { authorId: "pb_999", muted: false }, { p_kind: "author", p_value: "pb_999", p_muted: false }, false],
+    ["靜音話題", { topic: "D12", muted: true }, { p_kind: "topic", p_value: "D12", p_muted: true }, false],
+    ["取消靜音話題", { topic: "D24", muted: false }, { p_kind: "topic", p_value: "D24", p_muted: false }, false],
+    ["沒用到的欄位給 null 當作沒給", { authorId: null, topic: "D01", muted: true }, { p_kind: "topic", p_value: "D01", p_muted: true }, false],
+  ];
+  for (const [label, request, params, readsDraws] of ok) {
+    const res = await call("practice_circle_report", { action: "mute", ...request }, BASIC, REPORTS_ON);
+    assertEquals([res.status, res.json], [200, {
+      muted: request.muted,
+      changed: true,
+      capped: false,
+    }], label);
+    assertEquals(muteOf(res.calls), { p_user_id: USER, ...params }, label);
+    assertEquals(
+      res.selects.some((s) => s.table === "practice_profile_draw_events"),
+      readsDraws,
+      `${label}：只有靜音她的時候讀抽到哪幾位`,
+    );
+    assertEquals(
+      res.calls.filter((c) => c.fn === "increment_model_usage").length,
+      1,
+      `${label}：算一次限流`,
+    );
+  }
+  for (const authorId of [UNDRAWN, "pb_999", "city_nowhere", "practice_girl_999"]) {
+    const res = await call("practice_circle_report", {
+      action: "mute",
+      authorId,
+      muted: true,
+    }, BASIC, REPORTS_ON);
+    assertEquals([res.status, res.json], [404, { error: "target_not_found" }], authorId);
+    assertEquals(muteOf(res.calls), undefined, authorId);
+  }
+  const drawBroken = await call("practice_circle_report", {
+    action: "mute",
+    authorId: DRAWN,
+    muted: true,
+  }, { ...BASIC, drawError: true }, REPORTS_ON);
+  assertEquals([drawBroken.status, drawBroken.json], [500, { error: "practice_circle_failed" }]);
+  assertEquals(muteOf(drawBroken.calls), undefined);
+
+  const invalid: Row[] = [
+    { action: "mute" },
+    { action: "mute", muted: true },
+    { action: "mute", authorId: null, topic: null, muted: true },
+    { action: "mute", authorId: "pb_002", topic: "D12", muted: true },
+    { action: "mute", authorId: "pb_002" },
+    { action: "mute", authorId: "pb_002", muted: "true" },
+    { action: "mute", authorId: "pb_002", muted: 1 },
+    { action: "mute", authorId: "PB_002", muted: true },
+    { action: "mute", authorId: "pb_2", muted: true },
+    { action: "mute", authorId: "", muted: true },
+    { action: "mute", authorId: 7, muted: true },
+    { action: "mute", topic: "D25", muted: true },
+    { action: "mute", topic: "D00", muted: true },
+    { action: "mute", topic: "D6", muted: true },
+    { action: "mute", topic: "d12", muted: true },
+    { action: "mute", topic: "V03", muted: true },
+    { action: "mute", topic: "", muted: true },
+    { action: "unmute", authorId: "pb_002" },
+  ];
+  for (const body of invalid) {
+    const res = await call("practice_circle_report", body, BASIC, REPORTS_ON);
+    assertEquals([res.status, res.json], [400, { error: "invalid_report_request" }], JSON.stringify(body));
+    assertEquals([res.calls, res.selects], [[], []], JSON.stringify(body));
+  }
+});
+
+Deno.test("靜音：M2 的結果照回（冪等、帳號滿了回 capped，不用 429）；寫不進去、回傳不對 500；太快 429 不寫", async () => {
+  const body = { action: "mute", authorId: "pb_002", muted: true };
+  const cases: Array<[string, FakeOptions, number, Row]> = [
+    ["已經靜音了", { setMuteRow: { muted: true, changed: false, outcome: null } }, 200, {
+      muted: true,
+      changed: false,
+      capped: false,
+    }],
+    ["帳號滿了", { setMuteRow: { muted: false, changed: false, outcome: "cap_reached" } }, 200, {
+      muted: false,
+      changed: false,
+      capped: true,
+    }],
+    ["寫不進去", { setMuteError: true }, 500, { error: "practice_circle_failed" }],
+    ["回傳不對", { setMuteRow: { muted: "yes", changed: true, outcome: null } }, 500, {
+      error: "practice_circle_failed",
+    }],
+    ["不認得的結果", { setMuteRow: { muted: true, changed: true, outcome: "surprise" } }, 500, {
+      error: "practice_circle_failed",
+    }],
+  ];
+  for (const [label, options, status, json] of cases) {
+    const res = await call("practice_circle_report", body, { ...BASIC, ...options }, REPORTS_ON);
+    assertEquals([res.status, res.json], [status, json], label);
+  }
+  const limited = await call("practice_circle_report", body, {
+    ...BASIC,
+    rateLimitError: "ERROR: MODEL_RATE_LIMITED_MINUTE",
+  }, REPORTS_ON);
+  assertEquals([limited.status, limited.json.code], [429, "MODEL_RATE_LIMITED"]);
+  assertEquals(limited.calls.map((c) => c.fn), ["increment_model_usage"]);
 });
