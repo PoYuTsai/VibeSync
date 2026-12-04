@@ -2549,14 +2549,16 @@ export function createPracticeChatHandler(
       isPlainObject(rawBody) && isCircleMode(rawBody.mode) &&
       (deps.getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
       // 按讚的 mode 只在按讚的旗標開著時進來；關著時照舊走後面的驗證，回 400 invalid_mode，
-      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。留言（PR-7b）與回報（PR-7d）的 mode
-      // 同理。
+      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。留言（PR-7b）、回報（PR-7d）與活動頁
+      // （PR-7e，跟留言同一個旗標）的 mode 同理。
       (rawBody.mode !== "practice_circle_like" ||
         circleLikesFlagOn(deps.getEnv)) &&
       (rawBody.mode !== "practice_circle_reply" ||
         circleRepliesFlagOn(deps.getEnv)) &&
       (rawBody.mode !== "practice_circle_report" ||
-        circleReportsFlagOn(deps.getEnv))
+        circleReportsFlagOn(deps.getEnv)) &&
+      (rawBody.mode !== "practice_circle_activity" ||
+        circleRepliesFlagOn(deps.getEnv))
     ) {
       // 生活圈（PR-4c）：唯讀＋有界補生成。旗標不是 "true" 時完全不進這裡，
       // 這幾個 mode 照舊走後面的路徑（既有行為逐位元組不變）。
@@ -2597,7 +2599,8 @@ export function createPracticeChatHandler(
           config: circleConfig,
           // 按讚（PR-7）：要嚴格是 "true"；關著時完全不碰 M2（M2 套用之前也安全）。
           likesEnabled: circleLikesFlagOn(deps.getEnv),
-          // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。
+          // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。活動頁與動態、個人頁的分支筆數、
+          // 加權、未讀數與額度（PR-7e）也看這個。
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
           // 回報與靜音（PR-7d）：同上；關著時不收回報、不讀靜音名單。
           reportsEnabled: circleReportsFlagOn(deps.getEnv),
