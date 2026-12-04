@@ -5188,6 +5188,22 @@ Deno.test("靜音（動態的話題篩選）：用被靜音的話題篩選直接
   assert(!muted.calls.some((c) => c.fn === "list_practice_circle_posts"), "不讀貼文");
   const other = await call("practice_circle_feed", { topic: "D12" }, options, REPORTS_ON);
   assertEquals(keysOf(other.json.items), [POST_KEY]);
+  // 留言的旗標也開著（PR-7e）：空的一頁照樣帶鈴鐺的未讀數（第一頁），位置同一般的一頁。
+  const withActivity = await call("practice_circle_feed", { topic: "D21" }, {
+    ...options,
+    userState: { unread_activity: 2 },
+  }, { ...REPORTS_ON, ...REPLIES_ON });
+  assertEquals(withActivity.status, 200);
+  assertEquals(withActivity.json.items, []);
+  assertEquals(withActivity.json.activity, { unread: 2 });
+  assertEquals(Object.keys(withActivity.json), [
+    "items",
+    "nextCursor",
+    "trending",
+    "features",
+    "activity",
+    "serverNow",
+  ]);
 });
 
 Deno.test("靜音名單讀不到或形狀不對：動態、串、個人頁回 500；送出留言回 500、不寫；回報與靜音本身不讀名單，照常", async () => {
@@ -6190,6 +6206,42 @@ Deno.test("為你推薦的加權（8.1，PR-7e）：你有分支的串 ×1.5、�
   assertEquals(feedOrder(known), [P1, P2]);
   assertEquals(authorPostReads(known.calls).length, 0, "讀到的貼文不另外查");
 
+  // 讀到但不在這一頁（最新的 20 則之外）的貼文，也直接用它的話題：話題看整批讀到的，不只這一頁。
+  const outside = `c:pb_011:${addDaysToIsoDate(TODAY, -2)}:0`;
+  const widePosts: FakeOptions = {
+    ...WEIGHT,
+    circlePosts: [
+      ...WEIGHT.circlePosts!,
+      ...Array.from({ length: 18 }, (_, i) =>
+        circleRow({
+          author: `pb_0${30 + i}`,
+          date: addDaysToIsoDate(TODAY, -1),
+          hour: 5 + i,
+          topic: ["D01", "D03", "D04", "D07", "D09", "D10"][i % 6],
+        })),
+      circleRow({
+        author: "pb_011",
+        date: addDaysToIsoDate(TODAY, -2),
+        hour: 12,
+        topic: "D12",
+      }),
+    ],
+  };
+  const wideBase = await call("practice_circle_feed", {}, widePosts, REPLIES_ON);
+  assertEquals(feedOrder(wideBase).slice(0, 2), [P2, P1]);
+  const wide = await call("practice_circle_feed", {}, {
+    ...widePosts,
+    interactions: [interaction(outside)],
+  }, REPLIES_ON);
+  assertEquals(wide.json.items.length, 20);
+  assert(!feedOrder(wide).includes(outside), "那一則不在這一頁");
+  assertEquals(feedOrder(wide).slice(0, 2), [P1, P2]);
+  assertEquals(
+    authorPostReads(wide.calls).length,
+    0,
+    "讀到的貼文不另外查（不只這一頁的）",
+  );
+
   const oldKey = `c:pb_010:${OLD_DAY}:0`;
   const lookedUp = await call("practice_circle_feed", {}, {
     ...WEIGHT,
@@ -6487,6 +6539,18 @@ Deno.test("串詳情（PR-7e）：帶今天的留言額度（用了幾則、方�
     subscriptions: [{ user_id: USER, tier: "essential" }],
   }, REPLIES_ON);
   assertEquals(plus.json.quota.limit, circleReplyDailyQuota("essential", false));
+  // 測試帳號的額度同送出（看 isTestAccount）。
+  const tester = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    (supabase) => ({
+      ...REPLIES_ON,
+      moments: { ...deps(supabase).moments, isTestAccount: true },
+    }),
+  );
+  assert(circleReplyDailyQuota("free", true) !== circleReplyDailyQuota("free", false));
+  assertEquals(tester.json.quota.limit, circleReplyDailyQuota("free", true));
 
   const { result: noTier, lines } = await withLogs(() =>
     call("practice_circle_thread", { postKey: POST_KEY }, {
