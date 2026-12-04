@@ -573,8 +573,9 @@ function compareRows(a: CircleBranchRow, b: CircleBranchRow): number {
 
 /**
  * 你參與的子串（8.3，PR-7e）：你的分支（`circleBranchViews` 的結果）接在哪幾則全域留言底下，換成
- * 那幾則所在的頂層留言編號。直接回貼文本身的不算任何子串（由 `myBranchCount` 表示）。分支裡 AI
- * 給你的回覆底下的你的回覆，順著 `parentKey` 往上找到它接的全域留言。
+ * 那幾則所在的頂層留言編號。直接回貼文本身的不算任何子串（由 `myBranchCount` 表示）。分支最上面
+ * 那一則一定是你的回覆、直接接在全域留言或貼文本身底下；更深的你的回覆（回 AI 給你的回覆）都在它
+ * 底下、同一個子串，接不上的整串也不在 `branch` 裡，所以只看直接接在全域留言底下的你的回覆。
  */
 export function circleBranchJoinedRoots(
   comments: readonly CircleCommentView[],
@@ -582,18 +583,10 @@ export function circleBranchJoinedRoots(
 ): Set<number> {
   const commentByKey = new Map(comments.map((c) => [c.key, c]));
   const byN = new Map(comments.map((c) => [c.n, c]));
-  const nodeByKey = new Map(branch.map((node) => [node.key, node]));
   const roots = new Set<number>();
   for (const node of branch) {
     if (!node.mine) continue;
-    // 往上走過分支節點，停在全域留言或貼文本身。
-    let parentKey = node.parentKey;
-    const visited = new Set<string>();
-    while (nodeByKey.has(parentKey) && !visited.has(parentKey)) {
-      visited.add(parentKey);
-      parentKey = nodeByKey.get(parentKey)!.parentKey;
-    }
-    let comment = commentByKey.get(parentKey);
+    let comment = commentByKey.get(node.parentKey);
     const climbed = new Set<number>();
     while (comment && comment.parentN !== null && !climbed.has(comment.n)) {
       climbed.add(comment.n);

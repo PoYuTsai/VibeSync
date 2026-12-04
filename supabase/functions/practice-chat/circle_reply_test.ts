@@ -1271,7 +1271,7 @@ Deno.test("你參與的子串（8.3，PR-7e）：分支接在哪幾則留言底�
     row({ id: uuid(2), parentRef: key(2), authorKind: "user", body: "回二樓", createdAt: t(2) }),
     // 回六樓（四樓 → 五樓 → 六樓）：往上找到四樓。
     row({ id: uuid(3), parentRef: key(6), authorKind: "user", body: "回六樓", createdAt: t(3) }),
-    // AI 回了你在貼文底下的那一則，你再回它：順著分支往上到貼文本身，不算。
+    // AI 回了你在貼文底下的那一則，你再回它：跟上面那一則同一個（回貼文本身），不算。
     row({
       id: uuid(4),
       parentRef: `u:${uuid(1)}`,
@@ -1297,7 +1297,7 @@ Deno.test("你參與的子串（8.3，PR-7e）：分支接在哪幾則留言底�
     0,
   );
   assertEquals(circleBranchJoinedRoots(comments, []).size, 0);
-  // 三樓底下的 AI 回覆、你再回它：順著分支往上到三樓。
+  // 三樓底下的 AI 回覆、你再回它：跟你回三樓的那一則同一個子串（三樓）。
   const underThree = [
     row({ id: uuid(6), parentRef: key(3), authorKind: "user", body: "回三樓", createdAt: t(7) }),
     row({
