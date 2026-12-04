@@ -147,7 +147,7 @@ Apple 的 App Review Guidelines 要求我們清楚說明保留與刪除政策，
 - 預設情況下，Anthropic 不會使用商業/API 客戶的 inputs 或 outputs 來訓練模型。
 - Anthropic API 的輸入與輸出，預設可能在其後端保留最長 30 天，除非使用其他具不同保留規則的服務，或另有 zero-retention agreement。
 
-AI 實戰練習室使用 DeepSeek API 與 Anthropic Claude API 生成模擬對話回覆、提示與拆解卡；「她們的動態」模擬生活圈裡 AI 角色對您留言的回覆，使用 DeepSeek API 產生與檢查。您在練習室主動送出的練習內容，會依 DeepSeek 與 Anthropic 的官方 API 資料政策處理與保留；生活圈的留言只送 DeepSeek，依 DeepSeek 的官方 API 資料政策處理與保留。生活圈的留言與練習室共用同一個同意項目；練習室與其他 Claude 相關功能在 app 內是各自獨立的同意項目，您可以只同意其中一項。
+AI 實戰練習室使用 DeepSeek API 與 Anthropic Claude API 生成模擬對話回覆、提示與拆解卡；「她們的動態」模擬生活圈裡 AI 角色對您留言的回覆，使用 DeepSeek API 產生與檢查。您在練習室主動送出的練習內容，會依 DeepSeek 與 Anthropic 的官方 API 資料政策處理與保留；生活圈的留言只送 DeepSeek，依 DeepSeek 的官方 API 資料政策處理與保留。生活圈的留言另有自己的同意項目，在您第一次留言時詢問；練習室、生活圈的留言，以及使用 Claude 的其他功能，在 app 內是各自獨立的同意項目，您可以只同意其中幾項。
 
 因此，當您主動使用分析、截圖辨識或練習室功能（含生活圈的留言）時，相關內容可能會依第三方處理者的官方政策被暫時保留。
 
