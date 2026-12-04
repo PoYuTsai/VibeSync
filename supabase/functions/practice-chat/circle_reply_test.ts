@@ -1185,3 +1185,67 @@ Deno.test("你的分支（8.5）：從貼文與看得到的留言往下長；你
     [`u:${uuid(1)}`, `u:${uuid(2)}`, `u:${uuid(3)}`],
   );
 });
+
+Deno.test("你的分支的靜音（PR-7d）：被靜音帳號給你的回覆與按讚不顯示，接在它底下的你的回覆跟著不顯示；你自己的照常；空的名單跟沒給一樣", () => {
+  const t = (minutes: number) =>
+    new Date(Date.parse("2026-12-10T05:00:00Z") + minutes * 60_000)
+      .toISOString();
+  const rows: CircleBranchRow[] = [
+    row({ id: uuid(1), parentRef: POST, authorKind: "user", body: "好吃嗎", createdAt: t(0) }),
+    row({
+      id: uuid(2),
+      parentRef: `u:${uuid(1)}`,
+      authorKind: "passerby",
+      authorId: "pb_001",
+      action: "reply",
+      body: "超好吃",
+      depth: 0,
+      createdAt: t(0),
+      visibleAt: t(12),
+    }),
+    row({ id: uuid(3), parentRef: `u:${uuid(2)}`, authorKind: "user", body: "在哪", createdAt: t(20) }),
+    row({ id: uuid(4), parentRef: POST, authorKind: "user", body: "我也想吃", createdAt: t(30) }),
+    row({
+      id: uuid(5),
+      parentRef: `u:${uuid(4)}`,
+      authorKind: "passerby",
+      authorId: "pb_002",
+      action: "like",
+      depth: 0,
+      createdAt: t(30),
+      visibleAt: t(35),
+    }),
+    row({
+      id: uuid(6),
+      parentRef: `u:${uuid(4)}`,
+      authorKind: "city",
+      authorId: "city_food",
+      action: "reply",
+      body: "推這家",
+      depth: 0,
+      createdAt: t(30),
+      visibleAt: t(36),
+    }),
+  ];
+  const opts = { postKey: POST, rows, commentKeys: new Set<string>() };
+  const all = circleBranchViews(opts);
+  assertEquals(all.map((v) => v.key), [1, 2, 3, 4, 6].map((n) => `u:${uuid(n)}`));
+  assertEquals(circleBranchViews({ ...opts, mutedAuthors: new Set() }), all);
+  // 靜音 pb_001：它的回覆、你回它的那一則都不顯示；你自己回貼文的照常。
+  assertEquals(
+    circleBranchViews({ ...opts, mutedAuthors: new Set(["pb_001"]) }).map((v) => v.key),
+    [1, 4, 6].map((n) => `u:${uuid(n)}`),
+  );
+  // 靜音 pb_002：它按的讚不算，其他照常。
+  const noLike = circleBranchViews({ ...opts, mutedAuthors: new Set(["pb_002"]) });
+  const liked = all.find((v) => v.key === `u:${uuid(4)}`)!;
+  assertEquals([liked.likes, liked.likedBy], [1, circleAuthorView("passerby", "pb_002")]);
+  assertEquals(noLike, all.map((v) =>
+    v.key === `u:${uuid(4)}` ? { ...v, likes: 0, likedBy: null } : v
+  ));
+  // 城市帳號也一樣。
+  assertEquals(
+    circleBranchViews({ ...opts, mutedAuthors: new Set(["city_food"]) }).map((v) => v.key),
+    [1, 2, 3, 4].map((n) => `u:${uuid(n)}`),
+  );
+});

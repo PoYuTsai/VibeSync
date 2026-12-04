@@ -42,6 +42,9 @@
 #   要不要審稿與輸出守門；circle_reply_gen_test.ts 用照 M2 規則的假 DB 與假 DeepSeek 驗生成流程（保險絲、
 #   每次認領用新 token、失敗交還、死線、審稿、懶補只補 24 小時內的、只寫 M2 與花費帳本）。送出後的背景生成、
 #   懶補的接線、生成專用的開關與不碰私訊的隱私牆在 circle_feed_handler_test.ts。都不讀 docs/、不連網。
+# - 生活圈 PR-7d 的回報與靜音：circle_report_test.ts 是請求格式、回報對象的分類與靜音的規則，並把鍵與值的
+#   正規式對 M2 的 CHECK；包裝在 circle_user_store_test.ts；回報 mode、靜音怎麼套在動態、串、個人頁與送出，
+#   以及旗標關時逐位元組不變在 circle_feed_handler_test.ts。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
@@ -134,6 +137,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_reply_test.ts \
   supabase/functions/practice-chat/circle_reply_prompt_test.ts \
   supabase/functions/practice-chat/circle_reply_gen_test.ts \
+  supabase/functions/practice-chat/circle_report_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
