@@ -134,7 +134,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
     - `practice_circle_report_invalid`：回報或靜音的請求格式不對，只有事件名。一直出現代表 App 送錯格式。
     - `practice_circle_mute_unavailable`、`practice_circle_mute_timeout`：讀不到靜音名單，那一次動態、串、個人頁或送出留言回了錯誤（送出的留言沒有寫進去）。一直出現就是 M2 有狀況，見第 6 節。
   - 留言的開關（`MOMENT_CIRCLE_REPLIES_ENABLED`）打開之後，PR-7e 的活動頁與個人化（規格 8.5 末）。開著時動態、串詳情與個人頁每次多讀幾次 M2：這一頁每一串你的分支、近 14 天的互動與最多 10 則貼文的話題、活動頁的未讀數與今天送了幾則、方案。
-    - `practice_circle_branch_counts_*`、`practice_circle_interactions_*`、`practice_circle_topic_lookups_*`、`practice_circle_tier_*`、`practice_circle_user_state_*`、`practice_circle_activity_state_*`、`practice_circle_activity_targets_*`（結尾是 `_unavailable` 或 `_timeout`）：個人化的讀取讀不到或過了 1.5 秒，那一頁照樣回，只是少了分支筆數、「為你推薦」的加權、鈴鐺的未讀數、串詳情的額度，或活動頁的「回你的哪一則」。偶爾出現沒關係；一直出現代表 M2 變慢了。
+    - `practice_circle_branch_counts_*`、`practice_circle_interactions_*`、`practice_circle_topic_lookups_*`、`practice_circle_tier_*`、`practice_circle_user_state_*`、`practice_circle_activity_state_*`、`practice_circle_activity_targets_*`（結尾是 `_unavailable` 或 `_timeout`）：個人化的讀取讀不到或過了 1.5 秒，那一頁照樣回，只是少了分支筆數、「為你推薦」的加權、鈴鐺的未讀數、串詳情的額度，或活動頁的「回你的哪一則」；活動頁的已讀時刻讀不到時，那一次全部當已讀顯示、不標已讀，下次打開再標。偶爾出現沒關係；一直出現代表 M2 變慢了，動態與活動頁最壞每次多等約 3 秒（規格 8.5 末的「讀取的期限」）。
     - `practice_circle_activity_unavailable`：活動頁讀不到清單，回了錯誤讓 App 重試。
     - `practice_circle_activity_seen_failed`：活動頁標已讀沒寫進去，鈴鐺的未讀數不會歸零，下次打開再標。
     - `practice_circle_report_failed`、`practice_circle_mute_failed`：回報或靜音寫不進去，App 會顯示沒成功。
