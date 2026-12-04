@@ -21,12 +21,16 @@ import {
   countCircleLikeToggle,
   countCircleReportAction,
   getCircleMuteState,
+  getCircleUserState,
   insertCircleReport,
   insertCircleUserReply,
+  listCircleActivity,
   listCircleBranch,
+  listCircleInteractions,
   listCircleLikedKeys,
   listCirclePendingAiReplies,
   listVisibleAiReplyIds,
+  markCircleActivitySeen,
   releaseCircleAiReply,
   reserveCircleAiReply,
   setCircleLike,
@@ -1295,4 +1299,367 @@ Deno.test("countCircleReportAction：用 increment_model_usage、自己的 scope
     )).kind,
     "failOpen",
   );
+});
+
+// ── PR-7e：完整的使用者狀態、活動頁、標已讀、互動清單 ─────────────────────────────
+
+Deno.test("getCircleUserState：讀的欄位都在 RETURNS TABLE；靜音、已讀時刻、未讀數與今天的則數都整理好", async () => {
+  const returns = SQL.get("get_practice_circle_user_state")!.returns;
+  for (
+    const column of [
+      "activity_seen_at",
+      "muted_authors",
+      "muted_topics",
+      "unread_activity",
+      "replies_today",
+    ]
+  ) {
+    assert(returns.includes(column), column);
+  }
+  const ok = new Recorder(() => ({
+    data: [stateRow({
+      activity_seen_at: "2026-12-10T05:00:00+00:00",
+      muted_authors: ["pb_002"],
+      muted_topics: ["D12"],
+      unread_activity: 3,
+      replies_today: 4,
+    })],
+    error: null,
+  }));
+  assertEquals(await getCircleUserState(ok, "u"), {
+    mute: { authors: new Set(["pb_002"]), topics: new Set(["D12"]) },
+    activitySeenAt: "2026-12-10T05:00:00.000Z",
+    unreadActivity: 3,
+    repliesToday: 4,
+  });
+  assertMatchesMigration(ok);
+  assertEquals(ok.calls[0].params, { p_user_id: "u" });
+  // 沒有列時 M2 回預設值：沒標過已讀是 null，數字是 0。
+  assertEquals(
+    await getCircleUserState(new Recorder(() => ({ data: [stateRow()], error: null })), "u"),
+    {
+      mute: { authors: new Set<string>(), topics: new Set<string>() },
+      activitySeenAt: null,
+      unreadActivity: 0,
+      repliesToday: 0,
+    },
+  );
+});
+
+Deno.test("getCircleUserState：另外三欄形狀不對只把那一欄當成不知道（null），靜音照讀；靜音的形狀不對整次是 null", async () => {
+  for (
+    const [over, expected] of [
+      [{ activity_seen_at: "not-a-time" }, { activitySeenAt: null }],
+      [{ activity_seen_at: 1765342800 }, { activitySeenAt: null }],
+      [{ unread_activity: -1 }, { unreadActivity: null }],
+      [{ unread_activity: 1.5 }, { unreadActivity: null }],
+      [{ unread_activity: "3" }, { unreadActivity: null }],
+      [{ unread_activity: null }, { unreadActivity: null }],
+      [{ replies_today: -2 }, { repliesToday: null }],
+      [{ replies_today: "4" }, { repliesToday: null }],
+      [{ replies_today: undefined }, { repliesToday: null }],
+    ] as Array<[Record<string, unknown>, Record<string, unknown>]>
+  ) {
+    const state = await getCircleUserState(
+      new Recorder(() => ({ data: [stateRow({ muted_authors: ["pb_002"], ...over })], error: null })),
+      "u",
+    );
+    assert(state, JSON.stringify(over));
+    assertEquals(state.mute.authors, new Set(["pb_002"]), JSON.stringify(over));
+    assertEquals(
+      {
+        activitySeenAt: null,
+        unreadActivity: 0,
+        repliesToday: 0,
+        ...expected,
+      },
+      {
+        activitySeenAt: state.activitySeenAt,
+        unreadActivity: state.unreadActivity,
+        repliesToday: state.repliesToday,
+      },
+      JSON.stringify(over),
+    );
+  }
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: [], error: null },
+      { data: [stateRow(), stateRow()], error: null },
+      { data: [stateRow({ muted_authors: null })], error: null },
+      { data: [stateRow({ muted_topics: ["D12", 7] })], error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(await getCircleUserState(new Recorder(() => reply), "u"), null, JSON.stringify(reply));
+  }
+  assertEquals(await getCircleUserState(THROWING, "u"), null);
+});
+
+Deno.test("listCircleBranch：給了 signal 就接到每一批的查詢上；已經取消就不再送下一批", async () => {
+  const controller = new AbortController();
+  const seen: AbortSignal[] = [];
+  let calls = 0;
+  const client = {
+    rpc() {
+      calls++;
+      const result = Promise.resolve({ data: [], error: null });
+      return Object.assign(result, {
+        abortSignal(signal: AbortSignal) {
+          seen.push(signal);
+          return result;
+        },
+      });
+    },
+  } as unknown as CircleSupabaseClient;
+  assertEquals(await listCircleBranch(client, "u", [POST], { signal: controller.signal }), []);
+  assertEquals(seen, [controller.signal]);
+  controller.abort();
+  assertEquals(await listCircleBranch(client, "u", [POST], { signal: controller.signal }), null);
+  assertEquals(calls, 1, "已經取消就不送");
+  assertEquals(await listCircleBranch(client, "u", [POST]), [], "沒給 signal 照常");
+  assertEquals(seen.length, 1, "沒給 signal 就不接");
+});
+
+const AI_ROW_ID = "0000000a-0000-4000-a000-000000000002";
+
+function activityRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: AI_ROW_ID,
+    post_key: POST,
+    parent_ref: `u:${REPLY_ID}`,
+    author_kind: "passerby",
+    author_id: "pb_001",
+    action: "reply",
+    body: "超好吃",
+    visible_at: "2026-12-10T05:12:00+00:00",
+    ...over,
+  };
+}
+
+Deno.test("listCircleActivity：4 個參數照 M2 的名字；讀的欄位都在 RETURNS TABLE；游標兩段一起帶；整理成型別", async () => {
+  const returns = SQL.get("list_practice_circle_activity")!.returns;
+  for (
+    const column of [
+      "id",
+      "post_key",
+      "parent_ref",
+      "author_kind",
+      "author_id",
+      "action",
+      "body",
+      "visible_at",
+    ]
+  ) {
+    assert(returns.includes(column), column);
+  }
+  const recorder = new Recorder(() => ({
+    data: [
+      activityRow({ id: AI_ROW_ID.toUpperCase(), parent_ref: `u:${REPLY_ID.toUpperCase()}` }),
+      activityRow({
+        id: "0000000a-0000-4000-a000-000000000003",
+        author_kind: "her",
+        author_id: "practice_girl_001",
+        action: "like",
+        body: null,
+        visible_at: "2026-12-10T04:00:00+00:00",
+      }),
+    ],
+    error: null,
+  }));
+  const rows = await listCircleActivity(recorder, "u", { before: null, limit: 20 });
+  assertMatchesMigration(recorder);
+  assertEquals(recorder.calls[0].params, {
+    p_user_id: "u",
+    p_before_visible_at: null,
+    p_before_id: null,
+    p_limit: 20,
+  });
+  assertEquals(rows, [
+    {
+      // id 與 parent_ref 一律小寫；時間一律轉成 ISO。
+      id: AI_ROW_ID,
+      postKey: POST,
+      parentRef: `u:${REPLY_ID}`,
+      authorKind: "passerby",
+      authorId: "pb_001",
+      action: "reply",
+      body: "超好吃",
+      visibleAt: "2026-12-10T05:12:00.000Z",
+    },
+    {
+      id: "0000000a-0000-4000-a000-000000000003",
+      postKey: POST,
+      parentRef: `u:${REPLY_ID}`,
+      authorKind: "her",
+      authorId: "practice_girl_001",
+      action: "like",
+      body: null,
+      visibleAt: "2026-12-10T04:00:00.000Z",
+    },
+  ]);
+  await listCircleActivity(recorder, "u", {
+    before: { visibleAt: "2026-12-10T04:00:00.000Z", id: AI_ROW_ID },
+    limit: 20,
+  });
+  assertEquals(recorder.calls[1].params.p_before_visible_at, "2026-12-10T04:00:00.000Z");
+  assertEquals(recorder.calls[1].params.p_before_id, AI_ROW_ID);
+  // 按讚的列就算帶著內文也不往外交（AI 按讚沒有內文）。
+  const liked = await listCircleActivity(
+    new Recorder(() => ({ data: [activityRow({ action: "like", body: "x" })], error: null })),
+    "u",
+    { before: null, limit: 20 },
+  );
+  assertEquals(liked?.[0].body, null);
+});
+
+Deno.test("listCircleActivity：讀不到、回應不是陣列、有一列形狀不對都回 null（不回少了列的一頁）", async () => {
+  const bad: Array<Record<string, unknown>> = [
+    { id: "not-a-uuid" },
+    { id: 42 },
+    { post_key: null },
+    { parent_ref: "c:pb_001:2026-12-10:0" },
+    { parent_ref: "u:not-a-uuid" },
+    { author_kind: "user" },
+    { author_kind: "ghost" },
+    { author_id: null },
+    { author_id: "" },
+    { action: "ignore" },
+    { action: null },
+    { action: "reply", body: null },
+    { action: "reply", body: "" },
+    { visible_at: null },
+    { visible_at: "soon" },
+  ];
+  for (const over of bad) {
+    assertEquals(
+      await listCircleActivity(
+        new Recorder(() => ({ data: [activityRow(), activityRow(over)], error: null })),
+        "u",
+        { before: null, limit: 20 },
+      ),
+      null,
+      JSON.stringify(over),
+    );
+  }
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: null, error: null },
+      { data: activityRow(), error: null },
+      { data: [null], error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      await listCircleActivity(new Recorder(() => reply), "u", { before: null, limit: 20 }),
+      null,
+      JSON.stringify(reply),
+    );
+  }
+  assertEquals(await listCircleActivity(THROWING, "u", { before: null, limit: 20 }), null);
+});
+
+Deno.test("markCircleActivitySeen：3 個參數照 M2 的名字、說明卡一律不標；updated 是 true 才算寫進去", async () => {
+  assert(SQL.get("mark_practice_circle_seen")!.returns.includes("updated"));
+  const ok = new Recorder(() => ({ data: [{ updated: true }], error: null }));
+  assertEquals(await markCircleActivitySeen(ok, "u", "2026-12-10T05:12:00.000Z"), true);
+  assertMatchesMigration(ok);
+  assertEquals(ok.calls[0].params, {
+    p_user_id: "u",
+    p_activity_seen_at: "2026-12-10T05:12:00.000Z",
+    p_intro_seen: false,
+  });
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: [], error: null },
+      { data: [{ updated: false }], error: null },
+      { data: [{ updated: "true" }], error: null },
+      { data: null, error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      await markCircleActivitySeen(new Recorder(() => reply), "u", "2026-12-10T05:12:00.000Z"),
+      false,
+      JSON.stringify(reply),
+    );
+  }
+  assertEquals(await markCircleActivitySeen(THROWING, "u", "2026-12-10T05:12:00.000Z"), false);
+});
+
+Deno.test("listCircleInteractions：2 個參數照 M2 的名字；讀的欄位都在 RETURNS TABLE；整理成型別；signal 接到查詢上", async () => {
+  const returns = SQL.get("list_practice_circle_interactions")!.returns;
+  for (const column of ["kind", "post_key", "occurred_at"]) {
+    assert(returns.includes(column), column);
+  }
+  const recorder = new Recorder(() => ({
+    data: [
+      { kind: "reply", post_key: POST, occurred_at: "2026-12-10T05:00:00+00:00" },
+      { kind: "like", post_key: "g:practice_girl_001:2026-12-09:0", occurred_at: "2026-12-09T05:00:00+00:00" },
+    ],
+    error: null,
+  }));
+  assertEquals(await listCircleInteractions(recorder, "u", "2026-11-26T05:00:00.000Z"), [
+    { kind: "reply", postKey: POST, occurredAt: "2026-12-10T05:00:00.000Z" },
+    { kind: "like", postKey: "g:practice_girl_001:2026-12-09:0", occurredAt: "2026-12-09T05:00:00.000Z" },
+  ]);
+  assertMatchesMigration(recorder);
+  assertEquals(recorder.calls[0].params, { p_user_id: "u", p_since: "2026-11-26T05:00:00.000Z" });
+
+  const controller = new AbortController();
+  const seen: AbortSignal[] = [];
+  const client = {
+    rpc() {
+      const result = Promise.resolve({ data: [], error: null });
+      return Object.assign(result, {
+        abortSignal(signal: AbortSignal) {
+          seen.push(signal);
+          return result;
+        },
+      });
+    },
+  } as unknown as CircleSupabaseClient;
+  assertEquals(
+    await listCircleInteractions(client, "u", "2026-11-26T05:00:00.000Z", { signal: controller.signal }),
+    [],
+  );
+  assertEquals(seen, [controller.signal]);
+});
+
+Deno.test("listCircleInteractions：讀不到、回應不是陣列、有一列形狀不對都回 null（這次不加權）", async () => {
+  const good = { kind: "reply", post_key: POST, occurred_at: "2026-12-10T05:00:00+00:00" };
+  for (
+    const over of [
+      { kind: "share" },
+      { kind: null },
+      { post_key: null },
+      { post_key: 7 },
+      { occurred_at: null },
+      { occurred_at: "yesterday" },
+    ] as Array<Record<string, unknown>>
+  ) {
+    assertEquals(
+      await listCircleInteractions(
+        new Recorder(() => ({ data: [good, { ...good, ...over }], error: null })),
+        "u",
+        "2026-11-26T05:00:00.000Z",
+      ),
+      null,
+      JSON.stringify(over),
+    );
+  }
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: null, error: null },
+      { data: good, error: null },
+      { data: ["row"], error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      await listCircleInteractions(new Recorder(() => reply), "u", "2026-11-26T05:00:00.000Z"),
+      null,
+      JSON.stringify(reply),
+    );
+  }
+  assertEquals(await listCircleInteractions(THROWING, "u", "2026-11-26T05:00:00.000Z"), null);
 });
