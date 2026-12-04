@@ -15,6 +15,7 @@
   - 它只讀，把每一句新寫或改過的句子拿去跟程式對：M2、M3、Edge 的生活圈程式、PR-7c 的生成與 prompt、App 的同意框。
   - 另外在 scratch 目錄用 `git merge-file` 驗算跟 #157 的衝突。
   - 這是預審，不是主審。改變既有隱私立場是 R3；主審要找沒寫過這段的模型家族（不是 Claude），由 Eric 安排。
+- 主審第 1 輪（`APPROVED_WITH_RISK`）更正了這份紀錄的幾句，更正標在那幾句後面。主審紀錄：`docs/reviews/2026-12-04-circle-privacy-draft-main-review.md`。
 
 ## 結論
 
