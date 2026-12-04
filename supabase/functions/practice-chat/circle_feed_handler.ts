@@ -169,8 +169,9 @@ export const CIRCLE_BACKGROUND_DEADLINE_MS = 25_000;
 export const CIRCLE_LIKES_READ_DEADLINE_MS = 1_500;
 /**
  * 讀靜音名單的期限（PR-7d，同上的先例）：動態、串詳情、個人頁與送出留言都要等它。查詢變慢或連線
- * 停住時，過了就取消、記一筆，回錯誤讓 App 重試（跟讀不到一樣，不回含有被靜音內容的一頁）。正常
- * 是一列的主鍵查詢，遠低於這個數。
+ * 停住時，過了就取消、記一筆，回錯誤讓 App 重試（跟讀不到一樣，不回含有被靜音內容的一頁）。
+ * `get_practice_circle_user_state` 除了讀那一列，也數活動頁的未讀與今天送了幾則（PR-7e 才用；兩個
+ * COUNT 都在這位使用者 30 天內的留言裡數，未讀那個每一筆 AI 列另外比對靜音名單），正常遠低於這個數。
  */
 export const CIRCLE_MUTE_READ_DEADLINE_MS = 1_500;
 /** 回覆分頁一次讀 100 則貼文，最多讀 10 次（7 天最多 924 則，讀得完）。 */
@@ -1387,9 +1388,12 @@ async function profile(args: {
       return failed;
     }
   }
+  // 被你靜音的帳號的貼文不列（8.3，PR-7d 預審 P2）：每一筆都帶著貼文的作者與內文，你點進來的是這位
+  // 的頁面，不是被靜音的那一位。話題靜音只管動態，這裡不看。
   const posts = [...circlePosts, ...herPosts].filter((p) =>
     isVisiblePost(p, deps.config) &&
-    (kind === "her" || p.candidate.authorId !== authorId)
+    (kind === "her" || p.candidate.authorId !== authorId) &&
+    !mute.authors.has(p.candidate.authorId)
   );
   const threads = await threadsFor(
     deps.supabase,
@@ -1701,11 +1705,16 @@ async function report(args: {
   }
   const request = parseCircleReportRequest(body);
   if (!request) {
+    // 格式不對（回報或靜音）：只記事件名，App 送錯格式時查得到（PR-7d 預審 P3）。
+    logInfo("practice_circle_report_invalid", {});
     return { body: { error: "invalid_report_request" }, status: 400 };
   }
 
   const rate = await countCircleReportAction(deps.supabase, userId);
-  if (rate.kind === "limited") return { body: rate.payload, status: 429 };
+  if (rate.kind === "limited") {
+    if (request.action === "report") logReport(request, "rate_limited");
+    return { body: rate.payload, status: 429 };
+  }
   if (rate.kind === "failOpen") {
     logWarn("practice_circle_report_rate_unavailable", {
       error: rate.errorMessage,
@@ -1714,6 +1723,21 @@ async function report(args: {
   return request.action === "report"
     ? await fileReport(deps, userId, request, now)
     : await setMute(deps, userId, request);
+}
+
+/**
+ * 每一則回報記一筆 `practice_circle_report`，看不到、太快、讀不到也記（PR-7d 預審 P3：App 送錯
+ * 對象時查得到）。監控回報量用：只記結果、對象的種類與原因，不記帳號與對象的鍵。
+ */
+function logReport(
+  request: Extract<CircleReportRequest, { action: "report" }>,
+  outcome: string,
+): void {
+  logInfo("practice_circle_report", {
+    outcome,
+    target: request.target.kind,
+    reason: request.reason,
+  });
 }
 
 async function fileReport(
@@ -1730,20 +1754,19 @@ async function fileReport(
     now,
   );
   if (visible === "error") {
+    logReport(request, "error");
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
-  if (!visible) return { body: { error: "target_not_found" }, status: 404 };
+  if (!visible) {
+    logReport(request, "target_not_found");
+    return { body: { error: "target_not_found" }, status: 404 };
+  }
   const result = await insertCircleReport(deps.supabase, {
     userId,
     targetKey: request.targetKey,
     reason: request.reason,
   });
-  // 監控回報量用：只記結果、對象的種類與原因，不記帳號與對象的鍵。
-  logInfo("practice_circle_report", {
-    outcome: result.kind,
-    target: request.target.kind,
-    reason: request.reason,
-  });
+  logReport(request, result.kind);
   switch (result.kind) {
     case "reported":
     case "duplicate":

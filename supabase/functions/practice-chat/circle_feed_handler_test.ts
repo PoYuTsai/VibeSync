@@ -8,6 +8,8 @@ import {
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
 import {
+  CIRCLE_LIKES_READ_DEADLINE_MS,
+  CIRCLE_MUTE_READ_DEADLINE_MS,
   type CircleHandlerDeps,
   type CircleHandlerSupabase,
   handlePracticeCircle,
@@ -5121,6 +5123,11 @@ Deno.test("靜音名單讀不到或形狀不對：動態、串、個人頁回 50
   }
 });
 
+Deno.test("讀讚與讀靜音名單的預設期限都是 1.5 秒（規格 7.1、8.5 末；測試注入的短期限蓋不到預設值）", () => {
+  assertEquals(CIRCLE_LIKES_READ_DEADLINE_MS, 1_500);
+  assertEquals(CIRCLE_MUTE_READ_DEADLINE_MS, 1_500);
+});
+
 Deno.test("讀靜音名單卡住：過了期限就取消、回 500 讓 App 重試，不等它（同讀讚的期限）；送出留言不寫", async () => {
   const cases: Array<[CircleTestMode, Row]> = [
     ["practice_circle_feed", {}],
@@ -5381,6 +5388,22 @@ Deno.test("靜音（個人頁）：被靜音的帳號照樣打得開、回 muted
   }, { ...MUTE_THREADS, muted: { authors: ["pb_002"] } }, REPORTS_ON);
   assertEquals(mutedParent.json.items, [], "二樓接在被靜音的一樓底下，也不列");
   assertEquals(mutedParent.json.profile.muted, false);
+  // 預審 P2：每一筆都帶著貼文的作者與內文，貼文的作者被靜音就不列（你點進來的是 pb_003 的頁面）。
+  const mutedPostAuthor = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, { ...MUTE_THREADS, muted: { authors: ["pb_001"] } }, REPORTS_ON);
+  assertEquals(
+    [mutedPostAuthor.status, mutedPostAuthor.json.items, mutedPostAuthor.json.nextCursor],
+    [200, [], null],
+    "貼文的作者被靜音：不列，不帶出那則貼文",
+  );
+  assertEquals(mutedPostAuthor.json.profile.muted, false);
+  const mutedPostTopic = await call("practice_circle_profile", {
+    authorId: "pb_003",
+    tab: "replies",
+  }, { ...MUTE_THREADS, muted: { topics: ["D12"] } }, REPORTS_ON);
+  assertEquals(commentKeysOf(mutedPostTopic), [`${POST_KEY}#w0.2`], "話題靜音只管動態");
 });
 
 Deno.test("靜音（送出留言）：被靜音帳號的貼文回 409 author_muted；被靜音帳號的留言、接在底下的留言與它給你的回覆回 404；都不寫", async () => {
@@ -5551,31 +5574,45 @@ Deno.test("回報：貼文、留言、AI 給你的回覆與帳號都收；只送
   }
 });
 
-Deno.test("回報：看不到的對象回 404、不寫；格式不對回 400，什麼都不讀不寫；讀不到回 500、不寫", async () => {
-  const notFound: Array<[string, string]> = [
-    ["沒抽到的她的貼文", `g:${UNDRAWN}:${TODAY}:0`],
-    ["她超過 14 天的貼文", `g:${DRAWN}:${addDaysToIsoDate(TODAY, -14)}:0`],
-    ["沒抽到的她", UNDRAWN],
-    ["不在名冊的路人", "pb_999"],
-    ["不在名冊的城市帳號", "city_nowhere"],
-    ["不在名冊的她", "practice_girl_999"],
-    ["找不到的貼文", `c:pb_001:${TODAY}:1`],
-    ["明天的貼文", `c:pb_001:${addDaysToIsoDate(TODAY, 1)}:0`],
-    ["有條件領域沒開的貼文", `c:pb_003:${TODAY}:0`],
-    ["還沒到時間的留言", `${POST_KEY}#w0.3`],
-    ["沒有這則留言", `${POST_KEY}#w0.9`],
-    ["沒有這一波", `${POST_KEY}#w1.1`],
-    ["看不到的貼文底下的留言", `c:pb_003:${TODAY}:0#w0.1`],
+/** 這次請求印的 log 裡，事件是 `event` 的那幾行（解析成物件）。 */
+function eventsOf(lines: string[], event: string): Row[] {
+  return lines.map((line) => JSON.parse(line) as Row).filter((l) => l.event === event);
+}
+
+Deno.test("回報：看不到的對象回 404、不寫；格式不對回 400，什麼都不讀不寫；讀不到回 500、不寫；每一種都記一筆（不記帳號與鍵）", async () => {
+  const notFound: Array<[string, string, string]> = [
+    ["沒抽到的她的貼文", `g:${UNDRAWN}:${TODAY}:0`, "post"],
+    ["她超過 14 天的貼文", `g:${DRAWN}:${addDaysToIsoDate(TODAY, -14)}:0`, "post"],
+    ["沒抽到的她", UNDRAWN, "account"],
+    ["不在名冊的路人", "pb_999", "account"],
+    ["不在名冊的城市帳號", "city_nowhere", "account"],
+    ["不在名冊的她", "practice_girl_999", "account"],
+    ["找不到的貼文", `c:pb_001:${TODAY}:1`, "post"],
+    ["明天的貼文", `c:pb_001:${addDaysToIsoDate(TODAY, 1)}:0`, "post"],
+    ["有條件領域沒開的貼文", `c:pb_003:${TODAY}:0`, "post"],
+    ["還沒到時間的留言", `${POST_KEY}#w0.3`, "comment"],
+    ["沒有這則留言", `${POST_KEY}#w0.9`, "comment"],
+    ["沒有這一波", `${POST_KEY}#w1.1`, "comment"],
+    ["看不到的貼文底下的留言", `c:pb_003:${TODAY}:0#w0.1`, "comment"],
   ];
-  for (const [label, targetKey] of notFound) {
-    const res = await call(
-      "practice_circle_report",
-      reportBody({ targetKey }),
-      MUTE_THREADS,
-      REPORTS_ON,
+  for (const [label, targetKey, target] of notFound) {
+    const { result: res, lines } = await withLogs(() =>
+      call(
+        "practice_circle_report",
+        reportBody({ targetKey }),
+        MUTE_THREADS,
+        REPORTS_ON,
+      )
     );
     assertEquals([res.status, res.json], [404, { error: "target_not_found" }], label);
     assertEquals(reportOf(res.calls), undefined, label);
+    assertEquals(eventsOf(lines, "practice_circle_report"), [{
+      level: "info",
+      event: "practice_circle_report",
+      outcome: "target_not_found",
+      target,
+      reason: "offensive",
+    }], label);
   }
 
   const invalid: Row[] = [
@@ -5601,9 +5638,15 @@ Deno.test("回報：看不到的對象回 404、不寫；格式不對回 400，�
     reportBody({ targetKey: "pb_1" }),
   ];
   for (const body of invalid) {
-    const res = await call("practice_circle_report", body, MUTE_THREADS, REPORTS_ON);
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", body, MUTE_THREADS, REPORTS_ON)
+    );
     assertEquals([res.status, res.json], [400, { error: "invalid_report_request" }], JSON.stringify(body));
     assertEquals([res.calls, res.selects], [[], []], JSON.stringify(body));
+    assertEquals(lines.map((line) => JSON.parse(line)), [{
+      level: "info",
+      event: "practice_circle_report_invalid",
+    }], `只記事件名：${JSON.stringify(body)}`);
   }
 
   const broken: Array<[string, string, FakeOptions]> = [
@@ -5613,9 +5656,16 @@ Deno.test("回報：看不到的對象回 404、不寫；格式不對回 400，�
     ["她抽到哪幾位讀不到（貼文）", `g:${DRAWN}:${TODAY}:0`, { ...MUTE_THREADS, drawError: true }],
   ];
   for (const [label, targetKey, options] of broken) {
-    const res = await call("practice_circle_report", reportBody({ targetKey }), options, REPORTS_ON);
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", reportBody({ targetKey }), options, REPORTS_ON)
+    );
     assertEquals([res.status, res.json], [500, { error: "practice_circle_failed" }], label);
     assertEquals(reportOf(res.calls), undefined, label);
+    assertEquals(
+      eventsOf(lines, "practice_circle_report").map((l) => l.outcome),
+      ["error"],
+      label,
+    );
   }
 });
 
@@ -5643,19 +5693,36 @@ Deno.test("回報：同一個對象同一個原因再回報算回報了；每天
       error: "practice_circle_failed",
     }],
   ];
-  for (const [label, options, status, json] of cases) {
-    const res = await call("practice_circle_report", node, { ...MUTE_THREADS, ...options }, REPORTS_ON);
+  const outcomes = ["duplicate", "cap_reached", "target_not_found", "error", "error", "error"];
+  for (const [i, [label, options, status, json]] of cases.entries()) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", node, { ...MUTE_THREADS, ...options }, REPORTS_ON)
+    );
     assertEquals([res.status, res.json], [status, json], label);
     assertEquals(reportOf(res.calls)?.p_target_key, `u:${NODE}`, label);
+    assertEquals(eventsOf(lines, "practice_circle_report"), [{
+      level: "info",
+      event: "practice_circle_report",
+      outcome: outcomes[i],
+      target: "node",
+      reason: "offensive",
+    }], label);
   }
   for (const [message, reason] of [["MODEL_RATE_LIMITED_MINUTE", "一分鐘"], ["MODEL_RATE_LIMITED_DAILY", "明天"]]) {
-    const limited = await call("practice_circle_report", reportBody(), {
-      ...MUTE_THREADS,
-      rateLimitError: `ERROR: ${message}`,
-    }, REPORTS_ON);
+    const { result: limited, lines } = await withLogs(() =>
+      call("practice_circle_report", reportBody(), {
+        ...MUTE_THREADS,
+        rateLimitError: `ERROR: ${message}`,
+      }, REPORTS_ON)
+    );
     assertEquals([limited.status, limited.json.code], [429, "MODEL_RATE_LIMITED"]);
     assert(String(limited.json.message).includes(reason));
     assertEquals(limited.calls.map((c) => c.fn), ["increment_model_usage"], "超限就不讀不寫");
+    assertEquals(
+      eventsOf(lines, "practice_circle_report").map((l) => [l.outcome, l.target]),
+      [["rate_limited", "post"]],
+      "太快也記一筆",
+    );
   }
   const { result: failOpen, lines } = await withLogs(() =>
     call("practice_circle_report", reportBody(), {
