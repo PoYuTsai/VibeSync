@@ -582,6 +582,11 @@ export function circleBranchViews(opts: {
   rows: readonly CircleBranchRow[];
   /** 這串看得到的全域留言的鍵。 */
   commentKeys: ReadonlySet<string>;
+  /**
+   * 被你靜音的帳號（8.3，PR-7d）：它給你的回覆與按讚不顯示，接在那則回覆底下的你的回覆跟著不顯示
+   * （同作者不在名冊）。回報與靜音的旗標關著時不給。
+   */
+  mutedAuthors?: ReadonlySet<string>;
 }): CircleBranchNodeView[] {
   const rows = opts.rows.filter((r) => r.postKey === opts.postKey)
     .sort(compareRows);
@@ -614,6 +619,7 @@ export function circleBranchViews(opts: {
         continue;
       }
       if (under !== "mine" || row.authorId === null) continue;
+      if (opts.mutedAuthors?.has(row.authorId)) continue;
       const author = responderAuthor(row.authorKind, row.authorId);
       if (!author) continue;
       if (row.action === "like") {

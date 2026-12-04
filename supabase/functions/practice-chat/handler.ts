@@ -294,6 +294,13 @@ function circleRepliesFlagOn(
   return (getEnv("MOMENT_CIRCLE_REPLIES_ENABLED") ?? "") === "true";
 }
 
+/** 生活圈的回報與靜音（PR-7d）：要嚴格是 "true"；關著時不收回報、不讀靜音名單（完全不碰 M2）。 */
+function circleReportsFlagOn(
+  getEnv: (name: string) => string | undefined,
+): boolean {
+  return (getEnv("MOMENT_CIRCLE_REPORTS_ENABLED") ?? "") === "true";
+}
+
 /**
  * AI 回覆的生成（PR-7c，13.3 的生成專用開關）：要嚴格是 "true"，而且留言的旗標也開著。
  * 關著時留言照收、AI 列照樣等著（沒有回），完全不呼叫模型。
@@ -2542,11 +2549,14 @@ export function createPracticeChatHandler(
       isPlainObject(rawBody) && isCircleMode(rawBody.mode) &&
       (deps.getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
       // 按讚的 mode 只在按讚的旗標開著時進來；關著時照舊走後面的驗證，回 400 invalid_mode，
-      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。留言的 mode 同理（PR-7b）。
+      // 跟還沒有這個 mode 時逐位元組一樣（#148 主審 P2）。留言（PR-7b）與回報（PR-7d）的 mode
+      // 同理。
       (rawBody.mode !== "practice_circle_like" ||
         circleLikesFlagOn(deps.getEnv)) &&
       (rawBody.mode !== "practice_circle_reply" ||
-        circleRepliesFlagOn(deps.getEnv))
+        circleRepliesFlagOn(deps.getEnv)) &&
+      (rawBody.mode !== "practice_circle_report" ||
+        circleReportsFlagOn(deps.getEnv))
     ) {
       // 生活圈（PR-4c）：唯讀＋有界補生成。旗標不是 "true" 時完全不進這裡，
       // 這幾個 mode 照舊走後面的路徑（既有行為逐位元組不變）。
@@ -2589,6 +2599,8 @@ export function createPracticeChatHandler(
           likesEnabled: circleLikesFlagOn(deps.getEnv),
           // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
+          // 回報與靜音（PR-7d）：同上；關著時不收回報、不讀靜音名單。
+          reportsEnabled: circleReportsFlagOn(deps.getEnv),
           // AI 回覆的生成（PR-7c）：自己的開關；花費跟全域生成共用 D27 的每日預算。沒設預算就不
           // 生成：per-user 的生成沒有全站的認領上限，只靠保險絲擋總花費（預審 P3-5）。
           replyGeneration: circleReplyGenFlagOn(deps.getEnv) &&

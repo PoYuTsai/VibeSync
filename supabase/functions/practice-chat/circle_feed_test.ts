@@ -329,6 +329,50 @@ Deno.test("留言：只回到時間的；回覆對象被拿掉時整個子樹一
   assertEquals(circleThreadPreview(views).map((v) => v.n), [1, 2]);
 });
 
+Deno.test("留言的靜音（PR-7d）：被靜音帳號的留言連同接在底下的回覆略過；別則的讚數照全部的排位算、不變；空的名單跟沒給一樣", () => {
+  const postedAt = new Date(NOW.getTime() - 60 * 60_000);
+  const top = (n: number, authorId: string): CircleStoredComment => ({
+    n,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: authorId,
+    body: `第 ${n} 則`,
+    offset_min: n,
+  });
+  const opts = {
+    postKey: "c:pb_010:2026-12-10:0",
+    waves: [{
+      wave: 0,
+      comments: [
+        top(1, "pb_001"),
+        top(2, "pb_002"),
+        { ...top(3, "pb_003"), parent_n: 2 },
+        top(4, "pb_004"),
+        top(5, "pb_005"),
+      ],
+    }],
+    postedAt,
+    now: NOW,
+    // 爆文的讚數大，排位一變讚數就變（一般貼文的讚數小，取整之後可能看不出來）。
+    isViral: true,
+  };
+  const all = circleCommentViews(opts);
+  assertEquals(all.map((v) => v.n), [1, 2, 3, 4, 5]);
+  assertEquals(circleCommentViews({ ...opts, mutedAuthors: new Set() }), all);
+  // 拿掉 pb_002：它回的那則（pb_003）跟著拿掉；後面幾則跟沒靜音時一模一樣（讚數不重排）。
+  assertEquals(
+    circleCommentViews({ ...opts, mutedAuthors: new Set(["pb_002"]) }),
+    [all[0], all[3], all[4]],
+  );
+  // 只拿掉回覆的那一則：它回的那則照常。
+  assertEquals(
+    circleCommentViews({ ...opts, mutedAuthors: new Set(["pb_003"]) }),
+    [all[0], all[1], all[3], all[4]],
+  );
+  // 讚數照排位遞減：靜音之後重排的話，上面的「不變」就會抓到。
+  assert(all.every((v) => v.likes > 0), JSON.stringify(all.map((v) => v.likes)));
+});
+
 Deno.test("為你推薦：候選很少、排不開時放寬錯開規則，不讓內容消失；題材節奏照樣守", () => {
   const few: CircleFeedCandidate[] = ["pb_001", "pb_002", "pb_003", "pb_004"]
     .map((id, i) => ({

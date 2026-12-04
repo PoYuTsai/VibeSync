@@ -10,12 +10,18 @@ import {
   CIRCLE_AI_REPLY_LEASE_DEFAULT_SECONDS,
   CIRCLE_LIKES_LIST_MAX_KEYS,
   CIRCLE_REPLY_RATE_LIMITS,
+  CIRCLE_REPLY_RATE_SCOPE,
 } from "./circle_user_db_contract.ts";
 import {
   CIRCLE_LIKE_RATE_LIMITS,
   CIRCLE_LIKE_RATE_SCOPE,
+  CIRCLE_REPORT_RATE_LIMITS,
+  CIRCLE_REPORT_RATE_SCOPE,
   commitCircleAiReply,
   countCircleLikeToggle,
+  countCircleReportAction,
+  getCircleMuteState,
+  insertCircleReport,
   insertCircleUserReply,
   listCircleBranch,
   listCircleLikedKeys,
@@ -24,6 +30,7 @@ import {
   releaseCircleAiReply,
   reserveCircleAiReply,
   setCircleLike,
+  setCircleMute,
 } from "./circle_user_store.ts";
 
 const userLayer = await Deno.readTextFile(
@@ -1063,4 +1070,229 @@ Deno.test("listCirclePendingAiReplies：任何一批讀不到、回應不是陣�
     },
   };
   assertEquals(await listCirclePendingAiReplies(throwing, "u", [POST]), null);
+});
+
+// ── 靜音與回報（PR-7d）──────────────────────────────────────────────────────
+
+function stateRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    activity_seen_at: null,
+    intro_seen_at: null,
+    muted_authors: [],
+    muted_topics: [],
+    unread_activity: 0,
+    replies_today: 0,
+    ...over,
+  };
+}
+
+const THROWING: CircleSupabaseClient = {
+  rpc() {
+    throw new Error("network down");
+  },
+};
+
+Deno.test("getCircleMuteState：參數照 M2 的名字、讀的欄位都在 RETURNS TABLE；整理成兩個集合；沒有靜音是空集合", async () => {
+  const returns = SQL.get("get_practice_circle_user_state")!.returns;
+  for (const column of ["muted_authors", "muted_topics"]) {
+    assert(returns.includes(column), column);
+  }
+  const ok = new Recorder(() => ({
+    data: [stateRow({ muted_authors: ["pb_002", "city_food"], muted_topics: ["D12"] })],
+    error: null,
+  }));
+  assertEquals(await getCircleMuteState(ok, "u"), {
+    authors: new Set(["pb_002", "city_food"]),
+    topics: new Set(["D12"]),
+  });
+  assertMatchesMigration(ok);
+  assertEquals(ok.calls[0].params, { p_user_id: "u" });
+  assertEquals(
+    await getCircleMuteState(new Recorder(() => ({ data: [stateRow()], error: null })), "u"),
+    { authors: new Set<string>(), topics: new Set<string>() },
+  );
+});
+
+Deno.test("getCircleMuteState：給了 signal 就接到查詢上（期限到了會真的取消）；沒給照常", async () => {
+  const controller = new AbortController();
+  const seen: AbortSignal[] = [];
+  const client = {
+    rpc() {
+      const result = Promise.resolve({ data: [stateRow()], error: null });
+      return Object.assign(result, {
+        abortSignal(signal: AbortSignal) {
+          seen.push(signal);
+          return result;
+        },
+      });
+    },
+  } as unknown as CircleSupabaseClient;
+  const empty = { authors: new Set<string>(), topics: new Set<string>() };
+  assertEquals(
+    await getCircleMuteState(client, "u", { signal: controller.signal }),
+    empty,
+  );
+  assertEquals(seen, [controller.signal]);
+  assertEquals(await getCircleMuteState(client, "u"), empty, "沒給 signal 照常");
+  assertEquals(seen.length, 1, "沒給 signal 就不接");
+});
+
+Deno.test("getCircleMuteState：讀不到、回應不是剛好一列、靜音的欄位不是字串陣列、丟例外都回 null（不當成「沒有靜音」）", async () => {
+  for (
+    const reply of [
+      { data: null, error: { message: "boom" } },
+      { data: null, error: null },
+      { data: true, error: null },
+      { data: stateRow(), error: null },
+      { data: [], error: null },
+      { data: [stateRow(), stateRow()], error: null },
+      { data: [null], error: null },
+      { data: ["row"], error: null },
+      { data: [stateRow({ muted_authors: null })], error: null },
+      { data: [stateRow({ muted_topics: null })], error: null },
+      { data: [stateRow({ muted_authors: "pb_002" })], error: null },
+      { data: [stateRow({ muted_authors: ["pb_002", 7] })], error: null },
+      { data: [stateRow({ muted_topics: [{ code: "D12" }] })], error: null },
+    ] as CircleRpcResult[]
+  ) {
+    assertEquals(
+      await getCircleMuteState(new Recorder(() => reply), "u"),
+      null,
+      JSON.stringify(reply),
+    );
+  }
+  assertEquals(await getCircleMuteState(THROWING, "u"), null);
+});
+
+Deno.test("setCircleMute：4 個參數照 M2 的名字；讀的欄位都在 RETURNS TABLE；outcome 照實轉，形狀不對都是 error", async () => {
+  const returns = SQL.get("set_practice_circle_mute")!.returns;
+  for (const column of ["muted", "changed", "outcome"]) {
+    assert(returns.includes(column), column);
+  }
+  const ok = new Recorder(() => ({
+    data: [{ muted: true, changed: true, outcome: null }],
+    error: null,
+  }));
+  const request = { userId: "u", kind: "author" as const, value: "pb_002", muted: true };
+  assertEquals(await setCircleMute(ok, request), {
+    kind: "ok",
+    muted: true,
+    changed: true,
+  });
+  assertMatchesMigration(ok);
+  assertEquals(ok.calls[0].params, {
+    p_user_id: "u",
+    p_kind: "author",
+    p_value: "pb_002",
+    p_muted: true,
+  });
+  const topic = new Recorder(() => ({
+    data: [{ muted: false, changed: false, outcome: null }],
+    error: null,
+  }));
+  assertEquals(
+    await setCircleMute(topic, { userId: "u", kind: "topic", value: "D12", muted: false }),
+    { kind: "ok", muted: false, changed: false },
+  );
+  assertEquals(topic.calls[0].params, {
+    p_user_id: "u",
+    p_kind: "topic",
+    p_value: "D12",
+    p_muted: false,
+  });
+  const cases: Array<[CircleRpcResult, string]> = [
+    [{ data: [{ muted: false, changed: false, outcome: "cap_reached" }], error: null }, "cap_reached"],
+    [{ data: [{ muted: true, changed: true, outcome: "something_new" }], error: null }, "error"],
+    [{ data: [{ muted: "yes", changed: true, outcome: null }], error: null }, "error"],
+    [{ data: [{ muted: true, changed: null, outcome: null }], error: null }, "error"],
+    [{ data: [], error: null }, "error"],
+    [{ data: null, error: { message: "boom" } }, "error"],
+  ];
+  for (const [reply, kind] of cases) {
+    assertEquals(
+      (await setCircleMute(new Recorder(() => reply), request)).kind,
+      kind,
+      JSON.stringify(reply),
+    );
+  }
+  assertEquals((await setCircleMute(THROWING, request)).kind, "error");
+});
+
+Deno.test("insertCircleReport：3 個參數照 M2 的名字；讀的欄位都在 RETURNS TABLE；四種結果照實轉，形狀不對都是 error", async () => {
+  const returns = SQL.get("insert_practice_circle_report")!.returns;
+  for (const column of ["reported", "outcome"]) {
+    assert(returns.includes(column), column);
+  }
+  const request = {
+    userId: "u",
+    targetKey: "c:pb_001:2026-12-10:0#w0.1",
+    reason: "offensive" as const,
+  };
+  const ok = new Recorder(() => ({
+    data: [{ reported: true, outcome: null }],
+    error: null,
+  }));
+  assertEquals(await insertCircleReport(ok, request), { kind: "reported" });
+  assertMatchesMigration(ok);
+  assertEquals(ok.calls[0].params, {
+    p_user_id: "u",
+    p_target_key: "c:pb_001:2026-12-10:0#w0.1",
+    p_reason: "offensive",
+  });
+  const cases: Array<[CircleRpcResult, string]> = [
+    [{ data: [{ reported: false, outcome: "duplicate" }], error: null }, "duplicate"],
+    [{ data: [{ reported: false, outcome: "target_not_found" }], error: null }, "target_not_found"],
+    [{ data: [{ reported: false, outcome: "cap_reached" }], error: null }, "cap_reached"],
+    [{ data: [{ reported: true, outcome: "duplicate" }], error: null }, "error"],
+    [{ data: [{ reported: false, outcome: null }], error: null }, "error"],
+    [{ data: [{ reported: false, outcome: "something_new" }], error: null }, "error"],
+    [{ data: [{ reported: "yes", outcome: null }], error: null }, "error"],
+    [{ data: [], error: null }, "error"],
+    [{ data: null, error: null }, "error"],
+    [{ data: null, error: { message: "boom" } }, "error"],
+  ];
+  for (const [reply, kind] of cases) {
+    assertEquals(
+      (await insertCircleReport(new Recorder(() => reply), request)).kind,
+      kind,
+      JSON.stringify(reply),
+    );
+  }
+  assertEquals((await insertCircleReport(THROWING, request)).kind, "error");
+});
+
+Deno.test("countCircleReportAction：用 increment_model_usage、自己的 scope 與上限（不跟按讚、留言共用）；超限分得出分鐘與每天；計數表壞掉放行", async () => {
+  assert(CIRCLE_REPORT_RATE_SCOPE.length <= 32, "scope 最長 32 字（increment_model_usage 的 CHECK）");
+  assertEquals(
+    new Set([CIRCLE_REPORT_RATE_SCOPE, CIRCLE_LIKE_RATE_SCOPE, CIRCLE_REPLY_RATE_SCOPE]).size,
+    3,
+    "各自計數",
+  );
+  const allowed = new Recorder(() => ({ data: null, error: null }));
+  assertEquals(await countCircleReportAction(allowed, "u"), { kind: "allowed" });
+  assertMatchesMigration(allowed);
+  assertEquals(allowed.calls[0].params, {
+    p_user_id: "u",
+    p_scope: CIRCLE_REPORT_RATE_SCOPE,
+    p_minute_limit: CIRCLE_REPORT_RATE_LIMITS.perMinute,
+    p_daily_limit: CIRCLE_REPORT_RATE_LIMITS.perDay,
+  });
+  for (const [message, reason] of [["MODEL_RATE_LIMITED_MINUTE", "minute"], ["MODEL_RATE_LIMITED_DAILY", "daily"]] as const) {
+    const result = await countCircleReportAction(
+      new Recorder(() => ({ data: null, error: { message: `ERROR: ${message}` } })),
+      "u",
+    );
+    assertEquals(result.kind, "limited");
+    if (result.kind === "limited") {
+      assertEquals(result.reason, reason);
+      assertEquals(result.payload.code, "MODEL_RATE_LIMITED");
+    }
+  }
+  assertEquals(
+    (await countCircleReportAction(
+      new Recorder(() => ({ data: null, error: { message: "connection reset" } })),
+      "u",
+    )).kind,
+    "failOpen",
+  );
 });
