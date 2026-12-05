@@ -6,8 +6,9 @@
 // - 認不得的值一律降級：頭像退回字加漸層、圖退回純文字、不認得的 kind 整則略過。
 // - client 不自己判斷誰看得到：只顯示抽到的她、7 天範圍、過濾都由 server 裁決。
 //
-// 寫入有按讚（PR-8a，`mode: practice_circle_like`，規格 7.1）與留言（PR-8b，
-// `mode: practice_circle_reply`，規格 7.2）。
+// 寫入有按讚（PR-8a，`mode: practice_circle_like`，規格 7.1）、留言（PR-8b，
+// `mode: practice_circle_reply`，規格 7.2），以及回報與靜音（PR-8d，`mode: practice_circle_report`，
+// 規格 8.5 末的 PR-7d 與 PR-7f 定案）。
 
 /// feed 的分頁（規格 8.1）：追蹤中＝抽到的她；為你推薦＝她＋路人＋城市帳號。
 enum CircleFeedTab {
@@ -303,6 +304,27 @@ class CirclePost {
   bool get hasViralImage =>
       imageId != null && RegExp(r'^viral_\d{2}$').hasMatch(imageId!);
 
+  /// 同一則，換掉預覽（靜音之後就地拿掉被靜音帳號的留言，PR-8d）。其他欄位不動：回覆數照
+  /// server 給的，下次讀取才扣掉。
+  CirclePost withPreview(List<CircleComment> preview) => CirclePost(
+        key: key,
+        author: author,
+        postedAt: postedAt,
+        body: body,
+        imageUrl: imageUrl,
+        imageId: imageId,
+        topicCode: topicCode,
+        topicTag: topicTag,
+        likes: likes,
+        replies: replies,
+        likedByMe: likedByMe,
+        canLike: canLike,
+        canReply: canReply,
+        likesReadAt: likesReadAt,
+        threadStatus: threadStatus,
+        preview: List.unmodifiable(preview),
+      );
+
   static CirclePost? fromJson(Object? raw, {int likesReadAt = 0}) {
     if (raw is! Map) return null;
     // 之後可能有別種 item（例如提示卡）：舊版 App 不認得就略過，不讓整頁消失。
@@ -372,6 +394,7 @@ class CircleFeatures {
     this.circle = false,
     this.likes = false,
     this.replies = false,
+    this.reports = false,
     this.dmQuote = false,
   });
 
@@ -386,6 +409,10 @@ class CircleFeatures {
   /// 沒有回覆按鈕，說明卡照舊用唯讀版的字。
   final bool replies;
 
+  /// 回報與靜音（`MOMENT_CIRCLE_REPORTS_ENABLED`，規格 8.5 末的 PR-7d 定案）：不是 true 時沒有
+  /// 「⋯」選單、個人頁沒有靜音、動態沒有「已靜音」的入口。不跟留言或按讚綁在一起。
+  final bool reports;
+
   /// 私訊時帶上貼文引用（之後的 PR）。
   final bool dmQuote;
 
@@ -395,6 +422,7 @@ class CircleFeatures {
       circle: raw['circle'] == true,
       likes: raw['likes'] == true,
       replies: raw['replies'] == true,
+      reports: raw['reports'] == true,
       dmQuote: raw['dmQuote'] == true,
     );
   }
@@ -545,6 +573,19 @@ class CircleBranchNode {
 
   /// 同 [CircleComment.likesReadAt]。
   final int likesReadAt;
+
+  /// 同一則你的回覆，拿掉 AI 按的讚（按讚的帳號被你靜音之後，同 server，PR-8d）。
+  CircleBranchNode withoutLikedBy() => CircleBranchNode(
+        key: key,
+        parentKey: parentKey,
+        mine: mine,
+        author: author,
+        body: body,
+        postedAt: postedAt,
+        likes: 0,
+        likedByMe: likedByMe,
+        likesReadAt: likesReadAt,
+      );
 
   static CircleBranchNode? fromJson(Object? raw, {int likesReadAt = 0}) {
     if (raw is! Map) return null;
@@ -770,20 +811,27 @@ class CircleProfileCard {
     required this.author,
     this.bio,
     this.followers = 0,
+    this.muted,
   });
 
   final CircleAuthor author;
   final String? bio;
   final int followers;
 
+  /// 你有沒有靜音這個帳號（PR-7d：回報與靜音的旗標開著才帶）。沒帶或不是 bool 是 null（不知道），
+  /// 畫面不顯示靜音的狀態。
+  final bool? muted;
+
   static CircleProfileCard? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final author = CircleAuthor.fromJson(raw['author']);
     if (author == null) return null;
+    final muted = raw['muted'];
     return CircleProfileCard(
       author: author,
       bio: _nonEmptyString(raw['bio']),
       followers: _nonNegativeInt(raw['followers']),
+      muted: muted is bool ? muted : null,
     );
   }
 }
@@ -972,4 +1020,148 @@ class CircleReplyResult {
 
   /// 送出或額度用完時 server 給的今天額度；沒有或看不懂是 null。
   final CircleReplyQuota? quota;
+}
+
+/// 回報的原因（規格修訂二十二，Bruce 選定的五個；`reason` 照 M2 的 CHECK）。
+enum CircleReportReason {
+  offensive('offensive', '不舒服或冒犯'),
+  sexualOrHarassment('sexual_or_harassment', '色情或騷擾'),
+
+  /// 頭像是帳號的：選這個時回報帳號本身（規格 8.5 末的 PR-7d 定案），不管是從哪一則點進來的。
+  avatarRealPerson('avatar_real_person', '頭像像真實人物'),
+  misinformation('misinformation', '假消息或誤導'),
+  other('other', '其他');
+
+  const CircleReportReason(this.wireName, this.label);
+
+  /// 送給 server 的值。
+  final String wireName;
+
+  /// 選單上的字。
+  final String label;
+}
+
+/// 一次回報的結果（規格 8.5 末的 PR-7d 定案）。
+enum CircleReportStatus {
+  /// 記下來了；同一個對象、同一個原因之前回報過也算（`duplicate: true` 照樣顯示回報成功）。
+  reported,
+
+  /// 今天回報太多次（200 `capped: true`，每個台北日 50 則，不是 429）：沒有記下來。
+  capped,
+
+  /// 對象看不到了（404 `target_not_found`）。
+  notFound,
+
+  /// 送太快（429 `MODEL_RATE_LIMITED`）。回報的 429 一律當成這個，絕不當成付費牆。
+  rateLimited,
+
+  /// server 沒開回報（400 `invalid_mode`，或 404 `practice_circle_reports_unavailable`）。
+  unavailable,
+
+  /// 其他失敗（500、格式不對、連線、回應壞掉）。
+  failed,
+}
+
+/// 靜音的對象：一個帳號（作者 id）或一個話題（領域代碼 `D01`…），一次只改一項（PR-7d）。
+class CircleMuteTarget {
+  const CircleMuteTarget.author(this.value) : isTopic = false;
+  const CircleMuteTarget.topic(this.value) : isTopic = true;
+
+  /// 作者 id 或領域代碼。
+  final String value;
+  final bool isTopic;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CircleMuteTarget &&
+      other.isTopic == isTopic &&
+      other.value == value;
+
+  @override
+  int get hashCode => Object.hash(isTopic, value);
+
+  @override
+  String toString() =>
+      isTopic ? 'CircleMuteTarget.topic($value)' : 'CircleMuteTarget.author($value)';
+}
+
+/// 一次靜音或取消靜音的結果（規格 8.5 末的 PR-7d 定案）。
+enum CircleMuteStatus {
+  /// server 照做了（或本來就是這個狀態）；[CircleMuteResult.muted] 是 server 說的現況。
+  ok,
+
+  /// 靜音的帳號滿了（200 `capped: true`，最多 200 個）：沒有靜音。
+  capped,
+
+  /// 帳號看不到了（404 `target_not_found`；只有靜音帳號會這樣，取消不看對象）。
+  notFound,
+
+  /// 送太快（429 `MODEL_RATE_LIMITED`）。一律當成這個，絕不當成付費牆。
+  rateLimited,
+
+  /// server 沒開回報與靜音（400 `invalid_mode`，或 404 `practice_circle_reports_unavailable`）。
+  unavailable,
+
+  /// 其他失敗（500、格式不對、連線、回應壞掉）。
+  failed,
+}
+
+class CircleMuteResult {
+  const CircleMuteResult(this.status, {this.muted = false});
+
+  final CircleMuteStatus status;
+
+  /// [CircleMuteStatus.ok] 時 server 說的現況；其他狀態沒有意義。
+  final bool muted;
+}
+
+/// 「已靜音」清單（規格 8.5 末的 PR-7f 定案）：帳號與話題，都是最近靜音的在前。
+class CircleMuteList {
+  const CircleMuteList({
+    this.authors = const <CircleAuthor>[],
+    this.topics = const <CircleTrendingTopic>[],
+  });
+
+  /// 作者卡，跟動態每一則的 `author` 同一個形。不在名冊的帳號 server 不列。
+  final List<CircleAuthor> authors;
+
+  /// 話題，跟熱門話題同一個形（`topic` 是領域代碼，`label` 是話題名）。
+  final List<CircleTrendingTopic> topics;
+
+  bool get isEmpty => authors.isEmpty && topics.isEmpty;
+
+  /// `authors` 或 `topics` 不是陣列：整份壞掉，回 null。單筆壞掉只丟那一筆，重複的只留第一筆。
+  static CircleMuteList? fromJson(Map<Object?, Object?> raw) {
+    final authorsRaw = raw['authors'];
+    final topicsRaw = raw['topics'];
+    if (authorsRaw is! List || topicsRaw is! List) return null;
+    final seenAuthors = <String>{};
+    final authors = <CircleAuthor>[];
+    for (final item in authorsRaw) {
+      final author = CircleAuthor.fromJson(item);
+      if (author != null && seenAuthors.add(author.id)) authors.add(author);
+    }
+    final seenTopics = <String>{};
+    final topics = <CircleTrendingTopic>[];
+    for (final item in topicsRaw) {
+      final topic = CircleTrendingTopic.fromJson(item);
+      if (topic != null && seenTopics.add(topic.topic)) topics.add(topic);
+    }
+    return CircleMuteList(
+      authors: List.unmodifiable(authors),
+      topics: List.unmodifiable(topics),
+    );
+  }
+
+  /// 拿掉一個帳號（取消靜音成功之後）。
+  CircleMuteList withoutAuthor(String authorId) => CircleMuteList(
+        authors: List.unmodifiable(authors.where((a) => a.id != authorId)),
+        topics: topics,
+      );
+
+  /// 拿掉一個話題（取消靜音成功之後）。
+  CircleMuteList withoutTopic(String topic) => CircleMuteList(
+        authors: authors,
+        topics: List.unmodifiable(topics.where((t) => t.topic != topic)),
+      );
 }
