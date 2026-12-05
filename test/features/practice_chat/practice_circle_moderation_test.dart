@@ -1608,6 +1608,61 @@ void main() {
           reason: '比較早送出的那一次不蓋過比較晚送出的');
     });
 
+    test('活動頁的讀取說留言沒開之後，比它早送出的動態才回來說回報與靜音關著：照動態的記成關著（第 2 輪預審 P3）',
+        () async {
+      final feedGate = _Gate();
+      final server = _Server(
+        feed: feedGate.call,
+        activity: (_) => _error(404, 'practice_circle_activity_unavailable'),
+      );
+      final c = _container(server);
+      c.listen(practiceCircleFeedProvider(forYou), (_, __) {});
+      await pumpEventQueue();
+      expect(feedGate.pending, hasLength(1));
+      c.listen(practiceCircleActivityProvider, (_, __) {});
+      expect((await c.read(practiceCircleActivityProvider.future)).unavailable,
+          isTrue);
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).replies, isFalse);
+
+      feedGate.pending.single.complete(_ok(_feedPage(reports: false)));
+      await pumpEventQueue();
+      final known = c.read(practiceCircleActivityUnreadProvider);
+      expect(known.reports, isFalse,
+          reason: '活動頁的讀取沒說回報與靜音開著沒有，不擋比它早送出的動態');
+      expect(known.replies, isFalse, reason: '留言照比較晚送出的活動頁');
+      expect((await open(c)).unavailable, isTrue);
+      expect(server.actionCalls('list_mutes'), isEmpty);
+    });
+
+    test('「已靜音」頁的讀取說沒開之後，比它早送出的動態才回來說留言關著：照動態的記成關著（第 2 輪預審 P3）',
+        () async {
+      final feedGate = _Gate();
+      final server = _Server(
+        feed: feedGate.call,
+        listMutes: (_) => _error(400, 'invalid_mode'),
+      );
+      final c = _container(server);
+      c.listen(practiceCircleFeedProvider(forYou), (_, __) {});
+      await pumpEventQueue();
+      expect(feedGate.pending, hasLength(1));
+      expect((await open(c)).unavailable, isTrue);
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isFalse);
+
+      // 這一頁的留言沒開、回報與靜音開著。
+      feedGate.pending.single.complete(_ok(_feedPage()));
+      await pumpEventQueue();
+      final known = c.read(practiceCircleActivityUnreadProvider);
+      expect(known.replies, isFalse,
+          reason: '「已靜音」頁的讀取沒說留言開著沒有，不擋比它早送出的動態');
+      expect(known.reports, isFalse, reason: '回報與靜音照比較晚送出的「已靜音」頁');
+      c.listen(practiceCircleActivityProvider, (_, __) {});
+      expect((await c.read(practiceCircleActivityProvider.future)).unavailable,
+          isTrue);
+      expect(server.callsOf('practice_circle_activity'), isEmpty);
+    });
+
     test('同一個帳號登出再登入：上一次登入還在路上的動態讀取，回來時不收回報與靜音的開關', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
@@ -1690,7 +1745,8 @@ void main() {
   });
 
   group('選單的大小', () {
-    for (final scale in [1.3, 2.0]) {
+    // 3.5 倍是 iOS 最大的輔助字級：整個螢幕也放不下，走「可以捲」那一條（第 2 輪預審 P3）。
+    for (final scale in [1.3, 2.0, 3.5]) {
       testWidgets('375×667、字放大 $scale 倍：選單與回報原因放不下時可以捲，「其他」點得到（預審 P2）',
           (tester) async {
         tester.view.physicalSize = const Size(375, 667);
@@ -1725,12 +1781,17 @@ void main() {
           findsOneWidget,
         );
         expect(tester.takeException(), isNull, reason: '沒有超出邊界');
-        // 比螢幕的 9/16 高也不截：底部選單跟著長高，五個原因不用捲就都看得到。
         final reasons = tester.state<ScrollableState>(find.descendant(
           of: find.byKey(const ValueKey('circle-report-reasons')),
           matching: find.byType(Scrollable),
         ));
-        expect(reasons.position.maxScrollExtent, 0, reason: '整份放得下，不用捲');
+        if (scale <= 2.0) {
+          // 比螢幕的 9/16 高也不截：底部選單跟著長高，五個原因不用捲就都看得到。
+          expect(reasons.position.maxScrollExtent, 0, reason: '整份放得下，不用捲');
+        } else {
+          expect(reasons.position.maxScrollExtent, greaterThan(0),
+              reason: '整個螢幕也放不下：可以捲');
+        }
         const other = ValueKey('circle-report-reason-other');
         await tester.ensureVisible(find.byKey(other));
         await _settle(tester);
@@ -2698,6 +2759,37 @@ void main() {
       await _settle(tester);
       await tester.tap(find.byKey(CircleActivityBell.buttonKey));
       await _settle(tester);
+      expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
+      expect(_key('circle-activity-${_node(2)}'), findsOneWidget);
+
+      final mute = _containerOf(tester)
+          .read(practiceCircleModerationProvider.notifier)
+          .setMuted(_kaiTarget, muted: true);
+      await _settle(tester);
+      expect(await mute, CircleMuteFeedback.muted);
+      await _settle(tester);
+      expect(_key('circle-activity-${_node(1)}'), findsNothing);
+      expect(_key('circle-activity-${_node(2)}'), findsOneWidget);
+    });
+
+    testWidgets('翻過頁之後才靜音：前面那頁的那幾筆照樣就地拿掉（翻頁不改回報與靜音開著沒有，第 2 輪預審 P3）',
+        (tester) async {
+      _tallScreen(tester);
+      final server = _Server(
+        feed: (_) => _ok({..._feedPage(), 'features': _features(replies: true)}),
+        activity: (body) => _ok(body['cursor'] == null
+            ? {
+                ..._activityPage([_activityItem(1, _kai())]),
+                'nextCursor': 'a2',
+              }
+            : _activityPage([_activityItem(2, _fish())])),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await tester.tap(find.byKey(CircleActivityBell.buttonKey));
+      await _settle(tester);
+      expect(server.callsOf('practice_circle_activity').last['cursor'], 'a2',
+          reason: '底部自己讀了下一頁');
       expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
       expect(_key('circle-activity-${_node(2)}'), findsOneWidget);
 
