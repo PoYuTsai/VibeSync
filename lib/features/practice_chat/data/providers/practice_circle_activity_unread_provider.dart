@@ -61,7 +61,13 @@ class PracticeCircleActivityUnreadNotifier
 
   /// 要送出動態或活動頁的讀取了（第一頁或翻頁）：拿一個號碼，回來時交給 [observe] 或
   /// [markSeen]。送出前一刻才拿，號碼的先後就是送出的先後。
-  int beginRead() => ++_issued;
+  ///
+  /// 先讀一次 state：剛換帳號、還沒重建時，讀它會先做完重建，之前的號碼先作廢，新拿的這一個才不會
+  /// 跟著作廢（#162 修正的預審 P3）。
+  int beginRead() {
+    state;
+    return ++_issued;
+  }
 
   /// 動態的第一頁回來了。[owner] 是發出這次讀取的帳號，[ticket] 是送出前 [beginRead] 拿的
   /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies] 是那一頁的

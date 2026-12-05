@@ -1069,6 +1069,26 @@ void main() {
       expect(_unread(c), isNull, reason: '上一次登入的已讀也不收（不知道不是 0）');
     });
 
+    test('剛換帳號、還沒重建就拿號碼：那個號碼照收（拿號碼時先做完重建，#162 修正的預審 P3）', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final c = _container(_Server(), owner: owner.stream, knowReplies: false);
+      owner.add('user-1');
+      await pumpEventQueue();
+      final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
+      expect(c.read(practiceCircleActivityUnreadProvider).owner, 'user-1');
+
+      owner.add('user-2');
+      // 只讓帳號的事件送到（microtask）；鈴鐺那一份的重建 Riverpod 排在下一輪 event loop，還沒做。
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.microtask(() {});
+      }
+      expect(c.read(practiceCollectionOwnerProvider).valueOrNull, 'user-2');
+      final ticket = notifier.beginRead();
+      notifier.observe(owner: 'user-2', unread: 4, replies: true, ticket: ticket);
+      expect([_unread(c), _replies(c)], [4, true]);
+    });
+
     test('上一次登入拿的號碼，新登入還沒讀到動態就回來：數字與留言開關都不收', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
