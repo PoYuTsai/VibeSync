@@ -656,14 +656,15 @@ void main() {
       final state = c.read(practiceCircleActivityUnreadProvider);
       expect([state.owner, state.unread], ['user-2', null]);
 
-      feedGate.pending.single.complete(_ok(_feedPage(unread: 8)));
-      await pumpEventQueue();
-      expect(_unread(c), 8, reason: 'user-2 自己的動態帶的');
-
+      // user-1 的已讀先回來：不寫進 user-2，也不讓 user-2 已經送出的讀取作廢。
       activityGate.pending.first
           .complete(_ok(_activityPage([_item(1)], seen: true)));
       await pumpEventQueue();
-      expect(_unread(c), 8, reason: 'user-1 的已讀不歸零 user-2 的鈴鐺');
+      expect(_unread(c), isNull, reason: 'user-1 的已讀不寫進 user-2');
+
+      feedGate.pending.single.complete(_ok(_feedPage(unread: 8)));
+      await pumpEventQueue();
+      expect(_unread(c), 8, reason: 'user-2 自己的動態帶的，照收');
 
       final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
       notifier.observe(
