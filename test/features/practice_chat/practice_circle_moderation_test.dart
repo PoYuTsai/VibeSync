@@ -13,6 +13,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -1884,6 +1885,39 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('第一頁全被這次的靜音拿掉、還有下一頁：不說沒有動態，照樣往下讀（預審 P3）',
+        (tester) async {
+      _tallScreen(tester);
+      final firstPage = _Gate();
+      final server = _Server(
+        feed: (body) => body['cursor'] == null
+            ? firstPage(body)
+            : _ok(_feedPage(items: [
+                _post(_postC, _fish(), topicCode: 'D12', topicTag: '運動'),
+              ])),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      // 第一頁回來之前，這次已經靜音了阿凱。
+      final mute = _containerOf(tester)
+          .read(practiceCircleModerationProvider.notifier)
+          .setMuted(_kaiTarget, muted: true);
+      await _settle(tester);
+      expect(await mute, CircleMuteFeedback.muted);
+
+      firstPage.pending.single.complete(_ok({
+        ..._feedPage(items: [_post(_postB, _kai())]),
+        'nextCursor': 'cursor-2',
+      }));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.emptyKey), findsNothing);
+      final feeds = server.callsOf('practice_circle_feed');
+      expect(feeds, hasLength(2), reason: '底部自動讀下一頁');
+      expect(feeds.last['cursor'], 'cursor-2');
+      expect(_key('circle-post-$_postB'), findsNothing);
+      expect(_key('circle-post-$_postC'), findsOneWidget);
+    });
+
     testWidgets('右上角的「⋯」→「已靜音」：打開已靜音頁，讀 server 的清單（開著沒有看動態的第一頁）',
         (tester) async {
       _tallScreen(tester);
@@ -1965,6 +1999,66 @@ void main() {
       expect(_snack('已收到回報，謝謝你'), findsOneWidget);
     });
 
+    testWidgets('AI 給你的回覆的作者被靜音：那一則就地拿掉，你的回覆上的「{名字}按了讚」也拿掉',
+        (tester) async {
+      _tallScreen(tester);
+      final server = _Server(
+        thread: (_) => _ok(_threadBody(
+          comments: const [],
+          myBranch: [
+            _branchNode(1, parentKey: _postA, mine: true, likedBy: _fish()),
+            _branchNode(2, parentKey: _node(1), mine: false, author: _fish()),
+            _branchNode(3, parentKey: _postA, mine: true, likedBy: _kai()),
+          ],
+        )),
+      );
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postA)),
+      );
+      await _settle(tester);
+      expect(_key('circle-comment-${_node(2)}'), findsOneWidget);
+      expect(find.text('小魚按了讚'), findsOneWidget);
+      expect(find.text('阿凱按了讚'), findsOneWidget);
+
+      await _openMenu(tester, _key('circle-comment-more-${_node(2)}'));
+      await _tapKey(tester, _muteItem);
+      await _tapKey(tester, _confirmOk);
+      expect(server.actionCalls('mute').single['authorId'], 'pb_004');
+      expect(_key('circle-comment-${_node(2)}'), findsNothing);
+      expect(_key('circle-comment-${_node(1)}'), findsOneWidget,
+          reason: '你自己的回覆照樣在');
+      expect(find.text('小魚按了讚'), findsNothing);
+      expect(find.text('阿凱按了讚'), findsOneWidget);
+    });
+
+    testWidgets('留言的「⋯」也是整則的自訂動作「回報或靜音」：從那裡打開同一個選單（預審 P3）',
+        (tester) async {
+      _tallScreen(tester);
+      await tester.pumpWidget(
+        _app(_Server(), location: circleThreadLocation(_postA)),
+      );
+      await _settle(tester);
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
+      final node = tester.getSemantics(_key('circle-comment-$_postA#w0.1'));
+      final actions = {
+        for (final id
+            in node.getSemanticsData().customSemanticsActionIds ?? const [])
+          CustomSemanticsAction.getAction(id)!.label: id,
+      };
+      expect(actions.keys, contains(CircleMoreButton.label));
+
+      node.owner!.performAction(
+        node.id,
+        SemanticsAction.customAction,
+        actions[CircleMoreButton.label],
+      );
+      await _settle(tester);
+      expect(find.byKey(_menuKey), findsOneWidget);
+      expect(_itemLabel(tester, _muteItem), '靜音阿凱');
+      semantics.dispose();
+    });
+
     testWidgets('貼文的「⋯」→ 靜音作者：貼文照樣顯示，回覆框換成一行字；選單換成取消靜音',
         (tester) async {
       _tallScreen(tester);
@@ -1974,6 +2068,8 @@ void main() {
       );
       await _settle(tester);
       expect(find.byKey(CircleReplyClosedBar.barKey), findsNothing);
+      expect(_key('circle-reply-to-$_postA#w0.1'), findsOneWidget);
+      expect(_key('circle-reply-to-$_postA#w0.3'), findsOneWidget);
 
       await _openMenu(tester, _key('circle-post-more-$_postA'));
       await _tapKey(tester, _muteItem);
@@ -1981,6 +2077,9 @@ void main() {
       expect(server.actionCalls('mute').single['authorId'], 'pb_002');
       expect(_key('circle-post-$_postA'), findsOneWidget);
       expect(find.byKey(CircleReplyClosedBar.barKey), findsOneWidget);
+      expect(_key('circle-reply-to-$_postA#w0.1'), findsNothing,
+          reason: '留言底下的「回覆」也拿掉（server 一樣回 409 author_muted）');
+      expect(_key('circle-reply-to-$_postA#w0.3'), findsNothing);
 
       await _openMenu(tester, _key('circle-post-more-$_postA'));
       expect(_itemLabel(tester, _unmuteItem), '取消靜音米米');
@@ -1989,6 +2088,7 @@ void main() {
       expect(find.byKey(_confirmKey), findsNothing, reason: '取消靜音不用確認');
       expect(server.actionCalls('mute').last['muted'], isFalse);
       expect(find.byKey(CircleReplyClosedBar.barKey), findsNothing);
+      expect(_key('circle-reply-to-$_postA#w0.3'), findsOneWidget);
       expect(_snack('已取消靜音'), findsOneWidget);
     });
 
