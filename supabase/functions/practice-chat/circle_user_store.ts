@@ -160,27 +160,63 @@ function stringListOf(value: unknown): string[] | null {
     : null;
 }
 
+/** 使用者狀態（`get_practice_circle_user_state` 的一列）。 */
+export interface CircleUserState {
+  mute: CircleMuteState;
+  /**
+   * 活動頁看到哪裡（PR-7e；`circleExactTimestamp`，精確到微秒）；沒有列、沒標過或形狀不對是 null。
+   */
+  activitySeenAt: string | null;
+  /** 活動頁的未讀數（不算靜音的帳號，M2 數）；形狀不對是 null。 */
+  unreadActivity: number | null;
+  /** 今天（台北日）已經送出幾則留言；形狀不對是 null。 */
+  repliesToday: number | null;
+}
+
+function countOf(value: unknown): number | null {
+  return Number.isInteger(value) && (value as number) >= 0
+    ? value as number
+    : null;
+}
+
 /**
- * `get_practice_circle_user_state`：只取靜音的兩欄（未讀數與今天送了幾則給活動頁，PR-7e）。沒有
- * 列時 M2 回空陣列。讀不到、或形狀不對（不是剛好一列、靜音的欄位不是字串陣列）回 null：呼叫端
- * 分得出「沒有靜音」與「讀不到」（讀不到就回錯誤，不回含有被靜音內容的一頁）。給了 signal 就接到
- * 查詢上，呼叫端的期限到了會真的取消（同 `listCircleLikedKeys`）。
+ * `get_practice_circle_user_state`：靜音的兩欄，加上活動頁的已讀時刻、未讀數與今天送了幾則
+ * （PR-7e）。沒有列時 M2 回預設值的一列。讀不到、或靜音的形狀不對（不是剛好一列、靜音的欄位不是
+ * 字串陣列）回 null：呼叫端分得出「沒有靜音」與「讀不到」（讀不到就回錯誤，不回含有被靜音內容的
+ * 一頁）。另外三欄形狀不對只把那一欄當成不知道（null），不讓整次讀取失敗：它們只管鈴鐺與額度的
+ * 顯示，靜音照 PR-7d 的規則。給了 signal 就接到查詢上，呼叫端的期限到了會真的取消（同
+ * `listCircleLikedKeys`）。
  */
-export async function getCircleMuteState(
+export async function getCircleUserState(
   supabase: CircleSupabaseClient,
   userId: string,
   opts: { signal?: AbortSignal } = {},
-): Promise<CircleMuteState | null> {
+): Promise<CircleUserState | null> {
   const result = await call(supabase, "get_practice_circle_user_state", {
     p_user_id: userId,
   }, opts.signal);
   if (result.error || !Array.isArray(result.data)) return null;
   const rows = rowsOf(result.data);
   if (rows.length !== 1 || result.data.length !== 1) return null;
-  const authors = stringListOf(rows[0].muted_authors);
-  const topics = stringListOf(rows[0].muted_topics);
+  const row = rows[0];
+  const authors = stringListOf(row.muted_authors);
+  const topics = stringListOf(row.muted_topics);
   if (authors === null || topics === null) return null;
-  return { authors: new Set(authors), topics: new Set(topics) };
+  return {
+    mute: { authors: new Set(authors), topics: new Set(topics) },
+    activitySeenAt: circleExactTimestamp(row.activity_seen_at),
+    unreadActivity: countOf(row.unread_activity),
+    repliesToday: countOf(row.replies_today),
+  };
+}
+
+/** 只要靜音的兩欄（`getCircleUserState` 的 `mute`；讀不到一樣回 null）。 */
+export async function getCircleMuteState(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<CircleMuteState | null> {
+  return (await getCircleUserState(supabase, userId, opts))?.mute ?? null;
 }
 
 export type CircleSetMuteResult =
@@ -305,6 +341,26 @@ function isoOf(value: unknown): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
+/**
+ * 精確到微秒的時刻：UTC、小數點後固定 6 位，例如 `2026-12-10T15:30:54.123456Z`。M2 的 timestamptz
+ * 有微秒（AI 回覆晚到時用 `clock_timestamp()`），JS 的 `Date` 只到毫秒（多的位數直接捨去）；活動頁的
+ * 已讀與游標要跟 M2 用同一個精度比，所以照原字串留下微秒（PR-7e 預審 P2）。都是這個寫法的字串可以
+ * 直接比大小。讀不懂回 null；超過 6 位的小數捨去（Postgres 不會給）。
+ */
+export function circleExactTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const fraction = /:\d{2}\.(\d+)/.exec(value);
+  const digits = fraction?.[1] ?? "";
+  const ms = Date.parse(
+    fraction
+      ? value.replace(fraction[0], fraction[0].slice(0, 4 + Math.min(3, digits.length)))
+      : value,
+  );
+  if (!Number.isFinite(ms)) return null;
+  const micros = digits.padEnd(6, "0").slice(3, 6);
+  return `${new Date(ms).toISOString().slice(0, -1)}${micros}Z`;
+}
+
 /** 一列分支；形狀不對回 null（整次讀取就當成讀不到，不當成「沒有這一列」）。 */
 function branchRowOf(row: unknown): CircleBranchRow | null {
   if (row === null || typeof row !== "object") return null;
@@ -346,26 +402,168 @@ function branchRowOf(row: unknown): CircleBranchRow | null {
 /**
  * `list_practice_circle_branch`：這位使用者在這幾串的分支（自己的回覆全部；AI 只回 ready、
  * 到了顯示時刻的回覆與按讚）。鍵去重後每 100 個一批；任何一批讀不到、或有一列形狀不對就回
- * null（串詳情與送出回覆都要它，讀不到就回錯誤讓 App 重試，不回少了自己回覆的串）。
+ * null（串詳情與送出回覆都要它，讀不到就回錯誤讓 App 重試，不回少了自己回覆的串）。給了
+ * `signal` 就在取消時停下來（動態與個人頁的分支筆數有期限，PR-7e）。
  */
 export async function listCircleBranch(
   supabase: CircleSupabaseClient,
   userId: string,
   postKeys: readonly string[],
+  opts: { signal?: AbortSignal } = {},
 ): Promise<CircleBranchRow[] | null> {
   const unique = [...new Set(postKeys)];
   const rows: CircleBranchRow[] = [];
   for (let i = 0; i < unique.length; i += CIRCLE_BRANCH_LIST_MAX_KEYS) {
+    if (opts.signal?.aborted) return null;
     const result = await call(supabase, "list_practice_circle_branch", {
       p_user_id: userId,
       p_post_keys: unique.slice(i, i + CIRCLE_BRANCH_LIST_MAX_KEYS),
-    });
+    }, opts.signal);
     if (result.error || !Array.isArray(result.data)) return null;
     for (const raw of result.data as unknown[]) {
       const row = branchRowOf(raw);
       if (!row) return null;
       rows.push(row);
     }
+  }
+  return rows;
+}
+
+// ── 活動頁與互動話題（PR-7e）────────────────────────────────────────────────
+
+/** 活動頁的一列：AI 回你、AI 按你讚（M2 只回 ready、到了顯示時刻、不是靜音帳號的）。 */
+export interface CircleActivityRow {
+  id: string;
+  postKey: string;
+  /** AI 回應的是你的哪一則：`u:{uuid}`。 */
+  parentRef: string;
+  authorKind: CircleAiAuthorKind;
+  authorId: string;
+  action: "reply" | "like";
+  /** reply 的內文；like 是 null。 */
+  body: string | null;
+  /** 出現的時刻，精確到微秒（`circleExactTimestamp`）：標已讀與游標都要跟 M2 一樣精確。 */
+  visibleAt: string;
+}
+
+/** 活動頁的游標：`(visible_at, id)`，新到舊；`visibleAt` 精確到微秒（同上）。 */
+export interface CircleActivityCursor {
+  visibleAt: string;
+  id: string;
+}
+
+function activityRowOf(row: unknown): CircleActivityRow | null {
+  if (row === null || typeof row !== "object") return null;
+  const r = row as Row;
+  const id = typeof r.id === "string" ? r.id.toLowerCase() : null;
+  const parentRef = typeof r.parent_ref === "string"
+    ? r.parent_ref.toLowerCase()
+    : null;
+  const visibleAt = circleExactTimestamp(r.visible_at);
+  if (
+    id === null || !UUID_RE.test(id) || typeof r.post_key !== "string" ||
+    parentRef === null || !NODE_REF_RE.test(parentRef) ||
+    !(AI_AUTHOR_KINDS as readonly unknown[]).includes(r.author_kind) ||
+    typeof r.author_id !== "string" || r.author_id === "" ||
+    visibleAt === null
+  ) {
+    return null;
+  }
+  if (r.action === "reply") {
+    if (typeof r.body !== "string" || r.body === "") return null;
+  } else if (r.action !== "like") {
+    return null;
+  }
+  return {
+    id,
+    postKey: r.post_key,
+    parentRef,
+    authorKind: r.author_kind as CircleAiAuthorKind,
+    authorId: r.author_id,
+    action: r.action,
+    body: r.action === "reply" ? r.body as string : null,
+    visibleAt,
+  };
+}
+
+/**
+ * `list_practice_circle_activity`：活動頁的一頁，新到舊（`(visible_at, id)` 游標）。`limit` 是
+ * 1–50（M2）。讀不到、回應不是陣列、或有一列形狀不對就回 null（App 顯示重試，不回少了列的一頁）。
+ */
+export async function listCircleActivity(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  opts: { before: CircleActivityCursor | null; limit: number },
+): Promise<CircleActivityRow[] | null> {
+  const result = await call(supabase, "list_practice_circle_activity", {
+    p_user_id: userId,
+    p_before_visible_at: opts.before?.visibleAt ?? null,
+    p_before_id: opts.before?.id ?? null,
+    p_limit: opts.limit,
+  });
+  if (result.error || !Array.isArray(result.data)) return null;
+  const rows: CircleActivityRow[] = [];
+  for (const raw of result.data as unknown[]) {
+    const row = activityRowOf(raw);
+    if (!row) return null;
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * `mark_practice_circle_seen`：活動頁看到 `seenAt`。M2 只往後推、最多記到現在；說明卡看過沒有
+ * 存在手機，這裡一律不標（`p_intro_seen` false）。寫進去回 true，讀寫失敗或形狀不對回 false。
+ */
+export async function markCircleActivitySeen(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  seenAt: string,
+): Promise<boolean> {
+  const result = await call(supabase, "mark_practice_circle_seen", {
+    p_user_id: userId,
+    p_activity_seen_at: seenAt,
+    p_intro_seen: false,
+  });
+  if (result.error) return false;
+  return rowsOf(result.data)[0]?.updated === true;
+}
+
+/** 互動清單的一列：你按讚或留言過的那則貼文（留言與分支節點的讚，M2 換成它所在的貼文）。 */
+export interface CircleInteraction {
+  kind: "reply" | "like";
+  postKey: string;
+  occurredAt: string;
+}
+
+/**
+ * `list_practice_circle_interactions`：`since` 之後你按讚與留言過的貼文，新的在前、最多 500 筆
+ * （M2；`since` 最早到 15 天前）。給 8.1 的互動話題加權。讀不到、回應不是陣列、或有一列形狀
+ * 不對就回 null（這次不加權）。給了 `signal` 就接到查詢上。
+ */
+export async function listCircleInteractions(
+  supabase: CircleSupabaseClient,
+  userId: string,
+  since: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<CircleInteraction[] | null> {
+  const result = await call(supabase, "list_practice_circle_interactions", {
+    p_user_id: userId,
+    p_since: since,
+  }, opts.signal);
+  if (result.error || !Array.isArray(result.data)) return null;
+  const rows: CircleInteraction[] = [];
+  for (const raw of result.data as unknown[]) {
+    if (raw === null || typeof raw !== "object") return null;
+    const r = raw as Row;
+    const occurredAt = isoOf(r.occurred_at);
+    if (
+      (r.kind !== "reply" && r.kind !== "like") ||
+      typeof r.post_key !== "string" || occurredAt === null
+    ) {
+      return null;
+    }
+    rows.push({ kind: r.kind, postKey: r.post_key, occurredAt });
   }
   return rows;
 }

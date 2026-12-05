@@ -3,7 +3,7 @@
 一句話：**生活圈的伺服器與 App 程式都已合併；伺服器已部署，M1、M2、M3 都已套用到 production。2026-12-02 起新畫面與路人生成都已經打開（第 3 節的第 1 步、第 2 步；爆文與有條件題材沒開），現況見第 1 節；她們原有的動態、配圖與聊天照舊在跑。這份 runbook 寫給 Eric：開之前要先知道什麼、怎麼分兩步打開、手機上看哪裡、怎麼關掉。production 的 secret 由 Eric 自己設；agent 沒有 Eric 當次明確同意，不改 secret。**
 
 - 對應規格：`docs/plans/2026-11-27-practice-moments-taiwan-circle-spec.md`（旗標見 13.3，每日花費保險絲見 D27 與 11A，App 的相容與退回見 14.5，上架前的檢查見第 12 節）
-- 寫於 2026-12-01，當時 `main` 在 `e05ee10`（#144）；同一天依 #145 主審第 1 輪改寫；2026-12-02 更新第 1 節的現況（開關已開）與第 3 節開頭的說明；同一天晚上補上 M2、M3 與按讚的現況，第 5 節加上自動刪除的檢查（#147 主審第 1 輪）；2026-12-04 加上回報與靜音的開關（PR-7d，規格修訂三十一）：第 3 節的打開步驟、第 5 節的 log 與每週看回報、第 6 節的關閉
+- 寫於 2026-12-01，當時 `main` 在 `e05ee10`（#144）；同一天依 #145 主審第 1 輪改寫；2026-12-02 更新第 1 節的現況（開關已開）與第 3 節開頭的說明；同一天晚上補上 M2、M3 與按讚的現況，第 5 節加上自動刪除的檢查（#147 主審第 1 輪）；2026-12-04 加上回報與靜音的開關（PR-7d，規格修訂三十一）：第 3 節的打開步驟、第 5 節的 log 與每週看回報、第 6 節的關閉；同一天加上 PR-7e（規格修訂三十二）：第 5 節留言打開之後多出來的讀取與 log，第 6 節關掉回報與靜音時活動頁的例外
 
 ---
 
@@ -133,6 +133,10 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
     - `practice_circle_report`：每一則回報的結果、對象種類與原因，不記帳號與對象；看不到（`target_not_found`）、太快（`rate_limited`）、讀不到（`error`）也記。
     - `practice_circle_report_invalid`：回報或靜音的請求格式不對，只有事件名。一直出現代表 App 送錯格式。
     - `practice_circle_mute_unavailable`、`practice_circle_mute_timeout`：讀不到靜音名單，那一次動態、串、個人頁或送出留言回了錯誤（送出的留言沒有寫進去）。一直出現就是 M2 有狀況，見第 6 節。
+  - 留言的開關（`MOMENT_CIRCLE_REPLIES_ENABLED`）打開之後，PR-7e 的活動頁與個人化（規格 8.5 末）。開著時動態、串詳情與個人頁每次多讀幾次 M2：這一頁每一串你的分支、近 14 天的互動與最多 10 則貼文的話題、活動頁的未讀數與今天送了幾則、方案。
+    - `practice_circle_branch_counts_*`、`practice_circle_interactions_*`、`practice_circle_topic_lookups_*`、`practice_circle_tier_*`、`practice_circle_user_state_*`、`practice_circle_activity_state_*`、`practice_circle_activity_targets_*`（結尾是 `_unavailable` 或 `_timeout`）：個人化的讀取讀不到或過了 1.5 秒，那一頁照樣回，只是少了分支筆數、「為你推薦」的加權、鈴鐺的未讀數、串詳情的額度，或活動頁的「回你的哪一則」；活動頁的已讀時刻讀不到時，那一次全部當已讀顯示、不標已讀，下次打開再標。偶爾出現沒關係；一直出現代表 M2 變慢了，動態與活動頁最壞每次多等約 3 秒（規格 8.5 末的「讀取的期限」）。
+    - `practice_circle_activity_unavailable`：活動頁讀不到清單，回了錯誤讓 App 重試。
+    - `practice_circle_activity_seen_failed`：活動頁標已讀沒寫進去，鈴鐺的未讀數不會歸零，下次打開再標。
     - `practice_circle_report_failed`、`practice_circle_mute_failed`：回報或靜音寫不進去，App 會顯示沒成功。
     - `practice_circle_report_rate_unavailable`：回報與靜音的限流計數讀寫失敗，這段時間照常放行。
 
@@ -233,7 +237,7 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 | --- | --- | --- |
 | 停止生活圈新增的生成 | `npx.cmd --yes supabase secrets unset MOMENT_CIRCLE_GEN_ENABLED --project-ref fcmwrmwdoqiqdnbisdpg`（或設成 `false`） | 之後的請求不再啟動生活圈新增的生成，已經有的內容照樣看得到 |
 | 整個收起來 | 先 `unset MOMENT_CIRCLE_GEN_ENABLED`，再 `unset MOMENT_CIRCLE_ENABLED`（指令同上，換變數名稱；或都設成 `false`） | 動態頁退回原本的「她們的動態」，串詳情與個人頁顯示「生活圈暫時休息中」（時機見第 4 節） |
-| 停止回報與靜音 | `unset MOMENT_CIRCLE_REPORTS_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 不再收回報、不再讀靜音名單：使用者靜音過的帳號與話題會重新出現在動態與串裡，App 的回報與靜音收起來（App 看 `features.reports`）。已經存的回報與名單不刪（回報留 180 天，名單留到刪帳號），再打開時名單照舊有效 |
+| 停止回報與靜音 | `unset MOMENT_CIRCLE_REPORTS_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 不再收回報、不再讀靜音名單：使用者靜音過的帳號與話題會重新出現在動態與串裡，App 的回報與靜音收起來（App 看 `features.reports`）。已經存的回報與名單不刪（回報留 180 天，名單留到刪帳號），再打開時名單照舊有效。例外：活動頁與鈴鐺的未讀數在 M2 裡就排掉名單上的帳號，關掉後照樣不顯示它們給你的回應（規格 8.5 末的 PR-7e 定案） |
 
 - 兩種做法都**不會取消已經開始的工作**：正在跑的請求與背景生成仍可能做完並計費。也都不管她們原有的動態、配圖與聊天。
 - 生效時間沒有核實（第 2 節）。改完到 logs 與帳本確認不再有新的生活圈生成。

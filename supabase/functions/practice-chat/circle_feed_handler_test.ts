@@ -7,9 +7,11 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
+import { encodeCircleActivityCursor } from "./circle_activity.ts";
 import {
   CIRCLE_LIKES_READ_DEADLINE_MS,
   CIRCLE_MUTE_READ_DEADLINE_MS,
+  CIRCLE_PERSONAL_READ_DEADLINE_MS,
   type CircleHandlerDeps,
   type CircleHandlerSupabase,
   handlePracticeCircle,
@@ -23,6 +25,7 @@ import {
   circleAuthorView,
   type CircleCommentView,
   circleCommentViews,
+  encodeCircleCursor,
 } from "./circle_feed.ts";
 import {
   CIRCLE_HER_THREAD_COLUMNS,
@@ -30,6 +33,7 @@ import {
   type CircleBranchRow,
   type CircleHerStanding,
   circleHerStandingFromRows,
+  circleReplyDailyQuota,
   type CircleReplyPlan,
   circleReplyPlan,
   type CircleReplyResponder,
@@ -123,6 +127,26 @@ interface FakeOptions {
   reportError?: boolean;
   /** 讀 practice_profile_draw_events 失敗（抽到哪幾位她）。 */
   drawError?: boolean;
+  /**
+   * M2（PR-7e）：USER 的使用者狀態另外幾欄（已讀時刻、未讀數、今天送了幾則）；沒給的照
+   * `{activity_seen_at: null, unread_activity: 0, replies_today: 0}`。
+   */
+  userState?: Row;
+  /** M2（PR-7e）：list_practice_circle_branch 卡住（見 LikesStall）。 */
+  branchStall?: LikesStall;
+  /** M2（PR-7e）：USER 的活動頁的列（list_practice_circle_activity 照游標與 p_limit 挑）。 */
+  activityRows?: Row[];
+  activityError?: boolean;
+  /** M2（PR-7e）：mark_practice_circle_seen 回的列（預設 updated=true）。 */
+  markSeenRow?: Row;
+  markSeenError?: boolean;
+  /** M2（PR-7e）：USER 的互動清單（list_practice_circle_interactions 回的列）。 */
+  interactions?: Row[];
+  interactionsError?: boolean;
+  interactionsStall?: LikesStall;
+  /** 有指定作者的 list_practice_circle_posts（findPost 與互動話題的查詢）回錯誤或卡住。 */
+  authorPostsError?: boolean;
+  authorPostsStall?: LikesStall;
 }
 
 /**
@@ -133,6 +157,22 @@ interface LikesStall {
   release: Promise<void>;
   honorsAbort: boolean;
   aborted: boolean;
+}
+
+/**
+ * 假的 M2 比時刻用：從 epoch 起算的微秒（timestamptz 的精度）。自己解析，不經過被測的
+ * `circleExactTimestamp`。
+ */
+function microsOf(value: unknown): number {
+  const text = String(value);
+  const fraction = /:\d{2}\.(\d+)/.exec(text);
+  const digits = fraction?.[1] ?? "";
+  // 秒以下拿掉再解析（整數秒），小數另外照 6 位加回去。
+  const ms = Date.parse(
+    fraction ? text.replace(fraction[0], fraction[0].slice(0, 3)) : text,
+  );
+  assert(Number.isFinite(ms), `假的 M2 讀不懂時刻 ${text}`);
+  return ms * 1000 + Number(digits.padEnd(6, "0").slice(0, 6));
 }
 
 type StallReply = { data: unknown; error: { message: string } | null };
@@ -287,6 +327,9 @@ function fakeSupabase(options: FakeOptions) {
         if (options.circlePostsError) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
         }
+        if (options.authorPostsError && params.p_author_id !== null) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
         let rows = (options.circlePosts ?? []).filter((r) =>
           String(r.post_date) >= String(params.p_since) &&
           String(r.posted_at) <= String(params.p_until) &&
@@ -304,6 +347,9 @@ function fakeSupabase(options: FakeOptions) {
           String(b.posted_at).localeCompare(String(a.posted_at)) ||
           String(b.post_key).localeCompare(String(a.post_key))
         ).slice(0, Number(params.p_limit));
+        if (options.authorPostsStall && params.p_author_id !== null) {
+          return stalledQuery(options.authorPostsStall, { data, error: null });
+        }
       } else if (fn === "list_practice_circle_threads") {
         if (options.threadsError) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
@@ -361,6 +407,9 @@ function fakeSupabase(options: FakeOptions) {
         data = (later ?? options.branchRows ?? []).filter((r) =>
           params.p_user_id === USER && keys.includes(String(r.post_key))
         );
+        if (options.branchStall) {
+          return stalledQuery(options.branchStall, { data, error: null });
+        }
       } else if (fn === "get_practice_circle_user_state") {
         if (options.muteReadError) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
@@ -374,9 +423,41 @@ function fakeSupabase(options: FakeOptions) {
           muted_topics: mine ? options.muted?.topics ?? [] : [],
           unread_activity: 0,
           replies_today: 0,
+          ...(mine ? options.userState : {}),
         }];
         if (options.muteReadStall) {
           return stalledQuery(options.muteReadStall, { data, error: null });
+        }
+      } else if (fn === "list_practice_circle_activity") {
+        if (options.activityError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        let rows = params.p_user_id === USER ? options.activityRows ?? [] : [];
+        // 同 M2：時刻照微秒比（同一毫秒裡的先後也分得出來）。
+        if (params.p_before_visible_at !== null) {
+          const before = microsOf(params.p_before_visible_at);
+          rows = rows.filter((r) => {
+            const at = microsOf(r.visible_at);
+            return at < before ||
+              (at === before && String(r.id) < String(params.p_before_id));
+          });
+        }
+        data = [...rows].sort((a, b) =>
+          microsOf(b.visible_at) - microsOf(a.visible_at) ||
+          String(b.id).localeCompare(String(a.id))
+        ).slice(0, Number(params.p_limit));
+      } else if (fn === "mark_practice_circle_seen") {
+        if (options.markSeenError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        data = [options.markSeenRow ?? { updated: true }];
+      } else if (fn === "list_practice_circle_interactions") {
+        if (options.interactionsError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
+        data = params.p_user_id === USER ? options.interactions ?? [] : [];
+        if (options.interactionsStall) {
+          return stalledQuery(options.interactionsStall, { data, error: null });
         }
       } else if (fn === "set_practice_circle_mute") {
         if (options.setMuteError) {
@@ -487,7 +568,8 @@ type CircleTestMode =
   | "practice_circle_profile"
   | "practice_circle_like"
   | "practice_circle_reply"
-  | "practice_circle_report";
+  | "practice_circle_report"
+  | "practice_circle_activity";
 
 async function call(
   mode: CircleTestMode,
@@ -841,7 +923,7 @@ Deno.test("全域生成的旗標關：只讀不補，不碰任何生成用的 RP
   }
 });
 
-Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的五個 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
+Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的 mode 都走既有路徑（跟不認得的 mode 一樣）", async () => {
   const bodies: Row[] = [
     { mode: "practice_circle_feed" },
     { mode: "practice_circle_thread", postKey: `c:pb_001:${TODAY}:0` },
@@ -859,6 +941,13 @@ Deno.test("handler：MOMENT_CIRCLE_ENABLED 不是 true 時，生活圈的五個 
       parentKey: `c:pb_001:${TODAY}:0`,
       body: "好可愛",
     },
+    {
+      mode: "practice_circle_report",
+      action: "report",
+      targetKey: `c:pb_001:${TODAY}:0`,
+      reason: "offensive",
+    },
+    { mode: "practice_circle_activity", markSeen: true },
   ];
   for (const flag of [undefined, "", "1", "TRUE"]) {
     const unknown = await run({ env: { MOMENT_CIRCLE_ENABLED: flag } }, {
@@ -3726,7 +3815,7 @@ Deno.test("單串：兩個旗標都開，AI 給你的回覆標出你按過的讚
   assertEquals([res.json.post.canLike, res.json.post.canReply], [true, true]);
 });
 
-Deno.test("canReply：旗標開著才有；feed、個人頁帶 canReply 但不讀分支（分支筆數在 PR-7d），她第 8 天的貼文是 false", async () => {
+Deno.test("canReply：旗標開著才有；feed、個人頁、串詳情都帶 canReply（分支筆數見 PR-7e 的測試），她第 8 天的貼文是 false", async () => {
   const eighthDay = addDaysToIsoDate(TODAY, -7);
   const options: FakeOptions = {
     ...BASIC,
@@ -3738,9 +3827,8 @@ Deno.test("canReply：旗標開著才有；feed、個人頁帶 canReply 但不�
   assertEquals(feed.json.features, { circle: true, replies: true, dmQuote: false });
   assert(feed.json.items.length > 0);
   for (const item of feed.json.items) {
-    assertEquals([item.canReply, item.thread.myBranchCount], [true, 0], item.key);
+    assertEquals(item.canReply, true, item.key);
   }
-  assert(!feed.calls.some((c) => REPLY_M2_CALLS.includes(c.fn)), "feed 不讀分支");
   const profile = await call(
     "practice_circle_profile",
     { authorId: "pb_001" },
@@ -3751,7 +3839,6 @@ Deno.test("canReply：旗標開著才有；feed、個人頁帶 canReply 但不�
     profile.json.items.map((i: { canReply: boolean }) => i.canReply),
     [true],
   );
-  assert(!profile.calls.some((c) => REPLY_M2_CALLS.includes(c.fn)));
   const old = await call(
     "practice_circle_thread",
     { postKey: `g:${DRAWN}:${eighthDay}:0` },
@@ -4834,19 +4921,32 @@ Deno.test("回報與靜音的旗標關著：回報 mode 回 404，什麼都不�
     ["practice_circle_profile", { authorId: "pb_003", tab: "replies" }],
   ];
   for (const [mode, body] of reads) {
-    const label = `${mode} ${JSON.stringify(body)}`;
-    const off = await call(mode, body, options, REPLIES_ON);
-    const unmuted = await call(
-      mode,
-      body,
-      { ...options, muted: undefined },
-      REPLIES_ON,
-    );
-    assertEquals(off.status, 200, label);
-    assertEquals(off.json, unmuted.json, `${label}：名單裡有東西也不套用`);
-    assert(!off.calls.some((c) => REPORT_M2_CALLS.includes(c.fn)), label);
-    assert(!("reports" in (off.json.features ?? {})), label);
-    assert(!("muted" in (off.json.profile ?? {})), label);
+    for (const flags of [{}, REPLIES_ON]) {
+      const label = `${mode} ${JSON.stringify(body)} ${JSON.stringify(flags)}`;
+      const off = await call(mode, body, options, flags);
+      const unmuted = await call(
+        mode,
+        body,
+        { ...options, muted: undefined },
+        flags,
+      );
+      assertEquals(off.status, 200, label);
+      assertEquals(off.json, unmuted.json, `${label}：名單裡有東西也不套用`);
+      // 回報與靜音的寫入一律不碰；使用者狀態只在留言的旗標開著時為了未讀數與今天的則數讀（PR-7e），
+      // 名單照樣不套用（上面那一行）。
+      assert(
+        !off.calls.some((c) =>
+          c.fn === "set_practice_circle_mute" ||
+          c.fn === "insert_practice_circle_report"
+        ),
+        label,
+      );
+      if (flags !== REPLIES_ON) {
+        assert(!off.calls.some((c) => REPORT_M2_CALLS.includes(c.fn)), label);
+      }
+      assert(!("reports" in (off.json.features ?? {})), label);
+      assert(!("muted" in (off.json.profile ?? {})), label);
+    }
   }
 });
 
@@ -5088,6 +5188,22 @@ Deno.test("靜音（動態的話題篩選）：用被靜音的話題篩選直接
   assert(!muted.calls.some((c) => c.fn === "list_practice_circle_posts"), "不讀貼文");
   const other = await call("practice_circle_feed", { topic: "D12" }, options, REPORTS_ON);
   assertEquals(keysOf(other.json.items), [POST_KEY]);
+  // 留言的旗標也開著（PR-7e）：空的一頁照樣帶鈴鐺的未讀數（第一頁），位置同一般的一頁。
+  const withActivity = await call("practice_circle_feed", { topic: "D21" }, {
+    ...options,
+    userState: { unread_activity: 2 },
+  }, { ...REPORTS_ON, ...REPLIES_ON });
+  assertEquals(withActivity.status, 200);
+  assertEquals(withActivity.json.items, []);
+  assertEquals(withActivity.json.activity, { unread: 2 });
+  assertEquals(Object.keys(withActivity.json), [
+    "items",
+    "nextCursor",
+    "trending",
+    "features",
+    "activity",
+    "serverNow",
+  ]);
 });
 
 Deno.test("靜音名單讀不到或形狀不對：動態、串、個人頁回 500；送出留言回 500、不寫；回報與靜音本身不讀名單，照常", async () => {
@@ -5840,4 +5956,1058 @@ Deno.test("靜音：M2 的結果照回（冪等、帳號滿了回 capped，不�
   }, REPORTS_ON);
   assertEquals([limited.status, limited.json.code], [429, "MODEL_RATE_LIMITED"]);
   assertEquals(limited.calls.map((c) => c.fn), ["increment_model_usage"]);
+});
+
+// ── 活動頁與個人化（PR-7e）────────────────────────────────────────────────
+
+const ACT_MINE = "aa000000-0000-4000-8000-000000000001";
+const ACT_A = "aa000000-0000-4000-8000-00000000000a";
+const ACT_B = "aa000000-0000-4000-8000-00000000000b";
+const ACT_C = "aa000000-0000-4000-8000-00000000000c";
+const PERSONAL_M2_CALLS = [
+  "list_practice_circle_branch",
+  "list_practice_circle_interactions",
+  "get_practice_circle_user_state",
+  "list_practice_circle_activity",
+  "mark_practice_circle_seen",
+];
+
+/** 三則頂層留言的串：預設的預覽是一樓與二樓；四樓接在三樓底下。 */
+const WIDE_COMMENTS: CircleStoredComment[] = [
+  {
+    n: 1,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: "pb_002",
+    body: "一",
+    offset_min: 10,
+  },
+  {
+    n: 2,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: "pb_003",
+    body: "二",
+    offset_min: 20,
+  },
+  {
+    n: 3,
+    parent_n: null,
+    author_kind: "passerby",
+    author_id: "pb_006",
+    body: "三",
+    offset_min: 30,
+  },
+  {
+    n: 4,
+    parent_n: 3,
+    author_kind: "passerby",
+    author_id: "pb_007",
+    body: "四",
+    offset_min: 40,
+  },
+];
+
+/** 你在 POST_KEY 的分支：回貼文本身、AI 回你、回四樓（在三樓底下）。看得到的三筆。 */
+function wideBranch(): Row[] {
+  const mine = branchRow(ACT_MINE);
+  return [
+    mine,
+    aiBranchRow(ACT_A, mine),
+    branchRow(ACT_B, {
+      parent_ref: `${POST_KEY}#w0.4`,
+      body: "回四樓",
+      created_at: "2026-12-10T15:05:00Z",
+    }),
+  ];
+}
+
+const WIDE: FakeOptions = {
+  ...BASIC,
+  threads: [threadRow(POST_KEY, 0, WIDE_COMMENTS)],
+  branchRows: wideBranch(),
+};
+
+function callsOf(
+  calls: Array<{ fn: string; params: Row }>,
+  fn: string,
+): Array<{ fn: string; params: Row }> {
+  return calls.filter((c) => c.fn === fn);
+}
+
+function eventsIn(lines: string[]): string[] {
+  return lines.map((line) => {
+    try {
+      return String(JSON.parse(line).event);
+    } catch {
+      return line;
+    }
+  });
+}
+
+Deno.test("動態（PR-7e）：貼文帶你的分支筆數、回覆數加上它；串預覽優先放你參與的子串；第一頁帶活動頁的未讀數；分支只讀這一頁的鍵一次", async () => {
+  const res = await call(
+    "practice_circle_feed",
+    {},
+    { ...WIDE, userState: { unread_activity: 3 } },
+    REPLIES_ON,
+  );
+  assertEquals(res.status, 200);
+  const item = res.json.items.find((i: Row) => i.key === POST_KEY);
+  assertEquals(item.thread.myBranchCount, 3);
+  assertEquals(item.counts.replies, 4 + 3);
+  assertEquals(item.thread.preview.map((c: CircleCommentView) => c.n), [3, 1]);
+  for (const other of res.json.items) {
+    if (other.key === POST_KEY) continue;
+    assertEquals(other.thread.myBranchCount, 0, other.key);
+  }
+  assertEquals(res.json.activity, { unread: 3 });
+  assertEquals(Object.keys(res.json), [
+    "items",
+    "nextCursor",
+    "trending",
+    "features",
+    "activity",
+    "serverNow",
+  ]);
+  const branchReads = callsOf(res.calls, "list_practice_circle_branch");
+  assertEquals(branchReads.length, 1);
+  const keys = branchReads[0].params.p_post_keys as string[];
+  assertEquals(branchReads[0].params.p_user_id, USER);
+  assertEquals(new Set(keys).size, keys.length, "不重複");
+  assert(keys.length <= 20, "只讀這一頁的視窗");
+  for (const shown of res.json.items) {
+    assert(keys.includes(shown.key), `${shown.key} 要讀`);
+  }
+  assertEquals(callsOf(res.calls, "get_practice_circle_user_state").length, 1);
+  const interactions = callsOf(res.calls, "list_practice_circle_interactions");
+  assertEquals(interactions.length, 1);
+  assertEquals(interactions[0].params, {
+    p_user_id: USER,
+    p_since: new Date(NOW.getTime() - 14 * 24 * 3_600_000).toISOString(),
+  });
+
+  // 翻頁：不帶未讀數；回報與靜音的旗標關著時不讀使用者狀態。分支照樣讀（筆數）。
+  const later = await call(
+    "practice_circle_feed",
+    {
+      cursor: encodeCircleCursor({
+        postedAt: NOW.toISOString(),
+        key: `c:pb_100:${TODAY}:1`,
+      }),
+    },
+    { ...WIDE, userState: { unread_activity: 3 } },
+    REPLIES_ON,
+  );
+  assertEquals(later.status, 200);
+  assert(!("activity" in later.json));
+  assertEquals(callsOf(later.calls, "get_practice_circle_user_state").length, 0);
+  const laterItem = later.json.items.find((i: Row) => i.key === POST_KEY);
+  assertEquals(laterItem.thread.myBranchCount, 3);
+
+  // 留言的旗標關著：跟之前一樣（筆數 0、預設的預覽、沒有未讀數），完全不碰這些讀取。
+  const off = await call("practice_circle_feed", {}, {
+    ...WIDE,
+    userState: { unread_activity: 3 },
+  });
+  const offItem = off.json.items.find((i: Row) => i.key === POST_KEY);
+  assertEquals([offItem.thread.myBranchCount, offItem.counts.replies], [0, 4]);
+  assertEquals(offItem.thread.preview.map((c: CircleCommentView) => c.n), [
+    1,
+    2,
+  ]);
+  assert(!("activity" in off.json));
+  assert(!off.calls.some((c) => PERSONAL_M2_CALLS.includes(c.fn)));
+});
+
+Deno.test("動態（PR-7e）：被靜音帳號給你的回覆不算在分支筆數裡（同串詳情）；回報與靜音、留言都開著時使用者狀態只讀一次", async () => {
+  const mine = branchRow(ACT_MINE);
+  const options: FakeOptions = {
+    ...WIDE,
+    branchRows: [
+      mine,
+      aiBranchRow(ACT_A, mine, { author_id: "pb_009" }),
+      aiBranchRow(ACT_B, mine, {
+        author_id: "pb_008",
+        visible_at: "2026-12-10T15:35:00Z",
+      }),
+    ],
+    muted: { authors: ["pb_009"] },
+    userState: { unread_activity: 1 },
+  };
+  const res = await call("practice_circle_feed", {}, options, {
+    ...REPLIES_ON,
+    ...REPORTS_ON,
+  });
+  assertEquals(res.status, 200);
+  const item = res.json.items.find((i: Row) => i.key === POST_KEY);
+  assertEquals(item.thread.myBranchCount, 2);
+  assertEquals(res.json.activity, { unread: 1 });
+  assertEquals(callsOf(res.calls, "get_practice_circle_user_state").length, 1);
+});
+
+const P1 = `c:pb_001:${TODAY}:0`;
+const P2 = `c:pb_002:${TODAY}:0`;
+const OLD_DAY = addDaysToIsoDate(TODAY, -9);
+/** 兩則差一小時的路人貼文（沒有加權時新的在前），加上一則 9 天前的（動態讀不到、互動的 14 天內）。 */
+const WEIGHT: FakeOptions = {
+  circlePosts: [
+    circleRow({ author: "pb_001", hour: 9, topic: "D12" }),
+    circleRow({ author: "pb_002", hour: 10, topic: "D13" }),
+    circleRow({ author: "pb_010", date: OLD_DAY, hour: 12, topic: "D12" }),
+  ],
+  herPosts: [],
+  drawn: [],
+};
+
+function interaction(postKey: string, hoursAgo = 2, kind = "like"): Row {
+  return {
+    kind,
+    post_key: postKey,
+    occurred_at: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+  };
+}
+
+function feedOrder(res: { json: { items: Array<{ key: string }> } }) {
+  return res.json.items.map((i) => i.key);
+}
+
+function authorPostReads(calls: Array<{ fn: string; params: Row }>) {
+  return calls.filter((c) =>
+    c.fn === "list_practice_circle_posts" && c.params.p_author_id !== null
+  );
+}
+
+Deno.test("為你推薦的加權（8.1，PR-7e）：你有分支的串 ×1.5、近 14 天互動過的話題 ×1.3；讀到的貼文直接用它的話題，其餘查那位作者那一天", async () => {
+  const base = await call("practice_circle_feed", {}, WEIGHT, REPLIES_ON);
+  assertEquals(feedOrder(base), [P2, P1]);
+
+  const branch = await call("practice_circle_feed", {}, {
+    ...WEIGHT,
+    branchRows: [branchRow(ACT_MINE, { post_key: P1, parent_ref: P1 })],
+  }, REPLIES_ON);
+  assertEquals(feedOrder(branch), [P1, P2]);
+  const branchItem = branch.json.items.find((i: Row) => i.key === P1);
+  assertEquals(branchItem.thread.myBranchCount, 1);
+
+  // AI 給你的列不算你有分支（只看你自己的回覆）。
+  const aiOnly = await call("practice_circle_feed", {}, {
+    ...WEIGHT,
+    branchRows: [
+      aiBranchRow(ACT_A, branchRow(ACT_MINE, { post_key: P1, parent_ref: P1 })),
+    ],
+  }, REPLIES_ON);
+  assertEquals(feedOrder(aiOnly), [P2, P1]);
+
+  const known = await call("practice_circle_feed", {}, {
+    ...WEIGHT,
+    interactions: [interaction(P1)],
+  }, REPLIES_ON);
+  assertEquals(feedOrder(known), [P1, P2]);
+  assertEquals(authorPostReads(known.calls).length, 0, "讀到的貼文不另外查");
+
+  // 讀到但不在這一頁（最新的 20 則之外）的貼文，也直接用它的話題：話題看整批讀到的，不只這一頁。
+  const outside = `c:pb_011:${addDaysToIsoDate(TODAY, -2)}:0`;
+  const widePosts: FakeOptions = {
+    ...WEIGHT,
+    circlePosts: [
+      ...WEIGHT.circlePosts!,
+      ...Array.from({ length: 18 }, (_, i) =>
+        circleRow({
+          author: `pb_0${30 + i}`,
+          date: addDaysToIsoDate(TODAY, -1),
+          hour: 5 + i,
+          topic: ["D01", "D03", "D04", "D07", "D09", "D10"][i % 6],
+        })),
+      circleRow({
+        author: "pb_011",
+        date: addDaysToIsoDate(TODAY, -2),
+        hour: 12,
+        topic: "D12",
+      }),
+    ],
+  };
+  const wideBase = await call("practice_circle_feed", {}, widePosts, REPLIES_ON);
+  assertEquals(feedOrder(wideBase).slice(0, 2), [P2, P1]);
+  const wide = await call("practice_circle_feed", {}, {
+    ...widePosts,
+    interactions: [interaction(outside)],
+  }, REPLIES_ON);
+  assertEquals(wide.json.items.length, 20);
+  assert(!feedOrder(wide).includes(outside), "那一則不在這一頁");
+  assertEquals(feedOrder(wide).slice(0, 2), [P1, P2]);
+  assertEquals(
+    authorPostReads(wide.calls).length,
+    0,
+    "讀到的貼文不另外查（不只這一頁的）",
+  );
+
+  const oldKey = `c:pb_010:${OLD_DAY}:0`;
+  const lookedUp = await call("practice_circle_feed", {}, {
+    ...WEIGHT,
+    interactions: [interaction(oldKey, 30, "reply")],
+  }, REPLIES_ON);
+  assertEquals(feedOrder(lookedUp), [P1, P2]);
+  const lookups = authorPostReads(lookedUp.calls);
+  assertEquals(lookups.length, 1);
+  assertEquals(
+    [
+      lookups[0].params.p_author_id,
+      lookups[0].params.p_since,
+      lookups[0].params.p_limit,
+      lookups[0].params.p_topic,
+    ],
+    ["pb_010", OLD_DAY, 2, null],
+  );
+
+  // 她的貼文沒有領域代碼：不查、不加權。
+  const her = await call("practice_circle_feed", {}, {
+    ...WEIGHT,
+    interactions: [interaction(`g:${DRAWN}:${TODAY}:0`)],
+  }, REPLIES_ON);
+  assertEquals(feedOrder(her), [P2, P1]);
+  assertEquals(authorPostReads(her.calls).length, 0);
+
+  // 最多查 10 則（最近互動的先）。
+  const many = await call("practice_circle_feed", {}, {
+    ...WEIGHT,
+    interactions: Array.from(
+      { length: 12 },
+      (_, i) => interaction(`c:pb_0${20 + i}:${OLD_DAY}:0`, i + 1),
+    ),
+  }, REPLIES_ON);
+  const manyLookups = authorPostReads(many.calls);
+  assertEquals(manyLookups.length, 10);
+  assertEquals(manyLookups[0].params.p_author_id, "pb_020");
+  assertEquals(feedOrder(many), [P2, P1], "查到的貼文不在（找不到）就不加權");
+
+  // 追蹤中不排序、篩了話題整頁同一個話題：都不讀互動清單。分支照樣讀（筆數）。
+  for (const body of [{ tab: "following" }, { topic: "D12" }]) {
+    const res = await call("practice_circle_feed", body, {
+      ...WEIGHT,
+      interactions: [interaction(P1)],
+    }, REPLIES_ON);
+    assertEquals(res.status, 200, JSON.stringify(body));
+    assertEquals(
+      callsOf(res.calls, "list_practice_circle_interactions").length,
+      0,
+      JSON.stringify(body),
+    );
+  }
+});
+
+Deno.test("個人化讀不到（PR-7e）：分支、互動清單、話題查詢失敗都照預設值回 200（不加權、筆數 0），各記一筆", async () => {
+  type Res = Awaited<ReturnType<typeof call>>;
+  const unweighted = (res: Res, label: string) =>
+    assertEquals(feedOrder(res), [P2, P1], `${label}：不加權`);
+  const noBranch = (res: Res, label: string) => {
+    const item = res.json.items.find((i: Row) => i.key === POST_KEY);
+    assertEquals(
+      [item.thread.myBranchCount, item.counts.replies],
+      [0, 4],
+      `${label}：筆數照 0`,
+    );
+    assertEquals(
+      item.thread.preview.map((c: CircleCommentView) => c.n),
+      [1, 2],
+      `${label}：預覽照預設`,
+    );
+  };
+  const cases: Array<[string, FakeOptions, string, (res: Res, label: string) => void]> = [
+    [
+      "分支",
+      { ...WIDE, branchError: true },
+      "practice_circle_branch_counts_unavailable",
+      noBranch,
+    ],
+    [
+      "分支（加權）",
+      {
+        ...WEIGHT,
+        branchRows: [branchRow(ACT_MINE, { post_key: P1, parent_ref: P1 })],
+        branchError: true,
+      },
+      "practice_circle_branch_counts_unavailable",
+      unweighted,
+    ],
+    [
+      "互動清單",
+      { ...WEIGHT, interactions: [interaction(P1)], interactionsError: true },
+      "practice_circle_interactions_unavailable",
+      unweighted,
+    ],
+    [
+      "話題查詢",
+      {
+        ...WEIGHT,
+        interactions: [interaction(`c:pb_010:${OLD_DAY}:0`)],
+        authorPostsError: true,
+      },
+      "practice_circle_topic_lookups_unavailable",
+      unweighted,
+    ],
+    [
+      "話題查詢（有一則讀到的也不加權）",
+      {
+        ...WEIGHT,
+        interactions: [
+          interaction(P1),
+          interaction(`c:pb_010:${OLD_DAY}:0`, 3),
+        ],
+        authorPostsError: true,
+      },
+      "practice_circle_topic_lookups_unavailable",
+      unweighted,
+    ],
+  ];
+  for (const [label, options, event, check] of cases) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_feed", {}, options, REPLIES_ON)
+    );
+    assertEquals(res.status, 200, label);
+    assert(eventsIn(lines).includes(event), `${label}：記 ${event}`);
+    check(res, label);
+  }
+  // 個人頁的貼文分頁：分支讀不到也照樣回。
+  const profile = await call(
+    "practice_circle_profile",
+    { authorId: "pb_001" },
+    { ...WIDE, branchError: true },
+    REPLIES_ON,
+  );
+  assertEquals(profile.status, 200);
+  assertEquals(profile.json.items[0].thread.myBranchCount, 0);
+});
+
+Deno.test("個人化讀取卡住（PR-7e）：過了 1.5 秒（測試縮短）就取消、照預設值回 200，不等它", async () => {
+  assertEquals(CIRCLE_PERSONAL_READ_DEADLINE_MS, 1_500);
+  const cases: Array<[string, (stall: LikesStall) => FakeOptions, string]> = [
+    ["分支", (stall) => ({ ...WIDE, branchStall: stall }), "practice_circle_branch_counts_timeout"],
+    [
+      "互動清單",
+      (stall) => ({
+        ...WEIGHT,
+        interactions: [interaction(P1)],
+        interactionsStall: stall,
+      }),
+      "practice_circle_interactions_timeout",
+    ],
+    [
+      "話題查詢",
+      (stall) => ({
+        ...WEIGHT,
+        interactions: [interaction(`c:pb_010:${OLD_DAY}:0`)],
+        authorPostsStall: stall,
+      }),
+      "practice_circle_topic_lookups_timeout",
+    ],
+  ];
+  for (const [name, optionsOf, event] of cases) {
+    for (const honorsAbort of [false, true]) {
+      const label = `${name}／${honorsAbort ? "支援取消" : "不支援取消"}`;
+      let release!: () => void;
+      const stall: LikesStall = {
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+        honorsAbort,
+        aborted: false,
+      };
+      const releaseTimer = setTimeout(() => release(), 1_000);
+      const started = Date.now();
+      const { result: res, lines } = await withLogs(() =>
+        call("practice_circle_feed", {}, optionsOf(stall), {
+          ...REPLIES_ON,
+          personalReadDeadlineMs: 20,
+        })
+      );
+      const elapsed = Date.now() - started;
+      clearTimeout(releaseTimer);
+      release();
+      assertEquals(res.status, 200, label);
+      assert(elapsed < 800, `${label}：沒有等卡住的讀取（${elapsed}ms）`);
+      assertEquals(stall.aborted, honorsAbort, `${label}：期限到了就取消`);
+      assert(eventsIn(lines).includes(event), `${label}：記 ${event}`);
+    }
+  }
+});
+
+Deno.test("使用者狀態只為了未讀數與則數讀（回報與靜音的旗標關著）：讀不到或過了期限照樣回 200，不帶未讀數與額度；數字不對也不帶", async () => {
+  const thread = { ...BASIC, threads: [threadRow(POST_KEY, 0, COMMENTS)] };
+  const { result: failed, lines } = await withLogs(() =>
+    call("practice_circle_feed", {}, { ...BASIC, muteReadError: true }, REPLIES_ON)
+  );
+  assertEquals(failed.status, 200);
+  assert(!("activity" in failed.json));
+  assert(eventsIn(lines).includes("practice_circle_user_state_unavailable"));
+  assert(!eventsIn(lines).includes("practice_circle_mute_unavailable"));
+  const threadFailed = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    { ...thread, muteReadError: true },
+    REPLIES_ON,
+  );
+  assertEquals(threadFailed.status, 200);
+  assert(!("quota" in threadFailed.json));
+
+  let release!: () => void;
+  const stall: LikesStall = {
+    release: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    honorsAbort: true,
+    aborted: false,
+  };
+  const releaseTimer = setTimeout(() => release(), 1_000);
+  const { result: slow, lines: slowLines } = await withLogs(() =>
+    call("practice_circle_feed", {}, { ...BASIC, muteReadStall: stall }, {
+      ...REPLIES_ON,
+      muteReadDeadlineMs: 20,
+    })
+  );
+  clearTimeout(releaseTimer);
+  release();
+  assertEquals(slow.status, 200);
+  assert(!("activity" in slow.json));
+  assert(stall.aborted);
+  assert(eventsIn(slowLines).includes("practice_circle_user_state_timeout"));
+
+  for (const unread of [-1, "3", 1.5, null]) {
+    const res = await call("practice_circle_feed", {}, {
+      ...BASIC,
+      userState: { unread_activity: unread },
+    }, REPLIES_ON);
+    assertEquals(res.status, 200, String(unread));
+    assert(!("activity" in res.json), String(unread));
+  }
+  const zero = await call("practice_circle_feed", {}, {
+    ...BASIC,
+    userState: { unread_activity: 0 },
+  }, REPLIES_ON);
+  assertEquals(zero.json.activity, { unread: 0 });
+});
+
+Deno.test("串詳情（PR-7e）：帶今天的留言額度（用了幾則、方案的上限、重置時刻）；回覆數與 myBranchCount 只算一次分支；方案或則數讀不到就不帶", async () => {
+  const mine = branchRow(ACT_MINE);
+  const options: FakeOptions = {
+    ...BASIC,
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    branchRows: [mine, aiBranchRow(ACT_A, mine)],
+    subscriptions: [{ user_id: USER, tier: "free" }],
+    userState: { replies_today: 2 },
+  };
+  const res = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    REPLIES_ON,
+  );
+  assertEquals(res.status, 200);
+  assertEquals(res.json.quota, {
+    used: 2,
+    limit: circleReplyDailyQuota("free", false),
+    resetsAt: RESETS_AT,
+  });
+  assertEquals(
+    [
+      res.json.post.counts.replies,
+      res.json.post.thread.myBranchCount,
+      res.json.myBranch.length,
+    ],
+    [2 + 2, 2, 2],
+  );
+  assertEquals(Object.keys(res.json), [
+    "post",
+    "comments",
+    "myBranch",
+    "quota",
+    "features",
+    "serverNow",
+  ]);
+  assertEquals(
+    res.selects.filter((s) => s.table === "subscriptions"),
+    [{ table: "subscriptions", columns: "tier", filters: [["user_id", USER]] }],
+  );
+  // 你參與的子串：回二樓（在一樓底下）時預覽照樣是一樓、二樓（頂層不夠兩則，補上回覆）。
+  assertEquals(
+    res.json.post.thread.preview.map((c: CircleCommentView) => c.n),
+    [1, 2],
+  );
+
+  const plus = await call("practice_circle_thread", { postKey: POST_KEY }, {
+    ...options,
+    subscriptions: [{ user_id: USER, tier: "essential" }],
+  }, REPLIES_ON);
+  assertEquals(plus.json.quota.limit, circleReplyDailyQuota("essential", false));
+  // 測試帳號的額度同送出（看 isTestAccount）。
+  const tester = await call(
+    "practice_circle_thread",
+    { postKey: POST_KEY },
+    options,
+    (supabase) => ({
+      ...REPLIES_ON,
+      moments: { ...deps(supabase).moments, isTestAccount: true },
+    }),
+  );
+  assert(circleReplyDailyQuota("free", true) !== circleReplyDailyQuota("free", false));
+  assertEquals(tester.json.quota.limit, circleReplyDailyQuota("free", true));
+
+  const { result: noTier, lines } = await withLogs(() =>
+    call("practice_circle_thread", { postKey: POST_KEY }, {
+      ...options,
+      subscriptionsError: true,
+    }, REPLIES_ON)
+  );
+  assertEquals(noTier.status, 200);
+  assert(!("quota" in noTier.json));
+  assert(eventsIn(lines).includes("practice_circle_tier_unavailable"));
+
+  const badCount = await call("practice_circle_thread", { postKey: POST_KEY }, {
+    ...options,
+    userState: { replies_today: "2" },
+  }, REPLIES_ON);
+  assertEquals(badCount.status, 200);
+  assert(!("quota" in badCount.json));
+
+  // 留言的旗標關著：沒有額度、不讀方案與使用者狀態。
+  const off = await call("practice_circle_thread", { postKey: POST_KEY }, options);
+  assertEquals(off.status, 200);
+  assert(!("quota" in off.json));
+  assertEquals(off.selects.filter((s) => s.table === "subscriptions"), []);
+  assert(!off.calls.some((c) => PERSONAL_M2_CALLS.includes(c.fn)));
+});
+
+Deno.test("個人頁（PR-7e）：貼文分頁帶你的分支筆數與預覽（同動態），分支只讀這一頁；回覆分頁不讀分支", async () => {
+  const res = await call(
+    "practice_circle_profile",
+    { authorId: "pb_001" },
+    WIDE,
+    REPLIES_ON,
+  );
+  assertEquals(res.status, 200);
+  const [item] = res.json.items;
+  assertEquals(item.key, POST_KEY);
+  assertEquals([item.thread.myBranchCount, item.counts.replies], [3, 7]);
+  assertEquals(item.thread.preview.map((c: CircleCommentView) => c.n), [3, 1]);
+  const reads = callsOf(res.calls, "list_practice_circle_branch");
+  assertEquals(reads.map((c) => c.params.p_post_keys), [[POST_KEY]]);
+  const replies = await call(
+    "practice_circle_profile",
+    { authorId: "pb_002", tab: "replies" },
+    WIDE,
+    REPLIES_ON,
+  );
+  assertEquals(replies.status, 200);
+  assertEquals(callsOf(replies.calls, "list_practice_circle_branch").length, 0);
+});
+
+/** 活動頁的一列（M2 的形狀）；預設是 pb_002 回了你在 POST_KEY 的那一則。 */
+function activityRow(id: string, overrides: Row = {}): Row {
+  return {
+    id,
+    post_key: POST_KEY,
+    parent_ref: `u:${ACT_MINE}`,
+    author_kind: "passerby",
+    author_id: "pb_002",
+    action: "reply",
+    body: "哈哈對啊",
+    visible_at: "2026-12-10T15:30:00Z",
+    ...overrides,
+  };
+}
+
+const ACTIVITY: FakeOptions = {
+  ...BASIC,
+  activityRows: [
+    activityRow(ACT_A),
+    activityRow(ACT_B, {
+      author_kind: "city",
+      author_id: "city_weather",
+      action: "like",
+      body: null,
+      visible_at: "2026-12-10T15:00:00Z",
+    }),
+    // 作者不在名冊了：整筆略過（已讀照樣算到它）。
+    activityRow(ACT_C, {
+      author_id: "pb_999",
+      visible_at: "2026-12-10T14:00:00Z",
+    }),
+  ],
+  branchRows: [branchRow(ACT_MINE)],
+  userState: { activity_seen_at: "2026-12-10T15:10:00Z" },
+};
+
+Deno.test("活動頁（8.5，PR-7e）：AI 回你、AI 按你讚，新的在前；帶 AI 回應的是你的哪一則；未讀照上次看到的時刻；作者不在名冊的略過", async () => {
+  const res = await call("practice_circle_activity", {}, ACTIVITY, REPLIES_ON);
+  assertEquals(res.status, 200);
+  assertEquals(res.json.items, [
+    {
+      key: `u:${ACT_A}`,
+      kind: "reply",
+      author: circleAuthorView("passerby", "pb_002"),
+      body: "哈哈對啊",
+      postKey: POST_KEY,
+      postAuthor: circleAuthorView("passerby", "pb_001"),
+      target: { key: `u:${ACT_MINE}`, body: "我的留言" },
+      at: "2026-12-10T15:30:00.000Z",
+      unread: true,
+    },
+    {
+      key: `u:${ACT_B}`,
+      kind: "like",
+      author: circleAuthorView("city", "city_weather"),
+      body: null,
+      postKey: POST_KEY,
+      postAuthor: circleAuthorView("passerby", "pb_001"),
+      target: { key: `u:${ACT_MINE}`, body: "我的留言" },
+      at: "2026-12-10T15:00:00.000Z",
+      unread: false,
+    },
+  ]);
+  assertEquals(res.json.nextCursor, null);
+  assertEquals(Object.keys(res.json), [
+    "items",
+    "nextCursor",
+    "features",
+    "serverNow",
+  ]);
+  assertEquals(res.json.features, { circle: true, replies: true, dmQuote: false });
+  assertEquals(callsOf(res.calls, "list_practice_circle_activity").map((c) =>
+    c.params
+  ), [{
+    p_user_id: USER,
+    p_before_visible_at: null,
+    p_before_id: null,
+    p_limit: 20,
+  }]);
+  // 你的回覆：三筆都在同一串，只讀一次、鍵不重複。
+  assertEquals(
+    callsOf(res.calls, "list_practice_circle_branch").map((c) => c.params),
+    [{ p_user_id: USER, p_post_keys: [POST_KEY] }],
+  );
+  assertEquals(callsOf(res.calls, "mark_practice_circle_seen").length, 0, "沒帶 markSeen 不標");
+
+  // 從沒看過：全部未讀。
+  const never = await call("practice_circle_activity", {}, {
+    ...ACTIVITY,
+    userState: {},
+  }, REPLIES_ON);
+  assertEquals(never.json.items.map((i: Row) => i.unread), [true, true]);
+});
+
+Deno.test("活動頁的已讀（PR-7e）：第一頁帶 markSeen 才標，標到這一頁最新那一筆；翻頁、預先載入不標；沒有任何一筆時不用標；寫不進去回 seen=false", async () => {
+  const seen = await call("practice_circle_activity", { markSeen: true }, ACTIVITY, REPLIES_ON);
+  assertEquals(seen.status, 200);
+  assertEquals(seen.json.seen, true);
+  assertEquals(Object.keys(seen.json), [
+    "items",
+    "nextCursor",
+    "seen",
+    "features",
+    "serverNow",
+  ]);
+  assertEquals(callsOf(seen.calls, "mark_practice_circle_seen").map((c) => c.params), [{
+    p_user_id: USER,
+    // 精確到微秒（同 M2 比未讀的精度，預審 P2）。
+    p_activity_seen_at: "2026-12-10T15:30:00.000000Z",
+    p_intro_seen: false,
+  }]);
+  // 標的是這一頁讀到之前的狀態：這次回應裡的未讀照舊（App 打開時看得到哪些是新的）。
+  assertEquals(seen.json.items.map((i: Row) => i.unread), [true, false]);
+
+  for (const markSeen of ["true", 1, false]) {
+    const res = await call("practice_circle_activity", { markSeen }, ACTIVITY, REPLIES_ON);
+    assertEquals(callsOf(res.calls, "mark_practice_circle_seen").length, 0, String(markSeen));
+    assert(!("seen" in res.json), String(markSeen));
+  }
+
+  const cursor = encodeCircleActivityCursor({
+    before: { visibleAt: "2026-12-10T15:30:00.000Z", id: ACT_A },
+  });
+  const later = await call("practice_circle_activity", { cursor, markSeen: true }, ACTIVITY, REPLIES_ON);
+  assertEquals(later.status, 200);
+  assertEquals(callsOf(later.calls, "mark_practice_circle_seen").length, 0, "翻頁不標");
+  assert(!("seen" in later.json));
+  assertEquals(
+    later.json.items.map((i: Row) => i.key),
+    [`u:${ACT_B}`],
+  );
+  const laterRead = callsOf(later.calls, "list_practice_circle_activity")[0];
+  assertEquals(
+    [laterRead.params.p_before_visible_at, laterRead.params.p_before_id],
+    ["2026-12-10T15:30:00.000000Z", ACT_A],
+  );
+
+  const empty = await call("practice_circle_activity", { markSeen: true }, {
+    ...BASIC,
+    activityRows: [],
+  }, REPLIES_ON);
+  assertEquals([empty.json.items, empty.json.seen], [[], true]);
+  assertEquals(callsOf(empty.calls, "mark_practice_circle_seen").length, 0);
+  assertEquals(callsOf(empty.calls, "list_practice_circle_branch").length, 0, "沒有列不讀分支");
+
+  // 只剩作者不在名冊的列：一筆都不顯示，但照樣標到它（它看不到，不該一直算未讀）。
+  const hidden = await call("practice_circle_activity", { markSeen: true }, {
+    ...ACTIVITY,
+    activityRows: [activityRow(ACT_C, { author_id: "pb_999" })],
+  }, REPLIES_ON);
+  assertEquals(hidden.json.items, []);
+  assertEquals(
+    callsOf(hidden.calls, "mark_practice_circle_seen")[0].params.p_activity_seen_at,
+    "2026-12-10T15:30:00.000000Z",
+  );
+
+  for (const options of [{ markSeenError: true }, { markSeenRow: { updated: false } }]) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_activity", { markSeen: true }, { ...ACTIVITY, ...options }, REPLIES_ON)
+    );
+    assertEquals([res.status, res.json.seen], [200, false], JSON.stringify(options));
+    assert(eventsIn(lines).includes("practice_circle_activity_seen_failed"));
+  }
+});
+
+Deno.test("活動頁的翻頁（PR-7e）：讀滿 20 筆才給下一頁，游標設在讀到的最後一筆，翻頁不跳漏不重複", async () => {
+  const rows = Array.from({ length: 23 }, (_, i) =>
+    activityRow(`aa000000-0000-4000-8000-0000000001${String(i).padStart(2, "0")}`, {
+      visible_at: new Date(Date.parse("2026-12-10T15:30:00Z") - i * 60_000)
+        .toISOString(),
+    }));
+  const options: FakeOptions = { ...ACTIVITY, activityRows: rows };
+  const first = await call("practice_circle_activity", {}, options, REPLIES_ON);
+  assertEquals(first.json.items.length, 20);
+  assert(first.json.nextCursor !== null);
+  const second = await call(
+    "practice_circle_activity",
+    { cursor: first.json.nextCursor },
+    options,
+    REPLIES_ON,
+  );
+  assertEquals(second.json.items.length, 3);
+  assertEquals(second.json.nextCursor, null);
+  const keys = [...first.json.items, ...second.json.items].map((i: Row) => i.key);
+  assertEquals(keys, rows.map((r) => `u:${r.id}`));
+});
+
+Deno.test("活動頁翻頁的未讀（PR-7e）：照第一頁讀到的已讀時刻算（游標帶著，不再讀狀態），第一頁標了已讀，後面幾頁沒看過的照樣是未讀；第一頁不知道時翻頁自己讀", async () => {
+  const rows = Array.from({ length: 23 }, (_, i) =>
+    activityRow(`aa000000-0000-4000-8000-0000000002${String(i).padStart(2, "0")}`, {
+      visible_at: new Date(Date.parse("2026-12-10T15:30:00Z") - i * 60_000)
+        .toISOString(),
+    }));
+  // 上次看到 15:09：第一頁全部未讀，第二頁 15:08 之前那兩筆已讀。
+  const before: FakeOptions = {
+    ...ACTIVITY,
+    activityRows: rows,
+    userState: { activity_seen_at: "2026-12-10T15:09:00Z" },
+  };
+  const first = await call("practice_circle_activity", { markSeen: true }, before, REPLIES_ON);
+  assertEquals(first.json.seen, true);
+  assert(first.json.items.every((i: Row) => i.unread === true));
+  // 第一頁標完之後，M2 的已讀時刻已經是 15:30；第二頁照第一頁的 15:09 算。
+  const marked: FakeOptions = {
+    ...before,
+    userState: { activity_seen_at: "2026-12-10T15:30:00Z" },
+  };
+  const second = await call(
+    "practice_circle_activity",
+    { cursor: first.json.nextCursor },
+    marked,
+    REPLIES_ON,
+  );
+  assertEquals(second.json.items.map((i: Row) => i.unread), [true, false, false]);
+  assertEquals(callsOf(second.calls, "get_practice_circle_user_state").length, 0, "游標帶著，不再讀");
+  assertEquals(second.json.nextCursor, null);
+
+  // 從沒看過：游標帶 null，翻頁照樣全部未讀。
+  const never = await call("practice_circle_activity", {}, {
+    ...before,
+    userState: {},
+  }, REPLIES_ON);
+  const neverNext = await call(
+    "practice_circle_activity",
+    { cursor: never.json.nextCursor },
+    marked,
+    REPLIES_ON,
+  );
+  assertEquals(neverNext.json.items.map((i: Row) => i.unread), [true, true, true]);
+
+  // 第一頁讀不到狀態（全部當已讀）：游標不帶時刻，翻頁時自己讀。
+  const unknown = await call("practice_circle_activity", {}, {
+    ...before,
+    muteReadError: true,
+  }, REPLIES_ON);
+  assert(unknown.json.items.every((i: Row) => i.unread === false));
+  const unknownNext = await call(
+    "practice_circle_activity",
+    { cursor: unknown.json.nextCursor },
+    before,
+    REPLIES_ON,
+  );
+  assertEquals(callsOf(unknownNext.calls, "get_practice_circle_user_state").length, 1);
+  assertEquals(unknownNext.json.items.map((i: Row) => i.unread), [true, false, false]);
+});
+
+Deno.test("活動頁的微秒（PR-7e，預審 P2）：標已讀、翻頁游標、未讀都照 M2 的微秒；同一毫秒裡比較早的那一筆在下一頁，不會被跳過", async () => {
+  const id = (i: number) =>
+    `ab000000-0000-4000-8000-0000000003${String(i).padStart(2, "0")}`;
+  const rows = [
+    activityRow(id(0), { visible_at: "2026-12-10T15:30:00.123456+00:00" }),
+    ...Array.from({ length: 18 }, (_, i) =>
+      activityRow(id(i + 1), {
+        visible_at: new Date(Date.parse("2026-12-10T15:29:00Z") - i * 60_000)
+          .toISOString(),
+      })),
+    // 第一頁最後一筆與第二頁第一筆在同一毫秒（.700）。
+    activityRow(id(19), { visible_at: "2026-12-10T15:00:00.700400+00:00" }),
+    activityRow(id(20), { visible_at: "2026-12-10T15:00:00.700100+00:00" }),
+    // 跟上次看到的時刻（.500200）在同一毫秒：晚一點的是未讀，早一點的不是。
+    activityRow(id(21), { visible_at: "2026-12-10T15:00:00.500300+00:00" }),
+    activityRow(id(22), { visible_at: "2026-12-10T15:00:00.500100+00:00" }),
+  ];
+  const options: FakeOptions = {
+    ...ACTIVITY,
+    activityRows: rows,
+    userState: { activity_seen_at: "2026-12-10T15:00:00.500200+00:00" },
+  };
+  const first = await call("practice_circle_activity", { markSeen: true }, options, REPLIES_ON);
+  assertEquals([first.status, first.json.seen], [200, true]);
+  assertEquals(
+    callsOf(first.calls, "mark_practice_circle_seen")[0].params.p_activity_seen_at,
+    "2026-12-10T15:30:00.123456Z",
+  );
+  assertEquals(first.json.items.length, 20);
+  assert(first.json.items.every((i: Row) => i.unread === true));
+  // 對外的時刻照樣是毫秒（同其他時刻欄位）。
+  assertEquals(first.json.items[0].at, "2026-12-10T15:30:00.123Z");
+
+  // 第一頁標完之後 M2 記的是 .123456；第二頁照第一頁的 .500200 算未讀（游標帶著）。
+  const second = await call(
+    "practice_circle_activity",
+    { cursor: first.json.nextCursor },
+    { ...options, userState: { activity_seen_at: "2026-12-10T15:30:00.123456+00:00" } },
+    REPLIES_ON,
+  );
+  const read = callsOf(second.calls, "list_practice_circle_activity")[0];
+  assertEquals(
+    [read.params.p_before_visible_at, read.params.p_before_id],
+    ["2026-12-10T15:00:00.700400Z", id(19)],
+  );
+  assertEquals(second.json.items.map((i: Row) => i.key), [
+    `u:${id(20)}`,
+    `u:${id(21)}`,
+    `u:${id(22)}`,
+  ]);
+  assertEquals(second.json.items.map((i: Row) => i.unread), [true, true, false]);
+  assertEquals(callsOf(second.calls, "get_practice_circle_user_state").length, 0);
+  assertEquals(second.json.nextCursor, null);
+});
+
+Deno.test("活動頁讀不到（PR-7e）：清單讀不到或有一列形狀不對回 500 讓 App 重試；已讀時刻讀不到全部當已讀；你的回覆讀不到 target 是 null", async () => {
+  for (
+    const options of [
+      { ...ACTIVITY, activityError: true },
+      { ...ACTIVITY, activityRows: [activityRow(ACT_A, { action: "ignore" })] },
+      { ...ACTIVITY, activityRows: [activityRow(ACT_A, { parent_ref: POST_KEY })] },
+    ]
+  ) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_activity", { markSeen: true }, options, REPLIES_ON)
+    );
+    assertEquals([res.status, res.json], [500, { error: "practice_circle_failed" }]);
+    assert(eventsIn(lines).includes("practice_circle_activity_unavailable"));
+    assertEquals(callsOf(res.calls, "mark_practice_circle_seen").length, 0, "讀不到不標");
+  }
+  const { result: noState, lines } = await withLogs(() =>
+    call("practice_circle_activity", {}, { ...ACTIVITY, muteReadError: true }, REPLIES_ON)
+  );
+  assertEquals(noState.status, 200);
+  assertEquals(noState.json.items.map((i: Row) => i.unread), [false, false]);
+  assert(eventsIn(lines).includes("practice_circle_activity_state_unavailable"));
+  // 讀不到已讀時刻時帶 markSeen 也不標：這一頁全部當已讀顯示，你沒看到哪幾筆是新的，未讀不該就這樣
+  // 被清掉；`seen` 是 false，下次打開再標（預審 P3）。
+  const { result: noStateSeen, lines: noStateSeenLines } = await withLogs(() =>
+    call(
+      "practice_circle_activity",
+      { markSeen: true },
+      { ...ACTIVITY, muteReadError: true },
+      REPLIES_ON,
+    )
+  );
+  assertEquals([noStateSeen.status, noStateSeen.json.seen], [200, false]);
+  assertEquals(noStateSeen.json.items.map((i: Row) => i.unread), [false, false]);
+  assertEquals(callsOf(noStateSeen.calls, "mark_practice_circle_seen").length, 0);
+  assert(eventsIn(noStateSeenLines).includes("practice_circle_activity_state_unavailable"));
+  assert(!eventsIn(noStateSeenLines).includes("practice_circle_activity_seen_failed"));
+  // 一筆都沒有時本來就不用標，照樣是 true。
+  const noStateEmpty = await call(
+    "practice_circle_activity",
+    { markSeen: true },
+    { ...ACTIVITY, activityRows: [], muteReadError: true },
+    REPLIES_ON,
+  );
+  assertEquals([noStateEmpty.json.items, noStateEmpty.json.seen], [[], true]);
+  const noBranch = await call("practice_circle_activity", {}, {
+    ...ACTIVITY,
+    branchError: true,
+  }, REPLIES_ON);
+  assertEquals(noBranch.status, 200);
+  assertEquals(noBranch.json.items.map((i: Row) => i.target), [null, null]);
+  // 你的那一則已經不在（分支裡沒有）：target 是 null。
+  const gone = await call("practice_circle_activity", {}, {
+    ...ACTIVITY,
+    branchRows: [],
+  }, REPLIES_ON);
+  assertEquals(gone.json.items.map((i: Row) => i.target), [null, null]);
+});
+
+Deno.test("活動頁的旗標（PR-7e）：留言的旗標關著時直接呼叫回 404、什麼都不讀；handler 照舊回 400 invalid_mode，跟還沒有這個 mode 時逐位元組一樣", async () => {
+  const off = await call("practice_circle_activity", { markSeen: true }, ACTIVITY, {
+    ...LIKES_ON,
+    ...REPORTS_ON,
+  });
+  assertEquals([off.status, off.json], [
+    404,
+    { error: "practice_circle_activity_unavailable" },
+  ]);
+  assertEquals([off.calls, off.selects], [[], []]);
+
+  const request = { mode: "practice_circle_activity", markSeen: true };
+  const unknownBody = { ...request, mode: "practice_circle_no_such_mode" };
+  for (const flag of [undefined, "", "1", "TRUE", " true", "false"]) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_REPLIES_ENABLED: flag,
+      MOMENT_CIRCLE_REPORTS_ENABLED: "true",
+      MOMENT_CIRCLE_LIKES_ENABLED: "true",
+    };
+    const activityFake = makeFake({ env, drawEvents: [] });
+    const activityResponse = await activityFake.handler(makeRequest(request));
+    const base = makeFake({ env, drawEvents: [] });
+    const baseResponse = await base.handler(makeRequest(unknownBody));
+    assertEquals(
+      [activityResponse.status, await activityResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      String(flag),
+    );
+    assertEquals([baseResponse.status, await baseResponse.text()], [
+      400,
+      '{"error":"invalid_mode"}',
+    ]);
+    assertEquals(
+      handlerTrace(activityFake.state),
+      handlerTrace(base.state),
+      `${String(flag)}：資料庫與 RPC 的呼叫也跟基準一樣`,
+    );
+  }
+  // 留言的旗標開著：真的進到活動頁（讀清單），不是 400。
+  const on = makeFake({
+    env: { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_REPLIES_ENABLED: "true" },
+    drawEvents: [],
+  });
+  const onResponse = await on.handler(makeRequest(request));
+  await onResponse.text();
+  assert(
+    on.state.rpcCalls.some((c) => c.fn === "list_practice_circle_activity"),
+    "進到活動頁",
+  );
 });

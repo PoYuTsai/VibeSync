@@ -13,6 +13,7 @@ import {
 import {
   type CircleBranchRow,
   circleAiRepliesToday,
+  circleBranchJoinedRoots,
   circleBranchViews,
   circleHerRhythm,
   circleHerStandingFromRows,
@@ -1247,5 +1248,80 @@ Deno.test("你的分支的靜音（PR-7d）：被靜音帳號給你的回覆與�
   assertEquals(
     circleBranchViews({ ...opts, mutedAuthors: new Set(["city_food"]) }).map((v) => v.key),
     [1, 2, 3, 4].map((n) => `u:${uuid(n)}`),
+  );
+});
+
+Deno.test("你參與的子串（8.3，PR-7e）：分支接在哪幾則留言底下，換成那幾則所在的頂層留言；回貼文本身與 AI 的列不算；接不上的不算", () => {
+  const comments = [
+    comment(1, null, "passerby", "pb_002"),
+    comment(2, 1, "passerby", "pb_003"),
+    comment(3, null, "passerby", "pb_004"),
+    comment(4, null, "passerby", "pb_005"),
+    comment(5, 4, "passerby", "pb_006"),
+    comment(6, 5, "passerby", "pb_007"),
+  ];
+  const key = (n: number) => `${POST}#w1.${n}`;
+  const t = (minutes: number) =>
+    new Date(Date.parse("2026-12-10T05:00:00.000Z") + minutes * 60_000)
+      .toISOString();
+  const rows: CircleBranchRow[] = [
+    // 回貼文本身：不算任何子串。
+    row({ id: uuid(1), parentRef: POST, authorKind: "user", body: "貼文", createdAt: t(1) }),
+    // 回二樓（接在一樓底下）：算一樓。
+    row({ id: uuid(2), parentRef: key(2), authorKind: "user", body: "回二樓", createdAt: t(2) }),
+    // 回六樓（四樓 → 五樓 → 六樓）：往上找到四樓。
+    row({ id: uuid(3), parentRef: key(6), authorKind: "user", body: "回六樓", createdAt: t(3) }),
+    // AI 回了你在貼文底下的那一則，你再回它：跟上面那一則同一個（回貼文本身），不算。
+    row({
+      id: uuid(4),
+      parentRef: `u:${uuid(1)}`,
+      authorKind: "passerby",
+      authorId: "pb_008",
+      action: "reply",
+      body: "嗨",
+      depth: 0,
+      createdAt: t(1),
+      visibleAt: t(5),
+    }),
+    row({ id: uuid(5), parentRef: `u:${uuid(4)}`, authorKind: "user", body: "回 AI", createdAt: t(6) }),
+  ];
+  const views = circleBranchViews({
+    postKey: POST,
+    rows,
+    commentKeys: new Set(comments.map((c) => c.key)),
+  });
+  assertEquals([...circleBranchJoinedRoots(comments, views)].sort(), [1, 4]);
+  // 只有 AI 的列（你的回覆不在）或沒有分支：一則都不算。
+  assertEquals(
+    circleBranchJoinedRoots(comments, views.filter((v) => !v.mine)).size,
+    0,
+  );
+  assertEquals(circleBranchJoinedRoots(comments, []).size, 0);
+  // 三樓底下的 AI 回覆、你再回它：跟你回三樓的那一則同一個子串（三樓）。
+  const underThree = [
+    row({ id: uuid(6), parentRef: key(3), authorKind: "user", body: "回三樓", createdAt: t(7) }),
+    row({
+      id: uuid(7),
+      parentRef: `u:${uuid(6)}`,
+      authorKind: "passerby",
+      authorId: "pb_008",
+      action: "reply",
+      body: "對啊",
+      depth: 0,
+      createdAt: t(7),
+      visibleAt: t(8),
+    }),
+    row({ id: uuid(8), parentRef: `u:${uuid(7)}`, authorKind: "user", body: "再回", createdAt: t(9) }),
+  ];
+  const underViews = circleBranchViews({
+    postKey: POST,
+    rows: underThree,
+    commentKeys: new Set(comments.map((c) => c.key)),
+  });
+  assertEquals([...circleBranchJoinedRoots(comments, underViews)], [3]);
+  // 回的那則留言已經不顯示（不在這份留言裡）：接不上，不算。
+  assertEquals(
+    circleBranchJoinedRoots(comments.filter((c) => c.n !== 3), underViews).size,
+    0,
   );
 });

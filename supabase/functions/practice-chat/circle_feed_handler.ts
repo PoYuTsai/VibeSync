@@ -1,6 +1,7 @@
 // 生活圈的 mode（PR-4c、PR-7，規格 7.1–7.5、8.1–8.5）：讀取的 `practice_circle_feed`、
 // `practice_circle_thread`、`practice_circle_profile`，按讚的 `practice_circle_like`，送出
-// 留言的 `practice_circle_reply`，與回報、靜音的 `practice_circle_report`。
+// 留言的 `practice_circle_reply`，回報、靜音的 `practice_circle_report`，與活動頁的
+// `practice_circle_activity`。
 //
 // - 唯讀＋有界補生成：她的貼文沿用 `practice_moments` 的流程（補位與配圖不變）；生活圈
 //   貼文與留言串由 `circle_generate.ts` 補（全域生成的旗標關時完全不補）。
@@ -19,10 +20,21 @@
 // - 回報與靜音（PR-7d，`circle_report.ts`）：`MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true" 才收
 //   `practice_circle_report`、讀靜音名單；動態拿掉被靜音帳號與話題的貼文，串裡拿掉被靜音帳號的
 //   留言與它給你的回覆，個人頁回 `muted`。關著時回應跟之前一樣、完全不碰使用者狀態與回報。
-// - 動態與個人頁的分支筆數、串預覽優先顯示你參與的子串、互動話題加權在 PR-7e；那裡的
-//   `myBranchCount` 仍是 0。
+// - 活動頁與個人化（PR-7e，`circle_activity.ts`）：也看留言的旗標。開著時收
+//   `practice_circle_activity`（AI 回你、AI 按你讚、已讀）；動態與個人頁的貼文帶你的分支筆數、
+//   串預覽優先放你參與的子串，「為你推薦」照你的分支與近 14 天互動過的話題加權；動態第一頁帶活動頁
+//   的未讀數，串詳情帶今天的留言額度。這些都是個人化：讀不到或過了 1.5 秒照預設值回，不擋整頁（同
+//   讀讚）。關著時回應跟之前一樣、完全不碰這些讀取。
 // - 全域生成的輸入只有計畫、名冊與全站共用的貼文內容。AI 回覆你的那一則另外帶你在這一串的
 //   回覆路徑（包在不可信的信封裡），她回的時候帶關係階段與 mood；不讀私訊的記憶與逐字稿（12.3）。
+import {
+  CIRCLE_ACTIVITY_PAGE_SIZE,
+  circleActivityItems,
+  circleActivityNextCursor,
+  circleActivitySeenAt,
+  encodeCircleActivityCursor,
+  parseCircleActivityRequest,
+} from "./circle_activity.ts";
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import {
   CIRCLE_CONDITIONAL_RULES,
@@ -37,7 +49,9 @@ import { CIRCLE_LIST_THREADS_MAX_KEYS } from "./circle_db_contract.ts";
 import {
   CIRCLE_FEED_CANDIDATES,
   CIRCLE_FEED_PAGE_SIZE,
+  CIRCLE_FEED_TOPIC_WINDOW_DAYS,
   CIRCLE_FEED_WINDOW_DAYS,
+  CIRCLE_NO_PERSONAL,
   circleAuthorOfKey,
   type CircleAuthorView,
   circleAuthorView,
@@ -45,8 +59,10 @@ import {
   circleCommentViews,
   type CircleCursor,
   type CircleFeedCandidate,
+  type CircleFeedPersonal,
   type CircleFeedTab,
   circleFeedWindow,
+  circleInteractionTopicPlan,
   circlePostLikes,
   circleThreadPreview,
   circleTrending,
@@ -112,14 +128,18 @@ import type { TaipeiDayPart } from "./time_context.ts";
 import type { CircleLikeTargetKind } from "./circle_user_db_contract.ts";
 import {
   type CircleInsertReplyResult,
+  type CircleInteraction,
   countCircleLikeToggle,
   countCircleReportAction,
-  getCircleMuteState,
+  getCircleUserState,
   insertCircleReport,
   insertCircleUserReply,
+  listCircleActivity,
   listCircleBranch,
+  listCircleInteractions,
   listCircleLikedKeys,
   listVisibleAiReplyIds,
+  markCircleActivitySeen,
   setCircleLike,
   setCircleMute,
 } from "./circle_user_store.ts";
@@ -128,6 +148,7 @@ import {
   CIRCLE_HER_THREAD_COLUMNS,
   CIRCLE_NODE_REF_RE,
   circleAiRepliesToday,
+  circleBranchJoinedRoots,
   type CircleBranchNodeView,
   type CircleBranchRow,
   circleBranchViews,
@@ -151,6 +172,7 @@ export const CIRCLE_MODES = [
   "practice_circle_like",
   "practice_circle_reply",
   "practice_circle_report",
+  "practice_circle_activity",
 ] as const;
 export type CircleMode = (typeof CIRCLE_MODES)[number];
 
@@ -170,10 +192,17 @@ export const CIRCLE_LIKES_READ_DEADLINE_MS = 1_500;
 /**
  * 讀靜音名單的期限（PR-7d，同上的先例）：動態、串詳情、個人頁與送出留言都要等它。查詢變慢或連線
  * 停住時，過了就取消、記一筆，回錯誤讓 App 重試（跟讀不到一樣，不回含有被靜音內容的一頁）。
- * `get_practice_circle_user_state` 除了讀那一列，也數活動頁的未讀與今天送了幾則（PR-7e 才用；兩個
- * COUNT 都在這位使用者 30 天內的留言裡數，未讀那個每一筆 AI 列另外比對靜音名單），正常遠低於這個數。
+ * `get_practice_circle_user_state` 除了讀那一列，也數活動頁的未讀與今天送了幾則（PR-7e；兩個 COUNT
+ * 都在這位使用者 30 天內的留言裡數，未讀那個每一筆 AI 列另外比對靜音名單），正常遠低於這個數。只要
+ * 這兩個數、不要靜音名單時（回報與靜音的旗標關著）也用這個期限，過了照預設值回。
  */
 export const CIRCLE_MUTE_READ_DEADLINE_MS = 1_500;
+/**
+ * 個人化讀取的期限（PR-7e，同讀讚的先例）：動態與個人頁的分支筆數、互動話題、活動頁要帶的你的
+ * 回覆、串詳情的留言額度要的方案。過了就取消、記一筆、照預設值回（不加權、筆數照 0、不帶額度），
+ * 不擋整頁。
+ */
+export const CIRCLE_PERSONAL_READ_DEADLINE_MS = 1_500;
 /** 回覆分頁一次讀 100 則貼文，最多讀 10 次（7 天最多 924 則，讀得完）。 */
 const CIRCLE_REPLIES_PAGE_LIMIT = 100;
 const CIRCLE_REPLIES_MAX_PAGES = 10;
@@ -198,7 +227,9 @@ export interface CircleHandlerDeps {
   likesEnabled?: boolean;
   /**
    * `MOMENT_CIRCLE_REPLIES_ENABLED` 是 "true"：收 `practice_circle_reply`、單串帶你的分支、
-   * 貼文帶 `canReply`、`features.replies` 是 true（PR-7b）。沒給或 false 時完全不碰分支。
+   * 貼文帶 `canReply`、`features.replies` 是 true（PR-7b）；也收 `practice_circle_activity`、
+   * 動態與個人頁帶你的分支筆數、「為你推薦」加權、動態帶未讀數、串詳情帶額度（PR-7e）。沒給或
+   * false 時完全不碰分支、互動清單與活動頁。
    */
   repliesEnabled?: boolean;
   /**
@@ -221,6 +252,7 @@ export interface CircleHandlerDeps {
   backgroundDeadlineMs?: number;
   likesReadDeadlineMs?: number;
   muteReadDeadlineMs?: number;
+  personalReadDeadlineMs?: number;
 }
 
 export interface CircleHandlerResult {
@@ -411,6 +443,8 @@ async function listHerPosts(
   ): p is FeedPost => p !== null);
 }
 
+type RpcReply = { data: unknown; error: unknown };
+
 async function listCirclePage(
   supabase: CircleHandlerSupabase,
   opts: {
@@ -421,9 +455,11 @@ async function listCirclePage(
     cursor: CircleCursor | null;
     limit: number;
     base: string | undefined;
+    /** 給了就接到查詢上（supabase-js 的 `.abortSignal()`），期限到了真的取消（互動話題，PR-7e）。 */
+    signal?: AbortSignal;
   },
 ): Promise<FeedPost[] | null> {
-  const { data, error } = await supabase.rpc("list_practice_circle_posts", {
+  const query = supabase.rpc("list_practice_circle_posts", {
     p_since: opts.since,
     p_until: opts.until.toISOString(),
     p_topic: opts.topic,
@@ -431,7 +467,13 @@ async function listCirclePage(
     p_before_posted_at: opts.cursor?.postedAt ?? null,
     p_before_post_key: opts.cursor?.key ?? null,
     p_limit: opts.limit,
-  });
+  }) as PromiseLike<RpcReply> & {
+    abortSignal?: (signal: AbortSignal) => PromiseLike<RpcReply>;
+  };
+  const { data, error } = await (opts.signal &&
+      typeof query.abortSignal === "function"
+    ? query.abortSignal(opts.signal)
+    : query);
   if (error) return null;
   return rowsOf(data).map((row) => circlePostFromRow(row, opts.base)).filter((
     p,
@@ -479,7 +521,10 @@ interface FeedItem {
   thread: {
     status: "ready" | "pending";
     preview: CircleCommentView[];
-    /** 你在這串的分支有幾則（單串、留言的旗標開著才算；動態與個人頁在 PR-7d 之前是 0）。 */
+    /**
+     * 你在這串的分支看得到幾則（你的回覆與 AI 給你的回覆；留言的旗標開著、讀得到才算，動態與個人頁
+     * 在 PR-7e 才有）。`counts.replies` 已經加上它。
+     */
     myBranchCount: number;
   };
 }
@@ -504,12 +549,18 @@ function threadStatusOf(
     : "pending";
 }
 
+/**
+ * 一則貼文的對外格式。`branchRows` 是你的分支（留言的旗標開著、讀得到才給；可以是好幾串的列，這裡
+ * 只取這一串）：回覆數加上你的分支看得到的筆數，串預覽優先放你參與的子串（8.3）。沒給時跟 PR-7d
+ * 一樣（`myBranchCount` 是 0）。
+ */
 function feedItem(
   post: FeedPost,
   thread: PageThreads,
   now: Date,
   flags: Pick<CircleHandlerDeps, "likesEnabled" | "repliesEnabled">,
   mute: CircleMuteState = CIRCLE_NO_MUTE,
+  branchRows: readonly CircleBranchRow[] | null = null,
 ): FeedItem | null {
   const inWindow = post.postDate >= windowStart(now);
   const waves = thread.waves.get(post.candidate.key);
@@ -527,6 +578,15 @@ function feedItem(
     isViral: post.candidate.viral,
     mutedAuthors: mute.authors,
   });
+  // 跟串詳情的 `myBranch` 同一套規則：接得上看得到的留言、被靜音帳號給你的不算。
+  const myBranch = branchRows && branchRows.length > 0
+    ? circleBranchViews({
+      postKey: post.candidate.key,
+      rows: branchRows,
+      commentKeys: new Set(comments.map((c) => c.key)),
+      mutedAuthors: mute.authors,
+    })
+    : [];
   return {
     kind: "post",
     key: post.candidate.key,
@@ -549,7 +609,7 @@ function feedItem(
         now,
         isViral: post.candidate.viral,
       }),
-      replies: comments.length,
+      replies: comments.length + myBranch.length,
     },
     likedByMe: false,
     ...(flags.likesEnabled === true ? { canLike: inWindow } : {}),
@@ -559,8 +619,12 @@ function feedItem(
       : {}),
     thread: {
       status: threadStatusOf(post, waves, thread.states),
-      preview: circleThreadPreview(comments),
-      myBranchCount: 0,
+      preview: circleThreadPreview(
+        comments,
+        undefined,
+        circleBranchJoinedRoots(comments, myBranch),
+      ),
+      myBranchCount: myBranch.length,
     },
   };
 }
@@ -817,6 +881,7 @@ export async function handlePracticeCircle(args: {
     if (args.mode === "practice_circle_like") return await like(args);
     if (args.mode === "practice_circle_reply") return await reply(args);
     if (args.mode === "practice_circle_report") return await report(args);
+    if (args.mode === "practice_circle_activity") return await activity(args);
     return await profile(args);
   } catch (e) {
     logWarn("practice_circle_unexpected", {
@@ -844,27 +909,116 @@ function featuresOf(deps: CircleHandlerDeps) {
     : withLikes;
 }
 
+/** 使用者狀態裡這次要用的部分（`readUserState`）。 */
+interface CircleUserView {
+  /** 靜音名單；回報與靜音的旗標關著時是空的。 */
+  mute: CircleMuteState;
+  /** 活動頁的未讀數（不算被靜音的帳號）；沒要、留言的旗標關著或讀不到時是 null。 */
+  unreadActivity: number | null;
+  /** 今天（台北日）已經送了幾則；同上。 */
+  repliesToday: number | null;
+}
+
+const CIRCLE_NO_USER_VIEW: CircleUserView = {
+  mute: CIRCLE_NO_MUTE,
+  unreadActivity: null,
+  repliesToday: null,
+};
+
 /**
- * 靜音名單（8.3，PR-7d）：回報與靜音的旗標開著才讀，關著時回空的名單、完全不碰 M2。讀不到或
- * 過了期限（`CIRCLE_MUTE_READ_DEADLINE_MS`）回 null：呼叫端回錯誤讓 App 重試，不回含有被靜音內容的
- * 一頁（使用者明確說過不想看）。
+ * 使用者狀態（M2 的 `get_practice_circle_user_state`，一次讀）：靜音名單（8.3，PR-7d，回報與靜音的
+ * 旗標開著才要）與活動頁的未讀數、今天送了幾則（PR-7e，`counts` 而且留言的旗標開著才要）。都不要
+ * 時不讀、完全不碰 M2。
+ * - 要靜音名單時讀不到或過了期限（`CIRCLE_MUTE_READ_DEADLINE_MS`）回 null：呼叫端回錯誤讓 App 重試，
+ *   不回含有被靜音內容的一頁（使用者明確說過不想看）。
+ * - 只要那兩個數時讀不到照預設值回（null＝不知道，回應就不帶），不擋整頁（個人化，同讀讚）。
  */
+async function readUserState(
+  deps: CircleHandlerDeps,
+  userId: string,
+  opts: { counts: boolean } = { counts: false },
+): Promise<CircleUserView | null> {
+  const needMute = deps.reportsEnabled === true;
+  const needCounts = opts.counts && deps.repliesEnabled === true;
+  if (!needMute && !needCounts) return CIRCLE_NO_USER_VIEW;
+  const deadlineMs = deps.muteReadDeadlineMs ?? CIRCLE_MUTE_READ_DEADLINE_MS;
+  const state = await readWithin(
+    deadlineMs,
+    (signal) => getCircleUserState(deps.supabase, userId, { signal }),
+  );
+  if (state === "timeout" || state === null) {
+    const timedOut = state === "timeout";
+    if (needMute) {
+      if (timedOut) logWarn("practice_circle_mute_timeout", { deadlineMs });
+      else logWarn("practice_circle_mute_unavailable", {});
+      return null;
+    }
+    if (timedOut) {
+      logWarn("practice_circle_user_state_timeout", { deadlineMs });
+    } else logWarn("practice_circle_user_state_unavailable", {});
+    return CIRCLE_NO_USER_VIEW;
+  }
+  return {
+    mute: needMute ? state.mute : CIRCLE_NO_MUTE,
+    unreadActivity: needCounts ? state.unreadActivity : null,
+    repliesToday: needCounts ? state.repliesToday : null,
+  };
+}
+
+/** 只要靜音名單（個人頁、送出留言）：同 `readUserState`，讀不到回 null。 */
 async function readMute(
   deps: CircleHandlerDeps,
   userId: string,
 ): Promise<CircleMuteState | null> {
-  if (deps.reportsEnabled !== true) return CIRCLE_NO_MUTE;
-  const deadlineMs = deps.muteReadDeadlineMs ?? CIRCLE_MUTE_READ_DEADLINE_MS;
-  const mute = await readWithin(
-    deadlineMs,
-    (signal) => getCircleMuteState(deps.supabase, userId, { signal }),
-  );
-  if (mute === "timeout") {
-    logWarn("practice_circle_mute_timeout", { deadlineMs });
+  return (await readUserState(deps, userId))?.mute ?? null;
+}
+
+/**
+ * 個人化讀取（PR-7e）：在 `CIRCLE_PERSONAL_READ_DEADLINE_MS` 內等它，過了就取消。讀不到或過了期限
+ * 記一筆（`{event}_unavailable`／`{event}_timeout`）、回 null，呼叫端照預設值回。讀取丟例外也當成
+ * 讀不到（不讓個人化把整頁變成 500）。
+ */
+async function readPersonal<T>(
+  deps: CircleHandlerDeps,
+  event: string,
+  read: (signal: AbortSignal) => Promise<T | null>,
+): Promise<T | null> {
+  const deadlineMs = deps.personalReadDeadlineMs ??
+    CIRCLE_PERSONAL_READ_DEADLINE_MS;
+  let result: T | null | "timeout";
+  try {
+    result = await readWithin(deadlineMs, read);
+  } catch {
+    result = null;
+  }
+  if (result === "timeout") {
+    logWarn(`${event}_timeout`, { deadlineMs });
     return null;
   }
-  if (mute === null) logWarn("practice_circle_mute_unavailable", {});
-  return mute;
+  if (result === null) logWarn(`${event}_unavailable`, {});
+  return result;
+}
+
+/** 你在這幾串的分支（動態與個人頁的分支筆數、加權）；讀不到回 null，照沒有分支回。 */
+function readPageBranches(
+  deps: CircleHandlerDeps,
+  userId: string,
+  posts: readonly FeedPost[],
+): Promise<CircleBranchRow[] | null> {
+  if (deps.repliesEnabled !== true || posts.length === 0) {
+    return Promise.resolve(null);
+  }
+  return readPersonal(
+    deps,
+    "practice_circle_branch_counts",
+    (signal) =>
+      listCircleBranch(
+        deps.supabase,
+        userId,
+        posts.map((p) => p.candidate.key),
+        { signal },
+      ),
+  );
 }
 
 /**
@@ -950,9 +1104,14 @@ async function feed(args: {
   // 這個請求的各批生成（貼文、請求內的串、背景的串）共用一個停止狀態。
   const stop = newCircleStop();
 
+  // 互動話題只在「為你推薦」沒有篩話題時有用（篩了話題，整頁都是同一個話題）。
+  const weighTopics = deps.repliesEnabled === true && tab === "for_you" &&
+    topic === null;
+
   // 她的貼文：話題篩選不含她；第一頁走 practice_moments（補位照舊），翻頁只讀。
-  // 生活圈貼文的補生成同時跑，共用請求內的死線。靜音名單也一起讀（旗標關著時不讀）。
-  const [herSource, , mute] = await Promise.all([
+  // 生活圈貼文的補生成同時跑，共用請求內的死線。使用者狀態（靜音名單；第一頁另外要活動頁的未讀數）
+  // 與互動清單也一起讀（旗標關著時不讀）。
+  const [herSource, , state, interactions] = await Promise.all([
     topic !== null
       ? Promise.resolve([] as FeedPost[])
       : cursor === null
@@ -961,14 +1120,20 @@ async function feed(args: {
     tab === "for_you" && deps.generation
       ? fillCirclePosts({ deps: deps.generation, now, deadlineAt, stop })
       : Promise.resolve(null),
-    readMute(deps, userId),
+    readUserState(deps, userId, { counts: cursor === null }),
+    weighTopics ? readInteractions(deps, userId, now) : Promise.resolve(null),
   ]);
-  if (herSource === null || mute === null) {
+  if (herSource === null || state === null) {
     // 需要她的貼文卻讀不到：回錯誤讓 App 顯示重試，不回殘缺的一頁（追蹤中會變成「沒有
     // 動態」，為你推薦會提早出現結束提示；Bruce 選定，PR-5 預審 P2）。靜音名單讀不到也一樣，
     // 不回含有被靜音內容的一頁。
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
+  const mute = state.mute;
+  // 右上角鈴鐺的未讀數（PR-7e）：第一頁、留言的旗標開著、讀得到才帶。
+  const activity = state.unreadActivity !== null
+    ? { activity: { unread: state.unreadActivity } }
+    : {};
   if (topic !== null && mute.topics.has(topic)) {
     // 用被靜音的話題篩選：整頁都不會顯示，直接回空的一頁（不一頁一頁翻到底）。
     return {
@@ -977,6 +1142,7 @@ async function feed(args: {
         nextCursor: null,
         trending: [],
         features: featuresOf(deps),
+        ...activity,
         serverNow: now.toISOString(),
       },
       status: 200,
@@ -1031,12 +1197,36 @@ async function feed(args: {
     !truncated,
   );
   const byKey = new Map(window.map((p) => [p.candidate.key, p]));
+  // 個人化（PR-7e，留言的旗標開著才讀）：你在這一頁的分支（筆數、串預覽、有分支的串 ×1.5）與互動
+  // 話題（×1.3）。一起讀，各自有期限；讀不到就照沒有分支、不加權回。
+  const [branchRows, topics] = await Promise.all([
+    readPageBranches(deps, userId, window),
+    interactions !== null
+      ? interactionTopics(
+        deps,
+        interactions,
+        new Map(circlePosts.map((p) => [p.candidate.key, p.topicCode])),
+        now,
+      )
+      : Promise.resolve(null),
+  ]);
+  const personal: CircleFeedPersonal = branchRows === null && topics === null
+    ? CIRCLE_NO_PERSONAL
+    : {
+      branchKeys: new Set(
+        (branchRows ?? []).filter((r) => r.authorKind === "user").map((r) =>
+          r.postKey
+        ),
+      ),
+      topics: topics ?? new Set(),
+    };
   const ordered = tab === "for_you"
     ? rankCircleForYou(
       window.map((p) => p.candidate),
       now,
       CIRCLE_FEED_PAGE_SIZE,
       new Set(deps.config.enabledConditionalDomains),
+      personal,
     )
     : window.map((p) => p.candidate);
   const page = ordered.map((c) => byKey.get(c.key)).filter((
@@ -1057,8 +1247,9 @@ async function feed(args: {
   const threads = await pageThreads(deps.supabase, page);
   scheduleBackgroundThreads(deps, targets, now, stop);
 
-  const items = page.map((p) => feedItem(p, threads, now, deps, mute))
-    .filter((item): item is FeedItem => item !== null);
+  const items = page.map((p) =>
+    feedItem(p, threads, now, deps, mute, branchRows)
+  ).filter((item): item is FeedItem => item !== null);
   await markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview));
   return {
     body: {
@@ -1068,10 +1259,106 @@ async function feed(args: {
         ? circleTrending(pool.filter(visible).map((p) => p.candidate), now)
         : [],
       features: featuresOf(deps),
+      ...activity,
       serverNow: now.toISOString(),
     },
     status: 200,
   };
+}
+
+/**
+ * 你近 14 天按讚與留言過的貼文（M2 的 `list_practice_circle_interactions`；8.1 的互動話題，PR-7e）。
+ * 跟她的貼文、使用者狀態一起讀，不多等。讀不到或過了期限回 null：這次不加話題權重。
+ */
+function readInteractions(
+  deps: CircleHandlerDeps,
+  userId: string,
+  now: Date,
+): Promise<CircleInteraction[] | null> {
+  const since = new Date(
+    now.getTime() - CIRCLE_FEED_TOPIC_WINDOW_DAYS * 24 * 3_600_000,
+  ).toISOString();
+  return readPersonal(
+    deps,
+    "practice_circle_interactions",
+    (signal) =>
+      listCircleInteractions(deps.supabase, userId, since, { signal }),
+  );
+}
+
+/**
+ * 互動過的話題（8.1，PR-7e）：這次讀到的貼文直接用它的話題；不在裡面的，最近互動過的最多 10 則各查
+ * 一次那位作者那一天的貼文（同 `findPost`；Bruce 選定：不加 migration）。任何一則查不到或過了期限，
+ * 這次就不加話題權重（回 null）。查得到但已經刪了的貼文不算。
+ */
+async function interactionTopics(
+  deps: CircleHandlerDeps,
+  interactions: readonly CircleInteraction[],
+  known: ReadonlyMap<string, CircleDomainCode | null>,
+  now: Date,
+): Promise<Set<string> | null> {
+  const plan = circleInteractionTopicPlan(interactions, known);
+  const topics = new Set<string>(plan.topics);
+  if (plan.lookups.length === 0) return topics;
+  const found = await readPersonal(
+    deps,
+    "practice_circle_topic_lookups",
+    async (signal) => {
+      const results = await Promise.all(
+        plan.lookups.map((key) => lookupPostTopic(deps, key, now, signal)),
+      );
+      return results.includes("error") ? null : results;
+    },
+  );
+  if (found === null) return null;
+  for (const topic of found) {
+    if (topic !== null && topic !== "error") topics.add(topic);
+  }
+  return topics;
+}
+
+/** 一則生活圈貼文的話題（找不到是 null，讀不到是 "error"）。 */
+async function lookupPostTopic(
+  deps: CircleHandlerDeps,
+  key: string,
+  now: Date,
+  signal: AbortSignal,
+): Promise<CircleDomainCode | null | "error"> {
+  const author = circleAuthorOfKey(key);
+  if (!author || author.kind === "her") return null;
+  const posts = await listCircleDayPosts(
+    deps,
+    author.id,
+    key.split(":")[2],
+    now,
+    signal,
+  );
+  if (posts === null) return "error";
+  return posts.find((p) => p.candidate.key === key)?.topicCode ?? null;
+}
+
+/**
+ * 這位作者在那一個台北日、而且已經到時間的生活圈貼文（一天最多兩格）。讀不到回 null。
+ */
+function listCircleDayPosts(
+  deps: CircleHandlerDeps,
+  authorId: string,
+  postDate: string,
+  now: Date,
+  signal?: AbortSignal,
+): Promise<FeedPost[] | null> {
+  const dayEnd = Date.parse(`${addDaysToIsoDate(postDate, 1)}T00:00:00+08:00`) -
+    1;
+  return listCirclePage(deps.supabase, {
+    since: postDate,
+    until: new Date(Math.min(now.getTime(), dayEnd)),
+    topic: null,
+    authorId,
+    cursor: null,
+    limit: 2,
+    base: deps.storagePublicUrlBase,
+    signal,
+  });
 }
 
 /**
@@ -1109,17 +1396,7 @@ async function findPost(
       ? post
       : null;
   }
-  const dayEnd = Date.parse(`${addDaysToIsoDate(postDate, 1)}T00:00:00+08:00`) -
-    1;
-  const posts = await listCirclePage(deps.supabase, {
-    since: postDate,
-    until: new Date(Math.min(now.getTime(), dayEnd)),
-    topic: null,
-    authorId: author.id,
-    cursor: null,
-    limit: 2,
-    base: deps.storagePublicUrlBase,
-  });
+  const posts = await listCircleDayPosts(deps, author.id, postDate, now);
   if (posts === null) return "error";
   const post = posts.find((p) => p.candidate.key === key) ?? null;
   return post && isVisiblePost(post, deps.config) ? post : null;
@@ -1159,15 +1436,22 @@ async function thread(args: {
       scheduleBackgroundThreads(deps, [target], now, stop);
     }
   }
-  // 你的分支跟串一起讀；留言的旗標關著時不讀（完全不碰 M2），這時是 null。靜音名單也一起讀
-  // （回報與靜音的旗標關著時不讀）。
+  // 你的分支跟串一起讀；留言的旗標關著時不讀（完全不碰 M2），這時是 null。使用者狀態（靜音名單；
+  // 留言的旗標開著時另外要今天送了幾則）與方案也一起讀（旗標關著時不讀）。
   const repliesOn = deps.repliesEnabled === true;
-  const [threads, branchRows, mute] = await Promise.all([
+  const [threads, branchRows, state, tier] = await Promise.all([
     pageThreads(deps.supabase, [post]),
     repliesOn
       ? listCircleBranch(deps.supabase, userId, [post.candidate.key])
       : null,
-    readMute(deps, userId),
+    readUserState(deps, userId, { counts: true }),
+    repliesOn
+      ? readPersonal(
+        deps,
+        "practice_circle_tier",
+        (signal) => readCircleTier(deps.supabase, userId, signal),
+      )
+      : Promise.resolve(null),
   ]);
   if (repliesOn && branchRows === null) {
     // 讀不到你的分支就回錯誤讓 App 重試，不回少了你自己留言的串（少了你會以為沒送出，
@@ -1175,12 +1459,14 @@ async function thread(args: {
     logWarn("practice_circle_branch_unavailable", {});
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
-  if (mute === null) {
+  if (state === null) {
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
+  const mute = state.mute;
   const waves = threads.waves.get(post.candidate.key);
-  // 你自己點進來的串：貼文照常顯示（作者被靜音也是），串裡拿掉被靜音帳號的留言（8.3）。
-  const item = feedItem(post, threads, now, deps, mute);
+  // 你自己點進來的串：貼文照常顯示（作者被靜音也是），串裡拿掉被靜音帳號的留言（8.3）。回覆數與
+  // `myBranchCount` 已經算上你的分支（同動態）。
+  const item = feedItem(post, threads, now, deps, mute, branchRows);
   if (!item) return { body: { error: "post_not_found" }, status: 404 };
   const commentsOf = (mutedAuthors: ReadonlySet<string>) =>
     circleCommentViews({
@@ -1195,8 +1481,8 @@ async function thread(args: {
   // 取消靜音就看得到。
   const allComments = commentsOf(CIRCLE_NO_MUTE.authors);
   const comments = mute.authors.size > 0 ? commentsOf(mute.authors) : allComments;
-  // 8.3、8.5：分支接在貼文與看得到的留言底下；回覆數加上分支的筆數。被靜音帳號給你的回覆與
-  // 按讚不顯示。
+  // 8.3、8.5：分支接在貼文與看得到的留言底下（跟 `feedItem` 算筆數的是同一份）。被靜音帳號給你的
+  // 回覆與按讚不顯示。
   const myBranch: CircleBranchNodeView[] | null = branchRows
     ? circleBranchViews({
       postKey: post.candidate.key,
@@ -1205,10 +1491,6 @@ async function thread(args: {
       mutedAuthors: mute.authors,
     })
     : null;
-  if (myBranch) {
-    item.counts.replies += myBranch.length;
-    item.thread.myBranchCount = myBranch.length;
-  }
   // 懶補（7.2）：這一串還在等的 AI 回覆，回應送出之後在背景補；下次打開才看得到。只補 7 天內的
   // 貼文（M3：快到期的分支不會再有寫入，預審 P3-1）；過了的照樣讀得到，那一則就是沒有回。
   if (
@@ -1238,11 +1520,23 @@ async function thread(args: {
     // AI 給你的回覆可以按讚；你自己的回覆不行（它的讚數是 AI 按的那一個）。
     ...(myBranch ?? []).filter((node) => !node.mine),
   ]);
+  // 今天的留言額度（PR-7e）：App 送出前就能顯示用完了。方案或則數讀不到就不帶（送出時照樣由 M2
+  // 擋，回應也會帶額度）。
+  const quota = tier !== null && state.repliesToday !== null
+    ? {
+      quota: {
+        used: state.repliesToday,
+        limit: circleReplyDailyQuota(tier, deps.moments.isTestAccount),
+        resetsAt: circleReplyQuotaResetsAt(now),
+      },
+    }
+    : {};
   return {
     body: {
       post: item,
       comments,
       ...(myBranch ? { myBranch } : {}),
+      ...quota,
       features: featuresOf(deps),
       serverNow: now.toISOString(),
     },
@@ -1318,11 +1612,16 @@ async function profile(args: {
       isAfterCursor(p.candidate, cursor)
     ).sort((a, b) => compareNewestFirst(a.candidate, b.candidate));
     const page = visible.slice(0, CIRCLE_FEED_PAGE_SIZE);
-    const threads = await pageThreads(deps.supabase, page);
+    // 你在這幾串的分支（PR-7e，留言的旗標開著才讀）：筆數與串預覽同動態，讀不到照 0 回。
+    const [threads, branchRows] = await Promise.all([
+      pageThreads(deps.supabase, page),
+      readPageBranches(deps, userId, page),
+    ]);
     const last = page[page.length - 1]?.candidate;
     // 個人頁的貼文照常列（話題靜音只管動態）；預覽一樣拿掉被靜音帳號的留言。
-    const items = page.map((p) => feedItem(p, threads, now, deps, mute))
-      .filter((item): item is FeedItem => item !== null);
+    const items = page.map((p) =>
+      feedItem(p, threads, now, deps, mute, branchRows)
+    ).filter((item): item is FeedItem => item !== null);
     await markLiked(
       deps,
       userId,
@@ -1829,17 +2128,24 @@ async function setMute(
 
 /**
  * 方案：伺服器讀 `subscriptions.tier`（不信 App，同 `ensure_subscription_sr_ticket`）；沒有列
- * 當 free。讀不到回 null。
+ * 當 free。讀不到回 null。給了 `signal` 就接到查詢上（串詳情帶額度時有期限，PR-7e）。
  */
 async function readCircleTier(
   supabase: CircleHandlerSupabase,
   userId: string,
+  signal?: AbortSignal,
 ): Promise<TierName | null> {
   try {
-    const { data, error } = await supabase
+    const query = supabase
       .from("subscriptions")
       .select("tier")
-      .eq("user_id", userId);
+      .eq("user_id", userId) as unknown as PromiseLike<RpcReply> & {
+        abortSignal?: (signal: AbortSignal) => PromiseLike<RpcReply>;
+      };
+    const { data, error } = await (signal &&
+        typeof query.abortSignal === "function"
+      ? query.abortSignal(signal)
+      : query);
     if (error || !Array.isArray(data)) return null;
     return normalizeTier(data[0]?.tier);
   } catch {
@@ -2179,4 +2485,111 @@ function replyResult(
       logWarn("practice_circle_reply_failed", { error: result.message });
       return { body: { error: "practice_circle_failed" }, status: 500 };
   }
+}
+
+// ── 活動頁（8.5，PR-7e）────────────────────────────────────────────────────
+
+/**
+ * `practice_circle_activity`（8.5）：活動頁，AI 回你、AI 按你讚，新的在前（一頁 20 筆）。請求
+ * `{cursor?, markSeen?}`；回 200 `{items, nextCursor, features, serverNow}`，第一頁帶 `markSeen` 時
+ * 多一個 `seen`（已讀有沒有記下來）。
+ *
+ * - 只列 M2 給的：ready、到了顯示時刻、不是你靜音的帳號（靜音在 SQL 裡就排掉，跟未讀數一樣）。
+ *   作者不在名冊了的整筆略過。
+ * - 每一筆帶 AI 回應的是你的哪一則（`target`）：讀你在這幾串的分支，讀不到或過了期限照樣回，
+ *   `target` 是 null。
+ * - 未讀照讀這一頁之前的已讀時刻；讀不到時全部當已讀（不亂標未讀）。翻頁照第一頁的時刻（游標帶著），
+ *   不受第一頁標已讀影響。
+ * - 已讀（`markSeen`，只看第一頁）：標到這一頁最新那一筆的出現時刻（M2 只往後推、最多記到現在，
+ *   精確到微秒），之後才出現的照樣是未讀。App 預先載入時不帶，打開活動頁才帶。一筆都沒有時不用標，
+ *   `seen` 是 true；讀不到已讀時刻（這一頁全部當已讀顯示）時不標，`seen` 是 false，下次打開再標。
+ *   已讀只改這位使用者自己的一列，不另計限流。
+ * - 讀不到清單回 500 讓 App 重試。留言的旗標關著時 handler 不會送進來（照舊回 400
+ *   `invalid_mode`）；這裡直接呼叫回 404。
+ */
+async function activity(args: {
+  body: Record<string, unknown>;
+  userId: string;
+  now: Date;
+  deps: CircleHandlerDeps;
+}): Promise<CircleHandlerResult> {
+  const { body, userId, now, deps } = args;
+  if (!deps.repliesEnabled) {
+    return {
+      body: { error: "practice_circle_activity_unavailable" },
+      status: 404,
+    };
+  }
+  const request = parseCircleActivityRequest(body);
+  const markSeen = request.markSeen && request.cursor === null;
+  // 翻頁照第一頁的已讀時刻算未讀（游標帶著）；第一頁、或第一頁也不知道時才讀。
+  const carried = request.cursor?.seenAt;
+  const [rows, state] = await Promise.all([
+    listCircleActivity(deps.supabase, userId, {
+      before: request.cursor?.before ?? null,
+      limit: CIRCLE_ACTIVITY_PAGE_SIZE,
+    }),
+    carried !== undefined ? Promise.resolve(null) : readPersonal(
+      deps,
+      "practice_circle_activity_state",
+      (signal) => getCircleUserState(deps.supabase, userId, { signal }),
+    ),
+  ]);
+  if (rows === null) {
+    logWarn("practice_circle_activity_unavailable", {});
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
+  const branch = rows.length === 0 ? [] : await readPersonal(
+    deps,
+    "practice_circle_activity_targets",
+    (signal) =>
+      listCircleBranch(
+        deps.supabase,
+        userId,
+        rows.map((r) => r.postKey),
+        { signal },
+      ),
+  );
+  const ownReplies = branch === null ? null : new Map(
+    branch.flatMap((r) =>
+      r.authorKind === "user" && r.body !== null
+        ? [[r.id, r.body] as [string, string]]
+        : []
+    ),
+  );
+  const seenAt: string | null | "unknown" = carried !== undefined
+    ? carried
+    : state === null
+    ? "unknown"
+    : state.activitySeenAt;
+  const items = circleActivityItems({ rows, ownReplies, seenAt });
+  let seen: boolean | null = null;
+  if (markSeen) {
+    const newest = circleActivitySeenAt(rows);
+    if (newest === null) {
+      seen = true;
+    } else if (seenAt === "unknown") {
+      // 讀不到已讀時刻：這一頁全部當已讀顯示，你沒看到哪幾筆是新的；不標，下次打開再標（未讀不會
+      // 沒看到就被清掉）。讀不到已經記了 `practice_circle_activity_state_*`。
+      seen = false;
+    } else {
+      seen = await markCircleActivitySeen(deps.supabase, userId, newest);
+      if (!seen) logWarn("practice_circle_activity_seen_failed", {});
+    }
+  }
+  const next = circleActivityNextCursor(
+    rows,
+    CIRCLE_ACTIVITY_PAGE_SIZE,
+    seenAt,
+  );
+  return {
+    body: {
+      items,
+      nextCursor: next ? encodeCircleActivityCursor(next) : null,
+      ...(seen !== null ? { seen } : {}),
+      features: featuresOf(deps),
+      serverNow: now.toISOString(),
+    },
+    status: 200,
+  };
 }

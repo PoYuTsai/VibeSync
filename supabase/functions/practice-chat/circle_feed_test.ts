@@ -7,12 +7,21 @@ import type { CircleDomainCode } from "./circle_content_types.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
 import {
   CIRCLE_CURSOR_KEY_MAX,
+  CIRCLE_FEED_BRANCH_WEIGHT,
   CIRCLE_FEED_CONDITIONAL_PER_PAGE,
+  CIRCLE_FEED_HER_WEIGHT,
+  CIRCLE_FEED_TOPIC_LOOKUPS_MAX,
+  CIRCLE_FEED_TOPIC_WEIGHT,
+  CIRCLE_FEED_TOPIC_WINDOW_DAYS,
+  CIRCLE_NO_PERSONAL,
   circleAuthorOfKey,
   circleAuthorView,
   circleCommentViews,
+  type CircleCommentView,
   type CircleFeedCandidate,
   circleFeedWindow,
+  circleForYouWeight,
+  circleInteractionTopicPlan,
   circleThreadPreview,
   circleTrending,
   circleVisibleComments,
@@ -25,6 +34,7 @@ import {
   rankCircleForYou,
 } from "./circle_feed.ts";
 import { CIRCLE_CITY_ACCOUNTS, CIRCLE_PASSERSBY } from "./circle_roster.ts";
+import { CIRCLE_INTERACTIONS_MAX_WINDOW_DAYS } from "./circle_user_db_contract.ts";
 import { GIRL_PROFILES } from "./practice_persona.ts";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
@@ -399,4 +409,162 @@ Deno.test("為你推薦：候選很少、排不開時放寬錯開規則，不讓
     paced.filter((c) => c.topic === "D02" || c.topic === "D06").length,
     1,
   );
+});
+
+// ── 個人化（PR-7e）──────────────────────────────────────────────────────────
+
+function passerbyCandidate(
+  id: string,
+  hoursAgo: number,
+  topic: CircleDomainCode = "D12",
+): CircleFeedCandidate {
+  return {
+    key: `c:${id}:2026-12-10:0`,
+    authorKind: "passerby",
+    authorId: id,
+    postedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    topic,
+    viral: false,
+  };
+}
+
+Deno.test("為你推薦的加權（8.1，PR-7e）：她 ×2.0、你有分支的串 ×1.5、你互動過的話題 ×1.3，同時符合就相乘；沒給個人化只有她", () => {
+  const girl = GIRL_PROFILES[0].profileId;
+  const her: CircleFeedCandidate = {
+    key: `g:${girl}:2026-12-10:0`,
+    authorKind: "her",
+    authorId: girl,
+    postedAt: NOW.toISOString(),
+    topic: null,
+    viral: false,
+  };
+  const passerby = passerbyCandidate("pb_001", 1, "D12");
+  assertEquals(
+    [CIRCLE_FEED_HER_WEIGHT, CIRCLE_FEED_BRANCH_WEIGHT, CIRCLE_FEED_TOPIC_WEIGHT],
+    [2.0, 1.5, 1.3],
+  );
+  assertEquals(circleForYouWeight(her), 2.0);
+  assertEquals(circleForYouWeight(passerby), 1);
+  assertEquals(circleForYouWeight(passerby, CIRCLE_NO_PERSONAL), 1);
+  const personal = {
+    branchKeys: new Set([passerby.key, her.key]),
+    topics: new Set(["D12"]),
+  };
+  assertEquals(circleForYouWeight(passerby, personal), 1.5 * 1.3);
+  // 她的貼文沒有領域代碼：不會再乘話題。
+  assertEquals(circleForYouWeight(her, personal), 2.0 * 1.5);
+  assertEquals(
+    circleForYouWeight(passerby, { branchKeys: new Set(), topics: new Set(["D13"]) }),
+    1,
+  );
+});
+
+Deno.test("為你推薦（PR-7e）：你有分支的串、你互動過的話題排得比稍新一點的前面；沒給個人化時跟之前一樣", () => {
+  const newer = passerbyCandidate("pb_002", 1, "D13");
+  const older = passerbyCandidate("pb_001", 2, "D12");
+  assertEquals(
+    rankCircleForYou([newer, older], NOW).map((c) => c.key),
+    [newer.key, older.key],
+  );
+  assertEquals(
+    rankCircleForYou([newer, older], NOW, undefined, undefined, CIRCLE_NO_PERSONAL)
+      .map((c) => c.key),
+    [newer.key, older.key],
+  );
+  const byBranch = rankCircleForYou([newer, older], NOW, undefined, undefined, {
+    branchKeys: new Set([older.key]),
+    topics: new Set(),
+  });
+  assertEquals(byBranch.map((c) => c.key), [older.key, newer.key]);
+  const byTopic = rankCircleForYou([newer, older], NOW, undefined, undefined, {
+    branchKeys: new Set(),
+    topics: new Set(["D12"]),
+  });
+  assertEquals(byTopic.map((c) => c.key), [older.key, newer.key]);
+  // 太舊的加權也追不上（時間衰減為主）。
+  const old = passerbyCandidate("pb_003", 30, "D12");
+  assertEquals(
+    rankCircleForYou([newer, old], NOW, undefined, undefined, {
+      branchKeys: new Set([old.key]),
+      topics: new Set(["D12"]),
+    })[0].key,
+    newer.key,
+  );
+});
+
+function previewView(n: number, parentN: number | null): CircleCommentView {
+  return {
+    key: `c:pb_010:2026-12-10:0#w0.${n}`,
+    n,
+    parentN,
+    author: circleAuthorView("passerby", "pb_002")!,
+    body: `第 ${n} 則`,
+    postedAt: NOW.toISOString(),
+    likes: 0,
+    likedByMe: false,
+  };
+}
+
+Deno.test("串預覽（8.3，PR-7e）：你參與的子串的頂層留言排最前面，其餘照原本的順序補滿；沒有時跟之前一樣", () => {
+  const views = [
+    previewView(1, null),
+    previewView(2, 1),
+    previewView(3, null),
+    previewView(4, null),
+    previewView(5, 4),
+  ];
+  const ns = (list: CircleCommentView[]) => list.map((v) => v.n);
+  assertEquals(ns(circleThreadPreview(views)), [1, 3]);
+  assertEquals(ns(circleThreadPreview(views, undefined, new Set())), [1, 3]);
+  assertEquals(ns(circleThreadPreview(views, undefined, new Set([4]))), [4, 1]);
+  assertEquals(ns(circleThreadPreview(views, undefined, new Set([3]))), [3, 1]);
+  assertEquals(ns(circleThreadPreview(views, undefined, new Set([4, 3]))), [3, 4]);
+  // 只認頂層留言的編號；不是頂層的（或不存在的）不影響。
+  assertEquals(ns(circleThreadPreview(views, undefined, new Set([2, 9]))), [1, 3]);
+  // 頂層不夠兩則時照原本補上接在底下的回覆。
+  const few = [previewView(1, null), previewView(2, 1)];
+  assertEquals(ns(circleThreadPreview(few)), [1, 2]);
+  assertEquals(ns(circleThreadPreview(few, undefined, new Set([1]))), [1, 2]);
+});
+
+Deno.test("互動話題（8.1，PR-7e）：最近互動的先、同一則只算一次；她的貼文與看不懂的鍵不算；讀到的貼文直接用它的話題，其餘最多查 10 則", () => {
+  assertEquals(CIRCLE_FEED_TOPIC_LOOKUPS_MAX, 10);
+  // 看近 14 天；M2 的互動清單最早只收到 15 天前（差一天容許兩邊的時鐘不同）。
+  assertEquals(CIRCLE_FEED_TOPIC_WINDOW_DAYS, 14);
+  assert(CIRCLE_FEED_TOPIC_WINDOW_DAYS < CIRCLE_INTERACTIONS_MAX_WINDOW_DAYS);
+  const girl = GIRL_PROFILES[0].profileId;
+  const at = (hoursAgo: number) =>
+    new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString();
+  const interactions = [
+    { postKey: "c:pb_001:2026-12-09:0", occurredAt: at(5) },
+    { postKey: `g:${girl}:2026-12-10:0`, occurredAt: at(1) },
+    { postKey: "c:pb_002:2026-12-10:1", occurredAt: at(2) },
+    { postKey: "c:pb_001:2026-12-09:0", occurredAt: at(3) },
+    { postKey: "c:pb_003:2026-12-08:0", occurredAt: at(4) },
+    { postKey: "not-a-key", occurredAt: at(0) },
+    { postKey: "c:pb_004:2026-12-07:0", occurredAt: at(6) },
+  ];
+  const known = new Map<string, CircleDomainCode | null>([
+    ["c:pb_002:2026-12-10:1", "D13"],
+    ["c:pb_004:2026-12-07:0", null],
+  ]);
+  const plan = circleInteractionTopicPlan(interactions, known);
+  assertEquals([...plan.topics], ["D13"]);
+  assertEquals(plan.lookups, [
+    "c:pb_001:2026-12-09:0",
+    "c:pb_003:2026-12-08:0",
+  ]);
+  const capped = circleInteractionTopicPlan(interactions, known, 1);
+  assertEquals(capped.lookups, ["c:pb_001:2026-12-09:0"]);
+  const many = Array.from({ length: 15 }, (_, i) => ({
+    postKey: `c:pb_0${String(i + 10).padStart(2, "0")}:2026-12-10:0`,
+    occurredAt: at(i),
+  }));
+  const fromMany = circleInteractionTopicPlan(many, new Map());
+  assertEquals(fromMany.lookups.length, 10);
+  assertEquals(fromMany.lookups[0], many[0].postKey);
+  assertEquals(circleInteractionTopicPlan([], new Map()), {
+    topics: new Set<CircleDomainCode>(),
+    lookups: [],
+  });
 });
