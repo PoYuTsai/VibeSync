@@ -766,6 +766,26 @@ void main() {
         isFalse,
       );
     });
+
+    test('字面照規格 12.1 的 PR-8b 定案一字不差（改字要一起改規格與政策）', () {
+      expect(AiDataSharingConsent.circleReplyConsentKey,
+          'ai_data_sharing_consent_circle_reply_20261205_v1');
+      expect(AiDataSharingConsent.circleReplyDestinationLabel, 'DeepSeek');
+      expect(AiDataSharingConsent.circleReplyIntroText,
+          '生活圈裡的 AI 角色要回覆你，需要使用你這次寫的留言。');
+      expect(
+        AiDataSharingConsent.circleReplyDataDescription,
+        '你在生活圈寫的留言，以及它往上接到貼文的內容（其中可能有你自己先前的留言）。回覆的是練習室裡的她時，另含你和她目前的關係階段，以及她是不是對你有點保留。不附帳號資料。',
+      );
+      expect(
+        AiDataSharingConsent.circleReplyPurposeText,
+        '用途：讓生活圈裡的 AI 角色回覆你的留言。輪到練習室裡的她時，也會判斷這則留言有沒有越界，記在那則留言上。有些回覆會再送 DeepSeek 檢查有沒有違規。',
+      );
+      expect(
+        AiDataSharingConsent.circleReplyProcessingText,
+        '你的留言會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 DeepSeek 處理，用於產生 AI 角色的回覆。留言原文與 AI 的回應存在我們的伺服器，最多 30 天（同一串最早那則快滿 30 天時整串一起刪），刪除帳號時一併刪除。',
+      );
+    });
   });
 
   // 2026-10-02 v3：練習室供應商補上 Anthropic，換 key 讓舊版同意的人重看一次。
