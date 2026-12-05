@@ -4899,7 +4899,12 @@ Deno.test("回報與靜音的旗標關著：回報 mode 回 404，什麼都不�
     muted: { authors: ["pb_002", "pb_003", DRAWN], topics: ["D12", "D21"] },
   };
   for (
-    const body of [reportBody(), { action: "mute", topic: "D12", muted: true }, {}]
+    const body of [
+      reportBody(),
+      { action: "mute", topic: "D12", muted: true },
+      { action: "list_mutes" },
+      {},
+    ]
   ) {
     const off = await call("practice_circle_report", body, options, {
       ...LIKES_ON,
@@ -4983,6 +4988,7 @@ Deno.test("回報與靜音的旗標開著、什麼都沒靜音：動態、串與
 
 Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與靜音；其他值 features 沒有 reports、不讀靜音名單，回報的請求跟還沒有這個 mode 時逐位元組一樣', async () => {
   const reportRequest = { mode: "practice_circle_report", ...reportBody() };
+  const listRequest = { mode: "practice_circle_report", action: "list_mutes" };
   // 基準：不存在的 mode 走的路，就是合併回報之前 main 對 practice_circle_report 走的路
   // （validateRequest → 400 invalid_mode）。
   const unknownBody = { ...reportRequest, mode: "practice_circle_no_such_mode" };
@@ -5025,6 +5031,23 @@ Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與
       !reported.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)),
       String(flag),
     );
+    // 讀已靜音清單（PR-7f）走同一個 mode：關著時一樣跟基準逐位元組相同。
+    const listed = makeFake({ env, drawEvents: [] });
+    const listedResponse = await listed.handler(makeRequest(listRequest));
+    const listBase = makeFake({ env, drawEvents: [] });
+    await listBase.handler(
+      makeRequest({ ...listRequest, mode: "practice_circle_no_such_mode" }),
+    );
+    assertEquals(
+      [listedResponse.status, await listedResponse.text()],
+      [400, '{"error":"invalid_mode"}'],
+      `${String(flag)}：清單`,
+    );
+    assertEquals(
+      handlerTrace(listed.state),
+      handlerTrace(listBase.state),
+      `${String(flag)}：清單的資料庫、RPC 與模型的呼叫也跟基準一樣`,
+    );
   }
   // 兩個旗標都開：真的進到 report()（先算限流、再寫），不是 400 invalid_mode。
   const bothOnEnv = {
@@ -5061,6 +5084,35 @@ Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與
     bothOn.state.rpcCalls.find((c) => c.fn === "increment_model_usage")
       ?.params.p_scope,
     "practice_circle_report",
+  );
+  // 讀已靜音清單（PR-7f）：也真的進到 report()，只讀名單、不算限流。
+  const listOn = makeFake({
+    env: bothOnEnv,
+    drawEvents: [],
+    rpc: {
+      get_practice_circle_user_state: [{
+        data: [{
+          muted_authors: ["pb_002"],
+          muted_topics: ["D12"],
+          activity_seen_at: null,
+          unread_activity: 0,
+          replies_today: 0,
+        }],
+      }],
+    },
+  });
+  const listOnResponse = await listOn.handler(makeRequest(listRequest));
+  assertEquals(listOnResponse.status, 200);
+  assertEquals(await listOnResponse.json(), {
+    authors: [circleAuthorView("passerby", "pb_002")],
+    topics: [{ topic: "D12", label: "美食" }],
+  });
+  assertEquals(
+    listOn.state.rpcCalls.map((c) => c.fn).filter((fn) =>
+      M2_CALLS.includes(fn)
+    ),
+    ["get_practice_circle_user_state"],
+    "只讀名單，不算限流（M2_CALLS 含 increment_model_usage）",
   );
   // 生活圈關著、回報開著：生活圈整個不進來，照舊 400，跟基準一樣。
   for (const circle of [undefined, "false"]) {
@@ -5956,6 +6008,150 @@ Deno.test("靜音：M2 的結果照回（冪等、帳號滿了回 capped，不�
   }, REPORTS_ON);
   assertEquals([limited.status, limited.json.code], [429, "MODEL_RATE_LIMITED"]);
   assertEquals(limited.calls.map((c) => c.fn), ["increment_model_usage"]);
+});
+
+// ── 已靜音清單（PR-7f）─────────────────────────────────────────────────────
+
+const LIST_MUTES = { action: "list_mutes" };
+
+Deno.test("已靜音清單：最近靜音的在前；帳號是作者卡（同動態），話題帶話題名；不在名冊的帳號與沒抽到的她不列；只讀名單、不算限流、不寫、不記 log", async () => {
+  // 照 M2 陣列的順序放：pb_002 最早靜音，city_weather 最晚。
+  const options: FakeOptions = {
+    ...BASIC,
+    muted: {
+      authors: ["pb_002", "pb_999", DRAWN, UNDRAWN, "city_nowhere", "city_weather"],
+      topics: ["D12", "D08", "D21"],
+    },
+  };
+  const { result: res, lines } = await withLogs(() =>
+    call("practice_circle_report", LIST_MUTES, options, REPORTS_ON)
+  );
+  assertEquals(res.status, 200);
+  assertEquals(res.json, {
+    authors: [
+      circleAuthorView("city", "city_weather"),
+      circleAuthorView("her", DRAWN),
+      circleAuthorView("passerby", "pb_002"),
+    ],
+    topics: [
+      { topic: "D21", label: "天氣季節" },
+      { topic: "D08", label: "娛樂圈" },
+      { topic: "D12", label: "美食" },
+    ],
+  });
+  assertEquals(Object.keys(res.json), ["authors", "topics"]);
+  assertEquals(res.calls, [{
+    fn: "get_practice_circle_user_state",
+    params: { p_user_id: USER },
+  }], "只讀他自己的名單一次；不算限流、不寫");
+  assertEquals(
+    res.selects.filter((s) => s.table === "practice_profile_draw_events").length,
+    1,
+    "名單裡有她：讀一次抽到哪幾位",
+  );
+  assertEquals(lines, [], "只是讀，不記回報的 log");
+});
+
+Deno.test("已靜音清單：名單裡沒有她就不讀抽到哪幾位；什麼都沒靜音回兩個空陣列；太快的限流也不擋（不算）", async () => {
+  const cases: Array<[string, FakeOptions, Row]> = [
+    ["只有路人與話題", {
+      ...BASIC,
+      muted: { authors: ["pb_003"], topics: ["D24"] },
+    }, {
+      authors: [circleAuthorView("passerby", "pb_003")],
+      topics: [{ topic: "D24", label: "消費與購物" }],
+    }],
+    ["沒抽到的她也算名冊裡的她（要讀）：不列", {
+      ...BASIC,
+      muted: { authors: [UNDRAWN] },
+    }, { authors: [], topics: [] }],
+    ["什麼都沒靜音", BASIC, { authors: [], topics: [] }],
+    ["限流已經滿了也照回", {
+      ...BASIC,
+      muted: { topics: ["D12"] },
+      rateLimitError: "ERROR: MODEL_RATE_LIMITED_MINUTE",
+    }, { authors: [], topics: [{ topic: "D12", label: "美食" }] }],
+  ];
+  for (const [label, options, json] of cases) {
+    const res = await call("practice_circle_report", LIST_MUTES, options, REPORTS_ON);
+    assertEquals([res.status, res.json], [200, json], label);
+    assertEquals(
+      res.selects.some((s) => s.table === "practice_profile_draw_events"),
+      label.startsWith("沒抽到的她"),
+      `${label}：名單裡有她才讀抽到哪幾位`,
+    );
+    assertEquals(
+      res.calls.map((c) => c.fn),
+      ["get_practice_circle_user_state"],
+      `${label}：不算限流`,
+    );
+  }
+});
+
+Deno.test("已靜音清單讀不到：名單讀不到或形狀不對、名單裡有她而讀不到抽到哪幾位回 500 讓 App 重試；沒有她時抽到的讀不到也照回", async () => {
+  const failed = [500, { error: "practice_circle_failed" }];
+  const cases: Array<[string, FakeOptions, number]> = [
+    ["名單讀不到", { ...BASIC, muteReadError: true }, 500],
+    ["名單的形狀不對", {
+      ...BASIC,
+      userState: { muted_authors: "pb_002" },
+    }, 500],
+    ["有她、抽到的讀不到", {
+      ...BASIC,
+      muted: { authors: ["pb_002", DRAWN] },
+      drawError: true,
+    }, 500],
+    ["沒有她、抽到的讀不到", {
+      ...BASIC,
+      muted: { authors: ["pb_002"] },
+      drawError: true,
+    }, 200],
+  ];
+  for (const [label, options, status] of cases) {
+    const res = await call("practice_circle_report", LIST_MUTES, options, REPORTS_ON);
+    if (status === 500) {
+      assertEquals([res.status, res.json], failed, label);
+    } else {
+      assertEquals([res.status, res.json], [200, {
+        authors: [circleAuthorView("passerby", "pb_002")],
+        topics: [],
+      }], label);
+    }
+    assert(
+      !res.calls.some((c) => c.fn === "increment_model_usage"),
+      `${label}：不算限流`,
+    );
+  }
+});
+
+Deno.test("已靜音清單讀名單卡住：過了期限就取消、回 500，不等它（同動態）", async () => {
+  let release!: () => void;
+  const stall: LikesStall = {
+    release: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    honorsAbort: true,
+    aborted: false,
+  };
+  const releaseTimer = setTimeout(() => release(), 1_000);
+  const started = Date.now();
+  const { result: res, lines } = await withLogs(() =>
+    call("practice_circle_report", LIST_MUTES, {
+      ...BASIC,
+      muted: { authors: ["pb_002"] },
+      muteReadStall: stall,
+    }, { ...REPORTS_ON, muteReadDeadlineMs: 20 })
+  );
+  const elapsed = Date.now() - started;
+  clearTimeout(releaseTimer);
+  release();
+  assertEquals([res.status, res.json], [500, { error: "practice_circle_failed" }]);
+  assert(elapsed < 800, `沒有等卡住的讀取（${elapsed}ms）`);
+  assert(stall.aborted, "期限到了就取消");
+  assert(
+    lines.some((line) => JSON.parse(line).event === "practice_circle_mute_timeout"),
+    "記一筆",
+  );
 });
 
 // ── 活動頁與個人化（PR-7e）────────────────────────────────────────────────
