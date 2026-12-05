@@ -1627,6 +1627,26 @@ void main() {
       expect(find.text('今天還能留 1 則'), findsOneWidget);
     });
 
+    testWidgets('問同意時出錯：這次當成不同意，字留著、送出鈕恢復，再按一次就送得出去（預審 P3）',
+        (tester) async {
+      final server = _Server();
+      await tester.pumpWidget(app(server));
+      await settle(tester);
+
+      AiDataSharingConsent.debugUserIdOverride = () => throw StateError('讀不到');
+      await type(tester, '出錯的那則');
+      await tapSend(tester);
+      expect(tester.takeException(), isNull);
+      expect(server.replyCalls, isEmpty);
+      expect(find.text('出錯的那則'), findsOneWidget);
+      expect(sendEnabled(tester), isTrue);
+
+      AiDataSharingConsent.debugUserIdOverride = () => 'user-1';
+      await tapSend(tester);
+      expect(server.replyCalls, hasLength(1));
+      expect(server.replyCalls.single['body'], '出錯的那則');
+    });
+
     testWidgets('你的分支：有你參與的那一組排到前面、全部展開；AI 給你的回覆可以回、可以按讚（帶貼文鍵）',
         (tester) async {
       final server = _Server(

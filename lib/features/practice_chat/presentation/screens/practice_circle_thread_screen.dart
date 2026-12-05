@@ -108,19 +108,27 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     final quota = ref.read(practiceCircleRepliesProvider).effectiveQuota;
     if (quota != null && quota.exhaustedAt(DateTime.now())) return;
     setState(() => _busy = true);
-    // 第一次留言前問生活圈留言自己的同意（規格 12.1）；四個值與開頭、處理那段都用留言的。
-    final accepted = await AiDataSharingConsent.ensure(
-      context,
-      featureLabel: '生活圈留言',
-      consentKey: AiDataSharingConsent.circleReplyConsentKey,
-      destinationLabel: AiDataSharingConsent.circleReplyDestinationLabel,
-      dataDescription: AiDataSharingConsent.circleReplyDataDescription,
-      purposeText: AiDataSharingConsent.circleReplyPurposeText,
-      introText: AiDataSharingConsent.circleReplyIntroText,
-      processingText: AiDataSharingConsent.circleReplyProcessingText,
-    );
+    var accepted = false;
+    try {
+      // 第一次留言前問生活圈留言自己的同意（規格 12.1）；四個值與開頭、處理那段都用留言的。
+      accepted = await AiDataSharingConsent.ensure(
+        context,
+        featureLabel: '生活圈留言',
+        consentKey: AiDataSharingConsent.circleReplyConsentKey,
+        destinationLabel: AiDataSharingConsent.circleReplyDestinationLabel,
+        dataDescription: AiDataSharingConsent.circleReplyDataDescription,
+        purposeText: AiDataSharingConsent.circleReplyPurposeText,
+        introText: AiDataSharingConsent.circleReplyIntroText,
+        processingText: AiDataSharingConsent.circleReplyProcessingText,
+      );
+    } catch (_) {
+      // 讀寫同意出錯（例如讀不到手機上的設定）：這次當成不同意，字留在框裡，送出鈕恢復，
+      // 可以再按一次（預審 P3）。
+      accepted = false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     if (!mounted) return;
-    setState(() => _busy = false);
     // 不同意只是不能留言：字留在框裡。問的期間換了帳號：這段字是前一個帳號寫的，不送。
     final currentOwner = practiceOwnerId(
       ref.read(practiceCollectionOwnerProvider).valueOrNull,
