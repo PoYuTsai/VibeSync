@@ -4,8 +4,8 @@
 // （`myBranch`）上：
 // - 樂觀插入：按送出就先出現在串裡（送出中），server 確認後標「已送出」。server 的分支裡有同一
 //   個鍵（`u:{replyId}`）時，畫面改用 server 的那一則。
-// - 沒送出的留在串裡，點一下用同一個 replyId 重送：server 判重，回應掉了也不會重複、不會再扣
-//   額度（7.2 末的 PR-7b 定案）。
+// - 沒送出（或不確定有沒有送出）的留在串裡，點一下用同一個 replyId 重送：server 判重，回應掉了
+//   也不會重複、不會再扣額度（7.2 末的 PR-7b 定案）。
 // - 不是 autoDispose：離開串詳情時，路上的請求照樣回來寫進這裡，再進來看得到結果。
 // - 綁帳號：換帳號或登出就整份清空；路上的請求回來時先確認登入者沒換，才寫入（同按讚）。
 // - 今天的額度：串詳情讀到的與送出回來的合在一起（[CircleReplyQuota.merge]），回覆框靠它在送出
@@ -18,7 +18,8 @@ import 'package:uuid/uuid.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import 'practice_chat_providers.dart';
 
-/// 送出一則留言最多等多久；過了當成沒送出（server 可能已經寫了：重送用同一個 id，不會重複）。
+/// 送出一則留言最多等多久；過了當成不知道有沒有送到（[CircleReplyStatus.uncertain]：server
+/// 可能已經寫了，重送用同一個 id，不會重複）。
 /// server 送出時要讀分支、方案、貼文與串，再寫一筆交易；AI 的回覆在背景生成，不等它。
 const Duration kCircleReplyRequestTimeout = Duration(seconds: 16);
 
@@ -26,9 +27,10 @@ const Duration kCircleReplyRequestTimeout = Duration(seconds: 16);
 final circleReplyRequestTimeoutProvider =
     Provider<Duration>((ref) => kCircleReplyRequestTimeout);
 
-/// 沒送出的原因能不能用同一則重送：連不上、額度用完（過了午夜就能送）、server 暫時沒開留言
-/// 可以；看不到了、作者被你靜音、格式不對再送也一樣，只能刪掉。
+/// 沒送出的原因能不能用同一則重送：不知道有沒有送到、server 回失敗、額度用完（過了午夜就能
+/// 送）、server 暫時沒開留言可以；看不到了、作者被你靜音、格式不對再送也一樣，只能刪掉。
 bool circleReplyRetryable(CircleReplyStatus status) => switch (status) {
+      CircleReplyStatus.uncertain ||
       CircleReplyStatus.failed ||
       CircleReplyStatus.capped ||
       CircleReplyStatus.unavailable =>
@@ -64,7 +66,8 @@ class CircleOutgoingReply {
   final DateTime createdAt;
   final CircleOutgoingStatus status;
 
-  /// [CircleOutgoingStatus.failed] 時沒送出的原因。
+  /// [CircleOutgoingStatus.failed] 時沒送出的原因（含不知道有沒有送到的
+  /// [CircleReplyStatus.uncertain]）。
   final CircleReplyStatus? failure;
 
   /// 送出後的正式鍵，跟 server 分支裡的同一則一樣。
@@ -230,7 +233,8 @@ class PracticeCircleRepliesNotifier extends Notifier<CircleRepliesState> {
           )
           .timeout(ref.read(circleReplyRequestTimeoutProvider));
     } on TimeoutException {
-      result = const CircleReplyResult(CircleReplyStatus.failed);
+      // 等太久：server 可能已經寫了（Bruce 2026-12-05：寫「不確定有沒有送出」）。
+      result = const CircleReplyResult(CircleReplyStatus.uncertain);
     }
     // 等的期間換了帳號：這個結果不屬於現在的帳號。先讀 state 把延後的重建做完再比（同按讚，
     // 預審 P2）。

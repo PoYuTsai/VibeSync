@@ -1287,7 +1287,9 @@ class PracticeChatApiService {
   /// - 404 `post_not_found`／`parent_not_found`：看不到了。409 `author_muted`：作者被你靜音。
   /// - 400 `invalid_reply_request`：格式不對。400 `invalid_mode`（或 404
   ///   `practice_circle_replies_unavailable`）：server 沒開留言。
-  /// - 其他（500、連線、回應壞掉）：失敗，用同一個 id 再送。
+  /// - 其他錯誤碼（500 等）：server 明確說失敗，用同一個 id 再送。
+  /// - 連線出錯（分不出沒連上與中途斷掉），或 2xx 但看不懂：不知道有沒有送到
+  ///   （[CircleReplyStatus.uncertain]），一樣用同一個 id 再送。
   Future<CircleReplyResult> sendPracticeCircleReply({
     required String replyId,
     required String postKey,
@@ -1307,15 +1309,20 @@ class PracticeChatApiService {
         },
       );
     } catch (_) {
-      return const CircleReplyResult(CircleReplyStatus.failed);
+      // 連線出錯：可能沒連上，也可能 server 已經寫了、回應在路上斷掉（Bruce 2026-12-05）。
+      return const CircleReplyResult(CircleReplyStatus.uncertain);
     }
     final data = response.data;
     final error = data is Map ? data['error'] : null;
-    if (response.status == 200 && data is Map) {
+    if (response.status >= 200 && response.status < 300) {
+      // 2xx 但看不懂：server 可能已經寫了，不能說沒送出。
+      if (data is! Map) {
+        return const CircleReplyResult(CircleReplyStatus.uncertain);
+      }
       final posted = data['posted'];
       final capped = data['capped'];
       if (posted is! bool || capped is! bool) {
-        return const CircleReplyResult(CircleReplyStatus.failed);
+        return const CircleReplyResult(CircleReplyStatus.uncertain);
       }
       final quota = CircleReplyQuota.fromJson(data['quota']);
       if (posted && !capped && data['replyKey'] == 'u:$replyId') {
@@ -1328,7 +1335,7 @@ class PracticeChatApiService {
       if (!posted && capped) {
         return CircleReplyResult(CircleReplyStatus.capped, quota: quota);
       }
-      return const CircleReplyResult(CircleReplyStatus.failed);
+      return const CircleReplyResult(CircleReplyStatus.uncertain);
     }
     if (response.status == 404) {
       return CircleReplyResult(

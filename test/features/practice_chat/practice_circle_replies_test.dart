@@ -541,7 +541,8 @@ void main() {
       });
     });
 
-    test('各種回應對到結果；額度用完是 200 capped，不是付費牆；任何 429 都不丟例外', () async {
+    test('各種回應對到結果；額度用完是 200 capped，不是付費牆；任何 429 都不丟例外；'
+        '連線出錯與 2xx 看不懂是不確定，server 回錯誤碼才是沒送出（Bruce 2026-12-05）', () async {
       final cases = <(_Respond, CircleReplyStatus)>[
         ((body) => _posted(body, used: 3), CircleReplyStatus.posted),
         (
@@ -550,16 +551,27 @@ void main() {
                 'capped': false,
                 'replyKey': 'u:00000000-0000-4000-8000-000000000009',
               }),
-          CircleReplyStatus.failed,
+          CircleReplyStatus.uncertain,
         ),
         (
           (_) => _ok({'posted': true, 'capped': true, 'replyKey': null}),
-          CircleReplyStatus.failed,
+          CircleReplyStatus.uncertain,
         ),
         ((_) => _capped(), CircleReplyStatus.capped),
-        ((_) => _ok({'posted': 'yes', 'capped': false}), CircleReplyStatus.failed),
-        ((_) => _ok({'capped': true}), CircleReplyStatus.failed),
-        ((_) => _ok('posted'), CircleReplyStatus.failed),
+        (
+          (_) => _ok({'posted': 'yes', 'capped': false}),
+          CircleReplyStatus.uncertain,
+        ),
+        ((_) => _ok({'capped': true}), CircleReplyStatus.uncertain),
+        (
+          (_) => _ok({'posted': false, 'capped': false}),
+          CircleReplyStatus.uncertain,
+        ),
+        ((_) => _ok('posted'), CircleReplyStatus.uncertain),
+        (
+          (_) => const PracticeInvokeResponse(status: 204),
+          CircleReplyStatus.uncertain,
+        ),
         ((_) => _error(404, 'post_not_found'), CircleReplyStatus.notFound),
         ((_) => _error(404, 'parent_not_found'), CircleReplyStatus.notFound),
         (
@@ -578,7 +590,18 @@ void main() {
           CircleReplyStatus.failed,
         ),
         ((_) => _error(500, 'practice_circle_failed'), CircleReplyStatus.failed),
-        ((_) => throw StateError('offline'), CircleReplyStatus.failed),
+        (
+          (_) => const PracticeInvokeResponse(status: 503, data: 'unavailable'),
+          CircleReplyStatus.failed,
+        ),
+        (
+          (_) => throw FunctionException(
+                status: 500,
+                details: {'error': 'practice_circle_failed'},
+              ),
+          CircleReplyStatus.failed,
+        ),
+        ((_) => throw StateError('offline'), CircleReplyStatus.uncertain),
         (
           (_) => throw FunctionException(
                 status: 429,
@@ -766,7 +789,7 @@ void main() {
       expect(state.quota!.exhaustedAt(DateTime.now()), isTrue);
     });
 
-    test('逾時當成沒送出；重送用同一個 id', () async {
+    test('逾時當成不確定有沒有送出（Bruce 2026-12-05）；重送用同一個 id', () async {
       final gate = _Gate();
       final server = _Server(reply: gate.call);
       final c = _container(server, timeout: const Duration(milliseconds: 20));
@@ -775,7 +798,8 @@ void main() {
           notifier.send(postKey: _postKey, parentKey: _postKey, body: '哈囉')!;
       await Future<void>.delayed(const Duration(milliseconds: 40));
       final reply = c.read(practiceCircleRepliesProvider).replies[id]!;
-      expect([reply.status, reply.canRetry], [CircleOutgoingStatus.failed, true]);
+      expect([reply.status, reply.failure, reply.canRetry],
+          [CircleOutgoingStatus.failed, CircleReplyStatus.uncertain, true]);
 
       // 逾時的那個回應晚到：不改已經標沒送出的那一則。
       gate.pending.first.complete(_posted(server.replyCalls.first));
@@ -1365,6 +1389,56 @@ void main() {
       await settle(tester);
       expect(find.text('靜音的那則'), findsNothing);
       expect(server.replyCalls, hasLength(3), reason: '刪掉不打 server');
+    });
+
+    testWidgets(
+        '不確定有沒有送出（連線出錯）：可以重試或刪掉；刪掉後重整，其實送到了的照樣出現，'
+        '跟你其他的回覆一樣（Bruce 2026-12-05）', (tester) async {
+      var branch = <Object?>[];
+      final server = _Server(
+        thread: (_) => _ok(_thread(myBranch: branch)),
+        reply: (_) => throw StateError('connection closed'),
+      );
+      await tester.pumpWidget(app(server));
+      await settle(tester);
+
+      await type(tester, '斷線的那則');
+      await tapSend(tester);
+      final id = server.replyCalls.single['replyId'] as String;
+      final key = 'u:$id';
+      expect(find.text('不確定有沒有送出'), findsOneWidget);
+      expect(find.text('連不上，沒送出'), findsNothing);
+      expect(find.byKey(ValueKey('circle-reply-retry-$key')), findsOneWidget);
+      expect(find.byKey(ValueKey('circle-reply-discard-$key')), findsOneWidget);
+      expect(tester.getSemantics(entry(key)).getSemanticsData().label,
+          contains('不確定有沒有送出'));
+
+      await tapVisible(tester, find.byKey(ValueKey('circle-reply-retry-$key')));
+      await settle(tester);
+      expect(server.replyCalls.map((c) => c['replyId']), [id, id],
+          reason: '重試用同一個 id：送到過的 server 會判重');
+      expect(find.text('不確定有沒有送出'), findsOneWidget, reason: '又斷線：還是不確定');
+
+      // 刪掉只刪手機上的。server 其實寫進去了：重整後照樣出現，不再標「已送出」（那是這次送出、
+      // 還留著紀錄的才標），也不會自己重送。
+      await tapVisible(
+          tester, find.byKey(ValueKey('circle-reply-discard-$key')));
+      await settle(tester);
+      expect(entry(key), findsNothing);
+
+      branch = [
+        {..._mine(1, parentKey: _postKey, body: '斷線的那則'), 'key': key},
+      ];
+      final refreshing = ProviderScope.containerOf(tester.element(field))
+          .read(practiceCircleThreadProvider(_postKey).notifier)
+          .refresh();
+      await settle(tester);
+      await refreshing;
+      await settle(tester);
+      expect(entry(key), findsOneWidget);
+      expect(statusText(tester, key), isNull);
+      expect(find.text('不確定有沒有送出'), findsNothing);
+      expect(server.replyCalls, hasLength(2));
     });
 
     testWidgets('額度：剩 2 則以下才提醒（路上的算進去）；用完換成 D8 的字，不跳付費牆', (tester) async {

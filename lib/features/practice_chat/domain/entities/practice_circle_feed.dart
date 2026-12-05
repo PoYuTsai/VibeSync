@@ -939,7 +939,12 @@ enum CircleReplyStatus {
   /// server 沒開留言（400 `invalid_mode`，或 404 `practice_circle_replies_unavailable`）。
   unavailable,
 
-  /// 其他失敗（500、連線、逾時、回應壞掉）：用同一個 id 再送。
+  /// 不知道有沒有送到（等太久、連線出錯、server 回 2xx 但看不懂）：server 可能已經寫了。
+  /// App 分不出沒連上與連線中途斷掉，連線出錯都算這個。用同一個 id 再送：server 判重，送到過
+  /// 的不會重複，也不會再扣額度；之後讀到的分支裡有它就改成送出了（Bruce 2026-12-05 選定）。
+  uncertain,
+
+  /// server 明確回失敗（500 等上面沒列的錯誤碼）：用同一個 id 再送。
   failed,
 }
 

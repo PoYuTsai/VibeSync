@@ -414,9 +414,11 @@ class _CircleCommentTreeState extends State<CircleCommentTree> {
   }
 }
 
-/// 沒送出的原因（給使用者看的短字）。
+/// 沒送出的原因（給使用者看的短字）；不知道有沒有送到的另外寫（Bruce 2026-12-05 選定）。
 String circleReplyFailureText(CircleReplyStatus? status) {
   switch (status) {
+    case CircleReplyStatus.uncertain:
+      return '不確定有沒有送出';
     case CircleReplyStatus.capped:
       return '今天的回覆次數用完了，沒送出';
     case CircleReplyStatus.notFound:
@@ -835,7 +837,7 @@ class _ActionRow extends StatelessWidget {
   }
 }
 
-/// 沒送出：原因，加上「重試」（能重送的才有）與「刪掉」。
+/// 沒送出（或不確定有沒有送出）：原因，加上「重試」（能重送的才有）與「刪掉」。
 class _FailedRow extends StatelessWidget {
   const _FailedRow({
     required this.entryKey,
