@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_activity.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_catalog.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
@@ -1220,6 +1221,42 @@ class PracticeChatApiService {
       throw PracticeGenerationFailedException('practice_circle_profile_failed');
     }
     return page;
+  }
+
+  /// 活動頁的一頁（規格 8.5 末的 PR-7e 定案，`practice_circle_activity`，App 在 PR-8c）：AI 回你、
+  /// AI 按你讚，新的在前。[markSeen] 只在打開活動頁的第一頁帶（server 標已讀到這一頁最新的一筆，
+  /// 回應的 `seen` 說有沒有記下來）；翻頁不帶。
+  ///
+  /// 回 null＝這個 server 沒有活動頁：留言的旗標關著或舊 server（400 `invalid_mode`）、404
+  /// `practice_circle_activity_unavailable`，或 `features` 沒開留言。其他失敗（500
+  /// `practice_circle_failed`、回應形狀不對）丟例外，畫面顯示重試——不回少了列的一頁。
+  Future<CircleActivityPage?> fetchPracticeCircleActivity({
+    String? cursor,
+    bool markSeen = false,
+  }) async {
+    final response = await _invoke(
+      _functionName,
+      body: {
+        'mode': 'practice_circle_activity',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+        if (markSeen) 'markSeen': true,
+      },
+    );
+    final data = response.data;
+    if (_isCircleOff(response)) return null;
+    if (response.status == 404 &&
+        data is Map &&
+        data['error'] == 'practice_circle_activity_unavailable') {
+      return null;
+    }
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('practice_circle_activity_failed');
+    }
+    final page = CircleActivityPage.fromJson(data);
+    if (page == null) {
+      throw PracticeGenerationFailedException('practice_circle_activity_failed');
+    }
+    return page.features.circle && page.features.replies ? page : null;
   }
 
   /// 按讚或取消讚（規格 7.1 的 `practice_circle_like`）。冪等；畫面先樂觀更新，失敗再回滾。
