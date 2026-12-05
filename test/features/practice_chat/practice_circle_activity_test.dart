@@ -1081,6 +1081,52 @@ void main() {
         throwsA(isA<PracticeGenerationFailedException>()),
       );
     });
+
+    test('401、429 也是活動頁自己的錯誤（重試），不當成額度用完的付費牆', () async {
+      for (final (status, error) in [
+        (401, 'unauthorized'),
+        (429, 'practice_circle_rate_limited'),
+      ]) {
+        final c = _container(_Server(activity: (_) => _error(status, error)));
+        c.listen(practiceCircleActivityProvider, (_, __) {});
+        await expectLater(
+          c.read(practiceCircleActivityProvider.future),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: '$status',
+        );
+      }
+    });
+
+    test('翻頁還沒回來就換帳號：前一個帳號的那一頁不接到新帳號的清單', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final more = _Gate();
+      var first = [_item(1)];
+      final server = _Server(activity: (body) {
+        if (body['cursor'] == 'c2') return more(body);
+        return _ok(_activityPage(first, nextCursor: 'c2', seen: true));
+      });
+      final c = _container(server, owner: owner.stream);
+      owner.add('user-1');
+      await _openActivity(c);
+      final loading = c.read(practiceCircleActivityProvider.notifier).loadMore();
+      await pumpEventQueue();
+      expect(more.pending, hasLength(1));
+
+      first = [_item(5)];
+      owner.add('user-2');
+      await pumpEventQueue();
+      final fresh = await c.read(practiceCircleActivityProvider.future);
+      expect([fresh.owner, ...fresh.items.map((i) => i.key)],
+          ['user-2', _node(5)]);
+
+      more.pending.single.complete(_ok(_activityPage([_item(2)])));
+      await loading;
+      final state = c.read(practiceCircleActivityProvider).requireValue;
+      expect([state.owner, ...state.items.map((i) => i.key)],
+          ['user-2', _node(5)]);
+      expect(state.loadingMore, isFalse);
+    });
   });
 
   group('鈴鐺', () {
@@ -1382,6 +1428,44 @@ void main() {
       expect(server.activityCalls, hasLength(2));
       expect(server.activityCalls.last['markSeen'], isTrue,
           reason: '新帳號的第一頁也要標已讀');
+    });
+
+    testWidgets('活動的請求逾時：顯示讀不到、可以重試；逾時之後才回來的已讀不歸零', (tester) async {
+      final gate = _Gate();
+      var gated = true;
+      final server = _Server(
+        feed: (_) => _ok(_feedPage(unread: 2)),
+        activity: (body) => gated
+            ? gate(body)
+            : _ok(_activityPage([_item(1)], seen: true)),
+      );
+      await tester.pumpWidget(_app(server, knowReplies: false));
+      await _settle(tester);
+      await tester.tap(find.byKey(CircleActivityBell.buttonKey));
+      await _settle(tester, 12);
+      expect(
+        find.byKey(PracticeCircleActivityScreen.loadingKey),
+        findsOneWidget,
+      );
+
+      await tester.pump(
+        kPracticeCircleFeedRequestTimeout + const Duration(seconds: 1),
+      );
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleActivityScreen.errorKey), findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCircleActivityScreen)),
+      );
+      gate.pending.single.complete(_ok(_activityPage([_item(1)], seen: true)));
+      await _settle(tester);
+      expect(container.read(practiceCircleActivityUnreadProvider).unread, 2,
+          reason: '這次讀取已經放棄了，回應不看');
+
+      gated = false;
+      await tester.tap(find.byKey(PracticeCircleActivityScreen.retryKey));
+      await _settle(tester);
+      expect(_tile(1), findsOneWidget);
+      expect(container.read(practiceCircleActivityUnreadProvider).unread, 0);
     });
 
     testWidgets('捲到底自動讀下一頁（帶游標）', (tester) async {
