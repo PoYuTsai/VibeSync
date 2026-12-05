@@ -380,8 +380,16 @@ class PracticeCircleThreadNotifier
           branch: detail.myBranch,
         ),
       );
-      // 今天的留言額度交給回覆框（PR-8b）；沒有這個鍵就不動原本知道的。
-      replies.observeQuota(owner: owner, quota: detail.quota);
+      // 今天的留言額度交給回覆框（PR-8b）；沒有這個鍵就不動原本知道的。分支裡你的回覆一起
+      // 交過去：已經寫進 server 的，手機上的紀錄改成送出了（預審 P3）。
+      replies.observeQuota(
+        owner: owner,
+        quota: detail.quota,
+        branchKeys: [
+          for (final node in detail.myBranch)
+            if (node.mine) node.key,
+        ],
+      );
       return CircleThreadView(owner: owner, detail: detail);
     } on PracticeCircleNotFoundException {
       return CircleThreadView(owner: owner, notFound: true);

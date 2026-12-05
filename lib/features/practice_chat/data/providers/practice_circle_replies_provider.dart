@@ -119,7 +119,8 @@ class CircleRepliesState {
       ];
 
   /// 回覆框該用的額度：路上還沒回來的先算進去，免得快用完時連按好幾則才發現。回來之後
-  /// server 給的則數已經含它，就不再多算。
+  /// server 給的則數已經含它，就不再多算；server 的分支裡已經讀到的也不算（[observeQuota]
+  /// 會把它標成送出了，PR-8b 預審 P3）。
   CircleReplyQuota? get effectiveQuota {
     final known = quota;
     if (known == null) return null;
@@ -195,23 +196,44 @@ class PracticeCircleRepliesNotifier extends Notifier<CircleRepliesState> {
     );
   }
 
-  /// 串詳情讀到的今天額度（PR-7e）。[owner] 是發出那次讀取的帳號；換了帳號就不收。
+  /// 串詳情讀到的今天額度（PR-7e）與你在那一串的回覆鍵（[branchKeys]，server 分支裡
+  /// `mine` 的那幾則）。[owner] 是發出那次讀取的帳號；換了帳號就不收。
+  ///
+  /// server 的分支裡已經有的，一定寫進去了：還在路上或逾時的那一則改成送出了。這樣讀回來
+  /// 的則數已經含它時不會再多算一次（不然會誤顯示用完），路上的請求晚回來也不再改它
+  /// （PR-8b 預審 P3）。
   void observeQuota({
     required String? owner,
     required CircleReplyQuota? quota,
+    Iterable<String> branchKeys = const <String>[],
   }) {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的空狀態）。
     final current = state;
-    if (quota == null ||
-        practiceOwnerId(owner) == null ||
-        current.owner != owner) {
-      return;
+    if (practiceOwnerId(owner) == null || current.owner != owner) return;
+    final onServer = branchKeys.toSet();
+    var replies = current.replies;
+    if (onServer.isNotEmpty) {
+      var changed = false;
+      final next = <String, CircleOutgoingReply>{};
+      current.replies.forEach((replyId, reply) {
+        if (reply.status != CircleOutgoingStatus.sent &&
+            onServer.contains(reply.key)) {
+          next[replyId] = reply._with(status: CircleOutgoingStatus.sent);
+          changed = true;
+        } else {
+          next[replyId] = reply;
+        }
+      });
+      if (changed) replies = Map.unmodifiable(next);
     }
     final merged = CircleReplyQuota.merge(current.quota, quota);
-    if (identical(merged, current.quota)) return;
+    if (identical(replies, current.replies) &&
+        identical(merged, current.quota)) {
+      return;
+    }
     state = CircleRepliesState(
       owner: current.owner,
-      replies: current.replies,
+      replies: replies,
       quota: merged,
     );
   }

@@ -929,6 +929,97 @@ void main() {
       await c.read(practiceCircleThreadProvider(_postKey).future);
       expect(c.read(practiceCircleRepliesProvider).quota?.used, 8);
     });
+
+    test('分支裡已經讀到的那一則改成送出了：額度不重複算，路上的請求晚回來也不改它（預審 P3）',
+        () async {
+      final gate = _Gate();
+      final server = _Server(reply: gate.call);
+      final c = _container(server);
+      final notifier = await _ready(c);
+      CircleRepliesState state() => c.read(practiceCircleRepliesProvider);
+      notifier.observeQuota(
+        owner: 'user-1',
+        quota: CircleReplyQuota.fromJson(_quota(8)),
+      );
+      final id =
+          notifier.send(postKey: _postKey, parentKey: _postKey, body: '第 9 則')!;
+      expect(state().effectiveQuota!.used, 9, reason: '8 加路上的 1 則');
+
+      // 別的帳號的讀取不改；沒帶分支的讀取也不改。
+      notifier.observeQuota(owner: 'user-2', quota: null, branchKeys: ['u:$id']);
+      notifier.observeQuota(
+        owner: 'user-1',
+        quota: CircleReplyQuota.fromJson(_quota(8)),
+      );
+      expect(state().replies[id]!.status, CircleOutgoingStatus.sending);
+
+      // 重整：server 已經寫進去（分支裡有，則數 9 也含它）。
+      notifier.observeQuota(
+        owner: 'user-1',
+        quota: CircleReplyQuota.fromJson(_quota(9)),
+        branchKeys: ['u:$id', _node(7)],
+      );
+      expect(state().replies[id]!.status, CircleOutgoingStatus.sent);
+      expect(state().effectiveQuota!.used, 9, reason: '不再多算路上的那一則');
+
+      // 路上的請求晚回來（就算是錯的）也不改它：server 的分支裡已經有了。
+      await pumpEventQueue();
+      gate.pending.single.complete(_error(500, 'practice_circle_failed'));
+      await pumpEventQueue();
+      expect(state().replies[id]!.status, CircleOutgoingStatus.sent);
+      expect(state().quota!.used, 9);
+    });
+
+    test('逾時的那一則，之後讀到 server 的分支裡有它：改成送出了，不用重送', () async {
+      final gate = _Gate();
+      final server = _Server(reply: gate.call);
+      final c = _container(server, timeout: const Duration(milliseconds: 20));
+      final notifier = await _ready(c);
+      final id =
+          notifier.send(postKey: _postKey, parentKey: _postKey, body: '慢的那則')!;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      final timedOut = c.read(practiceCircleRepliesProvider).replies[id]!;
+      expect([timedOut.status, timedOut.failure, timedOut.canRetry],
+          [CircleOutgoingStatus.failed, CircleReplyStatus.uncertain, true]);
+
+      notifier.observeQuota(owner: 'user-1', quota: null, branchKeys: ['u:$id']);
+      final found = c.read(practiceCircleRepliesProvider).replies[id]!;
+      expect([found.status, found.canRetry], [CircleOutgoingStatus.sent, false]);
+      gate.pending.single.complete(_posted(server.replyCalls.single));
+      await pumpEventQueue();
+    });
+
+    test('串詳情讀回來時：分支裡你的回覆一起交過去（AI 的不算），路上的那一則改成送出了', () async {
+      final gate = _Gate();
+      String? sentKey;
+      final server = _Server(
+        reply: gate.call,
+        thread: (_) => _ok(_thread(
+              myBranch: [
+                if (sentKey != null)
+                  {..._mine(1, parentKey: _postKey), 'key': sentKey},
+                if (sentKey != null) _ai(2, parentKey: sentKey),
+              ],
+              quota: _quota(9),
+            )),
+      );
+      final c = _container(server);
+      final notifier = await _ready(c);
+      notifier.observeQuota(
+        owner: 'user-1',
+        quota: CircleReplyQuota.fromJson(_quota(8)),
+      );
+      final id =
+          notifier.send(postKey: _postKey, parentKey: _postKey, body: '第 9 則')!;
+      sentKey = 'u:$id';
+      c.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await c.read(practiceCircleThreadProvider(_postKey).future);
+      final state = c.read(practiceCircleRepliesProvider);
+      expect(state.replies[id]!.status, CircleOutgoingStatus.sent);
+      expect(state.effectiveQuota!.used, 9);
+      gate.pending.single.complete(_posted(server.replyCalls.single, used: 9));
+      await pumpEventQueue();
+    });
   });
 
   group('留言樹的排序（Bruce 2026-12-05 選定）', () {
@@ -1497,6 +1588,43 @@ void main() {
       expect(field, findsOneWidget);
       expect(find.byKey(CircleReplyComposer.remainingKey), findsNothing,
           reason: '前一天用了 8 則，今天其實還有 10 則：不寫「還能留 2 則」');
+    });
+
+    testWidgets('送出中又重整：server 已經寫進去的那一則不重複算，不會誤顯示用完（預審 P3）',
+        (tester) async {
+      final gate = _Gate();
+      var branch = <Object?>[];
+      var used = 8;
+      final server = _Server(
+        thread: (_) => _ok(_thread(myBranch: branch, quota: _quota(used))),
+        reply: gate.call,
+      );
+      await tester.pumpWidget(app(server));
+      await settle(tester);
+      expect(find.text('今天還能留 2 則'), findsOneWidget);
+
+      await type(tester, '第 9 則');
+      await tapSend(tester);
+      expect(find.text('今天還能留 1 則'), findsOneWidget, reason: '路上的算進去');
+
+      final id = server.replyCalls.single['replyId'] as String;
+      branch = [
+        {..._mine(1, parentKey: _postKey, body: '第 9 則'), 'key': 'u:$id'},
+      ];
+      used = 9;
+      final refreshing = ProviderScope.containerOf(tester.element(field))
+          .read(practiceCircleThreadProvider(_postKey).notifier)
+          .refresh();
+      await settle(tester);
+      await refreshing;
+      await settle(tester);
+      expect(find.text(kCircleReplyCappedText), findsNothing);
+      expect(find.text('今天還能留 1 則'), findsOneWidget);
+      expect(statusText(tester, 'u:$id'), '· 已送出');
+
+      gate.pending.single.complete(_posted(server.replyCalls.single, used: 9));
+      await settle(tester);
+      expect(find.text('今天還能留 1 則'), findsOneWidget);
     });
 
     testWidgets('你的分支：有你參與的那一組排到前面、全部展開；AI 給你的回覆可以回、可以按讚（帶貼文鍵）',
