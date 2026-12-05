@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/entities/practice_circle_activity.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import 'practice_chat_providers.dart';
+import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_providers.dart';
 
 /// 一次回報或靜音的請求最多等多久；過了當成失敗（server 可能已經寫了，下次讀取會對回來）。
@@ -348,6 +349,8 @@ class PracticeCircleMuteListNotifier
   @override
   Future<CircleMuteListState> build() {
     _generation++;
+    // 回報與靜音開著沒有變了就重建（只看這一項）。在 await 之前 watch。
+    ref.watch(practiceCircleActivityUnreadProvider.select((s) => s.reports));
     return _builds.track(_load(read: false));
   }
 
@@ -392,11 +395,30 @@ class PracticeCircleMuteListNotifier
     final owner = practiceOwnerId(rawOwner);
     if (owner == null) return const CircleMuteListState();
     // ref 一律在等網路之前讀（同活動頁）。
+    final features = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    final known = ref.read(practiceCircleActivityUnreadProvider);
+    // 不知道（直接打開網址、這次登入還沒讀過動態）或關著：不送請求，畫面顯示休息中（同活動頁，
+    // #162 主審 P1）。
+    if (known.owner != owner || known.reports != true) {
+      return CircleMuteListState.unavailable(owner: owner);
+    }
     final api = ref.read(practiceChatApiServiceProvider);
+    final ticket = features.beginRead();
     final list = await api
         .fetchPracticeCircleMutes()
         .timeout(kPracticeCircleFeedRequestTimeout);
-    if (list == null) return CircleMuteListState.unavailable(owner: owner);
+    if (list == null) {
+      // server 說回報與靜音沒開（例如中途關掉）：記下來，之後打開、重整都不再送，到動態的第一頁
+      // 再讀到開著為止（同活動頁，#162 修正的預審 P3）。
+      features.observe(
+        owner: owner,
+        unread: null,
+        replies: null,
+        reports: false,
+        ticket: ticket,
+      );
+      return CircleMuteListState.unavailable(owner: owner);
+    }
     return CircleMuteListState(owner: owner, list: list);
   }
 }

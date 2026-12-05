@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
@@ -393,10 +394,31 @@ class _Gate {
   }
 }
 
+/// 這次登入已經從動態的第一頁知道留言、回報與靜音都開著（直接打開「已靜音」頁的測試用；動態的
+/// 第一頁讀回來照樣蓋過去）。只放第一個登入的帳號：換帳號之後照產品程式碼變回不知道（同活動頁的
+/// 測試）。
+class _FeaturesKnownUnread extends PracticeCircleActivityUnreadNotifier {
+  /// 放過了沒有：同一個 notifier 換帳號時會再跑一次 build。
+  bool _seeded = false;
+
+  @override
+  CircleActivityUnreadState build() {
+    final state = super.build();
+    if (state.owner == null || _seeded) return state;
+    _seeded = true;
+    return CircleActivityUnreadState(
+      owner: state.owner,
+      replies: true,
+      reports: true,
+    );
+  }
+}
+
 ProviderContainer _container(
   _Server server, {
   Stream<String?>? owner,
   Duration? timeout,
+  bool knowFeatures = true,
 }) {
   final container = ProviderContainer(overrides: [
     practiceCollectionOwnerProvider.overrideWith(
@@ -407,6 +429,9 @@ ProviderContainer _container(
     ),
     if (timeout != null)
       circleModerationRequestTimeoutProvider.overrideWithValue(timeout),
+    if (knowFeatures)
+      practiceCircleActivityUnreadProvider
+          .overrideWith(_FeaturesKnownUnread.new),
   ]);
   addTearDown(container.dispose);
   return container;
@@ -446,6 +471,7 @@ Widget _app(
   _Server server, {
   String location = '/',
   Stream<String?>? owner,
+  bool knowFeatures = true,
 }) {
   final router = GoRouter(
     initialLocation: location,
@@ -488,6 +514,9 @@ Widget _app(
           seenVersion: kPracticeCircleIntroFullVersion,
         ),
       ),
+      if (knowFeatures)
+        practiceCircleActivityUnreadProvider
+            .overrideWith(_FeaturesKnownUnread.new),
     ],
     child: MaterialApp.router(routerConfig: router),
   );
@@ -1277,6 +1306,23 @@ void main() {
       return c.read(practiceCircleMuteListProvider.future);
     }
 
+    const forYou = (tab: CircleFeedTab.forYou, topic: null);
+
+    /// 動態的「為你推薦」讀完第一頁（有畫面在看），讓「已靜音」頁跟著重建完。
+    Future<void> loadFeed(ProviderContainer c) async {
+      c.listen(practiceCircleFeedProvider(forYou), (_, __) {});
+      await c.read(practiceCircleFeedProvider(forYou).future);
+      await pumpEventQueue();
+    }
+
+    List<String> authorIds(ProviderContainer c) => c
+        .read(practiceCircleMuteListProvider)
+        .requireValue
+        .list
+        .authors
+        .map((a) => a.id)
+        .toList();
+
     test('讀到的清單綁登入者；沒開或只有 PR-7d 的 server 是休息中；其他失敗是錯誤', () async {
       final ok = await open(_container(_Server()));
       expect([ok.owner, ok.unavailable], ['user-1', isFalse]);
@@ -1400,21 +1446,114 @@ void main() {
 
       owner.add('user-2');
       await pumpEventQueue();
+      // 新帳號要等動態的第一頁說回報與靜音開著才讀（同直接打開網址）。
+      await loadFeed(c);
       final next = await c.read(practiceCircleMuteListProvider.future);
-      expect(next.owner, 'user-2');
+      expect([next.owner, next.unavailable], ['user-2', isFalse]);
 
       gate.pending.single
           .complete(_ok({'muted': false, 'changed': true, 'capped': false}));
       expect(await unmute, isNull);
-      expect(
-        c
-            .read(practiceCircleMuteListProvider)
-            .requireValue
-            .list
-            .authors
-            .map((a) => a.id),
-        ['pb_002', 'pb_003'],
+      expect(authorIds(c), ['pb_002', 'pb_003']);
+    });
+    test('這次登入還不知道回報與靜音開著（直接打開網址）：不送、休息中，重整也不送；動態的第一頁讀到開著才讀',
+        () async {
+      final server = _Server();
+      final c = _container(server, knowFeatures: false);
+      final state = await open(c);
+      expect([state.owner, state.unavailable], ['user-1', isTrue]);
+      await c.read(practiceCircleMuteListProvider.notifier).refresh();
+      expect(c.read(practiceCircleMuteListProvider).requireValue.unavailable,
+          isTrue);
+      expect(server.actionCalls('list_mutes'), isEmpty);
+
+      await loadFeed(c);
+      final loaded = await c.read(practiceCircleMuteListProvider.future);
+      expect(loaded.unavailable, isFalse);
+      expect(authorIds(c), ['pb_002', 'pb_003']);
+      expect(server.actionCalls('list_mutes'), hasLength(1));
+    });
+
+    test('動態的第一頁說回報與靜音關著（或生活圈關著）：不送、休息中', () async {
+      for (final page in [
+        _ok(_feedPage(reports: false)),
+        _error(400, 'invalid_mode'),
+      ]) {
+        final server = _Server(feed: (_) => page);
+        final c = _container(server);
+        await open(c);
+        expect(server.actionCalls('list_mutes'), hasLength(1),
+            reason: '測試的起點知道開著');
+        await loadFeed(c);
+        expect(c.read(practiceCircleActivityUnreadProvider).reports, isFalse);
+        final state = await c.read(practiceCircleMuteListProvider.future);
+        expect(state.unavailable, isTrue);
+        await c.read(practiceCircleMuteListProvider.notifier).refresh();
+        expect(server.actionCalls('list_mutes'), hasLength(1));
+      }
+    });
+
+    test('server 說沒開（400）：記成沒開，重整也不再送；動態的第一頁再讀到開著才又讀', () async {
+      var listResponse = _error(400, 'invalid_mode');
+      final server = _Server(listMutes: (_) => listResponse);
+      final c = _container(server);
+      expect((await open(c)).unavailable, isTrue);
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isFalse);
+      expect(c.read(practiceCircleActivityUnreadProvider).replies, isTrue,
+          reason: '「已靜音」頁的讀取不說留言開著沒有：不動它');
+      await c.read(practiceCircleMuteListProvider.notifier).refresh();
+      await pumpEventQueue();
+      expect(c.read(practiceCircleMuteListProvider).requireValue.unavailable,
+          isTrue);
+      expect(server.actionCalls('list_mutes'), hasLength(1));
+
+      listResponse = _ok(_muteList());
+      await loadFeed(c);
+      final reopened = await c.read(practiceCircleMuteListProvider.future);
+      expect(reopened.unavailable, isFalse);
+      expect(server.actionCalls('list_mutes'), hasLength(2));
+    });
+
+    test('動態翻頁讀到生活圈關了：也記成回報與靜音沒開，「已靜音」頁不讀', () async {
+      var circleOff = false;
+      final server = _Server(
+        feed: (_) => circleOff
+            ? _error(400, 'invalid_mode')
+            : _ok({..._feedPage(), 'nextCursor': 'f2'}),
       );
+      final c = _container(server, knowFeatures: false);
+      await loadFeed(c);
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isTrue);
+
+      circleOff = true;
+      await c.read(practiceCircleFeedProvider(forYou).notifier).loadMore();
+      await pumpEventQueue();
+      expect(server.callsOf('practice_circle_feed').last['cursor'], 'f2');
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isFalse);
+      expect((await open(c)).unavailable, isTrue);
+      expect(server.actionCalls('list_mutes'), isEmpty);
+    });
+
+    test('「已靜音」頁的讀取比動態早送出、晚回來說沒開：照比較晚送出的動態（號碼照送出的先後）',
+        () async {
+      final listGate = _Gate();
+      final feedGate = _Gate();
+      final server = _Server(listMutes: listGate.call, feed: feedGate.call);
+      final c = _container(server);
+      c.listen(practiceCircleMuteListProvider, (_, __) {});
+      await pumpEventQueue();
+      expect(listGate.pending, hasLength(1));
+      c.listen(practiceCircleFeedProvider(forYou), (_, __) {});
+      await pumpEventQueue();
+      expect(feedGate.pending, hasLength(1));
+
+      feedGate.pending.single.complete(_ok(_feedPage()));
+      await pumpEventQueue();
+      listGate.pending.single.complete(_error(400, 'invalid_mode'));
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isTrue,
+          reason: '比較早送出的那一次不蓋過比較晚送出的');
     });
   });
 
@@ -1584,10 +1723,11 @@ void main() {
       expect(server.actionCalls('mute'), hasLength(1));
     });
 
-    testWidgets('右上角的「⋯」→「已靜音」：打開已靜音頁，讀 server 的清單', (tester) async {
+    testWidgets('右上角的「⋯」→「已靜音」：打開已靜音頁，讀 server 的清單（開著沒有看動態的第一頁）',
+        (tester) async {
       _tallScreen(tester);
       final server = _Server();
-      await tester.pumpWidget(_app(server));
+      await tester.pumpWidget(_app(server, knowFeatures: false));
       await _settle(tester);
       await tester.tap(find.byKey(PracticeCircleFeedScreen.moreKey));
       await _settle(tester);
@@ -2118,36 +2258,83 @@ void main() {
       expect(server.actionCalls('list_mutes'), hasLength(2));
     });
 
-    testWidgets('換帳號：不顯示前一個帳號的清單', (tester) async {
+    testWidgets('換帳號：第一個 frame 就不顯示前一個帳號的清單；底下的動態讀到新帳號的回報與靜音開著才讀',
+        (tester) async {
       _tallScreen(tester);
       final owner = StreamController<String?>();
       addTearDown(owner.close);
-      final gate = _Gate();
+      final feedGate = _Gate();
+      final listGate = _Gate();
       var gated = false;
       final server = _Server(
-        listMutes: (body) => gated ? gate(body) : _ok(_muteList()),
+        feed: (body) => gated ? feedGate(body) : _ok(_feedPage()),
+        listMutes: (body) => gated ? listGate(body) : _ok(_muteList()),
       );
-      await tester.pumpWidget(_app(
-        server,
-        location: circleMutedLocation,
-        owner: owner.stream,
-      ));
+      // 從動態右上角的「⋯」進來（同產品）：動態留在底下，換帳號後重新讀第一頁。
+      await tester.pumpWidget(
+        _app(server, owner: owner.stream, knowFeatures: false),
+      );
       owner.add('user-1');
+      await _settle(tester);
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.moreKey));
+      await _settle(tester);
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.mutedEntryKey));
       await _settle(tester);
       expect(_key('circle-muted-author-pb_002'), findsOneWidget);
 
       gated = true;
       owner.add('user-2');
-      await _settle(tester);
-      expect(_key('circle-muted-author-pb_002'), findsNothing);
-      expect(find.byKey(PracticeCircleMutedScreen.loadingKey), findsOneWidget);
+      // 第一個 pump 把換帳號的事件送進去，第二個畫出換帳號後的第一個 frame（同活動頁）。
+      await tester.pump();
+      await tester.pump();
+      expect(_key('circle-muted-author-pb_002'), findsNothing,
+          reason: 'user-1 的清單不給 user-2 看');
 
-      gate.pending.single.complete(
+      // 還不知道 user-2 的回報與靜音開著：不讀，顯示休息中（同直接打開網址）。iOS 登出會回登入頁、
+      // 關掉這些畫面，平常走不到這裡。
+      await _settle(tester);
+      expect(
+        find.byKey(PracticeCircleMutedScreen.unavailableKey),
+        findsOneWidget,
+      );
+      expect(server.actionCalls('list_mutes'), hasLength(1));
+
+      feedGate.pending.single.complete(_ok(_feedPage()));
+      await _settle(tester);
+      expect(server.actionCalls('list_mutes'), hasLength(2),
+          reason: '底下的動態讀到 user-2 的回報與靜音開著，這時才讀');
+
+      listGate.pending.single.complete(
         _ok(_muteList(authors: [_fish()], topics: const [])),
       );
       await _settle(tester);
       expect(_key('circle-muted-author-pb_004'), findsOneWidget);
       expect(_key('circle-muted-author-pb_002'), findsNothing);
+    });
+
+    testWidgets('直接打開網址、這次登入還沒讀過動態：休息中，不送；下拉重整也不送', (tester) async {
+      _tallScreen(tester);
+      final server = _Server();
+      await tester.pumpWidget(
+        _app(server, location: circleMutedLocation, knowFeatures: false),
+      );
+      await _settle(tester);
+      expect(
+        find.byKey(PracticeCircleMutedScreen.unavailableKey),
+        findsOneWidget,
+      );
+      expect(find.byKey(PracticeCircleMutedScreen.retryKey), findsNothing);
+
+      // 下拉重整走的就是這個（RefreshIndicator 的 onRefresh）。
+      await _containerOf(tester)
+          .read(practiceCircleMuteListProvider.notifier)
+          .refresh();
+      await _settle(tester);
+      expect(
+        find.byKey(PracticeCircleMutedScreen.unavailableKey),
+        findsOneWidget,
+      );
+      expect(server.actionCalls('list_mutes'), isEmpty);
     });
   });
 
