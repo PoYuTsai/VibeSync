@@ -12,6 +12,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/ai_data_sharing_consent.dart';
 import '../../data/providers/practice_chat_providers.dart';
@@ -161,15 +162,15 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       if (anchor != null) {
         Scrollable.ensureVisible(
           anchor,
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
+          duration: AppMotion.scroll,
+          curve: AppMotion.easeOut,
           alignment: 0.3,
         );
       } else if (topLevel && _scroll.hasClients) {
         _scroll.animateTo(
           0,
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
+          duration: AppMotion.scroll,
+          curve: AppMotion.easeOut,
         );
       }
     });
