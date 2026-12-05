@@ -1390,7 +1390,7 @@ void main() {
       expect(find.textContaining('方案'), findsNothing);
     });
 
-    testWidgets('打開時已經用完：一開始就是 D8 的字；過了重置時刻的不算用完', (tester) async {
+    testWidgets('打開時已經用完：一開始就是 D8 的字；過了重置時刻的不算用完，也不顯示剩幾則', (tester) async {
       final server = _Server(thread: (_) => _ok(_thread(quota: _quota(10))));
       await tester.pumpWidget(app(server));
       await settle(tester);
@@ -1408,6 +1408,21 @@ void main() {
       await settle(tester);
       expect(find.text(kCircleReplyCappedText), findsNothing);
       expect(field, findsOneWidget);
+      expect(find.byKey(CircleReplyComposer.remainingKey), findsNothing,
+          reason: '前一天的則數：不寫「今天還能留 0 則」（預審 P3）');
+
+      server.thread = (_) => _ok(_thread(
+            quota: _quota(
+              8,
+              resetsAt: DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+            ),
+          ));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(app(server));
+      await settle(tester);
+      expect(field, findsOneWidget);
+      expect(find.byKey(CircleReplyComposer.remainingKey), findsNothing,
+          reason: '前一天用了 8 則，今天其實還有 10 則：不寫「還能留 2 則」');
     });
 
     testWidgets('你的分支：有你參與的那一組排到前面、全部展開；AI 給你的回覆可以回、可以按讚（帶貼文鍵）',

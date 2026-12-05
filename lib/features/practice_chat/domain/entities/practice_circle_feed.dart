@@ -626,12 +626,15 @@ class CircleReplyQuota {
 
   int get remaining => used >= limit ? 0 : limit - used;
 
-  /// 用完了：過了重置時刻就不算（App 開著跨過午夜時，等 server 給新的）。
-  bool exhaustedAt(DateTime now) {
+  /// 過了重置時刻（App 開著跨過台北午夜，或手機的時鐘比 server 快）：這是前一天的則數，
+  /// 當成不知道，等 server 給新的（PR-8b 預審 P3）。
+  bool expiredAt(DateTime now) {
     final reset = resetsAt;
-    if (reset != null && !now.isBefore(reset)) return false;
-    return used >= limit;
+    return reset != null && !now.isBefore(reset);
   }
+
+  /// 用完了：過了重置時刻就不算（[expiredAt]）。
+  bool exhaustedAt(DateTime now) => !expiredAt(now) && used >= limit;
 
   static CircleReplyQuota? fromJson(Object? raw) {
     if (raw is! Map) return null;

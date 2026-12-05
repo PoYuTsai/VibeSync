@@ -56,7 +56,8 @@ class CircleReplyComposer extends StatelessWidget {
   final String? targetName;
   final VoidCallback onClearTarget;
 
-  /// 今天的額度（路上的已經算進去）；null＝不知道，照常讓使用者送。
+  /// 今天的額度（路上的已經算進去）；null＝不知道，照常讓使用者送。過了重置時刻的也當成
+  /// 不知道（[CircleReplyQuota.expiredAt]）。
   final CircleReplyQuota? quota;
   final DateTime now;
 
@@ -68,7 +69,9 @@ class CircleReplyComposer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final known = quota;
+    // 過了重置時刻的是前一天的則數：不顯示用完，也不顯示剩幾則（預審 P3）。
+    final current = quota;
+    final known = current == null || current.expiredAt(now) ? null : current;
     if (known != null && known.exhaustedAt(now)) {
       return const _ComposerBar(
         child: Padding(
