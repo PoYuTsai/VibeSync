@@ -11,6 +11,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -119,9 +120,14 @@ Map<String, Object?> _feedPost() => {
     };
 
 /// 動態的第一頁。[unread] 是 `activity.unread`；null＝不帶 `activity`（server 讀不到）。
-Map<String, Object?> _feedPage({int? unread, bool replies = true}) => {
+Map<String, Object?> _feedPage({
+  int? unread,
+  bool replies = true,
+  String? nextCursor,
+}) =>
+    {
       'items': [_feedPost()],
-      'nextCursor': null,
+      'nextCursor': nextCursor,
       'trending': const [],
       'features': {
         'circle': true,
@@ -525,12 +531,16 @@ void main() {
         if (body['cursor'] != null) {
           return _ok({..._feedPage(unread: 9), 'items': const []});
         }
-        return _ok(_feedPage(unread: unread));
+        return _ok(_feedPage(unread: unread, nextCursor: 'c2'));
       });
       final c = _container(server);
       expect(_unread(c), isNull, reason: '還沒讀到是不知道');
       await _loadFeed(c);
       expect(_unread(c), 4);
+
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).loadMore();
+      expect(server.callsOf('practice_circle_feed').last['cursor'], 'c2');
+      expect(_unread(c), 4, reason: '翻頁那一頁帶的不算');
 
       unread = null;
       await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
@@ -960,6 +970,12 @@ void main() {
           onTapHint: '看那一串',
         ),
       );
+
+      // 點兩下（螢幕閱讀器的點按動作）真的進那一串。
+      final node = tester.getSemantics(_tile(1));
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(find.text('thread:$_postKey|${_node(1)}|activity'), findsOneWidget);
       handle.dispose();
     });
 
@@ -1203,6 +1219,25 @@ void main() {
       final viewport = tester.getRect(find.byKey(PracticeCircleThreadScreen.listKey));
       final node = tester.getRect(nodeOf(lastAi));
       expect(viewport.overlaps(node), isTrue, reason: '那一則在畫面上');
+    });
+
+    testWidgets('只捲一次：捲回頂端之後重整，不會再捲過去', (tester) async {
+      expect(await openThread(tester, focus: lastAi), greaterThan(0));
+      final scrollable = tester.state<ScrollableState>(find.descendant(
+        of: find.byKey(PracticeCircleThreadScreen.listKey),
+        matching: find.byType(Scrollable),
+      ));
+      scrollable.position.jumpTo(0);
+      await tester.pump();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byKey(PracticeCircleThreadScreen.listKey)),
+      );
+      await container
+          .read(practiceCircleThreadProvider(_postKey).notifier)
+          .refresh();
+      await tester.pumpAndSettle();
+      expect(scrollable.position.pixels, 0);
     });
 
     testWidgets('沒帶、格式不對、或那一則不在串裡：照樣從頭打開', (tester) async {
