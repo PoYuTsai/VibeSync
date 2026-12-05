@@ -201,6 +201,9 @@ class PracticeCircleFeedNotifier
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前一刻拿鈴鐺的號碼：回來說生活圈關了時照送出的先後記下留言沒開（同第一頁）。
+    final activityTicket = activity.beginRead();
     state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
     try {
       final page = await api
@@ -218,9 +221,16 @@ class PracticeCircleFeedNotifier
       }
       if (generation != _generation) return;
       if (page == null) {
-        // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。
+        // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言
+        // 沒開：活動頁不讀（同第一頁，#162 修正的預審 P3）。
         memo.markUnavailable(DateTime.now());
         state = AsyncData(CircleFeedState.unavailable(owner: current.owner));
+        activity.observe(
+          owner: current.owner,
+          unread: null,
+          replies: false,
+          ticket: activityTicket,
+        );
         return;
       }
       final latest = state.valueOrNull ?? current;

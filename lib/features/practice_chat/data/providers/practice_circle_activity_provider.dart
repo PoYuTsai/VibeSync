@@ -6,7 +6,8 @@
 //
 // 只在知道目前帳號的留言開著時才讀（動態第一頁的 `features.replies`，#162 主審 P1）：直接打開
 // 活動頁的網址、這次登入還沒讀過動態，或留言關著時，不送活動的請求（也就不標已讀），畫面顯示
-// 休息中；之後才知道開著（例如換帳號後動態重新讀到）就重建、這時才讀。
+// 休息中；之後才知道開著（例如換帳號後動態重新讀到）就重建、這時才讀。活動的讀取（第一頁或翻頁）
+// 回來說留言沒開，也記成沒開，之後打開、重整都不再送（#162 修正的預審 P3）。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_activity.dart';
@@ -118,6 +119,9 @@ class PracticeCircleActivityNotifier
     final generation = _generation;
     // ref 一律在 await 之前讀：等網路的期間換了帳號，Riverpod 不准再用 ref。
     final api = ref.read(practiceChatApiServiceProvider);
+    final unread = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前一刻拿號碼：回來說留言沒開時照送出的先後記下來（同第一頁）。
+    final ticket = unread.beginRead();
     state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
     try {
       final page = await api
@@ -125,8 +129,14 @@ class PracticeCircleActivityNotifier
           .timeout(kPracticeCircleFeedRequestTimeout);
       if (generation != _generation) return;
       if (page == null) {
-        // server 中途把留言關了：照實顯示休息中，不繼續顯示活動頁。
+        // server 中途把留言關了：照實顯示休息中，不繼續顯示活動頁；記下留言沒開（同第一頁）。
         state = AsyncData(CircleActivityState.unavailable(owner: current.owner));
+        unread.observe(
+          owner: current.owner,
+          unread: null,
+          replies: false,
+          ticket: ticket,
+        );
         return;
       }
       final latest = state.valueOrNull ?? current;
@@ -182,7 +192,18 @@ class PracticeCircleActivityNotifier
     final page = await api
         .fetchPracticeCircleActivity(markSeen: true)
         .timeout(kPracticeCircleFeedRequestTimeout);
-    if (page == null) return CircleActivityState.unavailable(owner: owner);
+    if (page == null) {
+      // 活動的 API 自己說留言沒開（例如中途關掉）：記下來，之後打開、重整都不再送，到動態的第一頁
+      // 再讀到開著為止。號碼是送出前拿的：比它晚送出的動態讀取說開著，照收那一次的（#162 修正的
+      // 預審 P3）。
+      unread.observe(
+        owner: owner,
+        unread: null,
+        replies: false,
+        ticket: seenTicket,
+      );
+      return CircleActivityState.unavailable(owner: owner);
+    }
     // 已讀記下來了才歸零；`seen: false`（沒記下來）不提示，鈴鐺照舊，下次打開再標。
     if (page.seen == true) unread.markSeen(owner: owner, ticket: seenTicket);
     return CircleActivityState(

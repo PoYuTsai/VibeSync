@@ -826,6 +826,120 @@ void main() {
       await pumpEventQueue();
       expect(_replies(c), isFalse, reason: '為你推薦比較早送出，它說的開著比較舊');
     });
+
+    test('活動頁的第一頁讀到留言關了：記成沒開，之後重整不再送；動態再讀到開著才又讀（#162 修正的預審 P3）',
+        () async {
+      var activityOff = false;
+      final server = _Server(
+        activity: (_) => activityOff
+            ? _error(400, 'invalid_mode')
+            : _ok(_activityPage([_item(1)], seen: true)),
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      expect(_replies(c), isTrue);
+
+      activityOff = true;
+      expect((await _openActivity(c)).unavailable, isTrue);
+      await pumpEventQueue();
+      expect(_replies(c), isFalse, reason: '活動的 API 說留言沒開');
+      final notifier = c.read(practiceCircleActivityProvider.notifier);
+      await notifier.refresh();
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(server.activityCalls, hasLength(1), reason: '記成沒開之後重整不再送');
+      expect(
+        c.read(practiceCircleActivityProvider).requireValue.unavailable,
+        isTrue,
+      );
+
+      activityOff = false;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(_replies(c), isTrue);
+      expect(server.activityCalls, hasLength(2),
+          reason: '動態再讀到開著，開著的活動頁這時才讀');
+      expect(
+        c.read(practiceCircleActivityProvider).requireValue.unavailable,
+        isFalse,
+      );
+    });
+
+    test('活動頁翻頁讀到留言關了：顯示休息中，一樣記成沒開', () async {
+      var activityOff = false;
+      final server = _Server(
+        activity: (_) => activityOff
+            ? _error(404, 'practice_circle_activity_unavailable')
+            : _ok(_activityPage([_item(1)], nextCursor: 'c2', seen: true)),
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      await _openActivity(c);
+
+      activityOff = true;
+      await c.read(practiceCircleActivityProvider.notifier).loadMore();
+      await pumpEventQueue();
+      expect(server.activityCalls.last['cursor'], 'c2');
+      expect(_replies(c), isFalse);
+      expect(
+        c.read(practiceCircleActivityProvider).requireValue.unavailable,
+        isTrue,
+      );
+      await c.read(practiceCircleActivityProvider.notifier).refresh();
+      expect(server.activityCalls, hasLength(2), reason: '之後重整不再送');
+    });
+
+    test('動態翻頁讀到生活圈關了：也記成留言沒開，活動頁不讀', () async {
+      var circleOff = false;
+      final server = _Server(
+        feed: (_) => circleOff
+            ? _error(400, 'invalid_mode')
+            : _ok(_feedPage(unread: 2, nextCursor: 'f2')),
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      expect(_replies(c), isTrue);
+
+      circleOff = true;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).loadMore();
+      await pumpEventQueue();
+      expect(server.callsOf('practice_circle_feed').last['cursor'], 'f2');
+      expect(
+        c.read(practiceCircleFeedProvider(_forYou)).requireValue.unavailable,
+        isTrue,
+      );
+      expect(_replies(c), isFalse);
+      expect(_unread(c), 2, reason: '沒帶未讀數，數字照舊');
+      expect((await _openActivity(c)).unavailable, isTrue);
+      expect(server.activityCalls, isEmpty);
+    });
+
+    test('活動頁說留言沒開，但比它晚送出的動態讀取說開著：照收開著（號碼照送出的先後）', () async {
+      final activity = _Gate();
+      final feed = _Gate();
+      var gateFeed = false;
+      final server = _Server(
+        feed: (body) => gateFeed ? feed(body) : _ok(_feedPage(unread: 2)),
+        activity: activity.call,
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      c.listen(practiceCircleActivityProvider, (_, __) {});
+      await pumpEventQueue();
+      expect(activity.pending, hasLength(1));
+
+      gateFeed = true;
+      final refreshing =
+          c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(feed.pending, hasLength(1));
+      feed.pending.single.complete(_ok(_feedPage(unread: 2)));
+      await refreshing;
+
+      activity.pending.single.complete(_error(400, 'invalid_mode'));
+      await pumpEventQueue();
+      expect(_replies(c), isTrue, reason: '動態的讀取比較晚送出，它說的開著比較新');
+    });
   });
 
   group('標已讀的號碼與登入世代（#162 主審 P2）', () {

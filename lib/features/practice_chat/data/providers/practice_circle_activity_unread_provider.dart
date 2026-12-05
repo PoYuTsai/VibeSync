@@ -11,7 +11,8 @@
 // - 換帳號、登出，或登出再登入同一個帳號時，之前發出的號碼全部作廢（#162 主審 P2）。
 //
 // 同一份也記著目前帳號的留言開著沒有（動態第一頁的 `features.replies`），規則同數字：活動頁只在
-// 知道開著時才讀（#162 主審 P1）。
+// 知道開著時才讀（#162 主審 P1）。動態翻頁、活動頁的讀取回來說生活圈或留言沒開，也記成沒開
+// （#162 修正的預審 P3）。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'practice_chat_providers.dart';
@@ -25,15 +26,17 @@ class CircleActivityUnreadState {
   /// 活動頁的未讀數；null＝不知道（還沒讀到動態的第一頁，或 server 這次沒帶）。
   final int? unread;
 
-  /// 這個帳號的留言開著沒有：最新一次動態第一頁的 `features.replies`（生活圈關著算沒開）。
-  /// null＝不知道（這次登入還沒讀到動態的第一頁，例如直接打開活動頁的網址）。活動頁只在 true
+  /// 這個帳號的留言開著沒有：送出得最晚、已經回來的那一次讀取說的。動態的第一頁看
+  /// `features.replies`（生活圈關著算沒開）；動態翻頁、活動頁的讀取回來說生活圈或留言沒開，也記成
+  /// 沒開。null＝不知道（這次登入還沒讀到動態的第一頁，例如直接打開活動頁的網址）。活動頁只在 true
   /// 時才讀。
   final bool? replies;
 }
 
 class PracticeCircleActivityUnreadNotifier
     extends Notifier<CircleActivityUnreadState> {
-  /// 發出去的最後一個號碼：動態每次送出第一頁、活動頁每次送出標已讀，都用 [beginRead] 拿一個。
+  /// 發出去的最後一個號碼：動態與活動頁每次送出讀取（第一頁或翻頁；活動頁的第一頁就是標已讀），
+  /// 都用 [beginRead] 拿一個。
   int _issued = 0;
 
   /// 目前的數字是哪一個號碼的：號碼不比它大的回應比目前的數字舊，不收。
@@ -56,13 +59,14 @@ class PracticeCircleActivityUnreadNotifier
     return CircleActivityUnreadState(owner: practiceOwnerId(owner));
   }
 
-  /// 要送出動態的第一頁、或活動頁的標已讀了：拿一個號碼，回來時交給 [observe] 或 [markSeen]。
-  /// 送出前一刻才拿，號碼的先後就是送出的先後。
+  /// 要送出動態或活動頁的讀取了（第一頁或翻頁）：拿一個號碼，回來時交給 [observe] 或
+  /// [markSeen]。送出前一刻才拿，號碼的先後就是送出的先後。
   int beginRead() => ++_issued;
 
   /// 動態的第一頁回來了。[owner] 是發出這次讀取的帳號，[ticket] 是送出前 [beginRead] 拿的
   /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies] 是那一頁的
-  /// `features.replies`（生活圈關著傳 false）。
+  /// `features.replies`（生活圈關著傳 false）。動態翻頁、活動頁的讀取回來說生活圈或留言沒開時，
+  /// 也用它記下留言沒開（[unread] 傳 null、[replies] 傳 false）。
   ///
   /// 帳號對不上（換了帳號）就都不收。號碼不比目前的新也不收：送出之後活動頁標過已讀，這個數字
   /// 可能是標之前的；或比它晚送出的那一次已經先回來了。數字另外是沒帶就不收（不知道不是 0）。
