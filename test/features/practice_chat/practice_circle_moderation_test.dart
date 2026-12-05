@@ -23,6 +23,7 @@ import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
 import 'package:vibesync/core/theme/app_theme.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
@@ -1550,6 +1551,22 @@ void main() {
       expect(server.actionCalls('list_mutes'), hasLength(2));
     });
 
+    test('活動頁的讀取說留言沒開：只記留言沒開，回報與靜音照舊開著，「已靜音」頁照樣讀', () async {
+      final server = _Server(
+        activity: (_) => _error(404, 'practice_circle_activity_unavailable'),
+      );
+      final c = _container(server);
+      c.listen(practiceCircleActivityProvider, (_, __) {});
+      expect((await c.read(practiceCircleActivityProvider.future)).unavailable,
+          isTrue);
+      await pumpEventQueue();
+      final known = c.read(practiceCircleActivityUnreadProvider);
+      expect(known.replies, isFalse);
+      expect(known.reports, isTrue, reason: '活動頁的讀取不說回報與靜音開著沒有：不動它');
+      expect((await open(c)).unavailable, isFalse);
+      expect(server.actionCalls('list_mutes'), hasLength(1));
+    });
+
     test('動態翻頁讀到生活圈關了：也記成回報與靜音沒開，「已靜音」頁不讀', () async {
       var circleOff = false;
       final server = _Server(
@@ -1589,6 +1606,52 @@ void main() {
       await pumpEventQueue();
       expect(c.read(practiceCircleActivityUnreadProvider).reports, isTrue,
           reason: '比較早送出的那一次不蓋過比較晚送出的');
+    });
+
+    test('同一個帳號登出再登入：上一次登入還在路上的動態讀取，回來時不收回報與靜音的開關', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final feedGate = _Gate();
+      var gateFeed = false;
+      final server = _Server(
+        feed: (body) => gateFeed ? feedGate(body) : _ok(_feedPage()),
+      );
+      final c = _container(server, owner: owner.stream, knowFeatures: false);
+      owner.add('user-1');
+      await loadFeed(c);
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isTrue);
+
+      // 上一次登入：動態的重整送出了，還沒回來。
+      gateFeed = true;
+      final refresh =
+          c.read(practiceCircleFeedProvider(forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(feedGate.pending, hasLength(1));
+
+      // 登出再登入同一個帳號；新登入的動態也還沒回來。
+      owner.add(null);
+      await pumpEventQueue();
+      owner.add('user-1');
+      await pumpEventQueue();
+      expect(feedGate.pending, hasLength(2));
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isNull);
+
+      // 上一次登入的讀取先回來：帳號一樣，也不收。
+      feedGate.pending.first.complete(_ok(_feedPage()));
+      await refresh;
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isNull,
+          reason: '上一次登入的讀取不收');
+      expect((await open(c)).unavailable, isTrue);
+      expect(server.actionCalls('list_mutes'), isEmpty);
+
+      // 新登入的讀取回來，才知道開著、才讀。
+      feedGate.pending.last.complete(_ok(_feedPage()));
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).reports, isTrue);
+      expect((await c.read(practiceCircleMuteListProvider.future)).unavailable,
+          isFalse);
+      expect(server.actionCalls('list_mutes'), hasLength(1));
     });
 
     test('重新讀的期間取消成功、重新讀的比較晚回來：取消的那一筆照樣不列；之後才開始的讀取照 server 的（預審 P3）',
@@ -1662,6 +1725,12 @@ void main() {
           findsOneWidget,
         );
         expect(tester.takeException(), isNull, reason: '沒有超出邊界');
+        // 比螢幕的 9/16 高也不截：底部選單跟著長高，五個原因不用捲就都看得到。
+        final reasons = tester.state<ScrollableState>(find.descendant(
+          of: find.byKey(const ValueKey('circle-report-reasons')),
+          matching: find.byType(Scrollable),
+        ));
+        expect(reasons.position.maxScrollExtent, 0, reason: '整份放得下，不用捲');
         const other = ValueKey('circle-report-reason-other');
         await tester.ensureVisible(find.byKey(other));
         await _settle(tester);
@@ -1687,6 +1756,21 @@ void main() {
       await _settle(tester);
       expect(_key('circle-post-$_postA'), findsOneWidget);
       expect(find.byType(CircleMoreButton), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.moreKey), findsNothing);
+    });
+
+    testWidgets('還沒讀到動態（第一次載入中、讀取失敗）：不知道回報與靜音開不開，右上角沒有「⋯」',
+        (tester) async {
+      _tallScreen(tester);
+      final gate = _Gate();
+      await tester.pumpWidget(_app(_Server(feed: gate.call)));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.moreKey), findsNothing);
+
+      gate.pending.single.complete(_error(500, 'internal_error'));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget);
       expect(find.byKey(PracticeCircleFeedScreen.moreKey), findsNothing);
     });
 
