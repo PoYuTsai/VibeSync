@@ -193,7 +193,8 @@ export const CIRCLE_BACKGROUND_DEADLINE_MS = 25_000;
  */
 export const CIRCLE_LIKES_READ_DEADLINE_MS = 1_500;
 /**
- * 讀靜音名單的期限（PR-7d，同上的先例）：動態、串詳情、個人頁與送出留言都要等它。查詢變慢或連線
+ * 讀靜音名單的期限（PR-7d，同上的先例）：動態、串詳情、個人頁、送出留言與已靜音清單（PR-7f）都要
+ * 等它。查詢變慢或連線
  * 停住時，過了就取消、記一筆，回錯誤讓 App 重試（跟讀不到一樣，不回含有被靜音內容的一頁）。
  * `get_practice_circle_user_state` 除了讀那一列，也數活動頁的未讀與今天送了幾則（PR-7e；兩個 COUNT
  * 都在這位使用者 30 天內的留言裡數，未讀那個每一筆 AI 列另外比對靜音名單），正常遠低於這個數。只要
@@ -236,7 +237,8 @@ export interface CircleHandlerDeps {
    */
   repliesEnabled?: boolean;
   /**
-   * `MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"：收 `practice_circle_report`（回報、靜音與取消靜音）、
+   * `MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"：收 `practice_circle_report`（回報、靜音與取消靜音，
+   * PR-7f 起也讀已靜音清單）、
    * 讀靜音名單來過濾動態、串與個人頁，`features.reports` 是 true（PR-7d）。沒給或 false 時完全
    * 不碰使用者狀態與回報，回應跟之前一樣。
    */
@@ -968,7 +970,7 @@ async function readUserState(
   };
 }
 
-/** 只要靜音名單（個人頁、送出留言）：同 `readUserState`，讀不到回 null。 */
+/** 只要靜音名單（個人頁、送出留言、已靜音清單）：同 `readUserState`，讀不到回 null。 */
 async function readMute(
   deps: CircleHandlerDeps,
   userId: string,
@@ -2140,8 +2142,9 @@ async function setMute(
  *   生活圈，只是照樣算在 200 個的上限裡。她要抽到才列（D10，同個人頁）；靜音她的時候一定抽到了，
  *   抽到的紀錄也只增不減，正常都會列。
  * - `topics` 是 `{topic, label}`（同熱門話題）。
- * - 讀不到名單（讀不到、形狀不對或過了期限，同動態）、或名單裡有她而讀不到抽到哪幾位時回 500，
- *   App 可以重試。
+ * - 讀不到名單（讀不到、形狀不對或過了期限，同動態，記 `practice_circle_mute_*`）回 500，App 可以
+ *   重試。名單裡有她而讀不到抽到哪幾位時也回 500，記 `practice_circle_mute_list_drawn_unavailable`
+ *   （這一筆讀取沒有另外的期限，同個人頁）。
  * - 只是讀：不計限流、不寫任何東西、不記回報的 log。
  */
 async function listMutes(
@@ -2159,6 +2162,7 @@ async function listMutes(
     ? await drawnProfileIds(deps.supabase, userId)
     : new Set<string>();
   if (drawn === null) {
+    logWarn("practice_circle_mute_list_drawn_unavailable", {});
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
   const list = circleMuteList(mute, (authorId) => {

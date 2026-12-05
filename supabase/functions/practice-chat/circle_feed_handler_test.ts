@@ -6088,35 +6088,53 @@ Deno.test("已靜音清單：名單裡沒有她就不讀抽到哪幾位；什麼
   }
 });
 
-Deno.test("已靜音清單讀不到：名單讀不到或形狀不對、名單裡有她而讀不到抽到哪幾位回 500 讓 App 重試；沒有她時抽到的讀不到也照回", async () => {
+Deno.test("已靜音清單讀不到：名單讀不到或形狀不對、名單裡有她而讀不到抽到哪幾位回 500 讓 App 重試，各記一筆；沒有她（路人、城市帳號）時不讀抽到的，讀不到也照回", async () => {
   const failed = [500, { error: "practice_circle_failed" }];
-  const cases: Array<[string, FakeOptions, number]> = [
-    ["名單讀不到", { ...BASIC, muteReadError: true }, 500],
+  const cases: Array<[string, FakeOptions, number, string[]]> = [
+    ["名單讀不到", { ...BASIC, muteReadError: true }, 500, [
+      "practice_circle_mute_unavailable",
+    ]],
     ["名單的形狀不對", {
       ...BASIC,
       userState: { muted_authors: "pb_002" },
-    }, 500],
+    }, 500, ["practice_circle_mute_unavailable"]],
     ["有她、抽到的讀不到", {
       ...BASIC,
       muted: { authors: ["pb_002", DRAWN] },
       drawError: true,
-    }, 500],
+    }, 500, ["practice_circle_mute_list_drawn_unavailable"]],
+    // 城市帳號不是她：不讀抽到的（預審 P3，`kind !== "passerby"` 這種改法要被抓到）。
     ["沒有她、抽到的讀不到", {
       ...BASIC,
-      muted: { authors: ["pb_002"] },
+      muted: { authors: ["pb_002", "city_weather"] },
       drawError: true,
-    }, 200],
+    }, 200, []],
   ];
-  for (const [label, options, status] of cases) {
-    const res = await call("practice_circle_report", LIST_MUTES, options, REPORTS_ON);
+  for (const [label, options, status, events] of cases) {
+    const { result: res, lines } = await withLogs(() =>
+      call("practice_circle_report", LIST_MUTES, options, REPORTS_ON)
+    );
     if (status === 500) {
       assertEquals([res.status, res.json], failed, label);
     } else {
       assertEquals([res.status, res.json], [200, {
-        authors: [circleAuthorView("passerby", "pb_002")],
+        authors: [
+          circleAuthorView("city", "city_weather"),
+          circleAuthorView("passerby", "pb_002"),
+        ],
         topics: [],
       }], label);
     }
+    assertEquals(
+      lines.map((line) => JSON.parse(line).event),
+      events,
+      `${label}：記的 log`,
+    );
+    assertEquals(
+      res.selects.some((s) => s.table === "practice_profile_draw_events"),
+      label === "有她、抽到的讀不到",
+      `${label}：名單裡有她才讀抽到哪幾位`,
+    );
     assert(
       !res.calls.some((c) => c.fn === "increment_model_usage"),
       `${label}：不算限流`,
