@@ -20,6 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
+import 'package:vibesync/core/theme/app_theme.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
@@ -527,6 +528,39 @@ void _tallScreen(WidgetTester tester) {
   tester.view.physicalSize = const Size(800, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+}
+
+/// 只放一個打開「⋯」選單的按鈕，用 App 的深色主題：量選單本身放不放得下。
+Widget _menuHost(_Server server, CircleModerationSubject subject) {
+  return ProviderScope(
+    overrides: [
+      practiceCollectionOwnerProvider.overrideWith(
+        (ref) => Stream<String?>.value('user-1'),
+      ),
+      practiceChatApiServiceProvider.overrideWithValue(
+        PracticeChatApiService(invoker: server.invoke),
+      ),
+    ],
+    child: MaterialApp(
+      theme: AppTheme.darkTheme,
+      home: Scaffold(
+        body: Consumer(
+          builder: (context, ref, _) {
+            // 同畫面：一直看著共用的靜音狀態。
+            ref.watch(practiceCircleModerationProvider);
+            return Center(
+              child: TextButton(
+                key: const ValueKey('open-menu'),
+                onPressed: () =>
+                    showCircleModerationMenu(context, ref, subject),
+                child: const Text('⋯'),
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }
 
 /// 生活圈留言的同意（規格 12.1）：[granted] 是 false 時第一次送出會先問。
@@ -1591,6 +1625,58 @@ void main() {
     });
   });
 
+  group('選單的大小', () {
+    for (final scale in [1.3, 2.0]) {
+      testWidgets('375×667、字放大 $scale 倍：選單與回報原因放不下時可以捲，「其他」點得到（預審 P2）',
+          (tester) async {
+        tester.view.physicalSize = const Size(375, 667);
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final server = _Server();
+        await tester.pumpWidget(_menuHost(
+          server,
+          CircleModerationSubject(
+            author: _authorOf(_kai()),
+            kind: CircleReportTargetKind.post,
+            targetKey: _postB,
+            topicCode: 'D01',
+            topicLabel: '美食',
+          ),
+        ));
+        await _settle(tester);
+
+        await tester.tap(find.byKey(const ValueKey('open-menu')));
+        await _settle(tester);
+        expect(find.byKey(_menuKey), findsOneWidget);
+        expect(tester.takeException(), isNull, reason: '沒有超出邊界');
+        await tester.ensureVisible(find.byKey(_muteTopicItem));
+        await _settle(tester);
+        expect(find.byKey(_muteTopicItem).hitTestable(), findsOneWidget);
+
+        await _tapKey(tester, _reportItem);
+        expect(
+          find.byKey(const ValueKey('circle-report-reasons')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull, reason: '沒有超出邊界');
+        const other = ValueKey('circle-report-reason-other');
+        await tester.ensureVisible(find.byKey(other));
+        await _settle(tester);
+        expect(find.byKey(other).hitTestable(), findsOneWidget);
+        await _tapKey(tester, other);
+        expect(server.actionCalls('report').single, {
+          'mode': 'practice_circle_report',
+          'action': 'report',
+          'targetKey': _postB,
+          'reason': 'other',
+        });
+        expect(tester.takeException(), isNull);
+      });
+    }
+  });
+
   group('動態', () {
     testWidgets('回報與靜音沒開：貼文沒有「⋯」，右上角也沒有「已靜音」', (tester) async {
       _tallScreen(tester);
@@ -1755,6 +1841,47 @@ void main() {
       expect(_key('circle-post-$_postB'), findsOneWidget);
       expect(_snack('沒有改成功，再試一次'), findsOneWidget);
       expect(server.actionCalls('mute'), hasLength(1));
+    });
+
+    testWidgets('選單開著的期間送完了：那一項不用重開就能再按（照最新的狀態畫，預審 P3）',
+        (tester) async {
+      _tallScreen(tester);
+      final gate = _Gate();
+      final server = _Server(mute: gate.call);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await _openMenu(tester, _key('circle-post-more-$_postB'));
+      await _tapKey(tester, _muteItem);
+      await _tapKey(tester, _confirmOk);
+      await _openMenu(tester, _key('circle-post-more-$_postB'));
+      expect(_itemEnabled(tester, _muteItem), isFalse);
+
+      gate.pending.single.complete(_error(500, 'practice_circle_failed'));
+      await _settle(tester);
+      expect(find.byKey(_menuKey), findsOneWidget);
+      expect(_itemEnabled(tester, _muteItem), isTrue);
+    });
+
+    testWidgets('貼文的「⋯」：點得到的範圍是 44×44，螢幕閱讀器念「回報或靜音」（預審 P3）',
+        (tester) async {
+      _tallScreen(tester);
+      await tester.pumpWidget(_app(_Server()));
+      await _settle(tester);
+      final more = _key('circle-post-more-$_postB');
+      expect(kCircleMoreButtonSize, 44);
+      expect(tester.getSize(more), const Size(44, 44));
+
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
+      expect(
+        tester.getSemantics(more),
+        isSemantics(
+          tooltip: CircleMoreButton.label,
+          isButton: true,
+          hasTapAction: true,
+        ),
+      );
+      semantics.dispose();
     });
 
     testWidgets('右上角的「⋯」→「已靜音」：打開已靜音頁，讀 server 的清單（開著沒有看動態的第一頁）',

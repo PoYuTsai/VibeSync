@@ -72,7 +72,8 @@ class CircleModerationSubject {
   }
 }
 
-/// 「⋯」按鈕：小一點，跟名字那一行一樣高。
+/// 「⋯」按鈕：點得到的範圍是 44×44（iOS 建議的最小值，預審 P3）。貼文作者那一行跟著高到 44；
+/// 留言的「⋯」放在名字那一行旁邊的另一欄，不影響行高。
 class CircleMoreButton extends StatelessWidget {
   const CircleMoreButton({super.key, required this.onPressed});
 
@@ -92,11 +93,19 @@ class CircleMoreButton extends StatelessWidget {
         color: AppColors.onBackgroundSecondary.withValues(alpha: 0.78),
       ),
       padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      constraints: const BoxConstraints.tightFor(width: 36, height: 28),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      constraints: const BoxConstraints.tightFor(
+        width: kCircleMoreButtonSize,
+        height: kCircleMoreButtonSize,
+      ),
     );
   }
 }
+
+/// 「⋯」按鈕的寬與高。
+const double kCircleMoreButtonSize = 44;
 
 /// 確認窗的內文：之後去哪裡取消（入口在動態右上角的「⋯」）。
 const String kCircleMuteUndoHint = '想再看到的時候，到動態右上角「⋯」的「已靜音」取消。';
@@ -115,11 +124,8 @@ Future<void> showCircleModerationMenu(
   WidgetRef ref,
   CircleModerationSubject subject,
 ) async {
-  final moderation = ref.read(practiceCircleModerationProvider);
   final author = subject.author;
   final authorTarget = CircleMuteTarget.author(author.id);
-  final authorMuted =
-      moderation.authorMuted(author.id, server: subject.serverMuted);
   final topicCode = subject.topicCode;
   final topicLabel = subject.topicLabel;
   final topicTarget = topicCode != null && topicLabel != null
@@ -129,46 +135,56 @@ Future<void> showCircleModerationMenu(
     context: context,
     backgroundColor: AppColors.brandInk,
     showDragHandle: true,
-    builder: (sheetContext) => SafeArea(
-      child: Column(
-        key: const ValueKey('circle-moderation-menu'),
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _SheetItem(
-            key: const ValueKey('circle-moderation-report'),
-            icon: Icons.flag_outlined,
-            label: subject.kind.label,
-            onTap: () => Navigator.of(sheetContext).pop(_MenuAction.report),
-          ),
-          _SheetItem(
-            key: ValueKey(
-              authorMuted ? 'circle-moderation-unmute' : 'circle-moderation-mute',
-            ),
-            icon: authorMuted
-                ? Icons.volume_up_outlined
-                : Icons.volume_off_outlined,
-            label: authorMuted
-                ? '取消靜音${author.displayName}'
-                : '靜音${author.displayName}',
-            onTap: moderation.isPending(authorTarget)
-                ? null
-                : () => Navigator.of(sheetContext).pop(
-                      authorMuted ? _MenuAction.unmute : _MenuAction.mute,
-                    ),
-          ),
-          if (topicTarget != null &&
-              !moderation.topicMuted(topicTarget.value))
+    // 字放大或小螢幕時整份放不下：可以捲、上緣不蓋到狀態列（預審 P2）。
+    isScrollControlled: true,
+    useSafeArea: true,
+    // 開著的期間照最新的狀態畫：送出中的那一項送完就能再按（預審 P3）。
+    builder: (sheetContext) => Consumer(
+      builder: (_, ref, __) {
+        final moderation = ref.watch(practiceCircleModerationProvider);
+        final authorMuted =
+            moderation.authorMuted(author.id, server: subject.serverMuted);
+        return _MenuBody(
+          key: const ValueKey('circle-moderation-menu'),
+          children: [
             _SheetItem(
-              key: const ValueKey('circle-moderation-mute-topic'),
-              icon: Icons.visibility_off_outlined,
-              label: '不想看「$topicLabel」',
-              onTap: moderation.isPending(topicTarget)
-                  ? null
-                  : () => Navigator.of(sheetContext).pop(_MenuAction.muteTopic),
+              key: const ValueKey('circle-moderation-report'),
+              icon: Icons.flag_outlined,
+              label: subject.kind.label,
+              onTap: () => Navigator.of(sheetContext).pop(_MenuAction.report),
             ),
-          const SizedBox(height: 8),
-        ],
-      ),
+            _SheetItem(
+              key: ValueKey(
+                authorMuted
+                    ? 'circle-moderation-unmute'
+                    : 'circle-moderation-mute',
+              ),
+              icon: authorMuted
+                  ? Icons.volume_up_outlined
+                  : Icons.volume_off_outlined,
+              label: authorMuted
+                  ? '取消靜音${author.displayName}'
+                  : '靜音${author.displayName}',
+              onTap: moderation.isPending(authorTarget)
+                  ? null
+                  : () => Navigator.of(sheetContext).pop(
+                        authorMuted ? _MenuAction.unmute : _MenuAction.mute,
+                      ),
+            ),
+            if (topicTarget != null &&
+                !moderation.topicMuted(topicTarget.value))
+              _SheetItem(
+                key: const ValueKey('circle-moderation-mute-topic'),
+                icon: Icons.visibility_off_outlined,
+                label: '不想看「$topicLabel」',
+                onTap: moderation.isPending(topicTarget)
+                    ? null
+                    : () => Navigator.of(sheetContext)
+                        .pop(_MenuAction.muteTopic),
+              ),
+          ],
+        );
+      },
     ),
   );
   if (action == null || !context.mounted) return;
@@ -207,40 +223,38 @@ Future<void> _report(
     context: context,
     backgroundColor: AppColors.brandInk,
     showDragHandle: true,
-    builder: (sheetContext) => SafeArea(
-      child: Column(
-        key: const ValueKey('circle-report-reasons'),
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
-            child: Text(
-              subject.kind.label,
-              style: AppTypography.titleMedium.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-              ),
+    // 五個原因在 iPhone SE 或字放大時放不下：可以捲，「其他」一定點得到（預審 P2）。
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetContext) => _MenuBody(
+      key: const ValueKey('circle-report-reasons'),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+          child: Text(
+            subject.kind.label,
+            style: AppTypography.titleMedium.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w800,
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-            child: Text(
-              '選一個原因',
-              style: AppTypography.bodySmall.copyWith(
-                color: AppColors.onBackgroundSecondary.withValues(alpha: 0.78),
-              ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          child: Text(
+            '選一個原因',
+            style: AppTypography.bodySmall.copyWith(
+              color: AppColors.onBackgroundSecondary.withValues(alpha: 0.78),
             ),
           ),
-          for (final reason in CircleReportReason.values)
-            _SheetItem(
-              key: ValueKey('circle-report-reason-${reason.wireName}'),
-              label: reason.label,
-              onTap: () => Navigator.of(sheetContext).pop(reason),
-            ),
-          const SizedBox(height: 8),
-        ],
-      ),
+        ),
+        for (final reason in CircleReportReason.values)
+          _SheetItem(
+            key: ValueKey('circle-report-reason-${reason.wireName}'),
+            label: reason.label,
+            onTap: () => Navigator.of(sheetContext).pop(reason),
+          ),
+      ],
     ),
   );
   if (reason == null || !context.mounted) return;
@@ -323,6 +337,26 @@ Future<void> circleSetMuted(
   messenger
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(feedback.message)));
+}
+
+/// 底部選單的內容：放不下時可以捲（小螢幕或字放大，預審 P2），底下留一點空。
+class _MenuBody extends StatelessWidget {
+  const _MenuBody({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [...children, const SizedBox(height: 8)],
+        ),
+      ),
+    );
+  }
 }
 
 /// 底部選單的一列。[onTap] 是 null 時停用（同一個對象還在送）。
