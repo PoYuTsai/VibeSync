@@ -9,7 +9,12 @@
 // - 你自己點進去的地方照常打得開：被靜音帳號的個人頁（回 `muted`，App 在那裡取消靜音）、它的
 //   貼文與串詳情；話題靜音只管動態。被靜音帳號的貼文整串不收留言（`canReply` 是 false）。
 // - 只影響顯示與送出：AI 回覆的生成照常（上文用沒過濾的留言），取消靜音就看得到。
-import { isCircleDomainCode } from "./circle_content_types.ts";
+// - 已靜音清單（PR-7f，修訂三十五）：App 的「已靜音」頁讀它，一個個取消；換手機也對得上。
+import {
+  type CircleDomainCode,
+  circleDomainLabel,
+  isCircleDomainCode,
+} from "./circle_content_types.ts";
 import {
   CIRCLE_COMMENT_SUFFIX_RE,
   CIRCLE_NODE_REF_RE,
@@ -39,6 +44,34 @@ export const CIRCLE_NO_MUTE: CircleMuteState = {
   topics: new Set<string>(),
 };
 
+/** 已靜音清單的一個話題（跟熱門話題同一個形）。 */
+export interface CircleMutedTopic {
+  topic: CircleDomainCode;
+  label: string;
+}
+
+/**
+ * 已靜音清單（PR-7f）：最近靜音的在前。M2 照靜音的先後往陣列後面接，取消靜音時其他的順序不變；
+ * `getCircleUserState` 照陣列的順序建 Set（Set 保留放進去的順序），所以倒過來就是最近的在前。
+ * - 帳號交給 `authorOf` 換成作者卡，回 null 的不列（呼叫端決定：不在名冊了、她沒抽到）。
+ * - 話題只列認得的領域代碼，帶 App 上的話題名（同熱門話題）。
+ */
+export function circleMuteList<A>(
+  mute: CircleMuteState,
+  authorOf: (authorId: string) => A | null,
+): { authors: A[]; topics: CircleMutedTopic[] } {
+  const authors = [...mute.authors].reverse().flatMap((authorId) => {
+    const author = authorOf(authorId);
+    return author === null ? [] : [author];
+  });
+  const topics = [...mute.topics].reverse().flatMap((code) =>
+    isCircleDomainCode(code)
+      ? [{ topic: code, label: circleDomainLabel(code) }]
+      : []
+  );
+  return { authors, topics };
+}
+
 /** 動態裡要拿掉的貼文：作者被靜音，或話題被靜音（她的貼文沒有話題，只看作者）。 */
 export function circlePostMuted(
   post: { authorId: string; topic: string | null },
@@ -64,7 +97,8 @@ export type CircleReportRequest =
     reason: CircleReportReason;
     target: CircleReportTarget;
   }
-  | { action: "mute"; muteKind: CircleMuteKind; value: string; muted: boolean };
+  | { action: "mute"; muteKind: CircleMuteKind; value: string; muted: boolean }
+  | { action: "list_mutes" };
 
 /** 回報對象的鍵（跟 M2 的 CHECK 同一個形：留言與分支節點都只收正規形）；認不得回 null。 */
 export function circleReportTargetOf(key: string): CircleReportTarget | null {
@@ -90,7 +124,8 @@ function present(value: unknown): boolean {
 
 /**
  * `{action: "report", targetKey, reason}`，或 `{action: "mute", authorId | topic, muted}`（帳號與
- * 話題剛好給一個；`muted: false` 是取消靜音）。格式不對回 null（400）。
+ * 話題剛好給一個；`muted: false` 是取消靜音），或讀已靜音清單的 `{action: "list_mutes"}`（PR-7f，
+ * 其他欄位不看）。格式不對回 null（400）。
  */
 export function parseCircleReportRequest(
   body: Record<string, unknown>,
@@ -127,5 +162,6 @@ export function parseCircleReportRequest(
       ? { action: "mute", muteKind: "topic", value: topic, muted }
       : null;
   }
+  if (body.action === "list_mutes") return { action: "list_mutes" };
   return null;
 }
