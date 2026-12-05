@@ -254,13 +254,18 @@ class _Gate {
   }
 }
 
-/// 測試的起點：這次登入已經從動態知道留言開著（直接打開活動頁的測試用）。不知道的情況另外測
-/// （`knowReplies: false`，留言開關照產品程式碼從動態的第一頁來）。
+/// 測試的起點：第一個登入的帳號已經從動態知道留言開著（直接打開活動頁的測試用）。只放第一次：
+/// 換帳號、登出再登入之後照產品程式碼變回不知道，要底下的動態再讀過第一頁才知道（#162 修正的
+/// 預審 P3）。不知道的情況另外測（`knowReplies: false`，留言開關照產品程式碼從動態的第一頁來）。
 class _RepliesKnownUnread extends PracticeCircleActivityUnreadNotifier {
+  /// 放過了沒有：同一個 notifier 換帳號時會再跑一次 build。
+  bool _seeded = false;
+
   @override
   CircleActivityUnreadState build() {
     final state = super.build();
-    if (state.owner == null) return state;
+    if (state.owner == null || _seeded) return state;
+    _seeded = true;
     return CircleActivityUnreadState(owner: state.owner, replies: true);
   }
 }
@@ -1240,8 +1245,10 @@ void main() {
         if (body['cursor'] == 'c2') return more(body);
         return _ok(_activityPage(first, nextCursor: 'c2', seen: true));
       });
-      final c = _container(server, owner: owner.stream);
+      // 底下有動態（同產品）：換帳號後動態重新讀到新帳號的留言開著，活動頁才讀新帳號的。
+      final c = _container(server, owner: owner.stream, knowReplies: false);
       owner.add('user-1');
+      await _loadFeed(c);
       await _openActivity(c);
       final loading = c.read(practiceCircleActivityProvider.notifier).loadMore();
       await pumpEventQueue();
@@ -1523,23 +1530,27 @@ void main() {
       );
     });
 
-    testWidgets('換帳號的第一個 frame 就不顯示前一個帳號的活動；新帳號的讀回來才顯示', (tester) async {
+    testWidgets('換帳號：第一個 frame 就不顯示前一個帳號的活動；底下的動態讀到新帳號的留言開著才讀，讀回來才顯示',
+        (tester) async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
-      final gate = _Gate();
+      final feedGate = _Gate();
+      final activityGate = _Gate();
       var gated = false;
       final server = _Server(
+        feed: (body) => gated ? feedGate(body) : _ok(_feedPage(unread: 3)),
         activity: (body) => gated
-            ? gate(body)
+            ? activityGate(body)
             : _ok(_activityPage([_item(1, unread: true)], seen: true)),
       );
-      await tester.pumpWidget(_app(
-        server,
-        home: const PracticeCircleActivityScreen(),
-        owner: owner.stream,
-      ));
+      // 從動態的鈴鐺進來（同產品）：動態留在底下，換帳號後重新讀第一頁。
+      await tester.pumpWidget(
+        _app(server, owner: owner.stream, knowReplies: false),
+      );
       owner.add('user-1');
       await _settle(tester);
+      await tester.tap(find.byKey(CircleActivityBell.buttonKey));
+      await _settle(tester, 12);
       expect(_tile(1), findsOneWidget);
 
       gated = true;
@@ -1549,19 +1560,28 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(_tile(1), findsNothing, reason: 'user-1 的活動不給 user-2 看');
+
+      // 還不知道 user-2 的留言開著：不讀，顯示休息中（同直接打開網址）。iOS 登出會回登入頁、
+      // 關掉這些畫面，平常走不到這裡。
+      await _settle(tester);
       expect(
-        find.byKey(PracticeCircleActivityScreen.loadingKey),
+        find.byKey(PracticeCircleActivityScreen.unavailableKey),
         findsOneWidget,
       );
+      expect(server.activityCalls, hasLength(1));
 
+      feedGate.pending.single.complete(_ok(_feedPage(unread: 1)));
       await _settle(tester);
-      gate.pending.single.complete(_ok(_activityPage([_item(2)], seen: true)));
+      expect(server.activityCalls, hasLength(2),
+          reason: '底下的動態讀到 user-2 的留言開著，這時才讀');
+      expect(server.activityCalls.last['markSeen'], isTrue,
+          reason: '新帳號的第一頁也要標已讀');
+
+      activityGate.pending.single
+          .complete(_ok(_activityPage([_item(2)], seen: true)));
       await _settle(tester);
       expect(_tile(2), findsOneWidget);
       expect(_tile(1), findsNothing);
-      expect(server.activityCalls, hasLength(2));
-      expect(server.activityCalls.last['markSeen'], isTrue,
-          reason: '新帳號的第一頁也要標已讀');
     });
 
     testWidgets('活動的請求逾時：顯示讀不到、可以重試；逾時之後才回來的已讀不歸零', (tester) async {
