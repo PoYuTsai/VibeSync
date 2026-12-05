@@ -25,6 +25,7 @@ import '../features/keyboard/presentation/screens/keyboard_setup_screen.dart';
 import '../features/opener/presentation/screens/opening_rescue_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_chat_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_collection_screen.dart';
+import '../features/practice_chat/presentation/screens/practice_circle_activity_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_thread_screen.dart';
@@ -137,9 +138,16 @@ PracticeCollectionScreen buildPracticeCollectionScreen(Uri uri) =>
 /// 生活圈的串詳情與個人頁（唯讀，生活圈規格 14.1）：鍵與帳號 id 都走查詢參數（貼文鍵含
 /// `:` 與 `#`），由 `circle_navigation.dart` 統一 encode。抽成函式，測試才驗得到正式路由
 /// 真的把參數接上。
+///
+/// 從活動頁點進來的另外帶 `focus`（要捲到的那一則；格式由畫面檢查，不對就不捲）與
+/// `from=activity`（那一串看不到時換成活動頁的字），PR-8c。
 @visibleForTesting
 PracticeCircleThreadScreen buildPracticeCircleThreadScreen(Uri uri) =>
-    PracticeCircleThreadScreen(postKey: uri.queryParameters['key'] ?? '');
+    PracticeCircleThreadScreen(
+      postKey: uri.queryParameters['key'] ?? '',
+      focusKey: uri.queryParameters['focus'],
+      fromActivity: uri.queryParameters['from'] == 'activity',
+    );
 
 @visibleForTesting
 PracticeCircleProfileScreen buildPracticeCircleProfileScreen(Uri uri) =>
@@ -322,6 +330,11 @@ final router = GoRouter(
     GoRoute(
       path: '/practice-moments/profile',
       builder: (context, state) => buildPracticeCircleProfileScreen(state.uri),
+    ),
+    // 生活圈的活動頁（PR-8c）：誰回了你、誰按了你的讚；點一筆進那一串。
+    GoRoute(
+      path: '/practice-moments/activity',
+      builder: (context, state) => const PracticeCircleActivityScreen(),
     ),
     GoRoute(
       path: '/practice-night-market',

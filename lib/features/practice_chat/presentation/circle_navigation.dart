@@ -1,4 +1,4 @@
-// 生活圈的導覽（feed、串詳情、個人頁共用）。
+// 生活圈的導覽（feed、串詳情、個人頁、活動頁共用）。
 //
 // 鍵含 `:` 與 `#`（5.1），一律 URL encode（規格 14.1）。
 import 'package:flutter/widgets.dart';
@@ -7,16 +7,42 @@ import 'package:go_router/go_router.dart';
 
 import '../data/providers/practice_chat_providers.dart';
 
-/// 串詳情的路由。
-String circleThreadLocation(String postKey) =>
-    '/practice-moments/thread?key=${Uri.encodeQueryComponent(postKey)}';
+/// 活動頁的路由（PR-8c）。
+const String circleActivityLocation = '/practice-moments/activity';
+
+/// 串詳情的路由。從活動頁點進來的帶 [focus]（要捲到的那一則）與 `from=activity`
+/// （[fromActivity]：那一串看不到時換成活動頁的字），PR-8c。
+String circleThreadLocation(
+  String postKey, {
+  String? focus,
+  bool fromActivity = false,
+}) {
+  final query = [
+    'key=${Uri.encodeQueryComponent(postKey)}',
+    if (focus != null && focus.isNotEmpty)
+      'focus=${Uri.encodeQueryComponent(focus)}',
+    if (fromActivity) 'from=activity',
+  ];
+  return '/practice-moments/thread?${query.join('&')}';
+}
 
 /// 個人頁的路由。
 String circleProfileLocation(String authorId) =>
     '/practice-moments/profile?id=${Uri.encodeQueryComponent(authorId)}';
 
-void openCircleThread(BuildContext context, String postKey) {
-  context.push(circleThreadLocation(postKey));
+void openCircleThread(
+  BuildContext context,
+  String postKey, {
+  String? focus,
+  bool fromActivity = false,
+}) {
+  context.push(
+    circleThreadLocation(postKey, focus: focus, fromActivity: fromActivity),
+  );
+}
+
+void openCircleActivity(BuildContext context) {
+  context.push(circleActivityLocation);
 }
 
 void openCircleProfile(BuildContext context, String authorId) {
