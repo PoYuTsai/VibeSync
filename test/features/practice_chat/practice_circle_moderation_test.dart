@@ -1555,6 +1555,40 @@ void main() {
       expect(c.read(practiceCircleActivityUnreadProvider).reports, isTrue,
           reason: '比較早送出的那一次不蓋過比較晚送出的');
     });
+
+    test('重新讀的期間取消成功、重新讀的比較晚回來：取消的那一筆照樣不列；之後才開始的讀取照 server 的（預審 P3）',
+        () async {
+      final listGate = _Gate();
+      var gated = false;
+      final server = _Server(
+        listMutes: (body) => gated ? listGate(body) : _ok(_muteList()),
+      );
+      final c = _container(server);
+      await open(c);
+      final notifier = c.read(practiceCircleMuteListProvider.notifier);
+
+      gated = true;
+      final refresh = notifier.refresh();
+      await pumpEventQueue();
+      expect(listGate.pending, hasLength(1));
+      expect(await notifier.unmute(_mimiTarget), CircleMuteFeedback.unmuted);
+      expect(authorIds(c), ['pb_003']);
+
+      // server 在取消之前就讀好了：那一份還有米米。
+      listGate.pending.single.complete(_ok(_muteList()));
+      await refresh;
+      expect(authorIds(c), ['pb_003']);
+      expect(
+        c.read(practiceCircleMuteListProvider).requireValue.list.topics,
+        hasLength(1),
+        reason: '只拿掉取消的那一筆',
+      );
+
+      gated = false;
+      await notifier.refresh();
+      expect(authorIds(c), ['pb_002', 'pb_003'],
+          reason: '取消之後才開始讀：server 還列著就照列（例如在別的裝置又靜音了）');
+    });
   });
 
   group('動態', () {

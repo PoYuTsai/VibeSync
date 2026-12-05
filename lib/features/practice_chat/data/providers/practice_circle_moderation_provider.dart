@@ -346,9 +346,17 @@ class PracticeCircleMuteListNotifier
   int _generation = 0;
   final PracticeBuildTracker _builds = PracticeBuildTracker();
 
+  /// 號碼：每次開始讀清單、每次取消成功都拿一個（照先後往上加）。
+  int _seq = 0;
+
+  /// 這一份（目前帳號）取消成功的對象，與取消成功時拿的號碼。比它早開始的讀取回來時照樣不列：
+  /// server 可能在取消之前就讀好了（預審 P3）。
+  final Map<CircleMuteTarget, int> _unmutedAt = {};
+
   @override
   Future<CircleMuteListState> build() {
     _generation++;
+    _unmutedAt.clear();
     // 回報與靜音開著沒有變了就重建（只看這一項）。在 await 之前 watch。
     ref.watch(practiceCircleActivityUnreadProvider.select((s) => s.reports));
     return _builds.track(_load(read: false));
@@ -376,6 +384,7 @@ class PracticeCircleMuteListNotifier
     // 等的期間重新載入過：照最新的那份拿掉。換了帳號就不動（那份是新帳號的）。
     final latest = state.valueOrNull;
     if (latest == null || latest.owner != current.owner) return feedback;
+    _unmutedAt[target] = ++_seq;
     state = AsyncData(CircleMuteListState(
       owner: latest.owner,
       list: target.isTopic
@@ -404,6 +413,7 @@ class PracticeCircleMuteListNotifier
     }
     final api = ref.read(practiceChatApiServiceProvider);
     final ticket = features.beginRead();
+    final startedAt = ++_seq;
     final list = await api
         .fetchPracticeCircleMutes()
         .timeout(kPracticeCircleFeedRequestTimeout);
@@ -419,7 +429,14 @@ class PracticeCircleMuteListNotifier
       );
       return CircleMuteListState.unavailable(owner: owner);
     }
-    return CircleMuteListState(owner: owner, list: list);
+    var shown = list;
+    for (final MapEntry(key: target, value: at) in _unmutedAt.entries) {
+      if (at <= startedAt) continue;
+      shown = target.isTopic
+          ? shown.withoutTopic(target.value)
+          : shown.withoutAuthor(target.value);
+    }
+    return CircleMuteListState(owner: owner, list: shown);
   }
 }
 
