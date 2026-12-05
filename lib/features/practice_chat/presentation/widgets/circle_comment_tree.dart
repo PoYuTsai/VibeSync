@@ -288,6 +288,15 @@ List<CircleCommentGroup> circleCommentGroups(
   return [...mineFirst, ...joinedGroups, ...rest];
 }
 
+/// 留言樹放得進去的每一則的鍵：每一組的第一層與它底下的回覆（收起來的也算）。回覆對象不在的
+/// 接不上，不在裡面。
+Set<String> circleCommentGroupKeys(List<CircleCommentGroup> groups) => {
+      for (final group in groups) ...[
+        group.root.key,
+        for (final row in group.replies) row.entry.key,
+      ],
+    };
+
 /// 留言的回覆動作（PR-8b）：按「回覆」、重送沒送出的、刪掉沒送出的。
 class CircleCommentActions {
   const CircleCommentActions({

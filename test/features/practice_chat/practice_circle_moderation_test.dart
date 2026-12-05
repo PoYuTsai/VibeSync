@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
@@ -31,10 +32,12 @@ import 'package:vibesync/features/practice_chat/presentation/screens/practice_ci
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_muted_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_thread_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_activity_bell.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_moderation_menu.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_reply_composer.dart'
-    show CircleReplyClosedBar;
+    show CircleReplyClosedBar, CircleReplyComposer;
+import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 
 const _her = 'practice_girl_001';
 const _postA = 'c:pb_002:2026-12-05:0';
@@ -283,6 +286,19 @@ PracticeInvokeResponse _error(int status, String error) =>
 
 const _reported = {'reported': true, 'duplicate': false, 'capped': false};
 
+/// 留言送出了（PR-7b 的回應）。
+PracticeInvokeResponse _posted(Map<String, dynamic> body) => _ok({
+      'posted': true,
+      'capped': false,
+      'replyKey': 'u:${body['replyId']}',
+      'quota': {
+        'used': 1,
+        'limit': 10,
+        'resetsAt':
+            DateTime.now().toUtc().add(const Duration(hours: 6)).toIso8601String(),
+      },
+    });
+
 typedef _Respond = FutureOr<PracticeInvokeResponse> Function(
   Map<String, dynamic> body,
 );
@@ -297,6 +313,7 @@ class _Server {
     _Respond? report,
     _Respond? mute,
     _Respond? listMutes,
+    _Respond? reply,
     Set<String>? collection,
   })  : feed = feed ?? ((_) => _ok(_feedPage())),
         thread = thread ?? ((_) => _ok(_threadBody())),
@@ -307,6 +324,7 @@ class _Server {
             ((body) =>
                 _ok({'muted': body['muted'], 'changed': true, 'capped': false})),
         listMutes = listMutes ?? ((_) => _ok(_muteList())),
+        reply = reply ?? _posted,
         collection = collection ?? const <String>{};
 
   _Respond feed;
@@ -316,11 +334,14 @@ class _Server {
   _Respond report;
   _Respond mute;
   _Respond listMutes;
+  _Respond reply;
   final Set<String> collection;
   final List<Map<String, dynamic>> calls = [];
 
   List<Map<String, dynamic>> callsOf(String mode) =>
       calls.where((c) => c['mode'] == mode).toList();
+
+  List<Map<String, dynamic>> get replyCalls => callsOf('practice_circle_reply');
 
   /// `practice_circle_report` 的某一個動作。
   List<Map<String, dynamic>> actionCalls(String action) => calls
@@ -344,6 +365,8 @@ class _Server {
         return profile(body);
       case 'practice_circle_activity':
         return activity(body);
+      case 'practice_circle_reply':
+        return reply(body);
       case 'practice_circle_report':
         switch (body['action']) {
           case 'report':
@@ -475,6 +498,40 @@ void _tallScreen(WidgetTester tester) {
   tester.view.physicalSize = const Size(800, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+}
+
+/// 生活圈留言的同意（規格 12.1）：[granted] 是 false 時第一次送出會先問。
+void _consent({required bool granted}) {
+  AiDataSharingConsent.debugUserIdOverride = () => 'user-1';
+  addTearDown(() => AiDataSharingConsent.debugUserIdOverride = null);
+  SharedPreferences.setMockInitialValues({
+    if (granted) '${AiDataSharingConsent.circleReplyConsentKey}::user-1': true,
+  });
+}
+
+/// 回覆框裡的字。
+String _draft(WidgetTester tester) => tester
+    .widget<TextField>(find.byKey(CircleReplyComposer.fieldKey))
+    .controller!
+    .text;
+
+/// 點那一則的「回覆」，在回覆框打字。
+Future<void> _replyTo(WidgetTester tester, String entryKey, String text) async {
+  final reply = _key('circle-reply-to-$entryKey');
+  await tester.ensureVisible(reply);
+  await tester.pump();
+  await tester.tap(reply);
+  await _settle(tester);
+  expect(find.byKey(CircleReplyComposer.targetKey), findsOneWidget);
+  await tester.enterText(find.byKey(CircleReplyComposer.fieldKey), text);
+  await tester.pump();
+}
+
+/// 收起畫面下方的提示：它蓋在回覆框上面，按不到送出。
+Future<void> _dismissSnack(WidgetTester tester) async {
+  ScaffoldMessenger.of(tester.element(find.byType(CircleReplyComposer)))
+      .removeCurrentSnackBar();
+  await _settle(tester);
 }
 
 /// 讓假 server 的回應（microtask）跑完、選單與確認窗的動畫跑完。
@@ -1664,6 +1721,106 @@ void main() {
           reason: '已經不想看的話題不再列');
       expect(_itemLabel(tester, _reportItem), '回報這則貼文');
       expect(_itemLabel(tester, _muteItem), '靜音米米');
+    });
+
+    // 預審 P2-1：回的那一則被拿掉之後，送出的回覆接不上、看不到，字也清掉了。
+    testWidgets('回覆框正在回的那一則被拿掉（它回的那一則的作者被靜音）：不再回它、字留著；再送是回貼文',
+        (tester) async {
+      _tallScreen(tester);
+      _consent(granted: true);
+      final server = _Server();
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postA)),
+      );
+      await _settle(tester);
+      await _replyTo(tester, '$_postA#w0.2', '我也覺得');
+
+      // 靜音阿凱：小魚回阿凱的那一則跟著拿掉。
+      await _openMenu(tester, _key('circle-comment-more-$_postA#w0.1'));
+      await _tapKey(tester, _muteItem);
+      await _tapKey(tester, _confirmOk);
+      expect(_key('circle-comment-$_postA#w0.2'), findsNothing);
+      expect(find.byKey(CircleReplyComposer.targetKey), findsNothing);
+      expect(_draft(tester), '我也覺得');
+
+      await _dismissSnack(tester);
+      await tester.tap(find.byKey(CircleReplyComposer.sendKey));
+      await _settle(tester);
+      expect(server.replyCalls.single['parentKey'], _postA);
+      expect(server.replyCalls.single['body'], '我也覺得');
+    });
+
+    testWidgets('問同意的期間回的那一則被拿掉：不送、字留著，回覆框不再顯示回誰', (tester) async {
+      _tallScreen(tester);
+      _consent(granted: false);
+      final gate = _Gate();
+      final server = _Server(mute: gate.call);
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postA)),
+      );
+      await _settle(tester);
+      await _replyTo(tester, '$_postA#w0.1', '真的嗎');
+
+      // 靜音阿凱送出去了，還沒回來：那一則還在、回覆框照樣回他。
+      await _openMenu(tester, _key('circle-comment-more-$_postA#w0.1'));
+      await _tapKey(tester, _muteItem);
+      await _tapKey(tester, _confirmOk);
+      expect(gate.pending, hasLength(1));
+      expect(find.byKey(CircleReplyComposer.targetKey), findsOneWidget);
+
+      // 按送出：第一次留言先問同意；問的期間靜音成功了。
+      await tester.tap(find.byKey(CircleReplyComposer.sendKey));
+      await _settle(tester);
+      expect(find.text('資料使用說明'), findsOneWidget);
+      gate.pending.single.complete(
+        _ok({'muted': true, 'changed': true, 'capped': false}),
+      );
+      await _settle(tester);
+      await tester.ensureVisible(find.byType(CheckboxListTile));
+      await tester.tap(find.byType(CheckboxListTile));
+      await _settle(tester);
+      await tester.ensureVisible(find.text('同意並繼續'));
+      await tester.tap(find.text('同意並繼續'));
+      await _settle(tester);
+      expect(find.text('資料使用說明'), findsNothing);
+
+      expect(server.replyCalls, isEmpty);
+      expect(_key('circle-comment-$_postA#w0.1'), findsNothing);
+      expect(find.byKey(CircleReplyComposer.targetKey), findsNothing);
+      expect(_draft(tester), '真的嗎');
+
+      // 再按一次就是回貼文（同意過了，不再問）。
+      await _dismissSnack(tester);
+      await tester.tap(find.byKey(CircleReplyComposer.sendKey));
+      await _settle(tester);
+      expect(server.replyCalls.single['parentKey'], _postA);
+    });
+
+    // 預審 P3-4：你的回覆接在被拿掉的留言底下時，留言區空著卻沒有「還沒有人留言」。
+    testWidgets('留言都被拿掉、只剩接不上的你的回覆：照樣寫「還沒有人留言」', (tester) async {
+      _tallScreen(tester);
+      final server = _Server(
+        thread: (_) => _ok(_threadBody(
+          comments: [_comment(_postA, 1, _kai())],
+          myBranch: [_branchNode(1, parentKey: '$_postA#w0.1', mine: true)],
+        )),
+      );
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postA)),
+      );
+      await _settle(tester);
+      expect(_key('circle-comment-${_node(1)}'), findsOneWidget);
+      expect(find.byKey(PracticeCircleThreadScreen.noCommentsKey), findsNothing);
+
+      await _openMenu(tester, _key('circle-comment-more-$_postA#w0.1'));
+      await _tapKey(tester, _muteItem);
+      await _tapKey(tester, _confirmOk);
+      expect(_key('circle-comment-$_postA#w0.1'), findsNothing);
+      expect(_key('circle-comment-${_node(1)}'), findsNothing);
+      expect(
+        find.byKey(PracticeCircleThreadScreen.noCommentsKey),
+        findsOneWidget,
+      );
     });
 
     testWidgets('回報與靜音沒開：串詳情沒有「⋯」', (tester) async {
