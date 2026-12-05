@@ -95,8 +95,9 @@ class PracticeCircleActivityScreen extends ConsumerWidget {
         child: _ActivityBody(
           activity: activity,
           state: state,
-          // 只看目前帳號的靜音（換帳號的那一刻不借前一個帳號的）；server 沒開回報與靜音時不疊
-          // （同 server，預審 P3）。
+          // 只看目前帳號的靜音（換帳號的那一刻不借前一個帳號的）；第一頁說沒開回報與靜音時不疊，
+          // 同動態（預審 P3）。server 的活動清單倒是不看這個旗標，照樣排掉靜音的帳號（規格 8.5 末
+          // 的 PR-7e 定案，第 2 輪預審 P3）。
           moderation: circleModerationFor(
             ref.watch(practiceCircleModerationProvider),
             owner: owner,

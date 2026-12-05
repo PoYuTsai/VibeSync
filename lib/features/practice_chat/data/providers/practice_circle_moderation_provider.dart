@@ -196,8 +196,9 @@ final practiceCircleModerationProvider =
 );
 
 /// 畫面要疊的那一份：只有 [owner] 的才算（換帳號重建之前不借前一個帳號的）；server 沒開回報與
-/// 靜音（[reports] 是 false）時也不疊。旗標中途關掉之後 server 不再篩靜音，這次在 App 裡靜音的
-/// 也不再拿掉：那時沒有「⋯」、也沒有「已靜音」頁可以取消（PR-8d 預審 P3）。
+/// 靜音（[reports] 是 false）時也不疊。旗標中途關掉之後 server 不再篩動態、串與個人頁的靜音，
+/// 這次在 App 裡靜音的也不再拿掉：那時沒有「⋯」、也沒有「已靜音」頁可以取消（PR-8d 預審 P3）。
+/// 活動頁與鈴鐺除外，server 不看旗標、照樣排掉靜音的帳號（規格 8.5 末的 PR-7e 定案）。
 CircleModerationState circleModerationFor(
   CircleModerationState moderation, {
   required String? owner,
