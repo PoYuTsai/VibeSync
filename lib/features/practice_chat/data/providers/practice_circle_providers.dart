@@ -10,11 +10,13 @@
 //
 // 每一次讀取成功，都把讀到的 `likedByMe` 交給共用的按讚狀態校正沒按成功的那幾筆
 // （[PracticeCircleLikesNotifier.syncFromRead]，#153 主審 P2）；這一頁要不要顯示都交。
+// 第一頁帶的活動頁未讀數也交給鈴鐺（[PracticeCircleActivityUnreadNotifier.observe]，PR-8c）。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_feed.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
+import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_likes_provider.dart';
 import 'practice_circle_replies_provider.dart';
 
@@ -268,6 +270,9 @@ class PracticeCircleFeedNotifier
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前記下鈴鐺的世代：等的期間打開活動頁歸零過，這一頁的未讀數就不收（PR-8c）。
+    final activityEpoch = activity.epoch;
     final page = await api
         .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
         .timeout(kPracticeCircleFeedRequestTimeout);
@@ -277,6 +282,11 @@ class PracticeCircleFeedNotifier
     }
     memo.markAvailable();
     likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
+    activity.observe(
+      owner: owner,
+      unread: page.activityUnread,
+      epoch: activityEpoch,
+    );
     return CircleFeedState(
       owner: owner,
       items: page.items,
