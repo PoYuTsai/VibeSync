@@ -112,12 +112,13 @@ Map<String, Object?> _page(
   String? nextCursor,
   List<Object?> trending = const [],
   bool circle = true,
+  bool replies = false,
 }) =>
     {
       'items': items,
       'nextCursor': nextCursor,
       'trending': trending,
-      'features': {'circle': circle, 'replies': false, 'dmQuote': false},
+      'features': {'circle': circle, 'replies': replies, 'dmQuote': false},
       'serverNow': DateTime.now().toUtc().toIso8601String(),
     };
 
@@ -263,7 +264,7 @@ Widget _app(
       practiceCircleIntroStoreProvider.overrideWithValue(
         intro ??
             InMemoryPracticeCircleIntroStore(
-              seenVersion: kPracticeCircleIntroVersion,
+              seenVersion: kPracticeCircleIntroFullVersion,
             ),
       ),
     ],
@@ -720,7 +721,7 @@ void main() {
           ),
           practiceCircleIntroStoreProvider.overrideWithValue(
             InMemoryPracticeCircleIntroStore(
-              seenVersion: kPracticeCircleIntroVersion,
+              seenVersion: kPracticeCircleIntroFullVersion,
             ),
           ),
         ],
@@ -950,12 +951,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('circle-intro-sheet')), findsOneWidget);
-      expect(find.text(kPracticeCircleIntroText), findsOneWidget);
+      expect(find.text(kPracticeCircleIntroReadOnlyText), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('circle-intro-ok')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
-      expect(await intro.seenVersion(), kPracticeCircleIntroVersion);
+      expect(await intro.seenVersion(), kPracticeCircleIntroReadOnlyVersion);
 
       await tester.tap(find.byKey(const ValueKey('leave')));
       await _settle(tester);
@@ -963,6 +964,46 @@ void main() {
       await _settle(tester);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
+    });
+
+    testWidgets('server 開了留言：用完整的字（第 2 版）；看過第 1 版的人會再看到一次（PR-8b）',
+        (tester) async {
+      final intro = InMemoryPracticeCircleIntroStore(
+        seenVersion: kPracticeCircleIntroReadOnlyVersion,
+      );
+      final server = _FakeServer((_) => _ok(_page([_post()], replies: true)));
+      await tester.pumpWidget(_app(server, intro: intro));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('circle-intro-sheet')), findsOneWidget);
+      expect(find.text(kPracticeCircleIntroFullText), findsOneWidget);
+      expect(find.text(kPracticeCircleIntroReadOnlyText), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('circle-intro-ok')));
+      await tester.pumpAndSettle();
+      expect(await intro.seenVersion(), kPracticeCircleIntroFullVersion);
+    });
+
+    testWidgets('看過該看的那一版就不跳：第 1 版＋留言沒開、第 2 版＋留言開或沒開', (tester) async {
+      for (final (seen, replies) in [
+        (kPracticeCircleIntroReadOnlyVersion, false),
+        (kPracticeCircleIntroFullVersion, true),
+        (kPracticeCircleIntroFullVersion, false),
+      ]) {
+        final intro = InMemoryPracticeCircleIntroStore(seenVersion: seen);
+        final server =
+            _FakeServer((_) => _ok(_page([_post()], replies: replies)));
+        await tester.pumpWidget(_app(server, intro: intro));
+        await _settle(tester);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('circle-intro-sheet')),
+          findsNothing,
+          reason: '看過第 $seen 版、留言${replies ? '開了' : '沒開'}',
+        );
+        expect(await intro.seenVersion(), seen);
+        await tester.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('滑掉也算看過', (tester) async {
@@ -976,7 +1017,7 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('circle-intro-sheet')), findsNothing);
-      expect(await intro.seenVersion(), kPracticeCircleIntroVersion);
+      expect(await intro.seenVersion(), kPracticeCircleIntroReadOnlyVersion);
     });
 
     testWidgets('退回舊畫面時不跳生活圈的說明卡', (tester) async {

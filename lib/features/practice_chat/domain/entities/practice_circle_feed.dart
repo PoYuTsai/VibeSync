@@ -6,7 +6,8 @@
 // - 認不得的值一律降級：頭像退回字加漸層、圖退回純文字、不認得的 kind 整則略過。
 // - client 不自己判斷誰看得到：只顯示抽到的她、7 天範圍、過濾都由 server 裁決。
 //
-// 寫入只有按讚（PR-8a，`mode: practice_circle_like`，規格 7.1）；留言在之後的 PR。
+// 寫入有按讚（PR-8a，`mode: practice_circle_like`，規格 7.1）與留言（PR-8b，
+// `mode: practice_circle_reply`，規格 7.2）。
 
 /// feed 的分頁（規格 8.1）：追蹤中＝抽到的她；為你推薦＝她＋路人＋城市帳號。
 enum CircleFeedTab {
@@ -253,6 +254,7 @@ class CirclePost {
     this.replies = 0,
     this.likedByMe = false,
     this.canLike = false,
+    this.canReply = false,
     this.likesReadAt = 0,
     this.threadStatus = CircleThreadStatus.ready,
     this.preview = const <CircleComment>[],
@@ -287,6 +289,10 @@ class CirclePost {
   /// 這則現在收不收按讚（feed 的 7 天內）。server 的按讚旗標開著才帶這個鍵，關著時沒有
   /// ＝false，所以它是 true 也代表 server 有開按讚。
   final bool canLike;
+
+  /// 這則現在收不收留言（feed 的 7 天內、作者沒被你靜音）。server 的留言旗標開著才帶這個鍵，
+  /// 關著時沒有＝false（規格 7.2 末的 PR-7b 定案）。
+  final bool canReply;
 
   /// 這份資料是在 [CircleLikesClock] 走到多少時送出讀取的（0＝不知道，當成很舊）。
   final int likesReadAt;
@@ -334,6 +340,7 @@ class CirclePost {
       replies: counts is Map ? _nonNegativeInt(counts['replies']) : 0,
       likedByMe: raw['likedByMe'] == true,
       canLike: raw['canLike'] == true,
+      canReply: raw['canReply'] == true,
       likesReadAt: likesReadAt,
       threadStatus: thread is Map && thread['status'] == 'pending'
           ? CircleThreadStatus.pending
@@ -375,7 +382,8 @@ class CircleFeatures {
   /// 只顯示。
   final bool likes;
 
-  /// 留言（之後的 PR）。
+  /// 留言（`MOMENT_CIRCLE_REPLIES_ENABLED`，規格 7.2）：不是 true 時串詳情沒有回覆框、留言
+  /// 沒有回覆按鈕，說明卡照舊用唯讀版的字。
   final bool replies;
 
   /// 私訊時帶上貼文引用（之後的 PR）。
@@ -473,30 +481,262 @@ bool isCircleAuthorId(String id) => _circleAuthorIdPattern.hasMatch(id);
 bool _isValidCursor(Object? raw) =>
     raw == null || (raw is String && raw.trim().isNotEmpty);
 
-/// 串詳情（規格 8.5 的 `practice_circle_thread`）：貼文本身、整串已經到時間的留言。
+/// 分支節點的鍵（`u:{uuid}`，同 server 的 `CIRCLE_NODE_REF_RE`）。
+final RegExp _circleNodeKeyPattern = RegExp(
+  r'^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+/// 分支節點的鍵：你的回覆與 AI 給你的回覆都是 `u:{小寫 UUID}`。
+bool isCircleNodeKey(String key) => _circleNodeKeyPattern.hasMatch(key);
+
+/// 串詳情裡你的分支（規格 8.5 的 `myBranch[]`，7.2 末的 PR-7b 定案）：你的回覆（[mine]），
+/// 或 AI 給你的回覆。只有你看得到。
+class CircleBranchNode {
+  const CircleBranchNode({
+    required this.key,
+    required this.parentKey,
+    required this.mine,
+    this.author,
+    required this.body,
+    required this.postedAt,
+    this.likes = 0,
+    this.likedByMe = false,
+    this.likedBy,
+    this.likesReadAt = 0,
+  });
+
+  /// `u:{uuid}`：按讚與回覆都用這個鍵。
+  final String key;
+
+  /// 回的是哪一則：貼文鍵、全域留言鍵，或另一個分支節點的鍵。
+  final String parentKey;
+
+  /// 你的回覆；false＝AI 給你的回覆。
+  final bool mine;
+
+  /// AI 的作者卡；你的回覆是 null。
+  final CircleAuthor? author;
+  final String body;
+
+  /// 你的回覆：送出的時刻；AI 的回覆：出現的時刻。
+  final DateTime postedAt;
+
+  /// 你的回覆：有 AI 按讚就是 1；AI 的回覆：你按過讚就是 1。
+  final int likes;
+
+  /// AI 的回覆你按過讚沒有（按讚的旗標關著時是 false）；你的回覆一律 false。
+  final bool likedByMe;
+
+  /// 你的回覆被哪一位 AI 按了讚（它的回應是按讚時）；沒有是 null。
+  final CircleAuthor? likedBy;
+
+  /// 同 [CircleComment.likesReadAt]。
+  final int likesReadAt;
+
+  static CircleBranchNode? fromJson(Object? raw, {int likesReadAt = 0}) {
+    if (raw is! Map) return null;
+    final key = _nonEmptyString(raw['key']);
+    final parentKey = _nonEmptyString(raw['parentKey']);
+    final mine = raw['mine'];
+    final body = _nonEmptyString(raw['body']);
+    final postedAtRaw = raw['postedAt'];
+    final postedAt =
+        postedAtRaw is String ? DateTime.tryParse(postedAtRaw) : null;
+    if (key == null ||
+        !isCircleNodeKey(key) ||
+        parentKey == null ||
+        mine is! bool ||
+        body == null ||
+        postedAt == null) {
+      return null;
+    }
+    // AI 的回覆一定要有作者卡；你的回覆不認 server 給的作者（畫面寫「你」）。
+    final author = mine ? null : CircleAuthor.fromJson(raw['author']);
+    if (!mine && author == null) return null;
+    return CircleBranchNode(
+      key: key,
+      parentKey: parentKey,
+      mine: mine,
+      author: author,
+      body: body,
+      postedAt: postedAt.toUtc(),
+      likes: _nonNegativeInt(raw['likes']),
+      likedByMe: !mine && raw['likedByMe'] == true,
+      likedBy: mine ? CircleAuthor.fromJson(raw['likedBy']) : null,
+      likesReadAt: likesReadAt,
+    );
+  }
+}
+
+/// 你的分支：接不上的連同底下整串略過，跟全域留言的規則一樣（8.5）。你的回覆只接在貼文、
+/// 全域留言或 AI 的回覆底下，AI 的回覆只接在你的回覆底下；鍵重複的只留第一則。順序照 server
+/// （照時間）。
+List<CircleBranchNode> parseCircleBranch(
+  List<Object?> raw, {
+  required String postKey,
+  required Set<String> commentKeys,
+  int likesReadAt = 0,
+}) {
+  final nodes = <String, CircleBranchNode>{};
+  for (final item in raw) {
+    final node = CircleBranchNode.fromJson(item, likesReadAt: likesReadAt);
+    if (node != null) nodes.putIfAbsent(node.key, () => node);
+  }
+  // 每個鍵算一次接不接得上；繞圈的壞資料走到第二次就當接不上。
+  final attached = <String, bool>{};
+  bool attachedOf(CircleBranchNode node, Set<String> visiting) {
+    final known = attached[node.key];
+    if (known != null) return known;
+    if (!visiting.add(node.key)) return false;
+    final parentKey = node.parentKey;
+    final bool ok;
+    if (parentKey == postKey || commentKeys.contains(parentKey)) {
+      ok = node.mine;
+    } else {
+      final parent = nodes[parentKey];
+      ok = parent != null &&
+          parent.mine != node.mine &&
+          attachedOf(parent, visiting);
+    }
+    return attached[node.key] = ok;
+  }
+
+  return List.unmodifiable(
+    nodes.values.where((node) => attachedOf(node, <String>{})),
+  );
+}
+
+/// 今天的留言額度（D7、D8，7.2 末的 PR-7b 定案）：串詳情的 `quota`，送出留言的回應也帶
+/// 同一個格式。
+class CircleReplyQuota {
+  const CircleReplyQuota({
+    required this.used,
+    required this.limit,
+    this.resetsAt,
+  });
+
+  /// 今天（台北日）已經送了幾則。
+  final int used;
+
+  /// 今天最多幾則（方案由 server 決定）。
+  final int limit;
+
+  /// 下一個台北午夜；讀不到是 null。
+  final DateTime? resetsAt;
+
+  int get remaining => used >= limit ? 0 : limit - used;
+
+  /// 過了重置時刻（App 開著跨過台北午夜，或手機的時鐘比 server 快）：這是前一天的則數，
+  /// 當成不知道，等 server 給新的（PR-8b 預審 P3）。
+  bool expiredAt(DateTime now) {
+    final reset = resetsAt;
+    return reset != null && !now.isBefore(reset);
+  }
+
+  /// 用完了：過了重置時刻就不算（[expiredAt]）。
+  bool exhaustedAt(DateTime now) => !expiredAt(now) && used >= limit;
+
+  static CircleReplyQuota? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final used = raw['used'];
+    final limit = raw['limit'];
+    if (used is! int || used < 0 || limit is! int || limit < 1) return null;
+    final resetsAtRaw = raw['resetsAt'];
+    final resetsAt =
+        resetsAtRaw is String ? DateTime.tryParse(resetsAtRaw)?.toUtc() : null;
+    return CircleReplyQuota(used: used, limit: limit, resetsAt: resetsAt);
+  }
+
+  /// 兩次觀察合成一個：同一天取用掉比較多的（額度只增不減；一樣多時取 [newer]，方案改了
+  /// 上限才跟得上）；跨天取比較晚重置的。任一個是 null 就用另一個。
+  static CircleReplyQuota? merge(
+    CircleReplyQuota? older,
+    CircleReplyQuota? newer,
+  ) {
+    if (older == null) return newer;
+    if (newer == null) return older;
+    final a = older.resetsAt;
+    final b = newer.resetsAt;
+    if (a != null && b != null && a != b) return b.isAfter(a) ? newer : older;
+    return older.used > newer.used ? older : newer;
+  }
+}
+
+/// 留言的字數上限（照 Unicode 字元數，同 server 的 `CIRCLE_USER_REPLY_MAX_CHARS`：單一字元的
+/// emoji 算一個，國旗與組合的 emoji 算好幾個）。
+const int kCircleReplyMaxChars = 140;
+
+/// 留言的字數：去掉頭尾空白之後的字元數（同 server 的 `[...text].length`）。
+int circleReplyLength(String raw) => raw.trim().runes.length;
+
+/// 送出前的內文（同 server 的 `circleReplyText`）：去掉頭尾空白後 1–140 字，換行與 tab 以外
+/// 的控制字元、落單的代理字元都不收。格式不對回 null。
+String? circleReplyText(String raw) {
+  final text = raw.trim();
+  final runes = text.runes.toList();
+  if (runes.isEmpty || runes.length > kCircleReplyMaxChars) return null;
+  for (final rune in runes) {
+    final control = rune <= 0x08 ||
+        rune == 0x0B ||
+        rune == 0x0C ||
+        (rune >= 0x0E && rune <= 0x1F) ||
+        (rune >= 0x7F && rune <= 0x9F);
+    // Dart 的 runes 把落單的代理字元原樣交出來。
+    final loneSurrogate = rune >= 0xD800 && rune <= 0xDFFF;
+    if (control || loneSurrogate) return null;
+  }
+  return text;
+}
+
+/// 串詳情（規格 8.5 的 `practice_circle_thread`）：貼文本身、整串已經到時間的留言；留言的
+/// 旗標開著時另有你的分支（[myBranch]）與今天的額度（[quota]）。
 class CircleThreadDetail {
   const CircleThreadDetail({
     required this.post,
     required this.comments,
     required this.features,
+    this.myBranch = const <CircleBranchNode>[],
+    this.quota,
   });
 
   final CirclePost post;
   final List<CircleComment> comments;
   final CircleFeatures features;
 
-  /// 貼文壞掉、或 `comments` 不是陣列：整份壞掉，回 null（由呼叫端當成讀取失敗）。
+  /// 你在這一串的回覆與 AI 給你的回覆（8.5）；旗標關著時沒有這個鍵＝空的。
+  final List<CircleBranchNode> myBranch;
+
+  /// 今天的留言額度（PR-7e）；沒有這個鍵＝不知道（照常讓使用者送，送出時由 server 擋）。
+  final CircleReplyQuota? quota;
+
+  /// 貼文壞掉、`comments` 不是陣列、`myBranch` 有帶卻不是陣列：整份壞掉，回 null（由呼叫端
+  /// 當成讀取失敗）。少了你自己的留言會以為沒送出、再送一次（8.5），所以分支壞掉不當成空的。
   static CircleThreadDetail? fromJson(
     Map<Object?, Object?> raw, {
     int likesReadAt = 0,
   }) {
     final post = CirclePost.fromJson(raw['post'], likesReadAt: likesReadAt);
     final commentsRaw = raw['comments'];
-    if (post == null || commentsRaw is! List) return null;
+    final branchRaw = raw['myBranch'];
+    if (post == null ||
+        commentsRaw is! List ||
+        (branchRaw != null && branchRaw is! List)) {
+      return null;
+    }
+    final comments = parseCircleComments(commentsRaw, likesReadAt: likesReadAt);
     return CircleThreadDetail(
       post: post,
-      comments: parseCircleComments(commentsRaw, likesReadAt: likesReadAt),
+      comments: comments,
       features: CircleFeatures.fromJson(raw['features']),
+      myBranch: branchRaw is List
+          ? parseCircleBranch(
+              branchRaw,
+              postKey: post.key,
+              commentKeys: {for (final c in comments) c.key},
+              likesReadAt: likesReadAt,
+            )
+          : const <CircleBranchNode>[],
+      quota: CircleReplyQuota.fromJson(raw['quota']),
     );
   }
 }
@@ -636,10 +876,13 @@ abstract final class CircleLikesClock {
   static int tick() => ++_now;
 }
 
-/// 按讚的對象（規格 7.1 的 `targetKind`）。分支節點（AI 給你的回覆）等留言上線再加。
+/// 按讚的對象（規格 7.1 的 `targetKind`）。
 enum CircleLikeTargetKind {
   post('post'),
-  comment('comment');
+  comment('comment'),
+
+  /// 分支節點：AI 給你的回覆（PR-8b）。按讚時要另外帶貼文鍵（server 從鍵看不出來）。
+  reply('reply');
 
   const CircleLikeTargetKind(this.wireName);
 
@@ -675,4 +918,45 @@ class CircleLikeResult {
 
   /// [CircleLikeStatus.ok] 時 server 說的現況；其他狀態沒有意義。
   final bool liked;
+}
+
+/// 送出一則留言的結果（規格 7.2 末的 PR-7b 定案）。
+enum CircleReplyStatus {
+  /// 送出了（或同一個 id 之前就送出了）。
+  posted,
+
+  /// 今天的額度用完了（200 `capped: true`，不是 429）：沒有送出。
+  capped,
+
+  /// 貼文或回的那一則看不到了（404 `post_not_found`／`parent_not_found`）。
+  notFound,
+
+  /// 貼文的作者被你靜音了（409 `author_muted`）。
+  authorMuted,
+
+  /// 格式不對（400 `invalid_reply_request`）：同一則再送也一樣。
+  invalid,
+
+  /// server 沒開留言（400 `invalid_mode`，或 404 `practice_circle_replies_unavailable`）。
+  unavailable,
+
+  /// 不知道有沒有送到（等太久、連線出錯、server 回 2xx 但看不懂）：server 可能已經寫了。
+  /// App 分不出沒連上與連線中途斷掉，連線出錯都算這個。用同一個 id 再送：server 判重，送到過
+  /// 的不會重複，也不會再扣額度；之後讀到的分支裡有它就改成送出了（Bruce 2026-12-05 選定）。
+  uncertain,
+
+  /// server 明確回失敗（500 等上面沒列的錯誤碼）：用同一個 id 再送。
+  failed,
+}
+
+class CircleReplyResult {
+  const CircleReplyResult(this.status, {this.replyKey, this.quota});
+
+  final CircleReplyStatus status;
+
+  /// [CircleReplyStatus.posted] 時的正式鍵（`u:{replyId}`）。
+  final String? replyKey;
+
+  /// 送出或額度用完時 server 給的今天額度；沒有或看不懂是 null。
+  final CircleReplyQuota? quota;
 }

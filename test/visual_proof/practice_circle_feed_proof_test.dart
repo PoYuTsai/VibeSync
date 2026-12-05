@@ -259,7 +259,7 @@ Widget _app({required bool introSeen, bool likes = false}) {
       ),
       practiceCircleIntroStoreProvider.overrideWithValue(
         InMemoryPracticeCircleIntroStore(
-          seenVersion: introSeen ? kPracticeCircleIntroVersion : 0,
+          seenVersion: introSeen ? kPracticeCircleIntroFullVersion : 0,
         ),
       ),
     ],

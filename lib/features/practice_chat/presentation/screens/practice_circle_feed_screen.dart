@@ -100,19 +100,21 @@ class _PracticeCircleFeedScreenState
     setState(() => _topic = topic.topic == _topic?.topic ? null : topic);
   }
 
-  Future<void> _maybeShowIntro() async {
+  /// [replies]：server 開了留言，用第 2 版（完整的字）；不然第 1 版（PR-8b）。
+  Future<void> _maybeShowIntro({required bool replies}) async {
+    final intro = practiceCircleIntroFor(replies: replies);
     final store = ref.read(practiceCircleIntroStoreProvider);
     try {
-      if (await store.seenVersion() >= kPracticeCircleIntroVersion) return;
+      if (await store.seenVersion() >= intro.version) return;
     } catch (_) {
       // 讀不到記錄就先不跳：說明卡不擋 feed，下次進來再試。
       return;
     }
     if (!mounted) return;
-    await showPracticeCircleIntroSheet(context);
+    await showPracticeCircleIntroSheet(context, text: intro.text);
     try {
       // 按鈕、滑掉、點外面都算看過。寫不進去頂多下次再跳一次。
-      await store.markSeen(kPracticeCircleIntroVersion);
+      await store.markSeen(intro.version);
     } catch (_) {}
   }
 
@@ -144,8 +146,9 @@ class _PracticeCircleFeedScreenState
     final visible = circleFeedStateFor(feed, owner);
     if (!_introChecked && visible != null && !feed.hasError) {
       _introChecked = true;
+      final replies = visible.features.replies;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _maybeShowIntro();
+        if (mounted) _maybeShowIntro(replies: replies);
       });
     }
 

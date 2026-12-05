@@ -1235,7 +1235,7 @@ void main() {
           ),
           practiceCircleIntroStoreProvider.overrideWithValue(
             InMemoryPracticeCircleIntroStore(
-                seenVersion: kPracticeCircleIntroVersion),
+                seenVersion: kPracticeCircleIntroFullVersion),
           ),
           if (timeout != null)
             circleLikeRequestTimeoutProvider.overrideWithValue(timeout),

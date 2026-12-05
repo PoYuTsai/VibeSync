@@ -6,10 +6,13 @@ import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/app_sheet.dart';
 import '../../data/repositories/practice_circle_intro_store.dart';
 
-/// 第一次進生活圈時的說明卡（規格 3.5、14.2 的 CircleIntroSheet）。內文見
-/// [kPracticeCircleIntroText]；按「知道了」、滑掉或點外面都算看過，由呼叫端記下版本。
+/// 第一次進生活圈時的說明卡（規格 3.5、14.2 的 CircleIntroSheet）。內文 [text] 由呼叫端照
+/// [practiceCircleIntroFor] 選；按「知道了」、滑掉或點外面都算看過，由呼叫端記下版本。
 /// 樣式沿用 Game 教學卡：深色底、拖曳把手。
-Future<void> showPracticeCircleIntroSheet(BuildContext context) {
+Future<void> showPracticeCircleIntroSheet(
+  BuildContext context, {
+  required String text,
+}) {
   return showAppSheet<void>(
     context: context,
     backgroundColor: AppColors.brandInk,
@@ -28,7 +31,7 @@ Future<void> showPracticeCircleIntroSheet(BuildContext context) {
             ),
             const SizedBox(height: 12),
             Text(
-              kPracticeCircleIntroText,
+              text,
               textAlign: TextAlign.center,
               style: AppTypography.titleMedium.copyWith(
                 color: Colors.white,
