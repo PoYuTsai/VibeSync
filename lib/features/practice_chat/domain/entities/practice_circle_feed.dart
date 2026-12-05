@@ -662,7 +662,8 @@ class CircleReplyQuota {
   }
 }
 
-/// 留言的字數上限（照字元數，emoji 算一個；同 server 的 `CIRCLE_USER_REPLY_MAX_CHARS`）。
+/// 留言的字數上限（照 Unicode 字元數，同 server 的 `CIRCLE_USER_REPLY_MAX_CHARS`：單一字元的
+/// emoji 算一個，國旗與組合的 emoji 算好幾個）。
 const int kCircleReplyMaxChars = 140;
 
 /// 留言的字數：去掉頭尾空白之後的字元數（同 server 的 `[...text].length`）。
