@@ -30,6 +30,7 @@ import 'package:vibesync/features/practice_chat/presentation/screens/practice_ci
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_muted_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_activity_bell.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_moderation_menu.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_reply_composer.dart'
     show CircleReplyClosedBar;
@@ -1996,12 +1997,16 @@ void main() {
     testWidgets('這次靜音的帳號的那幾筆就地拿掉', (tester) async {
       _tallScreen(tester);
       final server = _Server(
+        // 留言開著：動態上有鈴鐺；活動頁要先從動態知道開著才讀（#162 主審 P1）。
+        feed: (_) => _ok({..._feedPage(), 'features': _features(replies: true)}),
         activity: (_) => _ok(_activityPage([
           _activityItem(1, _kai()),
           _activityItem(2, _fish()),
         ])),
       );
-      await tester.pumpWidget(_app(server, location: circleActivityLocation));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await tester.tap(find.byKey(CircleActivityBell.buttonKey));
       await _settle(tester);
       expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
       expect(_key('circle-activity-${_node(2)}'), findsOneWidget);
