@@ -271,8 +271,9 @@ class PracticeCircleFeedNotifier
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
-    // 送出前記下鈴鐺的世代：等的期間打開活動頁歸零過，這一頁的未讀數就不收（PR-8c）。
-    final activityEpoch = activity.epoch;
+    // 送出前一刻拿鈴鐺的號碼：等的期間打開活動頁歸零過，或比它晚送出的讀取先回來了，這一頁
+    // 的未讀數就不收（PR-8c）。
+    final activityTicket = activity.beginRead();
     final page = await api
         .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
         .timeout(kPracticeCircleFeedRequestTimeout);
@@ -285,7 +286,7 @@ class PracticeCircleFeedNotifier
     activity.observe(
       owner: owner,
       unread: page.activityUnread,
-      epoch: activityEpoch,
+      ticket: activityTicket,
     );
     return CircleFeedState(
       owner: owner,

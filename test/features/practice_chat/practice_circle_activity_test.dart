@@ -264,6 +264,7 @@ int? _unread(ProviderContainer c) =>
     c.read(practiceCircleActivityUnreadProvider).unread;
 
 const _forYou = (tab: CircleFeedTab.forYou, topic: null);
+const _following = (tab: CircleFeedTab.following, topic: null);
 
 /// 動態的一個查詢讀完第一頁（有畫面在看）。
 Future<void> _loadFeed(ProviderContainer c) async {
@@ -587,6 +588,38 @@ void main() {
       expect(_unread(c), 1, reason: '標已讀之後才送出的照收（新的回應）');
     });
 
+    test('兩次讀取先後顛倒回來：比較早送出的那一次晚回來時不收（數字一樣也算比較新）', () async {
+      final forYou = _Gate();
+      final following = _Gate();
+      var gated = false;
+      final server = _Server(feed: (body) {
+        if (!gated) return _ok(_feedPage(unread: 4));
+        return body['tab'] == 'following' ? following(body) : forYou(body);
+      });
+      final c = _container(server);
+      await _loadFeed(c);
+      expect(_unread(c), 4);
+
+      // 先送為你推薦的重整，再送追蹤中的第一頁。
+      gated = true;
+      final refresh =
+          c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(forYou.pending, hasLength(1));
+      c.listen(practiceCircleFeedProvider(_following), (_, __) {});
+      await pumpEventQueue();
+      expect(following.pending, hasLength(1));
+
+      // 晚送出的先回來，數字跟現在一樣。
+      following.pending.single.complete(_ok(_feedPage(unread: 4)));
+      await pumpEventQueue();
+      expect(_unread(c), 4);
+
+      forYou.pending.single.complete(_ok(_feedPage(unread: 3)));
+      await refresh;
+      expect(_unread(c), 4, reason: '為你推薦比較早送出，它的 3 比較舊');
+    });
+
     test('換帳號：數字變回不知道；前一個帳號的已讀與讀取不寫進新帳號', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
@@ -623,7 +656,8 @@ void main() {
       expect(_unread(c), 8, reason: 'user-1 的已讀不歸零 user-2 的鈴鐺');
 
       final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
-      notifier.observe(owner: 'user-1', unread: 3, epoch: notifier.epoch);
+      notifier.observe(
+          owner: 'user-1', unread: 3, ticket: notifier.beginRead());
       expect(_unread(c), 8, reason: 'user-1 的讀取不寫進 user-2');
       notifier.markSeen(owner: 'user-1');
       expect(_unread(c), 8);
@@ -633,8 +667,8 @@ void main() {
       final c = _container(_Server(), owner: Stream<String?>.value(null));
       await c.read(practiceCollectionOwnerProvider.future);
       final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
-      notifier.observe(owner: null, unread: 3, epoch: notifier.epoch);
-      notifier.observe(owner: '  ', unread: 3, epoch: notifier.epoch);
+      notifier.observe(owner: null, unread: 3, ticket: notifier.beginRead());
+      notifier.observe(owner: '  ', unread: 3, ticket: notifier.beginRead());
       notifier.markSeen(owner: null);
       expect(c.read(practiceCircleActivityUnreadProvider).unread, isNull);
     });
