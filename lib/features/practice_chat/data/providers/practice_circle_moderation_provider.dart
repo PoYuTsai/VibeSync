@@ -269,6 +269,9 @@ List<CirclePost> circleVisibleProfilePosts(
 
 /// 個人頁的回覆分頁：拿掉被靜音帳號的留言，也拿掉在被靜音帳號的貼文底下的（每一筆都帶著那則
 /// 貼文的作者與內文，PR-7d 預審第 2 輪 P3）。
+///
+/// 已知限制（預審 P3）：回在被靜音帳號的留言底下的那幾筆照列。server 下次讀取會拿掉它們，但
+/// App 手上的這一筆沒有它回的那一則留言的作者，判斷不了。
 List<CircleProfileReply> circleVisibleProfileReplies(
   List<CircleProfileReply> replies,
   CircleModerationState moderation,
