@@ -4,6 +4,8 @@
 // - 動態沒帶未讀數時把鈴鐺清成 0（不知道不是 0）；比打開活動頁早送出的讀取晚回來，把標已讀
 //   之前的數字蓋回去；換帳號後前一個帳號的數字或已讀蓋到新帳號。
 // - 打開活動頁沒帶 `markSeen`、翻頁也帶；server 沒記下已讀（`seen: false`）卻把鈴鐺歸零。
+// - 還不知道留言開著（直接打開活動頁的網址）或留言關著時，送了活動的請求、標了已讀（#162 主審
+//   第 1 輪）。
 // - 壞掉的一筆讓整頁消失，或整頁壞掉卻顯示少了幾筆的一頁；留言關著時顯示活動頁。
 // - 點一筆進錯的串、沒捲到那一則；那一串看不到時當成錯誤要人重試（規格說是正常狀態）。
 //
@@ -251,7 +253,22 @@ class _Gate {
   }
 }
 
-ProviderContainer _container(_Server server, {Stream<String?>? owner}) {
+/// 測試的起點：這次登入已經從動態知道留言開著（直接打開活動頁的測試用）。不知道的情況另外測
+/// （`knowReplies: false`，留言開關照產品程式碼從動態的第一頁來）。
+class _RepliesKnownUnread extends PracticeCircleActivityUnreadNotifier {
+  @override
+  CircleActivityUnreadState build() {
+    final state = super.build();
+    if (state.owner == null) return state;
+    return CircleActivityUnreadState(owner: state.owner, replies: true);
+  }
+}
+
+ProviderContainer _container(
+  _Server server, {
+  Stream<String?>? owner,
+  bool knowReplies = true,
+}) {
   final container = ProviderContainer(overrides: [
     practiceCollectionOwnerProvider.overrideWith(
       (ref) => owner ?? Stream<String?>.value('user-1'),
@@ -259,6 +276,8 @@ ProviderContainer _container(_Server server, {Stream<String?>? owner}) {
     practiceChatApiServiceProvider.overrideWithValue(
       PracticeChatApiService(invoker: server.invoke),
     ),
+    if (knowReplies)
+      practiceCircleActivityUnreadProvider.overrideWith(_RepliesKnownUnread.new),
   ]);
   addTearDown(container.dispose);
   // 有畫面在看（動態的鈴鐺）。
@@ -268,6 +287,9 @@ ProviderContainer _container(_Server server, {Stream<String?>? owner}) {
 
 int? _unread(ProviderContainer c) =>
     c.read(practiceCircleActivityUnreadProvider).unread;
+
+bool? _replies(ProviderContainer c) =>
+    c.read(practiceCircleActivityUnreadProvider).replies;
 
 const _forYou = (tab: CircleFeedTab.forYou, topic: null);
 const _following = (tab: CircleFeedTab.following, topic: null);
@@ -298,8 +320,11 @@ Widget _app(
   Widget home = const PracticeCircleFeedScreen(),
   Stream<String?>? owner,
   Widget Function(GoRouterState state)? thread,
+  String initialLocation = '/',
+  bool knowReplies = true,
 }) {
   final router = GoRouter(
+    initialLocation: initialLocation,
     routes: [
       GoRoute(path: '/', builder: (_, __) => home),
       GoRoute(
@@ -332,6 +357,9 @@ Widget _app(
           seenVersion: kPracticeCircleIntroFullVersion,
         ),
       ),
+      if (knowReplies)
+        practiceCircleActivityUnreadProvider
+            .overrideWith(_RepliesKnownUnread.new),
     ],
     child: MaterialApp.router(routerConfig: router),
   );
@@ -630,7 +658,7 @@ void main() {
       expect(_unread(c), 4, reason: '為你推薦比較早送出，它的 3 比較舊');
     });
 
-    test('換帳號：數字變回不知道；前一個帳號的已讀與讀取不寫進新帳號', () async {
+    test('換帳號：數字與留言開關變回不知道；前一個帳號的已讀與讀取不寫進新帳號', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
       final feedGate = _Gate();
@@ -640,11 +668,11 @@ void main() {
         feed: (body) => gateFeed ? feedGate(body) : _ok(_feedPage(unread: 6)),
         activity: activityGate.call,
       );
-      final c = _container(server, owner: owner.stream);
+      final c = _container(server, owner: owner.stream, knowReplies: false);
       owner.add('user-1');
       await _loadFeed(c);
       expect(c.read(practiceCircleActivityUnreadProvider).owner, 'user-1');
-      expect(_unread(c), 6);
+      expect([_unread(c), _replies(c)], [6, true]);
 
       // user-1 打開活動頁，回來之前換成 user-2（user-2 的動態也還沒回來）。
       c.listen(practiceCircleActivityProvider, (_, __) {});
@@ -654,7 +682,9 @@ void main() {
       owner.add('user-2');
       await pumpEventQueue();
       final state = c.read(practiceCircleActivityUnreadProvider);
-      expect([state.owner, state.unread], ['user-2', null]);
+      expect([state.owner, state.unread, state.replies], ['user-2', null, null]);
+      expect(activityGate.pending, hasLength(1),
+          reason: 'user-2 還不知道留言開著，活動頁不讀');
 
       // user-1 的已讀先回來：不寫進 user-2，也不讓 user-2 已經送出的讀取作廢。
       activityGate.pending.first
@@ -665,11 +695,18 @@ void main() {
       feedGate.pending.single.complete(_ok(_feedPage(unread: 8)));
       await pumpEventQueue();
       expect(_unread(c), 8, reason: 'user-2 自己的動態帶的，照收');
+      expect(activityGate.pending, hasLength(2),
+          reason: '知道 user-2 的留言開著了，開著的活動頁這時才讀');
 
       final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
       notifier.observe(
-          owner: 'user-1', unread: 3, ticket: notifier.beginRead());
-      expect(_unread(c), 8, reason: 'user-1 的讀取不寫進 user-2');
+        owner: 'user-1',
+        unread: 3,
+        replies: false,
+        ticket: notifier.beginRead(),
+      );
+      expect([_unread(c), _replies(c)], [8, true],
+          reason: 'user-1 的讀取不寫進 user-2');
       notifier.markSeen(owner: 'user-1');
       expect(_unread(c), 8);
     });
@@ -678,10 +715,115 @@ void main() {
       final c = _container(_Server(), owner: Stream<String?>.value(null));
       await c.read(practiceCollectionOwnerProvider.future);
       final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
-      notifier.observe(owner: null, unread: 3, ticket: notifier.beginRead());
-      notifier.observe(owner: '  ', unread: 3, ticket: notifier.beginRead());
-      notifier.markSeen(owner: null);
-      expect(c.read(practiceCircleActivityUnreadProvider).unread, isNull);
+      for (final owner in [null, '  ']) {
+        notifier.observe(
+          owner: owner,
+          unread: 3,
+          replies: true,
+          ticket: notifier.beginRead(),
+        );
+        notifier.markSeen(owner: owner);
+      }
+      expect([_unread(c), _replies(c)], [null, null]);
+    });
+  });
+
+  group('活動頁只在知道留言開著時才讀（#162 主審 P1）', () {
+    testWidgets('直接打開活動頁的網址（這次登入還沒讀過動態）：不送請求、不標已讀，顯示休息中；重整也不送',
+        (tester) async {
+      final server = _Server();
+      await tester.pumpWidget(_app(
+        server,
+        initialLocation: '/practice-moments/activity',
+        knowReplies: false,
+      ));
+      await _settle(tester);
+      expect(
+        find.byKey(PracticeCircleActivityScreen.unavailableKey),
+        findsOneWidget,
+      );
+      expect(find.byType(PracticeCircleFeedScreen), findsNothing,
+          reason: '直接打開的，底下沒有動態');
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCircleActivityScreen)),
+      );
+      await container.read(practiceCircleActivityProvider.notifier).refresh();
+      await _settle(tester);
+      expect(
+        find.byKey(PracticeCircleActivityScreen.unavailableKey),
+        findsOneWidget,
+      );
+      expect(server.activityCalls, isEmpty);
+      expect(server.calls.where((call) => call['markSeen'] == true), isEmpty);
+    });
+
+    test('動態讀到留言關著（含生活圈關著）：活動頁不讀；讀到開著時，開著的活動頁這時才讀', () async {
+      var replies = false;
+      var circleOff = false;
+      final server = _Server(
+        feed: (_) => circleOff
+            ? _error(400, 'invalid_mode')
+            : _ok(_feedPage(unread: 2, replies: replies)),
+      );
+      final c = _container(server, knowReplies: false);
+      expect(_replies(c), isNull, reason: '還沒讀到動態是不知道');
+      await _loadFeed(c);
+      expect(_replies(c), isFalse);
+
+      expect((await _openActivity(c)).unavailable, isTrue);
+      final notifier = c.read(practiceCircleActivityProvider.notifier);
+      await notifier.refresh();
+      expect(server.activityCalls, isEmpty, reason: '關著：打開、重整都不送');
+
+      replies = true;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(_replies(c), isTrue);
+      expect(server.activityCalls, [
+        {'mode': 'practice_circle_activity', 'markSeen': true},
+      ]);
+      expect(
+        c.read(practiceCircleActivityProvider).requireValue.unavailable,
+        isFalse,
+      );
+
+      // 生活圈整個關掉（動態讀到 invalid_mode）：也算留言沒開。
+      circleOff = true;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(_replies(c), isFalse);
+      await c.read(practiceCircleActivityProvider.notifier).refresh();
+      expect(server.activityCalls, hasLength(1), reason: '關掉之後重整不再送');
+      expect(
+        c.read(practiceCircleActivityProvider).requireValue.unavailable,
+        isTrue,
+      );
+    });
+
+    test('留言開關也只收比較新的讀取：比較早送出的那一次晚回來時不收', () async {
+      final forYou = _Gate();
+      final following = _Gate();
+      final server = _Server(
+        feed: (body) =>
+            body['tab'] == 'following' ? following(body) : forYou(body),
+      );
+      final c = _container(server, knowReplies: false);
+      c.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await pumpEventQueue();
+      c.listen(practiceCircleFeedProvider(_following), (_, __) {});
+      await pumpEventQueue();
+      expect([forYou.pending.length, following.pending.length], [1, 1]);
+
+      // 晚送出的（追蹤中）先回來：留言關了。
+      following.pending.single
+          .complete(_ok(_feedPage(unread: 1, replies: false)));
+      await pumpEventQueue();
+      expect(_replies(c), isFalse);
+
+      forYou.pending.single.complete(_ok(_feedPage(unread: 1)));
+      await pumpEventQueue();
+      expect(_replies(c), isFalse, reason: '為你推薦比較早送出，它說的開著比較舊');
     });
   });
 
@@ -837,7 +979,8 @@ void main() {
 
     testWidgets('點鈴鐺進活動頁（帶 markSeen）；回到動態時數字已經歸零', (tester) async {
       final server = _Server(feed: (_) => _ok(_feedPage(unread: 2)));
-      await tester.pumpWidget(_app(server));
+      // 留言開著是動態的第一頁說的（產品程式碼的路徑），不是測試先放好的。
+      await tester.pumpWidget(_app(server, knowReplies: false));
       await _settle(tester);
       expect(find.byTooltip('活動，2 則未讀'), findsOneWidget);
 

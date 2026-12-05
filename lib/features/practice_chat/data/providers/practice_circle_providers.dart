@@ -272,20 +272,29 @@ class PracticeCircleFeedNotifier
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
     // 送出前一刻拿鈴鐺的號碼：等的期間打開活動頁歸零過，或比它晚送出的讀取先回來了，這一頁
-    // 的未讀數就不收（PR-8c）。
+    // 的未讀數與留言開關就不收（PR-8c）。
     final activityTicket = activity.beginRead();
     final page = await api
         .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
         .timeout(kPracticeCircleFeedRequestTimeout);
     if (page == null) {
       memo.markUnavailable(DateTime.now());
+      // 生活圈關著也算留言沒開：活動頁不讀（#162 主審 P1）。
+      activity.observe(
+        owner: owner,
+        unread: null,
+        replies: false,
+        ticket: activityTicket,
+      );
       return CircleFeedState.unavailable(owner: owner);
     }
     memo.markAvailable();
     likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
+    // 未讀數給鈴鐺；留言開著沒有給活動頁（知道開著才讀，#162 主審 P1）。
     activity.observe(
       owner: owner,
       unread: page.activityUnread,
+      replies: page.features.replies,
       ticket: activityTicket,
     );
     return CircleFeedState(

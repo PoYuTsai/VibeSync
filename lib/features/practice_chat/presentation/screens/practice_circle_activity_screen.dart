@@ -7,6 +7,9 @@
 //
 // 綁登入者（同其他子頁）：換帳號重抓中、或重抓失敗時，不顯示前一個帳號的活動。頁首的 AI
 // 揭露固定不捲（17 第 10 項）。
+//
+// 還不知道留言開著（直接打開這個網址、這次登入還沒讀過動態）或留言關著時，不送活動的請求，
+// 顯示休息中（「回到動態看看」）；動態讀到開著之後，從鈴鐺進來才讀（#162 主審 P1）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 

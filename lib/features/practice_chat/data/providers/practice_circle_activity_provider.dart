@@ -3,6 +3,10 @@
 // autoDispose，每次打開重抓（同動態）。第一頁（含下拉重整）帶 `markSeen`，server 說已讀
 // 記下來了就把鈴鐺的未讀數歸零（[practiceCircleActivityUnreadProvider]）；翻頁不帶，游標照
 // 原樣送回。綁登入者、世代比對、翻頁暫停與游標繞回的規則都同動態。
+//
+// 只在知道目前帳號的留言開著時才讀（動態第一頁的 `features.replies`，#162 主審 P1）：直接打開
+// 活動頁的網址、這次登入還沒讀過動態，或留言關著時，不送活動的請求（也就不標已讀），畫面顯示
+// 休息中；之後才知道開著（例如換帳號後動態重新讀到）就重建、這時才讀。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_activity.dart';
@@ -81,6 +85,8 @@ class PracticeCircleActivityNotifier
   @override
   Future<CircleActivityState> build() {
     _generation++;
+    // 留言開著沒有變了就重建（只看這一項：未讀數變了不重抓）。在 await 之前 watch。
+    ref.watch(practiceCircleActivityUnreadProvider.select((s) => s.replies));
     return _builds.track(_loadFirstPage(read: false));
   }
 
@@ -152,7 +158,7 @@ class PracticeCircleActivityNotifier
   }
 
   /// build 與 refresh 的唯一取資料路徑，兩邊都吃到 timeout、都帶 `markSeen`（同動態的
-  /// [PracticeCircleFeedNotifier] 的 `_loadFirstPage`）。
+  /// [PracticeCircleFeedNotifier] 的 `_loadFirstPage`），也都先看留言開著沒有。
   Future<CircleActivityState> _loadFirstPage({required bool read}) async {
     final rawOwner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
@@ -162,8 +168,14 @@ class PracticeCircleActivityNotifier
     final owner = practiceOwnerId(rawOwner);
     if (owner == null) return const CircleActivityState();
     // ref 一律在等網路之前讀（同 loadMore）。
-    final api = ref.read(practiceChatApiServiceProvider);
     final unread = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    final known = ref.read(practiceCircleActivityUnreadProvider);
+    // 不知道（直接打開網址、這次登入還沒讀過動態）或關著：不送請求，不拿活動 API 試探
+    // （#162 主審 P1）。
+    if (known.owner != owner || known.replies != true) {
+      return CircleActivityState.unavailable(owner: owner);
+    }
+    final api = ref.read(practiceChatApiServiceProvider);
     final page = await api
         .fetchPracticeCircleActivity(markSeen: true)
         .timeout(kPracticeCircleFeedRequestTimeout);
