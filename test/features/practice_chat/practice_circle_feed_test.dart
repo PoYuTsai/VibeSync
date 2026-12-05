@@ -978,10 +978,10 @@ void main() {
     test('記憶體版：記下看過的最新版，不會往回降', () async {
       final store = InMemoryPracticeCircleIntroStore();
       expect(await store.seenVersion(), 0);
-      await store.markSeen(kPracticeCircleIntroVersion);
-      expect(await store.seenVersion(), kPracticeCircleIntroVersion);
-      await store.markSeen(0);
-      expect(await store.seenVersion(), kPracticeCircleIntroVersion);
+      await store.markSeen(kPracticeCircleIntroFullVersion);
+      expect(await store.seenVersion(), kPracticeCircleIntroFullVersion);
+      await store.markSeen(kPracticeCircleIntroReadOnlyVersion);
+      expect(await store.seenVersion(), kPracticeCircleIntroFullVersion);
     });
 
     test('SharedPreferences 版：同樣只往上記', () async {
@@ -994,11 +994,25 @@ void main() {
       expect(await store.seenVersion(), 1);
     });
 
-    test('第 1 版是唯讀版的字（Bruce 2026-11-30 選定）', () {
-      expect(kPracticeCircleIntroVersion, 1);
-      expect(kPracticeCircleIntroText, '這是練習用的模擬生活圈。路人和她們都是 AI。');
-      expect(kPracticeCircleIntroText.contains('留言'), isFalse,
-          reason: '按讚、留言上線前不提，上線時改第 2 版並補上後半句');
+    test('第 1 版是唯讀版的字（Bruce 2026-11-30 選定）；第 2 版是完整的字（3.5，PR-8b）', () {
+      expect(kPracticeCircleIntroReadOnlyVersion, 1);
+      expect(kPracticeCircleIntroReadOnlyText, '這是練習用的模擬生活圈。路人和她們都是 AI。');
+      expect(kPracticeCircleIntroReadOnlyText.contains('留言'), isFalse,
+          reason: '留言上線前不提');
+      expect(kPracticeCircleIntroFullVersion, 2);
+      expect(
+        kPracticeCircleIntroFullText,
+        '這是練習用的模擬生活圈。路人和她們都是 AI，你的留言和按讚只有你自己看得到。',
+      );
+    });
+
+    test('server 開了留言才用第 2 版，不然第 1 版', () {
+      final full = practiceCircleIntroFor(replies: true);
+      expect(full.version, kPracticeCircleIntroFullVersion);
+      expect(full.text, kPracticeCircleIntroFullText);
+      final readOnly = practiceCircleIntroFor(replies: false);
+      expect(readOnly.version, kPracticeCircleIntroReadOnlyVersion);
+      expect(readOnly.text, kPracticeCircleIntroReadOnlyText);
     });
   });
 }
