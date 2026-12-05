@@ -20,6 +20,7 @@
 // - 回報與靜音（PR-7d，`circle_report.ts`）：`MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true" 才收
 //   `practice_circle_report`、讀靜音名單；動態拿掉被靜音帳號與話題的貼文，串裡拿掉被靜音帳號的
 //   留言與它給你的回覆，個人頁回 `muted`。關著時回應跟之前一樣、完全不碰使用者狀態與回報。
+//   同一個 mode 也讀已靜音清單（PR-7f），App 的「已靜音」頁在那裡一個個取消。
 // - 活動頁與個人化（PR-7e，`circle_activity.ts`）：也看留言的旗標。開著時收
 //   `practice_circle_activity`（AI 回你、AI 按你讚、已讀）；動態與個人頁的貼文帶你的分支筆數、
 //   串預覽優先放你參與的子串，「為你推薦」照你的分支與近 14 天互動過的話題加權；動態第一頁帶活動頁
@@ -58,6 +59,7 @@ import {
   type CircleCommentView,
   circleCommentViews,
   type CircleCursor,
+  type CircleFeedAuthorKind,
   type CircleFeedCandidate,
   type CircleFeedPersonal,
   type CircleFeedTab,
@@ -84,6 +86,7 @@ import {
 } from "./circle_generate.ts";
 import {
   CIRCLE_NO_MUTE,
+  circleMuteList,
   type CircleMuteState,
   circlePostMuted,
   type CircleReportRequest,
@@ -190,7 +193,8 @@ export const CIRCLE_BACKGROUND_DEADLINE_MS = 25_000;
  */
 export const CIRCLE_LIKES_READ_DEADLINE_MS = 1_500;
 /**
- * 讀靜音名單的期限（PR-7d，同上的先例）：動態、串詳情、個人頁與送出留言都要等它。查詢變慢或連線
+ * 讀靜音名單的期限（PR-7d，同上的先例）：動態、串詳情、個人頁、送出留言與已靜音清單（PR-7f）都要
+ * 等它。查詢變慢或連線
  * 停住時，過了就取消、記一筆，回錯誤讓 App 重試（跟讀不到一樣，不回含有被靜音內容的一頁）。
  * `get_practice_circle_user_state` 除了讀那一列，也數活動頁的未讀與今天送了幾則（PR-7e；兩個 COUNT
  * 都在這位使用者 30 天內的留言裡數，未讀那個每一筆 AI 列另外比對靜音名單），正常遠低於這個數。只要
@@ -233,7 +237,8 @@ export interface CircleHandlerDeps {
    */
   repliesEnabled?: boolean;
   /**
-   * `MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"：收 `practice_circle_report`（回報、靜音與取消靜音）、
+   * `MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"：收 `practice_circle_report`（回報、靜音與取消靜音，
+   * PR-7f 起也讀已靜音清單）、
    * 讀靜音名單來過濾動態、串與個人頁，`features.reports` 是 true（PR-7d）。沒給或 false 時完全
    * 不碰使用者狀態與回報，回應跟之前一樣。
    */
@@ -965,7 +970,7 @@ async function readUserState(
   };
 }
 
-/** 只要靜音名單（個人頁、送出留言）：同 `readUserState`，讀不到回 null。 */
+/** 只要靜音名單（個人頁、送出留言、已靜音清單）：同 `readUserState`，讀不到回 null。 */
 async function readMute(
   deps: CircleHandlerDeps,
   userId: string,
@@ -1544,6 +1549,14 @@ async function thread(args: {
   };
 }
 
+/** 帳號 id 是名冊裡的誰：路人、城市帳號或她；都不是回 null。 */
+function circleAuthorKindOf(authorId: string): CircleFeedAuthorKind | null {
+  if (circlePasserby(authorId)) return "passerby";
+  if (circleCityAccount(authorId)) return "city";
+  if (getPracticeGirlProfile(authorId)) return "her";
+  return null;
+}
+
 async function profile(args: {
   body: Record<string, unknown>;
   userId: string;
@@ -1552,13 +1565,7 @@ async function profile(args: {
 }): Promise<CircleHandlerResult> {
   const { body, userId, now, deps } = args;
   const authorId = typeof body.authorId === "string" ? body.authorId : "";
-  const kind = circlePasserby(authorId)
-    ? "passerby"
-    : circleCityAccount(authorId)
-    ? "city"
-    : getPracticeGirlProfile(authorId)
-    ? "her"
-    : null;
+  const kind = circleAuthorKindOf(authorId);
   if (kind === null) {
     return { body: { error: "author_not_found" }, status: 404 };
   }
@@ -1985,8 +1992,10 @@ async function reportTargetVisible(
  * - 靜音 `{action: "mute", authorId | topic, muted}`：冪等，回 200 `{muted, changed, capped}`；帳號
  *   最多 200 個，滿了回 `{muted: false, changed: false, capped: true}`。靜音帳號要看得到（名冊裡、
  *   她要抽到），取消靜音不看對象（不在名冊了也能取消）。
+ * - 已靜音清單 `{action: "list_mutes"}`（PR-7f）：見 `listMutes`。只是讀，不計限流。
  * - 上限不用 429：App 的 practice-chat 把 `MODEL_RATE_LIMITED` 以外的 429 都當成訂閱額度用完（同
- *   按讚）。每次請求計 per-user 限流，太快回 429 `MODEL_RATE_LIMITED`，App 會顯示稍等。
+ *   按讚）。回報、靜音與取消靜音每次請求計 per-user 限流，太快回 429 `MODEL_RATE_LIMITED`，App 會
+ *   顯示稍等。
  */
 async function report(args: {
   body: Record<string, unknown>;
@@ -2008,6 +2017,8 @@ async function report(args: {
     logInfo("practice_circle_report_invalid", {});
     return { body: { error: "invalid_report_request" }, status: 400 };
   }
+  // 讀清單不計限流（同動態與個人頁的讀取），也不用回報的限流額度。
+  if (request.action === "list_mutes") return await listMutes(deps, userId);
 
   const rate = await countCircleReportAction(deps.supabase, userId);
   if (rate.kind === "limited") {
@@ -2122,6 +2133,44 @@ async function setMute(
   }
   logWarn("practice_circle_mute_failed", { error: result.message });
   return { body: { error: "practice_circle_failed" }, status: 500 };
+}
+
+/**
+ * 已靜音清單（PR-7f，修訂三十五）：App 的「已靜音」頁讀它，可以一個個取消（取消照舊送
+ * `{action: "mute", …, muted: false}`）。回 200 `{authors, topics}`，最近靜音的在前：
+ * - `authors` 是作者卡（同動態的 `author`）。不在名冊的帳號不列：名冊拿掉的帳號也不會再出現在
+ *   生活圈，只是照樣算在 200 個的上限裡。她要抽到才列（D10，同個人頁）；靜音她的時候一定抽到了，
+ *   抽到的紀錄也只增不減，正常都會列。
+ * - `topics` 是 `{topic, label}`（同熱門話題）。
+ * - 讀不到名單（讀不到、形狀不對或過了期限，同動態，記 `practice_circle_mute_*`）回 500，App 可以
+ *   重試。名單裡有她而讀不到抽到哪幾位時也回 500，記 `practice_circle_mute_list_drawn_unavailable`
+ *   （這一筆讀取沒有另外的期限，同個人頁）。
+ * - 只是讀：不計限流、不寫任何東西、不記回報的 log。
+ */
+async function listMutes(
+  deps: CircleHandlerDeps,
+  userId: string,
+): Promise<CircleHandlerResult> {
+  const mute = await readMute(deps, userId);
+  if (mute === null) {
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
+  const hasHer = [...mute.authors].some((authorId) =>
+    circleAuthorKindOf(authorId) === "her"
+  );
+  const drawn = hasHer
+    ? await drawnProfileIds(deps.supabase, userId)
+    : new Set<string>();
+  if (drawn === null) {
+    logWarn("practice_circle_mute_list_drawn_unavailable", {});
+    return { body: { error: "practice_circle_failed" }, status: 500 };
+  }
+  const list = circleMuteList(mute, (authorId) => {
+    const kind = circleAuthorKindOf(authorId);
+    if (kind === null || (kind === "her" && !drawn.has(authorId))) return null;
+    return circleAuthorView(kind, authorId);
+  });
+  return { body: list, status: 200 };
 }
 
 // ── 留言（7.2–7.5，PR-7b）─────────────────────────────────────────────────

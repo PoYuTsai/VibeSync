@@ -48,6 +48,8 @@
 # - 生活圈 PR-7e 的活動頁與個人化：circle_activity_test.ts 是活動頁的游標、請求、每一筆的格式與已讀標到
 #   哪裡；分支筆數、串預覽、「為你推薦」加權的純函式在 circle_feed_test.ts 與 circle_reply_test.ts；
 #   活動頁 mode、未讀數、額度、讀不到照預設值回與旗標關時不變在 circle_feed_handler_test.ts。
+# - 生活圈 PR-7f 的已靜音清單：請求與排法（最近的在前、帶話題名）在 circle_report_test.ts；清單的回應、
+#   不算限流、讀不到回 500 與旗標關時不變在 circle_feed_handler_test.ts。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
