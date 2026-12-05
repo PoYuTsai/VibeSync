@@ -1,6 +1,6 @@
 // 回報與靜音（circle_report.ts，PR-7d）的純函式測試：請求格式、回報對象的分類、靜音套在貼文上
 // 的規則，以及跟 M2 的 CHECK 一致（Edge 收的鍵與值 M2 一定收，不會變成寫入失敗的 500；M2 不收
-// 的 Edge 先擋成 400）。零網路、零真 DB。
+// 的 Edge 先擋成 400）。已靜音清單（PR-7f）的請求與排法也在這裡。零網路、零真 DB。
 import {
   assert,
   assertEquals,
@@ -14,6 +14,7 @@ import {
 import {
   CIRCLE_ACCOUNT_ID_RE,
   CIRCLE_NO_MUTE,
+  circleMuteList,
   type CircleMuteState,
   circlePostMuted,
   circleReportTargetOf,
@@ -276,4 +277,67 @@ Deno.test("circlePostMuted：作者或話題被靜音就拿掉；她的貼文沒
   assert(!circlePostMuted({ authorId: GIRL_PROFILES[1].profileId, topic: null }, mute));
   assertEquals([CIRCLE_NO_MUTE.authors.size, CIRCLE_NO_MUTE.topics.size], [0, 0]);
   assert(!circlePostMuted({ authorId: "pb_002", topic: "D12" }, CIRCLE_NO_MUTE));
+});
+
+Deno.test("parseCircleReportRequest：已靜音清單只看 action（PR-7f），其他欄位不看；寫法不一樣不收", () => {
+  assertEquals(parseCircleReportRequest({ action: "list_mutes" }), {
+    action: "list_mutes",
+  });
+  assertEquals(
+    parseCircleReportRequest({
+      action: "list_mutes",
+      authorId: "PB_002",
+      topic: "D99",
+      muted: "yes",
+      cursor: 7,
+    }),
+    { action: "list_mutes" },
+  );
+  for (
+    const action of [
+      "List_mutes",
+      "list_mute",
+      "listMutes",
+      "mutes",
+      " list_mutes",
+      null,
+    ]
+  ) {
+    assertEquals(parseCircleReportRequest({ action }), null, String(action));
+  }
+});
+
+Deno.test("circleMuteList：最近靜音的在前；作者卡回 null 的不列；話題只列認得的代碼，帶 App 上的話題名", () => {
+  const her = GIRL_PROFILES[0].profileId;
+  // 照 M2 陣列的順序放：pb_002 最早靜音，她最晚。
+  const mute: CircleMuteState = {
+    authors: new Set(["pb_002", "pb_999", "city_weather", her]),
+    topics: new Set(["D12", "D99", "D08"]),
+  };
+  const asked: string[] = [];
+  const list = circleMuteList(mute, (authorId) => {
+    asked.push(authorId);
+    return authorId === "pb_999" ? null : { id: authorId };
+  });
+  assertEquals(list.authors, [
+    { id: her },
+    { id: "city_weather" },
+    { id: "pb_002" },
+  ]);
+  assertEquals(
+    asked,
+    [her, "city_weather", "pb_999", "pb_002"],
+    "每個帳號問一次",
+  );
+  // D08 的話題名跟領域名不同：清單用話題名（同熱門話題）；不認得的 D99 不列。
+  const d08 = CIRCLE_DOMAINS.find((d) => d.code === "D08")!;
+  assert(d08.label !== undefined && d08.label !== d08.name);
+  assertEquals(list.topics, [
+    { topic: "D08", label: "娛樂圈" },
+    { topic: "D12", label: "美食" },
+  ]);
+  assertEquals(circleMuteList(CIRCLE_NO_MUTE, () => ({})), {
+    authors: [],
+    topics: [],
+  });
 });
