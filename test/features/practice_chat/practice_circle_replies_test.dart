@@ -971,6 +971,37 @@ void main() {
       expect(state().quota!.used, 9);
     });
 
+    test('讀到的分支裡有它、則數卻還沒含它：路上的請求晚回來時，帶回的額度照樣合進去（預審第 2 輪 P3）',
+        () async {
+      final gate = _Gate();
+      final server = _Server(reply: gate.call);
+      final c = _container(server);
+      final notifier = await _ready(c);
+      CircleRepliesState state() => c.read(practiceCircleRepliesProvider);
+      notifier.observeQuota(
+        owner: 'user-1',
+        quota: CircleReplyQuota.fromJson(_quota(8)),
+      );
+      final id =
+          notifier.send(postKey: _postKey, parentKey: _postKey, body: '第 9 則')!;
+
+      // 重整時 server 分開查分支與則數，寫入剛好落在中間：分支裡有它，則數還是 8。
+      notifier.observeQuota(
+        owner: 'user-1',
+        quota: CircleReplyQuota.fromJson(_quota(8)),
+        branchKeys: ['u:$id'],
+      );
+      expect(state().replies[id]!.status, CircleOutgoingStatus.sent);
+      expect(state().effectiveQuota!.used, 8);
+
+      // 送出的回應晚回來，帶 used 9：紀錄不動，額度換成 server 新給的。
+      await pumpEventQueue();
+      gate.pending.single.complete(_posted(server.replyCalls.single, used: 9));
+      await pumpEventQueue();
+      expect(state().replies[id]!.status, CircleOutgoingStatus.sent);
+      expect(state().effectiveQuota!.used, 9, reason: '不會一直少算一則');
+    });
+
     test('逾時的那一則，之後讀到 server 的分支裡有它：改成送出了，不用重送', () async {
       final gate = _Gate();
       final server = _Server(reply: gate.call);

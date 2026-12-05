@@ -263,6 +263,17 @@ class PracticeCircleRepliesNotifier extends Notifier<CircleRepliesState> {
     if (state.owner != owner || generation != _generation) return;
     final current = state.replies[reply.replyId];
     if (current == null || current.status != CircleOutgoingStatus.sending) {
+      // 這一則已經不在路上（讀到的分支裡有它，標成送出了）：紀錄不動，server 帶回的額度照樣
+      // 合進去。server 讀串詳情時分支與則數是分開查的，那次的則數可能還沒含它（預審第 2 輪
+      // P3）。合併只取同一天比較多的，不會往回改。
+      final merged = CircleReplyQuota.merge(state.quota, result.quota);
+      if (!identical(merged, state.quota)) {
+        state = CircleRepliesState(
+          owner: state.owner,
+          replies: state.replies,
+          quota: merged,
+        );
+      }
       return;
     }
     final next = result.status == CircleReplyStatus.posted
