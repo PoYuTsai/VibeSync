@@ -5,6 +5,9 @@
 // 3. 她的個人頁：已抽到、「私訊她」。
 // 4. 個人頁的回覆分頁：每則帶著它回的那則貼文。
 // 5. 串詳情、按讚開了（PR-8a）：貼文與留言都有愛心；server 說按過的、剛點的都是實心橘色。
+// 6. 串詳情、留言開了（PR-8b）：你回貼文的排最上面、你回過的那一組排前面；你的回覆寫「你」、
+//    AI 按了讚的標出來；AI 給你的回覆可以回；回覆框選了對象、今天剩 2 則的提醒。
+// 7. 同上，往下捲：剛送出的「已送出」（第三層攤平標回覆對象）、沒送出的原因與重試、刪掉。
 //
 // 只換掉最外層的網路呼叫與登入身分，畫面、provider、API 對應、路由 builder 都是產品程式碼。
 // 產出落在 build/visual_proof/。
@@ -12,12 +15,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/presentation/circle_navigation.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_reply_composer.dart';
+import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 
 import 'proof_support.dart';
 
@@ -230,18 +236,79 @@ Map<String, Object?> _profile(
       'serverNow': _now.toIso8601String(),
     };
 
-PracticeChatInvoker _invokeWith({required bool likes}) => (
+// 你的分支（留言開了的版本）：一則回貼文；一則回阿凱、阿凱按了讚，阿凱又回你一則。
+const _myTopKey = 'u:6f1c2a90-3b4d-4e5f-8a6b-7c8d9e0f1a2b';
+const _myReplyKey = 'u:0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a';
+const _aiReplyKey = 'u:a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+
+final List<Object?> _myBranch = [
+  {
+    'key': _myTopKey,
+    'parentKey': _postKey,
+    'mine': true,
+    'author': null,
+    'body': '下次排隊算我一個，我負責帶椅子',
+    'postedAt': _ago(const Duration(minutes: 16)),
+    'likes': 0,
+    'likedByMe': false,
+    'likedBy': null,
+  },
+  {
+    'key': _myReplyKey,
+    'parentKey': '$_postKey#w0.1',
+    'mine': true,
+    'author': null,
+    'body': '四十分鐘我可以，餓昏的話換你扛我',
+    'postedAt': _ago(const Duration(minutes: 14)),
+    'likes': 1,
+    'likedByMe': false,
+    'likedBy': _akai,
+  },
+  {
+    'key': _aiReplyKey,
+    'parentKey': _myReplyKey,
+    'mine': false,
+    'author': _akai,
+    'body': '先說好，扛你要請我一份蔥油餅',
+    'postedAt': _ago(const Duration(minutes: 6)),
+    'likes': 0,
+    'likedByMe': false,
+    'likedBy': null,
+  },
+];
+
+PracticeChatInvoker _invokeWith({required bool likes, bool replies = false}) =>
+    (
       String functionName, {
       required Map<String, dynamic> body,
     }) =>
-        _invoke(functionName, body: body, likes: likes);
+        _invoke(functionName, body: body, likes: likes, replies: replies);
 
 Future<PracticeInvokeResponse> _invoke(
   String functionName, {
   required Map<String, dynamic> body,
   bool likes = false,
+  bool replies = false,
 }) async {
   switch (body['mode']) {
+    case 'practice_circle_reply':
+      // 寫到「會餓」的那則當成連不上（截沒送出的樣子），其他送出了。
+      if ((body['body'] as String).contains('會餓')) {
+        return const PracticeInvokeResponse(
+          status: 500,
+          data: {'error': 'practice_circle_failed'},
+        );
+      }
+      return PracticeInvokeResponse(status: 200, data: {
+        'posted': true,
+        'capped': false,
+        'replyKey': 'u:${body['replyId']}',
+        'quota': {
+          'used': 9,
+          'limit': 10,
+          'resetsAt': _now.add(const Duration(hours: 8)).toIso8601String(),
+        },
+      });
     case 'practice_circle_like':
       return PracticeInvokeResponse(status: 200, data: {
         'liked': body['liked'],
@@ -258,17 +325,29 @@ Future<PracticeInvokeResponse> _invoke(
     case 'practice_circle_thread':
       return PracticeInvokeResponse(status: 200, data: {
         // 按讚開了的版本：貼文收按讚；阿凱第一則留言 server 說按過了（讚數已經含他那一個）。
-        'post': likes ? {..._mimiPost, 'canLike': true} : _mimiPost,
+        'post': {
+          ..._mimiPost,
+          if (likes) 'canLike': true,
+          if (replies) 'canReply': true,
+        },
         'comments': likes
             ? [
                 for (final (i, comment) in _comments.indexed)
                   {...comment! as Map<String, Object?>, 'likedByMe': i == 0},
               ]
             : _comments,
+        // 留言開了的版本：你的分支與今天的額度（已經用了 8 則，剩 2 則時提醒）。
+        if (replies) 'myBranch': _myBranch,
+        if (replies)
+          'quota': {
+            'used': 8,
+            'limit': 10,
+            'resetsAt': _now.add(const Duration(hours: 8)).toIso8601String(),
+          },
         'features': {
           'circle': true,
           if (likes) 'likes': true,
-          'replies': false,
+          'replies': replies,
           'dmQuote': false,
         },
         'serverNow': _now.toIso8601String(),
@@ -304,7 +383,7 @@ Future<PracticeInvokeResponse> _invoke(
   );
 }
 
-Widget _app(String location, {bool likes = false}) {
+Widget _app(String location, {bool likes = false, bool replies = false}) {
   final router = GoRouter(
     initialLocation: location,
     routes: [
@@ -324,7 +403,9 @@ Widget _app(String location, {bool likes = false}) {
         (ref) => Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: _invokeWith(likes: likes)),
+        PracticeChatApiService(
+          invoker: _invokeWith(likes: likes, replies: replies),
+        ),
       ),
     ],
     child: MaterialApp.router(
@@ -365,6 +446,70 @@ void main() {
       },
       outPath: outPath('practice_circle_thread_likes.png'),
     );
+  });
+
+  group('留言開了（PR-8b）', () {
+    setUp(() {
+      // 同意過生活圈的留言：截的是留言之後的樣子，不是同意框。
+      AiDataSharingConsent.debugUserIdOverride = () => 'user-1';
+      SharedPreferences.setMockInitialValues({
+        '${AiDataSharingConsent.circleReplyConsentKey}::user-1': true,
+      });
+    });
+
+    tearDown(() => AiDataSharingConsent.debugUserIdOverride = null);
+
+    Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pump();
+      await tester.tap(finder);
+      await _frames(tester, 2);
+    }
+
+    Future<void> reply(WidgetTester tester, String to, String text) async {
+      await tapVisible(tester, find.byKey(ValueKey('circle-reply-to-$to')));
+      await tester.enterText(find.byKey(CircleReplyComposer.fieldKey), text);
+      await _frames(tester, 2);
+    }
+
+    testWidgets('生活圈串詳情：留言開了（你的分支、回覆框）', (tester) async {
+      await pumpAndCapture(
+        tester,
+        child: _app(circleThreadLocation(_postKey), likes: true, replies: true),
+        rasterDecodeWait: const Duration(milliseconds: 900),
+        beforeCapture: (tester) async {
+          await reply(tester, _aiReplyKey, '成交，再加一顆蛋');
+          // 捲回最上面再截：貼文、你回貼文的那一則、你回過的那一組。
+          await tester.drag(
+            find.byKey(const ValueKey('circle-thread-list')),
+            const Offset(0, 2000),
+          );
+          await _frames(tester, 10);
+        },
+        outPath: outPath('practice_circle_thread_replies.png'),
+      );
+    });
+
+    testWidgets('生活圈串詳情：留言的已送出與沒送出', (tester) async {
+      await pumpAndCapture(
+        tester,
+        child: _app(circleThreadLocation(_postKey), likes: true, replies: true),
+        rasterDecodeWait: const Duration(milliseconds: 900),
+        beforeCapture: (tester) async {
+          await reply(tester, '$_postKey#w0.5', '每天都說，但每天都有人信');
+          await tester.tap(find.byKey(CircleReplyComposer.sendKey));
+          await _frames(tester, 6);
+          await reply(tester, '$_postKey#w0.6', '半夜看到真的會餓');
+          await tester.tap(find.byKey(CircleReplyComposer.sendKey));
+          await _frames(tester, 6);
+          await tester.ensureVisible(
+            find.byKey(const ValueKey('circle-comment-$_postKey#w0.6')),
+          );
+          await _frames(tester, 6);
+        },
+        outPath: outPath('practice_circle_thread_replies_status.png'),
+      );
+    });
   });
 
   testWidgets('生活圈個人頁：路人（AI 模擬帳號、沒有私訊）', (tester) async {

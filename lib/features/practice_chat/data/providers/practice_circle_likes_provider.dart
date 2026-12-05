@@ -67,16 +67,22 @@ class CircleLikeEntry {
 /// 一次讀取裡的一則：鍵、server 說我按過沒、這次讀取的 [CircleLikesClock] 值。
 typedef CircleLikeRead = ({String key, bool liked, int readAt});
 
-/// 一次讀取回來的貼文（含預覽的留言）與留言，交給 [PracticeCircleLikesNotifier.syncFromRead]。
+/// 一次讀取回來的貼文（含預覽的留言）、留言與 AI 給你的回覆，交給
+/// [PracticeCircleLikesNotifier.syncFromRead]。你自己的回覆不算：它的讚是 AI 按的，你不能按。
 Iterable<CircleLikeRead> circleLikeReads({
   Iterable<CirclePost> posts = const [],
   Iterable<CircleComment> comments = const [],
+  Iterable<CircleBranchNode> branch = const [],
 }) sync* {
   for (final post in posts) {
     yield (key: post.key, liked: post.likedByMe, readAt: post.likesReadAt);
     yield* _commentReads(post.preview);
   }
   yield* _commentReads(comments);
+  for (final node in branch) {
+    if (node.mine) continue;
+    yield (key: node.key, liked: node.likedByMe, readAt: node.likesReadAt);
+  }
 }
 
 Iterable<CircleLikeRead> _commentReads(Iterable<CircleComment> comments) =>
@@ -144,11 +150,13 @@ class PracticeCircleLikesNotifier extends Notifier<CircleLikesState> {
   /// 按一下：畫面立刻換成相反的狀態，再排隊送給 server。[serverLiked] 與 [readAt] 是畫面
   /// 這份資料的 `likedByMe` 與 `likesReadAt`。回傳要給使用者看的提示（null＝不用提示）；
   /// 同一個對象已經在送的時候，這次按的會併進正在送的那一輪，提示由第一次按的那一個回傳。
+  /// 分支節點（AI 給你的回覆）要帶它所在的貼文鍵 [postKey]（PR-8b）。
   Future<CircleLikeFeedback?> toggle({
     required String targetKey,
     required CircleLikeTargetKind kind,
     required bool serverLiked,
     required int readAt,
+    String? postKey,
   }) async {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
     final owner = state.owner;
@@ -176,6 +184,7 @@ class PracticeCircleLikesNotifier extends Notifier<CircleLikesState> {
                 targetKey: targetKey,
                 kind: kind,
                 liked: want,
+                postKey: postKey,
               )
               .timeout(ref.read(circleLikeRequestTimeoutProvider));
         } on TimeoutException {

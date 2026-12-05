@@ -1229,10 +1229,14 @@ class PracticeChatApiService {
   /// - 200 `{liked, changed, capped}`：`capped` 是今天按讚到上限，沒有按到。
   /// - 429：按太快（server 只回 `MODEL_RATE_LIMITED`，其他 429 也一樣當成太快）。
   /// - 404：看不到了。400 `invalid_mode`：server 沒開按讚。其他（500、連線、回應壞掉）：失敗。
+  ///
+  /// 分支節點（[CircleLikeTargetKind.reply]）要帶 [postKey]：server 從 `u:{uuid}` 看不出它在
+  /// 哪一串（按讚時必帶，取消可以不帶；這裡一律帶）。
   Future<CircleLikeResult> setPracticeCircleLike({
     required String targetKey,
     required CircleLikeTargetKind kind,
     required bool liked,
+    String? postKey,
   }) async {
     final PracticeInvokeResponse response;
     try {
@@ -1243,6 +1247,8 @@ class PracticeChatApiService {
           'targetKey': targetKey,
           'targetKind': kind.wireName,
           'liked': liked,
+          if (kind == CircleLikeTargetKind.reply && postKey != null)
+            'postKey': postKey,
         },
       );
     } catch (_) {
@@ -1268,6 +1274,79 @@ class PracticeChatApiService {
       return const CircleLikeResult(CircleLikeStatus.unavailable);
     }
     return const CircleLikeResult(CircleLikeStatus.failed);
+  }
+
+  /// 送出一則留言（規格 7.2 的 `practice_circle_reply`，PR-8b）。[replyId] 是 App 產生的小寫
+  /// UUID，重送用同一個（server 判重，不會重複、也不會再扣額度）。[body] 是已經去掉頭尾空白、
+  /// 檢查過的內文（[circleReplyText]）。
+  ///
+  /// 不丟例外，一律回 [CircleReplyResult]；也不走 [_guardStatus]：額度用完是 200
+  /// `capped: true`，不是付費牆（D8）。
+  /// - 200 `{posted: true, replyKey}`：送出了。`{posted: false, capped: true}`：額度用完。
+  ///   兩個都帶今天的 `quota`。
+  /// - 404 `post_not_found`／`parent_not_found`：看不到了。409 `author_muted`：作者被你靜音。
+  /// - 400 `invalid_reply_request`：格式不對。400 `invalid_mode`（或 404
+  ///   `practice_circle_replies_unavailable`）：server 沒開留言。
+  /// - 其他（500、連線、回應壞掉）：失敗，用同一個 id 再送。
+  Future<CircleReplyResult> sendPracticeCircleReply({
+    required String replyId,
+    required String postKey,
+    required String parentKey,
+    required String body,
+  }) async {
+    final PracticeInvokeResponse response;
+    try {
+      response = await _invoke(
+        _functionName,
+        body: {
+          'mode': 'practice_circle_reply',
+          'replyId': replyId,
+          'postKey': postKey,
+          'parentKey': parentKey,
+          'body': body,
+        },
+      );
+    } catch (_) {
+      return const CircleReplyResult(CircleReplyStatus.failed);
+    }
+    final data = response.data;
+    final error = data is Map ? data['error'] : null;
+    if (response.status == 200 && data is Map) {
+      final posted = data['posted'];
+      final capped = data['capped'];
+      if (posted is! bool || capped is! bool) {
+        return const CircleReplyResult(CircleReplyStatus.failed);
+      }
+      final quota = CircleReplyQuota.fromJson(data['quota']);
+      if (posted && !capped && data['replyKey'] == 'u:$replyId') {
+        return CircleReplyResult(
+          CircleReplyStatus.posted,
+          replyKey: 'u:$replyId',
+          quota: quota,
+        );
+      }
+      if (!posted && capped) {
+        return CircleReplyResult(CircleReplyStatus.capped, quota: quota);
+      }
+      return const CircleReplyResult(CircleReplyStatus.failed);
+    }
+    if (response.status == 404) {
+      return CircleReplyResult(
+        error == 'practice_circle_replies_unavailable'
+            ? CircleReplyStatus.unavailable
+            : CircleReplyStatus.notFound,
+      );
+    }
+    if (response.status == 409 && error == 'author_muted') {
+      return const CircleReplyResult(CircleReplyStatus.authorMuted);
+    }
+    if (_isCircleOff(response)) {
+      return const CircleReplyResult(CircleReplyStatus.unavailable);
+    }
+    if (response.status == 400 && error == 'invalid_reply_request') {
+      return const CircleReplyResult(CircleReplyStatus.invalid);
+    }
+    return const CircleReplyResult(CircleReplyStatus.failed);
   }
 
   /// 舊 server 或旗標關：生活圈的 mode 走到聊天的驗證，回 400 `invalid_mode`。

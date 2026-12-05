@@ -19,6 +19,7 @@ class CircleLikeButton extends ConsumerWidget {
     required this.serverLiked,
     required this.serverLikes,
     required this.readAt,
+    this.postKey,
     this.iconSize = 18,
     this.verticalPadding = 6,
     required this.color,
@@ -26,6 +27,9 @@ class CircleLikeButton extends ConsumerWidget {
 
   final String targetKey;
   final CircleLikeTargetKind kind;
+
+  /// 分支節點（AI 給你的回覆）所在的貼文鍵；其他對象不用帶。
+  final String? postKey;
 
   /// server 給的 `likedByMe` 與讚數（他按過讚時已經含他自己那一個），以及這份資料的讀取
   /// 時間（`likesReadAt`）。
@@ -96,6 +100,7 @@ class CircleLikeButton extends ConsumerWidget {
         kind: kind,
         serverLiked: serverLiked,
         readAt: readAt,
+        postKey: postKey,
       );
 }
 
@@ -108,6 +113,7 @@ Future<void> circleLikeTapped(
   required CircleLikeTargetKind kind,
   required bool serverLiked,
   required int readAt,
+  String? postKey,
 }) async {
   AppHaptics.tap();
   final messenger = ScaffoldMessenger.maybeOf(context);
@@ -116,6 +122,7 @@ Future<void> circleLikeTapped(
         kind: kind,
         serverLiked: serverLiked,
         readAt: readAt,
+        postKey: postKey,
       );
   if (feedback == null || messenger == null) return;
   messenger

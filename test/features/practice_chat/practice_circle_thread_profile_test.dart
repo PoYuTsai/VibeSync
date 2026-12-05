@@ -1040,15 +1040,16 @@ void main() {
         _c(5, parentN: 4),
         _c(7, parentN: 99),
       ]);
-      expect(groups.map((g) => g.root.n), [1, 2]);
+      expect(groups.map((g) => g.root.comment!.n), [1, 2]);
       final rows = groups.first.replies;
-      expect(rows.map((r) => r.comment.n), [3, 4, 5, 6]);
+      expect(rows.map((r) => r.entry.comment!.n), [3, 4, 5, 6]);
       expect(rows.every((r) => r.depth == 1), isTrue);
-      expect(rows[0].replyTo, isNull, reason: '第二層縮排一次就讀得出在回誰');
-      expect(rows[1].replyTo!.displayName, '米米');
-      expect(rows[2].replyTo!.displayName, '小魚');
-      expect(rows[3].replyTo, isNull);
+      expect(rows[0].replyToName, isNull, reason: '第二層縮排一次就讀得出在回誰');
+      expect(rows[1].replyToName, '米米');
+      expect(rows[2].replyToName, '小魚');
+      expect(rows[3].replyToName, isNull);
       expect(groups.last.replies, isEmpty);
+      expect(groups.any((g) => g.hasBranch), isFalse);
     });
 
     test('編號重複或繞圈的壞資料：每個編號只放一次，不會無限遞迴', () {
@@ -1058,8 +1059,8 @@ void main() {
         _c(1, parentN: 2), // 跟第一層同號、又回覆第二層
         _c(3, parentN: 3), // 回覆自己
       ]);
-      expect(groups.map((g) => g.root.n), [1]);
-      expect(groups.single.replies.map((r) => r.comment.n), [2]);
+      expect(groups.map((g) => g.root.comment!.n), [1]);
+      expect(groups.single.replies.map((r) => r.entry.comment!.n), [2]);
     });
   });
 

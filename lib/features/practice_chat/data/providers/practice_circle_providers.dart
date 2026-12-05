@@ -16,6 +16,7 @@ import '../../domain/entities/practice_circle_feed.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_likes_provider.dart';
+import 'practice_circle_replies_provider.dart';
 
 /// 生活圈 feed 的請求 timeout。server 端最壞是 8 秒的請求內死線（貼文與串的補生成
 /// 共用，她的貼文補位同時跑）、死線後最多 1 秒的收尾，再加幾次 DB 讀取；按讚開著時，
@@ -363,6 +364,7 @@ class PracticeCircleThreadNotifier
     if (owner == null) return const CircleThreadView();
     final api = ref.read(practiceChatApiServiceProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final replies = ref.read(practiceCircleRepliesProvider.notifier);
     try {
       final detail = await api
           .fetchPracticeCircleThread(arg)
@@ -372,8 +374,14 @@ class PracticeCircleThreadNotifier
       }
       likes.syncFromRead(
         owner: owner,
-        reads: circleLikeReads(posts: [detail.post], comments: detail.comments),
+        reads: circleLikeReads(
+          posts: [detail.post],
+          comments: detail.comments,
+          branch: detail.myBranch,
+        ),
       );
+      // 今天的留言額度交給回覆框（PR-8b）；沒有這個鍵就不動原本知道的。
+      replies.observeQuota(owner: owner, quota: detail.quota);
       return CircleThreadView(owner: owner, detail: detail);
     } on PracticeCircleNotFoundException {
       return CircleThreadView(owner: owner, notFound: true);
