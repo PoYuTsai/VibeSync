@@ -4,8 +4,9 @@
 // - 動態沒帶未讀數時把鈴鐺清成 0（不知道不是 0）；比打開活動頁早送出的讀取晚回來，把標已讀
 //   之前的數字蓋回去；換帳號後前一個帳號的數字或已讀蓋到新帳號。
 // - 打開活動頁沒帶 `markSeen`、翻頁也帶；server 沒記下已讀（`seen: false`）卻把鈴鐺歸零。
-// - 還不知道留言開著（直接打開活動頁的網址）或留言關著時，送了活動的請求、標了已讀（#162 主審
-//   第 1 輪）。
+// - 還不知道留言開著（直接打開活動頁的網址）或留言關著時，送了活動的請求、標了已讀；離開活動頁
+//   之後才回來的已讀，把之後讀到的新數字清成 0；同一個帳號登出再登入，收下上一次登入的讀取
+//   （#162 主審第 1 輪）。
 // - 壞掉的一筆讓整頁消失，或整頁壞掉卻顯示少了幾筆的一頁；留言關著時顯示活動頁。
 // - 點一筆進錯的串、沒捲到那一則；那一串看不到時當成錯誤要人重試（規格說是正常狀態）。
 //
@@ -707,7 +708,7 @@ void main() {
       );
       expect([_unread(c), _replies(c)], [8, true],
           reason: 'user-1 的讀取不寫進 user-2');
-      notifier.markSeen(owner: 'user-1');
+      notifier.markSeen(owner: 'user-1', ticket: notifier.beginRead());
       expect(_unread(c), 8);
     });
 
@@ -722,7 +723,7 @@ void main() {
           replies: true,
           ticket: notifier.beginRead(),
         );
-        notifier.markSeen(owner: owner);
+        notifier.markSeen(owner: owner, ticket: notifier.beginRead());
       }
       expect([_unread(c), _replies(c)], [null, null]);
     });
@@ -824,6 +825,157 @@ void main() {
       forYou.pending.single.complete(_ok(_feedPage(unread: 1)));
       await pumpEventQueue();
       expect(_replies(c), isFalse, reason: '為你推薦比較早送出，它說的開著比較舊');
+    });
+  });
+
+  group('標已讀的號碼與登入世代（#162 主審 P2）', () {
+    test('離開活動頁之後動態讀到新的未讀數，舊的已讀最後才回來：不清成 0', () async {
+      final activityGate = _Gate();
+      var feedUnread = 3;
+      final server = _Server(
+        feed: (_) => _ok(_feedPage(unread: feedUnread)),
+        activity: activityGate.call,
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      expect(_unread(c), 3);
+
+      // 打開活動頁：標已讀送出了、還沒回來，就離開。
+      final page = c.listen(practiceCircleActivityProvider, (_, __) {});
+      await pumpEventQueue();
+      expect(activityGate.pending, hasLength(1));
+      page.close();
+      await pumpEventQueue();
+
+      // 回到動態，有人新回了你：重整讀到 1。
+      feedUnread = 1;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      expect(_unread(c), 1);
+
+      activityGate.pending.single
+          .complete(_ok(_activityPage([_item(1)], seen: true)));
+      await pumpEventQueue();
+      expect(_unread(c), 1, reason: '這個 1 是比標已讀晚送出的讀取帶的，比較新');
+    });
+
+    test('比標已讀晚送出的動態讀取還在路上、已讀先回來：歸零，那個讀取回來時照收', () async {
+      final activityGate = _Gate();
+      final feedGate = _Gate();
+      var gateFeed = false;
+      final server = _Server(
+        feed: (body) => gateFeed ? feedGate(body) : _ok(_feedPage(unread: 3)),
+        activity: activityGate.call,
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+
+      final page = c.listen(practiceCircleActivityProvider, (_, __) {});
+      await pumpEventQueue();
+      page.close();
+      gateFeed = true;
+      final refresh =
+          c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect([activityGate.pending.length, feedGate.pending.length], [1, 1]);
+
+      activityGate.pending.single
+          .complete(_ok(_activityPage([_item(1)], seen: true)));
+      await pumpEventQueue();
+      expect(_unread(c), 0);
+
+      feedGate.pending.single.complete(_ok(_feedPage(unread: 1)));
+      await refresh;
+      expect(_unread(c), 1, reason: '那個讀取比標已讀晚送出，不作廢');
+    });
+
+    test('很快離開活動頁、之後沒有讀過動態：已讀晚回來照樣歸零', () async {
+      final activityGate = _Gate();
+      final server = _Server(
+        feed: (_) => _ok(_feedPage(unread: 3)),
+        activity: activityGate.call,
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+
+      final page = c.listen(practiceCircleActivityProvider, (_, __) {});
+      await pumpEventQueue();
+      page.close();
+      await pumpEventQueue();
+      activityGate.pending.single
+          .complete(_ok(_activityPage([_item(1)], seen: true)));
+      await pumpEventQueue();
+      expect(_unread(c), 0, reason: 'server 已經記下已讀，之後也沒有比它新的讀取');
+    });
+
+    test('同一個帳號登出再登入：上一次登入還在路上的讀取與已讀，回來時都不收', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final feedGate = _Gate();
+      final activityGate = _Gate();
+      var gateFeed = false;
+      int? feedUnread = 4;
+      final server = _Server(
+        feed: (body) =>
+            gateFeed ? feedGate(body) : _ok(_feedPage(unread: feedUnread)),
+        activity: activityGate.call,
+      );
+      final c = _container(server, owner: owner.stream, knowReplies: false);
+      owner.add('user-1');
+      await _loadFeed(c);
+      expect(_unread(c), 4);
+
+      // 上一次登入：動態的重整與活動頁的標已讀都送出了，還沒回來。
+      gateFeed = true;
+      final refresh =
+          c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      final page = c.listen(practiceCircleActivityProvider, (_, __) {});
+      await pumpEventQueue();
+      expect([feedGate.pending.length, activityGate.pending.length], [1, 1]);
+      page.close();
+
+      // 登出再登入同一個帳號；新登入讀到的動態沒帶未讀數。
+      owner.add(null);
+      await pumpEventQueue();
+      gateFeed = false;
+      feedUnread = null;
+      owner.add('user-1');
+      await pumpEventQueue();
+      expect(server.callsOf('practice_circle_feed'), hasLength(3));
+      expect([_unread(c), _replies(c)], [null, true]);
+
+      // 上一次登入的讀取與已讀最後才回來：帳號一樣，也不收。
+      feedGate.pending.single.complete(_ok(_feedPage(unread: 9)));
+      await refresh;
+      await pumpEventQueue();
+      expect(_unread(c), isNull, reason: '上一次登入的讀取不收');
+      activityGate.pending.single
+          .complete(_ok(_activityPage([_item(1)], seen: true)));
+      await pumpEventQueue();
+      expect(_unread(c), isNull, reason: '上一次登入的已讀也不收（不知道不是 0）');
+    });
+
+    test('上一次登入拿的號碼，新登入還沒讀到動態就回來：數字與留言開關都不收', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final c = _container(_Server(), owner: owner.stream, knowReplies: false);
+      owner.add('user-1');
+      await pumpEventQueue();
+      final notifier = c.read(practiceCircleActivityUnreadProvider.notifier);
+      final before = notifier.beginRead();
+
+      owner.add(null);
+      await pumpEventQueue();
+      owner.add('user-1');
+      await pumpEventQueue();
+      expect(c.read(practiceCircleActivityUnreadProvider).owner, 'user-1');
+      notifier.observe(
+        owner: 'user-1',
+        unread: 5,
+        replies: true,
+        ticket: before,
+      );
+      expect([_unread(c), _replies(c)], [null, null]);
     });
   });
 

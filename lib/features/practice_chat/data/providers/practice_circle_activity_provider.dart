@@ -176,12 +176,15 @@ class PracticeCircleActivityNotifier
       return CircleActivityState.unavailable(owner: owner);
     }
     final api = ref.read(practiceChatApiServiceProvider);
+    // 送出前一刻拿號碼：回來時，比它晚送出的動態讀取已經先回來了（例如已經離開活動頁、動態讀到
+    // 新的未讀數），就不歸零（#162 主審 P2）。
+    final seenTicket = unread.beginRead();
     final page = await api
         .fetchPracticeCircleActivity(markSeen: true)
         .timeout(kPracticeCircleFeedRequestTimeout);
     if (page == null) return CircleActivityState.unavailable(owner: owner);
     // 已讀記下來了才歸零；`seen: false`（沒記下來）不提示，鈴鐺照舊，下次打開再標。
-    if (page.seen == true) unread.markSeen(owner: owner);
+    if (page.seen == true) unread.markSeen(owner: owner, ticket: seenTicket);
     return CircleActivityState(
       owner: owner,
       items: page.items,

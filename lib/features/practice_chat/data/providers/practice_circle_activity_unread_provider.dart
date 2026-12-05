@@ -4,9 +4,11 @@
 // - 動態的第一頁帶 `activity.unread` 時更新；沒帶是不知道，不當成 0（照舊顯示上一次知道的）。
 // - 打開活動頁、server 說已讀記下來了（`seen: true`）才歸零。
 // - 綁登入者，換帳號或登出就變回不知道。
-// - 只收比目前的數字新的：每次動態送出第一頁、每次歸零都拿一個號碼，回來的號碼不比目前
-//   的數字新就不收。比歸零早送出、晚回來的不會把標已讀之前的數字蓋回去；兩次讀取先後顛倒
-//   回來時，也不會退回比較舊的那一次（[PracticeCircleActivityUnreadNotifier.observe]）。
+// - 只收比目前的數字新的：動態每次送出第一頁、活動頁每次送出標已讀都拿一個號碼，回來的號碼不比
+//   目前的數字新就不收。比標已讀早送出、晚回來的動態讀取，不會把標已讀之前的數字蓋回去；比動態
+//   讀取早送出、晚回來的已讀，也不會把之後讀到的新數字清成 0（#162 主審 P2）；兩次讀取先後顛倒
+//   回來時，不會退回比較舊的那一次（[PracticeCircleActivityUnreadNotifier.observe]）。
+// - 換帳號、登出，或登出再登入同一個帳號時，之前發出的號碼全部作廢（#162 主審 P2）。
 //
 // 同一份也記著目前帳號的留言開著沒有（動態第一頁的 `features.replies`），規則同數字：活動頁只在
 // 知道開著時才讀（#162 主審 P1）。
@@ -31,11 +33,10 @@ class CircleActivityUnreadState {
 
 class PracticeCircleActivityUnreadNotifier
     extends Notifier<CircleActivityUnreadState> {
-  /// 發出去的最後一個號碼：動態每次送出第一頁（[beginRead]）、每次歸零（[markSeen]）都加一。
+  /// 發出去的最後一個號碼：動態每次送出第一頁、活動頁每次送出標已讀，都用 [beginRead] 拿一個。
   int _issued = 0;
 
-  /// 目前的數字是哪一個號碼的：號碼不比它大的回應比目前的數字舊，不收。換帳號不用歸零：
-  /// 之後發的號碼一定比它大，前一個帳號的回應則是帳號對不上就不收。
+  /// 目前的數字是哪一個號碼的：號碼不比它大的回應比目前的數字舊，不收。
   int _known = 0;
 
   /// 目前的留言開關（[CircleActivityUnreadState.replies]）是哪一個號碼的；規則同 [_known]。
@@ -43,24 +44,28 @@ class PracticeCircleActivityUnreadNotifier
 
   @override
   CircleActivityUnreadState build() {
-    // 只在登入者換人（含登出）時重建，數字與留言開關都變回不知道。前一個帳號的讀取回來時，
-    // 帳號對不上就不收（[observe]、[markSeen]），所以這裡不用另外處理號碼。
+    // 只在登入者換人（含登出）時重建，數字與留言開關都變回不知道。
     final owner = ref.watch(
       practiceCollectionOwnerProvider.select((owner) => owner.valueOrNull),
     );
+    // 之前發出的號碼全部作廢，之後發的號碼一定比它大。前一個帳號的回應本來就是帳號對不上就不收
+    // （[observe]、[markSeen]）；這裡管的是同一個帳號登出再登入：上一次登入還在路上的讀取與已讀
+    // 回來時帳號對得上，號碼也不能收（#162 主審 P2）。
+    _known = _issued;
+    _repliesKnown = _issued;
     return CircleActivityUnreadState(owner: practiceOwnerId(owner));
   }
 
-  /// 動態要送出第一頁了：拿一個號碼，回來時連同未讀數交給 [observe]。送出前一刻才拿，號碼
-  /// 的先後就是送出的先後。
+  /// 要送出動態的第一頁、或活動頁的標已讀了：拿一個號碼，回來時交給 [observe] 或 [markSeen]。
+  /// 送出前一刻才拿，號碼的先後就是送出的先後。
   int beginRead() => ++_issued;
 
   /// 動態的第一頁回來了。[owner] 是發出這次讀取的帳號，[ticket] 是送出前 [beginRead] 拿的
   /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies] 是那一頁的
   /// `features.replies`（生活圈關著傳 false）。
   ///
-  /// 帳號對不上（換了帳號）就都不收。號碼不比目前的新也不收：送出之後活動頁歸零過，這個數字
-  /// 可能是標已讀之前的；或比它晚送出的那一次已經先回來了。數字另外是沒帶就不收（不知道不是 0）。
+  /// 帳號對不上（換了帳號）就都不收。號碼不比目前的新也不收：送出之後活動頁標過已讀，這個數字
+  /// 可能是標之前的；或比它晚送出的那一次已經先回來了。數字另外是沒帶就不收（不知道不是 0）。
   void observe({
     required String? owner,
     required int? unread,
@@ -89,12 +94,17 @@ class PracticeCircleActivityUnreadNotifier
     );
   }
 
-  /// 打開活動頁、server 說已讀記下來了（`seen: true`）：數字歸零。[owner] 是打開活動頁
-  /// 的帳號；換了帳號就不動。已經是 0 也照樣拿新號碼：在這之前送出的動態讀取都不收。
-  void markSeen({required String? owner}) {
+  /// 活動頁的標已讀回來了，server 說記下來了（`seen: true`）：數字歸零。[owner] 是打開活動頁
+  /// 的帳號，[ticket] 是送出標已讀前 [beginRead] 拿的號碼。
+  ///
+  /// 換了帳號就不動。號碼不比目前的數字新也不動：比這次標已讀晚送出的動態讀取已經先回來了，
+  /// 那個數字比較新（例如離開活動頁之後讀到的新回覆），不清成 0，也不讓還在路上、比它晚送出的
+  /// 動態讀取作廢（#162 主審 P2）。已經是 0 也照樣記下號碼：比它早送出的動態讀取都不收。
+  void markSeen({required String? owner, required int ticket}) {
     final current = state;
     if (practiceOwnerId(owner) == null || current.owner != owner) return;
-    _known = ++_issued;
+    if (ticket <= _known) return;
+    _known = ticket;
     if (current.unread == 0) return;
     state = CircleActivityUnreadState(
       owner: current.owner,

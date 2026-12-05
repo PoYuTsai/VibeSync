@@ -271,7 +271,7 @@ class PracticeCircleFeedNotifier
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
-    // 送出前一刻拿鈴鐺的號碼：等的期間打開活動頁歸零過，或比它晚送出的讀取先回來了，這一頁
+    // 送出前一刻拿鈴鐺的號碼：等的期間活動頁送出過標已讀，或比它晚送出的讀取先回來了，這一頁
     // 的未讀數與留言開關就不收（PR-8c）。
     final activityTicket = activity.beginRead();
     final page = await api
