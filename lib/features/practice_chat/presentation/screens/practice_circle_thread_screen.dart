@@ -8,6 +8,7 @@
 // （`canReply` 是 false：超過 7 天、作者被你靜音）時換成一行字。你的回覆與 AI 給你的回覆接在
 // 串裡（只有你看得到）。第一次送出前先問生活圈留言自己的同意（規格 12.1，修訂三十）。
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -194,6 +195,23 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
         }
       },
     );
+    // 沒送出時念出原因：螢幕閱讀器的焦點不在那一則上，不念就不知道（預審 P3）。系統不支援
+    // 念出時（例如較新的 Android）不念，那一則本身照樣念得到原因。
+    ref.listen(practiceCircleRepliesProvider, (previous, next) {
+      if (previous == null || !MediaQuery.supportsAnnounceOf(context)) return;
+      for (final reply in next.forPost(widget.postKey)) {
+        if (reply.status != CircleOutgoingStatus.failed) continue;
+        final before = previous.replies[reply.replyId];
+        if (before == null || before.status != CircleOutgoingStatus.sending) {
+          continue;
+        }
+        SemanticsService.sendAnnouncement(
+          View.of(context),
+          circleReplyFailureText(reply.failure),
+          Directionality.of(context),
+        );
+      }
+    });
     final thread = ref.watch(practiceCircleThreadProvider(widget.postKey));
     final notifier =
         ref.read(practiceCircleThreadProvider(widget.postKey).notifier);

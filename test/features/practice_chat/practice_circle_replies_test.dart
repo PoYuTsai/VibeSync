@@ -15,6 +15,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -1645,6 +1646,52 @@ void main() {
       await tapSend(tester);
       expect(server.replyCalls, hasLength(1));
       expect(server.replyCalls.single['body'], '出錯的那則');
+    });
+
+    testWidgets('沒送出時念出原因；送出了不念（系統支援念出時，預審 P3）', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(supportsAnnounce: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final announced = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockDecodedMessageHandler<dynamic>(
+        SystemChannels.accessibility,
+        (message) async {
+          final event = message as Map<Object?, Object?>;
+          if (event['type'] == 'announce') {
+            announced.add((event['data']! as Map<Object?, Object?>)['message']);
+          }
+          return null;
+        },
+      );
+      addTearDown(() => messenger.setMockDecodedMessageHandler<dynamic>(
+            SystemChannels.accessibility,
+            null,
+          ));
+      final responses = <PracticeInvokeResponse>[
+        _error(500, 'practice_circle_failed'),
+        _error(500, 'practice_circle_failed'),
+      ];
+      final server = _Server(
+        reply: (body) =>
+            responses.isEmpty ? _posted(body) : responses.removeAt(0),
+      );
+      await tester.pumpWidget(app(server));
+      await settle(tester);
+
+      await type(tester, '連不上的那則');
+      await tapSend(tester);
+      expect(announced, ['連不上，沒送出']);
+
+      final key = 'u:${server.replyCalls.single['replyId']}';
+      await tapVisible(tester, find.byKey(ValueKey('circle-reply-retry-$key')));
+      await settle(tester);
+      expect(announced, ['連不上，沒送出', '連不上，沒送出'], reason: '重試又沒送出：再念一次');
+
+      await tapVisible(tester, find.byKey(ValueKey('circle-reply-retry-$key')));
+      await settle(tester);
+      expect(statusText(tester, key), '· 已送出');
+      expect(announced, hasLength(2), reason: '送出了不念');
     });
 
     testWidgets('你的分支：有你參與的那一組排到前面、全部展開；AI 給你的回覆可以回、可以按讚（帶貼文鍵）',
