@@ -194,6 +194,18 @@ final practiceCircleModerationProvider =
   PracticeCircleModerationNotifier.new,
 );
 
+/// 畫面要疊的那一份：只有 [owner] 的才算（換帳號重建之前不借前一個帳號的）；server 沒開回報與
+/// 靜音（[reports] 是 false）時也不疊。旗標中途關掉之後 server 不再篩靜音，這次在 App 裡靜音的
+/// 也不再拿掉：那時沒有「⋯」、也沒有「已靜音」頁可以取消（PR-8d 預審 P3）。
+CircleModerationState circleModerationFor(
+  CircleModerationState moderation, {
+  required String? owner,
+  required bool reports,
+}) =>
+    reports && moderation.owner == owner
+        ? moderation
+        : CircleModerationState(owner: owner);
+
 // ── 靜音之後就地拿掉（server 下次讀取本來就會拿掉，8.5 末的 PR-7d 定案「靜音怎麼套用」）──────
 
 /// 一串留言：拿掉被靜音帳號的留言，連同接在底下的（回覆對象不在就接不上，同

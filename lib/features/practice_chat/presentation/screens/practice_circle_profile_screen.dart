@@ -147,14 +147,6 @@ class _PracticeCircleProfileScreenState
     );
   }
 
-  /// 這次在 App 裡靜音的（PR-8d），只看目前帳號的。
-  CircleModerationState _moderationFor(String? owner) {
-    final moderation = ref.watch(practiceCircleModerationProvider);
-    return moderation.owner == owner
-        ? moderation
-        : CircleModerationState(owner: owner);
-  }
-
   Widget _content({
     required String? owner,
     required AsyncValue<CircleProfileState> current,
@@ -193,10 +185,16 @@ class _PracticeCircleProfileScreenState
     if (card == null) return const _ProfileNotFound();
 
     final dmProfileIds = ref.watch(practiceCircleDmProfileIdsProvider);
-    final moderation = _moderationFor(owner);
     // 個人頁的回應沒有 features：server 開了回報與靜音才帶 `muted`（PR-7d）。
     final serverMuted = card.muted;
     final reports = serverMuted != null;
+    // 這次在 App 裡靜音的（PR-8d）：只看目前帳號的；server 沒開回報與靜音時不疊（同 server，
+    // 預審 P3）。
+    final moderation = circleModerationFor(
+      ref.watch(practiceCircleModerationProvider),
+      owner: owner,
+      reports: reports,
+    );
     final author = card.author;
     final authorTarget = CircleMuteTarget.author(author.id);
     final header = _ProfileHeader(

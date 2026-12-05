@@ -21,6 +21,7 @@ import 'package:vibesync/app/routes.dart'
     show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_activity.dart';
@@ -2019,6 +2020,105 @@ void main() {
       await _settle(tester);
       expect(_key('circle-activity-${_node(1)}'), findsNothing);
       expect(_key('circle-activity-${_node(2)}'), findsOneWidget);
+    });
+  });
+
+  // 預審 P3：旗標中途關掉之後 server 不再篩靜音，這次在 App 裡靜音的也不再拿掉（那時沒有「⋯」、
+  // 也沒有「已靜音」頁可以取消）。
+  group('回報與靜音中途關掉', () {
+    /// 這次在 App 裡靜音 [target]（直接叫共用的狀態，server 回 ok）。
+    Future<void> muteNow(WidgetTester tester, CircleMuteTarget target) async {
+      final mute = _containerOf(tester)
+          .read(practiceCircleModerationProvider.notifier)
+          .setMuted(target, muted: true);
+      await _settle(tester);
+      expect(await mute, CircleMuteFeedback.muted);
+      await _settle(tester);
+    }
+
+    testWidgets('動態：重新讀到旗標關著的那一頁，靜音的帳號的貼文與預覽照 server 的回來',
+        (tester) async {
+      _tallScreen(tester);
+      final server = _Server();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await muteNow(tester, _kaiTarget);
+      expect(_key('circle-post-$_postB'), findsNothing);
+      expect(_key('circle-comment-$_postA#w0.1'), findsNothing);
+
+      server.feed = (_) => _ok(_feedPage(reports: false));
+      final refresh = _containerOf(tester)
+          .read(practiceCircleFeedProvider(
+            (tab: CircleFeedTab.forYou, topic: null),
+          ).notifier)
+          .refresh();
+      await _settle(tester);
+      await refresh;
+      await _settle(tester);
+      expect(_key('circle-post-$_postB'), findsOneWidget);
+      expect(_key('circle-comment-$_postA#w0.1'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.moreKey), findsNothing);
+      expect(_key('circle-post-more-$_postB'), findsNothing);
+    });
+
+    testWidgets('串詳情：旗標關著時，這次靜音的帳號的留言照樣顯示，貼文的作者被靜音也照樣能留言',
+        (tester) async {
+      _tallScreen(tester);
+      final server = _Server(thread: (_) => _ok(_threadBody(reports: false)));
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postA)),
+      );
+      await _settle(tester);
+      await muteNow(tester, _kaiTarget);
+      await muteNow(tester, _mimiTarget);
+      expect(_key('circle-comment-$_postA#w0.1'), findsOneWidget);
+      expect(_key('circle-comment-$_postA#w0.2'), findsOneWidget);
+      expect(find.byKey(CircleReplyClosedBar.barKey), findsNothing);
+      expect(_key('circle-comment-more-$_postA#w0.1'), findsNothing);
+    });
+
+    testWidgets('個人頁：沒帶 muted（旗標關著）時，回覆分頁不拿掉這次靜音的帳號的', (tester) async {
+      _tallScreen(tester);
+      final server = _Server(
+        profile: (body) => _ok(body['tab'] == 'replies'
+            ? _profileBody(
+                muted: null,
+                tab: 'replies',
+                items: [_profileReply(_postB, 1, _mimi(), _kai())],
+              )
+            : _profileBody(muted: null)),
+      );
+      await tester.pumpWidget(
+        _app(server, location: circleProfileLocation('pb_002')),
+      );
+      await _settle(tester);
+      await tester.tap(find.descendant(
+        of: find.byKey(PracticeCircleProfileScreen.tabsKey),
+        matching: find.text('回覆'),
+      ));
+      await _settle(tester);
+      await muteNow(tester, _kaiTarget);
+      await muteNow(tester, _mimiTarget);
+      expect(_key('circle-profile-reply-$_postB#w0.1'), findsOneWidget);
+      expect(find.byKey(PracticeCircleProfileScreen.mutedKey), findsNothing);
+    });
+
+    testWidgets('活動頁：那一頁說旗標關著時，這次靜音的帳號的那幾筆照樣列', (tester) async {
+      _tallScreen(tester);
+      final server = _Server(
+        feed: (_) => _ok({..._feedPage(), 'features': _features(replies: true)}),
+        activity: (_) => _ok({
+          ..._activityPage([_activityItem(1, _kai())]),
+          'features': _features(replies: true, reports: false),
+        }),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await tester.tap(find.byKey(CircleActivityBell.buttonKey));
+      await _settle(tester);
+      expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
+      await muteNow(tester, _kaiTarget);
+      expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
     });
   });
 }

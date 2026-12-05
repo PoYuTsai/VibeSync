@@ -146,13 +146,17 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     _draftFocus.requestFocus();
   }
 
-  /// 這次在 App 裡改的靜音（PR-8d）；不是 [owner] 的那份不算（換帳號重建之前）。
-  CircleModerationState _moderationFor(String? owner) {
-    final moderation = ref.watch(practiceCircleModerationProvider);
-    return moderation.owner == owner
-        ? moderation
-        : const CircleModerationState();
-  }
+  /// 這次在 App 裡改的靜音（PR-8d）：只看 [owner] 的（換帳號重建之前不借前一個帳號的）；server
+  /// 沒開回報與靜音時不疊（同 server，預審 P3）。
+  CircleModerationState _moderationFor(
+    String? owner,
+    CircleThreadDetail detail,
+  ) =>
+      circleModerationFor(
+        ref.watch(practiceCircleModerationProvider),
+        owner: owner,
+        reports: detail.features.reports,
+      );
 
   /// 留言或 AI 給你的回覆的「⋯」（PR-8d）。
   void _openCommentMenu(CircleThreadEntry entry) {
@@ -316,7 +320,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
   /// 時換成一行字。
   Widget? _composer(CircleThreadDetail detail, String? owner) {
     if (!detail.features.replies) return null;
-    final moderation = _moderationFor(owner);
+    final moderation = _moderationFor(owner, detail);
     if (!detail.post.canReply ||
         moderation.authorMuted(detail.post.author.id)) {
       return const CircleReplyClosedBar();
@@ -372,7 +376,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     final post = detail.post;
     // 這次在 App 裡靜音的（PR-8d）：被靜音帳號的留言連同底下的、它給你的回覆就地拿掉；作者
     // 被靜音的貼文照樣顯示（同 server 用連結打開），只是不收留言。
-    final moderation = _moderationFor(visible.owner);
+    final moderation = _moderationFor(visible.owner, detail);
     final comments = circleVisibleComments(detail.comments, moderation);
     final branch = circleVisibleBranch(detail.myBranch, moderation);
     final authorMuted = moderation.authorMuted(post.author.id);

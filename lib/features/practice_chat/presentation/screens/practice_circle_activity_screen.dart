@@ -84,7 +84,7 @@ class PracticeCircleActivityScreen extends ConsumerWidget {
     ));
     final activity = ref.watch(practiceCircleActivityProvider);
     final notifier = ref.read(practiceCircleActivityProvider.notifier);
-    final moderation = ref.watch(practiceCircleModerationProvider);
+    final state = circleActivityStateFor(activity, owner);
     return CircleSubpageScaffold(
       title: '活動',
       body: RefreshIndicator(
@@ -94,11 +94,14 @@ class PracticeCircleActivityScreen extends ConsumerWidget {
         onRefresh: notifier.refresh,
         child: _ActivityBody(
           activity: activity,
-          state: circleActivityStateFor(activity, owner),
-          // 只看目前帳號的靜音（換帳號的那一刻不借前一個帳號的）。
-          moderation: moderation.owner == owner
-              ? moderation
-              : CircleModerationState(owner: owner),
+          state: state,
+          // 只看目前帳號的靜音（換帳號的那一刻不借前一個帳號的）；server 沒開回報與靜音時不疊
+          // （同 server，預審 P3）。
+          moderation: circleModerationFor(
+            ref.watch(practiceCircleModerationProvider),
+            owner: owner,
+            reports: state?.reports ?? false,
+          ),
           onRetry: notifier.refresh,
           onLoadMore: () => notifier.loadMore(),
           onContinue: () => notifier.loadMore(manual: true),

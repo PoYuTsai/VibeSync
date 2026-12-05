@@ -166,12 +166,17 @@ class _PracticeCircleFeedScreenState
     }
 
     final notifier = ref.read(practiceCircleFeedProvider(query).notifier);
-    // 這次在 App 裡靜音的（PR-8d）：被靜音帳號與話題的貼文、熱門話題就地拿掉。不是目前帳號的
-    // 那份不算（換帳號重建之前）。
-    final moderationState = ref.watch(practiceCircleModerationProvider);
-    final moderation = moderationState.owner == owner
-        ? moderationState
-        : const CircleModerationState();
+    // 回報與靜音（PR-8d）：server 開了才有貼文的「⋯」與右上角的「已靜音」。看目前分頁載到的
+    // 那一份，還沒載過時看其他分頁的（同活動鈴鐺）。
+    final features = visible?.features ?? loadedFeatures;
+    final reports = features?.reports ?? false;
+    // 這次在 App 裡靜音的（PR-8d）：被靜音帳號與話題的貼文、熱門話題就地拿掉。只看目前帳號的；
+    // server 沒開回報與靜音時不疊（同 server，預審 P3）。
+    final moderation = circleModerationFor(
+      ref.watch(practiceCircleModerationProvider),
+      owner: owner,
+      reports: reports,
+    );
     // 正在篩的話題被靜音了：回到全部（那個話題的貼文都看不到了）。
     ref.listen(practiceCircleModerationProvider, (_, next) {
       final topic = _topic;
@@ -179,10 +184,6 @@ class _PracticeCircleFeedScreenState
         setState(() => _topic = null);
       }
     });
-    // 回報與靜音（PR-8d）：server 開了才有貼文的「⋯」與右上角的「已靜音」。看目前分頁載到的
-    // 那一份，還沒載過時看其他分頁的（同活動鈴鐺）。
-    final features = visible?.features ?? loadedFeatures;
-    final reports = features?.reports ?? false;
     final trending = _tab == CircleFeedTab.forYou
         ? circleVisibleTrending(
             circleFeedStateFor(
