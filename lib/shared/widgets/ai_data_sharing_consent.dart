@@ -78,7 +78,7 @@ class AiDataSharingConsent {
   static const circleReplyPurposeText =
       '用途：讓生活圈裡的 AI 角色回覆你的留言。輪到練習室裡的她時，也會判斷這則留言有沒有越界，記在那則留言上。有些回覆會再送 DeepSeek 檢查有沒有違規。';
   static const circleReplyProcessingText =
-      '你的留言會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 DeepSeek 處理，用於產生 AI 角色的回覆。留言原文與 AI 的回應存在我們的伺服器，最多 30 天（同一串最早那則快滿 30 天時整串一起刪），刪除帳號時一併刪除。';
+      '你的留言會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 DeepSeek 處理，用於產生 AI 角色的回覆。留言原文與 AI 的回應存在我們的伺服器，最多 30 天（同一串最早那則快滿 30 天時整串一起刪），刪除帳號時一併刪除；備份副本依 Supabase 的備份週期另外保留與淘汰。';
 
   /// 測試 seam：覆寫 userId 解析（回傳 null 模擬未登入）。production 不碰。
   @visibleForTesting

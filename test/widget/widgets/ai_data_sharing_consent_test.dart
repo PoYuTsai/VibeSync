@@ -455,6 +455,26 @@ void main() {
   });
 
   group('生活圈留言（規格 12.1，PR-8b）', () {
+    test('字面照規格 12.1 的 PR-8b 定案一字不差（改字要一起改規格與政策）', () {
+      expect(AiDataSharingConsent.circleReplyConsentKey,
+          'ai_data_sharing_consent_circle_reply_20261205_v1');
+      expect(AiDataSharingConsent.circleReplyDestinationLabel, 'DeepSeek');
+      expect(AiDataSharingConsent.circleReplyIntroText,
+          '生活圈裡的 AI 角色要回覆你，需要使用你這次寫的留言。');
+      expect(
+        AiDataSharingConsent.circleReplyDataDescription,
+        '你在生活圈寫的留言，以及它往上接到貼文的內容（其中可能有你自己先前的留言）。回覆的是練習室裡的她時，另含你和她目前的關係階段，以及她是不是對你有點保留。不附帳號資料。',
+      );
+      expect(
+        AiDataSharingConsent.circleReplyPurposeText,
+        '用途：讓生活圈裡的 AI 角色回覆你的留言。輪到練習室裡的她時，也會判斷這則留言有沒有越界，記在那則留言上。有些回覆會再送 DeepSeek 檢查有沒有違規。',
+      );
+      expect(
+        AiDataSharingConsent.circleReplyProcessingText,
+        '你的留言會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 DeepSeek 處理，用於產生 AI 角色的回覆。留言原文與 AI 的回應存在我們的伺服器，最多 30 天（同一串最早那則快滿 30 天時整串一起刪），刪除帳號時一併刪除；備份副本依 Supabase 的備份週期另外保留與淘汰。',
+      );
+    });
+
     const defaultIntro =
         '為了理解這段互動，並提供更貼近關係脈絡的建議，VibeSync 需要使用你這次主動提交的內容。';
 
@@ -515,6 +535,8 @@ void main() {
           reason: '留言不是分析，不沿用共用的處理說明');
       expect(find.textContaining('最多 30 天'), findsOneWidget);
       expect(find.textContaining('刪除帳號時一併刪除'), findsOneWidget);
+      expect(find.textContaining('備份副本依 Supabase 的備份週期另外保留與淘汰'),
+          findsOneWidget, reason: '跟政策 6.2 一致（Bruce 2026-12-05 選定）');
       expect(find.textContaining('DeepSeek'), findsAtLeastNWidgets(1));
       expect(find.textContaining('Anthropic'), findsNothing);
       // 標題、三段的小標、條款與勾選照舊。
@@ -764,26 +786,6 @@ void main() {
           consentKey: AiDataSharingConsent.practiceConsentKey,
         ),
         isFalse,
-      );
-    });
-
-    test('字面照規格 12.1 的 PR-8b 定案一字不差（改字要一起改規格與政策）', () {
-      expect(AiDataSharingConsent.circleReplyConsentKey,
-          'ai_data_sharing_consent_circle_reply_20261205_v1');
-      expect(AiDataSharingConsent.circleReplyDestinationLabel, 'DeepSeek');
-      expect(AiDataSharingConsent.circleReplyIntroText,
-          '生活圈裡的 AI 角色要回覆你，需要使用你這次寫的留言。');
-      expect(
-        AiDataSharingConsent.circleReplyDataDescription,
-        '你在生活圈寫的留言，以及它往上接到貼文的內容（其中可能有你自己先前的留言）。回覆的是練習室裡的她時，另含你和她目前的關係階段，以及她是不是對你有點保留。不附帳號資料。',
-      );
-      expect(
-        AiDataSharingConsent.circleReplyPurposeText,
-        '用途：讓生活圈裡的 AI 角色回覆你的留言。輪到練習室裡的她時，也會判斷這則留言有沒有越界，記在那則留言上。有些回覆會再送 DeepSeek 檢查有沒有違規。',
-      );
-      expect(
-        AiDataSharingConsent.circleReplyProcessingText,
-        '你的留言會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 DeepSeek 處理，用於產生 AI 角色的回覆。留言原文與 AI 的回應存在我們的伺服器，最多 30 天（同一串最早那則快滿 30 天時整串一起刪），刪除帳號時一併刪除。',
       );
     });
   });
