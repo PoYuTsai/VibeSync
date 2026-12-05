@@ -454,6 +454,115 @@ void main() {
     expect(find.textContaining('截圖辨識'), findsNothing);
   });
 
+  group('生活圈留言（規格 12.1，PR-8b）', () {
+    const defaultIntro =
+        '為了理解這段互動，並提供更貼近關係脈絡的建議，VibeSync 需要使用你這次主動提交的內容。';
+
+    Future<void> open(
+      WidgetTester tester, {
+      required String consentKey,
+      required String destinationLabel,
+      required String dataDescription,
+      required String purposeText,
+      String? introText,
+      String? processingText,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  await AiDataSharingConsent.ensure(
+                    context,
+                    featureLabel: '測試',
+                    consentKey: consentKey,
+                    destinationLabel: destinationLabel,
+                    dataDescription: dataDescription,
+                    purposeText: purposeText,
+                    introText: introText,
+                    processingText: processingText,
+                  );
+                },
+                child: const Text('start'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('start'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('開頭與「資料如何處理」換成留言自己的字：DeepSeek、存最多 30 天、刪帳號一併刪', (tester) async {
+      await open(
+        tester,
+        consentKey: AiDataSharingConsent.circleReplyConsentKey,
+        destinationLabel: AiDataSharingConsent.circleReplyDestinationLabel,
+        dataDescription: AiDataSharingConsent.circleReplyDataDescription,
+        purposeText: AiDataSharingConsent.circleReplyPurposeText,
+        introText: AiDataSharingConsent.circleReplyIntroText,
+        processingText: AiDataSharingConsent.circleReplyProcessingText,
+      );
+
+      expect(find.text(AiDataSharingConsent.circleReplyIntroText), findsOneWidget);
+      expect(find.text(defaultIntro), findsNothing);
+      expect(
+        find.text(AiDataSharingConsent.circleReplyProcessingText),
+        findsOneWidget,
+      );
+      expect(find.textContaining('用於產生本次分析與回覆建議'), findsNothing,
+          reason: '留言不是分析，不沿用共用的處理說明');
+      expect(find.textContaining('最多 30 天'), findsOneWidget);
+      expect(find.textContaining('刪除帳號時一併刪除'), findsOneWidget);
+      expect(find.textContaining('DeepSeek'), findsAtLeastNWidgets(1));
+      expect(find.textContaining('Anthropic'), findsNothing);
+      // 標題、三段的小標、條款與勾選照舊。
+      expect(find.text('資料使用說明'), findsOneWidget);
+      expect(find.text('資料如何處理'), findsOneWidget);
+      expect(find.textContaining('我已閱讀並同意'), findsOneWidget);
+    });
+
+    testWidgets('其他功能沒帶這兩段：開頭與「資料如何處理」一個字都不變', (tester) async {
+      await open(
+        tester,
+        consentKey: AiDataSharingConsent.practiceConsentKey,
+        destinationLabel: AiDataSharingConsent.practiceDestinationLabel,
+        dataDescription: AiDataSharingConsent.practiceDataDescription,
+        purposeText: AiDataSharingConsent.practicePurposeText,
+      );
+
+      expect(find.text(defaultIntro), findsOneWidget);
+      expect(
+        find.text(
+          '你主動提交的內容會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 '
+          '${AiDataSharingConsent.practiceDestinationLabel} 處理，用於產生本次分析與回覆建議。',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(AiDataSharingConsent.circleReplyIntroText), findsNothing);
+      expect(find.textContaining('最多 30 天'), findsNothing);
+    });
+
+    test('留言的同意自己一把 key：同意過練習室或分析都不算', () async {
+      AiDataSharingConsent.debugUserIdOverride = () => 'user-a';
+      SharedPreferences.setMockInitialValues({
+        '${AiDataSharingConsent.practiceConsentKey}::user-a': true,
+        '${AiDataSharingConsent.acceptedKeyForTesting}::user-a': true,
+      });
+      expect(
+        AiDataSharingConsent.circleReplyConsentKey,
+        isNot(AiDataSharingConsent.practiceConsentKey),
+      );
+      expect(
+        await AiDataSharingConsent.hasAccepted(
+          consentKey: AiDataSharingConsent.circleReplyConsentKey,
+        ),
+        isFalse,
+      );
+    });
+  });
+
   test('不同 consentKey 各自獨立（同意 Claude 不代表同意 DeepSeek 練習室）', () async {
     SharedPreferences.setMockInitialValues({
       AiDataSharingConsent.acceptedKeyForTesting: true,

@@ -61,6 +61,25 @@ class AiDataSharingConsent {
   static const practicePurposeText =
       '用途：只用來在 AI 實戰練習室產生陪練女孩的回覆、提示，以及練習結束後的一張拆解卡。';
 
+  /// 「她們的動態」生活圈的留言（規格 12.1 修訂三十，Eric 2026-12-04 決定另開一個同意項目）：
+  /// 第一次留言前問一次，只有要留言的人會看到；不同意只是不能留言。練習室的 v3 不動：留言是
+  /// 新的用途（送 DeepSeek 讓 AI 角色回你、原文存伺服器最多 30 天），已同意練習室的人也要再問。
+  /// 字面（PR-8b，Bruce 2026-12-05 選定）跟隱私政策 4.1、6.3 一致；開頭與「資料如何處理」也換成
+  /// 留言自己的（[circleReplyIntroText]、[circleReplyProcessingText]），其他功能的字不變。
+  ///
+  /// PR-10 的足跡記憶會把留言原文放進私訊（部分輪次走 Anthropic）：到時供應商與用途跟著改，
+  /// 照「會再次徵求同意」換 key。
+  static const circleReplyConsentKey =
+      'ai_data_sharing_consent_circle_reply_20261205_v1';
+  static const circleReplyDestinationLabel = 'DeepSeek';
+  static const circleReplyIntroText = '生活圈裡的 AI 角色要回覆你，需要使用你這次寫的留言。';
+  static const circleReplyDataDescription =
+      '你在生活圈寫的留言，以及它往上接到貼文的內容（其中可能有你自己先前的留言）。回覆的是練習室裡的她時，另含你和她目前的關係階段，以及她是不是對你有點保留。不附帳號資料。';
+  static const circleReplyPurposeText =
+      '用途：讓生活圈裡的 AI 角色回覆你的留言。輪到練習室裡的她時，也會判斷這則留言有沒有越界，記在那則留言上。有些回覆會再送 DeepSeek 檢查有沒有違規。';
+  static const circleReplyProcessingText =
+      '你的留言會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 DeepSeek 處理，用於產生 AI 角色的回覆。留言原文與 AI 的回應存在我們的伺服器，最多 30 天（同一串最早那則快滿 30 天時整串一起刪），刪除帳號時一併刪除。';
+
   /// 測試 seam：覆寫 userId 解析（回傳 null 模擬未登入）。production 不碰。
   @visibleForTesting
   static String? Function()? debugUserIdOverride;
@@ -243,6 +262,8 @@ class AiDataSharingConsent {
     );
   }
 
+  /// [introText]、[processingText] 換掉彈窗的開頭與「資料如何處理」那段（null＝照共用的字）；
+  /// 目前只有生活圈的留言用（PR-8b），其他入口不帶，字一個都不變。
   static Future<bool> ensure(
     BuildContext context, {
     required String featureLabel,
@@ -250,6 +271,8 @@ class AiDataSharingConsent {
     String destinationLabel = _defaultDestinationLabel,
     String dataDescription = _defaultDataDescription,
     String purposeText = _defaultPurposeText,
+    String? introText,
+    String? processingText,
   }) async {
     // scope key 只解析一次：dialog 開啟期間身份變動（session 過期／換帳號）
     // 不得把同意寫到別的帳號 key 或放行本次請求。
@@ -288,6 +311,8 @@ class AiDataSharingConsent {
         destinationLabel: destinationLabel,
         dataDescription: dataDescription,
         purposeText: purposeText,
+        introText: introText,
+        processingText: processingText,
       ),
     );
 
@@ -362,6 +387,8 @@ class _AiDataSharingConsentDialog extends StatefulWidget {
     required this.destinationLabel,
     required this.dataDescription,
     required this.purposeText,
+    this.introText,
+    this.processingText,
   });
 
   final String privacyUrl;
@@ -369,6 +396,10 @@ class _AiDataSharingConsentDialog extends StatefulWidget {
   final String destinationLabel;
   final String dataDescription;
   final String purposeText;
+
+  /// null＝共用的開頭與「資料如何處理」。
+  final String? introText;
+  final String? processingText;
 
   @override
   State<_AiDataSharingConsentDialog> createState() =>
@@ -421,9 +452,10 @@ class _AiDataSharingConsentDialogState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    '為了理解這段互動，並提供更貼近關係脈絡的建議，VibeSync 需要使用你這次主動提交的內容。',
-                    style: TextStyle(fontSize: 14, height: 1.5),
+                  Text(
+                    widget.introText ??
+                        '為了理解這段互動，並提供更貼近關係脈絡的建議，VibeSync 需要使用你這次主動提交的內容。',
+                    style: const TextStyle(fontSize: 14, height: 1.5),
                   ),
                   const SizedBox(height: 16),
                   _ConsentSection(
@@ -441,7 +473,7 @@ class _AiDataSharingConsentDialogState
                   _ConsentSection(
                     icon: Icons.shield_outlined,
                     header: '資料如何處理',
-                    body:
+                    body: widget.processingText ??
                         '你主動提交的內容會傳送至 VibeSync 雲端處理服務（由 Supabase 提供），並由第三方 AI 服務供應商 ${widget.destinationLabel} 處理，用於產生本次分析與回覆建議。',
                   ),
                 ],
