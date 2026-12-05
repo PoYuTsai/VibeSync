@@ -10,6 +10,8 @@
 //
 // 還不知道留言開著（直接打開這個網址、這次登入還沒讀過動態）或留言關著時，不送活動的請求，
 // 顯示休息中（「回到動態看看」）；動態讀到開著之後，從鈴鐺進來才讀（#162 主審 P1）。
+//
+// server 本來就不列被靜音的帳號；這次在 App 裡靜音的帳號，已經載入的那幾筆也就地拿掉（PR-8d）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,6 +19,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../data/providers/practice_chat_providers.dart';
 import '../../data/providers/practice_circle_activity_provider.dart';
+import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../domain/entities/practice_circle_activity.dart';
 import '../../domain/entities/practice_moment_relative_time.dart';
 import '../circle_navigation.dart';
@@ -81,6 +84,7 @@ class PracticeCircleActivityScreen extends ConsumerWidget {
     ));
     final activity = ref.watch(practiceCircleActivityProvider);
     final notifier = ref.read(practiceCircleActivityProvider.notifier);
+    final moderation = ref.watch(practiceCircleModerationProvider);
     return CircleSubpageScaffold(
       title: '活動',
       body: RefreshIndicator(
@@ -91,6 +95,10 @@ class PracticeCircleActivityScreen extends ConsumerWidget {
         child: _ActivityBody(
           activity: activity,
           state: circleActivityStateFor(activity, owner),
+          // 只看目前帳號的靜音（換帳號的那一刻不借前一個帳號的）。
+          moderation: moderation.owner == owner
+              ? moderation
+              : CircleModerationState(owner: owner),
           onRetry: notifier.refresh,
           onLoadMore: () => notifier.loadMore(),
           onContinue: () => notifier.loadMore(manual: true),
@@ -112,6 +120,7 @@ class _ActivityBody extends StatelessWidget {
   const _ActivityBody({
     required this.activity,
     required this.state,
+    required this.moderation,
     required this.onRetry,
     required this.onLoadMore,
     required this.onContinue,
@@ -122,6 +131,9 @@ class _ActivityBody extends StatelessWidget {
 
   /// 可以顯示的內容（[circleActivityStateFor]）；null＝還沒有目前帳號的內容。
   final CircleActivityState? state;
+
+  /// 這次在 App 裡靜音的（PR-8d，目前帳號的）：顯示前拿掉那位的活動。
+  final CircleModerationState moderation;
   final Future<void> Function() onRetry;
   final Future<void> Function() onLoadMore;
   final Future<void> Function() onContinue;
@@ -154,8 +166,10 @@ class _ActivityBody extends StatelessWidget {
         stateKey: PracticeCircleActivityScreen.unavailableKey,
       );
     }
-    // 第一頁全被丟掉（壞掉的列）、但還有下一頁時不說「沒有」，照樣走列表讓底部往下讀（同 feed）。
-    if (state.items.isEmpty && !state.hasMore) {
+    final items = circleVisibleActivity(state.items, moderation);
+    // 第一頁全被丟掉（壞掉的列、剛靜音的帳號）、但還有下一頁時不說「沒有」，照樣走列表讓底部
+    // 往下讀（同 feed）。
+    if (items.isEmpty && !state.hasMore) {
       return const PracticeMomentsMessage(
         stateKey: PracticeCircleActivityScreen.emptyKey,
         icon: Icons.notifications_none_rounded,
@@ -164,7 +178,6 @@ class _ActivityBody extends StatelessWidget {
       );
     }
 
-    final items = state.items;
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
     return ListView.separated(

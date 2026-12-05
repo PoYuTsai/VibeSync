@@ -8,6 +8,10 @@
 // 路由不帶規格 14.1 寫的 `kind=`。
 //
 // 唯讀；「你們的互動」等使用者能按讚、留言（PR-7、PR-8）之後才有。
+//
+// server 開了回報與靜音（卡片帶 `muted`）時，卡片右上角與每則貼文有「⋯」（回報、靜音）；被你靜音的
+// 帳號在卡片上有「取消靜音」（PR-8d）。貼文分頁照常列（同 server：話題靜音只管動態）；回覆分頁就地
+// 拿掉被靜音帳號的回覆，以及在被靜音帳號的貼文底下的回覆。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -16,12 +20,14 @@ import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../data/providers/practice_chat_providers.dart';
 import '../../data/providers/practice_circle_likes_provider.dart';
+import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import '../../domain/entities/practice_moment_relative_time.dart';
 import '../circle_navigation.dart';
 import '../widgets/circle_author_avatar.dart';
 import '../widgets/circle_load_more_footer.dart';
+import '../widgets/circle_moderation_menu.dart';
 import '../widgets/circle_post_tile.dart';
 import '../widgets/circle_subpage_scaffold.dart';
 import '../widgets/practice_moment_tile.dart';
@@ -60,9 +66,20 @@ class PracticeCircleProfileScreen extends ConsumerStatefulWidget {
   static const tabRetryKey = ValueKey('circle-profile-tab-retry');
   static const emptyKey = ValueKey('circle-profile-empty');
 
+  /// 卡片的「⋯」、被靜音時的那一塊與「取消靜音」（PR-8d）。
+  static const moreKey = ValueKey('circle-profile-more');
+  static const mutedKey = ValueKey('circle-profile-muted');
+  static const unmuteKey = ValueKey('circle-profile-unmute');
+
   static const notFoundTitle = '這個帳號看不到了';
   static const aiTagText = 'AI 模擬帳號';
   static const dmText = '私訊她';
+  static const unmuteText = '取消靜音';
+
+  /// 被你靜音時卡片上的說明：她只管生活圈的顯示，私訊照常（Bruce 選定）。
+  static String mutedText(CircleAuthor author) => author.isHer
+      ? '已靜音：動態與串裡不會出現她的貼文和留言，私訊不受影響。'
+      : '已靜音：動態與串裡不會出現這個帳號的貼文和留言。';
 
   @override
   ConsumerState<PracticeCircleProfileScreen> createState() =>
@@ -121,6 +138,7 @@ class _PracticeCircleProfileScreenState
       backgroundColor: AppColors.brandSurface,
       onRefresh: notifier.refresh,
       child: _content(
+        owner: owner,
         current: current,
         visible: visible,
         card: visible?.card ?? borrowedCard,
@@ -129,7 +147,16 @@ class _PracticeCircleProfileScreenState
     );
   }
 
+  /// 這次在 App 裡靜音的（PR-8d），只看目前帳號的。
+  CircleModerationState _moderationFor(String? owner) {
+    final moderation = ref.watch(practiceCircleModerationProvider);
+    return moderation.owner == owner
+        ? moderation
+        : CircleModerationState(owner: owner);
+  }
+
   Widget _content({
+    required String? owner,
     required AsyncValue<CircleProfileState> current,
     required CircleProfileState? visible,
     required CircleProfileCard? card,
@@ -166,11 +193,32 @@ class _PracticeCircleProfileScreenState
     if (card == null) return const _ProfileNotFound();
 
     final dmProfileIds = ref.watch(practiceCircleDmProfileIdsProvider);
+    final moderation = _moderationFor(owner);
+    // 個人頁的回應沒有 features：server 開了回報與靜音才帶 `muted`（PR-7d）。
+    final serverMuted = card.muted;
+    final reports = serverMuted != null;
+    final author = card.author;
+    final authorTarget = CircleMuteTarget.author(author.id);
     final header = _ProfileHeader(
       card: card,
-      onDm: circleAuthorShowsDm(card.author, dmProfileIds)
-          ? () => openCircleDm(context, ref, card.author.id)
+      onDm: circleAuthorShowsDm(author, dmProfileIds)
+          ? () => openCircleDm(context, ref, author.id)
           : null,
+      onMore: reports
+          ? () => showCircleModerationMenu(
+                context,
+                ref,
+                CircleModerationSubject(
+                  author: author,
+                  kind: CircleReportTargetKind.account,
+                  serverMuted: serverMuted,
+                ),
+              )
+          : null,
+      muted: reports && moderation.authorMuted(author.id, server: serverMuted),
+      onUnmute: moderation.isPending(authorTarget)
+          ? null
+          : () => circleSetMuted(context, ref, authorTarget, muted: false),
     );
     final tabs = Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -197,9 +245,25 @@ class _PracticeCircleProfileScreenState
         header: header,
         tabs: tabs,
         state: visible,
+        moderation: moderation,
         dmProfileIds: dmProfileIds,
         onLoadMore: () => notifier.loadMore(),
         onContinue: () => notifier.loadMore(manual: true),
+        // 貼文的「⋯」：貼文分頁都是這位的貼文，server 說的靜音照卡片的 `muted`。
+        onMore: reports
+            ? (post) => showCircleModerationMenu(
+                  context,
+                  ref,
+                  CircleModerationSubject(
+                    author: post.author,
+                    kind: CircleReportTargetKind.post,
+                    targetKey: post.key,
+                    topicCode: post.topicCode,
+                    topicLabel: post.topicTag,
+                    serverMuted: post.author.id == author.id && serverMuted,
+                  ),
+                )
+            : null,
       );
     }
     return ListView(
@@ -218,23 +282,35 @@ class _ProfileList extends ConsumerWidget {
     required this.header,
     required this.tabs,
     required this.state,
+    required this.moderation,
     required this.dmProfileIds,
     required this.onLoadMore,
     required this.onContinue,
+    this.onMore,
   });
 
   final CircleProfileTab tab;
   final Widget header;
   final Widget tabs;
   final CircleProfileState state;
+
+  /// 這次在 App 裡靜音的（PR-8d，目前帳號的）：顯示前拿掉。
+  final CircleModerationState moderation;
   final Set<String> dmProfileIds;
   final Future<void> Function() onLoadMore;
   final Future<void> Function() onContinue;
 
+  /// 貼文的「⋯」（回報與靜音）；null＝server 沒開，不放。
+  final void Function(CirclePost post)? onMore;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // 貼文分頁照常列（只拿掉預覽裡被靜音帳號的留言）；回覆分頁拿掉被靜音帳號的回覆與在他貼文
+    // 底下的回覆（同 server）。
+    final posts = circleVisibleProfilePosts(state.posts, moderation);
+    final replies = circleVisibleProfileReplies(state.replies, moderation);
     final count =
-        tab == CircleProfileTab.posts ? state.posts.length : state.replies.length;
+        tab == CircleProfileTab.posts ? posts.length : replies.length;
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
     // 第一頁全被過濾掉、但還有下一頁時不說「沒有」，照樣走列表讓底部往下讀（同 feed）。
@@ -264,7 +340,7 @@ class _ProfileList extends ConsumerWidget {
         }
         final Widget item;
         if (tab == CircleProfileTab.posts) {
-          final post = state.posts[i];
+          final post = posts[i];
           item = CirclePostTile(
             post: post,
             now: now,
@@ -276,9 +352,10 @@ class _ProfileList extends ConsumerWidget {
             onDm: circlePostShowsDm(post, dmProfileIds)
                 ? () => openCircleDm(context, ref, post.author.id)
                 : null,
+            onMore: onMore == null ? null : () => onMore!(post),
           );
         } else {
-          final reply = state.replies[i];
+          final reply = replies[i];
           item = CircleProfileReplyTile(
             reply: reply,
             now: now,
@@ -299,12 +376,27 @@ class _ProfileList extends ConsumerWidget {
 }
 
 class _ProfileHeader extends StatelessWidget {
-  const _ProfileHeader({required this.card, required this.onDm});
+  const _ProfileHeader({
+    required this.card,
+    required this.onDm,
+    this.onMore,
+    this.muted = false,
+    this.onUnmute,
+  });
 
   final CircleProfileCard card;
 
   /// null＝不顯示「私訊她」（[circleAuthorShowsDm]）。
   final VoidCallback? onDm;
+
+  /// 卡片右上角的「⋯」（回報這個帳號、靜音）；null＝server 沒開回報與靜音，不放。
+  final VoidCallback? onMore;
+
+  /// 你靜音了這個帳號（這次改過的照改過的，沒改過的照卡片的 `muted`）：顯示說明與「取消靜音」。
+  final bool muted;
+
+  /// 「取消靜音」；null＝正在送，按鈕停用。
+  final VoidCallback? onUnmute;
 
   @override
   Widget build(BuildContext context) {
@@ -360,6 +452,11 @@ class _ProfileHeader extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onMore != null)
+                CircleMoreButton(
+                  key: PracticeCircleProfileScreen.moreKey,
+                  onPressed: onMore!,
+                ),
             ],
           ),
           if (bio != null) ...[
@@ -385,6 +482,10 @@ class _ProfileHeader extends StatelessWidget {
               if (!author.isHer) const _AiAccountTag(),
             ],
           ),
+          if (muted) ...[
+            const SizedBox(height: 12),
+            _MutedNote(author: author, onUnmute: onUnmute),
+          ],
           if (onDm != null) ...[
             const SizedBox(height: 16),
             BrandPrimaryButton(
@@ -395,6 +496,63 @@ class _ProfileHeader extends StatelessWidget {
               onPressed: onDm,
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 被你靜音的帳號：一行說明與「取消靜音」（PR-8d）。中性色：橘色只留給主要的動作。
+class _MutedNote extends StatelessWidget {
+  const _MutedNote({required this.author, required this.onUnmute});
+
+  final CircleAuthor author;
+
+  /// null＝正在送，按鈕停用。
+  final VoidCallback? onUnmute;
+
+  @override
+  Widget build(BuildContext context) {
+    final secondary = AppColors.onBackgroundSecondary.withValues(alpha: 0.78);
+    return Container(
+      key: PracticeCircleProfileScreen.mutedKey,
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.volume_off_rounded, size: 18, color: secondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              PracticeCircleProfileScreen.mutedText(author),
+              style: AppTypography.bodySmall.copyWith(
+                color: secondary,
+                height: 1.4,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton(
+            key: PracticeCircleProfileScreen.unmuteKey,
+            onPressed: onUnmute,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.onBackgroundPrimary,
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.24)),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              minimumSize: const Size(0, 36),
+              shape: const StadiumBorder(),
+            ),
+            child: Text(
+              PracticeCircleProfileScreen.unmuteText,
+              style: AppTypography.bodySmall.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
         ],
       ),
     );

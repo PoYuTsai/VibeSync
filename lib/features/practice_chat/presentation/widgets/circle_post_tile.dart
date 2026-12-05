@@ -22,6 +22,7 @@ import '../../domain/entities/practice_moment_relative_time.dart';
 import '../../domain/entities/practice_profile.dart';
 import 'circle_author_avatar.dart';
 import 'circle_like_button.dart';
+import 'circle_moderation_menu.dart';
 import 'practice_moment_tile.dart';
 
 /// 留言預覽的小頭像直徑。
@@ -72,6 +73,7 @@ class CirclePostTile extends StatelessWidget {
     this.onAuthorTap,
     this.showPreview = true,
     this.likeable = false,
+    this.onMore,
   });
 
   final CirclePost post;
@@ -95,9 +97,22 @@ class CirclePostTile extends StatelessWidget {
   /// （[CirclePost.canLike]）時才傳 true；其他時候讚數照舊只顯示。
   final bool likeable;
 
+  /// 名字那一行右邊的「⋯」（回報與靜音，PR-8d）；null＝不放（server 沒開回報與靜音）。
+  final VoidCallback? onMore;
+
   @override
   Widget build(BuildContext context) {
     final author = post.author;
+    final more = onMore;
+    final authorLine = _AuthorTapTarget(
+      onTap: onAuthorTap,
+      child: _AuthorLine(
+        author: author,
+        postedAt: post.postedAt,
+        now: now,
+        topicTag: post.topicTag,
+      ),
+    );
     final content = Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Row(
@@ -116,15 +131,18 @@ class CirclePostTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _AuthorTapTarget(
-                  onTap: onAuthorTap,
-                  child: _AuthorLine(
-                    author: author,
-                    postedAt: post.postedAt,
-                    now: now,
-                    topicTag: post.topicTag,
+                if (more == null)
+                  authorLine
+                else
+                  Row(
+                    children: [
+                      Expanded(child: authorLine),
+                      CircleMoreButton(
+                        key: ValueKey('circle-post-more-${post.key}'),
+                        onPressed: more,
+                      ),
+                    ],
                   ),
-                ),
                 const SizedBox(height: 4),
                 Text(
                   post.body,

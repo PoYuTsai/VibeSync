@@ -10,6 +10,10 @@
 //
 // 從活動頁點進來（PR-8c）：第一次載到時捲到那一則（`focus`），找不到就照樣從頭打開；那一串
 // 看不到（404）是正常狀態，換成活動頁的字，不給重試（規格 8.5 末的 PR-7e 定案）。
+//
+// 回報與靜音（PR-8d）：server 開了才有，貼文、全域留言與 AI 給你的回覆各有「⋯」。這次靜音的
+// 帳號，它的留言連同底下的、它給你的回覆就地拿掉；貼文的作者被靜音時貼文照樣顯示（同 server
+// 用連結打開），回覆框換成不能留言的那一行。
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,11 +23,13 @@ import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/ai_data_sharing_consent.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/providers/practice_circle_replies_provider.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import '../circle_navigation.dart';
 import '../widgets/circle_comment_tree.dart';
+import '../widgets/circle_moderation_menu.dart';
 import '../widgets/circle_post_tile.dart';
 import '../widgets/circle_reply_composer.dart';
 import '../widgets/circle_subpage_scaffold.dart';
@@ -138,6 +144,31 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
   void _replyTo(CircleThreadEntry entry) {
     setState(() => _target = (parentKey: entry.key, name: entry.displayName));
     _draftFocus.requestFocus();
+  }
+
+  /// 這次在 App 裡改的靜音（PR-8d）；不是 [owner] 的那份不算（換帳號重建之前）。
+  CircleModerationState _moderationFor(String? owner) {
+    final moderation = ref.watch(practiceCircleModerationProvider);
+    return moderation.owner == owner
+        ? moderation
+        : const CircleModerationState();
+  }
+
+  /// 留言或 AI 給你的回覆的「⋯」（PR-8d）。
+  void _openCommentMenu(CircleThreadEntry entry) {
+    final author = entry.author;
+    if (author == null) return;
+    showCircleModerationMenu(
+      context,
+      ref,
+      CircleModerationSubject(
+        author: author,
+        kind: entry.kind == CircleEntryKind.ai
+            ? CircleReportTargetKind.reply
+            : CircleReportTargetKind.comment,
+        targetKey: entry.key,
+      ),
+    );
   }
 
   Future<void> _send(CircleThreadDetail detail, String? owner) async {
@@ -281,10 +312,15 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     );
   }
 
-  /// 底部：server 開了留言才有。這則不收留言時換成一行字。
+  /// 底部：server 開了留言才有。這則不收留言（或作者這次被你靜音了，同 server 的 `canReply`）
+  /// 時換成一行字。
   Widget? _composer(CircleThreadDetail detail, String? owner) {
     if (!detail.features.replies) return null;
-    if (!detail.post.canReply) return const CircleReplyClosedBar();
+    final moderation = _moderationFor(owner);
+    if (!detail.post.canReply ||
+        moderation.authorMuted(detail.post.author.id)) {
+      return const CircleReplyClosedBar();
+    }
     final replies = ref.watch(practiceCircleRepliesProvider);
     return CircleReplyComposer(
       controller: _draft,
@@ -334,19 +370,26 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     }
 
     final post = detail.post;
+    // 這次在 App 裡靜音的（PR-8d）：被靜音帳號的留言連同底下的、它給你的回覆就地拿掉；作者
+    // 被靜音的貼文照樣顯示（同 server 用連結打開），只是不收留言。
+    final moderation = _moderationFor(visible.owner);
+    final comments = circleVisibleComments(detail.comments, moderation);
+    final branch = circleVisibleBranch(detail.myBranch, moderation);
+    final authorMuted = moderation.authorMuted(post.author.id);
     // 按讚（PR-8a）：server 開了按讚、這則也收按讚，貼文與留言才可以按。
     final likeable = detail.features.likes && post.canLike;
     // 留言（PR-8b）：server 開了留言、這則也收留言，才有「回覆」。
-    final replyable = detail.features.replies && post.canReply;
+    final replyable = detail.features.replies && post.canReply && !authorMuted;
+    // 回報與靜音（PR-8d）：server 開了才有「⋯」。
+    final reports = detail.features.reports;
     final dmProfileIds = ref.watch(practiceCircleDmProfileIdsProvider);
     final repliesState = ref.watch(practiceCircleRepliesProvider);
     final outgoing = repliesState.owner == visible.owner
         ? repliesState.forPost(post.key)
         : const <CircleOutgoingReply>[];
     final replies = ref.read(practiceCircleRepliesProvider.notifier);
-    final hasAny = detail.comments.isNotEmpty ||
-        detail.myBranch.isNotEmpty ||
-        outgoing.isNotEmpty;
+    final hasAny =
+        comments.isNotEmpty || branch.isNotEmpty || outgoing.isNotEmpty;
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
     return ListView(
@@ -365,22 +408,36 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
           onDm: circlePostShowsDm(post, dmProfileIds)
               ? () => openCircleDm(context, ref, post.author.id)
               : null,
+          onMore: reports
+              ? () => showCircleModerationMenu(
+                    context,
+                    ref,
+                    CircleModerationSubject(
+                      author: post.author,
+                      kind: CircleReportTargetKind.post,
+                      targetKey: post.key,
+                      topicCode: post.topicCode,
+                      topicLabel: post.topicTag,
+                    ),
+                  )
+              : null,
         ),
         const PracticeMomentDivider(),
         if (!hasAny)
           _NoComments(pending: post.threadStatus == CircleThreadStatus.pending)
         else
           CircleCommentTree(
-            comments: detail.comments,
+            comments: comments,
             now: now,
             likeable: likeable,
             postKey: post.key,
-            branch: detail.myBranch,
+            branch: branch,
             outgoing: outgoing,
             actions: CircleCommentActions(
               onReply: replyable ? _replyTo : null,
               onRetry: replies.retry,
               onDiscard: replies.discard,
+              onMore: reports ? _openCommentMenu : null,
             ),
             revealEntryKey: _revealKey,
             revealAnchor: _revealAnchor,

@@ -13,6 +13,8 @@
 // - 點頭像或名字進個人頁（你的回覆沒有個人頁）。server 開了按讚、這則貼文也收按讚時，留言與
 //   AI 給你的回覆可以按讚（PR-8a、PR-8b）；不然讚數只顯示。開了留言、這則也收留言時，全域留言
 //   與 AI 給你的回覆有「回覆」；你自己的回覆沒有（7.3）。
+// - 開了回報與靜音時，全域留言與 AI 給你的回覆右上角有「⋯」：回報這則、靜音作者（PR-8d）。
+//   螢幕閱讀器走這則的自訂動作。
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,6 +27,7 @@ import '../../domain/entities/practice_circle_feed.dart';
 import '../../domain/entities/practice_moment_relative_time.dart';
 import 'circle_author_avatar.dart';
 import 'circle_like_button.dart';
+import 'circle_moderation_menu.dart';
 import 'circle_post_tile.dart';
 
 /// 留言的頭像直徑。
@@ -291,10 +294,15 @@ class CircleCommentActions {
     this.onReply,
     this.onRetry,
     this.onDiscard,
+    this.onMore,
   });
 
   /// 按「回覆」：null＝不能留言（server 沒開，或這則不收留言），不放「回覆」。
   final void Function(CircleThreadEntry entry)? onReply;
+
+  /// 按「⋯」（回報與靜音，PR-8d）：null＝server 沒開回報與靜音，不放。只有全域留言與 AI 給你的
+  /// 回覆有；你的回覆沒有。
+  final void Function(CircleThreadEntry entry)? onMore;
 
   /// 重送沒送出的那一則（傳 replyId）。
   final void Function(String replyId)? onRetry;
@@ -424,7 +432,8 @@ String circleReplyFailureText(CircleReplyStatus? status) {
     case CircleReplyStatus.notFound:
       return '看不到了，沒送出';
     case CircleReplyStatus.authorMuted:
-      return '你靜音了這個帳號，沒送出';
+      // 規格 8.5 末 PR-7d 的「PR-8 要照做的」：提示先取消靜音（PR-8d 起有地方取消）。
+      return '你靜音了這個帳號，取消靜音才能留言';
     case CircleReplyStatus.unavailable:
       return '留言暫時關閉，沒送出';
     case CircleReplyStatus.invalid:
@@ -579,6 +588,11 @@ class _CommentNode extends StatelessWidget {
     final discardAction = failed && actions.onDiscard != null
         ? () => actions.onDiscard!(record.replyId)
         : null;
+    final onMore = actions.onMore;
+    final moreAction =
+        onMore != null && entry.fromServer && !entry.mine && author != null
+            ? () => onMore(entry)
+            : null;
 
     final avatar = author == null
         ? const _MeAvatar(size: kCircleCommentAvatarSize)
@@ -670,6 +684,11 @@ class _CommentNode extends StatelessWidget {
             ],
           ),
         ),
+        if (moreAction != null)
+          CircleMoreButton(
+            key: ValueKey('circle-comment-more-${entry.key}'),
+            onPressed: moreAction,
+          ),
       ],
     );
     final Widget body;
@@ -718,6 +737,8 @@ class _CommentNode extends StatelessWidget {
         const CustomSemanticsAction(label: '重新送出'): retryAction,
       if (discardAction != null)
         const CustomSemanticsAction(label: '刪掉這則'): discardAction,
+      if (moreAction != null)
+        const CustomSemanticsAction(label: CircleMoreButton.label): moreAction,
     };
     return Semantics(
       key: ValueKey('circle-comment-${entry.key}'),
