@@ -1725,6 +1725,38 @@ void main() {
       expect(announced, hasLength(2), reason: '送出了不念');
     });
 
+    testWidgets('系統不支援念出時不念，那一則照樣寫原因（例如較新的 Android，預審第 2 輪 P3）',
+        (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(supportsAnnounce: false);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final announced = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockDecodedMessageHandler<dynamic>(
+        SystemChannels.accessibility,
+        (message) async {
+          final event = message as Map<Object?, Object?>;
+          if (event['type'] == 'announce') {
+            announced.add((event['data']! as Map<Object?, Object?>)['message']);
+          }
+          return null;
+        },
+      );
+      addTearDown(() => messenger.setMockDecodedMessageHandler<dynamic>(
+            SystemChannels.accessibility,
+            null,
+          ));
+      final server =
+          _Server(reply: (_) => _error(500, 'practice_circle_failed'));
+      await tester.pumpWidget(app(server));
+      await settle(tester);
+
+      await type(tester, '連不上的那則');
+      await tapSend(tester);
+      expect(find.text('連不上，沒送出'), findsOneWidget);
+      expect(announced, isEmpty);
+    });
+
     testWidgets('你的分支：有你參與的那一組排到前面、全部展開；AI 給你的回覆可以回、可以按讚（帶貼文鍵）',
         (tester) async {
       final server = _Server(
