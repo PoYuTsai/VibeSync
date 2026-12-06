@@ -61,6 +61,14 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
 
+      # 部署前先記下每支函式在正式環境的 version，部署後核對真的換了。
+      # 2026-09-06：CLI 印 Deployed、run 也綠，但線上還是舊版（見 tools/ci/edge-deploy-verify.sh）。
+      - name: Record function versions before deploy
+        run: bash tools/ci/edge-deploy-verify.sh snapshot "$RUNNER_TEMP/edge-before.json"
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: fcmwrmwdoqiqdnbisdpg
+
       - name: Deploy Edge Functions
         # Deploy functions one-by-one instead of `supabase functions deploy --all`.
         # OCR baseline requires analyze-chat to keep --no-verify-jwt.
@@ -82,3 +90,31 @@ jobs:
           # its versioned HMAC keyring and dogfood allowlist before deployment.
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+      # 這份函式清單要和上面 Deploy 步驟的清單一致；tools/ci/edge-deploy-verify.test.sh 會比對兩邊。
+      # push 觸發：自己目錄有改動的函式 version 沒變大就失敗。手動觸發沒有差異可比，只印表。
+      # 失敗時部署本身已經完成，這一步只是讓 run 變紅：查表，必要時手動重派這支 workflow。
+      - name: Verify production function versions
+        run: |
+          if [ "$EVENT_NAME" = push ]; then
+            git fetch --no-tags --depth=1 origin "$BEFORE_SHA" || true
+            bash tools/ci/edge-deploy-verify.sh changed "$BEFORE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/edge-changed.txt"
+            mode=push
+          else
+            : > "$RUNNER_TEMP/edge-changed.txt"
+            mode=report
+          fi
+          for attempt in 1 2 3; do
+            bash tools/ci/edge-deploy-verify.sh snapshot "$RUNNER_TEMP/edge-after.json"
+            if bash tools/ci/edge-deploy-verify.sh verify "$RUNNER_TEMP/edge-before.json" "$RUNNER_TEMP/edge-after.json" "$mode" "$RUNNER_TEMP/edge-changed.txt" \
+              analyze-chat delete-account practice-chat sync-subscription submit-feedback revenuecat-webhook coach-follow-up coach-chat; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep 20
+          done
+          exit 1
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: fcmwrmwdoqiqdnbisdpg
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}

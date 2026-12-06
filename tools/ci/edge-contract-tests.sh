@@ -68,6 +68,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+# 部署後版本核對腳本的離線測試（不連網、不用權杖）；也比對部署清單與核對清單一致。
+bash tools/ci/edge-deploy-verify.test.sh
+
 pglite_tests=(
   supabase/functions/analyze-chat/opener_two_stage_migration_postgres_test.ts
   supabase/functions/analyze-chat/retention_cleanup_migration_postgres_test.ts
