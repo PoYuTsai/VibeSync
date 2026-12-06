@@ -7,8 +7,9 @@
 // （預設為你推薦）→ 熱門話題列（只在為你推薦）→ Threads 版面的貼文列表，捲到底自動
 // 載入下一頁，最近 7 天看完時顯示「你已經看完最近 7 天了」。
 //
-// 這一版唯讀：點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚與留言還沒有。
+// 點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚在 PR-8a、留言在串詳情（PR-8b）。
 // 另外能按的是私訊已抽到的她，以及點開爆文的梗圖。第一次進來時跳一張說明卡（3.5）。
+// server 開了留言時，右上角有活動鈴鐺與未讀數（PR-8c）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -21,6 +22,7 @@ import '../../data/providers/practice_circle_providers.dart';
 import '../../data/repositories/practice_circle_intro_store.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import '../circle_navigation.dart';
+import '../widgets/circle_activity_bell.dart';
 import '../widgets/circle_intro_sheet.dart';
 import '../widgets/circle_load_more_footer.dart';
 import '../widgets/circle_post_tile.dart';
@@ -130,11 +132,14 @@ class _PracticeCircleFeedScreenState
     ));
     late AsyncValue<CircleFeedState> feed;
     var unavailable = false;
+    // 這次進來載好的任一個查詢（目前帳號的）的 features：目前分頁還在第一次載入時，活動
+    // 鈴鐺看它，切分頁時不閃（PR-8c）。
+    CircleFeatures? loadedFeatures;
     for (final visited in _visited) {
       final value = ref.watch(practiceCircleFeedProvider(visited));
-      if (circleFeedStateFor(value, owner)?.unavailable ?? false) {
-        unavailable = true;
-      }
+      final state = circleFeedStateFor(value, owner);
+      if (state?.unavailable ?? false) unavailable = true;
+      if (state != null) loadedFeatures ??= state.features;
       if (visited == query) feed = value;
     }
     if (unavailable) {
@@ -191,6 +196,12 @@ class _PracticeCircleFeedScreenState
           ),
         ),
         iconTheme: const IconThemeData(color: AppColors.onBackgroundPrimary),
+        // 活動鈴鐺（PR-8c）：server 開了留言才放。看目前帳號、目前分頁載到的那一份（重整
+        // 中或重整失敗時是上一次的），這個分頁還沒載過時看其他分頁的。
+        actions: [
+          if ((visible?.features ?? loadedFeatures)?.replies ?? false)
+            CircleActivityBell(owner: owner),
+        ],
       ),
       body: BrandPageBackground(
         // 透明的 Material 放在漸層上面：點貼文、私訊的水波紋才畫得出來（預審 P3）。

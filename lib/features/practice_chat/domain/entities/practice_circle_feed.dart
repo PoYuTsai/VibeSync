@@ -407,6 +407,7 @@ class CircleFeedPage {
     required this.nextCursor,
     required this.trending,
     required this.features,
+    this.activityUnread,
   });
 
   final List<CirclePost> items;
@@ -415,6 +416,10 @@ class CircleFeedPage {
   final String? nextCursor;
   final List<CircleTrendingTopic> trending;
   final CircleFeatures features;
+
+  /// 活動頁的未讀數（右上角的鈴鐺，8.5 末的 PR-7e 定案）：只有第一頁、留言的旗標開著、server
+  /// 讀得到才帶。null＝不知道，不是 0：鈴鐺照原本知道的顯示，不清掉。
+  final int? activityUnread;
 
   /// server 回應（已確認是 200 的 Map）→ 一頁。分頁欄位跟單則貼文的容錯分開：
   /// - `items` 不是陣列、`nextCursor` 不是 null 也不是非空字串：整份壞掉，回 null，由
@@ -447,8 +452,16 @@ class CircleFeedPage {
       nextCursor: cursorRaw as String?,
       trending: List.unmodifiable(trending),
       features: CircleFeatures.fromJson(raw['features']),
+      activityUnread: _activityUnreadOf(raw['activity']),
     );
   }
+}
+
+/// `activity: {unread}` 的未讀數：要是不小於 0 的整數，其他（沒帶、形狀不對）都是不知道。
+int? _activityUnreadOf(Object? raw) {
+  if (raw is! Map) return null;
+  final unread = raw['unread'];
+  return unread is int && unread >= 0 ? unread : null;
 }
 
 final RegExp _circlePostKeyPattern =

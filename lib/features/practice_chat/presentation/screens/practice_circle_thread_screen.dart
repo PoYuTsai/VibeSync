@@ -7,6 +7,9 @@
 // 留言（PR-8b）：server 開了留言（`features.replies`）才有底部的回覆框；這則不收留言
 // （`canReply` 是 false：超過 7 天、作者被你靜音）時換成一行字。你的回覆與 AI 給你的回覆接在
 // 串裡（只有你看得到）。第一次送出前先問生活圈留言自己的同意（規格 12.1，修訂三十）。
+//
+// 從活動頁點進來（PR-8c）：第一次載到時捲到那一則（`focus`），找不到就照樣從頭打開；那一串
+// 看不到（404）是正常狀態，換成活動頁的字，不給重試（規格 8.5 末的 PR-7e 定案）。
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,11 +41,23 @@ CircleThreadView? circleThreadViewFor(
 }
 
 class PracticeCircleThreadScreen extends StatelessWidget {
-  const PracticeCircleThreadScreen({super.key, required this.postKey});
+  const PracticeCircleThreadScreen({
+    super.key,
+    required this.postKey,
+    this.focusKey,
+    this.fromActivity = false,
+  });
 
   /// 路由帶進來的貼文鍵（已經 decode）；空的或格式不對（[isCirclePostKey]）＝網址壞了，
   /// 直接顯示看不到、不打 API。
   final String postKey;
+
+  /// 從活動頁點進來時要捲到的那一則（AI 回你的那一則，或被按讚的你的那一則）。格式不對
+  /// （[isCircleNodeKey]）就不捲，照樣打開。
+  final String? focusKey;
+
+  /// 從活動頁點進來：那一串看不到時說「這一串已經看不到了」（Bruce 2026-12-05 選定）。
+  final bool fromActivity;
 
   static const loadingKey = ValueKey('circle-thread-loading');
   static const errorKey = ValueKey('circle-thread-error');
@@ -54,14 +69,24 @@ class PracticeCircleThreadScreen extends StatelessWidget {
 
   static const notFoundTitle = '這則貼文已經看不到了';
 
+  /// 從活動頁點進來、那一串看不到時的字（PR-8c）。活動頁列的回應沒有時間範圍，她的貼文過了
+  /// 14 天、生活圈的貼文過了 30 天就點不開（規格 8.5 末的已知限制），不是只有 7 天。
+  static const activityNotFoundTitle = '這一串已經看不到了';
+  static const activityNotFoundMessage = '可能已經過了保存的天數，或被收起來了。';
+
   @override
   Widget build(BuildContext context) {
     final key = postKey.trim();
+    final focus = focusKey?.trim();
     return CircleSubpageScaffold(
       title: '貼文',
       body: isCirclePostKey(key)
-          ? _ThreadBody(postKey: key)
-          : const _ThreadNotFound(),
+          ? _ThreadBody(
+              postKey: key,
+              focusKey: focus != null && isCircleNodeKey(focus) ? focus : null,
+              fromActivity: fromActivity,
+            )
+          : _ThreadNotFound(fromActivity: fromActivity),
     );
   }
 }
@@ -70,9 +95,17 @@ class PracticeCircleThreadScreen extends StatelessWidget {
 typedef _ReplyTarget = ({String parentKey, String name});
 
 class _ThreadBody extends ConsumerStatefulWidget {
-  const _ThreadBody({required this.postKey});
+  const _ThreadBody({
+    required this.postKey,
+    this.focusKey,
+    this.fromActivity = false,
+  });
 
   final String postKey;
+
+  /// 已經檢查過格式的要捲到的那一則（[PracticeCircleThreadScreen.focusKey]）。
+  final String? focusKey;
+  final bool fromActivity;
 
   @override
   ConsumerState<_ThreadBody> createState() => _ThreadBodyState();
@@ -88,8 +121,11 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
   /// 正在問同意（或準備送出）：送出鈕先不能按，不會連按兩次送兩則。
   bool _busy = false;
 
-  /// 剛送出的那一則：送出後捲過去。
+  /// 剛送出的那一則：送出後捲過去。從活動頁點進來時，一開始是要捲到的那一則。
   String? _revealKey;
+
+  /// 從活動頁點進來、還沒捲過的那一則：第一次載到這一串時捲一次就清掉（PR-8c）。
+  late String? _pendingFocus = widget.focusKey;
 
   @override
   void dispose() {
@@ -218,6 +254,15 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
         ref.read(practiceCircleThreadProvider(widget.postKey).notifier);
     final visible = circleThreadViewFor(thread, owner);
     final detail = thread.hasError && !thread.isLoading ? null : visible?.detail;
+    // 從活動頁點進來：第一次載到這一串時捲到那一則（只捲一次，之後的重整不再捲）。這一屏的
+    // 留言樹接著就用它包錨點；那一則不在串裡（例如它回的留言的作者被你靜音了）就找不到錨點，
+    // 照樣從頭打開（規格 8.5 末的 PR-7e 定案）。
+    final focus = _pendingFocus;
+    if (focus != null && detail != null) {
+      _pendingFocus = null;
+      _revealKey = focus;
+      _revealSoon(topLevel: false);
+    }
 
     final list = RefreshIndicator(
       key: const ValueKey('circle-thread-refresh'),
@@ -284,7 +329,9 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       );
     }
     final detail = visible.detail;
-    if (visible.notFound || detail == null) return const _ThreadNotFound();
+    if (visible.notFound || detail == null) {
+      return _ThreadNotFound(fromActivity: widget.fromActivity);
+    }
 
     final post = detail.post;
     // 按讚（PR-8a）：server 開了按讚、這則也收按讚，貼文與留言才可以按。
@@ -367,15 +414,22 @@ class _NoComments extends StatelessWidget {
 }
 
 class _ThreadNotFound extends StatelessWidget {
-  const _ThreadNotFound();
+  const _ThreadNotFound({required this.fromActivity});
+
+  /// 從活動頁點進來：換成活動頁的字（那一串可能早就過了 7 天）。
+  final bool fromActivity;
 
   @override
   Widget build(BuildContext context) {
-    return const PracticeMomentsMessage(
+    return PracticeMomentsMessage(
       stateKey: PracticeCircleThreadScreen.notFoundKey,
       icon: Icons.visibility_off_outlined,
-      title: PracticeCircleThreadScreen.notFoundTitle,
-      message: '可能已經超過 7 天，或被收起來了。',
+      title: fromActivity
+          ? PracticeCircleThreadScreen.activityNotFoundTitle
+          : PracticeCircleThreadScreen.notFoundTitle,
+      message: fromActivity
+          ? PracticeCircleThreadScreen.activityNotFoundMessage
+          : '可能已經超過 7 天，或被收起來了。',
     );
   }
 }

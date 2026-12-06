@@ -10,11 +10,13 @@
 //
 // 每一次讀取成功，都把讀到的 `likedByMe` 交給共用的按讚狀態校正沒按成功的那幾筆
 // （[PracticeCircleLikesNotifier.syncFromRead]，#153 主審 P2）；這一頁要不要顯示都交。
+// 第一頁帶的活動頁未讀數也交給鈴鐺（[PracticeCircleActivityUnreadNotifier.observe]，PR-8c）。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_feed.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
+import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_likes_provider.dart';
 import 'practice_circle_replies_provider.dart';
 
@@ -199,6 +201,9 @@ class PracticeCircleFeedNotifier
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前一刻拿鈴鐺的號碼：回來說生活圈關了時照送出的先後記下留言沒開（同第一頁）。
+    final activityTicket = activity.beginRead();
     state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
     try {
       final page = await api
@@ -216,9 +221,16 @@ class PracticeCircleFeedNotifier
       }
       if (generation != _generation) return;
       if (page == null) {
-        // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。
+        // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言
+        // 沒開：活動頁不讀（同第一頁，#162 修正的預審 P3）。
         memo.markUnavailable(DateTime.now());
         state = AsyncData(CircleFeedState.unavailable(owner: current.owner));
+        activity.observe(
+          owner: current.owner,
+          unread: null,
+          replies: false,
+          ticket: activityTicket,
+        );
         return;
       }
       final latest = state.valueOrNull ?? current;
@@ -268,15 +280,33 @@ class PracticeCircleFeedNotifier
     final api = ref.read(practiceChatApiServiceProvider);
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前一刻拿鈴鐺的號碼：等的期間活動頁送出過標已讀，或比它晚送出的讀取先回來了，這一頁
+    // 的未讀數與留言開關就不收（PR-8c）。
+    final activityTicket = activity.beginRead();
     final page = await api
         .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
         .timeout(kPracticeCircleFeedRequestTimeout);
     if (page == null) {
       memo.markUnavailable(DateTime.now());
+      // 生活圈關著也算留言沒開：活動頁不讀（#162 主審 P1）。
+      activity.observe(
+        owner: owner,
+        unread: null,
+        replies: false,
+        ticket: activityTicket,
+      );
       return CircleFeedState.unavailable(owner: owner);
     }
     memo.markAvailable();
     likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
+    // 未讀數給鈴鐺；留言開著沒有給活動頁（知道開著才讀，#162 主審 P1）。
+    activity.observe(
+      owner: owner,
+      unread: page.activityUnread,
+      replies: page.features.replies,
+      ticket: activityTicket,
+    );
     return CircleFeedState(
       owner: owner,
       items: page.items,
