@@ -32,7 +32,8 @@ usage() { echo "usage: edge-deploy-verify.sh snapshot|changed|verify|live ..." >
 
 # 函式清單必須是陣列，每筆有字串 slug 與整數 version；否則不能當證據。
 valid_list() {
-  jq -e 'type == "array" and all(.[]; (.slug | type == "string") and (.version | type == "number") and (.version == (.version | floor)))' "$1" > /dev/null 2>&1
+  # -s：整個輸入必須恰好是一份 JSON（多份文件時 jq 只看最後一份的結果）。
+  jq -s -e 'length == 1 and (.[0] | type == "array" and all(.[]; (.slug | type == "string") and (.version | type == "number") and (.version == (.version | floor))))' "$1" > /dev/null 2>&1
 }
 
 snapshot() {
@@ -54,7 +55,8 @@ snapshot() {
     echo "snapshot: the functions API did not return a list of {slug, integer version}" >&2
     return 1
   fi
-  jq -c '[.[] | {slug, version}]' "$raw" > "$out"
+  # 寫檔失敗（例如磁碟滿）也算讀取失敗，讓 live 重試，不要留下截斷的檔。
+  if ! jq -c '[.[] | {slug, version}]' "$raw" > "$out"; then rm -f "$raw" "$out"; return 1; fi
   rm -f "$raw"
 }
 
@@ -65,7 +67,8 @@ changed() {
     echo "UNKNOWN"; return 0
   fi
   # --no-renames：跨函式搬檔要同時列出來源（刪除）與目的（新增）。
-  if ! files="$(git diff --no-renames --name-only "$before" "$head" -- supabase/functions)"; then
+  # core.quotepath=false：中文檔名照原樣印，不加引號與跳脫，下面的路徑比對才對得上。
+  if ! files="$(git -c core.quotepath=false diff --no-renames --name-only "$before" "$head" -- supabase/functions)"; then
     echo "UNKNOWN"; return 0
   fi
   printf '%s\n' "$files" | grep -Ev '^$|(_test\.ts|\.test\.ts|\.md)$|/(fixtures|__tests__|testdata)/' || true

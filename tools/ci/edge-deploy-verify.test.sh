@@ -22,6 +22,7 @@ json newfn.json  '[{"slug":"practice-chat","version":432},{"slug":"coach-chat","
 json badver.json '[{"slug":"practice-chat","version":"invalid"},{"slug":"coach-chat","version":10}]'
 json object.json '{}'
 json float.json  '[{"slug":"practice-chat","version":431.5}]'
+printf '{}\n[]\n' > "$tmp/twodocs.json"
 printf 'supabase/functions/practice-chat/index.ts\n' > "$tmp/own.txt"
 printf 'supabase/functions/_shared/x.ts\n' > "$tmp/shared.txt"
 printf 'supabase/functions/coach-chat/index.ts\nsupabase/functions/_shared/x.ts\n' > "$tmp/mixed.txt"
@@ -50,6 +51,7 @@ has    "report：印出 MISSING"         "MISSING after deploy"
 expect "部署後 version 不是整數 → 輸入錯誤，不能算通過"        2 v "$tmp/before.json" "$tmp/badver.json" push "$tmp/own.txt" practice-chat coach-chat
 expect "部署前快照是 {} → 輸入錯誤，不能把既有函式當新增"       2 v "$tmp/object.json" "$tmp/bumped.json" push "$tmp/own.txt" practice-chat coach-chat
 expect "version 是小數 → 輸入錯誤"                             2 v "$tmp/before.json" "$tmp/float.json" push "$tmp/own.txt" practice-chat
+expect "部署後快照有兩份 JSON（{} 加 []）→ 輸入錯誤，不能讓缺席的函式通過" 2 v "$tmp/before.json" "$tmp/twodocs.json" push "$tmp/empty.txt" practice-chat coach-chat
 expect "沒給函式名 → 用法錯誤"                                 2 v "$tmp/before.json" "$tmp/same.json" push "$tmp/own.txt"
 expect "模式寫錯 → 用法錯誤"                                   2 v "$tmp/before.json" "$tmp/same.json" maybe "$tmp/own.txt" practice-chat
 expect "未知子指令 → 用法錯誤"                                 2 bash "$script" nope
@@ -60,6 +62,7 @@ snap() { env EDGE_VERIFY_URL="file://$1" bash "$script" snapshot "$tmp/snap.json
 expect "snapshot：合法清單 → 成功"            0 snap "$tmp/bumped.json"
 expect "snapshot：回應是 {} → 失敗"           1 snap "$tmp/object.json"
 expect "snapshot：version 不是整數 → 失敗"    1 snap "$tmp/badver.json"
+expect "snapshot：回應有兩份 JSON → 失敗"     1 snap "$tmp/twodocs.json"
 expect "snapshot：讀不到 → 失敗"              1 snap "$tmp/absent.json"
 
 # live 的重試：第一次讀不到、之後讀得到 → 仍然完成核對
@@ -88,6 +91,8 @@ if [ -z "$(c "$c1" "$c2")" ]; then ok; else bad "只改測試應該沒有輸出�
 g mv supabase/functions/practice-chat/helper.ts supabase/functions/coach-chat/helper.ts; g commit -qm move; c3="$(g rev-parse HEAD)"
 want="$(printf 'supabase/functions/coach-chat/helper.ts\nsupabase/functions/practice-chat/helper.ts')"
 if [ "$(c "$c2" "$c3" | sort)" = "$want" ]; then ok; else bad "跨函式搬檔要列出兩邊（得到：$(c "$c2" "$c3"))"; fi
+echo z > "$repo/supabase/functions/practice-chat/回覆.ts"; g add -A; g commit -qm cjk; c4="$(g rev-parse HEAD)"
+if [ "$(c "$c3" "$c4")" = "supabase/functions/practice-chat/回覆.ts" ]; then ok; else bad "中文檔名要照原樣列出（得到：$(c "$c3" "$c4")）"; fi
 for badpair in "0000000000000000000000000000000000000000 $c1" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef $c1" "$base"; do
   # shellcheck disable=SC2086
   if [ "$(c $badpair)" = "UNKNOWN" ]; then ok; else bad "changed 應回 UNKNOWN（$badpair）"; fi
