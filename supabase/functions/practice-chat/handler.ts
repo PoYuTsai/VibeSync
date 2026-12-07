@@ -187,6 +187,7 @@ import { buildPracticeSceneContext } from "./life_schedule.ts";
 import { buildAcquaintanceOrigin } from "./acquaintance_origin.ts";
 import { logError, logInfo, logWarn, summarizeUser } from "./logger.ts";
 import {
+  CIRCLE_DM_QUOTE_VISIBLE_LABELS,
   hasReadOnlyReply,
   hasStageDirection,
   rejectL4UnsafeVisibleText,
@@ -5480,6 +5481,11 @@ export function createPracticeChatHandler(
               // （旗標全關時兩者皆無，零改動）。
               ...(responsePlan || agencyDecision?.applied
                 ? { extraChineseLabels: REPLY_STYLE_HIDDEN_HEADINGS }
+                : {}),
+              // 生活圈私訊引用（#166 主審 P2）：這一輪真的注入了 herCircleOpening 才多攔
+              // 那兩個標籤；旗標關、沒帶或用不上時跟沒有這個功能時一字不差。
+              ...(herCircleOpeningBlock !== null
+                ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
                 : {}),
             },
           );

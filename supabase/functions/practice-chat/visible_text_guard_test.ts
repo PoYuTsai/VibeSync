@@ -13,6 +13,7 @@ import {
   rejectVisibleInternalLabelLeak,
 } from "./visible_text_guard.ts";
 import {
+  CIRCLE_DM_QUOTE_VISIBLE_LABELS,
   hasReadOnlyReply,
   hasStageDirection,
   REPLY_STYLE_HIDDEN_HEADINGS,
@@ -752,6 +753,69 @@ Deno.test("reply-style hidden heading：只在帶 extraChineseLabels 時攔（�
     false,
   );
   assertEquals(hasStageDirection("【已讀】\n嗯"), true);
+});
+
+Deno.test("私訊引用的兩個標籤：只在帶 extraVisibleLabels 時攔，不帶時跟沒有這個功能時一樣（#166 主審 P2）", () => {
+  const extra = { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS };
+  for (
+    const text of [
+      "herCircleOpening 說他在回我",
+      "那個 her_quoted_post 是什麼",
+      "I saw her quoted post lol",
+      "HER-CIRCLE-OPENING",
+      "<her_quoted_post>",
+    ]
+  ) {
+    assertEquals(hasVisibleInternalLabelLeak(text, extra), true, text);
+    assertEquals(hasVisibleInternalLabelLeak(text), false, `global: ${text}`);
+  }
+  assertEquals(
+    hasVisibleInternalLabelLeak("你有在看我的動態喔？", extra),
+    false,
+  );
+  // 全域表照舊：其他標籤不帶選項也攔，帶了也攔。
+  assertEquals(hasVisibleInternalLabelLeak("herRecentMoments 寫說"), true);
+  assertEquals(
+    hasVisibleInternalLabelLeak("herRecentMoments 寫說", extra),
+    true,
+  );
+  // 跟全域表一樣：本局對話原文出現過的不算外洩。
+  assertEquals(
+    hasVisibleInternalLabelLeak("你說的 her quoted post 是什麼", {
+      ...extra,
+      transcript: "user：her quoted post 是什麼梗",
+    }),
+    false,
+  );
+  // 呼叫端寫成駝峰也一樣。
+  assertEquals(
+    hasVisibleInternalLabelLeak("herQuotedPost", {
+      extraVisibleLabels: ["herQuotedPost"],
+    }),
+    true,
+  );
+  // 正規化之後是空字串的（中文、空白、符號）略過，不會變成什麼都攔。
+  for (const label of ["她的貼文", "", "   ", "＿＿"]) {
+    assertEquals(
+      hasVisibleInternalLabelLeak("今天好熱喔", {
+        extraVisibleLabels: [label],
+      }),
+      false,
+      JSON.stringify(label),
+    );
+  }
+  // reject 版本照樣把選項傳下去。
+  rejectVisibleInternalLabelLeak("那個 her_quoted_post 是什麼", "boom");
+  assertThrows(
+    () =>
+      rejectVisibleInternalLabelLeak(
+        "那個 her_quoted_post 是什麼",
+        "boom",
+        extra,
+      ),
+    Error,
+    "boom",
+  );
 });
 
 // ── Phase 3.0（Eric 2026-09-04 銳化要求 2）：極短的反問必須是合法輸出 ──

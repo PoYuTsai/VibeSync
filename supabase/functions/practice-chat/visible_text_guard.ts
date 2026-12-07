@@ -92,9 +92,6 @@ const INTERNAL_VISIBLE_LABELS = [
   // 中文標籤表（INTERNAL_CHINESE_LABELS）不必新增。
   "herrecentmoments",
   "herownposts",
-  // 生活圈私訊引用（PR-9a，circle_dm_quote.ts）：他在回她哪一則貼文。
-  "hercircleopening",
-  "herquotedpost",
   // 時間錨點注入標籤（chat 的 nowContextPrompt、hint 的 nowEvidence）；
   // 鐵則＝注入內部詞必同步擴可見輸出守門。日期本身不進表：使用者本來就會
   // 問今天幾號，她照著答是對的行為，會外洩的只有標籤本身。
@@ -471,6 +468,15 @@ export const REPLY_STYLE_HIDDEN_HEADINGS: readonly string[] = [
   "本轮回应方式",
 ];
 
+// 生活圈私訊引用（PR-9a，circle_dm_quote.ts）的兩個標籤：他在回她哪一則貼文。
+// 不進全域表——旗標關著（或這一輪沒有注入引用）時，可見輸出的守門必須跟沒有這個
+// 功能時一字不差（#166 主審 P2，同上面 REPLY_STYLE_HIDDEN_HEADINGS 的做法）；呼叫端
+// 只在這一次真的注入了引用時，透過 extraVisibleLabels 帶入。
+export const CIRCLE_DM_QUOTE_VISIBLE_LABELS: readonly string[] = [
+  "hercircleopening",
+  "herquotedpost",
+];
+
 export interface InternalLabelGuardOptions {
   /**
    * 第二刀 A 組（2026-08-24）原話豁免：代號詞逐字出現在本局對話原文
@@ -480,6 +486,13 @@ export interface InternalLabelGuardOptions {
   transcript?: string;
   /** 本次呼叫額外要攔的中文標題（例如 reply-style 注入時的 hidden heading）。 */
   extraChineseLabels?: readonly string[];
+  /**
+   * 本次呼叫額外要攔的英文複合詞標籤（例如私訊引用真的注入時的
+   * CIRCLE_DM_QUOTE_VISIBLE_LABELS）。比法跟 INTERNAL_VISIBLE_LABELS 一樣：只看英數字、
+   * 不分大小寫，逐字稿裡出現過的不算；正規化之後是空字串的（例如中文）略過，不會變成
+   * 什麼都攔。
+   */
+  extraVisibleLabels?: readonly string[];
 }
 
 export function hasVisibleInternalLabelLeak(
@@ -493,8 +506,11 @@ export function hasVisibleInternalLabelLeak(
   const transcriptVisible = transcript ? normalizeVisibleText(transcript) : "";
   const transcriptUnsafe = transcript ? normalizeUnsafeText(transcript) : "";
   const normalized = normalizeVisibleText(value);
+  const extraVisibleLabels = (opts?.extraVisibleLabels ?? [])
+    .map(normalizeVisibleText)
+    .filter((label) => label.length > 0);
   if (
-    INTERNAL_VISIBLE_LABELS.some((label) =>
+    [...INTERNAL_VISIBLE_LABELS, ...extraVisibleLabels].some((label) =>
       normalized.includes(label) && !transcriptVisible.includes(label)
     )
   ) {

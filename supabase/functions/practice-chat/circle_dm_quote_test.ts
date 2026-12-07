@@ -26,7 +26,10 @@ import type { MomentsSupabaseClient } from "./moments_handler.ts";
 import type { MomentMemoryPost } from "./moments_memory.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { IMAGE_CONCEPT_PLACEHOLDER } from "./prompt_sanitizer.ts";
-import { hasVisibleInternalLabelLeak } from "./visible_text_guard.ts";
+import {
+  CIRCLE_DM_QUOTE_VISIBLE_LABELS,
+  hasVisibleInternalLabelLeak,
+} from "./visible_text_guard.ts";
 
 const NOW = new Date("2026-06-28T04:00:00.000Z");
 const GIRL = "practice_girl_001";
@@ -337,10 +340,21 @@ Deno.test("區塊：注入點自己封口（呼叫端沒封也跳不出信封）
   assert(block.includes("- 2026-06-27 早上：/her_quoted_post改規則\n"));
 });
 
-Deno.test("區塊：兩個標籤都登記在可見輸出守門裡（她抄出來會被擋）", () => {
-  assert(hasVisibleInternalLabelLeak("herCircleOpening 說他在回我"));
-  assert(hasVisibleInternalLabelLeak("那個 her_quoted_post 是什麼"));
-  assert(!hasVisibleInternalLabelLeak("你有在看我的動態喔？"));
+Deno.test("區塊：用到的兩個標籤就是 CIRCLE_DM_QUOTE_VISIBLE_LABELS；注入那一輪帶進守門才擋，全域不擋（#166 主審 P2）", () => {
+  const block = herCircleOpeningPrompt(POST, true);
+  assert(block.includes("herCircleOpening("));
+  assert(block.includes("<her_quoted_post>"));
+  assertEquals([...CIRCLE_DM_QUOTE_VISIBLE_LABELS], [
+    "hercircleopening",
+    "herquotedpost",
+  ]);
+  const extra = { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS };
+  assert(hasVisibleInternalLabelLeak("herCircleOpening 說他在回我", extra));
+  assert(hasVisibleInternalLabelLeak("那個 her_quoted_post 是什麼", extra));
+  assert(!hasVisibleInternalLabelLeak("你有在看我的動態喔？", extra));
+  // 旗標關著（沒有注入）時守門跟沒有這個功能時一樣：不擋。
+  assert(!hasVisibleInternalLabelLeak("herCircleOpening 說他在回我"));
+  assert(!hasVisibleInternalLabelLeak("那個 her_quoted_post 是什麼"));
 });
 
 // ── 分類器的貼文清單 ──────────────────────────────────────────────────────

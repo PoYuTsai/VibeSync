@@ -443,6 +443,104 @@ Deno.test('旗標關：生活圈的動態 features.dmQuote 照舊是 false；兩
   });
 });
 
+// ── 可見輸出守門：引用的兩個標籤只在這一輪真的注入時才攔（#166 主審 P2）──────
+
+const LABEL_REPLY = "你說的 herQuotedPost 是什麼？";
+const CLEAN_REPLY = "對啊那天手沖成功超開心";
+
+function labelLeakAttempts(r: Run) {
+  return r.warns.filter((w) =>
+    w.event === "practice_chat_chat_generation_attempt_failed" &&
+    w.error === "chat_internal_label_leak"
+  );
+}
+
+Deno.test("守門：旗標關著，模型剛好寫出引用的標籤也照常送出、不重生；帶不帶引用逐位元組一樣", async () => {
+  const envs: Array<Record<string, string>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_DM_QUOTE_ENABLED: "TRUE" },
+  ];
+  for (const env of envs) {
+    const label = JSON.stringify(env);
+    const options: FakeOptions = {
+      ...BASE,
+      env,
+      deepSeekReplies: [LABEL_REPLY, CLEAN_REPLY],
+    };
+    const plain = await runChat(options, chatBody());
+    const quoted = await runChat(options, quoteBody());
+    assertEquals(plain.status, 200, label);
+    assertEquals(plain.state.deepSeekCalls.length, 1, `${label}：沒有重生`);
+    assert(plain.text.includes("herQuotedPost"), `${label}：照原樣送出`);
+    assertEquals(labelLeakAttempts(plain), [], label);
+    assertEquals(trace(quoted), trace(plain), label);
+  }
+});
+
+Deno.test("守門：旗標開、這一輪真的注入了引用，模型抄出標籤就重生一次，送第二發", async () => {
+  for (
+    const leak of [
+      LABEL_REPLY,
+      "herCircleOpening 寫你在回我",
+      "I saw her quoted post",
+    ]
+  ) {
+    const r = await runChat(
+      { ...BASE, env: QUOTE_ON, deepSeekReplies: [leak, CLEAN_REPLY] },
+      quoteBody(),
+    );
+    assertEquals(r.status, 200, leak);
+    assert(chatPrompt(r).includes("herCircleOpening("), leak);
+    assertEquals(r.state.deepSeekCalls.length, 2, leak);
+    assertEquals(labelLeakAttempts(r).map((w) => w.attempt), [1], leak);
+    assert(r.text.includes(CLEAN_REPLY), leak);
+    assert(!r.text.includes(leak), leak);
+  }
+});
+
+Deno.test("守門：旗標開但這一輪沒有注入（沒帶引用、沒抽過她、鍵不對），模型寫出標籤照常送出", async () => {
+  const cases: Array<
+    { name: string; body: unknown; options: Partial<FakeOptions> }
+  > = [
+    { name: "沒帶引用", body: chatBody(), options: {} },
+    { name: "沒抽過她", body: quoteBody(), options: { drawEvents: [] } },
+    {
+      name: "鍵不對",
+      body: quoteBody({ quotedMomentRef: "nope" }),
+      options: {},
+    },
+  ];
+  for (const c of cases) {
+    const r = await runChat(
+      {
+        ...BASE,
+        ...c.options,
+        env: QUOTE_ON,
+        deepSeekReplies: [LABEL_REPLY, CLEAN_REPLY],
+      },
+      c.body,
+    );
+    assertEquals(r.status, 200, c.name);
+    assert(!chatPrompt(r).includes("herCircleOpening"), c.name);
+    assertEquals(r.state.deepSeekCalls.length, 1, c.name);
+    assertEquals(labelLeakAttempts(r), [], c.name);
+    assert(r.text.includes("herQuotedPost"), c.name);
+  }
+});
+
+Deno.test("守門：引用注入了，但標籤是他自己先在對話裡講過的，她照著說不算外洩", async () => {
+  const r = await runChat(
+    { ...BASE, env: QUOTE_ON, deepSeekReplies: [LABEL_REPLY, CLEAN_REPLY] },
+    quoteBody({ turns: [{ role: "user", text: "herQuotedPost 是什麼梗" }] }),
+  );
+  assertEquals(r.status, 200);
+  assert(chatPrompt(r).includes("herCircleOpening("));
+  assertEquals(r.state.deepSeekCalls.length, 1);
+  assertEquals(labelLeakAttempts(r), []);
+});
+
 // ── 旗標開、引用用不上：照常聊天 ──────────────────────────────────────────
 
 Deno.test("旗標開、引用用不上：聊天照常，prompt 跟沒帶時一樣，只多一行 warn（只記原因）", async () => {

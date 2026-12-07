@@ -331,8 +331,9 @@ export async function resolveQuotedMoment(opts: {
  * - `fresh`：他最新這則就是在回這則貼文（開場或聊到一半都一樣）。
  * - 不是 fresh：他稍早在這場回過，之後幾則還記得，但不要一直繞回來。
  *
- * 標籤用英文複合詞，**必須**同步登記進 INTERNAL_VISIBLE_LABELS（`hercircleopening`、
- * `herquotedpost`），否則她可能把標籤抄進可見回覆。
+ * 標籤用英文複合詞，跟可見輸出守門的 CIRCLE_DM_QUOTE_VISIBLE_LABELS（`hercircleopening`、
+ * `herquotedpost`）是同一組：注入這段的那一輪，handler 要把它們放進 `extraVisibleLabels`，
+ * 否則她可能把標籤抄進可見回覆。不進全域表，旗標關著時守門一字不變（#166 主審 P2）。
  */
 export function herCircleOpeningPrompt(
   post: QuotedMoment,
