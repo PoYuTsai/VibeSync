@@ -127,7 +127,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project
 ```
 
 - 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
-- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；用上時是 `practice_circle_dm_quote_applied`。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。
+- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。
 
 ---
 
