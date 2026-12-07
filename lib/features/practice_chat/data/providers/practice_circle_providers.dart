@@ -221,14 +221,15 @@ class PracticeCircleFeedNotifier
       }
       if (generation != _generation) return;
       if (page == null) {
-        // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言
-        // 沒開：活動頁不讀（同第一頁，#162 修正的預審 P3）。
+        // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言、
+        // 回報與靜音都沒開：活動頁、「已靜音」頁不讀（同第一頁，#162 修正的預審 P3、PR-8d）。
         memo.markUnavailable(DateTime.now());
         state = AsyncData(CircleFeedState.unavailable(owner: current.owner));
         activity.observe(
           owner: current.owner,
           unread: null,
           replies: false,
+          reports: false,
           ticket: activityTicket,
         );
         return;
@@ -289,22 +290,25 @@ class PracticeCircleFeedNotifier
         .timeout(kPracticeCircleFeedRequestTimeout);
     if (page == null) {
       memo.markUnavailable(DateTime.now());
-      // 生活圈關著也算留言沒開：活動頁不讀（#162 主審 P1）。
+      // 生活圈關著也算留言、回報與靜音都沒開：活動頁、「已靜音」頁不讀（#162 主審 P1、PR-8d）。
       activity.observe(
         owner: owner,
         unread: null,
         replies: false,
+        reports: false,
         ticket: activityTicket,
       );
       return CircleFeedState.unavailable(owner: owner);
     }
     memo.markAvailable();
     likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
-    // 未讀數給鈴鐺；留言開著沒有給活動頁（知道開著才讀，#162 主審 P1）。
+    // 未讀數給鈴鐺；留言開著沒有給活動頁、回報與靜音開著沒有給「已靜音」頁（知道開著才讀，#162 主審
+    // P1、PR-8d）。
     activity.observe(
       owner: owner,
       unread: page.activityUnread,
       replies: page.features.replies,
+      reports: page.features.reports,
       ticket: activityTicket,
     );
     return CircleFeedState(

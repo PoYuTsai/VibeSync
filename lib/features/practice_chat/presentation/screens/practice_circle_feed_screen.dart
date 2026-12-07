@@ -10,6 +10,8 @@
 // 點貼文進串詳情、點頭像或名字進個人頁（PR-5 第二張）；按讚在 PR-8a、留言在串詳情（PR-8b）。
 // 另外能按的是私訊已抽到的她，以及點開爆文的梗圖。第一次進來時跳一張說明卡（3.5）。
 // server 開了留言時，右上角有活動鈴鐺與未讀數（PR-8c）。
+// server 開了回報與靜音時，貼文有「⋯」（回報、靜音作者、不想看這個話題），右上角的「⋯」裡有
+// 「已靜音」；這次靜音的帳號與話題的貼文就地拿掉（PR-8d）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -18,6 +20,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/repositories/practice_circle_intro_store.dart';
 import '../../domain/entities/practice_circle_feed.dart';
@@ -25,6 +28,7 @@ import '../circle_navigation.dart';
 import '../widgets/circle_activity_bell.dart';
 import '../widgets/circle_intro_sheet.dart';
 import '../widgets/circle_load_more_footer.dart';
+import '../widgets/circle_moderation_menu.dart';
 import '../widgets/circle_post_tile.dart';
 import '../widgets/practice_moment_tile.dart';
 import '../widgets/practice_moments_ai_disclosure.dart';
@@ -57,6 +61,10 @@ class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   static const loadMoreKey = CircleLoadMoreFooter.loadingKey;
   static const loadMoreRetryKey = CircleLoadMoreFooter.retryKey;
   static const loadMoreContinueKey = CircleLoadMoreFooter.continueKey;
+
+  /// 右上角的「⋯」與裡面的「已靜音」（PR-8d）。
+  static const moreKey = ValueKey('circle-feed-more');
+  static const mutedEntryKey = ValueKey('circle-feed-more-muted');
 
   /// 到底的提示（規格 8.1、17 真機驗收第 1 項）。
   static const endText = CircleEndOfList.text;
@@ -158,12 +166,33 @@ class _PracticeCircleFeedScreenState
     }
 
     final notifier = ref.read(practiceCircleFeedProvider(query).notifier);
+    // 回報與靜音（PR-8d）：server 開了才有貼文的「⋯」與右上角的「已靜音」。看目前分頁載到的
+    // 那一份，還沒載過時看其他分頁的（同活動鈴鐺）。
+    final features = visible?.features ?? loadedFeatures;
+    final reports = features?.reports ?? false;
+    // 這次在 App 裡靜音的（PR-8d）：被靜音帳號與話題的貼文、熱門話題就地拿掉。只看目前帳號的；
+    // server 沒開回報與靜音時不疊（同 server，預審 P3）。
+    final moderation = circleModerationFor(
+      ref.watch(practiceCircleModerationProvider),
+      owner: owner,
+      reports: reports,
+    );
+    // 正在篩的話題被靜音了：回到全部（那個話題的貼文都看不到了）。
+    ref.listen(practiceCircleModerationProvider, (_, next) {
+      final topic = _topic;
+      if (topic != null && next.owner == owner && next.topicMuted(topic.topic)) {
+        setState(() => _topic = null);
+      }
+    });
     final trending = _tab == CircleFeedTab.forYou
-        ? circleFeedStateFor(
-              ref.watch(practiceCircleFeedProvider(_forYouAll)),
-              owner,
-            )?.trending ??
-            const <CircleTrendingTopic>[]
+        ? circleVisibleTrending(
+            circleFeedStateFor(
+                  ref.watch(practiceCircleFeedProvider(_forYouAll)),
+                  owner,
+                )?.trending ??
+                const <CircleTrendingTopic>[],
+            moderation,
+          )
         : const <CircleTrendingTopic>[];
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
@@ -199,8 +228,8 @@ class _PracticeCircleFeedScreenState
         // 活動鈴鐺（PR-8c）：server 開了留言才放。看目前帳號、目前分頁載到的那一份（重整
         // 中或重整失敗時是上一次的），這個分頁還沒載過時看其他分頁的。
         actions: [
-          if ((visible?.features ?? loadedFeatures)?.replies ?? false)
-            CircleActivityBell(owner: owner),
+          if (features?.replies ?? false) CircleActivityBell(owner: owner),
+          if (reports) const _FeedMoreMenu(),
         ],
       ),
       body: BrandPageBackground(
@@ -243,6 +272,7 @@ class _PracticeCircleFeedScreenState
                       query: query,
                       feed: feed,
                       state: visible,
+                      moderation: moderation,
                       now: now,
                       dmProfileIds: ref.watch(practiceCircleDmProfileIdsProvider),
                       onRetry: notifier.refresh,
@@ -252,6 +282,20 @@ class _PracticeCircleFeedScreenState
                       onOpenAuthor: (author) =>
                           openCircleProfile(context, author.id),
                       onDm: (post) => openCircleDm(context, ref, post.author.id),
+                      // 選單從畫面這一層打開：靜音之後那一則會從列表拿掉。
+                      onMore: reports
+                          ? (post) => showCircleModerationMenu(
+                                context,
+                                ref,
+                                CircleModerationSubject(
+                                  author: post.author,
+                                  kind: CircleReportTargetKind.post,
+                                  targetKey: post.key,
+                                  topicCode: post.topicCode,
+                                  topicLabel: post.topicTag,
+                                ),
+                              )
+                          : null,
                     ),
                   ),
                 ),
@@ -263,6 +307,45 @@ class _PracticeCircleFeedScreenState
     );
   }
 }
+
+/// 右上角的「⋯」（PR-8d）：server 開了回報與靜音才放，裡面是「已靜音」（靜音的帳號與話題，
+/// 一個個取消）。
+class _FeedMoreMenu extends StatelessWidget {
+  const _FeedMoreMenu();
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<_FeedMenuAction>(
+      key: PracticeCircleFeedScreen.moreKey,
+      tooltip: '更多',
+      icon: const Icon(
+        Icons.more_horiz_rounded,
+        color: AppColors.onBackgroundPrimary,
+      ),
+      onSelected: (action) {
+        switch (action) {
+          case _FeedMenuAction.muted:
+            openCircleMuted(context);
+        }
+      },
+      itemBuilder: (_) => const [
+        PopupMenuItem(
+          key: PracticeCircleFeedScreen.mutedEntryKey,
+          value: _FeedMenuAction.muted,
+          child: Row(
+            children: [
+              Icon(Icons.volume_off_rounded),
+              SizedBox(width: 8),
+              Text('已靜音'),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+enum _FeedMenuAction { muted }
 
 /// 熱門話題列（為你推薦）。目前篩的話題就算掉出熱門也留著，才點得回「全部」。
 class _TrendingRow extends StatelessWidget {
@@ -323,6 +406,7 @@ class _CircleFeedBody extends StatelessWidget {
     required this.query,
     required this.feed,
     required this.state,
+    required this.moderation,
     required this.now,
     required this.dmProfileIds,
     required this.onRetry,
@@ -331,6 +415,7 @@ class _CircleFeedBody extends StatelessWidget {
     required this.onOpenPost,
     required this.onOpenAuthor,
     required this.onDm,
+    this.onMore,
   });
 
   final CircleFeedQuery query;
@@ -338,6 +423,9 @@ class _CircleFeedBody extends StatelessWidget {
 
   /// 可以顯示的內容（[circleFeedStateFor]）；null＝還沒有目前帳號的內容。
   final CircleFeedState? state;
+
+  /// 這次在 App 裡靜音的（PR-8d，目前帳號的）：顯示前拿掉。
+  final CircleModerationState moderation;
   final DateTime now;
 
   /// 可以私訊的她（只有載好的、目前帳號的圖鑑）。
@@ -356,6 +444,9 @@ class _CircleFeedBody extends StatelessWidget {
   /// 點頭像或名字：進個人頁。
   final void Function(CircleAuthor author) onOpenAuthor;
   final void Function(CirclePost post) onDm;
+
+  /// 貼文的「⋯」（回報與靜音，PR-8d）；null＝server 沒開，不放。
+  final void Function(CirclePost post)? onMore;
 
   @override
   Widget build(BuildContext context) {
@@ -379,9 +470,11 @@ class _CircleFeedBody extends StatelessWidget {
         message: '第一次進來可能要等一下，她們正在寫。',
       );
     }
-    // 第一頁全被過濾掉、但還有下一頁時（例如最新的 40 則都是沒開的領域），不說「沒有
-    // 動態」，照樣走列表，讓底部自動往下讀（預審 P3）。
-    if (state.items.isEmpty && !state.hasMore) {
+    // 這次靜音的帳號與話題的貼文先拿掉（PR-8d）。
+    final items = circleVisibleFeedPosts(state.items, moderation);
+    // 第一頁全被過濾掉、但還有下一頁時（例如最新的 40 則都是沒開的領域，或都是剛靜音的帳號），
+    // 不說「沒有動態」，照樣走列表，讓底部自動往下讀（預審 P3）。
+    if (items.isEmpty && !state.hasMore) {
       final (title, message) = switch (query) {
         (tab: CircleFeedTab.following, topic: _) => (
             '追蹤中還沒有動態',
@@ -401,7 +494,6 @@ class _CircleFeedBody extends StatelessWidget {
       );
     }
 
-    final items = state.items;
     return ListView.separated(
       // 每個查詢自己的捲動位置：切分頁再切回來停在原處。
       key: PageStorageKey<String>(
@@ -432,6 +524,7 @@ class _CircleFeedBody extends StatelessWidget {
           onTap: () => onOpenPost(post),
           onAuthorTap: () => onOpenAuthor(post.author),
           onDm: circlePostShowsDm(post, dmProfileIds) ? () => onDm(post) : null,
+          onMore: onMore == null ? null : () => onMore!(post),
         );
       },
     );

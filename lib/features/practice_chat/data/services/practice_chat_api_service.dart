@@ -1393,12 +1393,142 @@ class PracticeChatApiService {
     return const CircleReplyResult(CircleReplyStatus.failed);
   }
 
+  /// 回報 AI 內容（規格 8.5 末的 PR-7d 定案，`practice_circle_report` 的 `report`，App 在 PR-8d）。
+  /// [targetKey] 是貼文鍵、全域留言鍵、你的分支裡 AI 給你的回覆（`u:{uuid}`），或帳號 id。
+  ///
+  /// 不丟例外，一律回 [CircleReportStatus]；也不走 [_guardStatus]：回報的 429 是送太快，不是付費牆。
+  /// - 200 `{reported, duplicate, capped}`：`reported: true` 是記下來了（`duplicate: true` 也是）；
+  ///   `capped: true` 是今天回報太多次，沒有記。
+  /// - 404 `target_not_found`：看不到了。429：太快。400 `invalid_mode`（或 404
+  ///   `practice_circle_reports_unavailable`）：server 沒開回報。其他（500、格式不對、連線、
+  ///   回應壞掉）：失敗。
+  Future<CircleReportStatus> reportPracticeCircleTarget({
+    required String targetKey,
+    required CircleReportReason reason,
+  }) async {
+    final PracticeInvokeResponse response;
+    try {
+      response = await _invoke(
+        _functionName,
+        body: {
+          'mode': 'practice_circle_report',
+          'action': 'report',
+          'targetKey': targetKey,
+          'reason': reason.wireName,
+        },
+      );
+    } catch (_) {
+      return CircleReportStatus.failed;
+    }
+    final data = response.data;
+    if (response.status == 200 && data is Map) {
+      final reported = data['reported'];
+      final capped = data['capped'];
+      if (reported is! bool || data['duplicate'] is! bool || capped is! bool) {
+        return CircleReportStatus.failed;
+      }
+      if (reported && !capped) return CircleReportStatus.reported;
+      if (!reported && capped) return CircleReportStatus.capped;
+      return CircleReportStatus.failed;
+    }
+    if (response.status == 429) return CircleReportStatus.rateLimited;
+    if (_isReportsOff(response)) return CircleReportStatus.unavailable;
+    if (response.status == 404) return CircleReportStatus.notFound;
+    return CircleReportStatus.failed;
+  }
+
+  /// 靜音或取消靜音一個帳號或話題（規格 8.5 末的 PR-7d 定案，`practice_circle_report` 的 `mute`，
+  /// App 在 PR-8d）。冪等。
+  ///
+  /// 不丟例外，一律回 [CircleMuteResult]；也不走 [_guardStatus]（429 是太快，不是付費牆）。
+  /// - 200 `{muted, changed, capped}`：`capped: true` 是靜音的帳號滿了（200 個），沒有靜音。
+  /// - 404 `target_not_found`：帳號看不到了（只有靜音帳號會這樣）。429：太快。400
+  ///   `invalid_mode`（或 404 `practice_circle_reports_unavailable`）：server 沒開。其他：失敗。
+  Future<CircleMuteResult> setPracticeCircleMute({
+    required CircleMuteTarget target,
+    required bool muted,
+  }) async {
+    final PracticeInvokeResponse response;
+    try {
+      response = await _invoke(
+        _functionName,
+        body: {
+          'mode': 'practice_circle_report',
+          'action': 'mute',
+          if (target.isTopic) 'topic': target.value else 'authorId': target.value,
+          'muted': muted,
+        },
+      );
+    } catch (_) {
+      return const CircleMuteResult(CircleMuteStatus.failed);
+    }
+    final data = response.data;
+    if (response.status == 200 && data is Map) {
+      final serverMuted = data['muted'];
+      final capped = data['capped'];
+      if (serverMuted is! bool || data['changed'] is! bool || capped is! bool) {
+        return const CircleMuteResult(CircleMuteStatus.failed);
+      }
+      if (capped) return const CircleMuteResult(CircleMuteStatus.capped);
+      return CircleMuteResult(CircleMuteStatus.ok, muted: serverMuted);
+    }
+    if (response.status == 429) {
+      return const CircleMuteResult(CircleMuteStatus.rateLimited);
+    }
+    if (_isReportsOff(response)) {
+      return const CircleMuteResult(CircleMuteStatus.unavailable);
+    }
+    if (response.status == 404) {
+      return const CircleMuteResult(CircleMuteStatus.notFound);
+    }
+    return const CircleMuteResult(CircleMuteStatus.failed);
+  }
+
+  /// 「已靜音」清單（規格 8.5 末的 PR-7f 定案，`practice_circle_report` 的 `list_mutes`，App 在
+  /// PR-8d）：你靜音的帳號與話題，都是最近靜音的在前。
+  ///
+  /// 回 null＝這個 server 沒有回報與靜音（400 `invalid_mode`、404
+  /// `practice_circle_reports_unavailable`），或還沒有這份清單（只有 PR-7d 的 server 回 400
+  /// `invalid_report_request`，例如 PR-7f 被撤掉；PR-7f 預審 P3）。其他失敗（500
+  /// `practice_circle_failed`、回應形狀不對）丟例外，畫面顯示重試——不回少了幾筆的清單。
+  Future<CircleMuteList?> fetchPracticeCircleMutes() async {
+    final response = await _invoke(
+      _functionName,
+      body: {'mode': 'practice_circle_report', 'action': 'list_mutes'},
+    );
+    final data = response.data;
+    if (_isReportsOff(response)) return null;
+    if (response.status == 400 &&
+        data is Map &&
+        data['error'] == 'invalid_report_request') {
+      return null;
+    }
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('practice_circle_mutes_failed');
+    }
+    final list = CircleMuteList.fromJson(data);
+    if (list == null) {
+      throw PracticeGenerationFailedException('practice_circle_mutes_failed');
+    }
+    return list;
+  }
+
   /// 舊 server 或旗標關：生活圈的 mode 走到聊天的驗證，回 400 `invalid_mode`。
   static bool _isCircleOff(PracticeInvokeResponse response) {
     final data = response.data;
     return response.status == 400 &&
         data is Map &&
         data['error'] == 'invalid_mode';
+  }
+
+  /// 回報與靜音沒開：handler 不收（400 `invalid_mode`，同舊 server），或生活圈的 handler 回 404
+  /// `practice_circle_reports_unavailable`（規格 8.5 末的 PR-7d 定案）。
+  static bool _isReportsOff(PracticeInvokeResponse response) {
+    final data = response.data;
+    return _isCircleOff(response) ||
+        (response.status == 404 &&
+            data is Map &&
+            data['error'] == 'practice_circle_reports_unavailable');
   }
 
   /// 每日翻牌：server 選一位新對象並原子扣費（免費額度／付費額外）。
