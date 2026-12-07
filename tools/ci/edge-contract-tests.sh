@@ -54,6 +54,10 @@
 #   herCircleOpening 段落與分類器清單；circle_dm_quote_handler_test.ts 從 HTTP 請求驗到 system prompt 與
 #   逐輪分類器（旗標關時帶不帶引用逐位元組一樣、查不到照常聊天、1.5 秒逾時）。請求欄位的驗證在
 #   practice-chat/validate_test.ts，這支從這張起也進清單（之前 practice-chat 的請求驗證在 CI 沒有守門）。
+# - 生活圈 PR-9b 的私訊引用（教練提示與拆解卡）：上面兩支多了提示與拆解卡的段落，以及從 HTTP 請求驗到
+#   提示與拆解卡的 prompt、事實證據與 grounding（旗標關時逐位元組一樣、重播不查、限流、逾時）。提示 prompt
+#   的段落位置、事實證據與 grounding 的純函式測試在 practice-chat/hint_test.ts，這支從這張起也進清單
+#   （之前教練提示的 prompt 與品質門在 CI 沒有守門）。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
@@ -123,6 +127,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/prompt_test.ts \
   supabase/functions/practice-chat/practice_persona_test.ts \
   supabase/functions/practice-chat/validate_test.ts \
+  supabase/functions/practice-chat/hint_test.ts \
   supabase/functions/practice-chat/circle_content_types_test.ts \
   supabase/functions/practice-chat/circle_roster_test.ts \
   supabase/functions/practice-chat/circle_viral_posts_test.ts \
