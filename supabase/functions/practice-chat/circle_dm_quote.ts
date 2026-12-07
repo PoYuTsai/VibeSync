@@ -109,6 +109,27 @@ function sealAgainstEnvelopeBreakout(body: string): string {
   return body.replace(/[<>＜＞]/gu, "");
 }
 
+/** 記進 log 的錯誤字串最多幾個字。 */
+export const QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS = 160;
+
+/**
+ * 記進 log 之前把錯誤字串去識別：網址換成 `<url>`、uuid 換成 `<uuid>`，最多留 160 字。
+ * supabase-js 連線失敗時，訊息會帶完整的請求網址（含 `user_id=eq.<完整 uuid>`），
+ * practice-chat 的 log 規定使用者 id 一律匿名化（預審 P3）。
+ */
+export function redactLoggedError(message: string): string {
+  const redacted = message
+    .replace(/https?:\/\/\S+/giu, "<url>")
+    .replace(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu,
+      "<uuid>",
+    );
+  const chars = [...redacted];
+  return chars.length <= QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS
+    ? redacted
+    : `${chars.slice(0, QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS).join("")}…`;
+}
+
 /**
  * 引用的整則內文：拿掉圖檔名、空白攤平（換行變空格，同貼文記憶），照字元數（不是
  * UTF-16 長度）最多留 `QUOTED_MOMENT_BODY_MAX_CHARS` 字，超過才截、加「…」。
@@ -262,7 +283,7 @@ export async function resolveQuotedMoment(opts: {
       return {
         ok: false,
         reason: "read_failed",
-        error: drawnResult.error.message,
+        error: redactLoggedError(drawnResult.error.message),
       };
     }
     const drawnRows = Array.isArray(drawnResult.data) ? drawnResult.data : [];
@@ -273,7 +294,7 @@ export async function resolveQuotedMoment(opts: {
       return {
         ok: false,
         reason: "read_failed",
-        error: postsResult.error.message,
+        error: redactLoggedError(postsResult.error.message),
       };
     }
     const picked = pickQuotedMoment(
@@ -293,7 +314,7 @@ export async function resolveQuotedMoment(opts: {
     return {
       ok: false,
       reason: "read_failed",
-      error: e instanceof Error ? e.message : String(e),
+      error: redactLoggedError(e instanceof Error ? e.message : String(e)),
     };
   } finally {
     // 一定要清掉：留著的 timer 會讓 Deno 測試判定洩漏，正式環境也多活 1.5 秒。

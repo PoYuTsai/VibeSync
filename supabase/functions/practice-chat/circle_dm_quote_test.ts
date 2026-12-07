@@ -14,10 +14,12 @@ import {
   parseQuotedMomentRef,
   pickQuotedMoment,
   QUOTED_MOMENT_BODY_MAX_CHARS,
+  QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS,
   QUOTED_MOMENT_TIMEOUT_MS,
   type QuotedMoment,
   quotedMomentInWindow,
   type QuotedMomentSkipReason,
+  redactLoggedError,
   resolveQuotedMoment,
 } from "./circle_dm_quote.ts";
 import type { MomentsSupabaseClient } from "./moments_handler.ts";
@@ -436,12 +438,21 @@ function fakeSupabase(opts: {
   postRows?: unknown[];
   postError?: string;
   postNever?: boolean;
-  fromThrows?: boolean;
+  /** RPC 直接 reject（不是回 `{ error }`）。 */
+  postRejects?: string;
+  /** `from()` 直接丟例外；給字串就是例外的訊息。 */
+  fromThrows?: boolean | string;
 } = {}): { client: MomentsSupabaseClient; calls: FakeCalls } {
   const calls: FakeCalls = { selects: [], rpcs: [] };
   const client = {
     from(table: string) {
-      if (opts.fromThrows) throw new Error("client exploded");
+      if (opts.fromThrows) {
+        throw new Error(
+          typeof opts.fromThrows === "string"
+            ? opts.fromThrows
+            : "client exploded",
+        );
+      }
       return {
         select(columns: string) {
           const entry = {
@@ -478,6 +489,9 @@ function fakeSupabase(opts: {
     rpc(fn: string, params: Record<string, unknown>) {
       calls.rpcs.push({ fn, params });
       if (opts.postNever) return new Promise<never>(() => {});
+      if (opts.postRejects !== undefined) {
+        return Promise.reject(new Error(opts.postRejects));
+      }
       return Promise.resolve(
         opts.postError
           ? { data: null, error: { message: opts.postError } }
@@ -607,4 +621,52 @@ Deno.test("查詢：client 直接丟例外 → read_failed，不往外丟", asyn
     reason: "read_failed",
     error: "client exploded",
   });
+});
+
+// ── 記進 log 的錯誤字串 ───────────────────────────────────────────────────
+
+const USER_UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+/** supabase-js 連線失敗時的訊息長這樣：帶完整的請求網址（含使用者 uuid）。 */
+const FETCH_FAILED =
+  `TypeError: error sending request for url (https://abc.supabase.co/rest/v1/practice_profile_draw_events?select=profile_id&user_id=eq.${USER_UUID}&profile_id=eq.${GIRL}): client error (Connect)`;
+const FETCH_FAILED_REDACTED =
+  "TypeError: error sending request for url (<url> client error (Connect)";
+
+Deno.test("log 的錯誤字串：網址換成 <url>、uuid（大小寫都算）換成 <uuid>，最多 160 字", () => {
+  assertEquals(redactLoggedError(FETCH_FAILED), FETCH_FAILED_REDACTED);
+  assertEquals(
+    redactLoggedError(`rpc failed for ${USER_UUID.toUpperCase()}`),
+    "rpc failed for <uuid>",
+  );
+  assertEquals(redactLoggedError("db down"), "db down");
+  assertEquals(QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS, 160);
+  assertEquals(redactLoggedError("錯".repeat(160)), "錯".repeat(160));
+  assertEquals(redactLoggedError("錯".repeat(200)), `${"錯".repeat(160)}…`);
+});
+
+Deno.test("查詢：三條出錯的路（抽卡紀錄、貼文、丟例外）記進 log 前都去識別", async () => {
+  for (
+    const opts of [
+      { drawError: FETCH_FAILED },
+      { postError: FETCH_FAILED },
+      { fromThrows: FETCH_FAILED },
+    ]
+  ) {
+    assertEquals(
+      await resolveWith(fakeSupabase(opts).client),
+      { ok: false, reason: "read_failed", error: FETCH_FAILED_REDACTED },
+      JSON.stringify(Object.keys(opts)),
+    );
+  }
+});
+
+Deno.test("查詢：RPC 直接 reject（不是回 error）→ read_failed，訊息一樣去識別，不往外丟", async () => {
+  assertEquals(
+    await resolveWith(fakeSupabase({ postRejects: FETCH_FAILED }).client),
+    { ok: false, reason: "read_failed", error: FETCH_FAILED_REDACTED },
+  );
+  assertEquals(
+    await resolveWith(fakeSupabase({ postRejects: "socket hang up" }).client),
+    { ok: false, reason: "read_failed", error: "socket hang up" },
+  );
 });
