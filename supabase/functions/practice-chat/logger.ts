@@ -1,6 +1,6 @@
 // practice-chat 結構化 log（鏡射 coach-chat/logger.ts）。使用者 id 一律匿名化。
 
-/** 記進 log 的錯誤字串最多幾個字。 */
+/** 記進 log 的錯誤字串最多幾個字（超過時留前 159 字再加「…」，連「…」剛好 160 字）。 */
 export const LOGGED_ERROR_MAX_CHARS = 160;
 
 /**
@@ -67,9 +67,9 @@ function redactUrls(message: string): string {
 }
 
 /**
- * 記進 log 之前把錯誤字串去識別：網址換成 `<url>`、uuid 換成 `<uuid>`，最多留 160 字。
- * supabase-js 連線失敗時，訊息會帶完整的請求網址（含 `user_id=eq.<完整 uuid>`）；
- * 儲存空間的錯誤可能帶簽名網址。重複套用結果不變。
+ * 記進 log 之前把錯誤字串去識別：網址換成 `<url>`、uuid 換成 `<uuid>`，整段最多 160 字
+ * （超過時留前 159 字再加「…」）。supabase-js 連線失敗時，訊息會帶完整的請求網址（含
+ * `user_id=eq.<完整 uuid>`）；儲存空間的錯誤可能帶簽名網址。重複套用結果不變。
  */
 export function redactLoggedError(message: string): string {
   const redacted = redactUrls(message)
@@ -80,7 +80,7 @@ export function redactLoggedError(message: string): string {
   const chars = [...redacted];
   return chars.length <= LOGGED_ERROR_MAX_CHARS
     ? redacted
-    : `${chars.slice(0, LOGGED_ERROR_MAX_CHARS).join("")}…`;
+    : `${chars.slice(0, LOGGED_ERROR_MAX_CHARS - 1).join("")}…`;
 }
 
 /** 沒有要換的字時回傳同一個物件，log 跟原本逐位元組一樣；有才複製一份，不改呼叫端的物件。 */

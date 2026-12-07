@@ -59,10 +59,15 @@ Deno.test("錯誤字串去識別：網址換成 <url>、uuid（大小寫都算�
   assertEquals(redactLoggedError("db down"), "db down");
   assertEquals(LOGGED_ERROR_MAX_CHARS, 160);
   assertEquals(redactLoggedError("錯".repeat(160)), "錯".repeat(160));
-  assertEquals(redactLoggedError("錯".repeat(200)), `${"錯".repeat(160)}…`);
+  // 超過 160 字：留前 159 字再加「…」，連「…」剛好 160 字。
+  assertEquals(redactLoggedError("錯".repeat(161)), `${"錯".repeat(159)}…`);
+  assertEquals(redactLoggedError("錯".repeat(200)), `${"錯".repeat(159)}…`);
   // 照字元算，不是 UTF-16 長度：表情符號算一個字。
   assertEquals(redactLoggedError("😀".repeat(160)), "😀".repeat(160));
-  assertEquals(redactLoggedError("😀".repeat(161)), `${"😀".repeat(160)}…`);
+  assertEquals(redactLoggedError("😀".repeat(161)), `${"😀".repeat(159)}…`);
+  for (const long of ["錯".repeat(161), "錯".repeat(200), "😀".repeat(161)]) {
+    assertEquals([...redactLoggedError(long)].length, LOGGED_ERROR_MAX_CHARS);
+  }
   // 重複套用結果不變（9a 的查詢先套過一次，logger 再套一次）。
   for (
     const message of [FETCH_FAILED, "錯".repeat(200), `id ${USER_UUID}`]
@@ -153,7 +158,7 @@ Deno.test("logInfo／logWarn／logError：error、message、failureClass 是字�
         user: "0f8f…950e",
         error: FETCH_FAILED_REDACTED,
         message: "rpc failed for <uuid>",
-        failureClass: `${"錯".repeat(160)}…`,
+        failureClass: `${"錯".repeat(159)}…`,
       }),
     );
   }
