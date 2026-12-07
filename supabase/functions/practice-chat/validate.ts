@@ -121,6 +121,12 @@ export interface PracticeChatRequest {
    * 沒帶或其他值都當作「稍早回過」。
    */
   quotedMomentFresh?: true;
+  /**
+   * 生活圈足跡記憶（PR-10，規格第 10 節）：App 確認他同意了新版生活圈條款（他的留言與
+   * 按讚會進私訊她的 prompt）才帶 true。只收 chat、只收嚴格的 true，其他一律當作沒帶
+   * （不回 400）。沒帶時伺服器不查、不放他的足跡；旗標關著時這個欄位完全不用。
+   */
+  circleFootprintConsent?: true;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -383,6 +389,9 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
     : undefined;
   const quotedMomentFresh = quotedMomentRef !== undefined &&
     mode !== "debrief" && raw.quotedMomentFresh === true;
+  // 生活圈足跡記憶（PR-10）：這版只有 chat 讀足跡（教練提示與拆解卡是 PR-12）。
+  const circleFootprintConsent = mode === "chat" &&
+    raw.circleFootprintConsent === true;
 
   let prefetch: boolean | undefined;
   if (raw.prefetch !== undefined) {
@@ -497,6 +506,10 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
         quotedMomentRef,
         ...(quotedMomentFresh ? { quotedMomentFresh: true as const } : {}),
       }
+      : {}),
+    // 同上：沒帶就連 key 都不放。
+    ...(circleFootprintConsent
+      ? { circleFootprintConsent: true as const }
       : {}),
   };
 }

@@ -1608,3 +1608,41 @@ Deno.test("quotedMomentRef：沒帶時回傳物件沒有這兩個鍵（舊請求
   assertEquals(Object.hasOwn(r, "quotedMomentRef"), false);
   assertEquals(Object.hasOwn(r, "quotedMomentFresh"), false);
 });
+
+// ── circleFootprintConsent（PR-10：App 確認他同意新版才帶）─────────────
+
+Deno.test("circleFootprintConsent：chat 帶嚴格的 true 才保留", () => {
+  const r = validateRequest({
+    ...chatReq([{ role: "user", text: "嗨" }]),
+    circleFootprintConsent: true,
+  });
+  assertEquals(r.circleFootprintConsent, true);
+});
+
+Deno.test("circleFootprintConsent：不是嚴格的 true 一律當沒帶、回傳沒有這個鍵，絕不 400", () => {
+  for (const value of ["true", 1, false, null, {}, [], "yes", 0]) {
+    const r = validateRequest({
+      ...chatReq([{ role: "user", text: "嗨" }]),
+      circleFootprintConsent: value,
+    });
+    assertEquals(Object.hasOwn(r, "circleFootprintConsent"), false);
+  }
+});
+
+Deno.test("circleFootprintConsent：hint、debrief 帶了也丟掉（這版只有聊天讀足跡）", () => {
+  const hint = validateRequest({
+    ...hintReq(validHintTurns()),
+    circleFootprintConsent: true,
+  });
+  assertEquals(Object.hasOwn(hint, "circleFootprintConsent"), false);
+  const debrief = validateRequest({
+    ...debriefReq(validHintTurns()),
+    circleFootprintConsent: true,
+  });
+  assertEquals(Object.hasOwn(debrief, "circleFootprintConsent"), false);
+});
+
+Deno.test("circleFootprintConsent：沒帶時回傳物件沒有這個鍵（舊請求的形狀不變）", () => {
+  const r = validateRequest(chatReq([{ role: "user", text: "嗨" }]));
+  assertEquals(Object.hasOwn(r, "circleFootprintConsent"), false);
+});
