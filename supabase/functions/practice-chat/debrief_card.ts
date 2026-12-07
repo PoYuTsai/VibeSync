@@ -350,12 +350,20 @@ function generatedVisibleList(
  */
 let guardSpicyAllowed = false;
 let guardTranscript = "";
+/**
+ * 生活圈私訊引用（PR-9b）：這張卡的提示真的放了貼文那段時才有值，其餘時候是空的，
+ * 守門跟沒有這個功能時一樣（同 #166 主審 P2）。
+ */
+let guardExtraVisibleLabels: readonly string[] = [];
 /** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
 let guardUserTranscript = "";
 
 function rejectInternalLabelLeak(value: string) {
   rejectVisibleInternalLabelLeak(value, "debrief_internal_label_leak", {
     transcript: guardTranscript,
+    ...(guardExtraVisibleLabels.length > 0
+      ? { extraVisibleLabels: guardExtraVisibleLabels }
+      : {}),
   });
 }
 
@@ -1229,12 +1237,18 @@ export function parseDebriefCard(
      * spicyLevel === "L3" 計算；省略＝低熱（現行行為）。
      */
     spicyAllowed?: boolean;
+    /**
+     * 生活圈私訊引用（PR-9b）：提示真的放了貼文那段時，那段的標籤
+     * （CIRCLE_DM_QUOTE_VISIBLE_LABELS）也交給可見文字的守門。省略＝只看全域的標籤表。
+     */
+    extraVisibleLabels?: readonly string[];
   } = {},
 ): DebriefCard {
   if (opts.salvagePass === true) {
     degradeOverlongDuringParse = true;
   }
   guardSpicyAllowed = opts.spicyAllowed === true;
+  guardExtraVisibleLabels = opts.extraVisibleLabels ?? [];
   // 第二刀 A 組原話豁免：代號詞出現在本局對話原文就可引用。
   guardTranscript = (opts.turns ?? []).map((turn) => turn.text).join("\n");
   // 2026-09-06：點評欄可以引用**玩家自己打過的**冒犯字眼（代稱後再過守門）。
@@ -1249,6 +1263,7 @@ export function parseDebriefCard(
     guardSpicyAllowed = false;
     guardTranscript = "";
     guardUserTranscript = "";
+    guardExtraVisibleLabels = [];
   }
 }
 

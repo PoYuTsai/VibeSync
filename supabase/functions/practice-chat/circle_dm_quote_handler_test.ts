@@ -1398,3 +1398,200 @@ Deno.test("拆解卡：建議句提到貼文裡的地點，帶了引用就不記
     JSON.parse(without.text).card.suggestedLine,
   );
 });
+
+// ── 提示與拆解卡的守門：引用的標籤只在這一發真的放了貼文那段時才攔（同 #166 主審 P2）──
+
+const HINT_LABEL_LEAK = validHintJson({
+  coaching:
+    "照 herQuotedPost 那則接：她主動說突然想喝咖啡；先用醒腦或放空二選一接她的狀態。",
+});
+const DEBRIEF_LABEL_LEAK = validDebriefJson({
+  summary: "你照 herQuotedPost 接了她，她接著分享只想散步放空。",
+});
+
+/** 被可見文字守門擋下、換下一發的那幾次（失敗的那發只記失敗類別，不記內容）。 */
+function guardRetries(r: Run) {
+  return r.warns.filter((w) =>
+    w.event === "practice_chat_generation_attempt" &&
+    w.failureClass === "visible_text_guard"
+  );
+}
+
+Deno.test("提示與拆解卡的守門：旗標開、這一發真的放了貼文那段，模型抄出標籤就重生一次，送第二發", async () => {
+  for (const fresh of [true, false]) {
+    const r = await runChat(
+      { ...HINT_ON, claudeReplies: [HINT_LABEL_LEAK, validHintJson()] },
+      { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: fresh },
+    );
+    const label = `hint fresh=${fresh}`;
+    assertEquals(r.status, 200, `${label}：${r.text}`);
+    assert(
+      r.state.claudeCalls[0].messages.some((m) =>
+        m.content.includes("herQuotedPost(")
+      ),
+      label,
+    );
+    assertEquals(r.state.claudeCalls.length, 2, label);
+    assertEquals(guardRetries(r).length, 1, label);
+    assert(!r.text.includes("herQuotedPost"), label);
+  }
+  for (const mode of ["standard", "beginner"] as const) {
+    const r = await runChat(
+      {
+        ...debriefOn(mode),
+        claudeReplies: [DEBRIEF_LABEL_LEAK, validDebriefJson()],
+      },
+      { ...debriefBody(), quotedMomentRef: OLDER_REF },
+    );
+    const label = `debrief ${mode}`;
+    assertEquals(r.status, 200, `${label}：${r.text}`);
+    assert(
+      r.state.claudeCalls[0].messages.some((m) =>
+        m.content.includes("herQuotedPost(")
+      ),
+      label,
+    );
+    assertEquals(r.state.claudeCalls.length, 2, label);
+    assertEquals(guardRetries(r).length, 1, label);
+    assertEquals(
+      JSON.parse(r.text).card.summary,
+      JSON.parse(validDebriefJson()).summary,
+      label,
+    );
+  }
+});
+
+Deno.test("提示與拆解卡的守門：旗標關著（4 種設定），模型剛好寫出標籤也照常送出、不重生；帶不帶引用逐位元組一樣", async () => {
+  const envs: Array<Record<string, string>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_DM_QUOTE_ENABLED: "TRUE" },
+  ];
+  for (const env of envs) {
+    const label = JSON.stringify(env);
+    const hintOptions: FakeOptions = {
+      ...HINT_ON,
+      env,
+      claudeReplies: [HINT_LABEL_LEAK, validHintJson()],
+    };
+    const plainHint = await runChat(hintOptions, HINT);
+    assertEquals(plainHint.status, 200, `${label}：${plainHint.text}`);
+    assertEquals(plainHint.state.claudeCalls.length, 1, `${label}：沒有重生`);
+    assert(plainHint.text.includes("herQuotedPost"), `${label}：照原樣送出`);
+    assertEquals(guardRetries(plainHint), [], label);
+    const quotedHint = await runChat(hintOptions, {
+      ...HINT,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    });
+    assertEquals(
+      withoutTimings(trace(quotedHint)),
+      withoutTimings(trace(plainHint)),
+      `${label}：hint`,
+    );
+
+    const debriefOptions: FakeOptions = {
+      ...debriefOn("beginner"),
+      env,
+      claudeReplies: [DEBRIEF_LABEL_LEAK, validDebriefJson()],
+    };
+    const plainDebrief = await runChat(debriefOptions, debriefBody());
+    assertEquals(plainDebrief.status, 200, `${label}：${plainDebrief.text}`);
+    assertEquals(
+      plainDebrief.state.claudeCalls.length,
+      1,
+      `${label}：沒有重生`,
+    );
+    assert(
+      JSON.parse(plainDebrief.text).card.summary.includes("herQuotedPost"),
+      `${label}：照原樣送出`,
+    );
+    const quotedDebrief = await runChat(debriefOptions, {
+      ...debriefBody(),
+      quotedMomentRef: OLDER_REF,
+    });
+    assertEquals(
+      withoutTimings(trace(quotedDebrief)),
+      withoutTimings(trace(plainDebrief)),
+      `${label}：debrief`,
+    );
+  }
+});
+
+Deno.test("提示與拆解卡的守門：旗標開但這一發沒放貼文那段（沒帶引用、沒抽過她、鍵不對），模型寫出標籤照常送出", async () => {
+  const cases: Array<
+    {
+      name: string;
+      quote: Record<string, unknown>;
+      options: Partial<FakeOptions>;
+    }
+  > = [
+    { name: "沒帶引用", quote: {}, options: {} },
+    {
+      name: "沒抽過她",
+      quote: { quotedMomentRef: OLDER_REF, quotedMomentFresh: true },
+      options: { drawEvents: [] },
+    },
+    {
+      name: "鍵不對",
+      quote: { quotedMomentRef: "nope", quotedMomentFresh: true },
+      options: {},
+    },
+  ];
+  for (const c of cases) {
+    const hint = await runChat(
+      {
+        ...HINT_ON,
+        ...c.options,
+        claudeReplies: [HINT_LABEL_LEAK, validHintJson()],
+      },
+      { ...HINT, ...c.quote },
+    );
+    assertEquals(hint.status, 200, `${c.name}：${hint.text}`);
+    assert(
+      !hint.state.claudeCalls[0].messages.some((m) =>
+        m.content.includes("herQuotedPost")
+      ),
+      c.name,
+    );
+    assertEquals(hint.state.claudeCalls.length, 1, c.name);
+    assertEquals(guardRetries(hint), [], c.name);
+    assert(hint.text.includes("herQuotedPost"), c.name);
+
+    const debrief = await runChat(
+      {
+        ...debriefOn("standard"),
+        ...c.options,
+        claudeReplies: [DEBRIEF_LABEL_LEAK, validDebriefJson()],
+      },
+      { ...debriefBody(), ...c.quote },
+    );
+    assertEquals(debrief.status, 200, `${c.name}：${debrief.text}`);
+    assertEquals(debrief.state.claudeCalls.length, 1, c.name);
+    assertEquals(guardRetries(debrief), [], c.name);
+    assert(
+      JSON.parse(debrief.text).card.summary.includes("herQuotedPost"),
+      c.name,
+    );
+  }
+});
+
+Deno.test("提示與拆解卡的守門：放了貼文那段，但標籤是他自己先在對話裡講過的，教練照著說不算外洩", async () => {
+  const turns = [
+    { role: "user", text: "herQuotedPost 是什麼梗" },
+    { role: "ai", text: "我今天突然很想喝咖啡" },
+  ];
+  const hint = await runChat(
+    { ...HINT_ON, claudeReplies: [HINT_LABEL_LEAK, validHintJson()] },
+    {
+      ...hintBody({ practiceMode: "beginner", turns }),
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(hint.status, 200, hint.text);
+  assertEquals(hint.state.claudeCalls.length, 1);
+  assertEquals(guardRetries(hint), []);
+  assert(hint.text.includes("herQuotedPost"));
+});

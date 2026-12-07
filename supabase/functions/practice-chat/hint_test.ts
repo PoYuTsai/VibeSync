@@ -26,6 +26,7 @@ import { resolvePracticeProfile } from "./practice_persona.ts";
 import type { PracticeSceneContext } from "./life_schedule.ts";
 import { initialPersistedGameState } from "./game_state.ts";
 import { type GameFsmPhase, gameTacticDirectiveFor } from "./game_fsm.ts";
+import { CIRCLE_DM_QUOTE_VISIBLE_LABELS } from "./visible_text_guard.ts";
 
 const profile = resolvePracticeProfile({ profileId: "practice_girl_004" });
 
@@ -7528,5 +7529,69 @@ Deno.test("PR-9b grounding：只帶貼文、沒有逐字稿時這道門照舊不
   assert(
     !findings.includes("hint_quality_invalid_not_grounded"),
     findings.join(", "),
+  );
+});
+
+Deno.test("PR-9b 守門：帶了貼文那段的標籤（extraVisibleLabels）才擋 herQuotedPost，三個欄位、三種寫法都擋；沒帶照舊放行；使用者自己先講過的字豁免（同 #166 主審 P2）", () => {
+  const clean = {
+    warmUp: "妳下午在書店待了兩小時，有挖到想帶回家的書嗎？",
+    steady: "書店能待兩小時，應該是很好逛的地方吧。",
+    coaching: "先接住書店，再問她挖到什麼書。",
+  };
+  const extra = { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS };
+  for (const field of ["warmUp", "steady", "coaching"] as const) {
+    for (
+      const label of ["herQuotedPost", "her_quoted_post", "her quoted post"]
+    ) {
+      const raw = JSON.stringify({
+        ...clean,
+        [field]: `照 ${label} 那則：${clean[field]}`,
+      });
+      assertThrows(
+        () =>
+          parseHintResult(raw, {
+            mode: "beginner",
+            turns: QUOTE_TURNS,
+            ...extra,
+          }),
+        Error,
+        "hint_internal_label_leak",
+      );
+      // 沒帶：跟沒有這個功能時一樣，照常端出（守門不認得這個字）。
+      const served = parseHintResult(raw, {
+        mode: "beginner",
+        turns: QUOTE_TURNS,
+      });
+      const text = [
+        ...served.replies.map((reply) => reply.text),
+        served.coaching,
+      ].join("\n");
+      assert(text.includes(label), `${field} ${label}`);
+    }
+  }
+  // 使用者自己先講過這個字：不算洩漏（跟全域標籤一樣吃逐字稿豁免）。
+  const userSaidIt = parseHintResult(
+    JSON.stringify({ ...clean, coaching: `他問的 herQuotedPost 先帶過。` }),
+    {
+      mode: "beginner",
+      turns: [
+        { role: "user", text: "herQuotedPost 是什麼" },
+        ...QUOTE_TURNS,
+      ],
+      ...extra,
+    },
+  );
+  assert(userSaidIt.coaching.includes("herQuotedPost"));
+  // 乾淨的候選：帶不帶都一樣。
+  assertEquals(
+    parseHintResult(JSON.stringify(clean), {
+      mode: "beginner",
+      turns: QUOTE_TURNS,
+      ...extra,
+    }),
+    parseHintResult(JSON.stringify(clean), {
+      mode: "beginner",
+      turns: QUOTE_TURNS,
+    }),
   );
 });

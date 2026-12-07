@@ -785,8 +785,25 @@ Deno.test("提示與拆解卡的區塊：信封自己封口（呼叫端沒封也
   }
 });
 
-Deno.test("提示與拆解卡的區塊：標題 herQuotedPost 也在可見輸出守門裡（教練抄出來會被擋）", () => {
-  assert(hasVisibleInternalLabelLeak("照 herQuotedPost 那則回她"));
-  assert(hasVisibleInternalLabelLeak("她那則 her_quoted_post 寫說手沖成功"));
-  assert(!hasVisibleInternalLabelLeak("妳那則手沖成功的貼文我有看到"));
+Deno.test("提示與拆解卡的區塊：標題 herQuotedPost 帶進守門才擋（放了這段的那一發才帶），全域不擋（同 #166 主審 P2）", () => {
+  const extra = { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS };
+  for (
+    const block of [
+      hintQuotedPostPrompt(OLDER_POST, true).evidence,
+      hintQuotedPostPrompt(OLDER_POST, false).evidence,
+      debriefQuotedPostPrompt(OLDER_POST),
+    ]
+  ) {
+    // 三份區塊的標題都是這組標籤裡的字，帶進守門時抄出來就擋。
+    assert(block.startsWith("herQuotedPost("));
+    assert(hasVisibleInternalLabelLeak(block.split("(")[0], extra));
+  }
+  assert(hasVisibleInternalLabelLeak("照 herQuotedPost 那則回她", extra));
+  assert(
+    hasVisibleInternalLabelLeak("她那則 her_quoted_post 寫說手沖成功", extra),
+  );
+  assert(!hasVisibleInternalLabelLeak("妳那則手沖成功的貼文我有看到", extra));
+  // 沒帶（旗標關、沒有引用、引用用不上）：跟沒有這個功能時一樣，不擋。
+  assert(!hasVisibleInternalLabelLeak("照 herQuotedPost 那則回她"));
+  assert(!hasVisibleInternalLabelLeak("她那則 her_quoted_post 寫說手沖成功"));
 });

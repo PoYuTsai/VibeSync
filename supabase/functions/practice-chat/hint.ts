@@ -208,6 +208,12 @@ interface HintParseOptions {
    * 只看逐字稿（現行行為）。
    */
   groundingEvidenceTexts?: readonly string[];
+  /**
+   * 生活圈私訊引用（PR-9b）：這一發的提示真的放了貼文那段時，那段用到的標籤
+   * （CIRCLE_DM_QUOTE_VISIBLE_LABELS）也交給可見文字的守門，教練抄出來就擋。
+   * 省略＝只看全域的標籤表（現行行為；沒帶引用時守門逐位元組不變，同 #166 主審 P2）。
+   */
+  extraVisibleLabels?: readonly string[];
 }
 
 const MAX_REPLY_LENGTH = 80;
@@ -296,9 +302,14 @@ function inviteMaturityEvidence(maturity?: InviteMaturity | null): string {
   }\n邀約邊界: ${guidance}\n\n`;
 }
 
-function rejectInternalLabelLeak(value: string, transcript?: string) {
+function rejectInternalLabelLeak(
+  value: string,
+  transcript?: string,
+  extraVisibleLabels?: readonly string[],
+) {
   rejectVisibleInternalLabelLeak(value, "hint_internal_label_leak", {
     transcript,
+    ...(extraVisibleLabels !== undefined ? { extraVisibleLabels } : {}),
   });
 }
 
@@ -1977,6 +1988,7 @@ function requiredString(
   rejectInternalLabelLeak(
     capped,
     options.turns?.map((turn) => turn.text).join("\n"),
+    options.extraVisibleLabels,
   );
   // 第二刀欄位分級：兩顆球是照唸句（strict＋熱度門）；coaching／
   // noPasteableReason 是教練點評（analysis，尺度類只攔教唆形）。

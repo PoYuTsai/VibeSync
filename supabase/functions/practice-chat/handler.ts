@@ -3868,9 +3868,12 @@ export function createPracticeChatHandler(
           // 輸出那個形狀，見 buildHintMessages）。
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // PR-9b：引用的貼文也算字面 grounding 的證據（引用列還掛著時逐字稿裡還沒有
-          // 他回貼文的那句）。
+          // 他回貼文的那句）；那段的兩個標籤也只在這時交給守門（同 #166 主審 P2）。
           ...(hintQuotedMoment !== null
-            ? { groundingEvidenceTexts: [hintQuotedMoment.body] }
+            ? {
+              groundingEvidenceTexts: [hintQuotedMoment.body],
+              extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS,
+            }
             : {}),
         } as const;
         hintParseCandidate = (raw, override) => {
@@ -4746,6 +4749,10 @@ export function createPracticeChatHandler(
           trustedFactClaims: debriefFactualEvidence.claims,
           enforceGeneratedQuality: true,
           spicyAllowed: debriefSpicyAllowed,
+          // PR-9b：提示真的放了貼文那段時，那段的兩個標籤才交給守門（同 #166 主審 P2）。
+          ...(debriefQuotedMoment !== null
+            ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
+            : {}),
         } as const;
         debriefParseOptionsForSalvage = generatedDebriefParseOptions;
         debriefPromptChars = countPromptChars(baseDebriefMessages);

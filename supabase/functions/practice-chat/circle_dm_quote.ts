@@ -383,8 +383,9 @@ export function classifierMomentsWithQuote(
 //
 // hint、debrief 的請求帶同一個引用，查法跟聊天一模一樣（resolveQuotedMoment）。查到
 // 才把那則貼文放進它們的提示；查不到就當作沒有引用，提示與拆解照常產生。標籤沿用
-// 聊天那段已經登記的 `herQuotedPost`／`her_quoted_post`（INTERNAL_VISIBLE_LABELS 的
-// `herquotedpost`），教練把標籤抄進可見文字時一樣會被擋。
+// 聊天那段的 `herQuotedPost`／`her_quoted_post`（CIRCLE_DM_QUOTE_VISIBLE_LABELS 的
+// `herquotedpost`）：handler 只在這一發真的放了貼文那段時才把這組標籤交給守門，教練
+// 抄出來就擋；沒放時守門跟沒有這個功能時一樣（同 #166 主審 P2）。
 
 function quotedPostEnvelope(post: QuotedMoment): string {
   return `<her_quoted_post>\n- ${post.postDate} ${
