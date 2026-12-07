@@ -85,7 +85,7 @@ Deno.test("情境：每一則都接得上祖先路徑、組得出 prompt（同 p
       replyStyle: null,
       seed: `${SAMPLE_USER_ID}|${item.aiReplyId}`,
     });
-    assert(messages[1].content.includes(item.userText.replace(/</g, "＜").replace(/>/g, "＞")), item.id);
+    assert(messages[1].content.includes(item.userText.replace(/[<＜﹤]/gu, "〈").replace(/[>＞﹥]/gu, "〉")), item.id);
   }
 });
 
