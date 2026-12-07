@@ -1647,3 +1647,117 @@ Deno.test("提示與拆解卡的守門：放了貼文那段，但標籤是他自
   assertEquals(guardRetries(hint), []);
   assert(hint.text.includes("herQuotedPost"));
 });
+
+// ── 預審補的測試：長貼文、查詢跟限流同時送出（9b 預審 P3）────────────────────────
+
+// 60 字以上、整則沒有。！？：記憶那份（memoryBody）會整則換成「已省略」，跟整則（body）
+// 不一樣。提示與拆解卡的貼文段落、事實證據、grounding 都要用整則。
+const LONG_PLACE_BODY =
+  "下午在中山站附近的書店待了兩小時翻到一本講手沖的書站著看完大半本腳很痠但很值得出門時外面下起小雨只好撐傘慢慢走回家路上買了一杯熱豆漿";
+
+Deno.test("提示與拆解卡：引用的貼文超過 60 字（記憶那份寫成「已省略」）→ 貼文段落、事實證據與 grounding 都用整則", async () => {
+  assert(Array.from(LONG_PLACE_BODY).length > 60);
+  const rows = [momentRow(), { ...OLDER_ROW, body: LONG_PLACE_BODY }];
+  const reads = {
+    list_practice_moment_posts: [{ data: rows }, { data: rows }],
+  };
+  const envelope =
+    `<her_quoted_post>\n- 2026-06-18 下午：${LONG_PLACE_BODY}\n</her_quoted_post>`;
+  const placeHint = JSON.stringify({
+    warmUp: "妳下午在中山站附近的書店待了兩小時，有挖到想帶回家的書嗎？",
+    steady: "中山站那間書店能待兩小時，應該是很好逛的地方吧。",
+    coaching:
+      "他要回的是她在中山站附近書店待了兩小時那則貼文，先接住書店，再問她挖到什麼書。",
+  });
+  const hint = await runChat(
+    { ...HINT_ON, rpc: reads, claudeReplies: [placeHint, placeHint] },
+    { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: true },
+  );
+  assertEquals(hint.status, 200, hint.text);
+  const hintMessages = claudeMessages(hint);
+  assertEquals(countIn(hintMessages, envelope), 1);
+  assertEquals(countIn(hintMessages, "已省略"), 0);
+  // 事實證據與 grounding 都有整則：提到貼文裡的地點不記捏造、也不記沒碰到對話。
+  assertEquals(findingCodes(hint, "practice_chat_hint_quality_finding"), []);
+
+  const placeCard = validDebriefJson({
+    suggestedLine: "中山站附近那間書店待了兩小時，妳最後帶走哪一本？",
+  });
+  const debrief = await runChat(
+    {
+      ...debriefOn("standard"),
+      rpc: reads,
+      claudeReplies: [placeCard, placeCard],
+    },
+    { ...debriefBody(), quotedMomentRef: OLDER_REF },
+  );
+  assertEquals(debrief.status, 200, debrief.text);
+  const debriefMessages = claudeMessages(debrief);
+  assertEquals(countIn(debriefMessages, envelope), 1);
+  assertEquals(countIn(debriefMessages, "已省略"), 0);
+  assert(
+    !findingCodes(debrief, "practice_chat_debrief_quality_finding").some(
+      (code) => code.startsWith("debrief_quality_invalid_unsupported_detail"),
+    ),
+  );
+});
+
+for (const mode of ["hint", "debrief"] as const) {
+  Deno.test(`${mode === "hint" ? "提示" : "拆解卡"}：引用的查詢跟限流檢查同時送出（兩邊都等到對方也送出才回；照順序送就會卡住）`, async () => {
+    // 不靠真實時間（同 #166 主審 P3 的做法）：貼文讀取要等到限流檢查也送出了才回，限流
+    // 檢查也要等到貼文讀取送出了才回。同時送出時立刻放行；先等引用查完才做限流檢查的
+    // 話，引用會卡到 1.5 秒逾時、沒有貼文那段；先做完限流檢查才開始查引用的話，限流
+    // 這一邊沒有人放行，2 秒後自己放行並記下來（測試失敗而不是掛住）。
+    let called = 0;
+    let releaseBoth!: () => void;
+    const bothCalled = new Promise<void>((resolve) => (releaseBoth = resolve));
+    const arrive = () => {
+      called += 1;
+      if (called === 2) releaseBoth();
+    };
+    let rateLimitGaveUp = false;
+    const rateLimitLatch = () => {
+      arrive();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const giveUp = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          rateLimitGaveUp = true;
+          resolve();
+        }, 2000);
+      });
+      return Promise.race([bothCalled, giveUp]).finally(() =>
+        clearTimeout(timer)
+      );
+    };
+    const base = mode === "hint" ? HINT_ON : debriefOn("standard");
+    const r = await runChat(
+      {
+        ...base,
+        rpc: {
+          ...base.rpc,
+          list_practice_moment_posts: [{
+            data: ROWS,
+            waitFor: () => {
+              arrive();
+              return bothCalled;
+            },
+          }],
+          increment_model_usage: [{ waitFor: rateLimitLatch }],
+        },
+      },
+      mode === "hint"
+        ? { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: true }
+        : { ...debriefBody(), quotedMomentRef: OLDER_REF },
+    );
+    assertEquals(r.status, 200, r.text);
+    assertEquals(called, 2);
+    assertEquals(rateLimitGaveUp, false, "限流檢查送出時，引用的查詢已經送出");
+    assertEquals(quoteEvents(r).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ]);
+    assert(
+      claudeMessages(r).some((m) => m.content.includes("herQuotedPost(")),
+      "引用沒有逾時",
+    );
+  });
+}

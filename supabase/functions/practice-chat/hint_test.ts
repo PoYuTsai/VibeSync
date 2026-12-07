@@ -7452,6 +7452,11 @@ Deno.test("PR-9b 提示 prompt：沒有舊記憶時，貼文證據一樣在邀�
       "目標是接她最新一句，不是分析 user 前一句。只回繁中 JSON。",
     ),
   );
+  // 位置：緊接在邀約成熟度那段前面（9b 預審 P3：上面只證明插進去了，沒證明插在哪）。
+  const content = quoted[at].content;
+  const invite = content.indexOf("inviteGuidance(hidden evidence");
+  assert(invite > 0, "這份 prompt 有邀約成熟度那段");
+  assertEquals(content.indexOf(QUOTE_EVIDENCE) + QUOTE_EVIDENCE.length, invite);
 });
 
 Deno.test("PR-9b 事實證據：引用的貼文接在她的證據最後；沒傳、null、空白都跟沒有這個功能時一樣", () => {
