@@ -695,7 +695,7 @@ Deno.test("長度：用字數算、不是用 UTF-16 長度算——emoji 一個�
   assertEquals(chars(line) - 2, CIRCLE_FOOTPRINT_LINE_CHARS);
 });
 
-Deno.test("長度：最長的情況（3 筆都滿 60 字、又有越界）整段也在上限內", () => {
+Deno.test("長度：最長的情況（3 筆都滿 60 字、又有越界）剛好是整段的上限 448 字", () => {
   const long = "字".repeat(80);
   const block = herCircleFootprintPrompt([
     reply({ userText: long, her: { action: "reply", text: long } }),
@@ -710,15 +710,9 @@ Deno.test("長度：最長的情況（3 筆都滿 60 字、又有越界）整段
       her: { action: "reply", text: long },
     }),
   ]);
-  assert(
-    chars(block) <= CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS,
-    `${chars(block)} > ${CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS}`,
-  );
-  // 上限不是隨便抓的：最長的情況就貼著它。
-  assert(
-    chars(block) > CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS - 10,
-    `${chars(block)}`,
-  );
+  assertEquals(chars(block), CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS);
+  // 規格 10.4 寫的、11A 的 token 估算（約 345 tokens）用的都是這個數；變了要一起改。
+  assertEquals(CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS, 448);
 });
 
 Deno.test("區塊：給超過 3 筆也只放 3 筆", () => {

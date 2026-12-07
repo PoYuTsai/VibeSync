@@ -66,8 +66,11 @@ export const CIRCLE_FOOTPRINT_MAX_ITEMS = 3;
 /** 每筆最多幾個字（不含開頭的「- 」）。 */
 export const CIRCLE_FOOTPRINT_LINE_CHARS = 60;
 
-/** 整段（含規則）最多幾個字；3 筆都滿 60 字、又有越界時才會接近。 */
-export const CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS = 450;
+/**
+ * 整段（含規則）最多幾個字：3 筆都滿 60 字、又有越界時剛好這麼長（測試釘住）。規則的字
+ * 或上限改了，這個數、規格 10.4 與 11A 的 token 估算要一起改。
+ */
+export const CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS = 448;
 
 /** 足跡查詢的逾時，跟貼文記憶一樣：拖到 1.5 秒代表 DB 已經不健康，放行。 */
 export const CIRCLE_FOOTPRINT_TIMEOUT_MS = 1_500;
