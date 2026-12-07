@@ -1456,8 +1456,8 @@ Deno.test("continuationPartnerState：非法 mood / raw filename → invalid", (
   );
 });
 
-// ── quotedMomentRef / quotedMomentFresh（生活圈私訊引用，PR-9a）─────────────
-// 只有 chat 收；格式不對一律當作沒帶，絕不 400（舊 App、壞資料都照常聊天）。
+// ── quotedMomentRef / quotedMomentFresh（生活圈私訊引用，PR-9a／9b）─────────
+// chat、hint、debrief 都收（debrief 不收 fresh）；格式不對一律當作沒帶，絕不 400。
 
 const QUOTE_REF = "g:practice_girl_001:2026-06-18:1";
 
@@ -1535,25 +1535,72 @@ Deno.test("quotedMomentFresh：沒帶 ref 只帶 fresh → 兩個都不帶", () 
   assertEquals(Object.hasOwn(r, "quotedMomentFresh"), false);
 });
 
-Deno.test("quotedMomentRef：hint、debrief 帶了也丟掉（9a 只接 chat）", () => {
-  const hint = validateRequest({
+Deno.test("quotedMomentRef：hint 也收（PR-9b），fresh 是 true 才一起帶（引用列還掛著）", () => {
+  const turns = [
+    { role: "user" as const, text: "hi" },
+    { role: "ai" as const, text: "hello" },
+  ];
+  const fresh = validateRequest({
+    ...hintReq(turns),
+    quotedMomentRef: QUOTE_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(fresh.quotedMomentRef, QUOTE_REF);
+  assertEquals(fresh.quotedMomentFresh, true);
+
+  const later = validateRequest({
+    ...hintReq(turns),
+    quotedMomentRef: QUOTE_REF,
+    quotedMomentFresh: "true",
+  });
+  assertEquals(later.quotedMomentRef, QUOTE_REF);
+  assertEquals(Object.hasOwn(later, "quotedMomentFresh"), false);
+});
+
+Deno.test("quotedMomentRef：hint 的預先準備（prefetch）也收，跟正式請求同一套", () => {
+  const r = validateRequest({
     ...hintReq([
       { role: "user", text: "hi" },
       { role: "ai", text: "hello" },
     ]),
+    requestId: "hint-prefetch-1",
+    prefetch: true,
     quotedMomentRef: QUOTE_REF,
-    quotedMomentFresh: true,
   });
-  assertEquals(Object.hasOwn(hint, "quotedMomentRef"), false);
-  assertEquals(Object.hasOwn(hint, "quotedMomentFresh"), false);
+  assertEquals(r.prefetch, true);
+  assertEquals(r.quotedMomentRef, QUOTE_REF);
+  assertEquals(Object.hasOwn(r, "quotedMomentFresh"), false);
+});
 
+Deno.test("quotedMomentRef：debrief 也收（PR-9b），但 fresh 一律丟掉（拆解時都是稍早回過）", () => {
   const debrief = validateRequest({
     ...debriefReq(validHintTurns()),
     quotedMomentRef: QUOTE_REF,
     quotedMomentFresh: true,
   });
-  assertEquals(Object.hasOwn(debrief, "quotedMomentRef"), false);
+  assertEquals(debrief.quotedMomentRef, QUOTE_REF);
   assertEquals(Object.hasOwn(debrief, "quotedMomentFresh"), false);
+});
+
+Deno.test("quotedMomentRef：hint、debrief 格式不對一樣當作沒帶，絕不 400", () => {
+  const hintTurns = [
+    { role: "user" as const, text: "hi" },
+    { role: "ai" as const, text: "hello" },
+  ];
+  for (const value of [123, "", "x".repeat(81), null, ["g:x"]]) {
+    const hint = validateRequest({
+      ...hintReq(hintTurns),
+      quotedMomentRef: value,
+      quotedMomentFresh: true,
+    });
+    assertEquals(Object.hasOwn(hint, "quotedMomentRef"), false);
+    assertEquals(Object.hasOwn(hint, "quotedMomentFresh"), false);
+    const debrief = validateRequest({
+      ...debriefReq(validHintTurns()),
+      quotedMomentRef: value,
+    });
+    assertEquals(Object.hasOwn(debrief, "quotedMomentRef"), false);
+  }
 });
 
 Deno.test("quotedMomentRef：沒帶時回傳物件沒有這兩個鍵（舊請求的形狀不變）", () => {
