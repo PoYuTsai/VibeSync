@@ -142,18 +142,18 @@ Deno.test("挑那一則：同一位、同一天、同一格才算", () => {
   assertEquals(pickQuotedMoment([], PICK), "not_found");
 });
 
-Deno.test("挑那一則：post_date 帶時間或是 Date 也認得", () => {
-  assertEquals(
-    pickQuotedMoment([row({ post_date: "2026-06-27T00:00:00+00:00" })], PICK)
-      .valueOf() !== "not_found",
-    true,
-  );
-  assertEquals(
-    pickQuotedMoment([
-      row({ post_date: new Date("2026-06-27T00:00:00.000Z") }),
-    ], PICK) !== "not_found",
-    true,
-  );
+Deno.test("挑那一則：post_date 帶時間或是 Date 也認得（真的挑到那一則，不是 not_yet）", () => {
+  for (
+    const postDate of [
+      "2026-06-27T00:00:00+00:00",
+      new Date("2026-06-27T00:00:00.000Z"),
+    ]
+  ) {
+    const picked = pickQuotedMoment([row({ post_date: postDate })], PICK);
+    assert(typeof picked === "object", `${String(postDate)} → ${picked}`);
+    assertEquals(picked.postDate, "2026-06-27");
+    assertEquals(picked.body, "昨天早上那杯拿鐵苦到我皺眉走出店門。");
+  }
 });
 
 Deno.test("挑那一則：壞掉的列（時段不對、內文空白或不是字串、不是物件）當作沒有", () => {

@@ -20,6 +20,7 @@ import {
   run,
   validHintJson,
 } from "./handler_test_fake.ts";
+import { herCircleOpeningPrompt } from "./circle_dm_quote.ts";
 
 const GIRL = "practice_girl_001";
 const QUOTE_ON = {
@@ -172,6 +173,33 @@ Deno.test("旗標開、引用對：這一輪的 system prompt 多一段 herCircl
     user: "user-1",
     fresh: true,
   }]);
+});
+
+Deno.test("旗標開、引用對：引用那段就插在貼文記憶最後一句的後面，其他段落一字不動", async () => {
+  const quoted = await runChat({ ...BASE, env: QUOTE_ON }, quoteBody());
+  const plain = await runChat({ ...BASE, env: QUOTE_ON }, chatBody());
+  assertEquals([quoted.status, plain.status], [200, 200]);
+  const plainPrompt = chatPrompt(plain);
+  // agency 關時，貼文記憶那段的最後一句（moments_memory.ts 的常駐規則）。
+  const memoryEnd = "不能讓它變成你們的共同經歷。";
+  const at = plainPrompt.indexOf(
+    memoryEnd,
+    plainPrompt.indexOf("herRecentMoments("),
+  );
+  assert(at > 0, "找得到貼文記憶那段");
+  const k = at + memoryEnd.length;
+  // 記憶後面還有別的段落（tensionLadder 等），搬到最後面會被抓到。
+  assert(plainPrompt.length - k > 1000);
+  const block = herCircleOpeningPrompt({
+    postDate: "2026-06-18",
+    dayPart: "afternoon",
+    body: OLDER_BODY,
+    memoryBody: OLDER_BODY,
+  }, true);
+  assertEquals(
+    chatPrompt(quoted),
+    plainPrompt.slice(0, k) + block + plainPrompt.slice(k),
+  );
 });
 
 Deno.test("旗標開、引用對、不是 fresh：寫成「稍早回過」、不要一直繞回來", async () => {
@@ -547,6 +575,29 @@ Deno.test("旗標開、引用的查詢卡住：1.5 秒後放行，聊天照常�
   assert(!chatPrompt(r).includes("herCircleOpening"));
   assert(chatPrompt(r).includes(RECENT_BODY), "貼文記憶照常");
   assertEquals(quoteEvents(r).map((e) => e.reason), ["timeout"]);
+});
+
+Deno.test("旗標開：引用的查詢跟貼文記憶同時送；兩邊都卡住時合計只等一次 1.5 秒（不是 3 秒）", async () => {
+  const started = performance.now();
+  const r = await runChat(
+    {
+      ...BASE,
+      env: QUOTE_ON,
+      rpc: {
+        list_practice_moment_posts: [
+          { neverResolves: true },
+          { neverResolves: true },
+        ],
+      },
+    },
+    quoteBody(),
+  );
+  const elapsed = performance.now() - started;
+  assertEquals(r.status, 200);
+  assertEquals(quoteEvents(r).map((e) => e.reason), ["timeout"]);
+  assert(!chatPrompt(r).includes(RECENT_BODY), "貼文記憶也逾時（fail-open）");
+  // 先等引用查完才讀記憶的話要 3 秒；同時送只要 1.5 秒左右。
+  assert(elapsed < 2_600, `等了 ${Math.round(elapsed)} 毫秒`);
 });
 
 // ── 只有 chat 收 ──────────────────────────────────────────────────────────
