@@ -312,9 +312,9 @@ function circleReportsFlagOn(
 }
 
 /**
- * 生活圈的私訊引用（PR-9a）：要嚴格是 "true"，生活圈的總開關也要嚴格是 "true"。關著時
- * 聊天完全不看 `quotedMomentRef`（不讀、不記，prompt 與分類器逐位元組不變），動態的
- * `features.dmQuote` 也是 false。
+ * 生活圈的私訊引用（PR-9a、9b）：要嚴格是 "true"，生活圈的總開關也要嚴格是 "true"。關著時
+ * 聊天、教練提示與拆解卡都完全不看 `quotedMomentRef`（不讀、不記，prompt 與分類器逐位元組
+ * 不變，可見文字的守門也不帶引用的標籤），動態的 `features.dmQuote` 也是 false。
  */
 function circleDmQuoteFlagOn(
   getEnv: (name: string) => string | undefined,
@@ -326,7 +326,8 @@ function circleDmQuoteFlagOn(
 /**
  * 教練提示與拆解卡的私訊引用（PR-9b）：旗標開著、請求帶了引用才查，查法跟聊天同一套
  * （`resolveQuotedMoment`）。旗標關著或沒帶時回 null：不讀、不記，提示與拆解的 prompt
- * 逐位元組不變。只在確定要叫模型之後才開始查（重播已存的結果不查）。
+ * 逐位元組不變。呼叫端拿到新的產生權之後才開始查（重播已存的結果不查），跟限流檢查同時
+ * 跑；限流擋下回 429 時沒有人等它，查到的結果丟掉、不記 log（查詢本身已經送出）。
  */
 function startCoachQuotedMomentLookup(opts: {
   request: ReturnType<typeof validateRequest>;

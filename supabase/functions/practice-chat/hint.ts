@@ -1676,8 +1676,9 @@ export function buildHintMessages(opts: {
   agencyCoaching?: HintAgencyCoaching | null;
   /**
    * 生活圈私訊引用（PR-9b，`hintQuotedPostPrompt`）：他回過（或正要回）她的哪一則
-   * 貼文。evidence 接在 memorySummary 後面；task 只有引用列還掛著時才有，接在最後
-   * 一句後面。旗標關、沒帶引用或查不到時 handler 不傳＝prompt 逐位元組不變。
+   * 貼文。evidence 接在 memorySummary 後面、邀約成熟度前面；task 只有引用列還掛著時才
+   * 有，接在「目標是接她最新一句」那句後面、最後一句「只回繁中 JSON。」前面。旗標關、
+   * 沒帶引用或查不到時 handler 不傳＝prompt 逐位元組不變。
    */
   quotedPostEvidence?: string | null;
   quotedPostTask?: string | null;
