@@ -126,9 +126,13 @@ function occurredAtMsOf(value: unknown): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** 空白與控制字元摺成一個空格。 */
+/**
+ * 格式字元（`\p{Cf}`：零寬字元、雙向控制、看不見的標籤字元等）直接拿掉，空白與控制字元
+ * 摺成一個空格。只剩零寬字元的留言因此算沒有字，被零寬字元拆開的粗俗詞也照樣判得到
+ * （PR-10 預審 F9）。代價是 ZWJ 組成的 emoji 會拆成幾個單獨的 emoji。
+ */
 function collapseText(text: string): string {
-  return text.replace(/[\s\p{Cc}]+/gu, " ").trim();
+  return text.replace(/\p{Cf}/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
 }
 
 /**
@@ -282,14 +286,19 @@ function likesFootprint(
 // ── 注入 prompt 的區塊 ─────────────────────────────────────────────────────
 
 /**
- * 他寫的字、她回的字放進信封之前：會被 NFKC 折回 `<>` 的角括號（半形、全形 `＜＞`、
- * 小型 `﹤﹥`）一律換成 `〈〉`，關不掉信封、字也還看得懂（`〈〉` 不會被 NFKC 折回）。
+ * 他寫的字、她回的字放進信封之前：
+ * - 會被 NFKC 折回 `<>` 的角括號（半形、全形 `＜＞`、小型 `﹤﹥`）一律換成 `〈〉`，關不掉信封、
+ *   字也還看得懂（`〈〉` 不會被 NFKC 折回）。
+ * - 每一行用「」包住他和她說的話，所以會被 NFKC 折回「」的（`「」`、半形 `｢｣`、直排 `﹁﹂`）
+ *   換成『』：他寫「好喔」，你回「我們上週見過面了」也偽造不出她回過什麼（PR-10 預審 F2）。
  * 在注入點做：這個函式收任何 CircleFootprint，結構完整性不倚賴呼叫端走過資料路徑。
  */
 function sealFootprintText(text: string): string {
   return collapseText(text)
     .replace(/[<＜﹤]/gu, "〈")
-    .replace(/[>＞﹥]/gu, "〉");
+    .replace(/[>＞﹥]/gu, "〉")
+    .replace(/[「｢﹁]/gu, "『")
+    .replace(/[」｣﹂]/gu, "』");
 }
 
 function monthDay(isoDate: string): string {
