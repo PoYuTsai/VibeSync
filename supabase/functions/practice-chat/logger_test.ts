@@ -68,13 +68,30 @@ Deno.test("錯誤字串去識別：網址換成 <url>、uuid（大小寫都算�
   for (const long of ["錯".repeat(161), "錯".repeat(200), "😀".repeat(161)]) {
     assertEquals([...redactLoggedError(long)].length, LOGGED_ERROR_MAX_CHARS);
   }
-  // 重複套用結果不變（9a 的查詢先套過一次，logger 再套一次）。
+  // 重複套用結果不變（9a 的查詢先套過一次，logger 再套一次）。後三個是截斷剛好停在
+  // `https://`、`http://`、`https:/` 後面的情況（主審第 1 輪 P3 的例子）。
   for (
-    const message of [FETCH_FAILED, "錯".repeat(200), `id ${USER_UUID}`]
+    const message of [
+      FETCH_FAILED,
+      "錯".repeat(200),
+      `id ${USER_UUID}`,
+      `${"a".repeat(151)}https:// x`,
+      `${"a".repeat(152)}http:// x`,
+      `${"a".repeat(152)}https:// `,
+    ]
   ) {
     const once = redactLoggedError(message);
-    assertEquals(redactLoggedError(once), once);
+    assertEquals(redactLoggedError(once), once, message);
   }
+  // 截斷加上的「…」不會讓空的 `https://` 變成網址；「…」不在最後時照樣當網址換掉。
+  assertEquals(
+    redactLoggedError(`${"a".repeat(151)}https:// x`),
+    `${"a".repeat(151)}https://…`,
+  );
+  assertEquals(
+    redactLoggedError("see https://…/p?token=SECRET"),
+    "see <url>",
+  );
 });
 
 Deno.test("網址包在外框裡：只換到外框收尾之前，收尾符號和緊接的錯誤碼留著；收尾後還像網址就整段換", () => {

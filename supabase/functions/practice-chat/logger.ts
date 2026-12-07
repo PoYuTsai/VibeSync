@@ -10,8 +10,11 @@ export const LOGGED_ERROR_MAX_CHARS = 160;
  */
 const ERROR_TEXT_KEYS = ["error", "message", "failureClass"] as const;
 
-/** 網址：`http://` 或 `https://` 到下一個空白為止。 */
-const URL_PATTERN = /https?:\/\/\S+/giu;
+/**
+ * 網址：`http://` 或 `https://` 到下一個空白為止。`//` 後面只剩整段最後的「…」不算網址：
+ * 那是截斷時加的，不然截斷剛好停在 `https://` 後面時，再套一次會多換出一個 `<url>`。
+ */
+const URL_PATTERN = /https?:\/\/(?!…$)\S+/giu;
 
 /** 網址前一個字是這些開頭外框時，外框的收尾符號跟後面緊接的文字（錯誤碼）要留著。 */
 const URL_ENCLOSURES: ReadonlyMap<string, string> = new Map([
