@@ -104,11 +104,11 @@ type Row = Record<string, unknown>;
 
 /**
  * 封住信封，讓貼文內容跳不出 `<her_quoted_post>`（同 moments_memory.ts 的封口：
- * 全形角括號一起拔，NFKC 會把它們折回半形）。換行在這之前就摺成空格了：整則由
- * quotedBodyOf、記憶那份由 compactCompleteSentenceEvidence。
+ * 全形 `＜＞` 與小型 `﹤﹥` 一起拔，NFKC 會把它們折回半形）。換行在這之前就摺成
+ * 空格了：整則由 quotedBodyOf、記憶那份由 compactCompleteSentenceEvidence。
  */
 function sealAgainstEnvelopeBreakout(body: string): string {
-  return body.replace(/[<>＜＞]/gu, "");
+  return body.replace(/[<>＜＞﹤﹥]/gu, "");
 }
 
 /** 記進 log 的錯誤字串最多幾個字。 */

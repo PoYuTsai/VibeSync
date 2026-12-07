@@ -68,11 +68,12 @@ export interface MomentMemoryPost {
  *
  * 貼文 body 是模型生成的，`validateMomentDraft` 不擋角括號；就算它擋了，
  * **結構完整性也不該倚賴一個遠處的驗證器**。這裡在注入點自己封口。
- * 全形角括號一併拔掉：NFKC 會把它們折回半形，留著等於沒拔。
+ * 全形 `＜＞` 與小型 `﹤﹥` 一併拔掉：NFKC 會把它們折回半形，留著等於沒拔。
+ * 會折回 `<>` 的就這四個字（moments_memory_test.ts 掃過全部字元）。
  * 換行不必處理——compactCompleteSentenceEvidence 已經把空白摺成單一空格。
  */
 function sealAgainstEnvelopeBreakout(body: string): string {
-  return body.replace(/[<>＜＞]/gu, "");
+  return body.replace(/[<>＜＞﹤﹥]/gu, "");
 }
 
 function isDayPart(value: unknown): value is TaipeiDayPart {
