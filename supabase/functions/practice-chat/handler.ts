@@ -243,7 +243,11 @@ import {
 } from "./moments_memory.ts";
 import {
   classifierMomentsWithQuote,
+  debriefQuotedPostPrompt,
   herCircleOpeningPrompt,
+  hintQuotedPostPrompt,
+  type QuotedMoment,
+  type QuotedMomentResult,
   resolveQuotedMoment,
 } from "./circle_dm_quote.ts";
 import { normalizeLiteralNewlines } from "./prompt_sanitizer.ts";
@@ -317,6 +321,60 @@ function circleDmQuoteFlagOn(
 ): boolean {
   return (getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
     (getEnv("MOMENT_CIRCLE_DM_QUOTE_ENABLED") ?? "") === "true";
+}
+
+/**
+ * 教練提示與拆解卡的私訊引用（PR-9b）：旗標開著、請求帶了引用才查，查法跟聊天同一套
+ * （`resolveQuotedMoment`）。旗標關著或沒帶時回 null：不讀、不記，提示與拆解的 prompt
+ * 逐位元組不變。只在確定要叫模型之後才開始查（重播已存的結果不查）。
+ */
+function startCoachQuotedMomentLookup(opts: {
+  request: ReturnType<typeof validateRequest>;
+  getEnv: (name: string) => string | undefined;
+  supabase: unknown;
+  userId: string;
+  now: Date;
+}): Promise<QuotedMomentResult> | null {
+  if (
+    opts.request.quotedMomentRef === undefined ||
+    !circleDmQuoteFlagOn(opts.getEnv)
+  ) {
+    return null;
+  }
+  return resolveQuotedMoment({
+    supabase: opts.supabase as MomentsSupabaseClient,
+    userId: opts.userId,
+    profileId: opts.request.profile.girl.profileId,
+    ref: opts.request.quotedMomentRef,
+    now: opts.now,
+  });
+}
+
+/**
+ * 等引用查完並記一行 log（同聊天的兩個事件，多一個 `mode`；只記原因與讀取錯誤，不記鍵
+ * 與內容）。用不上時回 null，提示與拆解照常產生。
+ */
+async function settleCoachQuotedMoment(
+  lookup: Promise<QuotedMomentResult> | null,
+  opts: { userId: string; mode: "hint" | "debrief"; fresh: boolean },
+): Promise<QuotedMoment | null> {
+  if (lookup === null) return null;
+  const result = await lookup;
+  if (result.ok) {
+    logInfo("practice_circle_dm_quote_applied", {
+      user: summarizeUser(opts.userId),
+      mode: opts.mode,
+      ...(opts.mode === "hint" ? { fresh: opts.fresh } : {}),
+    });
+    return result.post;
+  }
+  logWarn("practice_circle_dm_quote_ignored", {
+    user: summarizeUser(opts.userId),
+    mode: opts.mode,
+    reason: result.reason,
+    ...(result.error !== undefined ? { error: result.error } : {}),
+  });
+  return null;
 }
 
 /**
@@ -3603,6 +3661,16 @@ export function createPracticeChatHandler(
         return jsonResponse({ error: "practice_hint_not_ready" }, 503);
       }
 
+      // 生活圈私訊引用（PR-9b）：確定要產生新的提示才查（上面重播已存結果的都已經
+      // 回傳了），跟限流檢查同時跑；組提示前才等它（最多 1.5 秒）。
+      const hintQuotedMomentLookup = startCoachQuotedMomentLookup({
+        request,
+        getEnv: deps.getEnv,
+        supabase,
+        userId: user.id,
+        now: requestNow,
+      });
+
       if (requestIsPrefetch) {
         logHintPrefetchTelemetry({
           outcome: "fired",
@@ -3722,6 +3790,21 @@ export function createPracticeChatHandler(
           },
         );
       try {
+        // 放在 try 裡：萬一出錯也走下面同一條釋放 latch 的路（查詢本身不丟例外）。
+        const hintQuotedMoment = await settleCoachQuotedMoment(
+          hintQuotedMomentLookup,
+          {
+            userId: user.id,
+            mode: "hint",
+            fresh: request.quotedMomentFresh === true,
+          },
+        );
+        const hintQuotedPost = hintQuotedMoment === null
+          ? null
+          : hintQuotedPostPrompt(
+            hintQuotedMoment,
+            request.quotedMomentFresh === true,
+          );
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // 最後一顆球要順手鋪場景（Eric 2026-08-11）：回合下限最高只到 P4，
@@ -3745,6 +3828,13 @@ export function createPracticeChatHandler(
           // Phase 4.1：只有旗標 `on` 才進 prompt。shadow 仍會算（下面的
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
+          // PR-9b：查到引用才帶；沒有時兩個都不放（連 key 都不放），prompt 逐位元組不變。
+          ...(hintQuotedPost !== null
+            ? {
+              quotedPostEvidence: hintQuotedPost.evidence,
+              quotedPostTask: hintQuotedPost.task,
+            }
+            : {}),
         });
         const hintFactualEvidence = hintTrustedFactualEvidence({
           profile: request.profile,
@@ -3752,6 +3842,10 @@ export function createPracticeChatHandler(
           sceneContext,
           acquaintanceOrigin,
           memorySummary: promptMemorySummary,
+          // PR-9b：引用的那則是她自己發的，建議句提到它不算捏造。
+          ...(hintQuotedMoment !== null
+            ? { quotedPostBody: hintQuotedMoment.body }
+            : {}),
         });
         // 第二刀 B6（2026-08-24）：兩顆球的尺度類熱度門，與 prompt 同源用
         // FSM snapshot 算，L3（天花板）才開；非 game 模式恆低熱。
@@ -3773,6 +3867,11 @@ export function createPracticeChatHandler(
           // client 能力宣告；缺席＝舊 build，維持舊契約（server 也不會教模型
           // 輸出那個形狀，見 buildHintMessages）。
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
+          // PR-9b：引用的貼文也算字面 grounding 的證據（引用列還掛著時逐字稿裡還沒有
+          // 他回貼文的那句）。
+          ...(hintQuotedMoment !== null
+            ? { groundingEvidenceTexts: [hintQuotedMoment.body] }
+            : {}),
         } as const;
         hintParseCandidate = (raw, override) => {
           const findingCodes: string[] = [];
@@ -4453,6 +4552,16 @@ export function createPracticeChatHandler(
         );
       }
 
+      // 生活圈私訊引用（PR-9b）：確定要產生新的拆解卡才查（重播已存的卡上面已經回傳了），
+      // 跟限流檢查同時跑；組提示前才等它（最多 1.5 秒）。
+      const debriefQuotedMomentLookup = startCoachQuotedMomentLookup({
+        request,
+        getEnv: deps.getEnv,
+        supabase,
+        userId: user.id,
+        now: requestNow,
+      });
+
       // Claim-level replay and in-flight races returned above. Only a fresh
       // owner consumes a model-rate slot; a limited request releases the exact
       // token-fenced reservation before returning.
@@ -4559,6 +4668,15 @@ export function createPracticeChatHandler(
           profileId: request.profile.girl.profileId,
         });
       try {
+        // 放在 try 裡：萬一出錯也走下面同一條釋放的路（查詢本身不丟例外）。
+        const debriefQuotedMoment = await settleCoachQuotedMoment(
+          debriefQuotedMomentLookup,
+          { userId: user.id, mode: "debrief", fresh: false },
+        );
+        // PR-9b：查到引用才帶；沒有時連 key 都不放，prompt 逐位元組不變。
+        const debriefQuotedPost = debriefQuotedMoment === null ? {} : {
+          quotedPostEvidence: debriefQuotedPostPrompt(debriefQuotedMoment),
+        };
         const baseDebriefMessages = buildDebriefMessages(
           request.turns,
           request.profile,
@@ -4580,6 +4698,7 @@ export function createPracticeChatHandler(
               agencyLedger: agencyMode === "on" ? debriefAgencyLedger : null,
               memorySummaryWrite: memorySummaryWriteOn,
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
+              ...debriefQuotedPost,
             }
             : {
               partnerState: partnerStateFromLedger(ledger) ??
@@ -4592,6 +4711,7 @@ export function createPracticeChatHandler(
               agencyLedger: agencyMode === "on" ? debriefAgencyLedger : null,
               memorySummaryWrite: memorySummaryWriteOn,
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
+              ...debriefQuotedPost,
             },
         );
         const debriefFactualEvidence = hintTrustedFactualEvidence({
@@ -4600,6 +4720,10 @@ export function createPracticeChatHandler(
           sceneContext,
           acquaintanceOrigin,
           memorySummary: promptMemorySummary,
+          // PR-9b：引用的那則是她自己發的，拆解卡提到它不算捏造。
+          ...(debriefQuotedMoment !== null
+            ? { quotedPostBody: debriefQuotedMoment.body }
+            : {}),
         });
         // 第二刀 B6（2026-08-24）：建議句欄的尺度類熱度門。與 prompt 同源用
         // FSM snapshot 算，L3（天花板）才開；非 game 模式恆低熱。

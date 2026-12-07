@@ -1,6 +1,7 @@
-// 生活圈私訊引用（PR-9a）的 handler 接線：從 HTTP 請求一路到 DeepSeek 的 system prompt
-// 與逐輪分類器。守的是「旗標關著時帶不帶引用都逐位元組一樣」「旗標開著時查對了才注入、
-// 查不到照常聊天」——這些是純函式測試（circle_dm_quote_test.ts）看不到的。
+// 生活圈私訊引用的 handler 接線：PR-9a 從 HTTP 請求一路到 DeepSeek 的 system prompt 與
+// 逐輪分類器；PR-9b 到教練提示與拆解卡的 prompt、事實證據與 grounding。守的是「旗標關著
+// 時帶不帶引用都逐位元組一樣」「旗標開著時查對了才注入、查不到照常產生」——這些是純函式
+// 測試（circle_dm_quote_test.ts）看不到的。
 //
 // NOW＝2026-06-28T04:00Z＝台北 6/28 12:00：貼文記憶的七天從 6/22 起算，引用的 14 天
 // （同串詳情）從 6/15 起算。引用 6/18 那則，就是「她的貼文記憶裡沒有、但他還能從串詳情
@@ -12,6 +13,7 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   chatBody,
+  debriefBody,
   type FakeOptions,
   type FakeState,
   hintBody,
@@ -19,9 +21,21 @@ import {
   makeFake,
   makeRequest,
   run,
+  validDebriefJson,
   validHintJson,
 } from "./handler_test_fake.ts";
-import { herCircleOpeningPrompt } from "./circle_dm_quote.ts";
+import {
+  debriefQuotedPostPrompt,
+  herCircleOpeningPrompt,
+  hintQuotedPostPrompt,
+  type QuotedMoment,
+} from "./circle_dm_quote.ts";
+import { DEBRIEF_QUALITY_SCHEMA_VERSION } from "./debrief_card.ts";
+import {
+  HINT_QUALITY_SCHEMA_VERSION,
+  HINT_REVIEW_SCHEMA_VERSION,
+} from "./hint_prefetch.ts";
+import type { ChatMessage } from "./prompt.ts";
 
 const GIRL = "practice_girl_001";
 const QUOTE_ON = {
@@ -821,7 +835,7 @@ Deno.test("旗標開：引用的查詢跟貼文記憶都卡住：各自逾時、
   assert(!chatPrompt(r).includes(RECENT_BODY), "貼文記憶也逾時（fail-open）");
 });
 
-// ── 只有 chat 收 ──────────────────────────────────────────────────────────
+// ── 教練提示與拆解卡（PR-9b）──────────────────────────────────────────────
 
 /** hint 路徑的耗時用真實時鐘（`performance.now()`），比對前把毫秒數遮掉，其餘逐字比。 */
 function withoutTimings(t: ReturnType<typeof trace>) {
@@ -838,24 +852,549 @@ function withoutTimings(t: ReturnType<typeof trace>) {
   );
 }
 
-Deno.test("旗標開：hint 帶了引用也不查（9a 只接 chat），跟沒帶時逐位元組一樣", async () => {
-  // 初學模式＋提示模型有回覆，請求才會真的走到產生提示（不是被 403 擋掉的空比對）。
-  const options: FakeOptions = {
+const OLDER_POST: QuotedMoment = {
+  postDate: "2026-06-18",
+  dayPart: "afternoon",
+  body: OLDER_BODY,
+  memoryBody: OLDER_BODY,
+};
+
+/** 初學模式＋提示模型有回覆，請求才會真的走到產生提示（不是被 403 擋掉的空比對）。 */
+const HINT_ON: FakeOptions = {
+  ...BASE,
+  env: QUOTE_ON,
+  ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+  claudeReplies: [validHintJson()],
+};
+const HINT = hintBody({ practiceMode: "beginner" });
+
+/** standard 走精簡拆解；beginner 走 assisted（兩邊的選項物件是分開組的）。 */
+function debriefOn(practiceMode: "standard" | "beginner"): FakeOptions {
+  return {
     ...BASE,
     env: QUOTE_ON,
-    ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
-    claudeReplies: [validHintJson()],
+    ledger: ledger({ ai_count: 1, charged: true, practice_mode: practiceMode }),
+    claudeReplies: [validDebriefJson()],
   };
-  const hint = hintBody({ practiceMode: "beginner" });
-  const plain = await runChat(options, hint);
-  assertEquals(plain.status, 200, plain.text);
-  assertEquals(plain.state.claudeCalls.length, 1, "真的產生了提示");
-  const quoted = await runChat(options, {
-    ...hint,
+}
+
+function claudeMessages(r: Run): ChatMessage[] {
+  assertEquals(r.state.claudeCalls.length, 1, r.text);
+  return r.state.claudeCalls[0].messages;
+}
+
+function countIn(messages: ChatMessage[], part: string): number {
+  return messages.reduce(
+    (sum, m) => sum + m.content.split(part).length - 1,
+    0,
+  );
+}
+
+/** 每段各拿掉一次：拿掉之後跟沒帶引用時一樣，就證明只多了這幾段。 */
+function withoutParts(messages: ChatMessage[], parts: string[]) {
+  return messages.map((m) => ({
+    ...m,
+    content: parts.reduce((text, part) => text.replace(part, ""), m.content),
+  }));
+}
+
+/** 只讀這一位、從引用那天讀起（同聊天）；提示與拆解卡本來就不讀貼文記憶。 */
+const QUOTE_READ = [{ p_profile_ids: [GIRL], p_since: "2026-06-18" }];
+
+Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多兩段——貼文證據、改成回這則貼文的例外任務；其他一字不動", async () => {
+  const plain = await runChat(HINT_ON, HINT);
+  const quoted = await runChat(HINT_ON, {
+    ...HINT,
     quotedMomentRef: OLDER_REF,
     quotedMomentFresh: true,
   });
-  assertEquals(withoutTimings(trace(quoted)), withoutTimings(trace(plain)));
-  assertEquals(drawReads(quoted.state).length, 0);
-  assertEquals(quoteEvents(quoted), []);
+  assertEquals(quoted.status, 200, quoted.text);
+  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, true);
+  assert(task !== null);
+  const messages = claudeMessages(quoted);
+  assertEquals(countIn(messages, evidence), 1);
+  assertEquals(countIn(messages, task), 1);
+  assert(messages[messages.length - 1].content.endsWith(
+    `${task}只回繁中 JSON。`,
+  ));
+  assertEquals(withoutParts(messages, [evidence, task]), claudeMessages(plain));
+  // 假模型回同一份，App 拿到的提示一樣。
+  assertEquals(quoted.text, plain.text);
+  assertEquals(momentReads(quoted.state).map((c) => c.params), QUOTE_READ);
+  assertEquals(drawReads(quoted.state).length, 1);
+  assertEquals(
+    momentReads(plain.state).length + drawReads(plain.state).length,
+    0,
+  );
+  assertEquals(quoteEvents(quoted), [{
+    level: "info",
+    event: "practice_circle_dm_quote_applied",
+    user: "user-1",
+    mode: "hint",
+    fresh: true,
+  }]);
+});
+
+Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據（寫成稍早回過、照常接她最新一句），沒有例外任務；fresh 不是 true 一律這樣", async () => {
+  const plain = await runChat(HINT_ON, HINT);
+  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, false);
+  assertEquals(task, null);
+  for (const fresh of [undefined, false, "true", 1]) {
+    const quoted = await runChat(HINT_ON, {
+      ...HINT,
+      quotedMomentRef: OLDER_REF,
+      ...(fresh === undefined ? {} : { quotedMomentFresh: fresh }),
+    });
+    const label = JSON.stringify(fresh);
+    assertEquals(quoted.status, 200, label);
+    const messages = claudeMessages(quoted);
+    assertEquals(countIn(messages, evidence), 1, label);
+    assertEquals(countIn(messages, "這一則例外"), 0, label);
+    assertEquals(
+      withoutParts(messages, [evidence]),
+      claudeMessages(plain),
+      label,
+    );
+    assertEquals(quoteEvents(quoted), [{
+      level: "info",
+      event: "practice_circle_dm_quote_applied",
+      user: "user-1",
+      mode: "hint",
+      fresh: false,
+    }], label);
+  }
+});
+
+Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼文（正式請求重播的就是這一發）", async () => {
+  const options: FakeOptions = {
+    ...HINT_ON,
+    env: { ...QUOTE_ON, PRACTICE_HINT_PREFETCH_ENABLED: "true" },
+  };
+  const r = await runChat(options, {
+    ...HINT,
+    requestId: "prefetch-quote",
+    prefetch: true,
+    expectedAiCount: 1,
+    quotedMomentRef: OLDER_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(r.status, 200, r.text);
+  assertEquals(JSON.parse(r.text), { prefetched: true });
+  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, true);
+  const messages = claudeMessages(r);
+  assertEquals(countIn(messages, evidence), 1);
+  assertEquals(countIn(messages, task!), 1);
+  assertEquals(quoteEvents(r).map((e) => [e.event, e.mode, e.fresh]), [
+    ["practice_circle_dm_quote_applied", "hint", true],
+  ]);
+});
+
+Deno.test("提示：重播已存的結果不叫模型，也不查引用、不記 log", async () => {
+  const stored = {
+    replies: [
+      { type: "warm_up", text: "先前那句 warm up" },
+      { type: "steady", text: "先前那句 steady" },
+    ],
+    coaching: "先前的 coaching",
+    costDeducted: 1,
+    hintUsedCount: 1,
+    provider: "anthropic",
+    model: "stored-model",
+    generationSource: "model",
+    fallbackUsed: false,
+    qualitySchemaVersion: HINT_QUALITY_SCHEMA_VERSION,
+    hintReviewSchemaVersion: HINT_REVIEW_SCHEMA_VERSION,
+    failoverUsed: false,
+    generatedAt: "2026-06-28T03:59:00.000Z",
+    monthlyRemaining: 289,
+    dailyRemaining: 47,
+  };
+  const r = await runChat(
+    {
+      ...HINT_ON,
+      rpc: {
+        ...BOTH_READS,
+        claim_practice_hint_generation: [{
+          data: {
+            current_hint_count: 1,
+            replay: true,
+            stored_result: stored,
+            stored_charged: true,
+          },
+        }],
+      },
+    },
+    {
+      ...HINT,
+      requestId: "replayed-hint",
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(JSON.parse(r.text).coaching, "先前的 coaching");
+  assertEquals(r.state.claudeCalls.length, 0);
+  assertEquals(drawReads(r.state).length + momentReads(r.state).length, 0);
+  assertEquals(quoteEvents(r), []);
+});
+
+Deno.test("提示：限流擋下時回 429，引用的查詢不記 log（也不把請求吊住）", async () => {
+  const r = await runChat(
+    {
+      ...HINT_ON,
+      rpc: {
+        ...BOTH_READS,
+        increment_model_usage: [{ error: "MODEL_RATE_LIMITED_MINUTE" }],
+      },
+    },
+    { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: true },
+  );
+  assertEquals(r.status, 429, r.text);
+  assertEquals(r.state.claudeCalls.length, 0);
+  assertEquals(quoteEvents(r), []);
+});
+
+for (const practiceMode of ["standard", "beginner"] as const) {
+  Deno.test(`拆解卡（${practiceMode}，旗標開、引用對）：多一段貼文（接在生活情境後面、舊記憶前面），其他一字不動；fresh 丟掉`, async () => {
+    const options = debriefOn(practiceMode);
+    const plain = await runChat(options, debriefBody());
+    const quoted = await runChat(options, {
+      ...debriefBody(),
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    });
+    assertEquals(quoted.status, 200, quoted.text);
+    const evidence = debriefQuotedPostPrompt(OLDER_POST);
+    const messages = claudeMessages(quoted);
+    assertEquals(countIn(messages, evidence), 1);
+    assertEquals(
+      withoutParts(messages, [evidence]),
+      claudeMessages(plain),
+    );
+    assertEquals(quoted.text, plain.text);
+    assertEquals(momentReads(quoted.state).map((c) => c.params), QUOTE_READ);
+    assertEquals(drawReads(quoted.state).length, 1);
+    assertEquals(quoteEvents(quoted), [{
+      level: "info",
+      event: "practice_circle_dm_quote_applied",
+      user: "user-1",
+      mode: "debrief",
+    }]);
+  });
+}
+
+Deno.test("拆解卡：重播已存的卡不叫模型，也不查引用、不記 log", async () => {
+  const r = await runChat(
+    {
+      ...debriefOn("standard"),
+      ledger: ledger({ ai_count: 1, charged: true, debrief_count: 1 }),
+      rpc: {
+        ...BOTH_READS,
+        claim_practice_debrief: [{
+          data: [{
+            current_debrief_count: 1,
+            replay: true,
+            in_flight: false,
+            stored_result: {
+              card: { summary: "先前的拆解", suggestedLine: "先前那句" },
+              costDeducted: 0,
+              generationSource: "model",
+              fallbackUsed: false,
+              qualitySchemaVersion: DEBRIEF_QUALITY_SCHEMA_VERSION,
+            },
+          }],
+        }],
+      },
+    },
+    { ...debriefBody(), quotedMomentRef: OLDER_REF },
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(JSON.parse(r.text).card.summary, "先前的拆解");
+  assertEquals(r.state.claudeCalls.length, 0);
+  assertEquals(drawReads(r.state).length + momentReads(r.state).length, 0);
+  assertEquals(quoteEvents(r), []);
+});
+
+Deno.test('提示與拆解卡，旗標關（沒設、只開一個、不是嚴格的 "true"）：帶不帶引用，prompt、讀寫、回應與 log 逐位元組一樣', async () => {
+  const envs: Array<Record<string, string | undefined>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    ...["", "1", "TRUE", " true", "false"].map((flag) => ({
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_DM_QUOTE_ENABLED: flag,
+    })),
+  ];
+  const quote = { quotedMomentRef: OLDER_REF, quotedMomentFresh: true };
+  for (const env of envs) {
+    const label = JSON.stringify(env);
+    const hintOptions = { ...HINT_ON, env };
+    const plainHint = await runChat(hintOptions, HINT);
+    assertEquals(
+      plainHint.state.claudeCalls.length,
+      1,
+      `${label}：真的產生了提示`,
+    );
+    const quotedHint = await runChat(hintOptions, { ...HINT, ...quote });
+    assertEquals(
+      withoutTimings(trace(quotedHint)),
+      withoutTimings(trace(plainHint)),
+      `${label}：hint`,
+    );
+    assertEquals(drawReads(quotedHint.state).length, 0, label);
+    assertEquals(momentReads(quotedHint.state).length, 0, label);
+
+    const debriefOptions = { ...debriefOn("beginner"), env };
+    const plainDebrief = await runChat(debriefOptions, debriefBody());
+    assertEquals(
+      plainDebrief.state.claudeCalls.length,
+      1,
+      `${label}：真的產生了拆解卡`,
+    );
+    const quotedDebrief = await runChat(debriefOptions, {
+      ...debriefBody(),
+      ...quote,
+    });
+    assertEquals(
+      withoutTimings(trace(quotedDebrief)),
+      withoutTimings(trace(plainDebrief)),
+      `${label}：debrief`,
+    );
+    assertEquals(
+      quoteEvents(quotedHint).length + quoteEvents(quotedDebrief).length,
+      0,
+      label,
+    );
+  }
+});
+
+Deno.test("提示與拆解卡，旗標開、沒帶引用：不查、不記，跟旗標關時逐位元組一樣", async () => {
+  const off = await runChat({ ...HINT_ON, env: {} }, HINT);
+  const on = await runChat(HINT_ON, HINT);
+  assertEquals(withoutTimings(trace(on)), withoutTimings(trace(off)));
+  const offDebrief = await runChat(
+    { ...debriefOn("standard"), env: {} },
+    debriefBody(),
+  );
+  const onDebrief = await runChat(debriefOn("standard"), debriefBody());
+  assertEquals(
+    withoutTimings(trace(onDebrief)),
+    withoutTimings(trace(offDebrief)),
+  );
+});
+
+Deno.test("提示與拆解卡，旗標開、引用用不上：照常產生、prompt 跟沒帶時一樣，只多一行 warn（帶 mode、只記原因）", async () => {
+  const plainHint = claudeMessages(await runChat(HINT_ON, HINT));
+  const plainDebrief = claudeMessages(
+    await runChat(debriefOn("standard"), debriefBody()),
+  );
+  const cases: Array<{
+    name: string;
+    ref: string;
+    options?: Partial<FakeOptions>;
+    reason: string;
+    reads: number;
+  }> = [
+    {
+      name: "生活圈的貼文",
+      ref: "c:pb_002:2026-06-27:0",
+      reason: "passerby",
+      reads: 0,
+    },
+    {
+      name: "別位她",
+      ref: "g:practice_girl_002:2026-06-27:0",
+      reason: "other_profile",
+      reads: 0,
+    },
+    {
+      name: "鍵壞掉",
+      ref: `g:${GIRL}:2026-02-30:0`,
+      reason: "malformed",
+      reads: 0,
+    },
+    {
+      name: "超過 14 天",
+      ref: `g:${GIRL}:2026-06-14:0`,
+      reason: "out_of_window",
+      reads: 0,
+    },
+    {
+      name: "沒抽過她",
+      ref: OLDER_REF,
+      options: { drawEvents: [{ profile_id: "practice_girl_002" }] },
+      reason: "not_drawn",
+      reads: 1,
+    },
+    {
+      name: "抽卡紀錄讀不到",
+      ref: OLDER_REF,
+      options: { drawEventsError: "db down" },
+      reason: "read_failed",
+      reads: 1,
+    },
+    {
+      name: "那一格沒有貼文",
+      ref: `g:${GIRL}:2026-06-18:0`,
+      reason: "not_found",
+      reads: 1,
+    },
+  ];
+  for (const c of cases) {
+    for (const mode of ["hint", "debrief"] as const) {
+      const label = `${c.name}（${mode}）`;
+      const r = mode === "hint"
+        ? await runChat(
+          { ...HINT_ON, ...c.options },
+          { ...HINT, quotedMomentRef: c.ref, quotedMomentFresh: true },
+        )
+        : await runChat(
+          { ...debriefOn("standard"), ...c.options },
+          { ...debriefBody(), quotedMomentRef: c.ref },
+        );
+      assertEquals(r.status, 200, `${label}：${r.text}`);
+      assertEquals(
+        claudeMessages(r),
+        mode === "hint" ? plainHint : plainDebrief,
+        label,
+      );
+      assertEquals(
+        [drawReads(r.state).length, momentReads(r.state).length],
+        [c.reads, c.reads],
+        label,
+      );
+      const events = quoteEvents(r);
+      assertEquals(events.length, 1, label);
+      assertEquals(events[0].event, "practice_circle_dm_quote_ignored", label);
+      assertEquals(events[0].level, "warn", label);
+      assertEquals(events[0].mode, mode, label);
+      assertEquals(events[0].reason, c.reason, label);
+      assert(!("fresh" in events[0]), `${label}：用不上時不記 fresh`);
+      assert(
+        !JSON.stringify(events[0]).includes(c.ref),
+        `${label}：warn 不記鍵`,
+      );
+    }
+  }
+});
+
+Deno.test("提示與拆解卡，旗標開、引用的查詢卡住：1.5 秒後放行，照常產生、沒有貼文那段", async () => {
+  const stuck = {
+    ...BOTH_READS,
+    list_practice_moment_posts: [{ neverResolves: true }],
+  };
+  const hint = await runChat(
+    { ...HINT_ON, rpc: stuck },
+    { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: true },
+  );
+  assertEquals(hint.status, 200, hint.text);
+  assertEquals(countIn(claudeMessages(hint), "herQuotedPost"), 0);
+  assertEquals(quoteEvents(hint).map((e) => [e.mode, e.reason]), [
+    ["hint", "timeout"],
+  ]);
+  const debrief = await runChat(
+    { ...debriefOn("standard"), rpc: stuck },
+    { ...debriefBody(), quotedMomentRef: OLDER_REF },
+  );
+  assertEquals(debrief.status, 200, debrief.text);
+  assertEquals(countIn(claudeMessages(debrief), "herQuotedPost"), 0);
+  assertEquals(quoteEvents(debrief).map((e) => [e.mode, e.reason]), [
+    ["debrief", "timeout"],
+  ]);
+});
+
+// 回貼文的建議句會提到貼文裡才有的地點與細節：帶了引用時，事實門與字面 grounding 都要
+// 看得到這則貼文，不然會被記成捏造／沒碰到對話（這兩道是偏好門，只記 finding）。
+const PLACE_BODY = "下午在中山站附近的書店待了兩小時。";
+const PLACE_ROWS = [momentRow(), { ...OLDER_ROW, body: PLACE_BODY }];
+const PLACE_READS = {
+  list_practice_moment_posts: [{ data: PLACE_ROWS }, { data: PLACE_ROWS }],
+};
+
+function findingCodes(r: Run, event: string): string[] {
+  return r.logs
+    .filter((line) => line.event === event)
+    .flatMap((line) => line.codes as string[]);
+}
+
+Deno.test("提示：回貼文的建議句提到貼文裡的地點，帶了引用就不記捏造、不記沒碰到對話；沒帶照記", async () => {
+  const placeHint = JSON.stringify({
+    warmUp: "妳下午在中山站附近的書店待了兩小時，有挖到想帶回家的書嗎？",
+    steady: "中山站那間書店能待兩小時，應該是很好逛的地方吧。",
+    coaching:
+      "他要回的是她在中山站附近書店待了兩小時那則貼文，先接住書店，再問她挖到什麼書。",
+  });
+  const options: FakeOptions = {
+    ...HINT_ON,
+    rpc: PLACE_READS,
+    claudeReplies: [placeHint, placeHint],
+  };
+  const without = await runChat(options, HINT);
+  assertEquals(without.status, 200, without.text);
+  const withoutCodes = findingCodes(
+    without,
+    "practice_chat_hint_quality_finding",
+  );
+  assert(
+    withoutCodes.includes("hint_quality_invalid_not_grounded"),
+    withoutCodes.join(", "),
+  );
+  assert(
+    withoutCodes.some((code) =>
+      code.startsWith("hint_quality_invalid_unsupported_detail")
+    ),
+    withoutCodes.join(", "),
+  );
+  const quoted = await runChat(options, {
+    ...HINT,
+    quotedMomentRef: OLDER_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(quoted.status, 200, quoted.text);
+  assertEquals(
+    findingCodes(quoted, "practice_chat_hint_quality_finding"),
+    [],
+  );
+  // 偏好門只記不擋：兩邊回給 App 的句子一樣。
+  assertEquals(
+    JSON.parse(quoted.text).replies,
+    JSON.parse(without.text).replies,
+  );
+});
+
+Deno.test("拆解卡：建議句提到貼文裡的地點，帶了引用就不記捏造；沒帶照記", async () => {
+  const placeCard = validDebriefJson({
+    suggestedLine: "中山站附近那間書店待了兩小時，妳最後帶走哪一本？",
+  });
+  const options: FakeOptions = {
+    ...debriefOn("standard"),
+    rpc: PLACE_READS,
+    claudeReplies: [placeCard, placeCard],
+  };
+  const without = await runChat(options, debriefBody());
+  assertEquals(without.status, 200, without.text);
+  const withoutCodes = findingCodes(
+    without,
+    "practice_chat_debrief_quality_finding",
+  );
+  assert(
+    withoutCodes.some((code) =>
+      code.startsWith("debrief_quality_invalid_unsupported_detail")
+    ),
+    withoutCodes.join(", "),
+  );
+  const quoted = await runChat(options, {
+    ...debriefBody(),
+    quotedMomentRef: OLDER_REF,
+  });
+  assertEquals(quoted.status, 200, quoted.text);
+  assert(
+    !findingCodes(quoted, "practice_chat_debrief_quality_finding").some(
+      (code) => code.startsWith("debrief_quality_invalid_unsupported_detail"),
+    ),
+  );
+  assertEquals(
+    JSON.parse(quoted.text).card.suggestedLine,
+    JSON.parse(without.text).card.suggestedLine,
+  );
 });
