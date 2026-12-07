@@ -109,6 +109,26 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 - 打開後動態、串詳情、個人頁與送出留言每次多讀一次使用者狀態（靜音名單）。讀不到或過了 1.5 秒就回錯誤，App 顯示重試，不會顯示被靜音的內容，送出的留言也不會寫進去。M2 有狀況、動態一直連不上時，先關掉這個開關（第 6 節）。
 - App 的「已靜音」頁（PR-8d 之後才有）打開時讀一次已靜音清單（PR-7f，規格 8.5 末）：同一支讀使用者狀態的 RPC，名單裡有她時另讀一次抽到的紀錄；只是讀，不算回報與靜音的限流。名單讀不到或過了 1.5 秒一樣回錯誤（記 `practice_circle_mute_*`）；抽到的紀錄讀不到也回錯誤（記 `practice_circle_mute_list_drawn_unavailable`；這一筆沒有另外的期限，同個人頁）。App 顯示重試。
 
+
+### 私訊引用（PR-9a 合併之後才有伺服器的部分）
+
+開關是 `MOMENT_CIRCLE_DM_QUOTE_ENABLED`（規格 13.3、9.2 末）。要嚴格是 `true`，而且 `MOMENT_CIRCLE_ENABLED` 也是 `true`，聊天才會看 App 帶來的引用：使用者從她的貼文按 ✈︎ 私訊她時，App 帶上那則貼文的鍵，伺服器自己查過之後，讓她知道他在回她哪一則貼文。
+
+**先不要開。** Bruce 選定等足跡記憶（PR-10）好了一起開（規格修訂三十七）。在那之前還要先有：
+
+- 9b：教練提示與拆解卡也看得到引用。
+- 9c：App 的入口、引用列與引用卡，手機要裝含這些畫面的版本。只有 9a 時打開，舊版 App 不會帶引用，聊天不會有任何變化，只有動態回應的 `features.dmQuote` 變成 `true`。
+- Eric 確認 D15 的改法（接回那場）與付費用戶接著上一段（規格 9.2），並做過真模型的小抽檢（要授權花費）。
+
+到時候打開：
+
+```
+npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project-ref fcmwrmwdoqiqdnbisdpg
+```
+
+- 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
+- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；用上時是 `practice_circle_dm_quote_applied`。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。
+
 ---
 
 ## 4. 手機上看哪裡
@@ -251,6 +271,7 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 | 停止生活圈新增的生成 | `npx.cmd --yes supabase secrets unset MOMENT_CIRCLE_GEN_ENABLED --project-ref fcmwrmwdoqiqdnbisdpg`（或設成 `false`） | 之後的請求不再啟動生活圈新增的生成，已經有的內容照樣看得到 |
 | 整個收起來 | 先 `unset MOMENT_CIRCLE_GEN_ENABLED`，再 `unset MOMENT_CIRCLE_ENABLED`（指令同上，換變數名稱；或都設成 `false`） | 動態頁退回原本的「她們的動態」，串詳情與個人頁顯示「生活圈暫時休息中」（時機見第 4 節） |
 | 停止回報與靜音 | `unset MOMENT_CIRCLE_REPORTS_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 不再收回報、不再讀靜音名單：使用者靜音過的帳號與話題會重新出現在動態與串裡，App 的回報與靜音收起來（App 看 `features.reports`）。已經存的回報與名單不刪（回報留 180 天，名單留到刪帳號），再打開時名單照舊有效。例外：活動頁與鈴鐺的未讀數在 M2 裡就排掉名單上的帳號，關掉後照樣不顯示它們給你的回應（規格 8.5 末的 PR-7e 定案） |
+| 停止私訊引用 | `unset MOMENT_CIRCLE_DM_QUOTE_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 聊天不再看引用，跟沒有這個功能時逐位元組一樣；動態回應的 `features.dmQuote` 變回 `false`，App（9c）看它決定要不要帶引用 |
 
 - 兩種做法都**不會取消已經開始的工作**：正在跑的請求與背景生成仍可能做完並計費。也都不管她們原有的動態、配圖與聊天。
 - 生效時間沒有核實（第 2 節）。改完到 logs 與帳本確認不再有新的生活圈生成。
