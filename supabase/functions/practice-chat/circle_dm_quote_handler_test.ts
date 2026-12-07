@@ -443,6 +443,93 @@ Deno.test('旗標關：生活圈的動態 features.dmQuote 照舊是 false；兩
   });
 });
 
+Deno.test("旗標關：beginner、game 與 standard 都真的叫到逐輪分類器時，帶不帶引用，聊天、分類器、讀寫、回應與 log 逐位元組一樣，也看不到任何引用的痕跡（#166 主審 P3）", async () => {
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const slim = JSON.stringify({
+    coherence: "connected",
+    aiChallengedThisTurn: false,
+    sharedPastClaim: false,
+    accommodatingSelfFact: false,
+  });
+  // game 只開放給 SR 的她（practice_girl_004），其他兩種用 practice_girl_001。
+  const modes = [
+    {
+      mode: "beginner",
+      girl: GIRL,
+      reply: classifier,
+      env: { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    {
+      mode: "game",
+      girl: "practice_girl_004",
+      reply: classifier,
+      env: { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    {
+      mode: "standard",
+      girl: GIRL,
+      reply: slim,
+      env: {
+        PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+        PRACTICE_STANDARD_AGENCY_CLASSIFIER: "true",
+      },
+    },
+  ];
+  const offEnvs: Array<Record<string, string>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_DM_QUOTE_ENABLED: "TRUE" },
+  ];
+  for (const m of modes) {
+    for (const off of offEnvs) {
+      const label = `${m.mode} ${JSON.stringify(off)}`;
+      const rows = ROWS.map((row) => ({ ...row, profile_id: m.girl }));
+      const options: FakeOptions = {
+        ...BASE,
+        ledger: ledger({ ai_count: 1, charged: true, practice_mode: m.mode }),
+        drawEvents: [{ profile_id: m.girl }],
+        rpc: { list_practice_moment_posts: [{ data: rows }, { data: rows }] },
+        deepSeekReplies: ["AI reply", m.reply],
+        env: { ...m.env, ...off },
+      };
+      const asMode = { practiceMode: m.mode, profileId: m.girl };
+      const plain = await runChat(options, chatBody(asMode));
+      const quoted = await runChat(
+        options,
+        quoteBody({ ...asMode, quotedMomentRef: `g:${m.girl}:2026-06-18:1` }),
+      );
+      assertEquals([plain.status, quoted.status], [200, 200], label);
+      // 先確定分類器真的被叫到，比的才不只是聊天那一發。
+      assertEquals(plain.state.deepSeekCalls.length, 2, label);
+      const classifierText = plain.state.deepSeekCalls[1].messages
+        .map((message) => message.content)
+        .join("\n");
+      assert(
+        classifierText.includes(RECENT_BODY),
+        `${label}：分類器有七天記憶`,
+      );
+      assertEquals(trace(quoted), trace(plain), label);
+      // 不只兩邊一樣：也看不到任何引用的痕跡（跟沒有這個功能時一樣）。
+      const calls = JSON.stringify([
+        quoted.state.deepSeekCalls,
+        quoted.state.claudeCalls,
+      ]);
+      for (
+        const marker of ["herCircleOpening", "her_quoted_post", OLDER_BODY]
+      ) {
+        assert(!calls.includes(marker), `${label}：${marker}`);
+      }
+      assertEquals(drawReads(quoted.state).length, 0, label);
+      assertEquals(momentReads(quoted.state).map((c) => c.params), [
+        { p_profile_ids: [m.girl], p_since: "2026-06-22" },
+      ], label);
+      assertEquals(quoteEvents(quoted), [], label);
+    }
+  }
+});
+
 // ── 可見輸出守門：引用的兩個標籤只在這一輪真的注入時才攔（#166 主審 P2）──────
 
 const LABEL_REPLY = "你說的 herQuotedPost 是什麼？";
@@ -676,8 +763,45 @@ Deno.test("旗標開、引用的查詢卡住：1.5 秒後放行，聊天照常�
   assertEquals(quoteEvents(r).map((e) => e.reason), ["timeout"]);
 });
 
-Deno.test("旗標開：引用的查詢跟貼文記憶同時送；兩邊都卡住時合計只等一次 1.5 秒（不是 3 秒）", async () => {
-  const started = performance.now();
+Deno.test("旗標開：引用的查詢跟貼文記憶同時送出（兩邊都等到對方也送出才回；照順序送就會卡到 1.5 秒逾時）", async () => {
+  // 不靠真實時間（#166 主審 P3）：兩個貼文讀取都要等到另一個也被呼叫了才回。同時送出
+  // 時立刻放行、沒有任何逾時；先等其中一個查完才送另一個的話，先送的那一個會一直等到
+  // 1.5 秒逾時，引用或貼文記憶就會不見。
+  let called = 0;
+  let releaseBoth!: () => void;
+  const bothCalled = new Promise<void>((resolve) => (releaseBoth = resolve));
+  const latch = () => {
+    called += 1;
+    if (called === 2) releaseBoth();
+    return bothCalled;
+  };
+  const r = await runChat(
+    {
+      ...BASE,
+      env: QUOTE_ON,
+      rpc: {
+        list_practice_moment_posts: [
+          { data: ROWS, waitFor: latch },
+          { data: ROWS, waitFor: latch },
+        ],
+      },
+    },
+    quoteBody(),
+  );
+  assertEquals(r.status, 200);
+  assertEquals(called, 2);
+  assertEquals(quoteEvents(r).map((e) => e.event), [
+    "practice_circle_dm_quote_applied",
+  ]);
+  assert(chatPrompt(r).includes("herCircleOpening("), "引用沒有逾時");
+  assert(chatPrompt(r).includes(RECENT_BODY), "貼文記憶也沒有逾時");
+  assertEquals(
+    r.warns.filter((w) => w.event === "practice_moment_memory_read_failed"),
+    [],
+  );
+});
+
+Deno.test("旗標開：引用的查詢跟貼文記憶都卡住：各自逾時、都 fail-open，聊天照常", async () => {
   const r = await runChat(
     {
       ...BASE,
@@ -691,12 +815,10 @@ Deno.test("旗標開：引用的查詢跟貼文記憶同時送；兩邊都卡住
     },
     quoteBody(),
   );
-  const elapsed = performance.now() - started;
   assertEquals(r.status, 200);
   assertEquals(quoteEvents(r).map((e) => e.reason), ["timeout"]);
+  assert(!chatPrompt(r).includes("herCircleOpening"));
   assert(!chatPrompt(r).includes(RECENT_BODY), "貼文記憶也逾時（fail-open）");
-  // 先等引用查完才讀記憶的話要 3 秒；同時送只要 1.5 秒左右。
-  assert(elapsed < 2_600, `等了 ${Math.round(elapsed)} 毫秒`);
 });
 
 // ── 只有 chat 收 ──────────────────────────────────────────────────────────

@@ -29,6 +29,12 @@ export type RpcResult = {
    * 呼叫端沒有逾時的話，用到這個的測試會直接掛住不返回。
    */
   neverResolves?: boolean;
+  /**
+   * 被呼叫的那一刻先呼叫它，等它回傳的 Promise 完成才回結果。用來不靠真實時間驗兩個
+   * 查詢有沒有同時送出：兩邊都等到對方也被呼叫才放行，照順序送的話先送的那一個會卡到
+   * 呼叫端的逾時（#166 主審 P3）。
+   */
+  waitFor?: () => Promise<unknown>;
 };
 
 export interface FakeOptions {
@@ -673,11 +679,12 @@ export function makeFake(options: FakeOptions = {}) {
       ) {
         state.debriefCount++;
       }
-      return Promise.resolve(
-        result.error
-          ? { data: null, error: { message: result.error } }
-          : { data: result.data ?? null, error: null },
-      );
+      const settled = result.error
+        ? { data: null, error: { message: result.error } }
+        : { data: result.data ?? null, error: null };
+      return result.waitFor
+        ? result.waitFor().then(() => settled)
+        : Promise.resolve(settled);
     },
   };
 
