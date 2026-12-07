@@ -3801,10 +3801,10 @@ export function createPracticeChatHandler(
         );
         const hintQuotedPost = hintQuotedMoment === null
           ? null
-          : hintQuotedPostPrompt(
-            hintQuotedMoment,
-            request.quotedMomentFresh === true,
-          );
+          : hintQuotedPostPrompt(hintQuotedMoment, {
+            fresh: request.quotedMomentFresh === true,
+            game: request.practiceMode === "game",
+          });
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // 最後一顆球要順手鋪場景（Eric 2026-08-11）：回合下限最高只到 P4，

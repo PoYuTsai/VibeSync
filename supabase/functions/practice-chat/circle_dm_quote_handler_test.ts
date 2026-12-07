@@ -909,7 +909,10 @@ Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多�
     quotedMomentFresh: true,
   });
   assertEquals(quoted.status, 200, quoted.text);
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, true);
+  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+    fresh: true,
+    game: false,
+  });
   assert(task !== null);
   const messages = claudeMessages(quoted);
   assertEquals(countIn(messages, evidence), 1);
@@ -937,7 +940,10 @@ Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多�
 
 Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據（寫成稍早回過、照常接她最新一句），沒有例外任務；fresh 不是 true 一律這樣", async () => {
   const plain = await runChat(HINT_ON, HINT);
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, false);
+  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+    fresh: false,
+    game: false,
+  });
   assertEquals(task, null);
   for (const fresh of [undefined, false, "true", 1]) {
     const quoted = await runChat(HINT_ON, {
@@ -965,6 +971,49 @@ Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據
   }
 });
 
+Deno.test("提示（Game、旗標開、引用對、fresh）：例外任務換成 Game 版（coaching 照原本的格式），合 Game 契約的提示第一發就送出", async () => {
+  // game 只開放給 SR 的她（practice_girl_004）。
+  const sr = "practice_girl_004";
+  const rows = ROWS.map((row) => ({ ...row, profile_id: sr }));
+  const gameHint = validHintJson({
+    coaching:
+      "Game 心法：熟悉階段先接住她手沖成功的開心。她這句可能是在丟一顆好接的球。速約任務：這輪不約，先把話題養熟。",
+  });
+  const options: FakeOptions = {
+    ...HINT_ON,
+    ledger: ledger({ ai_count: 1, charged: true, practice_mode: "game" }),
+    drawEvents: [{ profile_id: sr }],
+    rpc: { list_practice_moment_posts: [{ data: rows }, { data: rows }] },
+    claudeReplies: [gameHint],
+  };
+  const body = hintBody({ practiceMode: "game", profileId: sr });
+  const plain = await runChat(options, body);
+  assertEquals(plain.status, 200, plain.text);
+  const quoted = await runChat(options, {
+    ...body,
+    quotedMomentRef: `g:${sr}:2026-06-18:1`,
+    quotedMomentFresh: true,
+  });
+  assertEquals(quoted.status, 200, quoted.text);
+  const game = hintQuotedPostPrompt(OLDER_POST, { fresh: true, game: true });
+  const beginner = hintQuotedPostPrompt(OLDER_POST, {
+    fresh: true,
+    game: false,
+  });
+  const messages = claudeMessages(quoted);
+  assertEquals(countIn(messages, game.evidence), 1);
+  assertEquals(countIn(messages, game.task!), 1);
+  assertEquals(countIn(messages, beginner.task!), 0);
+  assert(messages[messages.length - 1].content.endsWith(
+    `${game.task}只回繁中 JSON。`,
+  ));
+  assertEquals(
+    withoutParts(messages, [game.evidence, game.task!]),
+    claudeMessages(plain),
+  );
+  assertEquals(quoted.text, plain.text);
+});
+
 Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼文（正式請求重播的就是這一發）", async () => {
   const options: FakeOptions = {
     ...HINT_ON,
@@ -980,7 +1029,10 @@ Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼�
   });
   assertEquals(r.status, 200, r.text);
   assertEquals(JSON.parse(r.text), { prefetched: true });
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, true);
+  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+    fresh: true,
+    game: false,
+  });
   const messages = claudeMessages(r);
   assertEquals(countIn(messages, evidence), 1);
   assertEquals(countIn(messages, task!), 1);
