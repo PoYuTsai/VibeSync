@@ -12,12 +12,16 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   chatBody,
+  debriefBody,
   type FakeOptions,
   type FakeState,
+  hintBody,
   ledger,
   makeFake,
   makeRequest,
   NOW,
+  validDebriefJson,
+  validHintJson,
 } from "./handler_test_fake.ts";
 import {
   herCircleFootprintPrompt,
@@ -441,27 +445,69 @@ Deno.test('旗標關（沒設、只開一個、不是嚴格的 "true"）：帶�
   }
 });
 
-Deno.test("旗標開、他同意了，但這是教練提示或拆解卡：這版不讀足跡（PR-12 才讀）", async () => {
-  // validate 只在 chat 收這個欄位；這裡確認 hint 帶了也不會多查一次。
-  const r = await runChat(
-    {
+// validate 只在 chat 收這個欄位：教練提示與拆解卡帶了也丟掉，PR-12 才讀。兩條都要真的走到產生
+// （200、叫到一次模型），不是被 403 擋掉的空比對（預審 F5）。
+
+/** 提示與拆解卡的耗時用真實時鐘（`performance.now()`），比對前把毫秒數遮掉，其餘逐字比。 */
+function withoutTimings(t: ReturnType<typeof trace>) {
+  return Object.fromEntries(
+    Object.entries(t).map(([key, value]) => [
+      key,
+      typeof value === "string"
+        ? value.replace(
+          /"(totalDurationMs|latency_ms|attemptDurationMs)":\d+/g,
+          '"$1":"<ms>"',
+        )
+        : value,
+    ]),
+  );
+}
+
+Deno.test("旗標開、他同意了，但這是教練提示（beginner，真的產生、200）：不讀足跡，跟沒帶同意時逐位元組一樣", async () => {
+  const options: FakeOptions = {
+    ...BASE,
+    env: FOOTPRINT_ON,
+    ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+    claudeReplies: [validHintJson()],
+  };
+  const body = hintBody({ practiceMode: "beginner" });
+  const plain = await runChat(options, body);
+  const consented = await runChat(options, {
+    ...body,
+    circleFootprintConsent: true,
+  });
+  assertEquals(consented.status, 200, consented.text);
+  assertEquals(consented.state.claudeCalls.length, 1);
+  assertEquals(footprintReads(consented.state), []);
+  assertEquals(withoutTimings(trace(consented)), withoutTimings(trace(plain)));
+});
+
+for (const practiceMode of ["standard", "beginner"] as const) {
+  Deno.test(`旗標開、他同意了，但這是拆解卡（${practiceMode}，真的產生、200）：不讀足跡，跟沒帶同意時逐位元組一樣`, async () => {
+    const options: FakeOptions = {
       ...BASE,
       env: FOOTPRINT_ON,
-      ledger: ledger({ ai_count: 1, charged: true }),
-    },
-    {
-      mode: "hint",
-      sessionId: "session-1",
-      acceptedQualitySchemaVersion: "semantic-quality-v2",
+      ledger: ledger({
+        ai_count: 1,
+        charged: true,
+        practice_mode: practiceMode,
+      }),
+      claudeReplies: [validDebriefJson()],
+    };
+    const plain = await runChat(options, debriefBody());
+    const consented = await runChat(options, {
+      ...debriefBody(),
       circleFootprintConsent: true,
-      turns: [
-        { role: "user", text: "今天精神怎樣" },
-        { role: "ai", text: "我今天突然很想喝咖啡" },
-      ],
-    },
-  );
-  assertEquals(footprintReads(r.state), []);
-});
+    });
+    assertEquals(consented.status, 200, consented.text);
+    assertEquals(consented.state.claudeCalls.length, 1);
+    assertEquals(footprintReads(consented.state), []);
+    assertEquals(
+      withoutTimings(trace(consented)),
+      withoutTimings(trace(plain)),
+    );
+  });
+}
 
 // ── 可見輸出守門：足跡的兩個標籤只在這一輪真的注入時才攔 ────────────────
 
