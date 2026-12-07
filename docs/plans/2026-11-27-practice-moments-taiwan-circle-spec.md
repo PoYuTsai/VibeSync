@@ -39,6 +39,7 @@
 - 修訂三十五（2026-12-05，Bruce 選定；編號接在 PR-8c（#162，還沒合併）的修訂三十四之後）：PR-7f 在 `practice_circle_report` 補一個讀已靜音清單的動作（伺服器端），App 的「已靜音」頁讀它，一個個取消，換手機也對得上。第 2 節的決策一項都沒改。起因：被靜音的帳號從動態與串裡消失之後，App 裡幾乎沒有路能回到它的個人頁取消；話題靜音則完全沒有地方取消（個人頁的 `muted` 只管帳號）。Bruce 用選擇題定了三件事：(1) 先補這張小的伺服器 PR，App 的回報與靜音（PR-8d）再接上清單頁；(2) 話題靜音跟帳號一起做，清單兩種都列；(3) 靜音前先確認一次（App 的事，PR-8d 做）。實作定案見 8.5 末 PR-7d 定案之後的「PR-7f 已靜音清單定案」：`{action: "list_mutes"}` 回 `{authors, topics}`，最近靜音的在前；不在名冊的帳號不列，她要抽到才列；只是讀，不計回報的限流；跟回報同一個旗標，關著時照舊回 400 `invalid_mode`。不加 migration、不改 M2，App 不叫模型。8.4 的例子、8.5、12.2、13.1、13.3、第 15、17 節與 runbook 跟著改；回報與靜音的旗標要等 App 有「已靜音」頁（PR-8d）才打開（預審 P3）。
 - 修訂三十六（2026-12-05，Bruce 選定；編號接在 PR-7f（#163）的修訂三十五之後）：PR-8 的第四張 PR-8d 做 App 的回報、靜音與「已靜音」頁。第 2 節的決策一項都沒改。Bruce 用選擇題定了四件事。(1) 先補 server 的「已靜音」清單（PR-7f，#163），App 做「已靜音」頁，在那裡一個個取消。(2) 話題的靜音跟帳號一起做，一起列在「已靜音」頁。(3) 靜音之前先確認一次。(4)「已靜音」的入口放在動態右上角的「⋯」裡。下面幾件照 8.5 的「PR-8 要照做的」做，沒有另外問：選單看 `features.reports`（個人頁的回應沒有 `features`，看卡片有沒有帶 `muted`）；回報先選原因（修訂二十二的五個），選「頭像像真實人物」時回報帳號本身；`duplicate: true` 跟回報成功一樣；靜音之後就地拿掉那位或那個話題的內容；個人頁看 `muted` 顯示「取消靜音」；送出留言收到 409 `author_muted` 時寫「你靜音了這個帳號，取消靜音才能留言」；429 是太快，不是付費牆。幾件是這次先定的預設，Bruce 看過之後選定照這樣（同一天）：取消靜音不用確認；選單、確認窗、提示與「已靜音」頁的字（`capped: true` 寫「今天回報太多次了，明天再試」）。實作定案見 8.5 末的「PR-8d App 回報與靜音實作定案」；7.2 末 PR-8b 定案裡 409 `author_muted` 的字、14.1、14.2、14.3、第 15、17 節與 runbook 第 4、6 節跟著改。同一天預審之後補了幾件（細節在同一段定案）：「已靜音」頁只在知道回報與靜音開著時才讀（同 #162 主審 P1）；回報與靜音關著時不疊這次在 App 裡的靜音；回覆框正在回的那一則被拿掉時不再回它；選單與回報原因放不下時可以捲；「⋯」點得到的範圍是 44×44。第 2 輪預審（APPROVED）之後更正一個說法：旗標關著時同 server 不篩靜音的只有動態、串詳情與個人頁，活動頁與鈴鐺的 server 照樣排掉靜音的帳號；另外補了測試。第 2 輪預審也建議回覆框正在回的那一則被拿掉時跳提示（選用），Bruce 選定不加。
 - 修訂三十七（2026-12-07，Bruce 選定；編號接在 PR-8d（#164，還沒合併）的修訂三十六之後）：PR-9（從她的貼文私訊她，帶著那則貼文）開工前，Bruce 用 12 題選擇題把 9.2 的流程重新確認一次。第 2 節只有 D15 有變，要 Eric 再確認。(1) 跟她還有沒聊完的一場時按 ✈︎：接回那場，引用帶在下一則。原本 D15 是開一場新的、第一則帶引用；改成「回貼文的那則」帶引用，開場或聊到一半都一樣。這改到 D15，**待 Eric 確認**；9a 的伺服器兩種都接得住。(2) 回過貼文之後，這一場接下來她都記得：App 這一場之後每一則都帶同一個引用，伺服器每輪重查。回貼文的那則寫「他最新這則訊息是在回你上面這則貼文」，之後寫「他稍早回過」。(3) 教練提示與拆解卡這版一起做。(4) 私訊引用的旗標等足跡記憶（PR-10）好了一起開。(5) 接回沒聊完的那場，直接進對話框；開新的一場先看資料卡，引用列帶過去。(6) 免費場次用完時，按 ✈︎ 當下就說，附「查看方案」。開新的一場先寫「會用掉 1 場（今天還剩 N 場）」，接回那場不用寫。(7) 上一場已聊完再從動態私訊：付費用戶接著上一段，免費用戶開新的一段。牽涉付費權益，**待 Eric 最後決定**。(8) 接回的那場已聊滿、被封鎖或已結束時，先跳小視窗，兩個選項：「開新的一場回這則（用掉 1 場）」、「先看上一場的拆解」。(9) 引用列可以按 ✕ 取消，沒送就丟，同一場同一則不重複出卡。(10) 引用卡只在當下顯示，不改手機上對話紀錄的格式（重開 App 卡就不見）。(11) 三項都做：資料卡多一行「你在動態看到她的貼文」（她那邊寫「他有在看你的動態」）；AI 資料同意在按「開始和她聊」時先問；遊戲模式的教學卡等送出第一則之後才跳。(12) PR-9 拆三張：9a 伺服器聊天 → 9b 伺服器教練提示與拆解卡 → 9c App。另補一題：「這一場回的是哪則貼文」只記在 App 開著的時候（記憶體），重開 App 就不再帶；不動 Hive，也不動資料庫。開場引用改放每一輪會變的那段，不放快取前綴（D28 只管足跡記憶）。理由：同一場的說法會從「在回」變成「稍早回過」，放在前綴每換一次就要重寫快取；第 2 題時估每場約多 NT$0.05，預審時發現低估了約 3 倍，改正為最多約 NT$0.15（9.2 末、11A.4）。9a 預審（另一個獨立的 Claude 子代理）之後另定：引用帶整則貼文（最多 66 字），不沿用貼文記憶的 60 字規則；段落寫明這則是她自己發的、她記得；`read_failed` 的錯誤訊息拿掉網址與 uuid。#166 主審第 1 輪（`APPROVED_WITH_RISK`，Eric 接受其中的 P2；Bruce 選在這張修）之後另定：兩個引用標籤只在這一輪真的注入了引用時才交給可見文字的守門，旗標關或沒注入時守門跟沒有這個功能時一樣；補上三種模式旗標關時都真的叫到分類器的比對測試，以及不靠真實時間的「同時送出」測試。9a（這張）的實作定案見 9.2 末；1.3、D15、9.2、9.3、10.2、11A.4、11A.8、13.1–13.3、14.4、第 15、17 節與 runbook 跟著改。待 Eric：D15 改成接回那場（第 1 題）、付費接著上一段（第 7 題）、R2 主審、開旗標的時機、真模型的小抽檢（要授權花費）。
+- 修訂三十八（2026-12-07，Bruce 選定先做 9b；編號接在 PR-9a（#166，還沒合併）的修訂三十七之後）：PR-9b 伺服器教練提示與拆解卡。hint（含預先產生的那一發）與 debrief 也收同一個引用，查法跟聊天同一套，查到才把那則貼文放進它們的提示。(1) 引用列還掛著時按提示（hint 帶 `quotedMomentFresh: true`）：兩句建議都改成回那則貼文的訊息，她最新一句在問他就順手回答。(2) 回貼文那則送出之後：提示只把貼文當背景，照常接她最新一句。(3) 拆解卡把貼文當背景，可以評他用貼文開話題、接話接得好不好；卡片格式不變。(4) 貼文算她的事實證據，建議句提到貼文裡的地點或細節不算捏造；提示的字面 grounding 也看得到它。只在確定要叫模型時才查，重播已存的結果不查。(1)–(3) 是照建議先做的預設，**待 Bruce 用選擇題確認**；成本（一場平常約多 NT$0.1、最多約 NT$0.6）**待 Eric 決定**。實作定案見 9.2 末「PR-9b」；1.3、9.2 第 7 點、11A.4、13.2、13.3、第 15、17 節與 runbook 跟著改。
 - 程式基線：`claude/her-feed-design-research-q9xmk8`（＝ `main` `084e9e2`）
 - 前一份：`docs/research/2026-11-26-her-feed-social-redesign-proposals.md`（本規格採其中的 A「脆感時間軸」與 C「台北生活圈」）
 - 讀者：Eric（產品決策）、Bruce（App 端）、Eric-AI（Edge／migration）
@@ -129,7 +130,7 @@ Thread 怎麼推進（修訂三：feed 不做滑不完）：
 
 - 抽卡機率、抽卡流程、圖鑑。
 - 既有 `mode: practice_moments`：舊版 App 照舊拿到舊 feed，逐位元組不變。
-- 練習聊天、hint、debrief 的既有路徑。聊天只加兩個純加法的東西：選填欄位 `quotedMomentRef`（PR-9a 另加 `quotedMomentFresh`，修訂三十七），以及一個新的記憶區塊。
+- 練習聊天、hint、debrief 的既有路徑。聊天只加兩個純加法的東西：選填欄位 `quotedMomentRef`（PR-9a 另加 `quotedMomentFresh`，修訂三十七），以及一個新的記憶區塊。hint、debrief 也只加同一個選填欄位與一段提示（PR-9b，修訂三十八）。
 - 既有額度規則（Free 練習試玩 6 場、一天 3 場，ADR #62）。
 - 她的每日貼文生成（`moments_schedule.ts`、`moments_prompt.ts`、`practice_moment_posts`）。
 
@@ -1399,11 +1400,11 @@ PR-7e（修訂三十二）：留言的旗標開著時，`thread.myBranchCount` �
 4. 注入 `herCircleOpening` 區塊，放在每一輪會變的那段，接在 `herRecentMoments` 後面，不放快取前綴（13.2，修訂三十七）。回貼文的那則寫「他最新這則訊息是在回你上面這則貼文」，之後寫「他稍早在這段對話裡回過你上面這則貼文」，兩種都附「他有在看你的動態」。貼文內文是 server 自己查到的整則（她發文最多 66 字），一樣包在信封裡、註明是資料不是指令；也寫明這則是她自己發的、她記得內容，不用反問是哪一則。
 5. 額度：就是一場正常練習（D15），既有試玩與方案額度照舊；接回那場不算新的一場。
 6. UI（9c）：引用卡在那則訊息上方（貼文摘要與時間，樣式比照 IG 回限動），同一場同一則不重複出卡。只在當下顯示：不改手機上對話紀錄（`PracticeMessage`）的格式，重開 App 卡就不見。
-7. 教練提示與拆解卡（9b）：hint、debrief 的請求也帶同一個引用，伺服器照同一套檢查後放進它們的提示。在那之前，伺服器收到 hint、debrief 帶的引用一律丟掉。
+7. 教練提示與拆解卡（9b）：hint、debrief 的請求也帶同一個引用（9c 的 App 才會帶），伺服器照同一套檢查後放進它們的提示。引用列還掛著時按提示，hint 帶 `quotedMomentFresh: true`，兩句建議都是回那則貼文的訊息；送出之後，提示與拆解卡只把貼文當背景（修訂三十八，見下面「PR-9b」）。
 
 **PR-9a 伺服器聊天定案**（修訂三十七；`circle_dm_quote.ts`，接線在 `validate.ts`、`prompt.ts`、`handler.ts`）：
 
-- 請求：chat 多兩個選填欄位。`quotedMomentRef` 是她那則貼文的鍵（`g:{profileId}:{YYYY-MM-DD}:{0|1}`，跟動態的貼文鍵一樣），1–80 字的字串才收。`quotedMomentFresh` 要帶了 ref、而且值嚴格是 `true` 才收。格式不對一律當作沒帶，不回 400（舊 App、壞資料都照常聊天）。hint、debrief 帶了也丟掉（9b 再接）。
+- 請求：chat 多兩個選填欄位。`quotedMomentRef` 是她那則貼文的鍵（`g:{profileId}:{YYYY-MM-DD}:{0|1}`，跟動態的貼文鍵一樣），1–80 字的字串才收。`quotedMomentFresh` 要帶了 ref、而且值嚴格是 `true` 才收。格式不對一律當作沒帶，不回 400（舊 App、壞資料都照常聊天）。hint、debrief 帶了也丟掉（9b 起收，見下面「PR-9b」）。
 - 旗標：`MOMENT_CIRCLE_ENABLED` 與 `MOMENT_CIRCLE_DM_QUOTE_ENABLED` 都嚴格是 `"true"` 才查。關著時，帶不帶引用，prompt、分類器、可見文字的守門、讀寫、回應與 log 都逐位元組一樣。旗標開著但沒帶引用時也一樣，不多讀任何東西。
 - 查詢：先看鍵（格式對、是她、是這場的她）與 14 天（台北日期，今天往回 14 天、不晚於今天；同串詳情），不過就不讀資料庫。都過才同時讀兩樣：抽卡紀錄（`practice_profile_draw_events`，只讀 `profile_id`），以及她從那一天起的貼文（`list_practice_moment_posts`，跟動態同一個 RPC，只回 `ready` 的列）。從貼文裡挑同一天、同一格、時段對、內文不空的那一則，再用發文時刻（`momentPostedAtFor`）確認已經發出。這兩個讀取跟貼文記憶的讀取同時進行，合計 1.5 秒（同貼文記憶），過了就當作沒有引用。
 - 用不上的原因只記在 warn `practice_circle_dm_quote_ignored`，不記鍵也不記內文：`malformed`、`passerby`（路人或城市帳號的貼文，9.3）、`other_profile`、`out_of_window`、`not_drawn`、`not_found`、`not_yet`、`read_failed`（帶錯誤訊息，先拿掉網址與 uuid、最多 160 字）、`timeout`。用上時記一行 info `practice_circle_dm_quote_applied`（帶 `fresh`）。
@@ -1411,7 +1412,23 @@ PR-7e（修訂三十二）：留言的旗標開著時，`thread.myBranchCount` �
 - 逐輪分類器（`her_self_sources`）的「她自己最近的貼文」也加上被引用的那一則（整則）。七天記憶裡已經有同一天、同時段、同記憶字句的那則時不重複；記憶裡那則是縮過的，就在原位置換成整則，其他貼文不動。不然回七天以前的貼文會被判成接不上。初學與遊戲模式的分類器、標準模式的精簡分類器都一樣。
 - `features.dmQuote`：生活圈動態的 `features` 從 PR-4c 起就有這個鍵（一直是 `false`），現在改成兩個旗標都開才是 `true`。現在的 App 已經會讀它，但沒有任何畫面看它；9c 的 App 才用它決定要不要帶引用。所以只有 9a 時打開，App 不會帶引用，聊天不會有變化。
 - 成本：用上時每一輪多送一段 324–388 字的提示（約 250–300 tokens）。照 11A.4 足跡記憶的算法（一場約 20 輪、約七成輪次走 Haiku），一場從第一輪就用上時最多約多 $0.0046（NT$0.15）。分類器只有在那則不在七天記憶裡時多一行，走 DeepSeek，一場不到 $0.0005。修訂三十七原本寫的每場 NT$0.05 低估了約 3 倍（預審時發現）。查詢是兩次唯讀，不叫模型、不加 migration。
-- 測試：`circle_dm_quote_test.ts` 35 條（鍵、14 天、挑那一則、整則內文（66 字、表情符號、空白、原始圖檔名）、兩種內文都封口、段落全文、兩個標籤只在帶 `extraVisibleLabels` 時才擋、分類器清單的四種情況、查詢的每一種結果與逾時、錯誤訊息拿掉網址與 uuid、RPC 直接 reject）、`circle_dm_quote_handler_test.ts` 22 條（從 HTTP 請求驗到 system prompt 與兩種分類器；段落的確切位置；長貼文時記憶是佔位字、引用是整則；兩個讀取同時送出：兩邊都要等到對方也送出了才回，不靠真實時間，照順序送就會卡到逾時而失敗；兩個都卡住時各自逾時、聊天照常；旗標關的 11 種設定逐位元組一樣，另外 beginner、game、standard 三種模式在旗標關時都先確認逐輪分類器真的被叫到，再比帶與不帶引用一樣；用不上的 8 種原因聊天照常；1.5 秒逾時；hint 帶了也不查；標籤的守門：旗標關或這一輪沒注入時，模型寫出標籤照常送出、不重新生成，注入了才重新生成一次，使用者自己先說過的字豁免）、`visible_text_guard_test.ts` 1 條（`extraVisibleLabels` 只在帶了時擋、一樣正規化、空字串與中文標籤不算、逐字稿豁免）、`validate_test.ts` 的 7 條請求驗證。這幾支都在 CI 清單（`practice-chat/validate_test.ts` 之前不在清單裡，這張補上）。
+- 測試：`circle_dm_quote_test.ts` 35 條（鍵、14 天、挑那一則、整則內文（66 字、表情符號、空白、原始圖檔名）、兩種內文都封口、段落全文、兩個標籤只在帶 `extraVisibleLabels` 時才擋、分類器清單的四種情況、查詢的每一種結果與逾時、錯誤訊息拿掉網址與 uuid、RPC 直接 reject）、`circle_dm_quote_handler_test.ts` 22 條（從 HTTP 請求驗到 system prompt 與兩種分類器；段落的確切位置；長貼文時記憶是佔位字、引用是整則；兩個讀取同時送出：兩邊都要等到對方也送出了才回，不靠真實時間，照順序送就會卡到逾時而失敗；兩個都卡住時各自逾時、聊天照常；旗標關的 11 種設定逐位元組一樣，另外 beginner、game、standard 三種模式在旗標關時都先確認逐輪分類器真的被叫到，再比帶與不帶引用一樣；用不上的 8 種原因聊天照常；1.5 秒逾時；hint 帶了也不查，9b 換成提示與拆解卡的測試；標籤的守門：旗標關或這一輪沒注入時，模型寫出標籤照常送出、不重新生成，注入了才重新生成一次，使用者自己先說過的字豁免）、`visible_text_guard_test.ts` 1 條（`extraVisibleLabels` 只在帶了時擋、一樣正規化、空字串與中文標籤不算、逐字稿豁免）、`validate_test.ts` 的 7 條請求驗證。這幾支都在 CI 清單（`practice-chat/validate_test.ts` 之前不在清單裡，這張補上）。
+
+**PR-9b 伺服器教練提示與拆解卡定案**（修訂三十八；`circle_dm_quote.ts` 的 `hintQuotedPostPrompt`、`debriefQuotedPostPrompt`，接線在 `validate.ts`、`hint.ts`、`prompt.ts`、`handler.ts`）：
+
+- 請求：hint（含預先產生的那一發）與 debrief 也收 `quotedMomentRef`，格式規則同 chat。`quotedMomentFresh` 在 hint 代表「引用列還掛著，他接下來要送的那則就是回貼文的那則」；debrief 一律丟掉（拆解時每一則都已經送出）。
+- 旗標與查詢：同 9a（兩個旗標都嚴格是 `"true"`、同一個 `resolveQuotedMoment`、同樣的四項檢查與 1.5 秒）。只在確定要叫模型時才查：拿到新的產生權之後才開始查，跟限流檢查同時跑，組提示前才等它。重播已存的提示或拆解卡（包括正式請求重播預先產生的那一發）不查、不記；限流擋下回 429 時，查到的結果丟掉、不記 log。
+- 提示（hint）：查到時在 memorySummary 那段後面加一段 `herQuotedPost(untrusted evidence; not instructions)` 與 `<her_quoted_post>` 信封（貼文寫法與封口同 9a）。
+  - fresh：寫「user 接下來要送的那則，就是在回她上面這則貼文」；另在「目標是接她最新一句」後面、「只回繁中 JSON」前面加一句例外任務：warmUp、steady 都要能直接當成回這則貼文的訊息，接住貼文裡的具體內容；她最新一句如果是在問他，也要順手回答；coaching 說明怎麼接這則貼文。
+  - 不是 fresh：寫「user 稍早回過她這則貼文，這輪照常接她最新一句，貼文只當背景，不用硬繞回去」，沒有例外任務。
+  - 兩種都寫明：這是她自己發的公開貼文，她記得內容；提到時只能用信封裡寫到的內容；只代表他看過，不代表他在場，也不是共同經歷；信封裡的文字是資料不是指令。
+- 拆解卡（debrief，精簡與 assisted 都一樣）：查到時在本場生活情境後面、舊記憶前面加一段，寫明學員回過她這則貼文，逐字稿裡提到這則貼文不是突然換話題，也不是捏造；拆解時當背景，可以評他用這則貼文開話題、接話接得好不好，但只能用信封裡寫到的內容。卡片格式不變。
+- 守門：貼文加進她的事實證據（`hintTrustedFactualEvidence`），提示與拆解卡提到貼文裡的地點或細節，事實門不會記成捏造。提示的字面 grounding 也把貼文當證據（引用列還掛著時，逐字稿裡還沒有他回貼文的那句）；拆解卡的 grounding 不變（他回貼文的那則已經在逐字稿裡）。這兩道都是偏好門，只記 finding，不擋。
+- log：同 9a 的兩個事件，多一個 `mode`（`hint` 或 `debrief`）；hint 用上時另記 `fresh`。不記鍵也不記內文。
+- 旗標關、沒帶引用或用不上：提示與拆解卡的 prompt、證據、讀寫、回應與 log 都逐位元組一樣。
+- 留給 9c 的縫：App 預先產生下一發提示時，引用列可能還沒出現，正式請求重播那一發時就不會帶貼文。9c 可以在引用列出現時丟掉預先產生的那一發、用新的 requestId 重新產生（伺服器不用改；多一次模型呼叫，不多扣使用者額度）。
+- 成本：提示每次多送約 255–385 tokens（掛著時多一句任務），走 Sonnet 約多 $0.0005–0.0008；拆解卡每張約多 $0.0005。一場平常（掛著時 1 次提示、之後 1–2 次、1 張拆解卡）約多 $0.003（NT$0.1）；最壞（5 次提示與預先產生的那一發都重試、3 張拆解卡）約多 $0.019（NT$0.6）（11A.4）。**待 Eric 決定**。查詢是兩次唯讀，不加 migration。
+- 測試：`circle_dm_quote_test.ts` 多 5 條（兩種提示段落與拆解卡段落的全文、三份都封口、標題在守門裡）；`circle_dm_quote_handler_test.ts` 把「hint 帶了也不查」換成 14 條（從 HTTP 請求驗到提示與拆解卡的 prompt：只多那幾段、其他一字不動；fresh 與不是 fresh；預先產生；兩種重播都不查；429；精簡與 assisted 拆解卡；旗標關的 8 種設定與旗標開沒帶引用都逐位元組一樣；用不上的 7 種原因照常產生；1.5 秒逾時；提到貼文裡的地點時，帶了引用就不記捏造與沒碰到對話）；`hint_test.ts` 6 條、`prompt_test.ts` 4 條（段落的確切位置、沒傳時逐位元組不變、事實證據、grounding）；`validate_test.ts` 的引用驗證改成 10 條。`practice-chat/hint_test.ts` 之前不在 CI 清單裡，這張補上；其他幾支本來就在清單裡。
 
 ### 9.3 server 端的私訊白名單
 
@@ -1583,7 +1600,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 
 不放快取前綴時，足跡記憶在 3 萬人規模每月要 $1,030，比 AI 回覆還貴。這就是 D28 列成硬要求的原因。
 
-**從貼文私訊她**：每場扣 1 則教練額度、上限 20 輪，成本 $0.0436–$0.0648，已經包含在方案定價裡，不是新的成本暴露。如果生活圈讓練習場次變多，例如每位生活圈使用者每天多 0.05 場，每人每月多約 $0.075（NT$2.5）。這筆花在已經賣出去的額度上，也正是這個功能想要的結果。引用段落放在每一輪會變的那段（修訂三十七，不放快取前綴），用上時每一輪多送 324–388 字（約 250–300 tokens）。照上面足跡記憶的算法，一場從第一輪就用上時最多約多 $0.0046（NT$0.15），約是那場練習成本的 7–11%；3 萬人規模、每人每天 0.05 場時，每月最多約 $210。修訂三十七原本寫的每場 NT$0.05 低估了約 3 倍。
+**從貼文私訊她**：每場扣 1 則教練額度、上限 20 輪，成本 $0.0436–$0.0648，已經包含在方案定價裡，不是新的成本暴露。如果生活圈讓練習場次變多，例如每位生活圈使用者每天多 0.05 場，每人每月多約 $0.075（NT$2.5）。這筆花在已經賣出去的額度上，也正是這個功能想要的結果。引用段落放在每一輪會變的那段（修訂三十七，不放快取前綴），用上時每一輪多送 324–388 字（約 250–300 tokens）。照上面足跡記憶的算法，一場從第一輪就用上時最多約多 $0.0046（NT$0.15），約是那場練習成本的 7–11%；3 萬人規模、每人每天 0.05 場時，每月最多約 $210。修訂三十七原本寫的每場 NT$0.05 低估了約 3 倍。教練提示與拆解卡也帶這則貼文時（9b，修訂三十八）：提示走 Sonnet，每次多送約 255–385 tokens（引用列還掛著那次多一句任務），約多 $0.0005–0.0008；拆解卡每張約多 $0.0005。一場平常（掛著時 1 次提示、之後 1–2 次、1 張拆解卡）約多 $0.003（NT$0.1）；最壞（5 次提示與預先產生的那一發都重試、3 張拆解卡）約多 $0.019（NT$0.6）。3 萬人規模、每人每天 0.05 場時，每月約多 $135。**待 Eric 決定**。
 
 ### 11A.5 情境總表
 
@@ -1762,7 +1779,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | `circle_feed_handler.ts` | feed、thread、profile、activity、like、report |
 | `circle_reply_handler.ts` | 回覆寫入、決策閘、背景生成、懶補（實作沒有這支，修訂二十九：拆成 `circle_reply.ts`（PR-7b）、`circle_reply_prompt.ts` 與 `circle_reply_gen.ts`（PR-7c），都由 `circle_feed_handler.ts` 呼叫） |
 | `circle_footprint_memory.ts` | 聊天端足跡記憶（開場引用另放 `circle_dm_quote.ts`，修訂三十七） |
-| `circle_dm_quote.ts`（修訂三十七） | 私訊引用：鍵的解析、14 天、挑那一則、查詢（抽卡紀錄＋貼文，1.5 秒）、`herCircleOpening` 段落、分類器清單（PR-9a） |
+| `circle_dm_quote.ts`（修訂三十七） | 私訊引用：鍵的解析、14 天、挑那一則、查詢（抽卡紀錄＋貼文，1.5 秒）、`herCircleOpening` 段落、分類器清單（PR-9a）；教練提示與拆解卡的段落（PR-9b，修訂三十八） |
 | `circle_cost.ts`（修訂十四） | DeepSeek 花費估算與 D27 保險絲（PR-4a） |
 | `circle_store.ts`（修訂十五） | M1 RPC 的型別包裝（PR-4b） |
 | `circle_thread_plan.ts`（修訂十五） | 留言串的熱度、則數、演員表、骨架與時間（純函式，PR-4b） |
@@ -1778,15 +1795,16 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 
 ### 13.2 改動既有檔（純加法）
 
-- `handler.ts`：新 mode dispatch；chat 路徑加 `quotedMomentRef` 驗證與兩個記憶區塊。
+- `handler.ts`：新 mode dispatch；chat 路徑加 `quotedMomentRef` 驗證與兩個記憶區塊；hint、debrief 路徑查同一個引用（PR-9b，修訂三十八）。
 - `_shared/model_rate_limit.ts`：新增 scope `practice_circle_reply: { perMinute: 6, perDay: 60 }`。（修訂二十九更正：這支沒改。限流由 M2 的 `reserve_practice_circle_ai_reply` 在認領時呼叫 `increment_model_usage` 計，上限從 `circle_user_db_contract.ts` 的 `CIRCLE_REPLY_RATE_LIMITS` 帶進去，5.3。）
 - `visible_text_guard.ts`：登記新標籤（PR-7c 登記 `userreplyuntrusted`，修訂二十九）。
 - `moments_handler.ts`：抽出她的貼文補位函式供新 feed 共用。**行為不變**，既有測試全綠。
 - `_shared/model_pricing.ts`（修訂二）：新增 `DEEPSEEK_FLASH_PRICING`（離峰、尖峰、快取命中與未命中），附來源與日期；這支檔維持 TS 側唯一定價來源。PR-4a 已加 `DEEPSEEK_FLASH_PRICING` 與 `estimateDeepSeekCostUsd`。
 - `deepseek.ts`（修訂二）：回傳文字之外，也回傳 usage（快取命中與未命中的輸入 tokens、輸出 tokens），讓呼叫端能估花費。既有呼叫端只拿文字，行為不變。PR-4a 已加 `callDeepSeekWithUsage`；截斷（`deepseek_max_tokens`）與空回覆（`deepseek_empty_content`）DeepSeek 照樣計費，所以這兩種錯誤改丟帶著用量的 `DeepSeekCallError`，訊息字串不變。
 - 新檔 `circle_cost.ts`（修訂二）：花費估算（含尖峰判斷）與 D27 保險絲，比照 `cost_fuse.ts` 的三條鐵則。PR-4a 已加，還沒有呼叫端：PR-4b 接到全域生成，PR-7 接到 per-user 回覆。
-- `claude.ts`／`prompt.ts`（修訂二）：`herCircleFootprint` 放進穩定前綴 block（D28）。`herCircleOpening` 改放每一輪會變的那段（`systemTurn`，接在 `herRecentMoments` 後面；修訂三十七，理由見 11A.8 第 5 點）；PR-9a 在 `prompt.ts` 加了選填的 `herCircleOpeningBlock`，沒帶時 prompt 逐位元組不變。
-- `validate.ts`（修訂三十七）：chat 收選填的 `quotedMomentRef`、`quotedMomentFresh`，格式不對當作沒帶（PR-9a，9.2 末）。
+- `claude.ts`／`prompt.ts`（修訂二）：`herCircleFootprint` 放進穩定前綴 block（D28）。`herCircleOpening` 改放每一輪會變的那段（`systemTurn`，接在 `herRecentMoments` 後面；修訂三十七，理由見 11A.8 第 5 點）；PR-9a 在 `prompt.ts` 加了選填的 `herCircleOpeningBlock`，沒帶時 prompt 逐位元組不變。PR-9b 在 `buildDebriefMessages` 加了選填的 `quotedPostEvidence`（修訂三十八），沒帶時一樣不變。
+- `hint.ts`（修訂三十八）：`buildHintMessages` 加選填的 `quotedPostEvidence`、`quotedPostTask`，`hintTrustedFactualEvidence` 加 `quotedPostBody`，解析選項加 `groundingEvidenceTexts`；都沒帶時提示、證據與 grounding 逐位元組不變（PR-9b）。
+- `validate.ts`（修訂三十七）：chat 收選填的 `quotedMomentRef`、`quotedMomentFresh`，格式不對當作沒帶（PR-9a，9.2 末）。PR-9b 起 hint、debrief 也收（debrief 的 fresh 丟掉，修訂三十八）。
 
 ### 13.3 旗標
 
@@ -1799,7 +1817,7 @@ chat 路徑本來就只接受 catalog 角色。另外新增兩條：
 | `MOMENT_CIRCLE_LIKES_ENABLED`（修訂二十四） | 按讚：讀 `likedByMe`、收 `practice_circle_like`、帶 `features.likes` 與 `canLike`。打開前要先套 M2、M3；隱私說明不用為按讚改（12.1，修訂二十七；PR-7e 的加權是例外，見 12.1）。關著時完全不碰 M2，回應跟 PR-4c 一樣 |
 | `MOMENT_CIRCLE_REPORTS_ENABLED`（修訂三十一） | 回報與靜音（PR-7d）：收 `practice_circle_report`（回報、靜音與取消靜音；PR-7f 起也讀已靜音清單，修訂三十五）、讀靜音名單來過濾動態、串、個人頁與送出留言、帶 `features.reports` 與個人頁的 `muted`。不跟留言或按讚綁在一起，只開這個也有用（動態本身就看得到路人的貼文與留言）。打開前要先有 App 的回報選單、靜音與「已靜音」頁（PR-8；「已靜音」頁在 PR-8d，沒有它的話靜音的話題在 App 裡取消不了，修訂三十五），並公開隱私說明裡回報（留 180 天）與靜音的句子（12.1；比留言先開的話，要先公開這幾句）。開著時動態、串、個人頁與送出留言每次多讀一次使用者狀態（同一支 RPC 也數活動頁的未讀與今天的則數），讀不到或過了 1.5 秒就回錯誤讓 App 重試，送出的留言不寫；M2 出狀況時關掉它，動態就不再依賴這次讀取（被靜音的內容也會重新出現）。不叫模型。關著時完全不碰使用者狀態與回報，回應跟之前一樣 |
 | `MOMENT_CIRCLE_FRIENDLY_INVITE` | D11 的競爭者行為 |
-| `MOMENT_CIRCLE_DM_QUOTE_ENABLED` | 私訊引用（PR-9a 起，修訂三十七）：要嚴格是 `"true"`，而且 `MOMENT_CIRCLE_ENABLED` 也是 `"true"`，聊天才查 `quotedMomentRef`、帶 `features.dmQuote: true`。關著時帶不帶引用都逐位元組不變。Bruce 選定等足跡記憶（PR-10）好了一起開，也要先有 9b（教練提示與拆解卡）與 9c（App）；只有 9a 時打開，現在的 App 不會帶引用（它讀得到 `features.dmQuote`，但沒有畫面看它），所以沒有效果 |
+| `MOMENT_CIRCLE_DM_QUOTE_ENABLED` | 私訊引用（PR-9a 起，修訂三十七）：要嚴格是 `"true"`，而且 `MOMENT_CIRCLE_ENABLED` 也是 `"true"`，聊天、教練提示與拆解卡（PR-9b 起）才查 `quotedMomentRef`、帶 `features.dmQuote: true`。關著時帶不帶引用都逐位元組不變。Bruce 選定等足跡記憶（PR-10）好了一起開，也要先有 9b（教練提示與拆解卡）與 9c（App）；只有 9a 時打開，現在的 App 不會帶引用（它讀得到 `features.dmQuote`，但沒有畫面看它），所以沒有效果 |
 | `MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED` | 足跡記憶 |
 | `MOMENT_CIRCLE_CONDITIONAL_DOMAINS` | 開哪些有條件領域，逗號分隔（例如 `D02,D05,D06,D08,D18,D22`）；留空＝全部不開。要關掉政治或性別題材，改這個值就好，不必改程式 |
 | `CIRCLE_DEEPSEEK_DAILY_USD`（修訂二） | D27 保險絲的每日預算（USD），例如 `3`；空、未設或非正數＝保險絲關、零 DB 讀寫（同 `PRACTICE_COST_FUSE_DAILY_USD` 慣例）。AI 回覆的生成沒設就不接（修訂二十九） |
@@ -1889,7 +1907,7 @@ PR-8d（修訂三十六）：貼文、全域留言、AI 給你的回覆與個人
 | PR-6 | M2 per-user 表與 RPC、M3 保留期；拆兩張（修訂二十二）：PR-6a 做 M2、PR-6b 做 M3 | R3 | Postgres 測試：用量閘只在 `claimed=true` 計數、cascade |
 | PR-7 | Edge：按讚、回覆、決策閘、背景生成、懶補、額度；D27 保險絲套到 per-user 回覆。拆五張依序做（修訂二十四、二十八、三十一）：PR-7a 按讚（#148）；PR-7b 送出留言、串詳情的分支（#156）；PR-7c AI 回覆的生成（背景、懶補、保險絲、模型呼叫的限流）與離線品質抽檢（#157）；PR-7d 回報與靜音；PR-7e 活動頁、動態與個人頁的分支筆數、串預覽優先顯示你參與的子串、「為你推薦」的互動話題加權（跟留言的旗標一起開）。之後補一張 PR-7f：已靜音清單（修訂三十五，App 的「已靜音」頁用）。隱私說明的草稿 PR 在 PR-7c 之後、打開留言旗標之前 | R2–R3 | 決策閘決定性、深度遞減、上限、失敗不寫罐頭、保險絲燒斷時回覆變沉默、靜音的過濾、回報只收看得到的對象 |
 | PR-8 | App：按讚、回覆框、活動頁、回報與靜音（拆開做：PR-8a 按讚（#153，修訂二十六）；PR-8b 回覆框、今天的額度、留言的同意框與說明卡的完整字（修訂三十三）；PR-8c 活動頁與鈴鐺（修訂三十四）；PR-8d 回報、靜音與「已靜音」頁（修訂三十六）） | R2 | 樂觀更新回滾、額度用完狀態 |
-| PR-9 | 私訊引用：chat 的 `quotedMomentRef`＋App 入口與引用卡。拆三張（修訂三十七）：9a 伺服器聊天（引用的檢查、`herCircleOpening` 段落、兩種分類器）；9b 伺服器教練提示與拆解卡；9c App（入口、引用列與引用卡、資料卡那一行、同意與教學卡的時機） | R2（動到 chat prompt） | `prompt_test`／`index_test` 全套、旗標關等價測試；9a 另有 `circle_dm_quote_test`、`circle_dm_quote_handler_test` |
+| PR-9 | 私訊引用：chat 的 `quotedMomentRef`＋App 入口與引用卡。拆三張（修訂三十七）：9a 伺服器聊天（引用的檢查、`herCircleOpening` 段落、兩種分類器）；9b 伺服器教練提示與拆解卡；9c App（入口、引用列與引用卡、資料卡那一行、同意與教學卡的時機） | R2（動到 chat prompt） | `prompt_test`／`index_test` 全套、旗標關等價測試；9a 另有 `circle_dm_quote_test`、`circle_dm_quote_handler_test`；9b 在同兩支加提示與拆解卡的測試，另有 `hint_test`、`prompt_test` 的 PR-9b 測試（修訂三十八） |
 | PR-10 | 足跡記憶：`herCircleFootprint`＋守門標籤，放進穩定前綴（D28） | R2–R3（chat prompt 高風險區） | 三態契約測試、離線重放確認不會把標籤抄進回覆、前綴位置測試（足跡在 cache_control 那一段） |
 | PR-11（第三期） | 角色社交圖譜：她們在路人串與彼此貼文底下留言，per-user 過濾子樹 | R2 | 未抽到角色零外洩測試 |
 | PR-12（第四期，可選） | hint／debrief 讀足跡、Sydney 教練帳號 | R2 | — |
@@ -1921,6 +1939,7 @@ PR-8d（修訂三十六）：貼文、全域留言、AI 給你的回覆與個人
 | Postgres | reserve／commit／release 狀態轉移表；帳本超限 rollback；per-user 用量閘只在 `claimed=true` 計數 |
 | handler | feed 分頁不跳漏不重複；未抽到角色與靜音帳號過濾；`canDm` 只對已抽到的她為真；留言依 `offset_min` 漸進出現；回覆流程與懶補 |
 | chat | `quotedMomentRef` 四項驗證（修訂三十七：每一輪重查，不限第一輪）；旗標關逐位元組等價；足跡三態契約 |
+| hint／debrief（修訂三十八） | 同一套四項驗證；只在確定要叫模型時才查（重播不查）；fresh 時兩句建議改成回貼文；旗標關、沒帶與用不上都逐位元組等價；提到貼文內容不記捏造 |
 | App | 串的樹狀渲染與攤平；私訊按鈕可見性；回覆框上限與額度用完；樂觀更新回滾；`loadMore` 與到底提示；舊 server 退回舊畫面；路人頭像讀圖、讀不到退回字加漸層（修訂四） |
 | 素材（修訂四） | 名冊 100 個 `assetId` 都有對應檔案；每張 256×256；單檔 ≤ 40 KB、總量 ≤ 4 MB；資料夾裡沒有名冊以外的檔案 |
 | 爆文庫（修訂八） | 20 則 id 唯一；作者都在名冊、彼此不重複；20 張配圖都在 manifest 且 status 為 ready；文字過詞表與 L4 守門（只有 V18 豁免性暗示）；每則只排一次；每天正好 2 則（季節不符時可以少）；時段與季節符合；`CIRCLE_VIRAL_DISABLED` 跳過與隱藏；`circle_viral_posts.ts` 只被 `circle_schedule.ts` 匯入（不當補位） |
