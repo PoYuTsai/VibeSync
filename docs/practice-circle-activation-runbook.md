@@ -139,7 +139,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project
 
 - 隱私說明與生活圈留言的同意換新版（規格 12.1，R3，Eric 決定）：足跡會把留言原文與按讚送進私訊的 prompt，Haiku 那幾輪送 Anthropic。順序同第 2 節：先公開新版政策、更新 App 隱私標示，再打開。
 - App 在使用者同意新版之後才送 `circleFootprintConsent: true`。現在的 App 不送，只打開伺服器的開關，聊天不會有任何變化。
-- Eric 決定成本（規格 11A.4）：每一輪都帶足跡，一場最多約多 NT$0.17；3 萬人規模每月約 $720–2,400。
+- Eric 決定成本（規格 11A.4）：每一輪都帶足跡，一場最多約多 NT$0.17；3 萬人規模每月約 $710–2,370。
 - Eric 授權花費後做過真模型的小抽檢，Haiku 與 DeepSeek 兩種輪次都要有：她會不會自然提起、會不會逐字背或一次列出；他提到她沒看到的留言時有沒有否認；越界那筆是不是冷淡但不說教；有沒有說成私下聊過或見過面；有沒有抄出 herCircleFootprint 這類標籤。
 
 到時候打開：
