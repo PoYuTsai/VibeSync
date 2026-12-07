@@ -73,7 +73,9 @@ Map<String, Object?> _item(
   String? body,
   String name = '小魚',
   String postKey = _postKey,
-  Duration ago = const Duration(hours: 3),
+  // 預設 30 分鐘前：一小時內的標籤不看日曆日，CI 在 UTC 凌晨 0–3 點跑也不會
+  // 變成「昨天 HH:mm」（`momentRelativeLabel` 的小時／昨天分界看日曆日）。
+  Duration ago = const Duration(minutes: 30),
 }) =>
     {
       'key': _node(i),
@@ -1417,7 +1419,7 @@ void main() {
       expect(find.text('阿哲按讚了你的留言'), findsOneWidget);
       expect(find.text('你：我的第 2 則'), findsOneWidget);
       expect(find.text('米米的貼文'), findsNWidgets(2));
-      expect(find.text('· 3 小時前'), findsNWidgets(3));
+      expect(find.text('· 30 分鐘前'), findsNWidgets(3));
       expect(find.text('AI 回你的第 3 則'), findsOneWidget);
       expect(find.textContaining('我的第 3 則'), findsNothing,
           reason: '你的那一則讀不到就不顯示');
@@ -1447,7 +1449,7 @@ void main() {
       expect(
         tester.getSemantics(_tile(1)),
         matchesSemantics(
-          label: '未讀，小魚回覆了你，3 小時前，你：我的第 1 則，真的！我剛剛差點融化，米米的貼文',
+          label: '未讀，小魚回覆了你，30 分鐘前，你：我的第 1 則，真的！我剛剛差點融化，米米的貼文',
           isButton: true,
           hasTapAction: true,
           onTapHint: '看那一串',
