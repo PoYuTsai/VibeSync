@@ -187,6 +187,7 @@ import { buildPracticeSceneContext } from "./life_schedule.ts";
 import { buildAcquaintanceOrigin } from "./acquaintance_origin.ts";
 import { logError, logInfo, logWarn, summarizeUser } from "./logger.ts";
 import {
+  CIRCLE_DM_QUOTE_VISIBLE_LABELS,
   hasReadOnlyReply,
   hasStageDirection,
   rejectL4UnsafeVisibleText,
@@ -240,6 +241,11 @@ import {
   herRecentMomentsPrompt,
   type MomentMemoryPost,
 } from "./moments_memory.ts";
+import {
+  classifierMomentsWithQuote,
+  herCircleOpeningPrompt,
+  resolveQuotedMoment,
+} from "./circle_dm_quote.ts";
 import { normalizeLiteralNewlines } from "./prompt_sanitizer.ts";
 import { toTraditionalChinese } from "../_shared/traditional_chinese.ts";
 import {
@@ -299,6 +305,18 @@ function circleReportsFlagOn(
   getEnv: (name: string) => string | undefined,
 ): boolean {
   return (getEnv("MOMENT_CIRCLE_REPORTS_ENABLED") ?? "") === "true";
+}
+
+/**
+ * 生活圈的私訊引用（PR-9a）：要嚴格是 "true"，生活圈的總開關也要嚴格是 "true"。關著時
+ * 聊天完全不看 `quotedMomentRef`（不讀、不記，prompt 與分類器逐位元組不變），動態的
+ * `features.dmQuote` 也是 false。
+ */
+function circleDmQuoteFlagOn(
+  getEnv: (name: string) => string | undefined,
+): boolean {
+  return (getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
+    (getEnv("MOMENT_CIRCLE_DM_QUOTE_ENABLED") ?? "") === "true";
 }
 
 /**
@@ -2604,6 +2622,8 @@ export function createPracticeChatHandler(
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
           // 回報與靜音（PR-7d）：同上；關著時不收回報、不讀靜音名單。
           reportsEnabled: circleReportsFlagOn(deps.getEnv),
+          // 私訊引用（PR-9a）：只決定 `features.dmQuote`；引用本身在聊天路徑查。
+          dmQuoteEnabled: circleDmQuoteFlagOn(deps.getEnv),
           // AI 回覆的生成（PR-7c）：自己的開關；花費跟全域生成共用 D27 的每日預算。沒設預算就不
           // 生成：per-user 的生成沒有全站的認領上限，只靠保險絲擋總花費（預審 P3-5）。
           replyGeneration: circleReplyGenFlagOn(deps.getEnv) &&
@@ -5109,6 +5129,20 @@ export function createPracticeChatHandler(
     // **fail-open**：拉不到就當作沒有貼文，聊天照常進行——記憶是加值，聊天是核心。
     // 隱私鐵則不變：貼文是全域的，輸入只有 server profile + 日期 + 題材，
     // 這裡也只用 profileId 去讀，不帶任何使用者對話或暱稱。
+    //
+    // 生活圈私訊引用（PR-9a，circle_dm_quote.ts）：旗標開著、請求帶了引用才查，跟貼文
+    // 記憶同時送（各自 1.5 秒）。旗標關著或沒帶時是 null：不讀、不記，後面的 prompt
+    // 與分類器都跟沒有這個功能時逐位元組相同。查不到或不符就忽略引用、聊天照常。
+    const quotedMomentLookup = request.quotedMomentRef !== undefined &&
+        circleDmQuoteFlagOn(deps.getEnv)
+      ? resolveQuotedMoment({
+        supabase: supabase as unknown as MomentsSupabaseClient,
+        userId: user.id,
+        profileId: request.profile.girl.profileId,
+        ref: request.quotedMomentRef,
+        now: requestNow,
+      })
+      : null;
     const herRecentMoments = await fetchHerRecentMoments({
       supabase,
       profileId: request.profile.girl.profileId,
@@ -5123,6 +5157,41 @@ export function createPracticeChatHandler(
     const herRecentMomentsBlock = herRecentMomentsPrompt(
       herRecentMoments,
       agencyMode === "on",
+    );
+    const quotedMomentResult = quotedMomentLookup === null
+      ? null
+      : await quotedMomentLookup;
+    if (quotedMomentResult !== null) {
+      if (quotedMomentResult.ok) {
+        logInfo("practice_circle_dm_quote_applied", {
+          user: summarizeUser(user.id),
+          fresh: request.quotedMomentFresh === true,
+        });
+      } else {
+        // 只記原因（與讀取錯誤），不記鍵與貼文內容。
+        logWarn("practice_circle_dm_quote_ignored", {
+          user: summarizeUser(user.id),
+          reason: quotedMomentResult.reason,
+          ...(quotedMomentResult.error !== undefined
+            ? { error: quotedMomentResult.error }
+            : {}),
+        });
+      }
+    }
+    const quotedMoment = quotedMomentResult?.ok
+      ? quotedMomentResult.post
+      : null;
+    const herCircleOpeningBlock = quotedMoment === null
+      ? null
+      : herCircleOpeningPrompt(
+        quotedMoment,
+        request.quotedMomentFresh === true,
+      );
+    // 逐輪分類器（her_self_sources）也要看得到引用的那一則，不然回比較早的貼文會被判成
+    // 接不上。沒有引用時是同一個陣列。
+    const classifierHerMoments = classifierMomentsWithQuote(
+      herRecentMoments,
+      quotedMoment,
     );
 
     // ── Phase 5 WP6：性冒犯三段階梯（Eric 2026-09-06）─────────────────────
@@ -5233,6 +5302,9 @@ export function createPracticeChatHandler(
             memorySummary: promptMemorySummary,
             timeContext: nowContext,
             herRecentMomentsBlock,
+            ...(herCircleOpeningBlock !== null
+              ? { herCircleOpeningBlock }
+              : {}),
             gameState: ledgerGameState,
             styleState: relationshipThreadState?.styleState ?? null,
             agencyMode,
@@ -5254,6 +5326,9 @@ export function createPracticeChatHandler(
             memorySummary: promptMemorySummary,
             timeContext: nowContext,
             herRecentMomentsBlock,
+            ...(herCircleOpeningBlock !== null
+              ? { herCircleOpeningBlock }
+              : {}),
             agencyMode,
             // standard 沒有 thread 寫入，也不讀 assisted 留下的狀態（規格附錄：
             // standard 的 priorDecline 一律 false）；agency 短期狀態改從逐字稿現推。
@@ -5406,6 +5481,11 @@ export function createPracticeChatHandler(
               // （旗標全關時兩者皆無，零改動）。
               ...(responsePlan || agencyDecision?.applied
                 ? { extraChineseLabels: REPLY_STYLE_HIDDEN_HEADINGS }
+                : {}),
+              // 生活圈私訊引用（#166 主審 P2）：這一輪真的注入了 herCircleOpening 才多攔
+              // 那兩個標籤；旗標關、沒帶或用不上時跟沒有這個功能時一字不差。
+              ...(herCircleOpeningBlock !== null
+                ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
                 : {}),
             },
           );
@@ -5635,7 +5715,7 @@ export function createPracticeChatHandler(
           agencyOffenseCold: offenseTurn?.stage === "cold",
           // Phase 3.5：跟 chat prompt 同一份記憶／貼文餵分類器（旗標 off 不用）。
           memorySummary: promptMemorySummary,
-          herRecentMoments,
+          herRecentMoments: classifierHerMoments,
         });
       } catch (e) {
         const mapped = mapLedgerError(getErrorMessage(e));
@@ -5780,7 +5860,7 @@ export function createPracticeChatHandler(
           request,
           reply,
           memorySummary: promptMemorySummary,
-          herRecentMoments,
+          herRecentMoments: classifierHerMoments,
           // Phase 5 WP6：旗標開著時精簡分類器多問一個 boundary（standard 也
           // 要有階梯的分類器補記來源）；未設時 prompt 與 schema 逐位元組不變。
           offenseLadder: offenseLadderOn,

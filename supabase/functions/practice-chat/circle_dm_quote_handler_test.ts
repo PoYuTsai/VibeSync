@@ -1,0 +1,861 @@
+// 生活圈私訊引用（PR-9a）的 handler 接線：從 HTTP 請求一路到 DeepSeek 的 system prompt
+// 與逐輪分類器。守的是「旗標關著時帶不帶引用都逐位元組一樣」「旗標開著時查對了才注入、
+// 查不到照常聊天」——這些是純函式測試（circle_dm_quote_test.ts）看不到的。
+//
+// NOW＝2026-06-28T04:00Z＝台北 6/28 12:00：貼文記憶的七天從 6/22 起算，引用的 14 天
+// （同串詳情）從 6/15 起算。引用 6/18 那則，就是「她的貼文記憶裡沒有、但他還能從串詳情
+// 看到」的情況（生活圈動態只列 7 天）。
+
+import {
+  assert,
+  assertEquals,
+} from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import {
+  chatBody,
+  type FakeOptions,
+  type FakeState,
+  hintBody,
+  ledger,
+  makeFake,
+  makeRequest,
+  run,
+  validHintJson,
+} from "./handler_test_fake.ts";
+import { herCircleOpeningPrompt } from "./circle_dm_quote.ts";
+
+const GIRL = "practice_girl_001";
+const QUOTE_ON = {
+  MOMENT_CIRCLE_ENABLED: "true",
+  MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true",
+};
+const OLDER_REF = `g:${GIRL}:2026-06-18:1`;
+const OLDER_BODY = "十天前下午第一次自己手沖成功了。";
+const RECENT_BODY = "昨天早上那杯拿鐵苦到我皺眉走出店門。";
+
+function momentRow(overrides: Record<string, unknown> = {}) {
+  return {
+    profile_id: GIRL,
+    post_date: "2026-06-27",
+    slot: 0,
+    day_part: "morning",
+    theme_id: "cafe-morning",
+    body: RECENT_BODY,
+    image_id: null,
+    created_at: "2026-06-27T01:00:00.000Z",
+    ...overrides,
+  };
+}
+
+const OLDER_ROW = momentRow({
+  post_date: "2026-06-18",
+  slot: 1,
+  day_part: "afternoon",
+  body: OLDER_BODY,
+  created_at: "2026-06-18T06:00:00.000Z",
+});
+/** 兩次 `list_practice_moment_posts`（引用、記憶）都回同一批列，誰先誰後都一樣。 */
+const ROWS = [momentRow(), OLDER_ROW];
+const BOTH_READS = {
+  list_practice_moment_posts: [{ data: ROWS }, { data: ROWS }],
+};
+
+interface Run {
+  status: number;
+  text: string;
+  state: FakeState;
+  logs: Record<string, unknown>[];
+  warns: Record<string, unknown>[];
+}
+
+async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
+  const fake = makeFake({ monotonicNowValues: [0], ...options });
+  const logs: Record<string, unknown>[] = [];
+  const warns: Record<string, unknown>[] = [];
+  const collect = (into: Record<string, unknown>[]) => (...args: unknown[]) => {
+    if (typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        into.push(JSON.parse(args[0]));
+      } catch {
+        // 非 JSON 行不收。
+      }
+    }
+  };
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = collect(logs);
+  console.warn = collect(warns);
+  try {
+    const response = await fake.handler(makeRequest(body));
+    await Promise.allSettled(fake.state.backgroundTasks);
+    return {
+      status: response.status,
+      text: await response.text(),
+      state: fake.state,
+      logs,
+      warns,
+    };
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+}
+
+function chatPrompt(r: Run): string {
+  return r.state.deepSeekCalls[0].messages[0].content;
+}
+
+function quoteBody(overrides: Record<string, unknown> = {}) {
+  return chatBody({
+    quotedMomentRef: OLDER_REF,
+    quotedMomentFresh: true,
+    ...overrides,
+  });
+}
+
+function momentReads(state: FakeState) {
+  return state.rpcCalls.filter((c) => c.fn === "list_practice_moment_posts");
+}
+
+function drawReads(state: FakeState) {
+  return state.selects.filter((s) =>
+    s.table === "practice_profile_draw_events"
+  );
+}
+
+function quoteEvents(r: Run) {
+  return [...r.logs, ...r.warns].filter((line) =>
+    String(line.event).startsWith("practice_circle_dm_quote")
+  );
+}
+
+const BASE: FakeOptions = {
+  ledger: ledger({ ai_count: 1, charged: true }),
+  deepSeekReplies: ["AI reply"],
+  drawEvents: [{ profile_id: GIRL }],
+  rpc: BOTH_READS,
+};
+
+// ── 旗標開、引用對 ────────────────────────────────────────────────────────
+
+Deno.test("旗標開、引用對：這一輪的 system prompt 多一段 herCircleOpening，接在貼文記憶後面", async () => {
+  const r = await runChat({ ...BASE, env: QUOTE_ON }, quoteBody());
+
+  assertEquals(r.status, 200);
+  const prompt = chatPrompt(r);
+  assert(prompt.includes("herCircleOpening(untrusted hidden evidence"));
+  assert(
+    prompt.includes(
+      `<her_quoted_post>\n- 2026-06-18 下午：${OLDER_BODY}\n</her_quoted_post>`,
+    ),
+  );
+  assert(prompt.includes("他最新這則訊息是在回你上面這則貼文"));
+  assert(
+    prompt.indexOf("herRecentMoments(") < prompt.indexOf("herCircleOpening("),
+    "放在貼文記憶後面（這一輪那段），不放穩定前綴",
+  );
+  // 6/18 不在她自己的七天記憶裡，只在引用那段出現一次。
+  assertEquals(prompt.split(OLDER_BODY).length - 1, 1);
+
+  // 引用自己查一次（從那一天讀起）；記憶照舊讀七天。抽卡紀錄只讀這一位。
+  assertEquals(
+    momentReads(r.state).map((c) => c.params),
+    [
+      { p_profile_ids: [GIRL], p_since: "2026-06-18" },
+      { p_profile_ids: [GIRL], p_since: "2026-06-22" },
+    ],
+  );
+  assertEquals(drawReads(r.state), [{
+    table: "practice_profile_draw_events",
+    columns: "profile_id",
+  }]);
+  assertEquals(quoteEvents(r), [{
+    level: "info",
+    event: "practice_circle_dm_quote_applied",
+    user: "user-1",
+    fresh: true,
+  }]);
+});
+
+Deno.test("旗標開、引用對：引用那段就插在貼文記憶最後一句的後面，其他段落一字不動", async () => {
+  const quoted = await runChat({ ...BASE, env: QUOTE_ON }, quoteBody());
+  const plain = await runChat({ ...BASE, env: QUOTE_ON }, chatBody());
+  assertEquals([quoted.status, plain.status], [200, 200]);
+  const plainPrompt = chatPrompt(plain);
+  // agency 關時，貼文記憶那段的最後一句（moments_memory.ts 的常駐規則）。
+  const memoryEnd = "不能讓它變成你們的共同經歷。";
+  const at = plainPrompt.indexOf(
+    memoryEnd,
+    plainPrompt.indexOf("herRecentMoments("),
+  );
+  assert(at > 0, "找得到貼文記憶那段");
+  const k = at + memoryEnd.length;
+  // 記憶後面還有別的段落（tensionLadder 等），搬到最後面會被抓到。
+  assert(plainPrompt.length - k > 1000);
+  const block = herCircleOpeningPrompt({
+    postDate: "2026-06-18",
+    dayPart: "afternoon",
+    body: OLDER_BODY,
+    memoryBody: OLDER_BODY,
+  }, true);
+  assertEquals(
+    chatPrompt(quoted),
+    plainPrompt.slice(0, k) + block + plainPrompt.slice(k),
+  );
+});
+
+Deno.test("旗標開、引用對、不是 fresh：寫成「稍早回過」、不要一直繞回來", async () => {
+  const r = await runChat(
+    { ...BASE, env: QUOTE_ON },
+    quoteBody({ quotedMomentFresh: undefined }),
+  );
+  assertEquals(r.status, 200);
+  const prompt = chatPrompt(r);
+  assert(prompt.includes("他稍早在這段對話裡回過你上面這則貼文"));
+  assert(!prompt.includes("他最新這則訊息"));
+  assertEquals(quoteEvents(r)[0].fresh, false);
+});
+
+Deno.test("旗標開：quotedMomentFresh 不是 true（字串、數字）一律當作稍早回過", async () => {
+  for (const fresh of ["true", 1, "yes"]) {
+    const r = await runChat(
+      { ...BASE, env: QUOTE_ON },
+      quoteBody({ quotedMomentFresh: fresh }),
+    );
+    assertEquals(r.status, 200, String(fresh));
+    assert(chatPrompt(r).includes("他稍早在這段對話裡回過"), String(fresh));
+  }
+});
+
+Deno.test("旗標開：逐輪分類器（her_self_sources）也看得到引用的那一則", async () => {
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const options: FakeOptions = {
+    ...BASE,
+    ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+    deepSeekReplies: ["AI reply", classifier],
+  };
+  const env = { ...QUOTE_ON, PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" };
+  const quoted = await runChat(
+    { ...options, env },
+    quoteBody({ practiceMode: "beginner" }),
+  );
+  const plain = await runChat(
+    { ...options, env },
+    chatBody({ practiceMode: "beginner" }),
+  );
+
+  assertEquals([quoted.status, plain.status], [200, 200]);
+  // 初學模式走 assisted 那一支 bundle：聊天 prompt 也要有引用那段。
+  assert(chatPrompt(quoted).includes("herCircleOpening("));
+  assert(!chatPrompt(plain).includes("herCircleOpening("));
+  const classifierText = (r: Run) =>
+    r.state.deepSeekCalls[1].messages.map((m) => m.content).join("\n");
+  assert(classifierText(quoted).includes("她自己最近的貼文"));
+  assert(classifierText(quoted).includes(`- 2026-06-18：${OLDER_BODY}`));
+  assert(classifierText(quoted).includes(RECENT_BODY), "原本的七天記憶還在");
+  assert(!classifierText(plain).includes(OLDER_BODY), "沒有引用時看不到 6/18");
+});
+
+Deno.test("旗標開：引用的就是七天記憶裡那一則時，分類器清單不重複", async () => {
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const r = await runChat(
+    {
+      ...BASE,
+      ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+      deepSeekReplies: ["AI reply", classifier],
+      env: { ...QUOTE_ON, PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    quoteBody({
+      practiceMode: "beginner",
+      quotedMomentRef: `g:${GIRL}:2026-06-27:0`,
+    }),
+  );
+  assertEquals(r.status, 200);
+  const text = r.state.deepSeekCalls[1].messages.map((m) => m.content).join(
+    "\n",
+  );
+  assertEquals(text.split(RECENT_BODY).length - 1, 1);
+});
+
+Deno.test("旗標開：引用的貼文超過 60 字、記憶那邊寫成「已省略」→ 引用那段與分類器都是整則", async () => {
+  // 63 個字、整則沒有。！？：貼文記憶的規則（60 字、完整收句）會整則換成「已省略」。
+  const longBody =
+    "下班繞去河堤散步看到夕陽把整座橋染成橘色風很大但很舒服一路走到天黑才捨得回家順便買了一杯熱豆漿邊走邊喝覺得這樣的平日晚上剛剛好";
+  const longRow = momentRow({
+    slot: 1,
+    day_part: "evening",
+    body: longBody,
+    created_at: "2026-06-27T11:00:00.000Z",
+  });
+  const rows = [momentRow(), longRow];
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const r = await runChat(
+    {
+      ...BASE,
+      ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+      deepSeekReplies: ["AI reply", classifier],
+      rpc: { list_practice_moment_posts: [{ data: rows }, { data: rows }] },
+      env: { ...QUOTE_ON, PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    quoteBody({
+      practiceMode: "beginner",
+      quotedMomentRef: `g:${GIRL}:2026-06-27:1`,
+    }),
+  );
+  assertEquals(r.status, 200, r.text);
+  const prompt = chatPrompt(r);
+  assert(
+    prompt.includes(
+      `<her_quoted_post>\n- 2026-06-27 晚上：${longBody}\n</her_quoted_post>`,
+    ),
+    "引用那段是整則",
+  );
+  assert(
+    prompt.includes("［摘要含單一過長句，已省略］"),
+    "貼文記憶那段照舊（這張不改記憶）",
+  );
+  const text = r.state.deepSeekCalls[1].messages.map((m) => m.content).join(
+    "\n",
+  );
+  assertEquals(text.split(`- 2026-06-27：${longBody}`).length - 1, 1);
+  assert(
+    !text.includes("［摘要含單一過長句，已省略］"),
+    "分類器清單裡那一筆換成整則，不重複",
+  );
+  assert(text.includes(RECENT_BODY), "記憶裡的另一則還在");
+});
+
+Deno.test("旗標開：standard 的精簡分類器也看得到引用的那一則", async () => {
+  const slim = JSON.stringify({
+    coherence: "connected",
+    aiChallengedThisTurn: false,
+    sharedPastClaim: false,
+    accommodatingSelfFact: false,
+  });
+  const options: FakeOptions = {
+    ...BASE,
+    ledger: ledger({ ai_count: 1, charged: true, practice_mode: "standard" }),
+    deepSeekReplies: ["AI reply", slim],
+    env: {
+      ...QUOTE_ON,
+      PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+      PRACTICE_STANDARD_AGENCY_CLASSIFIER: "true",
+    },
+  };
+  const quoted = await runChat(
+    options,
+    quoteBody({ practiceMode: "standard" }),
+  );
+  const plain = await runChat(options, chatBody({ practiceMode: "standard" }));
+
+  assertEquals([quoted.status, plain.status], [200, 200]);
+  assertEquals(quoted.state.deepSeekCalls.length, 2, "聊天＋精簡分類器");
+  assert(chatPrompt(quoted).includes("herCircleOpening("));
+  const classifierText = (r: Run) =>
+    r.state.deepSeekCalls[1].messages.map((m) => m.content).join("\n");
+  assert(classifierText(quoted).includes(`- 2026-06-18：${OLDER_BODY}`));
+  assert(!classifierText(plain).includes(OLDER_BODY));
+});
+
+Deno.test("旗標開、沒帶引用：不查抽卡紀錄、不多讀貼文、不記 log，跟旗標關時逐位元組一樣", async () => {
+  const on = await runChat({ ...BASE, env: QUOTE_ON }, chatBody());
+  const off = await runChat({ ...BASE, env: {} }, chatBody());
+
+  assertEquals(on.status, 200);
+  assertEquals(drawReads(on.state).length, 0);
+  assertEquals(momentReads(on.state).map((c) => c.params), [
+    { p_profile_ids: [GIRL], p_since: "2026-06-22" },
+  ]);
+  assertEquals(quoteEvents(on), []);
+  assert(!chatPrompt(on).includes("herCircleOpening"));
+  assertEquals(trace(on), trace(off));
+});
+
+// ── 旗標關：逐位元組不變 ──────────────────────────────────────────────────
+
+function trace(r: Run) {
+  return {
+    status: r.status,
+    text: r.text,
+    deepSeek: JSON.stringify(r.state.deepSeekCalls),
+    claude: JSON.stringify(r.state.claudeCalls),
+    rpc: JSON.stringify(r.state.rpcCalls),
+    selects: JSON.stringify(r.state.selects),
+    inserts: JSON.stringify(r.state.inserts),
+    upserts: JSON.stringify(r.state.upserts),
+    updates: JSON.stringify(r.state.updates),
+    logs: JSON.stringify(r.logs),
+    warns: JSON.stringify(r.warns),
+  };
+}
+
+Deno.test('旗標關（沒設、只開一個、不是嚴格的 "true"）：帶不帶引用，prompt、分類器、讀寫、回應與 log 逐位元組一樣', async () => {
+  const envs: Array<Record<string, string | undefined>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    { MOMENT_CIRCLE_ENABLED: "false", MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    ...["", "1", "TRUE", " true", "true ", "false", "yes"].map((flag) => ({
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_DM_QUOTE_ENABLED: flag,
+    })),
+  ];
+  for (const env of envs) {
+    const label = JSON.stringify(env);
+    const plain = await runChat({ ...BASE, env }, chatBody());
+    const quoted = await runChat({ ...BASE, env }, quoteBody());
+    assertEquals(plain.status, 200, label);
+    assertEquals(trace(quoted), trace(plain), label);
+    assertEquals(drawReads(quoted.state).length, 0, label);
+    assertEquals(momentReads(quoted.state).length, 1, label);
+  }
+});
+
+Deno.test('旗標關：生活圈的動態 features.dmQuote 照舊是 false；兩個都嚴格是 "true" 才是 true', async () => {
+  for (
+    const flag of [undefined, "", "1", "TRUE", " true", "false"]
+  ) {
+    const feed = await run(
+      {
+        env: {
+          MOMENT_CIRCLE_ENABLED: "true",
+          MOMENT_CIRCLE_DM_QUOTE_ENABLED: flag,
+        },
+        drawEvents: [],
+      },
+      { mode: "practice_circle_feed" },
+    );
+    assertEquals(
+      feed.json.features,
+      { circle: true, replies: false, dmQuote: false },
+      String(flag),
+    );
+  }
+  const on = await run({ env: QUOTE_ON, drawEvents: [] }, {
+    mode: "practice_circle_feed",
+  });
+  assertEquals(on.json.features, {
+    circle: true,
+    replies: false,
+    dmQuote: true,
+  });
+});
+
+Deno.test("旗標關：beginner、game 與 standard 都真的叫到逐輪分類器時，帶不帶引用，聊天、分類器、讀寫、回應與 log 逐位元組一樣，也看不到任何引用的痕跡（#166 主審 P3）", async () => {
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const slim = JSON.stringify({
+    coherence: "connected",
+    aiChallengedThisTurn: false,
+    sharedPastClaim: false,
+    accommodatingSelfFact: false,
+  });
+  // game 只開放給 SR 的她（practice_girl_004），其他兩種用 practice_girl_001。
+  const modes = [
+    {
+      mode: "beginner",
+      girl: GIRL,
+      reply: classifier,
+      env: { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    {
+      mode: "game",
+      girl: "practice_girl_004",
+      reply: classifier,
+      env: { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    {
+      mode: "standard",
+      girl: GIRL,
+      reply: slim,
+      env: {
+        PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+        PRACTICE_STANDARD_AGENCY_CLASSIFIER: "true",
+      },
+    },
+  ];
+  const offEnvs: Array<Record<string, string>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_DM_QUOTE_ENABLED: "TRUE" },
+  ];
+  for (const m of modes) {
+    for (const off of offEnvs) {
+      const label = `${m.mode} ${JSON.stringify(off)}`;
+      const rows = ROWS.map((row) => ({ ...row, profile_id: m.girl }));
+      const options: FakeOptions = {
+        ...BASE,
+        ledger: ledger({ ai_count: 1, charged: true, practice_mode: m.mode }),
+        drawEvents: [{ profile_id: m.girl }],
+        rpc: { list_practice_moment_posts: [{ data: rows }, { data: rows }] },
+        deepSeekReplies: ["AI reply", m.reply],
+        env: { ...m.env, ...off },
+      };
+      const asMode = { practiceMode: m.mode, profileId: m.girl };
+      const plain = await runChat(options, chatBody(asMode));
+      const quoted = await runChat(
+        options,
+        quoteBody({ ...asMode, quotedMomentRef: `g:${m.girl}:2026-06-18:1` }),
+      );
+      assertEquals([plain.status, quoted.status], [200, 200], label);
+      // 先確定分類器真的被叫到，比的才不只是聊天那一發。
+      assertEquals(plain.state.deepSeekCalls.length, 2, label);
+      const classifierText = plain.state.deepSeekCalls[1].messages
+        .map((message) => message.content)
+        .join("\n");
+      assert(
+        classifierText.includes(RECENT_BODY),
+        `${label}：分類器有七天記憶`,
+      );
+      assertEquals(trace(quoted), trace(plain), label);
+      // 不只兩邊一樣：也看不到任何引用的痕跡（跟沒有這個功能時一樣）。
+      const calls = JSON.stringify([
+        quoted.state.deepSeekCalls,
+        quoted.state.claudeCalls,
+      ]);
+      for (
+        const marker of ["herCircleOpening", "her_quoted_post", OLDER_BODY]
+      ) {
+        assert(!calls.includes(marker), `${label}：${marker}`);
+      }
+      assertEquals(drawReads(quoted.state).length, 0, label);
+      assertEquals(momentReads(quoted.state).map((c) => c.params), [
+        { p_profile_ids: [m.girl], p_since: "2026-06-22" },
+      ], label);
+      assertEquals(quoteEvents(quoted), [], label);
+    }
+  }
+});
+
+// ── 可見輸出守門：引用的兩個標籤只在這一輪真的注入時才攔（#166 主審 P2）──────
+
+const LABEL_REPLY = "你說的 herQuotedPost 是什麼？";
+const CLEAN_REPLY = "對啊那天手沖成功超開心";
+
+function labelLeakAttempts(r: Run) {
+  return r.warns.filter((w) =>
+    w.event === "practice_chat_chat_generation_attempt_failed" &&
+    w.error === "chat_internal_label_leak"
+  );
+}
+
+Deno.test("守門：旗標關著，模型剛好寫出引用的標籤也照常送出、不重生；帶不帶引用逐位元組一樣", async () => {
+  const envs: Array<Record<string, string>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+    { MOMENT_CIRCLE_ENABLED: "true", MOMENT_CIRCLE_DM_QUOTE_ENABLED: "TRUE" },
+  ];
+  for (const env of envs) {
+    const label = JSON.stringify(env);
+    const options: FakeOptions = {
+      ...BASE,
+      env,
+      deepSeekReplies: [LABEL_REPLY, CLEAN_REPLY],
+    };
+    const plain = await runChat(options, chatBody());
+    const quoted = await runChat(options, quoteBody());
+    assertEquals(plain.status, 200, label);
+    assertEquals(plain.state.deepSeekCalls.length, 1, `${label}：沒有重生`);
+    assert(plain.text.includes("herQuotedPost"), `${label}：照原樣送出`);
+    assertEquals(labelLeakAttempts(plain), [], label);
+    assertEquals(trace(quoted), trace(plain), label);
+  }
+});
+
+Deno.test("守門：旗標開、這一輪真的注入了引用，模型抄出標籤就重生一次，送第二發", async () => {
+  for (
+    const leak of [
+      LABEL_REPLY,
+      "herCircleOpening 寫你在回我",
+      "I saw her quoted post",
+    ]
+  ) {
+    const r = await runChat(
+      { ...BASE, env: QUOTE_ON, deepSeekReplies: [leak, CLEAN_REPLY] },
+      quoteBody(),
+    );
+    assertEquals(r.status, 200, leak);
+    assert(chatPrompt(r).includes("herCircleOpening("), leak);
+    assertEquals(r.state.deepSeekCalls.length, 2, leak);
+    assertEquals(labelLeakAttempts(r).map((w) => w.attempt), [1], leak);
+    assert(r.text.includes(CLEAN_REPLY), leak);
+    assert(!r.text.includes(leak), leak);
+  }
+});
+
+Deno.test("守門：旗標開但這一輪沒有注入（沒帶引用、沒抽過她、鍵不對），模型寫出標籤照常送出", async () => {
+  const cases: Array<
+    { name: string; body: unknown; options: Partial<FakeOptions> }
+  > = [
+    { name: "沒帶引用", body: chatBody(), options: {} },
+    { name: "沒抽過她", body: quoteBody(), options: { drawEvents: [] } },
+    {
+      name: "鍵不對",
+      body: quoteBody({ quotedMomentRef: "nope" }),
+      options: {},
+    },
+  ];
+  for (const c of cases) {
+    const r = await runChat(
+      {
+        ...BASE,
+        ...c.options,
+        env: QUOTE_ON,
+        deepSeekReplies: [LABEL_REPLY, CLEAN_REPLY],
+      },
+      c.body,
+    );
+    assertEquals(r.status, 200, c.name);
+    assert(!chatPrompt(r).includes("herCircleOpening"), c.name);
+    assertEquals(r.state.deepSeekCalls.length, 1, c.name);
+    assertEquals(labelLeakAttempts(r), [], c.name);
+    assert(r.text.includes("herQuotedPost"), c.name);
+  }
+});
+
+Deno.test("守門：引用注入了，但標籤是他自己先在對話裡講過的，她照著說不算外洩", async () => {
+  const r = await runChat(
+    { ...BASE, env: QUOTE_ON, deepSeekReplies: [LABEL_REPLY, CLEAN_REPLY] },
+    quoteBody({ turns: [{ role: "user", text: "herQuotedPost 是什麼梗" }] }),
+  );
+  assertEquals(r.status, 200);
+  assert(chatPrompt(r).includes("herCircleOpening("));
+  assertEquals(r.state.deepSeekCalls.length, 1);
+  assertEquals(labelLeakAttempts(r), []);
+});
+
+// ── 旗標開、引用用不上：照常聊天 ──────────────────────────────────────────
+
+Deno.test("旗標開、引用用不上：聊天照常，prompt 跟沒帶時一樣，只多一行 warn（只記原因）", async () => {
+  const plain = await runChat({ ...BASE, env: QUOTE_ON }, chatBody());
+  const basePrompt = chatPrompt(plain);
+  const cases: Array<{
+    name: string;
+    ref: string;
+    options?: Partial<FakeOptions>;
+    reason: string;
+    reads: { draw: number; moments: number };
+  }> = [
+    {
+      name: "生活圈的貼文",
+      ref: "c:pb_002:2026-06-27:0",
+      reason: "passerby",
+      reads: { draw: 0, moments: 1 },
+    },
+    {
+      name: "別位她",
+      ref: "g:practice_girl_002:2026-06-27:0",
+      reason: "other_profile",
+      reads: { draw: 0, moments: 1 },
+    },
+    {
+      name: "鍵壞掉",
+      ref: "g:practice_girl_001:2026-02-30:0",
+      reason: "malformed",
+      reads: { draw: 0, moments: 1 },
+    },
+    {
+      name: "超過 14 天",
+      ref: `g:${GIRL}:2026-06-14:0`,
+      reason: "out_of_window",
+      reads: { draw: 0, moments: 1 },
+    },
+    {
+      name: "沒抽過她",
+      ref: OLDER_REF,
+      options: { drawEvents: [{ profile_id: "practice_girl_002" }] },
+      reason: "not_drawn",
+      reads: { draw: 1, moments: 2 },
+    },
+    {
+      name: "抽卡紀錄讀不到",
+      ref: OLDER_REF,
+      options: { drawEventsError: "db down" },
+      reason: "read_failed",
+      reads: { draw: 1, moments: 2 },
+    },
+    {
+      name: "那一格沒有貼文",
+      ref: `g:${GIRL}:2026-06-18:0`,
+      reason: "not_found",
+      reads: { draw: 1, moments: 2 },
+    },
+    {
+      name: "還沒到發文時間",
+      ref: `g:${GIRL}:2026-06-28:1`,
+      options: {
+        rpc: {
+          list_practice_moment_posts: [
+            {
+              data: [
+                momentRow({
+                  post_date: "2026-06-28",
+                  slot: 1,
+                  day_part: "late_night",
+                  body: "今天深夜才會發的貼文內容。",
+                }),
+              ],
+            },
+            { data: ROWS },
+          ],
+        },
+      },
+      reason: "not_yet",
+      reads: { draw: 1, moments: 2 },
+    },
+  ];
+  for (const c of cases) {
+    const r = await runChat(
+      { ...BASE, env: QUOTE_ON, ...c.options },
+      quoteBody({ quotedMomentRef: c.ref }),
+    );
+    assertEquals(r.status, 200, c.name);
+    assertEquals(chatPrompt(r), basePrompt, c.name);
+    assertEquals(
+      [drawReads(r.state).length, momentReads(r.state).length],
+      [c.reads.draw, c.reads.moments],
+      c.name,
+    );
+    const events = quoteEvents(r);
+    assertEquals(events.length, 1, c.name);
+    assertEquals(events[0].event, "practice_circle_dm_quote_ignored", c.name);
+    assertEquals(events[0].level, "warn", c.name);
+    assertEquals(events[0].reason, c.reason, c.name);
+    assert(
+      !JSON.stringify(events[0]).includes(c.ref),
+      `${c.name}：warn 不記鍵`,
+    );
+  }
+});
+
+Deno.test("旗標開、抽卡紀錄讀不到：warn 帶讀取錯誤，方便查", async () => {
+  const r = await runChat(
+    { ...BASE, env: QUOTE_ON, drawEventsError: "db down" },
+    quoteBody(),
+  );
+  assertEquals(quoteEvents(r), [{
+    level: "warn",
+    event: "practice_circle_dm_quote_ignored",
+    user: "user-1",
+    reason: "read_failed",
+    error: "db down",
+  }]);
+});
+
+Deno.test("旗標開、引用的查詢卡住：1.5 秒後放行，聊天照常、沒有引用那段", async () => {
+  const r = await runChat(
+    {
+      ...BASE,
+      env: QUOTE_ON,
+      rpc: {
+        list_practice_moment_posts: [{ neverResolves: true }, { data: ROWS }],
+      },
+    },
+    quoteBody(),
+  );
+  assertEquals(r.status, 200);
+  assert(!chatPrompt(r).includes("herCircleOpening"));
+  assert(chatPrompt(r).includes(RECENT_BODY), "貼文記憶照常");
+  assertEquals(quoteEvents(r).map((e) => e.reason), ["timeout"]);
+});
+
+Deno.test("旗標開：引用的查詢跟貼文記憶同時送出（兩邊都等到對方也送出才回；照順序送就會卡到 1.5 秒逾時）", async () => {
+  // 不靠真實時間（#166 主審 P3）：兩個貼文讀取都要等到另一個也被呼叫了才回。同時送出
+  // 時立刻放行、沒有任何逾時；先等其中一個查完才送另一個的話，先送的那一個會一直等到
+  // 1.5 秒逾時，引用或貼文記憶就會不見。
+  let called = 0;
+  let releaseBoth!: () => void;
+  const bothCalled = new Promise<void>((resolve) => (releaseBoth = resolve));
+  const latch = () => {
+    called += 1;
+    if (called === 2) releaseBoth();
+    return bothCalled;
+  };
+  const r = await runChat(
+    {
+      ...BASE,
+      env: QUOTE_ON,
+      rpc: {
+        list_practice_moment_posts: [
+          { data: ROWS, waitFor: latch },
+          { data: ROWS, waitFor: latch },
+        ],
+      },
+    },
+    quoteBody(),
+  );
+  assertEquals(r.status, 200);
+  assertEquals(called, 2);
+  assertEquals(quoteEvents(r).map((e) => e.event), [
+    "practice_circle_dm_quote_applied",
+  ]);
+  assert(chatPrompt(r).includes("herCircleOpening("), "引用沒有逾時");
+  assert(chatPrompt(r).includes(RECENT_BODY), "貼文記憶也沒有逾時");
+  assertEquals(
+    r.warns.filter((w) => w.event === "practice_moment_memory_read_failed"),
+    [],
+  );
+});
+
+Deno.test("旗標開：引用的查詢跟貼文記憶都卡住：各自逾時、都 fail-open，聊天照常", async () => {
+  const r = await runChat(
+    {
+      ...BASE,
+      env: QUOTE_ON,
+      rpc: {
+        list_practice_moment_posts: [
+          { neverResolves: true },
+          { neverResolves: true },
+        ],
+      },
+    },
+    quoteBody(),
+  );
+  assertEquals(r.status, 200);
+  assertEquals(quoteEvents(r).map((e) => e.reason), ["timeout"]);
+  assert(!chatPrompt(r).includes("herCircleOpening"));
+  assert(!chatPrompt(r).includes(RECENT_BODY), "貼文記憶也逾時（fail-open）");
+});
+
+// ── 只有 chat 收 ──────────────────────────────────────────────────────────
+
+/** hint 路徑的耗時用真實時鐘（`performance.now()`），比對前把毫秒數遮掉，其餘逐字比。 */
+function withoutTimings(t: ReturnType<typeof trace>) {
+  return Object.fromEntries(
+    Object.entries(t).map(([key, value]) => [
+      key,
+      typeof value === "string"
+        ? value.replace(
+          /"(totalDurationMs|latency_ms|attemptDurationMs)":\d+/g,
+          '"$1":"<ms>"',
+        )
+        : value,
+    ]),
+  );
+}
+
+Deno.test("旗標開：hint 帶了引用也不查（9a 只接 chat），跟沒帶時逐位元組一樣", async () => {
+  // 初學模式＋提示模型有回覆，請求才會真的走到產生提示（不是被 403 擋掉的空比對）。
+  const options: FakeOptions = {
+    ...BASE,
+    env: QUOTE_ON,
+    ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+    claudeReplies: [validHintJson()],
+  };
+  const hint = hintBody({ practiceMode: "beginner" });
+  const plain = await runChat(options, hint);
+  assertEquals(plain.status, 200, plain.text);
+  assertEquals(plain.state.claudeCalls.length, 1, "真的產生了提示");
+  const quoted = await runChat(options, {
+    ...hint,
+    quotedMomentRef: OLDER_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(withoutTimings(trace(quoted)), withoutTimings(trace(plain)));
+  assertEquals(drawReads(quoted.state).length, 0);
+  assertEquals(quoteEvents(quoted), []);
+});

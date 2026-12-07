@@ -995,6 +995,15 @@ export function buildChatPromptBundle(
      * moments_memory_test.ts 用 SHA-256 黃金雜湊守著這件事。
      */
     herRecentMomentsBlock?: string | null;
+    /**
+     * 已渲染好的生活圈私訊引用區塊（circle_dm_quote.ts 的 herCircleOpeningPrompt，
+     * PR-9a）：他這則（或稍早那則）是在回她哪一則貼文。放在「這一輪」那段、緊接
+     * 在貼文記憶後面，不放穩定前綴（引用跟著場次變）。
+     *
+     * **省略此欄位時，system prompt 必須與接線前逐字相同**（旗標關著時 handler
+     * 不傳）。
+     */
+    herCircleOpeningBlock?: string | null;
     gameState?: PersistedGameState | null;
     /** reply-style-v1 跨回合狀態（thread recent_facts）；旗標關閉時不讀。 */
     styleState?: ReplyStyleState | null;
@@ -1200,9 +1209,9 @@ export function buildChatPromptBundle(
     sceneContextPrompt(options.sceneContext, agencyPrompt)
   }${memorySummaryPrompt(options.memorySummary, agencyPrompt, photoMemoryFix)}${
     options.herRecentMomentsBlock ?? ""
-  }${safePartnerStatePrompt(options.partnerState)}${
-    options.partnerState ? `\n${LEGACY_PARTNER_STATE_NO_LEAK_MARKER}` : ""
-  }${
+  }${options.herCircleOpeningBlock ?? ""}${
+    safePartnerStatePrompt(options.partnerState)
+  }${options.partnerState ? `\n${LEGACY_PARTNER_STATE_NO_LEAK_MARKER}` : ""}${
     gameSnapshot
       ? gameModePrompt({
         profile,

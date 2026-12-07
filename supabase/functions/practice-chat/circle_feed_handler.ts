@@ -244,6 +244,12 @@ export interface CircleHandlerDeps {
    */
   reportsEnabled?: boolean;
   /**
+   * `MOMENT_CIRCLE_DM_QUOTE_ENABLED` 是 "true"：聊天收 `quotedMomentRef`（PR-9a，handler.ts
+   * 的聊天路徑自己查），`features.dmQuote` 是 true，App 才從她的貼文帶引用私訊她。沒給或
+   * false 時 `features.dmQuote` 照舊是 false。
+   */
+  dmQuoteEnabled?: boolean;
+  /**
    * AI 回覆的生成（PR-7c）：`MOMENT_CIRCLE_REPLY_GEN_ENABLED` 是 "true"、留言的旗標開著、有
    * DeepSeek、設了 `CIRCLE_DEEPSEEK_DAILY_USD` 才給。null 或沒給：送出照收、AI 列照樣等著，打開
    * 串詳情也不懶補（完全不碰模型與等著的列）。
@@ -906,7 +912,7 @@ function featuresOf(deps: CircleHandlerDeps) {
   const base = {
     circle: true,
     replies: deps.repliesEnabled === true,
-    dmQuote: false,
+    dmQuote: deps.dmQuoteEnabled === true,
   };
   const withLikes = deps.likesEnabled === true ? { ...base, likes: true } : base;
   return deps.reportsEnabled === true
