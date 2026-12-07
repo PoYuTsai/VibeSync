@@ -3869,7 +3869,8 @@ export function createPracticeChatHandler(
           // 輸出那個形狀，見 buildHintMessages）。
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // PR-9b：引用的貼文也算字面 grounding 的證據（引用列還掛著時逐字稿裡還沒有
-          // 他回貼文的那句）；那段的兩個標籤也只在這時交給守門（同 #166 主審 P2）。
+          // 他回貼文的那句）。不是 fresh 時也帶：貼文是真的證據，只影響偏好門的 finding
+          // （9b 預審問過，決定保留）。那段的兩個標籤也只在這時交給守門（同 #166 主審 P2）。
           ...(hintQuotedMoment !== null
             ? {
               groundingEvidenceTexts: [hintQuotedMoment.body],
