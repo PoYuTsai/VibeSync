@@ -188,6 +188,7 @@ import { buildAcquaintanceOrigin } from "./acquaintance_origin.ts";
 import { logError, logInfo, logWarn, summarizeUser } from "./logger.ts";
 import {
   CIRCLE_DM_QUOTE_VISIBLE_LABELS,
+  CIRCLE_FOOTPRINT_VISIBLE_LABELS,
   hasReadOnlyReply,
   hasStageDirection,
   rejectL4UnsafeVisibleText,
@@ -250,6 +251,10 @@ import {
   type QuotedMomentResult,
   resolveQuotedMoment,
 } from "./circle_dm_quote.ts";
+import {
+  fetchCircleFootprints,
+  herCircleFootprintPrompt,
+} from "./circle_footprint_memory.ts";
 import { normalizeLiteralNewlines } from "./prompt_sanitizer.ts";
 import { toTraditionalChinese } from "../_shared/traditional_chinese.ts";
 import {
@@ -321,6 +326,18 @@ function circleDmQuoteFlagOn(
 ): boolean {
   return (getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
     (getEnv("MOMENT_CIRCLE_DM_QUOTE_ENABLED") ?? "") === "true";
+}
+
+/**
+ * 生活圈的足跡記憶（PR-10）：要嚴格是 "true"，生活圈的總開關也要嚴格是 "true"。聊天路徑
+ * 另外要請求帶 `circleFootprintConsent: true`（App 確認他同意了新版生活圈條款）才查。少一個
+ * 就不讀、不記，chat 的穩定前綴與可見文字的守門都跟沒有這個功能時逐位元組一樣。
+ */
+function circleFootprintFlagOn(
+  getEnv: (name: string) => string | undefined,
+): boolean {
+  return (getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
+    (getEnv("MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED") ?? "") === "true";
 }
 
 /**
@@ -5276,6 +5293,23 @@ export function createPracticeChatHandler(
         now: requestNow,
       })
       : null;
+    // 生活圈足跡記憶（PR-10，circle_footprint_memory.ts）：旗標開著、App 也說他同意了新版
+    // 生活圈條款才查，跟貼文記憶、引用同時送（各自 1.5 秒）。少一個就是 null：不讀、不記，
+    // 穩定前綴與守門逐位元組不變。查不到就只放常駐的那條（看不到的不要否認），聊天照常。
+    const footprintLookup = request.circleFootprintConsent === true &&
+        circleFootprintFlagOn(deps.getEnv)
+      ? fetchCircleFootprints({
+        supabase,
+        userId: user.id,
+        profileId: request.profile.girl.profileId,
+        now: requestNow,
+        onError: (message) =>
+          logWarn("practice_circle_footprint_read_failed", {
+            user: summarizeUser(user.id),
+            error: message,
+          }),
+      })
+      : null;
     const herRecentMoments = await fetchHerRecentMoments({
       supabase,
       profileId: request.profile.girl.profileId,
@@ -5320,6 +5354,17 @@ export function createPracticeChatHandler(
         quotedMoment,
         request.quotedMomentFresh === true,
       );
+    const herCircleFootprintBlock = footprintLookup === null
+      ? null
+      : herCircleFootprintPrompt(await footprintLookup);
+    // 這一輪真的注入了哪些生活圈段落，可見文字的守門就多攔哪幾個標籤（#166 主審 P2 的做法）；
+    // 都沒有時是空的、守門不帶，跟沒有這些功能時一字不差。
+    const circleVisibleLabels = [
+      ...(herCircleOpeningBlock !== null ? CIRCLE_DM_QUOTE_VISIBLE_LABELS : []),
+      ...(herCircleFootprintBlock !== null
+        ? CIRCLE_FOOTPRINT_VISIBLE_LABELS
+        : []),
+    ];
     // 逐輪分類器（her_self_sources）也要看得到引用的那一則，不然回比較早的貼文會被判成
     // 接不上。沒有引用時是同一個陣列。
     const classifierHerMoments = classifierMomentsWithQuote(
@@ -5438,6 +5483,9 @@ export function createPracticeChatHandler(
             ...(herCircleOpeningBlock !== null
               ? { herCircleOpeningBlock }
               : {}),
+            ...(herCircleFootprintBlock !== null
+              ? { herCircleFootprintBlock }
+              : {}),
             gameState: ledgerGameState,
             styleState: relationshipThreadState?.styleState ?? null,
             agencyMode,
@@ -5461,6 +5509,9 @@ export function createPracticeChatHandler(
             herRecentMomentsBlock,
             ...(herCircleOpeningBlock !== null
               ? { herCircleOpeningBlock }
+              : {}),
+            ...(herCircleFootprintBlock !== null
+              ? { herCircleFootprintBlock }
               : {}),
             agencyMode,
             // standard 沒有 thread 寫入，也不讀 assisted 留下的狀態（規格附錄：
@@ -5615,10 +5666,11 @@ export function createPracticeChatHandler(
               ...(responsePlan || agencyDecision?.applied
                 ? { extraChineseLabels: REPLY_STYLE_HIDDEN_HEADINGS }
                 : {}),
-              // 生活圈私訊引用（#166 主審 P2）：這一輪真的注入了 herCircleOpening 才多攔
-              // 那兩個標籤；旗標關、沒帶或用不上時跟沒有這個功能時一字不差。
-              ...(herCircleOpeningBlock !== null
-                ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
+              // 生活圈私訊引用（#166 主審 P2）與足跡記憶（PR-10）：這一輪真的注入了
+              // herCircleOpening／herCircleFootprint 才多攔那幾個標籤；旗標關、沒帶或用不上時
+              // 跟沒有這些功能時一字不差。
+              ...(circleVisibleLabels.length > 0
+                ? { extraVisibleLabels: circleVisibleLabels }
                 : {}),
             },
           );

@@ -1,0 +1,567 @@
+// 生活圈足跡記憶（PR-10）的 handler 接線：從 HTTP 請求一路到聊天的 system prompt、
+// Claude 的快取前綴與可見文字的守門。守的是「旗標關著、或 App 沒帶同意時，帶不帶都逐位元組
+// 一樣」「旗標開著、他也同意時，足跡接在穩定前綴最後面（D28），查不到照常聊」——這些是
+// 純函式測試（circle_footprint_memory_test.ts）看不到的。
+//
+// NOW＝2026-06-28T04:00Z＝台北 6/28 12:00：足跡的窗從台北 6/22 00:00（2026-06-21T16:00Z）
+// 起算，貼文記憶的七天從 6/22 起算。
+
+import {
+  assert,
+  assertEquals,
+} from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import {
+  chatBody,
+  type FakeOptions,
+  type FakeState,
+  ledger,
+  makeFake,
+  makeRequest,
+  NOW,
+} from "./handler_test_fake.ts";
+import {
+  herCircleFootprintPrompt,
+  selectCircleFootprints,
+} from "./circle_footprint_memory.ts";
+import { claudeSystemBlocks } from "./claude.ts";
+
+const GIRL = "practice_girl_001";
+const FOOTPRINT_ON = {
+  MOMENT_CIRCLE_ENABLED: "true",
+  MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED: "true",
+};
+const SINCE_ISO = "2026-06-21T16:00:00.000Z";
+const RECENT_BODY = "昨天早上那杯拿鐵苦到我皺眉走出店門。";
+const USER_COMMENT = "這家拿鐵在哪買的";
+const HER_REPLY = "公館巷子裡那間";
+const PASSERBY_COMMENT = "路人你也太好笑";
+
+const MOMENT_ROW = {
+  profile_id: GIRL,
+  post_date: "2026-06-27",
+  slot: 0,
+  day_part: "morning",
+  theme_id: "cafe-morning",
+  body: RECENT_BODY,
+  image_id: null,
+  created_at: "2026-06-27T01:00:00.000Z",
+};
+
+const POST_KEY = `g:${GIRL}:2026-06-27:0`;
+/** 他回她貼文、她回了；他回路人那則不算；另外按了兩則讚。 */
+const FOOTPRINT_ROWS = [
+  {
+    kind: "reply",
+    post_key: POST_KEY,
+    parent_ref: POST_KEY,
+    parent_author_kind: "her",
+    occurred_at: "2026-06-27T12:00:00.000Z",
+    user_body: USER_COMMENT,
+    her_action: "reply",
+    her_body: HER_REPLY,
+    boundary: false,
+  },
+  {
+    kind: "reply",
+    post_key: `g:${GIRL}:2026-06-26:1`,
+    parent_ref: `g:${GIRL}:2026-06-26:1#w0.2`,
+    parent_author_kind: "passerby",
+    occurred_at: "2026-06-26T12:00:00.000Z",
+    user_body: PASSERBY_COMMENT,
+    her_action: null,
+    her_body: null,
+    boundary: false,
+  },
+  ...[POST_KEY, `g:${GIRL}:2026-06-25:0`].map((key) => ({
+    kind: "like",
+    post_key: key,
+    parent_ref: null,
+    parent_author_kind: null,
+    occurred_at: "2026-06-27T11:00:00.000Z",
+    user_body: null,
+    her_action: null,
+    her_body: null,
+    boundary: false,
+  })),
+];
+const BLOCK = herCircleFootprintPrompt(
+  selectCircleFootprints(FOOTPRINT_ROWS, { now: NOW, profileId: GIRL }),
+);
+const EMPTY_BLOCK = herCircleFootprintPrompt([]);
+
+function reads(footprint: Array<Record<string, unknown>> = [
+  { data: FOOTPRINT_ROWS },
+]): FakeOptions["rpc"] {
+  return {
+    list_practice_moment_posts: [{ data: [MOMENT_ROW] }],
+    list_practice_circle_footprint: footprint,
+  };
+}
+
+const BASE: FakeOptions = {
+  ledger: ledger({ ai_count: 1, charged: true }),
+  deepSeekReplies: ["AI reply"],
+  rpc: reads(),
+};
+
+interface Run {
+  status: number;
+  text: string;
+  state: FakeState;
+  logs: Record<string, unknown>[];
+  warns: Record<string, unknown>[];
+}
+
+async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
+  const fake = makeFake({ monotonicNowValues: [0], ...options });
+  const logs: Record<string, unknown>[] = [];
+  const warns: Record<string, unknown>[] = [];
+  const collect = (into: Record<string, unknown>[]) => (...args: unknown[]) => {
+    if (typeof args[0] === "string" && args[0].startsWith("{")) {
+      try {
+        into.push(JSON.parse(args[0]));
+      } catch {
+        // 非 JSON 行不收。
+      }
+    }
+  };
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = collect(logs);
+  console.warn = collect(warns);
+  try {
+    const response = await fake.handler(makeRequest(body));
+    await Promise.allSettled(fake.state.backgroundTasks);
+    return {
+      status: response.status,
+      text: await response.text(),
+      state: fake.state,
+      logs,
+      warns,
+    };
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+}
+
+function chatPrompt(r: Run): string {
+  return r.state.deepSeekCalls[0].messages[0].content;
+}
+
+function consentBody(overrides: Record<string, unknown> = {}) {
+  return chatBody({ circleFootprintConsent: true, ...overrides });
+}
+
+function footprintReads(state: FakeState) {
+  return state.rpcCalls.filter((c) =>
+    c.fn === "list_practice_circle_footprint"
+  );
+}
+
+function footprintEvents(r: Run) {
+  return [...r.logs, ...r.warns].filter((line) =>
+    String(line.event).startsWith("practice_circle_footprint")
+  );
+}
+
+function trace(r: Run) {
+  return {
+    status: r.status,
+    text: r.text,
+    deepSeek: JSON.stringify(r.state.deepSeekCalls),
+    claude: JSON.stringify(r.state.claudeCalls),
+    rpc: JSON.stringify(r.state.rpcCalls),
+    selects: JSON.stringify(r.state.selects),
+    inserts: JSON.stringify(r.state.inserts),
+    upserts: JSON.stringify(r.state.upserts),
+    updates: JSON.stringify(r.state.updates),
+    logs: JSON.stringify(r.logs),
+    warns: JSON.stringify(r.warns),
+  };
+}
+
+/** b 是 a 在某一處多插一段 inserted：回傳插入的位置（不是的話丟錯）。 */
+function insertionIndex(a: string, b: string, inserted: string): number {
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  // 插入的字開頭可能剛好跟 a 接下來的字一樣：往回退到 b 在這裡真的是 inserted 為止。
+  while (i > 0 && b.slice(i, i + inserted.length) !== inserted) i--;
+  assertEquals(b.slice(i, i + inserted.length), inserted);
+  assertEquals(b.slice(0, i) + b.slice(i + inserted.length), a);
+  return i;
+}
+
+// ── 旗標開、他同意了 ──────────────────────────────────────────────────────
+
+Deno.test("旗標開、他同意了：查一次足跡（帶使用者、這位她、窗的起點），聊天的 system prompt 多一段足跡，其他一字不動", async () => {
+  const on = await runChat({ ...BASE, env: FOOTPRINT_ON }, consentBody());
+  const off = await runChat({ ...BASE, env: {} }, chatBody());
+  assertEquals(on.status, 200, on.text);
+  assertEquals(footprintReads(on.state).map((c) => c.params), [{
+    p_user_id: footprintReads(on.state)[0].params.p_user_id,
+    p_profile_id: GIRL,
+    p_since: SINCE_ISO,
+  }]);
+  assertEquals(typeof footprintReads(on.state)[0].params.p_user_id, "string");
+  const prompt = chatPrompt(on);
+  insertionIndex(chatPrompt(off), prompt, BLOCK);
+  assert(prompt.includes(`留言「${USER_COMMENT}」，你回「${HER_REPLY}」`));
+  assert(prompt.includes("最近7天他按了你2則貼文的讚"));
+  assert(!prompt.includes(PASSERBY_COMMENT), "回路人的不算");
+  assertEquals(footprintEvents(on), []);
+});
+
+Deno.test("前綴位置（D28）：足跡接在穩定前綴最後面，Claude 那一發的 cache_control 那段就以它結尾", async () => {
+  // mixed ＋ agency on 的介入輪會打 Haiku（chat_model_routing_test.ts 同一段 fixture）。
+  const haiku = (env: Record<string, string>) =>
+    runChat(
+      {
+        ...BASE,
+        // Haiku 只給 assisted 模式（beginner／game）。
+        ledger: ledger({ practice_mode: "beginner" }),
+        env: {
+          PRACTICE_CHAT_MODEL_ROUTING: "mixed",
+          PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+          ...env,
+        },
+        deepSeekReplies: [
+          "好啊",
+          `{"connection":"caught","impact":"medium","testHandling":"none","boundary":"safe","hintAlignment":"none"}`,
+        ],
+        claudeReplies: ["嗯？你先講東東"],
+      },
+      consentBody({
+        practiceMode: "beginner",
+        turns: [
+          { role: "user", text: "東東" },
+          { role: "ai", text: "東東是誰" },
+          { role: "user", text: "阿布達比" },
+        ],
+      }),
+    );
+  const on = await haiku(FOOTPRINT_ON);
+  const off = await haiku({});
+  assertEquals(on.state.claudeCalls.length, 1, on.text);
+  assertEquals(off.state.claudeCalls.length, 1, off.text);
+  const prefixOn = on.state.claudeCalls[0].systemCachePrefix!;
+  const prefixOff = off.state.claudeCalls[0].systemCachePrefix!;
+  assertEquals(prefixOn, `${prefixOff}${BLOCK}`);
+  const systemOn = on.state.claudeCalls[0].messages[0].content;
+  const systemOff = off.state.claudeCalls[0].messages[0].content;
+  assertEquals(systemOn, `${prefixOn}${systemOff.slice(prefixOff.length)}`);
+  // 真的送出去的形狀：兩個 block，掛 cache_control 的那一段以足跡結尾。
+  const blocks = claudeSystemBlocks(systemOn, prefixOn) as Array<
+    Record<string, unknown>
+  >;
+  assertEquals(blocks.length, 2);
+  assertEquals(blocks[0].cache_control, { type: "ephemeral" });
+  assert(String(blocks[0].text).endsWith(BLOCK));
+  assertEquals(blocks[1].cache_control, undefined);
+  assert(!String(blocks[1].text).includes("herCircleFootprint"));
+});
+
+Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都放進穩定前綴；分類器看不到足跡（這版不給）", async () => {
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const slim = JSON.stringify({
+    coherence: "connected",
+    aiChallengedThisTurn: false,
+    sharedPastClaim: false,
+    accommodatingSelfFact: false,
+  });
+  const modes = [
+    { mode: "beginner", girl: GIRL, reply: classifier, env: {} },
+    { mode: "game", girl: "practice_girl_004", reply: classifier, env: {} },
+    {
+      mode: "standard",
+      girl: GIRL,
+      reply: slim,
+      env: { PRACTICE_STANDARD_AGENCY_CLASSIFIER: "true" },
+    },
+  ];
+  for (const m of modes) {
+    const key = `g:${m.girl}:2026-06-27:0`;
+    const rows = [{ ...FOOTPRINT_ROWS[0], post_key: key, parent_ref: key }];
+    const options: FakeOptions = {
+      ...BASE,
+      ledger: ledger({ ai_count: 1, charged: true, practice_mode: m.mode }),
+      rpc: {
+        list_practice_moment_posts: [{
+          data: [{ ...MOMENT_ROW, profile_id: m.girl }],
+        }],
+        list_practice_circle_footprint: [{ data: rows }],
+      },
+      deepSeekReplies: ["AI reply", m.reply],
+      env: {
+        PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+        ...m.env,
+        ...FOOTPRINT_ON,
+      },
+    };
+    const asMode = { practiceMode: m.mode, profileId: m.girl };
+    const on = await runChat(options, consentBody(asMode));
+    const off = await runChat(options, chatBody(asMode));
+    assertEquals(on.status, 200, `${m.mode} ${on.text}`);
+    assertEquals(on.state.deepSeekCalls.length, 2, `${m.mode}：分類器有被叫到`);
+    const block = herCircleFootprintPrompt(
+      selectCircleFootprints(rows, { now: NOW, profileId: m.girl }),
+    );
+    insertionIndex(chatPrompt(off), chatPrompt(on), block);
+    const classifierText = on.state.deepSeekCalls[1].messages
+      .map((message) => message.content)
+      .join("\n");
+    assert(!classifierText.includes(USER_COMMENT), `${m.mode}：分類器`);
+    assert(!classifierText.includes("herCircleFootprint"), `${m.mode}：分類器`);
+    assertEquals(
+      JSON.stringify(on.state.deepSeekCalls[1]),
+      JSON.stringify(off.state.deepSeekCalls[1]),
+      `${m.mode}：分類器那一發逐位元組一樣`,
+    );
+  }
+});
+
+Deno.test("旗標開、他同意了、一筆足跡都沒有：只放常駐的那條（看不到的不要否認）", async () => {
+  const r = await runChat(
+    { ...BASE, env: FOOTPRINT_ON, rpc: reads([{ data: [] }]) },
+    consentBody(),
+  );
+  const off = await runChat({ ...BASE, env: {} }, chatBody());
+  assertEquals(r.status, 200);
+  insertionIndex(chatPrompt(off), chatPrompt(r), EMPTY_BLOCK);
+  assert(!chatPrompt(r).includes("user_text_untrusted"));
+  assertEquals(footprintEvents(r), []);
+});
+
+// ── 查不到：fail-open ─────────────────────────────────────────────────────
+
+Deno.test("旗標開、足跡查詢回錯：只放常駐的那條、聊天照常，warn 帶讀取錯誤", async () => {
+  const r = await runChat(
+    { ...BASE, env: FOOTPRINT_ON, rpc: reads([{ error: "db exploded" }]) },
+    consentBody(),
+  );
+  const off = await runChat({ ...BASE, env: {} }, chatBody());
+  assertEquals(r.status, 200);
+  insertionIndex(chatPrompt(off), chatPrompt(r), EMPTY_BLOCK);
+  assertEquals(footprintEvents(r).map((e) => [e.event, e.error]), [
+    ["practice_circle_footprint_read_failed", "db exploded"],
+  ]);
+  assert(chatPrompt(r).includes(RECENT_BODY), "貼文記憶照常");
+});
+
+Deno.test("旗標開、足跡查詢卡住：1.5 秒後放行，只放常駐的那條、聊天照常", async () => {
+  const r = await runChat(
+    { ...BASE, env: FOOTPRINT_ON, rpc: reads([{ neverResolves: true }]) },
+    consentBody(),
+  );
+  assertEquals(r.status, 200);
+  assert(chatPrompt(r).includes(EMPTY_BLOCK));
+  assert(!chatPrompt(r).includes(USER_COMMENT));
+  assertEquals(footprintEvents(r).map((e) => e.error), [
+    "timeout after 1500ms",
+  ]);
+});
+
+Deno.test("旗標開：足跡查詢跟貼文記憶同時送出（兩邊都等到對方也送出才回；照順序送就會卡到 1.5 秒逾時）", async () => {
+  // 不靠真實時間（同 #166 主審 P3 的做法）：兩個讀取都要等到另一個也被呼叫了才回。
+  let called = 0;
+  let releaseBoth!: () => void;
+  const bothCalled = new Promise<void>((resolve) => (releaseBoth = resolve));
+  const latch = () => {
+    called += 1;
+    if (called === 2) releaseBoth();
+    return bothCalled;
+  };
+  const r = await runChat(
+    {
+      ...BASE,
+      env: FOOTPRINT_ON,
+      rpc: {
+        list_practice_moment_posts: [{ data: [MOMENT_ROW], waitFor: latch }],
+        list_practice_circle_footprint: [{
+          data: FOOTPRINT_ROWS,
+          waitFor: latch,
+        }],
+      },
+    },
+    consentBody(),
+  );
+  assertEquals(r.status, 200);
+  assertEquals(called, 2);
+  assert(chatPrompt(r).includes(BLOCK), "足跡沒有逾時");
+  assert(chatPrompt(r).includes(RECENT_BODY), "貼文記憶也沒有逾時");
+  assertEquals(footprintEvents(r), []);
+  assertEquals(
+    r.warns.filter((w) => w.event === "practice_moment_memory_read_failed"),
+    [],
+  );
+});
+
+// ── 旗標關或沒同意：逐位元組不變 ──────────────────────────────────────────
+
+Deno.test("旗標開、App 沒帶同意（沒帶、不是嚴格的 true）：不查足跡、不記 log，跟旗標關時逐位元組一樣", async () => {
+  const off = await runChat({ ...BASE, env: {} }, chatBody());
+  for (const consent of [undefined, "true", 1, false, null, {}]) {
+    const label = JSON.stringify(consent);
+    const r = await runChat(
+      { ...BASE, env: FOOTPRINT_ON },
+      chatBody(
+        consent === undefined ? {} : { circleFootprintConsent: consent },
+      ),
+    );
+    assertEquals(r.status, 200, label);
+    assertEquals(footprintReads(r.state), [], label);
+    assertEquals(footprintEvents(r), [], label);
+    assertEquals(trace(r), trace(off), label);
+  }
+});
+
+Deno.test('旗標關（沒設、只開一個、不是嚴格的 "true"）：帶不帶同意，prompt、讀寫、回應與 log 逐位元組一樣', async () => {
+  const envs: Array<Record<string, string | undefined>> = [
+    {},
+    { MOMENT_CIRCLE_ENABLED: "true" },
+    { MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED: "true" },
+    {
+      MOMENT_CIRCLE_ENABLED: "false",
+      MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED: "true",
+    },
+    ...["", "1", "TRUE", " true", "true ", "false", "yes"].map((flag) => ({
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED: flag,
+    })),
+  ];
+  for (const env of envs) {
+    const label = JSON.stringify(env);
+    const plain = await runChat({ ...BASE, env }, chatBody());
+    const consented = await runChat({ ...BASE, env }, consentBody());
+    assertEquals(plain.status, 200, label);
+    assertEquals(footprintReads(consented.state), [], label);
+    assertEquals(trace(consented), trace(plain), label);
+    assert(!chatPrompt(consented).includes("herCircleFootprint"), label);
+  }
+});
+
+Deno.test("旗標開、他同意了，但這是教練提示或拆解卡：這版不讀足跡（PR-12 才讀）", async () => {
+  // validate 只在 chat 收這個欄位；這裡確認 hint 帶了也不會多查一次。
+  const r = await runChat(
+    {
+      ...BASE,
+      env: FOOTPRINT_ON,
+      ledger: ledger({ ai_count: 1, charged: true }),
+    },
+    {
+      mode: "hint",
+      sessionId: "session-1",
+      acceptedQualitySchemaVersion: "semantic-quality-v2",
+      circleFootprintConsent: true,
+      turns: [
+        { role: "user", text: "今天精神怎樣" },
+        { role: "ai", text: "我今天突然很想喝咖啡" },
+      ],
+    },
+  );
+  assertEquals(footprintReads(r.state), []);
+});
+
+// ── 可見輸出守門：足跡的兩個標籤只在這一輪真的注入時才攔 ────────────────
+
+const CLEAN_REPLY = "對啊那間拿鐵很苦";
+
+function labelLeakAttempts(r: Run) {
+  return r.warns.filter((w) =>
+    w.event === "practice_chat_chat_generation_attempt_failed" &&
+    w.error === "chat_internal_label_leak"
+  );
+}
+
+Deno.test("守門：旗標開、他同意了、這一輪注入了足跡（有沒有足跡都算），模型抄出標籤就重生一次，送第二發", async () => {
+  for (const footprint of [[{ data: FOOTPRINT_ROWS }], [{ data: [] }]]) {
+    for (
+      const leak of [
+        "你說的 herCircleFootprint 是什麼",
+        "user_text_untrusted 裡寫你有留言",
+        "I saw your Her Circle Footprint",
+      ]
+    ) {
+      const label = `${footprint[0].data.length} ${leak}`;
+      const r = await runChat(
+        {
+          ...BASE,
+          env: FOOTPRINT_ON,
+          rpc: reads(footprint),
+          deepSeekReplies: [leak, CLEAN_REPLY],
+        },
+        consentBody(),
+      );
+      assertEquals(r.status, 200, label);
+      assertEquals(r.state.deepSeekCalls.length, 2, label);
+      assertEquals(labelLeakAttempts(r).map((w) => w.attempt), [1], label);
+      assert(r.text.includes(CLEAN_REPLY), label);
+    }
+  }
+});
+
+Deno.test("守門：旗標關、或沒帶同意（沒注入），模型剛好寫出足跡的標籤照常送出、不重生", async () => {
+  const leak = "你說的 herCircleFootprint 是什麼";
+  const cases: Array<[Record<string, string>, unknown]> = [
+    [{}, consentBody()],
+    [FOOTPRINT_ON, chatBody()],
+    [{ MOMENT_CIRCLE_ENABLED: "true" }, consentBody()],
+  ];
+  for (const [env, body] of cases) {
+    const label = JSON.stringify(env);
+    const r = await runChat(
+      { ...BASE, env, deepSeekReplies: [leak, CLEAN_REPLY] },
+      body,
+    );
+    assertEquals(r.status, 200, label);
+    assertEquals(r.state.deepSeekCalls.length, 1, `${label}：沒有重生`);
+    assert(r.text.includes("herCircleFootprint"), `${label}：照原樣送出`);
+    assertEquals(labelLeakAttempts(r), [], label);
+  }
+});
+
+Deno.test("守門：足跡注入了，但標籤是他自己先在對話裡講過的，她照著說不算外洩", async () => {
+  const r = await runChat(
+    {
+      ...BASE,
+      env: FOOTPRINT_ON,
+      deepSeekReplies: ["herCircleFootprint 是什麼東西啦"],
+    },
+    consentBody({
+      turns: [{ role: "user", text: "你知道 herCircleFootprint 嗎" }],
+    }),
+  );
+  assertEquals(r.status, 200);
+  assertEquals(r.state.deepSeekCalls.length, 1);
+  assertEquals(labelLeakAttempts(r), []);
+});
+
+Deno.test("守門：引用與足跡同一輪都注入時，兩組標籤都攔", async () => {
+  const QUOTE_REF = `g:${GIRL}:2026-06-27:0`;
+  for (
+    const leak of ["herQuotedPost 那則", "herCircleFootprint 那段"]
+  ) {
+    const r = await runChat(
+      {
+        ...BASE,
+        env: { ...FOOTPRINT_ON, MOMENT_CIRCLE_DM_QUOTE_ENABLED: "true" },
+        drawEvents: [{ profile_id: GIRL }],
+        rpc: {
+          list_practice_moment_posts: [
+            { data: [MOMENT_ROW] },
+            { data: [MOMENT_ROW] },
+          ],
+          list_practice_circle_footprint: [{ data: FOOTPRINT_ROWS }],
+        },
+        deepSeekReplies: [leak, CLEAN_REPLY],
+      },
+      consentBody({ quotedMomentRef: QUOTE_REF, quotedMomentFresh: true }),
+    );
+    assertEquals(r.status, 200, leak);
+    assert(chatPrompt(r).includes("herCircleOpening("), leak);
+    assert(chatPrompt(r).includes(BLOCK), leak);
+    assertEquals(r.state.deepSeekCalls.length, 2, leak);
+    assertEquals(labelLeakAttempts(r).map((w) => w.attempt), [1], leak);
+  }
+});
