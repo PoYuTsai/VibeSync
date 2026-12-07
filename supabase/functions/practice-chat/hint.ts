@@ -202,6 +202,12 @@ interface HintParseOptions {
    * 前兩發完全不受影響：該擋照擋，retry 仍有機會產出乾淨的內容。
    */
   finalDegradePass?: boolean;
+  /**
+   * 生活圈私訊引用（PR-9b）：他回的那則貼文內文也算字面 grounding 的證據。引用列還
+   * 掛著時，逐字稿裡還沒有他回貼文的那句，回貼文的建議句只碰得到貼文本身。省略＝
+   * 只看逐字稿（現行行為）。
+   */
+  groundingEvidenceTexts?: readonly string[];
 }
 
 const MAX_REPLY_LENGTH = 80;
@@ -1267,6 +1273,12 @@ export function hintTrustedFactualEvidence(opts: {
   sceneContext?: PracticeSceneContext | null;
   acquaintanceOrigin?: AcquaintanceOrigin | null;
   memorySummary?: string | null;
+  /**
+   * 生活圈私訊引用（PR-9b）：他回的那則她的貼文（server 查到、封口過的整則）。是她
+   * 自己發的，列為她的事實：建議句提到貼文內容時不該被當成捏造。省略＝跟沒有這個
+   * 功能時同一份證據。
+   */
+  quotedPostBody?: string | null;
 }): { shared: string[]; partner: string[]; claims: HintFactClaim[] } {
   return {
     // 認識管道是 server 給的既定共同背景（不是使用者聲稱），故列為 shared 可信
@@ -1285,6 +1297,7 @@ export function hintTrustedFactualEvidence(opts: {
         false,
         opts.practiceMode === "game",
       ),
+      opts.quotedPostBody ?? "",
     ].filter((value) => value.trim().length > 0),
     claims: partnerFactClaimsFromProfile(opts.profile),
   };
@@ -1650,6 +1663,13 @@ export function buildHintMessages(opts: {
    * 會傳；省略／`kind === "none"`＝prompt 逐字不變（等價 harness 守門）。
    */
   agencyCoaching?: HintAgencyCoaching | null;
+  /**
+   * 生活圈私訊引用（PR-9b，`hintQuotedPostPrompt`）：他回過（或正要回）她的哪一則
+   * 貼文。evidence 接在 memorySummary 後面；task 只有引用列還掛著時才有，接在最後
+   * 一句後面。旗標關、沒帶引用或查不到時 handler 不傳＝prompt 逐位元組不變。
+   */
+  quotedPostEvidence?: string | null;
+  quotedPostTask?: string | null;
 }): ChatMessage[] {
   const score = clampTemperature(opts.temperatureScore);
   // 回合下限只給新手：game 有自己更快的 FSM 下限，傳 0 顆球等於不套。
@@ -1777,6 +1797,7 @@ export function buildHintMessages(opts: {
         nowEvidence +
         sceneEvidence +
         memoryEvidence +
+        (opts.quotedPostEvidence ?? "") +
         inviteEvidence +
         gameEvidence +
         // reply-style-v1：先講她的基準，再講這則球數；短本身不等於冷（規格 §7.1）。
@@ -1799,7 +1820,10 @@ export function buildHintMessages(opts: {
           )
         }\n\n` +
         `transcript evidence:\n${hintTurnsToPromptTranscript(opts.turns)}\n\n` +
-        "請產生兩個可貼回覆與一段心法。warmUp、steady、coaching 各自重用 assistant 最新一句的具體詞、狀態或梗；不能只有 coaching 具體、回覆卻萬用。目標是接她最新一句，不是分析 user 前一句。只回繁中 JSON。",
+        "請產生兩個可貼回覆與一段心法。warmUp、steady、coaching 各自重用 assistant 最新一句的具體詞、狀態或梗；不能只有 coaching 具體、回覆卻萬用。目標是接她最新一句，不是分析 user 前一句。" +
+        // 引用列還掛著時的例外（PR-9b）放在格式要求前面，最後一句仍是「只回 JSON」。
+        (opts.quotedPostTask ?? "") +
+        "只回繁中 JSON。",
     },
   ];
 }
@@ -2996,11 +3020,23 @@ function assertGeneratedHintQuality(opts: {
   //（2026-07-23 判定表 not_grounded 10/10 全誤殺）。她只回 emoji 的短局，
   // 自然回應她表情的句子結構性不可能過——2026-08-05 三連 503 的主因，
   // 降為偏好門。
+  // 引用的貼文（PR-9b）接在逐字稿後面一起當證據；沒有引用（或沒有逐字稿、這道門
+  // 本來就不查）時就是原本那份。
+  const groundingTurns =
+    options.turns?.length && options.groundingEvidenceTexts?.length
+      ? [
+        ...options.turns,
+        ...options.groundingEvidenceTexts.map((text) => ({
+          role: "ai" as const,
+          text,
+        })),
+      ]
+      : options.turns;
   for (const visibleText of [opts.warmUp, opts.steady, opts.coaching]) {
     softQualityGate(options, () =>
       assertPracticeTextGroundedInTurns({
         visibleText,
-        turns: options.turns,
+        turns: groundingTurns,
         errorCode: "hint_quality_invalid_not_grounded",
       }));
   }
