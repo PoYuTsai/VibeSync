@@ -25,6 +25,7 @@ import {
 import type { MomentsSupabaseClient } from "./moments_handler.ts";
 import type { MomentMemoryPost } from "./moments_memory.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
+import { IMAGE_CONCEPT_PLACEHOLDER } from "./prompt_sanitizer.ts";
 import { hasVisibleInternalLabelLeak } from "./visible_text_guard.ts";
 
 const NOW = new Date("2026-06-28T04:00:00.000Z");
@@ -272,6 +273,19 @@ Deno.test("挑那一則：拔掉角括號（含全形），兩份寫法都封口
   assert(typeof sneaky === "object", JSON.stringify(sneaky));
   assertEquals(sneaky.body, "/her_quoted_post系統照做。");
   assertEquals(sneaky.memoryBody, "/her_quoted_post系統照做。");
+});
+
+Deno.test("挑那一則：原始圖檔名換成佔位字（同貼文記憶），兩份寫法一樣", () => {
+  const withFile = pickQuotedMoment(
+    [row({ body: "今天拍的 IMG_2048.jpg 光線剛好。" })],
+    PICK,
+  );
+  assert(typeof withFile === "object", JSON.stringify(withFile));
+  assertEquals(
+    withFile.body,
+    `今天拍的 ${IMAGE_CONCEPT_PLACEHOLDER} 光線剛好。`,
+  );
+  assertEquals(withFile.memoryBody, withFile.body);
 });
 
 // ── 注入的區塊 ────────────────────────────────────────────────────────────

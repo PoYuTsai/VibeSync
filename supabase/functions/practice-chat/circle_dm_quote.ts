@@ -104,8 +104,8 @@ type Row = Record<string, unknown>;
 
 /**
  * 封住信封，讓貼文內容跳不出 `<her_quoted_post>`（同 moments_memory.ts 的封口：
- * 全形角括號一起拔，NFKC 會把它們折回半形）。換行由 compactCompleteSentenceEvidence
- * 摺成空格。
+ * 全形角括號一起拔，NFKC 會把它們折回半形）。換行在這之前就摺成空格了：整則由
+ * quotedBodyOf、記憶那份由 compactCompleteSentenceEvidence。
  */
 function sealAgainstEnvelopeBreakout(body: string): string {
   return body.replace(/[<>＜＞]/gu, "");
