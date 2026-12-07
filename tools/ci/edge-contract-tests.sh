@@ -50,6 +50,10 @@
 #   活動頁 mode、未讀數、額度、讀不到照預設值回與旗標關時不變在 circle_feed_handler_test.ts。
 # - 生活圈 PR-7f 的已靜音清單：請求與排法（最近的在前、帶話題名）在 circle_report_test.ts；清單的回應、
 #   不算限流、讀不到回 500 與旗標關時不變在 circle_feed_handler_test.ts。
+# - 生活圈 PR-9a 的私訊引用（伺服器聊天）：circle_dm_quote_test.ts 是引用鍵的解析、14 天窗、挑那一則、
+#   herCircleOpening 段落與分類器清單；circle_dm_quote_handler_test.ts 從 HTTP 請求驗到 system prompt 與
+#   逐輪分類器（旗標關時帶不帶引用逐位元組一樣、查不到照常聊天、1.5 秒逾時）。請求欄位的驗證在
+#   practice-chat/validate_test.ts，這支從這張起也進清單（之前 practice-chat 的請求驗證在 CI 沒有守門）。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
@@ -115,6 +119,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/standard_agency_classifier_test.ts \
   supabase/functions/practice-chat/prompt_test.ts \
   supabase/functions/practice-chat/practice_persona_test.ts \
+  supabase/functions/practice-chat/validate_test.ts \
   supabase/functions/practice-chat/circle_content_types_test.ts \
   supabase/functions/practice-chat/circle_roster_test.ts \
   supabase/functions/practice-chat/circle_viral_posts_test.ts \
@@ -144,6 +149,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_reply_gen_test.ts \
   supabase/functions/practice-chat/circle_report_test.ts \
   supabase/functions/practice-chat/circle_activity_test.ts \
+  supabase/functions/practice-chat/circle_dm_quote_test.ts \
+  supabase/functions/practice-chat/circle_dm_quote_handler_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
