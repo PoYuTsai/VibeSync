@@ -1455,3 +1455,109 @@ Deno.test("continuationPartnerState：非法 mood / raw filename → invalid", (
     "invalid_continuationPartnerState",
   );
 });
+
+// ── quotedMomentRef / quotedMomentFresh（生活圈私訊引用，PR-9a）─────────────
+// 只有 chat 收；格式不對一律當作沒帶，絕不 400（舊 App、壞資料都照常聊天）。
+
+const QUOTE_REF = "g:practice_girl_001:2026-06-18:1";
+
+Deno.test("quotedMomentRef：chat 帶合法字串 → 保留；fresh 是 true 才一起帶", () => {
+  const fresh = validateRequest({
+    ...chatReq([{ role: "user", text: "這杯好喝嗎" }]),
+    quotedMomentRef: QUOTE_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(fresh.quotedMomentRef, QUOTE_REF);
+  assertEquals(fresh.quotedMomentFresh, true);
+
+  const later = validateRequest({
+    ...chatReq([{ role: "user", text: "這杯好喝嗎" }]),
+    quotedMomentRef: QUOTE_REF,
+  });
+  assertEquals(later.quotedMomentRef, QUOTE_REF);
+  assertEquals(Object.hasOwn(later, "quotedMomentFresh"), false);
+});
+
+Deno.test("quotedMomentFresh：不是嚴格的 true（字串、數字、false、null）→ 不帶", () => {
+  for (const value of ["true", 1, false, null, {}]) {
+    const r = validateRequest({
+      ...chatReq([{ role: "user", text: "嗨" }]),
+      quotedMomentRef: QUOTE_REF,
+      quotedMomentFresh: value,
+    });
+    assertEquals(r.quotedMomentRef, QUOTE_REF, String(value));
+    assertEquals(
+      Object.hasOwn(r, "quotedMomentFresh"),
+      false,
+      JSON.stringify(value),
+    );
+  }
+});
+
+Deno.test("quotedMomentRef：80 字剛好收，81 字當作沒帶", () => {
+  const at = validateRequest({
+    ...chatReq([{ role: "user", text: "嗨" }]),
+    quotedMomentRef: "x".repeat(80),
+  });
+  assertEquals(at.quotedMomentRef, "x".repeat(80));
+
+  const over = validateRequest({
+    ...chatReq([{ role: "user", text: "嗨" }]),
+    quotedMomentRef: "x".repeat(81),
+    quotedMomentFresh: true,
+  });
+  assertEquals(Object.hasOwn(over, "quotedMomentRef"), false);
+  assertEquals(Object.hasOwn(over, "quotedMomentFresh"), false);
+});
+
+Deno.test("quotedMomentRef：不是字串或是空字串 → 當作沒帶（fresh 也丟），絕不 400", () => {
+  for (const value of [123, "", null, {}, ["g:x"], true]) {
+    const r = validateRequest({
+      ...chatReq([{ role: "user", text: "嗨" }]),
+      quotedMomentRef: value,
+      quotedMomentFresh: true,
+    });
+    assertEquals(
+      Object.hasOwn(r, "quotedMomentRef"),
+      false,
+      JSON.stringify(value),
+    );
+    assertEquals(Object.hasOwn(r, "quotedMomentFresh"), false);
+  }
+});
+
+Deno.test("quotedMomentFresh：沒帶 ref 只帶 fresh → 兩個都不帶", () => {
+  const r = validateRequest({
+    ...chatReq([{ role: "user", text: "嗨" }]),
+    quotedMomentFresh: true,
+  });
+  assertEquals(Object.hasOwn(r, "quotedMomentRef"), false);
+  assertEquals(Object.hasOwn(r, "quotedMomentFresh"), false);
+});
+
+Deno.test("quotedMomentRef：hint、debrief 帶了也丟掉（9a 只接 chat）", () => {
+  const hint = validateRequest({
+    ...hintReq([
+      { role: "user", text: "hi" },
+      { role: "ai", text: "hello" },
+    ]),
+    quotedMomentRef: QUOTE_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(Object.hasOwn(hint, "quotedMomentRef"), false);
+  assertEquals(Object.hasOwn(hint, "quotedMomentFresh"), false);
+
+  const debrief = validateRequest({
+    ...debriefReq(validHintTurns()),
+    quotedMomentRef: QUOTE_REF,
+    quotedMomentFresh: true,
+  });
+  assertEquals(Object.hasOwn(debrief, "quotedMomentRef"), false);
+  assertEquals(Object.hasOwn(debrief, "quotedMomentFresh"), false);
+});
+
+Deno.test("quotedMomentRef：沒帶時回傳物件沒有這兩個鍵（舊請求的形狀不變）", () => {
+  const r = validateRequest(chatReq([{ role: "user", text: "嗨" }]));
+  assertEquals(Object.hasOwn(r, "quotedMomentRef"), false);
+  assertEquals(Object.hasOwn(r, "quotedMomentFresh"), false);
+});

@@ -22,6 +22,8 @@ export const MAX_TEXT_LEN = 500; // 單則訊息字數上限
 export const MAX_MEMORY_SUMMARY_LEN = 1000;
 export const MAX_SESSION_ID_LEN = 64;
 export const MAX_VISIBLE_THREAD_ID_LEN = 128;
+/** 生活圈私訊引用的鍵最長幾個字（正常的鍵不到 40 字）；超過就當作沒帶。 */
+export const MAX_QUOTED_MOMENT_REF_LEN = 80;
 export const SEMANTIC_QUALITY_SCHEMA_VERSION = "semantic-quality-v2";
 
 export type TurnRole = "user" | "ai";
@@ -106,6 +108,18 @@ export interface PracticeChatRequest {
    * 走舊契約——絕不 throw 400，那會鎖死已裝機的舊 client（比照 catalogSize）。
    */
   acceptsNoPasteableHint?: boolean;
+  /**
+   * 生活圈私訊引用（PR-9a，規格 9.2）：他回的那則她的貼文的鍵。只在 chat 收；不是
+   * 字串、空字串或太長一律當作沒帶，不回 400（新 client 打到舊行為也不會壞）。
+   * 作者、抽卡、貼文與時間由 handler 在旗標開著時自己查（circle_dm_quote.ts），
+   * 旗標關著時完全不用。
+   */
+  quotedMomentRef?: string;
+  /**
+   * 這一則就是回貼文的那則。只在帶了 `quotedMomentRef` 而且值是 true 時才有；沒帶
+   * 或其他值都當作「稍早回過」。
+   */
+  quotedMomentFresh?: true;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -358,6 +372,15 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
 
   const acceptsNoPasteableHint = raw.acceptsNoPasteableHint === true;
 
+  // 生活圈私訊引用（PR-9a）：只在 chat 收，格式不對一律當作沒帶（不回 400）。
+  // 鍵本身對不對、是不是抽過的她，由 handler 在旗標開著時查。
+  const quotedMomentRef = mode === "chat" &&
+      typeof raw.quotedMomentRef === "string" &&
+      raw.quotedMomentRef.length > 0 &&
+      raw.quotedMomentRef.length <= MAX_QUOTED_MOMENT_REF_LEN
+    ? raw.quotedMomentRef
+    : undefined;
+
   let prefetch: boolean | undefined;
   if (raw.prefetch !== undefined) {
     if (typeof raw.prefetch !== "boolean") {
@@ -465,6 +488,15 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
     expectedAiCount,
     prefetch,
     acceptsNoPasteableHint,
+    // 沒帶就不放這兩個欄位（連 undefined 都不放），舊的請求形狀一個 key 都不變。
+    ...(quotedMomentRef !== undefined
+      ? {
+        quotedMomentRef,
+        ...(raw.quotedMomentFresh === true
+          ? { quotedMomentFresh: true as const }
+          : {}),
+      }
+      : {}),
   };
 }
 
