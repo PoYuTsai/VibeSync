@@ -20,7 +20,7 @@ const SESSION_UUID = "6ec0bd7f-11c0-43da-975e-2a8ad9ebae0b";
 const FETCH_FAILED =
   `TypeError: error sending request for url (https://abc.supabase.co/rest/v1/practice_draw_events?select=profile_id&user_id=eq.${USER_UUID}): client error (Connect)`;
 const FETCH_FAILED_REDACTED =
-  "TypeError: error sending request for url (<url> client error (Connect)";
+  "TypeError: error sending request for url (<url>): client error (Connect)";
 
 type Level = "log" | "warn" | "error";
 
@@ -69,6 +69,65 @@ Deno.test("錯誤字串去識別：網址換成 <url>、uuid（大小寫都算�
   ) {
     const once = redactLoggedError(message);
     assertEquals(redactLoggedError(once), once);
+  }
+});
+
+Deno.test("網址包在外框裡：只換到外框收尾之前，收尾符號和緊接的錯誤碼留著；收尾後還像網址就整段換", () => {
+  // 主審第 1 輪 P2 的例子：網址後面沒有空白、直接接錯誤碼。
+  assertEquals(
+    redactLoggedError("fetch (https://example.test/p):ECONNRESET"),
+    "fetch (<url>):ECONNRESET",
+  );
+  // 簽名參數不見了，緊鄰的錯誤碼還在。
+  const signed = redactLoggedError(
+    "upload (https://storage.example/object/sign/a.png?token=SECRET):ECONNRESET",
+  );
+  assertEquals(signed, "upload (<url>):ECONNRESET");
+  assertEquals(signed.includes("SECRET"), false);
+  const cases: [string, string][] = [
+    // 網址路徑裡成對的括號不算收尾。
+    [
+      "fetch (https://s.example/a(1).png?token=SECRET):ECONNRESET",
+      "fetch (<url>):ECONNRESET",
+    ],
+    // 錯誤碼自己帶括號也留著。
+    [
+      "fetch (https://s.example/p?token=SECRET):ECONNRESET(104)",
+      "fetch (<url>):ECONNRESET(104)",
+    ],
+    // 引號類收在最後一個同樣的引號：路徑裡的撇號不算。
+    [
+      "fetch 'https://s.example/it's.png?token=SECRET':500",
+      "fetch '<url>':500",
+    ],
+    ["fetch [https://s.example/p?token=SECRET]:503", "fetch [<url>]:503"],
+    ["fetch <https://s.example/p?token=SECRET>.", "fetch <<url>>."],
+    ['fetch "https://s.example/p?token=SECRET",', 'fetch "<url>",'],
+    ["fetch `https://s.example/p?token=SECRET`;", "fetch `<url>`;"],
+    ["fetch {https://s.example/p?token=SECRET}", "fetch {<url>}"],
+    // 收尾之後還帶網址的結構字元（/?#=&%@）：可能還是網址的一部分，整段換掉。
+    ["fetch (https://s.example/a)b.png?token=SECRET", "fetch (<url>"],
+    [
+      "fetch (https://a.example/x),(https://b.example/y?token=SECRET)",
+      "fetch (<url>",
+    ],
+    ["fetch (https://s.example/p):status=500", "fetch (<url>"],
+    // 找不到收尾：照舊換到下一個空白。
+    ["fetch (https://s.example/p?token=SECRET", "fetch (<url>"],
+    // 沒有外框：照舊換到下一個空白。
+    ["see https://s.example/p?token=SECRET, retrying", "see <url> retrying"],
+  ];
+  for (const [message, expected] of cases) {
+    assertEquals(redactLoggedError(message), expected, message);
+    assertEquals(redactLoggedError(expected), expected, `重複套用：${message}`);
+  }
+  // 結構字元每一個都算：收尾之後只要出現其中一個就整段換掉。
+  for (const ch of "/?#=&%@") {
+    assertEquals(
+      redactLoggedError(`fetch (https://s.example/a)b${ch}c`),
+      "fetch (<url>",
+      ch,
+    );
   }
 });
 
