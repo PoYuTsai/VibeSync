@@ -117,7 +117,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 **先不要開。** Bruce 選定等足跡記憶（PR-10）好了一起開（規格修訂三十七）。在那之前還要先有：
 
 - 9b：教練提示與拆解卡也看得到引用。
-- 9c：App 的入口、引用列與引用卡，手機要裝含這些畫面的版本。只有 9a 時打開，舊版 App 不會帶引用，聊天不會有任何變化，只有動態回應的 `features.dmQuote` 變成 `true`。
+- 9c：App 的入口、引用列與引用卡，手機要裝含這些畫面的版本。只有 9a 時打開，現在的 App 不會帶引用（它會讀 `features.dmQuote`，但沒有畫面看它），聊天不會有任何變化，只有動態回應的 `features.dmQuote` 變成 `true`。
 - Eric 確認 D15 的改法（接回那場）與付費用戶接著上一段（規格 9.2），並做過真模型的小抽檢（要授權花費）。
 
 到時候打開：

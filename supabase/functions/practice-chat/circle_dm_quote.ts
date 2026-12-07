@@ -8,7 +8,9 @@
 //   - 是她的貼文（`g:`），作者就是這場聊天的她。生活圈（路人、城市帳號）的
 //     貼文一律忽略（9.3）。
 //   - 這位使用者抽過她（`practice_profile_draw_events`，同 D10）。
-//   - 貼文是 ready、已經到發文時間，而且還在 feed 的 14 天裡（看得到才回得了）。
+//   - 貼文是 ready、已經到發文時間，而且在 14 天內。14 天跟串詳情（findPost）一樣：
+//     生活圈動態與個人頁只列 7 天，8–14 天的貼文只在串詳情看得到；串詳情也看不到
+//     的貼文回不了。
 //
 // 都通過才在「這一輪」那段 system prompt 加一段 herCircleOpening：她知道他這則
 // （或稍早那則）是在回她哪一則貼文。不放穩定前綴：引用跟著場次變，放進去會讓
@@ -67,7 +69,7 @@ export type QuotedMomentSkipReason =
   | "passerby"
   /** 是她的貼文，但不是這場聊天的她。 */
   | "other_profile"
-  /** 早於 feed 的 14 天，或日期在今天之後。 */
+  /** 早於 14 天（同串詳情），或日期在今天之後。 */
   | "out_of_window"
   /** 這位使用者沒抽過她。 */
   | "not_drawn"
@@ -176,8 +178,9 @@ export function parseQuotedMomentRef(
 }
 
 /**
- * 貼文日期在不在 feed 看得到的範圍（台北日，今天往回 14 天，含今天）。看不到的
- * 貼文回不了，所以引用也不算。
+ * 貼文日期在不在 14 天內（台北日，今天往回 14 天，含今天）。範圍同串詳情（findPost）：
+ * 生活圈動態與個人頁只列 7 天，8–14 天的貼文只在串詳情看得到。串詳情也看不到的貼文
+ * 回不了，所以引用也不算。
  */
 export function quotedMomentInWindow(postDate: string, now: Date): boolean {
   const today = taipeiTimeContextFor(now).isoDate;
