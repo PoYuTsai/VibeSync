@@ -27,6 +27,7 @@ import '../features/practice_chat/presentation/screens/practice_chat_screen.dart
 import '../features/practice_chat/presentation/screens/practice_collection_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_activity_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
+import '../features/practice_chat/presentation/screens/practice_circle_muted_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_thread_screen.dart';
 import '../features/night_market/presentation/screens/night_market_screen.dart';
@@ -335,6 +336,11 @@ final router = GoRouter(
     GoRoute(
       path: '/practice-moments/activity',
       builder: (context, state) => const PracticeCircleActivityScreen(),
+    ),
+    // 生活圈的「已靜音」頁（PR-8d）：靜音的帳號與話題，一個個取消。
+    GoRoute(
+      path: '/practice-moments/muted',
+      builder: (context, state) => const PracticeCircleMutedScreen(),
     ),
     GoRoute(
       path: '/practice-night-market',

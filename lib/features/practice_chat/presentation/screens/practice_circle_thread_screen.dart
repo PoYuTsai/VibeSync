@@ -10,6 +10,11 @@
 //
 // 從活動頁點進來（PR-8c）：第一次載到時捲到那一則（`focus`），找不到就照樣從頭打開；那一串
 // 看不到（404）是正常狀態，換成活動頁的字，不給重試（規格 8.5 末的 PR-7e 定案）。
+//
+// 回報與靜音（PR-8d）：server 開了才有，貼文、全域留言與 AI 給你的回覆各有「⋯」。這次靜音的
+// 帳號，它的留言連同底下的、它給你的回覆就地拿掉；貼文的作者被靜音時貼文照樣顯示（同 server
+// 用連結打開），回覆框換成不能留言的那一行。回覆框正在回的那一則被拿掉時不再回它，框裡的字
+// 留著；「還沒有人留言」照拿掉之後留言樹畫得出來的算（預審 P2-1、P3-4）。
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,11 +24,13 @@ import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/ai_data_sharing_consent.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/providers/practice_circle_replies_provider.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 import '../circle_navigation.dart';
 import '../widgets/circle_comment_tree.dart';
+import '../widgets/circle_moderation_menu.dart';
 import '../widgets/circle_post_tile.dart';
 import '../widgets/circle_reply_composer.dart';
 import '../widgets/circle_subpage_scaffold.dart';
@@ -94,6 +101,50 @@ class PracticeCircleThreadScreen extends StatelessWidget {
 /// 回覆框現在回的是哪一則（null＝貼文本身）。
 typedef _ReplyTarget = ({String parentKey, String name});
 
+/// 串詳情畫在畫面上的留言（PR-8d）：這次在 App 裡靜音的拿掉之後的留言、你的分支與這次送出的，
+/// 以及留言樹放得進去的每一則的鍵（[placed]：回覆對象被拿掉的接不上，不算）。
+typedef _ShownThread = ({
+  CircleModerationState moderation,
+  List<CircleComment> comments,
+  List<CircleBranchNode> branch,
+  List<CircleOutgoingReply> outgoing,
+  Set<String> placed,
+});
+
+/// 串詳情畫在畫面上的留言（[_ShownThread]）。[moderation] 與 [replies] 是共用狀態目前的值
+/// （畫面用 watch 讀到的，送出時用 read 讀到的）：不是 [owner] 的不算，server 沒開回報與靜音時
+/// 不疊這次的靜音（同 server，預審 P3）。
+_ShownThread _shownThread(
+  CircleThreadDetail detail,
+  String? owner, {
+  required CircleModerationState moderation,
+  required CircleRepliesState replies,
+}) {
+  final shown = circleModerationFor(
+    moderation,
+    owner: owner,
+    reports: detail.features.reports,
+  );
+  final comments = circleVisibleComments(detail.comments, shown);
+  final branch = circleVisibleBranch(detail.myBranch, shown);
+  final outgoing = replies.owner == owner
+      ? replies.forPost(detail.post.key)
+      : const <CircleOutgoingReply>[];
+  final groups = circleCommentGroups(
+    comments,
+    postKey: detail.post.key,
+    branch: branch,
+    outgoing: outgoing,
+  );
+  return (
+    moderation: shown,
+    comments: comments,
+    branch: branch,
+    outgoing: outgoing,
+    placed: circleCommentGroupKeys(groups),
+  );
+}
+
 class _ThreadBody extends ConsumerStatefulWidget {
   const _ThreadBody({
     required this.postKey,
@@ -140,11 +191,46 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     _draftFocus.requestFocus();
   }
 
+  /// [key] 那一則現在還畫在這一串上（送出時用：讀共用狀態現在的值）。這一串讀不到了也算不在。
+  bool _stillShown(String key, String? owner) {
+    final view = circleThreadViewFor(
+      ref.read(practiceCircleThreadProvider(widget.postKey)),
+      owner,
+    );
+    final detail = view?.detail;
+    if (detail == null) return false;
+    return _shownThread(
+      detail,
+      owner,
+      moderation: ref.read(practiceCircleModerationProvider),
+      replies: ref.read(practiceCircleRepliesProvider),
+    ).placed.contains(key);
+  }
+
+  /// 留言或 AI 給你的回覆的「⋯」（PR-8d）。
+  void _openCommentMenu(CircleThreadEntry entry) {
+    final author = entry.author;
+    if (author == null) return;
+    showCircleModerationMenu(
+      context,
+      ref,
+      CircleModerationSubject(
+        author: author,
+        kind: entry.kind == CircleEntryKind.ai
+            ? CircleReportTargetKind.reply
+            : CircleReportTargetKind.comment,
+        targetKey: entry.key,
+      ),
+    );
+  }
+
   Future<void> _send(CircleThreadDetail detail, String? owner) async {
     final text = circleReplyText(_draft.text);
     if (text == null || _busy || owner == null) return;
     final quota = ref.read(practiceCircleRepliesProvider).effectiveQuota;
     if (quota != null && quota.exhaustedAt(DateTime.now())) return;
+    // 按下送出時回的是哪一則（問同意的期間可能被拿掉）。
+    final target = _target;
     setState(() => _busy = true);
     var accepted = false;
     try {
@@ -172,8 +258,13 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       ref.read(practiceCollectionOwnerProvider).valueOrNull,
     );
     if (!accepted || currentOwner != owner) return;
+    // 回的那一則在問同意的期間被拿掉了（它或它回的那一則的作者剛被你靜音）：不送，也不改成回
+    // 貼文；框裡的字留著，回覆框不再顯示回誰（預審 P2-1）。
+    if (target != null && !_stillShown(target.parentKey, owner)) {
+      if (_target == target) setState(() => _target = null);
+      return;
+    }
     final postKey = detail.post.key;
-    final target = _target;
     final replyId = ref.read(practiceCircleRepliesProvider.notifier).send(
           postKey: postKey,
           parentKey: target?.parentKey ?? postKey,
@@ -263,15 +354,34 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       _revealKey = focus;
       _revealSoon(topLevel: false);
     }
+    // 這一串畫在畫面上的留言（這次靜音的拿掉之後，PR-8d）。
+    final shown = detail == null
+        ? null
+        : _shownThread(
+            detail,
+            owner,
+            moderation: ref.watch(practiceCircleModerationProvider),
+            replies: ref.watch(practiceCircleRepliesProvider),
+          );
+    // 回覆框正在回的那一則不在畫面上了（它或它回的那一則的作者剛被你靜音，或重整後不在了）：
+    // 不再回它，框裡的字留著（預審 P2-1）。同 [_pendingFocus]，在這一屏裡直接改，回覆框接著用
+    // 改過的。
+    final target = _target;
+    if (target != null &&
+        shown != null &&
+        !shown.placed.contains(target.parentKey)) {
+      _target = null;
+    }
 
     final list = RefreshIndicator(
       key: const ValueKey('circle-thread-refresh'),
       color: AppColors.ctaStart,
       backgroundColor: AppColors.brandSurface,
       onRefresh: notifier.refresh,
-      child: _content(context, thread, visible, notifier),
+      child: _content(context, thread, visible, notifier, shown),
     );
-    final composer = detail == null ? null : _composer(detail, owner);
+    final composer =
+        detail == null || shown == null ? null : _composer(detail, owner, shown);
     if (composer == null) return list;
     return Column(
       children: [
@@ -281,10 +391,18 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     );
   }
 
-  /// 底部：server 開了留言才有。這則不收留言時換成一行字。
-  Widget? _composer(CircleThreadDetail detail, String? owner) {
+  /// 底部：server 開了留言才有。這則不收留言（或作者這次被你靜音了，同 server 的 `canReply`）
+  /// 時換成一行字。
+  Widget? _composer(
+    CircleThreadDetail detail,
+    String? owner,
+    _ShownThread shown,
+  ) {
     if (!detail.features.replies) return null;
-    if (!detail.post.canReply) return const CircleReplyClosedBar();
+    if (!detail.post.canReply ||
+        shown.moderation.authorMuted(detail.post.author.id)) {
+      return const CircleReplyClosedBar();
+    }
     final replies = ref.watch(practiceCircleRepliesProvider);
     return CircleReplyComposer(
       controller: _draft,
@@ -303,6 +421,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     AsyncValue<CircleThreadView> thread,
     CircleThreadView? visible,
     PracticeCircleThreadNotifier notifier,
+    _ShownThread? shown,
   ) {
     // 錯誤優先於「有舊資料」：連不上就要講（同 feed）。
     if (thread.hasError && !thread.isLoading) {
@@ -329,24 +448,25 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       );
     }
     final detail = visible.detail;
-    if (visible.notFound || detail == null) {
+    if (visible.notFound || detail == null || shown == null) {
       return _ThreadNotFound(fromActivity: widget.fromActivity);
     }
 
     final post = detail.post;
+    // 這次在 App 裡靜音的（PR-8d）：被靜音帳號的留言連同底下的、它給你的回覆就地拿掉（[shown]）；
+    // 作者被靜音的貼文照樣顯示（同 server 用連結打開），只是不收留言。
+    final authorMuted = shown.moderation.authorMuted(post.author.id);
     // 按讚（PR-8a）：server 開了按讚、這則也收按讚，貼文與留言才可以按。
     final likeable = detail.features.likes && post.canLike;
     // 留言（PR-8b）：server 開了留言、這則也收留言，才有「回覆」。
-    final replyable = detail.features.replies && post.canReply;
+    final replyable = detail.features.replies && post.canReply && !authorMuted;
+    // 回報與靜音（PR-8d）：server 開了才有「⋯」。
+    final reports = detail.features.reports;
     final dmProfileIds = ref.watch(practiceCircleDmProfileIdsProvider);
-    final repliesState = ref.watch(practiceCircleRepliesProvider);
-    final outgoing = repliesState.owner == visible.owner
-        ? repliesState.forPost(post.key)
-        : const <CircleOutgoingReply>[];
     final replies = ref.read(practiceCircleRepliesProvider.notifier);
-    final hasAny = detail.comments.isNotEmpty ||
-        detail.myBranch.isNotEmpty ||
-        outgoing.isNotEmpty;
+    // 留言樹畫得出來的才算（回覆對象被拿掉、接不上的不算），不然留言區空著卻沒有「還沒有人
+    // 留言」（預審 P3-4）。
+    final hasAny = shown.placed.isNotEmpty;
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
     return ListView(
@@ -365,22 +485,36 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
           onDm: circlePostShowsDm(post, dmProfileIds)
               ? () => openCircleDm(context, ref, post.author.id)
               : null,
+          onMore: reports
+              ? () => showCircleModerationMenu(
+                    context,
+                    ref,
+                    CircleModerationSubject(
+                      author: post.author,
+                      kind: CircleReportTargetKind.post,
+                      targetKey: post.key,
+                      topicCode: post.topicCode,
+                      topicLabel: post.topicTag,
+                    ),
+                  )
+              : null,
         ),
         const PracticeMomentDivider(),
         if (!hasAny)
           _NoComments(pending: post.threadStatus == CircleThreadStatus.pending)
         else
           CircleCommentTree(
-            comments: detail.comments,
+            comments: shown.comments,
             now: now,
             likeable: likeable,
             postKey: post.key,
-            branch: detail.myBranch,
-            outgoing: outgoing,
+            branch: shown.branch,
+            outgoing: shown.outgoing,
             actions: CircleCommentActions(
               onReply: replyable ? _replyTo : null,
               onRetry: replies.retry,
               onDiscard: replies.discard,
+              onMore: reports ? _openCommentMenu : null,
             ),
             revealEntryKey: _revealKey,
             revealAnchor: _revealAnchor,

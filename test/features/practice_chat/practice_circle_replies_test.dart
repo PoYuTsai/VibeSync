@@ -1504,7 +1504,7 @@ void main() {
       await type(tester, '靜音的那則');
       await tapSend(tester);
       final muted = 'u:${server.replyCalls.last['replyId']}';
-      expect(find.text('你靜音了這個帳號，沒送出'), findsOneWidget);
+      expect(find.text('你靜音了這個帳號，取消靜音才能留言'), findsOneWidget);
       expect(find.byKey(ValueKey('circle-reply-retry-$muted')), findsNothing,
           reason: '再送也一樣：只能刪掉');
       await tapVisible(

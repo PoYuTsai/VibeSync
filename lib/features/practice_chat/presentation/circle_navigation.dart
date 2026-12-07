@@ -1,4 +1,4 @@
-// 生活圈的導覽（feed、串詳情、個人頁、活動頁共用）。
+// 生活圈的導覽（feed、串詳情、個人頁、活動頁、「已靜音」頁共用）。
 //
 // 鍵含 `:` 與 `#`（5.1），一律 URL encode（規格 14.1）。
 import 'package:flutter/widgets.dart';
@@ -9,6 +9,9 @@ import '../data/providers/practice_chat_providers.dart';
 
 /// 活動頁的路由（PR-8c）。
 const String circleActivityLocation = '/practice-moments/activity';
+
+/// 「已靜音」頁的路由（PR-8d）。
+const String circleMutedLocation = '/practice-moments/muted';
 
 /// 串詳情的路由。從活動頁點進來的帶 [focus]（要捲到的那一則）與 `from=activity`
 /// （[fromActivity]：那一串看不到時換成活動頁的字），PR-8c。
@@ -43,6 +46,10 @@ void openCircleThread(
 
 void openCircleActivity(BuildContext context) {
   context.push(circleActivityLocation);
+}
+
+void openCircleMuted(BuildContext context) {
+  context.push(circleMutedLocation);
 }
 
 void openCircleProfile(BuildContext context, String authorId) {

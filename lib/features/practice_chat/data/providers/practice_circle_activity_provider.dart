@@ -26,6 +26,7 @@ class CircleActivityState {
     this.unavailable = false,
     this.usedCursors = const <String>{},
     this.stalledLoads = 0,
+    this.reports = false,
   });
 
   /// server 沒有活動頁（留言的旗標關著、舊 server，或中途關掉）：畫面顯示「休息中」。
@@ -51,6 +52,10 @@ class CircleActivityState {
   /// 連續幾次載入更多都沒有新的一筆。
   final int stalledLoads;
 
+  /// server 開著回報與靜音（第一頁的 `features.reports`，PR-8d）：開著時畫面才疊這次在 App 裡
+  /// 的靜音。
+  final bool reports;
+
   bool get hasMore => nextCursor != null;
 
   /// 自動載入暫停中：底部改成「點一下繼續載入」。
@@ -73,6 +78,7 @@ class CircleActivityState {
       unavailable: unavailable,
       usedCursors: usedCursors ?? this.usedCursors,
       stalledLoads: stalledLoads ?? this.stalledLoads,
+      reports: reports,
     );
   }
 }
@@ -210,6 +216,7 @@ class PracticeCircleActivityNotifier
       owner: owner,
       items: page.items,
       nextCursor: page.nextCursor,
+      reports: page.features.reports,
     );
   }
 }

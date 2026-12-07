@@ -13,13 +13,19 @@
 //
 // 同一份也記著目前帳號的留言開著沒有（動態第一頁的 `features.replies`），規則同數字：活動頁只在
 // 知道開著時才讀（#162 主審 P1）。動態翻頁、活動頁的讀取回來說生活圈或留言沒開，也記成沒開
-// （#162 修正的預審 P3）。
+// （#162 修正的預審 P3）。回報與靜音開著沒有（`features.reports`）也一樣記：「已靜音」頁只在
+// 知道開著時才讀（PR-8d，同 #162 主審 P1）。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'practice_chat_providers.dart';
 
 class CircleActivityUnreadState {
-  const CircleActivityUnreadState({this.owner, this.unread, this.replies});
+  const CircleActivityUnreadState({
+    this.owner,
+    this.unread,
+    this.replies,
+    this.reports,
+  });
 
   /// 這份數字是哪個帳號的；null＝未登入。
   final String? owner;
@@ -32,6 +38,12 @@ class CircleActivityUnreadState {
   /// 沒開。null＝不知道（這次登入還沒讀到動態的第一頁，例如直接打開活動頁的網址）。活動頁只在 true
   /// 時才讀。
   final bool? replies;
+
+  /// 這個帳號的回報與靜音開著沒有，規則同 [replies]：動態的第一頁看 `features.reports`（生活圈
+  /// 關著算沒開）；動態翻頁回來說生活圈關了、「已靜音」頁的讀取回來說沒開，也記成沒開。活動頁的
+  /// 讀取不拿來記這一項（它的第一頁另外看 `features.reports`，決定疊不疊這次的靜音）。null＝不知道。
+  /// 「已靜音」頁只在 true 時才讀（PR-8d）。
+  final bool? reports;
 }
 
 class PracticeCircleActivityUnreadNotifier
@@ -46,9 +58,12 @@ class PracticeCircleActivityUnreadNotifier
   /// 目前的留言開關（[CircleActivityUnreadState.replies]）是哪一個號碼的；規則同 [_known]。
   int _repliesKnown = 0;
 
+  /// 目前的回報與靜音開關（[CircleActivityUnreadState.reports]）是哪一個號碼的；規則同 [_known]。
+  int _reportsKnown = 0;
+
   @override
   CircleActivityUnreadState build() {
-    // 只在登入者換人（含登出）時重建，數字與留言開關都變回不知道。
+    // 只在登入者換人（含登出）時重建，數字與兩個開關都變回不知道。
     final owner = ref.watch(
       practiceCollectionOwnerProvider.select((owner) => owner.valueOrNull),
     );
@@ -57,11 +72,12 @@ class PracticeCircleActivityUnreadNotifier
     // 回來時帳號對得上，號碼也不能收（#162 主審 P2）。
     _known = _issued;
     _repliesKnown = _issued;
+    _reportsKnown = _issued;
     return CircleActivityUnreadState(owner: practiceOwnerId(owner));
   }
 
-  /// 要送出動態或活動頁的讀取了（第一頁或翻頁）：拿一個號碼，回來時交給 [observe] 或
-  /// [markSeen]。送出前一刻才拿，號碼的先後就是送出的先後。
+  /// 要送出動態、活動頁或「已靜音」頁的讀取了（第一頁或翻頁）：拿一個號碼，回來時交給 [observe]
+  /// 或 [markSeen]。送出前一刻才拿，號碼的先後就是送出的先後。
   ///
   /// 先讀一次 state：剛換帳號、還沒重建時，讀它會先做完重建，之前的號碼先作廢，新拿的這一個才不會
   /// 跟著作廢（#162 修正的預審 P3）。
@@ -71,25 +87,31 @@ class PracticeCircleActivityUnreadNotifier
   }
 
   /// 動態的第一頁回來了。[owner] 是發出這次讀取的帳號，[ticket] 是送出前 [beginRead] 拿的
-  /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies] 是那一頁的
-  /// `features.replies`（生活圈關著傳 false）。動態翻頁、活動頁的讀取回來說生活圈或留言沒開時，
-  /// 也用它記下留言沒開（[unread] 傳 null、[replies] 傳 false）。
+  /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies]、[reports] 是那一頁
+  /// 的 `features.replies`、`features.reports`（生活圈關著都傳 false）。動態翻頁、活動頁或
+  /// 「已靜音」頁的讀取回來說沒開時，也用它記下沒開；這次讀取沒說的那一項傳 null（不動它）。
   ///
   /// 帳號對不上（換了帳號）就都不收。號碼不比目前的新也不收：送出之後活動頁標過已讀，這個數字
   /// 可能是標之前的；或比它晚送出的那一次已經先回來了。數字另外是沒帶就不收（不知道不是 0）。
   void observe({
     required String? owner,
     required int? unread,
-    required bool replies,
+    required bool? replies,
+    bool? reports,
     required int ticket,
   }) {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的狀態）。
     final current = state;
     if (practiceOwnerId(owner) == null || current.owner != owner) return;
     var nextReplies = current.replies;
-    if (ticket > _repliesKnown) {
+    if (replies != null && ticket > _repliesKnown) {
       _repliesKnown = ticket;
       nextReplies = replies;
+    }
+    var nextReports = current.reports;
+    if (reports != null && ticket > _reportsKnown) {
+      _reportsKnown = ticket;
+      nextReports = reports;
     }
     var nextUnread = current.unread;
     if (unread != null && unread >= 0 && ticket > _known) {
@@ -97,11 +119,16 @@ class PracticeCircleActivityUnreadNotifier
       _known = ticket;
       nextUnread = unread;
     }
-    if (nextUnread == current.unread && nextReplies == current.replies) return;
+    if (nextUnread == current.unread &&
+        nextReplies == current.replies &&
+        nextReports == current.reports) {
+      return;
+    }
     state = CircleActivityUnreadState(
       owner: current.owner,
       unread: nextUnread,
       replies: nextReplies,
+      reports: nextReports,
     );
   }
 
@@ -122,6 +149,7 @@ class PracticeCircleActivityUnreadNotifier
       owner: current.owner,
       unread: 0,
       replies: current.replies,
+      reports: current.reports,
     );
   }
 }
