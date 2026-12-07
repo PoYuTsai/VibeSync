@@ -254,6 +254,31 @@ Deno.test("越界：不放他寫的字（有沒有寫都一樣），只記那一
   assert(!herCircleFootprintPrompt(picked).includes("很難聽的話"));
 });
 
+Deno.test("越界：DB 沒記（他回她的留言、換成路人來回時只記 false），他寫的字命中粗俗詞也當越界、不放原文；只有歧視貶稱的不算（預審 F1）", () => {
+  const key = postKey("2026-06-26");
+  const picked = select([
+    replyRow({
+      post_key: key,
+      parent_ref: `${key}#w0.2`,
+      occurred_at: "2026-06-27T12:00:00.000Z",
+      user_body: "妳這個 婊子",
+    }),
+    replyRow({
+      post_key: postKey("2026-06-25"),
+      occurred_at: "2026-06-26T12:00:00.000Z",
+      user_body: "你這個智障",
+    }),
+  ]) as CircleFootprintReply[];
+  assertEquals(
+    picked.map((f) => [f.boundary, f.userText, f.toPost]),
+    [[true, null, false], [false, "你這個智障", true]],
+  );
+  const block = herCircleFootprintPrompt(picked);
+  assert(!block.includes("婊子"));
+  assert(block.includes(BOUNDARY_NOTE));
+  assert(block.includes("你這個智障"));
+});
+
 Deno.test("時間：他留言的台北日與時段（不是 UTC 日）", () => {
   const cases: Array<[string, string, string]> = [
     ["2026-06-27T12:00:00.000Z", "2026-06-27", "evening"],

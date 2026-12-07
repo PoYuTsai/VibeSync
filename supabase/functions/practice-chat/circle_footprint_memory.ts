@@ -18,7 +18,11 @@
 // ## 算哪些（Bruce 2026-12-07 選定）
 //
 // - 只算對她的：他回她的貼文本身、回她的留言或回覆（RPC 的 `parent_author_kind = 'her'`）。
-//   回路人、城市帳號或回自己的都不算。越界標記本來就只記在對她說的話上。
+//   回路人、城市帳號或回自己的都不算。
+// - 越界看兩樣，有一樣就算：DB 記的 `boundary`，或他寫的字命中跟送出時同一組粗俗詞
+//   （circleReplyPlan）。DB 的 `boundary` 只在回應者是她時才記；他回她的留言時，15% 會換成
+//   同一子串的路人來回，這時 DB 是 false，原文不能因此進 prompt（PR-10 預審 F1）。只有歧視
+//   貶稱、沒有粗俗詞的不算越界，原文照放（Bruce 2026-12-07 選定）。
 // - 優先序（10.1）：越界 → 她回過他 → 他回了、她沒回（只按讚或沒理）→ 按讚（彙總成一筆）。
 //   同一則貼文只留一筆（優先序最前、最新的那筆）；最多 3 筆，按讚那筆也算在內。顯示時新的
 //   在前，按讚那筆放最後。
@@ -42,6 +46,10 @@
 //
 // 足跡只證明他在動態上跟她公開互動過，不升格成私下聊過、見過面或共同回憶。
 
+import {
+  containsCrudeInsult,
+  containsCrudeSexualOffense,
+} from "../_shared/crude_offense.ts";
 import { shiftIsoDate } from "./moments_date.ts";
 import {
   TAIPEI_DAY_PART_LABEL,
@@ -124,6 +132,14 @@ function collapseText(text: string): string {
 }
 
 /**
+ * 他寫的字命中粗俗詞：跟送出時決定 boundary 的那一組一樣（circle_reply.ts 的
+ * circleReplyPlan）。查的是摺過空白與控制字元的字，命中的只會比送出時多、不會少。
+ */
+function isCrudeText(text: string): boolean {
+  return containsCrudeSexualOffense(text) || containsCrudeInsult(text);
+}
+
+/**
  * 足跡窗的起點：今天往前 6 天（共 7 個台北日）的台北 00:00。查詢用它當 `p_since`，
  * 純函式也自己守這條線，不倚賴呼叫端傳對（同 moments_memory.ts）。窗以日為單位，同一天
  * 之內前綴不會因為窗往前滑而變。
@@ -202,10 +218,11 @@ export function selectCircleFootprints(
     ) {
       continue;
     }
-    const boundary = row.boundary === true;
     const userText = typeof row.user_body === "string"
       ? collapseText(row.user_body)
       : "";
+    // DB 沒記（路人來回時只記 false）也要擋：命中粗俗詞就當越界，原文不進 prompt。
+    const boundary = row.boundary === true || isCrudeText(userText);
     if (!boundary && userText.length === 0) continue;
     const her = herResponseOf(row.her_action, row.her_body);
     const time = taipeiTimeContextFor(new Date(atMs));
