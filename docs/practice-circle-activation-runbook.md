@@ -118,7 +118,8 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 
 - 9b：教練提示與拆解卡也看得到引用（規格修訂三十八）。
 - 9c：App 的入口、引用列與引用卡，手機要裝含這些畫面的版本。只有 9a 時打開，現在的 App 不會帶引用（它會讀 `features.dmQuote`，但沒有畫面看它），聊天不會有任何變化，只有動態回應的 `features.dmQuote` 變成 `true`。
-- Eric 確認 D15 的改法（接回那場）與付費用戶接著上一段（規格 9.2），並做過真模型的小抽檢（要授權花費）。
+- Eric 確認 D15 的改法（接回那場）與付費用戶接著上一段（規格 9.2），並決定 9b 的成本（一場平常約多 NT$0.1、最多約 NT$0.5，規格 11A.4）。
+- Eric 授權花費後做過真模型的小抽檢：聊天；引用列還掛著時的提示，初學與 Game 各幾發（兩句是不是回那則貼文、Game 的心法有沒有「速約任務」、教練有沒有抄出 herQuotedPost 這類標籤）；送出之後的提示（照常接她最新一句）；拆解卡（有沒有評他用貼文接話、長期記憶有沒有寫進貼文裡沒聊到的細節）。
 
 到時候打開：
 
@@ -128,7 +129,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project
 
 - 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
 - 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。教練提示與拆解卡的這兩行多一個 `mode`（`hint` 或 `debrief`），聊天的沒有。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。
-- 教練提示與拆解卡只在真的要叫模型時才查（重播已存的結果不查），一樣最多等 1.5 秒；過了就照常產生、不帶貼文。提示走 Sonnet，帶引用時每次多送約 255–385 tokens（規格 11A.4）。
+- 教練提示與拆解卡拿到新的產生權才查（重播已存的結果不查；限流擋下回 429 時查了也不等），一樣最多等 1.5 秒；過了就照常產生、不帶貼文。提示走 Sonnet，帶引用時每次多送約 240–455 tokens（規格 11A.4）。
 
 ---
 
