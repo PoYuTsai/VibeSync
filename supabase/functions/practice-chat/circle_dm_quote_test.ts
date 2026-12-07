@@ -14,12 +14,10 @@ import {
   parseQuotedMomentRef,
   pickQuotedMoment,
   QUOTED_MOMENT_BODY_MAX_CHARS,
-  QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS,
   QUOTED_MOMENT_TIMEOUT_MS,
   type QuotedMoment,
   quotedMomentInWindow,
   type QuotedMomentSkipReason,
-  redactLoggedError,
   resolveQuotedMoment,
 } from "./circle_dm_quote.ts";
 import type { MomentsSupabaseClient } from "./moments_handler.ts";
@@ -660,17 +658,7 @@ const FETCH_FAILED =
 const FETCH_FAILED_REDACTED =
   "TypeError: error sending request for url (<url> client error (Connect)";
 
-Deno.test("log 的錯誤字串：網址換成 <url>、uuid（大小寫都算）換成 <uuid>，最多 160 字", () => {
-  assertEquals(redactLoggedError(FETCH_FAILED), FETCH_FAILED_REDACTED);
-  assertEquals(
-    redactLoggedError(`rpc failed for ${USER_UUID.toUpperCase()}`),
-    "rpc failed for <uuid>",
-  );
-  assertEquals(redactLoggedError("db down"), "db down");
-  assertEquals(QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS, 160);
-  assertEquals(redactLoggedError("錯".repeat(160)), "錯".repeat(160));
-  assertEquals(redactLoggedError("錯".repeat(200)), `${"錯".repeat(160)}…`);
-});
+// 去識別本身（網址、uuid、160 字）在 logger_test.ts；這裡只驗查詢的三條錯誤路都有套用。
 
 Deno.test("查詢：三條出錯的路（抽卡紀錄、貼文、丟例外）記進 log 前都去識別", async () => {
   for (

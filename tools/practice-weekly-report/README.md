@@ -143,8 +143,11 @@ Explorer 把它們撈回來。
 **一行 log 的格式**（`supabase/functions/practice-chat/logger.ts`）：
 
 ```js
-console.log(JSON.stringify({ level: "info", event, ...data }));
+console.log(JSON.stringify({ level: "info", event, ...redactErrorText(data) }));
 ```
+
+（`redactErrorText` 只把 `error`、`message`、`failureClass` 這三個欄位裡的網址與 uuid
+換掉、最多 160 字；報表讀的欄位都不在這三個裡面。）
 
 沒有前綴、沒有多行——`event_message` 整行就是一個 JSON 物件。parser 逐列
 `JSON.parse`，不是物件或 `event !== "practice_chat_succeeded"` 就跳過，並分別
