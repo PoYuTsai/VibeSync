@@ -1115,7 +1115,9 @@ function classifierSelfSources(opts: {
   // Codex R2 P1：人設欄位與 postDate 雖然是 server 常數（practice_persona 靜態
   // 目錄、isoDateOf 切 10 碼），仍一律過 seal——「全部輸入都不可信」不靠上游保證。
   const seal = (text: string) =>
-    scrubRawImageFilenames(text).replace(/[<>＜＞]/gu, "").replace(/\s+/gu, " ")
+    scrubRawImageFilenames(text)
+      .replace(/[<>＜＞﹤﹥]/gu, "")
+      .replace(/\s+/gu, " ")
       .trim();
   const g = opts.profile.girl;
   const lines = [
