@@ -25,7 +25,10 @@
 // 過，也不升格成共同記憶（同 moments_memory.ts 的三態契約）。
 
 import { circleAuthorOfKey } from "./circle_feed.ts";
-import { FEED_WINDOW_DAYS } from "./moments_constants.ts";
+import {
+  FEED_WINDOW_DAYS,
+  MOMENT_BODY_MAX_CHARS,
+} from "./moments_constants.ts";
 import { shiftIsoDate } from "./moments_date.ts";
 import type { MomentsSupabaseClient } from "./moments_handler.ts";
 import {
@@ -35,6 +38,7 @@ import {
 } from "./moments_memory.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { compactCompleteSentenceEvidence } from "./prompt.ts";
+import { scrubRawImageFilenames } from "./prompt_sanitizer.ts";
 import {
   TAIPEI_DAY_PART_LABEL,
   type TaipeiDayPart,
@@ -43,6 +47,17 @@ import {
 
 /** 引用查詢的逾時：跟貼文記憶一樣 1.5 秒，到了就當作沒有引用。 */
 export const QUOTED_MOMENT_TIMEOUT_MS = MOMENT_MEMORY_TIMEOUT_MS;
+
+/**
+ * 引用的內文整則帶上，上限就是貼文本身的上限：她的貼文生成時守在 18–66 字
+ * （`MOMENT_BODY_MAX_CHARS`，moments_validate.ts 用字元數算），正常的貼文一定放得下。
+ *
+ * 不沿用貼文記憶「60 字、完整收句」的規則：那條遇到超過 60 的貼文（61–66 字，或
+ * 帶 emoji 而 UTF-16 長度超過 60），只要第一句太長、或整則沒有。！？，就整則換成
+ * 「已省略」，她就不知道他在回哪一則（預審 P2）。DB 允許到 220 字（縱深防禦）；
+ * 真的超過才硬截、加「…」。
+ */
+export const QUOTED_MOMENT_BODY_MAX_CHARS = MOMENT_BODY_MAX_CHARS;
 
 /** 忽略引用的原因（記在 warn 裡；App 看不到）。 */
 export type QuotedMomentSkipReason =
@@ -65,12 +80,18 @@ export type QuotedMomentSkipReason =
   /** 超過 1.5 秒沒讀完。 */
   | "timeout";
 
-/** 查到、可以注入的那一則（內文已截短、封口）。 */
+/** 查到、可以注入的那一則（內文已封口）。 */
 export interface QuotedMoment {
   /** 台北日 `YYYY-MM-DD`。 */
   postDate: string;
   dayPart: TaipeiDayPart;
+  /** 整則內文（空白攤平，最多 `QUOTED_MOMENT_BODY_MAX_CHARS` 字）。段落與分類器都用這份。 */
   body: string;
+  /**
+   * 同一則在貼文記憶（`herRecentMoments`）裡的寫法：60 字、完整收句的規則，可能縮過或
+   * 寫成「已省略」。只拿來認出「這則已經在七天記憶裡」，不放進任何 prompt。
+   */
+  memoryBody: string;
 }
 
 export type QuotedMomentResult =
@@ -86,6 +107,18 @@ type Row = Record<string, unknown>;
  */
 function sealAgainstEnvelopeBreakout(body: string): string {
   return body.replace(/[<>＜＞]/gu, "");
+}
+
+/**
+ * 引用的整則內文：拿掉圖檔名、空白攤平（換行變空格，同貼文記憶），照字元數（不是
+ * UTF-16 長度）最多留 `QUOTED_MOMENT_BODY_MAX_CHARS` 字，超過才截、加「…」。
+ */
+function quotedBodyOf(body: string): string {
+  const flat = scrubRawImageFilenames(body).replace(/\s+/gu, " ").trim();
+  const chars = [...flat];
+  return chars.length <= QUOTED_MOMENT_BODY_MAX_CHARS
+    ? flat
+    : `${chars.slice(0, QUOTED_MOMENT_BODY_MAX_CHARS).join("")}…`;
 }
 
 function isDayPart(value: unknown): value is TaipeiDayPart {
@@ -167,7 +200,9 @@ export function pickQuotedMoment(
     return {
       postDate: opts.postDate,
       dayPart: row.day_part,
-      body: sealAgainstEnvelopeBreakout(
+      body: sealAgainstEnvelopeBreakout(quotedBodyOf(row.body)),
+      // 跟 moments_memory.ts 寫進記憶的那份逐字相同（同一個函式、同一個上限、同樣封口）。
+      memoryBody: sealAgainstEnvelopeBreakout(
         compactCompleteSentenceEvidence(row.body, MOMENT_MEMORY_BODY_CHARS),
       ),
     };
@@ -290,17 +325,29 @@ export function herCircleOpeningPrompt(
 
 /**
  * 給逐輪分類器（`her_self_sources`）的貼文清單：引用的那一則也算她自己的貼文，
- * 不然回一則比較早的貼文會被判成接不上。已經在清單裡（同一天、同時段、同內文）
- * 就不重複。沒有引用時回原本那個陣列（同一個物件，分類器 prompt 逐位元組不變）。
+ * 不然回一則比較早的貼文會被判成接不上。
+ *
+ * - 已經在七天記憶裡（同一天、同時段、記憶裡的寫法跟 `memoryBody` 一樣）：不重複，
+ *   那一筆換成整則的寫法（記憶那份可能縮過或寫成「已省略」），位置不變；寫法本來就
+ *   一樣時回原本那個陣列。
+ * - 不在：接在後面。
+ * - 沒有引用：回原本那個陣列（同一個物件，分類器 prompt 逐位元組不變）。
  */
 export function classifierMomentsWithQuote(
   herRecentMoments: readonly MomentMemoryPost[],
   quoted: QuotedMoment | null,
 ): readonly MomentMemoryPost[] {
   if (quoted === null) return herRecentMoments;
-  const already = herRecentMoments.some((p) =>
+  const quotedPost: MomentMemoryPost = {
+    postDate: quoted.postDate,
+    dayPart: quoted.dayPart,
+    body: quoted.body,
+  };
+  const at = herRecentMoments.findIndex((p) =>
     p.postDate === quoted.postDate && p.dayPart === quoted.dayPart &&
-    p.body === quoted.body
+    p.body === quoted.memoryBody
   );
-  return already ? herRecentMoments : [...herRecentMoments, quoted];
+  if (at === -1) return [...herRecentMoments, quotedPost];
+  if (herRecentMoments[at].body === quoted.body) return herRecentMoments;
+  return herRecentMoments.map((p, i) => i === at ? quotedPost : p);
 }

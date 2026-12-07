@@ -249,6 +249,55 @@ Deno.test("旗標開：引用的就是七天記憶裡那一則時，分類器清
   assertEquals(text.split(RECENT_BODY).length - 1, 1);
 });
 
+Deno.test("旗標開：引用的貼文超過 60 字、記憶那邊寫成「已省略」→ 引用那段與分類器都是整則", async () => {
+  // 63 個字、整則沒有。！？：貼文記憶的規則（60 字、完整收句）會整則換成「已省略」。
+  const longBody =
+    "下班繞去河堤散步看到夕陽把整座橋染成橘色風很大但很舒服一路走到天黑才捨得回家順便買了一杯熱豆漿邊走邊喝覺得這樣的平日晚上剛剛好";
+  const longRow = momentRow({
+    slot: 1,
+    day_part: "evening",
+    body: longBody,
+    created_at: "2026-06-27T11:00:00.000Z",
+  });
+  const rows = [momentRow(), longRow];
+  const classifier =
+    '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
+  const r = await runChat(
+    {
+      ...BASE,
+      ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+      deepSeekReplies: ["AI reply", classifier],
+      rpc: { list_practice_moment_posts: [{ data: rows }, { data: rows }] },
+      env: { ...QUOTE_ON, PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" },
+    },
+    quoteBody({
+      practiceMode: "beginner",
+      quotedMomentRef: `g:${GIRL}:2026-06-27:1`,
+    }),
+  );
+  assertEquals(r.status, 200, r.text);
+  const prompt = chatPrompt(r);
+  assert(
+    prompt.includes(
+      `<her_quoted_post>\n- 2026-06-27 晚上：${longBody}\n</her_quoted_post>`,
+    ),
+    "引用那段是整則",
+  );
+  assert(
+    prompt.includes("［摘要含單一過長句，已省略］"),
+    "貼文記憶那段照舊（這張不改記憶）",
+  );
+  const text = r.state.deepSeekCalls[1].messages.map((m) => m.content).join(
+    "\n",
+  );
+  assertEquals(text.split(`- 2026-06-27：${longBody}`).length - 1, 1);
+  assert(
+    !text.includes("［摘要含單一過長句，已省略］"),
+    "分類器清單裡那一筆換成整則，不重複",
+  );
+  assert(text.includes(RECENT_BODY), "記憶裡的另一則還在");
+});
+
 Deno.test("旗標開：standard 的精簡分類器也看得到引用的那一則", async () => {
   const slim = JSON.stringify({
     coherence: "connected",
