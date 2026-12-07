@@ -465,7 +465,8 @@ export async function fetchCircleFootprints(opts: {
     opts.onError?.(e instanceof Error ? e.message : String(e));
     return [];
   } finally {
-    // 一定要清掉：留著的 timer 會讓 Deno 測試的 op sanitizer 判定洩漏。
+    // RPC 先回來（成功、回錯或丟例外）時也要清掉，不然每次查詢都留一個 1.5 秒後才響、
+    // 已經沒人在等的計時器（測試用 setTimeout／clearTimeout 替身釘住）。
     if (timer !== undefined) clearTimeout(timer);
   }
 }
