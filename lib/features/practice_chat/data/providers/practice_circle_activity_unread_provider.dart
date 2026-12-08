@@ -14,7 +14,8 @@
 // 同一份也記著目前帳號的留言開著沒有（動態第一頁的 `features.replies`），規則同數字：活動頁只在
 // 知道開著時才讀（#162 主審 P1）。動態翻頁、活動頁的讀取回來說生活圈或留言沒開，也記成沒開
 // （#162 修正的預審 P3）。回報與靜音開著沒有（`features.reports`）也一樣記：「已靜音」頁只在
-// 知道開著時才讀（PR-8d，同 #162 主審 P1）。
+// 知道開著時才讀（PR-8d，同 #162 主審 P1）。私訊引用開著沒有（`features.dmQuote`）也一樣記：
+// 個人頁的回應沒有 features，個人頁的貼文按 ✈︎ 時看這一項決定帶不帶那則貼文（PR-9c）。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'practice_chat_providers.dart';
@@ -25,6 +26,7 @@ class CircleActivityUnreadState {
     this.unread,
     this.replies,
     this.reports,
+    this.dmQuote,
   });
 
   /// 這份數字是哪個帳號的；null＝未登入。
@@ -44,6 +46,11 @@ class CircleActivityUnreadState {
   /// 讀取不拿來記這一項（它的第一頁另外看 `features.reports`，決定疊不疊這次的靜音）。null＝不知道。
   /// 「已靜音」頁只在 true 時才讀（PR-8d）。
   final bool? reports;
+
+  /// 這個帳號的私訊引用開著沒有，規則同 [reports]：動態的第一頁看 `features.dmQuote`（生活圈
+  /// 關著算沒開）；動態翻頁回來說生活圈關了，也記成沒開。null＝不知道，當成沒開。個人頁的貼文按
+  /// ✈︎ 時只在 true 時帶那則貼文（PR-9c；動態與串詳情看自己那一份回應的 features）。
+  final bool? dmQuote;
 }
 
 class PracticeCircleActivityUnreadNotifier
@@ -61,6 +68,9 @@ class PracticeCircleActivityUnreadNotifier
   /// 目前的回報與靜音開關（[CircleActivityUnreadState.reports]）是哪一個號碼的；規則同 [_known]。
   int _reportsKnown = 0;
 
+  /// 目前的私訊引用開關（[CircleActivityUnreadState.dmQuote]）是哪一個號碼的；規則同 [_known]。
+  int _dmQuoteKnown = 0;
+
   @override
   CircleActivityUnreadState build() {
     // 只在登入者換人（含登出）時重建，數字與兩個開關都變回不知道。
@@ -73,6 +83,7 @@ class PracticeCircleActivityUnreadNotifier
     _known = _issued;
     _repliesKnown = _issued;
     _reportsKnown = _issued;
+    _dmQuoteKnown = _issued;
     return CircleActivityUnreadState(owner: practiceOwnerId(owner));
   }
 
@@ -87,8 +98,8 @@ class PracticeCircleActivityUnreadNotifier
   }
 
   /// 動態的第一頁回來了。[owner] 是發出這次讀取的帳號，[ticket] 是送出前 [beginRead] 拿的
-  /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies]、[reports] 是那一頁
-  /// 的 `features.replies`、`features.reports`（生活圈關著都傳 false）。動態翻頁、活動頁或
+  /// 號碼，[unread] 是那一頁的 `activity.unread`（沒帶是 null），[replies]、[reports]、[dmQuote]
+  /// 是那一頁的 `features.replies`、`features.reports`、`features.dmQuote`（生活圈關著都傳 false）。動態翻頁、活動頁或
   /// 「已靜音」頁的讀取回來說沒開時，也用它記下沒開；這次讀取沒說的那一項傳 null（不動它）。
   ///
   /// 帳號對不上（換了帳號）就都不收。號碼不比目前的新也不收：送出之後活動頁標過已讀，這個數字
@@ -98,6 +109,7 @@ class PracticeCircleActivityUnreadNotifier
     required int? unread,
     required bool? replies,
     bool? reports,
+    bool? dmQuote,
     required int ticket,
   }) {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的狀態）。
@@ -113,6 +125,11 @@ class PracticeCircleActivityUnreadNotifier
       _reportsKnown = ticket;
       nextReports = reports;
     }
+    var nextDmQuote = current.dmQuote;
+    if (dmQuote != null && ticket > _dmQuoteKnown) {
+      _dmQuoteKnown = ticket;
+      nextDmQuote = dmQuote;
+    }
     var nextUnread = current.unread;
     if (unread != null && unread >= 0 && ticket > _known) {
       // 數字一樣也要記下號碼：之後才回來、比它舊的那一次才不會蓋過去。
@@ -121,7 +138,8 @@ class PracticeCircleActivityUnreadNotifier
     }
     if (nextUnread == current.unread &&
         nextReplies == current.replies &&
-        nextReports == current.reports) {
+        nextReports == current.reports &&
+        nextDmQuote == current.dmQuote) {
       return;
     }
     state = CircleActivityUnreadState(
@@ -129,6 +147,7 @@ class PracticeCircleActivityUnreadNotifier
       unread: nextUnread,
       replies: nextReplies,
       reports: nextReports,
+      dmQuote: nextDmQuote,
     );
   }
 
@@ -150,6 +169,7 @@ class PracticeCircleActivityUnreadNotifier
       unread: 0,
       replies: current.replies,
       reports: current.reports,
+      dmQuote: current.dmQuote,
     );
   }
 }

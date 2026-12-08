@@ -128,6 +128,7 @@ Map<String, Object?> _feedPost() => {
 Map<String, Object?> _feedPage({
   int? unread,
   bool replies = true,
+  bool dmQuote = false,
   String? nextCursor,
 }) =>
     {
@@ -138,7 +139,7 @@ Map<String, Object?> _feedPage({
         'circle': true,
         'likes': false,
         'replies': replies,
-        'dmQuote': false,
+        'dmQuote': dmQuote,
       },
       if (unread != null) 'activity': {'unread': unread},
       'serverNow': DateTime.now().toUtc().toIso8601String(),
@@ -298,6 +299,9 @@ int? _unread(ProviderContainer c) =>
 
 bool? _replies(ProviderContainer c) =>
     c.read(practiceCircleActivityUnreadProvider).replies;
+
+bool? _dmQuote(ProviderContainer c) =>
+    c.read(practiceCircleActivityUnreadProvider).dmQuote;
 
 const _forYou = (tab: CircleFeedTab.forYou, topic: null);
 const _following = (tab: CircleFeedTab.following, topic: null);
@@ -946,6 +950,83 @@ void main() {
       activity.pending.single.complete(_error(400, 'invalid_mode'));
       await pumpEventQueue();
       expect(_replies(c), isTrue, reason: '動態的讀取比較晚送出，它說的開著比較新');
+    });
+  });
+
+  group('私訊引用的開關（個人頁的 ✈︎ 用，PR-9c）', () {
+    test('動態的第一頁記下開著沒有；比較早送出的那一次晚回來時不收', () async {
+      final forYou = _Gate();
+      final following = _Gate();
+      final server = _Server(
+        feed: (body) =>
+            body['tab'] == 'following' ? following(body) : forYou(body),
+      );
+      final c = _container(server, knowReplies: false);
+      expect(_dmQuote(c), isNull, reason: '還沒讀到動態是不知道');
+      c.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await pumpEventQueue();
+      c.listen(practiceCircleFeedProvider(_following), (_, __) {});
+      await pumpEventQueue();
+
+      following.pending.single.complete(_ok(_feedPage(dmQuote: true)));
+      await pumpEventQueue();
+      expect(_dmQuote(c), isTrue);
+
+      forYou.pending.single.complete(_ok(_feedPage(dmQuote: false)));
+      await pumpEventQueue();
+      expect(_dmQuote(c), isTrue, reason: '為你推薦比較早送出，它說的關著比較舊');
+    });
+
+    test('生活圈關著（第一頁或翻頁）記成沒開；已讀不動它；換帳號變回不知道', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      var circleOff = false;
+      var gateFeed = false;
+      final feedGate = _Gate();
+      final server = _Server(
+        feed: (body) => gateFeed
+            ? feedGate(body)
+            : circleOff
+                ? _error(400, 'invalid_mode')
+                : _ok(_feedPage(unread: 2, dmQuote: true, nextCursor: 'f2')),
+        activity: (_) => _ok(_activityPage([_item(1)], seen: true)),
+      );
+      final c = _container(server, owner: owner.stream);
+      owner.add('user-1');
+      await _loadFeed(c);
+      expect(_dmQuote(c), isTrue);
+
+      await _openActivity(c);
+      expect(_unread(c), 0);
+      expect(_dmQuote(c), isTrue, reason: '標已讀只動數字');
+
+      circleOff = true;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).loadMore();
+      await pumpEventQueue();
+      expect(_dmQuote(c), isFalse, reason: '翻頁讀到生活圈關了');
+
+      circleOff = false;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(_dmQuote(c), isTrue);
+      circleOff = true;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(_dmQuote(c), isFalse, reason: '第一頁讀到生活圈關了');
+
+      circleOff = false;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(_dmQuote(c), isTrue);
+      // user-2 的動態還在路上：還不知道。
+      gateFeed = true;
+      owner.add('user-2');
+      await pumpEventQueue();
+      final state = c.read(practiceCircleActivityUnreadProvider);
+      expect([state.owner, state.dmQuote], ['user-2', isNull]);
+      feedGate.pending.single.complete(_ok(_feedPage(dmQuote: false)));
+      await pumpEventQueue();
+      expect(_dmQuote(c), isFalse);
     });
   });
 
