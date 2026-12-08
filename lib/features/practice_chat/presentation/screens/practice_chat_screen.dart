@@ -16,21 +16,24 @@ import '../../../subscription/presentation/paywall_entry.dart';
 import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
 import '../../data/services/practice_chat_api_service.dart'
-    show PracticeTrialBlock;
+    show PracticeFreeTrialStatus, PracticeTrialBlock;
 import '../../data/repositories/practice_game_intro_store.dart';
 import '../../data/repositories/practice_session_repository.dart';
 import '../../domain/entities/practice_acquaintance_origin.dart';
+import '../../domain/entities/practice_chat_quote.dart';
 import '../../domain/entities/practice_hint.dart';
 import '../../domain/entities/practice_learning_mode.dart';
 import '../../domain/entities/practice_message.dart';
 import '../../domain/entities/practice_profile.dart';
 import '../../domain/entities/practice_session.dart';
+import '../widgets/practice_chat_quote_widgets.dart';
 import '../widgets/practice_debrief_card.dart';
 import '../widgets/practice_game_coach_intro.dart';
 import '../widgets/practice_game_intro_sheet.dart';
 import '../widgets/practice_girl_photo.dart';
 import '../widgets/practice_profile_sheet.dart';
 import '../widgets/practice_temperature_style.dart';
+import '../widgets/practice_trial_used_up_sheet.dart';
 import '../widgets/practice_wait_progress.dart';
 import '../../../../shared/widgets/brand/app_sheet.dart';
 import '../../../../shared/widgets/brand/brand_dialog.dart';
@@ -41,12 +44,16 @@ import '../../../../core/theme/app_icons.dart';
 /// 使用者先發訊息，AI 扮演模擬對象回覆；最多 20 回合；
 /// 結束練習產一張教練拆解卡。
 class PracticeChatScreen extends ConsumerStatefulWidget {
-  const PracticeChatScreen({super.key, this.startProfileId});
+  const PracticeChatScreen({super.key, this.startProfileId, this.quote});
 
   /// 圖鑑點卡入口：帶 profileId 進場時由本頁發起開局（續玩或免費開新局）。
   /// 開局必須由本頁（controller 唯一 watcher）發起：controller 是 autoDispose，
   /// 若在圖鑑頁先 read+seed，導航間隙零 listener 會被 dispose、seed 全丟。
   final String? startProfileId;
+
+  /// 從她的貼文按 ✈︎ 進來帶的那則（生活圈規格 9.2，PR-9c）；路由已確認是 [startProfileId]
+  /// 這位她的貼文。
+  final PracticeChatQuote? quote;
 
   @override
   ConsumerState<PracticeChatScreen> createState() => _PracticeChatScreenState();
@@ -81,6 +88,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 續玩開新場、還原別場都會換 id，畫面自動退回資料卡首屏，不必再補 reset。
   String? _chatOpenedSessionId;
 
+  /// 從動態私訊進來（帶引用）：AI 資料同意改在按「開始和她聊」時問，Game 教學卡等送出
+  /// 第一則之後才跳（9.2 第 1 點；只改這條路，Bruce 選定）。
+  bool get _fromCircleQuote => widget.quote != null;
+
   @override
   void initState() {
     super.initState();
@@ -90,6 +101,11 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       // 此時首幀的 watch 已掛上 listener，controller 不會再被 autoDispose。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        final quote = widget.quote;
+        if (quote != null) {
+          _openFromCircleQuote(startProfileId, quote);
+          return;
+        }
         ref
             .read(practiceChatControllerProvider.notifier)
             .startSessionWithProfile(startProfileId);
@@ -127,11 +143,15 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
   /// 首次進入 Game（手動選到或草稿還原）且未看過教學卡 → 彈一次。
   /// CTA／滑掉／點外面關閉都算看過（sheet future resolve 後 markSeen）。
-  Future<void> _maybeShowGameIntro() async {
+  ///
+  /// 從動態私訊進來時改成送出第一則、她回了之後才跳（[afterFirstSend]），不擋在他回貼文
+  /// 之前；這條路上進場與切到 Game 都不跳（右上的說明鈕照樣能看）。
+  Future<void> _maybeShowGameIntro({bool afterFirstSend = false}) async {
     if (_gameIntroChecked) return;
+    if (_fromCircleQuote && !afterFirstSend) return;
     final state = ref.read(practiceChatControllerProvider);
     if (state.learningMode != PracticeLearningMode.game ||
-        state.messages.isNotEmpty) {
+        (!afterFirstSend && state.messages.isNotEmpty)) {
       return;
     }
     _gameIntroChecked = true;
@@ -162,6 +182,102 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     unawaited(AppHaptics.strong());
     setState(() => _chatOpenedSessionId = sessionId);
     _inputFocusNode.requestFocus();
+  }
+
+  /// 「開始和她聊」。從動態私訊進來時先問 AI 資料同意（還沒同意過才問）：不同意就留在資料卡，
+  /// 之後送出時照舊會再問（9.2 第 1 點）。
+  Future<void> _startChatFromCta(String sessionId) async {
+    if (_fromCircleQuote && !await _ensurePracticeConsent()) return;
+    if (ref.read(practiceChatControllerProvider).sessionId != sessionId) return;
+    _openChat(sessionId);
+  }
+
+  /// 從她的貼文按 ✈︎ 進來（9.2 第 1 點）：接回或續聊直接進對話框（訊息還在），開新的一場
+  /// 先看資料卡，接回的那場已經聊不了時跳小視窗。
+  void _openFromCircleQuote(String profileId, PracticeChatQuote quote) {
+    final controller = ref.read(practiceChatControllerProvider.notifier);
+    final result = controller.openFromCircleQuote(
+      profileId: profileId,
+      quote: quote,
+      isPaid: ref.read(subscriptionProvider).isPremium,
+    );
+    if (result == PracticeCircleQuoteOpen.resumedEnded) {
+      unawaited(
+        _offerFreshSessionForQuote(
+          quote,
+          sessionId: ref.read(practiceChatControllerProvider).sessionId,
+        ),
+      );
+    }
+  }
+
+  /// 接回的那場已聊滿、被她封鎖或已結束：問他要開新的一場回這則，還是先看上一場的拆解。
+  /// 點外面關掉就留在上一場（引用停著，看完拆解後續聊或重新開始時跟著帶過去）。
+  Future<void> _offerFreshSessionForQuote(
+    PracticeChatQuote quote, {
+    required String sessionId,
+  }) async {
+    final isFree = ref.read(subscriptionProvider).isFreeUser;
+    final trial = isFree ? await practiceTrialStatusNow(ref) : null;
+    if (!mounted) return;
+    final state = ref.read(practiceChatControllerProvider);
+    // 等場次的時候已經換了場（例如從歷史接回別場）：不跳。
+    if (state.sessionId != sessionId) return;
+    final choice = await showDialog<_QuoteEndedChoice>(
+      context: context,
+      builder: (dialogContext) => _QuoteEndedDialog(
+        reason: _quoteEndedReason(state),
+        freshLabel: '開新的一場回這則${_freshSessionCost(isFree, trial)}',
+        canDebrief: state.canDebrief,
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (ref.read(practiceChatControllerProvider).sessionId != sessionId) return;
+    switch (choice) {
+      case _QuoteEndedChoice.startFresh:
+        final block = await practiceTrialBlockNow(ref);
+        if (!mounted) return;
+        if (block != PracticeTrialBlock.none) {
+          await showPracticeTrialUsedUpSheet(context, block: block);
+          return;
+        }
+        if (ref.read(practiceChatControllerProvider).sessionId != sessionId) {
+          return;
+        }
+        ref
+            .read(practiceChatControllerProvider.notifier)
+            .startFreshFromCircleQuote(quote);
+        ref.invalidate(practiceFreeTrialStatusProvider);
+      case _QuoteEndedChoice.debrief:
+        await _endPractice();
+    }
+  }
+
+  static String _quoteEndedReason(PracticeChatState state) {
+    if (state.partnerBlocked) return '上一場她已經封鎖你了。';
+    if (state.sessionComplete && state.aiReplyCount >= kMaxPracticeAiReplies) {
+      return '上一場已經聊滿 20 回合。';
+    }
+    return '上一場已經結束了。';
+  }
+
+  /// 開新的一場要花什麼：免費試玩在算場次時是 1 場（同拆解後的「重新開始」），其他是 1 則；
+  /// 免費用戶查不到場次時不寫。
+  static String _freshSessionCost(bool isFree, PracticeFreeTrialStatus? trial) {
+    if (trial != null && trial.enforced) return '（用掉 1 場）';
+    if (isFree && trial == null) return '';
+    return '（扣 1 則）';
+  }
+
+  void _openQuotePreview(PracticeChatQuote quote) {
+    _inputFocusNode.unfocus();
+    unawaited(
+      showPracticeChatQuotePreview(
+        context,
+        quote: quote,
+        girl: ref.read(practiceChatControllerProvider).girl,
+      ),
+    );
   }
 
   Future<void> _send() async {
@@ -199,6 +315,15 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         restoredSameText && boundDraft?.matches(nextState) == true
             ? boundDraft
             : null;
+    // 從動態私訊進來：這一場第一則送出、她回了，才跳 Game 教學卡（9.2 第 1 點）。
+    if (_fromCircleQuote &&
+        currentState.aiReplyCount == 0 &&
+        nextState.sessionId == currentState.sessionId &&
+        nextState.aiReplyCount > 0 &&
+        nextState.learningMode == PracticeLearningMode.game) {
+      _inputFocusNode.unfocus();
+      unawaited(_maybeShowGameIntro(afterFirstSend: true));
+    }
   }
 
   /// 練習室三個會把對話內容送出去的入口（送出、提示、拆解卡）共用的同意閘。
@@ -314,6 +439,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     // 即使 messages 仍是空的也算已開聊，畫面換成 compact header ＋ 對話框。
     final showOpeningProfile =
         state.messages.isEmpty && _chatOpenedSessionId != state.sessionId;
+    // 從動態私訊進來、開新的一場：資料卡寫這場會用掉 1 場（9.2 第 1 點）。只在資料卡上看。
+    final heroTrial = _fromCircleQuote && showOpeningProfile
+        ? ref.watch(practiceFreeTrialStatusProvider).valueOrNull
+        : null;
 
     // 尚未翻牌（locked / drawing / error）：不顯示任何對象，只給翻牌入口。
     final Widget content;
@@ -363,7 +492,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                 child: _PracticeChatWorkspaceFrame(
                   opening: showOpeningProfile,
                   child: showOpeningProfile
-                      ? _PracticeProfileHero(state: state)
+                      ? _PracticeProfileHero(
+                          state: state,
+                          trialLine: practiceQuoteTrialLine(heroTrial),
+                        )
                       : ListView(
                           controller: _scrollController,
                           keyboardDismissBehavior:
@@ -387,7 +519,15 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                                   const SizedBox.shrink()
                               else if (_isBlockedLine(state.messages[i]))
                                 const _BlockedLine()
-                              else
+                              else ...[
+                                // 回貼文的那則：引用卡畫在它上方（9.2 第 6 點）。
+                                if (state.quoteCards[i] case final card?)
+                                  PracticeChatQuoteCard(
+                                    key: ValueKey('practice-quote-card-$i'),
+                                    quote: card,
+                                    girl: state.girl,
+                                    onOpen: () => _openQuotePreview(card),
+                                  ),
                                 _Bubble(
                                   message: state.messages[i],
                                   girl: state.girl,
@@ -397,10 +537,13 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                                     typing: state.isSending,
                                   ),
                                   stagger: i == state.messages.length - 1,
+                                  // 上面隔著引用卡就不貼緊上一則。
                                   grouped: i > 0 &&
+                                      !state.quoteCards.containsKey(i) &&
                                       state.messages[i - 1].isFromMe ==
                                           state.messages[i].isFromMe,
                                 ),
+                              ],
                             if (state.isSending)
                               _ThinkingBubble(girl: state.girl),
                             if (state.debrief != null) ...[
@@ -488,7 +631,11 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                 inputFocusNode: _inputFocusNode,
                 isDebriefing: state.isDebriefing,
                 showStartCta: showOpeningProfile,
-                onStartChat: () => _openChat(state.sessionId),
+                onStartChat: () => _startChatFromCta(state.sessionId),
+                onOpenQuote: _openQuotePreview,
+                onCancelQuote: () => ref
+                    .read(practiceChatControllerProvider.notifier)
+                    .cancelPendingQuote(),
                 onSend: _send,
                 onEndPractice: _endPractice,
                 onRequestHint: () => _requestHint(),
@@ -1241,9 +1388,12 @@ class _PracticeChatWorkspace extends StatelessWidget {
 
 // ── 首屏 hero：以對象大照片 profile card 作為第一視覺，引導先發第一句 ──
 class _PracticeProfileHero extends StatelessWidget {
-  const _PracticeProfileHero({required this.state});
+  const _PracticeProfileHero({required this.state, this.trialLine});
 
   final PracticeChatState state;
+
+  /// 從動態私訊進來、免費試玩在算場次：「會用掉 1 場（今天還剩 N 場）」。
+  final String? trialLine;
 
   @override
   Widget build(BuildContext context) {
@@ -1366,6 +1516,13 @@ class _PracticeProfileHero extends StatelessWidget {
               ),
             ],
           ),
+          if (state.pendingQuote != null) ...[
+            const SizedBox(height: 10),
+            _HeroQuoteContext(
+              startsNewSegment: state.quoteStartsNewSegment,
+              trialLine: trialLine,
+            ),
+          ],
           const SizedBox(height: 16),
           Text(
             girl.selfIntro,
@@ -1395,6 +1552,125 @@ class _PracticeProfileHero extends StatelessWidget {
               height: 1.45,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 從動態私訊進來、開新的一場：「會用掉 1 場（今天還剩 N 場）」。免費試玩沒在算、今天沒剩
+/// （照理進不來，查不到時照舊放行）就不寫。
+String? practiceQuoteTrialLine(PracticeFreeTrialStatus? trial) {
+  if (trial == null || !trial.enforced) return null;
+  final left = math.min(trial.remaining, trial.remainingToday);
+  if (left <= 0) return null;
+  return '會用掉 1 場（今天還剩 $left 場）';
+}
+
+/// 資料卡上的私訊引用說明（9.2 第 1 點）：他是從她的貼文過來的；上一段聊完的免費用戶開了
+/// 新的一段時，先講她不記得上次；免費試玩在算場次時寫這場會用掉 1 場。
+class _HeroQuoteContext extends StatelessWidget {
+  const _HeroQuoteContext({
+    required this.startsNewSegment,
+    required this.trialLine,
+  });
+
+  final bool startsNewSegment;
+  final String? trialLine;
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = [
+      '你在動態看到她的貼文',
+      if (startsNewSegment) '這是新的一段練習，她不記得上次',
+      if (trialLine != null) trialLine!,
+    ];
+    return Row(
+      key: const ValueKey('practice-hero-quote-context'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          Icons.send_rounded,
+          size: 16,
+          color: AppColors.ctaStart.withValues(alpha: 0.9),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            lines.join('\n'),
+            style: AppTypography.caption.copyWith(
+              color: AppColors.onBackgroundSecondary,
+              height: 1.5,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+enum _QuoteEndedChoice { startFresh, debrief }
+
+/// 接回的那場已經聊不了時的小視窗（9.2 第 1 點）：開新的一場回這則，或先看上一場的拆解。
+class _QuoteEndedDialog extends StatelessWidget {
+  const _QuoteEndedDialog({
+    required this.reason,
+    required this.freshLabel,
+    required this.canDebrief,
+  });
+
+  final String reason;
+  final String freshLabel;
+  final bool canDebrief;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('practice-quote-ended-dialog'),
+      backgroundColor: AppColors.brandSurface,
+      title: Text(
+        '要回她這則貼文嗎？',
+        style: AppTypography.titleMedium.copyWith(
+          color: AppColors.onBackgroundPrimary,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '$reason要回這則得開新的一場，她不會記得上一場。',
+            style: AppTypography.bodyMedium.copyWith(
+              color: AppColors.onBackgroundSecondary,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            key: const ValueKey('practice-quote-ended-fresh'),
+            onPressed: AppHaptics.onPress(
+              () => Navigator.of(context).pop(_QuoteEndedChoice.startFresh),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.ctaStart,
+              foregroundColor: AppColors.onCta,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            child: Text(freshLabel, textAlign: TextAlign.center),
+          ),
+          if (canDebrief) ...[
+            const SizedBox(height: 8),
+            TextButton(
+              key: const ValueKey('practice-quote-ended-debrief'),
+              onPressed: () =>
+                  Navigator.of(context).pop(_QuoteEndedChoice.debrief),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.onBackgroundSecondary,
+              ),
+              child: const Text('先看上一場的拆解'),
+            ),
+          ],
         ],
       ),
     );
@@ -1950,6 +2226,8 @@ class _BottomBar extends StatelessWidget {
     required this.onContinueSamePartner,
     required this.onNewPartner,
     required this.onRestart,
+    required this.onOpenQuote,
+    required this.onCancelQuote,
   });
 
   final PracticeChatState state;
@@ -1968,6 +2246,10 @@ class _BottomBar extends StatelessWidget {
   final VoidCallback onContinueSamePartner;
   final VoidCallback onNewPartner;
   final VoidCallback onRestart;
+
+  /// 引用列（生活圈私訊引用，PR-9c）：點列看貼文、✕ 取消。
+  final ValueChanged<PracticeChatQuote> onOpenQuote;
+  final VoidCallback onCancelQuote;
 
   @override
   Widget build(BuildContext context) {
@@ -2197,6 +2479,17 @@ class _BottomBar extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 4),
+          // 從她的貼文按 ✈︎ 進來、還沒送出：輸入框上方的引用列（9.2 第 1 點）。輸入鎖住
+          // （已按結束練習）時不顯示，引用先停著。
+          if (state.pendingQuote case final quote?
+              when quote.profileId == state.girl?.profileId && !state.ended)
+            PracticeChatQuoteBar(
+              quote: quote,
+              girl: state.girl,
+              onOpen: () => onOpenQuote(quote),
+              onCancel:
+                  state.isSending || state.isHintLoading ? null : onCancelQuote,
+            ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [

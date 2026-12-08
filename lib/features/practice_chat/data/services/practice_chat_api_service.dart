@@ -519,6 +519,15 @@ String? practiceFreeTrialLine(PracticeFreeTrialStatus? status) {
   return '免費試玩 剩 ${status.remaining} 場';
 }
 
+/// 照場次查詢的結果，現在開新的一場會不會被擋（生活圈規格 9.2，PR-9c：按 ✈︎ 當下先說）。
+/// 跟伺服器同一個順序：總數用完先算總數，再看今天。沒有在算場次時一律不擋。
+PracticeTrialBlock practiceTrialBlockOf(PracticeFreeTrialStatus? status) {
+  if (status == null || !status.enforced) return PracticeTrialBlock.none;
+  if (status.remaining <= 0) return PracticeTrialBlock.total;
+  if (status.remainingToday <= 0) return PracticeTrialBlock.daily;
+  return PracticeTrialBlock.none;
+}
+
 /// `mode: draw_status` 回應（唯讀翻牌額度狀態，圖鑑額度列 v2）。[extraCostMessages] 是
 /// 免費用完後每次加抽的價格（抽卡額度改版 D13；不能加抽的方案是 0），
 /// [extraRemaining] 是今天還能加抽幾次（第二刀）；舊伺服器沒帶是 null。

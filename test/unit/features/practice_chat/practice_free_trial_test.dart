@@ -34,6 +34,30 @@ void main() {
     });
   });
 
+  // 從她的貼文按 ✈︎（生活圈規格 9.2，PR-9c）：按下去當下先說會不會被擋。
+  group('現在開新的一場會不會被擋', () {
+    PracticeFreeTrialStatus status(int remaining, int today,
+            {bool enforced = true}) =>
+        (enforced: enforced, remaining: remaining, remainingToday: today);
+
+    test('查不到或沒有在算場次時一律不擋', () {
+      expect(practiceTrialBlockOf(null), PracticeTrialBlock.none);
+      expect(
+        practiceTrialBlockOf(status(0, 0, enforced: false)),
+        PracticeTrialBlock.none,
+      );
+    });
+
+    test('跟伺服器同一個順序：總數用完先算總數，再看今天', () {
+      expect(practiceTrialBlockOf(status(0, 0)), PracticeTrialBlock.total);
+      // 總數用完但今天的還有（照理不會）：仍是總數。
+      expect(practiceTrialBlockOf(status(0, 2)), PracticeTrialBlock.total);
+      expect(practiceTrialBlockOf(status(3, 0)), PracticeTrialBlock.daily);
+      expect(practiceTrialBlockOf(status(1, 1)), PracticeTrialBlock.none);
+      expect(practiceTrialBlockOf(status(6, 3)), PracticeTrialBlock.none);
+    });
+  });
+
   group('付費頁入口', () {
     test('大標講真實狀況，不說額度用完', () {
       expect(

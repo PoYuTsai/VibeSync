@@ -1,0 +1,829 @@
+// 生活圈私訊引用的聊天頁（規格 9.2 第 1、6 點，PR-9c）：從她的貼文按 ✈︎ 進來的資料卡、
+// 引用列、引用卡、接回的那場聊不了時的小視窗、免費試玩用完的說明，以及只改這條路的
+// AI 資料同意與 Game 教學卡時機（Bruce 選定）。
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:hive_ce/hive_ce.dart' show Box;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_game_intro_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
+import 'package:vibesync/features/practice_chat/presentation/screens/practice_chat_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/practice_trial_used_up_sheet.dart';
+import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
+import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
+import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
+
+class _SeededSubscriptionNotifier extends SubscriptionNotifier {
+  _SeededSubscriptionNotifier(SubscriptionState seed) {
+    state = seed;
+  }
+}
+
+class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
+
+class _MemoryPracticeSessionRepository extends PracticeSessionRepository {
+  _MemoryPracticeSessionRepository([Iterable<PracticeSession> seed = const []])
+      : super(_UnusedPracticeSessionBox()) {
+    for (final session in seed) {
+      _sessions[session.id] = session;
+    }
+  }
+
+  final Map<String, PracticeSession> _sessions = {};
+
+  @override
+  Future<void> save(PracticeSession session) async {
+    _sessions[session.id] = session;
+  }
+
+  @override
+  List<PracticeSession> recentSessions() {
+    final sorted = _sessions.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final seen = <String>{};
+    final result = <PracticeSession>[];
+    for (final s in sorted) {
+      if (seen.add(PracticeSessionRepository.threadKeyOf(s))) result.add(s);
+    }
+    return result.take(PracticeSessionRepository.maxThreads).toList();
+  }
+
+  @override
+  PracticeSession? getById(String id) => _sessions[id];
+}
+
+/// 記下每一次送出帶的引用；她每則都回。拆解請求停在半路（只看有沒有發出去）。
+class _QuoteApi extends PracticeChatApiService {
+  final sends = <({String text, String? quotedRef, bool quotedFresh})>[];
+
+  /// 每一場她已經回了幾則（接回的那場要先填上）。
+  final aiCount = <String, int>{};
+  int debriefCalls = 0;
+  final _debriefNever = Completer<PracticeDebrief>();
+
+  @override
+  Future<PracticeChatReply> sendMessage({
+    required String sessionId,
+    required PracticeProfileDto profile,
+    required List<PracticeTurnDto> turns,
+    int roundIndex = 1,
+    String? visiblePracticeThreadId,
+    PracticeLearningMode practiceMode = PracticeLearningMode.standard,
+    int? temperatureScore,
+    int? familiarityScore,
+    String? memorySummary,
+    PracticePartnerState? continuationPartnerState,
+    PracticeHintReplyType? appliedHintType,
+    String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
+  }) async {
+    sends.add((
+      text: turns.last.text,
+      quotedRef: quotedMomentRef,
+      quotedFresh: quotedMomentFresh,
+    ));
+    final count = aiCount.update(sessionId, (n) => n + 1, ifAbsent: () => 1);
+    return PracticeChatReply(
+      reply: '你也有看到喔',
+      aiTurnCount: count,
+      sessionComplete: false,
+      costDeducted: count == 1 ? 1 : 0,
+    );
+  }
+
+  @override
+  Future<PracticeDebrief> requestDebrief({
+    required String sessionId,
+    required PracticeProfileDto profile,
+    required List<PracticeTurnDto> turns,
+    PracticeLearningMode practiceMode = PracticeLearningMode.standard,
+    int roundIndex = 1,
+    String? visiblePracticeThreadId,
+    String? memorySummary,
+    PracticePartnerState? continuationPartnerState,
+    List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
+  }) {
+    debriefCalls++;
+    return _debriefNever.future;
+  }
+}
+
+const _girlId = 'practice_girl_010'; // R 卡 Lily
+const _srGirlId = 'practice_girl_004'; // SR 卡 Mia：可以玩 Game
+
+PracticeChatQuote _quoteOf(String profileId) => PracticeChatQuote(
+      postKey: 'g:$profileId:2026-12-07:0',
+      profileId: profileId,
+      body: '騎車回家一路都是橘色的天空，今天的夕陽好美',
+      postedAt: DateTime.now().subtract(const Duration(hours: 3)),
+    );
+
+PracticeSession _sessionWith({
+  required String id,
+  String profileId = _girlId,
+  int aiReplyCount = 1,
+  List<PracticeMessage> messages = const [
+    PracticeMessage(role: 'user', text: '嗨，最近好嗎'),
+    PracticeMessage(role: 'ai', text: '還不錯呀，你呢'),
+  ],
+  String? debriefSummary,
+}) =>
+    PracticeSession(
+      id: id,
+      createdAt: DateTime(2026, 12, 7, 12),
+      aiReplyCount: aiReplyCount,
+      messages: messages,
+      profileId: profileId,
+      debriefSummary: debriefSummary,
+    );
+
+PracticeFreeTrialStatus _trial(int remaining, int today,
+        {bool enforced = true}) =>
+    (enforced: enforced, remaining: remaining, remainingToday: today);
+
+const _cta = ValueKey('practice-start-chat-cta');
+const _heroQuote = ValueKey('practice-hero-quote-context');
+const _bar = ValueKey('practice-quote-bar');
+const _preview = ValueKey('practice-quote-preview');
+const _endedDialog = ValueKey('practice-quote-ended-dialog');
+const _endedFresh = ValueKey('practice-quote-ended-fresh');
+const _endedDebrief = ValueKey('practice-quote-ended-debrief');
+const _usedUpSheet = ValueKey('practice-trial-used-up-sheet');
+const _introSheet = ValueKey('practice-game-intro-sheet');
+
+void main() {
+  late _MemoryPracticeSessionRepository repo;
+  late _QuoteApi api;
+  late InMemoryPracticeGameIntroStore introStore;
+  late PracticeChatController controller;
+  PracticeFreeTrialStatus? trialStatus;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({
+      AiDataSharingConsent.practiceConsentKey: true,
+    });
+    repo = _MemoryPracticeSessionRepository();
+    api = _QuoteApi();
+    introStore = InMemoryPracticeGameIntroStore(seen: true);
+    trialStatus = null;
+  });
+
+  Future<void> pumpScreen(
+    WidgetTester tester, {
+    String profileId = _girlId,
+    PracticeChatQuote? quote,
+    String tier = SubscriptionTierHelper.free,
+  }) async {
+    controller = PracticeChatController(api: api, repository: repo);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, __) =>
+              PracticeChatScreen(startProfileId: profileId, quote: quote),
+        ),
+        GoRoute(
+          path: '/paywall',
+          builder: (_, state) => Scaffold(
+            key: const ValueKey('fake-paywall'),
+            body: Text('paywall:${state.extra}'),
+          ),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          practiceChatControllerProvider.overrideWith((ref) => controller),
+          practiceGameIntroStoreProvider.overrideWithValue(introStore),
+          subscriptionProvider.overrideWith(
+            (ref) => _SeededSubscriptionNotifier(
+              SubscriptionState(tier: tier, monthlyLimit: 100, dailyLimit: 30),
+            ),
+          ),
+          // 同正式的：只有免費用戶查得到場次。
+          practiceFreeTrialStatusProvider.overrideWith((ref) async {
+            final isFree = ref.watch(
+              subscriptionProvider.select((s) => s.isFreeUser),
+            );
+            return isFree ? trialStatus : null;
+          }),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapStart(WidgetTester tester) async {
+    await tester.tap(find.byKey(_cta));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> send(WidgetTester tester, String text) async {
+    await tester.enterText(find.byType(TextField), text);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('practice-send-button')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> acceptConsent(WidgetTester tester) async {
+    await tester.ensureVisible(find.byType(CheckboxListTile));
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('同意並繼續'));
+    await tester.tap(find.text('同意並繼續'));
+    await tester.pumpAndSettle();
+  }
+
+  group('資料卡：開新的一場', () {
+    testWidgets('免費試玩在算場次：寫從動態來的、這場會用掉 1 場（今天還剩 N 場）', (tester) async {
+      trialStatus = _trial(4, 2);
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(find.byKey(_heroQuote), findsOneWidget);
+      expect(find.textContaining('你在動態看到她的貼文'), findsOneWidget);
+      expect(find.textContaining('會用掉 1 場（今天還剩 2 場）'), findsOneWidget);
+      // 沒跟她聊過：不說「她不記得上次」。
+      expect(find.textContaining('這是新的一段練習'), findsNothing);
+      // 引用列等進了對話框才掛；引用已經帶著。
+      expect(find.byKey(_bar), findsNothing);
+      expect(controller.currentState.pendingQuote, quote);
+    });
+
+    testWidgets('今天還剩幾場取總數與今天兩者較小的', (tester) async {
+      trialStatus = _trial(1, 3);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      expect(find.textContaining('會用掉 1 場（今天還剩 1 場）'), findsOneWidget);
+    });
+
+    testWidgets('付費、或免費試玩沒在算場次：不寫場次', (tester) async {
+      trialStatus = _trial(6, 3, enforced: false);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      expect(find.textContaining('你在動態看到她的貼文'), findsOneWidget);
+      expect(find.textContaining('會用掉'), findsNothing);
+    });
+
+    testWidgets('付費用戶：不寫場次', (tester) async {
+      trialStatus = _trial(4, 2);
+      await pumpScreen(
+        tester,
+        quote: _quoteOf(_girlId),
+        tier: SubscriptionTierHelper.starter,
+      );
+
+      expect(find.textContaining('你在動態看到她的貼文'), findsOneWidget);
+      expect(find.textContaining('會用掉'), findsNothing);
+    });
+
+    testWidgets('上一段聊完的免費用戶：開新的一段，資料卡說她不記得上次', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'done-1', debriefSummary: '整體不錯'),
+      ]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      expect(controller.currentState.sessionId, isNot('done-1'));
+      expect(controller.currentState.messages, isEmpty);
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(
+        find.textContaining('這是新的一段練習，她不記得上次'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('上一段聊完的付費用戶：接著上一段，直接進對話框、引用列掛在輸入框上方', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'done-1', debriefSummary: '整體不錯'),
+      ]);
+      await pumpScreen(
+        tester,
+        quote: _quoteOf(_girlId),
+        tier: SubscriptionTierHelper.starter,
+      );
+
+      expect(find.byKey(_cta), findsNothing);
+      expect(find.byKey(_heroQuote), findsNothing);
+      expect(find.textContaining('還不錯呀，你呢'), findsOneWidget);
+      expect(find.byKey(_bar), findsOneWidget);
+      expect(controller.currentState.roundIndex, 2);
+    });
+  });
+
+  group('AI 資料同意時機（只改從動態私訊進來的）', () {
+    testWidgets('從動態私訊進來：按「開始和她聊」先問；不同意留在資料卡', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      await tapStart(tester);
+      expect(find.text('資料使用說明'), findsOneWidget);
+      await tester.tap(find.text('暫不同意'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+
+      await tapStart(tester);
+      await acceptConsent(tester);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byKey(_bar), findsOneWidget);
+
+      // 已經同意：送出時不再問。
+      await send(tester, '這是在哪裡拍的');
+      expect(find.text('資料使用說明'), findsNothing);
+      expect(api.sends, hasLength(1));
+    });
+
+    testWidgets('一般進來（不帶引用）：按「開始和她聊」不問，送出時才問（照舊）', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpScreen(tester);
+
+      await tapStart(tester);
+      expect(find.text('資料使用說明'), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byKey(_bar), findsNothing);
+
+      await tester.enterText(find.byType(TextField), '嗨');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('practice-send-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('資料使用說明'), findsOneWidget);
+      expect(api.sends, isEmpty);
+    });
+  });
+
+  group('引用列與引用卡', () {
+    testWidgets('引用列：點開看整則貼文；✕ 取消後送出不帶引用', (tester) async {
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+      await tapStart(tester);
+
+      expect(find.byKey(_bar), findsOneWidget);
+      expect(find.textContaining('回覆Lily的貼文'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('practice-quote-bar-open')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_preview), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(_preview),
+          matching: find.text(quote.body),
+        ),
+        findsOneWidget,
+      );
+      await tester.tapAt(const Offset(195, 40));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_preview), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('practice-quote-bar-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_bar), findsNothing);
+      expect(controller.currentState.pendingQuote, isNull);
+
+      await send(tester, '嗨');
+      expect(api.sends.single.quotedRef, isNull);
+      expect(api.sends.single.quotedFresh, isFalse);
+      expect(find.byKey(const ValueKey('practice-quote-card-0')), findsNothing);
+    });
+
+    testWidgets('送出第一則帶著那則貼文；那則上方出引用卡，下一則只帶回過的那則', (tester) async {
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+      await tapStart(tester);
+
+      await send(tester, '這是在哪裡拍的');
+      expect(api.sends.single.quotedRef, quote.postKey);
+      expect(api.sends.single.quotedFresh, isTrue);
+      expect(find.byKey(_bar), findsNothing);
+      expect(
+          find.byKey(const ValueKey('practice-quote-card-0')), findsOneWidget);
+      expect(find.text('你回覆了Lily的貼文'), findsOneWidget);
+
+      await send(tester, '下次帶我去');
+      expect(api.sends[1].quotedRef, quote.postKey);
+      expect(api.sends[1].quotedFresh, isFalse);
+      expect(find.byKey(const ValueKey('practice-quote-card-2')), findsNothing);
+      expect(find.byKey(const ValueKey('practice-quote-card')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('practice-quote-card')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_preview), findsOneWidget);
+    });
+
+    testWidgets('接回還能聊的那場：直接進對話框，引用列掛在下一則', (tester) async {
+      repo = _MemoryPracticeSessionRepository([_sessionWith(id: 'open-1')]);
+      api.aiCount['open-1'] = 1;
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_cta), findsNothing);
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(find.textContaining('還不錯呀，你呢'), findsOneWidget);
+      expect(find.byKey(_bar), findsOneWidget);
+
+      await send(tester, '妳拍的夕陽好美');
+      expect(api.sends.single.quotedRef, quote.postKey);
+      expect(api.sends.single.quotedFresh, isTrue);
+      expect(
+          find.byKey(const ValueKey('practice-quote-card-2')), findsOneWidget);
+    });
+  });
+
+  group('接回的那場聊不了：小視窗', () {
+    testWidgets('聊滿 20 回合：說原因、開新的一場（用掉 1 場）、可以先看拆解', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      trialStatus = _trial(4, 2);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      expect(find.byKey(_endedDialog), findsOneWidget);
+      expect(find.text('要回她這則貼文嗎？'), findsOneWidget);
+      expect(
+        find.text('上一場已經聊滿 20 回合。要回這則得開新的一場，她不會記得上一場。'),
+        findsOneWidget,
+      );
+      expect(find.text('開新的一場回這則（用掉 1 場）'), findsOneWidget);
+      expect(find.byKey(_endedDebrief), findsOneWidget);
+    });
+
+    testWidgets('開新的一場：資料卡說新的一段、會用掉 1 場，引用帶過去', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      trialStatus = _trial(4, 2);
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+
+      await tester.tap(find.byKey(_endedFresh));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(controller.currentState.sessionId, isNot('full-1'));
+      expect(controller.currentState.messages, isEmpty);
+      expect(controller.currentState.pendingQuote, quote);
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(
+        find.textContaining('這是新的一段練習，她不記得上次'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('會用掉 1 場（今天還剩 2 場）'), findsOneWidget);
+    });
+
+    testWidgets('她封鎖了、付費用戶：說被封鎖，開新的一場扣 1 則', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(
+          id: 'blocked-1',
+          messages: const [
+            PracticeMessage(role: 'user', text: '在嗎'),
+            PracticeMessage(role: 'ai', text: kPracticeBlockedReplyText),
+          ],
+        ),
+      ]);
+      await pumpScreen(
+        tester,
+        quote: _quoteOf(_girlId),
+        tier: SubscriptionTierHelper.starter,
+      );
+
+      expect(
+        find.textContaining('上一場她已經封鎖你了。'),
+        findsOneWidget,
+      );
+      expect(find.text('開新的一場回這則（扣 1 則）'), findsOneWidget);
+    });
+
+    testWidgets('免費但查不到場次：不寫要花什麼；試玩沒在算場次：扣 1 則', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+      expect(find.text('開新的一場回這則'), findsOneWidget);
+    });
+
+    testWidgets('免費試玩沒在算場次：開新的一場扣 1 則', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      trialStatus = _trial(6, 3, enforced: false);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+      expect(find.text('開新的一場回這則（扣 1 則）'), findsOneWidget);
+    });
+
+    testWidgets('沒得拆解（她一則都還沒回就封鎖）：不給「先看上一場的拆解」', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(
+          id: 'blocked-0',
+          aiReplyCount: 0,
+          messages: const [
+            PracticeMessage(role: 'user', text: '在嗎'),
+            PracticeMessage(role: 'ai', text: kPracticeBlockedReplyText),
+          ],
+        ),
+      ]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      expect(find.byKey(_endedDialog), findsOneWidget);
+      expect(find.byKey(_endedDebrief), findsNothing);
+    });
+
+    testWidgets('先看上一場的拆解：發出拆解請求，留在上一場', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      await tester.tap(find.byKey(_endedDebrief));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(api.debriefCalls, 1);
+      expect(controller.currentState.sessionId, 'full-1');
+    });
+
+    testWidgets('點外面關掉：留在上一場，引用先停著（輸入鎖住，不顯示引用列）', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+
+      await tester.tapAt(const Offset(12, 12));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(controller.currentState.sessionId, 'full-1');
+      expect(controller.currentState.pendingQuote, quote);
+      expect(find.byKey(_bar), findsNothing);
+      expect(find.text('這場練習已聊滿 20 回合'), findsOneWidget);
+    });
+  });
+
+  group('免費試玩用完了', () {
+    Future<void> pumpEndedAndTapFresh(WidgetTester tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+      await tester.tap(find.byKey(_endedFresh));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('總數用完：跳說明、不開新的一場；查看方案進付費頁', (tester) async {
+      trialStatus = _trial(0, 0);
+      await pumpEndedAndTapFresh(tester);
+
+      expect(find.byKey(_usedUpSheet), findsOneWidget);
+      expect(
+        find.text('免費試玩用完了，升級後她會記得你，每天中午還有新的她。'),
+        findsOneWidget,
+      );
+      expect(controller.currentState.sessionId, 'full-1');
+
+      await tester
+          .tap(find.byKey(const ValueKey('practice-trial-used-up-plans')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('fake-paywall')), findsOneWidget);
+      expect(
+        find.text('paywall:PaywallEntry.practiceTrialTotalUsed'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('今天的用完：說早上 8 點恢復；按知道了留在上一場', (tester) async {
+      trialStatus = _trial(3, 0);
+      await pumpEndedAndTapFresh(tester);
+
+      expect(
+        find.text('今天的 3 場試玩用完了，每天早上 8 點恢復，升級就能現在繼續。'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('practice-trial-used-up-ok')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_usedUpSheet), findsNothing);
+      expect(find.byKey(const ValueKey('fake-paywall')), findsNothing);
+      expect(controller.currentState.sessionId, 'full-1');
+    });
+
+    testWidgets('今天的用完、按查看方案：付費頁是今天用完的入口', (tester) async {
+      trialStatus = _trial(3, 0);
+      await pumpEndedAndTapFresh(tester);
+
+      await tester
+          .tap(find.byKey(const ValueKey('practice-trial-used-up-plans')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('paywall:PaywallEntry.practiceTrialDailyUsed'),
+        findsOneWidget,
+      );
+    });
+  });
+
+  group('現在擋不擋（practiceTrialBlockNow）', () {
+    late WidgetRef probeRef;
+    late int fetches;
+    late Future<PracticeFreeTrialStatus?> Function() fetch;
+
+    Future<void> pumpProbe(
+      WidgetTester tester, {
+      String tier = SubscriptionTierHelper.free,
+      bool keepWatching = true,
+    }) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(
+                SubscriptionState(
+                  tier: tier,
+                  monthlyLimit: 100,
+                  dailyLimit: 30,
+                ),
+              ),
+            ),
+            practiceFreeTrialStatusProvider.overrideWith((ref) {
+              fetches++;
+              return fetch();
+            }),
+          ],
+          child: MaterialApp(
+            home: Consumer(
+              builder: (context, ref, _) {
+                probeRef = ref;
+                // 畫面上有人在看（例如資料卡）：結果會被記著。
+                if (keepWatching) ref.watch(practiceFreeTrialStatusProvider);
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    setUp(() {
+      fetches = 0;
+    });
+
+    testWidgets('記著的說今天用完、重查是還有（過了早上 8 點）：不擋', (tester) async {
+      var status = _trial(3, 0);
+      fetch = () async => status;
+      await pumpProbe(tester);
+      expect(fetches, 1);
+
+      status = _trial(3, 3);
+      final block = await practiceTrialBlockNow(probeRef);
+
+      expect(block, PracticeTrialBlock.none);
+      expect(fetches, 2);
+    });
+
+    testWidgets('記著的說還有：照記著的，不重查', (tester) async {
+      fetch = () async => _trial(3, 3);
+      await pumpProbe(tester);
+
+      expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.none);
+      expect(fetches, 1);
+    });
+
+    testWidgets('重查還是用完：擋，分總數與今天', (tester) async {
+      fetch = () async => _trial(0, 0);
+      await pumpProbe(tester);
+      expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.total);
+
+      fetch = () async => _trial(2, 0);
+      fetches = 0;
+      await pumpProbe(tester);
+      expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.daily);
+    });
+
+    testWidgets('付費用戶：不查、不擋', (tester) async {
+      fetch = () async => _trial(0, 0);
+      await pumpProbe(
+        tester,
+        tier: SubscriptionTierHelper.starter,
+        keepWatching: false,
+      );
+
+      expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.none);
+      expect(fetches, 0);
+    });
+
+    testWidgets('查場次失敗：不擋', (tester) async {
+      fetch = () async => throw StateError('offline');
+      await pumpProbe(tester, keepWatching: false);
+
+      expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.none);
+    });
+
+    testWidgets('查太久（超過 2 秒）：照舊放行', (tester) async {
+      fetch = () => Completer<PracticeFreeTrialStatus?>().future;
+      await pumpProbe(tester, keepWatching: false);
+
+      final pending = practiceTrialBlockNow(probeRef);
+      await tester
+          .pump(kPracticeTrialCheckTimeout + const Duration(seconds: 1));
+
+      expect(await pending, PracticeTrialBlock.none);
+    });
+
+    testWidgets('沒人在看時查完就收掉：下一次重新查', (tester) async {
+      fetch = () async => _trial(3, 3);
+      await pumpProbe(tester, keepWatching: false);
+
+      expect(await practiceTrialStatusNow(probeRef), _trial(3, 3));
+      await tester.pump();
+      expect(await practiceTrialStatusNow(probeRef), _trial(3, 3));
+      expect(fetches, 2);
+    });
+  });
+
+  group('用完的那一句', () {
+    test('總數與今天各一句（Bruce 選定）', () {
+      expect(
+        practiceTrialUsedUpMessage(PracticeTrialBlock.total),
+        '免費試玩用完了，升級後她會記得你，每天中午還有新的她。',
+      );
+      expect(
+        practiceTrialUsedUpMessage(PracticeTrialBlock.daily),
+        '今天的 3 場試玩用完了，每天早上 8 點恢復，升級就能現在繼續。',
+      );
+    });
+
+    test('資料卡的場次那一句：取兩者較小的；沒在算或沒剩就不寫', () {
+      expect(practiceQuoteTrialLine(null), isNull);
+      expect(practiceQuoteTrialLine(_trial(6, 3, enforced: false)), isNull);
+      expect(practiceQuoteTrialLine(_trial(6, 3)), '會用掉 1 場（今天還剩 3 場）');
+      expect(practiceQuoteTrialLine(_trial(2, 3)), '會用掉 1 場（今天還剩 2 場）');
+      expect(practiceQuoteTrialLine(_trial(3, 0)), isNull);
+      expect(practiceQuoteTrialLine(_trial(0, 3)), isNull);
+    });
+  });
+
+  group('Game 教學卡時機（只改從動態私訊進來的）', () {
+    testWidgets('從動態私訊進來：選 Game、按開始都不跳，送出第一則她回了才跳', (tester) async {
+      introStore = InMemoryPracticeGameIntroStore();
+      await pumpScreen(
+        tester,
+        profileId: _srGirlId,
+        quote: _quoteOf(_srGirlId),
+      );
+
+      await tester
+          .tap(find.byKey(const ValueKey('practice-learning-mode-game')));
+      await tester.pumpAndSettle();
+      expect(controller.currentState.learningMode, PracticeLearningMode.game);
+      expect(find.byKey(_introSheet), findsNothing);
+
+      await tapStart(tester);
+      expect(find.byKey(_introSheet), findsNothing);
+
+      await send(tester, '這是在哪裡拍的');
+      expect(api.sends, hasLength(1));
+      expect(find.byKey(_introSheet), findsOneWidget);
+    });
+
+    testWidgets('從動態私訊進來、標準模式：送出後不跳', (tester) async {
+      introStore = InMemoryPracticeGameIntroStore();
+      await pumpScreen(
+        tester,
+        profileId: _srGirlId,
+        quote: _quoteOf(_srGirlId),
+      );
+      await tapStart(tester);
+
+      await send(tester, '這是在哪裡拍的');
+      expect(find.byKey(_introSheet), findsNothing);
+    });
+
+    testWidgets('一般進來（不帶引用）：選 Game 當下就跳（照舊）', (tester) async {
+      introStore = InMemoryPracticeGameIntroStore();
+      await pumpScreen(tester, profileId: _srGirlId);
+
+      await tester
+          .tap(find.byKey(const ValueKey('practice-learning-mode-game')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_introSheet), findsOneWidget);
+    });
+  });
+}
