@@ -921,6 +921,7 @@ Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多�
   const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
+    allowNoPasteable: false,
   });
   assert(task !== null);
   const messages = claudeMessages(quoted);
@@ -952,6 +953,7 @@ Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據
   const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: false,
     game: false,
+    allowNoPasteable: false,
   });
   assertEquals(task, null);
   for (const fresh of [undefined, false, "true", 1]) {
@@ -980,6 +982,70 @@ Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據
   }
 });
 
+Deno.test("提示（fresh）：App 宣告接得住「這輪沒有可貼句」時，任務的出口句指向 system 那條出口（那條真的在 system 裡）；沒宣告時出口句改成照前面的規則（#168 主審第 1 輪 P2）", async () => {
+  const exitRule = "沒有任何訊息適合送出";
+  for (const accepts of [true, false]) {
+    const label = `acceptsNoPasteableHint=${accepts}`;
+    const body = {
+      ...HINT,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+      ...(accepts ? { acceptsNoPasteableHint: true } : {}),
+    };
+    const r = await runChat(HINT_ON, body);
+    assertEquals(r.status, 200, `${label}：${r.text}`);
+    const { task } = hintQuotedPostPrompt(OLDER_POST, {
+      fresh: true,
+      game: false,
+      allowNoPasteable: accepts,
+    });
+    const messages = claudeMessages(r);
+    assertEquals(countIn(messages, task!), 1, label);
+    const system = messages.filter((m) => m.role === "system").map((m) =>
+      m.content
+    ).join("\n");
+    // 任務叫模型照「沒有任何訊息適合送出」那條走，那條就要真的在 system 裡。
+    assertEquals(system.includes(exitRule), accepts, label);
+    assertEquals(task!.includes(`「${exitRule}」`), accepts, label);
+  }
+});
+
+Deno.test("提示（fresh）：她已經封鎖他、App 接得住時，模型照出口只給 coaching → 回 200、沒有可貼句（帶了引用也不會變成 503）", async () => {
+  const blockedHint = JSON.stringify({
+    noPasteableReason: "她已經封鎖你，這輪沒有可以送出的訊息。",
+    coaching:
+      "她已經把你封鎖了，就算是回她的貼文也送不出去。這時候要學的是收手，尊重她畫下的界線。",
+  });
+  const r = await runChat(
+    { ...HINT_ON, claudeReplies: [blockedHint] },
+    {
+      ...HINT,
+      acceptsNoPasteableHint: true,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+      turns: [
+        { role: "user", text: "妳不回我是什麼意思" },
+        { role: "ai", text: "我說了不要再傳訊息給我，我把你封鎖了" },
+      ],
+    },
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(r.state.claudeCalls.length, 1, "第一發就收");
+  assert(
+    r.state.claudeCalls[0].messages.some((m) =>
+      m.content.includes("herQuotedPost(")
+    ),
+    "這一發真的帶了貼文",
+  );
+  const json = JSON.parse(r.text);
+  assertEquals(json.replies, []);
+  assertEquals(
+    json.noPasteableReason,
+    "她已經明確表示不想再收到訊息，這一輪沒有可以貼給她的句子。",
+  );
+  assert(!r.text.includes("herQuotedPost"));
+});
+
 Deno.test("提示（Game、旗標開、引用對、fresh）：例外任務換成 Game 版（coaching 照原本的格式），合 Game 契約的提示第一發就送出", async () => {
   // game 只開放給 SR 的她（practice_girl_004）。
   const sr = "practice_girl_004";
@@ -1004,10 +1070,15 @@ Deno.test("提示（Game、旗標開、引用對、fresh）：例外任務換成
     quotedMomentFresh: true,
   });
   assertEquals(quoted.status, 200, quoted.text);
-  const game = hintQuotedPostPrompt(OLDER_POST, { fresh: true, game: true });
+  const game = hintQuotedPostPrompt(OLDER_POST, {
+    fresh: true,
+    game: true,
+    allowNoPasteable: false,
+  });
   const beginner = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
+    allowNoPasteable: false,
   });
   const messages = claudeMessages(quoted);
   assertEquals(countIn(messages, game.evidence), 1);
@@ -1041,6 +1112,7 @@ Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼�
   const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
+    allowNoPasteable: false,
   });
   const messages = claudeMessages(r);
   assertEquals(countIn(messages, evidence), 1);
@@ -1139,7 +1211,7 @@ Deno.test("提示：預先產生帶貼文 A → 他改了引用 → 正式按下
     dayPart: "morning",
     body: RECENT_BODY,
     memoryBody: RECENT_BODY,
-  }, { fresh: true, game: false });
+  }, { fresh: true, game: false, allowNoPasteable: false });
   const messages = claudeMessages(newId);
   assertEquals(countIn(messages, evidence), 1);
   assertEquals(countIn(messages, OLDER_BODY), 0);

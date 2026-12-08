@@ -3850,6 +3850,9 @@ export function createPracticeChatHandler(
           : hintQuotedPostPrompt(hintQuotedMoment, {
             fresh: request.quotedMomentFresh === true,
             game: request.practiceMode === "game",
+            // 跟 buildHintMessages 的 allowNoPasteableReply 同一個來源：system prompt
+            // 有那條出口時，fresh 任務才叫模型照那條出口走（主審第 1 輪 P2）。
+            allowNoPasteable: request.acceptsNoPasteableHint === true,
           });
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
