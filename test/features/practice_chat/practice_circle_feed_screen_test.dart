@@ -624,8 +624,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('chat:'), findsNothing);
-      // 記著的說用完了：擋之前重查一次。
-      expect(server.trialCalls, 2);
+      // 動態頁沒有記著的場次，這次才查的說用完就擋，不再重查。
+      expect(server.trialCalls, 1);
 
       await tester.tap(find.byKey(const ValueKey('practice-trial-used-up-ok')));
       await tester.pumpAndSettle();

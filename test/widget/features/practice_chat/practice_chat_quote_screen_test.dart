@@ -919,6 +919,54 @@ void main() {
       expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.daily);
     });
 
+    testWidgets('沒記著的（這次才查的）說用完：直接擋，不再重查', (tester) async {
+      fetch = () async => _trial(0, 0);
+      await pumpProbe(tester, keepWatching: false);
+
+      expect(await practiceTrialBlockNow(probeRef), PracticeTrialBlock.total);
+      expect(fetches, 1);
+    });
+
+    testWidgets('畫面上還在查（還沒有結果）：等這次的就好，說用完也不重查', (tester) async {
+      fetch = () => Future.delayed(
+            const Duration(milliseconds: 500),
+            () => _trial(2, 0),
+          );
+      await pumpProbe(tester);
+
+      PracticeTrialBlock? block;
+      unawaited(practiceTrialBlockNow(probeRef).then((b) => block = b));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(block, PracticeTrialBlock.daily);
+      expect(fetches, 1);
+    });
+
+    testWidgets('記著的正在更新、更新完說用完又重查：兩次加起來也是 2 秒就放行', (tester) async {
+      fetch = () async => _trial(3, 3);
+      await pumpProbe(tester);
+      // 更新要 1.5 秒、說用完；重查卡住。分開算的話要等到 3.5 秒。
+      fetch = () => fetches == 2
+          ? Future.delayed(
+              const Duration(milliseconds: 1500),
+              () => _trial(0, 0),
+            )
+          : Completer<PracticeFreeTrialStatus?>().future;
+      probeRef.invalidate(practiceFreeTrialStatusProvider);
+      await tester.pump();
+
+      PracticeTrialBlock? block;
+      unawaited(practiceTrialBlockNow(probeRef).then((b) => block = b));
+      await tester.pump(
+        kPracticeTrialCheckTimeout + const Duration(milliseconds: 100),
+      );
+
+      expect(fetches, 3);
+      expect(block, PracticeTrialBlock.none);
+      await tester.pump(kPracticeTrialCheckTimeout);
+    });
+
     testWidgets('付費用戶：不查、不擋', (tester) async {
       fetch = () async => _trial(0, 0);
       await pumpProbe(

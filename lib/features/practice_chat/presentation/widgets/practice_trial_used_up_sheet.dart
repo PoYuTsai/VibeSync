@@ -44,18 +44,39 @@ Future<PracticeFreeTrialStatus?> practiceTrialStatusNow(
   }
 }
 
-/// 免費試玩現在擋不擋新的一場；查不到、查太久都當作不擋。記著的結果說用完了時再查一次
-/// 新的，才不會因為舊資料（例如已經過了早上 8 點）把人擋在外面。
+/// 免費試玩現在擋不擋新的一場；查不到、查太久都當作不擋。畫面上記著的結果說用完了時再查
+/// 一次新的，才不會因為舊資料（例如已經過了早上 8 點）把人擋在外面；沒記著的那次本來就是
+/// 新查的，不重查。兩次加起來也最多等 [timeout]，過了就照舊放行（真正的擋下在伺服器）。
 Future<PracticeTrialBlock> practiceTrialBlockNow(
   WidgetRef ref, {
   Duration timeout = kPracticeTrialCheckTimeout,
 }) async {
-  final remembered =
-      practiceTrialBlockOf(await practiceTrialStatusNow(ref, timeout: timeout));
-  if (remembered == PracticeTrialBlock.none) return remembered;
-  return practiceTrialBlockOf(
-    await practiceTrialStatusNow(ref, fresh: true, timeout: timeout),
-  );
+  Future<PracticeTrialBlock> check() async {
+    final remembered = _practiceTrialStatusRemembered(ref);
+    final block = practiceTrialBlockOf(
+      await practiceTrialStatusNow(ref, timeout: timeout),
+    );
+    if (block == PracticeTrialBlock.none || !remembered) return block;
+    return practiceTrialBlockOf(
+      await practiceTrialStatusNow(ref, fresh: true, timeout: timeout),
+    );
+  }
+
+  try {
+    return await check().timeout(timeout);
+  } on TimeoutException {
+    return PracticeTrialBlock.none;
+  }
+}
+
+/// 畫面上已經有查好的場次（例如資料卡在看）：那是記著的、可能是舊的。
+bool _practiceTrialStatusRemembered(WidgetRef ref) {
+  try {
+    return ref.exists(practiceFreeTrialStatusProvider) &&
+        ref.read(practiceFreeTrialStatusProvider).hasValue;
+  } catch (_) {
+    return false;
+  }
 }
 
 /// 用完時的那一句（Bruce 選定）。
