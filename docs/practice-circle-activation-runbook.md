@@ -118,8 +118,11 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 
 - 9b：教練提示與拆解卡也看得到引用（規格修訂三十八）。
 - 9c：App 的入口、引用列與引用卡，手機要裝含這些畫面的版本。只有 9a 時打開，現在的 App 不會帶引用（它會讀 `features.dmQuote`，但沒有畫面看它），聊天不會有任何變化，只有動態回應的 `features.dmQuote` 變成 `true`。
-- Eric 確認 D15 的改法（接回那場）與付費用戶接著上一段（規格 9.2），並決定 9b 的成本（一場平常約多 NT$0.1、最多約 NT$0.5，規格 11A.4）。
-- Eric 授權花費後做過真模型的小抽檢：聊天；引用列還掛著時的提示，初學與 Game 各幾發（兩句是不是回那則貼文、Game 的心法有沒有「速約任務」、教練有沒有抄出 herQuotedPost 這類標籤）；送出之後的提示（照常接她最新一句）；拆解卡（有沒有評他用貼文接話、長期記憶有沒有寫進貼文裡沒聊到的細節）。
+- Eric 確認 D15 的改法（接回那場）與付費用戶接著上一段（規格 9.2），並決定 9b 的成本。規格 9.2 末「PR-9b」與 11A.4 分兩種列（#168 主審第 1 輪）：同樣發數下多送的文字，一場平常約多 NT$0.1、最壞約多 NT$0.35；多出來的整發，9c 作廢預先產生的提示、整發重做每次約 NT$0.24，標籤守門多打回一次每次約 NT$0.12（提示）或 NT$0.25（拆解卡）。
+- Eric 授權花費後做過真模型的小抽檢：聊天；引用列還掛著時的提示，初學與 Game 各幾發（兩句是不是回那則貼文、Game 的心法有沒有「速約任務」、教練有沒有抄出 herQuotedPost 這類標籤）。其中要有兩種案例（#168 主審第 1 輪）：
+  - 貼文跟她最新一句不同題：她最新一句在問別的事，兩句要回貼文、也順手回答她。
+  - 她已經明確要求停止聯絡：不能為了回貼文硬湊句子。現在的 App 都會帶 `acceptsNoPasteableHint`，要看到只給 coaching、沒有可貼句；沒帶這個欄位的舊版 App，要看到不拿貼文找話題。
+  - 另外抽：送出之後的提示（照常接她最新一句）；拆解卡有沒有評他用貼文接話。他照貼引用列掛著時的提示時，拆解卡的 `watchouts` 與 Game 的 `failureState` 有沒有把教練的選擇怪到他頭上。長期記憶有沒有寫進貼文裡沒聊到的細節，特別是「只有她去過、逐字稿沒提地點」時，有沒有寫成兩人一起去過。
 
 到時候打開：
 
@@ -128,8 +131,8 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project
 ```
 
 - 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
-- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。教練提示與拆解卡的這兩行多一個 `mode`（`hint` 或 `debrief`），聊天的沒有。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。
-- 教練提示與拆解卡拿到新的產生權才查（重播已存的結果不查；限流擋下回 429 時查了也不等），一樣最多等 1.5 秒；過了就照常產生、不帶貼文。提示走 Sonnet，帶引用時每次多送約 240–455 tokens（規格 11A.4）。
+- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。教練提示與拆解卡的這兩行多一個 `mode`（`hint` 或 `debrief`），聊天的沒有。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。教練提示與拆解卡另有兩個原因：`generation_deadline`（時間不夠，不等引用）與 `profile_mismatch`（這場的關係列是別位她）。「不記貼文內容」指這兩行 log。另外，放了貼文的那一發兩發都被守門打回、救不回來時，`ai_logs` 的失敗列只留模型、代碼與長度（`rawOmitted: "quoted_moment"`），不存候選原文；沒放貼文的失敗列照舊存原文。
+- 教練提示與拆解卡拿到新的產生權才查（重播已存的結果不查；限流擋下回 429 時查了也不等），最多等 1.5 秒，而且不吃模型的時間：只等到兩發都還拿得到完整的單發逾時為止，時間不夠就不等（`generation_deadline`）。沒等到就照常產生、不帶貼文。提示走 Sonnet，帶引用時每次多送約 240–511 tokens（規格 11A.4）。
 
 ---
 
@@ -281,7 +284,7 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 | 停止生活圈新增的生成 | `npx.cmd --yes supabase secrets unset MOMENT_CIRCLE_GEN_ENABLED --project-ref fcmwrmwdoqiqdnbisdpg`（或設成 `false`） | 之後的請求不再啟動生活圈新增的生成，已經有的內容照樣看得到 |
 | 整個收起來 | 先 `unset MOMENT_CIRCLE_GEN_ENABLED`，再 `unset MOMENT_CIRCLE_ENABLED`（指令同上，換變數名稱；或都設成 `false`） | 動態頁退回原本的「她們的動態」，串詳情與個人頁顯示「生活圈暫時休息中」（時機見第 4 節） |
 | 停止回報與靜音 | `unset MOMENT_CIRCLE_REPORTS_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 不再收回報、不再讀靜音名單：使用者靜音過的帳號與話題會重新出現在動態與串裡，App 的回報與靜音收起來（App 看 `features.reports`）。已經存的回報與名單不刪（回報留 180 天，名單留到刪帳號），再打開時名單照舊有效。例外：活動頁與鈴鐺的未讀數在 M2 裡就排掉名單上的帳號，關掉後照樣不顯示它們給你的回應（規格 8.5 末的 PR-7e 定案） |
-| 停止私訊引用 | `unset MOMENT_CIRCLE_DM_QUOTE_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 聊天、教練提示與拆解卡都不再看引用，跟沒有這個功能時逐位元組一樣；動態回應的 `features.dmQuote` 變回 `false`，App（9c）看它決定要不要帶引用 |
+| 停止私訊引用 | `unset MOMENT_CIRCLE_DM_QUOTE_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 之後新產生的聊天、教練提示與拆解卡都不再看引用，跟沒有這個功能時逐位元組一樣；動態回應的 `features.dmQuote` 變回 `false`，App（9c）看它決定要不要帶引用。關掉之前已經存好的提示與拆解卡，用同一個 requestId 重播時還是原本帶貼文的結果（#168 主審第 1 輪） |
 
 - 兩種做法都**不會取消已經開始的工作**：正在跑的請求與背景生成仍可能做完並計費。也都不管她們原有的動態、配圖與聊天。
 - 生效時間沒有核實（第 2 節）。改完到 logs 與帳本確認不再有新的生活圈生成。
