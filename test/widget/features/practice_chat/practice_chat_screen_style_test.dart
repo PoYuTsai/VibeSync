@@ -136,6 +136,8 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
     throw UnimplementedError();
   }
@@ -151,6 +153,7 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) {
     throw UnimplementedError();
   }
@@ -207,6 +210,8 @@ class _DrawApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) =>
       throw UnimplementedError();
 
@@ -221,6 +226,7 @@ class _DrawApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) =>
       throw UnimplementedError();
 }
@@ -311,6 +317,8 @@ class _HintApi extends _NoopPracticeChatApi {
     String? requestId,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     hintCalls++;
     return result;
@@ -341,6 +349,8 @@ class _MessageApi extends _NoopPracticeChatApi {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
     sendCalls++;
     lastAppliedHintType = appliedHintType;

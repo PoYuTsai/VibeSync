@@ -2851,4 +2851,173 @@ void main() {
       );
     });
   });
+
+  // 生活圈私訊引用（規格 9.2，PR-9c）：chat／hint／預先產生的 hint 帶 ref 與
+  // fresh，debrief 只帶 ref；格式不對的 ref 不送（server 也不收）。
+  group('quoted moment fields (PR-9c)', () {
+    const ref = 'g:practice_girl_007:2026-12-07:1';
+    const okDebrief = PracticeInvokeResponse(
+      status: 200,
+      data: {
+        'generationSource': 'model',
+        'fallbackUsed': false,
+        'qualitySchemaVersion': kPracticeDebriefQualitySchemaVersion,
+        'card': {
+          'summary': 'solid',
+          'strengths': ['hook'],
+          'watchouts': ['too fast'],
+          'suggestedLine': 'next line',
+          'vibe': 'neutral',
+        },
+        'costDeducted': 0,
+      },
+    );
+
+    test('chat sends ref and fresh only when asked', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+
+      await svc.sendMessage(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+        quotedMomentFresh: true,
+      );
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?['quotedMomentFresh'], true);
+
+      await svc.sendMessage(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+      );
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?.containsKey('quotedMomentFresh'), false);
+
+      await svc.sendMessage(sessionId: 's', profile: profile, turns: turns);
+      expect(captured.body?.containsKey('quotedMomentRef'), false);
+      expect(captured.body?.containsKey('quotedMomentFresh'), false);
+    });
+
+    test('fresh without a usable ref sends neither field', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+      for (final bad in <String?>[null, '', '   ', 'g' * 81]) {
+        await svc.sendMessage(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+          quotedMomentRef: bad,
+          quotedMomentFresh: true,
+        );
+        expect(captured.body?.containsKey('quotedMomentRef'), false,
+            reason: '$bad');
+        expect(captured.body?.containsKey('quotedMomentFresh'), false,
+            reason: '$bad');
+      }
+
+      await svc.sendMessage(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: '  ${'g' * 80}  ',
+      );
+      expect(captured.body?['quotedMomentRef'], 'g' * 80);
+    });
+
+    test('formal and prefetched hints carry the same fields', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+
+      captured.hintBody = {'prefetched': true};
+      await svc.prefetchHint(
+        sessionId: 's',
+        requestId: 'hint-1',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+        quotedMomentFresh: true,
+      );
+      expect(captured.body?['prefetch'], true);
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?['quotedMomentFresh'], true);
+
+      captured.hintBody = null;
+      await expectLater(
+        svc.requestHint(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+          requestId: 'hint-2',
+          quotedMomentRef: ref,
+        ),
+        throwsA(anything),
+      );
+      expect(captured.body?['prefetch'], false);
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?.containsKey('quotedMomentFresh'), false);
+    });
+
+    test('debrief carries the ref but never fresh', () async {
+      Map<String, dynamic>? sent;
+      final svc = PracticeChatApiService(
+        requestIdFactory: () => 'debrief-req-1',
+        invoker: (fn, {required body}) async {
+          sent = body;
+          return okDebrief;
+        },
+      );
+
+      await svc.requestDebrief(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+      );
+
+      expect(sent?['quotedMomentRef'], ref);
+      expect(sent?.containsKey('quotedMomentFresh'), false);
+    });
+
+    test('debrief retry after the quote is forgotten keeps the requestId',
+        () async {
+      // 引用只記在記憶體，重開 App 就不帶；同一場 lost-response retry 必須沿用
+      // 同一個 requestId，不然會多扣一次拆解。
+      final requestIds = <String>[];
+      final refs = <Object?>[];
+      var generatedCount = 0;
+      var invokeCount = 0;
+      final svc = PracticeChatApiService(
+        requestIdFactory: () => 'debrief-req-${++generatedCount}',
+        invoker: (fn, {required body}) async {
+          requestIds.add(body['requestId'] as String);
+          refs.add(body['quotedMomentRef']);
+          invokeCount++;
+          if (invokeCount == 1) throw StateError('connection reset');
+          return okDebrief;
+        },
+      );
+
+      await expectLater(
+        svc.requestDebrief(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+          quotedMomentRef: ref,
+        ),
+        throwsStateError,
+      );
+      await svc.requestDebrief(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+      );
+
+      expect(requestIds, ['debrief-req-1', 'debrief-req-1']);
+      expect(refs, [ref, null]);
+      expect(generatedCount, 1);
+    });
+  });
 }

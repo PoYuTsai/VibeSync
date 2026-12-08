@@ -104,6 +104,12 @@ class _FakeApi extends PracticeChatApiService {
   Future<void> Function(String sessionId, String requestId)?
       confirmDebriefHandler;
 
+  // 生活圈私訊引用（PR-9c）捕捉：每一發記一筆 `ref|fresh`（沒帶記 `-`）。
+  final List<String> chatQuoteLog = [];
+  final List<String> formalHintQuoteLog = [];
+  final List<String> prefetchHintQuoteLog = [];
+  final List<String?> debriefQuoteLog = [];
+
   // 翻牌捕捉。
   int drawCallCount = 0;
   String? lastDrawRequestId;
@@ -128,7 +134,10 @@ class _FakeApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
+    chatQuoteLog.add(_quoteLogEntry(quotedMomentRef, quotedMomentFresh));
     lastRoundIndex = roundIndex;
     lastVisibleThreadId = visiblePracticeThreadId;
     lastPracticeMode = practiceMode;
@@ -153,7 +162,10 @@ class _FakeApi extends PracticeChatApiService {
     String? requestId,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
+    formalHintQuoteLog.add(_quoteLogEntry(quotedMomentRef, quotedMomentFresh));
     hintCallCount++;
     lastHintRoundIndex = roundIndex;
     lastHintThreadId = visiblePracticeThreadId;
@@ -181,7 +193,12 @@ class _FakeApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
+    prefetchHintQuoteLog.add(
+      _quoteLogEntry(quotedMomentRef, quotedMomentFresh),
+    );
     prefetchHintCallCount++;
     lastPrefetchHintRequestId = requestId;
     lastPrefetchHintSessionId = sessionId;
@@ -204,7 +221,9 @@ class _FakeApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) {
+    debriefQuoteLog.add(quotedMomentRef);
     lastDebriefRoundIndex = roundIndex;
     lastDebriefThreadId = visiblePracticeThreadId;
     lastDebriefMemorySummary = memorySummary;
@@ -251,6 +270,9 @@ class _FakeApi extends PracticeChatApiService {
     return statusHandler!();
   }
 }
+
+String _quoteLogEntry(String? ref, bool fresh) =>
+    ref == null ? '-' : (fresh ? '$ref|fresh' : ref);
 
 class _ControlledPracticeSessionRepository extends PracticeSessionRepository {
   // Super's positional field is library-private, so it cannot be a super-formal here.

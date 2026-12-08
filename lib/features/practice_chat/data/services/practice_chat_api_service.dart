@@ -655,6 +655,29 @@ class PracticeChatApiService {
 
   static const _functionName = 'practice-chat';
 
+  /// server `validate.ts` 的 `MAX_QUOTED_MOMENT_REF_LEN`（UTF-16 長度，Dart 的
+  /// `String.length` 也是）。
+  static const _quotedMomentRefMaxLength = 80;
+
+  /// 生活圈私訊引用的兩個選填欄位（規格 9.2，PR-9c）。ref 是她那則貼文的鍵
+  /// `g:{profileId}:{YYYY-MM-DD}:{0|1}`；fresh 只在帶了 ref 時才送，代表「這一則
+  /// 就是回貼文的那則」（hint 則是「引用列還掛著」）。server 每一輪自己重查，
+  /// 格式不對一律當作沒帶、不回 400，所以這裡只做最基本的整理：空字串不送、
+  /// 超過 80 字不送（server 也不收）。
+  static Map<String, dynamic> _quotedMomentFields({
+    required String? quotedMomentRef,
+    required bool quotedMomentFresh,
+  }) {
+    final ref = quotedMomentRef?.trim();
+    if (ref == null || ref.isEmpty || ref.length > _quotedMomentRefMaxLength) {
+      return const {};
+    }
+    return {
+      'quotedMomentRef': ref,
+      if (quotedMomentFresh) 'quotedMomentFresh': true,
+    };
+  }
+
   Future<PracticeChatReply> sendMessage({
     required String sessionId,
     required PracticeProfileDto profile,
@@ -668,6 +691,8 @@ class PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     final normalizedAppliedHintText = appliedHintText?.trim();
     final normalizedMemorySummary = memorySummary?.trim();
@@ -696,6 +721,10 @@ class PracticeChatApiService {
           'visiblePracticeThreadId': visiblePracticeThreadId,
         if (continuationPartnerState != null)
           'continuationPartnerState': continuationPartnerState.toJson(),
+        ..._quotedMomentFields(
+          quotedMomentRef: quotedMomentRef,
+          quotedMomentFresh: quotedMomentFresh,
+        ),
       },
     );
     final data = _guardStatus(response);
@@ -736,6 +765,8 @@ class PracticeChatApiService {
     String? requestId,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     final data = await _invokeHint(
       sessionId: sessionId,
@@ -748,6 +779,8 @@ class PracticeChatApiService {
       requestId: requestId,
       expectedAiCount: expectedAiCount,
       practiceMode: practiceMode,
+      quotedMomentRef: quotedMomentRef,
+      quotedMomentFresh: quotedMomentFresh,
       prefetch: false,
     );
     return _parseHintResult(
@@ -770,6 +803,8 @@ class PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     final normalizedRequestId = requestId.trim();
     if (normalizedRequestId.isEmpty) {
@@ -787,6 +822,8 @@ class PracticeChatApiService {
       requestId: normalizedRequestId,
       expectedAiCount: expectedAiCount,
       practiceMode: practiceMode,
+      quotedMomentRef: quotedMomentRef,
+      quotedMomentFresh: quotedMomentFresh,
       prefetch: true,
     );
     if (data.length != 1 || data['prefetched'] != true) {
@@ -807,6 +844,8 @@ class PracticeChatApiService {
     required String? requestId,
     required int? expectedAiCount,
     required PracticeLearningMode practiceMode,
+    required String? quotedMomentRef,
+    required bool quotedMomentFresh,
     required bool prefetch,
   }) async {
     final response = await _invoke(
@@ -822,6 +861,8 @@ class PracticeChatApiService {
         requestId: requestId,
         expectedAiCount: expectedAiCount,
         practiceMode: practiceMode,
+        quotedMomentRef: quotedMomentRef,
+        quotedMomentFresh: quotedMomentFresh,
         prefetch: prefetch,
       ),
     );
@@ -839,6 +880,8 @@ class PracticeChatApiService {
     required String? requestId,
     required int? expectedAiCount,
     required PracticeLearningMode practiceMode,
+    required String? quotedMomentRef,
+    required bool quotedMomentFresh,
     required bool prefetch,
   }) {
     final normalizedRequestId = requestId?.trim();
@@ -865,6 +908,10 @@ class PracticeChatApiService {
         'visiblePracticeThreadId': visiblePracticeThreadId,
       if (continuationPartnerState != null)
         'continuationPartnerState': continuationPartnerState.toJson(),
+      ..._quotedMomentFields(
+        quotedMomentRef: quotedMomentRef,
+        quotedMomentFresh: quotedMomentFresh,
+      ),
     };
   }
 
@@ -878,6 +925,7 @@ class PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) async {
     final normalizedMemorySummary = memorySummary?.trim();
     final normalizedAppliedHintTurns = appliedHintTurns
@@ -912,6 +960,13 @@ class PracticeChatApiService {
         'appliedHintTurns': normalizedAppliedHintTurns
             .map((hint) => hint.toRequestJson())
             .toList(),
+      // 引用只記在記憶體（規格 9.2），重開 App 就不帶；所以跟 memorySummary 一樣
+      // 放在指紋之外，不然同一場 lost-response retry 在重開後會換 requestId、多扣一次。
+      // debrief 一律不帶 fresh：拆解時每一則都已經送出（9b）。
+      ..._quotedMomentFields(
+        quotedMomentRef: quotedMomentRef,
+        quotedMomentFresh: false,
+      ),
     };
     final pending = await _requestIdForDebrief(
       sessionId: sessionId,
