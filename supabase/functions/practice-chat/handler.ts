@@ -252,6 +252,7 @@ import {
   resolveQuotedMoment,
 } from "./circle_dm_quote.ts";
 import {
+  circleFootprintClassifierLines,
   fetchCircleFootprints,
   herCircleFootprintPrompt,
 } from "./circle_footprint_memory.ts";
@@ -1649,6 +1650,8 @@ async function judgeLearningState(opts: {
   /** Phase 3.5：分類器的可信自我來源；旗標 off 時 buildTurnClassifierMessages 不用。 */
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
+  /** 生活圈 PR-10（修訂四十三）：足跡裡她那一側的事實；沒注入足跡時是空的。 */
+  herCircleFootprintLines?: readonly string[];
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -1944,6 +1947,7 @@ async function judgeLearningState(opts: {
         agencyEnabled: agencyDeltaCapActive,
         memorySummary: opts.memorySummary,
         herRecentMoments: opts.herRecentMoments,
+        herCircleFootprintLines: opts.herCircleFootprintLines,
       }),
       maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
       temperature: TEMPERATURE_JUDGE_TEMPERATURE,
@@ -2132,6 +2136,8 @@ async function judgeStandardAgencyFailOpen(opts: {
   reply: string;
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
+  /** 生活圈 PR-10（修訂四十三）：足跡裡她那一側的事實；沒注入足跡時是空的。 */
+  herCircleFootprintLines?: readonly string[];
   /** Phase 5 WP6：多問／多解析一個 boundary（旗標未設時逐位元組不變）。 */
   offenseLadder?: boolean;
 }): Promise<StandardAgencyJudgement> {
@@ -2145,6 +2151,7 @@ async function judgeStandardAgencyFailOpen(opts: {
         assistantReply: opts.reply,
         memorySummary: opts.memorySummary,
         herRecentMoments: opts.herRecentMoments,
+        herCircleFootprintLines: opts.herCircleFootprintLines,
         ...(opts.offenseLadder ? { offenseLadder: true } : {}),
       }),
       maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
@@ -5354,9 +5361,18 @@ export function createPracticeChatHandler(
         quotedMoment,
         request.quotedMomentFresh === true,
       );
-    const herCircleFootprintBlock = footprintLookup === null
+    const herCircleFootprints = footprintLookup === null
       ? null
-      : herCircleFootprintPrompt(await footprintLookup);
+      : await footprintLookup;
+    const herCircleFootprintBlock = herCircleFootprints === null
+      ? null
+      : herCircleFootprintPrompt(herCircleFootprints);
+    // 分類器（her_self_sources）也看得到足跡裡她那一側的事實（修訂四十三）：她提起他的留言
+    // 不會被判成宣稱共同往事、夾住加分。他寫的字與越界那筆不給。沒注入足跡（旗標關、沒同意）
+    // 或一筆都沒有時是空的，分類器那一發逐位元組不變。
+    const classifierFootprintLines = herCircleFootprints === null
+      ? []
+      : circleFootprintClassifierLines(herCircleFootprints);
     // 這一輪真的注入了哪些生活圈段落，可見文字的守門就多攔哪幾個標籤（#166 主審 P2 的做法）；
     // 都沒有時是空的、守門不帶，跟沒有這些功能時一字不差。
     const circleVisibleLabels = [
@@ -5901,6 +5917,7 @@ export function createPracticeChatHandler(
           // Phase 3.5：跟 chat prompt 同一份記憶／貼文餵分類器（旗標 off 不用）。
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
+          herCircleFootprintLines: classifierFootprintLines,
         });
       } catch (e) {
         const mapped = mapLedgerError(getErrorMessage(e));
@@ -6046,6 +6063,7 @@ export function createPracticeChatHandler(
           reply,
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
+          herCircleFootprintLines: classifierFootprintLines,
           // Phase 5 WP6：旗標開著時精簡分類器多問一個 boundary（standard 也
           // 要有階梯的分類器補記來源）；未設時 prompt 與 schema 逐位元組不變。
           offenseLadder: offenseLadderOn,

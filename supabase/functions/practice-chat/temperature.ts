@@ -1109,6 +1109,7 @@ function classifierSelfSources(opts: {
   profile: PracticeProfile;
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
+  herCircleFootprintLines?: readonly string[];
 }): string {
   // Codex R1 P1：貼文與摘要都是模型生成的，拔角括號＋摺換行，讓內容偽造不出
   // 新段落或新欄位名；整段再包進 <her_self_sources> 信封。
@@ -1133,6 +1134,17 @@ function classifierSelfSources(opts: {
         opts.herRecentMoments
           .map((p) => `- ${seal(p.postDate)}：${seal(p.body)}`)
           .join("\n"),
+    );
+  }
+  // 生活圈 PR-10 修訂四十三：她在私訊記得他在她動態上的足跡，這裡沒有的話，她提起他的留言
+  // 會被判成宣稱共同往事（加分被夾成 0）、他接那些話題會被判成接不上。只有她那一側的事實
+  // （circleFootprintClassifierLines：不含他寫的字、不含越界那筆）；沒有時一個字都不多。
+  if (opts.herCircleFootprintLines?.length) {
+    lines.push(
+      "他在她動態上的公開互動（只證明公開互動過：他接這些話題算接得上；她提起這些留言、按讚或她回過的話，不算宣稱共同往事；講成私下聊過、見過面或一起做過什麼仍算）：\n" +
+        opts.herCircleFootprintLines.map((line) => `- ${seal(line)}`).join(
+          "\n",
+        ),
     );
   }
   const memory = seal(opts.memorySummary ?? "");
@@ -1179,6 +1191,11 @@ export function buildTurnClassifierMessages(opts: {
   memorySummary?: string | null;
   /** Phase 3.5：她最近的貼文；只在 agencyEnabled 時進 prompt。 */
   herRecentMoments?: readonly MomentMemoryPost[];
+  /**
+   * 生活圈 PR-10（修訂四十三）：足跡裡她那一側的事實（circleFootprintClassifierLines）；
+   * 只在 agencyEnabled 時進 prompt。省略或空陣列＝prompt 逐字不變。
+   */
+  herCircleFootprintLines?: readonly string[];
 }): ChatMessage[] {
   const latest = scrubRawImageFilenames(lastUserTurn(opts.turns)?.text ?? "");
   const baselineContext = opts.replyStyle
@@ -1294,6 +1311,8 @@ export function buildStandardAgencyClassifierMessages(opts: {
   assistantReply?: string;
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
+  /** 生活圈 PR-10（修訂四十三）：同 buildTurnClassifierMessages；省略或空陣列＝逐字不變。 */
+  herCircleFootprintLines?: readonly string[];
   /** Phase 5 WP6：多問一個 boundary（旗標未設時 prompt 逐位元組不變）。 */
   offenseLadder?: boolean;
 }): ChatMessage[] {

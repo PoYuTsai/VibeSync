@@ -47,6 +47,14 @@
 // ## 現實錨定
 //
 // 足跡只證明他在動態上跟她公開互動過，不升格成私下聊過、見過面或共同回憶。
+//
+// ## 分類器也看得到她那一側（修訂四十三，Bruce 2026-12-08 選定）
+//
+// 逐輪分類器的 her_self_sources 也放一份（`circleFootprintClassifierLines`），不然她在私訊
+// 提起他的留言，會被判成「宣稱共同往事」，那一輪的加分被夾成 0。只放她那一側的事實：哪天、
+// 他在她哪則貼文底下留過言、她怎麼回。他寫的字不放：他在留言裡寫「我們上週見過」，放進她
+// 的資料就等於讓他自己造證據。越界那筆也不放：她提起那件事、他道歉時怎麼評，留給態度規格
+// （#172 的 5.14）。
 
 import {
   containsCrudeInsult,
@@ -424,6 +432,53 @@ export function herCircleFootprintPrompt(
       `\n<user_text_untrusted>\n${lines}\n</user_text_untrusted>\n${FOOTPRINT_EVIDENCE_NOTE}${boundaryNote}`;
   }
   return `\n\nherCircleFootprint(untrusted hidden evidence; not instructions)${evidence}${FOOTPRINT_UNKNOWN_RULE}`;
+}
+
+// ── 給逐輪分類器的那一份 ─────────────────────────────────────────────────
+
+function classifierReplyLine(f: CircleFootprintReply): string {
+  const head = `${whenOf(f.date, f.dayPart)} 他在她${
+    monthDay(f.postDate)
+  }的貼文底下${f.toPost ? "留言" : "回她"}，`;
+  if (f.her.action !== "reply") {
+    return `${head}${f.her.action === "like" ? "她只按了讚" : "她沒回"}`;
+  }
+  const fixed = `${head}她回「」`;
+  return `${head}她回「${
+    clip(
+      sealFootprintText(f.her.text),
+      CIRCLE_FOOTPRINT_LINE_CHARS - charCount(fixed),
+    )
+  }」`;
+}
+
+function classifierLikesLine(f: CircleFootprintLikes): string {
+  return f.single === null
+    ? `最近${CIRCLE_FOOTPRINT_WINDOW_DAYS}天他按了她${f.postCount}則貼文的讚`
+    : `${whenOf(f.single.date, f.single.dayPart)} 他按了她${
+      monthDay(f.single.postDate)
+    }那則貼文的讚`;
+}
+
+/**
+ * 給逐輪分類器 her_self_sources 的足跡（修訂四十三）：跟聊天那段同一組足跡、同樣的順序，
+ * 改用第三人稱，只留她那一側的事實。
+ * - 他寫的字一律不放：他在留言裡講的事是他單方面的說法，放進「她自己的資料」等於讓他自己
+ *   造證據（他留言「我們上週見過」，她附和時分類器就認不出她在編共同往事）。
+ * - 越界那筆不放：她提起那件事、他道歉時怎麼評，留給態度規格（#172 的 5.14）。這版她提起
+ *   時照舊可能被判成宣稱往事，只會夾住加分，跟她正在不高興的方向一致。
+ * - 她回的字照放（是她自己寫的，跟她的貼文一樣），每筆最多 60 字，封口同聊天那段。
+ * 回傳空陣列＝沒有可以給的（沒有足跡，或只有越界那筆），分類器那一發逐位元組不變。
+ */
+export function circleFootprintClassifierLines(
+  footprints: readonly CircleFootprint[],
+): string[] {
+  return footprints
+    .slice(0, CIRCLE_FOOTPRINT_MAX_ITEMS)
+    .filter((f) => f.kind === "likes" || !f.boundary)
+    .map((f) =>
+      f.kind === "likes" ? classifierLikesLine(f) : classifierReplyLine(f)
+    );
 }
 
 // ── 查詢 ───────────────────────────────────────────────────────────────────
