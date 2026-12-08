@@ -1,8 +1,9 @@
-# 生活圈「她怎麼回你的留言」機率表（docs/plans/2026-12-07-circle-her-attitude-spec.md 第 5 節，第二版）。
+# 生活圈「她怎麼回你的留言」機率表（docs/plans/2026-12-07-circle-her-attitude-spec.md 第 5 節，第三版）。
 #
 # 用法：python3 tools/circle-attitude-model/model.py
 # 這支腳本只做算術，不打任何 API。規格第 5 節的表都由它算出；改任何一格時整張表一起重算。
 # 第二版（2026-12-08）：個性分三組、已讀不回降 10–20 個百分點、不禮貌時回嗆。
+# 第三版（2026-12-08，Bruce 選完第 13 節）：路人也回嗆（表八、表九）、不禮貌讓私訊降溫（表十）。
 
 TONES = ["cold", "normal", "warm", "hot"]
 GROUPS = ["slow", "middle", "outgoing"]
@@ -87,6 +88,21 @@ CLAPBACK = {
             "cool_rational": 0.55, "slow_worker": 0.50},
 }
 REAL_WORLD_CONFRONT = 0.19  # Pew 2014：最近一次被騷擾時，約 19% 當面在網路上回應對方
+
+# 路人回嗆（5.6.8，第三版）：照名冊的吐槽程度（circle_roster.ts 的 snark）。Bruce 選積極。
+SNARK_ZH = {0: "溫和", 1: "偶爾酸一下", 2: "很會吐槽"}
+SNARK_COUNT = {0: 60, 1: 34, 2: 6}  # circle_roster.ts，100 位路人
+# 同一份名冊 replyRate 的平均（決策閘的基礎回覆機率；2026-12-08 從 circle_roster.ts 算）。
+SNARK_REPLY_RATE = {0: 0.510, 1: 0.513, 2: 0.622}
+PASSERBY_CLAPBACK = {
+    "保守": {0: 0.15, 1: 0.30, 2: 0.50},
+    "建議": {0: 0.25, 1: 0.45, 2: 0.65},
+    "積極": {0: 0.40, 1: 0.60, 2: 0.80},
+}
+PASSERBY_CHOSEN = "積極"
+
+# 私訊降溫（5.13，第三版）：你留給她的留言被判不禮貌，每則 −5；下次開新的一場私訊才扣，最低到 0。
+DM_COOLDOWN_PER_OFFENSE = 5
 
 
 def tones_for(row, group):
@@ -194,6 +210,70 @@ def clapback_rate(persona, prior, option="建議"):
     return 0.0
 
 
+def passerby_clapback_rate(snark, prior, option=PASSERBY_CHOSEN):
+    """這一串最近 7 天他已經不禮貌幾次（不含這一則；只數粗話與歧視字眼）。"""
+    first = PASSERBY_CLAPBACK[option][snark]
+    if prior <= 0:
+        return first
+    if prior == 1:
+        return first / 2
+    return 0.0
+
+
+def passerby_average(option):
+    """照名冊人數加權的平均（第一次）。"""
+    total = sum(SNARK_COUNT.values())
+    return sum(PASSERBY_CLAPBACK[option][s] * n for s, n in SNARK_COUNT.items()) / total
+
+
+def dm_after(start, offenses):
+    """下次開新的一場私訊時的溫度：每則不禮貌 −5，最低到 0。"""
+    return max(0, start - DM_COOLDOWN_PER_OFFENSE * offenses)
+
+
+def band_zh(score):
+    """temperature.ts 的 temperatureBandFor：0–20／21–40／41–60／61–80／81–100。"""
+    if score <= 20:
+        return "很冷"
+    if score <= 40:
+        return "偏冷"
+    if score <= 60:
+        return "普通"
+    if score <= 80:
+        return "熱絡"
+    return "很熱絡"
+
+
+def passerby_tables():
+    print("\n表八：路人被罵時回嗆的比例（照吐槽程度；7 天內同一串第幾次；第三次起一律不回）")
+    print("| 吐槽程度 | 名冊裡幾位 | 第一次（保守／建議／積極） | 第二次（積極） | 第三次起 |")
+    print("| --- | --- | --- | --- | --- |")
+    for s in SNARK_COUNT:
+        firsts = "／".join(pct(PASSERBY_CLAPBACK[o][s]) + "%" for o in PASSERBY_CLAPBACK)
+        print(f"| {s} {SNARK_ZH[s]} | {SNARK_COUNT[s]} | {firsts} | "
+              f"{pct(passerby_clapback_rate(s, 1))}% | 0% |")
+    avgs = "／".join(pct(passerby_average(o)) + "%" for o in PASSERBY_CLAPBACK)
+    total = sum(SNARK_COUNT.values())
+    second = sum(passerby_clapback_rate(s, 1) * n for s, n in SNARK_COUNT.items()) / total
+    print(f"| 平均（照人數） | {total} | {avgs} | {pct(second)}% | 0% |")
+
+    print("\n表九：路人第一次被罵，實際回嗆的比例（積極）")
+    print("| 吐槽程度 | 粗話／歧視字眼（送出時就認得出來） | 沒有粗話的不禮貌（決策閘說要回、模型才看得到） |")
+    print("| --- | --- | --- |")
+    for s in SNARK_COUNT:
+        rate = passerby_clapback_rate(s, 0)
+        print(f"| {s} {SNARK_ZH[s]} | {pct(rate)}% | {pct(SNARK_REPLY_RATE[s] * rate)}% |")
+
+
+def dm_cooldown_table():
+    print("\n表十：你在她貼文底下不禮貌，下次開新的一場私訊時的溫度（每則 −5，最低 0）")
+    print("| 原本 | 不禮貌 1 次 | 2 次 | 3 次 |")
+    print("| --- | --- | --- | --- |")
+    for start in (50, 30, 8):
+        cells = " | ".join(f"{dm_after(start, n)}（{band_zh(dm_after(start, n))}）" for n in (1, 2, 3))
+        print(f"| {start}（{band_zh(start)}） | {cells} |")
+
+
 def clapback_tables():
     print("\n表六：不禮貌時回嗆的比例（7 天內第幾次；第三次起一律不回）")
     print("| persona | 組 | 第一次（保守／建議／積極） | 第二次（建議） | 第三次起 |")
@@ -288,6 +368,27 @@ def run_checks():
         assert CLAPBACK["保守"][persona] <= CLAPBACK["建議"][persona] <= CLAPBACK["積極"][persona]
         for option in CLAPBACK:
             assert persona in CLAPBACK[option], (option, persona)
+    # 路人回嗆（第三版）：吐槽程度越高越常嗆；保守 ≤ 建議 ≤ 積極；同一串第二次減半、第三次起 0。
+    assert sum(SNARK_COUNT.values()) == 100
+    for option, rates in PASSERBY_CLAPBACK.items():
+        assert set(rates) == set(SNARK_COUNT), option
+        assert rates[0] < rates[1] < rates[2] <= 1, option
+        for s, r in rates.items():
+            assert passerby_clapback_rate(s, 1, option) == r / 2
+            assert passerby_clapback_rate(s, 2, option) == 0
+            assert passerby_clapback_rate(s, 5, option) == 0
+    for s in SNARK_COUNT:
+        assert (PASSERBY_CLAPBACK["保守"][s] <= PASSERBY_CLAPBACK["建議"][s]
+                <= PASSERBY_CLAPBACK["積極"][s]), s
+    # 路人跟你不熟：選定值的平均介於真實世界與她（建議值）之間或相當，不高過她。
+    her_avg = sum(CLAPBACK["建議"].values()) / len(CLAPBACK["建議"])
+    assert REAL_WORLD_CONFRONT < passerby_average(PASSERBY_CHOSEN) <= her_avg + 1e-9
+    # 私訊降溫：每則 −5、最低 0、只會變冷。
+    for start in range(0, 101):
+        assert dm_after(start, 0) == start
+        for n in range(1, 25):
+            assert dm_after(start, n) == max(0, start - 5 * n)
+            assert dm_after(start, n) <= dm_after(start, n - 1)
 
 
 if __name__ == "__main__":
@@ -302,6 +403,8 @@ if __name__ == "__main__":
     triple_table("表三：這條分支她已經回過 3 次（每格：已讀不回／只按讚／回覆，%）", depth=3)
     reply_volume_table()
     clapback_tables()
+    passerby_tables()
+    dm_cooldown_table()
     print("\n對照：現在（main）的表")
     print("| 關係 | 已讀不回 | 只按讚 | 回覆 |")
     print("| --- | --- | --- | --- |")
@@ -309,4 +412,5 @@ if __name__ == "__main__":
         print(f"| {name} | {fmt((1 - reply) * (1 - like_if_not))} | "
               f"{fmt((1 - reply) * like_if_not)} | {fmt(reply)} |")
     print("\n檢查：同一顆骰子，越熱的列、越外向的組、第二版比第一版，結果都不會變冷；"
-          "有保留不變；已讀不回每組少 10–20 個百分點；熟悉度上限只把熱情併進稍微熱情；回嗆的階梯——通過。")
+          "有保留不變；已讀不回每組少 10–20 個百分點；熟悉度上限只把熱情併進稍微熱情；回嗆的階梯；"
+          "路人回嗆的比例與階梯；私訊降溫每則 −5、最低 0——通過。")
