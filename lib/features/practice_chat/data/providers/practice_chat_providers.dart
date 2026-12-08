@@ -289,6 +289,8 @@ class PracticeChatState {
   // 換場（新的一場、還原別場、換一位）一律建新的 state，這幾個欄位跟著歸零；付費續聊同一位
   // 只帶上一輪的引用卡（對話框裡還是那些訊息）。同一場離開再回來，由
   // [PracticeChatQuoteMemory] 還原 [sentQuoteRef] 與 [quoteCards]。
+  // 沒送出的引用列由入口管：一般進來、按了別則 ✈︎、帶引用的那一頁離開都丟
+  // （[PracticeChatController.dropUnsentQuote]、[PracticeChatController.leaveCircleQuote]）。
 
   /// 輸入框上方的引用列：從她的貼文按 ✈︎ 進來、還沒送出的那則貼文。送出成功就變成
   /// [sentQuoteRef] 與一張引用卡；按 ✕ 就丟。
@@ -1614,6 +1616,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// 圖鑑點已抽卡進對話：有未完成場次續玩、沒有就以該角色免費開新局。
   /// 不走 draw、不扣翻牌額度、不寫翻牌 draft／pending（都只由翻牌鏈路寫）。
   void startSessionWithProfile(String profileId) {
+    dropUnsentQuote();
     _startSessionWithProfile(profileId, resumeOpen: true);
   }
 
@@ -1635,14 +1638,21 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// - 上一場已聊完（看過拆解）、付費：接著上一段，新的一輪、她記得（[continued]）。
   /// - 其他（沒跟她聊過、免費用戶上一段已聊完）：開新的一場（[fresh]）。免費用戶的舊行為不變：
   ///   伺服器擋免費用戶接續（`decideContinuationGate`），要改得另開一張伺服器的 PR，等 Eric 決定。
+  ///
+  /// [entryOwner] 是帶引用進來的那一頁：那一頁離開時（[leaveCircleQuote]）丟掉還沒送出的引用。
   PracticeCircleQuoteOpen openFromCircleQuote({
     required String profileId,
     required PracticeChatQuote quote,
     required bool isPaid,
+    Object? entryOwner,
   }) {
     if (girlProfileById(profileId) == null) {
       return PracticeCircleQuoteOpen.unavailable;
     }
+    // 換了入口：上一個入口沒送出的引用不留（接回同一場時 [resumeSession] 不重建狀態，
+    // 不清的話會掛著上一則、或把這則當成回過的擋掉）。
+    dropUnsentQuote();
+    _quoteEntryOwner = entryOwner;
     final usableQuote = quote.profileId == profileId ? quote : null;
     PracticeSession? open;
     PracticeSession? latest;
@@ -1695,6 +1705,33 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       return;
     }
     state = state.copyWith(pendingQuote: null);
+  }
+
+  /// 帶引用進來的那一頁（[openFromCircleQuote] 的 entryOwner）；一般進來時是 null。
+  Object? _quoteEntryOwner;
+
+  /// 換過幾次入口（一般進來、從她的貼文按 ✈︎、帶引用的那一頁離開）。送出失敗還原時，入口換過
+  /// 就不把送出前的引用列放回去：那是上一個入口的（9.2「沒送就丟」）。
+  int _quoteEntryGeneration = 0;
+
+  /// 一般進來（不是從她的貼文按 ✈︎）：還沒送出的引用就丟，資料卡也照舊（9.2「沒送就丟」、
+  /// 「一般進來的照舊」）。聊天的 controller 不一定會在離開聊天時收掉（例如圖鑑頁一直看著它），
+  /// 接回同一場時 [resumeSession] 也不重建狀態，所以要在入口自己清。
+  void dropUnsentQuote() {
+    _quoteEntryOwner = null;
+    _quoteEntryGeneration++;
+    if (state.pendingQuote == null && !state.quoteStartsNewSegment) return;
+    state = state.copyWith(pendingQuote: null, quoteStartsNewSegment: false);
+  }
+
+  /// 帶引用進來的那一頁離開了：還沒送出的引用就丟。之後別的入口已經接手（[entryOwner]
+  /// 對不上）就不動。送出中離開也算換了入口：送出失敗時不再把引用列放回去。
+  void leaveCircleQuote(Object entryOwner) {
+    if (!mounted || !identical(_quoteEntryOwner, entryOwner)) return;
+    _quoteEntryOwner = null;
+    _quoteEntryGeneration++;
+    if (state.pendingQuote == null && !state.quoteStartsNewSegment) return;
+    state = state.copyWith(pendingQuote: null, quoteStartsNewSegment: false);
   }
 
   /// 同一場同一則不重複出卡（9.2 第 6 點）：這一場已經回過這則就不再掛引用列。
@@ -2273,6 +2310,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     );
     final priorMessages = priorState.messages;
     final generationBeforeSend = _hintGeneration;
+    final quoteEntryBeforeSend = _quoteEntryGeneration;
     final appliedHintTurnsBeforeSend =
         List<PracticeAppliedHintTurnDto>.of(_appliedHintTurns);
     final latestSuccessfulHintBeforeSend = _latestSuccessfulHint;
@@ -2322,6 +2360,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         mounted &&
         state.sessionId == priorState.sessionId &&
         _hintGeneration == generationBeforeSend;
+
+    // 送出失敗時還原送出前的樣子；送出中換過入口（那一頁離開、一般進來、按了別則 ✈︎），
+    // 引用列照現在的，不放回送出前的那則（9.2「沒送就丟」）。
+    PracticeChatState restoredPriorState() =>
+        _quoteEntryGeneration == quoteEntryBeforeSend
+            ? priorState
+            : priorState.copyWith(
+                pendingQuote: state.pendingQuote,
+                quoteStartsNewSegment: state.quoteStartsNewSegment,
+              );
 
     final learningMode = priorState.learningMode;
     final assisted = learningMode.usesAssistedLearning;
@@ -2543,7 +2591,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         quotaExceeded: true,
         quotaExceededMonthly: e.isMonthly,
@@ -2555,7 +2603,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         sessionComplete: true,
         errorMessage: '這場練習已達上限，看看教練拆解吧。',
@@ -2567,7 +2615,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: _practiceModeLockedMessage,
         restoreText: trimmed,
@@ -2576,7 +2624,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         upgradeRequired: true,
         continueUpgradeRequired: false,
@@ -2590,7 +2638,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         gameServerLocked: true,
         learningMode: PracticeLearningMode.standard,
@@ -2602,7 +2650,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: e.status == 429 ? e.message : '生成失敗了，再試一次（這次不扣額度）。',
         restoreText: trimmed,
@@ -2612,7 +2660,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: '回覆等太久了，請確認網路後再試一次。',
         restoreText: trimmed,
@@ -2621,7 +2669,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: '生成失敗了，再試一次（這次不扣額度）。',
         restoreText: trimmed,

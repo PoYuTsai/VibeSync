@@ -92,6 +92,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 第一則之後才跳（9.2 第 1 點；只改這條路，Bruce 選定）。
   bool get _fromCircleQuote => widget.quote != null;
 
+  /// 帶引用進來時接手引用的 controller：這一頁離開時請它丟掉還沒送出的引用。
+  PracticeChatController? _quoteController;
+
   @override
   void initState() {
     super.initState();
@@ -109,6 +112,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         ref
             .read(practiceChatControllerProvider.notifier)
             .startSessionWithProfile(startProfileId);
+      });
+    } else {
+      // 一般進來（不是從她的貼文）：上一個入口沒送出的引用不帶過來（9.2「沒送就丟」）。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(practiceChatControllerProvider.notifier).dropUnsentQuote();
       });
     }
     // 草稿還原路徑：進場時 learningMode 可能已經是 game（首幀就成立，
@@ -169,6 +178,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
   @override
   void dispose() {
+    // 從她的貼文進來的這一頁離開了：還沒送出的引用就丟（9.2「沒送就丟」）。dispose 裡不能
+    // 同步改 provider，等這一幀收完再丟；controller 已經收掉就不用（它自己會看）。
+    final quoteController = _quoteController;
+    if (quoteController != null) {
+      scheduleMicrotask(() => quoteController.leaveCircleQuote(this));
+    }
     _controller.dispose();
     _inputFocusNode.dispose();
     _scrollController.dispose();
@@ -196,10 +211,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 先看資料卡，接回的那場已經聊不了時跳小視窗。
   void _openFromCircleQuote(String profileId, PracticeChatQuote quote) {
     final controller = ref.read(practiceChatControllerProvider.notifier);
+    _quoteController = controller;
     final result = controller.openFromCircleQuote(
       profileId: profileId,
       quote: quote,
       isPaid: ref.read(subscriptionProvider).isPremium,
+      entryOwner: this,
     );
     if (result == PracticeCircleQuoteOpen.resumedEnded) {
       unawaited(

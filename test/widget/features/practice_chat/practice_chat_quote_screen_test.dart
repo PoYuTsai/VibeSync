@@ -152,6 +152,17 @@ class _QuoteApi extends PracticeChatApiService {
   }
 }
 
+/// 同圖鑑頁：一直看著聊天的 controller，離開聊天也不收掉（帶引用的那則要自己丟）。
+class _CollectionStandIn extends ConsumerWidget {
+  const _CollectionStandIn();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(practiceChatControllerProvider);
+    return const Scaffold(body: Text('collection'));
+  }
+}
+
 const _girlId = 'practice_girl_010'; // R 卡 Lily
 const _srGirlId = 'practice_girl_004'; // SR 卡 Mia：可以玩 Game
 
@@ -202,6 +213,7 @@ void main() {
   late _QuoteApi api;
   late InMemoryPracticeGameIntroStore introStore;
   late PracticeChatController controller;
+  late GoRouter router;
   PracticeFreeTrialStatus? trialStatus;
   late int trialFetches;
 
@@ -225,16 +237,31 @@ void main() {
     String profileId = _girlId,
     PracticeChatQuote? quote,
     String tier = SubscriptionTierHelper.free,
+    bool underCollection = false,
   }) async {
     controller = PracticeChatController(api: api, repository: repo);
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final router = GoRouter(
+    router = GoRouter(
       routes: [
         GoRoute(
           path: '/',
+          builder: (_, __) => underCollection
+              ? const _CollectionStandIn()
+              : PracticeChatScreen(startProfileId: profileId, quote: quote),
+        ),
+        GoRoute(
+          path: '/chat-quote',
           builder: (_, __) =>
               PracticeChatScreen(startProfileId: profileId, quote: quote),
+        ),
+        GoRoute(
+          path: '/chat',
+          builder: (_, __) => PracticeChatScreen(startProfileId: profileId),
+        ),
+        GoRoute(
+          path: '/chat-plain',
+          builder: (_, __) => const PracticeChatScreen(),
         ),
         GoRoute(
           path: '/paywall',
@@ -753,6 +780,46 @@ void main() {
         find.text('paywall:PaywallEntry.practiceTrialDailyUsed'),
         findsOneWidget,
       );
+    });
+  });
+
+  group('圖鑑一直看著 controller（離開聊天也不收掉）', () {
+    testWidgets('從貼文進來沒送就離開：引用丟掉；再從圖鑑一般進來同一場，不帶引用列', (tester) async {
+      repo = _MemoryPracticeSessionRepository([_sessionWith(id: 'open-1')]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId), underCollection: true);
+
+      unawaited(router.push('/chat-quote'));
+      await tester.pumpAndSettle();
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_bar), findsOneWidget);
+
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(controller.mounted, isTrue);
+      expect(controller.currentState.pendingQuote, isNull);
+
+      unawaited(router.push('/chat'));
+      await tester.pumpAndSettle();
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_bar), findsNothing);
+      await send(tester, '又是我');
+      expect(api.sends.single.quotedRef, isNull);
+      expect(api.sends.single.quotedFresh, isFalse);
+    });
+
+    testWidgets('從貼文進來的那一頁還在下面、上面又開一般的聊天頁：引用列不帶過去', (tester) async {
+      repo = _MemoryPracticeSessionRepository([_sessionWith(id: 'open-1')]);
+      await pumpScreen(tester, quote: _quoteOf(_girlId), underCollection: true);
+      unawaited(router.push('/chat-quote'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_bar), findsOneWidget);
+
+      unawaited(router.push('/chat-plain'));
+      await tester.pumpAndSettle();
+
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(controller.currentState.pendingQuote, isNull);
+      expect(find.byKey(_bar), findsNothing);
     });
   });
 

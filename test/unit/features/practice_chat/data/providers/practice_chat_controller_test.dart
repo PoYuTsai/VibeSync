@@ -7942,6 +7942,162 @@ void main() {
       expect(c.currentState.pendingQuote, other);
     });
 
+    test('一般進來接回同一場：從貼文帶的、還沒送出的引用丟掉，送出不帶引用', () async {
+      await repo.save(sessionWith(id: 'open-10'));
+      final c = makeController();
+      expect(
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false),
+        PracticeCircleQuoteOpen.resumed,
+      );
+      expect(c.currentState.pendingQuote, quote);
+
+      // 圖鑑一直看著 controller：離開聊天也不收掉，接回同一場時不重建狀態。
+      c.startSessionWithProfile(girlId);
+
+      expect(c.currentState.sessionId, 'open-10');
+      expect(c.currentState.pendingQuote, isNull);
+      api.sendHandler = (_, {profile}) async => reply(aiTurnCount: 2);
+      await c.sendMessage('又是我');
+      expect(api.chatQuoteLog, ['-']);
+      expect(c.currentState.quoteCards, isEmpty);
+      expect(c.currentState.sentQuoteRef, isNull);
+    });
+
+    test('又按別則 ✈︎ 接回同一場：上一則沒送出的不留；這一場回過的那則不掛', () async {
+      final c = makeController();
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+      api.sendHandler = (_, {profile}) async => reply();
+      await c.sendMessage('看到你的夕陽了');
+      final other = quoteOf(girlId, slot: 1, body: '下雨了');
+      c.openFromCircleQuote(profileId: girlId, quote: other, isPaid: false);
+      expect(c.currentState.pendingQuote, other);
+
+      expect(
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false),
+        PracticeCircleQuoteOpen.resumed,
+      );
+
+      expect(c.currentState.pendingQuote, isNull);
+    });
+
+    test('帶引用進來的那一頁離開：還沒送出的引用丟掉；別的入口接手後，舊的那頁離開不動', () async {
+      await repo.save(sessionWith(id: 'open-10'));
+      final c = makeController();
+      final firstPage = Object();
+      final secondPage = Object();
+      final other = quoteOf(girlId, slot: 1, body: '下雨了');
+      c.openFromCircleQuote(
+        profileId: girlId,
+        quote: quote,
+        isPaid: false,
+        entryOwner: firstPage,
+      );
+      c.openFromCircleQuote(
+        profileId: girlId,
+        quote: other,
+        isPaid: false,
+        entryOwner: secondPage,
+      );
+
+      c.leaveCircleQuote(firstPage);
+      expect(c.currentState.pendingQuote, other);
+
+      c.leaveCircleQuote(secondPage);
+      expect(c.currentState.pendingQuote, isNull);
+      expect(c.currentState.sessionId, 'open-10');
+
+      // controller 已經收掉（沒人看著時離開聊天就收）：那一頁晚一步才離開也不丟例外。
+      final lastPage = Object();
+      c.openFromCircleQuote(
+        profileId: girlId,
+        quote: quote,
+        isPaid: false,
+        entryOwner: lastPage,
+      );
+      c.dispose();
+      c.leaveCircleQuote(lastPage);
+    });
+
+    test('免費開了新的一段、沒送就離開或一般進來：資料卡的「她不記得上次」也跟著收掉', () async {
+      await repo.save(sessionWith(id: 'done-10', debriefSummary: '拆解完了'));
+      final c = makeController();
+      final page = Object();
+      expect(
+        c.openFromCircleQuote(
+          profileId: girlId,
+          quote: quote,
+          isPaid: false,
+          entryOwner: page,
+        ),
+        PracticeCircleQuoteOpen.fresh,
+      );
+      expect(c.currentState.quoteStartsNewSegment, isTrue);
+
+      c.leaveCircleQuote(page);
+
+      expect(c.currentState.pendingQuote, isNull);
+      expect(c.currentState.quoteStartsNewSegment, isFalse);
+
+      expect(
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false),
+        PracticeCircleQuoteOpen.fresh,
+      );
+      expect(c.currentState.quoteStartsNewSegment, isTrue);
+      c.dropUnsentQuote();
+      expect(c.currentState.pendingQuote, isNull);
+      expect(c.currentState.quoteStartsNewSegment, isFalse);
+    });
+
+    test('送出中離開那一頁、送出失敗：引用列與「她不記得上次」都不回來，字回到輸入框', () async {
+      await repo.save(sessionWith(id: 'done-10', debriefSummary: '拆解完了'));
+      final c = makeController();
+      final page = Object();
+      c.openFromCircleQuote(
+        profileId: girlId,
+        quote: quote,
+        isPaid: false,
+        entryOwner: page,
+      );
+      final inFlight = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => inFlight.future;
+      final sending = c.sendMessage('看到你的夕陽了');
+      await pumpEventQueue();
+
+      expect(c.currentState.quoteStartsNewSegment, isTrue);
+      c.leaveCircleQuote(page);
+      inFlight.completeError(TimeoutException('timeout'));
+      await sending;
+
+      final s = c.currentState;
+      expect(s.messages, isEmpty);
+      expect(s.pendingQuote, isNull);
+      expect(s.quoteStartsNewSegment, isFalse);
+      expect(s.quoteCards, isEmpty);
+      expect(s.restoreText, '看到你的夕陽了');
+    });
+
+    test('送出中又按別則 ✈︎、送出失敗：引用列是新的那則，不放回送出前的', () async {
+      await repo.save(sessionWith(id: 'open-10'));
+      final c = makeController();
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+      final inFlight = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => inFlight.future;
+      final sending = c.sendMessage('看到你的夕陽了');
+      await pumpEventQueue();
+
+      final other = quoteOf(girlId, slot: 1, body: '下雨了');
+      c.openFromCircleQuote(profileId: girlId, quote: other, isPaid: false);
+      expect(c.currentState.pendingQuote, other);
+      inFlight.completeError(TimeoutException('timeout'));
+      await sending;
+
+      final s = c.currentState;
+      expect(s.messages.map((m) => m.text), ['嗨', '嗯？']);
+      expect(s.pendingQuote, other);
+      expect(s.quoteCards, isEmpty);
+      expect(s.sentQuoteRef, isNull);
+    });
+
     group('教練提示', () {
       Future<PracticeChatController> beginnerWithReply({
         PracticePendingHintStore? pendingHintStore,
