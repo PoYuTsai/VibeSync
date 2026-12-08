@@ -50,17 +50,31 @@ def reply_unit(p, h, review_share=0.25):
 # 足跡記憶（修訂三十九，規格 10.4、11A.4）：每一輪都帶完整區塊（Bruce 選定），接在聊天穩定前綴最後面。
 # Haiku 4.5 要不變的開頭滿 4,096 tokens 才會快取，聊天的前綴只有兩千多，所以 Haiku 那幾輪照全價。
 # DeepSeek 那幾輪保守照未命中算（同一場第二輪起其實多半命中）。區塊大小是 herCircleFootprintPrompt
-# 實際的字數乘 0.77 token／字；最長 448 字由 circle_footprint_memory_test.ts 釘住。
+# 實際的字數乘 0.77 token／字；最長 503 字由 circle_footprint_memory_test.ts 釘住。
+# 修訂四十三：有足跡時的說明多一句（別反問是哪一則、想不起貼文內容別猜），
+# 每一列多 55 字；只有常駐那條時沒有說明，不變。
 FOOTPRINT_BLOCK_TOKENS = {  # 名稱: (字數, tokens)
     "none": (135, 104),     # 沒有足跡，只有常駐那條
-    "one": (282, 217),      # 一筆留言
-    "three": (366, 282),    # 三筆（常見）
-    "longest": (448, 345),  # 3 筆都滿 60 字、又有越界
+    "one": (337, 259),      # 一筆留言
+    "three": (421, 324),    # 三筆（常見）
+    "longest": (503, 387),  # 3 筆都滿 60 字、又有越界
 }
+# 修訂四十三：分類器（DeepSeek，每一輪最多一次）的 herSelfSources 也多一段她那一側的足跡
+# （circleFootprintClassifierLines，不含他寫的字、不含越界那筆）。這段在使用者訊息最後面、
+# 每一輪會變的字之後，吃不到快取，照未命中算。字數是標題 79 字加上每行，乘 0.77 token／字。
+CLASSIFIER_FOOTPRINT_TOKENS = {  # 名稱: (字數, tokens)
+    "common": (165, 127),   # 一筆她回了、一筆她沒回、按讚彙總
+    "longest": (269, 207),  # 3 行都滿 60 字
+}
+
 CHAT_TURNS = 20       # 練習聊天一場約 20 輪
 HAIKU_SHARE = 0.7     # 約七成輪次走 Haiku 4.5（Phase 4.5b 臂 B 的上限）
 
-def footprint_session(p, block_tokens=282, haiku_tokens=None, turns=CHAT_TURNS, haiku_share=HAIKU_SHARE):
+def classifier_footprint_session(p, section_tokens=127, turns=CHAT_TURNS):
+    """一場分類器多送的足跡成本（每一輪一次，DeepSeek 未命中）。"""
+    return turns * section_tokens * unit(p)["miss"] / 1e6
+
+def footprint_session(p, block_tokens=324, haiku_tokens=None, turns=CHAT_TURNS, haiku_share=HAIKU_SHARE):
     """一場多送的足跡成本。haiku_tokens 是 Haiku 那幾輪帶的 tokens（None＝跟 DeepSeek 輪次一樣）。"""
     h_turns = round(turns * haiku_share)
     d_turns = turns - h_turns
@@ -69,10 +83,11 @@ def footprint_session(p, block_tokens=282, haiku_tokens=None, turns=CHAT_TURNS, 
     return (h_turns * haiku_tokens * HAIKU_IN + d_turns * block_tokens * unit(p)["miss"]) / 1e6
 
 def scenario(dau, p=0.4, h_global=0.5, h_reply=0.4, replies_per_day=3, sessions_per_day=0.5,
-             footprint_tokens=282):
+             footprint_tokens=324, classifier_tokens=127):
     g = global_daily(p, h_global) * 30
     r = dau * replies_per_day * 30 * reply_unit(p, h_reply)
-    f = dau * sessions_per_day * 30 * footprint_session(p, footprint_tokens)
+    f = dau * sessions_per_day * 30 * (footprint_session(p, footprint_tokens)
+                                       + classifier_footprint_session(p, classifier_tokens))
     inv = dau * 18 * 30  # 修訂三：7 天窗，少了一直往下載
     edge = max(0, inv - 2_000_000) / 1e6 * 2.0
     egress_gb = dau * 0.15e-3 * 30  # 修訂三：150 KB/day
@@ -106,6 +121,10 @@ if __name__ == "__main__":
     for name, (chars, tokens) in FOOTPRINT_BLOCK_TOKENS.items():
         b = footprint_session(0.4, tokens); pk = footprint_session(1, tokens)
         print(f"{name:8s} chars={chars} tokens={tokens}  blend={b:.6f} (NT${b*FX:.3f})  peak={pk:.6f}  30k/month={b*sessions_30k:.0f}")
+    print("== classifier footprint section per session (rev 43: every turn, DeepSeek miss) ==")
+    for name, (chars, tokens) in CLASSIFIER_FOOTPRINT_TOKENS.items():
+        b = classifier_footprint_session(0.4, tokens); pk = classifier_footprint_session(1, tokens)
+        print(f"{name:8s} chars={chars} tokens={tokens}  blend={b:.6f} (NT${b*FX:.3f})  peak={pk:.6f} (NT${pk*FX:.3f})  30k/month={b*sessions_30k:.0f}")
     print("== footprint options Bruce compared (max per session, 30k/month min-max, blend) ==")
     lo, hi = FOOTPRINT_BLOCK_TOKENS["none"][1], FOOTPRINT_BLOCK_TOKENS["longest"][1]
     options = (
@@ -115,13 +134,14 @@ if __name__ == "__main__":
     )
     for label, fn in options:
         print(f"{label:36s} max={fn(hi):.6f} (NT${fn(hi)*FX:.3f})  30k/month={fn(lo)*sessions_30k:.0f}-{fn(hi)*sessions_30k:.0f}")
-    print("== scenarios recommended (blend p=0.4, cache 50%/40%, 3 replies/day, 0.5 sessions/day, footprint three) ==")
+    print("== scenarios recommended (blend p=0.4, cache 50%/40%, 3 replies/day, 0.5 sessions/day, footprint three + classifier common) ==")
     for d in (300, 3000, 30000):
         s = scenario(d)
         print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in s.items()}, "TWD", round(s["total"] * FX), "per-DAU-month TWD", round(s["total"] * FX / d, 2))
-    print("== scenarios conservative (peak, no cache, footprint longest) ==")
+    print("== scenarios conservative (peak, no cache, footprint longest + classifier longest) ==")
     for d in (300, 3000, 30000):
-        s = scenario(d, p=1.0, h_global=0, h_reply=0, footprint_tokens=FOOTPRINT_BLOCK_TOKENS["longest"][1])
+        s = scenario(d, p=1.0, h_global=0, h_reply=0, footprint_tokens=FOOTPRINT_BLOCK_TOKENS["longest"][1],
+                     classifier_tokens=CLASSIFIER_FOOTPRINT_TOKENS["longest"][1])
         print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in s.items()}, "TWD", round(s["total"] * FX), "per-DAU-month TWD", round(s["total"] * FX / d, 2))
     # heavy usage: everyone at Essential cap
     s = scenario(3000, replies_per_day=40)
