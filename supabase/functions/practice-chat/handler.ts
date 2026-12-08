@@ -354,12 +354,17 @@ function startCoachQuotedMomentLookup(opts: {
 /**
  * 等引用查完並記一行 log（同聊天的兩個事件，多一個 `mode`；只記原因與讀取錯誤，不記鍵
  * 與內容）。用不上時回 null，提示與拆解照常產生。
+ *
+ * 沒有查詢時呼叫端直接當作 null、不呼叫這裡（主審第 1 輪 P3：不多讓出一次）。
  */
 async function settleCoachQuotedMoment(
-  lookup: Promise<QuotedMomentResult> | null,
-  opts: { userId: string; mode: "hint" | "debrief"; fresh: boolean },
+  lookup: Promise<QuotedMomentResult>,
+  opts: {
+    userId: string;
+    mode: "hint" | "debrief";
+    fresh: boolean;
+  },
 ): Promise<QuotedMoment | null> {
-  if (lookup === null) return null;
   const result = await lookup;
   if (result.ok) {
     logInfo("practice_circle_dm_quote_applied", {
@@ -3792,14 +3797,13 @@ export function createPracticeChatHandler(
         );
       try {
         // 放在 try 裡：萬一出錯也走下面同一條釋放 latch 的路（查詢本身不丟例外）。
-        const hintQuotedMoment = await settleCoachQuotedMoment(
-          hintQuotedMomentLookup,
-          {
+        const hintQuotedMoment = hintQuotedMomentLookup === null
+          ? null
+          : await settleCoachQuotedMoment(hintQuotedMomentLookup, {
             userId: user.id,
             mode: "hint",
             fresh: request.quotedMomentFresh === true,
-          },
-        );
+          });
         const hintQuotedPost = hintQuotedMoment === null
           ? null
           : hintQuotedPostPrompt(hintQuotedMoment, {
@@ -4674,10 +4678,13 @@ export function createPracticeChatHandler(
         });
       try {
         // 放在 try 裡：萬一出錯也走下面同一條釋放的路（查詢本身不丟例外）。
-        const debriefQuotedMoment = await settleCoachQuotedMoment(
-          debriefQuotedMomentLookup,
-          { userId: user.id, mode: "debrief", fresh: false },
-        );
+        const debriefQuotedMoment = debriefQuotedMomentLookup === null
+          ? null
+          : await settleCoachQuotedMoment(debriefQuotedMomentLookup, {
+            userId: user.id,
+            mode: "debrief",
+            fresh: false,
+          });
         // PR-9b：查到引用才帶；沒有時連 key 都不放，prompt 逐位元組不變。
         const debriefQuotedPost = debriefQuotedMoment === null ? {} : {
           quotedPostEvidence: debriefQuotedPostPrompt(debriefQuotedMoment),
