@@ -5,6 +5,7 @@
 // 伺服器不信 App 給的內容，每一輪只拿鍵自己重查（9a、9b）；這裡帶的內文、圖與時間只給
 // 引用列、引用卡與貼文預覽用。
 import 'practice_circle_feed.dart';
+import 'practice_moment_image.dart';
 import 'practice_moment_relative_time.dart';
 
 /// 她的貼文鍵 `g:{profileId}:{YYYY-MM-DD}:{0|1}`（5.1；同 server `circleAuthorOfKey`）。
@@ -35,6 +36,7 @@ class PracticeChatQuote {
     required this.body,
     required this.postedAt,
     this.imageUrl,
+    this.imageId,
   });
 
   /// 她那則貼文的鍵，也就是請求帶的 `quotedMomentRef`。
@@ -46,6 +48,17 @@ class PracticeChatQuote {
   final String body;
   final DateTime postedAt;
   final String? imageUrl;
+
+  /// 她的配圖 id（圖鑑照片或情境圖）；生成配圖不合法時的備援，同動態她的貼文。
+  final String? imageId;
+
+  /// 引用列的小圖與貼文預覽的圖：同動態她的貼文（合法的生成配圖 URL → 圖鑑照片或情境圖
+  /// → null＝純文字）。
+  MomentImageSource? get imageSource {
+    final url = resolveMomentImageUrl(imageUrl);
+    if (url != null) return MomentRemoteImage(url);
+    return resolveMomentImage(imageId);
+  }
 
   /// 只收她的貼文：作者是她、鍵是 `g:` 而且鍵裡的她就是作者。路人、城市帳號的貼文不能
   /// 私訊（9.3），鍵對不上也一樣，回 null（照舊私訊她、不帶引用）。
@@ -60,6 +73,7 @@ class PracticeChatQuote {
       body: post.body,
       postedAt: post.postedAt,
       imageUrl: post.imageUrl,
+      imageId: post.imageId,
     );
   }
 
@@ -70,10 +84,12 @@ class PracticeChatQuote {
       other.profileId == profileId &&
       other.body == body &&
       other.postedAt == postedAt &&
-      other.imageUrl == imageUrl;
+      other.imageUrl == imageUrl &&
+      other.imageId == imageId;
 
   @override
-  int get hashCode => Object.hash(postKey, profileId, body, postedAt, imageUrl);
+  int get hashCode =>
+      Object.hash(postKey, profileId, body, postedAt, imageUrl, imageId);
 }
 
 /// 引用列與引用卡的時間：當天照動態的寫法（「剛剛」「N 分鐘前」「N 小時前」），之後一律

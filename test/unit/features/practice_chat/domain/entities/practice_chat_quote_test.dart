@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_moment_image.dart';
 
 CirclePost _post({
   String key = 'g:practice_girl_007:2026-12-07:1',
@@ -8,6 +10,7 @@ CirclePost _post({
   String authorId = 'practice_girl_007',
   String body = '下班路上看到超大的月亮',
   String? imageUrl = 'https://example.test/moon.jpg',
+  String? imageId = 'moment_coffee_cup',
 }) =>
     CirclePost(
       key: key,
@@ -15,6 +18,7 @@ CirclePost _post({
       postedAt: DateTime.utc(2026, 12, 7, 11, 30),
       body: body,
       imageUrl: imageUrl,
+      imageId: imageId,
     );
 
 void main() {
@@ -55,6 +59,7 @@ void main() {
       expect(quote.body, '下班路上看到超大的月亮');
       expect(quote.postedAt, DateTime.utc(2026, 12, 7, 11, 30));
       expect(quote.imageUrl, 'https://example.test/moon.jpg');
+      expect(quote.imageId, 'moment_coffee_cup');
     });
 
     test('drops passersby, city accounts and mismatched authors', () {
@@ -87,6 +92,51 @@ void main() {
         isNull,
       );
       expect(PracticeChatQuote.fromCirclePost(_post(body: '  ')), isNull);
+    });
+  });
+
+  group('PracticeChatQuote.imageSource', () {
+    final validUrl = '${AppConfig.supabaseUrl}/storage/v1/object/public/'
+        'practice-moment-images/2026-12-07/practice_girl_007_1.jpeg';
+
+    PracticeChatQuote quoteOf({String? imageUrl, String? imageId}) =>
+        PracticeChatQuote.fromCirclePost(
+          _post(imageUrl: imageUrl, imageId: imageId),
+        )!;
+
+    test('same order as her feed post: valid URL, then catalog id, then none',
+        () {
+      final remote =
+          quoteOf(imageUrl: validUrl, imageId: 'moment_coffee_cup').imageSource;
+      expect(remote, isA<MomentRemoteImage>());
+      expect((remote! as MomentRemoteImage).url, validUrl);
+      // 別的 host 的 URL 不信，退回 id。
+      expect(
+        quoteOf(
+          imageUrl: 'https://example.test/moon.jpg',
+          imageId: 'moment_coffee_cup',
+        ).imageSource,
+        isA<MomentSceneImage>(),
+      );
+      expect(
+        quoteOf(imageId: 'moment_self_portrait').imageSource,
+        isA<MomentSelfPortraitImage>(),
+      );
+      // 不認得的 id、都沒有：純文字。
+      expect(quoteOf(imageId: 'viral_01').imageSource, isNull);
+      expect(quoteOf().imageSource, isNull);
+    });
+
+    test('the image id takes part in equality', () {
+      expect(
+        quoteOf(imageId: 'moment_coffee_cup'),
+        quoteOf(imageId: 'moment_coffee_cup'),
+      );
+      expect(
+        quoteOf(imageId: 'moment_coffee_cup') ==
+            quoteOf(imageId: 'moment_bookshelf'),
+        isFalse,
+      );
     });
   });
 
