@@ -19,6 +19,46 @@ void main() {
       expect(back.requestId, 'req-abc');
     });
 
+    test('prefetchOnly and quote identity round-trip; old rows read as formal',
+        () {
+      const prefetched = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        prefetchOnly: true,
+        quoteIdentity: 'g:practice_girl_007:2026-12-07:1|fresh',
+      );
+      expect(prefetched.toJson(), {
+        'sessionId': 'sess-1',
+        'aiCount': 3,
+        'requestId': 'req-abc',
+        'prefetchOnly': true,
+        'quote': 'g:practice_girl_007:2026-12-07:1|fresh',
+      });
+      final back = PracticePendingHint.fromJson(prefetched.toJson())!;
+      expect(back.prefetchOnly, true);
+      expect(back.quoteIdentity, 'g:practice_girl_007:2026-12-07:1|fresh');
+
+      // 沒有引用、正式送出過：JSON 跟加這兩個欄位之前一樣。
+      expect(samplePending().toJson(), {
+        'sessionId': 'sess-1',
+        'aiCount': 3,
+        'requestId': 'req-abc',
+      });
+      final legacy = PracticePendingHint.fromJson(samplePending().toJson())!;
+      expect(legacy.prefetchOnly, false);
+      expect(legacy.quoteIdentity, isNull);
+
+      // 壞掉的值不讀成「只用在預先產生」：寧可沿用 id，不冒多扣的險。
+      final odd = PracticePendingHint.fromJson({
+        ...samplePending().toJson(),
+        'prefetchOnly': 'true',
+        'quote': '',
+      })!;
+      expect(odd.prefetchOnly, false);
+      expect(odd.quoteIdentity, isNull);
+    });
+
     test('欄位缺漏或型別不對 → null（當不存在）', () {
       expect(PracticePendingHint.fromJson({}), isNull);
       expect(

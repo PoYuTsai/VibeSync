@@ -14,16 +14,32 @@ class PracticePendingHint {
     required this.sessionId,
     required this.aiCount,
     required this.requestId,
+    this.prefetchOnly = false,
+    this.quoteIdentity,
   });
 
   final String sessionId;
   final int aiCount;
   final String requestId;
 
+  /// 這個 id 只用在預先產生，還沒有正式按提示送出過（生活圈私訊引用，PR-9c）。
+  ///
+  /// server 對同一個 requestId 一律重播存好的結果，不比對引用（9b 留給 9c 的縫），所以
+  /// 引用列出現、換一則、送出或取消之後，預先產生的那一發就對不上了，要換新的 id。
+  /// 只有這種 id 可以換：預先產生的那一發沒被用就不扣額度。正式送出過的 id 可能已經
+  /// 扣了，換掉會多扣一次，所以一律沿用。舊版存的紀錄沒有這個欄位，讀成 false（不換）。
+  final bool prefetchOnly;
+
+  /// 產生這個 id 時的引用狀態：`ref`（稍早回過那則貼文）或 `ref|fresh`（引用列還掛著），
+  /// 沒有引用是 null。跟現在的引用狀態不一樣、而且 [prefetchOnly] 時，換新的 id。
+  final String? quoteIdentity;
+
   Map<String, dynamic> toJson() => {
         'sessionId': sessionId,
         'aiCount': aiCount,
         'requestId': requestId,
+        if (prefetchOnly) 'prefetchOnly': true,
+        if (quoteIdentity != null) 'quote': quoteIdentity,
       };
 
   /// 欄位缺漏／型別不對回 null（當不存在），絕不丟例外。
@@ -34,10 +50,13 @@ class PracticePendingHint {
     if (sessionId is! String || sessionId.isEmpty) return null;
     if (aiCount is! int) return null;
     if (requestId is! String || requestId.isEmpty) return null;
+    final quote = json['quote'];
     return PracticePendingHint(
       sessionId: sessionId,
       aiCount: aiCount,
       requestId: requestId,
+      prefetchOnly: json['prefetchOnly'] == true,
+      quoteIdentity: quote is String && quote.isNotEmpty ? quote : null,
     );
   }
 }
