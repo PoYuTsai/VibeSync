@@ -226,7 +226,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     final choice = await showDialog<_QuoteEndedChoice>(
       context: context,
       builder: (dialogContext) => _QuoteEndedDialog(
-        reason: _quoteEndedReason(state),
+        reason: practiceQuoteEndedReason(state),
         freshLabel: '開新的一場回這則${_freshSessionCost(isFree, trial)}',
         canDebrief: state.canDebrief,
       ),
@@ -251,14 +251,6 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       case _QuoteEndedChoice.debrief:
         await _endPractice();
     }
-  }
-
-  static String _quoteEndedReason(PracticeChatState state) {
-    if (state.partnerBlocked) return '上一場她已經封鎖你了。';
-    if (state.sessionComplete && state.aiReplyCount >= kMaxPracticeAiReplies) {
-      return '上一場已經聊滿 20 回合。';
-    }
-    return '上一場已經結束了。';
   }
 
   /// 開新的一場要花什麼：免費試玩在算場次時是 1 場（同拆解後的「重新開始」），其他是 1 則；
@@ -1556,6 +1548,17 @@ class _PracticeProfileHero extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 接回的那場聊不了時，小視窗開頭說的原因：被她封鎖優先，再來是聊滿 20 回合，其他（例如已經
+/// 按了結束練習）都說已經結束。
+@visibleForTesting
+String practiceQuoteEndedReason(PracticeChatState state) {
+  if (state.partnerBlocked) return '上一場她已經封鎖你了。';
+  if (state.sessionComplete && state.aiReplyCount >= kMaxPracticeAiReplies) {
+    return '上一場已經聊滿 20 回合。';
+  }
+  return '上一場已經結束了。';
 }
 
 /// 從動態私訊進來、開新的一場：「會用掉 1 場（今天還剩 N 場）」。免費試玩沒在算、今天沒剩

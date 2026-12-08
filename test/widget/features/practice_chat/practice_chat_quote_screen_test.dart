@@ -17,6 +17,7 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_qu
 import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_chat_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_trial_used_up_sheet.dart';
@@ -72,6 +73,9 @@ class _QuoteApi extends PracticeChatApiService {
   int debriefCalls = 0;
   final _debriefNever = Completer<PracticeDebrief>();
 
+  /// 下一次送出失敗（她沒回）。
+  bool failNextSend = false;
+
   @override
   Future<PracticeChatReply> sendMessage({
     required String sessionId,
@@ -94,6 +98,10 @@ class _QuoteApi extends PracticeChatApiService {
       quotedRef: quotedMomentRef,
       quotedFresh: quotedMomentFresh,
     ));
+    if (failNextSend) {
+      failNextSend = false;
+      throw StateError('offline');
+    }
     final count = aiCount.update(sessionId, (n) => n + 1, ifAbsent: () => 1);
     return PracticeChatReply(
       reply: '你也有看到喔',
@@ -170,6 +178,10 @@ void main() {
   late InMemoryPracticeGameIntroStore introStore;
   late PracticeChatController controller;
   PracticeFreeTrialStatus? trialStatus;
+  late int trialFetches;
+
+  /// 有設時，查場次改等它（測等場次的時候發生的事）。
+  Future<PracticeFreeTrialStatus?> Function()? trialFetch;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({
@@ -179,6 +191,8 @@ void main() {
     api = _QuoteApi();
     introStore = InMemoryPracticeGameIntroStore(seen: true);
     trialStatus = null;
+    trialFetches = 0;
+    trialFetch = null;
   });
 
   Future<void> pumpScreen(
@@ -221,7 +235,10 @@ void main() {
             final isFree = ref.watch(
               subscriptionProvider.select((s) => s.isFreeUser),
             );
-            return isFree ? trialStatus : null;
+            if (!isFree) return null;
+            trialFetches++;
+            final slow = trialFetch;
+            return slow != null ? await slow() : trialStatus;
           }),
         ],
         child: MaterialApp.router(routerConfig: router),
@@ -266,6 +283,17 @@ void main() {
       // 引用列等進了對話框才掛；引用已經帶著。
       expect(find.byKey(_bar), findsNothing);
       expect(controller.currentState.pendingQuote, quote);
+      expect(trialFetches, 1);
+    });
+
+    testWidgets('一般進來（不帶引用）：資料卡照舊，不查場次也不寫', (tester) async {
+      trialStatus = _trial(4, 2);
+      await pumpScreen(tester);
+
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(find.byKey(_heroQuote), findsNothing);
+      expect(find.textContaining('會用掉'), findsNothing);
+      expect(trialFetches, 0);
     });
 
     testWidgets('今天還剩幾場取總數與今天兩者較小的', (tester) async {
@@ -576,6 +604,25 @@ void main() {
       expect(find.byKey(_bar), findsNothing);
       expect(find.text('這場練習已聊滿 20 回合'), findsOneWidget);
     });
+
+    testWidgets('等場次的時候換到別場（例如從最近練習接回）：不跳小視窗', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+        _sessionWith(id: 'other-1', profileId: _srGirlId),
+      ]);
+      final gate = Completer<PracticeFreeTrialStatus?>();
+      trialFetch = () => gate.future;
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+      expect(find.byKey(_endedDialog), findsNothing);
+
+      controller.resumeSession(repo.getById('other-1')!);
+      await tester.pump();
+      gate.complete(_trial(4, 2));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(controller.currentState.sessionId, 'other-1');
+    });
   });
 
   group('免費試玩用完了', () {
@@ -778,6 +825,68 @@ void main() {
       expect(practiceQuoteTrialLine(_trial(3, 0)), isNull);
       expect(practiceQuoteTrialLine(_trial(0, 3)), isNull);
     });
+
+    test('小視窗的原因：被封鎖優先，再來是聊滿 20 回合，其他都說已經結束', () {
+      final girl = girlProfileById(_girlId)!;
+      PracticeChatState stateWith({
+        int aiReplyCount = 3,
+        bool sessionComplete = false,
+        bool ended = false,
+        bool blocked = false,
+      }) =>
+          PracticeChatState(
+            sessionId: 'reason-1',
+            createdAt: DateTime(2026, 12, 7, 12),
+            girl: girl,
+            personaId: girl.personaId,
+            personaLabel: '暖場',
+            difficulty: 'normal',
+            difficultyLabel: '普通',
+            messages: [
+              const PracticeMessage(role: 'user', text: '在嗎'),
+              PracticeMessage(
+                role: 'ai',
+                text: blocked ? kPracticeBlockedReplyText : '在呀',
+              ),
+            ],
+            aiReplyCount: aiReplyCount,
+            sessionComplete: sessionComplete,
+            ended: ended,
+          );
+
+      expect(
+        practiceQuoteEndedReason(stateWith(blocked: true)),
+        '上一場她已經封鎖你了。',
+      );
+      expect(
+        practiceQuoteEndedReason(
+          stateWith(
+            blocked: true,
+            aiReplyCount: kMaxPracticeAiReplies,
+            sessionComplete: true,
+          ),
+        ),
+        '上一場她已經封鎖你了。',
+      );
+      expect(
+        practiceQuoteEndedReason(
+          stateWith(
+            aiReplyCount: kMaxPracticeAiReplies,
+            sessionComplete: true,
+          ),
+        ),
+        '上一場已經聊滿 20 回合。',
+      );
+      // 還沒聊滿 20 回合就結束的（例如伺服器先收掉、按了結束練習）：不說聊滿。
+      expect(
+        practiceQuoteEndedReason(stateWith(sessionComplete: true)),
+        '上一場已經結束了。',
+      );
+      expect(
+        practiceQuoteEndedReason(stateWith(ended: true)),
+        '上一場已經結束了。',
+      );
+    });
   });
 
   group('Game 教學卡時機（只改從動態私訊進來的）', () {
@@ -803,6 +912,28 @@ void main() {
       expect(find.byKey(_introSheet), findsOneWidget);
     });
 
+    testWidgets('從動態私訊進來、Game：第一則沒送出去（她沒回）不跳，重送她回了才跳', (tester) async {
+      introStore = InMemoryPracticeGameIntroStore();
+      await pumpScreen(
+        tester,
+        profileId: _srGirlId,
+        quote: _quoteOf(_srGirlId),
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('practice-learning-mode-game')));
+      await tester.pumpAndSettle();
+      await tapStart(tester);
+
+      api.failNextSend = true;
+      await send(tester, '這是在哪裡拍的');
+      expect(controller.currentState.aiReplyCount, 0);
+      expect(find.byKey(_introSheet), findsNothing);
+
+      await send(tester, '這是在哪裡拍的');
+      expect(controller.currentState.aiReplyCount, 1);
+      expect(find.byKey(_introSheet), findsOneWidget);
+    });
+
     testWidgets('從動態私訊進來、標準模式：送出後不跳', (tester) async {
       introStore = InMemoryPracticeGameIntroStore();
       await pumpScreen(
@@ -814,6 +945,9 @@ void main() {
 
       await send(tester, '這是在哪裡拍的');
       expect(find.byKey(_introSheet), findsNothing);
+      // 不是 Game：鍵盤不收，可以接著打（只有要跳教學卡時才收）。
+      final field = tester.widget<EditableText>(find.byType(EditableText));
+      expect(field.focusNode.hasFocus, isTrue);
     });
 
     testWidgets('一般進來（不帶引用）：選 Game 當下就跳（照舊）', (tester) async {
