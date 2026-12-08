@@ -19,18 +19,25 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hive_ce/hive_ce.dart' show Box;
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_moments_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_girl_photo.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_moment_tile.dart';
+import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
+import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 import 'package:vibesync/shared/widgets/brand/brand_kit.dart';
 
 const _her = 'practice_girl_001';
@@ -113,12 +120,13 @@ Map<String, Object?> _page(
   List<Object?> trending = const [],
   bool circle = true,
   bool replies = false,
+  bool dmQuote = false,
 }) =>
     {
       'items': items,
       'nextCursor': nextCursor,
       'trending': trending,
-      'features': {'circle': circle, 'replies': replies, 'dmQuote': false},
+      'features': {'circle': circle, 'replies': replies, 'dmQuote': dmQuote},
       'serverNow': DateTime.now().toUtc().toIso8601String(),
     };
 
@@ -139,6 +147,9 @@ class _FakeServer {
   final Set<String> collection;
   final List<Map<String, dynamic>> calls = [];
 
+  /// 免費試玩的場次（PR-9c 私訊引用按 ✈︎ 時先查）；沒給就像舊 server 一樣不認得。
+  FutureOr<PracticeInvokeResponse> Function()? trial;
+
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
     required Map<String, dynamic> body,
@@ -151,9 +162,15 @@ class _FakeServer {
         return _ok({'posts': const []});
       case 'practice_circle_feed':
         return circle(body);
+      case 'practice_free_trial_status':
+        final trial = this.trial;
+        if (trial != null) return trial();
     }
     return _invalidMode;
   }
+
+  int get trialCalls =>
+      calls.where((c) => c['mode'] == 'practice_free_trial_status').length;
 
   List<Map<String, dynamic>> get circleCalls =>
       calls.where((c) => c['mode'] == 'practice_circle_feed').toList();
@@ -181,6 +198,25 @@ class _FailingIntroStore implements PracticeCircleIntroStore {
     writes++;
     if (writeFails) throw StateError('write failed');
   }
+}
+
+class _SeededSubscriptionNotifier extends SubscriptionNotifier {
+  _SeededSubscriptionNotifier(SubscriptionState seed) {
+    state = seed;
+  }
+}
+
+class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
+
+/// 練習場次只放在記憶體（驗「跟她還有沒聊完的一場」）。
+class _MemoryPracticeSessionRepository extends PracticeSessionRepository {
+  _MemoryPracticeSessionRepository(this._sessions)
+      : super(_UnusedPracticeSessionBox());
+
+  final List<PracticeSession> _sessions;
+
+  @override
+  List<PracticeSession> recentSessions() => _sessions;
 }
 
 /// 可以離開再進來的殼（同一個 ProviderScope），驗「生活圈開關的短期記憶」。
@@ -227,15 +263,33 @@ Widget _app(
   PracticeCircleIntroStore? intro,
   Widget home = const PracticeCircleFeedScreen(),
   Stream<String?>? owner,
+  String? tier,
+  List<PracticeSession>? sessions,
 }) {
   final router = GoRouter(
     routes: [
       GoRoute(path: '/', builder: (_, __) => home),
       GoRoute(
         path: '/practice-chat',
-        builder: (_, state) => Scaffold(
-          body: Text('chat:${state.uri.queryParameters['profileId']}'),
-        ),
+        builder: (_, state) {
+          final extra = state.extra;
+          return Scaffold(
+            body: Column(
+              children: [
+                Text('chat:${state.uri.queryParameters['profileId']}'),
+                // 私訊引用（PR-9c）：網址帶鍵，貼文走 extra。
+                Text('quote:${state.uri.queryParameters['quote']}'),
+                Text(
+                  'extra:${extra is PracticeChatQuote ? '${extra.postKey}|${extra.body}' : extra}',
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/paywall',
+        builder: (_, state) => Scaffold(body: Text('paywall:${state.extra}')),
       ),
       GoRoute(
         path: '/practice-moments/thread',
@@ -267,6 +321,16 @@ Widget _app(
               seenVersion: kPracticeCircleIntroFullVersion,
             ),
       ),
+      if (tier != null)
+        subscriptionProvider.overrideWith(
+          (ref) => _SeededSubscriptionNotifier(
+            SubscriptionState(tier: tier, monthlyLimit: 100, dailyLimit: 30),
+          ),
+        ),
+      if (sessions != null)
+        practiceSessionRepositoryProvider.overrideWithValue(
+          _MemoryPracticeSessionRepository(sessions),
+        ),
     ],
     child: MaterialApp.router(routerConfig: router),
   );
@@ -473,6 +537,224 @@ void main() {
       expect(find.textContaining('值得排，但四十分鐘我會先餓昏'), findsOneWidget);
       expect(find.textContaining('下次帶椅子'), findsOneWidget);
       expect(find.textContaining('第三則不該出現'), findsNothing);
+    });
+  });
+
+  // 從她的貼文按 ✈︎ 帶著那則進聊天（生活圈規格 9.2 第 1 點，PR-9c）。
+  group('私訊引用（PR-9c）', () {
+    const herKey = 'g:$_her:2026-11-27:0';
+    const herBody = '剪到第三小時，該睡了';
+    final dm = find.byKey(const ValueKey('circle-dm-$herKey'));
+    const sheet = ValueKey('practice-trial-used-up-sheet');
+
+    _FakeServer herFeed({bool dmQuote = true, String key = herKey}) =>
+        _FakeServer(
+          (_) => _ok(_page(
+            [_post(key: key, author: _herAuthor(), body: herBody)],
+            dmQuote: dmQuote,
+          )),
+        );
+
+    PracticeInvokeResponse trial(int remaining, int today) => _ok({
+          'enforced': true,
+          'remaining': remaining,
+          'remainingToday': today,
+        });
+
+    PracticeSession openSessionWithHer() => PracticeSession(
+          id: 'open-1',
+          createdAt: DateTime(2026, 11, 27, 12),
+          aiReplyCount: 1,
+          profileId: _her,
+          messages: const [
+            PracticeMessage(role: 'user', text: '嗨'),
+            PracticeMessage(role: 'ai', text: '嗯？'),
+          ],
+        );
+
+    testWidgets('引用開著：✈︎ 帶著那則進聊天（網址帶鍵，貼文走 extra）', (tester) async {
+      final server = herFeed()..trial = () => trial(4, 2);
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:$herKey'), findsOneWidget);
+      expect(find.text('extra:$herKey|$herBody'), findsOneWidget);
+      expect(server.trialCalls, 1);
+    });
+
+    testWidgets('引用關著：照舊進聊天，不帶引用、不先查場次', (tester) async {
+      final server = herFeed(dmQuote: false)..trial = () => trial(0, 0);
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
+      expect(find.text('extra:null'), findsOneWidget);
+      expect(server.trialCalls, 0);
+    });
+
+    testWidgets('貼文鍵不是這位她的：照舊進聊天，不帶引用、不先查場次', (tester) async {
+      const otherKey = 'g:practice_girl_002:2026-11-27:0';
+      final server = herFeed(key: otherKey)..trial = () => trial(0, 0);
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(find.byKey(const ValueKey('circle-dm-$otherKey')));
+      await tester.pumpAndSettle();
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
+      expect(server.trialCalls, 0);
+    });
+
+    testWidgets('今天的試玩用完、跟她沒有能接回的那一場：跳說明、不進聊天', (tester) async {
+      final server = herFeed()..trial = () => trial(3, 0);
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsOneWidget);
+      expect(
+        find.text('今天的 3 場試玩用完了，每天早上 8 點恢復，升級就能現在繼續。'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('chat:'), findsNothing);
+      // 記著的說用完了：擋之前重查一次。
+      expect(server.trialCalls, 2);
+
+      await tester.tap(find.byKey(const ValueKey('practice-trial-used-up-ok')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsNothing);
+      expect(find.text(herBody), findsOneWidget);
+      expect(find.textContaining('chat:'), findsNothing);
+    });
+
+    testWidgets('免費試玩用完：查看方案進付費頁（總數的入口）', (tester) async {
+      final server = herFeed()..trial = () => trial(0, 0);
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('免費試玩用完了，升級後她會記得你，每天中午還有新的她。'),
+        findsOneWidget,
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('practice-trial-used-up-plans')));
+      await tester.pumpAndSettle();
+      expect(find.text('paywall:PaywallEntry.practiceTrialTotalUsed'),
+          findsOneWidget);
+    });
+
+    testWidgets('跟她還有沒聊完的一場：接回那場不算新的一場，不查場次直接進聊天', (tester) async {
+      final server = herFeed()..trial = () => trial(0, 0);
+      await tester.pumpWidget(_app(
+        server,
+        tier: SubscriptionTierHelper.free,
+        sessions: [openSessionWithHer()],
+      ));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.text('quote:$herKey'), findsOneWidget);
+      expect(find.byKey(sheet), findsNothing);
+      expect(server.trialCalls, 0);
+    });
+
+    testWidgets('跟她的那場已經結束或還沒送出過：照樣先查場次', (tester) async {
+      final server = herFeed()..trial = () => trial(0, 0);
+      await tester.pumpWidget(_app(
+        server,
+        tier: SubscriptionTierHelper.free,
+        sessions: [
+          openSessionWithHer().copyWith(debriefSummary: '整體不錯'),
+          PracticeSession(
+            id: 'empty-1',
+            createdAt: DateTime(2026, 11, 27, 13),
+            profileId: _her,
+          ),
+          PracticeSession(
+            id: 'other-1',
+            createdAt: DateTime(2026, 11, 27, 14),
+            profileId: 'practice_girl_002',
+            aiReplyCount: 1,
+            messages: const [PracticeMessage(role: 'user', text: '嗨')],
+          ),
+        ],
+      ));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsOneWidget);
+      expect(find.textContaining('chat:'), findsNothing);
+    });
+
+    testWidgets('付費用戶：不查場次，直接進聊天', (tester) async {
+      final server = herFeed()..trial = () => trial(0, 0);
+      await tester.pumpWidget(
+        _app(server, tier: SubscriptionTierHelper.starter),
+      );
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.text('quote:$herKey'), findsOneWidget);
+      expect(server.trialCalls, 0);
+    });
+
+    testWidgets('查場次時連點兩下：只進一次', (tester) async {
+      final gate = Completer<PracticeInvokeResponse>();
+      final server = herFeed()..trial = () => gate.future;
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pump();
+      await tester.tap(dm);
+      await tester.pump();
+      gate.complete(trial(4, 2));
+      await tester.pumpAndSettle();
+
+      expect(find.text('chat:$_her', skipOffstage: false), findsOneWidget);
+      expect(server.trialCalls, 1);
+    });
+
+    testWidgets('查場次的時候點了別的地方：不替他跳進聊天', (tester) async {
+      final gate = Completer<PracticeInvokeResponse>();
+      final server = herFeed()..trial = () => gate.future;
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pump();
+      await tester.tap(find.text(herBody));
+      await tester.pumpAndSettle();
+      expect(find.text('thread:$herKey'), findsOneWidget);
+
+      gate.complete(trial(4, 2));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('chat:', skipOffstage: false), findsNothing);
+      expect(find.text('thread:$herKey'), findsOneWidget);
+    });
+
+    testWidgets('查場次超過 2 秒：照舊進聊天（帶著引用，伺服器才是真的擋）', (tester) async {
+      final server = herFeed()
+        ..trial = () => Completer<PracticeInvokeResponse>().future;
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('quote:$herKey'), findsOneWidget);
     });
   });
 

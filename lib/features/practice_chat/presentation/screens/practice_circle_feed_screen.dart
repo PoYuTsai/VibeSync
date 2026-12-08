@@ -170,6 +170,8 @@ class _PracticeCircleFeedScreenState
     // 那一份，還沒載過時看其他分頁的（同活動鈴鐺）。
     final features = visible?.features ?? loadedFeatures;
     final reports = features?.reports ?? false;
+    // 私訊引用（PR-9c）：server 開了，她的貼文的 ✈︎ 才帶著那則進聊天。同上看目前分頁的那一份。
+    final dmQuote = features?.dmQuote ?? false;
     // 這次在 App 裡靜音的（PR-8d）：被靜音帳號與話題的貼文、熱門話題就地拿掉。只看目前帳號的；
     // server 沒開回報與靜音時不疊（同 server，預審 P3）。
     final moderation = circleModerationFor(
@@ -281,7 +283,13 @@ class _PracticeCircleFeedScreenState
                       onOpenPost: (post) => openCircleThread(context, post.key),
                       onOpenAuthor: (author) =>
                           openCircleProfile(context, author.id),
-                      onDm: (post) => openCircleDm(context, ref, post.author.id),
+                      onDm: (post) => openCircleDm(
+                        context,
+                        ref,
+                        post.author.id,
+                        post: post,
+                        dmQuote: dmQuote,
+                      ),
                       // 選單從畫面這一層打開：靜音之後那一則會從列表拿掉。
                       onMore: reports
                           ? (post) => showCircleModerationMenu(

@@ -483,7 +483,13 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
           likeable: likeable,
           onAuthorTap: () => openCircleProfile(context, post.author.id),
           onDm: circlePostShowsDm(post, dmProfileIds)
-              ? () => openCircleDm(context, ref, post.author.id)
+              ? () => openCircleDm(
+                    context,
+                    ref,
+                    post.author.id,
+                    post: post,
+                    dmQuote: detail.features.dmQuote,
+                  )
               : null,
           onMore: reports
               ? () => showCircleModerationMenu(
