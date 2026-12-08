@@ -7901,10 +7901,17 @@ void main() {
       expect(c.currentState.sentQuoteRef, isNull);
       expect(c.currentState.quoteCards, isEmpty);
 
-      memory.record('open-10', sentRef: ref, cards: {0: quote, 5: quote});
+      memory.record(
+        'open-10',
+        sentRef: ref,
+        cards: {0: quote, 5: quote},
+        roundStart: 9,
+      );
       final partial = makeControllerFrom(session, quoteMemory: memory);
       expect(partial.currentState.sentQuoteRef, ref);
       expect(partial.currentState.quoteCards, {0: quote});
+      // 這一段的起點超過現有的訊息：收在最後一則之後。
+      expect(partial.currentState.quoteRoundStart, 2);
     });
 
     test('還沒送的引用：重新開始與付費續聊都帶過去；續聊留舊卡、不留回過的那則', () async {
@@ -8096,6 +8103,71 @@ void main() {
       expect(s.pendingQuote, other);
       expect(s.quoteCards, isEmpty);
       expect(s.sentQuoteRef, isNull);
+    });
+
+    test('付費續聊的新一段：上一段回過的那則還能再回（帶 fresh），上一段的卡留著', () async {
+      final c = makeController();
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true);
+      api.sendHandler = (_, {profile}) async => reply();
+      await c.sendMessage('看到你的夕陽了');
+      api.debriefHandler = (_, {profile}) async => debrief();
+      await c.endPractice();
+
+      expect(
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true),
+        PracticeCircleQuoteOpen.continued,
+      );
+      var s = c.currentState;
+      expect(s.roundIndex, 2);
+      expect(s.quoteRoundStart, 2);
+      expect(s.quoteCards, {0: quote});
+      expect(s.pendingQuote, quote);
+
+      await c.sendMessage('又看到你去河堤了');
+
+      s = c.currentState;
+      expect(api.chatQuoteLog, ['$ref|fresh', '$ref|fresh']);
+      expect(s.quoteCards, {0: quote, 2: quote});
+      expect(s.sentQuoteRef, ref);
+      // 這一段回過了：同一則不再掛。
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true);
+      expect(c.currentState.pendingQuote, isNull);
+    });
+
+    test('續聊的新一段離開再回來：上一段的卡還在，但不算這一段回過的', () async {
+      final memory = PracticeChatQuoteMemory();
+      final c = makeController(quoteMemory: memory);
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true);
+      api.sendHandler = (_, {profile}) async => reply();
+      await c.sendMessage('看到你的夕陽了');
+      api.debriefHandler = (_, {profile}) async => debrief();
+      await c.endPractice();
+      c.continueWithSamePartner(isPaid: true);
+      await c.sendMessage('最近好嗎');
+      // 這一段還沒回任何貼文就離開，回來也要知道這一段從哪裡開始。
+      expect(memory.entryFor(c.currentState.sessionId)?.roundStart, 2);
+      final other = quoteOf(girlId, slot: 1, body: '下雨了');
+      c.openFromCircleQuote(profileId: girlId, quote: other, isPaid: true);
+      api.sendHandler = (_, {profile}) async => reply(aiTurnCount: 2);
+      await c.sendMessage('下雨天適合待在家');
+      final round2 = c.currentState.sessionId;
+      expect(memory.entryFor(round2)?.roundStart, 2);
+      c.dispose();
+
+      final back =
+          makeControllerFrom(repo.getById(round2)!, quoteMemory: memory);
+
+      expect(back.currentState.quoteCards, {0: quote, 4: other});
+      expect(back.currentState.quoteRoundStart, 2);
+      expect(back.currentState.sentQuoteRef, other.postKey);
+      // 這一段回過的那則不再掛；上一段回過的那則還能再回。
+      back.openFromCircleQuote(profileId: girlId, quote: other, isPaid: true);
+      expect(back.currentState.pendingQuote, isNull);
+      expect(
+        back.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true),
+        PracticeCircleQuoteOpen.resumed,
+      );
+      expect(back.currentState.pendingQuote, quote);
     });
 
     group('教練提示', () {

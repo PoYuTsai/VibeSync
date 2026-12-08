@@ -288,7 +288,7 @@ class PracticeChatState {
   // ── 生活圈私訊引用（規格 9.2，PR-9c）：只活在記憶體，不進 Hive、不改 PracticeMessage ──
   // 換場（新的一場、還原別場、換一位）一律建新的 state，這幾個欄位跟著歸零；付費續聊同一位
   // 只帶上一輪的引用卡（對話框裡還是那些訊息）。同一場離開再回來，由
-  // [PracticeChatQuoteMemory] 還原 [sentQuoteRef] 與 [quoteCards]。
+  // [PracticeChatQuoteMemory] 還原 [sentQuoteRef]、[quoteCards] 與 [quoteRoundStart]。
   // 沒送出的引用列由入口管：一般進來、按了別則 ✈︎、帶引用的那一頁離開都丟
   // （[PracticeChatController.dropUnsentQuote]、[PracticeChatController.leaveCircleQuote]）。
 
@@ -304,6 +304,11 @@ class PracticeChatState {
 
   /// 從動態私訊進來、上一場已經聊完，免費用戶開了新的一段：資料卡寫「她不記得上次」。
   final bool quoteStartsNewSegment;
+
+  /// 這一段從第幾則訊息開始：付費續聊同一位時，前面是上一段帶過來的訊息與引用卡。
+  /// 「這一場已經回過這則」只看這一段的卡，上一段回過的那則，這一段還能再回（續聊不留
+  /// 回過的那則，新的一段要重新回）。
+  final int quoteRoundStart;
 
   const PracticeChatState({
     required this.sessionId,
@@ -365,6 +370,7 @@ class PracticeChatState {
     this.sentQuoteRef,
     this.quoteCards = const {},
     this.quoteStartsNewSegment = false,
+    this.quoteRoundStart = 0,
   });
 
   bool get isRevealed => drawStatus == PracticeDrawStatus.revealed;
@@ -495,6 +501,7 @@ class PracticeChatState {
     Object? sentQuoteRef = _sentinel,
     Map<int, PracticeChatQuote>? quoteCards,
     bool? quoteStartsNewSegment,
+    int? quoteRoundStart,
   }) {
     return PracticeChatState(
       sessionId: sessionId,
@@ -588,6 +595,7 @@ class PracticeChatState {
       quoteCards: quoteCards ?? this.quoteCards,
       quoteStartsNewSegment:
           quoteStartsNewSegment ?? this.quoteStartsNewSegment,
+      quoteRoundStart: quoteRoundStart ?? this.quoteRoundStart,
     );
   }
 }
@@ -1737,8 +1745,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// 同一場同一則不重複出卡（9.2 第 6 點）：這一場已經回過這則就不再掛引用列。
   void _attachPendingQuote(PracticeChatQuote? quote) {
     if (quote == null || quote.profileId != state.girl?.profileId) return;
+    // 付費續聊帶過來的上一段的卡不算：新的一段要重新回。
+    final roundStart = state.quoteRoundStart;
     if (state.sentQuoteRef == quote.postKey ||
-        state.quoteCards.values.any((card) => card.postKey == quote.postKey)) {
+        state.quoteCards.entries.any((card) =>
+            card.key >= roundStart && card.value.postKey == quote.postKey)) {
       return;
     }
     state = state.copyWith(pendingQuote: quote);
@@ -1771,7 +1782,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           card.key: card.value,
     };
     if (cards.isEmpty) return;
-    state = state.copyWith(sentQuoteRef: entry.sentRef, quoteCards: cards);
+    state = state.copyWith(
+      sentQuoteRef: entry.sentRef,
+      quoteCards: cards,
+      quoteRoundStart: entry.roundStart <= messages.length
+          ? entry.roundStart
+          : messages.length,
+    );
   }
 
   /// 提示請求帶的引用：引用列還掛著時是回貼文的那則（fresh），回過之後是回過的那則。
@@ -2233,11 +2250,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           : null,
       hintUsedCount: 0,
       quoteCards: carriedCards,
+      quoteRoundStart: state.messages.length,
     );
     if (carriedCards.isNotEmpty) {
       try {
-        _quoteMemory()
-            .record(state.sessionId, sentRef: null, cards: carriedCards);
+        _quoteMemory().record(
+          state.sessionId,
+          sentRef: null,
+          cards: carriedCards,
+          roundStart: state.quoteRoundStart,
+        );
       } catch (_) {
         // 記不住只少了離開再回來時的舊卡。
       }
@@ -2548,6 +2570,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             priorState.sessionId,
             sentRef: quoteForSend.postKey,
             cards: quoteCardsAfterSend,
+            roundStart: priorState.quoteRoundStart,
           );
         } catch (_) {
           // 記不住只少了離開再回來的那一段，不影響這一輪。

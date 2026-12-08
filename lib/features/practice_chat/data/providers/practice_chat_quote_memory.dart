@@ -12,6 +12,7 @@ class PracticeChatQuoteMemoryEntry {
   const PracticeChatQuoteMemoryEntry({
     required this.sentRef,
     required this.cards,
+    this.roundStart = 0,
   });
 
   /// 這一場已經回過的那則貼文的鍵（最後送出的那一則）；續聊同一位只帶上一輪的卡、
@@ -20,6 +21,9 @@ class PracticeChatQuoteMemoryEntry {
 
   /// 引用卡：訊息的位置 → 那則貼文。
   final Map<int, PracticeChatQuote> cards;
+
+  /// 這一段從第幾則訊息開始（付費續聊同一位時，前面是上一段的訊息與卡）。
+  final int roundStart;
 }
 
 class PracticeChatQuoteMemory {
@@ -36,11 +40,13 @@ class PracticeChatQuoteMemory {
     String sessionId, {
     required String? sentRef,
     required Map<int, PracticeChatQuote> cards,
+    int roundStart = 0,
   }) {
     _bySession.remove(sessionId);
     _bySession[sessionId] = PracticeChatQuoteMemoryEntry(
       sentRef: sentRef,
       cards: Map.unmodifiable(cards),
+      roundStart: roundStart,
     );
     while (_bySession.length > maxSessions) {
       _bySession.remove(_bySession.keys.first);
