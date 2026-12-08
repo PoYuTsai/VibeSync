@@ -28,7 +28,9 @@ class PracticeChatQuoteThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(8);
+    // 直角：40 的小圖用憲法的 18 會幾乎變圓、跟頭像搞混；7 以下的微圓角要先登記
+    // （DESIGN.md §4），這裡不另開例外。
+    const radius = BorderRadius.zero;
     final cacheWidth = practiceGirlPhotoCacheWidth(
       context,
       width: size,
@@ -115,7 +117,7 @@ class PracticeChatQuoteBar extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         child: Row(
           children: [
@@ -131,12 +133,7 @@ class PracticeChatQuoteBar extends StatelessWidget {
                         width: 3,
                         height: 36,
                         margin: const EdgeInsets.only(right: 10),
-                        decoration: const BoxDecoration(
-                          color: AppColors.ctaStart,
-                          borderRadius: BorderRadius.horizontal(
-                            right: Radius.circular(2),
-                          ),
-                        ),
+                        color: AppColors.ctaStart,
                       ),
                       Expanded(
                         child: Column(
@@ -228,7 +225,7 @@ class PracticeChatQuoteCard extends StatelessWidget {
             ),
             child: Material(
               color: Colors.white.withValues(alpha: 0.72),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(18),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
                 key: const ValueKey('practice-quote-card'),
