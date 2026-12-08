@@ -80,7 +80,12 @@ export type QuotedMomentSkipReason =
   /** 讀抽卡紀錄或貼文時出錯。 */
   | "read_failed"
   /** 超過 1.5 秒沒讀完。 */
-  | "timeout";
+  | "timeout"
+  /**
+   * 教練提示、拆解卡（PR-9b 主審第 1 輪 P2）：再等下去，模型可用的時間會變短，所以不等
+   * 了；還沒查完就當作沒有引用。
+   */
+  | "generation_deadline";
 
 /** 查到、可以注入的那一則（內文已封口）。 */
 export interface QuotedMoment {

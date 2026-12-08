@@ -71,6 +71,27 @@ export class SingleShotExhaustedError extends Error {
 const DEADLINE_SAFETY_MARGIN_MS = 1_000;
 const MIN_ATTEMPT_BUDGET_MS = 3_000;
 
+/**
+ * 叫模型之前，還能再等選配的資料（例如生活圈私訊引用）多久（PR-9b 主審第 1 輪 P2）：
+ * 每一發都留滿 `perCallTimeoutMs`，再加上 runSingleShot 自己留的安全邊際，多出來的
+ * 才可以等。所以等完再叫模型，就算每一發都用滿逾時才失敗，每一發仍拿得到完整的單發
+ * 逾時（不算發與發之間幾毫秒的處理時間）。回 0 代表一刻都不能等；已經查完的結果還是
+ * 可以用（不用等）。
+ */
+export function spareWaitBeforeSingleShotMs(opts: {
+  deadlineAtMs: number;
+  nowMs: number;
+  perCallTimeoutMs: number;
+  /** 最多幾發（`models` 的長度）。 */
+  attempts: number;
+}): number {
+  return Math.max(
+    0,
+    opts.deadlineAtMs - opts.nowMs -
+      opts.attempts * opts.perCallTimeoutMs - DEADLINE_SAFETY_MARGIN_MS,
+  );
+}
+
 export async function runSingleShot<T>(
   args: SingleShotArgs<T>,
 ): Promise<SingleShotOutcome<T>> {

@@ -167,6 +167,7 @@ import {
   runSingleShot,
   type SingleShotAttemptFailure,
   SingleShotExhaustedError,
+  spareWaitBeforeSingleShotMs,
 } from "./single_shot.ts";
 import {
   CLAUDE_HAIKU_MODEL,
@@ -285,6 +286,16 @@ const SERVER_HINT_DECISION_RATIONALE =
 // 單發重設計 v2：Sonnet 5 一發（20s）＋Haiku 4.5 補發（20s）＋record/回傳緩衝。
 const DEBRIEF_REQUEST_DEADLINE_MS = 45000;
 const DEBRIEF_SINGLE_SHOT_TIMEOUT_MS = 20000;
+// 提示與拆解卡各自最多打幾發、依序用哪個模型（runSingleShot 的 `models`）。私訊引用
+// 也拿它算「還能等多久」（spareWaitBeforeSingleShotMs）。
+const HINT_SINGLE_SHOT_MODELS: [string, string] = [
+  CLAUDE_SONNET_MODEL,
+  CLAUDE_HAIKU_MODEL,
+];
+const DEBRIEF_SINGLE_SHOT_MODELS: [string, string] = [
+  CLAUDE_SONNET_MODEL,
+  CLAUDE_HAIKU_MODEL,
+];
 const TEMPERATURE_JUDGE_MAX_TOKENS = 450;
 const TEMPERATURE_JUDGE_TEMPERATURE = 0.2;
 const DEEPSEEK_TIMEOUT_MS = 30000;
@@ -355,6 +366,9 @@ function startCoachQuotedMomentLookup(opts: {
  * 等引用查完並記一行 log（同聊天的兩個事件，多一個 `mode`；只記原因與讀取錯誤，不記鍵
  * 與內容）。用不上時回 null，提示與拆解照常產生。
  *
+ * 最多只等 `spareWaitMs`（主審第 1 輪 P2）：多等會讓模型可用的時間變短，帶了用不上的引用
+ * 就可能從 200 變成 503。等不到就記 `generation_deadline`、當作沒有引用。已經查完的結果
+ * 不用等，`spareWaitMs` 是 0 也照用：計時器是巨任務，排在已完成的查詢後面。
  * 沒有查詢時呼叫端直接當作 null、不呼叫這裡（主審第 1 輪 P3：不多讓出一次）。
  */
 async function settleCoachQuotedMoment(
@@ -363,9 +377,22 @@ async function settleCoachQuotedMoment(
     userId: string;
     mode: "hint" | "debrief";
     fresh: boolean;
+    spareWaitMs: number;
   },
 ): Promise<QuotedMoment | null> {
-  const result = await lookup;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<QuotedMomentResult>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ ok: false, reason: "generation_deadline" }),
+      opts.spareWaitMs,
+    );
+  });
+  let result: QuotedMomentResult;
+  try {
+    result = await Promise.race([lookup, outOfTime]);
+  } finally {
+    clearTimeout(timer);
+  }
   if (result.ok) {
     logInfo("practice_circle_dm_quote_applied", {
       user: summarizeUser(opts.userId),
@@ -3803,6 +3830,12 @@ export function createPracticeChatHandler(
             userId: user.id,
             mode: "hint",
             fresh: request.quotedMomentFresh === true,
+            spareWaitMs: spareWaitBeforeSingleShotMs({
+              deadlineAtMs: hintAbsoluteDeadlineAtMs,
+              nowMs: monotonicNow(),
+              perCallTimeoutMs: HINT_SINGLE_SHOT_TIMEOUT_MS,
+              attempts: HINT_SINGLE_SHOT_MODELS.length,
+            }),
           });
         const hintQuotedPost = hintQuotedMoment === null
           ? null
@@ -3935,7 +3968,7 @@ export function createPracticeChatHandler(
             perCallTimeoutMs: HINT_SINGLE_SHOT_TIMEOUT_MS,
             deadlineAtMs: hintAbsoluteDeadlineAtMs,
             now: monotonicNow,
-            models: [CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL],
+            models: HINT_SINGLE_SHOT_MODELS,
             // Phase 5 WP2（Codex R1 P1）：提示的 Anthropic 花費也要進當日累計。
             // 提示**不受降級影響**（沒有 DeepSeek 退路），只是把錢記進去。
             // 旗標未設時整個 `onUsage` key 不存在 → `single_shot` 也不會把它
@@ -4684,6 +4717,12 @@ export function createPracticeChatHandler(
             userId: user.id,
             mode: "debrief",
             fresh: false,
+            spareWaitMs: spareWaitBeforeSingleShotMs({
+              deadlineAtMs: debriefAbsoluteDeadlineAtMs,
+              nowMs: monotonicNow(),
+              perCallTimeoutMs: DEBRIEF_SINGLE_SHOT_TIMEOUT_MS,
+              attempts: DEBRIEF_SINGLE_SHOT_MODELS.length,
+            }),
           });
         // PR-9b：查到引用才帶；沒有時連 key 都不放，prompt 逐位元組不變。
         const debriefQuotedPost = debriefQuotedMoment === null ? {} : {
@@ -4786,7 +4825,7 @@ export function createPracticeChatHandler(
           perCallTimeoutMs: DEBRIEF_SINGLE_SHOT_TIMEOUT_MS,
           deadlineAtMs: debriefAbsoluteDeadlineAtMs,
           now: monotonicNow,
-          models: [CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL],
+          models: DEBRIEF_SINGLE_SHOT_MODELS,
           // Phase 5 WP2（Codex R1 P1）：檢討的 Anthropic 花費也要進當日累計；
           // 與提示同樣不受降級影響。旗標未設時整個 key 不存在。
           ...(costFuseBudgetUsd !== null ? { onUsage: addAnthropicSpend } : {}),

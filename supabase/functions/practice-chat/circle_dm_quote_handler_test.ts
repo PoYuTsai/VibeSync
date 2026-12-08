@@ -1355,6 +1355,157 @@ Deno.test("提示與拆解卡，旗標開、引用的查詢卡住：1.5 秒後�
   ]);
 });
 
+// ── 查引用不能吃掉模型的時間（主審第 1 輪 P2）──────────────────────────────
+//
+// 提示與拆解卡各打最多兩發，每發留滿單發逾時，再加 runSingleShot 的 1 秒安全邊際，
+// 剩下的才可以等引用：兩種模式剛好都是「4 秒減掉已經用掉的時間」。假時鐘第一次（請求
+// 開始）回 0，之後一律回第二個值：4,000＝一刻都不能等，3,000＝最多等 1 秒。
+
+type CoachMode = "hint" | "debrief";
+const NO_SPARE_CLOCK = [0, 4_000];
+const ONE_SECOND_SPARE_CLOCK = [0, 3_000];
+
+function coachOptions(
+  mode: CoachMode,
+  extra: Partial<FakeOptions> = {},
+): FakeOptions {
+  return { ...(mode === "hint" ? HINT_ON : debriefOn("standard")), ...extra };
+}
+
+function coachBody(mode: CoachMode, quoted: boolean) {
+  if (mode === "hint") {
+    return quoted
+      ? { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: true }
+      : HINT;
+  }
+  return quoted
+    ? { ...debriefBody(), quotedMomentRef: OLDER_REF }
+    : debriefBody();
+}
+
+/**
+ * 貼文讀取一直等到測試放行。回應送出之後才放：放行後只剩微任務，等一個巨任務，查詢就
+ * 收尾並清掉自己的 1.5 秒計時器（不留懸置的計時器）。
+ */
+function heldReads() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return {
+    rpc: {
+      ...BOTH_READS,
+      list_practice_moment_posts: [{ data: ROWS, waitFor: () => opened }],
+    },
+    async release() {
+      open();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+  };
+}
+
+async function timedRun(options: FakeOptions, body: unknown) {
+  const startedAt = performance.now();
+  const r = await runChat(options, body);
+  return { r, elapsedMs: performance.now() - startedAt };
+}
+
+function ignoredLine(mode: CoachMode, reason: string) {
+  return {
+    level: "warn",
+    event: "practice_circle_dm_quote_ignored",
+    user: "user-1",
+    mode,
+    reason,
+  };
+}
+
+for (const mode of ["hint", "debrief"] as const) {
+  Deno.test(`${mode}：一刻都不能等、引用還沒查完 → 不等它，記 generation_deadline，模型那一發跟沒帶引用時一模一樣`, async () => {
+    const plain = await runChat(
+      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachBody(mode, false),
+    );
+    assertEquals(plain.status, 200, plain.text);
+    const held = heldReads();
+    const { r, elapsedMs } = await timedRun(
+      coachOptions(mode, {
+        monotonicNowValues: NO_SPARE_CLOCK,
+        rpc: held.rpc,
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+
+    assertEquals(r.status, 200, r.text);
+    // 引用自己的 1.5 秒、或多等 1 秒（少算安全邊際）都會超過這個上限。
+    assert(elapsedMs < 500, `沒有等引用：${Math.round(elapsedMs)}ms`);
+    assertEquals(momentReads(r.state).length, 1, "查詢有送出");
+    // 模型、單發逾時、訊息與回給 App 的內容都跟沒帶引用時一樣。
+    assertEquals(
+      JSON.stringify(r.state.claudeCalls),
+      JSON.stringify(plain.state.claudeCalls),
+    );
+    assertEquals(r.text, plain.text);
+    assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
+  });
+
+  Deno.test(`${mode}：一刻都不能等、但引用已經查完 → 照用（不用等），模型的單發逾時不變`, async () => {
+    const plain = await runChat(
+      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachBody(mode, false),
+    );
+    const r = await runChat(
+      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachBody(mode, true),
+    );
+    assertEquals(r.status, 200, r.text);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost("), 1);
+    assertEquals(
+      r.state.claudeCalls.map((c) => [c.model, c.timeoutMs]),
+      plain.state.claudeCalls.map((c) => [c.model, c.timeoutMs]),
+    );
+    assertEquals(quoteEvents(r).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ]);
+  });
+
+  Deno.test(`${mode}：還能等 1 秒、引用 0.3 秒後查完 → 等到並照用`, async () => {
+    const r = await runChat(
+      coachOptions(mode, {
+        monotonicNowValues: ONE_SECOND_SPARE_CLOCK,
+        rpc: {
+          ...BOTH_READS,
+          list_practice_moment_posts: [{
+            data: ROWS,
+            waitFor: () => new Promise((resolve) => setTimeout(resolve, 300)),
+          }],
+        },
+      }),
+      coachBody(mode, true),
+    );
+    assertEquals(r.status, 200, r.text);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost("), 1);
+    assertEquals(quoteEvents(r).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ]);
+  });
+
+  Deno.test(`${mode}：還能等 1 秒、引用一直沒回 → 1 秒就放棄（generation_deadline），不等到引用自己的 1.5 秒逾時`, async () => {
+    const held = heldReads();
+    const { r, elapsedMs } = await timedRun(
+      coachOptions(mode, {
+        monotonicNowValues: ONE_SECOND_SPARE_CLOCK,
+        rpc: held.rpc,
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+    assertEquals(r.status, 200, r.text);
+    assert(elapsedMs >= 900, `有等：${Math.round(elapsedMs)}ms`);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost"), 0);
+    assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
+  });
+}
+
 // 回貼文的建議句會提到貼文裡才有的地點與細節：帶了引用時，事實門與字面 grounding 都要
 // 看得到這則貼文，不然會被記成捏造／沒碰到對話（這兩道是偏好門，只記 finding）。
 const PLACE_BODY = "下午在中山站附近的書店待了兩小時。";
