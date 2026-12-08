@@ -734,6 +734,8 @@ async function persistGenerationTelemetryFailOpen(opts: {
   pipeline?: string;
   /** gate 打回候選（含 raw）——failed row 落 response_body 診斷 TP/FP。 */
   rejectedCandidates?: readonly SingleShotAttemptFailure[];
+  /** 這一發放了引用的貼文：候選不存原文、只留長度（#168 主審第 1 輪 P2）。 */
+  rejectedRawOmitted?: "quoted_moment";
 }): Promise<void> {
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -758,6 +760,7 @@ async function persistGenerationTelemetryFailOpen(opts: {
       failureCodes: opts.failureCodes,
       pipeline: opts.pipeline,
       rejectedCandidates: opts.rejectedCandidates,
+      rejectedRawOmitted: opts.rejectedRawOmitted,
     });
     const abortController = new AbortController();
     const rawQuery = opts.supabase.from("ai_logs").insert(row);
@@ -3830,6 +3833,9 @@ export function createPracticeChatHandler(
             profileId: request.profile.girl.profileId,
           },
         );
+      // 這一發的 prompt 放了引用的貼文：失敗時被打回的候選不存原文（#168 主審第 1 輪
+      // P2）。宣告在 try 外，catch 才看得到。
+      let hintQuotedPostInjected = false;
       try {
         // 放在 try 裡：萬一出錯也走下面同一條釋放 latch 的路（查詢本身不丟例外）。
         const hintQuotedMoment = hintQuotedMomentLookup === null
@@ -3854,6 +3860,7 @@ export function createPracticeChatHandler(
             // 有那條出口時，fresh 任務才叫模型照那條出口走（主審第 1 輪 P2）。
             allowNoPasteable: request.acceptsNoPasteableHint === true,
           });
+        hintQuotedPostInjected = hintQuotedPost !== null;
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // 最後一顆球要順手鋪場景（Eric 2026-08-11）：回合下限最高只到 P4，
@@ -4094,6 +4101,9 @@ export function createPracticeChatHandler(
             model: hintModel,
             pipeline: "single_shot_v2",
             rejectedCandidates: hintRejectedCandidates,
+            ...(hintQuotedPostInjected
+              ? { rejectedRawOmitted: "quoted_moment" as const }
+              : {}),
           });
           if (requestIsPrefetch) {
             logHintPrefetchTelemetry({
@@ -4721,6 +4731,8 @@ export function createPracticeChatHandler(
           isGame: debriefPracticeMode === "game",
           profileId: request.profile.girl.profileId,
         });
+      // 同提示：這一發放了引用的貼文時，失敗的候選不存原文（#168 主審第 1 輪 P2）。
+      let debriefQuotedPostInjected = false;
       try {
         // 放在 try 裡：萬一出錯也走下面同一條釋放的路（查詢本身不丟例外）。
         const debriefQuotedMoment = debriefQuotedMomentLookup === null
@@ -4740,6 +4752,7 @@ export function createPracticeChatHandler(
         const debriefQuotedPost = debriefQuotedMoment === null ? {} : {
           quotedPostEvidence: debriefQuotedPostPrompt(debriefQuotedMoment),
         };
+        debriefQuotedPostInjected = debriefQuotedMoment !== null;
         const baseDebriefMessages = buildDebriefMessages(
           request.turns,
           request.profile,
@@ -4955,6 +4968,9 @@ export function createPracticeChatHandler(
             model: debriefModel,
             pipeline: "single_shot_v2",
             rejectedCandidates: debriefRejectedCandidates,
+            ...(debriefQuotedPostInjected
+              ? { rejectedRawOmitted: "quoted_moment" as const }
+              : {}),
           });
           return jsonResponse(
             {

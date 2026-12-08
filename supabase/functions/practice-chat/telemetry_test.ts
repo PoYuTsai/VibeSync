@@ -604,6 +604,106 @@ Deno.test("failed ai_logs row carries truncated rejected candidates in response_
   assertEquals(successRow.response_body, null);
 });
 
+Deno.test("這一發放了引用的貼文（rejectedRawOmitted）：被打回的候選只留模型、代碼與長度，不存原文；挑法與上限不變（#168 主審第 1 輪 P2）", () => {
+  const post = "昨天早上那杯拿鐵苦到我皺眉走出店門。";
+  const failedTelemetry = {
+    mode: "hint" as const,
+    practiceMode: "beginner" as const,
+    attempt: 2,
+    attemptDurationMs: null,
+    failureClass: "schema_invalid" as const,
+    fallbackUsed: true,
+    failoverUsed: true,
+    totalDurationMs: 9012,
+    promptChars: 4300,
+  };
+  const candidates = [
+    {
+      model: "claude-sonnet-5",
+      code: "hint_quality_invalid_invite_route",
+      raw: `{"warmUp":"${post}"}`,
+    },
+    { model: "claude-haiku-4-5", code: "claude_timeout" },
+    { model: "x", code: "y", raw: post.repeat(300) },
+    { model: "a", code: "b", raw: "" },
+    { model: "c", code: "d", raw: post },
+    { model: "e", code: "f", raw: post },
+    { model: "g", code: "h", raw: post },
+  ];
+  const row = buildPracticeAiLogRow({
+    userId: "11111111-2222-3333-4444-555555555555",
+    model: "claude-sonnet-5",
+    telemetry: failedTelemetry,
+    attemptDurationsMs: [9001],
+    failureClasses: ["schema_invalid"],
+    failureCodes: ["hint_quality_invalid_invite_route"],
+    rejectedCandidates: candidates,
+    rejectedRawOmitted: "quoted_moment",
+  });
+  assertEquals(row.response_body, {
+    rejectedCandidates: [
+      {
+        model: "claude-sonnet-5",
+        code: "hint_quality_invalid_invite_route",
+        rawLength: `{"warmUp":"${post}"}`.length,
+        rawOmitted: "quoted_moment",
+      },
+      // 長度記送進來的長度（runSingleShot 已截過），不是存原文時的 2,000 上限。
+      {
+        model: "x",
+        code: "y",
+        rawLength: post.length * 300,
+        rawOmitted: "quoted_moment",
+      },
+      {
+        model: "c",
+        code: "d",
+        rawLength: post.length,
+        rawOmitted: "quoted_moment",
+      },
+      {
+        model: "e",
+        code: "f",
+        rawLength: post.length,
+        rawOmitted: "quoted_moment",
+      },
+    ],
+  });
+  assertEquals(JSON.stringify(row).includes("拿鐵"), false);
+  // 其他欄位跟沒傳時一樣。
+  const plain = buildPracticeAiLogRow({
+    userId: "11111111-2222-3333-4444-555555555555",
+    model: "claude-sonnet-5",
+    telemetry: failedTelemetry,
+    attemptDurationsMs: [9001],
+    failureClasses: ["schema_invalid"],
+    failureCodes: ["hint_quality_invalid_invite_route"],
+    rejectedCandidates: candidates,
+  });
+  assertEquals({ ...row, response_body: null }, {
+    ...plain,
+    response_body: null,
+  });
+  // 沒傳時照舊存原文（同一組候選）。
+  assertEquals(
+    (plain.response_body?.rejectedCandidates ?? []).map((c) =>
+      "raw" in c ? c.raw.length : -1
+    ),
+    [`{"warmUp":"${post}"}`.length, 2000, post.length, post.length],
+  );
+  // 成功列一樣不落。
+  const successRow = buildPracticeAiLogRow({
+    userId: "11111111-2222-3333-4444-555555555555",
+    model: "claude-sonnet-5",
+    telemetry: { ...failedTelemetry, failureClass: null, fallbackUsed: false },
+    attemptDurationsMs: [1200],
+    failureClasses: [],
+    rejectedCandidates: candidates,
+    rejectedRawOmitted: "quoted_moment",
+  });
+  assertEquals(successRow.response_body, null);
+});
+
 // ── 2026-08-05：salvage 端出的結果必須在 ai_logs 可辨識 ──
 // 兩發都被 gate 打回、靠 salvage 搶救回來的卡，status 仍是 success（使用者確實
 // 拿到輸出），但必須跟「一次過」分得開：salvage 率長期偏高＝守門誤殺仍嚴重，

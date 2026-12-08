@@ -1763,6 +1763,96 @@ Deno.test("提示與拆解卡：關係列是別位她（兩位他都抽過）→
   }
 });
 
+// ── 失敗診斷不存貼文（#168 主審第 1 輪 P2；Bruce 建議這樣做，Eric 決定）────────────
+// 兩發都被守門打回、救不回來時，ai_logs 的失敗列原本會存被打回的候選原文（最多 2,000
+// 字）。這一發的 prompt 放了引用的貼文時，候選可能抄了貼文，所以只留模型、代碼與長度。
+
+/** 兩發都不是 JSON（救不回來），而且都抄了貼文。 */
+const COPIED_POST_REPLIES = [
+  `抱歉，${OLDER_BODY}`,
+  `我還是想說：${OLDER_BODY}`,
+];
+
+/** 兩發的訊息接在一起（每一發都要放了貼文，才算這一發的 prompt 有貼文）。 */
+function allClaudeMessages(r: Run): ChatMessage[] {
+  return r.state.claudeCalls.flatMap((call) => call.messages);
+}
+
+function aiLogRows(r: Run) {
+  return r.state.inserts
+    .filter((insert) => insert.table === "ai_logs")
+    .map((insert) => insert.values);
+}
+
+for (
+  const [name, options, body] of [
+    ["提示", { ...HINT_ON, claudeReplies: COPIED_POST_REPLIES }, HINT],
+    [
+      "拆解卡（standard）",
+      { ...debriefOn("standard"), claudeReplies: COPIED_POST_REPLIES },
+      debriefBody(),
+    ],
+    [
+      "拆解卡（beginner）",
+      { ...debriefOn("beginner"), claudeReplies: COPIED_POST_REPLIES },
+      debriefBody(),
+    ],
+  ] as const
+) {
+  Deno.test(`${name}：兩發都被打回、救不回來 → 放了貼文的那一發，失敗列只留模型、代碼與長度，不存原文；沒放貼文時照舊存原文（#168 主審第 1 輪 P2）`, async () => {
+    const quotedBody = {
+      ...body,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    };
+    const plain = await runChat(options, body);
+    const injected = await runChat(options, quotedBody);
+    // 帶了引用但沒放進 prompt：沒抽過她、旗標關。
+    const notDrawn = await runChat(
+      { ...options, drawEvents: [{ profile_id: "practice_girl_002" }] },
+      quotedBody,
+    );
+    const flagOff = await runChat({ ...options, env: {} }, quotedBody);
+    for (const r of [plain, injected, notDrawn, flagOff]) {
+      assertEquals(r.status, 503, r.text);
+      assertEquals(r.state.claudeCalls.length, 2, r.text);
+    }
+    assertEquals(countIn(allClaudeMessages(injected), "herQuotedPost("), 2);
+    for (const r of [plain, notDrawn, flagOff]) {
+      assertEquals(countIn(allClaudeMessages(r), "herQuotedPost("), 0);
+    }
+    // App 拿到的 503 一樣；只差失敗列存不存原文。
+    assertEquals(injected.text, plain.text);
+
+    const [plainRow] = aiLogRows(plain);
+    const [injectedRow] = aiLogRows(injected);
+    assertEquals(aiLogRows(plain).length, 1);
+    assertEquals(aiLogRows(injected).length, 1);
+    const plainCandidates = (plainRow.response_body as {
+      rejectedCandidates: Array<{ model: string; code: string; raw: string }>;
+    }).rejectedCandidates;
+    // 沒放貼文：照舊存兩發的原文（抄了貼文也存，因為那一發根本沒看過貼文）。
+    assertEquals(plainCandidates.map((c) => c.raw), [...COPIED_POST_REPLIES]);
+    assertEquals(injectedRow.response_body, {
+      rejectedCandidates: plainCandidates.map((c) => ({
+        model: c.model,
+        code: c.code,
+        rawLength: c.raw.length,
+        rawOmitted: "quoted_moment",
+      })),
+    });
+    assertEquals(JSON.stringify(aiLogRows(injected)).includes("手沖"), false);
+    for (const key of ["status", "error_code", "error_message", "model"]) {
+      assertEquals(injectedRow[key], plainRow[key], key);
+    }
+    // 帶了引用但沒放進 prompt：跟沒帶時一樣存原文。
+    for (const r of [notDrawn, flagOff]) {
+      assertEquals(aiLogRows(r).length, 1);
+      assertEquals(aiLogRows(r)[0].response_body, plainRow.response_body);
+    }
+  });
+}
+
 // 回貼文的建議句會提到貼文裡才有的地點與細節：帶了引用時，事實門與字面 grounding 都要
 // 看得到這則貼文，不然會被記成捏造／沒碰到對話（這兩道是偏好門，只記 finding）。
 const PLACE_BODY = "下午在中山站附近的書店待了兩小時。";
