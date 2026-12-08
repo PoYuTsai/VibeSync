@@ -240,6 +240,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     final state = ref.read(practiceChatControllerProvider);
     // 等場次的時候已經換了場（例如從歷史接回別場）：不跳。
     if (state.sessionId != sessionId) return;
+    // 等場次的時候他已經開了別的頁（例如說明卡的「查看方案」）：不在那一頁上面跳。
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     final choice = await showDialog<_QuoteEndedChoice>(
       context: context,
       builder: (dialogContext) => _QuoteEndedDialog(

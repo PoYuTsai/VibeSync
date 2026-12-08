@@ -720,6 +720,24 @@ void main() {
       expect(find.byKey(_endedDialog), findsNothing);
       expect(controller.currentState.sessionId, 'other-1');
     });
+
+    testWidgets('等場次的時候他開了別的頁（例如付費頁）：不在那一頁上面跳小視窗', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      final gate = Completer<PracticeFreeTrialStatus?>();
+      trialFetch = () => gate.future;
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      unawaited(router.push('/paywall', extra: 'x'));
+      await tester.pumpAndSettle();
+      gate.complete(_trial(4, 2));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('fake-paywall')), findsOneWidget);
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(controller.currentState.sessionId, 'full-1');
+    });
   });
 
   group('免費試玩用完了', () {
