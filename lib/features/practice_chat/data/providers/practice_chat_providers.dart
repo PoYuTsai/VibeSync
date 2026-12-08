@@ -285,7 +285,7 @@ class PracticeChatState {
   /// 會誤開 Game；收到 server 的否決就把這位標回未解鎖，換人時隨新 state 歸零。
   final bool gameServerLocked;
 
-  // ── 生活圈私訊引用（規格 9.2，PR-9c）：只活在記憶體，不進 Hive、不改 PracticeMessage ──
+  // ── 生活圈私訊引用（規格 9.2，PR-9c）：只活在記憶體，不進對話紀錄、不改 PracticeMessage ──
   // 換場（新的一場、還原別場、換一位）一律建新的 state，這幾個欄位跟著歸零；付費續聊同一位
   // 只帶上一輪的引用卡（對話框裡還是那些訊息）。同一場離開再回來，由
   // [PracticeChatQuoteMemory] 還原 [sentQuoteRef]、[quoteCards] 與 [quoteRoundStart]。
