@@ -1423,6 +1423,21 @@ void main() {
         ),
         isNull,
       );
+      // 鍵是她的，但帶過來的貼文說是別位她的（不該發生）：也不帶。
+      final otherOwner = PracticeChatQuote(
+        postKey: _herPostKey,
+        profileId: 'practice_girl_002',
+        body: '剪到第三小時，該睡了',
+        postedAt: DateTime.utc(2026, 11, 27, 10),
+      );
+      expect(
+        practiceChatQuoteFromRoute(
+          profileId: _her,
+          quoteKey: _herPostKey,
+          extra: otherOwner,
+        ),
+        isNull,
+      );
       expect(
         practiceChatQuoteFromRoute(
           profileId: null,

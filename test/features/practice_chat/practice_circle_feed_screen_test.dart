@@ -745,6 +745,20 @@ void main() {
       expect(find.text('thread:$herKey'), findsOneWidget);
     });
 
+    testWidgets('查場次慢一點才回來（2 秒內）、用完了：照樣擋下', (tester) async {
+      final gate = Completer<PracticeInvokeResponse>();
+      final server = herFeed()..trial = () => gate.future;
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pump(const Duration(milliseconds: 500));
+      gate.complete(trial(0, 0));
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsOneWidget);
+      expect(find.textContaining('chat:', skipOffstage: false), findsNothing);
+    });
+
     testWidgets('查場次超過 2 秒：照舊進聊天（帶著引用，伺服器才是真的擋）', (tester) async {
       final server = herFeed()
         ..trial = () => Completer<PracticeInvokeResponse>().future;

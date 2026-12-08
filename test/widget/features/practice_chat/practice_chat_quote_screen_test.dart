@@ -76,6 +76,10 @@ class _QuoteApi extends PracticeChatApiService {
   /// 下一次送出失敗（她沒回）。
   bool failNextSend = false;
 
+  /// 正式按提示：記下帶的引用，停在半路直到測試放行。
+  final hints = <({String? quotedRef, bool quotedFresh})>[];
+  final hintGate = Completer<PracticeHintResult>();
+
   @override
   Future<PracticeChatReply> sendMessage({
     required String sessionId,
@@ -109,6 +113,25 @@ class _QuoteApi extends PracticeChatApiService {
       sessionComplete: false,
       costDeducted: count == 1 ? 1 : 0,
     );
+  }
+
+  @override
+  Future<PracticeHintResult> requestHint({
+    required String sessionId,
+    required PracticeProfileDto profile,
+    required List<PracticeTurnDto> turns,
+    int roundIndex = 1,
+    String? visiblePracticeThreadId,
+    String? memorySummary,
+    PracticePartnerState? continuationPartnerState,
+    String? requestId,
+    int? expectedAiCount,
+    PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
+  }) {
+    hints.add((quotedRef: quotedMomentRef, quotedFresh: quotedMomentFresh));
+    return hintGate.future;
   }
 
   @override
@@ -148,6 +171,7 @@ PracticeSession _sessionWith({
     PracticeMessage(role: 'ai', text: '還不錯呀，你呢'),
   ],
   String? debriefSummary,
+  String? practiceMode,
 }) =>
     PracticeSession(
       id: id,
@@ -156,6 +180,7 @@ PracticeSession _sessionWith({
       messages: messages,
       profileId: profileId,
       debriefSummary: debriefSummary,
+      practiceMode: practiceMode,
     );
 
 PracticeFreeTrialStatus _trial(int remaining, int today,
@@ -429,6 +454,51 @@ void main() {
       expect(api.sends.single.quotedRef, isNull);
       expect(api.sends.single.quotedFresh, isFalse);
       expect(find.byKey(const ValueKey('practice-quote-card-0')), findsNothing);
+    });
+
+    testWidgets('提示產生中：引用列的 ✕ 不能按（那一發的引用已經定了），提示回來才能取消', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'open-1', practiceMode: 'beginner'),
+      ]);
+      final quote = _quoteOf(_girlId);
+      await pumpScreen(tester, quote: quote);
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_bar), findsOneWidget);
+      IconButton cancel() => tester.widget<IconButton>(
+            find.byKey(const ValueKey('practice-quote-bar-cancel')),
+          );
+      expect(cancel().onPressed, isNotNull);
+
+      final hintButton = find.byKey(const ValueKey('practice-hint-button'));
+      await tester.ensureVisible(hintButton);
+      await tester.tap(hintButton);
+      await tester.pump();
+      expect(controller.currentState.isHintLoading, isTrue);
+      // 引用列還掛著：這一發提示帶回貼文的那則（fresh）。
+      expect(api.hints.single, (quotedRef: quote.postKey, quotedFresh: true));
+      expect(cancel().onPressed, isNull);
+
+      api.hintGate.complete(
+        const PracticeHintResult(
+          replies: [
+            PracticeHintReply(
+              type: PracticeHintReplyType.warmUp,
+              label: '暖',
+              text: '這是在哪裡拍的？好美',
+            ),
+          ],
+          coaching: '先接她的夕陽',
+          costDeducted: 1,
+          hintUsedCount: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.currentState.isHintLoading, isFalse);
+      expect(cancel().onPressed, isNotNull);
+      await tester.tap(find.byKey(const ValueKey('practice-quote-bar-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_bar), findsNothing);
+      expect(controller.currentState.pendingQuote, isNull);
     });
 
     testWidgets('送出第一則帶著那則貼文；那則上方出引用卡，下一則只帶回過的那則', (tester) async {
