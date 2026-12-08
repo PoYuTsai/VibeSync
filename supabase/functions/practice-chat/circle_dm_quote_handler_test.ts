@@ -79,12 +79,14 @@ interface Run {
   state: FakeState;
   logs: Record<string, unknown>[];
   warns: Record<string, unknown>[];
+  errors: Record<string, unknown>[];
 }
 
 async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
   const fake = makeFake({ monotonicNowValues: [0], ...options });
   const logs: Record<string, unknown>[] = [];
   const warns: Record<string, unknown>[] = [];
+  const errors: Record<string, unknown>[] = [];
   const collect = (into: Record<string, unknown>[]) => (...args: unknown[]) => {
     if (typeof args[0] === "string" && args[0].startsWith("{")) {
       try {
@@ -96,8 +98,10 @@ async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
   };
   const originalLog = console.log;
   const originalWarn = console.warn;
+  const originalError = console.error;
   console.log = collect(logs);
   console.warn = collect(warns);
+  console.error = collect(errors);
   try {
     const response = await fake.handler(makeRequest(body));
     await Promise.allSettled(fake.state.backgroundTasks);
@@ -107,10 +111,12 @@ async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
       state: fake.state,
       logs,
       warns,
+      errors,
     };
   } finally {
     console.log = originalLog;
     console.warn = originalWarn;
+    console.error = originalError;
   }
 }
 
@@ -402,6 +408,9 @@ function trace(r: Run) {
     updates: JSON.stringify(r.state.updates),
     logs: JSON.stringify(r.logs),
     warns: JSON.stringify(r.warns),
+    // 主審第 1 輪：跨讀寫的先後順序與 error 等級的 log 也要一樣。
+    events: JSON.stringify(r.state.events),
+    errors: JSON.stringify(r.errors),
   };
 }
 
@@ -1041,6 +1050,107 @@ Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼�
   ]);
 });
 
+Deno.test("提示：預先產生帶貼文 A → 他改了引用 → 正式按下：同一個 requestId 重播 A 那一發（伺服器不比對引用，9c 要換新 id）；新的 requestId 才照新引用產生", async () => {
+  // 主審第 1 輪的測試缺口：一路走完「預產 A、改引用、正式按下」。替身的提示紀錄沒有
+  // 狀態，所以把第一步真正存下的那一份（record_practice_hint 的 p_result）原樣交給第二
+  // 步的替身，當作資料庫裡那一列。
+  const env = { ...QUOTE_ON, PRACTICE_HINT_PREFETCH_ENABLED: "true" };
+  const POST_A_HINT = validHintJson({
+    warmUp: "十天前第一次手沖成功，現在還會自己沖嗎？",
+    steady: "第一次手沖就成功，那天應該很有成就感吧。",
+    coaching: "他要回的是她手沖成功那則貼文：先接住手沖，再問她現在的習慣。",
+  });
+  const prefetch = await runChat(
+    { ...HINT_ON, env, claudeReplies: [POST_A_HINT] },
+    {
+      ...HINT,
+      requestId: "prefetch-then-press",
+      prefetch: true,
+      expectedAiCount: 1,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(prefetch.status, 200, prefetch.text);
+  assertEquals(JSON.parse(prefetch.text), { prefetched: true });
+  assertEquals(countIn(claudeMessages(prefetch), "herQuotedPost("), 1);
+  const recorded = prefetch.state.rpcCalls.filter((c) =>
+    c.fn === "record_practice_hint"
+  );
+  assertEquals(recorded.length, 1);
+  assertEquals(recorded[0].params.p_request_id, "prefetch-then-press");
+  const snapshot = recorded[0].params.p_result as Record<string, unknown>;
+
+  // 他把引用換成另一則（6/27 那則）後按下，App 卻沿用同一個 requestId。
+  const RECENT_REF = `g:${GIRL}:2026-06-27:0`;
+  const sameId = await runChat(
+    {
+      ...HINT_ON,
+      env,
+      hintRequest: {
+        state: "prefetched",
+        charged: false,
+        is_prefetch: true,
+        claimed_ai_count: 1,
+        result: snapshot,
+      },
+    },
+    {
+      ...HINT,
+      requestId: "prefetch-then-press",
+      expectedAiCount: 1,
+      quotedMomentRef: RECENT_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(sameId.status, 200, sameId.text);
+  assertEquals(
+    sameId.state.rpcCalls.filter((c) =>
+      c.fn === "settle_prefetched_practice_hint"
+    ).length,
+    1,
+  );
+  assertEquals(sameId.state.claudeCalls.length, 0, "不重新產生");
+  assertEquals(
+    drawReads(sameId.state).length + momentReads(sameId.state).length,
+    0,
+    "不查新的引用",
+  );
+  assertEquals(quoteEvents(sameId), []);
+  const replayed = JSON.parse(sameId.text);
+  assert(JSON.stringify(replayed.replies).includes("手沖"), sameId.text);
+  assertEquals(replayed.replies, snapshot.replies, "拿到的是回貼文 A 的那一發");
+  assertEquals(replayed.coaching, snapshot.coaching);
+
+  // 換新的 requestId：照新引用產生（只查 6/27 那則），跟 A 那一發無關。
+  const newId = await runChat(
+    { ...HINT_ON, env },
+    {
+      ...HINT,
+      requestId: "press-after-change",
+      expectedAiCount: 1,
+      quotedMomentRef: RECENT_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(newId.status, 200, newId.text);
+  const { evidence } = hintQuotedPostPrompt({
+    postDate: "2026-06-27",
+    dayPart: "morning",
+    body: RECENT_BODY,
+    memoryBody: RECENT_BODY,
+  }, { fresh: true, game: false });
+  const messages = claudeMessages(newId);
+  assertEquals(countIn(messages, evidence), 1);
+  assertEquals(countIn(messages, OLDER_BODY), 0);
+  assertEquals(momentReads(newId.state).map((c) => c.params), [
+    { p_profile_ids: [GIRL], p_since: "2026-06-27" },
+  ]);
+  assertEquals(quoteEvents(newId).map((e) => [e.event, e.fresh]), [
+    ["practice_circle_dm_quote_applied", true],
+  ]);
+});
+
 Deno.test("提示：重播已存的結果不叫模型，也不查引用、不記 log", async () => {
   const stored = {
     replies: [
@@ -1505,6 +1615,27 @@ for (const mode of ["hint", "debrief"] as const) {
     assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
   });
 }
+
+Deno.test("提示與拆解卡：限流擋下回 429 時，不等還沒查完的引用（立刻回、不記 log）", async () => {
+  for (const mode of ["hint", "debrief"] as const) {
+    const held = heldReads();
+    const { r, elapsedMs } = await timedRun(
+      coachOptions(mode, {
+        rpc: {
+          ...held.rpc,
+          increment_model_usage: [{ error: "MODEL_RATE_LIMITED_MINUTE" }],
+        },
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+    assertEquals(r.status, 429, `${mode}：${r.text}`);
+    assertEquals(momentReads(r.state).length, 1, `${mode}：查詢有送出`);
+    assert(elapsedMs < 500, `${mode}：沒有等引用：${Math.round(elapsedMs)}ms`);
+    assertEquals(r.state.claudeCalls.length, 0, mode);
+    assertEquals(quoteEvents(r), [], mode);
+  }
+});
 
 // ── 這一場的關係列是別的角色：不用引用（主審第 1 輪 P2）───────────────────
 
