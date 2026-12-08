@@ -82,6 +82,11 @@ export type QuotedMomentSkipReason =
   /** 超過 1.5 秒沒讀完。 */
   | "timeout"
   /**
+   * 教練提示、拆解卡（PR-9b 主審第 1 輪 P2）：這一場的關係列是別的角色（handler 已記
+   * `practice_relationship_thread_profile_mismatch`），不用引用，也不讀資料庫。
+   */
+  | "profile_mismatch"
+  /**
    * 教練提示、拆解卡（PR-9b 主審第 1 輪 P2）：再等下去，模型可用的時間會變短，所以不等
    * 了；還沒查完就當作沒有引用。
    */

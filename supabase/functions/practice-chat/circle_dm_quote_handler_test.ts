@@ -1506,6 +1506,60 @@ for (const mode of ["hint", "debrief"] as const) {
   });
 }
 
+// ── 這一場的關係列是別的角色：不用引用（主審第 1 輪 P2）───────────────────
+
+Deno.test("提示與拆解卡：關係列是別位她（兩位他都抽過）→ 不查、不用引用，只記一行 profile_mismatch；同一位她時照用", async () => {
+  const other = "practice_girl_002";
+  const drawEvents = [{ profile_id: GIRL }, { profile_id: other }];
+  for (const mode of ["hint", "debrief"] as const) {
+    const mismatch: Partial<FakeOptions> = {
+      thread: { profile_id: other, memory_summary: "另一位她的舊記憶。" },
+      drawEvents,
+    };
+    const plain = await runChat(
+      coachOptions(mode, mismatch),
+      coachBody(mode, false),
+    );
+    const quoted = await runChat(
+      coachOptions(mode, mismatch),
+      coachBody(mode, true),
+    );
+    assertEquals(quoted.status, 200, `${mode}：${quoted.text}`);
+    assert(
+      quoted.warns.some((w) =>
+        w.event === "practice_relationship_thread_profile_mismatch"
+      ),
+      `${mode}：handler 有認出角色不符`,
+    );
+    assertEquals(claudeMessages(quoted), claudeMessages(plain), mode);
+    assertEquals(quoted.text, plain.text, mode);
+    assertEquals(
+      drawReads(quoted.state).length + momentReads(quoted.state).length,
+      0,
+      `${mode}：不多讀資料庫`,
+    );
+    assertEquals(
+      quoteEvents(quoted),
+      [ignoredLine(mode, "profile_mismatch")],
+      mode,
+    );
+
+    // 對照：關係列就是這一位她時，同樣的引用照用（上面不是因為別的原因才沒用）。
+    const same = await runChat(
+      coachOptions(mode, {
+        thread: { profile_id: GIRL, memory_summary: "她的舊記憶。" },
+        drawEvents,
+      }),
+      coachBody(mode, true),
+    );
+    assertEquals(same.status, 200, `${mode}：${same.text}`);
+    assertEquals(countIn(claudeMessages(same), "herQuotedPost("), 1, mode);
+    assertEquals(quoteEvents(same).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ], mode);
+  }
+});
+
 // 回貼文的建議句會提到貼文裡才有的地點與細節：帶了引用時，事實門與字面 grounding 都要
 // 看得到這則貼文，不然會被記成捏造／沒碰到對話（這兩道是偏好門，只記 finding）。
 const PLACE_BODY = "下午在中山站附近的書店待了兩小時。";

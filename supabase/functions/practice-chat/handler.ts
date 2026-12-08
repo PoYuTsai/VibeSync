@@ -339,6 +339,9 @@ function circleDmQuoteFlagOn(
  * （`resolveQuotedMoment`）。旗標關著或沒帶時回 null：不讀、不記，提示與拆解的 prompt
  * 逐位元組不變。呼叫端拿到新的產生權之後才開始查（重播已存的結果不查），跟限流檢查同時
  * 跑；限流擋下回 429 時沒有人等它，查到的結果丟掉、不記 log（查詢本身已經送出）。
+ *
+ * 這一場的關係列是別的角色時（`threadProfileMismatch`，主審第 1 輪 P2）不查也不用：
+ * 直接回「角色不符」，呼叫端照樣記一行 ignored，不多讀資料庫。
  */
 function startCoachQuotedMomentLookup(opts: {
   request: ReturnType<typeof validateRequest>;
@@ -346,12 +349,16 @@ function startCoachQuotedMomentLookup(opts: {
   supabase: unknown;
   userId: string;
   now: Date;
+  threadProfileMismatch: boolean;
 }): Promise<QuotedMomentResult> | null {
   if (
     opts.request.quotedMomentRef === undefined ||
     !circleDmQuoteFlagOn(opts.getEnv)
   ) {
     return null;
+  }
+  if (opts.threadProfileMismatch) {
+    return Promise.resolve({ ok: false, reason: "profile_mismatch" });
   }
   return resolveQuotedMoment({
     supabase: opts.supabase as MomentsSupabaseClient,
@@ -3702,6 +3709,7 @@ export function createPracticeChatHandler(
         supabase,
         userId: user.id,
         now: requestNow,
+        threadProfileMismatch,
       });
 
       if (requestIsPrefetch) {
@@ -4602,6 +4610,7 @@ export function createPracticeChatHandler(
         supabase,
         userId: user.id,
         now: requestNow,
+        threadProfileMismatch,
       });
 
       // Claim-level replay and in-flight races returned above. Only a fresh
