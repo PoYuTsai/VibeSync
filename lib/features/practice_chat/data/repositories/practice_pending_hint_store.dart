@@ -16,11 +16,31 @@ class PracticePendingHint {
     required this.requestId,
     this.prefetchOnly = false,
     this.quoteIdentity,
+    this.ownerRecorded = false,
+    this.ownerId,
   });
 
   final String sessionId;
   final int aiCount;
   final String requestId;
+
+  /// 這筆有沒有記下登入者（#173 主審第 1 輪 P1）。9c 之前的版本寫的沒有，讀成 false。
+  final bool ownerRecorded;
+
+  /// 寫下這筆時登入的是誰（[ownerRecorded] 時才有意義；未登入是 null）。
+  final String? ownerId;
+
+  /// 這筆是不是 [owner] 這個帳號的，能不能拿來沿用。
+  ///
+  /// 記了登入者的只給同一個登入者：換了帳號，連同裡面的引用狀態都當作沒有（同一台手機換人
+  /// 登入，接回的可能是上一個帳號的場次）。9c 之前的版本寫的沒有登入者、也沒有引用欄位，照舊
+  /// 只看場次與回合：裡面沒有引用資料；伺服器的提示紀錄按帳號分開，別的帳號拿這個 id 也重播
+  /// 不到原帳號的提示；保留下來，更新 App 之前已經扣了的那一發才重播得到。沒有登入者卻有
+  /// 引用欄位的（不會有正式版寫過）不給任何人用。
+  bool belongsTo(String? owner) {
+    if (ownerRecorded) return ownerId == owner;
+    return !prefetchOnly && quoteIdentity == null;
+  }
 
   /// 這個 id 只用在預先產生，還沒有正式按提示送出過（生活圈私訊引用，PR-9c）。
   ///
@@ -40,6 +60,8 @@ class PracticePendingHint {
         'requestId': requestId,
         if (prefetchOnly) 'prefetchOnly': true,
         if (quoteIdentity != null) 'quote': quoteIdentity,
+        // 未登入也寫（null）：有這個鍵就是記了登入者的版本。
+        if (ownerRecorded) 'owner': ownerId,
       };
 
   /// 欄位缺漏／型別不對回 null（當不存在），絕不丟例外。
@@ -51,12 +73,16 @@ class PracticePendingHint {
     if (aiCount is! int) return null;
     if (requestId is! String || requestId.isEmpty) return null;
     final quote = json['quote'];
+    final owner = json['owner'];
     return PracticePendingHint(
       sessionId: sessionId,
       aiCount: aiCount,
       requestId: requestId,
       prefetchOnly: json['prefetchOnly'] == true,
       quoteIdentity: quote is String && quote.isNotEmpty ? quote : null,
+      ownerRecorded: json.containsKey('owner'),
+      // 型別不對當成未登入：只給同樣未登入的時候用，不會變成別人的。
+      ownerId: owner is String && owner.trim().isNotEmpty ? owner : null,
     );
   }
 }

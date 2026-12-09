@@ -59,6 +59,93 @@ void main() {
       expect(odd.quoteIdentity, isNull);
     });
 
+    test('登入者：記了才寫 owner 鍵（未登入寫 null），讀回來分得出舊版', () {
+      const a = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        ownerRecorded: true,
+        ownerId: 'user-a',
+      );
+      expect(a.toJson(), {
+        'sessionId': 'sess-1',
+        'aiCount': 3,
+        'requestId': 'req-abc',
+        'owner': 'user-a',
+      });
+      final back = PracticePendingHint.fromJson(a.toJson())!;
+      expect(back.ownerRecorded, isTrue);
+      expect(back.ownerId, 'user-a');
+
+      const signedOut = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        ownerRecorded: true,
+      );
+      expect(signedOut.toJson(), containsPair('owner', null));
+      final signedOutBack = PracticePendingHint.fromJson(signedOut.toJson())!;
+      expect(signedOutBack.ownerRecorded, isTrue);
+      expect(signedOutBack.ownerId, isNull);
+
+      // 9c 之前的版本寫的沒有 owner 鍵。
+      final legacy = PracticePendingHint.fromJson(samplePending().toJson())!;
+      expect(legacy.ownerRecorded, isFalse);
+      expect(legacy.ownerId, isNull);
+
+      // 型別不對或只有空白：當成未登入，不會變成別人的。
+      for (final odd in <Object?>[42, '', '   ']) {
+        final read = PracticePendingHint.fromJson({
+          ...samplePending().toJson(),
+          'owner': odd,
+        })!;
+        expect(read.ownerRecorded, isTrue, reason: '$odd');
+        expect(read.ownerId, isNull, reason: '$odd');
+      }
+    });
+
+    test('belongsTo：記了登入者只給同一個人；舊版只有正式、沒引用的才沿用', () {
+      const ofA = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        ownerRecorded: true,
+        ownerId: 'user-a',
+      );
+      expect(ofA.belongsTo('user-a'), isTrue);
+      expect(ofA.belongsTo('user-b'), isFalse);
+      expect(ofA.belongsTo(null), isFalse);
+
+      const ofNobody = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        ownerRecorded: true,
+      );
+      expect(ofNobody.belongsTo(null), isTrue);
+      expect(ofNobody.belongsTo('user-a'), isFalse);
+
+      // 舊版：伺服器的提示紀錄按帳號分開，誰拿到都只重播得到自己的。
+      expect(samplePending().belongsTo('user-a'), isTrue);
+      expect(samplePending().belongsTo(null), isTrue);
+      // 沒記登入者卻有引用欄位的（正式版不會寫出這種）不給任何人用。
+      const prefetchedLegacy = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        prefetchOnly: true,
+      );
+      expect(prefetchedLegacy.belongsTo('user-a'), isFalse);
+      const quotedLegacy = PracticePendingHint(
+        sessionId: 'sess-1',
+        aiCount: 3,
+        requestId: 'req-abc',
+        quoteIdentity: 'g:practice_girl_007:2026-12-07:1',
+      );
+      expect(quotedLegacy.belongsTo('user-a'), isFalse);
+      expect(quotedLegacy.belongsTo(null), isFalse);
+    });
+
     test('欄位缺漏或型別不對 → null（當不存在）', () {
       expect(PracticePendingHint.fromJson({}), isNull);
       expect(

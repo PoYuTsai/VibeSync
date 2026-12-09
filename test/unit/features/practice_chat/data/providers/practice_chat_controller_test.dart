@@ -464,6 +464,8 @@ void main() {
     Duration? drawRequestTimeout,
     Duration? hintPrefetchRetryDelay,
     PracticeChatQuoteMemory? quoteMemory,
+    PracticeChatQuoteMemory Function()? quoteMemorySource,
+    String? Function()? currentOwner,
   }) {
     final c = PracticeChatController(
       api: api,
@@ -472,7 +474,9 @@ void main() {
       pendingHintStore: pendingHintStore,
       pendingDrawStore: pendingDrawStore,
       appliedHintStore: appliedHintStore,
-      quoteMemory: quoteMemory == null ? null : () => quoteMemory,
+      quoteMemory:
+          quoteMemorySource ?? (quoteMemory == null ? null : () => quoteMemory),
+      currentOwner: currentOwner,
       onUsageSynced: ({required monthlyRemaining, required dailyRemaining}) {
         synced.add([monthlyRemaining, dailyRemaining]);
       },
@@ -496,6 +500,7 @@ void main() {
     PracticePendingHintStore? pendingHintStore,
     PracticeAppliedHintStore? appliedHintStore,
     PracticeChatQuoteMemory? quoteMemory,
+    String? Function()? currentOwner,
   }) {
     final c = PracticeChatController(
       api: api,
@@ -504,6 +509,7 @@ void main() {
       pendingHintStore: pendingHintStore,
       appliedHintStore: appliedHintStore,
       quoteMemory: quoteMemory == null ? null : () => quoteMemory,
+      currentOwner: currentOwner,
       onUsageSynced: ({required monthlyRemaining, required dailyRemaining}) {
         synced.add([monthlyRemaining, dailyRemaining]);
       },
@@ -4079,6 +4085,56 @@ void main() {
         expect(api.hintCallCount, 0);
       });
     }
+
+    test(
+        "another account's stored pending id does not unlock a 5/5 old Hint replacement",
+        () async {
+      final appliedStore = InMemoryPracticeAppliedHintStore();
+      final pendingStore = InMemoryPracticePendingHintStore();
+      final session = PracticeSession(
+        id: 'legacy-foreign-pending',
+        createdAt: DateTime(2026, 7, 12, 12),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '早安'),
+          PracticeMessage(role: 'ai', text: '早安，你今天有什麼安排？'),
+        ],
+        profileId: 'practice_girl_005',
+        practiceMode: 'beginner',
+        temperatureScore: 30,
+        hintUsedCount: 5,
+      );
+      final legacyResult = hintResult(hintUsedCount: 5).toJson()
+        ..remove('qualitySchemaVersion');
+      await appliedStore.save(PracticeAppliedHintContext.fromJson({
+        'sessionId': session.id,
+        'turns': const [],
+        'latestHint': {
+          'aiCount': 1,
+          'result': legacyResult,
+        },
+      })!);
+      // 同一台手機上一個帳號留下的（#173 主審第 1 輪 P1）。
+      await pendingStore.save(PracticePendingHint(
+        sessionId: session.id,
+        aiCount: 1,
+        requestId: 'user-a-in-flight',
+        ownerRecorded: true,
+        ownerId: 'user-a',
+      ));
+
+      final c = makeControllerFrom(
+        session,
+        pendingHintStore: pendingStore,
+        appliedHintStore: appliedStore,
+        currentOwner: () => 'user-b',
+      );
+
+      expect(c.currentState.hasRetiredHintForCurrentTurn, false);
+      expect(c.currentState.canRequestHint, false);
+      await c.requestHint();
+      expect(api.hintCallCount, 0);
+    });
 
     test('newer pending Hint id wins over an old unversioned snapshot id',
         () async {
@@ -8174,8 +8230,12 @@ void main() {
       Future<PracticeChatController> beginnerWithReply({
         PracticePendingHintStore? pendingHintStore,
         PracticeChatQuote? quoteBeforeFirstSend,
+        String? Function()? currentOwner,
       }) async {
-        final c = makeController(pendingHintStore: pendingHintStore);
+        final c = makeController(
+          pendingHintStore: pendingHintStore,
+          currentOwner: currentOwner,
+        );
         if (quoteBeforeFirstSend != null) {
           c.openFromCircleQuote(
             profileId: girlId,
@@ -8287,6 +8347,111 @@ void main() {
         c.cancelPendingQuote();
         expect(c.currentState.pendingQuote, isNull);
       });
+
+      test('換帳號：上一個帳號存的在途 id（含引用）不沿用；同一個帳號照樣沿用', () async {
+        final store = InMemoryPracticePendingHintStore();
+        var owner = 'user-a';
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          quoteBeforeFirstSend: quote,
+          currentOwner: () => owner,
+        );
+        final sessionId = c.currentState.sessionId;
+        // A 正式按提示被 429 擋：正式送出過的 id 留在存檔，可能已經扣了。
+        api.hintHandler = (_, {profile}) async => throw PracticeApiException(
+              '操作太頻繁，請稍等一分鐘再試。',
+              status: 429,
+            );
+        await c.requestHint();
+        final stored = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        expect(stored.prefetchOnly, isFalse);
+        expect(stored.quoteIdentity, ref);
+        expect(stored.ownerRecorded, isTrue);
+        expect(stored.ownerId, 'user-a');
+        c.dispose();
+
+        // A 自己接回同一場：照樣沿用，伺服器才重播得到已經扣的那一發。
+        final again = makeControllerFrom(
+          repo.getById(sessionId)!,
+          pendingHintStore: store,
+          currentOwner: () => owner,
+        );
+        await again.requestHint();
+        expect(api.formalHintRequestIds, [stored.requestId, stored.requestId]);
+        again.dispose();
+
+        // B 在同一台手機登入、接回同一場：A 的 id 與引用狀態都當作沒有。
+        owner = 'user-b';
+        final b = makeControllerFrom(
+          repo.getById(sessionId)!,
+          pendingHintStore: store,
+          currentOwner: () => owner,
+        );
+        api.hintHandler = (_, {profile}) async => hintResult();
+        await b.requestHint();
+
+        expect(api.formalHintRequestIds, hasLength(3));
+        expect(api.formalHintRequestIds.last, isNot(stored.requestId));
+        expect(api.formalHintQuoteLog.last, '-');
+        expect(
+          store.loadFor(sessionId: sessionId, aiCount: 1)?.requestId,
+          isNot(stored.requestId),
+        );
+      });
+
+      test('聊天頁還開著時換帳號：記憶體裡上一個帳號的在途 id 也不沿用', () async {
+        var owner = 'user-a';
+        final c = await beginnerWithReply(
+          quoteBeforeFirstSend: quote,
+          currentOwner: () => owner,
+        );
+        api.hintHandler = (_, {profile}) async => throw PracticeApiException(
+              '操作太頻繁，請稍等一分鐘再試。',
+              status: 429,
+            );
+        await c.requestHint();
+        final aId = api.formalHintRequestIds.single;
+
+        owner = 'user-b';
+        api.hintHandler = (_, {profile}) async => hintResult();
+        await c.requestHint();
+
+        expect(api.formalHintRequestIds, hasLength(2));
+        expect(api.formalHintRequestIds.last, isNot(aId));
+      });
+
+      test('9c 之前存的在途 id（沒記登入者）照舊沿用，存回去時記下登入者', () async {
+        final store = InMemoryPracticePendingHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          currentOwner: () => 'user-a',
+        );
+        final sessionId = c.currentState.sessionId;
+        c.dispose();
+        // 舊版 App 寫的：只有場次、回合與 id。
+        await store.save(PracticePendingHint(
+          sessionId: sessionId,
+          aiCount: 1,
+          requestId: 'legacy-req',
+        ));
+
+        final back = makeControllerFrom(
+          repo.getById(sessionId)!,
+          pendingHintStore: store,
+          currentOwner: () => 'user-a',
+        );
+        api.hintHandler = (_, {profile}) async => throw PracticeApiException(
+              '操作太頻繁，請稍等一分鐘再試。',
+              status: 429,
+            );
+        await back.requestHint();
+
+        expect(api.formalHintRequestIds, ['legacy-req']);
+        final stored = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        expect(stored.requestId, 'legacy-req');
+        expect(stored.ownerRecorded, isTrue);
+        expect(stored.ownerId, 'user-a');
+      });
     });
 
     test('記憶綁登入者：換帳號就換一份', () async {
@@ -8310,6 +8475,27 @@ void main() {
       final b = container.read(practiceChatQuoteMemoryProvider);
       expect(identical(a, b), isFalse);
       expect(b.entryFor('s-1'), isNull);
+    });
+
+    test('送出等回覆時換了帳號：回過哪則記進送出當下那個帳號的記憶', () async {
+      final memoryA = PracticeChatQuoteMemory();
+      final memoryB = PracticeChatQuoteMemory();
+      var current = memoryA;
+      final c = makeController(quoteMemorySource: () => current);
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+      final replying = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => replying.future;
+
+      final sending = c.sendMessage('看到你的夕陽了');
+      await pumpEventQueue();
+      // 換帳號：provider 給新帳號一份新的記憶。
+      current = memoryB;
+      replying.complete(reply());
+      await sending;
+
+      final sessionId = c.currentState.sessionId;
+      expect(memoryA.entryFor(sessionId)?.sentRef, ref);
+      expect(memoryB.entryFor(sessionId), isNull);
     });
   });
 }

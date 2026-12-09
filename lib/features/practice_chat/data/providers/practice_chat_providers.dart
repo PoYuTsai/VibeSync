@@ -643,6 +643,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     Duration? drawRequestTimeout,
     Duration? hintPrefetchRetryDelay,
     PracticeChatQuoteMemory Function()? quoteMemory,
+    String? Function()? currentOwner,
   }) : this._(
           api: api,
           repository: repository,
@@ -667,7 +668,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           hintPrefetchRetryDelay:
               hintPrefetchRetryDelay ?? kPracticeHintPrefetchRetryDelay,
           quoteMemory: quoteMemory ?? _privateQuoteMemory(),
+          currentOwner: currentOwner ?? _noOwner,
         );
+
+  static String? _noOwner() => null;
 
   /// 沒接 provider 時（單元測試）每個 controller 自己一份。
   static PracticeChatQuoteMemory Function() _privateQuoteMemory() {
@@ -697,6 +701,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required Duration drawRequestTimeout,
     required Duration hintPrefetchRetryDelay,
     required PracticeChatQuoteMemory Function() quoteMemory,
+    required String? Function() currentOwner,
   })  : _api = api,
         _repo = repository,
         _draftStore = draftStore,
@@ -712,6 +717,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _drawRequestTimeout = drawRequestTimeout,
         _hintPrefetchRetryDelay = hintPrefetchRetryDelay,
         _quoteMemory = quoteMemory,
+        _currentOwner = currentOwner,
         super(_initialState(
           initialSession: initialSession,
           draft: _validDraft(draftStore, now),
@@ -724,6 +730,27 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 生活圈私訊引用的記憶（App 開著的時候；provider 綁登入者）。
   final PracticeChatQuoteMemory Function() _quoteMemory;
+
+  /// 現在登入的是誰（provider 接 Supabase 的登入者；沒接時是 null）。提示的存檔與引用的
+  /// 記憶都綁發起時的這個帳號（#173 主審第 1 輪 P1）。
+  final String? Function() _currentOwner;
+
+  String? _ownerSafely() {
+    try {
+      return practiceOwnerId(_currentOwner());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 這個帳號的引用記憶；provider 已經收掉（例如登出時）就是 null。
+  PracticeChatQuoteMemory? _quoteMemorySafely() {
+    try {
+      return _quoteMemory();
+    } catch (_) {
+      return null;
+    }
+  }
 
   final PracticeChatApiService _api;
   final PracticeSessionRepository _repo;
@@ -1008,15 +1035,19 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   bool _hintRequiresConversationAdvance = false;
   Object? _activeSendPipelineToken;
 
+  /// 存檔裡這一場這一回合的在途 id。別的帳號存的當作沒有（連同裡面的引用狀態，#173 主審
+  /// 第 1 輪 P1）：同一台手機換人登入，接回的可能是上一個帳號的場次。
   PracticePendingHint? _loadPendingHintSafely({
     required String sessionId,
     required int aiCount,
   }) {
     try {
-      return _pendingHintStore.loadFor(
+      final stored = _pendingHintStore.loadFor(
         sessionId: sessionId,
         aiCount: aiCount,
       );
+      if (stored == null || !stored.belongsTo(_ownerSafely())) return null;
+      return stored;
     } catch (_) {
       return null;
     }
@@ -1084,8 +1115,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // 引用狀態是請求身分的一部分（9b 留給 9c 的縫）：server 對同一個 requestId 一律重播
     // 存好的結果、不比對引用。只用在預先產生的 id 引用狀態對不上就換新的（預先產生的那一發
     // 沒被用就不扣）；正式送出過的 id 可能已經扣了，一律沿用，重播的那份對不上引用也接受。
+    // 帳號也是請求身分的一部分（#173 主審第 1 輪 P1）：記憶體裡留著的可能是換人之前的。
+    final owner = _ownerSafely();
     bool reusable(PracticePendingHint pending) =>
         matches(pending) &&
+        pending.belongsTo(owner) &&
         !alreadyDurable(pending) &&
         (!pending.prefetchOnly || pending.quoteIdentity == quoteIdentity);
 
@@ -1106,6 +1140,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         requestId: const Uuid().v4(),
         prefetchOnly: !formal,
         quoteIdentity: quoteIdentity,
+        ownerRecorded: true,
+        ownerId: owner,
       );
     }
     return PracticePendingHint(
@@ -1114,6 +1150,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       requestId: reused.requestId,
       prefetchOnly: reused.prefetchOnly && !formal,
       quoteIdentity: reused.quoteIdentity,
+      ownerRecorded: true,
+      ownerId: owner,
     );
   }
 
@@ -2422,6 +2460,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             ...priorState.quoteCards,
             optimistic.length - 1: quoteForSend,
           });
+    // 回過哪則要記進送出當下這個帳號的那一份記憶（#173 主審第 1 輪 P1）：等回覆的期間換了
+    // 帳號，provider 會給新帳號一份新的，回來才去拿就會記進新帳號那份。
+    final quoteMemoryForSend =
+        quoteForSend == null ? null : _quoteMemorySafely();
     state = state.copyWith(
       messages: optimistic,
       pendingQuote: quoteForSend == null ? priorState.pendingQuote : null,
@@ -2566,7 +2608,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (quoteForSend != null) {
         // 這一輪已經存好才記：離開聊天再回來同一場，之後每一則照樣帶這個引用。
         try {
-          _quoteMemory().record(
+          quoteMemoryForSend?.record(
             priorState.sessionId,
             sentRef: quoteForSend.postKey,
             cards: quoteCardsAfterSend,
@@ -3806,6 +3848,8 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     historyRepository: historyRepository,
     funnelTracker: ref.read(funnelTrackerProvider),
     quoteMemory: () => ref.read(practiceChatQuoteMemoryProvider),
+    // 提示存檔與引用記憶綁的帳號：同步讀登入者（StreamProvider 第一個值還沒到時也對）。
+    currentOwner: () => SupabaseService.currentUser?.id,
   );
   // 方案一換（剛買、升級、到期降級），這一窗的翻牌額度就跟伺服器重抓：圖鑑按翻牌前的
   // 判斷用的是手上的數字，不重抓的話，剛買 Essential 的人會被換方案前的「剩 0 次」送回
