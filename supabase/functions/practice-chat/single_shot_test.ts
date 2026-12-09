@@ -1,9 +1,14 @@
 import {
+  assert,
   assertEquals,
   assertRejects,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import type { ClaudeArgs } from "./claude.ts";
-import { runSingleShot, SingleShotExhaustedError } from "./single_shot.ts";
+import {
+  runSingleShot,
+  SingleShotExhaustedError,
+  spareWaitBeforeSingleShotMs,
+} from "./single_shot.ts";
 
 const MODELS: [string, string] = [
   "claude-sonnet-5",
@@ -182,5 +187,66 @@ Deno.test("runSingleShot omits raw for transport failures", async () => {
   );
   for (const failure of error.attemptFailures) {
     assertEquals(failure.raw, undefined);
+  }
+});
+
+// ── 叫模型之前還能等多久（PR-9b 主審第 1 輪 P2）──────────────────────────
+
+const HINT_BUDGET = { deadlineAtMs: 35_000, perCallTimeoutMs: 15_000 };
+const DEBRIEF_BUDGET = { deadlineAtMs: 45_000, perCallTimeoutMs: 20_000 };
+
+Deno.test("spareWaitBeforeSingleShotMs：每發留滿單發逾時與 1 秒安全邊際，剩下的才能等；不夠時回 0、不回負數", () => {
+  const hint = { ...HINT_BUDGET, attempts: 2 };
+  assertEquals(spareWaitBeforeSingleShotMs({ ...hint, nowMs: 0 }), 4_000);
+  assertEquals(spareWaitBeforeSingleShotMs({ ...hint, nowMs: 3_000 }), 1_000);
+  assertEquals(spareWaitBeforeSingleShotMs({ ...hint, nowMs: 3_999 }), 1);
+  assertEquals(spareWaitBeforeSingleShotMs({ ...hint, nowMs: 4_000 }), 0);
+  assertEquals(spareWaitBeforeSingleShotMs({ ...hint, nowMs: 31_600 }), 0);
+  // 只打一發時，少一整發的時間要留。
+  assertEquals(
+    spareWaitBeforeSingleShotMs({ ...hint, attempts: 1, nowMs: 0 }),
+    19_000,
+  );
+  const debrief = { ...DEBRIEF_BUDGET, attempts: 2 };
+  assertEquals(spareWaitBeforeSingleShotMs({ ...debrief, nowMs: 0 }), 4_000);
+  assertEquals(spareWaitBeforeSingleShotMs({ ...debrief, nowMs: 4_000 }), 0);
+});
+
+Deno.test("spareWaitBeforeSingleShotMs：等滿這段時間再叫模型，兩發都逾時的最壞情況下，每一發仍拿到完整的單發逾時；多等 1 毫秒，第二發就變短", async () => {
+  for (const budget of [HINT_BUDGET, DEBRIEF_BUDGET]) {
+    for (const nowMs of [0, 1_000, 2_500, 3_999]) {
+      const spare = spareWaitBeforeSingleShotMs({
+        ...budget,
+        nowMs,
+        attempts: MODELS.length,
+      });
+      assert(spare > 0);
+      for (const extra of [0, 1]) {
+        const label = JSON.stringify({ ...budget, nowMs, extra });
+        // 假時鐘：從等完的那一刻開始，每一發都用滿它拿到的逾時才失敗。
+        let t = nowMs + spare + extra;
+        const timeouts: number[] = [];
+        await assertRejects(
+          () =>
+            runSingleShot(baseArgs({
+              ...budget,
+              now: () => t,
+              callClaude: (args) => {
+                timeouts.push(args.timeoutMs);
+                t += args.timeoutMs;
+                return Promise.reject(new Error("claude_timeout"));
+              },
+            })),
+          SingleShotExhaustedError,
+        );
+        assertEquals(timeouts.length, 2, label);
+        assertEquals(timeouts[0], budget.perCallTimeoutMs, label);
+        if (extra === 0) {
+          assertEquals(timeouts[1], budget.perCallTimeoutMs, label);
+        } else {
+          assert(timeouts[1] < budget.perCallTimeoutMs, label);
+        }
+      }
+    }
   }
 });

@@ -167,6 +167,7 @@ import {
   runSingleShot,
   type SingleShotAttemptFailure,
   SingleShotExhaustedError,
+  spareWaitBeforeSingleShotMs,
 } from "./single_shot.ts";
 import {
   CLAUDE_HAIKU_MODEL,
@@ -243,7 +244,11 @@ import {
 } from "./moments_memory.ts";
 import {
   classifierMomentsWithQuote,
+  debriefQuotedPostPrompt,
   herCircleOpeningPrompt,
+  hintQuotedPostPrompt,
+  type QuotedMoment,
+  type QuotedMomentResult,
   resolveQuotedMoment,
 } from "./circle_dm_quote.ts";
 import { normalizeLiteralNewlines } from "./prompt_sanitizer.ts";
@@ -281,6 +286,16 @@ const SERVER_HINT_DECISION_RATIONALE =
 // 單發重設計 v2：Sonnet 5 一發（20s）＋Haiku 4.5 補發（20s）＋record/回傳緩衝。
 const DEBRIEF_REQUEST_DEADLINE_MS = 45000;
 const DEBRIEF_SINGLE_SHOT_TIMEOUT_MS = 20000;
+// 提示與拆解卡各自最多打幾發、依序用哪個模型（runSingleShot 的 `models`）。私訊引用
+// 也拿它算「還能等多久」（spareWaitBeforeSingleShotMs）。
+const HINT_SINGLE_SHOT_MODELS: [string, string] = [
+  CLAUDE_SONNET_MODEL,
+  CLAUDE_HAIKU_MODEL,
+];
+const DEBRIEF_SINGLE_SHOT_MODELS: [string, string] = [
+  CLAUDE_SONNET_MODEL,
+  CLAUDE_HAIKU_MODEL,
+];
 const TEMPERATURE_JUDGE_MAX_TOKENS = 450;
 const TEMPERATURE_JUDGE_TEMPERATURE = 0.2;
 const DEEPSEEK_TIMEOUT_MS = 30000;
@@ -308,15 +323,98 @@ function circleReportsFlagOn(
 }
 
 /**
- * 生活圈的私訊引用（PR-9a）：要嚴格是 "true"，生活圈的總開關也要嚴格是 "true"。關著時
- * 聊天完全不看 `quotedMomentRef`（不讀、不記，prompt 與分類器逐位元組不變），動態的
- * `features.dmQuote` 也是 false。
+ * 生活圈的私訊引用（PR-9a、9b）：要嚴格是 "true"，生活圈的總開關也要嚴格是 "true"。關著時
+ * 聊天、教練提示與拆解卡都完全不看 `quotedMomentRef`（不讀、不記，prompt 與分類器逐位元組
+ * 不變，可見文字的守門也不帶引用的標籤），動態的 `features.dmQuote` 也是 false。
  */
 function circleDmQuoteFlagOn(
   getEnv: (name: string) => string | undefined,
 ): boolean {
   return (getEnv("MOMENT_CIRCLE_ENABLED") ?? "") === "true" &&
     (getEnv("MOMENT_CIRCLE_DM_QUOTE_ENABLED") ?? "") === "true";
+}
+
+/**
+ * 教練提示與拆解卡的私訊引用（PR-9b）：旗標開著、請求帶了引用才查，查法跟聊天同一套
+ * （`resolveQuotedMoment`）。旗標關著或沒帶時回 null：不讀、不記，提示與拆解的 prompt
+ * 逐位元組不變。呼叫端拿到新的產生權之後才開始查（重播已存的結果不查），跟限流檢查同時
+ * 跑；限流擋下回 429 時沒有人等它，查到的結果丟掉、不記 log（查詢本身已經送出）。
+ *
+ * 這一場的關係列是別的角色時（`threadProfileMismatch`，主審第 1 輪 P2）不查也不用：
+ * 直接回「角色不符」，呼叫端照樣記一行 ignored，不多讀資料庫。
+ */
+function startCoachQuotedMomentLookup(opts: {
+  request: ReturnType<typeof validateRequest>;
+  getEnv: (name: string) => string | undefined;
+  supabase: unknown;
+  userId: string;
+  now: Date;
+  threadProfileMismatch: boolean;
+}): Promise<QuotedMomentResult> | null {
+  if (
+    opts.request.quotedMomentRef === undefined ||
+    !circleDmQuoteFlagOn(opts.getEnv)
+  ) {
+    return null;
+  }
+  if (opts.threadProfileMismatch) {
+    return Promise.resolve({ ok: false, reason: "profile_mismatch" });
+  }
+  return resolveQuotedMoment({
+    supabase: opts.supabase as MomentsSupabaseClient,
+    userId: opts.userId,
+    profileId: opts.request.profile.girl.profileId,
+    ref: opts.request.quotedMomentRef,
+    now: opts.now,
+  });
+}
+
+/**
+ * 等引用查完並記一行 log（同聊天的兩個事件，多一個 `mode`；只記原因與讀取錯誤，不記鍵
+ * 與內容）。用不上時回 null，提示與拆解照常產生。
+ *
+ * 最多只等 `spareWaitMs`（主審第 1 輪 P2）：多等會讓模型可用的時間變短，帶了用不上的引用
+ * 就可能從 200 變成 503。等不到就記 `generation_deadline`、當作沒有引用。已經查完的結果
+ * 不用等，`spareWaitMs` 是 0 也照用：計時器是巨任務，排在已完成的查詢後面。
+ * 沒有查詢時呼叫端直接當作 null、不呼叫這裡（主審第 1 輪 P3：不多讓出一次）。
+ */
+async function settleCoachQuotedMoment(
+  lookup: Promise<QuotedMomentResult>,
+  opts: {
+    userId: string;
+    mode: "hint" | "debrief";
+    fresh: boolean;
+    spareWaitMs: number;
+  },
+): Promise<QuotedMoment | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<QuotedMomentResult>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ ok: false, reason: "generation_deadline" }),
+      opts.spareWaitMs,
+    );
+  });
+  let result: QuotedMomentResult;
+  try {
+    result = await Promise.race([lookup, outOfTime]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (result.ok) {
+    logInfo("practice_circle_dm_quote_applied", {
+      user: summarizeUser(opts.userId),
+      mode: opts.mode,
+      ...(opts.mode === "hint" ? { fresh: opts.fresh } : {}),
+    });
+    return result.post;
+  }
+  logWarn("practice_circle_dm_quote_ignored", {
+    user: summarizeUser(opts.userId),
+    mode: opts.mode,
+    reason: result.reason,
+    ...(result.error !== undefined ? { error: result.error } : {}),
+  });
+  return null;
 }
 
 /**
@@ -636,6 +734,8 @@ async function persistGenerationTelemetryFailOpen(opts: {
   pipeline?: string;
   /** gate 打回候選（含 raw）——failed row 落 response_body 診斷 TP/FP。 */
   rejectedCandidates?: readonly SingleShotAttemptFailure[];
+  /** 這一發放了引用的貼文：候選不存原文、只留長度（#168 主審第 1 輪 P2）。 */
+  rejectedRawOmitted?: "quoted_moment";
 }): Promise<void> {
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -660,6 +760,7 @@ async function persistGenerationTelemetryFailOpen(opts: {
       failureCodes: opts.failureCodes,
       pipeline: opts.pipeline,
       rejectedCandidates: opts.rejectedCandidates,
+      rejectedRawOmitted: opts.rejectedRawOmitted,
     });
     const abortController = new AbortController();
     const rawQuery = opts.supabase.from("ai_logs").insert(row);
@@ -3603,6 +3704,17 @@ export function createPracticeChatHandler(
         return jsonResponse({ error: "practice_hint_not_ready" }, 503);
       }
 
+      // 生活圈私訊引用（PR-9b）：確定要產生新的提示才查（上面重播已存結果的都已經
+      // 回傳了），跟限流檢查同時跑；組提示前才等它（最多 1.5 秒）。
+      const hintQuotedMomentLookup = startCoachQuotedMomentLookup({
+        request,
+        getEnv: deps.getEnv,
+        supabase,
+        userId: user.id,
+        now: requestNow,
+        threadProfileMismatch,
+      });
+
       if (requestIsPrefetch) {
         logHintPrefetchTelemetry({
           outcome: "fired",
@@ -3721,7 +3833,34 @@ export function createPracticeChatHandler(
             profileId: request.profile.girl.profileId,
           },
         );
+      // 這一發的 prompt 放了引用的貼文：失敗時被打回的候選不存原文（#168 主審第 1 輪
+      // P2）。宣告在 try 外，catch 才看得到。
+      let hintQuotedPostInjected = false;
       try {
+        // 放在 try 裡：萬一出錯也走下面同一條釋放 latch 的路（查詢本身不丟例外）。
+        const hintQuotedMoment = hintQuotedMomentLookup === null
+          ? null
+          : await settleCoachQuotedMoment(hintQuotedMomentLookup, {
+            userId: user.id,
+            mode: "hint",
+            fresh: request.quotedMomentFresh === true,
+            spareWaitMs: spareWaitBeforeSingleShotMs({
+              deadlineAtMs: hintAbsoluteDeadlineAtMs,
+              nowMs: monotonicNow(),
+              perCallTimeoutMs: HINT_SINGLE_SHOT_TIMEOUT_MS,
+              attempts: HINT_SINGLE_SHOT_MODELS.length,
+            }),
+          });
+        const hintQuotedPost = hintQuotedMoment === null
+          ? null
+          : hintQuotedPostPrompt(hintQuotedMoment, {
+            fresh: request.quotedMomentFresh === true,
+            game: request.practiceMode === "game",
+            // 跟 buildHintMessages 的 allowNoPasteableReply 同一個來源：system prompt
+            // 有那條出口時，fresh 任務才叫模型照那條出口走（主審第 1 輪 P2）。
+            allowNoPasteable: request.acceptsNoPasteableHint === true,
+          });
+        hintQuotedPostInjected = hintQuotedPost !== null;
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // 最後一顆球要順手鋪場景（Eric 2026-08-11）：回合下限最高只到 P4，
@@ -3745,6 +3884,13 @@ export function createPracticeChatHandler(
           // Phase 4.1：只有旗標 `on` 才進 prompt。shadow 仍會算（下面的
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
+          // PR-9b：查到引用才帶；沒有時兩個都不放（連 key 都不放），prompt 逐位元組不變。
+          ...(hintQuotedPost !== null
+            ? {
+              quotedPostEvidence: hintQuotedPost.evidence,
+              quotedPostTask: hintQuotedPost.task,
+            }
+            : {}),
         });
         const hintFactualEvidence = hintTrustedFactualEvidence({
           profile: request.profile,
@@ -3752,6 +3898,10 @@ export function createPracticeChatHandler(
           sceneContext,
           acquaintanceOrigin,
           memorySummary: promptMemorySummary,
+          // PR-9b：引用的那則是她自己發的，建議句提到它不算捏造。
+          ...(hintQuotedMoment !== null
+            ? { quotedPostBody: hintQuotedMoment.body }
+            : {}),
         });
         // 第二刀 B6（2026-08-24）：兩顆球的尺度類熱度門，與 prompt 同源用
         // FSM snapshot 算，L3（天花板）才開；非 game 模式恆低熱。
@@ -3773,6 +3923,15 @@ export function createPracticeChatHandler(
           // client 能力宣告；缺席＝舊 build，維持舊契約（server 也不會教模型
           // 輸出那個形狀，見 buildHintMessages）。
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
+          // PR-9b：引用的貼文也算字面 grounding 的證據（引用列還掛著時逐字稿裡還沒有
+          // 他回貼文的那句）。不是 fresh 時也帶：貼文是真的證據，只影響偏好門的 finding
+          // （9b 預審問過，決定保留）。那段的兩個標籤也只在這時交給守門（同 #166 主審 P2）。
+          ...(hintQuotedMoment !== null
+            ? {
+              groundingEvidenceTexts: [hintQuotedMoment.body],
+              extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS,
+            }
+            : {}),
         } as const;
         hintParseCandidate = (raw, override) => {
           const findingCodes: string[] = [];
@@ -3827,7 +3986,7 @@ export function createPracticeChatHandler(
             perCallTimeoutMs: HINT_SINGLE_SHOT_TIMEOUT_MS,
             deadlineAtMs: hintAbsoluteDeadlineAtMs,
             now: monotonicNow,
-            models: [CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL],
+            models: HINT_SINGLE_SHOT_MODELS,
             // Phase 5 WP2（Codex R1 P1）：提示的 Anthropic 花費也要進當日累計。
             // 提示**不受降級影響**（沒有 DeepSeek 退路），只是把錢記進去。
             // 旗標未設時整個 `onUsage` key 不存在 → `single_shot` 也不會把它
@@ -3942,6 +4101,9 @@ export function createPracticeChatHandler(
             model: hintModel,
             pipeline: "single_shot_v2",
             rejectedCandidates: hintRejectedCandidates,
+            ...(hintQuotedPostInjected
+              ? { rejectedRawOmitted: "quoted_moment" as const }
+              : {}),
           });
           if (requestIsPrefetch) {
             logHintPrefetchTelemetry({
@@ -4453,6 +4615,17 @@ export function createPracticeChatHandler(
         );
       }
 
+      // 生活圈私訊引用（PR-9b）：確定要產生新的拆解卡才查（重播已存的卡上面已經回傳了），
+      // 跟限流檢查同時跑；組提示前才等它（最多 1.5 秒）。
+      const debriefQuotedMomentLookup = startCoachQuotedMomentLookup({
+        request,
+        getEnv: deps.getEnv,
+        supabase,
+        userId: user.id,
+        now: requestNow,
+        threadProfileMismatch,
+      });
+
       // Claim-level replay and in-flight races returned above. Only a fresh
       // owner consumes a model-rate slot; a limited request releases the exact
       // token-fenced reservation before returning.
@@ -4558,7 +4731,28 @@ export function createPracticeChatHandler(
           isGame: debriefPracticeMode === "game",
           profileId: request.profile.girl.profileId,
         });
+      // 同提示：這一發放了引用的貼文時，失敗的候選不存原文（#168 主審第 1 輪 P2）。
+      let debriefQuotedPostInjected = false;
       try {
+        // 放在 try 裡：萬一出錯也走下面同一條釋放的路（查詢本身不丟例外）。
+        const debriefQuotedMoment = debriefQuotedMomentLookup === null
+          ? null
+          : await settleCoachQuotedMoment(debriefQuotedMomentLookup, {
+            userId: user.id,
+            mode: "debrief",
+            fresh: false,
+            spareWaitMs: spareWaitBeforeSingleShotMs({
+              deadlineAtMs: debriefAbsoluteDeadlineAtMs,
+              nowMs: monotonicNow(),
+              perCallTimeoutMs: DEBRIEF_SINGLE_SHOT_TIMEOUT_MS,
+              attempts: DEBRIEF_SINGLE_SHOT_MODELS.length,
+            }),
+          });
+        // PR-9b：查到引用才帶；沒有時連 key 都不放，prompt 逐位元組不變。
+        const debriefQuotedPost = debriefQuotedMoment === null ? {} : {
+          quotedPostEvidence: debriefQuotedPostPrompt(debriefQuotedMoment),
+        };
+        debriefQuotedPostInjected = debriefQuotedMoment !== null;
         const baseDebriefMessages = buildDebriefMessages(
           request.turns,
           request.profile,
@@ -4580,6 +4774,7 @@ export function createPracticeChatHandler(
               agencyLedger: agencyMode === "on" ? debriefAgencyLedger : null,
               memorySummaryWrite: memorySummaryWriteOn,
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
+              ...debriefQuotedPost,
             }
             : {
               partnerState: partnerStateFromLedger(ledger) ??
@@ -4592,6 +4787,7 @@ export function createPracticeChatHandler(
               agencyLedger: agencyMode === "on" ? debriefAgencyLedger : null,
               memorySummaryWrite: memorySummaryWriteOn,
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
+              ...debriefQuotedPost,
             },
         );
         const debriefFactualEvidence = hintTrustedFactualEvidence({
@@ -4600,6 +4796,10 @@ export function createPracticeChatHandler(
           sceneContext,
           acquaintanceOrigin,
           memorySummary: promptMemorySummary,
+          // PR-9b：引用的那則是她自己發的，拆解卡提到它不算捏造。
+          ...(debriefQuotedMoment !== null
+            ? { quotedPostBody: debriefQuotedMoment.body }
+            : {}),
         });
         // 第二刀 B6（2026-08-24）：建議句欄的尺度類熱度門。與 prompt 同源用
         // FSM snapshot 算，L3（天花板）才開；非 game 模式恆低熱。
@@ -4622,6 +4822,10 @@ export function createPracticeChatHandler(
           trustedFactClaims: debriefFactualEvidence.claims,
           enforceGeneratedQuality: true,
           spicyAllowed: debriefSpicyAllowed,
+          // PR-9b：提示真的放了貼文那段時，那段的兩個標籤才交給守門（同 #166 主審 P2）。
+          ...(debriefQuotedMoment !== null
+            ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
+            : {}),
         } as const;
         debriefParseOptionsForSalvage = generatedDebriefParseOptions;
         debriefPromptChars = countPromptChars(baseDebriefMessages);
@@ -4646,7 +4850,7 @@ export function createPracticeChatHandler(
           perCallTimeoutMs: DEBRIEF_SINGLE_SHOT_TIMEOUT_MS,
           deadlineAtMs: debriefAbsoluteDeadlineAtMs,
           now: monotonicNow,
-          models: [CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL],
+          models: DEBRIEF_SINGLE_SHOT_MODELS,
           // Phase 5 WP2（Codex R1 P1）：檢討的 Anthropic 花費也要進當日累計；
           // 與提示同樣不受降級影響。旗標未設時整個 key 不存在。
           ...(costFuseBudgetUsd !== null ? { onUsage: addAnthropicSpend } : {}),
@@ -4764,6 +4968,9 @@ export function createPracticeChatHandler(
             model: debriefModel,
             pipeline: "single_shot_v2",
             rejectedCandidates: debriefRejectedCandidates,
+            ...(debriefQuotedPostInjected
+              ? { rejectedRawOmitted: "quoted_moment" as const }
+              : {}),
           });
           return jsonResponse(
             {
