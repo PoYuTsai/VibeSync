@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthChangeEvent, AuthState;
+import 'package:vibesync/core/constants/app_constants.dart';
+import 'package:vibesync/core/services/storage_service.dart';
 import 'package:vibesync/features/analysis_history/data/providers/analysis_history_providers.dart';
 import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
@@ -12,6 +16,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_pendi
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_sign_out_cleanup.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_draw_draft.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_rarity.dart';
@@ -2796,6 +2801,227 @@ void main() {
       await settle();
 
       expect(container.read(recentPracticeSessionsProvider), isEmpty);
+    });
+  });
+
+  // ── #174 預審 P3-4：真的串起來。上面的測試把世代與「清完了」的通知換成假的；這裡 Hive、登出清理
+  // （PracticeSignOutCleanup + StorageService.clearPracticeRoomState）、世代、通知與各個 store 的 provider 都用
+  // 真的，只換掉 API 與練習紀錄（記憶體版）。登出後先停在「手機清了、還沒通知」（舊控制器還在），再讓舊控制器的
+  // 工作晚回來：每一種寫手機的地方都不能把上一個帳號的資料寫回去。
+  group('#174 真的串起來：登出清理清手機、舊控制器晚回來不寫、清完才重建', () {
+    late Box<PracticeSession> sessions;
+    late Box<dynamic> settings;
+    late StreamController<AuthState> auth;
+    late Completer<void> clearDone;
+    late PracticeSignOutCleanup cleanup;
+
+    setUp(() async {
+      sessions = await Hive.openBox<PracticeSession>('practice_sessions');
+      settings = await Hive.openBox(AppConstants.settingsBox);
+      auth = StreamController<AuthState>.broadcast();
+      clearDone = Completer<void>();
+      cleanup = await PracticeSignOutCleanup.start(
+        authStateChanges: auth.stream,
+        currentUserId: () => 'user-a',
+        // 真的清；清完之前先擋著，好檢查「手機清了、還沒通知」那一段。
+        clear: () async {
+          await StorageService.clearPracticeRoomState();
+          await clearDone.future;
+        },
+      );
+    });
+
+    tearDown(() async {
+      if (!clearDone.isCompleted) clearDone.complete();
+      await cleanup.dispose();
+      await auth.close();
+      await sessions.deleteFromDisk();
+      await settings.deleteFromDisk();
+    });
+
+    ProviderContainer makeContainer() {
+      final container = ProviderContainer(
+        overrides: [
+          practiceChatApiServiceProvider.overrideWithValue(api),
+          analysisHistoryRepositoryProvider.overrideWithValue(history),
+        ],
+      );
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    Future<void> settle() async {
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    /// 練習室存在 settings box 的紀錄（草稿、翻牌與提示的待重送紀錄、套用過的提示）。
+    List<String> practiceKeys() => settings.keys
+        .whereType<String>()
+        .where((key) => key.startsWith('practice_'))
+        .toList();
+
+    /// 登出（設定頁、分析頁「重新登入」、登入過期都一樣）：手機清好了，清理還沒結束、還沒通知。
+    Future<void> signOutAndHoldClear() async {
+      auth.add(AuthState(AuthChangeEvent.signedOut, null));
+      await settle();
+      expect(sessions.isEmpty, isTrue);
+      expect(practiceKeys(), isEmpty);
+    }
+
+    test('對話還在路上就登出：舊的那則晚回來不把場次、提示的待重送紀錄寫回去；清完控制器換新、「最近練習」重讀', () async {
+      await PracticeSessionRepository(sessions).save(PracticeSession(
+        id: 'account-a-old',
+        createdAt: DateTime(2026, 12, 8, 21),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '嗨'),
+          PracticeMessage(role: 'ai', text: '嗯？'),
+        ],
+        closed: true,
+      ));
+      final container = makeContainer();
+      final chat = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(chat.close);
+      final recent =
+          container.listen(recentPracticeSessionsProvider, (_, __) {});
+      addTearDown(recent.close);
+      expect(recent.read().map((s) => s.id), ['account-a-old']);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      await controller.drawNewPracticeGirl();
+      // 新手模式：每回一則就先把提示抓好，會寫提示的待重送紀錄。
+      await controller.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler = (_, {profile}) async => reply();
+      await controller.sendMessage('嗨');
+      await settle();
+
+      final gate = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => gate.future;
+      final sending = controller.sendMessage('在幹嘛');
+      await settle();
+      expect(sessions.length, 2);
+      expect(practiceKeys(), isNotEmpty);
+
+      await signOutAndHoldClear();
+      expect(controller.mounted, isTrue, reason: '清完才通知；這段時間舊控制器還在');
+
+      gate.complete(reply(aiTurnCount: 2));
+      await sending;
+      await settle();
+      expect(sessions.isEmpty, isTrue, reason: '剛清掉的場次被寫回去，下一個帳號在「最近練習」會看到');
+      expect(practiceKeys(), isEmpty, reason: '提示的待重送紀錄不能留在清過的手機上');
+
+      clearDone.complete();
+      await settle();
+      expect(controller.mounted, isFalse, reason: '舊的控制器要丟掉');
+      final fresh = container.read(practiceChatControllerProvider);
+      expect(fresh.messages, isEmpty);
+      expect(fresh.drawStatus, PracticeDrawStatus.locked);
+      expect(recent.read(), isEmpty);
+    });
+
+    test('翻牌還在路上就登出：晚回來的結果不留翻牌草稿；舊控制器再翻一次也不留待重送紀錄', () async {
+      final container = makeContainer();
+      final chat = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(chat.close);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      final gate = Completer<PracticeDrawResult>();
+      api.drawHandler = ({currentProfileId}) => gate.future;
+      final drawing = controller.drawNewPracticeGirl();
+      await settle();
+      expect(practiceKeys(), isNotEmpty);
+
+      await signOutAndHoldClear();
+
+      gate.complete(drawResult(freeAllowance: 3, freeRemaining: 2));
+      await drawing;
+      await settle();
+      expect(controller.currentState.drawStatus, PracticeDrawStatus.revealed);
+      expect(practiceKeys(), isEmpty, reason: '翻牌草稿不能留在清過的手機上');
+
+      final again = Completer<PracticeDrawResult>();
+      api.drawHandler = ({currentProfileId}) => again.future;
+      final drawingAgain = controller.drawNewPracticeGirl();
+      await settle();
+      expect(api.drawCallCount, 2);
+      expect(practiceKeys(), isEmpty, reason: '翻牌的待重送紀錄不能留在清過的手機上');
+      again.complete(drawResult(profileId: 'practice_girl_005'));
+      await drawingAgain;
+      await settle();
+      expect(practiceKeys(), isEmpty);
+    });
+
+    test('提示還在路上就登出：晚回來的提示不寫成「套用過的提示」', () async {
+      final container = makeContainer();
+      final chat = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(chat.close);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      await controller.drawNewPracticeGirl();
+      await controller.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler = (_, {profile}) async => reply();
+      await controller.sendMessage('嗨');
+      await settle();
+
+      final gate = Completer<PracticeHintResult>();
+      api.hintHandler = (_, {profile}) => gate.future;
+      final hinting = controller.requestHint();
+      await settle();
+      expect(api.hintCallCount, 1);
+
+      await signOutAndHoldClear();
+
+      gate.complete(hintResult(requestId: api.lastHintRequestId));
+      await hinting;
+      await settle();
+      expect(practiceKeys(), isEmpty, reason: '上一個帳號的提示不能留在清過的手機上');
+    });
+
+    test('拆解卡還在路上就登出：晚回來的拆解卡不寫場次，也不留練習紀錄', () async {
+      final container = makeContainer();
+      final chat = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(chat.close);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      await controller.drawNewPracticeGirl();
+      await controller.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler = (_, {profile}) async => reply(
+            temperature: const PracticeTemperature(
+              score: 38,
+              delta: 8,
+              band: 'cold',
+              reason: '有具體延伸話題',
+              familiarityScore: 12,
+              familiarityDelta: 12,
+              stageLabel: '破冰',
+            ),
+          );
+      await controller.sendMessage('嗨');
+      await settle();
+
+      final gate = Completer<PracticeDebrief>();
+      api.debriefHandler = (_, {profile}) => gate.future;
+      final ending = controller.endPractice();
+      await settle();
+
+      await signOutAndHoldClear();
+
+      gate.complete(const PracticeDebrief(
+        summary: '整體不錯',
+        strengths: ['開場自然'],
+        watchouts: [],
+        suggestedLine: '下次直接約她',
+        vibe: '暖',
+      ));
+      await ending;
+      await settle();
+      expect(controller.currentState.debrief, isNotNull);
+      expect(sessions.isEmpty, isTrue);
+      expect(history.events, isEmpty,
+          reason: '清過之後不補寫練習紀錄（刪帳號剛把練習紀錄清掉，不能再留下這一筆）');
     });
   });
 
