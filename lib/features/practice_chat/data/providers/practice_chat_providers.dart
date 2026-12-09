@@ -894,6 +894,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           sessionId: state.sessionId,
           aiCount: latest.aiCount,
           requestId: durableRequestIds.single,
+          ownerRecorded: true,
+          ownerId: _ownerSafely(),
         );
       }
       state = state.copyWith(
@@ -915,10 +917,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       hintLimitReached: result.hintUsedCount >= kMaxPracticeHintsPerRound,
     );
     if (durableRequestIds.length == 1) {
+      // 結果已經存好：這個帳號這一格裡同一個 id 的那一筆，不管是誰寫的都可以清（不帶憑證）。
       _rotateHintRequestId(PracticePendingHint(
         sessionId: state.sessionId,
         aiCount: latest.aiCount,
         requestId: durableRequestIds.single,
+        ownerRecorded: true,
+        ownerId: _ownerSafely(),
       ));
     }
     // This envelope is a local historical snapshot, not a fresh authoritative
@@ -1099,11 +1104,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required int aiCount,
   }) {
     try {
+      final owner = _ownerSafely();
       final stored = _pendingHintStore.loadFor(
         sessionId: sessionId,
         aiCount: aiCount,
+        ownerId: owner,
       );
-      if (stored == null || !stored.belongsTo(_ownerSafely())) return null;
+      if (stored == null || !stored.belongsTo(owner)) return null;
       return stored;
     } catch (_) {
       return null;
@@ -1119,79 +1126,42 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
   }
 
+  /// 正式那一發的寫檔有沒有寫進去（#173 主審第 2 輪根因二）。寫入的 Future 丟錯，但讀回來正是這一次
+  /// 寫的（同一個憑證）也算寫進去了：Hive 可能已經把值寫好才在後面丟錯。寫進去的就一定送出。
+  Future<bool> _savePendingHintConfirmed(PracticePendingHint pending) async {
+    try {
+      await _pendingHintStore.save(pending);
+      return true;
+    } catch (_) {
+      try {
+        final stored = _pendingHintStore.loadFor(
+          sessionId: pending.sessionId,
+          aiCount: pending.aiCount,
+          ownerId: pending.ownerId,
+        );
+        return stored != null &&
+            pending.writeToken != null &&
+            stored.writeToken == pending.writeToken &&
+            stored.requestId == pending.requestId;
+      } catch (_) {
+        return false;
+      }
+    }
+  }
+
+  /// 清掉 [pending] 那一次寫入：帶著它的憑證，只清得到自己寫的那一筆（之後別人又寫了同一個 id 的
+  /// 不動）；沒有憑證的只給「結果已經存好」的情形用。
   Future<void> _clearPendingHintSafely(PracticePendingHint pending) async {
     try {
       await _pendingHintStore.clearFor(
         sessionId: pending.sessionId,
         aiCount: pending.aiCount,
+        ownerId: pending.ownerId,
         requestId: pending.requestId,
+        writeToken: pending.writeToken,
       );
     } catch (_) {
       // A stale row is harmless because every read validates its fingerprint.
-    }
-  }
-
-  ({
-    PracticePendingHint pending,
-    PracticePendingHint? memoryBefore,
-    PracticePendingHint? storedBefore,
-    Future<bool> saved,
-  }) _loadOrCreatePendingHint({
-    required String sessionId,
-    required int aiCount,
-    required String? quoteIdentity,
-  }) {
-    final memoryBefore = _pendingHintRequest;
-    PracticePendingHint? storedBefore;
-    try {
-      storedBefore = _pendingHintStore.loadFor(
-        sessionId: sessionId,
-        aiCount: aiCount,
-      );
-    } catch (_) {
-      storedBefore = null;
-    }
-    final pending = _candidatePendingHint(
-      sessionId: sessionId,
-      aiCount: aiCount,
-      quoteIdentity: quoteIdentity,
-      formal: true,
-    );
-    _pendingHintRequest = pending;
-    return (
-      pending: pending,
-      memoryBefore: memoryBefore,
-      storedBefore: storedBefore,
-      saved: _savePendingHintSafely(pending),
-    );
-  }
-
-  /// 正式那一發最後沒送出去（寫檔失敗，或寫好之後換了場、入口、引用或帳號）：記憶體與存檔
-  /// 都放回按提示之前的樣子（#173 主審第 1 輪 P1）。原本只用在預先產生的 id 照舊只用在預先
-  /// 產生：之後引用對不上就換新的，不會拿上一則貼文預先產生的結果來結算；這次才產生的沒送過，
-  /// 直接丟掉。存檔那一格已經換成別的 id 的不動。
-  Future<void> _undoUndispatchedFormalHint(
-    PracticePendingHint formal, {
-    required PracticePendingHint? memoryBefore,
-    required PracticePendingHint? storedBefore,
-  }) async {
-    if (identical(_pendingHintRequest, formal)) {
-      _pendingHintRequest = memoryBefore;
-    }
-    final PracticePendingHint? now;
-    try {
-      now = _pendingHintStore.loadFor(
-        sessionId: formal.sessionId,
-        aiCount: formal.aiCount,
-      );
-    } catch (_) {
-      return;
-    }
-    if (now == null || now.requestId != formal.requestId) return;
-    if (storedBefore == null) {
-      await _clearPendingHintSafely(formal);
-    } else {
-      await _savePendingHintSafely(storedBefore);
     }
   }
 
@@ -1236,6 +1206,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         : storedPending != null && reusable(storedPending)
             ? storedPending
             : null;
+    // 每一個候選都是一次新的寫入，帶新的憑證（#173 主審第 2 輪根因二）。
+    final writeToken = const Uuid().v4();
     if (reused == null) {
       return PracticePendingHint(
         sessionId: sessionId,
@@ -1245,6 +1217,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         quoteIdentity: quoteIdentity,
         ownerRecorded: true,
         ownerId: owner,
+        writeToken: writeToken,
       );
     }
     return PracticePendingHint(
@@ -1255,6 +1228,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       quoteIdentity: reused.quoteIdentity,
       ownerRecorded: true,
       ownerId: owner,
+      writeToken: writeToken,
     );
   }
 
@@ -1269,8 +1243,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _pendingHintRequest?.requestId == completed.requestId) {
       _pendingHintRequest = null;
     }
-    // Store 以 session＋turn 分槽。晚到 A 回應只會 identity-clear A，絕不
-    // 清掉 B；同一槽也以 requestId compare-and-delete 防舊完成誤刪新 id。
+    // Store 以帳號＋session＋turn 分槽。晚到 A 回應只會 identity-clear A，絕不
+    // 清掉 B；同一槽也以 requestId＋寫入憑證 compare-and-delete：舊完成清不到
+    // 新 id，也清不到別的控制器之後對同一個 id 的寫入（#173 主審第 2 輪根因二）。
     unawaited(_clearPendingHintSafely(completed));
   }
 
@@ -2995,25 +2970,25 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       return;
     }
 
-    final pendingWrite = _loadOrCreatePendingHint(
+    final pending = _candidatePendingHint(
       sessionId: intentSessionId,
       aiCount: intentAiCount,
       quoteIdentity: intentQuote.identity,
+      formal: true,
     );
-    final requestId = pendingWrite.pending.requestId;
+    final requestId = pending.requestId;
     // The exact replay id must be durable before any billable HTTP dispatch.
     // A process kill after dispatch can then always retry the same ledger row.
-    final pendingPersisted = await pendingWrite.saved;
-    // 寫檔的這段時間也可能換了場、入口、引用或帳號：送出前再核對一次。沒送出去的，這個 id
-    // 回到按提示之前的身分（#173 主審第 1 輪 P1）。
-    if (!pendingPersisted || !intentStillValid()) {
-      await _undoUndispatchedFormalHint(
-        pendingWrite.pending,
-        memoryBefore: pendingWrite.memoryBefore,
-        storedBefore: pendingWrite.storedBefore,
-      );
+    //
+    // 寫進手機了就一定送出（#173 主審第 2 輪根因二；Bruce 2026-12-09 選定）：寫檔的這幾十毫秒內換了
+    // 場、入口、引用或帳號也照樣送出、扣這一次，結果只存不顯示（下面的 resultNotShown）。不再撤回：
+    // 寫進去的這一筆之後一律沿用（正式送出過的 id），撤回反而會跟別的控制器對同一個 id 的寫入打架。
+    // 登出換帳號的由 #176 的關卡擋在送出之前。
+    final pendingPersisted = await _savePendingHintConfirmed(pending);
+    if (!pendingPersisted) {
+      // 沒寫進去：不送出，記憶體也沒動（手機裡還是按提示之前的那一筆）。
       if (_dropStaleHint(generation)) return;
-      if (pendingPersisted || !intentQuoteAndOwnerCurrent()) {
+      if (!intentQuoteAndOwnerCurrent()) {
         _releaseHintLoadingForIntent(
           sessionId: intentSessionId,
           generation: generation,
@@ -3040,11 +3015,15 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       return true;
     }
 
-    // Dispatch is the consumption boundary for the controller-only cost gate.
-    // The DB still decides whether this exact request settles or generates.
-    _hintPrefetchAttemptedSinceFormalDispatch = false;
-    if (identical(_hintPrefetchFlight, flight)) {
-      _hintPrefetchFlight = null;
+    if (!_dropStaleHint(generation)) {
+      // 寫進去之後，這一筆才是這個控制器的在途 id（換了場的不收：記憶體已經是新的那一場）。
+      _pendingHintRequest = pending;
+      // Dispatch is the consumption boundary for the controller-only cost gate.
+      // The DB still decides whether this exact request settles or generates.
+      _hintPrefetchAttemptedSinceFormalDispatch = false;
+      if (identical(_hintPrefetchFlight, flight)) {
+        _hintPrefetchFlight = null;
+      }
     }
 
     try {
@@ -3079,7 +3058,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (envelopePersisted) {
         // The complete generated envelope is now durable. Only this boundary
         // may retire the request id; on save failure retry must replay it.
-        _rotateHintRequestId(pendingWrite.pending);
+        _rotateHintRequestId(pending);
       }
       if (resultNotShown()) {
         // 過期成功回應仍可落自己的 durable envelope，但不得覆寫目前場次
@@ -3117,7 +3096,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         );
       }
     } on PracticeHintLimitException {
-      _rotateHintRequestId(pendingWrite.pending); // 4xx 明確拒絕 → rotate
+      _rotateHintRequestId(pending); // 4xx 明確拒絕 → rotate
       if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
@@ -3131,7 +3110,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // its original ledger row. Quota/upgrade rejection releases that claim,
       // so retry must keep the exact same id even at the local 5/5 ceiling.
       if (!replacingRetiredHint) {
-        _rotateHintRequestId(pendingWrite.pending);
+        _rotateHintRequestId(pending);
       }
       if (resultNotShown()) return;
       state = state.copyWith(
@@ -3144,7 +3123,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
     } on PracticeUpgradeRequiredException {
       if (!replacingRetiredHint) {
-        _rotateHintRequestId(pendingWrite.pending);
+        _rotateHintRequestId(pending);
       }
       if (resultNotShown()) return;
       state = state.copyWith(
@@ -3156,7 +3135,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         errorMessage: '這個提示會消耗訊息額度，升級後就能繼續使用。',
       );
     } on PracticeModeLockedException {
-      _rotateHintRequestId(pendingWrite.pending); // 4xx 明確拒絕 → rotate
+      _rotateHintRequestId(pending); // 4xx 明確拒絕 → rotate
       if (resultNotShown()) return;
       // 同 sendMessage 的 409 分流：提示切回原模式，不標 sessionComplete。
       state = state.copyWith(
@@ -3206,7 +3185,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         );
         return;
       }
-      _rotateHintRequestId(pendingWrite.pending); // 4xx 明確拒絕 → rotate
+      _rotateHintRequestId(pending); // 4xx 明確拒絕 → rotate
       if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,

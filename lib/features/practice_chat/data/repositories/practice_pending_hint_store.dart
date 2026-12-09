@@ -18,6 +18,7 @@ class PracticePendingHint {
     this.quoteIdentity,
     this.ownerRecorded = false,
     this.ownerId,
+    this.writeToken,
   });
 
   final String sessionId;
@@ -29,6 +30,11 @@ class PracticePendingHint {
 
   /// 寫下這筆時登入的是誰（[ownerRecorded] 時才有意義；未登入是 null）。
   final String? ownerId;
+
+  /// 這一次寫入的憑證（#173 主審第 2 輪根因二）：每寫一次就換一個新的。清除時拿它比對，只清得到
+  /// 自己寫的那一筆：同一個 id 之後被別的控制器（或自己下一次按提示）又寫了一次，憑證就不一樣，
+  /// 舊的那一邊清不到。舊版寫的沒有，讀成 null。
+  final String? writeToken;
 
   /// 這筆是不是 [owner] 這個帳號的，能不能拿來沿用。
   ///
@@ -62,6 +68,7 @@ class PracticePendingHint {
         if (quoteIdentity != null) 'quote': quoteIdentity,
         // 未登入也寫（null）：有這個鍵就是記了登入者的版本。
         if (ownerRecorded) 'owner': ownerId,
+        if (writeToken != null) 'writeToken': writeToken,
       };
 
   /// 欄位缺漏／型別不對回 null（當不存在），絕不丟例外。
@@ -74,6 +81,7 @@ class PracticePendingHint {
     if (requestId is! String || requestId.isEmpty) return null;
     final quote = json['quote'];
     final owner = json['owner'];
+    final token = json['writeToken'];
     return PracticePendingHint(
       sessionId: sessionId,
       aiCount: aiCount,
@@ -83,6 +91,7 @@ class PracticePendingHint {
       ownerRecorded: json.containsKey('owner'),
       // 型別不對當成未登入：只給同樣未登入的時候用，不會變成別人的。
       ownerId: owner is String && owner.trim().isNotEmpty ? owner : null,
+      writeToken: token is String && token.isNotEmpty ? token : null,
     );
   }
 }
@@ -90,77 +99,106 @@ class PracticePendingHint {
 /// 在途 hint requestId 的本地存取。損毀資料讀取時當不存在；正式送出
 /// billable Hint 前，寫入失敗必須可被 controller 觀察並中止 dispatch，
 /// 否則 process kill 後無法用同一 id replay，可能重複扣費。
+///
+/// 一個帳號、一場、一個回合只有一格，也只有 [save] 會寫它（#173 主審第 2 輪根因二與新增 P1）：
+/// - 帳號是格子的一部分：換人登入寫不到、也清不到上一個帳號的那一格。
+/// - 每次寫入都帶新的 [PracticePendingHint.writeToken]；[clearFor] 帶著憑證時只清得到自己寫的那一筆。
+/// - 舊版不分帳號的紀錄只讀不寫、也不清（還不知道是誰的，原件留著），只有全域 [clear] 會清。
 abstract class PracticePendingHintStore {
-  /// 取回最近寫入的快照。保留給 migration／診斷；正式 replay 應使用
-  /// [loadFor]，避免另一場的寫入覆蓋目前 session 的 requestId。
+  /// 最近一次 [save] 的那筆（記憶體版本記得；正式版本只回舊版「最近一筆」的原件）。只給測試與
+  /// 診斷用，正式讀取一律用 [loadFor]。
   PracticePendingHint? load();
 
-  /// 按 session＋AI turn 指紋取回在途快照；無資料或損毀回 null。
+  /// [ownerId] 這個帳號在這一場這一回合的在途快照。這一格沒有時退回舊版不分帳號的紀錄（只讀；
+  /// 能不能給這個帳號用，由呼叫端看 [PracticePendingHint.belongsTo]）。無資料或損毀回 null。
   PracticePendingHint? loadFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
   });
 
+  /// 寫進 [pending] 記下的帳號（[PracticePendingHint.ownerId]）、場次與回合的那一格，一次寫完。
   Future<void> save(PracticePendingHint pending);
 
-  /// 清除所有 pending。只供明確全域 reset／測試使用。
+  /// 清除所有 pending（含舊版的紀錄）。只供明確全域 reset／測試使用。
   Future<void> clear();
 
-  /// 只清指定 session＋turn，並以 [requestId] 防止晚到舊回應誤刪新 id。
+  /// 只清 [ownerId] 這個帳號這一場這一回合的那一格，而且裡面要還是 [requestId]：
+  /// - [writeToken] 不是 null：還要是這個憑證寫的（自己那一次寫入）；之後別人重寫的不動。
+  /// - [writeToken] 是 null：只給「這個 id 的結果已經存好」的情形用（例如接回時看到存好的提示），
+  ///   同一個 id 不管誰寫的都可以清。
+  ///
+  /// 舊版不分帳號的紀錄一律不動。
   Future<void> clearFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
     required String requestId,
+    required String? writeToken,
   });
 }
 
-/// 測試／無持久化情境用的記憶體版本。
+/// 測試／無持久化情境用的記憶體版本（沒有舊版紀錄）。
 class InMemoryPracticePendingHintStore implements PracticePendingHintStore {
-  final Map<String, PracticePendingHint> _pendingByFingerprint = {};
-  String? _latestFingerprint;
+  final Map<String, PracticePendingHint> _pendingBySlot = {};
+  String? _latestSlot;
 
-  static String _fingerprint(String sessionId, int aiCount) =>
-      '${sessionId.trim()}::$aiCount';
+  static String _slot({
+    required String? ownerId,
+    required String sessionId,
+    required int aiCount,
+  }) =>
+      jsonEncode([ownerId, sessionId.trim(), aiCount]);
 
   @override
-  PracticePendingHint? load() => _latestFingerprint == null
-      ? null
-      : _pendingByFingerprint[_latestFingerprint];
+  PracticePendingHint? load() =>
+      _latestSlot == null ? null : _pendingBySlot[_latestSlot];
 
   @override
   PracticePendingHint? loadFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
   }) =>
-      _pendingByFingerprint[_fingerprint(sessionId, aiCount)];
+      _pendingBySlot[_slot(
+        ownerId: ownerId,
+        sessionId: sessionId,
+        aiCount: aiCount,
+      )];
 
   @override
   Future<void> save(PracticePendingHint pending) async {
-    final fingerprint = _fingerprint(pending.sessionId, pending.aiCount);
-    _pendingByFingerprint[fingerprint] = pending;
-    _latestFingerprint = fingerprint;
+    final slot = _slot(
+      ownerId: pending.ownerId,
+      sessionId: pending.sessionId,
+      aiCount: pending.aiCount,
+    );
+    _pendingBySlot[slot] = pending;
+    _latestSlot = slot;
   }
 
   @override
   Future<void> clear() async {
-    _pendingByFingerprint.clear();
-    _latestFingerprint = null;
+    _pendingBySlot.clear();
+    _latestSlot = null;
   }
 
   @override
   Future<void> clearFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
     required String requestId,
+    required String? writeToken,
   }) async {
-    final fingerprint = _fingerprint(sessionId, aiCount);
-    final current = _pendingByFingerprint[fingerprint];
-    if (current?.requestId != requestId) return;
-    _pendingByFingerprint.remove(fingerprint);
-    if (_latestFingerprint == fingerprint) {
-      _latestFingerprint = _pendingByFingerprint.isEmpty
-          ? null
-          : _pendingByFingerprint.keys.last;
+    final slot =
+        _slot(ownerId: ownerId, sessionId: sessionId, aiCount: aiCount);
+    final current = _pendingBySlot[slot];
+    if (current == null || current.requestId != requestId) return;
+    if (writeToken != null && current.writeToken != writeToken) return;
+    _pendingBySlot.remove(slot);
+    if (_latestSlot == slot) {
+      _latestSlot = _pendingBySlot.isEmpty ? null : _pendingBySlot.keys.last;
     }
   }
 }
@@ -172,21 +210,37 @@ class InMemoryPracticePendingHintStore implements PracticePendingHintStore {
 /// 收 box **getter** 而非 box 本身：延遲到每次讀寫才取 box，且全程包在
 /// try-catch 裡——box 沒開（headless／widget 測試環境）只是退化成
 /// 「不持久化」，絕不在 provider 建構期丟例外。
+///
+/// Hive 的 put／delete 在呼叫當下（第一個 await 之前）就改好記憶體裡的值，所以 [clearFor] 的
+/// 「讀、比對、刪」中間插不進別人的寫入。
 class HivePracticePendingHintStore implements PracticePendingHintStore {
   HivePracticePendingHintStore(this._openBox);
 
   final Box Function() _openBox;
 
+  /// 舊版「最近一筆」的鍵，也是所有提示 pending 鍵的開頭（登出清理靠這個開頭找）。
   static const String storageKey = 'practice_pending_hint';
 
+  /// 這一版的格子：帳號＋場次＋回合（#173 主審第 2 輪新增 P1）。未登入用 `-`（不會跟任何帳號的
+  /// 編碼撞在一起）。
   static String storageKeyFor({
+    required String? ownerId,
     required String sessionId,
     required int aiCount,
   }) {
-    final encodedSession =
-        base64Url.encode(utf8.encode(sessionId.trim())).replaceAll('=', '');
-    return '$storageKey:v2:$encodedSession:$aiCount';
+    final owner = ownerId == null ? '-' : _encode(ownerId);
+    return '$storageKey:v3:$owner:${_encode(sessionId.trim())}:$aiCount';
   }
+
+  /// 舊版不分帳號的分場鍵（#173 第 3 輪之前寫的）：只讀。
+  static String legacyStorageKeyFor({
+    required String sessionId,
+    required int aiCount,
+  }) =>
+      '$storageKey:v2:${_encode(sessionId.trim())}:$aiCount';
+
+  static String _encode(String value) =>
+      base64Url.encode(utf8.encode(value)).replaceAll('=', '');
 
   @override
   PracticePendingHint? load() {
@@ -202,23 +256,32 @@ class HivePracticePendingHintStore implements PracticePendingHintStore {
   PracticePendingHint? loadFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
   }) {
     try {
       final box = _openBox();
       final current = _decode(box.get(storageKeyFor(
+        ownerId: ownerId,
         sessionId: sessionId,
         aiCount: aiCount,
       )));
-      if (_matches(current, sessionId: sessionId, aiCount: aiCount)) {
+      if (_matches(current, sessionId: sessionId, aiCount: aiCount) &&
+          current!.ownerId == ownerId) {
         return current;
       }
 
-      // 舊版只存一個全域 slot。指紋吻合時仍可 replay；下一次 save 會
-      // 自動寫入 v2 per-session key。
-      final legacy = _decode(box.get(storageKey));
-      return _matches(legacy, sessionId: sessionId, aiCount: aiCount)
-          ? legacy
-          : null;
+      // 這一格沒有：舊版的分場鍵、再來是「最近一筆」，指紋吻合就給呼叫端判斷能不能用。只讀，原件
+      // 不動；這個帳號沿用的話，寫的是自己的那一格。
+      for (final key in [
+        legacyStorageKeyFor(sessionId: sessionId, aiCount: aiCount),
+        storageKey,
+      ]) {
+        final legacy = _decode(box.get(key));
+        if (_matches(legacy, sessionId: sessionId, aiCount: aiCount)) {
+          return legacy;
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -227,16 +290,15 @@ class HivePracticePendingHintStore implements PracticePendingHintStore {
   @override
   Future<void> save(PracticePendingHint pending) async {
     final box = _openBox();
-    final encoded = jsonEncode(pending.toJson());
+    // 唯一的寫入點：這個帳號的那一格，一次 put（#173 主審第 2 輪根因二）。
     await box.put(
       storageKeyFor(
+        ownerId: pending.ownerId,
         sessionId: pending.sessionId,
         aiCount: pending.aiCount,
       ),
-      encoded,
+      jsonEncode(pending.toJson()),
     );
-    // 維持舊版／診斷 load() 的「最近一筆」語意。正式讀取不依賴此 slot。
-    await box.put(storageKey, encoded);
   }
 
   @override
@@ -246,7 +308,7 @@ class HivePracticePendingHintStore implements PracticePendingHintStore {
       final keys = box.keys
           .where((key) =>
               key is String &&
-              (key == storageKey || key.startsWith('$storageKey:v2:')))
+              (key == storageKey || key.startsWith('$storageKey:')))
           .toList(growable: false);
       for (final key in keys) {
         await box.delete(key);
@@ -260,26 +322,28 @@ class HivePracticePendingHintStore implements PracticePendingHintStore {
   Future<void> clearFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
     required String requestId,
+    required String? writeToken,
   }) async {
     try {
       final box = _openBox();
-      final scopedKey = storageKeyFor(
+      final key = storageKeyFor(
+        ownerId: ownerId,
         sessionId: sessionId,
         aiCount: aiCount,
       );
-      final scoped = _decode(box.get(scopedKey));
-      if (_matches(scoped, sessionId: sessionId, aiCount: aiCount) &&
-          scoped!.requestId == requestId) {
-        await box.delete(scopedKey);
+      final current = _decode(box.get(key));
+      // 只清 [loadFor] 會交給這個帳號的那一筆（格子裡寫的帳號也要對）。
+      if (!_matches(current, sessionId: sessionId, aiCount: aiCount) ||
+          current!.ownerId != ownerId ||
+          current.requestId != requestId) {
+        return;
       }
-      final latest = _decode(box.get(storageKey));
-      if (_matches(latest, sessionId: sessionId, aiCount: aiCount) &&
-          latest!.requestId == requestId) {
-        await box.delete(storageKey);
-      }
+      if (writeToken != null && current.writeToken != writeToken) return;
+      await box.delete(key);
     } catch (_) {
-      // Identity mismatch or cleanup failure leaves a replay-safe stale row.
+      // 清不掉留下的是可以重播的紀錄：之後沿用同一個 id，伺服器重播，不會多扣。
     }
   }
 
