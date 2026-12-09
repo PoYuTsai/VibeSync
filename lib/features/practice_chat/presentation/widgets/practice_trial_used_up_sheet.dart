@@ -96,7 +96,36 @@ Future<void> showPracticeTrialUsedUpSheet(
     context: context,
     backgroundColor: AppColors.brandInk,
     showDragHandle: true,
-    builder: (sheetContext) => SafeArea(
+    builder: (_) => _PracticeTrialUsedUpBody(block: block),
+  );
+  if (viewPlans != true || !context.mounted) return;
+  unawaited(
+    context.push(
+      '/paywall',
+      extra: block == PracticeTrialBlock.total
+          ? PaywallEntry.practiceTrialTotalUsed
+          : PaywallEntry.practiceTrialDailyUsed,
+    ),
+  );
+}
+
+class _PracticeTrialUsedUpBody extends ConsumerWidget {
+  const _PracticeTrialUsedUpBody({required this.block});
+
+  final PracticeTrialBlock block;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // 說明開著的時候升級成付費（例如恢復購買、別台裝置買了）：這張已經不對了，自己收起來
+    // （#173 主審第 1 輪 P2）。上面還疊著別的頁就不動那一頁。
+    ref.listen(
+      subscriptionProvider.select((subscription) => subscription.isFreeUser),
+      (_, isFree) {
+        if (isFree || ModalRoute.of(context)?.isCurrent != true) return;
+        Navigator.of(context).pop(false);
+      },
+    );
+    return SafeArea(
       child: Padding(
         key: const ValueKey('practice-trial-used-up-sheet'),
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
@@ -123,7 +152,7 @@ Future<void> showPracticeTrialUsedUpSheet(
               child: FilledButton(
                 key: const ValueKey('practice-trial-used-up-ok'),
                 onPressed: AppHaptics.onPress(
-                  () => Navigator.of(sheetContext).pop(false),
+                  () => Navigator.of(context).pop(false),
                 ),
                 style: FilledButton.styleFrom(
                   backgroundColor: AppColors.ctaStart,
@@ -136,7 +165,7 @@ Future<void> showPracticeTrialUsedUpSheet(
             const SizedBox(height: 4),
             TextButton(
               key: const ValueKey('practice-trial-used-up-plans'),
-              onPressed: () => Navigator.of(sheetContext).pop(true),
+              onPressed: () => Navigator.of(context).pop(true),
               style: TextButton.styleFrom(
                 foregroundColor: AppColors.onBackgroundSecondary,
               ),
@@ -145,15 +174,6 @@ Future<void> showPracticeTrialUsedUpSheet(
           ],
         ),
       ),
-    ),
-  );
-  if (viewPlans != true || !context.mounted) return;
-  unawaited(
-    context.push(
-      '/paywall',
-      extra: block == PracticeTrialBlock.total
-          ? PaywallEntry.practiceTrialTotalUsed
-          : PaywallEntry.practiceTrialDailyUsed,
-    ),
-  );
+    );
+  }
 }

@@ -956,6 +956,18 @@ void main() {
       expect(controller.currentState.sessionId, 'full-1');
     });
 
+    testWidgets('說明開著時升級成付費：說明自己收起來（#173 主審第 1 輪 P2）', (tester) async {
+      trialStatus = _trial(0, 0);
+      await pumpEndedAndTapFresh(tester);
+      expect(find.byKey(_usedUpSheet), findsOneWidget);
+
+      subscription.become(SubscriptionTierHelper.starter);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_usedUpSheet), findsNothing);
+      expect(find.byKey(const ValueKey('fake-paywall')), findsNothing);
+    });
+
     testWidgets('今天的用完、按查看方案：付費頁是今天用完的入口', (tester) async {
       trialStatus = _trial(3, 0);
       await pumpEndedAndTapFresh(tester);
