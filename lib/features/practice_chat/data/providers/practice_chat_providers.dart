@@ -1842,11 +1842,25 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// 同一場同一則不重複出卡（9.2 第 6 點）：這一場已經回過這則就不再掛引用列。
   void _attachPendingQuote(PracticeChatQuote? quote) {
     if (quote == null || quote.profileId != state.girl?.profileId) return;
+    if (state.sentQuoteRef == quote.postKey) return;
     // 付費續聊帶過來的上一段的卡不算：新的一段要重新回。
     final roundStart = state.quoteRoundStart;
-    if (state.sentQuoteRef == quote.postKey ||
-        state.quoteCards.entries.any((card) =>
-            card.key >= roundStart && card.value.postKey == quote.postKey)) {
+    final repliedInThisSegment = state.quoteCards.entries.any((card) =>
+        card.key >= roundStart && card.value.postKey == quote.postKey);
+    if (repliedInThisSegment) {
+      // 這一段回過這則、卡還在：不重複出卡，但這次點的是它，之後每一則改帶這則（不帶 fresh）。
+      // 依序回過 A、B 再點 A，送出去的是 A（#173 主審第 1 輪 P2）。
+      state = state.copyWith(sentQuoteRef: quote.postKey);
+      try {
+        _quoteMemorySafely()?.record(
+          state.sessionId,
+          sentRef: quote.postKey,
+          cards: state.quoteCards,
+          roundStart: roundStart,
+        );
+      } catch (_) {
+        // 記不住只少了離開再回來的那一段。
+      }
       return;
     }
     state = state.copyWith(pendingQuote: quote);

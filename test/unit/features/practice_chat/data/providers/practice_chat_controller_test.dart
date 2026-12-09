@@ -8252,6 +8252,37 @@ void main() {
       expect(s.sentQuoteRef, isNull);
     });
 
+    test('同一場依序回過 A、B，再點 A 的 ✈︎：不重複出卡，之後送出去的是 A', () async {
+      final memory = PracticeChatQuoteMemory();
+      final c = makeController(quoteMemory: memory);
+      final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+      api.sendHandler = (_, {profile}) async => reply();
+      await c.sendMessage('看到你的夕陽了');
+      expect(
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false),
+        PracticeCircleQuoteOpen.resumed,
+      );
+      api.sendHandler = (_, {profile}) async => reply(aiTurnCount: 2);
+      await c.sendMessage('下雨天你都做什麼');
+      expect(c.currentState.sentQuoteRef, quoteB.postKey);
+
+      expect(
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false),
+        PracticeCircleQuoteOpen.resumed,
+      );
+      final s = c.currentState;
+      expect(s.pendingQuote, isNull);
+      expect(s.sentQuoteRef, ref);
+      expect(s.quoteCards.values.map((q) => q.postKey), [ref, quoteB.postKey]);
+      expect(memory.entryFor(s.sessionId)?.sentRef, ref);
+
+      api.sendHandler = (_, {profile}) async => reply(aiTurnCount: 3);
+      await c.sendMessage('還是夕陽比較好看');
+      expect(api.chatQuoteLog, ['$ref|fresh', '${quoteB.postKey}|fresh', ref]);
+      expect(memory.entryFor(s.sessionId)?.sentRef, ref);
+    });
+
     test('付費續聊的新一段：上一段回過的那則還能再回（帶 fresh），上一段的卡留著', () async {
       final c = makeController();
       c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true);
