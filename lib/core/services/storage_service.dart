@@ -12,6 +12,9 @@ import '../../features/analysis/data/services/guide_v3_card_refine_store.dart';
 import '../../features/coaching_memory/domain/entities/coaching_outcome_event.dart';
 import '../../features/conversation/domain/entities/conversation.dart';
 import '../../features/practice_chat/data/repositories/practice_draw_draft_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_draw_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import '../../features/practice_chat/domain/entities/practice_session.dart';
 import '../../features/partner/data/repositories/partner_repository.dart';
 import '../../features/partner/data/services/partner_migration_service.dart';
@@ -27,9 +30,9 @@ class StorageService {
   static const _encryptionKeyName = 'vibesync_encryption_key';
   static final _secureStorage = const FlutterSecureStorage();
 
-  /// 本機資料的世代：清掉帳號的本機資料（[clearAll]、[clearGuideV3CardRefineRecords]）時，一開始、在任何 await
-  /// 之前就加一。還在跑的舊工作（任務卡「再調一下」）在每次寫入前核對它，清理開始之後就不再把資料寫回去
-  /// （#128 程式主審第 2 輪 P2-3）。
+  /// 本機資料的世代：清掉帳號的本機資料（[clearAll]、[clearGuideV3CardRefineRecords]、[clearPracticeRoomState]）時，一開始、在任何 await
+  /// 之前就加一。還在跑的舊工作（任務卡「再調一下」、練習室的聊天控制器）在每次寫入前核對它，清理開始之後就不再
+  /// 把資料寫回去（#128 程式主審第 2 輪 P2-3、#174）。
   static int _localDataEpoch = 0;
   static int get localDataEpoch => _localDataEpoch;
 
@@ -219,10 +222,43 @@ class StorageService {
 
   static Box get usageBox => Hive.box(AppConstants.usageBox);
 
-  /// Clear practice-room state without touching unrelated settings.
+  /// 清掉練習室存在手機上的資料，不動其他設定（任何一條路登出、刪帳號；#174）：場次、翻牌草稿、套用過的提示，
+  /// 以及翻牌、提示、拆解卡的待重送紀錄。
+  ///
+  /// 一開始、在任何 await 之前就換本機資料的世代：還在路上的舊聊天控制器之後不再寫回來
+  /// （`PracticeLocalDataFence`）。場次清不掉也照樣清設定裡的紀錄，最後才把第一個錯誤丟出去。
   static Future<void> clearPracticeRoomState() async {
-    await practiceSessionsBox.clear();
-    await settingsBox.delete(HivePracticeDrawDraftStore.storageKey);
+    _localDataEpoch++;
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    try {
+      await practiceSessionsBox.clear();
+    } catch (error, stackTrace) {
+      firstError = error;
+      firstStackTrace = stackTrace;
+    }
+    try {
+      final box = settingsBox;
+      final keys = box.keys.where(_isPracticeRoomSettingsKey).toList();
+      if (keys.isNotEmpty) await box.deleteAll(keys);
+    } catch (error, stackTrace) {
+      firstError ??= error;
+      firstStackTrace ??= stackTrace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
+  }
+
+  /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。
+  static bool _isPracticeRoomSettingsKey(Object? key) {
+    if (key is! String) return false;
+    bool keyOrScoped(String base) => key == base || key.startsWith('$base:');
+    return key == HivePracticeDrawDraftStore.storageKey ||
+        key == HivePracticePendingDrawStore.storageKey ||
+        keyOrScoped(HivePracticePendingHintStore.storageKey) ||
+        keyOrScoped(HivePracticePendingDebriefStore.storageKey) ||
+        keyOrScoped(HivePracticeAppliedHintStore.storageKey);
   }
 
   /// Clear all stored data (conversations, partners, user profile,

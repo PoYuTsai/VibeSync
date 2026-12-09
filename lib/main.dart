@@ -16,6 +16,7 @@ import 'features/analysis/data/services/guide_v3_card_refine_sign_out_cleanup.da
 import 'features/follow_up_notification/data/local_notification_gateway.dart';
 import 'features/follow_up_notification/data/providers/follow_up_notification_service.dart';
 import 'features/onboarding/data/onboarding_service.dart';
+import 'features/practice_chat/data/services/practice_sign_out_cleanup.dart';
 
 Future<void> main() => CrashReporting.run(_bootstrapApp);
 
@@ -64,6 +65,14 @@ Future<void> _bootstrapApp() async {
     authStateChanges: SupabaseService.authStateChanges,
     currentUserId: () => SupabaseService.currentUser?.id,
     clear: StorageService.clearGuideV3CardRefineRecords,
+  );
+
+  // 練習室存在手機上的資料（場次、草稿、待重送紀錄）：登出（任何一條路）就清掉、清完讓聊天控制器重建；啟動時
+  // 沒有人登入也清一次。不清的話，下一個帳號會接到上一個帳號還沒結束的那一場（#174）。
+  await PracticeSignOutCleanup.start(
+    authStateChanges: SupabaseService.authStateChanges,
+    currentUserId: () => SupabaseService.currentUser?.id,
+    clear: StorageService.clearPracticeRoomState,
   );
 
   // Prime onboarding completion into memory before the router evaluates
