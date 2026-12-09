@@ -416,6 +416,67 @@ Deno.test("旗標開、他同意了，但能給分類器的一筆都沒有（只
   }
 });
 
+Deno.test("旗標開、他同意了：她引用了他的原話（#175 主審第 1 輪 P2）——越界那筆聊天只寫她有沒有回；一般那筆分類器拿到「（他的話）」，他的原話不進分類器", async () => {
+  const quoted = "藍色風箏";
+  const boundaryKey = `g:${GIRL}:2026-06-26:0`;
+  const rows = [
+    {
+      ...FOOTPRINT_ROWS[0],
+      user_body: `我拍到一隻${quoted}`,
+      her_body: `你說的${quoted}是照片裡那個嗎`,
+    },
+    {
+      ...FOOTPRINT_ROWS[0],
+      post_key: boundaryKey,
+      parent_ref: boundaryKey,
+      occurred_at: "2026-06-26T12:00:00.000Z",
+      user_body: "你的拿鐵醜死了",
+      her_action: "reply",
+      her_body: "你說我的拿鐵醜死了？這樣講不太好喔",
+      boundary: true,
+    },
+  ];
+  const r = await runChat(
+    {
+      ...BASE,
+      ledger: ledger({ ai_count: 1, charged: true, practice_mode: "beginner" }),
+      rpc: reads([{ data: rows }]),
+      deepSeekReplies: ["AI reply", CLASSIFIER_REPLY],
+      env: { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true", ...FOOTPRINT_ON },
+    },
+    consentBody({ practiceMode: "beginner" }),
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(r.state.deepSeekCalls.length, 2, "分類器有被叫到");
+  const chat = chatPrompt(r);
+  assert(
+    chat.includes(
+      "- 06/26晚上 他在你06/26的貼文底下說了讓你不舒服的話，你回了他\n",
+    ),
+    "越界那筆只寫她回了",
+  );
+  for (const leaked of ["醜死了", "不太好喔"]) {
+    assert(!chat.includes(leaked), `聊天不能有「${leaked}」`);
+  }
+  // 一般那筆：聊天那段本來就寫著他的字，照舊。
+  assert(
+    chat.includes(
+      `留言「我拍到一隻${quoted}」，你回「你說的${quoted}是照片裡那個嗎」`,
+    ),
+  );
+  const classifier = r.state.deepSeekCalls[1].messages
+    .map((message) => message.content)
+    .join("\n");
+  assert(
+    classifier.includes(
+      "- 06/27晚上 他在她06/27的貼文底下留言，她回「你說的（他的話）是照片裡那個嗎」",
+    ),
+  );
+  for (const leaked of [quoted, "醜死了", "不太好喔"]) {
+    assert(!classifier.includes(leaked), `分類器不能有「${leaked}」`);
+  }
+});
+
 // ── 分類器失敗的 warn（#175 主審第 1 輪 P1）─────────────────────────────
 
 /** 解析不了、又重述了足跡原文的分類器輸出（JSON.parse 的訊息會帶著這段字）。 */

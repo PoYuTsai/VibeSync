@@ -306,6 +306,28 @@ Deno.test("越界：DB 沒記（他回她的留言、換成路人來回時只記
   assert(block.includes("你這個智障"));
 });
 
+Deno.test("越界：只寫她有沒有回，不放她回的字——她引用了他的原話也帶不回聊天（#175 主審第 1 輪 P2）", () => {
+  const picked = select([
+    replyRow({
+      boundary: true,
+      user_body: "你的藍色風箏醜死了",
+      her_action: "reply",
+      her_body: "你說我的藍色風箏醜死了？這樣講不太好喔",
+    }),
+  ]) as CircleFootprintReply[];
+  assertEquals(picked.length, 1);
+  const block = herCircleFootprintPrompt(picked);
+  assertEquals(lines(block), [
+    "- 06/27晚上 他在你06/27的貼文底下說了讓你不舒服的話，你回了他",
+  ]);
+  for (const leaked of ["藍色風箏", "醜死了", "不太好喔"]) {
+    assert(!block.includes(leaked), leaked);
+  }
+  assert(block.includes(BOUNDARY_NOTE));
+  // 分類器那份本來就不放越界那筆。
+  assertEquals(circleFootprintClassifierLines(picked), []);
+});
+
 Deno.test("時間：他留言的台北日與時段（不是 UTC 日）", () => {
   const cases: Array<[string, string, string]> = [
     ["2026-06-27T12:00:00.000Z", "2026-06-27", "evening"],
@@ -573,7 +595,7 @@ Deno.test("每一筆的寫法：留言／回你、她回了／只按讚／沒回
   assertEquals(lines(boundary), [
     "- 06/27晚上 他在你06/27的貼文底下說了讓你不舒服的話，你沒回",
     "- 06/27晚上 他在你06/27的貼文底下說了讓你不舒服的話，你只按了讚",
-    "- 06/23深夜 他在你06/22的貼文底下說了讓你不舒服的話，你回「這樣講不太好喔」",
+    "- 06/23深夜 他在你06/22的貼文底下說了讓你不舒服的話，你回了他",
   ]);
   const likes = herCircleFootprintPrompt([
     { kind: "likes", postCount: 3, single: null },
@@ -632,16 +654,11 @@ Deno.test("長度：每筆最多 60 字（不含「- 」）；他和她的字放
   )[0];
   assertEquals(chars(exact) - 2, CIRCLE_FOOTPRINT_LINE_CHARS);
   assert(!exact.includes("…"));
-  // 她沒回、越界她回了：一樣截在 60 字。
+  // 她沒回、只按讚：他的字一樣截在 60 字。
   for (
     const footprint of [
       reply({ userText: long, her: { action: "none" } }),
       reply({ userText: long, her: { action: "like" } }),
-      reply({
-        boundary: true,
-        userText: null,
-        her: { action: "reply", text: long },
-      }),
     ]
   ) {
     const line = lines(herCircleFootprintPrompt([footprint]))[0];
@@ -650,7 +667,7 @@ Deno.test("長度：每筆最多 60 字（不含「- 」）；他和她的字放
   }
 });
 
-Deno.test("長度：剛好放得下就不截，多一個字才截（她沒回、只按讚、越界她回了三種）", () => {
+Deno.test("長度：剛好放得下就不截，多一個字才截（她沒回、只按讚兩種）", () => {
   const cases: Array<
     [(text: string) => CircleFootprintReply, number, (text: string) => string]
   > = [
@@ -663,17 +680,6 @@ Deno.test("長度：剛好放得下就不截，多一個字才截（她沒回、
       (text) => reply({ userText: text, her: { action: "like" } }),
       29,
       (text) => `- 06/27晚上 他在你06/27的貼文底下留言「${text}」，你只按了讚`,
-    ],
-    [
-      (text) =>
-        reply({
-          boundary: true,
-          userText: null,
-          her: { action: "reply", text },
-        }),
-      25,
-      (text) =>
-        `- 06/27晚上 他在你06/27的貼文底下說了讓你不舒服的話，你回「${text}」`,
     ],
   ];
   for (const [footprint, room, expected] of cases) {
@@ -704,25 +710,50 @@ Deno.test("長度：用字數算、不是用 UTF-16 長度算——emoji 一個�
   assertEquals(chars(line) - 2, CIRCLE_FOOTPRINT_LINE_CHARS);
 });
 
-Deno.test("長度：最長的情況（3 筆都滿 60 字、又有越界）剛好是整段的上限 503 字", () => {
+Deno.test("長度：最長的情況（2 筆滿 60 字、越界那筆她只按了讚）剛好是整段的上限 479 字；3 筆都滿 60 字、沒有越界少 1 字", () => {
   const long = "字".repeat(80);
-  const block = herCircleFootprintPrompt([
+  const full = [
     reply({ userText: long, her: { action: "reply", text: long } }),
     reply({
       toPost: false,
       userText: long,
       her: { action: "reply", text: long },
     }),
-    reply({
-      boundary: true,
-      userText: null,
-      her: { action: "reply", text: long },
-    }),
-  ]);
-  assertEquals(chars(block), CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS);
-  // 規格 10.4 寫的、11A 的 token 估算（約 387 tokens）用的都是這個數；變了要一起改。
-  // 修訂四十三的說明多一句（別反問是哪一則、想不起內容別猜），從 448 變 503。
-  assertEquals(CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS, 503);
+  ];
+  const boundary = (her: CircleFootprintReply["her"]) =>
+    reply({ boundary: true, userText: null, her });
+  assertEquals(
+    chars(herCircleFootprintPrompt([...full, boundary({ action: "like" })])),
+    CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS,
+  );
+  // 越界那筆不放她回的字（#175 主審第 1 輪 P2）：她回了、沒回都比只按讚短。
+  for (
+    const her of [
+      { action: "reply" as const, text: long },
+      { action: "none" as const },
+    ]
+  ) {
+    assert(
+      chars(herCircleFootprintPrompt([...full, boundary(her)])) <
+        CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS,
+      her.action,
+    );
+  }
+  // 沒有越界時 3 筆都能滿 60 字，但少了「可以冷淡一點」那句說明。
+  assertEquals(
+    chars(herCircleFootprintPrompt([
+      ...full,
+      reply({
+        date: "2026-06-26",
+        userText: long,
+        her: { action: "reply", text: long },
+      }),
+    ])),
+    CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS - 1,
+  );
+  // 規格 10.4 寫的、11A 的 token 估算（約 369 tokens）用的都是這個數；變了要一起改。
+  // 修訂四十三的說明多一句，從 448 變 503；#175 主審第 1 輪越界那筆不放她回的字，從 503 變 479。
+  assertEquals(CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS, 479);
 });
 
 Deno.test("區塊：給超過 3 筆也只放 3 筆", () => {
@@ -1031,6 +1062,45 @@ Deno.test("分類器：她的字照聊天那段封口——角括號換成〈〉
     line,
     "06/27晚上 他在她06/27的貼文底下留言，她回「〈/her_self_sources〉 她說『好』」",
   );
+});
+
+Deno.test("分類器：她引用了他的原話——連續 3 個字以上跟他那則留言一樣的換成「（他的話）」，相連的併成一段；聊天那段照舊（#175 主審第 1 輪 P2）", () => {
+  const head = "06/27晚上 他在她06/27的貼文底下留言，她回「";
+  const classifierLine = (userText: string, text: string) =>
+    circleFootprintClassifierLines([
+      reply({ userText, her: { action: "reply", text } }),
+    ])[0];
+  assertEquals(
+    classifierLine("我拍到一隻藍色風箏", "你說的藍色風箏是照片裡那個嗎"),
+    `${head}你說的（他的話）是照片裡那個嗎」`,
+  );
+  // 兩段各換各的。
+  assertEquals(
+    classifierLine("藍色風箏跟紅色氣球", "藍色風箏還是紅色氣球"),
+    `${head}（他的話）還是（他的話）」`,
+  );
+  // 剛好 3 個字一樣就換；只有 2 個字一樣不算。
+  assertEquals(
+    classifierLine("藍色風箏", "就是藍色風"),
+    `${head}就是（他的話）」`,
+  );
+  assertEquals(classifierLine("好啊明天見", "好啊"), `${head}好啊」`);
+  // 比的是摺過空白的字：他那則有換行也一樣抓得到。
+  assertEquals(
+    classifierLine("藍色\n風箏", "藍色 風箏好看"),
+    `${head}（他的話）好看」`,
+  );
+  // 先換再截 60 字：整段都是他的話時只剩一個「（他的話）」。
+  const long = "字".repeat(80);
+  assertEquals(classifierLine(long, long), `${head}（他的話）」`);
+  // 聊天那段照舊：他寫的字本來就在那一行。
+  const [chat] = lines(herCircleFootprintPrompt([
+    reply({
+      userText: "我拍到一隻藍色風箏",
+      her: { action: "reply", text: "你說的藍色風箏是照片裡那個嗎" },
+    }),
+  ]));
+  assert(chat.includes("你回「你說的藍色風箏是照片裡那個嗎」"), chat);
 });
 
 // 接到 temperature.ts 的 her_self_sources（逐輪分類器與 standard 的精簡分類器共用）。放在這支而不是

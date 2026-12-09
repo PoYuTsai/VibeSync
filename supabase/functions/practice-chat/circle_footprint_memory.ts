@@ -31,7 +31,8 @@
 //   內容，同一天發兩則時日期也分不出是哪則。所以說明裡要她別反問是哪一則、想不起貼文內容
 //   就別猜（修訂四十三，Bruce 2026-12-08 選定）。
 // - 越界那筆不放他寫的字，只寫「說了讓你不舒服的話」（10.1 的寫法），不把冒犯的原文餵回
-//   模型。
+//   模型。她回的字也不放，只寫她有沒有回：她公開回覆時常引用他的話，他的原文會經由她的引述
+//   回到聊天裡（#175 主審第 1 輪 P2，Bruce 2026-12-09 選定）。
 //
 // ## 長度（Bruce 2026-12-07 選定，取代規格「兩段合計 ≤ 200 tokens」）
 //
@@ -85,11 +86,12 @@ export const CIRCLE_FOOTPRINT_MAX_ITEMS = 3;
 export const CIRCLE_FOOTPRINT_LINE_CHARS = 60;
 
 /**
- * 整段（含規則）最多幾個字：3 筆都滿 60 字、又有越界時剛好這麼長（測試釘住）。規則的字
- * 或上限改了，這個數、規格 10.4 與 11A 的 token 估算要一起改。修訂四十三的說明多一句，
- * 從 448 變 503。
+ * 整段（含規則）最多幾個字：2 筆滿 60 字、越界那筆她只按了讚時剛好這麼長，比 3 筆都滿 60 字、
+ * 沒有越界多 1 字（測試釘住）。規則的字或上限改了，這個數、規格 10.4 與 11A 的 token 估算要
+ * 一起改。修訂四十三的說明多一句，從 448 變 503；#175 主審第 1 輪越界那筆不放她回的字，從 503
+ * 變 479。
  */
-export const CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS = 503;
+export const CIRCLE_FOOTPRINT_BLOCK_MAX_CHARS = 479;
 
 /** 足跡查詢的逾時，跟貼文記憶一樣：拖到 1.5 秒代表 DB 已經不健康，放行。 */
 export const CIRCLE_FOOTPRINT_TIMEOUT_MS = 1_500;
@@ -376,17 +378,17 @@ function replyLine(f: CircleFootprintReply): string {
   const head = `${whenOf(f.date, f.dayPart)} 他在你${
     monthDay(f.postDate)
   }的貼文底下`;
-  const herText = f.her.action === "reply" ? sealFootprintText(f.her.text) : "";
   if (f.boundary) {
-    const said = `${head}說了讓你不舒服的話，`;
-    if (f.her.action !== "reply") {
-      return `${said}${f.her.action === "like" ? "你只按了讚" : "你沒回"}`;
-    }
-    const fixed = `${said}你回「」`;
-    return `${said}你回「${
-      clip(herText, CIRCLE_FOOTPRINT_LINE_CHARS - charCount(fixed))
-    }」`;
+    // 只寫她有沒有回，不放她回的字：她常引用他的話（「你說的○○是…」），他的原文會經由她的
+    // 引述回到聊天裡（#175 主審第 1 輪 P2，Bruce 2026-12-09 選定）。
+    const response = f.her.action === "reply"
+      ? "你回了他"
+      : f.her.action === "like"
+      ? "你只按了讚"
+      : "你沒回";
+    return `${head}說了讓你不舒服的話，${response}`;
   }
+  const herText = f.her.action === "reply" ? sealFootprintText(f.her.text) : "";
   const said = `${head}${f.toPost ? "留言" : "回你"}「`;
   const userText = sealFootprintText(f.userText ?? "");
   if (f.her.action === "reply") {
@@ -462,6 +464,35 @@ export function herCircleFootprintPrompt(
 
 // ── 給逐輪分類器的那一份 ─────────────────────────────────────────────────
 
+/** 她回的字裡連續幾個字跟他那則留言一樣，才當成照抄他的話。 */
+const QUOTED_USER_TEXT_MIN_CHARS = 3;
+
+/** 她照抄他的話的那幾段換成這個。 */
+const QUOTED_USER_TEXT_MARK = "（他的話）";
+
+/**
+ * 她回的字裡照抄他留言的部分換成「（他的話）」（#175 主審第 1 輪 P2，Bruce 2026-12-09 選定）：
+ * 她公開回覆時常引用他的話（「你說的藍色風箏是照片裡那個嗎」），原樣放進分類器，他寫的字就經由
+ * 她那一側變成她的資料。連續 3 個字以上跟他那則留言一模一樣才換，相連的幾段併成一個；兩個字
+ * 太常撞在一起（「好啊」「真的」），不算。只比字面：她換句話說的抓不到，那部分照判準「她回過
+ * 的字不能當根據」處理。比的是摺過空白、還沒封口的字，換完才換檔名、封口、截字。
+ */
+function maskQuotedUserText(herText: string, userText: string): string {
+  const her = [...herText];
+  const quoted = her.map(() => false);
+  for (let i = 0; i + QUOTED_USER_TEXT_MIN_CHARS <= her.length; i++) {
+    const run = her.slice(i, i + QUOTED_USER_TEXT_MIN_CHARS).join("");
+    if (userText.includes(run)) {
+      quoted.fill(true, i, i + QUOTED_USER_TEXT_MIN_CHARS);
+    }
+  }
+  return her
+    .map((char, i) =>
+      !quoted[i] ? char : i > 0 && quoted[i - 1] ? "" : QUOTED_USER_TEXT_MARK
+    )
+    .join("");
+}
+
 function classifierReplyLine(f: CircleFootprintReply): string {
   const head = `${whenOf(f.date, f.dayPart)} 他在她${
     monthDay(f.postDate)
@@ -469,10 +500,14 @@ function classifierReplyLine(f: CircleFootprintReply): string {
   if (f.her.action !== "reply") {
     return `${head}${f.her.action === "like" ? "她只按了讚" : "她沒回"}`;
   }
+  const herText = maskQuotedUserText(
+    collapseText(f.her.text),
+    collapseText(f.userText ?? ""),
+  );
   const fixed = `${head}她回「」`;
   return `${head}她回「${
     clip(
-      sealFootprintText(f.her.text),
+      sealFootprintText(herText),
       CIRCLE_FOOTPRINT_LINE_CHARS - charCount(fixed),
     )
   }」`;
@@ -495,7 +530,8 @@ function classifierLikesLine(f: CircleFootprintLikes): string {
  *   時照舊可能被判成宣稱往事，只會夾住加分，跟她正在不高興的方向一致。
  * - 她回的字照放，每筆最多 60 字，封口同聊天那段。那是她公開說過的話，但她是讀著他的留言
  *   寫的，可能照著他捏造的往事講（她公開回覆的規則不准，只是寫在 prompt 裡）。所以分類器的
- *   足跡判準寫明：她回過的字寫到見面或一起做過什麼，不能當根據（預審 P3-1）。
+ *   足跡判準寫明：她回過的字寫到見面或一起做過什麼，不能當根據（預審 P3-1）。她照抄他的話的
+ *   部分換成「（他的話）」（`maskQuotedUserText`，#175 主審第 1 輪 P2）。
  * 回傳空陣列＝沒有可以給的（沒有足跡，或只有越界那筆），分類器那一發逐位元組不變。
  */
 export function circleFootprintClassifierLines(
