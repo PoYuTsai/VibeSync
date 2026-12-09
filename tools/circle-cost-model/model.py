@@ -80,7 +80,9 @@ HAIKU_SHARE = 0.7     # 約七成輪次走 Haiku 4.5（Phase 4.5b 臂 B 的上�
 # 模型整發重來一次（handler.ts 的 CHAT_GENERATION_ATTEMPTS＝2，一輪最多多一發）。第二發重送整包
 # 聊天訊息、也有輸出，所以多的是一整發聊天，不只是足跡那段。足跡讓模型多一種被擋的原因：抄出
 # hercirclefootprint／usertextuntrusted 這兩個標籤。多常發生要等開旗標前的真模型抽檢，下面只列
-# 「每一輪有幾成被擋」的試算。
+# 「每一輪有幾成被擋」的試算。重來的那一發也帶一次足跡（#175 主審第 2 輪 P2）：下面兩個整發單價
+# 是足跡功能加入前量的，所以 retry_session 另外加上第二發的足跡輸入（Haiku 全價、DeepSeek 照
+# 未命中、預設用最長的 369 tokens）。分類器每一輪只跑一次，重來不會多跑，不用加。
 HAIKU_CALL_USD = 0.003117     # Haiku 4.5 一整發聊天：tools/practice-agency-eval/README.md 680 次實測的平均
 DEEPSEEK_CALL_USD = 0.0000294  # DeepSeek 一整發聊天：同一份 README 的實測（餘額只到兩位小數，精度有限）
 
@@ -96,10 +98,13 @@ def deepseek_call_worst(p=0.4, chars=11_300, out_tokens=200):
     u = unit(p)
     return (chars * 0.77 * u["miss"] + out_tokens * u["out"]) / 1e6
 
-def retry_session(rate, high=False, turns=CHAT_TURNS, haiku_share=HAIKU_SHARE):
-    """每一輪有 rate 比例被守門擋、整發重來一次時，一場多出來的錢（rate=1 是上限：每一輪都重來）。"""
-    haiku = haiku_call_high() if high else HAIKU_CALL_USD
-    deepseek = deepseek_call_worst() if high else DEEPSEEK_CALL_USD
+def retry_session(rate, high=False, turns=CHAT_TURNS, haiku_share=HAIKU_SHARE,
+                  footprint_tokens=FOOTPRINT_BLOCK_TOKENS["longest"][1], p=0.4):
+    """每一輪有 rate 比例被守門擋、整發重來一次時，一場多出來的錢（rate=1 是上限：每一輪都重來）。
+    重來的那一發 = 足跡功能加入前的整發單價 + 第二發又帶的那一次足跡。"""
+    haiku = (haiku_call_high() if high else HAIKU_CALL_USD) + footprint_tokens * HAIKU_IN / 1e6
+    deepseek = ((deepseek_call_worst(p) if high else DEEPSEEK_CALL_USD)
+                + footprint_tokens * unit(p)["miss"] / 1e6)
     return turns * rate * (haiku_share * haiku + (1 - haiku_share) * deepseek)
 
 # 模型切換：Haiku 那一發逾時或回錯時，同一輪改用 DeepSeek 重生，這一輪之後不再打 Claude。
@@ -171,7 +176,7 @@ if __name__ == "__main__":
     )
     for label, fn in options:
         print(f"{label:36s} max={fn(hi):.6f} (NT${fn(hi)*FX:.3f})  30k/month={fn(lo)*sessions_30k:.0f}-{fn(hi)*sessions_30k:.0f}")
-    print("== guard retry, listed separately (one whole chat call per blocked turn; not in the numbers above) ==")
+    print("== guard retry, listed separately (one whole chat call per blocked turn, plus the footprint it resends; not in the numbers above) ==")
     print(f"whole chat call: haiku avg={HAIKU_CALL_USD:.6f} high={haiku_call_high():.6f}  deepseek measured={DEEPSEEK_CALL_USD:.7f} worst(no cache)={deepseek_call_worst():.6f}")
     for rate in (0.01, 0.05, 0.10, 1.0):
         a, hi = retry_session(rate), retry_session(rate, high=True)
