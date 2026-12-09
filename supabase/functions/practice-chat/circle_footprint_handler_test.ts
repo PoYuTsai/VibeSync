@@ -119,16 +119,41 @@ interface Run {
   state: FakeState;
   logs: Record<string, unknown>[];
   warns: Record<string, unknown>[];
+  /**
+   * 資料庫、RPC、模型與 log 照發生的順序排的種類（內容在其他欄位逐字比）。分開收的話，
+   * 兩件不同種類的事對調先後會比不出來（#175 主審第 1 輪 P3）。
+   */
+  order: string[];
 }
 
 async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
   const fake = makeFake({ monotonicNowValues: [0], ...options });
   const logs: Record<string, unknown>[] = [];
   const warns: Record<string, unknown>[] = [];
-  const collect = (into: Record<string, unknown>[]) => (...args: unknown[]) => {
+  const order: string[] = [];
+  function tap<T>(list: T[], label: (item: T) => string) {
+    const push = list.push.bind(list);
+    list.push = (...items: T[]): number => {
+      for (const item of items) order.push(label(item));
+      return push(...items);
+    };
+  }
+  tap(fake.state.selects, (s) => `select:${s.table}`);
+  tap(fake.state.inserts, (s) => `insert:${s.table}`);
+  tap(fake.state.updates, (s) => `update:${s.table}`);
+  tap(fake.state.upserts, (s) => `upsert:${s.table}`);
+  tap(fake.state.rpcCalls, (s) => `rpc:${s.fn}`);
+  tap(fake.state.deepSeekCalls, () => "deepseek");
+  tap(fake.state.claudeCalls, () => "claude");
+  const collect = (level: string, into: Record<string, unknown>[]) =>
+  (
+    ...args: unknown[]
+  ) => {
     if (typeof args[0] === "string" && args[0].startsWith("{")) {
       try {
-        into.push(JSON.parse(args[0]));
+        const line = JSON.parse(args[0]);
+        into.push(line);
+        order.push(`${level}:${String(line.event)}`);
       } catch {
         // 非 JSON 行不收。
       }
@@ -136,8 +161,8 @@ async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
   };
   const originalLog = console.log;
   const originalWarn = console.warn;
-  console.log = collect(logs);
-  console.warn = collect(warns);
+  console.log = collect("log", logs);
+  console.warn = collect("warn", warns);
   try {
     const response = await fake.handler(makeRequest(body));
     await Promise.allSettled(fake.state.backgroundTasks);
@@ -147,6 +172,7 @@ async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
       state: fake.state,
       logs,
       warns,
+      order,
     };
   } finally {
     console.log = originalLog;
@@ -187,6 +213,7 @@ function trace(r: Run) {
     updates: JSON.stringify(r.state.updates),
     logs: JSON.stringify(r.logs),
     warns: JSON.stringify(r.warns),
+    order: JSON.stringify(r.order),
   };
 }
 
@@ -207,18 +234,35 @@ Deno.test("旗標開、他同意了：查一次足跡（帶使用者、這位她
   const on = await runChat({ ...BASE, env: FOOTPRINT_ON }, consentBody());
   const off = await runChat({ ...BASE, env: {} }, chatBody());
   assertEquals(on.status, 200, on.text);
+  // fake 預設的登入者是 user-1（handler_test_fake.ts）。
   assertEquals(footprintReads(on.state).map((c) => c.params), [{
-    p_user_id: footprintReads(on.state)[0].params.p_user_id,
+    p_user_id: "user-1",
     p_profile_id: GIRL,
     p_since: SINCE_ISO,
   }]);
-  assertEquals(typeof footprintReads(on.state)[0].params.p_user_id, "string");
   const prompt = chatPrompt(on);
   insertionIndex(chatPrompt(off), prompt, BLOCK);
   assert(prompt.includes(`留言「${USER_COMMENT}」，你回「${HER_REPLY}」`));
   assert(prompt.includes("最近7天他按了你2則貼文的讚"));
   assert(!prompt.includes(PASSERBY_COMMENT), "回路人的不算");
   assertEquals(footprintEvents(on), []);
+});
+
+// fake 不管參數，照函式名與第幾次呼叫回資料，所以「查到的是誰的足跡」只能從送出去的參數看
+// （#175 主審第 1 輪 P3）：兩個不同的登入者各跑一次，送出的 p_user_id 要各是自己。
+Deno.test("旗標開、他同意了：足跡查詢送出的 p_user_id 是這次登入的人（兩個不同的登入者各查各的）", async () => {
+  for (const id of ["user-a", "user-b"]) {
+    const r = await runChat(
+      { ...BASE, env: FOOTPRINT_ON, user: { id, email: `${id}@example.com` } },
+      consentBody(),
+    );
+    assertEquals(r.status, 200, `${id} ${r.text}`);
+    assertEquals(
+      footprintReads(r.state).map((c) => c.params.p_user_id),
+      [id],
+      id,
+    );
+  }
 });
 
 Deno.test("前綴位置（D28）：足跡接在穩定前綴最後面，Claude 那一發的 cache_control 那段就以它結尾", async () => {
