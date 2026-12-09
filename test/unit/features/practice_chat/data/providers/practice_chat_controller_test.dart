@@ -2638,6 +2638,167 @@ void main() {
     });
   });
 
+  // ── #174：任何一條路登出，練習室的本機資料清完就讓聊天控制器重建；舊控制器晚回來的工作不寫回手機 ──
+  group('#174 登出清過本機資料 → 聊天控制器重建、舊控制器不再寫手機', () {
+    late StreamController<int> clears;
+    late int epoch;
+
+    setUp(() {
+      clears = StreamController<int>.broadcast();
+      epoch = 0;
+    });
+
+    tearDown(() async {
+      await clears.close();
+    });
+
+    ProviderContainer makeContainer() {
+      final container = ProviderContainer(
+        overrides: [
+          practiceSessionRepositoryProvider.overrideWithValue(repo),
+          practiceChatApiServiceProvider.overrideWithValue(api),
+          practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
+          practicePendingHintStoreProvider
+              .overrideWithValue(InMemoryPracticePendingHintStore()),
+          practicePendingDrawStoreProvider
+              .overrideWithValue(InMemoryPracticePendingDrawStore()),
+          practiceAppliedHintStoreProvider
+              .overrideWithValue(InMemoryPracticeAppliedHintStore()),
+          analysisHistoryRepositoryProvider.overrideWithValue(history),
+          practiceLocalDataClearsProvider.overrideWithValue(clears.stream),
+          practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+        ],
+      );
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    Future<void> settle() async {
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    PracticeSession openSession(String id) => PracticeSession(
+          id: id,
+          createdAt: DateTime(2026, 12, 9, 10),
+          aiReplyCount: 1,
+          messages: const [
+            PracticeMessage(role: 'user', text: '嗨'),
+            PracticeMessage(role: 'ai', text: '嗯？'),
+          ],
+        );
+
+    test('清完的通知一到，控制器整個換新；新的控制器從清乾淨的手機讀，不接回上一個帳號的那一場', () async {
+      await repo.save(openSession('account-a-open'));
+      final container = makeContainer();
+      final sub = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(sub.close);
+      final before = container.read(practiceChatControllerProvider.notifier);
+      expect(container.read(practiceChatControllerProvider).sessionId,
+          'account-a-open');
+
+      // 登出：先清手機，清完才通知。
+      epoch++;
+      await box.clear();
+      clears.add(1);
+      await settle();
+
+      final after = container.read(practiceChatControllerProvider.notifier);
+      expect(identical(before, after), isFalse);
+      expect(before.mounted, isFalse, reason: '舊的控制器要丟掉');
+      final state = container.read(practiceChatControllerProvider);
+      expect(state.sessionId, isNot('account-a-open'));
+      expect(state.messages, isEmpty);
+      expect(state.drawStatus, PracticeDrawStatus.locked);
+    });
+
+    test('舊控制器的對話在登出清完之後才回來：不把上一個帳號的場次寫回手機', () async {
+      final container = makeContainer();
+      final sub = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(sub.close);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      await controller.drawNewPracticeGirl();
+      expect(controller.currentState.drawStatus, PracticeDrawStatus.revealed);
+
+      final gate = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => gate.future;
+      final sending = controller.sendMessage('嗨');
+      await settle();
+
+      // 等回覆的時候登出（分析頁「重新登入」也一樣）：手機清掉，世代往前。
+      epoch++;
+      await box.clear();
+      gate.complete(reply());
+      await sending;
+      await settle();
+
+      expect(box.isEmpty, isTrue, reason: '剛清掉的場次被寫回去，下一個帳號在「最近練習」會看到');
+    });
+
+    test('登出時對話還在路上（整條路）：清完、通知一到控制器就換新，舊的那則晚回來不寫手機、不弄髒新的控制器', () async {
+      final container = makeContainer();
+      final sub = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(sub.close);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      await controller.drawNewPracticeGirl();
+
+      final gate = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => gate.future;
+      final sending = controller.sendMessage('嗨');
+      await settle();
+
+      // 登出：世代往前、手機清掉（場次與草稿），清完才通知。
+      epoch++;
+      await box.clear();
+      await draftStore.clear();
+      clears.add(1);
+      await settle();
+      expect(controller.mounted, isFalse, reason: '舊的控制器要丟掉');
+
+      gate.complete(reply());
+      await sending;
+      await settle();
+
+      expect(box.isEmpty, isTrue);
+      final fresh = container.read(practiceChatControllerProvider);
+      expect(fresh.messages, isEmpty);
+      expect(fresh.drawStatus, PracticeDrawStatus.locked);
+    });
+
+    test('沒有清過：同一個控制器照常存場次（不影響正常使用）', () async {
+      final container = makeContainer();
+      final sub = container.listen(practiceChatControllerProvider, (_, __) {});
+      addTearDown(sub.close);
+      final controller =
+          container.read(practiceChatControllerProvider.notifier);
+      await controller.drawNewPracticeGirl();
+      api.sendHandler = (_, {profile}) async => reply();
+
+      await controller.sendMessage('嗨');
+      await settle();
+
+      expect(box.values.map((s) => s.id), [controller.currentState.sessionId]);
+    });
+
+    test('「最近練習」：清完的通知一到就重讀，不留上一個帳號的列表', () async {
+      await repo.save(openSession('account-a-open'));
+      final container = makeContainer();
+      final sub = container.listen(recentPracticeSessionsProvider, (_, __) {});
+      addTearDown(sub.close);
+      expect(container.read(recentPracticeSessionsProvider).map((s) => s.id),
+          ['account-a-open']);
+
+      await box.clear();
+      clears.add(1);
+      await settle();
+
+      expect(container.read(recentPracticeSessionsProvider), isEmpty);
+    });
+  });
+
   // ── 方案換了就重抓翻牌額度（2026-10-30 dogfood：剛買 Essential 又被送回付費頁）──
   group('方案換了 → provider 重抓這一窗的翻牌額度', () {
     late _SwitchableSubscriptionNotifier subscription;

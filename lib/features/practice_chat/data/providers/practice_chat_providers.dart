@@ -22,11 +22,13 @@ import '../../domain/entities/practice_moment_post.dart';
 import '../../domain/entities/practice_profile.dart';
 import '../../domain/entities/practice_session.dart';
 import '../repositories/practice_draw_draft_store.dart';
+import '../repositories/practice_local_data_fence.dart';
 import '../repositories/practice_pending_draw_store.dart';
 import '../repositories/practice_pending_debrief_store.dart';
 import '../repositories/practice_pending_hint_store.dart';
 import '../repositories/practice_session_repository.dart';
 import '../services/practice_chat_api_service.dart';
+import '../services/practice_sign_out_cleanup.dart';
 
 /// 一場練習最多 20 則 AI 回覆（與伺服器 MAX_AI_REPLIES 同步）。
 const int kMaxPracticeAiReplies = 20;
@@ -3208,6 +3210,18 @@ final practicePendingDrawStoreProvider =
   return HivePracticePendingDrawStore(() => StorageService.settingsBox);
 });
 
+/// 本機資料的世代（[StorageService.localDataEpoch]，#174）：聊天控制器建立時記下來，之後登出、刪帳號清過本機
+/// 資料，這個控制器還在路上的工作就不再寫手機（[PracticeLocalDataFence]）。
+final practiceLocalDataEpochProvider = Provider<int Function()>((ref) {
+  return () => StorageService.localDataEpoch;
+});
+
+/// 練習室的本機資料每清完一次就送一次（任何一條路登出、App 啟動時沒有人登入；[PracticeSignOutCleanup]，
+/// #174）。聊天控制器與「最近練習」聽它重建。
+final practiceLocalDataClearsProvider = Provider<Stream<int>>((ref) {
+  return PracticeSignOutCleanup.clears;
+});
+
 /// 登入者 id 的正規化：null、空字串、只有空白都當成未登入（null）。生活圈拿登入者比對
 /// 「這份內容是誰的」，空白的 id 不能變成一個永遠對不上的帳號（#138 主審第 2 輪 P3）。
 String? practiceOwnerId(String? raw) =>
@@ -3413,13 +3427,32 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
   } catch (e) {
     debugPrint('AnalysisHistory repository unavailable: $e');
   }
+  // 這個控制器建立時的本機資料世代（#174）：之後任何一條路登出清過本機資料，它還在路上的工作（拆解卡、提示、
+  // 對話晚回來）就不再寫手機，剛清掉的場次不會被寫回去、讓下一個帳號看到。
+  final localDataFence =
+      PracticeLocalDataFence(ref.read(practiceLocalDataEpochProvider));
   final controller = PracticeChatController(
     api: ref.read(practiceChatApiServiceProvider),
-    repository: repository,
-    draftStore: ref.read(practiceDrawDraftStoreProvider),
-    pendingHintStore: ref.read(practicePendingHintStoreProvider),
-    pendingDrawStore: ref.read(practicePendingDrawStoreProvider),
-    appliedHintStore: ref.read(practiceAppliedHintStoreProvider),
+    repository: FencedPracticeSessionRepository(
+      repository,
+      () => localDataFence.isStale,
+    ),
+    draftStore: FencedPracticeDrawDraftStore(
+      ref.read(practiceDrawDraftStoreProvider),
+      localDataFence,
+    ),
+    pendingHintStore: FencedPracticePendingHintStore(
+      ref.read(practicePendingHintStoreProvider),
+      localDataFence,
+    ),
+    pendingDrawStore: FencedPracticePendingDrawStore(
+      ref.read(practicePendingDrawStoreProvider),
+      localDataFence,
+    ),
+    appliedHintStore: FencedPracticeAppliedHintStore(
+      ref.read(practiceAppliedHintStoreProvider),
+      localDataFence,
+    ),
     initialSession: _latestOpenPracticeSession(repository.recentSessions()),
     onUsageSynced: ({required monthlyRemaining, required dailyRemaining}) {
       ref.read(subscriptionProvider.notifier).syncUsageFromServer(
@@ -3443,12 +3476,22 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
       if (previous != next) unawaited(controller.refreshDrawQuotaForNewTier());
     },
   );
+  // 練習室的本機資料清完（任何一條路登出、App 啟動時沒有人登入）就整個重建（#174）：上一個帳號的場次與畫面狀態
+  // 不留在記憶體裡；清完才重建，新的控制器從清乾淨的手機讀，不會把上一個帳號的那一場接回來。
+  final clears = ref
+      .read(practiceLocalDataClearsProvider)
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(clears.cancel);
   return controller;
 });
 
-/// 最近 5 場練習（read-only 歷史）。
+/// 最近 5 場練習（read-only 歷史）。練習室的本機資料清完就重讀（#174）。
 final recentPracticeSessionsProvider =
     Provider.autoDispose<List<PracticeSession>>((ref) {
+  final clears = ref
+      .read(practiceLocalDataClearsProvider)
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(clears.cancel);
   return ref.read(practiceSessionRepositoryProvider).recentSessions();
 });
 
