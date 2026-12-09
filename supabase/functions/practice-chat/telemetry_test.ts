@@ -156,6 +156,13 @@ Deno.test("classifyPracticeGenerationFailure maps errors to stable buckets", () 
     [new Error("debrief_internal_label_leak"), "visible_text_guard"],
     [new Error("hint_canned_visible_text"), "visible_text_guard"],
     [new SyntaxError("Unexpected token '<'"), "invalid_json"],
+    // #175 主審第 2 輪 P1：供應商回了不是 JSON 的內容改丟固定代碼。原本的 SyntaxError 照舊
+    // 是 invalid_json；單發管線（hint／debrief）攤平成一般 Error 之後也一樣，不落到
+    // provider_error（那會被當成傳輸問題引導重試）。
+    [new SyntaxError("claude_invalid_json"), "invalid_json"],
+    [new SyntaxError("deepseek_invalid_json"), "invalid_json"],
+    [new Error("claude_invalid_json"), "invalid_json"],
+    [new Error("deepseek_invalid_json"), "invalid_json"],
     [
       new Error(
         "semantic_adjudication_failed:semantic_adjudication_invalid_json",
@@ -411,6 +418,8 @@ Deno.test("practice failure codes require a known machine-code prefix", () => {
       "debrief_l4_unsafe",
       "claude_timeout",
       "claude_http_500",
+      "claude_invalid_json",
+      "deepseek_invalid_json",
       "deepseek_max_tokens",
       "deepseek_timeout",
       "invalid_personaid",

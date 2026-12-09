@@ -650,3 +650,72 @@ Deno.test("Phase 4.5b：callClaude 帶 systemCachePrefix 時送出兩個 system 
   assertEquals(split[1].cache_control, undefined);
   assertEquals(split[0].text + split[1].text, args.messages[0].content);
 });
+
+// ── #175 主審第 2 輪 P1：HTTP 200 但回應不是 JSON ─────────────────────────────
+
+Deno.test("callClaude：HTTP 200 但回應不是 JSON 時丟固定代碼 claude_invalid_json（型別仍是 SyntaxError），不摘錄回應原文、不記帳", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response("她說公館巷子裡那間 {不是 JSON", { status: 200 }),
+    );
+  let usageCalls = 0;
+  try {
+    const error = await assertRejects(
+      () =>
+        callClaude({
+          apiKey: "test-key",
+          model: "claude-test",
+          messages: [{ role: "user", content: "hello" }],
+          maxTokens: 100,
+          temperature: 0.2,
+          timeoutMs: 1_000,
+          onUsage: () => {
+            usageCalls++;
+          },
+        }),
+      SyntaxError,
+    );
+    // 原生訊息是「Unexpected token '她', "她說公館巷子裡那間 {..." is not valid JSON」。
+    assertEquals(error.message, "claude_invalid_json");
+    assertEquals(error.message.includes("公館"), false);
+    assertEquals(usageCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("callClaude：讀回應內容時逾時照舊是 claude_timeout，不會被改成 claude_invalid_json", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (_input, init) => {
+    // 標頭已經回來（200），內容讀到一半時逾時：跟真的 fetch 一樣，abort 讓內容串流以
+    // AbortError 結束。
+    const signal = (init as { signal?: AbortSignal } | undefined)?.signal;
+    const body = new ReadableStream({
+      start(controller) {
+        signal?.addEventListener(
+          "abort",
+          () => controller.error(signal.reason),
+        );
+      },
+    });
+    return Promise.resolve(new Response(body, { status: 200 }));
+  };
+  try {
+    const error = await assertRejects(
+      () =>
+        callClaude({
+          apiKey: "test-key",
+          model: "claude-test",
+          messages: [{ role: "user", content: "hello" }],
+          maxTokens: 100,
+          temperature: 0.2,
+          timeoutMs: 10,
+        }),
+      Error,
+    );
+    assertEquals(error.message, "claude_timeout");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
