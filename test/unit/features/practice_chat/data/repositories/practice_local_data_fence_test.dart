@@ -1,8 +1,11 @@
 // 聊天控制器建立之後，任何一條路登出清過本機資料（世代變了），這個控制器還在路上的工作就不再寫手機（#174）：
 // 剛清掉的場次不會被寫回去、讓下一個帳號在「最近練習」看到。讀取照舊；提示與套用過的提示「存不進去」要讓控制器
 // 看得到（丟例外），控制器才不會在登出後送出要扣額的提示。
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_local_data_fence.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
@@ -13,6 +16,16 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_draw_dr
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
+
+import '../../../../../helpers/memory_analysis_history_repository.dart';
+
+/// 練習紀錄有變動就送一次（報告頁聽它重讀）。
+class _WatchableHistory extends MemoryAnalysisHistoryRepository {
+  final changes = StreamController<void>.broadcast();
+
+  @override
+  Stream<void> watchChanges() => changes.stream;
+}
 
 PracticeDrawDraft _draft(String sessionId) => PracticeDrawDraft(
       sessionId: sessionId,
@@ -196,5 +209,65 @@ void main() {
     expect(store.load('s')?.turns, [
       {'text': 'a'},
     ]);
+  });
+
+  test('練習歷史事件：清過之後寫入略過，讀取、聽變動、清除照舊', () async {
+    var epoch = 0;
+    final inner = _WatchableHistory();
+    addTearDown(inner.changes.close);
+    final history = FencedAnalysisHistoryRepository(
+      inner,
+      PracticeLocalDataFence(() => epoch),
+    );
+    AnalysisHistoryEvent event(String sessionId) =>
+        AnalysisHistoryEvent.practice(
+          id: AnalysisHistoryEvent.practiceEventId(sessionId),
+          createdAt: DateTime.utc(2026, 12, 9, 10),
+          profileId: 'practice_girl_005',
+          temperatureScore: 60,
+          practiceSessionId: sessionId,
+        );
+
+    await history.append(event('a-1'));
+    await history.append(AnalysisHistoryEvent.analyze(
+      id: 'analyze-1',
+      createdAt: DateTime.utc(2026, 12, 9, 9),
+      conversationId: 'conversation-1',
+    ));
+    expect(inner.events.map((e) => e.id), [
+      AnalysisHistoryEvent.practiceEventId('a-1'),
+      'analyze-1',
+    ]);
+
+    epoch++;
+    await history.append(event('a-2'));
+    expect(
+        inner.events
+            .where((e) => e.kind == AnalysisHistoryKind.practice)
+            .map((e) => e.practiceSessionId),
+        ['a-1'],
+        reason: '清過之後不補寫練習紀錄（刪帳號剛把練習紀錄清掉，不能再留下這一筆）');
+    expect(history.listRecent().map((e) => e.id), [
+      AnalysisHistoryEvent.practiceEventId('a-1'),
+      'analyze-1',
+    ]);
+    expect(
+      history
+          .listByKind(AnalysisHistoryKind.practice)
+          .map((e) => e.practiceSessionId),
+      ['a-1'],
+    );
+    expect(history.listByConversation('conversation-1').map((e) => e.id),
+        ['analyze-1']);
+
+    var changes = 0;
+    final watching = history.watchChanges().listen((_) => changes++);
+    addTearDown(watching.cancel);
+    inner.changes.add(null);
+    await Future<void>.delayed(Duration.zero);
+    expect(changes, 1);
+
+    await history.clearAll();
+    expect(inner.events, isEmpty);
   });
 }

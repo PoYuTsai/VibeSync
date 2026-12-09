@@ -3463,7 +3463,9 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     onProfileUnlocked: (profileId) {
       ref.read(practiceCollectionProvider.notifier).add(profileId);
     },
-    historyRepository: historyRepository,
+    historyRepository: historyRepository == null
+        ? null
+        : FencedAnalysisHistoryRepository(historyRepository, localDataFence),
     funnelTracker: ref.read(funnelTrackerProvider),
   );
   // 方案一換（剛買、升級、到期降級），這一窗的翻牌額度就跟伺服器重抓：圖鑑按翻牌前的

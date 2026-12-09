@@ -1,3 +1,5 @@
+import '../../../analysis_history/domain/entities/analysis_history_event.dart';
+import '../../../analysis_history/domain/repositories/analysis_history_repository.dart';
 import '../../domain/entities/practice_draw_draft.dart';
 import 'practice_draw_draft_store.dart';
 import 'practice_pending_debrief_store.dart';
@@ -148,4 +150,44 @@ class FencedPracticeAppliedHintStore implements PracticeAppliedHintStore {
       writerId: writerId,
     );
   }
+}
+
+/// 練習歷史事件（報告頁的練習紀錄）：清過之後的寫入略過（#174 預審 P3-3），讀取、清除照舊交給原本的 repository。
+/// 舊控制器的拆解卡在登出、刪帳號清完之後才回來時，場次已經不落地，這一場的練習紀錄也不補寫：刪帳號剛把練習紀錄
+/// 整個清掉，不能再留下這一筆。
+class FencedAnalysisHistoryRepository implements AnalysisHistoryRepository {
+  FencedAnalysisHistoryRepository(this._inner, this._fence);
+
+  final AnalysisHistoryRepository _inner;
+  final PracticeLocalDataFence _fence;
+
+  @override
+  List<AnalysisHistoryEvent> listRecent({int? limit}) =>
+      _inner.listRecent(limit: limit);
+
+  @override
+  List<AnalysisHistoryEvent> listByKind(
+    AnalysisHistoryKind kind, {
+    int? limit,
+  }) =>
+      _inner.listByKind(kind, limit: limit);
+
+  @override
+  List<AnalysisHistoryEvent> listByConversation(
+    String conversationId, {
+    int? limit,
+  }) =>
+      _inner.listByConversation(conversationId, limit: limit);
+
+  @override
+  Future<void> append(AnalysisHistoryEvent event) async {
+    if (_fence.isStale) return;
+    await _inner.append(event);
+  }
+
+  @override
+  Future<void> clearAll() => _inner.clearAll();
+
+  @override
+  Stream<void> watchChanges() => _inner.watchChanges();
 }
