@@ -656,7 +656,7 @@ const USER_UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const FETCH_FAILED =
   `TypeError: error sending request for url (https://abc.supabase.co/rest/v1/practice_profile_draw_events?select=profile_id&user_id=eq.${USER_UUID}&profile_id=eq.${GIRL}): client error (Connect)`;
 const FETCH_FAILED_REDACTED =
-  "TypeError: error sending request for url (<url>): client error (Connect)";
+  "TypeError: error sending request for url (<url> client error (Connect)";
 
 // 去識別本身（網址、uuid、160 字）在 logger_test.ts；這裡只驗查詢的三條錯誤路都有套用。
 

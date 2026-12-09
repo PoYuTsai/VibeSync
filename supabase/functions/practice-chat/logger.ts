@@ -13,61 +13,12 @@ const ERROR_TEXT_KEYS = ["error", "message", "failureClass"] as const;
 /**
  * 網址：`http://` 或 `https://` 到下一個空白為止。`//` 後面只剩整段最後的「…」不算網址：
  * 那是截斷時加的，不然截斷剛好停在 `https://` 後面時，再套一次會多換出一個 `<url>`。
+ *
+ * 網址後面沒有空白、直接接著的字會跟網址一起換掉，例如 `fetch (https://…):ECONNRESET`
+ * 只剩 `fetch (<url>`，錯誤碼也看不到。這是接受的取捨（#169 主審第 2 輪，Eric 2026-12-09
+ * 決定）：猜網址在外框哪裡結束的規則被主審找到漏洞，會把憑證與 id 留進 log，所以不猜。
  */
 const URL_PATTERN = /https?:\/\/(?!…$)\S+/giu;
-
-/** 網址前一個字是這些開頭外框時，外框的收尾符號跟後面緊接的文字（錯誤碼）要留著。 */
-const URL_ENCLOSURES: ReadonlyMap<string, string> = new Map([
-  ["(", ")"],
-  ["[", "]"],
-  ["{", "}"],
-  ["<", ">"],
-  ['"', '"'],
-  ["'", "'"],
-  ["`", "`"],
-]);
-
-/** 外框收尾之後那段帶這些網址結構字元時，可能還是網址的一部分：整段一起換掉，寧可多遮。 */
-const URL_SYNTAX = /[/?#=&%@]/u;
-
-/**
- * 網址在外框裡時，外框收在 `url` 的哪個位置，找不到回 -1。括號類取最後一個沒有配對的收尾
- * （網址路徑裡成對的括號不算）；引號類取最後一個同樣的引號（路徑裡的撇號不算）。
- */
-function enclosureEnd(url: string, opener: string, closer: string): number {
-  if (opener === closer) return url.lastIndexOf(closer);
-  let depth = 0;
-  let end = -1;
-  for (let i = 0; i < url.length; i++) {
-    if (url[i] === opener) {
-      depth++;
-    } else if (url[i] === closer) {
-      if (depth > 0) depth--;
-      else end = i;
-    }
-  }
-  return end;
-}
-
-/**
- * 網址換成 `<url>`。網址包在外框裡（例如 `fetch (https://…):ECONNRESET`）時只換到外框收尾
- * 之前，收尾符號和後面緊接的錯誤碼留著；沒有外框、找不到收尾，或收尾之後看起來還像網址，
- * 就跟原本一樣換到下一個空白。
- */
-function redactUrls(message: string): string {
-  return message.replace(
-    URL_PATTERN,
-    (url: string, at: number, whole: string) => {
-      const opener = whole[at - 1] ?? "";
-      const closer = URL_ENCLOSURES.get(opener);
-      if (closer === undefined) return "<url>";
-      const end = enclosureEnd(url, opener, closer);
-      if (end < 0) return "<url>";
-      const tail = url.slice(end);
-      return URL_SYNTAX.test(tail) ? "<url>" : `<url>${tail}`;
-    },
-  );
-}
 
 /**
  * 記進 log 之前把錯誤字串去識別：網址換成 `<url>`、uuid 換成 `<uuid>`，整段最多 160 字
@@ -75,7 +26,8 @@ function redactUrls(message: string): string {
  * `user_id=eq.<完整 uuid>`）；儲存空間的錯誤可能帶簽名網址。重複套用結果不變。
  */
 export function redactLoggedError(message: string): string {
-  const redacted = redactUrls(message)
+  const redacted = message
+    .replace(URL_PATTERN, "<url>")
     .replace(
       /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu,
       "<uuid>",
