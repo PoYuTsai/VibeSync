@@ -7812,6 +7812,47 @@ void main() {
       expect(f.quoteStartsNewSegment, isTrue);
     });
 
+    test('上一場被她封鎖、也看過拆解：付費也開新的一場（她不記得），不接著那一段', () async {
+      await repo.save(sessionWith(
+        id: 'blocked-10',
+        debriefSummary: '拆解完了',
+        messages: const [
+          PracticeMessage(role: 'user', text: '嗨'),
+          PracticeMessage(role: 'ai', text: kPracticeBlockedReplyText),
+        ],
+      ));
+      final paid = makeController();
+
+      expect(
+        paid.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true),
+        PracticeCircleQuoteOpen.fresh,
+      );
+      final s = paid.currentState;
+      expect(s.sessionId, isNot('blocked-10'));
+      expect(s.roundIndex, 1);
+      expect(s.messages, isEmpty);
+      expect(s.partnerBlocked, isFalse);
+      expect(s.pendingQuote, quote);
+      expect(s.quoteStartsNewSegment, isTrue);
+    });
+
+    test('上一場最後一句是他自己打的「（已封鎖）」：不算她封鎖，付費照樣接著上一段', () async {
+      await repo.save(sessionWith(
+        id: 'typed-10',
+        debriefSummary: '拆解完了',
+        messages: const [
+          PracticeMessage(role: 'ai', text: '嗯？'),
+          PracticeMessage(role: 'user', text: kPracticeBlockedReplyText),
+        ],
+      ));
+
+      expect(
+        makeController()
+            .openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true),
+        PracticeCircleQuoteOpen.continued,
+      );
+    });
+
     test('空場不算上一場；按「完成」收掉的場開新的一段', () async {
       await repo.save(sessionWith(id: 'empty-10', messages: const []));
       final c = makeController();

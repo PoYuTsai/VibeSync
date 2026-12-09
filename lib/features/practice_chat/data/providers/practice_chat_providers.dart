@@ -1727,8 +1727,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   ///
   /// - 跟她還有沒聊完的一場：接回那場，引用掛在輸入框上方（[resumed]）；已聊滿或被她封鎖
   ///   時引用先停著（輸入框鎖住、不顯示），畫面跳小視窗（[resumedEnded]）。
-  /// - 上一場已聊完（看過拆解）、付費：接著上一段，新的一輪、她記得（[continued]）。
-  /// - 其他（沒跟她聊過、免費用戶上一段已聊完）：開新的一場（[fresh]）。免費用戶的舊行為不變：
+  /// - 上一場已聊完（看過拆解）、付費：接著上一段，新的一輪、她記得（[continued]）。上一場是被她
+  ///   封鎖收尾的不接（#173 主審第 1 輪 P2）：接著那一段，最後一句還是「已封鎖」，畫面會鎖住。
+  /// - 其他（沒跟她聊過、免費用戶上一段已聊完、上一場被她封鎖）：開新的一場（[fresh]），
+  ///   資料卡寫她不記得上次。免費用戶的舊行為不變：
   ///   伺服器擋免費用戶接續（`decideContinuationGate`），要改得另開一張伺服器的 PR，等 Eric 決定。
   ///
   /// [entryOwner] 是帶引用進來的那一頁：那一頁離開時（[leaveCircleQuote]）丟掉還沒送出的引用。
@@ -1768,7 +1770,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       }
       return PracticeCircleQuoteOpen.resumed;
     }
-    if (isPaid && latest != null && latest.hasDebrief) {
+    if (isPaid &&
+        latest != null &&
+        latest.hasDebrief &&
+        !_sessionEndedBlocked(latest)) {
       resumeSession(latest);
       continueWithSamePartner(isPaid: true);
       _attachPendingQuote(usableQuote);
@@ -1782,6 +1787,14 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
     }
     return PracticeCircleQuoteOpen.fresh;
+  }
+
+  /// 這一場最後是她的「已封鎖」（跟 [PracticeChatState.partnerBlocked] 從訊息推回來的一樣）。
+  static bool _sessionEndedBlocked(PracticeSession session) {
+    final messages = session.messages;
+    return messages.isNotEmpty &&
+        messages.last.role == 'ai' &&
+        messages.last.text.trim() == kPracticeBlockedReplyText;
   }
 
   /// 小視窗的「開新的一場回這則」：接回的那場已聊滿或被封鎖時，開新的一場、她不記得上次。
