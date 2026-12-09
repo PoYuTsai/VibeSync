@@ -13,6 +13,7 @@
 - Eric 對過第 1 項的程式（換入口只累加 `_quoteEntryGeneration`，正式提示檢查的是 `_hintGeneration`）與第 2 項的存檔格式（`PracticePendingHint` 沒有登入者欄位），成立。第 2 項裡「B 接得到 A 的場次」是這張之前就有的行為，另開 issue 查；這張只把新加的引用資料綁上帳號。第 4 項碰到專案規則「免費用戶額度沒有真的用完之前不能擋」，當成必修。
 - Bruce 選「#169 修完接著修 #173」：8 項都在這張修，每一項各自 commit、各自補測試與變異測試。修正送同一位主審看差異（第 2 輪）。
 - Bruce 另外選定三件：第 7 項「直接開新的一場」；已經顯示在畫面上的提示，換了貼文「留著，他自己決定」；封鎖後拆解卡上的「續聊同一位」卡住（main 原本就有）「另開一張小 PR 修」。
+- 這段時間 main 合了 #168、#172 與 #169（`d1fe303`），跟這張在規格與 runbook 各有一處文字衝突（修訂三十八與四十二加在同一個位置；「停止私訊引用」那一列兩邊各補了一句）：把 main 合進來（`6414c178`），只動衝突的那兩處、兩邊都保留。main 這段只改了伺服器與文件，沒有動到 App 的程式與測試。
 
 | # | 等級 | 問題 | 處理 |
 | --- | --- | --- | --- |
@@ -34,7 +35,7 @@
 
 ### 修正之後的驗證
 
-- 每一項各自 commit（第 3、4 項各兩筆），共 10 筆：`8d742269` 到 `147ac7cd`；規格、runbook 與這份紀錄另一筆。
+- 每一項各自 commit（第 3、4 項各兩筆），共 10 筆：`8d742269` 到 `147ac7cd`；規格、runbook 與這份紀錄另一筆（`b475572e`），合併 main 一筆（`6414c178`）。
 - 變異測試 86 個全數抓到（每次把程式改壞一處，看測試抓不抓得到）：第 1 項 11 個、第 2 項 9 個、第 3 項 33 個、第 4 項 18 個、第 5 項 8 個、第 6 項 2 個、第 7 項 2 個、第 8 項 3 個。第 3 項第一次跑有 1 個沒抓到（串詳情的 ✈︎ 改回看自己那一份）：導航那一層按下去之後會再看一次共用的開關，結果一樣不帶引用；補上「不先查場次」的斷言之後抓到。
-- `flutter analyze` 整個專案沒有問題。練習室與訂閱的測試（`test/features/practice_chat`、`test/unit/features/practice_chat`、`test/widget/features/practice_chat`、`test/unit/features/subscription`、`test/widget/features/subscription`）在 `147ac7cd` 跑 1667 條，全數通過。
+- `flutter analyze` 整個專案沒有問題。練習室與訂閱的測試（`test/features/practice_chat`、`test/unit/features/practice_chat`、`test/widget/features/practice_chat`、`test/unit/features/subscription`、`test/widget/features/subscription`）在 `147ac7cd` 跑 1667 條，全數通過。合併 main 之後 App 的程式與測試沒有變，這個結果照用；伺服器的部分由 PR 的 CI 重跑。
 - 沒做：真機、真模型、正式旗標。這一輪沒有改伺服器，不用部署。
