@@ -30,9 +30,12 @@ class _MemoryOwnerStore implements PracticeDataOwnerStore {
 
 /// 一個可以控制的環境：登入的人、登入事件、清理（可以卡住、可以失敗）。
 class _Harness {
-  _Harness({this.user, String? owner}) : owner = _MemoryOwnerStore(owner);
+  /// [syncAuth]：登入事件當場（同步）送到關卡，用來測事件剛好落在某一步之間。
+  _Harness({this.user, String? owner, bool syncAuth = false})
+      : owner = _MemoryOwnerStore(owner),
+        auth = StreamController<AuthState>.broadcast(sync: syncAuth);
 
-  final auth = StreamController<AuthState>.broadcast();
+  final StreamController<AuthState> auth;
   String? user;
   final _MemoryOwnerStore owner;
   var clears = 0;
@@ -189,6 +192,31 @@ void main() {
         PracticeDataStatus.syncing,
         PracticeDataStatus.ready,
       ]);
+    });
+
+    test('上一輪比對剛跑完、還沒收尾時換成 B：事件一到也當場鎖住，不等下一輪比對', () async {
+      final h = _Harness(user: 'user-a', owner: 'user-a', syncAuth: true);
+      addTearDown(h.dispose);
+      await h.start();
+      expect(h.gate.access.isReady, isTrue);
+
+      // 再試一次：主人對得上、不用等，這一輪當場比完，但要到下一個 microtask 才收尾。
+      final retried = h.gate.retry();
+      h.clearGate = Completer<void>();
+      h.user = 'user-b';
+      h.emit(AuthChangeEvent.signedIn);
+      // A 的控制器在事件送到的當下就要過期，不能等收尾之後的下一輪比對才鎖。
+      expect(h.gate.access.status, PracticeDataStatus.syncing);
+      expect(h.gate.access.ownerId, isNull);
+
+      await _settle();
+      expect(h.clears, 1);
+      expect(h.owner.value, 'user-a');
+      h.clearGate!.complete();
+      await retried;
+      expect(h.owner.value, 'user-b');
+      expect(h.gate.access.ownerId, 'user-b');
+      expect(h.gate.access.isReady, isTrue);
     });
 
     test('同一個帳號換 token、更新資料、重複登入事件：不清、世代不變', () async {

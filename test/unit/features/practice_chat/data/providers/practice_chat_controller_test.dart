@@ -3145,6 +3145,7 @@ void main() {
     late PracticeSessionCredentials? credentials;
     late _GatedPendingHintStore pendingHints;
     late _GatedPendingDebriefStore pendingDebriefs;
+    late int epoch;
 
     setUp(() {
       gate = _FakeDataGate();
@@ -3152,6 +3153,7 @@ void main() {
       credentials = accountA;
       pendingHints = _GatedPendingHintStore();
       pendingDebriefs = _GatedPendingDebriefStore();
+      epoch = 0;
     });
 
     tearDown(() async {
@@ -3185,6 +3187,7 @@ void main() {
               .overrideWithValue(InMemoryPracticeAppliedHintStore()),
           practicePendingDebriefStoreProvider
               .overrideWithValue(pendingDebriefs),
+          practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
           analysisHistoryRepositoryProvider.overrideWithValue(history),
         ],
       );
@@ -3300,6 +3303,20 @@ void main() {
       pendingDebriefs.release.complete();
       await ending;
 
+      expect(sentWithMode('debrief'), isEmpty);
+    });
+
+    test('練習室資料清過（世代往前、控制器還在）之後才結束：拆解卡的待重送紀錄寫不進手機，也不送', () async {
+      await saveAssistedOpenSession('account-a-debrief');
+      final controller = controllerOf(makeContainer());
+      epoch++;
+      pendingDebriefs.release.complete();
+
+      await controller.endPractice();
+
+      // 待重送紀錄跟其他存檔一樣經過這個控制器的關：過期了寫不進去，上一個帳號的紀錄不會留在手機上。
+      expect(pendingDebriefs.saveStarted.isCompleted, isFalse);
+      expect(pendingDebriefs.load(), isNull);
       expect(sentWithMode('debrief'), isEmpty);
     });
 
