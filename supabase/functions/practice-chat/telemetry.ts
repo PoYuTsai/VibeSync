@@ -84,10 +84,21 @@ export interface PracticeAiLogRow {
   error_message: string | null;
 }
 
-export interface PracticeRejectedCandidate {
+export type PracticeRejectedCandidate =
+  | { model: string; code: string; raw: string }
+  | PracticeRejectedCandidateWithoutRaw;
+
+/**
+ * 這一發的 prompt 放了她的生活圈貼文（PR-9b 私訊引用）時，被打回的候選不存原文：
+ * 原文可能抄了貼文，存進來貼文就跟著使用者的生成紀錄一起留下（#168 主審第 1 輪
+ * P2）。只留模型、代碼與原文長度（runSingleShot 已截過的長度）；`rawOmitted` 寫明
+ * 為什麼沒有原文。
+ */
+export interface PracticeRejectedCandidateWithoutRaw {
   model: string;
   code: string;
-  raw: string;
+  rawLength: number;
+  rawOmitted: "quoted_moment";
 }
 
 const FAILURE_CLASS_SET = new Set<string>(
@@ -280,6 +291,11 @@ export function buildPracticeAiLogRow(input: {
     code?: unknown;
     raw?: unknown;
   }[];
+  /**
+   * 這一發的 prompt 放了引用的貼文時傳 "quoted_moment"：候選照樣記，但不存原文，
+   * 只留長度（見 PracticeRejectedCandidateWithoutRaw）。沒傳時跟原本一樣。
+   */
+  rejectedRawOmitted?: "quoted_moment";
 }): PracticeAiLogRow {
   const telemetry = buildPracticeGenerationTelemetry(input.telemetry);
   const attempt = telemetry.attempt ?? 1;
@@ -307,7 +323,10 @@ export function buildPracticeAiLogRow(input: {
         : {}),
     },
     response_body: failed
-      ? normalizeRejectedCandidates(input.rejectedCandidates ?? [])
+      ? normalizeRejectedCandidates(
+        input.rejectedCandidates ?? [],
+        input.rejectedRawOmitted,
+      )
       : null,
     error_message: errorCode === null
       ? null
@@ -318,18 +337,30 @@ export function buildPracticeAiLogRow(input: {
 const REJECTED_CANDIDATE_MAX_COUNT = 4;
 const REJECTED_CANDIDATE_RAW_MAX_LENGTH = 2000;
 
-/** 只留帶 raw 的 gate 打回（transport 失敗沒有候選原文），截斷防巨列。 */
+/**
+ * 只留帶 raw 的 gate 打回（transport 失敗沒有候選原文），截斷防巨列。
+ * `rawOmitted` 有值時挑法、上限都一樣，只是原文換成長度（#168 主審第 1 輪 P2）。
+ */
 function normalizeRejectedCandidates(
   values: readonly { model?: unknown; code?: unknown; raw?: unknown }[],
+  rawOmitted?: "quoted_moment",
 ): { rejectedCandidates: PracticeRejectedCandidate[] } | null {
   const candidates: PracticeRejectedCandidate[] = [];
   for (const value of values) {
     if (typeof value?.raw !== "string" || value.raw.length === 0) continue;
-    candidates.push({
-      model: typeof value.model === "string" ? value.model.slice(0, 60) : "",
-      code: typeof value.code === "string" ? value.code.slice(0, 160) : "",
-      raw: value.raw.slice(0, REJECTED_CANDIDATE_RAW_MAX_LENGTH),
-    });
+    const model = typeof value.model === "string"
+      ? value.model.slice(0, 60)
+      : "";
+    const code = typeof value.code === "string" ? value.code.slice(0, 160) : "";
+    candidates.push(
+      rawOmitted === "quoted_moment"
+        ? { model, code, rawLength: value.raw.length, rawOmitted }
+        : {
+          model,
+          code,
+          raw: value.raw.slice(0, REJECTED_CANDIDATE_RAW_MAX_LENGTH),
+        },
+    );
     if (candidates.length >= REJECTED_CANDIDATE_MAX_COUNT) break;
   }
   return candidates.length > 0 ? { rejectedCandidates: candidates } : null;

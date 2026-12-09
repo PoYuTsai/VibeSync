@@ -109,15 +109,16 @@ export interface PracticeChatRequest {
    */
   acceptsNoPasteableHint?: boolean;
   /**
-   * 生活圈私訊引用（PR-9a，規格 9.2）：他回的那則她的貼文的鍵。只在 chat 收；不是
-   * 字串、空字串或太長一律當作沒帶，不回 400（新 client 打到舊行為也不會壞）。
-   * 作者、抽卡、貼文與時間由 handler 在旗標開著時自己查（circle_dm_quote.ts），
-   * 旗標關著時完全不用。
+   * 生活圈私訊引用（規格 9.2）：他回的那則她的貼文的鍵。chat（PR-9a）、hint 與
+   * debrief（PR-9b）都收；不是字串、空字串或太長一律當作沒帶，不回 400（新 client
+   * 打到舊行為也不會壞）。作者、抽卡、貼文與時間由 handler 在旗標開著時自己查
+   * （circle_dm_quote.ts），旗標關著時完全不用。
    */
   quotedMomentRef?: string;
   /**
-   * 這一則就是回貼文的那則。只在帶了 `quotedMomentRef` 而且值是 true 時才有；沒帶
-   * 或其他值都當作「稍早回過」。
+   * chat：這一則就是回貼文的那則。hint：他接下來要送的那則就是回貼文的那則（引用列
+   * 還掛著、還沒送）。只在帶了 `quotedMomentRef`、值是 true、而且不是 debrief 時才有；
+   * 沒帶或其他值都當作「稍早回過」。
    */
   quotedMomentFresh?: true;
 }
@@ -372,14 +373,16 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
 
   const acceptsNoPasteableHint = raw.acceptsNoPasteableHint === true;
 
-  // 生活圈私訊引用（PR-9a）：只在 chat 收，格式不對一律當作沒帶（不回 400）。
-  // 鍵本身對不對、是不是抽過的她，由 handler 在旗標開著時查。
-  const quotedMomentRef = mode === "chat" &&
-      typeof raw.quotedMomentRef === "string" &&
+  // 生活圈私訊引用（chat 是 PR-9a，hint 與 debrief 是 PR-9b）：三種 mode 都收，格式
+  // 不對一律當作沒帶（不回 400）。鍵本身對不對、是不是抽過的她，由 handler 在旗標開著
+  // 時查。debrief 不收 fresh（拆解時每一則都已經送出，只有「稍早回過」）。
+  const quotedMomentRef = typeof raw.quotedMomentRef === "string" &&
       raw.quotedMomentRef.length > 0 &&
       raw.quotedMomentRef.length <= MAX_QUOTED_MOMENT_REF_LEN
     ? raw.quotedMomentRef
     : undefined;
+  const quotedMomentFresh = quotedMomentRef !== undefined &&
+    mode !== "debrief" && raw.quotedMomentFresh === true;
 
   let prefetch: boolean | undefined;
   if (raw.prefetch !== undefined) {
@@ -492,9 +495,7 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
     ...(quotedMomentRef !== undefined
       ? {
         quotedMomentRef,
-        ...(raw.quotedMomentFresh === true
-          ? { quotedMomentFresh: true as const }
-          : {}),
+        ...(quotedMomentFresh ? { quotedMomentFresh: true as const } : {}),
       }
       : {}),
   };

@@ -54,6 +54,13 @@
 #   herCircleOpening 段落與分類器清單；circle_dm_quote_handler_test.ts 從 HTTP 請求驗到 system prompt 與
 #   逐輪分類器（旗標關時帶不帶引用逐位元組一樣、查不到照常聊天、1.5 秒逾時）。請求欄位的驗證在
 #   practice-chat/validate_test.ts，這支從這張起也進清單（之前 practice-chat 的請求驗證在 CI 沒有守門）。
+# - 生活圈 PR-9b 的私訊引用（教練提示與拆解卡）：上面兩支多了提示與拆解卡的段落，以及從 HTTP 請求驗到
+#   提示與拆解卡的 prompt、事實證據與 grounding（旗標關時逐位元組一樣、重播不查、限流、逾時）。提示 prompt
+#   的段落位置、事實證據與 grounding 的純函式測試在 practice-chat/hint_test.ts，這支從這張起也進清單
+#   （之前教練提示的 prompt 與品質門在 CI 沒有守門）。
+# - #168 主審第 1 輪的修正：叫模型之前還能等引用多久（practice-chat/single_shot_test.ts）與放了貼文的那一發
+#   失敗時不存候選原文（practice-chat/telemetry_test.ts），這兩支從這張起也進清單（之前單發的時間預算與
+#   ai_logs 失敗列的格式在 CI 沒有守門）。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
@@ -65,6 +72,8 @@
 # - tools/circle-reply-sample/run_test.ts 守生活圈 AI 回覆的離線抽檢工具（PR-7c，規格 16）：200 則情境接得上、
 #   組得出 prompt、不含決策閘會擋的字；真跑的付費閘門與預算守門；dry-run 不連網、整條走 production 的生成。
 #   不寫檔；也放在 tools/，不會觸發 Edge 部署。
+# - practice-chat 的 log：logger_test.ts 驗 error、message、failureClass 這三個放錯誤字串的欄位，記之前
+#   先把網址與 uuid 換掉、最多 160 字；其他欄位（例如 sessionId）與沒有要換的 log 逐位元組不變。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -115,6 +124,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/visible_text_guard_test.ts \
   supabase/functions/practice-chat/moments_memory_test.ts \
   supabase/functions/practice-chat/time_context_test.ts \
+  supabase/functions/practice-chat/logger_test.ts \
   supabase/functions/practice-chat/index_test.ts \
   supabase/functions/practice-chat/free_trial_test.ts \
   supabase/functions/practice-chat/agency_flag_off_equivalence_test.ts \
@@ -123,6 +133,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/prompt_test.ts \
   supabase/functions/practice-chat/practice_persona_test.ts \
   supabase/functions/practice-chat/validate_test.ts \
+  supabase/functions/practice-chat/hint_test.ts \
   supabase/functions/practice-chat/circle_content_types_test.ts \
   supabase/functions/practice-chat/circle_roster_test.ts \
   supabase/functions/practice-chat/circle_viral_posts_test.ts \
@@ -154,6 +165,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_activity_test.ts \
   supabase/functions/practice-chat/circle_dm_quote_test.ts \
   supabase/functions/practice-chat/circle_dm_quote_handler_test.ts \
+  supabase/functions/practice-chat/single_shot_test.ts \
+  supabase/functions/practice-chat/telemetry_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \

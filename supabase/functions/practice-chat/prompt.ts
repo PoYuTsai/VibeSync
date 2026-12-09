@@ -1624,6 +1624,12 @@ export function buildDebriefMessages(
      * `blocked` 時 handler 才會傳；省略／false＝prompt 逐位元組不變。
      */
     partnerBlocked?: boolean;
+    /**
+     * 生活圈私訊引用（PR-9b，`debriefQuotedPostPrompt`）：這場他回過她的哪一則貼文。
+     * 接在本場生活情境後面、舊記憶前面。旗標關、沒帶引用或查不到時 handler 不傳＝
+     * prompt 逐位元組不變。
+     */
+    quotedPostEvidence?: string | null;
   } = {},
 ): ChatMessage[] {
   const transcript = debriefTurnsToPromptTranscript(
@@ -1716,6 +1722,7 @@ export function buildDebriefMessages(
         debriefAcquaintanceOriginLine(options.acquaintanceOrigin) +
         debriefNowContextLine(options.timeContext) +
         debriefSceneContextLine(options.sceneContext) +
+        (options.quotedPostEvidence ?? "") +
         debriefMemorySummaryPrompt(options.memorySummary) +
         (options.replyStyle
           ? `\n${renderPersonalBaselinePrompt(options.replyStyle, "debrief")}`
