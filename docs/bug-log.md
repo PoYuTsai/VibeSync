@@ -8,6 +8,24 @@
 
 ---
 
+## 2026-12
+
+### [2026-12-09] 換帳號登入後，練習室接回上一個帳號還沒結束的那一場（#174）
+
+**Symptom**: 從程式推斷（審 #173 時主審指出，開 #174 之後照程式核實），未實機重現。帳號 A 在練習室有還沒結束的場次，從分析頁按「重新登入」離開，或登入過期被登出；帳號 B 在同一支手機登入、進練習室，會直接接回 A 的那一場、看得到 A 的對話，「最近練習」也列出 A 的場次。設定頁正常登出雖然清場次與翻牌草稿，提示、拆解卡、翻牌的待重送紀錄與套用過的提示仍留在手機上。
+
+**Root Cause**: 手機上的練習場次沒有綁帳號，聊天控制器建立時接回手機上最近一筆還沒結束的場次（`_latestOpenPracticeSession`），不分是誰的。清練習室本機資料只寫在設定頁登出那一條路；分析頁「重新登入」只呼叫 `SupabaseService.signOut()`，登入過期時 Supabase 自己發 `signedOut`，兩條都不清。還在路上的舊工作（對話、提示、拆解卡晚回來）也可能在清完之後把場次寫回去。
+
+**Fix**: (1) `PracticeSignOutCleanup` 聽登入狀態：任何 `signedOut` 都清（`StorageService.clearPracticeRoomState`），沒先登出就換成另一個帳號也清（例如 A 登入著時點開 B 的驗證或重設密碼連結，Supabase 直接發 B 的 `signedIn`；同一個帳號換 token、更新資料不清），App 啟動時沒有人登入也清一次，清不掉就在下一次有人登入時再清，每清完一次就通知；比照任務卡「再調一下」的 `GuideV3CardRefineSignOutCleanup`。(2) `clearPracticeRoomState` 一開始、在任何 await 之前就換本機資料世代，清場次與 settings box 裡練習室的全部紀錄（翻牌草稿、翻牌待重送、提示待重送與分場鍵、拆解卡待重送與分場鍵、套用過的提示）；一項清不掉不擋另一項，最後才丟出第一個錯誤。(3) 聊天控制器與「最近練習」聽清完的通知整個重建，清完才從手機讀場次。控制器建立時記下世代，之後世代變了，它寫場次、翻牌草稿、翻牌待重送與練習紀錄一律不落地；提示待重送與套用提示的寫入直接失敗，所以舊控制器不會在登出後送出要扣額度的提示。拆解卡的待重送紀錄由共用的 API service 寫，不經過這道門：它只記場次 id、內容摘要與 requestId，讀的時候一定比對場次，下一個帳號碰不到。
+
+**取捨（Bruce 同意）**: 登出時，扣了額度但還沒收到結果的提示、拆解卡、翻牌，重送用的請求 id 也一起清掉。伺服器的重送照帳號分開，不會跨帳號；代價只是 A 下次登入撿不回那一次的結果。
+
+**已經中招的手機**: 這版之前，A 從分析頁「重新登入」或登入過期離開、B 接著登入而且一直登入著的手機，A 的場次還留著：場次沒有帳號標記，啟動時有人登入、也沒有登出事件，這版不會自動清。登出一次（任何一條路）就會清掉。
+
+**Prevention**: `practice_sign_out_cleanup_test` 鎖 signedOut 或沒先登出就換帳號才清（同一個帳號換 token、更新資料不清）、清完才通知、清不掉下次登入再清、啟動沒人登入就清；`storage_service_clear_all_test` 鎖 8 種練習室的鍵都清、別的設定不動、世代在第一個 await 之前就換、場次清不掉也照樣清設定；`practice_local_data_fence_test` 鎖清過之後各存檔與練習紀錄的寫入不落地；`practice_chat_controller_test` 鎖通知一到控制器就換新、不接回上一個帳號的那一場，舊控制器的對話晚回來不寫回手機，另有一組用真的 Hive、登出清理、世代、通知與各存檔的 provider 串起來，對話、翻牌、提示、拆解卡晚回來都不寫手機。
+
+**相關檔案**: `lib/features/practice_chat/data/services/practice_sign_out_cleanup.dart`、`lib/features/practice_chat/data/repositories/practice_local_data_fence.dart`、`lib/features/practice_chat/data/repositories/practice_session_repository.dart`、`lib/core/services/storage_service.dart`、`lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`lib/main.dart`
+
 ## 2026-11
 
 ### [2026-11-03] 圖鑑還沒翻牌時按翻牌，付費方案不問就被扣加抽額度；App 重開後 Essential 被錯送付費頁
