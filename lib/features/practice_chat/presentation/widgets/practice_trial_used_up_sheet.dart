@@ -109,22 +109,45 @@ Future<void> showPracticeTrialUsedUpSheet(
   );
 }
 
-class _PracticeTrialUsedUpBody extends ConsumerWidget {
+class _PracticeTrialUsedUpBody extends ConsumerStatefulWidget {
   const _PracticeTrialUsedUpBody({required this.block});
 
   final PracticeTrialBlock block;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // 說明開著的時候升級成付費（例如恢復購買、別台裝置買了）：這張已經不對了，自己收起來
-    // （#173 主審第 1 輪 P2）。上面還疊著別的頁就不動那一頁。
-    ref.listen(
+  ConsumerState<_PracticeTrialUsedUpBody> createState() =>
+      _PracticeTrialUsedUpBodyState();
+}
+
+class _PracticeTrialUsedUpBodyState
+    extends ConsumerState<_PracticeTrialUsedUpBody> {
+  /// 已經是付費方案了（例如恢復購買、別台裝置買了）：這張說明不對了，收掉自己這一層，回 false
+  /// 不進付費頁（#173 主審第 1、2 輪 P2）。在最上層就照常關；上面疊著別頁時只拿掉這張自己的
+  /// 路由，上面那頁不動，關掉那頁之後也不會再露出這張。
+  void _closeSelf() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      final navigator = route?.navigator;
+      // 已經在關（例如按了知道了）就不再動。
+      if (route == null || navigator == null || !route.isActive) return;
+      if (route.isCurrent) {
+        navigator.pop(false);
+      } else {
+        navigator.removeRoute(route, false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final block = widget.block;
+    // 每次畫都照當下的方案，不只等方案變化：第一次畫之前就已經升級、被別頁蓋著的時候升級，
+    // 都一樣收掉。
+    final isFree = ref.watch(
       subscriptionProvider.select((subscription) => subscription.isFreeUser),
-      (_, isFree) {
-        if (isFree || ModalRoute.of(context)?.isCurrent != true) return;
-        Navigator.of(context).pop(false);
-      },
     );
+    if (!isFree) _closeSelf();
     return SafeArea(
       child: Padding(
         key: const ValueKey('practice-trial-used-up-sheet'),
@@ -165,7 +188,9 @@ class _PracticeTrialUsedUpBody extends ConsumerWidget {
             const SizedBox(height: 4),
             TextButton(
               key: const ValueKey('practice-trial-used-up-plans'),
-              onPressed: () => Navigator.of(context).pop(true),
+              // 按下去的那一刻已經是付費（還沒來得及收掉）：只關掉，不進付費頁。
+              onPressed: () => Navigator.of(context)
+                  .pop(ref.read(subscriptionProvider).isFreeUser),
               style: TextButton.styleFrom(
                 foregroundColor: AppColors.onBackgroundSecondary,
               ),
