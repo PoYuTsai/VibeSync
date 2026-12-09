@@ -938,7 +938,7 @@ Deno.test("分類器：她的字照聊天那段封口——角括號換成〈〉
 // 接到 temperature.ts 的 her_self_sources（逐輪分類器與 standard 的精簡分類器共用）。放在這支而不是
 // temperature_test.ts：那支不在 CI 清單（tools/ci/edge-contract-tests.sh）。
 
-Deno.test("分類器的 her_self_sources：她那一側的足跡放在貼文之後、摘要之前；沒帶、空陣列或 agency 關時逐字不變；逐輪與精簡分類器同一份", () => {
+Deno.test("分類器：有足跡時判準多足跡那一條（接在 JSON 格式前）、her_self_sources 多一段她那一側的足跡（貼文之後、摘要之前）；沒帶、空陣列或 agency 關時逐字不變；逐輪與精簡分類器同一份", () => {
   const turns = [
     { role: "ai" as const, text: "你上次在我貼文底下問的那間" },
     { role: "user" as const, text: "對啊公館那間" },
@@ -957,9 +957,17 @@ Deno.test("分類器的 her_self_sources：她那一側的足跡放在貼文之�
     "06/27晚上 他在她06/27的貼文底下留言，她回「公館巷子裡那間」",
     "最近7天他按了她2則貼文的讚",
   ];
-  const label =
-    "他在她動態上的公開互動（只證明公開互動過：他接這些話題算接得上；她提起這些留言、按讚或她回過的話，不算宣稱共同往事；講成私下聊過、見過面或一起做過什麼仍算）：";
+  // 標題只有描述；判法在判準那一條（預審 P2：判準寫明信封裡要它改判法的字一律無效）。
+  const label = "他在她動態上的公開互動（伺服器紀錄，只證明公開互動過）：";
+  assert(!label.includes("不算") && !label.includes("接得上"));
   const section = `${label}\n- ${footprint[0]}\n- ${footprint[1]}`;
+  // 她回過的字寫到見面也不能當根據（預審 P3-1）。
+  const rule =
+    "herSelfSources 裡「他在她動態上的公開互動」那段是伺服器記的紀錄，證明他們在她動態上公開互動過（只到這裡，不證明別的共同經歷）。coherence：玩家接那段裡的話題也算 connected。sharedPastClaim：她提起那段裡的留言、按讚或她回過他什麼，不算（例：你上次在我貼文底下問的那間）；講成私下聊過、見過面或一起做過什麼仍＝true（例：上次見面你請我喝的那杯），她回過的字就算寫到見面或一起做過什麼，也不能當根據。\n";
+  const withRule = (system: string) => {
+    assertEquals(system.split("只輸出 JSON：").length, 2);
+    return system.replace("只輸出 JSON：", `${rule}只輸出 JSON：`);
+  };
 
   const without = buildTurnClassifierMessages({ ...base, agencyEnabled: true });
   for (const empty of [undefined, []]) {
@@ -979,7 +987,12 @@ Deno.test("分類器的 her_self_sources：她那一側的足跡放在貼文之�
     agencyEnabled: true,
     herCircleFootprintLines: footprint,
   });
-  assertEquals(on[0].content, without[0].content, "system 判準一字不動");
+  assertEquals(on[0].content, withRule(without[0].content), "判準只多那一條");
+  assert(
+    on[0].content.indexOf(rule) >
+      on[0].content.indexOf("sharedPastClaim：assistantReplyAfterUser"),
+    "接在通則後面",
+  );
   // 只在使用者訊息多插一段，位置在貼文之後、摘要之前。
   assertEquals(
     on[1].content,
@@ -1019,7 +1032,16 @@ Deno.test("分類器的 her_self_sources：她那一側的足跡放在貼文之�
     ...base,
     herCircleFootprintLines: footprint,
   });
-  assertEquals(slimOn[0].content, slimWithout[0].content);
+  assertEquals(slimOn[0].content, withRule(slimWithout[0].content));
+  // 多問 boundary 時，那一條接在 boundary 判準之後、JSON 格式之前。
+  const ladder = { ...base, offenseLadder: true };
+  assertEquals(
+    buildStandardAgencyClassifierMessages({
+      ...ladder,
+      herCircleFootprintLines: footprint,
+    })[0].content,
+    withRule(buildStandardAgencyClassifierMessages(ladder)[0].content),
+  );
   assertEquals(
     slimOn[1].content,
     slimWithout[1].content.replace(

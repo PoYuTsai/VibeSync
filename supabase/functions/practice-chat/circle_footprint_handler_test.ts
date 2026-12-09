@@ -29,6 +29,10 @@ import {
   selectCircleFootprints,
 } from "./circle_footprint_memory.ts";
 import { claudeSystemBlocks } from "./claude.ts";
+import {
+  CIRCLE_FOOTPRINT_CLASSIFIER_LABEL,
+  CIRCLE_FOOTPRINT_CLASSIFIER_RULE,
+} from "./temperature.ts";
 
 const GIRL = "practice_girl_001";
 const FOOTPRINT_ON = {
@@ -268,10 +272,8 @@ Deno.test("前綴位置（D28）：足跡接在穩定前綴最後面，Claude �
 
 const CLASSIFIER_REPLY =
   '{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}';
-const CLASSIFIER_FOOTPRINT_LABEL =
-  "他在她動態上的公開互動（只證明公開互動過：他接這些話題算接得上；她提起這些留言、按讚或她回過的話，不算宣稱共同往事；講成私下聊過、見過面或一起做過什麼仍算）：";
 
-Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都放進穩定前綴；分類器只多一段她那一側的足跡（修訂四十三），其他一字不動", async () => {
+Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都放進穩定前綴；分類器的判準多足跡那一條、herSelfSources 多一段她那一側的足跡（修訂四十三），其他一字不動", async () => {
   const classifier = CLASSIFIER_REPLY;
   const slim = JSON.stringify({
     coherence: "connected",
@@ -322,7 +324,7 @@ Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都
       chatPrompt(on),
       herCircleFootprintPrompt(footprints),
     );
-    // 分類器：判準（system）一字不動，使用者訊息的 herSelfSources 裡多一段她那一側的事實。
+    // 分類器：判準（system）只多足跡那一條，使用者訊息的 herSelfSources 裡多一段她那一側的事實。
     const [line] = circleFootprintClassifierLines(footprints);
     assertEquals(
       line,
@@ -331,15 +333,22 @@ Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都
     const classifierOn = on.state.deepSeekCalls[1];
     const classifierOff = off.state.deepSeekCalls[1];
     assertEquals(classifierOn.messages.length, 2, m.mode);
-    assertEquals(
-      classifierOn.messages[0],
-      classifierOff.messages[0],
-      `${m.mode}：分類器的判準一字不動`,
+    assertEquals(classifierOn.messages[0].role, "system");
+    const ruleAt = insertionIndex(
+      classifierOff.messages[0].content,
+      classifierOn.messages[0].content,
+      CIRCLE_FOOTPRINT_CLASSIFIER_RULE,
+    );
+    assert(
+      classifierOn.messages[0].content
+        .slice(ruleAt + CIRCLE_FOOTPRINT_CLASSIFIER_RULE.length)
+        .startsWith("只輸出 JSON："),
+      `${m.mode}：足跡那條接在 JSON 格式那行前面，前面的判準逐字不變`,
     );
     insertionIndex(
       classifierOff.messages[1].content,
       classifierOn.messages[1].content,
-      `\n${CLASSIFIER_FOOTPRINT_LABEL}\n- ${line}`,
+      `\n${CIRCLE_FOOTPRINT_CLASSIFIER_LABEL}\n- ${line}`,
     );
     assertEquals(
       JSON.stringify({ ...classifierOn, messages: [] }),
