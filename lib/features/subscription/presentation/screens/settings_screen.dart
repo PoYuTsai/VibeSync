@@ -29,6 +29,7 @@ import '../../../keyboard/data/providers/keyboard_context_sync_provider.dart';
 import '../../../learning/data/providers/ebook_providers.dart';
 import '../../../learning/presentation/widgets/ebook_access_gate.dart';
 import '../../../practice_chat/data/providers/practice_chat_providers.dart';
+import '../../../practice_chat/data/services/practice_data_gate.dart';
 import '../../data/providers/subscription_providers.dart';
 import '../../domain/services/subscription_tier_helper.dart';
 import '../subscription_diagnostics_gate.dart';
@@ -123,7 +124,8 @@ abstract class AccountLogoutActions {
 
   Future<void> clearUsageSnapshot();
 
-  Future<void> clearPracticeRoomState();
+  /// 等練習室的本機資料跟登出後的狀態一致（清不掉就丟例外）。
+  Future<void> waitForPracticeRoomCleanup();
 }
 
 class DefaultAccountLogoutActions extends AccountLogoutActions {
@@ -142,9 +144,14 @@ class DefaultAccountLogoutActions extends AccountLogoutActions {
     return UsageService.clearSnapshot();
   }
 
+  /// 登出事件已經讓練習室的資料關卡去清（[PracticeDataGate]），這裡只等它清完，不自己再清一次：同一次登出只清
+  /// 一次，第二次清理換掉的世代不會讓下一個帳號剛開始的工作被當成過期（#176 主審第 1 輪）。清不掉就丟例外，照舊
+  /// 提示「本機資料清理未完成」。關卡沒有掛上（正式 App 不會發生）才自己清。
   @override
-  Future<void> clearPracticeRoomState() {
-    return StorageService.clearPracticeRoomState();
+  Future<void> waitForPracticeRoomCleanup() {
+    final gate = PracticeDataGate.active;
+    if (gate == null) return StorageService.clearPracticeRoomState();
+    return gate.waitUntilSettled();
   }
 }
 
@@ -775,7 +782,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
 
     try {
-      await widget.accountLogoutActions.clearPracticeRoomState();
+      await widget.accountLogoutActions.waitForPracticeRoomCleanup();
     } catch (error) {
       cleanupError ??= error;
     }

@@ -10,6 +10,7 @@ import 'package:hive_ce/hive_ce.dart' show Box;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_catalog.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_rarity.dart';
@@ -444,6 +445,43 @@ const _drawUsedUpTopTier = '今天的翻牌用完了，每天中午 12 點恢復
 /// 機率怎麼隨收藏改變（還沒集滿時，翻牌鈕這一區與扣額度確認窗都講）。
 const _drawOddsNote = '某個稀有度收藏完後，它的機率依 SR、R、N 的順序轉給還有新角色的稀有度';
 
+/// 假的練習室資料關卡（#176 主審第 1 輪）：測試直接切換狀態，每切一次世代加一並通知。
+class _FakePracticeDataGate implements PracticeDataGateHandle {
+  PracticeDataAccess _access = const PracticeDataAccess(
+    status: PracticeDataStatus.ready,
+    ownerId: 'user-a',
+    generation: 1,
+  );
+  final _changes = StreamController<PracticeDataAccess>.broadcast();
+  int retries = 0;
+
+  @override
+  PracticeDataAccess get access => _access;
+
+  @override
+  Stream<PracticeDataAccess> get changes => _changes.stream;
+
+  @override
+  String? currentUserId() => _access.ownerId;
+
+  @override
+  Future<void> retry() async => retries++;
+
+  @override
+  Future<void> waitUntilSettled() async {}
+
+  void set(PracticeDataStatus status, {String? owner}) {
+    _access = PracticeDataAccess(
+      status: status,
+      ownerId: owner,
+      generation: _access.generation + 1,
+    );
+    _changes.add(_access);
+  }
+
+  Future<void> close() => _changes.close();
+}
+
 class _SeededCollection extends PracticeCollectionNotifier {
   _SeededCollection(this._ids);
 
@@ -566,6 +604,76 @@ GoRouter _collectionTestRouter() => GoRouter(
     );
 
 void main() {
+  // ── #176 主審第 1 輪：練習室資料關卡沒放行時，圖鑑只顯示整理中或［再試一次］，不建聊天控制器、不重抓額度列；
+  // 重新放行（換帳號後整理好、按了再試一次）就回到圖鑑，額度列跟伺服器重抓一次 ──
+  group('#176 練習室資料關卡', () {
+    late _FakePracticeDataGate gate;
+    late int builds;
+    _DrawSpyController? latest;
+
+    setUp(() {
+      gate = _FakePracticeDataGate();
+      builds = 0;
+      latest = null;
+    });
+
+    tearDown(() async {
+      await gate.close();
+    });
+
+    Widget gatedApp() => ProviderScope(
+          overrides: [
+            practiceCollectionProvider
+                .overrideWith(() => _SeededCollection(const {})),
+            practiceChatControllerProvider.overrideWith((ref) {
+              builds++;
+              return latest = _DrawSpyController(_revealedSeed());
+            }),
+            practiceChatApiServiceProvider.overrideWithValue(_unusedApi()),
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(const SubscriptionState()),
+            ),
+            subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
+            practiceDataGateProvider.overrideWithValue(gate),
+          ],
+          child: const MaterialApp(home: PracticeCollectionScreen()),
+        );
+
+    testWidgets('整理中：圖鑑只顯示整理中，不建聊天控制器、不重抓額度列', (tester) async {
+      gate.set(PracticeDataStatus.syncing);
+      await tester.pumpWidget(gatedApp());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+      expect(find.text('角色圖鑑'), findsOneWidget);
+      expect(find.text('正在整理練習室資料…'), findsOneWidget);
+      expect(builds, 0);
+    });
+
+    testWidgets('清不掉 →［再試一次］；重新放行就回到圖鑑，額度列跟伺服器重抓一次', (tester) async {
+      gate.set(PracticeDataStatus.failed);
+      await tester.pumpWidget(gatedApp());
+      await tester.pump();
+
+      expect(find.text('練習室資料還沒整理好'), findsOneWidget);
+      await tester.tap(find.text('再試一次'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(gate.retries, 1);
+      expect(builds, 0);
+
+      gate.set(PracticeDataStatus.ready, owner: 'user-a');
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsNothing);
+      expect(builds, 1);
+      expect(latest!.quotaStatusRefreshCalls, 1);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   // practice_girl_001 = Alice（slow_worker → N）
   // practice_girl_004 = Mia（teasing_humor → SR）
   Future<void> pumpCollection(

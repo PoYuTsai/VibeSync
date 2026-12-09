@@ -16,6 +16,7 @@ import 'features/analysis/data/services/guide_v3_card_refine_sign_out_cleanup.da
 import 'features/follow_up_notification/data/local_notification_gateway.dart';
 import 'features/follow_up_notification/data/providers/follow_up_notification_service.dart';
 import 'features/onboarding/data/onboarding_service.dart';
+import 'features/practice_chat/data/services/practice_data_gate.dart';
 
 Future<void> main() => CrashReporting.run(_bootstrapApp);
 
@@ -64,6 +65,16 @@ Future<void> _bootstrapApp() async {
     authStateChanges: SupabaseService.authStateChanges,
     currentUserId: () => SupabaseService.currentUser?.id,
     clear: StorageService.clearGuideV3CardRefineRecords,
+  );
+
+  // 練習室存在手機上的資料（場次、草稿、待重送紀錄）跟帳號對齊（#174；#176 主審第 1 輪 P1-1、P1-2）：手機上記著
+  // 「這份資料是誰的」，開 App 與每一次登入狀態變動都比對現在登入的人，對不上就先清、清成功才讓練習室讀；
+  // 清不掉練習室顯示［再試一次］。不這樣的話，下一個帳號會接到上一個帳號還沒結束的那一場。
+  await PracticeDataGate.start(
+    authStateChanges: SupabaseService.authStateChanges,
+    currentUserId: () => SupabaseService.currentUser?.id,
+    ownerStore: HivePracticeDataOwnerStore(() => StorageService.settingsBox),
+    clear: StorageService.clearPracticeRoomState,
   );
 
   // Prime onboarding completion into memory before the router evaluates

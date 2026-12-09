@@ -68,3 +68,39 @@ class PracticeSessionRepository {
     await _box.deleteAll(stale);
   }
 }
+
+/// 只給一個聊天控制器用的檢視（#174；#176 主審第 1 輪 P1-1）：[isStale] 回 true 之後（換帳號、清理中、清不掉、
+/// 清過本機資料，見 `PracticeLocalDataFence`），讀回空的，寫入、刪除一律略過。這個控制器還在路上的工作晚回來，
+/// 不會把剛清掉的場次寫回去；換帳號或清理還沒成功時也讀不到手機上的場次。
+class FencedPracticeSessionRepository extends PracticeSessionRepository {
+  FencedPracticeSessionRepository(this._inner, this._isStale)
+      : super(_inner._box);
+
+  final PracticeSessionRepository _inner;
+  final bool Function() _isStale;
+
+  @override
+  Future<void> save(PracticeSession session) async {
+    if (_isStale()) return;
+    await _inner.save(session);
+  }
+
+  @override
+  List<PracticeSession> recentSessions() =>
+      _isStale() ? const [] : _inner.recentSessions();
+
+  @override
+  PracticeSession? getById(String id) => _isStale() ? null : _inner.getById(id);
+
+  @override
+  Future<void> delete(String id) async {
+    if (_isStale()) return;
+    await _inner.delete(id);
+  }
+
+  @override
+  Future<void> deleteVisibleThread(String threadKey) async {
+    if (_isStale()) return;
+    await _inner.deleteVisibleThread(threadKey);
+  }
+}

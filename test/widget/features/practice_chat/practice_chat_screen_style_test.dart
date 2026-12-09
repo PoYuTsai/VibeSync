@@ -18,6 +18,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_
 import 'package:vibesync/features/practice_chat/data/repositories/practice_game_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_catalog.dart';
@@ -43,6 +44,44 @@ import 'package:vibesync/shared/widgets/chat_bubble.dart';
 import '../../../helpers/text_not_clipped.dart';
 
 class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
+
+/// 假的練習室資料關卡（#176 主審第 1 輪）：測試直接切換狀態，每切一次世代加一並通知。
+class _FakePracticeDataGate implements PracticeDataGateHandle {
+  PracticeDataAccess _access = const PracticeDataAccess(
+    status: PracticeDataStatus.ready,
+    ownerId: 'user-a',
+    generation: 1,
+  );
+  final _changes = StreamController<PracticeDataAccess>.broadcast();
+  String? user = 'user-a';
+  int retries = 0;
+
+  @override
+  PracticeDataAccess get access => _access;
+
+  @override
+  Stream<PracticeDataAccess> get changes => _changes.stream;
+
+  @override
+  String? currentUserId() => user;
+
+  @override
+  Future<void> retry() async => retries++;
+
+  @override
+  Future<void> waitUntilSettled() async {}
+
+  void set(PracticeDataStatus status, {String? owner}) {
+    _access = PracticeDataAccess(
+      status: status,
+      ownerId: owner,
+      generation: _access.generation + 1,
+    );
+    _changes.add(_access);
+  }
+
+  Future<void> close() => _changes.close();
+}
 
 /// 同其他 widget test 的 seeded-notifier idiom：constructor 在 super 同步初始化後
 /// 直接覆寫 state；無 Supabase user 時後續 async 初始化全 no-op。
@@ -1643,6 +1682,8 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
           practiceChatApiServiceProvider.overrideWithValue(api),
+          practiceControllerApiFactoryProvider
+              .overrideWithValue((_, __) => api),
         ],
         // 儀式行為測試 host：練習室內容＋ceremony overlay（掛載點見檔頭註解）。
         child: MaterialApp(
@@ -3583,6 +3624,8 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
           practiceChatApiServiceProvider.overrideWithValue(api),
+          practiceControllerApiFactoryProvider
+              .overrideWithValue((_, __) => api),
         ],
         child: const MaterialApp(home: PracticeChatScreen()),
       ),
@@ -3739,6 +3782,8 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
           practiceChatApiServiceProvider.overrideWithValue(api),
+          practiceControllerApiFactoryProvider
+              .overrideWithValue((_, __) => api),
         ],
         child: MaterialApp(
           // 把 disableAnimations 注入到 MaterialApp 自身 MediaQuery 之下，
@@ -3834,6 +3879,8 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
           practiceChatApiServiceProvider.overrideWithValue(api),
+          practiceControllerApiFactoryProvider
+              .overrideWithValue((_, __) => api),
         ],
         child: MaterialApp(
           builder: (context, child) => MediaQuery(
@@ -4477,6 +4524,8 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
           practiceChatApiServiceProvider.overrideWithValue(api),
+          practiceControllerApiFactoryProvider
+              .overrideWithValue((_, __) => api),
           practiceDrawSfxProvider.overrideWithValue(sfx),
           subscriptionProvider.overrideWith(
             (ref) => _SeededSubscriptionNotifier(
@@ -5818,5 +5867,238 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(fetches, greaterThan(before));
+  });
+
+  // ── #176 主審第 1 輪：練習室資料關卡。整理中、清不掉時不建聊天控制器、只顯示整理中或［再試一次］；「最近練習」
+  // 與回顧頁跟著打開時的關卡走，換了帳號就自己關掉 ──
+  group('#176 練習室資料關卡', () {
+    late _FakePracticeDataGate gate;
+
+    setUp(() {
+      gate = _FakePracticeDataGate();
+    });
+
+    tearDown(() async {
+      await gate.close();
+    });
+
+    PracticeSession openSession(String id, String text) => PracticeSession(
+          id: id,
+          createdAt: DateTime(2026, 12, 9, 9),
+          aiReplyCount: 1,
+          messages: [
+            PracticeMessage(role: 'user', text: text),
+            const PracticeMessage(role: 'ai', text: '嗯？'),
+          ],
+        );
+
+    Future<void> pumpChat(
+      WidgetTester tester, {
+      List<Override> extra = const [],
+    }) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          practiceSessionRepositoryProvider.overrideWithValue(repo),
+          practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
+          practiceDataGateProvider.overrideWithValue(gate),
+          ...extra,
+        ],
+        child: const MaterialApp(home: PracticeChatScreen()),
+      ));
+    }
+
+    /// 關卡切換之後：頁面關掉的動畫跑完（整理中畫面有轉圈，不能用 pumpAndSettle）。
+    Future<void> pumpRouteClose(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    testWidgets('整理中：只顯示「正在整理練習室資料…」，不建聊天控制器', (tester) async {
+      gate.set(PracticeDataStatus.syncing);
+      var built = 0;
+      await pumpChat(tester, extra: [
+        practiceChatControllerProvider.overrideWith((ref) {
+          built++;
+          return _SeededPracticeChatController(
+            repository: repo,
+            seed: PracticeChatState(
+              sessionId: 'gate-seed',
+              createdAt: DateTime(2026, 12, 9),
+              girl: practiceGirlProfiles.first,
+              personaId: 'slow_worker',
+              personaLabel: '慢熱上班族',
+              difficulty: 'normal',
+              difficultyLabel: '一般',
+            ),
+          );
+        }),
+      ]);
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+      expect(find.text('AI 實戰練習室'), findsOneWidget);
+      expect(find.text('正在整理練習室資料…'), findsOneWidget);
+      expect(find.text('再試一次'), findsNothing);
+      expect(find.byIcon(Icons.history), findsNothing);
+      expect(built, 0);
+    });
+
+    testWidgets('清不掉：顯示「練習室資料還沒整理好」與［再試一次］；按了會再整理，放行之後回到練習室', (tester) async {
+      gate.set(PracticeDataStatus.failed);
+      await pumpChat(tester);
+      await tester.pump();
+
+      expect(find.text('練習室資料還沒整理好'), findsOneWidget);
+      expect(find.text('請再試一次；一直不行的話，重新開啟 App。'), findsOneWidget);
+      expect(find.text('正在整理練習室資料…'), findsNothing);
+      await tester.tap(find.text('再試一次'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(gate.retries, 1);
+
+      gate.set(PracticeDataStatus.ready, owner: 'user-a');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsNothing);
+      expect(find.byIcon(Icons.history), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('「最近練習」開著的時候換帳號（主審點名）：清單自己關掉，B 點不到 A 的續聊；整理好之後 B 的練習室沒有 A 的對話',
+        (tester) async {
+      await repo.save(openSession('account-a-open', 'A 的對話'));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      expect(find.text('可續聊'), findsOneWidget);
+
+      gate.user = 'user-b';
+      gate.set(PracticeDataStatus.syncing);
+      await pumpRouteClose(tester);
+
+      expect(find.text('可續聊'), findsNothing, reason: '清單要自己關掉');
+      expect(find.text('A 的對話'), findsNothing);
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+
+      // 清完、放行給 B。
+      await repo.delete('account-a-open');
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsNothing);
+      expect(find.text('A 的對話'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('回顧頁開著的時候換帳號：回顧頁自己關掉，不留上一個帳號的逐字稿', (tester) async {
+      await repo.save(PracticeSession(
+        id: 'account-a-closed',
+        closed: true,
+        createdAt: DateTime(2026, 12, 9, 9),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: 'A 的回顧逐字稿'),
+          PracticeMessage(role: 'ai', text: 'A 的回顧回覆'),
+        ],
+      ));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A 的回顧逐字稿').last);
+      await tester.pumpAndSettle();
+      expect(find.text('A 的回顧回覆'), findsWidgets);
+
+      gate.user = 'user-b';
+      gate.set(PracticeDataStatus.syncing);
+      await pumpRouteClose(tester);
+
+      expect(find.text('A 的回顧逐字稿'), findsNothing);
+      expect(find.text('A 的回顧回覆'), findsNothing);
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('「最近練習」點可續聊的那一場：現在的聊天控制器用場次 id 接回來', (tester) async {
+      await repo.save(PracticeSession(
+        id: 'open-old',
+        createdAt: DateTime(2026, 12, 9, 8),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '舊的那一場'),
+          PracticeMessage(role: 'ai', text: '嗯？'),
+        ],
+      ));
+      await repo.save(PracticeSession(
+        id: 'open-new',
+        createdAt: DateTime(2026, 12, 9, 10),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '新的那一場'),
+          PracticeMessage(role: 'ai', text: '嗯？'),
+        ],
+      ));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeChatScreen)),
+      );
+      expect(
+          container.read(practiceChatControllerProvider).sessionId, 'open-new');
+
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      expect(find.text('可續聊'), findsNWidgets(2));
+      await tester.tap(find.text('舊的那一場').last);
+      await tester.pumpAndSettle();
+
+      // 清單關掉；畫面交出去的是場次 id，現在的控制器自己讀回那一場。
+      expect(find.text('可續聊'), findsNothing);
+      final state = container.read(practiceChatControllerProvider);
+      expect(state.sessionId, 'open-old');
+      expect(state.messages.map((m) => m.text), ['舊的那一場', '嗯？']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('「最近練習」開著時關卡的世代變了（直接放行給另一個人，沒經過整理中）：清單也會自己關掉', (tester) async {
+      await repo.save(openSession('account-a-open', 'A 的對話'));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      expect(find.text('可續聊'), findsOneWidget);
+
+      gate.user = 'user-b';
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await pumpRouteClose(tester);
+
+      expect(find.text('可續聊'), findsNothing, reason: '世代變了，清單要自己關掉');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('換帳號再回來：輸入框不留上一個帳號打到一半的字', (tester) async {
+      await repo.save(openSession('account-a-open', 'A 的對話'));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'A 打到一半');
+      await tester.pump();
+
+      gate.user = 'user-b';
+      gate.set(PracticeDataStatus.syncing);
+      await tester.pump();
+      await repo.delete('account-a-open');
+      await repo.save(openSession('account-b-open', 'B 的對話'));
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await tester.pumpAndSettle();
+
+      expect(find.text('B 的對話'), findsWidgets);
+      expect(find.text('A 打到一半'), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        isEmpty,
+      );
+    });
   });
 }

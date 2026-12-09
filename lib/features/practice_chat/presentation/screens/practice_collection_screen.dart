@@ -24,12 +24,14 @@ import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
 import '../../data/services/practice_chat_api_service.dart'
     show practiceFreeTrialLine;
+import '../../data/services/practice_data_gate.dart';
 import '../../domain/entities/practice_draw_odds.dart';
 import '../../domain/entities/practice_girl_catalog.dart';
 import '../../domain/entities/practice_girl_profile.dart';
 import '../../domain/entities/practice_girl_rarity.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
+import '../widgets/practice_data_gate_view.dart';
 import '../widgets/practice_draw_ceremony.dart';
 import '../widgets/practice_rarity_style.dart';
 import '../widgets/practice_reveal_theme.dart';
@@ -118,13 +120,20 @@ class _PracticeCollectionScreenState
     // 在 controller 內；post-frame 才 read＝避開 initState 期碰 provider。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(
-        ref
-            .read(practiceChatControllerProvider.notifier)
-            .refreshDrawQuotaStatus(),
-      );
+      _refreshDrawQuotaIfDataReady();
       _startFirstDrawGrant();
     });
+  }
+
+  /// 練習室資料關卡放行了才跟伺服器重抓額度列：沒放行時不建聊天控制器，放行之後由 build 裡的監聽補抓
+  /// （#176 主審第 1 輪）。
+  void _refreshDrawQuotaIfDataReady() {
+    if (!ref.read(practiceDataGateProvider).access.isReady) return;
+    unawaited(
+      ref
+          .read(practiceChatControllerProvider.notifier)
+          .refreshDrawQuotaStatus(),
+    );
   }
 
   /// 進場發首抽還在路上（付費帳號、已有角色時馬上就結束）；結束就清掉。
@@ -201,6 +210,7 @@ class _PracticeCollectionScreenState
       }
       await ref.read(practiceChatApiServiceProvider).grantOnboardingDrawBonus();
       if (!mounted) return;
+      if (!ref.read(practiceDataGateProvider).access.isReady) return;
       await ref
           .read(practiceChatControllerProvider.notifier)
           .refreshDrawQuotaStatus();
@@ -1013,6 +1023,20 @@ class _PracticeCollectionScreenState
 
   @override
   Widget build(BuildContext context) {
+    final access = ref.watch(practiceDataAccessProvider);
+    ref.listen<PracticeDataAccess>(practiceDataAccessProvider, (prev, next) {
+      // 練習室資料關卡重新放行（換帳號後整理好、按了再試一次）：聊天控制器是新的一個，額度列跟伺服器重抓一次
+      // （#176 主審第 1 輪）。
+      if (!next.isReady || prev?.generation == next.generation) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshDrawQuotaIfDataReady();
+      });
+    });
+    // 關卡沒放行（整理中、清不掉、沒有人登入）：不建聊天控制器、不讀手機上的翻牌草稿，也不讓人翻牌，只顯示
+    // 整理中或［再試一次］（#176 主審第 1 輪 P1-1）。
+    if (!access.isReady) {
+      return PracticeDataGateView(title: '角色圖鑑', access: access);
+    }
     final unlocked = ref.watch(practiceUnlockedProfileIdsProvider);
     final unlockedCount = ref.watch(unlockedPracticeGirlCountProvider);
     // 翻牌鈕兩態顯示必須 watch：同時讓 autoDispose controller 在本頁存活。
