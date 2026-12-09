@@ -249,8 +249,13 @@ void main() {
     PracticeChatQuote? quote,
     String tier = SubscriptionTierHelper.free,
     bool underCollection = false,
+    bool? Function()? circleDmQuote,
   }) async {
-    controller = PracticeChatController(api: api, repository: repo);
+    controller = PracticeChatController(
+      api: api,
+      repository: repo,
+      circleDmQuote: circleDmQuote,
+    );
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     router = GoRouter(
@@ -439,6 +444,25 @@ void main() {
       expect(find.textContaining('還不錯呀，你呢'), findsOneWidget);
       expect(find.byKey(_bar), findsOneWidget);
       expect(controller.currentState.roundIndex, 2);
+    });
+  });
+
+  group('進來之前私訊引用關了（#173 主審第 1 輪 P2）', () {
+    testWidgets('帶著貼文進來、但最新的讀取說關了：照一般進來，不帶引用，按開始也不先問同意', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpScreen(
+        tester,
+        quote: _quoteOf(_girlId),
+        circleDmQuote: () => false,
+      );
+
+      expect(controller.currentState.pendingQuote, isNull);
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(find.byKey(_heroQuote), findsNothing);
+      await tapStart(tester);
+      expect(find.text('資料使用說明'), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.byKey(_bar), findsNothing);
     });
   });
 

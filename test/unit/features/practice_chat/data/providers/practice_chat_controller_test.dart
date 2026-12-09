@@ -7,6 +7,7 @@ import 'package:vibesync/features/analysis_history/data/providers/analysis_histo
 import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_quote_memory.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
@@ -488,6 +489,7 @@ void main() {
     PracticeChatQuoteMemory? quoteMemory,
     PracticeChatQuoteMemory Function()? quoteMemorySource,
     String? Function()? currentOwner,
+    bool? Function()? circleDmQuote,
   }) {
     final c = PracticeChatController(
       api: api,
@@ -499,6 +501,7 @@ void main() {
       quoteMemory:
           quoteMemorySource ?? (quoteMemory == null ? null : () => quoteMemory),
       currentOwner: currentOwner,
+      circleDmQuote: circleDmQuote,
       onUsageSynced: ({required monthlyRemaining, required dailyRemaining}) {
         synced.add([monthlyRemaining, dailyRemaining]);
       },
@@ -523,6 +526,7 @@ void main() {
     PracticeAppliedHintStore? appliedHintStore,
     PracticeChatQuoteMemory? quoteMemory,
     String? Function()? currentOwner,
+    bool? Function()? circleDmQuote,
   }) {
     final c = PracticeChatController(
       api: api,
@@ -532,6 +536,7 @@ void main() {
       appliedHintStore: appliedHintStore,
       quoteMemory: quoteMemory == null ? null : () => quoteMemory,
       currentOwner: currentOwner,
+      circleDmQuote: circleDmQuote,
       onUsageSynced: ({required monthlyRemaining, required dailyRemaining}) {
         synced.add([monthlyRemaining, dailyRemaining]);
       },
@@ -8895,6 +8900,431 @@ void main() {
       final sessionId = c.currentState.sessionId;
       expect(memoryA.entryFor(sessionId)?.sentRef, ref);
       expect(memoryB.entryFor(sessionId), isNull);
+    });
+
+    // #173 主審第 1 輪 P2：最新收到的讀取明說私訊引用關了，畫面與請求要跟旗標沒開過一樣。每一則都
+    // 先在旗標開著時建立真實的舊引用（回過貼文、引用卡在那則上方），再讓開關變成關了。
+    group('私訊引用關了（#173 主審第 1 輪 P2）', () {
+      PracticeChatReply assistedReply({int aiTurnCount = 1}) => reply(
+            aiTurnCount: aiTurnCount,
+            cost: 0,
+            hintUsedCount: 0,
+            temperature: const PracticeTemperature(
+              score: 30,
+              delta: 0,
+              band: 'cold',
+              reason: '維持',
+            ),
+          );
+
+      /// 旗標開著時回過貼文：這一場回過的那則是 [ref]、引用卡在第一則上方。
+      Future<PracticeChatController> replied(
+        bool? Function() circleDmQuote, {
+        PracticeChatQuoteMemory? memory,
+        bool isPaid = false,
+        PracticeLearningMode mode = PracticeLearningMode.standard,
+      }) async {
+        final c = makeController(
+          circleDmQuote: circleDmQuote,
+          quoteMemory: memory,
+        );
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: isPaid);
+        await c.setPracticeLearningMode(mode);
+        api.sendHandler = (_, {profile}) async => mode.usesAssistedLearning
+            ? assistedReply()
+            : reply();
+        await c.sendMessage('看到你的夕陽了');
+        await pumpEventQueue();
+        expect(api.chatQuoteLog, ['$ref|fresh']);
+        expect(c.currentState.sentQuoteRef, ref);
+        expect(c.currentState.quoteCards, {0: quote});
+        return c;
+      }
+
+      test('一般進來接回同一場：回過的那則與引用卡拿掉，之後聊天與拆解都不帶', () async {
+        bool? dmQuote = true;
+        final c = await replied(() => dmQuote);
+        final sessionId = c.currentState.sessionId;
+
+        dmQuote = false;
+        c.startSessionWithProfile(girlId);
+
+        final s = c.currentState;
+        expect(s.sessionId, sessionId);
+        expect(s.sentQuoteRef, isNull);
+        expect(s.quoteCards, isEmpty);
+        expect(s.pendingQuote, isNull);
+        api.sendHandler = (_, {profile}) async => reply(aiTurnCount: 2);
+        await c.sendMessage('又是我');
+        api.debriefHandler = (_, {profile}) async => debrief();
+        await c.endPractice();
+        expect(api.chatQuoteLog, ['$ref|fresh', '-']);
+        expect(api.debriefQuoteLog, [null]);
+      });
+
+      test('沒換入口、下一則送出：回過的那則與引用卡拿掉，請求不帶', () async {
+        bool? dmQuote = true;
+        final c = await replied(() => dmQuote);
+
+        dmQuote = false;
+        api.sendHandler = (_, {profile}) async => reply(aiTurnCount: 2);
+        await c.sendMessage('你常去那邊嗎');
+
+        expect(api.chatQuoteLog, ['$ref|fresh', '-']);
+        expect(c.currentState.sentQuoteRef, isNull);
+        expect(c.currentState.quoteCards, isEmpty);
+      });
+
+      test('引用列還掛著、還沒送出就收到關了：送出不帶，也不出卡', () async {
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+
+        dmQuote = false;
+        api.sendHandler = (_, {profile}) async => reply();
+        await c.sendMessage('嗨');
+
+        expect(api.chatQuoteLog, ['-']);
+        expect(c.currentState.pendingQuote, isNull);
+        expect(c.currentState.quoteCards, isEmpty);
+      });
+
+      test('沒換入口、按提示：正式那一發不帶，畫面也拿掉引用', () async {
+        bool? dmQuote = true;
+        final c = await replied(
+          () => dmQuote,
+          mode: PracticeLearningMode.beginner,
+        );
+        expect(api.prefetchHintQuoteLog, [ref]);
+
+        dmQuote = false;
+        api.hintHandler = (_, {profile}) async => hintResult();
+        await c.requestHint();
+
+        expect(api.formalHintQuoteLog, ['-']);
+        expect(c.currentState.sentQuoteRef, isNull);
+        expect(c.currentState.quoteCards, isEmpty);
+      });
+
+      test('沒換入口、按拆解：拆解卡不帶', () async {
+        bool? dmQuote = true;
+        final c = await replied(() => dmQuote);
+
+        dmQuote = false;
+        api.debriefHandler = (_, {profile}) async => debrief();
+        await c.endPractice();
+
+        expect(api.debriefQuoteLog, [null]);
+      });
+
+      test('送出等回覆時收到關了：這一則照送出當下帶，回來後預先產生的提示不帶、畫面拿掉引用', () async {
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+        final replying = Completer<PracticeChatReply>();
+        api.sendHandler = (_, {profile}) => replying.future;
+
+        final sending = c.sendMessage('看到你的夕陽了');
+        await pumpEventQueue();
+        dmQuote = false;
+        // provider 聽到關了會叫這個；送出中先不動（那一發的引用已經定了）。
+        c.applyCircleDmQuoteOff();
+        expect(c.currentState.quoteCards, {0: quote});
+        replying.complete(assistedReply());
+        await sending;
+        await pumpEventQueue();
+
+        expect(api.chatQuoteLog, ['$ref|fresh']);
+        expect(api.prefetchHintQuoteLog, ['-']);
+        expect(c.currentState.sentQuoteRef, isNull);
+        expect(c.currentState.quoteCards, isEmpty);
+      });
+
+      test('送出等回覆時收到關了（標準模式，沒有預先產生）：收完這一發就拿掉引用', () async {
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        await c.setPracticeLearningMode(PracticeLearningMode.standard);
+        final replying = Completer<PracticeChatReply>();
+        api.sendHandler = (_, {profile}) => replying.future;
+
+        final sending = c.sendMessage('看到你的夕陽了');
+        await pumpEventQueue();
+        dmQuote = false;
+        replying.complete(reply());
+        await sending;
+
+        expect(api.chatQuoteLog, ['$ref|fresh']);
+        expect(api.prefetchHintQuoteLog, isEmpty);
+        expect(c.currentState.sentQuoteRef, isNull);
+        expect(c.currentState.quoteCards, isEmpty);
+      });
+
+      test('送出等回覆時收到關了、送出失敗：引用列不放回來，字回到輸入框，重送不帶', () async {
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        final replying = Completer<PracticeChatReply>();
+        api.sendHandler = (_, {profile}) => replying.future;
+
+        final sending = c.sendMessage('看到你的夕陽了');
+        await pumpEventQueue();
+        dmQuote = false;
+        replying.completeError(TimeoutException('timeout'));
+        await sending;
+
+        final s = c.currentState;
+        expect(s.messages, isEmpty);
+        expect(s.pendingQuote, isNull);
+        expect(s.quoteCards, isEmpty);
+        expect(s.restoreText, '看到你的夕陽了');
+        api.sendHandler = (_, {profile}) async => reply();
+        await c.sendMessage('看到你的夕陽了');
+        expect(api.chatQuoteLog, ['$ref|fresh', '-']);
+      });
+
+      test('提示或拆解進行中收到關了：先不動，那一發照開始時的引用', () async {
+        bool? dmQuote = true;
+        final c = await replied(
+          () => dmQuote,
+          mode: PracticeLearningMode.beginner,
+        );
+        final hint = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => hint.future;
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        expect(c.currentState.isHintLoading, isTrue);
+
+        dmQuote = false;
+        c.applyCircleDmQuoteOff();
+        expect(c.currentState.sentQuoteRef, ref);
+        expect(c.currentState.quoteCards, {0: quote});
+        hint.complete(hintResult());
+        await hinting;
+        expect(api.formalHintQuoteLog, [ref]);
+
+        dmQuote = true;
+        final debriefing = Completer<PracticeDebrief>();
+        api.debriefHandler = (_, {profile}) => debriefing.future;
+        final ending = c.endPractice();
+        await pumpEventQueue();
+        expect(c.currentState.isDebriefing, isTrue);
+        dmQuote = false;
+        c.applyCircleDmQuoteOff();
+        expect(c.currentState.quoteCards, {0: quote});
+        debriefing.complete(debrief());
+        await ending;
+        expect(api.debriefQuoteLog, [ref]);
+      });
+
+      test('沒在送出時收到關了（provider 叫的）：立刻拿掉引用列、回過的那則與卡；開著或不知道不動', () async {
+        bool? dmQuote = true;
+        final c = await replied(() => dmQuote);
+        final other = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: other, isPaid: false);
+
+        c.applyCircleDmQuoteOff();
+        expect(c.currentState.pendingQuote, other);
+        dmQuote = null;
+        c.applyCircleDmQuoteOff();
+        expect(c.currentState.pendingQuote, other);
+        expect(c.currentState.quoteCards, {0: quote});
+
+        dmQuote = false;
+        c.applyCircleDmQuoteOff();
+
+        final s = c.currentState;
+        expect(s.pendingQuote, isNull);
+        expect(s.sentQuoteRef, isNull);
+        expect(s.quoteCards, isEmpty);
+      });
+
+      test('免費開了新的一段（資料卡寫她不記得上次）、還沒送出就收到關了：那一句也收掉', () async {
+        await repo.save(sessionWith(id: 'done-10', debriefSummary: '拆解完了'));
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        expect(
+          c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false),
+          PracticeCircleQuoteOpen.fresh,
+        );
+        expect(c.currentState.quoteStartsNewSegment, isTrue);
+
+        dmQuote = false;
+        c.applyCircleDmQuoteOff();
+
+        expect(c.currentState.pendingQuote, isNull);
+        expect(c.currentState.quoteStartsNewSegment, isFalse);
+      });
+
+      test('送出等回覆時離開（controller 收掉了）、又收到關了：回來時不出錯', () async {
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        final replying = Completer<PracticeChatReply>();
+        api.sendHandler = (_, {profile}) => replying.future;
+
+        final sending = c.sendMessage('看到你的夕陽了');
+        await pumpEventQueue();
+        dmQuote = false;
+        c.dispose();
+        replying.complete(reply());
+
+        await expectLater(sending, completes);
+      });
+
+      test('離開再回來同一場：關著不還原回過的那則與卡（記憶留著）；不知道時照常還原', () async {
+        final memory = PracticeChatQuoteMemory();
+        final first = await replied(() => true, memory: memory);
+        final sessionId = first.currentState.sessionId;
+        first.dispose();
+        final saved = repo.getById(sessionId)!;
+
+        final off = makeControllerFrom(
+          saved,
+          quoteMemory: memory,
+          circleDmQuote: () => false,
+        );
+        expect(off.currentState.sentQuoteRef, isNull);
+        expect(off.currentState.quoteCards, isEmpty);
+        expect(memory.entryFor(sessionId)?.sentRef, ref);
+
+        final unknown = makeControllerFrom(
+          saved,
+          quoteMemory: memory,
+          circleDmQuote: () => null,
+        );
+        expect(unknown.currentState.sentQuoteRef, ref);
+        expect(unknown.currentState.quoteCards, {0: quote});
+      });
+
+      test('付費續聊：關了就不帶沒送出的引用與上一輪的卡', () async {
+        bool? dmQuote = true;
+        final c = await replied(() => dmQuote, isPaid: true);
+        final other = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: other, isPaid: true);
+        expect(c.currentState.pendingQuote, other);
+
+        dmQuote = false;
+        c.continueWithSamePartner(isPaid: true);
+
+        final s = c.currentState;
+        expect(s.roundIndex, 2);
+        expect(s.pendingQuote, isNull);
+        expect(s.sentQuoteRef, isNull);
+        expect(s.quoteCards, isEmpty);
+      });
+
+      test('Free 按「重新開始」：關了就不帶沒送出的引用', () {
+        bool? dmQuote = true;
+        final c = makeController(circleDmQuote: () => dmQuote);
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+
+        dmQuote = false;
+        c.startFreshSessionWithProfile(girlId);
+
+        expect(c.currentState.girl!.profileId, girlId);
+        expect(c.currentState.pendingQuote, isNull);
+      });
+
+      test('按 ✈︎ 之後、進來之前收到關了：照一般進來，那則不帶', () async {
+        final none = makeController(circleDmQuote: () => false);
+        expect(
+          none.openFromCircleQuote(
+              profileId: girlId, quote: quote, isPaid: false),
+          PracticeCircleQuoteOpen.ordinary,
+        );
+        expect(none.currentState.girl!.profileId, girlId);
+        expect(none.currentState.messages, isEmpty);
+        expect(none.currentState.pendingQuote, isNull);
+        expect(none.currentState.quoteStartsNewSegment, isFalse);
+
+        await repo.save(sessionWith(id: 'open-10'));
+        final open = makeController(circleDmQuote: () => false);
+        expect(
+          open.openFromCircleQuote(
+              profileId: girlId, quote: quote, isPaid: false),
+          PracticeCircleQuoteOpen.ordinary,
+        );
+        expect(open.currentState.sessionId, 'open-10');
+        expect(open.currentState.pendingQuote, isNull);
+
+        // 付費、上一場看過拆解：一般進來是開新的一場，不接著上一段。
+        await box.clear();
+        await repo.save(sessionWith(id: 'done-10', debriefSummary: '拆解完了'));
+        final paid = makeController(circleDmQuote: () => false);
+        expect(
+          paid.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: true),
+          PracticeCircleQuoteOpen.ordinary,
+        );
+        expect(paid.currentState.sessionId, isNot('done-10'));
+        expect(paid.currentState.roundIndex, 1);
+        expect(paid.currentState.pendingQuote, isNull);
+      });
+
+      test('讀不到開關（例如 provider 已經收掉）：當作不知道，照常帶', () async {
+        final c = makeController(
+          circleDmQuote: () => throw StateError('disposed'),
+        );
+        expect(
+          c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false),
+          PracticeCircleQuoteOpen.fresh,
+        );
+        api.sendHandler = (_, {profile}) async => reply();
+        await c.sendMessage('看到你的夕陽了');
+
+        expect(api.chatQuoteLog, ['$ref|fresh']);
+        expect(c.currentState.quoteCards, {0: quote});
+      });
+
+      test('provider 接上共用的開關：動態或串詳情的讀取說關了，還開著的這一場立刻拿掉引用', () async {
+        final container = ProviderContainer(
+          overrides: [
+            practiceSessionRepositoryProvider.overrideWithValue(repo),
+            practiceChatApiServiceProvider.overrideWithValue(api),
+            practiceDrawDraftStoreProvider.overrideWithValue(draftStore),
+            practicePendingHintStoreProvider
+                .overrideWithValue(InMemoryPracticePendingHintStore()),
+            analysisHistoryRepositoryProvider.overrideWithValue(history),
+            practiceCollectionOwnerProvider
+                .overrideWith((ref) => Stream.value('user-1')),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(practiceCollectionOwnerProvider.future);
+        container.listen(practiceChatControllerProvider, (_, __) {});
+        final controller =
+            container.read(practiceChatControllerProvider.notifier);
+        final activity =
+            container.read(practiceCircleActivityUnreadProvider.notifier);
+        void observe(bool dmQuote) => activity.observe(
+              owner: 'user-1',
+              unread: null,
+              replies: null,
+              dmQuote: dmQuote,
+              ticket: activity.beginRead(),
+            );
+
+        observe(true);
+        controller.openFromCircleQuote(
+            profileId: girlId, quote: quote, isPaid: false);
+        api.sendHandler = (_, {profile}) async => reply();
+        await controller.sendMessage('看到你的夕陽了');
+        expect(container.read(practiceChatControllerProvider).quoteCards,
+            {0: quote});
+
+        observe(false);
+
+        final s = container.read(practiceChatControllerProvider);
+        expect(s.sentQuoteRef, isNull);
+        expect(s.quoteCards, isEmpty);
+        // 之後帶著貼文進來（例如按 ✈︎ 時還開著）：照一般進來。
+        expect(
+          controller.openFromCircleQuote(
+              profileId: girlId, quote: quote, isPaid: false),
+          PracticeCircleQuoteOpen.ordinary,
+        );
+      });
     });
   });
 }

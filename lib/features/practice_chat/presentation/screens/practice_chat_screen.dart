@@ -222,6 +222,11 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       isPaid: ref.read(subscriptionProvider).isPremium,
       entryOwner: this,
     );
+    if (result == PracticeCircleQuoteOpen.ordinary) {
+      // 進來之前私訊引用關了：照一般進來，同意與教學的時機也照一般的（#173 主審第 1 輪 P2）。
+      setState(() => _fromCircleQuote = false);
+      return;
+    }
     if (result == PracticeCircleQuoteOpen.resumedEnded) {
       unawaited(
         _offerFreshSessionForQuote(

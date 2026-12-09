@@ -29,6 +29,7 @@ import '../repositories/practice_pending_hint_store.dart';
 import '../repositories/practice_session_repository.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_quote_memory.dart';
+import 'practice_circle_activity_unread_provider.dart';
 
 /// 一場練習最多 20 則 AI 回覆（與伺服器 MAX_AI_REPLIES 同步）。
 const int kMaxPracticeAiReplies = 20;
@@ -619,6 +620,10 @@ enum PracticeCircleQuoteOpen {
 
   /// catalog 找不到她：什麼都不動（同 [PracticeChatController.startSessionWithProfile]）。
   unavailable,
+
+  /// 私訊引用已經明說關了（按 ✈︎ 之後、進來之前才收到的）：照一般進來（同
+  /// [PracticeChatController.startSessionWithProfile]），那則不帶（#173 主審第 1 輪 P2）。
+  ordinary,
 }
 
 class PracticeChatController extends StateNotifier<PracticeChatState> {
@@ -644,6 +649,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     Duration? hintPrefetchRetryDelay,
     PracticeChatQuoteMemory Function()? quoteMemory,
     String? Function()? currentOwner,
+    bool? Function()? circleDmQuote,
   }) : this._(
           api: api,
           repository: repository,
@@ -669,9 +675,12 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
               hintPrefetchRetryDelay ?? kPracticeHintPrefetchRetryDelay,
           quoteMemory: quoteMemory ?? _privateQuoteMemory(),
           currentOwner: currentOwner ?? _noOwner,
+          circleDmQuote: circleDmQuote ?? _dmQuoteUnknown,
         );
 
   static String? _noOwner() => null;
+
+  static bool? _dmQuoteUnknown() => null;
 
   /// 沒接 provider 時（單元測試）每個 controller 自己一份。
   static PracticeChatQuoteMemory Function() _privateQuoteMemory() {
@@ -702,6 +711,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required Duration hintPrefetchRetryDelay,
     required PracticeChatQuoteMemory Function() quoteMemory,
     required String? Function() currentOwner,
+    required bool? Function() circleDmQuote,
   })  : _api = api,
         _repo = repository,
         _draftStore = draftStore,
@@ -718,6 +728,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _hintPrefetchRetryDelay = hintPrefetchRetryDelay,
         _quoteMemory = quoteMemory,
         _currentOwner = currentOwner,
+        _circleDmQuote = circleDmQuote,
         super(_initialState(
           initialSession: initialSession,
           draft: _validDraft(draftStore, now),
@@ -741,6 +752,50 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 私訊引用開著沒有（共用的那一份：最新送出的那次動態或串詳情讀取說的；provider 接上，沒接時
+  /// 一律不知道）：true 開著、false 明說關了、null 不知道。
+  final bool? Function() _circleDmQuote;
+
+  /// 最新收到的讀取明說私訊引用關了（#173 主審第 1 輪 P2）。讀不到當作不知道。
+  bool _circleDmQuoteOff() {
+    try {
+      return _circleDmQuote() == false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 私訊引用明說關了：這一場的引用列、回過的那則與引用卡都拿掉，聊天、提示與拆解都不帶，畫面與
+  /// 請求跟旗標沒開過一樣（#173 主審第 1 輪 P2）。記憶不刪，關著的時候不還原。
+  void _dropCircleQuotesIfOff() {
+    if (!_circleDmQuoteOff()) return;
+    final s = state;
+    if (s.pendingQuote == null &&
+        s.sentQuoteRef == null &&
+        s.quoteCards.isEmpty &&
+        !s.quoteStartsNewSegment) {
+      return;
+    }
+    state = s.copyWith(
+      pendingQuote: null,
+      sentQuoteRef: null,
+      quoteCards: const <int, PracticeChatQuote>{},
+      quoteStartsNewSegment: false,
+    );
+  }
+
+  /// 共用的開關剛收到「私訊引用關了」（provider 聽著）：還開著的這一場立刻拿掉引用。送出、提示或
+  /// 拆解進行中先不動（那一發的引用已經定了），下一發送出前會再看一次。
+  void applyCircleDmQuoteOff() {
+    if (!mounted ||
+        state.isSending ||
+        state.isHintLoading ||
+        state.isDebriefing) {
+      return;
+    }
+    _dropCircleQuotesIfOff();
   }
 
   /// 這個帳號的引用記憶；provider 已經收掉（例如登出時）就是 null。
@@ -1252,6 +1307,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   _HintPrefetchFlight? _prepareHintPrefetchFlight() {
     if (!state.canRequestHint) return null;
+    // 私訊引用已經明說關了（例如送出等回覆的時候收到的）：預先產生的提示也不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
 
     final previousFlight =
         _hintPrefetchFlight?.pending.sessionId == state.sessionId
@@ -1722,6 +1779,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// Free 按「重新開始」：一定開新的一場，不接回同一位沒收尾的舊場
   /// （拆解成功但本機沒存到時，舊場看起來還開著）。
   void startFreshSessionWithProfile(String profileId) {
+    // 私訊引用已經明說關了：沒送出的引用不帶到新的一場（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     final carried = state.pendingQuote;
     _startSessionWithProfile(profileId, resumeOpen: false);
     _carryPendingQuote(carried);
@@ -1749,6 +1808,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   }) {
     if (girlProfileById(profileId) == null) {
       return PracticeCircleQuoteOpen.unavailable;
+    }
+    if (_circleDmQuoteOff()) {
+      // 最新收到的讀取明說私訊引用關了：跟沒帶那則一樣，照一般進來（#173 主審第 1 輪 P2）。
+      startSessionWithProfile(profileId);
+      return PracticeCircleQuoteOpen.ordinary;
     }
     // 換了入口：上一個入口沒送出的引用不留（接回同一場時 [resumeSession] 不重建狀態，
     // 不清的話會掛著上一則、或把這則當成回過的擋掉）。
@@ -1832,6 +1896,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   void dropUnsentQuote() {
     _quoteEntryOwner = null;
     _quoteEntryGeneration++;
+    // 私訊引用已經明說關了：回過的那則與引用卡也一起拿掉（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     if (state.pendingQuote == null && !state.quoteStartsNewSegment) return;
     state = state.copyWith(pendingQuote: null, quoteStartsNewSegment: false);
   }
@@ -1882,6 +1948,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// 同一場離開再回來：還原回過的那則與引用卡。只還原還對得上的位置（那一則還在、是他自己
   /// 的訊息、是這位她）；一張都對不上就整份不用。
   void _restoreQuoteMemoryForCurrentSession() {
+    // 私訊引用已經明說關了：不還原（#173 主審第 1 輪 P2）。
+    if (_circleDmQuoteOff()) return;
     final PracticeChatQuoteMemoryEntry? entry;
     try {
       entry = _quoteMemory().entryFor(state.sessionId);
@@ -2331,6 +2399,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
       return;
     }
+    // 私訊引用已經明說關了：上一輪的引用卡與沒送出的引用都不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     final carriedQuote = state.pendingQuote;
     // 對話框裡還是上一輪的訊息（位置不變），上一輪的引用卡跟著過去；回過的那則不跟。
     final carriedCards = state.quoteCards;
@@ -2442,6 +2512,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
     if (!state.canSend || _activeSendPipelineToken != null) return;
 
+    // 私訊引用已經明說關了：這一則與之後都不帶，畫面上的引用也拿掉（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     // PR #88 G1（Codex 主審第 1 輪 P2）：送出失敗時 8 個錯誤處理都用 priorState
     // 還原；先在這裡拿掉上一輪的「+N」與原因，失敗後才不會又跳回舊的升溫標示。
     final priorState = state.copyWith(
@@ -2823,6 +2895,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (identical(_activeSendPipelineToken, sendPipelineToken)) {
         _activeSendPipelineToken = null;
       }
+      // 送出中收到私訊引用關了（那時先不動；送出失敗還會把引用列放回來）：這一發收完了，現在
+      // 拿掉（#173 主審第 1 輪 P2）。
+      applyCircleDmQuoteOff();
     }
   }
 
@@ -2836,6 +2911,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
       return;
     }
+    // 私訊引用已經明說關了：這一發不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     final intentState = state;
     final replacingRetiredHint = intentState.hasRetiredHintForCurrentTurn;
     final intentSessionId = intentState.sessionId;
@@ -3151,6 +3228,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   Future<void> endPractice() async {
     if (!state.canDebrief || _activeSendPipelineToken != null) return;
+    // 私訊引用已經明說關了：拆解卡不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     final requestState = state;
     final requestSessionId = requestState.sessionId;
     final requestProfile = _profileDto();
@@ -3967,6 +4046,17 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     quoteMemory: () => ref.read(practiceChatQuoteMemoryProvider),
     // 提示存檔與引用記憶綁的帳號：同步讀登入者（StreamProvider 第一個值還沒到時也對）。
     currentOwner: () => SupabaseService.currentUser?.id,
+    // 私訊引用開著沒有：動態與串詳情的讀取記下的那一份（#173 主審第 1 輪 P2）。
+    circleDmQuote: () => ref.read(practiceCircleActivityUnreadProvider).dmQuote,
+  );
+  // 收到「私訊引用關了」（動態翻頁或重整、串詳情）：還開著的這一場立刻拿掉引用（#173 主審第 1 輪 P2）。
+  ref.listen<bool>(
+    practiceCircleActivityUnreadProvider.select(
+      (activity) => activity.dmQuote == false,
+    ),
+    (_, off) {
+      if (off) controller.applyCircleDmQuoteOff();
+    },
   );
   // 方案一換（剛買、升級、到期降級），這一窗的翻牌額度就跟伺服器重抓：圖鑑按翻牌前的
   // 判斷用的是手上的數字，不重抓的話，剛買 Essential 的人會被換方案前的「剩 0 次」送回
