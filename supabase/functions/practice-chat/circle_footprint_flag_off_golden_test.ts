@@ -17,8 +17,12 @@
 // 對調（包括跨種類，例如 log 跟 RPC 換了順序），都會跟固定答案對不上。
 //
 // ── 唯一遮掉的欄位 ──────────────────────────────────────────────────────
-// 教練提示與拆解卡的耗時用真實時鐘（`performance.now()`），`totalDurationMs`、`latency_ms`、
-// `attemptDurationMs` 三個欄位的毫秒數先換成 "<ms>" 再算 digest。聊天用 fake 的固定時鐘，本來就不會變。
+// 用真實時鐘（`performance.now()`）量的耗時：教練提示與拆解卡的 `totalDurationMs`、`latency_ms`、
+// `attemptDurationMs`，以及 standard 精簡分類器的 `standardClassifierDurationMs`。這四個欄位的毫秒數
+// 先換成 "<ms>" 再算 digest；其餘的時間都用 fake 的固定時鐘，本來就不會變。
+// 本機跑得快時這些耗時常常剛好一樣，漏遮了也照樣過，要到比較慢的 CI 才對不上（第 1 輪的修正推上去時，
+// 就是漏了 `standardClassifierDurationMs`）。所以每一案另外在「時鐘變慢」下再跑一次，結果要跟固定答案
+// 一樣：漏遮的耗時在本機就會被抓到。
 //
 // ── 固定答案的出處與重新產生的程序 ─────────────────────────────────────
 // `GOLDEN` 的每一筆都是在 `d1fe303b`（這張 PR 合併進來的 main，足跡接線前）上跑本檔的 printer 印出來的：
@@ -278,7 +282,7 @@ function cases(): GoldenCase[] {
 
 function maskTimings(text: string): string {
   return text.replace(
-    /"(totalDurationMs|latency_ms|attemptDurationMs)":\d+/g,
+    /"(totalDurationMs|latency_ms|attemptDurationMs|standardClassifierDurationMs)":\d+/g,
     '"$1":"<ms>"',
   );
 }
@@ -352,6 +356,25 @@ async function sequence(c: GoldenCase): Promise<string[]> {
   return await Promise.all(
     events.map(async ([label, payload]) => `${label} ${await digest(payload)}`),
   );
+}
+
+/**
+ * 「時鐘變慢」：`performance.now()` 與 `Date.now()` 每被呼叫一次就多走幾毫秒，像在比本機慢的 CI 上跑。
+ * 跑完一定還原。
+ */
+async function withSlowClocks<T>(run: () => Promise<T>): Promise<T> {
+  const realPerformanceNow = performance.now;
+  const realDateNow = Date.now;
+  let extraMs = 0;
+  performance.now = () =>
+    realPerformanceNow.call(performance) + (extraMs += 7.3);
+  Date.now = () => realDateNow() + Math.round(extraMs += 7);
+  try {
+    return await run();
+  } finally {
+    performance.now = realPerformanceNow;
+    Date.now = realDateNow;
+  }
 }
 
 /** 每一案都要真的走到產生（200、叫到模型），不是拿兩個錯誤回應空比對。 */
@@ -438,7 +461,7 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
     "rpc:commit_practice_chat_turn 5e61245b8b4a38fe",
     "deepseek a1fbc73508e075a9",
     "rpc:upsert_practice_relationship_thread 5a3b9f8eb04abfe7",
-    "log:practice_chat_succeeded 41c68b305faf5a03",
+    "log:practice_chat_succeeded 15e318b18dd5dd05",
     "response:200 3caebfe29ef1a44e",
   ],
   "chat／beginner＋agency／旗標關、帶同意": [
@@ -560,4 +583,11 @@ if (PRINT) {
       assertEquals(seq, GOLDEN[c.name]);
     });
   }
+
+  Deno.test("時鐘變慢時，每一案的事件序列照樣跟固定答案一樣（耗時欄位都有遮）", async () => {
+    for (const c of cases()) {
+      const seq = await withSlowClocks(() => sequence(c));
+      assertEquals(seq, GOLDEN[c.name], c.name);
+    }
+  });
 }
