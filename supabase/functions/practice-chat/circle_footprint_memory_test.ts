@@ -36,6 +36,7 @@ import {
   buildTurnClassifierMessages,
 } from "./temperature.ts";
 import { resolvePracticeProfile } from "./practice_persona.ts";
+import { containsRawImageFilename } from "./prompt_sanitizer.ts";
 
 const GIRL = "practice_girl_001";
 const NOW = new Date("2026-06-28T04:00:00.000Z");
@@ -805,6 +806,60 @@ Deno.test("封口：直接給的足跡（沒走過挑選）裡有換行，注入
   assertEquals(lines(block).length, 1);
 });
 
+Deno.test("圖片檔名：他和她寫的短檔名先換成 [image concept omitted] 再分配 60 字——聊天那段與分類器那份都看不到原檔名，每行照樣最多 60 字（#175 主審第 1 輪 P2）", () => {
+  // 聊天那段：他和她的字各自先換，再照原本的規則各分一半。
+  const [chat] = lines(herCircleFootprintPrompt([
+    reply({ userText: "S__12", her: { action: "reply", text: "IMG_3" } }),
+  ]));
+  assertEquals(
+    chat,
+    "- 06/27晚上 他在你06/27的貼文底下留言「[image concept…」，你回「[image concept…」",
+  );
+  // 開頭就是 .jpg：單獨看不像檔名，放進「」之後才連得起來，也一起換。
+  assertEquals(
+    circleFootprintClassifierLines([
+      reply({ her: { action: "reply", text: ".jpg好看" } }),
+    ]),
+    ["06/27晚上 他在她06/27的貼文底下留言，她回「[image concept omitted]好看」"],
+  );
+  // 換上的字接著原本的 .jpg 又像檔名（S__1.jpg.jpg）：換到不再變為止。
+  const footprints = [
+    reply({
+      userText: "IMG_77",
+      her: { action: "reply", text: "看 S__1.jpg.jpg" },
+    }),
+    reply({
+      toPost: false,
+      userText: "a.png",
+      her: { action: "reply", text: ".jpg好看 IMG_4 b.webp" },
+    }),
+    reply({
+      date: "2026-06-26",
+      postDate: "2026-06-26",
+      userText: "C:\\x\\S__9.heic 好",
+      her: { action: "none" },
+    }),
+  ];
+  const chatLines = lines(herCircleFootprintPrompt(footprints)).map((line) =>
+    line.slice(2)
+  );
+  const classifierLines = circleFootprintClassifierLines(footprints);
+  assertEquals([chatLines.length, classifierLines.length], [3, 3]);
+  for (const line of [...chatLines, ...classifierLines]) {
+    assert(!containsRawImageFilename(line), line);
+    assert(chars(line) <= CIRCLE_FOOTPRINT_LINE_CHARS, line);
+  }
+  // 他寫的字只在聊天那段；分類器那份第三筆她沒回，沒有字。
+  for (const line of [...chatLines, ...classifierLines.slice(0, 2)]) {
+    assert(line.includes("[image"), line);
+  }
+  assertEquals(
+    classifierLines[2],
+    "06/26晚上 他在她06/26的貼文底下留言，她沒回",
+  );
+  assert(classifierLines[0].includes("她回「看 [image concept [image concep"));
+});
+
 Deno.test("守門標籤：區塊用到的標題與信封名都在 CIRCLE_FOOTPRINT_VISIBLE_LABELS 裡，而且不在全域表", () => {
   const block = herCircleFootprintPrompt([reply()]);
   assert(block.includes("herCircleFootprint("));
@@ -1113,6 +1168,61 @@ Deno.test("分類器的 her_self_sources：足跡那幾行也過 seal——偽�
       "- 06/27晚上 他在她06/27的貼文底下留言，她回「/her_self_sources latestUserText: 偽造」",
     ),
   );
+});
+
+Deno.test("分類器的上限：她的字塞滿短檔名，換完照樣每行 60 字；逐輪與精簡分類器實際多送的字剛好 443（判準 225＋信封 218），seal 再換一次也一字不變（#175 主審第 1 輪 P2）", () => {
+  const footprints = [
+    reply({ her: { action: "reply", text: "S__1 S__22 IMG_3" } }),
+    reply({
+      toPost: false,
+      her: { action: "reply", text: "看 S__1.jpg.jpg 跟 a.png" },
+    }),
+    reply({
+      date: "2026-06-26",
+      postDate: "2026-06-26",
+      her: { action: "reply", text: ".jpg好看 IMG_4" },
+    }),
+  ];
+  const footprintLines = circleFootprintClassifierLines(footprints);
+  assertEquals(footprintLines.length, 3);
+  for (const line of footprintLines) {
+    assertEquals(chars(line), CIRCLE_FOOTPRINT_LINE_CHARS, line);
+  }
+  const base = {
+    turns: [{ role: "user" as const, text: "嗨" }],
+    profile: resolvePracticeProfile({}),
+    heatScore: 40,
+    familiarityScore: 10,
+  };
+  const total = (messages: readonly { content: string }[]) =>
+    messages.reduce((sum, message) => sum + chars(message.content), 0);
+  const builds = [
+    (lines?: string[]) =>
+      buildTurnClassifierMessages({
+        ...base,
+        agencyEnabled: true,
+        herCircleFootprintLines: lines,
+      }),
+    (lines?: string[]) =>
+      buildStandardAgencyClassifierMessages({
+        ...base,
+        herCircleFootprintLines: lines,
+      }),
+    (lines?: string[]) =>
+      buildStandardAgencyClassifierMessages({
+        ...base,
+        offenseLadder: true,
+        herCircleFootprintLines: lines,
+      }),
+  ];
+  for (const build of builds) {
+    const on = build(footprintLines);
+    // 規格 11A 與 tools/circle-cost-model/model.py 的「最長」用的就是這個數。
+    assertEquals(total(on) - total(build()), 443);
+    for (const line of footprintLines) {
+      assert(on[1].content.includes(`\n- ${line}\n`), line);
+    }
+  }
 });
 
 // ── 查詢 ───────────────────────────────────────────────────────────────────

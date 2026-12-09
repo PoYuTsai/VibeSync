@@ -66,6 +66,10 @@ import {
 } from "../_shared/crude_offense.ts";
 import { shiftIsoDate } from "./moments_date.ts";
 import {
+  containsRawImageFilename,
+  scrubRawImageFilenames,
+} from "./prompt_sanitizer.ts";
+import {
   TAIPEI_DAY_PART_LABEL,
   type TaipeiDayPart,
   taipeiTimeContextFor,
@@ -304,7 +308,25 @@ function likesFootprint(
 // ── 注入 prompt 的區塊 ─────────────────────────────────────────────────────
 
 /**
+ * 圖片檔名（`S__123`、`IMG_4567`、`照片.jpg`）換成 `[image concept omitted]`，跟聊天逐字稿同一個
+ * 規則（prompt_sanitizer.ts）。#175 主審第 1 輪 P2：本來截完 60 字、組進分類器時才換，換上的字
+ * 比檔名長，分類器多送的字超過寫明的上限；聊天那段則根本沒換。現在先換，再分配 60 字。
+ * - 換到不再變為止：換上的字接著原本的 `.jpg` 又像檔名（`S__1.jpg.jpg`），換一次不夠。
+ * - 前面先接一個「再換：放進「」之後才連得起來的（開頭就是 `.jpg`）也一起換。
+ * 這樣換完的字截短（規則不往後看，截掉尾巴不會多出新的檔名）、組進一行（「前面的固定字接不成
+ * 檔名）都不會再有檔名，分類器的 seal 再換一次也一字不變，每筆 60 字的上限照樣成立。
+ */
+function scrubFootprintFilenames(text: string): string {
+  let scrubbed = `「${text}`;
+  while (containsRawImageFilename(scrubbed)) {
+    scrubbed = scrubRawImageFilenames(scrubbed);
+  }
+  return scrubbed.startsWith("「") ? scrubbed.slice(1) : scrubbed;
+}
+
+/**
  * 他寫的字、她回的字放進信封之前：
+ * - 圖片檔名先換掉（`scrubFootprintFilenames`），之後才分配每筆的字數。
  * - 會被 NFKC 折回 `<>` 的角括號（半形、全形 `＜＞`、小型 `﹤﹥`）一律換成 `〈〉`，關不掉信封、
  *   字也還看得懂（`〈〉` 不會被 NFKC 折回）。
  * - 每一行用「」包住他和她說的話，所以會被 NFKC 折回「」的（`「」`、半形 `｢｣`、直排 `﹁﹂`）
@@ -312,7 +334,7 @@ function likesFootprint(
  * 在注入點做：這個函式收任何 CircleFootprint，結構完整性不倚賴呼叫端走過資料路徑。
  */
 function sealFootprintText(text: string): string {
-  return collapseText(text)
+  return scrubFootprintFilenames(collapseText(text))
     .replace(/[<＜﹤]/gu, "〈")
     .replace(/[>＞﹥]/gu, "〉")
     .replace(/[「｢﹁]/gu, "『")
