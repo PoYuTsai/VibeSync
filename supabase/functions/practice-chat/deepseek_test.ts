@@ -4,6 +4,7 @@
 import {
   assert,
   assertEquals,
+  assertRejects,
   assertStringIncludes,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
@@ -333,5 +334,67 @@ Deno.test("parseDeepSeekUsage：讀不出可靠的數字就回 null（呼叫端�
     ]
   ) {
     assertEquals(parseDeepSeekUsage(raw), null, JSON.stringify(raw));
+  }
+});
+
+// ── #175 主審第 2 輪 P1：HTTP 200 但回應不是 JSON ─────────────────────────────
+
+Deno.test("HTTP 200 但回應不是 JSON → 固定代碼 deepseek_invalid_json（型別仍是 SyntaxError），不摘錄回應原文", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response("她說公館巷子裡那間 {不是 JSON", { status: 200 }),
+    );
+  try {
+    const error = await assertRejects(
+      () =>
+        callDeepSeekWithUsage({
+          apiKey: "k",
+          messages: [],
+          maxTokens: 10,
+          temperature: 0.5,
+          timeoutMs: 1000,
+        }),
+      SyntaxError,
+    );
+    // 原生訊息是「Unexpected token '她', "她說公館巷子裡那間 {..." is not valid JSON」。
+    assertEquals(error.message, "deepseek_invalid_json");
+    assertEquals(error.message.includes("公館"), false);
+    // 沒有可讀的 usage，所以不是帶用量的 DeepSeekCallError。
+    assertEquals(error instanceof DeepSeekCallError, false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("讀回應內容時逾時照舊是 deepseek_timeout，不會被改成 deepseek_invalid_json", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (_input, init) => {
+    // 標頭已經回來（200），內容讀到一半時逾時：跟真的 fetch 一樣，abort 讓內容串流以
+    // AbortError 結束。
+    const signal = (init as { signal?: AbortSignal } | undefined)?.signal;
+    const body = new ReadableStream({
+      start(controller) {
+        signal?.addEventListener(
+          "abort",
+          () => controller.error(signal.reason),
+        );
+      },
+    });
+    return Promise.resolve(new Response(body, { status: 200 }));
+  };
+  try {
+    const msg = await expectThrowMessage(() =>
+      callDeepSeek({
+        apiKey: "k",
+        messages: [],
+        maxTokens: 10,
+        temperature: 0.5,
+        timeoutMs: 10,
+      })
+    );
+    assertEquals(msg, "deepseek_timeout");
+  } finally {
+    globalThis.fetch = original;
   }
 });

@@ -148,7 +148,13 @@ export async function callDeepSeekWithUsage(
       throw new Error(`deepseek_http_${res.status}`);
     }
 
-    const json = await res.json();
+    // HTTP 200 但內容不是 JSON：同 claude.ts，原生 SyntaxError 的訊息會摘錄回應原文，改丟固定代碼、
+    // 型別仍是 SyntaxError（#175 主審第 2 輪 P1）。
+    const json = await res.json().catch((error: unknown) => {
+      throw error instanceof SyntaxError
+        ? new SyntaxError("deepseek_invalid_json")
+        : error;
+    });
     const usage = parseDeepSeekUsage(json?.usage);
     const choice = json?.choices?.[0];
     if (choice?.finish_reason === "length") {

@@ -28,7 +28,8 @@ import {
   herCircleFootprintPrompt,
   selectCircleFootprints,
 } from "./circle_footprint_memory.ts";
-import { claudeSystemBlocks } from "./claude.ts";
+import { callClaude, claudeSystemBlocks } from "./claude.ts";
+import { callDeepSeek } from "./deepseek.ts";
 import {
   CIRCLE_FOOTPRINT_CLASSIFIER_LABEL,
   CIRCLE_FOOTPRINT_CLASSIFIER_RULE,
@@ -942,4 +943,185 @@ Deno.test("守門：引用與足跡同一輪都注入時，兩組標籤都攔", 
     assertEquals(r.state.deepSeekCalls.length, 2, leak);
     assertEquals(labelLeakAttempts(r).map((w) => w.attempt), [1], leak);
   }
+});
+
+// ── 供應商回了不是 JSON 的內容（#175 主審第 2 輪 P1）──────────────────────────
+//
+// 修之前：HTTP 200 但內容不是 JSON 時，原生 SyntaxError 的訊息會摘錄回應原文，往上傳就被
+// 重試（attempt_failed）、Haiku 降級（model_fallback）、整輪失敗（generation_failed）的 warn
+// 原樣記進 log；回應原文夾到這一輪送出去的足跡（她的回覆、他的留言）就外洩了。錯誤是用真的
+// callDeepSeek／callClaude 對著假的 fetch 丟出來的（不是手寫的 Error），測到的就是供應商實際
+// 會往上丟的東西。
+
+/** HTTP 200、內容不是 JSON，而且夾著足跡原文：修之前原生訊息會整段摘錄。 */
+const NON_JSON_BODY = `${HER_REPLY}——${USER_COMMENT} {`;
+
+async function providerParseError(
+  provider: "deepseek" | "claude",
+): Promise<Error> {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(new Response(NON_JSON_BODY, { status: 200 }));
+  const args = {
+    apiKey: "k",
+    model: "m",
+    messages: [{ role: "user" as const, content: "hi" }],
+    maxTokens: 10,
+    temperature: 0.5,
+    timeoutMs: 1_000,
+  };
+  try {
+    await (provider === "deepseek" ? callDeepSeek(args) : callClaude(args));
+  } catch (error) {
+    assert(error instanceof Error);
+    return error;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  throw new Error(`${provider} 應該要丟錯`);
+}
+
+/** mixed ＋ agency on 的介入輪（beginner）會打 Haiku（同「前綴位置（D28）」那一段 fixture）。 */
+const HAIKU_ENV = {
+  ...FOOTPRINT_ON,
+  PRACTICE_CHAT_MODEL_ROUTING: "mixed",
+  PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+};
+const HAIKU_LEDGER = ledger({ practice_mode: "beginner" });
+const HAIKU_BODY = consentBody({
+  practiceMode: "beginner",
+  turns: [
+    { role: "user", text: "東東" },
+    { role: "ai", text: "東東是誰" },
+    { role: "user", text: "阿布達比" },
+  ],
+});
+
+function warnsOf(r: Run, event: string) {
+  return r.warns.filter((w) => w.event === event);
+}
+
+function attemptFailures(r: Run) {
+  return warnsOf(r, "practice_chat_chat_generation_attempt_failed").map((
+    w,
+  ) => [w.attempt, w.error]);
+}
+
+function assertNoFootprintText(r: Run, label: string) {
+  const all = JSON.stringify([...r.logs, ...r.warns]);
+  for (const text of [HER_REPLY, USER_COMMENT]) {
+    assert(!all.includes(text), `${label}：log 不能有「${text}」`);
+  }
+}
+
+Deno.test("供應商回了不是 JSON（#175 主審第 2 輪 P1）：真的 callDeepSeek／callClaude 丟的是固定代碼，不帶回應原文", async () => {
+  for (
+    const [provider, code] of [
+      ["deepseek", "deepseek_invalid_json"],
+      ["claude", "claude_invalid_json"],
+    ] as const
+  ) {
+    const error = await providerParseError(provider);
+    assert(error instanceof SyntaxError, provider);
+    assertEquals(error.message, code);
+  }
+});
+
+Deno.test("供應商回了不是 JSON（#175 主審第 2 輪 P1）：DeepSeek 第一發解析失敗、第二發成功 → 200，attempt_failed 只記固定代碼，所有 log 都沒有足跡原文", async () => {
+  const r = await runChat(
+    {
+      ...BASE,
+      env: FOOTPRINT_ON,
+      deepSeekReplies: [await providerParseError("deepseek"), "AI reply"],
+    },
+    consentBody(),
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(r.state.deepSeekCalls.length, 2);
+  assert(chatPrompt(r).includes(BLOCK), "這一輪注入了足跡");
+  assertEquals(attemptFailures(r), [[1, "deepseek_invalid_json"]]);
+  assertEquals(warnsOf(r, "practice_chat_generation_failed"), []);
+  assertNoFootprintText(r, "重試成功");
+});
+
+Deno.test("供應商回了不是 JSON（#175 主審第 2 輪 P1）：Haiku 解析失敗、同一發改打 DeepSeek 成功 → 200，model_fallback 只記固定代碼，所有 log 都沒有足跡原文", async () => {
+  const r = await runChat(
+    {
+      ...BASE,
+      ledger: HAIKU_LEDGER,
+      env: HAIKU_ENV,
+      claudeReplies: [await providerParseError("claude")],
+      deepSeekReplies: ["好啊", CLASSIFIER_REPLY],
+    },
+    HAIKU_BODY,
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(r.state.claudeCalls.length, 1);
+  assert(
+    r.state.claudeCalls[0].messages[0].content.includes(BLOCK),
+    "Haiku 那一發注入了足跡",
+  );
+  assertEquals(
+    warnsOf(r, "practice_chat_model_fallback").map((w) => [w.attempt, w.error]),
+    [[1, "claude_invalid_json"]],
+  );
+  assertEquals(attemptFailures(r), []);
+  assertNoFootprintText(r, "Haiku 降級");
+});
+
+Deno.test("供應商回了不是 JSON（#175 主審第 2 輪 P1）：兩發都解析失敗 → 500；attempt_failed、generation_failed（走 Haiku 那條再加 model_fallback）都只記固定代碼，所有 log 都沒有足跡原文", async () => {
+  const deepSeekError = await providerParseError("deepseek");
+  const plain = await runChat(
+    {
+      ...BASE,
+      env: FOOTPRINT_ON,
+      deepSeekReplies: [deepSeekError, deepSeekError],
+    },
+    consentBody(),
+  );
+  assertEquals(plain.status, 500, plain.text);
+  assert(chatPrompt(plain).includes(BLOCK), "這一輪注入了足跡");
+  assertEquals(attemptFailures(plain), [
+    [1, "deepseek_invalid_json"],
+    [2, "deepseek_invalid_json"],
+  ]);
+  assertEquals(
+    warnsOf(plain, "practice_chat_generation_failed").map((w) => w.error),
+    ["deepseek_invalid_json"],
+  );
+  assertNoFootprintText(plain, "DeepSeek 兩發都失敗");
+
+  // 第一發 Haiku 失敗、同一發改打 DeepSeek 也失敗；第二發不再打 Haiku，DeepSeek 又失敗。
+  const haiku = await runChat(
+    {
+      ...BASE,
+      ledger: HAIKU_LEDGER,
+      env: HAIKU_ENV,
+      claudeReplies: [await providerParseError("claude")],
+      deepSeekReplies: [deepSeekError, deepSeekError],
+    },
+    HAIKU_BODY,
+  );
+  assertEquals(haiku.status, 500, haiku.text);
+  assertEquals(haiku.state.claudeCalls.length, 1);
+  assert(
+    haiku.state.claudeCalls[0].messages[0].content.includes(BLOCK),
+    "Haiku 那一發注入了足跡",
+  );
+  assertEquals(
+    warnsOf(haiku, "practice_chat_model_fallback").map((w) => [
+      w.attempt,
+      w.error,
+    ]),
+    [[1, "claude_invalid_json"]],
+  );
+  assertEquals(attemptFailures(haiku), [
+    [1, "deepseek_invalid_json"],
+    [2, "deepseek_invalid_json"],
+  ]);
+  assertEquals(
+    warnsOf(haiku, "practice_chat_generation_failed").map((w) => w.error),
+    ["deepseek_invalid_json"],
+  );
+  assertNoFootprintText(haiku, "走 Haiku 那條、兩發都失敗");
 });

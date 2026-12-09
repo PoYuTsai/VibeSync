@@ -397,7 +397,11 @@ export function classifyPracticeGenerationFailure(
     error instanceof SyntaxError || message.includes("unexpected token") ||
     message.includes("invalid json") || message.includes("json_parse") ||
     message.includes("unterminated string") ||
-    message.includes("semantic_adjudication_invalid_json")
+    message.includes("semantic_adjudication_invalid_json") ||
+    // 供應商回了不是 JSON 的內容（#175 主審第 2 輪 P1 改成固定代碼）；單發管線攤平成訊息字串
+    // 之後也要照舊分成 invalid_json，不落到下面的 provider_error。
+    message.includes("claude_invalid_json") ||
+    message.includes("deepseek_invalid_json")
   ) {
     return "invalid_json";
   }
