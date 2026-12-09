@@ -12,19 +12,25 @@
 
 ### [2026-12-09] 換帳號登入後，練習室接回上一個帳號還沒結束的那一場（#174）
 
-**Symptom**: 從程式推斷（審 #173 時主審指出，開 #174 之後照程式核實），未實機重現。帳號 A 在練習室有還沒結束的場次，從分析頁按「重新登入」離開，或登入過期被登出；帳號 B 在同一支手機登入、進練習室，會直接接回 A 的那一場、看得到 A 的對話，「最近練習」也列出 A 的場次。設定頁正常登出雖然清場次與翻牌草稿，提示、拆解卡、翻牌的待重送紀錄與套用過的提示仍留在手機上。
+**Symptom**: 從程式推斷（審 #173 時主審指出，開 #174 之後照程式核實），未實機重現。帳號 A 在練習室有還沒結束的場次，從分析頁按「重新登入」離開，或登入過期被登出；帳號 B 在同一支手機登入、進練習室，會直接接回 A 的那一場、看得到 A 的對話，「最近練習」也列出 A 的場次。設定頁正常登出雖然清場次與翻牌草稿，提示、拆解卡、翻牌的待重送紀錄與套用過的提示仍留在手機上。#176 第一版修好最常見的那條路之後，主審第 1 輪又指出四條較窄的路：A 登出時清不掉、或還沒清完 B 就登入，B 照樣接回 A 的那一場；A 直接換成 B、清到一半 App 被系統收掉，重開後 B 一直接得回 A 的場次；A 開著「最近練習」或「練習回顧」時換成 B，畫面還留著 A 的逐字稿，B 按「續聊」會把它寫回手機；A 按了提示、拆解卡或翻牌，寫手機的那一瞬間換成 B，請求帶著 A 的對話、用 B 的登入送出去。另外，A 的翻牌結果晚回來，會加進 B 的圖鑑、改掉 B 的本機額度。
 
-**Root Cause**: 手機上的練習場次沒有綁帳號，聊天控制器建立時接回手機上最近一筆還沒結束的場次（`_latestOpenPracticeSession`），不分是誰的。清練習室本機資料只寫在設定頁登出那一條路；分析頁「重新登入」只呼叫 `SupabaseService.signOut()`，登入過期時 Supabase 自己發 `signedOut`，兩條都不清。還在路上的舊工作（對話、提示、拆解卡晚回來）也可能在清完之後把場次寫回去。
+**Root Cause**: 手機上的練習場次沒有綁帳號，聊天控制器建立時接回手機上最近一筆還沒結束的場次（`_latestOpenPracticeSession`），不分是誰的。清練習室本機資料只寫在設定頁登出那一條路；分析頁「重新登入」只呼叫 `SupabaseService.signOut()`，登入過期時 Supabase 自己發 `signedOut`，兩條都不清。還在路上的舊工作（對話、提示、拆解卡晚回來）也可能在清完之後把場次寫回去。#176 第一版改成聽登入事件就清，但保證的是「有沒有聽到登出事件、清理有沒有跑完」：事件漏了、清不掉或清到一半，就沒有東西擋住讀取；已經開著的頁面手上拿的是場次物件本身；寫手機前核對世代，擋不住寫完之後才送出的請求。
 
-**Fix**: (1) `PracticeSignOutCleanup` 聽登入狀態：任何 `signedOut` 都清（`StorageService.clearPracticeRoomState`），沒先登出就換成另一個帳號也清（例如 A 登入著時點開 B 的驗證或重設密碼連結，Supabase 直接發 B 的 `signedIn`；同一個帳號換 token、更新資料不清），App 啟動時沒有人登入也清一次，清不掉就在下一次有人登入時再清，每清完一次就通知；比照任務卡「再調一下」的 `GuideV3CardRefineSignOutCleanup`。(2) `clearPracticeRoomState` 一開始、在任何 await 之前就換本機資料世代，清場次與 settings box 裡練習室的全部紀錄（翻牌草稿、翻牌待重送、提示待重送與分場鍵、拆解卡待重送與分場鍵、套用過的提示）；一項清不掉不擋另一項，最後才丟出第一個錯誤。(3) 聊天控制器與「最近練習」聽清完的通知整個重建，清完才從手機讀場次。控制器建立時記下世代，之後世代變了，它寫場次、翻牌草稿、翻牌待重送與練習紀錄一律不落地；提示待重送與套用提示的寫入直接失敗，所以舊控制器不會在登出後送出要扣額度的提示。拆解卡的待重送紀錄由共用的 API service 寫，不經過這道門：它只記場次 id、內容摘要與 requestId，讀的時候一定比對場次，下一個帳號碰不到。
+**Fix**（#176 主審第 1 輪改版，取代第一版只聽登出事件的清理）:
+
+1. 練習室資料關卡（`PracticeDataGate`）：手機上記「這份練習資料是哪個帳號的」（settings box 的一個鍵 `practice_data_owner_v1`，不替每筆場次補欄位）。開 App、每一次登入狀態變動、設定頁登出、按［再試一次］都走同一道比對：記著的跟現在登入的人一樣就照讀；是別人就先清（`StorageService.clearPracticeRoomState`），清成功才記成現在的人；沒有人登入就清成「誰都不是」；剛登出過，就算同一個人馬上登回來也先清一次（任何一條路登出都清，第一版的決定）。主人只在清成功之後才改寫：清到一半 App 被收掉，重開時記的還是上一個人，會再清一次。清不掉就停在「清不掉」，練習室與角色圖鑑顯示「練習室資料還沒整理好」與［再試一次］，不照讀；登出照常完成。同一時間只跑一個比對，跑的時候又有變動，跑完再比一次，看的永遠是當下登入的人。升級到這版時手機上還沒有紀錄：有人登入就歸給他、不清（Bruce 選），沒人登入就清。
+2. 登入狀態一變（換人、登出），在任何 await 之前關卡就改成「整理中」、世代加一。聊天控制器、「最近練習」與練習室畫面跟著重建；關卡沒放行時畫面顯示整理中或［再試一次］，不建聊天控制器、角色圖鑑也不查翻牌額度。控制器記下建立時的關卡狀態與練習室資料的世代，之後一變就過期：讀回空的，寫入略過（提示待重送、套用過的提示、拆解卡待重送的寫入直接失敗）。
+3. 練習室資料的世代（`StorageService.practiceDataEpoch`）跟任務卡「再調一下」用的本機資料世代分開。設定頁登出改成等關卡清完，不自己再清：同一輪登出只清一次，也不會讓下一個帳號剛開始的任務卡微調被當成過期。
+4. 「最近練習」與「練習回顧」頁記下打開時關卡的世代，一變就換成空白、把自己關掉。續聊只傳場次 id，由當下的聊天控制器重新讀，讀不到或已經收尾就不接；刪對話也走控制器。換帳號時輸入框清空。
+5. 每個聊天控制器有自己的 API：對話、提示（含預先產生）、拆解卡、翻牌與翻牌狀態，每一次送出前（最後一次 await 之後）同步核對「控制器沒過期、同一份登入狀態裡的帳號就是控制器的資料主人」，通過才帶那一份登入狀態的權杖送出（明確帶 `Authorization`），不通過就不送（`PracticeRequestNotSentException`）。翻牌、扣額的結果晚回來時已經換了帳號，就不加進圖鑑、不改額度。做法比照任務卡「再調一下」的 `guide_v3_refine_transport.dart`。
 
 **取捨（Bruce 同意）**: 登出時，扣了額度但還沒收到結果的提示、拆解卡、翻牌，重送用的請求 id 也一起清掉。伺服器的重送照帳號分開，不會跨帳號；代價只是 A 下次登入撿不回那一次的結果。
 
-**已經中招的手機**: 這版之前，A 從分析頁「重新登入」或登入過期離開、B 接著登入而且一直登入著的手機，A 的場次還留著：場次沒有帳號標記，啟動時有人登入、也沒有登出事件，這版不會自動清。登出一次（任何一條路）就會清掉。
+**已經中招的手機**: 這版之前，A 從分析頁「重新登入」或登入過期離開、B 接著登入而且一直登入著的手機，A 的場次還留著：升級到這版時手機上還沒有主人的紀錄，歸給當下登入的 B（Bruce 選），不會自動清。登出一次（任何一條路）就會清掉。
 
-**Prevention**: `practice_sign_out_cleanup_test` 鎖 signedOut 或沒先登出就換帳號才清（同一個帳號換 token、更新資料不清）、清完才通知、清不掉下次登入再清、啟動沒人登入就清；`storage_service_clear_all_test` 鎖 8 種練習室的鍵都清、別的設定不動、世代在第一個 await 之前就換、場次清不掉也照樣清設定；`practice_local_data_fence_test` 鎖清過之後各存檔與練習紀錄的寫入不落地；`practice_chat_controller_test` 鎖通知一到控制器就換新、不接回上一個帳號的那一場，舊控制器的對話晚回來不寫回手機，另有一組用真的 Hive、登出清理、世代、通知與各存檔的 provider 串起來，對話、翻牌、提示、拆解卡晚回來都不寫手機。
+**Prevention**: `practice_data_gate_test` 鎖比對表的每一列（舊版沒有紀錄歸給現在的人、清乾淨的直接記、讀不懂的主人當成別人）、換人時在清理之前就鎖住（上一輪比對剛跑完、還沒收尾時換人也當場鎖住）、同一個帳號換 token 不清、設定頁登出與登出事件不論先後都只清一次、登出後馬上登回同一個人也清、比對途中又換人放行的是最後登入的人、清不掉停在失敗而且主人不變、按［再試一次］或下一次登入狀態變動再清、清到一半被收掉以 B 重開會再清；`practice_request_guard_test` 鎖每一次送出前都核對、換成 B 或沒有登入不送、控制器過期不送、拆解卡存完待重送紀錄才換成 B 也不送；`practice_local_data_fence_test` 鎖關卡換過狀態或建立時沒放行就過期、過期後各存檔讀回空的、寫入略過或丟例外；`storage_service_clear_all_test` 鎖 8 種練習室的鍵都清、別的設定與資料主人的鍵不動、清練習室只換練習室的世代、刪帳號兩個世代都換；`practice_chat_controller_test` 三組 #176 測試：關卡換狀態控制器就重建、整理中讀不到 A 的場次與草稿、續聊 A 的場次被拒、續聊只收場次 id（已經收尾的、找不到的不接）、舊控制器晚回來的結果不寫手機也不交給圖鑑與額度；換帳號之後才要送的翻牌、對話、正式提示、拆解卡一律不送，同一個帳號照送而且帶自己的權杖，練習室資料清過之後拆解卡的待重送紀錄寫不進手機；provider 接的是 App 啟動的那個關卡、清練習室只換練習室的世代；用真的 Hive 與真的關卡串起來，登出時還在路上的對話、翻牌、提示、拆解卡都不寫回，沒先登出就換成 B 也是清完才放行，清到一半中止再以 B 重開會再清、B 讀不到 A 的場次；`practice_chat_screen_style_test`、`practice_collection_screen_test` 鎖整理中與［再試一次］的畫面、整理中不建控制器、「最近練習」與練習回顧開著時換帳號會自己關掉（關卡的世代直接變了也關）、從「最近練習」續聊交出去的是場次 id、輸入框清空、放行之後角色圖鑑才查翻牌額度；`settings_screen_test` 鎖設定頁登出只等關卡清完、不自己再清，清不掉照舊提示。
 
-**相關檔案**: `lib/features/practice_chat/data/services/practice_sign_out_cleanup.dart`、`lib/features/practice_chat/data/repositories/practice_local_data_fence.dart`、`lib/features/practice_chat/data/repositories/practice_session_repository.dart`、`lib/core/services/storage_service.dart`、`lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`lib/main.dart`
+**相關檔案**: `lib/features/practice_chat/data/services/practice_data_gate.dart`、`lib/features/practice_chat/data/services/practice_chat_api_service.dart`（`PracticeRequestGuard`）、`lib/features/practice_chat/data/repositories/practice_local_data_fence.dart`、`lib/features/practice_chat/data/repositories/practice_session_repository.dart`、`lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`lib/features/practice_chat/presentation/widgets/practice_data_gate_view.dart`、`lib/features/practice_chat/presentation/screens/practice_chat_screen.dart`、`lib/features/practice_chat/presentation/screens/practice_collection_screen.dart`、`lib/features/subscription/presentation/screens/settings_screen.dart`、`lib/core/services/storage_service.dart`、`lib/main.dart`
 
 ## 2026-11
 
