@@ -1694,6 +1694,11 @@ async function judgeLearningState(opts: {
   herRecentMoments?: readonly MomentMemoryPost[];
   /** 生活圈 PR-10（修訂四十三）：足跡裡她那一側的事實；沒注入足跡時是空的。 */
   herCircleFootprintLines?: readonly string[];
+  /**
+   * 生活圈 PR-10：這一輪的聊天注入了足跡段（旗標開、他同意、角色對得上）。分類器失敗的 warn
+   * 這時只記錯誤類別（#175 主審第 1 輪 P1）；沒注入時照舊記全文，旗標關著一字不變。
+   */
+  circleFootprintInjected?: boolean;
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -2089,10 +2094,22 @@ async function judgeLearningState(opts: {
     if (isMissingDualAxisLearningSchema(getErrorMessage(e))) {
       throw e;
     }
-    logWarn("practice_chat_learning_classifier_failed", {
-      user: summarizeUser(opts.userId),
-      error: getErrorMessage(e),
-    });
+    // 生活圈 PR-10（#175 主審第 1 輪 P1）：注入了足跡的那一輪，模型可能在解析不了的輸出裡
+    // 重述足跡（她的公開回覆、他的留言），聊天回覆也可能轉述足跡、再進分類器；`JSON.parse`
+    // 的訊息會帶著那段原文。這時比照 standard 分類器（Codex R2 U）只記固定的錯誤類別。
+    // 沒注入足跡的輪次照舊記全文（旗標關著時這一行一字不變）。
+    logWarn(
+      "practice_chat_learning_classifier_failed",
+      opts.circleFootprintInjected === true
+        ? {
+          user: summarizeUser(opts.userId),
+          errorClass: classifierErrorClass(e),
+        }
+        : {
+          user: summarizeUser(opts.userId),
+          error: getErrorMessage(e),
+        },
+    );
     try {
       const fallbackUpdate = await updateLearningState({
         supabase: opts.supabase,
@@ -5995,6 +6012,7 @@ export function createPracticeChatHandler(
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
           herCircleFootprintLines: classifierFootprintLines,
+          circleFootprintInjected: herCircleFootprintBlock !== null,
         });
       } catch (e) {
         const mapped = mapLedgerError(getErrorMessage(e));

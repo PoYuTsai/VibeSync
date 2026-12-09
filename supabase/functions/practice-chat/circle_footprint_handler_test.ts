@@ -416,6 +416,109 @@ Deno.test("旗標開、他同意了，但能給分類器的一筆都沒有（只
   }
 });
 
+// ── 分類器失敗的 warn（#175 主審第 1 輪 P1）─────────────────────────────
+
+/** 解析不了、又重述了足跡原文的分類器輸出（JSON.parse 的訊息會帶著這段字）。 */
+const LEAKY_CLASSIFIER = `她回「${HER_REPLY}」，他問「${USER_COMMENT}」`;
+
+function classifierFailures(r: Run) {
+  return r.warns.filter((w) =>
+    w.event === "practice_chat_learning_classifier_failed"
+  );
+}
+
+Deno.test("分類器失敗：注入了足跡的那一輪（beginner、game；分類器那份足跡是空的也算），warn 只記錯誤類別，所有 log 都沒有足跡原文", async () => {
+  const boundaryOnly = [{
+    ...FOOTPRINT_ROWS[0],
+    boundary: true,
+    her_action: "reply",
+    her_body: HER_REPLY,
+  }];
+  const cases = [
+    { mode: "beginner", girl: GIRL, rows: FOOTPRINT_ROWS, label: "beginner" },
+    {
+      mode: "game",
+      girl: "practice_girl_004",
+      rows: FOOTPRINT_ROWS.map((row) => ({
+        ...row,
+        post_key: String(row.post_key).replace(GIRL, "practice_girl_004"),
+        parent_ref: row.parent_ref === null
+          ? null
+          : String(row.parent_ref).replace(GIRL, "practice_girl_004"),
+      })),
+      label: "game",
+    },
+    {
+      mode: "beginner",
+      girl: GIRL,
+      rows: boundaryOnly,
+      label: "只有越界那筆（分類器那份是空的）",
+    },
+  ];
+  for (const c of cases) {
+    const r = await runChat(
+      {
+        ...BASE,
+        ledger: ledger({ ai_count: 1, charged: true, practice_mode: c.mode }),
+        rpc: reads([{ data: c.rows }]),
+        deepSeekReplies: ["AI reply", LEAKY_CLASSIFIER],
+        env: FOOTPRINT_ON,
+      },
+      consentBody({
+        practiceMode: c.mode,
+        ...(c.girl === GIRL ? {} : { profileId: c.girl }),
+      }),
+    );
+    assertEquals(r.status, 200, `${c.label} ${r.text}`);
+    assertEquals(r.state.deepSeekCalls.length, 2, `${c.label}：分類器有被叫到`);
+    assert(
+      r.state.deepSeekCalls[0].messages[0].content.includes(
+        "herCircleFootprint",
+      ),
+      `${c.label}：這一輪注入了足跡`,
+    );
+    assertEquals(
+      classifierFailures(r).map((w) => Object.keys(w).sort()),
+      [["errorClass", "event", "level", "user"]],
+      c.label,
+    );
+    assertEquals(classifierFailures(r)[0].errorClass, "parse", c.label);
+    const all = JSON.stringify([...r.logs, ...r.warns]);
+    for (const text of [HER_REPLY, USER_COMMENT]) {
+      assert(!all.includes(text), `${c.label}：log 不能有「${text}」`);
+    }
+  }
+});
+
+Deno.test("分類器失敗：沒注入足跡（旗標關、沒同意）時 warn 照舊記全文，跟這張之前一樣", async () => {
+  for (
+    const [label, env, body] of [
+      ["旗標關", {}, consentBody({ practiceMode: "beginner" })],
+      ["沒同意", FOOTPRINT_ON, chatBody({ practiceMode: "beginner" })],
+    ] as const
+  ) {
+    const r = await runChat(
+      {
+        ...BASE,
+        ledger: ledger({
+          ai_count: 1,
+          charged: true,
+          practice_mode: "beginner",
+        }),
+        deepSeekReplies: ["AI reply", LEAKY_CLASSIFIER],
+        env,
+      },
+      body,
+    );
+    assertEquals(r.status, 200, `${label} ${r.text}`);
+    assertEquals(footprintReads(r.state), [], label);
+    const failures = classifierFailures(r);
+    assertEquals(failures.length, 1, label);
+    assertEquals(failures[0].errorClass, undefined, label);
+    assert(String(failures[0].error).includes("is not valid JSON"), label);
+  }
+});
+
 Deno.test("旗標開、他同意了、一筆足跡都沒有：只放常駐的那條（看不到的不要否認）", async () => {
   const r = await runChat(
     { ...BASE, env: FOOTPRINT_ON, rpc: reads([{ data: [] }]) },
