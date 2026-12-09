@@ -639,6 +639,28 @@ void main() {
       expect(find.textContaining('chat:'), findsNothing);
     });
 
+    testWidgets('場次不是整數（今天剩 0.5）：當作查不到，照常進聊天（#173 主審第 2 輪）',
+        (tester) async {
+      final server = herFeed()
+        ..trial = () => _ok({
+              'enforced': true,
+              'remaining': 3,
+              'remainingToday': 0.5,
+              'nextResetAt': DateTime.now()
+                  .toUtc()
+                  .add(const Duration(hours: 6))
+                  .toIso8601String(),
+            });
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsNothing);
+      expect(find.text('quote:$herKey'), findsOneWidget);
+      expect(server.trialCalls, 1);
+    });
+
     testWidgets('免費試玩用完：查看方案進付費頁（總數的入口）', (tester) async {
       final server = herFeed()..trial = () => trial(0, 0);
       await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));

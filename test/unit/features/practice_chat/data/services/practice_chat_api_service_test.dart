@@ -1440,6 +1440,12 @@ void main() {
         {...full, 'remainingToday': null},
         {...full, 'remaining': -1},
         {...full, 'remainingToday': -1},
+        // 不是整數的場次也算壞了，不截成整數（#173 主審第 2 輪：0.5 會被截成 0 誤擋）。
+        {...full, 'remainingToday': 0.5},
+        {...full, 'remaining': 2.5},
+        {...full, 'remaining': -1.0},
+        {...full, 'remaining': double.infinity},
+        {...full, 'remainingToday': double.nan},
         {...full, 'nextResetAt': '明天早上'},
         {...full, 'nextResetAt': 1765324800000},
         {...full, 'nextResetAt': 20261210},
@@ -1451,6 +1457,22 @@ void main() {
           reason: '$data',
         );
       }
+    });
+
+    test('場次是沒有小數的數字（例如 3.0）：照整數收', () async {
+      final status = await serviceReturning(
+        200,
+        {...full, 'remaining': 3.0, 'remainingToday': 0.0},
+      ).fetchFreeTrialStatus();
+      expect(status.remaining, 3);
+      expect(status.remainingToday, 0);
+      expect(
+        practiceTrialBlockOf(
+          status,
+          now: DateTime.parse(reset).subtract(const Duration(hours: 1)),
+        ),
+        PracticeTrialBlock.daily,
+      );
     });
 
     test('沒在算場次：其他欄位少了也照樣回（不顯示、不擋）', () async {

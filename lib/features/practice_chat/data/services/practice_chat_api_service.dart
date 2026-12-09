@@ -1104,6 +1104,7 @@ class PracticeChatApiService {
   ///
   /// 在算場次時，剩幾場、今天剩幾場、恢復時間三個欄位要齊全而且合理才用；少了或壞了一樣丟
   /// 例外（當作查不到：不顯示、不擋），不補成 0 把還有場次的人擋在外面（#173 主審第 1 輪 P2）。
+  /// 場次只收非負整數：0.5 這種不是場次的數字也算壞了，不截成 0 擋人（#173 主審第 2 輪）。
   Future<PracticeFreeTrialStatus> fetchFreeTrialStatus() async {
     final response = await _invoke(
       _functionName,
@@ -1121,15 +1122,11 @@ class PracticeChatApiService {
         nextResetAt: null,
       );
     }
-    final remaining = _asInt(data['remaining']);
-    final remainingToday = _asInt(data['remainingToday']);
+    final remaining = _asSessionCount(data['remaining']);
+    final remainingToday = _asSessionCount(data['remainingToday']);
     final rawReset = data['nextResetAt'];
     final nextResetAt = rawReset is String ? DateTime.tryParse(rawReset) : null;
-    if (remaining == null ||
-        remaining < 0 ||
-        remainingToday == null ||
-        remainingToday < 0 ||
-        nextResetAt == null) {
+    if (remaining == null || remainingToday == null || nextResetAt == null) {
       throw PracticeGenerationFailedException('free_trial_status_invalid');
     }
     return (
@@ -2058,6 +2055,16 @@ class PracticeChatApiService {
 
   /// 新加的計數欄位（例如今天還能加抽幾次）：負數當不知道（null），不拒收整份回應。
   static int? _nonNegativeOrNull(int? v) => v != null && v >= 0 ? v : null;
+
+  /// 場次（幾場）：只收非負整數，沒有小數的 3.0 也算 3；負數、0.5 這種有小數的、字串都是
+  /// null，不像 [_asInt] 那樣截掉小數（#173 主審第 2 輪：今天剩 0.5 被截成 0 會誤擋）。
+  static int? _asSessionCount(dynamic v) {
+    if (v is int) return v >= 0 ? v : null;
+    if (v is double && v.isFinite && v >= 0 && v == v.truncateToDouble()) {
+      return v.toInt();
+    }
+    return null;
+  }
 
   /// Phase 4.5c 刀 3：白名單解析。server 之後多出新值時舊 client 回 null
   /// （少一行提示），而不是把不認得的字串一路帶進 UI。
