@@ -1973,3 +1973,103 @@ Future<PracticeInvokeResponse> _defaultInvoker(
   final res = await Supabase.instance.client.functions.invoke(fn, body: body);
   return PracticeInvokeResponse(status: res.status, data: res.data);
 }
+
+/// 送出那一刻的登入狀態：帳號與它的權杖，取自同一份 session（#176 主審第 1 輪 P1-4）。
+class PracticeSessionCredentials {
+  const PracticeSessionCredentials({
+    required this.userId,
+    required this.accessToken,
+  });
+
+  final String userId;
+  final String accessToken;
+}
+
+/// 從同一份登入狀態讀帳號和權杖；session 的 user 跟 currentUser 不一樣就當沒有（比照任務卡「再調一下」的
+/// `defaultGuideV3RefineSession`）。
+PracticeSessionCredentials? currentPracticeSessionCredentials() {
+  final auth = Supabase.instance.client.auth;
+  final user = auth.currentUser;
+  final session = auth.currentSession;
+  if (user == null || session == null || session.user.id != user.id) {
+    return null;
+  }
+  return PracticeSessionCredentials(
+    userId: user.id,
+    accessToken: session.accessToken,
+  );
+}
+
+/// 帶著指定權杖送出。
+typedef PracticeAuthorizedInvoker = Future<PracticeInvokeResponse> Function(
+  String functionName, {
+  required Map<String, dynamic> body,
+  required String accessToken,
+});
+
+/// 正式 App 的送法：Supabase functions client，明確帶 `Authorization`（functions_client 2.5.0 會用呼叫端給的
+/// headers 蓋過 client 當下的預設值），不用送出那一刻 client 身上剛好是誰的權杖。
+Future<PracticeInvokeResponse> defaultPracticeAuthorizedInvoker(
+  String fn, {
+  required Map<String, dynamic> body,
+  required String accessToken,
+}) async {
+  final res = await Supabase.instance.client.functions.invoke(
+    fn,
+    body: body,
+    headers: {'Authorization': 'Bearer $accessToken'},
+  );
+  return PracticeInvokeResponse(status: res.status, data: res.data);
+}
+
+/// 請求沒有送出：這個聊天控制器已經過期（換帳號、清理中、資料清過），或登入的已經不是它的資料主人
+/// （#176 主審第 1 輪 P1-4）。
+class PracticeRequestNotSentException implements Exception {
+  const PracticeRequestNotSentException(this.reason);
+
+  /// `stale`＝控制器過期；`account_changed`＝登入的不是資料主人（或沒有人登入）。
+  final String reason;
+
+  @override
+  String toString() => 'PracticeRequestNotSentException($reason)';
+}
+
+/// 一個聊天控制器送 HTTP 前要過的關（#176 主審第 1 輪 P1-4，做法比照任務卡「再調一下」的
+/// `guide_v3_refine_transport.dart`）。
+///
+/// 控制器建立時記下資料主人（按下去的帳號）與「過期了沒」的判斷；每一次送出前、也就是呼叫端最後一次 await
+/// 之後，同步核對：過期了，或同一份登入狀態裡的帳號不是資料主人，就丟 [PracticeRequestNotSentException]、
+/// 不送。通過就用那一份登入狀態的權杖送，中間不再 await：上一個帳號的對話不會帶著下一個帳號的權杖送出去。
+/// 對話、提示、預抓、拆解卡、翻牌，以及這個控制器其他的請求都走這裡。
+class PracticeRequestGuard {
+  PracticeRequestGuard({
+    required String? ownerId,
+    required bool Function() isStale,
+    required PracticeSessionCredentials? Function() credentials,
+  })  : _ownerId = ownerId,
+        _isStale = isStale,
+        _credentials = credentials;
+
+  final String? _ownerId;
+  final bool Function() _isStale;
+  final PracticeSessionCredentials? Function() _credentials;
+
+  /// 核對通過就回傳要帶的權杖；不通過就丟例外。
+  String check() {
+    if (_isStale()) throw const PracticeRequestNotSentException('stale');
+    final owner = _ownerId;
+    final credentials = _credentials();
+    if (owner == null || credentials == null || credentials.userId != owner) {
+      throw const PracticeRequestNotSentException('account_changed');
+    }
+    return credentials.accessToken;
+  }
+
+  /// 把「帶權杖送出」包成這個控制器的送出方式：每一次送出前先 [check]。
+  PracticeChatInvoker bind(PracticeAuthorizedInvoker send) {
+    return (fn, {required body}) {
+      final accessToken = check();
+      return send(fn, body: body, accessToken: accessToken);
+    };
+  }
+}
