@@ -5059,6 +5059,111 @@ void main() {
       });
     }
 
+    test('登入中：不能還原的舊提示照樣沿用原本的 id 重新要一次（伺服器補新版、不另扣）', () async {
+      final appliedStore = InMemoryPracticeAppliedHintStore();
+      const requestId = 'legacy-owner-hint';
+      final session = PracticeSession(
+        id: 'legacy-owner-session',
+        createdAt: DateTime(2026, 7, 12, 12, 30),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '早安'),
+          PracticeMessage(role: 'ai', text: '早安，你今天有什麼安排？'),
+        ],
+        profileId: 'practice_girl_005',
+        practiceMode: 'beginner',
+        temperatureScore: 30,
+        hintUsedCount: 5,
+      );
+      final legacyResult = hintResult(
+        hintUsedCount: 5,
+        requestId: requestId,
+      ).toJson()
+        ..remove('qualitySchemaVersion');
+      await appliedStore.save(PracticeAppliedHintContext.fromJson({
+        'sessionId': session.id,
+        'turns': const [],
+        'latestHint': {
+          'aiCount': 1,
+          'requestId': requestId,
+          'result': legacyResult,
+        },
+      })!);
+
+      final c = makeControllerFrom(
+        session,
+        appliedHintStore: appliedStore,
+        currentOwner: () => 'user-a',
+      );
+      expect(c.currentState.hasRetiredHintForCurrentTurn, true);
+      api.hintHandler = (_, {profile}) async => hintResult(
+            hintUsedCount: 5,
+            requestId: api.lastHintRequestId,
+          );
+
+      await c.requestHint();
+
+      expect(api.formalHintRequestIds, [requestId]);
+      expect(c.currentState.hintReplies, hasLength(2));
+    });
+
+    test('登入中：接回時看到存好的提示，清掉的是這個帳號那一格裡同一個 id 的在途紀錄', () async {
+      final appliedStore = InMemoryPracticeAppliedHintStore();
+      final pendingStore = InMemoryPracticePendingHintStore();
+      const sessionId = 'durable-owner-session';
+      const requestId = 'durable-owner-hint';
+      final session = PracticeSession(
+        id: sessionId,
+        createdAt: DateTime(2026, 7, 12, 12, 45),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '早安'),
+          PracticeMessage(role: 'ai', text: '早安，你今天有什麼安排？'),
+        ],
+        profileId: 'practice_girl_005',
+        practiceMode: 'beginner',
+        temperatureScore: 30,
+        hintUsedCount: 1,
+      );
+      await appliedStore.save(PracticeAppliedHintContext(
+        sessionId: sessionId,
+        turns: const [],
+        latestHint: PracticeSuccessfulHintSnapshot(
+          aiCount: 1,
+          requestId: requestId,
+          qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+          result: hintResult(hintUsedCount: 1, requestId: requestId),
+        ),
+      ));
+      // 結果存好之後、清在途紀錄之前就被關掉：這個帳號那一格還留著同一個 id。
+      await pendingStore.save(const PracticePendingHint(
+        sessionId: sessionId,
+        aiCount: 1,
+        requestId: requestId,
+        ownerRecorded: true,
+        ownerId: 'user-a',
+        writeToken: 'tok-a',
+      ));
+
+      final c = makeControllerFrom(
+        session,
+        pendingHintStore: pendingStore,
+        appliedHintStore: appliedStore,
+        currentOwner: () => 'user-a',
+      );
+      expect(c.currentState.hintReplies, hasLength(2));
+      await pumpEventQueue();
+
+      expect(
+        pendingStore.loadFor(
+          sessionId: sessionId,
+          aiCount: 1,
+          ownerId: 'user-a',
+        ),
+        isNull,
+      );
+    });
+
     test('5/5 retired Hint keeps its original request id across quota retry',
         () async {
       final appliedStore = InMemoryPracticeAppliedHintStore();
@@ -6996,6 +7101,87 @@ void main() {
       expect(c.currentState.hintUsedCount, 0);
       // 換過場的晚到結果不同步額度。
       expect(synced, isEmpty);
+    });
+
+    test('按提示、寫檔沒寫進去，這段時間續玩同一位：不送出，新的一輪也不顯示「提示準備失敗」', () async {
+      final store = _GatedPracticePendingHintStore();
+      final c = await makeRevealed(pendingHintStore: store);
+      await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler = (_, {profile}) async => reply(
+            cost: 0,
+            temperature: const PracticeTemperature(
+              score: 30,
+              delta: 0,
+              band: 'cold',
+              reason: '維持',
+            ),
+          );
+      await c.sendMessage('hello');
+      await pumpEventQueue();
+      api.hintHandler = (_, {profile}) async => hintResult();
+      final writeGate = Completer<void>();
+      store
+        ..gate = writeGate
+        ..failAfterGate = true;
+
+      final hintFuture = c.requestHint();
+      await pumpEventQueue();
+      c.continueWithSamePartner(isPaid: true);
+      writeGate.complete();
+      await hintFuture;
+
+      expect(api.hintCallCount, 0);
+      expect(c.currentState.hintFailed, isFalse);
+      expect(c.currentState.errorMessage, isNull);
+      expect(c.currentState.isHintLoading, isFalse);
+    });
+
+    test('按提示、寫檔的時候續玩同一位：舊的那一發寫進去照樣送出，但不算新一輪的正式送出（預先產生不會多跑一次）', () async {
+      final store = _GatedPracticePendingHintStore();
+      final c = await makeRevealed(pendingHintStore: store);
+      await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+      var aiTurn = 0;
+      api.sendHandler = (_, {profile}) async => reply(
+            cost: 0,
+            aiTurnCount: ++aiTurn,
+            hintUsedCount: 0,
+            temperature: const PracticeTemperature(
+              score: 30,
+              delta: 0,
+              band: 'cold',
+              reason: '維持',
+            ),
+          );
+      await c.sendMessage('hello');
+      await pumpEventQueue();
+      expect(api.prefetchHintCallCount, 1);
+
+      final writeGate = Completer<void>();
+      store.gate = writeGate;
+      final late = Completer<PracticeHintResult>();
+      api.hintHandler = (_, {profile}) => late.future;
+      final hintFuture = c.requestHint();
+      await pumpEventQueue();
+      expect(api.hintCallCount, 0);
+
+      // 寫檔卡住的這段時間開新一輪：新一輪的第一則回覆照常預先產生一次。
+      c.continueWithSamePartner(isPaid: true);
+      aiTurn = 0;
+      await c.sendMessage('新一輪 hello');
+      await pumpEventQueue();
+      expect(api.prefetchHintCallCount, 2);
+
+      writeGate.complete();
+      await pumpEventQueue();
+      expect(api.hintCallCount, 1);
+      late.complete(hintResult());
+      await hintFuture;
+      expect(c.currentState.hintReplies, isEmpty);
+
+      // 新一輪還沒有正式送出過：第二則回覆不再預先產生（舊的那一發不重開這個額度）。
+      await c.sendMessage('新一輪第二句');
+      await pumpEventQueue();
+      expect(api.prefetchHintCallCount, 2);
     });
 
     test('續玩同一位期間在途 hint 回來 → 丟棄內容且不覆寫目前 usage', () async {
@@ -9692,28 +9878,35 @@ void main() {
         expect(s.pendingQuote, quoteB);
       });
 
-      test('寫檔的 Future 丟錯、其實已經寫進去（讀回來是這一次的憑證）：照樣送出', () async {
-        final store = _ThrowAfterSavePendingHintStore();
-        final c = await beginnerWithReply(pendingHintStore: store);
-        final sessionId = c.currentState.sessionId;
-        store.throwAfterNextSave = true;
-        final inFlight = Completer<PracticeHintResult>();
-        api.hintHandler = (_, {profile}) => inFlight.future;
+      for (final owner in <String?>[null, 'user-a']) {
+        test(
+            '寫檔的 Future 丟錯、其實已經寫進去（讀回來是這一次的憑證）：照樣送出'
+            '${owner == null ? '' : '（登入中：讀回的是這個帳號那一格）'}', () async {
+          final store = _ThrowAfterSavePendingHintStore();
+          final c = await beginnerWithReply(
+            pendingHintStore: store,
+            currentOwner: owner == null ? null : () => owner,
+          );
+          final sessionId = c.currentState.sessionId;
+          store.throwAfterNextSave = true;
+          final inFlight = Completer<PracticeHintResult>();
+          api.hintHandler = (_, {profile}) => inFlight.future;
 
-        final hinting = c.requestHint();
-        await pumpEventQueue();
-        expect(api.hintCallCount, 1);
-        final written =
-            store.loadFor(sessionId: sessionId, aiCount: 1, ownerId: null)!;
-        expect(written.requestId, api.formalHintRequestIds.single);
-        expect(written.prefetchOnly, isFalse);
-        expect(written.writeToken, isNotNull);
+          final hinting = c.requestHint();
+          await pumpEventQueue();
+          expect(api.hintCallCount, 1);
+          final written =
+              store.loadFor(sessionId: sessionId, aiCount: 1, ownerId: owner)!;
+          expect(written.requestId, api.formalHintRequestIds.single);
+          expect(written.prefetchOnly, isFalse);
+          expect(written.writeToken, isNotNull);
 
-        inFlight.complete(hintResult());
-        await hinting;
-        expect(c.currentState.errorMessage, isNull);
-        expect(c.currentState.hintReplies, isNotEmpty);
-      });
+          inFlight.complete(hintResult());
+          await hinting;
+          expect(c.currentState.errorMessage, isNull);
+          expect(c.currentState.hintReplies, isNotEmpty);
+        });
+      }
 
       for (final (name, afterSave) in <(
         String,

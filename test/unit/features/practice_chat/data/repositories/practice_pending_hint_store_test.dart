@@ -710,7 +710,7 @@ void main() {
       );
       expect(
         HivePracticePendingHintStore.legacyStorageKeyFor(
-          sessionId: 'sess-1',
+          sessionId: ' sess-1 ',
           aiCount: 3,
         ),
         'practice_pending_hint:v2:c2Vzcy0x:3',
