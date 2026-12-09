@@ -79,12 +79,14 @@ interface Run {
   state: FakeState;
   logs: Record<string, unknown>[];
   warns: Record<string, unknown>[];
+  errors: Record<string, unknown>[];
 }
 
 async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
   const fake = makeFake({ monotonicNowValues: [0], ...options });
   const logs: Record<string, unknown>[] = [];
   const warns: Record<string, unknown>[] = [];
+  const errors: Record<string, unknown>[] = [];
   const collect = (into: Record<string, unknown>[]) => (...args: unknown[]) => {
     if (typeof args[0] === "string" && args[0].startsWith("{")) {
       try {
@@ -96,8 +98,10 @@ async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
   };
   const originalLog = console.log;
   const originalWarn = console.warn;
+  const originalError = console.error;
   console.log = collect(logs);
   console.warn = collect(warns);
+  console.error = collect(errors);
   try {
     const response = await fake.handler(makeRequest(body));
     await Promise.allSettled(fake.state.backgroundTasks);
@@ -107,10 +111,12 @@ async function runChat(options: FakeOptions, body: unknown): Promise<Run> {
       state: fake.state,
       logs,
       warns,
+      errors,
     };
   } finally {
     console.log = originalLog;
     console.warn = originalWarn;
+    console.error = originalError;
   }
 }
 
@@ -402,6 +408,9 @@ function trace(r: Run) {
     updates: JSON.stringify(r.state.updates),
     logs: JSON.stringify(r.logs),
     warns: JSON.stringify(r.warns),
+    // 主審第 1 輪：跨讀寫的先後順序與 error 等級的 log 也要一樣。
+    events: JSON.stringify(r.state.events),
+    errors: JSON.stringify(r.errors),
   };
 }
 
@@ -912,6 +921,7 @@ Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多�
   const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
+    allowNoPasteable: false,
   });
   assert(task !== null);
   const messages = claudeMessages(quoted);
@@ -943,6 +953,7 @@ Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據
   const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: false,
     game: false,
+    allowNoPasteable: false,
   });
   assertEquals(task, null);
   for (const fresh of [undefined, false, "true", 1]) {
@@ -971,6 +982,70 @@ Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據
   }
 });
 
+Deno.test("提示（fresh）：App 宣告接得住「這輪沒有可貼句」時，任務的出口句指向 system 那條出口（那條真的在 system 裡）；沒宣告時出口句改成照前面的規則（#168 主審第 1 輪 P2）", async () => {
+  const exitRule = "沒有任何訊息適合送出";
+  for (const accepts of [true, false]) {
+    const label = `acceptsNoPasteableHint=${accepts}`;
+    const body = {
+      ...HINT,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+      ...(accepts ? { acceptsNoPasteableHint: true } : {}),
+    };
+    const r = await runChat(HINT_ON, body);
+    assertEquals(r.status, 200, `${label}：${r.text}`);
+    const { task } = hintQuotedPostPrompt(OLDER_POST, {
+      fresh: true,
+      game: false,
+      allowNoPasteable: accepts,
+    });
+    const messages = claudeMessages(r);
+    assertEquals(countIn(messages, task!), 1, label);
+    const system = messages.filter((m) => m.role === "system").map((m) =>
+      m.content
+    ).join("\n");
+    // 任務叫模型照「沒有任何訊息適合送出」那條走，那條就要真的在 system 裡。
+    assertEquals(system.includes(exitRule), accepts, label);
+    assertEquals(task!.includes(`「${exitRule}」`), accepts, label);
+  }
+});
+
+Deno.test("提示（fresh）：她已經封鎖他、App 接得住時，模型照出口只給 coaching → 回 200、沒有可貼句（帶了引用也不會變成 503）", async () => {
+  const blockedHint = JSON.stringify({
+    noPasteableReason: "她已經封鎖你，這輪沒有可以送出的訊息。",
+    coaching:
+      "她已經把你封鎖了，就算是回她的貼文也送不出去。這時候要學的是收手，尊重她畫下的界線。",
+  });
+  const r = await runChat(
+    { ...HINT_ON, claudeReplies: [blockedHint] },
+    {
+      ...HINT,
+      acceptsNoPasteableHint: true,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+      turns: [
+        { role: "user", text: "妳不回我是什麼意思" },
+        { role: "ai", text: "我說了不要再傳訊息給我，我把你封鎖了" },
+      ],
+    },
+  );
+  assertEquals(r.status, 200, r.text);
+  assertEquals(r.state.claudeCalls.length, 1, "第一發就收");
+  assert(
+    r.state.claudeCalls[0].messages.some((m) =>
+      m.content.includes("herQuotedPost(")
+    ),
+    "這一發真的帶了貼文",
+  );
+  const json = JSON.parse(r.text);
+  assertEquals(json.replies, []);
+  assertEquals(
+    json.noPasteableReason,
+    "她已經明確表示不想再收到訊息，這一輪沒有可以貼給她的句子。",
+  );
+  assert(!r.text.includes("herQuotedPost"));
+});
+
 Deno.test("提示（Game、旗標開、引用對、fresh）：例外任務換成 Game 版（coaching 照原本的格式），合 Game 契約的提示第一發就送出", async () => {
   // game 只開放給 SR 的她（practice_girl_004）。
   const sr = "practice_girl_004";
@@ -995,10 +1070,15 @@ Deno.test("提示（Game、旗標開、引用對、fresh）：例外任務換成
     quotedMomentFresh: true,
   });
   assertEquals(quoted.status, 200, quoted.text);
-  const game = hintQuotedPostPrompt(OLDER_POST, { fresh: true, game: true });
+  const game = hintQuotedPostPrompt(OLDER_POST, {
+    fresh: true,
+    game: true,
+    allowNoPasteable: false,
+  });
   const beginner = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
+    allowNoPasteable: false,
   });
   const messages = claudeMessages(quoted);
   assertEquals(countIn(messages, game.evidence), 1);
@@ -1032,12 +1112,114 @@ Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼�
   const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
+    allowNoPasteable: false,
   });
   const messages = claudeMessages(r);
   assertEquals(countIn(messages, evidence), 1);
   assertEquals(countIn(messages, task!), 1);
   assertEquals(quoteEvents(r).map((e) => [e.event, e.mode, e.fresh]), [
     ["practice_circle_dm_quote_applied", "hint", true],
+  ]);
+});
+
+Deno.test("提示：預先產生帶貼文 A → 他改了引用 → 正式按下：同一個 requestId 重播 A 那一發（伺服器不比對引用，9c 要換新 id）；新的 requestId 才照新引用產生", async () => {
+  // 主審第 1 輪的測試缺口：一路走完「預產 A、改引用、正式按下」。替身的提示紀錄沒有
+  // 狀態，所以把第一步真正存下的那一份（record_practice_hint 的 p_result）原樣交給第二
+  // 步的替身，當作資料庫裡那一列。
+  const env = { ...QUOTE_ON, PRACTICE_HINT_PREFETCH_ENABLED: "true" };
+  const POST_A_HINT = validHintJson({
+    warmUp: "十天前第一次手沖成功，現在還會自己沖嗎？",
+    steady: "第一次手沖就成功，那天應該很有成就感吧。",
+    coaching: "他要回的是她手沖成功那則貼文：先接住手沖，再問她現在的習慣。",
+  });
+  const prefetch = await runChat(
+    { ...HINT_ON, env, claudeReplies: [POST_A_HINT] },
+    {
+      ...HINT,
+      requestId: "prefetch-then-press",
+      prefetch: true,
+      expectedAiCount: 1,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(prefetch.status, 200, prefetch.text);
+  assertEquals(JSON.parse(prefetch.text), { prefetched: true });
+  assertEquals(countIn(claudeMessages(prefetch), "herQuotedPost("), 1);
+  const recorded = prefetch.state.rpcCalls.filter((c) =>
+    c.fn === "record_practice_hint"
+  );
+  assertEquals(recorded.length, 1);
+  assertEquals(recorded[0].params.p_request_id, "prefetch-then-press");
+  const snapshot = recorded[0].params.p_result as Record<string, unknown>;
+
+  // 他把引用換成另一則（6/27 那則）後按下，App 卻沿用同一個 requestId。
+  const RECENT_REF = `g:${GIRL}:2026-06-27:0`;
+  const sameId = await runChat(
+    {
+      ...HINT_ON,
+      env,
+      hintRequest: {
+        state: "prefetched",
+        charged: false,
+        is_prefetch: true,
+        claimed_ai_count: 1,
+        result: snapshot,
+      },
+    },
+    {
+      ...HINT,
+      requestId: "prefetch-then-press",
+      expectedAiCount: 1,
+      quotedMomentRef: RECENT_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(sameId.status, 200, sameId.text);
+  assertEquals(
+    sameId.state.rpcCalls.filter((c) =>
+      c.fn === "settle_prefetched_practice_hint"
+    ).length,
+    1,
+  );
+  assertEquals(sameId.state.claudeCalls.length, 0, "不重新產生");
+  assertEquals(
+    drawReads(sameId.state).length + momentReads(sameId.state).length,
+    0,
+    "不查新的引用",
+  );
+  assertEquals(quoteEvents(sameId), []);
+  const replayed = JSON.parse(sameId.text);
+  assert(JSON.stringify(replayed.replies).includes("手沖"), sameId.text);
+  assertEquals(replayed.replies, snapshot.replies, "拿到的是回貼文 A 的那一發");
+  assertEquals(replayed.coaching, snapshot.coaching);
+
+  // 換新的 requestId：照新引用產生（只查 6/27 那則），跟 A 那一發無關。
+  const newId = await runChat(
+    { ...HINT_ON, env },
+    {
+      ...HINT,
+      requestId: "press-after-change",
+      expectedAiCount: 1,
+      quotedMomentRef: RECENT_REF,
+      quotedMomentFresh: true,
+    },
+  );
+  assertEquals(newId.status, 200, newId.text);
+  const { evidence } = hintQuotedPostPrompt({
+    postDate: "2026-06-27",
+    dayPart: "morning",
+    body: RECENT_BODY,
+    memoryBody: RECENT_BODY,
+  }, { fresh: true, game: false, allowNoPasteable: false });
+  const messages = claudeMessages(newId);
+  assertEquals(countIn(messages, evidence), 1);
+  assertEquals(countIn(messages, OLDER_BODY), 0);
+  assertEquals(momentReads(newId.state).map((c) => c.params), [
+    { p_profile_ids: [GIRL], p_since: "2026-06-27" },
+  ]);
+  assertEquals(quoteEvents(newId).map((e) => [e.event, e.fresh]), [
+    ["practice_circle_dm_quote_applied", true],
   ]);
 });
 
@@ -1354,6 +1536,322 @@ Deno.test("提示與拆解卡，旗標開、引用的查詢卡住：1.5 秒後�
     ["debrief", "timeout"],
   ]);
 });
+
+// ── 查引用不能吃掉模型的時間（主審第 1 輪 P2）──────────────────────────────
+//
+// 提示與拆解卡各打最多兩發，每發留滿單發逾時，再加 runSingleShot 的 1 秒安全邊際，
+// 剩下的才可以等引用：兩種模式剛好都是「4 秒減掉已經用掉的時間」。假時鐘第一次（請求
+// 開始）回 0，之後一律回第二個值：4,000＝一刻都不能等，3,000＝最多等 1 秒。
+
+type CoachMode = "hint" | "debrief";
+const NO_SPARE_CLOCK = [0, 4_000];
+const ONE_SECOND_SPARE_CLOCK = [0, 3_000];
+
+function coachOptions(
+  mode: CoachMode,
+  extra: Partial<FakeOptions> = {},
+): FakeOptions {
+  return { ...(mode === "hint" ? HINT_ON : debriefOn("standard")), ...extra };
+}
+
+function coachBody(mode: CoachMode, quoted: boolean) {
+  if (mode === "hint") {
+    return quoted
+      ? { ...HINT, quotedMomentRef: OLDER_REF, quotedMomentFresh: true }
+      : HINT;
+  }
+  return quoted
+    ? { ...debriefBody(), quotedMomentRef: OLDER_REF }
+    : debriefBody();
+}
+
+/**
+ * 貼文讀取一直等到測試放行。回應送出之後才放：放行後只剩微任務，等一個巨任務，查詢就
+ * 收尾並清掉自己的 1.5 秒計時器（不留懸置的計時器）。
+ */
+function heldReads() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return {
+    rpc: {
+      ...BOTH_READS,
+      list_practice_moment_posts: [{ data: ROWS, waitFor: () => opened }],
+    },
+    async release() {
+      open();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+  };
+}
+
+async function timedRun(options: FakeOptions, body: unknown) {
+  const startedAt = performance.now();
+  const r = await runChat(options, body);
+  return { r, elapsedMs: performance.now() - startedAt };
+}
+
+function ignoredLine(mode: CoachMode, reason: string) {
+  return {
+    level: "warn",
+    event: "practice_circle_dm_quote_ignored",
+    user: "user-1",
+    mode,
+    reason,
+  };
+}
+
+for (const mode of ["hint", "debrief"] as const) {
+  Deno.test(`${mode}：一刻都不能等、引用還沒查完 → 不等它，記 generation_deadline，模型那一發跟沒帶引用時一模一樣`, async () => {
+    const plain = await runChat(
+      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachBody(mode, false),
+    );
+    assertEquals(plain.status, 200, plain.text);
+    const held = heldReads();
+    const { r, elapsedMs } = await timedRun(
+      coachOptions(mode, {
+        monotonicNowValues: NO_SPARE_CLOCK,
+        rpc: held.rpc,
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+
+    assertEquals(r.status, 200, r.text);
+    // 引用自己的 1.5 秒、或多等 1 秒（少算安全邊際）都會超過這個上限。
+    assert(elapsedMs < 500, `沒有等引用：${Math.round(elapsedMs)}ms`);
+    assertEquals(momentReads(r.state).length, 1, "查詢有送出");
+    // 模型、單發逾時、訊息與回給 App 的內容都跟沒帶引用時一樣。
+    assertEquals(
+      JSON.stringify(r.state.claudeCalls),
+      JSON.stringify(plain.state.claudeCalls),
+    );
+    assertEquals(r.text, plain.text);
+    assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
+  });
+
+  Deno.test(`${mode}：一刻都不能等、但引用已經查完 → 照用（不用等），模型的單發逾時不變`, async () => {
+    const plain = await runChat(
+      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachBody(mode, false),
+    );
+    const r = await runChat(
+      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachBody(mode, true),
+    );
+    assertEquals(r.status, 200, r.text);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost("), 1);
+    assertEquals(
+      r.state.claudeCalls.map((c) => [c.model, c.timeoutMs]),
+      plain.state.claudeCalls.map((c) => [c.model, c.timeoutMs]),
+    );
+    assertEquals(quoteEvents(r).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ]);
+  });
+
+  Deno.test(`${mode}：還能等 1 秒、引用 0.3 秒後查完 → 等到並照用`, async () => {
+    const r = await runChat(
+      coachOptions(mode, {
+        monotonicNowValues: ONE_SECOND_SPARE_CLOCK,
+        rpc: {
+          ...BOTH_READS,
+          list_practice_moment_posts: [{
+            data: ROWS,
+            waitFor: () => new Promise((resolve) => setTimeout(resolve, 300)),
+          }],
+        },
+      }),
+      coachBody(mode, true),
+    );
+    assertEquals(r.status, 200, r.text);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost("), 1);
+    assertEquals(quoteEvents(r).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ]);
+  });
+
+  Deno.test(`${mode}：還能等 1 秒、引用一直沒回 → 1 秒就放棄（generation_deadline），不等到引用自己的 1.5 秒逾時`, async () => {
+    const held = heldReads();
+    const { r, elapsedMs } = await timedRun(
+      coachOptions(mode, {
+        monotonicNowValues: ONE_SECOND_SPARE_CLOCK,
+        rpc: held.rpc,
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+    assertEquals(r.status, 200, r.text);
+    assert(elapsedMs >= 900, `有等：${Math.round(elapsedMs)}ms`);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost"), 0);
+    assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
+  });
+}
+
+Deno.test("提示與拆解卡：限流擋下回 429 時，不等還沒查完的引用（立刻回、不記 log）", async () => {
+  for (const mode of ["hint", "debrief"] as const) {
+    const held = heldReads();
+    const { r, elapsedMs } = await timedRun(
+      coachOptions(mode, {
+        rpc: {
+          ...held.rpc,
+          increment_model_usage: [{ error: "MODEL_RATE_LIMITED_MINUTE" }],
+        },
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+    assertEquals(r.status, 429, `${mode}：${r.text}`);
+    assertEquals(momentReads(r.state).length, 1, `${mode}：查詢有送出`);
+    assert(elapsedMs < 500, `${mode}：沒有等引用：${Math.round(elapsedMs)}ms`);
+    assertEquals(r.state.claudeCalls.length, 0, mode);
+    assertEquals(quoteEvents(r), [], mode);
+  }
+});
+
+// ── 這一場的關係列是別的角色：不用引用（主審第 1 輪 P2）───────────────────
+
+Deno.test("提示與拆解卡：關係列是別位她（兩位他都抽過）→ 不查、不用引用，只記一行 profile_mismatch；同一位她時照用", async () => {
+  const other = "practice_girl_002";
+  const drawEvents = [{ profile_id: GIRL }, { profile_id: other }];
+  for (const mode of ["hint", "debrief"] as const) {
+    const mismatch: Partial<FakeOptions> = {
+      thread: { profile_id: other, memory_summary: "另一位她的舊記憶。" },
+      drawEvents,
+    };
+    const plain = await runChat(
+      coachOptions(mode, mismatch),
+      coachBody(mode, false),
+    );
+    const quoted = await runChat(
+      coachOptions(mode, mismatch),
+      coachBody(mode, true),
+    );
+    assertEquals(quoted.status, 200, `${mode}：${quoted.text}`);
+    assert(
+      quoted.warns.some((w) =>
+        w.event === "practice_relationship_thread_profile_mismatch"
+      ),
+      `${mode}：handler 有認出角色不符`,
+    );
+    assertEquals(claudeMessages(quoted), claudeMessages(plain), mode);
+    assertEquals(quoted.text, plain.text, mode);
+    assertEquals(
+      drawReads(quoted.state).length + momentReads(quoted.state).length,
+      0,
+      `${mode}：不多讀資料庫`,
+    );
+    assertEquals(
+      quoteEvents(quoted),
+      [ignoredLine(mode, "profile_mismatch")],
+      mode,
+    );
+
+    // 對照：關係列就是這一位她時，同樣的引用照用（上面不是因為別的原因才沒用）。
+    const same = await runChat(
+      coachOptions(mode, {
+        thread: { profile_id: GIRL, memory_summary: "她的舊記憶。" },
+        drawEvents,
+      }),
+      coachBody(mode, true),
+    );
+    assertEquals(same.status, 200, `${mode}：${same.text}`);
+    assertEquals(countIn(claudeMessages(same), "herQuotedPost("), 1, mode);
+    assertEquals(quoteEvents(same).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ], mode);
+  }
+});
+
+// ── 失敗診斷不存貼文（#168 主審第 1 輪 P2；Bruce 建議這樣做，Eric 決定）────────────
+// 兩發都被守門打回、救不回來時，ai_logs 的失敗列原本會存被打回的候選原文（最多 2,000
+// 字）。這一發的 prompt 放了引用的貼文時，候選可能抄了貼文，所以只留模型、代碼與長度。
+
+/** 兩發都不是 JSON（救不回來），而且都抄了貼文。 */
+const COPIED_POST_REPLIES = [
+  `抱歉，${OLDER_BODY}`,
+  `我還是想說：${OLDER_BODY}`,
+];
+
+/** 兩發的訊息接在一起（每一發都要放了貼文，才算這一發的 prompt 有貼文）。 */
+function allClaudeMessages(r: Run): ChatMessage[] {
+  return r.state.claudeCalls.flatMap((call) => call.messages);
+}
+
+function aiLogRows(r: Run) {
+  return r.state.inserts
+    .filter((insert) => insert.table === "ai_logs")
+    .map((insert) => insert.values);
+}
+
+for (
+  const [name, options, body] of [
+    ["提示", { ...HINT_ON, claudeReplies: COPIED_POST_REPLIES }, HINT],
+    [
+      "拆解卡（standard）",
+      { ...debriefOn("standard"), claudeReplies: COPIED_POST_REPLIES },
+      debriefBody(),
+    ],
+    [
+      "拆解卡（beginner）",
+      { ...debriefOn("beginner"), claudeReplies: COPIED_POST_REPLIES },
+      debriefBody(),
+    ],
+  ] as const
+) {
+  Deno.test(`${name}：兩發都被打回、救不回來 → 放了貼文的那一發，失敗列只留模型、代碼與長度，不存原文；沒放貼文時照舊存原文（#168 主審第 1 輪 P2）`, async () => {
+    const quotedBody = {
+      ...body,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    };
+    const plain = await runChat(options, body);
+    const injected = await runChat(options, quotedBody);
+    // 帶了引用但沒放進 prompt：沒抽過她、旗標關。
+    const notDrawn = await runChat(
+      { ...options, drawEvents: [{ profile_id: "practice_girl_002" }] },
+      quotedBody,
+    );
+    const flagOff = await runChat({ ...options, env: {} }, quotedBody);
+    for (const r of [plain, injected, notDrawn, flagOff]) {
+      assertEquals(r.status, 503, r.text);
+      assertEquals(r.state.claudeCalls.length, 2, r.text);
+    }
+    assertEquals(countIn(allClaudeMessages(injected), "herQuotedPost("), 2);
+    for (const r of [plain, notDrawn, flagOff]) {
+      assertEquals(countIn(allClaudeMessages(r), "herQuotedPost("), 0);
+    }
+    // App 拿到的 503 一樣；只差失敗列存不存原文。
+    assertEquals(injected.text, plain.text);
+
+    const [plainRow] = aiLogRows(plain);
+    const [injectedRow] = aiLogRows(injected);
+    assertEquals(aiLogRows(plain).length, 1);
+    assertEquals(aiLogRows(injected).length, 1);
+    const plainCandidates = (plainRow.response_body as {
+      rejectedCandidates: Array<{ model: string; code: string; raw: string }>;
+    }).rejectedCandidates;
+    // 沒放貼文：照舊存兩發的原文（抄了貼文也存，因為那一發根本沒看過貼文）。
+    assertEquals(plainCandidates.map((c) => c.raw), [...COPIED_POST_REPLIES]);
+    assertEquals(injectedRow.response_body, {
+      rejectedCandidates: plainCandidates.map((c) => ({
+        model: c.model,
+        code: c.code,
+        rawLength: c.raw.length,
+        rawOmitted: "quoted_moment",
+      })),
+    });
+    assertEquals(JSON.stringify(aiLogRows(injected)).includes("手沖"), false);
+    for (const key of ["status", "error_code", "error_message", "model"]) {
+      assertEquals(injectedRow[key], plainRow[key], key);
+    }
+    // 帶了引用但沒放進 prompt：跟沒帶時一樣存原文。
+    for (const r of [notDrawn, flagOff]) {
+      assertEquals(aiLogRows(r).length, 1);
+      assertEquals(aiLogRows(r)[0].response_body, plainRow.response_body);
+    }
+  });
+}
 
 // 回貼文的建議句會提到貼文裡才有的地點與細節：帶了引用時，事實門與字面 grounding 都要
 // 看得到這則貼文，不然會被記成捏造／沒碰到對話（這兩道是偏好門，只記 finding）。

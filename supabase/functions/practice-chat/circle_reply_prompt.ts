@@ -259,9 +259,13 @@ function displayNameOf(authorId: string): string {
     getPracticeGirlProfile(authorId)?.displayName ?? "某位網友";
 }
 
-/** 使用者寫的字：角括號換成全形，關不掉信封。 */
+/**
+ * 使用者寫的字：會被 NFKC 折回 `<>` 的角括號（半形、全形 `＜＞`、小型 `﹤﹥`）一律
+ * 換成 `〈〉`，關不掉信封、字也還看得懂。原本換成全形 `＜＞`，可是全形會被 NFKC 折回
+ * 半形（同 moments_memory.ts 的封口），他直接打全形或小型的也關得掉。`〈〉` 不會折回。
+ */
 function sealUserText(text: string): string {
-  const safe = text.replace(/</g, "＜").replace(/>/g, "＞");
+  const safe = text.replace(/[<＜﹤]/gu, "〈").replace(/[>＞﹥]/gu, "〉");
   return `<user_reply_untrusted>${safe}</user_reply_untrusted>`;
 }
 

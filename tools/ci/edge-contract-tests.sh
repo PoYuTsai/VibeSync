@@ -58,6 +58,9 @@
 #   提示與拆解卡的 prompt、事實證據與 grounding（旗標關時逐位元組一樣、重播不查、限流、逾時）。提示 prompt
 #   的段落位置、事實證據與 grounding 的純函式測試在 practice-chat/hint_test.ts，這支從這張起也進清單
 #   （之前教練提示的 prompt 與品質門在 CI 沒有守門）。
+# - #168 主審第 1 輪的修正：叫模型之前還能等引用多久（practice-chat/single_shot_test.ts）與放了貼文的那一發
+#   失敗時不存候選原文（practice-chat/telemetry_test.ts），這兩支從這張起也進清單（之前單發的時間預算與
+#   ai_logs 失敗列的格式在 CI 沒有守門）。
 # - 生活圈 PR-10 的足跡記憶（私訊端）：circle_footprint_memory_test.ts 是 7 天窗、只算對她的互動、每則貼文
 #   留一筆、優先序、按讚彙總、每行 60 字與整段上限、信封封口與查詢的 fail-open；circle_footprint_handler_test.ts
 #   從 HTTP 請求驗到 system prompt（足跡接在穩定前綴最後面、旗標關或沒帶同意時逐位元組一樣、查不到或 1.5 秒逾時
@@ -163,6 +166,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_activity_test.ts \
   supabase/functions/practice-chat/circle_dm_quote_test.ts \
   supabase/functions/practice-chat/circle_dm_quote_handler_test.ts \
+  supabase/functions/practice-chat/single_shot_test.ts \
+  supabase/functions/practice-chat/telemetry_test.ts \
   supabase/functions/practice-chat/circle_footprint_memory_test.ts \
   supabase/functions/practice-chat/circle_footprint_handler_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
