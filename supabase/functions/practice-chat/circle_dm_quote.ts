@@ -27,6 +27,7 @@
 // 過，也不升格成共同記憶（同 moments_memory.ts 的三態契約）。
 
 import { circleAuthorOfKey } from "./circle_feed.ts";
+import { redactLoggedError } from "./logger.ts";
 import {
   FEED_WINDOW_DAYS,
   MOMENT_BODY_MAX_CHARS,
@@ -119,27 +120,6 @@ type Row = Record<string, unknown>;
  */
 function sealAgainstEnvelopeBreakout(body: string): string {
   return body.replace(/[<>＜＞﹤﹥]/gu, "");
-}
-
-/** 記進 log 的錯誤字串最多幾個字。 */
-export const QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS = 160;
-
-/**
- * 記進 log 之前把錯誤字串去識別：網址換成 `<url>`、uuid 換成 `<uuid>`，最多留 160 字。
- * supabase-js 連線失敗時，訊息會帶完整的請求網址（含 `user_id=eq.<完整 uuid>`），
- * practice-chat 的 log 規定使用者 id 一律匿名化（預審 P3）。
- */
-export function redactLoggedError(message: string): string {
-  const redacted = message
-    .replace(/https?:\/\/\S+/giu, "<url>")
-    .replace(
-      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu,
-      "<uuid>",
-    );
-  const chars = [...redacted];
-  return chars.length <= QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS
-    ? redacted
-    : `${chars.slice(0, QUOTED_MOMENT_LOGGED_ERROR_MAX_CHARS).join("")}…`;
 }
 
 /**
