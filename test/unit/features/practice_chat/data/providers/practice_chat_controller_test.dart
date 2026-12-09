@@ -418,6 +418,28 @@ class _FailOncePracticePendingHintStore
   }
 }
 
+/// 可以卡住「下一次 save」的提示存檔：重現正式那一發寫檔的這段時間換了入口。
+class _GatedPracticePendingHintStore extends InMemoryPracticePendingHintStore {
+  Completer<void>? gate;
+
+  /// 卡住的那一次放行之後寫檔失敗（沒寫進去）。
+  bool failAfterGate = false;
+
+  @override
+  Future<void> save(PracticePendingHint pending) async {
+    final pendingGate = gate;
+    if (pendingGate != null) {
+      gate = null;
+      await pendingGate.future;
+      if (failAfterGate) {
+        failAfterGate = false;
+        throw StateError('simulated pending-id save failure');
+      }
+    }
+    await super.save(pending);
+  }
+}
+
 void main() {
   late Box<PracticeSession> box;
   late PracticeSessionRepository repo;
@@ -5861,8 +5883,36 @@ void main() {
       api.hintHandler = (_, {profile}) => completer.future;
       final hintFuture = c.requestHint();
       expect(c.currentState.isHintLoading, true);
+      // 等正式那一發真的送出去：送出前換場的不送（#173 主審第 1 輪 P1），那條另外測。
+      await pumpEventQueue();
+      expect(api.hintCallCount, 1);
       return (c, completer, hintFuture);
     }
+
+    test('按提示、還沒送出就續玩同一位 → 這一發不送，轉圈也不留在新的一輪', () async {
+      final c = await makeRevealed();
+      await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler = (_, {profile}) async => reply(
+            cost: 0,
+            temperature: const PracticeTemperature(
+              score: 30,
+              delta: 0,
+              band: 'cold',
+              reason: '維持',
+            ),
+          );
+      await c.sendMessage('hello');
+      await pumpEventQueue();
+      api.hintHandler = (_, {profile}) async => hintResult();
+
+      final hintFuture = c.requestHint();
+      c.continueWithSamePartner(isPaid: true);
+      await hintFuture;
+
+      expect(api.hintCallCount, 0);
+      expect(c.currentState.isHintLoading, false);
+      expect(c.currentState.hintReplies, isEmpty);
+    });
 
     test('續玩同一位期間在途 hint 回來 → 丟棄內容且不覆寫目前 usage', () async {
       final (c, completer, hintFuture) = await pendingHint();
@@ -8346,6 +8396,259 @@ void main() {
         await hinting;
         c.cancelPendingQuote();
         expect(c.currentState.pendingQuote, isNull);
+      });
+
+      test('按提示後、送出前改從別則貼文接回同一場：這一發不送；再按才照新的那則送', () async {
+        final prefetchGate = Completer<void>();
+        api.prefetchHandler = (_, {profile}) => prefetchGate.future;
+        final c = await beginnerWithReply();
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        api.hintHandler = (_, {profile}) async => hintResult();
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        expect(c.currentState.isHintLoading, isTrue);
+        expect(api.hintCallCount, 0); // 還在等預先產生的那一發
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        prefetchGate.complete();
+        await hinting;
+
+        var s = c.currentState;
+        expect(api.hintCallCount, 0);
+        expect(s.isHintLoading, isFalse);
+        expect(s.hintReplies, isEmpty);
+        expect(s.errorMessage, isNull);
+        expect(s.pendingQuote, quoteB);
+
+        await c.requestHint();
+        s = c.currentState;
+        expect(api.formalHintQuoteLog, ['${quoteB.postKey}|fresh']);
+        expect(s.hintReplies, isNotEmpty);
+      });
+
+      test('按提示後又從同一則貼文進來：引用沒變，照常送出', () async {
+        final prefetchGate = Completer<void>();
+        api.prefetchHandler = (_, {profile}) => prefetchGate.future;
+        final c = await beginnerWithReply();
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        api.hintHandler = (_, {profile}) async => hintResult();
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        prefetchGate.complete();
+        await hinting;
+
+        expect(api.formalHintQuoteLog, ['$ref|fresh']);
+        expect(c.currentState.hintReplies, isNotEmpty);
+      });
+
+      test('正式那一發寫檔失敗、改從別則貼文重試：不沿用預先產生的 id', () async {
+        final store = _FailOncePracticePendingHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          quoteBeforeFirstSend: quote,
+        );
+        final sessionId = c.currentState.sessionId;
+        final prefetched = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        expect(prefetched.prefetchOnly, isTrue);
+        expect(prefetched.quoteIdentity, ref);
+        store.failNextSave = true;
+        api.hintHandler = (_, {profile}) async => hintResult();
+
+        await c.requestHint();
+        expect(api.hintCallCount, 0);
+        expect(c.currentState.errorMessage, '提示準備失敗，請再試一次。');
+        final kept = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        expect(kept.requestId, prefetched.requestId);
+        expect(kept.prefetchOnly, isTrue);
+
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        await c.requestHint();
+
+        expect(api.formalHintRequestIds.single, isNot(prefetched.requestId));
+        expect(api.formalHintQuoteLog, ['${quoteB.postKey}|fresh']);
+      });
+
+      test('正式那一發寫檔時改從別則貼文接回：寫好了也不送，id 回到只用在預先產生', () async {
+        final store = _GatedPracticePendingHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          quoteBeforeFirstSend: quote,
+        );
+        final sessionId = c.currentState.sessionId;
+        final prefetched = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        expect(prefetched.prefetchOnly, isTrue);
+        final gate = Completer<void>();
+        store.gate = gate;
+        api.hintHandler = (_, {profile}) async => hintResult();
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        expect(store.gate, isNull); // 正式那一發正在寫
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        gate.complete();
+        await hinting;
+
+        expect(api.hintCallCount, 0);
+        expect(c.currentState.isHintLoading, isFalse);
+        expect(c.currentState.errorMessage, isNull);
+        final reverted = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        expect(reverted.requestId, prefetched.requestId);
+        expect(reverted.prefetchOnly, isTrue);
+        expect(reverted.quoteIdentity, ref);
+
+        await c.requestHint();
+        expect(api.formalHintRequestIds.single, isNot(prefetched.requestId));
+        expect(api.formalHintQuoteLog, ['${quoteB.postKey}|fresh']);
+      });
+
+      test('沒有預先產生、這次才產生的 id 寫好了卻沒送：從存檔拿掉', () async {
+        final store = _GatedPracticePendingHintStore();
+        api.prefetchHandler = (_, {profile}) async =>
+            throw PracticeApiException('practice_hint_prefetch_disabled');
+        final c = await beginnerWithReply(pendingHintStore: store);
+        final sessionId = c.currentState.sessionId;
+        await store.clearFor(
+          sessionId: sessionId,
+          aiCount: 1,
+          requestId: store.loadFor(sessionId: sessionId, aiCount: 1)!.requestId,
+        );
+        c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+        final gate = Completer<void>();
+        store.gate = gate;
+        api.hintHandler = (_, {profile}) async => hintResult();
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        gate.complete();
+        await hinting;
+
+        expect(api.hintCallCount, 0);
+        expect(store.loadFor(sessionId: sessionId, aiCount: 1), isNull);
+      });
+
+      test('提示送出後才改從別則貼文接回：晚到的結果不顯示，轉圈放掉；再按照新的那則', () async {
+        final c = await beginnerWithReply(quoteBeforeFirstSend: quote);
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        expect(api.hintCallCount, 1);
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        inFlight.complete(hintResult());
+        await hinting;
+
+        final s = c.currentState;
+        expect(s.hintReplies, isEmpty);
+        expect(s.isHintLoading, isFalse);
+        expect(s.pendingQuote, quoteB);
+
+        api.hintHandler = (_, {profile}) async => hintResult();
+        await c.requestHint();
+        expect(api.formalHintQuoteLog, [ref, '${quoteB.postKey}|fresh']);
+        expect(api.formalHintRequestIds[1], isNot(api.formalHintRequestIds[0]));
+        expect(c.currentState.hintReplies, isNotEmpty);
+      });
+
+      test('提示送出後才改從別則貼文接回、而且失敗：錯誤也不顯示在新的那則', () async {
+        final c = await beginnerWithReply(quoteBeforeFirstSend: quote);
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        inFlight.completeError(TimeoutException('timeout'));
+        await hinting;
+
+        final s = c.currentState;
+        expect(s.isHintLoading, isFalse);
+        expect(s.hintFailed, isFalse);
+        expect(s.errorMessage, isNull);
+      });
+
+      test('正式那一發寫檔失敗、這段時間又換了別則：不顯示「提示準備失敗」，也不沿用 id', () async {
+        final store = _GatedPracticePendingHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          quoteBeforeFirstSend: quote,
+        );
+        final sessionId = c.currentState.sessionId;
+        final prefetched = store.loadFor(sessionId: sessionId, aiCount: 1)!;
+        final gate = Completer<void>();
+        store
+          ..gate = gate
+          ..failAfterGate = true;
+        api.hintHandler = (_, {profile}) async => hintResult();
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        gate.complete();
+        await hinting;
+
+        expect(api.hintCallCount, 0);
+        expect(c.currentState.isHintLoading, isFalse);
+        expect(c.currentState.hintFailed, isFalse);
+        expect(c.currentState.errorMessage, isNull);
+
+        await c.requestHint();
+        expect(api.formalHintRequestIds.single, isNot(prefetched.requestId));
+      });
+
+      test('提示送出後才換了別則、伺服器說對話進度已往前：不顯示，但下一次按提示照樣擋住', () async {
+        final c = await beginnerWithReply(quoteBeforeFirstSend: quote);
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false);
+        inFlight.completeError(
+          PracticeApiException('practice_hint_stale', status: 409),
+        );
+        await hinting;
+
+        expect(c.currentState.isHintLoading, isFalse);
+        expect(c.currentState.errorMessage, isNull);
+
+        await c.requestHint();
+        expect(api.hintCallCount, 1);
+        expect(
+          c.currentState.errorMessage,
+          '對話進度已往前，請先送出一則訊息同步，再取提示。',
+        );
+      });
+
+      test('提示送出後換了帳號：晚到的結果不顯示，轉圈放掉', () async {
+        var owner = 'user-a';
+        final c = await beginnerWithReply(
+          quoteBeforeFirstSend: quote,
+          currentOwner: () => owner,
+        );
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+        final hinting = c.requestHint();
+        await pumpEventQueue();
+        expect(api.hintCallCount, 1);
+
+        owner = 'user-b';
+        inFlight.complete(hintResult());
+        await hinting;
+
+        expect(c.currentState.hintReplies, isEmpty);
+        expect(c.currentState.isHintLoading, isFalse);
       });
 
       test('換帳號：上一個帳號存的在途 id（含引用）不沿用；同一個帳號照樣沿用', () async {
