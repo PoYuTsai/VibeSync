@@ -3048,6 +3048,55 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           'practice_hint_quality_schema_mismatch',
         );
       }
+      // 扣額重播要的資料，跟畫面能不能顯示分開（#173 主審第 2 輪第 1 項）：存成可還原的提示，
+      // 只限畫面上出現過的那一份。
+      final stale = _dropStaleHint(generation);
+      final contextChanged = !stale && !intentQuoteAndOwnerCurrent();
+      if (contextChanged || (stale && intentQuote.identity != null)) {
+        // 從沒顯示過、而且可能跟現在畫面上的引用對不上：不存成可還原的提示，也不清在途 id（記憶體
+        // 與手機都留著）。回到同一場同一輪再按，沿用這個 id，伺服器重播存好的那一份、不另扣。
+        if (contextChanged) {
+          _releaseHintLoadingForIntent(
+            sessionId: intentSessionId,
+            generation: generation,
+          );
+        }
+        return;
+      }
+      if (stale) {
+        // 沒帶引用的過期結果照舊（跟 main 一樣）：存成這一場這一輪的提示、清掉在途 id，不顯示，
+        // 也不覆寫目前場次已同步的全域 usage；只有 current live response 能更新 remaining。
+        final staleEnvelopePersisted = await _saveSuccessfulHintForIntent(
+          sessionId: intentSessionId,
+          aiCount: intentAiCount,
+          requestId: requestId,
+          result: result,
+          appliedTurns: intentAppliedHintTurns,
+        );
+        if (staleEnvelopePersisted) _rotateHintRequestId(pending);
+        return;
+      }
+      // 要顯示的：先填進畫面（跟上面的判斷之間沒有 await），再存成可還原的。存檔的這段時間轉圈
+      // 不放：送出、拆解與再按提示都等存好（都看 isHintLoading）。
+      final snapshot = PracticeSuccessfulHintSnapshot(
+        aiCount: intentAiCount,
+        result: result,
+        qualitySchemaVersion: result.qualitySchemaVersion!,
+        requestId: requestId,
+      );
+      _latestSuccessfulHint = snapshot;
+      _latestSuccessfulHintIsDurable = false;
+      state = state.copyWith(
+        hintFailed: false,
+        hasRetiredHintForCurrentTurn: false,
+        hintReplies: result.replies,
+        // 「本輪沒有可貼句」是合法結果不是失敗；live 路徑先前漏設這欄，
+        // UI 只看得到「已產生 0 則提示」，被誤讀成產生失敗（2026-08-08）。
+        hintNoPasteableReason: result.noPasteableReason,
+        hintCoaching: result.coaching,
+        hintUsedCount: result.hintUsedCount,
+        hintLimitReached: result.hintUsedCount >= kMaxPracticeHintsPerRound,
+      );
       final envelopePersisted = await _saveSuccessfulHintForIntent(
         sessionId: intentSessionId,
         aiCount: intentAiCount,
@@ -3059,35 +3108,17 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         // The complete generated envelope is now durable. Only this boundary
         // may retire the request id; on save failure retry must replay it.
         _rotateHintRequestId(pending);
+        if (identical(_latestSuccessfulHint, snapshot)) {
+          _latestSuccessfulHintIsDurable = true;
+        }
       }
-      if (resultNotShown()) {
-        // 過期成功回應仍可落自己的 durable envelope，但不得覆寫目前場次
-        // 已同步的全域 usage；只有 current live response 能更新 remaining。
-        // 同一場同一輪、但換了引用或帳號的也一樣：不填進現在的畫面。
-        return;
-      }
-      _latestSuccessfulHint = result.hasCurrentQualitySchema
-          ? PracticeSuccessfulHintSnapshot(
-              aiCount: intentAiCount,
-              result: result,
-              qualitySchemaVersion: result.qualitySchemaVersion!,
-              requestId: requestId,
-            )
-          : null;
-      _latestSuccessfulHintIsDurable =
-          envelopePersisted && _latestSuccessfulHint != null;
-      state = state.copyWith(
-        isHintLoading: false,
-        hintFailed: false,
-        hasRetiredHintForCurrentTurn: false,
-        hintReplies: result.replies,
-        // 「本輪沒有可貼句」是合法結果不是失敗；live 路徑先前漏設這欄，
-        // UI 只看得到「已產生 0 則提示」，被誤讀成產生失敗（2026-08-08）。
-        hintNoPasteableReason: result.noPasteableReason,
-        hintCoaching: result.coaching,
-        hintUsedCount: result.hintUsedCount,
-        hintLimitReached: result.hintUsedCount >= kMaxPracticeHintsPerRound,
+      _releaseHintLoadingForIntent(
+        sessionId: intentSessionId,
+        generation: generation,
       );
+      // 存檔的這段時間換了場、開了新的一輪或換了帳號：畫面上那份算顯示過（照樣存成可還原），但不寫進
+      // 現在的場次、不同步額度（換帳號的另有 #176 的關卡擋）。
+      if (_dropStaleHint(generation) || _ownerSafely() != intentOwner) return;
       await _persist();
       if (result.monthlyRemaining != null && result.dailyRemaining != null) {
         _onUsageSynced?.call(
