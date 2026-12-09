@@ -60,17 +60,19 @@ FOOTPRINT_BLOCK_TOKENS = {  # 名稱: (字數, tokens)
     "longest": (503, 387),  # 3 筆都滿 60 字、又有越界
 }
 # 修訂四十三：分類器（DeepSeek，每一輪最多一次）的 herSelfSources 也多一段她那一側的足跡
-# （circleFootprintClassifierLines，不含他寫的字、不含越界那筆）。這段在使用者訊息最後面、
-# 每一輪會變的字之後，吃不到快取，照未命中算。字數是標題 79 字加上每行，乘 0.77 token／字。
+# （circleFootprintClassifierLines，不含他寫的字、不含越界那筆），判準（system）也只在有足跡時
+# 多一條（CIRCLE_FOOTPRINT_CLASSIFIER_RULE，225 字，預審 P2）。信封那段在使用者訊息最後面、
+# 每一輪會變的字之後，吃不到快取；判準那條是每個有足跡的人都一樣的固定字，實際上多半命中，
+# 這裡兩樣都保守照未命中算。字數是判準 225 字＋標題 28 字＋每行，乘 0.77 token／字。
 CLASSIFIER_FOOTPRINT_TOKENS = {  # 名稱: (字數, tokens)
-    "common": (165, 127),   # 一筆她回了、一筆她沒回、按讚彙總
-    "longest": (269, 207),  # 3 行都滿 60 字
+    "common": (339, 261),   # 一筆她回了、一筆她沒回、按讚彙總（判準 225＋信封 114）
+    "longest": (443, 341),  # 3 行都滿 60 字（判準 225＋信封 218）
 }
 
 CHAT_TURNS = 20       # 練習聊天一場約 20 輪
 HAIKU_SHARE = 0.7     # 約七成輪次走 Haiku 4.5（Phase 4.5b 臂 B 的上限）
 
-def classifier_footprint_session(p, section_tokens=127, turns=CHAT_TURNS):
+def classifier_footprint_session(p, section_tokens=261, turns=CHAT_TURNS):
     """一場分類器多送的足跡成本（每一輪一次，DeepSeek 未命中）。"""
     return turns * section_tokens * unit(p)["miss"] / 1e6
 
@@ -83,7 +85,7 @@ def footprint_session(p, block_tokens=324, haiku_tokens=None, turns=CHAT_TURNS, 
     return (h_turns * haiku_tokens * HAIKU_IN + d_turns * block_tokens * unit(p)["miss"]) / 1e6
 
 def scenario(dau, p=0.4, h_global=0.5, h_reply=0.4, replies_per_day=3, sessions_per_day=0.5,
-             footprint_tokens=324, classifier_tokens=127):
+             footprint_tokens=324, classifier_tokens=261):
     g = global_daily(p, h_global) * 30
     r = dau * replies_per_day * 30 * reply_unit(p, h_reply)
     f = dau * sessions_per_day * 30 * (footprint_session(p, footprint_tokens)
