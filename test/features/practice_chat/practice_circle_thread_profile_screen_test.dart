@@ -462,8 +462,53 @@ void main() {
           find.text(dmQuote ? 'extra:$_herPostKey' : 'extra:null'),
           findsOneWidget,
         );
+        // 開著時按下去先查免費試玩的場次；關著照舊直接進去、不查。
+        expect(
+          server.callsOf('practice_free_trial_status'),
+          hasLength(dmQuote ? 1 : 0),
+        );
       });
     }
+
+    testWidgets('串詳情說私訊引用開著、之後別的讀取說關了：✈︎ 照舊進聊天，不帶引用（#173 主審第 1 輪 P2）',
+        (tester) async {
+      final server = _FakeServer(
+        thread: (_) => _ok(_thread(
+          post: _post(key: _herPostKey, author: _herAuthor()),
+          dmQuote: true,
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_herPostKey),
+      ));
+      await _settle(tester);
+      final container = _containerOf(tester, PracticeCircleThreadScreen);
+      expect(container.read(practiceCircleActivityUnreadProvider).dmQuote,
+          isTrue,
+          reason: '串詳情的讀取也記進共用的那一份');
+
+      final activity =
+          container.read(practiceCircleActivityUnreadProvider.notifier);
+      activity.observe(
+        owner: 'user-1',
+        unread: null,
+        replies: null,
+        dmQuote: false,
+        ticket: activity.beginRead(),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('circle-dm-$_herPostKey')));
+      await _navigate(tester);
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
+      expect(find.text('extra:null'), findsOneWidget);
+      expect(
+        server.callsOf('practice_free_trial_status'),
+        isEmpty,
+        reason: '✈︎ 看共用的那一份：說關了就不帶引用，也不先查場次',
+      );
+    });
 
     testWidgets('她不在這個帳號的圖鑑、或 server 說不行：串詳情也沒有私訊', (tester) async {
       for (final (author, collection) in [

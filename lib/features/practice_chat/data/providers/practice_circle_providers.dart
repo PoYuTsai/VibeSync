@@ -236,6 +236,15 @@ class PracticeCircleFeedNotifier
         );
         return;
       }
+      // 私訊引用開著沒有，以最新送出的那次讀取為準：翻到的這一頁也記進共用的那一份，動態、串詳情與
+      // 個人頁的 ✈︎、聊天都看它（#173 主審第 1 輪 P2）。這一份的 features 照舊是第一頁的。
+      activity.observe(
+        owner: current.owner,
+        unread: null,
+        replies: null,
+        dmQuote: page.features.dmQuote,
+        ticket: activityTicket,
+      );
       final latest = state.valueOrNull ?? current;
       final seen = {for (final post in latest.items) post.key};
       final added = page.items.where((post) => seen.add(post.key)).toList();
@@ -404,10 +413,22 @@ class PracticeCircleThreadNotifier
     final api = ref.read(practiceChatApiServiceProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final replies = ref.read(practiceCircleRepliesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前一刻拿號碼（同動態）：回來時照送出的先後記下私訊引用開著沒有。
+    final activityTicket = activity.beginRead();
     try {
       final detail = await api
           .fetchPracticeCircleThread(arg)
           .timeout(kPracticeCircleFeedRequestTimeout);
+      // 串詳情也是收到的讀取：私訊引用開著沒有記進共用的那一份，生活圈關著算沒開；這一頁的 ✈︎ 也看
+      // 那一份（#173 主審第 1 輪 P2）。
+      activity.observe(
+        owner: owner,
+        unread: null,
+        replies: null,
+        dmQuote: detail?.features.dmQuote ?? false,
+        ticket: activityTicket,
+      );
       if (detail == null) {
         return CircleThreadView(owner: owner, unavailable: true);
       }

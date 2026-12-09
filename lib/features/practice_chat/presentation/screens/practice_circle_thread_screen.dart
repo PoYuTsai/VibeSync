@@ -24,6 +24,7 @@ import '../../../../core/theme/app_motion.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/ai_data_sharing_consent.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_activity_unread_provider.dart';
 import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/providers/practice_circle_replies_provider.dart';
@@ -463,6 +464,14 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     // 回報與靜音（PR-8d）：server 開了才有「⋯」。
     final reports = detail.features.reports;
     final dmProfileIds = ref.watch(practiceCircleDmProfileIdsProvider);
+    // 私訊引用（PR-9c）：✈︎ 帶不帶那則看共用的那一份（同動態與個人頁）。這一串的讀取也記進去了，
+    // 之後別的讀取說關了就是關了（#173 主審第 1 輪 P2）。
+    final dmQuote = ref.watch(
+      practiceCircleActivityUnreadProvider.select(
+        (activity) =>
+            activity.owner == visible.owner && activity.dmQuote == true,
+      ),
+    );
     final replies = ref.read(practiceCircleRepliesProvider.notifier);
     // 留言樹畫得出來的才算（回覆對象被拿掉、接不上的不算），不然留言區空著卻沒有「還沒有人
     // 留言」（預審 P3-4）。
@@ -488,7 +497,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
                     ref,
                     post.author.id,
                     post: post,
-                    dmQuote: detail.features.dmQuote,
+                    dmQuote: dmQuote,
                   )
               : null,
           onMore: reports

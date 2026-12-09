@@ -184,16 +184,17 @@ Map<String, Object?> _branchNode(
 Map<String, Object?> _thread({
   List<Object?> comments = const [],
   List<Object?> myBranch = const [],
+  bool dmQuote = false,
 }) =>
     {
       'post': _threadPost(),
       'comments': comments,
       'myBranch': myBranch,
-      'features': const {
+      'features': {
         'circle': true,
         'likes': false,
         'replies': true,
-        'dmQuote': false,
+        'dmQuote': dmQuote,
       },
       'serverNow': DateTime.now().toUtc().toIso8601String(),
     };
@@ -953,7 +954,110 @@ void main() {
     });
   });
 
-  group('私訊引用的開關（個人頁的 ✈︎ 用，PR-9c）', () {
+  group('私訊引用的開關（✈︎ 與聊天看的那一份，PR-9c）', () {
+    // 翻頁與串詳情也記，以最新送出的那次為準（#173 主審第 1 輪 P2）。
+    test('翻到的下一頁也記：說關了就是關了，再翻一頁說開了也照記', () async {
+      var laterDmQuote = false;
+      final server = _Server(
+        feed: (body) => body['cursor'] == null
+            ? _ok(_feedPage(dmQuote: true, nextCursor: 'f2'))
+            : _ok(_feedPage(dmQuote: laterDmQuote, nextCursor: 'f3')),
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      expect(_dmQuote(c), isTrue);
+      final feed = c.read(practiceCircleFeedProvider(_forYou).notifier);
+
+      await feed.loadMore(manual: true);
+      expect(_dmQuote(c), isFalse, reason: '第二頁說關了');
+      expect(
+        c.read(practiceCircleFeedProvider(_forYou)).value!.features.dmQuote,
+        isTrue,
+        reason: '這一份的 features 照舊是第一頁的',
+      );
+
+      laterDmQuote = true;
+      await feed.loadMore(manual: true);
+      expect(_dmQuote(c), isTrue, reason: '再翻一頁說開了');
+    });
+
+    test('翻頁也照送出的先後：比它晚送出的另一個分頁先回來，翻頁晚回來時不收', () async {
+      final gate = _Gate();
+      var gated = false;
+      final server = _Server(
+        feed: (body) => gated
+            ? gate(body)
+            : _ok(_feedPage(dmQuote: true, nextCursor: 'f2')),
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      gated = true;
+      final more =
+          c.read(practiceCircleFeedProvider(_forYou).notifier).loadMore();
+      await pumpEventQueue();
+      c.listen(practiceCircleFeedProvider(_following), (_, __) {});
+      await pumpEventQueue();
+      expect(gate.pending, hasLength(2));
+
+      gate.pending[1].complete(_ok(_feedPage(dmQuote: true)));
+      await pumpEventQueue();
+      gate.pending[0].complete(_ok(_feedPage(dmQuote: false, nextCursor: 'f3')));
+      await more;
+      await pumpEventQueue();
+      expect(_dmQuote(c), isTrue, reason: '翻頁比較早送出，它說的關了比較舊');
+    });
+
+    test('串詳情也記：說關了就是關了、說開了照記；生活圈關著算關了', () async {
+      var threadDmQuote = false;
+      var circleOff = false;
+      final server = _Server(
+        feed: (_) => _ok(_feedPage(dmQuote: true)),
+        thread: (_) => circleOff
+            ? _error(400, 'invalid_mode')
+            : _ok(_thread(dmQuote: threadDmQuote)),
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      expect(_dmQuote(c), isTrue);
+      c.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      final thread = c.read(practiceCircleThreadProvider(_postKey).notifier);
+
+      await c.read(practiceCircleThreadProvider(_postKey).future);
+      expect(_dmQuote(c), isFalse, reason: '串詳情說關了');
+
+      threadDmQuote = true;
+      await thread.refresh();
+      expect(_dmQuote(c), isTrue);
+
+      circleOff = true;
+      await thread.refresh();
+      expect(c.read(practiceCircleThreadProvider(_postKey)).value!.unavailable,
+          isTrue);
+      expect(_dmQuote(c), isFalse, reason: '生活圈關了');
+    });
+
+    test('串詳情也照送出的先後：比它晚送出的動態先回來，串詳情晚回來時不收', () async {
+      final threadGate = _Gate();
+      var feedDmQuote = false;
+      final server = _Server(
+        feed: (_) => _ok(_feedPage(dmQuote: feedDmQuote)),
+        thread: threadGate.call,
+      );
+      final c = _container(server, knowReplies: false);
+      await _loadFeed(c);
+      expect(_dmQuote(c), isFalse);
+      c.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await pumpEventQueue();
+      expect(threadGate.pending, hasLength(1));
+
+      feedDmQuote = true;
+      await c.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      expect(_dmQuote(c), isTrue);
+      threadGate.pending.single.complete(_ok(_thread(dmQuote: false)));
+      await pumpEventQueue();
+      expect(_dmQuote(c), isTrue, reason: '串詳情比較早送出，它說的關了比較舊');
+    });
+
     test('動態的第一頁記下開著沒有；比較早送出的那一次晚回來時不收', () async {
       final forYou = _Gate();
       final following = _Gate();

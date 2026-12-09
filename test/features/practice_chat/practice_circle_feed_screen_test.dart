@@ -23,6 +23,7 @@ import 'package:hive_ce/hive_ce.dart' show Box;
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
@@ -813,6 +814,63 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(sheet), findsNothing);
       expect(find.text('quote:$herKey'), findsOneWidget);
+    });
+
+    // 最新收到的讀取說關了就是關了（#173 主審第 1 輪 P2）。
+    testWidgets('第一頁說引用開著、翻到的下一頁說關了：第二頁貼文的 ✈︎ 照舊進聊天，不帶引用、不先查場次',
+        (tester) async {
+      const laterKey = 'g:$_her:2026-11-26:0';
+      final server = _FakeServer((body) => body['cursor'] == null
+          ? _ok(_page(
+              [_post(key: herKey, author: _herAuthor(), body: herBody)],
+              dmQuote: true,
+              nextCursor: 'c1',
+            ))
+          : _ok(_page(
+              [_post(key: laterKey, author: _herAuthor(), body: '第二頁的她')],
+              dmQuote: false,
+            )))
+        ..trial = () => trial(0, 0);
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester, 10);
+      expect(server.circleCalls.map((c) => c['cursor']), [null, 'c1']);
+
+      await tester.tap(find.byKey(const ValueKey('circle-dm-$laterKey')));
+      await tester.pumpAndSettle();
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
+      expect(find.text('extra:null'), findsOneWidget);
+      expect(server.trialCalls, 0);
+    });
+
+    testWidgets('按 ✈︎ 查場次的時候收到私訊引用關了：照舊進聊天，不跳說明、不帶引用', (tester) async {
+      final gate = Completer<PracticeInvokeResponse>();
+      final server = herFeed()..trial = () => gate.future;
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pump();
+      // 這時候別的讀取（例如另一個分頁或串詳情）回來說關了。
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCircleFeedScreen)),
+      );
+      final activity =
+          container.read(practiceCircleActivityUnreadProvider.notifier);
+      activity.observe(
+        owner: 'user-1',
+        unread: null,
+        replies: null,
+        dmQuote: false,
+        ticket: activity.beginRead(),
+      );
+      gate.complete(trial(0, 0));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(sheet), findsNothing);
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
+      expect(find.text('extra:null'), findsOneWidget);
     });
 
     testWidgets('總數用完不會恢復：過了 8 點照樣擋', (tester) async {
