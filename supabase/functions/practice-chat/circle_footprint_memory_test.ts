@@ -903,6 +903,49 @@ Deno.test("分類器：按讚兩種寫法；從挑選一路來時跟聊天那段
   assert(!circleFootprintClassifierLines(many).join("\n").includes("第4則"));
 });
 
+Deno.test("分類器：他留言的那天與時段、她貼文的那天各寫各的（不是每筆都寫成貼文當天晚上）", () => {
+  assertEquals(
+    circleFootprintClassifierLines([
+      reply({ date: "2026-06-27", dayPart: "morning", postDate: "2026-06-25" }),
+      reply({
+        date: "2026-06-26",
+        dayPart: "late_night",
+        postDate: "2026-06-23",
+        toPost: false,
+        her: { action: "none" },
+      }),
+      reply({
+        date: "2026-06-24",
+        dayPart: "afternoon",
+        postDate: "2026-06-22",
+        her: { action: "like" },
+      }),
+    ]),
+    [
+      "06/27早上 他在她06/25的貼文底下留言，她回「在公館啦」",
+      "06/26深夜 他在她06/23的貼文底下回她，她沒回",
+      "06/24下午 他在她06/22的貼文底下留言，她只按了讚",
+    ],
+  );
+});
+
+Deno.test("分類器：先截成跟聊天那段同一組（最多 3 筆）再拿掉越界那筆——第 4 筆不會補上來", () => {
+  const given = [
+    reply({ boundary: true, userText: null, her: { action: "none" } }),
+    reply({ her: { action: "reply", text: "第一" } }),
+    reply({ her: { action: "reply", text: "第二" } }),
+    reply({ her: { action: "reply", text: "第三" } }),
+  ];
+  assertEquals(circleFootprintClassifierLines(given), [
+    "06/27晚上 他在她06/27的貼文底下留言，她回「第一」",
+    "06/27晚上 他在她06/27的貼文底下留言，她回「第二」",
+  ]);
+  // 聊天那段也只放前 3 筆：分類器看得到的，一定是聊天那段裡有的。
+  const chat = herCircleFootprintPrompt(given);
+  assert(chat.includes("第二"));
+  assert(!chat.includes("第三"));
+});
+
 Deno.test("分類器：每筆最多 60 字，她的字太長就截（含「…」）；剛好放得下就不截", () => {
   const head = "06/27晚上 他在她06/27的貼文底下留言，她回「";
   const room = CIRCLE_FOOTPRINT_LINE_CHARS - chars(`${head}」`);

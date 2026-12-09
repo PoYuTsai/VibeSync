@@ -293,7 +293,11 @@ Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都
   ];
   for (const m of modes) {
     const key = `g:${m.girl}:2026-06-27:0`;
-    const rows = [{ ...FOOTPRINT_ROWS[0], post_key: key, parent_ref: key }];
+    // 兩筆都進得了分類器（一則她回過的留言、一次按讚）：handler 要整組照給，不能只給第一筆。
+    const rows = [
+      { ...FOOTPRINT_ROWS[0], post_key: key, parent_ref: key },
+      { ...FOOTPRINT_ROWS[2], post_key: `g:${m.girl}:2026-06-25:0` },
+    ];
     const options: FakeOptions = {
       ...BASE,
       ledger: ledger({ ai_count: 1, charged: true, practice_mode: m.mode }),
@@ -325,9 +329,10 @@ Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都
       herCircleFootprintPrompt(footprints),
     );
     // 分類器：判準（system）只多足跡那一條，使用者訊息的 herSelfSources 裡多一段她那一側的事實。
-    const [line] = circleFootprintClassifierLines(footprints);
+    const classifierLines = circleFootprintClassifierLines(footprints);
+    assertEquals(classifierLines.length, 2, m.mode);
     assertEquals(
-      line,
+      classifierLines[0],
       `06/27晚上 他在她06/27的貼文底下留言，她回「${HER_REPLY}」`,
     );
     const classifierOn = on.state.deepSeekCalls[1];
@@ -348,7 +353,9 @@ Deno.test("旗標開、他同意了：beginner、game、standard 三種模式都
     insertionIndex(
       classifierOff.messages[1].content,
       classifierOn.messages[1].content,
-      `\n${CIRCLE_FOOTPRINT_CLASSIFIER_LABEL}\n- ${line}`,
+      `\n${CIRCLE_FOOTPRINT_CLASSIFIER_LABEL}\n- ${
+        classifierLines.join("\n- ")
+      }`,
     );
     assertEquals(
       JSON.stringify({ ...classifierOn, messages: [] }),
