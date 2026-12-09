@@ -6,8 +6,8 @@ import 'practice_pending_debrief_store.dart';
 import 'practice_pending_draw_store.dart';
 import 'practice_pending_hint_store.dart';
 
-/// 練習室本機資料的「世代」（`StorageService.localDataEpoch`）：登出、刪帳號清本機資料時，一開始、在任何
-/// await 之前就往前（#174）。
+/// 練習室本機資料的「世代」（`StorageService.practiceDataEpoch`）：登出、刪帳號清練習室的本機資料時，一開始、在任何
+/// await 之前就往前（#174；#176 主審第 1 輪跟其他功能的世代分開）。
 ///
 /// 聊天控制器建立時記下當時的世代。之後世代變了，代表這個帳號的本機資料已經清掉，這個控制器還在路上的工作
 /// （例如拆解卡、提示、對話晚回來）就不能再寫手機：不擋的話，剛清掉的場次又被寫回去，下一個帳號在「最近練習」

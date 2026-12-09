@@ -18,6 +18,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/user_profile/domain/entities/partner_data_quality_state.dart';
@@ -449,7 +450,7 @@ void main() {
   });
 
   test(
-      'clearPracticeRoomState() 清掉練習室存在手機上的全部資料（場次、草稿、套用過的提示、翻牌／提示／拆解卡的待重送紀錄），其他設定留著；一開始就換本機資料的世代（#174）',
+      'clearPracticeRoomState() 清掉練習室存在手機上的全部資料（場次、草稿、套用過的提示、翻牌／提示／拆解卡的待重送紀錄），其他設定和練習室資料主人的紀錄留著；一開始就換練習室資料的世代、不動本機資料的世代（#174、#176 主審第 1 輪）',
       () async {
     await Hive.openBox<PracticeSession>('practice_sessions');
     await Hive.openBox(AppConstants.settingsBox);
@@ -484,12 +485,19 @@ void main() {
     await settings.put(draftKey, '{"draft":true}');
     // 名字只是像，不是練習室的紀錄：留著。
     await settings.put('practice_pending_hintish', 'keep');
-    final before = StorageService.localDataEpoch;
+    // 練習室資料的主人由資料關卡在清乾淨之後才改寫；清的時候不能順手刪掉，否則清到一半就像沒主人的舊資料。
+    await settings.put(HivePracticeDataOwnerStore.storageKey, 'user-a');
+    final practiceBefore = StorageService.practiceDataEpoch;
+    final localBefore = StorageService.localDataEpoch;
 
     final clearing = StorageService.clearPracticeRoomState();
-    // 一開始、還沒 await 就換世代：還在路上的舊聊天控制器之後核對得到。
-    expect(StorageService.localDataEpoch, before + 1);
+    // 一開始、還沒 await 就換練習室的世代：還在路上的舊聊天控制器之後核對得到。
+    expect(StorageService.practiceDataEpoch, practiceBefore + 1);
+    // 本機資料的世代不動：下一個帳號剛開始的任務卡「再調一下」不會被當成過期。
+    expect(StorageService.localDataEpoch, localBefore);
     await clearing;
+    expect(StorageService.practiceDataEpoch, practiceBefore + 1);
+    expect(StorageService.localDataEpoch, localBefore);
 
     expect(StorageService.practiceSessionsBox.isEmpty, isTrue);
     for (final key in practiceKeys) {
@@ -499,6 +507,7 @@ void main() {
     expect(settings.get(cardKey), '{"owner":"a"}');
     expect(settings.get(draftKey), '{"draft":true}');
     expect(settings.get('practice_pending_hintish'), 'keep');
+    expect(settings.get(HivePracticeDataOwnerStore.storageKey), 'user-a');
   });
 
   test('clearPracticeRoomState() 場次清不掉也照樣清設定裡的練習室紀錄，最後把錯誤丟出來（#174）', () async {
@@ -705,7 +714,8 @@ void main() {
     expect(StorageService.localDataEpoch, before + 2);
   });
 
-  test('刪帳號的 clearAll 一開始、還沒 await 就換本機資料的世代（程式主審第 2 輪 P2-3）', () async {
+  test('刪帳號的 clearAll 一開始、還沒 await 就換本機資料和練習室資料的世代（程式主審第 2 輪 P2-3、#176）',
+      () async {
     await Hive.openBox<Conversation>(AppConstants.conversationsBox);
     await Hive.openBox<Partner>(AppConstants.partnersBox);
     await Hive.openBox<UserProfile>('user_profile');
@@ -726,9 +736,12 @@ void main() {
     await Hive.openBox(AppConstants.settingsBox);
     await Hive.openBox(AppConstants.usageBox);
     final before = StorageService.localDataEpoch;
+    final practiceBefore = StorageService.practiceDataEpoch;
 
     final clearing = StorageService.clearAll();
     expect(StorageService.localDataEpoch, before + 1);
+    // 刪帳號也清掉練習室：還在路上的舊聊天控制器之後不再讀寫。
+    expect(StorageService.practiceDataEpoch, practiceBefore + 1);
     await clearing;
     expect(StorageService.settingsBox.isEmpty, isTrue);
   });

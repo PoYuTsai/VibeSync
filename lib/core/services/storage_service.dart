@@ -30,11 +30,17 @@ class StorageService {
   static const _encryptionKeyName = 'vibesync_encryption_key';
   static final _secureStorage = const FlutterSecureStorage();
 
-  /// 本機資料的世代：清掉帳號的本機資料（[clearAll]、[clearGuideV3CardRefineRecords]、[clearPracticeRoomState]）時，一開始、在任何 await
-  /// 之前就加一。還在跑的舊工作（任務卡「再調一下」、練習室的聊天控制器）在每次寫入前核對它，清理開始之後就不再
-  /// 把資料寫回去（#128 程式主審第 2 輪 P2-3、#174）。
+  /// 本機資料的世代：清掉帳號的本機資料（[clearAll]、[clearGuideV3CardRefineRecords]）時，一開始、在任何 await
+  /// 之前就加一。還在跑的舊工作（任務卡「再調一下」）在每次寫入前核對它，清理開始之後就不再把資料寫回去
+  /// （#128 程式主審第 2 輪 P2-3）。
   static int _localDataEpoch = 0;
   static int get localDataEpoch => _localDataEpoch;
+
+  /// 練習室本機資料的世代：清練習室的資料（[clearPracticeRoomState]、[clearAll]）時，一開始、在任何 await 之前
+  /// 就加一。還在路上的舊聊天控制器核對它，清理開始之後就不再寫回手機（`PracticeLocalDataFence`，#174）。
+  /// 跟 [localDataEpoch] 分開：登出清練習室不會讓下一個帳號剛開始的任務卡微調被當成過期（#176 主審第 1 輪）。
+  static int _practiceDataEpoch = 0;
+  static int get practiceDataEpoch => _practiceDataEpoch;
 
   static Future<void> initialize() async {
     await Hive.initFlutter();
@@ -225,10 +231,10 @@ class StorageService {
   /// 清掉練習室存在手機上的資料，不動其他設定（任何一條路登出、刪帳號；#174）：場次、翻牌草稿、套用過的提示，
   /// 以及翻牌、提示、拆解卡的待重送紀錄。
   ///
-  /// 一開始、在任何 await 之前就換本機資料的世代：還在路上的舊聊天控制器之後不再寫回來
+  /// 一開始、在任何 await 之前就換練習室資料的世代（[practiceDataEpoch]）：還在路上的舊聊天控制器之後不再寫回來
   /// （`PracticeLocalDataFence`）。場次清不掉也照樣清設定裡的紀錄，最後才把第一個錯誤丟出去。
   static Future<void> clearPracticeRoomState() async {
-    _localDataEpoch++;
+    _practiceDataEpoch++;
     Object? firstError;
     StackTrace? firstStackTrace;
     try {
@@ -267,6 +273,7 @@ class StorageService {
   /// analysis history events, practice sessions, settings, usage).
   static Future<void> clearAll() async {
     _localDataEpoch++;
+    _practiceDataEpoch++;
     await conversationsBox.clear();
     await partnersBox.clear();
     await userProfileBox.clear();

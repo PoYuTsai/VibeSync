@@ -3210,10 +3210,11 @@ final practicePendingDrawStoreProvider =
   return HivePracticePendingDrawStore(() => StorageService.settingsBox);
 });
 
-/// 本機資料的世代（[StorageService.localDataEpoch]，#174）：聊天控制器建立時記下來，之後登出、刪帳號清過本機
-/// 資料，這個控制器還在路上的工作就不再寫手機（[PracticeLocalDataFence]）。
+/// 練習室本機資料的世代（[StorageService.practiceDataEpoch]，#174；#176 主審第 1 輪改成練習室專用）：聊天控制器
+/// 建立時記下來，之後練習室的本機資料清過（登出、刪帳號），這個控制器還在路上的工作就不再寫手機
+/// （[PracticeLocalDataFence]）。只清練習室不會動到其他功能的世代（例如任務卡「再調一下」）。
 final practiceLocalDataEpochProvider = Provider<int Function()>((ref) {
-  return () => StorageService.localDataEpoch;
+  return () => StorageService.practiceDataEpoch;
 });
 
 /// 練習室的本機資料每清完一次就送一次（任何一條路登出、App 啟動時沒有人登入；[PracticeSignOutCleanup]，
