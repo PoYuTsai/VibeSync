@@ -810,6 +810,67 @@ void main() {
       expect(controller.currentState.sessionId, 'full-1');
       expect(controller.currentState.pendingQuote, isNull);
     });
+
+    group('選了開新的一場、第二次等場次的時候（#173 主審第 1 輪 P2）', () {
+      late Completer<PracticeFreeTrialStatus?> gate;
+
+      /// 接回聊滿的那場、按「開新的一場回這則」；這一次查場次停在 [gate]。
+      Future<void> tapFreshAndWait(WidgetTester tester) async {
+        repo = _MemoryPracticeSessionRepository([
+          _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+        ]);
+        trialStatus = _trial(0, 0);
+        await pumpScreen(tester, quote: _quoteOf(_girlId));
+        expect(find.byKey(_endedDialog), findsOneWidget);
+        gate = Completer<PracticeFreeTrialStatus?>();
+        trialFetch = () => gate.future;
+        await tester.tap(find.byKey(_endedFresh));
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('什麼都沒換：照常開新的一場', (tester) async {
+        await tapFreshAndWait(tester);
+        expect(controller.currentState.sessionId, 'full-1');
+
+        gate.complete(_trial(4, 2));
+        await tester.pumpAndSettle();
+        expect(controller.currentState.sessionId, isNot('full-1'));
+        expect(controller.currentState.pendingQuote, isNotNull);
+      });
+
+      testWidgets('開了最近練習、結果是用完：說明不跳在最近練習上面', (tester) async {
+        await tapFreshAndWait(tester);
+        await tester.tap(find.byIcon(Icons.history));
+        await tester.pumpAndSettle();
+
+        gate.complete(_trial(0, 0));
+        await tester.pumpAndSettle();
+        expect(find.byKey(_usedUpSheet), findsNothing);
+        expect(controller.currentState.sessionId, 'full-1');
+      });
+
+      testWidgets('開了別的頁（例如付費頁）、結果是還有：不在背後換成新的一場', (tester) async {
+        await tapFreshAndWait(tester);
+        unawaited(router.push('/paywall', extra: 'x'));
+        await tester.pumpAndSettle();
+
+        gate.complete(_trial(4, 2));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('fake-paywall')), findsOneWidget);
+        expect(controller.currentState.sessionId, 'full-1');
+      });
+
+      testWidgets('在最近練習點回同一場（算一般進來）、結果是還有：不開新的一場，引用也丟了', (tester) async {
+        await tapFreshAndWait(tester);
+        await pickFromHistory(tester, '嗨，最近好嗎');
+
+        gate.complete(_trial(4, 2));
+        await tester.pumpAndSettle();
+        expect(controller.currentState.sessionId, 'full-1');
+        expect(controller.currentState.pendingQuote, isNull);
+        expect(find.byKey(_usedUpSheet), findsNothing);
+      });
+    });
   });
 
   group('免費試玩用完了', () {

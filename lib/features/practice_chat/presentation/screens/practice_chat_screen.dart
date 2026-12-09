@@ -252,12 +252,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     switch (choice) {
       case _QuoteEndedChoice.startFresh:
         final block = await practiceTrialBlockNow(ref);
-        if (!mounted) return;
+        // 第二次等場次也一樣（#173 主審第 1 輪 P2）：說明與新的一場都不出現在錯的地方。
+        if (!mounted || !_stillOnQuoteEntry(sessionId)) return;
         if (block != PracticeTrialBlock.none) {
           await showPracticeTrialUsedUpSheet(context, block: block);
-          return;
-        }
-        if (ref.read(practiceChatControllerProvider).sessionId != sessionId) {
           return;
         }
         ref
