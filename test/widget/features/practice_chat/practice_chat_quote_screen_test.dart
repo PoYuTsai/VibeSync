@@ -276,6 +276,8 @@ void main() {
       ProviderScope(
         overrides: [
           practiceChatControllerProvider.overrideWith((ref) => controller),
+          // 右上「最近練習」列的是同一份場次。
+          practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceGameIntroStoreProvider.overrideWithValue(introStore),
           subscriptionProvider.overrideWith(
             (ref) => _SeededSubscriptionNotifier(
@@ -308,6 +310,14 @@ void main() {
     await tester.enterText(find.byType(TextField), text);
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('practice-send-button')));
+    await tester.pumpAndSettle();
+  }
+
+  /// 開右上「最近練習」，點那一場（列上寫的是他在那場說的第一句）。
+  Future<void> pickFromHistory(WidgetTester tester, String firstLine) async {
+    await tester.tap(find.byIcon(Icons.history));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(firstLine).last);
     await tester.pumpAndSettle();
   }
 
@@ -572,6 +582,51 @@ void main() {
     });
   });
 
+  group('右上「最近練習」是一般入口（#173 主審第 1 輪 P2）', () {
+    testWidgets('從貼文接回、還沒送出就在最近練習點回同一場：引用列收掉，下一則不帶引用', (tester) async {
+      repo = _MemoryPracticeSessionRepository([_sessionWith(id: 'open-1')]);
+      api.aiCount['open-1'] = 1;
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+      expect(find.byKey(_bar), findsOneWidget);
+
+      await pickFromHistory(tester, '嗨，最近好嗎');
+
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_bar), findsNothing);
+      await send(tester, '在忙嗎');
+      expect(api.sends.single.quotedRef, isNull);
+      expect(api.sends.single.quotedFresh, isFalse);
+    });
+
+    testWidgets('從貼文進來、在最近練習換到別場：之後照一般進來的時機（新的一場按開始不先問同意）', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(
+          id: 'other-1',
+          profileId: _srGirlId,
+          messages: const [
+            PracticeMessage(role: 'user', text: '上次說到哪了'),
+            PracticeMessage(role: 'ai', text: '說到你的貓'),
+          ],
+        ),
+      ]);
+      api.aiCount['other-1'] = 1;
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+      expect(find.byKey(_heroQuote), findsOneWidget);
+
+      await pickFromHistory(tester, '上次說到哪了');
+      expect(controller.currentState.sessionId, 'other-1');
+      expect(controller.currentState.pendingQuote, isNull);
+
+      // 之後在這一頁開了新的一場（例如拆解後的「重新開始」）：按開始不先問，送出時才問。
+      controller.startFreshSessionWithProfile(_girlId);
+      await tester.pumpAndSettle();
+      await tapStart(tester);
+      expect(find.text('資料使用說明'), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+    });
+  });
+
   group('接回的那場聊不了：小視窗', () {
     testWidgets('聊滿 20 回合：說原因、開新的一場（用掉 1 場）、可以先看拆解', (tester) async {
       repo = _MemoryPracticeSessionRepository([
@@ -737,6 +792,23 @@ void main() {
       expect(find.byKey(const ValueKey('fake-paywall')), findsOneWidget);
       expect(find.byKey(_endedDialog), findsNothing);
       expect(controller.currentState.sessionId, 'full-1');
+    });
+
+    testWidgets('等場次的時候在最近練習點回同一場：算一般進來，不跳小視窗、引用也丟了', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'full-1', aiReplyCount: kMaxPracticeAiReplies),
+      ]);
+      final gate = Completer<PracticeFreeTrialStatus?>();
+      trialFetch = () => gate.future;
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      await pickFromHistory(tester, '嗨，最近好嗎');
+      gate.complete(_trial(4, 2));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_endedDialog), findsNothing);
+      expect(controller.currentState.sessionId, 'full-1');
+      expect(controller.currentState.pendingQuote, isNull);
     });
   });
 

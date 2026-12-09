@@ -89,8 +89,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   String? _chatOpenedSessionId;
 
   /// 從動態私訊進來（帶引用）：AI 資料同意改在按「開始和她聊」時問，Game 教學卡等送出
-  /// 第一則之後才跳（9.2 第 1 點；只改這條路，Bruce 選定）。
-  bool get _fromCircleQuote => widget.quote != null;
+  /// 第一則之後才跳（9.2 第 1 點；只改這條路，Bruce 選定）。之後從右上「最近練習」選了一場
+  /// 就算一般進來，照一般的時機（#173 主審第 1 輪 P2）。
+  late bool _fromCircleQuote = widget.quote != null;
 
   /// 帶引用進來時接手引用的 controller：這一頁離開時請它丟掉還沒送出的引用。
   PracticeChatController? _quoteController;
@@ -236,12 +237,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   }) async {
     final isFree = ref.read(subscriptionProvider).isFreeUser;
     final trial = isFree ? await practiceTrialStatusNow(ref) : null;
-    if (!mounted) return;
+    if (!mounted || !_stillOnQuoteEntry(sessionId)) return;
     final state = ref.read(practiceChatControllerProvider);
-    // 等場次的時候已經換了場（例如從歷史接回別場）：不跳。
-    if (state.sessionId != sessionId) return;
-    // 等場次的時候他已經開了別的頁（例如說明卡的「查看方案」）：不在那一頁上面跳。
-    if (ModalRoute.of(context)?.isCurrent == false) return;
     final choice = await showDialog<_QuoteEndedChoice>(
       context: context,
       builder: (dialogContext) => _QuoteEndedDialog(
@@ -270,6 +267,16 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       case _QuoteEndedChoice.debrief:
         await _endPractice();
     }
+  }
+
+  /// 等場次回來後，這一頁還停在帶引用進來的那一場：場次沒換（例如從最近練習接回別場）、
+  /// 沒從最近練習改成一般進來、上面也沒疊別的頁（例如說明卡的「查看方案」、最近練習）。
+  bool _stillOnQuoteEntry(String sessionId) {
+    if (!mounted || !_fromCircleQuote) return false;
+    if (ref.read(practiceChatControllerProvider).sessionId != sessionId) {
+      return false;
+    }
+    return ModalRoute.of(context)?.isCurrent != false;
   }
 
   /// 開新的一場要花什麼：免費試玩在算場次時是 1 場（同拆解後的「重新開始」），其他是 1 則；
@@ -700,9 +707,13 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       builder: (_) => _RecentSessionsSheet(
         sessions: sessions,
         onResume: (session) {
-          ref.read(practiceChatControllerProvider.notifier).resumeSession(
-                session,
-              );
+          if (!mounted) return;
+          // 「最近練習」是一般入口（規格 9.2）：沒送出的引用就丟（點的是現在這場也一樣），
+          // 之後的同意與教學時機照一般進來的（#173 主審第 1 輪 P2）。
+          if (_fromCircleQuote) setState(() => _fromCircleQuote = false);
+          ref
+              .read(practiceChatControllerProvider.notifier)
+              .resumeSessionFromHistory(session);
         },
         onDelete: (session) async {
           // 刪整段對話（含同一位的所有續玩輪次），不能只刪最新一輪讓舊輪浮回。

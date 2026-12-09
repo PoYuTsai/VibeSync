@@ -1705,6 +1705,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     _restoreQuoteMemoryForCurrentSession();
   }
 
+  /// 聊天頁右上「最近練習」選了一場：這是一般入口（規格 9.2），還沒送出的引用就丟再接回。
+  /// 點的是現在這場也一樣要丟：[resumeSession] 同一場不重建狀態（#173 主審第 1 輪 P2）。
+  void resumeSessionFromHistory(PracticeSession session) {
+    dropUnsentQuote();
+    resumeSession(session);
+  }
+
   /// 圖鑑點已抽卡進對話：有未完成場次續玩、沒有就以該角色免費開新局。
   /// 不走 draw、不扣翻牌額度、不寫翻牌 draft／pending（都只由翻牌鏈路寫）。
   void startSessionWithProfile(String profileId) {

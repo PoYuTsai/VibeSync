@@ -8117,6 +8117,30 @@ void main() {
       expect(c.currentState.sentQuoteRef, isNull);
     });
 
+    test('聊天頁右上「最近練習」點回同一場：也是一般入口，引用丟掉；送出中點的，送出失敗也不放回', () async {
+      await repo.save(sessionWith(id: 'open-10'));
+      final c = makeController();
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+      final session = repo.getById('open-10')!;
+
+      c.resumeSessionFromHistory(session);
+      expect(c.currentState.sessionId, 'open-10');
+      expect(c.currentState.pendingQuote, isNull);
+
+      c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
+      final inFlight = Completer<PracticeChatReply>();
+      api.sendHandler = (_, {profile}) => inFlight.future;
+      final sending = c.sendMessage('看到你的夕陽了');
+      await pumpEventQueue();
+      c.resumeSessionFromHistory(session);
+      inFlight.completeError(TimeoutException('timeout'));
+      await sending;
+
+      expect(c.currentState.sessionId, 'open-10');
+      expect(c.currentState.pendingQuote, isNull);
+      expect(c.currentState.restoreText, '看到你的夕陽了');
+    });
+
     test('又按別則 ✈︎ 接回同一場：上一則沒送出的不留；這一場回過的那則不掛', () async {
       final c = makeController();
       c.openFromCircleQuote(profileId: girlId, quote: quote, isPaid: false);
