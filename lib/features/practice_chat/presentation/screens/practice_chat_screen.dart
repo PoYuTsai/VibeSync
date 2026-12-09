@@ -16,7 +16,10 @@ import '../../../subscription/presentation/paywall_entry.dart';
 import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
 import '../../data/services/practice_chat_api_service.dart'
-    show PracticeFreeTrialStatus, PracticeTrialBlock;
+    show
+        PracticeFreeTrialStatus,
+        PracticeTrialBlock,
+        practiceFreeTrialTodayStale;
 import '../../data/repositories/practice_game_intro_store.dart';
 import '../../data/repositories/practice_session_repository.dart';
 import '../../domain/entities/practice_acquaintance_origin.dart';
@@ -1590,9 +1593,14 @@ String practiceQuoteEndedReason(PracticeChatState state) {
 }
 
 /// 從動態私訊進來、開新的一場：「會用掉 1 場（今天還剩 N 場）」。免費試玩沒在算、今天沒剩
-/// （照理進不來，查不到時照舊放行）就不寫。
-String? practiceQuoteTrialLine(PracticeFreeTrialStatus? trial) {
+/// （照理進不來，查不到時照舊放行）就不寫。查到的已經過了早上 8 點的恢復時間：今天剩幾場
+/// 是舊的，只寫會用掉 1 場（#173 主審第 1 輪 P2）。
+String? practiceQuoteTrialLine(PracticeFreeTrialStatus? trial,
+    {DateTime? now}) {
   if (trial == null || !trial.enforced) return null;
+  if (practiceFreeTrialTodayStale(trial, now: now)) {
+    return trial.remaining > 0 ? '會用掉 1 場' : null;
+  }
   final left = math.min(trial.remaining, trial.remainingToday);
   if (left <= 0) return null;
   return '會用掉 1 場（今天還剩 $left 場）';

@@ -559,6 +559,10 @@ void main() {
           'enforced': true,
           'remaining': remaining,
           'remainingToday': today,
+          'nextResetAt': DateTime.now()
+              .toUtc()
+              .add(const Duration(hours: 6))
+              .toIso8601String(),
         });
 
     PracticeSession openSessionWithHer() => PracticeSession(
@@ -769,6 +773,69 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
       expect(find.text('quote:$herKey'), findsOneWidget);
+    });
+
+    // 「試玩用完」只看欄位齊全、還沒過恢復時間的結果（#173 主審第 1 輪 P2）。
+    testWidgets('場次查詢少了今天剩幾場：當作查不到，照舊進聊天（不補成 0 擋人）', (tester) async {
+      final server = herFeed()
+        ..trial = () => _ok({
+              'enforced': true,
+              'remaining': 3,
+              'nextResetAt': DateTime.now()
+                  .toUtc()
+                  .add(const Duration(hours: 6))
+                  .toIso8601String(),
+            });
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsNothing);
+      expect(find.text('quote:$herKey'), findsOneWidget);
+    });
+
+    testWidgets('早上 8 點前查的「今天用完」8 點後才回來：已經恢復了，照舊進聊天', (tester) async {
+      final server = herFeed()
+        ..trial = () => _ok({
+              'enforced': true,
+              'remaining': 3,
+              'remainingToday': 0,
+              'nextResetAt': DateTime.now()
+                  .toUtc()
+                  .subtract(const Duration(minutes: 1))
+                  .toIso8601String(),
+            });
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(find.byKey(sheet), findsNothing);
+      expect(find.text('quote:$herKey'), findsOneWidget);
+    });
+
+    testWidgets('總數用完不會恢復：過了 8 點照樣擋', (tester) async {
+      final server = herFeed()
+        ..trial = () => _ok({
+              'enforced': true,
+              'remaining': 0,
+              'remainingToday': 0,
+              'nextResetAt': DateTime.now()
+                  .toUtc()
+                  .subtract(const Duration(minutes: 1))
+                  .toIso8601String(),
+            });
+      await tester.pumpWidget(_app(server, tier: SubscriptionTierHelper.free));
+      await _settle(tester);
+
+      await tester.tap(dm);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('免費試玩用完了，升級後她會記得你，每天中午還有新的她。'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('chat:'), findsNothing);
     });
   });
 

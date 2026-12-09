@@ -29,6 +29,10 @@ class _SeededSubscriptionNotifier extends SubscriptionNotifier {
   _SeededSubscriptionNotifier(SubscriptionState seed) {
     state = seed;
   }
+
+  /// 換方案（例如說明開著時升級成付費）。
+  void become(String tier) =>
+      state = SubscriptionState(tier: tier, monthlyLimit: 100, dailyLimit: 30);
 }
 
 class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
@@ -194,9 +198,15 @@ PracticeSession _sessionWith({
       practiceMode: practiceMode,
     );
 
+/// 場次查詢的結果；[resetAt] 是今天的場次什麼時候恢復（預設還沒到）。
 PracticeFreeTrialStatus _trial(int remaining, int today,
-        {bool enforced = true}) =>
-    (enforced: enforced, remaining: remaining, remainingToday: today);
+        {bool enforced = true, DateTime? resetAt}) =>
+    (
+      enforced: enforced,
+      remaining: remaining,
+      remainingToday: today,
+      nextResetAt: resetAt ?? DateTime.now().add(const Duration(hours: 6)),
+    );
 
 const _cta = ValueKey('practice-start-chat-cta');
 const _heroQuote = ValueKey('practice-hero-quote-context');
@@ -213,6 +223,7 @@ void main() {
   late _QuoteApi api;
   late InMemoryPracticeGameIntroStore introStore;
   late PracticeChatController controller;
+  late _SeededSubscriptionNotifier subscription;
   late GoRouter router;
   PracticeFreeTrialStatus? trialStatus;
   late int trialFetches;
@@ -280,7 +291,7 @@ void main() {
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceGameIntroStoreProvider.overrideWithValue(introStore),
           subscriptionProvider.overrideWith(
-            (ref) => _SeededSubscriptionNotifier(
+            (ref) => subscription = _SeededSubscriptionNotifier(
               SubscriptionState(tier: tier, monthlyLimit: 100, dailyLimit: 30),
             ),
           ),
@@ -363,6 +374,19 @@ void main() {
       await pumpScreen(tester, quote: _quoteOf(_girlId));
 
       expect(find.textContaining('會用掉 1 場（今天還剩 1 場）'), findsOneWidget);
+    });
+
+    testWidgets('查到的已經過了早上 8 點的恢復時間：今天剩幾場是舊的，只寫會用掉 1 場（#173 主審第 1 輪 P2）',
+        (tester) async {
+      trialStatus = _trial(
+        4,
+        1,
+        resetAt: DateTime.now().subtract(const Duration(minutes: 1)),
+      );
+      await pumpScreen(tester, quote: _quoteOf(_girlId));
+
+      expect(find.textContaining('會用掉 1 場'), findsOneWidget);
+      expect(find.textContaining('今天還剩'), findsNothing);
     });
 
     testWidgets('付費、或免費試玩沒在算場次：不寫場次', (tester) async {
@@ -860,6 +884,18 @@ void main() {
         expect(controller.currentState.sessionId, 'full-1');
       });
 
+      testWidgets('等的時候升級成付費、結果還是用完：不跳說明，照常開新的一場（#173 主審第 1 輪 P2）',
+          (tester) async {
+        await tapFreshAndWait(tester);
+        subscription.become(SubscriptionTierHelper.starter);
+        await tester.pump();
+
+        gate.complete(_trial(0, 0));
+        await tester.pumpAndSettle();
+        expect(find.byKey(_usedUpSheet), findsNothing);
+        expect(controller.currentState.sessionId, isNot('full-1'));
+      });
+
       testWidgets('在最近練習點回同一場（算一般進來）、結果是還有：不開新的一場，引用也丟了', (tester) async {
         await tapFreshAndWait(tester);
         await pickFromHistory(tester, '嗨，最近好嗎');
@@ -978,6 +1014,7 @@ void main() {
     late WidgetRef probeRef;
     late int fetches;
     late Future<PracticeFreeTrialStatus?> Function() fetch;
+    late _SeededSubscriptionNotifier probeSubscription;
 
     Future<void> pumpProbe(
       WidgetTester tester, {
@@ -988,7 +1025,7 @@ void main() {
         ProviderScope(
           overrides: [
             subscriptionProvider.overrideWith(
-              (ref) => _SeededSubscriptionNotifier(
+              (ref) => probeSubscription = _SeededSubscriptionNotifier(
                 SubscriptionState(
                   tier: tier,
                   monthlyLimit: 100,
@@ -1130,13 +1167,26 @@ void main() {
       expect(await pending, PracticeTrialBlock.none);
     });
 
-    testWidgets('沒人在看時查完就收掉：下一次重新查', (tester) async {
-      fetch = () async => _trial(3, 3);
+    // 正式的查詢會跟著方案重查；這裡故意不跟，驗的是查回來那一刻自己再看一次方案。
+    testWidgets('等的時候升級成付費：查回來的場次不算數（#173 主審第 1 輪 P2）', (tester) async {
+      final gate = Completer<PracticeFreeTrialStatus?>();
+      fetch = () => gate.future;
       await pumpProbe(tester, keepWatching: false);
 
-      expect(await practiceTrialStatusNow(probeRef), _trial(3, 3));
+      final result = practiceTrialStatusNow(probeRef);
+      probeSubscription.become(SubscriptionTierHelper.starter);
+      gate.complete(_trial(0, 0));
+      expect(await result, isNull);
+    });
+
+    testWidgets('沒人在看時查完就收掉：下一次重新查', (tester) async {
+      final status = _trial(3, 3);
+      fetch = () async => status;
+      await pumpProbe(tester, keepWatching: false);
+
+      expect(await practiceTrialStatusNow(probeRef), status);
       await tester.pump();
-      expect(await practiceTrialStatusNow(probeRef), _trial(3, 3));
+      expect(await practiceTrialStatusNow(probeRef), status);
       expect(fetches, 2);
     });
   });
@@ -1160,6 +1210,24 @@ void main() {
       expect(practiceQuoteTrialLine(_trial(2, 3)), '會用掉 1 場（今天還剩 2 場）');
       expect(practiceQuoteTrialLine(_trial(3, 0)), isNull);
       expect(practiceQuoteTrialLine(_trial(0, 3)), isNull);
+    });
+
+    test('資料卡的場次那一句：過了恢復時間只寫會用掉 1 場；總數沒剩照樣不寫（#173 主審第 1 輪 P2）', () {
+      final reset = DateTime.utc(2026, 12, 10);
+      final before = reset.subtract(const Duration(minutes: 1));
+      final after = reset.add(const Duration(minutes: 1));
+      expect(
+        practiceQuoteTrialLine(_trial(4, 1, resetAt: reset), now: before),
+        '會用掉 1 場（今天還剩 1 場）',
+      );
+      expect(
+        practiceQuoteTrialLine(_trial(4, 0, resetAt: reset), now: after),
+        '會用掉 1 場',
+      );
+      expect(
+        practiceQuoteTrialLine(_trial(0, 0, resetAt: reset), now: after),
+        isNull,
+      );
     });
 
     test('小視窗的原因：被封鎖優先，再來是聊滿 20 回合，其他都說已經結束', () {

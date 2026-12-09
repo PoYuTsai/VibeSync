@@ -34,9 +34,11 @@ Future<PracticeFreeTrialStatus?> practiceTrialStatusNow(
     if (fresh) ref.invalidate(practiceFreeTrialStatusProvider);
     // autoDispose：等結果的這段時間要有人聽著，不然查到一半就被收掉。
     keepAlive = ref.listenManual(practiceFreeTrialStatusProvider, (_, __) {});
-    return await ref
-        .read(practiceFreeTrialStatusProvider.future)
-        .timeout(timeout);
+    final status =
+        await ref.read(practiceFreeTrialStatusProvider.future).timeout(timeout);
+    // 等的時候升級成付費了：這份場次不算數（#173 主審第 1 輪 P2）。
+    if (!ref.read(subscriptionProvider).isFreeUser) return null;
+    return status;
   } catch (_) {
     return null;
   } finally {

@@ -1410,6 +1410,71 @@ void main() {
     });
   });
 
+  group('fetchFreeTrialStatus（免費試玩場次，#173 主審第 1 輪 P2）', () {
+    const reset = '2026-12-10T00:00:00.000Z';
+    const full = <String, dynamic>{
+      'enforced': true,
+      'totalLimit': 6,
+      'dailyLimit': 3,
+      'used': 3,
+      'usedToday': 1,
+      'remaining': 3,
+      'remainingToday': 2,
+      'nextResetAt': reset,
+    };
+
+    test('在算場次：欄位齊全才用，帶著今天的恢復時間', () async {
+      final status = await serviceReturning(200, full).fetchFreeTrialStatus();
+      expect(status.enforced, isTrue);
+      expect(status.remaining, 3);
+      expect(status.remainingToday, 2);
+      expect(status.nextResetAt, DateTime.parse(reset));
+    });
+
+    test('在算場次但欄位少了或壞了：當作查不到（丟例外），不補成 0 擋人', () async {
+      final broken = <Map<String, dynamic>>[
+        Map.of(full)..remove('remaining'),
+        Map.of(full)..remove('remainingToday'),
+        Map.of(full)..remove('nextResetAt'),
+        {...full, 'remaining': '3'},
+        {...full, 'remainingToday': null},
+        {...full, 'remaining': -1},
+        {...full, 'remainingToday': -1},
+        {...full, 'nextResetAt': '明天早上'},
+        {...full, 'nextResetAt': 1765324800000},
+        {...full, 'nextResetAt': 20261210},
+      ];
+      for (final data in broken) {
+        await expectLater(
+          serviceReturning(200, data).fetchFreeTrialStatus(),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: '$data',
+        );
+      }
+    });
+
+    test('沒在算場次：其他欄位少了也照樣回（不顯示、不擋）', () async {
+      // enforced 不是 true（false、沒帶、型別不對）都算沒在算。
+      for (final data in const <Map<String, dynamic>>[
+        {'enforced': false},
+        {},
+        {'enforced': 'true', 'remaining': 0, 'remainingToday': 0},
+      ]) {
+        final status = await serviceReturning(200, data).fetchFreeTrialStatus();
+        expect(status.enforced, isFalse, reason: '$data');
+        expect(practiceTrialBlockOf(status), PracticeTrialBlock.none);
+        expect(practiceFreeTrialLine(status), isNull);
+      }
+    });
+
+    test('查詢失敗：丟例外', () async {
+      await expectLater(
+        serviceReturning(500, const {'error': 'boom'}).fetchFreeTrialStatus(),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+    });
+  });
+
   group('fetchDrawQuotaStatus（額度列 v2 唯讀）', () {
     test('body 只帶 mode: draw_status；200 正確拆包', () async {
       String? fn;

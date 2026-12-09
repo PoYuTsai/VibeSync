@@ -502,29 +502,50 @@ enum PracticeTrialBlock {
 }
 
 /// `mode: practice_free_trial_status` 回應。[enforced] 為 false 時畫面不顯示
-/// 任何場次資訊：開關沒開、付費方案或測試帳號都不算場次。
+/// 任何場次資訊：開關沒開、付費方案或測試帳號都不算場次。[nextResetAt] 是今天的場次
+/// 什麼時候恢復（台北早上 8 點）；在算場次時一定有，沒在算時是 null。
 typedef PracticeFreeTrialStatus = ({
   bool enforced,
   int remaining,
   int remainingToday,
+  DateTime? nextResetAt,
 });
 
+/// 已經過了今天場次的恢復時間：[PracticeFreeTrialStatus.remainingToday] 是恢復前的舊數字，
+/// 不拿來擋、也不照著寫今天還剩幾場（#173 主審第 1 輪 P2）。總數不會恢復，照樣算。
+bool practiceFreeTrialTodayStale(
+  PracticeFreeTrialStatus status, {
+  DateTime? now,
+}) {
+  final reset = status.nextResetAt;
+  return reset != null && !(now ?? DateTime.now()).isBefore(reset);
+}
+
 /// 圖鑑顯示的那一句；沒有在算場次時是 null。
-String? practiceFreeTrialLine(PracticeFreeTrialStatus? status) {
+String? practiceFreeTrialLine(PracticeFreeTrialStatus? status,
+    {DateTime? now}) {
   if (status == null || !status.enforced) return null;
   if (status.remaining <= 0) return '試玩用完了';
-  if (status.remainingToday <= 0) {
+  if (status.remainingToday <= 0 &&
+      !practiceFreeTrialTodayStale(status, now: now)) {
     return '免費試玩 剩 ${status.remaining} 場・明天再來';
   }
   return '免費試玩 剩 ${status.remaining} 場';
 }
 
 /// 照場次查詢的結果，現在開新的一場會不會被擋（生活圈規格 9.2，PR-9c：按 ✈︎ 當下先說）。
-/// 跟伺服器同一個順序：總數用完先算總數，再看今天。沒有在算場次時一律不擋。
-PracticeTrialBlock practiceTrialBlockOf(PracticeFreeTrialStatus? status) {
+/// 跟伺服器同一個順序：總數用完先算總數，再看今天。沒有在算場次時一律不擋；今天的已經過了
+/// 恢復時間（例如早上 8 點前查的、8 點後才回來）也不擋。
+PracticeTrialBlock practiceTrialBlockOf(
+  PracticeFreeTrialStatus? status, {
+  DateTime? now,
+}) {
   if (status == null || !status.enforced) return PracticeTrialBlock.none;
   if (status.remaining <= 0) return PracticeTrialBlock.total;
-  if (status.remainingToday <= 0) return PracticeTrialBlock.daily;
+  if (status.remainingToday <= 0 &&
+      !practiceFreeTrialTodayStale(status, now: now)) {
+    return PracticeTrialBlock.daily;
+  }
   return PracticeTrialBlock.none;
 }
 
@@ -1080,6 +1101,9 @@ class PracticeChatApiService {
   }
 
   /// 唯讀 Free 試玩場次。失敗丟例外，由呼叫端當作不顯示（寧缺勿誤）。
+  ///
+  /// 在算場次時，剩幾場、今天剩幾場、恢復時間三個欄位要齊全而且合理才用；少了或壞了一樣丟
+  /// 例外（當作查不到：不顯示、不擋），不補成 0 把還有場次的人擋在外面（#173 主審第 1 輪 P2）。
   Future<PracticeFreeTrialStatus> fetchFreeTrialStatus() async {
     final response = await _invoke(
       _functionName,
@@ -1089,10 +1113,30 @@ class PracticeChatApiService {
     if (response.status != 200 || data is! Map) {
       throw PracticeGenerationFailedException('free_trial_status_failed');
     }
+    if (data['enforced'] != true) {
+      return (
+        enforced: false,
+        remaining: 0,
+        remainingToday: 0,
+        nextResetAt: null,
+      );
+    }
+    final remaining = _asInt(data['remaining']);
+    final remainingToday = _asInt(data['remainingToday']);
+    final rawReset = data['nextResetAt'];
+    final nextResetAt = rawReset is String ? DateTime.tryParse(rawReset) : null;
+    if (remaining == null ||
+        remaining < 0 ||
+        remainingToday == null ||
+        remainingToday < 0 ||
+        nextResetAt == null) {
+      throw PracticeGenerationFailedException('free_trial_status_invalid');
+    }
     return (
-      enforced: data['enforced'] == true,
-      remaining: _asInt(data['remaining']) ?? 0,
-      remainingToday: _asInt(data['remainingToday']) ?? 0,
+      enforced: true,
+      remaining: remaining,
+      remainingToday: remainingToday,
+      nextResetAt: nextResetAt,
     );
   }
 
