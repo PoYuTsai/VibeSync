@@ -2856,6 +2856,17 @@ void main() {
       }
     }
 
+    /// 這一組用真的 Hive（寫檔案）。送出請求前要先把待重送紀錄寫進檔案、登出清理要等檔案清完，
+    /// 這些檔案 IO 什麼時候完成不看 event loop 轉幾圈：CI 機器慢的時候，固定轉 5 圈常常還沒寫完
+    /// （#176 CI：提示還沒送出就檢查，送出次數是 0）。要等「已經發生」的事就等到它成立，最多 5 秒；
+    /// 逾時不在這裡報錯，交給後面的 expect 報出來。
+    Future<void> waitFor(bool Function() condition) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (!condition() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
     /// 練習室存在 settings box 的紀錄（草稿、翻牌與提示的待重送紀錄、套用過的提示）。
     List<String> practiceKeys() => settings.keys
         .whereType<String>()
@@ -2865,7 +2876,8 @@ void main() {
     /// 登出（設定頁、分析頁「重新登入」、登入過期都一樣）：手機清好了，清理還沒結束、還沒通知。
     Future<void> signOutAndHoldClear() async {
       auth.add(AuthState(AuthChangeEvent.signedOut, null));
-      await settle();
+      // Hive 的 clear() 要等檔案清完，才把記憶體裡的資料拿掉。
+      await waitFor(() => sessions.isEmpty && practiceKeys().isEmpty);
       expect(sessions.isEmpty, isTrue);
       expect(practiceKeys(), isEmpty);
     }
@@ -2895,12 +2907,19 @@ void main() {
       await controller.setPracticeLearningMode(PracticeLearningMode.beginner);
       api.sendHandler = (_, {profile}) async => reply();
       await controller.sendMessage('嗨');
-      await settle();
+      // 回完一則，背景會先把提示抓好：等它真的送出去（待重送紀錄已經寫進檔案）再往下。
+      await waitFor(() => api.prefetchHintCallCount == 1);
+      expect(api.prefetchHintCallCount, 1);
 
       final gate = Completer<PracticeChatReply>();
-      api.sendHandler = (_, {profile}) => gate.future;
+      var sent = false;
+      api.sendHandler = (_, {profile}) {
+        sent = true;
+        return gate.future;
+      };
       final sending = controller.sendMessage('在幹嘛');
-      await settle();
+      await waitFor(() => sent && practiceKeys().isNotEmpty);
+      expect(sent, isTrue, reason: '登出時這則要還在路上');
       expect(sessions.length, 2);
       expect(practiceKeys(), isNotEmpty);
 
@@ -2914,7 +2933,7 @@ void main() {
       expect(practiceKeys(), isEmpty, reason: '提示的待重送紀錄不能留在清過的手機上');
 
       clearDone.complete();
-      await settle();
+      await waitFor(() => !controller.mounted);
       expect(controller.mounted, isFalse, reason: '舊的控制器要丟掉');
       final fresh = container.read(practiceChatControllerProvider);
       expect(fresh.messages, isEmpty);
@@ -2931,7 +2950,8 @@ void main() {
       final gate = Completer<PracticeDrawResult>();
       api.drawHandler = ({currentProfileId}) => gate.future;
       final drawing = controller.drawNewPracticeGirl();
-      await settle();
+      await waitFor(() => api.drawCallCount == 1);
+      expect(api.drawCallCount, 1, reason: '登出時翻牌要還在路上');
       expect(practiceKeys(), isNotEmpty);
 
       await signOutAndHoldClear();
@@ -2945,7 +2965,7 @@ void main() {
       final again = Completer<PracticeDrawResult>();
       api.drawHandler = ({currentProfileId}) => again.future;
       final drawingAgain = controller.drawNewPracticeGirl();
-      await settle();
+      await waitFor(() => api.drawCallCount == 2);
       expect(api.drawCallCount, 2);
       expect(practiceKeys(), isEmpty, reason: '翻牌的待重送紀錄不能留在清過的手機上');
       again.complete(drawResult(profileId: 'practice_girl_005'));
@@ -2964,13 +2984,14 @@ void main() {
       await controller.setPracticeLearningMode(PracticeLearningMode.beginner);
       api.sendHandler = (_, {profile}) async => reply();
       await controller.sendMessage('嗨');
-      await settle();
+      await waitFor(() => api.prefetchHintCallCount == 1);
+      expect(api.prefetchHintCallCount, 1);
 
       final gate = Completer<PracticeHintResult>();
       api.hintHandler = (_, {profile}) => gate.future;
       final hinting = controller.requestHint();
-      await settle();
-      expect(api.hintCallCount, 1);
+      await waitFor(() => api.hintCallCount == 1);
+      expect(api.hintCallCount, 1, reason: '登出時提示要還在路上');
 
       await signOutAndHoldClear();
 
@@ -3000,12 +3021,18 @@ void main() {
             ),
           );
       await controller.sendMessage('嗨');
-      await settle();
+      await waitFor(() => api.prefetchHintCallCount == 1);
+      expect(api.prefetchHintCallCount, 1);
 
       final gate = Completer<PracticeDebrief>();
-      api.debriefHandler = (_, {profile}) => gate.future;
+      var requested = false;
+      api.debriefHandler = (_, {profile}) {
+        requested = true;
+        return gate.future;
+      };
       final ending = controller.endPractice();
-      await settle();
+      await waitFor(() => requested);
+      expect(requested, isTrue, reason: '登出時拆解卡要還在路上');
 
       await signOutAndHoldClear();
 
