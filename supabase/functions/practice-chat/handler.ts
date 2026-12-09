@@ -5377,8 +5377,11 @@ export function createPracticeChatHandler(
     // 生活圈足跡記憶（PR-10，circle_footprint_memory.ts）：旗標開著、App 也說他同意了新版
     // 生活圈條款才查，跟貼文記憶、引用同時送（各自 1.5 秒）。少一個就是 null：不讀、不記，
     // 穩定前綴與守門逐位元組不變。查不到就只放常駐的那條（看不到的不要否認），聊天照常。
+    // 這一場的關係列是別位她時（`threadProfileMismatch`，#175 主審第 1 輪 P2）也是 null：
+    // handler 已經知道這是另一位角色的對話，這位的足跡不放進來（同 #168 教練引用的
+    // `profile_mismatch`），原聊天照常。
     const footprintLookup = request.circleFootprintConsent === true &&
-        circleFootprintFlagOn(deps.getEnv)
+        circleFootprintFlagOn(deps.getEnv) && !threadProfileMismatch
       ? fetchCircleFootprints({
         supabase,
         userId: user.id,

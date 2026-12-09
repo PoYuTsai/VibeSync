@@ -492,6 +492,39 @@ Deno.test("旗標開：足跡查詢跟貼文記憶同時送出（兩邊都等到
   );
 });
 
+// ── 這一場的關係列是別位她：整段不放（#175 主審第 1 輪 P2）─────────────────
+
+Deno.test("旗標開、他同意了，但這一場的關係列是別位她（handler 記了角色不符）：不查足跡、不放足跡段，跟沒帶同意時逐位元組一樣；同一位她時照放", async () => {
+  const mismatch: FakeOptions = {
+    ...BASE,
+    env: FOOTPRINT_ON,
+    thread: {
+      profile_id: "practice_girl_008",
+      memory_summary: "另一位她的舊記憶。",
+    },
+  };
+  const consented = await runChat(mismatch, consentBody());
+  const plain = await runChat(mismatch, chatBody());
+  assertEquals(consented.status, 200, consented.text);
+  assert(
+    consented.warns.some((w) =>
+      w.event === "practice_relationship_thread_profile_mismatch"
+    ),
+    "handler 有認出角色不符",
+  );
+  assertEquals(footprintReads(consented.state), []);
+  assert(!chatPrompt(consented).includes("herCircleFootprint"));
+  assertEquals(trace(consented), trace(plain));
+
+  const same = await runChat(
+    { ...mismatch, thread: { profile_id: GIRL, memory_summary: null } },
+    consentBody(),
+  );
+  assertEquals(same.status, 200, same.text);
+  assertEquals(footprintReads(same.state).length, 1, "同一位她：照查");
+  assert(chatPrompt(same).includes(BLOCK), "同一位她：照放");
+});
+
 // ── 旗標關或沒同意：逐位元組不變 ──────────────────────────────────────────
 
 Deno.test("旗標開、App 沒帶同意（沒帶、不是嚴格的 true）：不查足跡、不記 log，跟旗標關時逐位元組一樣", async () => {
