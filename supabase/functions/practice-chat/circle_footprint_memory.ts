@@ -53,9 +53,10 @@
 //
 // 逐輪分類器的 her_self_sources 也放一份（`circleFootprintClassifierLines`），不然她在私訊
 // 提起他的留言，會被判成「宣稱共同往事」，那一輪的加分被夾成 0。只放她那一側的事實：哪天、
-// 他在她哪則貼文底下留過言、她怎麼回。他寫的字不放：他在留言裡寫「我們上週見過」，放進她
-// 的資料就等於讓他自己造證據。越界那筆也不放：她提起那件事、他道歉時怎麼評，留給態度規格
-// （#172 的 5.14）。
+// 他在她哪則貼文底下留過言、她怎麼回。不直接放他的留言：他在留言裡寫「我們上週見過」，放進她
+// 的資料就等於讓他自己造證據。她的回覆照放，她引用他的話時，引到的字也跟著進來：她公開說過的
+// 話就算她說的（#175 主審第 2 輪，Eric 2026-12-09；Bruce 選定）。越界那筆也不放：她提起那件事、
+// 他道歉時怎麼評，留給態度規格（#172 的 5.14）。
 //
 // 怎麼判寫在分類器的判準（temperature.ts 的 `CIRCLE_FOOTPRINT_CLASSIFIER_RULE`，只在有足跡時多
 // 這一條，接在 JSON 格式前面）；信封裡只放事實和不帶判法的標題。判準本來就寫明信封裡要它改判法
@@ -464,35 +465,6 @@ export function herCircleFootprintPrompt(
 
 // ── 給逐輪分類器的那一份 ─────────────────────────────────────────────────
 
-/** 她回的字裡連續幾個字跟他那則留言一樣，才當成照抄他的話。 */
-const QUOTED_USER_TEXT_MIN_CHARS = 3;
-
-/** 她照抄他的話的那幾段換成這個。 */
-const QUOTED_USER_TEXT_MARK = "（他的話）";
-
-/**
- * 她回的字裡照抄他留言的部分換成「（他的話）」（#175 主審第 1 輪 P2，Bruce 2026-12-09 選定）：
- * 她公開回覆時常引用他的話（「你說的藍色風箏是照片裡那個嗎」），原樣放進分類器，他寫的字就經由
- * 她那一側變成她的資料。連續 3 個字以上跟他那則留言一模一樣才換，相連的幾段併成一個；兩個字
- * 太常撞在一起（「好啊」「真的」），不算。只比字面：她換句話說的抓不到，那部分照判準「她回過
- * 的字不能當根據」處理。比的是摺過空白、還沒封口的字，換完才換檔名、封口、截字。
- */
-function maskQuotedUserText(herText: string, userText: string): string {
-  const her = [...herText];
-  const quoted = her.map(() => false);
-  for (let i = 0; i + QUOTED_USER_TEXT_MIN_CHARS <= her.length; i++) {
-    const run = her.slice(i, i + QUOTED_USER_TEXT_MIN_CHARS).join("");
-    if (userText.includes(run)) {
-      quoted.fill(true, i, i + QUOTED_USER_TEXT_MIN_CHARS);
-    }
-  }
-  return her
-    .map((char, i) =>
-      !quoted[i] ? char : i > 0 && quoted[i - 1] ? "" : QUOTED_USER_TEXT_MARK
-    )
-    .join("");
-}
-
 function classifierReplyLine(f: CircleFootprintReply): string {
   const head = `${whenOf(f.date, f.dayPart)} 他在她${
     monthDay(f.postDate)
@@ -500,14 +472,10 @@ function classifierReplyLine(f: CircleFootprintReply): string {
   if (f.her.action !== "reply") {
     return `${head}${f.her.action === "like" ? "她只按了讚" : "她沒回"}`;
   }
-  const herText = maskQuotedUserText(
-    collapseText(f.her.text),
-    collapseText(f.userText ?? ""),
-  );
   const fixed = `${head}她回「」`;
   return `${head}她回「${
     clip(
-      sealFootprintText(herText),
+      sealFootprintText(f.her.text),
       CIRCLE_FOOTPRINT_LINE_CHARS - charCount(fixed),
     )
   }」`;
@@ -524,14 +492,16 @@ function classifierLikesLine(f: CircleFootprintLikes): string {
 /**
  * 給逐輪分類器 her_self_sources 的足跡（修訂四十三）：跟聊天那段同一組足跡、同樣的順序，
  * 改用第三人稱，只留她那一側的事實。
- * - 他寫的字一律不放：他在留言裡講的事是他單方面的說法，放進「她自己的資料」等於讓他自己
+ * - 不直接放他的留言：他在留言裡講的事是他單方面的說法，放進「她自己的資料」等於讓他自己
  *   造證據（他留言「我們上週見過」，她附和時分類器就認不出她在編共同往事）。
  * - 越界那筆不放：她提起那件事、他道歉時怎麼評，留給態度規格（#172 的 5.14）。這版她提起
  *   時照舊可能被判成宣稱往事，只會夾住加分，跟她正在不高興的方向一致。
- * - 她回的字照放，每筆最多 60 字，封口同聊天那段。那是她公開說過的話，但她是讀著他的留言
- *   寫的，可能照著他捏造的往事講（她公開回覆的規則不准，只是寫在 prompt 裡）。所以分類器的
- *   足跡判準寫明：她回過的字寫到見面或一起做過什麼，不能當根據（預審 P3-1）。她照抄他的話的
- *   部分換成「（他的話）」（`maskQuotedUserText`，#175 主審第 1 輪 P2）。
+ * - 她回的字照放，每筆最多 60 字，封口同聊天那段。原則是「她公開說過的話就算她說的」：她引用
+ *   他的話（「你說的《夜車》是那首歌嗎」）時，引到的字也跟著放（#175 主審第 2 輪拿掉第 1 輪的
+ *   字面比對，Eric 2026-12-09；Bruce 選定）。她是讀著他的留言寫的，可能照著他捏造的往事講
+ *   （她公開回覆的規則不准，只是寫在 prompt 裡），所以分類器的足跡判準寫明：她回過的字寫到見面
+ *   或一起做過什麼，不能當根據（預審 P3-1）。開旗標前用真模型抽檢（規格 10.4）；判錯的話，改成
+ *   把他的留言和她的回覆一起給分類器、標清楚哪句是誰說的（另開小 PR，不動 DB）。
  * 回傳空陣列＝沒有可以給的（沒有足跡，或只有越界那筆），分類器那一發逐位元組不變。
  */
 export function circleFootprintClassifierLines(

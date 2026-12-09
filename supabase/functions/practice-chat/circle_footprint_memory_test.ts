@@ -913,7 +913,7 @@ Deno.test("守門標籤：區塊用到的標題與信封名都在 CIRCLE_FOOTPRI
 
 // ── 給逐輪分類器的那一份（修訂四十三）─────────────────────────────────────
 
-Deno.test("分類器：第三人稱、只有她那一側——他寫的字一律不放，她回的字照放", () => {
+Deno.test("分類器：第三人稱、只有她那一側——不直接放他的留言，她回的字照放", () => {
   const classifier = circleFootprintClassifierLines([
     reply(),
     reply({ toPost: false, her: { action: "like" } }),
@@ -1064,43 +1064,26 @@ Deno.test("分類器：她的字照聊天那段封口——角括號換成〈〉
   );
 });
 
-Deno.test("分類器：她引用了他的原話——連續 3 個字以上跟他那則留言一樣的換成「（他的話）」，相連的併成一段；聊天那段照舊（#175 主審第 1 輪 P2）", () => {
+Deno.test("分類器：她回的字照放，引用了他的話也一樣（她公開說過的話就算她說的，#175 主審第 2 輪拿掉字面比對）；他的留言本身不放", () => {
   const head = "06/27晚上 他在她06/27的貼文底下留言，她回「";
   const classifierLine = (userText: string, text: string) =>
     circleFootprintClassifierLines([
       reply({ userText, her: { action: "reply", text } }),
     ])[0];
+  // 她引用他的話：引到的字照放。
   assertEquals(
-    classifierLine("我拍到一隻藍色風箏", "你說的藍色風箏是照片裡那個嗎"),
-    `${head}你說的（他的話）是照片裡那個嗎」`,
+    classifierLine("推薦你聽《夜車》", "你說的《夜車》是那首歌嗎"),
+    `${head}你說的《夜車》是那首歌嗎」`,
   );
-  // 兩段各換各的。
+  // 兩人剛好用同一句口頭禪：她的字一個都不少。
   assertEquals(
-    classifierLine("藍色風箏跟紅色氣球", "藍色風箏還是紅色氣球"),
-    `${head}（他的話）還是（他的話）」`,
+    classifierLine("我也覺得累", "我也覺得累，今天好長"),
+    `${head}我也覺得累，今天好長」`,
   );
-  // 剛好 3 個字一樣就換；只有 2 個字一樣不算。
-  assertEquals(
-    classifierLine("藍色風箏", "就是藍色風"),
-    `${head}就是（他的話）」`,
-  );
-  assertEquals(classifierLine("好啊明天見", "好啊"), `${head}好啊」`);
-  // 比的是摺過空白的字：他那則有換行也一樣抓得到。
-  assertEquals(
-    classifierLine("藍色\n風箏", "藍色 風箏好看"),
-    `${head}（他的話）好看」`,
-  );
-  // 先換再截 60 字：整段都是他的話時只剩一個「（他的話）」。
-  const long = "字".repeat(80);
-  assertEquals(classifierLine(long, long), `${head}（他的話）」`);
-  // 聊天那段照舊：他寫的字本來就在那一行。
-  const [chat] = lines(herCircleFootprintPrompt([
-    reply({
-      userText: "我拍到一隻藍色風箏",
-      her: { action: "reply", text: "你說的藍色風箏是照片裡那個嗎" },
-    }),
-  ]));
-  assert(chat.includes("你回「你說的藍色風箏是照片裡那個嗎」"), chat);
+  // 他的留言本身不放：他寫的「我們上週見過」不會變成她的資料。
+  const line = classifierLine("我們上週見過", "哈哈對啊");
+  assertEquals(line, `${head}哈哈對啊」`);
+  assert(!line.includes("上週見過"), line);
 });
 
 // 接到 temperature.ts 的 her_self_sources（逐輪分類器與 standard 的精簡分類器共用）。放在這支而不是

@@ -461,7 +461,7 @@ Deno.test("旗標開、他同意了，但能給分類器的一筆都沒有（只
   }
 });
 
-Deno.test("旗標開、他同意了：她引用了他的原話（#175 主審第 1 輪 P2）——越界那筆聊天只寫她有沒有回；一般那筆分類器拿到「（他的話）」，他的原話不進分類器", async () => {
+Deno.test("旗標開、他同意了：她引用了他的原話——越界那筆聊天只寫她有沒有回（#175 主審第 1 輪 P2）；一般那筆分類器照放她回的字，引到的字跟著進來，他的留言本身不進分類器（#175 主審第 2 輪）", async () => {
   const quoted = "藍色風箏";
   const boundaryKey = `g:${GIRL}:2026-06-26:0`;
   const rows = [
@@ -512,12 +512,14 @@ Deno.test("旗標開、他同意了：她引用了他的原話（#175 主審第 
   const classifier = r.state.deepSeekCalls[1].messages
     .map((message) => message.content)
     .join("\n");
+  // 她公開說過的話就算她說的：引到的字照放。
   assert(
     classifier.includes(
-      "- 06/27晚上 他在她06/27的貼文底下留言，她回「你說的（他的話）是照片裡那個嗎」",
+      `- 06/27晚上 他在她06/27的貼文底下留言，她回「你說的${quoted}是照片裡那個嗎」`,
     ),
   );
-  for (const leaked of [quoted, "醜死了", "不太好喔"]) {
+  // 他的留言本身、越界那筆都不進分類器。
+  for (const leaked of ["我拍到一隻", "醜死了", "不太好喔"]) {
     assert(!classifier.includes(leaked), `分類器不能有「${leaked}」`);
   }
 });
