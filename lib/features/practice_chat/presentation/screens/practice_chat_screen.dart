@@ -19,12 +19,14 @@ import '../../data/services/practice_chat_api_service.dart'
     show PracticeTrialBlock;
 import '../../data/repositories/practice_game_intro_store.dart';
 import '../../data/repositories/practice_session_repository.dart';
+import '../../data/services/practice_data_gate.dart';
 import '../../domain/entities/practice_acquaintance_origin.dart';
 import '../../domain/entities/practice_hint.dart';
 import '../../domain/entities/practice_learning_mode.dart';
 import '../../domain/entities/practice_message.dart';
 import '../../domain/entities/practice_profile.dart';
 import '../../domain/entities/practice_session.dart';
+import '../widgets/practice_data_gate_view.dart';
 import '../widgets/practice_debrief_card.dart';
 import '../widgets/practice_game_coach_intro.dart';
 import '../widgets/practice_game_intro_sheet.dart';
@@ -90,6 +92,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       // 此時首幀的 watch 已掛上 listener，controller 不會再被 autoDispose。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        // 練習室資料關卡還沒放行（剛換帳號、整理中、清不掉）就不開：那時的控制器讀不到手機上的資料、也不送
+        // 請求，開了只會是空的一場（#176 主審第 1 輪）。
+        if (!ref.read(practiceDataGateProvider).access.isReady) return;
         ref
             .read(practiceChatControllerProvider.notifier)
             .startSessionWithProfile(startProfileId);
@@ -129,6 +134,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// CTA／滑掉／點外面關閉都算看過（sheet future resolve 後 markSeen）。
   Future<void> _maybeShowGameIntro() async {
     if (_gameIntroChecked) return;
+    // 練習室資料關卡沒放行時不建聊天控制器；放行之後由 [_resetForPracticeDataChange] 再檢查一次。
+    if (!ref.read(practiceDataGateProvider).access.isReady) return;
     final state = ref.read(practiceChatControllerProvider);
     if (state.learningMode != PracticeLearningMode.game ||
         state.messages.isNotEmpty) {
@@ -256,8 +263,34 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     });
   }
 
+  /// 練習室資料關卡換了狀態（換帳號、開始整理、整理好、清不掉）：畫面上這一場的暫存（輸入框、套用的提示、
+  /// 已開聊）不留給下一個控制器（#176 主審第 1 輪 P1-3）。「最近練習」與回顧頁由 [PracticeDataBoundRoute]
+  /// 自己關掉。放行之後換了一個控制器，像剛進畫面一樣再檢查一次要不要彈 Game 教學卡。
+  void _resetForPracticeDataChange(PracticeDataAccess next) {
+    _appliedHintDraft = null;
+    _chatOpenedSessionId = null;
+    _controller.clear();
+    _gameIntroChecked = false;
+    if (!next.isReady) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _maybeShowGameIntro();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final access = ref.watch(practiceDataAccessProvider);
+    ref.listen<PracticeDataAccess>(practiceDataAccessProvider, (prev, next) {
+      if (prev?.generation != next.generation) {
+        _resetForPracticeDataChange(next);
+      }
+    });
+    // 關卡沒放行（整理中、清不掉、沒有人登入）：不建聊天控制器、不讀手機上的練習資料，只顯示整理中或
+    // ［再試一次］（#176 主審第 1 輪 P1-1）。
+    if (!access.isReady) {
+      return PracticeDataGateView(title: 'AI 實戰練習室', access: access);
+    }
     final state = ref.watch(practiceChatControllerProvider);
     // 錯誤橫幅的額度說法照目前方案組（Onboarding 第 3 步補）。
     final tier = ref.watch(subscriptionProvider.select((s) => s.tier));
@@ -533,26 +566,38 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   }
 
   void _openHistory(BuildContext context) {
+    // 清單與回顧頁跟著打開這一刻的練習室資料關卡走（#176 主審第 1 輪 P1-3）：之後換了帳號或開始整理，
+    // 它們自己關掉，不留上一個帳號的逐字稿。
+    final openedUnder = ref.read(practiceDataGateProvider).access;
+    if (!openedUnder.isReady) return;
     final sessions = ref.read(recentPracticeSessionsProvider);
     showAppSheet<void>(
       context: context,
       backgroundColor: AppColors.brandInk,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (_) => _RecentSessionsSheet(
-        sessions: sessions,
-        onResume: (session) {
-          ref.read(practiceChatControllerProvider.notifier).resumeSession(
-                session,
-              );
-        },
-        onDelete: (session) async {
-          // 刪整段對話（含同一位的所有續玩輪次），不能只刪最新一輪讓舊輪浮回。
-          await ref.read(practiceSessionRepositoryProvider).deleteVisibleThread(
-                PracticeSessionRepository.threadKeyOf(session),
-              );
-          ref.invalidate(recentPracticeSessionsProvider);
-        },
+      builder: (_) => PracticeDataBoundRoute(
+        generation: openedUnder.generation,
+        child: _RecentSessionsSheet(
+          sessions: sessions,
+          dataGeneration: openedUnder.generation,
+          onResume: (sessionId) {
+            // 只交場次 id：現在的聊天控制器從自己的資料重新讀，讀不到（清掉了、換了帳號）就不接。
+            ref
+                .read(practiceChatControllerProvider.notifier)
+                .resumeSessionById(sessionId);
+          },
+          onDelete: (session) async {
+            // 刪整段對話（含同一位的所有續玩輪次），不能只刪最新一輪讓舊輪浮回。走現在的聊天控制器：
+            // 它過期了（換了帳號）就不刪。
+            await ref
+                .read(practiceChatControllerProvider.notifier)
+                .deleteVisibleThread(
+                  PracticeSessionRepository.threadKeyOf(session),
+                );
+            ref.invalidate(recentPracticeSessionsProvider);
+          },
+        ),
       ),
     );
   }
@@ -3191,12 +3236,18 @@ class _SendButton extends StatelessWidget {
 class _RecentSessionsSheet extends StatefulWidget {
   const _RecentSessionsSheet({
     required this.sessions,
+    required this.dataGeneration,
     required this.onResume,
     required this.onDelete,
   });
 
   final List<PracticeSession> sessions;
-  final ValueChanged<PracticeSession> onResume;
+
+  /// 打開清單時的練習室資料關卡世代：從這裡開的回顧頁也跟著它，之後一變就關掉（#176 主審第 1 輪 P1-3）。
+  final int dataGeneration;
+
+  /// 續聊：只交場次 id（#176 主審第 1 輪 P1-3）。
+  final ValueChanged<String> onResume;
   final Future<void> Function(PracticeSession session) onDelete;
 
   @override
@@ -3377,6 +3428,7 @@ class _RecentSessionsSheetState extends State<_RecentSessionsSheet> {
             ..._sessions.map(
               (s) => _SessionRow(
                 session: s,
+                dataGeneration: widget.dataGeneration,
                 onResume: widget.onResume,
                 onDelete: _delete,
                 selecting: _selecting,
@@ -3524,6 +3576,7 @@ class _BatchDeleteSessionsConfirmDialog extends StatelessWidget {
 class _SessionRow extends StatelessWidget {
   const _SessionRow({
     required this.session,
+    required this.dataGeneration,
     required this.onResume,
     required this.onDelete,
     this.selecting = false,
@@ -3533,7 +3586,8 @@ class _SessionRow extends StatelessWidget {
   });
 
   final PracticeSession session;
-  final ValueChanged<PracticeSession> onResume;
+  final int dataGeneration;
+  final ValueChanged<String> onResume;
   final Future<void> Function(PracticeSession session) onDelete;
   final bool selecting;
   final bool selected;
@@ -3617,12 +3671,15 @@ class _SessionRow extends StatelessWidget {
             : () {
                 Navigator.of(context).pop();
                 if (_canResume) {
-                  onResume(session);
+                  onResume(session.id);
                   return;
                 }
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => _SessionReviewScreen(session: session),
+                    builder: (_) => PracticeDataBoundRoute(
+                      generation: dataGeneration,
+                      child: _SessionReviewScreen(session: session),
+                    ),
                   ),
                 );
               },

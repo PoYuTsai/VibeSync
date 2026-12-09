@@ -233,6 +233,8 @@ void main() {
             practiceDrawDraftStoreProvider
                 .overrideWithValue(InMemoryPracticeDrawDraftStore()),
             practiceChatApiServiceProvider.overrideWithValue(api),
+            practiceControllerApiFactoryProvider
+                .overrideWithValue((_, __) => api),
             // 測試環境無 audio platform channel → 用 no-op 免 MissingPluginException。
             practiceDrawSfxProvider
                 .overrideWithValue(const NoopPracticeDrawSfx()),

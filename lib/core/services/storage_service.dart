@@ -37,7 +37,7 @@ class StorageService {
   static int get localDataEpoch => _localDataEpoch;
 
   /// 練習室本機資料的世代：清練習室的資料（[clearPracticeRoomState]、[clearAll]）時，一開始、在任何 await 之前
-  /// 就加一。還在路上的舊聊天控制器核對它，清理開始之後就不再寫回手機（`PracticeLocalDataFence`，#174）。
+  /// 就加一。還在路上的舊聊天控制器核對它，清理開始之後就不再讀寫手機（`PracticeLocalDataFence`，#174）。
   /// 跟 [localDataEpoch] 分開：登出清練習室不會讓下一個帳號剛開始的任務卡微調被當成過期（#176 主審第 1 輪）。
   static int _practiceDataEpoch = 0;
   static int get practiceDataEpoch => _practiceDataEpoch;
@@ -231,8 +231,10 @@ class StorageService {
   /// 清掉練習室存在手機上的資料，不動其他設定（任何一條路登出、刪帳號；#174）：場次、翻牌草稿、套用過的提示，
   /// 以及翻牌、提示、拆解卡的待重送紀錄。
   ///
-  /// 一開始、在任何 await 之前就換練習室資料的世代（[practiceDataEpoch]）：還在路上的舊聊天控制器之後不再寫回來
+  /// 一開始、在任何 await 之前就換練習室資料的世代（[practiceDataEpoch]）：還在路上的舊聊天控制器之後不再讀寫
   /// （`PracticeLocalDataFence`）。場次清不掉也照樣清設定裡的紀錄，最後才把第一個錯誤丟出去。
+  ///
+  /// 平常由練習室資料關卡（`PracticeDataGate`）呼叫：同一輪登出只清一次，清成功才記下新的資料主人。
   static Future<void> clearPracticeRoomState() async {
     _practiceDataEpoch++;
     Object? firstError;
