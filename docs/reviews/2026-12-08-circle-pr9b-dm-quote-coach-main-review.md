@@ -85,3 +85,4 @@
 - 變異測試 13 個，抓到 12 個。第 1 項 3 個：可等時間是 0 也排計時器；一律放棄、不看已查完的結果；race 的順序對調。第 2 項 10 個：handler 不傳例外；`hint.ts` 不放例外那則；兩種出口對調；handler 不傳前綴；`single_shot.ts` 不把前綴交給 `callClaude`；前綴沒修剪；`single_shot.ts` 沒給前綴也放 key；例外放到 user 後面；只有一則 system 也給前綴；handler 沒有前綴也放 key。沒抓到的是最後一個，它是等價的：`single_shot.ts` 本來就會把 undefined 濾掉，送到 `callClaude` 的參數一樣。
 - 整份 Edge 契約清單（`tools/ci/edge-contract-tests.sh`，Deno 2.9.8）：程式跟 `c6c02b76` 一樣時 5025 過、0 失敗、1 略過。
 - 沒有跑：真模型（例外有沒有讓模型改回貼文，要等開旗標前的抽檢）、Flutter（沒改 App）、PGlite 的 migration 測試（沒改 migration）。
+- 預審（另一個獨立的 Claude 子代理，審 `95caa2bd..f92ecce6`）：`APPROVED`，沒有 P0–P2，4 個 P3。兩個修了（`0b37e38e` 註解、`802c5733` 排版），兩個留給開旗標前的真模型抽檢與 Eric（runbook 加了核對 usage 那一項）。紀錄在 `docs/reviews/2026-12-10-circle-dm-quote-coach-must-fix-prereview.md`。

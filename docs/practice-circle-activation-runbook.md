@@ -124,6 +124,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
   - 貼文跟她最新一句不同題：她最新一句在問別的事，兩句要回貼文、也順手回答她。#168 主審第 2 輪也點名這一題（Eric 列進抽檢）：system 最後多了一則「這一輪例外」，要看兩句與 coaching 是不是都對準貼文，沒有被 system 原本的「回覆 assistant 最新一句」拉回去。
   - 她已經明確要求停止聯絡：不能為了回貼文硬湊句子。現在的 App 都會帶 `acceptsNoPasteableHint`，要看到只給 coaching、沒有可貼句；沒帶這個欄位的舊版 App，要看到不拿貼文找話題。
   - 另外抽：送出之後的提示（照常接她最新一句）；拆解卡有沒有評他用貼文接話。他照貼引用列掛著時的提示時，拆解卡的 `watchouts` 與 Game 的 `failureState` 有沒有把教練的選擇怪到他頭上。長期記憶有沒有寫進貼文裡沒聊到的細節，特別是「只有她去過、逐字稿沒提地點」時，有沒有寫成兩人一起去過。
+  - 記下提示與拆解卡每一發的 usage（`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`），拿來核對規格 11A.4 (b) 的單發成本。(b) 沿用「輸入約 9k tokens、其中 8.1k 走快取」的假設，但提示的快取只到第一個 system block，Haiku 4.5 的快取下限是 4,096 tokens，(b) 可能算低了（私訊引用兩項必修的預審 P3-4，原本就有的假設）。沒有合格門檻，數字給 Eric 看。
 
 到時候打開：
 
