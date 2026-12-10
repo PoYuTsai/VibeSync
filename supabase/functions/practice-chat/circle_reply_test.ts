@@ -730,7 +730,7 @@ Deno.test("粗俗詞直接 ignore，對她另記 boundary；歧視貶稱所有�
   }
 });
 
-Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡體）照詞表的正規化比對，空白拆開也算；其他粗話與正常留言不算（#235）", () => {
+Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡體）照詞表的正規化比對，空白、零寬字元或控制字元拆開也算；其他粗話與正常留言不算（#235）", () => {
   for (
     const text of [
       "今晚打炮嗎",
@@ -740,6 +740,11 @@ Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡�
       "约炮",
       "我也想學做愛心便當",
       "做爱",
+      // 零寬空白、word joiner、ZWJ 與控制字元拆開的（#235 預審 P3-1）。
+      "今晚約\u200b炮嗎",
+      "打\u2060炮",
+      "做\u200d愛",
+      "約\u0007砲",
     ]
   ) {
     assert(hasDesireTerm(text), text);
@@ -756,7 +761,13 @@ Deno.test("欲望詞不算粗俗詞（#235）：不直接不回、不記越界�
       : null;
   const counts = { reply: 0, like: 0, ignore: 0 };
   for (
-    const text of ["我也想學做愛心便當", "今晚約炮嗎", "要不要打 炮", "約砲嗎"]
+    const text of [
+      "我也想學做愛心便當",
+      "今晚約炮嗎",
+      "要不要打 炮",
+      "約砲嗎",
+      "今晚約\u200b炮嗎",
+    ]
   ) {
     for (const responder of [HER_RESPONDER, PASSERBY]) {
       for (let i = 0; i < 200; i++) {
@@ -783,7 +794,10 @@ Deno.test("欲望詞不算粗俗詞（#235）：不直接不回、不記越界�
       }
     }
   }
-  assert(counts.reply > 0 && counts.like > 0 && counts.ignore > 0, `${counts}`);
+  assert(
+    counts.reply > 0 && counts.like > 0 && counts.ignore > 0,
+    JSON.stringify(counts),
+  );
 
   // 欲望詞之外還有粗話：抽掉欲望詞之後還命中，照舊直接不回、對她記越界。
   for (const text of ["約炮嗎婊子", "想跟妳做愛，騷貨", "打炮 幹妳"]) {

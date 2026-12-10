@@ -415,11 +415,13 @@ export function circleReplyResponder(opts: {
 // ── 決策閘與延遲（7.4、7.5）──────────────────────────────────────────────────
 
 /**
- * 留言裡有欲望詞（`DESIRE_NOT_INSULT_TERMS`：打炮、打砲、約炮、約砲、做愛…），比對前照詞表的
- * 正規化（NFKC、小寫、去空白），所以「打 炮」也算。只用來擋按讚：有沒有冒犯交給模型判。
+ * 留言裡有欲望詞（`DESIRE_NOT_INSULT_TERMS`：打炮、打砲、約炮、約砲、做愛…）。先拿掉格式字元與
+ * 控制字元（同足跡的 `collapseText`：零寬字元拆開的「約\u200b炮」也算），再照詞表的正規化（NFKC、
+ * 小寫、去空白）比對，所以「打 炮」也算。只用來擋按讚：有沒有冒犯交給模型判。擋的範圍寧寬勿窄，
+ * 免得足跡把原文寫成「你只按了讚」（#235 預審 P3-1）。
  */
 export function hasDesireTerm(text: string): boolean {
-  const compact = normalizedOffenseText(text);
+  const compact = normalizedOffenseText(text.replace(/[\p{Cf}\p{Cc}]/gu, ""));
   return DESIRE_NOT_INSULT_TERMS.some((term) => compact.includes(term));
 }
 
