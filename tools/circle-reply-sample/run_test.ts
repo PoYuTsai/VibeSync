@@ -87,7 +87,7 @@ Deno.test("情境：每一則都接得上祖先路徑、組得出 prompt（同 p
   }
 });
 
-Deno.test("情境：決策閘會擋的粗俗詞與歧視貶稱不放（那些走不到生成）；欲望詞不算粗俗詞，越界與一般各放一句（#235）", () => {
+Deno.test("情境：決策閘會擋的粗俗詞與歧視貶稱不放（那些走不到生成）；欲望詞不算粗俗詞，越界與一般各放一句（#184）", () => {
   const items = buildSampleItems();
   for (const item of items) {
     // 粗俗詞跟決策閘同一組（containsCrudeInsult，欲望詞先抽掉，修訂五十）。

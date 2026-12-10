@@ -61,4 +61,4 @@
 - `deno lint`、`deno check` 都乾淨。`deno fmt --check`：`circle_reply.ts`、`circle_footprint_memory_test.ts` 整檔乾淨；`circle_reply_test.ts` 在 main 上本來就不符合 fmt，所以只把這張新加的區塊抽出來檢查，乾淨。`tools/circle-reply-sample/` 的檔案本來就是手排的，照原本的寫法。
 - 整份 Edge 合約清單（`tools/ci/edge-contract-tests.sh`，用跟 CI 同版的 Deno 2.9.8）：
   - 修正之前（`e151b7aa`）：5019 過、0 失敗、1 略過。
-  - 修正之後（`e996e9dd`，之後只有這份紀錄）：5020 過、0 失敗、1 略過。
+  - 修正之後（`e996e9dd`；之後只有這份紀錄，以及把註解與測試標題裡誤寫的本機工作編號改成 #184，不動程式行為）：5020 過、0 失敗、1 略過。

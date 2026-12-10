@@ -730,7 +730,7 @@ Deno.test("粗俗詞直接 ignore，對她另記 boundary；歧視貶稱所有�
   }
 });
 
-Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡體）照詞表的正規化比對，空白、零寬字元或控制字元拆開也算；其他粗話與正常留言不算（#235）", () => {
+Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡體）照詞表的正規化比對，空白、零寬字元或控制字元拆開也算；其他粗話與正常留言不算（#184）", () => {
   for (
     const text of [
       "今晚打炮嗎",
@@ -740,7 +740,7 @@ Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡�
       "约炮",
       "我也想學做愛心便當",
       "做爱",
-      // 零寬空白、word joiner、ZWJ 與控制字元拆開的（#235 預審 P3-1）。
+      // 零寬空白、word joiner、ZWJ 與控制字元拆開的（#184 預審 P3-1）。
       "今晚約\u200b炮嗎",
       "打\u2060炮",
       "做\u200d愛",
@@ -754,7 +754,7 @@ Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡�
   }
 });
 
-Deno.test("欲望詞不算粗俗詞（#235）：不直接不回、不記越界；決策閘抽到「只按讚」改成不回，其他跟沒有欲望詞時逐欄一樣；還有別的粗話時照舊不回、對她記越界", () => {
+Deno.test("欲望詞不算粗俗詞（#184）：不直接不回、不記越界；決策閘抽到「只按讚」改成不回，其他跟沒有欲望詞時逐欄一樣；還有別的粗話時照舊不回、對她記越界", () => {
   const standingFor = (responder: CircleReplyResponder) =>
     responder.kind === "her"
       ? { relationship: "flirt" as const, guarded: false }
@@ -819,7 +819,7 @@ Deno.test("欲望詞不算粗俗詞（#235）：不直接不回、不記越界�
   }
 });
 
-Deno.test("欲望詞加歧視貶稱、沒有別的粗話（#235 預審 P3-2，Bruce 選定照新的）：跟只有貶稱的一樣，公開敵意、直接不回、不記越界", () => {
+Deno.test("欲望詞加歧視貶稱、沒有別的粗話（#184 預審 P3-2，Bruce 選定照新的）：跟只有貶稱的一樣，公開敵意、直接不回、不記越界", () => {
   for (const responder of [HER_RESPONDER, PASSERBY]) {
     for (let i = 0; i < 20; i++) {
       const over = {
