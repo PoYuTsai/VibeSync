@@ -491,6 +491,18 @@ class _SeededCollection extends PracticeCollectionNotifier {
   Future<Set<String>> build() async => _ids;
 }
 
+/// 圖鑑照現在的資料主人回（#176 主審第 2 輪第 3 件：A、B 各有自己的收藏），關卡一變就重抓。
+class _OwnerCollection extends PracticeCollectionNotifier {
+  _OwnerCollection(this._byOwner);
+
+  final Map<String, Set<String>> _byOwner;
+
+  @override
+  Future<Set<String>> build() async =>
+      _byOwner[ref.watch(practiceDataAccessProvider).ownerId] ??
+      const <String>{};
+}
+
 /// 圖鑑一直載不到（網路慢、讀取還沒回來）：build 永遠不完成。
 class _PendingCollection extends PracticeCollectionNotifier {
   @override
@@ -671,6 +683,301 @@ void main() {
       expect(builds, 1);
       expect(latest!.quotaStatusRefreshCalls, 1);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  // ── #176 主審第 2 輪第 2、3 件：A 在圖鑑按了翻牌、還在等（首抽、額度補水、確認窗）的時候換成 B，等完不能
+  // 拿 B 的控制器、用 B 的身分送出；A 翻到卡還沒收就換成 B，B 的圖鑑不留 A 的翻牌暫存 ──
+  group('#176 主審第 2 輪：圖鑑等待中換帳號', () {
+    const drawButton = ValueKey('collection-draw-button');
+    const confirmKey = ValueKey('collection-draw-confirm');
+    const countKey = ValueKey('collection-completion-count');
+    late _FakePracticeDataGate gate;
+
+    setUp(() => gate = _FakePracticeDataGate());
+    tearDown(() => gate.close());
+
+    /// 聊天控制器跟著關卡重建（同 production）：放行給 B 時建的是 B 的新控制器。
+    Widget gatedApp({
+      required PracticeChatController Function(String? owner) controllerFor,
+      PracticeCollectionNotifier Function()? collection,
+      SubscriptionState subscription = const SubscriptionState(),
+      PracticeChatApiService? api,
+    }) =>
+        ProviderScope(
+          overrides: [
+            practiceCollectionProvider.overrideWith(
+              collection ?? () => _SeededCollection({'practice_girl_001'}),
+            ),
+            practiceChatControllerProvider.overrideWith(
+              (ref) =>
+                  controllerFor(ref.watch(practiceDataAccessProvider).ownerId),
+            ),
+            practiceChatApiServiceProvider
+                .overrideWithValue(api ?? _unusedApi()),
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(subscription),
+            ),
+            subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
+            practiceDataGateProvider.overrideWithValue(gate),
+          ],
+          child: const MaterialApp(home: PracticeCollectionScreen()),
+        );
+
+    Future<void> pumpApp(WidgetTester tester, Widget app) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(app);
+      await tester.pump();
+    }
+
+    /// 換成 B：關卡先整理（圖鑑只顯示整理中），再放行給 B。關卡的通知走串流、晚一拍才到：畫面停著沒在動
+    /// 的時候，第一個 pump 只把通知送到，第二個才重畫。
+    Future<void> switchToB(WidgetTester tester) async {
+      gate.set(PracticeDataStatus.syncing);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsNothing);
+    }
+
+    String countText(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(countKey)).data!;
+
+    double countScale(WidgetTester tester) => tester
+        .widget<Transform>(
+          find
+              .ancestor(
+                  of: find.byKey(countKey), matching: find.byType(Transform))
+              .first,
+        )
+        .transform
+        .entry(0, 0);
+
+    testWidgets('等首抽發完的時候換成 B：等完不拿 B 的控制器翻牌（B 放行之後才解除 A 的等待）',
+        (tester) async {
+      final grants = _DelayedGrantApi();
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpApp(
+        tester,
+        gatedApp(
+          controllerFor: (owner) =>
+              controllers[owner] = _DrawSpyController(_lockedSeed()),
+          collection: () => _SeededCollection(const {}),
+          api: grants.api(),
+        ),
+      );
+      await tester.pump();
+      expect(grants.grantCalls, 1, reason: 'A 的首抽卡在半路');
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(controllers['user-a']!.drawCalls, 0, reason: '首抽還沒發下來，先等');
+
+      await switchToB(tester);
+      grants.grant.complete(); // A 等的首抽這時才發下來
+      await tester.pump();
+      await tester.pump();
+
+      expect(controllers['user-b']!.drawCalls, 0, reason: 'A 按的翻牌不能用 B 的身分送出');
+      expect(controllers['user-a']!.drawCalls, 0);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('等額度補水回來的時候換成 B：等完不拿 B 的控制器翻牌', (tester) async {
+      final entryGate = Completer<void>();
+      final statusApi = _StatusApi()..gates[0] = entryGate;
+      final created = <PracticeChatController>[];
+      _DrawSpyController? b;
+      await pumpApp(
+        tester,
+        gatedApp(
+          controllerFor: (owner) {
+            final controller = owner == 'user-b'
+                ? b = _DrawSpyController(
+                    _revealedSeed(freeAllowance: 2, freeRemaining: 1),
+                  )
+                : _GrantRaceController(
+                    _revealedSeed(freeAllowance: 2, freeRemaining: 1),
+                    statusApi.api(),
+                  );
+            created.add(controller);
+            return controller;
+          },
+          subscription: _paidSubscription,
+          api: statusApi.api(),
+        ),
+      );
+      await tester.pump();
+      expect(statusApi.statusCalls, 1, reason: 'A 進頁的補水卡在半路');
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      final a = created.first as _GrantRaceController;
+      expect(a.drawCalls, 0, reason: '補水還沒回來，先等');
+
+      await switchToB(tester);
+      entryGate.complete(); // A 等的補水這時才回來
+      await tester.pump();
+      await tester.pump();
+
+      expect(b!.drawCalls, 0, reason: 'A 按的翻牌不能用 B 的身分送出');
+      expect(a.drawCalls, 0);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('扣額度確認窗開著的時候換成 B：B 按了確認也不送', (tester) async {
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpApp(
+        tester,
+        gatedApp(
+          controllerFor: (owner) => controllers[owner] = _DrawSpyController(
+            _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
+          ),
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pumpAndSettle();
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
+
+      await switchToB(tester);
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+
+      expect(controllers['user-b']!.drawCalls, 0, reason: '確認是 A 按開的那個窗');
+      expect(controllers['user-a']!.drawCalls, 0);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('伺服器回 409 跳的確認窗開著時換成 B：B 按了確認也不送', (tester) async {
+      final controllers = <String?, _DrawSpyController>{};
+      final seed =
+          _revealedSeed(freeAllowance: 2, freeRemaining: 1, extraCost: 20);
+      await pumpApp(
+        tester,
+        gatedApp(
+          controllerFor: (owner) =>
+              controllers[owner] = _DrawSpyController(seed),
+          subscription: _essentialSubscription,
+        ),
+      );
+
+      final a = controllers['user-a']!;
+      a.debugSetState(seed.copyWith(drawStatus: PracticeDrawStatus.drawing));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      a.debugSetState(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
+            .copyWith(
+          drawConfirmRequired: true,
+          drawNextResetAt: '2999-01-01T04:00:00.000Z',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
+
+      await switchToB(tester);
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+
+      expect(controllers['user-b']!.drawCalls, 0);
+      expect(a.drawCalls, 0);
+    });
+
+    testWidgets('A 翻到卡還沒收就換成 B：B 的標題照 B 的收藏數，A 抽到的那張不留在 B 的圖鑑上',
+        (tester) async {
+      final mia = practiceGirlProfiles
+          .firstWhere((p) => p.profileId == 'practice_girl_004');
+      final collection = _OwnerCollection({
+        'user-a': {'practice_girl_001'},
+        'user-b': {'practice_girl_001', 'practice_girl_002', 'practice_girl_003'},
+      });
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpApp(
+        tester,
+        gatedApp(
+          controllerFor: (owner) => controllers[owner] = _DrawSpyController(
+            owner == 'user-b' ? _revealedSeed() : _lockedSeed(),
+          ),
+          collection: () => collection,
+        ),
+      );
+      await tester.pump();
+      expect(countText(tester), '1');
+
+      // A 翻牌：抽到 Mia、圖鑑的 +1 也到了，停在揭曉（還沒收卡）。
+      final a = controllers['user-a']!;
+      a.debugSetState(
+        _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      a.debugSetState(
+        _revealedSeed().copyWith(girl: mia, personaId: mia.personaId),
+      );
+      collection.add(mia.profileId);
+      await tester.pumpAndSettle();
+      expect(countText(tester), '1', reason: '儀式期間先顯示抽之前的數字');
+      const highlightKey = ValueKey('collection-highlight-practice_girl_004');
+      expect(find.byKey(highlightKey), findsOneWidget);
+
+      await switchToB(tester);
+      await tester.pumpAndSettle();
+
+      expect(countText(tester), '3', reason: 'B 的收藏是 3 位，不是 A 抽之前的 1 位');
+      expect(find.byKey(highlightKey), findsNothing);
+    });
+
+    testWidgets('A 收了卡、解鎖還沒到就換成 B：B 的收藏之後多了同一位，數字照實更新、不跳', (tester) async {
+      final mia = practiceGirlProfiles
+          .firstWhere((p) => p.profileId == 'practice_girl_004');
+      final collection = _OwnerCollection({
+        'user-a': {'practice_girl_001'},
+        'user-b': {'practice_girl_001'},
+      });
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpApp(
+        tester,
+        gatedApp(
+          controllerFor: (owner) => controllers[owner] = _DrawSpyController(
+            owner == 'user-b' ? _revealedSeed() : _lockedSeed(),
+          ),
+          collection: () => collection,
+        ),
+      );
+      await tester.pump();
+
+      // A 抽到 Mia，存草稿比儀式慢：收卡落位時 A 的解鎖還沒到，等著到的那一刻才跳。
+      final a = controllers['user-a']!;
+      a.debugSetState(
+        _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      a.debugSetState(
+        _revealedSeed().copyWith(girl: mia, personaId: mia.personaId),
+      );
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('practice-draw-ceremony-continue')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500)); // 落位
+      await tester.pumpAndSettle();
+
+      await switchToB(tester);
+      // B 的收藏之後多了 Mia（例如在別台手機抽到、重新整理回來）：不是 B 在這裡抽的，不跳。
+      collection.add(mia.profileId);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(countText(tester), '2');
+      expect(countScale(tester), 1);
+      await tester.pumpAndSettle();
     });
   });
 

@@ -162,6 +162,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   static const _pendingDowngradeRefreshTimeout = Duration(seconds: 20);
   static const _restoreTimeout = Duration(seconds: 45);
 
+  /// 設定頁登出等練習室資料清完的上限（#176 主審第 2 輪第 4 件，Bruce 選 5 秒）：清理卡住也不能讓登出停在原地。
+  /// 等到逾時就當作清不掉（照樣登出、提示本機資料清理未完成），而且不再等第二次；關卡在背景照樣繼續清。
+  static const _practiceRoomCleanupTimeout = Duration(seconds: 5);
+
   String _versionString = '';
   bool _isRefreshingSubscription = true;
   bool _isRefreshingPendingDowngrade = false;
@@ -772,7 +776,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     ref.invalidate(ebookPaidEntitlementProvider);
   }
 
-  Future<void> _clearLocalLogoutState() async {
+  /// [waitForPracticeRoom] 為 false：不等練習室清理（前一次已經等到逾時）。等到逾時呼叫 [onPracticeRoomTimeout]。
+  Future<void> _clearLocalLogoutState({
+    bool waitForPracticeRoom = true,
+    VoidCallback? onPracticeRoomTimeout,
+  }) async {
     Object? cleanupError;
 
     try {
@@ -781,10 +789,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       cleanupError = error;
     }
 
-    try {
-      await widget.accountLogoutActions.waitForPracticeRoomCleanup();
-    } catch (error) {
-      cleanupError ??= error;
+    if (waitForPracticeRoom) {
+      try {
+        await widget.accountLogoutActions.waitForPracticeRoomCleanup().timeout(
+          _practiceRoomCleanupTimeout,
+          onTimeout: () {
+            onPracticeRoomTimeout?.call();
+            throw const PracticeDataCleanupException();
+          },
+        );
+      } catch (error) {
+        cleanupError ??= error;
+      }
     }
 
     if (cleanupError == null) return;
@@ -897,9 +913,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (confirmed != true || !context.mounted) return;
 
     final messenger = ScaffoldMessenger.of(context);
+    // 練習室清理等到逾時就不再等第二次（#176 主審第 2 輪第 4 件）。
+    var practiceRoomWaitTimedOut = false;
+    void markPracticeRoomWaitTimedOut() => practiceRoomWaitTimedOut = true;
     try {
       await widget.accountLogoutActions.signOut();
-      await _clearLocalLogoutState();
+      await _clearLocalLogoutState(
+        onPracticeRoomTimeout: markPracticeRoomWaitTimedOut,
+      );
     } catch (error) {
       if (!context.mounted) return;
 
@@ -916,7 +937,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
       if (!widget.accountLogoutActions.isAuthenticated) {
         try {
-          await _clearLocalLogoutState();
+          await _clearLocalLogoutState(
+            waitForPracticeRoom: !practiceRoomWaitTimedOut,
+            onPracticeRoomTimeout: markPracticeRoomWaitTimedOut,
+          );
         } catch (cleanupError) {
           debugPrint('Logout local cleanup after sign-out: $cleanupError');
         }
