@@ -3642,7 +3642,8 @@ void main() {
       expect(chat.read().sessionId, isNot('account-a-open'));
       expect(chat.read().messages, isEmpty);
       expect(recent.read(), isEmpty);
-      expect(recordedOwner(), 'user-a', reason: '清完之前不改寫資料主人');
+      expect(recordedOwner(), PracticeDataOwnerStore.unknownOwner,
+          reason: '清之前先記成不知道是誰的；清完之前不會記成 B');
 
       clearDone.complete();
       await waitFor(() => gate.access.isReady);
@@ -3654,7 +3655,8 @@ void main() {
       expect(clears, 1);
     });
 
-    test('清到一半 App 被收掉、重開時登入的是 B（主審點名的順序）：資料主人還是 A，重開先清才放行給 B', () async {
+    test('清到一半 App 被收掉、重開時登入的是 B（主審點名的順序）：資料主人記成「不知道是誰的」，重開先清才放行給 B',
+        () async {
       await PracticeSessionRepository(sessions)
           .save(openSession('account-a-open'));
       // 這一次的清理永遠停在半路（App 被收掉）：清完之後的事都不會發生。
@@ -3662,7 +3664,8 @@ void main() {
       user = 'user-b';
       auth.add(AuthState(AuthChangeEvent.signedIn, null));
       await waitFor(() => clears == 1);
-      expect(recordedOwner(), 'user-a', reason: '清完之前不改寫資料主人');
+      expect(recordedOwner(), PracticeDataOwnerStore.unknownOwner,
+          reason: '清之前先記成不知道是誰的；清完之前不會記成 B');
       await gate.dispose();
       // 清到一半：當作 A 的場次還留在手機上。
       await PracticeSessionRepository(sessions)
@@ -3671,7 +3674,7 @@ void main() {
       // 重開 App：登入的是 B。
       holdClear = () async {};
       gate = await startGate();
-      expect(clears, 2, reason: '資料主人是 A、登入的是 B：先清');
+      expect(clears, 2, reason: '資料主人不知道是誰的：先清');
       expect(gate.access.isReady, isTrue);
       expect(gate.access.ownerId, 'user-b');
       expect(recordedOwner(), 'user-b');

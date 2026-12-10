@@ -1,5 +1,6 @@
 // 練習室資料關卡（#176 主審第 1 輪 P1-1、P1-2）：手機上記著「這份練習資料是哪個帳號的」，開 App、每一次登入
 // 狀態變動、設定頁登出、按［再試一次］都比對現在登入的人；對不上就先清，清成功才記下新的主人、才放行。
+// 清之前先記成「不知道是誰的」，清到一半失敗也不會被當成第一次升級（#176 主審第 2 輪第 1 件）。
 // 清理中或清不掉時不放行（練習室不讀不寫），登出不受影響。
 import 'dart:async';
 
@@ -14,6 +15,9 @@ class _MemoryOwnerStore implements PracticeDataOwnerStore {
 
   String? value;
   Object? writeError;
+
+  /// 有設：只有寫這個值的那一次照 [writeError] 失敗（例如記成 B 失敗、記成「不知道是誰的」照樣成功）。
+  String? failOnlyWritesOf;
   final writes = <String>[];
 
   @override
@@ -23,7 +27,8 @@ class _MemoryOwnerStore implements PracticeDataOwnerStore {
   Future<void> write(String owner) async {
     writes.add(owner);
     final error = writeError;
-    if (error != null) throw error;
+    final only = failOnlyWritesOf;
+    if (error != null && (only == null || only == owner)) throw error;
     value = owner;
   }
 }
@@ -44,6 +49,9 @@ class _Harness {
 
   /// 每次清理開始時，關卡當下的狀態。
   final accessDuringClear = <PracticeDataAccess>[];
+
+  /// 每次清理開始時，手機上記著的主人。
+  final ownerDuringClear = <String?>[];
   final changes = <PracticeDataAccess>[];
   PracticeDataGate? _gate;
 
@@ -53,6 +61,7 @@ class _Harness {
   Future<void> _clear() async {
     clears++;
     accessDuringClear.add(gate.access);
+    ownerDuringClear.add(owner.value);
     final pending = clearGate;
     if (pending != null) await pending.future;
     final error = clearError;
@@ -134,7 +143,8 @@ void main() {
       expect(h.gate.access.ownerId, 'user-a');
     });
 
-    test('A 直接換成 B、清到一半被收掉，以 B 重開（主審 P1-2）：清理期間不放行、主人還是 A，清完才記 B', () async {
+    test('A 直接換成 B、清到一半被收掉，以 B 重開（主審 P1-2）：清理期間不放行、主人記成「不知道是誰的」，清完才記 B',
+        () async {
       final h = _Harness(user: 'user-b', owner: 'user-a');
       addTearDown(h.dispose);
       h.clearGate = Completer<void>();
@@ -143,7 +153,10 @@ void main() {
       expect(h.clears, 1);
       expect(h.accessDuringClear.single.isReady, isFalse);
       expect(h.gate.access.isReady, isFalse, reason: 'B 第一次讀的時候還沒清完');
-      expect(h.owner.value, 'user-a', reason: '清成功之前不改寫主人');
+      expect(h.ownerDuringClear.single, PracticeDataOwnerStore.unknownOwner,
+          reason: '清之前先記成不知道是誰的：這時被收掉，重開一定再清');
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner,
+          reason: '清成功之前不會記成 B');
 
       h.clearGate!.complete();
       await started;
@@ -152,10 +165,10 @@ void main() {
       expect(h.gate.access.ownerId, 'user-b');
     });
 
-    test('記著的主人讀不懂（不是字串）：當成別人，清掉再記', () async {
+    test('記著「不知道是誰的」（上次清到一半、settings 重建，或值讀不懂）：先清再記，不直接歸給登入的人', () async {
       final h = _Harness(
         user: 'user-a',
-        owner: HivePracticeDataOwnerStore.unknownOwner,
+        owner: PracticeDataOwnerStore.unknownOwner,
       );
       addTearDown(h.dispose);
       await h.start();
@@ -181,7 +194,7 @@ void main() {
       expect(h.accessDuringClear.single.generation,
           greaterThan(before.generation));
       expect(h.gate.access.isReady, isFalse);
-      expect(h.owner.value, 'user-a');
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner);
 
       h.clearGate!.complete();
       await _settle();
@@ -211,7 +224,7 @@ void main() {
 
       await _settle();
       expect(h.clears, 1);
-      expect(h.owner.value, 'user-a');
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner);
       h.clearGate!.complete();
       await retried;
       expect(h.owner.value, 'user-b');
@@ -341,7 +354,7 @@ void main() {
   });
 
   group('清不掉', () {
-    test('A 換成 B 清不掉：停在「清不掉」、主人還是 A；按再試一次清好了才放行 B', () async {
+    test('A 換成 B 清不掉：停在「清不掉」、主人記成「不知道是誰的」；按再試一次清好了才放行 B', () async {
       final h = _Harness(user: 'user-a', owner: 'user-a');
       addTearDown(h.dispose);
       await h.start();
@@ -351,7 +364,7 @@ void main() {
       await _settle();
       expect(h.gate.access.status, PracticeDataStatus.failed);
       expect(h.gate.access.isReady, isFalse);
-      expect(h.owner.value, 'user-a');
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner);
 
       h.clearError = null;
       await h.gate.retry();
@@ -371,6 +384,7 @@ void main() {
         throwsA(isA<PracticeDataCleanupException>()),
       );
       expect(h.gate.access.status, PracticeDataStatus.failed);
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner);
       h.emit(AuthChangeEvent.signedOut);
       await _settle();
       expect(h.gate.access.status, PracticeDataStatus.failed);
@@ -381,17 +395,18 @@ void main() {
       expect(h.gate.access.status, PracticeDataStatus.signedOut);
     });
 
-    test('清完了但主人記不下來：停在「清不掉」、主人還是 A；再試一次會再清再記', () async {
+    test('清完了但主人記不下來：停在「清不掉」、主人停在「不知道是誰的」；再試一次會再清再記', () async {
       final h = _Harness(user: 'user-a', owner: 'user-a');
       addTearDown(h.dispose);
       await h.start();
       h.owner.writeError = Exception('disk');
+      h.owner.failOnlyWritesOf = 'user-b';
       h.user = 'user-b';
       h.emit(AuthChangeEvent.signedIn);
       await _settle();
       expect(h.clears, 1);
       expect(h.gate.access.status, PracticeDataStatus.failed);
-      expect(h.owner.value, 'user-a');
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner);
 
       h.owner.writeError = null;
       await h.gate.retry();
@@ -415,6 +430,77 @@ void main() {
       await _settle();
       expect(h.gate.access.ownerId, 'user-b');
       expect(h.gate.access.isReady, isTrue);
+    });
+  });
+
+  group('清之前先記「不知道是誰的」（#176 主審第 2 輪第 1 件）', () {
+    test('舊版沒有紀錄、沒有人登入時清不掉，之後 B 登入：先清再記 B，不當成第一次升級直接歸給 B', () async {
+      final h = _Harness();
+      addTearDown(h.dispose);
+      h.clearError = Exception('disk');
+      await h.start();
+      expect(h.clears, 1);
+      expect(h.gate.access.status, PracticeDataStatus.failed);
+      expect(h.owner.value, PracticeDataOwnerStore.unknownOwner,
+          reason: '要清但還沒清完，記在手機上');
+
+      h.clearError = null;
+      h.user = 'user-b';
+      h.emit(AuthChangeEvent.signedIn);
+      await _settle();
+      expect(h.clears, 2, reason: 'B 讀到之前先清掉舊版留下的資料');
+      expect(h.owner.value, 'user-b');
+      expect(h.gate.access.ownerId, 'user-b');
+      expect(h.gate.access.isReady, isTrue);
+    });
+
+    test('同上但 App 重開時 B 已經登入：讀到「不知道是誰的」，先清再記 B', () async {
+      final first = _Harness();
+      first.clearError = Exception('disk');
+      await first.start();
+      expect(first.owner.value, PracticeDataOwnerStore.unknownOwner);
+      await first.dispose();
+
+      final second = _Harness(user: 'user-b', owner: first.owner.value);
+      addTearDown(second.dispose);
+      await second.start();
+      expect(second.clears, 1);
+      expect(second.owner.value, 'user-b');
+      expect(second.gate.access.ownerId, 'user-b');
+    });
+
+    test('連「不知道是誰的」都記不下來（舊版沒有紀錄、沒有人登入）：這次執行期間 B 登入照樣先清；清好之後不再清', () async {
+      final h = _Harness();
+      addTearDown(h.dispose);
+      h.owner.writeError = Exception('disk');
+      await h.start();
+      expect(h.clears, 0, reason: '記不下來就不開始清');
+      expect(h.owner.value, isNull);
+      expect(h.gate.access.status, PracticeDataStatus.failed);
+
+      h.owner.writeError = null;
+      h.user = 'user-b';
+      h.emit(AuthChangeEvent.signedIn);
+      await _settle();
+      expect(h.clears, 1, reason: '記憶體記著要清');
+      expect(h.owner.value, 'user-b');
+      expect(h.gate.access.ownerId, 'user-b');
+
+      await h.gate.retry();
+      expect(h.clears, 1, reason: '清好、記成 B 之後就不再當成不知道是誰的');
+      expect(h.gate.access.ownerId, 'user-b');
+    });
+
+    test('每次清的順序：先記「不知道是誰的」，再清，清完才記新的主人', () async {
+      final h = _Harness(user: 'user-a', owner: 'user-a');
+      addTearDown(h.dispose);
+      await h.start();
+      h.user = 'user-b';
+      h.emit(AuthChangeEvent.signedIn);
+      await _settle();
+      expect(h.ownerDuringClear, [PracticeDataOwnerStore.unknownOwner]);
+      expect(h.owner.writes, [PracticeDataOwnerStore.unknownOwner, 'user-b']);
+      expect(h.gate.access.ownerId, 'user-b');
     });
   });
 
@@ -493,7 +579,7 @@ void main() {
       expect(box.get(HivePracticeDataOwnerStore.storageKey), 'user-a');
       expect(store.read(), 'user-a');
       await box.put(HivePracticeDataOwnerStore.storageKey, 42);
-      expect(store.read(), HivePracticeDataOwnerStore.unknownOwner);
+      expect(store.read(), PracticeDataOwnerStore.unknownOwner);
     });
   });
 }

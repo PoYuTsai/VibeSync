@@ -9,7 +9,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/core/services/storage_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 
 /// 這一版不認得的資料型別（新版存進去、又裝回舊版）：Hive 讀到就丟錯、自己修不了，走刪掉重建。
 class _NewerVersionValue {
@@ -162,6 +164,96 @@ void main() {
         throwsA(isA<FileSystemException>()),
       );
       expect(calls, 2);
+    });
+  });
+
+  group('重建之後補紀錄（onRecreated，#176 主審第 2 輪第 1 件）', () {
+    test('健康 box：不呼叫', () async {
+      final box = await Hive.openBox(
+        'healthy_hook_box',
+        encryptionCipher: HiveAesCipher(keyA),
+      );
+      await box.put('k', 'v');
+      await box.close();
+
+      var calls = 0;
+      final reopened = await StorageService.openBoxWithRecovery(
+        'healthy_hook_box',
+        cipher: HiveAesCipher(keyA),
+        onRecreated: (_) async => calls++,
+      );
+      expect(calls, 0);
+      expect(reopened.get('k'), 'v');
+    });
+
+    test('Hive 自己截掉就開得起來的（垃圾位元組）：不算重建，不呼叫', () async {
+      final file = File('${tempDir.path}/truncated_hook_box.hive');
+      await file.writeAsBytes(List<int>.filled(64, 0x5a));
+
+      var calls = 0;
+      final box = await StorageService.openBoxWithRecovery(
+        'truncated_hook_box',
+        cipher: HiveAesCipher(keyA),
+        onRecreated: (_) async => calls++,
+      );
+      expect(box.isEmpty, isTrue);
+      expect(calls, 0);
+    });
+
+    test('讀不懂、刪掉重建：呼叫一次，拿到的就是重建後的 box', () async {
+      await writeUnreadableBox('corrupt_hook_box');
+
+      final seen = <Box<dynamic>>[];
+      final box = await StorageService.openBoxWithRecovery(
+        'corrupt_hook_box',
+        cipher: HiveAesCipher(keyA),
+        onRecreated: (recreated) async => seen.add(recreated),
+      );
+      expect(seen, hasLength(1));
+      expect(seen.single, same(box));
+      expect(box.containsKey('saved_by_newer_version'), isFalse);
+    });
+
+    test('補紀錄失敗：照樣回傳可用的 box，不擋啟動', () async {
+      await writeUnreadableBox('corrupt_hook_fail_box');
+
+      final box = await StorageService.openBoxWithRecovery(
+        'corrupt_hook_fail_box',
+        cipher: HiveAesCipher(keyA),
+        onRecreated: (_) async => throw StateError('disk'),
+      );
+      await box.put('k', 'v');
+      expect(box.get('k'), 'v');
+    });
+
+    test('settings 刪掉重建：練習室資料的主人記成「不知道是誰的」，資料關卡下一次比對會先清', () async {
+      // 原本記著 A，但這一版讀不懂整個 box：重建之後主人的紀錄也不見了。
+      await writeUnreadableBox(
+        AppConstants.settingsBox,
+        before: {HivePracticeDataOwnerStore.storageKey: 'user-a'},
+      );
+
+      final settings = await StorageService.openSettingsBox(
+        HiveAesCipher(keyA),
+      );
+      expect(
+        HivePracticeDataOwnerStore(() => settings).read(),
+        PracticeDataOwnerStore.unknownOwner,
+      );
+    });
+
+    test('settings 好好的：主人照舊，不補記', () async {
+      final box = await Hive.openBox(
+        AppConstants.settingsBox,
+        encryptionCipher: HiveAesCipher(keyA),
+      );
+      await box.put(HivePracticeDataOwnerStore.storageKey, 'user-a');
+      await box.close();
+
+      final settings = await StorageService.openSettingsBox(
+        HiveAesCipher(keyA),
+      );
+      expect(HivePracticeDataOwnerStore(() => settings).read(), 'user-a');
     });
   });
 }

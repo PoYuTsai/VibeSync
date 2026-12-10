@@ -15,6 +15,7 @@ import '../../features/practice_chat/data/repositories/practice_draw_draft_store
 import '../../features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_draw_store.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_hint_store.dart';
+import '../../features/practice_chat/data/services/practice_data_gate.dart';
 import '../../features/practice_chat/domain/entities/practice_session.dart';
 import '../../features/partner/data/repositories/partner_repository.dart';
 import '../../features/partner/data/services/partner_migration_service.dart';
@@ -109,7 +110,7 @@ class StorageService {
       cipher: cipher,
     );
 
-    await openBoxWithRecovery(AppConstants.settingsBox, cipher: cipher);
+    await openSettingsBox(cipher);
 
     await openBoxWithRecovery(AppConstants.usageBox, cipher: cipher);
 
@@ -146,10 +147,13 @@ class StorageService {
   ///
   /// （實測 Hive CE 2.19：垃圾位元組、金鑰不符，Hive 自己會截掉讀不懂的部分、照樣開起來，不丟錯；真的丟錯走到
   /// 重建的，是它修不了的情況，例如裡面有這一版不認得的資料型別——新版存的、又裝回舊版。）
+  ///
+  /// [onRecreated]：box 刪掉重建之後才呼叫（健康的 box 不會），補上重建後一定要有的紀錄；它失敗只記 log，不擋啟動。
   @visibleForTesting
   static Future<Box<T>> openBoxWithRecovery<T>(
     String name, {
     required HiveAesCipher cipher,
+    Future<void> Function(Box<T> box)? onRecreated,
   }) async {
     try {
       return await Hive.openBox<T>(name, encryptionCipher: cipher);
@@ -163,7 +167,15 @@ class StorageService {
       debugPrint('Hive box "$name" unreadable, recreating empty: $error');
       await _afterFailedOpen();
       await deleteBoxForRecreate(name);
-      return Hive.openBox<T>(name, encryptionCipher: cipher);
+      final box = await Hive.openBox<T>(name, encryptionCipher: cipher);
+      if (onRecreated != null) {
+        try {
+          await onRecreated(box);
+        } catch (error) {
+          debugPrint('Hive box "$name" recreated, follow-up failed: $error');
+        }
+      }
+      return box;
     }
   }
 
@@ -173,8 +185,8 @@ class StorageService {
   static Future<void> _afterFailedOpen() => Future<void>.delayed(Duration.zero);
 
   /// 重建前刪檔。上面那個背景收尾關檔、刪 lock 檔要等磁碟，讓出一輪不保證它做完；兩邊搶同一個 lock 檔：先看到檔案
-  /// 還在、要刪時已經被它刪掉，就丟「找不到檔案」，重建斷在這裡、App 開不起來。所以刪失敗先再刪一次（這次只刪還在
-  /// 的檔）；第二次還失敗才是真的刪不掉，照舊往外丟。
+  /// 還在、要刪時已經被它刪掉，就丟「找不到檔案」，重建斷在這裡、App 開不起來（下次開檔雖然已經刪了，卻沒走到重建
+  /// 之後的補紀錄）。所以刪失敗先再刪一次（這次只刪還在的檔）；第二次還失敗才是真的刪不掉，照舊往外丟。
   ///
   /// [deleteBoxFromDisk] 只給測試換掉（撞上與否看磁碟快慢，真的 Hive 沒辦法每次都重現）。
   @visibleForTesting
@@ -190,6 +202,20 @@ class StorageService {
       await delete(name);
     }
   }
+
+  /// 開 settings box（[initialize] 用的就是這個）。壞掉刪掉重建時，練習室資料的主人紀錄跟著不見了：記成「不知道
+  /// 是誰的」，練習室資料關卡下一次比對一定先清，不會當成第一次升級直接歸給登入的人（#176 主審第 2 輪第 1 件，
+  /// Bruce 選定）。
+  @visibleForTesting
+  static Future<Box<dynamic>> openSettingsBox(HiveAesCipher cipher) =>
+      openBoxWithRecovery<dynamic>(
+        AppConstants.settingsBox,
+        cipher: cipher,
+        onRecreated: (settings) => settings.put(
+          HivePracticeDataOwnerStore.storageKey,
+          PracticeDataOwnerStore.unknownOwner,
+        ),
+      );
 
   static Future<List<int>> _getEncryptionKey() async {
     final existingKey = await _secureStorage.read(key: _encryptionKeyName);

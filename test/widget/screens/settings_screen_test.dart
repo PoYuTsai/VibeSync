@@ -1040,7 +1040,7 @@ void main() {
       expect(clears, 1);
     });
 
-    test('清不掉：設定頁拿到例外（畫面照舊提示本機資料清理未完成），資料主人不變', () async {
+    test('清不掉：設定頁拿到例外（畫面照舊提示本機資料清理未完成），資料主人記成「不知道是誰的」', () async {
       clearError = StateError('disk');
       user = null;
       auth.add(AuthState(AuthChangeEvent.signedOut, null));
@@ -1050,7 +1050,7 @@ void main() {
         throwsA(isA<PracticeDataCleanupException>()),
       );
       expect(clears, greaterThanOrEqualTo(1));
-      expect(owner.value, 'user-a');
+      expect(owner.value, PracticeDataOwnerStore.unknownOwner);
     });
   });
 }
