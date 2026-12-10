@@ -63,3 +63,26 @@
 - 整份 Edge 契約清單（`tools/ci/edge-contract-tests.sh`，Deno 2.9.8）：在 `c2b2e14a`（程式跟 `a5c1acdc` 一樣，之後只有文件）跑 4911 過、0 失敗、1 略過。第 1 輪前在 `c97c2b1` 是 4865 過；多的 46 條是這輪新增的 20 條，加上這輪才進清單的 `single_shot_test.ts`、`telemetry_test.ts` 原有的 26 條。
 - 試合併 main（`c4673085`，含 #170）：只在本機的暫存工作樹，沒有推，也沒有把 main 合進這個分支（PR 的 CI 本來就測合併後的結果）。沒有衝突，規格、`circle_dm_quote.ts`、`circle_dm_quote_test.ts` 都自動合併。合併後受影響的 11 支測試 657 過、0 失敗；整份清單 4912 過、0 失敗、1 略過（比分支多的 1 條是 #170 自己加的測試：加 4 條、拿掉 3 條）。
 - 沒有跑：PGlite 的 migration 測試（這張沒改 migration，CI 會跑）、Flutter（沒改 App）、真模型（沒有授權花費）。
+
+## 第 2 輪（2026-12-09）
+
+- 審的範圍：第 1 輪 head `00f21edb8e4bc69529db321bba3ae778521c745e` 到 `af6e80c202c96398cee3905ea326d649b8b1ca47`（9 筆 commit）。主審同第 1 輪。
+- 封包 `packet.md` 的 sha256：`66e21e3685561726a2ecdc263d579cc584692be8785f834b65c31960d44efa39`。回覆的 sha256：`7aa2681003758fe9205d0eb33296f408df822e2f75583ec6fba9e66b9b069922`。
+- 結論：`APPROVED_WITH_RISK`。第 1 輪 7 項修好 5 項（第 2、4、5、6、7 項），沒有新的 P0–P2。主審拿 base、第 1 輪 head 與這一輪 head，用同樣的時鐘與替身對了 81 組，旗標關著或沒帶引用時完全一樣；開旗標帶引用的 9 組正對照都分得出來。原文在 #168 的留言。
+- Eric 2026-12-09 的決定（#168 的留言）：接受剩下的兩個 P2、合併 #168；兩項列為開私訊引用旗標之前的必修（issue #171），第 2 項同時列進開旗標前的真模型抽檢（貼文與最新一句不同題）。第 1 輪第 4 項照 Bruce 的建議不存原文。第 1 輪第 5 項的成本接受。聊天（9a）在「關係列是別位她」時也不要用引用，另開小 PR。
+- 兩項必修在合併之後另開一張 PR 修（分支 `claude/circle-dm-quote-coach-must-fix`，從 main `95caa2bd` 開出），規格修訂四十七。
+
+| # | 等級 | 問題 | 處理 |
+| --- | --- | --- | --- |
+| 1 | P2 | 第 1 輪第 1 項沒修好：剩餘時間剛好等於模型起跑門檻（3,000 毫秒）、引用又還沒查完時，提示與拆解卡回 503；沒帶引用、或引用已經查完時是 200。可等時間算出 0，仍排了一個 `setTimeout(0)`，計時器讓時鐘多走 1 毫秒，剩 2,999 毫秒，兩發都跳過。handler 測試在等待期間把時鐘固定住，所以抓不到 | `c5edd457`：可等時間是 0 就不排計時器。`Promise.race` 當場看查詢的狀態：查完了，它的回呼先解決，照用；還沒查完，就是排在後面的「到時了」先解決，記 `generation_deadline`、當作沒帶。兩邊都只是微任務，時鐘不走。可等時間大於 0 時照舊。測試：handler 的假資料可以自訂時鐘，新的假時鐘只要中間跑過計時器就多走 1 毫秒。提示與拆解卡各 2 條：剛好剩 3 秒、引用沒查完 → 200，跟沒帶引用一模一樣（舊寫法 503）；引用已經查完 → 照用，單發逾時 2 秒。原本「一刻都不能等、但引用已經查完」那兩條改成真的先查完（同時跑的限流檢查晚一個巨任務才回）；之前是那個 0 毫秒計時器順手讓查詢跑完的 |
+| 2 | P2 | 第 1 輪第 3 項只修好停止聯絡的出口：貼文跟她最新一句不同題時，system 仍無條件要「回覆 assistant 最新一句」、coaching 說明怎麼接最新一句，回貼文的例外只寫在末尾的 user 訊息，兩段指定不同的回覆目標。主審建議實際注入且 fresh 時，由 system 指定這一輪的回覆目標 | `c6c02b76`：fresh 時在原本那則 system 後面、user 前面另起一則 system「這一輪例外」（212 字）：上面角色規則裡的「回覆 assistant 最新一句」「接住 assistant 最新一句」，這一輪改成回覆、接住信封裡那則貼文；她最新一句在問他也要順手回答；coaching 說明怎麼接那則貼文；封鎖或要求停止聯絡時不算數，出口跟末尾的任務看同一個 `acceptsNoPasteableHint`。Bruce 用選擇題選了「最後加一句例外」，沒選「直接改原本那兩句」：原本那則 system 一字不改，送給 Claude 時是第一個 system block、照舊掛快取，跟同樣條件下的一般提示一模一樣，共用同一份快取；例外那段接在後面、不掛快取（`hintSystemCachePrefix` 經 `runSingleShot` 交給 `callClaude` 的 `systemCachePrefix`）。直接改的話，fresh 時整段 system 跟一般提示不同，要多寫一份快取。成本：例外那則每發多約 165 tokens，Sonnet 5 約多 $0.0003（NT$0.01）；同樣發數下多送文字的最壞一場從約 NT$0.35 變成約 NT$0.43，數字 Eric 再看一次。測試：`hint_test.ts` 2 條（訊息的形狀與送出的 system；前綴等於一般提示的整段 system、快取 block 一模一樣）；`circle_dm_quote_test.ts` 釘例外全文與兩種出口；handler 1 條從 HTTP 驗到 Claude 的請求本體（兩種出口下，第一個 system block 跟一般提示一樣、後面只多例外、其他欄位一字不動），原本 fresh、Game、預先產生與出口那幾條也驗例外與前綴；`single_shot_test.ts` 2 條（前綴交給兩個模型；沒給時兩發都沒有這個 key） |
+
+主審另外指出的測試缺口（不擋合併）：「預先產生 A、改引用、正式按下」那條，資料庫替身的 `eq` 不檢查值，正式查詢漏了 `request_id` 條件也可能綠。記在 issue #171，這張沒有處理。
+
+### 兩項修正的驗證
+
+- 受影響的測試（`c6c02b76`）：`circle_dm_quote_handler_test.ts` 64 條（多 5 條）、`hint_test.ts` 191 條（多 2 條）、`single_shot_test.ts` 12 條（多 2 條）、`circle_dm_quote_test.ts` 41 條（改了內容，條數不變），全部通過。
+- 變異測試 13 個，抓到 12 個。第 1 項 3 個：可等時間是 0 也排計時器；一律放棄、不看已查完的結果；race 的順序對調。第 2 項 10 個：handler 不傳例外；`hint.ts` 不放例外那則；兩種出口對調；handler 不傳前綴；`single_shot.ts` 不把前綴交給 `callClaude`；前綴沒修剪；`single_shot.ts` 沒給前綴也放 key；例外放到 user 後面；只有一則 system 也給前綴；handler 沒有前綴也放 key。沒抓到的是最後一個，它是等價的：`single_shot.ts` 本來就會把 undefined 濾掉，送到 `callClaude` 的參數一樣。
+- 整份 Edge 契約清單（`tools/ci/edge-contract-tests.sh`，Deno 2.9.8）：程式跟 `c6c02b76` 一樣時 5025 過、0 失敗、1 略過。
+- 沒有跑：真模型（例外有沒有讓模型改回貼文，要等開旗標前的抽檢）、Flutter（沒改 App）、PGlite 的 migration 測試（沒改 migration）。
+- 預審（另一個獨立的 Claude 子代理，審 `95caa2bd..f92ecce6`）：`APPROVED`，沒有 P0–P2，4 個 P3。兩個修了（`0b37e38e` 註解、`802c5733` 排版），兩個留給開旗標前的真模型抽檢與 Eric（runbook 加了核對 usage 那一項）。紀錄在 `docs/reviews/2026-12-10-circle-dm-quote-coach-must-fix-prereview.md`。

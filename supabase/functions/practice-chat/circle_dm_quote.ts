@@ -411,7 +411,7 @@ export function hintQuotedPostPrompt(
     game: boolean;
     allowNoPasteable: boolean;
   },
-): { evidence: string; task: string | null } {
+): { evidence: string; task: string | null; replyOverride: string | null } {
   const when = fresh
     ? "user 接下來要送的那則，就是在回她上面這則貼文（App 會把貼文附在那則訊息上面）。"
     : "user 稍早在這段對話裡回過她上面這則貼文；這輪照常接她最新一句，貼文只當背景，不用硬繞回去。";
@@ -428,6 +428,17 @@ export function hintQuotedPostPrompt(
         allowNoPasteable
           ? "照前面「沒有任何訊息適合送出」那條處理，不要為了回貼文硬湊句子。"
           : "不要拿貼文找話題，照前面的規則處理。"
+      }`
+      : null,
+    // system 的「這一輪回誰」（#168 主審第 2 輪必修 2）：fresh 時上面的任務叫模型回貼文，
+    // system 角色規則卻寫回 assistant 最新一句，兩邊打架。所以 fresh 時多一則 system 接在
+    // 最後，點名把那兩處改成回這則貼文（原本那則 system 不動，理由見 hint.ts 的
+    // `quotedPostReplyOverride`）。跟任務一樣不寫信封的標籤名，封鎖時一樣照出口走。
+    replyOverride: fresh
+      ? `這一輪例外：上面角色規則裡的「回覆 assistant 最新一句」「接住 assistant 最新一句」，這一輪改成回覆、接住她的一則生活圈貼文（user 訊息裡信封中的那則，見最後的任務）。回覆目標是那則貼文，不是 assistant 最新一句；她最新一句如果是在問他，也要順手回答；coaching 要說明如何接住那則貼文。她已經封鎖你、或已明確要求停止聯絡時這條例外不算數，${
+        allowNoPasteable
+          ? "照上面「沒有任何訊息適合送出」那條例外處理。"
+          : "不要拿貼文找話題，照上面的規則接她最新一句。"
       }`
       : null,
   };

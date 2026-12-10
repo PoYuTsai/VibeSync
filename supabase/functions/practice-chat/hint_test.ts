@@ -1,9 +1,11 @@
 import {
   assert,
   assertEquals,
+  assertStrictEquals,
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import type { ChatMessage } from "./prompt.ts";
+import { claudeRequestMessages, claudeSystemBlocks } from "./claude.ts";
 import {
   buildFallbackHintResult,
   buildHintDecision,
@@ -16,6 +18,7 @@ import {
   HINT_COACHING_SOFT_CHAR_LIMIT,
   HINT_REPLY_SOFT_CHAR_LIMIT,
   HINT_TOOL_SCHEMA,
+  hintSystemCachePrefix,
   hintTrustedFactualEvidence,
   isStageDirectionText,
   MAX_COACHING_LENGTH,
@@ -7389,16 +7392,94 @@ function quoteHintPromptBase() {
   };
 }
 
-Deno.test("PR-9b 提示 prompt：沒傳引用、或兩個都傳 null 時逐位元組不變", () => {
+Deno.test("PR-9b 提示 prompt：沒傳引用、或三個都傳 null 時逐位元組不變", () => {
   const plain = buildHintMessages(quoteHintPromptBase());
   assertEquals(
     buildHintMessages({
       ...quoteHintPromptBase(),
       quotedPostEvidence: null,
       quotedPostTask: null,
+      quotedPostReplyOverride: null,
     }),
     plain,
   );
+});
+
+const QUOTE_REPLY_OVERRIDE = "這一輪例外：測試用的回覆目標，改成回那則貼文。";
+
+Deno.test("PR-9b 提示 prompt（#168 主審第 2 輪必修 2）：fresh 的「這一輪例外」另起一則 system，接在原本那則後面、user 前面；原本那則與 user 一字不動", () => {
+  const plain = buildHintMessages(quoteHintPromptBase());
+  const quoted = buildHintMessages({
+    ...quoteHintPromptBase(),
+    quotedPostReplyOverride: QUOTE_REPLY_OVERRIDE,
+  });
+  assertEquals(plain.map((m) => m.role), ["system", "user"]);
+  assertEquals(quoted, [
+    plain[0],
+    { role: "system", content: QUOTE_REPLY_OVERRIDE },
+    plain[1],
+  ]);
+  // 例外點名的那兩處真的在上面那則裡（不然「上面角色規則裡的…」指不到東西）。
+  assert(plain[0].content.includes("你是在幫使用者回覆 assistant 最新一句。"));
+  assert(
+    plain[0].content.includes("coaching 要說明如何接住 assistant 最新一句。"),
+  );
+  // 送給 Claude 的 system：原本那段、空一行、例外放最後；對話一字不動。
+  const plainRequest = claudeRequestMessages(plain);
+  const quotedRequest = claudeRequestMessages(quoted);
+  assertEquals(
+    quotedRequest.system,
+    `${plainRequest.system}\n\n${QUOTE_REPLY_OVERRIDE}`,
+  );
+  assertEquals(quotedRequest.messages, plainRequest.messages);
+});
+
+Deno.test("PR-9b 提示 prompt（#168 主審第 2 輪必修 2）：hintSystemCachePrefix——有例外時是同樣條件下一般提示的整段 system（照 Claude 那一發修剪），快取 block 跟一般提示一模一樣；沒有例外時 undefined", () => {
+  for (const practiceMode of ["beginner", "game"] as const) {
+    for (const allowNoPasteableReply of [false, true]) {
+      const label =
+        `${practiceMode}／allowNoPasteableReply=${allowNoPasteableReply}`;
+      const base = {
+        ...quoteHintPromptBase(),
+        practiceMode,
+        allowNoPasteableReply,
+      };
+      const plain = buildHintMessages(base);
+      assertStrictEquals(hintSystemCachePrefix(plain), undefined, label);
+      // 只帶證據（不是 fresh）也沒有例外那則：不給前綴。
+      assertStrictEquals(
+        hintSystemCachePrefix(
+          buildHintMessages({ ...base, quotedPostEvidence: QUOTE_EVIDENCE }),
+        ),
+        undefined,
+        label,
+      );
+      const quoted = buildHintMessages({
+        ...base,
+        quotedPostEvidence: QUOTE_EVIDENCE,
+        quotedPostTask: QUOTE_TASK,
+        quotedPostReplyOverride: QUOTE_REPLY_OVERRIDE,
+      });
+      const prefix = hintSystemCachePrefix(quoted);
+      const plainSystem = claudeRequestMessages(plain).system;
+      assertEquals(prefix, plainSystem, label);
+      // 原本那則開頭有換行（防洩漏指示），前綴要修剪過才對得上實際送出的 system。
+      assert(plain[0].content !== plain[0].content.trim(), label);
+      // 實際送出的 system：前面那個 block 跟一般提示整段的那個一模一樣（同一份快取），
+      // 後面那個只有例外、不掛快取。
+      const plainBlocks = claudeSystemBlocks(plainSystem);
+      const quotedBlocks = claudeSystemBlocks(
+        claudeRequestMessages(quoted).system,
+        prefix,
+      );
+      assert(Array.isArray(plainBlocks) && Array.isArray(quotedBlocks), label);
+      assertEquals(plainBlocks.length, 1, label);
+      assertEquals(quotedBlocks, [
+        plainBlocks[0],
+        { type: "text", text: `\n\n${QUOTE_REPLY_OVERRIDE}` },
+      ], label);
+    }
+  }
 });
 
 Deno.test("PR-9b 提示 prompt：貼文證據緊接在 memorySummary 那段後面；例外任務緊接在「目標是接她最新一句」後面、最後一句仍是「只回繁中 JSON。」；拿掉兩段就跟沒傳一樣", () => {
