@@ -143,6 +143,9 @@ class StorageService {
   /// HiveError，沒有兜底就是啟動死循環、使用者只能整支刪掉重裝——所有
   /// box 一起陪葬。這種情況資料本來就解不開了，就地重建犧牲單顆 box 換
   /// App 可啟動。先重試一次，避免暫時性 I/O 失敗誤殺健康資料。
+  ///
+  /// （實測 Hive CE 2.19：垃圾位元組、金鑰不符，Hive 自己會截掉讀不懂的部分、照樣開起來，不丟錯；真的丟錯走到
+  /// 重建的，是它修不了的情況，例如裡面有這一版不認得的資料型別——新版存的、又裝回舊版。）
   @visibleForTesting
   static Future<Box<T>> openBoxWithRecovery<T>(
     String name, {
@@ -153,12 +156,38 @@ class StorageService {
     } catch (error) {
       debugPrint('Hive box "$name" failed to open, retrying once: $error');
     }
+    await _afterFailedOpen();
     try {
       return await Hive.openBox<T>(name, encryptionCipher: cipher);
     } catch (error) {
       debugPrint('Hive box "$name" unreadable, recreating empty: $error');
-      await Hive.deleteBoxFromDisk(name);
+      await _afterFailedOpen();
+      await deleteBoxForRecreate(name);
       return Hive.openBox<T>(name, encryptionCipher: cipher);
+    }
+  }
+
+  /// Hive 開檔失敗時，會在背景自己收掉那個沒開成的 box，而且不等它做完：先拿掉它在 Hive 裡用 box 名字記的「開啟中」
+  /// 登記（只排在微任務裡），再關檔、刪 lock 檔（要等磁碟）。緊接著用同一個名字重開，這次重開的登記會被它一起拿掉，
+  /// 重開又失敗時，那個錯就沒有人接住、變成漏接的錯誤。讓出一輪事件迴圈：微任務一定先跑完、登記先拿掉，才重開或刪檔。
+  static Future<void> _afterFailedOpen() => Future<void>.delayed(Duration.zero);
+
+  /// 重建前刪檔。上面那個背景收尾關檔、刪 lock 檔要等磁碟，讓出一輪不保證它做完；兩邊搶同一個 lock 檔：先看到檔案
+  /// 還在、要刪時已經被它刪掉，就丟「找不到檔案」，重建斷在這裡、App 開不起來。所以刪失敗先再刪一次（這次只刪還在
+  /// 的檔）；第二次還失敗才是真的刪不掉，照舊往外丟。
+  ///
+  /// [deleteBoxFromDisk] 只給測試換掉（撞上與否看磁碟快慢，真的 Hive 沒辦法每次都重現）。
+  @visibleForTesting
+  static Future<void> deleteBoxForRecreate(
+    String name, {
+    Future<void> Function(String name)? deleteBoxFromDisk,
+  }) async {
+    final delete = deleteBoxFromDisk ?? Hive.deleteBoxFromDisk;
+    try {
+      await delete(name);
+    } catch (error) {
+      debugPrint('Hive box "$name" delete failed, retrying once: $error');
+      await delete(name);
     }
   }
 
