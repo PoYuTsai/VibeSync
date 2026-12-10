@@ -108,7 +108,8 @@ abstract class PracticeDataGateHandle {
   /// ［再試一次］：再比對、清理一次。
   Future<void> retry();
 
-  /// 等手機上的練習資料跟現在登入的人一致（設定頁登出用）；清不掉丟 [PracticeDataCleanupException]。
+  /// 等手機上的練習資料跟現在登入的人一致（設定頁登出用）；清不掉丟 [PracticeDataCleanupException]。清理一直不回來
+  /// 就一直等，要有上限的人自己設（設定頁登出最多等 5 秒）。
   Future<void> waitUntilSettled();
 }
 

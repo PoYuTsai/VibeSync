@@ -144,12 +144,16 @@ class _FakeAccountLogoutActions extends AccountLogoutActions {
     this.signOutError,
     this.clearUsageSnapshotError,
     this.practiceCleanupError,
+    this.practiceCleanupHangs = false,
     this.authenticated = false,
   });
 
   final Object? signOutError;
   final Object? clearUsageSnapshotError;
   final Object? practiceCleanupError;
+
+  /// 練習室清理一直不回來（關卡卡住）。
+  final bool practiceCleanupHangs;
   bool authenticated;
   var signOutCalls = 0;
   var clearUsageSnapshotCalls = 0;
@@ -176,6 +180,7 @@ class _FakeAccountLogoutActions extends AccountLogoutActions {
   @override
   Future<void> waitForPracticeRoomCleanup() async {
     waitForPracticeRoomCleanupCalls++;
+    if (practiceCleanupHangs) await Completer<void>().future;
     final error = practiceCleanupError;
     if (error != null) throw error;
   }
@@ -583,6 +588,33 @@ void main() {
       expect(actions.signOutCalls, 1);
       // 第一次清不掉；已經登出了，就再等一次（關卡會再清一次），還是不行才提示。
       expect(actions.waitForPracticeRoomCleanupCalls, 2);
+      expect(find.text('Login'), findsOneWidget);
+      expect(find.text('已登出，但本機資料清理未完成，請重新開啟 App。'), findsOneWidget);
+    });
+
+    testWidgets('練習室資料一直清不完：最多等 5 秒就登出，提示本機資料清理未完成，不再等第二次（#176 主審第 2 輪第 4 件）',
+        (tester) async {
+      final actions = _FakeAccountLogoutActions(
+        practiceCleanupHangs: true,
+        authenticated: true,
+      );
+
+      await pumpSettings(tester, logoutActions: actions);
+
+      await tester.ensureVisible(find.byIcon(Icons.logout));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.logout));
+      await tester.pump();
+      await tester.tap(find.byType(TextButton).last);
+      await tester.pump(); // 確認登出：登出、開始等練習室清完
+      await tester.pump(const Duration(milliseconds: 4900));
+      await tester.pump(); // 多畫一格：要是已經逾時，登入頁會在這一格出現
+      expect(find.text('Login'), findsNothing, reason: '還沒到 5 秒：還在等練習室清完');
+
+      await tester.pump(const Duration(milliseconds: 100)); // 剛好 5 秒
+      await tester.pumpAndSettle();
+      expect(actions.signOutCalls, 1);
+      expect(actions.waitForPracticeRoomCleanupCalls, 1, reason: '等到逾時就不再等第二次');
       expect(find.text('Login'), findsOneWidget);
       expect(find.text('已登出，但本機資料清理未完成，請重新開啟 App。'), findsOneWidget);
     });
