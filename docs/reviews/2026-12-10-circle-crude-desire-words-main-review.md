@@ -35,6 +35,8 @@
 ### 修正之後的驗證
 
 - 改到的測試檔：`_shared/crude_offense_test.ts`、`offense_ladder_test.ts`、`circle_crude_test.ts`、`circle_reply_test.ts`、`circle_footprint_memory_test.ts` 共 100 條全過；加上 `circle_policy`、`circle_footprint_handler`、`circle_footprint_flag_off_golden`、`game_fsm` 與對話分析的 `new_topic_source`、`opener_plan_write`，共 243 條全過。取樣工具的 `run_test.ts` 10 條全過。`6145454b` 單獨（不含 `47758c81`）也跑過，149 條全過。
+- 把 main `a389d41d`（#181）合進來（`216c6c8b`）：#181 也在規格的修訂清單同一處加了一行（修訂四十七），兩邊都留、照編號排；修訂五十括號裡的說明改成接在修訂四十九之後（四十八、四十九還沒合併）。其他檔案沒有衝突。
+- 整份 Edge 契約清單（`tools/ci/edge-contract-tests.sh`，Deno 2.9.8）在合進 main 之後的 `216c6c8b`：5041 過、0 失敗、1 略過。
 - 變異測試 7 個，全部被抓到：共用函式改回正規化兩次；`containsCrudeInsultInNormalized` 裡再正規化一次；先拿掉格式字元再正規化；足跡改回查摺過的字；送出時改回共用函式（不拿掉格式字元）；足跡改回共用函式；只拿掉格式字元、不拿控制字元。
 - `deno fmt --check`、`deno lint` 乾淨（`circle_reply_test.ts` 在 main 上本來就不符合 fmt，只檢查新加的區塊）；`deno check` 過了 `practice-chat/index.ts` 與 `analyze-chat/index.ts`。
 - 新加的測試與註解裡，看不見的字元（零寬空白、組合符號）一律寫成 `\u200b` 這種跳脫寫法，檔案裡沒有新增看不見的字元。
