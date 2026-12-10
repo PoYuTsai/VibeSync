@@ -394,8 +394,9 @@ export function classifyPracticeGenerationFailure(
   }
 
   // 供應商回了 HTTP 200、內容卻是空的（provider_json_body.ts）：這次什麼都沒送，算傳輸類，503 叫他
-  // 等一下再試。丟出來的是 SyntaxError，所以要排在下面的型別判斷之前（#175 主審第 3 輪第 1 件，
-  // 規格修訂四十九）。完整相等，跟下面兩個供應商代碼一樣。
+  // 等一下再試（#175 主審第 3 輪第 1 件，規格修訂四十九）。丟出來的是 SyntaxError，還沒攤平時要排在
+  // 下面的型別判斷之前，才不會算 invalid_json；攤平成一般 Error 之後本來就會落到最後的 provider_error。
+  // 完整相等，跟下面兩個供應商代碼一樣：合成的 `hint_invalid_claude_empty_body` 這類代碼照各自的規則分。
   if (message === "claude_empty_body" || message === "deepseek_empty_body") {
     return "provider_error";
   }

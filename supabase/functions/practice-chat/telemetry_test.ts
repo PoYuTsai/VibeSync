@@ -174,6 +174,8 @@ Deno.test("classifyPracticeGenerationFailure maps errors to stable buckets", () 
     [new SyntaxError("deepseek_empty_body"), "provider_error"],
     [new Error("claude_empty_body"), "provider_error"],
     [new Error("deepseek_empty_body"), "provider_error"],
+    // 也是完整相等：合成的代碼照各自的規則分（攤平之後只看訊息字串）。
+    [new Error("hint_invalid_claude_empty_body"), "schema_invalid"],
     [
       new Error(
         "semantic_adjudication_failed:semantic_adjudication_invalid_json",
