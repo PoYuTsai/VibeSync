@@ -958,12 +958,13 @@ Deno.test("守門：引用與足跡同一輪都注入時，兩組標籤都攔", 
 /** HTTP 200、內容不是 JSON，而且夾著足跡原文：修之前原生訊息會整段摘錄。 */
 const NON_JSON_BODY = `${HER_REPLY}——${USER_COMMENT} {`;
 
+/** `body` 預設是上面那段不是 JSON 的內容；空內容那段（規格修訂四十九）傳空字串。 */
 async function providerParseError(
   provider: "deepseek" | "claude",
+  body = NON_JSON_BODY,
 ): Promise<Error> {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = () =>
-    Promise.resolve(new Response(NON_JSON_BODY, { status: 200 }));
+  globalThis.fetch = () => Promise.resolve(new Response(body, { status: 200 }));
   const args = {
     apiKey: "k",
     model: "m",
@@ -1126,4 +1127,38 @@ Deno.test("供應商回了不是 JSON（#175 主審第 2 輪 P1）：兩發都�
     ["deepseek_invalid_json"],
   );
   assertNoFootprintText(haiku, "走 Haiku 那條、兩發都失敗");
+});
+
+// ── 供應商回空內容（規格修訂四十九，#175 主審第 3 輪第 1 件）──────────────────────
+//
+// 內容是空的時，真的 callDeepSeek 丟 `deepseek_empty_body`（型別一樣是 SyntaxError），聊天的重試、
+// 整輪失敗那幾行 warn 記的也是這個代碼（規格修訂四十九那段寫的 log 位置）。
+
+Deno.test("供應商回空內容（規格修訂四十九）：DeepSeek 第一發空、第二發成功 → 200，attempt_failed 記 deepseek_empty_body；兩發都空 → generation_failed 也記這個代碼", async () => {
+  const empty = await providerParseError("deepseek", "");
+  assert(empty instanceof SyntaxError);
+  assertEquals(empty.message, "deepseek_empty_body");
+
+  const retried = await runChat(
+    { ...BASE, env: FOOTPRINT_ON, deepSeekReplies: [empty, "AI reply"] },
+    consentBody(),
+  );
+  assertEquals(retried.status, 200, retried.text);
+  assertEquals(retried.state.deepSeekCalls.length, 2);
+  assertEquals(attemptFailures(retried), [[1, "deepseek_empty_body"]]);
+  assertEquals(warnsOf(retried, "practice_chat_generation_failed"), []);
+
+  const failed = await runChat(
+    { ...BASE, env: FOOTPRINT_ON, deepSeekReplies: [empty, empty] },
+    consentBody(),
+  );
+  assertEquals(failed.status, 500, failed.text);
+  assertEquals(attemptFailures(failed), [
+    [1, "deepseek_empty_body"],
+    [2, "deepseek_empty_body"],
+  ]);
+  assertEquals(
+    warnsOf(failed, "practice_chat_generation_failed").map((w) => w.error),
+    ["deepseek_empty_body"],
+  );
 });

@@ -2,6 +2,7 @@
 // 全域律：外部 API 必 try-catch、錯誤訊息不得 minified。
 
 import type { ChatMessage } from "./prompt.ts";
+import { parseProviderJsonBody } from "./provider_json_body.ts";
 
 // 2026-10-02：DeepSeek 已退役 `deepseek-v4-flash` 背後的模型，9/10 起舊名改道到
 // V4.1-Flash，新正式名是 `deepseek-flash`（官方 pricing／news260910）。舊名改道
@@ -148,13 +149,9 @@ export async function callDeepSeekWithUsage(
       throw new Error(`deepseek_http_${res.status}`);
     }
 
-    // HTTP 200 但內容不是 JSON：同 claude.ts，原生 SyntaxError 的訊息會摘錄回應原文，改丟固定代碼、
-    // 型別仍是 SyntaxError（#175 主審第 2 輪 P1）。
-    const json = await res.json().catch((error: unknown) => {
-      throw error instanceof SyntaxError
-        ? new SyntaxError("deepseek_invalid_json")
-        : error;
-    });
+    // HTTP 200 但內容是空的或不是 JSON：同 claude.ts，改丟固定代碼 deepseek_empty_body／
+    // deepseek_invalid_json，不摘錄回應原文，型別仍是 SyntaxError（見 provider_json_body.ts）。
+    const json = parseProviderJsonBody(await res.text(), "deepseek");
     const usage = parseDeepSeekUsage(json?.usage);
     const choice = json?.choices?.[0];
     if (choice?.finish_reason === "length") {

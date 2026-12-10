@@ -1,6 +1,7 @@
 // Claude Messages API caller used only as a generated failover for
 // practice Hint/Debrief. It never returns canned content.
 import type { ChatMessage } from "./prompt.ts";
+import { parseProviderJsonBody } from "./provider_json_body.ts";
 
 export const CLAUDE_HAIKU_MODEL = "claude-haiku-4-5-20251001";
 export const CLAUDE_SONNET_MODEL = "claude-sonnet-5";
@@ -171,15 +172,10 @@ export async function callClaude(args: ClaudeArgs): Promise<string> {
       throw new Error(`claude_http_${response.status}`);
     }
 
-    // HTTP 200 但內容不是 JSON：原生 SyntaxError 的訊息會摘錄回應原文（可能夾到這一輪送出去的
-    // 對話、生活圈內容），往上傳就被重試、降級、最終失敗的 warn 原樣記進 log。改丟固定代碼；
-    // 型別仍是 SyntaxError，既有的分類（telemetry 的 invalid_json、監控的 errorType）不變
-    // （#175 主審第 2 輪 P1，Eric 2026-12-09：從來源修，所有聊天都修）。
-    const json = await response.json().catch((error: unknown) => {
-      throw error instanceof SyntaxError
-        ? new SyntaxError("claude_invalid_json")
-        : error;
-    });
+    // HTTP 200 但內容是空的或不是 JSON：改丟固定代碼 claude_empty_body／claude_invalid_json，
+    // 不摘錄回應原文，型別仍是 SyntaxError（見 provider_json_body.ts）。讀內容時逾時照舊由下面的
+    // catch 換成 claude_timeout。
+    const json = parseProviderJsonBody(await response.text(), "claude");
     // Codex R2 P2：契約是「**只要 Anthropic 回了 usage 就呼叫一次**」——
     // `refusal`／`max_tokens`／內容空這些 HTTP 200 但丟錯的情況 token 費用已經
     // 發生了，callback 不響的話呼叫端會把付掉的錢記成零（R1 的「只在成功時響」

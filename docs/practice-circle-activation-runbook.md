@@ -119,6 +119,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 - 9b：教練提示與拆解卡也看得到引用（規格修訂三十八）。
 - 9c：App 的入口、引用列與引用卡，手機要裝含這些畫面的版本。只有 9a 時打開，現在的 App 不會帶引用（它會讀 `features.dmQuote`，但沒有畫面看它），聊天不會有任何變化，只有動態回應的 `features.dmQuote` 變成 `true`。
 - #168 主審第 2 輪的兩項必修（issue #171，規格修訂四十七）要先合併：剛好剩 3 秒、帶了用不上的引用時，提示與拆解卡不再回 503；引用列還掛著時，system 也指定這一輪回那則貼文（最後多一則「這一輪例外」）。
+- 聊天在這一場的關係列是別位她時也不用引用（規格修訂四十八，Eric 2026-12-09 在 #168 決定）要先合併：不然關係列是 A、請求選的是他也抽過的 B 時，聊天會把 B 的貼文放進這一場。這只保證讀到角色不符的那一輪（Eric 2026-12-10 接受，#182 主審第 1 輪）；開旗標後看 `practice_relationship_thread_profile_mismatch` 出現的次數，再決定要不要做整場的處理（issue #171）。
 - 9b 的成本：Eric 2026-12-09 合併 #168 時接受。規格 9.2 末「PR-9b」與 11A.4 分兩種列（#168 主審第 1 輪）：同樣發數下多送的文字，一場平常約多 NT$0.1、最壞約多 NT$0.35（規格修訂四十七多了例外那則，最壞變成約 NT$0.43，數字 Eric 再看一次）；多出來的整發，9c 作廢預先產生的提示、整發重做每次約 NT$0.24，標籤守門多打回一次每次約 NT$0.12（提示）或 NT$0.25（拆解卡）。D15 的改法（接回那場），Eric 2026-12-08 已確認（規格 9.2、修訂四十一）；上一場聊完再從動態私訊她，Eric 2026-12-09 定案付費接著上一段、免費開新的一段（規格 9.2）。
 - 做過真模型的小抽檢（Eric 2026-12-08 授權，上限 US$5，跟足跡記憶的抽檢合計；還沒跑）：聊天；引用列還掛著時的提示，初學與 Game 各幾發（兩句是不是回那則貼文、Game 的心法有沒有「速約任務」、教練有沒有抄出 herQuotedPost 這類標籤）。其中要有兩種案例（#168 主審第 1 輪）：
   - 貼文跟她最新一句不同題：她最新一句在問別的事，兩句要回貼文、也順手回答她。#168 主審第 2 輪也點名這一題（Eric 列進抽檢）：system 最後多了一則「這一輪例外」，要看兩句與 coaching 是不是都對準貼文，沒有被 system 原本的「回覆 assistant 最新一句」拉回去。
@@ -132,8 +133,8 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project-ref fcmwrmwdoqiqdnbisdpg
 ```
 
-- 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
-- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。教練提示與拆解卡的這兩行多一個 `mode`（`hint` 或 `debrief`），聊天的沒有。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。教練提示與拆解卡另有兩個原因：`generation_deadline`（時間不夠，不等引用）與 `profile_mismatch`（這場的關係列是別位她）。「不記貼文內容」指這兩行 log。另外，放了貼文的那一發兩發都被守門打回、救不回來時，`ai_logs` 的失敗列只留模型、代碼與長度（`rawOmitted: "quoted_moment"`），不存候選原文；沒放貼文的失敗列照舊存原文。
+- 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文；這一場的關係列是別位她時不查，規格修訂四十八），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
+- 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。教練提示與拆解卡的這兩行多一個 `mode`（`hint` 或 `debrief`），聊天的沒有。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。教練提示與拆解卡另有 `generation_deadline`（時間不夠，不等引用）；`profile_mismatch`（這場的關係列是別位她）聊天、教練提示與拆解卡都會有（聊天從規格修訂四十八起）。「不記貼文內容」指這兩行 log。另外，放了貼文的那一發兩發都被守門打回、救不回來時，`ai_logs` 的失敗列只留模型、代碼與長度（`rawOmitted: "quoted_moment"`），不存候選原文；沒放貼文的失敗列照舊存原文。
 - 教練提示與拆解卡拿到新的產生權才查（重播已存的結果不查；限流擋下回 429 時查了也不等），最多等 1.5 秒，而且不吃模型的時間：只等到兩發都還拿得到完整的單發逾時為止，時間不夠就不等（`generation_deadline`）。沒等到就照常產生、不帶貼文。提示走 Sonnet，帶引用時每次多送約 240–675 tokens（引用列還掛著時多一則「這一輪例外」；規格 11A.4、修訂四十七）。
 
 ### 足跡記憶（PR-10 合併之後才有伺服器的部分）
@@ -158,7 +159,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED=true -
 - 讀取失敗或逾時時，logs 有一行 `practice_circle_footprint_read_failed`，帶錯誤訊息（網址與 uuid 會先拿掉、最多 160 字）。一直出現就先關掉再查。用上時沒有另外的 log。
 - 這一場的關係列是別位她時（logs 有 `practice_relationship_thread_profile_mismatch`），不查足跡，聊天照常（規格修訂四十五）。
 - 這一輪注入了足跡時，beginner、game 的分類器失敗那行 `practice_chat_learning_classifier_failed` 只記 `errorClass`（例如 `parse`），沒有錯誤訊息全文，免得模型重述的足跡寫進 log；沒注入的輪次照舊記全文（規格修訂四十五）。
-- 供應商回了不是 JSON 的內容時，聊天的重試、Haiku 降級、整輪失敗那三行 warn 只記固定代碼 `claude_invalid_json`／`deepseek_invalid_json`，不帶回應原文。這對所有聊天都一樣，跟這個開關無關（規格修訂四十六）。
+- 供應商回了不是 JSON 的內容時，聊天的重試、Haiku 降級、整輪失敗那三行 warn 只記固定代碼 `claude_invalid_json`／`deepseek_invalid_json`，不帶回應原文；內容是空的時記 `claude_empty_body`／`deepseek_empty_body`：走 Haiku 的那一發記在降級那行（`practice_chat_model_fallback`，`claude_empty_body`），DeepSeek 那一發記在重試與整輪失敗那兩行（`deepseek_empty_body`）；成功狀態（2xx）都算，不只 200（規格修訂四十九）。這對所有聊天都一樣，跟這個開關無關（規格修訂四十六）。
 - 成本看 telemetry 的 `chatModel`（Haiku 佔多少輪）與 Anthropic console 的帳：Haiku 4.5 吃不到快取，足跡在 Haiku 那幾輪照全價算（規格 11A.4）。
 
 ---

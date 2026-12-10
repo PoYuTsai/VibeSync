@@ -685,6 +685,74 @@ Deno.test("callClaude：HTTP 200 但回應不是 JSON 時丟固定代碼 claude_
   }
 });
 
+// ── #175 主審第 3 輪第 1 件：HTTP 200 但內容是空的（規格修訂四十九）─────────────────
+
+Deno.test("callClaude：HTTP 200 但內容是空的（沒有內容、空字串、只有空白）時丟 claude_empty_body（型別仍是 SyntaxError），跟不是 JSON 的分開、不記帳", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const body of [null, "", " \n\t "]) {
+      globalThis.fetch = () =>
+        Promise.resolve(new Response(body, { status: 200 }));
+      let usageCalls = 0;
+      const error = await assertRejects(
+        () =>
+          callClaude({
+            apiKey: "test-key",
+            model: "claude-test",
+            messages: [{ role: "user", content: "hello" }],
+            maxTokens: 100,
+            temperature: 0.2,
+            timeoutMs: 1_000,
+            onUsage: () => {
+              usageCalls++;
+            },
+          }),
+        SyntaxError,
+      );
+      // 原生訊息是「Unexpected end of JSON input」；修訂四十六把它跟不是 JSON 的一起換成
+      // claude_invalid_json，教練提示與拆解卡就把空的內容當成內容類。
+      assertEquals(error.message, "claude_empty_body", JSON.stringify(body));
+      assertEquals(usageCalls, 0, JSON.stringify(body));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("callClaude：只有不換行空白（U+00A0）也算空的、丟 claude_empty_body；不換行空白包住的合法 JSON 照舊是 claude_invalid_json，不會先 trim 再解析（#183 主審第 1 輪 P3）", async () => {
+  const originalFetch = globalThis.fetch;
+  const validBody = JSON.stringify({ content: [{ type: "text", text: "ok" }] });
+  const call = () =>
+    callClaude({
+      apiKey: "test-key",
+      model: "claude-test",
+      messages: [{ role: "user", content: "hello" }],
+      maxTokens: 100,
+      temperature: 0.2,
+      timeoutMs: 1_000,
+    });
+  try {
+    // 對照：同一份 JSON 沒包不換行空白時正常回 "ok"，下面第二例失敗只因為不換行空白。
+    globalThis.fetch = () =>
+      Promise.resolve(new Response(validBody, { status: 200 }));
+    assertEquals(await call(), "ok");
+    const cases: Array<[string, string]> = [
+      // 「空的」照 trim() 的空白定義：縮成 JSON 的四種空白，這一例就會變成 claude_invalid_json。
+      ["\u00a0", "claude_empty_body"],
+      // 解析用原字串：先 trim() 再解析，這一例就會被當成合法 JSON 收下。
+      [`\u00a0${validBody}\u00a0`, "claude_invalid_json"],
+    ];
+    for (const [body, expected] of cases) {
+      globalThis.fetch = () =>
+        Promise.resolve(new Response(body, { status: 200 }));
+      const error = await assertRejects(call, SyntaxError);
+      assertEquals(error.message, expected, JSON.stringify(body));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 Deno.test("callClaude：讀回應內容時逾時照舊是 claude_timeout，不會被改成 claude_invalid_json", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (_input, init) => {
