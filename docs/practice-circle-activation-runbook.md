@@ -156,7 +156,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED=true -
 - 讀取失敗或逾時時，logs 有一行 `practice_circle_footprint_read_failed`，帶錯誤訊息（網址與 uuid 會先拿掉、最多 160 字）。一直出現就先關掉再查。用上時沒有另外的 log。
 - 這一場的關係列是別位她時（logs 有 `practice_relationship_thread_profile_mismatch`），不查足跡，聊天照常（規格修訂四十五）。
 - 這一輪注入了足跡時，beginner、game 的分類器失敗那行 `practice_chat_learning_classifier_failed` 只記 `errorClass`（例如 `parse`），沒有錯誤訊息全文，免得模型重述的足跡寫進 log；沒注入的輪次照舊記全文（規格修訂四十五）。
-- 供應商回了不是 JSON 的內容時，聊天的重試、Haiku 降級、整輪失敗那三行 warn 只記固定代碼 `claude_invalid_json`／`deepseek_invalid_json`，不帶回應原文。這對所有聊天都一樣，跟這個開關無關（規格修訂四十六）。
+- 供應商回了不是 JSON 的內容時，聊天的重試、Haiku 降級、整輪失敗那三行 warn 只記固定代碼 `claude_invalid_json`／`deepseek_invalid_json`，不帶回應原文；內容是空的時記 `claude_empty_body`／`deepseek_empty_body`（規格修訂四十九）。這對所有聊天都一樣，跟這個開關無關（規格修訂四十六）。
 - 成本看 telemetry 的 `chatModel`（Haiku 佔多少輪）與 Anthropic console 的帳：Haiku 4.5 吃不到快取，足跡在 Haiku 那幾輪照全價算（規格 11A.4）。
 
 ---
