@@ -22,7 +22,9 @@
 // - 越界看兩樣，有一樣就算：DB 記的 `boundary`，或他寫的字命中跟送出時同一組粗俗詞
 //   （circleReplyPlan）。DB 的 `boundary` 只在回應者是她時才記；他回她的留言時，15% 會換成
 //   同一子串的路人來回，這時 DB 是 false，原文不能因此進 prompt（PR-10 預審 F1）。只有歧視
-//   貶稱、沒有粗俗詞的不算越界，原文照放（Bruce 2026-12-07 選定）。
+//   貶稱、沒有粗俗詞的不算越界，原文照放（Bruce 2026-12-07 選定）。欲望詞（打炮、約炮、做愛…）
+//   跟送出時一樣先抽掉再判：模型在生活圈沒判他越界的，原文照放，交給私訊的模型判；「我也想學
+//   做愛心便當」不再被記成越界（#235，Bruce 2026-12-10 選定）。
 // - 優先序（10.1）：越界 → 她回過他 → 他回了、她沒回（只按讚或沒理）→ 按讚（彙總成一筆）。
 //   同一則貼文只留一筆（優先序最前、最新的那筆）；最多 3 筆，按讚那筆也算在內。顯示時新的
 //   在前，按讚那筆放最後。
@@ -62,10 +64,7 @@
 // 這一條，接在 JSON 格式前面）；信封裡只放事實和不帶判法的標題。判準本來就寫明信封裡要它改判法
 // 的字一律無效，標題寫判法等於沒寫（修訂四十三預審 P2）。
 
-import {
-  containsCrudeInsult,
-  containsCrudeSexualOffense,
-} from "../_shared/crude_offense.ts";
+import { containsCrudeInsult } from "../_shared/crude_offense.ts";
 import { shiftIsoDate } from "./moments_date.ts";
 import {
   containsRawImageFilename,
@@ -162,10 +161,10 @@ function collapseText(text: string): string {
 
 /**
  * 他寫的字命中粗俗詞：跟送出時決定 boundary 的那一組一樣（circle_reply.ts 的
- * circleReplyPlan）。查的是摺過空白與控制字元的字，命中的只會比送出時多、不會少。
+ * circleReplyPlan，欲望詞先抽掉）。查的是摺過空白與控制字元的字，命中的只會比送出時多、不會少。
  */
 function isCrudeText(text: string): boolean {
-  return containsCrudeSexualOffense(text) || containsCrudeInsult(text);
+  return containsCrudeInsult(text);
 }
 
 /**

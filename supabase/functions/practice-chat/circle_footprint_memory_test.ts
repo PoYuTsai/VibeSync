@@ -306,6 +306,41 @@ Deno.test("越界：DB 沒記（他回她的留言、換成路人來回時只記
   assert(block.includes("你這個智障"));
 });
 
+Deno.test("越界：欲望詞（打炮、約炮、做愛…）跟送出時一樣先抽掉再判——模型在生活圈沒判越界的，原文照放、交給私訊的模型判；判了越界或還有別的粗話的，照舊不放（#235）", () => {
+  const picked = select([
+    replyRow({
+      post_key: postKey("2026-06-27"),
+      occurred_at: "2026-06-27T12:00:00.000Z",
+      user_body: "我也想學做愛心便當",
+    }),
+    replyRow({
+      post_key: postKey("2026-06-26"),
+      occurred_at: "2026-06-26T12:00:00.000Z",
+      user_body: "今晚約 炮嗎",
+    }),
+    replyRow({
+      post_key: postKey("2026-06-25"),
+      occurred_at: "2026-06-25T12:00:00.000Z",
+      user_body: "約炮嗎婊子",
+    }),
+  ]) as CircleFootprintReply[];
+  assertEquals(
+    picked.map((f) => [f.boundary, f.userText]),
+    [[false, "我也想學做愛心便當"], [false, "今晚約 炮嗎"], [true, null]],
+  );
+  const block = herCircleFootprintPrompt(picked);
+  assert(block.includes("我也想學做愛心便當"));
+  assert(block.includes("今晚約 炮嗎"));
+  assert(!block.includes("婊子"));
+
+  // 模型在生活圈判了越界（DB 記 true）：照舊只記越界，不放原文。
+  const [judged] = select([
+    replyRow({ boundary: true, user_body: "今晚約炮嗎" }),
+  ]) as CircleFootprintReply[];
+  assertEquals([judged.boundary, judged.userText], [true, null]);
+  assert(!herCircleFootprintPrompt([judged]).includes("約炮"));
+});
+
 Deno.test("越界：只寫她有沒有回，不放她回的字——她引用了他的原話也帶不回聊天（#175 主審第 1 輪 P2）", () => {
   const picked = select([
     replyRow({
