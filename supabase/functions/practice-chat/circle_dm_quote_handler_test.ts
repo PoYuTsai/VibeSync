@@ -31,6 +31,7 @@ import {
   type QuotedMoment,
 } from "./circle_dm_quote.ts";
 import { DEBRIEF_QUALITY_SCHEMA_VERSION } from "./debrief_card.ts";
+import { callClaude, type ClaudeArgs, claudeRequestMessages } from "./claude.ts";
 import {
   HINT_QUALITY_SCHEMA_VERSION,
   HINT_REVIEW_SCHEMA_VERSION,
@@ -907,10 +908,94 @@ function withoutParts(messages: ChatMessage[], parts: string[]) {
   }));
 }
 
+/**
+ * 放了 fresh 引用的那一發換回沒帶引用時的樣子：拿掉貼文證據、例外任務，以及 system 最後
+ * 那則「這一輪例外」（#168 主審第 2 輪必修 2）。那則要剛好是 user 前面那一則。
+ */
+function withoutFreshQuote(
+  messages: ChatMessage[],
+  prompt: {
+    evidence: string;
+    task: string | null;
+    replyOverride: string | null;
+  },
+) {
+  assert(prompt.task !== null && prompt.replyOverride !== null);
+  const overrideAt = messages.length - 2;
+  assertEquals(messages[overrideAt], {
+    role: "system",
+    content: prompt.replyOverride,
+  });
+  return withoutParts(
+    messages.filter((_, index) => index !== overrideAt),
+    [prompt.evidence, prompt.task],
+  );
+}
+
+/** 實際送給 Claude 的 system（幾則 system 接成一段，跟 callClaude 同一個函式）。 */
+function systemText(messages: ChatMessage[]): string {
+  return claudeRequestMessages(messages).system;
+}
+
+/** handler 交給 callClaude 的參數，照 callClaude 真的組成 request body（換掉 fetch，不連網）。 */
+async function claudeRequestBody(
+  args: ClaudeArgs,
+): Promise<Record<string, unknown>> {
+  const originalFetch = globalThis.fetch;
+  let body: Record<string, unknown> | undefined;
+  globalThis.fetch = (_input, init) => {
+    body = JSON.parse(String((init as { body?: BodyInit } | undefined)?.body));
+    return Promise.resolve(
+      new Response(JSON.stringify({ content: [] }), { status: 200 }),
+    );
+  };
+  try {
+    // 回應是空的，callClaude 會丟錯；這裡只要它送出去的 body。
+    await callClaude(args).catch(() => undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert(body !== undefined);
+  return body;
+}
+
+/**
+ * #168 主審第 2 輪必修 2（Bruce 選的寫法）：實際送出的 request 裡，掛快取的那個 system block
+ * 跟沒帶引用的提示一模一樣（共用同一份快取），例外只在後面那個不掛快取的 block；模型、工具、
+ * 上限這些欄位一樣，messages 只差 user 那段（證據與任務）。
+ */
+async function assertSharesPlainHintCache(
+  plain: Run,
+  quoted: Run,
+  replyOverride: string,
+  label = "",
+) {
+  const plainBody = await claudeRequestBody(plain.state.claudeCalls[0]);
+  const quotedBody = await claudeRequestBody(quoted.state.claudeCalls[0]);
+  const { system: plainSystem, messages: plainTurns, ...plainRest } =
+    plainBody;
+  const { system: quotedSystem, messages: quotedTurns, ...quotedRest } =
+    quotedBody;
+  assert(Array.isArray(plainSystem) && Array.isArray(quotedSystem), label);
+  assertEquals(plainSystem.length, 1, label);
+  assertEquals(plainSystem[0].cache_control, { type: "ephemeral" }, label);
+  assertEquals(quotedSystem, [
+    plainSystem[0],
+    { type: "text", text: `\n\n${replyOverride}` },
+  ], label);
+  assertEquals(quotedRest, plainRest, label);
+  assert(Array.isArray(plainTurns) && Array.isArray(quotedTurns), label);
+  assertEquals(
+    quotedTurns.map((turn) => turn.role),
+    plainTurns.map((turn) => turn.role),
+    label,
+  );
+}
+
 /** 只讀這一位、從引用那天讀起（同聊天）；提示與拆解卡本來就不讀貼文記憶。 */
 const QUOTE_READ = [{ p_profile_ids: [GIRL], p_since: "2026-06-18" }];
 
-Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多兩段——貼文證據、改成回這則貼文的例外任務；其他一字不動", async () => {
+Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多三處——貼文證據、改成回這則貼文的例外任務、system 最後那則「這一輪例外」；其他一字不動，原本那段 system 標成快取前綴", async () => {
   const plain = await runChat(HINT_ON, HINT);
   const quoted = await runChat(HINT_ON, {
     ...HINT,
@@ -918,19 +1003,29 @@ Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多�
     quotedMomentFresh: true,
   });
   assertEquals(quoted.status, 200, quoted.text);
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+  const prompt = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
     allowNoPasteable: false,
   });
-  assert(task !== null);
+  const { evidence, task, replyOverride } = prompt;
+  assert(task !== null && replyOverride !== null);
   const messages = claudeMessages(quoted);
   assertEquals(countIn(messages, evidence), 1);
   assertEquals(countIn(messages, task), 1);
+  assertEquals(countIn(messages, replyOverride), 1);
   assert(messages[messages.length - 1].content.endsWith(
     `${task}只回繁中 JSON。`,
   ));
-  assertEquals(withoutParts(messages, [evidence, task]), claudeMessages(plain));
+  // system 跟 user 那段說同一件事（#168 主審第 2 輪必修 2）：例外接在整段 system 最後。
+  assert(systemText(messages).endsWith(`\n\n${replyOverride}`));
+  assertEquals(withoutFreshQuote(messages, prompt), claudeMessages(plain));
+  // 快取：原本那段 system（＝沒帶引用時整段 system）標成前綴；沒帶引用的那一發連 key 都沒有。
+  assertEquals(
+    quoted.state.claudeCalls[0].systemCachePrefix,
+    systemText(claudeMessages(plain)),
+  );
+  assertEquals("systemCachePrefix" in plain.state.claudeCalls[0], false);
   // 假模型回同一份，App 拿到的提示一樣。
   assertEquals(quoted.text, plain.text);
   assertEquals(momentReads(quoted.state).map((c) => c.params), QUOTE_READ);
@@ -948,14 +1043,37 @@ Deno.test("提示（旗標開、引用對、fresh＝引用列還掛著）：多�
   }]);
 });
 
+Deno.test("提示（fresh，#168 主審第 2 輪必修 2）：實際送出的 request 裡，掛快取的 system block 跟沒帶引用的提示一模一樣，例外只在後面不掛快取的那個 block——App 接不接得住「沒有可貼句」都一樣", async () => {
+  for (const accepts of [false, true]) {
+    const label = `acceptsNoPasteableHint=${accepts}`;
+    const extra = accepts ? { acceptsNoPasteableHint: true } : {};
+    const plain = await runChat(HINT_ON, { ...HINT, ...extra });
+    const quoted = await runChat(HINT_ON, {
+      ...HINT,
+      ...extra,
+      quotedMomentRef: OLDER_REF,
+      quotedMomentFresh: true,
+    });
+    assertEquals(plain.status, 200, `${label}：${plain.text}`);
+    assertEquals(quoted.status, 200, `${label}：${quoted.text}`);
+    const { replyOverride } = hintQuotedPostPrompt(OLDER_POST, {
+      fresh: true,
+      game: false,
+      allowNoPasteable: accepts,
+    });
+    await assertSharesPlainHintCache(plain, quoted, replyOverride!, label);
+  }
+});
+
 Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據（寫成稍早回過、照常接她最新一句），沒有例外任務；fresh 不是 true 一律這樣", async () => {
   const plain = await runChat(HINT_ON, HINT);
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+  const { evidence, task, replyOverride } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: false,
     game: false,
     allowNoPasteable: false,
   });
   assertEquals(task, null);
+  assertEquals(replyOverride, null);
   for (const fresh of [undefined, false, "true", 1]) {
     const quoted = await runChat(HINT_ON, {
       ...HINT,
@@ -967,6 +1085,13 @@ Deno.test("提示（旗標開、引用對、不是 fresh）：只多貼文證據
     const messages = claudeMessages(quoted);
     assertEquals(countIn(messages, evidence), 1, label);
     assertEquals(countIn(messages, "這一則例外"), 0, label);
+    // 沒有「這一輪例外」那則、也不標快取前綴（下面「拿掉證據就跟沒帶一樣」也證明了 system 沒動）。
+    assertEquals(countIn(messages, "這一輪例外"), 0, label);
+    assertEquals(
+      "systemCachePrefix" in quoted.state.claudeCalls[0],
+      false,
+      label,
+    );
     assertEquals(
       withoutParts(messages, [evidence]),
       claudeMessages(plain),
@@ -994,19 +1119,25 @@ Deno.test("提示（fresh）：App 宣告接得住「這輪沒有可貼句」時
     };
     const r = await runChat(HINT_ON, body);
     assertEquals(r.status, 200, `${label}：${r.text}`);
-    const { task } = hintQuotedPostPrompt(OLDER_POST, {
+    const { task, replyOverride } = hintQuotedPostPrompt(OLDER_POST, {
       fresh: true,
       game: false,
       allowNoPasteable: accepts,
     });
     const messages = claudeMessages(r);
     assertEquals(countIn(messages, task!), 1, label);
-    const system = messages.filter((m) => m.role === "system").map((m) =>
-      m.content
-    ).join("\n");
-    // 任務叫模型照「沒有任何訊息適合送出」那條走，那條就要真的在 system 裡。
-    assertEquals(system.includes(exitRule), accepts, label);
+    // 任務與「這一輪例外」叫模型照「沒有任何訊息適合送出」那條走，那條就要真的在
+    // 原本那則 system 裡（例外那則只是點名它，不算）。
+    assertEquals(messages[0].role, "system", label);
+    assertEquals(messages[0].content.includes(exitRule), accepts, label);
     assertEquals(task!.includes(`「${exitRule}」`), accepts, label);
+    // system 最後的「這一輪例外」照同一個出口走（#168 主審第 2 輪必修 2）。
+    assertEquals(countIn(messages, replyOverride!), 1, label);
+    assertEquals(
+      replyOverride!.includes(`「${exitRule}」`),
+      accepts,
+      label,
+    );
   }
 });
 
@@ -1084,13 +1215,12 @@ Deno.test("提示（Game、旗標開、引用對、fresh）：例外任務換成
   assertEquals(countIn(messages, game.evidence), 1);
   assertEquals(countIn(messages, game.task!), 1);
   assertEquals(countIn(messages, beginner.task!), 0);
+  assertEquals(countIn(messages, game.replyOverride!), 1);
   assert(messages[messages.length - 1].content.endsWith(
     `${game.task}只回繁中 JSON。`,
   ));
-  assertEquals(
-    withoutParts(messages, [game.evidence, game.task!]),
-    claudeMessages(plain),
-  );
+  assertEquals(withoutFreshQuote(messages, game), claudeMessages(plain));
+  await assertSharesPlainHintCache(plain, quoted, game.replyOverride!);
   assertEquals(quoted.text, plain.text);
 });
 
@@ -1109,7 +1239,7 @@ Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼�
   });
   assertEquals(r.status, 200, r.text);
   assertEquals(JSON.parse(r.text), { prefetched: true });
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+  const { evidence, task, replyOverride } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
     allowNoPasteable: false,
@@ -1117,6 +1247,8 @@ Deno.test("提示：預先產生（prefetch）的那一發也查引用、帶貼�
   const messages = claudeMessages(r);
   assertEquals(countIn(messages, evidence), 1);
   assertEquals(countIn(messages, task!), 1);
+  assertEquals(countIn(messages, replyOverride!), 1);
+  assert(typeof r.state.claudeCalls[0].systemCachePrefix === "string");
   assertEquals(quoteEvents(r).map((e) => [e.event, e.mode, e.fresh]), [
     ["practice_circle_dm_quote_applied", "hint", true],
   ]);

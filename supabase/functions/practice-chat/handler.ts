@@ -159,6 +159,7 @@ import {
   buildHintMessages,
   degradeStructuralHintCandidate,
   HINT_TOOL_SCHEMA,
+  hintSystemCachePrefix,
   hintTrustedFactualEvidence,
   parseHintResult,
 } from "./hint.ts";
@@ -3934,14 +3935,19 @@ export function createPracticeChatHandler(
           // Phase 4.1：只有旗標 `on` 才進 prompt。shadow 仍會算（下面的
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
-          // PR-9b：查到引用才帶；沒有時兩個都不放（連 key 都不放），prompt 逐位元組不變。
+          // PR-9b：查到引用才帶；沒有時三個都不放（連 key 都不放），prompt 逐位元組不變。
+          // 不是 fresh 時 task 與 replyOverride 是 null，不多任務、也不多那則 system。
           ...(hintQuotedPost !== null
             ? {
               quotedPostEvidence: hintQuotedPost.evidence,
               quotedPostTask: hintQuotedPost.task,
+              quotedPostReplyOverride: hintQuotedPost.replyOverride,
             }
             : {}),
         });
+        // #168 主審第 2 輪必修 2：多了「這一輪例外」那則 system 時，前面那則（＝一般提示的
+        // 整段 system）照舊掛快取、跟一般提示共用；沒有時是 undefined，下面連 key 都不放。
+        const hintCachePrefix = hintSystemCachePrefix(baseHintMessages);
         const hintFactualEvidence = hintTrustedFactualEvidence({
           profile: request.profile,
           practiceMode: request.practiceMode,
@@ -4043,6 +4049,9 @@ export function createPracticeChatHandler(
             // 傳給 `callClaude`，這條路徑逐位元組與接線前相同。
             ...(costFuseBudgetUsd !== null
               ? { onUsage: addAnthropicSpend }
+              : {}),
+            ...(hintCachePrefix !== undefined
+              ? { systemCachePrefix: hintCachePrefix }
               : {}),
             // 機械守門全套照舊：parseHintResult（結構/長度/守門詞表/接地/事實
             // ledger/白話 repair）＋server-authored decision 可建構性。丟錯＝該發
