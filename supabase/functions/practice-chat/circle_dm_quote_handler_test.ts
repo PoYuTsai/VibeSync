@@ -1590,6 +1590,19 @@ async function timedRun(options: FakeOptions, body: unknown) {
   return { r, elapsedMs: performance.now() - startedAt };
 }
 
+/**
+ * 引用在組提示之前就真的查完：跟它同時跑的限流檢查晚一個巨任務才回。假資料庫只走微任務，
+ * 不這樣做的話，handler 走到組提示時查詢還在半路上（主審第 2 輪必修 1 之前，是一刻都不能等
+ * 時多排的那個 0 毫秒計時器順手讓它跑完的）。
+ */
+const LOOKUP_DONE_FIRST = {
+  ...BOTH_READS,
+  increment_model_usage: [{
+    data: true,
+    waitFor: () => new Promise((resolve) => setTimeout(resolve, 0)),
+  }],
+};
+
 function ignoredLine(mode: CoachMode, reason: string) {
   return {
     level: "warn",
@@ -1636,7 +1649,10 @@ for (const mode of ["hint", "debrief"] as const) {
       coachBody(mode, false),
     );
     const r = await runChat(
-      coachOptions(mode, { monotonicNowValues: NO_SPARE_CLOCK }),
+      coachOptions(mode, {
+        monotonicNowValues: NO_SPARE_CLOCK,
+        rpc: LOOKUP_DONE_FIRST,
+      }),
       coachBody(mode, true),
     );
     assertEquals(r.status, 200, r.text);
@@ -1685,6 +1701,86 @@ for (const mode of ["hint", "debrief"] as const) {
     assert(elapsedMs >= 900, `有等：${Math.round(elapsedMs)}ms`);
     assertEquals(countIn(claudeMessages(r), "herQuotedPost"), 0);
     assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
+  });
+}
+
+// ── 剩餘時間剛好等於模型起跑門檻（#168 主審第 2 輪必修 1）────────────────────
+//
+// runSingleShot 剩不到 3,000 毫秒就不叫那個模型（deadline_exhausted）。剛好剩 3,000 毫秒時
+// 可等時間算出 0；這時只要讓出一次巨任務（例如排一個 0 毫秒計時器），時鐘就往前走，兩發都
+// 跳過、回 503，沒帶引用時卻是 200。上面那組假時鐘在等待期間固定不動，抓不到這個邊界；這裡
+// 的假時鐘只要中間跑過計時器就多走 1 毫秒。
+
+/**
+ * 請求開始回 0；第二次讀（帶引用時是算可等時間，沒帶時是第一發起跑）回「剛好剩 3,000
+ * 毫秒」：提示是 32 秒、拆解卡是 42 秒（請求死線分別是 35、45 秒）。之後只要跑過計時器，
+ * 就回多 1 毫秒。
+ */
+function startThresholdClock(mode: CoachMode): () => number {
+  const atThreshold = mode === "hint" ? 32_000 : 42_000;
+  let reads = 0;
+  let timerRan = false;
+  return () => {
+    reads += 1;
+    if (reads === 1) return 0;
+    if (reads === 2) {
+      // 一樣 0 毫秒的計時器先排先跑：handler 之後排的任何計時器跑之前，這個一定已經跑過。
+      setTimeout(() => (timerRan = true), 0);
+      return atThreshold;
+    }
+    return timerRan ? atThreshold + 1 : atThreshold;
+  };
+}
+
+/** 讓假時鐘排的計時器跑完，測試結束時不留懸置的計時器。 */
+function flushTimers() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+for (const mode of ["hint", "debrief"] as const) {
+  Deno.test(`${mode}：剛好剩 3,000 毫秒、引用還沒查完 → 不讓出、不排計時器，第一發照常起跑（200），跟沒帶引用時一模一樣`, async () => {
+    const plain = await runChat(
+      coachOptions(mode, { monotonicNow: startThresholdClock(mode) }),
+      coachBody(mode, false),
+    );
+    assertEquals(plain.status, 200, plain.text);
+    // 剩 3,000 毫秒起跑：單發逾時是 2,000（扣掉 1 秒安全邊際），確定卡在門檻上。
+    assertEquals(plain.state.claudeCalls.map((c) => c.timeoutMs), [2_000]);
+    const held = heldReads();
+    const r = await runChat(
+      coachOptions(mode, {
+        monotonicNow: startThresholdClock(mode),
+        rpc: held.rpc,
+      }),
+      coachBody(mode, true),
+    );
+    await held.release();
+
+    assertEquals(r.status, 200, r.text);
+    assertEquals(momentReads(r.state).length, 1, "查詢有送出");
+    assertEquals(
+      JSON.stringify(r.state.claudeCalls),
+      JSON.stringify(plain.state.claudeCalls),
+    );
+    assertEquals(r.text, plain.text);
+    assertEquals(quoteEvents(r), [ignoredLine(mode, "generation_deadline")]);
+  });
+
+  Deno.test(`${mode}：剛好剩 3,000 毫秒、引用已經查完 → 照用，第一發照常起跑（單發逾時 2,000）`, async () => {
+    const r = await runChat(
+      coachOptions(mode, {
+        monotonicNow: startThresholdClock(mode),
+        rpc: LOOKUP_DONE_FIRST,
+      }),
+      coachBody(mode, true),
+    );
+    await flushTimers();
+    assertEquals(r.status, 200, r.text);
+    assertEquals(r.state.claudeCalls.map((c) => c.timeoutMs), [2_000]);
+    assertEquals(countIn(claudeMessages(r), "herQuotedPost("), 1);
+    assertEquals(quoteEvents(r).map((e) => e.event), [
+      "practice_circle_dm_quote_applied",
+    ]);
   });
 }
 
