@@ -3347,6 +3347,17 @@ void main() {
     late int clears;
     late PracticeDataGate gate;
 
+    /// 這一組用真的 Hive（寫檔案）。送出請求前要先把待重送紀錄寫進檔案、清理要等檔案清完，
+    /// 這些檔案 IO 什麼時候完成不看 event loop 轉幾圈：CI 機器慢的時候，固定轉 5 圈常常還沒寫完
+    /// （#176 CI：提示還沒送出就檢查，送出次數是 0）。要等「已經發生」的事就等到它成立，最多 5 秒；
+    /// 逾時不在這裡報錯，交給後面的 expect 報出來。
+    Future<void> waitFor(bool Function() condition) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (!condition() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
     Future<PracticeDataGate> startGate() => PracticeDataGate.start(
           authStateChanges: auth.stream,
           currentUserId: () => user,
@@ -3368,8 +3379,9 @@ void main() {
       holdClear = () => clearDone.future;
       user = 'user-a';
       clears = 0;
-      // 新裝的手機沒有資料主人紀錄：歸給現在登入的 A，不清。
+      // 新裝的手機沒有資料主人紀錄：歸給現在登入的 A，不清。啟動不等比對做完（記主人要寫 Hive），等它放行。
       gate = await startGate();
+      await waitFor(() => gate.access.isReady);
       expect(gate.access.isReady, isTrue);
       expect(gate.access.ownerId, 'user-a');
       expect(clears, 0);
@@ -3401,17 +3413,6 @@ void main() {
     Future<void> settle() async {
       for (var i = 0; i < 5; i++) {
         await Future<void>.delayed(Duration.zero);
-      }
-    }
-
-    /// 這一組用真的 Hive（寫檔案）。送出請求前要先把待重送紀錄寫進檔案、清理要等檔案清完，
-    /// 這些檔案 IO 什麼時候完成不看 event loop 轉幾圈：CI 機器慢的時候，固定轉 5 圈常常還沒寫完
-    /// （#176 CI：提示還沒送出就檢查，送出次數是 0）。要等「已經發生」的事就等到它成立，最多 5 秒；
-    /// 逾時不在這裡報錯，交給後面的 expect 報出來。
-    Future<void> waitFor(bool Function() condition) async {
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (!condition() && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 1));
       }
     }
 
@@ -3674,6 +3675,7 @@ void main() {
       // 重開 App：登入的是 B。
       holdClear = () async {};
       gate = await startGate();
+      await waitFor(() => gate.access.isReady);
       expect(clears, 2, reason: '資料主人不知道是誰的：先清');
       expect(gate.access.isReady, isTrue);
       expect(gate.access.ownerId, 'user-b');

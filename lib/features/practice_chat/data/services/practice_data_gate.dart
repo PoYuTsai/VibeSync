@@ -186,7 +186,9 @@ class PracticeDataGate implements PracticeDataGateHandle {
   @override
   String? currentUserId() => _normalizedUserId(_currentUserId());
 
-  /// App 啟動時呼叫一次（再呼叫會換掉前一個）：先掛上登入狀態的監聽，再比對一次才回來。
+  /// App 啟動時呼叫一次（再呼叫會換掉前一個）：掛上登入狀態的監聽、開始第一次比對就回來，不等比對做完（#176 主審
+  /// 第 2 輪第 4 件：清理卡住也不能讓 App 開不起來）。比對做完之前狀態是整理中，練習室顯示「正在整理」；主人對得上、
+  /// 不用清也不用記的時候（平常開 App），回來之前就已經放行。
   static Future<PracticeDataGate> start({
     required Stream<AuthState> authStateChanges,
     required String? Function() currentUserId,
@@ -207,7 +209,7 @@ class PracticeDataGate implements PracticeDataGateHandle {
       },
     );
     _active = gate;
-    await gate._sync();
+    unawaited(gate._sync());
     return gate;
   }
 

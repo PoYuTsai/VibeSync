@@ -77,6 +77,8 @@ class _Harness {
     );
     _gate = started;
     started.changes.listen(changes.add);
+    // 啟動不等比對做完就回來（#176 主審第 2 輪第 4 件）：讓第一次比對跑完（清理被卡住的就停在卡住那裡）。
+    await _settle();
     return started;
   }
 
@@ -148,8 +150,8 @@ void main() {
       final h = _Harness(user: 'user-b', owner: 'user-a');
       addTearDown(h.dispose);
       h.clearGate = Completer<void>();
-      final started = h.start();
-      await _settle();
+      // 清理卡著，啟動照樣回來（#176 主審第 2 輪第 4 件）。
+      await h.start();
       expect(h.clears, 1);
       expect(h.accessDuringClear.single.isReady, isFalse);
       expect(h.gate.access.isReady, isFalse, reason: 'B 第一次讀的時候還沒清完');
@@ -159,10 +161,43 @@ void main() {
           reason: '清成功之前不會記成 B');
 
       h.clearGate!.complete();
-      await started;
+      await _settle();
       expect(h.owner.value, 'user-b');
       expect(h.gate.access.isReady, isTrue);
       expect(h.gate.access.ownerId, 'user-b');
+    });
+
+    test(
+        '清理一直卡住：PracticeDataGate.start 照樣回來，狀態是整理中，不擋 App 啟動（#176 主審第 2 輪第 4 件）',
+        () async {
+      final h = _Harness(user: 'user-b', owner: 'user-a');
+      addTearDown(h.dispose);
+      h.clearGate = Completer<void>(); // 永遠不放
+      final gate = await PracticeDataGate.start(
+        authStateChanges: h.auth.stream,
+        currentUserId: () => h.user,
+        ownerStore: h.owner,
+        clear: h._clear,
+      ).timeout(const Duration(seconds: 2));
+      await _settle();
+      expect(h.clears, 1);
+      expect(gate.access.status, PracticeDataStatus.syncing);
+      expect(gate.access.isReady, isFalse);
+    });
+
+    test('平常開 App（主人對得上）：PracticeDataGate.start 回來的時候已經放行，不會先閃「正在整理」',
+        () async {
+      final h = _Harness(user: 'user-a', owner: 'user-a');
+      addTearDown(h.dispose);
+      final gate = await PracticeDataGate.start(
+        authStateChanges: h.auth.stream,
+        currentUserId: () => h.user,
+        ownerStore: h.owner,
+        clear: h._clear,
+      );
+      expect(gate.access.isReady, isTrue);
+      expect(gate.access.ownerId, 'user-a');
+      expect(h.clears, 0);
     });
 
     test('記著「不知道是誰的」（上次清到一半、settings 重建，或值讀不懂）：先清再記，不直接歸給登入的人', () async {

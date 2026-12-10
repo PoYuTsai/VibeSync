@@ -70,6 +70,7 @@ Future<void> _bootstrapApp() async {
   // 練習室存在手機上的資料（場次、草稿、待重送紀錄）跟帳號對齊（#174；#176 主審第 1 輪 P1-1、P1-2）：手機上記著
   // 「這份資料是誰的」，開 App 與每一次登入狀態變動都比對現在登入的人，對不上就先清、清成功才讓練習室讀；
   // 清不掉練習室顯示［再試一次］。不這樣的話，下一個帳號會接到上一個帳號還沒結束的那一場。
+  // 不等比對做完就往下開 App（#176 主審第 2 輪第 4 件）：清理卡住只擋練習室（顯示「正在整理」），不擋啟動。
   await PracticeDataGate.start(
     authStateChanges: SupabaseService.authStateChanges,
     currentUserId: () => SupabaseService.currentUser?.id,
