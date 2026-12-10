@@ -400,6 +400,17 @@ class _PracticeCollectionScreenState
     _highlight.forward(from: 0);
   }
 
+  /// 練習室資料換了一份（換帳號、登出、開始整理、重新放行）：上一份資料的翻牌暫存全部丟掉——抽之前的收藏、
+  /// 儀式期間先顯示的數字、等著解鎖才跳的那一位、揭曉中的那張卡（#176 主審第 2 輪第 3 件）。關卡沒放行時
+  /// 揭曉畫面已經收掉、等不到收卡，不丟的話，A 翻到卡還沒收就換成 B，B 的圖鑑標題會一直顯示 A 抽之前的
+  /// 收藏數，A 抽到的那張卡也會排進 B 已收集的那一段。呼叫的地方會跟著重建畫面（它看著關卡的狀態）。
+  void _forgetPreviousDataDraw() {
+    _unlockedAtDrawStart = null;
+    _heldUnlockedCount = null;
+    _bumpOnUnlockProfileId = null;
+    _highlightProfileId = null;
+  }
+
   /// 收卡光球的目標格（global rect）：這張卡已建出來、而且中心在畫面內才回，
   /// 否則回 null，光球在原地收束（不飛到別張卡上誤導）。
   Rect? _archiveTargetRect(String profileId) {
@@ -1058,9 +1069,11 @@ class _PracticeCollectionScreenState
   Widget build(BuildContext context) {
     final access = ref.watch(practiceDataAccessProvider);
     ref.listen<PracticeDataAccess>(practiceDataAccessProvider, (prev, next) {
+      if (prev?.generation == next.generation) return;
+      _forgetPreviousDataDraw();
       // 練習室資料關卡重新放行（換帳號後整理好、按了再試一次）：聊天控制器是新的一個，額度列跟伺服器重抓一次
       // （#176 主審第 1 輪）。
-      if (!next.isReady || prev?.generation == next.generation) return;
+      if (!next.isReady) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _refreshDrawQuotaIfDataReady();
       });
