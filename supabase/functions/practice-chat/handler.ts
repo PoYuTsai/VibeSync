@@ -5399,15 +5399,23 @@ export function createPracticeChatHandler(
     // 生活圈私訊引用（PR-9a，circle_dm_quote.ts）：旗標開著、請求帶了引用才查，跟貼文
     // 記憶同時送（各自 1.5 秒）。旗標關著或沒帶時是 null：不讀、不記，後面的 prompt
     // 與分類器都跟沒有這個功能時逐位元組相同。查不到或不符就忽略引用、聊天照常。
+    // 這一場的關係列是別位她時（`threadProfileMismatch`）不查也不用，直接記「角色不符」：
+    // 不然關係列是 A、請求選的是他也抽過的 B 時，會把 B 的貼文放進這一場（同教練提示與
+    // 拆解卡的 `profile_mismatch`，#168 主審第 1 輪 P2；聊天比照是 Eric 2026-12-09 決定）。
     const quotedMomentLookup = request.quotedMomentRef !== undefined &&
         circleDmQuoteFlagOn(deps.getEnv)
-      ? resolveQuotedMoment({
-        supabase: supabase as unknown as MomentsSupabaseClient,
-        userId: user.id,
-        profileId: request.profile.girl.profileId,
-        ref: request.quotedMomentRef,
-        now: requestNow,
-      })
+      ? threadProfileMismatch
+        ? Promise.resolve<QuotedMomentResult>({
+          ok: false,
+          reason: "profile_mismatch",
+        })
+        : resolveQuotedMoment({
+          supabase: supabase as unknown as MomentsSupabaseClient,
+          userId: user.id,
+          profileId: request.profile.girl.profileId,
+          ref: request.quotedMomentRef,
+          now: requestNow,
+        })
       : null;
     // 生活圈足跡記憶（PR-10，circle_footprint_memory.ts）：旗標開著、App 也說他同意了新版
     // 生活圈條款才查，跟貼文記憶、引用同時送（各自 1.5 秒）。少一個就是 null：不讀、不記，
