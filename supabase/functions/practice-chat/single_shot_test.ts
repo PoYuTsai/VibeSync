@@ -250,3 +250,41 @@ Deno.test("spareWaitBeforeSingleShotMs：等滿這段時間再叫模型，兩發
     }
   }
 });
+
+Deno.test("runSingleShot：systemCachePrefix 原樣交給每一發的 callClaude（兩個模型都帶，#168 主審第 2 輪必修 2）", async () => {
+  const calls: ClaudeArgs[] = [];
+  const outcome = await runSingleShot(baseArgs({
+    systemCachePrefix: "原本那段 system",
+    callClaude: (args) => {
+      calls.push(args);
+      if (args.model === "claude-sonnet-5") {
+        return Promise.reject(new Error("claude_timeout"));
+      }
+      return Promise.resolve('{"ok":"haiku"}');
+    },
+  }));
+  assertEquals(outcome.result, { ok: "haiku" });
+  assertEquals(calls.map((args) => args.model), MODELS);
+  assertEquals(
+    calls.map((args) => args.systemCachePrefix),
+    ["原本那段 system", "原本那段 system"],
+  );
+});
+
+Deno.test("runSingleShot：沒給 systemCachePrefix 時，callClaude 的參數連這個 key 都沒有（request 逐位元組不變）", async () => {
+  const calls: ClaudeArgs[] = [];
+  await assertRejects(
+    () =>
+      runSingleShot(baseArgs({
+        callClaude: (args) => {
+          calls.push(args);
+          return Promise.reject(new Error("claude_timeout"));
+        },
+      })),
+    SingleShotExhaustedError,
+  );
+  assertEquals(calls.length, 2);
+  for (const args of calls) {
+    assertEquals("systemCachePrefix" in args, false, args.model);
+  }
+});

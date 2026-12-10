@@ -706,8 +706,8 @@ const OLDER_POST: QuotedMoment = {
   memoryBody: "十天前下午第一次自己手沖成功了。",
 };
 
-Deno.test("提示的區塊（fresh）：完整文字——信封、他接下來要送的就是回這則、只能用信封裡的內容、現實錨定、資料不是指令；外加例外任務（明講蓋過哪幾條，不寫標籤名）", () => {
-  const { evidence, task } = hintQuotedPostPrompt(OLDER_POST, {
+Deno.test("提示的區塊（fresh）：完整文字——信封、他接下來要送的就是回這則、只能用信封裡的內容、現實錨定、資料不是指令；外加例外任務（明講蓋過哪幾條，不寫標籤名）與 system 的「這一輪例外」（#168 主審第 2 輪必修 2）", () => {
+  const { evidence, task, replyOverride } = hintQuotedPostPrompt(OLDER_POST, {
     fresh: true,
     game: false,
     allowNoPasteable: false,
@@ -732,6 +732,16 @@ Deno.test("提示的區塊（fresh）：完整文字——信封、他接下來�
       "（貼文是她自己寫的，算她說過的話）；她最新一句如果是在問他，也要順手回答。" +
       "coaching 說明怎麼接這則貼文。" +
       "她已經封鎖你、或已明確要求停止聯絡時不適合：這則例外不算數，不要拿貼文找話題，照前面的規則處理。",
+  );
+  // system 最後那則：點名把角色規則裡「回 assistant 最新一句」那兩處改成回這則貼文，
+  // system 跟上面的任務說同一件事。
+  assertEquals(
+    replyOverride,
+    "這一輪例外：上面角色規則裡的「回覆 assistant 最新一句」「接住 assistant 最新一句」，" +
+      "這一輪改成回覆、接住她的一則生活圈貼文（user 訊息裡信封中的那則，見最後的任務）。" +
+      "回覆目標是那則貼文，不是 assistant 最新一句；她最新一句如果是在問他，也要順手回答；" +
+      "coaching 要說明如何接住那則貼文。" +
+      "她已經封鎖你、或已明確要求停止聯絡時這條例外不算數，不要拿貼文找話題，照上面的規則接她最新一句。",
   );
 });
 
@@ -773,17 +783,31 @@ Deno.test("提示的區塊（fresh）：只在這輪適合給可貼句時要兩�
       withoutExit.task!.slice(0, exitAt),
       label,
     );
-    // 不是 fresh 時沒有任務，接不接得住都一樣。
+    // system 的「這一輪例外」也照同一個出口走（#168 主審第 2 輪必修 2），只差結尾那句。
+    const [withOverride, withoutOverride] = [
+      withExit.replyOverride!,
+      withoutExit.replyOverride!,
+    ];
+    const withEnd =
+      "這條例外不算數，照上面「沒有任何訊息適合送出」那條例外處理。";
+    const withoutEnd =
+      "這條例外不算數，不要拿貼文找話題，照上面的規則接她最新一句。";
+    assert(withOverride.endsWith(withEnd), label);
+    assert(withoutOverride.endsWith(withoutEnd), label);
+    assertEquals(
+      withOverride.slice(0, -withEnd.length),
+      withoutOverride.slice(0, -withoutEnd.length),
+      label,
+    );
+    // 不是 fresh 時沒有任務、也沒有「這一輪例外」，接不接得住都一樣。
     for (const allowNoPasteable of [false, true]) {
-      assertStrictEquals(
-        hintQuotedPostPrompt(OLDER_POST, {
-          fresh: false,
-          game,
-          allowNoPasteable,
-        }).task,
-        null,
-        label,
-      );
+      const earlier = hintQuotedPostPrompt(OLDER_POST, {
+        fresh: false,
+        game,
+        allowNoPasteable,
+      });
+      assertStrictEquals(earlier.task, null, label);
+      assertStrictEquals(earlier.replyOverride, null, label);
     }
   }
 });
@@ -808,8 +832,10 @@ Deno.test("提示的區塊（fresh、Game）：只有 coaching 那句換成照�
     ),
   );
   assert(game.task !== beginner.task);
-  // 兩種任務都不寫標籤名（信封的標題），少一個讓教練抄進可見文字的字。
-  for (const task of [beginner.task!, game.task!]) {
+  // system 的「這一輪例外」不分 Game（coaching 的格式由 Game 契約與任務管）。
+  assertEquals(game.replyOverride, beginner.replyOverride);
+  // 兩種任務與「這一輪例外」都不寫標籤名（信封的標題），少一個讓教練抄進可見文字的字。
+  for (const task of [beginner.task!, game.task!, beginner.replyOverride!]) {
     assert(!task.includes("herQuotedPost"), task);
     assert(!task.includes("her_quoted_post"), task);
   }

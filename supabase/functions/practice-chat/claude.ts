@@ -30,7 +30,8 @@ export interface ClaudeArgs {
    * 這一次呼叫的 token 帳（provider 回的 `usage`）。**只要 Anthropic 回了
    * `usage` 就呼叫一次**——包含 `refusal`／`max_tokens`／內容空這些 HTTP 200
    * 但丟錯的情況（費用已經發生）。回應沒有 `usage` 欄位就不呼叫；不傳這個
-   * 回呼就完全不影響行為（hint／debrief 都不傳）。
+   * 回呼就完全不影響行為（hint／debrief 只在成本保險絲設了預算時，才經
+   * `single_shot.ts` 傳進來記當日的 Anthropic 花費）。
    */
   onUsage?: (usage: ClaudeUsage) => void;
   /**
@@ -41,7 +42,9 @@ export interface ClaudeArgs {
    * cache read 0）。
    *
    * 只有在前綴確實是 `system` 的字首、而且拆完兩段都非空時才生效；
-   * 不傳／不吻合＝**逐位元組沿用單一 block 的舊行為**（hint／debrief 不傳）。
+   * 不傳／不吻合＝**逐位元組沿用單一 block 的舊行為**。debrief 不傳；hint 只有
+   * 帶了 fresh 的私訊引用、system 多一則「這一輪例外」時才傳：原本那則 system
+   * 當前綴，跟一般提示共用同一份快取（規格修訂四十七）。
    */
   systemCachePrefix?: string;
 }
