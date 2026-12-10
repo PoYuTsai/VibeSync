@@ -785,6 +785,52 @@ function traceWithoutQuoteEvents(r: Run) {
   };
 }
 
+/**
+ * standard 的精簡分類器耗時 `standardClassifierDurationMs` 是真實時鐘（`performance.now()`）量的：
+ * 兩次請求一次記 0 毫秒、一次記 1 毫秒，整份紀錄就對不上，要到比較慢的 CI 才碰得到（#182 主審第 1 輪
+ * P2；`circle_footprint_flag_off_golden_test.ts` 修過同一個欄位）。先斷言紀錄裡真的有這個欄位、每一個
+ * 都是整數毫秒，再只把這個數值換成 "<ms>"，其餘照舊逐字比。
+ */
+function maskStandardClassifierDuration(
+  t: ReturnType<typeof traceWithoutQuoteEvents>,
+  label: string,
+) {
+  const field = /"standardClassifierDurationMs":([^,}\]]*)/g;
+  const values = Object.values(t).flatMap((value) =>
+    typeof value === "string"
+      ? [...value.matchAll(field)].map((match) => match[1])
+      : []
+  );
+  assert(values.length > 0, `${label}：紀錄裡有 standardClassifierDurationMs`);
+  for (const value of values) {
+    assert(
+      /^\d+$/.test(value),
+      `${label}：standardClassifierDurationMs 是整數毫秒，實際是 ${value}`,
+    );
+  }
+  return Object.fromEntries(
+    Object.entries(t).map(([key, value]) => [
+      key,
+      typeof value === "string"
+        ? value.replace(field, '"standardClassifierDurationMs":"<ms>"')
+        : value,
+    ]),
+  );
+}
+
+/** 「時鐘變慢」：`performance.now()` 每被呼叫一次就多走 7.3 毫秒，像在比本機慢的 CI 上跑；跑完一定還原。 */
+async function withSlowPerformanceClock<T>(run: () => Promise<T>): Promise<T> {
+  const realPerformanceNow = performance.now;
+  let extraMs = 0;
+  performance.now = () =>
+    realPerformanceNow.call(performance) + (extraMs += 7.3);
+  try {
+    return await run();
+  } finally {
+    performance.now = realPerformanceNow;
+  }
+}
+
 const MISMATCH_WARN = "practice_relationship_thread_profile_mismatch";
 
 Deno.test("聊天：關係列是別位她（兩位他都抽過）→ beginner、game 與 standard 都真的叫到逐輪分類器時，不查、不用引用，只多記一行 profile_mismatch；沒帶引用時什麼都不記；同一位她時照用（比照提示與拆解卡，Eric 2026-12-09 決定）", async () => {
@@ -842,7 +888,10 @@ Deno.test("聊天：關係列是別位她（兩位他都抽過）→ beginner、
     });
 
     const plain = await runChat(withThread(other), chatBody(asMode));
-    const quoted = await runChat(withThread(other), quote);
+    // 帶引用的這一發在「時鐘變慢」下跑：真實時鐘量的耗時一定跟上一發不同，漏遮了在本機就對不上。
+    const quoted = await withSlowPerformanceClock(() =>
+      runChat(withThread(other), quote)
+    );
     assertEquals([plain.status, quoted.status], [200, 200], label);
     assert(
       quoted.warns.some((w) => w.event === MISMATCH_WARN),
@@ -856,16 +905,24 @@ Deno.test("聊天：關係列是別位她（兩位他都抽過）→ beginner、
     );
     // 沒帶引用：角色不符也不記任何引用的 log（不是「角色不符就記」）。
     assertEquals(quoteEvents(plain), [], label);
-    // 帶了引用：只多記這一行，聊天、分類器、讀寫、回應與其他 log 逐位元組一樣。
+    // 帶了引用：只多記這一行，聊天、分類器、讀寫、回應與其他 log 逐位元組一樣
+    // （standard 只遮精簡分類器的耗時毫秒數）。
     assertEquals(quoteEvents(quoted), [{
       level: "warn",
       event: "practice_circle_dm_quote_ignored",
       user: "user-1",
       reason: "profile_mismatch",
     }], label);
+    const comparable = (r: Run, side: string) =>
+      m.mode === "standard"
+        ? maskStandardClassifierDuration(
+          traceWithoutQuoteEvents(r),
+          `${label}（${side}）`,
+        )
+        : traceWithoutQuoteEvents(r);
     assertEquals(
-      traceWithoutQuoteEvents(quoted),
-      traceWithoutQuoteEvents(plain),
+      comparable(quoted, "帶引用"),
+      comparable(plain, "沒帶引用"),
       label,
     );
     const calls = JSON.stringify([
