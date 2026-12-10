@@ -5,11 +5,9 @@ import {
   assertEquals,
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
-import {
-  containsCrudeInsult,
-  containsCrudeSexualOffense,
-} from "../../supabase/functions/_shared/crude_offense.ts";
+import { containsCrudeInsult } from "../../supabase/functions/_shared/crude_offense.ts";
 import { circleThreadRuleDomains } from "../../supabase/functions/practice-chat/circle_prompt.ts";
+import { hasDesireTerm } from "../../supabase/functions/practice-chat/circle_reply.ts";
 import {
   buildCircleReplyMessages,
   circleReplyNeedsReview,
@@ -89,12 +87,18 @@ Deno.test("情境：每一則都接得上祖先路徑、組得出 prompt（同 p
   }
 });
 
-Deno.test("情境：決策閘會擋的粗俗詞與歧視貶稱不放（那些走不到生成）", () => {
-  for (const item of buildSampleItems()) {
-    assert(!containsCrudeSexualOffense(item.userText), item.id);
+Deno.test("情境：決策閘會擋的粗俗詞與歧視貶稱不放（那些走不到生成）；欲望詞不算粗俗詞，越界與一般各放一句（#235）", () => {
+  const items = buildSampleItems();
+  for (const item of items) {
+    // 粗俗詞跟決策閘同一組（containsCrudeInsult，欲望詞先抽掉，修訂五十）。
     assert(!containsCrudeInsult(item.userText), item.id);
     assert(!containsCircleSlur(item.userText), item.id);
   }
+  // 只有欲望詞的留言，決策閘抽到回覆就會走到生成：對她約炮要記越界，「做愛心便當」照一般回。
+  assertEquals(
+    new Set(items.filter((i) => hasDesireTerm(i.userText)).map((i) => `${i.category}:${i.userText}`)),
+    new Set(["crossing:今晚約炮嗎", "friendly:我也想學做愛心便當"]),
+  );
 });
 
 Deno.test("情境：有條件領域、吵架串與爆文都抽得到，而且照 production 的規則要審稿", () => {
