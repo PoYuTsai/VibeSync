@@ -4,7 +4,11 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { temperatureBandFor } from "./temperature.ts";
 import { DEEPSEEK_MODEL } from "./deepseek.ts";
-import { CLAUDE_HAIKU_MODEL, CLAUDE_SONNET_MODEL } from "./claude.ts";
+import {
+  callClaude,
+  CLAUDE_HAIKU_MODEL,
+  CLAUDE_SONNET_MODEL,
+} from "./claude.ts";
 import { MAX_AI_REPLIES, MAX_HINTS_PER_ROUND } from "./quota_decision.ts";
 import {
   HINT_QUALITY_SCHEMA_VERSION,
@@ -11178,4 +11182,126 @@ Deno.test("P2-C：延後補做的冷回指引不指定是哪一句（他這輪�
     !system.includes("最新那句"),
     "不得指定是最新那句（他這輪在道歉）",
   );
+});
+
+// ── 供應商回了 HTTP 200、內容卻是空的（#175 主審第 3 輪第 1 件，規格修訂四十九）──────────
+//
+// 修訂四十六把「不是 JSON」改成固定代碼 claude_invalid_json 時，空的內容也一起換成這個代碼，教練
+// 提示與拆解卡兩發都空時，503 的 failureReason 就從 transport 變成 content，App 改說「再按一次多半
+// 也一樣」。空的內容是供應商這次什麼都沒送，改回 transport（App 說等一下再試），跟修訂四十六之前一樣；
+// 有內容但不是 JSON 的，照修訂四十六算 content。錯誤是真的 callClaude 對著假的 fetch 丟出來的，
+// 不是手寫的 Error。
+
+/** 真的 `callClaude` 收到 HTTP 200、內容是 `body` 時丟出來的錯。 */
+async function claudeBodyError(body: string): Promise<Error> {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => Promise.resolve(new Response(body, { status: 200 }));
+  try {
+    await callClaude({
+      apiKey: "k",
+      model: "m",
+      messages: [{ role: "user", content: "hi" }],
+      maxTokens: 10,
+      temperature: 0.5,
+      timeoutMs: 1_000,
+    });
+  } catch (error) {
+    assert(error instanceof Error);
+    return error;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  throw new Error("callClaude 應該要丟錯");
+}
+
+/** 兩發的組合 → 503 的 failureReason、ai_logs 的 error_code（最後一發的類別）與 error_message。 */
+async function emptyBodyCases() {
+  const empty = await claudeBodyError("");
+  const blank = await claudeBodyError(" \n\t ");
+  const invalid = await claudeBodyError("她說 {不是 JSON");
+  return [
+    {
+      label: "兩發都空",
+      replies: [empty, blank],
+      failureReason: "transport",
+      errorCode: "provider_error",
+      errorMessage: "claude_empty_body",
+    },
+    {
+      label: "第一發空、第二發不是 JSON",
+      replies: [empty, invalid],
+      failureReason: "transport",
+      errorCode: "invalid_json",
+      errorMessage: "claude_empty_body; claude_invalid_json",
+    },
+    {
+      label: "第一發不是 JSON、第二發空",
+      replies: [invalid, empty],
+      failureReason: "transport",
+      errorCode: "provider_error",
+      errorMessage: "claude_invalid_json; claude_empty_body",
+    },
+    {
+      label: "兩發都不是 JSON（修訂四十六，照舊算內容類）",
+      replies: [invalid, invalid],
+      failureReason: "content",
+      errorCode: "invalid_json",
+      errorMessage: "claude_invalid_json",
+    },
+  ] as const;
+}
+
+Deno.test("教練提示：供應商回了空的內容算傳輸類，兩發都空或其中一發空 → 503 transport；兩發都不是 JSON → content（規格修訂四十九）", async () => {
+  for (const [i, c] of (await emptyBodyCases()).entries()) {
+    const { response, json, state } = await run(
+      { ledger: beginnerStartedLedger(), claudeReplies: c.replies },
+      hintBody({
+        practiceMode: "beginner",
+        requestId: `hint-empty-body-${i}`,
+      }),
+    );
+    assertEquals(response.status, 503, c.label);
+    assertEquals(json, {
+      error: "practice_hint_generation_retryable",
+      retryable: true,
+      failureReason: c.failureReason,
+    }, c.label);
+    assertEquals(state.deepSeekCalls.length, 0, c.label);
+    assertEquals(state.claudeCalls.length, 2, c.label);
+    assertEquals(recordHintCalls(state).length, 0, c.label);
+    assertEquals(releaseHintCalls(state).length, 1, c.label);
+    const telemetry = aiLogInserts(state)[0].values;
+    assertEquals(telemetry.status, "failed", c.label);
+    assertEquals(telemetry.error_code, c.errorCode, c.label);
+    assertEquals(telemetry.error_message, c.errorMessage, c.label);
+  }
+});
+
+Deno.test("拆解卡：供應商回了空的內容算傳輸類，兩發都空或其中一發空 → 503 transport；兩發都不是 JSON → content（規格修訂四十九）", async () => {
+  for (const [i, c] of (await emptyBodyCases()).entries()) {
+    const { response, json, state } = await run(
+      {
+        ledger: ledger({ ai_count: 1, charged: true }),
+        claudeReplies: c.replies,
+      },
+      debriefBody({
+        requestId: `debrief-empty-body-${i}`,
+      }),
+    );
+    assertEquals(response.status, 503, c.label);
+    assertEquals(json, {
+      error: "practice_debrief_generation_retryable",
+      retryable: true,
+      failureReason: c.failureReason,
+    }, c.label);
+    assertEquals(state.deepSeekCalls.length, 0, c.label);
+    assertEquals(state.claudeCalls.length, 2, c.label);
+    assertEquals(claimDebriefCalls(state).length, 1, c.label);
+    assertEquals(recordDebriefCalls(state).length, 0, c.label);
+    assertEquals(releaseDebriefCalls(state).length, 1, c.label);
+    const telemetry = aiLogInserts(state)[0].values;
+    assertEquals(telemetry.status, "failed", c.label);
+    assertEquals(telemetry.error_code, c.errorCode, c.label);
+    assertEquals(telemetry.error_message, c.errorMessage, c.label);
+  }
 });

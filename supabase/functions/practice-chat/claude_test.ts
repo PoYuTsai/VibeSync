@@ -685,6 +685,40 @@ Deno.test("callClaude：HTTP 200 但回應不是 JSON 時丟固定代碼 claude_
   }
 });
 
+// ── #175 主審第 3 輪第 1 件：HTTP 200 但內容是空的（規格修訂四十九）─────────────────
+
+Deno.test("callClaude：HTTP 200 但內容是空的（沒有內容、空字串、只有空白）時丟 claude_empty_body（型別仍是 SyntaxError），跟不是 JSON 的分開、不記帳", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const body of [null, "", " \n\t "]) {
+      globalThis.fetch = () =>
+        Promise.resolve(new Response(body, { status: 200 }));
+      let usageCalls = 0;
+      const error = await assertRejects(
+        () =>
+          callClaude({
+            apiKey: "test-key",
+            model: "claude-test",
+            messages: [{ role: "user", content: "hello" }],
+            maxTokens: 100,
+            temperature: 0.2,
+            timeoutMs: 1_000,
+            onUsage: () => {
+              usageCalls++;
+            },
+          }),
+        SyntaxError,
+      );
+      // 原生訊息是「Unexpected end of JSON input」；修訂四十六把它跟不是 JSON 的一起換成
+      // claude_invalid_json，教練提示與拆解卡就把空的內容當成內容類。
+      assertEquals(error.message, "claude_empty_body", JSON.stringify(body));
+      assertEquals(usageCalls, 0, JSON.stringify(body));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 Deno.test("callClaude：讀回應內容時逾時照舊是 claude_timeout，不會被改成 claude_invalid_json", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (_input, init) => {

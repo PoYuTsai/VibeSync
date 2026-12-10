@@ -163,6 +163,17 @@ Deno.test("classifyPracticeGenerationFailure maps errors to stable buckets", () 
     [new SyntaxError("deepseek_invalid_json"), "invalid_json"],
     [new Error("claude_invalid_json"), "invalid_json"],
     [new Error("deepseek_invalid_json"), "invalid_json"],
+    // #175 主審第 3 輪第 1 件：這兩個供應商代碼要完整相等才算 invalid_json；夾在別的代碼裡、
+    // 或後面多接了字的，照各自的規則分。
+    [new Error("hint_invalid_claude_invalid_json"), "schema_invalid"],
+    [new Error("claude_invalid_json_retry"), "provider_error"],
+    [new Error("deepseek_invalid_json_retry"), "provider_error"],
+    // 規格修訂四十九：供應商回了 HTTP 200、內容卻是空的，是供應商這次什麼都沒送，算傳輸類。丟出來
+    // 的是 SyntaxError，攤平成一般 Error 之後也一樣，都不算 invalid_json。
+    [new SyntaxError("claude_empty_body"), "provider_error"],
+    [new SyntaxError("deepseek_empty_body"), "provider_error"],
+    [new Error("claude_empty_body"), "provider_error"],
+    [new Error("deepseek_empty_body"), "provider_error"],
     [
       new Error(
         "semantic_adjudication_failed:semantic_adjudication_invalid_json",
@@ -420,6 +431,8 @@ Deno.test("practice failure codes require a known machine-code prefix", () => {
       "claude_http_500",
       "claude_invalid_json",
       "deepseek_invalid_json",
+      "claude_empty_body",
+      "deepseek_empty_body",
       "deepseek_max_tokens",
       "deepseek_timeout",
       "invalid_personaid",
@@ -794,4 +807,22 @@ Deno.test("W3 retry advice：任一發是傳輸類就引導重試", () => {
   // unknown／空陣列＝不知道，寧可讓他多試一次也不要誤勸退。
   assertEquals(practiceGenerationRetryAdvice(["unknown"]), "transport");
   assertEquals(practiceGenerationRetryAdvice([]), "transport");
+});
+
+// 規格修訂四十九（#175 主審第 3 輪第 1 件）：單發管線把每一發的錯誤攤平成代碼（new Error(code)）
+// 再分類。供應商回了空的內容算傳輸類，所以兩發都空、或其中一發空，都引導重試；兩發都是有內容但
+// 不是 JSON 的才算內容類（同修訂四十六）。
+Deno.test("空的供應商回應算傳輸類：兩發都空或其中一發空 → transport；兩發都不是 JSON → content", () => {
+  const advice = (...codes: string[]) =>
+    practiceGenerationRetryAdvice(
+      codes.map((code) => classifyPracticeGenerationFailure(new Error(code))),
+    );
+  for (const provider of ["claude", "deepseek"]) {
+    const empty = `${provider}_empty_body`;
+    const invalid = `${provider}_invalid_json`;
+    assertEquals(advice(empty, empty), "transport", provider);
+    assertEquals(advice(empty, invalid), "transport", provider);
+    assertEquals(advice(invalid, empty), "transport", provider);
+    assertEquals(advice(invalid, invalid), "content", provider);
+  }
 });

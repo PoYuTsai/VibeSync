@@ -367,6 +367,38 @@ Deno.test("HTTP 200 但回應不是 JSON → 固定代碼 deepseek_invalid_json�
   }
 });
 
+// ── #175 主審第 3 輪第 1 件：HTTP 200 但內容是空的（規格修訂四十九）─────────────────
+
+Deno.test("HTTP 200 但內容是空的（沒有內容、空字串、只有空白）→ 固定代碼 deepseek_empty_body（型別仍是 SyntaxError），跟不是 JSON 的分開", async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const body of [null, "", " \n\t "]) {
+      globalThis.fetch = () =>
+        Promise.resolve(new Response(body, { status: 200 }));
+      const error = await assertRejects(
+        () =>
+          callDeepSeekWithUsage({
+            apiKey: "k",
+            messages: [],
+            maxTokens: 10,
+            temperature: 0.5,
+            timeoutMs: 1000,
+          }),
+        SyntaxError,
+      );
+      assertEquals(error.message, "deepseek_empty_body", JSON.stringify(body));
+      // 沒有可讀的 usage，所以不是帶用量的 DeepSeekCallError。
+      assertEquals(
+        error instanceof DeepSeekCallError,
+        false,
+        JSON.stringify(body),
+      );
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 Deno.test("讀回應內容時逾時照舊是 deepseek_timeout，不會被改成 deepseek_invalid_json", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (_input, init) => {
