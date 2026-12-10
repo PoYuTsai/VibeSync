@@ -399,6 +399,47 @@ Deno.test("HTTP 200 但內容是空的（沒有內容、空字串、只有空白
   }
 });
 
+Deno.test("只有不換行空白（U+00A0）也算空的、丟 deepseek_empty_body；不換行空白包住的合法 JSON 照舊是 deepseek_invalid_json，不會先 trim 再解析（#183 主審第 1 輪 P3）", async () => {
+  const original = globalThis.fetch;
+  const validBody = JSON.stringify({
+    choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+  });
+  const call = () =>
+    callDeepSeekWithUsage({
+      apiKey: "k",
+      messages: [],
+      maxTokens: 10,
+      temperature: 0.5,
+      timeoutMs: 1000,
+    });
+  try {
+    // 對照：同一份 JSON 沒包不換行空白時正常回 "ok"，下面第二例失敗只因為不換行空白。
+    globalThis.fetch = () =>
+      Promise.resolve(new Response(validBody, { status: 200 }));
+    assertEquals((await call()).text, "ok");
+    const cases: Array<[string, string]> = [
+      // 「空的」照 trim() 的空白定義：縮成 JSON 的四種空白，這一例就會變成 deepseek_invalid_json。
+      ["\u00a0", "deepseek_empty_body"],
+      // 解析用原字串：先 trim() 再解析，這一例就會被當成合法 JSON 收下。
+      [`\u00a0${validBody}\u00a0`, "deepseek_invalid_json"],
+    ];
+    for (const [body, expected] of cases) {
+      globalThis.fetch = () =>
+        Promise.resolve(new Response(body, { status: 200 }));
+      const error = await assertRejects(call, SyntaxError);
+      assertEquals(error.message, expected, JSON.stringify(body));
+      // 沒有可讀的 usage，所以不是帶用量的 DeepSeekCallError。
+      assertEquals(
+        error instanceof DeepSeekCallError,
+        false,
+        JSON.stringify(body),
+      );
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 Deno.test("讀回應內容時逾時照舊是 deepseek_timeout，不會被改成 deepseek_invalid_json", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (_input, init) => {
