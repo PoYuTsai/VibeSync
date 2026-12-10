@@ -746,14 +746,16 @@ export function makeFake(options: FakeOptions = {}) {
         return "";
       },
       now: () => NOW,
-      monotonicNow: options.monotonicNow ?? (options.monotonicNowValues
-        ? () => {
-          const values = options.monotonicNowValues!;
-          const value = values[Math.min(monotonicNowIndex, values.length - 1)];
-          monotonicNowIndex += 1;
-          return value;
-        }
-        : undefined),
+      monotonicNow: options.monotonicNow ??
+        (options.monotonicNowValues
+          ? () => {
+            const values = options.monotonicNowValues!;
+            const value =
+              values[Math.min(monotonicNowIndex, values.length - 1)];
+            monotonicNowIndex += 1;
+            return value;
+          }
+          : undefined),
       randomUUID: () => options.randomUUID ?? "generation-token-1",
       waitUntil: (task) => state.backgroundTasks.push(task),
       telemetryPersistTimeoutMs: options.aiLogsNeverCompletes ? 5 : undefined,

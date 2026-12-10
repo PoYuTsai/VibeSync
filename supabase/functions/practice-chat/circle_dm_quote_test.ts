@@ -788,8 +788,10 @@ Deno.test("提示的區塊（fresh）：只在這輪適合給可貼句時要兩�
       withExit.replyOverride!,
       withoutExit.replyOverride!,
     ];
-    const withEnd = "這條例外不算數，照上面「沒有任何訊息適合送出」那條例外處理。";
-    const withoutEnd = "這條例外不算數，不要拿貼文找話題，照上面的規則接她最新一句。";
+    const withEnd =
+      "這條例外不算數，照上面「沒有任何訊息適合送出」那條例外處理。";
+    const withoutEnd =
+      "這條例外不算數，不要拿貼文找話題，照上面的規則接她最新一句。";
     assert(withOverride.endsWith(withEnd), label);
     assert(withoutOverride.endsWith(withoutEnd), label);
     assertEquals(

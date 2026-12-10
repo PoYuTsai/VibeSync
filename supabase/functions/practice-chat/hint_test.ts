@@ -7437,7 +7437,8 @@ Deno.test("PR-9b 提示 prompt（#168 主審第 2 輪必修 2）：fresh 的「�
 Deno.test("PR-9b 提示 prompt（#168 主審第 2 輪必修 2）：hintSystemCachePrefix——有例外時是同樣條件下一般提示的整段 system（照 Claude 那一發修剪），快取 block 跟一般提示一模一樣；沒有例外時 undefined", () => {
   for (const practiceMode of ["beginner", "game"] as const) {
     for (const allowNoPasteableReply of [false, true]) {
-      const label = `${practiceMode}／allowNoPasteableReply=${allowNoPasteableReply}`;
+      const label =
+        `${practiceMode}／allowNoPasteableReply=${allowNoPasteableReply}`;
       const base = {
         ...quoteHintPromptBase(),
         practiceMode,

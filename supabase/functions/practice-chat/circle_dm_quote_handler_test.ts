@@ -31,7 +31,11 @@ import {
   type QuotedMoment,
 } from "./circle_dm_quote.ts";
 import { DEBRIEF_QUALITY_SCHEMA_VERSION } from "./debrief_card.ts";
-import { callClaude, type ClaudeArgs, claudeRequestMessages } from "./claude.ts";
+import {
+  callClaude,
+  type ClaudeArgs,
+  claudeRequestMessages,
+} from "./claude.ts";
 import {
   HINT_QUALITY_SCHEMA_VERSION,
   HINT_REVIEW_SCHEMA_VERSION,
@@ -972,8 +976,7 @@ async function assertSharesPlainHintCache(
 ) {
   const plainBody = await claudeRequestBody(plain.state.claudeCalls[0]);
   const quotedBody = await claudeRequestBody(quoted.state.claudeCalls[0]);
-  const { system: plainSystem, messages: plainTurns, ...plainRest } =
-    plainBody;
+  const { system: plainSystem, messages: plainTurns, ...plainRest } = plainBody;
   const { system: quotedSystem, messages: quotedTurns, ...quotedRest } =
     quotedBody;
   assert(Array.isArray(plainSystem) && Array.isArray(quotedSystem), label);
