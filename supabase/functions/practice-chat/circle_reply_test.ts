@@ -852,6 +852,58 @@ Deno.test("欲望詞加歧視貶稱、沒有別的粗話（#184 預審 P3-2，Br
   }
 });
 
+Deno.test("送出時判粗話跟足跡同一套（#184 主審第 1 輪）：英文粗話後面接變音符號、零寬字元或控制字元拆開的粗話（含旁邊有欲望詞的），她一律不回、不會只按讚，對她記越界；路人不回、不記越界", () => {
+  const herStanding = { relationship: "flirt" as const, guarded: false };
+  // 對照組：同樣的種子換成正常留言，她與路人都抽得到回覆和只按讚，確定下面的不回不是種子剛好。
+  const control = { reply: 0, like: 0 };
+  for (let i = 0; i < 80; i++) {
+    for (const responder of [HER_RESPONDER, PASSERBY]) {
+      const clean = plan({
+        replyId: uuid(i),
+        responder,
+        herStanding: responder.kind === "her" ? herStanding : null,
+      });
+      if (clean.decision !== "ignore") control[clean.decision]++;
+    }
+  }
+  assert(control.reply > 0 && control.like > 0, JSON.stringify(control));
+  for (
+    const text of [
+      "FUCK YOU´",
+      "FUCK YOU ¯\\_(ツ)_/¯",
+      "FUCK YOU\u200b\u0301",
+      "今晚約炮嗎，婊\u200b子",
+      "婊\u200b子",
+      "婊\u0001子",
+    ]
+  ) {
+    for (let i = 0; i < 80; i++) {
+      const her = plan({
+        text,
+        replyId: uuid(i),
+        responder: HER_RESPONDER,
+        herStanding,
+      });
+      assertEquals(
+        [her.decision, her.boundary, her.publicHostile, her.ai],
+        ["ignore", true, false, null],
+        `${JSON.stringify(text)} her ${i}`,
+      );
+      const passerby = plan({ text, replyId: uuid(i) });
+      assertEquals(
+        [
+          passerby.decision,
+          passerby.boundary,
+          passerby.publicHostile,
+          passerby.ai,
+        ],
+        ["ignore", false, false, null],
+        `${JSON.stringify(text)} passerby ${i}`,
+      );
+    }
+  }
+});
+
 Deno.test("路人：決策閘拿名冊的 replyRate 與作息；說 reply 或 like 時 AI 列帶回應者、深度、顯示時刻；同一則重送結果不變", () => {
   const passerby = circlePasserby("pb_001")!;
   const decisions = new Set<string>();

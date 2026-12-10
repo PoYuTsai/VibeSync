@@ -37,6 +37,7 @@ import {
 } from "./temperature.ts";
 import { resolvePracticeProfile } from "./practice_persona.ts";
 import { containsRawImageFilename } from "./prompt_sanitizer.ts";
+import { circleCrudeInsult } from "./circle_crude.ts";
 
 const GIRL = "practice_girl_001";
 const NOW = new Date("2026-06-28T04:00:00.000Z");
@@ -347,6 +348,90 @@ Deno.test("越界：欲望詞（打炮、約炮、做愛…）跟送出時一樣
   ]) as CircleFootprintReply[];
   assertEquals([slur.boundary, slur.userText], [false, "約炮嗎母豬"]);
   assert(herCircleFootprintPrompt([slur]).includes("約炮嗎母豬"));
+});
+
+Deno.test("越界：足跡跟送出時用同一個判斷、查他送出的原文（#184 主審第 1 輪）——英文粗話接變音符號、零寬字元或控制字元拆開的（含旁邊有欲望詞的），DB 記 false 也當越界、不放原文", () => {
+  for (
+    const text of [
+      "FUCK YOU´",
+      "FUCK YOU ¯\\_(ツ)_/¯",
+      "FUCK YOU\u200b´",
+      "FUCK YOU\u200b\u0301",
+      "今晚約炮嗎，婊\u200b子",
+      "婊\u0001子",
+    ]
+  ) {
+    const [picked] = select([
+      replyRow({ user_body: text, boundary: false }),
+    ]) as CircleFootprintReply[];
+    assertEquals(
+      [picked.boundary, picked.userText],
+      [true, null],
+      JSON.stringify(text),
+    );
+    const block = herCircleFootprintPrompt([picked]);
+    assert(!/fuck|婊/i.test(block), JSON.stringify(text));
+    assert(block.includes(BOUNDARY_NOTE), JSON.stringify(text));
+  }
+});
+
+Deno.test("越界：DB 記 false 時，足跡判不判越界跟送出時的 circleCrudeInsult 逐筆一樣；沒判越界的放摺過的原文（亂數語料，含變音符號、零寬字元與控制字元）", () => {
+  const pieces = [
+    "FUCK YOU",
+    "\u200b\u0301",
+    "fuck",
+    "FUCK",
+    "you",
+    "me",
+    " ",
+    "\n",
+    "´",
+    "¯",
+    "\u0301",
+    "\u200b",
+    "\u2060",
+    "\u0001",
+    "婊",
+    "子",
+    "幹",
+    "你",
+    "好吃",
+    "約炮",
+    "打砲",
+    "，",
+  ];
+  let state = 184;
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (t ^ (t >>> 14)) >>> 0;
+  };
+  let masked = 0;
+  let kept = 0;
+  for (let i = 0; i < 3000; i++) {
+    let text = "";
+    const length = 1 + (next() % 6);
+    for (let j = 0; j < length; j++) text += pieces[next() % pieces.length];
+    const crude = circleCrudeInsult(text);
+    const picked = select([
+      replyRow({ user_body: text, boundary: false }),
+    ]) as CircleFootprintReply[];
+    if (picked.length === 0) {
+      // 摺完沒有字、又不是越界的那列不算。
+      assert(!crude, JSON.stringify(text));
+      continue;
+    }
+    assertEquals(picked[0].boundary, crude, JSON.stringify(text));
+    if (crude) {
+      assertEquals(picked[0].userText, null, JSON.stringify(text));
+      masked++;
+    } else {
+      assert(picked[0].userText !== null, JSON.stringify(text));
+      kept++;
+    }
+  }
+  assert(masked > 100 && kept > 100, JSON.stringify({ masked, kept }));
 });
 
 Deno.test("越界：只寫她有沒有回，不放她回的字——她引用了他的原話也帶不回聊天（#175 主審第 1 輪 P2）", () => {
