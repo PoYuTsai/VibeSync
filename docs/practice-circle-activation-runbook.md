@@ -133,7 +133,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-
 npx.cmd --yes supabase secrets set MOMENT_CIRCLE_DM_QUOTE_ENABLED=true --project-ref fcmwrmwdoqiqdnbisdpg
 ```
 
-- 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
+- 帶引用的聊天每一輪多兩次唯讀查詢（抽卡紀錄、她的貼文；這一場的關係列是別位她時不查，規格修訂四十八），跟原本的貼文記憶同時送，合計 1.5 秒；過了就當作沒有引用，聊天照常。不叫模型、不寫資料庫。
 - 查不到或對不上時，logs 有一行 `practice_circle_dm_quote_ignored`，只記原因（例如 `not_drawn`、`out_of_window`、`timeout`），不記鍵也不記貼文內容；`read_failed` 帶的錯誤訊息會先拿掉網址與 uuid、最多 160 字；用上時是 `practice_circle_dm_quote_applied`。教練提示與拆解卡的這兩行多一個 `mode`（`hint` 或 `debrief`），聊天的沒有。`read_failed` 或 `timeout` 一直出現，表示讀取有狀況，先關掉再查。教練提示與拆解卡另有 `generation_deadline`（時間不夠，不等引用）；`profile_mismatch`（這場的關係列是別位她）聊天、教練提示與拆解卡都會有（聊天從規格修訂四十八起）。「不記貼文內容」指這兩行 log。另外，放了貼文的那一發兩發都被守門打回、救不回來時，`ai_logs` 的失敗列只留模型、代碼與長度（`rawOmitted: "quoted_moment"`），不存候選原文；沒放貼文的失敗列照舊存原文。
 - 教練提示與拆解卡拿到新的產生權才查（重播已存的結果不查；限流擋下回 429 時查了也不等），最多等 1.5 秒，而且不吃模型的時間：只等到兩發都還拿得到完整的單發逾時為止，時間不夠就不等（`generation_deadline`）。沒等到就照常產生、不帶貼文。提示走 Sonnet，帶引用時每次多送約 240–675 tokens（引用列還掛著時多一則「這一輪例外」；規格 11A.4、修訂四十七）。
 
