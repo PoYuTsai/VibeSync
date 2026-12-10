@@ -774,6 +774,66 @@ Deno.test("旗標開、抽卡紀錄讀不到：warn 帶讀取錯誤，方便查"
   }]);
 });
 
+Deno.test("聊天：關係列是別位她（兩位他都抽過）→ 不查、不用引用，只記一行 profile_mismatch；同一位她時照用（比照提示與拆解卡，Eric 2026-12-09 決定）", async () => {
+  const other = "practice_girl_002";
+  const drawEvents = [{ profile_id: GIRL }, { profile_id: other }];
+  const mismatch: FakeOptions = {
+    ...BASE,
+    env: QUOTE_ON,
+    thread: { profile_id: other, memory_summary: "另一位她的舊記憶。" },
+    drawEvents,
+  };
+  const plain = await runChat(mismatch, chatBody());
+  const quoted = await runChat(mismatch, quoteBody());
+  assertEquals([plain.status, quoted.status], [200, 200], quoted.text);
+  assert(
+    quoted.warns.some((w) =>
+      w.event === "practice_relationship_thread_profile_mismatch"
+    ),
+    "handler 有認出角色不符",
+  );
+  // 聊天（含分類器，如果有叫到）的每一發、回應都跟沒帶引用時一樣。
+  assertEquals(
+    quoted.state.deepSeekCalls.map((c) => c.messages),
+    plain.state.deepSeekCalls.map((c) => c.messages),
+  );
+  assert(!chatPrompt(quoted).includes("herCircleOpening("));
+  assertEquals(quoted.text, plain.text);
+  // 不多讀資料庫：抽卡紀錄一次都沒讀，貼文只有原本的七天記憶那一次。
+  assertEquals(drawReads(quoted.state).length, 0);
+  assertEquals(
+    momentReads(quoted.state).map((c) => c.params),
+    momentReads(plain.state).map((c) => c.params),
+  );
+  assertEquals(quoteEvents(quoted), [{
+    level: "warn",
+    event: "practice_circle_dm_quote_ignored",
+    user: "user-1",
+    reason: "profile_mismatch",
+  }]);
+
+  // 對照：關係列就是這一位她時，同樣的引用照用（上面不是因為別的原因才沒用）。
+  const same = await runChat(
+    {
+      ...BASE,
+      env: QUOTE_ON,
+      thread: { profile_id: GIRL, memory_summary: "她的舊記憶。" },
+      drawEvents,
+    },
+    quoteBody(),
+  );
+  assertEquals(same.status, 200, same.text);
+  assert(
+    !same.warns.some((w) =>
+      w.event === "practice_relationship_thread_profile_mismatch"
+    ),
+  );
+  assert(chatPrompt(same).includes("herCircleOpening("));
+  assertEquals(quoteEvents(same).map((e) => e.event), [
+    "practice_circle_dm_quote_applied",
+  ]);
+});
+
 Deno.test("旗標開、引用的查詢卡住：1.5 秒後放行，聊天照常、沒有引用那段", async () => {
   const r = await runChat(
     {
