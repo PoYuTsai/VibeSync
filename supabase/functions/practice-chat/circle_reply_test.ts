@@ -819,6 +819,39 @@ Deno.test("欲望詞不算粗俗詞（#235）：不直接不回、不記越界�
   }
 });
 
+Deno.test("欲望詞加歧視貶稱、沒有別的粗話（#235 預審 P3-2，Bruce 選定照新的）：跟只有貶稱的一樣，公開敵意、直接不回、不記越界", () => {
+  for (const responder of [HER_RESPONDER, PASSERBY]) {
+    for (let i = 0; i < 20; i++) {
+      const over = {
+        responder,
+        replyId: uuid(i),
+        herStanding: responder.kind === "her"
+          ? { relationship: "flirt" as const, guarded: false }
+          : null,
+      };
+      // 只有貶稱的對照組；有欲望詞的整筆結果都要跟它一樣。
+      const slurOnly = plan({ ...over, text: "你這個母豬" });
+      assertEquals(
+        [
+          slurOnly.decision,
+          slurOnly.boundary,
+          slurOnly.publicHostile,
+          slurOnly.ai,
+        ],
+        ["ignore", false, true, null],
+        `${responder.kind} ${i}`,
+      );
+      for (const text of ["約炮嗎母豬", "今晚打 炮嗎母豬"]) {
+        assertEquals(
+          plan({ ...over, text }),
+          slurOnly,
+          `${text} ${responder.kind} ${i}`,
+        );
+      }
+    }
+  }
+});
+
 Deno.test("路人：決策閘拿名冊的 replyRate 與作息；說 reply 或 like 時 AI 列帶回應者、深度、顯示時刻；同一則重送結果不變", () => {
   const passerby = circlePasserby("pb_001")!;
   const decisions = new Set<string>();

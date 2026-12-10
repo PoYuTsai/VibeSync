@@ -306,7 +306,7 @@ Deno.test("越界：DB 沒記（他回她的留言、換成路人來回時只記
   assert(block.includes("你這個智障"));
 });
 
-Deno.test("越界：欲望詞（打炮、約炮、做愛…）跟送出時一樣先抽掉再判——模型在生活圈沒判越界的，原文照放、交給私訊的模型判；判了越界或還有別的粗話的，照舊不放（#235）", () => {
+Deno.test("越界：欲望詞（打炮、約炮、做愛…）跟送出時一樣先抽掉再判——模型在生活圈沒判越界的，原文照放、交給私訊的模型判；判了越界或還有別的粗話的，照舊不放；只多了歧視貶稱的跟只有貶稱的一樣，原文照放（#235）", () => {
   const picked = select([
     replyRow({
       post_key: postKey("2026-06-27"),
@@ -339,6 +339,14 @@ Deno.test("越界：欲望詞（打炮、約炮、做愛…）跟送出時一樣
   ]) as CircleFootprintReply[];
   assertEquals([judged.boundary, judged.userText], [true, null]);
   assert(!herCircleFootprintPrompt([judged]).includes("約炮"));
+
+  // 欲望詞加歧視貶稱、沒有別的粗話（預審 P3-2，Bruce 選定照新的）：抽掉欲望詞後只剩貶稱，跟只有
+  // 貶稱的一樣原文照放，交給私訊的模型判。
+  const [slur] = select([
+    replyRow({ user_body: "約炮嗎母豬" }),
+  ]) as CircleFootprintReply[];
+  assertEquals([slur.boundary, slur.userText], [false, "約炮嗎母豬"]);
+  assert(herCircleFootprintPrompt([slur]).includes("約炮嗎母豬"));
 });
 
 Deno.test("越界：只寫她有沒有回，不放她回的字——她引用了他的原話也帶不回聊天（#175 主審第 1 輪 P2）", () => {
