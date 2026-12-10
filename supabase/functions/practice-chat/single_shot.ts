@@ -49,6 +49,15 @@ export interface SingleShotArgs<T> {
    * 不會有，所以保險絲旗標未設時這條路徑逐位元組與接線前相同。
    */
   onUsage?: (usage: ClaudeUsage, model: string) => void;
+  /**
+   * system 的快取前綴，原樣交給每一發的 `callClaude`（#168 主審第 2 輪必修 2）。提示放了
+   * fresh 的私訊引用時，system 最後多一則「這一輪例外」；帶這一格，前面那段照舊掛快取、
+   * 跟一般提示共用，例外那則不進快取。
+   *
+   * **省略時完全不掛**：`callClaude` 收到的參數物件連 `systemCachePrefix` 這個 key 都不會
+   * 有，request 逐位元組與接線前相同。
+   */
+  systemCachePrefix?: string;
 }
 
 export interface SingleShotOutcome<T> {
@@ -123,6 +132,9 @@ export async function runSingleShot<T>(
         forcedTool: args.forcedTool,
         ...(args.onUsage
           ? { onUsage: (usage: ClaudeUsage) => args.onUsage!(usage, model) }
+          : {}),
+        ...(args.systemCachePrefix !== undefined
+          ? { systemCachePrefix: args.systemCachePrefix }
           : {}),
       });
       let result: T;

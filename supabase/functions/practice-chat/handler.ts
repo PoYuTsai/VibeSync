@@ -159,6 +159,7 @@ import {
   buildHintMessages,
   degradeStructuralHintCandidate,
   HINT_TOOL_SCHEMA,
+  hintSystemCachePrefix,
   hintTrustedFactualEvidence,
   parseHintResult,
 } from "./hint.ts";
@@ -392,8 +393,12 @@ function startCoachQuotedMomentLookup(opts: {
  * 與內容）。用不上時回 null，提示與拆解照常產生。
  *
  * 最多只等 `spareWaitMs`（主審第 1 輪 P2）：多等會讓模型可用的時間變短，帶了用不上的引用
- * 就可能從 200 變成 503。等不到就記 `generation_deadline`、當作沒有引用。已經查完的結果
- * 不用等，`spareWaitMs` 是 0 也照用：計時器是巨任務，排在已完成的查詢後面。
+ * 就可能從 200 變成 503。等不到就記 `generation_deadline`、當作沒有引用。
+ *
+ * `spareWaitMs` 是 0 時一刻都不讓出（主審第 2 輪必修 1）：不排計時器。0 毫秒的計時器也是
+ * 巨任務，時鐘會往前走；剩餘時間剛好等於模型起跑門檻（3 秒）時，多走 1 毫秒兩發就都跳過、
+ * 回 503。已經查完的結果照用：`Promise.race` 當場看查詢的狀態，查完了它的回呼先排進去、
+ * 先解決；還沒查完就是排在後面的「到時了」先解決。兩邊都只是微任務，時鐘不走。
  * 沒有查詢時呼叫端直接當作 null、不呼叫這裡（主審第 1 輪 P3：不多讓出一次）。
  */
 async function settleCoachQuotedMoment(
@@ -405,18 +410,23 @@ async function settleCoachQuotedMoment(
     spareWaitMs: number;
   },
 ): Promise<QuotedMoment | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const outOfTime = new Promise<QuotedMomentResult>((resolve) => {
-    timer = setTimeout(
-      () => resolve({ ok: false, reason: "generation_deadline" }),
-      opts.spareWaitMs,
-    );
-  });
+  const outOfTimeResult: QuotedMomentResult = {
+    ok: false,
+    reason: "generation_deadline",
+  };
   let result: QuotedMomentResult;
-  try {
-    result = await Promise.race([lookup, outOfTime]);
-  } finally {
-    clearTimeout(timer);
+  if (opts.spareWaitMs <= 0) {
+    result = await Promise.race([lookup, Promise.resolve(outOfTimeResult)]);
+  } else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outOfTime = new Promise<QuotedMomentResult>((resolve) => {
+      timer = setTimeout(() => resolve(outOfTimeResult), opts.spareWaitMs);
+    });
+    try {
+      result = await Promise.race([lookup, outOfTime]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   if (result.ok) {
     logInfo("practice_circle_dm_quote_applied", {
@@ -3925,14 +3935,19 @@ export function createPracticeChatHandler(
           // Phase 4.1：只有旗標 `on` 才進 prompt。shadow 仍會算（下面的
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
-          // PR-9b：查到引用才帶；沒有時兩個都不放（連 key 都不放），prompt 逐位元組不變。
+          // PR-9b：查到引用才帶；沒有時三個都不放（連 key 都不放），prompt 逐位元組不變。
+          // 不是 fresh 時 task 與 replyOverride 是 null，不多任務、也不多那則 system。
           ...(hintQuotedPost !== null
             ? {
               quotedPostEvidence: hintQuotedPost.evidence,
               quotedPostTask: hintQuotedPost.task,
+              quotedPostReplyOverride: hintQuotedPost.replyOverride,
             }
             : {}),
         });
+        // #168 主審第 2 輪必修 2：多了「這一輪例外」那則 system 時，前面那則（＝一般提示的
+        // 整段 system）照舊掛快取、跟一般提示共用；沒有時是 undefined，下面連 key 都不放。
+        const hintCachePrefix = hintSystemCachePrefix(baseHintMessages);
         const hintFactualEvidence = hintTrustedFactualEvidence({
           profile: request.profile,
           practiceMode: request.practiceMode,
@@ -4034,6 +4049,9 @@ export function createPracticeChatHandler(
             // 傳給 `callClaude`，這條路徑逐位元組與接線前相同。
             ...(costFuseBudgetUsd !== null
               ? { onUsage: addAnthropicSpend }
+              : {}),
+            ...(hintCachePrefix !== undefined
+              ? { systemCachePrefix: hintCachePrefix }
               : {}),
             // 機械守門全套照舊：parseHintResult（結構/長度/守門詞表/接地/事實
             // ledger/白話 repair）＋server-authored decision 可建構性。丟錯＝該發

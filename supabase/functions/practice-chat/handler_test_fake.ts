@@ -77,6 +77,11 @@ export interface FakeOptions {
   claudeUsageBeforeError?: boolean;
   monotonicNowValues?: ReadonlyArray<number>;
   /**
+   * 自訂時鐘，有給就蓋過 `monotonicNowValues`。給「時鐘要跟著有沒有跑過計時器走」的
+   * 測試用（#168 主審第 2 輪必修 1：剩餘時間剛好等於模型起跑門檻）。
+   */
+  monotonicNow?: () => number;
+  /**
    * Phase 5 WP2 成本保險絲：`practice_chat_daily_cost` 的當日起始累計（USD）。
    * fake 內部**有狀態**——`increment_practice_chat_daily_cost` 會就地累加，
    * 同一個 fake 連打兩輪就能重現「第一輪燒斷、第二輪被降級」。
@@ -741,14 +746,16 @@ export function makeFake(options: FakeOptions = {}) {
         return "";
       },
       now: () => NOW,
-      monotonicNow: options.monotonicNowValues
-        ? () => {
-          const values = options.monotonicNowValues!;
-          const value = values[Math.min(monotonicNowIndex, values.length - 1)];
-          monotonicNowIndex += 1;
-          return value;
-        }
-        : undefined,
+      monotonicNow: options.monotonicNow ??
+        (options.monotonicNowValues
+          ? () => {
+            const values = options.monotonicNowValues!;
+            const value =
+              values[Math.min(monotonicNowIndex, values.length - 1)];
+            monotonicNowIndex += 1;
+            return value;
+          }
+          : undefined),
       randomUUID: () => options.randomUUID ?? "generation-token-1",
       waitUntil: (task) => state.backgroundTasks.push(task),
       telemetryPersistTimeoutMs: options.aiLogsNeverCompletes ? 5 : undefined,
