@@ -80,6 +80,9 @@
 #   不寫檔；也放在 tools/，不會觸發 Edge 部署。
 # - practice-chat 的 log：logger_test.ts 驗 error、message、failureClass 這三個放錯誤字串的欄位，記之前
 #   先把網址與 uuid 換掉、最多 160 字；其他欄位（例如 sessionId）與沒有要換的 log 逐位元組不變。
+# - practice-chat/claude_test.ts 守 Claude 呼叫（stub fetch，不連網）：Messages API 的形狀、prompt 快取，以及
+#   HTTP 200 但內容是空的（`claude_empty_body`）或不是 JSON（`claude_invalid_json`）時只丟固定代碼。規格修訂
+#   四十九加入；在那之前 claude.ts 在 CI 沒有守門（修訂四十六加的兩條測試也在這支，之前只在本機跑）。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -154,6 +157,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_user_layer_migration_source_test.ts \
   supabase/functions/practice-chat/circle_retention_migration_source_test.ts \
   supabase/functions/practice-chat/circle_cost_test.ts \
+  supabase/functions/practice-chat/claude_test.ts \
   supabase/functions/practice-chat/deepseek_test.ts \
   supabase/functions/practice-chat/circle_store_test.ts \
   supabase/functions/practice-chat/circle_thread_plan_test.ts \
