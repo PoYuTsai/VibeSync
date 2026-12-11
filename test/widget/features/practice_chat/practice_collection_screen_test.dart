@@ -1611,6 +1611,49 @@ void main() {
       expect(controller.lockQuotaCalls, 1);
       expect(find.text(_drawUsedUpTopTier), findsOneWidget);
     });
+
+    // 主審第 1 輪順手：只測過 A 的 refresh() 晚回；A 的「第一次」讀取晚回也要測。
+    for (final aFails in [false, true]) {
+      testWidgets(
+          'A 的第一次讀取卡住、先換成 B 並讀到 B 的，A 的才${aFails ? '失敗' : '回來'}：'
+          '主人、格子、狀態列都維持 B 的', (tester) async {
+        final a = Completer<PracticeInvokeResponse>();
+        final api = _CollectionTimeoutApi([
+          () => a.future,
+          () async => _collectionOf(
+                const {'practice_girl_002', 'practice_girl_003'},
+              ),
+        ]);
+        await pumpAsA(tester, gatedApp(api));
+        expect(find.byKey(loadingKey), findsOneWidget, reason: 'A 的卡在半路');
+
+        await switchToB(tester);
+        await tester.pump();
+        expect(countText(tester), '2');
+        expect(find.byKey(loadingKey), findsNothing);
+
+        a.complete(
+          aFails
+              ? const PracticeInvokeResponse(status: 500, data: {})
+              : _collectionOf(const {'practice_girl_001'}),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(countText(tester), '2', reason: '不是 A 的 1 位');
+        expect(find.byKey(aliceLocked), findsOneWidget,
+            reason: 'A 的 Alice 不會跑進 B 的格子');
+        expect(find.byKey(errorKey), findsNothing,
+            reason: 'A 晚到的失敗不算 B 的');
+        expect(find.byKey(loadingKey), findsNothing);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(PracticeCollectionScreen)),
+        );
+        expect(
+          container.read(practiceCurrentCollectionProvider).value?.owner,
+          'user-b',
+        );
+      });
+    }
   });
 
   // practice_girl_001 = Alice（slow_worker → N）

@@ -610,6 +610,44 @@ void main() {
           {'practice_girl_030'});
     });
 
+    // 主審第 1 輪順手：只測過重整晚回；第一次讀取晚回（成功、失敗）也要測。
+    for (final aFails in [false, true]) {
+      test('A 的第一次讀取卡住、換成 B 並讀到 B 的，A 的才${aFails ? '失敗' : '回來'}：維持 B 的、沒有錯誤',
+          () async {
+        final a = Completer<Set<String>>();
+        final api = _GatedCollectionApi([
+          a.future,
+          Future.value({'practice_girl_030'}),
+        ]);
+        final owners = StreamController<String?>();
+        addTearDown(owners.close);
+        final container = makeContainer(api: api, owners: owners.stream);
+        final sub =
+            container.listen(practiceCurrentCollectionProvider, (_, __) {});
+        addTearDown(sub.close);
+
+        owners.add('user-a');
+        await pumpEventQueue();
+        owners.add('user-b');
+        await pumpEventQueue();
+        expect(container.read(practiceUnlockedProfileIdsProvider),
+            {'practice_girl_030'});
+
+        if (aFails) {
+          a.completeError(Exception('boom'));
+        } else {
+          a.complete({'practice_girl_004'});
+        }
+        await pumpEventQueue();
+        final current = container.read(practiceCurrentCollectionProvider);
+        expect(current.value?.owner, 'user-b');
+        expect(current.hasError, isFalse);
+        expect(current.isLoading, isFalse);
+        expect(container.read(practiceUnlockedProfileIdsProvider),
+            {'practice_girl_030'});
+      });
+    }
+
     group('practiceCollectionForOwner', () {
       const a = PracticeCollection(
           owner: 'user-a', profileIds: {'practice_girl_004'});
