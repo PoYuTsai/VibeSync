@@ -99,7 +99,16 @@ export interface FakeOptions {
 }
 
 export interface FakeState {
-  selects: Array<{ table: string; columns: string }>;
+  selects: Array<{
+    table: string;
+    columns: string;
+    /**
+     * 這次查詢鏈上的篩選條件，照呼叫順序（#179）：`.eq(欄位, 值)` 記成 `[欄位, 值]`，
+     * `.not(欄位, 運算子, 值)` 記成 `[欄位, { not: 運算子, value: 值 }]`。條件是 `select()`
+     * 之後才鏈上去的，所以這一筆推進 `selects` 時還是空的，查詢鏈跑完才完整。
+     */
+    filters: Array<[string, unknown]>;
+  }>;
   inserts: Array<{ table: string; values: Record<string, unknown> }>;
   updates: Array<
     {
@@ -315,7 +324,8 @@ export function makeFake(options: FakeOptions = {}) {
           });
         },
         select(columns: string) {
-          state.selects.push({ table, columns });
+          const filters: Array<[string, unknown]> = [];
+          state.selects.push({ table, columns, filters });
           function selectResult() {
             if (table === "practice_profile_draw_events") {
               return Promise.resolve(
@@ -331,10 +341,12 @@ export function makeFake(options: FakeOptions = {}) {
           }
           // deno-lint-ignore no-explicit-any
           const builder: any = {
-            eq(_column: string, _value: unknown) {
+            eq(column: string, value: unknown) {
+              filters.push([column, value]);
               return builder;
             },
-            not(_column: string, _operator: string, _value: unknown) {
+            not(column: string, operator: string, value: unknown) {
+              filters.push([column, { not: operator, value }]);
               return Promise.resolve(
                 options.freeTrialReadError
                   ? {

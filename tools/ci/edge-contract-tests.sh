@@ -85,6 +85,9 @@
 #   HTTP 200 但內容是空的（`claude_empty_body`）或不是 JSON（`claude_invalid_json`）時只丟固定代碼。規格修訂
 #   四十九加入；這支之前不在清單裡，請求形狀、快取、讀內容時逾時這幾條（含修訂四十六加的兩條）之前只在本機
 #   跑。`claude_invalid_json` 本來就有清單裡的 circle_footprint_handler_test.ts 用真的 callClaude 驗。
+# - practice-chat 的資料庫替身 handler_test_fake.ts 開始記下 select 的 `.eq()`／`.not()` 條件（#179）。用到它的
+#   cost_fuse_handler_test.ts（Phase 5 WP2 成本保險絲在 handler 裡的接線）與 memory_summary_test.ts（WP3 拆解卡
+#   寫回記憶摘要）從這張起也進清單；之前這兩支不在清單裡，只在本機跑。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -183,6 +186,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_footprint_memory_test.ts \
   supabase/functions/practice-chat/circle_footprint_handler_test.ts \
   supabase/functions/practice-chat/circle_footprint_flag_off_golden_test.ts \
+  supabase/functions/practice-chat/cost_fuse_handler_test.ts \
+  supabase/functions/practice-chat/memory_summary_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
