@@ -6154,7 +6154,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('「最近練習」換到另一場：她那則分好幾顆泡的話整則直接顯示，不重播逐顆跳出', (tester) async {
+    testWidgets('「最近練習」換到一樣長的另一場：她那則分好幾顆泡的話整則直接顯示，不重播逐顆跳出', (tester) async {
       await repo.save(PracticeSession(
         id: 'open-old',
         createdAt: DateTime(2026, 12, 9, 8),
