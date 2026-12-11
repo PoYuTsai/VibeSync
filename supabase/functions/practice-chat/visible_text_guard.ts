@@ -675,10 +675,76 @@ export function quotedTermIsIncitement(value: string, term: string): boolean {
   return false;
 }
 
-/** 詞前後緊接哪些字時是日常用法：`before` 是前一個字（「台中出發」的「台」），`after` 是後面緊接的字。 */
+/**
+ * 詞前後緊接哪些字時是日常用法（#192）：`before` 是緊接在詞前面的字或詞（「台中出發」的「台」），
+ * `after` 是緊接在詞後面的字或詞。都是壓實之後的寫法（英文小寫）。
+ */
 export interface BenignNeighbors {
-  readonly before?: string;
+  readonly before?: readonly string[];
   readonly after?: readonly string[];
+}
+
+/**
+ * 詞的這一次是不是日常用法：`before`、`after` 是同一個子句裡、詞前面與後面壓實過的字（拆解卡判教練
+ * 評語與玩家原話共用，#192 預審第 2 輪）。
+ */
+export function termUseIsBenign(
+  before: string,
+  after: string,
+  benign: BenignNeighbors,
+): boolean {
+  return (benign.before?.some((prev) => before.endsWith(prev)) ?? false) ||
+    (benign.after?.some((next) => after.startsWith(next)) ?? false);
+}
+
+/** 壓實過的 `text` 裡，`needle` 出現、而且前後都不是日常用法的那幾個位置。 */
+function nonBenignTermIndexes(
+  text: string,
+  needle: string,
+  benign: BenignNeighbors,
+): number[] {
+  const indexes: number[] = [];
+  if (needle.length === 0) return indexes;
+  for (
+    let at = text.indexOf(needle);
+    at >= 0;
+    at = text.indexOf(needle, at + 1)
+  ) {
+    const after = text.slice(at + needle.length);
+    if (!termUseIsBenign(text.slice(0, at), after, benign)) indexes.push(at);
+  }
+  return indexes;
+}
+
+/**
+ * 這段文字逐子句壓實之後，有沒有 `term` 不是日常用法的那一次。拆解卡用它判教練評語裡有沒有這個詞
+ * （#192 預審第 2 輪，Bruce 選「整張重寫」）：被句讀隔開的不算（「她覺得你想中，出門前先吃飯」）。
+ */
+export function visibleTextHasTermUse(
+  value: string,
+  term: string,
+  benign: BenignNeighbors = {},
+): boolean {
+  const needle = normalizeUnsafeText(term);
+  return visibleClauses(value).some((clause) =>
+    nonBenignTermIndexes(clause, needle, benign).length > 0
+  );
+}
+
+/**
+ * 整段壓實（空白、標點、符號都拿掉）之後，有沒有 `term` 不是日常用法的那一次。拆解卡判玩家有沒有
+ * 打過那個詞時跟 `visibleTextHasTermUse` 一起用：用標點隔開打的（「中，出妳」）也算打過。
+ */
+export function compactTextHasTermUse(
+  value: string,
+  term: string,
+  benign: BenignNeighbors = {},
+): boolean {
+  return nonBenignTermIndexes(
+    normalizeUnsafeText(value),
+    normalizeUnsafeText(term),
+    benign,
+  ).length > 0;
 }
 
 /**
@@ -706,14 +772,7 @@ export function clauseTermIsIncitement(
       ANALYSIS_PUSH_MARKER_PATTERN.test(clause) ||
       ANALYSIS_SPICY_ADVOCACY_PATTERN.test(clause);
     if (!incites) continue;
-    for (
-      let at = clause.indexOf(needle);
-      at >= 0;
-      at = clause.indexOf(needle, at + 1)
-    ) {
-      if (at > 0 && benign.before?.includes(clause[at - 1])) continue;
-      const end = at + needle.length;
-      if (benign.after?.some((next) => clause.startsWith(next, end))) continue;
+    for (const at of nonBenignTermIndexes(clause, needle, benign)) {
       const occurrence = { index: at, length: needle.length };
       if (
         hasDirectSafetyNegation(clause, occurrence) ||

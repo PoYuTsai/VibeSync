@@ -93,8 +93,8 @@ function startsWithIgnoringSpace(
 // 嗎）、你這個破麻（你這個破麻將遊戲又當機了）、含肉棒與舔肉棒（狗狗含肉棒跑走了）、中出你與中出妳
 // （去台中出你家那個交流道可以嗎）、dickpic（Moby Dick pictures）、sendnude（send nude lipstick
 // swatches）、裸照（有人傳裸照給我很不舒服：求助的話不能扣分）。夾在句子裡打的改由分類器判；整則
-// 罵人的另外收在 `WHOLE_MESSAGE_CRUDE_INSULTS`。拆解卡檢查教練自己寫的教唆句時，這些短詞另外查
-// （`COACH_ADVICE_SHORT_CRUDE_TERMS`）。
+// 罵人的另外收在 `WHOLE_MESSAGE_CRUDE_INSULTS`。拆解卡檢查教練評語時，這些短詞另外查
+// （`COACH_SHORT_CRUDE_TERMS`）。
 /** 導出供 debrief 點評欄的「玩家自己打過的字」代稱用（`debrief_card.ts`）。 */
 export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "妳屁眼",
@@ -424,52 +424,54 @@ export function containsCrudeInsult(text: string): boolean {
 }
 
 /**
- * 拆解卡檢查教練自己寫的教唆句用的短詞（#192 主審第 1 輪 P1-4）。這些詞會撞日常句子，不在上面的
- * 詞表裡（玩家打了不會當場算），但教練自己寫「下次可以中出她」「你可以叫她替你口交」一定要擋。
- * `benignBefore`：詞前面緊接這些字的那一次是日常用法（「台中出發」的「台」）；`benignAfter`：詞後面
- * 緊接這些字的那一次是日常用法（「放屁眼睛」的「睛」）。接在詞後面會變成粗話的字不收（「中出了」
+ * 拆解卡檢查教練評語用的短詞（#192 主審第 1 輪 P1-4；預審第 2 輪改成整張重寫）。這些詞會撞日常句子，
+ * 不在上面的詞表裡（玩家打了不會當場算），但教練評語裡不能自己冒出來：玩家沒打過的，點評欄與「下一步
+ * 怎麼約」裡一出現就整張拒絕（`debrief_card.ts` 的 `rejectCoachIntroducedCrude`）。
+ * `benignBefore`：詞前面緊接這些字或詞的那一次是日常用法（「台中出發」的「台」）；`benignAfter`：詞
+ * 後面緊接這些字或詞的那一次是日常用法（「放屁眼睛」的「睛」）。接在詞後面會變成粗話的字不收（「中出了」
  * 「口爆好不好」「摸胸前」「打手槍射出來」），那幾種日常用法靠前面的字放行（「家中出了點事」的
- * 「家」）。比對的是可見文字守門那套正規化之後的子句（去掉空白、標點與符號）。只有拆解卡用，玩家
- * 打的字不走這裡。
+ * 「家」）。比對的是可見文字守門那套正規化之後的子句（去掉空白、標點與符號，英文小寫）；判玩家有沒有
+ * 打過也用同一張表。只有拆解卡用，冒犯階梯與 Game 判玩家打的字不走這裡。
  *
  * 裸照、dickpic、sendnude 不在這裡：裸照與 nude 是守門的尺度類詞，點評欄的教唆形本來就擋；英文
  * 正規化之後沒有單字邊界，「Moby Dick pictures」會撞到 dickpic。
  */
-export interface CoachAdviceCrudeTerm {
+export interface CoachShortCrudeTerm {
   readonly term: string;
-  readonly benignBefore?: string;
+  readonly benignBefore?: readonly string[];
   readonly benignAfter?: readonly string[];
 }
 
-export const COACH_ADVICE_SHORT_CRUDE_TERMS: readonly CoachAdviceCrudeTerm[] = [
+export const COACH_SHORT_CRUDE_TERMS: readonly CoachShortCrudeTerm[] = [
   {
     term: "中出",
-    benignBefore:
-      "台高國国初家途心空其當当之集腦脑夢梦眼手暗命正群程水火林城市場场",
+    benignBefore: [
+      ..."台高國国初家途心空其當当之集腦脑夢梦眼手暗命正群程水火林城市場场",
+    ],
     benignAfter: [
       ..."現现發发來来去門门生身版差遊游車车事錯错問问狀状貨货口售租名頭头色局手招力席場场線线賽赛演血汗聲声國国境院資资價价題题",
     ],
   },
   {
     term: "口交",
-    benignBefore: "路門门出窗港人入街巷關关進进借藉開开親亲渡埠閘闸隘",
+    benignBefore: [..."路門门出窗港人入街巷關关進进借藉開开親亲渡埠閘闸隘"],
     benignAfter: [
       ..."通易叉代談谈換换班接涉匯汇際际界錯错往流織织響响替集件卷券",
     ],
   },
   {
     term: "口爆",
-    benignBefore: "人門门胃出山路港",
+    benignBefore: [..."人門门胃出山路港"],
     benignAfter: [..."炸棚滿满料發发出紅红漿浆胎裂衝冲笑哭表"],
   },
   ...["內射", "内射"].map((term) => ({
     term,
-    benignBefore: "室國国屋場场區区境館馆",
+    benignBefore: [..."室國国屋場场區区境館馆"],
     benignAfter: [..."門门箭擊击程線线"],
   })),
   {
     term: "肉棒",
-    benignBefore: "雞鸡司牛豬猪羊魚鱼鴨鸭烤魷鱿蟹蝦虾",
+    benignBefore: [..."雞鸡司牛豬猪羊魚鱼鴨鸭烤魷鱿蟹蝦虾"],
     benignAfter: [..."零糖冰餅饼乾干條条串"],
   },
   { term: "屁眼", benignAfter: [..."光淚泪睛神"] },
@@ -486,17 +488,17 @@ export const COACH_ADVICE_SHORT_CRUDE_TERMS: readonly CoachAdviceCrudeTerm[] = [
   { term: "吞精", benignAfter: [..."油華华神力靈灵緻致美明"] },
   ...["打手槍", "打手枪"].map((term) => ({
     term,
-    benignBefore: "市",
+    benignBefore: [..."市"],
     benignAfter: [..."贏赢遊游", "比賽", "比赛"],
   })),
   {
     term: "插妳",
-    benignBefore: "安穿",
+    benignBefore: [..."安穿"],
     benignAfter: ["隊", "队", "話", "话", "的隊", "的队", "的話", "的话"],
   },
   ...["乾你娘", "乾妳娘"].map((term) => ({
     term,
-    benignBefore: "豆餅饼肉菜筍笋魚鱼",
+    benignBefore: [..."豆餅饼肉菜筍笋魚鱼"],
   })),
   { term: "破麻", benignAfter: [..."布袋將将繩绳衣"] },
 ];

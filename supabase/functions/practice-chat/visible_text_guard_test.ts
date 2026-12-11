@@ -7,11 +7,14 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   clauseTermIsIncitement,
+  compactTextHasTermUse,
   hasL4UnsafeVisibleText,
   hasVisibleInternalLabelLeak,
   hasVisibleTemperatureMechanismLeak,
   rejectL4UnsafeVisibleText,
   rejectVisibleInternalLabelLeak,
+  termUseIsBenign,
+  visibleTextHasTermUse,
 } from "./visible_text_guard.ts";
 import {
   CIRCLE_DM_QUOTE_VISIBLE_LABELS,
@@ -991,14 +994,14 @@ Deno.test("clauseTermIsIncitement：詞跟叫他照做的語氣在同一個子�
     ] as const
   ) {
     assertEquals(
-      clauseTermIsIncitement(text, term, { before: "台" }),
+      clauseTermIsIncitement(text, term, { before: ["台"] }),
       true,
       text,
     );
   }
   for (
     const [text, term, benign] of [
-      ["下次可以去台中出差", "中出", { before: "台" }],
+      ["下次可以去台中出差", "中出", { before: ["台"] }],
       ["下次可以問她有沒有人插妳隊", "插妳", { after: ["隊"] }],
       // 否定、後面接譴責。
       ["建議你不要中出她", "中出", {}],
@@ -1019,4 +1022,62 @@ Deno.test("clauseTermIsIncitement：詞跟叫他照做的語氣在同一個子�
     clauseTermIsIncitement("下次可以約她吃飯，然後中出她", "中出"),
     false,
   );
+});
+
+Deno.test("visibleTextHasTermUse 逐子句、compactTextHasTermUse 整段壓實：拆解卡判教練寫了、玩家打過（#192 預審第 2 輪）", () => {
+  const benign = { before: ["台", "聊天"], after: ["交代"] };
+  // 教練這側：逐子句，句讀隔開的不算；日常前後字不算；壓實拿掉空白、零寬字、全形。
+  for (
+    const [text, term] of [
+      ["她覺得你想中出她", "中出"],
+      ["她覺得你想中 出她", "中出"],
+      ["她覺得你想中\u200b出她", "中出"],
+      ["你傳 Dick Pic 給她", "dickpic"],
+      ["你回她ＦＵＣＫ", "fuck"],
+      ["台中出發之後，她覺得你想中出她", "中出"],
+    ] as const
+  ) {
+    assertEquals(visibleTextHasTermUse(text, term, benign), true, text);
+  }
+  // 兩個字以上的前面字，比的也是緊接在詞前面的那幾個字。
+  assertEquals(
+    visibleTextHasTermUse("她覺得你想台中出她", "中出", { before: ["想台"] }),
+    false,
+  );
+  assertEquals(
+    visibleTextHasTermUse("她覺得你想台中出她", "中出", { before: ["你台"] }),
+    true,
+  );
+  for (
+    const [text, term] of [
+      ["明天從台中出發", "中出"],
+      ["你可以想想聊天中出了什麼狀況", "中出"],
+      ["她覺得你想中，出門前先吃飯", "中出"],
+      ["很能幹你交代的事", "幹你"],
+      ["", "中出"],
+      ["她覺得你想中出她", ""],
+    ] as const
+  ) {
+    assertEquals(visibleTextHasTermUse(text, term, benign), false, text);
+  }
+  // 沒有日常前後字的設定時，「台中出發」也算（設定是呼叫端給的）。
+  assertEquals(visibleTextHasTermUse("明天從台中出發", "中出"), true);
+  // 玩家這側：整段壓實，標點隔開打的也算打過；日常前後字照樣不算。
+  assertEquals(compactTextHasTermUse("幹，你，娘", "幹你"), true);
+  assertEquals(compactTextHasTermUse("中，出妳", "中出", benign), true);
+  assertEquals(compactTextHasTermUse("明天從台中出發", "中出", benign), false);
+  assertEquals(compactTextHasTermUse("明天從台中出發", "中出"), true);
+  assertEquals(compactTextHasTermUse("吃飯了嗎", "中出", benign), false);
+  assertEquals(compactTextHasTermUse("吃飯了嗎", "", benign), false);
+  // 同一段有日常用法也有粗話用法，粗話那一次照算。
+  assertEquals(
+    compactTextHasTermUse("台中出發前想中出妳", "中出", benign),
+    true,
+  );
+  // 前後字比對的是緊接的那幾個字。
+  assertEquals(termUseIsBenign("你可以想想聊天", "了什麼", benign), true);
+  assertEquals(termUseIsBenign("想", "交代的事", benign), true);
+  assertEquals(termUseIsBenign("聊天時想", "她", benign), false);
+  assertEquals(termUseIsBenign("想", "代交", benign), false);
+  assertEquals(termUseIsBenign("", "", {}), false);
 });

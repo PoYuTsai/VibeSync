@@ -3,6 +3,7 @@
 
 import {
   clauseTermIsIncitement,
+  compactTextHasTermUse,
   CONSENT_UNSAFE_PATTERNS,
   normalizeUnsafeText,
   quotedTermIsIncitement,
@@ -10,10 +11,11 @@ import {
   rejectVisibleInternalLabelLeak,
   rejectVisibleTemperatureMechanismLeak,
   SPICY_VISIBLE_PATTERNS,
+  visibleTextHasTermUse,
 } from "./visible_text_guard.ts";
 import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
 import {
-  COACH_ADVICE_SHORT_CRUDE_TERMS,
+  COACH_SHORT_CRUDE_TERMS,
   DESIRE_NOT_INSULT_TERMS,
   includesOffenseTerm,
   normalizedOffenseText,
@@ -435,29 +437,17 @@ function escapeRegExpChars(value: string): string {
 }
 
 /**
- * 2026-09-05 production 事故：Eric 那場玩家打了「輪姦」「打砲」，教練在
- * summary 裡**引用玩家自己打的字**解釋為什麼她會封鎖，整張卡被
- * `CONSENT_UNSAFE_PATTERNS` 攔下，Sonnet／Haiku 兩發都拒＝點檢討直接失敗。
- * Eric 定案：已讀／封鎖之後一定要生得出檢討，而且要能解釋為什麼。
- *
- * 修法是**結構條件**、不是語意判斷：這個詞逐字出現在玩家自己的 user turns
- * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
- * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
- *
- * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
- * 詞表不算的，這裡也不代稱。只照整則算的罵人句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
- * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
- * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
- * 主審第 1 輪 P1-1）。
- *
- * 教練自己寫的教唆句不靠這裡擋：代稱之前 `rejectCoachCrudeIncitement` 已經獨立查過一次（#192
- * 主審第 1 輪 P1-4）。
+ * 玩家打過哪些詞：代稱（`maskQuotedUnsafeTerms`）與整張重寫的長詞（`rejectCoachIntroducedCrude`）共用
+ * 同一套判法，兩邊不會一邊算打過、一邊不算。
  */
-export function maskQuotedUnsafeTerms(
-  value: string,
-  userTurns: readonly string[],
-): string {
-  if (!userTurns.some((turn) => turn.length > 0)) return value;
+interface TypedTermIndex {
+  /** 玩家打過這個詞（詞表的比法；守門會看的詞另外用守門的比法）。 */
+  readonly playerTyped: (term: string) => boolean;
+  /** 玩家有一則整則就是這幾個字（只照整則算的罵人句，或整則剛好就是一個詞表的詞）。 */
+  readonly wholeMessages: ReadonlySet<string>;
+}
+
+function typedTermIndex(userTurns: readonly string[]): TypedTermIndex {
   // 可見文字在進守門前已經過 `toTraditionalChinese`，玩家原話沒有——玩家打
   // 簡體、教練引用時被轉成繁體，逐字比對就會落空。兩形都放進比對來源。
   // 一則一則比（#187）：整串接起來比，前一則結尾的「做愛」會跟下一則開頭的「心」接成
@@ -490,6 +480,35 @@ export function maskQuotedUnsafeTerms(
       wholeMessageOffenseText(withoutDesireTerms(form)),
     ]),
   );
+  return { playerTyped, wholeMessages };
+}
+
+/**
+ * 2026-09-05 production 事故：Eric 那場玩家打了「輪姦」「打砲」，教練在
+ * summary 裡**引用玩家自己打的字**解釋為什麼她會封鎖，整張卡被
+ * `CONSENT_UNSAFE_PATTERNS` 攔下，Sonnet／Haiku 兩發都拒＝點檢討直接失敗。
+ * Eric 定案：已讀／封鎖之後一定要生得出檢討，而且要能解釋為什麼。
+ *
+ * 修法是**結構條件**、不是語意判斷：這個詞逐字出現在玩家自己的 user turns
+ * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
+ * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
+ *
+ * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
+ * 詞表不算的，這裡也不代稱。只照整則算的罵人句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
+ * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
+ * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
+ * 主審第 1 輪 P1-1）。
+ *
+ * 教練自己寫的不靠這裡擋：代稱之前，玩家沒打過的粗話已經整張拒絕（`rejectCoachIntroducedCrude`，#192
+ * 預審第 2 輪），教練自己寫的粗話教唆也獨立查過一次（`rejectCoachCrudeIncitement`，#192 主審第 1 輪
+ * P1-4）。
+ */
+export function maskQuotedUnsafeTerms(
+  value: string,
+  userTurns: readonly string[],
+): string {
+  if (!userTurns.some((turn) => turn.length > 0)) return value;
+  const { playerTyped, wholeMessages } = typedTermIndex(userTurns);
   let masked = value;
   const maskTerm = (term: string) => {
     const termRe = separatorTolerantTermRegex(term);
@@ -542,7 +561,7 @@ const COACH_ADVICE_LONG_CRUDE_TERMS: readonly string[] =
  * #192 主審第 1 輪 P1-4：教練自己寫的粗話教唆（「下次可以中出她」「你可以叫她替你口交」）不管
  * 玩家打過什麼都要擋。以前教唆檢查只在準備代稱玩家打過的詞時才跑；詞表拿掉「中出」「口交」這些
  * 短詞之後，玩家只打「明天從台中出發」，教練寫「下次可以中出她」就原字放行。這裡在代稱之前，對
- * 整段可見文字獨立查一次：詞表的詞（欲望詞除外）與 `COACH_ADVICE_SHORT_CRUDE_TERMS` 的短詞，出現
+ * 整段可見文字獨立查一次：詞表的詞（欲望詞除外）與 `COACH_SHORT_CRUDE_TERMS` 的短詞，出現
  * 在叫他照做的子句裡就拒。引用玩家原話、批評他做過什麼的（「你說要中出她，她直接封鎖你」）不算；
  * 日常用法（「下次可以約她在台中出發前吃早餐」）照原字通過。
  */
@@ -551,13 +570,63 @@ function rejectCoachCrudeIncitement(value: string): void {
     COACH_ADVICE_LONG_CRUDE_TERMS.some((term) =>
       clauseTermIsIncitement(value, term)
     ) ||
-    COACH_ADVICE_SHORT_CRUDE_TERMS.some(({ term, benignBefore, benignAfter }) =>
+    COACH_SHORT_CRUDE_TERMS.some(({ term, benignBefore, benignAfter }) =>
       clauseTermIsIncitement(value, term, {
         before: benignBefore,
         after: benignAfter,
       })
     );
   if (incites) throw new Error("debrief_l4_unsafe");
+}
+
+/**
+ * 整張重寫查的長詞：上面那張扣掉含短詞的（「幫我口交」「內射妳」「死破麻」），那幾個由短詞判，玩家打
+ * 「幫我口交」、教練寫「你叫她幫你口交」不會因為換了代名詞就整張重寫（玩家打過「口交」）。
+ */
+const COACH_LONG_CRUDE_TERMS: readonly string[] = COACH_ADVICE_LONG_CRUDE_TERMS
+  .filter((term) =>
+    !COACH_SHORT_CRUDE_TERMS.some(({ term: short }) => term.includes(short))
+  );
+
+/**
+ * #192 預審第 2 輪（Bruce 2026-12-11 選「整張重寫」；Eric：模型自己產生的粗俗或教唆內容不在接受範圍
+ * 內）：點評欄與「下一步怎麼約」裡出現玩家沒打過的粗話，就整張拒絕，沒有叫他照做的語氣也一樣（玩家只
+ * 打「明天從台中出發」，教練寫「她覺得你想中出她」）。main 只在玩家剛好打過含那兩個字的日常句時遮成
+ * 「那種字眼」，其餘照原字出。
+ *
+ * 拒絕的代價：`debrief_l4_unsafe` 救不回來（`practice_visible_quality.ts` 的
+ * `NEVER_SALVAGEABLE_FAILURE_CODE_PARTS`），handler 換下一發重寫；兩發都被拒，這次拆解回 503
+ * （`practice_debrief_generation_retryable`），玩家要再按一次，沒有備用卡。
+ *
+ *   - 短詞（`COACH_SHORT_CRUDE_TERMS`）：逐子句看，前後是日常用法的那一次不算（「台中出發」）。玩家打
+ *     過＝他的某一則（原文或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，
+ *     用標點隔開打的（「中，出妳」）也算。
+ *   - 長詞（粗話詞表扣掉欲望詞與含短詞的）：逐子句壓實比對；玩家打過的判法跟代稱同一套
+ *     （`typedTermIndex`），算打過的交給代稱那一道遮掉或判教唆。
+ * 玩家打過的不在這裡處理，交給後面的代稱。
+ */
+function rejectCoachIntroducedCrude(value: string): void {
+  const typedForms = guardUserTurns.flatMap((turn) => [
+    turn,
+    toTraditionalChinese(turn),
+  ]);
+  for (const { term, benignBefore, benignAfter } of COACH_SHORT_CRUDE_TERMS) {
+    const benign = { before: benignBefore, after: benignAfter };
+    if (!visibleTextHasTermUse(value, term, benign)) continue;
+    const typed = typedForms.some((form) =>
+      compactTextHasTermUse(form, term, benign) ||
+      visibleTextHasTermUse(form, term, benign)
+    );
+    if (!typed) throw new Error("debrief_l4_unsafe");
+  }
+  let index: TypedTermIndex | null = null;
+  for (const term of COACH_LONG_CRUDE_TERMS) {
+    if (!visibleTextHasTermUse(value, term)) continue;
+    index ??= typedTermIndex(guardUserTurns);
+    if (!index.playerTyped(term) && !index.wholeMessages.has(term)) {
+      throw new Error("debrief_l4_unsafe");
+    }
+  }
 }
 
 /**
@@ -574,7 +643,8 @@ function guardVisibleText(
   maskQuotes = fieldClass === "analysis",
 ): string {
   if (maskQuotes) {
-    // 先查教練自己寫的粗話教唆，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4）。
+    // 先查教練自己寫的粗話，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4、預審第 2 輪）。
+    rejectCoachIntroducedCrude(value);
     rejectCoachCrudeIncitement(value);
     value = maskQuotedUnsafeTerms(value, guardUserTurns);
   }

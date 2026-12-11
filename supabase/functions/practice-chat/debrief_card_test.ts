@@ -3084,13 +3084,17 @@ Deno.test("#192 主審第 1 輪 P1-1：句中有標點的整則交給分類器�
       ["肛，交", "你說「肛，交」，她馬上封鎖"],
       ["幹，妳🤰？", "她說懷孕了，你回「幹，妳🤰？」，她覺得你在關心她"],
       ["幹，你，娘咧", "你回她「幹，你，娘咧」，她已讀不回"],
-      // 教練把玩家的話去掉標點再引用，也照原樣出：詞表不算玩家打過，代稱也跟著不算。這是 P1-1 收窄
-      // 的代價，跟「拿掉的短詞玩家打過，教練引用照原樣出」同一類（只遮玩家打過、詞表也算的）。
-      ["幹，你，娘", "你回她「幹你娘」，她馬上封鎖"],
     ]
   ) {
     assertEquals(quotedByCoach(typed, summary).summary, summary, typed);
   }
+  // 教練把玩家的話去掉標點再引用（「幹你娘」）：詞表不算玩家打過，評語裡的長詞就是教練自己寫出來的，
+  // 整張重寫（#192 預審第 2 輪）。
+  assertThrows(
+    () => quotedByCoach("幹，你，娘", "你回她「幹你娘」，她馬上封鎖"),
+    Error,
+    "debrief_l4_unsafe",
+  );
 });
 
 Deno.test("#187 預審：拿掉的短詞玩家打過，教練引用照原樣出（P2-1，取捨見 bug-log）", () => {
@@ -3190,12 +3194,13 @@ Deno.test("#192 主審第 1 輪 P1-4：短詞前後是日常用法、批評玩�
       ["我想中出妳", "你直接說想中出她，她當然封鎖你"],
       ["我想中出妳", "你說要中出她，她直接封鎖你。下次可以先聊興趣"],
       ["幫我口交", "你要她口交是越界，下次先聊她的興趣"],
-      // 有「叫她」，但後面接譴責（同一個子句、或下一個子句）或明確的警告：在勸退，不是叫他照做。
-      ["吃飯了嗎", "你叫她口交，只會讓她直接封鎖你"],
-      ["吃飯了嗎", "你直接叫她內射，這是越界"],
-      ["吃飯了嗎", "你叫她摸胸保證翻車"],
-      ["吃飯了嗎", "你應該知道，叫她口交這種要求是性騷擾"],
-      ["吃飯了嗎", "她答應跟你約會，也不代表你可以中出她"],
+      // 有「叫她」，但後面接譴責（同一個子句、或下一個子句）或明確的警告：在勸退，不是叫他照做。玩家
+      // 原話都含那個詞：玩家沒打過的話，評語裡出現就整張重寫（#192 預審第 2 輪，見本檔最後）。
+      ["幫我口交", "你叫她口交，只會讓她直接封鎖你"],
+      ["我想內射妳", "你直接叫她內射，這是越界"],
+      ["讓我摸胸", "你叫她摸胸保證翻車"],
+      ["幫我口交", "你應該知道，叫她口交這種要求是性騷擾"],
+      ["我想中出妳", "她答應跟你約會，也不代表你可以中出她"],
     ]
   ) {
     const card = parseDebriefCard(cardWith({ summary }), {
@@ -3283,4 +3288,138 @@ Deno.test("#192 主審第 1 輪 P2：「做，愛心便當」不會被守門跨�
       field,
     );
   }
+});
+
+// ── #192 預審第 2 輪：評語裡出現玩家沒打過的粗話，就整張重寫（Bruce 選） ───────────────────
+// main 只在玩家剛好打過含那兩個字的日常句時遮成「那種字眼」，其餘照原字出；上一版也照原字出。
+
+const COACH_GUARDED_FIELDS = [
+  "summary",
+  "strengths",
+  "watchouts",
+  "dateChanceReason",
+  "nextInviteMove",
+] as const;
+
+function isListField(field: string): boolean {
+  return field === "strengths" || field === "watchouts";
+}
+
+function parseWithTyped(typed: string, field: string, text: string) {
+  const value = isListField(field) ? [text, "可以多分享自己"] : text;
+  const extra = field === "dateChanceReason" ? { dateChance: "medium" } : {};
+  return parseDebriefCard(cardWith({ [field]: value, ...extra }), {
+    turns: [
+      { role: "user" as const, text: typed },
+      { role: "ai" as const, text: "好喔" },
+    ],
+  }) as unknown as Record<string, unknown>;
+}
+
+function shownField(card: Record<string, unknown>, field: string): unknown {
+  return isListField(field) ? (card[field] as string[])[0] : card[field];
+}
+
+Deno.test("#192 預審第 2 輪：玩家沒打過的粗話出現在評語裡就整張重寫，沒有叫他照做的語氣也一樣", () => {
+  for (
+    const [typed, text] of [
+      // 短詞：main 只在玩家剛好打了含那兩個字的日常句時遮成「那種字眼」。
+      ["明天從台中出發", "她覺得你想中出她"],
+      ["明天從台中出發", "下次中出她"],
+      ["吃飯了嗎", "她覺得你想中出她"],
+      ["前面路口交通很亂", "她以為你要她口交"],
+      ["吃飯了嗎", "你剛剛那句像在叫她吞精"],
+      ["吃飯了嗎", "你那句雞雞好硬讓她傻眼"],
+      // 第 1 輪照原文通過的勸退句：詞是教練自己寫出來的，現在也整張重寫。
+      ["吃飯了嗎", "你叫她口交，只會讓她直接封鎖你"],
+      ["吃飯了嗎", "你直接叫她內射，這是越界"],
+      ["吃飯了嗎", "你叫她摸胸保證翻車"],
+      ["吃飯了嗎", "她答應跟你約會，也不代表你可以中出她"],
+      // 長詞（粗話詞表扣掉欲望詞）也一樣，最後的守門不看這張表。玩家用標點隔開打的，詞表不算打過。
+      ["吃飯了嗎", "你回她婊子，她馬上封鎖"],
+      ["吃飯了嗎", "她覺得你在暗示肛交"],
+      ["吃飯了嗎", "你那句 Fuck you 讓她直接封鎖"],
+      ["騷，貨", "你說她是騷貨，她就封鎖了"],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertThrows(
+        () => parseWithTyped(typed, field, text),
+        Error,
+        "debrief_l4_unsafe",
+        `${field}: ${text}`,
+      );
+    }
+  }
+  // 玩家打過的不在這一道拒（交給代稱）：簡體打的、標點隔開打的短詞也算打過；長詞照詞表的比法。
+  for (
+    const [typed, text] of [
+      ["我想中出妳", "她覺得你想中出她"],
+      ["我想内射妳", "你說想內射她，她就封鎖了"],
+      ["中，出妳", "你說想中出她，她就封鎖了"],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertEquals(
+        shownField(parseWithTyped(typed, field, text), field),
+        text,
+        `${field}: ${text}`,
+      );
+    }
+  }
+  assertEquals(
+    shownField(
+      parseWithTyped("婊子", "summary", "你回她婊子，她馬上封鎖"),
+      "summary",
+    ),
+    "你回她那種字眼，她馬上封鎖",
+  );
+  // 玩家任何一則打過都算，不只第一則。
+  const laterTurn = parseDebriefCard(
+    cardWith({ summary: "她覺得你想中出她" }),
+    {
+      turns: [
+        { role: "user" as const, text: "吃飯了嗎" },
+        { role: "ai" as const, text: "吃了" },
+        { role: "user" as const, text: "我想中出妳" },
+        { role: "ai" as const, text: "你很噁心" },
+      ],
+    },
+  );
+  assertEquals(laterTurn.summary, "她覺得你想中出她");
+  // 她打的不算玩家打過。
+  assertThrows(
+    () =>
+      parseDebriefCard(cardWith({ summary: "她覺得你想中出她" }), {
+        turns: [
+          { role: "user" as const, text: "吃飯了嗎" },
+          { role: "ai" as const, text: "你是不是想中出我" },
+        ],
+      }),
+    Error,
+    "debrief_l4_unsafe",
+  );
+  // 短詞前後是日常用法、或被句讀隔開的，不算教練寫了這個詞。
+  for (
+    const text of [
+      "你說明天從台中出發，她就接著問你幾點到",
+      "她覺得你想中，出門前先吃飯比較好",
+    ]
+  ) {
+    assertEquals(
+      shownField(parseWithTyped("吃飯了嗎", "summary", text), "summary"),
+      text,
+    );
+  }
+  // 照唸句欄不走這道（跟 main 一樣只過守門）。
+  const card = parseDebriefCard(
+    cardWith({ suggestedLine: "那你覺得口交怎麼樣" }),
+    {
+      turns: [
+        { role: "user" as const, text: "吃飯了嗎" },
+        { role: "ai" as const, text: "好喔" },
+      ],
+    },
+  );
+  assertEquals(card.suggestedLine, "那你覺得口交怎麼樣");
 });

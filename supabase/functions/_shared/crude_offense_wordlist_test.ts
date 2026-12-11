@@ -9,7 +9,7 @@ import {
   assertFalse,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
-  COACH_ADVICE_SHORT_CRUDE_TERMS,
+  COACH_SHORT_CRUDE_TERMS,
   containsCrudeInsult,
   containsCrudeSexualOffense,
   CRUDE_SEXUAL_OFFENSE_TERMS,
@@ -519,8 +519,8 @@ Deno.test("整則比對只做刪除、不再正規化：看不見的字整則拿
   assertEquals(wholeMessageOffenseText("幹你ㄟ"), "幹你ㄟ");
 });
 
-Deno.test("拆解卡教練教唆檢查的短詞：涵蓋詞表拿掉的短詞，而且都不在詞表裡（#192 主審第 1 輪 P1-4）", () => {
-  const coachTerms = COACH_ADVICE_SHORT_CRUDE_TERMS.map(({ term }) => term);
+Deno.test("拆解卡檢查教練評語的短詞：涵蓋詞表拿掉的短詞，而且都不在詞表裡（#192 主審第 1 輪 P1-4）", () => {
+  const coachTerms = COACH_SHORT_CRUDE_TERMS.map(({ term }) => term);
   assertEquals(new Set(coachTerms).size, coachTerms.length);
   for (
     const removed of [
@@ -553,13 +553,15 @@ Deno.test("拆解卡教練教唆檢查的短詞：涵蓋詞表拿掉的短詞，
       removed,
     );
   }
-  // 日常用法的前後字都是單一個字的字串（「的隊」這種兩個字的只放在後面），而且沒有重複。
+  // 日常用法的前後字都不是空字串（空字串會讓每一次都變成日常用法），而且沒有重複。
   for (
-    const { term, benignBefore = "", benignAfter = [] }
-      of COACH_ADVICE_SHORT_CRUDE_TERMS
+    const { term, benignBefore = [], benignAfter = [] }
+      of COACH_SHORT_CRUDE_TERMS
   ) {
-    assertEquals(new Set(benignBefore).size, [...benignBefore].length, term);
+    assertEquals(new Set(benignBefore).size, benignBefore.length, term);
     assertEquals(new Set(benignAfter).size, benignAfter.length, term);
-    for (const next of benignAfter) assert(next.length > 0, term);
+    for (const near of [...benignBefore, ...benignAfter]) {
+      assert(near.length > 0, term);
+    }
   }
 });
