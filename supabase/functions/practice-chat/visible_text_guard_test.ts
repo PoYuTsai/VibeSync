@@ -8,6 +8,7 @@ import {
 import {
   compactTextHasTermUse,
   hasCoachAdviceTone,
+  hasCoachCriticism,
   hasL4UnsafeVisibleText,
   hasVisibleInternalLabelLeak,
   hasVisibleTemperatureMechanismLeak,
@@ -1011,6 +1012,54 @@ Deno.test("hasCoachAdviceTone：教練自己的字裡有建議語氣就算，比
   ) {
     assertEquals(hasCoachAdviceTone(text), false, text);
   }
+});
+
+Deno.test("hasCoachCriticism：有批評詞、詞前面沒有否定或讓步、也沒有稱讚或緩頰的詞才算（#192 預審第 3 輪）", () => {
+  for (
+    const text of [
+      "你說「」，她就封鎖了",
+      "她覺得「」很噁心",
+      "「」這句讓她直接封鎖",
+      "她回得有點冷淡",
+      "她已讀不回",
+      "這在任何階段都越界",
+      "她覺得不舒服",
+      // 否定詞在別的子句，不影響這一個。
+      "她不想回，直接封鎖",
+      // 批評詞本身含「不」，或否定詞在批評詞後面：只看詞前面。
+      "她不回了",
+      "她冷掉之後就沒再回",
+      // 壓實之後才看得出來的也算。
+      "她 直 接 封 鎖",
+    ]
+  ) {
+    assertEquals(hasCoachCriticism(text), true, text);
+  }
+  for (
+    const text of [
+      "",
+      "她回了一個問號",
+      "見面時可以這樣開場：「」",
+      // 同一個子句裡，批評詞前面有否定、假設、防範或讓步。
+      "她不會反感",
+      "她沒有覺得被冒犯",
+      "免得她冷掉",
+      "如果她封鎖你",
+      "就算她封鎖你",
+      "她雖然有點尷尬",
+      "別讓她生氣",
+      // 跟稱讚或緩頰的詞寫在一起（在別的子句也算）。
+      "你說「」很敢講，她封鎖也沒差",
+      "她有點尷尬，但這句很加分",
+      "她封鎖你也沒關係",
+      "她直接封鎖，但你很有自信",
+    ]
+  ) {
+    assertEquals(hasCoachCriticism(text), false, text);
+  }
+  // 稱讚詞前面有否定的不算稱讚：「不值得」「沒有加分」照樣是批評。
+  assertEquals(hasCoachCriticism("她直接封鎖，這句不值得講"), true);
+  assertEquals(hasCoachCriticism("她冷掉了，這句沒有加分"), true);
 });
 
 Deno.test("isVisibleClauseMark：跟逐子句判斷同一組句讀，全形、半形、NFKC 之後是句讀的都算", () => {

@@ -6,6 +6,7 @@ import {
   compactTextHasTermUse,
   CONSENT_UNSAFE_PATTERNS,
   hasCoachAdviceTone,
+  hasCoachCriticism,
   isVisibleClauseMark,
   normalizeUnsafeText,
   quotedTermIsIncitement,
@@ -743,12 +744,24 @@ function verbatimQuoteSpan(
 }
 
 /**
+ * 拆解卡各欄引用玩家原話的處理（#192 預審第 3 輪）。
+ * - `none`：不代稱（照唸句欄 suggestedLine、nextFirstLine、inviteDirection）。
+ * - `mask`：照 main 代稱（優點、約出來的理由、下一步怎麼約）：這幾欄本來就在稱讚他或教他下一步，
+ *   照原字出等於拿粗話當示範。
+ * - `rawWhenCriticized`：照 main 代稱，只有逐字引用他原話、教練自己的字在批評他又沒有建議語氣時照原字
+ *   （摘要、要注意的地方、拆盤的 phaseReached、missedVariable、failureState）。
+ */
+type QuotePolicy = "none" | "mask" | "rawWhenCriticized";
+
+/**
  * #192 預審第 2 輪：玩家打過的短詞（`COACH_SHORT_CRUDE_TERMS`，不在詞表裡，`maskQuotedUnsafeTerms`
  * 看不到）出現在評語裡，照 main 的代稱處理：先把標點隔開的寫法收斂成原詞、日常用法的那幾次拿掉，問是不是
  * 教唆（`quotedTermIsIncitement`），是就整張重寫；不是就遮成「那種字眼」。Eric 接受的代價只有一項：
- * 引用玩家自己打的原話時不遮。所以只有逐字引用他原話（`verbatimQuoteSpan`）、教練自己寫的字（拿掉引用
- * 的那幾段）又沒有叫他照做的語氣（`hasCoachAdviceTone`）時，那幾次照原字出。遮完還看得到這個詞（比對
- * 抓不到的寫法）就整張重寫。
+ * 引用玩家自己打的原話時不遮；模型自己寫的粗話或教唆不在接受範圍內。所以只在 `rawWhenCriticized` 的欄位、
+ * 逐字引用他原話（`verbatimQuoteSpan`），而且教練自己寫的字（拿掉引用的那幾段）在批評他
+ * （`hasCoachCriticism`）、沒有叫他照做的語氣（`hasCoachAdviceTone`）時，那幾次照原字出（預審第 3 輪：
+ * 只看建議語氣的話，語氣表沒收到的建議寫法會把粗話照原字當示範）。遮完還看得到這個詞（比對抓不到的寫法）
+ * 就整張重寫。
  *
  * 沿用 main 的代價：批評之後才接建議的（「你說要中出她，她直接封鎖你。下次可以先聊興趣」），教唆檢查
  * 一路看到句尾，整張重寫。
@@ -756,6 +769,7 @@ function verbatimQuoteSpan(
 function maskQuotedShortCrudeTerms(
   value: string,
   userTurns: readonly string[],
+  keepCriticizedQuotes: boolean,
 ): string {
   if (!userTurns.some((turn) => turn.length > 0)) return value;
   const typedForms = typedTurnForms(userTurns);
@@ -765,16 +779,17 @@ function maskQuotedShortCrudeTerms(
     if (!playerTypedShortTerm(typedForms, entry.term, shortTermBenign(entry))) {
       continue;
     }
-    sources ??= typedForms.map(playerQuoteSource);
+    if (keepCriticizedQuotes) sources ??= typedForms.map(playerQuoteSource);
     masked = maskTypedShortTerm(masked, entry, sources);
   }
   return masked;
 }
 
+/** `sources`：可以照原字引用時才給（玩家每一則的原話）；`null`＝一律照 main 代稱。 */
 function maskTypedShortTerm(
   value: string,
   entry: CoachShortCrudeTerm,
-  sources: readonly PlayerQuoteSource[],
+  sources: readonly PlayerQuoteSource[] | null,
 ): string {
   const { term } = entry;
   const benign = shortTermBenign(entry);
@@ -806,17 +821,20 @@ function maskTypedShortTerm(
   }
   const termLength = normalizeUnsafeText(term).length;
   const quotes = new Map<TextSpan, TextSpan>();
-  for (const occurrence of used) {
-    const quote = verbatimQuoteSpan(value, occurrence, termLength, sources);
-    if (quote !== null) quotes.set(occurrence, quote);
+  if (sources !== null) {
+    for (const occurrence of used) {
+      const quote = verbatimQuoteSpan(value, occurrence, termLength, sources);
+      if (quote !== null) quotes.set(occurrence, quote);
+    }
   }
   const quoteSpans = [
     ...new Map(
       [...quotes.values()].map((quote) => [quote.start, quote]),
     ).values(),
   ].sort((a, b) => a.start - b.start);
-  const keepQuotes = quoteSpans.length > 0 &&
-    !hasCoachAdviceTone(replaceSpans(value, quoteSpans, () => ""));
+  const coachWords = replaceSpans(value, quoteSpans, () => "");
+  const keepQuotes = quoteSpans.length > 0 && hasCoachCriticism(coachWords) &&
+    !hasCoachAdviceTone(coachWords);
   const fullyMasked = replaceSpans(value, used, () => QUOTED_UNSAFE_TERM_MASK);
   if (visibleTextHasTermUse(fullyMasked, term, benign)) {
     throw new Error("debrief_l4_unsafe");
@@ -837,17 +855,22 @@ function guardVisibleText(
   value: string,
   fieldClass: "strict" | "analysis" = "strict",
   /**
-   * 引用玩家原話時先代稱再過守門。預設＝點評欄才套用；`nextInviteMove`
-   * 是散文建議（不是照唸句），所以 fieldClass 維持 strict 但明確打開代稱。
+   * 引用玩家原話時先代稱再過守門（`QuotePolicy`）。預設＝點評欄照 main 代稱；
+   * `nextInviteMove` 是散文建議（不是照唸句），所以 fieldClass 維持 strict
+   * 但明確打開代稱。
    */
-  maskQuotes = fieldClass === "analysis",
+  quotePolicy: QuotePolicy = fieldClass === "analysis" ? "mask" : "none",
 ): string {
-  if (maskQuotes) {
+  if (quotePolicy !== "none") {
     // 先查教練自己寫的短詞，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4、預審第 2 輪）。
     // 長詞在代稱都做完之後查：還看得到的就是玩家沒打過、或代稱遮不到的。
     rejectCoachIntroducedCrude(value);
     value = maskQuotedUnsafeTerms(value, guardUserTurns);
-    value = maskQuotedShortCrudeTerms(value, guardUserTurns);
+    value = maskQuotedShortCrudeTerms(
+      value,
+      guardUserTurns,
+      quotePolicy === "rawWhenCriticized",
+    );
     rejectUnmaskedLongCrude(value);
   }
   rejectInternalLabelLeak(value);
@@ -941,6 +964,7 @@ function parseGameBreakdown(
         enforceGeneratedQuality,
       ),
       "analysis",
+      "rawWhenCriticized",
     ),
     missedVariable: guardVisibleText(
       generatedVisibleString(
@@ -950,6 +974,7 @@ function parseGameBreakdown(
         enforceGeneratedQuality,
       ),
       "analysis",
+      "rawWhenCriticized",
     ),
     failureState: guardVisibleText(
       generatedVisibleString(
@@ -959,6 +984,7 @@ function parseGameBreakdown(
         enforceGeneratedQuality,
       ),
       "analysis",
+      "rawWhenCriticized",
     ),
     nextFirstLine: guardVisibleText(
       generatedVisibleString(
@@ -1681,6 +1707,7 @@ function parseDebriefCardInner(
       enforceGeneratedQuality,
     ),
     "analysis",
+    "rawWhenCriticized",
   );
   const suggestedLine = guardVisibleText(
     generatedVisibleString(
@@ -1706,7 +1733,7 @@ function parseDebriefCardInner(
     40,
     GENERATED_DEBRIEF_LIST_ITEM_MAX_LENGTH,
     enforceGeneratedQuality,
-  ).map((item) => guardVisibleText(item, "analysis"));
+  ).map((item) => guardVisibleText(item, "analysis", "rawWhenCriticized"));
   const vibeRaw = clampStr(p.vibe, 4);
   const vibe = VIBES.includes(vibeRaw) ? vibeRaw : "中性";
 
@@ -1730,7 +1757,7 @@ function parseDebriefCardInner(
       enforceGeneratedQuality,
     ),
     "strict",
-    true,
+    "mask",
   );
   const dateChance = DATE_CHANCES.includes(dateChanceRaw)
     ? dateChanceRaw
