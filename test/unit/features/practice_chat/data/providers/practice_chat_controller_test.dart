@@ -4029,7 +4029,7 @@ void main() {
       expect(api.drawCallCount, 0);
     });
 
-    test('被她封鎖的那一場：Free 也不跳付費牆（升級了也接不下去）', () {
+    test('被她封鎖的那一場：Free 也不出升級提示（升級了也接不下去）', () {
       final c = makeControllerFrom(blockedDone());
       final before = c.currentState;
 
