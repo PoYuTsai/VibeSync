@@ -181,7 +181,7 @@ Deno.test("旗標開、引用對：這一輪的 system prompt 多一段 herCircl
   // 6/18 不在她自己的七天記憶裡，只在引用那段出現一次。
   assertEquals(prompt.split(OLDER_BODY).length - 1, 1);
 
-  // 引用自己查一次（從那一天讀起）；記憶照舊讀七天。抽卡紀錄只讀這一位。
+  // 引用自己查一次（從那一天讀起）；記憶照舊讀七天。抽卡紀錄只讀這一位（這個帳號、這一位她）。
   assertEquals(
     momentReads(r.state).map((c) => c.params),
     [
@@ -192,6 +192,7 @@ Deno.test("旗標開、引用對：這一輪的 system prompt 多一段 herCircl
   assertEquals(drawReads(r.state), [{
     table: "practice_profile_draw_events",
     columns: "profile_id",
+    filters: [["user_id", "user-1"], ["profile_id", GIRL]],
   }]);
   assertEquals(quoteEvents(r), [{
     level: "info",

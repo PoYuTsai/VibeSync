@@ -7,7 +7,9 @@
 // `circle_footprint_handler_test.ts` 的等價測試是「帶同意」跟「不帶同意」兩次執行互比：兩邊如果
 // 同時多了一段共用的 system 文字，那種比法照樣會過。這支把每一件事照發生的順序排成一串，跟基準比：
 //
-//   - 資料庫：每一次 select、insert、update、upsert（表名＋完整內容）
+//   - 資料庫：每一次 select、insert、update、upsert（表名＋完整內容）。select 與 update 等查詢鏈跑完才
+//     序列化，所以包括照呼叫順序的篩選條件：select 的 `.eq()`／`.not()`、update 的 `.eq()`；少一個條件
+//     也對不上（#179）
 //   - RPC：每一次呼叫（函式名＋完整參數）
 //   - 模型：每一次 DeepSeek／Claude 呼叫（完整 messages 與其他參數）
 //   - log：每一行 console.log／warn／error（完整內容）
@@ -32,16 +34,24 @@
 //   scratch=$(mktemp -d)
 //   git archive d1fe303b | tar -x -C "$scratch"
 //   cp supabase/functions/practice-chat/circle_footprint_flag_off_golden_test.ts \
+//      supabase/functions/practice-chat/handler_test_fake.ts \
 //      "$scratch/supabase/functions/practice-chat/"
 //   cd "$scratch" && CIRCLE_FOOTPRINT_GOLDEN_PRINT=1 deno test --allow-env \
 //     --allow-read supabase/functions/practice-chat/circle_footprint_flag_off_golden_test.ts
 //
 // 把印出來的 TS 常數整段貼回本檔取代 `GOLDEN`。本檔只 import `handler_test_fake.ts` 與 std 的斷言，
-// 不碰任何足跡的符號，才能在 `d1fe303b` 上編譯；`handler_test_fake.ts` 在 `d1fe303b` 與這張 PR 逐位元組
-// 相同。之後 fake 改了的話，重印時要連它一起拷過去。
+// 不碰任何足跡的符號，才能在 `d1fe303b` 上編譯。`handler_test_fake.ts` 要用現在這一版（上面的 `cp`
+// 一起拷過去）：替身記下的內容（例如 select 的條件）就是 digest 的內容，用基準那一版的替身印，會跟
+// 現在的替身對不上。
 //
 // **這支抓到差異時要改的是程式，不是固定答案。** 只有跟足跡無關的正當 production 改動落地（例如 chat
-// 的 prompt 或 log 改了）時，才照上面的程序在那個改動之後的 main 上重印，並在這裡記一筆。
+// 的 prompt 或 log 改了），或替身記下的內容改了時，才照上面的程序重印（production 改動在那個改動之後
+// 的 main 上印，替身改動在 `d1fe303b` 上印），並在這裡記一筆。
+//
+// 重印紀錄：
+//   - 2026-12-11（#179）：替身開始記 select 的 `.eq()`／`.not()` 條件，在 `d1fe303b` 上重印；原有的
+//     各案只有 `select:*` 的 digest 變了，其餘每一筆跟重印前一樣。另外新增「拆解卡寫回記憶摘要」一案，
+//     讓 update 的條件也有案例。
 
 import {
   assertEquals,
@@ -282,6 +292,25 @@ function cases(): GoldenCase[] {
       },
       body: { ...debriefBody(), circleFootprintConsent: true },
     },
+    {
+      // 拆解卡寫回記憶摘要會 update 關係列：序列裡才有 update 事件，它的 `.eq()` 條件也一起比（#179）。
+      name: "debrief／standard＋寫回記憶摘要／旗標開、帶同意",
+      options: {
+        ...STANDARD,
+        env: { ...FOOTPRINT_ON, PRACTICE_MEMORY_SUMMARY_WRITE: "true" },
+        ledger: ledger({ ai_count: 1, charged: true }),
+        thread: { profile_id: GIRL, memory_summary: null },
+        claudeReplies: [
+          validDebriefJson({
+            memorySummary: "他說今天忙到剛下班，她提到只想散步放空。",
+          }),
+        ],
+      },
+      body: {
+        ...debriefBody({ profileId: GIRL }),
+        circleFootprintConsent: true,
+      },
+    },
   ];
 }
 
@@ -363,23 +392,60 @@ function logText(args: unknown[]): string {
     .join(" ");
 }
 
+interface SequenceOptions {
+  /**
+   * 模擬正式程式少鏈了一個 `.eq()`：這張表的 select 收到這個欄位的條件時不記，跟正式程式根本沒呼叫
+   * 那個 `.eq()` 時替身記到的一樣（#179）。只給「少一個條件要對不上」那一案用。
+   */
+  readonly dropFilter?: { readonly table: string; readonly column: string };
+}
+
 /** 跑一次 handler，回傳照發生順序排的「種類 digest」。 */
-async function sequence(c: GoldenCase): Promise<string[]> {
+async function sequence(
+  c: GoldenCase,
+  options: SequenceOptions = {},
+): Promise<string[]> {
   const fake = makeFake({ monotonicNowValues: [0], ...c.options });
-  const events: Array<[string, string]> = [];
-  function tap<T>(list: T[], label: (item: T) => string) {
+  // 每一筆的內容。多數在推進來的當下就序列化；select 與 update 的 `.eq()` 條件是推進來之後才鏈上去的，
+  // 要等 handler 跑完再序列化，條件才完整（#179）。順序一律照推進來的先後。
+  const events: Array<[string, () => string]> = [];
+  function tap<T>(
+    list: T[],
+    label: (item: T) => string,
+    serialize: "now" | "after-run" = "now",
+  ) {
     const push = list.push.bind(list);
     list.push = (...items: T[]): number => {
       for (const item of items) {
-        events.push([label(item), JSON.stringify(item)]);
+        if (serialize === "now") {
+          const text = JSON.stringify(item);
+          events.push([label(item), () => text]);
+        } else {
+          events.push([label(item), () => JSON.stringify(item)]);
+        }
       }
       return push(...items);
     };
   }
   const { state } = fake;
-  tap(state.selects, (s) => `select:${s.table}`);
+  const drop = options.dropFilter;
+  if (drop) {
+    const push = state.selects.push.bind(state.selects);
+    state.selects.push = (...items): number => {
+      for (const { table, filters } of items) {
+        if (table !== drop.table) continue;
+        filters.push = (...entries): number =>
+          Array.prototype.push.apply(
+            filters,
+            entries.filter(([column]) => column !== drop.column),
+          );
+      }
+      return push(...items);
+    };
+  }
+  tap(state.selects, (s) => `select:${s.table}`, "after-run");
   tap(state.inserts, (s) => `insert:${s.table}`);
-  tap(state.updates, (s) => `update:${s.table}`);
+  tap(state.updates, (s) => `update:${s.table}`, "after-run");
   tap(state.upserts, (s) => `upsert:${s.table}`);
   tap(state.rpcCalls, (s) => `rpc:${s.fn}`);
   tap(state.deepSeekCalls, () => "deepseek");
@@ -390,7 +456,8 @@ async function sequence(c: GoldenCase): Promise<string[]> {
   const original = levels.map((level) => console[level]);
   for (const level of levels) {
     console[level] = (...args: unknown[]) => {
-      events.push([logLabel(level, args), logText(args)]);
+      const text = logText(args);
+      events.push([logLabel(level, args), () => text]);
     };
   }
   try {
@@ -399,10 +466,8 @@ async function sequence(c: GoldenCase): Promise<string[]> {
     const headers = [...response.headers.entries()].sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0
     );
-    events.push([
-      `response:${response.status}`,
-      JSON.stringify({ headers, body: await response.text() }),
-    ]);
+    const text = JSON.stringify({ headers, body: await response.text() });
+    events.push([`response:${response.status}`, () => text]);
   } finally {
     levels.forEach((level, i) => {
       console[level] = original[i];
@@ -410,7 +475,7 @@ async function sequence(c: GoldenCase): Promise<string[]> {
   }
   return await Promise.all(
     events.map(async ([label, payload]) =>
-      `${label} ${await digest(label, payload)}`
+      `${label} ${await digest(label, payload())}`
     ),
   );
 }
@@ -448,8 +513,8 @@ function assertReachedGeneration(name: string, seq: string[]) {
 const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   "chat／standard／旗標關、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -460,8 +525,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／standard／只開生活圈、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -472,8 +537,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／standard／旗標開、沒帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -484,8 +549,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／standard／旗標開、同意不是嚴格的 true": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -496,8 +561,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／standard／旗標開、帶同意、這一場的關係列是別位她": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "warn:practice_relationship_thread_profile_mismatch c24e7f6fd7de6f51",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
@@ -509,8 +574,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／standard＋每輪分類器／旗標關、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -523,8 +588,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／beginner＋agency／旗標關、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -538,8 +603,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／beginner＋agency／旗標開、沒帶同意、分類器回的不是 JSON": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -554,8 +619,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／game＋agency／旗標關、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 512e10ebe3d76db5",
@@ -570,8 +635,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "chat／beginner＋Haiku 介入輪／旗標開、沒帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:increment_model_usage a5bf9a370fe0c931",
     "rpc:assert_practice_learning_ready 20e7e65e7ee1679a",
     "rpc:list_practice_moment_posts 25ad21ce2cc053d1",
@@ -585,8 +650,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "hint／beginner／旗標開、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions 1df1cbdb0a07978e",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8b2ee4bca2eb122f",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:claim_practice_hint_generation 928de79c84d98034",
     "rpc:increment_model_usage 96afe70b1ebc6f48",
     "claude 54b6cbfef42d05b8",
@@ -599,8 +664,8 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
   ],
   "debrief／standard／旗標開、帶同意": [
     "rpc:prepare_practice_subscription_usage 8867e313d046893e",
-    "select:practice_chat_sessions dcb9bb61c25b4786",
-    "select:practice_relationship_threads effe98f1de0ac8be",
+    "select:practice_chat_sessions 8aae55986e86a6e1",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
     "rpc:claim_practice_debrief 2e0a022697078b00",
     "rpc:increment_model_usage 06d24bd1de68c620",
     "claude 883855817b1de549",
@@ -610,6 +675,21 @@ const GOLDEN: Readonly<Record<string, readonly string[]>> = {
     "insert:ai_logs 661019cb8910e105",
     "log:practice_chat_succeeded cb8944c6ab233db8",
     "response:200 ab07d0ffc4688b74",
+  ],
+  "debrief／standard＋寫回記憶摘要／旗標開、帶同意": [
+    "rpc:prepare_practice_subscription_usage 8867e313d046893e",
+    "select:practice_chat_sessions 8aae55986e86a6e1",
+    "select:practice_relationship_threads 5a7d2fdd205385ef",
+    "rpc:claim_practice_debrief 2e0a022697078b00",
+    "rpc:increment_model_usage 06d24bd1de68c620",
+    "claude fac7278d695d2533",
+    "log:practice_chat_generation_attempt a9a91ea18c9d8fc2",
+    "log:practice_chat_generation_outcome a238179f98f6c8da",
+    "rpc:record_practice_debrief 590b20f7dc39c31b",
+    "insert:ai_logs 8adfb6127e082c83",
+    "update:practice_relationship_threads a88d6e1cc35fe972",
+    "log:practice_chat_succeeded 1f5bd71a6608c152",
+    "response:200 63b93dc769a2b94a",
   ],
 };
 
@@ -640,6 +720,32 @@ if (PRINT) {
       assertEquals(seq, GOLDEN[c.name]);
     });
   }
+
+  Deno.test("查詢少了一個 .eq() 條件（例如讀這一場的帳本少了 user_id）就對不上固定答案：只有那一筆 select 變了", async () => {
+    const drops = [
+      { table: "practice_chat_sessions", column: "user_id" },
+      { table: "practice_relationship_threads", column: "visible_thread_id" },
+    ];
+    for (const dropFilter of drops) {
+      for (const c of cases()) {
+        const where =
+          `${c.name}／少了 ${dropFilter.table} 的 ${dropFilter.column}`;
+        const seq = await sequence(c, { dropFilter });
+        const golden = GOLDEN[c.name];
+        assertEquals(seq.length, golden.length, where);
+        const changed = golden.flatMap((entry, i) =>
+          entry === seq[i] ? [] : [i]
+        );
+        const select = `select:${dropFilter.table}`;
+        assertEquals(
+          changed.map((i) => golden[i].split(" ")[0]),
+          [select],
+          where,
+        );
+        assertEquals(seq[changed[0]].split(" ")[0], select, where);
+      }
+    }
+  });
 
   Deno.test("耗時遮罩只遮已知事件的已知路徑：同一種事件別的路徑、別種事件的同名欄位都照原值比", () => {
     const succeeded = (agency: unknown, top: unknown) =>
