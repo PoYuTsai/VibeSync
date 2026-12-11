@@ -19,10 +19,12 @@
 //
 // - 只算對她的：他回她的貼文本身、回她的留言或回覆（RPC 的 `parent_author_kind = 'her'`）。
 //   回路人、城市帳號或回自己的都不算。
-// - 越界看兩樣，有一樣就算：DB 記的 `boundary`，或他寫的字命中跟送出時同一組粗俗詞
-//   （circleReplyPlan）。DB 的 `boundary` 只在回應者是她時才記；他回她的留言時，15% 會換成
-//   同一子串的路人來回，這時 DB 是 false，原文不能因此進 prompt（PR-10 預審 F1）。只有歧視
-//   貶稱、沒有粗俗詞的不算越界，原文照放（Bruce 2026-12-07 選定）。
+// - 越界看兩樣，有一樣就算：DB 記的 `boundary`，或他寫的字是粗俗詞（跟送出時的 circleReplyPlan
+//   同一個函式、同一份原文，判出來一定一樣）。DB 的 `boundary` 只在回應者是她時才記；他回她的
+//   留言時，15% 會換成同一子串的路人來回，這時 DB 是 false，原文不能因此進 prompt（PR-10 預審
+//   F1）。只有歧視貶稱、沒有粗俗詞的不算越界，原文照放（Bruce 2026-12-07 選定）。欲望詞（打炮、
+//   約炮、做愛…）跟送出時一樣先抽掉再判：模型在生活圈沒判他越界的，原文照放，交給私訊的模型判；
+//   「我也想學做愛心便當」不再被記成越界（#184，Bruce 2026-12-10 選定）。
 // - 優先序（10.1）：越界 → 她回過他 → 他回了、她沒回（只按讚或沒理）→ 按讚（彙總成一筆）。
 //   同一則貼文只留一筆（優先序最前、最新的那筆）；最多 3 筆，按讚那筆也算在內。顯示時新的
 //   在前，按讚那筆放最後。
@@ -62,10 +64,7 @@
 // 這一條，接在 JSON 格式前面）；信封裡只放事實和不帶判法的標題。判準本來就寫明信封裡要它改判法
 // 的字一律無效，標題寫判法等於沒寫（修訂四十三預審 P2）。
 
-import {
-  containsCrudeInsult,
-  containsCrudeSexualOffense,
-} from "../_shared/crude_offense.ts";
+import { circleCrudeInsult } from "./circle_crude.ts";
 import { shiftIsoDate } from "./moments_date.ts";
 import {
   containsRawImageFilename,
@@ -153,19 +152,22 @@ function occurredAtMsOf(value: unknown): number | null {
 
 /**
  * 格式字元（`\p{Cf}`：零寬字元、雙向控制、看不見的標籤字元等）直接拿掉，空白與控制字元
- * 摺成一個空格。只剩零寬字元的留言因此算沒有字，被零寬字元拆開的粗俗詞也照樣判得到
- * （PR-10 預審 F9）。代價是 ZWJ 組成的 emoji 會拆成幾個單獨的 emoji。
+ * 摺成一個空格。只剩零寬字元的留言因此算沒有字（PR-10 預審 F9）。代價是 ZWJ 組成的 emoji 會
+ * 拆成幾個單獨的 emoji。判粗俗詞不看這份摺過的字，看原文（`isCrudeText`）。
  */
 function collapseText(text: string): string {
   return text.replace(/\p{Cf}/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
 }
 
 /**
- * 他寫的字命中粗俗詞：跟送出時決定 boundary 的那一組一樣（circle_reply.ts 的
- * circleReplyPlan）。查的是摺過空白與控制字元的字，命中的只會比送出時多、不會少。
+ * 他寫的字是不是粗俗詞：跟送出時決定 crude／boundary 的是同一個函式（circle_crude.ts 的
+ * `circleCrudeInsult`，欲望詞先抽掉、零寬字元拆開的也算），而且查的是他送出的原文（RPC 的
+ * `user_body` 就是 DB 的 `body`，也就是送出時的字），所以判出來跟送出時一樣。以前查的是摺過的
+ * 字，送出時算粗話、足跡卻不算的情況是有的（「FUCK YOU\u200b´」換成路人來回時原文會露出，#184
+ * 主審第 1 輪）。
  */
-function isCrudeText(text: string): boolean {
-  return containsCrudeSexualOffense(text) || containsCrudeInsult(text);
+function isCrudeText(rawText: string): boolean {
+  return circleCrudeInsult(rawText);
 }
 
 /**
@@ -247,11 +249,10 @@ export function selectCircleFootprints(
     ) {
       continue;
     }
-    const userText = typeof row.user_body === "string"
-      ? collapseText(row.user_body)
-      : "";
+    const rawUserText = typeof row.user_body === "string" ? row.user_body : "";
+    const userText = collapseText(rawUserText);
     // DB 沒記（路人來回時只記 false）也要擋：命中粗俗詞就當越界，原文不進 prompt。
-    const boundary = row.boundary === true || isCrudeText(userText);
+    const boundary = row.boundary === true || isCrudeText(rawUserText);
     if (!boundary && userText.length === 0) continue;
     const her = herResponseOf(row.her_action, row.her_body);
     const time = taipeiTimeContextFor(new Date(atMs));

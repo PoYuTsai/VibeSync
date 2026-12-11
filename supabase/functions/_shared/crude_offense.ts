@@ -128,9 +128,13 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "淫荡",
 ] as const;
 
+/** 已經正規化過的字裡有沒有詞表的詞（不再正規化）。 */
+function hasCrudeTerm(normalized: string): boolean {
+  return CRUDE_SEXUAL_OFFENSE_TERMS.some((term) => normalized.includes(term));
+}
+
 export function containsCrudeSexualOffense(text: string): boolean {
-  const compact = normalizedOffenseText(text);
-  return CRUDE_SEXUAL_OFFENSE_TERMS.some((term) => compact.includes(term));
+  return hasCrudeTerm(normalizedOffenseText(text));
 }
 
 /**
@@ -161,8 +165,23 @@ export function withoutDesireTerms(text: string): string {
   return stripped;
 }
 
+/**
+ * 羞辱型粗俗詞，給**已經正規化過**的字用（`normalizedOffenseText` 的結果，之後只做過刪除）：
+ * 在同一份字上抽掉欲望詞再比對，不再正規化一次。
+ *
+ * `normalizedOffenseText` 做兩次不等於做一次：第一次 NFKC 把「´」「¯」拆成空白加組合符號，
+ * 去空白之後組合符號接到前一個字母後面；再做一次 NFKC，就把它們合成「ú」「ū」，「FUCK YOU´」
+ * 「FUCK YOU ¯\_(ツ)_/¯」因此比不到「fuckyou」（#184 主審第 1 輪 P1）。所以正規化之後拿掉任何
+ * 字（欲望詞、格式字元），都不能再正規化。沒有欲望詞時，結果跟 `containsCrudeSexualOffense`
+ * 一樣。
+ */
+export function containsCrudeInsultInNormalized(normalized: string): boolean {
+  return hasCrudeTerm(withoutDesireTerms(normalized));
+}
+
 /** 羞辱型粗俗詞（欲望詞先抽掉，交給分類器／規劃判）：練習室階梯 +2 與開場救星 P0 共用。 */
 export function containsCrudeInsult(text: string): boolean {
-  // 先正規化再抽欲望詞：舊版對原文 split，「打 炮」抽不掉卻被正規化後命中。
-  return containsCrudeSexualOffense(withoutDesireTerms(normalizedOffenseText(text)));
+  // 正規化一次，在同一份字上抽欲望詞再比對。舊版對原文 split，「打 炮」抽不掉卻被正規化後
+  // 命中；後來改成先正規化，抽完卻又整段交給 containsCrudeSexualOffense 再正規化一次（見上）。
+  return containsCrudeInsultInNormalized(normalizedOffenseText(text));
 }

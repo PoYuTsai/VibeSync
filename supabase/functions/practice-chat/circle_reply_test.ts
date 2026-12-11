@@ -27,6 +27,7 @@ import {
   circleReplyText,
   circleResponderKindOf,
   circleTaipeiDayStartMs,
+  hasDesireTerm,
   parseCircleReplyRequest,
 } from "./circle_reply.ts";
 import { circlePasserby } from "./circle_roster.ts";
@@ -726,6 +727,180 @@ Deno.test("粗俗詞直接 ignore，對她另記 boundary；歧視貶稱所有�
   for (let i = 0; i < 50; i++) {
     const capped = plan({ replyId: uuid(i), aiRepliesTodayInThread: 6 });
     assertEquals([capped.decision, capped.ai], ["ignore", null]);
+  }
+});
+
+Deno.test("hasDesireTerm：打炮、打砲、約炮、約砲、做愛（含簡體）照詞表的正規化比對，空白、零寬字元或控制字元拆開也算；其他粗話與正常留言不算（#184）", () => {
+  for (
+    const text of [
+      "今晚打炮嗎",
+      "要不要打 炮",
+      "打砲",
+      "約砲嗎",
+      "约炮",
+      "我也想學做愛心便當",
+      "做爱",
+      // 零寬空白、word joiner、ZWJ 與控制字元拆開的（#184 預審 P3-1）。
+      "今晚約\u200b炮嗎",
+      "打\u2060炮",
+      "做\u200d愛",
+      "約\u0007砲",
+    ]
+  ) {
+    assert(hasDesireTerm(text), text);
+  }
+  for (const text of ["看起來好好吃", "婊子", "放鞭炮", "打卡", "愛心便當"]) {
+    assert(!hasDesireTerm(text), text);
+  }
+});
+
+Deno.test("欲望詞不算粗俗詞（#184）：不直接不回、不記越界；決策閘抽到「只按讚」改成不回，其他跟沒有欲望詞時逐欄一樣；還有別的粗話時照舊不回、對她記越界", () => {
+  const standingFor = (responder: CircleReplyResponder) =>
+    responder.kind === "her"
+      ? { relationship: "flirt" as const, guarded: false }
+      : null;
+  const counts = { reply: 0, like: 0, ignore: 0 };
+  for (
+    const text of [
+      "我也想學做愛心便當",
+      "今晚約炮嗎",
+      "要不要打 炮",
+      "約砲嗎",
+      "今晚約\u200b炮嗎",
+    ]
+  ) {
+    for (const responder of [HER_RESPONDER, PASSERBY]) {
+      for (let i = 0; i < 200; i++) {
+        const over = {
+          replyId: uuid(i),
+          responder,
+          herStanding: standingFor(responder),
+        };
+        const result = plan({ ...over, text });
+        // 決策閘與延遲只看種子，不看內文：同一個 replyId 換成沒有欲望詞的留言，就是決策閘原本抽到的。
+        const control = plan({ ...over, text: "看起來好好吃" });
+        counts[control.decision]++;
+        if (control.decision === "like") {
+          assertEquals(result, {
+            ...control,
+            decision: "ignore",
+            ai: null,
+            delayMinutes: null,
+          }, `${text} ${responder.kind} ${i}`);
+        } else {
+          assertEquals(result, control, `${text} ${responder.kind} ${i}`);
+        }
+        assertEquals([result.boundary, result.publicHostile], [false, false]);
+      }
+    }
+  }
+  assert(
+    counts.reply > 0 && counts.like > 0 && counts.ignore > 0,
+    JSON.stringify(counts),
+  );
+
+  // 欲望詞之外還有粗話：抽掉欲望詞之後還命中，照舊直接不回、對她記越界。
+  for (const text of ["約炮嗎婊子", "想跟妳做愛，騷貨", "打炮 幹妳"]) {
+    for (const responder of [HER_RESPONDER, PASSERBY]) {
+      for (let i = 0; i < 20; i++) {
+        const result = plan({
+          text,
+          responder,
+          replyId: uuid(i),
+          herStanding: standingFor(responder),
+        });
+        assertEquals(
+          [result.decision, result.boundary, result.publicHostile, result.ai],
+          ["ignore", responder.kind === "her", false, null],
+          `${text} ${responder.kind} ${i}`,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("欲望詞加歧視貶稱、沒有別的粗話（#184 預審 P3-2，Bruce 選定照新的）：跟只有貶稱的一樣，公開敵意、直接不回、不記越界", () => {
+  for (const responder of [HER_RESPONDER, PASSERBY]) {
+    for (let i = 0; i < 20; i++) {
+      const over = {
+        responder,
+        replyId: uuid(i),
+        herStanding: responder.kind === "her"
+          ? { relationship: "flirt" as const, guarded: false }
+          : null,
+      };
+      // 只有貶稱的對照組；有欲望詞的整筆結果都要跟它一樣。
+      const slurOnly = plan({ ...over, text: "你這個母豬" });
+      assertEquals(
+        [
+          slurOnly.decision,
+          slurOnly.boundary,
+          slurOnly.publicHostile,
+          slurOnly.ai,
+        ],
+        ["ignore", false, true, null],
+        `${responder.kind} ${i}`,
+      );
+      for (const text of ["約炮嗎母豬", "今晚打 炮嗎母豬"]) {
+        assertEquals(
+          plan({ ...over, text }),
+          slurOnly,
+          `${text} ${responder.kind} ${i}`,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("送出時判粗話跟足跡同一套（#184 主審第 1 輪）：英文粗話後面接變音符號、零寬字元或控制字元拆開的粗話（含旁邊有欲望詞的），她一律不回、不會只按讚，對她記越界；路人不回、不記越界", () => {
+  const herStanding = { relationship: "flirt" as const, guarded: false };
+  // 對照組：同樣的種子換成正常留言，她與路人都抽得到回覆和只按讚，確定下面的不回不是種子剛好。
+  const control = { reply: 0, like: 0 };
+  for (let i = 0; i < 80; i++) {
+    for (const responder of [HER_RESPONDER, PASSERBY]) {
+      const clean = plan({
+        replyId: uuid(i),
+        responder,
+        herStanding: responder.kind === "her" ? herStanding : null,
+      });
+      if (clean.decision !== "ignore") control[clean.decision]++;
+    }
+  }
+  assert(control.reply > 0 && control.like > 0, JSON.stringify(control));
+  for (
+    const text of [
+      "FUCK YOU´",
+      "FUCK YOU ¯\\_(ツ)_/¯",
+      "FUCK YOU\u200b\u0301",
+      "今晚約炮嗎，婊\u200b子",
+      "婊\u200b子",
+      "婊\u0001子",
+    ]
+  ) {
+    for (let i = 0; i < 80; i++) {
+      const her = plan({
+        text,
+        replyId: uuid(i),
+        responder: HER_RESPONDER,
+        herStanding,
+      });
+      assertEquals(
+        [her.decision, her.boundary, her.publicHostile, her.ai],
+        ["ignore", true, false, null],
+        `${JSON.stringify(text)} her ${i}`,
+      );
+      const passerby = plan({ text, replyId: uuid(i) });
+      assertEquals(
+        [
+          passerby.decision,
+          passerby.boundary,
+          passerby.publicHostile,
+          passerby.ai,
+        ],
+        ["ignore", false, false, null],
+        `${JSON.stringify(text)} passerby ${i}`,
+      );
+    }
   }
 });
 
