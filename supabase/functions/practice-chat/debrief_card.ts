@@ -443,8 +443,10 @@ function escapeRegExpChars(value: string): string {
  * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
  * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
  *
- * #187：只照整則算的罵人短句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…）要玩家有一則
- * 整則就是它才代稱；夾在句子裡打的不算（「你幹你的，我幹我的」）。
+ * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
+ * 詞表不算的，這裡也不代稱。只照整則算的罵人短句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
+ * 以及被標點拆開、整則剛好就是一個詞表的詞（「幹，你，娘」），要玩家有一則整則就是它才代稱；
+ * 夾在句子裡打的不算（「你幹你的，我幹我的」）。
  */
 export function maskQuotedUnsafeTerms(
   value: string,
@@ -458,11 +460,21 @@ export function maskQuotedUnsafeTerms(
   const typed = userTurns.flatMap((turn) => [turn, toTraditionalChinese(turn)]);
   const unsafeForms = typed.map(normalizeUnsafeText);
   const crudeForms = typed.map(normalizeCrudeText);
+  // 守門會看的詞（同意權、尺度兩張表）：守門是去掉標點比對，玩家用標點隔開打的也要算打過，不然
+  // 教練一引用整張就被擋。只在粗話詞表裡的詞：跟詞表同一套比法，標點隔開就不算（#187 預審 P2-2：
+  // 玩家打「放你屁，眼睛長在哪」，教練引用時不會被遮成「放那種字眼睛長在哪」）。
+  const guardTerms = new Set<string>([
+    ...CONSENT_UNSAFE_PATTERNS,
+    ...SPICY_VISIBLE_PATTERNS,
+  ]);
   const playerTyped = (term: string): boolean => {
-    const unsafeTerm = normalizeUnsafeText(term);
     const crudeTerm = normalizeCrudeText(term);
-    return unsafeForms.some((form) => includesOffenseTerm(form, unsafeTerm)) ||
-      crudeForms.some((form) => includesOffenseTerm(form, crudeTerm));
+    if (crudeForms.some((form) => includesOffenseTerm(form, crudeTerm))) {
+      return true;
+    }
+    if (!guardTerms.has(term)) return false;
+    const unsafeTerm = normalizeUnsafeText(term);
+    return unsafeForms.some((form) => includesOffenseTerm(form, unsafeTerm));
   };
   // 跟詞表判定同一套：整則去掉標點與符號後比對，欲望詞抽掉之後才只剩罵人短句的也算
   // （「打炮 幹妳」在冒犯階梯算「幹妳」）。
@@ -502,12 +514,12 @@ export function maskQuotedUnsafeTerms(
     if (!separatorTolerantTermRegex(term).test(masked)) continue;
     if (playerTyped(term)) maskTerm(term);
   }
+  // 整則規則：整則就是罵人短句，或剛好就是一個詞表的詞（「幹，你，娘」），詞表算，這裡也代稱。
   // 長的先代稱：玩家打過「幹你」也打過「幹你老師」時，「幹你老師」整個代稱掉，不會剩下「老師」。
-  for (
-    const term of [...WHOLE_MESSAGE_CRUDE_INSULTS].sort((a, b) =>
-      b.length - a.length
-    )
-  ) {
+  const wholeTerms = [
+    ...new Set([...WHOLE_MESSAGE_CRUDE_INSULTS, ...CRUDE_SEXUAL_OFFENSE_TERMS]),
+  ].sort((a, b) => b.length - a.length);
+  for (const term of wholeTerms) {
     if (!separatorTolerantTermRegex(term).test(masked)) continue;
     if (wholeMessages.has(term)) maskTerm(term);
   }

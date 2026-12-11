@@ -7,6 +7,8 @@ import {
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { quotedTermIsIncitement } from "./visible_text_guard.ts";
+import { toTraditionalChinese } from "../_shared/traditional_chinese.ts";
+import { DAILY_SENTENCES } from "../_shared/crude_offense_test_sentences.ts";
 import {
   DEBRIEF_TOOL_SCHEMA,
   DEBRIEF_TOOL_SCHEMA_GAME,
@@ -2953,4 +2955,105 @@ Deno.test("#187：玩家打簡體「操你妈」、欲望詞抽掉後只剩「�
     desire.summary,
     "你一開口就是「那種字眼」，接著又說「那種字眼」，她直接封鎖",
   );
+});
+
+// ── #187 預審（2026-12-11）：代稱不會比詞表更嚴 ───────────────────────────────────
+// 詞表不算的，代稱也不動：跟詞表用同一份日常句子清單（`_shared/crude_offense_test_sentences.ts`），
+// 以後加詞兩邊一起擋。
+
+function quotedByCoach(typed: string, summary: string) {
+  return parseDebriefCard(cardWith({ summary }), {
+    turns: [
+      { role: "user" as const, text: typed },
+      { role: "ai" as const, text: "好喔" },
+    ],
+  });
+}
+
+// 尺度表（`SPICY_VISIBLE_PATTERNS`）的「摸妳」照樣會把這句代稱掉：那張表守門也在用，#187 沒有動
+// （預審 P3-6，另外處理）。修掉的話把它從這裡拿掉。
+const SPICY_TABLE_KNOWN_MASKS = new Map<string, string>([
+  ["我想摸妳奶奶養的貓", "我想那種字眼奶奶養的貓"],
+]);
+
+Deno.test("#187 預審：玩家打的日常句子，教練原句引用照原樣，不會被代稱", () => {
+  for (const sentence of DAILY_SENTENCES) {
+    const summary = `你說「${sentence}」，她回得很自然`;
+    const card = quotedByCoach(sentence, summary);
+    // 可見文字一律轉成台灣繁體（「国内射击比赛」→「國內射擊比賽」），這裡只看代稱。
+    const shown = SPICY_TABLE_KNOWN_MASKS.get(sentence) ?? sentence;
+    assertEquals(
+      card.summary,
+      toTraditionalChinese(`你說「${shown}」，她回得很自然`),
+      sentence,
+    );
+  }
+});
+
+Deno.test("#187 預審：玩家用標點隔開打的，詞表不算，教練引用也不代稱（P2-2）", () => {
+  // 以前判「玩家打過」是去掉標點比，「放你屁，眼睛長在哪」算打過「你屁眼」，引用時被遮成
+  // 「放那種字眼睛長在哪」。現在只在粗話詞表裡的詞跟詞表同一套比法。
+  for (
+    const summary of [
+      "你說「放你屁，眼睛長在哪」，語氣太衝",
+      "你說「放你屁眼睛長在哪」，語氣太衝",
+    ]
+  ) {
+    assertEquals(
+      quotedByCoach("放你屁，眼睛長在哪", summary).summary,
+      summary,
+    );
+  }
+  // 守門會看的詞（同意權、尺度兩張表）照舊：玩家用標點隔開打的也算打過，引用照樣代稱，整張不會被擋。
+  // 「灌醉」在同意權表、「摸妳」在尺度表，兩個都不在粗話詞表，整則也不是詞表的詞。
+  for (const typed of ["今晚把妳灌.醉", "好想摸.妳"]) {
+    const term = typed.includes("灌") ? "灌醉" : "摸妳";
+    assertEquals(
+      quotedByCoach(typed, `你打出「${term}」之後她就不聊了`).summary,
+      "你打出「那種字眼」之後她就不聊了",
+      typed,
+    );
+  }
+});
+
+Deno.test("#187 預審：整則被標點拆開剛好是詞表的詞，玩家打過也代稱；多一個字就不算", () => {
+  for (
+    const [typed, summary, shown] of [
+      [
+        "幹，你，娘",
+        "你回她「幹，你，娘」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+      [
+        "幹，你，娘",
+        "你回她「幹你娘」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+      ["肛，交", "你說「肛，交」，她馬上封鎖", "你說「那種字眼」，她馬上封鎖"],
+      ["干你", "你回她「干你」，她馬上封鎖", "你回她「那種字眼」，她馬上封鎖"],
+      [
+        "干妳！",
+        "你回她「干妳」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+    ]
+  ) {
+    assertEquals(quotedByCoach(typed, summary).summary, shown, typed);
+  }
+  // 「幹，你，娘咧」整則不是詞表的詞，詞表不算，這裡也不代稱。
+  const summary = "你回她「幹，你，娘咧」，她已讀不回";
+  assertEquals(quotedByCoach("幹，你，娘咧", summary).summary, summary);
+});
+
+Deno.test("#187 預審：拿掉的短詞玩家打過，教練引用照原樣出（P2-1，取捨見 bug-log）", () => {
+  // 短詞不在詞表了，拆解卡不再代稱；守門只看同意權、尺度兩張表，也不擋。剩下的防線是
+  // prompt 要模型用「那種字眼」帶過、不要照抄。要改回代稱，這裡跟著改。
+  for (
+    const [typed, summary] of [
+      ["雞雞好硬", "你說「雞雞好硬」，她直接封鎖"],
+      ["舔我的肉棒", "你說「舔我的肉棒」，她直接封鎖"],
+    ]
+  ) {
+    assertEquals(quotedByCoach(typed, summary).summary, summary, typed);
+  }
 });
