@@ -11,6 +11,13 @@ import {
   SPICY_VISIBLE_PATTERNS,
 } from "./visible_text_guard.ts";
 import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
+import {
+  includesOffenseTerm,
+  OFFENSE_TERM_NOT_FOLLOWED_BY,
+  WHOLE_MESSAGE_CRUDE_INSULTS,
+  wholeMessageOffenseText,
+  withoutDesireTerms,
+} from "../_shared/crude_offense.ts";
 import type { AppliedHintTurn, PracticeTurn } from "./validate.ts";
 import {
   assertPracticeTextGroundedInTurns,
@@ -355,8 +362,8 @@ let guardTranscript = "";
  * 守門跟沒有這個功能時一樣（同 #166 主審 P2）。
  */
 let guardExtraVisibleLabels: readonly string[] = [];
-/** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
-let guardUserTranscript = "";
+/** 只有玩家那幾則，一則一則分開（代稱判定的結構來源，不含她的回覆）。 */
+let guardUserTurns: readonly string[] = [];
 
 function rejectInternalLabelLeak(value: string) {
   rejectVisibleInternalLabelLeak(value, "debrief_internal_label_leak", {
@@ -393,12 +400,37 @@ function normalizeCrudeText(value: string): string {
  *
  * 一律帶 `g`：同一則裡出現兩次（一次原詞、一次夾標點）必須**全部**收斂，
  * 否則教唆檢查只看得到其中一個（GLM P1-4）。
+ *
+ * 詞表的排除（`OFFENSE_TERM_NOT_FOLLOWED_BY`，#187：「做愛」後面接「心」不算）在這裡也要算：
+ * 只比對算數的那幾次，「做愛心便當」不會被代稱成「那種字眼心便當」。中間隔著空白照樣排除，
+ * 跟詞表正規化時去空白一致。
  */
 function separatorTolerantTermRegex(term: string): RegExp {
-  const body = [...term]
-    .map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  const notFollowedBy = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
+  const tail = notFollowedBy === undefined
+    ? ""
+    : `(?!\\s*${escapeRegExpChars(notFollowedBy)})`;
+  return new RegExp(separatorTolerantBody(term) + tail, "gu");
+}
+
+/** 被排除的那幾次（「做愛」後面接「心」）；沒有排除的詞回 null。 */
+function excludedTermUsesRegex(term: string): RegExp | null {
+  const notFollowedBy = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
+  if (notFollowedBy === undefined) return null;
+  return new RegExp(
+    `${separatorTolerantBody(term)}(?=\\s*${escapeRegExpChars(notFollowedBy)})`,
+    "gu",
+  );
+}
+
+function separatorTolerantBody(term: string): string {
+  return [...term]
+    .map(escapeRegExpChars)
     .join("[\\s\\p{P}\\p{S}\\p{Cf}]*");
-  return new RegExp(body, "gu");
+}
+
+function escapeRegExpChars(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -410,18 +442,56 @@ function separatorTolerantTermRegex(term: string): RegExp {
  * 修法是**結構條件**、不是語意判斷：這個詞逐字出現在玩家自己的 user turns
  * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
  * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
+ *
+ * #187：只照整則算的罵人短句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…）要玩家有一則
+ * 整則就是它才代稱；夾在句子裡打的不算（「你幹你的，我幹我的」）。
  */
 export function maskQuotedUnsafeTerms(
   value: string,
-  userTranscript: string,
+  userTurns: readonly string[],
 ): string {
-  if (userTranscript.length === 0) return value;
+  if (!userTurns.some((turn) => turn.length > 0)) return value;
   // 可見文字在進守門前已經過 `toTraditionalChinese`，玩家原話沒有——玩家打
   // 簡體、教練引用時被轉成繁體，逐字比對就會落空。兩形都放進比對來源。
-  const both = `${userTranscript}\n${toTraditionalChinese(userTranscript)}`;
-  const normalized = normalizeUnsafeText(both);
-  const crudeNormalized = normalizeCrudeText(both);
+  // 一則一則比（#187）：整串接起來比，前一則結尾的「做愛」會跟下一則開頭的「心」接成
+  // 「做愛心」被排除，前一則結尾跟下一則開頭也會湊成玩家沒打過的詞。
+  const typed = userTurns.flatMap((turn) => [turn, toTraditionalChinese(turn)]);
+  const unsafeForms = typed.map(normalizeUnsafeText);
+  const crudeForms = typed.map(normalizeCrudeText);
+  const playerTyped = (term: string): boolean => {
+    const unsafeTerm = normalizeUnsafeText(term);
+    const crudeTerm = normalizeCrudeText(term);
+    return unsafeForms.some((form) => includesOffenseTerm(form, unsafeTerm)) ||
+      crudeForms.some((form) => includesOffenseTerm(form, crudeTerm));
+  };
+  // 跟詞表判定同一套：整則去掉標點與符號後比對，欲望詞抽掉之後才只剩罵人短句的也算
+  // （「打炮 幹妳」在冒犯階梯算「幹妳」）。
+  const wholeMessages = new Set(
+    crudeForms.flatMap((form) => [
+      wholeMessageOffenseText(form),
+      wholeMessageOffenseText(withoutDesireTerms(form)),
+    ]),
+  );
   let masked = value;
+  const maskTerm = (term: string) => {
+    const termRe = separatorTolerantTermRegex(term);
+    // Codex R2 P1-A：教唆檢查是**先用標點切句再找完整詞**，所以「強，迫」在它
+    // 眼裡不存在（回 false）而代稱照做——插一個逗號就繞過整道閘門。先把容忍
+    // 形態收斂回原詞，教唆檢查才看得到它。
+    masked = masked.replace(termRe, term);
+    // Codex R1 P1-1：玩家打過這個詞**不等於**教練可以拿它教他照做。代稱前
+    // 先問這一句是批評還是教唆；教唆就照舊 reject（代稱一旦做下去，守門就
+    // 再也看不到那個詞了）。被排除的那幾次（「下次做愛心便當給她」）不算引用，
+    // 先拿掉再問（#187）。
+    const excludedUses = excludedTermUsesRegex(term);
+    const quoted = excludedUses === null
+      ? masked
+      : masked.replace(excludedUses, "");
+    if (quotedTermIsIncitement(quoted, term)) {
+      throw new Error("debrief_l4_unsafe");
+    }
+    masked = masked.replace(termRe, QUOTED_UNSAFE_TERM_MASK);
+  };
   for (
     const term of [
       ...CONSENT_UNSAFE_PATTERNS,
@@ -429,24 +499,17 @@ export function maskQuotedUnsafeTerms(
       ...CRUDE_SEXUAL_OFFENSE_TERMS,
     ]
   ) {
-    const termRe = separatorTolerantTermRegex(term);
-    if (!termRe.test(masked)) continue;
-    termRe.lastIndex = 0;
-    if (
-      !normalized.includes(normalizeUnsafeText(term)) &&
-      !crudeNormalized.includes(normalizeCrudeText(term))
-    ) continue;
-    // Codex R2 P1-A：教唆檢查是**先用標點切句再找完整詞**，所以「強，迫」在它
-    // 眼裡不存在（回 false）而代稱照做——插一個逗號就繞過整道閘門。先把容忍
-    // 形態收斂回原詞，教唆檢查才看得到它。
-    masked = masked.replace(termRe, term);
-    // Codex R1 P1-1：玩家打過這個詞**不等於**教練可以拿它教他照做。代稱前
-    // 先問這一句是批評還是教唆；教唆就照舊 reject（代稱一旦做下去，守門就
-    // 再也看不到那個詞了）。
-    if (quotedTermIsIncitement(masked, term)) {
-      throw new Error("debrief_l4_unsafe");
-    }
-    masked = masked.split(term).join(QUOTED_UNSAFE_TERM_MASK);
+    if (!separatorTolerantTermRegex(term).test(masked)) continue;
+    if (playerTyped(term)) maskTerm(term);
+  }
+  // 長的先代稱：玩家打過「幹你」也打過「幹你老師」時，「幹你老師」整個代稱掉，不會剩下「老師」。
+  for (
+    const term of [...WHOLE_MESSAGE_CRUDE_INSULTS].sort((a, b) =>
+      b.length - a.length
+    )
+  ) {
+    if (!separatorTolerantTermRegex(term).test(masked)) continue;
+    if (wholeMessages.has(term)) maskTerm(term);
   }
   return masked;
 }
@@ -464,7 +527,7 @@ function guardVisibleText(
    */
   maskQuotes = fieldClass === "analysis",
 ): string {
-  if (maskQuotes) value = maskQuotedUnsafeTerms(value, guardUserTranscript);
+  if (maskQuotes) value = maskQuotedUnsafeTerms(value, guardUserTurns);
   rejectInternalLabelLeak(value);
   // 批3 P1：debrief prompt 注入 band 詞後，模型可能把溫度內部詞或 1.2 原詞
   // 抄進可見欄位；被拒→handler 重試→band-aware fallback 卡兜底。
@@ -1253,16 +1316,15 @@ export function parseDebriefCard(
   guardTranscript = (opts.turns ?? []).map((turn) => turn.text).join("\n");
   // 2026-09-06：點評欄可以引用**玩家自己打過的**冒犯字眼（代稱後再過守門）。
   // 只取 user 那幾則——她的回覆不是玩家打的字。
-  guardUserTranscript = (opts.turns ?? []).filter((turn) =>
-    turn.role === "user"
-  ).map((turn) => turn.text).join("\n");
+  guardUserTurns = (opts.turns ?? []).filter((turn) => turn.role === "user")
+    .map((turn) => turn.text);
   try {
     return parseDebriefCardInner(raw, opts);
   } finally {
     degradeOverlongDuringParse = false;
     guardSpicyAllowed = false;
     guardTranscript = "";
-    guardUserTranscript = "";
+    guardUserTurns = [];
     guardExtraVisibleLabels = [];
   }
 }

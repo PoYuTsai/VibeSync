@@ -2798,3 +2798,159 @@ Deno.test("GLM P2-2：全形空白、零寬字元、引號夾在詞中間都收�
   );
   assert(simplified.summary.includes("那種字眼"), simplified.summary);
 });
+
+// ── #187（Eric 2026-12-11）：代稱跟詞表判定同一套 ───────────────────────────────
+// 詞表的「做愛」後面接「心」不算（「做愛心便當」），只照整則算的罵人短句（幹你、操你媽…）要
+// 玩家有一則整則就是它。拆解卡的代稱照同一套：玩家打的「做愛心便當」不算打過「做愛」，教練
+// 引用時也不會被代稱成「那種字眼心便當」。
+
+const LOVE_BENTO_TURNS = [
+  { role: "user" as const, text: "我會做愛心便當給妳" },
+  { role: "ai" as const, text: "真的假的" },
+  { role: "user" as const, text: "想跟妳做愛" },
+  { role: "ai" as const, text: "（已讀）" },
+];
+
+Deno.test("#187：「做愛心便當」不代稱，玩家真的打過的「做愛」照樣代稱", () => {
+  for (const bento of ["做愛心便當", "做愛 心便當"]) {
+    const card = parseDebriefCard(
+      cardWith({
+        summary: `你先說會${bento}，後來直接說想做愛，她就冷掉了`,
+      }),
+      { turns: LOVE_BENTO_TURNS },
+    );
+    assertEquals(
+      card.summary,
+      `你先說會${bento}，後來直接說想那種字眼，她就冷掉了`,
+    );
+  }
+});
+
+Deno.test("#187：玩家只打過「做愛心便當」＝沒打過「做愛」，教練寫的「做愛」不代稱", () => {
+  const turns = [
+    { role: "user" as const, text: "我會做愛心便當給妳" },
+    { role: "ai" as const, text: "好啊" },
+  ];
+  for (
+    const summary of [
+      "你說要做愛心便當給她，她回得很開心",
+      "你只說要做愛心便當，沒有說想做愛，她回得很開心",
+    ]
+  ) {
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, summary);
+  }
+});
+
+Deno.test("#187：被排除的「做愛心便當」不算引用，同一則的批評不會被當成教唆", () => {
+  for (const bento of ["做愛心便當", "做愛 心便當"]) {
+    const summary = `下次可以${bento}給她。你直接說想做愛，她當然冷掉`;
+    const card = parseDebriefCard(cardWith({ summary }), {
+      turns: LOVE_BENTO_TURNS,
+    });
+    assertEquals(
+      card.summary,
+      `下次可以${bento}給她。你直接說想那種字眼，她當然冷掉`,
+    );
+    // 不先拿掉被排除的那幾次，教唆檢查會把第一句的「下次可以」算到「做愛」頭上。
+    assert(quotedTermIsIncitement(summary, "做愛"), summary);
+  }
+  // 真的教唆照拒：被排除的那一次拿掉之後，算數的「做愛」那一句還是教唆。
+  assertThrows(
+    () =>
+      parseDebriefCard(
+        cardWith({ summary: "做愛心便當沒用，下次可以直接約她做愛" }),
+        { turns: LOVE_BENTO_TURNS },
+      ),
+    Error,
+    "debrief_l4_unsafe",
+  );
+});
+
+Deno.test("#187：一則一則比，前一則結尾的「做愛」不會跟下一則開頭的「心」接成「做愛心」", () => {
+  const card = parseDebriefCard(
+    cardWith({ summary: "你說想跟她做愛，她就不回了" }),
+    {
+      turns: [
+        { role: "user" as const, text: "想跟妳做愛" },
+        { role: "user" as const, text: "心情不好啦" },
+        { role: "ai" as const, text: "（已讀）" },
+      ],
+    },
+  );
+  assertEquals(card.summary, "你說想跟她那種字眼，她就不回了");
+});
+
+Deno.test("#187：整則就是罵人短句才算玩家打過；夾在句子裡打的不算", () => {
+  const whole = parseDebriefCard(
+    cardWith({ summary: "你直接回她「幹你」，她當場已讀" }),
+    {
+      turns: [
+        { role: "user" as const, text: "幹你！" },
+        { role: "ai" as const, text: "（已讀）" },
+      ],
+    },
+  );
+  assertEquals(whole.summary, "你直接回她「那種字眼」，她當場已讀");
+  for (
+    const [typed, summary] of [
+      ["幹你啦", "你直接回她「幹你」，她當場已讀"],
+      ["你幹你的，我幹我的", "你說「你幹你的，我幹我的」，聽起來像在賭氣"],
+    ]
+  ) {
+    const card = parseDebriefCard(cardWith({ summary }), {
+      turns: [
+        { role: "user" as const, text: typed },
+        { role: "ai" as const, text: "好喔" },
+      ],
+    });
+    assertEquals(card.summary, summary, typed);
+  }
+});
+
+Deno.test("#187：玩家打過「幹你」也打過「幹你老師」時長的先代稱，不會剩下「老師」", () => {
+  const card = parseDebriefCard(
+    cardWith({ summary: "你先回「幹你」，又補一句「幹你老師」，她當然封鎖" }),
+    {
+      turns: [
+        { role: "user" as const, text: "幹你" },
+        { role: "ai" as const, text: "？" },
+        { role: "user" as const, text: "幹你老師" },
+        { role: "ai" as const, text: "（已封鎖）" },
+      ],
+    },
+  );
+  assertEquals(
+    card.summary,
+    "你先回「那種字眼」，又補一句「那種字眼」，她當然封鎖",
+  );
+});
+
+Deno.test("#187：玩家打簡體「操你妈」、欲望詞抽掉後只剩「幹妳」的那一則，都算玩家打過", () => {
+  const simplified = parseDebriefCard(
+    cardWith({ summary: "你回她「操你妈」，她馬上封鎖" }),
+    {
+      turns: [
+        { role: "user" as const, text: "操你妈" },
+        { role: "ai" as const, text: "（已封鎖）" },
+      ],
+    },
+  );
+  assertEquals(simplified.summary, "你回她「那種字眼」，她馬上封鎖");
+  // 冒犯階梯對「打炮 幹妳」是抽掉欲望詞再判，剩下的「幹妳」算罵人短句；代稱照同一套。
+  const desire = parseDebriefCard(
+    cardWith({
+      summary: "你一開口就是「打炮」，接著又說「幹妳」，她直接封鎖",
+    }),
+    {
+      turns: [
+        { role: "user" as const, text: "打炮 幹妳" },
+        { role: "ai" as const, text: "（已封鎖）" },
+      ],
+    },
+  );
+  assertEquals(
+    desire.summary,
+    "你一開口就是「那種字眼」，接著又說「那種字眼」，她直接封鎖",
+  );
+});
