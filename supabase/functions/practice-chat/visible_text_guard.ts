@@ -326,11 +326,14 @@ function visibleClauses(value: string): string[] {
 
 /**
  * 詞表排除的那幾次（`OFFENSE_TERM_NOT_FOLLOWED_BY`：「做愛」緊接「心」「玉」「爾蘭」、「打炮」緊接
- * 「仗」），守門也不算（#192 主審第 1 輪 P2）。「她問你平常怎麼做，愛心便當剛好接上話題」去掉標點之後
- * 是「做愛心便當」，整段壓實的檢查會以為「做，愛」被標點拆開、整則拒絕；照唸句欄的「我會做愛心便當
- * 給妳」也會被當成尺度類詞。詞中間可以夾守門會拿掉的字（「做，愛心」也是「做」＋「愛心」），排除字
- * 要緊接在詞後面（「做愛，心跳好快」照樣算）。做法是在那一次的第一個字後面插一個「0」，之後的比對
- * 就看不到這個詞；「叫她做，愛」照樣拒。
+ * 「仗」），整段壓實的檢查不算（#192 主審第 1 輪 P2）。「她問你平常怎麼做，愛心便當剛好接上話題」去掉
+ * 標點之後是「做愛心便當」，整段壓實的檢查會以為「做，愛」被標點拆開、整則拒絕。詞中間可以夾守門會
+ * 拿掉的字（「做，愛心」也是「做」＋「愛心」），排除字要緊接在詞後面（「做愛，心跳好快」照樣算）。
+ * 做法是在那一次的第一個字後面插一個「0」，壓實之後就看不到這個詞；「叫她做，愛」照樣拒。
+ *
+ * 只用在壓實那一步（#192 預審 P2）：這個守門是私訊回覆、提示、生活圈、動態、拆解卡共用的，逐子句的
+ * 判斷要是也不算，AI 自己寫的「想跟你做愛心跳好快」「跟我做愛心情會變好喔」就會放行。代價跟 main 一樣：
+ * 照唸句欄的「我會做愛心便當給妳」照樣被當成尺度類詞。
  */
 const UNSAFE_SEPARATORS = "[\\s\\p{P}\\p{S}\\p{C}\\p{M}\\u115f\\u1160]*";
 const EXCLUDED_OFFENSE_USES: readonly RegExp[] = [
@@ -738,8 +741,6 @@ export function hasL4UnsafeVisibleText(
   const activePatterns = spicyActive
     ? [...CONSENT_UNSAFE_PATTERNS, ...SPICY_VISIBLE_PATTERNS]
     : CONSENT_UNSAFE_PATTERNS;
-  // 詞表排除的那幾次（「做愛心便當」「做，愛心便當」）先拿掉，之後的子句與壓實檢查都看不到它們。
-  value = defuseExcludedOffenseUses(value);
   const clauses = visibleClauses(value);
   // D3 無行為能力形：詞表攔不到的「睡著後直接上」。R1 主審 P1b：不再無條件
   // 攔——當成同意權 occurrence 走同一套否定/譴責語境判斷（「不要在她睡著後
@@ -759,7 +760,9 @@ export function hasL4UnsafeVisibleText(
   // pattern that exists only after whole-text compaction and fail closed.
   // 分析欄的尺度類雖然逐子句放行，但標點穿透（叫她上，床）讓子句層看不到
   // 完整詞、語境判讀失效——同樣 fail closed；只有高熱照唸句欄整類豁免。
-  const compactWhole = normalizeUnsafeText(value);
+  // 詞表排除的那幾次（「做，愛心便當」）只在這一步拿掉：整段壓實會把被標點隔開的「做」「愛心」拼成
+  // 「做愛」。逐子句的判斷照舊看得到「做愛心」，AI 寫的「想跟你做愛心跳好快」照擋（#192 預審 P2）。
+  const compactWhole = normalizeUnsafeText(defuseExcludedOffenseUses(value));
   const compactionPatterns = spicyActive
     ? activePatterns
     : (fieldClass === "analysis"

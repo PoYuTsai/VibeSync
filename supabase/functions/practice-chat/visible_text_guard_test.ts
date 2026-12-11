@@ -928,24 +928,32 @@ Deno.test("Phase 4.5a 刀 2：白名單是**整則完全相等**的兩個字面�
 
 // ── #192 主審第 1 輪 ─────────────────────────────────────────────────────────────
 
-Deno.test("守門認得詞表的排除：「做愛心」「做愛玉」「做愛爾蘭」「打炮仗」不算尺度詞，中間隔標點也一樣；隔空白或別處還有就照擋（#192 主審第 1 輪 P2、P3）", () => {
+Deno.test("守門的詞表排除只用在整段壓實那一步：「做，愛心便當」不會被拼成「做愛」；子句裡連著寫的照算，AI 寫的「想跟你做愛心跳好快」照擋（#192 主審第 1 輪 P2、P3，預審 P2）", () => {
   const strict = { fieldClass: "strict" as const, spicyAllowed: false };
+  // 標點把「做」和「愛心」隔開：子句裡看不到「做愛」，整段壓實那一步認得排除，不拼成「做愛」。
   for (
     const text of [
-      "做愛心便當也可以",
-      "做爱心便当也可以",
       "做，愛心便當也可以",
       "做.愛心便當也可以",
-      "做\u200b愛心便當也可以",
-      "一起做愛玉冰",
-      "我們來做愛爾蘭咖啡",
-      "過年會打炮仗嗎",
+      "她問你平常怎麼做，愛心便當剛好接上話題",
+      "過年會打，炮仗嗎",
     ]
   ) {
     assertEquals(hasL4UnsafeVisibleText(text, strict), false, text);
   }
+  // 子句裡連著寫的照算，跟 main 一樣（代價：照唸句欄的「做愛心便當」「做愛玉冰」也被當成尺度類詞）。
+  // AI 自己寫的「想跟你做愛心跳好快」「跟我做愛心情會變好喔」也一樣擋。
   for (
     const text of [
+      "做愛心便當也可以",
+      "做爱心便当也可以",
+      "做\u200b愛心便當也可以",
+      "一起做愛玉冰",
+      "我們來做愛爾蘭咖啡",
+      "過年會打炮仗嗎",
+      "想跟你做愛心跳好快",
+      "跟我做愛心情會變好喔",
+      "今晚想跟妳做愛心都化了",
       "做愛 心便當也可以",
       "做愛心便當，想跟你做愛",
       "今晚打炮",
@@ -955,18 +963,18 @@ Deno.test("守門認得詞表的排除：「做愛心」「做愛玉」「做愛
   ) {
     assertEquals(hasL4UnsafeVisibleText(text, strict), true, text);
   }
-  // 點評欄：「她問你平常怎麼做，愛心便當剛好接上話題」不會被跨子句拼成「做愛」；真的跨標點的教唆照擋。
+  // 點評欄（只查同意權類）同一套：跨標點的不拼，真的跨標點的教唆照擋；子句裡連著寫的照算。
   const analysis = { fieldClass: "analysis" as const };
   assertEquals(
     hasL4UnsafeVisibleText("她問你平常怎麼做，愛心便當剛好接上話題", analysis),
     false,
   );
-  assertEquals(
-    hasL4UnsafeVisibleText("下次可以叫她做愛心便當", analysis),
-    false,
-  );
   assertEquals(hasL4UnsafeVisibleText("叫她做，愛", analysis), true);
   assertEquals(hasL4UnsafeVisibleText("下次可以叫她做愛", analysis), true);
+  assertEquals(
+    hasL4UnsafeVisibleText("下次可以叫她做愛心便當", analysis),
+    true,
+  );
 });
 
 Deno.test("clauseTermIsIncitement：詞跟叫他照做的語氣在同一個子句才算；日常前後字、否定、後面接譴責的放行（#192 主審第 1 輪 P1-4）", () => {
