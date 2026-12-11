@@ -2028,6 +2028,19 @@ class _BubbleState extends State<_Bubble> {
     }
   }
 
+  // 同一個位置換成另一則訊息（例如從「最近練習」換到別場，兩場的泡泡排在同樣的位置）：
+  // 照新的字重新拆，整則直接顯示、不重播逐顆跳出；舊的那則還在逐顆跳的話一起停掉。
+  // 沒有這段，這顆泡泡會一直顯示上一場的字。
+  @override
+  void didUpdateWidget(covariant _Bubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.text == widget.message.text) return;
+    _timer?.cancel();
+    _timer = null;
+    _parts = _splitBubbles(widget.message.text);
+    _visible = _parts.length;
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
