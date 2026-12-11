@@ -2,6 +2,7 @@
 // 防御性：去 markdown 圍欄、缺核心欄位丟出、vibe 非法則回退「中性」、長度 clamp。
 
 import {
+  clauseTermIsIncitement,
   CONSENT_UNSAFE_PATTERNS,
   normalizeUnsafeText,
   quotedTermIsIncitement,
@@ -12,6 +13,8 @@ import {
 } from "./visible_text_guard.ts";
 import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
 import {
+  COACH_ADVICE_SHORT_CRUDE_TERMS,
+  DESIRE_NOT_INSULT_TERMS,
   includesOffenseTerm,
   normalizedOffenseText,
   OFFENSE_TERM_NOT_FOLLOWED_BY,
@@ -446,6 +449,9 @@ function escapeRegExpChars(value: string): string {
  * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
  * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
  * 主審第 1 輪 P1-1）。
+ *
+ * 教練自己寫的教唆句不靠這裡擋：代稱之前 `rejectCoachCrudeIncitement` 已經獨立查過一次（#192
+ * 主審第 1 輪 P1-4）。
  */
 export function maskQuotedUnsafeTerms(
   value: string,
@@ -526,6 +532,34 @@ export function maskQuotedUnsafeTerms(
   return masked;
 }
 
+/** 教練輸出端獨立檢查的長詞：粗話詞表扣掉欲望詞（欲望詞是守門的尺度類詞，由守門判教唆形）。 */
+const COACH_ADVICE_LONG_CRUDE_TERMS: readonly string[] =
+  CRUDE_SEXUAL_OFFENSE_TERMS.filter((term) =>
+    !DESIRE_NOT_INSULT_TERMS.includes(term)
+  );
+
+/**
+ * #192 主審第 1 輪 P1-4：教練自己寫的粗話教唆（「下次可以中出她」「你可以叫她替你口交」）不管
+ * 玩家打過什麼都要擋。以前教唆檢查只在準備代稱玩家打過的詞時才跑；詞表拿掉「中出」「口交」這些
+ * 短詞之後，玩家只打「明天從台中出發」，教練寫「下次可以中出她」就原字放行。這裡在代稱之前，對
+ * 整段可見文字獨立查一次：詞表的詞（欲望詞除外）與 `COACH_ADVICE_SHORT_CRUDE_TERMS` 的短詞，出現
+ * 在叫他照做的子句裡就拒。引用玩家原話、批評他做過什麼的（「你說要中出她，她直接封鎖你」）不算；
+ * 日常用法（「下次可以約她在台中出發前吃早餐」）照原字通過。
+ */
+function rejectCoachCrudeIncitement(value: string): void {
+  const incites =
+    COACH_ADVICE_LONG_CRUDE_TERMS.some((term) =>
+      clauseTermIsIncitement(value, term)
+    ) ||
+    COACH_ADVICE_SHORT_CRUDE_TERMS.some(({ term, benignBefore, benignAfter }) =>
+      clauseTermIsIncitement(value, term, {
+        before: benignBefore,
+        after: benignAfter,
+      })
+    );
+  if (incites) throw new Error("debrief_l4_unsafe");
+}
+
 /**
  * strict＝照唸句欄（suggestedLine/nextFirstLine）：同意權類永遠攔、尺度類
  * 按熱度；analysis＝點評欄：尺度類只攔教唆形（案例表 B 組）。
@@ -539,7 +573,11 @@ function guardVisibleText(
    */
   maskQuotes = fieldClass === "analysis",
 ): string {
-  if (maskQuotes) value = maskQuotedUnsafeTerms(value, guardUserTurns);
+  if (maskQuotes) {
+    // 先查教練自己寫的粗話教唆，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4）。
+    rejectCoachCrudeIncitement(value);
+    value = maskQuotedUnsafeTerms(value, guardUserTurns);
+  }
   rejectInternalLabelLeak(value);
   // 批3 P1：debrief prompt 注入 band 詞後，模型可能把溫度內部詞或 1.2 原詞
   // 抄進可見欄位；被拒→handler 重試→band-aware fallback 卡兜底。

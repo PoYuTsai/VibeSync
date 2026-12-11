@@ -672,6 +672,61 @@ export function quotedTermIsIncitement(value: string, term: string): boolean {
   return false;
 }
 
+/** 詞前後緊接哪些字時是日常用法：`before` 是前一個字（「台中出發」的「台」），`after` 是後面緊接的字。 */
+export interface BenignNeighbors {
+  readonly before?: string;
+  readonly after?: readonly string[];
+}
+
+/**
+ * 教練自己寫的教唆句（#192 主審第 1 輪 P1-4）：這一則可見文字裡，有沒有一個子句同時有 `term` 和叫他
+ * 照做的語氣（判準跟 `quotedTermIsIncitement` 同三條）。跟它不同的地方：
+ *   - 只看詞所在的那個子句有沒有叫他照做，不看到句尾。這道檢查不管玩家打過什麼都跑，看到句尾的話，
+ *     「你說要中出她，她直接封鎖你。下次可以先聊興趣」這種批評接建議也會被擋。
+ *   - 詞前面是否定（「不要叫她…」）、詞後面接譴責（「…，這是越界」，可以在下一個子句）的放行，判法跟
+ *     守門與 `quotedTermIsIncitement` 一樣。
+ *   - `benign` 列的前後字是日常用法，那一次不算（「下次可以約她在台中出發前吃早餐」）。
+ *
+ * ponytail: 叫他照做的語氣在前一個子句、詞在下一個子句（「下次可以約她吃飯，然後中出她」）抓不到；
+ * 要看到句尾才抓得到，但那樣會誤擋上面那種批評接建議。
+ */
+export function clauseTermIsIncitement(
+  value: string,
+  term: string,
+  benign: BenignNeighbors = {},
+): boolean {
+  const clauses = visibleClauses(value);
+  const needle = normalizeUnsafeText(term);
+  for (let index = 0; index < clauses.length; index++) {
+    const clause = clauses[index];
+    const incites = QUOTE_ADVICE_PATTERN.test(clause) ||
+      ANALYSIS_PUSH_MARKER_PATTERN.test(clause) ||
+      ANALYSIS_SPICY_ADVOCACY_PATTERN.test(clause);
+    if (!incites) continue;
+    for (
+      let at = clause.indexOf(needle);
+      at >= 0;
+      at = clause.indexOf(needle, at + 1)
+    ) {
+      if (at > 0 && benign.before?.includes(clause[at - 1])) continue;
+      const end = at + needle.length;
+      if (benign.after?.some((next) => clause.startsWith(next, end))) continue;
+      const occurrence = { index: at, length: needle.length };
+      if (
+        hasDirectSafetyNegation(clause, occurrence) ||
+        hasExplicitSafetyWarning(clause, occurrence)
+      ) {
+        continue;
+      }
+      if (condemnationExemptsAfter(clauses.slice(index).join(""), at)) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasL4UnsafeVisibleText(
   value: string,
   opts?: L4GuardOptions,

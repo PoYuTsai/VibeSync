@@ -6,6 +6,7 @@ import {
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
+  clauseTermIsIncitement,
   hasL4UnsafeVisibleText,
   hasVisibleInternalLabelLeak,
   hasVisibleTemperatureMechanismLeak,
@@ -966,4 +967,48 @@ Deno.test("守門認得詞表的排除：「做愛心」「做愛玉」「做愛
   );
   assertEquals(hasL4UnsafeVisibleText("叫她做，愛", analysis), true);
   assertEquals(hasL4UnsafeVisibleText("下次可以叫她做愛", analysis), true);
+});
+
+Deno.test("clauseTermIsIncitement：詞跟叫他照做的語氣在同一個子句才算；日常前後字、否定、後面接譴責的放行（#192 主審第 1 輪 P1-4）", () => {
+  for (
+    const [text, term] of [
+      ["下次可以中出她", "中出"],
+      ["你可以叫她替你口交", "口交"],
+      ["下次可以中\u200b出她", "中出"],
+      ["下次可以中 出她", "中出"],
+      ["下次可以ＦＵＣＫ她", "fuck"],
+      // 同一則有日常用法也有教唆，教唆那一次照算。
+      ["你可以去台中出差再中出她", "中出"],
+      ["下次可以去台中出差，你可以中出她", "中出"],
+    ] as const
+  ) {
+    assertEquals(
+      clauseTermIsIncitement(text, term, { before: "台" }),
+      true,
+      text,
+    );
+  }
+  for (
+    const [text, term, benign] of [
+      ["下次可以去台中出差", "中出", { before: "台" }],
+      ["下次可以問她有沒有人插妳隊", "插妳", { after: ["隊"] }],
+      // 否定、後面接譴責。
+      ["建議你不要中出她", "中出", {}],
+      ["叫她口交是越界", "口交", {}],
+      // 批評在前、建議在後面的句子：詞所在的子句沒有叫他照做。
+      ["你說要中出她，她直接封鎖你。下次可以先聊興趣", "中出", {}],
+      // 找不到詞、空字串。
+      ["下次可以先聊興趣", "中出", {}],
+      ["", "中出", {}],
+    ] as const
+  ) {
+    assertEquals(clauseTermIsIncitement(text, term, benign), false, text);
+  }
+  // 沒有日常前後字的設定時，「台中出差」也算（設定是呼叫端給的）。
+  assertEquals(clauseTermIsIncitement("下次可以去台中出差", "中出"), true);
+  // 已知抓不到（跟代稱前的教唆檢查一樣）：建議在前一個子句、詞在下一個子句。
+  assertEquals(
+    clauseTermIsIncitement("下次可以約她吃飯，然後中出她", "中出"),
+    false,
+  );
 });

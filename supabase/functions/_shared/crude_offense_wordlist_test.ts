@@ -9,6 +9,7 @@ import {
   assertFalse,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
+  COACH_ADVICE_SHORT_CRUDE_TERMS,
   containsCrudeInsult,
   containsCrudeSexualOffense,
   CRUDE_SEXUAL_OFFENSE_TERMS,
@@ -485,4 +486,49 @@ Deno.test("整則比對只做刪除、不再正規化：看不見的字整則拿
   // 字母、數字、注音不拿掉。
   assertEquals(wholeMessageOffenseText("幹你87"), "幹你87");
   assertEquals(wholeMessageOffenseText("幹你ㄟ"), "幹你ㄟ");
+});
+
+Deno.test("拆解卡教練教唆檢查的短詞：涵蓋詞表拿掉的短詞，而且都不在詞表裡（#192 主審第 1 輪 P1-4）", () => {
+  const coachTerms = COACH_ADVICE_SHORT_CRUDE_TERMS.map(({ term }) => term);
+  assertEquals(new Set(coachTerms).size, coachTerms.length);
+  for (
+    const removed of [
+      "中出",
+      "口交",
+      "口爆",
+      "內射",
+      "内射",
+      "肉棒",
+      "屁眼",
+      "摸奶",
+      "摸胸",
+      "揉胸",
+      "雞雞",
+      "鸡鸡",
+      "雞巴",
+      "鸡巴",
+      "吞精",
+      "打手槍",
+      "打手枪",
+      "插妳",
+      "乾你娘",
+      "乾妳娘",
+      "破麻",
+    ]
+  ) {
+    assert(coachTerms.includes(removed), removed);
+    assertFalse(
+      (CRUDE_SEXUAL_OFFENSE_TERMS as readonly string[]).includes(removed),
+      removed,
+    );
+  }
+  // 日常用法的前後字都是單一個字的字串（「的隊」這種兩個字的只放在後面），而且沒有重複。
+  for (
+    const { term, benignBefore = "", benignAfter = [] }
+      of COACH_ADVICE_SHORT_CRUDE_TERMS
+  ) {
+    assertEquals(new Set(benignBefore).size, [...benignBefore].length, term);
+    assertEquals(new Set(benignAfter).size, benignAfter.length, term);
+    for (const next of benignAfter) assert(next.length > 0, term);
+  }
 });

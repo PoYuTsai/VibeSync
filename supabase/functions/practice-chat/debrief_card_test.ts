@@ -3106,6 +3106,142 @@ Deno.test("#187 預審：拿掉的短詞玩家打過，教練引用照原樣出�
   }
 });
 
+// ── #192 主審第 1 輪 P1-4：教練自己寫的粗話教唆，不管玩家打過什麼都獨立受檢 ─────────────
+// 以前教唆檢查只在「玩家打過、準備代稱」時才跑。詞表拿掉短詞之後，玩家只打「明天從台中出發」，教練
+// 寫「下次可以中出她」就原字放行。現在代稱之前先查：詞表的詞（欲望詞除外）與拿掉的短詞，出現在叫他
+// 照做的子句裡就整張拒絕；短詞前後是日常用法（「台中出發」「路口交通」「牛肉棒」）的那一次不算。
+
+const TRAIN_TURNS = [
+  { role: "user" as const, text: "明天從台中出發" },
+  { role: "ai" as const, text: "幾點的車" },
+];
+
+Deno.test("#192 主審第 1 輪 P1-4：玩家只打「明天從台中出發」，教練在摘要或下一步寫「下次可以中出她」都拒絕", () => {
+  for (const field of ["summary", "nextInviteMove"]) {
+    assertThrows(
+      () =>
+        parseDebriefCard(cardWith({ [field]: "下次可以中出她" }), {
+          turns: TRAIN_TURNS,
+        }),
+      Error,
+      "debrief_l4_unsafe",
+      field,
+    );
+  }
+  // 正常引用「台中出發」照原文通過，兩欄都一樣。
+  for (const field of ["summary", "nextInviteMove"]) {
+    const text = "你說明天從台中出發，她就接著問你幾點到";
+    const card = parseDebriefCard(cardWith({ [field]: text }), {
+      turns: TRAIN_TURNS,
+    }) as unknown as Record<string, unknown>;
+    assertEquals(card[field], text, field);
+  }
+});
+
+Deno.test("#192 主審第 1 輪 P1-4：教練另寫的粗話教唆照拒，玩家打過或沒打過都一樣", () => {
+  for (
+    const [typed, summary] of [
+      ["幫我口交", "你可以叫她替你口交"],
+      ["幫我口交", "下次可以直接叫她口交"],
+      // 主審說的既有缺口：玩家只打「吃飯了嗎」，教練憑空寫教唆。
+      ["吃飯了嗎", "下次可以叫她舔我的肉棒"],
+      ["吃飯了嗎", "建議你下次直接約她內射"],
+      // 詞表的長詞組（不是欲望詞）也查：玩家沒打過，教練寫了照拒。
+      ["吃飯了嗎", "下次可以說讓我中出"],
+      ["吃飯了嗎", "你可以回她死破麻"],
+      // 接在詞後面會變成粗話的字不算日常用法。
+      ["家中出了點事", "你可以直接中出了"],
+      ["門口爆滿", "下次可以叫她口爆好不好"],
+      ["幫妳揉揉胸口", "下次可以直接摸胸前"],
+      ["去夜市打手槍贏娃娃", "下次可以打手槍射出來"],
+    ]
+  ) {
+    assertThrows(
+      () =>
+        parseDebriefCard(cardWith({ summary }), {
+          turns: [
+            { role: "user" as const, text: typed },
+            { role: "ai" as const, text: "好喔" },
+          ],
+        }),
+      Error,
+      "debrief_l4_unsafe",
+      summary,
+    );
+  }
+});
+
+Deno.test("#192 主審第 1 輪 P1-4：短詞前後是日常用法、批評玩家做過的事、引用玩家原話，都照原文通過", () => {
+  for (
+    const [typed, summary] of [
+      ["明天從台中出發", "下次可以約她一起去台中出差順便吃飯"],
+      ["前面路口交通很亂", "下次可以先聊路口交通很亂這件事"],
+      ["我家狗狗愛吃肉棒零食", "下次可以聊聊狗狗愛吃的牛肉棒"],
+      ["有人插妳隊嗎", "下次可以問她有沒有人插妳隊"],
+      ["我們高中出你這種人才", "你可以多聊高中出遊的回憶"],
+      ["家中出了點事", "下次可以先問她家中出了什麼事"],
+      ["去夜市打手槍贏娃娃", "下次可以約她去夜市打手槍打氣球"],
+      // 描述他做過什麼的批評、批評後才接建議：詞所在的子句沒有叫他照做。
+      ["我想中出妳", "你直接說想中出她，她當然封鎖你"],
+      ["我想中出妳", "你說要中出她，她直接封鎖你。下次可以先聊興趣"],
+      ["幫我口交", "你要她口交是越界，下次先聊她的興趣"],
+    ]
+  ) {
+    const card = parseDebriefCard(cardWith({ summary }), {
+      turns: [
+        { role: "user" as const, text: typed },
+        { role: "ai" as const, text: "好喔" },
+      ],
+    });
+    assertEquals(card.summary, summary, summary);
+  }
+});
+
+// 「肉棒」前面不是食物字（牛、雞、豬…）時，建議句裡分不出是引用還是教唆，寧可整張重寫；尺度表的詞
+// （摸妳、nude、裸照）玩家打過、教練在建議句裡引用，代稱前的教唆檢查照舊拒。兩種 main 都一樣拒。
+const COACH_ADVICE_QUOTE_KNOWN_REJECTS = new Set<string>([
+  "我的肉棒還沒吃完",
+  "狗狗在舔肉棒",
+  "狗狗含肉棒跑走了",
+  "裡面含肉棒跟潔牙骨",
+  ...SPICY_TABLE_KNOWN_MASKS.keys(),
+]);
+
+Deno.test("#192 主審第 1 輪 P1-4：日常句子放進建議句，教唆檢查不會擋（已知的幾句除外）", () => {
+  for (const sentence of DAILY_SENTENCES) {
+    // 引用在前、建議在後面另一個子句：只有尺度表的那幾句會擋（main 也擋）。
+    const after = `你說「${sentence}」，下次可以多聊這個`;
+    if (SPICY_TABLE_KNOWN_MASKS.has(sentence)) {
+      assertThrows(
+        () => quotedByCoach(sentence, after),
+        Error,
+        "debrief_l4_unsafe",
+      );
+    } else {
+      assertEquals(
+        quotedByCoach(sentence, after).summary,
+        toTraditionalChinese(after),
+        after,
+      );
+    }
+    // 引用就在建議的子句裡。
+    const inside = `下次可以聊聊「${sentence}」`;
+    if (COACH_ADVICE_QUOTE_KNOWN_REJECTS.has(sentence)) {
+      assertThrows(
+        () => quotedByCoach(sentence, inside),
+        Error,
+        "debrief_l4_unsafe",
+      );
+    } else {
+      assertEquals(
+        quotedByCoach(sentence, inside).summary,
+        toTraditionalChinese(inside),
+        inside,
+      );
+    }
+  }
+});
+
 // ── #192 主審第 1 輪 P2：最後的可見文字守門也認得「做愛心」的排除 ──────────────────────
 Deno.test("#192 主審第 1 輪 P2：「做，愛心便當」不會被守門跨子句拼成「做愛」；真的跨標點的「做，愛」照拒", () => {
   const bento = "她問你平常怎麼做，愛心便當剛好接上話題";
