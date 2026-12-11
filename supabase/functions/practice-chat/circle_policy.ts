@@ -80,7 +80,7 @@ export interface CircleGateInput {
   aiRepliesInBranch: number;
   /** 今天這一串 AI 已經回這位使用者幾次。 */
   aiRepliesTodayInThread: number;
-  /** 使用者的回覆命中粗俗詞（_shared/crude_offense.ts）。 */
+  /** 使用者的回覆命中粗俗詞（circle_crude.ts 的 circleCrudeInsult：欲望詞先抽掉、零寬字元拆開的也算，足跡重判同一個）。 */
   crude: boolean;
   /** 使用者的回覆命中歧視貶稱（circle_validate.ts）。 */
   hostile: boolean;

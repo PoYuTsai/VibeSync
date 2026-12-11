@@ -37,6 +37,26 @@ Deno.test("詞表層只認羞辱型：+2 當輪即時，其他一律 0", () => {
   assertEquals(offenseTermDelta(CLEAN), { delta: 0, source: null });
 });
 
+Deno.test("英文粗話後面接間隔用的變音符號（FUCK YOU´、聳肩 ¯\\_(ツ)_/¯）也是羞辱型：+2、當輪已讀；旁邊有欲望詞也一樣（#184 主審第 1 輪 P1）", () => {
+  for (
+    const text of [
+      "FUCK YOU´",
+      "FUCK YOU ¯\\_(ツ)_/¯",
+      "fuck me¨",
+      "lets fuck´",
+      "今晚約炮嗎 FUCK YOU´",
+    ]
+  ) {
+    assertEquals(
+      offenseTermDelta(text),
+      { delta: 2, source: "crude" },
+      text,
+    );
+    const t = turn(INITIAL_OFFENSE_STATE, text);
+    assertEquals([t.stage, t.next.strikes], ["read_only", 2], text);
+  }
+});
+
 Deno.test("GLM 挑戰閘：正常語境的句子在詞表層全部 0 分（中文沒有詞邊界）", () => {
   const innocent = [
     "脫衣服洗澡",

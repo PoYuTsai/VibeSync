@@ -38,6 +38,7 @@
 #   按讚 mode 與 likedByMe 的行為在 circle_feed_handler_test.ts。
 # - 生活圈 PR-7b 的留言：circle_reply_test.ts 是送出留言的純函式（內文規則與 M2 CHECK 的空白字元比對、
 #   額度、誰回、決策閘與延遲、你的分支怎麼接在串裡）；留言 mode 與單串的分支在 circle_feed_handler_test.ts。
+#   circle_crude_test.ts 是送出時與足跡共用的粗話判斷（零寬字元拆開的也算、正規化只做一次，#184 主審第 1 輪）。
 # - 生活圈 PR-7c 的 AI 回覆：circle_reply_prompt_test.ts 是祖先路徑、prompt（信封、她的語氣、路人的立場）、
 #   要不要審稿與輸出守門；circle_reply_gen_test.ts 用照 M2 規則的假 DB 與假 DeepSeek 驗生成流程（保險絲、
 #   每次認領用新 token、失敗交還、死線、審稿、懶補只補 24 小時內的、只寫 M2 與花費帳本）。送出後的背景生成、
@@ -173,6 +174,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_feed_handler_test.ts \
   supabase/functions/practice-chat/circle_user_store_test.ts \
   supabase/functions/practice-chat/circle_reply_test.ts \
+  supabase/functions/practice-chat/circle_crude_test.ts \
   supabase/functions/practice-chat/circle_reply_prompt_test.ts \
   supabase/functions/practice-chat/circle_reply_gen_test.ts \
   supabase/functions/practice-chat/circle_report_test.ts \
