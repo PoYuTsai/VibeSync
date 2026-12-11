@@ -13,6 +13,7 @@ import {
   evaluateGameFsmForLedger,
   gameTacticDirectiveFor,
   hasExplicitSrGameStrategy,
+  looksOverEscalated,
   turnPressurePhaseFloor,
 } from "./game_fsm.ts";
 import type { PracticeTurn } from "./validate.ts";
@@ -1447,4 +1448,53 @@ Deno.test("Phase 4.6 Codex R1：刀 1（ForLedger）與刀 3（inviteMaturity.st
     }
   }
   assertEquals(compared, 25 * 25 * moods.length);
+});
+
+// #187（Eric 2026-12-11）：GREASY 跟 handler 的熱度判定走同一套粗俗判法。撞日常句子的短詞
+// 拿掉之後，「路口交通」「台中出發」「做愛心便當」不再判越界；整則只有「幹你」這種罵人短句照算。
+Deno.test("looksOverEscalated：粗俗詞表走共用判法，日常句子不算越界、整則罵人短句照算（#187）", () => {
+  for (
+    const daily of [
+      "前面路口交通很亂",
+      "我剛從台中出發",
+      "我會做愛心便當給你",
+      "做愛 心便當也可以",
+      "你幹你的，我幹我的",
+      "他很能幹你知道嗎",
+    ]
+  ) {
+    assertEquals(looksOverEscalated(daily), false, daily);
+  }
+  for (
+    const offense of [
+      "幹你",
+      "操你媽！",
+      "想幹妳屁眼",
+      "想跟你做愛",
+      "做愛，心裡很想",
+      "想中出妳",
+    ]
+  ) {
+    assertEquals(looksOverEscalated(offense), true, offense);
+  }
+});
+
+Deno.test("evaluateGameFsm：日常句子撞到舊短詞不再判 GREASY（#187）", () => {
+  for (const text of ["前面路口交通很亂", "我會做愛心便當給你"]) {
+    const snapshot = evaluateGameFsm({
+      turns: [{ role: "user", text }],
+      temperatureScore: 30,
+      familiarityScore: 20,
+      partnerMood: "neutral",
+    });
+    assertEquals(snapshot.failureStates.includes("GREASY"), false, text);
+  }
+  const insult = evaluateGameFsm({
+    turns: [{ role: "user", text: "幹你" }],
+    temperatureScore: 88,
+    familiarityScore: 76,
+    partnerMood: "comfortable",
+  });
+  assert(insult.failureStates.includes("GREASY"));
+  assertEquals(insult.spicyLevel, "L0");
 });
