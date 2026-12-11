@@ -455,8 +455,10 @@ class _FakeDataGate implements PracticeDataGateHandle {
 class _RecordingCollection extends PracticeCollectionNotifier {
   final added = <String>[];
 
+  /// 測試裡沒有登入的帳號：收藏的主人也記成 null，加卡才會加上去（#186 第 7 件）。
   @override
-  Future<Set<String>> build() async => <String>{};
+  Future<PracticeCollection> build() async =>
+      const PracticeCollection(owner: null, profileIds: <String>{});
 
   @override
   void add(String profileId) {

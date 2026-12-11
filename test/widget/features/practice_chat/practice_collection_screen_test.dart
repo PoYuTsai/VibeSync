@@ -487,26 +487,32 @@ class _SeededCollection extends PracticeCollectionNotifier {
 
   final Set<String> _ids;
 
+  /// 測試裡沒有登入的帳號：收藏的主人也記成 null，畫面才會拿來用（#186 第 7 件）。
   @override
-  Future<Set<String>> build() async => _ids;
+  Future<PracticeCollection> build() async =>
+      PracticeCollection(owner: null, profileIds: _ids);
 }
 
 /// 圖鑑照現在的資料主人回（#176 主審第 2 輪第 3 件：A、B 各有自己的收藏），關卡一變就重抓。
+/// 這組測試沒有登入的帳號，收藏的主人記成 null；收藏帶著主人、換帳號時不沿用上一個帳號的那一份，
+/// 另見「#186 第 7 件」那一組（用真的圖鑑 notifier）。
 class _OwnerCollection extends PracticeCollectionNotifier {
   _OwnerCollection(this._byOwner);
 
   final Map<String, Set<String>> _byOwner;
 
   @override
-  Future<Set<String>> build() async =>
-      _byOwner[ref.watch(practiceDataAccessProvider).ownerId] ??
-      const <String>{};
+  Future<PracticeCollection> build() async => PracticeCollection(
+        owner: null,
+        profileIds: _byOwner[ref.watch(practiceDataAccessProvider).ownerId] ??
+            const <String>{},
+      );
 }
 
 /// 圖鑑一直載不到（網路慢、讀取還沒回來）：build 永遠不完成。
 class _PendingCollection extends PracticeCollectionNotifier {
   @override
-  Future<Set<String>> build() => Completer<Set<String>>().future;
+  Future<PracticeCollection> build() => Completer<PracticeCollection>().future;
 }
 
 List<Override> _collectionOverrides({
@@ -978,6 +984,176 @@ void main() {
       expect(countText(tester), '2');
       expect(countScale(tester), 1);
       await tester.pumpAndSettle();
+    });
+  });
+
+  // ── #186 第 7 件：直接換帳號時，B 的本機關卡先放行、B 的伺服器收藏還在讀（或讀不到），圖鑑不能沿用 A 的收藏
+  // （Riverpod 讀取中、讀不到時會留著上一份當舊值）。用真的圖鑑 notifier：登入帳號與關卡各自通知（同 production），
+  // 卡住 B 的網路回應 ──
+  group('#186 第 7 件：直接換帳號、B 的收藏還沒讀到', () {
+    const countKey = ValueKey('collection-completion-count');
+    const loadingKey = ValueKey('collection-load-state-loading');
+    const errorKey = ValueKey('collection-load-state-error');
+    const newTagKey = ValueKey('practice-draw-ceremony-new-tag');
+    // practice_girl_001 = Alice：A 有、B 沒有。鎖著的卡上有鎖頭。
+    const aliceLocked = ValueKey('collection-mystery-practice_girl_001');
+    late _FakePracticeDataGate gate;
+    late StreamController<String?> owners;
+
+    setUp(() {
+      gate = _FakePracticeDataGate();
+      owners = StreamController<String?>();
+    });
+    tearDown(() async {
+      await gate.close();
+      await owners.close();
+    });
+
+    /// 圖鑑用真的 notifier（不覆寫）；聊天控制器跟著關卡重建（同 production），每個帳號各一個。
+    Widget gatedApp(
+      _CollectionTimeoutApi api, {
+      Map<String?, _DrawSpyController>? controllers,
+    }) =>
+        ProviderScope(
+          overrides: [
+            practiceChatControllerProvider.overrideWith((ref) {
+              final owner = ref.watch(practiceDataAccessProvider).ownerId;
+              final controller = _DrawSpyController(_lockedSeed());
+              controllers?[owner] = controller;
+              return controller;
+            }),
+            practiceChatApiServiceProvider.overrideWithValue(api.api()),
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(_paidSubscription),
+            ),
+            subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
+            practiceCollectionOwnerProvider
+                .overrideWith((ref) => owners.stream),
+            practiceDataGateProvider.overrideWithValue(gate),
+          ],
+          child: const MaterialApp(home: PracticeCollectionScreen()),
+        );
+
+    /// A 登入、A 的收藏讀好。
+    Future<void> pumpAsA(WidgetTester tester, Widget app) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(app);
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+    }
+
+    /// 直接換成 B（同一個登入事件）：關卡先整理、登入帳號換成 B（圖鑑開始讀 B 的）；關卡整理完先放行給 B。
+    Future<void> switchToB(WidgetTester tester) async {
+      gate.set(PracticeDataStatus.syncing);
+      owners.add('user-b');
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('practice-data-gate')), findsNothing);
+    }
+
+    String countText(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(countKey)).data!;
+
+    Finder retryButton() => find.descendant(
+          of: find.byKey(errorKey),
+          matching: find.text('重試'),
+        );
+
+    testWidgets('B 的收藏還在讀：標題、格子不沿用 A 的收藏，狀態列說正在讀取；讀到之後照 B 的',
+        (tester) async {
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+      ]);
+      await pumpAsA(tester, gatedApp(api));
+      expect(countText(tester), '1');
+      expect(find.byKey(aliceLocked), findsNothing, reason: 'A 有 Alice');
+
+      await switchToB(tester);
+      expect(api.collectionCalls, 2, reason: 'B 的收藏卡在半路');
+      expect(countText(tester), '0', reason: '不是 A 的 1 位');
+      expect(find.byKey(aliceLocked), findsOneWidget,
+          reason: 'A 的 Alice 不算 B 的');
+      expect(find.byKey(loadingKey), findsOneWidget);
+      expect(find.text('正在讀取你的收藏…'), findsOneWidget);
+
+      b.complete(_collectionOf(
+        const {'practice_girl_002', 'practice_girl_003', 'practice_girl_004'},
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(countText(tester), '3');
+      expect(find.byKey(loadingKey), findsNothing);
+      expect(find.byKey(aliceLocked), findsOneWidget, reason: 'B 沒有 Alice');
+    });
+
+    testWidgets('B 的收藏讀不到：說「先顯示不出來」並給重試，不說「先顯示上次的收藏」；按重試讀到 B 的',
+        (tester) async {
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () async => const PracticeInvokeResponse(status: 500, data: {}),
+        () async => _collectionOf(const {'practice_girl_002'}),
+      ]);
+      await pumpAsA(tester, gatedApp(api));
+      expect(countText(tester), '1');
+
+      await switchToB(tester);
+      await tester.pump();
+      expect(api.collectionCalls, 2);
+      expect(find.byKey(errorKey), findsOneWidget);
+      expect(find.text('連不上，圖鑑先顯示不出來。'), findsOneWidget);
+      expect(find.text('連不上，圖鑑沒有更新，先顯示上次的收藏。'), findsNothing);
+      expect(countText(tester), '0');
+      expect(find.byKey(aliceLocked), findsOneWidget);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      expect(api.collectionCalls, 3);
+      expect(find.byKey(errorKey), findsNothing);
+      expect(countText(tester), '1');
+      expect(find.byKey(aliceLocked), findsOneWidget,
+          reason: 'B 讀到的是 002，不是 A 的 Alice');
+    });
+
+    testWidgets('B 的收藏還在讀時翻到 B 已經有的角色：不掛 NEW（抽牌前的紀錄不拿 A 的收藏）',
+        (tester) async {
+      final mia = practiceGirlProfiles
+          .firstWhere((p) => p.profileId == 'practice_girl_004');
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(tester, gatedApp(api, controllers: controllers));
+      await switchToB(tester);
+
+      final controller = controllers['user-b']!;
+      controller.debugSetState(
+        _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      controller.debugSetState(
+        _revealedSeed().copyWith(girl: mia, personaId: mia.personaId),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('practice-draw-ceremony-front')),
+          findsOneWidget);
+      expect(find.byKey(newTagKey), findsNothing,
+          reason: 'B 的收藏還沒讀到，可能早就有 Mia；不能拿 A 的收藏判斷是不是新角色');
+
+      // 收尾：讓 B 的讀取結束。
+      b.complete(_collectionOf(const {'practice_girl_004'}));
+      await tester.pump();
     });
   });
 

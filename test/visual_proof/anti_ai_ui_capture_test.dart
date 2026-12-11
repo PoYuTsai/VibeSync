@@ -394,8 +394,10 @@ class _SeededCollection extends PracticeCollectionNotifier {
 
   final Set<String> _ids;
 
+  /// 測試裡沒有登入的帳號：收藏的主人也記成 null，畫面才會拿來用（#186 第 7 件）。
   @override
-  Future<Set<String>> build() async => _ids;
+  Future<PracticeCollection> build() async =>
+      PracticeCollection(owner: null, profileIds: _ids);
 }
 
 void main() {

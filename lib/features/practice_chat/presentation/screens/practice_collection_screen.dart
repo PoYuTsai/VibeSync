@@ -141,7 +141,7 @@ class _PracticeCollectionScreenState
 
   /// 圖鑑讀不到、首抽先沒發時，等圖鑑之後讀成功再試一次的監聽（#143 主審 P2）。還在等
   /// （不是 null）＝首抽的資格還沒確認；翻牌要不要先擋見 [_firstDrawBlockedByCollection]。
-  ProviderSubscription<AsyncValue<Set<String>>>? _collectionRecovery;
+  ProviderSubscription<AsyncValue<PracticeCollection>>? _collectionRecovery;
 
   /// 跑一次發首抽，並記在 [_firstDrawGrant]：翻牌鈕在它結束之前會先等。
   void _startFirstDrawGrant() {
@@ -160,8 +160,8 @@ class _PracticeCollectionScreenState
   /// 還在等的時候，翻牌要不要先擋見 [_firstDrawBlockedByCollection]。
   void _retryFirstDrawWhenCollectionLoads() {
     _collectionRecovery?.close();
-    _collectionRecovery = ref.listenManual<AsyncValue<Set<String>>>(
-      practiceCollectionProvider,
+    _collectionRecovery = ref.listenManual<AsyncValue<PracticeCollection>>(
+      practiceCurrentCollectionProvider,
       (_, next) {
         if (next.isLoading || next.hasError || !next.hasValue) return;
         _collectionRecovery?.close();
@@ -549,7 +549,9 @@ class _PracticeCollectionScreenState
     // 的收藏重新讀取中）就不叫人按，只請他等一下。
     if (_firstDrawBlockedByCollection()) {
       _showDrawSnackBar(
-        _CollectionLoadState.showsRetry(ref.read(practiceCollectionProvider))
+        _CollectionLoadState.showsRetry(
+          ref.read(practiceCurrentCollectionProvider),
+        )
             ? kFirstDrawCollectionUnconfirmedMessage
             : kFirstDrawCollectionReloadingMessage,
       );
@@ -1106,9 +1108,11 @@ class _PracticeCollectionScreenState
     ref.listen(practiceChatControllerProvider, (prev, next) {
       // 抽牌開始：拍下抽之前的已解鎖集合與數字（一般抽、確認後抽、SR 券都走這裡）。
       // 解鎖的 +1 要等抽中後存完草稿才到，這一刻一定還是抽之前的樣子。圖鑑還沒載到
-      // （網路慢、讀取失敗）就不拍：空集合會讓每張卡都被當成新角色，寧可不掛 NEW。
+      // （網路慢、讀取失敗，或換了帳號、新帳號的還沒讀到）就不拍：空集合會讓每張卡都被
+      // 當成新角色，寧可不掛 NEW。
       if (prev != null && !prev.isDrawing && next.isDrawing) {
-        final loaded = ref.read(practiceCollectionProvider).valueOrNull;
+        final loaded =
+            ref.read(practiceCurrentCollectionProvider).valueOrNull?.profileIds;
         _unlockedAtDrawStart = loaded?.toSet();
         _heldUnlockedCount =
             loaded == null ? null : ref.read(unlockedPracticeGirlCountProvider);
@@ -1321,7 +1325,7 @@ class _PracticeCollectionScreenState
                   // 不說一聲就像收藏被清空了。這條狀態列負責講實話。
                   SliverToBoxAdapter(
                     child: _CollectionLoadState(
-                      collection: ref.watch(practiceCollectionProvider),
+                      collection: ref.watch(practiceCurrentCollectionProvider),
                       onRetry: () => ref
                           .read(practiceCollectionProvider.notifier)
                           .refresh(),
@@ -2198,20 +2202,21 @@ class _SrTicketCard extends StatelessWidget {
 }
 
 /// 圖鑑載入狀態列。已有集合（含樂觀 +1 後的重抓）時完全不出現——只在
-/// 「還沒拿到清單」時講話，避免把整片鎖卡誤讀成收藏被清空。
+/// 「還沒拿到清單」時講話，避免把整片鎖卡誤讀成收藏被清空。換了帳號、新帳號的還沒讀到
+/// 時，上一個帳號的那一份不算「已有集合」（[practiceCurrentCollectionProvider]，#186 第 7 件）。
 class _CollectionLoadState extends StatelessWidget {
   const _CollectionLoadState({required this.collection, required this.onRetry});
 
   static const loadingKey = ValueKey('collection-load-state-loading');
   static const errorKey = ValueKey('collection-load-state-error');
 
-  final AsyncValue<Set<String>> collection;
+  final AsyncValue<PracticeCollection> collection;
   final VoidCallback onRetry;
 
   /// 狀態列上有沒有「重試」可按：讀不到、而且不是帶著上次的收藏重新讀取中（那時整條
   /// 不畫）。[build] 照它畫按鈕，翻牌的提示也照它決定要不要叫人按重試，兩邊不會說不一樣
   /// （#143 主審第 3 輪 P3）。
-  static bool showsRetry(AsyncValue<Set<String>> collection) =>
+  static bool showsRetry(AsyncValue<PracticeCollection> collection) =>
       collection.hasError && !(collection.hasValue && collection.isLoading);
 
   @override
