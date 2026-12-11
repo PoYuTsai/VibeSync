@@ -188,6 +188,12 @@ Deno.test("整則只有罵人句：結尾多了標點或生氣的 emoji、中間
       "草你妈",
       "幹妳老師...",
       "幹你⋯",
+      // 驚嘆號、問號的 emoji 也算結尾的標點（#192 預審 P3）。
+      "幹你❗",
+      "幹你❓",
+      "幹你❕❔",
+      "幹你‼",
+      "幹你⁉",
       "破麻",
       "破麻！",
       "幹你́",
@@ -284,13 +290,31 @@ Deno.test("#192 主審第 1 輪 P1-3：常見的完整罵人句整則照樣當�
       "草你全家😡",
       "幹恁老母",
       "操妳媽！！",
+      // #192 預審 P3：開頭的幹／干／操／草四個字互通；「你破麻」整則也算。
+      "操你老師",
+      "操你老木",
+      "幹你大爺",
+      "草你老师",
+      "草妳祖宗十八代",
+      "你破麻",
+      "妳破麻！",
+      "恁破麻😡",
     ]
   ) {
     assert(containsCrudeSexualOffense(text), text);
     assert(containsCrudeInsult(text), text);
   }
   // 夾在句子裡、多一個字的照樣交給分類器。
-  for (const text of ["幹你老母咧", "她很能幹你老師也這樣說", "操你全家喔"]) {
+  for (
+    const text of [
+      "幹你老母咧",
+      "她很能幹你老師也這樣說",
+      "操你全家喔",
+      "你破麻將遊戲又當機了",
+      "你破麻布擦一擦",
+      "這套體操你老師教的嗎",
+    ]
+  ) {
     assertFalse(containsCrudeSexualOffense(text), text);
     assertFalse(containsCrudeInsult(text), text);
   }
@@ -312,10 +336,17 @@ Deno.test("#192 主審第 1 輪 P1-3：常見的完整罵人句整則照樣當�
       "草妳大爷",
       "幹你",
       "破麻",
+      "操你老師",
+      "干你老木",
+      "操恁大爺",
+      "你破麻",
+      "恁破麻",
     ]
   ) {
     assert(WHOLE_MESSAGE_CRUDE_INSULTS.includes(form), form);
   }
+  // 「破麻」前面只接你／妳／恁，不展開成「幹破麻」這種。
+  assertFalse(WHOLE_MESSAGE_CRUDE_INSULTS.includes("幹破麻"));
 });
 
 Deno.test("#192 主審第 1 輪 P2：冒犯階梯算的，熱度判定一定也算", () => {
