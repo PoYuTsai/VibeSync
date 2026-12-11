@@ -569,7 +569,10 @@ function shortTermBenign(
   return { before: benignBefore, after: benignAfter };
 }
 
-/** 判教練有沒有自己寫了這個詞用：罵人句開頭還要後面接「媽」「老」這類字或在子句結尾。 */
+/**
+ * 判教練有沒有自己寫了這個詞用：罵人句開頭「你」的寫法還要後面接「媽」「老」這類字或在子句結尾；「妳」的
+ * 寫法不看後面接什麼（預審第 3 輪）。
+ */
 function coachUseBenign(entry: CoachShortCrudeTerm): BenignNeighbors {
   return { ...shortTermBenign(entry), requiredAfter: entry.curseFollowers };
 }
@@ -605,7 +608,8 @@ function playerTypedShortTerm(
  * （`practice_debrief_generation_retryable`），玩家要再按一次，沒有備用卡。
  *
  * 短詞（`COACH_SHORT_CRUDE_TERMS`）逐子句看，前後是日常用法的那一次不算（「台中出發」）；罵人句開頭
- * 還要後面接「媽」「老」這類字或在子句結尾（「你老闆也太操你了吧」不算）。玩家打過＝他的某一則（原文
+ * 「你」的寫法還要後面接「媽」「老」這類字或在子句結尾（「你老闆也太操你了吧」不算），「妳」的寫法不看
+ * 後面接什麼（「好想幹妳喔」也算）。玩家打過＝他的某一則（原文
  * 或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，用標點隔開打的（「中，出妳」）
  * 也算。玩家打過的不在這裡處理，交給後面的代稱。
  */
@@ -795,7 +799,7 @@ function maskTypedShortTerm(
   const benign = shortTermBenign(entry);
   // 罵人句開頭跨標點的那幾次（「幹，你？」是驚呼接反問）不算、也不遮。
   const crossesClause = (span: TextSpan) =>
-    entry.curseFollowers !== undefined &&
+    entry.curseOpener === true &&
     [...value.slice(span.start, span.end)].some(isVisibleClauseMark);
   const occurrences: TextSpan[] = [
     ...value.matchAll(separatorTolerantTermRegex(term)),

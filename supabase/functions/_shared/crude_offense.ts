@@ -447,19 +447,33 @@ export interface CoachShortCrudeTerm {
   readonly benignBefore?: readonly string[];
   readonly benignAfter?: readonly string[];
   /**
-   * 罵人句開頭才有（#192 預審第 2 輪 P2）：教練評語裡這個詞後面要接這些字、或在子句結尾，才算教練寫了
-   * 罵人句（「回她操你媽」）；「你老闆也太操你了吧」「這干你什麼事」不算。判玩家有沒有打過、引用玩家
-   * 打過的詞時不看這條，跟 main 一樣只要前後不是日常用法就算；跨標點的（「幹，你？」是驚呼接反問）
-   * 那幾次不算、也不遮。
+   * 罵人句開頭（幹你、操你、草你與「妳」的寫法）：拆解卡引用玩家打過的詞時，跨標點的那幾次（「幹，你？」
+   * 是驚呼接反問）不算、也不遮。
+   */
+  readonly curseOpener?: boolean;
+  /**
+   * 罵人句開頭「你」的寫法才有（#192 預審第 2 輪 P2）：教練評語裡這個詞後面要接這些字、或在子句結尾，
+   * 才算教練寫了罵人句（「回她操你媽」）；「你老闆也太操你了吧」「這干你什麼事」不算。「妳」的寫法不設
+   * 這條（預審第 3 輪：「想操妳一整晚」「好想幹妳喔」；誤擋的例子都是「你」）。判玩家有沒有打過、引用
+   * 玩家打過的詞時不看這條，跟 main 一樣只要前後不是日常用法就算。
    */
   readonly curseFollowers?: readonly string[];
 }
 
 /**
- * 罵人句開頭後面接這些字（幹你媽、操你老母、幹你全家、操你祖宗、操你大爺、幹你妹、操你奶奶…）才算罵人
- * 句。「孃」：簡體「干你娘」轉成繁體是「幹你孃」，可見文字進守門前已經轉過。
+ * 罵人句開頭後面接這些字（幹你媽、操你老母、幹你全家、操你祖宗、操你大爺、幹你妹、操你奶奶、幹你阿母、
+ * 操你十八代、操你八輩子、幹你他媽的）或語尾助詞（幹你啦、操你喔）才算罵人句（預審第 3 輪補「阿」「十」
+ * 「八」「他」與助詞）。「孃」：簡體「干你娘」轉成繁體是「幹你孃」，可見文字進守門前已經轉過。
  */
-const CURSE_FOLLOWERS: readonly string[] = [..."媽妈娘孃老全祖大妹爸爹母奶"];
+const CURSE_FOLLOWERS: readonly string[] = [
+  ..."媽妈娘孃老全祖大妹爸爹母奶阿十八他",
+  ..."啦喔哦咧啊呀欸",
+];
+
+/** 罵人句開頭：「你」的寫法要接 `CURSE_FOLLOWERS` 或在子句結尾才算，「妳」的寫法不設這條。 */
+function curseFollowersFor(term: string): readonly string[] | undefined {
+  return term.endsWith("你") ? CURSE_FOLLOWERS : undefined;
+}
 
 /**
  * 「中出」後面接「了」＋出狀況的詞是日常用法（「家中出了點事」「其中出了一點差錯」「你在邀約中出了
@@ -693,19 +707,22 @@ export const COACH_SHORT_CRUDE_TERMS: readonly CoachShortCrudeTerm[] = [
       "相当能",
     ],
     benignAfter: ["交代", "交待"],
-    curseFollowers: CURSE_FOLLOWERS,
+    curseOpener: true,
+    curseFollowers: curseFollowersFor(term),
   })),
   ...["操你", "操妳"].map((term) => ({
     term,
     benignBefore: [..."體体早晨節节軟软身播律氧情貞贞做"],
-    curseFollowers: CURSE_FOLLOWERS,
+    curseOpener: true,
+    curseFollowers: curseFollowersFor(term),
   })),
   ...["草你", "草妳"].map((term) => ({
     term,
     benignBefore: [
       ..."花青小稻野雜杂除割拔鋤锄剪踩吃種种長长牧甘仙香衣本煙烟水海綠绿枯乾干藥药起潦茅芳蘭兰萱羞運运",
     ],
-    curseFollowers: CURSE_FOLLOWERS,
+    curseOpener: true,
+    curseFollowers: curseFollowersFor(term),
   })),
   // 英文正規化之後沒有單字邊界：「Moby Dick pictures」「send nude lipstick」是日常用法。
   { term: "dickpic", benignBefore: ["moby"] },
