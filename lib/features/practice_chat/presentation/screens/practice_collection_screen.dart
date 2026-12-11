@@ -24,12 +24,14 @@ import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
 import '../../data/services/practice_chat_api_service.dart'
     show practiceFreeTrialLine;
+import '../../data/services/practice_data_gate.dart';
 import '../../domain/entities/practice_draw_odds.dart';
 import '../../domain/entities/practice_girl_catalog.dart';
 import '../../domain/entities/practice_girl_profile.dart';
 import '../../domain/entities/practice_girl_rarity.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
+import '../widgets/practice_data_gate_view.dart';
 import '../widgets/practice_draw_ceremony.dart';
 import '../widgets/practice_rarity_style.dart';
 import '../widgets/practice_reveal_theme.dart';
@@ -118,13 +120,20 @@ class _PracticeCollectionScreenState
     // 在 controller 內；post-frame 才 read＝避開 initState 期碰 provider。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(
-        ref
-            .read(practiceChatControllerProvider.notifier)
-            .refreshDrawQuotaStatus(),
-      );
+      _refreshDrawQuotaIfDataReady();
       _startFirstDrawGrant();
     });
+  }
+
+  /// 練習室資料關卡放行了才跟伺服器重抓額度列：沒放行時不建聊天控制器，放行之後由 build 裡的監聽補抓
+  /// （#176 主審第 1 輪）。
+  void _refreshDrawQuotaIfDataReady() {
+    if (!ref.read(practiceDataGateProvider).access.isReady) return;
+    unawaited(
+      ref
+          .read(practiceChatControllerProvider.notifier)
+          .refreshDrawQuotaStatus(),
+    );
   }
 
   /// 進場發首抽還在路上（付費帳號、已有角色時馬上就結束）；結束就清掉。
@@ -201,6 +210,7 @@ class _PracticeCollectionScreenState
       }
       await ref.read(practiceChatApiServiceProvider).grantOnboardingDrawBonus();
       if (!mounted) return;
+      if (!ref.read(practiceDataGateProvider).access.isReady) return;
       await ref
           .read(practiceChatControllerProvider.notifier)
           .refreshDrawQuotaStatus();
@@ -390,6 +400,17 @@ class _PracticeCollectionScreenState
     _highlight.forward(from: 0);
   }
 
+  /// 練習室資料換了一份（換帳號、登出、開始整理、重新放行）：上一份資料的翻牌暫存全部丟掉——抽之前的收藏、
+  /// 儀式期間先顯示的數字、等著解鎖才跳的那一位、揭曉中的那張卡（#176 主審第 2 輪第 3 件）。關卡沒放行時
+  /// 揭曉畫面已經收掉、等不到收卡，不丟的話，A 翻到卡還沒收就換成 B，B 的圖鑑標題會一直顯示 A 抽之前的
+  /// 收藏數，A 抽到的那張卡也會排進 B 已收集的那一段。呼叫的地方會跟著重建畫面（它看著關卡的狀態）。
+  void _forgetPreviousDataDraw() {
+    _unlockedAtDrawStart = null;
+    _heldUnlockedCount = null;
+    _bumpOnUnlockProfileId = null;
+    _highlightProfileId = null;
+  }
+
   /// 收卡光球的目標格（global rect）：這張卡已建出來、而且中心在畫面內才回，
   /// 否則回 null，光球在原地收束（不飛到別張卡上誤導）。
   Rect? _archiveTargetRect(String profileId) {
@@ -499,7 +520,16 @@ class _PracticeCollectionScreenState
   /// 翻牌鈕 gating（練習室舊 _requestNewPartner 的語義搬家，原件已刪，兩態分流）。
   /// 鐵律：本頁絕不 read-then-navigate autoDispose controller；build 有 watch
   /// 掛著 listener，這裡的 read 只是取當下值。
-  void _onDrawPressed({bool skipQuotaRefreshWait = false}) {
+  ///
+  /// [pressedOn]：這次翻牌按下去那一刻的練習資料（第一次按的時候記下來）。等首抽、等額度補水、確認窗回來，
+  /// 再走一次判斷時帶著它：資料關卡已經不是那一份（換了帳號、登出、重新整理過）就整個結束，不送、不跳提示，
+  /// 也不拿新帳號的控制器接著翻（#176 主審第 2 輪第 2 件）。
+  void _onDrawPressed({
+    bool skipQuotaRefreshWait = false,
+    PracticeDataAccess? pressedOn,
+  }) {
+    final access = _currentDataAccess();
+    if (pressedOn != null && access != pressedOn) return;
     final state = ref.read(practiceChatControllerProvider);
     if (state.isDrawing ||
         state.isPersistingTurn ||
@@ -511,7 +541,7 @@ class _PracticeCollectionScreenState
     // 402 把人鎖在付費頁（Codex 主審第 1 輪 P2）。
     final pendingGrant = _firstDrawGrant;
     if (pendingGrant != null) {
-      unawaited(_drawAfterFirstDrawGrant(pendingGrant));
+      unawaited(_drawAfterFirstDrawGrant(pendingGrant, pressedOn: access));
       return;
     }
     // 圖鑑讀不到、首抽的資格還沒確認：先不送（見 [_firstDrawBlockedByCollection]）。
@@ -543,7 +573,7 @@ class _PracticeCollectionScreenState
         (notifier.drawQuotaRefreshInFlight != null ||
             notifier.drawQuotaUnconfirmed ||
             _drawQuotaSnapshotExpired(state))) {
-      unawaited(_drawAfterQuotaRefresh(notifier));
+      unawaited(_drawAfterQuotaRefresh(notifier, pressedOn: access));
       return;
     }
     if (notifier.drawQuotaUnconfirmed) {
@@ -580,6 +610,7 @@ class _PracticeCollectionScreenState
           notifier,
           collectionComplete: collectionComplete,
           unlockedCount: unlockedCount,
+          pressedOn: access,
         );
         return;
       }
@@ -588,6 +619,7 @@ class _PracticeCollectionScreenState
           state,
           collectionComplete: true,
           unlockedCount: unlockedCount,
+          pressedOn: access,
         );
         return;
       }
@@ -600,8 +632,14 @@ class _PracticeCollectionScreenState
       notifier,
       collectionComplete: collectionComplete,
       unlockedCount: unlockedCount,
+      pressedOn: access,
     );
   }
+
+  /// 現在這一份練習資料：資料關卡的狀態、世代與主人，三樣都一樣才是同一份（[PracticeDataAccess] 的相等）。
+  /// 關卡每變一次（換帳號、登出、開始整理、重新放行）世代就加一，所以只要中間變過，就不會再相等。
+  PracticeDataAccess _currentDataAccess() =>
+      ref.read(practiceDataGateProvider).access;
 
   /// 手上的翻牌額度已經過了下一次重置點：數字是舊窗的。重置點不知道就不算過期。
   bool _drawQuotaSnapshotExpired(PracticeChatState state) {
@@ -665,6 +703,8 @@ class _PracticeCollectionScreenState
       collectionComplete: unlocked >= practiceGirlProfiles.length,
       unlockedCount: unlocked,
       serverRequiresPaid: true,
+      // 伺服器回 409 的這一刻是哪一份資料：確認窗回來時對一次（#176 主審第 2 輪第 2 件）。
+      pressedOn: _currentDataAccess(),
     );
   }
 
@@ -676,6 +716,7 @@ class _PracticeCollectionScreenState
     PracticeChatController notifier, {
     required bool collectionComplete,
     required int unlockedCount,
+    required PracticeDataAccess pressedOn,
   }) {
     // Free／已標升級 → 付費牆。
     final subscription = ref.read(subscriptionProvider);
@@ -734,6 +775,7 @@ class _PracticeCollectionScreenState
         state,
         collectionComplete: collectionComplete,
         unlockedCount: unlockedCount,
+        pressedOn: pressedOn,
       );
       return;
     }
@@ -756,7 +798,10 @@ class _PracticeCollectionScreenState
   /// 後備路徑不變；逾時之後首抽才到，補水會解除 402 的鎖。等的時候圖鑑讀不到（那一次
   /// 因此結束），再走一次判斷時會停在「先讓圖鑑讀到」（[_firstDrawBlockedByCollection]），
   /// 不送出。
-  Future<void> _drawAfterFirstDrawGrant(Future<void> grant) async {
+  Future<void> _drawAfterFirstDrawGrant(
+    Future<void> grant, {
+    required PracticeDataAccess pressedOn,
+  }) async {
     setState(() => _waitingForFirstDrawGrant = true);
     await grant.timeout(kFirstDrawGrantWait, onTimeout: () {});
     if (!mounted) return;
@@ -764,7 +809,7 @@ class _PracticeCollectionScreenState
     // 逾時也只等這一次；只清自己等的那一次（同 [_startFirstDrawGrant]），圖鑑恢復後
     // 重新開始的那一次要留著讓翻牌等。
     if (identical(_firstDrawGrant, grant)) _firstDrawGrant = null;
-    _onDrawPressed();
+    _onDrawPressed(pressedOn: pressedOn);
   }
 
   /// 額度補水還在路上、或方案換了還沒確認時按了翻牌：翻牌鈕轉圈等補水回來（最多
@@ -772,7 +817,10 @@ class _PracticeCollectionScreenState
   /// 方案換了卻沒有補水在路上（先前那發失敗或被翻牌作廢）就先補抓一次。逾時之後方案
   /// 還沒確認就不翻、請他再按；沒換方案的就用手上的數字照舊判斷。補水只更新數字、
   /// 解除過期的鎖，翻不翻得到照樣由 server 裁決。
-  Future<void> _drawAfterQuotaRefresh(PracticeChatController notifier) async {
+  Future<void> _drawAfterQuotaRefresh(
+    PracticeChatController notifier, {
+    required PracticeDataAccess pressedOn,
+  }) async {
     setState(() => _waitingForDrawQuotaRefresh = true);
     if (notifier.drawQuotaRefreshInFlight == null) {
       unawaited(notifier.refreshDrawQuotaStatus());
@@ -781,7 +829,7 @@ class _PracticeCollectionScreenState
         .timeout(kDrawQuotaRefreshWait, onTimeout: () {});
     if (!mounted) return;
     setState(() => _waitingForDrawQuotaRefresh = false);
-    _onDrawPressed(skipQuotaRefreshWait: true);
+    _onDrawPressed(skipQuotaRefreshWait: true, pressedOn: pressedOn);
   }
 
   /// 等到沒有補水在路上為止：等的那發被新的一發作廢（例如等的時候方案又換了），就接著
@@ -808,10 +856,12 @@ class _PracticeCollectionScreenState
   /// 滿池後再抽可能重複、免費次數用完則會扣額度；兩者同時發生時合併成同一個
   /// AlertDialog，避免使用者連續確認兩次。
   /// [serverRequiresPaid]：伺服器剛回 409 要求先同意，不管本機數字怎麼說都寫明扣額度。
+  /// [pressedOn]：見 [_onDrawPressed]；確認窗回來先對這個。
   Future<void> _confirmDraw(
     PracticeChatState state, {
     required bool collectionComplete,
     required int unlockedCount,
+    required PracticeDataAccess pressedOn,
     bool serverRequiresPaid = false,
   }) async {
     final paidConfirmation =
@@ -868,6 +918,9 @@ class _PracticeCollectionScreenState
       ),
     );
     if (confirmed != true || !mounted) return;
+    // 確認窗開著的時候換了帳號、登出或重新整理過：這個確認是上一份資料的人按的，不送，也不拿新帳號的控制器
+    // 重走判斷（#176 主審第 2 輪第 2 件）。
+    if (_currentDataAccess() != pressedOn) return;
     final latest = ref.read(practiceChatControllerProvider);
     if (latest.isDrawing || latest.isPersistingTurn) return;
     final notifier = ref.read(practiceChatControllerProvider.notifier);
@@ -878,7 +931,7 @@ class _PracticeCollectionScreenState
     if (notifier.drawQuotaUnconfirmed ||
         notifier.drawQuotaRefreshInFlight != null ||
         (_needsPaidDrawConfirmation(latest) && !paidConfirmation)) {
-      _onDrawPressed();
+      _onDrawPressed(pressedOn: pressedOn);
       return;
     }
     // 確認窗開著時，這一窗的免費翻牌已知用完、又已知不能加抽（例如方案換了）：不送注定
@@ -892,6 +945,7 @@ class _PracticeCollectionScreenState
         notifier,
         collectionComplete: _collectionCompleteNow,
         unlockedCount: ref.read(unlockedPracticeGirlCountProvider),
+        pressedOn: pressedOn,
       );
       return;
     }
@@ -1013,6 +1067,22 @@ class _PracticeCollectionScreenState
 
   @override
   Widget build(BuildContext context) {
+    final access = ref.watch(practiceDataAccessProvider);
+    ref.listen<PracticeDataAccess>(practiceDataAccessProvider, (prev, next) {
+      if (prev?.generation == next.generation) return;
+      _forgetPreviousDataDraw();
+      // 練習室資料關卡重新放行（換帳號後整理好、按了再試一次）：聊天控制器是新的一個，額度列跟伺服器重抓一次
+      // （#176 主審第 1 輪）。
+      if (!next.isReady) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshDrawQuotaIfDataReady();
+      });
+    });
+    // 關卡沒放行（整理中、清不掉、沒有人登入）：不建聊天控制器、不讀手機上的翻牌草稿，也不讓人翻牌，只顯示
+    // 整理中或［再試一次］（#176 主審第 1 輪 P1-1）。
+    if (!access.isReady) {
+      return PracticeDataGateView(title: '角色圖鑑', access: access);
+    }
     final unlocked = ref.watch(practiceUnlockedProfileIdsProvider);
     final unlockedCount = ref.watch(unlockedPracticeGirlCountProvider);
     // 翻牌鈕兩態顯示必須 watch：同時讓 autoDispose controller 在本頁存活。

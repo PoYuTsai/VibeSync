@@ -6,12 +6,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_ce/hive_ce.dart' show Box;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthChangeEvent, AuthState;
 import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/core/services/keyboard_privacy_purge_service.dart';
 import 'package:vibesync/features/keyboard/data/providers/keyboard_context_sync_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 import 'package:vibesync/features/subscription/presentation/screens/settings_screen.dart';
@@ -140,15 +143,21 @@ class _FakeAccountLogoutActions extends AccountLogoutActions {
   _FakeAccountLogoutActions({
     this.signOutError,
     this.clearUsageSnapshotError,
+    this.practiceCleanupError,
+    this.practiceCleanupHangs = false,
     this.authenticated = false,
   });
 
   final Object? signOutError;
   final Object? clearUsageSnapshotError;
+  final Object? practiceCleanupError;
+
+  /// 練習室清理一直不回來（關卡卡住）。
+  final bool practiceCleanupHangs;
   bool authenticated;
   var signOutCalls = 0;
   var clearUsageSnapshotCalls = 0;
-  var clearPracticeRoomStateCalls = 0;
+  var waitForPracticeRoomCleanupCalls = 0;
 
   @override
   bool get isAuthenticated => authenticated;
@@ -169,9 +178,25 @@ class _FakeAccountLogoutActions extends AccountLogoutActions {
   }
 
   @override
-  Future<void> clearPracticeRoomState() async {
-    clearPracticeRoomStateCalls++;
+  Future<void> waitForPracticeRoomCleanup() async {
+    waitForPracticeRoomCleanupCalls++;
+    if (practiceCleanupHangs) await Completer<void>().future;
+    final error = practiceCleanupError;
+    if (error != null) throw error;
   }
+}
+
+/// 練習室資料主人的紀錄（記在記憶體）。
+class _MemoryPracticeDataOwnerStore implements PracticeDataOwnerStore {
+  _MemoryPracticeDataOwnerStore(this.value);
+
+  String? value;
+
+  @override
+  String? read() => value;
+
+  @override
+  Future<void> write(String owner) async => value = owner;
 }
 
 class _RecordingKeyboardPrivacyPurgeService
@@ -425,7 +450,7 @@ void main() {
 
       expect(actions.signOutCalls, 1);
       expect(actions.clearUsageSnapshotCalls, 1);
-      expect(actions.clearPracticeRoomStateCalls, 1);
+      expect(actions.waitForPracticeRoomCleanupCalls, 1);
       expect(find.text('Login'), findsOneWidget);
     });
 
@@ -470,7 +495,7 @@ void main() {
 
       expect(actions.signOutCalls, 1);
       expect(actions.clearUsageSnapshotCalls, 0);
-      expect(actions.clearPracticeRoomStateCalls, 0);
+      expect(actions.waitForPracticeRoomCleanupCalls, 0);
       expect(find.text('Login'), findsNothing);
     });
 
@@ -492,7 +517,7 @@ void main() {
 
       expect(actions.signOutCalls, 1);
       expect(actions.clearUsageSnapshotCalls, 1);
-      expect(actions.clearPracticeRoomStateCalls, 1);
+      expect(actions.waitForPracticeRoomCleanupCalls, 1);
       expect(find.text('Login'), findsOneWidget);
     });
 
@@ -516,7 +541,7 @@ void main() {
 
       expect(actions.signOutCalls, 1);
       expect(actions.clearUsageSnapshotCalls, 0);
-      expect(actions.clearPracticeRoomStateCalls, 0);
+      expect(actions.waitForPracticeRoomCleanupCalls, 0);
       expect(find.text('Login'), findsNothing);
       expect(find.text('登出前無法清除鍵盤隱私資料，請再試一次。'), findsOneWidget);
     });
@@ -541,8 +566,57 @@ void main() {
 
       expect(actions.signOutCalls, 1);
       expect(actions.clearUsageSnapshotCalls, 1);
-      expect(actions.clearPracticeRoomStateCalls, 1);
+      expect(actions.waitForPracticeRoomCleanupCalls, 1);
       expect(find.text('Login'), findsOneWidget);
+    });
+
+    testWidgets('練習室資料清不掉：照樣登出，提示本機資料清理未完成（#176 主審第 1 輪）', (tester) async {
+      final actions = _FakeAccountLogoutActions(
+        practiceCleanupError: const PracticeDataCleanupException(),
+        authenticated: true,
+      );
+
+      await pumpSettings(tester, logoutActions: actions);
+
+      await tester.ensureVisible(find.byIcon(Icons.logout));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.logout));
+      await tester.pump();
+      await tester.tap(find.byType(TextButton).last);
+      await tester.pumpAndSettle();
+
+      expect(actions.signOutCalls, 1);
+      // 第一次清不掉；已經登出了，就再等一次（關卡會再清一次），還是不行才提示。
+      expect(actions.waitForPracticeRoomCleanupCalls, 2);
+      expect(find.text('Login'), findsOneWidget);
+      expect(find.text('已登出，但本機資料清理未完成，請重新開啟 App。'), findsOneWidget);
+    });
+
+    testWidgets('練習室資料一直清不完：最多等 5 秒就登出，提示本機資料清理未完成，不再等第二次（#176 主審第 2 輪第 4 件）',
+        (tester) async {
+      final actions = _FakeAccountLogoutActions(
+        practiceCleanupHangs: true,
+        authenticated: true,
+      );
+
+      await pumpSettings(tester, logoutActions: actions);
+
+      await tester.ensureVisible(find.byIcon(Icons.logout));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.logout));
+      await tester.pump();
+      await tester.tap(find.byType(TextButton).last);
+      await tester.pump(); // 確認登出：登出、開始等練習室清完
+      await tester.pump(const Duration(milliseconds: 4900));
+      await tester.pump(); // 多畫一格：要是已經逾時，登入頁會在這一格出現
+      expect(find.text('Login'), findsNothing, reason: '還沒到 5 秒：還在等練習室清完');
+
+      await tester.pump(const Duration(milliseconds: 100)); // 剛好 5 秒
+      await tester.pumpAndSettle();
+      expect(actions.signOutCalls, 1);
+      expect(actions.waitForPracticeRoomCleanupCalls, 1, reason: '等到逾時就不再等第二次');
+      expect(find.text('Login'), findsOneWidget);
+      expect(find.text('已登出，但本機資料清理未完成，請重新開啟 App。'), findsOneWidget);
     });
 
     testWidgets('delete account dialog requires explicit DELETE confirmation',
@@ -952,4 +1026,63 @@ void main() {
     });
   });
 
+  group('設定頁登出等練習室資料關卡清完，不自己再清（#176 主審第 1 輪）', () {
+    late StreamController<AuthState> auth;
+    late _MemoryPracticeDataOwnerStore owner;
+    String? user;
+    var clears = 0;
+    Object? clearError;
+
+    setUp(() async {
+      auth = StreamController<AuthState>.broadcast();
+      owner = _MemoryPracticeDataOwnerStore('user-a');
+      user = 'user-a';
+      clears = 0;
+      clearError = null;
+      await PracticeDataGate.start(
+        authStateChanges: auth.stream,
+        currentUserId: () => user,
+        ownerStore: owner,
+        clear: () async {
+          clears++;
+          final error = clearError;
+          if (error != null) throw error;
+        },
+      );
+      expect(clears, 0);
+    });
+
+    tearDown(() async {
+      await PracticeDataGate.active?.dispose();
+      await auth.close();
+    });
+
+    test('登出事件讓關卡去清：設定頁只等它清完；再等一次也不再清', () async {
+      user = null;
+      auth.add(AuthState(AuthChangeEvent.signedOut, null));
+
+      await const DefaultAccountLogoutActions().waitForPracticeRoomCleanup();
+      // 等完時已經清好、記成「誰都不是」；登出事件晚一步到也不再清。
+      expect(clears, 1);
+      expect(owner.value, '');
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await const DefaultAccountLogoutActions().waitForPracticeRoomCleanup();
+      expect(clears, 1);
+    });
+
+    test('清不掉：設定頁拿到例外（畫面照舊提示本機資料清理未完成），資料主人記成「不知道是誰的」', () async {
+      clearError = StateError('disk');
+      user = null;
+      auth.add(AuthState(AuthChangeEvent.signedOut, null));
+
+      await expectLater(
+        const DefaultAccountLogoutActions().waitForPracticeRoomCleanup(),
+        throwsA(isA<PracticeDataCleanupException>()),
+      );
+      expect(clears, greaterThanOrEqualTo(1));
+      expect(owner.value, PracticeDataOwnerStore.unknownOwner);
+    });
+  });
 }

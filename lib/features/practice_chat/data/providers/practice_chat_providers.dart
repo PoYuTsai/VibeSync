@@ -22,11 +22,13 @@ import '../../domain/entities/practice_moment_post.dart';
 import '../../domain/entities/practice_profile.dart';
 import '../../domain/entities/practice_session.dart';
 import '../repositories/practice_draw_draft_store.dart';
+import '../repositories/practice_local_data_fence.dart';
 import '../repositories/practice_pending_draw_store.dart';
 import '../repositories/practice_pending_debrief_store.dart';
 import '../repositories/practice_pending_hint_store.dart';
 import '../repositories/practice_session_repository.dart';
 import '../services/practice_chat_api_service.dart';
+import '../services/practice_data_gate.dart';
 
 /// 一場練習最多 20 則 AI 回覆（與伺服器 MAX_AI_REPLIES 同步）。
 const int kMaxPracticeAiReplies = 20;
@@ -1487,6 +1489,22 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
   }
 
+  /// 從「最近練習」續聊（#176 主審第 1 輪 P1-3）：畫面只給場次 id，這個控制器從自己的資料重新讀；讀不到（清掉了、
+  /// 換了帳號、資料還沒整理好）或那一場已經收尾就不接，回 false。畫面手上那份場次物件可能是上一個帳號的，
+  /// 不能直接交進來，交進來下一次存檔就把它寫回手機。
+  bool resumeSessionById(String sessionId) {
+    final session = _repo.getById(sessionId);
+    if (session == null || !session.isOpen) return false;
+    resumeSession(session);
+    return true;
+  }
+
+  /// 「最近練習」刪掉一段對話：走這個控制器的資料（#176 主審第 1 輪 P1-3），控制器過期了就不刪。
+  Future<void> deleteVisibleThread(String threadKey) =>
+      _repo.deleteVisibleThread(threadKey);
+
+  /// 直接交場次物件進來只給控制器自己（圖鑑點進來接回同一位）與測試用；畫面一律走 [resumeSessionById]。
+  @visibleForTesting
   void resumeSession(PracticeSession session) {
     if (session.id == state.sessionId) return;
     _hintGeneration++; // 換場：在途 hint 全部作廢
@@ -3208,6 +3226,75 @@ final practicePendingDrawStoreProvider =
   return HivePracticePendingDrawStore(() => StorageService.settingsBox);
 });
 
+/// 練習室本機資料的世代（[StorageService.practiceDataEpoch]，#174；#176 主審第 1 輪改成練習室專用）：聊天控制器
+/// 建立時記下來，之後練習室的本機資料清過（登出、換帳號、刪帳號），這個控制器還在路上的工作就不再讀寫手機
+/// （[PracticeLocalDataFence]）。只清練習室不會動到其他功能的世代（例如任務卡「再調一下」）。
+final practiceLocalDataEpochProvider = Provider<int Function()>((ref) {
+  return () => StorageService.practiceDataEpoch;
+});
+
+/// 練習室資料關卡（#176 主審第 1 輪 P1-1、P1-2）：記著「手機上這份練習資料是哪個帳號的」，跟現在登入的人對不上
+/// 就先清、清成功才放行，見 [PracticeDataGate]。App 啟動時由 `main.dart` 掛上；沒有掛上的環境（測試）當作一直
+/// 放行、沒有資料主人（[PracticeDataGate.unmanaged]）。
+final practiceDataGateProvider = Provider<PracticeDataGateHandle>((ref) {
+  return PracticeDataGate.active ?? PracticeDataGate.unmanaged;
+});
+
+/// 資料關卡現在的狀態（放行、整理中、清不掉、沒有人登入）。聊天控制器、「最近練習」與練習室畫面都聽它：
+/// 狀態一變就整個重建，上一個帳號的東西不留在記憶體與畫面上。
+final practiceDataAccessProvider =
+    StateNotifierProvider<PracticeDataAccessNotifier, PracticeDataAccess>(
+        (ref) {
+  return PracticeDataAccessNotifier(ref.watch(practiceDataGateProvider));
+});
+
+class PracticeDataAccessNotifier extends StateNotifier<PracticeDataAccess> {
+  PracticeDataAccessNotifier(PracticeDataGateHandle gate) : super(gate.access) {
+    _subscription = gate.changes.listen((access) {
+      if (mounted) state = access;
+    });
+  }
+
+  late final StreamSubscription<PracticeDataAccess> _subscription;
+
+  @override
+  void dispose() {
+    unawaited(_subscription.cancel());
+    super.dispose();
+  }
+}
+
+/// 送出那一刻的登入狀態：帳號與權杖取自同一份 session（#176 主審第 1 輪 P1-4）。測試換成假的。
+final practiceSessionCredentialsProvider =
+    Provider<PracticeSessionCredentials? Function()>((ref) {
+  return currentPracticeSessionCredentials;
+});
+
+/// 帶著指定權杖送出 practice-chat（#176 主審第 1 輪 P1-4）。測試換成假的。
+final practiceAuthorizedInvokerProvider =
+    Provider<PracticeAuthorizedInvoker>((ref) {
+  return defaultPracticeAuthorizedInvoker;
+});
+
+/// 做出一個聊天控制器自己的 API：[guard] 是這個控制器送出前要過的關，[pendingDebriefStore] 是它看得到的
+/// 拆解卡待重送紀錄。
+typedef PracticeControllerApiFactory = PracticeChatApiService Function(
+  PracticeRequestGuard guard,
+  PracticePendingDebriefStore pendingDebriefStore,
+);
+
+/// 每個聊天控制器自己的 API（#176 主審第 1 輪 P1-4）：每一個請求送出前都過 [PracticeRequestGuard]，控制器
+/// 過期或登入的不是資料主人就不送；送的話帶資料主人那一份登入狀態的權杖。共用的 [practiceChatApiServiceProvider]
+/// 留給圖鑑、生活圈這些不帶練習對話的請求。測試用假的 API 時把這裡整個換掉。
+final practiceControllerApiFactoryProvider =
+    Provider<PracticeControllerApiFactory>((ref) {
+  final send = ref.watch(practiceAuthorizedInvokerProvider);
+  return (guard, pendingDebriefStore) => PracticeChatApiService(
+        invoker: guard.bind(send),
+        pendingDebriefStore: pendingDebriefStore,
+      );
+});
+
 /// 登入者 id 的正規化：null、空字串、只有空白都當成未登入（null）。生活圈拿登入者比對
 /// 「這份內容是誰的」，空白的 id 不能變成一個永遠對不上的帳號（#138 主審第 2 輪 P3）。
 String? practiceOwnerId(String? raw) =>
@@ -3404,6 +3491,12 @@ final unlockedPracticeGirlCountProvider = Provider<int>((ref) {
 /// autoDispose：離開畫面即重置，下次進來是全新一場練習。
 final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     PracticeChatController, PracticeChatState>((ref) {
+  // 資料關卡一變（換帳號、開始整理、整理好、清不掉、登出）就整個重建（#174；#176 主審第 1 輪 P1-1）：上一個帳號的
+  // 場次與畫面狀態不留在記憶體裡。關卡沒放行時建出來的控制器讀不到手機上的練習資料、也不送任何請求；練習室
+  // 畫面那時顯示整理中或重試，不讓人操作它。狀態以關卡當下的為準（通知晚一步才到）。
+  ref.watch(practiceDataAccessProvider);
+  final gate = ref.read(practiceDataGateProvider);
+  final access = gate.access;
   final repository = ref.read(practiceSessionRepositoryProvider);
   // 案2：歷史事件 repository 是 best-effort side-channel——拿不到（如 Hive box
   // 未開）絕不擋 controller 建構，練習主流程完全不受影響。
@@ -3413,24 +3506,73 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
   } catch (e) {
     debugPrint('AnalysisHistory repository unavailable: $e');
   }
+  // 這個控制器建立時的資料關卡狀態與練習室資料世代（#174；#176 主審第 1 輪 P1-1）：之後換了帳號、開始整理、
+  // 清過練習室資料，它就過期——讀回空的、不再寫手機，還在路上的工作（拆解卡、提示、對話晚回來）不會把剛清掉的
+  // 場次寫回去讓下一個帳號看到。
+  final localDataFence = PracticeLocalDataFence(
+    currentEpoch: ref.read(practiceLocalDataEpochProvider),
+    currentAccess: () => gate.access,
+  );
+  final fencedRepository = FencedPracticeSessionRepository(
+    repository,
+    () => localDataFence.isStale,
+  );
+  // 送出前的關（#176 主審第 1 輪 P1-4）：控制器過期、或登入的已經不是建立時的資料主人，就不送；送的話帶資料主人
+  // 那一份登入狀態的權杖，上一個帳號的對話不會用下一個帳號的登入送出去。
+  final requestGuard = PracticeRequestGuard(
+    ownerId: access.ownerId,
+    isStale: () => localDataFence.isStale,
+    credentials: ref.read(practiceSessionCredentialsProvider),
+  );
+  // 翻牌、扣額的結果晚回來時已經換了帳號（或清過資料）：不交給圖鑑與額度（#176 主審第 1 輪 P2）。沒有資料主人
+  // （沒掛關卡的測試環境）時只看過期了沒。
+  bool stillOwner() {
+    if (localDataFence.isStale) return false;
+    final owner = access.ownerId;
+    return owner == null || gate.currentUserId() == owner;
+  }
+
   final controller = PracticeChatController(
-    api: ref.read(practiceChatApiServiceProvider),
-    repository: repository,
-    draftStore: ref.read(practiceDrawDraftStoreProvider),
-    pendingHintStore: ref.read(practicePendingHintStoreProvider),
-    pendingDrawStore: ref.read(practicePendingDrawStoreProvider),
-    appliedHintStore: ref.read(practiceAppliedHintStoreProvider),
-    initialSession: _latestOpenPracticeSession(repository.recentSessions()),
+    api: ref.read(practiceControllerApiFactoryProvider)(
+      requestGuard,
+      FencedPracticePendingDebriefStore(
+        ref.read(practicePendingDebriefStoreProvider),
+        localDataFence,
+      ),
+    ),
+    repository: fencedRepository,
+    draftStore: FencedPracticeDrawDraftStore(
+      ref.read(practiceDrawDraftStoreProvider),
+      localDataFence,
+    ),
+    pendingHintStore: FencedPracticePendingHintStore(
+      ref.read(practicePendingHintStoreProvider),
+      localDataFence,
+    ),
+    pendingDrawStore: FencedPracticePendingDrawStore(
+      ref.read(practicePendingDrawStoreProvider),
+      localDataFence,
+    ),
+    appliedHintStore: FencedPracticeAppliedHintStore(
+      ref.read(practiceAppliedHintStoreProvider),
+      localDataFence,
+    ),
+    initialSession:
+        _latestOpenPracticeSession(fencedRepository.recentSessions()),
     onUsageSynced: ({required monthlyRemaining, required dailyRemaining}) {
+      if (!stillOwner()) return;
       ref.read(subscriptionProvider.notifier).syncUsageFromServer(
             monthlyRemaining: monthlyRemaining,
             dailyRemaining: dailyRemaining,
           );
     },
     onProfileUnlocked: (profileId) {
+      if (!stillOwner()) return;
       ref.read(practiceCollectionProvider.notifier).add(profileId);
     },
-    historyRepository: historyRepository,
+    historyRepository: historyRepository == null
+        ? null
+        : FencedAnalysisHistoryRepository(historyRepository, localDataFence),
     funnelTracker: ref.read(funnelTrackerProvider),
   );
   // 方案一換（剛買、升級、到期降級），這一窗的翻牌額度就跟伺服器重抓：圖鑑按翻牌前的
@@ -3446,9 +3588,12 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
   return controller;
 });
 
-/// 最近 5 場練習（read-only 歷史）。
+/// 最近 5 場練習（read-only 歷史）。資料關卡沒放行（換帳號、整理中、清不掉、沒有人登入）就是空的，關卡一變就
+/// 重讀（#174；#176 主審第 1 輪 P1-1）。
 final recentPracticeSessionsProvider =
     Provider.autoDispose<List<PracticeSession>>((ref) {
+  ref.watch(practiceDataAccessProvider);
+  if (!ref.read(practiceDataGateProvider).access.isReady) return const [];
   return ref.read(practiceSessionRepositoryProvider).recentSessions();
 });
 

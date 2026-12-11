@@ -12,6 +12,10 @@ import '../../features/analysis/data/services/guide_v3_card_refine_store.dart';
 import '../../features/coaching_memory/domain/entities/coaching_outcome_event.dart';
 import '../../features/conversation/domain/entities/conversation.dart';
 import '../../features/practice_chat/data/repositories/practice_draw_draft_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_draw_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_hint_store.dart';
+import '../../features/practice_chat/data/services/practice_data_gate.dart';
 import '../../features/practice_chat/domain/entities/practice_session.dart';
 import '../../features/partner/data/repositories/partner_repository.dart';
 import '../../features/partner/data/services/partner_migration_service.dart';
@@ -32,6 +36,12 @@ class StorageService {
   /// （#128 程式主審第 2 輪 P2-3）。
   static int _localDataEpoch = 0;
   static int get localDataEpoch => _localDataEpoch;
+
+  /// 練習室本機資料的世代：清練習室的資料（[clearPracticeRoomState]、[clearAll]）時，一開始、在任何 await 之前
+  /// 就加一。還在路上的舊聊天控制器核對它，清理開始之後就不再讀寫手機（`PracticeLocalDataFence`，#174）。
+  /// 跟 [localDataEpoch] 分開：登出清練習室不會讓下一個帳號剛開始的任務卡微調被當成過期（#176 主審第 1 輪）。
+  static int _practiceDataEpoch = 0;
+  static int get practiceDataEpoch => _practiceDataEpoch;
 
   static Future<void> initialize() async {
     await Hive.initFlutter();
@@ -100,7 +110,7 @@ class StorageService {
       cipher: cipher,
     );
 
-    await openBoxWithRecovery(AppConstants.settingsBox, cipher: cipher);
+    await openSettingsBox(cipher);
 
     await openBoxWithRecovery(AppConstants.usageBox, cipher: cipher);
 
@@ -134,24 +144,78 @@ class StorageService {
   /// HiveError，沒有兜底就是啟動死循環、使用者只能整支刪掉重裝——所有
   /// box 一起陪葬。這種情況資料本來就解不開了，就地重建犧牲單顆 box 換
   /// App 可啟動。先重試一次，避免暫時性 I/O 失敗誤殺健康資料。
+  ///
+  /// （實測 Hive CE 2.19：垃圾位元組、金鑰不符，Hive 自己會截掉讀不懂的部分、照樣開起來，不丟錯；真的丟錯走到
+  /// 重建的，是它修不了的情況，例如裡面有這一版不認得的資料型別——新版存的、又裝回舊版。）
+  ///
+  /// [onRecreated]：box 刪掉重建之後才呼叫（健康的 box 不會），補上重建後一定要有的紀錄；它失敗只記 log，不擋啟動。
   @visibleForTesting
   static Future<Box<T>> openBoxWithRecovery<T>(
     String name, {
     required HiveAesCipher cipher,
+    Future<void> Function(Box<T> box)? onRecreated,
   }) async {
     try {
       return await Hive.openBox<T>(name, encryptionCipher: cipher);
     } catch (error) {
       debugPrint('Hive box "$name" failed to open, retrying once: $error');
     }
+    await _afterFailedOpen();
     try {
       return await Hive.openBox<T>(name, encryptionCipher: cipher);
     } catch (error) {
       debugPrint('Hive box "$name" unreadable, recreating empty: $error');
-      await Hive.deleteBoxFromDisk(name);
-      return Hive.openBox<T>(name, encryptionCipher: cipher);
+      await _afterFailedOpen();
+      await deleteBoxForRecreate(name);
+      final box = await Hive.openBox<T>(name, encryptionCipher: cipher);
+      if (onRecreated != null) {
+        try {
+          await onRecreated(box);
+        } catch (error) {
+          debugPrint('Hive box "$name" recreated, follow-up failed: $error');
+        }
+      }
+      return box;
     }
   }
+
+  /// Hive 開檔失敗時，會在背景自己收掉那個沒開成的 box，而且不等它做完：先拿掉它在 Hive 裡用 box 名字記的「開啟中」
+  /// 登記（只排在微任務裡），再關檔、刪 lock 檔（要等磁碟）。緊接著用同一個名字重開，這次重開的登記會被它一起拿掉，
+  /// 重開又失敗時，那個錯就沒有人接住、變成漏接的錯誤。讓出一輪事件迴圈：微任務一定先跑完、登記先拿掉，才重開或刪檔。
+  static Future<void> _afterFailedOpen() => Future<void>.delayed(Duration.zero);
+
+  /// 重建前刪檔。上面那個背景收尾關檔、刪 lock 檔要等磁碟，讓出一輪不保證它做完；兩邊搶同一個 lock 檔：先看到檔案
+  /// 還在、要刪時已經被它刪掉，就丟「找不到檔案」，重建斷在這裡、App 開不起來（下次開檔雖然已經刪了，卻沒走到重建
+  /// 之後的補紀錄）。所以刪失敗先再刪一次（這次只刪還在的檔）；第二次還失敗才是真的刪不掉，照舊往外丟。
+  ///
+  /// [deleteBoxFromDisk] 只給測試換掉（撞上與否看磁碟快慢，真的 Hive 沒辦法每次都重現）。
+  @visibleForTesting
+  static Future<void> deleteBoxForRecreate(
+    String name, {
+    Future<void> Function(String name)? deleteBoxFromDisk,
+  }) async {
+    final delete = deleteBoxFromDisk ?? Hive.deleteBoxFromDisk;
+    try {
+      await delete(name);
+    } catch (error) {
+      debugPrint('Hive box "$name" delete failed, retrying once: $error');
+      await delete(name);
+    }
+  }
+
+  /// 開 settings box（[initialize] 用的就是這個）。壞掉刪掉重建時，練習室資料的主人紀錄跟著不見了：記成「不知道
+  /// 是誰的」，練習室資料關卡下一次比對一定先清，不會當成第一次升級直接歸給登入的人（#176 主審第 2 輪第 1 件，
+  /// Bruce 選定）。
+  @visibleForTesting
+  static Future<Box<dynamic>> openSettingsBox(HiveAesCipher cipher) =>
+      openBoxWithRecovery<dynamic>(
+        AppConstants.settingsBox,
+        cipher: cipher,
+        onRecreated: (settings) => settings.put(
+          HivePracticeDataOwnerStore.storageKey,
+          PracticeDataOwnerStore.unknownOwner,
+        ),
+      );
 
   static Future<List<int>> _getEncryptionKey() async {
     final existingKey = await _secureStorage.read(key: _encryptionKeyName);
@@ -219,10 +283,45 @@ class StorageService {
 
   static Box get usageBox => Hive.box(AppConstants.usageBox);
 
-  /// Clear practice-room state without touching unrelated settings.
+  /// 清掉練習室存在手機上的資料，不動其他設定（任何一條路登出、刪帳號；#174）：場次、翻牌草稿、套用過的提示，
+  /// 以及翻牌、提示、拆解卡的待重送紀錄。
+  ///
+  /// 一開始、在任何 await 之前就換練習室資料的世代（[practiceDataEpoch]）：還在路上的舊聊天控制器之後不再讀寫
+  /// （`PracticeLocalDataFence`）。場次清不掉也照樣清設定裡的紀錄，最後才把第一個錯誤丟出去。
+  ///
+  /// 平常由練習室資料關卡（`PracticeDataGate`）呼叫：同一輪登出只清一次，清成功才記下新的資料主人。
   static Future<void> clearPracticeRoomState() async {
-    await practiceSessionsBox.clear();
-    await settingsBox.delete(HivePracticeDrawDraftStore.storageKey);
+    _practiceDataEpoch++;
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    try {
+      await practiceSessionsBox.clear();
+    } catch (error, stackTrace) {
+      firstError = error;
+      firstStackTrace = stackTrace;
+    }
+    try {
+      final box = settingsBox;
+      final keys = box.keys.where(_isPracticeRoomSettingsKey).toList();
+      if (keys.isNotEmpty) await box.deleteAll(keys);
+    } catch (error, stackTrace) {
+      firstError ??= error;
+      firstStackTrace ??= stackTrace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
+  }
+
+  /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。
+  static bool _isPracticeRoomSettingsKey(Object? key) {
+    if (key is! String) return false;
+    bool keyOrScoped(String base) => key == base || key.startsWith('$base:');
+    return key == HivePracticeDrawDraftStore.storageKey ||
+        key == HivePracticePendingDrawStore.storageKey ||
+        keyOrScoped(HivePracticePendingHintStore.storageKey) ||
+        keyOrScoped(HivePracticePendingDebriefStore.storageKey) ||
+        keyOrScoped(HivePracticeAppliedHintStore.storageKey);
   }
 
   /// Clear all stored data (conversations, partners, user profile,
@@ -231,6 +330,7 @@ class StorageService {
   /// analysis history events, practice sessions, settings, usage).
   static Future<void> clearAll() async {
     _localDataEpoch++;
+    _practiceDataEpoch++;
     await conversationsBox.clear();
     await partnersBox.clear();
     await userProfileBox.clear();
