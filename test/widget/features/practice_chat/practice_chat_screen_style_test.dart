@@ -6209,11 +6209,16 @@ void main() {
         profileId: 'practice_girl_001',
         messages: const [
           PracticeMessage(role: 'user', text: '剛剛聊的那場'),
-          PracticeMessage(role: 'ai', text: '剛剛那位說的'),
+          // 分兩顆泡：頁面第一格畫它時正逐顆跳出，換場時這個計時要一起停掉。
+          PracticeMessage(role: 'ai', text: '剛剛那位說的\n剛剛那位的第二顆'),
         ],
       ));
       // 頁面先畫出控制器現在的那一場（最新那場），下一格才換成圖鑑點的那位。
       await pumpChat(tester, startProfileId: 'practice_girl_004');
+      expect(find.text('剛剛聊的那場'), findsOneWidget);
+      expect(find.text('剛剛那位說的'), findsOneWidget);
+      expect(find.text('剛剛那位的第二顆'), findsNothing);
+
       await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(PracticeChatScreen)),
@@ -6225,6 +6230,7 @@ void main() {
       expect(find.text('她在那場說的'), findsOneWidget);
       expect(find.text('剛剛聊的那場'), findsNothing);
       expect(find.text('剛剛那位說的'), findsNothing);
+      expect(find.text('剛剛那位的第二顆'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
