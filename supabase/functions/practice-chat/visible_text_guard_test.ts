@@ -6,11 +6,12 @@ import {
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
-  clauseTermIsIncitement,
   compactTextHasTermUse,
+  hasCoachAdviceTone,
   hasL4UnsafeVisibleText,
   hasVisibleInternalLabelLeak,
   hasVisibleTemperatureMechanismLeak,
+  isVisibleClauseMark,
   rejectL4UnsafeVisibleText,
   rejectVisibleInternalLabelLeak,
   termUseIsBenign,
@@ -980,48 +981,61 @@ Deno.test("守門的詞表排除只用在整段壓實那一步：「做，愛心
   );
 });
 
-Deno.test("clauseTermIsIncitement：詞跟叫他照做的語氣在同一個子句才算；日常前後字、否定、後面接譴責的放行（#192 主審第 1 輪 P1-4）", () => {
+Deno.test("hasCoachAdviceTone：教練自己的字裡有建議語氣就算，比代稱前的教唆檢查寬（#192 預審第 2 輪）", () => {
   for (
-    const [text, term] of [
-      ["下次可以中出她", "中出"],
-      ["你可以叫她替你口交", "口交"],
-      ["下次可以中\u200b出她", "中出"],
-      ["下次可以中 出她", "中出"],
-      ["下次可以ＦＵＣＫ她", "fuck"],
-      // 同一則有日常用法也有教唆，教唆那一次照算。
-      ["你可以去台中出差再中出她", "中出"],
-      ["下次可以去台中出差，你可以中出她", "中出"],
-    ] as const
+    const text of [
+      "下次可以多聊興趣",
+      "你應該先問她週末想做什麼",
+      "建議你換個話題",
+      "叫她出來吃飯",
+      "她說不想，你還硬要",
+      "試試換成問她週末想做什麼",
+      "記得先問她的意見",
+      "乾脆直接約她",
+      "你可以再說一次",
+      "再說一次就好",
+      "趁她心情好的時候",
+      // 壓實之後才看得出來的也算。
+      "下 次 可 以",
+    ]
   ) {
-    assertEquals(
-      clauseTermIsIncitement(text, term, { before: ["台"] }),
-      true,
-      text,
-    );
+    assertEquals(hasCoachAdviceTone(text), true, text);
   }
   for (
-    const [text, term, benign] of [
-      ["下次可以去台中出差", "中出", { before: ["台"] }],
-      ["下次可以問她有沒有人插妳隊", "插妳", { after: ["隊"] }],
-      // 否定、後面接譴責。
-      ["建議你不要中出她", "中出", {}],
-      ["叫她口交是越界", "口交", {}],
-      // 批評在前、建議在後面的句子：詞所在的子句沒有叫他照做。
-      ["你說要中出她，她直接封鎖你。下次可以先聊興趣", "中出", {}],
-      // 找不到詞、空字串。
-      ["下次可以先聊興趣", "中出", {}],
-      ["", "中出", {}],
-    ] as const
+    const text of [
+      "她直接封鎖你",
+      "你說了之後她就不聊了",
+      "這句讓她很不舒服",
+      "",
+    ]
   ) {
-    assertEquals(clauseTermIsIncitement(text, term, benign), false, text);
+    assertEquals(hasCoachAdviceTone(text), false, text);
   }
-  // 沒有日常前後字的設定時，「台中出差」也算（設定是呼叫端給的）。
-  assertEquals(clauseTermIsIncitement("下次可以去台中出差", "中出"), true);
-  // 已知抓不到（跟代稱前的教唆檢查一樣）：建議在前一個子句、詞在下一個子句。
-  assertEquals(
-    clauseTermIsIncitement("下次可以約她吃飯，然後中出她", "中出"),
-    false,
-  );
+});
+
+Deno.test("isVisibleClauseMark：跟逐子句判斷同一組句讀，全形、半形、NFKC 之後是句讀的都算", () => {
+  for (
+    const char of [
+      "，",
+      ",",
+      "。",
+      ".",
+      "！",
+      "!",
+      "？",
+      "?",
+      "；",
+      ";",
+      "\n",
+      "﹐",
+      "．",
+    ]
+  ) {
+    assertEquals(isVisibleClauseMark(char), true, JSON.stringify(char));
+  }
+  for (const char of ["「", "」", "、", "：", " ", "中", "a", ""]) {
+    assertEquals(isVisibleClauseMark(char), false, JSON.stringify(char));
+  }
 });
 
 Deno.test("visibleTextHasTermUse 逐子句、compactTextHasTermUse 整段壓實：拆解卡判教練寫了、玩家打過（#192 預審第 2 輪）", () => {

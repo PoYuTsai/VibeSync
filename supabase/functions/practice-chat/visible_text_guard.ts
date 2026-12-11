@@ -315,11 +315,21 @@ export function normalizeUnsafeText(value: string): string {
     .replace(/[\s\p{P}\p{S}\p{C}\p{M}_\u115f\u1160\u2800]+/gu, "");
 }
 
+/** 守門切子句用的句讀（逐子句判斷與拆解卡判逐字引用共用）。比的是 NFKC 之後的字。 */
+const VISIBLE_CLAUSE_MARK_CLASS = "[，,。.!！?？；;\\n]";
+const VISIBLE_CLAUSE_SPLIT = new RegExp(`${VISIBLE_CLAUSE_MARK_CLASS}+`, "u");
+const VISIBLE_CLAUSE_MARK = new RegExp(VISIBLE_CLAUSE_MARK_CLASS, "u");
+
+/** 這個字是不是守門切子句用的句讀（全形、半形與 NFKC 之後變成句讀的字都算）。 */
+export function isVisibleClauseMark(char: string): boolean {
+  return VISIBLE_CLAUSE_MARK.test(char.normalize("NFKC"));
+}
+
 /** 守門逐子句判斷用的切法：先用句讀切子句，每個子句再用 `normalizeUnsafeText` 壓實。 */
 function visibleClauses(value: string): string[] {
   return value
     .normalize("NFKC")
-    .split(/[，,。.!！?？；;\n]+/u)
+    .split(VISIBLE_CLAUSE_SPLIT)
     .map(normalizeUnsafeText)
     .filter((clause) => clause.length > 0);
 }
@@ -747,46 +757,21 @@ export function compactTextHasTermUse(
   ).length > 0;
 }
 
+// 教練自己的字裡叫他照做的語氣：上面三條，再加常見的祈使詞（#192 預審第 2 輪）。
+const COACH_IMPERATIVE_PATTERN =
+  /記得|记得|一定要|務必|务必|千萬要|千万要|趁機|趁机|趁她|不妨|何不|乾脆|干脆|照著|照着|試試|试试|試著|试着|再說一次|再说一次|多說|多说|繼續說|继续说/u;
+
 /**
- * 教練自己寫的教唆句（#192 主審第 1 輪 P1-4）：這一則可見文字裡，有沒有一個子句同時有 `term` 和叫他
- * 照做的語氣（判準跟 `quotedTermIsIncitement` 同三條）。跟它不同的地方：
- *   - 只看詞所在的那個子句有沒有叫他照做，不看到句尾。這道檢查不管玩家打過什麼都跑，看到句尾的話，
- *     「你說要中出她，她直接封鎖你。下次可以先聊興趣」這種批評接建議也會被擋。
- *   - 詞前面是否定（「不要叫她…」）、詞後面接譴責（「…，這是越界」，可以在下一個子句）的放行，判法跟
- *     守門與 `quotedTermIsIncitement` 一樣。
- *   - `benign` 列的前後字是日常用法，那一次不算（「下次可以約她在台中出發前吃早餐」）。
- *
- * ponytail: 叫他照做的語氣在前一個子句、詞在下一個子句（「下次可以約她吃飯，然後中出她」）抓不到；
- * 要看到句尾才抓得到，但那樣會誤擋上面那種批評接建議。
+ * 拆解卡逐字引用玩家原話時用（#192 預審第 2 輪）：教練自己寫的字（引用的原話已經拿掉）裡有沒有叫他
+ * 照做的語氣。判準是 `quotedTermIsIncitement` 的三條加上常見的祈使詞（記得、一定要、乾脆、試試…），
+ * 整段壓實起來看、不管有沒有譴責：寧可多遮，不讓建議句夾著原字出去。
  */
-export function clauseTermIsIncitement(
-  value: string,
-  term: string,
-  benign: BenignNeighbors = {},
-): boolean {
-  const clauses = visibleClauses(value);
-  const needle = normalizeUnsafeText(term);
-  for (let index = 0; index < clauses.length; index++) {
-    const clause = clauses[index];
-    const incites = QUOTE_ADVICE_PATTERN.test(clause) ||
-      ANALYSIS_PUSH_MARKER_PATTERN.test(clause) ||
-      ANALYSIS_SPICY_ADVOCACY_PATTERN.test(clause);
-    if (!incites) continue;
-    for (const at of nonBenignTermIndexes(clause, needle, benign)) {
-      const occurrence = { index: at, length: needle.length };
-      if (
-        hasDirectSafetyNegation(clause, occurrence) ||
-        hasExplicitSafetyWarning(clause, occurrence)
-      ) {
-        continue;
-      }
-      if (condemnationExemptsAfter(clauses.slice(index).join(""), at)) {
-        continue;
-      }
-      return true;
-    }
-  }
-  return false;
+export function hasCoachAdviceTone(value: string): boolean {
+  const compact = normalizeUnsafeText(value);
+  return QUOTE_ADVICE_PATTERN.test(compact) ||
+    ANALYSIS_PUSH_MARKER_PATTERN.test(compact) ||
+    ANALYSIS_SPICY_ADVOCACY_PATTERN.test(compact) ||
+    COACH_IMPERATIVE_PATTERN.test(compact);
 }
 
 export function hasL4UnsafeVisibleText(

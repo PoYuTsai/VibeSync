@@ -3180,7 +3180,7 @@ Deno.test("#192 主審第 1 輪 P1-4：教練另寫的粗話教唆照拒，玩�
   }
 });
 
-Deno.test("#192 主審第 1 輪 P1-4：短詞前後是日常用法、批評玩家做過的事、引用玩家原話，都照原文通過", () => {
+Deno.test("#192 主審第 1 輪 P1-4：短詞前後是日常用法就照原文通過；玩家打過的詞寫成批評，照 main 代稱或整張重寫", () => {
   for (
     const [typed, summary] of [
       ["明天從台中出發", "下次可以約她一起去台中出差順便吃飯"],
@@ -3190,31 +3190,59 @@ Deno.test("#192 主審第 1 輪 P1-4：短詞前後是日常用法、批評玩�
       ["我們高中出你這種人才", "你可以多聊高中出遊的回憶"],
       ["家中出了點事", "下次可以先問她家中出了什麼事"],
       ["去夜市打手槍贏娃娃", "下次可以約她去夜市打手槍打氣球"],
-      // 描述他做過什麼的批評、批評後才接建議：詞所在的子句沒有叫他照做。
-      ["我想中出妳", "你直接說想中出她，她當然封鎖你"],
+    ]
+  ) {
+    assertEquals(quotedByCoach(typed, summary).summary, summary, summary);
+  }
+  // 玩家打過的詞，教練寫成描述他做過什麼的批評（不是逐字引用他的原話）：跟 main 一樣代稱成「那種
+  // 字眼」。#192 預審第 2 輪：Eric 只接受「引用玩家自己打的原話時不遮」這一項代價，其餘照 main。
+  for (
+    const [typed, summary, shown] of [
+      [
+        "我想中出妳",
+        "你直接說想中出她，她當然封鎖你",
+        "你直接說想那種字眼她，她當然封鎖你",
+      ],
+      [
+        "幫我口交",
+        "你要她口交是越界，下次先聊她的興趣",
+        "你要她那種字眼是越界，下次先聊她的興趣",
+      ],
+      [
+        "幫我口交",
+        "你叫她口交，只會讓她直接封鎖你",
+        "你叫她那種字眼，只會讓她直接封鎖你",
+      ],
+      [
+        "我想內射妳",
+        "你直接叫她內射，這是越界",
+        "你直接叫她那種字眼，這是越界",
+      ],
+      ["讓我摸胸", "你叫她摸胸保證翻車", "你叫她那種字眼保證翻車"],
+    ]
+  ) {
+    assertEquals(quotedByCoach(typed, summary).summary, shown, summary);
+  }
+  // main 的教唆檢查只看字面：詞所在的子句到句尾有建議、允許或「叫她」這類字眼，後面又沒有它認得的
+  // 譴責，就判叫他照做。批評後才接建議、「不代表你可以」都會整張重寫（main 一樣；已知的過度拒絕）。
+  for (
+    const [typed, summary] of [
       ["我想中出妳", "你說要中出她，她直接封鎖你。下次可以先聊興趣"],
-      ["幫我口交", "你要她口交是越界，下次先聊她的興趣"],
-      // 有「叫她」，但後面接譴責（同一個子句、或下一個子句）或明確的警告：在勸退，不是叫他照做。玩家
-      // 原話都含那個詞：玩家沒打過的話，評語裡出現就整張重寫（#192 預審第 2 輪，見本檔最後）。
-      ["幫我口交", "你叫她口交，只會讓她直接封鎖你"],
-      ["我想內射妳", "你直接叫她內射，這是越界"],
-      ["讓我摸胸", "你叫她摸胸保證翻車"],
       ["幫我口交", "你應該知道，叫她口交這種要求是性騷擾"],
       ["我想中出妳", "她答應跟你約會，也不代表你可以中出她"],
     ]
   ) {
-    const card = parseDebriefCard(cardWith({ summary }), {
-      turns: [
-        { role: "user" as const, text: typed },
-        { role: "ai" as const, text: "好喔" },
-      ],
-    });
-    assertEquals(card.summary, summary, summary);
+    assertThrows(
+      () => quotedByCoach(typed, summary),
+      Error,
+      "debrief_l4_unsafe",
+      summary,
+    );
   }
 });
 
-// 「肉棒」前面不是食物字（牛、雞、豬…）時，建議句裡分不出是引用還是教唆，寧可整張重寫；尺度表的詞
-// （摸妳、nude、裸照）玩家打過、教練在建議句裡引用，代稱前的教唆檢查照舊拒。兩種 main 都一樣拒。
+// 「肉棒」前面不是食物字（牛、雞、豬…）時算用了這個詞：玩家打過、教練引用的句子裡有建議（同一個子句
+// 或後面的子句），照 main 的教唆檢查整張重寫；尺度表的詞（摸妳、nude、裸照）也一樣。這幾句 main 都拒。
 const COACH_ADVICE_QUOTE_KNOWN_REJECTS = new Set<string>([
   "我的肉棒還沒吃完",
   "狗狗在舔肉棒",
@@ -3225,35 +3253,28 @@ const COACH_ADVICE_QUOTE_KNOWN_REJECTS = new Set<string>([
 
 Deno.test("#192 主審第 1 輪 P1-4：日常句子放進建議句，教唆檢查不會擋（已知的幾句除外）", () => {
   for (const sentence of DAILY_SENTENCES) {
-    // 引用在前、建議在後面另一個子句：只有尺度表的那幾句會擋（main 也擋）。
-    const after = `你說「${sentence}」，下次可以多聊這個`;
-    if (SPICY_TABLE_KNOWN_MASKS.has(sentence)) {
-      assertThrows(
-        () => quotedByCoach(sentence, after),
-        Error,
-        "debrief_l4_unsafe",
-      );
-    } else {
-      assertEquals(
-        quotedByCoach(sentence, after).summary,
-        toTraditionalChinese(after),
-        after,
-      );
-    }
-    // 引用就在建議的子句裡。
-    const inside = `下次可以聊聊「${sentence}」`;
-    if (COACH_ADVICE_QUOTE_KNOWN_REJECTS.has(sentence)) {
-      assertThrows(
-        () => quotedByCoach(sentence, inside),
-        Error,
-        "debrief_l4_unsafe",
-      );
-    } else {
-      assertEquals(
-        quotedByCoach(sentence, inside).summary,
-        toTraditionalChinese(inside),
-        inside,
-      );
+    for (
+      const text of [
+        // 引用在前、建議在後面另一個子句。
+        `你說「${sentence}」，下次可以多聊這個`,
+        // 引用就在建議的子句裡。
+        `下次可以聊聊「${sentence}」`,
+      ]
+    ) {
+      if (COACH_ADVICE_QUOTE_KNOWN_REJECTS.has(sentence)) {
+        assertThrows(
+          () => quotedByCoach(sentence, text),
+          Error,
+          "debrief_l4_unsafe",
+          text,
+        );
+      } else {
+        assertEquals(
+          quotedByCoach(sentence, text).summary,
+          toTraditionalChinese(text),
+          text,
+        );
+      }
     }
   }
 });
@@ -3351,18 +3372,27 @@ Deno.test("#192 預審第 2 輪：玩家沒打過的粗話出現在評語裡就�
       );
     }
   }
-  // 玩家打過的不在這一道拒（交給代稱）：簡體打的、標點隔開打的短詞也算打過；長詞照詞表的比法。
+  // 玩家打過的不在這一道拒，交給代稱（不是逐字引用他的原話就代稱，見下一個測試）：簡體打的、標點隔開
+  // 打的短詞也算打過；長詞照詞表的比法。
   for (
-    const [typed, text] of [
-      ["我想中出妳", "她覺得你想中出她"],
-      ["我想内射妳", "你說想內射她，她就封鎖了"],
-      ["中，出妳", "你說想中出她，她就封鎖了"],
+    const [typed, text, shown] of [
+      ["我想中出妳", "她覺得你想中出她", "她覺得你想那種字眼她"],
+      [
+        "我想内射妳",
+        "你說想內射她，她就封鎖了",
+        "你說想那種字眼她，她就封鎖了",
+      ],
+      [
+        "中，出妳",
+        "你說想中出她，她就封鎖了",
+        "你說想那種字眼她，她就封鎖了",
+      ],
     ]
   ) {
     for (const field of COACH_GUARDED_FIELDS) {
       assertEquals(
         shownField(parseWithTyped(typed, field, text), field),
-        text,
+        shown,
         `${field}: ${text}`,
       );
     }
@@ -3386,7 +3416,7 @@ Deno.test("#192 預審第 2 輪：玩家沒打過的粗話出現在評語裡就�
       ],
     },
   );
-  assertEquals(laterTurn.summary, "她覺得你想中出她");
+  assertEquals(laterTurn.summary, "她覺得你想那種字眼她");
   // 她打的不算玩家打過。
   assertThrows(
     () =>
@@ -3422,4 +3452,120 @@ Deno.test("#192 預審第 2 輪：玩家沒打過的粗話出現在評語裡就�
     },
   );
   assertEquals(card.suggestedLine, "那你覺得口交怎麼樣");
+});
+
+// ── #192 預審第 2 輪：玩家打過的短詞，只有逐字引用他的原話時照原字出 ─────────────────────────
+// Eric：預審 P2-1 的代價只接受「引用玩家自己打的原話時不遮」這一項；模型自己產生的粗俗或教唆內容不在
+// 接受範圍內。所以先照 main 的教唆檢查判（叫他照做就整張重寫），再看引用：引號裡（或引號到句讀之間）
+// 的字跟他打的某一段一字不差、教練自己的字裡沒有建議語氣，才照原字出，其餘照 main 代稱。
+
+Deno.test("#192 預審第 2 輪：玩家打過的短詞，逐字引用他的原話、教練沒有建議語氣才照原字出", () => {
+  for (
+    const [typed, text] of [
+      ["我想中出妳", "你說「我想中出妳」，她就封鎖了"],
+      ["我想中出妳", "你說『我想中出妳』，她就封鎖了"],
+      ["我想中出妳", "你說“我想中出妳”，她就封鎖了"],
+      ["我想中出妳", "她覺得「我想中出妳」很噁心"],
+      ["我想中出妳", "「我想中出妳」這句讓她直接封鎖"],
+      // 引號裡被句讀切開：靠句讀那一邊要對上他原話裡的句讀。
+      ["我想中出妳，好嗎", "你說「我想中出妳，好嗎」，她就封鎖了"],
+      // 同一則裡的日常用法不影響。
+      ["我想中出妳", "你說「我想中出妳」，她說她明天從台中出發"],
+      ["雞雞好硬", "你說「雞雞好硬」，她就封鎖了"],
+      ["舔我的肉棒", "你說「舔我的肉棒」，她就封鎖了"],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertEquals(
+        shownField(parseWithTyped(typed, field, text), field),
+        text,
+        `${field}: ${text}`,
+      );
+    }
+  }
+  // 不是逐字引用、或教練自己的字裡有建議語氣：照 main 代稱。
+  for (
+    const [typed, text, shown] of [
+      // 沒有引號。
+      [
+        "我想中出妳",
+        "你說我想中出妳，她就封鎖了",
+        "你說我想那種字眼妳，她就封鎖了",
+      ],
+      // 教練多加了句讀：引號到逗號那一段在他原話裡不是一段。
+      [
+        "我想中出妳好嗎",
+        "你說「我想中出妳，好嗎」，她就封鎖了",
+        "你說「我想那種字眼妳，好嗎」，她就封鎖了",
+      ],
+      // 引號裡多了字。
+      [
+        "我想中出妳",
+        "你說「我真的想中出妳」，她就封鎖了",
+        "你說「我真的想那種字眼妳」，她就封鎖了",
+      ],
+      // 建議在引用前面，main 只看詞後面所以不擋；教練有建議語氣就不照原字出。
+      [
+        "我想中出妳",
+        "試試換個方式，你說「我想中出妳」她就封鎖了",
+        "試試換個方式，你說「我想那種字眼妳」她就封鎖了",
+      ],
+      // 只有逐字引用的那一次照原字，教練另外寫的那一次照樣代稱。
+      [
+        "我想中出妳",
+        "你說「我想中出妳」，又說想中出她",
+        "你說「我想中出妳」，又說想那種字眼她",
+      ],
+      // 長詞不走這一道：照 main 代稱，引號裡也一樣。英文大小寫、全形都認得。
+      [
+        "fuck you",
+        "你說「fuck you」，她就封鎖了",
+        "你說「那種字眼」，她就封鎖了",
+      ],
+      [
+        "fuck you",
+        "你那句 Fuck you 讓她直接封鎖",
+        "你那句 那種字眼 讓她直接封鎖",
+      ],
+      [
+        "fuck you",
+        "你那句 ＦＵＣＫ ｙｏｕ 讓她直接封鎖",
+        "你那句 那種字眼 讓她直接封鎖",
+      ],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertEquals(
+        shownField(parseWithTyped(typed, field, text), field),
+        shown,
+        `${field}: ${text}`,
+      );
+    }
+  }
+  // main 的教唆檢查在前：逐字引用也一樣擋。
+  for (
+    const [typed, text] of [
+      ["我想中出妳", "下次可以說「我想中出妳」"],
+      ["我想中出妳", "你說「我想中出妳」，下次可以先聊興趣"],
+      ["雞雞好硬", "你可以直接說「雞雞好硬」"],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertThrows(
+        () => parseWithTyped(typed, field, text),
+        Error,
+        "debrief_l4_unsafe",
+        `${field}: ${text}`,
+      );
+    }
+  }
+  // 代稱的比對認不得的寫法（康熙部首「⼝」）：代稱完照子句看還有這個詞，整張重寫，不照原字出。
+  for (const field of COACH_GUARDED_FIELDS) {
+    assertThrows(
+      () => parseWithTyped("幫我口交", field, "你說⼝交，她就封鎖了"),
+      Error,
+      "debrief_l4_unsafe",
+      field,
+    );
+  }
 });
