@@ -3376,13 +3376,21 @@ class PracticeCollectionNotifier extends AsyncNotifier<PracticeCollection> {
   int _generation = 0;
   final PracticeBuildTracker _builds = PracticeBuildTracker();
 
+  /// 抽到了、伺服器那邊已經記下的解鎖：profileId → 確認那一刻最新一次讀取的世代（#186 第 7 件主審第 1 輪 P2）。
+  ///
+  /// 那次讀取拍的快照可能早於這一抽，回來時把它併進去，剛抽到的卡才不會又變回鎖住：換了帳號、新帳號的還在讀時
+  /// 翻到卡，[add] 沒有一份可以加，只能靠這裡；同一個帳號重新讀取中翻到卡也一樣，不然晚回的舊快照會蓋掉它。之後才
+  /// 開始的讀取，伺服器那邊已經有這張了，不再併。換了帳號一定會重新讀取、世代往上加，上一個帳號的解鎖不會併進新帳號
+  /// 的那一份。只記 profileId（最多整個圖鑑那麼多），不用清。
+  final Map<String, int> _confirmedUnlocks = {};
+
   @override
   Future<PracticeCollection> build() {
-    _generation++;
-    return _builds.track(_load());
+    final generation = ++_generation;
+    return _builds.track(_load(generation));
   }
 
-  Future<PracticeCollection> _load() async {
+  Future<PracticeCollection> _load(int generation) async {
     final owner = practiceOwnerId(
       await ref.watch(practiceCollectionOwnerProvider.future),
     );
@@ -3392,14 +3400,28 @@ class PracticeCollectionNotifier extends AsyncNotifier<PracticeCollection> {
         .read(practiceChatApiServiceProvider)
         .fetchPracticeCollection()
         .timeout(kPracticeCollectionRequestTimeout);
-    return PracticeCollection(owner: owner, profileIds: profileIds);
+    return PracticeCollection(
+      owner: owner,
+      profileIds: _withUnlocksConfirmedSince(generation, profileIds),
+    );
+  }
+
+  /// 把 [generation] 這次讀取開始之後才確認的解鎖併進它讀到的快照（見 [_confirmedUnlocks]）。
+  Set<String> _withUnlocksConfirmedSince(int generation, Set<String> fetched) {
+    final confirmedLater = [
+      for (final unlock in _confirmedUnlocks.entries)
+        if (unlock.value >= generation) unlock.key,
+    ];
+    return confirmedLater.isEmpty ? fetched : {...fetched, ...confirmedLater};
   }
 
   /// 翻牌成功即時 +1（樂觀）。尚未載到集合時不硬造一份只有一張卡的圖鑑，
   /// 交給下次 [refresh]／重建向 server 對帳。換了帳號、新帳號的還在讀（或讀不到）時，留著的是上一個帳號的
-  /// 那一份，也當成還沒載到，不在上面加（#186 第 7 件）。
+  /// 那一份，也當成還沒載到，不在上面加（#186 第 7 件）。不管加不加得上去，都先記下來，還在路上的讀取回來時
+  /// 併進去（[_confirmedUnlocks]）。
   void add(String profileId) {
     if (profileId.isEmpty) return;
+    _confirmedUnlocks[profileId] = _generation;
     final current = practiceCollectionForOwner(
       state,
       practiceOwnerId(ref.read(practiceCollectionOwnerProvider).valueOrNull),
@@ -3428,7 +3450,10 @@ class PracticeCollectionNotifier extends AsyncNotifier<PracticeCollection> {
       final profileIds = await api
           .fetchPracticeCollection()
           .timeout(kPracticeCollectionRequestTimeout);
-      return PracticeCollection(owner: owner, profileIds: profileIds);
+      return PracticeCollection(
+        owner: owner,
+        profileIds: _withUnlocksConfirmedSince(generation, profileIds),
+      );
     });
     if (generation != _generation) return;
     state = next;

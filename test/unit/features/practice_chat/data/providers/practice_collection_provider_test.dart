@@ -393,7 +393,7 @@ void main() {
           {'practice_girl_004'});
     });
 
-    test('換帳號、B 的還在讀時翻到卡：不加在 A 的那一份上；B 讀到之後照 B 的', () async {
+    test('換帳號、B 的還在讀時翻到卡：不加在 A 的那一份上；B 讀到時併進 B 的（不會變回鎖住）', () async {
       final b = Completer<Set<String>>();
       final api = _GatedCollectionApi([
         Future.value({'practice_girl_004'}),
@@ -418,19 +418,21 @@ void main() {
           reason: '沒有把 A 的那一份加一張、改成讀好的樣子');
       expect(container.read(practiceUnlockedProfileIdsProvider), isEmpty);
 
+      // B 的讀取在這一抽之前就出發了，伺服器回的快照裡還沒有這張（#186 第 7 件主審第 1 輪 P2）。
       b.complete({'practice_girl_030'});
       await pumpEventQueue();
+      expect(container.read(practiceCurrentCollectionProvider).value?.owner,
+          'user-b');
       expect(container.read(practiceUnlockedProfileIdsProvider),
-          {'practice_girl_030'});
+          {'practice_girl_030', 'practice_girl_010'},
+          reason: '剛抽到的那張不能因為快照比較早又變回鎖住');
 
       // 讀到 B 的之後再翻到卡：照常加在 B 的那一份上。
       container
           .read(practiceCollectionProvider.notifier)
-          .add('practice_girl_010');
-      expect(container.read(practiceCurrentCollectionProvider).value?.owner,
-          'user-b');
+          .add('practice_girl_011');
       expect(container.read(practiceUnlockedProfileIdsProvider),
-          {'practice_girl_030', 'practice_girl_010'});
+          {'practice_girl_030', 'practice_girl_010', 'practice_girl_011'});
     });
 
     test('同一個帳號重新讀取中翻到卡：照舊加在上一份上（行為不變）', () async {
@@ -461,6 +463,151 @@ void main() {
 
       again.complete({'practice_girl_004', 'practice_girl_010'});
       await pumpEventQueue();
+    });
+
+    // ── #186 第 7 件主審第 1 輪 P2：在路上的讀取拍的快照可能早於這一抽，回來時不能把剛抽到的卡蓋回鎖住 ──
+    test('同一個帳號重新讀取中翻到卡、讀回來的快照比這一抽早：剛抽到的那張照樣留著', () async {
+      final again = Completer<Set<String>>();
+      final api = _GatedCollectionApi([
+        Future.value({'practice_girl_004'}),
+        again.future,
+      ]);
+      final owners = StreamController<String?>();
+      addTearDown(owners.close);
+      final container = makeContainer(api: api, owners: owners.stream);
+      final sub =
+          container.listen(practiceCurrentCollectionProvider, (_, __) {});
+      addTearDown(sub.close);
+
+      owners.add('user-a');
+      await container.read(practiceCollectionProvider.future);
+      owners.add('user-a');
+      await pumpEventQueue();
+      container
+          .read(practiceCollectionProvider.notifier)
+          .add('practice_girl_010');
+
+      again.complete({'practice_girl_004'}); // 伺服器在這一抽之前拍的
+      await pumpEventQueue();
+      final reloaded = container.read(practiceCurrentCollectionProvider);
+      expect(reloaded.isLoading, isFalse);
+      expect(reloaded.value?.owner, 'user-a');
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_004', 'practice_girl_010'});
+    });
+
+    test('重整還在路上時翻到卡、重整回來的快照比這一抽早：剛抽到的那張照樣留著', () async {
+      final refreshed = Completer<Set<String>>();
+      final api = _GatedCollectionApi([
+        Future.value({'practice_girl_004'}),
+        refreshed.future,
+      ]);
+      final container = makeContainer(
+        api: api,
+        owners: Stream<String?>.value('user-a'),
+      );
+      final sub =
+          container.listen(practiceCurrentCollectionProvider, (_, __) {});
+      addTearDown(sub.close);
+      await container.read(practiceCollectionProvider.future);
+
+      final refreshing =
+          container.read(practiceCollectionProvider.notifier).refresh();
+      await pumpEventQueue();
+      container
+          .read(practiceCollectionProvider.notifier)
+          .add('practice_girl_010');
+      refreshed.complete({'practice_girl_004'});
+      await refreshing;
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_004', 'practice_girl_010'});
+    });
+
+    test('抽到之後才出發的讀取：照伺服器那一份，不再併', () async {
+      final api = _GatedCollectionApi([
+        Future.value({'practice_girl_004'}),
+        Future.value({'practice_girl_030'}),
+      ]);
+      final container = makeContainer(
+        api: api,
+        owners: Stream<String?>.value('user-a'),
+      );
+      final sub =
+          container.listen(practiceCurrentCollectionProvider, (_, __) {});
+      addTearDown(sub.close);
+      await container.read(practiceCollectionProvider.future);
+      container
+          .read(practiceCollectionProvider.notifier)
+          .add('practice_girl_010');
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_004', 'practice_girl_010'});
+
+      await container.read(practiceCollectionProvider.notifier).refresh();
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_030'},
+          reason: '這一次讀取在抽到之後才出發，伺服器那邊已經算進去了；照它的');
+    });
+
+    test('A 抽到的卡不會併進之後換成的 B 的那一份', () async {
+      final b = Completer<Set<String>>();
+      final api = _GatedCollectionApi([
+        Future.value({'practice_girl_004'}),
+        b.future,
+      ]);
+      final owners = StreamController<String?>();
+      addTearDown(owners.close);
+      final container = makeContainer(api: api, owners: owners.stream);
+      final sub =
+          container.listen(practiceCurrentCollectionProvider, (_, __) {});
+      addTearDown(sub.close);
+
+      owners.add('user-a');
+      await container.read(practiceCollectionProvider.future);
+      container
+          .read(practiceCollectionProvider.notifier)
+          .add('practice_girl_010');
+      owners.add('user-b');
+      await pumpEventQueue();
+
+      b.complete({'practice_girl_030'});
+      await pumpEventQueue();
+      expect(container.read(practiceCurrentCollectionProvider).value?.owner,
+          'user-b');
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_030'});
+    });
+
+    test('A 的第一次讀取還在路上就抽到卡、接著換成 B：A 那張不會併進 B 的那一份', () async {
+      final a = Completer<Set<String>>();
+      final b = Completer<Set<String>>();
+      final api = _GatedCollectionApi([a.future, b.future]);
+      final owners = StreamController<String?>();
+      addTearDown(owners.close);
+      final container = makeContainer(api: api, owners: owners.stream);
+      final sub =
+          container.listen(practiceCurrentCollectionProvider, (_, __) {});
+      addTearDown(sub.close);
+
+      owners.add('user-a');
+      await pumpEventQueue();
+      container
+          .read(practiceCollectionProvider.notifier)
+          .add('practice_girl_010');
+      owners.add('user-b');
+      await pumpEventQueue();
+
+      b.complete({'practice_girl_030'});
+      await pumpEventQueue();
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_030'});
+
+      // 收尾：A 的那一次晚回也蓋不掉 B 的。
+      a.complete({'practice_girl_004'});
+      await pumpEventQueue();
+      expect(container.read(practiceCurrentCollectionProvider).value?.owner,
+          'user-b');
+      expect(container.read(practiceUnlockedProfileIdsProvider),
+          {'practice_girl_030'});
     });
 
     group('practiceCollectionForOwner', () {
