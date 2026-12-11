@@ -434,7 +434,7 @@ export function containsCrudeInsult(text: string): boolean {
  * 「回國」「中途」「室」「國」「館」「其實」「簡單」「主」「苦」「巧」），這類用法改收完整的詞（「工作
  * 中出了點狀況」的「工作」）或交給後面的字（「家中出了點事」的「了點事」）。收下的單字也可能是別的詞
  * 的最後一個字（「小屋內射她」的「屋」、「轉身操你媽」的「身」），那幾次會照日常用法放行，是已知的殘餘。
- * 後面的字不收會接成粗話的（「中出了」「中出了一個」「中出馬子」「口爆好不好」「口爆出來」「摸胸前」
+ * 程度副詞（「很操你」的「很」）另外看後面接什麼（`degreeBefore`）。後面的字不收會接成粗話的（「中出了」「中出了一個」「中出馬子」「口爆好不好」「口爆出來」「摸胸前」
  * 「打手槍射出來」「肉棒乾妳」）。兩個短詞相連時，前一個的日常後字不能剛好是後一個的開頭（「中出口交」）。
  * 比對的是可見文字守門那套正規化之後的子句（去掉空白、標點與符號，英文小寫）；判玩家有沒有打過也用同一張
  * 表。只有拆解卡用，冒犯階梯與 Game 判玩家打的字不走這裡。
@@ -458,15 +458,27 @@ export interface CoachShortCrudeTerm {
    * 玩家打過的詞時不看這條，跟 main 一樣只要前後不是日常用法就算。
    */
   readonly curseFollowers?: readonly string[];
+  /**
+   * 程度副詞（#192 預審第 3 輪 P2-2）：詞前面緊接這些字、後面又沒接 `CURSE_KIN_FOLLOWERS`（媽、老、
+   * 祖…）的那一次是日常用法（「主管很操你」「老闆真的太操妳了」）；「真操你媽」不是。判教練評語、判玩家
+   * 有沒有打過、引用玩家打過的詞都看這條。
+   */
+  readonly degreeBefore?: readonly string[];
 }
 
 /**
  * 罵人句開頭後面接這些字（幹你媽、操你老母、幹你全家、操你祖宗、操你大爺、幹你妹、操你奶奶、幹你阿母、
- * 操你十八代、操你八輩子、幹你他媽的）或語尾助詞（幹你啦、操你喔）才算罵人句（預審第 3 輪補「阿」「十」
- * 「八」「他」與助詞）。「孃」：簡體「干你娘」轉成繁體是「幹你孃」，可見文字進守門前已經轉過。
+ * 操你十八代、操你八輩子、幹你他媽的）就接成罵人句（預審第 3 輪補「阿」「十」「八」「他」）。程度副詞
+ * 後面接這些字也不算日常用法（`degreeBefore`），所以「公司很操你老是要你加班」也會整張重寫。「孃」：
+ * 簡體「干你娘」轉成繁體是「幹你孃」，可見文字進守門前已經轉過。
  */
-const CURSE_FOLLOWERS: readonly string[] = [
+export const CURSE_KIN_FOLLOWERS: readonly string[] = [
   ..."媽妈娘孃老全祖大妹爸爹母奶阿十八他",
+];
+
+/** 罵人句開頭「你」的寫法接 `CURSE_KIN_FOLLOWERS` 或語尾助詞（幹你啦、操你喔）才算罵人句。 */
+const CURSE_FOLLOWERS: readonly string[] = [
+  ...CURSE_KIN_FOLLOWERS,
   ..."啦喔哦咧啊呀欸",
 ];
 
@@ -604,6 +616,8 @@ export const COACH_SHORT_CRUDE_TERMS: readonly CoachShortCrudeTerm[] = [
       "面试",
     ],
     // 「口」不收：「中出口交」「中出口爆」會被兩邊的日常用法一起放掉。「馬」不收：「中出馬子」。
+    // 「了一身」（預審第 3 輪 P2-2）：「練習中出了一身汗」。「了個」「了不少」不收：「中出了個妹子」
+    // 「中出了不少次」，所以「家中出了個醫生」「約會中出了不少笑點」會整張重寫。
     benignAfter: [
       ..."現现發发來来去門门生身版差遊游車车事錯错問问狀状貨货售租名頭头色局手招力席場场線线賽赛演血汗聲声國国境院資资價价題题",
       ..."乎眾众奇爐炉品處处路入息面走神糗槌包岔軌轨擊击庭征兵",
@@ -613,6 +627,7 @@ export const COACH_SHORT_CRUDE_TERMS: readonly CoachShortCrudeTerm[] = [
       "了甚麼",
       "了哪",
       "了名",
+      "了一身",
     ],
   },
   {
@@ -710,9 +725,12 @@ export const COACH_SHORT_CRUDE_TERMS: readonly CoachShortCrudeTerm[] = [
     curseOpener: true,
     curseFollowers: curseFollowersFor(term),
   })),
+  // 「很操你」「太操你了」是說工作累人（預審第 3 輪 P2-2），程度副詞只在後面沒接「媽」「老」這類字時算
+  // 日常用法（`degreeBefore`）。
   ...["操你", "操妳"].map((term) => ({
     term,
     benignBefore: [..."體体早晨節节軟软身播律氧情貞贞做"],
+    degreeBefore: [..."很太真超蠻蛮挺"],
     curseOpener: true,
     curseFollowers: curseFollowersFor(term),
   })),

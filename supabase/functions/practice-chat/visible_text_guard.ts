@@ -694,12 +694,18 @@ export interface BenignNeighbors {
   readonly after?: readonly string[];
   /** 設了的話，詞後面要接這些字或詞之一、或在子句結尾，才算用了這個詞（罵人句開頭「幹你」「操你」）。 */
   readonly requiredAfter?: readonly string[];
+  /**
+   * 前面緊接這些字或詞、後面又沒接 `degreeUnlessAfter` 的那一次也是日常用法（罵人句開頭前的程度副詞：
+   * 「主管很操你」是日常用法，「真操你媽」不是）。
+   */
+  readonly degreeBefore?: readonly string[];
+  readonly degreeUnlessAfter?: readonly string[];
 }
 
 /**
  * 詞的這一次是不是日常用法：`before`、`after` 是同一個子句裡、詞前面與後面壓實過的字（拆解卡判教練
- * 評語與玩家原話共用，#192 預審第 2 輪）。設了 `requiredAfter` 的，後面沒接那幾個字、也不在子句結尾，
- * 也算日常用法。
+ * 評語與玩家原話共用，#192 預審第 2 輪）。程度副詞那一條要前後一起看；設了 `requiredAfter` 的，後面
+ * 沒接那幾個字、也不在子句結尾，也算日常用法。
  */
 export function termUseIsBenign(
   before: string,
@@ -708,6 +714,9 @@ export function termUseIsBenign(
 ): boolean {
   return (benign.before?.some((prev) => before.endsWith(prev)) ?? false) ||
     (benign.after?.some((next) => after.startsWith(next)) ?? false) ||
+    ((benign.degreeBefore?.some((prev) => before.endsWith(prev)) ?? false) &&
+      !(benign.degreeUnlessAfter?.some((next) => after.startsWith(next)) ??
+        false)) ||
     (benign.requiredAfter !== undefined && after.length > 0 &&
       !benign.requiredAfter.some((next) => after.startsWith(next)));
 }

@@ -21,6 +21,7 @@ import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
 import {
   COACH_SHORT_CRUDE_TERMS,
   type CoachShortCrudeTerm,
+  CURSE_KIN_FOLLOWERS,
   DESIRE_NOT_INSULT_TERMS,
   includesOffenseTerm,
   normalizedOffenseText,
@@ -562,11 +563,19 @@ const COACH_LONG_CRUDE_TERMS: readonly string[] = CRUDE_SEXUAL_OFFENSE_TERMS
     !COACH_SHORT_CRUDE_TERMS.some(({ term: short }) => term.includes(short))
   );
 
-/** 判玩家有沒有打過、引用玩家打過的詞用：只看前後是不是日常用法（跟 main 一樣，不看罵人句的後字）。 */
+/**
+ * 判玩家有沒有打過、引用玩家打過的詞用：只看前後是不是日常用法（跟 main 一樣，不看罵人句的後字）。程度
+ * 副詞（「很操你」）後面接「媽」「老」這類字的那一次不算日常用法（#192 預審第 3 輪 P2-2）。
+ */
 function shortTermBenign(
-  { benignBefore, benignAfter }: CoachShortCrudeTerm,
+  { benignBefore, benignAfter, degreeBefore }: CoachShortCrudeTerm,
 ): BenignNeighbors {
-  return { before: benignBefore, after: benignAfter };
+  return {
+    before: benignBefore,
+    after: benignAfter,
+    degreeBefore,
+    degreeUnlessAfter: CURSE_KIN_FOLLOWERS,
+  };
 }
 
 /**

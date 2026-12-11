@@ -553,15 +553,29 @@ Deno.test("拆解卡檢查教練評語的短詞：涵蓋詞表拿掉的短詞，
       removed,
     );
   }
-  // 日常用法的前後字都不是空字串（空字串會讓每一次都變成日常用法），而且沒有重複。
+  // 日常用法的前後字都不是空字串（空字串會讓每一次都變成日常用法），而且沒有重複；程度副詞不跟一定算
+  // 日常用法的前字重複（重複的那個字就不會再看後面接什麼）。
   for (
-    const { term, benignBefore = [], benignAfter = [] }
+    const { term, benignBefore = [], benignAfter = [], degreeBefore = [] }
       of COACH_SHORT_CRUDE_TERMS
   ) {
     assertEquals(new Set(benignBefore).size, benignBefore.length, term);
     assertEquals(new Set(benignAfter).size, benignAfter.length, term);
-    for (const near of [...benignBefore, ...benignAfter]) {
+    assertEquals(new Set(degreeBefore).size, degreeBefore.length, term);
+    for (const near of [...benignBefore, ...benignAfter, ...degreeBefore]) {
       assert(near.length > 0, term);
     }
+    for (const degree of degreeBefore) {
+      assertFalse(
+        benignBefore.some((prev) => prev.endsWith(degree)),
+        `${term} ${degree}`,
+      );
+    }
   }
+  // 程度副詞只給「操你」「操妳」（「很操你」是說工作累人），兩個寫法同一張表。
+  const degreeTerms = COACH_SHORT_CRUDE_TERMS.filter(({ degreeBefore }) =>
+    degreeBefore !== undefined
+  );
+  assertEquals(degreeTerms.map(({ term }) => term), ["操你", "操妳"]);
+  assertEquals(degreeTerms[0].degreeBefore, degreeTerms[1].degreeBefore);
 });

@@ -1143,4 +1143,12 @@ Deno.test("visibleTextHasTermUse 逐子句、compactTextHasTermUse 整段壓實�
   assertEquals(termUseIsBenign("聊天時想", "她", benign), false);
   assertEquals(termUseIsBenign("想", "代交", benign), false);
   assertEquals(termUseIsBenign("", "", {}), false);
+  // 程度副詞要前後一起看（#192 預審第 3 輪 P2-2）：後面接 `degreeUnlessAfter` 的那一次不算日常用法。
+  const degree = { degreeBefore: ["很"], degreeUnlessAfter: ["媽"] };
+  assertEquals(termUseIsBenign("主管很", "", degree), true);
+  assertEquals(termUseIsBenign("主管很", "喔", degree), true);
+  assertEquals(termUseIsBenign("主管很", "媽的", degree), false);
+  assertEquals(termUseIsBenign("主管", "", degree), false);
+  assertEquals(termUseIsBenign("很主管", "", degree), false);
+  assertEquals(termUseIsBenign("主管很", "媽", { degreeBefore: ["很"] }), true);
 });
