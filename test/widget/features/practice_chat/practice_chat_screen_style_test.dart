@@ -5742,6 +5742,45 @@ void main() {
     expect(find.text('重新開始（用掉 1 場）'), findsNothing);
   });
 
+  // 被她封鎖收尾的那一場：續聊會帶著她那則「已封鎖」，新的一段一開始就鎖住、也進不了拆解，
+  // 所以拆解卡不給續聊同一位與下面那行說明（付費與 Free 都一樣），其他按鈕照舊。
+  PracticeChatState blockedDebriefSeed({String? partnerStatus}) =>
+      trialDebriefSeed().copyWith(
+        messages: const [
+          PracticeMessage(role: 'user', text: '妳講話很有畫面欸'),
+          PracticeMessage(role: 'ai', text: '那你倒是說說看看到什麼'),
+          PracticeMessage(role: 'user', text: '（冒犯）'),
+          PracticeMessage(role: 'ai', text: kPracticeBlockedReplyText),
+        ],
+        partnerStatus: partnerStatus,
+      );
+
+  testWidgets('被她封鎖的那一場（付費）：拆解卡不給續聊同一位，留換人與完成', (tester) async {
+    await pumpSeededChat(tester, blockedDebriefSeed(partnerStatus: 'blocked'));
+    expect(find.text('續聊同一位'), findsNothing);
+    expect(find.textContaining('再扣 1 則'), findsNothing);
+    expect(find.text('去圖鑑換人'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+  });
+
+  testWidgets('被她封鎖的那一場（Free、從紀錄接回）：不給續聊同一位，重新開始照舊', (tester) async {
+    await pumpSeededChat(
+      tester,
+      blockedDebriefSeed(),
+      tier: SubscriptionTierHelper.free,
+      trial: (
+        enforced: true,
+        remaining: 3,
+        remainingToday: 1,
+        nextResetAt: DateTime(2100)
+      ),
+    );
+    expect(find.text('續聊同一位'), findsNothing);
+    expect(find.text('她還記得你，升級就能接著聊'), findsNothing);
+    expect(find.text('重新開始（用掉 1 場）'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+  });
+
   testWidgets('試玩用完：顯示伺服器那句，不說額度不足', (tester) async {
     await pumpSeededChat(
       tester,

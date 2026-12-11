@@ -1828,7 +1828,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     if (open != null) {
       resumeSession(open);
       // 已聊滿或被封鎖時輸入框鎖住、引用列不顯示，引用先停在這場：看完拆解後續聊同一位或
-      // 重新開始，引用列跟著帶過去（他本來就是要回這則）。
+      // 重新開始，引用列跟著帶過去（他本來就是要回這則）。被她封鎖的那場沒有續聊同一位。
       _attachPendingQuote(usableQuote);
       if (state.sessionComplete || state.partnerBlocked || state.ended) {
         return PracticeCircleQuoteOpen.resumedEnded;
@@ -2398,7 +2398,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// beginner 溫度三元組沿用上一輪（續同一位保溫；delta／reason 歸零重來）。
   ///
   /// [isPaid]：Free 續同一位需升級，只觸發付費牆、不動 transcript／不扣費。
+  ///
+  /// 她封鎖你的那一場不能續聊（付費與 Free 都一樣，什麼都不做）：接著聊會帶著她那則「已封鎖」，
+  /// 新的一段一開始就鎖住輸入、也進不了拆解。拆解卡已經不給這顆按鈕，這裡再擋一次。
   void continueWithSamePartner({required bool isPaid}) {
+    if (state.partnerBlocked) return;
     if (!isPaid) {
       state = state.copyWith(
         upgradeRequired: true,

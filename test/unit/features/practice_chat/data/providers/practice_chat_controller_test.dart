@@ -3991,6 +3991,58 @@ void main() {
       expect(api.drawCallCount, 0);
     });
 
+    // 被她封鎖收尾、也看過拆解的那一場：接著聊會帶著她那則「已封鎖」，新的一段一開始就鎖住
+    // 輸入、aiReplyCount 歸 0 也進不了拆解。拆解卡不給這顆按鈕，controller 也不接。
+    PracticeSession blockedDone() => PracticeSession(
+          id: 'blocked1',
+          createdAt: DateTime(2026, 6, 24, 9),
+          aiReplyCount: 3,
+          messages: const [
+            PracticeMessage(role: 'user', text: '嗨'),
+            PracticeMessage(role: 'ai', text: kPracticeBlockedReplyText),
+          ],
+          roundIndex: 1,
+          visiblePracticeThreadId: 'blocked1',
+          profileId: 'practice_girl_005',
+          debriefSummary: '她封鎖你了',
+          debriefStrengths: const ['開場好'],
+          debriefSuggestedLine: '下次慢一點',
+          debriefVibe: '冷',
+          debriefQualitySchemaVersion: kPracticeDebriefQualitySchemaVersion,
+        );
+
+    test('被她封鎖的那一場：付費續玩什麼都不做，不開新的一段、拆解卡留著', () {
+      final c = makeControllerFrom(blockedDone());
+      final before = c.currentState;
+      expect(before.partnerBlocked, isTrue);
+      expect(before.debrief, isNotNull);
+
+      c.continueWithSamePartner(isPaid: true);
+      final s = c.currentState;
+
+      expect(s.sessionId, before.sessionId);
+      expect(s.roundIndex, 1);
+      expect(s.aiReplyCount, 3);
+      expect(s.messages, before.messages);
+      expect(s.debrief, isNotNull);
+      expect(s.upgradeRequired, isFalse);
+      expect(api.drawCallCount, 0);
+    });
+
+    test('被她封鎖的那一場：Free 也不跳付費牆（升級了也接不下去）', () {
+      final c = makeControllerFrom(blockedDone());
+      final before = c.currentState;
+
+      c.continueWithSamePartner(isPaid: false);
+      final s = c.currentState;
+
+      expect(s.upgradeRequired, isFalse);
+      expect(s.continueUpgradeRequired, isFalse);
+      expect(s.errorMessage, isNull);
+      expect(s.sessionId, before.sessionId);
+      expect(s.debrief, isNotNull);
+    });
+
     test('roundIndex 第 3 輪後仍可付費續玩到第 4 輪', () {
       final c = makeControllerFrom(PracticeSession(
         id: 'round3',
