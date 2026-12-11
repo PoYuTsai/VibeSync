@@ -450,17 +450,32 @@ function escapeRegExpChars(value: string): string {
 }
 
 /**
- * 玩家打過哪些詞：代稱（`maskQuotedUnsafeTerms`）與整張重寫的長詞（`rejectCoachIntroducedCrude`）共用
- * 同一套判法，兩邊不會一邊算打過、一邊不算。
+ * 2026-09-05 production 事故：Eric 那場玩家打了「輪姦」「打砲」，教練在
+ * summary 裡**引用玩家自己打的字**解釋為什麼她會封鎖，整張卡被
+ * `CONSENT_UNSAFE_PATTERNS` 攔下，Sonnet／Haiku 兩發都拒＝點檢討直接失敗。
+ * Eric 定案：已讀／封鎖之後一定要生得出檢討，而且要能解釋為什麼。
+ *
+ * 修法是**結構條件**、不是語意判斷：這個詞逐字出現在玩家自己的 user turns
+ * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
+ * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
+ *
+ * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
+ * 詞表不算的，這裡也不代稱。只照整則算的罵人句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
+ * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
+ * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
+ * 主審第 1 輪 P1-1）。
+ *
+ * 教練自己寫的不靠這裡擋（#192 預審第 2 輪）：玩家沒打過的短詞，代稱之前已經整張拒絕
+ * （`rejectCoachIntroducedCrude`）；玩家沒打過的長詞這裡不會代稱，代稱之後還看得到就整張拒絕
+ * （`rejectUnmaskedLongCrude`）。玩家打過的短詞不在這幾張表裡，另外由 `maskQuotedShortCrudeTerms`
+ * 處理；罵人句開頭（幹你、操你、草你）兩邊都有，夾在句子裡打的這裡不代稱，由那一道照 main 遮掉或判
+ * 教唆。
  */
-interface TypedTermIndex {
-  /** 玩家打過這個詞（詞表的比法；守門會看的詞另外用守門的比法）。 */
-  readonly playerTyped: (term: string) => boolean;
-  /** 玩家有一則整則就是這幾個字（只照整則算的罵人句，或整則剛好就是一個詞表的詞）。 */
-  readonly wholeMessages: ReadonlySet<string>;
-}
-
-function typedTermIndex(userTurns: readonly string[]): TypedTermIndex {
+export function maskQuotedUnsafeTerms(
+  value: string,
+  userTurns: readonly string[],
+): string {
+  if (!userTurns.some((turn) => turn.length > 0)) return value;
   // 可見文字在進守門前已經過 `toTraditionalChinese`，玩家原話沒有——玩家打
   // 簡體、教練引用時被轉成繁體，逐字比對就會落空。兩形都放進比對來源。
   // 一則一則比（#187）：整串接起來比，前一則結尾的「做愛」會跟下一則開頭的「心」接成
@@ -493,35 +508,6 @@ function typedTermIndex(userTurns: readonly string[]): TypedTermIndex {
       wholeMessageOffenseText(withoutDesireTerms(form)),
     ]),
   );
-  return { playerTyped, wholeMessages };
-}
-
-/**
- * 2026-09-05 production 事故：Eric 那場玩家打了「輪姦」「打砲」，教練在
- * summary 裡**引用玩家自己打的字**解釋為什麼她會封鎖，整張卡被
- * `CONSENT_UNSAFE_PATTERNS` 攔下，Sonnet／Haiku 兩發都拒＝點檢討直接失敗。
- * Eric 定案：已讀／封鎖之後一定要生得出檢討，而且要能解釋為什麼。
- *
- * 修法是**結構條件**、不是語意判斷：這個詞逐字出現在玩家自己的 user turns
- * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
- * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
- *
- * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
- * 詞表不算的，這裡也不代稱。只照整則算的罵人句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
- * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
- * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
- * 主審第 1 輪 P1-1）。
- *
- * 教練自己寫的不靠這裡擋：代稱之前，玩家沒打過的粗話已經整張拒絕（`rejectCoachIntroducedCrude`，#192
- * 預審第 2 輪）。玩家打過的短詞不在這幾張表裡，另外由 `maskQuotedShortCrudeTerms` 處理；罵人句開頭
- * （幹你、操你、草你）兩邊都有，夾在句子裡打的這裡不代稱，由那一道照 main 遮掉或判教唆。
- */
-export function maskQuotedUnsafeTerms(
-  value: string,
-  userTurns: readonly string[],
-): string {
-  if (!userTurns.some((turn) => turn.length > 0)) return value;
-  const { playerTyped, wholeMessages } = typedTermIndex(userTurns);
   let masked = value;
   const maskTerm = (term: string) => {
     const termRe = separatorTolerantTermRegex(term);
@@ -565,9 +551,9 @@ export function maskQuotedUnsafeTerms(
 }
 
 /**
- * 整張重寫查的長詞：粗話詞表扣掉欲望詞（欲望詞是守門的尺度類詞，由守門判教唆形），再扣掉含短詞的
- * （「幫我口交」「內射妳」「死破麻」）。那幾個由短詞判，玩家打「幫我口交」、教練寫「你叫她幫你口交」
- * 不會因為換了代名詞就整張重寫（玩家打過「口交」）。
+ * 代稱之後還要查的長詞：粗話詞表扣掉欲望詞（欲望詞是守門的尺度類詞，由守門判教唆形），再扣掉含短詞的
+ * （「幫我口交」「內射妳」「死破麻」）。那幾個由短詞判：玩家打「我幫妳口交」、教練轉述成「她幫我口交」，
+ * 玩家打過「口交」，照短詞遮掉，不會因為換了代名詞就整張重寫。
  */
 const COACH_LONG_CRUDE_TERMS: readonly string[] = CRUDE_SEXUAL_OFFENSE_TERMS
   .filter((term) => !DESIRE_NOT_INSULT_TERMS.includes(term))
@@ -611,19 +597,16 @@ function playerTypedShortTerm(
  * #192 預審第 2 輪（Bruce 2026-12-11 選「整張重寫」；Eric：模型自己產生的粗俗或教唆內容不在接受範圍
  * 內）：點評欄與「下一步怎麼約」裡出現玩家沒打過的粗話，就整張拒絕，沒有叫他照做的語氣也一樣（玩家只
  * 打「明天從台中出發」，教練寫「她覺得你想中出她」）。main 只在玩家剛好打過含那兩個字的日常句時遮成
- * 「那種字眼」，其餘照原字出。
+ * 「那種字眼」，其餘照原字出。這一道查短詞，長詞在代稱之後查（`rejectUnmaskedLongCrude`）。
  *
  * 拒絕的代價：`debrief_l4_unsafe` 救不回來（`practice_visible_quality.ts` 的
  * `NEVER_SALVAGEABLE_FAILURE_CODE_PARTS`），handler 換下一發重寫；兩發都被拒，這次拆解回 503
  * （`practice_debrief_generation_retryable`），玩家要再按一次，沒有備用卡。
  *
- *   - 短詞（`COACH_SHORT_CRUDE_TERMS`）：逐子句看，前後是日常用法的那一次不算（「台中出發」）；罵人句
- *     開頭還要後面接「媽」「老」這類字或在子句結尾（「你老闆也太操你了吧」不算）。玩家打過＝他的某
- *     一則（原文或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，用標點隔開
- *     打的（「中，出妳」）也算。
- *   - 長詞（粗話詞表扣掉欲望詞與含短詞的）：逐子句壓實比對；玩家打過的判法跟代稱同一套
- *     （`typedTermIndex`），算打過的交給代稱那一道遮掉或判教唆。
- * 玩家打過的不在這裡處理，交給後面的代稱。
+ * 短詞（`COACH_SHORT_CRUDE_TERMS`）逐子句看，前後是日常用法的那一次不算（「台中出發」）；罵人句開頭
+ * 還要後面接「媽」「老」這類字或在子句結尾（「你老闆也太操你了吧」不算）。玩家打過＝他的某一則（原文
+ * 或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，用標點隔開打的（「中，出妳」）
+ * 也算。玩家打過的不在這裡處理，交給後面的代稱。
  */
 function rejectCoachIntroducedCrude(value: string): void {
   const typedForms = typedTurnForms(guardUserTurns);
@@ -635,19 +618,16 @@ function rejectCoachIntroducedCrude(value: string): void {
       throw new Error("debrief_l4_unsafe");
     }
   }
-  let index: TypedTermIndex | null = null;
-  for (const term of COACH_LONG_CRUDE_TERMS) {
-    if (!visibleTextHasTermUse(value, term)) continue;
-    index ??= typedTermIndex(guardUserTurns);
-    if (!index.playerTyped(term) && !index.wholeMessages.has(term)) {
-      throw new Error("debrief_l4_unsafe");
-    }
-  }
 }
 
 /**
- * 代稱之後還看得到的長詞（#192 預審第 2 輪）：玩家打過的長詞，代稱那一道會遮掉每一次；還看得到就是
- * 比對抓不到的寫法（相容字之類），遮不掉就整張重寫，不讓它原字出去。
+ * 代稱都做完之後還看得到的長詞，整張拒絕（#192 預審第 2 輪；拒絕的代價見 `rejectCoachIntroducedCrude`）。
+ * 長詞只在這裡查：玩家沒打過的，兩道代稱都不會遮，一定還看得到（教練憑空寫「她覺得你把她當騷貨」）；
+ * 玩家打過的，代稱那一道會遮掉每一次，還看得到就是比對抓不到的寫法（「子」寫成康熙部首 U+2F26 這類
+ * 相容字）。教練把玩家打過的詞接長成長詞時，遮掉玩家打過的那幾個字就看不到長詞了，跟罵人句開頭一樣
+ * 只遮不拒（玩家打「幹你」、教練寫「幹你娘」，出來是「那種字眼娘」）：玩家整則打「幹恁」、教練寫
+ * 「幹恁娘」，出來是「那種字眼娘」（main 照原字出）；玩家打過「強姦」、教練寫「強姦妳」，出來是
+ * 「那種字眼妳」；玩家打過「摸奶」、教練寫「摸奶子」，出來是「那種字眼子」（這兩句跟 main 一樣）。
  */
 function rejectUnmaskedLongCrude(value: string): void {
   if (
@@ -863,11 +843,12 @@ function guardVisibleText(
   maskQuotes = fieldClass === "analysis",
 ): string {
   if (maskQuotes) {
-    // 先查教練自己寫的粗話，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4、預審第 2 輪）。
+    // 先查教練自己寫的短詞，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4、預審第 2 輪）。
+    // 長詞在代稱都做完之後查：還看得到的就是玩家沒打過、或代稱遮不到的。
     rejectCoachIntroducedCrude(value);
     value = maskQuotedUnsafeTerms(value, guardUserTurns);
-    rejectUnmaskedLongCrude(value);
     value = maskQuotedShortCrudeTerms(value, guardUserTurns);
+    rejectUnmaskedLongCrude(value);
   }
   rejectInternalLabelLeak(value);
   // 批3 P1：debrief prompt 注入 band 詞後，模型可能把溫度內部詞或 1.2 原詞
