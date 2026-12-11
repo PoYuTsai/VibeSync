@@ -90,10 +90,15 @@ class FencedPracticePendingHintStore implements PracticePendingHintStore {
   PracticePendingHint? loadFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
   }) =>
       _fence.isStale
           ? null
-          : _inner.loadFor(sessionId: sessionId, aiCount: aiCount);
+          : _inner.loadFor(
+              sessionId: sessionId,
+              aiCount: aiCount,
+              ownerId: ownerId,
+            );
 
   @override
   Future<void> save(PracticePendingHint pending) async {
@@ -111,13 +116,17 @@ class FencedPracticePendingHintStore implements PracticePendingHintStore {
   Future<void> clearFor({
     required String sessionId,
     required int aiCount,
+    required String? ownerId,
     required String requestId,
+    required String? writeToken,
   }) async {
     if (_fence.isStale) return;
     await _inner.clearFor(
       sessionId: sessionId,
       aiCount: aiCount,
+      ownerId: ownerId,
       requestId: requestId,
+      writeToken: writeToken,
     );
   }
 }

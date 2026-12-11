@@ -20,6 +20,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_activity_unread_provider.dart';
 import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/repositories/practice_circle_intro_store.dart';
@@ -170,6 +171,13 @@ class _PracticeCircleFeedScreenState
     // 那一份，還沒載過時看其他分頁的（同活動鈴鐺）。
     final features = visible?.features ?? loadedFeatures;
     final reports = features?.reports ?? false;
+    // 私訊引用（PR-9c）：server 開了，她的貼文的 ✈︎ 才帶著那則進聊天。看共用的那一份（同個人頁）：
+    // 最新送出的那次讀取說的，翻到下一頁或串詳情說關了就是關了（#173 主審第 1 輪 P2）。
+    final dmQuote = ref.watch(
+      practiceCircleActivityUnreadProvider.select(
+        (activity) => activity.owner == owner && activity.dmQuote == true,
+      ),
+    );
     // 這次在 App 裡靜音的（PR-8d）：被靜音帳號與話題的貼文、熱門話題就地拿掉。只看目前帳號的；
     // server 沒開回報與靜音時不疊（同 server，預審 P3）。
     final moderation = circleModerationFor(
@@ -281,7 +289,13 @@ class _PracticeCircleFeedScreenState
                       onOpenPost: (post) => openCircleThread(context, post.key),
                       onOpenAuthor: (author) =>
                           openCircleProfile(context, author.id),
-                      onDm: (post) => openCircleDm(context, ref, post.author.id),
+                      onDm: (post) => openCircleDm(
+                        context,
+                        ref,
+                        post.author.id,
+                        post: post,
+                        dmQuote: dmQuote,
+                      ),
                       // 選單從畫面這一層打開：靜音之後那一則會從列表拿掉。
                       onMore: reports
                           ? (post) => showCircleModerationMenu(

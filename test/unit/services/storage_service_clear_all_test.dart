@@ -469,6 +469,9 @@ void main() {
       HivePracticePendingDrawStore.storageKey,
       HivePracticePendingHintStore.storageKey,
       '${HivePracticePendingHintStore.storageKey}:v2:c2Vzc2lvbg:1',
+      // 提示的這一版格子（帳號＋場次＋回合，#173 第 3 輪）：已登入與未登入的都清。
+      '${HivePracticePendingHintStore.storageKey}:v3:dXNlci1h:c2Vzc2lvbg:1',
+      '${HivePracticePendingHintStore.storageKey}:v3:-:c2Vzc2lvbg:1',
       HivePracticePendingDebriefStore.storageKey,
       '${HivePracticePendingDebriefStore.storageKey}:v2:c2Vzc2lvbg:digest',
       HivePracticeAppliedHintStore.storageKey,

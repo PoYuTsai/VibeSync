@@ -19,10 +19,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:vibesync/app/routes.dart'
-    show buildPracticeCircleProfileScreen, buildPracticeCircleThreadScreen;
+    show
+        buildPracticeChatScreen,
+        buildPracticeCircleProfileScreen,
+        buildPracticeCircleThreadScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/presentation/circle_navigation.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_profile_screen.dart';
@@ -125,11 +130,12 @@ Map<String, Object?> _post({
 Map<String, Object?> _thread({
   Map<String, Object?>? post,
   List<Object?> comments = const [],
+  bool dmQuote = false,
 }) =>
     {
       'post': post ?? _post(),
       'comments': comments,
-      'features': {'circle': true, 'replies': false, 'dmQuote': false},
+      'features': {'circle': true, 'replies': false, 'dmQuote': dmQuote},
       'serverNow': DateTime.now().toUtc().toIso8601String(),
     };
 
@@ -241,9 +247,21 @@ Widget _app(
       ),
       GoRoute(
         path: '/practice-chat',
-        builder: (_, state) => Scaffold(
-          body: Text('chat:${state.uri.queryParameters['profileId']}'),
-        ),
+        builder: (_, state) {
+          final extra = state.extra;
+          return Scaffold(
+            body: Column(
+              children: [
+                Text('chat:${state.uri.queryParameters['profileId']}'),
+                // 私訊引用（PR-9c）：網址帶鍵，貼文走 extra。
+                Text('quote:${state.uri.queryParameters['quote']}'),
+                Text(
+                  'extra:${extra is PracticeChatQuote ? extra.postKey : extra}',
+                ),
+              ],
+            ),
+          );
+        },
       ),
     ],
   );
@@ -415,6 +433,81 @@ void main() {
       ));
       await _settle(tester);
       expect(find.byKey(const ValueKey('circle-dm-$_postKey')), findsNothing);
+    });
+
+    for (final dmQuote in [true, false]) {
+      testWidgets(
+          dmQuote
+              ? '私訊引用開著：串詳情的 ✈︎ 帶著這則進聊天（PR-9c）'
+              : '私訊引用關著：串詳情的 ✈︎ 照舊進聊天，不帶引用（PR-9c）', (tester) async {
+        final server = _FakeServer(
+          thread: (_) => _ok(_thread(
+            post: _post(key: _herPostKey, author: _herAuthor()),
+            dmQuote: dmQuote,
+          )),
+        );
+        await tester.pumpWidget(_app(
+          server,
+          location: circleThreadLocation(_herPostKey),
+        ));
+        await _settle(tester);
+        await tester.tap(find.byKey(const ValueKey('circle-dm-$_herPostKey')));
+        await _navigate(tester);
+        expect(find.text('chat:$_her'), findsOneWidget);
+        expect(
+          find.text(dmQuote ? 'quote:$_herPostKey' : 'quote:null'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(dmQuote ? 'extra:$_herPostKey' : 'extra:null'),
+          findsOneWidget,
+        );
+        // 開著時按下去先查免費試玩的場次；關著照舊直接進去、不查。
+        expect(
+          server.callsOf('practice_free_trial_status'),
+          hasLength(dmQuote ? 1 : 0),
+        );
+      });
+    }
+
+    testWidgets('串詳情說私訊引用開著、之後別的讀取說關了：✈︎ 照舊進聊天，不帶引用（#173 主審第 1 輪 P2）',
+        (tester) async {
+      final server = _FakeServer(
+        thread: (_) => _ok(_thread(
+          post: _post(key: _herPostKey, author: _herAuthor()),
+          dmQuote: true,
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleThreadLocation(_herPostKey),
+      ));
+      await _settle(tester);
+      final container = _containerOf(tester, PracticeCircleThreadScreen);
+      expect(container.read(practiceCircleActivityUnreadProvider).dmQuote,
+          isTrue,
+          reason: '串詳情的讀取也記進共用的那一份');
+
+      final activity =
+          container.read(practiceCircleActivityUnreadProvider.notifier);
+      activity.observe(
+        owner: 'user-1',
+        unread: null,
+        replies: null,
+        dmQuote: false,
+        ticket: activity.beginRead(),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('circle-dm-$_herPostKey')));
+      await _navigate(tester);
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
+      expect(find.text('extra:null'), findsOneWidget);
+      expect(
+        server.callsOf('practice_free_trial_status'),
+        isEmpty,
+        reason: '✈︎ 看共用的那一份：說關了就不帶引用，也不先查場次',
+      );
     });
 
     testWidgets('她不在這個帳號的圖鑑、或 server 說不行：串詳情也沒有私訊', (tester) async {
@@ -795,6 +888,60 @@ void main() {
       await tester.tap(find.byKey(PracticeCircleProfileScreen.dmKey));
       await _navigate(tester);
       expect(find.text('chat:$_her'), findsOneWidget);
+    });
+
+    testWidgets('個人頁貼文的 ✈︎ 看動態記下的私訊引用開關；頁首「私訊她」不帶引用（PR-9c）', (tester) async {
+      final server = _FakeServer(
+        profile: (_) => _ok(_profile(
+          author: _herAuthor(),
+          items: [_post(key: _herPostKey, author: _herAuthor())],
+        )),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        location: circleProfileLocation(_her),
+      ));
+      await _settle(tester);
+      final postDm = find.byKey(const ValueKey('circle-dm-$_herPostKey'));
+
+      Future<void> backFromChat() async {
+        Navigator.of(tester.element(find.text('chat:$_her'))).pop();
+        await _navigate(tester);
+      }
+
+      // 還不知道開著沒有（沒看過動態）：照舊，不帶引用。
+      await tester.tap(postDm);
+      await _navigate(tester);
+      expect(find.text('quote:null'), findsOneWidget);
+      await backFromChat();
+
+      // 動態記下開著。
+      final container = ProviderScope.containerOf(
+        tester.element(find.byKey(PracticeCircleProfileScreen.headerKey)),
+      );
+      final unread =
+          container.read(practiceCircleActivityUnreadProvider.notifier);
+      unread.observe(
+        owner: 'user-1',
+        unread: null,
+        replies: null,
+        dmQuote: true,
+        ticket: unread.beginRead(),
+      );
+      expect(
+          container.read(practiceCircleActivityUnreadProvider).dmQuote, isTrue);
+
+      await tester.tap(postDm);
+      await _navigate(tester);
+      expect(find.text('quote:$_herPostKey'), findsOneWidget);
+      expect(find.text('extra:$_herPostKey'), findsOneWidget);
+      await backFromChat();
+
+      // 頁首沒有貼文：不帶引用。
+      await tester.tap(find.byKey(PracticeCircleProfileScreen.dmKey));
+      await _navigate(tester);
+      expect(find.text('chat:$_her'), findsOneWidget);
+      expect(find.text('quote:null'), findsOneWidget);
     });
 
     testWidgets('她不在這個帳號的圖鑑、或 server 說不行：沒有「私訊她」', (tester) async {
@@ -1259,6 +1406,105 @@ void main() {
             .authorId,
         '',
       );
+    });
+
+    test('練習聊天：引用的鍵 encode 後原樣拿回來；網址與 extra 對得上才帶引用（PR-9c）', () {
+      final quote = PracticeChatQuote(
+        postKey: _herPostKey,
+        profileId: _her,
+        body: '剪到第三小時，該睡了',
+        postedAt: DateTime.utc(2026, 11, 27, 10),
+      );
+      final uri = Uri.parse(practiceChatLocation(_her, quoteKey: _herPostKey));
+      expect(uri.path, '/practice-chat');
+      expect(uri.queryParameters['profileId'], _her);
+      expect(uri.queryParameters['quote'], _herPostKey);
+      expect(uri.query, isNot(contains(':')), reason: '鍵的 `:` 有 encode');
+      final screen = buildPracticeChatScreen(uri, quote);
+      expect(screen.startProfileId, _her);
+      expect(screen.quote, same(quote));
+
+      // 只有鍵（extra 不見了，例如路由重建）、extra 不是引用：照舊進聊天，不帶引用。
+      expect(buildPracticeChatScreen(uri, null).quote, isNull);
+      expect(buildPracticeChatScreen(uri, _herPostKey).quote, isNull);
+      // 網址沒帶鍵、鍵或她跟 extra 對不上：不帶。
+      expect(
+        buildPracticeChatScreen(Uri.parse(practiceChatLocation(_her)), quote)
+            .quote,
+        isNull,
+      );
+      expect(
+        buildPracticeChatScreen(
+          Uri.parse(practiceChatLocation(
+            'practice_girl_002',
+            quoteKey: _herPostKey,
+          )),
+          quote,
+        ).quote,
+        isNull,
+      );
+      expect(
+        buildPracticeChatScreen(
+          Uri.parse(practiceChatLocation(
+            _her,
+            quoteKey: 'g:$_her:2026-11-28:1',
+          )),
+          quote,
+        ).quote,
+        isNull,
+      );
+      // 引用自己的她跟鍵裡的她對不上（不該發生）：不帶。
+      final forged = PracticeChatQuote(
+        postKey: 'g:practice_girl_002:2026-11-27:0',
+        profileId: _her,
+        body: '剪到第三小時，該睡了',
+        postedAt: DateTime.utc(2026, 11, 27, 10),
+      );
+      expect(
+        practiceChatQuoteFromRoute(
+          profileId: _her,
+          quoteKey: forged.postKey,
+          extra: forged,
+        ),
+        isNull,
+      );
+      // 鍵是她的，但帶過來的貼文說是別位她的（不該發生）：也不帶。
+      final otherOwner = PracticeChatQuote(
+        postKey: _herPostKey,
+        profileId: 'practice_girl_002',
+        body: '剪到第三小時，該睡了',
+        postedAt: DateTime.utc(2026, 11, 27, 10),
+      );
+      expect(
+        practiceChatQuoteFromRoute(
+          profileId: _her,
+          quoteKey: _herPostKey,
+          extra: otherOwner,
+        ),
+        isNull,
+      );
+      expect(
+        practiceChatQuoteFromRoute(
+          profileId: null,
+          quoteKey: _herPostKey,
+          extra: quote,
+        ),
+        isNull,
+      );
+    });
+
+    test('練習聊天：圖鑑點卡只帶 profileId，跟以前一樣', () {
+      expect(practiceChatLocation(_her), '/practice-chat?profileId=$_her');
+      expect(
+        practiceChatLocation(_her, quoteKey: ''),
+        '/practice-chat?profileId=$_her',
+      );
+      final screen = buildPracticeChatScreen(
+        Uri.parse('/practice-chat?profileId=$_her'),
+        null,
+      );
+      expect(screen.startProfileId, _her);
+      expect(screen.quote, isNull);
     });
   });
 }
