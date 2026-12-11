@@ -142,6 +142,18 @@ Deno.test("今天 3 場用完：呼叫模型前就回 429，額度還有也一�
   assertEquals(json.nextResetAt, "2026-06-29T00:00:00.000Z");
   assertEquals(state.deepSeekCalls.length, 0);
   assert(!usedNames(state).some((name) => name.startsWith("commit_")));
+  // 場次只數這個帳號、已經算進試玩的場（替身記下的查詢條件，#179）。
+  assertEquals(
+    state.selects.filter((s) => s.columns === "free_trial_counted_at"),
+    [{
+      table: "practice_chat_sessions",
+      columns: "free_trial_counted_at",
+      filters: [
+        ["user_id", "user-1"],
+        ["free_trial_counted_at", { not: "is", value: null }],
+      ],
+    }],
+  );
 });
 
 Deno.test("6 場用完：回總數用完", async () => {

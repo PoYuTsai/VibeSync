@@ -502,21 +502,51 @@ enum PracticeTrialBlock {
 }
 
 /// `mode: practice_free_trial_status` 回應。[enforced] 為 false 時畫面不顯示
-/// 任何場次資訊：開關沒開、付費方案或測試帳號都不算場次。
+/// 任何場次資訊：開關沒開、付費方案或測試帳號都不算場次。[nextResetAt] 是今天的場次
+/// 什麼時候恢復（台北早上 8 點）；在算場次時一定有，沒在算時是 null。
 typedef PracticeFreeTrialStatus = ({
   bool enforced,
   int remaining,
   int remainingToday,
+  DateTime? nextResetAt,
 });
 
+/// 已經過了今天場次的恢復時間：[PracticeFreeTrialStatus.remainingToday] 是恢復前的舊數字，
+/// 不拿來擋、也不照著寫今天還剩幾場（#173 主審第 1 輪 P2）。總數不會恢復，照樣算。
+bool practiceFreeTrialTodayStale(
+  PracticeFreeTrialStatus status, {
+  DateTime? now,
+}) {
+  final reset = status.nextResetAt;
+  return reset != null && !(now ?? DateTime.now()).isBefore(reset);
+}
+
 /// 圖鑑顯示的那一句；沒有在算場次時是 null。
-String? practiceFreeTrialLine(PracticeFreeTrialStatus? status) {
+String? practiceFreeTrialLine(PracticeFreeTrialStatus? status,
+    {DateTime? now}) {
   if (status == null || !status.enforced) return null;
   if (status.remaining <= 0) return '試玩用完了';
-  if (status.remainingToday <= 0) {
+  if (status.remainingToday <= 0 &&
+      !practiceFreeTrialTodayStale(status, now: now)) {
     return '免費試玩 剩 ${status.remaining} 場・明天再來';
   }
   return '免費試玩 剩 ${status.remaining} 場';
+}
+
+/// 照場次查詢的結果，現在開新的一場會不會被擋（生活圈規格 9.2，PR-9c：按 ✈︎ 當下先說）。
+/// 跟伺服器同一個順序：總數用完先算總數，再看今天。沒有在算場次時一律不擋；今天的已經過了
+/// 恢復時間（例如早上 8 點前查的、8 點後才回來）也不擋。
+PracticeTrialBlock practiceTrialBlockOf(
+  PracticeFreeTrialStatus? status, {
+  DateTime? now,
+}) {
+  if (status == null || !status.enforced) return PracticeTrialBlock.none;
+  if (status.remaining <= 0) return PracticeTrialBlock.total;
+  if (status.remainingToday <= 0 &&
+      !practiceFreeTrialTodayStale(status, now: now)) {
+    return PracticeTrialBlock.daily;
+  }
+  return PracticeTrialBlock.none;
 }
 
 /// `mode: draw_status` 回應（唯讀翻牌額度狀態，圖鑑額度列 v2）。[extraCostMessages] 是
@@ -655,6 +685,29 @@ class PracticeChatApiService {
 
   static const _functionName = 'practice-chat';
 
+  /// server `validate.ts` 的 `MAX_QUOTED_MOMENT_REF_LEN`（UTF-16 長度，Dart 的
+  /// `String.length` 也是）。
+  static const _quotedMomentRefMaxLength = 80;
+
+  /// 生活圈私訊引用的兩個選填欄位（規格 9.2，PR-9c）。ref 是她那則貼文的鍵
+  /// `g:{profileId}:{YYYY-MM-DD}:{0|1}`；fresh 只在帶了 ref 時才送，代表「這一則
+  /// 就是回貼文的那則」（hint 則是「引用列還掛著」）。server 每一輪自己重查，
+  /// 格式不對一律當作沒帶、不回 400，所以這裡只做最基本的整理：空字串不送、
+  /// 超過 80 字不送（server 也不收）。
+  static Map<String, dynamic> _quotedMomentFields({
+    required String? quotedMomentRef,
+    required bool quotedMomentFresh,
+  }) {
+    final ref = quotedMomentRef?.trim();
+    if (ref == null || ref.isEmpty || ref.length > _quotedMomentRefMaxLength) {
+      return const {};
+    }
+    return {
+      'quotedMomentRef': ref,
+      if (quotedMomentFresh) 'quotedMomentFresh': true,
+    };
+  }
+
   Future<PracticeChatReply> sendMessage({
     required String sessionId,
     required PracticeProfileDto profile,
@@ -668,6 +721,8 @@ class PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     final normalizedAppliedHintText = appliedHintText?.trim();
     final normalizedMemorySummary = memorySummary?.trim();
@@ -696,6 +751,10 @@ class PracticeChatApiService {
           'visiblePracticeThreadId': visiblePracticeThreadId,
         if (continuationPartnerState != null)
           'continuationPartnerState': continuationPartnerState.toJson(),
+        ..._quotedMomentFields(
+          quotedMomentRef: quotedMomentRef,
+          quotedMomentFresh: quotedMomentFresh,
+        ),
       },
     );
     final data = _guardStatus(response);
@@ -736,6 +795,8 @@ class PracticeChatApiService {
     String? requestId,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     final data = await _invokeHint(
       sessionId: sessionId,
@@ -748,6 +809,8 @@ class PracticeChatApiService {
       requestId: requestId,
       expectedAiCount: expectedAiCount,
       practiceMode: practiceMode,
+      quotedMomentRef: quotedMomentRef,
+      quotedMomentFresh: quotedMomentFresh,
       prefetch: false,
     );
     return _parseHintResult(
@@ -770,6 +833,8 @@ class PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     final normalizedRequestId = requestId.trim();
     if (normalizedRequestId.isEmpty) {
@@ -787,6 +852,8 @@ class PracticeChatApiService {
       requestId: normalizedRequestId,
       expectedAiCount: expectedAiCount,
       practiceMode: practiceMode,
+      quotedMomentRef: quotedMomentRef,
+      quotedMomentFresh: quotedMomentFresh,
       prefetch: true,
     );
     if (data.length != 1 || data['prefetched'] != true) {
@@ -807,6 +874,8 @@ class PracticeChatApiService {
     required String? requestId,
     required int? expectedAiCount,
     required PracticeLearningMode practiceMode,
+    required String? quotedMomentRef,
+    required bool quotedMomentFresh,
     required bool prefetch,
   }) async {
     final response = await _invoke(
@@ -822,6 +891,8 @@ class PracticeChatApiService {
         requestId: requestId,
         expectedAiCount: expectedAiCount,
         practiceMode: practiceMode,
+        quotedMomentRef: quotedMomentRef,
+        quotedMomentFresh: quotedMomentFresh,
         prefetch: prefetch,
       ),
     );
@@ -839,6 +910,8 @@ class PracticeChatApiService {
     required String? requestId,
     required int? expectedAiCount,
     required PracticeLearningMode practiceMode,
+    required String? quotedMomentRef,
+    required bool quotedMomentFresh,
     required bool prefetch,
   }) {
     final normalizedRequestId = requestId?.trim();
@@ -865,6 +938,10 @@ class PracticeChatApiService {
         'visiblePracticeThreadId': visiblePracticeThreadId,
       if (continuationPartnerState != null)
         'continuationPartnerState': continuationPartnerState.toJson(),
+      ..._quotedMomentFields(
+        quotedMomentRef: quotedMomentRef,
+        quotedMomentFresh: quotedMomentFresh,
+      ),
     };
   }
 
@@ -878,6 +955,7 @@ class PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) async {
     final normalizedMemorySummary = memorySummary?.trim();
     final normalizedAppliedHintTurns = appliedHintTurns
@@ -912,6 +990,13 @@ class PracticeChatApiService {
         'appliedHintTurns': normalizedAppliedHintTurns
             .map((hint) => hint.toRequestJson())
             .toList(),
+      // 引用只記在記憶體（規格 9.2），重開 App 就不帶；所以跟 memorySummary 一樣
+      // 放在指紋之外，不然同一場 lost-response retry 在重開後會換 requestId、多扣一次。
+      // debrief 一律不帶 fresh：拆解時每一則都已經送出（9b）。
+      ..._quotedMomentFields(
+        quotedMomentRef: quotedMomentRef,
+        quotedMomentFresh: false,
+      ),
     };
     final pending = await _requestIdForDebrief(
       sessionId: sessionId,
@@ -1016,6 +1101,10 @@ class PracticeChatApiService {
   }
 
   /// 唯讀 Free 試玩場次。失敗丟例外，由呼叫端當作不顯示（寧缺勿誤）。
+  ///
+  /// 在算場次時，剩幾場、今天剩幾場、恢復時間三個欄位要齊全而且合理才用；少了或壞了一樣丟
+  /// 例外（當作查不到：不顯示、不擋），不補成 0 把還有場次的人擋在外面（#173 主審第 1 輪 P2）。
+  /// 場次只收非負整數：0.5 這種不是場次的數字也算壞了，不截成 0 擋人（#173 主審第 2 輪）。
   Future<PracticeFreeTrialStatus> fetchFreeTrialStatus() async {
     final response = await _invoke(
       _functionName,
@@ -1025,10 +1114,26 @@ class PracticeChatApiService {
     if (response.status != 200 || data is! Map) {
       throw PracticeGenerationFailedException('free_trial_status_failed');
     }
+    if (data['enforced'] != true) {
+      return (
+        enforced: false,
+        remaining: 0,
+        remainingToday: 0,
+        nextResetAt: null,
+      );
+    }
+    final remaining = _asSessionCount(data['remaining']);
+    final remainingToday = _asSessionCount(data['remainingToday']);
+    final rawReset = data['nextResetAt'];
+    final nextResetAt = rawReset is String ? DateTime.tryParse(rawReset) : null;
+    if (remaining == null || remainingToday == null || nextResetAt == null) {
+      throw PracticeGenerationFailedException('free_trial_status_invalid');
+    }
     return (
-      enforced: data['enforced'] == true,
-      remaining: _asInt(data['remaining']) ?? 0,
-      remainingToday: _asInt(data['remainingToday']) ?? 0,
+      enforced: true,
+      remaining: remaining,
+      remainingToday: remainingToday,
+      nextResetAt: nextResetAt,
     );
   }
 
@@ -1950,6 +2055,16 @@ class PracticeChatApiService {
 
   /// 新加的計數欄位（例如今天還能加抽幾次）：負數當不知道（null），不拒收整份回應。
   static int? _nonNegativeOrNull(int? v) => v != null && v >= 0 ? v : null;
+
+  /// 場次（幾場）：只收非負整數，沒有小數的 3.0 也算 3；負數、0.5 這種有小數的、字串都是
+  /// null，不像 [_asInt] 那樣截掉小數（#173 主審第 2 輪：今天剩 0.5 被截成 0 會誤擋）。
+  static int? _asSessionCount(dynamic v) {
+    if (v is int) return v >= 0 ? v : null;
+    if (v is double && v.isFinite && v >= 0 && v == v.truncateToDouble()) {
+      return v.toInt();
+    }
+    return null;
+  }
 
   /// Phase 4.5c 刀 3：白名單解析。server 之後多出新值時舊 client 回 null
   /// （少一行提示），而不是把不認得的字串一路帶進 UI。

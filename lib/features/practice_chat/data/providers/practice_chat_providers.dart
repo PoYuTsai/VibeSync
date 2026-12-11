@@ -12,6 +12,7 @@ import '../../../analysis_history/data/providers/analysis_history_providers.dart
 import '../../../analysis_history/domain/entities/analysis_history_event.dart';
 import '../../../analysis_history/domain/repositories/analysis_history_repository.dart';
 import '../../../subscription/data/providers/subscription_providers.dart';
+import '../../domain/entities/practice_chat_quote.dart';
 import '../../domain/entities/practice_draw_draft.dart';
 import '../../domain/entities/practice_girl_catalog.dart';
 import '../../domain/entities/practice_girl_rarity.dart';
@@ -29,6 +30,8 @@ import '../repositories/practice_pending_hint_store.dart';
 import '../repositories/practice_session_repository.dart';
 import '../services/practice_chat_api_service.dart';
 import '../services/practice_data_gate.dart';
+import 'practice_chat_quote_memory.dart';
+import 'practice_circle_activity_unread_provider.dart';
 
 /// 一場練習最多 20 則 AI 回覆（與伺服器 MAX_AI_REPLIES 同步）。
 const int kMaxPracticeAiReplies = 20;
@@ -123,6 +126,7 @@ class _HintPrefetchPayload {
     required this.roundIndex,
     required this.visiblePracticeThreadId,
     required this.practiceMode,
+    required this.quote,
   });
 
   final PracticeProfileDto profile;
@@ -132,6 +136,20 @@ class _HintPrefetchPayload {
   final int roundIndex;
   final String? visiblePracticeThreadId;
   final PracticeLearningMode practiceMode;
+  final _HintQuote quote;
+}
+
+/// 提示請求帶的引用（PR-9c）：引用列還掛著時帶那則、fresh；回過之後帶回過的那則、不帶
+/// fresh；都沒有時不帶。[identity] 是請求身分的一部分（[PracticePendingHint.quoteIdentity]）。
+class _HintQuote {
+  const _HintQuote({this.ref, this.fresh = false});
+
+  static const none = _HintQuote();
+
+  final String? ref;
+  final bool fresh;
+
+  String? get identity => ref == null ? null : (fresh ? '$ref|fresh' : ref);
 }
 
 class _HintPrefetchFlight {
@@ -270,6 +288,31 @@ class PracticeChatState {
   /// 會誤開 Game；收到 server 的否決就把這位標回未解鎖，換人時隨新 state 歸零。
   final bool gameServerLocked;
 
+  // ── 生活圈私訊引用（規格 9.2，PR-9c）：只活在記憶體，不進對話紀錄、不改 PracticeMessage ──
+  // 換場（新的一場、還原別場、換一位）一律建新的 state，這幾個欄位跟著歸零；付費續聊同一位
+  // 只帶上一輪的引用卡（對話框裡還是那些訊息）。同一場離開再回來，由
+  // [PracticeChatQuoteMemory] 還原 [sentQuoteRef]、[quoteCards] 與 [quoteRoundStart]。
+  // 沒送出的引用列由入口管：一般進來、按了別則 ✈︎、帶引用的那一頁離開都丟
+  // （[PracticeChatController.dropUnsentQuote]、[PracticeChatController.leaveCircleQuote]）。
+
+  /// 輸入框上方的引用列：從她的貼文按 ✈︎ 進來、還沒送出的那則貼文。送出成功就變成
+  /// [sentQuoteRef] 與一張引用卡；按 ✕ 就丟。
+  final PracticeChatQuote? pendingQuote;
+
+  /// 這一場已經回過的那則貼文的鍵：之後每一則聊天、提示與拆解卡都帶它（不帶 fresh）。
+  final String? sentQuoteRef;
+
+  /// 引用卡：訊息的位置 → 那則貼文，畫在那則訊息上方。
+  final Map<int, PracticeChatQuote> quoteCards;
+
+  /// 從動態私訊進來、上一場已經聊完，免費用戶開了新的一段：資料卡寫「她不記得上次」。
+  final bool quoteStartsNewSegment;
+
+  /// 這一段從第幾則訊息開始：付費續聊同一位時，前面是上一段帶過來的訊息與引用卡。
+  /// 「這一場已經回過這則」只看這一段的卡，上一段回過的那則，這一段還能再回（續聊不留
+  /// 回過的那則，新的一段要重新回）。
+  final int quoteRoundStart;
+
   const PracticeChatState({
     required this.sessionId,
     required this.createdAt,
@@ -326,6 +369,11 @@ class PracticeChatState {
     this.roundIndex = 1,
     this.visiblePracticeThreadId,
     this.gameServerLocked = false,
+    this.pendingQuote,
+    this.sentQuoteRef,
+    this.quoteCards = const {},
+    this.quoteStartsNewSegment = false,
+    this.quoteRoundStart = 0,
   });
 
   bool get isRevealed => drawStatus == PracticeDrawStatus.revealed;
@@ -452,6 +500,11 @@ class PracticeChatState {
     Object? lastTemperatureDelta = _sentinel,
     Object? temperatureReason = _sentinel,
     Object? hintCoaching = _sentinel,
+    Object? pendingQuote = _sentinel,
+    Object? sentQuoteRef = _sentinel,
+    Map<int, PracticeChatQuote>? quoteCards,
+    bool? quoteStartsNewSegment,
+    int? quoteRoundStart,
   }) {
     return PracticeChatState(
       sessionId: sessionId,
@@ -536,8 +589,43 @@ class PracticeChatState {
       restoreText: identical(restoreText, _sentinel)
           ? this.restoreText
           : restoreText as String?,
+      pendingQuote: identical(pendingQuote, _sentinel)
+          ? this.pendingQuote
+          : pendingQuote as PracticeChatQuote?,
+      sentQuoteRef: identical(sentQuoteRef, _sentinel)
+          ? this.sentQuoteRef
+          : sentQuoteRef as String?,
+      quoteCards: quoteCards ?? this.quoteCards,
+      quoteStartsNewSegment:
+          quoteStartsNewSegment ?? this.quoteStartsNewSegment,
+      quoteRoundStart: quoteRoundStart ?? this.quoteRoundStart,
     );
   }
+}
+
+/// 從她的貼文按 ✈︎ 進聊天的結果（規格 9.2 第 1 點，PR-9c）。畫面照這個決定先看資料卡、
+/// 直接進對話框，還是跳小視窗。
+enum PracticeCircleQuoteOpen {
+  /// 跟她還有沒聊完、還能聊的一場：接回那場，引用列帶在下一則，直接進對話框。
+  resumed,
+
+  /// 跟她還有沒聊完的一場，但已聊滿 20 則或被她封鎖：接回那場，引用停著（輸入框鎖住），
+  /// 畫面跳小視窗（開新的一場回這則／先看上一場的拆解）。
+  resumedEnded,
+
+  /// 上一場已聊完（看過拆解）、付費用戶：接著上一段（新的一輪，她記得），直接進對話框。
+  continued,
+
+  /// 開新的一場：先看資料卡，按「開始和她聊」後引用列帶進對話框。上一場已聊完的免費用戶
+  /// 也走這裡（[PracticeChatState.quoteStartsNewSegment]）。
+  fresh,
+
+  /// catalog 找不到她：什麼都不動（同 [PracticeChatController.startSessionWithProfile]）。
+  unavailable,
+
+  /// 私訊引用已經明說關了（按 ✈︎ 之後、進來之前才收到的）：照一般進來（同
+  /// [PracticeChatController.startSessionWithProfile]），那則不帶（#173 主審第 1 輪 P2）。
+  ordinary,
 }
 
 class PracticeChatController extends StateNotifier<PracticeChatState> {
@@ -561,6 +649,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     Duration? sendMessageTimeout,
     Duration? drawRequestTimeout,
     Duration? hintPrefetchRetryDelay,
+    PracticeChatQuoteMemory Function()? quoteMemory,
+    String? Function()? currentOwner,
+    bool? Function()? circleDmQuote,
   }) : this._(
           api: api,
           repository: repository,
@@ -584,7 +675,20 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           drawRequestTimeout: drawRequestTimeout ?? kPracticeDrawRequestTimeout,
           hintPrefetchRetryDelay:
               hintPrefetchRetryDelay ?? kPracticeHintPrefetchRetryDelay,
+          quoteMemory: quoteMemory ?? _privateQuoteMemory(),
+          currentOwner: currentOwner ?? _noOwner,
+          circleDmQuote: circleDmQuote ?? _dmQuoteUnknown,
         );
+
+  static String? _noOwner() => null;
+
+  static bool? _dmQuoteUnknown() => null;
+
+  /// 沒接 provider 時（單元測試）每個 controller 自己一份。
+  static PracticeChatQuoteMemory Function() _privateQuoteMemory() {
+    final memory = PracticeChatQuoteMemory();
+    return () => memory;
+  }
 
   PracticeChatController._({
     required PracticeChatApiService api,
@@ -607,6 +711,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required Duration sendMessageTimeout,
     required Duration drawRequestTimeout,
     required Duration hintPrefetchRetryDelay,
+    required PracticeChatQuoteMemory Function() quoteMemory,
+    required String? Function() currentOwner,
+    required bool? Function() circleDmQuote,
   })  : _api = api,
         _repo = repository,
         _draftStore = draftStore,
@@ -621,6 +728,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _sendMessageTimeout = sendMessageTimeout,
         _drawRequestTimeout = drawRequestTimeout,
         _hintPrefetchRetryDelay = hintPrefetchRetryDelay,
+        _quoteMemory = quoteMemory,
+        _currentOwner = currentOwner,
+        _circleDmQuote = circleDmQuote,
         super(_initialState(
           initialSession: initialSession,
           draft: _validDraft(draftStore, now),
@@ -628,6 +738,75 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           createdAt: createdAt ?? now,
         )) {
     _restoreAppliedHintTurnsForCurrentSession();
+    _restoreQuoteMemoryForCurrentSession();
+  }
+
+  /// 生活圈私訊引用的記憶（App 開著的時候；provider 綁登入者）。
+  final PracticeChatQuoteMemory Function() _quoteMemory;
+
+  /// 現在登入的是誰（provider 接 Supabase 的登入者；沒接時是 null）。提示的存檔與引用的
+  /// 記憶都綁發起時的這個帳號（#173 主審第 1 輪 P1）。
+  final String? Function() _currentOwner;
+
+  String? _ownerSafely() {
+    try {
+      return practiceOwnerId(_currentOwner());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 私訊引用開著沒有（共用的那一份：最新送出的那次動態或串詳情讀取說的；provider 接上，沒接時
+  /// 一律不知道）：true 開著、false 明說關了、null 不知道。
+  final bool? Function() _circleDmQuote;
+
+  /// 最新收到的讀取明說私訊引用關了（#173 主審第 1 輪 P2）。讀不到當作不知道。
+  bool _circleDmQuoteOff() {
+    try {
+      return _circleDmQuote() == false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 私訊引用明說關了：這一場的引用列、回過的那則與引用卡都拿掉，聊天、提示與拆解都不帶，畫面與
+  /// 請求跟旗標沒開過一樣（#173 主審第 1 輪 P2）。記憶不刪，關著的時候不還原。
+  void _dropCircleQuotesIfOff() {
+    if (!_circleDmQuoteOff()) return;
+    final s = state;
+    if (s.pendingQuote == null &&
+        s.sentQuoteRef == null &&
+        s.quoteCards.isEmpty &&
+        !s.quoteStartsNewSegment) {
+      return;
+    }
+    state = s.copyWith(
+      pendingQuote: null,
+      sentQuoteRef: null,
+      quoteCards: const <int, PracticeChatQuote>{},
+      quoteStartsNewSegment: false,
+    );
+  }
+
+  /// 共用的開關剛收到「私訊引用關了」（provider 聽著）：還開著的這一場立刻拿掉引用。送出、提示或
+  /// 拆解進行中先不動（那一發的引用已經定了），下一發送出前會再看一次。
+  void applyCircleDmQuoteOff() {
+    if (!mounted ||
+        state.isSending ||
+        state.isHintLoading ||
+        state.isDebriefing) {
+      return;
+    }
+    _dropCircleQuotesIfOff();
+  }
+
+  /// 這個帳號的引用記憶；provider 已經收掉（例如登出時）就是 null。
+  PracticeChatQuoteMemory? _quoteMemorySafely() {
+    try {
+      return _quoteMemory();
+    } catch (_) {
+      return null;
+    }
   }
 
   final PracticeChatApiService _api;
@@ -715,6 +894,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           sessionId: state.sessionId,
           aiCount: latest.aiCount,
           requestId: durableRequestIds.single,
+          ownerRecorded: true,
+          ownerId: _ownerSafely(),
         );
       }
       state = state.copyWith(
@@ -736,10 +917,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       hintLimitReached: result.hintUsedCount >= kMaxPracticeHintsPerRound,
     );
     if (durableRequestIds.length == 1) {
+      // 結果已經存好：這個帳號這一格裡同一個 id 的那一筆，不管是誰寫的都可以清（不帶憑證）。
       _rotateHintRequestId(PracticePendingHint(
         sessionId: state.sessionId,
         aiCount: latest.aiCount,
         requestId: durableRequestIds.single,
+        ownerRecorded: true,
+        ownerId: _ownerSafely(),
       ));
     }
     // This envelope is a local historical snapshot, not a fresh authoritative
@@ -913,15 +1097,21 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   bool _hintRequiresConversationAdvance = false;
   Object? _activeSendPipelineToken;
 
+  /// 存檔裡這一場這一回合的在途 id。別的帳號存的當作沒有（連同裡面的引用狀態，#173 主審
+  /// 第 1 輪 P1）：同一台手機換人登入，接回的可能是上一個帳號的場次。
   PracticePendingHint? _loadPendingHintSafely({
     required String sessionId,
     required int aiCount,
   }) {
     try {
-      return _pendingHintStore.loadFor(
+      final owner = _ownerSafely();
+      final stored = _pendingHintStore.loadFor(
         sessionId: sessionId,
         aiCount: aiCount,
+        ownerId: owner,
       );
+      if (stored == null || !stored.belongsTo(owner)) return null;
+      return stored;
     } catch (_) {
       return null;
     }
@@ -936,36 +1126,52 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
   }
 
+  /// 正式那一發的寫檔有沒有寫進去（#173 主審第 2 輪根因二）。寫入的 Future 丟錯，但讀回來正是這一次
+  /// 寫的（同一個憑證）也算寫進去了：Hive 可能已經把值寫好才在後面丟錯。寫進去的就一定送出。
+  Future<bool> _savePendingHintConfirmed(PracticePendingHint pending) async {
+    try {
+      await _pendingHintStore.save(pending);
+      return true;
+    } catch (_) {
+      try {
+        final stored = _pendingHintStore.loadFor(
+          sessionId: pending.sessionId,
+          aiCount: pending.aiCount,
+          ownerId: pending.ownerId,
+        );
+        return stored != null &&
+            pending.writeToken != null &&
+            stored.writeToken == pending.writeToken &&
+            stored.requestId == pending.requestId;
+      } catch (_) {
+        return false;
+      }
+    }
+  }
+
+  /// 清掉 [pending] 那一次寫入：帶著它的憑證，只清得到自己寫的那一筆（之後別人又寫了同一個 id 的
+  /// 不動）；沒有憑證的只給「結果已經存好」的情形用。
   Future<void> _clearPendingHintSafely(PracticePendingHint pending) async {
     try {
       await _pendingHintStore.clearFor(
         sessionId: pending.sessionId,
         aiCount: pending.aiCount,
+        ownerId: pending.ownerId,
         requestId: pending.requestId,
+        writeToken: pending.writeToken,
       );
     } catch (_) {
       // A stale row is harmless because every read validates its fingerprint.
     }
   }
 
-  ({PracticePendingHint pending, Future<bool> saved}) _loadOrCreatePendingHint({
-    required String sessionId,
-    required int aiCount,
-  }) {
-    final pending = _candidatePendingHint(
-      sessionId: sessionId,
-      aiCount: aiCount,
-    );
-    _pendingHintRequest = pending;
-    return (
-      pending: pending,
-      saved: _savePendingHintSafely(pending),
-    );
-  }
-
+  /// [quoteIdentity] 是這一發的引用狀態（[_HintQuote.identity]）；[formal] 是正式按提示
+  /// （存檔後就不再是「只用在預先產生」）。
   PracticePendingHint _candidatePendingHint({
     required String sessionId,
     required int aiCount,
+    required String? quoteIdentity,
+    required bool formal,
   }) {
     bool matches(PracticePendingHint pending) =>
         pending.sessionId == sessionId && pending.aiCount == aiCount;
@@ -979,26 +1185,51 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
               ));
     }
 
+    // 引用狀態是請求身分的一部分（9b 留給 9c 的縫）：server 對同一個 requestId 一律重播
+    // 存好的結果、不比對引用。只用在預先產生的 id 引用狀態對不上就換新的（預先產生的那一發
+    // 沒被用就不扣）；正式送出過的 id 可能已經扣了，一律沿用，重播的那份對不上引用也接受。
+    // 帳號也是請求身分的一部分（#173 主審第 1 輪 P1）：記憶體裡留著的可能是換人之前的。
+    final owner = _ownerSafely();
+    bool reusable(PracticePendingHint pending) =>
+        matches(pending) &&
+        pending.belongsTo(owner) &&
+        !alreadyDurable(pending) &&
+        (!pending.prefetchOnly || pending.quoteIdentity == quoteIdentity);
+
     final memoryPending = _pendingHintRequest;
     final storedPending = _loadPendingHintSafely(
       sessionId: sessionId,
       aiCount: aiCount,
     );
-    final requestId = memoryPending != null &&
-            matches(memoryPending) &&
-            !alreadyDurable(memoryPending)
-        ? memoryPending.requestId
-        : storedPending != null &&
-                matches(storedPending) &&
-                !alreadyDurable(storedPending)
-            ? storedPending.requestId
-            : const Uuid().v4();
-    final pending = PracticePendingHint(
+    final reused = memoryPending != null && reusable(memoryPending)
+        ? memoryPending
+        : storedPending != null && reusable(storedPending)
+            ? storedPending
+            : null;
+    // 每一個候選都是一次新的寫入，帶新的憑證（#173 主審第 2 輪根因二）。
+    final writeToken = const Uuid().v4();
+    if (reused == null) {
+      return PracticePendingHint(
+        sessionId: sessionId,
+        aiCount: aiCount,
+        requestId: const Uuid().v4(),
+        prefetchOnly: !formal,
+        quoteIdentity: quoteIdentity,
+        ownerRecorded: true,
+        ownerId: owner,
+        writeToken: writeToken,
+      );
+    }
+    return PracticePendingHint(
       sessionId: sessionId,
       aiCount: aiCount,
-      requestId: requestId,
+      requestId: reused.requestId,
+      prefetchOnly: reused.prefetchOnly && !formal,
+      quoteIdentity: reused.quoteIdentity,
+      ownerRecorded: true,
+      ownerId: owner,
+      writeToken: writeToken,
     );
-    return pending;
   }
 
   /// 成功或 4xx 明確拒絕 → rotate：清記憶體＋清持久化 store。5xx/timeout
@@ -1012,8 +1243,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _pendingHintRequest?.requestId == completed.requestId) {
       _pendingHintRequest = null;
     }
-    // Store 以 session＋turn 分槽。晚到 A 回應只會 identity-clear A，絕不
-    // 清掉 B；同一槽也以 requestId compare-and-delete 防舊完成誤刪新 id。
+    // Store 以帳號＋session＋turn 分槽。晚到 A 回應只會 identity-clear A，絕不
+    // 清掉 B；同一槽也以 requestId＋寫入憑證 compare-and-delete：舊完成清不到
+    // 新 id，也清不到別的控制器之後對同一個 id 的寫入（#173 主審第 2 輪根因二）。
     unawaited(_clearPendingHintSafely(completed));
   }
 
@@ -1052,15 +1284,20 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   _HintPrefetchFlight? _prepareHintPrefetchFlight() {
     if (!state.canRequestHint) return null;
+    // 私訊引用已經明說關了（例如送出等回覆的時候收到的）：預先產生的提示也不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
 
     final previousFlight =
         _hintPrefetchFlight?.pending.sessionId == state.sessionId
             ? _hintPrefetchFlight
             : null;
     final previousAttempted = _hintPrefetchAttemptedSinceFormalDispatch;
+    final quote = _hintQuoteFor(state);
     final pending = _candidatePendingHint(
       sessionId: state.sessionId,
       aiCount: state.aiReplyCount,
+      quoteIdentity: quote.identity,
+      formal: false,
     );
     final shouldPrefetch = !previousAttempted;
     final flight = _HintPrefetchFlight(
@@ -1073,6 +1310,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         roundIndex: state.roundIndex,
         visiblePracticeThreadId: state.visiblePracticeThreadId,
         practiceMode: state.learningMode,
+        quote: quote,
       ),
       generation: _hintGeneration,
       shouldPrefetch: shouldPrefetch,
@@ -1155,6 +1393,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
               roundIndex: payload.roundIndex,
               visiblePracticeThreadId: payload.visiblePracticeThreadId,
               practiceMode: payload.practiceMode,
+              quotedMomentRef: payload.quote.ref,
+              quotedMomentFresh: payload.quote.fresh,
             )
             .timeout(_hintRequestTimeout);
         outcome = _HintPrefetchFlightOutcome.readyAfterAck;
@@ -1503,7 +1743,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   Future<void> deleteVisibleThread(String threadKey) =>
       _repo.deleteVisibleThread(threadKey);
 
-  /// 直接交場次物件進來只給控制器自己（圖鑑點進來接回同一位）與測試用；畫面一律走 [resumeSessionById]。
+  /// 直接交場次物件進來只給控制器自己（圖鑑點進來接回同一位）與測試用；畫面一律只交場次 id（[resumeSessionFromHistory]）。
   @visibleForTesting
   void resumeSession(PracticeSession session) {
     if (session.id == state.sessionId) return;
@@ -1512,18 +1752,249 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
     state = _stateFromSession(session);
     _restoreAppliedHintTurnsForCurrentSession();
+    _restoreQuoteMemoryForCurrentSession();
+  }
+
+  /// 聊天頁右上「最近練習」選了一場：這是一般入口（規格 9.2），還沒送出的引用就丟再接回。
+  /// 點的是現在這場也一樣要丟：[resumeSession] 同一場不重建狀態（#173 主審第 1 輪 P2）。
+  /// 畫面只給場次 id，接不接照 [resumeSessionById]（#176 主審第 1 輪 P1-3）。
+  bool resumeSessionFromHistory(String sessionId) {
+    dropUnsentQuote();
+    return resumeSessionById(sessionId);
   }
 
   /// 圖鑑點已抽卡進對話：有未完成場次續玩、沒有就以該角色免費開新局。
   /// 不走 draw、不扣翻牌額度、不寫翻牌 draft／pending（都只由翻牌鏈路寫）。
   void startSessionWithProfile(String profileId) {
+    dropUnsentQuote();
     _startSessionWithProfile(profileId, resumeOpen: true);
   }
 
   /// Free 按「重新開始」：一定開新的一場，不接回同一位沒收尾的舊場
   /// （拆解成功但本機沒存到時，舊場看起來還開著）。
   void startFreshSessionWithProfile(String profileId) {
+    // 私訊引用已經明說關了：沒送出的引用不帶到新的一場（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
+    final carried = state.pendingQuote;
     _startSessionWithProfile(profileId, resumeOpen: false);
+    _carryPendingQuote(carried);
+  }
+
+  // ── 生活圈私訊引用（規格 9.2，PR-9c）─────────────────────────────────────
+
+  /// 從她的貼文按 ✈︎ 進聊天（9.2 第 1 點）。[quote] 是 [PracticeChatQuote.fromCirclePost]
+  /// 擋過的她的貼文；跟 [profileId] 對不上就當作沒帶，照舊開。
+  ///
+  /// - 跟她還有沒聊完的一場：接回那場，引用掛在輸入框上方（[resumed]）；已聊滿或被她封鎖
+  ///   時引用先停著（輸入框鎖住、不顯示），畫面跳小視窗（[resumedEnded]）。
+  /// - 上一場已聊完（看過拆解）、付費：接著上一段，新的一輪、她記得（[continued]）。上一場是被她
+  ///   封鎖收尾的不接（#173 主審第 1 輪 P2）：接著那一段，最後一句還是「已封鎖」，畫面會鎖住。
+  /// - 其他（沒跟她聊過、免費用戶上一段已聊完、上一場被她封鎖）：開新的一場（[fresh]），
+  ///   資料卡寫她不記得上次。免費用戶的舊行為不變：
+  ///   伺服器擋免費用戶接續（`decideContinuationGate`），要改得另開一張伺服器的 PR，等 Eric 決定。
+  ///
+  /// [entryOwner] 是帶引用進來的那一頁：那一頁離開時（[leaveCircleQuote]）丟掉還沒送出的引用。
+  PracticeCircleQuoteOpen openFromCircleQuote({
+    required String profileId,
+    required PracticeChatQuote quote,
+    required bool isPaid,
+    Object? entryOwner,
+  }) {
+    if (girlProfileById(profileId) == null) {
+      return PracticeCircleQuoteOpen.unavailable;
+    }
+    if (_circleDmQuoteOff()) {
+      // 最新收到的讀取明說私訊引用關了：跟沒帶那則一樣，照一般進來（#173 主審第 1 輪 P2）。
+      startSessionWithProfile(profileId);
+      return PracticeCircleQuoteOpen.ordinary;
+    }
+    // 換了入口：上一個入口沒送出的引用不留（接回同一場時 [resumeSession] 不重建狀態，
+    // 不清的話會掛著上一則、或把這則當成回過的擋掉）。
+    dropUnsentQuote();
+    _quoteEntryOwner = entryOwner;
+    final usableQuote = quote.profileId == profileId ? quote : null;
+    PracticeSession? open;
+    PracticeSession? latest;
+    // recentSessions 新到舊：跟 _startSessionWithProfile 一樣先找還開著的那場（可能不是最新的）。
+    // 沒送出過任何一則的空場不算「上一場」（資料卡不寫「她不記得上次」）。
+    for (final session in _repo.recentSessions()) {
+      if (session.profileId != profileId || session.messages.isEmpty) continue;
+      latest ??= session;
+      if (session.isOpen) {
+        open = session;
+        break;
+      }
+    }
+    if (open != null) {
+      resumeSession(open);
+      // 已聊滿或被封鎖時輸入框鎖住、引用列不顯示，引用先停在這場：看完拆解後續聊同一位或
+      // 重新開始，引用列跟著帶過去（他本來就是要回這則）。
+      _attachPendingQuote(usableQuote);
+      if (state.sessionComplete || state.partnerBlocked || state.ended) {
+        return PracticeCircleQuoteOpen.resumedEnded;
+      }
+      return PracticeCircleQuoteOpen.resumed;
+    }
+    if (isPaid &&
+        latest != null &&
+        latest.hasDebrief &&
+        !_sessionEndedBlocked(latest)) {
+      resumeSession(latest);
+      continueWithSamePartner(isPaid: true);
+      _attachPendingQuote(usableQuote);
+      return PracticeCircleQuoteOpen.continued;
+    }
+    _startSessionWithProfile(profileId, resumeOpen: false);
+    if (state.girl?.profileId == profileId) {
+      state = state.copyWith(
+        pendingQuote: usableQuote,
+        quoteStartsNewSegment: latest != null,
+      );
+    }
+    return PracticeCircleQuoteOpen.fresh;
+  }
+
+  /// 這一場最後是她的「已封鎖」（跟 [PracticeChatState.partnerBlocked] 從訊息推回來的一樣）。
+  static bool _sessionEndedBlocked(PracticeSession session) {
+    final messages = session.messages;
+    return messages.isNotEmpty &&
+        messages.last.role == 'ai' &&
+        messages.last.text.trim() == kPracticeBlockedReplyText;
+  }
+
+  /// 小視窗的「開新的一場回這則」：接回的那場已聊滿或被封鎖時，開新的一場、她不記得上次。
+  void startFreshFromCircleQuote(PracticeChatQuote quote) {
+    _startSessionWithProfile(quote.profileId, resumeOpen: false);
+    if (state.girl?.profileId != quote.profileId) return;
+    state = state.copyWith(pendingQuote: quote, quoteStartsNewSegment: true);
+  }
+
+  /// 引用列的 ✕：沒送就丟。送出或提示產生中不動（那一發的引用狀態已經定了）。
+  void cancelPendingQuote() {
+    if (state.pendingQuote == null || state.isSending || state.isHintLoading) {
+      return;
+    }
+    state = state.copyWith(pendingQuote: null);
+  }
+
+  /// 帶引用進來的那一頁（[openFromCircleQuote] 的 entryOwner）；一般進來時是 null。
+  Object? _quoteEntryOwner;
+
+  /// 換過幾次入口（一般進來、從她的貼文按 ✈︎、帶引用的那一頁離開）。送出失敗還原時，入口換過
+  /// 就不把送出前的引用列放回去：那是上一個入口的（9.2「沒送就丟」）。
+  int _quoteEntryGeneration = 0;
+
+  /// 一般進來（不是從她的貼文按 ✈︎）：還沒送出的引用就丟，資料卡也照舊（9.2「沒送就丟」、
+  /// 「一般進來的照舊」）。聊天的 controller 不一定會在離開聊天時收掉（例如圖鑑頁一直看著它），
+  /// 接回同一場時 [resumeSession] 也不重建狀態，所以要在入口自己清。
+  void dropUnsentQuote() {
+    _quoteEntryOwner = null;
+    _quoteEntryGeneration++;
+    // 私訊引用已經明說關了：回過的那則與引用卡也一起拿掉（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
+    if (state.pendingQuote == null && !state.quoteStartsNewSegment) return;
+    state = state.copyWith(pendingQuote: null, quoteStartsNewSegment: false);
+  }
+
+  /// 帶引用進來的那一頁離開了：還沒送出的引用就丟。之後別的入口已經接手（[entryOwner]
+  /// 對不上）就不動。送出中離開也算換了入口：送出失敗時不再把引用列放回去。
+  void leaveCircleQuote(Object entryOwner) {
+    if (!mounted || !identical(_quoteEntryOwner, entryOwner)) return;
+    _quoteEntryOwner = null;
+    _quoteEntryGeneration++;
+    if (state.pendingQuote == null && !state.quoteStartsNewSegment) return;
+    state = state.copyWith(pendingQuote: null, quoteStartsNewSegment: false);
+  }
+
+  /// 正式按提示的那一頁（[requestHint] 的 `page`）：那一頁離開時（[leaveChatPage]）認得出來。
+  Object? _hintRequestPage;
+
+  /// 按提示的那一頁離開過幾次（[leaveChatPage]）。
+  int _hintPageLeaves = 0;
+
+  /// 聊天頁離開了（#173 主審第 3 輪 P1）。圖鑑一直看著這個控制器，離開聊天它也不會收掉，所以要自己
+  /// 記：這一頁按的、還在路上的提示，帶著引用的那一發回來不再顯示、不存成可還原的，在途 id 留著（記憶體
+  /// 與手機都留），回到同一場同一輪再按沿用這個 id，伺服器重播、不另扣。已經顯示過的提示照舊。沒帶引用
+  /// 的照 main：控制器收掉時晚到的那一份也是存成可還原、接回時出現。
+  void leaveChatPage(Object page) {
+    if (!identical(_hintRequestPage, page)) return;
+    _hintRequestPage = null;
+    _hintPageLeaves++;
+  }
+
+  /// 同一場同一則不重複出卡（9.2 第 6 點）：這一場已經回過這則就不再掛引用列。
+  void _attachPendingQuote(PracticeChatQuote? quote) {
+    if (quote == null || quote.profileId != state.girl?.profileId) return;
+    if (state.sentQuoteRef == quote.postKey) return;
+    // 付費續聊帶過來的上一段的卡不算：新的一段要重新回。
+    final roundStart = state.quoteRoundStart;
+    final repliedInThisSegment = state.quoteCards.entries.any((card) =>
+        card.key >= roundStart && card.value.postKey == quote.postKey);
+    if (repliedInThisSegment) {
+      // 這一段回過這則、卡還在：不重複出卡，但這次點的是它，之後每一則改帶這則（不帶 fresh）。
+      // 依序回過 A、B 再點 A，送出去的是 A（#173 主審第 1 輪 P2）。
+      state = state.copyWith(sentQuoteRef: quote.postKey);
+      try {
+        _quoteMemorySafely()?.record(
+          state.sessionId,
+          sentRef: quote.postKey,
+          cards: state.quoteCards,
+          roundStart: roundStart,
+        );
+      } catch (_) {
+        // 記不住只少了離開再回來的那一段。
+      }
+      return;
+    }
+    state = state.copyWith(pendingQuote: quote);
+  }
+
+  /// 引用列還沒送出就重新開始或續聊同一位：同一位她就帶到新的一場（他本來就是要回這則）。
+  void _carryPendingQuote(PracticeChatQuote? quote) {
+    if (quote == null || quote.profileId != state.girl?.profileId) return;
+    state = state.copyWith(pendingQuote: quote);
+  }
+
+  /// 同一場離開再回來：還原回過的那則與引用卡。只還原還對得上的位置（那一則還在、是他自己
+  /// 的訊息、是這位她）；一張都對不上就整份不用。
+  void _restoreQuoteMemoryForCurrentSession() {
+    // 私訊引用已經明說關了：不還原（#173 主審第 1 輪 P2）。
+    if (_circleDmQuoteOff()) return;
+    final PracticeChatQuoteMemoryEntry? entry;
+    try {
+      entry = _quoteMemory().entryFor(state.sessionId);
+    } catch (_) {
+      return;
+    }
+    if (entry == null) return;
+    final messages = state.messages;
+    final girlId = state.girl?.profileId;
+    final cards = <int, PracticeChatQuote>{
+      for (final card in entry.cards.entries)
+        if (card.key >= 0 &&
+            card.key < messages.length &&
+            messages[card.key].role == 'user' &&
+            card.value.profileId == girlId)
+          card.key: card.value,
+    };
+    if (cards.isEmpty) return;
+    state = state.copyWith(
+      sentQuoteRef: entry.sentRef,
+      quoteCards: cards,
+      quoteRoundStart: entry.roundStart <= messages.length
+          ? entry.roundStart
+          : messages.length,
+    );
+  }
+
+  /// 提示請求帶的引用：引用列還掛著時是回貼文的那則（fresh），回過之後是回過的那則。
+  static _HintQuote _hintQuoteFor(PracticeChatState s) {
+    final pending = s.pendingQuote;
+    if (pending != null && pending.profileId == s.girl?.profileId) {
+      return _HintQuote(ref: pending.postKey, fresh: true);
+    }
+    final sent = s.sentQuoteRef;
+    return sent == null ? _HintQuote.none : _HintQuote(ref: sent);
   }
 
   void _startSessionWithProfile(
@@ -1938,6 +2409,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
       return;
     }
+    // 私訊引用已經明說關了：上一輪的引用卡與沒送出的引用都不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
+    final carriedQuote = state.pendingQuote;
+    // 對話框裡還是上一輪的訊息（位置不變），上一輪的引用卡跟著過去；回過的那則不跟。
+    final carriedCards = state.quoteCards;
     _hintGeneration++; // 開新一輪：在途 hint 全部作廢
     _debriefGeneration++; // 開新一輪：舊輪 debrief 不得落到新 session
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
@@ -1971,7 +2447,22 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
               kInitialPracticeRelationshipStageLabel)
           : null,
       hintUsedCount: 0,
+      quoteCards: carriedCards,
+      quoteRoundStart: state.messages.length,
     );
+    if (carriedCards.isNotEmpty) {
+      try {
+        _quoteMemory().record(
+          state.sessionId,
+          sentRef: null,
+          cards: carriedCards,
+          roundStart: state.quoteRoundStart,
+        );
+      } catch (_) {
+        // 記不住只少了離開再回來時的舊卡。
+      }
+    }
+    _carryPendingQuote(carriedQuote);
   }
 
   /// 由目前 state 組出 PracticeProfile（調難度的衍生用）。
@@ -2031,6 +2522,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
     if (!state.canSend || _activeSendPipelineToken != null) return;
 
+    // 私訊引用已經明說關了：這一則與之後都不帶，畫面上的引用也拿掉（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     // PR #88 G1（Codex 主審第 1 輪 P2）：送出失敗時 8 個錯誤處理都用 priorState
     // 還原；先在這裡拿掉上一輪的「+N」與原因，失敗後才不會又跳回舊的升溫標示。
     final priorState = state.copyWith(
@@ -2039,6 +2532,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     );
     final priorMessages = priorState.messages;
     final generationBeforeSend = _hintGeneration;
+    final quoteEntryBeforeSend = _quoteEntryGeneration;
     final appliedHintTurnsBeforeSend =
         List<PracticeAppliedHintTurnDto>.of(_appliedHintTurns);
     final latestSuccessfulHintBeforeSend = _latestSuccessfulHint;
@@ -2089,6 +2583,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         state.sessionId == priorState.sessionId &&
         _hintGeneration == generationBeforeSend;
 
+    // 送出失敗時還原送出前的樣子；送出中換過入口（那一頁離開、一般進來、按了別則 ✈︎），
+    // 引用列照現在的，不放回送出前的那則（9.2「沒送就丟」）。
+    PracticeChatState restoredPriorState() =>
+        _quoteEntryGeneration == quoteEntryBeforeSend
+            ? priorState
+            : priorState.copyWith(
+                pendingQuote: state.pendingQuote,
+                quoteStartsNewSegment: state.quoteStartsNewSegment,
+              );
+
     final learningMode = priorState.learningMode;
     final assisted = learningMode.usesAssistedLearning;
     final intentProfile = _profileDto();
@@ -2103,8 +2607,30 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       ...priorMessages,
       PracticeMessage(role: 'user', text: trimmed, sentAt: DateTime.now()),
     ];
+    // 生活圈私訊引用（9.2 第 2 點）：引用列還掛著，這一則就是回貼文的那則（帶 fresh），
+    // 引用卡畫在這則上方；回過之後每一則都帶同一個引用、不帶 fresh。送出失敗時下面每個
+    // 錯誤處理都還原 priorState，引用列跟著回來、卡跟著拿掉。
+    final pendingQuote = priorState.pendingQuote;
+    final quoteForSend = pendingQuote != null &&
+            pendingQuote.profileId == priorState.girl?.profileId
+        ? pendingQuote
+        : null;
+    final quotedRef = quoteForSend?.postKey ?? priorState.sentQuoteRef;
+    final quoteCardsAfterSend = quoteForSend == null
+        ? priorState.quoteCards
+        : Map<int, PracticeChatQuote>.unmodifiable({
+            ...priorState.quoteCards,
+            optimistic.length - 1: quoteForSend,
+          });
+    // 回過哪則要記進送出當下這個帳號的那一份記憶（#173 主審第 1 輪 P1）：等回覆的期間換了
+    // 帳號，provider 會給新帳號一份新的，回來才去拿就會記進新帳號那份。
+    final quoteMemoryForSend =
+        quoteForSend == null ? null : _quoteMemorySafely();
     state = state.copyWith(
       messages: optimistic,
+      pendingQuote: quoteForSend == null ? priorState.pendingQuote : null,
+      sentQuoteRef: quotedRef,
+      quoteCards: quoteCardsAfterSend,
       isSending: true,
       errorMessage: null,
       quotaExceeded: false,
@@ -2175,6 +2701,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             familiarityScore: familiarityScore,
             appliedHintType: assisted ? appliedHintType : null,
             appliedHintText: assisted ? appliedHintText : null,
+            quotedMomentRef: quotedRef,
+            quotedMomentFresh: quoteForSend != null,
           )
           .timeout(_sendMessageTimeout);
       if (!ownsPriorSendState()) return;
@@ -2239,6 +2767,19 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         }
         rethrow;
       }
+      if (quoteForSend != null) {
+        // 這一輪已經存好才記：離開聊天再回來同一場，之後每一則照樣帶這個引用。
+        try {
+          quoteMemoryForSend?.record(
+            priorState.sessionId,
+            sentRef: quoteForSend.postKey,
+            cards: quoteCardsAfterSend,
+            roundStart: priorState.quoteRoundStart,
+          );
+        } catch (_) {
+          // 記不住只少了離開再回來的那一段，不影響這一輪。
+        }
+      }
       final ownsDurableTurn = mounted &&
           state.sessionId == priorState.sessionId &&
           _hintGeneration == completedTurnGeneration &&
@@ -2277,7 +2818,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         quotaExceeded: true,
         quotaExceededMonthly: e.isMonthly,
@@ -2289,7 +2830,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         sessionComplete: true,
         errorMessage: '這場練習已達上限，看看教練拆解吧。',
@@ -2301,7 +2842,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: _practiceModeLockedMessage,
         restoreText: trimmed,
@@ -2310,7 +2851,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         upgradeRequired: true,
         continueUpgradeRequired: false,
@@ -2324,7 +2865,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         gameServerLocked: true,
         learningMode: PracticeLearningMode.standard,
@@ -2336,7 +2877,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: e.status == 429 ? e.message : '生成失敗了，再試一次（這次不扣額度）。',
         restoreText: trimmed,
@@ -2346,7 +2887,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: '回覆等太久了，請確認網路後再試一次。',
         restoreText: trimmed,
@@ -2355,7 +2896,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
-      state = priorState.copyWith(
+      state = restoredPriorState().copyWith(
         isSending: false,
         errorMessage: '生成失敗了，再試一次（這次不扣額度）。',
         restoreText: trimmed,
@@ -2364,11 +2905,15 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (identical(_activeSendPipelineToken, sendPipelineToken)) {
         _activeSendPipelineToken = null;
       }
+      // 送出中收到私訊引用關了（那時先不動；送出失敗還會把引用列放回來）：這一發收完了，現在
+      // 拿掉（#173 主審第 1 輪 P2）。
+      applyCircleDmQuoteOff();
     }
   }
 
   /// 結束練習，請伺服器產一張教練拆解卡（同場不另扣額度）。
-  Future<void> requestHint() async {
+  /// [page] 是按提示的那一頁（聊天頁傳自己）：那一頁離開了，見 [leaveChatPage]。
+  Future<void> requestHint({Object? page}) async {
     if (!state.canRequestHint) return;
     if (_hintRequiresConversationAdvance) {
       state = state.copyWith(
@@ -2377,6 +2922,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
       return;
     }
+    // 私訊引用已經明說關了：這一發不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     final intentState = state;
     final replacingRetiredHint = intentState.hasRetiredHintForCurrentTurn;
     final intentSessionId = intentState.sessionId;
@@ -2387,6 +2934,18 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     final intentMemorySummary = _memorySummaryForPrompt(intentState.messages);
     final intentPartnerState = _lastPartnerStateForPrompt(intentState.messages);
     final intentAppliedHintTurns = _serializedAppliedHintTurns();
+    final intentQuote = _hintQuoteFor(intentState);
+    final intentOwner = _ownerSafely();
+    _hintRequestPage = page;
+    final intentPageLeaves = _hintPageLeaves;
+    // 按提示之後從別則貼文接回同一場、帶引用的那一頁離開，或換了帳號：同一場同一輪也一樣，
+    // 這一發已經不是現在畫面上要的（#173 主審第 1 輪 P1）。只換入口、引用沒變（例如又從同一則
+    // 貼文進來）照常：結果跟畫面上掛的是同一則。帶著引用、按提示的那一頁已經離開的也一樣，
+    // 就算之後沒有別的入口接手（#173 主審第 3 輪 P1，[leaveChatPage]）。
+    bool intentQuoteAndOwnerCurrent() =>
+        _hintQuoteFor(state).identity == intentQuote.identity &&
+        _ownerSafely() == intentOwner &&
+        (intentQuote.identity == null || _hintPageLeaves == intentPageLeaves);
     final flight = _hintPrefetchFlight?.pending.sessionId == intentSessionId
         ? _hintPrefetchFlight
         : null;
@@ -2416,13 +2975,15 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       }
     }
 
-    final intentStillValid = _hintIntentStillValid(
-      sessionId: intentSessionId,
-      aiCount: intentAiCount,
-      generation: generation,
-    );
+    bool intentStillValid() =>
+        _hintIntentStillValid(
+          sessionId: intentSessionId,
+          aiCount: intentAiCount,
+          generation: generation,
+        ) &&
+        intentQuoteAndOwnerCurrent();
     if (flightOutcome == _HintPrefetchFlightOutcome.persistFailed ||
-        !intentStillValid) {
+        !intentStillValid()) {
       _releaseHintLoadingForIntent(
         sessionId: intentSessionId,
         generation: generation,
@@ -2430,16 +2991,31 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       return;
     }
 
-    final pendingWrite = _loadOrCreatePendingHint(
+    final pending = _candidatePendingHint(
       sessionId: intentSessionId,
       aiCount: intentAiCount,
+      quoteIdentity: intentQuote.identity,
+      formal: true,
     );
-    final requestId = pendingWrite.pending.requestId;
+    final requestId = pending.requestId;
     // The exact replay id must be durable before any billable HTTP dispatch.
     // A process kill after dispatch can then always retry the same ledger row.
-    final pendingPersisted = await pendingWrite.saved;
+    //
+    // 寫進手機了就一定送出（#173 主審第 2 輪根因二；Bruce 2026-12-09 選定）：寫檔的這幾十毫秒內換了
+    // 場、入口、引用或帳號也照樣送出、扣這一次，結果只存不顯示（下面的 resultNotShown）。不再撤回：
+    // 寫進去的這一筆之後一律沿用（正式送出過的 id），撤回反而會跟別的控制器對同一個 id 的寫入打架。
+    // 登出換帳號的由 #176 的關卡擋在送出之前。
+    final pendingPersisted = await _savePendingHintConfirmed(pending);
     if (!pendingPersisted) {
+      // 沒寫進去：不送出，記憶體也沒動（手機裡還是按提示之前的那一筆）。
       if (_dropStaleHint(generation)) return;
+      if (!intentQuoteAndOwnerCurrent()) {
+        _releaseHintLoadingForIntent(
+          sessionId: intentSessionId,
+          generation: generation,
+        );
+        return;
+      }
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: true,
@@ -2448,11 +3024,27 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       return;
     }
 
-    // Dispatch is the consumption boundary for the controller-only cost gate.
-    // The DB still decides whether this exact request settles or generates.
-    _hintPrefetchAttemptedSinceFormalDispatch = false;
-    if (identical(_hintPrefetchFlight, flight)) {
-      _hintPrefetchFlight = null;
+    // 送出之後的結果只填進同一場、同一輪、同一則引用、同一個帳號的畫面。換了的：扣了的照樣
+    // 認列、存檔與 id 照舊處理，只是不顯示、放掉轉圈（#173 主審第 1 輪 P1）。
+    bool resultNotShown() {
+      if (_dropStaleHint(generation)) return true;
+      if (intentQuoteAndOwnerCurrent()) return false;
+      _releaseHintLoadingForIntent(
+        sessionId: intentSessionId,
+        generation: generation,
+      );
+      return true;
+    }
+
+    if (!_dropStaleHint(generation)) {
+      // 寫進去之後，這一筆才是這個控制器的在途 id（換了場的不收：記憶體已經是新的那一場）。
+      _pendingHintRequest = pending;
+      // Dispatch is the consumption boundary for the controller-only cost gate.
+      // The DB still decides whether this exact request settles or generates.
+      _hintPrefetchAttemptedSinceFormalDispatch = false;
+      if (identical(_hintPrefetchFlight, flight)) {
+        _hintPrefetchFlight = null;
+      }
     }
 
     try {
@@ -2468,6 +3060,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
             roundIndex: intentState.roundIndex,
             visiblePracticeThreadId: intentState.visiblePracticeThreadId,
             practiceMode: intentState.learningMode,
+            quotedMomentRef: intentQuote.ref,
+            quotedMomentFresh: intentQuote.fresh,
           )
           .timeout(_hintRequestTimeout);
       if (!result.hasCurrentQualitySchema) {
@@ -2475,35 +3069,45 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           'practice_hint_quality_schema_mismatch',
         );
       }
-      final envelopePersisted = await _saveSuccessfulHintForIntent(
-        sessionId: intentSessionId,
-        aiCount: intentAiCount,
-        requestId: requestId,
-        result: result,
-        appliedTurns: intentAppliedHintTurns,
-      );
-      if (envelopePersisted) {
-        // The complete generated envelope is now durable. Only this boundary
-        // may retire the request id; on save failure retry must replay it.
-        _rotateHintRequestId(pendingWrite.pending);
-      }
-      if (_dropStaleHint(generation)) {
-        // 過期成功回應仍可落自己的 durable envelope，但不得覆寫目前場次
-        // 已同步的全域 usage；只有 current live response 能更新 remaining。
+      // 扣額重播要的資料，跟畫面能不能顯示分開（#173 主審第 2 輪第 1 項）：存成可還原的提示，
+      // 只限畫面上出現過的那一份。
+      final stale = _dropStaleHint(generation);
+      final contextChanged = !stale && !intentQuoteAndOwnerCurrent();
+      if (contextChanged || (stale && intentQuote.identity != null)) {
+        // 從沒顯示過、而且可能跟現在畫面上的引用對不上：不存成可還原的提示，也不清在途 id（記憶體
+        // 與手機都留著）。回到同一場同一輪再按，沿用這個 id，伺服器重播存好的那一份、不另扣。
+        if (contextChanged) {
+          _releaseHintLoadingForIntent(
+            sessionId: intentSessionId,
+            generation: generation,
+          );
+        }
         return;
       }
-      _latestSuccessfulHint = result.hasCurrentQualitySchema
-          ? PracticeSuccessfulHintSnapshot(
-              aiCount: intentAiCount,
-              result: result,
-              qualitySchemaVersion: result.qualitySchemaVersion!,
-              requestId: requestId,
-            )
-          : null;
-      _latestSuccessfulHintIsDurable =
-          envelopePersisted && _latestSuccessfulHint != null;
+      if (stale) {
+        // 沒帶引用的過期結果照舊（跟 main 一樣）：存成這一場這一輪的提示、清掉在途 id，不顯示，
+        // 也不覆寫目前場次已同步的全域 usage；只有 current live response 能更新 remaining。
+        final staleEnvelopePersisted = await _saveSuccessfulHintForIntent(
+          sessionId: intentSessionId,
+          aiCount: intentAiCount,
+          requestId: requestId,
+          result: result,
+          appliedTurns: intentAppliedHintTurns,
+        );
+        if (staleEnvelopePersisted) _rotateHintRequestId(pending);
+        return;
+      }
+      // 要顯示的：先填進畫面（跟上面的判斷之間沒有 await），再存成可還原的。存檔的這段時間轉圈
+      // 不放：送出、拆解與再按提示都等存好（都看 isHintLoading）。
+      final snapshot = PracticeSuccessfulHintSnapshot(
+        aiCount: intentAiCount,
+        result: result,
+        qualitySchemaVersion: result.qualitySchemaVersion!,
+        requestId: requestId,
+      );
+      _latestSuccessfulHint = snapshot;
+      _latestSuccessfulHintIsDurable = false;
       state = state.copyWith(
-        isHintLoading: false,
         hintFailed: false,
         hasRetiredHintForCurrentTurn: false,
         hintReplies: result.replies,
@@ -2514,6 +3118,28 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         hintUsedCount: result.hintUsedCount,
         hintLimitReached: result.hintUsedCount >= kMaxPracticeHintsPerRound,
       );
+      final envelopePersisted = await _saveSuccessfulHintForIntent(
+        sessionId: intentSessionId,
+        aiCount: intentAiCount,
+        requestId: requestId,
+        result: result,
+        appliedTurns: intentAppliedHintTurns,
+      );
+      if (envelopePersisted) {
+        // The complete generated envelope is now durable. Only this boundary
+        // may retire the request id; on save failure retry must replay it.
+        _rotateHintRequestId(pending);
+        if (identical(_latestSuccessfulHint, snapshot)) {
+          _latestSuccessfulHintIsDurable = true;
+        }
+      }
+      _releaseHintLoadingForIntent(
+        sessionId: intentSessionId,
+        generation: generation,
+      );
+      // 存檔的這段時間換了場、開了新的一輪或換了帳號：畫面上那份算顯示過（照樣存成可還原），但不寫進
+      // 現在的場次、不同步額度（換帳號的另有 #176 的關卡擋）。
+      if (_dropStaleHint(generation) || _ownerSafely() != intentOwner) return;
       await _persist();
       if (result.monthlyRemaining != null && result.dailyRemaining != null) {
         _onUsageSynced?.call(
@@ -2522,8 +3148,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         );
       }
     } on PracticeHintLimitException {
-      _rotateHintRequestId(pendingWrite.pending); // 4xx 明確拒絕 → rotate
-      if (_dropStaleHint(generation)) return;
+      _rotateHintRequestId(pending); // 4xx 明確拒絕 → rotate
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: false,
@@ -2536,9 +3162,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // its original ledger row. Quota/upgrade rejection releases that claim,
       // so retry must keep the exact same id even at the local 5/5 ceiling.
       if (!replacingRetiredHint) {
-        _rotateHintRequestId(pendingWrite.pending);
+        _rotateHintRequestId(pending);
       }
-      if (_dropStaleHint(generation)) return;
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: false,
@@ -2549,9 +3175,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
     } on PracticeUpgradeRequiredException {
       if (!replacingRetiredHint) {
-        _rotateHintRequestId(pendingWrite.pending);
+        _rotateHintRequestId(pending);
       }
-      if (_dropStaleHint(generation)) return;
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: false,
@@ -2561,8 +3187,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         errorMessage: '這個提示會消耗訊息額度，升級後就能繼續使用。',
       );
     } on PracticeModeLockedException {
-      _rotateHintRequestId(pendingWrite.pending); // 4xx 明確拒絕 → rotate
-      if (_dropStaleHint(generation)) return;
+      _rotateHintRequestId(pending); // 4xx 明確拒絕 → rotate
+      if (resultNotShown()) return;
       // 同 sendMessage 的 409 分流：提示切回原模式，不標 sessionComplete。
       state = state.copyWith(
         isHintLoading: false,
@@ -2579,6 +3205,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         // aiReplyCount, naturally replaces the fingerprint, and clears this
         // process-local block.
         _hintRequiresConversationAdvance = true;
+        if (resultNotShown()) return;
         state = state.copyWith(
           isHintLoading: false,
           hintFailed: false,
@@ -2589,7 +3216,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // 429＝server per-user 模型限流：沒打模型、沒扣費、沒占 latch，
       // id 保留供等待後重試（沿用同 id 可吃 server replay 去重）。
       if (e.status == 429) {
-        if (_dropStaleHint(generation)) return;
+        if (resultNotShown()) return;
         state = state.copyWith(
           isHintLoading: false,
           hintFailed: true,
@@ -2602,7 +3229,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // 寫入已扣費快照後，新 id 重試＝replay miss＝重新生成＝重複扣費。
       // 比照 429：id 保留，稍候重試沿用同 id 吃 server replay 去重。
       if (e.message == 'practice_hint_in_flight') {
-        if (_dropStaleHint(generation)) return;
+        if (resultNotShown()) return;
         state = state.copyWith(
           isHintLoading: false,
           hintFailed: true,
@@ -2610,8 +3237,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         );
         return;
       }
-      _rotateHintRequestId(pendingWrite.pending); // 4xx 明確拒絕 → rotate
-      if (_dropStaleHint(generation)) return;
+      _rotateHintRequestId(pending); // 4xx 明確拒絕 → rotate
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: false,
@@ -2620,7 +3247,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
     } on PracticeGenerationFailedException catch (e) {
       // 5xx／格式壞掉：id 保留，重試沿用（server 可靠 ledger 去重）。
-      if (_dropStaleHint(generation)) return;
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: true,
@@ -2632,7 +3259,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     } on TimeoutException {
       // client 逾時：不 rotate requestId，重試沿用同 id——server 若已完成
       // 會 replay 同一份結果，不會重複扣額度。
-      if (_dropStaleHint(generation)) return;
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: true,
@@ -2640,7 +3267,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       );
     } catch (_) {
       // 網路失敗：id 保留，重試沿用。
-      if (_dropStaleHint(generation)) return;
+      if (resultNotShown()) return;
       state = state.copyWith(
         isHintLoading: false,
         hintFailed: true,
@@ -2651,6 +3278,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   Future<void> endPractice() async {
     if (!state.canDebrief || _activeSendPipelineToken != null) return;
+    // 私訊引用已經明說關了：拆解卡不帶（#173 主審第 1 輪 P2）。
+    _dropCircleQuotesIfOff();
     final requestState = state;
     final requestSessionId = requestState.sessionId;
     final requestProfile = _profileDto();
@@ -2685,6 +3314,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         roundIndex: requestState.roundIndex,
         visiblePracticeThreadId: requestState.visiblePracticeThreadId,
         appliedHintTurns: requestAppliedHints,
+        // 只帶真的送出過的那則：引用列按 ✕ 取消、沒送出時不帶，不然教練會以為他回過那則貼文。
+        quotedMomentRef: requestState.sentQuoteRef,
       );
       if (_isStaleDebrief(generation, requestSessionId)) return;
       if (!debrief.hasCurrentQualitySchema) {
@@ -3586,6 +4217,18 @@ final unlockedPracticeGirlCountProvider = Provider<int>((ref) {
       .length;
 });
 
+/// 生活圈私訊引用的記憶（只在記憶體、最多 [PracticeChatQuoteMemory.maxSessions] 場）：
+/// 同一場離開聊天再回來，之後每一則照樣帶引用、引用卡也還在。換帳號或登出就整份丟掉，
+/// 下一個帳號不會沿用上一個帳號回過哪則貼文。App 重開就沒了（9.2 第 2 點只要求同一次
+/// 使用期間）。
+final practiceChatQuoteMemoryProvider =
+    Provider<PracticeChatQuoteMemory>((ref) {
+  ref.watch(
+    practiceCollectionOwnerProvider.select((owner) => owner.valueOrNull),
+  );
+  return PracticeChatQuoteMemory();
+});
+
 /// autoDispose：離開畫面即重置，下次進來是全新一場練習。
 final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     PracticeChatController, PracticeChatState>((ref) {
@@ -3672,6 +4315,20 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
         ? null
         : FencedAnalysisHistoryRepository(historyRepository, localDataFence),
     funnelTracker: ref.read(funnelTrackerProvider),
+    quoteMemory: () => ref.read(practiceChatQuoteMemoryProvider),
+    // 提示存檔與引用記憶綁的帳號：同步讀登入者（StreamProvider 第一個值還沒到時也對）。
+    currentOwner: () => SupabaseService.currentUser?.id,
+    // 私訊引用開著沒有：動態與串詳情的讀取記下的那一份（#173 主審第 1 輪 P2）。
+    circleDmQuote: () => ref.read(practiceCircleActivityUnreadProvider).dmQuote,
+  );
+  // 收到「私訊引用關了」（動態翻頁或重整、串詳情）：還開著的這一場立刻拿掉引用（#173 主審第 1 輪 P2）。
+  ref.listen<bool>(
+    practiceCircleActivityUnreadProvider.select(
+      (activity) => activity.dmQuote == false,
+    ),
+    (_, off) {
+      if (off) controller.applyCircleDmQuoteOff();
+    },
   );
   // 方案一換（剛買、升級、到期降級），這一窗的翻牌額度就跟伺服器重抓：圖鑑按翻牌前的
   // 判斷用的是手上的數字，不重抓的話，剛買 Essential 的人會被換方案前的「剩 0 次」送回

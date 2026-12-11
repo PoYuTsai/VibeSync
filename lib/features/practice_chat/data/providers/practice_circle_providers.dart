@@ -222,7 +222,8 @@ class PracticeCircleFeedNotifier
       if (generation != _generation) return;
       if (page == null) {
         // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言、
-        // 回報與靜音都沒開：活動頁、「已靜音」頁不讀（同第一頁，#162 修正的預審 P3、PR-8d）。
+        // 回報與靜音都沒開：活動頁、「已靜音」頁不讀（同第一頁，#162 修正的預審 P3、PR-8d）。私訊
+        // 引用也算沒開（PR-9c）。
         memo.markUnavailable(DateTime.now());
         state = AsyncData(CircleFeedState.unavailable(owner: current.owner));
         activity.observe(
@@ -230,10 +231,20 @@ class PracticeCircleFeedNotifier
           unread: null,
           replies: false,
           reports: false,
+          dmQuote: false,
           ticket: activityTicket,
         );
         return;
       }
+      // 私訊引用開著沒有，以最新送出的那次讀取為準：翻到的這一頁也記進共用的那一份，動態、串詳情與
+      // 個人頁的 ✈︎、聊天都看它（#173 主審第 1 輪 P2）。這一份的 features 照舊是第一頁的。
+      activity.observe(
+        owner: current.owner,
+        unread: null,
+        replies: null,
+        dmQuote: page.features.dmQuote,
+        ticket: activityTicket,
+      );
       final latest = state.valueOrNull ?? current;
       final seen = {for (final post in latest.items) post.key};
       final added = page.items.where((post) => seen.add(post.key)).toList();
@@ -291,11 +302,13 @@ class PracticeCircleFeedNotifier
     if (page == null) {
       memo.markUnavailable(DateTime.now());
       // 生活圈關著也算留言、回報與靜音都沒開：活動頁、「已靜音」頁不讀（#162 主審 P1、PR-8d）。
+      // 私訊引用也算沒開（PR-9c）。
       activity.observe(
         owner: owner,
         unread: null,
         replies: false,
         reports: false,
+        dmQuote: false,
         ticket: activityTicket,
       );
       return CircleFeedState.unavailable(owner: owner);
@@ -303,12 +316,13 @@ class PracticeCircleFeedNotifier
     memo.markAvailable();
     likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
     // 未讀數給鈴鐺；留言開著沒有給活動頁、回報與靜音開著沒有給「已靜音」頁（知道開著才讀，#162 主審
-    // P1、PR-8d）。
+    // P1、PR-8d）；私訊引用開著沒有給個人頁的 ✈︎（個人頁的回應沒有 features，PR-9c）。
     activity.observe(
       owner: owner,
       unread: page.activityUnread,
       replies: page.features.replies,
       reports: page.features.reports,
+      dmQuote: page.features.dmQuote,
       ticket: activityTicket,
     );
     return CircleFeedState(
@@ -399,10 +413,22 @@ class PracticeCircleThreadNotifier
     final api = ref.read(practiceChatApiServiceProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final replies = ref.read(practiceCircleRepliesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    // 送出前一刻拿號碼（同動態）：回來時照送出的先後記下私訊引用開著沒有。
+    final activityTicket = activity.beginRead();
     try {
       final detail = await api
           .fetchPracticeCircleThread(arg)
           .timeout(kPracticeCircleFeedRequestTimeout);
+      // 串詳情也是收到的讀取：私訊引用開著沒有記進共用的那一份，生活圈關著算沒開；這一頁的 ✈︎ 也看
+      // 那一份（#173 主審第 1 輪 P2）。
+      activity.observe(
+        owner: owner,
+        unread: null,
+        replies: null,
+        dmQuote: detail?.features.dmQuote ?? false,
+        ticket: activityTicket,
+      );
       if (detail == null) {
         return CircleThreadView(owner: owner, unavailable: true);
       }

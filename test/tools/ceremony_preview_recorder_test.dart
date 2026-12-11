@@ -122,6 +122,8 @@ class _DrawApi extends PracticeChatApiService {
     String? appliedHintText,
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) =>
       throw UnimplementedError();
   @override
@@ -135,6 +137,7 @@ class _DrawApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) =>
       throw UnimplementedError();
 }

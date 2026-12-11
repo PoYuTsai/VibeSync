@@ -175,6 +175,8 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
     throw UnimplementedError();
   }
@@ -190,6 +192,7 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) {
     throw UnimplementedError();
   }
@@ -246,6 +249,8 @@ class _DrawApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) =>
       throw UnimplementedError();
 
@@ -260,6 +265,7 @@ class _DrawApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) =>
       throw UnimplementedError();
 }
@@ -350,6 +356,8 @@ class _HintApi extends _NoopPracticeChatApi {
     String? requestId,
     int? expectedAiCount,
     PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) async {
     hintCalls++;
     return result;
@@ -380,6 +388,8 @@ class _MessageApi extends _NoopPracticeChatApi {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) {
     sendCalls++;
     lastAppliedHintType = appliedHintType;
@@ -5682,7 +5692,12 @@ void main() {
       tester,
       trialDebriefSeed(),
       tier: SubscriptionTierHelper.free,
-      trial: (enforced: true, remaining: 3, remainingToday: 1),
+      trial: (
+        enforced: true,
+        remaining: 3,
+        remainingToday: 1,
+        nextResetAt: DateTime(2100)
+      ),
     );
     expect(find.text('續聊同一位'), findsOneWidget);
     expect(find.text('她還記得你，升級就能接著聊'), findsOneWidget);
@@ -5695,7 +5710,12 @@ void main() {
       tester,
       trialDebriefSeed(),
       tier: SubscriptionTierHelper.free,
-      trial: (enforced: false, remaining: 6, remainingToday: 3),
+      trial: (
+        enforced: false,
+        remaining: 6,
+        remainingToday: 3,
+        nextResetAt: DateTime(2100)
+      ),
     );
     expect(find.text('重新開始（用掉 1 場）'), findsNothing);
     expect(find.text('去圖鑑換人'), findsOneWidget);
@@ -5706,7 +5726,12 @@ void main() {
       tester,
       trialDebriefSeed(),
       tier: SubscriptionTierHelper.free,
-      trial: (enforced: true, remaining: 0, remainingToday: 0),
+      trial: (
+        enforced: true,
+        remaining: 0,
+        remainingToday: 0,
+        nextResetAt: DateTime(2100)
+      ),
     );
     expect(find.text('重新開始（用掉 1 場）'), findsNothing);
   });
@@ -5737,7 +5762,12 @@ void main() {
       tester,
       trialDebriefSeed(),
       tier: SubscriptionTierHelper.free,
-      trial: (enforced: true, remaining: 3, remainingToday: 1),
+      trial: (
+        enforced: true,
+        remaining: 3,
+        remainingToday: 1,
+        nextResetAt: DateTime(2100)
+      ),
     );
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 844);
@@ -5817,7 +5847,12 @@ void main() {
           ),
           practiceFreeTrialStatusProvider.overrideWith((ref) async {
             fetches++;
-            return (enforced: true, remaining: 3, remainingToday: 1);
+            return (
+              enforced: true,
+              remaining: 3,
+              remainingToday: 1,
+              nextResetAt: DateTime(2100)
+            );
           }),
         ],
         child: const MaterialApp(home: PracticeChatScreen()),
