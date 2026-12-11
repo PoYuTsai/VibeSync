@@ -1835,6 +1835,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       }
       return PracticeCircleQuoteOpen.resumed;
     }
+    // 上一場被她封鎖就不接（#173 主審第 1 輪 P2）。這道先擋要留著：continueWithSamePartner 遇到
+    // 封鎖什麼都不做，但這裡已經 resumeSession 了，少了它會停在被封鎖、看過拆解的那一場，
+    // 還回 continued、掛著看不到的引用。
     if (isPaid &&
         latest != null &&
         latest.hasDebrief &&
