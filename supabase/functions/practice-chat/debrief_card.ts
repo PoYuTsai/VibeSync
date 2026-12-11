@@ -715,8 +715,9 @@ function playerQuoteSource(turn: string): PlayerQuoteSource {
 
 /**
  * 這一次是不是逐字引用玩家原話，是就回傳引用的那一段：詞本身沒有被引號或句讀隔開；詞所在的那一段（到
- * 最近的引號或句讀為止）壓實之後比詞長，而且出現在玩家某一則裡；那一段的頭尾不是引號的，玩家那一則在
- * 同一個位置也要是句讀、引號或頭尾（「你說想中出妳」不算引用了「我想中出妳」）。
+ * 最近的引號或句讀為止）壓實之後比詞長，而且出現在玩家某一則裡、中間沒有跨過他的句讀或引號（玩家打
+ * 「中，出妳」，教練去掉標點引用成「中出妳」不算原話）；那一段的頭尾不是引號的，玩家那一則在同一個
+ * 位置也要是句讀、引號或頭尾（「你說想中出妳」不算引用了「我想中出妳」）。
  */
 function verbatimQuoteSpan(
   value: string,
@@ -740,8 +741,12 @@ function verbatimQuoteSpan(
       at >= 0;
       at = source.compact.indexOf(compact, at + 1)
     ) {
+      const end = at + compact.length;
       if (!leftQuoted && !source.boundaries.has(at)) continue;
-      if (!rightQuoted && !source.boundaries.has(at + compact.length)) continue;
+      if (!rightQuoted && !source.boundaries.has(end)) continue;
+      if ([...source.boundaries].some((mark) => mark > at && mark < end)) {
+        continue;
+      }
       return segment;
     }
   }
