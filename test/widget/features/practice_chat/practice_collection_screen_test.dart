@@ -266,6 +266,12 @@ class _GrantRaceController extends PracticeChatController {
   int drawCalls = 0;
   bool? lastDrawConfirmPaidExtra;
 
+  /// 模擬上一次翻牌沒拿到結果、還能用同一個 requestId 重送（同 [_DrawSpyController.resumableDraw]）。
+  bool resumableDraw = false;
+
+  @override
+  bool get hasResumableDrawRequest => resumableDraw;
+
   @override
   Future<void> drawNewPracticeGirl({
     bool srTicket = false,
@@ -331,6 +337,9 @@ class _DrawSpyController extends _SeededPracticeChatController {
   _DrawSpyController(super.seed);
 
   int drawCalls = 0;
+
+  /// 帶著扣額度同意送出的翻牌（確認窗按了確認）。
+  int paidConsentCalls = 0;
   int lockQuotaCalls = 0;
   String? lastLockMessage;
   bool? lastDrawSrTicket;
@@ -350,6 +359,7 @@ class _DrawSpyController extends _SeededPracticeChatController {
     int? confirmPaidExtraCost,
   }) async {
     drawCalls++;
+    if (confirmPaidExtra) paidConsentCalls++;
     lastDrawSrTicket = srTicket;
     lastDrawConfirmPaidExtra = confirmPaidExtra;
     lastDrawConfirmPaidExtraCost = confirmPaidExtraCost;
@@ -1033,22 +1043,26 @@ void main() {
       await owners.close();
     });
 
-    /// 圖鑑用真的 notifier（不覆寫）；聊天控制器跟著關卡重建（同 production），每個帳號各一個。
+    /// 圖鑑用真的 notifier（不覆寫）；聊天控制器跟著關卡重建（同 production），每個帳號各一個（[seedFor] 給各帳號
+    /// 控制器的起始狀態，沒給就是今日首抽）。
     Widget gatedApp(
       _CollectionTimeoutApi api, {
       Map<String?, _DrawSpyController>? controllers,
+      SubscriptionState subscription = _paidSubscription,
+      PracticeChatState Function(String? owner)? seedFor,
     }) =>
         ProviderScope(
           overrides: [
             practiceChatControllerProvider.overrideWith((ref) {
               final owner = ref.watch(practiceDataAccessProvider).ownerId;
-              final controller = _DrawSpyController(_lockedSeed());
+              final controller =
+                  _DrawSpyController(seedFor?.call(owner) ?? _lockedSeed());
               controllers?[owner] = controller;
               return controller;
             }),
             practiceChatApiServiceProvider.overrideWithValue(api.api()),
             subscriptionProvider.overrideWith(
-              (ref) => _SeededSubscriptionNotifier(_paidSubscription),
+              (ref) => _SeededSubscriptionNotifier(subscription),
             ),
             subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
             practiceCollectionOwnerProvider
@@ -1178,6 +1192,424 @@ void main() {
       // 收尾：讓 B 的讀取結束。
       b.complete(_collectionOf(const {'practice_girl_004'}));
       await tester.pump();
+    });
+
+    // ── #186 第 7 件主審第 1 輪：B 的收藏還不知道時，「收了 0 張」不能拿來開扣額度確認窗、判斷集滿；
+    // 確認窗開著時收藏變了，要照新的重新問 ──
+    const drawButton = ValueKey('collection-draw-button');
+    const confirmKey = ValueKey('collection-draw-confirm');
+    const cancelKey = ValueKey('collection-draw-cancel');
+    final allSr = {
+      for (final p in practiceGirlProfiles)
+        if (p.rarity == PracticeGirlRarity.sr) p.profileId,
+    };
+    final allProfiles = practiceGirlProfiles.map((p) => p.profileId).toSet();
+    PracticeChatState paidExtraSeed(String? owner) => owner == 'user-b'
+        ? _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
+        : _lockedSeed();
+    Finder spinnerOnDrawButton() => find.descendant(
+          of: find.byKey(drawButton),
+          matching: find.byType(CircularProgressIndicator),
+        );
+    const srExhaustedPaidMessage =
+        '今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
+        '翻牌機率：SR 0%・R 40%・N 60%（$_drawOddsNote）。';
+
+    testWidgets('B 的收藏還在讀時按加抽：不開扣額度確認窗、送出的同意是零；B 的收藏讀到才開，機率照 B 的收藏寫',
+        (tester) async {
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      final controller = controllers['user-b']!;
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing,
+          reason: '還不知道 B 收了幾張，不能拿 0 張寫機率');
+      expect(spinnerOnDrawButton(), findsOneWidget, reason: '轉圈等 B 的收藏');
+      expect(
+        tester.widget<GestureDetector>(find.byKey(drawButton)).onTap,
+        isNull,
+        reason: '等的時候翻牌鈕停用，再按不會震動、也不會再排一次',
+      );
+      expect(controller.drawCalls, 0);
+      expect(controller.paidConsentCalls, 0);
+
+      b.complete(_collectionOf(allSr)); // B 其實已經收齊 SR
+      await tester.pump();
+      await tester.pump();
+      expect(spinnerOnDrawButton(), findsNothing);
+      expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
+      expect(find.text(srExhaustedPaidMessage), findsOneWidget,
+          reason: '照 B 的收藏寫 SR 0%，不是空集合的 SR 10%');
+      expect(controller.paidConsentCalls, 0, reason: '還沒按確認');
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pump();
+      expect(controller.paidConsentCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtraCost, 20);
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('B 的收藏讀不到時按加抽：不開扣額度確認窗、不送，請他先重試；重試讀到後才開', (tester) async {
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () async => const PracticeInvokeResponse(status: 500, data: {}),
+        () async => _collectionOf(allSr),
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      await tester.pump();
+      expect(find.byKey(errorKey), findsOneWidget);
+      final controller = controllers['user-b']!;
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(spinnerOnDrawButton(), findsNothing, reason: '讀不到就不等了');
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+      expect(controller.drawCalls, 0);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsNothing);
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(find.text(srExhaustedPaidMessage), findsOneWidget);
+      await tester.tap(find.byKey(cancelKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.drawCalls, 0);
+    });
+
+    testWidgets('B 的收藏還在讀時按加抽、接著讀不到：馬上停止轉圈、請他重試（不等滿等候上限）', (tester) async {
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(spinnerOnDrawButton(), findsOneWidget);
+
+      b.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await tester.pump();
+      await tester.pump();
+      expect(spinnerOnDrawButton(), findsNothing);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controllers['user-b']!.drawCalls, 0);
+    });
+
+    testWidgets('B 已集滿、第一次按翻牌時清單還在路上：不直接送出，讀到之後先問「角色已集滿」', (tester) async {
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(tester, gatedApp(api, controllers: controllers));
+      await switchToB(tester);
+      final controller = controllers['user-b']!;
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(controller.drawCalls, 0, reason: '還不知道 B 有沒有集滿，不拿 0 張判斷');
+      expect(spinnerOnDrawButton(), findsOneWidget);
+
+      b.complete(_collectionOf(allProfiles));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('角色已集滿'), findsOneWidget);
+      expect(find.text('已收藏 100/100，接下來可能抽到重複角色。'), findsOneWidget);
+      expect(controller.drawCalls, 0);
+
+      await tester.tap(find.byKey(cancelKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.drawCalls, 0, reason: '取消就不用掉這一次免費翻牌');
+    });
+
+    testWidgets('扣額度確認窗開著時 B 的收藏變了（機率跟著變）：按確認不送，照新的機率重新問，再按確認才送',
+        (tester) async {
+      final lastSr = allSr.first;
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () async => _collectionOf({...allSr}..remove(lastSr)),
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      await tester.pump();
+      final controller = controllers['user-b']!;
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
+            '翻牌機率：SR 10%・R 30%・N 60%（$_drawOddsNote）。'),
+        findsOneWidget,
+        reason: 'B 還差一位 SR',
+      );
+
+      // 確認窗開著的時候，B 剛好收到最後一位 SR（例如別台裝置翻到）。
+      ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCollectionScreen)),
+      ).read(practiceCollectionProvider.notifier).add(lastSr);
+      await tester.pump();
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+      expect(controller.paidConsentCalls, 0, reason: '剛才那個窗寫的機率已經不對了');
+      expect(find.text(srExhaustedPaidMessage), findsOneWidget,
+          reason: '照新的收藏重新問');
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+      expect(controller.paidConsentCalls, 1);
+      expect(controller.drawCalls, 1);
+    });
+
+    /// 伺服器回 409（這一次會扣額度、要先同意）：翻牌在途 → 收場時帶著要先同意的旗子（同 409 的既有測試）。
+    Future<void> serverAsksConsent(
+      WidgetTester tester,
+      _DrawSpyController controller, {
+      String nextResetAt = '2999-01-01T04:00:00.000Z',
+    }) async {
+      controller.debugSetState(
+        controller.currentState.copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      controller.debugSetState(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20)
+            .copyWith(drawConfirmRequired: true, drawNextResetAt: nextResetAt),
+      );
+      await tester.pump();
+    }
+
+    testWidgets('B 的收藏還在讀時伺服器回 409：先不開確認窗（轉圈等）；讀到之後才開，機率照 B 的收藏寫', (tester) async {
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      final controller = controllers['user-b']!;
+
+      // 例如上一次沒拿到結果的重送（不看收藏）被伺服器回 409。
+      await serverAsksConsent(tester, controller);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.byType(AlertDialog), findsNothing,
+          reason: '還不知道 B 收了幾張，不能拿 0 張寫機率');
+      expect(spinnerOnDrawButton(), findsOneWidget);
+
+      b.complete(_collectionOf(allSr));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text(srExhaustedPaidMessage), findsOneWidget);
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pump();
+      expect(controller.paidConsentCalls, 1);
+      expect(controller.drawCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtraCost, 20);
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('伺服器回 409 跳的確認窗開著時收藏變了、手機時間又比伺服器快：照 409 的路重問，絕不不帶同意就送',
+        (tester) async {
+      final lastSr = allSr.first;
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () async => _collectionOf({...allSr}..remove(lastSr)),
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      await tester.pump();
+      final controller = controllers['user-b']!;
+
+      // 伺服器回的重置點在手機看來已經過了（手機時間比伺服器快）。
+      await serverAsksConsent(
+        tester,
+        controller,
+        nextResetAt: '2000-01-01T04:00:00.000Z',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
+            '翻牌機率：SR 10%・R 30%・N 60%（$_drawOddsNote）。'),
+        findsOneWidget,
+      );
+
+      ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCollectionScreen)),
+      ).read(practiceCollectionProvider.notifier).add(lastSr);
+      await tester.pump();
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+      expect(controller.drawCalls, 0,
+          reason: '走付費前判斷的話，過期的數字會讓它跳過確認、不帶同意直接送');
+      expect(find.text(srExhaustedPaidMessage), findsOneWidget);
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+      expect(controller.drawCalls, 1);
+      expect(controller.paidConsentCalls, 1);
+    });
+
+    testWidgets('伺服器回 409、等 B 的收藏時又換回 A：等完不開確認窗（409 是 B 的），兩邊都不送', (tester) async {
+      final b = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () => b.future,
+        () async => _collectionOf(const {'practice_girl_001'}),
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      final bController = controllers['user-b']!;
+      await serverAsksConsent(tester, bController);
+      expect(spinnerOnDrawButton(), findsOneWidget);
+
+      // 等的時候換回 A（同一個登入事件：關卡先整理、再放行給 A），A 的收藏馬上讀到。
+      gate.set(PracticeDataStatus.syncing);
+      owners.add('user-a');
+      await tester.pump();
+      await tester.pump();
+      gate.set(PracticeDataStatus.ready, owner: 'user-a');
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(AlertDialog), findsNothing,
+          reason: '那個 409 是 B 的，不拿來問 A');
+      expect(bController.drawCalls, 0);
+      expect(controllers['user-a']!.drawCalls, 0);
+
+      // 收尾：讓 B 那一次讀取結束。
+      b.complete(_collectionOf(allSr));
+      await tester.pump();
+    });
+
+    testWidgets('扣額度確認窗開著時 B 的收藏剛好集滿（機率那一行沒變）：按確認不送，改照集滿判斷（集滿不能加抽）',
+        (tester) async {
+      // 三種稀有度各差一位（Alice 已經有）：機率是基本的 10／30／60；集滿之後也回到基本機率，那一行一模一樣。
+      final missing = {
+        for (final rarity in PracticeGirlRarity.values)
+          practiceGirlProfiles
+              .firstWhere(
+                (p) => p.rarity == rarity && p.profileId != 'practice_girl_001',
+              )
+              .profileId,
+      };
+      final api = _CollectionTimeoutApi([
+        () async => _collectionOf(const {'practice_girl_001'}),
+        () async => _collectionOf(allProfiles.difference(missing)),
+      ]);
+      final controllers = <String?, _DrawSpyController>{};
+      await pumpAsA(
+        tester,
+        gatedApp(
+          api,
+          controllers: controllers,
+          subscription: _essentialSubscription,
+          seedFor: paidExtraSeed,
+        ),
+      );
+      await switchToB(tester);
+      await tester.pump();
+      final controller = controllers['user-b']!;
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
+            '翻牌機率：SR 10%・R 30%・N 60%（$_drawOddsNote）。'),
+        findsOneWidget,
+      );
+
+      final notifier = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeCollectionScreen)),
+      ).read(practiceCollectionProvider.notifier);
+      missing.forEach(notifier.add);
+      await tester.pump();
+
+      await tester.tap(find.byKey(confirmKey));
+      await tester.pumpAndSettle();
+      expect(controller.drawCalls, 0, reason: '集滿不能扣額度加抽（D5），剛才那個窗已經不對了');
+      expect(controller.lockQuotaCalls, 1);
+      expect(find.text(_drawUsedUpTopTier), findsOneWidget);
     });
   });
 
@@ -4349,12 +4781,15 @@ void main() {
     });
 
     // #143 主審第 3 輪 P2：要不要先擋看的是按下去這一刻的方案與額度，不是裝監聽時的 Free 判定。
-    testWidgets('Free 進頁、圖鑑讀不到之後升級：方案還在讀、讀到錯誤時照樣先擋；確定付費、額度補回之後照付費走，不擋',
+    // #186 第 7 件主審第 1 輪起，收藏讀不到時誰都不開新的一翻（不知道收了幾張，判斷不了集滿、算不了機率）；首抽
+    // 那一道（看方案）只剩擋「上一次沒拿到結果的重送」（重送不帶同意、不做付費前判斷，由伺服器裁決）。
+    testWidgets('Free 進頁、圖鑑讀不到之後升級：方案還在讀、讀到錯誤時連重送都先擋；確定付費就放行重送，新的一翻等圖鑑讀到才翻',
         (tester) async {
       final subscription =
           _SwitchableSubscriptionNotifier(const SubscriptionState());
       final api = _CollectionTimeoutApi([
         () => Completer<PracticeInvokeResponse>().future,
+        () async => _collectionOf(const {}),
       ]);
       final controller = _ServerDrawController(
         _lockedSeed(),
@@ -4374,6 +4809,8 @@ void main() {
         kPracticeCollectionRequestTimeout + const Duration(seconds: 1),
       );
       expect(find.byKey(errorKey), findsOneWidget);
+      // 上一次翻牌沒拿到結果、還能用同一個 requestId 重送。
+      controller.resumableDraw = true;
 
       // 買完回來、方案還在讀：還不算確定付費。
       subscription.switchTo(const SubscriptionState(
@@ -4402,18 +4839,36 @@ void main() {
       expect(find.byKey(errorKey), findsOneWidget);
 
       await pressDraw(tester);
-      expect(controller.drawCalls, 1, reason: '不需要首抽，照付費的方案與額度走');
+      expect(controller.drawCalls, 1, reason: '不需要首抽：重送照送，交給伺服器');
+      expect(controller.lastDrawConfirmPaidExtra, isFalse, reason: '重送不帶同意');
       expect(controller.drawsWithoutGrant, 0);
       expect(find.byKey(paywall), findsNothing);
-      expect(api.grantCalls, 0);
+
+      // 新的一翻：圖鑑讀不到就不知道收了幾張，先不送、請他重試（#186 第 7 件主審第 1 輪）。
+      controller.resumableDraw = false;
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsNothing);
+      await pressDraw(tester);
+      expect(controller.drawCalls, 2, reason: '圖鑑讀到了，照付費的方案與額度走');
+      expect(controller.drawsWithoutGrant, 0);
+      expect(find.byKey(paywall), findsNothing);
+      expect(api.grantCalls, 0, reason: '付費不發首抽');
     });
 
-    testWidgets('等圖鑑的時候升級、之後圖鑑才逾時（監聽照樣裝上）：這一窗的免費翻牌剩 0 次也照付費走、交給伺服器，不擋',
+    testWidgets('等圖鑑的時候升級、之後圖鑑才逾時（監聽照樣裝上）：首抽那一道照付費放行重送；新的一翻等圖鑑讀到，讀到後這一窗剩 0 次也照付費走、交給伺服器',
         (tester) async {
       final subscription =
           _SwitchableSubscriptionNotifier(const SubscriptionState());
       final api = _CollectionTimeoutApi([
         () => Completer<PracticeInvokeResponse>().future,
+        () async => _collectionOf(const {}),
       ]);
       final controller = _ServerDrawController(
         _lockedSeed(),
@@ -4444,9 +4899,27 @@ void main() {
       await tester.pump();
       expect(find.byKey(errorKey), findsOneWidget);
 
+      // 上一次翻牌沒拿到結果的重送：首抽那一道看的是現在的方案（確定付費），放行。
+      controller.resumableDraw = true;
       await pressDraw(tester);
       expect(controller.drawCalls, 1);
       expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsNothing);
+      expect(find.byKey(paywall), findsNothing);
+
+      // 新的一翻：圖鑑讀到之前不送；讀到之後照付費走。
+      controller.resumableDraw = false;
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1);
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsNothing);
+      await pressDraw(tester);
+      expect(controller.drawCalls, 2);
+      expect(controller.drawsWithoutGrant, 0);
       expect(find.byKey(paywall), findsNothing);
     });
 
@@ -4632,9 +5105,13 @@ void main() {
       await tester.pump();
     });
 
-    testWidgets('付費帳號：圖鑑逾時也照常翻牌（不需要首抽，不擋）', (tester) async {
+    // #186 第 7 件主審第 1 輪：以前付費帳號圖鑑逾時照常翻（不需要首抽）；現在不知道收了幾張就不開新的一翻
+    // （已集滿的人會跳過「角色已集滿」），請他重試。上一次沒拿到結果的重送不受影響。
+    testWidgets('付費帳號：圖鑑逾時之後先不翻、請他重試（不知道收了幾張）；重送照送；重試讀到後照常翻（不需要首抽）',
+        (tester) async {
       final api = _CollectionTimeoutApi([
         () => Completer<PracticeInvokeResponse>().future,
+        () async => _collectionOf(const {}),
       ]);
       final controller = _DrawSpyController(_lockedSeed());
       await pumpApp(
@@ -4652,9 +5129,78 @@ void main() {
       expect(find.byKey(errorKey), findsOneWidget);
 
       await pressDraw(tester);
-      expect(controller.drawCalls, 1);
-      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsNothing);
+      expect(controller.drawCalls, 0);
+      expect(spinnerOnDrawButton(), findsNothing, reason: '讀不到就不等');
+      expect(find.text(kFirstDrawCollectionUnconfirmedMessage), findsOneWidget);
+
+      controller.resumableDraw = true;
+      await pressDraw(tester);
+      expect(controller.drawCalls, 1, reason: '重送不看收藏，交給伺服器');
+      expect(controller.paidConsentCalls, 0);
+      controller.resumableDraw = false;
+
+      await tester.tap(retryButton());
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(errorKey), findsNothing);
+      await pressDraw(tester);
+      expect(controller.drawCalls, 2);
       expect(api.grantCalls, 0);
+    });
+
+    // #186 第 7 件主審第 1 輪 P1：不是換帳號、剛進頁第一次讀取還沒回來也是同一個洞（拿空的收藏寫機率），一起擋。
+    testWidgets('付費帳號剛進頁、收藏第一次讀取還沒回來就按加抽：轉圈等、不開確認窗；等太久就不送、請他稍後再按；讀到後才開，機率照讀到的收藏寫',
+        (tester) async {
+      final allSr = {
+        for (final p in practiceGirlProfiles)
+          if (p.rarity == PracticeGirlRarity.sr) p.profileId,
+      };
+      final first = Completer<PracticeInvokeResponse>();
+      final api = _CollectionTimeoutApi([() => first.future]);
+      final controller = _DrawSpyController(
+        _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
+      );
+      await pumpApp(
+        tester,
+        routerApp(
+          api: api,
+          controller: controller,
+          subscription: _essentialSubscription,
+        ),
+      );
+      await tester.pump();
+      expect(api.collectionCalls, 1);
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(spinnerOnDrawButton(), findsOneWidget);
+      expect(controller.drawCalls, 0);
+
+      await tester.pump(kDrawCollectionWait);
+      await tester.pump();
+      expect(spinnerOnDrawButton(), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text(kDrawCollectionLoadingMessage), findsOneWidget,
+          reason: '還在讀（沒有重試可按）：請他稍後再按');
+      expect(controller.drawCalls, 0);
+
+      first.complete(_collectionOf(allSr));
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        find.text('今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
+            '翻牌機率：SR 0%・R 40%・N 60%（$_drawOddsNote）。'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('collection-draw-confirm')));
+      await tester.pump();
+      expect(controller.paidConsentCalls, 1);
+      expect(controller.lastDrawConfirmPaidExtraCost, 20);
+      await tester.pump(const Duration(milliseconds: 400));
     });
 
     testWidgets('已經有圖鑑、同一個帳號重建時逾時：留著上次的收藏，但講出來、給重試，按了就恢復', (tester) async {
