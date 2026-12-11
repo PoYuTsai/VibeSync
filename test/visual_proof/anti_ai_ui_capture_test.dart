@@ -637,6 +637,9 @@ void main() {
               'practice_girl_067',
             }),
           ),
+          // 圖鑑的主人明確給 null，跟假圖鑑記的主人一樣：不靠 Supabase 沒初始化剛好讀成 null（#186 第 7 件預審 P3-2）。
+          practiceCollectionOwnerProvider
+              .overrideWith((ref) => Stream.value(null)),
           practiceChatControllerProvider.overrideWith(
             (ref) => _SeededPracticeChatController(_openingSeed()),
           ),
