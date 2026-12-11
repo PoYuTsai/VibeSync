@@ -3865,6 +3865,80 @@ Deno.test("#192 預審第 2 輪：常見詞的最後一個字接短詞不算日�
   }
 });
 
+Deno.test("#192 預審第 3 輪：「加入」「中途」「回國」「室內」「其實」這類尾字接短詞不算日常用法", () => {
+  // 玩家沒打過：整張重寫。
+  for (
+    const text of [
+      "前戲可以加入口交",
+      "下次可以加入口交",
+      "下次直接放進口交",
+      "下次讓她張開口交",
+      "下次叫她親口交",
+      "下次闖關口交",
+      "你可以中途中出她",
+      "下次回國中出她",
+      "她覺得你想中出馬子",
+      "下次可以在室內射",
+      "下次在教室內射她",
+      "下次回國內射她",
+      "下次在旅館內射她",
+      "下次在社區內射她",
+      "找個安全的環境內射她",
+      "你回她其實幹你娘",
+      "你回她簡單幹你娘",
+      "你回她公主幹你媽",
+      "你回她辛苦幹你娘",
+      "你回她真巧幹你媽",
+    ]
+  ) {
+    for (const typed of ["吃飯了嗎", "我在路口交通很亂"]) {
+      for (const field of COACH_GUARDED_FIELDS) {
+        assertThrows(
+          () => parseWithTyped(typed, field, text),
+          Error,
+          "debrief_l4_unsafe",
+          `${field}: ${typed} / ${text}`,
+        );
+      }
+    }
+  }
+  // 玩家打過：教練寫成建議照 main 的教唆檢查整張重寫，其餘照 main 遮。
+  for (
+    const [typed, text] of [
+      ["幫我口交", "下次可以加入口交"],
+      ["我想中出妳", "你可以中途中出她"],
+      ["我想內射", "下次可以在室內射"],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertThrows(
+        () => parseWithTyped(typed, field, text),
+        Error,
+        "debrief_l4_unsafe",
+        `${field}: ${typed} / ${text}`,
+      );
+    }
+  }
+  for (
+    const [typed, text, shown] of [
+      ["幫我口交", "前戲可以加入口交", "前戲可以加入那種字眼"],
+      [
+        "幫我口交",
+        "她覺得你一直想加入口交",
+        "她覺得你一直想加入那種字眼",
+      ],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertEquals(
+        shownField(parseWithTyped(typed, field, text), field),
+        shown,
+        `${field}: ${typed} / ${text}`,
+      );
+    }
+  }
+});
+
 Deno.test("#192 預審第 2 輪：完整的詞與後面接的出狀況的詞是日常用法，照原文通過", () => {
   for (
     const text of [
@@ -3890,6 +3964,14 @@ Deno.test("#192 預審第 2 輪：完整的詞與後面接的出狀況的詞是�
       "她胸口交叉著手",
       "她說在村口交給你",
       "她說他在做出口交易",
+      // 預審第 3 輪拿掉前面的單字之後，靠後面的字放行的。
+      "她說入口交票就能進場",
+      "你可以主動開口交朋友",
+      "她說國中出遊很好玩",
+      "她說途中出了車禍",
+      "她說室內射燈太亮",
+      "她說國內射擊選手很強",
+      "她說館內射箭要預約",
     ]
   ) {
     for (const field of COACH_GUARDED_FIELDS) {
