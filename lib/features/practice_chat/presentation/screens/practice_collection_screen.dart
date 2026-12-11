@@ -200,6 +200,13 @@ class _PracticeCollectionScreenState
         return;
       }
       if (!mounted) return;
+      // 下面數的是現在帳號的那一份。讀完的若是上一個帳號的（換了帳號、現在帳號的還沒讀到），
+      // 現在帳號的那一份還不知道，不能當成 0：先不發，等它讀到再試一次（#186 第 7 件預審 P3-1）。
+      final current = ref.read(practiceCurrentCollectionProvider);
+      if (current.isLoading || current.hasError || !current.hasValue) {
+        _retryFirstDrawWhenCollectionLoads();
+        return;
+      }
       final subscription = ref.read(subscriptionProvider);
       if (subscription.isLoading ||
           subscription.error != null ||

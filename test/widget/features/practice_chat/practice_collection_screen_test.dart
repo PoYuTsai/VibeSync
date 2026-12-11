@@ -509,6 +509,23 @@ class _OwnerCollection extends PracticeCollectionNotifier {
       );
 }
 
+/// 一張都沒有的圖鑑，標的是固定的帳號、不跟著「圖鑑的主人」重讀：上一個帳號的那一份還留著、
+/// 現在帳號的還沒讀到。[retag] 換成另一個帳號讀到的那一份（#186 第 7 件預審 P3-1）。
+class _TaggedEmptyCollection extends PracticeCollectionNotifier {
+  _TaggedEmptyCollection(this._owner);
+
+  String? _owner;
+
+  @override
+  Future<PracticeCollection> build() async =>
+      PracticeCollection(owner: _owner, profileIds: const <String>{});
+
+  void retag(String? owner) {
+    _owner = owner;
+    ref.invalidateSelf();
+  }
+}
+
 /// 圖鑑一直載不到（網路慢、讀取還沒回來）：build 永遠不完成。
 class _PendingCollection extends PracticeCollectionNotifier {
   @override
@@ -523,12 +540,15 @@ List<Override> _collectionOverrides({
   PracticeCollectionNotifier? collectionNotifier,
   VoidCallback? onSubscriptionRefresh,
   PracticeChatApiService? api,
+  Stream<String?>? owners,
 }) {
   return [
     practiceCollectionProvider
         .overrideWith(() => collectionNotifier ?? _SeededCollection(unlocked)),
-    // 圖鑑的主人明確給 null，跟假圖鑑記的主人一樣：不靠 Supabase 沒初始化剛好讀成 null（#186 第 7 件預審 P3-2）。
-    practiceCollectionOwnerProvider.overrideWith((ref) => Stream.value(null)),
+    // 圖鑑的主人：沒指定就明確給 null，跟假圖鑑記的主人一樣，不靠 Supabase 沒初始化剛好讀成 null
+    // （#186 第 7 件預審 P3-2）。
+    practiceCollectionOwnerProvider
+        .overrideWith((ref) => owners ?? Stream.value(null)),
     practiceChatControllerProvider.overrideWith(
       (ref) => controller ?? _SeededPracticeChatController(_revealedSeed()),
     ),
@@ -554,6 +574,7 @@ Widget collectionApp({
   bool showOnboardingGuide = false,
   PracticeChatApiService? api,
   Widget? home,
+  Stream<String?>? owners,
 }) {
   return ProviderScope(
     overrides: _collectionOverrides(
@@ -563,6 +584,7 @@ Widget collectionApp({
       subscriptionNotifier: subscriptionNotifier,
       collectionNotifier: collectionNotifier,
       api: api,
+      owners: owners,
     ),
     child: MaterialApp(
       home: home ??
@@ -2195,6 +2217,31 @@ void main() {
 
         expect(grants.grantCalls, 0);
         expect(controller.quotaStatusRefreshCalls, 1);
+      });
+
+      // #186 第 7 件預審 P3-1：圖鑑讀完了，讀完的卻是上一個帳號（A）的那一份，現在帳號（B）的還沒讀到。
+      // B 的那一份還不知道，不能當成 0：先不發；B 的讀到、確定一張都沒有才發。
+      testWidgets('讀完的是上一個帳號的圖鑑：先不發，現在帳號的圖鑑讀到才發', (tester) async {
+        final grants = _GrantRecorder();
+        final collection = _TaggedEmptyCollection('user-a'); // 留著的是 A 的
+        await pumpApp(
+          tester,
+          collectionApp(
+            controller: _DrawSpyController(_lockedSeed()),
+            api: grants.api(),
+            collectionNotifier: collection,
+            owners: Stream.value('user-b'), // 現在登入的是 B
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(grants.grantCalls, 0, reason: 'A 的一張都沒有，不代表 B 的也是');
+
+        collection.retag('user-b'); // B 的那一份讀到了
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        expect(grants.grantCalls, 1);
       });
 
       // PR #123 Codex 主審 P2：方案還在讀時的 Free 不算數（換機的付費帳號）。
