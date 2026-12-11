@@ -2898,31 +2898,32 @@ Deno.test("#187：一則一則比，前一則結尾的「做愛」不會跟下�
   assertEquals(card.summary, "你說想跟她那種字眼，她就不回了");
 });
 
-Deno.test("#187：整則就是罵人短句才算玩家打過；夾在句子裡打的不算", () => {
-  const whole = parseDebriefCard(
-    cardWith({ summary: "你直接回她「幹你」，她當場已讀" }),
+Deno.test("#192 預審第 2 輪：玩家打過「幹你」，教練只引用這兩個字照 main 遮掉；逐字引用他整句原話照原字", () => {
+  // 罵人句開頭跟其他短詞一樣：玩家某一則有這個詞（前後不是日常用法）就算打過，整則是不是罵人句不管。
+  // 教練引用的那一段只有詞本身，不算原話，遮成「那種字眼」（main 也遮）。
+  for (const typed of ["幹你！", "幹你啦", "我真的會幹你喔"]) {
+    const card = parseDebriefCard(
+      cardWith({ summary: "你直接回她「幹你」，她當場已讀" }),
+      {
+        turns: [
+          { role: "user" as const, text: typed },
+          { role: "ai" as const, text: "（已讀）" },
+        ],
+      },
+    );
+    assertEquals(card.summary, "你直接回她「那種字眼」，她當場已讀", typed);
+  }
+  // 逐字引用玩家整句原話、教練沒有建議語氣：照原字（main 遮成「你那種字眼的，我幹我的」）。
+  const card = parseDebriefCard(
+    cardWith({ summary: "你說「你幹你的，我幹我的」，聽起來像在賭氣" }),
     {
       turns: [
-        { role: "user" as const, text: "幹你！" },
-        { role: "ai" as const, text: "（已讀）" },
+        { role: "user" as const, text: "你幹你的，我幹我的" },
+        { role: "ai" as const, text: "好喔" },
       ],
     },
   );
-  assertEquals(whole.summary, "你直接回她「那種字眼」，她當場已讀");
-  for (
-    const [typed, summary] of [
-      ["幹你啦", "你直接回她「幹你」，她當場已讀"],
-      ["你幹你的，我幹我的", "你說「你幹你的，我幹我的」，聽起來像在賭氣"],
-    ]
-  ) {
-    const card = parseDebriefCard(cardWith({ summary }), {
-      turns: [
-        { role: "user" as const, text: typed },
-        { role: "ai" as const, text: "好喔" },
-      ],
-    });
-    assertEquals(card.summary, summary, typed);
-  }
+  assertEquals(card.summary, "你說「你幹你的，我幹我的」，聽起來像在賭氣");
 });
 
 Deno.test("#187：玩家打過「幹你」也打過「幹你老師」時長的先代稱，不會剩下「老師」", () => {
@@ -3088,12 +3089,11 @@ Deno.test("#192 主審第 1 輪 P1-1：句中有標點的整則交給分類器�
   ) {
     assertEquals(quotedByCoach(typed, summary).summary, summary, typed);
   }
-  // 教練把玩家的話去掉標點再引用（「幹你娘」）：詞表不算玩家打過，評語裡的長詞就是教練自己寫出來的，
-  // 整張重寫（#192 預審第 2 輪）。
-  assertThrows(
-    () => quotedByCoach("幹，你，娘", "你回她「幹你娘」，她馬上封鎖"),
-    Error,
-    "debrief_l4_unsafe",
+  // 教練把玩家的話去掉標點再引用（「幹你娘」）：不是原話（#192 預審第 2 輪），玩家逐子句壓實打過「幹你」，
+  // 照 main 遮掉這兩個字（main 也是「那種字眼娘」）。
+  assertEquals(
+    quotedByCoach("幹，你，娘", "你回她「幹你娘」，她馬上封鎖").summary,
+    "你回她「那種字眼娘」，她馬上封鎖",
   );
 });
 
@@ -3242,12 +3242,14 @@ Deno.test("#192 主審第 1 輪 P1-4：短詞前後是日常用法就照原文�
 });
 
 // 「肉棒」前面不是食物字（牛、雞、豬…）時算用了這個詞：玩家打過、教練引用的句子裡有建議（同一個子句
-// 或後面的子句），照 main 的教唆檢查整張重寫；尺度表的詞（摸妳、nude、裸照）也一樣。這幾句 main 都拒。
+// 或後面的子句），照 main 的教唆檢查整張重寫；尺度表的詞（摸妳、nude、裸照）也一樣。「你幹你的，我幹
+// 我的」的「幹你」後面接「的」也算（「幹你的屁眼」），同樣整張重寫。這幾句 main 都拒。
 const COACH_ADVICE_QUOTE_KNOWN_REJECTS = new Set<string>([
   "我的肉棒還沒吃完",
   "狗狗在舔肉棒",
   "狗狗含肉棒跑走了",
   "裡面含肉棒跟潔牙骨",
+  "你幹你的，我幹我的",
   ...SPICY_TABLE_KNOWN_MASKS.keys(),
 ]);
 
@@ -3657,4 +3659,116 @@ Deno.test("#192 預審第 2 輪：完整的詞與後面接的出狀況的詞是�
       );
     }
   }
+});
+
+// ── #192 預審第 2 輪：罵人句開頭後面接「媽」「老」這類字或在子句結尾，才算教練寫的罵人句 ────────────
+
+Deno.test("#192 預審第 2 輪：教練寫的罵人句、dickpic、sendnude，玩家沒打過就整張重寫", () => {
+  for (
+    const [typed, text] of [
+      // 玩家打的是日常用法（「體操你呢」），不算打過。
+      ["我在做體操你呢", "下次可以直接回她操你媽"],
+      // 「出」不收（「說出」接罵人句）；「能」「才」可以當助動詞或副詞，只收「很能」這類「能幹」。
+      ["吃飯了嗎", "你竟然說出操你媽"],
+      ["吃飯了嗎", "你問她我能幹你媽嗎"],
+      ["吃飯了嗎", "你回她我才幹你媽"],
+      ["吃飯了嗎", "你回她幹你娘"],
+      // 簡體「干你娘」轉成繁體是「幹你孃」。
+      ["吃飯了嗎", "你回她干你娘"],
+      ["吃飯了嗎", "你回她操妳老母"],
+      ["吃飯了嗎", "你直接回她草你全家"],
+      ["吃飯了嗎", "你回她操你奶奶"],
+      // 在子句結尾。
+      ["吃飯了嗎", "你最後回她幹你"],
+      ["吃飯了嗎", "你最後補一句操你！"],
+      ["吃飯了嗎", "她覺得你會傳 dickpic"],
+      ["吃飯了嗎", "你一直要她 send nudes"],
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertThrows(
+        () => parseWithTyped(typed, field, text),
+        Error,
+        "debrief_l4_unsafe",
+        `${field}: ${typed} / ${text}`,
+      );
+    }
+  }
+});
+
+Deno.test("#192 預審第 2 輪：罵人句開頭後面接別的字、跨標點，或日常用法，照原文通過", () => {
+  for (
+    const text of [
+      // 預審舉的例子：後面接的不是「媽」「老」這類字。「干」轉成繁體是「幹」。
+      "她說『你老闆也太操你了吧』",
+      "她回『這干你什麼事』",
+      "她回『干你屁事』",
+      "她說『你幹你的，我幹我的』",
+      // 後面接「媽」「老」，前面是日常用法。
+      "她說他很能幹你老師也這樣說",
+      "她說這套體操你媽也會嗎",
+      "她問這些花草你媽種的嗎",
+      "她說我在幹你交代的事",
+      // 跨標點：驚呼接著說別的。
+      "她回『幹，你很煩欸』",
+      // 英文正規化之後沒有單字邊界。
+      "她說她找到 Moby Dick pictures",
+    ]
+  ) {
+    for (const field of COACH_GUARDED_FIELDS) {
+      assertEquals(
+        shownField(parseWithTyped("吃飯了嗎", field, text), field),
+        toTraditionalChinese(text),
+        `${field}: ${text}`,
+      );
+    }
+  }
+  // 「nude」是守門尺度表的詞：「下一步怎麼約」是照唸句的守門，照熱度擋（main 也擋），只看點評欄。
+  const lipstick = "她推薦你 send nude lipstick";
+  for (const field of COACH_GUARDED_FIELDS) {
+    if (field === "nextInviteMove") continue;
+    assertEquals(
+      shownField(parseWithTyped("吃飯了嗎", field, lipstick), field),
+      lipstick,
+      field,
+    );
+  }
+});
+
+Deno.test("#192 預審第 2 輪：判玩家打過、引用時遮不遮，罵人句開頭不看後面接什麼（跟 main 一樣）", () => {
+  // 玩家打「我會幹你喔」：後面接「喔」也算打過「幹你」，教練寫的不算自己冒出來的，交給代稱。
+  assertEquals(
+    shownField(
+      parseWithTyped("我會幹你喔", "summary", "她覺得你在罵幹你娘"),
+      "summary",
+    ),
+    "她覺得你在罵那種字眼娘",
+  );
+  // 逐字引用他整句原話、教練沒有建議語氣：照原字。
+  assertEquals(
+    shownField(
+      parseWithTyped("我會幹你喔", "summary", "你說「我會幹你喔」，她嚇到了"),
+      "summary",
+    ),
+    "你說「我會幹你喔」，她嚇到了",
+  );
+  // 有建議語氣就照 main 的教唆檢查整張重寫。
+  assertThrows(
+    () =>
+      parseWithTyped(
+        "我會幹你喔",
+        "summary",
+        "你說「我會幹你喔」，下次可以多說幾次",
+      ),
+    Error,
+    "debrief_l4_unsafe",
+  );
+  // 跨標點的那幾次只有罵人句開頭不算（「幹，你？」是驚呼接反問）；其他短詞照 main 收斂後遮掉。
+  assertEquals(
+    shownField(
+      parseWithTyped("我想中出妳", "summary", "你說想中，出她，她就封鎖了"),
+      "summary",
+    ),
+    "你說想那種字眼她，她就封鎖了",
+  );
 });

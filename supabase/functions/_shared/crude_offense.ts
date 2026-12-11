@@ -436,14 +436,27 @@ export function containsCrudeInsult(text: string): boolean {
  * 文字守門那套正規化之後的子句（去掉空白、標點與符號，英文小寫）；判玩家有沒有打過也用同一張表。只有
  * 拆解卡用，冒犯階梯與 Game 判玩家打的字不走這裡。
  *
- * 裸照、dickpic、sendnude 不在這裡：裸照與 nude 是守門的尺度類詞，點評欄的教唆形本來就擋；英文
- * 正規化之後沒有單字邊界，「Moby Dick pictures」會撞到 dickpic。
+ * 罵人句開頭（幹你、操你、草你，詞表只照整則算）與 dickpic、sendnude 也在這裡：玩家打的整則規則管不到
+ * 教練寫的句子。裸照不在這裡：它是守門的尺度類詞，玩家打過的照守門那張表代稱，點評欄的教唆形本來就擋。
  */
 export interface CoachShortCrudeTerm {
   readonly term: string;
   readonly benignBefore?: readonly string[];
   readonly benignAfter?: readonly string[];
+  /**
+   * 罵人句開頭才有（#192 預審第 2 輪 P2）：教練評語裡這個詞後面要接這些字、或在子句結尾，才算教練寫了
+   * 罵人句（「回她操你媽」）；「你老闆也太操你了吧」「這干你什麼事」不算。判玩家有沒有打過、引用玩家
+   * 打過的詞時不看這條，跟 main 一樣只要前後不是日常用法就算；跨標點的（「幹，你？」是驚呼接反問）
+   * 那幾次不算、也不遮。
+   */
+  readonly curseFollowers?: readonly string[];
 }
+
+/**
+ * 罵人句開頭後面接這些字（幹你媽、操你老母、幹你全家、操你祖宗、操你大爺、幹你妹、操你奶奶…）才算罵人
+ * 句。「孃」：簡體「干你娘」轉成繁體是「幹你孃」，可見文字進守門前已經轉過。
+ */
+const CURSE_FOLLOWERS: readonly string[] = [..."媽妈娘孃老全祖大妹爸爹母奶"];
 
 /**
  * 「中出」後面接「了」＋出狀況的詞是日常用法（「家中出了點事」「其中出了一點差錯」「你在邀約中出了
@@ -643,4 +656,54 @@ export const COACH_SHORT_CRUDE_TERMS: readonly CoachShortCrudeTerm[] = [
     benignBefore: [..."豆餅饼肉菜筍笋魚鱼"],
   })),
   { term: "破麻", benignAfter: [..."布袋將将繩绳衣"] },
+  // 罵人句開頭。「她很能幹你老師也這樣說」「我在幹你交代的事」「這套體操你媽也會嗎」「這些花草你媽種的
+  // 嗎」「牛在吃草你看」是日常用法。前字只收接成「能幹」「樹幹」「體操」「花草」這類詞的字：「能」「肯」
+  // 「才」可以當助動詞或副詞（「我能幹你媽嗎」「我才幹你媽」），只收「很能」「真能」這類「能幹」；「出」
+  // 不收（「你竟然說出操你媽」）。「你幹你的，我幹我的」的「的」不收（「幹你的屁眼」），引用它的建議句
+  // 整張重寫。
+  ...["幹你", "幹妳"].map((term) => ({
+    term,
+    benignBefore: [
+      ..."樹树骨主精苦實实蠻蛮單单軀躯枝莖茎巧",
+      "很能",
+      "真能",
+      "好能",
+      "超能",
+      "太能",
+      "挺能",
+      "最能",
+      "多能",
+      "蠻能",
+      "蛮能",
+      "滿能",
+      "满能",
+      "這麼能",
+      "这么能",
+      "那麼能",
+      "那么能",
+      "非常能",
+      "相當能",
+      "相当能",
+    ],
+    benignAfter: ["交代", "交待"],
+    curseFollowers: CURSE_FOLLOWERS,
+  })),
+  ...["操你", "操妳"].map((term) => ({
+    term,
+    benignBefore: [..."體体早晨節节軟软身播律氧情貞贞做"],
+    curseFollowers: CURSE_FOLLOWERS,
+  })),
+  ...["草你", "草妳"].map((term) => ({
+    term,
+    benignBefore: [
+      ..."花青小稻野雜杂除割拔鋤锄剪踩吃種种長长牧甘仙香衣本煙烟水海綠绿枯乾干藥药起潦茅芳蘭兰萱羞運运",
+    ],
+    curseFollowers: CURSE_FOLLOWERS,
+  })),
+  // 英文正規化之後沒有單字邊界：「Moby Dick pictures」「send nude lipstick」是日常用法。
+  { term: "dickpic", benignBefore: ["moby"] },
+  {
+    term: "sendnude",
+    benignAfter: ["lip", "colo", "shade", "tone", "palette", "makeup"],
+  },
 ];

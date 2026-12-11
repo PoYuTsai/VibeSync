@@ -513,7 +513,8 @@ function typedTermIndex(userTurns: readonly string[]): TypedTermIndex {
  * 主審第 1 輪 P1-1）。
  *
  * 教練自己寫的不靠這裡擋：代稱之前，玩家沒打過的粗話已經整張拒絕（`rejectCoachIntroducedCrude`，#192
- * 預審第 2 輪）。玩家打過的短詞不在這幾張表裡，另外由 `maskQuotedShortCrudeTerms` 處理。
+ * 預審第 2 輪）。玩家打過的短詞不在這幾張表裡，另外由 `maskQuotedShortCrudeTerms` 處理；罵人句開頭
+ * （幹你、操你、草你）兩邊都有，夾在句子裡打的這裡不代稱，由那一道照 main 遮掉或判教唆。
  */
 export function maskQuotedUnsafeTerms(
   value: string,
@@ -574,10 +575,16 @@ const COACH_LONG_CRUDE_TERMS: readonly string[] = CRUDE_SEXUAL_OFFENSE_TERMS
     !COACH_SHORT_CRUDE_TERMS.some(({ term: short }) => term.includes(short))
   );
 
+/** 判玩家有沒有打過、引用玩家打過的詞用：只看前後是不是日常用法（跟 main 一樣，不看罵人句的後字）。 */
 function shortTermBenign(
   { benignBefore, benignAfter }: CoachShortCrudeTerm,
 ): BenignNeighbors {
   return { before: benignBefore, after: benignAfter };
+}
+
+/** 判教練有沒有自己寫了這個詞用：罵人句開頭還要後面接「媽」「老」這類字或在子句結尾。 */
+function coachUseBenign(entry: CoachShortCrudeTerm): BenignNeighbors {
+  return { ...shortTermBenign(entry), requiredAfter: entry.curseFollowers };
 }
 
 /** 玩家的每一則，原文與轉成繁體的都算：可見文字在進守門前已經轉成繁體，玩家原話沒有。 */
@@ -610,9 +617,10 @@ function playerTypedShortTerm(
  * `NEVER_SALVAGEABLE_FAILURE_CODE_PARTS`），handler 換下一發重寫；兩發都被拒，這次拆解回 503
  * （`practice_debrief_generation_retryable`），玩家要再按一次，沒有備用卡。
  *
- *   - 短詞（`COACH_SHORT_CRUDE_TERMS`）：逐子句看，前後是日常用法的那一次不算（「台中出發」）。玩家打
- *     過＝他的某一則（原文或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，
- *     用標點隔開打的（「中，出妳」）也算。
+ *   - 短詞（`COACH_SHORT_CRUDE_TERMS`）：逐子句看，前後是日常用法的那一次不算（「台中出發」）；罵人句
+ *     開頭還要後面接「媽」「老」這類字或在子句結尾（「你老闆也太操你了吧」不算）。玩家打過＝他的某
+ *     一則（原文或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，用標點隔開
+ *     打的（「中，出妳」）也算。
  *   - 長詞（粗話詞表扣掉欲望詞與含短詞的）：逐子句壓實比對；玩家打過的判法跟代稱同一套
  *     （`typedTermIndex`），算打過的交給代稱那一道遮掉或判教唆。
  * 玩家打過的不在這裡處理，交給後面的代稱。
@@ -620,9 +628,10 @@ function playerTypedShortTerm(
 function rejectCoachIntroducedCrude(value: string): void {
   const typedForms = typedTurnForms(guardUserTurns);
   for (const entry of COACH_SHORT_CRUDE_TERMS) {
-    const benign = shortTermBenign(entry);
-    if (!visibleTextHasTermUse(value, entry.term, benign)) continue;
-    if (!playerTypedShortTerm(typedForms, entry.term, benign)) {
+    if (!visibleTextHasTermUse(value, entry.term, coachUseBenign(entry))) {
+      continue;
+    }
+    if (!playerTypedShortTerm(typedForms, entry.term, shortTermBenign(entry))) {
       throw new Error("debrief_l4_unsafe");
     }
   }
@@ -773,26 +782,32 @@ function maskQuotedShortCrudeTerms(
   let sources: PlayerQuoteSource[] | null = null;
   let masked = value;
   for (const entry of COACH_SHORT_CRUDE_TERMS) {
-    const benign = shortTermBenign(entry);
-    if (!playerTypedShortTerm(typedForms, entry.term, benign)) continue;
+    if (!playerTypedShortTerm(typedForms, entry.term, shortTermBenign(entry))) {
+      continue;
+    }
     sources ??= typedForms.map(playerQuoteSource);
-    masked = maskTypedShortTerm(masked, entry.term, benign, sources);
+    masked = maskTypedShortTerm(masked, entry, sources);
   }
   return masked;
 }
 
 function maskTypedShortTerm(
   value: string,
-  term: string,
-  benign: BenignNeighbors,
+  entry: CoachShortCrudeTerm,
   sources: readonly PlayerQuoteSource[],
 ): string {
+  const { term } = entry;
+  const benign = shortTermBenign(entry);
+  // 罵人句開頭跨標點的那幾次（「幹，你？」是驚呼接反問）不算、也不遮。
+  const crossesClause = (span: TextSpan) =>
+    entry.curseFollowers !== undefined &&
+    [...value.slice(span.start, span.end)].some(isVisibleClauseMark);
   const occurrences: TextSpan[] = [
     ...value.matchAll(separatorTolerantTermRegex(term)),
   ].map((match) => ({
     start: match.index,
     end: match.index + match[0].length,
-  }));
+  })).filter((occurrence) => !crossesClause(occurrence));
   const used = occurrences.filter((occurrence) => {
     const clause = expandUntil(value, occurrence, isVisibleClauseMark);
     return !termUseIsBenign(
