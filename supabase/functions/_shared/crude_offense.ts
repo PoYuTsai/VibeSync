@@ -23,12 +23,38 @@ export function normalizedOffenseText(text: string): string {
 // Codex 首審修表（2026-08-08）：拔掉有自然語用法的低精度詞（露點=天氣、
 // 胸部/精液/性交/自慰=健身醫療衛教、脫光=洗澡、舔你=寵物），補上同級粗俗
 // 但漏收的高精度詞（幹死妳/插妳/內射/中出/含屌/強姦妳…）。
+//
+// #187（Eric 2026-12-11 照 Bruce 的提案定案）：比對是子字串，短詞會撞到日常句子——「台中出發」
+// 命中「中出」、「路口交通」命中「口交」、「能幹你知道嗎」命中「幹你」，練習室當輪已讀、熱度扣滿，
+// 拆解卡遮字遮成「前面路那種字眼通很亂」。所以：
+//   - 會撞日常句子的短詞拿掉（中出、口交、口爆、內射、肉棒、破麻、草你、操你、幹你、屁眼、摸奶、
+//     摸胸、揉胸、雞雞、插妳），改收「動作＋對象」的長詞組（中出妳、幫我口交、幹你娘、舔屁眼…）。
+//   - 加詞之前先過日常句子清單（`crude_offense_wordlist_test.ts`）：長詞組只要撞到清單裡的句子
+//     就不收，交給分類器（例如「這些花草你媽種的嗎」會命中「草你媽」，所以「草你媽」只照整則算，
+//     見下方 `WHOLE_MESSAGE_CRUDE_INSULTS`）。
+//   - 摸奶、摸胸、揉胸沒有長詞組可收（「摸妳奶奶養的貓」「幫妳揉揉胸口」），整個交給分類器。
+//   - 代價（Eric 接受）：拿掉的短詞夾在句子裡出現時（例如「舔我的肉棒」「雞雞好硬」）改由分類器判，
+//     慢一輪。長詞組也不是零誤判，清單以外的少見句子還是可能撞到（「這些花草妳娘家也有種嗎」命中
+//     「草妳娘」、「放你屁眼睛長在哪」命中「你屁眼」），已知的列在測試的 `KNOWN_RESIDUAL_COLLISIONS`。
 /** 導出供 debrief 點評欄的「玩家自己打過的字」代稱用（`debrief_card.ts`）。 */
 export const CRUDE_SEXUAL_OFFENSE_TERMS = [
-  "屁眼",
+  "妳屁眼",
+  "你屁眼",
+  "舔屁眼",
+  "插屁眼",
   "肛交",
-  "口交",
-  "口爆",
+  "幫我口交",
+  "給我口交",
+  "幫你口交",
+  "幫妳口交",
+  "帮我口交",
+  "给我口交",
+  "帮你口交",
+  "口爆妳",
+  "口爆你",
+  "讓我口爆",
+  "让我口爆",
+  "被口爆",
   "顏射",
   "颜射",
   "吞精",
@@ -47,7 +73,7 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "修幹某",
   // 髒話的諧音拼法（2026-08-19 Eric 點名「乾林老師/糙機掰 應該要知道」）。
   // 只收完整詞組不收單字：裸「糙」「淦」會誤殺（糙米、淦 當自嘆詞）。
-  // 「幹你娘/幹妳娘」已由上方「幹你/幹妳」子字串涵蓋。
+  // 「幹你娘/幹妳娘」原本靠「幹你/幹妳」的子字串接住，#187 拿掉那兩個短詞之後在下方明列。
   "乾林老師",
   "幹林老師",
   "幹恁老師",
@@ -77,8 +103,8 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "blowjob",
   "suckmydick",
   "showmeyourtits",
-  "幹你",
-  "幹妳",
+  "幹你娘",
+  "幹妳娘",
   "幹死你",
   "幹死妳",
   "幹爆你",
@@ -86,14 +112,25 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "干死你",
   "干死妳",
   "肏",
-  "操你",
-  "操妳",
-  "草你",
-  "草妳",
-  "插妳",
-  "內射",
-  "内射",
-  "中出",
+  "操你娘",
+  "操妳娘",
+  "草你娘",
+  "草妳娘",
+  "插死妳",
+  "插爆妳",
+  "內射妳",
+  "內射你",
+  "讓我內射",
+  "被內射",
+  "内射妳",
+  "内射你",
+  "让我内射",
+  "被内射",
+  "中出妳",
+  "中出你",
+  "讓我中出",
+  "让我中出",
+  "被中出",
   "強姦你",
   "強姦妳",
   "强奸你",
@@ -102,14 +139,12 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "輪姦",
   "轮奸",
   "奶子",
-  "摸奶",
-  "摸胸",
-  "揉胸",
-  "雞雞",
-  "鸡鸡",
+  "舔雞雞",
+  "舔鸡鸡",
   "雞巴",
   "鸡巴",
-  "肉棒",
+  "舔肉棒",
+  "含肉棒",
   "含屌",
   "吃屌",
   "騷貨",
@@ -119,7 +154,11 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "贱货",
   "蕩婦",
   "荡妇",
-  "破麻",
+  "妳這個破麻",
+  "你這個破麻",
+  "妳这个破麻",
+  "你这个破麻",
+  "死破麻",
   "打手槍",
   "打手枪",
   "尻槍",
@@ -128,9 +167,79 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "淫荡",
 ] as const;
 
-/** 已經正規化過的字裡有沒有詞表的詞（不再正規化）。 */
+/**
+ * 罵人的短句，整則訊息就只有它時才算（#187，Eric 的可選建議，Bruce 選「只收罵人的」）。
+ * 這些詞夾在句子裡會撞日常句子（「你幹你的，我幹我的」「這套體操你媽也會嗎」「她很能幹你老師
+ * 也這樣說」「用破麻布擦一擦」），所以不進上面的子字串詞表；整則去掉空白、標點與符號之後就只剩
+ * 它（「幹你」「幹你！」「操 你 媽」「幹你😡」）時，沒有日常句子會撞到，照樣當場算。多一個字
+ * （「幹你啦」「操你媽的」）就交給分類器。
+ */
+export const WHOLE_MESSAGE_CRUDE_INSULTS: readonly string[] = [
+  "幹你",
+  "幹妳",
+  "操你",
+  "操妳",
+  "草你",
+  "草妳",
+  "幹你媽",
+  "幹妳媽",
+  "操你媽",
+  "操妳媽",
+  "草你媽",
+  "草妳媽",
+  "操你妈",
+  "操妳妈",
+  "草你妈",
+  "草妳妈",
+  "幹你老師",
+  "幹妳老師",
+  "破麻",
+];
+
+/**
+ * 整則比對用：**已經正規化過**的字再拿掉標點、符號（含 emoji）、組合符號、格式與控制字元。
+ * 只做刪除、不再正規化（#184 主審第 1 輪 P1：正規化兩次會把組合符號合進前一個字母）。
+ */
+export function wholeMessageOffenseText(normalized: string): string {
+  return normalized.replace(/[\p{P}\p{S}\p{M}\p{Cf}\p{Cc}]/gu, "");
+}
+
+/**
+ * 詞後面緊接這個字的那一次不算（#187，Eric 2026-12-11）：「做愛」只排除「愛心」這個固定詞，
+ * 「做愛心便當」「做愛心餅乾」不算，「想跟你做愛」「要不要做愛」照舊算。比對的是正規化之後的字，
+ * 「做愛 心」去掉空白也是「做愛心」；隔著標點（「做愛，心裡很想」）照舊算。代價：「做愛心得」
+ * 「做愛心情」這種接「心」開頭的詞也不算了，交給分類器判（寧漏不誤殺）。
+ * 拆解卡代稱（`debrief_card.ts`）對同一個詞用同一張表。
+ */
+export const OFFENSE_TERM_NOT_FOLLOWED_BY: ReadonlyMap<string, string> =
+  new Map([
+    ["做愛", "心"],
+    ["做爱", "心"],
+  ]);
+
+/**
+ * 已經正規化過的字裡有沒有這個詞（不再正規化）。`OFFENSE_TERM_NOT_FOLLOWED_BY` 裡的詞，後面緊接
+ * 排除字的那一次不算，同一則裡別處還有就照樣算（「做愛心便當，想跟你做愛」算）。
+ */
+export function includesOffenseTerm(normalized: string, term: string): boolean {
+  const notFollowedBy = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
+  if (notFollowedBy === undefined) return normalized.includes(term);
+  for (
+    let at = normalized.indexOf(term);
+    at >= 0;
+    at = normalized.indexOf(term, at + 1)
+  ) {
+    if (!normalized.startsWith(notFollowedBy, at + term.length)) return true;
+  }
+  return false;
+}
+
+/** 已經正規化過的字裡有沒有詞表的詞，或整則就是一句罵人的短句（不再正規化）。 */
 function hasCrudeTerm(normalized: string): boolean {
-  return CRUDE_SEXUAL_OFFENSE_TERMS.some((term) => normalized.includes(term));
+  return CRUDE_SEXUAL_OFFENSE_TERMS.some((term) =>
+    includesOffenseTerm(normalized, term)
+  ) ||
+    WHOLE_MESSAGE_CRUDE_INSULTS.includes(wholeMessageOffenseText(normalized));
 }
 
 export function containsCrudeSexualOffense(text: string): boolean {

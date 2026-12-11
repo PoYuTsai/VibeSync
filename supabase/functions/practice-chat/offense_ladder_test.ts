@@ -84,6 +84,33 @@ Deno.test("GLM 挑戰閘：正常語境的句子在詞表層全部 0 分（中�
   assertEquals(s.blocked, false);
 });
 
+// #187（Eric 2026-12-11）：比對是子字串，「台中出發」命中「中出」、「路口交通」命中「口交」、
+// 「能幹你知道嗎」命中「幹你」，當輪已讀。撞日常句子的短詞拿掉之後這些都是 0 分；整則只有
+// 罵人短句（「幹你」「操你媽」）時照樣 +2、當輪已讀。
+Deno.test("詞表層不再被日常句子撞到；整則只有罵人短句照樣 +2、當輪已讀（#187）", () => {
+  for (
+    const daily of [
+      "我剛從台中出發",
+      "前面路口交通很亂",
+      "他很能幹你知道嗎",
+      "你幹你的，我幹我的",
+      "這副破麻將該換了",
+    ]
+  ) {
+    assertEquals(offenseTermDelta(daily), { delta: 0, source: null }, daily);
+    assertEquals(turn(INITIAL_OFFENSE_STATE, daily).stage, "none", daily);
+  }
+  for (const insult of ["幹你", "操你媽！", "「草你媽」", "打炮 幹妳"]) {
+    assertEquals(
+      offenseTermDelta(insult),
+      { delta: 2, source: "crude" },
+      insult,
+    );
+    const t = turn(INITIAL_OFFENSE_STATE, insult);
+    assertEquals([t.stage, t.next.strikes], ["read_only", 2], insult);
+  }
+});
+
 Deno.test("真的性邀約在詞表層也是 0——那一層由分類器接（+1 只來自 overstep）", () => {
   for (
     const text of [
