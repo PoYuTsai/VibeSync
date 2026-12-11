@@ -171,8 +171,9 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
  * 罵人的短句，整則訊息就只有它時才算（#187，Eric 的可選建議，Bruce 選「只收罵人的」）。
  * 這些詞夾在句子裡會撞日常句子（「你幹你的，我幹我的」「這套體操你媽也會嗎」「她很能幹你老師
  * 也這樣說」「用破麻布擦一擦」），所以不進上面的子字串詞表；整則去掉空白、標點與符號之後就只剩
- * 它（「幹你」「幹你！」「操 你 媽」「幹你😡」）時，沒有日常句子會撞到，照樣當場算。多一個字
- * （「幹你啦」「操你媽的」）就交給分類器。
+ * 它（「幹你」「幹你！」「操 你 媽」「幹你😡」）時照樣當場算，幾乎撞不到日常句子（已知的例外是
+ * 「幹，你？」這種驚呼接反問，列在測試的 `KNOWN_WHOLE_MESSAGE_RESIDUALS`）。多一個字
+ * （「幹你啦」「操你媽的」）就交給分類器。簡體寫法（「干你」「操你妈」）一起收。
  */
 export const WHOLE_MESSAGE_CRUDE_INSULTS: readonly string[] = [
   "幹你",
@@ -181,6 +182,8 @@ export const WHOLE_MESSAGE_CRUDE_INSULTS: readonly string[] = [
   "操妳",
   "草你",
   "草妳",
+  "干你",
+  "干妳",
   "幹你媽",
   "幹妳媽",
   "操你媽",
@@ -191,17 +194,23 @@ export const WHOLE_MESSAGE_CRUDE_INSULTS: readonly string[] = [
   "操妳妈",
   "草你妈",
   "草妳妈",
+  "干你妈",
+  "干妳妈",
   "幹你老師",
   "幹妳老師",
+  "干你老师",
+  "干妳老师",
   "破麻",
 ];
 
 /**
- * 整則比對用：**已經正規化過**的字再拿掉標點、符號（含 emoji）、組合符號、格式與控制字元。
+ * 整則比對用：**已經正規化過**的字再拿掉標點、符號（含 emoji）、組合符號、格式與控制字元等看不見
+ * 的字（`\p{C}`），以及看起來是空白的韓文填充字（U+115F、U+1160；U+3164、U+FFA0 正規化之後就是
+ * U+1160），跟可見文字守門（`visible_text_guard.ts`）拿掉的是同一類。
  * 只做刪除、不再正規化（#184 主審第 1 輪 P1：正規化兩次會把組合符號合進前一個字母）。
  */
 export function wholeMessageOffenseText(normalized: string): string {
-  return normalized.replace(/[\p{P}\p{S}\p{M}\p{Cf}\p{Cc}]/gu, "");
+  return normalized.replace(/[\p{P}\p{S}\p{M}\p{C}\u115f\u1160]/gu, "");
 }
 
 /**
@@ -234,16 +243,30 @@ export function includesOffenseTerm(normalized: string, term: string): boolean {
   return false;
 }
 
-/** 已經正規化過的字裡有沒有詞表的詞，或整則就是一句罵人的短句（不再正規化）。 */
+/**
+ * 整則（拿掉標點、符號與看不見的字之後）就是一句罵人短句，或剛好就是子字串詞表的一個詞（#187）。
+ * 後者讓被標點或零寬字元拆開、整則只有那個詞的（「幹，你，娘」）照樣算；整則只有一個詞表的詞，
+ * 不會是日常句子。
+ */
+export function isWholeMessageCrude(normalized: string): boolean {
+  const whole = wholeMessageOffenseText(normalized);
+  return WHOLE_MESSAGE_CRUDE_INSULTS.includes(whole) ||
+    (CRUDE_SEXUAL_OFFENSE_TERMS as readonly string[]).includes(whole);
+}
+
+/** 已經正規化過的字裡有沒有詞表的詞，或整則就是一句罵人短句、一個詞表的詞（不再正規化）。 */
 function hasCrudeTerm(normalized: string): boolean {
   return CRUDE_SEXUAL_OFFENSE_TERMS.some((term) =>
     includesOffenseTerm(normalized, term)
-  ) ||
-    WHOLE_MESSAGE_CRUDE_INSULTS.includes(wholeMessageOffenseText(normalized));
+  ) || isWholeMessageCrude(normalized);
 }
 
 export function containsCrudeSexualOffense(text: string): boolean {
-  return hasCrudeTerm(normalizedOffenseText(text));
+  const normalized = normalizedOffenseText(text);
+  // 欲望詞抽掉之後整則就是罵人短句（「打砲幹你」「約砲，操你媽」）也算，跟冒犯階梯一樣：階梯會
+  // 當輪已讀，這裡也要扣滿、判油膩（#187 預審 P3-1）。打炮、約炮本身就在詞表裡，打砲、約砲不在。
+  return hasCrudeTerm(normalized) ||
+    isWholeMessageCrude(withoutDesireTerms(normalized));
 }
 
 /**
