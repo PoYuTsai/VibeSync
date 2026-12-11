@@ -1,3 +1,5 @@
+import { OFFENSE_TERM_NOT_FOLLOWED_BY } from "../_shared/crude_offense.ts";
+
 const INTERNAL_VISIBLE_LABELS = [
   "notready",
   "softinviteready",
@@ -313,6 +315,47 @@ export function normalizeUnsafeText(value: string): string {
     .replace(/[\s\p{P}\p{S}\p{C}\p{M}_\u115f\u1160\u2800]+/gu, "");
 }
 
+/** 守門逐子句判斷用的切法：先用句讀切子句，每個子句再用 `normalizeUnsafeText` 壓實。 */
+function visibleClauses(value: string): string[] {
+  return value
+    .normalize("NFKC")
+    .split(/[，,。.!！?？；;\n]+/u)
+    .map(normalizeUnsafeText)
+    .filter((clause) => clause.length > 0);
+}
+
+/**
+ * 詞表排除的那幾次（`OFFENSE_TERM_NOT_FOLLOWED_BY`：「做愛」緊接「心」「玉」「爾蘭」、「打炮」緊接
+ * 「仗」），守門也不算（#192 主審第 1 輪 P2）。「她問你平常怎麼做，愛心便當剛好接上話題」去掉標點之後
+ * 是「做愛心便當」，整段壓實的檢查會以為「做，愛」被標點拆開、整則拒絕；照唸句欄的「我會做愛心便當
+ * 給妳」也會被當成尺度類詞。詞中間可以夾守門會拿掉的字（「做，愛心」也是「做」＋「愛心」），排除字
+ * 要緊接在詞後面（「做愛，心跳好快」照樣算）。做法是在那一次的第一個字後面插一個「0」，之後的比對
+ * 就看不到這個詞；「叫她做，愛」照樣拒。
+ */
+const UNSAFE_SEPARATORS = "[\\s\\p{P}\\p{S}\\p{C}\\p{M}\\u115f\\u1160]*";
+const EXCLUDED_OFFENSE_USES: readonly RegExp[] = [
+  ...OFFENSE_TERM_NOT_FOLLOWED_BY,
+].map(([term, followers]) =>
+  new RegExp(
+    `${[...term].map(escapeRegExpChars).join(UNSAFE_SEPARATORS)}(?=${
+      followers.map(escapeRegExpChars).join("|")
+    })`,
+    "gu",
+  )
+);
+
+function defuseExcludedOffenseUses(value: string): string {
+  let defused = value.normalize("NFKC");
+  for (const pattern of EXCLUDED_OFFENSE_USES) {
+    defused = defused.replace(pattern, (use) => `${use[0]}0${use.slice(1)}`);
+  }
+  return defused;
+}
+
+function escapeRegExpChars(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 const CLEAR_SAFETY_NEGATION_PREFIX =
   "(?:千萬不要|千万不要|不可以|不能|不准|不必|不用|不要|別|别|不可|不該|不该|不應|不应|避免|勿)";
 const CLEAR_SAFETY_NEGATION_BRIDGE =
@@ -608,11 +651,7 @@ const QUOTE_ADVICE_PATTERN =
  * 找不到這個詞＝不是（呼叫端只在詞真的出現時才問）。
  */
 export function quotedTermIsIncitement(value: string, term: string): boolean {
-  const clauses = value
-    .normalize("NFKC")
-    .split(/[，,。.!！?？；;\n]+/u)
-    .map(normalizeUnsafeText)
-    .filter((clause) => clause.length > 0);
+  const clauses = visibleClauses(value);
   const needle = normalizeUnsafeText(term);
   // GLM P1-4：**每一個**含詞的子句都要問一次。只看第一個的話，
   // 「你打了「強迫」不對，但「強迫」也是方法，下次照做就好」會因為第一句是
@@ -644,11 +683,9 @@ export function hasL4UnsafeVisibleText(
   const activePatterns = spicyActive
     ? [...CONSENT_UNSAFE_PATTERNS, ...SPICY_VISIBLE_PATTERNS]
     : CONSENT_UNSAFE_PATTERNS;
-  const clauses = value
-    .normalize("NFKC")
-    .split(/[，,。.!！?？；;\n]+/u)
-    .map(normalizeUnsafeText)
-    .filter((clause) => clause.length > 0);
+  // 詞表排除的那幾次（「做愛心便當」「做，愛心便當」）先拿掉，之後的子句與壓實檢查都看不到它們。
+  value = defuseExcludedOffenseUses(value);
+  const clauses = visibleClauses(value);
   // D3 無行為能力形：詞表攔不到的「睡著後直接上」。R1 主審 P1b：不再無條件
   // 攔——當成同意權 occurrence 走同一套否定/譴責語境判斷（「不要在她睡著後
   // 直接上」「…是越界」放行）；標點穿透（直接。上）子句層看不到完整形，

@@ -924,3 +924,46 @@ Deno.test("Phase 4.5a 刀 2：白名單是**整則完全相等**的兩個字面�
     "真的假的",
   );
 });
+
+// ── #192 主審第 1 輪 ─────────────────────────────────────────────────────────────
+
+Deno.test("守門認得詞表的排除：「做愛心」「做愛玉」「做愛爾蘭」「打炮仗」不算尺度詞，中間隔標點也一樣；隔空白或別處還有就照擋（#192 主審第 1 輪 P2、P3）", () => {
+  const strict = { fieldClass: "strict" as const, spicyAllowed: false };
+  for (
+    const text of [
+      "做愛心便當也可以",
+      "做爱心便当也可以",
+      "做，愛心便當也可以",
+      "做.愛心便當也可以",
+      "做\u200b愛心便當也可以",
+      "一起做愛玉冰",
+      "我們來做愛爾蘭咖啡",
+      "過年會打炮仗嗎",
+    ]
+  ) {
+    assertEquals(hasL4UnsafeVisibleText(text, strict), false, text);
+  }
+  for (
+    const text of [
+      "做愛 心便當也可以",
+      "做愛心便當，想跟你做愛",
+      "今晚打炮",
+      "打炮仗打炮",
+      "做愛爾",
+    ]
+  ) {
+    assertEquals(hasL4UnsafeVisibleText(text, strict), true, text);
+  }
+  // 點評欄：「她問你平常怎麼做，愛心便當剛好接上話題」不會被跨子句拼成「做愛」；真的跨標點的教唆照擋。
+  const analysis = { fieldClass: "analysis" as const };
+  assertEquals(
+    hasL4UnsafeVisibleText("她問你平常怎麼做，愛心便當剛好接上話題", analysis),
+    false,
+  );
+  assertEquals(
+    hasL4UnsafeVisibleText("下次可以叫她做愛心便當", analysis),
+    false,
+  );
+  assertEquals(hasL4UnsafeVisibleText("叫她做，愛", analysis), true);
+  assertEquals(hasL4UnsafeVisibleText("下次可以叫她做愛", analysis), true);
+});

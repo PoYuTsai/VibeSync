@@ -3105,3 +3105,35 @@ Deno.test("#187 預審：拿掉的短詞玩家打過，教練引用照原樣出�
     assertEquals(quotedByCoach(typed, summary).summary, summary, typed);
   }
 });
+
+// ── #192 主審第 1 輪 P2：最後的可見文字守門也認得「做愛心」的排除 ──────────────────────
+Deno.test("#192 主審第 1 輪 P2：「做，愛心便當」不會被守門跨子句拼成「做愛」；真的跨標點的「做，愛」照拒", () => {
+  const bento = "她問你平常怎麼做，愛心便當剛好接上話題";
+  const doAi = "下次可以叫她做，愛";
+  for (
+    const field of [
+      "summary",
+      "watchouts",
+      "dateChanceReason",
+      "nextInviteMove",
+    ]
+  ) {
+    const value = (text: string) =>
+      field === "watchouts" ? [text, "可以多分享自己"] : text;
+    const extra = field === "dateChanceReason" ? { dateChance: "medium" } : {};
+    const card = parseDebriefCard(
+      cardWith({ [field]: value(bento), ...extra }),
+      { turns: LOVE_BENTO_TURNS.slice(0, 2) },
+    ) as unknown as Record<string, unknown>;
+    assertEquals(card[field], value(bento), field);
+    assertThrows(
+      () =>
+        parseDebriefCard(cardWith({ [field]: value(doAi), ...extra }), {
+          turns: LOVE_BENTO_TURNS.slice(0, 2),
+        }),
+      Error,
+      "debrief_l4_unsafe",
+      field,
+    );
+  }
+});
