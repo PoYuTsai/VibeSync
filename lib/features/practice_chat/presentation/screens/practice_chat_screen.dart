@@ -441,8 +441,23 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     });
   }
 
+  /// 聊天路由確認返回成功（#173 主審第 4 輪 P1）：路由接受返回之後，這一頁還要等退場動畫跑完才
+  /// [dispose]，提示剛好在這段時間回來也算離開了，現在就撤銷這一頁按的、還在路上的提示的顯示資格。
+  /// [dispose] 裡的那一次留著，給不經返回的移除路徑補位（例如上面蓋著別頁時整疊換掉）。
+  void _onChatRoutePopInvoked(bool didPop, Object? result) {
+    if (!didPop) return;
+    _hintController?.leaveChatPage(this);
+  }
+
   @override
   Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      onPopInvokedWithResult: _onChatRoutePopInvoked,
+      child: _buildPage(context),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
     final access = ref.watch(practiceDataAccessProvider);
     ref.listen<PracticeDataAccess>(practiceDataAccessProvider, (prev, next) {
       if (prev?.generation != next.generation) {

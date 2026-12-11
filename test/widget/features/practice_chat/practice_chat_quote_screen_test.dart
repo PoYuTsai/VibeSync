@@ -1186,6 +1186,130 @@ void main() {
       );
       expect(appliedHints.load('open-1')?.latestHint?.requestId, id);
     });
+
+    // 下面三條：回過貼文 A、按提示，提示還在路上時聊天頁離開；之後提示回來、從貼文 B 接回同一場再按。
+    // 只差聊天頁怎麼離開（#173 主審第 4 輪 P1）。
+    late InMemoryPracticePendingHintStore leftPendingHints;
+    late InMemoryPracticeAppliedHintStore leftAppliedHints;
+
+    Future<String?> pressHintAfterReplyingToA(WidgetTester tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'open-1', practiceMode: 'beginner'),
+      ]);
+      api.aiCount['open-1'] = 1;
+      // 在測試裡面建：放行之後 pumpAndSettle 推得動（setUp 建的那個要等真的時間）。
+      api.hintGate = Completer<PracticeHintResult>();
+      leftPendingHints = InMemoryPracticePendingHintStore();
+      leftAppliedHints = InMemoryPracticeAppliedHintStore();
+      final quoteA = _quoteOf(_girlId);
+      await pumpScreen(
+        tester,
+        quote: quoteA,
+        secondQuote: _quoteOf(_girlId, slot: 1, body: '下雨了，今天想窩在家'),
+        underCollection: true,
+        pendingHintStore: leftPendingHints,
+        appliedHintStore: leftAppliedHints,
+      );
+      unawaited(router.push('/chat-quote'));
+      await tester.pumpAndSettle();
+      await send(tester, '這是在哪裡拍的');
+      expect(api.sends.single.quotedRef, quoteA.postKey);
+
+      final hintButton = find.byKey(const ValueKey('practice-hint-button'));
+      await tester.ensureVisible(hintButton);
+      await tester.tap(hintButton);
+      await tester.pump();
+      expect(controller.currentState.isHintLoading, isTrue);
+      expect(api.hints.single, (quotedRef: quoteA.postKey, quotedFresh: false));
+      final id = api.hintRequestIds.single;
+      expect(id, isNotNull);
+      return id;
+    }
+
+    /// A 的提示回來過了：沒顯示、沒存成可還原，在途 id 還在；從貼文 B 接回看不到，再按沿用同一個 id
+    /// （伺服器重播存好的那一份、不另扣），這次顯示、存成可還原的。
+    Future<void> expectHiddenThenReplayedFromB(
+      WidgetTester tester,
+      String? id,
+    ) async {
+      expect(controller.mounted, isTrue);
+      expect(controller.currentState.isHintLoading, isFalse);
+      expect(controller.currentState.hintReplies, isEmpty);
+      expect(leftAppliedHints.load('open-1')?.latestHint, isNull);
+      expect(
+        leftPendingHints
+            .loadFor(sessionId: 'open-1', aiCount: 2, ownerId: null)
+            ?.requestId,
+        id,
+      );
+
+      unawaited(router.push('/chat-quote-2'));
+      await tester.pumpAndSettle();
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_bar), findsOneWidget);
+      expect(controller.currentState.hintReplies, isEmpty);
+      expect(find.byKey(const ValueKey('practice-hint-reply-0')), findsNothing);
+
+      final hintButton = find.byKey(const ValueKey('practice-hint-button'));
+      await tester.ensureVisible(hintButton);
+      await tester.tap(hintButton);
+      await tester.pumpAndSettle();
+      expect(api.hintRequestIds, [id, id]);
+      expect(controller.currentState.hintReplies, isNotEmpty);
+      expect(
+        find.byKey(const ValueKey('practice-hint-reply-0')),
+        findsOneWidget,
+      );
+      expect(leftAppliedHints.load('open-1')?.latestHint?.requestId, id);
+    }
+
+    for (final (label, goBack)
+        in <(String, Future<void> Function(WidgetTester))>[
+      ('router.pop()', (tester) async => router.pop()),
+      ('系統返回鍵', (tester) => tester.binding.handlePopRoute()),
+    ]) {
+      testWidgets(
+          '按返回（$label）後、退場動畫還在跑時提示回來：聊天頁還掛著也不顯示、不存成可還原；'
+          '從貼文 B 接回看不到，再按沿用同一個 id、不另扣（#173 主審第 4 輪 P1）', (tester) async {
+        final id = await pressHintAfterReplyingToA(tester);
+
+        // 路由已經接受返回，聊天頁要等退場動畫跑完才收掉：只推進一幀、還掛著的時候放行 A 的結果。
+        await goBack(tester);
+        await tester.pump();
+        expect(find.byType(PracticeChatScreen), findsOneWidget,
+            reason: '退場動畫還在跑，聊天頁仍掛著');
+        api.hintGate.complete(_hintResult);
+        await tester.pump();
+        expect(find.byType(PracticeChatScreen), findsOneWidget,
+            reason: '提示是在退場動畫裡回來的');
+        expect(controller.currentState.hintReplies, isEmpty);
+        expect(
+          find.byKey(const ValueKey('practice-hint-reply-0')),
+          findsNothing,
+        );
+
+        await tester.pumpAndSettle();
+        expect(find.byType(PracticeChatScreen), findsNothing);
+        await expectHiddenThenReplayedFromB(tester, id);
+      });
+    }
+
+    testWidgets(
+        '聊天頁不是按返回離開的（上面蓋著付費頁、整疊換回圖鑑）：晚到的提示一樣不顯示，'
+        '從貼文 B 接回再按沿用同一個 id（#173 主審第 4 輪：dispose 留著補位）', (tester) async {
+      final id = await pressHintAfterReplyingToA(tester);
+
+      unawaited(router.push('/paywall'));
+      await tester.pumpAndSettle();
+      router.go('/');
+      await tester.pumpAndSettle();
+      expect(find.byType(PracticeChatScreen), findsNothing);
+      expect(find.text('collection'), findsOneWidget);
+
+      api.hintGate.complete(_hintResult);
+      await tester.pumpAndSettle();
+      await expectHiddenThenReplayedFromB(tester, id);
+    });
   });
 
   group('現在擋不擋（practiceTrialBlockNow）', () {
