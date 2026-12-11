@@ -88,6 +88,9 @@
 # - practice-chat 的資料庫替身 handler_test_fake.ts 開始記下 select 的 `.eq()`／`.not()` 條件（#179）。用到它的
 #   cost_fuse_handler_test.ts（Phase 5 WP2 成本保險絲在 handler 裡的接線）與 memory_summary_test.ts（WP3 拆解卡
 #   寫回記憶摘要）從這張起也進清單；之前這兩支不在清單裡，只在本機跑。
+# - 共用粗話詞表（_shared/crude_offense.ts）的呼叫端：game_fsm_test.ts（Game 的「油膩」）、offense_ladder_test.ts
+#   （冒犯階梯）、debrief_card_test.ts（拆解卡的代稱與教練教唆檢查）從 #192 主審第 1 輪起也進清單。之前詞表的
+#   日常句子與判法在 CI 只由 _shared 的測試守，這三支呼叫端只在本機跑。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -188,6 +191,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_footprint_flag_off_golden_test.ts \
   supabase/functions/practice-chat/cost_fuse_handler_test.ts \
   supabase/functions/practice-chat/memory_summary_test.ts \
+  supabase/functions/practice-chat/game_fsm_test.ts \
+  supabase/functions/practice-chat/offense_ladder_test.ts \
+  supabase/functions/practice-chat/debrief_card_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
