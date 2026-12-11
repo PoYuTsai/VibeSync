@@ -5,13 +5,11 @@
 // insert_practice_circle_user_reply，同一筆交易建 AI 的列（5.3）。AI 的回覆內容在 PR-7c
 // 生成；這裡只決定誰回、回不回、什麼時候出現。
 
-import {
-  containsCrudeInsult,
-  containsCrudeSexualOffense,
-} from "../_shared/crude_offense.ts";
+import { DESIRE_NOT_INSULT_TERMS } from "../_shared/crude_offense.ts";
 import type { TierName } from "../_shared/quota.ts";
 import { addDaysToIsoDate } from "./circle_calendar.ts";
 import { taipeiDay } from "./circle_cost.ts";
+import { circleCrudeInsult, circleOffenseText } from "./circle_crude.ts";
 import {
   circleAuthorOfKey,
   type CircleAuthorView,
@@ -413,6 +411,17 @@ export function circleReplyResponder(opts: {
 
 // ── 決策閘與延遲（7.4、7.5）──────────────────────────────────────────────────
 
+/**
+ * 留言裡有欲望詞（`DESIRE_NOT_INSULT_TERMS`：打炮、打砲、約炮、約砲、做愛…）。跟粗俗詞同一份字
+ * 比對（`circleOffenseText`：正規化之後再拿掉格式字元與控制字元），所以「打 炮」、零寬字元拆開的
+ * 「約\u200b炮」也算。只用來擋按讚：有沒有冒犯交給模型判。擋的範圍寧寬勿窄，免得足跡把原文寫成
+ * 「你只按了讚」（#184 預審 P3-1）。
+ */
+export function hasDesireTerm(text: string): boolean {
+  const compact = circleOffenseText(text);
+  return DESIRE_NOT_INSULT_TERMS.some((term) => compact.includes(term));
+}
+
 export interface CircleReplyPlan {
   decision: CircleGateDecision;
   /** 粗俗詞命中而且回應者是她：使用者的那一列記 boundary（足跡用）。 */
@@ -433,8 +442,9 @@ export interface CircleReplyPlan {
 }
 
 /**
- * 決策閘（7.4）＋延遲（7.5）。粗俗詞（`_shared/crude_offense.ts`，含羞辱型）直接 ignore，
- * 對她另記 boundary；歧視貶稱所有人都 ignore 並記 public_hostile。都由 `(userId, replyId)`
+ * 決策閘（7.4）＋延遲（7.5）。粗俗詞（`circle_crude.ts` 的 `circleCrudeInsult`，足跡重判也用它）
+ * 直接 ignore，對她另記 boundary；歧視貶稱所有人都 ignore 並記 public_hostile。欲望詞（打炮、約炮、
+ * 做愛…）不算粗俗詞，抽到「只按讚」時改成 ignore（`hasDesireTerm`）。都由 `(userId, replyId)`
  * 的種子決定，同一則重送結果不變。沒有回應者就是 ignore（粗俗與貶稱照樣記）。
  */
 export function circleReplyPlan(opts: {
@@ -448,8 +458,10 @@ export function circleReplyPlan(opts: {
   /** 今天這一串 AI 已經回你幾次（看得到的；DB 另外連還在等的一起數）。 */
   aiRepliesTodayInThread: number;
 }): CircleReplyPlan {
-  const crude = containsCrudeSexualOffense(opts.text) ||
-    containsCrudeInsult(opts.text);
+  // 欲望詞先抽掉再判，跟私訊的冒犯階梯一樣（offense_ladder.ts）：「我也想學做愛心便當」不再直接
+  // 不回、記越界；真的性騷擾粗話照舊（#184，態度規格第 12 節，規格修訂五十）。零寬字元拆開的粗話
+  // 也算，跟足跡同一個判斷（#184 主審第 1 輪 P2）。
+  const crude = circleCrudeInsult(opts.text);
   const hostile = containsCircleSlur(opts.text);
   const time = taipeiTimeContextFor(opts.now);
   const responder = opts.responder;
@@ -486,7 +498,12 @@ export function circleReplyPlan(opts: {
     crude,
     hostile,
   });
-  if (gate.decision === "ignore") {
+  // 有欲望詞、抽到「只按讚」：按讚不叫模型，分不出是正常留言還是性邀約，改成不回，也不記越界
+  // （#184，Bruce 2026-12-10 選定）。抽到回覆照舊交給模型判；粗俗詞已經在決策閘擋掉了。
+  if (
+    gate.decision === "ignore" ||
+    (gate.decision === "like" && hasDesireTerm(opts.text))
+  ) {
     return {
       decision: "ignore",
       boundary: gate.boundary,

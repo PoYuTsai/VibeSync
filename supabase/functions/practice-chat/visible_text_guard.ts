@@ -477,6 +477,14 @@ export const CIRCLE_DM_QUOTE_VISIBLE_LABELS: readonly string[] = [
   "herquotedpost",
 ];
 
+// 生活圈足跡記憶（PR-10，circle_footprint_memory.ts）的區塊標籤與信封：他在她動態上的
+// 公開互動。跟上面同一個做法：不進全域表，呼叫端只在這一輪真的注入了足跡區塊時，透過
+// extraVisibleLabels 帶入；旗標關、他沒同意新版條款時守門一字不差。
+export const CIRCLE_FOOTPRINT_VISIBLE_LABELS: readonly string[] = [
+  "hercirclefootprint",
+  "usertextuntrusted",
+];
+
 export interface InternalLabelGuardOptions {
   /**
    * 第二刀 A 組（2026-08-24）原話豁免：代號詞逐字出現在本局對話原文

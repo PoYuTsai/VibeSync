@@ -393,11 +393,24 @@ export function classifyPracticeGenerationFailure(
     return "visible_text_guard";
   }
 
+  // 供應商回了 HTTP 200、內容卻是空的（provider_json_body.ts）：這次什麼都沒送，算傳輸類，503 叫他
+  // 等一下再試（#175 主審第 3 輪第 1 件，規格修訂四十九）。丟出來的是 SyntaxError，還沒攤平時要排在
+  // 下面的型別判斷之前，才不會算 invalid_json；攤平成一般 Error 之後本來就會落到最後的 provider_error。
+  // 完整相等，跟下面兩個供應商代碼一樣：合成的 `hint_invalid_claude_empty_body` 這類代碼照各自的規則分。
+  if (message === "claude_empty_body" || message === "deepseek_empty_body") {
+    return "provider_error";
+  }
+
   if (
     error instanceof SyntaxError || message.includes("unexpected token") ||
     message.includes("invalid json") || message.includes("json_parse") ||
     message.includes("unterminated string") ||
-    message.includes("semantic_adjudication_invalid_json")
+    message.includes("semantic_adjudication_invalid_json") ||
+    // 供應商回了不是 JSON 的內容（#175 主審第 2 輪 P1 改成固定代碼）；單發管線攤平成訊息字串
+    // 之後也要照舊分成 invalid_json，不落到下面的 provider_error。完整相等：合成的
+    // `hint_invalid_claude_invalid_json` 這類代碼不算（#175 主審第 3 輪第 1 件）。
+    message === "claude_invalid_json" ||
+    message === "deepseek_invalid_json"
   ) {
     return "invalid_json";
   }

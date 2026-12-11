@@ -1004,6 +1004,15 @@ export function buildChatPromptBundle(
      * 不傳）。
      */
     herCircleOpeningBlock?: string | null;
+    /**
+     * 已渲染好的生活圈足跡區塊（circle_footprint_memory.ts 的 herCircleFootprintPrompt，
+     * PR-10）：他在她動態上的公開互動。放在**穩定前綴**的最後面（D28）：同一場每一輪
+     * 逐位元組相同才讀得到 Anthropic 的 prompt cache；足跡真的變了才換。
+     *
+     * **省略此欄位時，system prompt 與穩定前綴必須與接線前逐字相同**（旗標關著、或 App
+     * 沒帶 `circleFootprintConsent` 時 handler 不傳）。
+     */
+    herCircleFootprintBlock?: string | null;
     gameState?: PersistedGameState | null;
     /** reply-style-v1 跨回合狀態（thread recent_facts）；旗標關閉時不讀。 */
     styleState?: ReplyStyleState | null;
@@ -1188,7 +1197,8 @@ export function buildChatPromptBundle(
   // Anthropic 的 prompt cache**（`callClaude` 收到分段時才會把前綴另外掛一個
   // ephemeral cache block）。穩定前綴＝同一場、同一角色、同一組旗標下每一輪
   // 逐位元組相同的四段：總則／人設／說話習慣／認識管道（`acquaintanceOrigin`
-  // 的 seed 綁 threadId＋profile，所以跨輪不變）。
+  // 的 seed 綁 threadId＋profile，所以跨輪不變）。生活圈足跡（PR-10，D28）接在
+  // 最後面：每輪重查，足跡沒變就逐位元組相同；沒帶時一個位元組都不多。
   // 之後的每一段都會逐輪變：時間錨點（分鐘／時段）、場景、記憶摘要、朋友圈、
   // partnerState、Game 快照、張力／溫度／邀約、本輪 plan。
   // **拼起來必須逐位元組等於原本那個字串**（`prompt_test.ts` 釘住），DeepSeek
@@ -1204,7 +1214,7 @@ export function buildChatPromptBundle(
       agencyPrompt,
       photoMemoryFix,
     )
-  }`;
+  }${options.herCircleFootprintBlock ?? ""}`;
   const systemTurn = `${nowContextPrompt(options.timeContext, agencyPrompt)}${
     sceneContextPrompt(options.sceneContext, agencyPrompt)
   }${memorySummaryPrompt(options.memorySummary, agencyPrompt, photoMemoryFix)}${

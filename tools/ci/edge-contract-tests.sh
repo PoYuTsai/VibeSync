@@ -38,6 +38,7 @@
 #   按讚 mode 與 likedByMe 的行為在 circle_feed_handler_test.ts。
 # - 生活圈 PR-7b 的留言：circle_reply_test.ts 是送出留言的純函式（內文規則與 M2 CHECK 的空白字元比對、
 #   額度、誰回、決策閘與延遲、你的分支怎麼接在串裡）；留言 mode 與單串的分支在 circle_feed_handler_test.ts。
+#   circle_crude_test.ts 是送出時與足跡共用的粗話判斷（零寬字元拆開的也算、正規化只做一次，#184 主審第 1 輪）。
 # - 生活圈 PR-7c 的 AI 回覆：circle_reply_prompt_test.ts 是祖先路徑、prompt（信封、她的語氣、路人的立場）、
 #   要不要審稿與輸出守門；circle_reply_gen_test.ts 用照 M2 規則的假 DB 與假 DeepSeek 驗生成流程（保險絲、
 #   每次認領用新 token、失敗交還、死線、審稿、懶補只補 24 小時內的、只寫 M2 與花費帳本）。送出後的背景生成、
@@ -61,6 +62,12 @@
 # - #168 主審第 1 輪的修正：叫模型之前還能等引用多久（practice-chat/single_shot_test.ts）與放了貼文的那一發
 #   失敗時不存候選原文（practice-chat/telemetry_test.ts），這兩支從這張起也進清單（之前單發的時間預算與
 #   ai_logs 失敗列的格式在 CI 沒有守門）。
+# - 生活圈 PR-10 的足跡記憶（私訊端）：circle_footprint_memory_test.ts 是 7 天窗、只算對她的互動、每則貼文
+#   留一筆、優先序、按讚彙總、每行 60 字與整段上限、信封封口與查詢的 fail-open；circle_footprint_handler_test.ts
+#   從 HTTP 請求驗到 system prompt（足跡接在穩定前綴最後面、旗標關或沒帶同意時逐位元組一樣、查不到或 1.5 秒逾時
+#   只放常駐的那條、守門的標籤只在注入時才攔）。prompt 這一層的形狀在 prompt_test.ts，同意欄位在 validate_test.ts。
+#   circle_footprint_flag_off_golden_test.ts 是旗標關、沒帶同意、關係列是別位她、教練提示與拆解卡時的固定答案：
+#   資料庫、RPC、模型、log 與回應照發生順序排成一串，跟足跡接線前的 main（d1fe303b）實際跑出來的比（#175 主審第 1 輪 P3）。
 # - 生活圈 PR-4c 的讀取 mode：circle_feed_test.ts 是 feed 的純函式；circle_feed_handler_test.ts 用假 DB
 #   驗只顯示抽到的她、有條件領域與停用爆文的過濾、分頁、單串與個人頁，以及旗標關時既有路徑不變。
 # - tools/v3-card-check-eval/check_test.ts 守回覆卡三項檢查的離線驗證工具（#127 規格 6.2）：資料、送給模型的只有對話與
@@ -74,6 +81,10 @@
 #   不寫檔；也放在 tools/，不會觸發 Edge 部署。
 # - practice-chat 的 log：logger_test.ts 驗 error、message、failureClass 這三個放錯誤字串的欄位，記之前
 #   先把網址與 uuid 換掉、最多 160 字；其他欄位（例如 sessionId）與沒有要換的 log 逐位元組不變。
+# - practice-chat/claude_test.ts 守 Claude 呼叫（stub fetch，不連網）：Messages API 的形狀、prompt 快取，以及
+#   HTTP 200 但內容是空的（`claude_empty_body`）或不是 JSON（`claude_invalid_json`）時只丟固定代碼。規格修訂
+#   四十九加入；這支之前不在清單裡，請求形狀、快取、讀內容時逾時這幾條（含修訂四十六加的兩條）之前只在本機
+#   跑。`claude_invalid_json` 本來就有清單裡的 circle_footprint_handler_test.ts 用真的 callClaude 驗。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -148,6 +159,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_user_layer_migration_source_test.ts \
   supabase/functions/practice-chat/circle_retention_migration_source_test.ts \
   supabase/functions/practice-chat/circle_cost_test.ts \
+  supabase/functions/practice-chat/claude_test.ts \
   supabase/functions/practice-chat/deepseek_test.ts \
   supabase/functions/practice-chat/circle_store_test.ts \
   supabase/functions/practice-chat/circle_thread_plan_test.ts \
@@ -159,6 +171,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_feed_handler_test.ts \
   supabase/functions/practice-chat/circle_user_store_test.ts \
   supabase/functions/practice-chat/circle_reply_test.ts \
+  supabase/functions/practice-chat/circle_crude_test.ts \
   supabase/functions/practice-chat/circle_reply_prompt_test.ts \
   supabase/functions/practice-chat/circle_reply_gen_test.ts \
   supabase/functions/practice-chat/circle_report_test.ts \
@@ -167,6 +180,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/circle_dm_quote_handler_test.ts \
   supabase/functions/practice-chat/single_shot_test.ts \
   supabase/functions/practice-chat/telemetry_test.ts \
+  supabase/functions/practice-chat/circle_footprint_memory_test.ts \
+  supabase/functions/practice-chat/circle_footprint_handler_test.ts \
+  supabase/functions/practice-chat/circle_footprint_flag_off_golden_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \

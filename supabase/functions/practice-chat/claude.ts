@@ -1,6 +1,7 @@
 // Claude Messages API caller used only as a generated failover for
 // practice Hint/Debrief. It never returns canned content.
 import type { ChatMessage } from "./prompt.ts";
+import { parseProviderJsonBody } from "./provider_json_body.ts";
 
 export const CLAUDE_HAIKU_MODEL = "claude-haiku-4-5-20251001";
 export const CLAUDE_SONNET_MODEL = "claude-sonnet-5";
@@ -29,7 +30,8 @@ export interface ClaudeArgs {
    * 這一次呼叫的 token 帳（provider 回的 `usage`）。**只要 Anthropic 回了
    * `usage` 就呼叫一次**——包含 `refusal`／`max_tokens`／內容空這些 HTTP 200
    * 但丟錯的情況（費用已經發生）。回應沒有 `usage` 欄位就不呼叫；不傳這個
-   * 回呼就完全不影響行為（hint／debrief 都不傳）。
+   * 回呼就完全不影響行為（hint／debrief 只在成本保險絲設了預算時，才經
+   * `single_shot.ts` 傳進來記當日的 Anthropic 花費）。
    */
   onUsage?: (usage: ClaudeUsage) => void;
   /**
@@ -40,7 +42,9 @@ export interface ClaudeArgs {
    * cache read 0）。
    *
    * 只有在前綴確實是 `system` 的字首、而且拆完兩段都非空時才生效；
-   * 不傳／不吻合＝**逐位元組沿用單一 block 的舊行為**（hint／debrief 不傳）。
+   * 不傳／不吻合＝**逐位元組沿用單一 block 的舊行為**。debrief 不傳；hint 只有
+   * 帶了 fresh 的私訊引用、system 多一則「這一輪例外」時才傳：原本那則 system
+   * 當前綴，跟一般提示共用同一份快取（規格修訂四十七）。
    */
   systemCachePrefix?: string;
 }
@@ -168,7 +172,10 @@ export async function callClaude(args: ClaudeArgs): Promise<string> {
       throw new Error(`claude_http_${response.status}`);
     }
 
-    const json = await response.json();
+    // HTTP 200 但內容是空的或不是 JSON：改丟固定代碼 claude_empty_body／claude_invalid_json，
+    // 不摘錄回應原文，型別仍是 SyntaxError（見 provider_json_body.ts）。讀內容時逾時照舊由下面的
+    // catch 換成 claude_timeout。
+    const json = parseProviderJsonBody(await response.text(), "claude");
     // Codex R2 P2：契約是「**只要 Anthropic 回了 usage 就呼叫一次**」——
     // `refusal`／`max_tokens`／內容空這些 HTTP 200 但丟錯的情況 token 費用已經
     // 發生了，callback 不響的話呼叫端會把付掉的錢記成零（R1 的「只在成功時響」

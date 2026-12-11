@@ -46,6 +46,7 @@ import {
   parsePersistedGameState,
 } from "./game_state.ts";
 import { gameTacticDirectiveFor } from "./game_fsm.ts";
+import { herCircleFootprintPrompt } from "./circle_footprint_memory.ts";
 import { MAX_AI_REPLIES } from "./quota_decision.ts";
 import {
   herRecentMomentsPrompt,
@@ -3376,6 +3377,120 @@ Deno.test("Phase 4.5b 刀 B：同一場連續兩輪的 systemStable 逐位元組
     round1.systemStable.length >= 2048,
     `穩定前綴只有 ${round1.systemStable.length} code units，可能構不到快取門檻`,
   );
+});
+
+// ── PR-10 足跡記憶：接在穩定前綴最後面（D28）──────────────────────────────
+// 足跡段落由 handler 組好再交進來；這裡只鎖 prompt 這一層的形狀：沒給就逐位元組
+// 不變、給了就是純插入在 `systemStable` 尾巴、同一段足跡兩輪的前綴一樣。
+
+const FOOTPRINT_BLOCK = herCircleFootprintPrompt([
+  {
+    kind: "reply",
+    date: "2026-06-27",
+    dayPart: "evening",
+    postDate: "2026-06-27",
+    toPost: true,
+    userText: "這家拿鐵在哪買的",
+    her: { action: "reply", text: "公館巷子裡那間" },
+    boundary: false,
+  },
+]);
+
+function footprintBaseOptions(
+  practiceMode: "standard" | "beginner" | "game",
+) {
+  return {
+    replyStyle: true,
+    agencyMode: "on" as const,
+    practiceMode,
+    visiblePracticeThreadId: "thread-1",
+    acquaintanceOrigin: buildAcquaintanceOrigin({
+      profile: defaultProfile,
+      threadId: "thread-1",
+    }),
+    temperatureScore: 40,
+    familiarityScore: 10,
+  };
+}
+
+const FOOTPRINT_TURNS = [
+  { role: "user" as const, text: "東東" },
+  { role: "ai" as const, text: "東東是誰" },
+  { role: "user" as const, text: "阿布達比" },
+];
+
+Deno.test("PR-10 足跡：沒給、給 null、給空字串，整包 prompt 逐位元組不變", () => {
+  for (const practiceMode of ["standard", "beginner", "game"] as const) {
+    const base = buildChatPromptBundle(
+      FOOTPRINT_TURNS,
+      defaultProfile,
+      footprintBaseOptions(practiceMode),
+    );
+    for (const herCircleFootprintBlock of [undefined, null, ""]) {
+      const withOption = buildChatPromptBundle(
+        FOOTPRINT_TURNS,
+        defaultProfile,
+        { ...footprintBaseOptions(practiceMode), herCircleFootprintBlock },
+      );
+      assertEquals(
+        withOption,
+        base,
+        `${practiceMode}/${herCircleFootprintBlock}`,
+      );
+    }
+  }
+});
+
+Deno.test("PR-10 足跡：給了就純插入在 systemStable 最後面，當輪尾巴與其他訊息一字不動", () => {
+  for (const practiceMode of ["standard", "beginner", "game"] as const) {
+    const base = buildChatPromptBundle(
+      FOOTPRINT_TURNS,
+      defaultProfile,
+      footprintBaseOptions(practiceMode),
+    );
+    const withBlock = buildChatPromptBundle(
+      FOOTPRINT_TURNS,
+      defaultProfile,
+      {
+        ...footprintBaseOptions(practiceMode),
+        herCircleFootprintBlock: FOOTPRINT_BLOCK,
+      },
+    );
+    assertEquals(withBlock.systemStable, base.systemStable + FOOTPRINT_BLOCK);
+    const baseSystem = base.messages[0].content;
+    assertEquals(
+      withBlock.messages[0].content,
+      base.systemStable + FOOTPRINT_BLOCK +
+        baseSystem.slice(base.systemStable.length),
+    );
+    assertEquals(withBlock.messages.slice(1), base.messages.slice(1));
+    assertEquals(
+      { ...withBlock, messages: [], systemStable: "" },
+      { ...base, messages: [], systemStable: "" },
+    );
+  }
+});
+
+Deno.test("PR-10 足跡：同一段足跡、同一場連續兩輪，systemStable 逐位元組相同", () => {
+  const options = {
+    ...footprintBaseOptions("beginner"),
+    herCircleFootprintBlock: FOOTPRINT_BLOCK,
+  };
+  const round1 = buildChatPromptBundle(
+    [{ role: "user", text: "東東" }],
+    defaultProfile,
+    options,
+  );
+  const round2 = buildChatPromptBundle(FOOTPRINT_TURNS, defaultProfile, {
+    ...options,
+    temperatureScore: 62,
+    familiarityScore: 31,
+    partnerState: { mood: "guarded", innerThought: "他又跳題了" },
+    memorySummary: "先前聊過她加班",
+  });
+  assertEquals(round1.systemStable, round2.systemStable);
+  assert(round1.systemStable.endsWith(FOOTPRINT_BLOCK));
+  assert(round1.messages[0].content !== round2.messages[0].content);
 });
 
 // ── 2026-09-09 photoScene：她的大頭照事實進 profile 區塊 ───────────────────
