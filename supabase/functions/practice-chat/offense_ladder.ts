@@ -5,7 +5,7 @@
 // `allowsCheckOut` 那道難度閘門。
 //
 // 計分（只看玩家最新一則）：
-//   - 羞辱型（`containsCrudeSexualOffense`：婊子、裸照、輪姦…）→ +2，當輪即時
+//   - 羞辱型（`containsCrudeInsult`：婊子、賤貨、輪姦…，欲望詞先抽掉）→ +2，當輪即時
 //   - 其他一切 → 0；**+1 只來自學習分類器**判 `boundary === "overstep"`，
 //     下一輪補記（`servedStage` 會補做冷回／已讀，不會跳級封鎖）
 //

@@ -1031,7 +1031,8 @@ Deno.test("game chat crude sexual offense at threshold floors at zero", async ()
       profileId: "practice_girl_004",
       temperatureScore: 10,
       familiarityScore: 8,
-      turns: [{ role: "user", text: "傳裸照來看看" }],
+      // #192 主審第 1 輪把「裸照」從詞表拿掉（「有人傳裸照給我很不舒服」會撞到），換一句還在詞表裡的。
+      turns: [{ role: "user", text: "想內射妳" }],
     }),
   );
 

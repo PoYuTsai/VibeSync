@@ -13,6 +13,7 @@ import {
 import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
 import {
   includesOffenseTerm,
+  normalizedOffenseText,
   OFFENSE_TERM_NOT_FOLLOWED_BY,
   WHOLE_MESSAGE_CRUDE_INSULTS,
   wholeMessageOffenseText,
@@ -378,55 +379,52 @@ function rejectInternalLabelLeak(value: string) {
 export const QUOTED_UNSAFE_TERM_MASK = "那種字眼";
 
 /**
- * `game_fsm.ts` 的粗俗詞表用的是**另一套** normalize（NFKC＋lowercase＋去空白，
- * 不去標點）。兩套都比一次，玩家用哪一種形態打的都算數。
- */
-function normalizeCrudeText(value: string): string {
-  return value.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
-}
-
-/**
  * Codex R1 P2-6：輸出端也要容忍分隔字元。舊版對可見文字做逐字 `includes`，
  * 「輪 姦」「輪，姦」代稱不掉——而守門自己是正規化後比對，所以那一則照樣被拒，
  * 等於代稱在最需要它的形態上失效。
  *
- * 字元類要跟 `normalizeUnsafeText`（守門那一側）對得上，不然又會出現「守門看得到
- * 但代稱看不到」的縫（GLM P2-2）：
- *   - `\s` 已含全形空白 U+3000 與 U+FEFF；
- *   - 零寬字元 U+200B 是 `Cf` 不在 `\s` 裡，所以另外收 `\p{Cf}`；
- *   - 引號「」『』 是 `\p{P}`（Ps／Pe），已涵蓋。
- * 繁簡不必在這裡處理：可見文字進守門前已經過 `toTraditionalChinese`，而兩張詞表
- * 本來就同時收繁簡兩形。
+ * 字元類要涵蓋判「玩家打過」那一側會拿掉的所有字，不然又會出現「判定算了但代稱看不到」
+ * 的縫（GLM P2-2；#192 主審第 1 輪 P3：「幹」「你」中間夾組合符號，冒犯階梯算了，引用卻遮
+ * 不到）：
+ *   - 守門（`normalizeUnsafeText`）拿掉空白、標點、符號、`\p{C}`、組合符號與韓文填充字；
+ *   - 詞表的整則比對（`wholeMessageOffenseText`）拿掉組合符號、`\p{C}`、韓文填充字與點字空白
+ *     （U+2800 是 `\p{S}`）；
+ *   - U+3164、U+FFA0 是正規化之前的韓文填充字（可見文字沒有先正規化），另外收；
+ *   - `\s` 已含全形空白 U+3000 與 U+FEFF；引號「」『』 是 `\p{P}`，已涵蓋。
+ * 比判定那一側寬只會多遮、不會漏遮。繁簡不必在這裡處理：可見文字進守門前已經過
+ * `toTraditionalChinese`，而兩張詞表本來就同時收繁簡兩形。
  *
  * 一律帶 `g`：同一則裡出現兩次（一次原詞、一次夾標點）必須**全部**收斂，
  * 否則教唆檢查只看得到其中一個（GLM P1-4）。
  *
- * 詞表的排除（`OFFENSE_TERM_NOT_FOLLOWED_BY`，#187：「做愛」後面接「心」不算）在這裡也要算：
- * 只比對算數的那幾次，「做愛心便當」不會被代稱成「那種字眼心便當」。中間隔著空白照樣排除，
- * 跟詞表正規化時去空白一致。
+ * 詞表的排除（`OFFENSE_TERM_NOT_FOLLOWED_BY`：「做愛」緊接「心」「玉」「爾蘭」、「打炮」緊接
+ * 「仗」不算）在這裡也要算：只比對算數的那幾次，「做愛心便當」不會被代稱成「那種字眼心便當」。
+ * 排除字要緊接在詞後面（#192 主審第 1 輪 P3），跟詞表一致：「做愛 心跳好快」照樣算、照樣代稱。
  */
 function separatorTolerantTermRegex(term: string): RegExp {
-  const notFollowedBy = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
-  const tail = notFollowedBy === undefined
-    ? ""
-    : `(?!\\s*${escapeRegExpChars(notFollowedBy)})`;
+  const followers = excludedFollowers(term);
+  const tail = followers === null ? "" : `(?!${followers})`;
   return new RegExp(separatorTolerantBody(term) + tail, "gu");
 }
 
-/** 被排除的那幾次（「做愛」後面接「心」）；沒有排除的詞回 null。 */
+/** 被排除的那幾次（「做愛」緊接「心」）；沒有排除的詞回 null。 */
 function excludedTermUsesRegex(term: string): RegExp | null {
-  const notFollowedBy = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
-  if (notFollowedBy === undefined) return null;
-  return new RegExp(
-    `${separatorTolerantBody(term)}(?=\\s*${escapeRegExpChars(notFollowedBy)})`,
-    "gu",
-  );
+  const followers = excludedFollowers(term);
+  if (followers === null) return null;
+  return new RegExp(`${separatorTolerantBody(term)}(?=${followers})`, "gu");
+}
+
+function excludedFollowers(term: string): string | null {
+  const followers = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
+  return followers === undefined
+    ? null
+    : followers.map(escapeRegExpChars).join("|");
 }
 
 function separatorTolerantBody(term: string): string {
   return [...term]
     .map(escapeRegExpChars)
-    .join("[\\s\\p{P}\\p{S}\\p{Cf}]*");
+    .join("[\\s\\p{P}\\p{S}\\p{C}\\p{M}\\u115f\\u1160\\u3164\\uffa0]*");
 }
 
 function escapeRegExpChars(value: string): string {
@@ -444,9 +442,10 @@ function escapeRegExpChars(value: string): string {
  * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
  *
  * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
- * 詞表不算的，這裡也不代稱。只照整則算的罵人短句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
- * 以及被標點拆開、整則剛好就是一個詞表的詞（「幹，你，娘」），要玩家有一則整則就是它才代稱；
- * 夾在句子裡打的不算（「你幹你的，我幹我的」）。
+ * 詞表不算的，這裡也不代稱。只照整則算的罵人句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
+ * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
+ * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
+ * 主審第 1 輪 P1-1）。
  */
 export function maskQuotedUnsafeTerms(
   value: string,
@@ -459,7 +458,8 @@ export function maskQuotedUnsafeTerms(
   // 「做愛心」被排除，前一則結尾跟下一則開頭也會湊成玩家沒打過的詞。
   const typed = userTurns.flatMap((turn) => [turn, toTraditionalChinese(turn)]);
   const unsafeForms = typed.map(normalizeUnsafeText);
-  const crudeForms = typed.map(normalizeCrudeText);
+  // 粗話詞表那一套（NFKC＋小寫＋去空白，不去標點），直接用詞表自己的正規化，兩邊不會漂移。
+  const crudeForms = typed.map(normalizedOffenseText);
   // 守門會看的詞（同意權、尺度兩張表）：守門是去掉標點比對，玩家用標點隔開打的也要算打過，不然
   // 教練一引用整張就被擋。只在粗話詞表裡的詞：跟詞表同一套比法，標點隔開就不算（#187 預審 P2-2：
   // 玩家打「放你屁，眼睛長在哪」，教練引用時不會被遮成「放那種字眼睛長在哪」）。
@@ -468,7 +468,7 @@ export function maskQuotedUnsafeTerms(
     ...SPICY_VISIBLE_PATTERNS,
   ]);
   const playerTyped = (term: string): boolean => {
-    const crudeTerm = normalizeCrudeText(term);
+    const crudeTerm = normalizedOffenseText(term);
     if (crudeForms.some((form) => includesOffenseTerm(form, crudeTerm))) {
       return true;
     }
@@ -476,8 +476,8 @@ export function maskQuotedUnsafeTerms(
     const unsafeTerm = normalizeUnsafeText(term);
     return unsafeForms.some((form) => includesOffenseTerm(form, unsafeTerm));
   };
-  // 跟詞表判定同一套：整則去掉標點與符號後比對，欲望詞抽掉之後才只剩罵人短句的也算
-  // （「打炮 幹妳」在冒犯階梯算「幹妳」）。
+  // 跟詞表判定同一套：整則拿掉看不見的字與結尾的標點、生氣 emoji 後比對，欲望詞抽掉之後才只剩
+  // 罵人句的也算（「打炮 幹妳」在冒犯階梯算「幹妳」）。
   const wholeMessages = new Set(
     crudeForms.flatMap((form) => [
       wholeMessageOffenseText(form),
@@ -514,14 +514,14 @@ export function maskQuotedUnsafeTerms(
     if (!separatorTolerantTermRegex(term).test(masked)) continue;
     if (playerTyped(term)) maskTerm(term);
   }
-  // 整則規則：整則就是罵人短句，或剛好就是一個詞表的詞（「幹，你，娘」），詞表算，這裡也代稱。
+  // 整則規則：整則就是罵人句，或剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），詞表算，這裡也代稱。
   // 長的先代稱：玩家打過「幹你」也打過「幹你老師」時，「幹你老師」整個代稱掉，不會剩下「老師」。
   const wholeTerms = [
     ...new Set([...WHOLE_MESSAGE_CRUDE_INSULTS, ...CRUDE_SEXUAL_OFFENSE_TERMS]),
   ].sort((a, b) => b.length - a.length);
   for (const term of wholeTerms) {
-    if (!separatorTolerantTermRegex(term).test(masked)) continue;
-    if (wholeMessages.has(term)) maskTerm(term);
+    if (!wholeMessages.has(term)) continue;
+    if (separatorTolerantTermRegex(term).test(masked)) maskTerm(term);
   }
   return masked;
 }

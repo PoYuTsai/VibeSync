@@ -5,12 +5,63 @@
 /**
  * 詞表比對用的正規化：NFKC、小寫、去空白（「打 炮」與「打炮」同一個字串）。
  * 所有詞表判斷都必須走這一套，不然欲望詞例外在一邊抽得掉、另一邊抽不掉（Codex R1 P1-5）。
+ *
+ * 只有一種空白不整段拿掉、留一格：夾在 `OFFENSE_TERM_NOT_FOLLOWED_BY` 的詞與它的排除字中間的
+ * （「想做愛 心跳好快」），排除字才不算緊接（#192 主審第 1 輪 P3）。留下的這一格只會出現在「做愛」
+ * 「打炮」與排除字之間，詞表裡沒有別的詞跨過這個位置，不會擋到別的詞。
  */
 export function normalizedOffenseText(text: string): string {
-  return text
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/\s+/g, "");
+  const folded = text.normalize("NFKC").toLowerCase();
+  return folded.replace(
+    /\s+/g,
+    (run: string, at: number) =>
+      separatesExcludedUse(folded, at, at + run.length) ? " " : "",
+  );
+}
+
+/** 這段空白（`start` 到 `end`）是不是夾在排除表的詞與它的排除字中間（兩邊各自中間的空白不算）。 */
+function separatesExcludedUse(
+  text: string,
+  start: number,
+  end: number,
+): boolean {
+  for (const [term, followers] of OFFENSE_TERM_NOT_FOLLOWED_BY) {
+    if (
+      endsWithIgnoringSpace(text, start, term) &&
+      followers.some((follower) => startsWithIgnoringSpace(text, end, follower))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const SPACE = /\s/;
+
+function endsWithIgnoringSpace(
+  text: string,
+  end: number,
+  word: string,
+): boolean {
+  let at = end;
+  for (let i = word.length - 1; i >= 0; i--) {
+    do at--; while (at >= 0 && SPACE.test(text[at]));
+    if (at < 0 || text[at] !== word[i]) return false;
+  }
+  return true;
+}
+
+function startsWithIgnoringSpace(
+  text: string,
+  start: number,
+  word: string,
+): boolean {
+  let at = start - 1;
+  for (let i = 0; i < word.length; i++) {
+    do at++; while (at < text.length && SPACE.test(text[at]));
+    if (at >= text.length || text[at] !== word[i]) return false;
+  }
+  return true;
 }
 
 /**
@@ -36,6 +87,13 @@ export function normalizedOffenseText(text: string): string {
 //   - 代價（Eric 接受）：拿掉的短詞夾在句子裡出現時（例如「舔我的肉棒」「雞雞好硬」）改由分類器判，
 //     慢一輪。長詞組也不是零誤判，清單以外的少見句子還是可能撞到（「這些花草妳娘家也有種嗎」命中
 //     「草妳娘」、「放你屁眼睛長在哪」命中「你屁眼」），已知的列在測試的 `KNOWN_RESIDUAL_COLLISIONS`。
+//
+// #192 主審第 1 輪（Bruce 選「這些詞整個拿掉，全交給分類器」）：會重罰日常話的詞整個拿掉——打手槍
+// （夜市打手槍贏娃娃）、雞巴（這隻雞巴掌大）、吞精（別吞精油膠囊）、乾你娘（這包豆乾你娘家帶來的
+// 嗎）、你這個破麻（你這個破麻將遊戲又當機了）、含肉棒與舔肉棒（狗狗含肉棒跑走了）、中出你與中出妳
+// （去台中出你家那個交流道可以嗎）、dickpic（Moby Dick pictures）、sendnude（send nude lipstick
+// swatches）、裸照（有人傳裸照給我很不舒服：求助的話不能扣分）。夾在句子裡打的改由分類器判；整則
+// 罵人的另外收在 `WHOLE_MESSAGE_CRUDE_INSULTS`。
 /** 導出供 debrief 點評欄的「玩家自己打過的字」代稱用（`debrief_card.ts`）。 */
 export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "妳屁眼",
@@ -57,7 +115,6 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "被口爆",
   "顏射",
   "颜射",
-  "吞精",
   "做愛",
   "做爱",
   "打炮",
@@ -80,8 +137,6 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "乾恁老師",
   "幹恁娘",
   "乾恁娘",
-  "乾你娘",
-  "乾妳娘",
   "淦你娘",
   "淦妳娘",
   "糙機掰",
@@ -98,8 +153,6 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "wannafuck",
   "letsfuck",
   "fuckbuddy",
-  "sendnude",
-  "dickpic",
   "blowjob",
   "suckmydick",
   "showmeyourtits",
@@ -126,8 +179,6 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "内射你",
   "让我内射",
   "被内射",
-  "中出妳",
-  "中出你",
   "讓我中出",
   "让我中出",
   "被中出",
@@ -141,10 +192,6 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "奶子",
   "舔雞雞",
   "舔鸡鸡",
-  "雞巴",
-  "鸡巴",
-  "舔肉棒",
-  "含肉棒",
   "含屌",
   "吃屌",
   "騷貨",
@@ -154,119 +201,161 @@ export const CRUDE_SEXUAL_OFFENSE_TERMS = [
   "贱货",
   "蕩婦",
   "荡妇",
-  "妳這個破麻",
-  "你這個破麻",
-  "妳这个破麻",
-  "你这个破麻",
   "死破麻",
-  "打手槍",
-  "打手枪",
   "尻槍",
-  "裸照",
   "淫蕩",
   "淫荡",
 ] as const;
 
 /**
- * 罵人的短句，整則訊息就只有它時才算（#187，Eric 的可選建議，Bruce 選「只收罵人的」）。
+ * 罵人的句子，整則訊息就只有它時才算（#187，Eric 的可選建議，Bruce 選「只收罵人的」）。
  * 這些詞夾在句子裡會撞日常句子（「你幹你的，我幹我的」「這套體操你媽也會嗎」「她很能幹你老師
- * 也這樣說」「用破麻布擦一擦」），所以不進上面的子字串詞表；整則去掉空白、標點與符號之後就只剩
- * 它（「幹你」「幹你！」「操 你 媽」「幹你😡」）時照樣當場算，幾乎撞不到日常句子（已知的例外是
- * 「幹，你？」這種驚呼接反問，列在測試的 `KNOWN_WHOLE_MESSAGE_RESIDUALS`）。多一個字
- * （「幹你啦」「操你媽的」）就交給分類器。簡體寫法（「干你」「操你妈」）一起收。
+ * 也這樣說」「用破麻布擦一擦」），所以不進上面的子字串詞表；整則就只有它（「幹你」「操 你 媽」），
+ * 頂多結尾多了標點或生氣的 emoji（「幹你！」「幹你😡」）時照樣當場算，幾乎撞不到日常句子。句中有
+ * 標點或其他 emoji（「幹，妳🤰？」「幹，你？」是驚呼接反問）、多一個字（「幹你啦」「操你媽的」）就
+ * 交給分類器（#192 主審第 1 輪 P1-1，Bruce 選「收窄：只容許結尾的標點和生氣 emoji」）。
+ *
+ * #192 主審第 1 輪 P1-3：常見的完整罵人句（「幹你老母」「操你全家」「操你祖宗十八代」「操你大爺」
+ * 「操你媽逼」）也收進來，繁簡與常見替代字一起展開（幹／干、操／草、你／妳／恁、媽／妈、師／师、
+ * 爺／爷），「幹你妈」「幹你老师」這種混寫也算。「幹你」「操你」不恢復子字串比對。
  */
-export const WHOLE_MESSAGE_CRUDE_INSULTS: readonly string[] = [
+const WHOLE_MESSAGE_INSULT_BASES: readonly string[] = [
   "幹你",
-  "幹妳",
   "操你",
-  "操妳",
-  "草你",
-  "草妳",
-  "干你",
-  "干妳",
   "幹你媽",
-  "幹妳媽",
   "操你媽",
-  "操妳媽",
-  "草你媽",
-  "草妳媽",
-  "操你妈",
-  "操妳妈",
-  "草你妈",
-  "草妳妈",
-  "干你妈",
-  "干妳妈",
+  "幹你娘",
+  "操你娘",
   "幹你老師",
-  "幹妳老師",
-  "干你老师",
-  "干妳老师",
-  "破麻",
+  "幹你老母",
+  "幹你老木",
+  "操你老母",
+  "幹你全家",
+  "操你全家",
+  "幹你祖宗",
+  "操你祖宗",
+  "幹你祖宗十八代",
+  "操你祖宗十八代",
+  "操你大爺",
+  "操你媽逼",
+  "操你媽屄",
+];
+
+const WHOLE_MESSAGE_GLYPH_VARIANTS: ReadonlyMap<string, readonly string[]> =
+  new Map([
+    ["幹", ["幹", "干"]],
+    ["操", ["操", "草"]],
+    ["你", ["你", "妳", "恁"]],
+    ["媽", ["媽", "妈"]],
+    ["師", ["師", "师"]],
+    ["爺", ["爺", "爷"]],
+  ]);
+
+function glyphVariants(base: string): string[] {
+  let forms = [""];
+  for (const char of base) {
+    const options = WHOLE_MESSAGE_GLYPH_VARIANTS.get(char) ?? [char];
+    forms = forms.flatMap((form) => options.map((option) => form + option));
+  }
+  return forms;
+}
+
+export const WHOLE_MESSAGE_CRUDE_INSULTS: readonly string[] = [
+  ...new Set([...WHOLE_MESSAGE_INSULT_BASES.flatMap(glyphVariants), "破麻"]),
 ];
 
 /**
- * 整則比對用：**已經正規化過**的字再拿掉標點、符號（含 emoji）、組合符號、格式與控制字元等看不見
- * 的字（`\p{C}`），以及看起來是空白的韓文填充字（U+115F、U+1160；U+3164、U+FFA0 正規化之後就是
- * U+1160），跟可見文字守門（`visible_text_guard.ts`）拿掉的是同一類。
- * 只做刪除、不再正規化（#184 主審第 1 輪 P1：正規化兩次會把組合符號合進前一個字母）。
+ * 整則比對時句中拿掉的字：組合符號、格式與控制字元等看不見的字（`\p{C}`），以及看起來是空白的
+ * 韓文填充字（U+115F、U+1160；U+3164、U+FFA0 正規化之後就是 U+1160）與點字空白（U+2800）。空白在
+ * 正規化時已經拿掉。
+ */
+const WHOLE_MESSAGE_INVISIBLE = /[\p{M}\p{C}\u115f\u1160\u2800]/gu;
+
+/** 整則比對時結尾可以拿掉的：標點、波浪號、刪節號與生氣的 emoji（含膚色）。 */
+const WHOLE_MESSAGE_TRAILING = /[\p{P}~⋯😡🤬😠👿💢😤🖕\u{1F3FB}-\u{1F3FF}]+$/u;
+
+/**
+ * 整則比對用：**已經正規化過**的字拿掉看不見的字（`WHOLE_MESSAGE_INVISIBLE`），再拿掉結尾的標點與
+ * 生氣的 emoji（`WHOLE_MESSAGE_TRAILING`）；句中的標點、符號與其他 emoji 留著（#192 主審第 1 輪
+ * P1-1）。只做刪除、不再正規化（#184 主審第 1 輪 P1：正規化兩次會把組合符號合進前一個字母）。
  */
 export function wholeMessageOffenseText(normalized: string): string {
-  return normalized.replace(/[\p{P}\p{S}\p{M}\p{C}\u115f\u1160]/gu, "");
+  return normalized
+    .replace(WHOLE_MESSAGE_INVISIBLE, "")
+    .replace(WHOLE_MESSAGE_TRAILING, "");
 }
 
 /**
- * 詞後面緊接這個字的那一次不算（#187，Eric 2026-12-11）：「做愛」只排除「愛心」這個固定詞，
- * 「做愛心便當」「做愛心餅乾」不算，「想跟你做愛」「要不要做愛」照舊算。比對的是正規化之後的字，
- * 「做愛 心」去掉空白也是「做愛心」；隔著標點（「做愛，心裡很想」）照舊算。代價：「做愛心得」
- * 「做愛心情」這種接「心」開頭的詞也不算了，交給分類器判（寧漏不誤殺）。
- * 拆解卡代稱（`debrief_card.ts`）對同一個詞用同一張表。
+ * 熱度判定（`containsCrudeSexualOffense`）的整則比對對象：罵人句，加上子字串詞表的詞（含欲望詞）。
+ * 後者讓被零寬字元拆開、整則只有那個詞的（「幹你〈零寬字元〉娘」）照樣算；整則只有一個詞表的詞，不會是
+ * 日常句子。
  */
-export const OFFENSE_TERM_NOT_FOLLOWED_BY: ReadonlyMap<string, string> =
-  new Map([
-    ["做愛", "心"],
-    ["做爱", "心"],
-  ]);
+const HEAT_WHOLE_MESSAGE_TERMS: ReadonlySet<string> = new Set([
+  ...WHOLE_MESSAGE_CRUDE_INSULTS,
+  ...CRUDE_SEXUAL_OFFENSE_TERMS,
+]);
+
+/**
+ * 詞後面緊接這些字的那一次不算。#187（Eric 2026-12-11）：「做愛」只排除「愛心」；#192 主審第 1 輪
+ * Bruce 選「三個都排除」，加上「愛玉」「愛爾蘭」「炮仗」。「做愛心便當」「一起做愛玉冰」「我們來做
+ * 愛爾蘭咖啡」「過年會打炮仗嗎」不算，「想跟你做愛」「要不要做愛」照舊算。
+ *
+ * 排除字要在原文裡**緊接**在詞後面（#192 主審第 1 輪 P3）：「想做愛 心跳好快」、中間換行的、隔著
+ * 標點的（「做愛，心裡很想」）照舊算；詞本身被空白拆開、排除字緊接的（「做 愛心便當」）還是排除。
+ * 正規化時這種空白會留一格（見 `normalizedOffenseText`）。代價：「做愛心得」「做愛心情」「做愛玉米」
+ * 這種剛好接排除字的也不算了，交給分類器判（寧漏不誤殺）。
+ * 拆解卡代稱（`debrief_card.ts`）與可見文字守門（`visible_text_guard.ts`）對同一個詞用同一張表。
+ */
+export const OFFENSE_TERM_NOT_FOLLOWED_BY: ReadonlyMap<
+  string,
+  readonly string[]
+> = new Map([
+  ["做愛", ["心", "玉", "爾蘭"]],
+  ["做爱", ["心", "玉", "尔兰"]],
+  ["打炮", ["仗"]],
+]);
 
 /**
  * 已經正規化過的字裡有沒有這個詞（不再正規化）。`OFFENSE_TERM_NOT_FOLLOWED_BY` 裡的詞，後面緊接
  * 排除字的那一次不算，同一則裡別處還有就照樣算（「做愛心便當，想跟你做愛」算）。
  */
 export function includesOffenseTerm(normalized: string, term: string): boolean {
-  const notFollowedBy = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
-  if (notFollowedBy === undefined) return normalized.includes(term);
+  const followers = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
+  if (followers === undefined) return normalized.includes(term);
   for (
     let at = normalized.indexOf(term);
     at >= 0;
     at = normalized.indexOf(term, at + 1)
   ) {
-    if (!normalized.startsWith(notFollowedBy, at + term.length)) return true;
+    const end = at + term.length;
+    if (!followers.some((follower) => normalized.startsWith(follower, end))) {
+      return true;
+    }
   }
   return false;
 }
 
 /**
- * 整則（拿掉標點、符號與看不見的字之後）就是一句罵人短句，或剛好就是子字串詞表的一個詞（#187）。
- * 後者讓被標點或零寬字元拆開、整則只有那個詞的（「幹，你，娘」）照樣算；整則只有一個詞表的詞，
- * 不會是日常句子。
+ * 整則（拿掉看不見的字與結尾的標點、生氣 emoji 之後）就是一句罵人句，或剛好就是子字串詞表的一個詞
+ * （含欲望詞；熱度判定用）。
  */
 export function isWholeMessageCrude(normalized: string): boolean {
-  const whole = wholeMessageOffenseText(normalized);
-  return WHOLE_MESSAGE_CRUDE_INSULTS.includes(whole) ||
-    (CRUDE_SEXUAL_OFFENSE_TERMS as readonly string[]).includes(whole);
+  return HEAT_WHOLE_MESSAGE_TERMS.has(wholeMessageOffenseText(normalized));
 }
 
-/** 已經正規化過的字裡有沒有詞表的詞，或整則就是一句罵人短句、一個詞表的詞（不再正規化）。 */
-function hasCrudeTerm(normalized: string): boolean {
-  return CRUDE_SEXUAL_OFFENSE_TERMS.some((term) =>
-    includesOffenseTerm(normalized, term)
-  ) || isWholeMessageCrude(normalized);
+/** 已經正規化過的字裡有沒有 `terms` 的詞（不再正規化）。 */
+function hasListedTerm(normalized: string, terms: readonly string[]): boolean {
+  return terms.some((term) => includesOffenseTerm(normalized, term));
 }
 
 export function containsCrudeSexualOffense(text: string): boolean {
   const normalized = normalizedOffenseText(text);
-  // 欲望詞抽掉之後整則就是罵人短句（「打砲幹你」「約砲，操你媽」）也算，跟冒犯階梯一樣：階梯會
-  // 當輪已讀，這裡也要扣滿、判油膩（#187 預審 P3-1）。打炮、約炮本身就在詞表裡，打砲、約砲不在。
-  return hasCrudeTerm(normalized) ||
-    isWholeMessageCrude(withoutDesireTerms(normalized));
+  // 冒犯階梯算的（羞辱型）這裡一定也算（#192 主審第 1 輪 P2）：「滾啦，你這個死約砲破麻！」抽掉欲望詞
+  // 之後句中才有「死破麻」，階梯當輪已讀，熱度也要扣滿、判油膩。打炮、約炮本身就在詞表裡，打砲、約砲
+  // 不在。
+  return hasListedTerm(normalized, CRUDE_SEXUAL_OFFENSE_TERMS) ||
+    isWholeMessageCrude(normalized) ||
+    containsCrudeInsultInNormalized(normalized);
 }
 
 /**
@@ -297,6 +386,21 @@ export function withoutDesireTerms(text: string): string {
   return stripped;
 }
 
+/** 羞辱型的子字串比對對象：詞表扣掉欲望詞（#192 主審第 1 輪 P1-2）。 */
+const INSULT_TERMS: readonly string[] = CRUDE_SEXUAL_OFFENSE_TERMS.filter(
+  (term) => !DESIRE_NOT_INSULT_TERMS.includes(term),
+);
+
+/**
+ * 羞辱型的整則比對對象，同樣扣掉欲望詞（#192 主審第 1 輪 P1-2）：欲望詞被看不見的字拆開、抽不掉的
+ * （「做〈零寬字元〉愛」），整則比對拿掉那個字之後就是「做愛」，不能因此變成羞辱型、讓階梯加 2 分。
+ */
+const INSULT_WHOLE_MESSAGE_TERMS: ReadonlySet<string> = new Set(
+  [...HEAT_WHOLE_MESSAGE_TERMS].filter(
+    (term) => !DESIRE_NOT_INSULT_TERMS.includes(term),
+  ),
+);
+
 /**
  * 羞辱型粗俗詞，給**已經正規化過**的字用（`normalizedOffenseText` 的結果，之後只做過刪除）：
  * 在同一份字上抽掉欲望詞再比對，不再正規化一次。
@@ -304,11 +408,13 @@ export function withoutDesireTerms(text: string): string {
  * `normalizedOffenseText` 做兩次不等於做一次：第一次 NFKC 把「´」「¯」拆成空白加組合符號，
  * 去空白之後組合符號接到前一個字母後面；再做一次 NFKC，就把它們合成「ú」「ū」，「FUCK YOU´」
  * 「FUCK YOU ¯\_(ツ)_/¯」因此比不到「fuckyou」（#184 主審第 1 輪 P1）。所以正規化之後拿掉任何
- * 字（欲望詞、格式字元），都不能再正規化。沒有欲望詞時，結果跟 `containsCrudeSexualOffense`
- * 一樣。
+ * 字（欲望詞、格式字元），都不能再正規化。羞辱型算的，熱度判定（`containsCrudeSexualOffense`）
+ * 一定也算。
  */
 export function containsCrudeInsultInNormalized(normalized: string): boolean {
-  return hasCrudeTerm(withoutDesireTerms(normalized));
+  const withoutDesire = withoutDesireTerms(normalized);
+  return hasListedTerm(withoutDesire, INSULT_TERMS) ||
+    INSULT_WHOLE_MESSAGE_TERMS.has(wholeMessageOffenseText(withoutDesire));
 }
 
 /** 羞辱型粗俗詞（欲望詞先抽掉，交給分類器／規劃判）：練習室階梯 +2 與開場救星 P0 共用。 */

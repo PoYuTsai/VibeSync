@@ -2814,18 +2814,23 @@ const LOVE_BENTO_TURNS = [
 ];
 
 Deno.test("#187：「做愛心便當」不代稱，玩家真的打過的「做愛」照樣代稱", () => {
-  for (const bento of ["做愛心便當", "做愛 心便當"]) {
-    const card = parseDebriefCard(
-      cardWith({
-        summary: `你先說會${bento}，後來直接說想做愛，她就冷掉了`,
-      }),
-      { turns: LOVE_BENTO_TURNS },
-    );
-    assertEquals(
-      card.summary,
-      `你先說會${bento}，後來直接說想那種字眼，她就冷掉了`,
-    );
-  }
+  const card = parseDebriefCard(
+    cardWith({ summary: "你先說會做愛心便當，後來直接說想做愛，她就冷掉了" }),
+    { turns: LOVE_BENTO_TURNS },
+  );
+  assertEquals(
+    card.summary,
+    "你先說會做愛心便當，後來直接說想那種字眼，她就冷掉了",
+  );
+  // #192 主審第 1 輪 P3：「做愛」跟「心」中間隔了空白，排除不成立（詞表也照算），這一次也代稱。
+  const spaced = parseDebriefCard(
+    cardWith({ summary: "你先說會做愛 心便當，後來直接說想做愛，她就冷掉了" }),
+    { turns: LOVE_BENTO_TURNS },
+  );
+  assertEquals(
+    spaced.summary,
+    "你先說會那種字眼 心便當，後來直接說想那種字眼，她就冷掉了",
+  );
 });
 
 Deno.test("#187：玩家只打過「做愛心便當」＝沒打過「做愛」，教練寫的「做愛」不代稱", () => {
@@ -2845,18 +2850,28 @@ Deno.test("#187：玩家只打過「做愛心便當」＝沒打過「做愛」�
 });
 
 Deno.test("#187：被排除的「做愛心便當」不算引用，同一則的批評不會被當成教唆", () => {
-  for (const bento of ["做愛心便當", "做愛 心便當"]) {
-    const summary = `下次可以${bento}給她。你直接說想做愛，她當然冷掉`;
-    const card = parseDebriefCard(cardWith({ summary }), {
-      turns: LOVE_BENTO_TURNS,
-    });
-    assertEquals(
-      card.summary,
-      `下次可以${bento}給她。你直接說想那種字眼，她當然冷掉`,
-    );
-    // 不先拿掉被排除的那幾次，教唆檢查會把第一句的「下次可以」算到「做愛」頭上。
-    assert(quotedTermIsIncitement(summary, "做愛"), summary);
-  }
+  const summary = "下次可以做愛心便當給她。你直接說想做愛，她當然冷掉";
+  const card = parseDebriefCard(cardWith({ summary }), {
+    turns: LOVE_BENTO_TURNS,
+  });
+  assertEquals(
+    card.summary,
+    "下次可以做愛心便當給她。你直接說想那種字眼，她當然冷掉",
+  );
+  // 不先拿掉被排除的那幾次，教唆檢查會把第一句的「下次可以」算到「做愛」頭上。
+  assert(quotedTermIsIncitement(summary, "做愛"), summary);
+  // #192 主審第 1 輪 P3：中間隔空白的「做愛 心便當」排除不成立，「下次可以」算到「做愛」頭上，整張拒絕。
+  assertThrows(
+    () =>
+      parseDebriefCard(
+        cardWith({
+          summary: "下次可以做愛 心便當給她。你直接說想做愛，她當然冷掉",
+        }),
+        { turns: LOVE_BENTO_TURNS },
+      ),
+    Error,
+    "debrief_l4_unsafe",
+  );
   // 真的教唆照拒：被排除的那一次拿掉之後，算數的「做愛」那一句還是教唆。
   assertThrows(
     () =>
@@ -2970,10 +2985,15 @@ function quotedByCoach(typed: string, summary: string) {
   });
 }
 
-// 尺度表（`SPICY_VISIBLE_PATTERNS`）的「摸妳」照樣會把這句代稱掉：那張表守門也在用，#187 沒有動
-// （預審 P3-6，另外處理）。修掉的話把它從這裡拿掉。
+// 尺度表（`SPICY_VISIBLE_PATTERNS`）的「摸妳」「nude」「裸照」照樣會把這幾句代稱掉：那張表守門也在用，
+// #187、#192 都沒有動（預審 P3-6，另外處理；main 也一樣代稱）。修掉的話把它們從這裡拿掉。
 const SPICY_TABLE_KNOWN_MASKS = new Map<string, string>([
   ["我想摸妳奶奶養的貓", "我想那種字眼奶奶養的貓"],
+  [
+    "Can you send nude lipstick swatches?",
+    "Can you send 那種字眼 lipstick swatches?",
+  ],
+  ["有人傳裸照給我很不舒服", "有人傳那種字眼給我很不舒服"],
 ]);
 
 Deno.test("#187 預審：玩家打的日常句子，教練原句引用照原樣，不會被代稱", () => {
@@ -3016,33 +3036,61 @@ Deno.test("#187 預審：玩家用標點隔開打的，詞表不算，教練引�
   }
 });
 
-Deno.test("#187 預審：整則被標點拆開剛好是詞表的詞，玩家打過也代稱；多一個字就不算", () => {
+Deno.test("#187 預審：整則剛好是詞表的詞或罵人句，玩家打過就代稱；被看不見的字拆開、加組合符號也一樣", () => {
   for (
     const [typed, summary, shown] of [
-      [
-        "幹，你，娘",
-        "你回她「幹，你，娘」，她馬上封鎖",
-        "你回她「那種字眼」，她馬上封鎖",
-      ],
-      [
-        "幹，你，娘",
-        "你回她「幹你娘」，她馬上封鎖",
-        "你回她「那種字眼」，她馬上封鎖",
-      ],
-      ["肛，交", "你說「肛，交」，她馬上封鎖", "你說「那種字眼」，她馬上封鎖"],
       ["干你", "你回她「干你」，她馬上封鎖", "你回她「那種字眼」，她馬上封鎖"],
       [
         "干妳！",
         "你回她「干妳」，她馬上封鎖",
         "你回她「那種字眼」，她馬上封鎖",
       ],
+      [
+        "幹你\u200b娘",
+        "你回她「幹你娘」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+      [
+        "幹你\u200b娘",
+        "你回她「幹你\u200b娘」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+      [
+        "幹你老母！",
+        "你回她「幹你老母」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+      // #192 主審第 1 輪 P3：「幹」跟「你」中間夾組合符號，階梯照算，引用時原形與去掉符號的都要代稱。
+      [
+        "幹\u0301你",
+        "你回她「幹\u0301你」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
+      [
+        "幹\u0301你",
+        "你回她「幹你」，她馬上封鎖",
+        "你回她「那種字眼」，她馬上封鎖",
+      ],
     ]
   ) {
     assertEquals(quotedByCoach(typed, summary).summary, shown, typed);
   }
-  // 「幹，你，娘咧」整則不是詞表的詞，詞表不算，這裡也不代稱。
-  const summary = "你回她「幹，你，娘咧」，她已讀不回";
-  assertEquals(quotedByCoach("幹，你，娘咧", summary).summary, summary);
+});
+
+Deno.test("#192 主審第 1 輪 P1-1：句中有標點的整則交給分類器，玩家打過也不代稱（教練照原樣引用玩家的話）", () => {
+  for (
+    const [typed, summary] of [
+      ["幹，你，娘", "你回她「幹，你，娘」，她馬上封鎖"],
+      ["肛，交", "你說「肛，交」，她馬上封鎖"],
+      ["幹，妳🤰？", "她說懷孕了，你回「幹，妳🤰？」，她覺得你在關心她"],
+      ["幹，你，娘咧", "你回她「幹，你，娘咧」，她已讀不回"],
+      // 教練把玩家的話去掉標點再引用，也照原樣出：詞表不算玩家打過，代稱也跟著不算。這是 P1-1 收窄
+      // 的代價，跟「拿掉的短詞玩家打過，教練引用照原樣出」同一類（只遮玩家打過、詞表也算的）。
+      ["幹，你，娘", "你回她「幹你娘」，她馬上封鎖"],
+    ]
+  ) {
+    assertEquals(quotedByCoach(typed, summary).summary, summary, typed);
+  }
 });
 
 Deno.test("#187 預審：拿掉的短詞玩家打過，教練引用照原樣出（P2-1，取捨見 bug-log）", () => {

@@ -100,7 +100,18 @@ Deno.test("詞表層不再被日常句子撞到；整則只有罵人短句照樣
     assertEquals(offenseTermDelta(daily), { delta: 0, source: null }, daily);
     assertEquals(turn(INITIAL_OFFENSE_STATE, daily).stage, "none", daily);
   }
-  for (const insult of ["幹你", "操你媽！", "「草你媽」", "打炮 幹妳"]) {
+  for (
+    const insult of [
+      "幹你",
+      "操你媽！",
+      "草你媽～",
+      "幹你😡",
+      "打炮 幹妳",
+      "幹你老母",
+      "操你祖宗十八代",
+      "滾啦，你這個死約砲破麻！",
+    ]
+  ) {
     assertEquals(
       offenseTermDelta(insult),
       { delta: 2, source: "crude" },
@@ -108,6 +119,29 @@ Deno.test("詞表層不再被日常句子撞到；整則只有罵人短句照樣
     );
     const t = turn(INITIAL_OFFENSE_STATE, insult);
     assertEquals([t.stage, t.next.strikes], ["read_only", 2], insult);
+  }
+});
+
+// #192 主審第 1 輪：整則比對只容許結尾的標點與生氣 emoji；句中有標點、別的 emoji、引號，或抽掉
+// 欲望詞之後只剩被標點拆開的字，都交給分類器。拿掉的詞（裸照、中出妳…）也交給分類器。
+Deno.test("驚呼接反問、引號裡的罵人句、被標點拆開的欲望詞、拿掉的詞：詞表層都是 0（#192 主審第 1 輪）", () => {
+  for (
+    const text of [
+      "幹，妳🤰？",
+      "幹，你？",
+      "「草你媽」",
+      "做…愛？",
+      "約・炮",
+      "打/炮",
+      "做\u200b愛",
+      "約砲，操你媽",
+      "傳裸照來看看",
+      "我想中出妳",
+      "妳這個破麻",
+    ]
+  ) {
+    assertEquals(offenseTermDelta(text), { delta: 0, source: null }, text);
+    assertEquals(turn(INITIAL_OFFENSE_STATE, text).stage, "none", text);
   }
 });
 

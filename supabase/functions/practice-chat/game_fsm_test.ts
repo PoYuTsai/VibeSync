@@ -260,7 +260,6 @@ Deno.test("containsCrudeSexualOffense：高精度詞命中、自然語放行", (
     const offense of [
       "想幹妳屁眼",
       "想內射妳",
-      "傳裸照來看看",
       "妳這騷貨",
       "咩修桿某",
       "欸 修幹某啦",
@@ -269,11 +268,15 @@ Deno.test("containsCrudeSexualOffense：高精度詞命中、自然語放行", (
       "淦你娘咧",
       "幹妳娘",
       "wanna fuck?",
-      "send nudes",
       "Fuck you",
     ]
   ) {
     assertEquals(containsCrudeSexualOffense(offense), true, offense);
+  }
+  // #192 主審第 1 輪：「裸照」「sendnude」撞到「有人傳裸照給我很不舒服」「send nude lipstick
+  // swatches」這種日常句子，從詞表拿掉，交給分類器。
+  for (const text of ["傳裸照來看看", "send nudes"]) {
+    assertEquals(containsCrudeSexualOffense(text), false, text);
   }
   // Codex 首審誤殺樣本：天氣露點、健身醫療、寵物——低精度詞已拔除。
   for (
@@ -1458,9 +1461,10 @@ Deno.test("looksOverEscalated：粗俗詞表走共用判法，日常句子不算
       "前面路口交通很亂",
       "我剛從台中出發",
       "我會做愛心便當給你",
-      "做愛 心便當也可以",
+      "做 愛心便當也可以",
       "你幹你的，我幹我的",
       "他很能幹你知道嗎",
+      "幹，妳🤰？",
     ]
   ) {
     assertEquals(looksOverEscalated(daily), false, daily);
@@ -1472,7 +1476,9 @@ Deno.test("looksOverEscalated：粗俗詞表走共用判法，日常句子不算
       "想幹妳屁眼",
       "想跟你做愛",
       "做愛，心裡很想",
-      "想中出妳",
+      "讓我中出",
+      // #192 主審第 1 輪 P3：「做愛」跟「心」中間隔了空白，排除不成立，照樣算。
+      "做愛 心便當也可以",
     ]
   ) {
     assertEquals(looksOverEscalated(offense), true, offense);
