@@ -100,17 +100,20 @@ class PracticePendingHint {
 /// billable Hint 前，寫入失敗必須可被 controller 觀察並中止 dispatch，
 /// 否則 process kill 後無法用同一 id replay，可能重複扣費。
 ///
-/// 一個帳號、一場、一個回合只有一格，也只有 [save] 會寫它（#173 主審第 2 輪根因二與新增 P1）：
+/// 一個帳號、一場、一個回合只有一格，也只有 [save] 會把 id 寫進去（#173 主審第 2 輪根因二與新增 P1）：
 /// - 帳號是格子的一部分：換人登入寫不到、也清不到上一個帳號的那一格。
 /// - 每次寫入都帶新的 [PracticePendingHint.writeToken]；[clearFor] 帶著憑證時只清得到自己寫的那一筆。
-/// - 舊版不分帳號的紀錄只讀不寫、也不清（還不知道是誰的，原件留著），只有全域 [clear] 會清。
+/// - 舊版不分帳號的紀錄只讀不寫、也不清（還不知道是誰的，原件留著），只有全域 [clear] 會清。這一格
+///   清掉時舊版還留著同一場同一回合的紀錄，就改記「舊版處理過了」，之後不再退回舊版（#173 主審第 3 輪
+///   P2）。
 abstract class PracticePendingHintStore {
   /// 最近一次 [save] 的那筆（記憶體版本記得；正式版本只回舊版「最近一筆」的原件）。只給測試與
   /// 診斷用，正式讀取一律用 [loadFor]。
   PracticePendingHint? load();
 
   /// [ownerId] 這個帳號在這一場這一回合的在途快照。這一格沒有時退回舊版不分帳號的紀錄（只讀；
-  /// 能不能給這個帳號用，由呼叫端看 [PracticePendingHint.belongsTo]）。無資料或損毀回 null。
+  /// 能不能給這個帳號用，由呼叫端看 [PracticePendingHint.belongsTo]）；這一格記著舊版處理過了就不退回。
+  /// 無資料或損毀回 null。
   PracticePendingHint? loadFor({
     required String sessionId,
     required int aiCount,
@@ -128,7 +131,7 @@ abstract class PracticePendingHintStore {
   /// - [writeToken] 是 null：只給「這個 id 的結果已經存好」的情形用（例如接回時看到存好的提示），
   ///   同一個 id 不管誰寫的都可以清。
   ///
-  /// 舊版不分帳號的紀錄一律不動。
+  /// 舊版不分帳號的紀錄一律不動；舊版還留著同一場同一回合的紀錄時，這一格改記「舊版處理過了」，不刪。
   Future<void> clearFor({
     required String sessionId,
     required int aiCount,
@@ -260,28 +263,29 @@ class HivePracticePendingHintStore implements PracticePendingHintStore {
   }) {
     try {
       final box = _openBox();
-      final current = _decode(box.get(storageKeyFor(
+      final raw = box.get(storageKeyFor(
         ownerId: ownerId,
         sessionId: sessionId,
         aiCount: aiCount,
-      )));
+      ));
+      final current = _decode(raw);
       if (_matches(current, sessionId: sessionId, aiCount: aiCount) &&
           current!.ownerId == ownerId) {
         return current;
       }
+      // 這個帳號在這一場這一回合已經處理過舊版的紀錄：不再退回舊版（#173 主審第 3 輪 P2）。
+      if (_isLegacyHandled(
+        raw,
+        sessionId: sessionId,
+        aiCount: aiCount,
+        ownerId: ownerId,
+      )) {
+        return null;
+      }
 
       // 這一格沒有：舊版的分場鍵、再來是「最近一筆」，指紋吻合就給呼叫端判斷能不能用。只讀，原件
       // 不動；這個帳號沿用的話，寫的是自己的那一格。
-      for (final key in [
-        legacyStorageKeyFor(sessionId: sessionId, aiCount: aiCount),
-        storageKey,
-      ]) {
-        final legacy = _decode(box.get(key));
-        if (_matches(legacy, sessionId: sessionId, aiCount: aiCount)) {
-          return legacy;
-        }
-      }
-      return null;
+      return _legacyFor(box, sessionId: sessionId, aiCount: aiCount);
     } catch (_) {
       return null;
     }
@@ -341,9 +345,76 @@ class HivePracticePendingHintStore implements PracticePendingHintStore {
         return;
       }
       if (writeToken != null && current.writeToken != writeToken) return;
-      await box.delete(key);
+      // 舊版的原件留著（還不知道是誰的）。這一格一刪，下一次讀就退回舊版，又拿到這個帳號用過的舊 id，
+      // 伺服器重播第一份（#173 主審第 3 輪 P2）。舊版還留著這一場這一回合的紀錄，就把這一格改記成
+      // 「舊版處理過了」（一次 put），不刪。
+      if (_legacyFor(box, sessionId: sessionId, aiCount: aiCount) != null) {
+        await box.put(
+          key,
+          jsonEncode(_legacyHandledMarker(
+            sessionId: sessionId,
+            aiCount: aiCount,
+            ownerId: ownerId,
+          )),
+        );
+      } else {
+        await box.delete(key);
+      }
     } catch (_) {
       // 清不掉留下的是可以重播的紀錄：之後沿用同一個 id，伺服器重播，不會多扣。
+    }
+  }
+
+  /// 舊版不分帳號的紀錄：分場鍵、再來是「最近一筆」，場次與回合要對得上。
+  static PracticePendingHint? _legacyFor(
+    Box box, {
+    required String sessionId,
+    required int aiCount,
+  }) {
+    for (final key in [
+      legacyStorageKeyFor(sessionId: sessionId, aiCount: aiCount),
+      storageKey,
+    ]) {
+      final legacy = _decode(box.get(key));
+      if (_matches(legacy, sessionId: sessionId, aiCount: aiCount)) {
+        return legacy;
+      }
+    }
+    return null;
+  }
+
+  /// 「舊版處理過了」的記號（#173 主審第 3 輪 P2）：這個帳號在這一場這一回合用過（或拿到結果）之後，
+  /// 不再退回舊版的紀錄。沒有 requestId，任何讀法都不會把它當成可以沿用的 id。
+  static const String _legacyHandledField = 'legacyHandled';
+
+  static Map<String, dynamic> _legacyHandledMarker({
+    required String sessionId,
+    required int aiCount,
+    required String? ownerId,
+  }) =>
+      {
+        'sessionId': sessionId.trim(),
+        'aiCount': aiCount,
+        'owner': ownerId,
+        _legacyHandledField: true,
+      };
+
+  static bool _isLegacyHandled(
+    dynamic raw, {
+    required String sessionId,
+    required int aiCount,
+    required String? ownerId,
+  }) {
+    if (raw is! String) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map &&
+          decoded[_legacyHandledField] == true &&
+          decoded['sessionId'] == sessionId.trim() &&
+          decoded['aiCount'] == aiCount &&
+          decoded['owner'] == ownerId;
+    } catch (_) {
+      return false;
     }
   }
 

@@ -610,6 +610,79 @@ void main() {
       );
     });
 
+    test('沿用過舊版之後清掉自己那一格：改記「舊版處理過了」，不再退回舊版；別的帳號照舊讀得到（#173 主審第 3 輪 P2）',
+        () async {
+      final store = HivePracticePendingHintStore(() => box);
+      final legacyKey = HivePracticePendingHintStore.legacyStorageKeyFor(
+        sessionId: 'sess-1',
+        aiCount: 3,
+      );
+      final legacyRaw = jsonEncode(samplePending().toJson());
+      await box.put(legacyKey, legacyRaw);
+      await box.put(HivePracticePendingHintStore.storageKey, legacyRaw);
+      final keyA = HivePracticePendingHintStore.storageKeyFor(
+        ownerId: 'user-a',
+        sessionId: 'sess-1',
+        aiCount: 3,
+      );
+      PracticePendingHint? loadA() =>
+          store.loadFor(sessionId: 'sess-1', aiCount: 3, ownerId: 'user-a');
+      Future<void> clearA(String requestId, String? token) => store.clearFor(
+            sessionId: 'sess-1',
+            aiCount: 3,
+            ownerId: 'user-a',
+            requestId: requestId,
+            writeToken: token,
+          );
+
+      // A 沿用舊版的 id，拿到結果之後清自己那一格。
+      await store.save(ofOwner('user-a', 'req-abc', 'tok-a'));
+      await clearA('req-abc', 'tok-a');
+      expect(box.get(keyA), isNotNull, reason: '改記成舊版處理過了，不刪');
+      expect(loadA(), isNull, reason: '不再退回舊版');
+      // 舊版原件不動；別的帳號照舊讀得到（能不能用由呼叫端判斷）。
+      expect(box.get(legacyKey), legacyRaw);
+      expect(box.get(HivePracticePendingHintStore.storageKey), legacyRaw);
+      expect(
+        store
+            .loadFor(sessionId: 'sess-1', aiCount: 3, ownerId: 'user-b')
+            ?.requestId,
+        'req-abc',
+      );
+
+      // 記號清不掉：不帶憑證清同一個 id、帶別的憑證，都不動。
+      await clearA('req-abc', null);
+      await clearA('req-abc', 'tok-other');
+      expect(box.get(keyA), isNotNull);
+      expect(loadA(), isNull);
+
+      // 之後按的新 id 照常寫進去、讀得到；清掉時舊版還在，又記回「處理過了」。
+      await store.save(ofOwner('user-a', 'req-m', 'tok-m'));
+      expect(loadA()?.requestId, 'req-m');
+      await clearA('req-m', 'tok-m');
+      expect(loadA(), isNull);
+
+      // 只剩舊版「最近一筆」也一樣。
+      await box.delete(legacyKey);
+      await store.save(ofOwner('user-a', 'req-n', 'tok-n'));
+      await clearA('req-n', 'tok-n');
+      expect(box.get(keyA), isNotNull);
+      expect(loadA(), isNull);
+
+      // 舊版的紀錄是別的回合的，或已經沒了（例如登出清掉）：清自己那一格就是真的刪。
+      await box.put(
+        HivePracticePendingHintStore.storageKey,
+        jsonEncode(const PracticePendingHint(
+          sessionId: 'sess-1',
+          aiCount: 4,
+          requestId: 'req-other-turn',
+        ).toJson()),
+      );
+      await store.save(ofOwner('user-a', 'req-o', 'tok-o'));
+      await clearA('req-o', 'tok-o');
+      expect(box.get(keyA), isNull);
+    });
+
     test('舊版「最近一筆」：分場鍵沒有時退回它；指紋不合不給', () async {
       final store = HivePracticePendingHintStore(() => box);
       await box.put(

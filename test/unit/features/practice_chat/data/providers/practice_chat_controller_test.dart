@@ -10856,16 +10856,89 @@ void main() {
         expect(api.formalHintRequestIds, ['legacy-req', 'legacy-req']);
         await pumpEventQueue();
         expect(box.get(legacyKey), legacyRaw);
+        // 這一格沒刪，改記「舊版處理過了」：之後不再退回舊版（#173 主審第 3 輪 P2）。
         expect(
-          box.get(HivePracticePendingHintStore.storageKeyFor(
-            ownerId: 'user-a',
-            sessionId: sessionId,
-            aiCount: 1,
-          )),
+          store.loadFor(sessionId: sessionId, aiCount: 1, ownerId: 'user-a'),
           isNull,
         );
         await back.requestHint();
         expect(api.formalHintRequestIds.last, isNot('legacy-req'));
+      });
+
+      test('從舊版升級：沿用過的舊 id 不再拿回來；同一回合第三次按、App 重開再按都是新的 id（#173 主審第 3 輪 P2）',
+          () async {
+        final box = await Hive.openBox(
+            'pending_hint_ctrl_${DateTime.now().microsecondsSinceEpoch}');
+        addTearDown(box.deleteFromDisk);
+        final store = HivePracticePendingHintStore(() => box);
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          currentOwner: () => 'user-a',
+        );
+        final sessionId = c.currentState.sessionId;
+        c.dispose();
+        await box.delete(HivePracticePendingHintStore.storageKeyFor(
+          ownerId: 'user-a',
+          sessionId: sessionId,
+          aiCount: 1,
+        ));
+        // 更新前的 App 寫的：分場鍵與「最近一筆」都有這一場這一回合的 id。
+        final legacyKey = HivePracticePendingHintStore.legacyStorageKeyFor(
+          sessionId: sessionId,
+          aiCount: 1,
+        );
+        final legacyRaw = jsonEncode(PracticePendingHint(
+          sessionId: sessionId,
+          aiCount: 1,
+          requestId: 'legacy-req',
+        ).toJson());
+        await box.put(legacyKey, legacyRaw);
+        await box.put(HivePracticePendingHintStore.storageKey, legacyRaw);
+
+        final back = makeControllerFrom(
+          repo.getById(sessionId)!,
+          pendingHintStore: store,
+          currentOwner: () => 'user-a',
+        );
+        api.hintHandler = (_, {profile}) async =>
+            hintResult(requestId: api.lastHintRequestId);
+        // 第一次沿用舊 id（伺服器可能已經扣了，重播）。
+        await back.requestHint();
+        expect(api.formalHintRequestIds, ['legacy-req']);
+        await pumpEventQueue();
+        // 第二次換新的 id。
+        await back.requestHint();
+        final second = api.formalHintRequestIds.last;
+        expect(second, isNot('legacy-req'));
+        await pumpEventQueue();
+        // 第二份也成功之後再按第三次：不會又選回舊 id、重播第一份。
+        await back.requestHint();
+        expect(api.formalHintRequestIds, hasLength(3));
+        expect(api.formalHintRequestIds.last, isNot('legacy-req'));
+        expect(api.formalHintRequestIds.last, isNot(second));
+        await pumpEventQueue();
+        back.dispose();
+
+        // App 重開（新的控制器）再按：一樣不退回舊 id；這一發逾時，重試沿用它自己的 id。
+        final reopened = makeControllerFrom(
+          repo.getById(sessionId)!,
+          pendingHintStore: store,
+          currentOwner: () => 'user-a',
+        );
+        api.hintHandler =
+            (_, {profile}) async => throw TimeoutException('timeout');
+        await reopened.requestHint();
+        final afterReopen = api.formalHintRequestIds.last;
+        expect(api.formalHintRequestIds, hasLength(4));
+        expect(afterReopen, isNot('legacy-req'));
+        api.hintHandler = (_, {profile}) async =>
+            hintResult(requestId: api.lastHintRequestId);
+        await reopened.requestHint();
+        expect(api.formalHintRequestIds, hasLength(5));
+        expect(api.formalHintRequestIds.last, afterReopen);
+        // 舊版原件一直沒動。
+        expect(box.get(legacyKey), legacyRaw);
+        expect(box.get(HivePracticePendingHintStore.storageKey), legacyRaw);
       });
     });
 
