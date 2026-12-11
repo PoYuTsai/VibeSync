@@ -11,6 +11,8 @@ import 'package:hive_ce/hive_ce.dart' show Box;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_game_intro_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
@@ -80,9 +82,15 @@ class _QuoteApi extends PracticeChatApiService {
   /// 下一次送出失敗（她沒回）。
   bool failNextSend = false;
 
-  /// 正式按提示：記下帶的引用，停在半路直到測試放行。
+  /// 正式按提示：記下帶的引用，停在半路直到測試放行（測試可以換一個新的）。
   final hints = <({String? quotedRef, bool quotedFresh})>[];
-  final hintGate = Completer<PracticeHintResult>();
+  Completer<PracticeHintResult> hintGate = Completer<PracticeHintResult>();
+
+  /// 正式按提示帶的 id（同一個 id 伺服器重播、不另扣）。
+  final hintRequestIds = <String?>[];
+
+  /// 預先產生的提示（新手模式她回了之後）：記下 id，伺服器收到就好。
+  final prefetchRequestIds = <String>[];
 
   @override
   Future<PracticeChatReply> sendMessage({
@@ -135,7 +143,26 @@ class _QuoteApi extends PracticeChatApiService {
     bool quotedMomentFresh = false,
   }) {
     hints.add((quotedRef: quotedMomentRef, quotedFresh: quotedMomentFresh));
+    hintRequestIds.add(requestId);
     return hintGate.future;
+  }
+
+  @override
+  Future<void> prefetchHint({
+    required String sessionId,
+    required String requestId,
+    required PracticeProfileDto profile,
+    required List<PracticeTurnDto> turns,
+    int roundIndex = 1,
+    String? visiblePracticeThreadId,
+    String? memorySummary,
+    PracticePartnerState? continuationPartnerState,
+    int? expectedAiCount,
+    PracticeLearningMode practiceMode = PracticeLearningMode.beginner,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
+  }) async {
+    prefetchRequestIds.add(requestId);
   }
 
   @override
@@ -170,12 +197,39 @@ class _CollectionStandIn extends ConsumerWidget {
 const _girlId = 'practice_girl_010'; // R 卡 Lily
 const _srGirlId = 'practice_girl_004'; // SR 卡 Mia：可以玩 Game
 
-PracticeChatQuote _quoteOf(String profileId) => PracticeChatQuote(
-      postKey: 'g:$profileId:2026-12-07:0',
+PracticeChatQuote _quoteOf(
+  String profileId, {
+  int slot = 0,
+  String body = '騎車回家一路都是橘色的天空，今天的夕陽好美',
+}) =>
+    PracticeChatQuote(
+      postKey: 'g:$profileId:2026-12-07:$slot',
       profileId: profileId,
-      body: '騎車回家一路都是橘色的天空，今天的夕陽好美',
+      body: body,
       postedAt: DateTime.now().subtract(const Duration(hours: 3)),
     );
+
+/// 伺服器產生的提示（品質版本對得上，畫面才會顯示、才存得成可還原的）。
+const _hintResult = PracticeHintResult(
+  replies: [
+    PracticeHintReply(
+      type: PracticeHintReplyType.warmUp,
+      label: '暖',
+      text: '這是在哪裡拍的？好美',
+      decision: PracticeHintDecision(
+        phase: '建立互動',
+        targetVariable: '投入感',
+        move: '承接她的貼文並邀請她多說一點',
+        rationale: '讓她有容易接的具體方向',
+        inviteRoute: 'hold',
+      ),
+    ),
+  ],
+  coaching: '先接她的夕陽',
+  costDeducted: 1,
+  hintUsedCount: 1,
+  qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+);
 
 PracticeSession _sessionWith({
   required String id,
@@ -247,14 +301,19 @@ void main() {
     WidgetTester tester, {
     String profileId = _girlId,
     PracticeChatQuote? quote,
+    PracticeChatQuote? secondQuote,
     String tier = SubscriptionTierHelper.free,
     bool underCollection = false,
     bool? Function()? circleDmQuote,
+    PracticePendingHintStore? pendingHintStore,
+    PracticeAppliedHintStore? appliedHintStore,
   }) async {
     controller = PracticeChatController(
       api: api,
       repository: repo,
       circleDmQuote: circleDmQuote,
+      pendingHintStore: pendingHintStore,
+      appliedHintStore: appliedHintStore,
     );
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -270,6 +329,12 @@ void main() {
           path: '/chat-quote',
           builder: (_, __) =>
               PracticeChatScreen(startProfileId: profileId, quote: quote),
+        ),
+        // 同一位的另一則貼文按 ✈︎ 進來。
+        GoRoute(
+          path: '/chat-quote-2',
+          builder: (_, __) =>
+              PracticeChatScreen(startProfileId: profileId, quote: secondQuote),
         ),
         GoRoute(
           path: '/chat',
@@ -1043,6 +1108,83 @@ void main() {
       expect(controller.currentState.sessionId, 'open-1');
       expect(controller.currentState.pendingQuote, isNull);
       expect(find.byKey(_bar), findsNothing);
+    });
+
+    testWidgets(
+        '回過貼文 A、按提示後退回圖鑑，提示晚到：不顯示、不存成可還原；從貼文 B 接回也看不到 A 的提示，'
+        '再按沿用同一個 id、不另扣（#173 主審第 3 輪 P1）', (tester) async {
+      repo = _MemoryPracticeSessionRepository([
+        _sessionWith(id: 'open-1', practiceMode: 'beginner'),
+      ]);
+      api.aiCount['open-1'] = 1;
+      // 在測試裡面建：放行之後 pumpAndSettle 推得動（setUp 建的那個要等真的時間）。
+      api.hintGate = Completer<PracticeHintResult>();
+      final pendingHints = InMemoryPracticePendingHintStore();
+      final appliedHints = InMemoryPracticeAppliedHintStore();
+      final quoteA = _quoteOf(_girlId);
+      final quoteB = _quoteOf(_girlId, slot: 1, body: '下雨了，今天想窩在家');
+      await pumpScreen(
+        tester,
+        quote: quoteA,
+        secondQuote: quoteB,
+        underCollection: true,
+        pendingHintStore: pendingHints,
+        appliedHintStore: appliedHints,
+      );
+
+      unawaited(router.push('/chat-quote'));
+      await tester.pumpAndSettle();
+      expect(controller.currentState.sessionId, 'open-1');
+      await send(tester, '這是在哪裡拍的');
+      expect(api.sends.single.quotedRef, quoteA.postKey);
+      expect(controller.currentState.aiReplyCount, 2);
+
+      final hintButton = find.byKey(const ValueKey('practice-hint-button'));
+      await tester.ensureVisible(hintButton);
+      await tester.tap(hintButton);
+      await tester.pump();
+      expect(controller.currentState.isHintLoading, isTrue);
+      // 回過那則貼文之後，這一發帶著貼文 A（不是 fresh）。
+      expect(api.hints.single, (quotedRef: quoteA.postKey, quotedFresh: false));
+      final id = api.hintRequestIds.single;
+      expect(id, isNotNull);
+
+      // 退回圖鑑：圖鑑一直看著 controller，它不會收掉。
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(controller.mounted, isTrue);
+
+      api.hintGate.complete(_hintResult);
+      await tester.pumpAndSettle();
+      expect(controller.currentState.isHintLoading, isFalse);
+      expect(controller.currentState.hintReplies, isEmpty);
+      expect(appliedHints.load('open-1')?.latestHint, isNull);
+      expect(
+        pendingHints
+            .loadFor(sessionId: 'open-1', aiCount: 2, ownerId: null)
+            ?.requestId,
+        id,
+      );
+
+      // 從貼文 B 接回同一場：看不到 A 的那份提示。
+      unawaited(router.push('/chat-quote-2'));
+      await tester.pumpAndSettle();
+      expect(controller.currentState.sessionId, 'open-1');
+      expect(find.byKey(_bar), findsOneWidget);
+      expect(controller.currentState.hintReplies, isEmpty);
+      expect(find.byKey(const ValueKey('practice-hint-reply-0')), findsNothing);
+
+      // 再按：沿用同一個 id（伺服器重播存好的那一份、不另扣），這次顯示、存成可還原的。
+      await tester.ensureVisible(hintButton);
+      await tester.tap(hintButton);
+      await tester.pumpAndSettle();
+      expect(api.hintRequestIds, [id, id]);
+      expect(controller.currentState.hintReplies, isNotEmpty);
+      expect(
+        find.byKey(const ValueKey('practice-hint-reply-0')),
+        findsOneWidget,
+      );
+      expect(appliedHints.load('open-1')?.latestHint?.requestId, id);
     });
   });
 

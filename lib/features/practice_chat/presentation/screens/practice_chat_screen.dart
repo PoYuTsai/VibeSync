@@ -101,6 +101,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 帶引用進來時接手引用的 controller：這一頁離開時請它丟掉還沒送出的引用。
   PracticeChatController? _quoteController;
 
+  /// 這一頁正式按提示時的 controller：這一頁離開時告訴它（[PracticeChatController.leaveChatPage]）。
+  PracticeChatController? _hintController;
+
   @override
   void initState() {
     super.initState();
@@ -198,6 +201,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     if (quoteController != null) {
       scheduleMicrotask(() => quoteController.leaveCircleQuote(this));
     }
+    // 這一頁按的提示還在路上：帶著引用的那一發回來不再顯示（#173 主審第 3 輪 P1）。只改 controller
+    // 自己的欄位、不動 state，這裡直接叫。
+    _hintController?.leaveChatPage(this);
     _controller.dispose();
     _inputFocusNode.dispose();
     _scrollController.dispose();
@@ -378,7 +384,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   Future<void> _requestHint() async {
     _inputFocusNode.unfocus();
     if (!await _ensurePracticeConsent()) return;
-    ref.read(practiceChatControllerProvider.notifier).requestHint();
+    final controller = ref.read(practiceChatControllerProvider.notifier);
+    _hintController = controller;
+    controller.requestHint(page: this);
   }
 
   Future<void> _endPractice() async {

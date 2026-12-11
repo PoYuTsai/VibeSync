@@ -10260,6 +10260,161 @@ void main() {
         expect(back.currentState.hintReplies.first.hintRequestId, id);
       });
 
+      // 聊天頁離開了、控制器還活著（圖鑑一直看著它）：正式的路徑見 practice_chat_quote_screen_test 的
+      // 「圖鑑一直看著 controller」（#173 主審第 3 輪 P1）。
+      test(
+          '帶引用、按提示的那一頁離開了（控制器還活著）：晚到的結果不顯示、不存成可還原，在途 id 留著；'
+          '從貼文 B 接回也不冒出來，再按沿用同一個 id（#173 主審第 3 輪 P1）', () async {
+        final store = InMemoryPracticePendingHintStore();
+        final applied = InMemoryPracticeAppliedHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          appliedHintStore: applied,
+          quoteBeforeFirstSend: quote,
+        );
+        final sessionId = c.currentState.sessionId;
+        final syncedBefore = List.of(synced);
+        final page = Object();
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+        final hinting = c.requestHint(page: page);
+        await pumpEventQueue();
+        final id = api.formalHintRequestIds.single;
+        c.leaveChatPage(page);
+        inFlight.complete(hintResult(requestId: id));
+        await hinting;
+
+        expect(c.mounted, isTrue);
+        expect(c.currentState.isHintLoading, isFalse);
+        expect(c.currentState.hintReplies, isEmpty);
+        expect(applied.load(sessionId)?.latestHint, isNull);
+        expect(
+          store
+              .loadFor(sessionId: sessionId, aiCount: 1, ownerId: null)
+              ?.requestId,
+          id,
+        );
+        expect(synced, syncedBefore);
+
+        final quoteB = quoteOf(girlId, slot: 1, body: '下雨了');
+        expect(
+          c.openFromCircleQuote(profileId: girlId, quote: quoteB, isPaid: false),
+          PracticeCircleQuoteOpen.resumed,
+        );
+        expect(c.currentState.sessionId, sessionId);
+        expect(c.currentState.hintReplies, isEmpty);
+
+        api.hintHandler = (_, {profile}) async => hintResult(requestId: id);
+        await c.requestHint();
+        expect(api.formalHintRequestIds, [id, id]);
+        expect(c.currentState.hintReplies, isNotEmpty);
+      });
+
+      test('離開的不是按提示的那一頁（例如上面又開的一頁先關了）：照常顯示、存成可還原', () async {
+        final store = InMemoryPracticePendingHintStore();
+        final applied = InMemoryPracticeAppliedHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          appliedHintStore: applied,
+          quoteBeforeFirstSend: quote,
+        );
+        final sessionId = c.currentState.sessionId;
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+        final hinting = c.requestHint(page: Object());
+        await pumpEventQueue();
+        final id = api.formalHintRequestIds.single;
+        c.leaveChatPage(Object());
+        inFlight.complete(hintResult(requestId: id));
+        await hinting;
+
+        expect(c.currentState.hintReplies, isNotEmpty);
+        expect(applied.load(sessionId)?.latestHint?.requestId, id);
+        expect(
+          store.loadFor(sessionId: sessionId, aiCount: 1, ownerId: null),
+          isNull,
+        );
+      });
+
+      test('沒帶引用、按提示的那一頁離開了：照 main，晚到的結果照常填進來、存成可還原', () async {
+        final store = InMemoryPracticePendingHintStore();
+        final applied = InMemoryPracticeAppliedHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          appliedHintStore: applied,
+        );
+        final sessionId = c.currentState.sessionId;
+        final page = Object();
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+        final hinting = c.requestHint(page: page);
+        await pumpEventQueue();
+        final id = api.formalHintRequestIds.single;
+        c.leaveChatPage(page);
+        inFlight.complete(hintResult(requestId: id));
+        await hinting;
+
+        expect(c.currentState.hintReplies, isNotEmpty);
+        expect(applied.load(sessionId)?.latestHint?.requestId, id);
+        expect(
+          store.loadFor(sessionId: sessionId, aiCount: 1, ownerId: null),
+          isNull,
+        );
+      });
+
+      test(
+          '已經顯示過的提示照舊：同一輪再按、還沒回來就離開，先前那份仍可還原；'
+          '再按沿用第二發的 id（#173 主審第 3 輪 P1）', () async {
+        final store = InMemoryPracticePendingHintStore();
+        final applied = InMemoryPracticeAppliedHintStore();
+        final c = await beginnerWithReply(
+          pendingHintStore: store,
+          appliedHintStore: applied,
+          quoteBeforeFirstSend: quote,
+        );
+        final sessionId = c.currentState.sessionId;
+        final page = Object();
+        api.hintHandler = (_, {profile}) async => hintResult();
+        await c.requestHint(page: page);
+        final first = api.formalHintRequestIds.single;
+        expect(c.currentState.hintReplies, isNotEmpty);
+        expect(applied.load(sessionId)?.latestHint?.requestId, first);
+
+        final inFlight = Completer<PracticeHintResult>();
+        api.hintHandler = (_, {profile}) => inFlight.future;
+        final hinting = c.requestHint(page: page);
+        await pumpEventQueue();
+        final second = api.formalHintRequestIds.last;
+        expect(second, isNot(first));
+        c.leaveChatPage(page);
+        inFlight.complete(hintResult(hintUsedCount: 2, requestId: second));
+        await hinting;
+
+        expect(c.currentState.hintReplies, isEmpty);
+        expect(applied.load(sessionId)?.latestHint?.requestId, first);
+        expect(
+          store
+              .loadFor(sessionId: sessionId, aiCount: 1, ownerId: null)
+              ?.requestId,
+          second,
+        );
+
+        // 重建控制器接回：先前顯示過的那份還原出來；再按沿用第二發的 id。
+        c.dispose();
+        final back = makeControllerFrom(
+          repo.getById(sessionId)!,
+          pendingHintStore: store,
+          appliedHintStore: applied,
+        );
+        expect(back.currentState.hintUsedCount, 1);
+        expect(back.currentState.hintReplies, isNotEmpty);
+        api.hintHandler = (_, {profile}) async =>
+            hintResult(hintUsedCount: 2, requestId: second);
+        await back.requestHint();
+        expect(api.formalHintRequestIds, [first, second, second]);
+        expect(back.currentState.hintUsedCount, 2);
+      });
+
       test('要顯示的提示先填進畫面、存好才放掉轉圈：存檔的這段時間不能送出、拆解或再按', () async {
         final store = InMemoryPracticePendingHintStore();
         final applied = _BlockingPracticeAppliedHintStore();

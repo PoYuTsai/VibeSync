@@ -1906,6 +1906,22 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     state = state.copyWith(pendingQuote: null, quoteStartsNewSegment: false);
   }
 
+  /// 正式按提示的那一頁（[requestHint] 的 `page`）：那一頁離開時（[leaveChatPage]）認得出來。
+  Object? _hintRequestPage;
+
+  /// 按提示的那一頁離開過幾次（[leaveChatPage]）。
+  int _hintPageLeaves = 0;
+
+  /// 聊天頁離開了（#173 主審第 3 輪 P1）。圖鑑一直看著這個控制器，離開聊天它也不會收掉，所以要自己
+  /// 記：這一頁按的、還在路上的提示，帶著引用的那一發回來不再顯示、不存成可還原的，在途 id 留著（記憶體
+  /// 與手機都留），回到同一場同一輪再按沿用這個 id，伺服器重播、不另扣。已經顯示過的提示照舊。沒帶引用
+  /// 的照 main：控制器收掉時晚到的那一份也是存成可還原、接回時出現。
+  void leaveChatPage(Object page) {
+    if (!identical(_hintRequestPage, page)) return;
+    _hintRequestPage = null;
+    _hintPageLeaves++;
+  }
+
   /// 同一場同一則不重複出卡（9.2 第 6 點）：這一場已經回過這則就不再掛引用列。
   void _attachPendingQuote(PracticeChatQuote? quote) {
     if (quote == null || quote.profileId != state.girl?.profileId) return;
@@ -2896,7 +2912,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   }
 
   /// 結束練習，請伺服器產一張教練拆解卡（同場不另扣額度）。
-  Future<void> requestHint() async {
+  /// [page] 是按提示的那一頁（聊天頁傳自己）：那一頁離開了，見 [leaveChatPage]。
+  Future<void> requestHint({Object? page}) async {
     if (!state.canRequestHint) return;
     if (_hintRequiresConversationAdvance) {
       state = state.copyWith(
@@ -2919,12 +2936,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     final intentAppliedHintTurns = _serializedAppliedHintTurns();
     final intentQuote = _hintQuoteFor(intentState);
     final intentOwner = _ownerSafely();
+    _hintRequestPage = page;
+    final intentPageLeaves = _hintPageLeaves;
     // 按提示之後從別則貼文接回同一場、帶引用的那一頁離開，或換了帳號：同一場同一輪也一樣，
     // 這一發已經不是現在畫面上要的（#173 主審第 1 輪 P1）。只換入口、引用沒變（例如又從同一則
-    // 貼文進來）照常：結果跟畫面上掛的是同一則。
+    // 貼文進來）照常：結果跟畫面上掛的是同一則。帶著引用、按提示的那一頁已經離開的也一樣，
+    // 就算之後沒有別的入口接手（#173 主審第 3 輪 P1，[leaveChatPage]）。
     bool intentQuoteAndOwnerCurrent() =>
         _hintQuoteFor(state).identity == intentQuote.identity &&
-        _ownerSafely() == intentOwner;
+        _ownerSafely() == intentOwner &&
+        (intentQuote.identity == null || _hintPageLeaves == intentPageLeaves);
     final flight = _hintPrefetchFlight?.pending.sessionId == intentSessionId
         ? _hintPrefetchFlight
         : null;
