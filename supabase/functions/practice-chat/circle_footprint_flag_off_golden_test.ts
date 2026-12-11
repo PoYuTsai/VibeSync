@@ -18,8 +18,10 @@
 //
 // ── 唯一遮掉的欄位 ──────────────────────────────────────────────────────
 // 用真實時鐘（`performance.now()`）量的耗時：教練提示與拆解卡的 `totalDurationMs`、`latency_ms`、
-// `attemptDurationMs`，以及 standard 精簡分類器的 `standardClassifierDurationMs`。這四個欄位的毫秒數
-// 先換成 "<ms>" 再算 digest；其餘的時間都用 fake 的固定時鐘，本來就不會變。
+// `attemptDurationMs`，以及 standard 精簡分類器的 `standardClassifierDurationMs`。只在 `TIMING_PATHS`
+// 列的「哪一種事件的哪一個欄位」上，把非負整數毫秒換成 "<ms>" 再算 digest（#179）：別的事件或別的路徑
+// 上同名的欄位照原值比；路徑上的值不是非負整數（例如被改成字串 "<ms>"）就直接失敗。其餘的時間都用 fake
+// 的固定時鐘，本來就不會變。
 // 本機跑得快時這些耗時常常剛好一樣，漏遮了也照樣過，要到比較慢的 CI 才對不上（第 1 輪的修正推上去時，
 // 就是漏了 `standardClassifierDurationMs`）。所以每一案另外在「時鐘變慢」下再跑一次，結果要跟固定答案
 // 一樣：漏遮的耗時在本機就會被抓到。
@@ -41,7 +43,10 @@
 // **這支抓到差異時要改的是程式，不是固定答案。** 只有跟足跡無關的正當 production 改動落地（例如 chat
 // 的 prompt 或 log 改了）時，才照上面的程序在那個改動之後的 main 上重印，並在這裡記一筆。
 
-import { assertEquals } from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import {
+  assertEquals,
+  assertThrows,
+} from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   chatBody,
   debriefBody,
@@ -280,15 +285,65 @@ function cases(): GoldenCase[] {
   ];
 }
 
-function maskTimings(text: string): string {
-  return text.replace(
-    /"(totalDurationMs|latency_ms|attemptDurationMs|standardClassifierDurationMs)":\d+/g,
-    '"$1":"<ms>"',
-  );
+/**
+ * 用真實時鐘量的耗時出現在哪一種事件的哪一個欄位（#179）。只在這些路徑上遮：別的事件或別的路徑上
+ * 同名的欄位照原值進 digest，變了照樣對不上。路徑上的值是 null 時不遮，照原樣比。
+ */
+const TIMING_PATHS: Readonly<Record<string, ReadonlyArray<readonly string[]>>> =
+  {
+    "log:practice_chat_succeeded": [[
+      "conversationAgency",
+      "standardClassifierDurationMs",
+    ]],
+    "log:practice_chat_generation_attempt": [["attemptDurationMs"]],
+    "log:practice_chat_generation_outcome": [["totalDurationMs"]],
+    "insert:ai_logs": [
+      ["values", "latency_ms"],
+      ["values", "request_body", "totalDurationMs"],
+    ],
+  };
+
+/**
+ * 把 `label` 這一種事件已知路徑上的耗時換成 "<ms>"。原值必須是非負整數毫秒，不是就直接失敗：
+ * 整數被誤改成字串 "<ms>" 時，換完的文字會跟遮過的一模一樣，只有在這裡擋得住。
+ * 內容要是 `JSON.stringify` 的標準輸出，遮完重組才不會順手改到別的位元組。
+ */
+function maskTimings(label: string, text: string): string {
+  const paths = TIMING_PATHS[label];
+  if (!paths) return text;
+  const parsed = JSON.parse(text);
+  assertEquals(JSON.stringify(parsed), text, `${label}：內容是標準 JSON`);
+  for (const path of paths) {
+    let parent: unknown = parsed;
+    for (const key of path.slice(0, -1)) {
+      parent = parent !== null && typeof parent === "object"
+        ? (parent as Record<string, unknown>)[key]
+        : undefined;
+    }
+    const key = path[path.length - 1];
+    if (
+      parent === null || typeof parent !== "object" ||
+      !Object.hasOwn(parent, key)
+    ) continue;
+    const record = parent as Record<string, unknown>;
+    const value = record[key];
+    if (value === null) continue;
+    if (
+      typeof value !== "number" || !Number.isSafeInteger(value) || value < 0
+    ) {
+      throw new Error(
+        `${label}：${path.join(".")} 應該是非負整數毫秒，實際是 ${
+          JSON.stringify(value)
+        }`,
+      );
+    }
+    record[key] = "<ms>";
+  }
+  return JSON.stringify(parsed);
 }
 
-async function digest(text: string): Promise<string> {
-  return (await sha256HexOf(maskTimings(text))).slice(0, 16);
+async function digest(label: string, text: string): Promise<string> {
+  return (await sha256HexOf(maskTimings(label, text))).slice(0, 16);
 }
 
 function logLabel(level: string, args: unknown[]): string {
@@ -354,7 +409,9 @@ async function sequence(c: GoldenCase): Promise<string[]> {
     });
   }
   return await Promise.all(
-    events.map(async ([label, payload]) => `${label} ${await digest(payload)}`),
+    events.map(async ([label, payload]) =>
+      `${label} ${await digest(label, payload)}`
+    ),
   );
 }
 
@@ -583,6 +640,96 @@ if (PRINT) {
       assertEquals(seq, GOLDEN[c.name]);
     });
   }
+
+  Deno.test("耗時遮罩只遮已知事件的已知路徑：同一種事件別的路徑、別種事件的同名欄位都照原值比", () => {
+    const succeeded = (agency: unknown, top: unknown) =>
+      JSON.stringify({
+        event: "practice_chat_succeeded",
+        standardClassifierDurationMs: top,
+        conversationAgency: agency,
+      });
+    assertEquals(
+      maskTimings(
+        "log:practice_chat_succeeded",
+        succeeded({ standardClassifierDurationMs: 7 }, 5),
+      ),
+      succeeded({ standardClassifierDurationMs: "<ms>" }, 5),
+    );
+    const aiLogs = (requestBody: Record<string, unknown>) =>
+      JSON.stringify({
+        table: "ai_logs",
+        values: { latency_ms: 81, request_body: requestBody },
+      });
+    assertEquals(
+      maskTimings(
+        "insert:ai_logs",
+        aiLogs({ totalDurationMs: 81, attemptDurationMs: 9, latency_ms: 4 }),
+      ),
+      JSON.stringify({
+        table: "ai_logs",
+        values: {
+          latency_ms: "<ms>",
+          request_body: {
+            totalDurationMs: "<ms>",
+            attemptDurationMs: 9,
+            latency_ms: 4,
+          },
+        },
+      }),
+    );
+    for (
+      const [label, text] of [
+        [
+          "rpc:commit_practice_chat_turn",
+          JSON.stringify({
+            fn: "commit_practice_chat_turn",
+            params: { latency_ms: 12, totalDurationMs: 3 },
+          }),
+        ],
+        [
+          "log:practice_chat_generation_outcome",
+          JSON.stringify({
+            event: "practice_chat_generation_outcome",
+            attemptDurationMs: 4,
+            totalDurationMs: null,
+          }),
+        ],
+        [
+          "response:200",
+          JSON.stringify({
+            headers: [],
+            body: '{"standardClassifierDurationMs":3,"latency_ms":2}',
+          }),
+        ],
+      ]
+    ) {
+      assertEquals(maskTimings(label, text), text, label);
+    }
+  });
+
+  Deno.test('耗時遮罩：已知路徑上不是非負整數就失敗（整數被改成字串 "<ms>" 也抓得到），內容不是標準 JSON 也失敗', () => {
+    for (const bad of ["<ms>", "12", -1, 1.5]) {
+      assertThrows(
+        () =>
+          maskTimings(
+            "log:practice_chat_generation_outcome",
+            JSON.stringify({
+              event: "practice_chat_generation_outcome",
+              totalDurationMs: bad,
+            }),
+          ),
+        Error,
+        "非負整數毫秒",
+        JSON.stringify(bad),
+      );
+    }
+    assertThrows(() =>
+      maskTimings(
+        "log:practice_chat_generation_attempt",
+        '{"event": "practice_chat_generation_attempt", "attemptDurationMs": 3}',
+      )
+    );
+  });
 
   Deno.test("時鐘變慢時，每一案的事件序列照樣跟固定答案一樣（耗時欄位都有遮）", async () => {
     for (const c of cases()) {
