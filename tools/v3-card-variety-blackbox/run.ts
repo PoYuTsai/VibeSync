@@ -24,7 +24,6 @@
 // 是整理過的紀錄，responses.jsonl 是每一筆付費回覆的原文（一到就寫，中途中止也在），
 // requests.jsonl 是送出與結算的流水。
 import {
-  estimateCostUsd,
   SONNET_5_5_PRICING,
 } from "../../supabase/functions/_shared/model_pricing.ts";
 import { sameOpeningCount } from "../../supabase/functions/analyze-chat/guide_v3/cards.ts";
@@ -41,6 +40,24 @@ import {
   toTurns,
 } from "../../supabase/functions/analyze-chat/guide_v3/turns.ts";
 import { CORPUS } from "../analyze-v2-blackbox/corpus.ts";
+import {
+  callAnthropic,
+  claimDir,
+  cleanApiKey,
+  createJournal,
+  createPaidGate,
+  isTokenCount,
+  jsonOrNull,
+  type ModelReply,
+  orStop,
+  permitCall,
+  redactor,
+  textOf,
+  UNUSABLE_STREAK_LIMIT,
+  unusableBreaker,
+  usageFrom,
+  writeAtomic,
+} from "../eval-kit/mod.ts";
 import { OUT_ROOT, tagDir } from "./out_dir.ts";
 import {
   loadQuestionSet,
@@ -53,9 +70,28 @@ import {
   type CallShape,
   estimatePlan,
   promptChars,
-  reservationUsd,
-  stopBeforeCall,
 } from "../v3-prev-round-blackbox/run.ts";
+
+// 付費閘門、流水、直接呼叫模型的共用部分搬到 tools/eval-kit；這裡照舊名字轉出，舊的 import 不用改。
+export {
+  claimDir,
+  cleanApiKey,
+  createJournal,
+  orStop,
+  permitCall,
+  redactor,
+  usageFrom,
+  writeAtomic,
+};
+export type JudgeReply = ModelReply;
+/// 評審一次最多等這麼久（含讀完內容）。
+export const JUDGE_TIMEOUT_MS = 120_000;
+/// 打一次評審（＝eval-kit 的 callAnthropic）。
+export const fetchJudge = callAnthropic;
+/// 評審連續幾組都沒有分數就整批停。以組計：一組裡一次有效一次無效也算沒有分數（工具主審第 1 輪 P2）。
+export const JUDGE_UNSCORED_LIMIT = UNUSABLE_STREAK_LIMIT;
+export const judgeBreaker = (): (scored: boolean) => boolean =>
+  unusableBreaker(JUDGE_UNSCORED_LIMIT);
 
 export const MODEL = "claude-sonnet-5-5";
 /// 評審固定 Sonnet 5：兩邊用同一把尺，也不跟寫卡同模型。
@@ -1028,31 +1064,6 @@ function headersWithoutLength(headers: Headers): Headers {
   return out;
 }
 
-/// 模型回的 token 數：有限的非負數。
-function isTokenCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-/// 模型回的用量。輸入、輸出一定要有，快取兩欄沒用到時可能沒給或是 null（當 0）；有一欄不是有限的非負數就整個不算，呼叫端照沒有用量
-/// 處理：保留預留額、整批停。當成零會少算錢，硬轉會變成 NaN、跟預算比大小永遠是 false，閘門都會失效（#125 主審第 3 輪、工具主審第 1 輪）。
-export function usageFrom(raw: unknown): Record<string, number> | null {
-  const u = raw as Record<string, unknown> | null | undefined;
-  if (!u || !isTokenCount(u.input_tokens) || !isTokenCount(u.output_tokens)) {
-    return null;
-  }
-  const [cacheRead, cacheCreation] = [
-    u.cache_read_input_tokens ?? 0,
-    u.cache_creation_input_tokens ?? 0,
-  ];
-  if (!isTokenCount(cacheRead) || !isTokenCount(cacheCreation)) return null;
-  return {
-    inputTokens: u.input_tokens,
-    outputTokens: u.output_tokens,
-    cacheReadInputTokens: cacheRead,
-    cacheCreationInputTokens: cacheCreation,
-  };
-}
-
 /// 寫卡串流的旁聽：位元組照樣往下傳，同時從 SSE 讀出用量、stop_reason 與文字。
 /// - onText 寫完一行就交出一行（一行一張卡，不等整段寫完，中途中止也在），最後沒換行的那一段在結束時交出。這兩個回呼都存好了，才把
 ///   那一段往下傳：handler 看得到的卡，紀錄裡一定有（工具主審第 3 輪 P1）。
@@ -1147,94 +1158,6 @@ export function writeUsageTap(
   });
 }
 
-function jsonOrNull(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function textOf(json: unknown): string {
-  const content = (json as { content?: unknown } | null)?.content;
-  if (!Array.isArray(content)) return "";
-  return content.flatMap((b) =>
-    b?.type === "text" && typeof b.text === "string" ? [b.text] : []
-  ).join("");
-}
-
-export interface JudgeReply {
-  /// HTTP 狀態；連線就失敗的停在 BLOCKED。
-  readonly status: number | "BLOCKED";
-  /// 回覆裡可以用的用量；評審失敗但有用量時照樣帶回來結算。
-  readonly usage: Record<string, number> | null;
-  readonly raw: string | null;
-  /// 模型回的停止原因（max_tokens 就是被上限切斷、內容多半不完整）；沒回是 null。
-  readonly stopReason: string | null;
-  /// 沒拿到可以用的回覆的原因；拿到了就是 null。只有固定的代碼：原始的錯誤訊息不往外帶，標頭驗證失敗的訊息會把整個金鑰寫出來
-  ///（主審第 3 輪 P1）。
-  readonly error:
-    | "CONNECTION_FAILED"
-    | "HTTP_ERROR"
-    | "INVALID_REPLY"
-    | null;
-}
-
-/// 評審一次最多等這麼久（含讀完內容）。
-export const JUDGE_TIMEOUT_MS = 120_000;
-
-/// 打一次評審。連線失敗、逾時、不是 2xx、回覆不是 JSON、沒有文字，都當成這一次評審失敗、不丟錯：丟出去會中止整份報表，這一題已經花錢
-/// 出好的卡也跟著沒有紀錄（#125 主審第 2 輪 P2）。有可信的用量就一起帶回來結算，不管成不成功。
-export async function fetchJudge(
-  fetchImpl: typeof fetch,
-  apiKey: string,
-  body: Record<string, unknown>,
-  timeoutMs: number = JUDGE_TIMEOUT_MS,
-): Promise<JudgeReply> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let status: number | "BLOCKED" = "BLOCKED";
-  let ok: boolean;
-  let text: string;
-  try {
-    const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    status = response.status;
-    ok = response.ok;
-    text = await response.text();
-  } catch {
-    return {
-      status,
-      usage: null,
-      raw: null,
-      stopReason: null,
-      error: "CONNECTION_FAILED",
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-  const reply = jsonOrNull(text) as
-    | { usage?: unknown; stop_reason?: unknown }
-    | null;
-  const usage = usageFrom(reply?.usage);
-  const stopReason = typeof reply?.stop_reason === "string"
-    ? reply.stop_reason
-    : null;
-  const raw = textOf(reply);
-  if (!ok) return { status, usage, raw: null, stopReason, error: "HTTP_ERROR" };
-  return raw === ""
-    ? { status, usage, raw: null, stopReason, error: "INVALID_REPLY" }
-    : { status, usage, raw, stopReason, error: null };
-}
-
 /// 一次評審的結果。sent＝真的送出去了（到上限、整批停就沒送）。
 export interface JudgeReplyOnce {
   readonly result: JudgeOnce | null;
@@ -1275,214 +1198,24 @@ export async function judgeGroup(
   return { result: combineJudges(results), raw, sent: true, complete: true };
 }
 
-/// 評審連續幾組都沒有分數就整批停。單獨一組只是那一組不算、照跑；一直沒有代表評審壞了，再跑下去每一組都白付評審的錢。以組計：
-/// 一組裡一次有效一次無效也算沒有分數（工具主審第 1 輪 P2）。
-export const JUDGE_UNSCORED_LIMIT = 3;
-
-/// 記一組有沒有分數，回「該不該整批停」。
-export function judgeBreaker(): (scored: boolean) => boolean {
-  let unscored = 0;
-  return (scored) => {
-    unscored = scored ? 0 : unscored + 1;
-    return unscored >= JUDGE_UNSCORED_LIMIT;
-  };
-}
-
-/// 付費閘門：送出前先預留上限，到次數或預算上限就整批停；回來有完整可信的用量才換成實際花費、放掉預留，沒有就保留預留額、整批停。
-/// 一次只能有一筆沒結算：呼叫本來就是一筆接一筆，前一筆還沒結算就要送下一筆，代表它的花費不知道（斷線、串流沒讀完就被丟下、等不到就
-/// 先結案），不管是哪一條路徑都整批停。
+/// 付費閘門（規則在 tools/eval-kit/paid_gate.ts）：寫卡與評審都照 Sonnet 5.5 的單價預留與結算。
 export function createGate(
   limits: { readonly maxCalls: number; readonly budgetUsd: number },
 ) {
-  let spentUsd = 0;
-  let calls = 0;
-  let stopped = false;
-  let unsettled = false;
-  let tokensPerChar = 2;
+  const gate = createPaidGate({
+    maxCalls: limits.maxCalls,
+    budgetUsd: limits.budgetUsd,
+    pricingFor: () => SONNET_5_5_PRICING,
+  });
   return {
-    stopped: () => stopped,
-    stop: () => {
-      stopped = true;
-    },
-    totals: () => ({ calls, spentUsd, tokensPerChar }),
-    /// 預留費用：過不了就回 null（整批停），過了回預留額與序號。
-    reserve: (chars: number, maxTokens: number) => {
-      const reservation = reservationUsd(chars, maxTokens, tokensPerChar);
-      if (
-        unsettled || stopBeforeCall({
-          stopped,
-          calls,
-          maxCalls: limits.maxCalls,
-          spentUsd,
-          reservationUsd: reservation,
-          budgetUsd: limits.budgetUsd,
-        })
-      ) {
-        stopped = true;
-        return null;
-      }
-      calls++;
-      spentUsd += reservation;
-      unsettled = true;
-      return { reservation, seq: calls };
-    },
+    ...gate,
     settle: (
       call: ProviderCall,
       reservation: number,
       chars: number,
       usage: Record<string, number> | null,
-    ) => {
-      if (!usage) {
-        stopped = true;
-        return;
-      }
-      unsettled = false;
-      call.usage = usage;
-      call.actualUsd = estimateCostUsd(
-        {
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          cacheReadInputTokens: usage.cacheReadInputTokens,
-          cacheCreationInputTokens: usage.cacheCreationInputTokens,
-        },
-        SONNET_5_5_PRICING,
-      );
-      spentUsd += call.actualUsd - reservation;
-      const input = usage.inputTokens + usage.cacheReadInputTokens +
-        usage.cacheCreationInputTokens;
-      tokensPerChar = Math.max(tokensPerChar, input / Math.max(1, chars));
-    },
+    ) => gate.settle(call, reservation, chars, usage),
   };
-}
-
-/// 一行一筆、只加不改的紀錄檔：照叫的順序寫，上一筆還沒寫完就排隊。寫不進去時通知 onError、不丟錯，不擋後面的紀錄。
-export function createJournal(
-  url: URL,
-  onError: () => void,
-  io: {
-    readonly writeTextFile: (
-      url: URL,
-      text: string,
-      options: { append: true },
-    ) => Promise<void>;
-  } = Deno,
-  redact: (text: string) => string = (text) => text,
-) {
-  let last: Promise<void> = Promise.resolve();
-  return {
-    append: (entry: Record<string, unknown>): Promise<void> => {
-      const line =
-        redact(JSON.stringify({ at: new Date().toISOString(), ...entry })) +
-        "\n";
-      last = last.then(() => io.writeTextFile(url, line, { append: true }))
-        .catch(onError);
-      return last;
-    },
-    flush: () => last,
-  };
-}
-
-/// 送出之前：等前一筆的回覆落盤、預留費用、把這一筆先記進流水，都成才准送；回 null 就不送。寫不進去時紀錄檔會叫停（onError），這裡
-/// 再看一次，不然花了錢沒有紀錄。
-export async function permitCall(
-  gate: Pick<ReturnType<typeof createGate>, "reserve" | "stopped">,
-  { requests, responses }: {
-    readonly requests: Pick<ReturnType<typeof createJournal>, "append">;
-    readonly responses: Pick<ReturnType<typeof createJournal>, "flush">;
-  },
-  call: {
-    readonly chars: number;
-    readonly maxTokens: number;
-    readonly entry: Readonly<Record<string, unknown>>;
-  },
-): Promise<{ reservation: number; seq: number } | null> {
-  await responses.flush();
-  const held = gate.reserve(call.chars, call.maxTokens);
-  if (!held) return null;
-  await requests.append({
-    seq: held.seq,
-    ...call.entry,
-    phase: "send",
-    reservation: held.reservation,
-  });
-  return gate.stopped() ? null : held;
-}
-
-/// 已經送出的請求：拿不到回覆（斷線、逾時、內容讀到一半）就整批停、只記固定代碼，預留額留著；錯誤照原樣往外丟給 handler 處理
-///（工具主審第 2 輪 P1）。
-export async function orStop<T>(
-  gate: Pick<ReturnType<typeof createGate>, "stop">,
-  requests: Pick<ReturnType<typeof createJournal>, "append">,
-  entry: Readonly<Record<string, unknown>>,
-  work: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    gate.stop();
-    await requests.append({
-      ...entry,
-      phase: "failed",
-      error: "CONNECTION_FAILED",
-    });
-    throw error;
-  }
-}
-
-/// 寫進檔案之前把這次的金鑰遮掉：上游或代理把標頭回顯在內容裡時也不會落盤（工具主審第 2 輪 P3）。
-export function redactor(apiKey: string): (text: string) => string {
-  return (text) => text.replaceAll(apiKey, "［金鑰］");
-}
-
-/// 建這次的輸出資料夾。排他建立：同一個 tag 已經有人建（包括另一個程序剛剛建）就拒絕，不會兩邊寫同一份紀錄（工具主審第 1 輪 P3）。
-export async function claimDir(
-  root: URL,
-  dir: URL,
-  io: {
-    readonly mkdir: (
-      url: URL,
-      options?: { recursive?: boolean },
-    ) => Promise<void>;
-  } = Deno,
-): Promise<void> {
-  await io.mkdir(root, { recursive: true });
-  try {
-    await io.mkdir(dir);
-  } catch (error) {
-    if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
-    throw new Error(
-      `out/${
-        dir.pathname.split("/").at(-2)
-      } 已經存在，不覆寫證據；換一個 --tag`,
-    );
-  }
-}
-
-/// 金鑰檔要剛好是一行、沒有空白與看不見的字：多一行備註時標頭驗證會失敗，錯誤訊息會帶著整個金鑰。不合格就丟錯，訊息不帶內容
-///（主審第 3 輪 P1）。
-export function cleanApiKey(text: string): string {
-  const key = text.replace(/\r?\n$/, "");
-  if (!/^[\x21-\x7e]+$/.test(key)) {
-    throw new Error(
-      "~/.config/anthropic/key 要剛好是一行金鑰，不能是空的，前後與中間都不能有空白或多的換行",
-    );
-  }
-  return key;
-}
-
-/// 先寫同一個資料夾的暫存檔，成功再換過去：寫到一半出事（磁碟滿、程序中止）時，前一份完整的紀錄還在（主審第 3 輪 P2）。
-export async function writeAtomic(
-  url: URL,
-  text: string,
-  io: {
-    readonly writeTextFile: (url: URL, text: string) => Promise<void>;
-    readonly rename: (from: URL, to: URL) => Promise<void>;
-  } = Deno,
-): Promise<void> {
-  const tmp = new URL(url);
-  tmp.pathname += ".tmp";
-  await io.writeTextFile(tmp, text);
-  await io.rename(tmp, url);
 }
 
 function fmt(n: number | null, digits = 2): string {

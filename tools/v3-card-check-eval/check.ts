@@ -35,22 +35,21 @@ import {
   type TokenPricing,
 } from "../../supabase/functions/_shared/model_pricing.ts";
 import {
+  callAnthropic,
   claimDir,
   cleanApiKey,
+  createEvalCaller,
   createJournal,
-  fetchJudge,
-  judgeBreaker,
-  type JudgeReply,
-  orStop,
-  permitCall,
-  redactor,
-  writeAtomic,
-} from "../v3-card-variety-blackbox/run.ts";
-import {
+  createPaidGate,
+  type EvalCall,
+  type ModelReply,
   promptChars,
-  stopBeforeCall,
+  redactor,
+  reservationUsdFor,
+  suggestedBudgetUsd,
   TOKENS_PER_CHAR,
-} from "../v3-prev-round-blackbox/run.ts";
+  writeAtomic,
+} from "../eval-kit/mod.ts";
 
 export const MODEL = "claude-haiku-5-5";
 /// 三個是非題用最低的思考量；Haiku 5.5 預設會先想一下（思考也算在 max_tokens 裡）。
@@ -358,85 +357,25 @@ export function checkReservationUsd(
   maxTokens: number,
   tokensPerChar: number = TOKENS_PER_CHAR,
 ): number {
-  const input = Math.ceil(chars * tokensPerChar);
-  const pricing = pricingFor(input);
-  return (input * pricing.cacheWritePerMTok +
-    maxTokens * pricing.outputPerMTok) / 1_000_000;
+  return reservationUsdFor(
+    pricingFor(Math.ceil(chars * tokensPerChar)),
+    chars,
+    maxTokens,
+    tokensPerChar,
+  );
 }
 
-export interface ProviderCall {
-  model: string;
-  status: number | "BLOCKED";
-  sent: boolean;
-  reservationUsd: number;
-  actualUsd: number | null;
-  usage: Record<string, number> | null;
-  stopReason?: string | null;
-}
+export type ProviderCall = EvalCall;
 
-/// 跟 tools/v3-card-variety-blackbox 的 createGate 同一套規則（介面也一樣，permitCall 直接沿用），單價換成 Haiku 5.5：
-/// 送出前先預留，到次數或預算上限就整批停；回來有完整可信的用量才換成實際花費，沒有就保留預留額、整批停；一次只能有一筆沒結算。
+/// 付費閘門（規則在 tools/eval-kit/paid_gate.ts），單價用 Haiku 5.5（長文另一組單價）。
 export function createCheckGate(
   limits: { readonly maxCalls: number; readonly budgetUsd: number },
 ) {
-  let spentUsd = 0;
-  let calls = 0;
-  let stopped = false;
-  let unsettled = false;
-  let tokensPerChar = TOKENS_PER_CHAR;
-  return {
-    stopped: () => stopped,
-    stop: () => {
-      stopped = true;
-    },
-    totals: () => ({ calls, spentUsd, tokensPerChar }),
-    reserve: (chars: number, maxTokens: number) => {
-      const reservation = checkReservationUsd(chars, maxTokens, tokensPerChar);
-      if (
-        unsettled || stopBeforeCall({
-          stopped,
-          calls,
-          maxCalls: limits.maxCalls,
-          spentUsd,
-          reservationUsd: reservation,
-          budgetUsd: limits.budgetUsd,
-        })
-      ) {
-        stopped = true;
-        return null;
-      }
-      calls++;
-      spentUsd += reservation;
-      unsettled = true;
-      return { reservation, seq: calls };
-    },
-    settle: (
-      call: ProviderCall,
-      reservation: number,
-      chars: number,
-      usage: Record<string, number> | null,
-    ) => {
-      if (!usage) {
-        stopped = true;
-        return;
-      }
-      unsettled = false;
-      call.usage = usage;
-      const input = usage.inputTokens + usage.cacheReadInputTokens +
-        usage.cacheCreationInputTokens;
-      call.actualUsd = estimateCostUsd(
-        {
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          cacheReadInputTokens: usage.cacheReadInputTokens,
-          cacheCreationInputTokens: usage.cacheCreationInputTokens,
-        },
-        pricingFor(input),
-      );
-      spentUsd += call.actualUsd - reservation;
-      tokensPerChar = Math.max(tokensPerChar, input / Math.max(1, chars));
-    },
-  };
+  return createPaidGate({
+    maxCalls: limits.maxCalls,
+    budgetUsd: limits.budgetUsd,
+    pricingFor,
+  });
 }
 
 export type CheckGate = ReturnType<typeof createCheckGate>;
@@ -477,9 +416,7 @@ export function estimateRun(cards: readonly CheckCard[]): RunEstimate {
     calls: cards.length,
     typicalUsd: typical,
     upperBoundUsd: upper,
-    suggestedBudgetUsd: cards.length === 0
-      ? 1
-      : Math.max(1, Math.ceil(((typical + largest) * 1.5) * 2) / 2),
+    suggestedBudgetUsd: suggestedBudgetUsd(typical, largest),
   };
 }
 
@@ -519,7 +456,7 @@ export interface RunDeps {
   readonly gate: CheckGate;
   readonly requests: Pick<Journal, "append">;
   readonly responses: Pick<Journal, "append" | "flush">;
-  readonly send: (body: Record<string, unknown>) => Promise<JudgeReply>;
+  readonly send: (body: Record<string, unknown>) => Promise<ModelReply>;
   /// 每張卡回來就整份存一次。
   readonly save: (results: readonly CheckResult[]) => Promise<void>;
   readonly now: () => number;
@@ -556,55 +493,30 @@ export function initialResults(
 /// 白花錢。
 export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
   const results = initialResults(deps.cards, deps.done);
-  const invalidStreak = judgeBreaker();
+  // 預留、送出、存原文、結算、連續 3 張不合格就停，都在共用的呼叫程式裡（tools/eval-kit/caller.ts）。
+  const caller = createEvalCaller({
+    gate: deps.gate,
+    requests: deps.requests,
+    responses: deps.responses,
+    send: deps.send,
+    now: deps.now,
+  });
   for (const [i, card] of deps.cards.entries()) {
     if (deps.done.has(card.id) || deps.gate.stopped()) continue;
     const body = checkRequestBody(card);
     const requestSha256 = await cardRequestSha256(card);
     const chars = promptChars(body);
-    const total = chars.system + chars.user;
-    const held = await permitCall(deps.gate, {
-      requests: deps.requests,
-      responses: deps.responses,
-    }, {
-      chars: total,
-      maxTokens: MAX_TOKENS,
-      entry: { id: card.id, requestSha256 },
-    });
-    if (!held) continue;
-    const call: ProviderCall = {
-      model: MODEL,
-      status: "BLOCKED",
-      sent: true,
-      reservationUsd: held.reservation,
-      actualUsd: null,
-      usage: null,
-    };
-    const started = deps.now();
-    // fetchJudge 本身不丟錯；萬一丟了（例如換了別的 send），照 #126 的做法整批停、記下 failed，再往外丟。
-    const reply = await orStop(
-      deps.gate,
-      deps.requests,
-      { seq: held.seq, id: card.id },
-      () => deps.send(body),
-    );
-    const ms = deps.now() - started;
-    call.status = reply.status;
-    call.stopReason = reply.stopReason;
-    // 有可信的用量就照實結算，沒有就保留預留額、整批停。
-    deps.gate.settle(call, held.reservation, total, reply.usage);
-    if (reply.error !== null) deps.gate.stop();
-    const answer = reply.raw === null ? null : parseCheck(reply.raw);
-    await deps.responses.append({
-      seq: held.seq,
+    const sent = await caller.call({
       id: card.id,
       model: MODEL,
-      status: reply.status,
-      stopReason: reply.stopReason,
-      usage: reply.usage,
-      ms,
-      text: reply.raw,
+      body,
+      chars: chars.system + chars.user,
+      maxTokens: MAX_TOKENS,
+      entry: { requestSha256 },
     });
+    if (!sent) continue;
+    const { reply, call, ms } = sent;
+    const answer = reply.raw === null ? null : parseCheck(reply.raw);
     results[i] = {
       id: card.id,
       batch: card.batch,
@@ -615,24 +527,14 @@ export async function runChecks(deps: RunDeps): Promise<CheckResult[]> {
       httpStatus: reply.status,
       stopReason: reply.stopReason,
       usage: reply.usage,
-      reservationUsd: held.reservation,
+      reservationUsd: call.reservationUsd,
       actualUsd: call.actualUsd,
     };
-    await deps.requests.append({
-      seq: held.seq,
-      id: card.id,
-      phase: reply.error === null ? "done" : "failed",
-      status: reply.status,
-      ...(reply.error === null ? {} : { error: reply.error }),
-      ...(reply.error === null && answer === null
-        ? { check: "INVALID_CONTENT" }
-        : {}),
-      actualUsd: call.actualUsd,
+    await sent.finish({
+      usable: answer !== null,
+      invalidCode: "INVALID_CONTENT",
     });
     await deps.save(results);
-    if (reply.error === null && invalidStreak(answer !== null)) {
-      deps.gate.stop();
-    }
   }
   return results;
 }
@@ -1460,7 +1362,7 @@ export async function executeRun(args: {
   readonly startedAt: string;
   readonly gate: CheckGate;
   readonly recorder: ReturnType<typeof createRunRecorder>;
-  readonly send: (body: Record<string, unknown>) => Promise<JudgeReply>;
+  readonly send: (body: Record<string, unknown>) => Promise<ModelReply>;
   readonly now: () => number;
 }): Promise<CheckResult[]> {
   const save = (cards: readonly CheckResult[]) =>
@@ -1627,7 +1529,7 @@ async function main(args: readonly string[]): Promise<void> {
     startedAt: new Date().toISOString(),
     gate,
     recorder,
-    send: (body) => fetchJudge(nativeFetch, apiKey, body),
+    send: (body) => callAnthropic(nativeFetch, apiKey, body),
     now: () => performance.now(),
   });
   const totals = gate.totals();

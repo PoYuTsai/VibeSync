@@ -31,6 +31,13 @@ import {
   estimateCostUsd,
   SONNET_5_5_PRICING,
 } from "../../supabase/functions/_shared/model_pricing.ts";
+import {
+  promptChars,
+  reservationUsdFor,
+  stopBeforeCall,
+  suggestedBudgetUsd,
+  TOKENS_PER_CHAR,
+} from "../eval-kit/mod.ts";
 import { parsePreviousRound } from "../../supabase/functions/analyze-chat/guide_v3/previous_round.ts";
 import {
   fakeReadResponse,
@@ -39,8 +46,10 @@ import {
   type V3HarnessOutcome,
 } from "../../supabase/functions/analyze-chat/guide_v3/v3_stream_harness.ts";
 
+// 付費閘門的共用部分搬到 tools/eval-kit；這裡照舊轉出，舊的 import 不用改。
+export { promptChars, stopBeforeCall, TOKENS_PER_CHAR };
+
 export const MODEL = "claude-sonnet-5-5";
-export const TOKENS_PER_CHAR = 2;
 /// 10/18 正式程式黑箱的中位數：讀局面約 330、寫卡約 310（含隱藏思考），估一般費用用。
 export const TYPICAL_OUTPUT_TOKENS = 350;
 export const ARMS = ["without", "with"] as const;
@@ -186,39 +195,18 @@ export function inspectCards(
   };
 }
 
-/// 模型請求的提示詞字數（system 區塊＋使用者那一則）。
-export function promptChars(body: Record<string, unknown>): {
-  system: number;
-  user: number;
-} {
-  const system = (body.system as { text?: string }[] | undefined ?? [])
-    .map((b) => b.text ?? "").join("");
-  const user = (body.messages as { content?: unknown }[] | undefined ?? [])
-    .map((m) => typeof m.content === "string" ? m.content : "").join("");
-  return { system: system.length, user: user.length };
-}
-
 /// 保守預留：input 全用快取寫入單價、output 用這次請求的 max_tokens 全滿。
 export function reservationUsd(
   chars: number,
   maxTokens: number,
   tokensPerChar = TOKENS_PER_CHAR,
 ): number {
-  return (Math.ceil(chars * tokensPerChar) *
-      SONNET_5_5_PRICING.cacheWritePerMTok +
-    maxTokens * SONNET_5_5_PRICING.outputPerMTok) / 1_000_000;
-}
-
-export function stopBeforeCall(input: {
-  stopped: boolean;
-  calls: number;
-  maxCalls: number;
-  spentUsd: number;
-  reservationUsd: number;
-  budgetUsd: number;
-}): boolean {
-  return input.stopped || input.calls >= input.maxCalls ||
-    input.spentUsd + input.reservationUsd > input.budgetUsd;
+  return reservationUsdFor(
+    SONNET_5_5_PRICING,
+    chars,
+    maxTokens,
+    tokensPerChar,
+  );
 }
 
 export interface CallShape {
@@ -269,10 +257,7 @@ export function estimatePlan(
     maxCalls: calls.length,
     typicalUsd: typical,
     upperBoundUsd: upper,
-    suggestedBudgetUsd: Math.max(
-      1,
-      Math.ceil((typical + largest) * 1.5 * 2) / 2,
-    ),
+    suggestedBudgetUsd: suggestedBudgetUsd(typical, largest),
   };
 }
 
