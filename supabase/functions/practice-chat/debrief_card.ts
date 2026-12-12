@@ -486,11 +486,13 @@ const SPICY_ONLY_PATTERNS: readonly string[] = (() => {
 /**
  * 判玩家打字那一關（熱度判定 `containsCrudeSexualOffense`；羞辱型算的它一定也算）判這一則有沒有粗話。
  * 很多說法只在整則就只有它時才算（「想中出妳」單獨打算，「我剛從台中出發，想中出妳」整則不算），所以
- * 除了整則，也把用標點、符號、emoji 切開的每一段，和再用空白切開的每一小段各判一次。
+ * 除了整則，也把照原字用的段落本身（`PLAYER_CLAUSE_SEPARATOR` 切開的，換行也算切開）、用標點、符號、
+ * emoji 切開的每一段，和再用空白切開的每一小段各判一次。
  */
 function turnHasCrudePart(text: string): boolean {
   return [
     text,
+    ...text.split(PLAYER_CLAUSE_SEPARATOR),
     ...text.split(/[\p{P}\p{S}]+/u),
     ...text.split(/[\s\p{P}\p{S}]+/u),
   ].some((part) => containsCrudeSexualOffense(part));
@@ -504,10 +506,12 @@ function crudeTermsIn(clause: string): string[] {
 
 /**
  * 一段可以照原字顯示的條件（#197 留言的四條，加上第 5 條）：
- *   1. 這一則判玩家打字那一關判不是粗話，切開的每一段也不是（呼叫端判，見 `turnHasCrudePart`）；
+ *   1. 這一則判玩家打字那一關判不是粗話，切開的每一段（包括這一段本身）也不是（呼叫端判，見
+ *      `turnHasCrudePart`）；
  *   2. 含有拆解卡粗話詞表的詞（沒有的話本來就不會被遮）；
  *   3. 沒有同意權詞，也沒有只在尺度表、不在粗話詞表的詞；
- *   4. 扣掉粗話詞表的詞還剩至少兩個字母或數字（整段只有一個詞的不能拿來掩護教練自己寫的字）；
+ *   4. 扣掉粗話詞表的詞（扣到扣不掉為止：「中中出出」扣一次又湊出「中出」）還剩至少兩個字母或數字
+ *      （整段只有詞的不能拿來掩護教練自己寫的字）；
  *   5. 詞中間只能夾空白。判玩家打字那一關先拿掉空白再比詞，不拿掉標點和符號，
  *      「雞/雞好硬」這種寫法它看不出來，照 main 遮。
  */
@@ -527,8 +531,11 @@ function clauseCanStayVerbatim(clause: string): boolean {
     )
   ) return false;
   let rest = clause;
-  for (const term of terms) {
-    rest = rest.replace(separatorTolerantTermRegex(term), "");
+  for (let before = ""; before !== rest;) {
+    before = rest;
+    for (const term of CRUDE_SEXUAL_OFFENSE_TERMS) {
+      rest = rest.replace(separatorTolerantTermRegex(term), "");
+    }
   }
   return [...rest].filter((ch) => /[\p{L}\p{N}]/u.test(ch)).length >= 2;
 }
