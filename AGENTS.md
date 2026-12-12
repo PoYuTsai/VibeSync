@@ -27,6 +27,15 @@
 - Use one independent AI reviewer for ordinary PRs, preferably not the model that wrote the change. Payment/subscription/quota, auth/account deletion, user data, DB migrations, Edge schemas, AI cost, or production-deployment risk is R2/R3 (unsure means R2): the gate is the one main review by a model family that wrote none of the code, seat picked by current quota (see Work And Verification); a review by the authoring family is only a pre-review. The main reviewer stays read-only: fixes go back to the author, and the same main reviewer checks the delta.
 - `AGENTS.md` is the shared source; `CLAUDE.md` imports it. After pulling rule changes, start a new Codex task or Claude Code session because an already-running session may not reload them.
 
+## PR Review Tiers
+
+Eric 2026-12-12. Pick the tier from what the PR can break, not from its size. The R2/R3 list is the one under Two-Person Collaboration; unsure means R2.
+
+- **Docs, tests or copy only**: green required CI is the review.
+- **Screen or App-side logic** that touches no payment/quota, account, other users' data, server code or migration: green CI plus run evidence (a targeted widget test or before/after screenshots). The session taking the handoff reads the diff and gives the verdict; no cross-family main review, and the authoring model family may review.
+- **R2/R3**: machine checks first, then the one cross-family main review. From round 1 the packet states the pass criteria (the original problem is fixed and nothing is worse than `main`) and asks at most three concrete questions; the reviewer gets a 15-minute limit and no persistent or long-running mode. Only a regression this PR causes blocks; a problem `main` already has, or an improvement, becomes an issue. For a feature behind an off flag, block only what is reachable with the flag off, or an extra charge, the wrong account, or another user's data. Round 2 confirms the blocked items only; a new finding there is residual risk unless it risks data loss, credential exposure or an unauthorized external effect.
+- **Not approved after two rounds**: no further round. Split the PR smaller, or revert the contested part to `main` behaviour and merge the rest, and do the contested part in its own PR. A fix round larger than the original change, or one that keeps patching free-text rules, is the signal to split early.
+
 ## Fast PR Flow And Completion States
 
 - Normal collaborator path: Bruce finishes one purpose on a branch/PR -> hands off with `next:eric-ai` (and marks Ready when it is merge-ready) -> Discord notifies Eric -> an AI checks the live head diff and required CI -> Eric submits the formal GitHub review and decides whether to Squash Merge -> `main` starts Build & Distribute -> Eric separately starts any store/TestFlight release and performs physical-device acceptance.
