@@ -79,6 +79,37 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(compare.read_list(listing), {"clock.png"})
         self.assertEqual(compare.read_list(self.root / "nope.txt"), set())
 
+    def test_summary_neutralises_markdown_in_names(self) -> None:
+        result = {
+            "changed": ["a`b|[x](http://e)<i>.png"],
+            "unstable": [],
+            "added": [],
+            "removed": [],
+            "same": [],
+        }
+        text = compare.summary(result)
+        self.assertIn("- `a_b__x_(http://e)_i_.png`", text)
+
+    def test_image_urls_are_percent_encoded(self) -> None:
+        self.put(self.base, "畫面#2.png", b"old")
+        self.put(self.head, "畫面#2.png", b"new")
+        compare.main([str(self.base), str(self.head), "--out", str(self.out)])
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn('src="before/%E7%95%AB%E9%9D%A2%232.png"', page)
+        self.assertEqual((self.out / "before" / "畫面#2.png").read_bytes(), b"old")
+
+    def test_failed_capture_and_empty_run_are_called_out(self) -> None:
+        self.put(self.head, "only.png", b"a")
+        code = compare.main(
+            [str(self.base), str(self.head), "--out", str(self.out), "--base-failed"]
+        )
+        self.assertEqual(code, 0)
+        text = (self.out / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("合併前（main）的截圖測試有失敗", text)
+        self.assertIn("可能只是漏拍", text)
+        empty = compare.summary(compare.compare(self.root / "x", self.root / "y", set()))
+        self.assertIn("兩邊都沒有拍到任何截圖", empty)
+
 
 if __name__ == "__main__":
     unittest.main()

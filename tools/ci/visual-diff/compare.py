@@ -5,7 +5,9 @@
 
 兩個資料夾都是 `flutter test test/visual_proof` 寫出來的 build/visual_proof。逐檔比位元組，把有變、
 新增、不見的 PNG 複製到報告資料夾（before/、after/），另外產生 index.html 左右並排，方便不讀程式的人
-直接看。標準輸出是一段 Markdown 摘要，給 CI 的步驟摘要與 PR 留言用。
+直接看。標準輸出是一段 Markdown 摘要（也寫進報告資料夾的 summary.md），給 CI 的步驟摘要與 PR 留言用。
+
+`--base-failed`／`--head-failed`：那一邊的截圖測試有失敗（可能漏拍），摘要會加一句提醒。
 
 這支只回報、不擋：畫面有變是不是對的，由看圖的人決定。只用 Python 標準函式庫。
 
@@ -17,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import html
+import re
 import shutil
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 
 def png_files(root: Path) -> dict[str, Path]:
@@ -75,7 +79,8 @@ def write_report(base: Path, head: Path, out: Path, result: dict[str, list[str]]
     def cell(side: str, name: str, present: bool) -> str:
         if not present:
             return "<td class=none>（沒有）</td>"
-        src = html.escape(f"{side}/{name}", quote=True)
+        # 檔名裡的 #、?、空白要照網址編碼，不然圖會破（主審第 1 輪）。
+        src = html.escape(quote(f"{side}/{name}"), quote=True)
         return f'<td><a href="{src}"><img src="{src}" loading="lazy"></a></td>'
 
     rows: list[str] = []
@@ -108,7 +113,19 @@ def write_report(base: Path, head: Path, out: Path, result: dict[str, list[str]]
     (out / "index.html").write_text(page, encoding="utf-8")
 
 
-def summary(result: dict[str, list[str]]) -> str:
+_UNSAFE_IN_MARKDOWN = re.compile(r"[`|\[\]<>\\\x00-\x1f\x7f]")
+
+
+def safe_name(name: str) -> str:
+    """摘要會貼成 PR 留言：檔名是 PR 帶來的，會改寫 Markdown 的字元一律換掉（主審第 1 輪）。"""
+    return _UNSAFE_IN_MARKDOWN.sub("_", name)[:200]
+
+
+def summary(
+    result: dict[str, list[str]],
+    base_failed: bool = False,
+    head_failed: bool = False,
+) -> str:
     total = sum(len(names) for names in result.values())
     lines = [
         "## 畫面前後對照",
@@ -116,14 +133,29 @@ def summary(result: dict[str, list[str]]) -> str:
         f"比了 {total} 張截圖：有變 {len(result['changed'])} 張、新增 {len(result['added'])} 張、"
         f"不見 {len(result['removed'])} 張、沒變 {len(result['same'])} 張。",
     ]
+    if total == 0:
+        lines += ["", "**兩邊都沒有拍到任何截圖，這次沒有比到東西。** 請看這個 job 的紀錄。"]
+    failed = [
+        label
+        for label, flag in (("合併前（main）", base_failed), ("這張 PR", head_failed))
+        if flag
+    ]
+    if failed:
+        lines += [
+            "",
+            f"**{'、'.join(failed)}的截圖測試有失敗，可能有幾張沒拍到。** "
+            "下面的「新增」「不見了」可能只是漏拍，不是畫面真的多了或少了。",
+        ]
     for title, key in (("有變", "changed"), ("新增", "added"), ("不見了", "removed")):
         if result[key]:
-            lines += ["", f"**{title}**", ""] + [f"- `{name}`" for name in result[key]]
+            lines += ["", f"**{title}**", ""] + [
+                f"- `{safe_name(name)}`" for name in result[key]
+            ]
     if result["unstable"]:
         lines += [
             "",
             f"另外有 {len(result['unstable'])} 張是畫面上的時間字樣造成的（連跑兩次本來就會不一樣），沒有算進去："
-            + "、".join(f"`{name}`" for name in result["unstable"]),
+            + "、".join(f"`{safe_name(name)}`" for name in result["unstable"]),
         ]
     return "\n".join(lines) + "\n"
 
@@ -138,13 +170,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("head", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--unstable", type=Path)
+    parser.add_argument("--base-failed", action="store_true")
+    parser.add_argument("--head-failed", action="store_true")
     args = parser.parse_args(argv)
     result = compare(args.base, args.head, read_list(args.unstable))
     write_report(args.base, args.head, args.out, result)
     (args.out / "changed").write_text(
         "true" if has_visible_change(result) else "false", encoding="utf-8"
     )
-    sys.stdout.write(summary(result))
+    text = summary(result, args.base_failed, args.head_failed)
+    (args.out / "summary.md").write_text(text, encoding="utf-8")
+    sys.stdout.write(text)
     return 0
 
 
