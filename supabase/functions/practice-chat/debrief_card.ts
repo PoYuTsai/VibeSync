@@ -488,24 +488,46 @@ const SPICY_ONLY_PATTERNS: readonly string[] = (() => {
 })();
 
 /**
+ * 詞的比對式先做好（每一則、每一段都要比整張詞表）。`test` 用來判有沒有；`all` 帶 `g`，
+ * 只給 `replace`／`matchAll` 用：這兩個從頭找、不改這個比對式的 `lastIndex`。
+ */
+interface TermMatcher {
+  term: string;
+  test: RegExp;
+  all: RegExp;
+}
+
+function termMatcher(term: string): TermMatcher {
+  const all = separatorTolerantTermRegex(term);
+  return { term, test: new RegExp(all.source, "u"), all };
+}
+
+const CRUDE_TERM_MATCHERS = CRUDE_SEXUAL_OFFENSE_TERMS.map(termMatcher);
+const NOT_VERBATIM_TERM_MATCHERS = [
+  ...CONSENT_UNSAFE_PATTERNS,
+  ...SPICY_ONLY_PATTERNS,
+].map(termMatcher);
+
+/**
  * 判玩家打字那一關（熱度判定 `containsCrudeSexualOffense`；羞辱型算的它一定也算）判這一則有沒有粗話。
  * 很多說法只在整則就只有它時才算（「想中出妳」單獨打算，「我剛從台中出發，想中出妳」整則不算），所以
  * 除了整則，也把照原字用的段落本身（`PLAYER_CLAUSE_SEPARATOR` 切開的，換行也算切開）、用標點、符號、
- * emoji 切開的每一段，和再用空白切開的每一小段各判一次。
+ * emoji 切開的每一段，和再用空白切開的每一小段各判一次。`isCrude` 是呼叫端記住結果的那一關。
  */
-function turnHasCrudePart(text: string): boolean {
+function turnHasCrudePart(
+  text: string,
+  isCrude: (part: string) => boolean,
+): boolean {
   return [
     text,
     ...text.split(PLAYER_CLAUSE_SEPARATOR),
     ...text.split(/[\p{P}\p{S}]+/u),
     ...text.split(/[\s\p{P}\p{S}]+/u),
-  ].some((part) => containsCrudeSexualOffense(part));
+  ].some(isCrude);
 }
 
-function crudeTermsIn(clause: string): string[] {
-  return CRUDE_SEXUAL_OFFENSE_TERMS.filter((term) =>
-    separatorTolerantTermRegex(term).test(clause)
-  );
+function crudeTermsIn(clause: string): TermMatcher[] {
+  return CRUDE_TERM_MATCHERS.filter((matcher) => matcher.test.test(clause));
 }
 
 /**
@@ -522,14 +544,12 @@ function crudeTermsIn(clause: string): string[] {
 function clauseCanStayVerbatim(clause: string): boolean {
   const terms = crudeTermsIn(clause);
   if (terms.length === 0) return false;
+  if (NOT_VERBATIM_TERM_MATCHERS.some((matcher) => matcher.test.test(clause))) {
+    return false;
+  }
   if (
-    [...CONSENT_UNSAFE_PATTERNS, ...SPICY_ONLY_PATTERNS].some((term) =>
-      separatorTolerantTermRegex(term).test(clause)
-    )
-  ) return false;
-  if (
-    terms.some((term) =>
-      [...clause.matchAll(separatorTolerantTermRegex(term))].some((match) =>
+    terms.some(({ term, all }) =>
+      [...clause.matchAll(all)].some((match) =>
         normalizedOffenseText(match[0]) !== term
       )
     )
@@ -537,8 +557,8 @@ function clauseCanStayVerbatim(clause: string): boolean {
   let rest = clause;
   for (let before = ""; before !== rest;) {
     before = rest;
-    for (const term of CRUDE_SEXUAL_OFFENSE_TERMS) {
-      rest = rest.replace(separatorTolerantTermRegex(term), "");
+    for (const { all } of CRUDE_TERM_MATCHERS) {
+      rest = rest.replace(all, "");
     }
   }
   return [...rest].filter((ch) => /[\p{L}\p{N}]/u.test(ch)).length >= 2;
@@ -552,14 +572,32 @@ export function verbatimPlayerClausesFor(
   turns: readonly PracticeTurn[] | undefined,
 ): string[] {
   const clauses = new Set<string>();
+  // 同一段字只判一次：玩家常重複打同一句，幾種切法也常切出一樣的段。
+  const crudeByPart = new Map<string, boolean>();
+  const isCrude = (part: string): boolean => {
+    let crude = crudeByPart.get(part);
+    if (crude === undefined) {
+      crude = containsCrudeSexualOffense(part);
+      crudeByPart.set(part, crude);
+    }
+    return crude;
+  };
+  const notVerbatim = new Set<string>();
   for (const turn of turns ?? []) {
     if (turn.role !== "user") continue;
     const forms = [...new Set([turn.text, toTraditionalChinese(turn.text)])];
-    if (forms.some(turnHasCrudePart)) continue;
+    // 兩形都沒有拆解卡粗話詞表的詞，就沒有可以照原字的段落（條件 2），不用判。
+    if (
+      !forms.some((form) =>
+        CRUDE_TERM_MATCHERS.some((matcher) => matcher.test.test(form))
+      )
+    ) continue;
+    if (forms.some((form) => turnHasCrudePart(form, isCrude))) continue;
     for (const form of forms) {
       for (const piece of form.split(PLAYER_CLAUSE_SEPARATOR)) {
         const clause = piece.trim();
-        if (clauseCanStayVerbatim(clause)) clauses.add(clause);
+        if (clauses.has(clause) || notVerbatim.has(clause)) continue;
+        (clauseCanStayVerbatim(clause) ? clauses : notVerbatim).add(clause);
       }
     }
   }
@@ -1455,6 +1493,8 @@ export function parseDebriefCard(
   } = {},
 ): DebriefCard {
   const card = parseDebriefCardOnce(raw, opts, null);
+  // 照原字只會把 main 遮成代稱的段落換回來：main 這張沒有代稱，第二次解析一定跟它一樣。
+  if (!JSON.stringify(card).includes(QUOTED_UNSAFE_TERM_MASK)) return card;
   // #197：main 收的卡，再用「玩家整段照原字」跑一次。那一次有任何一關沒過、算段落時出錯，
   // 或是把換回原字的欄位換回 main 的字之後整張卡跟 main 這張不一樣（例如 salvage 時
   // Game 拆盤一次留、一次丟），就用 main 這張。finding 只記第一次的，跟 main 一樣。

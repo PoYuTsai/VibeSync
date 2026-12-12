@@ -3343,3 +3343,25 @@ Deno.test("#197 verbatimPlayerClausesFor：只收玩家打、含拆解卡粗話�
     ["我剛從台中出發", "前面路口交通很亂"],
   );
 });
+
+Deno.test("#197 verbatimPlayerClausesFor：同一段字在別則再出現，判法跟第一次一樣（每段只判一次）", () => {
+  // 「想中出妳」自己一則就判成粗話；後面那則又出現，那一則照樣整則不收。
+  assertEquals(
+    verbatimPlayerClausesFor(
+      playerTurns("想中出妳", "我剛從台中出發，想中出妳"),
+    ),
+    [],
+  );
+  // 不能照原字的段落（「國中出」扣掉詞只剩一個字）再出現也不收；可以照原字的，同一段只收一次，
+  // 順序照第一次出現。
+  assertEquals(
+    verbatimPlayerClausesFor(
+      playerTurns(
+        "我剛從台中出發，國中出",
+        "國中出，前面路口交通很亂",
+        "前面路口交通很亂，我剛從台中出發",
+      ),
+    ),
+    ["我剛從台中出發", "前面路口交通很亂"],
+  );
+});
