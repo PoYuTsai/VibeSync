@@ -82,7 +82,11 @@ class _BoundAppliedHintDraft {
 class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   final _controller = TextEditingController();
   final _inputFocusNode = FocusNode();
-  final _scrollController = ScrollController();
+  late final _scrollController =
+      ScrollController(onAttach: _openChatListAtBottom);
+
+  /// 上一次打開時停到最下面的那一欄聊天（它的捲動狀態）。
+  ScrollContext? _chatListOpenedAtBottom;
   _BoundAppliedHintDraft? _appliedHintDraft;
 
   // Game 教學卡本場只檢查一次（彈過或已確認 seen 就不再彈）；async gap 前
@@ -421,6 +425,37 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         duration: AppMotion.scroll,
         curve: AppMotion.easeOut,
       );
+    });
+  }
+
+  /// 聊天那一欄剛出現（一打開就是聊過的一場、關卡放行後重建）：直接停在最下面，先看到最新的幾則。
+  /// 之後有新訊息由 [_scrollToBottom] 捲。同一欄因為主題或手勢設定換掉捲動位置時也會再掛上一次，
+  /// 那時使用者可能正往上捲在看，留在原位。
+  void _openChatListAtBottom(ScrollPosition position) {
+    if (identical(position.context, _chatListOpenedAtBottom)) return;
+    _chatListOpenedAtBottom = position.context;
+    _jumpToBottomAfterLayout(position, alignsLeft: 3);
+  }
+
+  /// 清單只排好畫面上那幾則，最下面在哪是估的；跳過去之後排出真的最後幾則，下一格再對齊，最多三次。
+  /// 已經在最下面就停：沒跳就不會有下一格，留著不停會等到使用者自己滑的那一格，把他拉回最下面。
+  void _jumpToBottomAfterLayout(
+    ScrollPosition position, {
+    required int alignsLeft,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 這一欄在 LayoutBuilder 裡、排版時才建，到這裡已經排好；捲動位置換掉了或還沒排好就不動。
+      if (!mounted ||
+          !_scrollController.positions.contains(position) ||
+          !position.hasContentDimensions) {
+        return;
+      }
+      final bottom = position.maxScrollExtent;
+      if (position.pixels >= bottom) return;
+      position.jumpTo(bottom);
+      if (alignsLeft > 1) {
+        _jumpToBottomAfterLayout(position, alignsLeft: alignsLeft - 1);
+      }
     });
   }
 
