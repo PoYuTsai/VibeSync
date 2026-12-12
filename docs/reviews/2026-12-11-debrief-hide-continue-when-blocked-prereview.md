@@ -29,7 +29,7 @@
 | # | 等級 | 問題 | 處理 |
 | --- | --- | --- | --- |
 | 1 | P3 | `continueWithSamePartner` 遇到封鎖什麼都不做，但不回報，叫它的人分不出它有沒有做事。✈︎ 那條（`openFromCircleQuote`）不會卡住，靠的是自己那道 `!_sessionEndedBlocked(latest)` 先擋。bug-log 寫「別的入口叫到也不會卡住」，哪天有人照這句把那道先擋拿掉，✈︎ 會停在被封鎖、看過拆解的那一場，還回 `continued`，掛著一則他看不到的引用。建議：讓它回傳 bool，或在那道先擋旁註明還要留著。 | 加註解（`8c86f93a`），行為不變：在那道先擋上方寫明為什麼要留著。`continueWithSamePartner` 遇到封鎖什麼都不做，但 ✈︎ 這條在叫它之前已經 `resumeSession` 了。<br>bug-log 那句改成「別的入口叫到也不會開出卡住的一段」，並寫明 ✈︎ 那道先擋要留著（`fffe5687`）。<br>沒有改成回傳 bool：叫它的只有兩處，拆解卡那處用不到結果。 |
-| 2 | P3 | 測試種子寫 `aiReplyCount` 3，她的訊息卻只有一兩則，這點無害。付費那條 widget 測試同時給了 `partnerStatus: 'blocked'` 和最後一句「（已封鎖）」，所以新測試沒有單獨鎖「只靠伺服器回 `blocked`」那條判斷。伺服器兩樣總是一起給，不影響行為。可選：付費的種子拿掉那則「（已封鎖）」。 | 不改。`partnerBlocked` 的兩條判斷已經各有既有的單元測試鎖住：「blocked → partnerBlocked、鎖輸入，但仍能進拆解」與「只靠訊息也推得出封鎖（partnerStatus 不進 Hive）」。這次的新測試鎖的是拆解卡和續聊有沒有看 `partnerBlocked`。 |
+| 2 | P3 | 測試種子寫 `aiReplyCount` 3，她的訊息卻只有一兩則，這點無害。付費那條 widget 測試同時給了 `partnerStatus: 'blocked'` 和最後一句「（已封鎖）」，所以新測試沒有單獨鎖「只靠伺服器回 `blocked`」那條判斷。伺服器兩樣總是一起給，不影響行為。可選：付費的種子拿掉那則「（已封鎖）」。 | 不改。`partnerBlocked` 的兩條判斷已經各有既有的單元測試鎖住：「blocked → partnerBlocked、鎖輸入，但仍能進拆解」與「只靠訊息也推得出封鎖（partnerStatus 不進 Hive）」。這次的新測試鎖的是拆解卡和續聊有沒有看 `partnerBlocked`。<br>**更正（主審第 1 輪 P3）**：上面這個理由不對。既有的「blocked → partnerBlocked、鎖輸入，但仍能進拆解」那條，伺服器回 `blocked` 的同時她那則也是「（已封鎖）」，一樣沒有單獨鎖住只靠伺服器狀態那條判斷。主審之後照這一項的建議改了（`cae31330`）：付費那條畫面測試她最後一句改成普通的話，只給 `partnerStatus: 'blocked'`；Free 那條照舊只靠最後一句。 |
 | 3 | P3 | bug-log 寫「付費沒有重新開始」，漏了同樣沒有重新開始的 Free：試玩開關沒開或 6 場用完時，`canRestart` 是 false。停著的引用一樣帶不過去，要回貼文再按一次 ✈︎。 | 改文字（`fffe5687`），改成「沒有重新開始的時候（付費，或 Free 的試玩開關沒開、6 場用完）」。PR 內文同步。 |
 | 4 | P3 | bug-log 寫「Free 按下去跳升級的付費牆」，說過頭了。程式是出現錯誤橫幅，帶一顆「升級」按鈕（既有測試叫它「付費牆提示」），不會自己跳頁。 | 改文字（`fffe5687`）：bug-log 三處和控制器測試的名稱，都從「付費牆」改成「升級提示」。PR 內文同步。 |
 
