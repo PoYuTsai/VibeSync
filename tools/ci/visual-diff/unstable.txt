@@ -1,0 +1,8 @@
+# 連跑兩次本來就會不一樣的截圖（畫面上有跟著時間走的字）。2026-12-12 在 main 上連跑兩次量出來的。
+# 測試改成用固定時間之後，就可以把那一行拿掉。
+practice_circle_feed.png
+practice_circle_feed_end.png
+practice_circle_feed_likes.png
+practice_circle_following.png
+practice_circle_profile_her.png
+practice_circle_profile_passerby.png
