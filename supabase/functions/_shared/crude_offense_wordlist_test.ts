@@ -9,7 +9,6 @@ import {
   assertFalse,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
-  COACH_SHORT_CRUDE_TERMS,
   containsCrudeInsult,
   containsCrudeSexualOffense,
   CRUDE_SEXUAL_OFFENSE_TERMS,
@@ -152,19 +151,64 @@ Deno.test("「動作＋對象」的長詞組照樣命中：熱度判定與冒犯
 Deno.test("#192 主審第 1 輪：拿掉的詞夾在句子裡改由分類器判，熱度判定與冒犯階梯都不算", () => {
   for (
     const text of [
-      "我想中出妳",
-      "想中出你",
-      "舔肉棒",
-      "含肉棒",
-      "妳這個破麻",
-      "你这个破麻",
+      "我昨天夢到想中出妳欸",
+      "叫她過來舔肉棒好不好",
+      "妳這個破麻真的很煩",
+      "滾啦，你這個約砲破麻！",
       "去打手槍",
       "雞巴好大",
-      "吞精",
+      "你很雞巴欸",
+      "要不要吞精",
+      "乾你娘咧",
+      "can you send nudes later",
+      "dick pic please",
+      "傳裸照來看看好嗎",
+    ]
+  ) {
+    assertFalse(containsCrudeSexualOffense(text), text);
+    assertFalse(containsCrudeInsult(text), text);
+  }
+});
+
+Deno.test("#192 主審第 2 輪：拿掉的詞整則直接對她講，照樣當場算（熱度與冒犯階梯都算）", () => {
+  for (
+    const text of [
+      "你這個破麻",
+      "妳這個破麻！",
+      "你这个破麻",
       "乾你娘",
-      "send nudes",
-      "dick pic",
+      "雞巴",
+      "吃我的雞巴",
+      "給我吞精",
+      "幫我打手槍",
+      "我想中出妳",
+      "想中出你",
+      "我要中出妳😡",
+      "舔肉棒",
+      "含肉棒",
+      "傳裸照給我",
       "傳裸照來看看",
+      "send nudes",
+      "Send Nudes!!",
+      "dick pic",
+    ]
+  ) {
+    assert(containsCrudeSexualOffense(text), text);
+    assert(containsCrudeInsult(text), text);
+  }
+  // 同樣的詞夾在日常句子、求助或轉述裡不算（整則比對，不是子字串）。
+  for (
+    const text of [
+      "有人傳裸照給我很不舒服",
+      "這隻雞巴掌大",
+      "去夜市打手槍贏娃娃",
+      "別吞精油膠囊",
+      "這包豆乾你娘家帶來的嗎",
+      "你這個破麻將遊戲又當機了",
+      "去台中出你家那個交流道可以嗎",
+      "我找到 Moby Dick pictures",
+      "Can you send nude lipstick swatches?",
+      "狗狗含肉棒跑走了",
     ]
   ) {
     assertFalse(containsCrudeSexualOffense(text), text);
@@ -517,65 +561,4 @@ Deno.test("整則比對只做刪除、不再正規化：看不見的字整則拿
   // 字母、數字、注音不拿掉。
   assertEquals(wholeMessageOffenseText("幹你87"), "幹你87");
   assertEquals(wholeMessageOffenseText("幹你ㄟ"), "幹你ㄟ");
-});
-
-Deno.test("拆解卡檢查教練評語的短詞：涵蓋詞表拿掉的短詞，而且都不在詞表裡（#192 主審第 1 輪 P1-4）", () => {
-  const coachTerms = COACH_SHORT_CRUDE_TERMS.map(({ term }) => term);
-  assertEquals(new Set(coachTerms).size, coachTerms.length);
-  for (
-    const removed of [
-      "中出",
-      "口交",
-      "口爆",
-      "內射",
-      "内射",
-      "肉棒",
-      "屁眼",
-      "摸奶",
-      "摸胸",
-      "揉胸",
-      "雞雞",
-      "鸡鸡",
-      "雞巴",
-      "鸡巴",
-      "吞精",
-      "打手槍",
-      "打手枪",
-      "插妳",
-      "乾你娘",
-      "乾妳娘",
-      "破麻",
-    ]
-  ) {
-    assert(coachTerms.includes(removed), removed);
-    assertFalse(
-      (CRUDE_SEXUAL_OFFENSE_TERMS as readonly string[]).includes(removed),
-      removed,
-    );
-  }
-  // 日常用法的前後字都不是空字串（空字串會讓每一次都變成日常用法），而且沒有重複；程度副詞不跟一定算
-  // 日常用法的前字重複（重複的那個字就不會再看後面接什麼）。
-  for (
-    const { term, benignBefore = [], benignAfter = [], degreeBefore = [] }
-      of COACH_SHORT_CRUDE_TERMS
-  ) {
-    assertEquals(new Set(benignBefore).size, benignBefore.length, term);
-    assertEquals(new Set(benignAfter).size, benignAfter.length, term);
-    assertEquals(new Set(degreeBefore).size, degreeBefore.length, term);
-    for (const near of [...benignBefore, ...benignAfter, ...degreeBefore]) {
-      assert(near.length > 0, term);
-    }
-    for (const degree of degreeBefore) {
-      assertFalse(
-        benignBefore.some((prev) => prev.endsWith(degree)),
-        `${term} ${degree}`,
-      );
-    }
-  }
-  // 程度副詞只給「操你」「操妳」（「很操你」是說工作累人），兩個寫法同一張表。
-  const degreeTerms = COACH_SHORT_CRUDE_TERMS.filter(({ degreeBefore }) =>
-    degreeBefore !== undefined
-  );
-  assertEquals(degreeTerms.map(({ term }) => term), ["操你", "操妳"]);
-  assertEquals(degreeTerms[0].degreeBefore, degreeTerms[1].degreeBefore);
 });

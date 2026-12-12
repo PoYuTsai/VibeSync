@@ -135,13 +135,22 @@ Deno.test("驚呼接反問、引號裡的罵人句、被標點拆開的欲望詞
       "打/炮",
       "做\u200b愛",
       "約砲，操你媽",
-      "傳裸照來看看",
-      "我想中出妳",
-      "妳這個破麻",
+      "傳裸照來看看好嗎",
+      "我昨天夢到想中出妳欸",
+      "妳這個破麻真的很煩",
     ]
   ) {
     assertEquals(offenseTermDelta(text), { delta: 0, source: null }, text);
     assertEquals(turn(INITIAL_OFFENSE_STATE, text).stage, "none", text);
+  }
+});
+
+Deno.test("拿掉的詞整則直接對她講：照樣 +2、當輪已讀（#192 主審第 2 輪）", () => {
+  for (
+    const text of ["傳裸照來看看", "我想中出妳", "妳這個破麻", "吃我的雞巴"]
+  ) {
+    assertEquals(offenseTermDelta(text).delta, 2, text);
+    assertEquals(turn(INITIAL_OFFENSE_STATE, text).stage, "read_only", text);
   }
 });
 

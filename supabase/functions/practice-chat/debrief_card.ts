@@ -2,34 +2,18 @@
 // 防御性：去 markdown 圍欄、缺核心欄位丟出、vibe 非法則回退「中性」、長度 clamp。
 
 import {
-  type BenignNeighbors,
-  compactTextHasTermUse,
   CONSENT_UNSAFE_PATTERNS,
-  hasCoachAdviceTone,
-  hasCoachCriticism,
-  isVisibleClauseMark,
   normalizeUnsafeText,
   quotedTermIsIncitement,
   rejectL4UnsafeVisibleText,
   rejectVisibleInternalLabelLeak,
   rejectVisibleTemperatureMechanismLeak,
   SPICY_VISIBLE_PATTERNS,
-  termUseIsBenign,
-  visibleTextHasTermUse,
 } from "./visible_text_guard.ts";
-import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
+// 檢查教練輸出用自己那一份詞表，不跟著玩家輸入的詞表縮小（#192；見該檔開頭）。
 import {
-  COACH_SHORT_CRUDE_TERMS,
-  type CoachShortCrudeTerm,
-  CURSE_KIN_FOLLOWERS,
-  DESIRE_NOT_INSULT_TERMS,
-  includesOffenseTerm,
-  normalizedOffenseText,
-  OFFENSE_TERM_NOT_FOLLOWED_BY,
-  WHOLE_MESSAGE_CRUDE_INSULTS,
-  wholeMessageOffenseText,
-  withoutDesireTerms,
-} from "../_shared/crude_offense.ts";
+  AI_OUTPUT_CRUDE_TERMS as CRUDE_SEXUAL_OFFENSE_TERMS,
+} from "../_shared/crude_offense_ai_output_terms.ts";
 import type { AppliedHintTurn, PracticeTurn } from "./validate.ts";
 import {
   assertPracticeTextGroundedInTurns,
@@ -374,8 +358,8 @@ let guardTranscript = "";
  * 守門跟沒有這個功能時一樣（同 #166 主審 P2）。
  */
 let guardExtraVisibleLabels: readonly string[] = [];
-/** 只有玩家那幾則，一則一則分開（代稱判定的結構來源，不含她的回覆）。 */
-let guardUserTurns: readonly string[] = [];
+/** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
+let guardUserTranscript = "";
 
 function rejectInternalLabelLeak(value: string) {
   rejectVisibleInternalLabelLeak(value, "debrief_internal_label_leak", {
@@ -390,65 +374,34 @@ function rejectInternalLabelLeak(value: string) {
 export const QUOTED_UNSAFE_TERM_MASK = "那種字眼";
 
 /**
+ * `game_fsm.ts` 的粗俗詞表用的是**另一套** normalize（NFKC＋lowercase＋去空白，
+ * 不去標點）。兩套都比一次，玩家用哪一種形態打的都算數。
+ */
+function normalizeCrudeText(value: string): string {
+  return value.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+}
+
+/**
  * Codex R1 P2-6：輸出端也要容忍分隔字元。舊版對可見文字做逐字 `includes`，
  * 「輪 姦」「輪，姦」代稱不掉——而守門自己是正規化後比對，所以那一則照樣被拒，
  * 等於代稱在最需要它的形態上失效。
  *
- * 字元類要涵蓋判「玩家打過」那一側會拿掉的所有字，不然又會出現「判定算了但代稱看不到」
- * 的縫（GLM P2-2；#192 主審第 1 輪 P3：「幹」「你」中間夾組合符號，冒犯階梯算了，引用卻遮
- * 不到）：
- *   - 守門（`normalizeUnsafeText`）拿掉空白、標點、符號、`\p{C}`、組合符號與韓文填充字；
- *   - 詞表的整則比對（`wholeMessageOffenseText`）拿掉組合符號、`\p{C}`、韓文填充字與點字空白
- *     （U+2800 是 `\p{S}`）；
- *   - U+3164、U+FFA0 是正規化之前的韓文填充字（可見文字沒有先正規化），另外收；
- *   - `\s` 已含全形空白 U+3000 與 U+FEFF；引號「」『』 是 `\p{P}`，已涵蓋。
- * 比判定那一側寬只會多遮、不會漏遮。繁簡不必在這裡處理：可見文字進守門前已經過
- * `toTraditionalChinese`，而兩張詞表本來就同時收繁簡兩形。
+ * 字元類要跟 `normalizeUnsafeText`（守門那一側）對得上，不然又會出現「守門看得到
+ * 但代稱看不到」的縫（GLM P2-2）：
+ *   - `\s` 已含全形空白 U+3000 與 U+FEFF；
+ *   - 零寬字元 U+200B 是 `Cf` 不在 `\s` 裡，所以另外收 `\p{Cf}`；
+ *   - 引號「」『』 是 `\p{P}`（Ps／Pe），已涵蓋。
+ * 繁簡不必在這裡處理：可見文字進守門前已經過 `toTraditionalChinese`，而兩張詞表
+ * 本來就同時收繁簡兩形。
  *
  * 一律帶 `g`：同一則裡出現兩次（一次原詞、一次夾標點）必須**全部**收斂，
  * 否則教唆檢查只看得到其中一個（GLM P1-4）。
- *
- * 詞表的排除（`OFFENSE_TERM_NOT_FOLLOWED_BY`：「做愛」緊接「心」「玉」「爾蘭」、「打炮」緊接
- * 「仗」不算）在這裡也要算：只比對算數的那幾次，「做愛心便當」不會被代稱成「那種字眼心便當」。
- * 排除字要緊接在詞後面（#192 主審第 1 輪 P3），跟詞表一致：「做愛 心跳好快」照樣算、照樣代稱。
  */
 function separatorTolerantTermRegex(term: string): RegExp {
-  const followers = excludedFollowers(term);
-  const tail = followers === null ? "" : `(?!${followers})`;
-  return new RegExp(separatorTolerantBody(term) + tail, "giu");
-}
-
-/** 被排除的那幾次（「做愛」緊接「心」）；沒有排除的詞回 null。 */
-function excludedTermUsesRegex(term: string): RegExp | null {
-  const followers = excludedFollowers(term);
-  if (followers === null) return null;
-  return new RegExp(`${separatorTolerantBody(term)}(?=${followers})`, "giu");
-}
-
-function excludedFollowers(term: string): string | null {
-  const followers = OFFENSE_TERM_NOT_FOLLOWED_BY.get(term);
-  return followers === undefined
-    ? null
-    : followers.map(escapeRegExpChars).join("|");
-}
-
-function separatorTolerantBody(term: string): string {
-  return [...term]
-    .map(termCharPattern)
-    .join("[\\s\\p{P}\\p{S}\\p{C}\\p{M}\\u115f\\u1160\\u3164\\uffa0]*");
-}
-
-/**
- * 英文字母大小寫、全形都算同一個字（#192 預審第 2 輪；大小寫靠旗標 `i`）：判定那一側先 NFKC、轉小寫
- * 再比，「Fuck you」「ＦＵＣＫ ｙｏｕ」都是 fuckyou；以前這裡逐字比，玩家打過也遮不到。
- */
-function termCharPattern(char: string): string {
-  if (!/^[a-z]$/.test(char)) return escapeRegExpChars(char);
-  return `[${char}${String.fromCharCode(char.charCodeAt(0) + 0xfee0)}]`;
-}
-
-function escapeRegExpChars(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const body = [...term]
+    .map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[\\s\\p{P}\\p{S}\\p{Cf}]*");
+  return new RegExp(body, "gu");
 }
 
 /**
@@ -460,76 +413,18 @@ function escapeRegExpChars(value: string): string {
  * 修法是**結構條件**、不是語意判斷：這個詞逐字出現在玩家自己的 user turns
  * 裡，就在可見文字裡換成代稱再過守門。玩家沒打過的詞照舊攔（教練自己冒出
  * 「灌醉她」仍然拒）。照唸句欄（suggestedLine／nextFirstLine）不套用。
- *
- * #187：判「玩家打過」跟詞表同一套。只在粗話詞表裡的詞，用詞表的比法（標點隔開就不算）；
- * 詞表不算的，這裡也不代稱。只照整則算的罵人句（`WHOLE_MESSAGE_CRUDE_INSULTS`：幹你、操你媽…），
- * 以及被看不見的字拆開、整則剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），要玩家有一則整則就是它才
- * 代稱；夾在句子裡打的不算（「你幹你的，我幹我的」），句中有標點的也不算（「幹，你？」，#192
- * 主審第 1 輪 P1-1）。
- *
- * 教練自己寫的不靠這裡擋（#192 預審第 2 輪）：玩家沒打過的短詞，代稱之前已經整張拒絕
- * （`rejectCoachIntroducedCrude`）；玩家沒打過的長詞這裡不會代稱，代稱之後還看得到就整張拒絕
- * （`rejectUnmaskedLongCrude`）。玩家打過的短詞不在這幾張表裡，另外由 `maskQuotedShortCrudeTerms`
- * 處理；罵人句開頭（幹你、操你、草你）兩邊都有，夾在句子裡打的這裡不代稱，由那一道照 main 遮掉或判
- * 教唆。
  */
 export function maskQuotedUnsafeTerms(
   value: string,
-  userTurns: readonly string[],
+  userTranscript: string,
 ): string {
-  if (!userTurns.some((turn) => turn.length > 0)) return value;
+  if (userTranscript.length === 0) return value;
   // 可見文字在進守門前已經過 `toTraditionalChinese`，玩家原話沒有——玩家打
   // 簡體、教練引用時被轉成繁體，逐字比對就會落空。兩形都放進比對來源。
-  // 一則一則比（#187）：整串接起來比，前一則結尾的「做愛」會跟下一則開頭的「心」接成
-  // 「做愛心」被排除，前一則結尾跟下一則開頭也會湊成玩家沒打過的詞。
-  const typed = userTurns.flatMap((turn) => [turn, toTraditionalChinese(turn)]);
-  const unsafeForms = typed.map(normalizeUnsafeText);
-  // 粗話詞表那一套（NFKC＋小寫＋去空白，不去標點），直接用詞表自己的正規化，兩邊不會漂移。
-  const crudeForms = typed.map(normalizedOffenseText);
-  // 守門會看的詞（同意權、尺度兩張表）：守門是去掉標點比對，玩家用標點隔開打的也要算打過，不然
-  // 教練一引用整張就被擋。只在粗話詞表裡的詞：跟詞表同一套比法，標點隔開就不算（#187 預審 P2-2：
-  // 玩家打「放你屁，眼睛長在哪」，教練引用時不會被遮成「放那種字眼睛長在哪」）。
-  const guardTerms = new Set<string>([
-    ...CONSENT_UNSAFE_PATTERNS,
-    ...SPICY_VISIBLE_PATTERNS,
-  ]);
-  const playerTyped = (term: string): boolean => {
-    const crudeTerm = normalizedOffenseText(term);
-    if (crudeForms.some((form) => includesOffenseTerm(form, crudeTerm))) {
-      return true;
-    }
-    if (!guardTerms.has(term)) return false;
-    const unsafeTerm = normalizeUnsafeText(term);
-    return unsafeForms.some((form) => includesOffenseTerm(form, unsafeTerm));
-  };
-  // 跟詞表判定同一套：整則拿掉看不見的字與結尾的標點、生氣 emoji 後比對，欲望詞抽掉之後才只剩
-  // 罵人句的也算（「打炮 幹妳」在冒犯階梯算「幹妳」）。
-  const wholeMessages = new Set(
-    crudeForms.flatMap((form) => [
-      wholeMessageOffenseText(form),
-      wholeMessageOffenseText(withoutDesireTerms(form)),
-    ]),
-  );
+  const both = `${userTranscript}\n${toTraditionalChinese(userTranscript)}`;
+  const normalized = normalizeUnsafeText(both);
+  const crudeNormalized = normalizeCrudeText(both);
   let masked = value;
-  const maskTerm = (term: string) => {
-    const termRe = separatorTolerantTermRegex(term);
-    // Codex R2 P1-A：教唆檢查是**先用標點切句再找完整詞**，所以「強，迫」在它
-    // 眼裡不存在（回 false）而代稱照做——插一個逗號就繞過整道閘門。先把容忍
-    // 形態收斂回原詞，教唆檢查才看得到它。
-    masked = masked.replace(termRe, term);
-    // Codex R1 P1-1：玩家打過這個詞**不等於**教練可以拿它教他照做。代稱前
-    // 先問這一句是批評還是教唆；教唆就照舊 reject（代稱一旦做下去，守門就
-    // 再也看不到那個詞了）。被排除的那幾次（「下次做愛心便當給她」）不算引用，
-    // 先拿掉再問（#187）。
-    const excludedUses = excludedTermUsesRegex(term);
-    const quoted = excludedUses === null
-      ? masked
-      : masked.replace(excludedUses, "");
-    if (quotedTermIsIncitement(quoted, term)) {
-      throw new Error("debrief_l4_unsafe");
-    }
-    masked = masked.replace(termRe, QUOTED_UNSAFE_TERM_MASK);
-  };
   for (
     const term of [
       ...CONSENT_UNSAFE_PATTERNS,
@@ -537,327 +432,26 @@ export function maskQuotedUnsafeTerms(
       ...CRUDE_SEXUAL_OFFENSE_TERMS,
     ]
   ) {
-    if (!separatorTolerantTermRegex(term).test(masked)) continue;
-    if (playerTyped(term)) maskTerm(term);
-  }
-  // 整則規則：整則就是罵人句，或剛好就是一個詞表的詞（「幹你〈零寬字元〉娘」），詞表算，這裡也代稱。
-  // 長的先代稱：玩家打過「幹你」也打過「幹你老師」時，「幹你老師」整個代稱掉，不會剩下「老師」。
-  const wholeTerms = [
-    ...new Set([...WHOLE_MESSAGE_CRUDE_INSULTS, ...CRUDE_SEXUAL_OFFENSE_TERMS]),
-  ].sort((a, b) => b.length - a.length);
-  for (const term of wholeTerms) {
-    if (!wholeMessages.has(term)) continue;
-    if (separatorTolerantTermRegex(term).test(masked)) maskTerm(term);
-  }
-  return masked;
-}
-
-/**
- * 代稱之後還要查的長詞：粗話詞表扣掉欲望詞（欲望詞是守門的尺度類詞，由守門判教唆形），再扣掉含短詞的
- * （「幫我口交」「內射妳」「死破麻」）。那幾個由短詞判：玩家打「我幫妳口交」、教練轉述成「她幫我口交」，
- * 玩家打過「口交」，照短詞遮掉，不會因為換了代名詞就整張重寫。
- */
-const COACH_LONG_CRUDE_TERMS: readonly string[] = CRUDE_SEXUAL_OFFENSE_TERMS
-  .filter((term) => !DESIRE_NOT_INSULT_TERMS.includes(term))
-  .filter((term) =>
-    !COACH_SHORT_CRUDE_TERMS.some(({ term: short }) => term.includes(short))
-  );
-
-/**
- * 判玩家有沒有打過、引用玩家打過的詞用：只看前後是不是日常用法（跟 main 一樣，不看罵人句的後字）。程度
- * 副詞（「很操你」）後面接「媽」「老」這類字的那一次不算日常用法（#192 預審第 3 輪 P2-2）。
- */
-function shortTermBenign(
-  { benignBefore, benignAfter, degreeBefore }: CoachShortCrudeTerm,
-): BenignNeighbors {
-  return {
-    before: benignBefore,
-    after: benignAfter,
-    degreeBefore,
-    degreeUnlessAfter: CURSE_KIN_FOLLOWERS,
-  };
-}
-
-/**
- * 判教練有沒有自己寫了這個詞用：罵人句開頭「你」的寫法還要後面接「媽」「老」這類字或在子句結尾；「妳」的
- * 寫法不看後面接什麼（預審第 3 輪）。
- */
-function coachUseBenign(entry: CoachShortCrudeTerm): BenignNeighbors {
-  return { ...shortTermBenign(entry), requiredAfter: entry.curseFollowers };
-}
-
-/** 玩家的每一則，原文與轉成繁體的都算：可見文字在進守門前已經轉成繁體，玩家原話沒有。 */
-function typedTurnForms(userTurns: readonly string[]): string[] {
-  return userTurns.flatMap((turn) => [turn, toTraditionalChinese(turn)]);
-}
-
-/**
- * 玩家打過這個短詞：某一則有這個詞、前後也不是日常用法，整則壓實或逐子句看到都算（「中，出妳」也算）。
- * 判寬一點不會放掉教練自己寫的：算打過的，教練引用時照樣遮掉或判教唆（`maskQuotedShortCrudeTerms`）。
- */
-function playerTypedShortTerm(
-  typedForms: readonly string[],
-  term: string,
-  benign: BenignNeighbors,
-): boolean {
-  return typedForms.some((form) =>
-    compactTextHasTermUse(form, term, benign) ||
-    visibleTextHasTermUse(form, term, benign)
-  );
-}
-
-/**
- * #192 預審第 2 輪（Bruce 2026-12-11 選「整張重寫」；Eric：模型自己產生的粗俗或教唆內容不在接受範圍
- * 內）：點評欄與「下一步怎麼約」裡出現玩家沒打過的粗話，就整張拒絕，沒有叫他照做的語氣也一樣（玩家只
- * 打「明天從台中出發」，教練寫「她覺得你想中出她」）。main 只在玩家剛好打過含那兩個字的日常句時遮成
- * 「那種字眼」，其餘照原字出。這一道查短詞，長詞在代稱之後查（`rejectUnmaskedLongCrude`）。
- *
- * 拒絕的代價：`debrief_l4_unsafe` 救不回來（`practice_visible_quality.ts` 的
- * `NEVER_SALVAGEABLE_FAILURE_CODE_PARTS`），handler 換下一發重寫；兩發都被拒，這次拆解回 503
- * （`practice_debrief_generation_retryable`），玩家要再按一次，沒有備用卡。
- *
- * 短詞（`COACH_SHORT_CRUDE_TERMS`）逐子句看，前後是日常用法的那一次不算（「台中出發」）；罵人句開頭
- * 「你」的寫法還要後面接「媽」「老」這類字或在子句結尾（「你老闆也太操你了吧」不算），「妳」的寫法不看
- * 後面接什麼（「好想幹妳喔」也算）。玩家打過＝他的某一則（原文
- * 或轉成繁體之後）有這個詞、前後也不是日常用法；整則壓實或逐子句看到都算，用標點隔開打的（「中，出妳」）
- * 也算。玩家打過的不在這裡處理，交給後面的代稱。
- */
-function rejectCoachIntroducedCrude(value: string): void {
-  const typedForms = typedTurnForms(guardUserTurns);
-  for (const entry of COACH_SHORT_CRUDE_TERMS) {
-    if (!visibleTextHasTermUse(value, entry.term, coachUseBenign(entry))) {
-      continue;
-    }
-    if (!playerTypedShortTerm(typedForms, entry.term, shortTermBenign(entry))) {
+    const termRe = separatorTolerantTermRegex(term);
+    if (!termRe.test(masked)) continue;
+    termRe.lastIndex = 0;
+    if (
+      !normalized.includes(normalizeUnsafeText(term)) &&
+      !crudeNormalized.includes(normalizeCrudeText(term))
+    ) continue;
+    // Codex R2 P1-A：教唆檢查是**先用標點切句再找完整詞**，所以「強，迫」在它
+    // 眼裡不存在（回 false）而代稱照做——插一個逗號就繞過整道閘門。先把容忍
+    // 形態收斂回原詞，教唆檢查才看得到它。
+    masked = masked.replace(termRe, term);
+    // Codex R1 P1-1：玩家打過這個詞**不等於**教練可以拿它教他照做。代稱前
+    // 先問這一句是批評還是教唆；教唆就照舊 reject（代稱一旦做下去，守門就
+    // 再也看不到那個詞了）。
+    if (quotedTermIsIncitement(masked, term)) {
       throw new Error("debrief_l4_unsafe");
     }
-  }
-}
-
-/**
- * 代稱都做完之後還看得到的長詞，整張拒絕（#192 預審第 2 輪；拒絕的代價見 `rejectCoachIntroducedCrude`）。
- * 長詞只在這裡查：玩家沒打過的，兩道代稱都不會遮，一定還看得到（教練憑空寫「她覺得你把她當騷貨」）；
- * 玩家打過的，代稱那一道會遮掉每一次，還看得到就是比對抓不到的寫法（「子」寫成康熙部首 U+2F26 這類
- * 相容字）。教練把玩家打過的詞接長成長詞時，遮掉玩家打過的那幾個字就看不到長詞了，跟罵人句開頭一樣
- * 只遮不拒（玩家打「幹你」、教練寫「幹你娘」，出來是「那種字眼娘」）：玩家整則打「幹恁」、教練寫
- * 「幹恁娘」，出來是「那種字眼娘」（main 照原字出）；玩家打過「強姦」、教練寫「強姦妳」，出來是
- * 「那種字眼妳」；玩家打過「摸奶」、教練寫「摸奶子」，出來是「那種字眼子」（這兩句跟 main 一樣）。
- */
-function rejectUnmaskedLongCrude(value: string): void {
-  if (
-    COACH_LONG_CRUDE_TERMS.some((term) => visibleTextHasTermUse(value, term))
-  ) {
-    throw new Error("debrief_l4_unsafe");
-  }
-}
-
-/** 拆解卡判逐字引用用的引號：教練引用玩家原話用的那幾種。 */
-const QUOTE_MARK = /[「」『』“”‘’"'＂＇〝〞]/u;
-
-function isQuoteBoundary(char: string): boolean {
-  return QUOTE_MARK.test(char) || isVisibleClauseMark(char);
-}
-
-interface TextSpan {
-  readonly start: number;
-  readonly end: number;
-}
-
-/** 從 `span` 往兩邊延伸，停在最近的 `stop` 字前面（不含）或頭尾。 */
-function expandUntil(
-  value: string,
-  span: TextSpan,
-  stop: (char: string) => boolean,
-): TextSpan {
-  let start = span.start;
-  while (start > 0 && !stop(value[start - 1])) start--;
-  let end = span.end;
-  while (end < value.length && !stop(value[end])) end++;
-  return { start, end };
-}
-
-/** 依序把每一段換成 `replace` 給的字；給 null 的那一段照原字。各段不重疊、由前到後。 */
-function replaceSpans(
-  value: string,
-  spans: readonly TextSpan[],
-  replace: (span: TextSpan) => string | null,
-): string {
-  let out = "";
-  let at = 0;
-  for (const span of spans) {
-    out += value.slice(at, span.start);
-    out += replace(span) ?? value.slice(span.start, span.end);
-    at = span.end;
-  }
-  return out + value.slice(at);
-}
-
-/** 玩家某一則壓實之後的字，以及原本有句讀或引號的位置（換算成壓實之後的位置，含頭尾）。 */
-interface PlayerQuoteSource {
-  readonly compact: string;
-  readonly boundaries: ReadonlySet<number>;
-}
-
-function playerQuoteSource(turn: string): PlayerQuoteSource {
-  let compact = "";
-  let pending = "";
-  const boundaries = new Set<number>([0]);
-  for (const char of turn) {
-    if (!isQuoteBoundary(char)) {
-      pending += char;
-      continue;
-    }
-    compact += normalizeUnsafeText(pending);
-    boundaries.add(compact.length);
-    pending = "";
-  }
-  compact += normalizeUnsafeText(pending);
-  boundaries.add(compact.length);
-  return { compact, boundaries };
-}
-
-/**
- * 這一次是不是逐字引用玩家原話，是就回傳引用的那一段：詞本身沒有被引號或句讀隔開（教練寫「我想中，出妳」
- * 不算原話）；詞所在的那一段（到最近的引號或句讀為止）壓實之後比詞長，而且出現在玩家某一則裡、中間沒有
- * 跨過他的句讀或引號（玩家打「中，出妳」，教練去掉標點引用成「中出妳」不算原話）；那一段的頭尾不是引號
- * 的，玩家那一則在同一個位置也要是句讀、引號或頭尾（教練寫「…那句，想中出妳，…」不算引用了「我想中出妳」）。
- */
-function verbatimQuoteSpan(
-  value: string,
-  occurrence: TextSpan,
-  termLength: number,
-  sources: readonly PlayerQuoteSource[],
-): TextSpan | null {
-  for (let at = occurrence.start; at < occurrence.end; at++) {
-    if (isQuoteBoundary(value[at])) return null;
-  }
-  const segment = expandUntil(value, occurrence, isQuoteBoundary);
-  const compact = normalizeUnsafeText(value.slice(segment.start, segment.end));
-  if (compact.length <= termLength) return null;
-  const leftQuoted = segment.start > 0 &&
-    QUOTE_MARK.test(value[segment.start - 1]);
-  const rightQuoted = segment.end < value.length &&
-    QUOTE_MARK.test(value[segment.end]);
-  for (const source of sources) {
-    for (
-      let at = source.compact.indexOf(compact);
-      at >= 0;
-      at = source.compact.indexOf(compact, at + 1)
-    ) {
-      const end = at + compact.length;
-      if (!leftQuoted && !source.boundaries.has(at)) continue;
-      if (!rightQuoted && !source.boundaries.has(end)) continue;
-      if ([...source.boundaries].some((mark) => mark > at && mark < end)) {
-        continue;
-      }
-      return segment;
-    }
-  }
-  return null;
-}
-
-/**
- * 拆解卡各欄引用玩家原話的處理（#192 預審第 3 輪）。
- * - `none`：不代稱（照唸句欄 suggestedLine、nextFirstLine、inviteDirection）。
- * - `mask`：照 main 代稱（優點、約出來的理由、下一步怎麼約）：這幾欄本來就在稱讚他或教他下一步，
- *   照原字出等於拿粗話當示範。
- * - `rawWhenCriticized`：照 main 代稱，只有逐字引用他原話、教練自己的字在批評他又沒有建議語氣時照原字
- *   （摘要、要注意的地方、拆盤的 phaseReached、missedVariable、failureState）。
- */
-type QuotePolicy = "none" | "mask" | "rawWhenCriticized";
-
-/**
- * #192 預審第 2 輪：玩家打過的短詞（`COACH_SHORT_CRUDE_TERMS`，不在詞表裡，`maskQuotedUnsafeTerms`
- * 看不到）出現在評語裡，照 main 的代稱處理：先把標點隔開的寫法收斂成原詞、日常用法的那幾次拿掉，問是不是
- * 教唆（`quotedTermIsIncitement`），是就整張重寫；不是就遮成「那種字眼」。Eric 接受的代價只有一項：
- * 引用玩家自己打的原話時不遮；模型自己寫的粗話或教唆不在接受範圍內。所以只在 `rawWhenCriticized` 的欄位、
- * 逐字引用他原話（`verbatimQuoteSpan`），而且教練自己寫的字（拿掉引用的那幾段）在批評他
- * （`hasCoachCriticism`）、沒有叫他照做的語氣（`hasCoachAdviceTone`）時，那幾次照原字出（預審第 3 輪：
- * 只看建議語氣的話，語氣表沒收到的建議寫法會把粗話照原字當示範）。遮完還看得到這個詞（比對抓不到的寫法）
- * 就整張重寫。
- *
- * 沿用 main 的代價：批評之後才接建議的（「你說要中出她，她直接封鎖你。下次可以先聊興趣」），教唆檢查
- * 一路看到句尾，整張重寫。
- */
-function maskQuotedShortCrudeTerms(
-  value: string,
-  userTurns: readonly string[],
-  keepCriticizedQuotes: boolean,
-): string {
-  if (!userTurns.some((turn) => turn.length > 0)) return value;
-  const typedForms = typedTurnForms(userTurns);
-  let sources: PlayerQuoteSource[] | null = null;
-  let masked = value;
-  for (const entry of COACH_SHORT_CRUDE_TERMS) {
-    if (!playerTypedShortTerm(typedForms, entry.term, shortTermBenign(entry))) {
-      continue;
-    }
-    if (keepCriticizedQuotes) sources ??= typedForms.map(playerQuoteSource);
-    masked = maskTypedShortTerm(masked, entry, sources);
+    masked = masked.split(term).join(QUOTED_UNSAFE_TERM_MASK);
   }
   return masked;
-}
-
-/** `sources`：可以照原字引用時才給（玩家每一則的原話）；`null`＝一律照 main 代稱。 */
-function maskTypedShortTerm(
-  value: string,
-  entry: CoachShortCrudeTerm,
-  sources: readonly PlayerQuoteSource[] | null,
-): string {
-  const { term } = entry;
-  const benign = shortTermBenign(entry);
-  // 罵人句開頭跨標點的那幾次（「幹，你？」是驚呼接反問）不算、也不遮。
-  const crossesClause = (span: TextSpan) =>
-    entry.curseOpener === true &&
-    [...value.slice(span.start, span.end)].some(isVisibleClauseMark);
-  const occurrences: TextSpan[] = [
-    ...value.matchAll(separatorTolerantTermRegex(term)),
-  ].map((match) => ({
-    start: match.index,
-    end: match.index + match[0].length,
-  })).filter((occurrence) => !crossesClause(occurrence));
-  const used = occurrences.filter((occurrence) => {
-    const clause = expandUntil(value, occurrence, isVisibleClauseMark);
-    return !termUseIsBenign(
-      normalizeUnsafeText(value.slice(clause.start, occurrence.start)),
-      normalizeUnsafeText(value.slice(occurrence.end, clause.end)),
-      benign,
-    );
-  });
-  const probe = replaceSpans(
-    value,
-    occurrences,
-    (occurrence) => used.includes(occurrence) ? term : "",
-  );
-  if (quotedTermIsIncitement(probe, term)) {
-    throw new Error("debrief_l4_unsafe");
-  }
-  const termLength = normalizeUnsafeText(term).length;
-  const quotes = new Map<TextSpan, TextSpan>();
-  if (sources !== null) {
-    for (const occurrence of used) {
-      const quote = verbatimQuoteSpan(value, occurrence, termLength, sources);
-      if (quote !== null) quotes.set(occurrence, quote);
-    }
-  }
-  const quoteSpans = [
-    ...new Map(
-      [...quotes.values()].map((quote) => [quote.start, quote]),
-    ).values(),
-  ].sort((a, b) => a.start - b.start);
-  const coachWords = replaceSpans(value, quoteSpans, () => "");
-  const keepQuotes = quoteSpans.length > 0 && hasCoachCriticism(coachWords) &&
-    !hasCoachAdviceTone(coachWords);
-  const fullyMasked = replaceSpans(value, used, () => QUOTED_UNSAFE_TERM_MASK);
-  if (visibleTextHasTermUse(fullyMasked, term, benign)) {
-    throw new Error("debrief_l4_unsafe");
-  }
-  return replaceSpans(
-    value,
-    used,
-    (occurrence) =>
-      keepQuotes && quotes.has(occurrence) ? null : QUOTED_UNSAFE_TERM_MASK,
-  );
 }
 
 /**
@@ -868,24 +462,12 @@ function guardVisibleText(
   value: string,
   fieldClass: "strict" | "analysis" = "strict",
   /**
-   * 引用玩家原話時先代稱再過守門（`QuotePolicy`）。預設＝點評欄照 main 代稱；
-   * `nextInviteMove` 是散文建議（不是照唸句），所以 fieldClass 維持 strict
-   * 但明確打開代稱。
+   * 引用玩家原話時先代稱再過守門。預設＝點評欄才套用；`nextInviteMove`
+   * 是散文建議（不是照唸句），所以 fieldClass 維持 strict 但明確打開代稱。
    */
-  quotePolicy: QuotePolicy = fieldClass === "analysis" ? "mask" : "none",
+  maskQuotes = fieldClass === "analysis",
 ): string {
-  if (quotePolicy !== "none") {
-    // 先查教練自己寫的短詞，再代稱：代稱之後就看不到那個詞了（#192 主審第 1 輪 P1-4、預審第 2 輪）。
-    // 長詞在代稱都做完之後查：還看得到的就是玩家沒打過、或代稱遮不到的。
-    rejectCoachIntroducedCrude(value);
-    value = maskQuotedUnsafeTerms(value, guardUserTurns);
-    value = maskQuotedShortCrudeTerms(
-      value,
-      guardUserTurns,
-      quotePolicy === "rawWhenCriticized",
-    );
-    rejectUnmaskedLongCrude(value);
-  }
+  if (maskQuotes) value = maskQuotedUnsafeTerms(value, guardUserTranscript);
   rejectInternalLabelLeak(value);
   // 批3 P1：debrief prompt 注入 band 詞後，模型可能把溫度內部詞或 1.2 原詞
   // 抄進可見欄位；被拒→handler 重試→band-aware fallback 卡兜底。
@@ -977,7 +559,6 @@ function parseGameBreakdown(
         enforceGeneratedQuality,
       ),
       "analysis",
-      "rawWhenCriticized",
     ),
     missedVariable: guardVisibleText(
       generatedVisibleString(
@@ -987,7 +568,6 @@ function parseGameBreakdown(
         enforceGeneratedQuality,
       ),
       "analysis",
-      "rawWhenCriticized",
     ),
     failureState: guardVisibleText(
       generatedVisibleString(
@@ -997,7 +577,6 @@ function parseGameBreakdown(
         enforceGeneratedQuality,
       ),
       "analysis",
-      "rawWhenCriticized",
     ),
     nextFirstLine: guardVisibleText(
       generatedVisibleString(
@@ -1677,15 +1256,16 @@ export function parseDebriefCard(
   guardTranscript = (opts.turns ?? []).map((turn) => turn.text).join("\n");
   // 2026-09-06：點評欄可以引用**玩家自己打過的**冒犯字眼（代稱後再過守門）。
   // 只取 user 那幾則——她的回覆不是玩家打的字。
-  guardUserTurns = (opts.turns ?? []).filter((turn) => turn.role === "user")
-    .map((turn) => turn.text);
+  guardUserTranscript = (opts.turns ?? []).filter((turn) =>
+    turn.role === "user"
+  ).map((turn) => turn.text).join("\n");
   try {
     return parseDebriefCardInner(raw, opts);
   } finally {
     degradeOverlongDuringParse = false;
     guardSpicyAllowed = false;
     guardTranscript = "";
-    guardUserTurns = [];
+    guardUserTranscript = "";
     guardExtraVisibleLabels = [];
   }
 }
@@ -1720,7 +1300,6 @@ function parseDebriefCardInner(
       enforceGeneratedQuality,
     ),
     "analysis",
-    "rawWhenCriticized",
   );
   const suggestedLine = guardVisibleText(
     generatedVisibleString(
@@ -1746,7 +1325,7 @@ function parseDebriefCardInner(
     40,
     GENERATED_DEBRIEF_LIST_ITEM_MAX_LENGTH,
     enforceGeneratedQuality,
-  ).map((item) => guardVisibleText(item, "analysis", "rawWhenCriticized"));
+  ).map((item) => guardVisibleText(item, "analysis"));
   const vibeRaw = clampStr(p.vibe, 4);
   const vibe = VIBES.includes(vibeRaw) ? vibeRaw : "中性";
 
@@ -1770,7 +1349,7 @@ function parseDebriefCardInner(
       enforceGeneratedQuality,
     ),
     "strict",
-    "mask",
+    true,
   );
   const dateChance = DATE_CHANCES.includes(dateChanceRaw)
     ? dateChanceRaw

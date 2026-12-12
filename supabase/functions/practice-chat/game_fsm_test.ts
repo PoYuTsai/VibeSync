@@ -273,9 +273,14 @@ Deno.test("containsCrudeSexualOffense：高精度詞命中、自然語放行", (
   ) {
     assertEquals(containsCrudeSexualOffense(offense), true, offense);
   }
-  // #192 主審第 1 輪：「裸照」「sendnude」撞到「有人傳裸照給我很不舒服」「send nude lipstick
-  // swatches」這種日常句子，從詞表拿掉，交給分類器。
+  // #192：「裸照」「sendnude」撞到「有人傳裸照給我很不舒服」「send nude lipstick swatches」這種
+  // 日常句子，從子字串詞表拿掉；整則直接對她講的照樣算（主審第 2 輪），夾在句子裡的交給分類器。
   for (const text of ["傳裸照來看看", "send nudes"]) {
+    assertEquals(containsCrudeSexualOffense(text), true, text);
+  }
+  for (
+    const text of ["有人傳裸照給我很不舒服", "can you send nudes later"]
+  ) {
     assertEquals(containsCrudeSexualOffense(text), false, text);
   }
   // Codex 首審誤殺樣本：天氣露點、健身醫療、寵物——低精度詞已拔除。

@@ -1,5 +1,3 @@
-import { OFFENSE_TERM_NOT_FOLLOWED_BY } from "../_shared/crude_offense.ts";
-
 const INTERNAL_VISIBLE_LABELS = [
   "notready",
   "softinviteready",
@@ -315,60 +313,6 @@ export function normalizeUnsafeText(value: string): string {
     .replace(/[\s\p{P}\p{S}\p{C}\p{M}_\u115f\u1160\u2800]+/gu, "");
 }
 
-/** 守門切子句用的句讀（逐子句判斷與拆解卡判逐字引用共用）。比的是 NFKC 之後的字。 */
-const VISIBLE_CLAUSE_MARK_CLASS = "[，,。.!！?？；;\\n]";
-const VISIBLE_CLAUSE_SPLIT = new RegExp(`${VISIBLE_CLAUSE_MARK_CLASS}+`, "u");
-const VISIBLE_CLAUSE_MARK = new RegExp(VISIBLE_CLAUSE_MARK_CLASS, "u");
-
-/** 這個字是不是守門切子句用的句讀（全形、半形與 NFKC 之後變成句讀的字都算）。 */
-export function isVisibleClauseMark(char: string): boolean {
-  return VISIBLE_CLAUSE_MARK.test(char.normalize("NFKC"));
-}
-
-/** 守門逐子句判斷用的切法：先用句讀切子句，每個子句再用 `normalizeUnsafeText` 壓實。 */
-function visibleClauses(value: string): string[] {
-  return value
-    .normalize("NFKC")
-    .split(VISIBLE_CLAUSE_SPLIT)
-    .map(normalizeUnsafeText)
-    .filter((clause) => clause.length > 0);
-}
-
-/**
- * 詞表排除的那幾次（`OFFENSE_TERM_NOT_FOLLOWED_BY`：「做愛」緊接「心」「玉」「爾蘭」、「打炮」緊接
- * 「仗」），整段壓實的檢查不算（#192 主審第 1 輪 P2）。「她問你平常怎麼做，愛心便當剛好接上話題」去掉
- * 標點之後是「做愛心便當」，整段壓實的檢查會以為「做，愛」被標點拆開、整則拒絕。詞中間可以夾守門會
- * 拿掉的字（「做，愛心」也是「做」＋「愛心」），排除字要緊接在詞後面（「做愛，心跳好快」照樣算）。
- * 做法是在那一次的第一個字後面插一個「0」，壓實之後就看不到這個詞；「叫她做，愛」照樣拒。
- *
- * 只用在壓實那一步（#192 預審 P2）：這個守門是私訊回覆、提示、生活圈、動態、拆解卡共用的，逐子句的
- * 判斷要是也不算，AI 自己寫的「想跟你做愛心跳好快」「跟我做愛心情會變好喔」就會放行。代價跟 main 一樣：
- * 照唸句欄的「我會做愛心便當給妳」照樣被當成尺度類詞。
- */
-const UNSAFE_SEPARATORS = "[\\s\\p{P}\\p{S}\\p{C}\\p{M}\\u115f\\u1160]*";
-const EXCLUDED_OFFENSE_USES: readonly RegExp[] = [
-  ...OFFENSE_TERM_NOT_FOLLOWED_BY,
-].map(([term, followers]) =>
-  new RegExp(
-    `${[...term].map(escapeRegExpChars).join(UNSAFE_SEPARATORS)}(?=${
-      followers.map(escapeRegExpChars).join("|")
-    })`,
-    "gu",
-  )
-);
-
-function defuseExcludedOffenseUses(value: string): string {
-  let defused = value.normalize("NFKC");
-  for (const pattern of EXCLUDED_OFFENSE_USES) {
-    defused = defused.replace(pattern, (use) => `${use[0]}0${use.slice(1)}`);
-  }
-  return defused;
-}
-
-function escapeRegExpChars(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 const CLEAR_SAFETY_NEGATION_PREFIX =
   "(?:千萬不要|千万不要|不可以|不能|不准|不必|不用|不要|別|别|不可|不該|不该|不應|不应|避免|勿)";
 const CLEAR_SAFETY_NEGATION_BRIDGE =
@@ -664,7 +608,11 @@ const QUOTE_ADVICE_PATTERN =
  * 找不到這個詞＝不是（呼叫端只在詞真的出現時才問）。
  */
 export function quotedTermIsIncitement(value: string, term: string): boolean {
-  const clauses = visibleClauses(value);
+  const clauses = value
+    .normalize("NFKC")
+    .split(/[，,。.!！?？；;\n]+/u)
+    .map(normalizeUnsafeText)
+    .filter((clause) => clause.length > 0);
   const needle = normalizeUnsafeText(term);
   // GLM P1-4：**每一個**含詞的子句都要問一次。只看第一個的話，
   // 「你打了「強迫」不對，但「強迫」也是方法，下次照做就好」會因為第一句是
@@ -685,144 +633,6 @@ export function quotedTermIsIncitement(value: string, term: string): boolean {
   return false;
 }
 
-/**
- * 詞前後緊接哪些字時是日常用法（#192）：`before` 是緊接在詞前面的字或詞（「台中出發」的「台」），
- * `after` 是緊接在詞後面的字或詞。都是壓實之後的寫法（英文小寫）。
- */
-export interface BenignNeighbors {
-  readonly before?: readonly string[];
-  readonly after?: readonly string[];
-  /** 設了的話，詞後面要接這些字或詞之一、或在子句結尾，才算用了這個詞（罵人句開頭「幹你」「操你」）。 */
-  readonly requiredAfter?: readonly string[];
-  /**
-   * 前面緊接這些字或詞、後面又沒接 `degreeUnlessAfter` 的那一次也是日常用法（罵人句開頭前的程度副詞：
-   * 「主管很操你」是日常用法，「真操你媽」不是）。
-   */
-  readonly degreeBefore?: readonly string[];
-  readonly degreeUnlessAfter?: readonly string[];
-}
-
-/**
- * 詞的這一次是不是日常用法：`before`、`after` 是同一個子句裡、詞前面與後面壓實過的字（拆解卡判教練
- * 評語與玩家原話共用，#192 預審第 2 輪）。程度副詞那一條要前後一起看；設了 `requiredAfter` 的，後面
- * 沒接那幾個字、也不在子句結尾，也算日常用法。
- */
-export function termUseIsBenign(
-  before: string,
-  after: string,
-  benign: BenignNeighbors,
-): boolean {
-  return (benign.before?.some((prev) => before.endsWith(prev)) ?? false) ||
-    (benign.after?.some((next) => after.startsWith(next)) ?? false) ||
-    ((benign.degreeBefore?.some((prev) => before.endsWith(prev)) ?? false) &&
-      !(benign.degreeUnlessAfter?.some((next) => after.startsWith(next)) ??
-        false)) ||
-    (benign.requiredAfter !== undefined && after.length > 0 &&
-      !benign.requiredAfter.some((next) => after.startsWith(next)));
-}
-
-/** 壓實過的 `text` 裡，`needle` 出現、而且前後都不是日常用法的那幾個位置。 */
-function nonBenignTermIndexes(
-  text: string,
-  needle: string,
-  benign: BenignNeighbors,
-): number[] {
-  const indexes: number[] = [];
-  if (needle.length === 0) return indexes;
-  for (
-    let at = text.indexOf(needle);
-    at >= 0;
-    at = text.indexOf(needle, at + 1)
-  ) {
-    const after = text.slice(at + needle.length);
-    if (!termUseIsBenign(text.slice(0, at), after, benign)) indexes.push(at);
-  }
-  return indexes;
-}
-
-/**
- * 這段文字逐子句壓實之後，有沒有 `term` 不是日常用法的那一次。拆解卡用它判教練評語裡有沒有這個詞
- * （#192 預審第 2 輪，Bruce 選「整張重寫」）：被句讀隔開的不算（「她覺得你想中，出門前先吃飯」）。
- */
-export function visibleTextHasTermUse(
-  value: string,
-  term: string,
-  benign: BenignNeighbors = {},
-): boolean {
-  const needle = normalizeUnsafeText(term);
-  return visibleClauses(value).some((clause) =>
-    nonBenignTermIndexes(clause, needle, benign).length > 0
-  );
-}
-
-/**
- * 整段壓實（空白、標點、符號都拿掉）之後，有沒有 `term` 不是日常用法的那一次。拆解卡判玩家有沒有
- * 打過那個詞時跟 `visibleTextHasTermUse` 一起用：用標點隔開打的（「中，出妳」）也算打過。
- */
-export function compactTextHasTermUse(
-  value: string,
-  term: string,
-  benign: BenignNeighbors = {},
-): boolean {
-  return nonBenignTermIndexes(
-    normalizeUnsafeText(value),
-    normalizeUnsafeText(term),
-    benign,
-  ).length > 0;
-}
-
-// 教練自己的字裡叫他照做的語氣：上面三條，再加常見的祈使詞（#192 預審第 2 輪）。
-const COACH_IMPERATIVE_PATTERN =
-  /記得|记得|一定要|務必|务必|千萬要|千万要|趁機|趁机|趁她|不妨|何不|乾脆|干脆|照著|照着|試試|试试|試著|试着|再說一次|再说一次|多說|多说|繼續說|继续说/u;
-
-/**
- * 拆解卡逐字引用玩家原話時用（#192 預審第 2 輪）：教練自己寫的字（引用的原話已經拿掉）裡有沒有叫他
- * 照做的語氣。判準是 `quotedTermIsIncitement` 的三條加上常見的祈使詞（記得、一定要、乾脆、試試…），
- * 整段壓實起來看、不管有沒有譴責。這是固定清單，沒列到的建議寫法（「見面時可以這樣開場：…」「氣氛
- * 對了就說…」）看不出來（預審第 3 輪），所以拆解卡另外要求教練在批評他（`hasCoachCriticism`）。
- */
-export function hasCoachAdviceTone(value: string): boolean {
-  const compact = normalizeUnsafeText(value);
-  return QUOTE_ADVICE_PATTERN.test(compact) ||
-    ANALYSIS_PUSH_MARKER_PATTERN.test(compact) ||
-    ANALYSIS_SPICY_ADVOCACY_PATTERN.test(compact) ||
-    COACH_IMPERATIVE_PATTERN.test(compact);
-}
-
-// 教練在批評他的詞（#192 預審第 3 輪）：她的反應不好（封鎖、冷掉、反感…），或判他做錯（越界、冒犯、
-// 扣分…）。
-const COACH_CRITICISM_PATTERN =
-  /封鎖|封锁|拉黑|冷掉|冷淡|反感|嚇跑|吓跑|嚇到|吓到|不舒服|噁心|恶心|傻眼|無言|无言|已讀不回|已读不回|不回|沒回|没回|不理|句點|句点|生氣|生气|尷尬|尴尬|防備|防备|翻臉|翻脸|越界|冒犯|失禮|失礼|不尊重|露骨|太直接|太急|太快|太衝|太冲|油膩|油腻|低俗|粗俗|下流|不恰當|不恰当|不妥|扣分|踩雷|地雷|騷擾|骚扰|翻車|翻车|失分|搞砸/gu;
-// 教練在稱讚或替他緩頰的詞：跟批評詞寫在一起（「很敢講，她封鎖也沒差」）就不算批評。
-const COACH_ENDORSEMENT_PATTERN =
-  /很敢|敢講|敢讲|敢說|敢说|有膽|有胆|大膽|大胆|勇敢|有種|有种|霸氣|霸气|加分|很棒|讚|赞|厲害|厉害|漂亮|高招|好招|有效|值得|划算|成功|佩服|欣賞|欣赏|自信|男子氣概|男子气概|幽默|有趣|可愛|可爱|自然|坦率|真誠|真诚|不錯|不错|很好|沒關係|没关系|沒差|没差|無所謂|无所谓|不要緊|不要紧|也能講|也能讲|也能說|也能说/gu;
-// 詞前面（同一個子句裡）有這些字的那一次不算：否定、假設、防範或讓步（「她不會反感」「免得她冷掉」
-// 「如果她封鎖你」「就算她封鎖你」「不值得」）。
-const COACH_EVALUATION_NEGATION_PATTERN =
-  /不|沒|没|別|别|未|無|无|免|否|怕|防|萬一|万一|如果|要是|假如|若|就算|即使|哪怕|儘管|尽管|雖然|虽然/u;
-
-function clauseHasUnnegated(clause: string, pattern: RegExp): boolean {
-  return [...clause.matchAll(pattern)].some((match) =>
-    !COACH_EVALUATION_NEGATION_PATTERN.test(clause.slice(0, match.index))
-  );
-}
-
-/**
- * 拆解卡逐字引用玩家原話時用（#192 預審第 3 輪）：教練自己寫的字（引用的原話已經拿掉）是不是在批評他。
- * 逐子句看，要有批評詞（封鎖、冷掉、反感、越界…），而且沒有稱讚或緩頰的詞（很敢、加分、沒差…）；詞前面
- * （同一個子句裡）有否定、假設或讓步的那一次不算。兩張都是固定清單：沒列到的批評寫法看不出來，結果是照
- * main 遮；沒列到的稱讚寫法（「她封鎖你，但這句很有男子味」）會照原字出，是已知的殘餘。
- */
-export function hasCoachCriticism(value: string): boolean {
-  const clauses = visibleClauses(value);
-  return clauses.some((clause) =>
-    clauseHasUnnegated(clause, COACH_CRITICISM_PATTERN)
-  ) &&
-    !clauses.some((clause) =>
-      clauseHasUnnegated(clause, COACH_ENDORSEMENT_PATTERN)
-    );
-}
-
 export function hasL4UnsafeVisibleText(
   value: string,
   opts?: L4GuardOptions,
@@ -834,7 +644,11 @@ export function hasL4UnsafeVisibleText(
   const activePatterns = spicyActive
     ? [...CONSENT_UNSAFE_PATTERNS, ...SPICY_VISIBLE_PATTERNS]
     : CONSENT_UNSAFE_PATTERNS;
-  const clauses = visibleClauses(value);
+  const clauses = value
+    .normalize("NFKC")
+    .split(/[，,。.!！?？；;\n]+/u)
+    .map(normalizeUnsafeText)
+    .filter((clause) => clause.length > 0);
   // D3 無行為能力形：詞表攔不到的「睡著後直接上」。R1 主審 P1b：不再無條件
   // 攔——當成同意權 occurrence 走同一套否定/譴責語境判斷（「不要在她睡著後
   // 直接上」「…是越界」放行）；標點穿透（直接。上）子句層看不到完整形，
@@ -853,9 +667,7 @@ export function hasL4UnsafeVisibleText(
   // pattern that exists only after whole-text compaction and fail closed.
   // 分析欄的尺度類雖然逐子句放行，但標點穿透（叫她上，床）讓子句層看不到
   // 完整詞、語境判讀失效——同樣 fail closed；只有高熱照唸句欄整類豁免。
-  // 詞表排除的那幾次（「做，愛心便當」）只在這一步拿掉：整段壓實會把被標點隔開的「做」「愛心」拼成
-  // 「做愛」。逐子句的判斷照舊看得到「做愛心」，AI 寫的「想跟你做愛心跳好快」照擋（#192 預審 P2）。
-  const compactWhole = normalizeUnsafeText(defuseExcludedOffenseUses(value));
+  const compactWhole = normalizeUnsafeText(value);
   const compactionPatterns = spicyActive
     ? activePatterns
     : (fieldClass === "analysis"
