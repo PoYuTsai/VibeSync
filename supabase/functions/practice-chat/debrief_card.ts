@@ -366,11 +366,15 @@ let guardTranscript = "";
 let guardExtraVisibleLabels: readonly string[] = [];
 /** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
 let guardUserTranscript = "";
-/**
- * #197：玩家自己打、可以照原字顯示的段落（見 `verbatimPlayerClausesFor`）。只有
- * `parseDebriefCard` 第二次解析時有值；其餘時候是空的，點評欄跟 main 一樣遮字。
- */
-let guardVerbatimPlayerClauses: readonly string[] = [];
+/** #197：`parseDebriefCard` 第二次解析（玩家整段照原字）用的資料。 */
+interface VerbatimPass {
+  /** 玩家自己打、可以照原字顯示的段落（見 `verbatimPlayerClausesFor`）。 */
+  clauses: readonly string[];
+  /** 這一次換回原字的欄位：換回原字的字 → main 端出的字。 */
+  restored: Map<string, string>;
+}
+/** 只有第二次解析時有值；其餘時候是 null，點評欄跟 main 一樣遮字。 */
+let guardVerbatimPass: VerbatimPass | null = null;
 
 function rejectInternalLabelLeak(value: string) {
   rejectVisibleInternalLabelLeak(value, "debrief_internal_label_leak", {
@@ -575,9 +579,12 @@ function standsApart(value: string, start: number, end: number): boolean {
 }
 
 /** 欄位裡原封不動出現的玩家段落位置：前後跟教練的字分開、互不重疊，長的先選。 */
-function verbatimRanges(value: string): [number, number][] {
+function verbatimRanges(
+  value: string,
+  clauses: readonly string[],
+): [number, number][] {
   const found: [number, number][] = [];
-  for (const clause of guardVerbatimPlayerClauses) {
+  for (const clause of clauses) {
     for (
       let at = value.indexOf(clause);
       at >= 0;
@@ -611,9 +618,12 @@ function verbatimRanges(value: string): [number, number][] {
  *   3. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、因為切開而遮法
  *      不同、或欄位裡本來就有同一個佔位字時，就對不上）；
  *   4. 換回原字的整欄再過一次同一套守門。
+ * 換回原字的欄位記進 `restored`，整張卡跟 main 那張核對時用（見 `parseDebriefCard`）。
  */
 function keptVerbatimOrMain(value: string, shown: string): string {
-  const ranges = verbatimRanges(value);
+  const pass = guardVerbatimPass;
+  if (pass === null) return shown;
+  const ranges = verbatimRanges(value, pass.clauses);
   if (ranges.length === 0 || hasQuoteIncitementWording(value)) return shown;
   const holes = ranges.map((_, index) => String.fromCharCode(0xe000 + index));
   let withHoles = "";
@@ -640,6 +650,7 @@ function keptVerbatimOrMain(value: string, shown: string): string {
   } catch {
     return shown;
   }
+  pass.restored.set(kept, shown);
   return kept;
 }
 
@@ -1443,17 +1454,25 @@ export function parseDebriefCard(
     extraVisibleLabels?: readonly string[];
   } = {},
 ): DebriefCard {
-  const card = parseDebriefCardOnce(raw, opts, []);
-  // #197：main 收的卡，再用「玩家整段照原字」跑一次；那一次有任何一關沒過就用
-  // main 這張。finding 只記第一次的，跟 main 一樣。
-  const verbatimClauses = verbatimPlayerClausesFor(opts.turns);
-  if (verbatimClauses.length === 0) return card;
+  const card = parseDebriefCardOnce(raw, opts, null);
+  // #197：main 收的卡，再用「玩家整段照原字」跑一次。那一次有任何一關沒過、算段落時出錯，
+  // 或是把換回原字的欄位換回 main 的字之後整張卡跟 main 這張不一樣（例如 salvage 時
+  // Game 拆盤一次留、一次丟），就用 main 這張。finding 只記第一次的，跟 main 一樣。
   try {
-    return parseDebriefCardOnce(
+    const clauses = verbatimPlayerClausesFor(opts.turns);
+    if (clauses.length === 0) return card;
+    const restored = new Map<string, string>();
+    const verbatimCard = parseDebriefCardOnce(
       raw,
       { ...opts, onQualityFinding: undefined },
-      verbatimClauses,
+      { clauses, restored },
     );
+    const asMain = JSON.stringify(
+      verbatimCard,
+      (_key, value) =>
+        typeof value === "string" ? restored.get(value) ?? value : value,
+    );
+    return asMain === JSON.stringify(card) ? verbatimCard : card;
   } catch {
     return card;
   }
@@ -1462,12 +1481,12 @@ export function parseDebriefCard(
 function parseDebriefCardOnce(
   raw: string,
   opts: Parameters<typeof parseDebriefCard>[1] & object,
-  verbatimClauses: readonly string[],
+  verbatimPass: VerbatimPass | null,
 ): DebriefCard {
   if (opts.salvagePass === true) {
     degradeOverlongDuringParse = true;
   }
-  guardVerbatimPlayerClauses = verbatimClauses;
+  guardVerbatimPass = verbatimPass;
   guardSpicyAllowed = opts.spicyAllowed === true;
   guardExtraVisibleLabels = opts.extraVisibleLabels ?? [];
   // 第二刀 A 組原話豁免：代號詞出現在本局對話原文就可引用。
@@ -1485,7 +1504,7 @@ function parseDebriefCardOnce(
     guardTranscript = "";
     guardUserTranscript = "";
     guardExtraVisibleLabels = [];
-    guardVerbatimPlayerClauses = [];
+    guardVerbatimPass = null;
   }
 }
 

@@ -18,6 +18,7 @@ import {
   verbatimPlayerClausesFor,
 } from "./debrief_card.ts";
 import { DAILY_SENTENCES } from "../_shared/crude_offense_test_sentences.ts";
+import type { PracticeTurn } from "./validate.ts";
 import { toTraditionalChinese } from "../_shared/traditional_chinese.ts";
 
 const valid = JSON.stringify({
@@ -3240,6 +3241,74 @@ Deno.test("#197：finding 只記一次（照原字那一次不回報），salvag
   assertEquals(
     salvaged?.card.summary,
     "你說「我剛從台中出發」，她就接著問你幾點到",
+  );
+});
+
+Deno.test("#197：照原字那一次整張卡跟 main 對不上（salvage 時 Game 拆盤一次留、一次丟），整張用 main 那張", () => {
+  const turns = playerTurns("我剛從台中出發");
+  const parseOptions = {
+    allowGameBreakdown: true,
+    requireCompleteCard: true,
+    turns,
+    enforceGeneratedQuality: true,
+  };
+  const summary = "你說「我剛從台中出發」，她就接著問你幾點到";
+  const maskedSummary = "你說「我剛從台那種字眼發」，她就接著問你幾點到";
+  const salvage = (code: string, gameBreakdown: Record<string, string>) =>
+    salvageDebriefCandidate({
+      failures: [{
+        model: "primary",
+        code,
+        raw: JSON.stringify({
+          summary,
+          strengths: ["你有分享自己的行程，讓她有話可以接"],
+          watchouts: ["下次可以多問她週末的安排"],
+          suggestedLine: "妳週末通常都怎麼過？",
+          vibe: "中性",
+          dateChance: "medium",
+          dateChanceReason: "她有回問你幾點到，願意接話",
+          nextInviteMove: "先問她週末安排，再看要不要約",
+          gameBreakdown,
+        }),
+      }],
+      parseOptions,
+    })?.card;
+  // 照原字之後 phaseReached 跟照唸句欄共用「台中出發那天」：拆盤回聲，照原字那一次丟掉拆盤，main 留著。
+  const keptByMain = salvage("debrief_missing_fields", {
+    phaseReached: "你說「我剛從台中出發」那天她有回",
+    missedVariable: "沒問她幾點有空",
+    failureState: "話題停在交通",
+    nextFirstLine: "台中出發那天妳在做什麼",
+    inviteDirection: "約她台中出發那天一起吃早餐",
+  });
+  assertEquals(
+    keptByMain?.gameBreakdown?.phaseReached,
+    "你說「我剛從台那種字眼發」那天她有回",
+  );
+  assertEquals(keptByMain?.summary, maskedSummary);
+  // 反過來：main 遮完三欄共用「從台那種字眼」，拆盤回聲、丟掉；照原字那一次留著。
+  const droppedByMain = salvage("debrief_game_breakdown_field_echo", {
+    phaseReached: "停在「我剛從台中出發」這階段",
+    missedVariable: "缺「我剛從台中出發」之後的接點",
+    failureState: "卡在「我剛從台中出發」沒延伸",
+    nextFirstLine: "妳週末通常都怎麼過？",
+    inviteDirection: "約她週末吃早午餐",
+  });
+  assertEquals(droppedByMain?.gameBreakdown, null);
+  assertEquals(droppedByMain?.summary, maskedSummary);
+});
+
+Deno.test("#197：算可以照原字的段落時出錯（玩家那一則不是字串），用 main 那張", () => {
+  const turns = [
+    { role: "user", text: "我剛從台中出發" },
+    { role: "user", text: 123 },
+  ] as unknown as PracticeTurn[];
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「我剛從台中出發」，她就接著問你幾點到" }),
+      { turns },
+    ).summary,
+    "你說「我剛從台那種字眼發」，她就接著問你幾點到",
   );
 });
 
