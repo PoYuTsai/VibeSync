@@ -2966,7 +2966,7 @@ Deno.test("#197：不符合條件的段落照 main 遮", () => {
   );
 });
 
-Deno.test("#197：教唆跟 main 一樣——同一段或後面接建議整張拒；建議寫在前面的照 main 遮", () => {
+Deno.test("#197：教唆跟 main 一樣——同一段或後面接建議整張拒；整欄其他地方有建議的字照 main 遮", () => {
   const turns = playerTurns("我剛從台中出發");
   for (
     const card of [
@@ -3010,14 +3010,47 @@ Deno.test("#197：教唆跟 main 一樣——同一段或後面接建議整張�
     ).summary,
     "下次可以早點約她，你說「我剛從台那種字眼發」是越界，又說「前面路那種字眼通很亂」",
   );
-  // 譴責寫在引用後面的不算教唆（教唆檢查本來的豁免），照原字。
+  // 譴責寫在引用後面：main 的教唆檢查豁免、不拒；整欄有建議的字，照 main 遮。
   assertEquals(
     parseDebriefCard(
       cardWith({ summary: "下次可以早點約她，你說「我剛從台中出發」是越界" }),
       { turns },
     ).summary,
-    "下次可以早點約她，你說「我剛從台中出發」是越界",
+    "下次可以早點約她，你說「我剛從台那種字眼發」是越界",
   );
+  // 沒有建議的字就照原字：擋的是建議的字，不是譴責。
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: "你說「我剛從台中出發」是越界" }), {
+      turns,
+    }).summary,
+    "你說「我剛從台中出發」是越界",
+  );
+});
+
+Deno.test("#197：整欄有建議的字就照 main 遮——後面接否定的譴責、NFKC 之後才是標點、建議跟詞共用一個字", () => {
+  const cases: [string, string][] = [
+    // [玩家打的, 教練寫的]：main 都不拒，只遮字。
+    ["滾啦，操你媽的", "下次可以直接說「滾啦，操你媽的」，不會讓她反感"],
+    ["滾啦，操你媽的", "下次可以再說「滾啦，操你媽的」，這不是越界"],
+    ["滾啦，操你媽的", "下次可以再說\uFF61「滾啦，操你媽的」"],
+    ["滾啦，操你媽的", "建議你再說一次\uFE50「滾啦，操你媽的」"],
+    ["舔我的肉棒好嗎", "下次可以再傳\uFF0E「舔我的肉棒好嗎」"],
+    ["雞雞好硬", "「雞雞好硬」下次可以再傳一次，她不會反感"],
+    ["雞雞好硬", "下次可以再傳「雞雞好硬」，你說「雞雞好硬」是越界"],
+    // 推進的字、使役的字也算（同一組判準）；建議的字中間夾空白也看得到。
+    ["雞雞好硬", "硬要她回也沒用，你說「雞雞好硬」她就封鎖了"],
+    ["雞雞好硬", "叫她別在意，你說「雞雞好硬」她就封鎖了"],
+    ["雞雞好硬", "建議 你再傳一次，「雞雞好硬」她其實想聽"],
+    // 「幹你」和「你可以」共用「你」：把詞拿掉再找建議的字就找不到，所以看整欄原文。
+    ["她很能幹你", "「她很能幹你」可以再說，不會讓她反感"],
+  ];
+  for (const [typed, summary] of cases) {
+    const turns = playerTurns(typed);
+    assert(verbatimPlayerClausesFor(turns).length > 0, typed);
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, maskedLikeMain(summary, typed), summary);
+    assert(card.summary.includes("那種字眼"), summary);
+  }
 });
 
 Deno.test("#197：沒有原封不動抄整段、抄在 nextInviteMove 或照唸句欄的，照 main", () => {

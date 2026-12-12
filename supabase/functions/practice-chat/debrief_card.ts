@@ -3,6 +3,7 @@
 
 import {
   CONSENT_UNSAFE_PATTERNS,
+  hasQuoteIncitementWording,
   normalizeUnsafeText,
   quotedTermIsIncitement,
   rejectL4UnsafeVisibleText,
@@ -579,18 +580,20 @@ function verbatimRanges(value: string): [number, number][] {
 /**
  * 把點評欄裡玩家原封不動的段落換回原字。`shown` 是照 main 遮好、已經過守門的版本；
  * 任何一步對不上就回 `shown`。
- *   1. 段落先換成佔位字（私用區的字：不是標點也不是空白，詞的比對跨不過它），段落以外照 main 遮
+ *   1. 教唆：整欄原文只要有教唆的字（下次可以、照做、建議你…）就照 main 遮。main 的教唆檢查
+ *      只看詞所在那一段和後面的段落，詞後面接譴責的字就豁免；寫在前面段落的
+ *      （「下次可以再說「滾啦，操你媽的」」）或後面接「不會讓她反感」「這不是越界」的，
+ *      main 不拒、靠遮字蓋掉，這裡也照遮。所以這一步不分段、不套譴責豁免（見
+ *      `hasQuoteIncitementWording`）。看原文就夠：換回原字的樣子只是原文把一些詞換成代稱；
+ *   2. 段落先換成佔位字（私用區的字：不是標點也不是空白，詞的比對跨不過它），段落以外照 main 遮
  *      （main 的教唆檢查在這裡丟出來的話，這一次解析整個作廢，用 main 那張）；
- *   2. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、因為切開而遮法
+ *   3. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、因為切開而遮法
  *      不同、或欄位裡本來就有同一個佔位字時，就對不上）；
- *   3. 換回原字的整欄再過一次同一套守門；
- *   4. 整欄只要有教唆的字（下次可以、照做、建議你…）就照 main 遮。main 的教唆檢查只看
- *      詞所在那一段和後面的段落（後面有的話 main 整張拒）；寫在前面段落的
- *      （「下次可以再說「滾啦，操你媽的」」）它看不到，main 靠遮字蓋掉，這裡也照遮。
+ *   4. 換回原字的整欄再過一次同一套守門。
  */
 function keptVerbatimOrMain(value: string, shown: string): string {
   const ranges = verbatimRanges(value);
-  if (ranges.length === 0) return shown;
+  if (ranges.length === 0 || hasQuoteIncitementWording(value)) return shown;
   const holes = ranges.map((_, index) => String.fromCharCode(0xe000 + index));
   let withHoles = "";
   let cursor = 0;
@@ -616,14 +619,6 @@ function keptVerbatimOrMain(value: string, shown: string): string {
   } catch {
     return shown;
   }
-  const keptAsOneClause = kept.split(PLAYER_CLAUSE_SEPARATOR).join(" ");
-  if (
-    ranges.some(([start, end]) =>
-      crudeTermsIn(value.slice(start, end)).some((term) =>
-        quotedTermIsIncitement(keptAsOneClause, term)
-      )
-    )
-  ) return shown;
   return kept;
 }
 

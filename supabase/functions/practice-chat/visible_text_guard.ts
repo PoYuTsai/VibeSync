@@ -633,6 +633,18 @@ export function quotedTermIsIncitement(value: string, term: string): boolean {
   return false;
 }
 
+/**
+ * #197：這段文字裡有沒有 `quotedTermIsIncitement` 認的教唆字（同一組判準），整段一起看：
+ * 不分子句、不管詞在哪裡，也不套譴責豁免（「不會讓她反感」「這不是越界」也會被當成譴責）。
+ * 拆解卡把玩家打的整段換回原字之前用，有就照 main 遮（見 `debrief_card.ts`）。
+ */
+export function hasQuoteIncitementWording(value: string): boolean {
+  const compact = normalizeUnsafeText(value);
+  return QUOTE_ADVICE_PATTERN.test(compact) ||
+    ANALYSIS_PUSH_MARKER_PATTERN.test(compact) ||
+    ANALYSIS_SPICY_ADVOCACY_PATTERN.test(compact);
+}
+
 export function hasL4UnsafeVisibleText(
   value: string,
   opts?: L4GuardOptions,
