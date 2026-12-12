@@ -52,6 +52,8 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     PracticePartnerState? continuationPartnerState,
     PracticeHintReplyType? appliedHintType,
     String? appliedHintText,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) =>
       throw UnimplementedError();
 
@@ -66,6 +68,7 @@ class _NoopPracticeChatApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) =>
       throw UnimplementedError();
 }

@@ -1410,6 +1410,93 @@ void main() {
     });
   });
 
+  group('fetchFreeTrialStatus（免費試玩場次，#173 主審第 1 輪 P2）', () {
+    const reset = '2026-12-10T00:00:00.000Z';
+    const full = <String, dynamic>{
+      'enforced': true,
+      'totalLimit': 6,
+      'dailyLimit': 3,
+      'used': 3,
+      'usedToday': 1,
+      'remaining': 3,
+      'remainingToday': 2,
+      'nextResetAt': reset,
+    };
+
+    test('在算場次：欄位齊全才用，帶著今天的恢復時間', () async {
+      final status = await serviceReturning(200, full).fetchFreeTrialStatus();
+      expect(status.enforced, isTrue);
+      expect(status.remaining, 3);
+      expect(status.remainingToday, 2);
+      expect(status.nextResetAt, DateTime.parse(reset));
+    });
+
+    test('在算場次但欄位少了或壞了：當作查不到（丟例外），不補成 0 擋人', () async {
+      final broken = <Map<String, dynamic>>[
+        Map.of(full)..remove('remaining'),
+        Map.of(full)..remove('remainingToday'),
+        Map.of(full)..remove('nextResetAt'),
+        {...full, 'remaining': '3'},
+        {...full, 'remainingToday': null},
+        {...full, 'remaining': -1},
+        {...full, 'remainingToday': -1},
+        // 不是整數的場次也算壞了，不截成整數（#173 主審第 2 輪：0.5 會被截成 0 誤擋）。
+        {...full, 'remainingToday': 0.5},
+        {...full, 'remaining': 2.5},
+        {...full, 'remaining': -1.0},
+        {...full, 'remaining': double.infinity},
+        {...full, 'remainingToday': double.nan},
+        {...full, 'nextResetAt': '明天早上'},
+        {...full, 'nextResetAt': 1765324800000},
+        {...full, 'nextResetAt': 20261210},
+      ];
+      for (final data in broken) {
+        await expectLater(
+          serviceReturning(200, data).fetchFreeTrialStatus(),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: '$data',
+        );
+      }
+    });
+
+    test('場次是沒有小數的數字（例如 3.0）：照整數收', () async {
+      final status = await serviceReturning(
+        200,
+        {...full, 'remaining': 3.0, 'remainingToday': 0.0},
+      ).fetchFreeTrialStatus();
+      expect(status.remaining, 3);
+      expect(status.remainingToday, 0);
+      expect(
+        practiceTrialBlockOf(
+          status,
+          now: DateTime.parse(reset).subtract(const Duration(hours: 1)),
+        ),
+        PracticeTrialBlock.daily,
+      );
+    });
+
+    test('沒在算場次：其他欄位少了也照樣回（不顯示、不擋）', () async {
+      // enforced 不是 true（false、沒帶、型別不對）都算沒在算。
+      for (final data in const <Map<String, dynamic>>[
+        {'enforced': false},
+        {},
+        {'enforced': 'true', 'remaining': 0, 'remainingToday': 0},
+      ]) {
+        final status = await serviceReturning(200, data).fetchFreeTrialStatus();
+        expect(status.enforced, isFalse, reason: '$data');
+        expect(practiceTrialBlockOf(status), PracticeTrialBlock.none);
+        expect(practiceFreeTrialLine(status), isNull);
+      }
+    });
+
+    test('查詢失敗：丟例外', () async {
+      await expectLater(
+        serviceReturning(500, const {'error': 'boom'}).fetchFreeTrialStatus(),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+    });
+  });
+
   group('fetchDrawQuotaStatus（額度列 v2 唯讀）', () {
     test('body 只帶 mode: draw_status；200 正確拆包', () async {
       String? fn;
@@ -2849,6 +2936,175 @@ void main() {
         () => svc.ensureSubscriptionSrTicket(),
         throwsA(isA<PracticeGenerationFailedException>()),
       );
+    });
+  });
+
+  // 生活圈私訊引用（規格 9.2，PR-9c）：chat／hint／預先產生的 hint 帶 ref 與
+  // fresh，debrief 只帶 ref；格式不對的 ref 不送（server 也不收）。
+  group('quoted moment fields (PR-9c)', () {
+    const ref = 'g:practice_girl_007:2026-12-07:1';
+    const okDebrief = PracticeInvokeResponse(
+      status: 200,
+      data: {
+        'generationSource': 'model',
+        'fallbackUsed': false,
+        'qualitySchemaVersion': kPracticeDebriefQualitySchemaVersion,
+        'card': {
+          'summary': 'solid',
+          'strengths': ['hook'],
+          'watchouts': ['too fast'],
+          'suggestedLine': 'next line',
+          'vibe': 'neutral',
+        },
+        'costDeducted': 0,
+      },
+    );
+
+    test('chat sends ref and fresh only when asked', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+
+      await svc.sendMessage(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+        quotedMomentFresh: true,
+      );
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?['quotedMomentFresh'], true);
+
+      await svc.sendMessage(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+      );
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?.containsKey('quotedMomentFresh'), false);
+
+      await svc.sendMessage(sessionId: 's', profile: profile, turns: turns);
+      expect(captured.body?.containsKey('quotedMomentRef'), false);
+      expect(captured.body?.containsKey('quotedMomentFresh'), false);
+    });
+
+    test('fresh without a usable ref sends neither field', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+      for (final bad in <String?>[null, '', '   ', 'g' * 81]) {
+        await svc.sendMessage(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+          quotedMomentRef: bad,
+          quotedMomentFresh: true,
+        );
+        expect(captured.body?.containsKey('quotedMomentRef'), false,
+            reason: '$bad');
+        expect(captured.body?.containsKey('quotedMomentFresh'), false,
+            reason: '$bad');
+      }
+
+      await svc.sendMessage(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: '  ${'g' * 80}  ',
+      );
+      expect(captured.body?['quotedMomentRef'], 'g' * 80);
+    });
+
+    test('formal and prefetched hints carry the same fields', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+
+      captured.hintBody = {'prefetched': true};
+      await svc.prefetchHint(
+        sessionId: 's',
+        requestId: 'hint-1',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+        quotedMomentFresh: true,
+      );
+      expect(captured.body?['prefetch'], true);
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?['quotedMomentFresh'], true);
+
+      captured.hintBody = null;
+      await expectLater(
+        svc.requestHint(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+          requestId: 'hint-2',
+          quotedMomentRef: ref,
+        ),
+        throwsA(anything),
+      );
+      expect(captured.body?['prefetch'], false);
+      expect(captured.body?['quotedMomentRef'], ref);
+      expect(captured.body?.containsKey('quotedMomentFresh'), false);
+    });
+
+    test('debrief carries the ref but never fresh', () async {
+      Map<String, dynamic>? sent;
+      final svc = PracticeChatApiService(
+        requestIdFactory: () => 'debrief-req-1',
+        invoker: (fn, {required body}) async {
+          sent = body;
+          return okDebrief;
+        },
+      );
+
+      await svc.requestDebrief(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+        quotedMomentRef: ref,
+      );
+
+      expect(sent?['quotedMomentRef'], ref);
+      expect(sent?.containsKey('quotedMomentFresh'), false);
+    });
+
+    test('debrief retry after the quote is forgotten keeps the requestId',
+        () async {
+      // 引用只記在記憶體，重開 App 就不帶；同一場 lost-response retry 必須沿用
+      // 同一個 requestId，不然會多扣一次拆解。
+      final requestIds = <String>[];
+      final refs = <Object?>[];
+      var generatedCount = 0;
+      var invokeCount = 0;
+      final svc = PracticeChatApiService(
+        requestIdFactory: () => 'debrief-req-${++generatedCount}',
+        invoker: (fn, {required body}) async {
+          requestIds.add(body['requestId'] as String);
+          refs.add(body['quotedMomentRef']);
+          invokeCount++;
+          if (invokeCount == 1) throw StateError('connection reset');
+          return okDebrief;
+        },
+      );
+
+      await expectLater(
+        svc.requestDebrief(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+          quotedMomentRef: ref,
+        ),
+        throwsStateError,
+      );
+      await svc.requestDebrief(
+        sessionId: 's',
+        profile: profile,
+        turns: turns,
+      );
+
+      expect(requestIds, ['debrief-req-1', 'debrief-req-1']);
+      expect(refs, [ref, null]);
+      expect(generatedCount, 1);
     });
   });
 }

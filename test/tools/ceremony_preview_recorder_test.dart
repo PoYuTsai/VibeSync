@@ -70,8 +70,10 @@ class _SeededCollection extends PracticeCollectionNotifier {
 
   final Set<String> _ids;
 
+  /// 測試裡沒有登入的帳號：收藏的主人也記成 null，畫面才會拿來用（#186 第 7 件）。
   @override
-  Future<Set<String>> build() async => _ids;
+  Future<PracticeCollection> build() async =>
+      PracticeCollection(owner: null, profileIds: _ids);
 }
 
 class _SeededSubscription extends SubscriptionNotifier {
@@ -120,6 +122,8 @@ class _DrawApi extends PracticeChatApiService {
     String? appliedHintText,
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
+    String? quotedMomentRef,
+    bool quotedMomentFresh = false,
   }) =>
       throw UnimplementedError();
   @override
@@ -133,6 +137,7 @@ class _DrawApi extends PracticeChatApiService {
     String? memorySummary,
     PracticePartnerState? continuationPartnerState,
     List<PracticeAppliedHintTurnDto> appliedHintTurns = const [],
+    String? quotedMomentRef,
   }) =>
       throw UnimplementedError();
 }
@@ -240,6 +245,9 @@ void main() {
                 .overrideWithValue(const NoopPracticeDrawSfx()),
             practiceCollectionProvider
                 .overrideWith(() => _SeededCollection(unlocked)),
+            // 圖鑑的主人明確給 null，跟假圖鑑記的主人一樣：不靠 Supabase 沒初始化剛好讀成 null（#186 第 7 件預審 P3-2）。
+            practiceCollectionOwnerProvider
+                .overrideWith((ref) => Stream.value(null)),
             subscriptionProvider.overrideWith((ref) => _SeededSubscription()),
             subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
           ],

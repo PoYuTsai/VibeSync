@@ -19,6 +19,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_circle_activity_unread_provider.dart';
 import '../../data/providers/practice_circle_likes_provider.dart';
 import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
@@ -347,8 +348,19 @@ class _ProfileList extends ConsumerWidget {
             likeable: post.canLike,
             onTap: () => openCircleThread(context, post.key),
             // 已經在這位的個人頁：點頭像不再開一次。
+            // 個人頁的回應沒有 features：私訊引用開著沒有看動態記下的那一份（PR-9c），還不
+            // 知道就當作沒開、照舊進聊天。頁首的「私訊她」沒有貼文，不帶引用。
             onDm: circlePostShowsDm(post, dmProfileIds)
-                ? () => openCircleDm(context, ref, post.author.id)
+                ? () => openCircleDm(
+                      context,
+                      ref,
+                      post.author.id,
+                      post: post,
+                      dmQuote: ref
+                              .read(practiceCircleActivityUnreadProvider)
+                              .dmQuote ==
+                          true,
+                    )
                 : null,
             onMore: onMore == null ? null : () => onMore!(post),
           );

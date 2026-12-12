@@ -210,9 +210,26 @@ void main() {
   test('提示的待重送紀錄：清過之後要寫就丟例外（控制器據此不送出），清除略過，讀回空的', () async {
     final inner = InMemoryPracticePendingHintStore();
     final store = FencedPracticePendingHintStore(inner, fence);
-    const a = PracticePendingHint(sessionId: 's', aiCount: 1, requestId: 'a');
+    const a = PracticePendingHint(
+      sessionId: 's',
+      aiCount: 1,
+      requestId: 'a',
+      ownerRecorded: true,
+      ownerId: 'user-a',
+      writeToken: 'tok-a',
+    );
     await store.save(a);
-    expect(inner.loadFor(sessionId: 's', aiCount: 1)?.requestId, 'a');
+    expect(
+      inner.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a')?.requestId,
+      'a',
+    );
+    // 帳號、場次、回合原樣交給裡面那一層。
+    expect(
+      store.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a')?.requestId,
+      'a',
+    );
+    expect(
+        store.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-b'), isNull);
 
     epoch++;
     await expectLater(
@@ -221,14 +238,65 @@ void main() {
       ),
       throwsA(isA<PracticeLocalDataClearedException>()),
     );
-    expect(inner.loadFor(sessionId: 's', aiCount: 2), isNull);
+    expect(inner.loadFor(sessionId: 's', aiCount: 2, ownerId: null), isNull);
 
-    await store.clearFor(sessionId: 's', aiCount: 1, requestId: 'a');
+    await store.clearFor(
+      sessionId: 's',
+      aiCount: 1,
+      ownerId: 'user-a',
+      requestId: 'a',
+      writeToken: 'tok-a',
+    );
     await store.clear();
-    expect(inner.loadFor(sessionId: 's', aiCount: 1)?.requestId, 'a');
+    expect(
+      inner.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a')?.requestId,
+      'a',
+    );
     expect(inner.load()?.requestId, 'a');
-    expect(store.loadFor(sessionId: 's', aiCount: 1), isNull);
+    expect(
+        store.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a'), isNull);
     expect(store.load(), isNull);
+  });
+
+  test('提示的待重送紀錄：沒過期時清除帶著帳號與憑證交給裡面那一層', () async {
+    final inner = InMemoryPracticePendingHintStore();
+    final store = FencedPracticePendingHintStore(inner, fence);
+    const a = PracticePendingHint(
+      sessionId: 's',
+      aiCount: 1,
+      requestId: 'a',
+      ownerRecorded: true,
+      ownerId: 'user-a',
+      writeToken: 'tok-a',
+    );
+    await store.save(a);
+    await store.clearFor(
+      sessionId: 's',
+      aiCount: 1,
+      ownerId: 'user-a',
+      requestId: 'a',
+      writeToken: 'tok-other',
+    );
+    expect(inner.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a'),
+        isNotNull);
+    await store.clearFor(
+      sessionId: 's',
+      aiCount: 1,
+      ownerId: 'user-b',
+      requestId: 'a',
+      writeToken: null,
+    );
+    expect(inner.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a'),
+        isNotNull);
+    await store.clearFor(
+      sessionId: 's',
+      aiCount: 1,
+      ownerId: 'user-a',
+      requestId: 'a',
+      writeToken: 'tok-a',
+    );
+    expect(
+        inner.loadFor(sessionId: 's', aiCount: 1, ownerId: 'user-a'), isNull);
   });
 
   test('翻牌的待重送紀錄：清過之後讀回空的，寫入、清除都略過', () async {

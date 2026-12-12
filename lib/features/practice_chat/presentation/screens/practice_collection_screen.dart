@@ -61,9 +61,20 @@ const String kDrawQuotaUnconfirmedMessage = '翻牌次數還在更新，請稍�
 
 /// 圖鑑讀不到、首抽的資格還沒確認時按翻牌的提示：先不送，請他先讓圖鑑讀到（狀態列的
 /// 「重試」在翻牌鈕下面）。讀到之後會補發首抽，再按就翻得到（#143 主審第 2 輪 P2）。
+/// 現在帳號的收藏讀不到、還不知道收了幾張時（付費帳號也一樣）按翻牌，也是這一句（#186 第 7 件主審第 1 輪）。
 @visibleForTesting
 const String kFirstDrawCollectionUnconfirmedMessage =
     '圖鑑還沒讀到，先按下面的「重試」，讀到之後再翻牌。';
+
+/// 按翻牌時現在帳號的收藏還在讀（第一次讀取、換了帳號新帳號的還沒讀到），最多等它這麼久；逾時就不送，請他稍後
+/// 再按（[kDrawCollectionLoadingMessage]）。還不知道收了幾張，不能判斷集滿、不能算扣額度確認窗上的機率
+/// （#186 第 7 件主審第 1 輪 P1、P2）。
+@visibleForTesting
+const Duration kDrawCollectionWait = Duration(seconds: 5);
+
+/// 等過了，現在帳號的收藏還在讀時的提示（狀態列這時只說「正在讀取你的收藏…」，沒有「重試」可按）。
+@visibleForTesting
+const String kDrawCollectionLoadingMessage = '圖鑑正在讀取，請稍後再翻牌。';
 
 /// 同上，但狀態列上沒有「重試」可按（帶著上次的收藏重新讀取時整條不畫）：只請他等一下
 /// （#143 主審第 3 輪 P3）。
@@ -141,7 +152,7 @@ class _PracticeCollectionScreenState
 
   /// 圖鑑讀不到、首抽先沒發時，等圖鑑之後讀成功再試一次的監聽（#143 主審 P2）。還在等
   /// （不是 null）＝首抽的資格還沒確認；翻牌要不要先擋見 [_firstDrawBlockedByCollection]。
-  ProviderSubscription<AsyncValue<Set<String>>>? _collectionRecovery;
+  ProviderSubscription<AsyncValue<PracticeCollection>>? _collectionRecovery;
 
   /// 跑一次發首抽，並記在 [_firstDrawGrant]：翻牌鈕在它結束之前會先等。
   void _startFirstDrawGrant() {
@@ -160,8 +171,8 @@ class _PracticeCollectionScreenState
   /// 還在等的時候，翻牌要不要先擋見 [_firstDrawBlockedByCollection]。
   void _retryFirstDrawWhenCollectionLoads() {
     _collectionRecovery?.close();
-    _collectionRecovery = ref.listenManual<AsyncValue<Set<String>>>(
-      practiceCollectionProvider,
+    _collectionRecovery = ref.listenManual<AsyncValue<PracticeCollection>>(
+      practiceCurrentCollectionProvider,
       (_, next) {
         if (next.isLoading || next.hasError || !next.hasValue) return;
         _collectionRecovery?.close();
@@ -176,6 +187,10 @@ class _PracticeCollectionScreenState
 
   /// 按了翻牌、正在等額度補水回來：翻牌鈕轉圈、先不判斷（2026-10-30 dogfood）。
   bool _waitingForDrawQuotaRefresh = false;
+
+  /// 按了翻牌（或伺服器回 409 要先同意）、正在等現在帳號的收藏讀到：翻牌鈕轉圈、先不判斷集滿、不開扣額度確認窗
+  /// （#186 第 7 件主審第 1 輪 P1、P2）。
+  bool _waitingForCollection = false;
 
   /// 沒對象的新用戶不能一按翻牌就撞付費頁（Onboarding 第 1 步，決策 C，Eric
   /// 2026-10-27）：免費帳號走進練習室、圖鑑一張都沒有，就先把那一次免費翻牌發給他。
@@ -200,6 +215,13 @@ class _PracticeCollectionScreenState
         return;
       }
       if (!mounted) return;
+      // 下面數的是現在帳號的那一份。讀完的若是上一個帳號的（換了帳號、現在帳號的還沒讀到），
+      // 現在帳號的那一份還不知道，不能當成 0：先不發，等它讀到再試一次（#186 第 7 件預審 P3-1）。
+      final current = ref.read(practiceCurrentCollectionProvider);
+      if (current.isLoading || current.hasError || !current.hasValue) {
+        _retryFirstDrawWhenCollectionLoads();
+        return;
+      }
       final subscription = ref.read(subscriptionProvider);
       if (subscription.isLoading ||
           subscription.error != null ||
@@ -521,11 +543,14 @@ class _PracticeCollectionScreenState
   /// 鐵律：本頁絕不 read-then-navigate autoDispose controller；build 有 watch
   /// 掛著 listener，這裡的 read 只是取當下值。
   ///
-  /// [pressedOn]：這次翻牌按下去那一刻的練習資料（第一次按的時候記下來）。等首抽、等額度補水、確認窗回來，
-  /// 再走一次判斷時帶著它：資料關卡已經不是那一份（換了帳號、登出、重新整理過）就整個結束，不送、不跳提示，
+  /// [pressedOn]：這次翻牌按下去那一刻的練習資料（第一次按的時候記下來）。等首抽、等額度補水、等收藏、確認窗
+  /// 回來，再走一次判斷時帶著它：資料關卡已經不是那一份（換了帳號、登出、重新整理過）就整個結束，不送、不跳提示，
   /// 也不拿新帳號的控制器接著翻（#176 主審第 2 輪第 2 件）。
+  ///
+  /// [skipQuotaRefreshWait]、[skipCollectionWait]：這次按的已經等過額度補水、等過收藏（每樣只等一次）。
   void _onDrawPressed({
     bool skipQuotaRefreshWait = false,
+    bool skipCollectionWait = false,
     PracticeDataAccess? pressedOn,
   }) {
     final access = _currentDataAccess();
@@ -534,7 +559,8 @@ class _PracticeCollectionScreenState
     if (state.isDrawing ||
         state.isPersistingTurn ||
         _waitingForFirstDrawGrant ||
-        _waitingForDrawQuotaRefresh) {
+        _waitingForDrawQuotaRefresh ||
+        _waitingForCollection) {
       return;
     }
     // 首抽還在發：先等它回來再翻。搶在發放生效前送出，server 還沒有那一次首抽，會回
@@ -549,7 +575,9 @@ class _PracticeCollectionScreenState
     // 的收藏重新讀取中）就不叫人按，只請他等一下。
     if (_firstDrawBlockedByCollection()) {
       _showDrawSnackBar(
-        _CollectionLoadState.showsRetry(ref.read(practiceCollectionProvider))
+        _CollectionLoadState.showsRetry(
+          ref.read(practiceCurrentCollectionProvider),
+        )
             ? kFirstDrawCollectionUnconfirmedMessage
             : kFirstDrawCollectionReloadingMessage,
       );
@@ -573,12 +601,36 @@ class _PracticeCollectionScreenState
         (notifier.drawQuotaRefreshInFlight != null ||
             notifier.drawQuotaUnconfirmed ||
             _drawQuotaSnapshotExpired(state))) {
-      unawaited(_drawAfterQuotaRefresh(notifier, pressedOn: access));
+      unawaited(_drawAfterQuotaRefresh(
+        notifier,
+        pressedOn: access,
+        skipCollectionWait: skipCollectionWait,
+      ));
       return;
     }
     if (notifier.drawQuotaUnconfirmed) {
       // 等過了還是沒確認（逾時、失敗）：不拿換方案前的數字翻，請他再按（再按會再補抓一次）。
       _showDrawSnackBar(kDrawQuotaUnconfirmedMessage);
+      return;
+    }
+    // 現在帳號的收藏還不知道（第一次讀取中、換了帳號新帳號的還沒讀到、讀不到）：不判斷集滿、不開扣額度確認窗
+    // （#186 第 7 件主審第 1 輪 P1、P2；冷啟動與換帳號同一個洞）。下面的判斷都看收了幾張：拿還沒讀到的 0 張，
+    // 已集滿的人會跳過「角色已集滿」、直接用掉一次免費翻牌，扣額度確認窗也會寫錯這一次的機率、照樣收下同意。
+    // 讀取中就轉圈等它讀到再判斷；讀不到、等太久就不送，請他重試或稍後再按。
+    if (!_collectionKnown) {
+      final collection = ref.read(practiceCurrentCollectionProvider);
+      if (!skipCollectionWait && collection.isLoading) {
+        unawaited(_continueAfterCollection(
+          access,
+          () => _onDrawPressed(
+            skipQuotaRefreshWait: skipQuotaRefreshWait,
+            skipCollectionWait: true,
+            pressedOn: access,
+          ),
+        ));
+        return;
+      }
+      _showDrawSnackBar(_collectionUnknownMessage(collection));
       return;
     }
 
@@ -668,6 +720,57 @@ class _PracticeCollectionScreenState
     return !confirmedPaid;
   }
 
+  /// 現在帳號的收藏讀到了沒（#186 第 7 件主審第 1 輪）：手上有一份是這個帳號的才算（同一個帳號重新讀取中、讀不到
+  /// 時留著的上一份也算，畫面上照樣顯示它）。第一次讀取中、換了帳號新帳號的還沒讀到、讀不到都不算：這時不知道收了
+  /// 幾張，不能當成 0 張判斷集滿，也不能拿空的收藏算扣額度確認窗上的機率。
+  bool get _collectionKnown =>
+      ref.read(practiceCurrentCollectionProvider).hasValue;
+
+  /// 現在帳號的收藏還不知道、這一次先不送的提示：狀態列上有「重試」就請他按（同 [_CollectionLoadState.showsRetry]），
+  /// 還在讀就請他稍後再按。
+  String _collectionUnknownMessage(AsyncValue<PracticeCollection> collection) =>
+      _CollectionLoadState.showsRetry(collection)
+          ? kFirstDrawCollectionUnconfirmedMessage
+          : kDrawCollectionLoadingMessage;
+
+  /// 等現在帳號的收藏讀到，最多 [kDrawCollectionWait]：讀到就回 true；讀不到（錯誤落定）、等太久都回 false。
+  Future<bool> _waitForCurrentCollection() async {
+    final settled = Completer<bool>();
+    final subscription = ref.listenManual<AsyncValue<PracticeCollection>>(
+      practiceCurrentCollectionProvider,
+      (_, next) {
+        if (settled.isCompleted) return;
+        if (next.hasValue) {
+          settled.complete(true);
+        } else if (next.hasError && !next.isLoading) {
+          settled.complete(false);
+        }
+      },
+      fireImmediately: true,
+    );
+    try {
+      return await settled.future
+          .timeout(kDrawCollectionWait, onTimeout: () => false);
+    } finally {
+      subscription.close();
+    }
+  }
+
+  /// 現在帳號的收藏還在讀：翻牌鈕轉圈等它（[_waitForCurrentCollection]），等完再接著做 [next]（那一步會再看一次
+  /// 讀到了沒；還沒讀到就不送、跳提示，不再等）。等的時候資料關卡換了（換帳號、登出、重新整理過）就整個結束，不送、
+  /// 不跳提示（#176 主審第 2 輪第 2 件）。
+  Future<void> _continueAfterCollection(
+    PracticeDataAccess pressedOn,
+    VoidCallback next,
+  ) async {
+    setState(() => _waitingForCollection = true);
+    await _waitForCurrentCollection();
+    if (!mounted) return;
+    setState(() => _waitingForCollection = false);
+    if (_currentDataAccess() != pressedOn) return;
+    next();
+  }
+
   /// 這一翻已知會扣額度：伺服器說今天的免費翻牌剩 0 次、可以扣額度加抽，而且還沒過下一次
   /// 重置點（過了就是新的一窗，剩 0 是舊數字）。剩幾次不知道、重置點讀不懂、不能加抽，
   /// 都不算。
@@ -681,7 +784,13 @@ class _PracticeCollectionScreenState
   /// （價格照回應、附這一次的機率），確認才帶同意重送；訊息額度不夠付就上鎖提示。不走
   /// 付費前判斷、不看本機額度快照：手機時間比伺服器快時，回應的重置點會被當成已過期，
   /// 判斷會跳過確認直接再送，伺服器又回 409，一直重送（抽卡額度改版主審第 2 輪 P2）。
-  void _askForServerRequiredPaidDraw(PracticeChatState state) {
+  ///
+  /// 現在帳號的收藏還不知道時先不開確認窗（確認窗上的機率要照這個帳號收過的算；#186 第 7 件主審第 1 輪 P1）：
+  /// 讀取中就轉圈等它讀到再開；讀不到、等太久就不開、不送，請他重試或稍後再按。[skipCollectionWait]：已經等過了。
+  void _askForServerRequiredPaidDraw(
+    PracticeChatState state, {
+    bool skipCollectionWait = false,
+  }) {
     final subscription = ref.read(subscriptionProvider);
     final cost = state.drawExtraCost ?? 0;
     if (cost > 0 &&
@@ -697,14 +806,27 @@ class _PracticeCollectionScreenState
       );
       return;
     }
+    // 伺服器回 409 的這一刻是哪一份資料：確認窗回來（或等完收藏）時對一次（#176 主審第 2 輪第 2 件）。
+    final pressedOn = _currentDataAccess();
+    if (!_collectionKnown) {
+      final collection = ref.read(practiceCurrentCollectionProvider);
+      if (!skipCollectionWait && collection.isLoading) {
+        unawaited(_continueAfterCollection(
+          pressedOn,
+          () => _askForServerRequiredPaidDraw(state, skipCollectionWait: true),
+        ));
+        return;
+      }
+      _showDrawSnackBar(_collectionUnknownMessage(collection));
+      return;
+    }
     final unlocked = ref.read(unlockedPracticeGirlCountProvider);
     _confirmDraw(
       state,
       collectionComplete: unlocked >= practiceGirlProfiles.length,
       unlockedCount: unlocked,
       serverRequiresPaid: true,
-      // 伺服器回 409 的這一刻是哪一份資料：確認窗回來時對一次（#176 主審第 2 輪第 2 件）。
-      pressedOn: _currentDataAccess(),
+      pressedOn: pressedOn,
     );
   }
 
@@ -820,6 +942,7 @@ class _PracticeCollectionScreenState
   Future<void> _drawAfterQuotaRefresh(
     PracticeChatController notifier, {
     required PracticeDataAccess pressedOn,
+    required bool skipCollectionWait,
   }) async {
     setState(() => _waitingForDrawQuotaRefresh = true);
     if (notifier.drawQuotaRefreshInFlight == null) {
@@ -829,7 +952,11 @@ class _PracticeCollectionScreenState
         .timeout(kDrawQuotaRefreshWait, onTimeout: () {});
     if (!mounted) return;
     setState(() => _waitingForDrawQuotaRefresh = false);
-    _onDrawPressed(skipQuotaRefreshWait: true, pressedOn: pressedOn);
+    _onDrawPressed(
+      skipQuotaRefreshWait: true,
+      skipCollectionWait: skipCollectionWait,
+      pressedOn: pressedOn,
+    );
   }
 
   /// 等到沒有補水在路上為止：等的那發被新的一發作廢（例如等的時候方案又換了），就接著
@@ -869,13 +996,16 @@ class _PracticeCollectionScreenState
     // 確認窗上寫的價格：同一個數字寫在標題、內文，按確認時也帶給伺服器（同意綁價格）。
     final shownCost =
         state.drawExtraCost ?? AppConstants.essentialExtraDrawCost;
+    // 確認窗上寫的機率（只有扣額度的確認窗寫）：按了確認先跟那時候的比一次（#186 第 7 件主審第 1 輪 P1）。
+    final shownOddsLine = paidConfirmation ? _currentDrawOddsLine(state) : null;
     final messageParts = <String>[
       if (collectionComplete)
         '已收藏 $unlockedCount/${practiceGirlProfiles.length}，接下來可能抽到重複角色。',
       if (paidConfirmation) _paidDrawSpendMessage(state, cost: shownCost),
       // 扣額度翻牌＝付費取得隨機角色：確認前講這一次實際的機率（Apple 審核準則 3.1.1）。
-      if (paidConfirmation)
-        _drawOddsSentence(state, collectionComplete: collectionComplete),
+      if (shownOddsLine != null)
+        _drawOddsSentence(shownOddsLine,
+            collectionComplete: collectionComplete),
     ];
     final confirmed = await showDialog<bool>(
       context: context,
@@ -949,6 +1079,20 @@ class _PracticeCollectionScreenState
       );
       return;
     }
+    // 確認窗開著的時候現在帳號的收藏變了（讀到更新的一份、翻到別的角色），或變成還不知道：確認窗上寫的「已集滿」、
+    // 扣額度的機率可能已經不是這一次的。不拿這個確認送出，照現在的收藏重新判斷、重新跳確認窗（還不知道就先等它讀到；
+    // #186 第 7 件主審第 1 輪 P1）。伺服器回 409 跳的窗照 409 的路重問，不走付費前判斷（手機時間快時那支會跳過確認）。
+    if (!_collectionKnown ||
+        _collectionCompleteNow != collectionComplete ||
+        (shownOddsLine != null &&
+            _currentDrawOddsLine(latest) != shownOddsLine)) {
+      if (serverRequiresPaid) {
+        _askForServerRequiredPaidDraw(latest);
+      } else {
+        _onDrawPressed(pressedOn: pressedOn);
+      }
+      return;
+    }
     // 只有寫明扣額度的確認窗按了確認，才帶使用者同意（抽卡額度改版 D12）：伺服器只在
     // 看到同意、而且確認窗上的價格等於現價時扣額度。只問「可能重複」的確認不帶，萬一
     // 其實會扣，伺服器回 409 再問。
@@ -972,19 +1116,19 @@ class _PracticeCollectionScreenState
         currentProfileId: state.girl?.profileId,
       );
 
-  /// 扣額度確認窗那一句：這一次實際的機率；還沒集滿就附上機率怎麼隨收藏改變（集滿
+  /// 這一次實際的機率那一行（「翻牌機率：SR 10%・R 30%・N 60%」），照現在帳號的收藏算。只在收藏讀到之後用
+  /// （扣額度確認窗不在還不知道時開；#186 第 7 件主審第 1 輪 P1）。
+  String _currentDrawOddsLine(PracticeChatState state) => practiceDrawOddsLine(
+        _currentDrawOdds(state, ref.read(practiceUnlockedProfileIdsProvider)),
+      );
+
+  /// 扣額度確認窗那一句：這一次實際的機率（[line]）；還沒集滿就附上機率怎麼隨收藏改變（集滿
   /// 後改成可能重複、回到基本機率，上面已經另外講）。
   String _drawOddsSentence(
-    PracticeChatState state, {
+    String line, {
     required bool collectionComplete,
-  }) {
-    final line = practiceDrawOddsLine(
-      _currentDrawOdds(state, ref.read(practiceUnlockedProfileIdsProvider)),
-    );
-    return collectionComplete
-        ? '$line。'
-        : '$line（$kPracticeDrawOddsFallbackNote）。';
-  }
+  }) =>
+      collectionComplete ? '$line。' : '$line（$kPracticeDrawOddsFallbackNote）。';
 
   /// 現在能扣額度加抽的話，加抽價與今天還能加抽幾次；不能就是 null。要同時成立：伺服器
   /// 說有加抽價、今天的加抽還有（舊伺服器沒帶剩幾次就當有，抽卡額度改版第二刀）、圖鑑
@@ -1106,9 +1250,11 @@ class _PracticeCollectionScreenState
     ref.listen(practiceChatControllerProvider, (prev, next) {
       // 抽牌開始：拍下抽之前的已解鎖集合與數字（一般抽、確認後抽、SR 券都走這裡）。
       // 解鎖的 +1 要等抽中後存完草稿才到，這一刻一定還是抽之前的樣子。圖鑑還沒載到
-      // （網路慢、讀取失敗）就不拍：空集合會讓每張卡都被當成新角色，寧可不掛 NEW。
+      // （網路慢、讀取失敗，或換了帳號、新帳號的還沒讀到）就不拍：空集合會讓每張卡都被
+      // 當成新角色，寧可不掛 NEW。
       if (prev != null && !prev.isDrawing && next.isDrawing) {
-        final loaded = ref.read(practiceCollectionProvider).valueOrNull;
+        final loaded =
+            ref.read(practiceCurrentCollectionProvider).valueOrNull?.profileIds;
         _unlockedAtDrawStart = loaded?.toSet();
         _heldUnlockedCount =
             loaded == null ? null : ref.read(unlockedPracticeGirlCountProvider);
@@ -1242,14 +1388,16 @@ class _PracticeCollectionScreenState
                       countBumpColor: _countBumpColor,
                       total: total,
                       drawPulse: _drawPulse,
-                      // 等首抽發完、等額度補水回來的那一下也轉圈、不能再按。
+                      // 等首抽發完、等額度補水回來、等收藏讀到的那一下也轉圈、不能再按。
                       drawIsDrawing: chatState.isDrawing ||
                           _waitingForFirstDrawGrant ||
-                          _waitingForDrawQuotaRefresh,
+                          _waitingForDrawQuotaRefresh ||
+                          _waitingForCollection,
                       drawEnabled: !chatState.isDrawing &&
                           !chatState.isPersistingTurn &&
                           !_waitingForFirstDrawGrant &&
-                          !_waitingForDrawQuotaRefresh,
+                          !_waitingForDrawQuotaRefresh &&
+                          !_waitingForCollection,
                       onDrawPressed: _onDrawPressed,
                       freeQuota: _currentFreeQuota(chatState),
                       freeTrialLine: practiceFreeTrialLine(
@@ -1321,7 +1469,7 @@ class _PracticeCollectionScreenState
                   // 不說一聲就像收藏被清空了。這條狀態列負責講實話。
                   SliverToBoxAdapter(
                     child: _CollectionLoadState(
-                      collection: ref.watch(practiceCollectionProvider),
+                      collection: ref.watch(practiceCurrentCollectionProvider),
                       onRetry: () => ref
                           .read(practiceCollectionProvider.notifier)
                           .refresh(),
@@ -2198,20 +2346,21 @@ class _SrTicketCard extends StatelessWidget {
 }
 
 /// 圖鑑載入狀態列。已有集合（含樂觀 +1 後的重抓）時完全不出現——只在
-/// 「還沒拿到清單」時講話，避免把整片鎖卡誤讀成收藏被清空。
+/// 「還沒拿到清單」時講話，避免把整片鎖卡誤讀成收藏被清空。換了帳號、新帳號的還沒讀到
+/// 時，上一個帳號的那一份不算「已有集合」（[practiceCurrentCollectionProvider]，#186 第 7 件）。
 class _CollectionLoadState extends StatelessWidget {
   const _CollectionLoadState({required this.collection, required this.onRetry});
 
   static const loadingKey = ValueKey('collection-load-state-loading');
   static const errorKey = ValueKey('collection-load-state-error');
 
-  final AsyncValue<Set<String>> collection;
+  final AsyncValue<PracticeCollection> collection;
   final VoidCallback onRetry;
 
   /// 狀態列上有沒有「重試」可按：讀不到、而且不是帶著上次的收藏重新讀取中（那時整條
   /// 不畫）。[build] 照它畫按鈕，翻牌的提示也照它決定要不要叫人按重試，兩邊不會說不一樣
   /// （#143 主審第 3 輪 P3）。
-  static bool showsRetry(AsyncValue<Set<String>> collection) =>
+  static bool showsRetry(AsyncValue<PracticeCollection> collection) =>
       collection.hasError && !(collection.hasValue && collection.isLoading);
 
   @override

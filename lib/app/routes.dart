@@ -23,6 +23,7 @@ import '../features/learning/presentation/screens/ebook_detail_screen.dart';
 import '../features/learning/presentation/screens/ebook_reader_screen.dart';
 import '../features/keyboard/presentation/screens/keyboard_setup_screen.dart';
 import '../features/opener/presentation/screens/opening_rescue_screen.dart';
+import '../features/practice_chat/presentation/circle_navigation.dart';
 import '../features/practice_chat/presentation/screens/practice_chat_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_collection_screen.dart';
 import '../features/practice_chat/presentation/screens/practice_circle_activity_screen.dart';
@@ -135,6 +136,22 @@ PracticeCollectionScreen buildPracticeCollectionScreen(Uri uri) =>
     PracticeCollectionScreen(
       showOnboardingGuide: uri.queryParameters['guide'] == '1',
     );
+
+/// 練習聊天：圖鑑點卡帶 `profileId`。從她的貼文按 ✈︎ 進來的多帶 `quote`（貼文鍵）與 extra
+/// （那則貼文，只在記憶體），兩邊對得上才帶引用（生活圈規格 9.2，PR-9c）。抽成函式，測試才
+/// 驗得到正式路由真的把參數接上。
+@visibleForTesting
+PracticeChatScreen buildPracticeChatScreen(Uri uri, Object? extra) {
+  final profileId = uri.queryParameters['profileId'];
+  return PracticeChatScreen(
+    startProfileId: profileId,
+    quote: practiceChatQuoteFromRoute(
+      profileId: profileId,
+      quoteKey: uri.queryParameters['quote'],
+      extra: extra,
+    ),
+  );
+}
 
 /// 生活圈的串詳情與個人頁（唯讀，生活圈規格 14.1）：鍵與帳號 id 都走查詢參數（貼文鍵含
 /// `:` 與 `#`），由 `circle_navigation.dart` 統一 encode。抽成函式，測試才驗得到正式路由
@@ -307,8 +324,9 @@ final router = GoRouter(
     ),
     GoRoute(
       path: '/practice-chat',
-      builder: (context, state) => PracticeChatScreen(
-        startProfileId: state.uri.queryParameters['profileId'],
+      builder: (context, state) => buildPracticeChatScreen(
+        state.uri,
+        state.extra,
       ),
     ),
     GoRoute(
