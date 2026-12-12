@@ -3147,11 +3147,13 @@ Deno.test("#197：段落前後黏著教練自己寫的字，照 main 遮", () =>
     assertEquals(card.summary, maskedLikeMain(summary, typed), summary);
     assert(card.summary.includes("那種字眼"), summary);
   }
-  // 引號裡多了空白、或段落就是整欄，照原字。
+  // 引號裡多了空白、段落就是整欄、或前後是 emoji（符號，補充平面的字），照原字。
   for (
     const summary of [
       "你說「 我剛從台中出發 」，她就接著問你",
       "我剛從台中出發",
+      "😏我剛從台中出發，她就接著問你幾點到",
+      "她回😏我剛從台中出發😏",
     ]
   ) {
     assertEquals(

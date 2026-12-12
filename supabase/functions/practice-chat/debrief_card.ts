@@ -605,6 +605,13 @@ export function verbatimPlayerClausesFor(
 }
 
 /**
+ * 標點或符號（emoji 也算）。不寫成 `[\p{P}\p{S}]`：Deno 2.9.8（V8 15.0）裡，這種字元類別接 `$`
+ * 比不到 emoji 這類補充平面的字（`/[\p{S}]$/u.test("你😏")` 是 false），寫成二選一兩頭都比得到。
+ */
+const ENDS_WITH_PUNCTUATION_OR_SYMBOL = /(?:\p{P}|\p{S})$/u;
+const STARTS_WITH_PUNCTUATION_OR_SYMBOL = /^(?:\p{P}|\p{S})/u;
+
+/**
  * 段落前後最近的非空白字要是標點、符號，或是欄位的頭尾。教練自己寫的字直接黏在段落上
  * （「她其實想被你中出了啦」黏上玩家打的「中出了啦」）就不算原封不動引用；零寬字元、
  * 組合符號不是空白，也不算分開。
@@ -612,8 +619,9 @@ export function verbatimPlayerClausesFor(
 function standsApart(value: string, start: number, end: number): boolean {
   const before = value.slice(0, start).trimEnd();
   const after = value.slice(end).trimStart();
-  return (before.length === 0 || /[\p{P}\p{S}]$/u.test(before)) &&
-    (after.length === 0 || /^[\p{P}\p{S}]/u.test(after));
+  return (before.length === 0 ||
+    ENDS_WITH_PUNCTUATION_OR_SYMBOL.test(before)) &&
+    (after.length === 0 || STARTS_WITH_PUNCTUATION_OR_SYMBOL.test(after));
 }
 
 /** 欄位裡原封不動出現的玩家段落位置：前後跟教練的字分開、互不重疊，長的先選。 */
