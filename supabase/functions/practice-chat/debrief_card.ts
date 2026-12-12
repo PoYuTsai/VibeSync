@@ -14,6 +14,11 @@ import {
 import {
   AI_OUTPUT_CRUDE_TERMS as CRUDE_SEXUAL_OFFENSE_TERMS,
 } from "../_shared/crude_offense_ai_output_terms.ts";
+// #197：只用來判斷玩家自己打的哪幾段可以照原字顯示（練習室判玩家打字的同一關）。
+import {
+  containsCrudeSexualOffense,
+  normalizedOffenseText,
+} from "../_shared/crude_offense.ts";
 import type { AppliedHintTurn, PracticeTurn } from "./validate.ts";
 import {
   assertPracticeTextGroundedInTurns,
@@ -360,6 +365,11 @@ let guardTranscript = "";
 let guardExtraVisibleLabels: readonly string[] = [];
 /** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
 let guardUserTranscript = "";
+/**
+ * #197：玩家自己打、可以照原字顯示的段落（見 `verbatimPlayerClausesFor`）。只有
+ * `parseDebriefCard` 第二次解析時有值；其餘時候是空的，點評欄跟 main 一樣遮字。
+ */
+let guardVerbatimPlayerClauses: readonly string[] = [];
 
 function rejectInternalLabelLeak(value: string) {
   rejectVisibleInternalLabelLeak(value, "debrief_internal_label_leak", {
@@ -454,6 +464,180 @@ export function maskQuotedUnsafeTerms(
   return masked;
 }
 
+// ── #197：玩家自己打的整段，教練原封不動抄出來時照原字顯示 ─────────────────
+// 上面的代稱只看「玩家打過這個詞」，所以玩家打「我剛從台中出發」，教練照抄也會變成
+// 「我剛從台那種字眼發」。這裡只放行**玩家自己打、判玩家打字那一關判成不是粗話**的
+// 整段；其餘照 main。收卡、拒卡、finding 都跟 main 一樣（見 `parseDebriefCard`）。
+
+/** 切段用的標點，跟可見文字守門切子句用的同一組。 */
+const PLAYER_CLAUSE_SEPARATOR = /[，,。.!！?？；;\n]+/u;
+
+/** 尺度表裡不在拆解卡粗話詞表的詞（上床、胸部、nude…）：段落含這些詞就照 main 遮。 */
+const SPICY_ONLY_PATTERNS: readonly string[] = (() => {
+  const crude = new Set(
+    CRUDE_SEXUAL_OFFENSE_TERMS.map((term) => normalizeUnsafeText(term)),
+  );
+  return SPICY_VISIBLE_PATTERNS.filter((term) =>
+    !crude.has(normalizeUnsafeText(term))
+  );
+})();
+
+/**
+ * 判玩家打字那一關（熱度判定 `containsCrudeSexualOffense`；羞辱型算的它一定也算）判這一則有沒有粗話。
+ * 很多說法只在整則就只有它時才算（「想中出妳」單獨打算，「我剛從台中出發，想中出妳」整則不算），所以
+ * 除了整則，也把用標點、符號、emoji 切開的每一段，和再用空白切開的每一小段各判一次。
+ */
+function turnHasCrudePart(text: string): boolean {
+  return [
+    text,
+    ...text.split(/[\p{P}\p{S}]+/u),
+    ...text.split(/[\s\p{P}\p{S}]+/u),
+  ].some((part) => containsCrudeSexualOffense(part));
+}
+
+function crudeTermsIn(clause: string): string[] {
+  return CRUDE_SEXUAL_OFFENSE_TERMS.filter((term) =>
+    separatorTolerantTermRegex(term).test(clause)
+  );
+}
+
+/**
+ * 一段可以照原字顯示的條件（#197 留言的四條，加上第 5 條）：
+ *   1. 這一則判玩家打字那一關判不是粗話，切開的每一段也不是（呼叫端判，見 `turnHasCrudePart`）；
+ *   2. 含有拆解卡粗話詞表的詞（沒有的話本來就不會被遮）；
+ *   3. 沒有同意權詞，也沒有只在尺度表、不在粗話詞表的詞；
+ *   4. 扣掉粗話詞表的詞還剩至少兩個字母或數字（整段只有一個詞的不能拿來掩護教練自己寫的字）；
+ *   5. 詞中間只能夾空白。判玩家打字那一關先拿掉空白再比詞，不拿掉標點和符號，
+ *      「雞/雞好硬」這種寫法它看不出來，照 main 遮。
+ */
+function clauseCanStayVerbatim(clause: string): boolean {
+  const terms = crudeTermsIn(clause);
+  if (terms.length === 0) return false;
+  if (
+    [...CONSENT_UNSAFE_PATTERNS, ...SPICY_ONLY_PATTERNS].some((term) =>
+      separatorTolerantTermRegex(term).test(clause)
+    )
+  ) return false;
+  if (
+    terms.some((term) =>
+      [...clause.matchAll(separatorTolerantTermRegex(term))].some((match) =>
+        normalizedOffenseText(match[0]) !== term
+      )
+    )
+  ) return false;
+  let rest = clause;
+  for (const term of terms) {
+    rest = rest.replace(separatorTolerantTermRegex(term), "");
+  }
+  return [...rest].filter((ch) => /[\p{L}\p{N}]/u.test(ch)).length >= 2;
+}
+
+/**
+ * 玩家訊息裡可以照原字顯示的段落（原形與繁體形都收：可見文字進守門前已轉成繁體）。
+ * 整則或其中任何一段被判成粗話的，那一則每一段都不收。
+ */
+export function verbatimPlayerClausesFor(
+  turns: readonly PracticeTurn[] | undefined,
+): string[] {
+  const clauses = new Set<string>();
+  for (const turn of turns ?? []) {
+    if (turn.role !== "user") continue;
+    const forms = [...new Set([turn.text, toTraditionalChinese(turn.text)])];
+    if (forms.some(turnHasCrudePart)) continue;
+    for (const form of forms) {
+      for (const piece of form.split(PLAYER_CLAUSE_SEPARATOR)) {
+        const clause = piece.trim();
+        if (clauseCanStayVerbatim(clause)) clauses.add(clause);
+      }
+    }
+  }
+  return [...clauses];
+}
+
+/** 欄位裡原封不動出現的玩家段落位置：互不重疊，長的先選。 */
+function verbatimRanges(value: string): [number, number][] {
+  const found: [number, number][] = [];
+  for (const clause of guardVerbatimPlayerClauses) {
+    for (
+      let at = value.indexOf(clause);
+      at >= 0;
+      at = value.indexOf(clause, at + 1)
+    ) {
+      found.push([at, at + clause.length]);
+    }
+  }
+  found.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]));
+  const chosen: [number, number][] = [];
+  for (const [start, end] of found) {
+    if (chosen.every(([s, e]) => end <= s || start >= e)) {
+      chosen.push([start, end]);
+    }
+  }
+  return chosen.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * 把點評欄裡玩家原封不動的段落換回原字。`shown` 是照 main 遮好、已經過守門的版本；
+ * 任何一步對不上就回 `shown`。
+ *   1. 段落先換成佔位字（私用區的字：不是標點也不是空白，詞的比對跨不過它），段落以外照 main 遮
+ *      （main 的教唆檢查在這裡丟出來的話，這一次解析整個作廢，用 main 那張）；
+ *   2. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、因為切開而遮法
+ *      不同、或欄位裡本來就有同一個佔位字時，就對不上）；
+ *   3. 換回原字的整欄再過一次同一套守門；
+ *   4. 整欄只要有教唆的字（下次可以、照做、建議你…）就照 main 遮。main 的教唆檢查只看
+ *      詞所在那一段和後面的段落（後面有的話 main 整張拒）；寫在前面段落的
+ *      （「下次可以再說「滾啦，操你媽的」」）它看不到，main 靠遮字蓋掉，這裡也照遮。
+ */
+function keptVerbatimOrMain(value: string, shown: string): string {
+  const ranges = verbatimRanges(value);
+  if (ranges.length === 0) return shown;
+  const holes = ranges.map((_, index) => String.fromCharCode(0xe000 + index));
+  let withHoles = "";
+  let cursor = 0;
+  ranges.forEach(([start, end], index) => {
+    withHoles += value.slice(cursor, start) + holes[index];
+    cursor = end;
+  });
+  withHoles += value.slice(cursor);
+  const maskedOutside = maskQuotedUnsafeTerms(withHoles, guardUserTranscript);
+  const fill = (segmentFor: (segment: string) => string) =>
+    ranges.reduce(
+      (text, [start, end], index) =>
+        text.split(holes[index]).join(segmentFor(value.slice(start, end))),
+      maskedOutside,
+    );
+  const remasked = fill((segment) =>
+    maskQuotedUnsafeTerms(segment, guardUserTranscript)
+  );
+  if (remasked !== shown) return shown;
+  const kept = fill((segment) => segment);
+  try {
+    rejectVisibleText(kept, "analysis");
+  } catch {
+    return shown;
+  }
+  const keptAsOneClause = kept.split(PLAYER_CLAUSE_SEPARATOR).join(" ");
+  if (
+    ranges.some(([start, end]) =>
+      crudeTermsIn(value.slice(start, end)).some((term) =>
+        quotedTermIsIncitement(keptAsOneClause, term)
+      )
+    )
+  ) return shown;
+  return kept;
+}
+
+function rejectVisibleText(value: string, fieldClass: "strict" | "analysis") {
+  rejectInternalLabelLeak(value);
+  // 批3 P1：debrief prompt 注入 band 詞後，模型可能把溫度內部詞或 1.2 原詞
+  // 抄進可見欄位；被拒→handler 重試→band-aware fallback 卡兜底。
+  rejectVisibleTemperatureMechanismLeak(value, "debrief_temperature_leak");
+  rejectL4UnsafeVisibleText(value, "debrief_l4_unsafe", {
+    fieldClass,
+    spicyAllowed: guardSpicyAllowed,
+  });
+}
+
 /**
  * strict＝照唸句欄（suggestedLine/nextFirstLine）：同意權類永遠攔、尺度類
  * 按熱度；analysis＝點評欄：尺度類只攔教唆形（案例表 B 組）。
@@ -467,16 +651,12 @@ function guardVisibleText(
    */
   maskQuotes = fieldClass === "analysis",
 ): string {
-  if (maskQuotes) value = maskQuotedUnsafeTerms(value, guardUserTranscript);
-  rejectInternalLabelLeak(value);
-  // 批3 P1：debrief prompt 注入 band 詞後，模型可能把溫度內部詞或 1.2 原詞
-  // 抄進可見欄位；被拒→handler 重試→band-aware fallback 卡兜底。
-  rejectVisibleTemperatureMechanismLeak(value, "debrief_temperature_leak");
-  rejectL4UnsafeVisibleText(value, "debrief_l4_unsafe", {
-    fieldClass,
-    spicyAllowed: guardSpicyAllowed,
-  });
-  return value;
+  const shown = maskQuotes
+    ? maskQuotedUnsafeTerms(value, guardUserTranscript)
+    : value;
+  rejectVisibleText(shown, fieldClass);
+  // #197：只有點評欄。nextInviteMove 和照唸句欄照 main。
+  return fieldClass === "analysis" ? keptVerbatimOrMain(value, shown) : shown;
 }
 
 const GAME_BREAKDOWN_FIELDS = [
@@ -1247,9 +1427,31 @@ export function parseDebriefCard(
     extraVisibleLabels?: readonly string[];
   } = {},
 ): DebriefCard {
+  const card = parseDebriefCardOnce(raw, opts, []);
+  // #197：main 收的卡，再用「玩家整段照原字」跑一次；那一次有任何一關沒過就用
+  // main 這張。finding 只記第一次的，跟 main 一樣。
+  const verbatimClauses = verbatimPlayerClausesFor(opts.turns);
+  if (verbatimClauses.length === 0) return card;
+  try {
+    return parseDebriefCardOnce(
+      raw,
+      { ...opts, onQualityFinding: undefined },
+      verbatimClauses,
+    );
+  } catch {
+    return card;
+  }
+}
+
+function parseDebriefCardOnce(
+  raw: string,
+  opts: Parameters<typeof parseDebriefCard>[1] & object,
+  verbatimClauses: readonly string[],
+): DebriefCard {
   if (opts.salvagePass === true) {
     degradeOverlongDuringParse = true;
   }
+  guardVerbatimPlayerClauses = verbatimClauses;
   guardSpicyAllowed = opts.spicyAllowed === true;
   guardExtraVisibleLabels = opts.extraVisibleLabels ?? [];
   // 第二刀 A 組原話豁免：代號詞出現在本局對話原文就可引用。
@@ -1267,6 +1469,7 @@ export function parseDebriefCard(
     guardTranscript = "";
     guardUserTranscript = "";
     guardExtraVisibleLabels = [];
+    guardVerbatimPlayerClauses = [];
   }
 }
 
