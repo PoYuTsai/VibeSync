@@ -346,13 +346,13 @@ final practiceCircleFeedProvider = AsyncNotifierProvider.autoDispose
 /// 私訊按鈕用的圖鑑（規格 14.4 雙重保險）：只用載好、而且確定是目前帳號的圖鑑。
 ///
 /// 圖鑑換帳號重抓中、或讀取失敗時，Riverpod 會留著前一個帳號的值；那時一律當成空的，
-/// 按鈕先不顯示（#138 主審第 1 輪 P1）。不改共用的 [practiceUnlockedProfileIdsProvider]，
-/// 圖鑑畫面照舊。
+/// 按鈕先不顯示（#138 主審第 1 輪 P1）。比共用的 [practiceUnlockedProfileIdsProvider] 更嚴：
+/// 同一個帳號重新讀取中、或讀不到時留著的上一份，這裡也不用。
 final practiceCircleDmProfileIdsProvider =
     Provider.autoDispose<Set<String>>((ref) {
-  final collection = ref.watch(practiceCollectionProvider);
+  final collection = ref.watch(practiceCurrentCollectionProvider);
   if (collection.isLoading || collection.hasError) return const <String>{};
-  return collection.valueOrNull ?? const <String>{};
+  return collection.valueOrNull?.profileIds ?? const <String>{};
 });
 
 // ── 串詳情（規格 14.1、14.3）─────────────────────────────────────────────────
