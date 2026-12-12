@@ -367,7 +367,9 @@ const HEAT_WHOLE_MESSAGE_TERMS: ReadonlySet<string> = new Set([
  * 標點的（「做愛，心裡很想」）照舊算；詞本身被空白拆開、排除字緊接的（「做 愛心便當」）還是排除。
  * 正規化時這種空白會留一格（見 `normalizedOffenseText`）。代價：「做愛心得」「做愛心情」「做愛玉米」
  * 這種剛好接排除字的也不算了，交給分類器判（寧漏不誤殺）。
- * 拆解卡代稱（`debrief_card.ts`）與可見文字守門（`visible_text_guard.ts`）對同一個詞用同一張表。
+ * 這張表只經由本檔的判斷函式使用。拆解卡的代稱（`debrief_card.ts`）比對的是凍結的 AI 輸出詞表
+ * （`crude_offense_ai_output_terms.ts`），不看這張表；可見文字守門（`visible_text_guard.ts`）也不看。
+ * 拆解卡只在判斷「玩家打的哪幾段可以照原字顯示」時呼叫本檔的判斷函式（#197）。
  */
 export const OFFENSE_TERM_NOT_FOLLOWED_BY: ReadonlyMap<
   string,
