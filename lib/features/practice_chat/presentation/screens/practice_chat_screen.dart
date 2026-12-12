@@ -504,7 +504,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         _appliedHintDraft = null;
         _controller.clear();
       }
-      if (prev?.messages.length != next.messages.length ||
+      // 換到另一場（「最近練習」、圖鑑接回）也捲到最下面：兩場則數一樣時，只看則數不會捲，
+      // 畫面會停在上一場捲到的位置。
+      if (prev?.sessionId != next.sessionId ||
+          prev?.messages.length != next.messages.length ||
           prev?.isSending != next.isSending ||
           prev?.debrief != next.debrief) {
         _scrollToBottom();
