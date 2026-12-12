@@ -3137,7 +3137,7 @@ Deno.test("#197：沒有原封不動抄整段、抄在 nextInviteMove 或照唸�
   assertEquals(strict.nextInviteMove, "先別再提「我剛從台那種字眼發」");
   // 照唸句欄 main 本來就不遮。
   assertEquals(strict.suggestedLine, "剛剛說「我剛從台中出發」是開玩笑的");
-  // 欄位裡本來就有佔位用的私用區字：對不上，照 main。
+  // 欄位裡本來就有佔位用的私用區字：不換段落，照 main（多段的見下一條）。
   assertEquals(
     parseDebriefCard(
       cardWith({ summary: "\uE000你說「我剛從台中出發」，她就接著問你" }),
@@ -3145,6 +3145,86 @@ Deno.test("#197：沒有原封不動抄整段、抄在 nextInviteMove 或照唸�
     ).summary,
     "\uE000你說「我剛從台那種字眼發」，她就接著問你",
   );
+});
+
+/** 跑 `run` 的時候，記下以一個私用區的字（佔位字）切字串幾次、被切的字串最長多長。 */
+function placeholderSplits<T>(
+  run: () => T,
+): { result: T; count: number; longest: number } {
+  const original = String.prototype.split;
+  let count = 0;
+  let longest = 0;
+  String.prototype.split = function (
+    this: string,
+    separator: unknown,
+    limit?: number,
+  ) {
+    if (
+      typeof separator === "string" && /^[\uE000-\uF8FF]$/.test(separator)
+    ) {
+      count++;
+      longest = Math.max(longest, this.length);
+    }
+    return Reflect.apply(original, this, [separator, limit]);
+  } as typeof original;
+  try {
+    const result = run();
+    return { result, count, longest };
+  } finally {
+    String.prototype.split = original;
+  }
+}
+
+Deno.test("#197：欄位裡本來就有這次要用的佔位字（一段或多段），不換段落，直接照 main", () => {
+  // 多段：玩家第 k 則是「台中出發」接 3 個第 k+1 段要用的佔位字。修之前，換回第 k 段時，夾在段落裡的
+  // 佔位字也被下一段換掉，一層套一層，字數和時間成倍增加；卡最後還是 main 那張，只看卡抓不到。
+  const nested = Array.from(
+    { length: 6 },
+    (_, k) => "台中出發" + String.fromCharCode(0xe000 + k + 1).repeat(3),
+  );
+  // 只有中間那個：三段要用第 0 到第 2 個佔位字，欄位裡只有第 1 個。
+  const middle = [
+    "台中出發" + String.fromCharCode(0xe001),
+    "台中出發了",
+    "台中出發囉",
+  ];
+  const cases: [string, string[]][] = [
+    [nested.join("，"), nested],
+    [middle.join("，"), middle],
+    ["\uE000你說「我剛從台中出發」，她就接著問你", ["我剛從台中出發"]],
+  ];
+  for (const [field, typed] of cases) {
+    const { result, count } = placeholderSplits(() =>
+      parseDebriefCard(cardWith({ summary: field }), {
+        turns: playerTurns(...typed),
+      }).summary
+    );
+    assertEquals(result, maskedLikeMain(field, ...typed));
+    assertEquals(count, 0);
+  }
+  // 只有那一欄照 main，同一張卡別欄照樣照原字。
+  const card = parseDebriefCard(
+    cardWith({
+      summary: nested.join("，"),
+      strengths: ["你說「我剛從台中出發」，她有接", "有接住她的話題"],
+    }),
+    { turns: playerTurns(...nested, "我剛從台中出發") },
+  );
+  assertEquals(card.summary, maskedLikeMain(nested.join("，"), ...nested));
+  assertEquals(card.strengths[0], "你說「我剛從台中出發」，她有接");
+  // 對照：同樣六段、沒有佔位字，照原字；換段落時切的字串不比 main 遮好的那一欄長。
+  const plain = ["了", "囉", "啦", "喔", "耶", "呢"].map((end) =>
+    "台中出發" + end
+  );
+  const field = plain.join("，");
+  const { result, count, longest } = placeholderSplits(() =>
+    parseDebriefCard(cardWith({ summary: field }), {
+      turns: playerTurns(...plain),
+    }).summary
+  );
+  assertEquals(result, field);
+  assert(count > 0);
+  assert(longest <= maskedLikeMain(field, ...plain).length);
 });
 
 Deno.test("#197：段落前後黏著教練自己寫的字，照 main 遮", () => {

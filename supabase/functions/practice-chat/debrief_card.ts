@@ -671,9 +671,11 @@ function verbatimRanges(
  *      （fuckyou、dickpic…）換掉之後才湊得上，只有 `shown` 或換回原字的字看得到；「她很能幹你」
  *      配「你可以」，「幹你」換掉就少了「你」，只有原文看得到；
  *   2. 段落先換成佔位字（私用區的字：不是標點也不是空白，詞的比對跨不過它），段落以外照 main 遮
- *      （main 的教唆檢查在這裡丟出來的話，這一次解析整個作廢，用 main 那張）；
- *   3. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、因為切開而遮法
- *      不同、或欄位裡本來就有同一個佔位字時，就對不上）；
+ *      （main 的教唆檢查在這裡丟出來的話，這一次解析整個作廢，用 main 那張）。欄位裡本來就有這次
+ *      要用的佔位字，就直接照 main：換回段落時，段落裡的佔位字也會被換成後面的段落，一層套一層，
+ *      字數和時間成倍增加；
+ *   3. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、或因為切開而遮法
+ *      不同時，就對不上）；
  *   4. 換回原字的整欄也看一次教唆的字，再過一次同一套守門。
  * 換回原字的欄位記進 `restored`，整張卡跟 main 那張核對時用（見 `parseDebriefCard`）。
  */
@@ -686,6 +688,7 @@ function keptVerbatimOrMain(value: string, shown: string): string {
     hasQuoteIncitementWording(shown)
   ) return shown;
   const holes = ranges.map((_, index) => String.fromCharCode(0xe000 + index));
+  if (holes.some((hole) => value.includes(hole))) return shown;
   let withHoles = "";
   let cursor = 0;
   ranges.forEach(([start, end], index) => {
