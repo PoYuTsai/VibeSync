@@ -1,8 +1,28 @@
-# 連跑兩次本來就會不一樣的截圖（畫面上有跟著時間走的字）。2026-12-12 在 main 上連跑兩次量出來的。
-# 測試改成用固定時間之後，就可以把那一行拿掉。
+# 可能跟著時間變的截圖：拍它的測試用到現在時間（DateTime.now()），畫面上有「幾分鐘前」「昨天」這類字，
+# 不同時間跑本來就可能不一樣。這些有變時在報告裡另外列一區（一樣看得到左右對照），不算進「有變」、
+# 也不會單獨觸發留言。
+#
+# 清單是 test/visual_proof 裡用到 DateTime.now() 的測試寫出的所有截圖（2026-12-12）。實際觀察到會變的：
+# 在 main 連跑兩次有 6 張不同；#201 第一次在 CI 跑時又多 2 張（practice_circle_profile_replies、
+# practice_moments_text_density）。測試改成用固定時間之後，就可以把那幾行拿掉。
+add_partner.png
 practice_circle_feed.png
 practice_circle_feed_end.png
 practice_circle_feed_likes.png
 practice_circle_following.png
+practice_circle_intro.png
 practice_circle_profile_her.png
 practice_circle_profile_passerby.png
+practice_circle_profile_replies.png
+practice_circle_thread.png
+practice_circle_thread_likes.png
+practice_circle_thread_replies.png
+practice_circle_thread_replies_status.png
+practice_moments_empty.png
+practice_moments_error.png
+practice_moments_feed.png
+practice_moments_loading.png
+practice_moments_text_density.png
+practice_moments_with_image.png
+prod_partner_home.png
+prod_partner_home_empty.png
