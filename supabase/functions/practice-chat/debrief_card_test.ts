@@ -3253,10 +3253,11 @@ Deno.test("#197：同一個位置長短兩段都是玩家打的，選長的", ()
 });
 
 Deno.test("#197：照原字那一次任何一關沒過就用 main 那張（這裡是罐頭句）", () => {
-  // 原字剛好把「明確窗口」接回罐頭句「還沒看到足夠投入或明確窗口」，遮過的沒有。
+  // 換回原字剛好把「明確窗口」接回罐頭句「還沒看到足夠投入或明確窗口」（比對時引號不算），
+  // 照原字那一次丟錯；遮過的接不回去，main 收。
   const card = parseDebriefCard(
     cardWith({
-      summary: "她還沒看到足夠投入或明確窗口交給你",
+      summary: "她還沒看到足夠投入或「明確窗口交給你」",
       dateChance: "medium",
       dateChanceReason: "她願意拿賴床狀態和你開玩笑。",
       nextInviteMove: "先延續賴床梗，等她再投入一輪才丟短咖啡窗口。",
@@ -3267,7 +3268,39 @@ Deno.test("#197：照原字那一次任何一關沒過就用 main 那張（這�
       enforceGeneratedQuality: true,
     },
   );
-  assertEquals(card.summary, "她還沒看到足夠投入或明確窗那種字眼給你");
+  assertEquals(card.summary, "她還沒看到足夠投入或「明確窗那種字眼給你」");
+});
+
+Deno.test("#197：照原字那一次 Game 拆盤回聲丟錯（不是 salvage），用 main 那張", () => {
+  const raw = JSON.stringify({
+    summary: "你有接住她的問題，也分享了自己的行程",
+    strengths: ["你有分享自己的行程，讓她有話可以接"],
+    watchouts: ["下次可以多問她週末的安排"],
+    suggestedLine: "妳週末通常都怎麼過？",
+    vibe: "中性",
+    dateChance: "medium",
+    dateChanceReason: "她有回問你幾點到，願意接話",
+    nextInviteMove: "先問她週末安排，再看要不要約",
+    gameBreakdown: {
+      phaseReached: "你說「我剛從台中出發」那天她有回",
+      missedVariable: "沒問她幾點有空",
+      failureState: "話題停在交通",
+      nextFirstLine: "台中出發那天妳在做什麼",
+      inviteDirection: "約她台中出發那天一起吃早餐",
+    },
+  });
+  // 換回原字之後 phaseReached 跟照唸句欄共用「台中出發那天」，是拆盤回聲；main 遮過的沒有。
+  const card = parseDebriefCard(raw, {
+    allowGameBreakdown: true,
+    requireCompleteCard: true,
+    turns: playerTurns("我剛從台中出發"),
+    enforceGeneratedQuality: true,
+  });
+  assertEquals(
+    card.gameBreakdown?.phaseReached,
+    "你說「我剛從台那種字眼發」那天她有回",
+  );
+  assertEquals(card.gameBreakdown?.nextFirstLine, "台中出發那天妳在做什麼");
 });
 
 Deno.test("#197：finding 只記一次（照原字那一次不回報），salvage 也照原字", () => {
