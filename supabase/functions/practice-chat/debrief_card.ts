@@ -526,6 +526,12 @@ function turnHasCrudePart(
   ].some(isCrude);
 }
 
+/**
+ * 條件 4 扣詞最多扣幾輪。一般的段落一兩輪就扣完（「中中出出」兩輪）；每扣一輪都要比整張詞表，
+ * 不設上限的話，玩家打「中」接「出」各兩百多個，一則就要扣兩百多輪。
+ */
+const MAX_TERM_REMOVAL_ROUNDS = 8;
+
 function crudeTermsIn(clause: string): TermMatcher[] {
   return CRUDE_TERM_MATCHERS.filter((matcher) => matcher.test.test(clause));
 }
@@ -537,7 +543,8 @@ function crudeTermsIn(clause: string): TermMatcher[] {
  *   2. 含有拆解卡粗話詞表的詞（沒有的話本來就不會被遮）；
  *   3. 沒有同意權詞，也沒有只在尺度表、不在粗話詞表的詞；
  *   4. 扣掉粗話詞表的詞（扣到扣不掉為止：「中中出出」扣一次又湊出「中出」）還剩至少兩個字母或數字
- *      （整段只有詞的不能拿來掩護教練自己寫的字）；
+ *      （整段只有詞的不能拿來掩護教練自己寫的字）。扣了 `MAX_TERM_REMOVAL_ROUNDS` 輪還扣得掉的，
+ *      是詞一層包一層（「中中中…出出出」），當作不能照原字；
  *   5. 詞中間只能夾空白。判玩家打字那一關先拿掉空白再比詞，不拿掉標點和符號，
  *      「雞/雞好硬」這種寫法它看不出來，照 main 遮。
  */
@@ -555,7 +562,8 @@ function clauseCanStayVerbatim(clause: string): boolean {
     )
   ) return false;
   let rest = clause;
-  for (let before = ""; before !== rest;) {
+  for (let before = "", rounds = 0; before !== rest; rounds++) {
+    if (rounds > MAX_TERM_REMOVAL_ROUNDS) return false;
     before = rest;
     for (const { all } of CRUDE_TERM_MATCHERS) {
       rest = rest.replace(all, "");

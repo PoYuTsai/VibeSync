@@ -2950,6 +2950,11 @@ Deno.test("#197：不符合條件的段落照 main 遮", () => {
     ["扣掉詞又湊出同一個詞", "中中出出", "你說「中那種字眼出」，她就封鎖了"],
     ["扣掉詞又湊出別的詞", "肉中出棒", "你說「肉那種字眼棒」，她就封鎖了"],
     ["詞中間夾符號", "雞/雞好硬", "你說「那種字眼好硬」，她就封鎖了"],
+    [
+      "詞一層包一層，扣 8 輪還扣得掉",
+      `${"中".repeat(9)}${"出".repeat(9)}啦啦`,
+      `你說「${"中".repeat(8)}那種字眼${"出".repeat(8)}啦啦」，她就封鎖了`,
+    ],
   ];
   for (const [reason, typed, expected] of cases) {
     assertEquals(
@@ -2969,6 +2974,17 @@ Deno.test("#197：不符合條件的段落照 main 遮", () => {
       },
     ).summary,
     "你說「我在割草 你媽在家嗎」，她笑了",
+  );
+  // 剛好 8 層，扣 8 輪扣得完，照原字。
+  const eightLayers = `${"中".repeat(8)}${"出".repeat(8)}啦啦`;
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: `你說「${eightLayers}」，她就封鎖了` }),
+      {
+        turns: playerTurns(eightLayers),
+      },
+    ).summary,
+    `你說「${eightLayers}」，她就封鎖了`,
   );
 });
 
@@ -3379,6 +3395,9 @@ Deno.test("#197 verbatimPlayerClausesFor：只收玩家打、含拆解卡粗話�
     verbatimPlayerClausesFor(playerTurns("我剛從台中出發\r\n前面路口交通很亂")),
     ["我剛從台中出發", "前面路口交通很亂"],
   );
+  // 扣詞的上限算的是詞一層包一層的層數，不是出現幾次：同一段出現 9 次「中出」，一輪就扣完。
+  const nineTimes = Array(9).fill("台中出發").join("、");
+  assertEquals(verbatimPlayerClausesFor(playerTurns(nineTimes)), [nineTimes]);
 });
 
 Deno.test("#197 verbatimPlayerClausesFor：同一段字在別則再出現，判法跟第一次一樣（每段只判一次）", () => {
