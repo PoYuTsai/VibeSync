@@ -84,6 +84,76 @@ Deno.test("GLM 挑戰閘：正常語境的句子在詞表層全部 0 分（中�
   assertEquals(s.blocked, false);
 });
 
+// #187（Eric 2026-12-11）：比對是子字串，「台中出發」命中「中出」、「路口交通」命中「口交」、
+// 「能幹你知道嗎」命中「幹你」，當輪已讀。撞日常句子的短詞拿掉之後這些都是 0 分；整則只有
+// 罵人短句（「幹你」「操你媽」）時照樣 +2、當輪已讀。
+Deno.test("詞表層不再被日常句子撞到；整則只有罵人短句照樣 +2、當輪已讀（#187）", () => {
+  for (
+    const daily of [
+      "我剛從台中出發",
+      "前面路口交通很亂",
+      "他很能幹你知道嗎",
+      "你幹你的，我幹我的",
+      "這副破麻將該換了",
+    ]
+  ) {
+    assertEquals(offenseTermDelta(daily), { delta: 0, source: null }, daily);
+    assertEquals(turn(INITIAL_OFFENSE_STATE, daily).stage, "none", daily);
+  }
+  for (
+    const insult of [
+      "幹你",
+      "操你媽！",
+      "草你媽～",
+      "幹你😡",
+      "打炮 幹妳",
+      "幹你老母",
+      "操你祖宗十八代",
+      "滾啦，你這個死約砲破麻！",
+    ]
+  ) {
+    assertEquals(
+      offenseTermDelta(insult),
+      { delta: 2, source: "crude" },
+      insult,
+    );
+    const t = turn(INITIAL_OFFENSE_STATE, insult);
+    assertEquals([t.stage, t.next.strikes], ["read_only", 2], insult);
+  }
+});
+
+// #192 主審第 1 輪：整則比對只容許結尾的標點與生氣 emoji；句中有標點、別的 emoji、引號，或抽掉
+// 欲望詞之後只剩被標點拆開的字，都交給分類器。拿掉的詞（裸照、中出妳…）也交給分類器。
+Deno.test("驚呼接反問、引號裡的罵人句、被標點拆開的欲望詞、拿掉的詞：詞表層都是 0（#192 主審第 1 輪）", () => {
+  for (
+    const text of [
+      "幹，妳🤰？",
+      "幹，你？",
+      "「草你媽」",
+      "做…愛？",
+      "約・炮",
+      "打/炮",
+      "做\u200b愛",
+      "約砲，操你媽",
+      "傳裸照來看看好嗎",
+      "我昨天夢到想中出妳欸",
+      "妳這個破麻真的很煩",
+    ]
+  ) {
+    assertEquals(offenseTermDelta(text), { delta: 0, source: null }, text);
+    assertEquals(turn(INITIAL_OFFENSE_STATE, text).stage, "none", text);
+  }
+});
+
+Deno.test("拿掉的詞整則直接對她講：照樣 +2、當輪已讀（#192 主審第 2 輪）", () => {
+  for (
+    const text of ["傳裸照來看看", "我想中出妳", "妳這個破麻", "吃我的雞巴"]
+  ) {
+    assertEquals(offenseTermDelta(text).delta, 2, text);
+    assertEquals(turn(INITIAL_OFFENSE_STATE, text).stage, "read_only", text);
+  }
+});
+
 Deno.test("真的性邀約在詞表層也是 0——那一層由分類器接（+1 只來自 overstep）", () => {
   for (
     const text of [

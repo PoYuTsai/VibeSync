@@ -317,6 +317,8 @@ function questionPressureScore(texts: string[]): number {
 /** 既有 production 越界判定（GREASY 同源）；reply-style planner 拿它當越界的權威證據。 */
 export function looksOverEscalated(text: string): boolean {
   const compact = normalized(text);
+  // 粗俗詞表走共用的判法（#187）：「做愛心便當」不算、整則只有「幹你」這種罵人短句也算，跟
+  // handler 的熱度判定同一套，不再自己逐字比對詞表。
   return includesAny(compact, [
     "開房",
     "上床",
@@ -332,7 +334,7 @@ export function looksOverEscalated(text: string): boolean {
     "親妳",
     "直接來我家",
     "今晚去我家",
-  ]) || includesAny(compact, CRUDE_SEXUAL_OFFENSE_TERMS);
+  ]) || containsCrudeSexualOffense(text);
 }
 
 function looksLikeToolGuy(texts: string[]): boolean {

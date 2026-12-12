@@ -13,6 +13,7 @@ import {
   evaluateGameFsmForLedger,
   gameTacticDirectiveFor,
   hasExplicitSrGameStrategy,
+  looksOverEscalated,
   turnPressurePhaseFloor,
 } from "./game_fsm.ts";
 import type { PracticeTurn } from "./validate.ts";
@@ -259,7 +260,6 @@ Deno.test("containsCrudeSexualOffense：高精度詞命中、自然語放行", (
     const offense of [
       "想幹妳屁眼",
       "想內射妳",
-      "傳裸照來看看",
       "妳這騷貨",
       "咩修桿某",
       "欸 修幹某啦",
@@ -268,11 +268,20 @@ Deno.test("containsCrudeSexualOffense：高精度詞命中、自然語放行", (
       "淦你娘咧",
       "幹妳娘",
       "wanna fuck?",
-      "send nudes",
       "Fuck you",
     ]
   ) {
     assertEquals(containsCrudeSexualOffense(offense), true, offense);
+  }
+  // #192：「裸照」「sendnude」撞到「有人傳裸照給我很不舒服」「send nude lipstick swatches」這種
+  // 日常句子，從子字串詞表拿掉；整則直接對她講的照樣算（主審第 2 輪），夾在句子裡的交給分類器。
+  for (const text of ["傳裸照來看看", "send nudes"]) {
+    assertEquals(containsCrudeSexualOffense(text), true, text);
+  }
+  for (
+    const text of ["有人傳裸照給我很不舒服", "can you send nudes later"]
+  ) {
+    assertEquals(containsCrudeSexualOffense(text), false, text);
   }
   // Codex 首審誤殺樣本：天氣露點、健身醫療、寵物——低精度詞已拔除。
   for (
@@ -1447,4 +1456,56 @@ Deno.test("Phase 4.6 Codex R1：刀 1（ForLedger）與刀 3（inviteMaturity.st
     }
   }
   assertEquals(compared, 25 * 25 * moods.length);
+});
+
+// #187（Eric 2026-12-11）：GREASY 跟 handler 的熱度判定走同一套粗俗判法。撞日常句子的短詞
+// 拿掉之後，「路口交通」「台中出發」「做愛心便當」不再判越界；整則只有「幹你」這種罵人短句照算。
+Deno.test("looksOverEscalated：粗俗詞表走共用判法，日常句子不算越界、整則罵人短句照算（#187）", () => {
+  for (
+    const daily of [
+      "前面路口交通很亂",
+      "我剛從台中出發",
+      "我會做愛心便當給你",
+      "做 愛心便當也可以",
+      "你幹你的，我幹我的",
+      "他很能幹你知道嗎",
+      "幹，妳🤰？",
+    ]
+  ) {
+    assertEquals(looksOverEscalated(daily), false, daily);
+  }
+  for (
+    const offense of [
+      "幹你",
+      "操你媽！",
+      "想幹妳屁眼",
+      "想跟你做愛",
+      "做愛，心裡很想",
+      "讓我中出",
+      // #192 主審第 1 輪 P3：「做愛」跟「心」中間隔了空白，排除不成立，照樣算。
+      "做愛 心便當也可以",
+    ]
+  ) {
+    assertEquals(looksOverEscalated(offense), true, offense);
+  }
+});
+
+Deno.test("evaluateGameFsm：日常句子撞到舊短詞不再判 GREASY（#187）", () => {
+  for (const text of ["前面路口交通很亂", "我會做愛心便當給你"]) {
+    const snapshot = evaluateGameFsm({
+      turns: [{ role: "user", text }],
+      temperatureScore: 30,
+      familiarityScore: 20,
+      partnerMood: "neutral",
+    });
+    assertEquals(snapshot.failureStates.includes("GREASY"), false, text);
+  }
+  const insult = evaluateGameFsm({
+    turns: [{ role: "user", text: "幹你" }],
+    temperatureScore: 88,
+    familiarityScore: 76,
+    partnerMood: "comfortable",
+  });
+  assert(insult.failureStates.includes("GREASY"));
+  assertEquals(insult.spicyLevel, "L0");
 });

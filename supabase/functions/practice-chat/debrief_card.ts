@@ -10,7 +10,10 @@ import {
   rejectVisibleTemperatureMechanismLeak,
   SPICY_VISIBLE_PATTERNS,
 } from "./visible_text_guard.ts";
-import { CRUDE_SEXUAL_OFFENSE_TERMS } from "./game_fsm.ts";
+// 檢查教練輸出用自己那一份詞表，不跟著玩家輸入的詞表縮小（#192；見該檔開頭）。
+import {
+  AI_OUTPUT_CRUDE_TERMS as CRUDE_SEXUAL_OFFENSE_TERMS,
+} from "../_shared/crude_offense_ai_output_terms.ts";
 import type { AppliedHintTurn, PracticeTurn } from "./validate.ts";
 import {
   assertPracticeTextGroundedInTurns,
