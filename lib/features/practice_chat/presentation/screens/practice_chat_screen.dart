@@ -254,7 +254,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   }
 
   /// 接回的那場已聊滿、被她封鎖或已結束：問他要開新的一場回這則，還是先看上一場的拆解。
-  /// 點外面關掉就留在上一場（引用停著，看完拆解後續聊或重新開始時跟著帶過去）。
+  /// 點外面關掉就留在上一場（引用停著，看完拆解後續聊或重新開始時跟著帶過去；被她封鎖的
+  /// 那場沒有續聊）。
   Future<void> _offerFreshSessionForQuote(
     PracticeChatQuote quote, {
     required String sessionId,
@@ -2031,6 +2032,20 @@ class _BubbleState extends State<_Bubble> {
     }
   }
 
+  // 同一個位置換成另一則訊息（例如從「最近練習」換到別場，兩場的泡泡排在同樣的位置）：
+  // 照新的字重新拆，整則直接顯示、不重播逐顆跳出；舊的那則還在逐顆跳的話一起停掉。
+  // 沒有這段，這顆泡泡會一直顯示上一場的字。
+  // 換過去那場比較長的話，多出來的那幾格是新建的泡泡，她最後那則會跟剛進聊天頁時一樣逐顆跳出一次。
+  @override
+  void didUpdateWidget(covariant _Bubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.text == widget.message.text) return;
+    _timer?.cancel();
+    _timer = null;
+    _parts = _splitBubbles(widget.message.text);
+    _visible = _parts.length;
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
@@ -3477,6 +3492,9 @@ class _DebriefFailedActionsBar extends StatelessWidget {
 // ── 拆解後動作列：續玩同一位（主）＋ 去圖鑑換人／完成（次）─────────────
 // 續聊不再以 3 輪封頂；每次續聊開新 billing session，但保留同一位與前文脈絡。
 // 換人＝導回角色圖鑑翻牌（Task 5：翻牌觸發點唯一收斂圖鑑）。
+// 她封鎖你的那一場不給續聊同一位（Bruce 2026-12-11）：接著聊會帶著她那則「已封鎖」，
+// 新的一段一開始就鎖住輸入、也進不了拆解。付費與 Free 都一樣，按鈕和下面那行說明一起拿掉，
+// 只留重新開始或換人，以及完成。
 class _DebriefActionsBar extends ConsumerWidget {
   const _DebriefActionsBar({
     required this.state,
@@ -3505,21 +3523,23 @@ class _DebriefActionsBar extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          BrandPrimaryButton(
-            // 目前 client 只有 persona 型別標籤、無女孩名字（name batch 未接），
-            // 用「續聊同一位」避免「和慢熱上班族續聊」這種怪句；name 接上再改。
-            label: '續聊同一位',
-            onPressed: onContinueSamePartner,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            isFreeUser ? '她還記得你，升級就能接著聊' : '再扣 1 則，最多再聊 20 回合（她會記得前面的對話）',
-            textAlign: TextAlign.center,
-            style: AppTypography.caption.copyWith(
-              color: AppColors.onBackgroundSecondary,
+          if (!state.partnerBlocked) ...[
+            BrandPrimaryButton(
+              // 目前 client 只有 persona 型別標籤、無女孩名字（name batch 未接），
+              // 用「續聊同一位」避免「和慢熱上班族續聊」這種怪句；name 接上再改。
+              label: '續聊同一位',
+              onPressed: onContinueSamePartner,
             ),
-          ),
-          const SizedBox(height: 12),
+            const SizedBox(height: 6),
+            Text(
+              isFreeUser ? '她還記得你，升級就能接著聊' : '再扣 1 則，最多再聊 20 回合（她會記得前面的對話）',
+              textAlign: TextAlign.center,
+              style: AppTypography.caption.copyWith(
+                color: AppColors.onBackgroundSecondary,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (canRestart) ...[
             // 字比較長，半寬放不下（320pt、大字級都會溢出），各佔一行。
             BrandSecondaryButton(

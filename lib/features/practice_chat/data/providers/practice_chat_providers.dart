@@ -1828,13 +1828,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     if (open != null) {
       resumeSession(open);
       // 已聊滿或被封鎖時輸入框鎖住、引用列不顯示，引用先停在這場：看完拆解後續聊同一位或
-      // 重新開始，引用列跟著帶過去（他本來就是要回這則）。
+      // 重新開始，引用列跟著帶過去（他本來就是要回這則）。被她封鎖的那場沒有續聊同一位。
       _attachPendingQuote(usableQuote);
       if (state.sessionComplete || state.partnerBlocked || state.ended) {
         return PracticeCircleQuoteOpen.resumedEnded;
       }
       return PracticeCircleQuoteOpen.resumed;
     }
+    // 上一場被她封鎖就不接（#173 主審第 1 輪 P2）。這道先擋要留著：continueWithSamePartner 遇到
+    // 封鎖什麼都不做，但這裡已經 resumeSession 了，少了它會停在被封鎖、看過拆解的那一場，
+    // 還回 continued、掛著看不到的引用。
     if (isPaid &&
         latest != null &&
         latest.hasDebrief &&
@@ -2398,7 +2401,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// beginner 溫度三元組沿用上一輪（續同一位保溫；delta／reason 歸零重來）。
   ///
   /// [isPaid]：Free 續同一位需升級，只觸發付費牆、不動 transcript／不扣費。
+  ///
+  /// 她封鎖你的那一場不能續聊（付費與 Free 都一樣，什麼都不做）：接著聊會帶著她那則「已封鎖」，
+  /// 新的一段一開始就鎖住輸入、也進不了拆解。拆解卡已經不給這顆按鈕，這裡再擋一次。
   void continueWithSamePartner({required bool isPaid}) {
+    if (state.partnerBlocked) return;
     if (!isPaid) {
       state = state.copyWith(
         upgradeRequired: true,
@@ -3974,39 +3981,96 @@ final practiceCollectionOwnerProvider = StreamProvider<String?>((ref) async* {
       .map((authState) => practiceOwnerId(authState.session?.user.id));
 });
 
+/// 一份圖鑑收藏，連同它是哪個帳號讀的（#186 第 7 件）。
+///
+/// Riverpod 重新讀取（換帳號、同一個帳號的登入狀態更新）或讀取失敗時，會把上一份留著當「舊值」。換了帳號的
+/// 話，那一份是上一個帳號的：不能拿來顯示，也不能在上面加卡。要用之前先比對 [owner]
+/// （[practiceCollectionForOwner]、[practiceCurrentCollectionProvider]）。
+@immutable
+class PracticeCollection {
+  const PracticeCollection({required this.owner, required this.profileIds});
+
+  /// 未登入：空的一份，不屬於任何帳號。
+  static const signedOut =
+      PracticeCollection(owner: null, profileIds: <String>{});
+
+  /// 讀這一份時登入的帳號（[practiceOwnerId] 正規化過）；null＝未登入。
+  final String? owner;
+
+  /// 已解鎖的 profileId。
+  final Set<String> profileIds;
+}
+
 /// 已解鎖 profileId 集合（角色圖鑑）。**唯一真相源是 server 的翻牌事件**：
 /// client 不留任何本機副本。原本存在裝置本機（append-only、跨帳號、還被
 /// 「還原舊場」偷偷 seed），刪帳號清得掉磁碟卻清不掉這份常駐快取，帳號與
 /// 圖鑑必然對不上（2026-08-13 ADR #40 的已知未解，本次收掉）。
-class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
+///
+/// 每一份都帶著讀它時登入的帳號（[PracticeCollection.owner]）：畫面與加卡只用現在登入的帳號那一份
+/// （[practiceCurrentCollectionProvider]，#186 第 7 件）。
+class PracticeCollectionNotifier extends AsyncNotifier<PracticeCollection> {
   /// 每次 build 或重整就加一：重整回來時世代對不上就丟掉。等的期間換了帳號（重建會加
   /// 世代），前一個帳號的圖鑑不能蓋掉新帳號的（私訊按鈕靠它決定要不要出現）。
   int _generation = 0;
   final PracticeBuildTracker _builds = PracticeBuildTracker();
 
+  /// 抽到了、伺服器那邊已經記下的解鎖：profileId → 確認那一刻最新一次讀取的世代（#186 第 7 件主審第 1 輪 P2）。
+  ///
+  /// 那次讀取拍的快照可能早於這一抽，回來時把它併進去，剛抽到的卡才不會又變回鎖住：換了帳號、新帳號的還在讀時
+  /// 翻到卡，[add] 沒有一份可以加，只能靠這裡；同一個帳號重新讀取中翻到卡也一樣，不然晚回的舊快照會蓋掉它。之後才
+  /// 開始的讀取，伺服器那邊已經有這張了，不再併。換了帳號一定會重新讀取、世代往上加，上一個帳號的解鎖不會併進新帳號
+  /// 的那一份。只記 profileId（最多整個圖鑑那麼多），不用清。
+  final Map<String, int> _confirmedUnlocks = {};
+
   @override
-  Future<Set<String>> build() {
-    _generation++;
-    return _builds.track(_load());
+  Future<PracticeCollection> build() {
+    final generation = ++_generation;
+    return _builds.track(_load(generation));
   }
 
-  Future<Set<String>> _load() async {
-    final owner = await ref.watch(practiceCollectionOwnerProvider.future);
+  Future<PracticeCollection> _load(int generation) async {
+    final owner = practiceOwnerId(
+      await ref.watch(practiceCollectionOwnerProvider.future),
+    );
     // 未登入不抓、也不沿用上一個帳號的集合。
-    if (practiceOwnerId(owner) == null) return const <String>{};
-    return ref
+    if (owner == null) return PracticeCollection.signedOut;
+    final profileIds = await ref
         .read(practiceChatApiServiceProvider)
         .fetchPracticeCollection()
         .timeout(kPracticeCollectionRequestTimeout);
+    return PracticeCollection(
+      owner: owner,
+      profileIds: _withUnlocksConfirmedSince(generation, profileIds),
+    );
+  }
+
+  /// 把 [generation] 這次讀取開始之後才確認的解鎖併進它讀到的快照（見 [_confirmedUnlocks]）。
+  Set<String> _withUnlocksConfirmedSince(int generation, Set<String> fetched) {
+    final confirmedLater = [
+      for (final unlock in _confirmedUnlocks.entries)
+        if (unlock.value >= generation) unlock.key,
+    ];
+    return confirmedLater.isEmpty ? fetched : {...fetched, ...confirmedLater};
   }
 
   /// 翻牌成功即時 +1（樂觀）。尚未載到集合時不硬造一份只有一張卡的圖鑑，
-  /// 交給下次 [refresh]／重建向 server 對帳。
+  /// 交給下次 [refresh]／重建向 server 對帳。換了帳號、新帳號的還在讀（或讀不到）時，留著的是上一個帳號的
+  /// 那一份，也當成還沒載到，不在上面加（#186 第 7 件）。不管加不加得上去，都先記下來，還在路上的讀取回來時
+  /// 併進去（[_confirmedUnlocks]）。
   void add(String profileId) {
     if (profileId.isEmpty) return;
-    final current = state.valueOrNull;
-    if (current == null || current.contains(profileId)) return;
-    state = AsyncData({...current, profileId});
+    _confirmedUnlocks[profileId] = _generation;
+    final current = practiceCollectionForOwner(
+      state,
+      practiceOwnerId(ref.read(practiceCollectionOwnerProvider).valueOrNull),
+    ).valueOrNull;
+    if (current == null || current.profileIds.contains(profileId)) return;
+    state = AsyncData(
+      PracticeCollection(
+        owner: current.owner,
+        profileIds: {...current.profileIds, profileId},
+      ),
+    );
   }
 
   /// 重新向 server 對帳（連不上時的重試）。build 還沒回來就等它（#141 主審 P2）；回來時
@@ -4017,11 +4081,17 @@ class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
     // ref 一律在等網路之前讀：等的期間換了帳號，Riverpod 不准再用 ref。
     final api = ref.read(practiceChatApiServiceProvider);
     final next = await AsyncValue.guard(() async {
-      final owner = await ref.read(practiceCollectionOwnerProvider.future);
-      if (practiceOwnerId(owner) == null) return const <String>{};
-      return api
+      final owner = practiceOwnerId(
+        await ref.read(practiceCollectionOwnerProvider.future),
+      );
+      if (owner == null) return PracticeCollection.signedOut;
+      final profileIds = await api
           .fetchPracticeCollection()
           .timeout(kPracticeCollectionRequestTimeout);
+      return PracticeCollection(
+        owner: owner,
+        profileIds: _withUnlocksConfirmedSince(generation, profileIds),
+      );
     });
     if (generation != _generation) return;
     state = next;
@@ -4029,9 +4099,42 @@ class PracticeCollectionNotifier extends AsyncNotifier<Set<String>> {
 }
 
 final practiceCollectionProvider =
-    AsyncNotifierProvider<PracticeCollectionNotifier, Set<String>>(
+    AsyncNotifierProvider<PracticeCollectionNotifier, PracticeCollection>(
   PracticeCollectionNotifier.new,
 );
+
+/// 只留 [owner] 的那一份圖鑑（#186 第 7 件；同生活圈的 `circleFeedStateFor`）。
+///
+/// 留著的上一份是 [owner] 的（同一個帳號的登入狀態更新後重新讀取）就照舊用：重新讀取中照常顯示，讀不到時
+/// 先顯示上次的收藏（#143 主審 P2）。是別的帳號的（換了帳號）就丟掉：讀取中當成還沒有任何一份，讀不到就只
+/// 剩錯誤，標題、格子、私訊按鈕與加卡都不會拿到上一個帳號的收藏。
+AsyncValue<PracticeCollection> practiceCollectionForOwner(
+  AsyncValue<PracticeCollection> collection,
+  String? owner,
+) {
+  final value = collection.valueOrNull;
+  if (value == null || value.owner == owner) return collection;
+  if (collection.hasError && !collection.isLoading) {
+    return collection.unwrapPrevious();
+  }
+  return const AsyncLoading<PracticeCollection>();
+}
+
+/// 現在登入的帳號的圖鑑（#186 第 7 件）：[practiceCollectionProvider] 經過 [practiceCollectionForOwner]。
+/// 畫面上的標題、格子、狀態列、私訊按鈕，以及翻牌時拍下的收藏都看這一個；重試與等讀完才直接用
+/// [practiceCollectionProvider]。
+final practiceCurrentCollectionProvider =
+    Provider<AsyncValue<PracticeCollection>>((ref) {
+  final owner = practiceOwnerId(
+    ref.watch(
+      practiceCollectionOwnerProvider.select((value) => value.valueOrNull),
+    ),
+  );
+  return practiceCollectionForOwner(
+    ref.watch(practiceCollectionProvider),
+    owner,
+  );
+});
 
 /// 模擬社群動態 feed。與 [PracticeCollectionNotifier] 同一套帳號歸屬語義：
 /// 綁 [practiceCollectionOwnerProvider]，換帳號／登出時整份重抓、未登入回空。
@@ -4105,10 +4208,12 @@ final practiceMomentsProvider = AsyncNotifierProvider.autoDispose<
   PracticeMomentsNotifier.new,
 );
 
-/// 目前已知的解鎖集合；載入中／失敗時是空集合。畫格子用它，
-/// 「載入中還是連不上」由畫面直接看 [practiceCollectionProvider] 的 AsyncValue。
+/// 目前已知的解鎖集合；還沒有任何一份（第一次讀取中、讀不到）時是空集合，換了帳號也不沿用上一個帳號的
+/// （#186 第 7 件）。畫格子用它，「載入中還是連不上」由畫面直接看 [practiceCurrentCollectionProvider] 的
+/// AsyncValue。
 final practiceUnlockedProfileIdsProvider = Provider<Set<String>>((ref) {
-  return ref.watch(practiceCollectionProvider).valueOrNull ?? const <String>{};
+  return ref.watch(practiceCurrentCollectionProvider).valueOrNull?.profileIds ??
+      const <String>{};
 });
 
 /// 已解鎖數（只數 catalog 內成員，避免髒資料把 N 撐超過 catalog 長度）。

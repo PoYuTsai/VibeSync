@@ -5742,6 +5742,54 @@ void main() {
     expect(find.text('重新開始（用掉 1 場）'), findsNothing);
   });
 
+  // 被她封鎖收尾的那一場：續聊會帶著她那則「已封鎖」，新的一段一開始就鎖住、也進不了拆解，
+  // 所以拆解卡不給續聊同一位與下面那行說明（付費與 Free 都一樣），其他按鈕照舊。
+  // `partnerBlocked` 有兩條判斷（伺服器回 `blocked`、她最後一句是「（已封鎖）」），下面兩條
+  // 測試各只給一條：付費只有伺服器狀態，她最後一句是普通的話；Free 從紀錄接回，只有最後一句
+  // （#194 主審第 1 輪 P3）。
+  PracticeChatState blockedDebriefSeed({
+    String? partnerStatus,
+    String lastAiText = kPracticeBlockedReplyText,
+  }) =>
+      trialDebriefSeed().copyWith(
+        messages: [
+          const PracticeMessage(role: 'user', text: '妳講話很有畫面欸'),
+          const PracticeMessage(role: 'ai', text: '那你倒是說說看看到什麼'),
+          const PracticeMessage(role: 'user', text: '（冒犯）'),
+          PracticeMessage(role: 'ai', text: lastAiText),
+        ],
+        partnerStatus: partnerStatus,
+      );
+
+  testWidgets('被她封鎖的那一場（付費，只有伺服器回 blocked）：拆解卡不給續聊同一位，留換人與完成', (tester) async {
+    await pumpSeededChat(
+      tester,
+      blockedDebriefSeed(partnerStatus: 'blocked', lastAiText: '那先這樣吧'),
+    );
+    expect(find.text('續聊同一位'), findsNothing);
+    expect(find.textContaining('再扣 1 則'), findsNothing);
+    expect(find.text('去圖鑑換人'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+  });
+
+  testWidgets('被她封鎖的那一場（Free、從紀錄接回）：不給續聊同一位，重新開始照舊', (tester) async {
+    await pumpSeededChat(
+      tester,
+      blockedDebriefSeed(),
+      tier: SubscriptionTierHelper.free,
+      trial: (
+        enforced: true,
+        remaining: 3,
+        remainingToday: 1,
+        nextResetAt: DateTime(2100)
+      ),
+    );
+    expect(find.text('續聊同一位'), findsNothing);
+    expect(find.text('她還記得你，升級就能接著聊'), findsNothing);
+    expect(find.text('重新開始（用掉 1 場）'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+  });
+
   testWidgets('試玩用完：顯示伺服器那句，不說額度不足', (tester) async {
     await pumpSeededChat(
       tester,
@@ -5869,6 +5917,58 @@ void main() {
     expect(fetches, greaterThan(before));
   });
 
+  testWidgets('她剛回的那則分好幾顆泡：照舊一顆一顆跳出；中間畫面重畫，不會一次全跳出來', (tester) async {
+    final controller = _SeededPracticeChatController(
+      seed: checkedOutSeed(),
+      repository: repo,
+    );
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          practiceChatControllerProvider.overrideWith((ref) => controller),
+          subscriptionProvider.overrideWith(
+            (ref) => _SeededSubscriptionNotifier(
+              const SubscriptionState(
+                tier: SubscriptionTierHelper.starter,
+                monthlyLimit: 100,
+                dailyLimit: 30,
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: PracticeChatScreen()),
+      ),
+    );
+    await tester.pump();
+
+    controller.state = controller.state.copyWith(
+      aiReplyCount: 4,
+      messages: [
+        ...controller.state.messages,
+        const PracticeMessage(role: 'user', text: '那我等你'),
+        const PracticeMessage(role: 'ai', text: '好\n我等等回你\n先這樣'),
+      ],
+    );
+    await tester.pump();
+    expect(find.text('好'), findsOneWidget);
+    expect(find.text('我等等回你'), findsNothing);
+
+    // 同一則訊息、只是畫面重畫（例如開始存檔）：還沒跳出來的照舊等。
+    controller.state = controller.state.copyWith(isPersistingTurn: true);
+    await tester.pump();
+    expect(find.text('好'), findsOneWidget);
+    expect(find.text('我等等回你'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('我等等回你'), findsOneWidget);
+    expect(find.text('先這樣'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('先這樣'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   // ── #176 主審第 1 輪：練習室資料關卡。整理中、清不掉時不建聊天控制器、只顯示整理中或［再試一次］；「最近練習」
   // 與回顧頁跟著打開時的關卡走，換了帳號就自己關掉 ──
   group('#176 練習室資料關卡', () {
@@ -5895,6 +5995,7 @@ void main() {
     Future<void> pumpChat(
       WidgetTester tester, {
       List<Override> extra = const [],
+      String? startProfileId,
     }) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -5905,7 +6006,9 @@ void main() {
           practiceDataGateProvider.overrideWithValue(gate),
           ...extra,
         ],
-        child: const MaterialApp(home: PracticeChatScreen()),
+        child: MaterialApp(
+          home: PracticeChatScreen(startProfileId: startProfileId),
+        ),
       ));
     }
 
@@ -6059,6 +6162,123 @@ void main() {
       final state = container.read(practiceChatControllerProvider);
       expect(state.sessionId, 'open-old');
       expect(state.messages.map((m) => m.text), ['舊的那一場', '嗯？']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('「最近練習」換到另一場：泡泡換成那一場的字，不留現在這場的', (tester) async {
+      await repo.save(PracticeSession(
+        id: 'open-old',
+        createdAt: DateTime(2026, 12, 9, 8),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '舊的那一場'),
+          PracticeMessage(role: 'ai', text: '舊的那場她說的'),
+        ],
+      ));
+      await repo.save(PracticeSession(
+        id: 'open-new',
+        createdAt: DateTime(2026, 12, 9, 10),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '新的那一場'),
+          PracticeMessage(role: 'ai', text: '新的那場她說的'),
+        ],
+      ));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('新的那一場'), findsOneWidget);
+      expect(find.text('新的那場她說的'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('舊的那一場').last);
+      await tester.pumpAndSettle();
+
+      // 兩場的泡泡在同樣的位置：畫面要照接回的那一場重畫，不能留著現在這場的字。
+      expect(find.text('舊的那一場'), findsOneWidget);
+      expect(find.text('舊的那場她說的'), findsOneWidget);
+      expect(find.text('新的那一場'), findsNothing);
+      expect(find.text('新的那場她說的'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('「最近練習」換到一樣長的另一場：她那則分好幾顆泡的話整則直接顯示，不重播逐顆跳出', (tester) async {
+      await repo.save(PracticeSession(
+        id: 'open-old',
+        createdAt: DateTime(2026, 12, 9, 8),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '舊的那一場'),
+          PracticeMessage(role: 'ai', text: '舊的第一顆\n舊的第二顆\n舊的第三顆'),
+        ],
+      ));
+      await repo.save(PracticeSession(
+        id: 'open-new',
+        createdAt: DateTime(2026, 12, 9, 10),
+        aiReplyCount: 1,
+        messages: const [
+          PracticeMessage(role: 'user', text: '新的那一場'),
+          PracticeMessage(role: 'ai', text: '新的那場她說的'),
+        ],
+      ));
+      await pumpChat(tester);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('舊的那一場').last);
+      // 只推一格畫面：接回來就三顆都在，不用等逐顆跳出的計時。
+      await tester.pump();
+
+      expect(find.text('舊的第一顆'), findsOneWidget);
+      expect(find.text('舊的第二顆'), findsOneWidget);
+      expect(find.text('舊的第三顆'), findsOneWidget);
+      expect(find.text('新的那場她說的'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.text('舊的第三顆'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('從圖鑑點另一位、接回跟她還沒聊完的那一場：泡泡換成那一場的字，不留剛剛那場的', (tester) async {
+      await repo.save(PracticeSession(
+        id: 'open-b',
+        createdAt: DateTime(2026, 12, 9, 8),
+        aiReplyCount: 1,
+        profileId: 'practice_girl_004',
+        messages: const [
+          PracticeMessage(role: 'user', text: '跟她聊到一半的那場'),
+          PracticeMessage(role: 'ai', text: '她在那場說的'),
+        ],
+      ));
+      await repo.save(PracticeSession(
+        id: 'open-a',
+        createdAt: DateTime(2026, 12, 9, 10),
+        aiReplyCount: 1,
+        profileId: 'practice_girl_001',
+        messages: const [
+          PracticeMessage(role: 'user', text: '剛剛聊的那場'),
+          // 分兩顆泡：頁面第一格畫它時正逐顆跳出，換場時這個計時要一起停掉。
+          PracticeMessage(role: 'ai', text: '剛剛那位說的\n剛剛那位的第二顆'),
+        ],
+      ));
+      // 頁面先畫出控制器現在的那一場（最新那場），下一格才換成圖鑑點的那位。
+      await pumpChat(tester, startProfileId: 'practice_girl_004');
+      expect(find.text('剛剛聊的那場'), findsOneWidget);
+      expect(find.text('剛剛那位說的'), findsOneWidget);
+      expect(find.text('剛剛那位的第二顆'), findsNothing);
+
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(PracticeChatScreen)),
+      );
+      expect(
+          container.read(practiceChatControllerProvider).sessionId, 'open-b');
+
+      expect(find.text('跟她聊到一半的那場'), findsOneWidget);
+      expect(find.text('她在那場說的'), findsOneWidget);
+      expect(find.text('剛剛聊的那場'), findsNothing);
+      expect(find.text('剛剛那位說的'), findsNothing);
+      expect(find.text('剛剛那位的第二顆'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

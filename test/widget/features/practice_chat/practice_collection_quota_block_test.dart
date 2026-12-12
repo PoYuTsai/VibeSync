@@ -73,8 +73,12 @@ class _DrawSpyController extends PracticeChatController {
 
 /// 已解鎖一位：不是第一次進練習室。
 class _SeededCollection extends PracticeCollectionNotifier {
+  /// 測試裡沒有登入的帳號：收藏的主人也記成 null，畫面才會拿來用（#186 第 7 件）。
   @override
-  Future<Set<String>> build() async => {practiceGirlProfiles.first.profileId};
+  Future<PracticeCollection> build() async => PracticeCollection(
+        owner: null,
+        profileIds: {practiceGirlProfiles.first.profileId},
+      );
 }
 
 PracticeChatState _lockedSeed({bool upgradeRequired = false}) =>
@@ -155,6 +159,9 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         practiceCollectionProvider.overrideWith(_SeededCollection.new),
+        // 圖鑑的主人明確給 null，跟假圖鑑記的主人一樣：不靠 Supabase 沒初始化剛好讀成 null（#186 第 7 件預審 P3-2）。
+        practiceCollectionOwnerProvider
+            .overrideWith((ref) => Stream.value(null)),
         practiceChatControllerProvider.overrideWith((ref) => controller),
         subscriptionProvider
             .overrideWith((ref) => _SeededSubscriptionNotifier(subscription)),
