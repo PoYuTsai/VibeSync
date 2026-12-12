@@ -79,6 +79,9 @@
 # - tools/circle-reply-sample/run_test.ts 守生活圈 AI 回覆的離線抽檢工具（PR-7c，規格 16）：200 則情境接得上、
 #   組得出 prompt、不含決策閘會擋的字；真跑的付費閘門與預算守門；dry-run 不連網、整條走 production 的生成。
 #   不寫檔；也放在 tools/，不會觸發 Edge 部署。
+# - tools/eval-kit/mod_test.ts 守評測工具的共用呼叫程式：每一筆都留下原文、停止原因與用量；呼叫失敗記固定代碼、整批停，
+#   不會安靜變成空值；請求的 thinking、effort、max_tokens 跟正式環境用同一份設定。最後一支會掃 tools/：新的檔案自己寫了
+#   模型網址就失敗（清單只列 2026-12-12 以前的舊工具，只能變短）。假的 fetch 與記憶體裡的流水，不連網、不寫檔。
 # - practice-chat 的 log：logger_test.ts 驗 error、message、failureClass 這三個放錯誤字串的欄位，記之前
 #   先把網址與 uuid 換掉、最多 160 字；其他欄位（例如 sessionId）與沒有要換的 log 逐位元組不變。
 # - practice-chat/claude_test.ts 守 Claude 呼叫（stub fetch，不連網）：Messages API 的形狀、prompt 快取，以及
@@ -198,6 +201,7 @@ deno test --allow-env --allow-read \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
   tools/new-topic-two-stage-eval/run_test.ts \
+  tools/eval-kit/mod_test.ts \
   tools/v3-card-check-eval/check_test.ts \
   tools/v3-card-variety-blackbox/run_test.ts \
   tools/v3-card-variety-blackbox/out_dir_test.ts \
