@@ -8,6 +8,7 @@
 # concurrency.group 內的 `github.ref`，controlled context，不進 run: shell。
 # command injection surface = 0。
 # 例外：逐句比對那一步用到 pull_request.base.sha，走 env:（說明在該步驟）。
+# visual-diff 兩個 job 另外用到 base.sha、PR 編號、token 與 artifact 網址，都只走 with:／env:，說明寫在該 job。
 
 name: Flutter CI
 
@@ -168,6 +169,182 @@ jobs:
 
       - name: Run full test suite serially
         run: flutter test --concurrency=1
+
+  # 畫面類 PR 的前後截圖（Eric 2026-12-12）：base 與這張 PR 各跑一次 test/visual_proof，把不一樣的截圖
+  # 左右並排做成報告（artifact），再由下面的 visual-diff-comment 在 PR 留一則留言列出哪幾張變了。
+  # 只回報、不擋合併；畫面變得對不對由看圖的人決定。沒動到會影響畫面的路徑的 PR 整個略過。
+  #
+  # 安全（主審第 1 輪）：這個 job 會跑 PR 帶來的測試程式，所以它只有讀取權限、checkout 不留 git 憑證；
+  # 留言由另一個 job 在全新的 runner 上做，那邊不 checkout、不跑 PR 的任何程式，只讀這裡上傳的摘要文字。
+  # ${{ }} 只出現在 with:／env:／if:／outputs:，不進 run: 的 shell；base.sha 是 40 個十六進位字元。
+  visual-diff:
+    name: Screen before/after
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      ran: ${{ steps.scope.outputs.run }}
+      changed: ${{ steps.compare.outputs.changed }}
+      report-url: ${{ steps.upload.outputs.artifact-url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # base 固定用這次事件的 base.sha：上面 checkout 到的是事件當時的模擬合併結果，拿「現在的 main」比的話，
+      # 排隊期間別人合進 main 的畫面改動會混進來（主審第 1 輪）。
+      - name: Checkout base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .visual-diff-base
+          persist-credentials: false
+
+      - name: Decide whether this PR can change a screen
+        id: scope
+        shell: bash
+        run: |
+          # base 搬出工作目錄，免得這張 PR 的 pub get、build_runner、測試掃到它。
+          mv .visual-diff-base "$RUNNER_TEMP/base"
+          changed=false
+          for path in lib assets test/visual_proof pubspec.lock tools/ci/visual-diff; do
+            if ! diff -rq "$path" "$RUNNER_TEMP/base/$path" > /dev/null 2>&1; then
+              changed=true
+            fi
+          done
+          echo "run=$changed" >> "$GITHUB_OUTPUT"
+          echo "會動到畫面的路徑有沒有變：$changed"
+
+      - name: Compare tool unit tests
+        if: steps.scope.outputs.run == 'true'
+        run: python3 -m unittest discover -s tools/ci/visual-diff/tests
+
+      - name: Setup Flutter
+        if: steps.scope.outputs.run == 'true'
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: 3.47.0
+          cache: true
+
+      # 跟 Test & Analyze 同一份釘版字型（沒有它中文會是方塊）。
+      - name: Install Traditional Chinese visual-test font
+        if: steps.scope.outputs.run == 'true'
+        timeout-minutes: 5
+        run: |
+          FONT=NotoSansCJKtc-Regular.otf
+          SHA=dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$FONT" \
+            "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/TraditionalChinese/$FONT"
+          (cd "$RUNNER_TEMP" && echo "$SHA  $FONT" | sha256sum -c -)
+          sudo install -D "$RUNNER_TEMP/$FONT" "/usr/share/fonts/opentype/noto/$FONT"
+          sudo install -D "$RUNNER_TEMP/$FONT" /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+
+      # 截圖測試失敗不在這裡擋（Test & Analyze 會擋）：拍得出幾張就比幾張，但要記下來，摘要會提醒
+      # 「新增／不見了可能只是漏拍」（主審第 1 輪）。
+      - name: Capture screens on the base commit
+        if: steps.scope.outputs.run == 'true'
+        working-directory: ${{ runner.temp }}/base
+        run: |
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter test test/visual_proof --concurrency=1 || touch "$RUNNER_TEMP/base-capture-failed"
+
+      - name: Capture screens on this PR
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter test test/visual_proof --concurrency=1 || touch "$RUNNER_TEMP/head-capture-failed"
+
+      # shell 明寫 bash 才有 pipefail：比對程式自己壞掉時這一步要紅，不能被 tee 蓋掉。
+      - name: Compare
+        id: compare
+        if: steps.scope.outputs.run == 'true'
+        shell: bash
+        run: |
+          flags=()
+          [ -e "$RUNNER_TEMP/base-capture-failed" ] && flags+=(--base-failed)
+          [ -e "$RUNNER_TEMP/head-capture-failed" ] && flags+=(--head-failed)
+          python3 tools/ci/visual-diff/compare.py \
+            "$RUNNER_TEMP/base/build/visual_proof" build/visual_proof \
+            --out "$RUNNER_TEMP/visual-diff" \
+            --unstable tools/ci/visual-diff/unstable.txt "${flags[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$(cat "$RUNNER_TEMP/visual-diff/changed")" = true ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload before/after report
+        id: upload
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: screen-before-after
+          path: ${{ runner.temp }}/visual-diff
+          retention-days: 14
+
+  # 在全新的 runner 上留言：不 checkout、不跑 PR 的程式，只下載上面那份報告裡的 summary.md 當留言內容。
+  # summary.md 是 PR 影響得到的文字，所以只當成檔案內容交給 API（--body-file／-F body=@檔案），不進 shell，
+  # 而且截短。同一張 PR 只留一則（用隱藏記號找自己留的那一則來改）。
+  # 每次都跑，連上面略過比對的時候也跑（主審第 2 輪）：PR 先改了畫面、後來整個改回去，上面會略過，
+  # 這時要把舊的那則留言改成「不再動到畫面」，不能讓過期的差異留著。沒有舊留言、又沒有差異就不留。
+  # fork 來的 PR 沒有留言權限，失敗就算了。
+  visual-diff-comment:
+    name: Screen before/after comment
+    needs: visual-diff
+    if: always() && needs.visual-diff.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download report
+        if: needs.visual-diff.outputs.ran == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: screen-before-after
+          path: report
+
+      - name: Comment on the PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPORT_URL: ${{ needs.visual-diff.outputs.report-url }}
+          RAN: ${{ needs.visual-diff.outputs.ran }}
+          CHANGED: ${{ needs.visual-diff.outputs.changed }}
+        run: |
+          marker='<!-- screen-before-after -->'
+          body="$RUNNER_TEMP/comment.md"
+          {
+            echo "$marker"
+            if [ "$RAN" = true ]; then
+              head -c 20000 report/summary.md
+              if [ "$CHANGED" = true ]; then
+                echo
+                echo "左右並排的對照圖：下載 [screen-before-after]($REPORT_URL)，解開後打開 \`index.html\`。"
+              fi
+            else
+              echo "## 畫面前後對照"
+              echo
+              echo "這張 PR 現在沒有動到會影響畫面的路徑，這次沒有比對。之前列的差異已經不適用。"
+            fi
+            echo
+            echo "_這則留言由 CI 自動產生，同一張 PR 每次推送會更新；只回報、不擋合併。_"
+          } > "$body"
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- screen-before-after -->")))][-1].id // empty')
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F "body=@$body" > /dev/null
+          elif [ "$RAN" = true ] && [ "$CHANGED" = true ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          fi
 
   # 電子書內容稽核（ADR #45）。工具只用 Python 標準函式庫，ubuntu-latest 內建 python3，
   # 不裝套件。--baseline 是棘輪：只擋 tools/content/audit_baseline.json 以外的新發現，
