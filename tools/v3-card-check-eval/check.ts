@@ -371,7 +371,11 @@ export type ProviderCall = EvalCall;
 export function createCheckGate(
   limits: { readonly maxCalls: number; readonly budgetUsd: number },
 ) {
-  return createPaidGate({ ...limits, pricingFor });
+  return createPaidGate({
+    maxCalls: limits.maxCalls,
+    budgetUsd: limits.budgetUsd,
+    pricingFor,
+  });
 }
 
 export type CheckGate = ReturnType<typeof createCheckGate>;

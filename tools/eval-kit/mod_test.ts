@@ -205,6 +205,21 @@ Deno.test("付費閘門：單價由呼叫端給；預留＝輸入全用快取寫
   assertEquals(suggestedBudgetUsd(1, 0.2), 2);
 });
 
+Deno.test("付費閘門：上限是 getter（不是自己的欄位）也照樣生效", () => {
+  const limits = new (class {
+    get maxCalls() {
+      return 1;
+    }
+    get budgetUsd() {
+      return 0.0001;
+    }
+    get pricingFor() {
+      return () => HAIKU_5_5_PRICING;
+    }
+  })();
+  assertEquals(createPaidGate(limits).reserve(1000, 1000), null);
+});
+
 Deno.test("真跑的旗標：四個缺一個就拒絕；沒帶 --run 是乾跑", () => {
   const base = { run: true, confirmPaid: true, maxCalls: 3, budgetUsd: 1 };
   assertEquals(paidRunLimits(base), { maxCalls: 3, budgetUsd: 1 });
@@ -274,7 +289,7 @@ Deno.test("直接呼叫模型：文字不假設在第一個區塊；連線失敗
 });
 
 // ── 新工具一律走共用呼叫程式 ─────────────────────────────────────────────────
-// 2026-12-12 之前就自己寫模型網址的檔案（含它們的測試）。這份清單只能變短：舊工具下次要重跑、改成走 eval-kit 之後把它拿掉。
+// 2026-12-12 之前就自己寫模型網址的檔案（測試檔不掃、不列）。這份清單只能變短：舊工具下次要重跑、改成走 eval-kit 之後把它拿掉。
 // 新的評測工具不准加進來——從 tools/eval-kit/mod.ts 拿 callAnthropic／createEvalCaller，
 // DeepSeek 用正式環境的 supabase/functions/practice-chat/deepseek.ts。
 const LEGACY_DIRECT_CALLERS = new Set([
@@ -307,12 +322,9 @@ const LEGACY_DIRECT_CALLERS = new Set([
   "tools/practice-reply-style-eval/judge.ts",
   "tools/practice-reply-style-eval/run_baseline.ts",
   "tools/v3-card-check-eval/check.ts",
-  "tools/v3-card-check-eval/check_test.ts",
   "tools/v3-card-refine-blackbox/rollback_check.ts",
-  "tools/v3-card-refine-blackbox/rollback_check_test.ts",
   "tools/v3-card-refine-blackbox/run.ts",
   "tools/v3-card-variety-blackbox/run.ts",
-  "tools/v3-card-variety-blackbox/run_test.ts",
   "tools/v3-prev-round-blackbox/run.ts",
 ]);
 
@@ -323,7 +335,10 @@ async function* sourceFiles(dir: URL): AsyncGenerator<URL> {
     if (entry.name === "out" || entry.name === "node_modules") continue;
     const url = new URL(entry.name + (entry.isDirectory ? "/" : ""), dir);
     if (entry.isDirectory) yield* sourceFiles(url);
-    else if (/\.(ts|mjs|js|py)$/.test(entry.name)) yield url;
+    // 測試檔不掃：測試可以斷言假請求的網址，那不是在呼叫模型。
+    else if (
+      /\.(ts|mjs|js|py)$/.test(entry.name) && !/_test\.ts$/.test(entry.name)
+    ) yield url;
   }
 }
 
@@ -337,7 +352,6 @@ Deno.test("tools/ 底下新的檔案不准自己寫模型網址：一律走 eval
     }
   }
   found.delete("tools/eval-kit/anthropic.ts");
-  found.delete("tools/eval-kit/mod_test.ts");
   const added = [...found].filter((f) => !LEGACY_DIRECT_CALLERS.has(f)).sort();
   assertEquals(
     added,

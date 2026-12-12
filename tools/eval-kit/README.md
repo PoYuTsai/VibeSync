@@ -57,7 +57,11 @@ const apiKey = cleanApiKey(
   await Deno.readTextFile(`${home}/.config/anthropic/key`),
 );
 await claimDir(OUT_ROOT, outDir);
-const gate = createPaidGate({ ...limits, pricingFor: () => SONNET_5_PRICING });
+const gate = createPaidGate({
+  maxCalls: limits.maxCalls,
+  budgetUsd: limits.budgetUsd,
+  pricingFor: () => SONNET_5_PRICING,
+});
 const redact = redactor(apiKey);
 const journal = (name: string) =>
   createJournal(new URL(name, outDir), () => gate.stop(), Deno, redact);
@@ -116,6 +120,6 @@ for (const item of items) {
 
 ## 守門
 
-`mod_test.ts` 最後一支測試會掃
-`tools/`：新的檔案自己寫了模型網址就失敗。清單只列 2026-12-12
+`mod_test.ts` 最後一支測試會掃 `tools/`：新的檔案自己寫了模型網址就失敗（測試檔
+`*_test.ts` 不掃：測試可以斷言假請求的網址）。清單只列 2026-12-12
 以前的舊工具，只能變短——舊工具下次要重跑時改走這裡，再把它從清單拿掉。

@@ -1203,7 +1203,8 @@ export function createGate(
   limits: { readonly maxCalls: number; readonly budgetUsd: number },
 ) {
   const gate = createPaidGate({
-    ...limits,
+    maxCalls: limits.maxCalls,
+    budgetUsd: limits.budgetUsd,
     pricingFor: () => SONNET_5_5_PRICING,
   });
   return {
