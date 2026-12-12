@@ -29,3 +29,9 @@ Deno.test("寫進 accepted 的變化不算漏；註解、空行、前後空白�
     [change],
   );
 });
+
+Deno.test("base 的 accepted 已經有的行不算接受：同一個變化之後又出現要重新寫", () => {
+  const change = formatChange("玩家輸入", "台中出發", true, false);
+  assertEquals(unaccepted([change], change, change), [change]);
+  assertEquals(unaccepted([change], change, "# 空的"), []);
+});
