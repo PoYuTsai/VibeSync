@@ -271,12 +271,14 @@ jobs:
 
   # 在全新的 runner 上留言：不 checkout、不跑 PR 的程式，只下載上面那份報告裡的 summary.md 當留言內容。
   # summary.md 是 PR 影響得到的文字，所以只當成檔案內容交給 API（--body-file／-F body=@檔案），不進 shell，
-  # 而且截短。同一張 PR 只留一則（用隱藏記號找自己留的那一則來改）；畫面改回去之後，舊留言會更新成
-  # 「目前沒有差異」，沒有舊留言就不留。fork 來的 PR 沒有留言權限，失敗就算了。
+  # 而且截短。同一張 PR 只留一則（用隱藏記號找自己留的那一則來改）。
+  # 每次都跑，連上面略過比對的時候也跑（主審第 2 輪）：PR 先改了畫面、後來整個改回去，上面會略過，
+  # 這時要把舊的那則留言改成「不再動到畫面」，不能讓過期的差異留著。沒有舊留言、又沒有差異就不留。
+  # fork 來的 PR 沒有留言權限，失敗就算了。
   visual-diff-comment:
     name: Screen before/after comment
     needs: visual-diff
-    if: needs.visual-diff.outputs.ran == 'true'
+    if: always() && needs.visual-diff.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
@@ -284,6 +286,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Download report
+        if: needs.visual-diff.outputs.ran == 'true'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: screen-before-after
@@ -295,18 +298,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPORT_URL: ${{ needs.visual-diff.outputs.report-url }}
+          RAN: ${{ needs.visual-diff.outputs.ran }}
           CHANGED: ${{ needs.visual-diff.outputs.changed }}
         run: |
           marker='<!-- screen-before-after -->'
           body="$RUNNER_TEMP/comment.md"
           {
             echo "$marker"
-            head -c 20000 report/summary.md
-            echo
-            if [ "$CHANGED" = true ]; then
-              echo "左右並排的對照圖：下載 [screen-before-after]($REPORT_URL)，解開後打開 \`index.html\`。"
+            if [ "$RAN" = true ]; then
+              head -c 20000 report/summary.md
+              if [ "$CHANGED" = true ]; then
+                echo
+                echo "左右並排的對照圖：下載 [screen-before-after]($REPORT_URL)，解開後打開 \`index.html\`。"
+              fi
             else
-              echo "目前這張 PR 的截圖跟合併前沒有差異。"
+              echo "## 畫面前後對照"
+              echo
+              echo "這張 PR 現在沒有動到會影響畫面的路徑，這次沒有比對。之前列的差異已經不適用。"
             fi
             echo
             echo "_這則留言由 CI 自動產生，同一張 PR 每次推送會更新；只回報、不擋合併。_"
@@ -315,7 +323,7 @@ jobs:
             --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- screen-before-after -->")))][-1].id // empty')
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F "body=@$body" > /dev/null
-          elif [ "$CHANGED" = true ]; then
+          elif [ "$RAN" = true ] && [ "$CHANGED" = true ]; then
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$body"
           fi
 

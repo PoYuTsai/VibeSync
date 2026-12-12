@@ -42,20 +42,29 @@ def read_list(path: Path | None) -> set[str]:
     return {line for line in lines if line and not line.startswith("#")}
 
 
-def compare(base: Path, head: Path, unstable: set[str]) -> dict[str, list[str]]:
+def compare(
+    base: Path,
+    head: Path,
+    unstable: set[str],
+    base_failed: bool = False,
+    head_failed: bool = False,
+) -> dict[str, list[str]]:
+    """逐檔分類。有一邊的截圖測試失敗時，只有另一邊才有的圖可能只是漏拍，歸到 uncertain，
+    不算新增也不算不見（主審第 2 輪）。"""
     before, after = png_files(base), png_files(head)
     result: dict[str, list[str]] = {
         "changed": [],
         "unstable": [],
         "added": [],
         "removed": [],
+        "uncertain": [],
         "same": [],
     }
     for name in sorted(set(before) | set(after)):
         if name not in before:
-            result["added"].append(name)
+            result["uncertain" if base_failed else "added"].append(name)
         elif name not in after:
-            result["removed"].append(name)
+            result["uncertain" if head_failed else "removed"].append(name)
         elif before[name].read_bytes() == after[name].read_bytes():
             result["same"].append(name)
         elif name in unstable:
@@ -71,13 +80,15 @@ def write_report(base: Path, head: Path, out: Path, result: dict[str, list[str]]
         ("before", base, result["changed"] + result["unstable"] + result["removed"]),
         ("after", head, result["changed"] + result["unstable"] + result["added"]),
     ):
-        for name in names:
+        for name in names + result["uncertain"]:
+            if not (root / name).is_file():
+                continue
             target = out / side / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / name, target)
 
     def cell(side: str, name: str, present: bool) -> str:
-        if not present:
+        if not present or not (out / side / name).is_file():
             return "<td class=none>（沒有）</td>"
         # 檔名裡的 #、?、空白要照網址編碼，不然圖會破（主審第 1 輪）。
         src = html.escape(quote(f"{side}/{name}"), quote=True)
@@ -88,6 +99,7 @@ def write_report(base: Path, head: Path, out: Path, result: dict[str, list[str]]
         ("有變", "changed", True, True),
         ("新增", "added", False, True),
         ("不見了", "removed", True, False),
+        ("無法判斷（有一邊的截圖測試失敗，可能只是漏拍）", "uncertain", True, True),
         ("跟著時間變（多半不是這張 PR 造成的）", "unstable", True, True),
     ):
         if not result[key]:
@@ -101,7 +113,12 @@ def write_report(base: Path, head: Path, out: Path, result: dict[str, list[str]]
             )
         rows.append("</table>")
     if not rows:
-        rows.append("<p>沒有任何截圖不一樣。</p>")
+        total = sum(len(names) for names in result.values())
+        rows.append(
+            "<p>沒有任何截圖不一樣。</p>"
+            if total
+            else "<p>兩邊都沒有拍到任何截圖，這次沒有比到東西。</p>"
+        )
     page = (
         "<!doctype html><meta charset=utf-8><title>畫面前後對照</title>"
         "<style>body{font-family:sans-serif;background:#111;color:#eee;margin:24px}"
@@ -131,10 +148,9 @@ def summary(
         "## 畫面前後對照",
         "",
         f"比了 {total} 張截圖：有變 {len(result['changed'])} 張、新增 {len(result['added'])} 張、"
-        f"不見 {len(result['removed'])} 張、沒變 {len(result['same'])} 張。",
+        f"不見 {len(result['removed'])} 張、無法判斷 {len(result['uncertain'])} 張、"
+        f"沒變 {len(result['same'])} 張。",
     ]
-    if total == 0:
-        lines += ["", "**兩邊都沒有拍到任何截圖，這次沒有比到東西。** 請看這個 job 的紀錄。"]
     failed = [
         label
         for label, flag in (("合併前（main）", base_failed), ("這張 PR", head_failed))
@@ -144,9 +160,18 @@ def summary(
         lines += [
             "",
             f"**{'、'.join(failed)}的截圖測試有失敗，可能有幾張沒拍到。** "
-            "下面的「新增」「不見了」可能只是漏拍，不是畫面真的多了或少了。",
+            "只有另一邊才有的圖列在「無法判斷」，不算新增也不算不見。",
         ]
-    for title, key in (("有變", "changed"), ("新增", "added"), ("不見了", "removed")):
+    if total == 0:
+        lines += ["", "**兩邊都沒有拍到任何截圖，這次沒有比到東西。** 請看這個 job 的紀錄。"]
+    elif not has_visible_change(result) and not failed:
+        lines += ["", "目前這張 PR 的截圖跟合併前沒有差異。"]
+    for title, key in (
+        ("有變", "changed"),
+        ("新增", "added"),
+        ("不見了", "removed"),
+        ("無法判斷", "uncertain"),
+    ):
         if result[key]:
             lines += ["", f"**{title}**", ""] + [
                 f"- `{safe_name(name)}`" for name in result[key]
@@ -161,7 +186,9 @@ def summary(
 
 
 def has_visible_change(result: dict[str, list[str]]) -> bool:
-    return bool(result["changed"] or result["added"] or result["removed"])
+    return bool(
+        result["changed"] or result["added"] or result["removed"] or result["uncertain"]
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -173,7 +200,13 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--base-failed", action="store_true")
     parser.add_argument("--head-failed", action="store_true")
     args = parser.parse_args(argv)
-    result = compare(args.base, args.head, read_list(args.unstable))
+    result = compare(
+        args.base,
+        args.head,
+        read_list(args.unstable),
+        args.base_failed,
+        args.head_failed,
+    )
     write_report(args.base, args.head, args.out, result)
     (args.out / "changed").write_text(
         "true" if has_visible_change(result) else "false", encoding="utf-8"

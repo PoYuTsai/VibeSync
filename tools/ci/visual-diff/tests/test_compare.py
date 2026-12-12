@@ -42,6 +42,7 @@ class CompareTest(unittest.TestCase):
                 "unstable": ["clock.png"],
                 "added": ["sub/added.png"],
                 "removed": ["removed.png"],
+                "uncertain": [],
                 "same": ["same.png"],
             },
         )
@@ -85,6 +86,7 @@ class CompareTest(unittest.TestCase):
             "unstable": [],
             "added": [],
             "removed": [],
+            "uncertain": [],
             "same": [],
         }
         text = compare.summary(result)
@@ -98,17 +100,47 @@ class CompareTest(unittest.TestCase):
         self.assertIn('src="before/%E7%95%AB%E9%9D%A2%232.png"', page)
         self.assertEqual((self.out / "before" / "畫面#2.png").read_bytes(), b"old")
 
-    def test_failed_capture_and_empty_run_are_called_out(self) -> None:
-        self.put(self.head, "only.png", b"a")
+    def test_one_sided_files_are_uncertain_when_that_side_failed(self) -> None:
+        self.put(self.head, "only_head.png", b"a")
+        self.put(self.base, "only_base.png", b"a")
+        result = compare.compare(self.base, self.head, set(), base_failed=True)
+        self.assertEqual(result["uncertain"], ["only_head.png"])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], ["only_base.png"])
+        result = compare.compare(self.base, self.head, set(), head_failed=True)
+        self.assertEqual(result["uncertain"], ["only_base.png"])
+        self.assertEqual(result["added"], ["only_head.png"])
+
         code = compare.main(
             [str(self.base), str(self.head), "--out", str(self.out), "--base-failed"]
         )
         self.assertEqual(code, 0)
         text = (self.out / "summary.md").read_text(encoding="utf-8")
         self.assertIn("合併前（main）的截圖測試有失敗", text)
-        self.assertIn("可能只是漏拍", text)
-        empty = compare.summary(compare.compare(self.root / "x", self.root / "y", set()))
-        self.assertIn("兩邊都沒有拍到任何截圖", empty)
+        self.assertIn("**無法判斷**", text)
+        self.assertNotIn("**新增**", text)
+        self.assertNotIn("沒有差異", text)
+        self.assertEqual((self.out / "changed").read_text(encoding="utf-8"), "true")
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("無法判斷", page)
+        self.assertIn("（沒有）", page)
+
+    def test_empty_run_never_says_no_difference(self) -> None:
+        code = compare.main([str(self.base), str(self.head), "--out", str(self.out)])
+        self.assertEqual(code, 0)
+        text = (self.out / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("兩邊都沒有拍到任何截圖", text)
+        self.assertNotIn("沒有差異", text)
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("兩邊都沒有拍到任何截圖", page)
+        self.assertNotIn("沒有任何截圖不一樣", page)
+
+    def test_failed_side_without_differences_does_not_claim_no_difference(self) -> None:
+        self.put(self.base, "same.png", b"a")
+        self.put(self.head, "same.png", b"a")
+        result = compare.compare(self.base, self.head, set(), head_failed=True)
+        self.assertNotIn("沒有差異", compare.summary(result, head_failed=True))
+        self.assertIn("沒有差異", compare.summary(result))
 
 
 if __name__ == "__main__":
