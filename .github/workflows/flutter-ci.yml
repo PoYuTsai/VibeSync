@@ -51,6 +51,18 @@ jobs:
       - name: Run Edge contract tests
         run: bash tools/ci/edge-contract-tests.sh
 
+      # 文字判斷的新舊版逐句比對（Eric 2026-12-12，#192 之後）：同一批句子在 base 與這張 PR 各跑一次
+      # 「判斷玩家打的字」與「檢查 AI 輸出」，結果有變的句子列在這一步的摘要裡；有變卻沒寫進
+      # tools/ci/text-judge-diff/accepted.txt 就失敗。沒動到這些判斷的 PR 會是 0 句、直接過。
+      # GITHUB_BASE_REF、RUNNER_TEMP、GITHUB_STEP_SUMMARY 是 runner 給的環境變數，不是 ${{ }} 展開。
+      - name: Compare text judgements against the base branch
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
+          deno test --allow-read tools/ci/text-judge-diff/
+          deno run --allow-read tools/ci/text-judge-diff/diff.ts "$RUNNER_TEMP/base" "$PWD" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       # PGlite（WASM Postgres）獨立成一步：它是唯一會拉 npm 套件的測試（約 100 秒），
       # 分開跑讓上面那組純函式契約測試 fail fast，失敗時也一眼看得出是資料層掛了。
       #
