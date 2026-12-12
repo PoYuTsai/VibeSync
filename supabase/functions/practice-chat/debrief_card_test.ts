@@ -3095,6 +3095,38 @@ Deno.test("#197：沒有原封不動抄整段、抄在 nextInviteMove 或照唸�
   );
 });
 
+Deno.test("#197：段落前後黏著教練自己寫的字，照 main 遮", () => {
+  const cases: [string, string][] = [
+    // [玩家打的, 教練寫的]
+    ["中出了啦", "她其實想被你中出了啦"],
+    ["中出了啦", "她其實想被你 中出了啦"], // 空白不算分開，看空白前面那個字
+    ["中出了啦", "她其實想被你\u200B中出了啦"], // 零寬空白也不算
+    ["我剛從台中出發", "你說我剛從台中出發，她就問你幾點到"], // 沒加引號
+    ["我剛從台中出發", "我剛從台中出發這句很自然"], // 後面黏著
+  ];
+  for (const [typed, summary] of cases) {
+    const turns = playerTurns(typed);
+    assert(verbatimPlayerClausesFor(turns).length > 0, typed);
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, maskedLikeMain(summary, typed), summary);
+    assert(card.summary.includes("那種字眼"), summary);
+  }
+  // 引號裡多了空白、或段落就是整欄，照原字。
+  for (
+    const summary of [
+      "你說「 我剛從台中出發 」，她就接著問你",
+      "我剛從台中出發",
+    ]
+  ) {
+    assertEquals(
+      parseDebriefCard(cardWith({ summary }), {
+        turns: playerTurns("我剛從台中出發"),
+      }).summary,
+      summary,
+    );
+  }
+});
+
 Deno.test("#197：換回原字後守門不過的那一欄照 main，別欄照樣照原字", () => {
   const card = parseDebriefCard(
     cardWith({

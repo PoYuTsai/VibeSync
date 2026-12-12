@@ -562,7 +562,19 @@ export function verbatimPlayerClausesFor(
   return [...clauses];
 }
 
-/** 欄位裡原封不動出現的玩家段落位置：互不重疊，長的先選。 */
+/**
+ * 段落前後最近的非空白字要是標點、符號，或是欄位的頭尾。教練自己寫的字直接黏在段落上
+ * （「她其實想被你中出了啦」黏上玩家打的「中出了啦」）就不算原封不動引用；零寬字元、
+ * 組合符號不是空白，也不算分開。
+ */
+function standsApart(value: string, start: number, end: number): boolean {
+  const before = value.slice(0, start).trimEnd();
+  const after = value.slice(end).trimStart();
+  return (before.length === 0 || /[\p{P}\p{S}]$/u.test(before)) &&
+    (after.length === 0 || /^[\p{P}\p{S}]/u.test(after));
+}
+
+/** 欄位裡原封不動出現的玩家段落位置：前後跟教練的字分開、互不重疊，長的先選。 */
 function verbatimRanges(value: string): [number, number][] {
   const found: [number, number][] = [];
   for (const clause of guardVerbatimPlayerClauses) {
@@ -571,7 +583,9 @@ function verbatimRanges(value: string): [number, number][] {
       at >= 0;
       at = value.indexOf(clause, at + 1)
     ) {
-      found.push([at, at + clause.length]);
+      if (standsApart(value, at, at + clause.length)) {
+        found.push([at, at + clause.length]);
+      }
     }
   }
   found.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]));
