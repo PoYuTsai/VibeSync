@@ -5744,19 +5744,28 @@ void main() {
 
   // 被她封鎖收尾的那一場：續聊會帶著她那則「已封鎖」，新的一段一開始就鎖住、也進不了拆解，
   // 所以拆解卡不給續聊同一位與下面那行說明（付費與 Free 都一樣），其他按鈕照舊。
-  PracticeChatState blockedDebriefSeed({String? partnerStatus}) =>
+  // `partnerBlocked` 有兩條判斷（伺服器回 `blocked`、她最後一句是「（已封鎖）」），下面兩條
+  // 測試各只給一條：付費只有伺服器狀態，她最後一句是普通的話；Free 從紀錄接回，只有最後一句
+  // （#194 主審第 1 輪 P3）。
+  PracticeChatState blockedDebriefSeed({
+    String? partnerStatus,
+    String lastAiText = kPracticeBlockedReplyText,
+  }) =>
       trialDebriefSeed().copyWith(
-        messages: const [
-          PracticeMessage(role: 'user', text: '妳講話很有畫面欸'),
-          PracticeMessage(role: 'ai', text: '那你倒是說說看看到什麼'),
-          PracticeMessage(role: 'user', text: '（冒犯）'),
-          PracticeMessage(role: 'ai', text: kPracticeBlockedReplyText),
+        messages: [
+          const PracticeMessage(role: 'user', text: '妳講話很有畫面欸'),
+          const PracticeMessage(role: 'ai', text: '那你倒是說說看看到什麼'),
+          const PracticeMessage(role: 'user', text: '（冒犯）'),
+          PracticeMessage(role: 'ai', text: lastAiText),
         ],
         partnerStatus: partnerStatus,
       );
 
-  testWidgets('被她封鎖的那一場（付費）：拆解卡不給續聊同一位，留換人與完成', (tester) async {
-    await pumpSeededChat(tester, blockedDebriefSeed(partnerStatus: 'blocked'));
+  testWidgets('被她封鎖的那一場（付費，只有伺服器回 blocked）：拆解卡不給續聊同一位，留換人與完成', (tester) async {
+    await pumpSeededChat(
+      tester,
+      blockedDebriefSeed(partnerStatus: 'blocked', lastAiText: '那先這樣吧'),
+    );
     expect(find.text('續聊同一位'), findsNothing);
     expect(find.textContaining('再扣 1 則'), findsNothing);
     expect(find.text('去圖鑑換人'), findsOneWidget);
