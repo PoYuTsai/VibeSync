@@ -536,8 +536,10 @@ class _FakeDataGate implements PracticeDataGateHandle {
 class _RecordingCollection extends PracticeCollectionNotifier {
   final added = <String>[];
 
+  /// 測試裡沒有登入的帳號：收藏的主人也記成 null，加卡才會加上去（#186 第 7 件）。
   @override
-  Future<Set<String>> build() async => <String>{};
+  Future<PracticeCollection> build() async =>
+      const PracticeCollection(owner: null, profileIds: <String>{});
 
   @override
   void add(String profileId) {
@@ -2891,6 +2893,9 @@ void main() {
           practiceDataGateProvider.overrideWithValue(gate),
           practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
           practiceCollectionProvider.overrideWith(() => collection),
+          // 圖鑑的主人明確給 null，跟假圖鑑記的主人一樣：不靠 Supabase 沒初始化剛好讀成 null（#186 第 7 件預審 P3-2）。
+          practiceCollectionOwnerProvider
+              .overrideWith((ref) => Stream.value(null)),
           subscriptionProvider.overrideWith((ref) => subscription),
         ],
       );
