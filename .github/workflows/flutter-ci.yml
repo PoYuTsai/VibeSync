@@ -7,6 +7,7 @@
 # 此 workflow 不消費任何 untrusted user input。唯一 ${{ }} expression 是
 # concurrency.group 內的 `github.ref`，controlled context，不進 run: shell。
 # command injection surface = 0。
+# 例外：逐句比對那一步用到 pull_request.base.sha，走 env:（說明在該步驟）。
 
 name: Flutter CI
 
@@ -50,6 +51,24 @@ jobs:
       # 整個目錄都跑（2026-10-03 健檢 F21），其他函式逐檔列出的理由寫在腳本裡。
       - name: Run Edge contract tests
         run: bash tools/ci/edge-contract-tests.sh
+
+      # 文字判斷的新舊版逐句比對（Eric 2026-12-12，#192 之後）：同一批句子在 base 與這張 PR 各跑一次
+      # 「判斷玩家打的字」與「檢查 AI 輸出」，結果有變的列在這一步的摘要裡；有變卻沒寫進
+      # tools/ci/text-judge-diff/accepted.txt 就失敗。沒動到這些判斷的 PR 會是 0 項、直接過。
+      # - base 固定用這次事件的 base.sha：checkout 到的是事件當時的模擬合併結果，拿「現在的 main」比的話，
+      #   排隊期間 main 改了判斷，無關的 PR 會出現假差異（主審第 1 輪）。
+      # - shell 明寫 bash：沒寫的話是 `bash -e`，沒有 pipefail，`tee` 會蓋掉 diff.ts 的失敗（主審第 1 輪）。
+      # - BASE_SHA 是 40 個十六進位字元，走 env:，不直接展開進 run:。
+      - name: Compare text judgements against the base branch
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
+          deno test --allow-read tools/ci/text-judge-diff/
+          deno run --allow-read tools/ci/text-judge-diff/diff.ts "$RUNNER_TEMP/base" "$PWD" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
       # PGlite（WASM Postgres）獨立成一步：它是唯一會拉 npm 套件的測試（約 100 秒），
       # 分開跑讓上面那組純函式契約測試 fail fast，失敗時也一眼看得出是資料層掛了。
