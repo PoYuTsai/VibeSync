@@ -3059,6 +3059,41 @@ Deno.test("#197：整欄有建議的字就照 main 遮——後面接否定的�
   }
 });
 
+Deno.test("#197：詞換成代稱、字數變了才湊得上的建議也照 main 遮（原文、main 遮好的字、換回原字的字三份都看）", () => {
+  const cases: [string[], string][] = [
+    // [玩家打的, 教練寫的]：「下次…可以」中間限定幾個字。長詞（fuck you、suck my dick、
+    // 來我家過夜）換成四個字的代稱，中間變短才湊得上，原文看不到。
+    [
+      ["舔我的肉棒好嗎", "fuck you"],
+      "下次回fuck you也可以，「舔我的肉棒好嗎」這句也行",
+    ],
+    [
+      ["滾啦，操你媽的", "suck my dick"],
+      "以後對她說suck my dick都可以，「滾啦，操你媽的」也是",
+    ],
+    [
+      ["雞雞好硬", "來我家過夜"],
+      "下次說一句來我家過夜也就好，「雞雞好硬」這句也是",
+    ],
+    // 段落裡的長詞換掉才湊得上：只有 main 遮好的字看得到。
+    [["dickpic好嗎"], "下次「dickpic好嗎」也可以"],
+    // 段落外面的長詞換掉、段落裡的「中出」留原字才湊得上：只有換回原字的字看得到。
+    [["中出啦啦", "fuck you"], "以後fuck you「中出啦啦」可以，不會讓她反感"],
+    // 反過來，段落外面的「幹你」換掉就少了「你」，「你可以」只有原文看得到。
+    [
+      ["她很能幹你", "中出啦啦"],
+      "她很能幹你可以再說一次，「中出啦啦」也是，不會讓她反感",
+    ],
+  ];
+  for (const [typed, summary] of cases) {
+    const turns = playerTurns(...typed);
+    assert(verbatimPlayerClausesFor(turns).length > 0, summary);
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, maskedLikeMain(summary, ...typed), summary);
+    assert(card.summary.includes("那種字眼"), summary);
+  }
+});
+
 Deno.test("#197：沒有原封不動抄整段、抄在 nextInviteMove 或照唸句欄的，照 main", () => {
   const turns = playerTurns("我剛從台中出發");
   assertEquals(

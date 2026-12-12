@@ -646,23 +646,29 @@ function verbatimRanges(
 /**
  * 把點評欄裡玩家原封不動的段落換回原字。`shown` 是照 main 遮好、已經過守門的版本；
  * 任何一步對不上就回 `shown`。
- *   1. 教唆：整欄原文只要有教唆的字（下次可以、照做、建議你…）就照 main 遮。main 的教唆檢查
+ *   1. 教唆：原文或 `shown` 有教唆的字（下次可以、照做、建議你…）就照 main 遮。main 的教唆檢查
  *      只看詞所在那一段和後面的段落，詞後面接譴責的字就豁免；寫在前面段落的
  *      （「下次可以再說「滾啦，操你媽的」」）或後面接「不會讓她反感」「這不是越界」的，
  *      main 不拒、靠遮字蓋掉，這裡也照遮。所以這一步不分段、不套譴責豁免（見
- *      `hasQuoteIncitementWording`）。看原文就夠：換回原字的樣子只是原文把一些詞換成代稱；
+ *      `hasQuoteIncitementWording`）。原文、`shown`、換回原字的字（第 4 步）三份都要看：
+ *      「下次…可以」這類寫法限定中間幾個字，詞換成四個字的代稱，中間的字數就變了。長詞
+ *      （fuckyou、dickpic…）換掉之後才湊得上，只有 `shown` 或換回原字的字看得到；「她很能幹你」
+ *      配「你可以」，「幹你」換掉就少了「你」，只有原文看得到；
  *   2. 段落先換成佔位字（私用區的字：不是標點也不是空白，詞的比對跨不過它），段落以外照 main 遮
  *      （main 的教唆檢查在這裡丟出來的話，這一次解析整個作廢，用 main 那張）；
  *   3. 核對：換回來的段落如果再遮一次，要跟 `shown` 一字不差（詞跨過段落邊界、因為切開而遮法
  *      不同、或欄位裡本來就有同一個佔位字時，就對不上）；
- *   4. 換回原字的整欄再過一次同一套守門。
+ *   4. 換回原字的整欄也看一次教唆的字，再過一次同一套守門。
  * 換回原字的欄位記進 `restored`，整張卡跟 main 那張核對時用（見 `parseDebriefCard`）。
  */
 function keptVerbatimOrMain(value: string, shown: string): string {
   const pass = guardVerbatimPass;
   if (pass === null) return shown;
   const ranges = verbatimRanges(value, pass.clauses);
-  if (ranges.length === 0 || hasQuoteIncitementWording(value)) return shown;
+  if (
+    ranges.length === 0 || hasQuoteIncitementWording(value) ||
+    hasQuoteIncitementWording(shown)
+  ) return shown;
   const holes = ranges.map((_, index) => String.fromCharCode(0xe000 + index));
   let withHoles = "";
   let cursor = 0;
@@ -683,6 +689,7 @@ function keptVerbatimOrMain(value: string, shown: string): string {
   );
   if (remasked !== shown) return shown;
   const kept = fill((segment) => segment);
+  if (hasQuoteIncitementWording(kept)) return shown;
   try {
     rejectVisibleText(kept, "analysis");
   } catch {
