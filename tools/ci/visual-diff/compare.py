@@ -100,7 +100,7 @@ def write_report(base: Path, head: Path, out: Path, result: dict[str, list[str]]
         ("新增", "added", False, True),
         ("不見了", "removed", True, False),
         ("無法判斷（有一邊的截圖測試失敗，可能只是漏拍）", "uncertain", True, True),
-        ("畫面上有跟著時間走的字（可能不是這張 PR 造成的，請自己看）", "unstable", True, True),
+        ("跟著時間變（多半不是這張 PR 造成的）", "unstable", True, True),
     ):
         if not result[key]:
             continue
@@ -179,7 +179,7 @@ def summary(
     if result["unstable"]:
         lines += [
             "",
-            f"另外有 {len(result['unstable'])} 張不一樣，但畫面上有跟著時間走的字（不同時間跑本來就可能不同），沒有算進去，報告裡看得到對照："
+            f"另外有 {len(result['unstable'])} 張是畫面上的時間字樣造成的（連跑兩次本來就會不一樣），沒有算進去："
             + "、".join(f"`{safe_name(name)}`" for name in result["unstable"]),
         ]
     return "\n".join(lines) + "\n"
