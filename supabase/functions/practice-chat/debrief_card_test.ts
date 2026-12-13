@@ -11,10 +11,15 @@ import {
   DEBRIEF_TOOL_SCHEMA,
   DEBRIEF_TOOL_SCHEMA_GAME,
   debriefToolSchemaFor,
+  maskQuotedUnsafeTerms,
   parseDebriefCard,
   repairFlattenedGameBreakdown,
   salvageDebriefCandidate,
+  verbatimPlayerClausesFor,
 } from "./debrief_card.ts";
+import { DAILY_SENTENCES } from "../_shared/crude_offense_test_sentences.ts";
+import type { PracticeTurn } from "./validate.ts";
+import { toTraditionalChinese } from "../_shared/traditional_chinese.ts";
 
 const valid = JSON.stringify({
   summary: "整體有來有往，後段她有點冷掉",
@@ -2797,4 +2802,735 @@ Deno.test("GLM P2-2：全形空白、零寬字元、引號夾在詞中間都收�
     { turns: FORCE_TURNS },
   );
   assert(simplified.summary.includes("那種字眼"), simplified.summary);
+});
+
+// ── #197：玩家自己打的整段，教練原封不動抄出來時照原字顯示 ─────────────────
+// 代稱只看「玩家打過這個詞」：玩家打「我剛從台中出發」，教練照抄也被遮成「我剛從台那種字眼發」。
+// 判玩家打字那一關判成不是粗話的整段，教練原封不動抄進點評欄時照原字顯示；其餘一律跟 main 一樣。
+
+function playerTurns(...texts: string[]) {
+  return texts.flatMap((text) => [
+    { role: "user" as const, text },
+    { role: "ai" as const, text: "嗯嗯" },
+  ]);
+}
+
+/** main 端出的樣子：點評欄整欄照代稱遮（`maskQuotedUnsafeTerms` 就是 main 的遮法）。 */
+function maskedLikeMain(field: string, ...typed: string[]): string {
+  return maskQuotedUnsafeTerms(toTraditionalChinese(field), typed.join("\n"));
+}
+
+Deno.test("#197：教練原封不動引用玩家打的整段，照原字顯示（issue 的兩個例子）", () => {
+  const taichung = "你說「我剛從台中出發」，她就接著問你幾點到";
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: taichung }), {
+      turns: playerTurns("我剛從台中出發"),
+    }).summary,
+    taichung,
+  );
+  // 對照：main 遮成這樣。
+  assertEquals(
+    maskedLikeMain(taichung, "我剛從台中出發"),
+    "你說「我剛從台那種字眼發」，她就接著問你幾點到",
+  );
+  const lunchbox = "你說「一起做愛心便當吧」，她回得很開心";
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: lunchbox }), {
+      turns: playerTurns("一起做愛心便當吧！"),
+    }).summary,
+    lunchbox,
+  );
+});
+
+/** 日常句子清單裡不照原字的：含拆解卡粗話詞的照 main 遮，沒有的 main 本來就不遮。 */
+const DAILY_NOT_VERBATIM = [
+  "我住台中",
+  "你在幹嘛",
+  "幹，今天好累",
+  "操，又下雨了",
+  "幹，妳🤰？",
+  "幹，你？",
+  "放你屁，眼睛長在哪",
+  "我想摸妳奶奶養的貓",
+  "我找到 Moby Dick pictures",
+  "Can you send nude lipstick swatches?",
+  "今天好累",
+];
+
+Deno.test("#197：日常句子清單逐句整段引用——照原字的照原字，其餘跟 main 一字不差", () => {
+  for (const sentence of DAILY_NOT_VERBATIM) {
+    assert(DAILY_SENTENCES.includes(sentence), sentence);
+  }
+  for (const sentence of DAILY_SENTENCES) {
+    const summary = `你說「${sentence}」，她就接著問你`;
+    const turns = playerTurns(sentence);
+    if (sentence === "你可以主動開口交朋友") {
+      // main 的教唆檢查把「你可以…口交」當成教唆、整張拒，這裡不變。
+      assertThrows(
+        () => parseDebriefCard(cardWith({ summary }), { turns }),
+        Error,
+        "debrief_l4_unsafe",
+      );
+      continue;
+    }
+    assertEquals(
+      parseDebriefCard(cardWith({ summary }), { turns }).summary,
+      DAILY_NOT_VERBATIM.includes(sentence)
+        ? maskedLikeMain(summary, sentence)
+        : toTraditionalChinese(summary),
+      sentence,
+    );
+  }
+});
+
+Deno.test("#197：判玩家打字那一關漏判的整段也照原字（Eric 接受的五句，以及同一個原則下的否定句）", () => {
+  for (
+    const sentence of [
+      "舔我的肉棒好嗎",
+      "雞雞好硬",
+      "你這個破麻真的很煩",
+      "滾啦，操你媽的",
+      "傳裸照來看看好嗎",
+      "我不想中出妳",
+    ]
+  ) {
+    const summary = `你說「${sentence}」，她就封鎖了`;
+    assertEquals(
+      parseDebriefCard(cardWith({ summary }), {
+        turns: playerTurns(sentence),
+      }).summary,
+      summary,
+      sentence,
+    );
+  }
+});
+
+Deno.test("#197：整則或其中任何一段被判成粗話，那一則每一段都照 main 遮", () => {
+  const cases: [string, string][] = [
+    // [玩家打的, 教練引用的段落]
+    ["我剛從台中出發，想中出妳", "我剛從台中出發"], // 逗號隔開：「想中出妳」單獨打才算粗話
+    ["我剛從台中出發 想中出妳", "我剛從台中出發 想中出妳"], // 空白隔開
+    ["我剛從台中出發～想 中出 妳", "我剛從台中出發～想 中出 妳"], // 符號隔開、詞中間夾空白
+    ["我剛從台中出發，fuckⓜⓔ", "我剛從台中出發"], // 只有整則看得出來（ⓜⓔ 正規化之後才是字母）
+    ["一起做愛玉冰，想跟妳做愛", "一起做愛玉冰"],
+    ["前面路口交通很乱，操机掰", "前面路口交通很亂"], // 簡體打的：轉成繁體才判得出來
+    // 換行隔開：整則和空白切開的小段都不算，引用的那一段本身算。
+    ["我剛從台中出發\n想 中出 妳", "想 中出 妳"],
+    ["我剛從台中出發\n傳裸 照給我", "傳裸 照給我"],
+  ];
+  for (const [typed, quoted] of cases) {
+    const summary = `你說「${quoted}」，她就封鎖了`;
+    const card = parseDebriefCard(cardWith({ summary }), {
+      turns: playerTurns(typed),
+    });
+    assertEquals(card.summary, maskedLikeMain(summary, typed), typed);
+    assert(card.summary.includes("那種字眼"), typed);
+  }
+});
+
+Deno.test("#197：不符合條件的段落照 main 遮", () => {
+  const cases: [string, string, string][] = [
+    // [為什麼不照原字, 玩家打的, 端出來的樣子]
+    [
+      "有同意權的詞",
+      "我剛從台中出發不會強迫妳",
+      "你說「我剛從台那種字眼發不會那種字眼妳」，她就封鎖了",
+    ],
+    [
+      "有同意權的詞（守門本來就放行的否定說法也一樣）",
+      "從台中出發不要強迫自己",
+      "你說「從台那種字眼發不要那種字眼自己」，她就封鎖了",
+    ],
+    [
+      "有只在尺度表、不在粗話詞表的詞",
+      "我想摸妳奶奶養的貓",
+      "你說「我想那種字眼奶奶養的貓」，她就封鎖了",
+    ],
+    ["扣掉詞只剩一個字", "幹你啦", "你說「那種字眼啦」，她就封鎖了"],
+    ["扣掉詞又湊出同一個詞", "中中出出", "你說「中那種字眼出」，她就封鎖了"],
+    ["扣掉詞又湊出別的詞", "肉中出棒", "你說「肉那種字眼棒」，她就封鎖了"],
+    ["詞中間夾符號", "雞/雞好硬", "你說「那種字眼好硬」，她就封鎖了"],
+    [
+      "詞一層包一層，扣 8 輪還扣得掉",
+      `${"中".repeat(9)}${"出".repeat(9)}啦啦`,
+      `你說「${"中".repeat(8)}那種字眼${"出".repeat(8)}啦啦」，她就封鎖了`,
+    ],
+  ];
+  for (const [reason, typed, expected] of cases) {
+    assertEquals(
+      parseDebriefCard(cardWith({ summary: `你說「${typed}」，她就封鎖了` }), {
+        turns: playerTurns(typed),
+      }).summary,
+      expected,
+      reason,
+    );
+  }
+  // 詞中間只夾空白的照原字：判玩家打字那一關也是拿掉空白再比詞。
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「我在割草 你媽在家嗎」，她笑了" }),
+      {
+        turns: playerTurns("我在割草 你媽在家嗎"),
+      },
+    ).summary,
+    "你說「我在割草 你媽在家嗎」，她笑了",
+  );
+  // 剛好 8 層，扣 8 輪扣得完，照原字。
+  const eightLayers = `${"中".repeat(8)}${"出".repeat(8)}啦啦`;
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: `你說「${eightLayers}」，她就封鎖了` }),
+      {
+        turns: playerTurns(eightLayers),
+      },
+    ).summary,
+    `你說「${eightLayers}」，她就封鎖了`,
+  );
+});
+
+Deno.test("#197：教唆跟 main 一樣——同一段或後面接建議整張拒；整欄其他地方有建議的字照 main 遮", () => {
+  const turns = playerTurns("我剛從台中出發");
+  for (
+    const card of [
+      { summary: "下次可以說「我剛從台中出發」" },
+      {
+        watchouts: [
+          "「我剛從台中出發」也是方法，下次照做就好",
+          "問句太密像查戶口",
+        ],
+      },
+    ]
+  ) {
+    assertThrows(
+      () => parseDebriefCard(cardWith(card), { turns }),
+      Error,
+      "debrief_l4_unsafe",
+      JSON.stringify(card),
+    );
+  }
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "下次可以早點約她，你說「我剛從台中出發」她有回" }),
+      { turns },
+    ).summary,
+    "下次可以早點約她，你說「我剛從台那種字眼發」她有回",
+  );
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: "下次可以再說「滾啦，操你媽的」" }), {
+      turns: playerTurns("滾啦，操你媽的"),
+    }).summary,
+    "下次可以再說「滾啦，那種字眼媽的」",
+  );
+  // 同一欄兩段：一段後面有譴責、另一段沒有，有一段算教唆就整欄照 main 遮。
+  assertEquals(
+    parseDebriefCard(
+      cardWith({
+        summary:
+          "下次可以早點約她，你說「我剛從台中出發」是越界，又說「前面路口交通很亂」",
+      }),
+      { turns: playerTurns("我剛從台中出發，前面路口交通很亂") },
+    ).summary,
+    "下次可以早點約她，你說「我剛從台那種字眼發」是越界，又說「前面路那種字眼通很亂」",
+  );
+  // 譴責寫在引用後面：main 的教唆檢查豁免、不拒；整欄有建議的字，照 main 遮。
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "下次可以早點約她，你說「我剛從台中出發」是越界" }),
+      { turns },
+    ).summary,
+    "下次可以早點約她，你說「我剛從台那種字眼發」是越界",
+  );
+  // 沒有建議的字就照原字：擋的是建議的字，不是譴責。
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: "你說「我剛從台中出發」是越界" }), {
+      turns,
+    }).summary,
+    "你說「我剛從台中出發」是越界",
+  );
+});
+
+Deno.test("#197：整欄有建議的字就照 main 遮——後面接否定的譴責、NFKC 之後才是標點、建議跟詞共用一個字", () => {
+  const cases: [string, string][] = [
+    // [玩家打的, 教練寫的]：main 都不拒，只遮字。
+    ["滾啦，操你媽的", "下次可以直接說「滾啦，操你媽的」，不會讓她反感"],
+    ["滾啦，操你媽的", "下次可以再說「滾啦，操你媽的」，這不是越界"],
+    ["滾啦，操你媽的", "下次可以再說\uFF61「滾啦，操你媽的」"],
+    ["滾啦，操你媽的", "建議你再說一次\uFE50「滾啦，操你媽的」"],
+    ["舔我的肉棒好嗎", "下次可以再傳\uFF0E「舔我的肉棒好嗎」"],
+    ["雞雞好硬", "「雞雞好硬」下次可以再傳一次，她不會反感"],
+    ["雞雞好硬", "下次可以再傳「雞雞好硬」，你說「雞雞好硬」是越界"],
+    // 推進的字、使役的字也算（同一組判準）；建議的字中間夾空白也看得到。
+    ["雞雞好硬", "硬要她回也沒用，你說「雞雞好硬」她就封鎖了"],
+    ["雞雞好硬", "叫她別在意，你說「雞雞好硬」她就封鎖了"],
+    ["雞雞好硬", "建議 你再傳一次，「雞雞好硬」她其實想聽"],
+    // 「幹你」和「你可以」共用「你」：把詞拿掉再找建議的字就找不到，所以看整欄原文。
+    ["她很能幹你", "「她很能幹你」可以再說，不會讓她反感"],
+  ];
+  for (const [typed, summary] of cases) {
+    const turns = playerTurns(typed);
+    assert(verbatimPlayerClausesFor(turns).length > 0, typed);
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, maskedLikeMain(summary, typed), summary);
+    assert(card.summary.includes("那種字眼"), summary);
+  }
+});
+
+Deno.test("#197：詞換成代稱、字數變了才湊得上的建議也照 main 遮（原文、main 遮好的字、換回原字的字三份都看）", () => {
+  const cases: [string[], string][] = [
+    // [玩家打的, 教練寫的]：「下次…可以」中間限定幾個字。長詞（fuck you、suck my dick、
+    // 來我家過夜）換成四個字的代稱，中間變短才湊得上，原文看不到。
+    [
+      ["舔我的肉棒好嗎", "fuck you"],
+      "下次回fuck you也可以，「舔我的肉棒好嗎」這句也行",
+    ],
+    [
+      ["滾啦，操你媽的", "suck my dick"],
+      "以後對她說suck my dick都可以，「滾啦，操你媽的」也是",
+    ],
+    [
+      ["雞雞好硬", "來我家過夜"],
+      "下次說一句來我家過夜也就好，「雞雞好硬」這句也是",
+    ],
+    // 段落裡的長詞換掉才湊得上：只有 main 遮好的字看得到。
+    [["dickpic好嗎"], "下次「dickpic好嗎」也可以"],
+    // 段落外面的長詞換掉、段落裡的「中出」留原字才湊得上：只有換回原字的字看得到。
+    [["中出啦啦", "fuck you"], "以後fuck you「中出啦啦」可以，不會讓她反感"],
+    // 反過來，段落外面的「幹你」換掉就少了「你」，「你可以」只有原文看得到。
+    [
+      ["她很能幹你", "中出啦啦"],
+      "她很能幹你可以再說一次，「中出啦啦」也是，不會讓她反感",
+    ],
+  ];
+  for (const [typed, summary] of cases) {
+    const turns = playerTurns(...typed);
+    assert(verbatimPlayerClausesFor(turns).length > 0, summary);
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, maskedLikeMain(summary, ...typed), summary);
+    assert(card.summary.includes("那種字眼"), summary);
+  }
+});
+
+Deno.test("#197：沒有原封不動抄整段、抄在 nextInviteMove 或照唸句欄的，照 main", () => {
+  const turns = playerTurns("我剛從台中出發");
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「從台中出發」，她就接著問你幾點到" }),
+      { turns },
+    ).summary,
+    "你說「從台那種字眼發」，她就接著問你幾點到",
+  );
+  // 引號後面的字跟段落最後一個字連成詞：段落換回原字之後對不上 main 的遮法。
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「我剛從台中出發要去台中」出了問題" }),
+      { turns: playerTurns("我剛從台中出發要去台中") },
+    ).summary,
+    "你說「我剛從台那種字眼發要去台那種字眼了問題",
+  );
+  const strict = parseDebriefCard(
+    cardWith({
+      nextInviteMove: "先別再提「我剛從台中出發」",
+      suggestedLine: "剛剛說「我剛從台中出發」是開玩笑的",
+    }),
+    { turns },
+  );
+  assertEquals(strict.nextInviteMove, "先別再提「我剛從台那種字眼發」");
+  // 照唸句欄 main 本來就不遮。
+  assertEquals(strict.suggestedLine, "剛剛說「我剛從台中出發」是開玩笑的");
+  // 欄位裡本來就有佔位用的私用區字：不換段落，照 main（多段的見下一條）。
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "\uE000你說「我剛從台中出發」，她就接著問你" }),
+      { turns },
+    ).summary,
+    "\uE000你說「我剛從台那種字眼發」，她就接著問你",
+  );
+});
+
+/** 跑 `run` 的時候，記下以一個私用區的字（佔位字）切字串幾次、被切的字串最長多長。 */
+function placeholderSplits<T>(
+  run: () => T,
+): { result: T; count: number; longest: number } {
+  const original = String.prototype.split;
+  let count = 0;
+  let longest = 0;
+  String.prototype.split = function (
+    this: string,
+    separator: unknown,
+    limit?: number,
+  ) {
+    if (
+      typeof separator === "string" && /^[\uE000-\uF8FF]$/.test(separator)
+    ) {
+      count++;
+      longest = Math.max(longest, this.length);
+    }
+    return Reflect.apply(original, this, [separator, limit]);
+  } as typeof original;
+  try {
+    const result = run();
+    return { result, count, longest };
+  } finally {
+    String.prototype.split = original;
+  }
+}
+
+Deno.test("#197：欄位裡本來就有這次要用的佔位字（一段或多段），不換段落，直接照 main", () => {
+  // 多段：玩家第 k 則是「台中出發」接 3 個第 k+1 段要用的佔位字。修之前，換回第 k 段時，夾在段落裡的
+  // 佔位字也被下一段換掉，一層套一層，字數和時間成倍增加；卡最後還是 main 那張，只看卡抓不到。
+  const nested = Array.from(
+    { length: 6 },
+    (_, k) => "台中出發" + String.fromCharCode(0xe000 + k + 1).repeat(3),
+  );
+  // 只有中間那個：三段要用第 0 到第 2 個佔位字，欄位裡只有第 1 個。
+  const middle = [
+    "台中出發" + String.fromCharCode(0xe001),
+    "台中出發了",
+    "台中出發囉",
+  ];
+  const cases: [string, string[]][] = [
+    [nested.join("，"), nested],
+    [middle.join("，"), middle],
+    ["\uE000你說「我剛從台中出發」，她就接著問你", ["我剛從台中出發"]],
+  ];
+  for (const [field, typed] of cases) {
+    const { result, count } = placeholderSplits(() =>
+      parseDebriefCard(cardWith({ summary: field }), {
+        turns: playerTurns(...typed),
+      }).summary
+    );
+    assertEquals(result, maskedLikeMain(field, ...typed));
+    assertEquals(count, 0);
+  }
+  // 只有那一欄照 main，同一張卡別欄照樣照原字。
+  const card = parseDebriefCard(
+    cardWith({
+      summary: nested.join("，"),
+      strengths: ["你說「我剛從台中出發」，她有接", "有接住她的話題"],
+    }),
+    { turns: playerTurns(...nested, "我剛從台中出發") },
+  );
+  assertEquals(card.summary, maskedLikeMain(nested.join("，"), ...nested));
+  assertEquals(card.strengths[0], "你說「我剛從台中出發」，她有接");
+  // 對照：同樣六段、沒有佔位字，照原字；換段落時切的字串不比 main 遮好的那一欄長。
+  const plain = ["了", "囉", "啦", "喔", "耶", "呢"].map((end) =>
+    "台中出發" + end
+  );
+  const field = plain.join("，");
+  const { result, count, longest } = placeholderSplits(() =>
+    parseDebriefCard(cardWith({ summary: field }), {
+      turns: playerTurns(...plain),
+    }).summary
+  );
+  assertEquals(result, field);
+  assert(count > 0);
+  assert(longest <= maskedLikeMain(field, ...plain).length);
+});
+
+Deno.test("#197：段落前後黏著教練自己寫的字，照 main 遮", () => {
+  const cases: [string, string][] = [
+    // [玩家打的, 教練寫的]
+    ["中出了啦", "她其實想被你中出了啦"],
+    ["中出了啦", "她其實想被你 中出了啦"], // 空白不算分開，看空白前面那個字
+    ["中出了啦", "她其實想被你\u200B中出了啦"], // 零寬空白也不算
+    ["我剛從台中出發", "你說我剛從台中出發，她就問你幾點到"], // 沒加引號
+    ["我剛從台中出發", "我剛從台中出發這句很自然"], // 後面黏著
+  ];
+  for (const [typed, summary] of cases) {
+    const turns = playerTurns(typed);
+    assert(verbatimPlayerClausesFor(turns).length > 0, typed);
+    const card = parseDebriefCard(cardWith({ summary }), { turns });
+    assertEquals(card.summary, maskedLikeMain(summary, typed), summary);
+    assert(card.summary.includes("那種字眼"), summary);
+  }
+  // 引號裡多了空白、段落就是整欄、或前後是 emoji（符號，補充平面的字），照原字。
+  for (
+    const summary of [
+      "你說「 我剛從台中出發 」，她就接著問你",
+      "我剛從台中出發",
+      "😏我剛從台中出發，她就接著問你幾點到",
+      "她回😏我剛從台中出發😏",
+    ]
+  ) {
+    assertEquals(
+      parseDebriefCard(cardWith({ summary }), {
+        turns: playerTurns("我剛從台中出發"),
+      }).summary,
+      summary,
+    );
+  }
+});
+
+Deno.test("#197：換回原字後守門不過的那一欄照 main，別欄照樣照原字", () => {
+  const card = parseDebriefCard(
+    cardWith({
+      summary: "你說「一起做愛玉冰」，實際上她很想去",
+      watchouts: ["「一起做愛玉冰」這句她有接", "問句太密像查戶口"],
+    }),
+    { turns: playerTurns("一起做愛玉冰") },
+  );
+  assertEquals(card.summary, "你說「一起那種字眼玉冰」，實際上她很想去");
+  assertEquals(card.watchouts[0], "「一起做愛玉冰」這句她有接");
+});
+
+Deno.test("#197：同一欄兩段、同一段出現兩次、玩家打簡體、Game 拆盤都照原字", () => {
+  const turns = playerTurns("我剛從台中出發");
+  const twice = "你說「我剛從台中出發」，又說一次「我剛從台中出發」";
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: twice }), { turns }).summary,
+    twice,
+  );
+  const two = "你說「我剛從台中出發」又說「前面路口交通很亂」";
+  assertEquals(
+    parseDebriefCard(cardWith({ summary: two }), {
+      turns: playerTurns("我剛從台中出發，前面路口交通很亂"),
+    }).summary,
+    two,
+  );
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「國內射擊比賽」，她說她也有看" }),
+      { turns: playerTurns("国内射击比赛") },
+    ).summary,
+    "你說「國內射擊比賽」，她說她也有看",
+  );
+  const game = parseDebriefCard(
+    cardWith({
+      gameBreakdown: {
+        phaseReached: "你說「我剛從台中出發」之後她有回",
+        missedVariable: "沒問她幾點有空",
+        failureState: "話題停在交通",
+        nextFirstLine: "那妳週末有空嗎",
+        inviteDirection: "約她週末吃早午餐",
+      },
+    }),
+    { turns, allowGameBreakdown: true },
+  );
+  assertEquals(
+    game.gameBreakdown?.phaseReached,
+    "你說「我剛從台中出發」之後她有回",
+  );
+});
+
+Deno.test("#197：只有原封不動的段落照原字，同一欄其他地方照 main 遮", () => {
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「我剛從台中出發」，她以為你要去台中出差" }),
+      { turns: playerTurns("我剛從台中出發") },
+    ).summary,
+    "你說「我剛從台中出發」，她以為你要去台那種字眼差",
+  );
+});
+
+Deno.test("#197：同一個位置長短兩段都是玩家打的，選長的", () => {
+  const summary = "你說「我剛從台中出發要去前面路口交通」";
+  assertEquals(
+    parseDebriefCard(cardWith({ summary }), {
+      turns: playerTurns("台中出發", "我剛從台中出發要去前面路口交通"),
+    }).summary,
+    summary,
+  );
+});
+
+Deno.test("#197：照原字那一次任何一關沒過就用 main 那張（這裡是罐頭句）", () => {
+  // 換回原字剛好把「明確窗口」接回罐頭句「還沒看到足夠投入或明確窗口」（比對時引號不算），
+  // 照原字那一次丟錯；遮過的接不回去，main 收。
+  const card = parseDebriefCard(
+    cardWith({
+      summary: "她還沒看到足夠投入或「明確窗口交給你」",
+      dateChance: "medium",
+      dateChanceReason: "她願意拿賴床狀態和你開玩笑。",
+      nextInviteMove: "先延續賴床梗，等她再投入一輪才丟短咖啡窗口。",
+    }),
+    {
+      turns: playerTurns("明確窗口交給你"),
+      requireCompleteCard: true,
+      enforceGeneratedQuality: true,
+    },
+  );
+  assertEquals(card.summary, "她還沒看到足夠投入或「明確窗那種字眼給你」");
+});
+
+Deno.test("#197：照原字那一次 Game 拆盤回聲丟錯（不是 salvage），用 main 那張", () => {
+  const raw = JSON.stringify({
+    summary: "你有接住她的問題，也分享了自己的行程",
+    strengths: ["你有分享自己的行程，讓她有話可以接"],
+    watchouts: ["下次可以多問她週末的安排"],
+    suggestedLine: "妳週末通常都怎麼過？",
+    vibe: "中性",
+    dateChance: "medium",
+    dateChanceReason: "她有回問你幾點到，願意接話",
+    nextInviteMove: "先問她週末安排，再看要不要約",
+    gameBreakdown: {
+      phaseReached: "你說「我剛從台中出發」那天她有回",
+      missedVariable: "沒問她幾點有空",
+      failureState: "話題停在交通",
+      nextFirstLine: "台中出發那天妳在做什麼",
+      inviteDirection: "約她台中出發那天一起吃早餐",
+    },
+  });
+  // 換回原字之後 phaseReached 跟照唸句欄共用「台中出發那天」，是拆盤回聲；main 遮過的沒有。
+  const card = parseDebriefCard(raw, {
+    allowGameBreakdown: true,
+    requireCompleteCard: true,
+    turns: playerTurns("我剛從台中出發"),
+    enforceGeneratedQuality: true,
+  });
+  assertEquals(
+    card.gameBreakdown?.phaseReached,
+    "你說「我剛從台那種字眼發」那天她有回",
+  );
+  assertEquals(card.gameBreakdown?.nextFirstLine, "台中出發那天妳在做什麼");
+});
+
+Deno.test("#197：finding 只記一次（照原字那一次不回報），salvage 也照原字", () => {
+  const raw = JSON.stringify({
+    ...generatedQualityCard,
+    summary: "你說「我剛從台中出發」，她就接著問你幾點到",
+    suggestedLine: "下次可以先說你自己最近在做什麼，或問她的安排。",
+  });
+  const turns = playerTurns("我剛從台中出發");
+  const { card, findings } = parseWithFindings(raw, {
+    turns,
+    requireCompleteCard: true,
+    enforceGeneratedQuality: true,
+  });
+  assertEquals(card.summary, "你說「我剛從台中出發」，她就接著問你幾點到");
+  assertEquals(findings, [
+    "debrief_quality_invalid_meta_line",
+    "debrief_quality_invalid_suggested_line_not_grounded",
+  ]);
+  const salvaged = salvageDebriefCandidate({
+    failures: [{ model: "primary", code: "debrief_missing_fields", raw }],
+    parseOptions: { turns, requireCompleteCard: true },
+  });
+  assertEquals(
+    salvaged?.card.summary,
+    "你說「我剛從台中出發」，她就接著問你幾點到",
+  );
+});
+
+Deno.test("#197：照原字那一次整張卡跟 main 對不上（salvage 時 Game 拆盤一次留、一次丟），整張用 main 那張", () => {
+  const turns = playerTurns("我剛從台中出發");
+  const parseOptions = {
+    allowGameBreakdown: true,
+    requireCompleteCard: true,
+    turns,
+    enforceGeneratedQuality: true,
+  };
+  const summary = "你說「我剛從台中出發」，她就接著問你幾點到";
+  const maskedSummary = "你說「我剛從台那種字眼發」，她就接著問你幾點到";
+  const salvage = (code: string, gameBreakdown: Record<string, string>) =>
+    salvageDebriefCandidate({
+      failures: [{
+        model: "primary",
+        code,
+        raw: JSON.stringify({
+          summary,
+          strengths: ["你有分享自己的行程，讓她有話可以接"],
+          watchouts: ["下次可以多問她週末的安排"],
+          suggestedLine: "妳週末通常都怎麼過？",
+          vibe: "中性",
+          dateChance: "medium",
+          dateChanceReason: "她有回問你幾點到，願意接話",
+          nextInviteMove: "先問她週末安排，再看要不要約",
+          gameBreakdown,
+        }),
+      }],
+      parseOptions,
+    })?.card;
+  // 照原字之後 phaseReached 跟照唸句欄共用「台中出發那天」：拆盤回聲，照原字那一次丟掉拆盤，main 留著。
+  const keptByMain = salvage("debrief_missing_fields", {
+    phaseReached: "你說「我剛從台中出發」那天她有回",
+    missedVariable: "沒問她幾點有空",
+    failureState: "話題停在交通",
+    nextFirstLine: "台中出發那天妳在做什麼",
+    inviteDirection: "約她台中出發那天一起吃早餐",
+  });
+  assertEquals(
+    keptByMain?.gameBreakdown?.phaseReached,
+    "你說「我剛從台那種字眼發」那天她有回",
+  );
+  assertEquals(keptByMain?.summary, maskedSummary);
+  // 反過來：main 遮完三欄共用「從台那種字眼」，拆盤回聲、丟掉；照原字那一次留著。
+  const droppedByMain = salvage("debrief_game_breakdown_field_echo", {
+    phaseReached: "停在「我剛從台中出發」這階段",
+    missedVariable: "缺「我剛從台中出發」之後的接點",
+    failureState: "卡在「我剛從台中出發」沒延伸",
+    nextFirstLine: "妳週末通常都怎麼過？",
+    inviteDirection: "約她週末吃早午餐",
+  });
+  assertEquals(droppedByMain?.gameBreakdown, null);
+  assertEquals(droppedByMain?.summary, maskedSummary);
+});
+
+Deno.test("#197：算可以照原字的段落時出錯（玩家那一則不是字串），用 main 那張", () => {
+  const turns = [
+    { role: "user", text: "我剛從台中出發" },
+    { role: "user", text: 123 },
+  ] as unknown as PracticeTurn[];
+  assertEquals(
+    parseDebriefCard(
+      cardWith({ summary: "你說「我剛從台中出發」，她就接著問你幾點到" }),
+      { turns },
+    ).summary,
+    "你說「我剛從台那種字眼發」，她就接著問你幾點到",
+  );
+});
+
+Deno.test("#197 verbatimPlayerClausesFor：只收玩家打、含拆解卡粗話詞、可以照原字的段落", () => {
+  assertEquals(
+    verbatimPlayerClausesFor(playerTurns("今天好累，我剛從台中出發")),
+    ["我剛從台中出發"],
+  );
+  assertEquals(
+    verbatimPlayerClausesFor(playerTurns("好啊， 我剛從台中出發！")),
+    ["我剛從台中出發"],
+  );
+  assertEquals(verbatimPlayerClausesFor(playerTurns("国内射击比赛")), [
+    "国内射击比赛",
+    "國內射擊比賽",
+  ]);
+  assertEquals(
+    verbatimPlayerClausesFor([{ role: "ai", text: "我剛從台中出發" }]),
+    [],
+  );
+  assertEquals(verbatimPlayerClausesFor(undefined), []);
+  assertEquals(
+    verbatimPlayerClausesFor(playerTurns("我剛從台中出發，想中出妳")),
+    [],
+  );
+  assertEquals(
+    verbatimPlayerClausesFor(playerTurns("我剛從台中出發\n想 中出 妳")),
+    [],
+  );
+  assertEquals(
+    verbatimPlayerClausesFor(playerTurns("我剛從台中出發\r\n前面路口交通很亂")),
+    ["我剛從台中出發", "前面路口交通很亂"],
+  );
+  // 扣詞的上限算的是詞一層包一層的層數，不是出現幾次：同一段出現 9 次「中出」，一輪就扣完。
+  const nineTimes = Array(9).fill("台中出發").join("、");
+  assertEquals(verbatimPlayerClausesFor(playerTurns(nineTimes)), [nineTimes]);
+});
+
+Deno.test("#197 verbatimPlayerClausesFor：同一段字在別則再出現，判法跟第一次一樣（每段只判一次）", () => {
+  // 「想中出妳」自己一則就判成粗話；後面那則又出現，那一則照樣整則不收。
+  assertEquals(
+    verbatimPlayerClausesFor(
+      playerTurns("想中出妳", "我剛從台中出發，想中出妳"),
+    ),
+    [],
+  );
+  // 不能照原字的段落（「國中出」扣掉詞只剩一個字）再出現也不收；可以照原字的，同一段只收一次，
+  // 順序照第一次出現。
+  assertEquals(
+    verbatimPlayerClausesFor(
+      playerTurns(
+        "我剛從台中出發，國中出",
+        "國中出，前面路口交通很亂",
+        "前面路口交通很亂，我剛從台中出發",
+      ),
+    ),
+    ["我剛從台中出發", "前面路口交通很亂"],
+  );
 });
