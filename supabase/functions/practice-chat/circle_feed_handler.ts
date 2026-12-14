@@ -116,6 +116,15 @@ import {
   generateCircleAiReply,
   newCircleReplyStop,
 } from "./circle_reply_gen.ts";
+import {
+  circleOutcomeCounts,
+  type CircleRequestTiming,
+  type CircleTimedMode,
+  type CircleTimer,
+  logCircleBackgroundTiming,
+  logCircleTiming,
+  newCircleTimer,
+} from "./circle_timing.ts";
 import type { CostFuseSupabaseClient } from "./cost_fuse.ts";
 import { logInfo, logWarn } from "./logger.ts";
 import {
@@ -748,16 +757,19 @@ function backgroundScheduler(
 /**
  * 回應送出後背景再補（8.2、6.3）：熱度 2 以上與爆文的長串放不進請求內的 8 秒，
  * 在這裡完成（25 秒）。跟請求共用停止狀態：請求內已經確認超支就不排（#137 主審 P2）。
+ * 回傳有沒有排進背景；補完時記一行計時（同一個請求碼，載入優化 PR-2）。
  */
 function scheduleBackgroundThreads(
   deps: CircleHandlerDeps,
   targets: readonly CircleThreadTarget[],
   now: Date,
   stop: CircleStop,
-): void {
-  if (!deps.generation || targets.length === 0 || stop.blown) return;
+  trace: { rid: string; mode: CircleTimedMode },
+): boolean {
+  if (!deps.generation || targets.length === 0 || stop.blown) return false;
   const schedule = backgroundScheduler(deps);
-  if (!schedule) return;
+  if (!schedule) return false;
+  const startedAt = performance.now();
   const task = fillCircleThreads({
     deps: deps.generation,
     targets,
@@ -765,7 +777,14 @@ function scheduleBackgroundThreads(
     deadlineAt: Date.now() +
       (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS),
     stop,
-  }).then(() => undefined).catch((e) => {
+  }).then((report) => {
+    logCircleBackgroundTiming({
+      ...trace,
+      targets: targets.length,
+      ms: performance.now() - startedAt,
+      report,
+    });
+  }).catch((e) => {
     logWarn("practice_circle_background_threads_failed", {
       error: e instanceof Error ? e.message : String(e),
     });
@@ -776,21 +795,24 @@ function scheduleBackgroundThreads(
     logWarn("practice_circle_background_schedule_failed", {
       error: e instanceof Error ? e.message : String(e),
     });
+    return false;
   }
+  return true;
 }
 
 /**
  * AI 回覆的背景生成（7.2）：送出後生成那一則、打開串詳情時懶補，都在回應送出之後做（25 秒）。
- * 生成關著、或沒有排程器（本機測試）就不做；那一則照樣等著，下次打開串詳情再補。
+ * 生成關著、或沒有排程器（本機測試）就不做；那一則照樣等著，下次打開串詳情再補。回傳有沒有
+ * 排進背景（串詳情的計時 log 用）。
  */
 function scheduleReplyGeneration(
   deps: CircleHandlerDeps,
   run: (gen: CircleReplyGenerationDeps, deadlineAt: number) => Promise<unknown>,
-): void {
+): boolean {
   const gen = deps.replyGeneration;
-  if (!gen) return;
+  if (!gen) return false;
   const schedule = backgroundScheduler(deps);
-  if (!schedule) return;
+  if (!schedule) return false;
   const deadlineAt = (gen.now ?? Date.now)() +
     (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS);
   const task = run(gen, deadlineAt).then(() => undefined).catch((e) => {
@@ -804,7 +826,9 @@ function scheduleReplyGeneration(
     logWarn("practice_circle_background_schedule_failed", {
       error: e instanceof Error ? e.message : String(e),
     });
+    return false;
   }
+  return true;
 }
 
 /**
@@ -879,16 +903,52 @@ async function herPostsReadOnly(
 
 // ── 主進入點 ───────────────────────────────────────────────────────────────
 
-export async function handlePracticeCircle(args: {
+export interface CircleRequest {
   mode: CircleMode;
   body: Record<string, unknown>;
   userId: string;
   now: Date;
   deps: CircleHandlerDeps;
-}): Promise<CircleHandlerResult> {
+  /**
+   * 計時 log 用（載入優化 PR-2）：handler 在進生活圈之前量的。沒給（直接叫的測試）就只記
+   * 生活圈裡的段。
+   */
+  timing?: CircleRequestTiming;
+}
+
+export async function handlePracticeCircle(
+  args: CircleRequest,
+): Promise<CircleHandlerResult> {
+  const timer = newCircleTimer();
+  const result = await dispatchCircle(args, timer);
+  // 動態與串詳情每個請求記一行計時（錯誤與提早回的也記）；其他 mode 不記。
+  const timed: CircleTimedMode | null = args.mode === "practice_circle_feed"
+    ? "feed"
+    : args.mode === "practice_circle_thread"
+    ? "thread"
+    : null;
+  if (timed !== null) {
+    logCircleTiming({
+      timer,
+      mode: timed,
+      status: result.status,
+      timing: args.timing,
+    });
+  }
+  return result;
+}
+
+async function dispatchCircle(
+  args: CircleRequest,
+  timer: CircleTimer,
+): Promise<CircleHandlerResult> {
   try {
-    if (args.mode === "practice_circle_feed") return await feed(args);
-    if (args.mode === "practice_circle_thread") return await thread(args);
+    if (args.mode === "practice_circle_feed") {
+      return await feed({ ...args, timer });
+    }
+    if (args.mode === "practice_circle_thread") {
+      return await thread({ ...args, timer });
+    }
     if (args.mode === "practice_circle_like") return await like(args);
     if (args.mode === "practice_circle_reply") return await reply(args);
     if (args.mode === "practice_circle_report") return await report(args);
@@ -1103,11 +1163,17 @@ async function feed(args: {
   userId: string;
   now: Date;
   deps: CircleHandlerDeps;
+  timer: CircleTimer;
 }): Promise<CircleHandlerResult> {
-  const { body, userId, now, deps } = args;
+  const { body, userId, now, deps, timer } = args;
   const tab: CircleFeedTab = body.tab === "following" ? "following" : "for_you";
   const cursor = decodeCircleCursor(body.cursor);
   const topic = tab === "for_you" ? parseCircleTopic(body.topic) : null;
+  timer.note({
+    tab,
+    page: cursor === null ? "first" : "more",
+    topic: topic !== null,
+  });
   const deadlineAt = Date.now() +
     (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS);
   const since = windowStart(now);
@@ -1122,18 +1188,31 @@ async function feed(args: {
   // 她的貼文：話題篩選不含她；第一頁走 practice_moments（補位照舊），翻頁只讀。
   // 生活圈貼文的補生成同時跑，共用請求內的死線。使用者狀態（靜音名單；第一頁另外要活動頁的未讀數）
   // 與互動清單也一起讀（旗標關著時不讀）。
-  const [herSource, , state, interactions] = await Promise.all([
-    topic !== null
-      ? Promise.resolve([] as FeedPost[])
-      : cursor === null
-      ? herPostsWithFill(deps, userId, now)
-      : herPostsReadOnly(deps, userId, since),
-    tab === "for_you" && deps.generation
-      ? fillCirclePosts({ deps: deps.generation, now, deadlineAt, stop })
-      : Promise.resolve(null),
-    readUserState(deps, userId, { counts: cursor === null }),
-    weighTopics ? readInteractions(deps, userId, now) : Promise.resolve(null),
-  ]);
+  const [herSource, postFill, state, interactions] = await timer.time(
+    "phase1",
+    Promise.all([
+      topic !== null ? Promise.resolve([] as FeedPost[]) : timer.time(
+        "herPosts",
+        cursor === null
+          ? herPostsWithFill(deps, userId, now)
+          : herPostsReadOnly(deps, userId, since),
+      ),
+      tab === "for_you" && deps.generation
+        ? timer.time(
+          "postFill",
+          fillCirclePosts({ deps: deps.generation, now, deadlineAt, stop }),
+        )
+        : Promise.resolve(null),
+      timer.time(
+        "userState",
+        readUserState(deps, userId, { counts: cursor === null }),
+      ),
+      weighTopics
+        ? timer.time("interactions", readInteractions(deps, userId, now))
+        : Promise.resolve(null),
+    ]),
+  );
+  if (postFill !== null) timer.note({ postGen: circleOutcomeCounts(postFill) });
   if (herSource === null || state === null) {
     // 需要她的貼文卻讀不到：回錯誤讓 App 顯示重試，不回殘缺的一頁（追蹤中會變成「沒有
     // 動態」，為你推薦會提早出現結束提示；Bruce 選定，PR-5 預審 P2）。靜音名單讀不到也一樣，
@@ -1166,15 +1245,18 @@ async function feed(args: {
   );
 
   const fetched = tab === "for_you"
-    ? await listCirclePage(deps.supabase, {
-      since,
-      until: now,
-      topic,
-      authorId: null,
-      cursor,
-      limit: CIRCLE_FEED_CANDIDATES,
-      base,
-    })
+    ? await timer.time(
+      "candidates",
+      listCirclePage(deps.supabase, {
+        since,
+        until: now,
+        topic,
+        authorId: null,
+        cursor,
+        limit: CIRCLE_FEED_CANDIDATES,
+        base,
+      }),
+    )
     : [];
   if (fetched === null) {
     // 同上：生活圈貼文讀不到就回錯誤，不回只有她的貼文的殘缺一頁。
@@ -1210,17 +1292,20 @@ async function feed(args: {
   const byKey = new Map(window.map((p) => [p.candidate.key, p]));
   // 個人化（PR-7e，留言的旗標開著才讀）：你在這一頁的分支（筆數、串預覽、有分支的串 ×1.5）與互動
   // 話題（×1.3）。一起讀，各自有期限；讀不到就照沒有分支、不加權回。
-  const [branchRows, topics] = await Promise.all([
-    readPageBranches(deps, userId, window),
-    interactions !== null
-      ? interactionTopics(
-        deps,
-        interactions,
-        new Map(circlePosts.map((p) => [p.candidate.key, p.topicCode])),
-        now,
-      )
-      : Promise.resolve(null),
-  ]);
+  const [branchRows, topics] = await timer.time(
+    "personal",
+    Promise.all([
+      readPageBranches(deps, userId, window),
+      interactions !== null
+        ? interactionTopics(
+          deps,
+          interactions,
+          new Map(circlePosts.map((p) => [p.candidate.key, p.topicCode])),
+          now,
+        )
+        : Promise.resolve(null),
+    ]),
+  );
   const personal: CircleFeedPersonal = branchRows === null && topics === null
     ? CIRCLE_NO_PERSONAL
     : {
@@ -1247,21 +1332,39 @@ async function feed(args: {
   // 這一頁的串：請求內補一點（短的、不用審稿的優先），其餘交給背景。
   const targets = page.map(threadTarget);
   if (deps.generation && targets.length > 0) {
-    await fillCircleThreads({
-      deps: deps.generation,
-      targets,
-      now,
-      deadlineAt,
-      stop,
-    });
+    const threadFill = await timer.time(
+      "threadFill",
+      fillCircleThreads({
+        deps: deps.generation,
+        targets,
+        now,
+        deadlineAt,
+        stop,
+      }),
+    );
+    timer.note({ threadGen: circleOutcomeCounts(threadFill) });
   }
-  const threads = await pageThreads(deps.supabase, page);
-  scheduleBackgroundThreads(deps, targets, now, stop);
+  const threads = await timer.time("threads", pageThreads(deps.supabase, page));
+  const background = scheduleBackgroundThreads(deps, targets, now, stop, {
+    rid: timer.rid,
+    mode: "feed",
+  });
+  timer.note({
+    background,
+    ...(deps.generation ? { fuseBlown: stop.blown } : {}),
+  });
 
-  const items = page.map((p) =>
-    feedItem(p, threads, now, deps, mute, branchRows)
-  ).filter((item): item is FeedItem => item !== null);
-  await markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview));
+  const items = timer.timeSync(
+    "assemble",
+    () =>
+      page.map((p) => feedItem(p, threads, now, deps, mute, branchRows))
+        .filter((item): item is FeedItem => item !== null),
+  );
+  timer.note({ items: items.length });
+  await timer.time(
+    "likes",
+    markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview)),
+  );
   return {
     body: {
       items,
@@ -1418,12 +1521,16 @@ async function thread(args: {
   userId: string;
   now: Date;
   deps: CircleHandlerDeps;
+  timer: CircleTimer;
 }): Promise<CircleHandlerResult> {
-  const { body, userId, now, deps } = args;
+  const { body, userId, now, deps, timer } = args;
   if (typeof body.postKey !== "string" || !circleAuthorOfKey(body.postKey)) {
     return { body: { error: "invalid_post_key" }, status: 400 };
   }
-  const post = await findPost(deps, userId, body.postKey, now);
+  const post = await timer.time(
+    "findPost",
+    findPost(deps, userId, body.postKey, now),
+  );
   if (post === "error") {
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
@@ -1434,36 +1541,56 @@ async function thread(args: {
   if (deps.generation && post.postDate >= windowStart(now)) {
     const target = threadTarget(post);
     const stop = newCircleStop();
-    const report = await fillCircleThreads({
-      deps: deps.generation,
-      targets: [target],
-      now,
-      deadlineAt: Date.now() +
-        (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS),
-      maxThreads: 1,
-      stop,
+    const report = await timer.time(
+      "threadFill",
+      fillCircleThreads({
+        deps: deps.generation,
+        targets: [target],
+        now,
+        deadlineAt: Date.now() +
+          (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS),
+        maxThreads: 1,
+        stop,
+      }),
+    );
+    const background = report.outcomes.some((o) => o.outcome === "deadline")
+      ? scheduleBackgroundThreads(deps, [target], now, stop, {
+        rid: timer.rid,
+        mode: "thread",
+      })
+      : false;
+    timer.note({
+      threadGen: circleOutcomeCounts(report),
+      fuseBlown: report.fuseBlown,
+      background,
     });
-    if (report.outcomes.some((o) => o.outcome === "deadline")) {
-      scheduleBackgroundThreads(deps, [target], now, stop);
-    }
   }
   // 你的分支跟串一起讀；留言的旗標關著時不讀（完全不碰 M2），這時是 null。使用者狀態（靜音名單；
   // 留言的旗標開著時另外要今天送了幾則）與方案也一起讀（旗標關著時不讀）。
   const repliesOn = deps.repliesEnabled === true;
-  const [threads, branchRows, state, tier] = await Promise.all([
-    pageThreads(deps.supabase, [post]),
-    repliesOn
-      ? listCircleBranch(deps.supabase, userId, [post.candidate.key])
-      : null,
-    readUserState(deps, userId, { counts: true }),
-    repliesOn
-      ? readPersonal(
-        deps,
-        "practice_circle_tier",
-        (signal) => readCircleTier(deps.supabase, userId, signal),
-      )
-      : Promise.resolve(null),
-  ]);
+  const [threads, branchRows, state, tier] = await timer.time(
+    "reads",
+    Promise.all([
+      timer.time("threads", pageThreads(deps.supabase, [post])),
+      repliesOn
+        ? timer.time(
+          "branch",
+          listCircleBranch(deps.supabase, userId, [post.candidate.key]),
+        )
+        : null,
+      timer.time("userState", readUserState(deps, userId, { counts: true })),
+      repliesOn
+        ? timer.time(
+          "tier",
+          readPersonal(
+            deps,
+            "practice_circle_tier",
+            (signal) => readCircleTier(deps.supabase, userId, signal),
+          ),
+        )
+        : Promise.resolve(null),
+    ]),
+  );
   if (repliesOn && branchRows === null) {
     // 讀不到你的分支就回錯誤讓 App 重試，不回少了你自己留言的串（少了你會以為沒送出，
     // 再送一次）。
@@ -1492,6 +1619,7 @@ async function thread(args: {
   // 取消靜音就看得到。
   const allComments = commentsOf(CIRCLE_NO_MUTE.authors);
   const comments = mute.authors.size > 0 ? commentsOf(mute.authors) : allComments;
+  timer.note({ comments: comments.length });
   // 8.3、8.5：分支接在貼文與看得到的留言底下（跟 `feedItem` 算筆數的是同一份）。被靜音帳號給你的
   // 回覆與按讚不顯示。
   const myBranch: CircleBranchNodeView[] | null = branchRows
@@ -1517,20 +1645,27 @@ async function thread(args: {
       comments: allComments,
       branch: branchRows,
     });
-    scheduleReplyGeneration(deps, (gen, deadlineAt) =>
-      fillCircleAiReplies({
-        deps: gen,
-        userId,
-        thread: replyThread,
-        deadlineAt,
-      }));
+    const replyFill = scheduleReplyGeneration(
+      deps,
+      (gen, deadlineAt) =>
+        fillCircleAiReplies({
+          deps: gen,
+          userId,
+          thread: replyThread,
+          deadlineAt,
+        }),
+    );
+    timer.note({ replyFill });
   }
-  await markLiked(deps, userId, [item], [
-    ...comments,
-    ...item.thread.preview,
-    // AI 給你的回覆可以按讚；你自己的回覆不行（它的讚數是 AI 按的那一個）。
-    ...(myBranch ?? []).filter((node) => !node.mine),
-  ]);
+  await timer.time(
+    "likes",
+    markLiked(deps, userId, [item], [
+      ...comments,
+      ...item.thread.preview,
+      // AI 給你的回覆可以按讚；你自己的回覆不行（它的讚數是 AI 按的那一個）。
+      ...(myBranch ?? []).filter((node) => !node.mine),
+    ]),
+  );
   // 今天的留言額度（PR-7e）：App 送出前就能顯示用完了。方案或則數讀不到就不帶（送出時照樣由 M2
   // 擋，回應也會帶額度）。
   const quota = tier !== null && state.repliesToday !== null
