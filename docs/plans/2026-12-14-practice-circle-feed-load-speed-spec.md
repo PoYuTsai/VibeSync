@@ -6,7 +6,7 @@
 
 本文件是待實作的規格，依據 [PoYuTsai/VibeSync 的 main 版本 47269ed](https://github.com/PoYuTsai/VibeSync/commit/47269ed3fbf5eab48c7348a38f5e80153b4f6984)。v1.1 逐條對照這個版本的程式核對了 v1.0。程式位置、函式名稱與常數幾乎全部正確，另外修正了十處設計與流程問題。修正的地方標〔v1.1〕，理由與程式證據見第 0 節。前次離線測試用模擬資料驗證了等待順序。正式環境的功能開關、這台 iPhone 使用的 TestFlight 版本與實際秒數仍待量測。下文新增的欄位、開關、類別名稱與時間門檻都是建議；既有程式會另外標明。
 
-**閱讀順序**　先看第 0 節的修訂摘要。確認產品體驗看第 1、8 節。開發時先查第 2 節的程式位置，再依第 3 至 6 節實作。第 7 節是測試清單，第 9 節說明如何分批開放與回復，第 10 節是 PR 拆法與審查層級。
+**閱讀順序**　先看第 0 節的修訂摘要與決定紀錄。確認產品體驗看第 1、8 節。開發時先查第 2 節的程式位置，再依第 3 至 6 節實作。第 7 節是測試清單，第 9 節說明如何分批開放與回復，第 10 節是 PR 拆法與審查層級。
 
 ## 0. v1.1 修訂紀錄
 
@@ -28,19 +28,23 @@
 | 2 | 3.1 | 暫存貼文從取得起滿 60 秒就停用。使用者在列表停留超過 1 分鐘再點，A 就失效，而這種用法很常見 | 種子就是點擊當下列表上的那篇。只核對帳號、各版本號與貼文鍵，不設時間上限。60 秒只用於跨頁快取 |
 | 3 | 4.1、5 | 固定用 `refreshAfterMs: 5000`。熱度 2 以上（含爆文）的第一波要審稿，光是開工門檻就要 7.2–10.8 秒（[時間預算](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/circle_generate.ts#L150-L168)、[開工門檻](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/circle_generate.ts#L885-L895)、[則數](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/circle_thread_plan.ts#L72-L128)）。5 秒後補查，多半還是 pending | 由伺服器依實際排進背景的工作計算：單篇 4.3–11.8 秒，列表 7 或 9 秒，限制在 3,000–12,000 毫秒 |
 | 4 | 4.4 | 表格寫「背景一批 4 串，避免第二批」，下方條列卻寫「計算剩餘時間再接下一批」，而且沒有上限。照表格做，每次開啟補的串會從現在的 8 串（[請求內 4 串、背景 4 串](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/circle_generate.ts#L786-L787)）減為 4 串。另外，`scheduleBackgroundThreads` 並沒有 `maxThreads` 參數 | 背景沿用現在的兩段時間：第一段 8 秒、第二段 25 秒，合計最多 8 串。單篇只傳 `[target]` |
-| 5 | 8.1 | 計時寫在 App 的紀錄裡，但 TestFlight 版讀不到這些紀錄。Eric 沒有 Mac 或 Xcode，現有的診斷畫面只在 debug build 出現（[kDebugMode](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/lib/features/analysis/presentation/screens/analysis_screen.dart#L190)） | 使用者看到的時間，用 iPhone 螢幕錄影逐格量測；伺服器各段時間看 Edge log。選做 PR-8：只對測試帳號顯示的計時浮層 |
+| 5 | 8.1 | 計時寫在 App 的紀錄裡，但 TestFlight 版讀不到這些紀錄。Eric 沒有 Mac 或 Xcode，現有的診斷畫面只在 debug build 出現（[kDebugMode](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/lib/features/analysis/presentation/screens/analysis_screen.dart#L190)） | 使用者看到的時間，用 iPhone 螢幕錄影逐格量測；伺服器各段時間看 Edge log。PR-8：只對測試帳號顯示的計時浮層（已排入計畫，見第 0.3 節） |
 | 6 | 9 | 規格要 App 分別開關預覽、快取與預讀，但 App 沒有遠端設定。現有的旗標都是伺服器回傳的能力，例如 [keyboard_assist_feature_flags.dart](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/lib/features/keyboard/domain/entities/keyboard_assist_feature_flags.dart) 與生活圈既有的 `features` | 把快取與預讀的開關放進新版回應的 `features`，由 Edge 環境變數控制，可以只對測試帳號開放（[先例](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/handler.ts#L2907-L2913)）。正文預覽沒有遠端開關，要回復只能出新 build |
 | 7 | 4.5 | 排程沒有列出前置條件，也只補貼文。`practice-chat` 的每個請求都要使用者權杖（[L2472-L2483](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/handler.ts#L2472-L2483)），而 migration 從未啟用過 pg_net，也沒用過 Vault | 列出前置條件：啟用 pg_net 的 migration、Eric 設定的專用密鑰、不經使用者驗證的入口，以及 R3 審查。範圍加上到期的留言波次。另外列出選做的離峰預產 |
 | 8 | 新增第 10 節 | 沒有 PR 拆法與審查層級 | 拆成 8 個 PR，標出審查層級、依賴關係，以及需要 Eric 核准的上線動作 |
 | 9 | 2 | 「這些數字不能相加」雖然正確，但不完整。8 秒是生成的死線，不是整個請求的上限。死線之後還有收尾和依序執行的讀取，列表第一頁最壞會超過 12 秒，還沒算網路時間（[逾時註解](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/lib/features/practice_chat/data/providers/practice_circle_providers.dart#L23-L29)）。冷啟動也沒有分開計算 | 改寫現況判讀，量測時分開記錄冷啟動與暖啟動 |
 | 10 | 7 | 缺少第 1 至 4 項的測試，指令也漏了圖鑑畫面的測試檔 | 新增 A05、B07、B08、B09、C06，指令補上 `practice_collection_screen_test.dart` |
 
-### 0.3 待 Eric 決定
+### 0.3 決定紀錄（2026-12-14）
 
-1. 列表不是空的時候，是否也補查一次，並顯示「有新動態」提示（第 5 節選項，預設關閉）。
-2. 是否做第 4.5 節的排程補內容與離峰預產（R3，需要 migration、密鑰與 Edge 部署）。
-3. 快取與預讀從測試帳號擴大到所有使用者的時機（第 9 節第 3 步）。
-4. 是否做 PR-8 的測試帳號計時浮層。
+以下由 PR 作者用選擇題選定。產品與成本的取捨，由 Eric 審這個 PR 時確認。
+
+| # | 問題 | 決定 | 影響的章節 |
+| --- | --- | --- | --- |
+| 1 | 列表不是空的時候，要不要也補查一次，並顯示「有新動態」提示 | 先不做，維持只有空首頁才補查 | 第 5 節 |
+| 2 | 第 4.5 節的排程補內容（PR-7）與測試帳號計時浮層（PR-8）要不要做 | 兩個都排入計畫，等核心優化（PR-1 到 PR-6）上線後再做。離峰預產仍是選做，之後再議 | 第 4.5、8.1、10 節 |
+| 3 | 快取與預讀什麼時候從測試帳號開放給所有人 | 量測達標就開：第 8 節四項速度目標都達標（20 次至少 19 次），而且沒有觸發第 9 節的停止條件 | 第 9 節第 3 步 |
+| 4 | 規格與第一步要不要放在同一個 PR | 分開：規格文件自己一個 PR；PR-2 伺服器計時 log 另開分支 `claude/circle-feed-timing-logs` | 第 10 節 |
 
 ## 1. 產品驗收目標
 
@@ -228,7 +232,7 @@ A 可以沿用現有 API。B 完成純讀取測試後，才開放 C 的預讀。
 
 先用既有使用者符合條件的開啟，在背景準備共用內容。如果量測顯示低流量時段常常沒有可見貼文，或常見 `pending`，再啟用以下可以個別停用的補強措施。這些措施預設關閉，需要另外驗證成本與排程的可靠性。核心讀取優化不依賴新的排程，也不需要新增資料表。
 
-**排程補內容（PR-7，選做，R3）**〔v1.1 改寫〕
+**排程補內容（PR-7，R3）**〔v1.1 改寫；2026-12-14 決定排入計畫，核心優化上線後做〕
 
 - **範圍**：補到期但還沒完成的社群貼文（`fillCirclePosts`），以及近 4 個台北日已存在貼文中到期的留言波次（`fillCircleThreads`）。一般貼文與角色貼文的留言最多到第 1 波，爆文最多到第 2 波，波與波相隔 24 小時，所以爆文的最後一波在發文後 48 小時到期（[則數與波數](https://github.com/PoYuTsai/VibeSync/blob/47269ed3fbf5eab48c7348a38f5e80153b4f6984/supabase/functions/practice-chat/circle_thread_plan.ts#L72-L128)）。範圍取 4 天，每一波到期之後至少還有 24 小時留在範圍內；如果只取 3 天，深夜發的爆文第 2 波可能到期幾分鐘就離開範圍。v1.0 只補貼文，但載入慢的另一半原因是到期卻還沒補的留言。角色貼文本身有使用量限制與測試帳號判斷，仍然由使用者開啟來觸發。
 - **頻率**：建議每 30 分鐘一次，每次最多 2 則貼文、4 串留言。沒有缺口就不呼叫模型。與使用者觸發的生成共用認領、帳本與 `newCircleStop()`，不另外開一份額度。
@@ -267,7 +271,7 @@ A 可以沿用現有 API。B 完成純讀取測試後，才開放 C 的預讀。
 
 **補查的生命週期**　每次實際開啟該頁，最多補查一次。一收到第一個符合條件的正式回應，就記下「已排程」；之後畫面重繪，或補查回來仍是 `pending`，都不能重設這個紀錄。補查只在以下條件都成立時執行：仍是原帳號、同一個查詢或貼文、頁面可見、App 在前景，而且沒有其他更新請求。切換分頁、離開、手動重整、換帳號或進入背景，就取消補查。自動補查失敗時，不能覆蓋剛送出的留言，也不能清空草稿。
 
-**選項：非空列表也補查一次〔v1.1，Eric 決定，預設關閉〕**　如果正式開啟已排入社群貼文，而首頁不是空的，也可以依 `refreshAfterMs` 做一次純讀取。有新貼文時，用第 6.2 節第 3 點的「有新動態」提示，不自動插入列表。開啟後，每次進入會多一個純讀取請求，但不增加 AI 費用。
+**選項：非空列表也補查一次〔v1.1；2026-12-14 決定先不做〕**　如果正式開啟已排入社群貼文，而首頁不是空的，也可以依 `refreshAfterMs` 做一次純讀取。有新貼文時，用第 6.2 節第 3 點的「有新動態」提示，不自動插入列表。開啟後，每次進入會多一個純讀取請求，但不增加 AI 費用。
 
 ## 6. C 階段　短期快取與圖鑑預讀
 
@@ -388,7 +392,7 @@ bash tools/ci/edge-contract-tests.sh
    - **判讀**：用可以逐格播放的播放器在電腦上看，例如 VLC 按 E 鍵逐格前進。起點約有 1 到 2 格的誤差，但改版前後都用同一個規則判讀，不影響比較。
    - **留言不在螢幕內時**：首則留言若在螢幕外，改用首屏放得下留言的固定貼文，另外測試長貼文的捲動。
 
-   TestFlight 版看不到 App 內部的計時紀錄，因為現有的診斷只在 debug build 出現。如果想在手機上直接看到數字，就做 PR-8 的測試帳號計時浮層。
+   TestFlight 版看不到 App 內部的計時紀錄，因為現有的診斷只在 debug build 出現。PR-8 的測試帳號計時浮層已排入計畫（2026-12-14 決定），核心優化上線後做；在那之前用錄影量測。
 4. 〔v1.1 改寫〕後端的分段記錄放在 PR-2，記錄以下各段：身分驗證、角色及社群查詢、個人化、留言、按讚、組裝、背景排程與生成結果。另外記錄這是該 isolate 的第幾個請求；第 1 個就是冷啟動，要分開統計。伺服器自己產生隨機的請求碼寫進 log。沒有計時浮層時，前後端各自統計分布，不逐筆對照。平行執行的區段不能直接相加。禁止記錄原文、帳號 ID、貼文鍵、完整網址或權杖。log 在 Supabase 後台的 Edge log 查看。
 5. 每一項至少測 20 次。把時間由小到大排列，第 19 筆就是這組的 p95。逾時、錯誤，或明明有資料卻顯示空白，都算未達標，排在成功樣本之後。真正沒有可見內容的情況另外列出，不能把空畫面當成載入成功。另外報告中位數、最慢的成功時間與失敗次數。
 
@@ -414,7 +418,7 @@ bash tools/ci/edge-contract-tests.sh
 | 0．伺服器計時〔v1.1〕 | PR-2 最先上線，取得改版前的數據 | 只是 log，不影響行為。有問題就回退這個 PR |
 | 1．單篇正文先出現 | App 的正文預覽，API 不變。〔v1.1〕App 沒有遠端設定，所以預覽沒有開關，App 端的計時只在 debug build 出現 | 〔v1.1〕回退 PR-1 並出新 build。因此 A 上線前必須通過 A01 到 A05 |
 | 2．後端讀取與生成分開 | 新增建議的 Edge 開關 `MOMENT_CIRCLE_FAST_READ_ENABLED`，預設關閉。〔v1.1〕值設 `test` 只開測試帳號，`true` 開給所有人。先驗證純讀取，再讓新版的一般請求帶 `readVersion: 2` | 關閉開關後，正式開啟回到原模式，純讀取回「不支援」。禁止把純讀取轉給會生成內容的舊流程 |
-| 3．先開快取，再開預讀 | 〔v1.1〕由伺服器回應中的 `features.feedCache`、`features.feedPrefetch` 控制。兩個對應的 Edge 環境變數先設成 `test`，再改成 `true` | 〔v1.1〕由 Eric 改 Edge 環境變數就能停用，不必出 App build。App 收到 `false` 時清空快取、停止預讀 |
+| 3．先開快取，再開預讀 | 〔v1.1〕由伺服器回應中的 `features.feedCache`、`features.feedPrefetch` 控制。兩個對應的 Edge 環境變數先設成 `test`。〔2026-12-14 決定〕第 8 節四項速度目標都達標（20 次至少 19 次），而且沒有觸發下方的停止條件，就改成 `true` 開給所有人 | 〔v1.1〕由 Eric 改 Edge 環境變數就能停用，不必出 App build。App 收到 `false` 時清空快取、停止預讀 |
 | 4．按需要預先準備內容 | 只有空頁比例或新鮮度沒有改善時，才啟用第 4.5 節，並單獨監測費用 | 停用新增的排程或抽卡後補文，保留已有的貼文和一般讀取 |
 
 **停止擴大的條件**　只要發現以下任一情況，就立即停用受影響的優化：跨帳號顯示內容、已靜音的內容重新出現、純讀取觸發模型、留言重複送出、繞過額度或既有權限。〔v1.1〕每百次開啟排入背景的生成次數明顯低於改版前時，也要停用。如果空頁變多或費用異常，先依工作種類對照紀錄，分開檢查排程、生成上限與快取命中率。
@@ -433,9 +437,9 @@ bash tools/ci/edge-contract-tests.sh
 | PR-4 | B 的 App 端：送 `readVersion: 2`、依 `refreshAfterMs` 補查一次、留言區重試的模式 | R2（Edge 格式的 App 端） | PR-3（App 對舊後端仍相容） | B06、B07、B09 的 App 部分，C04 | App build，再由 Eric 開伺服器開關 |
 | PR-5 | C 的記憶體快取，以及快取命中時「每次進入都要有一次正式開啟」 | R2（使用者資料、跨帳號、AI 觸發頻率） | PR-4 | C01、C03、C05，C06 的快取部分 | App build，`MOMENT_CIRCLE_FEED_CACHE` 先設 `test` |
 | PR-6 | C 的圖鑑預讀；預讀提供首屏時，同樣補送正式開啟 | R2（AI 觸發頻率） | PR-5 | C02，C06 的預讀部分 | App build，`MOMENT_CIRCLE_FEED_PREFETCH` 先設 `test` |
-| PR-7（選做） | 第 4.5 節的排程補內容 | R3（migration、驗證、AI 成本） | PR-3 | 排程入口拒絕沒帶密鑰的請求、沒有缺口時不呼叫模型、與使用者觸發共用認領 | 目標 migration（不用 `db push`）、Eric 設定密鑰、Edge 部署 |
-| PR-8（選做） | 測試帳號計時浮層：伺服器只對測試帳號回 `features.timingOverlay`，App 顯示計時 | R2（Edge 格式） | PR-3 | 非測試帳號完全看不到 | App build 與 Edge 部署 |
+| PR-7 | 第 4.5 節的排程補內容 | R3（migration、驗證、AI 成本） | PR-3 | 排程入口拒絕沒帶密鑰的請求、沒有缺口時不呼叫模型、與使用者觸發共用認領 | 目標 migration（不用 `db push`）、Eric 設定密鑰、Edge 部署 |
+| PR-8 | 測試帳號計時浮層：伺服器只對測試帳號回 `features.timingOverlay`，App 顯示計時 | R2（Edge 格式） | PR-3 | 非測試帳號完全看不到 | App build 與 Edge 部署 |
 
-**順序**：PR-2 與 PR-1 可以平行進行，接著依序是 PR-3、PR-4、PR-5、PR-6。PR-7 和 PR-8 等量測結果出來再決定要不要做。
+**順序**：PR-2 與 PR-1 可以平行進行，接著依序是 PR-3、PR-4、PR-5、PR-6。PR-7 和 PR-8 已排入計畫，等 PR-1 到 PR-6 上線後再做（2026-12-14 決定）。規格文件自己一個 PR，PR-2 另開分支 `claude/circle-feed-timing-logs`。
 
 **審查包**：每個 PR 的審查包從第一輪就寫明通過標準，也就是原本的問題已修好、沒有任何地方比 `main` 更差，並且最多提出三個具體問題。
