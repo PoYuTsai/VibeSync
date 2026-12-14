@@ -4,13 +4,14 @@
 //   `practice_circle_timing`：各段毫秒、這一頁的筆數、生成結果的代碼與次數、這是 isolate 的第幾個
 //   請求（1＝冷啟動後第一個）、伺服器自己產生的請求碼。回應送出後的背景補串完成時另記一行
 //   `practice_circle_background_timing`，用同一個請求碼對得起來。
-// - 只是旁觀：不改回應，也不改任何讀寫的順序、期限與停止狀態。
+// - 只是旁觀：不改回應，也不改任何讀寫的順序、期限與停止狀態。讀時鐘失敗就不記那一段，寫 log
+//   失敗就略過（試著記一行警告），原本工作的結果與例外原封不動（主審第 1 輪 P2-1）。
 // - 不記原文、帳號 ID、貼文鍵、網址與權杖：段名與欄位都是這裡固定的字，生成結果只記代碼與次數
 //   （不是固定格式的代碼一律記成 `other`）。
 // - 平行跑的段各自計時，不能直接相加；`totalMs` 才是整個請求在生活圈裡的時間。isolate 啟動
 //   （載入模組）的時間發生在第一個請求進來之前，不在這些數字裡。
 import type { CircleGenerationReport } from "./circle_generate.ts";
-import { logInfo } from "./logger.ts";
+import { logInfo, logWarn } from "./logger.ts";
 
 /** handler 在進生活圈之前量的（`handler.ts`）。 */
 export interface CircleRequestTiming {
@@ -78,12 +79,12 @@ export interface CircleTimer {
    * 這次呼叫裡同步啟動，同步丟的例外照原樣同步丟出。同一段量兩次，以後面那次為準。
    */
   time<T>(segment: CircleTimingSegment, work: () => Promise<T>): Promise<T>;
-  /** 量一段同步工作。 */
+  /** 量一段同步工作；結果與例外原封不動。 */
   timeSync<T>(segment: CircleTimingSegment, work: () => T): T;
   /** 記這個請求的情境；後記的蓋過先記的同名欄位。 */
   note(fields: CircleTimingNote): void;
-  /** 從開始到現在的毫秒（整數）。 */
-  elapsedMs(): number;
+  /** 從開始到現在的毫秒（整數）；時鐘讀不到時是 null。 */
+  elapsedMs(): number | null;
   /** 量好的各段（整數毫秒）。 */
   segments(): Partial<Record<CircleTimingSegment, number>>;
   notes(): CircleTimingNote;
@@ -105,47 +106,67 @@ export function newCircleTimer(opts: {
   rid?: string;
 } = {}): CircleTimer {
   const clock = opts.clock ?? (() => performance.now());
+  /** 讀時鐘；丟例外或讀到的不是有限的數字就當作沒讀到，不往外丟（P2-1）。 */
+  const read = (): number | null => {
+    try {
+      const at = clock();
+      return Number.isFinite(at) ? at : null;
+    } catch {
+      return null;
+    }
+  };
   const rid = opts.rid ?? newCircleRequestId();
-  const startedAt = clock();
+  const startedAt = read();
   const segments: Partial<Record<CircleTimingSegment, number>> = {};
   let notes: CircleTimingNote = {};
+  /** 記一段；開始或結束有一邊沒讀到就不記。不丟例外，所以蓋不掉工作的結果或例外。 */
+  const record = (segment: CircleTimingSegment, at: number | null) => {
+    const end = read();
+    if (at !== null && end !== null) segments[segment] = wholeMs(end - at);
+  };
   return {
     rid,
     time<T>(
       segment: CircleTimingSegment,
       work: () => Promise<T>,
     ): Promise<T> {
-      const at = clock();
+      const at = read();
       let pending: Promise<T>;
       try {
         pending = work();
       } catch (e) {
-        segments[segment] = wholeMs(clock() - at);
+        record(segment, at);
         throw e;
       }
+      // 成功與失敗都接住再原樣交回：工作 reject 時不會多出沒人接的 promise。
       return Promise.resolve(pending).then(
         (value) => {
-          segments[segment] = wholeMs(clock() - at);
+          record(segment, at);
           return value;
         },
         (error) => {
-          segments[segment] = wholeMs(clock() - at);
+          record(segment, at);
           throw error;
         },
       );
     },
     timeSync(segment, work) {
-      const at = clock();
+      const at = read();
       try {
         return work();
       } finally {
-        segments[segment] = wholeMs(clock() - at);
+        record(segment, at);
       }
     },
     note(fields) {
       notes = { ...notes, ...fields };
     },
-    elapsedMs: () => wholeMs(clock() - startedAt),
+    elapsedMs() {
+      const end = read();
+      return startedAt !== null && end !== null
+        ? wholeMs(end - startedAt)
+        : null;
+    },
     segments: () => ({ ...segments }),
     notes: () => ({ ...notes }),
   };
@@ -168,47 +189,76 @@ export function circleOutcomeCounts(
 /** 動態與串詳情在 log 裡的名字。 */
 export type CircleTimedMode = "feed" | "thread";
 
-/** 每個請求的那一行（`practice_circle_timing`），錯誤與提早回的也記。 */
+type CircleTimingLine =
+  | "practice_circle_timing"
+  | "practice_circle_background_timing";
+
+/** 計時那一行寫不出來：試著記一行警告（只記是哪一種行），連警告也寫不出來就算了（P2-1）。 */
+function timingLogFailed(line: CircleTimingLine): void {
+  try {
+    logWarn("practice_circle_timing_log_failed", { line });
+  } catch {
+    // 只是旁觀：寫不出來也不影響回應與背景工作。
+  }
+}
+
+/**
+ * 每個請求的那一行（`practice_circle_timing`），錯誤與提早回的也記。寫不出來就略過，不往外丟
+ * （P2-1）；時鐘讀不到時不帶 `totalMs`。
+ */
 export function logCircleTiming(opts: {
   timer: CircleTimer;
   mode: CircleTimedMode;
   status: number;
   timing?: CircleRequestTiming;
 }): void {
-  const { timer, timing } = opts;
-  logInfo("practice_circle_timing", {
-    rid: timer.rid,
-    mode: opts.mode,
-    status: opts.status,
-    ...(timing
-      ? {
-        isolateRequest: timing.isolateRequest,
-        cold: timing.isolateRequest === 1,
-        authMs: wholeMs(timing.authMs),
-        preMs: wholeMs(timing.preMs),
-      }
-      : {}),
-    totalMs: timer.elapsedMs(),
-    ms: timer.segments(),
-    ...timer.notes(),
-  });
+  try {
+    const { timer, timing } = opts;
+    const totalMs = timer.elapsedMs();
+    logInfo("practice_circle_timing", {
+      rid: timer.rid,
+      mode: opts.mode,
+      status: opts.status,
+      ...(timing
+        ? {
+          isolateRequest: timing.isolateRequest,
+          cold: timing.isolateRequest === 1,
+          authMs: wholeMs(timing.authMs),
+          preMs: wholeMs(timing.preMs),
+        }
+        : {}),
+      ...(totalMs !== null ? { totalMs } : {}),
+      ms: timer.segments(),
+      ...timer.notes(),
+    });
+  } catch {
+    timingLogFailed("practice_circle_timing");
+  }
 }
 
-/** 背景補串完成時的那一行（`practice_circle_background_timing`）。 */
+/**
+ * 背景補串完成時的那一行（`practice_circle_background_timing`）。寫不出來就略過，不往外丟，
+ * 也不會變成「補串失敗」（P2-1）；時鐘讀不到時不帶 `totalMs`。
+ */
 export function logCircleBackgroundTiming(opts: {
-  rid: string;
+  /** 排背景時建的計時器（跟請求同一個請求碼）。 */
+  timer: CircleTimer;
   mode: CircleTimedMode;
   /** 交給背景的串數。 */
   targets: number;
-  ms: number;
   report: CircleGenerationReport;
 }): void {
-  logInfo("practice_circle_background_timing", {
-    rid: opts.rid,
-    mode: opts.mode,
-    targets: opts.targets,
-    totalMs: wholeMs(opts.ms),
-    threadGen: circleOutcomeCounts(opts.report),
-    fuseBlown: opts.report.fuseBlown,
-  });
+  try {
+    const totalMs = opts.timer.elapsedMs();
+    logInfo("practice_circle_background_timing", {
+      rid: opts.timer.rid,
+      mode: opts.mode,
+      targets: opts.targets,
+      ...(totalMs !== null ? { totalMs } : {}),
+      threadGen: circleOutcomeCounts(opts.report),
+      fuseBlown: opts.report.fuseBlown,
+    });
+  } catch {
+    timingLogFailed("practice_circle_background_timing");
+  }
 }

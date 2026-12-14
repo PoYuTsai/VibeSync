@@ -7400,6 +7400,53 @@ Deno.test("計時 log：工作交給計時器才啟動（同一個同步步驟�
   assert("likes" in timer.segments());
 });
 
+Deno.test("計時 log：時鐘丟例外或讀到的不是數字時，那一段不記；工作的結果與例外原封不動，也不多出沒人接的 rejected promise（主審第 1 輪 P2-1）", async () => {
+  const down = (): number => {
+    throw new Error("clock down");
+  };
+  // 一開始就讀不到：照樣建得起來；結果與例外照原樣交回，什麼都不記，總時間是 null。
+  for (const clock of [down, () => Number.NaN]) {
+    const timer = newCircleTimer({ clock });
+    assertEquals(await timer.time("threads", () => Promise.resolve(7)), 7);
+    await assertRejects(
+      () => timer.time("likes", () => Promise.reject(new Error("boom"))),
+      Error,
+      "boom",
+    );
+    assertEquals(timer.timeSync("assemble", () => "ok"), "ok");
+    assertThrows(
+      () =>
+        timer.timeSync("assemble", () => {
+          throw new Error("sync boom");
+        }),
+      Error,
+      "sync boom",
+    );
+    assertEquals(timer.segments(), {});
+    assertEquals(timer.elapsedMs(), null);
+  }
+  // 開始讀得到、結束才讀不到：結束時的失敗蓋不掉結果或例外。
+  let reads = 0;
+  const flaky = newCircleTimer({
+    clock: () => {
+      reads += 1;
+      if (reads > 2) throw new Error("clock down");
+      return reads;
+    },
+  });
+  assertEquals(
+    await flaky.time("threads", () => Promise.resolve("value")),
+    "value",
+  );
+  await assertRejects(
+    () => flaky.time("likes", () => Promise.reject(new Error("boom"))),
+    Error,
+    "boom",
+  );
+  assertEquals(flaky.timeSync("assemble", () => "ok"), "ok");
+  assertEquals(flaky.segments(), {});
+});
+
 Deno.test("計時 log：生成結果只留代碼與次數，貼文鍵不記；不是固定格式的代碼一律記成 other", () => {
   assertEquals(
     circleOutcomeCounts({
@@ -7609,6 +7656,85 @@ Deno.test("計時 log：錯誤與提早回的請求也記一行（帶狀態碼�
   );
   const followingMs = eventsOf(following, "practice_circle_timing")[0].ms as Row;
   assert(!("candidates" in followingMs) && !("postFill" in followingMs));
+});
+
+/** 跑一次，寫計時那兩種行時 console.log 會丟例外（故障注入）；其他行照收。 */
+async function withBrokenTimingLog<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
+  const log = console.log;
+  const warn = console.warn;
+  console.log = (line: string) => {
+    const text = String(line);
+    if (
+      text.includes('"practice_circle_timing"') ||
+      text.includes('"practice_circle_background_timing"')
+    ) {
+      throw new Error("log down");
+    }
+    lines.push(text);
+  };
+  console.warn = (line: string) => lines.push(String(line));
+  try {
+    return { result: await run(), lines };
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+}
+
+Deno.test("計時 log：寫計時 log 失敗時，回應跟寫得出來時一樣（200 與 400 照回）；背景補串照樣補完，不會記成補串失敗；只多一行不帶內容的警告（主審第 1 輪 P2-1）", async () => {
+  // 動態：跟 log 寫得出來時一模一樣。
+  const { result: normal } = await withLogs(() =>
+    call("practice_circle_feed", {}, BASIC)
+  );
+  const { result: broken, lines } = await withBrokenTimingLog(() =>
+    call("practice_circle_feed", {}, BASIC)
+  );
+  assertEquals(broken.status, 200);
+  assertEquals(broken.json, normal.json);
+  assertEquals(eventsOf(lines, "practice_circle_timing_log_failed"), [{
+    level: "warn",
+    event: "practice_circle_timing_log_failed",
+    line: "practice_circle_timing",
+  }]);
+  // 貼文鍵格式不對：照樣回 400。
+  const { result: bad } = await withBrokenTimingLog(() =>
+    call("practice_circle_thread", { postKey: "nope" }, BASIC)
+  );
+  assertEquals([bad.status, bad.json], [400, { error: "invalid_post_key" }]);
+  // 串詳情的長串交給背景：背景那一行寫不出來，排程器收到的工作照樣成功結束。
+  const tasks: Promise<void>[] = [];
+  const { result: thread, lines: threadLines } = await withBrokenTimingLog(
+    async () => {
+      const res = await call(
+        "practice_circle_thread",
+        { postKey: String(V11_ROW.post_key) },
+        { circlePosts: [V11_ROW], herPosts: [], generation: true },
+        (supabase) => ({
+          generation: generationDeps(supabase, generationModel(), {
+            timeBudget: undefined,
+          }),
+          requestDeadlineMs: 2_000,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await Promise.all(tasks);
+      return res;
+    },
+  );
+  assertEquals(thread.status, 200);
+  assertEquals(tasks.length, 1, "照樣排了背景");
+  const failed = eventsOf(threadLines, "practice_circle_timing_log_failed");
+  assertEquals(failed.map((l) => l.line), [
+    "practice_circle_timing",
+    "practice_circle_background_timing",
+  ]);
+  assertEquals(
+    eventsOf(threadLines, "practice_circle_background_threads_failed"),
+    [],
+  );
 });
 
 Deno.test("計時 log：按讚、留言、回報、活動頁與個人頁不記", async () => {

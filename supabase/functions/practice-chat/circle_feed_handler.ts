@@ -769,7 +769,8 @@ function scheduleBackgroundThreads(
   if (!deps.generation || targets.length === 0 || stop.blown) return false;
   const schedule = backgroundScheduler(deps);
   if (!schedule) return false;
-  const startedAt = performance.now();
+  // 補完時那一行的計時（跟請求同一個請求碼）；讀時鐘或寫 log 失敗都不影響補串（P2-1）。
+  const timer = newCircleTimer({ rid: trace.rid });
   const task = fillCircleThreads({
     deps: deps.generation,
     targets,
@@ -779,9 +780,9 @@ function scheduleBackgroundThreads(
     stop,
   }).then((report) => {
     logCircleBackgroundTiming({
-      ...trace,
+      timer,
+      mode: trace.mode,
       targets: targets.length,
-      ms: performance.now() - startedAt,
       report,
     });
   }).catch((e) => {
@@ -921,7 +922,8 @@ export async function handlePracticeCircle(
 ): Promise<CircleHandlerResult> {
   const timer = newCircleTimer();
   const result = await dispatchCircle(args, timer);
-  // 動態與串詳情每個請求記一行計時（錯誤與提早回的也記）；其他 mode 不記。
+  // 動態與串詳情每個請求記一行計時（錯誤與提早回的也記）；其他 mode 不記。寫不出來不影響回應
+  // （logCircleTiming 自己接住，P2-1）。
   const timed: CircleTimedMode | null = args.mode === "practice_circle_feed"
     ? "feed"
     : args.mode === "practice_circle_thread"
