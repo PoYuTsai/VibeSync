@@ -7327,23 +7327,24 @@ function assertTimingShape(
 
 Deno.test("計時 log：計時器用注入的時鐘量各段（四捨五入成整數毫秒）；丟例外的段也記，同一段以後面那次為準；情境欄位後記的蓋過先記的", async () => {
   let t = 100;
-  /** 下一個 microtask 才把時鐘往前撥：工作交進計時器之後才花時間。 */
+  /** 下一個 microtask 才把時鐘往前撥（非同步的部分）。 */
   const spend = async (ms: number) => {
     await Promise.resolve();
     t += ms;
   };
   const timer = newCircleTimer({ clock: () => t, rid: "0123456789ab" });
-  assertEquals(await timer.time("threads", spend(12.4).then(() => 7)), 7);
+  assertEquals(await timer.time("threads", () => spend(12.4).then(() => 7)), 7);
   await assertRejects(() =>
     timer.time(
       "likes",
-      spend(3.6).then(() => {
-        throw new Error("boom");
-      }),
+      () =>
+        spend(3.6).then(() => {
+          throw new Error("boom");
+        }),
     )
   );
   assertEquals(timer.timeSync("assemble", () => (t += 2.4, "ok")), "ok");
-  await timer.time("threads", spend(1));
+  await timer.time("threads", () => spend(1));
   timer.note({ tab: "for_you", items: 3 });
   timer.note({ items: 5, background: false });
   assertEquals(timer.rid, "0123456789ab");
@@ -7354,6 +7355,49 @@ Deno.test("計時 log：計時器用注入的時鐘量各段（四捨五入成�
   const a = newCircleTimer().rid;
   const b = newCircleTimer().rid;
   assert(/^[0-9a-f]{12}$/.test(a) && /^[0-9a-f]{12}$/.test(b) && a !== b);
+});
+
+Deno.test("計時 log：工作交給計時器才啟動（同一個同步步驟裡）；平行段的外層從建立各項工作之前開始算，建立時的同步耗時也在裡面，至少跟裡面每一段一樣長（主審第 1 輪 P2-2）", async () => {
+  let t = 0;
+  const timer = newCircleTimer({ clock: () => t });
+  let started = false;
+  const outer = timer.time("phase1", () =>
+    Promise.all([
+      // 建立工作時同步花 3 毫秒。
+      timer.time("herPosts", () => {
+        started = true;
+        t += 3;
+        return Promise.resolve("a");
+      }),
+      // async 函式第一個 await 之前同步花 8 毫秒，之後再花 1 毫秒。
+      timer.time("userState", async () => {
+        t += 8;
+        await Promise.resolve();
+        t += 1;
+        return "b";
+      }),
+    ]));
+  assert(started, "交給計時器的當下就啟動，平行度不變");
+  assertEquals(await outer, ["a", "b"]);
+  const ms = timer.segments();
+  assertEquals(ms.phase1, 12, "外層含兩項工作建立時的同步耗時");
+  assertEquals(ms.userState, 9, "從啟動前開始算");
+  assert((ms.herPosts ?? 0) >= 3, "含它自己建立時的 3 毫秒");
+  for (const segment of ["herPosts", "userState"] as const) {
+    assert(
+      (ms.phase1 ?? 0) >= (ms[segment] ?? Infinity),
+      `phase1 ≥ ${segment}`,
+    );
+  }
+  // 工作同步丟的例外照原樣同步丟出（跟交給計時器之前一樣），那一段也記。
+  const boom = new Error("sync boom");
+  const thrown = assertThrows(() =>
+    timer.time("likes", () => {
+      throw boom;
+    })
+  );
+  assertEquals(thrown, boom);
+  assert("likes" in timer.segments());
 });
 
 Deno.test("計時 log：生成結果只留代碼與次數，貼文鍵不記；不是固定格式的代碼一律記成 other", () => {
@@ -7417,6 +7461,10 @@ Deno.test("計時 log：動態每個請求記一行（各段毫秒、筆數、�
   ]);
   const ms = timing.ms as Record<string, number>;
   assert((timing.totalMs as number) >= ms.phase1, "整段至少跟第一段一樣長");
+  // 平行段的外層至少跟裡面每一段一樣長（P2-2；單調時鐘下每次都成立）。
+  for (const segment of ["herPosts", "postFill", "userState"]) {
+    assert(ms.phase1 >= ms[segment], `phase1 ≥ ${segment}`);
+  }
   assert("committed" in (timing.postGen as Row), "請求內補了貼文");
   assert("committed" in (timing.threadGen as Row), "請求內補了串");
   // 直接叫生活圈（沒有經過 handler）：沒有身分驗證與冷啟動的欄位。
@@ -7472,6 +7520,11 @@ Deno.test("計時 log：串詳情也記一行（找貼文、請求內補串、�
   assertEquals(timing.threadGen, { deadline: 1 });
   assertEquals([timing.background, timing.fuseBlown], [true, false]);
   assertEquals(timing.comments, res.json.comments.length);
+  // 一起讀的外層至少跟裡面每一段一樣長（P2-2）。
+  const threadMs = timing.ms as Record<string, number>;
+  for (const segment of ["threads", "userState"]) {
+    assert(threadMs.reads >= threadMs[segment], `reads ≥ ${segment}`);
+  }
 
   const [background] = eventsOf(lines, "practice_circle_background_timing");
   assertTimingShape(background, BACKGROUND_TIMING_KEYS, forbidden, "背景");

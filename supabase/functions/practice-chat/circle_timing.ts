@@ -72,11 +72,12 @@ export interface CircleTimer {
   /** 伺服器自己產生的請求碼（隨機，跟帳號無關）。 */
   readonly rid: string;
   /**
-   * 量一段非同步工作，從交進來到結束（丟例外也記）。工作在同一個同步步驟裡建立再交進來
-   * （`time("x", work())`），少算的只有它第一個 await 之前的同步部分。同一段量兩次，以後面那次
-   * 為準。
+   * 量一段非同步工作：先讀開始時間，再呼叫 `work` 啟動它，量到它結束（丟例外也記）。平行的段在
+   * 外層再包一層（`time("phase1", () => Promise.all([...]))`），外層就從建立各項工作之前開始算，
+   * 建立工作時的同步耗時也在裡面，所以至少跟裡面每一段一樣長（主審第 1 輪 P2-2）。`work` 在
+   * 這次呼叫裡同步啟動，同步丟的例外照原樣同步丟出。同一段量兩次，以後面那次為準。
    */
-  time<T>(segment: CircleTimingSegment, work: Promise<T>): Promise<T>;
+  time<T>(segment: CircleTimingSegment, work: () => Promise<T>): Promise<T>;
   /** 量一段同步工作。 */
   timeSync<T>(segment: CircleTimingSegment, work: () => T): T;
   /** 記這個請求的情境；後記的蓋過先記的同名欄位。 */
@@ -110,13 +111,28 @@ export function newCircleTimer(opts: {
   let notes: CircleTimingNote = {};
   return {
     rid,
-    async time(segment, work) {
+    time<T>(
+      segment: CircleTimingSegment,
+      work: () => Promise<T>,
+    ): Promise<T> {
       const at = clock();
+      let pending: Promise<T>;
       try {
-        return await work;
-      } finally {
+        pending = work();
+      } catch (e) {
         segments[segment] = wholeMs(clock() - at);
+        throw e;
       }
+      return Promise.resolve(pending).then(
+        (value) => {
+          segments[segment] = wholeMs(clock() - at);
+          return value;
+        },
+        (error) => {
+          segments[segment] = wholeMs(clock() - at);
+          throw error;
+        },
+      );
     },
     timeSync(segment, work) {
       const at = clock();
