@@ -51,6 +51,7 @@ import {
   type CircleHandlerSupabase,
   handlePracticeCircle,
   isCircleMode,
+  isCircleReadMode,
 } from "./circle_feed_handler.ts";
 import { parseCircleGenerationConfig } from "./circle_generate.ts";
 import { CIRCLE_REPLY_GEN_ENV } from "./circle_reply_gen.ts";
@@ -327,6 +328,18 @@ function circleReportsFlagOn(
   getEnv: (name: string) => string | undefined,
 ): boolean {
   return (getEnv("MOMENT_CIRCLE_REPORTS_ENABLED") ?? "") === "true";
+}
+
+/**
+ * 生活圈新版讀取的開關（「她們的動態」載入優化 PR-3）：`MOMENT_CIRCLE_FAST_READ_ENABLED`，以及新版回應
+ * 的 `features.feedCache`、`features.feedPrefetch`（`MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH`）。
+ * 要嚴格是 "true"（所有人）或 "test"（只有測試帳號）；其他值都是關（同 reply-style 的寫法）。
+ */
+function circleTieredFlagOn(
+  value: string | undefined,
+  accountIsTest: boolean,
+): boolean {
+  return value === "true" || (value === "test" && accountIsTest);
 }
 
 /**
@@ -2736,11 +2749,19 @@ export function createPracticeChatHandler(
       (rawBody.mode !== "practice_circle_report" ||
         circleReportsFlagOn(deps.getEnv)) &&
       (rawBody.mode !== "practice_circle_activity" ||
-        circleRepliesFlagOn(deps.getEnv))
+        circleRepliesFlagOn(deps.getEnv)) &&
+      // 兩個純讀取的 mode（載入優化 PR-3）只在新版讀取的開關對這個帳號開著時進來；關著時照舊走後面
+      // 的驗證，回 400 invalid_mode，跟還沒有這兩個 mode 時逐位元組一樣（不會改走會生成內容的流程）。
+      (!isCircleReadMode(rawBody.mode) ||
+        circleTieredFlagOn(
+          deps.getEnv("MOMENT_CIRCLE_FAST_READ_ENABLED"),
+          TEST_EMAILS.includes(user.email || ""),
+        ))
     ) {
       // 生活圈（PR-4c）：唯讀＋有界補生成。旗標不是 "true" 時完全不進這裡，
       // 這幾個 mode 照舊走後面的路徑（既有行為逐位元組不變）。
       const circleConfig = parseCircleGenerationConfig(deps.getEnv);
+      const circleAccountIsTest = TEST_EMAILS.includes(user.email || "");
       const circleDeepSeekKey = deps.getEnv("DEEPSEEK_API_KEY") ?? "";
       const circleSupabaseUrl = deps.getEnv("SUPABASE_URL") ?? "";
       const circleSupabase = supabase as unknown as CircleHandlerSupabase;
@@ -2801,6 +2822,20 @@ export function createPracticeChatHandler(
                 deps.getEnv("PRACTICE_REPLY_STYLE_ENABLED") === "true",
             }
             : null,
+          // 新版讀取（載入優化 PR-3）："true" 是所有人、"test" 是測試帳號；關著時帶版本的請求照舊流程。
+          fastReadEnabled: circleTieredFlagOn(
+            deps.getEnv("MOMENT_CIRCLE_FAST_READ_ENABLED"),
+            circleAccountIsTest,
+          ),
+          // 只出現在新版讀取的回應裡（App 的短期快取與圖鑑預讀，C 階段）。
+          feedCacheEnabled: circleTieredFlagOn(
+            deps.getEnv("MOMENT_CIRCLE_FEED_CACHE"),
+            circleAccountIsTest,
+          ),
+          feedPrefetchEnabled: circleTieredFlagOn(
+            deps.getEnv("MOMENT_CIRCLE_FEED_PREFETCH"),
+            circleAccountIsTest,
+          ),
           waitUntil: deps.waitUntil,
           storagePublicUrlBase: circleSupabaseUrl.length > 0
             ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
