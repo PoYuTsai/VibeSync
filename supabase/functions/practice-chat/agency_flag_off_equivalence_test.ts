@@ -131,6 +131,8 @@ const STANDARD_CLASSIFIER_ENV = "PRACTICE_STANDARD_AGENCY_CLASSIFIER";
 const SESSION_END_ENV = "PRACTICE_SESSION_END_SIGNAL";
 /** 大頭照／認識當天記憶修正旗標（harness 多枚舉的一維環境值）。 */
 const PHOTO_MEMORY_FIX_ENV = "PRACTICE_PHOTO_MEMORY_FIX";
+/** 新手 chat 邀約一致性旗標（2026-12-15；harness 多枚舉的一維環境值）。 */
+const PARTNER_INVITE_CONSISTENCY_ENV = "PRACTICE_PARTNER_INVITE_CONSISTENCY";
 const STYLE_ENV = "PRACTICE_REPLY_STYLE_ENABLED";
 const TEST_ACCOUNT = { id: "user-1", email: "vibesync.test@gmail.com" };
 
@@ -512,6 +514,7 @@ async function observableDigest(
   standardClassifierEnv?: string,
   sessionEndEnv?: string,
   photoMemoryFixEnv?: string,
+  partnerInviteConsistencyEnv?: string,
 ): Promise<ObservableDigest> {
   const fake = makeFake({
     ...c.options,
@@ -533,6 +536,9 @@ async function observableDigest(
       ...(photoMemoryFixEnv === undefined
         ? {}
         : { [PHOTO_MEMORY_FIX_ENV]: photoMemoryFixEnv }),
+      ...(partnerInviteConsistencyEnv === undefined
+        ? {}
+        : { [PARTNER_INVITE_CONSISTENCY_ENV]: partnerInviteConsistencyEnv }),
     },
   });
   const lines: string[] = [];
@@ -2370,6 +2376,103 @@ Deno.test({
       )).messages !==
         (await observableDigest(messagesSample, "true", TEST_ACCOUNT)).messages,
       "TEST_EMAILS 帳號 ＋ photoMemoryFix=test 必須生效（messages 要變）",
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "PRACTICE_PARTNER_INVITE_CONSISTENCY 未設／off／亂填時四面等價（含 agency on）；agency 未設或 shadow 時 true 也不得生效；兩支都開時只有新手 chat 案例會變、Response 不變",
+  ignore: PRINT_GOLDEN,
+  fn: async () => {
+    // 分面寫法同上一支（PRACTICE_PHOTO_MEMORY_FIX）。差別只在生效範圍：這支只改
+    // 新手 chat 的 prompt，所以兩支都開時 standard／game 的 chat 與所有
+    // hint／debrief 都必須逐位元組不變。
+    const withFlag = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      env: string | undefined,
+      user?: { id: string; email?: string | null },
+      probe?: RunProbe,
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        user,
+        probe,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        env,
+      );
+    const changed: string[] = [];
+    const messagesChanged: string[] = [];
+    for (const c of equivalenceCases()) {
+      const expected = parseGolden(c.name);
+      const agencyOn = await observableDigest(c, "true");
+      for (const env of ["off", "亂填"]) {
+        assertEquals(
+          await withFlag(c, undefined, env),
+          expected,
+          `${c.name} / partnerInviteConsistency=${env}`,
+        );
+        assertEquals(
+          await withFlag(c, "true", env),
+          agencyOn,
+          `${c.name} / agency=true ＋ partnerInviteConsistency=${env}`,
+        );
+      }
+      assertEquals(
+        await withFlag(c, undefined, "true"),
+        expected,
+        `${c.name} / agency 未設 ＋ partnerInviteConsistency=true`,
+      );
+      assertEquals(
+        await withFlag(c, "shadow", "true"),
+        await observableDigest(c, "shadow"),
+        `${c.name} / agency=shadow ＋ partnerInviteConsistency=true`,
+      );
+      const probe: RunProbe = { durationKeys: [] };
+      const on = await withFlag(c, "true", "true", undefined, probe);
+      assertEquals(on.response, agencyOn.response, `${c.name} / Response`);
+      const keyLogged = (probe.lines ?? []).some((line) =>
+        line.includes("practice_chat_succeeded") &&
+        line.includes('"partnerInviteConsistency":true')
+      );
+      if (digestLine(on) !== digestLine(agencyOn)) {
+        changed.push(c.name);
+        if (on.messages !== agencyOn.messages) messagesChanged.push(c.name);
+        // 生效的那一輪 telemetry 才有這個 key。
+        assert(
+          keyLogged,
+          `${c.name} 生效但 telemetry 沒有 partnerInviteConsistency`,
+        );
+      } else {
+        assert(!keyLogged, `${c.name} 沒生效卻記了 partnerInviteConsistency`);
+      }
+    }
+    assert(changed.length > 0, "兩支旗標都開時至少要有一個 chat 案例不同");
+    for (const name of changed) {
+      assert(name.startsWith("chat／beginner"), `只有新手 chat 會變：${name}`);
+    }
+    assert(
+      messagesChanged.length > 0,
+      "新手至少要有一案送給模型的 messages 真的變了",
+    );
+    // "test"：只有 TEST_EMAILS 帳號生效。
+    const sample = equivalenceCases().find((c) =>
+      messagesChanged.includes(c.name)
+    )!;
+    assertEquals(
+      await withFlag(sample, "true", "test"),
+      await observableDigest(sample, "true"),
+      "一般帳號 ＋ partnerInviteConsistency=test 不得生效",
+    );
+    assert(
+      (await withFlag(sample, "true", "test", TEST_ACCOUNT)).messages !==
+        (await observableDigest(sample, "true", TEST_ACCOUNT)).messages,
+      "TEST_EMAILS 帳號 ＋ partnerInviteConsistency=test 必須生效（messages 要變）",
     );
   },
 });

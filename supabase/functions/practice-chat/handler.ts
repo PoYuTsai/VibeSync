@@ -11,6 +11,7 @@
 //   PRACTICE_HINT_PREFETCH_ENABLED       true／其他＝關
 //   PRACTICE_MEMORY_SUMMARY_WRITE        true／其他＝關
 //   PRACTICE_SESSION_END_SIGNAL          true／其他＝關（Phase 5 WP5／WP6）
+//   PRACTICE_PARTNER_INVITE_CONSISTENCY  true／test／其他＝關（新手 chat；需 agency on）
 //
 // **PRACTICE_SESSION_END_SIGNAL 與 PRACTICE_STANDARD_AGENCY_CLASSIFIER 的相依
 // （Codex R1 P1-4）**：性冒犯階梯（`offense_ladder.ts`）的**分類器補記**在
@@ -2942,6 +2943,18 @@ export function createPracticeChatHandler(
     const photoMemoryFixOn = agencyMode === "on" &&
       (photoMemoryFixFlag === "true" ||
         (photoMemoryFixFlag === "test" && accountIsTest));
+    // PRACTICE_PARTNER_INVITE_CONSISTENCY（2026-12-15 Alice 真機：才聊兩句她就先約，
+    // 玩家接了又嫌他太快）：server-only 旗標。"true"＝全部；"test"＝只有
+    // TEST_EMAILS；其他＝關。只改新手 chat 的 prompt，而且跟 photoMemoryFix 一樣
+    // 只在 agency `on` 生效；其餘模式、agency off／shadow 設了也不生效，五面與
+    // 未設逐位元組相同。
+    const partnerInviteConsistencyFlag = deps.getEnv(
+      "PRACTICE_PARTNER_INVITE_CONSISTENCY",
+    );
+    const partnerInviteConsistencyOn = agencyMode === "on" &&
+      request.practiceMode === "beginner" &&
+      (partnerInviteConsistencyFlag === "true" ||
+        (partnerInviteConsistencyFlag === "test" && accountIsTest));
     // Phase 3.3 形狀實驗旋鈕：`off`（預設，與接線前逐字相同）／`truncate`。
     // 只有 agency 解析成 `on` 且這一輪真的介入時才會有效果，所以旗標
     // off／shadow 的行為與 telemetry 完全不受影響。
@@ -5646,6 +5659,9 @@ export function createPracticeChatHandler(
               }
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
+            ...(partnerInviteConsistencyOn
+              ? { partnerInviteConsistency: true }
+              : {}),
           }
           : {
             replyStyle: replyStyleEnabled,
@@ -6341,6 +6357,8 @@ export function createPracticeChatHandler(
       // PRACTICE_PHOTO_MEMORY_FIX 生效才有這個 key（未設／agency 沒開時整個 key
       // 不存在，flag-off golden 一個位元都不動）。
       ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
+      // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。
+      ...(partnerInviteConsistencyOn ? { partnerInviteConsistency: true } : {}),
       // Phase 2：delta cap 是否真的壓過這一輪的 heat／familiarity delta。
       // Codex round-2 P0-2：旗標 off 時這個 key **根本不存在**（不是 "none"）
       // ——`main` 的 telemetry 沒有它，填預設值等於旗標關著的 log 也多一個欄位。

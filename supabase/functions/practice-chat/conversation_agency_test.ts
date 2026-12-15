@@ -35,6 +35,7 @@ import {
 } from "./turn_response_plan.ts";
 import { buildRelationshipThreadRpcParams } from "./relationship_thread.ts";
 import { agencyProfileFor } from "./agency_profile.ts";
+import { hintAgencyCoachingFor } from "./agency_coaching.ts";
 import { GIRL_PROFILES } from "./practice_persona.ts";
 import type { PracticeTurn } from "./validate.ts";
 
@@ -2777,4 +2778,490 @@ Deno.test("Phase 4.5g：check_out 的結構後檢查——問句／多則／超�
     false,
   );
   assertEquals(checkOutStructuralViolation(null, "你在忙嗎"), false);
+});
+
+// ── 2026-12-15 實機：「V沒」句尾問句（bug-log 2026-12-15）──────────────────
+// Alice（輕鬆、新手）問「你吃飯沒」、玩家回「沒」。她那則沒有問號、沒有「嗎」，
+// 舊判準認不得，「沒」變成沒有前文的裸片段 → 強制格要她「只問一句」→ 她順著
+// 午餐場景問了「一起吃？」。
+Deno.test("2026-12-15 實機：她問「V沒」不帶問號也算問過；陳述句的「還沒／都沒有／今天沒有」不算", () => {
+  const asked = [
+    "嗨，剛忙完\n你吃飯沒",
+    "你吃飯沒",
+    "你吃飯了沒",
+    "下班沒",
+    "你到家沒有",
+    "到家了沒啊",
+    "吃飽沒😂",
+    "你吃飯沒～",
+    "睡了沒",
+    "剛忙完 你吃飯沒",
+  ];
+  const notAsked = [
+    "沒",
+    "沒有",
+    "還沒",
+    "也沒",
+    "都沒有",
+    "我也還沒",
+    "我還沒吃",
+    "我也還沒，剛忙完才發現餓了",
+    "今天沒有",
+    "最近沒",
+    "根本沒有",
+    "好像沒有",
+    "已經沒有",
+    "還好沒有",
+    "就是沒有",
+    "他沒",
+    "先這樣沒關係",
+    "那就沒有了",
+    "還沒耶",
+    "還沒啦",
+  ];
+  for (const text of asked) {
+    assert(aiAskedQuestion(text), `應判成她問過：${text}`);
+  }
+  for (const text of notAsked) {
+    assert(!aiAskedQuestion(text), `不該判成她問過：${text}`);
+  }
+  // 強制格的嚴格判準與是非問句判準刻意不跟：「V沒」沒有句尾標記，兩支都維持
+  // 原狀（強制格寧漏勿多；是非問句只認「嗎／吧／嘛」）。
+  for (
+    const text of [...asked, "你吃飯沒 你很忙嘛", "你吃飯沒～還是在忙呢😂"]
+  ) {
+    assertEquals(aiAskedQuestionStrict(text), false, `嚴格判準不變：${text}`);
+    assertEquals(
+      aiAskedYesNoQuestion(text),
+      false,
+      `是非問句判準不變：${text}`,
+    );
+  }
+  // check_out 後檢查吃寬鬆判準：收尾句夾一句「你吃飯沒」現在也算問句（之前判漏）。
+  const base = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const checkOut: AgencyApplication = {
+    ...base,
+    decision: { ...base.decision, forcedAct: "check_out" },
+  };
+  assertEquals(checkOutStructuralViolation(checkOut, "先忙了，你吃飯沒"), true);
+  assertEquals(
+    checkOutStructuralViolation(checkOut, "先忙了，我還沒吃"),
+    false,
+  );
+});
+
+Deno.test("2026-12-15 實機：玩家問「妳吃飯沒／下班沒／到家沒」是問句；「沒／還沒／我還沒」不是", () => {
+  const questions = [
+    "妳吃飯沒",
+    "下班沒",
+    "妳到家沒",
+    "妳到家了沒",
+    "吃飯沒😂",
+    "妳好 吃飯沒",
+  ];
+  for (const text of questions) {
+    assert(isQuestionTextTolerant(text), `應判成問句：${text}`);
+    assertEquals(utteranceShapeOf(text, false), "question", text);
+  }
+  for (
+    const text of ["沒", "還沒", "都沒", "今天沒有", "根本沒有", "沒有沒有"]
+  ) {
+    assert(!isQuestionTextTolerant(text), `不該判成問句：${text}`);
+  }
+  // 「我還沒」有第一人稱，照舊是分享；「吃飯沒 我剛下班」最後一個子句不是問句。
+  assert(!isQuestionTextTolerant("我還沒"));
+  assert(!isQuestionTextTolerant("吃飯沒 我剛下班"));
+  // 旗標 off 的 planner 吃的是 `isQuestionText`，那一支一字不動（golden 不變）。
+  for (const text of ["妳吃飯沒", "下班沒", "妳到家沒"]) {
+    assertEquals(isQuestionText(text), false, `isQuestionText 不變：${text}`);
+  }
+  // 端到端：她先打招呼、他問「妳吃飯沒」——是問句，不是要她追問的裸片段。
+  const decision = computeAgencyDecision({
+    turns: [u("你好"), a("嗨"), u("妳吃飯沒")],
+    situation: "neutral",
+    agencyMode: "on",
+    difficulty: "easy",
+    agencyProfile: agencyProfileFor("practice_girl_001"),
+  })!;
+  assertEquals(decision.decision.evidence.utteranceShape, "question");
+  assertEquals(decision.decision.forcedAct, null);
+  assertEquals(decision.applied, false);
+});
+
+Deno.test("2026-12-15 實機（報告驗收 01／02）：「你吃飯沒」「你吃飯沒？」「你吃飯了嗎」後面接「沒」，判斷一模一樣", () => {
+  const decide = (herText: string, reply: string) =>
+    computeAgencyDecision({
+      turns: [u("你好"), a(herText), u(reply)],
+      situation: "neutral",
+      agencyMode: "on",
+      difficulty: "easy",
+      agencyProfile: agencyProfileFor("practice_girl_001"),
+    })!;
+  // 01：實機原句——有效短答，不強制澄清，agency 不介入。
+  const real = decide("嗨，剛忙完\n你吃飯沒", "沒");
+  assertEquals(real.decision.evidence.utteranceShape, "answer_candidate");
+  assertEquals(real.decision.evidence.previousAiAskedQuestion, true);
+  assertEquals(real.decision.forcedAct, null);
+  assertEquals(real.applied, false);
+  // 02：帶問號、改用「嗎」都得出同一個判斷。唯一不同的是強制格用的嚴格判準
+  // （`aiQuestionedInLoop`）：有句尾標記的兩句是 true、「你吃飯沒」是 false——
+  // 那一支刻意不跟（寧漏勿多），而這一輪沒有欠債，它碰不到結果。
+  const judgment = (r: AgencyApplication) => ({
+    applied: r.applied,
+    decision: { ...r.decision, evidence: undefined },
+    shape: r.decision.evidence.utteranceShape,
+    unresolvedCount: r.decision.evidence.unresolvedCount,
+    previousAiAskedQuestion: r.decision.evidence.previousAiAskedQuestion,
+  });
+  for (const herText of ["嗨，剛忙完\n你吃飯沒？", "嗨，剛忙完\n你吃飯了嗎"]) {
+    const other = decide(herText, "沒");
+    assertEquals(judgment(other), judgment(real), herText);
+    assertEquals(other.decision.evidence.aiQuestionedInLoop, true, herText);
+  }
+  assertEquals(real.decision.evidence.aiQuestionedInLoop, false);
+  // 同一類口語的其他組合也一樣是有效短答。
+  for (
+    const [herText, reply] of [
+      ["嗨，剛忙完\n你吃飯沒", "還沒"],
+      ["嗨，剛忙完\n你吃飯沒", "剛吃完"],
+      ["你吃飯了沒", "剛吃完"],
+      ["下班沒", "快了"],
+      ["到家沒", "到了"],
+    ]
+  ) {
+    const result = decide(herText, reply);
+    assertEquals(
+      result.decision.evidence.utteranceShape,
+      "answer_candidate",
+      `${herText} → ${reply}`,
+    );
+    assertEquals(result.decision.forcedAct, null, `${herText} → ${reply}`);
+    assertEquals(result.applied, false, `${herText} → ${reply}`);
+  }
+});
+
+// #213 預審 P2：玩家那一側把「嗯沒有」「好久沒有」這類陳述句判成問句，會把未解
+// 片段的欠債與已讀階梯一起歸零（比 main 更糟）。收緊之後，下面每一句兩側都不算
+// 問句，而且序列的判斷逐格等於 main（數值是在 main `093d6ec` 上量的）。
+const MEI_STATEMENTS = [
+  "嗯沒有",
+  "哈哈沒有",
+  "哈哈沒",
+  "喔沒有",
+  "欸沒有",
+  "算了沒有",
+  "沒事沒有",
+  "對啊沒有",
+  "好吧沒有",
+  "結果沒有",
+  "好久沒有",
+  "很久沒有",
+  "之前沒有",
+  "感覺沒有",
+  "絕對沒有",
+  "台北沒有",
+  "這個沒有",
+  "女朋友沒有",
+  "跟你說沒有",
+  "所以沒",
+  "最近真的被工作淹沒",
+  "這附近常有貓出沒",
+  "他神出鬼沒",
+  "先忙 哈哈沒有",
+  "先忙了 快被工作淹沒",
+];
+
+Deno.test("#213 預審 P2：「嗯沒有／好久沒有／結果沒有」這類陳述句兩側都不算問句；「沒有」結尾要有你／妳才算", () => {
+  for (const text of MEI_STATEMENTS) {
+    assert(!isQuestionTextTolerant(text), `玩家這句不是問句：${text}`);
+    assert(!aiAskedQuestion(text), `她這句不是問句：${text}`);
+  }
+  // 「沒有」結尾：有第二人稱才算；只有「沒」的寫法不需要。
+  for (const text of ["你吃飯了沒有", "你到家沒有", "妳去過沒有"]) {
+    assert(isQuestionTextTolerant(text), text);
+    assert(aiAskedQuestion(text), text);
+  }
+  assert(!isQuestionTextTolerant("到家沒有"));
+  assert(isQuestionTextTolerant("到家沒"));
+  // 團隊評測輸出裡她真的問過、main 判漏的那幾句，收緊之後照樣認得。
+  for (
+    const text of [
+      "你勒 吃飽沒",
+      "你吃了沒",
+      "下班了沒",
+      "五十音背完沒",
+      "機票買了沒",
+    ]
+  ) {
+    assert(aiAskedQuestion(text), text);
+  }
+  // check_out 後檢查：像樣的收尾句不再被當成問句。
+  const base = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const checkOut: AgencyApplication = {
+    ...base,
+    decision: { ...base.decision, forcedAct: "check_out" },
+  };
+  for (const reply of ["先忙 哈哈沒有", "先忙了 快被工作淹沒"]) {
+    assertEquals(checkOutStructuralViolation(checkOut, reply), false, reply);
+  }
+});
+
+Deno.test("#213 預審 P2：她追問之後玩家只回「嗯沒有」，欠債與已讀階梯逐格等於 main（不被當成問句歸零）", () => {
+  const loop = [
+    u("你好"),
+    a("嗨"),
+    u("韓國"),
+    a("韓國？怎麼突然講這個"),
+    u("東京"),
+    a("你到底在講什麼？"),
+  ];
+  const decide = (
+    turns: PracticeTurn[],
+    difficulty: "easy" | "normal" | "challenge",
+    agencyState: ConversationAgencyState | null = null,
+    isGame = false,
+  ) => {
+    const result = computeAgencyDecision({
+      turns,
+      situation: "neutral",
+      agencyMode: "on",
+      agencyState,
+      difficulty,
+      isGame,
+      agencyProfile: agencyProfileFor("practice_girl_001"),
+    })!;
+    return {
+      shape: result.decision.evidence.utteranceShape,
+      unresolved: result.decision.evidence.unresolvedCount,
+      policyMode: result.decision.policyMode,
+      forcedAct: result.decision.forcedAct,
+      set: result.decision.allowedActSetId,
+      applied: result.applied,
+    };
+  };
+  type Judgment = ReturnType<typeof decide>;
+  const persist: Judgment = {
+    shape: "answer_candidate",
+    unresolved: 2,
+    policyMode: "bounded",
+    forcedAct: null,
+    set: "answer_or_challenge_persist_v1",
+    applied: true,
+  };
+  assertEquals(decide([...loop, u("嗯沒有")], "normal"), persist);
+  assertEquals(decide([...loop, u("哈哈沒有")], "challenge"), persist);
+  // 下一輪他又丟一個詞，欠債接著累積，不是從 0 重來。
+  assertEquals(
+    decide([...loop, u("嗯沒有"), a("？？"), u("大阪")], "normal"),
+    { ...persist, unresolved: 3 },
+  );
+  // 她剛澄清過（分類器狀態）：照 main 強制指出他沒回答。
+  const clarified: ConversationAgencyState = {
+    version: 1,
+    lastCoherence: "disconnected",
+    unresolvedCount: 0,
+    priorChallengeIssued: false,
+    lastAgencyAct: null,
+    aiClarifiedLastTurn: true,
+  };
+  const forcedChallenge: Judgment = {
+    shape: "answer_candidate",
+    unresolved: 2,
+    policyMode: "forced",
+    forcedAct: "challenge_relevance",
+    set: "clarify_ignored_easy_v1",
+    applied: true,
+  };
+  assertEquals(
+    decide([...loop, u("嗯沒有")], "easy", clarified),
+    forcedChallenge,
+  );
+  // 她已經先去忙了（挑戰／Game 的階梯）：照 main 直接已讀，不重新叫模型。
+  const checkedOut: ConversationAgencyState = {
+    version: 1,
+    lastCoherence: "disconnected",
+    unresolvedCount: 0,
+    priorChallengeIssued: false,
+    lastAgencyAct: null,
+    checkedOut: true,
+    lowValueStreak: 3,
+  };
+  const readOnly: Judgment = {
+    shape: "bare_fragment",
+    unresolved: 3,
+    policyMode: "forced",
+    forcedAct: "read_only",
+    set: "read_only_v1",
+    applied: true,
+  };
+  const afterCheckOut = (reply: string) => [
+    ...loop,
+    u("大阪"),
+    a("我先去忙了"),
+    u(reply),
+  ];
+  assertEquals(
+    decide(afterCheckOut("哈哈沒有"), "challenge", checkedOut),
+    readOnly,
+  );
+  assertEquals(
+    decide(afterCheckOut("嗯沒有"), "normal", checkedOut, true),
+    readOnly,
+  );
+});
+
+Deno.test("#213：truncate 臂把第一則「V沒」問句當問句，跟「嗎」同一格；「好久沒」這類陳述照舊不動", () => {
+  const agency = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const tail = "\n我剛從那邊飛回來耶";
+  for (
+    const [mei, ma] of [
+      ["你吃飯沒", "你吃飯了嗎"],
+      ["你到家沒有😂", "你到家了嗎😂"],
+      ["你出門沒～", "你出門了嗎～"],
+    ]
+  ) {
+    assertEquals(truncateAgencyShape(mei + tail, agency), {
+      text: mei,
+      dropped: 1,
+    }, mei);
+    assertEquals(truncateAgencyShape(ma + tail, agency).dropped, 1, ma);
+  }
+  for (const first of ["好久沒", "嗯沒有", "我還沒", "結果沒有😂", "根本沒"]) {
+    assertEquals(truncateAgencyShape(first + tail, agency).dropped, 0, first);
+  }
+});
+
+// #213 主審第 1 輪（Codex，審 `241b460`，`BLOCKED`）擋的 P2：「沒有」當否定答句用
+// （前面是副詞或轉折：結果、絕對、那倒、就說），第一版會判成問句。四個情境逐格
+// 等於 main；兩個驗收案例照舊修好。
+Deno.test("#213 主審第 1 輪 P2：「結果沒有」「絕對沒有啊」「那倒沒有」「就說沒有啊」不算問句，四個情境逐格等於 main", () => {
+  for (
+    const text of [
+      "嗨，還以為今天放假，結果沒有",
+      "絕對沒有啊",
+      "那倒沒有，我先忙了",
+      "就說沒有啊",
+    ]
+  ) {
+    assert(!aiAskedQuestion(text), `她這句不是問句：${text}`);
+    assert(!isQuestionTextTolerant(text), `玩家這句不是問句：${text}`);
+  }
+  const decide = (
+    turns: PracticeTurn[],
+    difficulty: "easy" | "normal" | "challenge",
+    agencyState: ConversationAgencyState | null = null,
+    isGame = false,
+  ) => {
+    const result = computeAgencyDecision({
+      turns,
+      situation: "neutral",
+      agencyMode: "on",
+      agencyState,
+      difficulty,
+      isGame,
+      agencyProfile: agencyProfileFor("practice_girl_001"),
+    })!;
+    return {
+      shape: result.decision.evidence.utteranceShape,
+      unresolved: result.decision.evidence.unresolvedCount,
+      policyMode: result.decision.policyMode,
+      forcedAct: result.decision.forcedAct,
+      set: result.decision.allowedActSetId,
+      applied: result.applied,
+    };
+  };
+  // 1. 她陳述「結果沒有」、玩家丟「東京」：照 main 問清楚，不當成有效短答放過。
+  for (const difficulty of ["easy", "normal"] as const) {
+    assertEquals(
+      decide(
+        [u("你好"), a("嗨，還以為今天放假，結果沒有"), u("東京")],
+        difficulty,
+      ),
+      {
+        shape: "bare_fragment",
+        unresolved: 0,
+        policyMode: "forced",
+        forcedAct: "ask_intent",
+        set: "fragment_no_context_v1",
+        applied: true,
+      },
+      difficulty,
+    );
+  }
+  // 2. hint：她回「絕對沒有啊」不是在問，不加「你還沒回答她」。
+  const hintTurns = [
+    u("你好"),
+    a("嗨"),
+    u("韓國"),
+    a("韓國？怎麼突然講這個"),
+    u("妳偷笑齁"),
+    a("絕對沒有啊"),
+  ];
+  for (const difficulty of ["easy", "normal", "challenge"] as const) {
+    assertEquals(
+      hintAgencyCoachingFor(hintTurns, null, {
+        difficulty,
+        isGame: false,
+        profileId: "practice_girl_001",
+      }).kind,
+      "none",
+      difficulty,
+    );
+  }
+  // 3. check_out 後檢查：「那倒沒有，我先忙了」是合格的收尾句，不重試。
+  const base = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const checkOut: AgencyApplication = {
+    ...base,
+    decision: { ...base.decision, forcedAct: "check_out" },
+  };
+  assertEquals(
+    checkOutStructuralViolation(checkOut, "那倒沒有，我先忙了"),
+    false,
+  );
+  // 4. Game 已收尾，玩家「就說沒有啊」：照 main 維持已讀，不恢復模型生成。
+  const checkedOut: ConversationAgencyState = {
+    version: 1,
+    lastCoherence: "disconnected",
+    unresolvedCount: 0,
+    priorChallengeIssued: false,
+    lastAgencyAct: null,
+    checkedOut: true,
+    lowValueStreak: 3,
+  };
+  const loop = [
+    u("你好"),
+    a("嗨"),
+    u("韓國"),
+    a("韓國？怎麼突然講這個"),
+    u("東京"),
+    a("你到底在講什麼？"),
+  ];
+  assertEquals(
+    decide(
+      [...loop, u("大阪"), a("我先去忙了"), u("就說沒有啊")],
+      "normal",
+      checkedOut,
+      true,
+    ),
+    {
+      shape: "bare_fragment",
+      unresolved: 3,
+      policyMode: "forced",
+      forcedAct: "read_only",
+      set: "read_only_v1",
+      applied: true,
+    },
+  );
+  // 驗收案例照舊：她問「你吃飯沒」、玩家回「沒」是有效短答；玩家問「妳吃飯沒」
+  // 是問句，欠債歸零。
+  const accepted = decide(
+    [u("你好"), a("嗨，剛忙完\n你吃飯沒"), u("沒")],
+    "easy",
+  );
+  assertEquals(accepted.applied, false);
+  assertEquals(accepted.shape, "answer_candidate");
+  const asked = decide([...loop, u("妳吃飯沒")], "normal");
+  assertEquals(asked.shape, "question");
+  assertEquals(asked.unresolved, 0);
+  assertEquals(asked.applied, false);
 });

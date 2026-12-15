@@ -420,8 +420,80 @@ const EXPLANATION_RE = /(因為|意思是|就是說|是說)/u;
 const AI_QUESTION_RE =
   /[?？]|(嗎|呢|吧)\s*$|(哪|什麼|甚麼|怎樣|怎麼|為何|為什麼|幾點|幾歲|多少|是誰|誰啊|有沒有|要不要|好不好|可不可以)/mu;
 
-export function aiAskedQuestion(text: string): boolean {
+/** `AI_QUESTION_RE` 那一半：問號、句尾「嗎／呢／吧」或疑問詞（原判準，一字未改）。 */
+function hasAiQuestionMarker(text: string): boolean {
   return AI_QUESTION_RE.test(text.trim());
+}
+
+// ── 「V沒」句尾問句（2026-12-15 實機）────────────────────────────────────
+// 台灣口語最常見的問法之一是「你吃飯沒」「下班沒」「你到家沒有」——沒有問號、
+// 沒有「嗎」，也沒有疑問詞，所以上面兩支判準都認不得。實機：Alice 問「你吃飯
+// 沒」、玩家回「沒」，她那則被判成「沒在問」，「沒」就變成沒有前文的裸片段，
+// 強制格要她「只問一句」——她順著午餐場景問了「一起吃？」，才聊兩句就變成她
+// 先約（bug-log 2026-12-15）。
+//
+// 純句法：子句（以空白／標點切開、剝掉句尾裝飾）結尾是「沒」「沒有」，前面
+// 可以帶「了」，最後可以再帶「啊／呀／阿」，而且「沒」前面還有一個漢字
+// （「吃飯沒」的「飯」）。不判語意，只排除最常見的陳述句形狀：
+//   - 子句有第一人稱（「我也還沒」「我今天沒有」）；
+//   - 以「沒有」結尾卻沒有第二人稱（你／妳）：「嗯沒有」「好久沒有」「結果沒有」
+//     「台北沒有」在口語裡幾乎都是陳述或否認；「你吃飯了沒有」才是在問。只有
+//     「沒」的寫法（「吃飯沒」「下班了沒」）不需要第二人稱；
+//   - 「沒」緊接在副詞、連接詞、代名詞或語助詞後面：還沒、也沒、都沒、就沒、
+//     才沒、從沒、仍沒、是沒、但沒、說沒、他沒、你沒、有沒（「沒有沒有」連續
+//     否認也靠這一格擋）、嗯沒、哈哈沒、喔沒、欸沒……；
+//   - 「沒」是複合詞的後半：淹沒、出沒、沉沒、埋沒、覆沒、吞沒、隱沒、神出鬼沒；
+//   - 「沒」緊接在雙字副詞、連接詞或時間詞後面：根本沒、完全沒、好像沒有、
+//     已經沒有、還好沒有、之前沒、好久沒、結果沒、所以沒、今天沒、最近沒……
+// 漏判只是退回原本的行為。多判在她那一側大多是安全方向（見 `AI_QUESTION_RE`），
+// 但在玩家那一側不是：玩家一則被判成問句，就算他其實沒接上話，也會把「未解
+// 片段」的欠債與已讀階梯一起歸零（#213 預審 P2）。所以這一支寧可漏判。
+// 玩家那一側的「有沒／了沒／飽沒／完沒／好沒」本來就在 `QUESTION_RE` 裡，這一
+// 支補的是其餘的「V沒」。
+const MEI_QUESTION_TAIL_RE = /了?沒有?(?:啊|呀|阿)?$/u;
+const MEI_YOU_TAIL_RE = /沒有(?:啊|呀|阿)?$/u;
+const MEI_SECOND_PERSON_RE = /[你妳]/u;
+const MEI_QUESTION_CLAUSE_SPLIT_RE = /[\s。！!？?；;…，,、~～]+/u;
+const MEI_BLOCKED_PREV_CHAR_RE =
+  /[還也都就並又再不沒才從仍是但卻有說我你妳他她它哈嗯喔噢哦欸誒啊呀啦吧耶齁唉嘿呵嘛咧淹出沉埋覆吞隱鬼]$/u;
+const MEI_BLOCKED_PREV_WORD_RE =
+  /(根本|完全|從來|幾乎|好像|應該|大概|可能|其實|真的|當然|早就|一直|已經|目前|暫時|還好|幸好|好在|之前|以前|後來|當時|那時|好久|很久|結果|感覺|絕對|一樣|所以|然後|因為|但是|可是|不過|而且|今天|昨天|明天|現在|最近|剛剛|剛才|平常|平時|上次|那次|這次|早上|中午|下午|晚上|今晚|週末)$/u;
+const HAN_CHAR_END_RE = /\p{Script=Han}$/u;
+
+/** 單一子句（已剝掉句尾裝飾）是不是「V沒」問句。 */
+function isMeiTagQuestionClause(clause: string): boolean {
+  if (!MEI_QUESTION_TAIL_RE.test(clause)) return false;
+  if (FIRST_PERSON_RE.test(clause)) return false;
+  if (MEI_YOU_TAIL_RE.test(clause) && !MEI_SECOND_PERSON_RE.test(clause)) {
+    return false;
+  }
+  const head = clause.replace(MEI_QUESTION_TAIL_RE, "");
+  if (!HAN_CHAR_END_RE.test(head)) return false;
+  return !MEI_BLOCKED_PREV_CHAR_RE.test(head) &&
+    !MEI_BLOCKED_PREV_WORD_RE.test(head);
+}
+
+/** 以空白／標點切開、各自剝掉句尾裝飾後的子句（空的丟掉）。 */
+function meiQuestionClausesOf(text: string): string[] {
+  return text.trim()
+    .split(MEI_QUESTION_CLAUSE_SPLIT_RE)
+    .map((clause) => clause.trim().replace(TAIL_DECORATION_RE, ""))
+    .filter((clause) => clause.length > 0);
+}
+
+/** 她那一側：任何一個子句是「V沒」問句就算（同 `AI_QUESTION_RE` 不錨句尾）。 */
+function hasMeiTagQuestion(text: string): boolean {
+  return meiQuestionClausesOf(text).some(isMeiTagQuestionClause);
+}
+
+/** 玩家那一側：只看最後一個子句（同 `QUESTION_RE` 錨在句尾）。 */
+function endsWithMeiTagQuestion(text: string): boolean {
+  const last = meiQuestionClausesOf(text).at(-1);
+  return last !== undefined && isMeiTagQuestionClause(last);
+}
+
+export function aiAskedQuestion(text: string): boolean {
+  return hasAiQuestionMarker(text) || hasMeiTagQuestion(text);
 }
 
 // ── 強制格專用的**嚴格**問句判準（Phase 3.2 P1-1）────────────────────────
@@ -432,11 +504,14 @@ export function aiAskedQuestion(text: string): boolean {
 //
 // 迴圈閘門改用這一支。它是寬鬆判準的**真子集**：
 //
-//   `aiAskedQuestionStrict(t) === aiAskedQuestion(t) && 句尾有問句標記`
+//   `aiAskedQuestionStrict(t) === hasAiQuestionMarker(t) && 句尾有問句標記`
 //
 // R1 P1-1（Codex）：先前的版本自己列了一組疑問詞頭尾條件，結果不是子集——
 // 「誰都可以」「如何都行」寬鬆判 false、嚴格反而 true，等於自己造出一組新的
-// 假強制停。現在一律先過寬鬆那一支，再加句尾標記，永遠不可能比它寬。
+// 假強制停。現在一律先過寬鬆判準的 `AI_QUESTION_RE` 那一半，再加句尾標記，
+// 永遠不可能比它寬。2026-12-15 寬鬆判準多了「V沒」那一半，這裡刻意**不**跟：
+// 「V沒」本來就沒有句尾標記，跟了也進不來，只會讓少數「V沒…嗎😂」的邊角
+// 從判漏變成判中——強制格的方向是寧漏勿多，維持原狀。
 //
 // 句尾標記只有兩種，都是純標點／語尾助詞：
 //   - 整句（剝掉句尾裝飾後）以 `?`／`？` 結尾；或
@@ -470,7 +545,7 @@ function finalClauseOf(text: string): string {
 }
 
 export function aiAskedQuestionStrict(text: string): boolean {
-  if (!aiAskedQuestion(text)) return false;
+  if (!hasAiQuestionMarker(text)) return false;
   const stripped = text.trim().replace(TAIL_DECORATION_RE, "");
   if (stripped.length === 0) return false;
   if (/[?？]$/u.test(stripped)) return true;
@@ -508,7 +583,7 @@ function yesNoFinalClause(text: string): string {
 /**
  * 她上一則是不是**是非問句**。三道都要過（Codex R1 P1-1 之後收緊）：
  *
- * 1. `aiAskedQuestion(text)`＝寬鬆問句判準先成立（「這本來就是韓國嘛」句尾是
+ * 1. `hasAiQuestionMarker(text)`＝寬鬆問句判準的標記那一半先成立（「這本來就是韓國嘛」句尾是
  *    「嘛」但整句沒有任何問句標記，這一關就擋掉）；
  * 2. 剝掉句尾裝飾、再以標點（**含逗號**）切開後的最後一個子句以
  *    「嗎／吧／嘛」結尾；
@@ -527,7 +602,10 @@ export function aiAskedYesNoQuestion(text: string): boolean {
   // 第 1 關要對**剝掉句尾裝飾後**的字串做：`AI_QUESTION_RE` 的
   // `(嗎|呢|吧)\s*$` 錨在原字串結尾，「你在報地名嗎😂」「是玩猜謎嗎～」
   // 這種真人寫法會整批判漏（Phase 4.3 `isQuestionTextTolerant` 同一個坑）。
-  if (!aiAskedQuestion(text.trim().replace(TAIL_DECORATION_RE, ""))) {
+  // 2026-12-15：用 `AI_QUESTION_RE` 那一半，不吃「V沒」——是非問句只認
+  // 「嗎／吧／嘛」，「V沒」進不了第 2 關，接上去只會讓「你吃飯沒 你很忙嘛」
+  // 這種邊角變成是非問句，行為逐字維持原狀。
+  if (!hasAiQuestionMarker(text.trim().replace(TAIL_DECORATION_RE, ""))) {
     return false;
   }
   const last = yesNoFinalClause(text);
@@ -557,12 +635,20 @@ export function isYesNoShortAnswer(text: string): boolean {
  *
  * **為什麼不直接改 `isQuestionText`**：它同時被 `detectTurnSignals`
  * （`userIsQuestion`／`userQuestionStreak`，`turn_response_plan.ts`）消費，那條
- * 路徑在旗標 off 時也會跑，改了會動 golden。所以新開一支，只給 agency on 才
- * 走得到的 consumer 用（目前是 `truncateAgencyShape`）。`utteranceShapeOf`
- * 也刻意不換——換掉會整批改變玩家訊息的形狀分佈，不在本刀範圍。
+ * 路徑在旗標 off 時也會跑，改了會動 golden。所以新開一支，只給 agency ≠ off
+ * 才走得到的 consumer 用：`truncateAgencyShape`（她的第一則泡泡）與
+ * `utteranceShapeOf`（玩家訊息的形狀，#149 起改用這一支）。
+ *
+ * 2026-12-15（#213）：最後一個子句是「V沒」問句（「妳吃飯沒」「下班沒」
+ * 「你到家沒有」）也算，判準同她那一側的 `isMeiTagQuestionClause`。玩家那一
+ * 側多判並不安全——被判成問句就會把未解片段的欠債與已讀階梯歸零——所以只看
+ * 最後一個子句、寧可漏判（#213 預審 P2）。`isQuestionText` 照上面的理由
+ * **不動**，旗標 off 的 planner 輸出不變；所以 planner 的 `userIsQuestion`
+ * 仍然認不得「妳吃飯沒」，跟它認不得「妳吃飯了嗎😂」是同一個既有分歧。
  */
 export function isQuestionTextTolerant(text: string): boolean {
-  return QUESTION_RE.test(text.trim().replace(TAIL_DECORATION_RE, ""));
+  const stripped = text.trim().replace(TAIL_DECORATION_RE, "");
+  return QUESTION_RE.test(stripped) || endsWithMeiTagQuestion(stripped);
 }
 
 /** 只往回看這麼多則玩家訊息（短期工作記憶，不是長期記憶）。 */
@@ -1704,9 +1790,10 @@ function agencyBubbles(text: string): string[] {
 /**
  * truncate 臂：她第一則就是問句時，只留第一則、丟掉後面全部。
  *
- * 純結構——判準只有 `isQuestionText`（既有問句形狀）與換行，不看字數、不看
- * 語意。不重試、不再打模型：後面那幾則正是「同一則裡順口講自己跟這個詞有關
- * 的經歷」的落點，丟掉就沒了。
+ * 純結構——判準只有 `isQuestionTextTolerant`（既有問句形狀，容忍句尾裝飾；
+ * 2026-12-15 起也認「V沒」問句）與換行，不看字數、不看語意。不重試、不再
+ * 打模型：後面那幾則正是「同一則裡順口講自己跟這個詞有關的經歷」的落點，
+ * 丟掉就沒了。
  */
 export function truncateAgencyShape(
   reply: string,

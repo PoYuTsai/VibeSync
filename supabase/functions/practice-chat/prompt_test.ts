@@ -14,6 +14,8 @@ import {
   DEBRIEF_SYSTEM_PROMPT,
   DEBRIEF_PROFILE_FACT_BASELINE_LINE,
   debriefPhotoDenialPrompt,
+  PARTNER_INVITE_NOT_READY_LINE,
+  PARTNER_INVITE_OWNERSHIP_LINE,
   PHOTO_SCENE_LINE_PREFIX,
   PHOTO_SCENE_LINE_PREFIX_PHOTO_MEMORY_FIX,
   PHOTO_SCENE_LINE_SUFFIX,
@@ -3858,6 +3860,188 @@ for (
         content: m.content.replace(DEBRIEF_QUOTE_EVIDENCE, ""),
       })),
       plain,
+    );
+  });
+}
+
+// ── PRACTICE_PARTNER_INVITE_CONSISTENCY（2026-12-15 Alice 實機）────────────
+// 輕鬆、新手：才聊兩句她就問「一起吃？」，玩家順著接，她又嫌他太快。旗標開時
+// 新手 chat 的邀約成熟度後面多兩行她那一側的規則；其餘一個位元組都不動。
+{
+  const alice = resolvePracticeProfile({
+    profileId: "practice_girl_001",
+    difficulty: "easy",
+  });
+  const realTurns: PracticeTurn[] = [
+    { role: "user", text: "你好" },
+    { role: "ai", text: "嗨，剛忙完\n你吃飯沒" },
+    { role: "user", text: "沒" },
+  ];
+  const INVITE_BLOCK_END =
+    "不要向使用者或角色明講分數、階段名或規則；把它當作線下邀約成熟度的隱藏邊界。";
+  const beginnerBase = {
+    replyStyle: true,
+    visiblePracticeThreadId: "thread-alice",
+    practiceMode: "beginner" as const,
+    temperatureScore: 35,
+    familiarityScore: 0,
+    agencyMode: "on" as const,
+  };
+
+  Deno.test("PRACTICE_PARTNER_INVITE_CONSISTENCY：新手、agency on、暫不適合邀約 → 邀約成熟度後面多兩行，其餘逐位元組不變", () => {
+    const off = buildChatPromptBundle(realTurns, alice, beginnerBase);
+    const on = buildChatPromptBundle(realTurns, alice, {
+      ...beginnerBase,
+      partnerInviteConsistency: true,
+    });
+    const offSystem = off.messages[0].content;
+    const onSystem = on.messages[0].content;
+    assert(offSystem.includes("inviteStage: not_ready"));
+    // 插入點唯一：邀約成熟度那一段的最後一行。
+    assertEquals(offSystem.split(INVITE_BLOCK_END).length, 2);
+    assertEquals(
+      onSystem,
+      offSystem.replace(
+        INVITE_BLOCK_END,
+        `${INVITE_BLOCK_END}\n${PARTNER_INVITE_NOT_READY_LINE}\n${PARTNER_INVITE_OWNERSHIP_LINE}`,
+      ),
+    );
+    // 兩行都在當輪尾巴：快取前綴、對話歷史、plan 與 agency 判斷一律不變。
+    assertEquals(on.systemStable, off.systemStable);
+    assertEquals(on.messages.slice(1), off.messages.slice(1));
+    assertEquals(on.responsePlan, off.responsePlan);
+    assertEquals(on.agencyDecision, off.agencyDecision);
+    // 兩行都排在本輪回應方式與難度標準之前（同屬邀約判斷）。
+    const planAt = onSystem.indexOf("本輪回應方式（hidden guidance");
+    assert(planAt > onSystem.indexOf(PARTNER_INVITE_OWNERSHIP_LINE));
+  });
+
+  Deno.test("PRACTICE_PARTNER_INVITE_CONSISTENCY：邀約已經到了（不是 not_ready）只多「她先約」那一行", () => {
+    for (
+      const [temperatureScore, familiarityScore, stage] of [
+        [65, 40, "soft_invite_ready"],
+        [75, 60, "direct_invite_ready"],
+        [85, 75, "partner_window"],
+        [90, 80, "high_intimacy"],
+      ] as const
+    ) {
+      const opts = { ...beginnerBase, temperatureScore, familiarityScore };
+      const offSystem =
+        buildChatPromptBundle(realTurns, alice, opts).messages[0].content;
+      const onSystem = buildChatPromptBundle(realTurns, alice, {
+        ...opts,
+        partnerInviteConsistency: true,
+      }).messages[0].content;
+      assert(offSystem.includes(`inviteStage: ${stage}`), stage);
+      assertEquals(
+        onSystem,
+        offSystem.replace(
+          INVITE_BLOCK_END,
+          `${INVITE_BLOCK_END}\n${PARTNER_INVITE_OWNERSHIP_LINE}`,
+        ),
+        stage,
+      );
+      assert(!onSystem.includes(PARTNER_INVITE_NOT_READY_LINE), stage);
+    }
+  });
+
+  Deno.test("PRACTICE_PARTNER_INVITE_CONSISTENCY：agency off／shadow、standard／game、旗標沒傳或 false → 逐位元組不變", () => {
+    const systemOf = (opts: Parameters<typeof buildChatPromptBundle>[2]) =>
+      buildChatPromptBundle(realTurns, alice, opts).messages[0].content;
+    for (const agencyMode of ["off", "shadow"] as const) {
+      assertEquals(
+        systemOf({
+          ...beginnerBase,
+          agencyMode,
+          partnerInviteConsistency: true,
+        }),
+        systemOf({ ...beginnerBase, agencyMode }),
+        `beginner／agency=${agencyMode}`,
+      );
+    }
+    for (const practiceMode of ["standard", "game"] as const) {
+      assertEquals(
+        systemOf({
+          ...beginnerBase,
+          practiceMode,
+          partnerInviteConsistency: true,
+        }),
+        systemOf({ ...beginnerBase, practiceMode }),
+        practiceMode,
+      );
+    }
+    assertEquals(
+      systemOf({ ...beginnerBase, partnerInviteConsistency: false }),
+      systemOf(beginnerBase),
+    );
+  });
+
+  Deno.test("PRACTICE_PARTNER_INVITE_CONSISTENCY：兩行不給可照抄的台詞（粉紅大象）", () => {
+    for (
+      const line of [
+        PARTNER_INVITE_NOT_READY_LINE,
+        PARTNER_INVITE_OWNERSHIP_LINE,
+      ]
+    ) {
+      // 只描述行為：沒有引號包起來的示範句、沒有「例如／像是」。
+      assert(!/[「」『』"]/u.test(line), line);
+      assert(!/例如|像是|比如/u.test(line), line);
+    }
+  });
+
+  // #213 預審 P3-2：planner 看不出是誰先約。她先約、他接了又帶具體提議時，
+  // 他那句會被規劃成太早的邀約（early_invite／hold），本輪回應方式寫「這輪
+  // 不答應」，四種 hold 說法裡還有 tease。第二行要是自己放行「順著接」，或
+  // 讓她拿「推太快」吐槽他，就跟本輪回應方式打架。
+  Deno.test("PRACTICE_PARTNER_INVITE_CONSISTENCY：她先約、他接了被規劃成 hold 時，「她先約」那一行不放行答應，吐槽對著她自己", () => {
+    const acceptedHerInvite: PracticeTurn[] = [
+      { role: "user", text: "你好" },
+      { role: "ai", text: "嗨，剛忙完\n你吃飯沒" },
+      { role: "user", text: "還沒" },
+      { role: "ai", text: "那一起吃？" },
+      { role: "user", text: "好啊 那我們去吃火鍋吧" },
+    ];
+    const acts = new Set<string>();
+    for (
+      const profileId of [
+        "practice_girl_001",
+        "practice_girl_002",
+        "practice_girl_003",
+        "practice_girl_005",
+      ]
+    ) {
+      const on = buildChatPromptBundle(
+        acceptedHerInvite,
+        resolvePracticeProfile({ profileId, difficulty: "easy" }),
+        { ...beginnerBase, partnerInviteConsistency: true },
+      );
+      const system = on.messages[0].content;
+      assertEquals(on.responsePlan?.situation, "early_invite", profileId);
+      assertEquals(on.responsePlan?.policyStance, "hold", profileId);
+      acts.add(on.responsePlan!.primaryAct);
+      const planAt = system.indexOf("本輪回應方式（hidden guidance");
+      assert(planAt > system.indexOf(PARTNER_INVITE_OWNERSHIP_LINE), profileId);
+      assert(system.indexOf("這輪不答應", planAt) > planAt, profileId);
+    }
+    // 四種 hold 說法都走過（含 tease）。
+    assertEquals([...acts].sort(), [
+      "clarify",
+      "direct_boundary",
+      "soft_deflect",
+      "tease",
+    ]);
+    // 第二行不自己放行答應，答不答應交給邀約判斷與本輪回應方式；
+    // 吐槽或調侃的對象是她自己剛才提得太快，不是他。
+    assert(!PARTNER_INVITE_OWNERSHIP_LINE.includes("順著接"));
+    assert(
+      PARTNER_INVITE_OWNERSHIP_LINE.includes(
+        "答不答應照邀約判斷與本輪回應方式",
+      ),
+    );
+    assert(
+      PARTNER_INVITE_OWNERSHIP_LINE.includes(
+        "界線、吐槽或調侃都對著你自己剛才提得太快",
+      ),
     );
   });
 }
