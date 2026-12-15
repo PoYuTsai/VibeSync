@@ -189,16 +189,19 @@ List<Object?> _likeable(List<Object?> items) => [
         },
     ];
 
-PracticeChatInvoker _invokeWith({required bool likes}) => (
+PracticeChatInvoker _invokeWith({required bool likes, bool waiting = false}) => (
       String functionName, {
       required Map<String, dynamic> body,
     }) =>
-        _invoke(functionName, body: body, likes: likes);
+        _invoke(functionName, body: body, likes: likes, waiting: waiting);
 
+/// [waiting]：第一頁確實是空的，server 排了補文（載入優化 PR-4 的「正在確認」）。等待取上限 12 秒，
+/// 截圖時補查還不會發生。
 Future<PracticeInvokeResponse> _invoke(
   String functionName, {
   required Map<String, dynamic> body,
   bool likes = false,
+  bool waiting = false,
 }) async {
   switch (body['mode']) {
     case 'practice_circle_like':
@@ -215,6 +218,17 @@ Future<PracticeInvokeResponse> _invoke(
         },
       );
     case 'practice_circle_feed':
+      if (waiting) {
+        return PracticeInvokeResponse(status: 200, data: {
+          'items': const [],
+          'nextCursor': null,
+          'trending': const [],
+          'features': const {'circle': true, 'replies': false, 'dmQuote': false},
+          'serverNow': _now.toIso8601String(),
+          'readVersion': 2,
+          'refreshAfterMs': 12000,
+        });
+      }
       final items = body['tab'] == 'following' ? _following : _forYou;
       return PracticeInvokeResponse(status: 200, data: {
         'items': likes ? _likeable(items) : items,
@@ -240,7 +254,11 @@ Future<PracticeInvokeResponse> _invoke(
   );
 }
 
-Widget _app({required bool introSeen, bool likes = false}) {
+Widget _app({
+  required bool introSeen,
+  bool likes = false,
+  bool waiting = false,
+}) {
   final router = GoRouter(
     routes: [
       GoRoute(
@@ -255,7 +273,9 @@ Widget _app({required bool introSeen, bool likes = false}) {
         (ref) => Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: _invokeWith(likes: likes)),
+        PracticeChatApiService(
+          invoker: _invokeWith(likes: likes, waiting: waiting),
+        ),
       ),
       practiceCircleIntroStoreProvider.overrideWithValue(
         InMemoryPracticeCircleIntroStore(
@@ -288,6 +308,16 @@ void main() {
       rasterDecodeWait: const Duration(milliseconds: 900),
       outPath: outPath('practice_circle_feed.png'),
     );
+  });
+
+  testWidgets('生活圈 feed：第一頁確實是空的、server 排了補文：正在確認有沒有新動態（載入優化 PR-4）',
+      (tester) async {
+    await pumpAndCapture(
+      tester,
+      child: _app(introSeen: true, waiting: true),
+      outPath: outPath('practice_circle_feed_checking.png'),
+    );
+    expect(find.text('正在確認有沒有新動態…'), findsOneWidget);
   });
 
   testWidgets('生活圈 feed：捲到底的結束提示', (tester) async {

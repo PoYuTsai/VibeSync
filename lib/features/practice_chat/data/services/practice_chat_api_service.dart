@@ -338,6 +338,26 @@ class PracticeApiException implements Exception {
   String toString() => 'PracticeApiException($status): $message';
 }
 
+/// 生活圈的純讀取（`practice_circle_feed_read`、`practice_circle_thread_read`，「她們的動態」載入優化
+/// 規格 4.1）的結果。「不支援」跟正式開啟的「生活圈關了」（null）分開：server 沒有新版讀取或開關關著
+/// 時，只是不能自動讀，生活圈照樣開著，不能退回舊畫面，也不能記下「生活圈不可用」。
+sealed class CirclePureRead<T> {
+  const CirclePureRead();
+}
+
+/// 讀到了，而且回應確認了新版讀取。
+final class CirclePureReadOk<T> extends CirclePureRead<T> {
+  const CirclePureReadOk(this.value);
+
+  final T value;
+}
+
+/// server 不支援純讀取：400 `invalid_mode`、`invalid_read_version`、回應沒有確認版本，或
+/// `features.circle` 不是 true。
+final class CirclePureReadUnsupported<T> extends CirclePureRead<T> {
+  const CirclePureReadUnsupported();
+}
+
 /// 生活圈的串或個人頁看不到了（server 回 404：貼文不在、沒抽到的她、不認得的帳號）。
 /// 跟讀取失敗分開，畫面顯示「看不到了」，不給重試。
 class PracticeCircleNotFoundException implements Exception {
@@ -1236,6 +1256,10 @@ class PracticeChatApiService {
   /// 400 `invalid_mode`，或 `features.circle` 不是 true。畫面據此退回舊的動態畫面
   /// （規格 14.5）。其他失敗丟例外，由畫面顯示重試——**絕不退回空頁假裝沒有動態**
   /// （沿用 [fetchPracticeMoments] 的原則）。
+  ///
+  /// 這是正式開啟（使用者打開列表、下拉重整、翻頁）：一律帶 `readVersion`（載入優化規格 4.1）。舊
+  /// server 不認得這個欄位、照舊處理；新 server 的開關開著時才走新版讀取，回應帶回版本
+  /// （[CircleFeedPage.readVersion]）。
   Future<CircleFeedPage?> fetchPracticeCircleFeed({
     required CircleFeedTab tab,
     String? cursor,
@@ -1248,6 +1272,7 @@ class PracticeChatApiService {
       _functionName,
       body: {
         'mode': 'practice_circle_feed',
+        'readVersion': kCircleReadVersion,
         'tab': tab.wireName,
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
         if (topic != null && topic.isNotEmpty) 'topic': topic,
@@ -1265,23 +1290,64 @@ class PracticeChatApiService {
     return page.features.circle ? page : null;
   }
 
+  /// 生活圈 feed 第一頁的純讀取（`practice_circle_feed_read`，載入優化規格 4.1、第 5 節）：只讀已經寫
+  /// 好的內容，server 不排任何生成。只在同一次登入裡，正式開啟已經確認了新版讀取之後才用（空首頁的
+  /// 自動補查）。
+  ///
+  /// [CirclePureReadUnsupported]：server 不支援。這不代表生活圈關了：呼叫端只停掉自動讀取，不記
+  /// 「生活圈不可用」、不退回舊畫面，也不改打會排生成的正式開啟。其他失敗丟例外（同正式開啟）。
+  Future<CirclePureRead<CircleFeedPage>> readPracticeCircleFeed({
+    required CircleFeedTab tab,
+    String? topic,
+  }) async {
+    final likesReadAt = CircleLikesClock.tick();
+    final response = await _invoke(
+      _functionName,
+      body: {
+        'mode': 'practice_circle_feed_read',
+        'readVersion': kCircleReadVersion,
+        'tab': tab.wireName,
+        if (topic != null && topic.isNotEmpty) 'topic': topic,
+      },
+    );
+    // 先照請求的 mode 分流，再看其他錯誤：純讀取的 400 不能當成「生活圈關了」（規格 4.1）。
+    if (_isPureReadUnsupported(response)) {
+      return const CirclePureReadUnsupported();
+    }
+    final data = response.data;
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException('practice_circle_feed_read_failed');
+    }
+    final page = CircleFeedPage.fromJson(data, likesReadAt: likesReadAt);
+    if (page == null) {
+      throw PracticeGenerationFailedException('practice_circle_feed_read_failed');
+    }
+    if (page.readVersion != kCircleReadVersion || !page.features.circle) {
+      return const CirclePureReadUnsupported();
+    }
+    return CirclePureReadOk(page);
+  }
+
   /// 一串的詳情（規格 8.5 的 `practice_circle_thread`）：貼文與整串已經到時間的留言。
   ///
   /// 回 null＝這個 server 沒有生活圈（400 `invalid_mode` 或 `features.circle` 不是 true）。
   /// 404，或鍵的格式不對（400 `invalid_post_key`，只有手打的壞網址會這樣）丟
   /// [PracticeCircleNotFoundException]：再試也不會好；其他失敗丟例外，畫面顯示重試。
+  ///
+  /// 這是正式開啟（打開單篇、下拉重整）：一律帶 `readVersion`，同 [fetchPracticeCircleFeed]。
   Future<CircleThreadDetail?> fetchPracticeCircleThread(String postKey) async {
     final likesReadAt = CircleLikesClock.tick();
     final response = await _invoke(
       _functionName,
-      body: {'mode': 'practice_circle_thread', 'postKey': postKey},
+      body: {
+        'mode': 'practice_circle_thread',
+        'readVersion': kCircleReadVersion,
+        'postKey': postKey,
+      },
     );
     final data = response.data;
     if (_isCircleOff(response)) return null;
-    if (response.status == 404 ||
-        (response.status == 400 &&
-            data is Map &&
-            data['error'] == 'invalid_post_key')) {
+    if (_isCircleThreadGone(response)) {
       throw const PracticeCircleNotFoundException();
     }
     if (response.status != 200 || data is! Map) {
@@ -1293,6 +1359,49 @@ class PracticeChatApiService {
       throw PracticeGenerationFailedException('practice_circle_thread_failed');
     }
     return detail.features.circle ? detail : null;
+  }
+
+  /// 一串的純讀取（`practice_circle_thread_read`，載入優化規格 4.1、第 5 節）：只讀已經寫好的留言，
+  /// server 不補串，也不補個人 AI 回覆。只在這次進入的正式開啟已經確認了新版讀取之後才用（自動補查，
+  /// 以及正式開啟成功之後的重試）。
+  ///
+  /// [CirclePureReadUnsupported] 的意思同 [readPracticeCircleFeed]。看不到了丟
+  /// [PracticeCircleNotFoundException]（同正式開啟）；其他失敗丟例外。
+  Future<CirclePureRead<CircleThreadDetail>> readPracticeCircleThread(
+    String postKey,
+  ) async {
+    final likesReadAt = CircleLikesClock.tick();
+    final response = await _invoke(
+      _functionName,
+      body: {
+        'mode': 'practice_circle_thread_read',
+        'readVersion': kCircleReadVersion,
+        'postKey': postKey,
+      },
+    );
+    if (_isPureReadUnsupported(response)) {
+      return const CirclePureReadUnsupported();
+    }
+    if (_isCircleThreadGone(response)) {
+      throw const PracticeCircleNotFoundException();
+    }
+    final data = response.data;
+    if (response.status != 200 || data is! Map) {
+      throw PracticeGenerationFailedException(
+        'practice_circle_thread_read_failed',
+      );
+    }
+    final detail =
+        CircleThreadDetail.fromJson(data, likesReadAt: likesReadAt);
+    if (detail == null) {
+      throw PracticeGenerationFailedException(
+        'practice_circle_thread_read_failed',
+      );
+    }
+    if (detail.readVersion != kCircleReadVersion || !detail.features.circle) {
+      return const CirclePureReadUnsupported();
+    }
+    return CirclePureReadOk(detail);
   }
 
   /// 個人頁的一頁（規格 8.5 的 `practice_circle_profile`）：卡片，加上貼文或回覆分頁。
@@ -1624,6 +1733,25 @@ class PracticeChatApiService {
     return response.status == 400 &&
         data is Map &&
         data['error'] == 'invalid_mode';
+  }
+
+  /// 純讀取不支援（載入優化規格 4.1）：舊 server、新版讀取的開關關著（兩個都回 400 `invalid_mode`，
+  /// 跟還沒有這兩個 mode 時一樣），或版本不對（400 `invalid_read_version`）。
+  static bool _isPureReadUnsupported(PracticeInvokeResponse response) {
+    final data = response.data;
+    return response.status == 400 &&
+        data is Map &&
+        (data['error'] == 'invalid_mode' ||
+            data['error'] == 'invalid_read_version');
+  }
+
+  /// 這一串看不到了：404，或鍵的格式不對（400 `invalid_post_key`）。
+  static bool _isCircleThreadGone(PracticeInvokeResponse response) {
+    final data = response.data;
+    return response.status == 404 ||
+        (response.status == 400 &&
+            data is Map &&
+            data['error'] == 'invalid_post_key');
   }
 
   /// 回報與靜音沒開：handler 不收（400 `invalid_mode`，同舊 server），或生活圈的 handler 回 404

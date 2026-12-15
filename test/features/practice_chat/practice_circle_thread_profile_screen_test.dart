@@ -195,8 +195,12 @@ typedef _Respond = FutureOr<PracticeInvokeResponse> Function(
 
 /// 假的 practice-chat：串詳情、個人頁、圖鑑三個 mode。每一次呼叫都記下來。
 class _FakeServer {
-  _FakeServer({_Respond? thread, _Respond? profile, Set<String>? collection})
-      : thread = thread ?? ((_) => _ok(_thread())),
+  _FakeServer({
+    _Respond? thread,
+    _Respond? profile,
+    Set<String>? collection,
+    this.pure,
+  })  : thread = thread ?? ((_) => _ok(_thread())),
         profile = profile ?? ((_) => _ok(_profile())),
         collection = collection ?? {_her};
 
@@ -204,6 +208,9 @@ class _FakeServer {
   _Respond profile;
   final Set<String> collection;
   final List<Map<String, dynamic>> calls = [];
+
+  /// 這一篇的純讀取（載入優化規格 4.1）；沒給就像新版讀取的開關關著一樣回 400 invalid_mode。
+  _Respond? pure;
 
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
@@ -217,6 +224,9 @@ class _FakeServer {
         return thread(body);
       case 'practice_circle_profile':
         return profile(body);
+      case 'practice_circle_thread_read':
+        final pure = this.pure;
+        if (pure != null) return pure(body);
     }
     return _invalidMode;
   }
@@ -818,6 +828,148 @@ void main() {
       await _settle(tester);
       expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsOneWidget);
       expect(find.textContaining('重整前的留言'), findsNothing);
+    });
+  });
+
+  // ── 留言還在路上的自動補查與錯誤畫面的重試（「她們的動態」載入優化 PR-4）────────────────
+  group('串詳情的自動補查與重試（載入優化 PR-4）', () {
+    const pureMode = 'practice_circle_thread_read';
+    const pending = '留言還在路上，晚點再來看看。';
+
+    /// 新版讀取的回應：最外層帶 `readVersion`，還在等第一波留言時再帶 `refreshAfterMs`。
+    Map<String, Object?> v2(Map<String, Object?> body, {int? refreshAfterMs}) =>
+        {
+          ...body,
+          'readVersion': 2,
+          if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
+        };
+
+    /// 還在等第一波留言，server 排了補串：帶 4.3 秒的等待。
+    _FakeServer waitingServer({required _Respond pure}) => _FakeServer(
+          thread: (_) => _ok(v2(
+            _thread(post: _post(status: 'pending')),
+            refreshAfterMs: 4300,
+          )),
+          pure: pure,
+        );
+
+    testWidgets('pending、帶了等待：時間到了對這一篇純讀一次，留言長出來；之後不再讀', (tester) async {
+      final server = waitingServer(
+        pure: (_) => _ok(v2(_thread(comments: [_comment(1, body: '補查到的留言')]))),
+      );
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postKey)),
+      );
+      await _settle(tester);
+      expect(find.text(pending), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 4100));
+      expect(server.callsOf(pureMode), isEmpty, reason: '時間還沒到');
+      await tester.pump(const Duration(milliseconds: 400));
+      await _settle(tester);
+      expect(server.callsOf(pureMode).single, {
+        'mode': pureMode,
+        'readVersion': 2,
+        'postKey': _postKey,
+      });
+      expect(find.textContaining('補查到的留言'), findsOneWidget);
+      expect(find.text(pending), findsNothing);
+
+      await tester.pump(const Duration(seconds: 30));
+      await _settle(tester);
+      expect(server.callsOf(pureMode), hasLength(1), reason: '這次進來只補查一次');
+      expect(server.callsOf('practice_circle_thread'), hasLength(1));
+    });
+
+    testWidgets('補查讀不到、說看不到了、不支援：貼文照舊、還是說留言還在路上，不跳錯誤也不說看不到',
+        (tester) async {
+      for (final failure in <PracticeInvokeResponse>[
+        _serverError,
+        const PracticeInvokeResponse(
+          status: 404,
+          data: {'error': 'post_not_found'},
+        ),
+        _invalidMode,
+      ]) {
+        final server = waitingServer(pure: (_) => failure);
+        await tester.pumpWidget(
+          _app(server, location: circleThreadLocation(_postKey)),
+        );
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 5));
+        await _settle(tester);
+        final reason = '${failure.status} ${failure.data}';
+        expect(server.callsOf(pureMode), hasLength(1), reason: reason);
+        expect(find.textContaining('排了四十分鐘的蔥油餅'), findsOneWidget,
+            reason: reason);
+        expect(find.text(pending), findsOneWidget, reason: reason);
+        expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsNothing,
+            reason: reason);
+        expect(find.byKey(PracticeCircleThreadScreen.notFoundKey), findsNothing,
+            reason: reason);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    });
+
+    testWidgets('時間到了這一頁被蓋住（點進了個人頁）：不讀；回來也不再補查', (tester) async {
+      final server = waitingServer(pure: (_) => _ok(v2(_thread())));
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postKey)),
+      );
+      await _settle(tester);
+      GoRouter.of(tester.element(find.byType(PracticeCircleThreadScreen)))
+          .push(circleProfileLocation('pb_002'));
+      await _navigate(tester);
+      expect(find.byType(PracticeCircleProfileScreen), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await _settle(tester);
+      expect(server.callsOf(pureMode), isEmpty);
+
+      GoRouter.of(tester.element(find.byType(PracticeCircleProfileScreen)))
+          .pop();
+      await _navigate(tester);
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.callsOf(pureMode), isEmpty);
+      expect(find.text(pending), findsOneWidget);
+    });
+
+    testWidgets('B09：錯誤畫面的重試：正式開啟成功之前送正式模式；成功之後送純讀取', (tester) async {
+      var formal = 0;
+      final server = _FakeServer(
+        thread: (_) {
+          formal++;
+          // 第一次開啟失敗、重試成功；之後的下拉重整失敗。
+          return formal == 2 ? _ok(v2(_thread())) : _serverError;
+        },
+        pure: (_) => _ok(v2(_thread(comments: [_comment(1, body: '純讀到的留言')]))),
+      );
+      await tester.pumpWidget(
+        _app(server, location: circleThreadLocation(_postKey)),
+      );
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsOneWidget);
+
+      await tester.tap(find.byKey(PracticeCircleThreadScreen.retryKey));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsNothing);
+      expect(server.callsOf('practice_circle_thread'), hasLength(2));
+      expect(server.callsOf(pureMode), isEmpty, reason: '成功之前的重試送正式模式');
+
+      // 下拉重整走的就是這個（RefreshIndicator 的 onRefresh）：失敗，回到錯誤畫面。
+      await tester
+          .widget<RefreshIndicator>(
+            find.byKey(const ValueKey('circle-thread-refresh')),
+          )
+          .onRefresh();
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleThreadScreen.errorKey), findsOneWidget);
+
+      await tester.tap(find.byKey(PracticeCircleThreadScreen.retryKey));
+      await _settle(tester);
+      expect(find.textContaining('純讀到的留言'), findsOneWidget);
+      expect(server.callsOf(pureMode), hasLength(1), reason: '成功之後的重試送純讀取');
+      expect(server.callsOf('practice_circle_thread'), hasLength(3));
     });
   });
 

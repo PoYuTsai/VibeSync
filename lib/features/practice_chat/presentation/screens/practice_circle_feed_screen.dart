@@ -25,6 +25,7 @@ import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/repositories/practice_circle_intro_store.dart';
 import '../../domain/entities/practice_circle_feed.dart';
+import '../circle_auto_refresh.dart';
 import '../circle_navigation.dart';
 import '../widgets/circle_activity_bell.dart';
 import '../widgets/circle_intro_sheet.dart';
@@ -56,6 +57,9 @@ class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   static const trendingKey = ValueKey('circle-trending');
   static const loadingKey = ValueKey('circle-loading');
   static const emptyKey = ValueKey('circle-empty');
+
+  /// 第一頁確實是空的、server 排了補文，正在等自動補查（載入優化規格第 5 節）。
+  static const checkingKey = ValueKey('circle-checking');
   static const errorKey = ValueKey('circle-error');
   static const retryKey = ValueKey('circle-retry');
   static const endKey = CircleEndOfList.endKey;
@@ -88,12 +92,39 @@ class _PracticeCircleFeedScreenState
   final Set<CircleFeedQuery> _visited = <CircleFeedQuery>{};
   bool _introChecked = false;
 
+  /// 空首頁的自動補查（載入優化規格第 5 節）：每個查詢這次進來最多一次。
+  late final CircleAutoRefresh<CircleFeedQuery> _autoRefresh =
+      CircleAutoRefresh<CircleFeedQuery>(
+    onCancel: (query) =>
+        ref.read(practiceCircleFeedProvider(query).notifier).cancelAutoRefresh(),
+  );
+
+  /// App 進背景就取消還在等的補查。
+  late final AppLifecycleListener _lifecycle;
+
+  /// 這個畫面的路由：補查時間到了，被別的畫面蓋住（例如點進了串詳情）就不讀。
+  ModalRoute<Object?>? _route;
+
   @override
   void initState() {
     super.initState();
     _useLegacy = ref
         .read(practiceCircleAvailabilityMemoProvider)
         .recentlyUnavailable(DateTime.now());
+    _lifecycle = AppLifecycleListener(onHide: _autoRefresh.cancel);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _autoRefresh.dispose();
+    super.dispose();
   }
 
   CircleFeedQuery get _query => (
@@ -103,12 +134,34 @@ class _PracticeCircleFeedScreenState
 
   void _selectTab(CircleFeedTab tab) {
     if (tab == _tab) return;
+    // 切分頁就不補查了（第 5 節）。
+    _autoRefresh.cancel();
     setState(() => _tab = tab);
   }
 
   /// 點同一個話題＝取消篩選。
   void _selectTopic(CircleTrendingTopic topic) {
+    _autoRefresh.cancel();
     setState(() => _topic = topic.topic == _topic?.topic ? null : topic);
+  }
+
+  /// 下拉重整與錯誤畫面的重試：先取消還在等的補查，再正式重整。
+  Future<void> _refresh(PracticeCircleFeedNotifier notifier) {
+    _autoRefresh.cancel();
+    return notifier.refresh();
+  }
+
+  /// 補查的時間到了：還在這個查詢、畫面在最上層、App 在前景，才交給 notifier 純讀；不然就當作取消。
+  void _fireAutoRefresh(CircleFeedQuery query, String? owner) {
+    if (!mounted) return;
+    final notifier = ref.read(practiceCircleFeedProvider(query).notifier);
+    if (query != _query ||
+        !(_route?.isCurrent ?? true) ||
+        !circleAppInForeground()) {
+      notifier.cancelAutoRefresh();
+      return;
+    }
+    notifier.autoRefresh(owner: owner);
   }
 
   /// [replies]：server 開了留言，用第 2 版（完整的字）；不然第 1 版（PR-8b）。
@@ -158,6 +211,16 @@ class _PracticeCircleFeedScreenState
     }
 
     final visible = circleFeedStateFor(feed, owner);
+    // 空首頁的自動補查（第 5 節）：收到 server 的等待就排一次（同一個查詢這次進來只排一次），時間到了
+    // 再看條件。
+    final refreshAfterMs = visible?.refreshAfterMs;
+    if (refreshAfterMs != null && !feed.isLoading && !feed.hasError) {
+      _autoRefresh.schedule(
+        query,
+        refreshAfterMs,
+        (scheduled) => _fireAutoRefresh(scheduled, owner),
+      );
+    }
     if (!_introChecked && visible != null && !feed.hasError) {
       _introChecked = true;
       final replies = visible.features.replies;
@@ -189,6 +252,7 @@ class _PracticeCircleFeedScreenState
     ref.listen(practiceCircleModerationProvider, (_, next) {
       final topic = _topic;
       if (topic != null && next.owner == owner && next.topicMuted(topic.topic)) {
+        _autoRefresh.cancel();
         setState(() => _topic = null);
       }
     });
@@ -275,7 +339,7 @@ class _PracticeCircleFeedScreenState
                     key: const ValueKey('circle-refresh'),
                     color: AppColors.ctaStart,
                     backgroundColor: AppColors.brandSurface,
-                    onRefresh: notifier.refresh,
+                    onRefresh: () => _refresh(notifier),
                     child: _CircleFeedBody(
                       query: query,
                       feed: feed,
@@ -283,7 +347,7 @@ class _PracticeCircleFeedScreenState
                       moderation: moderation,
                       now: now,
                       dmProfileIds: ref.watch(practiceCircleDmProfileIdsProvider),
-                      onRetry: notifier.refresh,
+                      onRetry: () => _refresh(notifier),
                       onLoadMore: () => notifier.loadMore(),
                       onContinue: () => notifier.loadMore(manual: true),
                       onOpenPost: (post) => openCircleThread(context, post.key),
@@ -488,6 +552,17 @@ class _CircleFeedBody extends StatelessWidget {
     final items = circleVisibleFeedPosts(state.items, moderation);
     // 第一頁全被過濾掉、但還有下一頁時（例如最新的 40 則都是沒開的領域，或都是剛靜音的帳號），
     // 不說「沒有動態」，照樣走列表，讓底部自動往下讀（預審 P3）。
+    if (items.isEmpty && !state.hasMore && state.refreshAfterMs != null) {
+      // 第一頁確實是空的，server 也把補文排進了背景：等自動補查回來（載入優化規格第 5 節）。server 只
+      // 說排進了背景、不保證真的寫得出來，所以說「正在確認」，不說「準備中」。補查做完、被取消，或
+      // 讀不到，就回到下面的空畫面。
+      return const PracticeMomentsMessage(
+        stateKey: PracticeCircleFeedScreen.checkingKey,
+        icon: Icons.hourglass_empty_rounded,
+        title: '正在確認有沒有新動態…',
+        message: '過幾秒會自己再看一次。',
+      );
+    }
     if (items.isEmpty && !state.hasMore) {
       final (title, message) = switch (query) {
         (tab: CircleFeedTab.following, topic: _) => (

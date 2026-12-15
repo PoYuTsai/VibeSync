@@ -29,6 +29,7 @@ import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../data/providers/practice_circle_providers.dart';
 import '../../data/providers/practice_circle_replies_provider.dart';
 import '../../domain/entities/practice_circle_feed.dart';
+import '../circle_auto_refresh.dart';
 import '../circle_navigation.dart';
 import '../widgets/circle_comment_tree.dart';
 import '../widgets/circle_moderation_menu.dart';
@@ -179,12 +180,63 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
   /// 從活動頁點進來、還沒捲過的那一則：第一次載到這一串時捲一次就清掉（PR-8c）。
   late String? _pendingFocus = widget.focusKey;
 
+  /// 還在等第一波留言時的自動補查（載入優化規格第 5 節）：這次進來最多一次。
+  late final CircleAutoRefresh<String> _autoRefresh = CircleAutoRefresh<String>(
+    onCancel: (postKey) => ref
+        .read(practiceCircleThreadProvider(postKey).notifier)
+        .cancelAutoRefresh(),
+  );
+
+  /// App 進背景就取消還在等的補查。
+  late final AppLifecycleListener _lifecycle;
+
+  /// 這個畫面的路由：補查時間到了，被別的畫面蓋住（例如點進了個人頁）就不讀。
+  ModalRoute<Object?>? _route;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onHide: _autoRefresh.cancel);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
   @override
   void dispose() {
+    _lifecycle.dispose();
+    _autoRefresh.dispose();
     _draft.dispose();
     _draftFocus.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  /// 下拉重整（正式開啟）：先取消還在等的補查。
+  Future<void> _refresh(PracticeCircleThreadNotifier notifier) {
+    _autoRefresh.cancel();
+    return notifier.refresh();
+  }
+
+  /// 錯誤畫面的重試（B09）：先取消還在等的補查；送正式開啟還是純讀取由 notifier 決定。
+  Future<void> _retry(PracticeCircleThreadNotifier notifier) {
+    _autoRefresh.cancel();
+    return notifier.retry();
+  }
+
+  /// 補查的時間到了：畫面在最上層、App 在前景，才交給 notifier 純讀；不然就當作取消。
+  void _fireAutoRefresh(String? owner) {
+    if (!mounted) return;
+    final notifier =
+        ref.read(practiceCircleThreadProvider(widget.postKey).notifier);
+    if (!(_route?.isCurrent ?? true) || !circleAppInForeground()) {
+      notifier.cancelAutoRefresh();
+      return;
+    }
+    notifier.autoRefresh(owner: owner);
   }
 
   void _replyTo(CircleThreadEntry entry) {
@@ -346,6 +398,15 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
         ref.read(practiceCircleThreadProvider(widget.postKey).notifier);
     final visible = circleThreadViewFor(thread, owner);
     final detail = thread.hasError && !thread.isLoading ? null : visible?.detail;
+    // 還在等第一波留言的自動補查（第 5 節）：收到 server 的等待就排一次，時間到了再看條件。
+    final refreshAfterMs = visible?.refreshAfterMs;
+    if (refreshAfterMs != null && !thread.isLoading && !thread.hasError) {
+      _autoRefresh.schedule(
+        widget.postKey,
+        refreshAfterMs,
+        (_) => _fireAutoRefresh(owner),
+      );
+    }
     // 從活動頁點進來：第一次載到這一串時捲到那一則（只捲一次，之後的重整不再捲）。這一屏的
     // 留言樹接著就用它包錨點；那一則不在串裡（例如它回的留言的作者被你靜音了）就找不到錨點，
     // 照樣從頭打開（規格 8.5 末的 PR-7e 定案）。
@@ -378,7 +439,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       key: const ValueKey('circle-thread-refresh'),
       color: AppColors.ctaStart,
       backgroundColor: AppColors.brandSurface,
-      onRefresh: notifier.refresh,
+      onRefresh: () => _refresh(notifier),
       child: _content(context, thread, visible, notifier, shown),
     );
     final composer =
@@ -432,7 +493,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
         icon: Icons.wifi_off_rounded,
         title: '連不上，這則貼文先顯示不出來',
         message: '下拉重整，或按下面的按鈕再試一次。',
-        onRetry: notifier.refresh,
+        onRetry: () => _retry(notifier),
       );
     }
     if (visible == null) {

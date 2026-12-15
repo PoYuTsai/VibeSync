@@ -335,13 +335,14 @@ void main() {
   });
 
   group('fetchPracticeCircleThread', () {
-    test('送出 mode 與貼文鍵', () async {
+    test('送出 mode、讀取版本與貼文鍵', () async {
       final invoker = _FakeInvoker((_) => _ok(_thread()));
       final api = PracticeChatApiService(invoker: invoker.call);
       final detail = await api.fetchPracticeCircleThread(_postKey);
       expect(detail!.post.key, _postKey);
       expect(invoker.calls.single, {
         'mode': 'practice_circle_thread',
+        'readVersion': 2,
         'postKey': _postKey,
       });
     });
@@ -1087,6 +1088,382 @@ void main() {
         circleAuthorShowsDm(author(CircleAuthorKind.passerby), ids),
         isFalse,
       );
+    });
+  });
+
+  // ── 新版讀取（「她們的動態」載入優化 PR-4：B06、B07、B09 的 App 部分，第 5 節的補查）────────
+  group('串詳情的新版讀取、補查與重試（載入優化 PR-4）', () {
+    /// 新版讀取的回應：最外層帶 `readVersion`，還在等第一波留言時再帶 `refreshAfterMs`。
+    Map<String, Object?> v2(
+      Map<String, Object?> body, {
+      Object? refreshAfterMs,
+      Object? readVersion = 2,
+    }) =>
+        {
+          ...body,
+          if (readVersion != null) 'readVersion': readVersion,
+          if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
+        };
+
+    Map<String, Object?> pendingPost() => {
+          ..._post(),
+          'thread': {'status': 'pending', 'preview': [], 'myBranchCount': 0},
+        };
+
+    const formalMode = 'practice_circle_thread';
+    const pureMode = 'practice_circle_thread_read';
+    const fail = PracticeInvokeResponse(status: 500, data: {'error': 'x'});
+
+    /// 正式開啟依序回 [formal]（用完就一直失敗），純讀取回 [pure]。
+    _FakeInvoker server({
+      List<FutureOr<PracticeInvokeResponse> Function()> formal = const [],
+      FutureOr<PracticeInvokeResponse> Function()? pure,
+    }) {
+      final queue = [...formal];
+      return _FakeInvoker((body) {
+        if (body['mode'] == pureMode) {
+          return pure == null ? _invalidMode : pure();
+        }
+        return queue.isEmpty ? fail : queue.removeAt(0)();
+      });
+    }
+
+    List<Object?> modesOf(_FakeInvoker invoker) =>
+        invoker.calls.map((c) => c['mode']).toList();
+
+    AsyncValue<CircleThreadView> threadOf(ProviderContainer container) =>
+        container.read(practiceCircleThreadProvider(_postKey));
+
+    PracticeCircleThreadNotifier notifierOf(ProviderContainer container) =>
+        container.read(practiceCircleThreadProvider(_postKey).notifier);
+
+    test('B07：等待的範圍與版本同動態', () {
+      expect(
+        CircleThreadDetail.fromJson(v2(_thread(), refreshAfterMs: 4300))!
+            .refreshAfterMs,
+        4300,
+      );
+      for (final bad in <Object>[0, 2999, 12001, 4600.5, '4600']) {
+        final detail =
+            CircleThreadDetail.fromJson(v2(_thread(), refreshAfterMs: bad))!;
+        expect(detail.readVersion, 2, reason: '$bad');
+        expect(detail.refreshAfterMs, isNull, reason: '$bad');
+      }
+      for (final version in <Object?>[null, '2', 3]) {
+        final detail = CircleThreadDetail.fromJson(
+          v2(_thread(), readVersion: version, refreshAfterMs: 4300),
+        )!;
+        expect(detail.readVersion, isNull, reason: '$version');
+        expect(detail.refreshAfterMs, isNull, reason: '$version');
+      }
+    });
+
+    test('純讀取：送 practice_circle_thread_read、readVersion 2 與貼文鍵', () async {
+      final invoker = _FakeInvoker((_) => _ok(v2(_thread())));
+      final api = PracticeChatApiService(invoker: invoker.call);
+      final read = await api.readPracticeCircleThread(_postKey);
+      expect(invoker.calls.single, {
+        'mode': pureMode,
+        'readVersion': 2,
+        'postKey': _postKey,
+      });
+      expect(
+        (read as CirclePureReadOk<CircleThreadDetail>).value.post.key,
+        _postKey,
+      );
+    });
+
+    test('B06：純讀取不支援（invalid_mode、invalid_read_version、沒確認版本、生活圈不是 true）回「不支援」，不是 null',
+        () async {
+      for (final response in <PracticeInvokeResponse>[
+        _invalidMode,
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_read_version'},
+        ),
+        _ok(_thread()),
+        _ok(v2(_thread(features: {'circle': false}))),
+        _ok(v2(_thread(features: null))),
+      ]) {
+        final api = PracticeChatApiService(
+          invoker: _FakeInvoker((_) => response).call,
+        );
+        expect(
+          await api.readPracticeCircleThread(_postKey),
+          isA<CirclePureReadUnsupported<CircleThreadDetail>>(),
+          reason: '${response.status} ${response.data}',
+        );
+      }
+    });
+
+    test('純讀取：404 與壞掉的鍵是看不到了；其他失敗丟例外', () async {
+      for (final response in [
+        _notFound,
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_post_key'},
+        ),
+      ]) {
+        await expectLater(
+          PracticeChatApiService(invoker: _FakeInvoker((_) => response).call)
+              .readPracticeCircleThread(_postKey),
+          throwsA(isA<PracticeCircleNotFoundException>()),
+          reason: '${response.status} ${response.data}',
+        );
+      }
+      for (final response in <PracticeInvokeResponse>[
+        fail,
+        const PracticeInvokeResponse(status: 400, data: {'error': 'other'}),
+        const PracticeInvokeResponse(status: 200, data: 'not-a-map'),
+        _ok(v2(_thread(comments: 'x'))),
+      ]) {
+        await expectLater(
+          PracticeChatApiService(invoker: _FakeInvoker((_) => response).call)
+              .readPracticeCircleThread(_postKey),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: '${response.status} ${response.data}',
+        );
+      }
+    });
+
+    test('B09：正式開啟成功之前的重試都送正式模式；成功之後的重試送純讀取', () async {
+      // 第一次開啟逾時、重試又逾時、再重試成功；之後下拉重整失敗，再按錯誤畫面的重試。
+      final invoker = server(
+        formal: [
+          () => throw TimeoutException('slow'),
+          () => throw TimeoutException('slow'),
+          () => _ok(v2(_thread())),
+          () => fail,
+        ],
+        pure: () => _ok(v2(_thread(comments: [_comment(1)]))),
+      );
+      final container = _container(invoker);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      await expectLater(
+        container.read(practiceCircleThreadProvider(_postKey).future),
+        throwsA(anything),
+      );
+      await notifierOf(container).retry();
+      expect(threadOf(container).hasError, isTrue);
+      await notifierOf(container).retry();
+      expect(threadOf(container).value!.detail, isNotNull);
+      await notifierOf(container).refresh();
+      expect(threadOf(container).hasError, isTrue);
+      await notifierOf(container).retry();
+      expect(threadOf(container).hasError, isFalse);
+      expect(threadOf(container).value!.detail!.comments.single.n, 1);
+      expect(modesOf(invoker), [
+        formalMode,
+        formalMode,
+        formalMode,
+        formalMode,
+        pureMode,
+      ]);
+    });
+
+    test('B09：正式開啟收到舊版回應（沒確認版本）：之後的重試照樣送正式模式', () async {
+      final invoker = server(
+        formal: [() => _ok(_thread()), () => fail, () => _ok(_thread())],
+        pure: () => _ok(v2(_thread())),
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      await notifierOf(container).refresh();
+      await notifierOf(container).retry();
+      expect(threadOf(container).value!.detail, isNotNull);
+      expect(modesOf(invoker), [formalMode, formalMode, formalMode]);
+    });
+
+    test('B06：成功之後的重試遇到不支援：這一次改送正式開啟；它是舊版回應，之後就一直送正式模式', () async {
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread())),
+          () => fail,
+          () => _ok(_thread(comments: [_comment(1)])),
+          () => fail,
+          () => _ok(_thread()),
+        ],
+        pure: () => _invalidMode,
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      await notifierOf(container).refresh();
+      await notifierOf(container).retry();
+      final view = threadOf(container);
+      expect(view.hasError, isFalse);
+      expect(view.value!.unavailable, isFalse, reason: '純讀取不支援不是生活圈關了');
+      expect(view.value!.detail!.comments.single.n, 1);
+      await notifierOf(container).refresh();
+      await notifierOf(container).retry();
+      expect(modesOf(invoker), [
+        formalMode,
+        formalMode,
+        pureMode,
+        formalMode,
+        formalMode,
+        formalMode,
+      ]);
+    });
+
+    test('成功之後的重試說看不到了（404）：照實說看不到', () async {
+      final invoker = server(
+        formal: [() => _ok(v2(_thread())), () => fail],
+        pure: () => _notFound,
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      await notifierOf(container).refresh();
+      await notifierOf(container).retry();
+      expect(threadOf(container).value!.notFound, isTrue);
+      expect(threadOf(container).value!.detail, isNull);
+    });
+
+    test('換了帳號：新帳號還沒確認過新版讀取，重試照正式模式', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread())),
+          () => fail,
+          () => _ok(v2(_thread())),
+        ],
+        pure: () => _ok(v2(_thread())),
+      );
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      owner.add('user-b');
+      await pumpEventQueue();
+      expect(threadOf(container).hasError, isTrue);
+
+      await notifierOf(container).retry();
+      expect(threadOf(container).value!.owner, 'user-b');
+      expect(modesOf(invoker), [formalMode, formalMode, formalMode]);
+    });
+
+    test('pending、帶了等待：收下；補查純讀一次、換成新的內容，之後不再補查', () async {
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread(post: pendingPost()), refreshAfterMs: 4300)),
+          () => _ok(v2(_thread(post: pendingPost()), refreshAfterMs: 4300)),
+        ],
+        pure: () => _ok(v2(_thread(comments: [_comment(1)]))),
+      );
+      final container = _container(invoker);
+      final first = await _openThread(container);
+      expect(first.refreshAfterMs, 4300);
+
+      await notifierOf(container).autoRefresh(owner: 'user-1');
+      final next = threadOf(container).value!;
+      expect(next.detail!.comments.single.n, 1);
+      expect(next.refreshAfterMs, isNull);
+      expect(invoker.calls.last, {
+        'mode': pureMode,
+        'readVersion': 2,
+        'postKey': _postKey,
+      });
+
+      await notifierOf(container).autoRefresh(owner: 'user-1');
+      await notifierOf(container).refresh();
+      expect(threadOf(container).value!.refreshAfterMs, isNull,
+          reason: '下拉重整回來還是 pending、帶等待，這次進入也不再收');
+      expect(modesOf(invoker), [formalMode, pureMode, formalMode]);
+    });
+
+    test('不是 pending、或舊版回應：不收等待，也不補查', () async {
+      for (final body in <Map<String, Object?>>[
+        v2(_thread(), refreshAfterMs: 4300),
+        {..._thread(post: pendingPost()), 'refreshAfterMs': 4300},
+      ]) {
+        final invoker = server(
+          formal: [() => _ok(body)],
+          pure: () => _ok(v2(_thread())),
+        );
+        final container = _container(invoker);
+        final view = await _openThread(container);
+        expect(view.refreshAfterMs, isNull, reason: '$body');
+        await notifierOf(container).autoRefresh(owner: 'user-1');
+        expect(modesOf(invoker), [formalMode], reason: '$body');
+      }
+    });
+
+    test('補查讀不到、說看不到了、不支援：畫面上的內容照舊，只是不再等', () async {
+      for (final failure in <FutureOr<PracticeInvokeResponse> Function()>[
+        () => fail,
+        () => throw TimeoutException('slow'),
+        () => _notFound,
+        () => _invalidMode,
+      ]) {
+        final invoker = server(
+          formal: [
+            () => _ok(v2(
+                  _thread(post: pendingPost(), comments: [_comment(1)]),
+                  refreshAfterMs: 4300,
+                )),
+          ],
+          pure: failure,
+        );
+        final container = _container(invoker);
+        await _openThread(container);
+        await notifierOf(container).autoRefresh(owner: 'user-1');
+        final view = threadOf(container);
+        expect(view.hasError, isFalse);
+        expect(view.value!.notFound, isFalse);
+        expect(view.value!.unavailable, isFalse);
+        expect(view.value!.detail!.comments.single.n, 1);
+        expect(view.value!.refreshAfterMs, isNull);
+      }
+    });
+
+    test('補查遇到不支援之後：錯誤畫面的重試回到正式模式', () async {
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread(post: pendingPost()), refreshAfterMs: 4300)),
+          () => fail,
+          () => _ok(_thread()),
+        ],
+        pure: () => _invalidMode,
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      await notifierOf(container).autoRefresh(owner: 'user-1');
+      await notifierOf(container).refresh();
+      await notifierOf(container).retry();
+      expect(modesOf(invoker), [formalMode, pureMode, formalMode, formalMode]);
+    });
+
+    test('取消（進背景、被蓋住、下拉重整）：拿掉等待，之後不補查', () async {
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread(post: pendingPost()), refreshAfterMs: 4300)),
+        ],
+        pure: () => _ok(v2(_thread())),
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      notifierOf(container).cancelAutoRefresh();
+      expect(threadOf(container).value!.refreshAfterMs, isNull);
+      await notifierOf(container).autoRefresh(owner: 'user-1');
+      expect(modesOf(invoker), [formalMode]);
+    });
+
+    test('等的期間下拉重整：晚回來的補查結果丟掉', () async {
+      final late = Completer<PracticeInvokeResponse>();
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread(post: pendingPost()), refreshAfterMs: 4300)),
+          () => _ok(v2(_thread(comments: [_comment(2)]))),
+        ],
+        pure: () => late.future,
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      final auto = notifierOf(container).autoRefresh(owner: 'user-1');
+      await notifierOf(container).refresh();
+      late.complete(_ok(v2(_thread(comments: [_comment(1)]))));
+      await auto;
+      expect(threadOf(container).value!.detail!.comments.single.n, 2);
     });
   });
 }

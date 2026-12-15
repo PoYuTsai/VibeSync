@@ -285,7 +285,7 @@ void main() {
   });
 
   group('fetchPracticeCircleFeed', () {
-    test('送出 mode、分頁、游標與話題；空的游標與話題不送', () async {
+    test('送出 mode、讀取版本、分頁、游標與話題；空的游標與話題不送', () async {
       final invoker = _FakeInvoker((_) => _ok(_page()));
       final api = PracticeChatApiService(invoker: invoker.call);
       await api.fetchPracticeCircleFeed(
@@ -300,12 +300,14 @@ void main() {
       );
       expect(invoker.calls[0], {
         'mode': 'practice_circle_feed',
+        'readVersion': 2,
         'tab': 'for_you',
         'cursor': 'cur',
         'topic': 'D01',
       });
       expect(invoker.calls[1], {
         'mode': 'practice_circle_feed',
+        'readVersion': 2,
         'tab': 'following',
       });
     });
@@ -1013,6 +1015,347 @@ void main() {
       final readOnly = practiceCircleIntroFor(replies: false);
       expect(readOnly.version, kPracticeCircleIntroReadOnlyVersion);
       expect(readOnly.text, kPracticeCircleIntroReadOnlyText);
+    });
+  });
+
+  // ── 新版讀取（「她們的動態」載入優化 PR-4：B06、B07 的 App 部分，C04）──────────────
+  group('新版讀取與空首頁的補查（載入優化 PR-4）', () {
+    /// 新版讀取的回應：最外層帶 `readVersion`，有排背景補文時再帶 `refreshAfterMs`。
+    Map<String, Object?> v2(
+      Map<String, Object?> page, {
+      Object? refreshAfterMs,
+      Object? readVersion = 2,
+    }) =>
+        {
+          ...page,
+          if (readVersion != null) 'readVersion': readVersion,
+          if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
+        };
+
+    const pureMode = 'practice_circle_feed_read';
+
+    test('B07：等待只收 3000–12000 的整數，而且要先確認了新版讀取', () {
+      for (final ms in [3000, 7000, 12000]) {
+        final page = CircleFeedPage.fromJson(v2(_page(), refreshAfterMs: ms))!;
+        expect(page.readVersion, 2);
+        expect(page.refreshAfterMs, ms, reason: '$ms');
+      }
+      for (final bad in <Object>[0, 2999, 12001, -1, 4600.5, '4600', true]) {
+        final page = CircleFeedPage.fromJson(v2(_page(), refreshAfterMs: bad))!;
+        expect(page.readVersion, 2, reason: '$bad');
+        expect(page.refreshAfterMs, isNull, reason: '$bad');
+      }
+      // 沒確認版本（舊 server、開關關著、別的值）：等待一律不收。
+      for (final version in <Object?>[null, '2', 3, 1, 2.5]) {
+        final page = CircleFeedPage.fromJson(
+          v2(_page(), readVersion: version, refreshAfterMs: 7000),
+        )!;
+        expect(page.readVersion, isNull, reason: '$version');
+        expect(page.refreshAfterMs, isNull, reason: '$version');
+      }
+    });
+
+    test('純讀取：送 practice_circle_feed_read、readVersion 2、分頁與話題；不帶游標，空的話題不送',
+        () async {
+      final invoker = _FakeInvoker((_) => _ok(v2(_page(items: [_post()]))));
+      final api = PracticeChatApiService(invoker: invoker.call);
+      final read = await api.readPracticeCircleFeed(
+        tab: CircleFeedTab.forYou,
+        topic: 'D01',
+      );
+      await api.readPracticeCircleFeed(tab: CircleFeedTab.following, topic: '');
+      expect(invoker.calls[0], {
+        'mode': pureMode,
+        'readVersion': 2,
+        'tab': 'for_you',
+        'topic': 'D01',
+      });
+      expect(invoker.calls[1], {
+        'mode': pureMode,
+        'readVersion': 2,
+        'tab': 'following',
+      });
+      expect(
+        (read as CirclePureReadOk<CircleFeedPage>).value.items.single.key,
+        'c:pb_002:2026-11-27:1',
+      );
+    });
+
+    test('B06：純讀取不支援（invalid_mode、invalid_read_version、沒確認版本、生活圈不是 true）回「不支援」，不是生活圈關了也不是錯誤',
+        () async {
+      for (final response in <PracticeInvokeResponse>[
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_read_version'},
+        ),
+        _ok(_page(items: [_post()])),
+        _ok(v2(_page(items: [_post()]), readVersion: '2')),
+        _ok(v2(_page(features: {'circle': false}))),
+        _ok(v2(_page(features: null))),
+      ]) {
+        final api = PracticeChatApiService(
+          invoker: _FakeInvoker((_) => response).call,
+        );
+        expect(
+          await api.readPracticeCircleFeed(tab: CircleFeedTab.forYou),
+          isA<CirclePureReadUnsupported<CircleFeedPage>>(),
+          reason: '${response.status} ${response.data}',
+        );
+      }
+      // functions_client 丟的例外也一樣。
+      for (final error in ['invalid_mode', 'invalid_read_version']) {
+        final api = PracticeChatApiService(
+          invoker: (_, {required body}) async => throw FunctionException(
+            status: 400,
+            details: {'error': error},
+          ),
+        );
+        expect(
+          await api.readPracticeCircleFeed(tab: CircleFeedTab.forYou),
+          isA<CirclePureReadUnsupported<CircleFeedPage>>(),
+          reason: error,
+        );
+      }
+    });
+
+    test('純讀取的其他失敗都丟例外', () async {
+      for (final response in <PracticeInvokeResponse>[
+        const PracticeInvokeResponse(status: 500, data: {'error': 'x'}),
+        const PracticeInvokeResponse(status: 400, data: {'error': 'other'}),
+        const PracticeInvokeResponse(
+          status: 401,
+          data: {'error': 'unauthorized'},
+        ),
+        const PracticeInvokeResponse(status: 200, data: 'not-a-map'),
+        _ok(v2({'items': 'nope'})),
+      ]) {
+        final api = PracticeChatApiService(
+          invoker: _FakeInvoker((_) => response).call,
+        );
+        await expectLater(
+          api.readPracticeCircleFeed(tab: CircleFeedTab.forYou),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: '${response.status} ${response.data}',
+        );
+      }
+    });
+
+    /// 正式開啟回 [formal]，純讀取回 [pure]。
+    _FakeInvoker server({
+      required FutureOr<PracticeInvokeResponse> Function() formal,
+      required FutureOr<PracticeInvokeResponse> Function() pure,
+    }) =>
+        _FakeInvoker(
+          (body) => body['mode'] == pureMode ? pure() : formal(),
+        );
+
+    List<Object?> modesOf(_FakeInvoker invoker) =>
+        invoker.calls.map((c) => c['mode']).toList();
+
+    test('C04：第一頁確實是空的、帶了等待就收下；補查純讀一次、換成新的首頁，之後不再補查', () async {
+      final invoker = server(
+        formal: () => _ok(v2(_page(), refreshAfterMs: 7000)),
+        pure: () => _ok(v2(_page(items: [_post()]))),
+      );
+      final container = _container(invoker);
+      final first = await _firstPage(container);
+      expect(first.items, isEmpty);
+      expect(first.refreshAfterMs, 7000);
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.autoRefresh(owner: 'user-1');
+      final next = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(next.items.single.key, 'c:pb_002:2026-11-27:1');
+      expect(next.refreshAfterMs, isNull, reason: '補查讀到的不再帶等待');
+      expect(invoker.calls.last, {
+        'mode': pureMode,
+        'readVersion': 2,
+        'tab': 'for_you',
+      });
+
+      await notifier.autoRefresh(owner: 'user-1');
+      await notifier.refresh();
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.refreshAfterMs,
+        isNull,
+        reason: '下拉重整回來還是帶等待，這次進入也不再收',
+      );
+      expect(modesOf(invoker), [
+        'practice_circle_feed',
+        pureMode,
+        'practice_circle_feed',
+      ]);
+    });
+
+    test('C04：有內容、有下一頁（先翻頁）、舊版回應：都不收等待，也不補查', () async {
+      for (final page in <Map<String, Object?>>[
+        v2(_page(items: [_post()]), refreshAfterMs: 7000),
+        v2(_page(nextCursor: 'c1'), refreshAfterMs: 7000),
+        {..._page(), 'refreshAfterMs': 7000},
+      ]) {
+        final invoker = server(
+          formal: () => _ok(page),
+          pure: () => _ok(v2(_page(items: [_post()]))),
+        );
+        final container = _container(invoker);
+        final state = await _firstPage(container);
+        expect(state.refreshAfterMs, isNull, reason: '$page');
+        await container
+            .read(practiceCircleFeedProvider(_forYou).notifier)
+            .autoRefresh(owner: 'user-1');
+        expect(modesOf(invoker), ['practice_circle_feed'], reason: '$page');
+      }
+    });
+
+    test('下拉重整回來又帶等待：不再收（每次進入最多一次）', () async {
+      var formal = 0;
+      final invoker = server(
+        formal: () {
+          formal++;
+          return _ok(v2(_page(), refreshAfterMs: 7000 + formal));
+        },
+        pure: () => _ok(v2(_page())),
+      );
+      final container = _container(invoker);
+      final first = await _firstPage(container);
+      expect(first.refreshAfterMs, 7001);
+      await container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.refreshAfterMs,
+        isNull,
+      );
+    });
+
+    test('取消（切分頁、進背景、被蓋住）：拿掉等待，之後不補查', () async {
+      final invoker = server(
+        formal: () => _ok(v2(_page(), refreshAfterMs: 7000)),
+        pure: () => _ok(v2(_page(items: [_post()]))),
+      );
+      final container = _container(invoker);
+      await _firstPage(container);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      notifier.cancelAutoRefresh();
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.refreshAfterMs,
+        isNull,
+      );
+      await notifier.autoRefresh(owner: 'user-1');
+      expect(modesOf(invoker), ['practice_circle_feed']);
+    });
+
+    test('B06：補查遇到不支援：內容照舊、不再等；不記「生活圈不可用」、不退回舊畫面、不改打正式開啟',
+        () async {
+      for (final unsupported in <PracticeInvokeResponse>[
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_read_version'},
+        ),
+        _ok(_page(items: [_post()])),
+        _ok(v2(_page(features: {'circle': false}))),
+      ]) {
+        final invoker = server(
+          formal: () => _ok(v2(_page(), refreshAfterMs: 7000)),
+          pure: () => unsupported,
+        );
+        final container = _container(invoker);
+        await _firstPage(container);
+        await container
+            .read(practiceCircleFeedProvider(_forYou).notifier)
+            .autoRefresh(owner: 'user-1');
+        final state = container.read(practiceCircleFeedProvider(_forYou));
+        final reason = '${unsupported.status} ${unsupported.data}';
+        expect(state.hasError, isFalse, reason: reason);
+        expect(state.value!.unavailable, isFalse, reason: reason);
+        expect(state.value!.items, isEmpty, reason: reason);
+        expect(state.value!.refreshAfterMs, isNull, reason: reason);
+        expect(
+          container
+              .read(practiceCircleAvailabilityMemoProvider)
+              .recentlyUnavailable(DateTime.now()),
+          isFalse,
+          reason: reason,
+        );
+        expect(modesOf(invoker), ['practice_circle_feed', pureMode],
+            reason: reason);
+      }
+    });
+
+    test('補查讀不到（500、連不上）：內容照舊、不再等，不變成錯誤畫面', () async {
+      for (final failure in <FutureOr<PracticeInvokeResponse> Function()>[
+        () => const PracticeInvokeResponse(status: 500, data: {'error': 'x'}),
+        () => throw TimeoutException('slow'),
+      ]) {
+        final invoker = server(
+          formal: () => _ok(v2(_page(), refreshAfterMs: 7000)),
+          pure: failure,
+        );
+        final container = _container(invoker);
+        await _firstPage(container);
+        await container
+            .read(practiceCircleFeedProvider(_forYou).notifier)
+            .autoRefresh(owner: 'user-1');
+        final state = container.read(practiceCircleFeedProvider(_forYou));
+        expect(state.hasError, isFalse);
+        expect(state.value!.items, isEmpty);
+        expect(state.value!.refreshAfterMs, isNull);
+      }
+    });
+
+    test('等的期間下拉重整：晚回來的補查結果丟掉，不蓋掉重整到的', () async {
+      final late = Completer<PracticeInvokeResponse>();
+      var formal = 0;
+      final invoker = server(
+        formal: () {
+          formal++;
+          return _ok(v2(
+            formal == 1
+                ? _page()
+                : _page(items: [
+                    _post(key: 'c:pb_003:2026-11-27:0', body: '重整到的'),
+                  ]),
+            refreshAfterMs: 7000,
+          ));
+        },
+        pure: () => late.future,
+      );
+      final container = _container(invoker);
+      await _firstPage(container);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      final auto = notifier.autoRefresh(owner: 'user-1');
+      await notifier.refresh();
+      late.complete(_ok(v2(_page(items: [_post(body: '補查到的')]))));
+      await auto;
+      final state = container.read(practiceCircleFeedProvider(_forYou)).value!;
+      expect(state.items.single.body, '重整到的');
+      expect(state.refreshAfterMs, isNull);
+    });
+
+    test('內容不是這個帳號的：不補查', () async {
+      final invoker = server(
+        formal: () => _ok(v2(_page(), refreshAfterMs: 7000)),
+        pure: () => _ok(v2(_page(items: [_post()]))),
+      );
+      final container = _container(invoker);
+      await _firstPage(container);
+      await container
+          .read(practiceCircleFeedProvider(_forYou).notifier)
+          .autoRefresh(owner: 'user-2');
+      expect(modesOf(invoker), ['practice_circle_feed']);
+      expect(
+        container.read(practiceCircleFeedProvider(_forYou)).value!.refreshAfterMs,
+        7000,
+      );
     });
   });
 }
