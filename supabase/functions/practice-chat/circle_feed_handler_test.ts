@@ -171,6 +171,14 @@ interface FakeOptions {
   authorPostsError?: boolean;
   authorPostsStall?: LikesStall;
   /**
+   * #219 第 2 項主審第 1 輪 P1：沒有指定作者的 list_practice_circle_posts（動態的那一頁）卡住，回的是
+   * 呼叫當下的列。回應之後才設的話，只有背景重讀會等。
+   */
+  circlePostsStall?: LikesStall;
+  /** 同上：list_practice_moment_posts（她的貼文）、practice_profile_draw_events（抽卡紀錄）卡住。 */
+  herPostsStall?: LikesStall;
+  drawsStall?: LikesStall;
+  /**
    * 載入優化 PR-3：同一串的同一波只認領得到一次（同 M1 的原子認領）。認領過的波在
    * list_practice_circle_thread_states 是不可認領；commit 之後 list_practice_circle_threads 讀得到。
    * 要配 `generation`。
@@ -336,9 +344,15 @@ function fakeSupabase(options: FakeOptions) {
         select(columns: string) {
           const filters: Array<[string, unknown]> = [];
           selects.push({ table, columns, filters });
+          let signal: AbortSignal | undefined;
           const builder = {
             eq(column: string, value: unknown) {
               filters.push([column, value]);
+              return builder;
+            },
+            /** 同 supabase-js：接上取消（`drawsStall` 時用得到）。 */
+            abortSignal(given: AbortSignal) {
+              signal = given;
               return builder;
             },
             then(
@@ -352,12 +366,22 @@ function fakeSupabase(options: FakeOptions) {
                 return Promise.resolve({ data: null, error: { message: "boom" } })
                   .then(resolve);
               }
-              return Promise.resolve({
-                data: source.rows.filter((row) =>
-                  filters.every(([column, value]) => row[column] === value)
-                ),
-                error: null,
-              }).then(resolve);
+              const rows = source.rows.filter((row) =>
+                filters.every(([column, value]) => row[column] === value)
+              );
+              if (
+                options.drawsStall && table === "practice_profile_draw_events"
+              ) {
+                const stalled = stalledQuery(options.drawsStall, {
+                  data: rows,
+                  error: null,
+                });
+                if (signal) stalled.abortSignal(signal);
+                return stalled.then((reply) =>
+                  resolve(reply as { data: Row[] | null; error: null })
+                );
+              }
+              return Promise.resolve({ data: rows, error: null }).then(resolve);
             },
             maybeSingle() {
               return Promise.resolve({ data: null, error: null });
@@ -376,6 +400,9 @@ function fakeSupabase(options: FakeOptions) {
           ids.includes(String(r.profile_id)) &&
           String(r.post_date) >= String(params.p_since)
         );
+        if (options.herPostsStall) {
+          return stalledQuery(options.herPostsStall, { data, error: null });
+        }
       } else if (fn === "list_practice_circle_posts") {
         if (options.circlePostsError) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
@@ -404,6 +431,9 @@ function fakeSupabase(options: FakeOptions) {
         ).slice(0, Number(params.p_limit));
         if (options.authorPostsStall && params.p_author_id !== null) {
           return stalledQuery(options.authorPostsStall, { data, error: null });
+        }
+        if (options.circlePostsStall && params.p_author_id === null) {
+          return stalledQuery(options.circlePostsStall, { data, error: null });
         }
       } else if (fn === "list_practice_circle_threads") {
         if (options.threadsError) {
@@ -8038,6 +8068,11 @@ async function until(condition: () => boolean, label: string): Promise<void> {
   throw new Error(`等不到：${label}`);
 }
 
+/** 等 `ms` 毫秒（慢的查詢、慢的補文用）。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** 讓出事件迴圈幾輪（確認「什麼都沒發生」時用）。 */
 async function settle(rounds = 20): Promise<void> {
   for (let round = 0; round < rounds; round++) {
@@ -8051,6 +8086,26 @@ async function drain(tasks: Promise<void>[]): Promise<void> {
     const batch = tasks.slice(seen);
     seen = tasks.length;
     await Promise.all(batch);
+  }
+}
+
+/** 同 `drain`，但最多等 `ms` 毫秒：背景工作該在期限內結束時用，沒結束就直接失敗，不讓測試一直等。 */
+async function drainWithin(
+  tasks: Promise<void>[],
+  ms: number,
+  label: string,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), ms);
+  });
+  try {
+    const done = drain(tasks).then(() => "done" as const);
+    if (await Promise.race([done, late]) === "late") {
+      throw new Error(`等不到：${label}`);
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -10003,9 +10058,9 @@ Deno.test("正式開啟動態（#219 第 2 項預審 P2-1）：寫進的貼文�
   );
 });
 
-Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很慢時（按讚的讀取等到期限），重讀的時間不算在第一段裡——第一段照樣補新貼文的第一波，爆文長串照樣在第二段補上，兩段都跟舊流程一樣", async () => {
-  // 同 B08 的資料，寫進的貼文之後讀得到。第一段的期限縮到 5 秒，重讀時按讚的讀取卡住、等到 1.8 秒的
-  // 期限：重讀的時間照算的話，第一段只剩不到 3.3 秒，連最短的串都放不下。
+Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很慢時（生活圈貼文的查詢慢了 2 秒，還在重讀的期限內），重讀的時間不算在第一段裡——第一段照樣補新貼文的第一波，爆文長串照樣在第二段補上，兩段都跟舊流程一樣", async () => {
+  // 同 B08 的資料，寫進的貼文之後讀得到。第一段的期限縮到 5 秒，重讀時生活圈貼文的查詢慢了 2 秒（重讀
+  // 不讀按讚，主審第 1 輪 P1）：重讀的時間照算的話，第一段只剩不到 3.3 秒，連最短的串都放不下。
   const rows = pendingRows(11);
   const options = (): FakeOptions => ({
     circlePosts: [V11_ROW, ...rows],
@@ -10017,8 +10072,6 @@ Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很�
   });
   const timing: Partial<CircleHandlerDeps> = {
     ...FAST,
-    ...LIKES_ON,
-    likesReadDeadlineMs: 1_800,
     requestDeadlineMs: 5_000,
   };
   const threadCommits = (calls: Array<{ fn: string; params: Row }>) =>
@@ -10026,7 +10079,7 @@ Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很�
       String(c.params.p_post_key)
     );
 
-  // 新版：回應前那一頁照常讀；生活圈貼文的模型停在閘前時才讓按讚的讀取卡住，只有重讀會等。
+  // 新版：回應前那一頁照常讀；生活圈貼文的模型停在閘前時才讓那一頁的查詢變慢，只有重讀會等。
   const gate = manualGate();
   const data = options();
   const tasks: Promise<void>[] = [];
@@ -10044,8 +10097,8 @@ Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很�
       }),
     );
     await until(() => gate.waiting > 0, "生活圈貼文的模型");
-    data.likesReadStall = {
-      release: new Promise<void>(() => {}),
+    data.circlePostsStall = {
+      release: sleep(2_000),
       honorsAbort: true,
       aborted: false,
     };
@@ -10056,7 +10109,13 @@ Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很�
   assertEquals(open.status, 200);
   const [job] = eventsOf(lines, "practice_circle_background_timing");
   const rereadMs = Number((job.ms as Row).reread);
-  assert(rereadMs >= 1_800, `重讀等到了按讚讀取的期限：${rereadMs}`);
+  assert(rereadMs >= 1_800, `重讀等了生活圈貼文的慢查詢：${rereadMs}`);
+  assertEquals(
+    data.circlePostsStall?.aborted,
+    false,
+    "還在重讀的期限內，沒有取消",
+  );
+  assertEquals(job.newTargets, 4, "重讀讀到了，不是退回原本那一頁");
   assertEquals([committedOf(job.threadGen), committedOf(job.threadGen2)], [
     4,
     4,
@@ -10100,6 +10159,250 @@ Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很�
     [...commits.slice(4)].sort(),
     [...legacyCommits.slice(4)].sort(),
   );
+});
+
+Deno.test("正式開啟動態（#219 第 2 項主審第 1 輪 P1）：重讀時生活圈貼文、她的貼文或抽卡紀錄的查詢一直不回，過了重讀的期限就取消查詢、記一筆，兩段照原本那一頁補（4＋4，同 main）；查詢不理會取消、之後才回來時，結果沒有人用，不會再補串。重讀不讀按讚", async () => {
+  // 同 B08 的資料，另外抽到過一位她（重讀也讀她的貼文）：回應前那一頁有爆文與 11 則等第一波，背景寫進
+  // 4 則新貼文、開始重讀。重讀的期限縮到 300 毫秒。
+  const rows = pendingRows(11);
+  const threadCommits = (calls: Array<{ fn: string; params: Row }>) =>
+    calls.filter((c) => c.fn === "commit_practice_circle_thread").map((c) =>
+      String(c.params.p_post_key)
+    );
+  const open = async (
+    stalls: Partial<FakeOptions> | null,
+    commitsVisible: boolean,
+  ) => {
+    const gate = manualGate();
+    const model = gatedGenerationModel(gate);
+    const data: FakeOptions = {
+      circlePosts: [V11_ROW, ...rows],
+      herPosts: [],
+      drawn: [DRAWN],
+      generation: true,
+      claimOnce: true,
+      commitsVisible,
+    };
+    const tasks: Promise<void>[] = [];
+    const { result, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { readVersion: 2 },
+        data,
+        (supabase) => ({
+          ...FAST,
+          ...LIKES_ON,
+          rereadDeadlineMs: 300,
+          generation: generationDeps(supabase, model, {
+            timeBudget: undefined,
+          }),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      // 回應前那一頁照常讀，她的補文（沒有金鑰，讀完就回）也讀完了；生活圈貼文的模型停在閘前時才讓
+      // 查詢卡住，只有重讀會等。
+      await until(() => gate.waiting > 0, "生活圈貼文的模型");
+      if (stalls) Object.assign(data, stalls);
+      gate.open();
+      // 重讀的期限是 300 毫秒：背景工作沒在幾秒內結束，就是重讀沒照期限停（直接失敗，不一直等）。
+      await drainWithin(tasks, 5_000, "背景工作在重讀的期限之後照樣結束");
+      return res;
+    });
+    const [job] = eventsOf(lines, "practice_circle_background_timing");
+    return { result, lines, job, model };
+  };
+  const segments = (job: Row) => [
+    committedOf(job.threadGen),
+    committedOf(job.threadGen2),
+  ];
+
+  // 對照：寫進的貼文重讀時讀不到，重讀的這一頁就是原本那一頁，兩段挑的串同 main。重讀排好這一頁就回，
+  // 按讚只有回應前那一次讀。
+  const main = await open(null, false);
+  assert("reread" in (main.job.ms as Row));
+  assertEquals(segments(main.job), [4, 4]);
+  assertEquals(
+    main.result.calls.filter((c) => c.fn === "list_practice_circle_likes")
+      .length,
+    1,
+    "重讀不讀按讚",
+  );
+  const mainCommits = threadCommits(main.result.calls);
+
+  // 查詢支援取消（同 supabase-js）：哪一個卡住都一樣，過了期限就取消，兩段照原本那一頁補。
+  for (
+    const key of ["circlePostsStall", "herPostsStall", "drawsStall"] as const
+  ) {
+    const stall: LikesStall = {
+      release: new Promise<void>(() => {}),
+      honorsAbort: true,
+      aborted: false,
+    };
+    const stuck = await open({ [key]: stall }, true);
+    assertEquals(stuck.result.status, 200, key);
+    assert(stall.aborted, `${key}：過了期限，卡住的查詢被取消`);
+    const rereadMs = Number((stuck.job.ms as Row).reread);
+    assert(
+      rereadMs >= 300 && rereadMs < 2_000,
+      `${key}：重讀等到期限就不等（${rereadMs}）`,
+    );
+    assert(!("newTargets" in stuck.job), `${key}：退回原本那一頁`);
+    assertEquals(
+      eventsOf(stuck.lines, "practice_circle_reread_timeout").map((l) =>
+        l.deadlineMs
+      ),
+      [300],
+      key,
+    );
+    for (
+      const event of [
+        "practice_circle_posts_unavailable",
+        "practice_circle_her_posts_unavailable",
+      ]
+    ) {
+      assertEquals(
+        eventsOf(stuck.lines, event),
+        [],
+        `${key}：被取消的不算讀不到`,
+      );
+    }
+    assertEquals(committedPostKeys(stuck.result.calls).length, 4, key);
+    assertEquals(segments(stuck.job), [4, 4], key);
+    const commits = threadCommits(stuck.result.calls);
+    assertEquals(
+      [...commits.slice(0, 4)].sort(),
+      [...mainCommits.slice(0, 4)].sort(),
+      `${key}：第一段照原本那一頁挑（同 main）`,
+    );
+    assertEquals(
+      [...commits.slice(4)].sort(),
+      [...mainCommits.slice(4)].sort(),
+      `${key}：第二段照原本那一頁挑（同 main）`,
+    );
+  }
+
+  // 查詢不理會取消、之後才回來：照樣過了期限就補串。結果晚到時沒有人用，不再認領、不再叫模型。
+  let release!: () => void;
+  const late: LikesStall = {
+    release: new Promise<void>((resolve) => (release = resolve)),
+    honorsAbort: false,
+    aborted: false,
+  };
+  const slow = await open({ circlePostsStall: late }, true);
+  assert(!("newTargets" in slow.job));
+  assertEquals(segments(slow.job), [4, 4]);
+  const counts = () => ({
+    reserved: reservedThreadKeys(slow.result.calls).length,
+    commits: threadCommits(slow.result.calls).length,
+    model: slow.model.calls.length,
+  });
+  const before = counts();
+  release();
+  await settle(50);
+  assertEquals(counts(), before, "晚到的結果不會再觸發補串");
+});
+
+Deno.test("正式開啟動態（#219 第 2 項主審第 1 輪 P2）：她的補文慢、又沒寫出新貼文時，第一段補串可用的時間照樣跟 main 一樣（從生活圈貼文做完起算）——追蹤中 5 則等第一波，第一段照樣補滿 4 串，兩段補的串跟她的補文馬上回時（同 main）一樣；她的補文慢過第一段的期限就不等她，先照原本那一頁補，她晚寫進的貼文下一次打開再補", async () => {
+  // 時間縮成十分之一：第一段的期限 800 毫秒，她的貼文的第一波要 300＋30×則數 毫秒。
+  const timeBudget = { generationMinMs: 300, reviewMs: 300, perCommentMs: 30 };
+  const twoDaysAgo = addDaysToIsoDate(TODAY, -2);
+  const herPosts = [
+    herRow(DRAWN_THREE[0], YESTERDAY),
+    herRow(DRAWN_THREE[1], YESTERDAY),
+    herRow(DRAWN_THREE[2], YESTERDAY),
+    herRow(DRAWN_THREE[0], twoDaysAgo),
+    herRow(DRAWN_THREE[1], twoDaysAgo),
+  ];
+  const pageKeys = herPosts.map((r) =>
+    `g:${r.profile_id}:${r.post_date}:${r.slot}`
+  ).sort();
+  const following = async (herMs: number, text: string) => {
+    const tasks: Promise<void>[] = [];
+    const moments = momentsFill(undefined, {
+      waitUntil: (task) => tasks.push(task),
+      callDeepSeek: () => sleep(herMs).then(() => text),
+    });
+    const { result, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { tab: "following", readVersion: 2 },
+        {
+          herPosts,
+          drawn: DRAWN_THREE,
+          generation: true,
+          claimOnce: true,
+          momentsClaim: true,
+          commitsVisible: true,
+        },
+        (supabase) => ({
+          ...FAST,
+          requestDeadlineMs: 800,
+          generation: generationDeps(supabase, generationModel(), {
+            timeBudget,
+          }),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    const [job] = eventsOf(lines, "practice_circle_background_timing");
+    return {
+      status: result.status,
+      job,
+      posts: committedPostKeys(result.calls),
+      threads: reservedThreadKeys(result.calls),
+    };
+  };
+
+  const segments = (job: Row) => [
+    committedOf(job.threadGen),
+    committedOf(job.threadGen2),
+  ];
+
+  // 對照（同 main）：她的補文馬上回、輸出不合格，第一段一開始就有完整的 800 毫秒。5 則的第一波都補了：
+  // 第一段補滿 4 串，第二段補剩下的（含已經到期的下一波）。
+  const fast = await following(0, "not json");
+  assertEquals(fast.status, 200);
+  assertEquals(fast.posts, []);
+  assertEquals(committedOf(fast.job.threadGen), 4);
+  assert(committedOf(fast.job.threadGen2) >= 1);
+  for (const key of pageKeys) {
+    assert(fast.threads.includes(key), `第一波補了：${key}`);
+  }
+
+  // 她的補文花 500 毫秒、輸出不合格：沒有新貼文、不重讀。第一段等了她，補串可用的時間照樣有 800 毫秒：
+  // 第一段照樣補滿 4 串，兩段補的串跟對照一樣（不延的話第一段只剩 300 毫秒，一串都放不下）。
+  const slow = await following(500, "not json");
+  assertEquals(slow.status, 200);
+  assertEquals(slow.posts, [], "沒有寫進新貼文");
+  assert(Number((slow.job.ms as Row).herFill) >= 500, "她的補文確實慢");
+  assert(!("reread" in (slow.job.ms as Row)), "沒有新貼文，不重讀");
+  assertEquals(segments(slow.job), segments(fast.job));
+  assertEquals([...slow.threads].sort(), [...fast.threads].sort());
+
+  // 她的補文花 1,200 毫秒（慢過第一段的期限），最後寫進了新貼文：第一段不等她，照原本那一頁補；她晚寫進
+  // 的貼文不重讀，第一波下一次打開再補（同 main）。兩段補的串跟對照一樣。
+  const late = await following(
+    1_200,
+    JSON.stringify({ text: MOMENT_BODY, imageId: null }),
+  );
+  assertEquals(late.status, 200);
+  assert(
+    late.posts.length > 0 && late.posts.every((k) => k.startsWith("g:")),
+    `她的補文最後寫進了新貼文：${late.posts}`,
+  );
+  assert(!("reread" in (late.job.ms as Row)), "過了第一段的期限才寫進的不重讀");
+  assert(
+    Number((late.job.herGen as Row | undefined)?.generated) > 0,
+    "第二段照 main 等她的補文做完，這一行記得到她寫了幾則",
+  );
+  assertEquals(segments(late.job), segments(fast.job));
+  assertEquals([...late.threads].sort(), [...fast.threads].sort());
+  for (const key of late.posts) {
+    assert(!late.threads.includes(key), `她晚寫進的貼文下一次打開再補：${key}`);
+  }
 });
 
 Deno.test("正式開啟動態（#219 第 2 項）：沒有寫進新貼文、翻頁時不重讀；重讀讀不到時，兩段照原本那一頁補", async () => {
