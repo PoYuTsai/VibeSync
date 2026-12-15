@@ -3988,4 +3988,60 @@ for (
       assert(!/例如|像是|比如/u.test(line), line);
     }
   });
+
+  // #213 預審 P3-2：planner 看不出是誰先約。她先約、他接了又帶具體提議時，
+  // 他那句會被規劃成太早的邀約（early_invite／hold），本輪回應方式寫「這輪
+  // 不答應」，四種 hold 說法裡還有 tease。第二行要是自己放行「順著接」，或
+  // 讓她拿「推太快」吐槽他，就跟本輪回應方式打架。
+  Deno.test("PRACTICE_PARTNER_INVITE_CONSISTENCY：她先約、他接了被規劃成 hold 時，「她先約」那一行不放行答應，吐槽對著她自己", () => {
+    const acceptedHerInvite: PracticeTurn[] = [
+      { role: "user", text: "你好" },
+      { role: "ai", text: "嗨，剛忙完\n你吃飯沒" },
+      { role: "user", text: "還沒" },
+      { role: "ai", text: "那一起吃？" },
+      { role: "user", text: "好啊 那我們去吃火鍋吧" },
+    ];
+    const acts = new Set<string>();
+    for (
+      const profileId of [
+        "practice_girl_001",
+        "practice_girl_002",
+        "practice_girl_003",
+        "practice_girl_005",
+      ]
+    ) {
+      const on = buildChatPromptBundle(
+        acceptedHerInvite,
+        resolvePracticeProfile({ profileId, difficulty: "easy" }),
+        { ...beginnerBase, partnerInviteConsistency: true },
+      );
+      const system = on.messages[0].content;
+      assertEquals(on.responsePlan?.situation, "early_invite", profileId);
+      assertEquals(on.responsePlan?.policyStance, "hold", profileId);
+      acts.add(on.responsePlan!.primaryAct);
+      const planAt = system.indexOf("本輪回應方式（hidden guidance");
+      assert(planAt > system.indexOf(PARTNER_INVITE_OWNERSHIP_LINE), profileId);
+      assert(system.indexOf("這輪不答應", planAt) > planAt, profileId);
+    }
+    // 四種 hold 說法都走過（含 tease）。
+    assertEquals([...acts].sort(), [
+      "clarify",
+      "direct_boundary",
+      "soft_deflect",
+      "tease",
+    ]);
+    // 第二行不自己放行答應，答不答應交給邀約判斷與本輪回應方式；
+    // 吐槽或調侃的對象是她自己剛才提得太快，不是他。
+    assert(!PARTNER_INVITE_OWNERSHIP_LINE.includes("順著接"));
+    assert(
+      PARTNER_INVITE_OWNERSHIP_LINE.includes(
+        "答不答應照邀約判斷與本輪回應方式",
+      ),
+    );
+    assert(
+      PARTNER_INVITE_OWNERSHIP_LINE.includes(
+        "界線、吐槽或調侃都對著你自己剛才提得太快",
+      ),
+    );
+  });
 }
