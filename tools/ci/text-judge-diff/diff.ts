@@ -19,26 +19,57 @@ function moduleUrl(root: string, path: string): string {
 
 type Judge = (text: string) => boolean;
 
+/** 函式不是「給一句字、回算不算」的樣子時（要多給參數、回的不是布林），用這個轉成 Judge。 */
+type JudgeAdapter = (fn: (...args: unknown[]) => unknown) => Judge;
+
 interface Judges {
   readonly [name: string]: Judge;
 }
 
-/** 檔案不在、或裡面沒有這個函式（base 還沒有的新判斷）就不比那一項，其他照比。 */
+/** 讀得到的判斷，與讀不到的那幾項各自的原因。 */
+export interface LoadedJudges {
+  judges: Judges;
+  missing: Readonly<Record<string, string>>;
+}
+
+/** 例外的第一行，太長就截斷；只放進摘要與測試的失敗訊息。 */
+function errorReason(error: unknown): string {
+  const text = error instanceof Error
+    ? `${error.name}: ${error.message}`
+    : String(error);
+  const line = text.split("\n")[0];
+  return line.length > 200 ? `${line.slice(0, 200)}…` : line;
+}
+
+/**
+ * 檔案不在、或裡面沒有這個函式（base 還沒有的新判斷）就不比那一項，其他照比；讀不到時回原因。
+ * head 這一份讀不到的話 diff_test.ts 會失敗並印出原因，不會默默少比一項。
+ */
 async function loadJudge(
   root: string,
   path: string,
   name: string,
-): Promise<Judge | undefined> {
+  adapt?: JudgeAdapter,
+): Promise<Judge | string> {
+  let module: Record<string, unknown>;
   try {
-    const module = await import(moduleUrl(root, path));
-    const judge = module[name];
-    return typeof judge === "function" ? (text) => judge(text) : undefined;
-  } catch {
-    return undefined;
+    module = await import(moduleUrl(root, path));
+  } catch (error) {
+    return errorReason(error);
   }
+  const judge = module[name];
+  if (typeof judge !== "function") return `${path} 沒有 ${name}`;
+  const fn = judge as (...args: unknown[]) => unknown;
+  return adapt ? adapt(fn) : (text) => fn(text) as boolean;
 }
 
-const JUDGE_SOURCES: readonly (readonly [string, string, string])[] = [
+/** [摘要裡的名字, 檔案, 函式名, 轉接（可省）]。 */
+export const JUDGE_SOURCES: readonly (readonly [
+  string,
+  string,
+  string,
+  JudgeAdapter?,
+])[] = [
   [
     "玩家輸入：熱度",
     "supabase/functions/_shared/crude_offense.ts",
@@ -54,15 +85,30 @@ const JUDGE_SOURCES: readonly (readonly [string, string, string])[] = [
     "supabase/functions/practice-chat/visible_text_guard.ts",
     "hasL4UnsafeVisibleText",
   ],
+  // 生活圈留言（路人、城市帳號、她的回覆）整套守門：回通過的字或 null，擋下（null）算。
+  [
+    "AI 輸出：生活圈留言守門",
+    "supabase/functions/practice-chat/circle_draft.ts",
+    "validateCircleCommentText",
+    (fn) => (text) => fn(text) === null,
+  ],
+  [
+    "AI 輸出：她的公開回覆守門",
+    "supabase/functions/practice-chat/circle_draft.ts",
+    "validateCircleCommentText",
+    (fn) => (text) => fn(text, { her: true }) === null,
+  ],
 ];
 
-async function loadJudges(root: string): Promise<Judges> {
+export async function loadJudges(root: string): Promise<LoadedJudges> {
   const judges: Record<string, Judge> = {};
-  for (const [label, path, name] of JUDGE_SOURCES) {
-    const judge = await loadJudge(root, path, name);
-    if (judge) judges[label] = judge;
+  const missing: Record<string, string> = {};
+  for (const [label, path, name, adapt] of JUDGE_SOURCES) {
+    const judge = await loadJudge(root, path, name, adapt);
+    if (typeof judge === "string") missing[label] = judge;
+    else judges[label] = judge;
   }
-  return judges;
+  return { judges, missing };
 }
 
 export function formatChange(
@@ -144,11 +190,17 @@ if (import.meta.main) {
   const sentences = [
     ...new Set<string>([...daily.DAILY_SENTENCES, ...corpus.SENTENCES]),
   ];
-  const changes = diffJudges(
-    await loadJudges(mainRoot),
-    await loadJudges(headRoot),
-    sentences,
-  );
+  const main = await loadJudges(mainRoot);
+  const head = await loadJudges(headRoot);
+  const changes = diffJudges(main.judges, head.judges, sentences);
+  const compared = Object.keys(head.judges).filter((name) => main.judges[name]);
+  const skipped = JUDGE_SOURCES.map(([label]) => label)
+    .filter((label) => !compared.includes(label))
+    .map((label) =>
+      head.missing[label]
+        ? `${label}（head 讀不到：${head.missing[label]}）`
+        : `${label}（main：${main.missing[label]}）`
+    );
   const missing = unaccepted(
     changes,
     await readTextOrEmpty(moduleUrl(headRoot, `${here}/accepted.txt`)),
@@ -160,6 +212,11 @@ if (import.meta.main) {
   console.log(
     `比了 ${sentences.length} 句，有 ${changes.length} 項判斷結果變了（同一句在不同判斷各算一項）。`,
   );
+  console.log("");
+  console.log(`比了這些判斷：${compared.join("、") || "（沒有）"}。`);
+  if (skipped.length > 0) {
+    console.log(`沒比（main 還沒有，或讀不到）：${skipped.join("、")}。`);
+  }
   if (changes.length > 0) {
     console.log("");
     console.log("| 哪一種判斷 | 句子 | main→這張 PR |");
