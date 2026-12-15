@@ -2455,7 +2455,13 @@ async function hydrateAppliedHintDecisions(opts: {
 export function createPracticeChatHandler(
   deps: PracticeChatHandlerDeps,
 ): (req: Request) => Promise<Response> {
+  // 這個 isolate 收到第幾個請求（index.ts 每個 isolate 只建一次 handler）：生活圈的計時 log
+  // 用，1＝冷啟動後第一個（載入優化 PR-2）。
+  let isolateRequests = 0;
   return async function handleRequest(req: Request): Promise<Response> {
+    const isolateRequest = ++isolateRequests;
+    // 計時 log 只是旁觀：用自己的時鐘，不動 `monotonicNow`（提示與拆解卡的死線看它）。
+    const timingStartedAt = performance.now();
     const monotonicNow = deps.monotonicNow ?? (() => performance.now());
     const requestStartedAtMs = monotonicNow();
     const hintAbsoluteDeadlineAtMs = requestStartedAtMs +
@@ -2475,9 +2481,11 @@ export function createPracticeChatHandler(
     }
     const token = authHeader.slice(7);
     const supabase = deps.createSupabaseClient();
+    const authStartedAt = performance.now();
     const { data: { user }, error: userError } = await supabase.auth.getUser(
       token,
     );
+    const authMs = performance.now() - authStartedAt;
     if (userError || !user) {
       return jsonResponse({ error: "unauthorized" }, 401);
     }
@@ -2797,6 +2805,11 @@ export function createPracticeChatHandler(
           storagePublicUrlBase: circleSupabaseUrl.length > 0
             ? `${circleSupabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
             : undefined,
+        },
+        timing: {
+          isolateRequest,
+          authMs,
+          preMs: performance.now() - timingStartedAt,
         },
       });
       return jsonResponse(circleResult.body, circleResult.status);

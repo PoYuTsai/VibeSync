@@ -3,6 +3,7 @@
 import {
   assert,
   assertEquals,
+  assertRejects,
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { addDaysToIsoDate } from "./circle_calendar.ts";
@@ -40,6 +41,7 @@ import {
   circleReplyResponder,
 } from "./circle_reply.ts";
 import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
+import { circleOutcomeCounts, newCircleTimer } from "./circle_timing.ts";
 import { CIRCLE_REPORT_REASONS } from "./circle_user_db_contract.ts";
 import {
   circleThreadHeat,
@@ -7224,4 +7226,564 @@ Deno.test("活動頁的旗標（PR-7e）：留言的旗標關著時直接呼叫�
     on.state.rpcCalls.some((c) => c.fn === "list_practice_circle_activity"),
     "進到活動頁",
   );
+});
+
+// ── 計時 log（「她們的動態」載入優化規格 v1.1 的 PR-2）──────────────────────────
+
+/** 計時 log 只能有這幾個欄位（帳號、貼文鍵、內文、網址都不在裡面）。 */
+const TIMING_KEYS = new Set([
+  "level",
+  "event",
+  "rid",
+  "mode",
+  "status",
+  "isolateRequest",
+  "cold",
+  "authMs",
+  "preMs",
+  "totalMs",
+  "ms",
+  "tab",
+  "page",
+  "topic",
+  "items",
+  "comments",
+  "postGen",
+  "threadGen",
+  "fuseBlown",
+  "background",
+  "replyFill",
+]);
+const BACKGROUND_TIMING_KEYS = new Set([
+  "level",
+  "event",
+  "rid",
+  "mode",
+  "targets",
+  "totalMs",
+  "threadGen",
+  "fuseBlown",
+]);
+const TIMING_SEGMENTS = new Set([
+  "herPosts",
+  "postFill",
+  "userState",
+  "interactions",
+  "phase1",
+  "candidates",
+  "personal",
+  "threadFill",
+  "threads",
+  "likes",
+  "assemble",
+  "findPost",
+  "branch",
+  "tier",
+  "reads",
+]);
+
+function isWholeMs(value: unknown): boolean {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/** 生成結果：代碼 → 正整數次數。 */
+function assertOutcomeCounts(value: unknown, label: string) {
+  assert(value !== null && typeof value === "object", label);
+  for (const [code, count] of Object.entries(value as Row)) {
+    assert(/^[a-z][a-z0-9_]*$/.test(code), `${label}：代碼 ${code}`);
+    assert(Number.isInteger(count) && (count as number) > 0, `${label}：${code}`);
+  }
+}
+
+/**
+ * 一行計時 log 的形狀：只有允許的欄位、段名都是固定的字、毫秒都是非負整數；整行找不到帳號、她與
+ * 路人的 id、貼文鍵與網址。
+ */
+function assertTimingShape(
+  line: Row,
+  keys: ReadonlySet<string>,
+  forbidden: readonly string[],
+  label: string,
+) {
+  for (const key of Object.keys(line)) {
+    assert(keys.has(key), `${label}：不該有 ${key}`);
+  }
+  assert(/^[0-9a-f]{12}$/.test(String(line.rid)), `${label}：請求碼 ${line.rid}`);
+  assert(isWholeMs(line.totalMs), `${label}：totalMs`);
+  if ("ms" in line) {
+    for (const [segment, ms] of Object.entries(line.ms as Row)) {
+      assert(TIMING_SEGMENTS.has(segment), `${label}：段名 ${segment}`);
+      assert(isWholeMs(ms), `${label}：${segment} ${ms}`);
+    }
+  }
+  for (const key of ["postGen", "threadGen"]) {
+    if (key in line) assertOutcomeCounts(line[key], `${label}：${key}`);
+  }
+  const text = JSON.stringify(line);
+  for (const word of [USER, "pb_", "city_", "practice_girl", "http", ...forbidden]) {
+    assert(!text.includes(word), `${label}：log 裡出現 ${word}`);
+  }
+}
+
+Deno.test("計時 log：計時器用注入的時鐘量各段（四捨五入成整數毫秒）；丟例外的段也記，同一段以後面那次為準；情境欄位後記的蓋過先記的", async () => {
+  let t = 100;
+  /** 下一個 microtask 才把時鐘往前撥（非同步的部分）。 */
+  const spend = async (ms: number) => {
+    await Promise.resolve();
+    t += ms;
+  };
+  const timer = newCircleTimer({ clock: () => t, rid: "0123456789ab" });
+  assertEquals(await timer.time("threads", () => spend(12.4).then(() => 7)), 7);
+  await assertRejects(() =>
+    timer.time(
+      "likes",
+      () =>
+        spend(3.6).then(() => {
+          throw new Error("boom");
+        }),
+    )
+  );
+  assertEquals(timer.timeSync("assemble", () => (t += 2.4, "ok")), "ok");
+  await timer.time("threads", () => spend(1));
+  timer.note({ tab: "for_you", items: 3 });
+  timer.note({ items: 5, background: false });
+  assertEquals(timer.rid, "0123456789ab");
+  assertEquals(timer.segments(), { threads: 1, likes: 4, assemble: 2 });
+  assertEquals(timer.notes(), { tab: "for_you", items: 5, background: false });
+  assertEquals(timer.elapsedMs(), 19);
+  // 沒注入的請求碼：12 個十六進位字元，每次不一樣。
+  const a = newCircleTimer().rid;
+  const b = newCircleTimer().rid;
+  assert(/^[0-9a-f]{12}$/.test(a) && /^[0-9a-f]{12}$/.test(b) && a !== b);
+});
+
+Deno.test("計時 log：工作交給計時器才啟動（同一個同步步驟裡）；平行段的外層從建立各項工作之前開始算，建立時的同步耗時也在裡面，至少跟裡面每一段一樣長（主審第 1 輪 P2-2）", async () => {
+  let t = 0;
+  const timer = newCircleTimer({ clock: () => t });
+  let started = false;
+  const outer = timer.time("phase1", () =>
+    Promise.all([
+      // 建立工作時同步花 3 毫秒。
+      timer.time("herPosts", () => {
+        started = true;
+        t += 3;
+        return Promise.resolve("a");
+      }),
+      // async 函式第一個 await 之前同步花 8 毫秒，之後再花 1 毫秒。
+      timer.time("userState", async () => {
+        t += 8;
+        await Promise.resolve();
+        t += 1;
+        return "b";
+      }),
+    ]));
+  assert(started, "交給計時器的當下就啟動，平行度不變");
+  assertEquals(await outer, ["a", "b"]);
+  const ms = timer.segments();
+  assertEquals(ms.phase1, 12, "外層含兩項工作建立時的同步耗時");
+  assertEquals(ms.userState, 9, "從啟動前開始算");
+  assert((ms.herPosts ?? 0) >= 3, "含它自己建立時的 3 毫秒");
+  for (const segment of ["herPosts", "userState"] as const) {
+    assert(
+      (ms.phase1 ?? 0) >= (ms[segment] ?? Infinity),
+      `phase1 ≥ ${segment}`,
+    );
+  }
+  // 工作同步丟的例外照原樣同步丟出（跟交給計時器之前一樣），那一段也記。
+  const boom = new Error("sync boom");
+  const thrown = assertThrows(() =>
+    timer.time("likes", () => {
+      throw boom;
+    })
+  );
+  assertEquals(thrown, boom);
+  assert("likes" in timer.segments());
+});
+
+Deno.test("計時 log：時鐘丟例外或讀到的不是數字時，那一段不記；工作的結果與例外原封不動，也不多出沒人接的 rejected promise（主審第 1 輪 P2-1）", async () => {
+  const down = (): number => {
+    throw new Error("clock down");
+  };
+  // 一開始就讀不到：照樣建得起來；結果與例外照原樣交回，什麼都不記，總時間是 null。
+  for (const clock of [down, () => Number.NaN]) {
+    const timer = newCircleTimer({ clock });
+    assertEquals(await timer.time("threads", () => Promise.resolve(7)), 7);
+    await assertRejects(
+      () => timer.time("likes", () => Promise.reject(new Error("boom"))),
+      Error,
+      "boom",
+    );
+    assertEquals(timer.timeSync("assemble", () => "ok"), "ok");
+    assertThrows(
+      () =>
+        timer.timeSync("assemble", () => {
+          throw new Error("sync boom");
+        }),
+      Error,
+      "sync boom",
+    );
+    assertEquals(timer.segments(), {});
+    assertEquals(timer.elapsedMs(), null);
+  }
+  // 開始讀得到、結束才讀不到：結束時的失敗蓋不掉結果或例外。
+  let reads = 0;
+  const flaky = newCircleTimer({
+    clock: () => {
+      reads += 1;
+      if (reads > 2) throw new Error("clock down");
+      return reads;
+    },
+  });
+  assertEquals(
+    await flaky.time("threads", () => Promise.resolve("value")),
+    "value",
+  );
+  await assertRejects(
+    () => flaky.time("likes", () => Promise.reject(new Error("boom"))),
+    Error,
+    "boom",
+  );
+  assertEquals(flaky.timeSync("assemble", () => "ok"), "ok");
+  assertEquals(flaky.segments(), {});
+});
+
+Deno.test("計時 log：生成結果只留代碼與次數，貼文鍵不記；不是固定格式的代碼一律記成 other", () => {
+  assertEquals(
+    circleOutcomeCounts({
+      fuseBlown: false,
+      outcomes: [
+        { key: `c:pb_001:${TODAY}:0`, outcome: "committed" },
+        { key: `c:pb_002:${TODAY}:0#w0`, outcome: "committed" },
+        { key: `c:pb_003:${TODAY}:0#w1`, outcome: "deadline" },
+        { key: "a", outcome: "viral_Some Reason" },
+        { key: "b", outcome: "https://example.test/x" },
+        { key: "c", outcome: "" },
+      ],
+    }),
+    { committed: 2, deadline: 1, other: 3 },
+  );
+  assertEquals(circleOutcomeCounts(null), {});
+  assertEquals(circleOutcomeCounts({ fuseBlown: true, outcomes: [] }), {});
+});
+
+Deno.test("計時 log：動態每個請求記一行（各段毫秒、筆數、生成結果、有沒有排背景）；背景補完另記一行，請求碼對得起來；不記帳號、貼文鍵與網址", async () => {
+  const tasks: Promise<void>[] = [];
+  const { result: res, lines } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_feed",
+      {},
+      { ...BASIC, generation: true },
+      (supabase) => ({
+        generation: generationDeps(supabase, generationModel()),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    // 背景那一行在回應之後才印：等它補完再一起看。
+    await Promise.all(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  const keys: string[] = res.json.items.map((i: { key: string }) => i.key);
+  assert(keys.length > 0);
+  const [timing, ...more] = eventsOf(lines, "practice_circle_timing");
+  assertEquals(more, [], "一個請求一行");
+  assertTimingShape(timing, TIMING_KEYS, keys, "動態");
+  assertEquals(
+    [timing.mode, timing.status, timing.tab, timing.page, timing.topic],
+    ["feed", 200, "for_you", "first", false],
+  );
+  assertEquals(timing.items, keys.length);
+  assertEquals([timing.background, timing.fuseBlown], [true, false]);
+  assertEquals(Object.keys(timing.ms as Row).sort(), [
+    "assemble",
+    "candidates",
+    "herPosts",
+    "likes",
+    "personal",
+    "phase1",
+    "postFill",
+    "threadFill",
+    "threads",
+    "userState",
+  ]);
+  const ms = timing.ms as Record<string, number>;
+  assert((timing.totalMs as number) >= ms.phase1, "整段至少跟第一段一樣長");
+  // 平行段的外層至少跟裡面每一段一樣長（P2-2；單調時鐘下每次都成立）。
+  for (const segment of ["herPosts", "postFill", "userState"]) {
+    assert(ms.phase1 >= ms[segment], `phase1 ≥ ${segment}`);
+  }
+  assert("committed" in (timing.postGen as Row), "請求內補了貼文");
+  assert("committed" in (timing.threadGen as Row), "請求內補了串");
+  // 直接叫生活圈（沒有經過 handler）：沒有身分驗證與冷啟動的欄位。
+  for (const key of ["isolateRequest", "cold", "authMs", "preMs"]) {
+    assert(!(key in timing), key);
+  }
+
+  const [background, ...moreBackground] = eventsOf(
+    lines,
+    "practice_circle_background_timing",
+  );
+  assertEquals(moreBackground, []);
+  assertTimingShape(background, BACKGROUND_TIMING_KEYS, keys, "背景");
+  assertEquals([background.rid, background.mode], [timing.rid, "feed"]);
+  assert(Number.isInteger(background.targets) && (background.targets as number) > 0);
+  assertEquals(background.fuseBlown, false);
+  assertOutcomeCounts(background.threadGen, "背景的生成結果");
+});
+
+Deno.test("計時 log：串詳情也記一行（找貼文、請求內補串、一起讀的各段、按讚）；放不進死線的長串交給背景，補完另記一行", async () => {
+  const tasks: Promise<void>[] = [];
+  const { result: res, lines } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_thread",
+      { postKey: String(V11_ROW.post_key) },
+      { circlePosts: [V11_ROW], herPosts: [], generation: true },
+      (supabase) => ({
+        // 用正式的時間預算：爆文第一波要 9 秒以上，請求內給 2 秒放不下。
+        generation: generationDeps(supabase, generationModel(), {
+          timeBudget: undefined,
+        }),
+        requestDeadlineMs: 2_000,
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    await Promise.all(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  const forbidden = [String(V11_ROW.post_key), V11.authorId];
+  const [timing, ...more] = eventsOf(lines, "practice_circle_timing");
+  assertEquals(more, []);
+  assertTimingShape(timing, TIMING_KEYS, forbidden, "串詳情");
+  assertEquals([timing.mode, timing.status], ["thread", 200]);
+  assertEquals(Object.keys(timing.ms as Row).sort(), [
+    "findPost",
+    "likes",
+    "reads",
+    "threadFill",
+    "threads",
+    "userState",
+  ]);
+  assertEquals(timing.threadGen, { deadline: 1 });
+  assertEquals([timing.background, timing.fuseBlown], [true, false]);
+  assertEquals(timing.comments, res.json.comments.length);
+  // 一起讀的外層至少跟裡面每一段一樣長（P2-2）。
+  const threadMs = timing.ms as Record<string, number>;
+  for (const segment of ["threads", "userState"]) {
+    assert(threadMs.reads >= threadMs[segment], `reads ≥ ${segment}`);
+  }
+
+  const [background] = eventsOf(lines, "practice_circle_background_timing");
+  assertTimingShape(background, BACKGROUND_TIMING_KEYS, forbidden, "背景");
+  assertEquals(
+    [background.rid, background.mode, background.targets, background.threadGen],
+    [timing.rid, "thread", 1, { committed: 1 }],
+  );
+});
+
+Deno.test("計時 log：錯誤與提早回的請求也記一行（帶狀態碼與已經量到的段）；追蹤中、翻頁與篩話題記在情境欄位", async () => {
+  const cases: Array<
+    [string, CircleTestMode, Row, FakeOptions, Partial<CircleHandlerDeps>, Row]
+  > = [
+    ["貼文鍵格式不對", "practice_circle_thread", { postKey: "nope" }, BASIC, {}, {
+      mode: "thread",
+      status: 400,
+      ms: {},
+    }],
+    [
+      "找不到貼文",
+      "practice_circle_thread",
+      { postKey: `c:pb_099:${TODAY}:1` },
+      BASIC,
+      {},
+      { mode: "thread", status: 404 },
+    ],
+    ["生活圈貼文讀不到", "practice_circle_feed", {}, {
+      ...BASIC,
+      circlePostsError: true,
+    }, {}, { mode: "feed", status: 500, tab: "for_you", page: "first" }],
+    [
+      "用被靜音的話題篩選（直接回空的一頁）",
+      "practice_circle_feed",
+      { topic: "D12" },
+      { ...BASIC, muted: { topics: ["D12"] } },
+      REPORTS_ON,
+      { mode: "feed", status: 200, topic: true },
+    ],
+    ["追蹤中", "practice_circle_feed", { tab: "following" }, BASIC, {}, {
+      mode: "feed",
+      status: 200,
+      tab: "following",
+      page: "first",
+      topic: false,
+    }],
+    [
+      "翻頁",
+      "practice_circle_feed",
+      {
+        cursor: encodeCircleCursor({
+          postedAt: NOW.toISOString(),
+          key: `c:pb_100:${TODAY}:1`,
+        }),
+      },
+      BASIC,
+      {},
+      { mode: "feed", status: 200, page: "more" },
+    ],
+  ];
+  for (const [label, mode, body, options, overrides, expected] of cases) {
+    const { result: res, lines } = await withLogs(() =>
+      call(mode, body, options, overrides)
+    );
+    assertEquals(res.status, expected.status, label);
+    const timings = eventsOf(lines, "practice_circle_timing");
+    assertEquals(timings.length, 1, label);
+    assertTimingShape(timings[0], TIMING_KEYS, [], label);
+    for (const [key, value] of Object.entries(expected)) {
+      assertEquals(timings[0][key], value, `${label}：${key}`);
+    }
+  }
+  // 找不到貼文：找貼文那一段量到了；追蹤中不撈生活圈貼文、也不補貼文。
+  const { lines: notFound } = await withLogs(() =>
+    call("practice_circle_thread", { postKey: `c:pb_099:${TODAY}:1` }, BASIC)
+  );
+  assertEquals(
+    Object.keys(eventsOf(notFound, "practice_circle_timing")[0].ms as Row),
+    ["findPost"],
+  );
+  const { lines: following } = await withLogs(() =>
+    call("practice_circle_feed", { tab: "following" }, BASIC)
+  );
+  const followingMs = eventsOf(following, "practice_circle_timing")[0].ms as Row;
+  assert(!("candidates" in followingMs) && !("postFill" in followingMs));
+});
+
+/** 跑一次，寫計時那兩種行時 console.log 會丟例外（故障注入）；其他行照收。 */
+async function withBrokenTimingLog<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
+  const log = console.log;
+  const warn = console.warn;
+  console.log = (line: string) => {
+    const text = String(line);
+    if (
+      text.includes('"practice_circle_timing"') ||
+      text.includes('"practice_circle_background_timing"')
+    ) {
+      throw new Error("log down");
+    }
+    lines.push(text);
+  };
+  console.warn = (line: string) => lines.push(String(line));
+  try {
+    return { result: await run(), lines };
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+}
+
+Deno.test("計時 log：寫計時 log 失敗時，回應跟寫得出來時一樣（200 與 400 照回）；背景補串照樣補完，不會記成補串失敗；只多一行不帶內容的警告（主審第 1 輪 P2-1）", async () => {
+  // 動態：跟 log 寫得出來時一模一樣。
+  const { result: normal } = await withLogs(() =>
+    call("practice_circle_feed", {}, BASIC)
+  );
+  const { result: broken, lines } = await withBrokenTimingLog(() =>
+    call("practice_circle_feed", {}, BASIC)
+  );
+  assertEquals(broken.status, 200);
+  assertEquals(broken.json, normal.json);
+  assertEquals(eventsOf(lines, "practice_circle_timing_log_failed"), [{
+    level: "warn",
+    event: "practice_circle_timing_log_failed",
+    line: "practice_circle_timing",
+  }]);
+  // 貼文鍵格式不對：照樣回 400。
+  const { result: bad } = await withBrokenTimingLog(() =>
+    call("practice_circle_thread", { postKey: "nope" }, BASIC)
+  );
+  assertEquals([bad.status, bad.json], [400, { error: "invalid_post_key" }]);
+  // 串詳情的長串交給背景：背景那一行寫不出來，排程器收到的工作照樣成功結束。
+  const tasks: Promise<void>[] = [];
+  const { result: thread, lines: threadLines } = await withBrokenTimingLog(
+    async () => {
+      const res = await call(
+        "practice_circle_thread",
+        { postKey: String(V11_ROW.post_key) },
+        { circlePosts: [V11_ROW], herPosts: [], generation: true },
+        (supabase) => ({
+          generation: generationDeps(supabase, generationModel(), {
+            timeBudget: undefined,
+          }),
+          requestDeadlineMs: 2_000,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await Promise.all(tasks);
+      return res;
+    },
+  );
+  assertEquals(thread.status, 200);
+  assertEquals(tasks.length, 1, "照樣排了背景");
+  const failed = eventsOf(threadLines, "practice_circle_timing_log_failed");
+  assertEquals(failed.map((l) => l.line), [
+    "practice_circle_timing",
+    "practice_circle_background_timing",
+  ]);
+  assertEquals(
+    eventsOf(threadLines, "practice_circle_background_threads_failed"),
+    [],
+  );
+});
+
+Deno.test("計時 log：按讚、留言、回報、活動頁與個人頁不記", async () => {
+  const cases: Array<[CircleTestMode, Row, Partial<CircleHandlerDeps>]> = [
+    ["practice_circle_profile", { authorId: "pb_001" }, {}],
+    [
+      "practice_circle_like",
+      { targetKey: POST_KEY, targetKind: "post", liked: true },
+      LIKES_ON,
+    ],
+    ["practice_circle_report", LIST_MUTES, REPORTS_ON],
+    ["practice_circle_activity", {}, REPLIES_ON],
+    ["practice_circle_reply", {}, REPLIES_ON],
+  ];
+  for (const [mode, body, overrides] of cases) {
+    const { lines } = await withLogs(() => call(mode, body, BASIC, overrides));
+    assertEquals(eventsOf(lines, "practice_circle_timing"), [], mode);
+    assertEquals(eventsOf(lines, "practice_circle_background_timing"), [], mode);
+  }
+});
+
+Deno.test("計時 log：從 HTTP 進來時多記身分驗證與進生活圈前的毫秒，和這是 isolate 的第幾個請求（第 1 個是冷啟動）；不記帳號、email 與權杖", async () => {
+  const fake = makeFake({
+    env: { MOMENT_CIRCLE_ENABLED: "true" },
+    drawEvents: [],
+  });
+  const { lines } = await withLogs(async () => {
+    for (
+      const body of [
+        { mode: "practice_circle_feed" },
+        { mode: "practice_circle_thread", postKey: "nope" },
+      ]
+    ) {
+      const response = await fake.handler(makeRequest(body));
+      await response.text();
+    }
+  });
+  const timings = eventsOf(lines, "practice_circle_timing");
+  assertEquals(
+    timings.map((t) => [t.mode, t.status, t.isolateRequest, t.cold]),
+    [["feed", 200, 1, true], ["thread", 400, 2, false]],
+  );
+  for (const timing of timings) {
+    assertTimingShape(timing, TIMING_KEYS, [
+      "user-1",
+      "user@example.com",
+      "test-token",
+    ], String(timing.mode));
+    assert(isWholeMs(timing.authMs) && isWholeMs(timing.preMs));
+    assert((timing.preMs as number) >= (timing.authMs as number), "進生活圈前的時間含身分驗證");
+  }
 });
