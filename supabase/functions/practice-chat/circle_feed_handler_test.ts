@@ -10,6 +10,11 @@ import { addDaysToIsoDate } from "./circle_calendar.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
 import { encodeCircleActivityCursor } from "./circle_activity.ts";
 import {
+  CIRCLE_COST_MISSING_USAGE_USD,
+  CIRCLE_COST_RPC,
+  CIRCLE_COST_TABLE,
+} from "./circle_cost.ts";
+import {
   CIRCLE_LIKES_READ_DEADLINE_MS,
   CIRCLE_MODES,
   CIRCLE_MUTE_READ_DEADLINE_MS,
@@ -10242,4 +10247,287 @@ Deno.test("新版計時 log：兩個純讀取的 mode 記成 feed_read、thread_
     );
   }
   assertEquals(tasks, [], "純讀取什麼都沒排");
+});
+
+// ── #214 主審第 1 輪 P1：正式開啟單篇時，AI 回覆的懶補排在這一篇的補串之後 ─────────────
+
+/**
+ * 共用的每日帳本（記憶體）：讀台北日那一列回目前的累計，`add_practice_circle_cost` 加上去、回加完的累計。
+ * 全域生成與 AI 回覆的生成讀寫的是同一份（同正式環境的 `practice_circle_daily_cost`）。
+ */
+function withLedger(fake: ReturnType<typeof fakeSupabase>, spentUsd: number) {
+  const ledger = { spent: spentUsd };
+  const client = fake.client as unknown as {
+    from: (table: string) => unknown;
+    rpc: (name: string, params: Row) => Promise<unknown>;
+  };
+  const from = client.from.bind(client);
+  const rpc = client.rpc.bind(client);
+  client.from = (table: string) =>
+    table === CIRCLE_COST_TABLE
+      ? {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: () =>
+              Promise.resolve({
+                data: { spent_usd: ledger.spent },
+                error: null,
+              }),
+          }),
+        }),
+      }
+      : from(table);
+  client.rpc = (name: string, params: Row) => {
+    if (name !== CIRCLE_COST_RPC) return rpc(name, params);
+    fake.calls.push({ fn: name, params });
+    ledger.spent += Number(params.p_usd);
+    return Promise.resolve({ data: ledger.spent, error: null });
+  };
+  return ledger;
+}
+
+/**
+ * 還在等第一波、熱度 0–1（補串只叫一次模型、不審稿）的路人貼文，加上你在這篇的一則回覆與一則還在等的
+ * AI 回覆（懶補會叫一次模型）。
+ */
+function replyFillThread(): {
+  row: Row;
+  postKey: string;
+  options: FakeOptions;
+} {
+  const row = pendingRows(20).find((r) =>
+    firstWaveOf(passerbyTarget(r)).heat < 2
+  );
+  assert(row, "找得到熱度 0–1 的貼文");
+  const postKey = String(row.post_key);
+  const mine = branchRow(replyIdOf(1), {
+    post_key: postKey,
+    parent_ref: postKey,
+  });
+  return {
+    row,
+    postKey,
+    options: {
+      circlePosts: [row],
+      herPosts: [],
+      drawn: [],
+      generation: true,
+      branchRows: [mine],
+      pendingAiReplies: [{
+        id: NODE,
+        post_key: postKey,
+        attempt_count: 0,
+        claimable: true,
+        visible_at: "2026-12-10T16:00:00Z",
+      }],
+      aiReplies: {
+        [NODE]: {
+          post_key: postKey,
+          parent_ref: `u:${mine.id}`,
+          author_kind: "passerby",
+          author_id: "pb_001",
+          depth: 0,
+        },
+      },
+    },
+  };
+}
+
+/** 單篇：全域生成、留言與 AI 回覆的生成都開，兩種生成用同一份預算（null＝保險絲關）。 */
+async function openWithReplyFill(opts: {
+  body: Row;
+  options: FakeOptions;
+  budgetUsd: number | null;
+  spentUsd?: number;
+  overrides?: Partial<CircleHandlerDeps>;
+  /** 全域生成的依賴另外要換的（例如讓補串丟例外）。 */
+  generation?: Partial<CircleGenerationDeps>;
+  scheduler?: boolean;
+}) {
+  const fake = fakeSupabase(opts.options);
+  const ledger = withLedger(fake, opts.spentUsd ?? 0);
+  const threadModel = generationModel();
+  const reply = replyModel();
+  const tasks: Promise<void>[] = [];
+  const { result, lines } = await withLogs(async () => {
+    const result = await handlePracticeCircle({
+      mode: "practice_circle_thread",
+      body: opts.body,
+      userId: USER,
+      now: NOW,
+      deps: deps(fake.client, {
+        ...REPLIES_ON,
+        generation: generationDeps(fake.client, threadModel, {
+          config: config({ enabled: true, costBudgetUsd: opts.budgetUsd }),
+          ...opts.generation,
+        }),
+        replyGeneration: {
+          supabase: fake.client,
+          callDeepSeek: reply.call,
+          apiKey: "test-key",
+          costBudgetUsd: opts.budgetUsd,
+          countUserUsage: true,
+          replyStyleEnabled: false,
+          randomToken: () => "token-1",
+          now: () => NOW.getTime(),
+        },
+        ...(opts.scheduler === false
+          ? {}
+          : { waitUntil: (task: Promise<void>) => tasks.push(task) }),
+        ...opts.overrides,
+      }),
+    });
+    await drain(tasks);
+    return result;
+  });
+  return {
+    status: result.status,
+    calls: fake.calls,
+    ledger,
+    tasks,
+    lines,
+    threadCalls: threadModel.calls.length,
+    replyCalls: reply.calls.length,
+  };
+}
+
+Deno.test("正式開啟單篇（#214 主審第 1 輪 P1）：共用的每日帳本只剩一次呼叫的預算時，跟舊流程一樣只叫一次模型——AI 回覆的懶補排在這一篇的補串之後，補串記了帳才讀預算", async () => {
+  const { postKey, options } = replyFillThread();
+  // 預算 1 美元，已經花到只差半次呼叫：再叫一次就到頂。
+  const budgetUsd = 1;
+  const spentUsd = budgetUsd - CIRCLE_COST_MISSING_USAGE_USD / 2;
+  const legacy = await openWithReplyFill({
+    body: { postKey },
+    options,
+    budgetUsd,
+    spentUsd,
+  });
+  const open = await openWithReplyFill({
+    body: { postKey, readVersion: 2 },
+    options,
+    budgetUsd,
+    spentUsd,
+    overrides: FAST,
+  });
+  assertEquals([legacy.status, open.status], [200, 200]);
+  assertEquals(
+    [legacy.threadCalls, legacy.replyCalls],
+    [1, 0],
+    "舊流程：請求內補串叫一次、記了帳就到頂，懶補看到超支不叫",
+  );
+  assertEquals(
+    [open.threadCalls, open.replyCalls],
+    [1, 0],
+    "新版：一樣只叫一次",
+  );
+  assertEquals(open.ledger.spent, spentUsd + CIRCLE_COST_MISSING_USAGE_USD);
+  assertEquals(open.tasks.length, 1, "補串與懶補在同一個背景工作裡");
+  // 補串做完（寫入、記帳）之後，懶補才去讀等著的回覆。
+  const order = open.calls.map((c) => c.fn);
+  const pending = order.indexOf("list_practice_circle_pending_ai_replies");
+  for (const fn of ["commit_practice_circle_thread", CIRCLE_COST_RPC]) {
+    const at = order.indexOf(fn);
+    assert(
+      at >= 0 && at < pending,
+      `${fn} 在讀等著的回覆之前：${order.join(", ")}`,
+    );
+  }
+  assertEquals(
+    eventsOf(open.lines, "practice_circle_reply_gen").map((l) => l.outcome),
+    ["fuse_blown"],
+  );
+});
+
+Deno.test("正式開啟單篇（#214 主審第 1 輪 P1）：預算夠時補完串接著補 AI 回覆；全域生成關著時懶補照舊自己排；排不進背景時兩個都不做；補串那一步出錯就不補回覆", async () => {
+  const { postKey, options } = replyFillThread();
+  const body = { postKey, readVersion: 2 };
+  const timingOf = (lines: string[]) =>
+    eventsOf(lines, "practice_circle_timing")[0];
+
+  // 預算夠（保險絲關）：同一個背景工作裡先補串、再補回覆，兩個都寫進去。
+  const both = await openWithReplyFill({
+    body,
+    options,
+    budgetUsd: null,
+    overrides: FAST,
+  });
+  assertEquals(both.status, 200);
+  assertEquals([both.tasks.length, both.threadCalls, both.replyCalls], [
+    1,
+    1,
+    1,
+  ]);
+  const order = both.calls.map((c) => c.fn);
+  assert(
+    order.indexOf("commit_practice_circle_thread") <
+        order.indexOf("reserve_practice_circle_ai_reply") &&
+      order.includes("commit_practice_circle_ai_reply"),
+    order.join(", "),
+  );
+  assertEquals(
+    [timingOf(both.lines).background, timingOf(both.lines).replyFill],
+    [true, true],
+  );
+
+  // 全域生成關著：沒有補串，懶補照舊流程自己排一個背景工作。
+  const replyOnly = await openWithReplyFill({
+    body,
+    options,
+    budgetUsd: null,
+    overrides: { ...FAST, generation: null },
+  });
+  assertEquals([
+    replyOnly.tasks.length,
+    replyOnly.threadCalls,
+    replyOnly.replyCalls,
+  ], [1, 0, 1]);
+  assertEquals(
+    [timingOf(replyOnly.lines).background, timingOf(replyOnly.lines).replyFill],
+    [false, true],
+  );
+
+  // 排不進背景（沒有排程器）：不補串、也不補回覆，不退回請求內同步做。
+  const g = globalThis as unknown as { EdgeRuntime?: unknown };
+  const previous = g.EdgeRuntime;
+  g.EdgeRuntime = undefined;
+  try {
+    const none = await openWithReplyFill({
+      body,
+      options,
+      budgetUsd: null,
+      overrides: FAST,
+      scheduler: false,
+    });
+    assertEquals(none.status, 200);
+    assertEquals([none.threadCalls, none.replyCalls], [0, 0]);
+    assertEquals(genCallsOf(none.calls), []);
+    assertEquals(
+      [timingOf(none.lines).background, timingOf(none.lines).replyFill],
+      [false, false],
+    );
+  } finally {
+    g.EdgeRuntime = previous;
+  }
+
+  // 補串那一步丟例外：帳不一定記到了，這次不補回覆（下次打開再補）。
+  const failed = await openWithReplyFill({
+    body,
+    options,
+    budgetUsd: null,
+    overrides: FAST,
+    generation: {
+      now: () => {
+        throw new Error("clock down");
+      },
+    },
+  });
+  assertEquals(failed.status, 200);
+  assertEquals(
+    eventsOf(failed.lines, "practice_circle_background_step_failed").map((l) =>
+      l.step
+    ),
+    ["threadFill"],
+  );
+  assertEquals(failed.replyCalls, 0);
+  assertEquals(genCallsOf(failed.calls), [], "沒有讀等著的回覆、也沒有認領");
 });

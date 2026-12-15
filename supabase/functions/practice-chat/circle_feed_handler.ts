@@ -854,6 +854,12 @@ function scheduleBackgroundThreads(
   return true;
 }
 
+/** AI 回覆的懶補（`fillCircleAiReplies`）：排的時候才給生成的依賴與死線。 */
+type CircleReplyRun = (
+  gen: CircleReplyGenerationDeps,
+  deadlineAt: number,
+) => Promise<unknown>;
+
 /**
  * AI 回覆的背景生成（7.2）：送出後生成那一則、打開串詳情時懶補，都在回應送出之後做（25 秒）。
  * 生成關著、或沒有排程器（本機測試）就不做；那一則照樣等著，下次打開串詳情再補。回傳有沒有
@@ -1406,11 +1412,18 @@ function scheduleFeedJob(
 
 /**
  * 正式開啟單篇的背景補串（規格 4.4）：只傳這一篇，自然最多 1 串，直接給 25 秒（`backgroundDeadlineMs`）。
- * 回傳有沒有排進背景。
+ * 有 AI 回覆要懶補時排在同一個工作裡、補串做完之後（`replyFill`，#214 主審第 1 輪 P1）：兩邊查的是同一份
+ * 每日帳本，同時跑會一起看到「還有預算」而多叫一次模型；舊流程也是請求內補完串、記了帳才排懶補。
+ * 懶補自己再給 25 秒。補串那一步出錯就不補回覆（帳不一定記到了），下次打開再補。回傳有沒有排進背景。
  */
 function scheduleThreadJob(
   deps: CircleHandlerDeps,
-  opts: { target: CircleThreadTarget; now: Date; rid: string },
+  opts: {
+    target: CircleThreadTarget;
+    now: Date;
+    rid: string;
+    replyFill: CircleReplyRun | null;
+  },
 ): boolean {
   const generation = deps.generation;
   if (!generation) return false;
@@ -1437,6 +1450,17 @@ function scheduleThreadJob(
       threads,
       fuseBlown: stop.blown || anyFuseBlown(threads),
     });
+    const gen = deps.replyGeneration;
+    if (opts.replyFill === null || !gen || threads === undefined) return;
+    try {
+      const deadlineAt = (gen.now ?? Date.now)() +
+        (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS);
+      await opts.replyFill(gen, deadlineAt);
+    } catch (e) {
+      logWarn("practice_circle_reply_gen_failed", {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
   });
 }
 
@@ -1514,15 +1538,28 @@ async function threadEntry(
   const outcome = await thread({
     ...args,
     deps: readDepsOf(deps, { replyFill: plan === "open" }),
+    deferReplyFill: true,
   });
   if (outcome.status !== 200 || !outcome.post || plan === "pure") {
     return v2Result(deps, outcome, null);
   }
   const post = outcome.post;
   const target = threadTarget(post);
-  const background = post.postDate >= windowStart(now)
-    ? scheduleThreadJob(deps, { target, now, rid: timer.rid })
-    : false;
+  const replyFill = outcome.replyFill ?? null;
+  let background = false;
+  if (deps.generation && post.postDate >= windowStart(now)) {
+    // AI 回覆的懶補排在同一個背景工作裡、這一篇的補串之後（#214 主審第 1 輪 P1）。
+    background = scheduleThreadJob(deps, {
+      target,
+      now,
+      rid: timer.rid,
+      replyFill,
+    });
+    if (replyFill !== null) timer.note({ replyFill: background });
+  } else if (replyFill !== null) {
+    // 全域生成關著：沒有補串，懶補照舊流程自己排。
+    timer.note({ replyFill: scheduleReplyGeneration(deps, replyFill) });
+  }
   timer.note({ background });
   const item = (outcome.body as { post: FeedItem }).post;
   const refreshAfterMs = background && item.thread.status === "pending"
@@ -2131,9 +2168,13 @@ async function findPost(
   return post && isVisiblePost(post, deps.config) ? post : null;
 }
 
-/** 串詳情的結果。`post` 是找到的那一篇（新版讀取排背景要用的，不在回應裡）。 */
+/**
+ * 串詳情的結果。`post` 是找到的那一篇，`replyFill` 是交回呼叫端的 AI 回覆懶補（`deferReplyFill` 時才有）；
+ * 都是新版讀取排背景要用的，不在回應裡。
+ */
 interface CircleThreadOutcome extends CircleHandlerResult {
   post?: FeedPost;
+  replyFill?: CircleReplyRun;
 }
 
 async function thread(args: {
@@ -2142,6 +2183,11 @@ async function thread(args: {
   now: Date;
   deps: CircleHandlerDeps;
   timer: CircleTimer;
+  /**
+   * 新版正式開啟（PR-3）：AI 回覆的懶補不在這裡排，交回呼叫端（`replyFill`），排在這一篇的補串之後
+   * （#214 主審第 1 輪 P1）。
+   */
+  deferReplyFill?: boolean;
 }): Promise<CircleThreadOutcome> {
   const { body, userId, now, deps, timer } = args;
   if (typeof body.postKey !== "string" || !circleAuthorOfKey(body.postKey)) {
@@ -2261,6 +2307,7 @@ async function thread(args: {
     : null;
   // 懶補（7.2）：這一串還在等的 AI 回覆，回應送出之後在背景補；下次打開才看得到。只補 7 天內的
   // 貼文（M3：快到期的分支不會再有寫入，預審 P3-1）；過了的照樣讀得到，那一則就是沒有回。
+  let deferredReplyFill: CircleReplyRun | undefined;
   if (
     deps.replyGeneration && branchRows &&
     post.postDate >= windowStart(now) &&
@@ -2274,17 +2321,19 @@ async function thread(args: {
       comments: allComments,
       branch: branchRows,
     });
-    const replyFill = scheduleReplyGeneration(
-      deps,
-      (gen, deadlineAt) =>
-        fillCircleAiReplies({
-          deps: gen,
-          userId,
-          thread: replyThread,
-          deadlineAt,
-        }),
-    );
-    timer.note({ replyFill });
+    const run: CircleReplyRun = (gen, deadlineAt) =>
+      fillCircleAiReplies({
+        deps: gen,
+        userId,
+        thread: replyThread,
+        deadlineAt,
+      });
+    if (args.deferReplyFill === true) {
+      deferredReplyFill = run;
+    } else {
+      const replyFill = scheduleReplyGeneration(deps, run);
+      timer.note({ replyFill });
+    }
   }
   await timer.time(
     "likes",
@@ -2318,6 +2367,7 @@ async function thread(args: {
     },
     status: 200,
     post,
+    ...(deferredReplyFill ? { replyFill: deferredReplyFill } : {}),
   };
 }
 
