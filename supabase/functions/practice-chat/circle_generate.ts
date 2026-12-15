@@ -167,6 +167,24 @@ export const CIRCLE_TIME_BUDGET: CircleTimeBudget = {
   perCommentMs: 300,
 };
 
+/**
+ * 認領之前至少要剩多少毫秒（`fillCirclePosts`、`fillCircleThreads` 挑選時的判斷）：生成，留言串每則
+ * 多預留，要審稿的再加審稿。新版讀取的補查等待（`refreshAfterMs`，載入優化 PR-3）也用這個算，兩邊
+ * 不會各算各的。
+ */
+export function circleRequiredMs(
+  budget: CircleTimeBudget,
+  opts: { comments?: number; needsReview: boolean },
+): number {
+  return budget.generationMinMs + budget.perCommentMs * (opts.comments ?? 0) +
+    (opts.needsReview ? budget.reviewMs : 0);
+}
+
+/** 熱度 2 以上的串要審稿（6.3）。 */
+export function circleThreadNeedsReview(heat: number): boolean {
+  return heat >= 2;
+}
+
 export interface CircleGenerationDeps {
   supabase: CircleSupabaseClient & CostFuseSupabaseClient;
   callDeepSeek: (args: DeepSeekArgs) => Promise<DeepSeekResult>;
@@ -577,8 +595,7 @@ export async function fillCirclePosts(opts: {
     if (selected.length >= maxPosts) break;
     const needsReview = item.post.riskTier === "conditional";
     if (needsReview && reviewBlocked) continue;
-    const required = budget.generationMinMs +
-      (needsReview ? budget.reviewMs : 0);
+    const required = circleRequiredMs(budget, { needsReview });
     if (deadlineAt - clockMs(deps) < required) {
       // 要審稿的需要比較多時間；不用審稿的都放不下，就整批停。
       if (needsReview) continue;
@@ -857,7 +874,14 @@ export async function fillCircleThreads(opts: {
     const state = states.get(circleThreadWaveKey(target.postKey, wave));
     if (state && !state.claimable) continue;
     const existing = waves.flatMap((w) => w.comments).sort((a, b) => a.n - b.n);
-    jobs.push({ target, wave, heat, size, needsReview: heat >= 2, existing });
+    jobs.push({
+      target,
+      wave,
+      heat,
+      size,
+      needsReview: circleThreadNeedsReview(heat),
+      existing,
+    });
   }
   if (jobs.length === 0) return report;
 
@@ -886,8 +910,10 @@ export async function fillCircleThreads(opts: {
     if (selected.length >= maxThreads) break;
     const key = circleThreadWaveKey(job.target.postKey, job.wave);
     if (job.needsReview && reviewBlocked) continue;
-    const required = budget.generationMinMs + budget.perCommentMs * job.size +
-      (job.needsReview ? budget.reviewMs : 0);
+    const required = circleRequiredMs(budget, {
+      comments: job.size,
+      needsReview: job.needsReview,
+    });
     if (deadlineAt - clockMs(deps) < required) {
       // 長串放不下，短的可能放得下：跳過這一串，繼續挑。
       report.outcomes.push({ key, outcome: "deadline" });
