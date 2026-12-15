@@ -221,6 +221,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED=true -
 - 在 `practice-chat` 的 Edge Function logs 搜 `practice_circle_`：
   - `practice_circle_cost_read_failed`、`practice_circle_cost_write_failed`：花費帳本讀寫失敗。照規格會照常生成（fail-open），這段時間的花費可能少記。
   - `practice_circle_cost_usage_missing`：DeepSeek 沒回傳用量，這次改記保守估值。
+  - AI 回覆的生成打開之後（`MOMENT_CIRCLE_REPLY_GEN_ENABLED`）：`practice_circle_reply_gen` 每次生成一筆。`outcome` 是 `invalid_draft` 的看 `reject`（草稿沒過的原因代碼）與 `rejectCategories`（詞表類別，例如 `brand`）；某一種原因超過生成次數的 5%，就是 prompt 或守門要調（規格 12.4、修訂五十一）。`outcome` 是 `committed`、`action` 是 `ignore` 的是模型選擇不回，不是失敗。
   - 回報與靜音打開之後（第 3 節）：
     - `practice_circle_report`：每一則回報的結果、對象種類與原因，不記帳號與對象；看不到（`target_not_found`）、太快（`rate_limited`）、讀不到（`error`）也記。
     - `practice_circle_report_invalid`：回報或靜音的請求格式不對，只有事件名。一直出現代表 App 送錯格式。

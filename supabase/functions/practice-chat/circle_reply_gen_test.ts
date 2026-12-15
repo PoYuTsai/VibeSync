@@ -1191,7 +1191,7 @@ Deno.test("她的打字習慣只在 PRACTICE_REPLY_STYLE_ENABLED 開的時候帶
 
 // ── log ────────────────────────────────────────────────────────────────────
 
-Deno.test("log：只記結果、回應者種類、第幾次、有沒有審稿；不記帳號、貼文、內文", async () => {
+Deno.test("log：只記結果、回應者種類、第幾次、有沒有審稿、草稿沒過的原因與詞表類別；不記帳號、貼文、內文", async () => {
   const lines: string[] = [];
   const original = { log: console.log, warn: console.warn };
   console.log = (line: string) => lines.push(line);
@@ -1213,6 +1213,27 @@ Deno.test("log：只記結果、回應者種類、第幾次、有沒有審稿；
     broken.db.failRpc.set("release_practice_circle_ai_reply", "boom");
     const row3 = seedAi(broken, 1, HER_POST, HER_AUTHOR);
     await generate(broken, row3.id, makeThread(herPost(), { branch: [] }));
+    // 草稿沒過：記原因代碼與詞表類別，不記草稿本身（留言回覆規格第 4 節、12.3）。
+    const branded = setup({
+      model: {
+        reply: () =>
+          JSON.stringify({ action: "reply", text: "星巴克新品好喝" }),
+      },
+    });
+    const row4 = seedAi(branded, 1, PB_POST, PB_AUTHOR);
+    await generate(branded, row4.id, makeThread(pbPost()));
+    const intimate = setup({
+      model: {
+        reply: () => JSON.stringify({ action: "reply", text: "謝謝寶貝" }),
+      },
+    });
+    const row5 = seedAi(intimate, 1, HER_POST, HER_AUTHOR);
+    await generate(intimate, row5.id, makeThread(herPost()));
+    const truncated = setup({
+      model: { reply: () => '{"action":"reply","text":"截斷的草稿' },
+    });
+    const row6 = seedAi(truncated, 1, PB_POST, PB_AUTHOR);
+    await generate(truncated, row6.id, makeThread(pbPost()));
   } finally {
     console.log = original.log;
     console.warn = original.warn;
@@ -1224,28 +1245,67 @@ Deno.test("log：只記結果、回應者種類、第幾次、有沒有審稿；
     "committed",
     "review_rejected",
     "path_broken",
+    "invalid_draft",
+    "invalid_draft",
+    "invalid_draft",
   ]);
   for (const l of gen) {
     assertEquals(Object.keys(l).sort(), [
       "action",
       "attempt",
       "event",
+      "intent",
       "level",
+      "onPointCheck",
       "outcome",
+      "reject",
+      "rejectCategories",
       "responder",
       "review",
       "source",
+      "stance",
     ]);
+    // 意圖、回法、線上檢查要等 v2 prompt（PR-4、PR-7）；之前一律 null。
+    assertEquals([l.intent, l.stance, l.onPointCheck], [null, null, null]);
   }
   assertEquals(gen[0].responder, "passerby");
   assertEquals(gen[0].review, true);
   assertEquals(gen[0].action, "reply");
+  assertEquals(
+    gen.map((l) => [l.reject, l.rejectCategories]),
+    [
+      [null, null],
+      [null, null],
+      [null, null],
+      ["banned", ["brand"]],
+      ["her_banned", ["intimate"]],
+      ["json", null],
+    ],
+  );
+  assertEquals(gen.slice(3).map((l) => l.responder), [
+    "passerby",
+    "her",
+    "passerby",
+  ]);
   const rejectedLines = lines.map((l) => JSON.parse(l)).filter((l) =>
     l.event === "practice_circle_reply_review_rejected"
   );
   assertEquals(rejectedLines.map((l) => l.violations), [["contact", "other"]]);
   const all = lines.join("\n");
-  for (const secret of [USER, aiId(1), userId(1), PB_POST, HER_POST, "好美喔", REPLY_TEXT]) {
+  for (
+    const secret of [
+      USER,
+      aiId(1),
+      userId(1),
+      PB_POST,
+      HER_POST,
+      "好美喔",
+      REPLY_TEXT,
+      "星巴克",
+      "寶貝",
+      "截斷的草稿",
+    ]
+  ) {
     assert(!all.includes(secret), secret);
   }
 });

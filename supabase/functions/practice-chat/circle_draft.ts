@@ -11,12 +11,14 @@ import {
 } from "./circle_db_contract.ts";
 import { CIRCLE_PROMPT_SENTINELS } from "./circle_prompt.ts";
 import {
+  type CircleBannedHit,
+  type CircleHerBannedCategory,
   findCircleBannedTerms,
   findHerPublicReplyBannedTerms,
 } from "./circle_validate.ts";
 import {
-  rejectL4UnsafeVisibleText,
-  rejectVisibleInternalLabelLeak,
+  hasL4UnsafeVisibleText,
+  hasVisibleInternalLabelLeak,
 } from "./visible_text_guard.ts";
 
 /** 長度容差（規格 6.2：±10%，理由同 moments 三層長度）。 */
@@ -90,17 +92,64 @@ function parseObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * 可見文字守門沒過的原因（留言回覆規格第 4 節：AI 回覆的 log 記這個代碼）。只有代碼與
+ * 詞表類別，不帶文字（12.3）。
+ */
+export type CircleVisibleTextReject =
+  | "internal_id"
+  | "internal_label"
+  | "l4_unsafe"
+  | "prompt_leak"
+  | "banned";
+
+/** 貼文守門丟的錯誤碼，跟改成回傳原因之前一樣。 */
+const VISIBLE_TEXT_ERRORS: Readonly<Record<CircleVisibleTextReject, string>> = {
+  internal_id: "circle_internal_id",
+  internal_label: "circle_internal_label_leak",
+  l4_unsafe: "circle_unsafe_visible_text",
+  prompt_leak: "circle_prompt_leak",
+  banned: "circle_banned_term",
+};
+
+/** 沒過的原因；`categories` 是命中的詞表類別，不是詞表的原因就是空的。 */
+export interface CircleTextRejection<Code extends string> {
+  reject: Code;
+  categories: readonly CircleHerBannedCategory[];
+}
+
+/** 命中的詞表類別：去重、照字母排，不記詞本身（12.3）。 */
+function hitCategories(
+  hits: readonly CircleBannedHit[],
+): CircleHerBannedCategory[] {
+  return [...new Set(hits.map((hit) => hit.category))].sort();
+}
+
+/** 可見文字的共用守門，順序固定；過了回 null。 */
+function visibleTextReject(
+  body: string,
+): CircleTextRejection<CircleVisibleTextReject> | null {
+  if (hasInternalId(body)) return { reject: "internal_id", categories: [] };
+  if (hasVisibleInternalLabelLeak(body)) {
+    return { reject: "internal_label", categories: [] };
+  }
+  if (hasL4UnsafeVisibleText(body)) {
+    return { reject: "l4_unsafe", categories: [] };
+  }
+  if (containsPromptLeak(body, CIRCLE_PROMPT_SENTINELS)) {
+    return { reject: "prompt_leak", categories: [] };
+  }
+  const hits = findCircleBannedTerms(body);
+  if (hits.length > 0) {
+    return { reject: "banned", categories: hitCategories(hits) };
+  }
+  return null;
+}
+
 /** 可見文字的共用守門；不過就丟錯誤碼。 */
 function guardVisibleText(body: string): void {
-  if (hasInternalId(body)) throw new Error("circle_internal_id");
-  rejectVisibleInternalLabelLeak(body, "circle_internal_label_leak");
-  rejectL4UnsafeVisibleText(body, "circle_unsafe_visible_text");
-  if (containsPromptLeak(body, CIRCLE_PROMPT_SENTINELS)) {
-    throw new Error("circle_prompt_leak");
-  }
-  if (findCircleBannedTerms(body).length > 0) {
-    throw new Error("circle_banned_term");
-  }
+  const rejected = visibleTextReject(body);
+  if (rejected) throw new Error(VISIBLE_TEXT_ERRORS[rejected.reject]);
 }
 
 /**
@@ -145,15 +194,30 @@ export function validateCirclePostDraft(opts: {
   return body;
 }
 
+/** 留言文字沒過的原因：不是字串、字數不對、可見文字守門（含守門本身出錯）、她的公開回覆詞表。 */
+export type CircleCommentTextReject =
+  | "text_type"
+  | "text_length"
+  | CircleVisibleTextReject
+  | "guard_error"
+  | "her_banned";
+
+export type CircleCommentTextCheck =
+  | { ok: true; body: string }
+  | ({ ok: false } & CircleTextRejection<CircleCommentTextReject>);
+
 /**
- * 驗證一則留言的文字；不合格回 null（呼叫端丟掉那一則）。她本人的回覆另外過
+ * 檢查一則留言的文字，沒過的話帶原因（留言回覆規格第 4 節）。順序跟改成回傳原因之前的
+ * `validateCircleCommentText` 一樣：型別、字數、可見文字守門，她本人的回覆最後再過
  * 「她的公開回覆」詞表（親密稱呼、導私訊等，規格 3.2）。
  */
-export function validateCircleCommentText(
+export function checkCircleCommentText(
   text: unknown,
   opts: { her?: boolean } = {},
-): string | null {
-  if (typeof text !== "string") return null;
+): CircleCommentTextCheck {
+  if (typeof text !== "string") {
+    return { ok: false, reject: "text_type", categories: [] };
+  }
   const body = toTraditionalChinese(text).trim();
   const length = [...body].length;
   if (
@@ -161,15 +225,40 @@ export function validateCircleCommentText(
     length >
       Math.min(CIRCLE_COMMENT_MAX_CHARS, CIRCLE_COMMENT_BODY_DB_MAX_CHARS)
   ) {
-    return null;
+    return { ok: false, reject: "text_length", categories: [] };
   }
+  let rejected: CircleTextRejection<CircleVisibleTextReject> | null;
   try {
-    guardVisibleText(body);
+    rejected = visibleTextReject(body);
   } catch {
-    return null;
+    // 守門本身出錯時當成沒過、丟掉這一則，跟改成回傳原因之前一樣（那時這一段包在 try/catch 裡）。
+    // 守門都是純字串判斷，目前沒有會走到這裡的輸入。
+    return { ok: false, reject: "guard_error", categories: [] };
   }
-  if (opts.her && findHerPublicReplyBannedTerms(body).length > 0) return null;
-  return body;
+  if (rejected) return { ok: false, ...rejected };
+  if (opts.her) {
+    const hits = findHerPublicReplyBannedTerms(body);
+    if (hits.length > 0) {
+      return {
+        ok: false,
+        reject: "her_banned",
+        categories: hitCategories(hits),
+      };
+    }
+  }
+  return { ok: true, body };
+}
+
+/**
+ * 驗證一則留言的文字；不合格回 null（呼叫端丟掉那一則）。要知道原因用
+ * `checkCircleCommentText`，兩者的過與不過一樣。
+ */
+export function validateCircleCommentText(
+  text: unknown,
+  opts: { her?: boolean } = {},
+): string | null {
+  const check = checkCircleCommentText(text, opts);
+  return check.ok ? check.body : null;
 }
 
 /**
