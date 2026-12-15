@@ -1357,5 +1357,39 @@ void main() {
         7000,
       );
     });
+
+    test('補查還在路上時換了帳號、畫面也同時關了：晚回的失敗不會把丟掉的 provider 重建起來、多送一次正式讀取（#217 主審第 1 輪）',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final late = Completer<PracticeInvokeResponse>();
+      final invoker = server(
+        formal: () => _ok(v2(_page(), refreshAfterMs: 7000)),
+        pure: () => late.future,
+      );
+      final container = _container(invoker, owner: owner.stream);
+      final sub =
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      final auto = container
+          .read(practiceCircleFeedProvider(_forYou).notifier)
+          .autoRefresh(owner: 'user-a');
+      await pumpEventQueue();
+      expect(modesOf(invoker), ['practice_circle_feed', pureMode]);
+
+      // 換帳號的同一刻畫面也關了：provider 還沒重建就被丟掉。
+      owner.add('user-b');
+      sub.close();
+      await pumpEventQueue();
+
+      late.complete(const PracticeInvokeResponse(
+        status: 500,
+        data: {'error': 'x'},
+      ));
+      await auto;
+      await pumpEventQueue();
+      expect(modesOf(invoker), ['practice_circle_feed', pureMode]);
+    });
   });
 }

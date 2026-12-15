@@ -177,6 +177,10 @@ class PracticeCircleFeedNotifier
   @override
   Future<CircleFeedState> build(CircleFeedQuery arg) {
     _generation++;
+    // 換帳號或離開畫面的那一刻就換世代（同串詳情，#217 主審第 1 輪）：Riverpod 在依賴一變、還沒重建
+    // 之前就跑 onDispose。還在路上的請求回來時一定對不上，不會去讀已經丟掉的 provider，把它重建起來
+    // 又送一次正式讀取。
+    ref.onDispose(() => _generation++);
     return _builds.track(_loadFirstPage(read: false));
   }
 
@@ -518,8 +522,9 @@ class PracticeCircleThreadNotifier
   final PracticeBuildTracker _builds = PracticeBuildTracker();
 
   /// 這次進入裡，正式開啟成功、而且 server 確認了新版讀取的是哪個帳號（載入優化規格 3.2、4.1、B09）：
-  /// 同一個帳號之後錯誤畫面的重試只純讀，不再把補串排進背景。要同一次登入確認過才算，所以記帳號；
-  /// 那個帳號的正式開啟收到舊版回應、或純讀取 server 不支援時清掉。
+  /// 同一個帳號之後錯誤畫面的重試只純讀，不再把補串排進背景。要同一次登入確認過才算：重建（換帳號、
+  /// 登出再登入）時清掉，只收還算數的那一次請求的回應（#217 主審第 1 輪）；那一次的正式開啟收到舊版
+  /// 回應、或純讀取 server 不支援時也清掉。
   String? _readVersionOwner;
 
   /// 這次進入的自動補查用掉了沒有（同 feed 的 [PracticeCircleFeedNotifier]）。
@@ -531,6 +536,12 @@ class PracticeCircleThreadNotifier
   @override
   Future<CircleThreadView> build(String arg) {
     _generation++;
+    // 換帳號（含登出再登入）或離開畫面的那一刻就換世代：Riverpod 在依賴一變、還沒重建之前就跑
+    // onDispose。還在路上的請求回來時一定對不上，不會再替現在的帳號送請求，也不會去讀已經丟掉的
+    // provider（#217 主審第 1 輪 P1）。
+    ref.onDispose(() => _generation++);
+    // 第一次開啟、換帳號、登出再登入都從頭確認版本：等這一次的正式開啟再說。
+    _readVersionOwner = null;
     return _builds.track(_load(read: false));
   }
 
@@ -548,9 +559,13 @@ class PracticeCircleThreadNotifier
     state = next;
   }
 
-  /// 錯誤畫面的「再試一次」（載入優化規格 3.2、B09）。這次進入裡這個帳號的正式開啟還沒成功過（或成功
+  /// 錯誤畫面的「再試一次」（載入優化規格 3.2、B09）。這次登入裡這個帳號的正式開啟還沒成功過（或成功
   /// 的是舊版回應）就送正式開啟，跟 [refresh] 一樣，這次進入才會把該補的留言排進背景；成功過才只純讀，
   /// 不再排一次。純讀取 server 不支援時，這一次改送正式開啟：是使用者自己按的，跟舊版的重試一樣。
+  ///
+  /// 每等完一次網路，要再送下一個請求之前都先看這次重試還算不算數（#217 主審第 1 輪 P1）：等的期間換了
+  /// 帳號、登出再登入、又重整或又重試了，那些都各自送了自己的請求，這一次的結果也會丟掉，不再替現在的
+  /// 帳號多送一次正式開啟。
   Future<void> retry() async {
     final previous = state;
     if (_builds.pending) return practiceAwaitPendingBuild(future);
@@ -562,14 +577,19 @@ class PracticeCircleThreadNotifier
       final owner = practiceOwnerId(
         await ref.read(practiceCollectionOwnerProvider.future),
       );
+      // 不算數了：回什麼都會丟掉（下面同）。
+      if (generation != _generation) return const CircleThreadView();
       if (owner == null) return const CircleThreadView();
       // 換了帳號：這個帳號還沒確認過新版讀取，照正式開啟。
       if (owner != confirmedFor) return _load(read: true);
       try {
-        return await _readPure(owner) ?? await _load(read: true);
+        final read = await _readPure(owner, generation: generation);
+        if (read != null) return read;
       } on PracticeCircleNotFoundException {
         return CircleThreadView(owner: owner, notFound: true);
       }
+      if (generation != _generation) return const CircleThreadView();
+      return _load(read: true);
     });
     if (generation != _generation) return;
     state = next;
@@ -597,7 +617,7 @@ class PracticeCircleThreadNotifier
     _autoRefreshing = true;
     final generation = _generation;
     try {
-      final next = await _readPure(owner);
+      final next = await _readPure(owner, generation: generation);
       if (generation != _generation) return;
       if (next == null) {
         _stopAutoRefresh();
@@ -627,6 +647,8 @@ class PracticeCircleThreadNotifier
   }
 
   Future<CircleThreadView> _load({required bool read}) async {
+    // 這一次請求的世代：build、重整與重試都先換好世代才叫這裡。
+    final generation = _generation;
     final rawOwner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
         : await ref.watch(
@@ -656,11 +678,11 @@ class PracticeCircleThreadNotifier
       if (detail == null) {
         return CircleThreadView(owner: owner, unavailable: true);
       }
-      // 正式開啟成功：之後的重試看 server 有沒有確認新版讀取（舊版回應就一直用正式開啟）。
-      if (detail.readVersion == kCircleReadVersion) {
-        _readVersionOwner = owner;
-      } else if (_readVersionOwner == owner) {
-        _readVersionOwner = null;
+      // 正式開啟成功：之後的重試看 server 有沒有確認新版讀取（舊版回應就一直用正式開啟）。只收還算數的
+      // 這一次：等的期間換了帳號、登出再登入或又重整了，現在的確認輪不到它來改（#217 主審第 1 輪）。
+      if (generation == _generation) {
+        _readVersionOwner =
+            detail.readVersion == kCircleReadVersion ? owner : null;
       }
       return _accept(
         detail,
@@ -675,9 +697,12 @@ class PracticeCircleThreadNotifier
   }
 
   /// 純讀取這一篇（自動補查，以及正式開啟成功之後的重試）。server 不支援時回 null，並清掉版本確認：
-  /// 之後的重試回到正式開啟（規格 4.1）。看不到了丟 [PracticeCircleNotFoundException]（重試照實說看
-  /// 不到，自動補查只是不再等）；其他失敗丟例外。
-  Future<CircleThreadView?> _readPure(String owner) async {
+  /// 之後的重試回到正式開啟（規格 4.1）。只在 [generation] 這一次還算數時清（同 [_load]）。看不到了丟
+  /// [PracticeCircleNotFoundException]（重試照實說看不到，自動補查只是不再等）；其他失敗丟例外。
+  Future<CircleThreadView?> _readPure(
+    String owner, {
+    required int generation,
+  }) async {
     // ref 一律在 await 之前讀（同 [_load]）。
     final api = ref.read(practiceChatApiServiceProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
@@ -689,7 +714,7 @@ class PracticeCircleThreadNotifier
         .timeout(kPracticeCircleFeedRequestTimeout);
     switch (result) {
       case CirclePureReadUnsupported():
-        _readVersionOwner = null;
+        if (generation == _generation) _readVersionOwner = null;
         return null;
       case CirclePureReadOk(value: final detail):
         activity.observe(

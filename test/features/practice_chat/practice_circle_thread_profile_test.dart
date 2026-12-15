@@ -1465,5 +1465,174 @@ void main() {
       await auto;
       expect(threadOf(container).value!.detail!.comments.single.n, 2);
     });
+
+    test('重試的純讀取還在路上就換了帳號、晚回不支援：不替新帳號多送正式開啟，也不清新帳號的確認（#217 主審第 1 輪 P1）',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final late = Completer<PracticeInvokeResponse>();
+      var pureCalls = 0;
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread())), // A 開啟：確認新版讀取
+          () => fail, // A 下拉重整失敗
+          () => _ok(v2(_thread(comments: [_comment(2)]))), // 換到 B：重建時的正式開啟
+          () => fail, // B 下拉重整失敗
+        ],
+        pure: () {
+          pureCalls++;
+          if (pureCalls == 1) return late.future; // A 的重試
+          return _ok(v2(_thread(comments: [_comment(3)]))); // B 的重試
+        },
+      );
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      await notifierOf(container).refresh();
+      expect(threadOf(container).hasError, isTrue);
+
+      final retry = notifierOf(container).retry();
+      await pumpEventQueue();
+      expect(modesOf(invoker), [formalMode, formalMode, pureMode]);
+      owner.add('user-b');
+      await pumpEventQueue();
+      expect(threadOf(container).value!.owner, 'user-b');
+
+      late.complete(_invalidMode);
+      await retry;
+      await pumpEventQueue();
+      expect(
+        modesOf(invoker),
+        [formalMode, formalMode, pureMode, formalMode],
+        reason: 'B 只收到重建時的那一次正式開啟',
+      );
+      expect(threadOf(container).value!.owner, 'user-b');
+      expect(threadOf(container).value!.detail!.comments.single.n, 2);
+
+      // A 晚回的不支援沒有清掉 B 的確認：B 之後的重試照樣只純讀。
+      await notifierOf(container).refresh();
+      await notifierOf(container).retry();
+      expect(modesOf(invoker).sublist(4), [formalMode, pureMode]);
+      expect(threadOf(container).value!.detail!.comments.single.n, 3);
+    });
+
+    test('重試的純讀取還在路上又下拉重整、晚回不支援：不再多送一次正式開啟（#217 主審第 1 輪 P1）', () async {
+      final late = Completer<PracticeInvokeResponse>();
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread())),
+          () => fail,
+          () => _ok(v2(_thread(comments: [_comment(2)]))),
+        ],
+        pure: () => late.future,
+      );
+      final container = _container(invoker);
+      await _openThread(container);
+      await notifierOf(container).refresh();
+      final retry = notifierOf(container).retry();
+      await pumpEventQueue();
+      await notifierOf(container).refresh();
+      late.complete(_invalidMode);
+      await retry;
+      await pumpEventQueue();
+      expect(modesOf(invoker), [formalMode, formalMode, pureMode, formalMode]);
+      expect(threadOf(container).value!.detail!.comments.single.n, 2);
+    });
+
+    test('登出再登入同一個帳號、這次的正式開啟失敗：重試照正式模式，不沿用上一次登入的確認（#217 主審第 1 輪）',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread())),
+          () => fail,
+          () => _ok(v2(_thread())),
+        ],
+        pure: () => _ok(v2(_thread())),
+      );
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      owner.add(null);
+      await pumpEventQueue();
+      owner.add('user-a');
+      await pumpEventQueue();
+      expect(threadOf(container).hasError, isTrue);
+
+      await notifierOf(container).retry();
+      expect(threadOf(container).hasError, isFalse);
+      expect(modesOf(invoker), [formalMode, formalMode, formalMode]);
+    });
+
+    test('上一次登入的正式開啟晚回來、確認了新版：不算這一次登入的確認（#217 主審第 1 輪）', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final late = Completer<PracticeInvokeResponse>();
+      final invoker = server(
+        formal: [
+          () => _ok(_thread()), // 第一次開啟：舊版回應
+          () => late.future, // 下拉重整：還在路上
+          () => fail, // 登出再登入之後的正式開啟失敗
+          () => _ok(v2(_thread())), // 重試
+        ],
+        pure: () => _ok(v2(_thread())),
+      );
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleThreadProvider(_postKey), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      final refresh = notifierOf(container).refresh();
+      await pumpEventQueue();
+      owner.add(null);
+      await pumpEventQueue();
+      owner.add('user-a');
+      await pumpEventQueue();
+      expect(threadOf(container).hasError, isTrue);
+
+      late.complete(_ok(v2(_thread())));
+      await refresh;
+      await notifierOf(container).retry();
+      expect(threadOf(container).hasError, isFalse);
+      expect(
+        modesOf(invoker),
+        [formalMode, formalMode, formalMode, formalMode],
+      );
+    });
+
+    test('補查還在路上時換了帳號、這一頁也同時關了：晚回的失敗不會把丟掉的 provider 重建起來、替新帳號送正式開啟（#217 主審第 1 輪 P1）',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final late = Completer<PracticeInvokeResponse>();
+      final invoker = server(
+        formal: [
+          () => _ok(v2(_thread(post: pendingPost()), refreshAfterMs: 4300)),
+        ],
+        pure: () => late.future,
+      );
+      final container = _container(invoker, owner: owner.stream);
+      final sub = container.listen(
+        practiceCircleThreadProvider(_postKey),
+        (_, __) {},
+      );
+      owner.add('user-a');
+      await container.read(practiceCircleThreadProvider(_postKey).future);
+      final auto = notifierOf(container).autoRefresh(owner: 'user-a');
+      await pumpEventQueue();
+      expect(modesOf(invoker), [formalMode, pureMode]);
+
+      // 換帳號的同一刻這一頁也關了：provider 還沒重建就被丟掉。
+      owner.add('user-b');
+      sub.close();
+      await pumpEventQueue();
+
+      late.complete(fail);
+      await auto;
+      await pumpEventQueue();
+      expect(modesOf(invoker), [formalMode, pureMode]);
+    });
   });
 }
