@@ -3397,41 +3397,6 @@ Deno.test("#213 主審第 2 輪殘餘風險：三個情境回到 #213 之前的 
   assertEquals(result.applied, true);
 });
 
-// #215 預審：同一類、省略「有」的否認副詞再補一批（「然」單字一併涵蓋居然、仍然、
-// 雖然……）。「剛好沒」「正好沒」「搞不好沒」只驗她那一側：玩家那一側的
-// `QUESTION_RE` 本來就有「好沒」，#213 之前就判成問句。
-const MEI_MORE_ADVERB_DENIALS = [
-  "的確沒",
-  "那的確沒",
-  "也許沒",
-  "或許沒",
-  "恐怕沒",
-  "恐怕沒啊",
-  "說不定沒",
-  "八成沒",
-  "多半沒",
-  "鐵定沒",
-  "通常沒",
-  "常常沒",
-  "經常沒",
-  "一般沒",
-  "一向沒",
-  "向來沒",
-  "始終沒",
-  "依舊沒",
-  "偏偏沒",
-  "反正沒",
-  "幸虧沒",
-  "基本上沒",
-  "壓根兒沒",
-  "仍然沒",
-  "依然沒",
-  "顯然沒",
-  "自然沒",
-  "雖然沒，但還好",
-  "既然沒，那就算了",
-];
-const MEI_HER_ONLY_ADVERB_DENIALS = ["剛好沒", "正好沒", "搞不好沒"];
 // 「沒」前面帶「了」的照 main 算問句：否認句不會說「真了沒」。#215 第一版不分有沒
 // 有「了」一律擋，這些真問句在她那一側會被誤擋（預審 P3-1）。「垃圾倒沒」守住
 // 不擋「倒」單字。
@@ -3452,16 +3417,6 @@ const MEI_PERFECTIVE_QUESTIONS = [
   "垃圾倒沒",
 ];
 
-Deno.test("#215 預審：同類否認副詞（也許沒、恐怕沒、反正沒、仍然沒……）也不算問句", () => {
-  for (const text of MEI_MORE_ADVERB_DENIALS) {
-    assert(!aiAskedQuestion(text), `她這句不是問句：${text}`);
-    assert(!isQuestionTextTolerant(text), `玩家這句不是問句：${text}`);
-  }
-  for (const text of MEI_HER_ONLY_ADVERB_DENIALS) {
-    assert(!aiAskedQuestion(text), `她這句不是問句：${text}`);
-  }
-});
-
 Deno.test("#215 預審：「沒」前面帶「了」的照 main 算問句；她問「你當真了沒」、他回「還沒」是有效短答", () => {
   for (const text of MEI_PERFECTIVE_QUESTIONS) {
     assert(aiAskedQuestion(text), `她這句是問句：${text}`);
@@ -3470,6 +3425,42 @@ Deno.test("#215 預審：「沒」前面帶「了」的照 main 算問句；她�
   // 端到端：沒有「了」的保護，「還沒」會變成沒有前文的裸片段、被強制追問——
   // 正是 #213 要修的那個 bug。
   for (const herText of ["你當真了沒", "你傳真了沒", "那本來了沒"]) {
+    const result = computeAgencyDecision({
+      turns: [u("你好"), a(herText), u("還沒")],
+      situation: "neutral",
+      agencyMode: "on",
+      difficulty: "easy",
+      agencyProfile: agencyProfileFor("practice_girl_001"),
+    })!;
+    assertEquals(
+      result.decision.evidence.utteranceShape,
+      "answer_candidate",
+      herText,
+    );
+    assertEquals(result.decision.evidence.previousAiAskedQuestion, true);
+    assertEquals(result.decision.forcedAct, null, herText);
+    assertEquals(result.applied, false, herText);
+  }
+});
+
+// #215 主審第 1 輪（Codex，審 `ba6a44b`，`BLOCKED`，一項 P2）：預審後補的「正好」
+// 「八成」會跟前面的字拼成別的詞，擋掉 main 認得的真問句；「然」也擋掉「自然沒」。
+// 縮回第一版的清單之後，這些句子照 main 算問句。
+const MEI_ROUND1_QUESTIONS = [
+  "作業訂正好沒",
+  "報告修正好沒",
+  "你作業訂正好沒有",
+  "手機充到八成沒",
+  "照片看起來有比較自然沒",
+];
+
+Deno.test("#215 主審第 1 輪：「作業訂正好沒」「手機充到八成沒」照 main 算問句；她問了、他回「還沒」是有效短答", () => {
+  for (const text of MEI_ROUND1_QUESTIONS) {
+    assert(aiAskedQuestion(text), `她這句是問句：${text}`);
+    assert(isQuestionTextTolerant(text), `玩家這句是問句：${text}`);
+  }
+  // 端到端：被擋掉的話，「還沒」會變成沒有前文的裸片段、被強制追問。
+  for (const herText of ["作業訂正好沒", "手機充到八成沒"]) {
     const result = computeAgencyDecision({
       turns: [u("你好"), a(herText), u("還沒")],
       situation: "neutral",
