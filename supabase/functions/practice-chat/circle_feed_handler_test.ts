@@ -10,16 +10,31 @@ import { addDaysToIsoDate } from "./circle_calendar.ts";
 import type { CircleStoredComment } from "./circle_db_contract.ts";
 import { encodeCircleActivityCursor } from "./circle_activity.ts";
 import {
+  CIRCLE_COST_MISSING_USAGE_USD,
+  CIRCLE_COST_RPC,
+  CIRCLE_COST_TABLE,
+} from "./circle_cost.ts";
+import {
   CIRCLE_LIKES_READ_DEADLINE_MS,
+  CIRCLE_MODES,
   CIRCLE_MUTE_READ_DEADLINE_MS,
   CIRCLE_PERSONAL_READ_DEADLINE_MS,
+  CIRCLE_READ_VERSION,
+  CIRCLE_REFRESH_MAX_MS,
+  CIRCLE_REFRESH_MIN_MS,
+  circleFeedRefreshAfterMs,
   type CircleHandlerDeps,
   type CircleHandlerSupabase,
+  circleThreadRefreshAfterMs,
   handlePracticeCircle,
+  isCircleMode,
+  isCircleReadMode,
 } from "./circle_feed_handler.ts";
-import type {
-  CircleGenerationConfig,
-  CircleGenerationDeps,
+import {
+  CIRCLE_TIME_BUDGET,
+  type CircleGenerationConfig,
+  type CircleGenerationDeps,
+  type CircleThreadTarget,
 } from "./circle_generate.ts";
 import { circleDomain } from "./circle_content_types.ts";
 import {
@@ -54,6 +69,8 @@ import {
 import { circleViralPost } from "./circle_viral_posts.ts";
 import type { DeepSeekArgs, DeepSeekResult } from "./deepseek.ts";
 import { makeFake, makeRequest, run } from "./handler_test_fake.ts";
+import { MOMENT_FILL_DEADLINE_MS } from "./moments_constants.ts";
+import type { MomentsHandlerDeps } from "./moments_handler.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { GIRL_PROFILES } from "./practice_persona.ts";
 
@@ -153,6 +170,19 @@ interface FakeOptions {
   /** 有指定作者的 list_practice_circle_posts（findPost 與互動話題的查詢）回錯誤或卡住。 */
   authorPostsError?: boolean;
   authorPostsStall?: LikesStall;
+  /**
+   * 載入優化 PR-3：同一串的同一波只認領得到一次（同 M1 的原子認領）。認領過的波在
+   * list_practice_circle_thread_states 是不可認領；commit 之後 list_practice_circle_threads 讀得到。
+   * 要配 `generation`。
+   */
+  claimOnce?: boolean;
+  /** 載入優化 PR-3：她的貼文補位認領得到（reserve_practice_moment_slot）、commit 也成功。 */
+  momentsClaim?: boolean;
+  /**
+   * 載入優化 PR-3（配 `claimOnce`）：讀串的狀態與留言都是舊的（看不到別人剛認領、剛寫進去的），模擬
+   * 好幾個請求同時讀到「還沒有人補」；只有認領本身是原子的。
+   */
+  staleThreadReads?: boolean;
 }
 
 /**
@@ -283,6 +313,9 @@ function fakeSupabase(options: FakeOptions) {
       error: options.relationshipError,
     },
   };
+  /** `claimOnce`：認領過的波（貼文鍵#波次 → 熱度），與 commit 進去的留言列。 */
+  const claimedWaves = new Map<string, number>();
+  const committedThreads: Row[] = [];
   const client = {
     from(table: string) {
       return {
@@ -361,12 +394,24 @@ function fakeSupabase(options: FakeOptions) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
         }
         const keys = params.p_post_keys as string[];
-        data = (options.threads ?? []).filter((r) =>
-          keys.includes(String(r.post_key))
-        );
+        data = [
+          ...(options.threads ?? []),
+          ...(options.staleThreadReads ? [] : committedThreads),
+        ].filter((r) => keys.includes(String(r.post_key)));
       } else if (fn === "list_practice_circle_thread_states") {
         const keys = params.p_post_keys as string[];
-        data = (options.threadStates ?? []).filter((r) =>
+        const claimed = [
+          ...(options.staleThreadReads ? [] : claimedWaves.keys()),
+        ].map((key) => {
+          const [postKey, wave] = key.split("#");
+          return {
+            post_key: postKey,
+            wave: Number(wave),
+            status: "generating",
+            claimable: false,
+          };
+        });
+        data = [...(options.threadStates ?? []), ...claimed].filter((r) =>
           keys.includes(String(r.post_key))
         );
       } else if (fn === "list_practice_circle_likes") {
@@ -506,6 +551,39 @@ function fakeSupabase(options: FakeOptions) {
             keys.includes(String(r.post_key))
           )
           : [];
+      } else if (
+        options.momentsClaim && fn === "reserve_practice_moment_slot"
+      ) {
+        data = [{ claimed: true, token: params.p_generation_token }];
+      } else if (options.momentsClaim && fn === "commit_practice_moment_post") {
+        data = [{ committed: true }];
+      } else if (
+        options.generation && options.claimOnce &&
+        fn === "reserve_practice_circle_thread"
+      ) {
+        const key = `${params.p_post_key}#${params.p_wave}`;
+        const first = !claimedWaves.has(key);
+        if (first) claimedWaves.set(key, Number(params.p_heat));
+        data = [{
+          claimed: first,
+          token: first ? params.p_generation_token : null,
+          attempt_count: first ? 1 : null,
+          cap_reached: false,
+        }];
+      } else if (
+        options.generation && options.claimOnce &&
+        fn === "commit_practice_circle_thread"
+      ) {
+        const key = `${params.p_post_key}#${params.p_wave}`;
+        committedThreads.push(
+          threadRow(
+            String(params.p_post_key),
+            Number(params.p_wave),
+            params.p_comments as CircleStoredComment[],
+            claimedWaves.get(key) ?? 0,
+          ),
+        );
+        data = [{ committed: true }];
       } else if (options.generation) {
         if (fn.startsWith("reserve_practice_circle_")) {
           data = [{
@@ -575,7 +653,9 @@ type CircleTestMode =
   | "practice_circle_like"
   | "practice_circle_reply"
   | "practice_circle_report"
-  | "practice_circle_activity";
+  | "practice_circle_activity"
+  | "practice_circle_feed_read"
+  | "practice_circle_thread_read";
 
 async function call(
   mode: CircleTestMode,
@@ -7284,6 +7364,9 @@ const TIMING_SEGMENTS = new Set([
   "branch",
   "tier",
   "reads",
+  // 新版讀取排進背景的生成（PR-3）：角色補文、第二段補串。
+  "herFill",
+  "threadFill2",
 ]);
 
 function isWholeMs(value: unknown): boolean {
@@ -7323,7 +7406,7 @@ function assertTimingShape(
       assert(isWholeMs(ms), `${label}：${segment} ${ms}`);
     }
   }
-  for (const key of ["postGen", "threadGen"]) {
+  for (const key of ["postGen", "threadGen", "threadGen2"]) {
     if (key in line) assertOutcomeCounts(line[key], `${label}：${key}`);
   }
   const text = JSON.stringify(line);
@@ -7837,4 +7920,2654 @@ Deno.test("計時 log：從 HTTP 進來時多記身分驗證與進生活圈前�
     assert(isWholeMs(timing.authMs) && isWholeMs(timing.preMs));
     assert((timing.preMs as number) >= (timing.authMs as number), "進生活圈前的時間含身分驗證");
   }
+});
+
+// ── 新版讀取（「她們的動態」載入優化 PR-3，規格 4.1–4.4、7.1 的 B01–B08）──────────────
+
+/** 新版讀取的開關開著（`MOMENT_CIRCLE_FAST_READ_ENABLED` 是 "true"，或測試帳號的 "test"）。 */
+const FAST: Partial<CircleHandlerDeps> = { fastReadEnabled: true };
+const READ_MODE_OF = {
+  practice_circle_feed: "practice_circle_feed_read",
+  practice_circle_thread: "practice_circle_thread_read",
+} as const;
+const YESTERDAY = addDaysToIsoDate(TODAY, -1);
+const TEST_ACCOUNT = { id: "user-1", email: "vibesync.test@gmail.com" };
+const NORMAL_ACCOUNT = { id: "user-1", email: "user@example.com" };
+
+/** 新版回應拿掉新版才有的欄位（`readVersion`、`refreshAfterMs`、`features` 的兩個新開關）；剩下的要跟舊流程一模一樣。 */
+function withoutV2(body: unknown): unknown {
+  const {
+    readVersion: _version,
+    refreshAfterMs: _refresh,
+    features,
+    ...rest
+  } = body as Row;
+  if (features === undefined) return rest;
+  const { feedCache: _cache, feedPrefetch: _prefetch, ...legacyFeatures } =
+    features as Row;
+  return { ...rest, features: legacyFeatures };
+}
+
+/**
+ * 手動放行的閘（規格 7.1 的測試方式）：工作走到這裡就停住，`open()` 之後才繼續。`waiting` 是走到過
+ * 這裡的次數（確認工作真的已經在等，不靠固定的延遲去猜）。
+ */
+function manualGate() {
+  let release!: () => void;
+  const opened = new Promise<void>((resolve) => (release = resolve));
+  const gate = {
+    waiting: 0,
+    async pass<T>(work: () => Promise<T>): Promise<T> {
+      gate.waiting += 1;
+      await opened;
+      return await work();
+    },
+    open: () => release(),
+  };
+  return gate;
+}
+type ManualGate = ReturnType<typeof manualGate>;
+
+/** 讓出事件迴圈，直到條件成立（最多 200 輪）。 */
+async function until(condition: () => boolean, label: string): Promise<void> {
+  for (let round = 0; round < 200; round++) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error(`等不到：${label}`);
+}
+
+/** 讓出事件迴圈幾輪（確認「什麼都沒發生」時用）。 */
+async function settle(rounds = 20): Promise<void> {
+  for (let round = 0; round < rounds; round++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+/** 背景工作（含工作裡再排的）全部跑完。 */
+async function drain(tasks: Promise<void>[]): Promise<void> {
+  for (let seen = 0; seen < tasks.length;) {
+    const batch = tasks.slice(seen);
+    seen = tasks.length;
+    await Promise.all(batch);
+  }
+}
+
+/** 全域生成的假模型，每次呼叫都先走過閘（記錄同 `generationModel`，放行之後才記）。 */
+function gatedGenerationModel(
+  gate: ManualGate,
+): ReturnType<typeof generationModel> {
+  const model = generationModel();
+  return {
+    calls: model.calls,
+    call: (args: DeepSeekArgs) => gate.pass(() => model.call(args)),
+  };
+}
+
+const MOMENT_BODY = "今天的第一杯咖啡比鬧鐘有用多了，終於覺得自己醒著";
+
+/**
+ * 她的貼文補位開著（有金鑰）的 moments 依賴：模型回一則合格的貼文（`text` 可以換成別的），給了閘就先
+ * 走過閘。死線放寬，閘關著的時候不會先逾時。`calls` 在走到閘之前就記。
+ */
+function momentsFill(
+  gate?: ManualGate,
+  extra: Partial<MomentsHandlerDeps> = {},
+  text = JSON.stringify({ text: MOMENT_BODY, imageId: null }),
+) {
+  const calls: DeepSeekArgs[] = [];
+  const answer = () => Promise.resolve(text);
+  let tokens = 0;
+  const momentDeps: MomentsHandlerDeps = {
+    apiKey: "test-key",
+    callDeepSeek: (args) => {
+      calls.push(args);
+      return gate ? gate.pass(answer) : answer();
+    },
+    fillDeadlineMs: 5_000,
+    randomToken: () => `moment-token-${++tokens}`,
+    storagePublicUrlBase: BASE,
+    ...extra,
+  };
+  return { calls, moments: { deps: momentDeps, isTestAccount: false } };
+}
+
+/** 跟 handler 的 `threadTarget` 一樣，從路人貼文的列組出補串的目標（熱度與則數只看這些欄位）。 */
+function passerbyTarget(row: Row): CircleThreadTarget {
+  return {
+    postKey: String(row.post_key),
+    kind: "passerby",
+    authorId: String(row.author_id),
+    topicTag: row.topic_tag as CircleThreadTarget["topicTag"],
+    format: row.format as CircleThreadTarget["format"],
+    threadRules: [],
+    postedAt: new Date(String(row.posted_at)),
+    body: String(row.body),
+  };
+}
+
+function firstWaveOf(
+  target: CircleThreadTarget,
+): { heat: number; size: number } {
+  const heat = circleThreadHeat(target);
+  return { heat, size: circleThreadWaveSize(target, heat, 0) };
+}
+
+/** 規格 4.1 的算法，直接照寫（不經過被測的函式）：3,000＋300×則數＋（熱度 2 以上加 3,000）＋1,000。 */
+function specThreadRefresh(target: CircleThreadTarget): number {
+  const { heat, size } = firstWaveOf(target);
+  const ms = CIRCLE_TIME_BUDGET.generationMinMs +
+    CIRCLE_TIME_BUDGET.perCommentMs * size +
+    (heat >= 2 ? CIRCLE_TIME_BUDGET.reviewMs : 0) + 1_000;
+  return Math.min(CIRCLE_REFRESH_MAX_MS, Math.max(CIRCLE_REFRESH_MIN_MS, ms));
+}
+
+/**
+ * 還在等第一波留言的路人貼文（第一波規劃有留言、還沒有串），都在 7 天內、比現在早，作者各不相同。
+ * 作者從名冊第 51 位起（跟 BASIC、WEIGHT 與 `weekOfCirclePosts` 的鍵不會撞）。
+ */
+function pendingRows(count: number, topic = "D12"): Row[] {
+  const rows: Row[] = [];
+  for (const [i, passerby] of CIRCLE_PASSERSBY.slice(50).entries()) {
+    const row = circleRow({
+      author: passerby.id,
+      date: addDaysToIsoDate(TODAY, -(i % 7)),
+      slot: i % 2,
+      hour: 8 + (i % 10),
+      topic,
+    });
+    if (firstWaveOf(passerbyTarget(row)).size > 0) rows.push(row);
+    if (rows.length === count) return rows;
+  }
+  throw new Error(`只找到 ${rows.length} 則還在等第一波的貼文`);
+}
+
+/** 同一個假資料庫上發好幾個請求（認領與背景工作共用同一份狀態）。 */
+function sharedCircle(
+  options: FakeOptions,
+  overrides: (supabase: CircleHandlerSupabase) => Partial<CircleHandlerDeps>,
+) {
+  const fake = fakeSupabase(options);
+  const circleDeps = deps(fake.client, overrides(fake.client));
+  return {
+    calls: fake.calls,
+    selects: fake.selects,
+    request: async (mode: CircleTestMode, body: Row) => {
+      const result = await handlePracticeCircle({
+        mode,
+        body,
+        userId: USER,
+        now: NOW,
+        deps: circleDeps,
+      });
+      // deno-lint-ignore no-explicit-any
+      return { status: result.status, json: result.body as any };
+    },
+  };
+}
+
+/** 純讀取可以打的 RPC（全部是讀）：認領、寫入、記帳、限流、標記已讀與發布都不在這裡。 */
+const CIRCLE_READ_RPCS = new Set([
+  "list_practice_moment_posts",
+  "list_practice_circle_posts",
+  "list_practice_circle_threads",
+  "list_practice_circle_thread_states",
+  "list_practice_circle_likes",
+  "list_practice_circle_branch",
+  "get_practice_circle_user_state",
+  "list_practice_circle_interactions",
+]);
+/** 純讀取可以讀的表。 */
+const CIRCLE_READ_TABLES = new Set([
+  "practice_profile_draw_events",
+  "subscriptions",
+  "practice_relationship_threads",
+]);
+
+/** 計時 log：新版的請求多 `readVersion` 與 `refreshAfterMs`（舊流程沒有，`TIMING_KEYS` 照舊）。 */
+const V2_TIMING_KEYS = new Set([
+  ...TIMING_KEYS,
+  "readVersion",
+  "refreshAfterMs",
+]);
+/** 新版讀取排進背景的生成做完時的那一行。 */
+const JOB_TIMING_KEYS = new Set([
+  ...BACKGROUND_TIMING_KEYS,
+  "readVersion",
+  "ms",
+  "herGen",
+  "postGen",
+  "threadGen2",
+]);
+
+/** 每一行 log 的事件名（不是 JSON 的行照原樣）。 */
+function logEvents(lines: string[]): string[] {
+  return lines.map((line) => {
+    try {
+      return String((JSON.parse(line) as Row).event);
+    } catch {
+      return line;
+    }
+  });
+}
+
+function committedOf(counts: unknown): number {
+  return ((counts ?? {}) as Record<string, number>).committed ?? 0;
+}
+
+Deno.test("新版讀取：兩個純讀取的 mode 在 CIRCLE_MODES 裡、isCircleMode 認得，isCircleReadMode 只認這兩個；版本只認整數 2", () => {
+  for (
+    const mode of ["practice_circle_feed_read", "practice_circle_thread_read"]
+  ) {
+    assert((CIRCLE_MODES as readonly string[]).includes(mode), mode);
+    assert(isCircleMode(mode) && isCircleReadMode(mode), mode);
+  }
+  for (
+    const mode of [
+      ...CIRCLE_MODES.filter((m) => !m.endsWith("_read")),
+      "practice_circle_feed_read ",
+      "PRACTICE_CIRCLE_FEED_READ",
+      null,
+      2,
+    ]
+  ) {
+    assert(!isCircleReadMode(mode), String(mode));
+  }
+  assertEquals(CIRCLE_READ_VERSION, 2);
+});
+
+Deno.test('handler：新版讀取的開關不是 "true"、也不是測試帳號的 "test" 時，兩個純讀取的 mode 跟不存在的 mode 逐位元組一樣（400 invalid_mode，走一樣的路）；帶 readVersion 的動態與串詳情跟沒帶時逐位元組一樣（B06）', async () => {
+  const reads = [
+    { mode: "practice_circle_feed_read", readVersion: 2, tab: "for_you" },
+    { mode: "practice_circle_thread_read", readVersion: 2, postKey: POST_KEY },
+  ];
+  const opens = [
+    { mode: "practice_circle_feed", tab: "for_you" },
+    { mode: "practice_circle_thread", postKey: POST_KEY },
+  ];
+  const cases: Array<
+    [string | undefined, { id: string; email: string }]
+  > = [
+    ...[undefined, "", "1", "TRUE", " true", "true ", "false", "TEST", " test"]
+      .map((flag): [string | undefined, { id: string; email: string }] => [
+        flag,
+        NORMAL_ACCOUNT,
+      ]),
+    // "test" 只開測試帳號。
+    ["test", NORMAL_ACCOUNT],
+    [" test", TEST_ACCOUNT],
+    ["TEST", TEST_ACCOUNT],
+  ];
+  for (const [flag, user] of cases) {
+    const label = `${String(flag)}／${user.email}`;
+    const options = {
+      env: {
+        MOMENT_CIRCLE_ENABLED: "true",
+        MOMENT_CIRCLE_FAST_READ_ENABLED: flag,
+        MOMENT_CIRCLE_FEED_CACHE: "true",
+        MOMENT_CIRCLE_FEED_PREFETCH: "true",
+      },
+      drawEvents: [],
+      user,
+    };
+    for (const body of reads) {
+      const read = makeFake(options);
+      const { result: readResponse, lines: readLines } = await withLogs(() =>
+        read.handler(makeRequest(body))
+      );
+      const base = makeFake(options);
+      const { result: baseResponse, lines: baseLines } = await withLogs(() =>
+        base.handler(
+          makeRequest({ ...body, mode: "practice_circle_no_such_mode" }),
+        )
+      );
+      assertEquals(
+        [readResponse.status, await readResponse.text()],
+        [400, '{"error":"invalid_mode"}'],
+        `${label} ${body.mode}`,
+      );
+      assertEquals([baseResponse.status, await baseResponse.text()], [
+        400,
+        '{"error":"invalid_mode"}',
+      ]);
+      assertEquals(
+        handlerTrace(read.state),
+        handlerTrace(base.state),
+        `${label} ${body.mode}：資料庫、RPC 與模型的呼叫也跟基準一樣`,
+      );
+      // 根本沒有進生活圈（handler 入口就擋下）：log 也跟基準一樣，沒有生活圈計時那一行。
+      assertEquals(
+        logEvents(readLines),
+        logEvents(baseLines),
+        `${label} ${body.mode}：log 也跟基準一樣`,
+      );
+      assertEquals(read.state.backgroundTasks, []);
+    }
+    for (const body of opens) {
+      const versioned = makeFake(options);
+      const versionedResponse = await versioned.handler(
+        makeRequest({ ...body, readVersion: 2 }),
+      );
+      const plain = makeFake(options);
+      const plainResponse = await plain.handler(makeRequest(body));
+      const versionedText = await versionedResponse.text();
+      assertEquals(
+        [versionedResponse.status, versionedText],
+        [plainResponse.status, await plainResponse.text()],
+        `${label} ${body.mode}`,
+      );
+      assert(!versionedText.includes("readVersion"), label);
+      assert(!versionedText.includes("feedCache"), label);
+      assertEquals(
+        handlerTrace(versioned.state),
+        handlerTrace(plain.state),
+        `${label} ${body.mode}`,
+      );
+      assertEquals(
+        versioned.state.backgroundTasks.length,
+        plain.state.backgroundTasks.length,
+      );
+    }
+  }
+});
+
+Deno.test('handler：新版讀取的開關是 "true"（所有人）或 "test"（測試帳號）時，兩個純讀取的 mode 真的進到生活圈：回應帶 readVersion 2 與 features 的兩個新開關、沒有 refreshAfterMs；版本不對回 400 invalid_read_version；沒帶版本的舊 App 跟開關關著時逐位元組一樣（B06）', async () => {
+  const offEnv = { MOMENT_CIRCLE_ENABLED: "true" };
+  for (
+    const [flag, user] of [["true", NORMAL_ACCOUNT], [
+      "test",
+      TEST_ACCOUNT,
+    ]] as const
+  ) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: "true",
+      MOMENT_CIRCLE_FAST_READ_ENABLED: flag,
+    };
+    const feed = await run({ env, drawEvents: [], user }, {
+      mode: "practice_circle_feed_read",
+      readVersion: 2,
+    });
+    assertEquals(feed.response.status, 200, flag);
+    assertEquals(feed.json.readVersion, 2);
+    assertEquals(feed.json.features, {
+      circle: true,
+      replies: false,
+      dmQuote: false,
+      feedCache: false,
+      feedPrefetch: false,
+    });
+    assert(!("refreshAfterMs" in feed.json), "純讀取不帶補查的等待");
+    assertEquals(feed.state.backgroundTasks, []);
+    const thread = await run({ env, drawEvents: [], user }, {
+      mode: "practice_circle_thread_read",
+      readVersion: 2,
+      postKey: POST_KEY,
+    });
+    assertEquals(
+      [thread.response.status, thread.json],
+      [404, { error: "post_not_found" }],
+      "真的去找貼文（不是 invalid_mode）",
+    );
+    for (const readVersion of [undefined, "2", 1, 3, null]) {
+      for (
+        const mode of [
+          "practice_circle_feed_read",
+          "practice_circle_thread_read",
+        ]
+      ) {
+        const bad = await run({ env, drawEvents: [], user }, {
+          mode,
+          postKey: POST_KEY,
+          ...(readVersion === undefined ? {} : { readVersion }),
+        });
+        assertEquals(
+          [bad.response.status, bad.json],
+          [400, { error: "invalid_read_version" }],
+          `${flag} ${mode} ${String(readVersion)}`,
+        );
+        assertEquals(
+          bad.state.rpcCalls.filter((c) =>
+            c.fn.includes("circle") || c.fn.includes("moment")
+          ),
+          [],
+        );
+        assert(
+          !bad.state.selects.some((s) =>
+            s.table === "practice_profile_draw_events"
+          ),
+        );
+      }
+    }
+    // 舊 App（沒帶版本）的動態與串詳情：跟開關關著時逐位元組一樣。
+    for (
+      const body of [
+        { mode: "practice_circle_feed" },
+        { mode: "practice_circle_thread", postKey: POST_KEY },
+      ]
+    ) {
+      const oldApp = makeFake({ env, drawEvents: [], user });
+      const oldResponse = await oldApp.handler(makeRequest(body));
+      const off = makeFake({ env: offEnv, drawEvents: [], user });
+      const offResponse = await off.handler(makeRequest(body));
+      assertEquals(
+        [oldResponse.status, await oldResponse.text()],
+        [offResponse.status, await offResponse.text()],
+        `${flag} ${body.mode}`,
+      );
+      assertEquals(handlerTrace(oldApp.state), handlerTrace(off.state));
+    }
+    // 帶版本的正式開啟：新版回應，拿掉新版的欄位跟舊流程一樣。
+    const open = await run({ env, drawEvents: [], user }, {
+      mode: "practice_circle_feed",
+      readVersion: 2,
+    });
+    assertEquals(open.json.readVersion, 2);
+    const legacy = await run({ env: offEnv, drawEvents: [], user }, {
+      mode: "practice_circle_feed",
+    });
+    assertEquals(withoutV2(open.json), legacy.json);
+  }
+  // 生活圈的總開關關著：新版讀取開著也不進來，照舊 400，跟不存在的 mode 一樣。
+  for (const circle of [undefined, "false"]) {
+    const env = {
+      MOMENT_CIRCLE_ENABLED: circle,
+      MOMENT_CIRCLE_FAST_READ_ENABLED: "true",
+    };
+    for (
+      const mode of ["practice_circle_feed_read", "practice_circle_thread_read"]
+    ) {
+      const body = { mode, readVersion: 2, postKey: POST_KEY };
+      const read = makeFake({ env, drawEvents: [] });
+      const response = await read.handler(makeRequest(body));
+      const base = makeFake({ env, drawEvents: [] });
+      await (await base.handler(
+        makeRequest({ ...body, mode: "practice_circle_no_such_mode" }),
+      )).text();
+      assertEquals([response.status, await response.text()], [
+        400,
+        '{"error":"invalid_mode"}',
+      ]);
+      assertEquals(
+        handlerTrace(read.state),
+        handlerTrace(base.state),
+        `${String(circle)} ${mode}`,
+      );
+    }
+  }
+});
+
+Deno.test('handler：features.feedCache、feedPrefetch 只看 MOMENT_CIRCLE_FEED_CACHE、MOMENT_CIRCLE_FEED_PREFETCH（"true" 所有人、"test" 只有測試帳號，其他值都是關）；只出現在新版讀取的回應', async () => {
+  const cases: Array<
+    [string | undefined, { id: string; email: string }, boolean]
+  > = [
+    [undefined, NORMAL_ACCOUNT, false],
+    ["", NORMAL_ACCOUNT, false],
+    ["1", NORMAL_ACCOUNT, false],
+    ["TRUE", NORMAL_ACCOUNT, false],
+    ["false", NORMAL_ACCOUNT, false],
+    ["test", NORMAL_ACCOUNT, false],
+    [" test", TEST_ACCOUNT, false],
+    ["true", NORMAL_ACCOUNT, true],
+    ["true", TEST_ACCOUNT, true],
+    ["test", TEST_ACCOUNT, true],
+  ];
+  const names = [
+    ["MOMENT_CIRCLE_FEED_CACHE", "feedCache", "feedPrefetch"],
+    ["MOMENT_CIRCLE_FEED_PREFETCH", "feedPrefetch", "feedCache"],
+  ] as const;
+  for (const [flag, user, expected] of cases) {
+    for (const [name, key, other] of names) {
+      const label = `${name}=${String(flag)}／${user.email}`;
+      const env: Record<string, string | undefined> = {
+        MOMENT_CIRCLE_ENABLED: "true",
+        MOMENT_CIRCLE_FAST_READ_ENABLED: "true",
+        [name]: flag,
+      };
+      for (
+        const body of [
+          { mode: "practice_circle_feed_read", readVersion: 2 },
+          { mode: "practice_circle_feed", readVersion: 2 },
+        ]
+      ) {
+        const res = await run({ env, drawEvents: [], user }, body);
+        assertEquals(res.json.features[key], expected, `${label} ${body.mode}`);
+        assertEquals(res.json.features[other], false, label);
+      }
+      // 舊流程（沒帶版本）的回應完全沒有這兩個欄位。
+      const legacy = await run({ env, drawEvents: [], user }, {
+        mode: "practice_circle_feed",
+      });
+      assert(
+        !(key in legacy.json.features) && !("readVersion" in legacy.json),
+        label,
+      );
+    }
+  }
+});
+
+Deno.test("純讀取：readVersion 不是整數 2（沒帶、null、字串、1、3、2.5、true、陣列、物件）回 400 invalid_read_version，什麼都不讀、不寫、不排背景；新版讀取關著時直接呼叫也回 400 invalid_mode（B06）", async () => {
+  const tasks: Promise<void>[] = [];
+  const model = generationModel();
+  const overrides =
+    (fastReadEnabled: boolean | undefined) =>
+    (supabase: CircleHandlerSupabase): Partial<CircleHandlerDeps> => ({
+      fastReadEnabled,
+      generation: generationDeps(supabase, model),
+      waitUntil: (task) => tasks.push(task),
+    });
+  for (
+    const mode of [
+      "practice_circle_feed_read",
+      "practice_circle_thread_read",
+    ] as const
+  ) {
+    for (
+      const readVersion of [undefined, null, "2", 1, 3, 2.5, true, [2], {
+        v: 2,
+      }]
+    ) {
+      const body: Row = {
+        postKey: POST_KEY,
+        ...(readVersion === undefined ? {} : { readVersion }),
+      };
+      const res = await call(
+        mode,
+        body,
+        { ...BASIC, generation: true },
+        overrides(true),
+      );
+      assertEquals(
+        [res.status, res.json],
+        [400, { error: "invalid_read_version" }],
+        `${mode} ${JSON.stringify(readVersion)}`,
+      );
+      assertEquals([res.calls, res.selects], [[], []]);
+    }
+    for (const fastReadEnabled of [undefined, false]) {
+      const res = await call(
+        mode,
+        { readVersion: 2, postKey: POST_KEY },
+        { ...BASIC, generation: true },
+        overrides(fastReadEnabled),
+      );
+      assertEquals([res.status, res.json], [400, { error: "invalid_mode" }]);
+      assertEquals([res.calls, res.selects], [[], []]);
+    }
+  }
+  await settle();
+  assertEquals([model.calls, tasks], [[], []]);
+});
+
+Deno.test("正式開啟：readVersion 不是整數 2（字串、1、3、null），或新版讀取關著時帶 2，都照舊流程：回應、讀寫與請求內的同步補生成都跟沒帶時一模一樣（B06）", async () => {
+  for (
+    const mode of ["practice_circle_feed", "practice_circle_thread"] as const
+  ) {
+    const body: Row = mode === "practice_circle_thread"
+      ? { postKey: POST_KEY }
+      : {};
+    const options: FakeOptions = {
+      ...BASIC,
+      threads: [threadRow(`c:pb_002:${TODAY}:0`, 0, COMMENTS)],
+      generation: true,
+    };
+    const run = async (extra: Row, overrides: Partial<CircleHandlerDeps>) => {
+      const model = generationModel();
+      const tasks: Promise<void>[] = [];
+      const res = await call(
+        mode,
+        { ...body, ...extra },
+        options,
+        (supabase) => ({
+          ...overrides,
+          generation: generationDeps(supabase, model),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      // 請求內的同步補生成：回應回來時已經打過模型（舊流程）。
+      const modelCallsAtResponse = model.calls.length;
+      await drain(tasks);
+      return { res, modelCallsAtResponse, tasks: tasks.length };
+    };
+    const legacy = await run({}, {});
+    assert(legacy.modelCallsAtResponse > 0, `${mode}：舊流程在請求內補`);
+    const cases: Array<[unknown, Partial<CircleHandlerDeps>]> = [
+      ["2", FAST],
+      [3, FAST],
+      [1, FAST],
+      [null, FAST],
+      [2, {}],
+      [2, { fastReadEnabled: false }],
+    ];
+    for (const [readVersion, overrides] of cases) {
+      const label = `${mode} ${JSON.stringify(readVersion)} ${
+        JSON.stringify(overrides)
+      }`;
+      const res = await run({ readVersion }, overrides);
+      assertEquals([res.res.status, res.res.json], [
+        legacy.res.status,
+        legacy.res.json,
+      ], label);
+      assertEquals(res.res.calls, legacy.res.calls, label);
+      assertEquals(res.res.selects, legacy.res.selects, label);
+      assertEquals(
+        [res.modelCallsAtResponse, res.tasks],
+        [legacy.modelCallsAtResponse, legacy.tasks],
+        label,
+      );
+    }
+  }
+});
+
+/** 同一份資料、同一個時刻，舊流程、帶版本的正式開啟與純讀取各讀一次（全域生成關著，比讀到的內容）。 */
+async function readThreeWays(
+  mode: "practice_circle_feed" | "practice_circle_thread",
+  body: Row,
+  options: FakeOptions,
+  overrides: Partial<CircleHandlerDeps> = {},
+) {
+  const legacy = await call(mode, body, options, overrides);
+  const open = await call(mode, { ...body, readVersion: 2 }, options, {
+    ...overrides,
+    ...FAST,
+  });
+  const pure = await call(
+    READ_MODE_OF[mode],
+    { ...body, readVersion: 2 },
+    options,
+    {
+      ...overrides,
+      ...FAST,
+    },
+  );
+  return { legacy, open, pure };
+}
+
+function assertSameRead(
+  three: Awaited<ReturnType<typeof readThreeWays>>,
+  label: string,
+) {
+  const { legacy, open, pure } = three;
+  for (const [name, res] of [["正式開啟", open], ["純讀取", pure]] as const) {
+    assertEquals(res.status, legacy.status, `${label}：${name}的狀態碼`);
+    if (legacy.status === 200) {
+      assertEquals(res.json.readVersion, 2, `${label}：${name}`);
+      assertEquals(
+        withoutV2(res.json),
+        legacy.json,
+        `${label}：${name}讀到的跟舊流程一樣`,
+      );
+      assertEquals(res.json.features, {
+        ...legacy.json.features,
+        feedCache: false,
+        feedPrefetch: false,
+      });
+    } else {
+      assertEquals(res.json, legacy.json, `${label}：${name}的錯誤照原樣回`);
+    }
+  }
+}
+
+Deno.test("新舊流程讀到的一樣（B04）：預設推薦、追蹤中、話題、7 天邊界、還沒到時間、已抽與未抽、停用的爆文、靜音、重複的列、按讚與留言——可見內容、排序、鍵與游標都一致", async () => {
+  const week = weekOfCirclePosts();
+  const her = weekOfHerPosts();
+  const boundary: FakeOptions = {
+    circlePosts: [
+      ...week,
+      // 第 8 天（範圍外）與還沒到時間的。
+      circleRow({
+        author: "pb_001",
+        date: addDaysToIsoDate(TODAY, -7),
+        hour: 23,
+        topic: "D12",
+      }),
+      {
+        ...circleRow({ author: "pb_002", hour: 23, topic: "D12" }),
+        posted_at: "2026-12-10T15:59:00.000Z",
+      },
+      // 重複的列（同一則讀到兩次）。
+      week[0],
+    ],
+    herPosts: [
+      ...her,
+      herRow(DRAWN_THREE[0], addDaysToIsoDate(TODAY, -7), 0),
+      herRow(DRAWN_THREE[1], addDaysToIsoDate(TODAY, 1), 0),
+      her[0],
+    ],
+    drawn: DRAWN_THREE,
+  };
+  const social: FakeOptions = {
+    ...MUTE_THREADS,
+    likedKeys: [POST_KEY, `${POST_KEY}#w0.1`],
+    branchRows: wideBranch(),
+    interactions: [interaction(POST_KEY)],
+  };
+  const muted: FakeOptions = {
+    ...MUTE_THREADS,
+    muted: { authors: ["pb_002", DRAWN], topics: ["D13"] },
+  };
+  const cases: Array<[string, Row, FakeOptions, Partial<CircleHandlerDeps>]> = [
+    ["預設推薦（停用的爆文）", {}, BASIC, { config: HIDDEN_CONFIG }],
+    ["追蹤中", { tab: "following" }, BASIC, {}],
+    ["話題", { topic: "D12" }, BASIC, {}],
+    ["沒有這個話題（照為你推薦）", { topic: "D99" }, BASIC, {}],
+    ["7 天邊界、還沒到時間、重複的列", {}, boundary, {}],
+    ["7 天邊界（追蹤中）", { tab: "following" }, boundary, {}],
+    ["什麼都沒有", {}, { circlePosts: [], herPosts: [], drawn: [] }, {}],
+    ["追蹤中還沒抽到她", { tab: "following" }, { ...BASIC, drawn: [] }, {}],
+    ["靜音", {}, muted, REPORTS_ON],
+    ["靜音（追蹤中）", { tab: "following" }, muted, REPORTS_ON],
+    ["用被靜音的話題篩選", { topic: "D13" }, muted, REPORTS_ON],
+    ["按讚、留言、分支與互動話題", {}, social, {
+      ...LIKES_ON,
+      ...REPLIES_ON,
+      ...REPORTS_ON,
+    }],
+    ["私訊引用開著", {}, BASIC, { dmQuoteEnabled: true }],
+  ];
+  for (const [label, body, options, overrides] of cases) {
+    assertSameRead(
+      await readThreeWays("practice_circle_feed", body, options, overrides),
+      label,
+    );
+  }
+});
+
+Deno.test("新舊流程一路翻到底都一樣（B04）：每一頁的鍵、排序與游標一致，新版也不跳漏、不重複", async () => {
+  const options: FakeOptions = {
+    circlePosts: weekOfCirclePosts(),
+    herPosts: weekOfHerPosts(),
+    drawn: DRAWN_THREE,
+  };
+  for (const tab of ["for_you", "following"] as const) {
+    let cursor: string | null = null;
+    const keys: string[] = [];
+    for (let page = 0; page < 30; page++) {
+      const body: Row = cursor ? { tab, cursor } : { tab };
+      const three = await readThreeWays("practice_circle_feed", body, options);
+      assertSameRead(three, `${tab} 第 ${page + 1} 頁`);
+      keys.push(...three.pure.json.items.map((i: { key: string }) => i.key));
+      cursor = three.pure.json.nextCursor;
+      if (!cursor) break;
+    }
+    assertEquals(cursor, null, `${tab} 要翻得到底`);
+    assertEquals(keys, await walkFeed(tab, options), tab);
+    assertEquals(keys.length, new Set(keys).size, `${tab} 不重複`);
+  }
+});
+
+Deno.test("新舊流程讀到的單篇一樣（B04）：路人與她的貼文、留言、被靜音帳號的留言、你的分支與額度、超過 7 天的舊貼文、找不到與格式不對", async () => {
+  const old = circleRow({
+    author: "pb_001",
+    date: addDaysToIsoDate(TODAY, -9),
+    hour: 9,
+    topic: "D12",
+  });
+  const social: FakeOptions = {
+    ...MUTE_THREADS,
+    likedKeys: [POST_KEY, `${POST_KEY}#w0.1`],
+    branchRows: wideBranch(),
+    muted: { authors: ["pb_003"] },
+  };
+  const cases: Array<[string, Row, FakeOptions, Partial<CircleHandlerDeps>]> = [
+    ["有留言的路人貼文", { postKey: POST_KEY }, MUTE_THREADS, {}],
+    ["還在等第一波的", { postKey: `c:pb_002:${TODAY}:0` }, BASIC, {}],
+    ["她的貼文", { postKey: `g:${DRAWN}:${TODAY}:0` }, BASIC, {}],
+    ["沒抽到的她", { postKey: `g:${UNDRAWN}:${TODAY}:0` }, BASIC, {}],
+    ["被靜音帳號的留言、分支、按讚與額度", { postKey: POST_KEY }, social, {
+      ...LIKES_ON,
+      ...REPLIES_ON,
+      ...REPORTS_ON,
+    }],
+    ["被靜音作者的正文（從連結打開）", { postKey: POST_KEY }, {
+      ...MUTE_THREADS,
+      muted: { authors: ["pb_001"] },
+    }, REPORTS_ON],
+    ["超過 7 天的舊貼文", { postKey: String(old.post_key) }, {
+      circlePosts: [old],
+      herPosts: [],
+    }, {}],
+    ["找不到", { postKey: `c:pb_099:${TODAY}:1` }, BASIC, {}],
+    ["格式不對", { postKey: "nope" }, BASIC, {}],
+    ["沒帶鍵", {}, BASIC, {}],
+  ];
+  for (const [label, body, options, overrides] of cases) {
+    assertSameRead(
+      await readThreeWays("practice_circle_thread", body, options, overrides),
+      label,
+    );
+  }
+});
+
+Deno.test("新舊流程讀不到時一樣（B05）：靜音名單、生活圈貼文、抽卡紀錄讀不到回同樣的錯誤（不回殘缺的一頁、不洩漏被靜音的內容）；按讚、分支、互動話題讀不到或卡住照原本的降級規則回", async () => {
+  let release!: () => void;
+  const stall: LikesStall = {
+    release: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    honorsAbort: true,
+    aborted: false,
+  };
+  try {
+    const feedCases: Array<
+      [string, Row, FakeOptions, Partial<CircleHandlerDeps>]
+    > = [
+      [
+        "靜音名單讀不到",
+        {},
+        { ...MUTE_THREADS, muteReadError: true },
+        REPORTS_ON,
+      ],
+      ["靜音名單卡住", {}, { ...MUTE_THREADS, muteReadStall: stall }, {
+        ...REPORTS_ON,
+        muteReadDeadlineMs: 20,
+      }],
+      ["生活圈貼文讀不到", {}, { ...BASIC, circlePostsError: true }, {}],
+      ["抽卡紀錄讀不到", {}, { ...BASIC, drawError: true }, {}],
+      ["抽卡紀錄讀不到（追蹤中）", { tab: "following" }, {
+        ...BASIC,
+        drawError: true,
+      }, {}],
+      ["串讀不到", {}, { ...MUTE_THREADS, threadsError: true }, {}],
+      ["按讚讀不到", {}, {
+        ...BASIC,
+        likesReadError: true,
+        likedKeys: [POST_KEY],
+      }, LIKES_ON],
+      ["分支讀不到", {}, { ...WIDE, branchError: true }, REPLIES_ON],
+      ["分支卡住", {}, { ...WIDE, branchStall: stall }, {
+        ...REPLIES_ON,
+        personalReadDeadlineMs: 20,
+      }],
+      ["互動清單卡住", {}, {
+        ...WEIGHT,
+        interactions: [interaction(P1)],
+        interactionsStall: stall,
+      }, { ...REPLIES_ON, personalReadDeadlineMs: 20 }],
+      ["互動清單讀不到", {}, {
+        ...WEIGHT,
+        interactions: [interaction(P1)],
+        interactionsError: true,
+      }, REPLIES_ON],
+      ["話題查詢讀不到", {}, {
+        ...WEIGHT,
+        interactions: [interaction(`c:pb_010:${OLD_DAY}:0`)],
+        authorPostsError: true,
+      }, REPLIES_ON],
+    ];
+    for (const [label, body, options, overrides] of feedCases) {
+      assertSameRead(
+        await readThreeWays("practice_circle_feed", body, options, overrides),
+        `動態：${label}`,
+      );
+    }
+    const threadCases: Array<
+      [string, FakeOptions, Partial<CircleHandlerDeps>]
+    > = [
+      ["靜音名單讀不到", { ...MUTE_THREADS, muteReadError: true }, REPORTS_ON],
+      // 單篇的分支讀取沒有期限（舊流程也一樣，必要的資料），所以只測讀不到。
+      ["你的分支讀不到", { ...WIDE, branchError: true }, REPLIES_ON],
+      ["串讀不到", { ...MUTE_THREADS, threadsError: true }, {}],
+      ["方案讀不到", { ...WIDE, subscriptionsError: true }, REPLIES_ON],
+      ["找貼文讀不到", { ...BASIC, authorPostsError: true }, {}],
+    ];
+    for (const [label, options, overrides] of threadCases) {
+      assertSameRead(
+        await readThreeWays(
+          "practice_circle_thread",
+          { postKey: POST_KEY },
+          options,
+          overrides,
+        ),
+        `單篇：${label}`,
+      );
+    }
+  } finally {
+    release();
+  }
+});
+
+/**
+ * 每個開關都開著、每一種會觸發生成的情況都在（B02）：缺她的貼文與配圖、缺生活圈貼文、串還沒補、
+ * 還在等 AI 回你。記下所有會花錢或寫入的呼叫。
+ */
+function everythingOn() {
+  const model = generationModel();
+  const reply = replyModel();
+  const tasks: Promise<void>[] = [];
+  const momentTasks: Promise<void>[] = [];
+  const sideEffects: string[] = [];
+  const record = (what: string) => {
+    sideEffects.push(what);
+    return Promise.reject(new Error(`${what}: off in test`));
+  };
+  const moments = momentsFill(undefined, {
+    waitUntil: (task) => momentTasks.push(task),
+    imageGen: {
+      falApiKey: "fal-key",
+      deepSeekApiKey: "test-key",
+      callDeepSeek: () => record("image_deepseek"),
+      uploadImage: () => record("image_upload"),
+      removeImage: () => record("image_remove"),
+      fetch: () => record("image_fetch"),
+    },
+    imageSweep: {
+      removeImages: () => record("sweep_remove"),
+      listImages: () => record("sweep_list"),
+      listPrefixes: () => record("sweep_prefixes"),
+    },
+  });
+  const mine = branchRow(replyIdOf(1), { created_at: "2026-12-10T15:00:00Z" });
+  const options: FakeOptions = {
+    circlePosts: [...MUTE_THREADS.circlePosts!, V11_ROW],
+    // 她最新的一則是昨天的（動態太久沒更新，要補位），配圖還在等。
+    herPosts: [{
+      ...herRow(DRAWN, YESTERDAY),
+      image_id: "coffee_01",
+      image_status: "pending",
+    }],
+    // 第二位抽到的還沒有任何貼文（缺位）。
+    drawn: [DRAWN, GIRL_PROFILES[2].profileId],
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    generation: true,
+    momentsClaim: true,
+    likedKeys: [POST_KEY],
+    branchRows: [mine],
+    pendingAiReplies: [{
+      id: NODE,
+      post_key: POST_KEY,
+      attempt_count: 0,
+      claimable: true,
+      visible_at: "2026-12-10T16:00:00Z",
+    }],
+    aiReplies: {
+      [NODE]: {
+        post_key: POST_KEY,
+        parent_ref: `u:${mine.id}`,
+        author_kind: "passerby",
+        author_id: "pb_001",
+        depth: 0,
+      },
+    },
+    interactions: [interaction(POST_KEY)],
+  };
+  const overrides = (
+    supabase: CircleHandlerSupabase,
+  ): Partial<CircleHandlerDeps> => ({
+    ...replyGenOn(reply, tasks)(supabase),
+    ...LIKES_ON,
+    ...REPORTS_ON,
+    dmQuoteEnabled: true,
+    fastReadEnabled: true,
+    feedCacheEnabled: true,
+    feedPrefetchEnabled: true,
+    generation: generationDeps(supabase, model),
+    moments: moments.moments,
+  });
+  return {
+    model,
+    reply,
+    moments,
+    tasks,
+    momentTasks,
+    sideEffects,
+    options,
+    overrides,
+  };
+}
+
+Deno.test("純讀取完全不生成（B02）：每個開關都開著、缺文缺圖、串還沒補、還在等 AI 回你——模型、認領、額度、記帳、配圖、清理與背景排程（含 EdgeRuntime）都是 0 次，只打讀的 RPC，讀取照常", async () => {
+  const edgeTasks: Promise<void>[] = [];
+  const g = globalThis as unknown as { EdgeRuntime?: unknown };
+  const previous = g.EdgeRuntime;
+  g.EdgeRuntime = { waitUntil: (task: Promise<void>) => edgeTasks.push(task) };
+  try {
+    const on = everythingOn();
+    const requests: Array<[CircleTestMode, Row]> = [
+      ["practice_circle_feed_read", {}],
+      ["practice_circle_feed_read", { tab: "following" }],
+      ["practice_circle_feed_read", { topic: "D12" }],
+      ["practice_circle_feed_read", {
+        cursor: encodeCircleCursor({
+          postedAt: NOW.toISOString(),
+          key: `c:pb_100:${TODAY}:1`,
+        }),
+      }],
+      ["practice_circle_thread_read", { postKey: POST_KEY }],
+      ["practice_circle_thread_read", { postKey: String(V11_ROW.post_key) }],
+      ["practice_circle_thread_read", { postKey: `c:pb_002:${TODAY}:0` }],
+      ["practice_circle_thread_read", { postKey: `g:${DRAWN}:${YESTERDAY}:0` }],
+    ];
+    for (const [mode, body] of requests) {
+      const label = `${mode} ${JSON.stringify(body)}`;
+      const res = await call(
+        mode,
+        { ...body, readVersion: 2 },
+        on.options,
+        on.overrides,
+      );
+      assertEquals(res.status, 200, label);
+      assertEquals(res.json.readVersion, 2, label);
+      assert(!("refreshAfterMs" in res.json), `${label}：純讀取不帶補查`);
+      for (const c of res.calls) {
+        assert(CIRCLE_READ_RPCS.has(c.fn), `${label}：不該打 ${c.fn}`);
+      }
+      for (const s of res.selects) {
+        assert(CIRCLE_READ_TABLES.has(s.table), `${label}：不該讀 ${s.table}`);
+      }
+      if (mode === "practice_circle_feed_read" && !("topic" in body)) {
+        assert(res.json.items.length > 0, `${label}：讀取照常`);
+      }
+    }
+    await settle();
+    assertEquals(on.model.calls, [], "全域生成");
+    assertEquals(on.moments.calls, [], "她的貼文補位");
+    assertEquals(on.reply.calls, [], "AI 回覆");
+    assertEquals(on.sideEffects, [], "配圖與清理");
+    assertEquals(
+      [on.tasks, on.momentTasks, edgeTasks],
+      [[], [], []],
+      "背景排程",
+    );
+
+    // 對照：同一份資料與開關，舊流程（沒帶版本）真的會生成、補位、排配圖清理與懶補。
+    const legacy = everythingOn();
+    const feed = await call(
+      "practice_circle_feed",
+      {},
+      legacy.options,
+      legacy.overrides,
+    );
+    const thread = await call(
+      "practice_circle_thread",
+      { postKey: POST_KEY },
+      legacy.options,
+      legacy.overrides,
+    );
+    assertEquals([feed.status, thread.status], [200, 200]);
+    assert(legacy.model.calls.length > 0, "對照：舊流程補了生活圈");
+    assert(legacy.moments.calls.length > 0, "對照：舊流程補了她的貼文");
+    assert(legacy.momentTasks.length > 0, "對照：舊流程排了配圖與清理");
+    assert(legacy.tasks.length > 0, "對照：舊流程排了背景補串或懶補");
+    await drain(legacy.tasks);
+    await drain(legacy.momentTasks);
+    assert(legacy.reply.calls.length > 0, "對照：舊流程懶補了 AI 回覆");
+    assert(legacy.sideEffects.length > 0, "對照：配圖與清理的記錄器真的接得到");
+    assertEquals(edgeTasks, [], "注入的排程器優先");
+  } finally {
+    g.EdgeRuntime = previous;
+  }
+});
+
+Deno.test("handler：全域生成、配圖與新版讀取都開著時，純讀取也不排背景、不打模型、不寫入；同一個帳號的舊流程與正式開啟照樣排（B02）", async () => {
+  const env = {
+    MOMENT_CIRCLE_ENABLED: "true",
+    MOMENT_CIRCLE_GEN_ENABLED: "true",
+    MOMENT_CIRCLE_FAST_READ_ENABLED: "true",
+    MOMENT_CIRCLE_FEED_CACHE: "true",
+    MOMENT_CIRCLE_FEED_PREFETCH: "true",
+    // 按讚、留言與回報的開關在上面那個測試開（假 handler 的 RPC 回不出使用者狀態）。
+    MOMENT_IMAGE_GEN_ENABLED: "true",
+    FAL_API_KEY: "fal-key",
+    SUPABASE_URL: "https://example.test",
+  };
+  const drawEvents = [{
+    profile_id: DRAWN,
+    created_at: "2026-06-01T00:00:00Z",
+  }];
+  const writes =
+    /^(reserve|commit|release|claim|increment|add|set|insert|mark|publish|record|update)_/;
+  for (
+    const body of [
+      { mode: "practice_circle_feed_read", readVersion: 2 },
+      { mode: "practice_circle_feed_read", readVersion: 2, tab: "following" },
+      {
+        mode: "practice_circle_thread_read",
+        readVersion: 2,
+        postKey: `g:${DRAWN}:2026-06-28:0`,
+      },
+    ]
+  ) {
+    const pure = makeFake({ env, drawEvents });
+    const response = await pure.handler(makeRequest(body));
+    const json = await response.json();
+    assert(
+      [200, 404].includes(response.status),
+      `${JSON.stringify(body)}：${response.status}`,
+    );
+    if (response.status === 200) assertEquals(json.readVersion, 2);
+    await settle();
+    assertEquals(pure.state.backgroundTasks, [], JSON.stringify(body));
+    assertEquals([pure.state.deepSeekCalls, pure.state.claudeCalls], [[], []]);
+    assertEquals([pure.state.inserts, pure.state.updates, pure.state.upserts], [
+      [],
+      [],
+      [],
+    ]);
+    for (const c of pure.state.rpcCalls) {
+      assert(!writes.test(c.fn), `不該打 ${c.fn}`);
+    }
+  }
+  for (
+    const body of [
+      { mode: "practice_circle_feed" },
+      { mode: "practice_circle_feed", readVersion: 2 },
+    ]
+  ) {
+    const fake = makeFake({ env, drawEvents });
+    await (await fake.handler(makeRequest(body))).text();
+    assert(
+      fake.state.backgroundTasks.length > 0,
+      `${JSON.stringify(body)}：照樣排`,
+    );
+    await drain(fake.state.backgroundTasks);
+  }
+});
+
+Deno.test("正式開啟動態先回已經寫好的（B01）：她的補文、生活圈貼文與這一頁的串的模型都卡住時，回應照樣先到、內容跟生成關著時一樣；放行之後才寫進去，下一次讀得到補好的串", async () => {
+  const genGate = manualGate();
+  const momentGate = manualGate();
+  const model = gatedGenerationModel(genGate);
+  const moments = momentsFill(momentGate);
+  const tasks: Promise<void>[] = [];
+  const data: FakeOptions = { ...BASIC, herPosts: [herRow(DRAWN, YESTERDAY)] };
+  const circle = sharedCircle(
+    { ...data, generation: true, claimOnce: true, momentsClaim: true },
+    (supabase) => ({
+      ...FAST,
+      generation: generationDeps(supabase, model),
+      moments: moments.moments,
+      waitUntil: (task) => tasks.push(task),
+    }),
+  );
+  const written = await call("practice_circle_feed", {}, data);
+  const res = await circle.request("practice_circle_feed", { readVersion: 2 });
+  assertEquals(res.status, 200);
+  assertEquals(withoutV2(res.json), written.json, "回的是已經寫好的內容");
+  assert(res.json.items.length > 0);
+  assert(!("refreshAfterMs" in res.json), "第一頁有內容：不帶補查");
+  assertEquals(tasks.length, 1, "排了一個背景工作");
+  // 背景真的開始做了、而且卡在模型那裡：這時候還沒寫進任何東西。
+  await until(
+    () => genGate.waiting >= 1 && momentGate.waiting >= 1,
+    "背景走到她的補文與生活圈貼文的模型",
+  );
+  const commits = () => circle.calls.filter((c) => c.fn.startsWith("commit_"));
+  assertEquals(commits(), []);
+  genGate.open();
+  momentGate.open();
+  await drain(tasks);
+  const committed = new Set(commits().map((c) => c.fn));
+  for (
+    const fn of [
+      "commit_practice_moment_post",
+      "commit_practice_circle_post",
+      "commit_practice_circle_thread",
+    ]
+  ) {
+    assert(committed.has(fn), `放行之後寫進去：${fn}`);
+  }
+  // 下一次純讀取：補好的串讀得到（ready）。
+  const filled = new Set(
+    circle.calls.filter((c) => c.fn === "commit_practice_circle_thread").map((
+      c,
+    ) => String(c.params.p_post_key)),
+  );
+  const after = await circle.request("practice_circle_feed_read", {
+    readVersion: 2,
+  });
+  const readyNow = after.json.items.filter((i: { key: string }) =>
+    filled.has(i.key)
+  );
+  assert(readyNow.length > 0);
+  for (const item of readyNow) {
+    assertEquals(item.thread.status, "ready", item.key);
+  }
+});
+
+Deno.test("正式開啟單篇先回已經寫好的（B01、B07）：這一串的模型卡住時，先回正文（pending、沒有留言、帶補查的等待）；放行之後寫進去，純讀取讀得到 ready、不帶補查", async () => {
+  const gate = manualGate();
+  const model = gatedGenerationModel(gate);
+  const tasks: Promise<void>[] = [];
+  const [row] = pendingRows(1);
+  const postKey = String(row.post_key);
+  const circle = sharedCircle(
+    {
+      circlePosts: [row],
+      herPosts: [],
+      drawn: [],
+      generation: true,
+      claimOnce: true,
+    },
+    (supabase) => ({
+      ...FAST,
+      generation: generationDeps(supabase, model),
+      waitUntil: (task) => tasks.push(task),
+    }),
+  );
+  const res = await circle.request("practice_circle_thread", {
+    readVersion: 2,
+    postKey,
+  });
+  assertEquals(res.status, 200);
+  assertEquals([res.json.post.key, res.json.post.body], [postKey, row.body]);
+  assertEquals(res.json.post.thread.status, "pending");
+  assertEquals(res.json.comments, []);
+  assertEquals(res.json.refreshAfterMs, specThreadRefresh(passerbyTarget(row)));
+  assertEquals(tasks.length, 1);
+  await until(() => gate.waiting >= 1, "背景走到這一串的模型");
+  assertEquals(
+    circle.calls.filter((c) => c.fn === "commit_practice_circle_thread"),
+    [],
+  );
+  gate.open();
+  await drain(tasks);
+  const after = await circle.request("practice_circle_thread_read", {
+    readVersion: 2,
+    postKey,
+  });
+  assertEquals(after.json.post.thread.status, "ready");
+  assert(after.json.comments.length > 0);
+  assert(!("refreshAfterMs" in after.json));
+});
+
+Deno.test("正式開啟動態在背景做的工作跟舊流程一樣（B01）：為你推薦補貼文、沒篩話題的第一頁補她的貼文、這一頁的串補兩段；追蹤中不補貼文，篩話題與翻頁不補她的貼文", async () => {
+  const data: FakeOptions = {
+    ...BASIC,
+    circlePosts: [...BASIC.circlePosts!, ...pendingRows(6)],
+    herPosts: [herRow(DRAWN, YESTERDAY)],
+    generation: true,
+    claimOnce: true,
+    momentsClaim: true,
+  };
+  const workOf = (calls: Array<{ fn: string; params: Row }>) => {
+    const keysOf = (fn: string) =>
+      calls.filter((c) => c.fn === fn).map((c) => {
+        const { p_generation_token: _token, ...params } = c.params;
+        return JSON.stringify(params);
+      }).sort();
+    return {
+      posts: keysOf("reserve_practice_circle_post"),
+      moments: keysOf("reserve_practice_moment_slot"),
+      threads: keysOf("reserve_practice_circle_thread"),
+    };
+  };
+  const cursor = encodeCircleCursor({
+    postedAt: NOW.toISOString(),
+    key: `c:pb_100:${TODAY}:1`,
+  });
+  // threads：這一頁至少補幾串（為你推薦超過 4 串，要兩段；追蹤中只有她那一則）。
+  const cases: Array<
+    [string, Row, { posts: boolean; moments: boolean; threads: number }]
+  > = [
+    ["為你推薦第一頁", {}, { posts: true, moments: true, threads: 5 }],
+    ["追蹤中", { tab: "following" }, {
+      posts: false,
+      moments: true,
+      threads: 1,
+    }],
+    ["篩話題", { topic: "D12" }, { posts: true, moments: false, threads: 5 }],
+    ["翻頁", { cursor }, { posts: true, moments: false, threads: 5 }],
+  ];
+  for (const [label, body, expected] of cases) {
+    const runOnce = async (request: Row) => {
+      const tasks: Promise<void>[] = [];
+      const momentTasks: Promise<void>[] = [];
+      // 她的補文這次沒寫出合格的貼文（認領與模型照常）：舊流程請求內補出的新貼文會出現在同一頁、
+      // 也排進補串，新版要下一次讀取才有（下一個測試），這裡讓兩邊的這一頁一樣，比工作本身。
+      const moments = momentsFill(undefined, {
+        waitUntil: (task) => momentTasks.push(task),
+      }, "not json");
+      const res = await call(
+        "practice_circle_feed",
+        request,
+        data,
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, generationModel()),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      await drain(momentTasks);
+      return workOf(res.calls);
+    };
+    const legacy = await runOnce(body);
+    const open = await runOnce({ ...body, readVersion: 2 });
+    assertEquals(open, legacy, `${label}：同樣的工作`);
+    assertEquals(open.posts.length > 0, expected.posts, `${label}：補貼文`);
+    assertEquals(
+      open.moments.length > 0,
+      expected.moments,
+      `${label}：補她的貼文`,
+    );
+    assert(
+      open.threads.length >= expected.threads,
+      `${label}：補了 ${open.threads.length} 串`,
+    );
+  }
+});
+
+Deno.test("正式開啟動態：她的補文在背景寫，要下一次讀取才看得到（舊流程請求內補出的會出現在同一個回應）；補位的量一樣", async () => {
+  const data: FakeOptions = {
+    circlePosts: [],
+    herPosts: [herRow(DRAWN, YESTERDAY)],
+    momentsClaim: true,
+  };
+  const herKeys = (items: Array<{ key: string }>) =>
+    items.map((i) => i.key).filter((k) => k.startsWith("g:")).sort();
+  const legacyMoments = momentsFill();
+  const legacy = await call("practice_circle_feed", {}, data, {
+    moments: legacyMoments.moments,
+  });
+  const tasks: Promise<void>[] = [];
+  const openMoments = momentsFill();
+  const open = await call("practice_circle_feed", { readVersion: 2 }, data, {
+    ...FAST,
+    moments: openMoments.moments,
+    waitUntil: (task) => tasks.push(task),
+  });
+  const filled = legacy.calls.filter((c) =>
+    c.fn === "commit_practice_moment_post"
+  );
+  assert(filled.length > 0, "舊流程請求內補了");
+  assertEquals(
+    herKeys(open.json.items),
+    [`g:${DRAWN}:${YESTERDAY}:0`],
+    "新版先回已經有的",
+  );
+  assertEquals(
+    herKeys(legacy.json.items).length,
+    1 + filled.length,
+    "舊流程同一個回應就有新補的",
+  );
+  assertEquals(openMoments.calls.length, 0, "回應之前沒有打模型");
+  await drain(tasks);
+  assertEquals(
+    open.calls.filter((c) => c.fn === "commit_practice_moment_post").length,
+    filled.length,
+    "背景補了一樣多",
+  );
+  assertEquals(openMoments.calls.length, legacyMoments.calls.length);
+});
+
+Deno.test("補查的等待（B07）：單篇是 3,000＋300×第一波則數＋（熱度 2 以上加 3,000）＋1,000——熱度 0 到 3、她的貼文與爆文都對得上；規格的例子 4,600、8,800、11,800；列表空的第一頁 7,000、9,000，兩個都排取大的；都在 3,000–12,000", () => {
+  assertEquals(CIRCLE_TIME_BUDGET, {
+    generationMinMs: 3_000,
+    reviewMs: 3_000,
+    perCommentMs: 300,
+  });
+  assertEquals([CIRCLE_REFRESH_MIN_MS, CIRCLE_REFRESH_MAX_MS], [3_000, 12_000]);
+  const target = (
+    postKey: string,
+    kind: CircleThreadTarget["kind"],
+    format: string,
+    topicTag: string,
+  ): CircleThreadTarget => ({
+    postKey,
+    kind,
+    authorId: postKey.split(":")[1],
+    topicTag: topicTag as CircleThreadTarget["topicTag"],
+    format: format as CircleThreadTarget["format"],
+    threadRules: [],
+    postedAt: NOW,
+    body: "x",
+  });
+  const targets: CircleThreadTarget[] = [];
+  for (let d = 0; d < 120; d++) {
+    const date = addDaysToIsoDate(TODAY, -d);
+    for (const slot of [0, 1]) {
+      for (const author of ["pb_001", "pb_002", "pb_003"]) {
+        for (const format of ["F02", "F04", "F10"]) {
+          targets.push(
+            target(`c:${author}:${date}:${slot}`, "passerby", format, "D12"),
+          );
+        }
+      }
+      targets.push(
+        target(
+          `c:${V11.authorId}:${date}:${slot}`,
+          "viral",
+          "viral",
+          V11.topicTag,
+        ),
+      );
+      targets.push(target(`g:${DRAWN}:${date}:${slot}`, "her", "her", "D23"));
+    }
+  }
+  const seen = new Set<string>();
+  const examples = new Map<string, number>();
+  for (const t of targets) {
+    const { heat, size } = firstWaveOf(t);
+    if (size === 0) continue; // 第一波 0 則一開始就是 ready，不會是 pending。
+    const ms = circleThreadRefreshAfterMs(t);
+    assertEquals(
+      ms,
+      specThreadRefresh(t),
+      `${t.postKey} ${t.kind} 熱度 ${heat}、${size} 則`,
+    );
+    assert(Number.isInteger(ms) && ms >= 3_000 && ms <= 12_000, String(ms));
+    seen.add(`${t.kind}:${heat}`);
+    examples.set(`${t.kind === "viral" ? "viral" : heat}:${size}`, ms);
+  }
+  for (const heat of [0, 1, 2, 3]) {
+    assert(seen.has(`passerby:${heat}`), `熱度 ${heat}`);
+  }
+  assert(seen.has("viral:3") && seen.has("her:0") && seen.has("her:1"));
+  assertEquals(examples.get("0:2"), 4_600, "熱度 0、2 則");
+  assertEquals(examples.get("2:6"), 8_800, "熱度 2、6 則");
+  assertEquals(examples.get("viral:16"), 11_800, "爆文 16 則");
+
+  assertEquals(circleFeedRefreshAfterMs({ posts: true, her: false }), 7_000);
+  assertEquals(circleFeedRefreshAfterMs({ posts: false, her: true }), 9_000);
+  assertEquals(circleFeedRefreshAfterMs({ posts: true, her: true }), 9_000);
+  assertEquals(circleFeedRefreshAfterMs({ posts: false, her: false }), null);
+  assertEquals(
+    circleFeedRefreshAfterMs({ posts: true, her: false }),
+    CIRCLE_TIME_BUDGET.generationMinMs + CIRCLE_TIME_BUDGET.reviewMs + 1_000,
+  );
+  assertEquals(
+    circleFeedRefreshAfterMs({ posts: false, her: true }),
+    MOMENT_FILL_DEADLINE_MS + 1_000,
+  );
+});
+
+Deno.test("單篇的補查等待（B07）：還在等第一波、而且排進背景補串時才帶（路人、她的貼文、爆文）；已經有留言、超過 7 天、全域生成關著、排不進背景與純讀取都不帶", async () => {
+  const [row] = pendingRows(1);
+  const her = herRow(DRAWN);
+  const old = circleRow({
+    author: "pb_001",
+    date: addDaysToIsoDate(TODAY, -8),
+    hour: 9,
+    topic: "D12",
+  });
+  const options: FakeOptions = {
+    circlePosts: [row, V11_ROW, old, ...MUTE_THREADS.circlePosts!],
+    herPosts: [her],
+    threads: [threadRow(POST_KEY, 0, COMMENTS)],
+    generation: true,
+    claimOnce: true,
+  };
+  const herTarget: CircleThreadTarget = {
+    postKey: `g:${DRAWN}:${TODAY}:0`,
+    kind: "her",
+    authorId: DRAWN,
+    topicTag: "D23",
+    format: "her",
+    threadRules: [],
+    postedAt: NOW,
+    body: "x",
+  };
+  const viralTarget: CircleThreadTarget = {
+    ...passerbyTarget(V11_ROW),
+    kind: "viral",
+    format: "viral",
+  };
+  // setup："scheduler" 有排程器、"none" 沒有排程器、"off" 全域生成關著（排程器照樣有）。
+  const cases: Array<
+    [
+      string,
+      CircleTestMode,
+      string,
+      "scheduler" | "none" | "off",
+      number | null,
+    ]
+  > = [
+    [
+      "路人",
+      "practice_circle_thread",
+      String(row.post_key),
+      "scheduler",
+      specThreadRefresh(passerbyTarget(row)),
+    ],
+    [
+      "她的貼文",
+      "practice_circle_thread",
+      String(herTarget.postKey),
+      "scheduler",
+      specThreadRefresh(herTarget),
+    ],
+    [
+      "爆文",
+      "practice_circle_thread",
+      String(V11_ROW.post_key),
+      "scheduler",
+      specThreadRefresh(viralTarget),
+    ],
+    [
+      "已經有留言（ready）",
+      "practice_circle_thread",
+      POST_KEY,
+      "scheduler",
+      null,
+    ],
+    [
+      "超過 7 天",
+      "practice_circle_thread",
+      String(old.post_key),
+      "scheduler",
+      null,
+    ],
+    [
+      "排不進背景",
+      "practice_circle_thread",
+      String(row.post_key),
+      "none",
+      null,
+    ],
+    [
+      "全域生成關著",
+      "practice_circle_thread",
+      String(row.post_key),
+      "off",
+      null,
+    ],
+    [
+      "純讀取",
+      "practice_circle_thread_read",
+      String(row.post_key),
+      "scheduler",
+      null,
+    ],
+  ];
+  for (const [label, mode, postKey, setup, expected] of cases) {
+    const tasks: Promise<void>[] = [];
+    const res = await call(
+      mode,
+      { readVersion: 2, postKey },
+      options,
+      (supabase) => ({
+        ...FAST,
+        generation: setup === "off"
+          ? null
+          : generationDeps(supabase, generationModel()),
+        ...(setup !== "none"
+          ? { waitUntil: (task: Promise<void>) => tasks.push(task) }
+          : {}),
+      }),
+    );
+    assertEquals(res.status, 200, label);
+    assertEquals(res.json.refreshAfterMs, expected ?? undefined, label);
+    assertEquals("refreshAfterMs" in res.json, expected !== null, label);
+    if (expected !== null) {
+      assertEquals(res.json.post.thread.status, "pending", label);
+      assert(expected >= 3_000 && expected <= 12_000);
+    }
+    await drain(tasks);
+  }
+  assertEquals(
+    specThreadRefresh(viralTarget) >= 3_000 + 300 * 10 + 3_000 + 1_000,
+    true,
+    "爆文至少 10 則、要審稿",
+  );
+});
+
+Deno.test("動態的補查等待（B07）：第一頁確實沒有內容、排了補文時才帶——只排生活圈貼文 7,000、只排她的補文 9,000、兩個都排 9,000；篩話題、全部被靜音、有內容、翻頁、追蹤中還沒抽到她、全域生成關著又沒抽到她、純讀取與排不進背景都不帶", async () => {
+  const empty: FakeOptions = {
+    circlePosts: [],
+    herPosts: [],
+    drawn: [],
+    generation: true,
+  };
+  const cursor = encodeCircleCursor({
+    postedAt: NOW.toISOString(),
+    key: `c:pb_100:${TODAY}:1`,
+  });
+  const allMuted: FakeOptions = {
+    circlePosts: [circleRow({ author: "pb_001", hour: 9, topic: "D12" })],
+    herPosts: [],
+    drawn: [],
+    generation: true,
+    muted: { authors: ["pb_001"] },
+  };
+  // setup："scheduler" 有排程器、"none" 沒有排程器、"off" 全域生成關著（排程器照樣有）。
+  type Setup = "scheduler" | "none" | "off";
+  const cases: Array<
+    [
+      string,
+      CircleTestMode,
+      Row,
+      FakeOptions,
+      Setup,
+      Partial<CircleHandlerDeps>,
+      number | null,
+    ]
+  > = [
+    [
+      "只排生活圈貼文",
+      "practice_circle_feed",
+      {},
+      empty,
+      "scheduler",
+      {},
+      7_000,
+    ],
+    [
+      "只排她的補文（追蹤中）",
+      "practice_circle_feed",
+      { tab: "following" },
+      { ...empty, drawn: [DRAWN] },
+      "scheduler",
+      {},
+      9_000,
+    ],
+    [
+      "只排她的補文（全域生成關著）",
+      "practice_circle_feed",
+      {},
+      { ...empty, drawn: [DRAWN] },
+      "off",
+      {},
+      9_000,
+    ],
+    [
+      "兩個都排",
+      "practice_circle_feed",
+      {},
+      { ...empty, drawn: [DRAWN] },
+      "scheduler",
+      {},
+      9_000,
+    ],
+    [
+      "篩話題",
+      "practice_circle_feed",
+      { topic: "D12" },
+      empty,
+      "scheduler",
+      {},
+      null,
+    ],
+    [
+      "全部被靜音",
+      "practice_circle_feed",
+      {},
+      allMuted,
+      "scheduler",
+      REPORTS_ON,
+      null,
+    ],
+    [
+      "有內容",
+      "practice_circle_feed",
+      {},
+      { ...BASIC, generation: true },
+      "scheduler",
+      {},
+      null,
+    ],
+    [
+      "翻頁",
+      "practice_circle_feed",
+      { cursor },
+      { ...empty, drawn: [DRAWN] },
+      "scheduler",
+      {},
+      null,
+    ],
+    [
+      "追蹤中還沒抽到她",
+      "practice_circle_feed",
+      { tab: "following" },
+      empty,
+      "scheduler",
+      {},
+      null,
+    ],
+    [
+      "全域生成關著又沒抽到她",
+      "practice_circle_feed",
+      {},
+      empty,
+      "off",
+      {},
+      null,
+    ],
+    [
+      "排不進背景",
+      "practice_circle_feed",
+      {},
+      { ...empty, drawn: [DRAWN] },
+      "none",
+      {},
+      null,
+    ],
+    [
+      "純讀取",
+      "practice_circle_feed_read",
+      {},
+      { ...empty, drawn: [DRAWN] },
+      "scheduler",
+      {},
+      null,
+    ],
+  ];
+  for (
+    const [label, mode, body, options, setup, overrides, expected] of cases
+  ) {
+    const tasks: Promise<void>[] = [];
+    const res = await call(
+      mode,
+      { ...body, readVersion: 2 },
+      options,
+      (supabase) => ({
+        ...FAST,
+        ...overrides,
+        generation: setup === "off"
+          ? null
+          : generationDeps(supabase, generationModel()),
+        ...(setup !== "none"
+          ? { waitUntil: (task: Promise<void>) => tasks.push(task) }
+          : {}),
+      }),
+    );
+    assertEquals(res.status, 200, label);
+    assertEquals(res.json.readVersion, 2, label);
+    assertEquals(res.json.refreshAfterMs, expected ?? undefined, label);
+    assertEquals("refreshAfterMs" in res.json, expected !== null, label);
+    if (label === "全部被靜音") {
+      assertEquals(
+        res.json.items,
+        [],
+        "全部被靜音時這一頁確實是空的",
+      );
+    }
+    if (expected !== null) assertEquals(tasks.length, 1, `${label}：真的排了`);
+    await drain(tasks);
+  }
+});
+
+Deno.test("正式開啟動態的背景補串分兩段（B08）：第一段（8 秒）最多 4 串、第二段（25 秒）再最多 4 串；第一段放不下的爆文長串在第二段補上", async () => {
+  // 11 則還在等第一波的路人貼文，加上最新的一則爆文（V11：10–16 則、要審稿，放不進第一段的 8 秒）。
+  const rows = pendingRows(11);
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  const { result: res, lines } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_feed",
+      { readVersion: 2 },
+      {
+        circlePosts: [V11_ROW, ...rows],
+        herPosts: [],
+        drawn: [],
+        generation: true,
+        claimOnce: true,
+      },
+      (supabase) => ({
+        ...FAST,
+        // 用正式的時間預算。
+        generation: generationDeps(supabase, model, { timeBudget: undefined }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    await drain(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  const keys = res.json.items.map((i: { key: string }) => i.key);
+  assert(
+    keys.includes(V11_ROW.post_key) && keys.length === 12,
+    "12 則都在這一頁",
+  );
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  assertEquals(job.targets, 12);
+  const first = committedOf(job.threadGen);
+  const second = committedOf(job.threadGen2);
+  assertEquals([first, second], [4, 4], "兩段各 4 串，合計 8 串");
+  assert(
+    ((job.threadGen as Record<string, number>).deadline ?? 0) >= 1,
+    "第一段有放不下而跳過的長串",
+  );
+  const commits = res.calls.filter((c) =>
+    c.fn === "commit_practice_circle_thread"
+  );
+  assertEquals(commits.length, 8);
+  // 爆文在第一段沒有認領（放不下），第一段的 4 串都寫進去之後，第二段才認領它、寫進去。
+  const reserveV11 = res.calls.findIndex((c) =>
+    c.fn === "reserve_practice_circle_thread" &&
+    c.params.p_post_key === V11_ROW.post_key
+  );
+  const lastFirstCommit = res.calls.indexOf(commits[first - 1]);
+  assert(reserveV11 > lastFirstCommit, "爆文在第二段才認領");
+  assert(
+    commits.some((c) => c.params.p_post_key === V11_ROW.post_key),
+    "爆文補上了",
+  );
+  // 第一段的模型逾時在 8 秒以內，第二段的超過（25 秒的死線）。
+  const threadCalls = model.calls.filter((c) => c.kind === "thread");
+  assertEquals(threadCalls.length, 8);
+  assertEquals(threadCalls.filter((c) => c.args.timeoutMs <= 8_000).length, 4);
+  assertEquals(threadCalls.filter((c) => c.args.timeoutMs > 8_000).length, 4);
+});
+
+Deno.test("正式開啟動態的背景補串（B08）：第一段就超支時不做第二段（兩段共用同一個停止狀態），不再打模型", async () => {
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  const { result: res, lines } = await withLogs(async () => {
+    // 追蹤中：不補貼文，第一批就是串。假 DB 的記帳每筆回 0.001，第一筆就跨過 0.0005 的預算。
+    const res = await call(
+      "practice_circle_feed",
+      { tab: "following", readVersion: 2 },
+      {
+        herPosts: weekOfHerPosts(),
+        drawn: DRAWN_THREE,
+        generation: true,
+        claimOnce: true,
+      },
+      (supabase) => ({
+        ...FAST,
+        generation: generationDeps(supabase, model, {
+          config: config({ enabled: true, costBudgetUsd: 0.0005 }),
+        }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    await drain(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  assert(res.json.items.length > 8, "這一頁的串超過 8 串");
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  assertEquals(job.fuseBlown, true);
+  assert(committedOf(job.threadGen) > 0, "第一段照常補");
+  assert(!("threadGen2" in job), "第二段沒做");
+  assert(!("threadFill2" in (job.ms as Row)));
+  const threadCalls = model.calls.filter((c) => c.kind === "thread");
+  assert(
+    threadCalls.length > 0 && threadCalls.length <= 4,
+    String(threadCalls.length),
+  );
+  assert(threadCalls.every((c) => c.args.timeoutMs <= 8_000), "都是第一段的");
+});
+
+Deno.test("正式開啟單篇（B08）：只補這一篇自己那一串（25 秒），不補貼文、不補別的串", async () => {
+  const rows = pendingRows(5);
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  const res = await call(
+    "practice_circle_thread",
+    { readVersion: 2, postKey: String(rows[2].post_key) },
+    {
+      circlePosts: rows,
+      herPosts: [],
+      drawn: [],
+      generation: true,
+      claimOnce: true,
+    },
+    (supabase) => ({
+      ...FAST,
+      generation: generationDeps(supabase, model),
+      waitUntil: (task) => tasks.push(task),
+    }),
+  );
+  assertEquals(res.status, 200);
+  await drain(tasks);
+  assertEquals(
+    [
+      ...new Set(
+        res.calls.filter((c) => c.fn.startsWith("reserve_")).map((c) =>
+          `${c.fn} ${c.params.p_post_key}`
+        ),
+      ),
+    ],
+    [`reserve_practice_circle_thread ${rows[2].post_key}`],
+  );
+  const threadCalls = model.calls.filter((c) => c.kind === "thread");
+  assertEquals(threadCalls.length, 1);
+  assert(threadCalls[0].args.timeoutMs > 8_000, "直接給 25 秒");
+});
+
+Deno.test("排不進背景就不做、記一筆（B03）：沒有排程器、排程器丟例外時，照樣先回內容（不帶補查），工作完全沒有開始（不認領、不打模型），也不退回請求內同步補", async () => {
+  const g = globalThis as unknown as { EdgeRuntime?: unknown };
+  const previous = g.EdgeRuntime;
+  g.EdgeRuntime = undefined;
+  try {
+    const [row] = pendingRows(1);
+    const options: FakeOptions = {
+      circlePosts: [row],
+      herPosts: [herRow(DRAWN, YESTERDAY)],
+      generation: true,
+    };
+    const schedulers: Array<[string, Partial<CircleHandlerDeps>, string]> = [
+      ["沒有排程器", {}, "practice_circle_background_unavailable"],
+      ["排程器丟例外", {
+        waitUntil: () => {
+          throw new Error("scheduler down");
+        },
+      }, "practice_circle_background_schedule_failed"],
+    ];
+    for (const [label, scheduler, event] of schedulers) {
+      for (
+        const [mode, body] of [
+          ["practice_circle_feed", {}],
+          ["practice_circle_feed", { tab: "following" }],
+          ["practice_circle_thread", { postKey: String(row.post_key) }],
+        ] as Array<["practice_circle_feed" | "practice_circle_thread", Row]>
+      ) {
+        const model = generationModel();
+        const moments = momentsFill();
+        const { result: res, lines } = await withLogs(async () => {
+          const res = await call(
+            mode,
+            { ...body, readVersion: 2 },
+            options,
+            (supabase) => ({
+              ...FAST,
+              ...scheduler,
+              generation: generationDeps(supabase, model),
+              moments: moments.moments,
+            }),
+          );
+          await settle();
+          return res;
+        });
+        const where = `${label} ${mode} ${JSON.stringify(body)}`;
+        assertEquals(res.status, 200, where);
+        assert(!("refreshAfterMs" in res.json), where);
+        assert(eventsOf(lines, event).length === 1, `${where}：記 ${event}`);
+        assertEquals(
+          [model.calls, moments.calls],
+          [[], []],
+          `${where}：沒有開始`,
+        );
+        assert(!res.calls.some((c) => c.fn.startsWith("reserve_")), where);
+        const [timing] = eventsOf(lines, "practice_circle_timing");
+        assertEquals(timing.background, false, where);
+      }
+    }
+  } finally {
+    g.EdgeRuntime = previous;
+  }
+});
+
+Deno.test("背景工作出錯不影響已經送出的回應（B03）：生成丟例外時每一步各記一筆，其他步照做，工作照樣結束；沒有注入排程器時用 EdgeRuntime.waitUntil", async () => {
+  const tasks: Promise<void>[] = [];
+  const g = globalThis as unknown as { EdgeRuntime?: unknown };
+  const previous = g.EdgeRuntime;
+  g.EdgeRuntime = { waitUntil: (task: Promise<void>) => tasks.push(task) };
+  try {
+    const moments = momentsFill();
+    const data: FakeOptions = {
+      ...BASIC,
+      herPosts: [herRow(DRAWN, YESTERDAY)],
+      generation: true,
+      momentsClaim: true,
+    };
+    const written = await call("practice_circle_feed", {}, data);
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { readVersion: 2 },
+        data,
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, generationModel(), {
+            now: () => {
+              throw new Error("clock down");
+            },
+          }),
+          moments: moments.moments,
+        }),
+      );
+      assertEquals(tasks.length, 1, "排進 EdgeRuntime");
+      await drain(tasks);
+      return res;
+    });
+    assertEquals(res.status, 200);
+    assertEquals(withoutV2(res.json), written.json);
+    const failed = eventsOf(lines, "practice_circle_background_step_failed")
+      .map((l) => l.step);
+    assertEquals(failed, ["postFill", "threadFill", "threadFill2"]);
+    assert(moments.calls.length > 0, "她的補文照做");
+    const [job] = eventsOf(lines, "practice_circle_background_timing");
+    assertEquals(job.readVersion, 2);
+    assert("herGen" in job && !("postGen" in job) && !("threadGen" in job));
+    assertEquals(eventsOf(lines, "practice_circle_background_job_failed"), []);
+  } finally {
+    g.EdgeRuntime = previous;
+  }
+});
+
+Deno.test("同一串同時從列表、單篇、另一台裝置與舊 App 打開（B03）：每一波只有一個認領得到、只生成一次；認領不到的不打模型", async () => {
+  const rows = pendingRows(3);
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  // 每個請求讀到的都是「還沒有人補」（同時打開），只有認領本身是原子的。
+  const circle = sharedCircle(
+    {
+      circlePosts: rows,
+      herPosts: [],
+      drawn: [],
+      generation: true,
+      claimOnce: true,
+      staleThreadReads: true,
+    },
+    (supabase) => ({
+      ...FAST,
+      generation: generationDeps(supabase, model),
+      waitUntil: (task) => tasks.push(task),
+    }),
+  );
+  const postKey = String(rows[0].post_key);
+  const responses = await Promise.all([
+    circle.request("practice_circle_feed", { readVersion: 2 }),
+    circle.request("practice_circle_thread", { readVersion: 2, postKey }),
+    circle.request("practice_circle_thread", { readVersion: 2, postKey }),
+    circle.request("practice_circle_thread", { postKey }),
+  ]);
+  for (const res of responses) assertEquals(res.status, 200);
+  await drain(tasks);
+  const commits = circle.calls.filter((c) =>
+    c.fn === "commit_practice_circle_thread"
+  );
+  const perWave = new Map<string, number>();
+  for (const c of commits) {
+    const key = `${c.params.p_post_key}#${c.params.p_wave}`;
+    perWave.set(key, (perWave.get(key) ?? 0) + 1);
+  }
+  assert(perWave.has(`${postKey}#0`));
+  for (const [key, n] of perWave) assertEquals(n, 1, key);
+  const reserves = circle.calls.filter((c) =>
+    c.fn === "reserve_practice_circle_thread" && c.params.p_post_key === postKey
+  );
+  assert(reserves.length >= 4, `每個請求都試著認領（${reserves.length} 次）`);
+  assertEquals(
+    model.calls.filter((c) => c.kind === "thread").length,
+    commits.length,
+    "只有認領得到的生成",
+  );
+});
+
+Deno.test("認領失敗（B03）：背景補串認領報錯時不打模型、記一筆；已經送出的回應不受影響", async () => {
+  const [row] = pendingRows(1);
+  const fake = fakeSupabase({
+    circlePosts: [row],
+    herPosts: [],
+    drawn: [],
+    generation: true,
+  });
+  const rpc = fake.client.rpc.bind(fake.client);
+  (fake.client as unknown as { rpc: unknown }).rpc = (
+    name: string,
+    params: Row,
+  ) =>
+    name === "reserve_practice_circle_thread"
+      ? Promise.resolve({ data: null, error: { message: "boom" } })
+      : rpc(name, params);
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  const { result: res, lines } = await withLogs(async () => {
+    const res = await handlePracticeCircle({
+      mode: "practice_circle_thread",
+      body: { readVersion: 2, postKey: String(row.post_key) },
+      userId: USER,
+      now: NOW,
+      deps: deps(fake.client, {
+        ...FAST,
+        generation: generationDeps(fake.client, model),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    });
+    await drain(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  assertEquals(
+    (res.body as { post: { thread: { status: string } } }).post.thread.status,
+    "pending",
+  );
+  assertEquals(model.calls, []);
+  assertEquals(
+    eventsOf(lines, "practice_circle_thread_reserve_error").length,
+    1,
+  );
+});
+
+Deno.test("新版計時 log：正式開啟動態一個請求一行（帶 readVersion 與有沒有排背景，沒有請求內生成的段與結果）；背景工作做完另記一行（同一個請求碼、各段毫秒、她的補文的狀態與筆數、生成結果）；都不記帳號、貼文鍵與網址", async () => {
+  const tasks: Promise<void>[] = [];
+  const moments = momentsFill();
+  const data: FakeOptions = {
+    ...BASIC,
+    herPosts: [herRow(DRAWN, YESTERDAY)],
+    generation: true,
+    claimOnce: true,
+    momentsClaim: true,
+  };
+  const { result: res, lines } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_feed",
+      { readVersion: 2 },
+      data,
+      (supabase) => ({
+        ...FAST,
+        generation: generationDeps(supabase, generationModel()),
+        moments: moments.moments,
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    // 背景那一行在回應之後才印：等它做完再一起看。
+    await drain(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  const keys: string[] = res.json.items.map((i: { key: string }) => i.key);
+  assert(keys.length > 0);
+  const forbidden = [...keys, DRAWN, MOMENT_BODY];
+  const [timing, ...more] = eventsOf(lines, "practice_circle_timing");
+  assertEquals(more, [], "一個請求一行");
+  assertTimingShape(timing, V2_TIMING_KEYS, forbidden, "新版動態");
+  assertEquals(
+    [timing.mode, timing.status, timing.readVersion, timing.background],
+    ["feed", 200, 2, true],
+  );
+  assertEquals([timing.tab, timing.page, timing.topic], [
+    "for_you",
+    "first",
+    false,
+  ]);
+  assertEquals(timing.items, keys.length);
+  for (const key of ["postGen", "threadGen", "fuseBlown", "refreshAfterMs"]) {
+    assert(!(key in timing), `請求內沒有 ${key}`);
+  }
+  assertEquals(Object.keys(timing.ms as Row).sort(), [
+    "assemble",
+    "candidates",
+    "herPosts",
+    "likes",
+    "personal",
+    "phase1",
+    "threads",
+    "userState",
+  ]);
+
+  const [job, ...moreJobs] = eventsOf(
+    lines,
+    "practice_circle_background_timing",
+  );
+  assertEquals(moreJobs, [], "背景工作一行");
+  assertTimingShape(job, JOB_TIMING_KEYS, forbidden, "背景工作");
+  assertEquals(
+    [job.rid, job.mode, job.readVersion, job.fuseBlown],
+    [timing.rid, "feed", 2, false],
+  );
+  // 同舊流程：交給補串的是這一頁排好的貼文（組不出卡片的也在裡面），至少跟顯示的一樣多。
+  assert((job.targets as number) >= keys.length, "交給背景的是這一頁的串");
+  assertEquals(Object.keys(job.ms as Row).sort(), [
+    "herFill",
+    "postFill",
+    "threadFill",
+    "threadFill2",
+  ]);
+  assert((job.totalMs as number) >= (job.ms as Record<string, number>).herFill);
+  const herGen = job.herGen as Row;
+  assertEquals(Object.keys(herGen).sort(), ["generated", "pending", "status"]);
+  assertEquals(herGen.status, 200);
+  assert(
+    isWholeMs(herGen.generated) && isWholeMs(herGen.pending),
+    "筆數是非負整數",
+  );
+  assert(
+    moments.calls.length > 0 && (herGen.generated as number) > 0,
+    "她的補文寫進去了",
+  );
+  assert(committedOf(job.postGen) > 0, "補了貼文");
+  assert(committedOf(job.threadGen) > 0, "補了串");
+  assert("threadGen2" in job, "沒有超支：第二段照做");
+});
+
+Deno.test("新版計時 log：正式開啟單篇一行（帶 readVersion、排了背景、補查的等待跟回應一樣）；背景補串做完另記一行（targets 1、只有 threadFill 一段）", async () => {
+  const tasks: Promise<void>[] = [];
+  const [row] = pendingRows(1);
+  const postKey = String(row.post_key);
+  const { result: res, lines } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_thread",
+      { readVersion: 2, postKey },
+      {
+        circlePosts: [row],
+        herPosts: [],
+        drawn: [],
+        generation: true,
+        claimOnce: true,
+      },
+      (supabase) => ({
+        ...FAST,
+        generation: generationDeps(supabase, generationModel()),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    await drain(tasks);
+    return res;
+  });
+  assertEquals(res.status, 200);
+  const forbidden = [postKey, String(row.author_id)];
+  const [timing, ...more] = eventsOf(lines, "practice_circle_timing");
+  assertEquals(more, []);
+  assertTimingShape(timing, V2_TIMING_KEYS, forbidden, "新版單篇");
+  assertEquals(
+    [timing.mode, timing.status, timing.readVersion, timing.background],
+    ["thread", 200, 2, true],
+  );
+  assert(
+    Number.isInteger(res.json.refreshAfterMs),
+    "還在等第一波：帶補查的等待",
+  );
+  assertEquals(timing.refreshAfterMs, res.json.refreshAfterMs);
+  assertEquals(timing.comments, 0);
+  for (const key of ["threadGen", "fuseBlown"]) {
+    assert(!(key in timing), `請求內沒有 ${key}`);
+  }
+  assertEquals(Object.keys(timing.ms as Row).sort(), [
+    "findPost",
+    "likes",
+    "reads",
+    "threads",
+    "userState",
+  ]);
+
+  const [job, ...moreJobs] = eventsOf(
+    lines,
+    "practice_circle_background_timing",
+  );
+  assertEquals(moreJobs, []);
+  assertTimingShape(job, JOB_TIMING_KEYS, forbidden, "單篇的背景工作");
+  assertEquals(
+    [job.rid, job.mode, job.readVersion, job.targets, job.fuseBlown],
+    [timing.rid, "thread", 2, 1, false],
+  );
+  assertEquals(Object.keys(job.ms as Row), ["threadFill"]);
+  assertEquals(job.threadGen, { committed: 1 });
+  for (const key of ["herGen", "postGen", "threadGen2"]) {
+    assert(!(key in job), `單篇沒有 ${key}`);
+  }
+});
+
+Deno.test("新版計時 log：兩個純讀取的 mode 記成 feed_read、thread_read（帶 readVersion，沒有補查的等待），不排背景、沒有背景那一行；版本不對的也記一行（400、不帶 readVersion）", async () => {
+  const tasks: Promise<void>[] = [];
+  const [row] = pendingRows(1);
+  const postKey = String(row.post_key);
+  const data: FakeOptions = {
+    ...BASIC,
+    circlePosts: [...BASIC.circlePosts!, row],
+    generation: true,
+  };
+  const overrides = (
+    supabase: CircleHandlerSupabase,
+  ): Partial<CircleHandlerDeps> => ({
+    ...FAST,
+    generation: generationDeps(supabase, generationModel()),
+    waitUntil: (task) => tasks.push(task),
+  });
+  const cases: Array<[CircleTestMode, Row, Row]> = [
+    ["practice_circle_feed_read", { readVersion: 2 }, {
+      mode: "feed_read",
+      status: 200,
+      readVersion: 2,
+    }],
+    ["practice_circle_thread_read", { readVersion: 2, postKey }, {
+      mode: "thread_read",
+      status: 200,
+      readVersion: 2,
+    }],
+    ["practice_circle_feed_read", {}, { mode: "feed_read", status: 400 }],
+    ["practice_circle_thread_read", { readVersion: "2", postKey }, {
+      mode: "thread_read",
+      status: 400,
+    }],
+  ];
+  for (const [mode, body, expected] of cases) {
+    const where = `${mode} ${JSON.stringify(body)}`;
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(mode, body, data, overrides);
+      await settle();
+      return res;
+    });
+    assertEquals(res.status, expected.status, where);
+    const [timing, ...more] = eventsOf(lines, "practice_circle_timing");
+    assertEquals(more, [], where);
+    assertTimingShape(timing, V2_TIMING_KEYS, [postKey], where);
+    assertEquals(
+      {
+        mode: timing.mode,
+        status: timing.status,
+        readVersion: timing.readVersion,
+      },
+      { readVersion: undefined, ...expected },
+      where,
+    );
+    assert(!("refreshAfterMs" in timing), `${where}：沒有補查的等待`);
+    assert(timing.background !== true, `${where}：沒有排背景`);
+    for (const key of ["postGen", "threadGen", "fuseBlown", "replyFill"]) {
+      assert(!(key in timing), `${where}：沒有 ${key}`);
+    }
+    assertEquals(
+      eventsOf(lines, "practice_circle_background_timing"),
+      [],
+      where,
+    );
+  }
+  assertEquals(tasks, [], "純讀取什麼都沒排");
+});
+
+// ── #214 主審第 1 輪 P1：正式開啟單篇時，AI 回覆的懶補排在這一篇的補串之後 ─────────────
+
+/**
+ * 共用的每日帳本（記憶體）：讀台北日那一列回目前的累計，`add_practice_circle_cost` 加上去、回加完的累計。
+ * 全域生成與 AI 回覆的生成讀寫的是同一份（同正式環境的 `practice_circle_daily_cost`）。
+ */
+function withLedger(fake: ReturnType<typeof fakeSupabase>, spentUsd: number) {
+  const ledger = { spent: spentUsd };
+  const client = fake.client as unknown as {
+    from: (table: string) => unknown;
+    rpc: (name: string, params: Row) => Promise<unknown>;
+  };
+  const from = client.from.bind(client);
+  const rpc = client.rpc.bind(client);
+  client.from = (table: string) =>
+    table === CIRCLE_COST_TABLE
+      ? {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: () =>
+              Promise.resolve({
+                data: { spent_usd: ledger.spent },
+                error: null,
+              }),
+          }),
+        }),
+      }
+      : from(table);
+  client.rpc = (name: string, params: Row) => {
+    if (name !== CIRCLE_COST_RPC) return rpc(name, params);
+    fake.calls.push({ fn: name, params });
+    ledger.spent += Number(params.p_usd);
+    return Promise.resolve({ data: ledger.spent, error: null });
+  };
+  return ledger;
+}
+
+/**
+ * 還在等第一波、熱度 0–1（補串只叫一次模型、不審稿）的路人貼文，加上你在這篇的一則回覆與一則還在等的
+ * AI 回覆（懶補會叫一次模型）。
+ */
+function replyFillThread(): {
+  row: Row;
+  postKey: string;
+  options: FakeOptions;
+} {
+  const row = pendingRows(20).find((r) =>
+    firstWaveOf(passerbyTarget(r)).heat < 2
+  );
+  assert(row, "找得到熱度 0–1 的貼文");
+  const postKey = String(row.post_key);
+  const mine = branchRow(replyIdOf(1), {
+    post_key: postKey,
+    parent_ref: postKey,
+  });
+  return {
+    row,
+    postKey,
+    options: {
+      circlePosts: [row],
+      herPosts: [],
+      drawn: [],
+      generation: true,
+      branchRows: [mine],
+      pendingAiReplies: [{
+        id: NODE,
+        post_key: postKey,
+        attempt_count: 0,
+        claimable: true,
+        visible_at: "2026-12-10T16:00:00Z",
+      }],
+      aiReplies: {
+        [NODE]: {
+          post_key: postKey,
+          parent_ref: `u:${mine.id}`,
+          author_kind: "passerby",
+          author_id: "pb_001",
+          depth: 0,
+        },
+      },
+    },
+  };
+}
+
+/** 單篇：全域生成、留言與 AI 回覆的生成都開，兩種生成用同一份預算（null＝保險絲關）。 */
+async function openWithReplyFill(opts: {
+  body: Row;
+  options: FakeOptions;
+  budgetUsd: number | null;
+  spentUsd?: number;
+  overrides?: Partial<CircleHandlerDeps>;
+  /** 全域生成的依賴另外要換的（例如讓補串丟例外）。 */
+  generation?: Partial<CircleGenerationDeps>;
+  scheduler?: boolean;
+}) {
+  const fake = fakeSupabase(opts.options);
+  const ledger = withLedger(fake, opts.spentUsd ?? 0);
+  const threadModel = generationModel();
+  const reply = replyModel();
+  const tasks: Promise<void>[] = [];
+  const { result, lines } = await withLogs(async () => {
+    const result = await handlePracticeCircle({
+      mode: "practice_circle_thread",
+      body: opts.body,
+      userId: USER,
+      now: NOW,
+      deps: deps(fake.client, {
+        ...REPLIES_ON,
+        generation: generationDeps(fake.client, threadModel, {
+          config: config({ enabled: true, costBudgetUsd: opts.budgetUsd }),
+          ...opts.generation,
+        }),
+        replyGeneration: {
+          supabase: fake.client,
+          callDeepSeek: reply.call,
+          apiKey: "test-key",
+          costBudgetUsd: opts.budgetUsd,
+          countUserUsage: true,
+          replyStyleEnabled: false,
+          randomToken: () => "token-1",
+          now: () => NOW.getTime(),
+        },
+        ...(opts.scheduler === false
+          ? {}
+          : { waitUntil: (task: Promise<void>) => tasks.push(task) }),
+        ...opts.overrides,
+      }),
+    });
+    await drain(tasks);
+    return result;
+  });
+  return {
+    status: result.status,
+    calls: fake.calls,
+    ledger,
+    tasks,
+    lines,
+    threadCalls: threadModel.calls.length,
+    replyCalls: reply.calls.length,
+  };
+}
+
+Deno.test("正式開啟單篇（#214 主審第 1 輪 P1）：共用的每日帳本只剩一次呼叫的預算時，跟舊流程一樣只叫一次模型——AI 回覆的懶補排在這一篇的補串之後，補串記了帳才讀預算", async () => {
+  const { postKey, options } = replyFillThread();
+  // 預算 1 美元，已經花到只差半次呼叫：再叫一次就到頂。
+  const budgetUsd = 1;
+  const spentUsd = budgetUsd - CIRCLE_COST_MISSING_USAGE_USD / 2;
+  const legacy = await openWithReplyFill({
+    body: { postKey },
+    options,
+    budgetUsd,
+    spentUsd,
+  });
+  const open = await openWithReplyFill({
+    body: { postKey, readVersion: 2 },
+    options,
+    budgetUsd,
+    spentUsd,
+    overrides: FAST,
+  });
+  assertEquals([legacy.status, open.status], [200, 200]);
+  assertEquals(
+    [legacy.threadCalls, legacy.replyCalls],
+    [1, 0],
+    "舊流程：請求內補串叫一次、記了帳就到頂，懶補看到超支不叫",
+  );
+  assertEquals(
+    [open.threadCalls, open.replyCalls],
+    [1, 0],
+    "新版：一樣只叫一次",
+  );
+  assertEquals(open.ledger.spent, spentUsd + CIRCLE_COST_MISSING_USAGE_USD);
+  assertEquals(open.tasks.length, 1, "補串與懶補在同一個背景工作裡");
+  // 補串做完（寫入、記帳）之後，懶補才去讀等著的回覆。
+  const order = open.calls.map((c) => c.fn);
+  const pending = order.indexOf("list_practice_circle_pending_ai_replies");
+  for (const fn of ["commit_practice_circle_thread", CIRCLE_COST_RPC]) {
+    const at = order.indexOf(fn);
+    assert(
+      at >= 0 && at < pending,
+      `${fn} 在讀等著的回覆之前：${order.join(", ")}`,
+    );
+  }
+  assertEquals(
+    eventsOf(open.lines, "practice_circle_reply_gen").map((l) => l.outcome),
+    ["fuse_blown"],
+  );
+});
+
+Deno.test("正式開啟單篇（#214 主審第 1 輪 P1）：預算夠時補完串接著補 AI 回覆；全域生成關著時懶補照舊自己排；排不進背景時兩個都不做；補串那一步出錯就不補回覆", async () => {
+  const { postKey, options } = replyFillThread();
+  const body = { postKey, readVersion: 2 };
+  const timingOf = (lines: string[]) =>
+    eventsOf(lines, "practice_circle_timing")[0];
+
+  // 預算夠（保險絲關）：同一個背景工作裡先補串、再補回覆，兩個都寫進去。
+  const both = await openWithReplyFill({
+    body,
+    options,
+    budgetUsd: null,
+    overrides: FAST,
+  });
+  assertEquals(both.status, 200);
+  assertEquals([both.tasks.length, both.threadCalls, both.replyCalls], [
+    1,
+    1,
+    1,
+  ]);
+  const order = both.calls.map((c) => c.fn);
+  assert(
+    order.indexOf("commit_practice_circle_thread") <
+        order.indexOf("reserve_practice_circle_ai_reply") &&
+      order.includes("commit_practice_circle_ai_reply"),
+    order.join(", "),
+  );
+  assertEquals(
+    [timingOf(both.lines).background, timingOf(both.lines).replyFill],
+    [true, true],
+  );
+
+  // 全域生成關著：沒有補串，懶補照舊流程自己排一個背景工作。
+  const replyOnly = await openWithReplyFill({
+    body,
+    options,
+    budgetUsd: null,
+    overrides: { ...FAST, generation: null },
+  });
+  assertEquals([
+    replyOnly.tasks.length,
+    replyOnly.threadCalls,
+    replyOnly.replyCalls,
+  ], [1, 0, 1]);
+  assertEquals(
+    [timingOf(replyOnly.lines).background, timingOf(replyOnly.lines).replyFill],
+    [false, true],
+  );
+
+  // 排不進背景（沒有排程器）：不補串、也不補回覆，不退回請求內同步做。
+  const g = globalThis as unknown as { EdgeRuntime?: unknown };
+  const previous = g.EdgeRuntime;
+  g.EdgeRuntime = undefined;
+  try {
+    const none = await openWithReplyFill({
+      body,
+      options,
+      budgetUsd: null,
+      overrides: FAST,
+      scheduler: false,
+    });
+    assertEquals(none.status, 200);
+    assertEquals([none.threadCalls, none.replyCalls], [0, 0]);
+    assertEquals(genCallsOf(none.calls), []);
+    assertEquals(
+      [timingOf(none.lines).background, timingOf(none.lines).replyFill],
+      [false, false],
+    );
+  } finally {
+    g.EdgeRuntime = previous;
+  }
+
+  // 補串那一步丟例外：帳不一定記到了，這次不補回覆（下次打開再補）。
+  const failed = await openWithReplyFill({
+    body,
+    options,
+    budgetUsd: null,
+    overrides: FAST,
+    generation: {
+      now: () => {
+        throw new Error("clock down");
+      },
+    },
+  });
+  assertEquals(failed.status, 200);
+  assertEquals(
+    eventsOf(failed.lines, "practice_circle_background_step_failed").map((l) =>
+      l.step
+    ),
+    ["threadFill"],
+  );
+  assertEquals(failed.replyCalls, 0);
+  assertEquals(genCallsOf(failed.calls), [], "沒有讀等著的回覆、也沒有認領");
+});
+
+Deno.test("背景工作裡寫警告也失敗時（#214 主審第 1 輪 P2）：不留下沒接住的拒絕，工作照樣做完、計時照樣記", async () => {
+  const tasks: Promise<void>[] = [];
+  const lines: string[] = [];
+  const log = console.log;
+  const warn = console.warn;
+  try {
+    const res = await call(
+      "practice_circle_feed",
+      { readVersion: 2 },
+      { ...BASIC, generation: true },
+      (supabase) => ({
+        ...FAST,
+        generation: generationDeps(supabase, generationModel(), {
+          now: () => {
+            throw new Error("clock down");
+          },
+        }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    assertEquals(res.status, 200);
+    // 回應送出之後才讓 console.warn 壞掉：背景裡每一步都會丟例外、每一筆警告都寫不出來。
+    console.log = (line: string) => lines.push(String(line));
+    console.warn = () => {
+      throw new Error("warn down");
+    };
+    await drain(tasks);
+    await settle();
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  assertEquals(
+    [job.mode, job.readVersion],
+    ["feed", 2],
+    "工作照樣做完，計時那一行照樣記",
+  );
 });

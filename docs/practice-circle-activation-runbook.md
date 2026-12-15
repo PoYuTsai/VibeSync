@@ -162,6 +162,23 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED=true -
 - 供應商回了不是 JSON 的內容時，聊天的重試、Haiku 降級、整輪失敗那三行 warn 只記固定代碼 `claude_invalid_json`／`deepseek_invalid_json`，不帶回應原文；內容是空的時記 `claude_empty_body`／`deepseek_empty_body`：走 Haiku 的那一發記在降級那行（`practice_chat_model_fallback`，`claude_empty_body`），DeepSeek 那一發記在重試與整輪失敗那兩行（`deepseek_empty_body`）；成功狀態（2xx）都算，不只 200（規格修訂四十九）。這對所有聊天都一樣，跟這個開關無關（規格修訂四十六）。
 - 成本看 telemetry 的 `chatModel`（Haiku 佔多少輪）與 Anthropic console 的帳：Haiku 4.5 吃不到快取，足跡在 Haiku 那幾輪照全價算（規格 11A.4）。
 
+### 載入加速：先回現成內容（載入優化 PR-3 合併之後才有伺服器的部分）
+
+開關是 `MOMENT_CIRCLE_FAST_READ_ENABLED`（`docs/plans/2026-12-14-practice-circle-feed-load-speed-spec.md` 第 4 節、第 9 節第 2 步）。值是 `test` 時只開測試帳號，`true` 開給所有人，其他值（含沒設）都是關。開著時，App 在動態與串詳情帶 `readVersion: 2`，伺服器就先回已經寫好的內容。她的貼文補位、生活圈貼文與串的補生成改到回應之後在背景做，工作、上限與順序跟原本一樣，不多叫模型。另外有兩個只讀的 mode（`practice_circle_feed_read`、`practice_circle_thread_read`），不生成、也不排背景工作。
+
+跟原本不一樣的地方：這一次補的貼文（她的補文與生活圈貼文）原本在同一次回應就看得到，現在要下一次讀取才看得到；它們的第一波留言在下一次打開動態時才補。每次打開的上限（貼文一批、串最多 4＋4）不變。
+
+**先不要開。** 現在的 App 不帶 `readVersion`，只打開伺服器的開關，什麼都不會變。要等 App 會帶版本、也會照 `refreshAfterMs` 補查的那一版（規格第 10 節的 PR-4）裝上手機，才先設 `test`：
+
+```
+npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --project-ref fcmwrmwdoqiqdnbisdpg
+```
+
+- `MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH` 用同樣的值。它們只決定新版回應裡 `features.feedCache`、`features.feedPrefetch` 的值，給之後 App 的短期快取與圖鑑預讀看（規格第 6 節、第 9 節第 3 步），伺服器自己不因為它們改變行為。
+- 觀測：`practice_circle_timing` 多 `readVersion` 與（第一頁或單篇還在等內容時才有的）`refreshAfterMs`。只讀的 mode 記成 `feed_read`、`thread_read`。背景做完記一行 `practice_circle_background_timing`，帶 `readVersion: 2`，有她的補文（`herGen`：狀態碼與筆數）、生活圈貼文（`postGen`）與兩段補串（`threadGen`、`threadGen2`）。
+- `practice_circle_background_unavailable`、`practice_circle_background_schedule_failed`：排不進背景，這一次沒有補（不會退回請求內同步做）；一直出現就先關掉開關。`practice_circle_background_step_failed`：背景某一步出錯（帶是哪一步），其他步照做。
+- 打開之後，確認她新補的貼文配圖照樣補上：配圖與清理現在是背景工作裡再排的背景工作，離線測試驗不到它們會不會跑完（logs 裡排了幾張看 `practice_moment_image_jobs`，畫好寫進去看 `practice_moment_image_committed`；或直接看她的新貼文有沒有圖）。
+
 ---
 
 ## 4. 手機上看哪裡
@@ -334,6 +351,7 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 | 停止回報與靜音 | `unset MOMENT_CIRCLE_REPORTS_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 不再收回報、不再讀靜音名單：使用者靜音過的帳號與話題會重新出現在動態與串裡，App 的回報與靜音收起來（App 看 `features.reports`）。已經存的回報與名單不刪（回報留 180 天，名單留到刪帳號），再打開時名單照舊有效。例外：活動頁與鈴鐺的未讀數在 M2 裡就排掉名單上的帳號，關掉後照樣不顯示它們給你的回應（規格 8.5 末的 PR-7e 定案） |
 | 停止私訊引用 | `unset MOMENT_CIRCLE_DM_QUOTE_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 之後新產生的聊天、教練提示與拆解卡都不再看引用，跟沒有這個功能時逐位元組一樣；動態與串詳情回應的 `features.dmQuote` 變回 `false`，App（9c）下一次讀到就不帶引用，已經帶過引用的那一場也拿掉（#173 主審第 1 輪）。關掉之前已經存好的提示與拆解卡，用同一個 requestId 重播時還是原本帶貼文的結果（#168 主審第 1 輪） |
 | 停止足跡記憶 | `unset MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 聊天不再讀足跡，prompt 與守門跟沒有這個功能時逐位元組一樣；App 照樣送 `circleFootprintConsent`，伺服器不理它 |
+| 停止載入加速 | `unset MOMENT_CIRCLE_FAST_READ_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 帶 `readVersion: 2` 的動態與串詳情回到原本的做法（請求內補位與補生成，回應跟沒有這個功能時一樣，沒有 `readVersion`）；兩個只讀的 mode 回 400 `invalid_mode`，不會改走會生成的流程（規格第 9 節第 2 步） |
 
 - 兩種做法都**不會取消已經開始的工作**：正在跑的請求與背景生成仍可能做完並計費。也都不管她們原有的動態、配圖與聊天。
 - 生效時間沒有核實（第 2 節）。改完到 logs 與帳本確認不再有新的生活圈生成。

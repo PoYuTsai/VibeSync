@@ -4,6 +4,9 @@
 //   `practice_circle_timing`：各段毫秒、這一頁的筆數、生成結果的代碼與次數、這是 isolate 的第幾個
 //   請求（1＝冷啟動後第一個）、伺服器自己產生的請求碼。回應送出後的背景補串完成時另記一行
 //   `practice_circle_background_timing`，用同一個請求碼對得起來。
+// - 新版讀取（載入優化 PR-3）：兩個純讀取的 mode 也記一行（`feed_read`、`thread_read`）；帶版本的
+//   請求多記 `readVersion` 與有沒有帶補查的等待。正式開啟排進背景的生成做完時記一行
+//   `practice_circle_background_timing`（帶 `readVersion`），角色補文、生活圈貼文與兩段補串分開記。
 // - 只是旁觀：不改回應，也不改任何讀寫的順序、期限與停止狀態。讀時鐘失敗就不記那一段，寫 log
 //   失敗就略過（試著記一行警告），原本工作的結果與例外原封不動（主審第 1 輪 P2-1）。
 // - 不記原文、帳號 ID、貼文鍵、網址與權杖：段名與欄位都是這裡固定的字，生成結果只記代碼與次數
@@ -42,7 +45,10 @@ export type CircleTimingSegment =
   | "findPost"
   | "branch"
   | "tier"
-  | "reads";
+  | "reads"
+  // 新版讀取排進背景的生成（PR-3）：角色補文、第二段補串（生活圈貼文與第一段補串沿用上面的名字）。
+  | "herFill"
+  | "threadFill2";
 
 /** 生成結果：結果代碼 → 次數。 */
 export type CircleOutcomeCounts = Record<string, number>;
@@ -67,6 +73,10 @@ export interface CircleTimingNote {
   background?: boolean;
   /** 有沒有排 AI 回覆的懶補（串詳情）。 */
   replyFill?: boolean;
+  /** 新版讀取（PR-3）：帶了 `readVersion: 2`（正式開啟與純讀取）。舊流程沒有這個欄位。 */
+  readVersion?: 2;
+  /** 回應帶的補查等待（毫秒）；沒帶就沒有這個欄位。 */
+  refreshAfterMs?: number;
 }
 
 export interface CircleTimer {
@@ -224,8 +234,8 @@ export function circleOutcomeCounts(
   return counts;
 }
 
-/** 動態與串詳情在 log 裡的名字。 */
-export type CircleTimedMode = "feed" | "thread";
+/** 動態與串詳情在 log 裡的名字；兩個純讀取的 mode 是 `feed_read`、`thread_read`（PR-3）。 */
+export type CircleTimedMode = "feed" | "thread" | "feed_read" | "thread_read";
 
 type CircleTimingLine =
   | "practice_circle_timing"
@@ -295,6 +305,60 @@ export function logCircleBackgroundTiming(opts: {
       ...(totalMs !== null ? { totalMs } : {}),
       threadGen: circleOutcomeCounts(opts.report),
       fuseBlown: opts.report.fuseBlown,
+    });
+  } catch {
+    timingLogFailed("practice_circle_background_timing");
+  }
+}
+
+/** 角色補文（`handlePracticeMoments`）的結果：只記狀態碼與筆數。 */
+export interface CircleHerFillCounts {
+  status: number;
+  generated: number;
+  pending: number;
+}
+
+/**
+ * 新版讀取排進背景的生成做完時的那一行（PR-3，同 `practice_circle_background_timing`，多帶
+ * `readVersion`）：有做的工作各記一段毫秒與結果。角色補文記狀態碼與筆數，生活圈貼文與兩段補串記
+ * 生成結果的代碼與次數。寫不出來就略過，不往外丟，也不影響背景工作。
+ */
+export function logCircleJobTiming(opts: {
+  timer: CircleTimer;
+  mode: "feed" | "thread";
+  /** 交給背景的串數。 */
+  targets: number;
+  /** 沒做的工作不給。 */
+  her?: CircleHerFillCounts;
+  posts?: CircleGenerationReport;
+  threads?: CircleGenerationReport;
+  threads2?: CircleGenerationReport;
+  fuseBlown: boolean;
+}): void {
+  try {
+    const totalMs = opts.timer.elapsedMs();
+    logInfo("practice_circle_background_timing", {
+      rid: opts.timer.rid,
+      mode: opts.mode,
+      readVersion: 2,
+      targets: opts.targets,
+      ...(totalMs !== null ? { totalMs } : {}),
+      ms: opts.timer.segments(),
+      ...(opts.her
+        ? {
+          herGen: {
+            status: opts.her.status,
+            generated: opts.her.generated,
+            pending: opts.her.pending,
+          },
+        }
+        : {}),
+      ...(opts.posts ? { postGen: circleOutcomeCounts(opts.posts) } : {}),
+      ...(opts.threads ? { threadGen: circleOutcomeCounts(opts.threads) } : {}),
+      ...(opts.threads2
+        ? { threadGen2: circleOutcomeCounts(opts.threads2) }
+        : {}),
+      fuseBlown: opts.fuseBlown,
     });
   } catch {
     timingLogFailed("practice_circle_background_timing");

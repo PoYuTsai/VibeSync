@@ -28,6 +28,11 @@
 //   讀讚）。關著時回應跟之前一樣、完全不碰這些讀取。
 // - 全域生成的輸入只有計畫、名冊與全站共用的貼文內容。AI 回覆你的那一則另外帶你在這一串的
 //   回覆路徑（包在不可信的信封裡），她回的時候帶關係階段與 mood；不讀私訊的記憶與逐字稿（12.3）。
+// - 新版讀取（「她們的動態」載入優化 PR-3，規格 4.1–4.4）：`MOMENT_CIRCLE_FAST_READ_ENABLED` 開著時，
+//   動態與串詳情帶 `readVersion: 2` 就先回已經寫好的內容，補位與補生成改到回應之後在背景做（同樣的
+//   工作、上限與順序）；另收兩個純讀取的 mode（`practice_circle_feed_read`、
+//   `practice_circle_thread_read`），只讀不生成、不排背景。沒帶版本（舊 App）或開關關著時照舊流程，
+//   回應逐位元組不變；開關關著時純讀取的 mode 跟不存在的 mode 一樣回 400 `invalid_mode`。
 import {
   CIRCLE_ACTIVITY_PAGE_SIZE,
   circleActivityItems,
@@ -76,9 +81,13 @@ import {
   rankCircleForYou,
 } from "./circle_feed.ts";
 import {
+  CIRCLE_TIME_BUDGET,
   type CircleGenerationConfig,
   type CircleGenerationDeps,
+  type CircleGenerationReport,
+  circleRequiredMs,
   type CircleStop,
+  circleThreadNeedsReview,
   type CircleThreadTarget,
   fillCirclePosts,
   fillCircleThreads,
@@ -117,11 +126,13 @@ import {
   newCircleReplyStop,
 } from "./circle_reply_gen.ts";
 import {
+  type CircleHerFillCounts,
   circleOutcomeCounts,
   type CircleRequestTiming,
   type CircleTimedMode,
   type CircleTimer,
   logCircleBackgroundTiming,
+  logCircleJobTiming,
   logCircleTiming,
   newCircleTimer,
 } from "./circle_timing.ts";
@@ -133,7 +144,10 @@ import {
   type MomentsHandlerDeps,
   type MomentsSupabaseClient,
 } from "./moments_handler.ts";
-import { FEED_WINDOW_DAYS } from "./moments_constants.ts";
+import {
+  FEED_WINDOW_DAYS,
+  MOMENT_FILL_DEADLINE_MS,
+} from "./moments_constants.ts";
 import { momentPostedAtFor } from "./moments_time.ts";
 import { getPracticeGirlProfile } from "./practice_persona.ts";
 import type { TaipeiDayPart } from "./time_context.ts";
@@ -185,6 +199,10 @@ export const CIRCLE_MODES = [
   "practice_circle_reply",
   "practice_circle_report",
   "practice_circle_activity",
+  // 純讀取（載入優化 PR-3）：只讀已經寫好的，一律不生成、不排背景。新版讀取的開關關著時 handler 不
+  // 送進來（走原本的驗證，回 400 invalid_mode）。
+  "practice_circle_feed_read",
+  "practice_circle_thread_read",
 ] as const;
 export type CircleMode = (typeof CIRCLE_MODES)[number];
 
@@ -192,6 +210,27 @@ export function isCircleMode(value: unknown): value is CircleMode {
   return typeof value === "string" &&
     (CIRCLE_MODES as readonly string[]).includes(value);
 }
+
+export type CircleReadMode =
+  | "practice_circle_feed_read"
+  | "practice_circle_thread_read";
+
+/** 兩個純讀取的 mode（PR-3）：用不同的 mode 名稱，舊版後端只會回錯誤，不會觸發生成（規格 4.1）。 */
+export function isCircleReadMode(value: unknown): value is CircleReadMode {
+  return value === "practice_circle_feed_read" ||
+    value === "practice_circle_thread_read";
+}
+
+/** 新版讀取的版本（請求與回應的 `readVersion`）：只認整數 2。 */
+export const CIRCLE_READ_VERSION = 2;
+
+/**
+ * 補查的等待（回應的 `refreshAfterMs`，規格 4.1）：預估的生成時間多留 1 秒，結果限制在 App 收的
+ * 3–12 秒之間。
+ */
+export const CIRCLE_REFRESH_MARGIN_MS = 1_000;
+export const CIRCLE_REFRESH_MIN_MS = 3_000;
+export const CIRCLE_REFRESH_MAX_MS = 12_000;
 
 /** 請求內的死線（8.2：總死線 8 秒）；背景補生成另給一段。 */
 export const CIRCLE_REQUEST_DEADLINE_MS = 8_000;
@@ -264,6 +303,20 @@ export interface CircleHandlerDeps {
    * 串詳情也不懶補（完全不碰模型與等著的列）。
    */
   replyGeneration?: CircleReplyGenerationDeps | null;
+  /**
+   * 新版讀取（載入優化 PR-3）：`MOMENT_CIRCLE_FAST_READ_ENABLED` 是 "true"（所有人）或 "test"（測試
+   * 帳號）。開著時收兩個純讀取的 mode；動態與串詳情帶 `readVersion: 2` 時先回已經寫好的，補生成改到
+   * 回應之後在背景做。沒給或 false 時純讀取的 mode 回 400 `invalid_mode`，帶版本的請求照舊流程，
+   * 回應逐位元組不變。
+   */
+  fastReadEnabled?: boolean;
+  /**
+   * 新版回應的 `features.feedCache`、`features.feedPrefetch`（App 的短期快取與圖鑑預讀，C 階段）：
+   * `MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH` 是 "true" 或 "test"（測試帳號）。只出現在
+   * 新版讀取的回應裡。
+   */
+  feedCacheEnabled?: boolean;
+  feedPrefetchEnabled?: boolean;
   waitUntil?: (task: Promise<void>) => void;
   /** Storage public URL 前綴（…/object/public/<bucket>），爆文梗圖用。 */
   storagePublicUrlBase?: string;
@@ -801,6 +854,12 @@ function scheduleBackgroundThreads(
   return true;
 }
 
+/** AI 回覆的懶補（`fillCircleAiReplies`）：排的時候才給生成的依賴與死線。 */
+type CircleReplyRun = (
+  gen: CircleReplyGenerationDeps,
+  deadlineAt: number,
+) => Promise<unknown>;
+
 /**
  * AI 回覆的背景生成（7.2）：送出後生成那一則、打開串詳情時懶補，都在回應送出之後做（25 秒）。
  * 生成關著、或沒有排程器（本機測試）就不做；那一則照樣等著，下次打開串詳情再補。回傳有沒有
@@ -902,6 +961,29 @@ async function herPostsReadOnly(
   return posts;
 }
 
+/**
+ * 新版讀取（PR-3，規格 4.2 第 2 點）：第一頁也只讀抽到的她近 7 個台北日的貼文、不補位（補位改到背景）。
+ * 另外回抽到過幾位，判斷要不要排角色補文。讀不到回 null（同翻頁）。
+ */
+async function herPostsForRead(
+  deps: CircleHandlerDeps,
+  userId: string,
+  since: string,
+): Promise<{ posts: FeedPost[]; drawn: number } | null> {
+  const drawn = await drawnProfileIds(deps.supabase, userId);
+  const posts = drawn === null ? null : await listHerPosts(
+    deps.supabase,
+    [...drawn],
+    since,
+    deps.storagePublicUrlBase,
+  );
+  if (drawn === null || posts === null) {
+    logWarn("practice_circle_her_posts_unavailable", {});
+    return null;
+  }
+  return { posts, drawn: drawn.size };
+}
+
 // ── 主進入點 ───────────────────────────────────────────────────────────────
 
 export interface CircleRequest {
@@ -922,13 +1004,9 @@ export async function handlePracticeCircle(
 ): Promise<CircleHandlerResult> {
   const timer = newCircleTimer();
   const result = await dispatchCircle(args, timer);
-  // 動態與串詳情每個請求記一行計時（錯誤與提早回的也記）；其他 mode 不記。寫不出來不影響回應
-  // （logCircleTiming 自己接住，P2-1）。
-  const timed: CircleTimedMode | null = args.mode === "practice_circle_feed"
-    ? "feed"
-    : args.mode === "practice_circle_thread"
-    ? "thread"
-    : null;
+  // 動態與串詳情（含兩個純讀取的 mode）每個請求記一行計時（錯誤與提早回的也記）；其他 mode 不記。
+  // 寫不出來不影響回應（logCircleTiming 自己接住，P2-1）。
+  const timed = timedModeOf(args.mode);
   if (timed !== null) {
     logCircleTiming({
       timer,
@@ -940,16 +1018,45 @@ export async function handlePracticeCircle(
   return result;
 }
 
+function timedModeOf(mode: CircleMode): CircleTimedMode | null {
+  switch (mode) {
+    case "practice_circle_feed":
+      return "feed";
+    case "practice_circle_thread":
+      return "thread";
+    case "practice_circle_feed_read":
+      return "feed_read";
+    case "practice_circle_thread_read":
+      return "thread_read";
+    default:
+      return null;
+  }
+}
+
 async function dispatchCircle(
   args: CircleRequest,
   timer: CircleTimer,
 ): Promise<CircleHandlerResult> {
   try {
-    if (args.mode === "practice_circle_feed") {
-      return await feed({ ...args, timer });
+    // 動態與串詳情：先看這次怎麼讀（舊流程、帶版本的正式開啟、純讀取）。純讀取的 mode 在這裡明確
+    // 處理，不會落到最後的個人頁（規格 4.1）。
+    if (
+      args.mode === "practice_circle_feed" ||
+      args.mode === "practice_circle_feed_read"
+    ) {
+      const plan = readPlanOf(args);
+      return typeof plan === "string"
+        ? await feedEntry({ ...args, timer }, plan)
+        : plan;
     }
-    if (args.mode === "practice_circle_thread") {
-      return await thread({ ...args, timer });
+    if (
+      args.mode === "practice_circle_thread" ||
+      args.mode === "practice_circle_thread_read"
+    ) {
+      const plan = readPlanOf(args);
+      return typeof plan === "string"
+        ? await threadEntry({ ...args, timer }, plan)
+        : plan;
     }
     if (args.mode === "practice_circle_like") return await like(args);
     if (args.mode === "practice_circle_reply") return await reply(args);
@@ -980,6 +1087,498 @@ function featuresOf(deps: CircleHandlerDeps) {
   return deps.reportsEnabled === true
     ? { ...withLikes, reports: true }
     : withLikes;
+}
+
+// ── 新版讀取（「她們的動態」載入優化 PR-3，規格 4.1–4.4）──────────────────────
+
+/** 這個請求怎麼讀：舊流程（沒帶版本）、帶版本的正式開啟、純讀取。 */
+type CircleReadPlan = "legacy" | "open" | "pure";
+
+/**
+ * - 純讀取的 mode：新版讀取的開關關著時回 400 `invalid_mode`（第二道防線：handler 在開關關著時不會送
+ *   進來，走原本的驗證，回一樣的錯誤）；`readVersion` 不是整數 2 時回 400 `invalid_read_version`，不改走
+ *   會生成內容的一般開啟（規格 4.1、9）。
+ * - 動態與串詳情：開關開著、帶 `readVersion: 2` 才是新版；沒帶版本（舊 App）、帶別的值或開關關著都照
+ *   舊流程，回應逐位元組不變。
+ */
+function readPlanOf(args: {
+  mode: CircleMode;
+  body: Record<string, unknown>;
+  deps: CircleHandlerDeps;
+}): CircleReadPlan | CircleHandlerResult {
+  const versioned = args.body.readVersion === CIRCLE_READ_VERSION;
+  if (isCircleReadMode(args.mode)) {
+    if (args.deps.fastReadEnabled !== true) {
+      return { body: { error: "invalid_mode" }, status: 400 };
+    }
+    return versioned
+      ? "pure"
+      : { body: { error: "invalid_read_version" }, status: 400 };
+  }
+  return args.deps.fastReadEnabled === true && versioned ? "open" : "legacy";
+}
+
+/** 讀的路上用不到她的貼文補位：沒有金鑰、配圖、清理與排程器，走錯分支也不會補、不會生圖。 */
+const CIRCLE_READ_ONLY_MOMENTS: MomentsHandlerDeps = {
+  apiKey: "",
+  callDeepSeek: () => Promise.reject(new Error("practice_circle_read_only")),
+};
+
+/**
+ * 新版讀取的「讀」只拿查詢要的依賴（規格 4.2 第 5 點、4.4 最後一點）。每個欄位都在這裡明寫要不要（新增
+ * 欄位時這裡不寫就編譯不過）：全域生成、她的貼文補位（連同配圖、清理與它們的排程）一律拿掉；AI 回覆
+ * 的懶補只有正式開啟單篇時留著（`replyFill`，同舊流程在回應之後的背景做）。補生成由呼叫端讀完之後
+ * 另外排進背景（`scheduleFeedJob`、`scheduleThreadJob`）。
+ */
+function readDepsOf(
+  deps: CircleHandlerDeps,
+  opts: { replyFill: boolean },
+): CircleHandlerDeps {
+  const read: {
+    [K in keyof Required<CircleHandlerDeps>]: CircleHandlerDeps[K];
+  } = {
+    supabase: deps.supabase,
+    moments: {
+      deps: CIRCLE_READ_ONLY_MOMENTS,
+      isTestAccount: deps.moments.isTestAccount,
+    },
+    generation: null,
+    config: deps.config,
+    likesEnabled: deps.likesEnabled,
+    repliesEnabled: deps.repliesEnabled,
+    reportsEnabled: deps.reportsEnabled,
+    dmQuoteEnabled: deps.dmQuoteEnabled,
+    replyGeneration: opts.replyFill ? deps.replyGeneration : null,
+    fastReadEnabled: deps.fastReadEnabled,
+    feedCacheEnabled: deps.feedCacheEnabled,
+    feedPrefetchEnabled: deps.feedPrefetchEnabled,
+    waitUntil: opts.replyFill ? deps.waitUntil : undefined,
+    storagePublicUrlBase: deps.storagePublicUrlBase,
+    requestDeadlineMs: undefined,
+    backgroundDeadlineMs: opts.replyFill
+      ? deps.backgroundDeadlineMs
+      : undefined,
+    likesReadDeadlineMs: deps.likesReadDeadlineMs,
+    muteReadDeadlineMs: deps.muteReadDeadlineMs,
+    personalReadDeadlineMs: deps.personalReadDeadlineMs,
+  };
+  return read;
+}
+
+/**
+ * 新版讀取的回應（規格 4.1）：原本的格式不變，`features` 多 `feedCache`、`feedPrefetch` 兩個開關，最外層
+ * 多 `readVersion` 與（有排背景補文時才有的）`refreshAfterMs`。只包 200；錯誤照原樣回。
+ */
+function v2Result(
+  deps: CircleHandlerDeps,
+  result: CircleHandlerResult,
+  refreshAfterMs: number | null,
+): CircleHandlerResult {
+  if (result.status !== 200) {
+    return { body: result.body, status: result.status };
+  }
+  const body = result.body as Record<string, unknown>;
+  return {
+    body: {
+      ...body,
+      features: {
+        ...(body.features as Record<string, unknown>),
+        feedCache: deps.feedCacheEnabled === true,
+        feedPrefetch: deps.feedPrefetchEnabled === true,
+      },
+      readVersion: CIRCLE_READ_VERSION,
+      ...(refreshAfterMs !== null ? { refreshAfterMs } : {}),
+    },
+    status: 200,
+  };
+}
+
+function clampRefresh(ms: number): number {
+  return Math.min(
+    CIRCLE_REFRESH_MAX_MS,
+    Math.max(CIRCLE_REFRESH_MIN_MS, Math.round(ms)),
+  );
+}
+
+/**
+ * 單篇還在等第一波留言（`pending`）、已經排進背景補串時，大約多久補完（規格 4.1）：認領那一串前要剩的
+ * 時間（生成＋每則＋要審稿的再加審稿，同 `fillCircleThreads`）多留 1 秒。熱度 0、2 則是 4,600；熱度 2、
+ * 6 則是 8,800；爆文 16 則是 11,800。只用記憶體裡有的資料，不多查資料庫。
+ */
+export function circleThreadRefreshAfterMs(target: CircleThreadTarget): number {
+  const heat = circleThreadHeat(target);
+  return clampRefresh(
+    circleRequiredMs(CIRCLE_TIME_BUDGET, {
+      comments: circleThreadWaveSize(target, heat, 0),
+      needsReview: circleThreadNeedsReview(heat),
+    }) + CIRCLE_REFRESH_MARGIN_MS,
+  );
+}
+
+/**
+ * 動態第一頁是空的、已經排進背景補文時（規格 4.1）：生活圈貼文（以要審稿的算）是 3,000＋3,000＋1,000＝
+ * 7,000，角色補文是她的補位死線 8,000＋1,000＝9,000，兩種都排取大的。都沒排回 null。
+ */
+export function circleFeedRefreshAfterMs(
+  opts: { posts: boolean; her: boolean },
+): number | null {
+  const waits = [
+    ...(opts.posts
+      ? [circleRequiredMs(CIRCLE_TIME_BUDGET, { needsReview: true })]
+      : []),
+    ...(opts.her ? [MOMENT_FILL_DEADLINE_MS] : []),
+  ];
+  return waits.length > 0
+    ? clampRefresh(Math.max(...waits) + CIRCLE_REFRESH_MARGIN_MS)
+    : null;
+}
+
+/**
+ * 新版讀取的背景工作（規格 4.4）：先確定排得進背景（有排程器、排進去沒有丟例外）才開始做；排不進就不
+ * 做、記一筆，不退回請求內同步等。工作自己接住錯誤：背景失敗不改已經送出的回應。回傳有沒有排進去。
+ */
+function scheduleCircleJob(
+  deps: CircleHandlerDeps,
+  job: "feed" | "thread",
+  work: () => Promise<void>,
+): boolean {
+  const schedule = backgroundScheduler(deps);
+  if (!schedule) {
+    logWarn("practice_circle_background_unavailable", { job });
+    return false;
+  }
+  let done: () => void = () => {};
+  const task = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  try {
+    schedule(task);
+  } catch (e) {
+    logWarn("practice_circle_background_schedule_failed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+    return false;
+  }
+  // 排進去了才開始做（下一個 microtask）。
+  Promise.resolve().then(work).catch((e) => {
+    warnInBackground("practice_circle_background_job_failed", {
+      job,
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }).finally(done);
+  return true;
+}
+
+/**
+ * 背景工作裡記一筆警告：寫不出來（`console.warn` 丟例外）就算了，不讓背景工作留下沒接住的拒絕
+ * （#214 主審第 1 輪 P2，同 `circle_timing.ts` 的 `timingLogFailed`）。
+ */
+function warnInBackground(event: string, data: Record<string, unknown>): void {
+  try {
+    logWarn(event, data);
+  } catch {
+    // 只是記錄：寫不出來也不影響背景工作。
+  }
+}
+
+/** 背景裡的一步：丟例外只記一筆、回 undefined，不擋同一個工作裡的其他步。 */
+async function jobStep<T>(
+  step: "herFill" | "postFill" | "threadFill" | "threadFill2",
+  work: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await work();
+  } catch (e) {
+    warnInBackground("practice_circle_background_step_failed", {
+      step,
+      error: e instanceof Error ? e.message : String(e),
+    });
+    return undefined;
+  }
+}
+
+/**
+ * 角色補文：沿用 `practice_moments`（時段、保底、使用量限制、配圖接手、清理與測試帳號的判斷都不變；
+ * 配圖與清理也在它自己的背景排程裡），回的貼文不用，下一次讀取才看得到。
+ */
+async function herFill(
+  deps: CircleHandlerDeps,
+  userId: string,
+  now: Date,
+): Promise<CircleHerFillCounts> {
+  const result = await handlePracticeMoments({
+    supabase: deps.supabase,
+    userId,
+    now,
+    isTestAccount: deps.moments.isTestAccount,
+    deps: deps.moments.deps,
+  });
+  if (result.status !== 200) {
+    logWarn("practice_circle_moments_unavailable", { status: result.status });
+  }
+  const body = result.body as
+    | { generatedCount?: unknown; pendingCount?: unknown }
+    | null;
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value >= 0
+      ? value
+      : 0;
+  return {
+    status: result.status,
+    generated: count(body?.generatedCount),
+    pending: count(body?.pendingCount),
+  };
+}
+
+/** 正式開啟動態要排進背景的工作。 */
+interface CircleFeedJob {
+  /** 她的貼文補位：沒有篩話題的第一頁、抽到過她（同舊流程第一頁的 `herPostsWithFill`）。 */
+  herFill: boolean;
+  /** 生活圈貼文的補生成：「為你推薦」（同舊流程，翻頁也補）。全域生成關著時不補。 */
+  postFill: boolean;
+  /** 這一頁的串。全域生成關著時不補。 */
+  targets: readonly CircleThreadTarget[];
+}
+
+/**
+ * 正式開啟動態的背景工作（規格 4.4）：工作、上限、順序與時間分配都跟舊流程一樣，只是改到回應之後。
+ * 第一段（`requestDeadlineMs`，8 秒）角色補文與生活圈貼文平行，這一頁的串排在生活圈貼文之後（最多 4 串）；
+ * 第二段（`backgroundDeadlineMs`，25 秒）再補最多 4 串，同舊流程的背景補串，沒有超支才做。三批生成共用
+ * 一個停止狀態。做完記一行計時（跟請求同一個請求碼）。回傳有沒有排進背景。
+ */
+function scheduleFeedJob(
+  deps: CircleHandlerDeps,
+  opts: { userId: string; now: Date; job: CircleFeedJob; rid: string },
+): boolean {
+  const { userId, now, job } = opts;
+  const generation = deps.generation;
+  const postFill = job.postFill && generation !== null;
+  const targets = generation !== null ? job.targets : [];
+  if (!job.herFill && !postFill && targets.length === 0) return false;
+  const timer = newCircleTimer({ rid: opts.rid });
+  return scheduleCircleJob(deps, "feed", async () => {
+    const stop = newCircleStop();
+    const deadlineAt = Date.now() +
+      (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS);
+    const [her, first] = await Promise.all([
+      job.herFill
+        ? jobStep(
+          "herFill",
+          () => timer.time("herFill", () => herFill(deps, userId, now)),
+        )
+        : Promise.resolve(undefined),
+      (async () => {
+        const posts = postFill && generation
+          ? await jobStep("postFill", () =>
+            timer.time(
+              "postFill",
+              () =>
+                fillCirclePosts({ deps: generation, now, deadlineAt, stop }),
+            ))
+          : undefined;
+        const threads = generation && targets.length > 0
+          ? await jobStep(
+            "threadFill",
+            () =>
+              timer.time("threadFill", () =>
+                fillCircleThreads({
+                  deps: generation,
+                  targets,
+                  now,
+                  deadlineAt,
+                  stop,
+                })),
+          )
+          : undefined;
+        return { posts, threads };
+      })(),
+    ]);
+    const threads2 = generation && targets.length > 0 && !stop.blown
+      ? await jobStep(
+        "threadFill2",
+        () =>
+          timer.time("threadFill2", () =>
+            fillCircleThreads({
+              deps: generation,
+              targets,
+              now,
+              deadlineAt: Date.now() +
+                (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS),
+              stop,
+            })),
+      )
+      : undefined;
+    logCircleJobTiming({
+      timer,
+      mode: "feed",
+      targets: targets.length,
+      her,
+      posts: first.posts,
+      threads: first.threads,
+      threads2,
+      fuseBlown: stop.blown ||
+        anyFuseBlown(first.posts, first.threads, threads2),
+    });
+  });
+}
+
+/**
+ * 正式開啟單篇的背景補串（規格 4.4）：只傳這一篇，自然最多 1 串，直接給 25 秒（`backgroundDeadlineMs`）。
+ * 有 AI 回覆要懶補時排在同一個工作裡、補串做完之後（`replyFill`，#214 主審第 1 輪 P1）：兩邊查的是同一份
+ * 每日帳本，同時跑會一起看到「還有預算」而多叫一次模型；舊流程也是請求內補完串、記了帳才排懶補。
+ * 懶補自己再給 25 秒。補串那一步出錯就不補回覆（帳不一定記到了），下次打開再補。回傳有沒有排進背景。
+ */
+function scheduleThreadJob(
+  deps: CircleHandlerDeps,
+  opts: {
+    target: CircleThreadTarget;
+    now: Date;
+    rid: string;
+    replyFill: CircleReplyRun | null;
+  },
+): boolean {
+  const generation = deps.generation;
+  if (!generation) return false;
+  const timer = newCircleTimer({ rid: opts.rid });
+  return scheduleCircleJob(deps, "thread", async () => {
+    const stop = newCircleStop();
+    const threads = await jobStep(
+      "threadFill",
+      () =>
+        timer.time("threadFill", () =>
+          fillCircleThreads({
+            deps: generation,
+            targets: [opts.target],
+            now: opts.now,
+            deadlineAt: Date.now() +
+              (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS),
+            stop,
+          })),
+    );
+    logCircleJobTiming({
+      timer,
+      mode: "thread",
+      targets: 1,
+      threads,
+      fuseBlown: stop.blown || anyFuseBlown(threads),
+    });
+    const gen = deps.replyGeneration;
+    if (opts.replyFill === null || !gen || threads === undefined) return;
+    try {
+      const deadlineAt = (gen.now ?? Date.now)() +
+        (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS);
+      await opts.replyFill(gen, deadlineAt);
+    } catch (e) {
+      warnInBackground("practice_circle_reply_gen_failed", {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  });
+}
+
+function anyFuseBlown(
+  ...reports: ReadonlyArray<CircleGenerationReport | undefined>
+): boolean {
+  return reports.some((report) => report?.fuseBlown === true);
+}
+
+type CircleReadArgs = CircleRequest & { timer: CircleTimer };
+
+/**
+ * 動態（規格 4.2）：舊流程照舊。新版先用只有查詢的依賴讀已經寫好的內容（她的貼文第一頁也不補位）；
+ * 正式開啟再把同樣的工作排進背景，第一頁確實是空的、排了補文時帶補查的等待。純讀取只讀。
+ */
+async function feedEntry(
+  args: CircleReadArgs,
+  plan: CircleReadPlan,
+): Promise<CircleHandlerResult> {
+  if (plan === "legacy") {
+    const legacy = await feed(args);
+    return { body: legacy.body, status: legacy.status };
+  }
+  const { deps, timer } = args;
+  timer.note({ readVersion: CIRCLE_READ_VERSION });
+  const outcome = await feed({
+    ...args,
+    deps: readDepsOf(deps, { replyFill: false }),
+    readOnly: true,
+  });
+  if (outcome.status !== 200 || !outcome.read || plan === "pure") {
+    return v2Result(deps, outcome, null);
+  }
+  const { tab, cursor, topic } = parseFeedRequest(args.body);
+  const generation = deps.generation;
+  const job: CircleFeedJob = {
+    herFill: topic === null && cursor === null && (outcome.read.drawn ?? 0) > 0,
+    postFill: tab === "for_you" && generation !== null,
+    targets: generation ? outcome.read.page.map(threadTarget) : [],
+  };
+  const background = scheduleFeedJob(deps, {
+    userId: args.userId,
+    now: args.now,
+    job,
+    rid: timer.rid,
+  });
+  timer.note({ background });
+  // 第 5 節：第一頁確實沒有內容（沒有可顯示的、沒有下一頁、也不是全部被靜音）而且排了補文，才帶補查
+  // 的等待。篩了話題或「追蹤中」還沒抽到她（沒排角色補文）時不帶。
+  const page = outcome.body as { items: unknown[]; nextCursor: unknown };
+  const refreshAfterMs = background && cursor === null && topic === null &&
+      page.items.length === 0 && page.nextCursor === null &&
+      !outcome.read.anyVisible
+    ? circleFeedRefreshAfterMs({ posts: job.postFill, her: job.herFill })
+    : null;
+  if (refreshAfterMs !== null) timer.note({ refreshAfterMs });
+  return v2Result(deps, outcome, refreshAfterMs);
+}
+
+/**
+ * 串詳情（規格 4.3）：舊流程照舊。新版先用只有查詢的依賴讀；正式開啟再把這一篇的補串排進背景（只限
+ * 7 天內，同舊流程），還在等第一波留言時帶補查的等待。AI 回覆的懶補只在正式開啟時排（同舊流程）。純讀取
+ * 只讀，連 AI 回覆的懶補都不排。
+ */
+async function threadEntry(
+  args: CircleReadArgs,
+  plan: CircleReadPlan,
+): Promise<CircleHandlerResult> {
+  if (plan === "legacy") {
+    const legacy = await thread(args);
+    return { body: legacy.body, status: legacy.status };
+  }
+  const { deps, timer, now } = args;
+  timer.note({ readVersion: CIRCLE_READ_VERSION });
+  const outcome = await thread({
+    ...args,
+    deps: readDepsOf(deps, { replyFill: plan === "open" }),
+    deferReplyFill: true,
+  });
+  if (outcome.status !== 200 || !outcome.post || plan === "pure") {
+    return v2Result(deps, outcome, null);
+  }
+  const post = outcome.post;
+  const target = threadTarget(post);
+  const replyFill = outcome.replyFill ?? null;
+  let background = false;
+  if (deps.generation && post.postDate >= windowStart(now)) {
+    // AI 回覆的懶補排在同一個背景工作裡、這一篇的補串之後（#214 主審第 1 輪 P1）。
+    background = scheduleThreadJob(deps, {
+      target,
+      now,
+      rid: timer.rid,
+      replyFill,
+    });
+    if (replyFill !== null) timer.note({ replyFill: background });
+  } else if (replyFill !== null) {
+    // 全域生成關著：沒有補串，懶補照舊流程自己排。
+    timer.note({ replyFill: scheduleReplyGeneration(deps, replyFill) });
+  }
+  timer.note({ background });
+  const item = (outcome.body as { post: FeedItem }).post;
+  const refreshAfterMs = background && item.thread.status === "pending"
+    ? circleThreadRefreshAfterMs(target)
+    : null;
+  if (refreshAfterMs !== null) timer.note({ refreshAfterMs });
+  return v2Result(deps, outcome, refreshAfterMs);
 }
 
 /** 使用者狀態裡這次要用的部分（`readUserState`）。 */
@@ -1160,17 +1759,46 @@ async function markLiked(
   }
 }
 
+/** 動態請求的分頁、游標與話題（話題只在「為你推薦」有用）。 */
+function parseFeedRequest(body: Record<string, unknown>): {
+  tab: CircleFeedTab;
+  cursor: CircleCursor | null;
+  topic: CircleDomainCode | null;
+} {
+  const tab: CircleFeedTab = body.tab === "following" ? "following" : "for_you";
+  const cursor = decodeCircleCursor(body.cursor);
+  const topic = tab === "for_you" ? parseCircleTopic(body.topic) : null;
+  return { tab, cursor, topic };
+}
+
+/**
+ * 動態的結果。`read` 只有新版讀取（`readOnly`）才有，是排背景與判斷補查要用的，不在回應裡：這一頁的
+ * 貼文、抽到過幾位她（篩了話題、沒讀時是 null），以及範圍內有沒有看得到的貼文（不算靜音；分辨「真的
+ * 沒有內容」與「全部靜音了」）。
+ */
+interface CircleFeedOutcome extends CircleHandlerResult {
+  read?: {
+    page: readonly FeedPost[];
+    drawn: number | null;
+    anyVisible: boolean;
+  };
+}
+
 async function feed(args: {
   body: Record<string, unknown>;
   userId: string;
   now: Date;
   deps: CircleHandlerDeps;
   timer: CircleTimer;
-}): Promise<CircleHandlerResult> {
+  /**
+   * 新版讀取（PR-3）：她的貼文第一頁也只讀、不補位，並回 `read`。呼叫端給的 `deps` 是只有查詢的那一份
+   * （`readDepsOf`），補生成由呼叫端讀完之後另外排進背景。
+   */
+  readOnly?: boolean;
+}): Promise<CircleFeedOutcome> {
   const { body, userId, now, deps, timer } = args;
-  const tab: CircleFeedTab = body.tab === "following" ? "following" : "for_you";
-  const cursor = decodeCircleCursor(body.cursor);
-  const topic = tab === "for_you" ? parseCircleTopic(body.topic) : null;
+  const readOnly = args.readOnly === true;
+  const { tab, cursor, topic } = parseFeedRequest(body);
   timer.note({
     tab,
     page: cursor === null ? "first" : "more",
@@ -1193,6 +1821,8 @@ async function feed(args: {
   // 計時器收的是工作函式（先讀開始時間再啟動；載入優化 PR-2 主審第 1 輪 P2-2）：閉包裡用 const
   // 才留得住「有生成」的判斷。
   const generation = deps.generation;
+  // 新版讀取：抽到過幾位她（`herPostsForRead` 讀到才有）。
+  const her = { drawn: null as number | null };
   const [herSource, postFill, state, interactions] = await timer.time(
     "phase1",
     () =>
@@ -1200,7 +1830,12 @@ async function feed(args: {
         topic !== null ? Promise.resolve([] as FeedPost[]) : timer.time(
           "herPosts",
           () =>
-            cursor === null
+            readOnly
+              ? herPostsForRead(deps, userId, since).then((read) => {
+                her.drawn = read?.drawn ?? null;
+                return read?.posts ?? null;
+              })
+              : cursor === null
               ? herPostsWithFill(deps, userId, now)
               : herPostsReadOnly(deps, userId, since),
         ),
@@ -1246,6 +1881,9 @@ async function feed(args: {
         serverNow: now.toISOString(),
       },
       status: 200,
+      ...(readOnly
+        ? { read: { page: [], drawn: her.drawn, anyVisible: false } }
+        : {}),
     };
   }
   const herPosts = herSource.filter((p) =>
@@ -1394,6 +2032,15 @@ async function feed(args: {
       serverNow: now.toISOString(),
     },
     status: 200,
+    ...(readOnly
+      ? {
+        read: {
+          page,
+          drawn: her.drawn,
+          anyVisible: pool.some((p) => isVisiblePost(p, deps.config)),
+        },
+      }
+      : {}),
   };
 }
 
@@ -1533,13 +2180,27 @@ async function findPost(
   return post && isVisiblePost(post, deps.config) ? post : null;
 }
 
+/**
+ * 串詳情的結果。`post` 是找到的那一篇，`replyFill` 是交回呼叫端的 AI 回覆懶補（`deferReplyFill` 時才有）；
+ * 都是新版讀取排背景要用的，不在回應裡。
+ */
+interface CircleThreadOutcome extends CircleHandlerResult {
+  post?: FeedPost;
+  replyFill?: CircleReplyRun;
+}
+
 async function thread(args: {
   body: Record<string, unknown>;
   userId: string;
   now: Date;
   deps: CircleHandlerDeps;
   timer: CircleTimer;
-}): Promise<CircleHandlerResult> {
+  /**
+   * 新版正式開啟（PR-3）：AI 回覆的懶補不在這裡排，交回呼叫端（`replyFill`），排在這一篇的補串之後
+   * （#214 主審第 1 輪 P1）。
+   */
+  deferReplyFill?: boolean;
+}): Promise<CircleThreadOutcome> {
   const { body, userId, now, deps, timer } = args;
   if (typeof body.postKey !== "string" || !circleAuthorOfKey(body.postKey)) {
     return { body: { error: "invalid_post_key" }, status: 400 };
@@ -1658,6 +2319,7 @@ async function thread(args: {
     : null;
   // 懶補（7.2）：這一串還在等的 AI 回覆，回應送出之後在背景補；下次打開才看得到。只補 7 天內的
   // 貼文（M3：快到期的分支不會再有寫入，預審 P3-1）；過了的照樣讀得到，那一則就是沒有回。
+  let deferredReplyFill: CircleReplyRun | undefined;
   if (
     deps.replyGeneration && branchRows &&
     post.postDate >= windowStart(now) &&
@@ -1671,17 +2333,19 @@ async function thread(args: {
       comments: allComments,
       branch: branchRows,
     });
-    const replyFill = scheduleReplyGeneration(
-      deps,
-      (gen, deadlineAt) =>
-        fillCircleAiReplies({
-          deps: gen,
-          userId,
-          thread: replyThread,
-          deadlineAt,
-        }),
-    );
-    timer.note({ replyFill });
+    const run: CircleReplyRun = (gen, deadlineAt) =>
+      fillCircleAiReplies({
+        deps: gen,
+        userId,
+        thread: replyThread,
+        deadlineAt,
+      });
+    if (args.deferReplyFill === true) {
+      deferredReplyFill = run;
+    } else {
+      const replyFill = scheduleReplyGeneration(deps, run);
+      timer.note({ replyFill });
+    }
   }
   await timer.time(
     "likes",
@@ -1714,6 +2378,8 @@ async function thread(args: {
       serverNow: now.toISOString(),
     },
     status: 200,
+    post,
+    ...(deferredReplyFill ? { replyFill: deferredReplyFill } : {}),
   };
 }
 
