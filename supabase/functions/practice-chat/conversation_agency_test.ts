@@ -3265,3 +3265,134 @@ Deno.test("#213 主審第 1 輪 P2：「結果沒有」「絕對沒有啊」「�
   assertEquals(asked.unresolved, 0);
   assertEquals(asked.applied, false);
 });
+
+// #213 主審第 2 輪（Codex，審 `942193b`，`APPROVED_WITH_RISK`）列的殘餘風險：省略
+// 「有」的否認句——「沒」前面是「真」或否認常用的副詞——仍被判成問句。第 2 輪列
+// 的三句（那倒沒、還真沒啊、真沒啊）與同類副詞一起擋掉；真的「V沒」問句照舊。
+const MEI_ADVERB_DENIALS = [
+  "那倒沒",
+  "這倒沒",
+  "那倒沒，我先忙了",
+  "還真沒",
+  "還真沒啊",
+  "真沒啊",
+  "真沒",
+  "果真沒",
+  "確實沒",
+  "壓根沒",
+  "似乎沒",
+  "實在沒",
+  "本來沒",
+  "原本沒",
+  "居然沒",
+  "竟然沒",
+  "果然沒",
+  "反而沒",
+  "反倒沒",
+  "肯定沒",
+  "一定沒",
+  "明明沒",
+  "好險沒",
+  "倒是沒",
+  "倒也沒",
+  "根本沒",
+];
+const MEI_TAG_QUESTIONS = [
+  "你吃飯沒",
+  "下班沒",
+  "到家沒",
+  "起床沒",
+  "妳洗澡沒啊",
+  "吃飯沒😂",
+  "妳到家沒～",
+  "我剛下班 妳下班沒",
+  "你垃圾倒了沒",
+  "垃圾倒了沒",
+  "你看過沒",
+  "你睡了沒",
+  "你出門沒～",
+  "你想到沒",
+  "你收到沒",
+  "作業寫完沒",
+  "你問了沒",
+  "你醒了沒",
+  "飯煮好了沒",
+  "你真的吃飯了沒",
+  "你認真想過沒",
+  "到沒",
+];
+
+Deno.test("#213 主審第 2 輪殘餘風險：「那倒沒」「還真沒啊」「真沒啊」這類省略「有」的否認句兩側都不算問句；真的「V沒」問句照舊", () => {
+  for (const text of MEI_ADVERB_DENIALS) {
+    assert(!aiAskedQuestion(text), `她這句不是問句：${text}`);
+    assert(!isQuestionTextTolerant(text), `玩家這句不是問句：${text}`);
+  }
+  for (const text of MEI_TAG_QUESTIONS) {
+    assert(aiAskedQuestion(text), `她這句是問句：${text}`);
+    assert(isQuestionTextTolerant(text), `玩家這句是問句：${text}`);
+  }
+});
+
+Deno.test("#213 主審第 2 輪殘餘風險：三個情境回到 #213 之前的 main（check_out 不重試、hint 不多一行、Game 收尾後維持已讀）", () => {
+  // 1. check_out 回「那倒沒，我先忙了」：合格的收尾句，不重試。
+  const base = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const checkOut: AgencyApplication = {
+    ...base,
+    decision: { ...base.decision, forcedAct: "check_out" },
+  };
+  assertEquals(
+    checkOutStructuralViolation(checkOut, "那倒沒，我先忙了"),
+    false,
+  );
+  // 2. hint：她回「還真沒啊」不是在問，不加「你還沒回答她」。
+  for (const difficulty of ["easy", "normal", "challenge"] as const) {
+    assertEquals(
+      hintAgencyCoachingFor(
+        [
+          u("你好"),
+          a("嗨"),
+          u("韓國"),
+          a("韓國？怎麼突然講這個"),
+          u("妳偷笑齁"),
+          a("還真沒啊"),
+        ],
+        null,
+        { difficulty, isGame: false, profileId: "practice_girl_001" },
+      ).kind,
+      "none",
+      difficulty,
+    );
+  }
+  // 3. Game 已收尾，玩家「真沒啊」：維持已讀，不恢復模型生成。
+  const checkedOut: ConversationAgencyState = {
+    version: 1,
+    lastCoherence: "disconnected",
+    unresolvedCount: 0,
+    priorChallengeIssued: false,
+    lastAgencyAct: null,
+    checkedOut: true,
+    lowValueStreak: 3,
+  };
+  const result = computeAgencyDecision({
+    turns: [
+      u("你好"),
+      a("嗨"),
+      u("韓國"),
+      a("韓國？怎麼突然講這個"),
+      u("東京"),
+      a("你到底在講什麼？"),
+      u("大阪"),
+      a("我先去忙了"),
+      u("真沒啊"),
+    ],
+    situation: "neutral",
+    agencyMode: "on",
+    agencyState: checkedOut,
+    difficulty: "normal",
+    isGame: true,
+    agencyProfile: agencyProfileFor("practice_girl_001"),
+  })!;
+  assertEquals(result.decision.forcedAct, "read_only");
+  assertEquals(result.decision.allowedActSetId, "read_only_v1");
+  assertEquals(result.applied, true);
+});
