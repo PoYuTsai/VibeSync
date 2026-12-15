@@ -1261,12 +1261,24 @@ function scheduleCircleJob(
   }
   // 排進去了才開始做（下一個 microtask）。
   Promise.resolve().then(work).catch((e) => {
-    logWarn("practice_circle_background_job_failed", {
+    warnInBackground("practice_circle_background_job_failed", {
       job,
       error: e instanceof Error ? e.message : String(e),
     });
   }).finally(done);
   return true;
+}
+
+/**
+ * 背景工作裡記一筆警告：寫不出來（`console.warn` 丟例外）就算了，不讓背景工作留下沒接住的拒絕
+ * （#214 主審第 1 輪 P2，同 `circle_timing.ts` 的 `timingLogFailed`）。
+ */
+function warnInBackground(event: string, data: Record<string, unknown>): void {
+  try {
+    logWarn(event, data);
+  } catch {
+    // 只是記錄：寫不出來也不影響背景工作。
+  }
 }
 
 /** 背景裡的一步：丟例外只記一筆、回 undefined，不擋同一個工作裡的其他步。 */
@@ -1277,7 +1289,7 @@ async function jobStep<T>(
   try {
     return await work();
   } catch (e) {
-    logWarn("practice_circle_background_step_failed", {
+    warnInBackground("practice_circle_background_step_failed", {
       step,
       error: e instanceof Error ? e.message : String(e),
     });
@@ -1457,7 +1469,7 @@ function scheduleThreadJob(
         (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS);
       await opts.replyFill(gen, deadlineAt);
     } catch (e) {
-      logWarn("practice_circle_reply_gen_failed", {
+      warnInBackground("practice_circle_reply_gen_failed", {
         error: e instanceof Error ? e.message : String(e),
       });
     }

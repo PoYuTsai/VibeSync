@@ -10531,3 +10531,43 @@ Deno.test("正式開啟單篇（#214 主審第 1 輪 P1）：預算夠時補完�
   assertEquals(failed.replyCalls, 0);
   assertEquals(genCallsOf(failed.calls), [], "沒有讀等著的回覆、也沒有認領");
 });
+
+Deno.test("背景工作裡寫警告也失敗時（#214 主審第 1 輪 P2）：不留下沒接住的拒絕，工作照樣做完、計時照樣記", async () => {
+  const tasks: Promise<void>[] = [];
+  const lines: string[] = [];
+  const log = console.log;
+  const warn = console.warn;
+  try {
+    const res = await call(
+      "practice_circle_feed",
+      { readVersion: 2 },
+      { ...BASIC, generation: true },
+      (supabase) => ({
+        ...FAST,
+        generation: generationDeps(supabase, generationModel(), {
+          now: () => {
+            throw new Error("clock down");
+          },
+        }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    assertEquals(res.status, 200);
+    // 回應送出之後才讓 console.warn 壞掉：背景裡每一步都會丟例外、每一筆警告都寫不出來。
+    console.log = (line: string) => lines.push(String(line));
+    console.warn = () => {
+      throw new Error("warn down");
+    };
+    await drain(tasks);
+    await settle();
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  assertEquals(
+    [job.mode, job.readVersion],
+    ["feed", 2],
+    "工作照樣做完，計時那一行照樣記",
+  );
+});
