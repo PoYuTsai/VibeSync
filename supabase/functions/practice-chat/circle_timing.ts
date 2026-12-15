@@ -6,7 +6,8 @@
 //   `practice_circle_background_timing`，用同一個請求碼對得起來。
 // - 新版讀取（載入優化 PR-3）：兩個純讀取的 mode 也記一行（`feed_read`、`thread_read`）；帶版本的
 //   請求多記 `readVersion` 與有沒有帶補查的等待。正式開啟排進背景的生成做完時記一行
-//   `practice_circle_background_timing`（帶 `readVersion`），角色補文、生活圈貼文與兩段補串分開記。
+//   `practice_circle_background_timing`（帶 `readVersion`），角色補文、生活圈貼文與兩段補串分開記；
+//   第一段寫進了新貼文、重讀了這一頁時，另記重讀的毫秒與多了幾串（#219 第 2 項）。
 // - 只是旁觀：不改回應，也不改任何讀寫的順序、期限與停止狀態。讀時鐘失敗就不記那一段，寫 log
 //   失敗就略過（試著記一行警告），原本工作的結果與例外原封不動（主審第 1 輪 P2-1）。
 // - 不記原文、帳號 ID、貼文鍵、網址與權杖：段名與欄位都是這裡固定的字，生成結果只記代碼與次數
@@ -46,8 +47,10 @@ export type CircleTimingSegment =
   | "branch"
   | "tier"
   | "reads"
-  // 新版讀取排進背景的生成（PR-3）：角色補文、第二段補串（生活圈貼文與第一段補串沿用上面的名字）。
+  // 新版讀取排進背景的生成（PR-3）：角色補文、重讀這一頁、第二段補串（生活圈貼文與第一段補串沿用
+  // 上面的名字）。
   | "herFill"
+  | "reread"
   | "threadFill2";
 
 /** 生成結果：結果代碼 → 次數。 */
@@ -321,13 +324,19 @@ export interface CircleHerFillCounts {
 /**
  * 新版讀取排進背景的生成做完時的那一行（PR-3，同 `practice_circle_background_timing`，多帶
  * `readVersion`）：有做的工作各記一段毫秒與結果。角色補文記狀態碼與筆數，生活圈貼文與兩段補串記
- * 生成結果的代碼與次數。寫不出來就略過，不往外丟，也不影響背景工作。
+ * 生成結果的代碼與次數。重讀了這一頁時多記 `newTargets`（只是串數）。寫不出來就略過，不往外丟，也不
+ * 影響背景工作。
  */
 export function logCircleJobTiming(opts: {
   timer: CircleTimer;
   mode: "feed" | "thread";
   /** 交給背景的串數。 */
   targets: number;
+  /**
+   * 重讀了這一頁時：重讀的這一頁有幾串不在原本那一頁（多半是第一段寫進的新貼文，也可能是別的請求剛寫進的）。
+   * 沒重讀、重讀讀不到都不給。
+   */
+  newTargets?: number;
   /** 沒做的工作不給。 */
   her?: CircleHerFillCounts;
   posts?: CircleGenerationReport;
@@ -342,6 +351,7 @@ export function logCircleJobTiming(opts: {
       mode: opts.mode,
       readVersion: 2,
       targets: opts.targets,
+      ...(opts.newTargets !== undefined ? { newTargets: opts.newTargets } : {}),
       ...(totalMs !== null ? { totalMs } : {}),
       ms: opts.timer.segments(),
       ...(opts.her

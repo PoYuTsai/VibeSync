@@ -1283,7 +1283,7 @@ function warnInBackground(event: string, data: Record<string, unknown>): void {
 
 /** 背景裡的一步：丟例外只記一筆、回 undefined，不擋同一個工作裡的其他步。 */
 async function jobStep<T>(
-  step: "herFill" | "postFill" | "threadFill" | "threadFill2",
+  step: "herFill" | "postFill" | "threadFill" | "reread" | "threadFill2",
   work: () => Promise<T>,
 ): Promise<T | undefined> {
   try {
@@ -1338,13 +1338,38 @@ interface CircleFeedJob {
   postFill: boolean;
   /** 這一頁的串。全域生成關著時不補。 */
   targets: readonly CircleThreadTarget[];
+  /**
+   * 重讀這一頁、拿這一頁的串（同純讀取，只有查詢的依賴）；讀不到回 null。只有沒有游標的第一頁才給：
+   * 新貼文多半比游標新，不在翻頁的那一頁（少數補得晚、時刻比游標早的，下一次正式開啟讀到它那一頁時
+   * 再補）。沒給時兩段都照 `targets`。
+   */
+  reread: (() => Promise<readonly CircleThreadTarget[] | null>) | null;
+}
+
+/** 這次寫進了幾則新貼文：她的補文、生成好的生活圈貼文與發出去的爆文。 */
+function newPostCount(
+  her: CircleHerFillCounts | undefined,
+  posts: CircleGenerationReport | undefined,
+): number {
+  const circle =
+    posts?.outcomes.filter((o) =>
+      o.outcome === "committed" || o.outcome === "viral_published"
+    ).length ?? 0;
+  return (her?.generated ?? 0) + circle;
 }
 
 /**
  * 正式開啟動態的背景工作（規格 4.4）：工作、上限、順序與時間分配都跟舊流程一樣，只是改到回應之後。
- * 第一段（`requestDeadlineMs`，8 秒）角色補文與生活圈貼文平行，這一頁的串排在生活圈貼文之後（最多 4 串）；
+ * 第一段（`requestDeadlineMs`，8 秒）角色補文與生活圈貼文平行，兩個都做完才補這一頁的串（最多 4 串）；
  * 第二段（`backgroundDeadlineMs`，25 秒）再補最多 4 串，同舊流程的背景補串，沒有超支才做。三批生成共用
  * 一個停止狀態。做完記一行計時（跟請求同一個請求碼）。回傳有沒有排進背景。
+ *
+ * 寫進了新貼文時先重讀這一頁（`reread`），兩段的串都從重讀的這一頁挑，跟舊流程一樣：舊流程先補貼文、
+ * 再讀這一頁才挑串，新貼文的第一波在同一次打開補，第一段放不下的長串留給第二段（#219 第 2 項）。只用回應
+ * 前讀的那一頁，新貼文要等下一次正式開啟才補；只有第二段改用重讀的這一頁，新貼文會佔掉第二段、把長串
+ * 擠到下一次（#219 第 2 項預審 P2-1）。量不變：兩段各最多 4 串。重讀讀不到或出錯就照原本那一頁。重讀的
+ * 時間不算在第一段的 8 秒裡（預審第 2 輪 P2）。被新貼文擠出第一頁的舊貼文這次不補，跟舊流程一樣（舊流程
+ * 補完貼文才讀這一頁，它們在第二頁），之後讀到它們那一頁的正式開啟再補。
  */
 function scheduleFeedJob(
   deps: CircleHandlerDeps,
@@ -1360,47 +1385,54 @@ function scheduleFeedJob(
     const stop = newCircleStop();
     const deadlineAt = Date.now() +
       (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS);
-    const [her, first] = await Promise.all([
+    const [her, posts] = await Promise.all([
       job.herFill
         ? jobStep(
           "herFill",
           () => timer.time("herFill", () => herFill(deps, userId, now)),
         )
         : Promise.resolve(undefined),
-      (async () => {
-        const posts = postFill && generation
-          ? await jobStep("postFill", () =>
-            timer.time(
-              "postFill",
-              () =>
-                fillCirclePosts({ deps: generation, now, deadlineAt, stop }),
-            ))
-          : undefined;
-        const threads = generation && targets.length > 0
-          ? await jobStep(
-            "threadFill",
-            () =>
-              timer.time("threadFill", () =>
-                fillCircleThreads({
-                  deps: generation,
-                  targets,
-                  now,
-                  deadlineAt,
-                  stop,
-                })),
-          )
-          : undefined;
-        return { posts, threads };
-      })(),
+      postFill && generation
+        ? jobStep("postFill", () =>
+          timer.time(
+            "postFill",
+            () => fillCirclePosts({ deps: generation, now, deadlineAt, stop }),
+          ))
+        : Promise.resolve(undefined),
     ]);
-    const threads2 = generation && targets.length > 0 && !stop.blown
+    const reread = job.reread;
+    const rereadAt = Date.now();
+    const fresh = generation && reread && !stop.blown &&
+        newPostCount(her, posts) > 0
+      ? await jobStep("reread", () => timer.time("reread", reread))
+      : undefined;
+    // 重讀的時間不算在第一段的 8 秒裡（#219 第 2 項預審第 2 輪 P2）：重讀跟純讀取一樣，連只給畫面用的
+    // 也讀，又排在補串之前；讀得慢時（某項讀取等到期限）第一段就放不下新貼文的短串，新貼文又會佔掉第二段。
+    // 扣掉之後，第一段補串的時間跟沒有重讀時一樣；上限照舊每段 4 串。
+    const threadsDeadlineAt = deadlineAt + (Date.now() - rereadAt);
+    const page = fresh ?? targets;
+    const threads = generation && page.length > 0
+      ? await jobStep(
+        "threadFill",
+        () =>
+          timer.time("threadFill", () =>
+            fillCircleThreads({
+              deps: generation,
+              targets: page,
+              now,
+              deadlineAt: threadsDeadlineAt,
+              stop,
+            })),
+      )
+      : undefined;
+    const threads2 = generation && page.length > 0 && !stop.blown
       ? await jobStep(
         "threadFill2",
         () =>
           timer.time("threadFill2", () =>
             fillCircleThreads({
               deps: generation,
-              targets,
+              targets: page,
               now,
               deadlineAt: Date.now() +
                 (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS),
@@ -1412,12 +1444,18 @@ function scheduleFeedJob(
       timer,
       mode: "feed",
       targets: targets.length,
+      ...(fresh
+        ? {
+          newTargets: fresh.filter((t) =>
+            !targets.some((o) => o.postKey === t.postKey)
+          ).length,
+        }
+        : {}),
       her,
-      posts: first.posts,
-      threads: first.threads,
+      posts,
+      threads,
       threads2,
-      fuseBlown: stop.blown ||
-        anyFuseBlown(first.posts, first.threads, threads2),
+      fuseBlown: stop.blown || anyFuseBlown(posts, threads, threads2),
     });
   });
 }
@@ -1485,6 +1523,24 @@ function anyFuseBlown(
 type CircleReadArgs = CircleRequest & { timer: CircleTimer };
 
 /**
+ * 背景重讀這一頁（`CircleFeedJob.reread`）：跟純讀取用同一份只有查詢的依賴、同一段讀的程式與同一個
+ * `now`，拿這一頁的串；讀不到回 null。這次讀的各段不記 log（另建一個計時器），背景那一行記重讀的毫秒。
+ */
+async function rereadThreadTargets(
+  args: CircleReadArgs,
+): Promise<CircleThreadTarget[] | null> {
+  const outcome = await feed({
+    ...args,
+    deps: readDepsOf(args.deps, { replyFill: false }),
+    timer: newCircleTimer({ rid: args.timer.rid }),
+    readOnly: true,
+  });
+  return outcome.status === 200 && outcome.read
+    ? outcome.read.page.map(threadTarget)
+    : null;
+}
+
+/**
  * 動態（規格 4.2）：舊流程照舊。新版先用只有查詢的依賴讀已經寫好的內容（她的貼文第一頁也不補位）；
  * 正式開啟再把同樣的工作排進背景，第一頁確實是空的、排了補文時帶補查的等待。純讀取只讀。
  */
@@ -1512,6 +1568,9 @@ async function feedEntry(
     herFill: topic === null && cursor === null && (outcome.read.drawn ?? 0) > 0,
     postFill: tab === "for_you" && generation !== null,
     targets: generation ? outcome.read.page.map(threadTarget) : [],
+    reread: generation && cursor === null
+      ? () => rereadThreadTargets(args)
+      : null,
   };
   const background = scheduleFeedJob(deps, {
     userId: args.userId,

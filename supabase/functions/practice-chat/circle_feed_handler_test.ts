@@ -183,6 +183,11 @@ interface FakeOptions {
    * 好幾個請求同時讀到「還沒有人補」；只有認領本身是原子的。
    */
   staleThreadReads?: boolean;
+  /**
+   * #219 第 2 項：commit 進去的生活圈貼文與她的貼文，之後的 list_practice_circle_posts、
+   * list_practice_moment_posts 讀得到（背景補完貼文之後重讀這一頁）。要配 `generation`、`momentsClaim`。
+   */
+  commitsVisible?: boolean;
 }
 
 /**
@@ -316,6 +321,15 @@ function fakeSupabase(options: FakeOptions) {
   /** `claimOnce`：認領過的波（貼文鍵#波次 → 熱度），與 commit 進去的留言列。 */
   const claimedWaves = new Map<string, number>();
   const committedThreads: Row[] = [];
+  /** `commitsVisible`：認領時帶的欄位（貼文鍵 → 參數），與 commit 之後讀得到的貼文列。 */
+  const reservedPosts = new Map<string, Row>();
+  const reservedSlots = new Map<string, Row>();
+  const committedPosts: Row[] = [];
+  const committedHerPosts: Row[] = [];
+  const postKeyOf = (p: Row) =>
+    `c:${p.p_author_id}:${p.p_post_date}:${p.p_slot}`;
+  const slotKeyOf = (p: Row) =>
+    `${p.p_profile_id}:${p.p_post_date}:${p.p_slot}`;
   const client = {
     from(table: string) {
       return {
@@ -358,7 +372,7 @@ function fakeSupabase(options: FakeOptions) {
       let data: unknown = [];
       if (fn === "list_practice_moment_posts") {
         const ids = params.p_profile_ids as string[];
-        data = (options.herPosts ?? []).filter((r) =>
+        data = [...(options.herPosts ?? []), ...committedHerPosts].filter((r) =>
           ids.includes(String(r.profile_id)) &&
           String(r.post_date) >= String(params.p_since)
         );
@@ -369,7 +383,9 @@ function fakeSupabase(options: FakeOptions) {
         if (options.authorPostsError && params.p_author_id !== null) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
         }
-        let rows = (options.circlePosts ?? []).filter((r) =>
+        let rows = [...(options.circlePosts ?? []), ...committedPosts].filter((
+          r,
+        ) =>
           String(r.post_date) >= String(params.p_since) &&
           String(r.posted_at) <= String(params.p_until) &&
           (params.p_topic === null || r.topic_tag === params.p_topic) &&
@@ -554,8 +570,26 @@ function fakeSupabase(options: FakeOptions) {
       } else if (
         options.momentsClaim && fn === "reserve_practice_moment_slot"
       ) {
+        if (options.commitsVisible) {
+          reservedSlots.set(slotKeyOf(params), params);
+        }
         data = [{ claimed: true, token: params.p_generation_token }];
       } else if (options.momentsClaim && fn === "commit_practice_moment_post") {
+        const reserved = reservedSlots.get(slotKeyOf(params));
+        if (options.commitsVisible && reserved) {
+          committedHerPosts.push({
+            profile_id: params.p_profile_id,
+            post_date: params.p_post_date,
+            slot: params.p_slot,
+            day_part: reserved.p_day_part,
+            theme_id: reserved.p_theme_id,
+            body: params.p_body,
+            image_id: params.p_image_id ?? null,
+            image_status: null,
+            image_path: null,
+            created_at: NOW.toISOString(),
+          });
+        }
         data = [{ committed: true }];
       } else if (
         options.generation && options.claimOnce &&
@@ -585,6 +619,32 @@ function fakeSupabase(options: FakeOptions) {
         );
         data = [{ committed: true }];
       } else if (options.generation) {
+        if (options.commitsVisible && fn === "reserve_practice_circle_post") {
+          reservedPosts.set(postKeyOf(params), params);
+        }
+        const reservedPost = reservedPosts.get(postKeyOf(params));
+        if (
+          options.commitsVisible && fn === "commit_practice_circle_post" &&
+          reservedPost
+        ) {
+          committedPosts.push({
+            post_key: postKeyOf(params),
+            author_id: reservedPost.p_author_id,
+            post_date: reservedPost.p_post_date,
+            slot: reservedPost.p_slot,
+            posted_at: reservedPost.p_posted_at,
+            day_part: reservedPost.p_day_part,
+            topic_tag: reservedPost.p_topic_tag,
+            post_type_id: reservedPost.p_post_type_id,
+            format: reservedPost.p_format,
+            tone: reservedPost.p_tone,
+            risk_tier: reservedPost.p_risk_tier,
+            story_id: reservedPost.p_story_id,
+            event_id: reservedPost.p_event_id,
+            body: params.p_body,
+            image_id: params.p_image_id ?? null,
+          });
+        }
         if (fn.startsWith("reserve_practice_circle_")) {
           data = [{
             claimed: true,
@@ -7364,8 +7424,9 @@ const TIMING_SEGMENTS = new Set([
   "branch",
   "tier",
   "reads",
-  // 新版讀取排進背景的生成（PR-3）：角色補文、第二段補串。
+  // 新版讀取排進背景的生成（PR-3）：角色補文、重讀這一頁（#219 第 2 項）、第二段補串。
   "herFill",
+  "reread",
   "threadFill2",
 ]);
 
@@ -8130,10 +8191,11 @@ const V2_TIMING_KEYS = new Set([
   "readVersion",
   "refreshAfterMs",
 ]);
-/** 新版讀取排進背景的生成做完時的那一行。 */
+/** 新版讀取排進背景的生成做完時的那一行（重讀了這一頁時多 `newTargets`，#219 第 2 項）。 */
 const JOB_TIMING_KEYS = new Set([
   ...BACKGROUND_TIMING_KEYS,
   "readVersion",
+  "newTargets",
   "ms",
   "herGen",
   "postGen",
@@ -9780,6 +9842,492 @@ Deno.test("正式開啟動態的背景補串（B08）：第一段就超支時不
   assert(threadCalls.every((c) => c.args.timeoutMs <= 8_000), "都是第一段的");
 });
 
+/** 這次寫進去的貼文鍵：生活圈貼文（`c:`）與她的貼文（`g:`）。 */
+function committedPostKeys(
+  calls: Array<{ fn: string; params: Row }>,
+): string[] {
+  return [
+    ...calls.filter((c) => c.fn === "commit_practice_circle_post").map((c) =>
+      `c:${c.params.p_author_id}:${c.params.p_post_date}:${c.params.p_slot}`
+    ),
+    ...calls.filter((c) => c.fn === "commit_practice_moment_post").map((c) =>
+      `g:${c.params.p_profile_id}:${c.params.p_post_date}:${c.params.p_slot}`
+    ),
+  ];
+}
+
+/** 認領到的串的貼文鍵（每一波一筆）。 */
+function reservedThreadKeys(
+  calls: Array<{ fn: string; params: Row }>,
+): string[] {
+  return calls.filter((c) => c.fn === "reserve_practice_circle_thread").map((
+    c,
+  ) => String(c.params.p_post_key));
+}
+
+Deno.test("正式開啟動態（#219 第 2 項）：寫進了新貼文時先重讀這一頁，兩段的串都從重讀的這一頁挑——每則新貼文的第一波都在同一次打開補（空的第一頁也補），挑的串跟舊流程一樣", async () => {
+  // 一開始什麼都沒有：抽到的她還沒有貼文，生活圈今天的貼文也還沒寫。commit 進去的之後讀得到。
+  const data: FakeOptions = {
+    circlePosts: [],
+    herPosts: [],
+    generation: true,
+    claimOnce: true,
+    momentsClaim: true,
+    commitsVisible: true,
+  };
+  const runOnce = async (body: Row) => {
+    const tasks: Promise<void>[] = [];
+    const moments = momentsFill(undefined, {
+      waitUntil: (task) => tasks.push(task),
+    });
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        body,
+        data,
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, generationModel()),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    return {
+      res,
+      lines,
+      posts: committedPostKeys(res.calls),
+      threads: reservedThreadKeys(res.calls),
+    };
+  };
+
+  const open = await runOnce({ readVersion: 2 });
+  assertEquals(open.res.status, 200);
+  assertEquals(open.res.json.items, [], "先回已經有的：什麼都還沒有");
+  assert(open.posts.some((k) => k.startsWith("c:")), "背景補了生活圈貼文");
+  assert(open.posts.some((k) => k.startsWith("g:")), "背景補了她的貼文");
+  // 生活圈貼文一批最多 4 則、她的補文最多 3 則：不超過兩段合計的 8 串。
+  assert(open.posts.length > 4 && open.posts.length <= 8, String(open.posts));
+  const [job] = eventsOf(open.lines, "practice_circle_background_timing");
+  assertEquals(job.targets, 0, "回應前那一頁是空的");
+  assert("reread" in (job.ms as Row), "重讀了這一頁");
+  assertEquals(job.newTargets, open.posts.length, "重讀的這一頁就是新貼文");
+  assertEquals(
+    [...open.threads].sort(),
+    [...open.posts].sort(),
+    "每則新貼文的第一波都在同一次打開補（她的貼文也是）",
+  );
+  assertEquals(
+    [committedOf(job.threadGen), committedOf(job.threadGen2)],
+    [4, open.posts.length - 4],
+    "第一段先補 4 串，其餘第二段補",
+  );
+
+  // 舊流程先補貼文、再讀這一頁才挑串：挑的串一模一樣。
+  const legacy = await runOnce({});
+  assertEquals([...open.threads].sort(), [...legacy.threads].sort());
+});
+
+Deno.test("正式開啟動態（#219 第 2 項預審 P2-1）：寫進的貼文之後讀得到時（正式的資料庫就是這樣），第一段補新貼文的第一波，第一段放不下的爆文長串照樣在第二段補上；兩段補的串都跟舊流程一樣", async () => {
+  // 同 B08 的資料：11 則還在等第一波的路人貼文，加上一則放不進第一段的爆文（V11）；生活圈貼文
+  // 今天還沒寫，背景會寫進一批。
+  const rows = pendingRows(11);
+  const runOnce = async (body: Row) => {
+    const model = generationModel();
+    const tasks: Promise<void>[] = [];
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        body,
+        {
+          circlePosts: [V11_ROW, ...rows],
+          herPosts: [],
+          drawn: [],
+          generation: true,
+          claimOnce: true,
+          commitsVisible: true,
+        },
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, model, {
+            timeBudget: undefined,
+          }),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    return {
+      res,
+      lines,
+      posts: committedPostKeys(res.calls),
+      // 寫進去的串，照寫進去的先後：前 4 串是第一段（舊流程是請求內），後面的是第二段（背景）。
+      commits: res.calls.filter((c) => c.fn === "commit_practice_circle_thread")
+        .map((c) => String(c.params.p_post_key)),
+    };
+  };
+
+  const open = await runOnce({ readVersion: 2 });
+  assertEquals(open.res.status, 200);
+  assertEquals(open.posts.length, 4, "背景寫進了一批生活圈貼文");
+  const [job] = eventsOf(open.lines, "practice_circle_background_timing");
+  assert("reread" in (job.ms as Row), "重讀了這一頁");
+  assertEquals(job.newTargets, 4);
+  assertEquals([committedOf(job.threadGen), committedOf(job.threadGen2)], [
+    4,
+    4,
+  ]);
+  assertEquals(
+    [...open.commits.slice(0, 4)].sort(),
+    [...open.posts].sort(),
+    "第一段補的是新貼文的第一波",
+  );
+  assert(
+    open.commits.slice(4).includes(String(V11_ROW.post_key)),
+    "爆文長串在第二段補上，沒有被新貼文擠掉",
+  );
+
+  const legacy = await runOnce({});
+  assertEquals(
+    [...open.commits.slice(0, 4)].sort(),
+    [...legacy.commits.slice(0, 4)].sort(),
+    "第一段跟舊流程請求內補的一樣",
+  );
+  assertEquals(
+    [...open.commits.slice(4)].sort(),
+    [...legacy.commits.slice(4)].sort(),
+    "第二段跟舊流程背景補的一樣",
+  );
+});
+
+Deno.test("正式開啟動態（#219 第 2 項預審第 2 輪 P2）：重讀很慢時（按讚的讀取等到期限），重讀的時間不算在第一段裡——第一段照樣補新貼文的第一波，爆文長串照樣在第二段補上，兩段都跟舊流程一樣", async () => {
+  // 同 B08 的資料，寫進的貼文之後讀得到。第一段的期限縮到 5 秒，重讀時按讚的讀取卡住、等到 1.8 秒的
+  // 期限：重讀的時間照算的話，第一段只剩不到 3.3 秒，連最短的串都放不下。
+  const rows = pendingRows(11);
+  const options = (): FakeOptions => ({
+    circlePosts: [V11_ROW, ...rows],
+    herPosts: [],
+    drawn: [],
+    generation: true,
+    claimOnce: true,
+    commitsVisible: true,
+  });
+  const timing: Partial<CircleHandlerDeps> = {
+    ...FAST,
+    ...LIKES_ON,
+    likesReadDeadlineMs: 1_800,
+    requestDeadlineMs: 5_000,
+  };
+  const threadCommits = (calls: Array<{ fn: string; params: Row }>) =>
+    calls.filter((c) => c.fn === "commit_practice_circle_thread").map((c) =>
+      String(c.params.p_post_key)
+    );
+
+  // 新版：回應前那一頁照常讀；生活圈貼文的模型停在閘前時才讓按讚的讀取卡住，只有重讀會等。
+  const gate = manualGate();
+  const data = options();
+  const tasks: Promise<void>[] = [];
+  const { result: open, lines } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_feed",
+      { readVersion: 2 },
+      data,
+      (supabase) => ({
+        ...timing,
+        generation: generationDeps(supabase, gatedGenerationModel(gate), {
+          timeBudget: undefined,
+        }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    );
+    await until(() => gate.waiting > 0, "生活圈貼文的模型");
+    data.likesReadStall = {
+      release: new Promise<void>(() => {}),
+      honorsAbort: true,
+      aborted: false,
+    };
+    gate.open();
+    await drain(tasks);
+    return res;
+  });
+  assertEquals(open.status, 200);
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  const rereadMs = Number((job.ms as Row).reread);
+  assert(rereadMs >= 1_800, `重讀等到了按讚讀取的期限：${rereadMs}`);
+  assertEquals([committedOf(job.threadGen), committedOf(job.threadGen2)], [
+    4,
+    4,
+  ]);
+  const posts = committedPostKeys(open.calls);
+  const commits = threadCommits(open.calls);
+  assertEquals(
+    [...commits.slice(0, 4)].sort(),
+    [...posts].sort(),
+    "第一段照樣補新貼文的第一波",
+  );
+  assert(
+    commits.slice(4).includes(String(V11_ROW.post_key)),
+    "爆文長串照樣在第二段補上",
+  );
+
+  // 舊流程，同樣的期限。
+  const legacyTasks: Promise<void>[] = [];
+  const { result: legacy } = await withLogs(async () => {
+    const res = await call(
+      "practice_circle_feed",
+      {},
+      options(),
+      (supabase) => ({
+        ...timing,
+        generation: generationDeps(supabase, generationModel(), {
+          timeBudget: undefined,
+        }),
+        waitUntil: (task) => legacyTasks.push(task),
+      }),
+    );
+    await drain(legacyTasks);
+    return res;
+  });
+  const legacyCommits = threadCommits(legacy.calls);
+  assertEquals(
+    [...commits.slice(0, 4)].sort(),
+    [...legacyCommits.slice(0, 4)].sort(),
+  );
+  assertEquals(
+    [...commits.slice(4)].sort(),
+    [...legacyCommits.slice(4)].sort(),
+  );
+});
+
+Deno.test("正式開啟動態（#219 第 2 項）：沒有寫進新貼文、翻頁時不重讀；重讀讀不到時，兩段照原本那一頁補", async () => {
+  const jobOf = (lines: string[]) =>
+    eventsOf(lines, "practice_circle_background_timing")[0];
+
+  // 追蹤中、她的補文沒寫出合格的貼文：沒有新貼文，不重讀。
+  {
+    const tasks: Promise<void>[] = [];
+    const moments = momentsFill(undefined, {
+      waitUntil: (task) => tasks.push(task),
+    }, "not json");
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { tab: "following", readVersion: 2 },
+        {
+          herPosts: [herRow(DRAWN, YESTERDAY)],
+          generation: true,
+          claimOnce: true,
+          momentsClaim: true,
+          commitsVisible: true,
+        },
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, generationModel()),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    assertEquals(committedPostKeys(res.calls), [], "沒有新貼文");
+    const job = jobOf(lines);
+    assertEquals((job.herGen as Row).generated, 0);
+    assert(!("reread" in (job.ms as Row)), "沒有新貼文：不重讀");
+    assert(!("newTargets" in job));
+  }
+
+  // 翻頁：生活圈貼文照樣補（同舊流程），但新貼文在第一頁，不重讀。
+  {
+    const tasks: Promise<void>[] = [];
+    const cursor = encodeCircleCursor({
+      postedAt: NOW.toISOString(),
+      key: `c:pb_100:${TODAY}:1`,
+    });
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { cursor, readVersion: 2 },
+        {
+          ...BASIC,
+          circlePosts: [...BASIC.circlePosts!, ...pendingRows(6)],
+          generation: true,
+          claimOnce: true,
+          commitsVisible: true,
+        },
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, generationModel()),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    assert(
+      committedPostKeys(res.calls).some((k) => k.startsWith("c:")),
+      "翻頁照樣補生活圈貼文",
+    );
+    const job = jobOf(lines);
+    assert(!("reread" in (job.ms as Row)), "翻頁：不重讀");
+    assert(!("newTargets" in job));
+  }
+
+  // 重讀讀不到（生活圈貼文讀不到，重讀回 500）：兩段照原本那一頁補，不補新貼文。
+  {
+    const tasks: Promise<void>[] = [];
+    const gate = manualGate();
+    const data: FakeOptions = {
+      ...BASIC,
+      circlePosts: [...BASIC.circlePosts!, ...pendingRows(6)],
+      generation: true,
+      claimOnce: true,
+      commitsVisible: true,
+    };
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { readVersion: 2 },
+        data,
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, gatedGenerationModel(gate)),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      // 回應前那一頁已經讀完、生活圈貼文的模型停在閘前：之後的讀取讀不到生活圈貼文。
+      await until(() => gate.waiting > 0, "第一段的模型");
+      data.circlePostsError = true;
+      gate.open();
+      await drain(tasks);
+      return res;
+    });
+    assertEquals(res.status, 200);
+    const page: string[] = res.json.items.map((i: { key: string }) => i.key);
+    const posts = committedPostKeys(res.calls);
+    assert(posts.length > 0, "第一段寫進了新貼文");
+    const job = jobOf(lines);
+    assert("reread" in (job.ms as Row), "試著重讀了");
+    assert(!("newTargets" in job), "重讀讀不到：沒有新的串");
+    assert("threadGen2" in job, "第二段照做");
+    const threads = reservedThreadKeys(res.calls);
+    assert(threads.length > 0);
+    for (const key of threads) {
+      assert(!posts.includes(key), `不補新貼文的串：${key}`);
+    }
+    assert(
+      threads.every((key) =>
+        page.includes(key) ||
+        data.circlePosts!.some((row) => row.post_key === key)
+      ),
+      "補的都是原本那一頁的串",
+    );
+  }
+});
+
+Deno.test("正式開啟動態（#219 第 2 項預審 P3-1）：只有她的補文寫進了新貼文時也重讀（追蹤中，不補生活圈貼文），她的新貼文的第一波在同一次打開補，挑的串跟舊流程一樣；已經超支時不重讀", async () => {
+  // 追蹤中：她昨天有一則，今天的還沒寫；她的補文寫進去的之後讀得到。
+  const following = async (body: Row) => {
+    const tasks: Promise<void>[] = [];
+    const moments = momentsFill(undefined, {
+      waitUntil: (task) => tasks.push(task),
+    });
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        body,
+        {
+          herPosts: [herRow(DRAWN, YESTERDAY)],
+          generation: true,
+          claimOnce: true,
+          momentsClaim: true,
+          commitsVisible: true,
+        },
+        (supabase) => ({
+          ...FAST,
+          generation: generationDeps(supabase, generationModel()),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    return {
+      res,
+      lines,
+      posts: committedPostKeys(res.calls),
+      threads: reservedThreadKeys(res.calls),
+    };
+  };
+  const open = await following({ tab: "following", readVersion: 2 });
+  assertEquals(open.res.status, 200);
+  assert(
+    open.posts.length > 0 && open.posts.every((k) => k.startsWith("g:")),
+    `只寫進了她的貼文：${open.posts}`,
+  );
+  const [job] = eventsOf(open.lines, "practice_circle_background_timing");
+  assert(!("postGen" in job), "追蹤中不補生活圈貼文");
+  assert("reread" in (job.ms as Row), "她的補文寫進了新貼文：重讀");
+  assertEquals(job.newTargets, open.posts.length);
+  for (const key of open.posts) {
+    assert(open.threads.includes(key), `她的新貼文的第一波補了：${key}`);
+  }
+  const legacy = await following({ tab: "following" });
+  assertEquals([...open.threads].sort(), [...legacy.threads].sort());
+
+  // 今天的生活圈預算已經用完：她的補文照樣寫（不歸生活圈的預算管），但不重讀、不補串、不打模型。
+  {
+    const fake = fakeSupabase({
+      ...BASIC,
+      herPosts: [herRow(DRAWN, YESTERDAY)],
+      generation: true,
+      claimOnce: true,
+      momentsClaim: true,
+      commitsVisible: true,
+    });
+    withLedger(fake, 1);
+    const model = generationModel();
+    const tasks: Promise<void>[] = [];
+    const moments = momentsFill(undefined, {
+      waitUntil: (task) => tasks.push(task),
+    });
+    const { result, lines } = await withLogs(async () => {
+      const result = await handlePracticeCircle({
+        mode: "practice_circle_feed",
+        body: { readVersion: 2 },
+        userId: USER,
+        now: NOW,
+        deps: deps(fake.client, {
+          ...FAST,
+          generation: generationDeps(fake.client, model, {
+            config: config({ enabled: true, costBudgetUsd: 1 }),
+          }),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      });
+      await drain(tasks);
+      return result;
+    });
+    assertEquals(result.status, 200);
+    const posts = committedPostKeys(fake.calls);
+    assert(
+      posts.length > 0 && posts.every((k) => k.startsWith("g:")),
+      `只寫進了她的貼文：${posts}`,
+    );
+    const [job] = eventsOf(lines, "practice_circle_background_timing");
+    assertEquals(job.fuseBlown, true);
+    assert(!("reread" in (job.ms as Row)), "已經超支：不重讀");
+    assert(!("newTargets" in job));
+    assertEquals(reservedThreadKeys(fake.calls), []);
+    assertEquals(model.calls.length, 0, "生活圈的模型一次都沒打");
+  }
+});
+
 Deno.test("正式開啟單篇（B08）：只補這一篇自己那一串（25 秒），不補貼文、不補別的串", async () => {
   const rows = pendingRows(5);
   const model = generationModel();
@@ -10092,12 +10640,16 @@ Deno.test("新版計時 log：正式開啟動態一個請求一行（帶 readVer
   );
   // 同舊流程：交給補串的是這一頁排好的貼文（組不出卡片的也在裡面），至少跟顯示的一樣多。
   assert((job.targets as number) >= keys.length, "交給背景的是這一頁的串");
+  // 第一段寫進了新貼文：重讀這一頁（#219 第 2 項）。這個假資料庫讀不到剛寫進去的貼文，重讀的這一頁
+  // 跟原本一樣，沒有多出來的串（新貼文進第二段的情況在後面的測試）。
   assertEquals(Object.keys(job.ms as Row).sort(), [
     "herFill",
     "postFill",
+    "reread",
     "threadFill",
     "threadFill2",
   ]);
+  assertEquals(job.newTargets, 0, "重讀的這一頁沒有新的串");
   assert((job.totalMs as number) >= (job.ms as Record<string, number>).herFill);
   const herGen = job.herGen as Row;
   assertEquals(Object.keys(herGen).sort(), ["generated", "pending", "status"]);

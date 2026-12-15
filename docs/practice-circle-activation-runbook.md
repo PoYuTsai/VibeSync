@@ -166,7 +166,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED=true -
 
 開關是 `MOMENT_CIRCLE_FAST_READ_ENABLED`（`docs/plans/2026-12-14-practice-circle-feed-load-speed-spec.md` 第 4 節、第 9 節第 2 步）。值是 `test` 時只開測試帳號，`true` 開給所有人，其他值（含沒設）都是關。開著時，App 在動態與串詳情帶 `readVersion: 2`，伺服器就先回已經寫好的內容。她的貼文補位、生活圈貼文與串的補生成改到回應之後在背景做，工作、上限與順序跟原本一樣，不多叫模型。另外有兩個只讀的 mode（`practice_circle_feed_read`、`practice_circle_thread_read`），不生成、也不排背景工作。
 
-跟原本不一樣的地方：這一次補的貼文（她的補文與生活圈貼文）原本在同一次回應就看得到，現在要下一次讀取才看得到；它們的第一波留言在下一次打開動態時才補。每次打開的上限（貼文一批、串最多 4＋4）不變。
+跟原本不一樣的地方：這一次補的貼文（她的補文與生活圈貼文）原本在同一次回應就看得到，現在要下一次讀取才看得到。它們的留言照原本的挑法補：背景寫進了新貼文時，會先重讀第一頁，兩段補串都從重讀的這一頁挑，跟原本先補貼文、再讀這一頁一樣（#219 第 2 項；翻頁不重讀）。每次打開的上限（貼文一批、串最多 4＋4）不變，新貼文多的時候，跟原本一樣有些串要等下一次打開才補。
 
 **先不要開。** 現在的 App 不帶 `readVersion`，只打開伺服器的開關，什麼都不會變。要等 App 會帶版本、也會照 `refreshAfterMs` 補查的那一版（規格第 10 節的 PR-4）裝上手機，才先設 `test`：
 
@@ -175,7 +175,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --projec
 ```
 
 - `MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH` 用同樣的值。它們只決定新版回應裡 `features.feedCache`、`features.feedPrefetch` 的值，給之後 App 的短期快取與圖鑑預讀看（規格第 6 節、第 9 節第 3 步），伺服器自己不因為它們改變行為。
-- 觀測：`practice_circle_timing` 多 `readVersion` 與（第一頁或單篇還在等內容時才有的）`refreshAfterMs`。只讀的 mode 記成 `feed_read`、`thread_read`。背景做完記一行 `practice_circle_background_timing`，帶 `readVersion: 2`，有她的補文（`herGen`：狀態碼與筆數）、生活圈貼文（`postGen`）與兩段補串（`threadGen`、`threadGen2`）。
+- 觀測：`practice_circle_timing` 多 `readVersion` 與（第一頁或單篇還在等內容時才有的）`refreshAfterMs`。只讀的 mode 記成 `feed_read`、`thread_read`。背景做完記一行 `practice_circle_background_timing`，帶 `readVersion: 2`，有她的補文（`herGen`：狀態碼與筆數）、生活圈貼文（`postGen`）與兩段補串（`threadGen`、`threadGen2`）。寫進了新貼文、重讀了第一頁時多 `ms.reread`（重讀的毫秒）與 `newTargets`（重讀的這一頁有幾串不在回應的那一頁：多半是這次寫進的新貼文，也可能是別的請求剛寫進的）。有 `ms.reread` 卻沒有 `newTargets`，是重讀讀不到或出錯，兩段照回應的那一頁補。
 - `practice_circle_background_unavailable`、`practice_circle_background_schedule_failed`：排不進背景，這一次沒有補（不會退回請求內同步做）；一直出現就先關掉開關。`practice_circle_background_step_failed`：背景某一步出錯（帶是哪一步），其他步照做。
 - 打開之後，確認她新補的貼文配圖照樣補上：配圖與清理現在是背景工作裡再排的背景工作，離線測試驗不到它們會不會跑完（logs 裡排了幾張看 `practice_moment_image_jobs`，畫好寫進去看 `practice_moment_image_committed`；或直接看她的新貼文有沒有圖）。
 
