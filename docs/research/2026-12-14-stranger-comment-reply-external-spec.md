@@ -2,7 +2,7 @@
 
 **Threads 與 X 研究、回覆規格 v1.1**　｜　2026-12-14　｜　設計提案，尚未上線
 
-> 收錄說明（2026-12-15）：Eric 提供的外部文件，原檔名「VibeSync_生活圈_陌生人留言研究與回覆規格_v1.1.md」，以下內文未改。文中提到的配套檔 `VibeSync_生活圈_36題陌生人互動驗收_v1.1.json` 沒有一起提供。本專案的核對與採用結果見 [`docs/plans/2026-12-14-practice-circle-reply-relevance-spec.md`](../plans/2026-12-14-practice-circle-reply-relevance-spec.md) 第 0.6 節。
+> 收錄說明（2026-12-15）：Bruce 提供的外部文件，原檔名「VibeSync_生活圈_陌生人留言研究與回覆規格_v1.1.md」，以下內文未改。文中提到的配套檔 `VibeSync_生活圈_36題陌生人互動驗收_v1.1.json` 沒有一起提供。本專案的核對與採用結果見 [`docs/plans/2026-12-14-practice-circle-reply-relevance-spec.md`](../plans/2026-12-14-practice-circle-reply-relevance-spec.md) 第 0.6 節。
 
 > **陌生人可以不理你。真要回，哪怕只有兩三個字，也要看得出他在回你。** 可以只回答一半、嘴一下、拒絕，甚至刻意結束對話。評分要看這個人此刻做出這種反應合不合理。
 
