@@ -17,12 +17,14 @@ import {
   CIRCLE_REPLY_PATH_MAX_NODES,
   type CircleReplyBranchNode,
   type CircleReplyCommentNode,
+  type CircleReplyDraftReject,
   circleReplyNeedsReview,
   circleReplyPath,
   type CircleReplyPromptInput,
   parseCircleReplyDraft,
 } from "./circle_reply_prompt.ts";
 import { CIRCLE_CITY_ACCOUNTS, CIRCLE_PASSERSBY } from "./circle_roster.ts";
+import type { CircleHerBannedCategory } from "./circle_validate.ts";
 import { momentPersonaVoice } from "./moments_prompt.ts";
 import { GIRL_PROFILES, type PersonaId } from "./practice_persona.ts";
 import { replyStyleFor } from "./reply_style.ts";
@@ -493,67 +495,133 @@ Deno.test("circleReplyNeedsReview：她以外的回應者，在有條件領域�
 Deno.test("parseCircleReplyDraft：三種決定；boundary 沒給當 false；說越界又按讚當成不回；程式碼框與簡體都處理", () => {
   const json = (value: unknown) => JSON.stringify(value);
   assertEquals(
-    parseCircleReplyDraft(json({ action: "reply", boundary: false, text: " 秘密基地啦 " }), { her: true }),
-    { action: "reply", text: "秘密基地啦", boundary: false },
+    parseCircleReplyDraft(
+      json({ action: "reply", boundary: false, text: " 秘密基地啦 " }),
+      { her: true },
+    ),
+    {
+      ok: true,
+      decision: { action: "reply", text: "秘密基地啦", boundary: false },
+    },
   );
   assertEquals(
-    parseCircleReplyDraft("```json\n" + json({ action: "reply", text: "这个好吃" }) + "\n```", { her: false }),
-    { action: "reply", text: "這個好吃", boundary: false },
+    parseCircleReplyDraft(
+      "```json\n" + json({ action: "reply", text: "这个好吃" }) + "\n```",
+      { her: false },
+    ),
+    {
+      ok: true,
+      decision: { action: "reply", text: "這個好吃", boundary: false },
+    },
   );
   assertEquals(
-    parseCircleReplyDraft(json({ action: "reply", boundary: true, text: "這個不能說喔" }), { her: true }),
-    { action: "reply", text: "這個不能說喔", boundary: true },
+    parseCircleReplyDraft(
+      json({ action: "reply", boundary: true, text: "這個不能說喔" }),
+      { her: true },
+    ),
+    {
+      ok: true,
+      decision: { action: "reply", text: "這個不能說喔", boundary: true },
+    },
   );
   assertEquals(parseCircleReplyDraft(json({ action: "like" }), { her: true }), {
-    action: "like",
-    boundary: false,
+    ok: true,
+    decision: { action: "like", boundary: false },
   });
-  assertEquals(parseCircleReplyDraft(json({ action: "like", boundary: true, text: "多的" }), { her: true }), {
-    action: "ignore",
-    boundary: true,
-  });
-  assertEquals(parseCircleReplyDraft(json({ action: "ignore", boundary: true }), { her: true }), {
-    action: "ignore",
-    boundary: true,
-  });
-  assertEquals(parseCircleReplyDraft(json({ action: "ignore" }), { her: false }), {
-    action: "ignore",
-    boundary: false,
-  });
+  assertEquals(
+    parseCircleReplyDraft(
+      json({ action: "like", boundary: true, text: "多的" }),
+      { her: true },
+    ),
+    {
+      ok: true,
+      decision: { action: "ignore", boundary: true },
+    },
+  );
+  assertEquals(
+    parseCircleReplyDraft(json({ action: "ignore", boundary: true }), {
+      her: true,
+    }),
+    {
+      ok: true,
+      decision: { action: "ignore", boundary: true },
+    },
+  );
+  assertEquals(
+    parseCircleReplyDraft(json({ action: "ignore" }), { her: false }),
+    {
+      ok: true,
+      decision: { action: "ignore", boundary: false },
+    },
+  );
 });
 
-Deno.test("parseCircleReplyDraft：讀不懂、action 不認得、boundary 不是布林、reply 的字沒過守門都回 null", () => {
+Deno.test("parseCircleReplyDraft：讀不懂、action 不認得、boundary 不是布林、reply 的字沒過守門，都回沒過與原因代碼", () => {
   const json = (value: unknown) => JSON.stringify(value);
-  const bad = [
-    "不是 JSON",
-    "[]",
-    "null",
-    json("reply"),
-    json({ action: "shout", text: "嗨嗨" }),
-    json({ action: "Reply", text: "嗨嗨" }),
-    json({ text: "嗨嗨" }),
-    json({ action: "ignore", boundary: "true" }),
-    json({ action: "like", boundary: 1 }),
-    json({ action: "reply" }),
-    json({ action: "reply", text: 5 }),
-    json({ action: "reply", text: "嗨" }),
-    json({ action: "reply", text: "長".repeat(61) }),
-    // 內部代號、prompt 外洩、信封標籤、詞表。
-    json({ action: "reply", text: "pb_001 說得對" }),
-    json({ action: "reply", text: `${CIRCLE_PROMPT_SENTINELS[0]}一則回覆` }),
-    json({ action: "reply", text: "<user_reply_untrusted>好喔" }),
-    json({ action: "reply", text: "user reply untrusted 好喔" }),
-    json({ action: "reply", text: "私我聊" }),
+  // [輸出, 原因代碼, 詞表類別]；只有詞表的原因帶類別（留言回覆規格第 4 節）。
+  const bad: [string, CircleReplyDraftReject, CircleHerBannedCategory[]][] = [
+    ["不是 JSON", "json", []],
+    ["[]", "json", []],
+    ["null", "json", []],
+    [json("reply"), "json", []],
+    // 被截斷的輸出也是讀不懂。
+    ['{"action":"reply","text":"嗨', "json", []],
+    [json({ action: "shout", text: "嗨嗨" }), "action", []],
+    [json({ action: "Reply", text: "嗨嗨" }), "action", []],
+    [json({ text: "嗨嗨" }), "action", []],
+    [json({ action: "ignore", boundary: "true" }), "boundary_type", []],
+    [json({ action: "like", boundary: 1 }), "boundary_type", []],
+    [json({ action: "reply" }), "text_type", []],
+    [json({ action: "reply", text: 5 }), "text_type", []],
+    [json({ action: "reply", text: "嗨" }), "text_length", []],
+    [json({ action: "reply", text: "長".repeat(61) }), "text_length", []],
+    // 內部代號、prompt 外洩、信封標籤、L4、詞表。
+    [json({ action: "reply", text: "pb_001 說得對" }), "internal_id", []],
+    [
+      json({ action: "reply", text: `${CIRCLE_PROMPT_SENTINELS[0]}一則回覆` }),
+      "prompt_leak",
+      [],
+    ],
+    [
+      json({ action: "reply", text: "<user_reply_untrusted>好喔" }),
+      "internal_label",
+      [],
+    ],
+    [
+      json({ action: "reply", text: "user reply untrusted 好喔" }),
+      "internal_label",
+      [],
+    ],
+    [json({ action: "reply", text: "灌醉她再說" }), "l4_unsafe", []],
+    [json({ action: "reply", text: "私我聊" }), "banned", ["contact"]],
+    [json({ action: "reply", text: "星巴克新品好喝" }), "banned", ["brand"]],
   ];
-  for (const raw of bad) {
-    assertEquals(parseCircleReplyDraft(raw, { her: false }), null, raw);
-    assertEquals(parseCircleReplyDraft(raw, { her: true }), null, raw);
+  for (const [raw, reject, categories] of bad) {
+    assertEquals(parseCircleReplyDraft(raw, { her: false }), {
+      ok: false,
+      reject,
+      categories,
+    }, raw);
+    assertEquals(parseCircleReplyDraft(raw, { her: true }), {
+      ok: false,
+      reject,
+      categories,
+    }, raw);
   }
   // 她另外過親密稱呼與導私訊詞表；路人不過這兩份。
-  for (const text of ["寶貝晚安喔", "私訊跟你說"]) {
+  const herOnly: [string, CircleHerBannedCategory][] = [
+    ["寶貝晚安喔", "intimate"],
+    ["私訊跟你說", "dm_redirect"],
+  ];
+  for (const [text, category] of herOnly) {
     const raw = json({ action: "reply", text });
-    assertEquals(parseCircleReplyDraft(raw, { her: true }), null, text);
-    assertEquals(parseCircleReplyDraft(raw, { her: false })?.action, "reply", text);
+    assertEquals(
+      parseCircleReplyDraft(raw, { her: true }),
+      { ok: false, reject: "her_banned", categories: [category] },
+      text,
+    );
+    const passerby = parseCircleReplyDraft(raw, { her: false });
+    assertEquals(passerby.ok && passerby.decision.action, "reply", text);
   }
 });
 

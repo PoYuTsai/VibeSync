@@ -25,6 +25,7 @@ import {
   type CircleReplyBranchNode,
   type CircleReplyCommentNode,
   type CircleReplyDecision,
+  type CircleReplyDraftReject,
   circleReplyNeedsReview,
   circleReplyPath,
   circleReplyThreadMayNeedReview,
@@ -266,11 +267,15 @@ function replyCastIds(
   );
 }
 
-/** 一次生成的結果（log 與測試用）：哪一步停下、誰回、第幾次、有沒有審稿。 */
+/** 一次生成的結果（log 與測試用）：哪一步停下、誰回、第幾次、有沒有審稿、草稿為什麼沒過。 */
 interface CircleReplyGenTrace {
   responder: string | null;
   attempt: number;
   review: boolean;
+  /** 草稿沒過的原因代碼（留言回覆規格第 4 節）；過了或沒走到解析是 null。 */
+  reject: CircleReplyDraftReject | null;
+  /** 詞表命中時的類別（例如 brand），不記詞本身（12.3）；其他情況是 null。 */
+  rejectCategories: readonly string[] | null;
 }
 
 /**
@@ -293,6 +298,8 @@ export async function generateCircleAiReply(opts: {
     responder: null,
     attempt: 0,
     review: false,
+    reject: null,
+    rejectCategories: null,
   };
   const done = (outcome: string, action?: CircleReplyDecision["action"]) => {
     logInfo("practice_circle_reply_gen", {
@@ -302,6 +309,13 @@ export async function generateCircleAiReply(opts: {
       attempt: trace.attempt,
       review: trace.review,
       action: action ?? null,
+      reject: trace.reject,
+      rejectCategories: trace.rejectCategories,
+      // 意圖與回法是 v2 prompt（PR-4）的輸出，線上檢查是 PR-7；之前一律 null。欄位先放好，
+      // 改版前後用同一個查詢就比得到（留言回覆規格第 4 節）。
+      intent: null,
+      stance: null,
+      onPointCheck: null,
     });
     return outcome;
   };
@@ -483,8 +497,15 @@ async function generateClaimed(opts: {
     if (clockMs(deps) >= generationDeadline) return await deadline();
     return await release("model_error");
   }
-  const decision = parseCircleReplyDraft(model.text, { her });
-  if (!decision) return await release("invalid_draft");
+  const draft = parseCircleReplyDraft(model.text, { her });
+  if (!draft.ok) {
+    opts.trace.reject = draft.reject;
+    opts.trace.rejectCategories = draft.categories.length > 0
+      ? draft.categories
+      : null;
+    return await release("invalid_draft");
+  }
+  const decision = draft.decision;
 
   // 只有留言要審（按讚與不回沒有文字）；審稿前再看一次保險絲（同全域生成）。
   if (review && decision.action === "reply") {

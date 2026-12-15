@@ -489,9 +489,11 @@ boundary：使用者那一則有沒有越界（不合分寸的示好、追問私
   - `json`：讀不懂，包括被截斷
   - `action`：action 不認得
   - `boundary_type`：boundary 不是布林
+  - `text_type`：reply 沒給 text，或 text 不是字串（PR-2 實作時補，跟字數不對分開看）
   - `text_length`：轉繁體、去掉頭尾空白後不在 2–60 字
   - `internal_id`、`internal_label`、`l4_unsafe`、`prompt_leak`：可見文字守門
   - `banned`：生活圈詞表命中
+  - `guard_error`：守門本身出錯，照原本當成沒過；目前沒有輸入走得到（PR-2 實作時補）
   - `her_banned`：她的公開回覆詞表命中
   - `crude`：v2 的粗話檢查命中（3.3），PR-4 合併後才會出現
   - `off_point`：線上檢查判沒回到他的話（第 8 節），PR-7 的旗標打開後才會出現

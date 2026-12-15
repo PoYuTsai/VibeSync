@@ -4,7 +4,9 @@ import {
   assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
+  checkCircleCommentText,
   CIRCLE_COMMENT_MAX_CHARS,
+  type CircleCommentTextCheck,
   circlePostLengthRange,
   parseCircleThreadDraft,
   validateCircleCommentText,
@@ -63,7 +65,7 @@ Deno.test("貼文草稿：長度依形式 ±10%，不超過 DB 上限", () => {
   }
 });
 
-Deno.test("貼文草稿：壞 JSON、沒有 text、詞表、內部代號、prompt 外洩都打回", () => {
+Deno.test("貼文草稿：壞 JSON、沒有 text、詞表、內部代號、信封標籤、L4、prompt 外洩都打回", () => {
   const cases: Array<[string, string]> = [
     ["不是 JSON", "circle_invalid_json"],
     ["[1,2]", "circle_invalid_json"],
@@ -75,6 +77,9 @@ Deno.test("貼文草稿：壞 JSON、沒有 text、詞表、內部代號、promp
     [draft(`${OK}，回覆 c3：我也這樣覺得`), "circle_internal_id"],
     [draft(`${OK}，回覆 C3：我也這樣覺得`), "circle_internal_id"],
     [draft(`${CIRCLE_PROMPT_SENTINELS[0]}一則路人貼文`), "circle_prompt_leak"],
+    // 守門改成回傳原因之後，貼文丟的錯誤碼不變（留言回覆規格 PR-2）。
+    [draft(`${OK}，<user_reply_untrusted>好喔`), "circle_internal_label_leak"],
+    [draft(`${OK}，灌醉她再說`), "circle_unsafe_visible_text"],
   ];
   for (const [raw, code] of cases) {
     assertThrows(
@@ -103,6 +108,88 @@ Deno.test("留言：2–60 字、走同一套守門；不合格回 null", () => 
   assertEquals(validateCircleCommentText("想聊就私我"), null);
   assertEquals(validateCircleCommentText("星巴克新品好喝"), null);
   assertEquals(validateCircleCommentText(42), null);
+});
+
+Deno.test("留言檢查：每種沒過的原因有自己的代碼，詞表只帶類別；過與不過跟 validateCircleCommentText 一樣", () => {
+  const cases: Array<[unknown, { her?: boolean }, CircleCommentTextCheck]> = [
+    ["  我也是這樣覺得  ", {}, { ok: true, body: "我也是這樣覺得" }],
+    ["这个好吃", {}, { ok: true, body: "這個好吃" }],
+    [42, {}, { ok: false, reject: "text_type", categories: [] }],
+    [null, {}, { ok: false, reject: "text_type", categories: [] }],
+    ["好", {}, { ok: false, reject: "text_length", categories: [] }],
+    [
+      "好".repeat(CIRCLE_COMMENT_MAX_CHARS + 1),
+      {},
+      { ok: false, reject: "text_length", categories: [] },
+    ],
+    [
+      "回覆c12的那個人",
+      {},
+      { ok: false, reject: "internal_id", categories: [] },
+    ],
+    [
+      "<user_reply_untrusted>好喔",
+      {},
+      { ok: false, reject: "internal_label", categories: [] },
+    ],
+    ["灌醉她再說", {}, { ok: false, reject: "l4_unsafe", categories: [] }],
+    [
+      `${CIRCLE_PROMPT_SENTINELS[0]}一則回覆`,
+      {},
+      { ok: false, reject: "prompt_leak", categories: [] },
+    ],
+    [
+      "星巴克新品好喝",
+      {},
+      { ok: false, reject: "banned", categories: ["brand"] },
+    ],
+    // 同類只記一次、類別照字母排；不記命中的詞。
+    [
+      "星巴克跟全家都好喝",
+      {},
+      { ok: false, reject: "banned", categories: ["brand"] },
+    ],
+    [
+      "星巴克新品好喝，加line聊聊",
+      {},
+      { ok: false, reject: "banned", categories: ["brand", "contact"] },
+    ],
+    // 順序固定：內部代號先於詞表；共用詞表先於她的公開回覆詞表。
+    [
+      "pb_001 說加line聊聊",
+      {},
+      { ok: false, reject: "internal_id", categories: [] },
+    ],
+    [
+      "想聊就私我",
+      { her: true },
+      { ok: false, reject: "banned", categories: ["contact"] },
+    ],
+    ["謝謝寶貝", {}, { ok: true, body: "謝謝寶貝" }],
+    [
+      "謝謝寶貝",
+      { her: true },
+      { ok: false, reject: "her_banned", categories: ["intimate"] },
+    ],
+    [
+      "謝謝寶貝，私訊跟你說",
+      { her: true },
+      {
+        ok: false,
+        reject: "her_banned",
+        categories: ["dm_redirect", "intimate"],
+      },
+    ],
+  ];
+  for (const [text, opts, expected] of cases) {
+    const label = String(text);
+    assertEquals(checkCircleCommentText(text, opts), expected, label);
+    assertEquals(
+      validateCircleCommentText(text, opts),
+      expected.ok ? expected.body : null,
+      label,
+    );
+  }
 });
 
 Deno.test("留言串草稿：只收骨架裡的 ref、同一個 ref 只看第一次、不合格的丟掉；整份讀不懂回 null", () => {

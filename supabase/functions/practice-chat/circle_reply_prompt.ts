@@ -9,7 +9,11 @@
 // - 使用者寫的字（這一則與路徑裡他之前的回覆）一律包在 <user_reply_untrusted>，只當資料。
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../_shared/prompt_leak_guard.ts";
 import { circleDomain } from "./circle_content_types.ts";
-import { validateCircleCommentText } from "./circle_draft.ts";
+import {
+  checkCircleCommentText,
+  type CircleCommentTextReject,
+  type CircleTextRejection,
+} from "./circle_draft.ts";
 import type { CircleHerRelationship } from "./circle_policy.ts";
 import {
   circleAuthorCard,
@@ -475,38 +479,66 @@ function stripCodeFence(value: string): string {
 }
 
 /**
- * 解析 `{"action","boundary","text"}`。讀不懂、action 不認得、boundary 不是布林、reply 的
- * 文字沒過守門（6.2 全部守門；她另加親密稱呼與導私訊詞表），都回 null（呼叫端 release）。
- * boundary 沒給當 false。說越界又說按讚是矛盾的：當成不回（不對越界的留言按讚）。
+ * 草稿沒過的原因（留言回覆規格第 4 節）：`json` 讀不懂（含被截斷）、`boundary_type`
+ * boundary 不是布林、`action` 不認得，其餘是 reply 的文字沒過守門。log 只記代碼與詞表類別。
+ */
+export type CircleReplyDraftReject =
+  | "json"
+  | "boundary_type"
+  | "action"
+  | CircleCommentTextReject;
+
+export type CircleReplyDraftResult =
+  | { ok: true; decision: CircleReplyDecision }
+  | ({ ok: false } & CircleTextRejection<CircleReplyDraftReject>);
+
+/**
+ * 解析 `{"action","boundary","text"}`。讀不懂、boundary 不是布林、action 不認得、reply 的
+ * 文字沒過守門（6.2 全部守門；她另加親密稱呼與導私訊詞表），都回沒過與原因（呼叫端
+ * release）。boundary 沒給當 false。說越界又說按讚是矛盾的：當成不回（不對越界的留言按讚）。
  */
 export function parseCircleReplyDraft(
   raw: string,
   opts: { her: boolean },
-): CircleReplyDecision | null {
+): CircleReplyDraftResult {
+  const fail = (reject: CircleReplyDraftReject): CircleReplyDraftResult => ({
+    ok: false,
+    reject,
+    categories: [],
+  });
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripCodeFence(raw));
   } catch {
-    return null;
+    return fail("json");
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
+    return fail("json");
   }
   const record = parsed as Record<string, unknown>;
   const boundary = record.boundary === undefined ? false : record.boundary;
-  if (typeof boundary !== "boolean") return null;
+  if (typeof boundary !== "boolean") return fail("boundary_type");
   switch (record.action) {
     case "reply": {
-      const text = validateCircleCommentText(record.text, { her: opts.her });
-      return text === null ? null : { action: "reply", text, boundary };
+      const text = checkCircleCommentText(record.text, { her: opts.her });
+      if (!text.ok) {
+        return { ok: false, reject: text.reject, categories: text.categories };
+      }
+      return {
+        ok: true,
+        decision: { action: "reply", text: text.body, boundary },
+      };
     }
     case "like":
-      return boundary
-        ? { action: "ignore", boundary: true }
-        : { action: "like", boundary: false };
+      return {
+        ok: true,
+        decision: boundary
+          ? { action: "ignore", boundary: true }
+          : { action: "like", boundary: false },
+      };
     case "ignore":
-      return { action: "ignore", boundary };
+      return { ok: true, decision: { action: "ignore", boundary } };
     default:
-      return null;
+      return fail("action");
   }
 }
