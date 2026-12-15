@@ -2778,3 +2778,163 @@ Deno.test("Phase 4.5g：check_out 的結構後檢查——問句／多則／超�
   );
   assertEquals(checkOutStructuralViolation(null, "你在忙嗎"), false);
 });
+
+// ── 2026-12-15 實機：「V沒」句尾問句（bug-log 2026-12-15）──────────────────
+// Alice（輕鬆、新手）問「你吃飯沒」、玩家回「沒」。她那則沒有問號、沒有「嗎」，
+// 舊判準認不得，「沒」變成沒有前文的裸片段 → 強制格要她「只問一句」→ 她順著
+// 午餐場景問了「一起吃？」。
+Deno.test("2026-12-15 實機：她問「V沒」不帶問號也算問過；陳述句的「還沒／都沒有／今天沒有」不算", () => {
+  const asked = [
+    "嗨，剛忙完\n你吃飯沒",
+    "你吃飯沒",
+    "你吃飯了沒",
+    "下班沒",
+    "到家沒有",
+    "到家了沒啊",
+    "吃飽沒😂",
+    "你吃飯沒～",
+    "睡了沒",
+    "剛忙完 你吃飯沒",
+  ];
+  const notAsked = [
+    "沒",
+    "沒有",
+    "還沒",
+    "也沒",
+    "都沒有",
+    "我也還沒",
+    "我還沒吃",
+    "我也還沒，剛忙完才發現餓了",
+    "今天沒有",
+    "最近沒",
+    "根本沒有",
+    "好像沒有",
+    "已經沒有",
+    "還好沒有",
+    "就是沒有",
+    "他沒",
+    "先這樣沒關係",
+    "那就沒有了",
+    "還沒耶",
+    "還沒啦",
+  ];
+  for (const text of asked) {
+    assert(aiAskedQuestion(text), `應判成她問過：${text}`);
+  }
+  for (const text of notAsked) {
+    assert(!aiAskedQuestion(text), `不該判成她問過：${text}`);
+  }
+  // 強制格的嚴格判準與是非問句判準刻意不跟：「V沒」沒有句尾標記，兩支都維持
+  // 原狀（強制格寧漏勿多；是非問句只認「嗎／吧／嘛」）。
+  for (
+    const text of [...asked, "你吃飯沒 你很忙嘛", "你吃飯沒～還是在忙呢😂"]
+  ) {
+    assertEquals(aiAskedQuestionStrict(text), false, `嚴格判準不變：${text}`);
+    assertEquals(
+      aiAskedYesNoQuestion(text),
+      false,
+      `是非問句判準不變：${text}`,
+    );
+  }
+  // check_out 後檢查吃寬鬆判準：收尾句夾一句「你吃飯沒」現在也算問句（之前判漏）。
+  const base = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const checkOut: AgencyApplication = {
+    ...base,
+    decision: { ...base.decision, forcedAct: "check_out" },
+  };
+  assertEquals(checkOutStructuralViolation(checkOut, "先忙了，你吃飯沒"), true);
+  assertEquals(
+    checkOutStructuralViolation(checkOut, "先忙了，我還沒吃"),
+    false,
+  );
+});
+
+Deno.test("2026-12-15 實機：玩家問「妳吃飯沒／下班沒／到家沒」是問句；「沒／還沒／我還沒」不是", () => {
+  const questions = [
+    "妳吃飯沒",
+    "下班沒",
+    "妳到家沒",
+    "妳到家了沒",
+    "吃飯沒😂",
+    "妳好 吃飯沒",
+  ];
+  for (const text of questions) {
+    assert(isQuestionTextTolerant(text), `應判成問句：${text}`);
+    assertEquals(utteranceShapeOf(text, false), "question", text);
+  }
+  for (
+    const text of ["沒", "還沒", "都沒", "今天沒有", "根本沒有", "沒有沒有"]
+  ) {
+    assert(!isQuestionTextTolerant(text), `不該判成問句：${text}`);
+  }
+  // 「我還沒」有第一人稱，照舊是分享；「吃飯沒 我剛下班」最後一個子句不是問句。
+  assert(!isQuestionTextTolerant("我還沒"));
+  assert(!isQuestionTextTolerant("吃飯沒 我剛下班"));
+  // 旗標 off 的 planner 吃的是 `isQuestionText`，那一支一字不動（golden 不變）。
+  for (const text of ["妳吃飯沒", "下班沒", "妳到家沒"]) {
+    assertEquals(isQuestionText(text), false, `isQuestionText 不變：${text}`);
+  }
+  // 端到端：她先打招呼、他問「妳吃飯沒」——是問句，不是要她追問的裸片段。
+  const decision = computeAgencyDecision({
+    turns: [u("你好"), a("嗨"), u("妳吃飯沒")],
+    situation: "neutral",
+    agencyMode: "on",
+    difficulty: "easy",
+    agencyProfile: agencyProfileFor("practice_girl_001"),
+  })!;
+  assertEquals(decision.decision.evidence.utteranceShape, "question");
+  assertEquals(decision.decision.forcedAct, null);
+  assertEquals(decision.applied, false);
+});
+
+Deno.test("2026-12-15 實機（報告驗收 01／02）：「你吃飯沒」「你吃飯沒？」「你吃飯了嗎」後面接「沒」，判斷一模一樣", () => {
+  const decide = (herText: string, reply: string) =>
+    computeAgencyDecision({
+      turns: [u("你好"), a(herText), u(reply)],
+      situation: "neutral",
+      agencyMode: "on",
+      difficulty: "easy",
+      agencyProfile: agencyProfileFor("practice_girl_001"),
+    })!;
+  // 01：實機原句——有效短答，不強制澄清，agency 不介入。
+  const real = decide("嗨，剛忙完\n你吃飯沒", "沒");
+  assertEquals(real.decision.evidence.utteranceShape, "answer_candidate");
+  assertEquals(real.decision.evidence.previousAiAskedQuestion, true);
+  assertEquals(real.decision.forcedAct, null);
+  assertEquals(real.applied, false);
+  // 02：帶問號、改用「嗎」都得出同一個判斷。唯一不同的是強制格用的嚴格判準
+  // （`aiQuestionedInLoop`）：有句尾標記的兩句是 true、「你吃飯沒」是 false——
+  // 那一支刻意不跟（寧漏勿多），而這一輪沒有欠債，它碰不到結果。
+  const judgment = (r: AgencyApplication) => ({
+    applied: r.applied,
+    decision: { ...r.decision, evidence: undefined },
+    shape: r.decision.evidence.utteranceShape,
+    unresolvedCount: r.decision.evidence.unresolvedCount,
+    previousAiAskedQuestion: r.decision.evidence.previousAiAskedQuestion,
+  });
+  for (const herText of ["嗨，剛忙完\n你吃飯沒？", "嗨，剛忙完\n你吃飯了嗎"]) {
+    const other = decide(herText, "沒");
+    assertEquals(judgment(other), judgment(real), herText);
+    assertEquals(other.decision.evidence.aiQuestionedInLoop, true, herText);
+  }
+  assertEquals(real.decision.evidence.aiQuestionedInLoop, false);
+  // 同一類口語的其他組合也一樣是有效短答。
+  for (
+    const [herText, reply] of [
+      ["嗨，剛忙完\n你吃飯沒", "還沒"],
+      ["嗨，剛忙完\n你吃飯沒", "剛吃完"],
+      ["你吃飯了沒", "剛吃完"],
+      ["下班沒", "快了"],
+      ["到家沒", "到了"],
+    ]
+  ) {
+    const result = decide(herText, reply);
+    assertEquals(
+      result.decision.evidence.utteranceShape,
+      "answer_candidate",
+      `${herText} → ${reply}`,
+    );
+    assertEquals(result.decision.forcedAct, null, `${herText} → ${reply}`);
+    assertEquals(result.applied, false, `${herText} → ${reply}`);
+  }
+});
