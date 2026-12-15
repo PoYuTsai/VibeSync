@@ -35,6 +35,7 @@ import {
 } from "./turn_response_plan.ts";
 import { buildRelationshipThreadRpcParams } from "./relationship_thread.ts";
 import { agencyProfileFor } from "./agency_profile.ts";
+import { hintAgencyCoachingFor } from "./agency_coaching.ts";
 import { GIRL_PROFILES } from "./practice_persona.ts";
 import type { PracticeTurn } from "./validate.ts";
 
@@ -3128,4 +3129,139 @@ Deno.test("#213：truncate 臂把第一則「V沒」問句當問句，跟「嗎�
   for (const first of ["好久沒", "嗯沒有", "我還沒", "結果沒有😂", "根本沒"]) {
     assertEquals(truncateAgencyShape(first + tail, agency).dropped, 0, first);
   }
+});
+
+// #213 主審第 1 輪（Codex，審 `241b460`，`BLOCKED`）擋的 P2：「沒有」當否定答句用
+// （前面是副詞或轉折：結果、絕對、那倒、就說），第一版會判成問句。四個情境逐格
+// 等於 main；兩個驗收案例照舊修好。
+Deno.test("#213 主審第 1 輪 P2：「結果沒有」「絕對沒有啊」「那倒沒有」「就說沒有啊」不算問句，四個情境逐格等於 main", () => {
+  for (
+    const text of [
+      "嗨，還以為今天放假，結果沒有",
+      "絕對沒有啊",
+      "那倒沒有，我先忙了",
+      "就說沒有啊",
+    ]
+  ) {
+    assert(!aiAskedQuestion(text), `她這句不是問句：${text}`);
+    assert(!isQuestionTextTolerant(text), `玩家這句不是問句：${text}`);
+  }
+  const decide = (
+    turns: PracticeTurn[],
+    difficulty: "easy" | "normal" | "challenge",
+    agencyState: ConversationAgencyState | null = null,
+    isGame = false,
+  ) => {
+    const result = computeAgencyDecision({
+      turns,
+      situation: "neutral",
+      agencyMode: "on",
+      agencyState,
+      difficulty,
+      isGame,
+      agencyProfile: agencyProfileFor("practice_girl_001"),
+    })!;
+    return {
+      shape: result.decision.evidence.utteranceShape,
+      unresolved: result.decision.evidence.unresolvedCount,
+      policyMode: result.decision.policyMode,
+      forcedAct: result.decision.forcedAct,
+      set: result.decision.allowedActSetId,
+      applied: result.applied,
+    };
+  };
+  // 1. 她陳述「結果沒有」、玩家丟「東京」：照 main 問清楚，不當成有效短答放過。
+  for (const difficulty of ["easy", "normal"] as const) {
+    assertEquals(
+      decide(
+        [u("你好"), a("嗨，還以為今天放假，結果沒有"), u("東京")],
+        difficulty,
+      ),
+      {
+        shape: "bare_fragment",
+        unresolved: 0,
+        policyMode: "forced",
+        forcedAct: "ask_intent",
+        set: "fragment_no_context_v1",
+        applied: true,
+      },
+      difficulty,
+    );
+  }
+  // 2. hint：她回「絕對沒有啊」不是在問，不加「你還沒回答她」。
+  const hintTurns = [
+    u("你好"),
+    a("嗨"),
+    u("韓國"),
+    a("韓國？怎麼突然講這個"),
+    u("妳偷笑齁"),
+    a("絕對沒有啊"),
+  ];
+  for (const difficulty of ["easy", "normal", "challenge"] as const) {
+    assertEquals(
+      hintAgencyCoachingFor(hintTurns, null, {
+        difficulty,
+        isGame: false,
+        profileId: "practice_girl_001",
+      }).kind,
+      "none",
+      difficulty,
+    );
+  }
+  // 3. check_out 後檢查：「那倒沒有，我先忙了」是合格的收尾句，不重試。
+  const base = appliedAgency(FRAGMENT_DEBT_TURNS);
+  const checkOut: AgencyApplication = {
+    ...base,
+    decision: { ...base.decision, forcedAct: "check_out" },
+  };
+  assertEquals(
+    checkOutStructuralViolation(checkOut, "那倒沒有，我先忙了"),
+    false,
+  );
+  // 4. Game 已收尾，玩家「就說沒有啊」：照 main 維持已讀，不恢復模型生成。
+  const checkedOut: ConversationAgencyState = {
+    version: 1,
+    lastCoherence: "disconnected",
+    unresolvedCount: 0,
+    priorChallengeIssued: false,
+    lastAgencyAct: null,
+    checkedOut: true,
+    lowValueStreak: 3,
+  };
+  const loop = [
+    u("你好"),
+    a("嗨"),
+    u("韓國"),
+    a("韓國？怎麼突然講這個"),
+    u("東京"),
+    a("你到底在講什麼？"),
+  ];
+  assertEquals(
+    decide(
+      [...loop, u("大阪"), a("我先去忙了"), u("就說沒有啊")],
+      "normal",
+      checkedOut,
+      true,
+    ),
+    {
+      shape: "bare_fragment",
+      unresolved: 3,
+      policyMode: "forced",
+      forcedAct: "read_only",
+      set: "read_only_v1",
+      applied: true,
+    },
+  );
+  // 驗收案例照舊：她問「你吃飯沒」、玩家回「沒」是有效短答；玩家問「妳吃飯沒」
+  // 是問句，欠債歸零。
+  const accepted = decide(
+    [u("你好"), a("嗨，剛忙完\n你吃飯沒"), u("沒")],
+    "easy",
+  );
+  assertEquals(accepted.applied, false);
+  assertEquals(accepted.shape, "answer_candidate");
+  const asked = decide([...loop, u("妳吃飯沒")], "normal");
+  assertEquals(asked.shape, "question");
+  assertEquals(asked.unresolved, 0);
+  assertEquals(asked.applied, false);
 });
