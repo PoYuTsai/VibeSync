@@ -7,7 +7,7 @@
 // - 只是旁觀：不改回應，也不改任何讀寫的順序、期限與停止狀態。讀時鐘失敗就不記那一段，寫 log
 //   失敗就略過（試著記一行警告），原本工作的結果與例外原封不動（主審第 1 輪 P2-1）。
 // - 不記原文、帳號 ID、貼文鍵、網址與權杖：段名與欄位都是這裡固定的字，生成結果只記代碼與次數
-//   （不是固定格式的代碼一律記成 `other`）。
+//   （不在白名單上的代碼一律記成 `other`）。
 // - 平行跑的段各自計時，不能直接相加；`totalMs` 才是整個請求在生活圈裡的時間。isolate 啟動
 //   （載入模組）的時間發生在第一個請求進來之前，不在這些數字裡。
 import type { CircleGenerationReport } from "./circle_generate.ts";
@@ -172,15 +172,53 @@ export function newCircleTimer(opts: {
   };
 }
 
-const OUTCOME_CODE_RE = /^[a-z][a-z0-9_]{0,39}$/;
+/**
+ * 記得到的生成結果代碼（#208 主審第 1 輪建議改成白名單）：都是 `circle_generate.ts` 固定的字。
+ * 爆文的原因來自資料庫函式 `publish_practice_circle_viral_post`，只有 published、
+ * already_published、slot_taken 三種。生成那邊新增代碼時要一起加進來，沒加的會記成 `other`。
+ */
+export const CIRCLE_OUTCOME_CODES: ReadonlySet<string> = new Set([
+  // 挑選與認領
+  "state_unavailable",
+  "deadline",
+  "deadline_cleanup_pending",
+  "review_cap",
+  "review_claim_error",
+  "reserve_error",
+  "post_cap",
+  "thread_cap",
+  "unclaimed",
+  // 生成、守門、審稿與寫入
+  "model_error",
+  "invalid_draft",
+  "invalid_json",
+  "empty_skeleton",
+  "too_many_dropped",
+  "fuse_blown",
+  "review_rejected",
+  "commit_rejected",
+  "committed",
+  "unexpected_error",
+  // 爆文
+  "viral_published",
+  "viral_already_published",
+  "viral_slot_taken",
+  "viral_unknown",
+  "viral_error",
+]);
 
-/** 生成結果只留代碼與次數；貼文鍵（`key`）不記。 */
+/**
+ * 生成結果只留代碼與次數；貼文鍵（`key`）不記。代碼只看冒號前面那段（`invalid_draft:…` 後面的
+ * 細節不記），不在白名單上的記成 `other`。不是字串的也記成 `other`，不會在 `split` 丟例外
+ * （這在請求的路上算）。
+ */
 export function circleOutcomeCounts(
   report: CircleGenerationReport | null | undefined,
 ): CircleOutcomeCounts {
   const counts: CircleOutcomeCounts = {};
   for (const { outcome } of report?.outcomes ?? []) {
-    const code = OUTCOME_CODE_RE.test(outcome) ? outcome : "other";
+    const base = typeof outcome === "string" ? outcome.split(":", 1)[0] : "";
+    const code = CIRCLE_OUTCOME_CODES.has(base) ? base : "other";
     counts[code] = (counts[code] ?? 0) + 1;
   }
   return counts;
