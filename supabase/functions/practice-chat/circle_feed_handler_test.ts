@@ -41,7 +41,11 @@ import {
   circleReplyResponder,
 } from "./circle_reply.ts";
 import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
-import { circleOutcomeCounts, newCircleTimer } from "./circle_timing.ts";
+import {
+  CIRCLE_OUTCOME_CODES,
+  circleOutcomeCounts,
+  newCircleTimer,
+} from "./circle_timing.ts";
 import { CIRCLE_REPORT_REASONS } from "./circle_user_db_contract.ts";
 import {
   circleThreadHeat,
@@ -7286,11 +7290,14 @@ function isWholeMs(value: unknown): boolean {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-/** 生成結果：代碼 → 正整數次數。 */
+/** 生成結果：白名單上的代碼（或 other）→ 正整數次數。 */
 function assertOutcomeCounts(value: unknown, label: string) {
   assert(value !== null && typeof value === "object", label);
   for (const [code, count] of Object.entries(value as Row)) {
-    assert(/^[a-z][a-z0-9_]*$/.test(code), `${label}：代碼 ${code}`);
+    assert(
+      code === "other" || CIRCLE_OUTCOME_CODES.has(code),
+      `${label}：代碼 ${code}`,
+    );
     assert(Number.isInteger(count) && (count as number) > 0, `${label}：${code}`);
   }
 }
@@ -7447,7 +7454,7 @@ Deno.test("計時 log：時鐘丟例外或讀到的不是數字時，那一段�
   assertEquals(flaky.segments(), {});
 });
 
-Deno.test("計時 log：生成結果只留代碼與次數，貼文鍵不記；不是固定格式的代碼一律記成 other", () => {
+Deno.test("計時 log：生成結果只留代碼與次數，貼文鍵不記；代碼只看冒號前面那段，不在白名單上的一律記成 other", () => {
   assertEquals(
     circleOutcomeCounts({
       fuseBlown: false,
@@ -7455,15 +7462,59 @@ Deno.test("計時 log：生成結果只留代碼與次數，貼文鍵不記；�
         { key: `c:pb_001:${TODAY}:0`, outcome: "committed" },
         { key: `c:pb_002:${TODAY}:0#w0`, outcome: "committed" },
         { key: `c:pb_003:${TODAY}:0#w1`, outcome: "deadline" },
+        { key: "d", outcome: "invalid_draft:circle_length_out_of_range" },
+        { key: "e", outcome: "viral_slot_taken" },
+        // 格式像代碼、但不在白名單上（舊的格式檢查會放行）：資料庫回了沒見過的原因、物件內建的名字。
+        { key: "f", outcome: "viral_new_reason" },
+        { key: "g", outcome: "constructor" },
         { key: "a", outcome: "viral_Some Reason" },
         { key: "b", outcome: "https://example.test/x" },
         { key: "c", outcome: "" },
+        { key: "h", outcome: undefined as unknown as string },
       ],
     }),
-    { committed: 2, deadline: 1, other: 3 },
+    {
+      committed: 2,
+      deadline: 1,
+      invalid_draft: 1,
+      viral_slot_taken: 1,
+      other: 6,
+    },
   );
   assertEquals(circleOutcomeCounts(null), {});
   assertEquals(circleOutcomeCounts({ fuseBlown: true, outcomes: [] }), {});
+});
+
+Deno.test("計時 log：白名單上的生成結果代碼，都是生成那邊真的寫得出來的（爆文原因對資料庫函式）", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./circle_generate.ts", import.meta.url),
+  );
+  const migration = await Deno.readTextFile(
+    new URL(
+      "../../migrations/20261130140000_practice_circle_global.sql",
+      import.meta.url,
+    ),
+  );
+  // 爆文：資料庫函式只回這三種原因，生成那邊寫成 `viral_${reason}`。
+  const reasons = new Set(
+    [...migration.matchAll(/reason := '([a-z_]+)'/g)].map((m) => m[1]),
+  );
+  assertEquals(
+    reasons,
+    new Set(["published", "already_published", "slot_taken"]),
+  );
+  assert(source.includes("`viral_${result.reason}`"), "爆文原因的代碼寫法");
+  // 草稿不合格：`invalid_draft:細節`，log 只記冒號前面那段。
+  assert(source.includes("`invalid_draft:${"), "草稿不合格的代碼寫法");
+  for (const code of CIRCLE_OUTCOME_CODES) {
+    const fromReason = code.startsWith("viral_") &&
+      reasons.has(code.slice("viral_".length));
+    assert(
+      fromReason || code === "invalid_draft" ||
+        source.includes(`"${code}"`),
+      `白名單上的 ${code} 在 circle_generate.ts 找不到`,
+    );
+  }
 });
 
 Deno.test("計時 log：動態每個請求記一行（各段毫秒、筆數、生成結果、有沒有排背景）；背景補完另記一行，請求碼對得起來；不記帳號、貼文鍵與網址", async () => {
