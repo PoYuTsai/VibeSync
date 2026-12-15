@@ -6,7 +6,7 @@
 // - 同時間只有一個在等。時間到了才看條件：畫面還在、在最上層、App 在前景，才交給 notifier 讀
 //   （notifier 再確認帳號、沒有別的讀取在跑）；不然就當作取消。
 // - 切走分頁、下拉重整、按重試、App 進背景，取消還沒到時間的那一次（[cancel]，讓 notifier 拿掉
-//   「正在確認」）；離開畫面（[dispose]）只停掉計時，notifier 跟著畫面一起丟掉。
+//   「正在確認」）；離開畫面、或退回舊版畫面（[dispose]）只停掉計時，notifier 跟著畫面一起丟掉。
 // - [schedule] 在畫面的 build 裡跑，build 裡不能改 provider：被新的取代的那一個，拿掉「正在確認」
 //   留到這一幀之後。
 import 'dart:async';
@@ -56,7 +56,8 @@ class CircleAutoRefresh<K extends Object> {
     onCancel(key);
   }
 
-  /// 離開畫面：停掉計時，不呼叫 [onCancel]（那時已經不能再讀 provider）。
+  /// 離開畫面、或畫面退回舊版不再看這些查詢時：停掉計時，之後也不再排；不呼叫 [onCancel]（那時 provider
+  /// 可能已經丟掉，不能再讀）。
   void dispose() {
     _disposed = true;
     _timer?.cancel();

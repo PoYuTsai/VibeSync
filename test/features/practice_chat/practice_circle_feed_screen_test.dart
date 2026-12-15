@@ -1574,6 +1574,40 @@ void main() {
       expect(find.byKey(empty), findsOneWidget);
       expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsNothing);
     });
+
+    testWidgets('等的期間別的分頁晚回「沒有生活圈」、退回舊畫面：補查跟著停掉，時間到了什麼都不讀（#217 主審第 1 輪）',
+        (tester) async {
+      final forYou = Completer<PracticeInvokeResponse>();
+      final following = Completer<PracticeInvokeResponse>();
+      final server = _FakeServer(
+        (body) => body['tab'] == 'following' ? following.future : forYou.future,
+      );
+      server.pureRead =
+          (_) => _ok(_page([_post(body: '補查到的貼文')], readVersion: 2));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      // 為你推薦還在路上就切到追蹤中又切回來：兩個分頁都在等。
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      await tester.tap(find.text('為你推薦'));
+      await _settle(tester);
+      expect(server.circleCalls, hasLength(2));
+
+      forYou.complete(
+        _ok(_page(const [], readVersion: 2, refreshAfterMs: 7000)),
+      );
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+
+      following.complete(_invalidMode);
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+      expect(server.circleCalls, hasLength(2));
+    });
   });
 
   group('舊 server 相容（14.5）', () {

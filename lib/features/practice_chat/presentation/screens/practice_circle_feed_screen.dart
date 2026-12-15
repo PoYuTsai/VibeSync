@@ -205,8 +205,11 @@ class _PracticeCircleFeedScreenState
       if (visited == query) feed = value;
     }
     if (unavailable) {
-      // server 沒有生活圈：這次進來都走舊畫面。不在 build 裡 setState，只記下決定。
+      // server 沒有生活圈：這次進來都走舊畫面。不在 build 裡 setState，只記下決定。還在等的補查一起停掉
+      // （例如別的分頁晚回了不可用）：舊畫面不再看這些查詢，時間到了也不能再去讀，provider 可能已經丟掉，
+      // 一讀就重建、多送一次正式讀取（#217 主審第 1 輪）。
       _useLegacy = true;
+      _autoRefresh.dispose();
       return const PracticeMomentsScreen();
     }
 
