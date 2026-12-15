@@ -225,6 +225,9 @@ class _Server {
   _Respond like;
   final List<Map<String, dynamic>> calls = [];
 
+  /// 這一篇的純讀取（載入優化 PR-4 的自動補查）；沒給就像新版讀取的開關關著一樣回 400 invalid_mode。
+  _Respond? pure;
+
   List<Map<String, dynamic>> callsOf(String mode) =>
       calls.where((c) => c['mode'] == mode).toList();
 
@@ -244,6 +247,9 @@ class _Server {
         return reply(body);
       case 'practice_circle_like':
         return like(body);
+      case 'practice_circle_thread_read':
+        final pure = this.pure;
+        if (pure != null) return pure(body);
       case 'practice_circle_profile':
         return _ok({
           'profile': {'author': _author()},
@@ -1620,6 +1626,40 @@ void main() {
       expect(field, findsOneWidget);
       expect(find.byKey(CircleReplyComposer.remainingKey), findsNothing,
           reason: '前一天用了 8 則，今天其實還有 10 則：不寫「還能留 2 則」');
+    });
+
+    testWidgets('自動補查（載入優化 PR-4）：讀不到或讀到了，回覆框裡的字與剛送出的留言都留著', (tester) async {
+      for (final pure in <_Respond>[
+        (_) => _error(500, 'x'),
+        (_) => _ok({..._thread(comments: [_comment(1)]), 'readVersion': 2}),
+      ]) {
+        final server = _Server(
+          thread: (_) => _ok({
+            ..._thread(post: {
+              ..._post(),
+              'thread': const {
+                'status': 'pending',
+                'preview': [],
+                'myBranchCount': 0,
+              },
+            }),
+            'readVersion': 2,
+            'refreshAfterMs': 4300,
+          }),
+        )..pure = pure;
+        await tester.pumpWidget(app(server));
+        await settle(tester);
+        await type(tester, '先送出的留言');
+        await tapSend(tester);
+        await type(tester, '還沒送的字');
+
+        await tester.pump(const Duration(seconds: 5));
+        await settle(tester);
+        expect(server.callsOf('practice_circle_thread_read'), hasLength(1));
+        expect(find.text('先送出的留言'), findsOneWidget);
+        expect(tester.widget<TextField>(field).controller!.text, '還沒送的字');
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
     });
 
     testWidgets('送出中又重整：server 已經寫進去的那一則不重複算，不會誤顯示用完（預審 P3）',

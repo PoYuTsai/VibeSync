@@ -122,6 +122,8 @@ Map<String, Object?> _page(
   bool circle = true,
   bool replies = false,
   bool dmQuote = false,
+  int? readVersion,
+  int? refreshAfterMs,
 }) =>
     {
       'items': items,
@@ -129,6 +131,9 @@ Map<String, Object?> _page(
       'trending': trending,
       'features': {'circle': circle, 'replies': replies, 'dmQuote': dmQuote},
       'serverNow': DateTime.now().toUtc().toIso8601String(),
+      // 新版讀取（載入優化 PR-4）：確認了版本才帶；有排背景補文時再帶補查的等待。
+      if (readVersion != null) 'readVersion': readVersion,
+      if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
     };
 
 PracticeInvokeResponse _ok(Object? data) =>
@@ -151,6 +156,9 @@ class _FakeServer {
   /// 免費試玩的場次（PR-9c 私訊引用按 ✈︎ 時先查）；沒給就像舊 server 一樣不認得。
   FutureOr<PracticeInvokeResponse> Function()? trial;
 
+  /// 首頁的純讀取（載入優化規格 4.1）；沒給就像新版讀取的開關關著一樣回 400 invalid_mode。
+  FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)? pureRead;
+
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
     required Map<String, dynamic> body,
@@ -166,9 +174,15 @@ class _FakeServer {
       case 'practice_free_trial_status':
         final trial = this.trial;
         if (trial != null) return trial();
+      case 'practice_circle_feed_read':
+        final pureRead = this.pureRead;
+        if (pureRead != null) return pureRead(body);
     }
     return _invalidMode;
   }
+
+  List<Map<String, dynamic>> get pureReadCalls =>
+      calls.where((c) => c['mode'] == 'practice_circle_feed_read').toList();
 
   int get trialCalls =>
       calls.where((c) => c['mode'] == 'practice_free_trial_status').length;
@@ -1337,6 +1351,262 @@ void main() {
       await tester.tap(find.text('追蹤中'));
       await _settle(tester);
       expect(find.text('追蹤中還沒有動態'), findsOneWidget);
+    });
+  });
+
+  // ── 空首頁的自動補查（「她們的動態」載入優化第 5 節、C04；PR-4）────────────────────
+  group('空首頁的自動補查（載入優化第 5 節）', () {
+    const checking = PracticeCircleFeedScreen.checkingKey;
+    const empty = PracticeCircleFeedScreen.emptyKey;
+
+    /// 第一頁確實是空的，server 排了補文：帶 7 秒的等待。
+    _FakeServer waitingServer({
+      FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)?
+          pureRead,
+    }) {
+      final server = _FakeServer((body) => body['tab'] == 'following'
+          ? _ok(_page([_post(body: '追蹤中的貼文')], readVersion: 2))
+          : _ok(_page(const [], readVersion: 2, refreshAfterMs: 7000)));
+      server.pureRead = pureRead ??
+          (_) => _ok(_page([_post(body: '補查到的貼文')], readVersion: 2));
+      return server;
+    }
+
+    /// App 的生命週期一步一步走（AppLifecycleListener 只收相鄰的轉換）。
+    void lifecycle(WidgetTester tester, List<AppLifecycleState> states) {
+      for (final state in states) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    testWidgets('C04：說「正在確認」；時間到了對同一個首頁純讀一次，有了就換成列表；之後不再讀',
+        (tester) async {
+      final server = waitingServer();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+      expect(find.text('正在確認有沒有新動態…'), findsOneWidget);
+      expect(find.byKey(empty), findsNothing);
+      expect(find.byKey(_disclosure), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 6800));
+      expect(server.pureReadCalls, isEmpty, reason: '時間還沒到');
+      await tester.pump(const Duration(milliseconds: 400));
+      await _settle(tester);
+      expect(server.pureReadCalls.single, {
+        'mode': 'practice_circle_feed_read',
+        'readVersion': 2,
+        'tab': 'for_you',
+      });
+      expect(find.text('補查到的貼文'), findsOneWidget);
+      expect(find.byKey(checking), findsNothing);
+
+      await tester.pump(const Duration(seconds: 30));
+      await _settle(tester);
+      expect(server.pureReadCalls, hasLength(1), reason: '這次進來只補查一次');
+      expect(server.circleCalls, hasLength(1));
+    });
+
+    testWidgets('C04：補查回來還是空的：回到一般的空畫面，不再等、不輪詢', (tester) async {
+      final server = waitingServer(
+        pureRead: (_) => _ok(_page(const [], readVersion: 2)),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 8));
+      await _settle(tester);
+      expect(find.byKey(empty), findsOneWidget);
+      expect(find.byKey(checking), findsNothing);
+      await tester.pump(const Duration(seconds: 30));
+      await _settle(tester);
+      expect(server.pureReadCalls, hasLength(1));
+    });
+
+    testWidgets('C04：真正空白（沒帶等待）、舊版回應帶了等待、有游標：都不補查', (tester) async {
+      for (final page in <Map<String, Object?>>[
+        _page(const [], readVersion: 2),
+        _page(const [], refreshAfterMs: 7000),
+        _page(const [], nextCursor: 'c1', readVersion: 2, refreshAfterMs: 7000),
+      ]) {
+        final server = _FakeServer((body) => body['cursor'] == null
+            ? _ok(page)
+            : _ok(_page([_post(body: '下一頁的貼文')], readVersion: 2)));
+        server.pureRead = (_) => _ok(_page([_post()], readVersion: 2));
+        await tester.pumpWidget(_app(server));
+        await _settle(tester);
+        expect(find.byKey(checking), findsNothing, reason: '$page');
+        await tester.pump(const Duration(seconds: 15));
+        await _settle(tester);
+        expect(server.pureReadCalls, isEmpty, reason: '$page');
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    });
+
+    testWidgets('等的期間切分頁：取消；切回來是一般的空畫面，之後也不補查', (tester) async {
+      final server = waitingServer();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      expect(find.text('追蹤中的貼文'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+
+      await tester.tap(find.text('為你推薦'));
+      await _settle(tester);
+      expect(find.byKey(empty), findsOneWidget);
+      expect(find.byKey(checking), findsNothing);
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+    });
+
+    testWidgets('等的期間下拉重整：取消，只有正式開啟；重整回來又帶等待也不再補查', (tester) async {
+      final server = waitingServer();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+
+      // 下拉重整走的就是這個（RefreshIndicator 的 onRefresh）。
+      await tester
+          .widget<RefreshIndicator>(find.byKey(const ValueKey('circle-refresh')))
+          .onRefresh();
+      await _settle(tester);
+      expect(server.circleCalls, hasLength(2));
+      expect(find.byKey(empty), findsOneWidget);
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+    });
+
+    testWidgets('時間到了這一頁被蓋住（點進了串詳情）：不讀；回來是一般的空畫面', (tester) async {
+      final server = waitingServer();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+
+      GoRouter.of(tester.element(find.byType(PracticeCircleFeedScreen)))
+          .push('/practice-moments/thread?key=x');
+      await _settle(tester, 40);
+      expect(find.text('thread:x'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 8));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+
+      GoRouter.of(tester.element(find.text('thread:x'))).pop();
+      await _settle(tester, 40);
+      expect(find.byKey(empty), findsOneWidget);
+      expect(find.byKey(checking), findsNothing);
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+    });
+
+    testWidgets('App 進背景：取消；回到前景也不補查', (tester) async {
+      final server = waitingServer();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+
+      lifecycle(tester, const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+      ]);
+      await _settle(tester);
+      lifecycle(tester, const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+      await _settle(tester);
+      expect(find.byKey(empty), findsOneWidget);
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+    });
+
+    testWidgets('時間到了 App 不在前景（例如拉下通知中心）：不讀', (tester) async {
+      final server = waitingServer();
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      lifecycle(tester, const [AppLifecycleState.inactive]);
+      await tester.pump(const Duration(seconds: 8));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+      lifecycle(tester, const [AppLifecycleState.resumed]);
+      await _settle(tester);
+      expect(find.byKey(empty), findsOneWidget);
+    });
+
+    testWidgets('B06：補查遇到不支援：留在生活圈，不退回舊的動態、不記「生活圈不可用」', (tester) async {
+      final server = waitingServer(pureRead: (_) => _invalidMode);
+      await tester.pumpWidget(_app(server, home: const _EnterLeaveHost()));
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 8));
+      await _settle(tester);
+      expect(server.pureReadCalls, hasLength(1));
+      expect(find.byType(PracticeMomentsScreen), findsNothing);
+      expect(find.byKey(empty), findsOneWidget);
+      expect(server.momentsCalls, 0);
+
+      // 離開再進來：照樣走生活圈（沒有記下不可用），重新正式開啟。
+      await tester.tap(find.byKey(const ValueKey('leave')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('enter')));
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsNothing);
+      expect(server.circleCalls, hasLength(2));
+      expect(server.momentsCalls, 0);
+    });
+
+    testWidgets('補查讀不到（500）：回到一般的空畫面，不跳錯誤', (tester) async {
+      final server = waitingServer(
+        pureRead: (_) =>
+            const PracticeInvokeResponse(status: 500, data: {'error': 'x'}),
+      );
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 8));
+      await _settle(tester);
+      expect(server.pureReadCalls, hasLength(1));
+      expect(find.byKey(empty), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsNothing);
+    });
+
+    testWidgets('等的期間別的分頁晚回「沒有生活圈」、退回舊畫面：補查跟著停掉，時間到了什麼都不讀（#217 主審第 1 輪）',
+        (tester) async {
+      final forYou = Completer<PracticeInvokeResponse>();
+      final following = Completer<PracticeInvokeResponse>();
+      final server = _FakeServer(
+        (body) => body['tab'] == 'following' ? following.future : forYou.future,
+      );
+      server.pureRead =
+          (_) => _ok(_page([_post(body: '補查到的貼文')], readVersion: 2));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      // 為你推薦還在路上就切到追蹤中又切回來：兩個分頁都在等。
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      await tester.tap(find.text('為你推薦'));
+      await _settle(tester);
+      expect(server.circleCalls, hasLength(2));
+
+      forYou.complete(
+        _ok(_page(const [], readVersion: 2, refreshAfterMs: 7000)),
+      );
+      await _settle(tester);
+      expect(find.byKey(checking), findsOneWidget);
+
+      following.complete(_invalidMode);
+      await _settle(tester);
+      expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(server.pureReadCalls, isEmpty);
+      expect(server.circleCalls, hasLength(2));
     });
   });
 

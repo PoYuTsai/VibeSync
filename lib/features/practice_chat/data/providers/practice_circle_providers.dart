@@ -67,6 +67,7 @@ class CircleFeedState {
     this.unavailable = false,
     this.usedCursors = const <String>{},
     this.stalledLoads = 0,
+    this.refreshAfterMs,
   });
 
   /// server 沒有生活圈（舊 server 或旗標關）：畫面退回舊的動態畫面（14.5）。
@@ -94,6 +95,11 @@ class CircleFeedState {
   /// 連續幾次載入更多都沒有新的貼文（空頁、或全部跟已經載到的重複）。
   final int stalledLoads;
 
+  /// 自動補查（「她們的動態」載入優化規格第 5 節）：第一頁確實沒有內容、server 也把補文排進了背景
+  /// 時，過多久對同一個首頁純讀一次（毫秒）。不是 null 的期間畫面說「正在確認有沒有新動態」。這次
+  /// 進入只會有一次：補查做完、被取消，或之後的讀取，都不會再帶。
+  final int? refreshAfterMs;
+
   bool get hasMore => nextCursor != null;
 
   /// 自動載入暫停中：底部改成「點一下繼續載入」。
@@ -106,6 +112,7 @@ class CircleFeedState {
     bool? loadMoreFailed,
     Set<String>? usedCursors,
     int? stalledLoads,
+    int? Function()? refreshAfterMs,
   }) {
     return CircleFeedState(
       owner: owner,
@@ -118,6 +125,8 @@ class CircleFeedState {
       unavailable: unavailable,
       usedCursors: usedCursors ?? this.usedCursors,
       stalledLoads: stalledLoads ?? this.stalledLoads,
+      refreshAfterMs:
+          refreshAfterMs != null ? refreshAfterMs() : this.refreshAfterMs,
     );
   }
 }
@@ -157,9 +166,21 @@ class PracticeCircleFeedNotifier
   int _generation = 0;
   final PracticeBuildTracker _builds = PracticeBuildTracker();
 
+  /// 這個查詢這次進入的自動補查用掉了沒有（載入優化規格第 5 節：每次實際開啟最多一次）。第一次收到
+  /// 帶著補查等待的正式回應就算用掉；之後重繪、下拉重整、補查回來還是空的，都不會再排。notifier
+  /// 離開畫面就丟掉（autoDispose），所以下次進來是新的一次。
+  bool _autoRefreshClaimed = false;
+
+  /// 自動補查的純讀取正在跑。
+  bool _autoRefreshing = false;
+
   @override
   Future<CircleFeedState> build(CircleFeedQuery arg) {
     _generation++;
+    // 換帳號或離開畫面的那一刻就換世代（同串詳情，#217 主審第 1 輪）：Riverpod 在依賴一變、還沒重建
+    // 之前就跑 onDispose。還在路上的請求回來時一定對不上，不會去讀已經丟掉的 provider，把它重建起來
+    // 又送一次正式讀取。
+    ref.onDispose(() => _generation++);
     return _builds.track(_loadFirstPage(read: false));
   }
 
@@ -180,6 +201,76 @@ class PracticeCircleFeedNotifier
     final next = await AsyncValue.guard(() => _loadFirstPage(read: true));
     if (generation != _generation) return;
     state = next;
+  }
+
+  /// 自動補查（載入優化規格第 5 節、C04）：照 [CircleFeedState.refreshAfterMs] 對同一個首頁純讀一次，
+  /// server 不排任何生成。只在內容還是 [owner] 的、沒有別的讀取在跑時才讀；等的期間重整或換了帳號，
+  /// 回來的結果就丟掉（世代對不上）。
+  ///
+  /// 讀到了就換成新的首頁。server 不支援純讀取、或讀不到時，內容照舊，只是不再等（畫面回到原本的
+  /// 空畫面，可以自己下拉重整）。不記「生活圈不可用」、不退回舊畫面，也不改打會排生成的正式開啟
+  /// （規格 4.1）。
+  Future<void> autoRefresh({required String? owner}) async {
+    final current = state.valueOrNull;
+    if (_autoRefreshing ||
+        _builds.pending ||
+        state.isLoading ||
+        state.hasError ||
+        current == null ||
+        current.owner != owner ||
+        current.unavailable ||
+        current.loadingMore ||
+        current.refreshAfterMs == null) {
+      return;
+    }
+    _autoRefreshing = true;
+    final generation = _generation;
+    // ref 一律在 await 之前讀（同 loadMore）。
+    final api = ref.read(practiceChatApiServiceProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    final activityTicket = activity.beginRead();
+    try {
+      final result = await api
+          .readPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
+          .timeout(kPracticeCircleFeedRequestTimeout);
+      switch (result) {
+        case CirclePureReadOk(value: final page):
+          // 讀到的按讚與鈴鐺照樣交出去（同第一頁）；世代對不上時按讚照樣校正（同載入更多）。
+          final next = _firstPageState(
+            page,
+            owner: current.owner,
+            likes: likes,
+            activity: activity,
+            activityTicket: activityTicket,
+            claimRefresh: false,
+          );
+          if (generation != _generation) return;
+          state = AsyncData(next);
+        case CirclePureReadUnsupported():
+          if (generation != _generation) return;
+          _stopAutoRefresh();
+      }
+    } catch (_) {
+      if (generation != _generation) return;
+      _stopAutoRefresh();
+    } finally {
+      _autoRefreshing = false;
+    }
+  }
+
+  /// 不補查了（切走分頁、App 進背景、頁面被蓋住、下拉重整）：拿掉「正在確認」，這次進入也不再排。
+  void cancelAutoRefresh() {
+    _autoRefreshClaimed = true;
+    _stopAutoRefresh();
+  }
+
+  /// 拿掉補查的等待。正在載入或錯誤的狀態不動（那時畫面看的是載入與錯誤）。
+  void _stopAutoRefresh() {
+    final current = state;
+    if (current is! AsyncData<CircleFeedState>) return;
+    if (current.value.refreshAfterMs == null) return;
+    state = AsyncData(current.value.copyWith(refreshAfterMs: () => null));
   }
 
   /// 捲到底時載入下一頁。沒有下一頁、正在載入、或第一頁還沒好時什麼都不做。
@@ -314,6 +405,26 @@ class PracticeCircleFeedNotifier
       return CircleFeedState.unavailable(owner: owner);
     }
     memo.markAvailable();
+    return _firstPageState(
+      page,
+      owner: owner,
+      likes: likes,
+      activity: activity,
+      activityTicket: activityTicket,
+      claimRefresh: true,
+    );
+  }
+
+  /// 讀到的第一頁（正式開啟或自動補查）→ 狀態，順便把按讚與鈴鐺交出去。[claimRefresh]：正式開啟才收
+  /// server 的補查等待（[_claimAutoRefresh]）；自動補查讀到的不再帶。
+  CircleFeedState _firstPageState(
+    CircleFeedPage page, {
+    required String? owner,
+    required PracticeCircleLikesNotifier likes,
+    required PracticeCircleActivityUnreadNotifier activity,
+    required int activityTicket,
+    required bool claimRefresh,
+  }) {
     likes.syncFromRead(owner: owner, reads: circleLikeReads(posts: page.items));
     // 未讀數給鈴鐺；留言開著沒有給活動頁、回報與靜音開著沒有給「已靜音」頁（知道開著才讀，#162 主審
     // P1、PR-8d）；私訊引用開著沒有給個人頁的 ✈︎（個人頁的回應沒有 features，PR-9c）。
@@ -331,7 +442,22 @@ class PracticeCircleFeedNotifier
       nextCursor: page.nextCursor,
       trending: page.trending,
       features: page.features,
+      refreshAfterMs: claimRefresh ? _claimAutoRefresh(page) : null,
     );
+  }
+
+  /// 收下 server 的補查等待（第 5 節、C04）：只在這一頁確實沒有內容、也沒有下一頁（有游標時照舊先
+  /// 翻頁），而且這次進入還沒用過時。收下就算用掉。
+  int? _claimAutoRefresh(CircleFeedPage page) {
+    final waitMs = page.refreshAfterMs;
+    if (waitMs == null ||
+        _autoRefreshClaimed ||
+        page.items.isNotEmpty ||
+        page.nextCursor != null) {
+      return null;
+    }
+    _autoRefreshClaimed = true;
+    return waitMs;
   }
 }
 
@@ -364,6 +490,7 @@ class CircleThreadView {
     this.detail,
     this.unavailable = false,
     this.notFound = false,
+    this.refreshAfterMs,
   });
 
   /// 這份內容是哪個帳號載的；null＝未登入。
@@ -375,6 +502,18 @@ class CircleThreadView {
 
   /// 這則貼文看不到了（server 回 404）。
   final bool notFound;
+
+  /// 自動補查（「她們的動態」載入優化規格第 5 節）：這一串還在等第一波留言、server 也把補串排進了
+  /// 背景時，過多久對這一篇純讀一次（毫秒）。這次進入只會有一次。
+  final int? refreshAfterMs;
+
+  /// 同一份內容，不再等補查。
+  CircleThreadView withoutRefresh() => CircleThreadView(
+        owner: owner,
+        detail: detail,
+        unavailable: unavailable,
+        notFound: notFound,
+      );
 }
 
 class PracticeCircleThreadNotifier
@@ -382,9 +521,27 @@ class PracticeCircleThreadNotifier
   int _generation = 0;
   final PracticeBuildTracker _builds = PracticeBuildTracker();
 
+  /// 這次進入裡，正式開啟成功、而且 server 確認了新版讀取的是哪個帳號（載入優化規格 3.2、4.1、B09）：
+  /// 同一個帳號之後錯誤畫面的重試只純讀，不再把補串排進背景。要同一次登入確認過才算：重建（換帳號、
+  /// 登出再登入）時清掉，只收還算數的那一次請求的回應（#217 主審第 1 輪）；那一次的正式開啟收到舊版
+  /// 回應、或純讀取 server 不支援時也清掉。
+  String? _readVersionOwner;
+
+  /// 這次進入的自動補查用掉了沒有（同 feed 的 [PracticeCircleFeedNotifier]）。
+  bool _autoRefreshClaimed = false;
+
+  /// 自動補查的純讀取正在跑。
+  bool _autoRefreshing = false;
+
   @override
   Future<CircleThreadView> build(String arg) {
     _generation++;
+    // 換帳號（含登出再登入）或離開畫面的那一刻就換世代：Riverpod 在依賴一變、還沒重建之前就跑
+    // onDispose。還在路上的請求回來時一定對不上，不會再替現在的帳號送請求，也不會去讀已經丟掉的
+    // provider（#217 主審第 1 輪 P1）。
+    ref.onDispose(() => _generation++);
+    // 第一次開啟、換帳號、登出再登入都從頭確認版本：等這一次的正式開啟再說。
+    _readVersionOwner = null;
     return _builds.track(_load(read: false));
   }
 
@@ -402,7 +559,96 @@ class PracticeCircleThreadNotifier
     state = next;
   }
 
+  /// 錯誤畫面的「再試一次」（載入優化規格 3.2、B09）。這次登入裡這個帳號的正式開啟還沒成功過（或成功
+  /// 的是舊版回應）就送正式開啟，跟 [refresh] 一樣，這次進入才會把該補的留言排進背景；成功過才只純讀，
+  /// 不再排一次。純讀取 server 不支援時，這一次改送正式開啟：是使用者自己按的，跟舊版的重試一樣。
+  ///
+  /// 每等完一次網路，要再送下一個請求之前都先看這次重試還算不算數（#217 主審第 1 輪 P1）：等的期間換了
+  /// 帳號、登出再登入、又重整或又重試了，那些都各自送了自己的請求，這一次的結果也會丟掉，不再替現在的
+  /// 帳號多送一次正式開啟。
+  Future<void> retry() async {
+    final previous = state;
+    if (_builds.pending) return practiceAwaitPendingBuild(future);
+    final confirmedFor = _readVersionOwner;
+    if (confirmedFor == null) return refresh();
+    final generation = ++_generation;
+    state = const AsyncLoading<CircleThreadView>().copyWithPrevious(previous);
+    final next = await AsyncValue.guard(() async {
+      final owner = practiceOwnerId(
+        await ref.read(practiceCollectionOwnerProvider.future),
+      );
+      // 不算數了：回什麼都會丟掉（下面同）。
+      if (generation != _generation) return const CircleThreadView();
+      if (owner == null) return const CircleThreadView();
+      // 換了帳號：這個帳號還沒確認過新版讀取，照正式開啟。
+      if (owner != confirmedFor) return _load(read: true);
+      try {
+        final read = await _readPure(owner, generation: generation);
+        if (read != null) return read;
+      } on PracticeCircleNotFoundException {
+        return CircleThreadView(owner: owner, notFound: true);
+      }
+      if (generation != _generation) return const CircleThreadView();
+      return _load(read: true);
+    });
+    if (generation != _generation) return;
+    state = next;
+  }
+
+  /// 自動補查（載入優化規格第 5 節）：照 [CircleThreadView.refreshAfterMs] 對這一篇純讀一次，server
+  /// 不補串、也不補個人 AI 回覆。只在內容還是 [owner] 的、沒有別的讀取在跑時才讀；等的期間重整或換了
+  /// 帳號，回來的結果就丟掉。
+  ///
+  /// 讀到了就換成新的內容。server 不支援、讀不到，或說這一篇看不到了時，內容照舊：剛送出的留言與回覆
+  /// 框的字都不動，只是不再等（自動的讀取不把畫面上的東西拿走；看不到了等使用者自己重整再說）。
+  Future<void> autoRefresh({required String? owner}) async {
+    final current = state.valueOrNull;
+    if (_autoRefreshing ||
+        _builds.pending ||
+        state.isLoading ||
+        state.hasError ||
+        owner == null ||
+        current == null ||
+        current.owner != owner ||
+        current.detail == null ||
+        current.refreshAfterMs == null) {
+      return;
+    }
+    _autoRefreshing = true;
+    final generation = _generation;
+    try {
+      final next = await _readPure(owner, generation: generation);
+      if (generation != _generation) return;
+      if (next == null) {
+        _stopAutoRefresh();
+      } else {
+        state = AsyncData(next);
+      }
+    } catch (_) {
+      if (generation != _generation) return;
+      _stopAutoRefresh();
+    } finally {
+      _autoRefreshing = false;
+    }
+  }
+
+  /// 不補查了（App 進背景、頁面被蓋住、下拉重整）：這次進入也不再排。
+  void cancelAutoRefresh() {
+    _autoRefreshClaimed = true;
+    _stopAutoRefresh();
+  }
+
+  /// 拿掉補查的等待。正在載入或錯誤的狀態不動。
+  void _stopAutoRefresh() {
+    final current = state;
+    if (current is! AsyncData<CircleThreadView>) return;
+    if (current.value.refreshAfterMs == null) return;
+    state = AsyncData(current.value.withoutRefresh());
+  }
+
   Future<CircleThreadView> _load({required bool read}) async {
+    // 這一次請求的世代：build、重整與重試都先換好世代才叫這裡。
+    final generation = _generation;
     final rawOwner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
         : await ref.watch(
@@ -432,28 +678,107 @@ class PracticeCircleThreadNotifier
       if (detail == null) {
         return CircleThreadView(owner: owner, unavailable: true);
       }
-      likes.syncFromRead(
+      // 正式開啟成功：之後的重試看 server 有沒有確認新版讀取（舊版回應就一直用正式開啟）。只收還算數的
+      // 這一次：等的期間換了帳號、登出再登入或又重整了，現在的確認輪不到它來改（#217 主審第 1 輪）。
+      if (generation == _generation) {
+        _readVersionOwner =
+            detail.readVersion == kCircleReadVersion ? owner : null;
+      }
+      return _accept(
+        detail,
         owner: owner,
-        reads: circleLikeReads(
-          posts: [detail.post],
-          comments: detail.comments,
-          branch: detail.myBranch,
-        ),
+        likes: likes,
+        replies: replies,
+        claimRefresh: true,
       );
-      // 今天的留言額度交給回覆框（PR-8b）；沒有這個鍵就不動原本知道的。分支裡你的回覆一起
-      // 交過去：已經寫進 server 的，手機上的紀錄改成送出了（預審 P3）。
-      replies.observeQuota(
-        owner: owner,
-        quota: detail.quota,
-        branchKeys: [
-          for (final node in detail.myBranch)
-            if (node.mine) node.key,
-        ],
-      );
-      return CircleThreadView(owner: owner, detail: detail);
     } on PracticeCircleNotFoundException {
       return CircleThreadView(owner: owner, notFound: true);
     }
+  }
+
+  /// 純讀取這一篇（自動補查，以及正式開啟成功之後的重試）。server 不支援時回 null，並清掉版本確認：
+  /// 之後的重試回到正式開啟（規格 4.1）。只在 [generation] 這一次還算數時清（同 [_load]）。看不到了丟
+  /// [PracticeCircleNotFoundException]（重試照實說看不到，自動補查只是不再等）；其他失敗丟例外。
+  Future<CircleThreadView?> _readPure(
+    String owner, {
+    required int generation,
+  }) async {
+    // ref 一律在 await 之前讀（同 [_load]）。
+    final api = ref.read(practiceChatApiServiceProvider);
+    final likes = ref.read(practiceCircleLikesProvider.notifier);
+    final replies = ref.read(practiceCircleRepliesProvider.notifier);
+    final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    final activityTicket = activity.beginRead();
+    final result = await api
+        .readPracticeCircleThread(arg)
+        .timeout(kPracticeCircleFeedRequestTimeout);
+    switch (result) {
+      case CirclePureReadUnsupported():
+        if (generation == _generation) _readVersionOwner = null;
+        return null;
+      case CirclePureReadOk(value: final detail):
+        activity.observe(
+          owner: owner,
+          unread: null,
+          replies: null,
+          dmQuote: detail.features.dmQuote,
+          ticket: activityTicket,
+        );
+        return _accept(
+          detail,
+          owner: owner,
+          likes: likes,
+          replies: replies,
+          claimRefresh: false,
+        );
+    }
+  }
+
+  /// 讀到的詳情（正式開啟或純讀取）→ 畫面的內容，順便把按讚與額度交出去。[claimRefresh]：正式開啟才
+  /// 收 server 的補查等待（[_claimAutoRefresh]）。
+  CircleThreadView _accept(
+    CircleThreadDetail detail, {
+    required String owner,
+    required PracticeCircleLikesNotifier likes,
+    required PracticeCircleRepliesNotifier replies,
+    required bool claimRefresh,
+  }) {
+    likes.syncFromRead(
+      owner: owner,
+      reads: circleLikeReads(
+        posts: [detail.post],
+        comments: detail.comments,
+        branch: detail.myBranch,
+      ),
+    );
+    // 今天的留言額度交給回覆框（PR-8b）；沒有這個鍵就不動原本知道的。分支裡你的回覆一起
+    // 交過去：已經寫進 server 的，手機上的紀錄改成送出了（預審 P3）。
+    replies.observeQuota(
+      owner: owner,
+      quota: detail.quota,
+      branchKeys: [
+        for (final node in detail.myBranch)
+          if (node.mine) node.key,
+      ],
+    );
+    return CircleThreadView(
+      owner: owner,
+      detail: detail,
+      refreshAfterMs: claimRefresh ? _claimAutoRefresh(detail) : null,
+    );
+  }
+
+  /// 收下 server 的補查等待：只在這一串還在等第一波留言（`pending`），而且這次進入還沒用過時。收下
+  /// 就算用掉。
+  int? _claimAutoRefresh(CircleThreadDetail detail) {
+    final waitMs = detail.refreshAfterMs;
+    if (waitMs == null ||
+        _autoRefreshClaimed ||
+        detail.post.threadStatus != CircleThreadStatus.pending) {
+      return null;
+    }
+    _autoRefreshClaimed = true;
+    return waitMs;
   }
 }
 

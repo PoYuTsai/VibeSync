@@ -428,6 +428,31 @@ class CircleFeatures {
   }
 }
 
+/// 新版讀取的版本（「她們的動態」載入優化規格 4.1）：App 的正式開啟都帶它；server 真的走了新版讀取
+/// （先回已經寫好的內容，補生成排到回應之後）才在回應最外層帶回同一個整數。
+const int kCircleReadVersion = 2;
+
+/// 補查的等待（規格 4.1、第 5 節）只收這個範圍內的整數毫秒，其他值一律不理。
+const int kCircleRefreshAfterMinMs = 3000;
+const int kCircleRefreshAfterMaxMs = 12000;
+
+/// 回應最外層的 `readVersion`：要是整數 [kCircleReadVersion] 才算確認了新版讀取；沒帶、字串、別的
+/// 數字都當成舊版（舊 server，或 server 的開關關著）。
+int? circleReadVersionOf(Object? raw) =>
+    raw is int && raw == kCircleReadVersion ? raw : null;
+
+/// 回應最外層的 `refreshAfterMs`：要先確認了新版讀取（[readVersion]），而且是
+/// [kCircleRefreshAfterMinMs]–[kCircleRefreshAfterMaxMs] 之間的整數才收；範圍外、小數、字串都當成
+/// 沒有（規格 4.1、B07）。
+int? circleRefreshAfterMsOf(Object? raw, {required int? readVersion}) {
+  if (readVersion != kCircleReadVersion) return null;
+  return raw is int &&
+          raw >= kCircleRefreshAfterMinMs &&
+          raw <= kCircleRefreshAfterMaxMs
+      ? raw
+      : null;
+}
+
 /// 一頁 feed。
 class CircleFeedPage {
   const CircleFeedPage({
@@ -436,6 +461,8 @@ class CircleFeedPage {
     required this.trending,
     required this.features,
     this.activityUnread,
+    this.readVersion,
+    this.refreshAfterMs,
   });
 
   final List<CirclePost> items;
@@ -448,6 +475,13 @@ class CircleFeedPage {
   /// 活動頁的未讀數（右上角的鈴鐺，8.5 末的 PR-7e 定案）：只有第一頁、留言的旗標開著、server
   /// 讀得到才帶。null＝不知道，不是 0：鈴鐺照原本知道的顯示，不清掉。
   final int? activityUnread;
+
+  /// server 確認了新版讀取時是 [kCircleReadVersion]；舊版回應是 null（[circleReadVersionOf]）。
+  final int? readVersion;
+
+  /// 第一頁確實沒有內容、server 也把補文排進了背景時，過多久再純讀一次（毫秒，
+  /// [circleRefreshAfterMsOf]）；其他時候都是 null。
+  final int? refreshAfterMs;
 
   /// server 回應（已確認是 200 的 Map）→ 一頁。分頁欄位跟單則貼文的容錯分開：
   /// - `items` 不是陣列、`nextCursor` 不是 null 也不是非空字串：整份壞掉，回 null，由
@@ -475,12 +509,18 @@ class CircleFeedPage {
         if (topic != null) trending.add(topic);
       }
     }
+    final readVersion = circleReadVersionOf(raw['readVersion']);
     return CircleFeedPage(
       items: List.unmodifiable(items),
       nextCursor: cursorRaw as String?,
       trending: List.unmodifiable(trending),
       features: CircleFeatures.fromJson(raw['features']),
       activityUnread: _activityUnreadOf(raw['activity']),
+      readVersion: readVersion,
+      refreshAfterMs: circleRefreshAfterMsOf(
+        raw['refreshAfterMs'],
+        readVersion: readVersion,
+      ),
     );
   }
 }
@@ -751,6 +791,8 @@ class CircleThreadDetail {
     required this.features,
     this.myBranch = const <CircleBranchNode>[],
     this.quota,
+    this.readVersion,
+    this.refreshAfterMs,
   });
 
   final CirclePost post;
@@ -762,6 +804,13 @@ class CircleThreadDetail {
 
   /// 今天的留言額度（PR-7e）；沒有這個鍵＝不知道（照常讓使用者送，送出時由 server 擋）。
   final CircleReplyQuota? quota;
+
+  /// server 確認了新版讀取時是 [kCircleReadVersion]；舊版回應是 null（[circleReadVersionOf]）。
+  final int? readVersion;
+
+  /// 這一串還在等第一波留言、server 也把補串排進了背景時，過多久再純讀一次（毫秒，
+  /// [circleRefreshAfterMsOf]）；其他時候都是 null。
+  final int? refreshAfterMs;
 
   /// 貼文壞掉、`comments` 不是陣列、`myBranch` 有帶卻不是陣列：整份壞掉，回 null（由呼叫端
   /// 當成讀取失敗）。少了你自己的留言會以為沒送出、再送一次（8.5），所以分支壞掉不當成空的。
@@ -778,6 +827,7 @@ class CircleThreadDetail {
       return null;
     }
     final comments = parseCircleComments(commentsRaw, likesReadAt: likesReadAt);
+    final readVersion = circleReadVersionOf(raw['readVersion']);
     return CircleThreadDetail(
       post: post,
       comments: comments,
@@ -791,6 +841,11 @@ class CircleThreadDetail {
             )
           : const <CircleBranchNode>[],
       quota: CircleReplyQuota.fromJson(raw['quota']),
+      readVersion: readVersion,
+      refreshAfterMs: circleRefreshAfterMsOf(
+        raw['refreshAfterMs'],
+        readVersion: readVersion,
+      ),
     );
   }
 }
