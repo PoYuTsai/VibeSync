@@ -427,10 +427,11 @@ const HINT_MEMORY_SUMMARY_CHAR_LIMIT = 100;
 // 最近一來一回保留全文（Hint 品質規格 S0-2，2026-12-16）。原本她最新一句只留
 // 前 68 字、玩家上一句 44 字，裁掉的正好是結尾——界線、反問、最後一個梗常在
 // 最後一則泡泡。validate.ts 已把每則限在 MAX_TEXT_LEN（500 字），攤平分則後
-// 每則泡泡多一對「」，所以這個上限對驗證過的輸入永遠不會裁到，只是防呆。
+// 每則泡泡多一對「」，一般訊息到不了這個上限。例外：原始圖片檔名會被換成較長
+// 的代稱，檔名很多時清洗後可能超過 1,000 字，這時仍會裁尾（比原本的 68 字多）。
 const HINT_PROMPT_FULL_TURN_CHAR_LIMIT = 1000;
 // 一來一回全文的總預算：從她最新一則往回算，超過時更早的那幾則退回一般裁切；
-// 她最新一則永遠全文。正常一來一回遠低於這個數。
+// 她最新一則一定保留（上限見上）。正常一來一回遠低於這個數。
 const HINT_PROMPT_LATEST_EXCHANGE_CHAR_BUDGET = 1200;
 
 function promptTurnBody(text: string): string {
