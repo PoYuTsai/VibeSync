@@ -960,10 +960,6 @@ export function buildHintDecision(
      * 邀約階梯不在紅線內（紅線＝露骨／內部洩漏／罐頭），最後手段不得因此
      * 擋人。不 throw 之後 inviteRoute 仍照**這句話實際的邀約強度**標註，
      * 不會謊報。
-     *
-     * 2026-12-16 起（Hint 品質規格 S0-1）handler 的補救分兩輪：第一輪不帶
-     * 這個旗標、逐張丟掉超出上限的卡；只有各發都沒有合格卡時，第二輪才帶它
-     * 照舊端出（D4 決定前的現況）。
      */
     finalDegradePass?: boolean;
   },
