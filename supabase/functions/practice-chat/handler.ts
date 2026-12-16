@@ -170,6 +170,7 @@ import {
   hintSystemCachePrefix,
   hintTrustedFactualEvidence,
   parseHintResult,
+  SERVER_NO_PASTEABLE_REASON,
 } from "./hint.ts";
 import { partnerPhotoDenialQuotes } from "./conversation_signals.ts";
 import {
@@ -3874,7 +3875,8 @@ export function createPracticeChatHandler(
       // 第二個參數只在 degrade pass 帶（Hint 品質規格 S0-1，2026-12-16），決定
       // 超出邀約上限的卡怎麼處理：
       //   drop_over_ceiling_card＝第一輪，逐張判斷，超出上限的那張丟掉、另一張
-      //     合格就只端那張；整發都超出＝這發不能用。
+      //     合格就只端那張。這一輪只收至少一張合格卡的發，或她明確拒絕聯絡的
+      //     「沒有可貼句」；整發都超出、或沒根據的「沒有可貼句」都留給第二輪。
       //   serve_over_ceiling＝第二輪，第一輪一無所獲才跑，等於 main 的現況
       //     （照句子實際強度標 inviteRoute 端出），D4 決定前保留並記 finding。
       // 不帶＝正常兩發：超出上限整發打回、換模型補發，保留拿到兩張合格卡的機會。
@@ -4090,11 +4092,26 @@ export function createPracticeChatHandler(
             }
             replies.push({ ...reply, decision });
           }
-          if (droppedOverCeilingCards > 0) {
-            // 全部都超出＝這發在第一輪不能用，交給下一發或第二輪。
-            if (replies.length === 0) {
-              throw new Error("hint_quality_invalid_invite_route");
+          if (
+            degradeInviteCeiling === "drop_over_ceiling_card" &&
+            replies.length === 0
+          ) {
+            // 第一輪只收至少一張合格卡的發（主審第 1 輪 P1）。卡全部超出、或
+            // 沒根據的「沒有可貼句」（中性說明）留給下一發或第二輪照 main 的
+            // 規則處理；否則會比 main 少出卡、照樣扣額度。她明確拒絕聯絡時的
+            // 「沒有可貼句」照 main 的順序端出，不讓別發的卡搶走（作者裁定）。
+            if (
+              droppedOverCeilingCards > 0 ||
+              parsed.noPasteableReason !== SERVER_NO_PASTEABLE_REASON
+            ) {
+              throw new Error(
+                droppedOverCeilingCards > 0
+                  ? "hint_quality_invalid_invite_route"
+                  : "hint_degrade_first_round_no_card",
+              );
             }
+          }
+          if (droppedOverCeilingCards > 0) {
             findingCodes.push("hint_degrade_invite_card_dropped");
           }
           // 走到這裡＝整條解析（含 decision）都成功，這一發就是要端出去的

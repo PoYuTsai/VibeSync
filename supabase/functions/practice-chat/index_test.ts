@@ -8406,6 +8406,104 @@ Deno.test("S0-1：Game 局同樣只出沒超出邀約上限的那張", async () 
   assert(codes.includes("hint_degrade_invite_card_dropped"), codes.join());
 });
 
+// 主審第 1 輪 P1（2026-12-16）：第一輪不能把「零張卡」當成找到合格卡。沒根據的
+// 「沒有可貼句」（她沒拒絕聯絡，normal parse 會打回）留給第二輪照 main 的規則；
+// 她明確拒絕聯絡的「沒有可貼句」照 main 的順序，不讓別發的卡搶走。
+const UNGROUNDED_NO_PASTEABLE_HINT = JSON.stringify({
+  noPasteableReason: "這輪不適合傳訊息",
+  coaching: "先等她多說一點再接話。",
+});
+const OVER_CEILING_BOTH_CARDS_HINT = validHintJson({
+  warmUp: TOO_EARLY_DIRECT_INVITE,
+  steady: TOO_EARLY_SOFT_INVITE,
+});
+
+Deno.test("S0-1 主審 P1：卡全部超出、另一發是沒根據的「沒有可貼句」時，照 main 出兩張", async () => {
+  const { response, json, state, logs } = await runCapturingLogs(
+    {
+      ledger: beginnerStartedLedger(),
+      claudeReplies: [
+        OVER_CEILING_BOTH_CARDS_HINT,
+        UNGROUNDED_NO_PASTEABLE_HINT,
+      ],
+    },
+    hintBody({
+      practiceMode: "beginner",
+      requestId: "hint-s0-1-over-then-ungrounded-empty",
+      acceptsNoPasteableHint: true,
+    }),
+  );
+
+  assertEquals(response.status, 200, JSON.stringify(json));
+  assertEquals(state.claudeCalls.length, 2);
+  // 跟 main 一樣端出第一發的兩張，不是零張的中性說明。
+  assertEquals(json.replies.length, 2);
+  assertEquals(json.noPasteableReason, undefined);
+  const codes = hintQualityFindingCodesOf(logs);
+  assert(
+    codes.includes("hint_degrade_invite_over_ceiling_served"),
+    codes.join(),
+  );
+});
+
+Deno.test("S0-1 主審 P1：第一發是沒根據的「沒有可貼句」、第二發有合格卡時，出合格卡", async () => {
+  const oneTooEarly = validHintJson({ warmUp: TOO_EARLY_DIRECT_INVITE });
+  const { response, json, state, logs } = await runCapturingLogs(
+    {
+      ledger: beginnerStartedLedger(),
+      claudeReplies: [UNGROUNDED_NO_PASTEABLE_HINT, oneTooEarly],
+    },
+    hintBody({
+      practiceMode: "beginner",
+      requestId: "hint-s0-1-ungrounded-empty-then-card",
+      acceptsNoPasteableHint: true,
+    }),
+  );
+
+  assertEquals(response.status, 200, JSON.stringify(json));
+  assertEquals(state.claudeCalls.length, 2);
+  assertEquals(
+    json.replies.map((reply: { text: string }) => reply.text),
+    [DEFAULT_STEADY_HINT],
+  );
+  assertEquals(json.noPasteableReason, undefined);
+  const codes = hintQualityFindingCodesOf(logs);
+  assert(codes.includes("hint_degrade_invite_card_dropped"), codes.join());
+});
+
+Deno.test("S0-1 主審 P1：她明確拒絕聯絡時，照 main 的順序端出「沒有可貼句」", async () => {
+  // 第一發是有根據的「沒有可貼句」，但心法太長被正常解析打回（可補救）；
+  // 第二發有一張合格卡。照 main 的順序端第一發，不改端建議句。
+  const groundedButOverlong = JSON.stringify({
+    noPasteableReason: "她要我不要再傳訊息",
+    coaching: "她說不要再傳訊息給她，這輪先停下來，尊重她的界線。".repeat(14),
+  });
+  const oneTooEarly = validHintJson({ warmUp: TOO_EARLY_DIRECT_INVITE });
+  const { response, json, state } = await run(
+    {
+      ledger: beginnerStartedLedger(),
+      claudeReplies: [groundedButOverlong, oneTooEarly],
+    },
+    hintBody({
+      practiceMode: "beginner",
+      requestId: "hint-s0-1-refused-contact-order",
+      acceptsNoPasteableHint: true,
+      turns: [
+        { role: "user", text: "妳不回我是什麼意思" },
+        { role: "ai", text: "我說了不要再傳訊息給我，我把你封鎖了" },
+      ],
+    }),
+  );
+
+  assertEquals(response.status, 200, JSON.stringify(json));
+  assertEquals(state.claudeCalls.length, 2);
+  assertEquals(json.replies.length, 0);
+  assertEquals(
+    json.noPasteableReason,
+    "她已經明確表示不想再收到訊息，這一輪沒有可以貼給她的句子。",
+  );
+});
+
 // ── 訂閱送 SR 限定翻牌：ensure_subscription_sr_ticket（grant 兼狀態查詢）────
 
 const ensureSrTicketBody = { mode: "ensure_subscription_sr_ticket" };
