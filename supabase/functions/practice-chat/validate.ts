@@ -13,7 +13,6 @@ import {
   resolvePracticeProfile,
 } from "./practice_persona.ts";
 import { containsRawImageFilename } from "./prompt_sanitizer.ts";
-import { hintTextMatch, isUnchangedHintPaste } from "./hint_text_match.ts";
 import type { PartnerMood, PartnerState } from "./temperature.ts";
 
 // 單次 prompt payload 上限。長 visible thread 由 client 送近期逐字稿 + memorySummary，
@@ -49,10 +48,6 @@ export interface AppliedHintTurn {
   type: AppliedHintType;
   originalHintText: string;
   sentText: string;
-  /**
-   * 原封照貼：server 用跟即時計分同一份判定重算（hint_text_match.ts，S0-3），
-   * 只差空白、標點、符號、表情、全半形或大小寫也算。client 送的值不採用。
-   */
   exact: boolean;
   hintRequestId?: string;
   /** Server-hydrated from the authoritative Hint snapshot; never trusted from client. */
@@ -330,12 +325,10 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
         type,
         originalHintText: normalizedOriginalHintText,
         sentText: normalizedTranscriptSentText,
-        exact: isUnchangedHintPaste(
-          hintTextMatch(
-            normalizedOriginalHintText,
-            normalizedTranscriptSentText,
-          ),
-        ),
+        // 拆解卡的「原封」刻意比即時計分嚴：去頭尾空白後完全相同才算。只差符號
+        // 也可能改到意思（>／<、1.5／15、☕／🧋），要不要放寬等 D9 另開 PR
+        //（Hint 品質規格 S0-3，主審第 1 輪 P2）。
+        exact: normalizedOriginalHintText === normalizedTranscriptSentText,
         ...(typeof hintRequestId === "string" ? { hintRequestId } : {}),
       };
     });

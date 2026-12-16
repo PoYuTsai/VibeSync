@@ -67,7 +67,7 @@ import {
 import {
   type HintTextMatch,
   hintTextMatch,
-  isUnchangedHintPaste,
+  isUnchangedHintText,
   normalizedHintText,
 } from "./hint_text_match.ts";
 import {
@@ -569,16 +569,23 @@ function parseDebriefRequestLedger(
   return ledger;
 }
 
+/** 這一輪套用的 Hint 原文；沒套用時為 null。 */
+function appliedHintSourceText(
+  request: ReturnType<typeof validateRequest>,
+): string | null {
+  if (!request.appliedHintType) return null;
+  return request.appliedHintText || null;
+}
+
 /**
- * 這一輪送出的句子跟套用的 Hint 比起來改了多少（S0-3 共用判定，拆解卡也用
- * 同一份）。沒套用 Hint 時為 null。
+ * 這一輪送出的句子跟套用的 Hint 比起來改了多少（S0-3，判法搬到
+ * hint_text_match.ts，不變）。會算相似度，只在要分小改時呼叫。
  */
 function appliedHintTextMatch(
   request: ReturnType<typeof validateRequest>,
 ): HintTextMatch | null {
-  if (!request.appliedHintType) return null;
-  const source = request.appliedHintText;
-  if (!source) return null;
+  const source = appliedHintSourceText(request);
+  if (source === null) return null;
   return hintTextMatch(source, lastUserText(request.turns));
 }
 
@@ -1444,8 +1451,9 @@ function shouldProtectAppliedHint(opts: {
 function isExactAppliedHint(
   request: ReturnType<typeof validateRequest>,
 ): boolean {
-  const match = appliedHintTextMatch(request);
-  return match !== null && isUnchangedHintPaste(match);
+  const source = appliedHintSourceText(request);
+  return source !== null &&
+    isUnchangedHintText(source, lastUserText(request.turns));
 }
 
 /**
