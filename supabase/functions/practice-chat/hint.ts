@@ -420,15 +420,26 @@ function repairChineseJargon(value: string): string {
 }
 
 const HINT_PROMPT_RECENT_TURN_COUNT = 10;
-// 最新一句是回覆目標，保留較長；更早的 recent turns 只需脈絡輪廓。
-const HINT_PROMPT_LATEST_TURN_CHAR_LIMIT = 68;
+// 更早的 recent turns 只需脈絡輪廓。
 const HINT_PROMPT_TURN_CHAR_LIMIT = 44;
 const HINT_PROMPT_EARLIER_SAMPLE_CHAR_LIMIT = 28;
 const HINT_MEMORY_SUMMARY_CHAR_LIMIT = 100;
+// 最近一來一回保留全文（Hint 品質規格 S0-2，2026-12-16）。原本她最新一句只留
+// 前 68 字、玩家上一句 44 字，裁掉的正好是結尾——界線、反問、最後一個梗常在
+// 最後一則泡泡。validate.ts 已把每則限在 MAX_TEXT_LEN（500 字），攤平分則後
+// 每則泡泡多一對「」，所以這個上限對驗證過的輸入永遠不會裁到，只是防呆。
+const HINT_PROMPT_FULL_TURN_CHAR_LIMIT = 1000;
+// 一來一回全文的總預算：從她最新一則往回算，超過時更早的那幾則退回一般裁切；
+// 她最新一則永遠全文。正常一來一回遠低於這個數。
+const HINT_PROMPT_LATEST_EXCHANGE_CHAR_BUDGET = 1200;
+
+function promptTurnBody(text: string): string {
+  return scrubRawImageFilenames(flattenMultiBubbleText(text))
+    .replace(/\s+/gu, " ").trim();
+}
 
 function clippedPromptTurn(text: string, limit: number): string {
-  const scrubbed = scrubRawImageFilenames(flattenMultiBubbleText(text))
-    .replace(/\s+/gu, " ").trim();
+  const scrubbed = promptTurnBody(text);
   if (scrubbed.length <= limit) return scrubbed;
   return `${clipUtf16Safe(scrubbed, Math.max(1, limit - 1)).trimEnd()}…`;
 }
@@ -439,17 +450,41 @@ function promptTurnLine(turn: PracticeTurn, limit: number): string {
   }`;
 }
 
-function hintRecentTurnLimit(index: number, count: number): number {
-  return index === count - 1
-    ? HINT_PROMPT_LATEST_TURN_CHAR_LIMIT
-    : HINT_PROMPT_TURN_CHAR_LIMIT;
+/**
+ * 最近一來一回的起點：她最新連發的第一則，再往前一則（玩家上一句）。
+ * 最後一則不是她（Hint 不會發生，validate.ts 要求最後一則是 ai）時只算那一則。
+ */
+function latestExchangeStartIndex(turns: readonly PracticeTurn[]): number {
+  const last = turns.length - 1;
+  if (last < 0 || turns[last].role !== "ai") return Math.max(0, last);
+  let start = last;
+  while (start > 0 && turns[start - 1].role === "ai") start -= 1;
+  return Math.max(0, start - 1);
+}
+
+function hintRecentTurnLimits(turns: readonly PracticeTurn[]): number[] {
+  const limits = turns.map(() => HINT_PROMPT_TURN_CHAR_LIMIT);
+  const start = latestExchangeStartIndex(turns);
+  let used = 0;
+  for (let index = turns.length - 1; index >= start; index -= 1) {
+    const length = promptTurnBody(turns[index].text).length;
+    if (
+      index < turns.length - 1 &&
+      used + length > HINT_PROMPT_LATEST_EXCHANGE_CHAR_BUDGET
+    ) {
+      break;
+    }
+    limits[index] = HINT_PROMPT_FULL_TURN_CHAR_LIMIT;
+    used += length;
+  }
+  return limits;
 }
 
 function hintTurnsToPromptTranscript(turns: PracticeTurn[]): string {
   if (turns.length <= HINT_PROMPT_RECENT_TURN_COUNT) {
-    return turns.map((turn, index) =>
-      promptTurnLine(turn, hintRecentTurnLimit(index, turns.length))
-    ).join("\n");
+    const limits = hintRecentTurnLimits(turns);
+    return turns.map((turn, index) => promptTurnLine(turn, limits[index]))
+      .join("\n");
   }
   const earlier = turns.slice(0, -HINT_PROMPT_RECENT_TURN_COUNT);
   const recent = turns.slice(-HINT_PROMPT_RECENT_TURN_COUNT);
@@ -465,13 +500,12 @@ function hintTurnsToPromptTranscript(turns: PracticeTurn[]): string {
     .map((index) =>
       promptTurnLine(earlier[index], HINT_PROMPT_EARLIER_SAMPLE_CHAR_LIMIT)
     );
+  const recentLimits = hintRecentTurnLimits(recent);
   return [
     `earlierTranscriptSummary(${earlier.length} turns; excerpts only):`,
     ...earlierSamples,
     `recentTranscript(last ${recent.length} turns):`,
-    ...recent.map((turn, index) =>
-      promptTurnLine(turn, hintRecentTurnLimit(index, recent.length))
-    ),
+    ...recent.map((turn, index) => promptTurnLine(turn, recentLimits[index])),
   ].join("\n");
 }
 
