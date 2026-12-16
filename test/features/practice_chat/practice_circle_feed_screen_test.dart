@@ -20,6 +20,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_ce/hive_ce.dart' show Box;
+import 'package:skeletonizer/skeletonizer.dart';
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
@@ -34,6 +35,7 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_message
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_moments_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/circle_feed_skeleton.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_girl_photo.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_moment_tile.dart';
@@ -360,6 +362,9 @@ Future<void> _settle(WidgetTester tester, [int frames = 6]) async {
 }
 
 const _disclosure = ValueKey('moments-ai-disclosure');
+
+/// `Skeletonizer.zone` 建出來的是私有子類別，`find.byType` 找不到，用型別判斷。
+final _skeletonizer = find.byWidgetPredicate((w) => w is Skeletonizer);
 
 void main() {
   group('列表與私訊', () {
@@ -1319,6 +1324,75 @@ void main() {
       await _settle(tester);
       expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget);
       expect(find.byKey(_disclosure), findsOneWidget);
+    });
+
+    testWidgets(
+        '載入中：畫貼文輪廓，不放沙漏、不說「她們正在寫」；讀屏只念一句（首頁載入優化 v2 第 4.4 節）',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      final server =
+          _FakeServer((_) => Completer<PracticeInvokeResponse>().future);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+      expect(find.byType(CircleFeedSkeleton), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is Bone), findsWidgets);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+      expect(find.textContaining('她們正在寫'), findsNothing);
+      expect(
+        find.bySemanticsLabel(CircleFeedSkeleton.semanticsLabel),
+        findsOneWidget,
+      );
+      final effect =
+          tester.widget<Skeletonizer>(_skeletonizer).effect;
+      expect(effect, isA<ShimmerEffect>());
+
+      // 逾時讓計時器走完（同上一個測試），不留著到測試結束。
+      await tester.pump(const Duration(seconds: 17));
+      await _settle(tester);
+      expect(find.byType(CircleFeedSkeleton), findsNothing);
+      semantics.dispose();
+    });
+
+    testWidgets('載入中：輪廓不擋手勢，下拉重整拉得動（同沙漏時期）', (tester) async {
+      final server =
+          _FakeServer((_) => Completer<PracticeInvokeResponse>().future);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+
+      expect(server.circleCalls, hasLength(1));
+
+      await tester.drag(
+        find.byKey(PracticeCircleFeedScreen.loadingKey),
+        const Offset(0, 300),
+      );
+      await tester.pump();
+      expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // 第一次讀取還沒回來時，下拉重整等的是同一次讀取，不重複送（現有行為，沙漏時期也一樣）。
+      expect(server.circleCalls, hasLength(1));
+
+      await tester.pump(const Duration(seconds: 17));
+      await _settle(tester);
+    });
+
+    testWidgets('載入中：降低動態效果開著時，輪廓不閃（靜止的色塊）', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final server =
+          _FakeServer((_) => Completer<PracticeInvokeResponse>().future);
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+      final effect =
+          tester.widget<Skeletonizer>(_skeletonizer).effect;
+      expect(effect, isA<SolidColorEffect>());
+
+      await tester.pump(const Duration(seconds: 17));
+      await _settle(tester);
     });
 
     testWidgets('錯誤：可以重試，成功後換成列表', (tester) async {

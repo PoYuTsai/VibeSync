@@ -5,9 +5,12 @@
 // 2. 追蹤中：只有抽到的她。
 // 3. 第一次進來的說明卡（唯讀版的字）。
 // 4. 按讚開了（PR-8a）：server 說按過的是實心橘色愛心；點一下立刻變實心、讚數加一。
+// 5. 第一頁還沒回來：跟貼文同樣排版的輪廓，不是沙漏（首頁載入優化 v2 第 4.4 節）。
 //
 // 只換掉最外層的網路呼叫與登入身分，畫面、provider、API 對應都是產品程式碼。
 // 產出落在 build/visual_proof/。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -189,11 +192,19 @@ List<Object?> _likeable(List<Object?> items) => [
         },
     ];
 
-PracticeChatInvoker _invokeWith({required bool likes, bool waiting = false}) => (
+PracticeChatInvoker _invokeWith({
+  required bool likes,
+  bool waiting = false,
+  bool pending = false,
+}) =>
+    (
       String functionName, {
       required Map<String, dynamic> body,
     }) =>
-        _invoke(functionName, body: body, likes: likes, waiting: waiting);
+        pending && body['mode'] == 'practice_circle_feed'
+            // 第一頁一直不回：截的是載入中的輪廓。
+            ? Completer<PracticeInvokeResponse>().future
+            : _invoke(functionName, body: body, likes: likes, waiting: waiting);
 
 /// [waiting]：第一頁確實是空的，server 排了補文（載入優化 PR-4 的「正在確認」）。等待取上限 12 秒，
 /// 截圖時補查還不會發生。
@@ -258,6 +269,7 @@ Widget _app({
   required bool introSeen,
   bool likes = false,
   bool waiting = false,
+  bool pending = false,
 }) {
   final router = GoRouter(
     routes: [
@@ -274,7 +286,11 @@ Widget _app({
       ),
       practiceChatApiServiceProvider.overrideWithValue(
         PracticeChatApiService(
-          invoker: _invokeWith(likes: likes, waiting: waiting),
+          invoker: _invokeWith(
+            likes: likes,
+            waiting: waiting,
+            pending: pending,
+          ),
         ),
       ),
       practiceCircleIntroStoreProvider.overrideWithValue(
@@ -318,6 +334,18 @@ void main() {
       outPath: outPath('practice_circle_feed_checking.png'),
     );
     expect(find.text('正在確認有沒有新動態…'), findsOneWidget);
+  });
+
+  testWidgets('生活圈 feed：第一頁還沒回來，畫貼文輪廓（首頁載入優化 v2 第 4.4 節）',
+      (tester) async {
+    await pumpAndCapture(
+      tester,
+      child: _app(introSeen: true, pending: true),
+      outPath: outPath('practice_circle_feed_loading.png'),
+    );
+    expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+    // 讀取的逾時（16 秒）走完，不留計時器到測試結束。
+    await tester.pump(const Duration(seconds: 17));
   });
 
   testWidgets('生活圈 feed：捲到底的結束提示', (tester) async {
