@@ -164,19 +164,26 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED=true -
 
 ### 載入加速：先回現成內容（載入優化 PR-3 合併之後才有伺服器的部分）
 
-開關是 `MOMENT_CIRCLE_FAST_READ_ENABLED`（`docs/plans/2026-12-14-practice-circle-feed-load-speed-spec.md` 第 4 節、第 9 節第 2 步）。值是 `test` 時只開測試帳號，`true` 開給所有人，其他值（含沒設）都是關。開著時，App 在動態與串詳情帶 `readVersion: 2`，伺服器就先回已經寫好的內容。她的貼文補位、生活圈貼文與串的補生成改到回應之後在背景做，工作、上限與順序跟原本一樣，不多叫模型。另外有兩個只讀的 mode（`practice_circle_feed_read`、`practice_circle_thread_read`），不生成、也不排背景工作。
+開關是 `MOMENT_CIRCLE_FAST_READ_ENABLED`（`docs/plans/2026-12-14-practice-circle-feed-load-speed-spec.md` 第 4 節、第 9 節第 2 步）。值是 `test` 時只開測試帳號，`true` 開給所有人，其他值（含沒設）都是關。開著時，App 在動態與串詳情帶 `readVersion: 2`，伺服器就先回已經寫好的內容。她的貼文補位、生活圈貼文與串的補生成改到回應之後在背景做，工作與每次開啟的生成上限跟原本一樣（貼文一批、串最多 4＋4）。熱度 2 以上的串另有審稿的模型呼叫，所以 4＋4 是串數的上限，不是模型呼叫次數的上限。另外有兩個只讀的 mode（`practice_circle_feed_read`、`practice_circle_thread_read`），不生成、也不排背景工作。
 
-跟原本不一樣的地方：這一次補的貼文（她的補文與生活圈貼文）原本在同一次回應就看得到，現在要下一次讀取才看得到；它們的第一波留言在下一次打開動態時才補。每次打開的上限（貼文一批、串最多 4＋4）不變。
+跟原本不一樣的地方：這一次補的貼文（她的補文與生活圈貼文）原本在同一次回應就看得到，現在要下一次讀取才看得到。它們的留言照原本的挑法補：背景寫進了新貼文時，會先重讀第一頁，兩段補串都從重讀的這一頁挑，跟原本先補貼文、再讀這一頁一樣（#219 第 2 項；翻頁不重讀）。每次打開的上限（貼文一批、串最多 4＋4）不變，新貼文多的時候，跟原本一樣有些串要等下一次打開才補。
 
-**先不要開。** 現在的 App 不帶 `readVersion`，只打開伺服器的開關，什麼都不會變。要等 App 會帶版本、也會照 `refreshAfterMs` 補查的那一版（規格第 10 節的 PR-4）裝上手機，才先設 `test`：
+背景的時間這樣分（#219 第 2 項主審第 1 輪）：
+
+- 第一段補串可用的時間跟 PR-3 的新版一樣，從生活圈貼文做完那一刻起算。等她的補文、重讀這一頁的時間都往後延，不會讓第一段少補。
+- 第一段最多等她的補文到第一段原本的 8 秒。她還沒好，就先不算她的新貼文（生活圈貼文寫進了新貼文時照樣重讀）；她晚寫進的貼文，第一波留言下一次打開再補（跟 PR-3 一樣）。第二段照樣等她的補文做完。
+- 重讀只讀到排好這一頁為止，串預覽與按讚不讀，最多等 5 秒。過了就取消還沒完成的查詢，兩段照回應的那一頁補。
+- 一次背景工作最壞大約 46 秒，算法見 PR #220 說明的「最壞總時間」。
+
+**目前狀態：** 正式環境 2026-12-15 21:40（台北）起是 `true`，開給所有人。會帶 `readVersion: 2`、照 `refreshAfterMs` 補查的 App（規格第 10 節的 PR-4，#217）也出了 build。要改回只開測試帳號時設 `test`：
 
 ```
 npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --project-ref fcmwrmwdoqiqdnbisdpg
 ```
 
 - `MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH` 用同樣的值。它們只決定新版回應裡 `features.feedCache`、`features.feedPrefetch` 的值，給之後 App 的短期快取與圖鑑預讀看（規格第 6 節、第 9 節第 3 步），伺服器自己不因為它們改變行為。
-- 觀測：`practice_circle_timing` 多 `readVersion` 與（第一頁或單篇還在等內容時才有的）`refreshAfterMs`。只讀的 mode 記成 `feed_read`、`thread_read`。背景做完記一行 `practice_circle_background_timing`，帶 `readVersion: 2`，有她的補文（`herGen`：狀態碼與筆數）、生活圈貼文（`postGen`）與兩段補串（`threadGen`、`threadGen2`）。
-- `practice_circle_background_unavailable`、`practice_circle_background_schedule_failed`：排不進背景，這一次沒有補（不會退回請求內同步做）；一直出現就先關掉開關。`practice_circle_background_step_failed`：背景某一步出錯（帶是哪一步），其他步照做。
+- 觀測：`practice_circle_timing` 多 `readVersion` 與（第一頁或單篇還在等內容時才有的）`refreshAfterMs`。只讀的 mode 記成 `feed_read`、`thread_read`。背景做完記一行 `practice_circle_background_timing`，帶 `readVersion: 2`，有她的補文（`herGen`：狀態碼與筆數）、生活圈貼文（`postGen`）與兩段補串（`threadGen`、`threadGen2`）。寫進了新貼文、重讀了第一頁時多 `ms.reread`（重讀的毫秒）與 `newTargets`（重讀的這一頁有幾串不在回應的那一頁：多半是這次寫進的新貼文，也可能是別的請求剛寫進的）。有 `ms.reread` 卻沒有 `newTargets`，是重讀讀不到、出錯或過了期限，兩段照回應的那一頁補。
+- `practice_circle_background_unavailable`、`practice_circle_background_schedule_failed`：排不進背景，這一次沒有補（不會退回請求內同步做）；一直出現就先關掉開關。`practice_circle_background_step_failed`：背景某一步出錯（帶是哪一步），其他步照做。`practice_circle_reread_timeout`：重讀過了期限（帶 `deadlineMs`），取消了還沒完成的查詢，兩段照回應的那一頁補；一直出現就是資料庫的讀取變慢了；要停掉載入加速見第 6 節。
 - 打開之後，確認她新補的貼文配圖照樣補上：配圖與清理現在是背景工作裡再排的背景工作，離線測試驗不到它們會不會跑完（logs 裡排了幾張看 `practice_moment_image_jobs`，畫好寫進去看 `practice_moment_image_committed`；或直接看她的新貼文有沒有圖）。
 
 ---

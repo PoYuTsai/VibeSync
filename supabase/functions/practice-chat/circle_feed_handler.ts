@@ -255,6 +255,12 @@ export const CIRCLE_MUTE_READ_DEADLINE_MS = 1_500;
  * 不擋整頁。
  */
 export const CIRCLE_PERSONAL_READ_DEADLINE_MS = 1_500;
+/**
+ * 背景重讀這一頁的整體期限（#219 第 2 項主審第 1 輪 P1）：重讀裡抽卡紀錄、她的貼文與生活圈貼文的查詢
+ * 自己沒有期限，卡住時兩段補串都會一直等。過了就取消還沒完成的查詢、記一筆，兩段照原本那一頁補（同
+ * main）。正常一次重讀遠低於這個數；有期限的那幾項（靜音、互動、分支與話題）各自最多 1.5 秒。
+ */
+export const CIRCLE_REREAD_DEADLINE_MS = 5_000;
 /** 回覆分頁一次讀 100 則貼文，最多讀 10 次（7 天最多 924 則，讀得完）。 */
 const CIRCLE_REPLIES_PAGE_LIMIT = 100;
 const CIRCLE_REPLIES_MAX_PAGES = 10;
@@ -326,6 +332,7 @@ export interface CircleHandlerDeps {
   likesReadDeadlineMs?: number;
   muteReadDeadlineMs?: number;
   personalReadDeadlineMs?: number;
+  rereadDeadlineMs?: number;
 }
 
 export interface CircleHandlerResult {
@@ -473,19 +480,29 @@ function herPostFromRow(row: Row, base: string | undefined): FeedPost | null {
   });
 }
 
-/** 這位使用者抽到過的她（D10）。讀不到回 null。 */
+/**
+ * 這位使用者抽到過的她（D10）。讀不到回 null。給了 `signal` 就接到查詢上（背景重讀的整體期限，#219 第 2 項
+ * 主審第 1 輪 P1）。
+ */
 async function drawnProfileIds(
   supabase: CircleHandlerSupabase,
   userId: string,
+  signal?: AbortSignal,
 ): Promise<Set<string> | null> {
   try {
-    const { data, error } = await supabase
+    const query = supabase
       .from("practice_profile_draw_events")
       .select("profile_id")
-      .eq("user_id", userId);
+      .eq("user_id", userId) as unknown as PromiseLike<RpcReply> & {
+        abortSignal?: (signal: AbortSignal) => PromiseLike<RpcReply>;
+      };
+    const { data, error } = await (signal &&
+        typeof query.abortSignal === "function"
+      ? query.abortSignal(signal)
+      : query);
     if (error) return null;
     const ids = new Set<string>();
-    for (const row of data ?? []) {
+    for (const row of rowsOf(data)) {
       if (
         typeof row.profile_id === "string" &&
         getPracticeGirlProfile(row.profile_id)
@@ -499,17 +516,25 @@ async function drawnProfileIds(
   }
 }
 
+/** 給了 `signal` 就接到查詢上（同 `drawnProfileIds`）。 */
 async function listHerPosts(
   supabase: CircleHandlerSupabase,
   profileIds: readonly string[],
   since: string,
   base: string | undefined,
+  signal?: AbortSignal,
 ): Promise<FeedPost[] | null> {
   if (profileIds.length === 0) return [];
-  const { data, error } = await supabase.rpc("list_practice_moment_posts", {
+  const query = supabase.rpc("list_practice_moment_posts", {
     p_profile_ids: [...profileIds],
     p_since: since,
-  });
+  }) as PromiseLike<RpcReply> & {
+    abortSignal?: (signal: AbortSignal) => PromiseLike<RpcReply>;
+  };
+  const { data, error } = await (signal &&
+      typeof query.abortSignal === "function"
+    ? query.abortSignal(signal)
+    : query);
   if (error) return null;
   return rowsOf(data).map((row) => herPostFromRow(row, base)).filter((
     p,
@@ -963,22 +988,26 @@ async function herPostsReadOnly(
 
 /**
  * 新版讀取（PR-3，規格 4.2 第 2 點）：第一頁也只讀抽到的她近 7 個台北日的貼文、不補位（補位改到背景）。
- * 另外回抽到過幾位，判斷要不要排角色補文。讀不到回 null（同翻頁）。
+ * 另外回抽到過幾位，判斷要不要排角色補文。讀不到回 null（同翻頁）。給了 `signal` 就接到兩個查詢上（背景
+ * 重讀，#219 第 2 項主審第 1 輪 P1）。
  */
 async function herPostsForRead(
   deps: CircleHandlerDeps,
   userId: string,
   since: string,
+  signal?: AbortSignal,
 ): Promise<{ posts: FeedPost[]; drawn: number } | null> {
-  const drawn = await drawnProfileIds(deps.supabase, userId);
+  const drawn = await drawnProfileIds(deps.supabase, userId, signal);
   const posts = drawn === null ? null : await listHerPosts(
     deps.supabase,
     [...drawn],
     since,
     deps.storagePublicUrlBase,
+    signal,
   );
   if (drawn === null || posts === null) {
-    logWarn("practice_circle_her_posts_unavailable", {});
+    // 重讀過了期限被取消的不算讀不到（那一筆記在 `practice_circle_reread_timeout`）。
+    if (!signal?.aborted) logWarn("practice_circle_her_posts_unavailable", {});
     return null;
   }
   return { posts, drawn: drawn.size };
@@ -1161,6 +1190,8 @@ function readDepsOf(
     likesReadDeadlineMs: deps.likesReadDeadlineMs,
     muteReadDeadlineMs: deps.muteReadDeadlineMs,
     personalReadDeadlineMs: deps.personalReadDeadlineMs,
+    // 重讀的期限由排背景的那一份依賴決定（`rereadThreadTargets`），讀的路上用不到。
+    rereadDeadlineMs: undefined,
   };
   return read;
 }
@@ -1283,7 +1314,7 @@ function warnInBackground(event: string, data: Record<string, unknown>): void {
 
 /** 背景裡的一步：丟例外只記一筆、回 undefined，不擋同一個工作裡的其他步。 */
 async function jobStep<T>(
-  step: "herFill" | "postFill" | "threadFill" | "threadFill2",
+  step: "herFill" | "postFill" | "threadFill" | "reread" | "threadFill2",
   work: () => Promise<T>,
 ): Promise<T | undefined> {
   try {
@@ -1294,6 +1325,25 @@ async function jobStep<T>(
       error: e instanceof Error ? e.message : String(e),
     });
     return undefined;
+  }
+}
+
+/**
+ * `work` 在 `at` 之前做完就回它的結果，沒做完回 undefined。不取消它，之後照樣可以等它。已經做完的一定回
+ * 結果，`at` 已經過了也一樣。`work` 不能丟例外（背景裡傳 `jobStep` 的結果）。
+ */
+async function settledBy<T>(
+  work: Promise<T>,
+  at: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, at - Date.now()));
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1338,13 +1388,43 @@ interface CircleFeedJob {
   postFill: boolean;
   /** 這一頁的串。全域生成關著時不補。 */
   targets: readonly CircleThreadTarget[];
+  /**
+   * 重讀這一頁、拿這一頁的串（同純讀取，只有查詢的依賴）；讀不到或過了 `rereadDeadlineMs` 回 null（#219
+   * 第 2 項主審第 1 輪 P1）。只有沒有游標的第一頁才給：
+   * 新貼文多半比游標新，不在翻頁的那一頁（少數補得晚、時刻比游標早的，下一次正式開啟讀到它那一頁時
+   * 再補）。沒給時兩段都照 `targets`。
+   */
+  reread: (() => Promise<readonly CircleThreadTarget[] | null>) | null;
+}
+
+/** 這次寫進了幾則新貼文：她的補文、生成好的生活圈貼文與發出去的爆文。 */
+function newPostCount(
+  her: CircleHerFillCounts | undefined,
+  posts: CircleGenerationReport | undefined,
+): number {
+  const circle =
+    posts?.outcomes.filter((o) =>
+      o.outcome === "committed" || o.outcome === "viral_published"
+    ).length ?? 0;
+  return (her?.generated ?? 0) + circle;
 }
 
 /**
- * 正式開啟動態的背景工作（規格 4.4）：工作、上限、順序與時間分配都跟舊流程一樣，只是改到回應之後。
- * 第一段（`requestDeadlineMs`，8 秒）角色補文與生活圈貼文平行，這一頁的串排在生活圈貼文之後（最多 4 串）；
- * 第二段（`backgroundDeadlineMs`，25 秒）再補最多 4 串，同舊流程的背景補串，沒有超支才做。三批生成共用
- * 一個停止狀態。做完記一行計時（跟請求同一個請求碼）。回傳有沒有排進背景。
+ * 正式開啟動態的背景工作（規格 4.4）：工作與上限都跟舊流程一樣，只是改到回應之後。三批生成共用一個停止
+ * 狀態；做完記一行計時（跟請求同一個請求碼）。回傳有沒有排進背景。
+ * - 角色補文與生活圈貼文平行（第一段的期限 `requestDeadlineMs`，8 秒）。
+ * - 第一段補這一頁的串，最多 4 串。補串的期限從生活圈貼文做完那一刻起算，等角色補文與重讀的時間都往後延：
+ *   補串可用的時間跟 main 一樣（main 在生活圈貼文做完就補串；#219 第 2 項主審第 1 輪 P2）。角色補文最多
+ *   等到第一段原本的期限，還沒好就先不算她的新貼文，她晚寫進的貼文下一次打開再補（同 main）。
+ * - 第二段（`backgroundDeadlineMs`，25 秒）等角色補文也做完，再補最多 4 串，同舊流程的背景補串，沒有超支
+ *   才做。
+ *
+ * 寫進了新貼文時先重讀這一頁（`reread`），兩段的串都從重讀的這一頁挑，跟舊流程一樣：舊流程先補貼文、
+ * 再讀這一頁才挑串，新貼文的第一波在同一次打開補，第一段放不下的長串留給第二段（#219 第 2 項）。只用回應
+ * 前讀的那一頁，新貼文要等下一次正式開啟才補；只有第二段改用重讀的這一頁，新貼文會佔掉第二段、把長串
+ * 擠到下一次（預審 P2-1）。重讀最多等 `rereadDeadlineMs`；讀不到、出錯或過了期限就照原本那一頁（主審第 1 輪
+ * P1）。被新貼文擠出第一頁的舊貼文這次不補，跟舊流程一樣（舊流程補完貼文才讀這一頁，它們在第二頁），之後
+ * 讀到它們那一頁的正式開啟再補。
  */
 function scheduleFeedJob(
   deps: CircleHandlerDeps,
@@ -1360,47 +1440,57 @@ function scheduleFeedJob(
     const stop = newCircleStop();
     const deadlineAt = Date.now() +
       (deps.requestDeadlineMs ?? CIRCLE_REQUEST_DEADLINE_MS);
-    const [her, first] = await Promise.all([
-      job.herFill
-        ? jobStep(
-          "herFill",
-          () => timer.time("herFill", () => herFill(deps, userId, now)),
-        )
-        : Promise.resolve(undefined),
-      (async () => {
-        const posts = postFill && generation
-          ? await jobStep("postFill", () =>
-            timer.time(
-              "postFill",
-              () =>
-                fillCirclePosts({ deps: generation, now, deadlineAt, stop }),
-            ))
-          : undefined;
-        const threads = generation && targets.length > 0
-          ? await jobStep(
-            "threadFill",
-            () =>
-              timer.time("threadFill", () =>
-                fillCircleThreads({
-                  deps: generation,
-                  targets,
-                  now,
-                  deadlineAt,
-                  stop,
-                })),
-          )
-          : undefined;
-        return { posts, threads };
-      })(),
-    ]);
-    const threads2 = generation && targets.length > 0 && !stop.blown
+    const herWork: Promise<CircleHerFillCounts | undefined> = job.herFill
+      ? jobStep(
+        "herFill",
+        () => timer.time("herFill", () => herFill(deps, userId, now)),
+      )
+      : Promise.resolve(undefined);
+    const posts = postFill && generation
+      ? await jobStep("postFill", () =>
+        timer.time(
+          "postFill",
+          () => fillCirclePosts({ deps: generation, now, deadlineAt, stop }),
+        ))
+      : undefined;
+    // main 在這一刻開始補第一段的串。
+    const postsDoneAt = Date.now();
+    // 角色補文最多等到第一段原本的期限（#219 第 2 項主審第 1 輪 P2）；還沒好就先不算她的新貼文。
+    const herEarly = await settledBy(herWork, deadlineAt);
+    const reread = job.reread;
+    const fresh = generation && reread && !stop.blown &&
+        newPostCount(herEarly, posts) > 0
+      ? await jobStep("reread", () => timer.time("reread", reread))
+      : undefined;
+    // 等角色補文與重讀的時間都不算在第一段的 8 秒裡（主審第 1 輪 P2、預審第 2 輪 P2）：期限從生活圈貼文
+    // 做完那一刻起算，第一段補串可用的時間跟 main 一樣，上限照舊每段 4 串。不延的話，她的補文或重讀慢時
+    // 第一段放不下串，同一次打開補得比 main 少。
+    const threadsDeadlineAt = deadlineAt + (Date.now() - postsDoneAt);
+    const page = fresh ?? targets;
+    const threads = generation && page.length > 0
+      ? await jobStep(
+        "threadFill",
+        () =>
+          timer.time("threadFill", () =>
+            fillCircleThreads({
+              deps: generation,
+              targets: page,
+              now,
+              deadlineAt: threadsDeadlineAt,
+              stop,
+            })),
+      )
+      : undefined;
+    // 第二段照 main 等角色補文做完。她過了第一段期限才寫進的貼文不重讀，下一次打開再補（同 main）。
+    const her = await herWork;
+    const threads2 = generation && page.length > 0 && !stop.blown
       ? await jobStep(
         "threadFill2",
         () =>
           timer.time("threadFill2", () =>
             fillCircleThreads({
               deps: generation,
-              targets,
+              targets: page,
               now,
               deadlineAt: Date.now() +
                 (deps.backgroundDeadlineMs ?? CIRCLE_BACKGROUND_DEADLINE_MS),
@@ -1412,12 +1502,18 @@ function scheduleFeedJob(
       timer,
       mode: "feed",
       targets: targets.length,
+      ...(fresh
+        ? {
+          newTargets: fresh.filter((t) =>
+            !targets.some((o) => o.postKey === t.postKey)
+          ).length,
+        }
+        : {}),
       her,
-      posts: first.posts,
-      threads: first.threads,
+      posts,
+      threads,
       threads2,
-      fuseBlown: stop.blown ||
-        anyFuseBlown(first.posts, first.threads, threads2),
+      fuseBlown: stop.blown || anyFuseBlown(posts, threads, threads2),
     });
   });
 }
@@ -1485,6 +1581,34 @@ function anyFuseBlown(
 type CircleReadArgs = CircleRequest & { timer: CircleTimer };
 
 /**
+ * 背景重讀這一頁（`CircleFeedJob.reread`）：跟純讀取用同一份只有查詢的依賴、同一段讀的程式與同一個
+ * `now`，拿這一頁的串；讀不到回 null。這次讀的各段不記 log（另建一個計時器），背景那一行記重讀的毫秒。
+ * 排好這一頁就回，串預覽與按讚不讀（`pageOnly`）。整次最多等 `rereadDeadlineMs`（#219 第 2 項主審第 1 輪
+ * P1）：過了就取消還沒完成的查詢、記一筆、回 null，兩段照原本那一頁補；之後才回來的結果沒有人用。
+ */
+async function rereadThreadTargets(
+  args: CircleReadArgs,
+): Promise<CircleThreadTarget[] | null> {
+  const deadlineMs = args.deps.rereadDeadlineMs ?? CIRCLE_REREAD_DEADLINE_MS;
+  const outcome = await readWithin(deadlineMs, (signal) =>
+    feed({
+      ...args,
+      deps: readDepsOf(args.deps, { replyFill: false }),
+      timer: newCircleTimer({ rid: args.timer.rid }),
+      readOnly: true,
+      pageOnly: true,
+      signal,
+    }));
+  if (outcome === "timeout") {
+    warnInBackground("practice_circle_reread_timeout", { deadlineMs });
+    return null;
+  }
+  return outcome.status === 200 && outcome.read
+    ? outcome.read.page.map(threadTarget)
+    : null;
+}
+
+/**
  * 動態（規格 4.2）：舊流程照舊。新版先用只有查詢的依賴讀已經寫好的內容（她的貼文第一頁也不補位）；
  * 正式開啟再把同樣的工作排進背景，第一頁確實是空的、排了補文時帶補查的等待。純讀取只讀。
  */
@@ -1512,6 +1636,9 @@ async function feedEntry(
     herFill: topic === null && cursor === null && (outcome.read.drawn ?? 0) > 0,
     postFill: tab === "for_you" && generation !== null,
     targets: generation ? outcome.read.page.map(threadTarget) : [],
+    reread: generation && cursor === null
+      ? () => rereadThreadTargets(args)
+      : null,
   };
   const background = scheduleFeedJob(deps, {
     userId: args.userId,
@@ -1795,6 +1922,13 @@ async function feed(args: {
    * （`readDepsOf`），補生成由呼叫端讀完之後另外排進背景。
    */
   readOnly?: boolean;
+  /**
+   * 背景重讀（`rereadThreadTargets`，#219 第 2 項主審第 1 輪 P1）：`signal` 接到自己沒有期限的查詢上（抽卡
+   * 紀錄、她的貼文、生活圈貼文），整體期限到了就取消；`pageOnly` 排好這一頁就回（只回 `read`），不讀只給
+   * 畫面用的串預覽與按讚。兩個都只跟 `readOnly` 一起給。
+   */
+  signal?: AbortSignal;
+  pageOnly?: boolean;
 }): Promise<CircleFeedOutcome> {
   const { body, userId, now, deps, timer } = args;
   const readOnly = args.readOnly === true;
@@ -1831,10 +1965,12 @@ async function feed(args: {
           "herPosts",
           () =>
             readOnly
-              ? herPostsForRead(deps, userId, since).then((read) => {
-                her.drawn = read?.drawn ?? null;
-                return read?.posts ?? null;
-              })
+              ? herPostsForRead(deps, userId, since, args.signal).then(
+                (read) => {
+                  her.drawn = read?.drawn ?? null;
+                  return read?.posts ?? null;
+                },
+              )
               : cursor === null
               ? herPostsWithFill(deps, userId, now)
               : herPostsReadOnly(deps, userId, since),
@@ -1904,12 +2040,13 @@ async function feed(args: {
           cursor,
           limit: CIRCLE_FEED_CANDIDATES,
           base,
+          signal: args.signal,
         }),
     )
     : [];
   if (fetched === null) {
-    // 同上：生活圈貼文讀不到就回錯誤，不回只有她的貼文的殘缺一頁。
-    logWarn("practice_circle_posts_unavailable", {});
+    // 同上：生活圈貼文讀不到就回錯誤，不回只有她的貼文的殘缺一頁。重讀過了期限被取消的不算讀不到。
+    if (!args.signal?.aborted) logWarn("practice_circle_posts_unavailable", {});
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
   const circlePosts = fetched;
@@ -1978,6 +2115,18 @@ async function feed(args: {
   const page = ordered.map((c) => byKey.get(c.key)).filter((
     p,
   ): p is FeedPost => p !== undefined);
+  if (readOnly && args.pageOnly === true) {
+    // 背景重讀只要這一頁（挑串用）：排好就回，串預覽與按讚不讀（#219 第 2 項主審第 1 輪 P1）。
+    return {
+      body: null,
+      status: 200,
+      read: {
+        page,
+        drawn: her.drawn,
+        anyVisible: pool.some((p) => isVisiblePost(p, deps.config)),
+      },
+    };
+  }
 
   // 這一頁的串：請求內補一點（短的、不用審稿的優先），其餘交給背景。
   const targets = page.map(threadTarget);
