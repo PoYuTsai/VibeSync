@@ -3893,10 +3893,19 @@ export function createPracticeChatHandler(
       // validate 與 degrade pass 共用同一條解析路徑（含 server-authored
       // decision），兩邊各寫一份必然漂移。宣告在 try 外才進得了 catch；還沒
       // 建好就失敗（例如 claude_unavailable）時為 null＝不搶救。
+      // 第二個參數只在 degrade pass 帶（Hint 品質規格 S0-1，2026-12-16），決定
+      // 超出邀約上限的卡怎麼處理：
+      //   drop_over_ceiling_card＝第一輪，逐張判斷，超出上限的那張丟掉、另一張
+      //     合格就只端那張；整發都超出＝這發不能用。
+      //   serve_over_ceiling＝第二輪，第一輪一無所獲才跑，等於 main 的現況
+      //     （照句子實際強度標 inviteRoute 端出），D4 決定前保留並記 finding。
+      // 不帶＝正常兩發：超出上限整發打回、換模型補發，保留拿到兩張合格卡的機會。
       let hintParseCandidate:
         | ((
           raw: string,
-          override?: { finalDegradePass?: boolean },
+          degradeInviteCeiling?:
+            | "drop_over_ceiling_card"
+            | "serve_over_ceiling",
         ) => ReturnType<typeof parseHintResult>)
         | null = null;
       const hintGenerationStartedAt = performance.now();
@@ -4050,38 +4059,70 @@ export function createPracticeChatHandler(
             }
             : {}),
         } as const;
-        hintParseCandidate = (raw, override) => {
+        hintParseCandidate = (raw, degradeInviteCeiling) => {
           const findingCodes: string[] = [];
           const parsed = parseHintResult(raw, {
             ...generatedHintParseOptions,
             onQualityFinding: (code) => findingCodes.push(code),
-            ...override,
+            ...(degradeInviteCeiling === undefined
+              ? {}
+              : { finalDegradePass: true }),
           });
-          const result = {
-            ...parsed,
-            replies: parsed.replies.map((reply) => ({
-              ...reply,
-              decision: buildHintDecision({
-                turns: request.turns,
-                profile: request.profile,
-                practiceMode: request.practiceMode,
-                temperatureScore: hintTemperatureScore,
-                familiarityScore: hintFamiliarityScore,
-                partnerMood: hintPartnerMood,
-                gameState: ledgerGameState,
-                replyType: reply.type,
-                replyText: reply.text,
-                rationale: SERVER_HINT_DECISION_RATIONALE,
-                // 這個 builder 跑在 parseHintResult 之後，parse 的旗標管不到
-                // 它——degrade pass 要一起讓路，否則邀約階梯會自己造出 503。
-                finalDegradePass: override?.finalDegradePass === true,
-              }),
-            })) as typeof parsed.replies,
-          };
+          const decisionFor = (
+            reply: (typeof parsed.replies)[number],
+            allowOverInviteCeiling: boolean,
+          ) =>
+            buildHintDecision({
+              turns: request.turns,
+              profile: request.profile,
+              practiceMode: request.practiceMode,
+              temperatureScore: hintTemperatureScore,
+              familiarityScore: hintFamiliarityScore,
+              partnerMood: hintPartnerMood,
+              gameState: ledgerGameState,
+              replyType: reply.type,
+              replyText: reply.text,
+              rationale: SERVER_HINT_DECISION_RATIONALE,
+              // 這個 builder 跑在 parseHintResult 之後，parse 的旗標管不到
+              // 它。只有 degrade 第二輪會讓邀約上限讓路（見上方宣告）。
+              finalDegradePass: allowOverInviteCeiling,
+            });
+          const replies: typeof parsed.replies = [];
+          let droppedOverCeilingCards = 0;
+          for (const reply of parsed.replies) {
+            let decision: ReturnType<typeof buildHintDecision>;
+            try {
+              decision = decisionFor(reply, false);
+            } catch (error) {
+              // 正常兩發、或不是邀約上限的錯（例如 semantic_invite_move，
+              // 讓路也一樣會炸）：照舊整發判敗。
+              if (
+                degradeInviteCeiling === undefined ||
+                !(error instanceof Error) ||
+                error.message !== "hint_quality_invalid_invite_route"
+              ) {
+                throw error;
+              }
+              if (degradeInviteCeiling === "drop_over_ceiling_card") {
+                droppedOverCeilingCards += 1;
+                continue;
+              }
+              findingCodes.push("hint_degrade_invite_over_ceiling_served");
+              decision = decisionFor(reply, true);
+            }
+            replies.push({ ...reply, decision });
+          }
+          if (droppedOverCeilingCards > 0) {
+            // 全部都超出＝這發在第一輪不能用，交給下一發或第二輪。
+            if (replies.length === 0) {
+              throw new Error("hint_quality_invalid_invite_route");
+            }
+            findingCodes.push("hint_degrade_invite_card_dropped");
+          }
           // 走到這裡＝整條解析（含 decision）都成功，這一發就是要端出去的
           // 那一發；失敗發在上面 throw 掉，findings 隨候選一起丟棄。
           hintQualityFindingCodes = findingCodes;
-          return result;
+          return { ...parsed, replies };
         };
         hintPromptChars = countPromptChars(baseHintMessages);
         if (!claudeApiKey || !deps.callClaude) {
@@ -4160,13 +4201,19 @@ export function createPracticeChatHandler(
         // 2026-08-05：正常一定要有輸出）。偏好門已不殺卡，會走到這裡的偏好
         // 違規早已是 finding。走 hintParseCandidate 同一條路徑以保留
         // server-authored decision。必須排在 releaseHintGeneration 之前。
+        // 分兩輪（S0-1）：第一輪先找遍所有失敗發，只收沒超出邀約上限的卡，
+        // 所以有合格卡的發優先於整發都超出的發；第二輪才是 main 的現況。
         const degradedHint =
           e instanceof SingleShotExhaustedError && hintParseCandidate
             ? degradeStructuralHintCandidate({
               failures: e.attemptFailures,
               parse: (raw) =>
-                hintParseCandidate!(raw, { finalDegradePass: true }),
-            })
+                hintParseCandidate!(raw, "drop_over_ceiling_card"),
+            }) ??
+              degradeStructuralHintCandidate({
+                failures: e.attemptFailures,
+                parse: (raw) => hintParseCandidate!(raw, "serve_over_ceiling"),
+              })
             : null;
         if (degradedHint) {
           hintResult = degradedHint.result;
