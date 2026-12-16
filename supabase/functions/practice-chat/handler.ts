@@ -334,7 +334,8 @@ function circleReportsFlagOn(
 
 /**
  * 生活圈新版讀取的開關（「她們的動態」載入優化 PR-3）：`MOMENT_CIRCLE_FAST_READ_ENABLED`，以及新版回應
- * 的 `features.feedCache`、`features.feedPrefetch`（`MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH`）。
+ * 的 `features.feedCache`、`features.feedPrefetch`（`MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH`）
+ * 與平行讀取（`MOMENT_CIRCLE_PARALLEL_READ_ENABLED`，載入優化 PR-9）。
  * 要嚴格是 "true"（所有人）或 "test"（只有測試帳號）；其他值都是關（同 reply-style 的寫法）。
  */
 function circleTieredFlagOn(
@@ -2836,6 +2837,12 @@ export function createPracticeChatHandler(
           ),
           feedPrefetchEnabled: circleTieredFlagOn(
             deps.getEnv("MOMENT_CIRCLE_FEED_PREFETCH"),
+            circleAccountIsTest,
+          ),
+          // 新版讀取的動態把能一起送的查詢一起送（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：
+          // 同上，"true" 是所有人、"test" 是測試帳號；關著時照依序讀，回應一樣。
+          parallelReadEnabled: circleTieredFlagOn(
+            deps.getEnv("MOMENT_CIRCLE_PARALLEL_READ_ENABLED"),
             circleAccountIsTest,
           ),
           waitUntil: deps.waitUntil,
