@@ -1,0 +1,278 @@
+# VibeSync「她們的動態」首頁載入優化規格 v2（參考 Threads）
+
+版本 2.0 ｜ 2026-12-16 ｜ 接續 [載入優化規格 v1.1](2026-12-14-practice-circle-feed-load-speed-spec.md)
+
+**打開「她們的動態」時，先畫出手機上已經有的第一頁，再到背景換成最新的。手機上沒有的時候，伺服器在一次請求、最多四輪資料庫往返內回傳第一頁。這兩件事都做到之前，先量測，確定時間花在哪一段。**
+
+本文件說的「首頁」，是打開「她們的動態」時看到的第一頁：「為你推薦」分頁，沒有篩選話題。「追蹤中」與話題頁沿用同樣的做法，但不列為這次的驗收重點。
+
+程式連結固定在 [main 版本 b64968e](https://github.com/PoYuTsai/VibeSync/commit/b64968e7a99d1976882f9026552c7dcbc0f934ac)，也就是 #220 合併後的版本。文中新增的欄位、開關、類別名稱與時間門檻都是建議；既有程式會另外標明。
+
+**閱讀順序**　第 1 節說明截圖卡在哪一步。第 2 節整理 Threads 的做法與我們的差距。第 3 節是動工前的量測，第 4 節是改法，第 5 節是目標，第 6 節是 PR 拆法。要 Eric 決定的事集中在第 7 節。
+
+## 1. 現況：截圖卡在哪一步
+
+### 1.1 截圖是「第一個回應還沒回來」
+
+2026-12-16 的 TestFlight 截圖停在沙漏，標題是「正在讀她們的動態…」，說明是「第一次進來可能要等一下，她們正在寫。」。這個畫面只在 `state == null` 時出現，也就是第一頁的回應還沒回到手機（[practice_circle_feed_screen.dart L546-L553](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart#L546-L553)）。它不是「空的首頁正在補查」，補查的畫面寫的是「正在確認有沒有新動態…」（[L565](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/screens/practice_circle_feed_screen.dart#L565)）。
+
+所以這段等待，全部花在打開時送出的**那一次** `practice_circle_feed` 請求上。App 在送出之前只讀本機的登入者，沒有其他會擋住的工作。
+
+### 1.2 一次首頁請求經過的步驟
+
+| # | 步驟 | 現在的做法 | 記錄到的時間 |
+| --- | --- | --- | --- |
+| 1 | App 送出 | 進畫面才送。不碰 Hive，沒有任何本機副本（決定 D7，[providers L5](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/data/providers/practice_circle_providers.dart#L5)）。逾時 16 秒（[L29](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/data/providers/practice_circle_providers.dart#L29)） | 沒有。TestFlight 版看不到 App 的 log，Sentry 的效能追蹤也是關的（`tracesSampleRate = 0`） |
+| 2 | 網路 | 4G 的 DNS、TLS 連線與請求往返。Dart 的連線預設閒置 15 秒就關，之後的請求要重新建立連線 | 沒有 |
+| 3 | Edge 啟動 | `practice-chat` 一支函式載入 244 個模組：本機 98 個約 2.5 MB，外部 146 個約 1.4 MB（`deno info` 統計的原始碼大小）。冷啟動時要先全部載入 | 沒有。`cold` 只標出這是不是冷啟動後的第一個請求；載入模組的時間發生在請求進來之前，不在數字裡（[circle_timing.ts L15-L16](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_timing.ts#L15-L16)） |
+| 4 | 身分驗證 | `auth.getUser(token)`：再呼叫一次 Supabase Auth 伺服器（[handler.ts L2498-L2502](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/handler.ts#L2498-L2502)） | `authMs` |
+| 5 | 讀資料 | 純讀取依序跑 7 輪資料庫往返，見 1.3 | `ms` 裡的各段與 `totalMs` |
+| 6 | 回傳與畫面 | JSON 回到手機，畫出列表 | 沒有 |
+| 7 | 圖片 | 列表畫出來之後，每張圖才開始下載。她的配圖原檔是 JPEG，2026-08-27 實測一張約 2.1 MB（[生成圖規格 L51](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/docs/plans/2026-08-25-practice-moments-generated-images.md?plain=1#L51)），列表照原尺寸解碼（[practice_moment_tile.dart L234](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/widgets/practice_moment_tile.dart#L234)） | 沒有 |
+
+### 1.3 伺服器裡依序的 7 輪資料庫往返
+
+新版讀取（`readVersion: 2`，開關 `MOMENT_CIRCLE_FAST_READ_ENABLED` 已開）不在請求裡生成內容。剩下的讀取依序是：
+
+| 輪 | 讀什麼 | 程式 | 一定要等前一輪嗎 |
+| --- | --- | --- | --- |
+| 1 | 抽過哪些角色；同時讀使用者狀態、互動清單 | [phase1 L1960](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L1960)、[herPostsForRead L994-L1006](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L994-L1006) | — |
+| 2 | 那些角色的貼文 | 同上，等第 1 輪的角色清單 | 要 |
+| 3 | 生活圈候選 40 則 | [candidates L2032](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L2032) | **不用**：只看日期、話題和游標 |
+| 4 | 個人化：這一頁的分支、互動話題 | [personal L2081](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L2081) | 要等這一頁（window）確定 |
+| 5 | 這一頁的留言串 | [threads L2147](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L2147)、[pageThreads L788](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L788) | **不用等第 4 輪**：這一頁的貼文跟 window 是同一批，只是順序不同 |
+| 6 | 還沒有留言的串的狀態 | 同上 | 要等第 5 輪 |
+| 7 | 按讚（貼文與預覽留言） | [likes L2167](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L2167)、[markLiked L1851](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/circle_feed_handler.ts#L1851) | 要等第 4、5 輪拿到留言鍵，**不用等第 6 輪** |
+
+加上身分驗證，一次首頁請求要 8 次依序的網路往返。Edge 跟資料庫在同一區時，每次只要幾毫秒到幾十毫秒；不同區時每次可能上百毫秒。
+
+### 1.4 截圖看不出來、但可能是主因的兩件事
+
+- **TestFlight 版本**：如果這支手機的 build 早於 #217（[0cf153b](https://github.com/PoYuTsai/VibeSync/commit/0cf153b3498fafbb37ab7c6c9f700c3b6908461a)），App 不會帶 `readVersion: 2`，伺服器走舊流程，在請求裡先補生成。舊流程的生成死線是 8 秒，列表第一頁最壞超過 12 秒（v1.1 第 0.2 節第 9 項）。這時 #214、#220 的加速都不會生效。
+- **新用戶或很久沒來**：現成的貼文不夠時，第一頁是空的，要等背景補完再補查（`refreshAfterMs`）。v1.1 的 PR-7（排程補內容）還沒做。
+
+### 1.5 v1.1 做到哪裡，為什麼剩下的 PR 也救不了這張截圖
+
+v1.1 已完成 PR-2（計時 log，#208）、PR-3（純讀取、生成移到背景，#214）、PR-4（App 帶版本，#217），以及 #219 第 2 項（背景補完後重讀，#220）。還沒做的是 PR-1（單篇正文先出現、列表輪廓）、PR-5（60 秒記憶體快取）、PR-6（圖鑑預讀）、PR-7 與 PR-8。
+
+就算 PR-5、PR-6 都上線，截圖這種情況仍然要等。記憶體快取只在 60 秒內再進來時有用，App 關掉就沒了。預讀則設計成「這次登入第一次正式開啟之後」才做（v1.1 第 6.3 節），而這個紀錄只在記憶體裡，所以 App 每次重新啟動或重新登入後，第一次打開一定要等。這正是 Threads 最在意的情境：從 App 啟動到看到動態。
+
+## 2. Threads 為什麼快，我們差在哪
+
+Threads 沿用 Instagram 的 App 程式與後端，也用 Meta 共用的基礎設施（[6][7]），所以下面多數做法出自 Instagram 與 Facebook 的工程文章。
+
+**出處狀態**　這次的研究環境連不上 engineering.fb.com 與 instagram-engineering.com，內容是從搜尋引擎的摘要讀到的，原文沒有直接開啟。[18] 只有媒體報導。數字只當參考，不當承諾。
+
+| # | Threads／Instagram 的做法 | 我們現在 | 差距 |
+| --- | --- | --- | --- |
+| T1 | **先畫手機上已有的，再到背景更新**。instagram.com 把一部分狀態存在瀏覽器資料庫，打開就先畫；網路回來的結果先放在另一份，再一次換上。動態畫完的時間快了 2.5%，限時動態列快了 11%（[3]）。Facebook 把還沒看過的動態存在手機上，從存的和新抓的一起挑（[10]）。2024 年 11 月起，Instagram 打開時不再把畫面上的舊貼文整批換掉，新貼文在背景載好，往下滑時才出現（[18]） | 手機上什麼都不存（D7），每次都從沙漏開始 | **最大** |
+| T2 | **在使用者打開之前先抓**。Instagram Android 進背景時，在不計費的 Wi-Fi 下、兩次使用之間抓一次還沒看過的動態，由一個集中的預抓元件負責（[4]） | 預讀（PR-6）還沒做；設計成每次登入第一次開啟之後才預讀 | 大 |
+| T3 | **縮短送出第一個請求之前的路**。Facebook iOS 發現冷啟動有很大一段花在送出動態請求之前，就把前置條件減到只剩權杖和游標（[9]） | 進畫面立刻送，前置條件只讀本機登入者 | 小 |
+| T4 | **第一個回應就帶齊首屏要的資料**，不用第二次請求（[1][2]） | 一次請求就回第一頁，含串預覽與按讚 | 小；但伺服器內部依序 7 輪 |
+| T5 | **先暖好連線和伺服器**。冷的加密連線約要 3 次往返；Facebook iOS 先送一個小封包，讓伺服器先開始準備動態（[9]）。改用 QUIC 後，尾端延遲少了 20%（[14]） | 沒有。第一個請求同時付連線、Edge 冷啟動與驗證的成本 | 中 |
+| T6 | **貼文在讀之前就做好，讀取只負責挑**。排序在既有的貼文上做，重的工作不放在請求路徑上，背景工作排隊並限流（[7][11][12][13]） | #214 已把生成移到背景；新用戶的第一頁仍可能沒東西可挑（PR-7 未做） | 中（新用戶） |
+| T7 | **圖片：佔位資料跟第一個回應一起來，只顯示準備好的**。約 200 位元組的模糊預覽放在 API 回應裡，不多一次往返（[16]）；漸進式 JPEG 少約 10% 資料（[17]）；按畫面順序一張一張預抓（[1]） | 灰色色塊佔位；她的配圖原檔約 2.1 MB，列表照原尺寸解碼 | 中，影響首頁「看起來完整」的時間 |
+| T8 | **量「看到新內容的時間」和「等不及就走的人」**。Threads 的 TTNC 從啟動量到「新鮮、個人化的動態」出現，只顯示快取不算；%FIRE 量圖片出現前就離開的比例。他們的理由是：盯著啟動畫面、轉圈或閃爍的骨架太久，使用者就會關掉 App（[5]） | 只有伺服器分段時間，App 端在 TestFlight 量不到 | 中：沒有數字，就不知道先改哪段 |
+
+T8 也提醒一件事：骨架畫面比沙漏好，但仍然算在等。所以第 5 節的目標同時看「多快看到可讀的貼文」和「多快換成最新的」。
+
+## 3. 第 0 步：先量，再決定先改哪一段
+
+這一步不改程式。A 一定要先做，否則量到的可能是舊流程。
+
+| 檢查 | 做法 | 誰 | 看什麼 |
+| --- | --- | --- | --- |
+| A. TestFlight 版本 | 在 iPhone 的 TestFlight 看這支 build 的編號，對照 Build & Distribute 的 SHA，確認包含 0cf153b（#217） | Eric | 不包含就先發一版包含 #217 的 TestFlight 再量 |
+| B. 伺服器分段時間 | Supabase Dashboard → Logs Explorer，取 2026-12-16 12:59（台北；Logs Explorer 用 UTC，是 04:59）#220 的 Edge 部署之後的 20 筆以上，分 `cold: true` 與 `false`。查詢範例在表格下方 | Eric，或有 Dashboard 權限的人 | `authMs`、`preMs`、`totalMs` 的中位數與最大值；`ms` 裡哪一段最長 |
+| C. Edge 的整段時間 | 同一個請求在 `function_edge_logs` 的 `execution_time_ms`（兩種 log 用同一個 `execution_id` 對得起來；欄位名以 Logs Explorer 顯示的為準，見 [Supabase 文件](https://supabase.com/docs/guides/observability/advanced-log-filtering)） | 同上 | 冷啟動的請求，`execution_time_ms` 減掉 `preMs + totalMs`，大約就是載入模組的時間 |
+| D. 使用者看到的時間 | 照 v1.1 第 8.1 節錄影：點進動態到第一則正文出現。記下每次的時間，事後對照 B 的 `cold` | Bruce 或 Eric | 錄影秒數減掉 `execution_time_ms`，就是網路加上 App 畫面的時間 |
+| E. 區域 | Dashboard → Project Settings → General 看資料庫區域；Edge 執行的區域看回應標頭 `x-sb-edge-region`（[Supabase 文件](https://supabase.com/docs/guides/functions/regional-invocation)），或等 4.3 的 S0 把區域記進 log | Eric | 兩個不同區時，每一輪資料庫往返都要跨區 |
+
+B 的查詢範例（舊版 log 結構；Logs Explorer 已改用新結構時，照畫面上的欄位名改）：
+
+```sql
+select timestamp, event_message
+from function_logs
+where event_message like '%"event":"practice_circle_timing"%'
+  and event_message like '%"mode":"feed"%'
+  and event_message like '%"readVersion":2%'
+order by timestamp desc
+limit 50
+```
+
+**依數字決定先做哪一項**
+
+- 錄影的時間比 `execution_time_ms` 多 1 秒以上：時間花在網路與連線。先做 4.1（手機快照）與 4.2（預讀）。伺服器內部再快，使用者也感覺不出來。
+- 冷啟動的請求比例高，而且 C 算出的載入時間明顯：4.2 的預讀兼暖機要先做。
+- `totalMs` 中位數超過 600 毫秒：做 4.3 的 S1（平行讀取），再看是哪一段最長。
+- `authMs` 中位數超過 150 毫秒：評估 4.3 的 S2（本機驗證權杖）。
+- 資料庫和 Edge 不在同一區：4.3 的 S3（指定執行區域）優先，因為 8 次往返每次都要跨區。
+- 首頁常常是 `items: 0` 而且帶 `refreshAfterMs`：把 v1.1 的 PR-7 提前（4.6）。
+
+## 4. 改法
+
+依對首頁的效果排序。每一項都可以單獨上線、單獨回退。
+
+### 4.1 手機上的首頁快照（對應 T1，效果最大）
+
+打開動態時，先畫出上次的第一頁，再到背景換成最新的。這是 Threads 與 Instagram 一打開就有東西可看的主要原因。4G 很慢或 Edge 冷啟動時，也只有這個做法能讓使用者完全不用等。
+
+**這需要 Eric 重新決定 D7**（「不碰 Hive、每次進畫面重抓、沒有本機副本要在刪帳號時清」）。快照屬於使用者資料，審查層級是 R2。
+
+| 項目 | 建議 |
+| --- | --- |
+| 存什麼 | 首頁最多 20 則：作者、時間、正文、圖片網址、讚數、留言數、角色留言的串預覽、游標、取得時間與帳號。**不存**：權杖、私訊、使用者自己的分支內容、草稿、原始圖片（圖片照舊交給圖片快取）、錯誤與空結果 |
+| 存在哪 | 既有的加密 Hive（`StorageService` 的 `HiveAesCipher`，[storage_service.dart L58-L59](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/core/services/storage_service.dart#L58-L59)），開一個新的 box，以帳號為鍵 |
+| 多久有效 | 24 小時（建議值）。超過就不畫，改顯示 4.4 的骨架 |
+| 什麼時候寫 | 首頁的正式開啟或純讀取成功、而且不是空的，就套用靜音後寫入 |
+| 什麼時候清 | 登出、刪帳號、清除練習室資料（在既有的 `clearAll`、`clearPracticeRoomState` 裡，第一個 await 之前）與換帳號時整個清掉。靜音或檢舉成功時，從快照拿掉那個帳號或話題的貼文。伺服器回權限錯誤、功能關閉或不可用時，也整個清掉 |
+| 畫上去之後 | 頂端小字標「更新中」，不擋操作；同時送一次正式開啟（同 v1.1 第 6.2 節「每次進入都要有一次正式開啟」） |
+| 新的第一頁回來時 | 讚數、留言數與串預覽，依貼文鍵原地更新，順序不動。被靜音、下架或沒有權限的貼文立刻拿掉。新貼文的處理方式由 Eric 決定（第 7 節第 2 題）。建議：打開 3 秒內、使用者還沒滑也沒點，就原地換成新的一頁；否則頂端顯示「有新動態」，點了才換。Instagram 2024 年改掉的，正是在使用者眼前整批換掉（[18]） |
+| 快照不能做的事 | 只能拿來畫。按讚、留言、私訊引用、未讀數、額度與靜音狀態，都以伺服器的新回應為準。新回應回來之前，讚與留言的按鈕顯示但停用；逾時就照 v1.1 第 6.2 節第 5 點，保留畫面並提示「更新失敗，點一下重試」 |
+| 開關 | 新版回應的 `features.feedSnapshot`，由 Edge 環境變數控制，可以只開給測試帳號（同 v1.1 的 `features.feedCache`）。App 讀到 false 就刪除快照 |
+
+v1.1 的 PR-5（60 秒記憶體快取）可以併進這一項：快照就是記憶體快取的持久版，換帳號、靜音、清除的規則沿用 v1.1 第 6.4 節。Eric 不同意改 D7 時，退一步只做 PR-5。
+
+### 4.2 提早預讀，兼暖機（對應 T2、T5）
+
+修改 v1.1 的 PR-6：
+
+- **什麼時候**　圖鑑畫面（動態的入口 [_MomentsEntry](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/screens/practice_collection_screen.dart#L2413) 所在的畫面）畫好、閒置 400 毫秒後；App 從背景回到前景、而且圖鑑在最上層時，再判斷一次。
+- **拿掉一個限制**　不再要求「這次登入第一次正式開啟之後」才預讀。這個限制原本是怕後端不支援純讀取；#214 已經上線、開關已開。萬一遇到舊後端回 `invalid_mode`，就記下「不支援」，這次登入不再預讀。
+- **做什麼**　只呼叫 `practice_circle_feed_read`。這是純讀取，不叫 AI，不產生生成成本。結果寫進 4.1 的快照；沒做 4.1 時，放進 v1.1 的 60 秒記憶體快取。
+- **順便暖機**　這個請求會讓 Edge 熱起來、驗過一次權杖，也建立一條連線。連線只維持十幾秒，所以主要的效果是 Edge 不再冷啟動，以及使用者點進來時快照已經是新的。
+- **不變的規則**　預讀不能取代正式開啟。使用者真正進入時，照 v1.1 第 6.2 節補送一次正式開啟，背景生成的機會跟現在一樣。
+- **限制**　同一次登入，兩次預讀至少隔 60 秒；快照不到 60 秒時不預讀。只抓 JSON，不預抓圖片原檔。
+
+### 4.3 伺服器：少幾輪資料庫往返
+
+**S1　平行讀取**（不用 migration，R2）
+
+只改純讀取（`readOnly`）的路徑；舊流程與正式開啟的背景工作都不動。
+
+1. 生活圈候選（第 3 輪）跟第 1 輪一起開始。被靜音的話題直接回空頁時，取消這個查詢。
+2. 這一頁確定後，個人化（第 4 輪）與留言串（第 5 輪）同時開始。
+3. 按讚等第 4、5 輪都讀到就開始，跟串的狀態（第 6 輪）同時進行。
+4. 結果：依序的往返從 7 輪降到 4 輪，加上身分驗證是 5 次。
+
+驗收：用同一份假資料庫，新舊做法的回應要完全相同，逐欄位比對。任何一段讀不到或逾時，結果要跟現在一樣；錯誤的判斷順序不變，例如她的貼文或靜音名單讀不到時，仍然先回 `practice_circle_failed`。加一個開關 `MOMENT_CIRCLE_PARALLEL_READ_ENABLED`（`test`／`true`／其他值為關），出問題不用重新部署就能關掉。
+
+**S0　計時 log 補區域**（可以跟 S1 同一個 PR）
+
+`practice_circle_timing` 多記 `region`，值是 Edge 環境變數 `SB_REGION`。這是固定的區域代碼，不是個資。有了它，第 3 節 E 的區域問題就有證據。
+
+**S2　本機驗證權杖**（看第 3 節 B 的 `authMs` 再決定，R3）
+
+現在每個請求都先呼叫 `auth.getUser`，多一次到 Auth 伺服器的往返。改成在 Edge 本機驗證，需要三個條件：
+
+- 專案改用非對稱的 JWT 簽章金鑰。這是全專案的設定，由 Eric 決定（[Supabase 文件](https://supabase.com/docs/guides/auth/signing-keys)）。仍用舊的對稱金鑰時，`getClaims` 會退回呼叫 `getUser`，等於沒省。
+- `practice-chat` 的 supabase-js 目前是 2.39.0（[index.ts L2](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/supabase/functions/practice-chat/index.ts#L2)），要升到有 `getClaims` 的版本，或用 JWKS 自行驗證。
+- 接受取捨：被撤銷的登入，在權杖到期前（預設 1 小時）仍然通過。年齡檢查讀的是使用者的 `app_metadata`，改成讀權杖裡的版本後，更新要等權杖換發才會生效。
+
+這一項影響所有練習室請求，只有 `authMs` 真的明顯時才做。
+
+**S3　指定 Edge 執行區域**（第 3 節 E 發現不同區時才做，R2）
+
+Supabase 預設在離使用者最近的區域執行 Edge 函式。資料庫在別區時，每一輪資料庫往返都要跨區。App 用的 `functions_client` 2.5.0 已經支援 `region` 參數，會帶 `x-region` 標頭與 `forceFunctionRegion` 參數（[Supabase 文件](https://supabase.com/docs/guides/functions/regional-invocation)）。只對生活圈的讀取指定資料庫所在的區域。取捨：指定區域後，那一區出問題時，不會自動改到別區。
+
+**S4　她的貼文一次查完**（S1 之後第 1、2 輪仍是最長的一段才做，R3）
+
+現在先查「抽過哪些角色」，再查她們的貼文，是兩輪。用一個 SQL 函式一次查完，可以再少一輪，但要新增 migration，照 `docs/shared-agent-rules.md` 的目標 migration 流程，不用 `db push`。
+
+**不建議現在做：把動態拆成另一支小函式**　Supabase 建議少數幾支「大函式」（[Supabase 文件](https://supabase.com/docs/guides/functions/development-tips)），因為流量分散到小函式後，每一支更常冷啟動。`practice-chat` 被練習室的所有功能共用，反而比較常是熱的。冷啟動先用 4.2 的暖機處理；第 3 節 C 量出載入模組仍是主因時，再評估延後載入用不到的模組或拆函式。
+
+### 4.4 骨架畫面（對應 T8）
+
+v1.1 的 PR-1 已經包含「列表第一次載入時的輪廓」。建議把這一塊從 PR-1 拆出來先做，因為它只改畫面，屬第 2 層；PR-1 的單篇部分涉及使用者資料，是 R2。
+
+- 沙漏換成跟貼文同樣排版的灰色輪廓，共 5 則純文字貼文：頭像圓、名字、一兩行字、讚與留言的位置。不畫圖片框：列表多半是純文字，配圖單張而且次要，放大的圖片框會比真的內容搶眼，換成內容時畫面也跳得比較多。
+- 「第一次進來可能要等一下，她們正在寫。」不再出現在一般的載入中。真的空的首頁補查時，照舊顯示「正在確認有沒有新動態…」（#217 已有）。伺服器不支援生活圈時退回的舊動態畫面不動。
+- 輪廓不擋手勢，載入中照樣能下拉重整；讀屏只念一句「正在讀她們的動態」。
+- 降低動態效果的設定開著時，輪廓不閃，改成靜止的色塊。
+
+### 4.5 圖片（對應 T7）
+
+- **列表降採樣解碼**（第 2 層）：梗圖（[circle_post_tile.dart L541](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/widgets/circle_post_tile.dart#L541)）與她的配圖（[practice_moment_tile.dart L234](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/widgets/practice_moment_tile.dart#L234)）的 `CachedNetworkImage` 加上 `memCacheWidth`，依顯示寬度乘以螢幕倍率計算。私訊引用已經這樣做（[practice_chat_quote_widgets.dart L71](https://github.com/PoYuTsai/VibeSync/blob/b64968e7a99d1976882f9026552c7dcbc0f934ac/lib/features/practice_chat/presentation/widgets/practice_chat_quote_widgets.dart#L71)）。點開大圖仍用原圖。這一項省的是解碼時間與記憶體，不省流量。
+- **按畫面順序預抓**：第一頁回來後，先抓前 2 則的圖，其他照捲動載入。
+- **縮圖網址**（R2，有費用，Eric 決定）：Supabase Storage 的圖片轉換可以給列表一個約 720 寬的版本，4G 下一張圖從 2.1 MB 降到約 100 KB 以內（估計值，要實測）。需要 Pro 方案；每個計費週期含 100 張原圖，超過後每 1,000 張原圖 5 美元（[Supabase 文件](https://supabase.com/docs/guides/platform/manage-your-usage/storage-image-transformations)）。不付費的替代做法，是生成時另存一份小圖，但 Edge 目前不做影像處理，要另外評估。
+
+### 4.6 內容先準備好（對應 T6）
+
+v1.1 的 PR-7（排程補內容，R3）讓新用戶第一次打開時也有現成的貼文可挑，不用等背景補完再補查。第 3 節 B 如果看到很多 `items: 0` 帶 `refreshAfterMs` 的首頁，就把 PR-7 提前到 4.1 之後。
+
+## 5. 目標
+
+沿用 v1.1 第 8 節的量法：錄影逐格計算，從點擊開始計時，20 次至少 19 次達標。
+
+| 情境 | 使用者看到的結果 | 4G 目標 |
+| --- | --- | ---: |
+| 手機上有 24 小時內的快照（4.1） | 第一則正文可讀 | ≤ 0.5 秒 |
+| 預讀已完成（4.2） | 第一則正文可讀 | ≤ 0.5 秒 |
+| 沒有快照，也沒有預讀（同 v1.1） | 第一則正文可讀 | ≤ 1.5 秒 |
+| 以上任一情境 | 換成最新的第一頁（Threads 的 TTNC） | ≤ 2.5 秒 |
+| 伺服器（第 3 節 B，暖啟動） | `preMs + totalMs` 的中位數 | ≤ 400 毫秒 |
+
+伺服器的目標要等第 3 節的數字出來再確認，表中先寫建議值。
+
+## 6. PR 拆法與順序
+
+編號接續 v1.1 第 10 節；在 PR 標題與留言裡寫「載入優化 PR-9」這樣的全名，避免跟生活圈規格的 PR-9c 等編號混淆。push、合併進 `main`、Edge 部署、migration 與 Actions 執行，都要 Eric 逐次核准。
+
+| 順序 | PR | 內容 | 層級 | 依賴 |
+| --- | --- | --- | --- | --- |
+| 0 | — | 第 3 節的量測，不改程式 | — | 無 |
+| 1 | PR-1a（從 v1.1 PR-1 拆出） | 4.4 骨架畫面 | 第 2 層 | 無 |
+| 1 | PR-9 | 4.3 的 S1 平行讀取與 S0 區域欄位，開關預設關 | R2（Edge、正式部署） | 無 |
+| 2 | PR-10（取代 v1.1 PR-5） | 4.1 手機首頁快照，含 `features.feedSnapshot` | R2（使用者資料、跨帳號） | Eric 決定 D7 |
+| 3 | PR-6（修改） | 4.2 提早預讀兼暖機 | R2 | PR-10，或 v1.1 的 PR-5 |
+| 1 | PR-11 | 4.5 列表降採樣解碼與按順序預抓 | 第 2 層 | 無 |
+| 視量測 | — | S2、S3、S4、縮圖網址、PR-7 提前 | R2／R3 | 第 3 節的結果 |
+
+PR-1a、PR-9、PR-11 互不依賴，可以平行做。PR-1 剩下的單篇部分照 v1.1 進行。
+
+## 7. 要 Eric 決定的事
+
+1. **手機首頁快照（D7 要不要改）**
+   - (a) 改：存在加密 Hive，24 小時有效，登出與刪帳號時清掉（建議）
+   - (b) 不改 D7，只做 v1.1 的 60 秒記憶體快取
+   - (c) 都不做
+2. **快照畫上去之後，新的第一頁回來時**
+   - (a) 打開 3 秒內、還沒滑也沒點，就原地換；否則顯示「有新動態」（建議）
+   - (b) 一律顯示「有新動態」，點了才換
+   - (c) 一律直接換
+3. **預讀時機**
+   - (a) 每次登入都在圖鑑預讀，不必等第一次開啟（建議）
+   - (b) 照 v1.1，這次登入第一次開啟之後才預讀
+4. **列表縮圖要不要付費開 Storage 圖片轉換**
+   - (a) 先只做免費的降採樣，量完再說（建議）
+   - (b) 現在就開
+5. **權杖改本機驗證**
+   - (a) 等第 3 節的 `authMs` 出來再說（建議）
+   - (b) 現在就做
+
+## 8. 不在這次範圍
+
+- 不改推薦排序、模型、提示詞與每次開啟的生成量（同 v1.1 第 1 節）。
+- 不在手機上產生貼文；手機只存伺服器給過的內容。
+- 不改舊版動態入口與追蹤中、話題頁的驗收標準。
+
+## 出處
+
+[1] Making instagram.com faster: Part 1 — https://instagram-engineering.com/making-instagram-com-faster-part-1-62cc0c327538
+[2] Making instagram.com faster: Part 2 — https://instagram-engineering.com/making-instagram-com-faster-part-2-f350c8fba0d4
+[3] Making instagram.com faster: Part 3, cache first — https://instagram-engineering.com/making-instagram-com-faster-part-3-cache-first-6f3f130b9669
+[4] Improving performance with background data prefetching — https://instagram-engineering.com/improving-performance-with-background-data-prefetching-b191acb39898
+[5] How we think about Threads' iOS performance（2024）— https://engineering.fb.com/2024/12/18/ios/how-we-think-about-threads-ios-performance/
+[6] Threads: the inside story（2023）— https://engineering.fb.com/2023/09/07/culture/threads-inside-story-metas-newest-social-app/
+[7] How Meta built the infrastructure for Threads（2023）— https://engineering.fb.com/2023/12/19/core-infra/how-meta-built-the-infrastructure-for-threads/
+[9] Optimizing Facebook for iOS start time（2015）— https://engineering.fb.com/2015/11/20/ios/optimizing-facebook-for-ios-start-time/
+[10] Client-side ranking to more efficiently show people stories in feed（2016）— https://engineering.fb.com/2016/10/20/networking-traffic/client-side-ranking-to-more-efficiently-show-people-stories-in-feed/
+[11] How machine learning powers Facebook's News Feed ranking algorithm（2021）— https://engineering.fb.com/2021/01/26/core-infra/news-feed-ranking/
+[12] Serving Facebook Multifeed（2015）— https://engineering.fb.com/2015/03/10/production-engineering/serving-facebook-multifeed-efficiency-performance-gains-through-redesign/
+[13] Powered by AI: Instagram's Explore recommender system（2019）— https://ai.meta.com/blog/powered-by-ai-instagrams-explore-recommender-system/
+[14] How Facebook is bringing QUIC to billions（2020）— https://engineering.fb.com/2020/10/21/networking-traffic/how-facebook-is-bringing-quic-to-billions/
+[16] The technology behind preview photos（2015）— https://engineering.fb.com/2015/08/06/android/the-technology-behind-preview-photos/
+[17] Adopting Progressive JPEG in Facebook for iOS（2015）— https://engineering.fb.com/2015/01/28/ios/faster-photos-in-facebook-for-ios/
+[18] Instagram 取消打開時整批換掉舊貼文（2024-11，媒體報導）— https://www.androidcentral.com/apps-software/instagram-removes-rug-pull-feature-for-good
+
+以上原文都沒有直接開啟，內容來自搜尋引擎摘要（見第 2 節的出處狀態）。編號沿用研究筆記，所以有跳號。
