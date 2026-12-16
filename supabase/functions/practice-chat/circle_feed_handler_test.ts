@@ -12121,6 +12121,254 @@ Deno.test("平行讀取（載入優化 PR-9）：正式開啟排的背景重讀�
   assertEquals(on.threadReads, off.threadReads, "讀留言串的次數與鍵一樣");
 });
 
+/**
+ * #226 主審第 1 輪 P1 的資料：今天 20 則路人貼文，第一波都已經補好（第二波要隔一天才到），背景不會替它們
+ * 補串；另一則昨天的路人貼文還在等第一波（`waiting`），時間最舊。`late` 是今天最新的那一則，留給「另一個
+ * 請求晚一點補進來」：它不在時第一頁正好 20 則、`waiting` 排第 20；它一進來，`waiting` 就被擠到第 21 則、
+ * 不在第一頁。
+ */
+function crowdedFixture(): {
+  rows: Row[];
+  threads: Row[];
+  waiting: Row;
+  late: Row;
+} {
+  const authors = CIRCLE_PASSERSBY.map((p) => p.id);
+  const waitingAt = authors.findIndex((author) =>
+    firstWaveOf(passerbyTarget(
+      circleRow({ author, date: YESTERDAY, hour: 9, topic: "D12" }),
+    )).size > 0
+  );
+  assert(waitingAt >= 0, "找不到第一波有留言的路人");
+  const waiting = circleRow({
+    author: authors[waitingAt],
+    date: YESTERDAY,
+    hour: 9,
+    topic: "D12",
+  });
+  const quiet = authors.filter((_, i) => i !== waitingAt).slice(0, 20).map((
+    author,
+    i,
+  ) => circleRow({ author, hour: 1 + i, topic: "D12" }));
+  assertEquals(quiet.length, 20);
+  const threads = quiet.map((row) =>
+    threadRow(String(row.post_key), 0, COMMENTS)
+  );
+  const late = quiet.pop()!;
+  return { rows: [...quiet, waiting], threads, waiting, late };
+}
+
+/**
+ * 正式開啟動態一次（帶版本、全域生成開著），背景跑完才回。這次背景補文不寫新貼文（讀不到生活圈貼文的
+ * 計畫），所以不重讀，背景照回應的那一頁補串（主審的情境）。`late` 什麼時候進來：`before` 一開始就在、
+ * `race` 在抽卡紀錄還沒回的時候由另一個請求補進來、`none` 不進來。
+ */
+async function crowdedOpen(
+  overrides: Partial<CircleHandlerDeps>,
+  late: "before" | "race" | "none",
+) {
+  const fixture = crowdedFixture();
+  const circlePosts = late === "before"
+    ? [...fixture.rows, fixture.late]
+    : [...fixture.rows];
+  const { stall, release } = heldStall();
+  const fake = fakeSupabase({
+    circlePosts,
+    threads: fixture.threads,
+    herPosts: [],
+    drawn: [],
+    drawsStall: late === "race" ? stall : undefined,
+    generation: true,
+    claimOnce: true,
+    commitsVisible: true,
+  });
+  const rpc = fake.client.rpc.bind(fake.client);
+  (fake.client as unknown as { rpc: unknown }).rpc = (
+    name: string,
+    params: Row,
+  ) =>
+    name === "list_practice_circle_post_states"
+      ? Promise.resolve({ data: null, error: { message: "boom" } })
+      : rpc(name, params);
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  let pageReadBeforeDraws = false;
+  const { result, lines } = await withLogs(async () => {
+    const pending = handlePracticeCircle({
+      mode: "practice_circle_feed",
+      body: { readVersion: 2 },
+      userId: USER,
+      now: NOW,
+      deps: deps(fake.client, {
+        ...overrides,
+        // 有每日預算才記帳（同正式環境），比得到記帳的次數。
+        generation: generationDeps(fake.client, model, {
+          config: config({ enabled: true, costBudgetUsd: 1 }),
+        }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    });
+    if (late === "race") {
+      await settle();
+      pageReadBeforeDraws = fake.calls.some(isPagePosts);
+      circlePosts.push(fixture.late);
+      release();
+    }
+    const result = await pending;
+    await drain(tasks);
+    return result;
+  });
+  const events = lines.map((line) => JSON.parse(line) as Row);
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  return {
+    status: result.status,
+    json: result.body,
+    pageReadBeforeDraws,
+    claims: reservedThreadKeys(fake.calls).sort(),
+    model: model.calls.map((c) => c.kind).sort(),
+    ledger: fake.calls.filter((c) => c.fn === "add_practice_circle_cost")
+      .length,
+    commits: fake.calls.filter((c) =>
+      c.fn.startsWith("commit_practice_circle_")
+    )
+      .map((c) => `${c.fn} ${c.params.p_post_key}`).sort(),
+    targets: job?.targets,
+    reread: job ? "reread" in (job.ms as Row) : null,
+    logs: sortedJson(
+      events.filter((e) =>
+        e.event !== "practice_circle_timing" &&
+        e.event !== "practice_circle_background_timing"
+      ),
+    ),
+  };
+}
+
+Deno.test("平行讀取（#226 主審第 1 輪 P1）：正式開啟動態、全域生成開著，抽卡紀錄還沒回的時候另一個請求補進一則貼文，把還在等第一波的那一則擠出第一頁；開關開著也照依序讀的時間點撈生活圈貼文，回應、認領、叫模型、記帳與提交都跟關著時一樣，不替擠出去的那一則補串", async () => {
+  const key = String(crowdedFixture().waiting.post_key);
+  // 情境本身：沒有晚到的那一則時，背景替等第一波的那一則補第一波（認領、叫模型、記帳、提交）。
+  const without = await crowdedOpen(FAST, "none");
+  assertEquals(without.status, 200);
+  assertEquals(
+    without.claims,
+    [key],
+    "沒有晚到的貼文：背景替等第一波的那一則補串",
+  );
+  assert(without.model.includes("thread"), "叫了模型");
+  assert(without.ledger > 0, "記了帳");
+  assert(
+    without.commits.includes(`commit_practice_circle_thread ${key}`),
+    "提交了這一波",
+  );
+  assertEquals(without.reread, false, "這次背景沒寫新貼文，不重讀");
+  // 晚到的那一則一開始就在：等第一波的那一則不在第一頁，背景什麼都不補。
+  const before = await crowdedOpen(FAST, "before");
+  assertEquals(before.status, 200);
+  assert(
+    !JSON.stringify(before.json).includes(key),
+    "第一頁沒有等第一波的那一則",
+  );
+  assertEquals(
+    [before.claims, before.model, before.ledger, before.commits],
+    [[], [], 0, []],
+    "背景什麼都不補",
+  );
+  for (
+    const [label, overrides] of [
+      ["開關關著", FAST],
+      ["開關開著", PARALLEL],
+    ] as const
+  ) {
+    const race = await crowdedOpen(overrides, "race");
+    assertEquals(
+      race.pageReadBeforeDraws,
+      false,
+      `${label}：抽卡紀錄回來之前不撈生活圈貼文`,
+    );
+    assertEquals(
+      {
+        status: race.status,
+        json: race.json,
+        claims: race.claims,
+        model: race.model,
+        ledger: race.ledger,
+        commits: race.commits,
+        targets: race.targets,
+        reread: race.reread,
+        logs: race.logs,
+      },
+      {
+        status: before.status,
+        json: before.json,
+        claims: before.claims,
+        model: before.model,
+        ledger: before.ledger,
+        commits: before.commits,
+        targets: before.targets,
+        reread: before.reread,
+        logs: before.logs,
+      },
+      `${label}：跟晚到的那一則一開始就在時一樣`,
+    );
+  }
+});
+
+Deno.test("平行讀取（#226 主審第 1 輪 P1）：只有這一頁不會拿去排生成時才提早撈生活圈貼文。純讀取、沒有全域生成的正式開啟照樣跟抽卡紀錄一起撈；全域生成開著的正式開啟等抽卡紀錄回來才撈（背景照這一頁補串）；開關關著時都不提早", async () => {
+  const cases: Array<
+    [
+      string,
+      "practice_circle_feed" | "practice_circle_feed_read",
+      boolean,
+      Partial<CircleHandlerDeps>,
+      boolean,
+    ]
+  > = [
+    ["純讀取", "practice_circle_feed_read", false, PARALLEL, true],
+    ["純讀取、全域生成開著", "practice_circle_feed_read", true, PARALLEL, true],
+    ["沒有全域生成的正式開啟", "practice_circle_feed", false, PARALLEL, true],
+    ["全域生成開著的正式開啟", "practice_circle_feed", true, PARALLEL, false],
+    ["純讀取（開關關著）", "practice_circle_feed_read", false, FAST, false],
+    [
+      "全域生成開著的正式開啟（開關關著）",
+      "practice_circle_feed",
+      true,
+      FAST,
+      false,
+    ],
+  ];
+  for (const [label, mode, withGeneration, overrides, early] of cases) {
+    const { stall, release } = heldStall();
+    const fake = fakeSupabase({
+      ...BASIC,
+      drawsStall: stall,
+      generation: withGeneration,
+    });
+    const tasks: Promise<void>[] = [];
+    const { result } = await withLogs(async () => {
+      const pending = handlePracticeCircle({
+        mode,
+        body: { readVersion: 2 },
+        userId: USER,
+        now: NOW,
+        deps: deps(fake.client, {
+          ...overrides,
+          ...(withGeneration
+            ? { generation: generationDeps(fake.client, generationModel()) }
+            : {}),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      });
+      await settle();
+      const sent = fake.calls.some(isPagePosts);
+      release();
+      const response = await pending;
+      await drain(tasks);
+      return { sent, status: response.status };
+    });
+    assertEquals(result.sent, early, label);
+    assertEquals(result.status, 200, label);
+  }
+});
+
 Deno.test('handler（載入優化 PR-9）：平行讀取只看 MOMENT_CIRCLE_PARALLEL_READ_ENABLED（"true" 所有人、"test" 只有測試帳號，其他值都是關）；開著時新版讀取的動態記 parallelRead、回應跟關著時一樣（這個假資料庫沒有生活圈貼文，有內容的逐欄比對在前面幾則）', async () => {
   const cases: Array<
     [string | undefined, { id: string; email: string }, boolean]

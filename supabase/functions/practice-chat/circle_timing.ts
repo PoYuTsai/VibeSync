@@ -53,8 +53,8 @@ export type CircleTimingSegment =
   | "userState"
   | "interactions"
   | "phase1"
-  // 動態之後依序：撈候選、個人化、請求內補串、讀串、組裝、按讚。平行讀取（PR-9）時撈候選跟第一段
-  // 一起開始，讀串跟個人化一起讀，串的狀態（`threadStates`）跟按讚一起讀。
+  // 動態之後依序：撈候選、個人化、請求內補串、讀串、組裝、按讚。平行讀取（PR-9）時讀串跟個人化一起讀，
+  // 串的狀態（`threadStates`）跟按讚一起讀；純讀取與沒有生成的正式開啟撈候選也跟第一段一起開始。
   | "candidates"
   | "personal"
   | "threadFill"

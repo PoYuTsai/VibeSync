@@ -35,7 +35,8 @@
 //   回應逐位元組不變；開關關著時純讀取的 mode 跟不存在的 mode 一樣回 400 `invalid_mode`。
 // - 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：`MOMENT_CIRCLE_PARALLEL_READ_ENABLED`
 //   開著時，新版讀取的動態（正式開啟與純讀取先讀已經寫好的那一段）把能一起送的查詢一起送，依序的資料庫
-//   往返從 7 輪降到 4 輪。讀的查詢、結果與錯誤的判斷順序都跟依序讀一樣；背景重讀、舊流程與串詳情不變。
+//   往返從 7 輪降到 4 輪；正式開啟有生成時，背景照這一頁補串，生活圈貼文照依序讀的時間點撈，是 5 輪
+//   （#226 主審第 1 輪 P1）。讀的查詢、結果與錯誤的判斷順序都跟依序讀一樣；背景重讀、舊流程與串詳情不變。
 import {
   CIRCLE_ACTIVITY_PAGE_SIZE,
   circleActivityItems,
@@ -329,7 +330,8 @@ export interface CircleHandlerDeps {
   /**
    * 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：`MOMENT_CIRCLE_PARALLEL_READ_ENABLED` 是
    * "true"（所有人）或 "test"（測試帳號）。只影響新版讀取的動態在前景讀已經寫好的那一段（正式開啟與純讀取）：
-   * 能一起送的查詢一起送，回應跟依序讀一模一樣。沒給或 false 時照依序讀；背景重讀、舊流程、串詳情與其他
+   * 能一起送的查詢一起送；同一份資料時回應跟依序讀一模一樣。正式開啟有生成時，生活圈貼文照依序讀的時間點
+   * 撈（背景照這一頁補串，#226 主審第 1 輪 P1）。沒給或 false 時照依序讀；背景重讀、舊流程、串詳情與其他
    * mode 都不看它。
    */
   parallelReadEnabled?: boolean;
@@ -1651,6 +1653,10 @@ async function feedEntry(
     ...args,
     deps: readDepsOf(deps, { replyFill: false }),
     readOnly: true,
+    // 平行讀取時生活圈貼文要不要提早撈（#226 主審第 1 輪 P1）：正式開啟有生成時，背景照這一頁補串（會叫
+    // 模型，見下面的 `targets`），這一頁要跟依序讀同一個時間點撈，不提早。純讀取不排背景、沒有生成的正式
+    // 開啟不補串，照樣提早。
+    earlyCandidates: plan === "pure" || !deps.generation,
   });
   if (outcome.status !== 200 || !outcome.read || plan === "pure") {
     return v2Result(deps, outcome, null);
@@ -1959,7 +1965,8 @@ function parseFeedRequest(body: Record<string, unknown>): {
 
 /**
  * 平行讀取（載入優化 PR-9）先撈的「為你推薦」生活圈貼文：跟依序讀撈的一樣（同一個查詢、同樣的
- * 參數），多接一個自己的取消（第一段讀不到、用被靜音的話題篩選時用不到）。`result` 先接住，沒人
+ * 參數），多接一個自己的取消（第一段讀不到、用被靜音的話題篩選時用不到）。只在這一頁不會拿去排生成時
+ * 用（`earlyCandidates`，#226 主審第 1 輪 P1）。`result` 先接住，沒人
  * `await` 時例外不會變成沒人接的 rejection；`await` 的人照樣拿到例外。
  */
 function startCandidates(
@@ -2022,6 +2029,13 @@ async function feed(args: {
    */
   signal?: AbortSignal;
   pageOnly?: boolean;
+  /**
+   * 平行讀取時，「為你推薦」的生活圈貼文要不要跟第一段一起撈（#226 主審第 1 輪 P1）。只有呼叫端確定這一頁
+   * 不會拿去排生成時才給 true（純讀取，或沒有生成的正式開啟）。正式開啟有生成時，背景照這一頁補串（會叫
+   * 模型）：提早撈的那一頁可能比依序讀舊，剛好有別的請求補進較早的貼文時，會替已經被擠到下一頁的貼文補串。
+   * 沒給就照依序讀的時間點（第一段做完）撈，這一頁跟 main 同一個時間點的資料。
+   */
+  earlyCandidates?: boolean;
 }): Promise<CircleFeedOutcome> {
   const { body, userId, now, deps, timer } = args;
   const readOnly = args.readOnly === true;
@@ -2050,13 +2064,14 @@ async function feed(args: {
   const generation = deps.generation;
   // 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：只有新版讀取前景的那一次（背景重讀
   // 照舊依序）、旗標開著才走。讀的路上沒有生成（`readDepsOf`），不會先讀了串才補。查詢提早開始、一起
-  // 等，回應跟依序讀逐欄相同，讀不到、過了期限的結果也一樣。
+  // 等；同一份資料時回應跟依序讀逐欄相同，讀不到、過了期限的結果也一樣。
   const parallel = readOnly && args.pageOnly !== true &&
     args.signal === undefined && !generation &&
     deps.parallelReadEnabled === true;
   if (parallel) timer.note({ parallelRead: true });
-  // 「為你推薦」的生活圈貼文不靠第一段的結果：跟第一段一起撈，用不到時取消。
-  const early = parallel && tab === "for_you"
+  // 「為你推薦」的生活圈貼文不靠第一段的結果：呼叫端確定這一頁不拿去排生成時（`earlyCandidates`）跟第一段
+  // 一起撈，用不到時取消；其他時候照依序讀的時間點撈（#226 主審第 1 輪 P1）。
+  const early = parallel && tab === "for_you" && args.earlyCandidates === true
     ? startCandidates(deps, timer, { since, until: now, topic, cursor })
     : null;
   // 新版讀取：抽到過幾位她（`herPostsForRead` 讀到才有）。

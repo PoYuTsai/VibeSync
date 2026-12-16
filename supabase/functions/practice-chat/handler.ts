@@ -2840,7 +2840,7 @@ export function createPracticeChatHandler(
             circleAccountIsTest,
           ),
           // 新版讀取的動態把能一起送的查詢一起送（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：
-          // 同上，"true" 是所有人、"test" 是測試帳號；關著時照依序讀，回應一樣。
+          // 同上，"true" 是所有人、"test" 是測試帳號；關著時照依序讀，同一份資料時回應一樣。
           parallelReadEnabled: circleTieredFlagOn(
             deps.getEnv("MOMENT_CIRCLE_PARALLEL_READ_ENABLED"),
             circleAccountIsTest,
