@@ -28,6 +28,7 @@ import '../../domain/entities/practice_circle_feed.dart';
 import '../circle_auto_refresh.dart';
 import '../circle_navigation.dart';
 import '../widgets/circle_activity_bell.dart';
+import '../widgets/circle_feed_skeleton.dart';
 import '../widgets/circle_intro_sheet.dart';
 import '../widgets/circle_load_more_footer.dart';
 import '../widgets/circle_moderation_menu.dart';
@@ -544,11 +545,9 @@ class _CircleFeedBody extends StatelessWidget {
     }
     final state = this.state;
     if (state == null) {
-      return const PracticeMomentsMessage(
+      // 第一頁還沒回來：畫跟貼文同樣排版的輪廓，不放沙漏（首頁載入優化規格 v2 第 4.4 節）。
+      return const CircleFeedSkeleton(
         stateKey: PracticeCircleFeedScreen.loadingKey,
-        icon: Icons.hourglass_empty_rounded,
-        title: '正在讀她們的動態…',
-        message: '第一次進來可能要等一下，她們正在寫。',
       );
     }
     // 這次靜音的帳號與話題的貼文先拿掉（PR-8d）。
