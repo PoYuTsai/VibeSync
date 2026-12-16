@@ -325,6 +325,9 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
         type,
         originalHintText: normalizedOriginalHintText,
         sentText: normalizedTranscriptSentText,
+        // 拆解卡的「原封」刻意比即時計分嚴：去頭尾空白後完全相同才算。只差符號
+        // 也可能改到意思（>／<、1.5／15、☕／🧋），要不要放寬等 D9 另開 PR
+        //（Hint 品質規格 S0-3，主審第 1 輪 P2）。
         exact: normalizedOriginalHintText === normalizedTranscriptSentText,
         ...(typeof hintRequestId === "string" ? { hintRequestId } : {}),
       };

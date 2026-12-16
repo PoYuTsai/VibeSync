@@ -65,6 +65,12 @@ import {
   validateRequest,
 } from "./validate.ts";
 import {
+  type HintTextMatch,
+  hintTextMatch,
+  isUnchangedHintText,
+  normalizedHintText,
+} from "./hint_text_match.ts";
+import {
   buildHintPrefetchTelemetry,
   decideHintPrefetchReplay,
   HINT_QUALITY_SCHEMA_VERSION,
@@ -562,41 +568,24 @@ function parseDebriefRequestLedger(
   return ledger;
 }
 
-function normalizedHintText(text: string): string {
-  return text
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}]+/gu, "");
-}
-
-function commonSubsequenceRatio(left: string, right: string): number {
-  const a = Array.from(left);
-  const b = Array.from(right);
-  const maxLength = Math.max(a.length, b.length);
-  if (maxLength === 0) return 0;
-  let previous = new Array(b.length + 1).fill(0);
-  for (let i = 1; i <= a.length; i++) {
-    const current = new Array(b.length + 1).fill(0);
-    for (let j = 1; j <= b.length; j++) {
-      current[j] = a[i - 1] === b[j - 1]
-        ? previous[j - 1] + 1
-        : Math.max(previous[j], current[j - 1]);
-    }
-    previous = current;
-  }
-  return previous[b.length] / maxLength;
-}
-
-function isLikelySmallHintEdit(
+/** 這一輪套用的 Hint 原文；沒套用時為 null。 */
+function appliedHintSourceText(
   request: ReturnType<typeof validateRequest>,
-): boolean {
-  const source = request.appliedHintText;
-  if (!source) return false;
-  const original = normalizedHintText(source);
-  const edited = normalizedHintText(lastUserText(request.turns));
-  if (!original || !edited) return false;
-  if (original === edited) return true;
-  return commonSubsequenceRatio(original, edited) >= 0.58;
+): string | null {
+  if (!request.appliedHintType) return null;
+  return request.appliedHintText || null;
+}
+
+/**
+ * 這一輪送出的句子跟套用的 Hint 比起來改了多少（S0-3，判法搬到
+ * hint_text_match.ts，不變）。會算相似度，只在要分小改時呼叫。
+ */
+function appliedHintTextMatch(
+  request: ReturnType<typeof validateRequest>,
+): HintTextMatch | null {
+  const source = appliedHintSourceText(request);
+  if (source === null) return null;
+  return hintTextMatch(source, lastUserText(request.turns));
 }
 
 function containsObviousOverstepInvite(text: string): boolean {
@@ -1455,18 +1444,15 @@ function shouldProtectAppliedHint(opts: {
     opts.classification.connection !== "defensive" &&
     opts.classification.connection !== "overstepped" &&
     opts.classification.testHandling !== "failed" &&
-    isLikelySmallHintEdit(opts.request);
+    appliedHintTextMatch(opts.request) === "small_edit";
 }
 
 function isExactAppliedHint(
   request: ReturnType<typeof validateRequest>,
 ): boolean {
-  if (!request.appliedHintType) return false;
-  const source = request.appliedHintText;
-  if (!source) return false;
-  return normalizedHintText(source) === normalizedHintText(
-    lastUserText(request.turns),
-  );
+  const source = appliedHintSourceText(request);
+  return source !== null &&
+    isUnchangedHintText(source, lastUserText(request.turns));
 }
 
 /**

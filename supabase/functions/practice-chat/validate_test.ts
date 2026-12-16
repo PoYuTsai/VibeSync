@@ -10,6 +10,11 @@ import {
   validateDrawRequest,
   validateRequest,
 } from "./validate.ts";
+import {
+  hintTextMatch,
+  isUnchangedHintText,
+  normalizedHintText,
+} from "./hint_text_match.ts";
 
 function chatReq(turns: Array<{ role: string; text: string }>) {
   return { mode: "chat", sessionId: "s1", turns };
@@ -310,6 +315,148 @@ Deno.test("appliedHintTurns binds sentText to transcript and recomputes exact", 
 
   assertEquals(r.appliedHintTurns?.[0].sentText, "嗨");
   assertEquals(r.appliedHintTurns?.[0].exact, true);
+});
+
+// Hint 品質規格 S0-3（主審第 1 輪 P2，2026-12-16）：拆解卡的「原封」維持 main
+// 的判法（去頭尾空白後完全相同），比即時計分嚴。只差符號也可能改到意思，要不要
+// 放寬等 D9 另開 PR。
+function debriefWithAppliedHint(originalHintText: string, sentText: string) {
+  return validateRequest({
+    mode: "debrief",
+    sessionId: "s1",
+    requestId: "debrief-applied-hint-match",
+    practiceMode: "beginner",
+    turns: [
+      { role: "user", text: sentText },
+      { role: "ai", text: "好啊" },
+    ],
+    appliedHintTurns: [
+      {
+        turnIndex: 0,
+        type: "warm_up",
+        originalHintText,
+        sentText,
+        exact: false,
+      },
+    ],
+  });
+}
+
+Deno.test("appliedHintTurns keeps main's strict exact until D9, even for symbol-only edits", () => {
+  for (
+    const [original, sent] of [
+      // 主審第 1 輪舉的反例：意思相反卻只差符號。
+      ["咖啡 > 奶茶，妳呢？", "咖啡 < 奶茶，妳呢？"],
+      ["咖啡派還是奶茶派？我選☕", "咖啡派還是奶茶派？我選🧋"],
+      ["那咖啡我等妳 1.5 小時也可以。", "那咖啡我等妳 15 小時也可以。"],
+      // 只刪標點、表情或改全半形，拆解卡也照 main 不算原封。
+      ["週末要不要一起去看展？", "週末要不要一起去看展"],
+      ["OK！那就這樣說定了。", "ok!那就這樣說定了"],
+      ["哈哈好啊 😂", "哈哈好啊"],
+    ]
+  ) {
+    const r = debriefWithAppliedHint(original, sent);
+    assertEquals(r.appliedHintTurns?.[0].exact, false, `${original} → ${sent}`);
+    assertEquals(r.appliedHintTurns?.[0].originalHintText, original);
+    assertEquals(r.appliedHintTurns?.[0].sentText, sent);
+  }
+  // 只差頭尾空白仍算原封（main 原本就是這樣）。
+  const trimmed = debriefWithAppliedHint(
+    "  週末要不要一起去看展？\n",
+    "週末要不要一起去看展？",
+  );
+  assertEquals(trimmed.appliedHintTurns?.[0].exact, true);
+});
+
+Deno.test("appliedHintTurns keeps a real rewrite as not exact", () => {
+  const r = debriefWithAppliedHint(
+    "週末要不要一起去看展？",
+    "週末要不要一起去吃飯？",
+  );
+  assertEquals(r.appliedHintTurns?.[0].exact, false);
+});
+
+Deno.test("hintTextMatch sorts a sent line into exact, symbol_only, small_edit or edited", () => {
+  assertEquals(hintTextMatch("今天好累喔", "  今天好累喔\n"), "exact");
+  assertEquals(hintTextMatch("今天好累喔！", "今天好累喔"), "symbol_only");
+  assertEquals(hintTextMatch("ＯＫ啦", "ok啦"), "symbol_only");
+  assertEquals(hintTextMatch("😂", "👍"), "symbol_only");
+  assertEquals(
+    hintTextMatch(
+      "妳剛說想去看海，是想放空還是想拍照？",
+      "妳剛說想去看海，是想放空還是拍照？",
+    ),
+    "small_edit",
+  );
+  assertEquals(hintTextMatch("妳剛說想去看海？", "今天晚餐吃什麼"), "edited");
+  assertEquals(hintTextMatch("哈哈", "😂"), "edited");
+});
+
+// 即時計分不能因為搬到共用檔而變：照貼保護＝舊的正規化後相同；小改保護＝
+// 兩邊都非空、比例 ≥0.58（舊 isLikelySmallHintEdit 在照貼判定之後才會走到）。
+// hint_text_match 的單元測試放在這支，是因為 CI 的 Edge 測試清單已經包含它。
+Deno.test("hintTextMatch keeps live scoring exactly as before", () => {
+  const legacyRatio = (left: string, right: string) => {
+    const a = Array.from(left);
+    const b = Array.from(right);
+    const maxLength = Math.max(a.length, b.length);
+    if (maxLength === 0) return 0;
+    let previous = new Array(b.length + 1).fill(0);
+    for (let i = 1; i <= a.length; i++) {
+      const current = new Array(b.length + 1).fill(0);
+      for (let j = 1; j <= b.length; j++) {
+        current[j] = a[i - 1] === b[j - 1]
+          ? previous[j - 1] + 1
+          : Math.max(previous[j], current[j - 1]);
+      }
+      previous = current;
+    }
+    return previous[b.length] / maxLength;
+  };
+  const lines = [
+    "今天好累喔",
+    "今天好累喔！",
+    " 今天好累喔 ",
+    "今天好累",
+    "今天真的好累喔",
+    "ＯＫ啦",
+    "ok啦",
+    "OK 啦～",
+    "😂",
+    "👍",
+    "",
+    "？！",
+    "妳剛說想去看海，是想放空還是想拍照？",
+    "妳剛說想去看海，是想放空還是拍照？",
+    "妳剛說想去看海？",
+    "今天晚餐吃什麼",
+  ];
+  for (const original of lines) {
+    for (const sent of lines) {
+      const match = hintTextMatch(original, sent);
+      const a = normalizedHintText(original);
+      const b = normalizedHintText(sent);
+      assertEquals(
+        isUnchangedHintText(original, sent),
+        a === b,
+        `${original}|${sent}`,
+      );
+      assertEquals(
+        match === "exact" || match === "symbol_only",
+        a === b,
+        `${original}|${sent}`,
+      );
+      if (a !== b) {
+        assertEquals(
+          match === "small_edit",
+          Boolean(a) && Boolean(b) && legacyRatio(a, b) >= 0.58,
+          `${original}|${sent}`,
+        );
+      }
+    }
+  }
+  // 舊的正規化本身也不能變。
+  assertEquals(normalizedHintText(" ＯＫ！啦～😂 "), "ok啦");
 });
 
 Deno.test("appliedHintTurns rejects forged sentText that was not in the transcript", () => {

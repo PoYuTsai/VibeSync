@@ -1606,6 +1606,76 @@ Deno.test("prompt-only compaction preserves Debrief Hint lineage and recent cont
   assertEquals(debriefUser.includes("TURN_5_MARKER"), false);
 });
 
+// Hint 品質規格 S0-2（2026-12-16，T04）：她最新一則和玩家上一句保留全文。
+// 原本最新一句只留前 68 字、上一句 44 字，長訊息結尾的界線模型看不到。
+Deno.test("hint transcript keeps the latest exchange whole so a closing boundary is visible", () => {
+  const profile = resolvePracticeProfile({ profileId: "practice_girl_004" });
+  const olderUser = `OLDER_USER_${"以前聊過的很長一段鋪陳內容".repeat(5)}`;
+  const userLine =
+    `USER_LINE_START_${"我想多認識妳一點所以問得比較多".repeat(4)}` +
+    "USER_LINE_END";
+  const herLatest = [
+    `${"週末剛搬完家整個人累到不想講話".repeat(3)}`,
+    "你一直問細節讓我有點不舒服",
+    "別再問我住哪了",
+  ].join("\n");
+  const shortTurns: PracticeTurn[] = [
+    { role: "user", text: olderUser },
+    { role: "ai", text: "還好啦" },
+    { role: "user", text: userLine },
+    { role: "ai", text: herLatest },
+  ];
+  const longTurns: PracticeTurn[] = [
+    ...Array.from({ length: 12 }, (_, index) => ({
+      role: index % 2 === 0 ? "user" as const : "ai" as const,
+      text: `FILLER_${index}_${"中段聊天內容".repeat(10)}`,
+    })),
+    ...shortTurns,
+  ];
+
+  for (const turns of [shortTurns, longTurns]) {
+    const hintUser = buildHintMessages({
+      turns,
+      profile,
+      practiceMode: "beginner",
+      temperatureScore: 30,
+      familiarityScore: 20,
+      partnerMood: "neutral",
+    })[1].content;
+    assert(hintUser.includes("「別再問我住哪了」"), "她結尾的界線不能被裁掉");
+    assert(hintUser.includes("「你一直問細節讓我有點不舒服」"));
+    assert(hintUser.includes("USER_LINE_END"), "玩家上一句要全文");
+    // 更早的內容照舊裁切。
+    assertEquals(hintUser.includes(olderUser), false);
+  }
+});
+
+Deno.test("hint transcript budget clips earlier exchange turns before her latest one", () => {
+  const profile = resolvePracticeProfile({ profileId: "practice_girl_004" });
+  const long = (marker: string) =>
+    `${marker}_START_${"很長的訊息內容".repeat(60)}${marker}_END`;
+  const turns: PracticeTurn[] = [
+    { role: "user", text: long("USER") },
+    { role: "ai", text: long("HER_FIRST") },
+    { role: "ai", text: long("HER_LATEST") },
+  ];
+  for (const turn of turns) assert(turn.text.length <= 500);
+
+  const hintUser = buildHintMessages({
+    turns,
+    profile,
+    practiceMode: "beginner",
+    temperatureScore: 30,
+    familiarityScore: 20,
+    partnerMood: "neutral",
+  })[1].content;
+  // 她連發的兩則都全文；加上玩家那句會超過預算，先裁玩家那句。
+  assert(hintUser.includes("HER_LATEST_END"));
+  assert(hintUser.includes("HER_FIRST_END"));
+  assert(hintUser.includes("USER_START_"));
+  assertEquals(hintUser.includes("USER_END"), false);
+});
+
 Deno.test("game debrief guidance asks Game to fill gameBreakdown fields", () => {
   const messages = buildDebriefMessages(
     [{ role: "user", text: "hi" }],
@@ -3510,7 +3580,8 @@ Deno.test("photoScene：旗標關與 agency 兩個分支的 profile 區塊都注
       practiceMode: "standard",
       agencyMode: agency ? "on" : "off",
     })[0].content;
-    const line = `- ${PHOTO_SCENE_LINE_PREFIX}${fiona.girl.photoScene}${PHOTO_SCENE_LINE_SUFFIX}`;
+    const line =
+      `- ${PHOTO_SCENE_LINE_PREFIX}${fiona.girl.photoScene}${PHOTO_SCENE_LINE_SUFFIX}`;
     assert(sys.includes(line), `agency=${agency} 缺大頭照行`);
     assert(sys.includes("他把你的照片講對了就承認"), `agency=${agency}`);
     // 放在 profile 區塊（現實錨定兩個分支都以它為信任來源），且在生活型態之後。
@@ -3519,7 +3590,10 @@ Deno.test("photoScene：旗標關與 agency 兩個分支的 profile 區塊都注
     const photo = sys.indexOf(line);
     assert(profileStart >= 0 && lifestyle > profileStart && photo > lifestyle);
     // identityLine 的列舉補上大頭照。
-    assert(sys.includes("大頭照就照上面答") || sys.includes("大頭照在哪拍的，就照上面自然回答"));
+    assert(
+      sys.includes("大頭照就照上面答") ||
+        sys.includes("大頭照在哪拍的，就照上面自然回答"),
+    );
   }
 });
 
@@ -3535,7 +3609,10 @@ Deno.test("photoScene：hint 與 debrief 的角色證據都帶她的大頭照（
     profileId: "practice_girl_023",
     difficulty: "challenge",
   });
-  const hint = hintTrustedFactualEvidence({ profile, practiceMode: "standard" });
+  const hint = hintTrustedFactualEvidence({
+    profile,
+    practiceMode: "standard",
+  });
   assert(
     hint.partner.join("\n").includes(`她的大頭照：${profile.girl.photoScene}`),
     "hint partner evidence 缺大頭照",
