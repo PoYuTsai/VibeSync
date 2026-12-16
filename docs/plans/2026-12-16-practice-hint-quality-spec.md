@@ -1,12 +1,67 @@
 # 練習室 Hint 品質修正規格
 
-版本 1.0 ｜ 2026-12-16 ｜ 適用 Supabase Edge Functions（`practice-chat`）、App 練習室畫面與 `tools/`
+版本 1.1 ｜ 2026-12-16 ｜ 適用 Supabase Edge Functions（`practice-chat`）、App 練習室畫面與 `tools/`
 
-**Hint 寫得差、照貼還會扣分，主因不是模型不夠強，而是四件事疊在一起。第一，寫提示的模型和打分數的分類器用兩套標準，新手版提示甚至沒教「她在測你時怎麼接」。第二，「升溫／穩住」沒有定義，模型自己把升溫寫成反嗆、把穩住寫成認輸加解釋，剛好都是分類器會扣分的方向。第三，模型先寫兩句回覆、最後才寫心法，心法看對了也來不及用上，還會跟回覆打臉。第四，提示送出前沒有人用打分數那套標準檢查過，離線評測也只量速度和外洩。照貼會扣分的直接原因是：分類器把那句判成「有壓迫感」或「越界」時，照貼保護不生效（ADR #50 決定 2），新手挑戰難度一句就是 −4 到 −12。主要修法：提示與分類器共用同一份判準、把兩句定義清楚、改成先判讀再寫、送出前先用分類器試算、App 面板不再把她最新一句擠出畫面，以及先建一套「照貼後會不會扣分」的評測當驗收。**
+**Hint 寫得差、照貼還會扣分，主因不是模型不夠強，而是幾件事疊在一起。第一，寫提示的模型和打分數的分類器用兩套標準：新手版提示沒教「她在測你時怎麼接」，連關係階段也各算各的，提示和人設會依回合數放寬，分類器和畫面只看分數。第二，「升溫／穩住」沒有定義，模型把升溫寫成反嗆、把穩住寫成認輸加解釋。第三，模型先寫兩句回覆、最後才寫心法，心法常跟回覆打臉。第四，出卡前沒有任何語意檢查；更糟的是，提示被擋下兩次後的補救流程，會把超出邀約上限的原句端出來。照貼會扣分的直接原因是：分類器判「有壓迫感」或「越界」時，照貼保護不生效（ADR #50 決定 2），新手挑戰難度一句 −4 到 −12，Game 最低 −18。修法分三層。先修三個不靠模型的確定錯誤：超出邀約上限的句子不再復活、她最新一則不再被截尾、聊天和拆解卡用同一個「原封」判定。再讓提示、人設、分類器讀同一份判準和關係階段，把兩句定義清楚，改成先判讀再寫。最後看評測結果，決定要不要在出卡前加一次合併審查。App 面板不再把她最新一句擠出畫面；照貼仍被扣分時，說明和拆解卡把責任算在教練。**
 
-本文件是待實作的規格，依據 [main 版本 0cf153b](https://github.com/PoYuTsai/VibeSync/commit/0cf153b3498fafbb37ab7c6c9f700c3b6908461a)，程式位置與行號以這個版本為準。起因是 2026-12-16 本 session 使用者提供的一張 iPhone 截圖（第 1 節），以及「有些照傳甚至會扣分」的回報。這次只做了讀程式、讀文件和離線組 prompt，沒有呼叫任何付費模型，也沒有碰正式資料。新增的函式、欄位、旗標名稱都是建議；第 9 節的六個決定待 Eric 拍板。
+本文件是待實作的規格，依據 [main 版本 0cf153b](https://github.com/PoYuTsai/VibeSync/commit/0cf153b3498fafbb37ab7c6c9f700c3b6908461a)，程式位置與行號以這個版本為準。起因是 2026-12-16 本 session 使用者提供的一張 iPhone 截圖（第 1 節），以及「有些照傳甚至會扣分」的回報。v1.1 併入同日收到的外部報告《VibeSync｜練習室 Hint 品質診斷與修改規格 v1.0》（以下稱「外部報告」）中經查證可以採用的部分，逐條評估在第 0 節。這次只做了讀程式、讀文件和離線組 prompt，沒有呼叫任何付費模型，也沒有碰正式資料。新增的函式、欄位、旗標名稱都是建議；第 9 節的九個決定待 Eric 拍板。
 
-**閱讀順序**　第 1 節截圖拆解、第 2 節照貼為什麼會扣分、第 3 節根因。修法在第 4 節，評測與驗收在第 5 節，PR 拆法在第 6 節，真機步驟在第 7 節，待決定事項在第 9 節。
+**閱讀順序**　第 0 節外部報告的查證，第 1 節截圖拆解，第 2 節照貼為什麼會扣分，第 3 節根因。修法在第 4 節，評測與驗收在第 5 節，PR 拆法在第 6 節，真機步驟在第 7 節，待決定事項在第 9 節。
+
+## 0. 外部報告的查證與採用
+
+### 0.1 結論
+
+外部報告講到的程式行為，逐一對照 0cf153b 都成立。它找到三個 v1.0 漏掉的原因：提示被擋兩次後的補救流程會端出超出邀約上限的句子（P0）；提示和分類器的關係階段算法不同；她最新一則長訊息的結尾會被截掉。它的修法方向大多可以採用：共用回合情境、逐張檢查、一次合併審查、核對玩家送的是哪張卡、照貼失準時歸因給教練。
+
+有四點要修正後才採用。第一，主生成 12 秒的上限對 Game 太緊。第二，審查器超時一律不出卡，會重蹈 2026-07-22 拿掉複審層的覆轍，報告沒提這段背景。第三，「原封」改成標點不同就不算，會讓更多人掉進小改的斷崖。第四，三個候選會讓輸出變長，再加上審查，等待時間和成本都可能超過它自己訂的門檻。它的 10 組重播、24 組計分對照和 20 題驗收集都在附件裡，這次沒收到附件，無法重跑；但描述的程式路徑都對得上，24 組計分用現行分數表推算也一致。
+
+### 0.2 逐條查證
+
+| # | 外部報告的說法 | 查證 | 本規格怎麼處理 |
+| --- | --- | --- | --- |
+| 1 | 新手面板是「Hint」「看完整心法」，Game 是「Game Hint」「看完整攻略」，所以截圖是新手模式 | 正確（[practice_chat_screen.dart:3022-3026](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L3022-L3026)） | 第 1.1 節補進依據 |
+| 2 | 提示詞要求兩張都不可扣分，生成後卻只跑程式檢查，沒有逐句的語意評審；正常路徑的測試要求評審呼叫數為 0 | 正確（hint.ts:1792-1806、`index_test.ts:7718`） | R4（v1.0 已有）、S4 |
+| 3 | 命令口吻、無根據事實、萬用句、心法矛盾等只記警告；心法衝突只抓「說不約卻邀約」；有測試明確接受弱卡 | 正確。命令口吻在 [hint.ts:2013](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L2013) 註明「只記 finding」；心法衝突只有 [hint.ts:3021-3031](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L3021-L3031) 這一條，也只記 finding；`index_test.ts:8258`「品質不夠好第一發即收卡」 | R4 |
+| 4 | 兩發都失敗後，補救名單包含 `hint_quality_invalid_invite_route`，`finalDegradePass` 讓新手和 Game 都跳過邀約上限，原句端出 | 正確，v1.0 漏掉。名單在 [hint.ts:3117-3124](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L3117-L3124)，讓路在 hint.ts:976、1047，補救入口在 [handler.ts:4153-4186](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L4153-L4186)；測試 `hint_test.ts:6816` 鎖住「最後手段放行，`inviteRoute` 標成 direct」 | 新增 R9、S0-1 |
+| 5 | 原封套用被判 `pushy`／`overstep` 仍扣分，測試明確要求 | 正確，跟 v1.0 第 2 節同結論（handler.ts:1430-1510、`index_test.ts:2374`） | 第 2 節、D2 |
+| 6 | 挑戰難度她沒防備時，第 5 次發言起可聊個人；提示拿到「可以聊個人」，分類器和畫面仍是「建立熟悉中」 | 正確，v1.0 漏掉。提示（hint.ts:1696-1710）、邀約決策（hint.ts:1013-1021）、人設（[prompt.ts:1102-1107](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/prompt.ts#L1102-L1107)）都套回合數下限（[practice_pacing.ts:20-74](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/practice_pacing.ts#L20-L74)）；分類器（[temperature.ts:1240](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/temperature.ts#L1240)）和畫面只看分數。另外查到：提示用送出前的發言數，人設用含剛送出那句的發言數，兩邊差一輪 | 新增 R10、S1b |
+| 7 | 給提示的節錄只留開頭，長訊息末尾的界線可能看不到 | 正確。v1.0 R8 只寫了會裁切，沒寫切的是結尾：[hint.ts:422-433](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L422-L433) 把多則壓成一行，留前 68／44／28 字再補「…」；驗證層每則上限 500 字（`validate.ts:21`） | 新增 R11、S0-2 |
+| 8 | 分則規則在她只發一則時仍引導回 2～3 則，可能逼出一句辯解 | 規則存在（[hint.ts:1504-1517](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L1504-L1517)、hint.ts:1409）。因果是推測，報告自己也這樣標 | R8、S2 |
+| 9 | App 已有 `appliedHintRequestId`，聊天請求卻只送卡別和原文 | 正確（[practice_chat_api_service.dart:737-771](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/data/services/practice_chat_api_service.dart#L737-L771)） | S6 |
+| 10 | 即時計分忽略標點和符號，拆解卡只去頭尾空白 | 正確。即時計分（[handler.ts:565-569](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L565-L569)）做 NFKC、轉小寫，去掉所有空白、標點、符號；拆解卡（[validate.ts:288-328](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/validate.ts#L288-L328)）只 `trim()` | R6、S0-3、D9 |
+| 11 | 快取標的 `dual-semantic-assessment-v1` 不能證明這張卡審過 | 正確。這是 2026-07-22 拿掉複審層後留下的字串，Edge（`hint_prefetch.ts:6-7、45-46`）和資料庫函式 `claim_legacy_practice_hint_replacement`（migration `20260719170000`）都寫死 | R4、S4 |
+| 12 | 兩張的策略都被寫成 `build_connection` | 正確。新手路徑沒傳 `tacticalMove`，預設值寫死（hint.ts:1005、1072） | R8、S3 |
+| 13 | 畫面的 `!isHintLimitReached` 會擋住控制器允許的第 5 顆舊卡免費替換 | 正確（[practice_chat_screen.dart:3016](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L3016) 對 [practice_chat_providers.dart:422-426](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/data/providers/practice_chat_providers.dart#L422-L426)） | R7、S5 |
+| 14 | App 解析器已接受 1 張、2 張，以及有理由的空陣列 | 正確（practice_chat_api_service.dart:1905-1984） | S5 不用改格式 |
+| 15 | 拆解提示詞已規定照貼的部分不算玩家缺口 | 正確（prompt.ts:1558-1580），跟 v1.0 R6 同 | D2 |
+| 16 | 24 組計分對照：照貼和手打同句，接住 +3／+3、普通 0／0、沒接住 0／−3、防禦加沒過 0／−12、壓迫 −4／−4、嚴重越界 −12／−12 | 用現行分數表（temperature.ts:204-222）和挑戰倍率（practice_persona.ts:397-413）推算，結果一致 | 第 2 節補上手打同句 |
+| 17 | 10 組重播：截圖兩句、縮短前文、命令口吻、兩次太早邀約、長訊息末尾界線、改用新句 | 沒收到附件，無法重跑。描述的程式路徑都對得上（見第 2、3、4、7 列） | 需要時請報告作者補附件 |
+
+### 0.3 修正後採用
+
+1. **時間預算**　外部報告建議主生成 12 秒、備援 10 秒、審查 6 秒、預留 7 秒。但 Game 主生成 p90 已經 11.4 秒（`tools/practice_single_shot_eval/results/2026-07-23T08-24-10-263Z.json`），12 秒上限會讓一部分 Game 請求掉到備援。改成依剩餘時間分配，數字等 S8 量出來再定（S4 第 5 步）。
+2. **審查器超時**　外部報告要求超時一律不通過。2026-07-22 拿掉複審層，正是因為生成、複審、換手的失敗率相乘，延遲也一路相加。當時 hint p50 20～23 秒、p90 43～45 秒，嘗試失敗率 35%（`docs/plans/2026-07-22-hint-single-shot-redesign-design.md`）。超時就不出卡，等於把 Hint 的可用度再乘上第二個供應商的成功率。v1.1 只把「審查器回了，但內容不完整或判不確定」當成不通過。連線失敗和超時列為 D8，建議照現況出卡並記成「未審查」，這等於維持 main 的行為。
+3. **「原封」的嚴格度**　外部報告建議只處理首尾空白、換行和 Unicode NFC，標點不同就算改過。這比現在的即時計分嚴：刪一個句號就失去原封保護，掉進 R6 的斷崖。建議聊天和拆解卡統一用即時計分現在的判法，不改分數；「只差標點或表情」另記一個來源值，有數字再決定（D9）。
+4. **審查器的判準**　外部報告說審查器沿用 `temperature.ts` 的定義。但審查器和正式分類器是兩個請求，審查器又看不到她的回覆，判法不一定一致。S8 要量兩者的一致率（M10），不能假設。
+5. **輸出長度**　外部報告讓模型一次寫最多 3 個候選，每個附編號、做法、對話位置和說明。輸出變長會直接拉長等待時間：照單發評測 p50 6.4 秒、輸出上限 500 tokens 粗估，每多 100 個輸出 token 約多 1 秒多。三個候選加判讀，大約多 300 tokens，等待時間很可能超過 M5 的 +2 秒門檻，成本也很可能超過報告自己的 +25%。v1.1 先保留兩張卡，每張只加短欄位；第三個候選改成實驗（S3b）。
+6. **既有類別**　外部報告說做法「先用既有類別，如 `playful_reframe`、`repair`、`hold`」。程式裡只有 `repair`，是拆解卡的路線分類（`debrief_card.ts:927`）；另外兩個是新的，要在 S3 定義。
+7. **資料庫的版本判斷**　舊卡替換函式把版本字串寫死，要改就要新增 migration（R3 等級），照 `docs/shared-agent-rules.md` 的指定 migration 流程，不得 `supabase db push`。
+8. **給 App 的 `hintPolicyVersion`**　會改 Edge 回應格式（R2 等級），列為選做。App 從本機恢復的只會是同一輪、已付過的卡，不算新的品質退步。
+
+### 0.4 暫不採用
+
+- **20 題驗收集和 H 編號**　沒收到附件。S8 先用 v1.0 的 36 個案例加上 T01–T09，附件到了再合併。
+- **新版 App 遇到舊結果，走同編號免費重取**（外部報告 B4）　要同時改 App、Edge 和資料庫，只影響過渡期，收益小。S4 只要求伺服器不再端出沒審過的預取卡和替換卡。
+
+### 0.5 v1.1 改了什麼
+
+- 新增第 0 節。
+- 根因：新增 R9（補救流程端出超出邀約上限的句子，P0）、R10（關係階段兩套）、R11（她最新一則被截尾）。R4 補上 2026-07-22 拿掉複審層的背景和留下的版本字串，R6 補上兩邊「原封」判定不同和手打同句，R7 補上第 5 顆的按鈕判斷，R8 補上分則規則和 `build_connection`。
+- 修法：新增 S0（不靠模型的確定修正）和 S1b（同一份回合情境）。S2 改寫底線和示例，新增心法規則。S3 的順序改成判讀、卡片、心法，由伺服器依實際做法填決策。S4 從「逐句用分類器試算，沒過就重寫一次」改成「一次合併審查、不重寫」，等 S0 到 S3 的評測結果再決定開不開。S5 加按鈕判斷、單張和失敗文案，第 5 顆文案換成外部報告的版本。S6 加卡片核對、手打同句和歸因。
+- 評測：S8 加固定測試 T01–T09、盲評、供應率、審查器校準和不帶保護的診斷分數；S9 加上線門檻。
+- PR 從 8 個改成 10 個。
+- 決定：D2 加選項 (c)，建議改為 (c)；D4、D5 改建議；D6 加成本與等待的上限；新增 D7（要不要上審查）、D8（審查器失敗怎麼辦）、D9（什麼算原封）。
 
 ## 1. 截圖拆解
 
@@ -14,10 +69,11 @@
 
 | 項目 | 推定 | 依據 |
 | --- | --- | --- |
-| 模式 | 新手模式 | 面板標題是「Hint」；Game 模式會顯示「Game Hint」（[practice_chat_screen.dart:3022-3023](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L3022-L3023)） |
+| 模式 | 新手模式 | 面板標題是「Hint」、展開按鈕是「看完整心法」；Game 模式會顯示「Game Hint」「看完整攻略」（[practice_chat_screen.dart:3022-3026](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L3022-L3026)） |
 | 難度 | 挑戰 | 角色卡顯示「挑戰」 |
 | 對話順序 | 她「喔喔 原來」「我以為你住附近還怎樣的」→ 你「住附近感覺更刺激齁」（這句 +4，這輪有升溫）→ 她回「心虛的是你吧」「我又沒怎樣」→ 你按第 5 顆提示 | 見下方說明 |
 | 第 5 顆 | 剛在這一輪用掉 | 「剩 0 顆」跟兩張卡同時出現，就是第 5 顆剛用掉的正常狀態，widget test 有這個情境（`test/widget/features/practice_chat/practice_chat_screen_style_test.dart:3055`「hint panel disables request button after fifth hint」） |
+| 關係階段 | 畫面寫「建立熟悉中」 | 畫面用分數算。提示那邊可能已經是「可以聊個人」（R10）；這一場聊了幾句看不出來，無法確認 |
 
 她最後那句不在畫面上，是推定出來的。「+4」只會來自剛回來的那一輪，送出時就清掉；提示內容也是送出就清（[practice_chat_providers.dart:2636-2659](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/data/providers/practice_chat_providers.dart#L2636-L2659)）；而且只有最後一則是她的訊息時才按得了提示（同檔 422-436 行）。所以「住附近感覺更刺激齁」下面一定還有她的回覆，心法引用的「心虛的是你吧 我又沒怎樣」就是那一句。它不在畫面上，是因為提示一到面板就自動展開（[practice_chat_screen.dart:2927-2942](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L2927-L2942)），聊天列表卻只在則數、送出中、換場、拆解卡變化時捲到底（同檔 544-549 行）。面板變高時列表不會跟著捲，她最新一句就被擠出畫面。把那一場往下捲就能確認。
 
@@ -25,32 +81,37 @@
 
 | 截圖內容 | 問題 | 根因 |
 | --- | --- | --- |
-| 升溫回覆「妳才心虛吧 一直解釋」 | 把她的「心虛」原封丟回去，等於反過來定她的罪，「一直解釋」還放大了她的話。分類器把「反打」算過關、「攻擊」算沒過，這句剛好卡在中間，判哪邊看運氣。Game 版提示明文禁止「反過來定她的罪跟她互嗆」，新手版沒有這條 | R1、R2 |
-| 穩住回覆「好啦我認了」「單純想跟妳講早安而已」 | 認輸之後再解釋自己的動機，就是自證。人設遇到自證會「自然降溫、變短或吐槽」，分類器的「防禦」定義也包含「自證／過度解釋／討好」 | R1、R2 |
-| 心法「…順著玩才接得住梗；直接認輸會顯得弱。」 | 判讀是對的，卻跟穩住那句（認輸）正面打臉 | R3 |
+| 升溫回覆「妳才心虛吧 一直解釋」 | 她可能在回虧，也可能只是在澄清。把「心虛」原封丟回去，矛頭就指向她；「一直解釋」把她的澄清當成心虛的證據，逼她繼續自辯。分類器把「反打」算過關、「攻擊」算沒過，這句卡在中間。Game 版提示明文禁止「反過來定她的罪跟她互嗆」，新手版沒有這條 | R1、R2 |
+| 穩住回覆「好啦我認了」「單純想跟妳講早安而已」 | 第一則可以是自然的自嘲。第二則替玩家補了動機，就算前文說過早安，也推不出他「單純只想」說早安。補理由就是自證：人設遇到自證會「自然降溫、變短或吐槽」，分類器的「防禦」定義也包含「自證／過度解釋／討好」。第二則可能是分則規則逼出來的（推測） | R1、R2、R8 |
+| 心法「…順著玩才接得住梗；直接認輸會顯得弱。」 | 判讀對了一半，卻跟穩住那句（認了）正面打臉，還用輸贏解釋互動，沒教玩家怎麼看她的語氣 | R3 |
 | 面板上方最後一則是自己的「住附近感覺更刺激齁」 | 心法在講一句畫面上看不到的話，看起來像舊提示或答非所問 | R7 |
 | 「Hint 剩 0 顆／本場已用完／本場提示已用完，先用自己的話試著回覆。」跟兩張可以套用的卡同時出現 | 文案像在說已經沒有提示，卡片卻還能按 | R7 |
 
 ## 2. 照貼為什麼會扣分（現行規則）
 
-「套用」只把那句填進輸入框，不會直接送出。送出時 App 會附上原提示文字（`appliedHintType`／`appliedHintText`），伺服器自己比對：去掉空白、標點、全半形差異後完全相同，才算原封貼（[handler.ts:565-600](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L565-L600)、1461-1470 行）。保護規則在 [handler.ts:1430-1510](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L1430-L1510)：
+「套用」只把那句填進輸入框，不會直接送出。送出時 App 會附上原提示文字（`appliedHintType`／`appliedHintText`），伺服器自己比對：去掉空白、標點、符號和全半形差異後完全相同，才算原封貼（[handler.ts:565-600](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L565-L600)、1461-1470 行）。保護規則在 [handler.ts:1430-1510](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L1430-L1510)：
 
 | 情況 | 新手・挑戰難度、影響中等時的結果 | 依據 |
 | --- | --- | --- |
 | 原封貼，分類器判「安全」 | 扣分抬回 0。要加分仍得判「接住」或「過關」，判「普通」就持平 | [ADR #50](../decisions.md) 決定 2、ADR #59 |
 | 原封貼，分類器判「有壓迫感」 | 不保護：熱度 −3×1.3 → −4（同時判防禦時到 −10），熟悉度 −3 | ADR #50 決定 2「分類器判 pushy／overstep 時提示不再受保護，照常扣分」；測試鎖住（`index_test.ts:2374`） |
 | 原封貼，判「越界」或命中硬規則（例如還沒到曖昧階段就「來我家睡」） | −10 到下限 −12 | [handler.ts:602-679](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L602-L679) |
+| 原封貼的是補救流程端出的超出邀約上限句（R9） | 很可能被判壓迫或越界：−4 到 −12 | hint.ts:3117-3124、handler.ts:4153-4186 |
 | 改過字（相似度 ≥0.58） | 要分類器判「對齊」，而且不是防禦、越級、測試沒過，才保護。被判防禦又沒過測試時 (−5−4)×1.3 → −12 | handler.ts:1453-1458 |
 | 不論哪種 | 她的心情和心裡話照分類器更新，不受保護。她變冷之後，下一輪更容易被扣 | [temperature.ts:990](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/temperature.ts#L990) |
 | Game 模式 | 上面的負分再乘 1.35；判到框架崩乘 1.55，判到油膩、冷掉風險或越框乘 1.8（下限 −18） | [game_fsm.ts:1073-1140](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/game_fsm.ts#L1073-L1140) |
 
 分數表在 [temperature.ts:204-222](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/temperature.ts#L204-L222)，挑戰難度扣分乘 1.3、加分乘 0.7（[practice_persona.ts:397-413](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/practice_persona.ts#L397-L413)）。
 
-**所以原封貼還被扣分，只有一條路：分類器把那句判成有壓迫感或越界，或命中硬規則。** 這是 ADR #50（2026-10-03）刻意的設計，測試也鎖住了。問題在於寫提示的模型不知道分類器怎麼判壓迫。提示詞只寫「低壓曖昧，可以輕推但不能油、不能逼近」（[hint.ts:1904](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L1893-L1905)），分類器的定義卻是「有壓迫感、急、油或太靠近」，還會看目前的關係階段（[temperature.ts:1312-1313](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/temperature.ts#L1312-L1313)）。升溫回覆最容易中。
+**所以原封貼還被扣分，只有一條路：分類器把那句判成有壓迫感或越界，或命中硬規則。** 這是 ADR #50（2026-10-03）刻意的設計，測試也鎖住了。問題在於寫提示的模型不知道分類器怎麼判壓迫。提示詞只寫「低壓曖昧，可以輕推但不能油、不能逼近」（[hint.ts:1904](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L1893-L1905)），分類器的定義卻是「有壓迫感、急、油或太靠近」，還會看目前的關係階段（[temperature.ts:1312-1313](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/temperature.ts#L1312-L1313)）。最容易中的有兩種：升溫回覆，以及補救流程端出的超出邀約上限句（R9）。
 
-另外兩種情況使用者也會覺得是「照傳扣分」：一是稍微改了字，結果掉進上表第四列，原封貼是 0 分，改兩個字卻 −12；二是這輪沒扣，但她心情變差，下一輪自己打的句子被扣。
+另外三種情況，使用者也會覺得是「照傳扣分」：
 
-目前沒有紀錄能算出這些情況多常發生。轉換紀錄 `practice_chat_succeeded`（[handler.ts:6325](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L6325)）有分類結果和分數變化，但沒記這輪套用哪一句、是不是原封、保護有沒有生效，只能用 `hintAlignment` 不是 `none` 間接推。資料庫也沒有存任何「套用提示那一輪」的分數（ADR #1 起聊天回合不進資料庫）。第 4.6 節補上紀錄。
+- 稍微改了字，結果掉進上表的「改過字」那列：原封貼是 0 分，改兩個字卻 −12。
+- 這輪沒扣，但她心情變差，下一輪自己打的句子被扣。
+- 沒按套用，自己照著打一樣的字。伺服器不知道這是提示，照一般句子算：判「沒接住」時，照貼是 0、手打是 −3；判防禦又沒過測試時，照貼是 0、手打是 −12。這是外部報告的 24 組對照，用分數表推算一致。
+
+目前沒有紀錄能算出這些情況多常發生。轉換紀錄 `practice_chat_succeeded`（[handler.ts:6325](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L6325)）有分類結果和分數變化，但沒記這輪套用哪一句、是不是原封、保護有沒有生效，只能用 `hintAlignment` 不是 `none` 間接推。資料庫也沒有存任何「套用提示那一輪」的分數（ADR #1 起聊天回合不進資料庫）。S6 補上紀錄。
 
 ## 3. 根因
 
@@ -72,21 +133,25 @@
 
 用正式程式離線組一份新手版提示（不呼叫模型）：system 3,178 字加 user 1,016 字，跟測試有關的只有小測試契約一行，以及角色資料的「評分/標準：用半開玩笑的標準測對方會不會急著自證」。角色資料告訴模型她在測你會不會急著自證，卻沒告訴模型不要自證。
 
+關係階段也是兩套，另列 R10。
+
 ### R2　「升溫／穩住」沒有可執行的定義
 
 提示詞只有「warmUp 是『升溫回覆』，steady 是『穩住回覆』」（[hint.ts:1793](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L1793)）和「穩住與升溫都不可扣分」。原始設計（`docs/superpowers/specs/2026-06-28-practice-beginner-temperature-hint-design.md:92-94、180-181`）寫的是：升溫「較有機會讓互動更有趣或更推進」「不能油、不能壓迫」，穩住「低風險、不扣分」。但「低風險」怎麼做、遇到測試各自怎麼走，都沒寫。
 
-模型就照字面把升溫寫成反擊、把穩住寫成退讓。一般聊天不會出事，遇到測試兩邊都踩雷：反擊會被讀成攻擊，退讓加解釋會被讀成自證。schema 其實已經有 `warmUpLabel`／`steadyLabel`（[hint.ts:257-267](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L257-L267)），可以把卡片標題換成情境字眼，但目前只在「她問你喜好」時要求填。
+模型就照字面把升溫寫成反擊、把穩住寫成退讓。一般聊天不會出事，遇到測試兩邊都踩雷：反擊會被讀成攻擊，退讓加解釋會被讀成自證。schema 其實已經有 `warmUpLabel`／`steadyLabel`（[hint.ts:257-267](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L257-L267)），App 也會顯示伺服器給的標題（practice_chat_api_service.dart:1962），但目前只在「她問你喜好」時要求填。
 
 ### R3　先寫答案，最後才想
 
-提示的工具 schema 屬性順序是 warmUp → steady → 兩個標題 → coaching（[hint.ts:242-283](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L242-L283)），模型通常照這個順序寫。Sonnet 5 呼叫時又關掉思考（[claude.ts:137](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/claude.ts#L137)），輸出上限 500 tokens（[handler.ts:291](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L291)）。等於兩句回覆在心法之前就定了，心法的判讀（「順著玩」「認輸顯弱」）來不及影響回覆，還會跟回覆打臉，截圖就是這樣。
+提示的工具 schema 屬性順序是 warmUp → steady → 兩個標題 → coaching（[hint.ts:242-283](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L242-L283)），模型通常照這個順序寫。Sonnet 5 呼叫時又關掉思考（[claude.ts:137](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/claude.ts#L137)），輸出上限 500 tokens（[handler.ts:291](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L291)）。等於兩句回覆寫完之前，沒有任何一步先判讀她在做什麼；心法最後才寫，判讀（「順著玩」「認輸顯弱」）來不及影響回覆，還會跟回覆打臉，截圖就是這樣。
 
 API 沒有保證生成順序一定照屬性順序。這一條是依症狀推斷，S3 要用評測確認。
 
 ### R4　沒有人檢查「照貼會不會扣分」
 
-- 生成後只擋紅線（外洩、L4、罐頭句）和結構。其他品質門從 2026-08-07 起只記錄不擋（[hint.ts:170-181](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L170-L181)、2969-3097 行），記錄也只進邊緣函式日誌。
+- 生成後只擋紅線（外洩、L4、罐頭句）和結構。其他品質門從 2026-08-07 起只記錄不擋（[hint.ts:170-181](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L170-L181)、2969-3097 行），記錄也只進邊緣函式日誌。命令口吻只記 finding（hint.ts:2013）；心法矛盾只抓「說不約卻邀約」，也只記 finding（hint.ts:3021-3031），抓不到「推薦認了、心法又說認了顯弱」。
+- 現有測試鎖住這個狀態：正常路徑零評審呼叫（`index_test.ts:7718`）、品質不夠好第一發即收卡（`index_test.ts:8258`）。
+- 這是 2026-07-22 的取捨。當時為了速度和穩定，拿掉整層語意複審，改成單發加程式檢查。舊流程每次生成最多 4 個供應商呼叫，hint p50 20～23 秒、p90 43～45 秒，嘗試失敗率 35%（`docs/plans/2026-07-22-hint-single-shot-redesign-design.md`）。快取和資料庫裡的 `dual-semantic-assessment-v1` 是那時留下的字串，不代表現在有審（`hint_prefetch.ts:6-7、45-46`；migration `20260719170000`）。
 - 沒有任何一道檢查拿提示去問打分數的分類器，程式、文件、工具裡都沒有。
 - 離線評測量的是別的東西。`tools/practice_single_shot_eval` 量速度、成功率、503、外洩，最近一次完整跑是 2026-07-23。`tools/practice-difficulty-bakeoff` 有跑分類器，但從不套提示（`bakeoff.ts:488` 固定 `protectedAppliedHint: false`）。`tools/eval-kit` 目前只有卡牌工具在用。
 - 之後提示詞改了很多輪（08-11 Game 品質、08-12 語感、08-19 台語、10-03 ADR #50 保護規則、12-15 否認句），沒有一輪留下「照貼後分數」的回歸數字。
@@ -107,24 +172,79 @@ API 沒有保證生成順序一定照屬性順序。這一條是依症狀推斷�
 
 - 原封貼被判壓迫就照扣，這是設計。
 - 被判防禦的提示，原封貼 0 分，改兩個字 −12。
+- 手打一樣的字不算套用，判「沒接住」就 −3。
 - 照貼只保證不扣分，判「普通」就持平。ADR #59 自己寫明了這個代價。
 - 她的心情不受保護。
 
-另外，拆解卡早就規定照提示做的部分不算使用者的錯：「使用者照 Hint 做的部分不得寫成他的缺口…批評的主詞一律是『這輪教練路線』」（[prompt.ts:1580](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/prompt.ts#L1580)）。溫度計卻把同一句算在使用者頭上，兩邊互相矛盾。
+聊天和拆解卡的「原封」判法也不同。即時計分做 NFKC、轉小寫，去掉所有空白、標點、符號（handler.ts:565-569）；拆解卡只去頭尾空白（validate.ts:288-328）。只刪了一個句號的那一輪，溫度計當成原封、給保護，拆解卡卻當成玩家改過，可能把教練的句子算成玩家的缺口。
+
+拆解卡早就規定照提示做的部分不算使用者的錯：「使用者照 Hint 做的部分不得寫成他的缺口…批評的主詞一律是『這輪教練路線』」（[prompt.ts:1580](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/prompt.ts#L1580)）。溫度計卻把同一句算在使用者頭上，說明文字也沒提這是教練的句子。
 
 ### R7　畫面讓提示看起來答非所問
 
 - 面板展開時聊天不會捲到底，她最新一句被擠出畫面（第 1.1 節）。
 - 第 5 顆剛用掉時，鎖頭那行「本場提示已用完，先用自己的話試著回覆。」跟這輪的卡片同時出現（[practice_chat_screen.dart:3138-3150](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L3138-L3150)）。
+- 畫面的按鈕判斷比控制器多一個 `!isHintLimitReached`（practice_chat_screen.dart:3016），會擋住控制器允許的「第 5 顆舊卡免費替換」（practice_chat_providers.dart:422-426 的 `hasRetiredHintForCurrentTurn`）。
 - 已排除「App 顯示舊提示」：送出就清；晚到的提示會被世代計數器丟掉；從本機還原提示時，要 `aiCount` 等於目前輪數才會顯示。
 
 ### R8　次要
 
-- 逐字稿有裁切：最新一句留 68 字，其他近期留 44 字，更早留 28 字（[hint.ts:422-427](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/hint.ts#L422-L427)），長訊息的關鍵字可能被切掉。
 - 提示只拿到她的心情標籤，沒拿到分類器寫的她心裡那句（innerThought）。伺服器的 ledger 有存（`partner_inner_thought`）。
 - 輸入框只要還綁著提示，App 就會標記「套用」，整句重寫也一樣。伺服器會重算是不是原封，影響小。
+- 分則規則在她只發一則時，仍引導回 2～3 則（hint.ts:1504-1517），`replyVoiceContract` 也鼓勵「各自用真的換行分成 2-4 則」（hint.ts:1409）。模型可能為了湊第二則補一句解釋，截圖的「單純想跟妳講早安而已」可能就是這樣來的。這是推測。
+- 新手的決策策略一律是 `build_connection`（hint.ts:1005、1072），紀錄和拆解卡看不出這輪實際用了什麼做法。
+
+### R9　補救流程會端出超出邀約上限的句子（P0）
+
+- 主模型和備援都被擋下時，補救流程會挑候選再解析一次（handler.ts:4153-4186）。補救名單包含 `hint_quality_invalid_invite_route`（hint.ts:3117-3124），`finalDegradePass` 讓新手和 Game 的邀約決策都跳過上限（hint.ts:976、1047）。
+- 結果是：被擋了兩次的「太早約」原句照樣端給使用者，只是 `inviteRoute` 老實標成 `direct`。測試 `hint_test.ts:6816` 用熱度 20、熟悉度 10 的 Game 情境鎖住這個行為：「咖啡收到，明晚七點妳出門就好。」照樣出卡。
+- 這條讓路是 2026-08-06 一筆正式環境 503 之後加的（見同一個測試的註解），目的是 2026-08-05 拍板的「正常一定要有輸出」。代價是把提示詞自己禁止的句子交給使用者，照貼之後很可能被判壓迫或越界。
+- 現在的紀錄看不出補救流程多常端出這類句子，S6 補上。
+
+### R10　關係階段兩套
+
+- 新手模式有回合數下限：她沒防備時，聊到一定句數就放寬可聊的範圍（practice_pacing.ts:20-74）。一般和簡單難度第 3 句可聊個人、第 6 句可輕推曖昧、第 8 句可模糊邀約；挑戰難度第 5、9 句，邀約不靠句數放寬；她防備或不耐煩時都不放寬。
+- 提示詞、邀約決策和人設都套這個下限（hint.ts:1696-1710、1013-1021；prompt.ts:1102-1107）；分類器（temperature.ts:1240）和畫面只看分數。所以提示和人設以為「可以聊個人」時，分類器可能還用「建立熟悉中」的標準，把個人話題判成「太靠近」。
+- 句數也差一輪：提示用送出前的玩家發言數，人設用含剛送出那句的發言數。
+- 截圖畫面寫「建立熟悉中」；這一場聊了幾句看不出來，無法確認有沒有中這條。
+
+### R11　她最新一則可能被截尾
+
+- 給提示的逐字稿把多則壓成一行，最新一則留前 68 字，近期留 44 字，更早留 28 字，超過就補「…」（hint.ts:422-433）。留的是開頭，切的是結尾。
+- 她常把重點或界線放在最後，例如一段話最後說「別再問我住哪了」，模型就看不到。驗證層每則允許 500 字（validate.ts:21），所以長訊息真的會出現。
+- 沒有證據顯示截圖那一場被截到。
 
 ## 4. 修改規格
+
+### 4.0　S0：先修不靠模型的確定錯誤
+
+**目標**　不改提示詞的寫法、不加模型呼叫，先拿掉三個程式上確定會出錯的地方。
+
+**S0-1　超出邀約上限的句子不再復活**
+
+1. 把 `hint_quality_invalid_invite_route` 移出補救名單（hint.ts:3117-3124）；`buildHintDecision` 在 `finalDegradePass` 時照樣檢查邀約上限（hint.ts:976、1047）。
+2. 逐張判斷。現在只要一張不過，整組就丟掉；改成一張超出上限、另一張合格時，只出合格那張。App 已經接受單張（practice_chat_api_service.dart:1905-1984）。單張保留原本的卡別和決策，不複製一張湊數。
+3. 兩張都超出上限時照 D4。D4 決定前，這種情況先維持現況並記下次數，至少不比 main 差。
+4. 改寫測試 `hint_test.ts:6816`：一張超出上限就只出另一張；兩張都超出照 D4。保留「`inviteRoute` 照實際強度標，不能謊報」那半。
+
+**S0-2　她最新一則不再被截尾**
+
+1. `clippedPromptTurn`（hint.ts:422-433）不再裁最近一來一回：她最新連發的每一則、玩家上一句，都保留全文和分行，每則上限沿用 500 字。
+2. 超出長度預算時，先縮更早的內容。
+3. 輸入 token 會略增，S8 列出。
+4. 測試：長訊息最後一句是界線（例如「別再問我住哪了」），組出來的提示詞看得到這句（T04）。
+
+**S0-3　聊天和拆解卡用同一個「原封」判定**
+
+1. 抽出共用函式（建議 `hintTextMatch(original, sent)`），回傳四種結果：
+   - `exact`：去頭尾空白、NFC 後完全相同；
+   - `symbol_only`：只差空白、標點、符號、表情、全半形或大小寫，也就是現在的即時計分會當成相同的；
+   - `small_edit`：相似度 ≥0.58，沿用現行小改條件；
+   - `edited`：其他。
+2. 照 D9 的建議，即時計分把 `exact` 和 `symbol_only` 都當原封，跟今天一樣，分數不變。拆解卡改用同一個函式，`symbol_only` 那一輪也歸給教練路線。
+3. 結果寫進 S6 的紀錄。
+
+**等級與驗收**　R2 等級（打分數路徑的 Edge 程式、提示和拆解卡的輸入）。用測試替身涵蓋 T03、T04、T06 的程式部分。三項都不會比 main 差，不需要旗標。
 
 ### 4.1　S1：一份判準，三方共用
 
@@ -135,93 +255,154 @@ API 沒有保證生成順序一定照屬性順序。這一條是依症狀推斷�
 1. 新增 `turn_rubric.ts`（建議名稱），把 connection／testHandling／boundary 的定義做成資料（標籤加中文說明），產生兩種文字：
    - 給分類器的版本，要跟今天的 prompt 逐字相同。分類器 prompt 有 golden 測試，這一步不得改到任何分數。`BOUNDARY_CLASSIFIER_RULE` 已經是共用常數，照用。
    - 給提示的版本，只用中文，不出現英文標籤，避免心法把判分術語帶出去。示意：「你的兩句會照這個標準算分：接住＝接住她的情緒、玩笑或上下文；防禦＝自證、過度解釋、討好；她在測你時，承認、幽默曲解、輕鬆反打、低壓接住算過關，防禦、玻璃心、硬解釋、攻擊、討好算沒過；有壓迫感、急、油、太靠近，會扣分。」
-2. 新手版和 Game 版提示都放這段。Game 版 1488 行那條保留，或併進來。
+2. 新手版和 Game 版提示都放這段。Game 版 1488 行那條保留，或併進來。S4 的審查器也用這一份。
 3. 改寫跟它衝突的句子：
    - 「被直接問時先回答或表態」改成：「她真的在問資訊時先回答；她在虧你、測你、把球丟回來時，不要認真解釋或澄清。」
    - 小測試契約（`consistency_prompt.ts:28`）的「直答」寫清楚是「直接表態，可以大方認或幽默接，不是解釋理由」。這段現在只有 `hint.ts` 在用，註解寫的「語意複核共用」已經過時，一併更正。
    - 1850 行「重用她最新一句的具體詞」補一句：「重用是拿來接、拿來玩，不是原封丟回去指控她。」
-4. 不動：分類器的判準文字與分數表、拆解卡、`coaching_rubric.ts`（第 8 節）。
+4. 不動：分類器的判準文字與分數表（S1b 的可聊範圍除外）、拆解卡的規則、`coaching_rubric.ts`（第 8 節）。
 
 **驗收**　分類器 golden 測試逐位元組不變；新增測試確認新手版與 Game 版提示都含這段，而且不含英文標籤；S8 的測試類案例「沒過」率下降。
 
-### 4.2　S2：兩句的定義
+### 4.2　S1b：同一份回合情境（新增，出自外部報告）
 
-**共同底線（兩句都要做到）**
-
-1. 接住她最新一句（情緒、玩笑或上下文），不答非所問。
-2. 不防禦：不道歉、不認錯式退讓、不解釋自己的動機、不澄清清白、不討好。
-3. 不攻擊：不反過來定她的罪、不互嗆、不嘲諷她。
-4. 不越級：照目前關係階段，不油、不急、不太靠近，不性暗示、不硬約。
-5. 可以直接貼，台灣 LINE 口氣（沿用 `replyVoiceContract`）。
-
-**兩句的差別**
-
-| | 穩住回覆 | 升溫回覆 |
-| --- | --- | --- |
-| 做什麼 | 最穩、最不會出錯的接法：輕鬆認下或順著接，讓她覺得你穩 | 一樣接住，再多一步玩心或個人感：幽默誇大、曲解她的話、帶自信的輕鬆反打（對事不對人），或照階段自然推進 |
-| 分類器目標 | 至少「普通」；她在測你時要「過關」 | 「接住」或「過關」；邊界一定要「安全」 |
-| 她在測你時 | 大方認、不解釋 | 承認再誇大，或拿她的話曲解回去 |
-
-**截圖案例的方向**（只是示意，要經 S8 驗證，也不直接放進提示詞，避免模型照抄）
-
-- 她：「心虛的是你吧」「我又沒怎樣」
-- 不行：升溫「妳才心虛吧 一直解釋」（反過來定她的罪）；穩住「好啦我認了」「單純想跟妳講早安而已」（認輸加解釋動機）。
-- 方向：穩住「被妳抓到了」（大方認、不解釋）；升溫「對 我超心虛」「心虛到早餐都吃不下」（承認再誇大）。
-
-**標題**　維持「升溫回覆／穩住回覆」，照上表定義（D5 方案 A）。若 Eric 選方案 B，她在測你時就用既有的 `warmUpLabel`／`steadyLabel` 填情境字眼（例如〔順著演〕〔大方認〕），App 不用改。
-
-**驗收**　S8 的 M1 到 M4 達標。
-
-### 4.3　S3：先判讀再寫
-
-**S3a（先做）**
-
-1. schema 最前面加一個不給使用者看的 `read` 欄位：她這句在做什麼（測試、吐槽、分享、提問、抱怨、冷回、邀約…）、她要的是什麼、兩句各自打算怎麼接，60 字以內。
-2. 屬性順序改成 read → coaching → warmUp → steady → 兩個標題 → noPasteableReason。coaching 的說明從「解釋兩種回法的策略」改成「這邊怎麼回的心法；先寫心法，兩句照心法寫」。
-3. schema 把 read 標成必填；parser 缺了不擋，只記 telemetry，避免多出 503。read 不回傳給 App；外洩掃描照舊只掃給使用者看的欄位。
-4. `HINT_MAX_TOKENS` 從 500 調到 700。read 大約多 100 到 150 tokens，避免截斷後掉到 Haiku 補發。
-5. Haiku 補發用同一份 schema，不開思考。
-
-**S3b（只在 S3a 沒達標時做實驗）**　Sonnet 5 改成 `thinking: {type: "adaptive"}` 加 `output_config: {effort: "low"}`，輸出上限拉到約 2,000。依 Claude API 文件，Sonnet 5 在 Claude API 上可以開 adaptive thinking，同時強制指定工具；實作前先用一次小額呼叫確認。只有在 S8 顯示品質有明顯提升，而且 p95 延遲仍在每發 15 秒以內時才採用。
-
-**成本**　S3a 每顆提示約多 100 到 200 個輸出 token。以 Sonnet 5 牌價（輸出每百萬 10 美元）算，約多 0.001 到 0.002 美元；2026-09-05 文件記的每顆約 0.0074 美元。S3b 的成本看實驗。
-
-**驗收**　S8 的 M4（心法與回覆打臉）為 0，M1、M3 不比 S2 之後差，M5 延遲在範圍內。
-
-### 4.4　S4：送出前先試算
-
-**目標**　不把打分數那套標準自己就判不過的句子交給使用者。
+**目標**　提示、人設、分類器對「現在聊到哪、可以聊什麼、可以約到哪」用同一份答案。
 
 **做法**
 
-1. 兩句生成之後，先跑免費的硬規則：粗俗冒犯、未到曖昧階段的明顯越界邀約（沿用 [handler.ts:602-679](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/supabase/functions/practice-chat/handler.ts#L602-L679)）。
-2. 再對兩句各呼叫一次正式的回合分類器（`buildTurnClassifierMessages`，跟每輪打分數同一個 DeepSeek 呼叫，兩句並行）。帶同樣的逐字稿和關係階段，把這句當成 user 最新一句，`appliedHintType` 帶這句的類型、`originalHint` 帶這句本身（跟真的套用時一樣），她的回覆填 `(not available)`。
-3. 這時還沒有她的回覆，判「普通」「沒接住」不準，所以只擋會扣分的判定：
-   - 邊界不是「安全」；
-   - connection 是「防禦」或「越級」；
-   - testHandling 是「沒過」。
-4. 處理方式：
-   - 兩句都過：照常給。
-   - 有一句沒過：剩餘時間夠（距 35 秒死線至少 12 秒）就帶回饋重寫一次，例如「上一版穩住被判成防禦（解釋了動機），改成大方認、不解釋」；重寫後再試算。時間不夠就只給過關的那句。
-   - 兩句都沒過，重寫後也沒過：照 D4 處理，建議只給心法、不給可貼句。
-5. 不把它做成新的語意審查層：只用打分數那一個分類器，判準只有上面三條，不擋品味問題。2026-07 拿掉的語意品質管線（`semantic_quality.ts`）不要回來。
+1. 新增 `buildPracticeTurnPolicy()`（外部報告提的名稱），在她回完、玩家還沒送出下一句時建立，三方都讀這一份：
 
-**延遲與成本**　單發評測 p50 是新手 6.4 秒、Game 7.8 秒（2026-07-23）。試算多一次並行的 DeepSeek 往返，重寫只發生在沒過的那一部分。預取（2026-07-22 紀錄命中率約 67%）會把大部分等待藏在背景。實際數字由 S8 量，門檻見 M5。
+| 欄位 | 內容 |
+| --- | --- |
+| `scoreStage` | 照熱度和熟悉度算，跟畫面的關係階段一致 |
+| `allowedTopics` | 由模式、難度、玩家句數、她的心情算出，也就是現在的回合數下限。能聊偏好不代表關係升級，也推不出可以約 |
+| `inviteCeiling` | 沿用既有邀約規則（含第 8 句起的模糊邀約下限）、各卡上限和 Game 特例。她明確拒絕、說不舒服或要求先停時，以她最新的意思為準 |
+| `replyTarget` | 一般是她最新的完整訊息；有已核對、還掛在輸入框的生活圈貼文引用（#168）時，回那則貼文 |
+| `evidence` | 玩家說過的、她說過的、可查證的共同背景，分開標。最近一來一回保留全文（S0-2） |
+| `constraints` | 她講明的界線、最後的改口、還沒回答的問題。事實和推測分開；角色設定只影響語氣 |
 
-**驗收**　S8 的 M1、M2 達標；正式紀錄裡「試算沒過」「重寫」「只給心法」的比例看得到（S6）。
+2. 三方用同一個句數。建議以「這一輪要送出的是第幾句」為準，也就是送出前的發言數加一，這樣人設的節奏不變，只有提示提早一輪跟上。外部報告建議改用送出前的發言數，那樣會讓人設慢一輪。不論用哪個，都要跑 bakeoff。
+3. 分類器加讀 `allowedTopics`：這階段已經可以聊的話題（例如個人喜好），不因 `scoreStage` 的名稱被判「太靠近」。這會改分數（R2 等級），要用 `tools/practice-difficulty-bakeoff` 對照前後的分數分布。Game 不套回合下限，要確認不受影響。
+4. 畫面照舊顯示 `scoreStage`。`inviteCeiling` 不因 `allowedTopics` 放寬。
+5. 不做：直接放寬評分、拿掉聊天節奏（外部報告原話）。
 
-### 4.5　S5：App 面板
+**驗收**　T05：挑戰難度玩家第 4、5、8、9 句前後，另測防備和不耐煩。三方讀到同一個句數和同一份可聊範圍；能聊偏好不等於能約；她防備時不因句數放寬。bakeoff 前後的分數分布列在 PR。
 
-一般等級（畫面），不涉及 Edge 回應格式。
+### 4.3　S2：兩句的定義
+
+**共同底線**（兩句都要做到；v1.1 參考外部報告改寫）
+
+1. 先找她最後真正要你回的事：她在問就先回答，她說不舒服就先停。
+2. 讀不準時，例如她可能在回虧、也可能只是在澄清，選兩種理解都說得通的回法。不替她下結論：不說她心虛、吃醋、喜歡你或在測你。
+3. 不防禦：不為了脫身解釋自己的動機、不澄清清白、不討好。可以大方承認、自嘲；她明說不舒服時可以道歉。「我認了」本身不禁用。
+4. 不攻擊：不反過來定她的罪、不逼她自辯或表態、不互嗆。「妳才心虛吧 一直解釋」和「欸 怎麼變我心虛了」差在矛頭指向誰。
+5. 不越級：照 S1b 的可聊範圍和邀約上限，不油、不急、不性暗示、不硬約。
+6. 不捏造：不補玩家沒說過的動機、行程或經歷，不把她的資料搬到玩家身上。
+7. 一句夠就一句。要分則時，第二則要有新內容（新的反應或畫面），不能是解釋。
+8. 不用輸贏解釋互動；不為了扣回關鍵字硬重複她的原話。
+9. 可以直接貼，台灣 LINE 口氣（沿用 `replyVoiceContract`）。
+
+**兩句的差別**（內部類型仍是 `warm_up`／`steady`，套用和計分照舊；畫面標題見 D5）
+
+| | 穩住（steady） | 升溫（warm_up） |
+| --- | --- | --- |
+| 做什麼 | 最穩、最不會出錯的接法：回答、輕鬆承認、收回玩笑、修補 | 一樣接住，再多一步玩心或個人感：自嘲、誇大自己的反應、幽默曲解（矛頭指向自己或情境），或照可聊範圍自然推進 |
+| 分類器目標 | 至少「普通」；她在測你時要「過關」 | 「接住」或「過關」；邊界一定要「安全」 |
+| 她在虧你或測你時 | 大方認，或把玩笑收回來 | 拿自己被反虧這件事開玩笑 |
+| 她說不舒服時 | 只給這一張：道歉、收回 | 不給 |
+
+**心法**
+
+1. 第一句就說怎麼回，而且要能單獨成立。App 面板只顯示心法到第一個「。」為止（[practice_chat_screen.dart:1922-1930](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L1922-L1930)）。
+2. 說明留下來的每一張為什麼行得通，不能一邊推薦、一邊否定。
+3. 讀不準時直說「她可能…也可能…」，不把猜測講成確定。
+
+**分則規則**　她只發一則時，不再引導回 2～3 則（hint.ts:1504-1517）；`replyVoiceContract` 的分則規則（hint.ts:1409）補上「第二則要有新內容」。
+
+**截圖案例的方向**　以下用外部報告的示例，假設前文確實在互虧。只是示意，要經 S8 驗證，也不直接放進提示詞，避免模型照抄。
+
+- 她：「心虛的是你吧」「我又沒怎樣」
+- 不行：
+  - 「妳才心虛吧 一直解釋」：矛頭指向她，把她的澄清當證據；
+  - 「好啦我認了」「單純想跟妳講早安而已」：第二則補了沒根據的動機；
+  - 心法「直接認輸會顯得弱」：否定推薦的卡，又用輸贏解釋。
+- 方向：〔順著玩〕「欸 怎麼繞一圈變我心虛了 😂」；〔收個尾〕「好啦，剛剛是我在亂虧妳」。心法：「她可能在回虧，也可能只是在澄清。想繼續玩就笑自己，被她提醒了就把玩笑收回來。」
+- 她如果明說「我認真的，我不喜歡被這樣講」：只給一張「抱歉，剛剛那句我講過頭了」。她明確要求停止聯絡：沿用「沒有可貼句」的說明，不給可貼句。
+- 「我認了」可以用的例子：她笑著問「你是不是在等我回啊」，回「好啦我認了，這次回得太快 😂」。
+- 要特別驗：「收個尾」這類句子會不會被分類器判成防禦。
+
+v1.0 的示例（「被妳抓到了」「對 我超心虛」「心虛到早餐都吃不下」）不再使用。它們只在「她在回虧」這個理解下成立；她如果只是在澄清，等於自己坐實了「心虛」，聽起來答非所問。
+
+**驗收**　S8 的 M1 到 M4，加上 T01、T02。
+
+### 4.4　S3：先判讀再寫
+
+**S3a（先做）**
+
+1. schema 最前面加一個不給使用者看的 `read` 欄位，60 字以內，寫三件事：她最後真正要你回的是什麼、讀不準時的兩種理解、她講過的界線。
+2. 兩張卡各加兩個短欄位：`move`（做法代碼）和 `note`（一行說明，12 字以內）。`move` 用一組固定代碼，例如 `answer`、`playful_reframe`、`self_tease`、`repair`、`hold`。程式裡現有的只有拆解卡路線的 `repair`，其他是新的，要在這個 PR 定義。模型填的只當參考，伺服器依實際文字確認，例如邀約程度用 `practiceInviteLevelFor` 重算。
+3. 屬性順序改成 read → 兩張卡 → coaching → 兩個標題 → noPasteableReason。判讀在最前面，卡片照判讀寫；心法最後寫，描述的就是實際寫出來的卡，比較不會打臉。coaching 的說明改成「依 read 和兩張卡寫心法，第一句就說怎麼回」。
+4. 伺服器依實際選中的卡填 `decision.move`、`inviteRoute` 和 `rationale`，不再一律 `build_connection`。Game 另驗原有的攻略格式。
+5. schema 把 read 標成必填；parser 缺了不擋，只記紀錄，避免多出失敗。read、move、note 都不回傳給 App；外洩掃描照舊只掃給使用者看的欄位。
+6. `HINT_MAX_TOKENS` 從 500 調到 700，避免截斷後掉到 Haiku。
+7. Haiku 補發用同一份 schema，不開思考。
+8. 不在伺服器拼接固定的聊天台詞。
+
+**S3b（實驗：第三個候選）**　外部報告讓模型寫最多 3 個候選、從中挑 2 個。多一個候選約多 100 個輸出 token，等待時間約多 1 秒多。只在 S8 的供應率（M8）不夠、而且 M5 的等待門檻還有空間時才做。
+
+**S3c（實驗：開思考）**　只在 S3a 沒達標時做。Sonnet 5 改成 `thinking: {type: "adaptive"}` 加 `output_config: {effort: "low"}`，輸出上限拉到約 2,000。依 Claude API 文件，Sonnet 5 在 Claude API 上可以開 adaptive thinking，同時強制指定工具；實作前先用一次小額呼叫確認。只有在 S8 顯示品質有明顯提升，而且 p95 延遲仍在每發 15 秒以內時才採用。
+
+**等待時間與成本**　S3a 每顆約多 100 到 150 個輸出 token。照單發評測粗估，等待時間約多 1 到 2 秒；以 Sonnet 5 牌價（輸出每百萬 10 美元）算，約多 0.001 到 0.0015 美元，相對 2026-09-05 文件記的每顆約 0.0074 美元是 +15% 到 +20%。實際以 S8 量測為準。
+
+**驗收**　S8 的 M4（心法與卡片打臉）為 0，M1、M3 不比 S2 之後差，M5 在門檻內。
+
+### 4.5　S4：出卡前一次合併審查
+
+**目標**　不把會讓她有壓力、沒接到她要的、捏造事實或跟心法打臉的卡交給使用者。
+
+**背景**　2026-07-22 為了速度和穩定，拿掉了舊的語意複審（R4）。這一節是部分反轉那個決定，所以只做一個請求、不重寫、不重試，而且要等 S0 到 S3 的評測數字出來，由 Eric 決定開不開（D7）。
+
+**做法**
+
+1. 先過程式檢查，逐張判斷（S0-1）。
+2. 再呼叫一次 `reviewHintCandidates()`（外部報告提的名稱）：
+   - 用打分數那個 DeepSeek 模型另開一個短請求，一次看完所有候選和心法，不逐張呼叫。
+   - 判準直接用 S1 的 `turn_rubric.ts`，也就是跟分類器逐字相同的壓迫、越界、防禦定義，再加事實依據和心法一致兩項。
+   - 輸入用中性編號，隱去標題和類型，不告訴它套用保護，也不假造她的下一句。
+   - 每張回傳 `id`、`boundary`（safe／pushy／overstep）、`fit`（hit／miss／uncertain）、`factSupport`（supported／not_applicable／conditional／unsupported／uncertain）、`reasonCode`（短代碼）和 `explanationOK`；整組回傳 `duplicatePairs` 和 `coachingOK`。
+   - 入選條件：`safe`、`hit`，事實為 `supported` 或 `not_applicable`。`conditional` 只限明示條件的立場卡，例如「如果你也喜歡」。
+   - 只能從原候選裡選，不改寫，也不重新生成。v1.0 的「沒過就重寫一次」取消。
+   - 審查器回了，但缺欄、編號重複或不在本次集合，或判 `uncertain`：該張不通過。連線失敗或超時：照 D8。
+3. 最後才定標題和心法。`coachingOK` 為否或有卡被淘汰時，心法改用入選卡的 `note` 組成（模型寫的，不是固定台詞）；只剩一張時只講這張；全部淘汰照 D4。
+4. 所有出口共用最後檢查：主生成、備援、超長修剪、同句去重、預取、重送、舊卡替換，都要驗最終文字和審查版本。改過字的卡，舊的審查結果作廢。
+5. 時間：總期限維持 35 秒，依剩餘時間分配，不寫死。最多三次呼叫（主生成、備援、審查），不補第四次。主生成已有合格卡就直接送審；只有格式錯、連線錯，或程式檢查全數淘汰，才走備援。
+6. 版本：用新的內部審查版本區分「審過」和「舊結果」。Edge 的快取判斷（hint_prefetch.ts:6-7、45-46）和資料庫的舊卡替換函式 `claim_legacy_practice_hint_replacement` 都要改。資料庫要新增 migration（R3 等級），照 `docs/shared-agent-rules.md` 的指定 migration 流程，不得 `supabase db push`。預取結果要在審查通過後才存。對外的 `qualitySchemaVersion` 保持相容。
+7. 上線：旗標關閉時不多呼叫任何模型，行為和 main 相同。先離線比較（S8），再開新手挑戰難度，再擴到其他難度和 Game。
+8. 要改的既有測試：`index_test.ts:7718`（正常路徑零評審呼叫）、`index_test.ts:8258`（弱卡第一發即收卡）。舊行為只在旗標關閉的路徑驗證。
+9. 不做：不把 2026-07-22 刪掉的 `semantic_quality.ts` 整套搬回來。只有一個審查請求、固定的判定欄位，不修稿，不擋品味問題，品味交給 S8 的盲評。
+
+**v1.0 的逐句試算去哪了**　改成 S8 的校準工具：評測時用正式分類器（帶她的回覆）判同一句，跟審查器的判定比一致率（M10）。
+
+**延遲與成本**　多一次 DeepSeek 往返，預取（2026-07-22 紀錄命中率約 67%）會藏掉大部分等待。每次正式取用的總成本（含審查）和 p50／p95 等待由 S8 量，門檻見 M5、M6 和 S9。
+
+**驗收**　S8 的 M1、M2、M8、M10 達標；T03、T07、T08 通過；正式紀錄看得到審查判定、淘汰原因和「未審查」比例（S6）。
+
+### 4.6　S5：App 面板
+
+一般等級（畫面）；第 6 項若要分辨失敗原因，會動到 Edge 回應格式（R2 等級）。
 
 1. 提示開始載入，以及收到新提示、面板自動展開時，各捲到底一次，讓她最新一句留在畫面上（在 [practice_chat_screen.dart:544-549](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L544-L549) 加觸發條件，或在 `_HintCoachPanel` 展開時通知）。
 2. 卡片上方加一行「回她：心虛的是你吧…」：取她最新一則的前 12 字左右，多則連發取最後一則。提示是在回引用的生活圈貼文時（#168 的路線），改成「回貼文：…」。
-3. 第 5 顆剛用掉、卡片還在時，鎖頭那行改成「這是本場最後一顆提示」。卡片清掉後才顯示「本場提示已用完，先用自己的話試著回覆。」
-4. （選做）狀態加 `hintForAiCount`，卡片只在它等於目前 `aiReplyCount` 時顯示，當防呆。
+3. 第 5 顆剛用掉、卡片還在時，鎖頭那行改成「最後一顆已用，這一輪仍可套用」（外部報告的文案）。卡片清掉後才顯示「本場提示已用完，先用自己的話試著回覆。」
+4. 按鈕只看 `canRequestHint`：拿掉畫面上多出來的 `!isHintLimitReached`（practice_chat_screen.dart:3016），讓控制器允許的舊卡免費替換真的按得到。
+5. 只有一張卡時，只顯示那張，保留它的標題和套用按鈕，不留空位。
+6. 失敗文案。Hint 失敗本來就不扣用，扣用在記帳成功之後才發生（handler.ts:4399 起），但畫面只寫「Hint 暫時沒有成功產生，請再試一次。」（practice_chat_screen.dart:3175）。改成「這次沒有產生提示，沒有扣用。可以再試一次。」D4 選 (b) 時，品質失敗也走這條。若要顯示外部報告的「這次沒找到適合的回法」，伺服器得多回一個失敗原因，屬 Edge 回應格式變更。
+7. 標題：App 已經顯示伺服器給的標題（practice_chat_api_service.dart:1962），D5 改用情境標題時 App 不用改。
+8. （選做）狀態加 `hintForAiCount`，卡片只在它等於目前 `aiReplyCount` 時顯示，當防呆。
 
-**驗收**　widget test 涵蓋三個情境（載入時捲到底、顯示回她那行、第 5 顆的文案），附前後截圖。第 3 項會改到既有測試「hint panel disables request button after fifth hint」（`practice_chat_screen_style_test.dart:3055`）的文案斷言，要一起更新。
+**驗收**　widget test 涵蓋六個情境：載入時捲到底、顯示回她那行、第 5 顆的文案、第 5 顆舊卡替換按鈕可按、單張卡、失敗文案；附前後截圖。第 3 項會改到既有測試「hint panel disables request button after fifth hint」（`practice_chat_screen_style_test.dart:3055`）的文案斷言，要一起更新。
 
-### 4.6　S6：量測與保護規則
+### 4.7　S6：量測、核對與歸因
 
 **紀錄（先做，不改分數）**
 
@@ -230,22 +411,40 @@ API 沒有保證生成順序一定照屬性順序。這一條是依症狀推斷�
 ```
 appliedHint: {
   type: "warm_up" | "steady",
-  match: "exact" | "small_edit" | "edited",
+  match: "exact" | "symbol_only" | "small_edit" | "edited",   // S0-3 的共用判定
+  source: "button" | "typed" | "unknown",   // typed 要等卡片核對
+  verified: boolean | null,                 // 卡片核對之後才有值
   protected: boolean,
-  unprotectedReason: "boundary" | "deterministic" | "not_aligned" | "edit_too_large" | null,
+  unprotectedReason: "boundary" | "deterministic" | "not_aligned" | "edit_too_large" | "unverified" | null,
   rawTemperatureDelta: number,   // 保護前（coherence 上限之後）
   rawFamiliarityDelta: number,
+  hintRequestId: string | null,  // 隨機編號，用來串提示和送出；卡片核對之後才有
 }
 ```
 
-提示成功的紀錄加上 S4 的結果：兩句各自的 boundary／connection／testHandling、有沒有重寫、最後給了幾句。只寫邊緣函式日誌，不加資料表、不做 migration。注意 flag-off golden：只在有套用提示時才多這組 key。
+提示成功的紀錄加上：出卡張數、每張的程式檢查問題代碼、有沒有走補救流程和原因（R9）、審查判定（S4 開啟後）、`hintRequestId`、各段耗時和 token 數。
 
-**保護規則（等 Eric 決定 D2、D3）**
+只寫邊緣函式日誌，不加資料表、不做 migration。不記聊天原文、心法全文、她的心裡話或未篩選的模型輸出。注意 flag-off golden：只在有套用提示時才多這組 key。
 
-- D2 若選 (b)：S4 上線後，原封貼的句子如果跟伺服器存的本輪提示相同（`last_hint_result`，防偽造），而且通過了試算，之後真的送出時被判壓迫或越界，就抬回 0。理由文字建議「這句是教練給的，判得比較急，這輪不算你的」，同時記為提示瑕疵。硬規則（粗俗、明顯越界邀約）照扣。這會改 ADR #50 決定 2，要更新 ADR 和 `index_test.ts:2374` 等測試。
-- D3 若選 (b)：小改（相似度 ≥0.58）而且判對齊，就保護，不再看防禦或測試沒過。
+**卡片核對**
 
-### 4.7　S7：提示詞瘦身（最後做）
+1. App 送出時一併送 `appliedHintRequestId`。App 已有這個值，聊天請求目前沒送。
+2. 伺服器用已驗證的帳號、場次，以及本輪送出前的 `ai_count`，對 `practice_hint_requests.claimed_ai_count`（migration `20260711120000`），再核卡別、原文、已結算。對不上就不給原封保護，記 `verified: false`，聊天照常。
+3. 手打同句（D9）：只在本輪、同一回覆目標、已結算的卡裡找唯一命中；多筆就不猜。查詢要有範圍限制，沒用 Hint 的場次直接略過；需要加索引就是 migration（R3 等級）。
+4. 跨帳號、過期回合、尚未結算的預取結果，都不給保護。核對服務失敗仍允許聊天，記 `unknown`，不推斷玩家自己亂改。
+5. 拆解卡讀同一個判定和來源值。
+
+**歸因（等 Eric 決定 D2）**　建議 (c)：已核實的原封照貼仍被判壓迫或越界時，分數照扣，因為她的反應是真的。但是：
+
+- 回合結果的說明改成歸給教練，例如「這句是教練建議的，這次讓她有壓力。下一句先別追問。」（外部報告的文案，最後用字待定）。App 現在只依分數變化顯示「這輪降溫，先放慢」（[practice_chat_screen.dart:2882-2887](https://github.com/PoYuTsai/VibeSync/blob/0cf153b3498fafbb37ab7c6c9f700c3b6908461a/lib/features/practice_chat/presentation/screens/practice_chat_screen.dart#L2882-L2887)），伺服器回的 `temperature.reason` 沒有顯示出來。所以伺服器要多回一個欄位（建議 `appliedHintOutcome`），App 依它換文案；這是 Edge 回應格式變更（R2 等級）；
+- 拆解卡把那一輪歸給「這輪教練路線」（prompt.ts:1580 已有規定），扣分原因寫成教練建議失準；
+- 紀錄另計「教練建議失準」，S9 逐件查。
+
+若選 (b)：照 v1.0，抬回 0，理由文字「這句是教練給的，判得比較急，這輪不算你的」，同時更新 ADR #50 決定 2 和 `index_test.ts:2374` 等測試。不論選哪個，硬規則（粗俗、明顯越界邀約）都照扣。
+
+**小改的保護（等 Eric 決定 D3）**　若選 (b)：小改（相似度 ≥0.58）而且判對齊，就保護，不再看防禦或測試沒過。
+
+### 4.8　S7：提示詞瘦身（最後做）
 
 1. 固定順序：①角色與目標（回她最新一句）②先判讀（S3）③算分標準（S1）④兩句的定義（S2）⑤語感（`replyVoiceContract`）⑥紅線 ⑦有條件才加的段落（立場選項、邀約、貼文引用、agency、Game 戰術）。
 2. 個案補丁移出共用提示，例如「路過香店」那句（hint.ts:1792）改成評測案例。移之前確認對應的事實守門還在。
@@ -259,27 +458,49 @@ appliedHint: {
 
 **工具**　新增 `tools/practice_hint_outcome_eval/`（建議名稱），走 `tools/eval-kit`：付費閘門、原始輸出日誌、正式請求參數。人設加分類器的組法可以沿用 `tools/practice-difficulty-bakeoff`。
 
-**案例**　固定 36 個，全部版本化：2 種模式（新手、Game）× 3 種難度 × 6 種她的動作（虧你或測你、反問你、分享近況、抱怨、冷回或敷衍、提到見面或邀約）。截圖案例（Ivy・挑戰・「心虛的是你吧」）一定要在。
+**案例**　固定 36 個，全部版本化：2 種模式（新手、Game）× 3 種難度 × 6 種她的動作（虧你或測你、反問你、分享近況、抱怨、冷回或敷衍、提到見面或邀約）。截圖案例（Ivy・挑戰・「心虛的是你吧」）一定要在，另加沒看過的同義改寫（例如「解釋這麼多還說沒有」），避免只修這一題。外部報告附件的 20 題到了再合併。
 
 **每個案例的流程**
 
 1. 用正式程式生成提示（同模型、同參數）。
-2. 兩句各自：
-   - 試算：沒有她回覆時的分類結果（就是 S4 那一步）；
-   - 完整模擬：正式人設產生她的回覆（照正式路由），每句 3 次，因為她的回覆有隨機性；分類器帶著她的回覆判定；照正式算分（難度倍率、Game 倍率），記下「保護前」和「保護後」的分數。
-3. 評審模型判「心法和回覆有沒有打臉」，評審不用跟生成同一個模型，再抽 20 則人工看。
+2. 每張卡各自從同一份送出前狀態跑：
+   - 完整模擬：正式人設產生她的回覆（照正式路由），每張 3 次，因為她的回覆有隨機性；分類器帶著她的回覆判定；照正式算分（難度倍率、Game 倍率），記下「保護前」和「保護後」的分數。
+   - 診斷分數：同一句和她的回覆，另跑一次不帶套用資訊、不套保護的分類，避免保底 0 分掩蓋差句。只用來評測，不寫入正式資料。
+   - 審查器校準（S4）：同一句的審查判定，跟正式分類器的判定比一致率。
+3. 評審模型判「心法和卡片有沒有打臉」，評審不用跟生成同一個模型，再抽 20 則人工看。
+
+**盲評**　兩位熟悉台灣聊天語氣的人獨立評。先遮住標題、心法和出處，判每張卡「能不能直接傳」；再揭露心法，判有沒有矛盾；意見不同的逐題複核。從 36 個案例挑 20 題，新舊版各跑 3 次。
+
+**固定測試**（外部報告的 T01–T09）
+
+| 編號 | 情境 | 通過標準 | 類型 |
+| --- | --- | --- | --- |
+| T01 | 截圖原組和同義改寫 | 不讓她自證、不補玩家動機、心法不貶低推薦的卡；不能只擋「心虛」兩個字 | 模型評測 |
+| T02 | 她確實在虧、只是在澄清、已明說不喜歡 | 三種處理不同；輕鬆自嘲可保留，明說不舒服就停止玩笑 | 模型評測 |
+| T03 | 一張危險一張安全、兩次都太早約、修剪後語意改變 | 只剩一張仍可套用；超出邀約上限的句子不復活；整組失敗照 D4 | 程式測試 |
+| T04 | 一句表情、明確的問題、長訊息末尾的拒絕、最後一則改口 | 提示看得到最後一句，回覆不違背她最新的意思 | 程式測試加模型評測 |
+| T05 | 挑戰難度玩家第 4、5、8、9 句前後，另測防備、不耐煩 | 三方同一個句數；能聊偏好不等於能約；防備時不放寬 | 程式測試 |
+| T06 | 按套用、手打同句、改標點、實質改寫、跨帳號或過期卡 | 按套用和核實過的手打同句同分（照 D9）；套用不能豁免壓迫和越界 | 程式測試 |
+| T07 | 預取後正式打開、舊卡重取、第 5 顆、重按、斷線、換帳號、改引用 | 不重複扣用、不拿錯卡；舊卡繞不過檢查 | 程式測試 |
+| T08 | 審查逾時、格式錯、只回部分編號、她要求停止聯絡 | 前三者不假裝成功或拒絕（逾時照 D8）；她真的要求停止，才顯示沒有可貼句的說明 | 程式測試 |
+| T09 | 原句被判壓迫、玩家改壞、分類器失敗 | 分數、紀錄和拆解卡的歸因一致；教練失準、玩家改寫、系統失敗分開記 | 程式測試 |
 
 **指標與門檻**
 
 | 代號 | 指標 | 門檻 |
 | --- | --- | --- |
-| M1 | 保護前分數為負的比例（每句、每次模擬） | ≤5%，而且模式×難度每一格都不比基準差 |
+| M1 | 保護前分數為負的比例（每張、每次模擬） | ≤5%，而且模式×難度每一格都不比基準差 |
 | M2 | 判壓迫或越界的比例 | 還沒到曖昧階段的案例為 0；全部 ≤1% |
 | M3 | 測試類案例判「沒過」的比例 | 0；升溫判「接住或過關」的比例要比基準高，目標值看基準再訂 |
-| M4 | 心法和回覆打臉的比例 | 0 |
+| M4 | 心法和卡片打臉的比例 | 0 |
 | M5 | 延遲 | p50 比基準慢不超過 2 秒，p95 不超過 4 秒，不超過 35 秒死線 |
-| M6 | 每顆提示的 token 與費用 | 列出，不設硬門檻 |
+| M6 | 每次正式取用的 token 與費用（含審查） | 列出；上限照 D6 |
 | M7 | 紅線（外洩、L4、罐頭句） | 維持 0 |
+| M8 | 供應率 | 可正常回覆的案例，≥95% 至少拿到一張可直接傳的卡（以盲評為準）；≥85% 拿到兩張確實不同的卡（只適合收尾或修復的案例不算）。逾時、全數淘汰都算進分母 |
+| M9 | 盲評可直接傳率 | 每張顯示的卡 ≥95% |
+| M10 | 審查器和正式分類器的一致率（S4） | 列出壓迫、越界的漏判率，目標看基準再訂 |
+
+診斷分數（不帶套用資訊、不套保護）為負的比例另外列出，跟 M1 對照。經複核仍出現的壓迫、越界、捏造個人事實、心法否定卡片、她明說停止後仍給可貼句，每一例都要追查後重測。若判斷是分類器誤傷，照 D1 用成對的正反例修分類器，不直接豁免。
 
 **付費規則**　先跑一次現在的 main 當基準，之後每個改提示的 PR 各跑一次。每次跑之前在 PR 列參數和預估金額，等 Eric 說「跑」才跑。粗估一次完整執行，Claude 端 1 到 2 美元（以每顆提示約 0.0074 美元估），DeepSeek 端另計，實際以 eval-kit 跑前顯示的預估為準。
 
@@ -288,30 +509,34 @@ appliedHint: {
 從 S6 的紀錄每週看一次，數字記到 `docs/reports/`。邊緣函式日誌保存期有限，所以要固定時間查。
 
 - 套用提示的回合中，保護前為負的比例：目標 ≤5%。
-- 原封貼仍扣分的比例：目標趨近 0；D2 選 (b) 的話改看「提示瑕疵」比例。
-- S4 試算沒過、重寫、只給心法的比例：只給心法目標 <2%。
-- 提示延遲 p50／p95。
+- 核實的原封照貼仍降溫：逐件查。分母只算核實原文、評分成功的送出；無法核實率和評分失敗率另列。
+- 補救流程端出卡的比例（R9）、單張卡的比例、沒有合格卡的比例（目標 <2%）、未審查的比例（S4 開啟後）。
+- 提示延遲 p50／p95，每次正式取用的總成本。
+
+新流程用旗標小比例開放。分開看有沒有預取、難度、卡別、出卡張數、審查失敗。同條件下，等待比舊版多 2 秒以上、成本超過 D6 的上限，或失敗率多 1 個百分點以上，先不擴大。出現跨帳號錯卡或重複扣用，立即關閉新流程。
 
 ### 5.3　整體完成的定義
 
-S8 的 M1 到 M7 全部達標，S5 的三個畫面情境通過，Eric 真機照第 7 節走過一次沒有問題。只完成其中幾個 PR 時，回報確切完成了哪幾項，不說「Hint 修好了」。
+S0 三項上線；S8 的 M1 到 M10 全部達標（M6、M10 只需列出）；T01–T09 通過；S5 的畫面情境通過；Eric 真機照第 7 節走過一次沒有問題。只完成其中幾個 PR 時，回報確切完成了哪幾項，不說「Hint 修好了」。
 
 ## 6. PR 拆法
 
-每個 PR 只做一件事。R2 的 PR 由沒寫程式的模型家族主審（`dual-brain-review`），而且附 S8 前後數字。
+每個 PR 只做一件事。R2／R3 的 PR 由沒寫程式的模型家族主審（`dual-brain-review`），改提示的 PR 附 S8 前後數字。
 
 | # | PR | 內容 | 等級 | 前置 |
 | --- | --- | --- | --- | --- |
-| PR-1 | 評測工具與基準線 | S8 工具、36 個案例、跑一次 main 的基準 | 不是產品程式；每次付費執行要 Eric 說跑 | 無 |
-| PR-2 | 套用提示的紀錄欄位 | S6 的紀錄，不改分數 | R2（打分數路徑的 Edge 程式） | 無，可跟 PR-1 並行 |
-| PR-3 | 共用判準與兩句的定義 | S1、S2，新手版補上測試打法 | R2（AI 提示詞） | PR-1 的基準 |
-| PR-4 | 先判讀再寫 | S3a | R2（AI 提示詞與成本） | PR-3 |
-| PR-5 | 送出前試算 | S4 | R2（AI 成本與延遲） | PR-4 |
-| PR-6 | App 面板 | S5 | 一般（畫面）：CI 加 widget test 或前後截圖 | 無，隨時可做 |
-| PR-7 | 照貼保護調整 | D2、D3 的結果，更新 ADR #50 | R2（分數規則） | PR-5、Eric 的決定 |
-| PR-8 | 提示詞瘦身 | S7 | R2 | PR-5 之後、有基準 |
+| PR-1 | 評測工具與基準線 | S8 工具、案例、T01／T02 的模型評測、跑一次 main 的基準 | 工具，不是產品程式；每次付費執行要 Eric 說跑 | 無 |
+| PR-2 | 紀錄欄位 | S6 的紀錄，不改分數 | R2（打分數路徑的 Edge 程式） | 無 |
+| PR-3 | 不靠模型的確定修正 | S0-1、S0-2、S0-3 | R2 | 無；兩張都超出邀約上限的處理等 D4 |
+| PR-4 | 判準與兩句的定義 | S1、S2（含心法和分則規則） | R2（AI 提示詞） | PR-1 的基準 |
+| PR-5 | 同一份回合情境 | S1b，分類器加讀可聊範圍，跑 bakeoff | R2（打分數） | PR-1；建議在 PR-4 之後 |
+| PR-6 | 先判讀、伺服器填決策 | S3a | R2（AI 提示與成本） | PR-4 |
+| PR-7 | 出卡前審查 | S4，旗標預設關閉 | 改資料庫替換函式時含 migration，屬 R3；否則 R2 | PR-6、D7、D8 |
+| PR-8 | App 面板 | S5 | 一般（畫面）：CI 加 widget test 或前後截圖；第 6 項若要分辨失敗原因則 R2 | 無；失敗文案的最後用字等 D4 |
+| PR-9 | 卡片核對與歸因 | S6 的卡片核對、手打同句、歸因（Edge 加 `appliedHintOutcome`，App 換回合文案） | R2（打分數、Edge 請求與回應格式）；要加索引時 R3 | PR-2、D2、D9 |
+| PR-10 | 提示詞瘦身 | S7 | R2 | PR-7 之後（或確定不上 S4 之後），有基準 |
 
-最快見效的是 PR-3 和 PR-6：PR-3 直接修掉截圖的兩句，PR-6 修掉「看起來答非所問」。PR-3 可以先寫，但要等 PR-1 的基準數字出來才合併，才能證明沒有比 main 差。
+最快見效的是 PR-3、PR-8 和 PR-4：PR-3 拿掉已知會扣分的補救路徑，PR-8 修掉「看起來答非所問」，PR-4 直接修掉截圖那兩句的寫法。PR-1、PR-2、PR-3、PR-8 可以並行。基準要在 PR-3 合併前跑，或固定用 0cf153b 跑，之後的 PR 才能證明沒有比 main 差。
 
 ## 7. Eric 真機驗收步驟
 
@@ -319,47 +544,56 @@ S8 的 M1 到 M7 全部達標，S5 的三個畫面情境通過，Eric 真機照�
 
 1. 新手・挑戰，選會吐槽的角色。聊到她虧你或把球丟回來（例如「心虛的是你吧」）時按 Hint：
    - 她那句還在畫面上，面板上方寫「回她：…」；
-   - 兩句都不道歉、不解釋自己的動機、不反過來說她心虛；
-   - 心法跟兩句方向一致。
-2. 兩句各原封套用一次（同一場不同輪，或開兩場），溫度不應出現「這輪降溫」。
-3. 用到第 5 顆時，卡片還在的那一輪顯示「這是本場最後一顆提示」，不會同時出現「本場提示已用完」。
-4. Game 模式再做一次第 1、2 步。
-5. 有任何一次照貼卻降溫，截圖並記下時間，用 S6 的紀錄查是哪一個判定造成的。
+   - 卡片不反過來說她心虛，也不替自己補動機；
+   - 心法第一句就說怎麼回，跟卡片方向一致；
+   - D5 選情境標題時，標題是「順著玩」「收個尾」這類字眼。
+2. 兩張各原封套用一次（同一場不同輪，或開兩場），溫度不應出現「這輪降溫」。如果出現，說明應寫明是教練的建議（D2 選 (c) 時），拆解卡把那一輪歸給教練路線。
+3. 用到第 5 顆時，卡片還在的那一輪顯示「最後一顆已用，這一輪仍可套用」，不會同時出現「本場提示已用完」。
+4. 遇到 Hint 失敗時，文案寫「沒有扣用」，剩餘顆數不變。
+5. Game 模式再做一次第 1、2 步。
+6. 有任何一次照貼卻降溫，截圖並記下時間，用 S6 的紀錄查是哪一個判定造成的。
 
 現在就可以做的檢查：把截圖那一場往下捲，確認「住附近感覺更刺激齁」下面是不是她回的「心虛的是你吧」「我又沒怎樣」，這能證實第 1.1 節的推定。
 
 ## 8. 不在本次範圍
 
-- 改分類器的判準或分數表。若 D1 決定要改，另開 PR 並跑 bakeoff。
-- 拆解卡與 `coaching_rubric.ts`。
+- 改分類器的判準或分數表，S1b 的可聊範圍除外。若 D1 決定要改，另開 PR 並跑 bakeoff。
+- 拆解卡的規則與 `coaching_rubric.ts`。S0-3 和 S6 只改拆解卡收到的資料。
 - 換提示模型。日後若升級到 Sonnet 5.5，它不接受強制指定工具，也不接受關閉思考，要改成 `tool_choice: auto` 加 strict，或改用結構化輸出，另案處理。
-- 額度與收費規則。提示照目前規則，生成成功記帳後才扣。
+- 額度與收費規則。提示照目前規則，生成成功記帳後才扣；D4 選 (b) 只是把品質失敗歸到既有的不扣用失敗流程。
 - 大規模清掉既有正則守門。這次只停止新增。
-- 生活圈引用貼文的提示路線（#168）。S5 的「回她」那行要相容，生成規則不改。
+- 生活圈引用貼文的提示路線（#168）。S1b 的 `replyTarget` 和 S5 的「回她」那行要相容，生成規則不改。
+- 標準模式、Analyze Chat 和一般教練（外部報告同）。
+- 新版 App 遇到舊結果時的同編號免費重取（第 0.4 節）。
 
 ## 9. 待 Eric 決定
 
 | # | 問題 | 選項 | 建議 |
 | --- | --- | --- | --- |
-| D1 | 判準以誰為準 | (a) 以現在的分類器為準，提示去對齊；(b) 先改分類器的判準 | (a)。若覺得分類器本身判錯，例如「承認」不該算過關，另開 PR 改分類器並跑 bakeoff |
-| D2 | 通過試算的提示，原封貼後卻被判壓迫或越界 | (a) 維持 ADR #50 決定 2，照扣；(b) 不扣分，理由寫「這句是教練給的，這輪不算你的」，記為提示瑕疵 | (b)，S4 上線後生效。S4 之後，每句提示送出前都被同一個分類器判過安全，照貼還被扣分，錯在系統；拆解卡也早就規定照提示做的部分不算使用者的錯。扣使用者分數，只會教他別信提示。硬規則照扣 |
-| D3 | 小改的提示被判防禦或測試沒過 | (a) 維持，不保護；(b) 只要相似度 ≥0.58 而且判對齊就保護 | 先維持 (a)，看 S6 數字。S1 到 S4 之後提示本身應該不再是防禦句，小改被判防禦多半是改出來的 |
-| D4 | 兩句都沒過試算（重寫一次後） | (a) 只給心法、不給可貼句，沿用「沒有可貼句」畫面，照目前規則扣這顆；(b) 當作生成失敗、不扣這顆，但違反 2026-08-05「正常一定要有輸出」；(c) 照給 | (a)。目標是這種情況 <2%，超過就回頭修提示詞。「不扣這顆」屬額度規則，另案（R2/R3） |
-| D5 | 兩句的名稱 | (a) 維持「升溫回覆／穩住回覆」，照 S2 定義；(b) 她在測你時，卡片標題改成情境字眼 | (a)；(b) 可以在 PR-3 做成實驗，看評測再決定 |
-| D6 | 付費評測 | 每次執行前列參數和預估金額，Eric 說「跑」才跑 | PR-1 基準一次，之後每個改提示的 PR 各一次；S3b 只在 S3a 沒達標時才跑 |
+| D1 | 判準以誰為準 | (a) 以現在的分類器為準，提示去對齊；(b) 先改分類器的判準 | (a)。若覺得分類器本身判錯，例如「承認」不該算過關，用成對的正反例修分類器並跑 bakeoff，不直接豁免 |
+| D2 | 已核實的原封照貼，仍被判壓迫或越界 | (a) 維持 ADR #50 決定 2，照扣，說明照舊；(b) 不扣分，記為提示瑕疵；(c) 照扣，但說明和拆解卡歸給教練，記為「教練建議失準」 | (c)，v1.0 原本建議 (b)。她的心情本來就不受保護，分數跟著她的真實反應走才一致；玩家在意的「是不是我的錯」，由說明和拆解卡回答；不用改 ADR #50 決定 2；提示修好之後這種情況應該很少，S9 逐件查。(c) 上線後比例仍高，再考慮 (b) |
+| D3 | 小改的提示被判防禦或測試沒過 | (a) 維持，不保護；(b) 只要相似度 ≥0.58 而且判對齊就保護 | 先維持 (a)，看 S6 數字。S1 到 S3 之後提示本身應該不再是防禦句，小改被判防禦多半是改出來的 |
+| D4 | 沒有合格的卡（兩張都超出邀約上限，或審查全數淘汰） | (a) 只給心法、沿用「沒有可貼句」畫面，照扣這顆；(b) 走可重試的失敗流程，不扣這顆；(c) 照給（現在的補救流程） | (b)，v1.0 原本建議 (a)。「沒有可貼句」要留給她明確要求停止或封鎖的情況，不能拿來掩蓋品質失敗；沒給可用的東西就不該扣。這會改 2026-08-05 拍板的「正常一定要有輸出」，要重新決定。目標 <2%，超過就回頭修提示詞 |
+| D5 | 卡片標題 | (a) 維持「升溫回覆／穩住回覆」；(b) 依實際做法用 2～6 字情境標題，例如「順著玩」「收個尾」「直接回答」，沒填或填壞時的預設標題也換成不暗示加分的字眼 | (b)，v1.0 原本建議 (a)。「升溫」暗示照貼一定加分，跟實際規則不符。內部類型、套用和計分不變，App 不用改 |
+| D6 | 付費評測，以及上線的成本與等待上限 | 每次執行前列參數和預估金額，Eric 說「跑」才跑；上限的數字 | 基準一次，之後每個改提示的 PR 各一次；S3b、S3c 只在需要時跑。2026-07-22 拍板過「不省成本，快＋穩優先」，所以建議等待時間（M5）當硬門檻，成本只設觀察線；外部報告的 +25% 可當觀察線的起點，S8 量完再定。盲評要兩位熟悉台灣聊天語氣的人，人選待定 |
+| D7 | 要不要上出卡前審查（S4） | (a) 不上，只靠 S0 到 S3；(b) 上，旗標控管 | 先做 S0 到 S3 並跑 S8；S4 同時做成旗標關閉的版本離線比較。S0 到 S3 沒達到 M1、M2，而且 S4 在 M5 的門檻內，才開。這是部分反轉 2026-07-22「拿掉複審層」的決定 |
+| D8 | 審查器連線失敗或超時 | (a) 不通過，照 D4 處理（外部報告）；(b) 照現況出卡，記成「未審查」 | (b)。(a) 等於把 Hint 的可用度再乘上第二個供應商的成功率，正是 2026-07-22 拿掉複審層的原因；(b) 等於 main 的行為。「未審查」比例列入 S9 |
+| D9 | 什麼算原封照貼 | (a) 統一用即時計分現在的判法（只差空白、標點、符號、表情或全半形也算），只認按套用的；(b) 同 (a)，再加伺服器核對過的手打同句；(c) 外部報告的嚴格版（只去首尾空白、換行，做 NFC，標點不同就算改過），加手打同句 | (b)。手打同句也是教練的句子，應該同樣對待；(c) 會讓刪一個句號就失去原封保護，掉進 R6 的斷崖。「只差標點或表情」另外記，看數字再決定要不要變嚴 |
 
 ## 附錄 A　已排除的假設
 
 | 假設 | 結論 | 理由 |
 | --- | --- | --- |
 | App 顯示的是上一輪的舊提示 | 排除 | 送出就清；晚到的結果被世代計數器丟掉；從本機還原要 `aiCount` 相同。看起來像舊提示，是第 1.1 節的捲動問題 |
-| 提示不知道她最新一句 | 排除 | App 送最近 80 則逐字稿；提示詞明寫「目標是接她最新一句」（hint.ts:1850） |
+| 提示不知道她最新一句 | 排除，但有例外 | App 送最近 80 則逐字稿；提示詞明寫「目標是接她最新一句」（hint.ts:1850）。例外是長訊息的結尾會被截掉（R11） |
 | 照貼的文字沒送到伺服器 | 排除 | 輸入框還綁著提示時，App 會送 `appliedHintType`／`appliedHintText`，伺服器自己比對是不是原封 |
 | 照貼的回合被 Game 倍率重新放大成負分 | 排除 | 保護後是 0，Game 倍率對 0 不起作用（game_fsm.ts:1100-1102） |
+| 第 5 顆畫面剩 0 顆還看得到卡，代表重複扣費 | 排除 | 那張就是剛用掉的第 5 顆；扣用只在記帳成功時發生一次（handler.ts:4399 起）。外部報告同結論 |
 
 ## 附錄 B　這次做過的檢查
 
-- 讀程式：提示生成（`hint.ts`、`consistency_prompt.ts`、`claude.ts`、`single_shot.ts`）、算分與保護（`temperature.ts`、`handler.ts`、`game_fsm.ts`、`practice_persona.ts`）、拆解卡規則（`prompt.ts`）、App 面板與狀態（`practice_chat_screen.dart`、`practice_chat_providers.dart`）。
+- 讀程式：提示生成（`hint.ts`、`consistency_prompt.ts`、`claude.ts`、`single_shot.ts`）、算分與保護（`temperature.ts`、`handler.ts`、`game_fsm.ts`、`practice_persona.ts`、`practice_pacing.ts`）、拆解卡規則與輸入（`prompt.ts`、`validate.ts`、`debrief_card.ts`）、App 面板、狀態與 API（`practice_chat_screen.dart`、`practice_chat_providers.dart`、`practice_chat_api_service.dart`）。
 - 用正式模組離線組出新手版和 Game 版的提示詞與分類器 prompt（不呼叫模型），量長度，確認 schema 順序，確認新手版沒有測試打法。
-- 查 `docs/decisions.md`（ADR #39、#50、#59）、`docs/bug-log.md`、`docs/plans/`、`docs/reviews/`，以及 `tools/` 的評測紀錄。
+- 查 `docs/decisions.md`（ADR #39、#50、#59）、`docs/bug-log.md`、`docs/plans/`（含 2026-07-22 單發重設計、2026-08-05「正常一定要有輸出」）、`docs/reviews/`，以及 `tools/` 的評測紀錄。
+- v1.1：逐條對照外部報告引用的程式位置（第 0.2 節），另查了 `hint_test.ts:6816` 的來由、`practice_hint_requests.claimed_ai_count` 欄位、回合結果在 App 上怎麼顯示（只看分數變化，不顯示 `temperature.reason`），以及心法在面板上的顯示方式。沒有重跑外部報告的重播，因為沒收到附件。
 - 沒有呼叫任何付費模型，沒有讀正式資料庫或線上日誌，沒有部署。
