@@ -59,6 +59,7 @@ import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
 import {
   CIRCLE_OUTCOME_CODES,
   circleOutcomeCounts,
+  circleRegionOf,
   newCircleTimer,
 } from "./circle_timing.ts";
 import { CIRCLE_REPORT_REASONS } from "./circle_user_db_contract.ts";
@@ -7427,6 +7428,8 @@ const TIMING_KEYS = new Set([
   "fuseBlown",
   "background",
   "replyFill",
+  // Edge 執行的區域（載入優化 PR-9 第 0 步；經過 handler、`SB_REGION` 格式對才有）。
+  "region",
 ]);
 const BACKGROUND_TIMING_KEYS = new Set([
   "level",
@@ -11425,4 +11428,63 @@ Deno.test("背景工作裡寫警告也失敗時（#214 主審第 1 輪 P2）：�
     ["feed", 2],
     "工作照樣做完，計時那一行照樣記",
   );
+});
+
+Deno.test("計時 log（載入優化 PR-9 第 0 步）：經過 handler 時記 Edge 的區域（SB_REGION）；格式不對或沒設就不記。circleRegionOf 只收小寫英文、數字與連字號、最多 32 字", async () => {
+  for (const good of ["ap-northeast-1", "us-east-1", "a".repeat(32)]) {
+    assertEquals(circleRegionOf(good), good);
+  }
+  for (
+    const bad of [
+      undefined,
+      "",
+      "AP-NORTHEAST-1",
+      "ap_northeast_1",
+      "ap northeast",
+      " ap-northeast-1",
+      "ap-northeast-1\n",
+      "a".repeat(33),
+      "ap-northeast-1;x",
+      "https://example.test",
+      "東京",
+    ]
+  ) {
+    assertEquals(circleRegionOf(bad), null, JSON.stringify(bad));
+  }
+  const cases: Array<[string | undefined, string | undefined]> = [
+    ["ap-northeast-1", "ap-northeast-1"],
+    [undefined, undefined],
+    ["", undefined],
+    ["Tokyo Region", undefined],
+    ["https://example.test", undefined],
+  ];
+  for (const [value, expected] of cases) {
+    const label = JSON.stringify(value);
+    const fake = makeFake({
+      env: { MOMENT_CIRCLE_ENABLED: "true", SB_REGION: value },
+      drawEvents: [],
+    });
+    const { lines } = await withLogs(async () => {
+      for (
+        const body of [
+          { mode: "practice_circle_feed" },
+          { mode: "practice_circle_thread", postKey: "nope" },
+        ]
+      ) {
+        const response = await fake.handler(makeRequest(body));
+        await response.text();
+      }
+    });
+    const timings = eventsOf(lines, "practice_circle_timing");
+    assertEquals(timings.length, 2, label);
+    for (const timing of timings) {
+      assertTimingShape(timing, TIMING_KEYS, [
+        "user-1",
+        "user@example.com",
+        "test-token",
+      ], label);
+      assertEquals(timing.region, expected, label);
+      assertEquals("region" in timing, expected !== undefined, label);
+    }
+  }
 });

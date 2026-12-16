@@ -56,6 +56,7 @@ import {
 } from "./circle_feed_handler.ts";
 import { parseCircleGenerationConfig } from "./circle_generate.ts";
 import { CIRCLE_REPLY_GEN_ENV } from "./circle_reply_gen.ts";
+import { circleRegionOf } from "./circle_timing.ts";
 import { MOMENT_IMAGE_BUCKET } from "./moments_constants.ts";
 import {
   type AppliedHintDecision,
@@ -2846,6 +2847,8 @@ export function createPracticeChatHandler(
           isolateRequest,
           authMs,
           preMs: performance.now() - timingStartedAt,
+          // Edge 執行的區域（載入優化 PR-9 第 0 步）：格式不對或沒設就不記。
+          region: circleRegionOf(deps.getEnv("SB_REGION")),
         },
       });
       return jsonResponse(circleResult.body, circleResult.status);
