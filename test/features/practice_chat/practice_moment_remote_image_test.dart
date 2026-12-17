@@ -104,6 +104,53 @@ void main() {
       expect(find.byType(CachedNetworkImage), findsOneWidget);
     });
 
+    testWidgets(
+        'remote 圖依框寬解碼（載入優化 PR-11）：解碼寬＝框寬×裝置像素比、只給寬；手機與寬螢幕的框都不比 4:3 窄',
+        (tester) async {
+      addTearDown(tester.view.reset);
+      final post = PracticeMomentPost.fromJson(rawPost(imageUrl: validUrl))!;
+      // 手機（框照 4:3）與寬螢幕（高度夾到上限，框更寬）。
+      for (final (dpr, screenWidth) in [(3.0, 393.0), (2.0, 1024.0)]) {
+        tester.view.devicePixelRatio = dpr;
+        tester.view.physicalSize = Size(screenWidth * dpr, 852 * dpr);
+        await tester.pumpWidget(wrap(post));
+        final finder = find.byType(CachedNetworkImage);
+        final image = tester.widget<CachedNetworkImage>(finder);
+        final frame = tester.getSize(finder);
+        final where = '螢幕寬 $screenWidth、倍率 $dpr';
+        expect(image.memCacheWidth, (frame.width * dpr).round(), reason: where);
+        expect(image.memCacheHeight, isNull, reason: '$where：只給寬，不會變形');
+        // 生成配圖是 4:3：框不比 4:3 窄時，cover 貼滿的是寬，解成框寬不會被放大。
+        expect(
+          frame.width / frame.height,
+          greaterThanOrEqualTo(kMomentImageAspectRatio - 0.01),
+          reason: where,
+        );
+      }
+      expect(
+        tester.getSize(find.byType(CachedNetworkImage)).height,
+        kMomentImageMaxHeight,
+        reason: '寬螢幕：高度夾到上限，框比 4:3 寬',
+      );
+    });
+
+    testWidgets('解碼寬的邊界：寬度不是有限正數就解原尺寸；最小 64、最大 4096', (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 3;
+      late BuildContext context;
+      await tester.pumpWidget(Builder(builder: (c) {
+        context = c;
+        return const SizedBox.shrink();
+      }));
+      expect(momentNetworkImageCacheWidth(context, double.infinity), isNull);
+      expect(momentNetworkImageCacheWidth(context, double.nan), isNull);
+      expect(momentNetworkImageCacheWidth(context, 0), isNull);
+      expect(momentNetworkImageCacheWidth(context, -10), isNull);
+      expect(momentNetworkImageCacheWidth(context, 10), 64);
+      expect(momentNetworkImageCacheWidth(context, 237.6), 713);
+      expect(momentNetworkImageCacheWidth(context, 3000), 4096);
+    });
+
     testWidgets('純文字貼文零圖片 widget', (tester) async {
       final post = PracticeMomentPost.fromJson(rawPost())!;
       await tester.pumpWidget(wrap(post));

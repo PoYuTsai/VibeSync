@@ -1934,6 +1934,50 @@ void main() {
       expect(find.byKey(const ValueKey('circle-image-viewer')), findsOneWidget);
     });
 
+    testWidgets('爆文的梗圖依框寬解碼（載入優化 PR-11）：解碼寬＝框寬×裝置像素比、只給寬；點開大圖用原圖',
+        (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(393 * 3, 852 * 3);
+      await tester.pumpWidget(tile(_post(
+        imageId: 'viral_01',
+        imageUrl: viralUrl,
+      )));
+      final image = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      final frameWidth = tester
+          .getSize(find.descendant(
+            of: find.byType(CircleViralImage),
+            matching: find.byType(AspectRatio),
+          ))
+          .width;
+      expect(frameWidth, greaterThan(200), reason: '框是文字欄全寬');
+      expect(image.memCacheWidth, (frameWidth * 3).round());
+      expect(image.memCacheHeight, isNull, reason: '只給寬，高照原圖比例，不會變形');
+
+      // 看大圖可以放大到 3 倍：用原圖，不照列表的框寬解碼。
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showCircleImageViewer(context, viralUrl),
+            child: const Text('看大圖'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('看大圖'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final viewer = tester.widget<CachedNetworkImage>(
+        find.descendant(
+          of: find.byKey(const ValueKey('circle-image-viewer')),
+          matching: find.byType(CachedNetworkImage),
+        ),
+      );
+      expect(viewer.memCacheWidth, isNull);
+      expect(viewer.memCacheHeight, isNull);
+    });
+
     testWidgets('不是本 app 的圖片網址：整張不畫（降級成純文字）', (tester) async {
       await tester.pumpWidget(tile(_post(
         imageId: 'viral_01',

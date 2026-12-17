@@ -538,25 +538,30 @@ class CircleViralImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.of(context).disableAnimations;
-    return CachedNetworkImage(
-      key: const ValueKey('circle-viral-image'),
-      imageUrl: url,
-      fadeInDuration:
-          reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
-      fadeOutDuration: Duration.zero,
-      placeholder: (_, __) => _frame(
-        ColoredBox(color: AppColors.glassBorder.withValues(alpha: 0.35)),
-      ),
-      imageBuilder: (context, image) => Semantics(
-        button: true,
-        label: '點開看大圖',
-        child: GestureDetector(
-          key: const ValueKey('circle-viral-image-loaded'),
-          onTap: () => showCircleImageViewer(context, url),
-          child: _frame(Image(image: image, fit: BoxFit.contain)),
+    // 框是文字欄全寬：依框寬解碼，不解整張原圖；點開大圖仍用原圖（載入優化 PR-11）。
+    return LayoutBuilder(
+      builder: (context, constraints) => CachedNetworkImage(
+        key: const ValueKey('circle-viral-image'),
+        imageUrl: url,
+        memCacheWidth:
+            momentNetworkImageCacheWidth(context, constraints.maxWidth),
+        fadeInDuration:
+            reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
+        fadeOutDuration: Duration.zero,
+        placeholder: (_, __) => _frame(
+          ColoredBox(color: AppColors.glassBorder.withValues(alpha: 0.35)),
         ),
+        imageBuilder: (context, image) => Semantics(
+          button: true,
+          label: '點開看大圖',
+          child: GestureDetector(
+            key: const ValueKey('circle-viral-image-loaded'),
+            onTap: () => showCircleImageViewer(context, url),
+            child: _frame(Image(image: image, fit: BoxFit.contain)),
+          ),
+        ),
+        errorWidget: (_, __, ___) => const SizedBox.shrink(),
       ),
-      errorWidget: (_, __, ___) => const SizedBox.shrink(),
     );
   }
 
@@ -592,6 +597,7 @@ Future<void> showCircleImageViewer(BuildContext context, String url) {
                 child: InteractiveViewer(
                   minScale: 1,
                   maxScale: 3,
+                  // 看大圖要能放大到 3 倍：用原圖，不照列表的框寬解碼（載入優化 PR-11）。
                   child: CachedNetworkImage(
                     imageUrl: url,
                     fit: BoxFit.contain,
