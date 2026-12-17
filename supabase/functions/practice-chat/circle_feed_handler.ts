@@ -36,7 +36,8 @@
 // - 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：`MOMENT_CIRCLE_PARALLEL_READ_ENABLED`
 //   開著時，新版讀取的動態（正式開啟與純讀取先讀已經寫好的那一段）把能一起送的查詢一起送，依序的資料庫
 //   往返從 7 輪降到 4 輪；正式開啟有生成時，背景照這一頁補串，生活圈貼文照依序讀的時間點撈，是 5 輪
-//   （#226 主審第 1 輪 P1）。讀的查詢、結果與錯誤的判斷順序都跟依序讀一樣；背景重讀、舊流程與串詳情不變。
+//   （#226 主審第 1 輪 P1）。讀的查詢、結果與錯誤的判斷順序都跟依序讀一樣；多讀的那批串整批讀不到時，用
+//   這一頁的鍵重讀一次（依序讀的那一個查詢，#227）。背景重讀、舊流程與串詳情不變。
 import {
   CIRCLE_ACTIVITY_PAGE_SIZE,
   circleActivityItems,
@@ -2203,7 +2204,8 @@ async function feed(args: {
   );
   const byKey = new Map(window.map((p) => [p.candidate.key, p]));
   // 平行讀取：留言串不靠個人化排出的這一頁，照這最多 20 則（排序可能拿掉幾則，比這一頁多）跟個人化一起
-  // 讀，組裝時只取這一頁的。依序讀時排好這一頁才讀（`pageThreads`）。
+  // 讀，組裝時只取這一頁的；整批讀不到時用這一頁的鍵重讀（下面的 `threadsRetry`）。依序讀時排好這一頁
+  // 才讀（`pageThreads`）。
   const windowThreads = parallel
     ? timer.time(
       "threads",
@@ -2284,7 +2286,13 @@ async function feed(args: {
   // 平行讀取先讀好的按讚；null 是沒讀（依序讀、旗標關著、沒有鍵）或讀不到。
   let liked: ReadonlySet<string> | null = null;
   if (windowThreads) {
-    const { waves } = await windowThreads;
+    const windowRead = await windowThreads;
+    // 多讀的那批整批讀不到（#227 第 2 項）：可能只是被排序拿掉的那幾則出問題。用這一頁的鍵再讀一次，
+    // 跟依序讀同一個查詢；還是讀不到，就照依序讀的做法當成還沒有串。
+    const { waves } = windowRead.complete ? windowRead : await timer.time(
+      "threadsRetry",
+      () => threadsFor(deps.supabase, page.map((p) => p.candidate.key)),
+    );
     // 按讚要讀的鍵（貼文與串預覽的留言）只看留言串與分支、不看串的狀態：先照組裝的規則排出來，跟串的
     // 狀態一起讀。依序讀時組裝完才讀（`markLiked`）。
     const draft = page.map((p) =>

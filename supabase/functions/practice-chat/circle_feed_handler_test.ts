@@ -7461,8 +7461,10 @@ const TIMING_SEGMENTS = new Set([
   "personal",
   "threadFill",
   "threads",
-  // 平行讀取（載入優化 PR-9）：串的狀態跟按讚一起讀，另記一段。
+  // 平行讀取（載入優化 PR-9）：串的狀態跟按讚一起讀，另記一段。多讀的那批串整批讀不到時，用這一頁重讀
+  // 也另記一段（#227）。
   "threadStates",
+  "threadsRetry",
   "likes",
   "assemble",
   "findPost",
@@ -11492,15 +11494,29 @@ function sortedJson(values: readonly unknown[]): string[] {
   return values.map((value) => JSON.stringify(value)).sort();
 }
 
-/** 新版讀取的動態讀一次：回應、查詢、讀的表、計時那一行與計時以外的 log。 */
+/**
+ * 新版讀取的動態讀一次：回應、查詢、讀的表、計時那一行與計時以外的 log。`wrap` 先改假的資料庫（例如讓某個
+ * 查詢回錯誤，#227）。
+ */
 async function readFeedV2(
   mode: "practice_circle_feed" | "practice_circle_feed_read",
   body: Row,
   options: FakeOptions,
   overrides: Partial<CircleHandlerDeps>,
+  wrap?: (supabase: CircleHandlerSupabase) => void,
 ) {
   const { result, lines } = await withLogs(() =>
-    call(mode, { ...body, readVersion: 2 }, options, overrides)
+    call(
+      mode,
+      { ...body, readVersion: 2 },
+      options,
+      wrap
+        ? (supabase) => {
+          wrap(supabase);
+          return overrides;
+        }
+        : overrides,
+    )
   );
   const events = lines.map((line) => JSON.parse(line) as Row);
   return {
@@ -11510,11 +11526,12 @@ async function readFeedV2(
   };
 }
 
-/** 同一份資料依序讀、平行讀取各讀一次；正式開啟與純讀取都讀。 */
+/** 同一份資料依序讀、平行讀取各讀一次；正式開啟與純讀取都讀。`wrap` 同 `readFeedV2`。 */
 async function readSequentialAndParallel(
   body: Row,
   options: FakeOptions,
   overrides: Partial<CircleHandlerDeps> = {},
+  wrap?: (supabase: CircleHandlerSupabase) => void,
 ) {
   const runs = [];
   for (
@@ -11525,11 +11542,11 @@ async function readSequentialAndParallel(
       sequential: await readFeedV2(mode, body, options, {
         ...overrides,
         ...FAST,
-      }),
+      }, wrap),
       parallel: await readFeedV2(mode, body, options, {
         ...overrides,
         ...PARALLEL,
-      }),
+      }, wrap),
     });
   }
   return runs;
@@ -11581,14 +11598,19 @@ function assertSameAsSequential(
     }
     const sequentialThreads = threadReadKeys(sequential.calls);
     const parallelThreads = threadReadKeys(parallel.calls);
+    // 多讀的那批整批讀不到時，用這一頁的鍵重讀一次（#227 第 2 項）：跟依序讀同一個查詢。
+    const retried = "threadsRetry" in (parallel.timing[0]?.ms as Row ?? {});
     assertEquals(
       parallelThreads.length,
-      sequentialThreads.length,
-      `${where}：留言串讀一樣多次`,
+      sequentialThreads.length + (retried ? 1 : 0),
+      `${where}：留言串讀一樣多次（重讀另算）`,
     );
     for (const [i, keys] of sequentialThreads.entries()) {
       for (const key of keys) {
         assert(parallelThreads[i].includes(key), `${where}：${key} 的串有讀`);
+      }
+      if (retried) {
+        assertEquals(parallelThreads[i + 1], keys, `${where}：重讀這一頁的鍵`);
       }
     }
     assertEquals(
@@ -12366,6 +12388,89 @@ Deno.test("平行讀取（#226 主審第 1 輪 P1）：只有這一頁不會拿�
     });
     assertEquals(result.sent, early, label);
     assertEquals(result.status, 200, label);
+  }
+});
+
+// ── 開開關之前（#227）：多讀的那批串整批讀不到時重讀、讀到一半有寫入時的新鮮度 ─────────────────────
+
+/**
+ * 讀留言串時，鍵符合 `poisoned` 的那一次回錯誤（#227 第 2 項，主審第 1 輪的故障注入）。照樣經過假的
+ * 資料庫，查詢照樣記下來。
+ */
+function failingThreads(
+  poisoned: (keys: readonly string[]) => boolean,
+): (supabase: CircleHandlerSupabase) => void {
+  return (supabase) => {
+    const rpc = supabase.rpc.bind(supabase);
+    (supabase as unknown as { rpc: unknown }).rpc = (
+      name: string,
+      params: Row,
+    ) => {
+      const reply = rpc(name, params);
+      return name === "list_practice_circle_threads" &&
+          poisoned(params.p_post_keys as string[])
+        ? Promise.resolve(reply).then(() => ({
+          data: null,
+          error: { message: "boom" },
+        }))
+        : reply;
+    };
+  };
+}
+
+Deno.test("平行讀取（#227 第 2 項）：多讀的那批留言串整批讀不到時，用這一頁的鍵再讀一次。只有被排序拿掉的貼文讀不到時（主審第 1 輪的故障注入），這一頁的留言照樣在、回應跟依序讀逐欄一樣；整個讀不到時兩邊都當成還沒有串。重讀的就是依序讀那一個查詢、只多一次，計時多 threadsRetry", async () => {
+  const { options, overrides } = pacedFixture("even");
+  const plain = await readSequentialAndParallel({}, options, overrides);
+  assertSameAsSequential(plain, "都讀得到");
+  const pageKeys = new Set(
+    plain[0].sequential.json.items.map((i: Row) => String(i.key)),
+  );
+  const windowKeys = threadReadKeys(plain[0].parallel.calls)[0];
+  const dropped = windowKeys.filter((key) => !pageKeys.has(key));
+  assert(dropped.length > 0, "排序拿掉了幾則：多讀的那批比這一頁多");
+  assert(
+    plain[0].sequential.json.items.some((i: Row) =>
+      (i.thread as { preview: unknown[] }).preview.length > 0
+    ),
+    "這一頁有留言（讀不到時才看得出差別）",
+  );
+  for (const { mode, parallel } of plain) {
+    assert(!("threadsRetry" in (parallel.timing[0].ms as Row)), mode);
+  }
+  const cases: Array<[string, (keys: readonly string[]) => boolean]> = [
+    [
+      "只有被排序拿掉的貼文讀不到",
+      (keys) => keys.some((key) => dropped.includes(key)),
+    ],
+    ["整個讀不到", () => true],
+  ];
+  for (const [label, poisoned] of cases) {
+    const runs = await readSequentialAndParallel(
+      {},
+      options,
+      overrides,
+      failingThreads(poisoned),
+    );
+    assertSameAsSequential(runs, label);
+    for (const [i, { mode, sequential, parallel }] of runs.entries()) {
+      const where = `${label}（${mode}）`;
+      assert(
+        "threadsRetry" in (parallel.timing[0].ms as Row),
+        `${where}：有重讀`,
+      );
+      assertEquals(
+        threadReadKeys(parallel.calls),
+        [windowKeys, ...threadReadKeys(sequential.calls)],
+        `${where}：先讀多的那批，讀不到再用這一頁的鍵讀一次`,
+      );
+      if (label === "只有被排序拿掉的貼文讀不到") {
+        assertEquals(
+          parallel.json,
+          plain[i].sequential.json,
+          `${where}：這一頁的留言都在，跟都讀得到時一樣`,
+        );
+      }
+    }
   }
 });
 
