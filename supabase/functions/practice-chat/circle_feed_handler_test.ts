@@ -12474,6 +12474,157 @@ Deno.test("平行讀取（#227 第 2 項）：多讀的那批留言串整批讀�
   }
 });
 
+/**
+ * 讀到一半有寫入（#227 第 1 項）：`stallKey` 那個查詢送出之後卡住，這時另一個請求寫進去（`write` 改
+ * `options` 裡的資料），再放行。回傳這一次的回應，以及寫完之後再讀一次的回應。
+ */
+async function readAcrossWrite(
+  mode: "practice_circle_feed" | "practice_circle_feed_read",
+  options: FakeOptions,
+  overrides: Partial<CircleHandlerDeps>,
+  stallKey: "branchStall" | "threadStatesStall" | "drawsStall",
+  write: (options: FakeOptions) => void,
+) {
+  const { stall, release } = heldStall();
+  const { result } = await withLogs(async () => {
+    const reading = call(
+      mode,
+      { readVersion: 2 },
+      { ...options, [stallKey]: stall },
+      overrides,
+    );
+    await settle();
+    write(options);
+    release();
+    const during = await reading;
+    const next = await call(mode, { readVersion: 2 }, options, overrides);
+    return { during, next };
+  });
+  return result;
+}
+
+Deno.test("平行讀取（#227 第 1 項）：讀到一半另一個請求寫進去——寫進留言（讀你的分支時）、同一個帳號按讚（讀串的狀態時）、補進一則新貼文（抽卡紀錄還沒回時；只有純讀取與全域生成關著的正式開啟會提早撈）。依序讀這一次就讀得到；平行讀取這一次讀不到，回的是寫入之前的樣子（跟寫入之前依序讀的回應逐欄一樣，不報錯），下一次讀取就跟上", async () => {
+  const waiting = waitingFixture().threadStates!.find((r) =>
+    r.status === "generating"
+  )!;
+  const waitingKey = String(waiting.post_key);
+  const newcomer =
+    CIRCLE_PASSERSBY.find((p) =>
+      !BASIC.circlePosts!.some((r) => r.author_id === p.id)
+    )!.id;
+  const liking = { ...LIKES_ON, ...REPLIES_ON };
+  const notLiked = await readFeedV2(
+    "practice_circle_feed",
+    {},
+    waitingFixture(),
+    { ...liking, ...FAST },
+  );
+  const likeKey = String(
+    notLiked.json.items.find((i: Row) => i.likedByMe === false).key,
+  );
+  const cases: Array<{
+    label: string;
+    fixture: () => FakeOptions;
+    write: (options: FakeOptions) => void;
+    stallKey: "branchStall" | "threadStatesStall" | "drawsStall";
+    overrides: Partial<CircleHandlerDeps>;
+  }> = [
+    {
+      label: "讀你的分支時，另一個請求寫進第一波留言（主審第 1 輪的例子一）",
+      fixture: () => {
+        const options = waitingFixture();
+        return {
+          ...options,
+          threads: [...(options.threads ?? [])],
+          threadStates: options.threadStates!.map((r) => ({ ...r })),
+        };
+      },
+      write: (options) => {
+        options.threads!.push(threadRow(waitingKey, 0, COMMENTS));
+        options.threadStates!.find((r) => r.post_key === waitingKey)!.status =
+          "ready";
+      },
+      stallKey: "branchStall",
+      overrides: liking,
+    },
+    {
+      label: "讀串的狀態時，同一個帳號按讚（例子二）",
+      fixture: () => waitingFixture(),
+      write: (options) => {
+        options.likedKeys!.push(likeKey);
+      },
+      stallKey: "threadStatesStall",
+      overrides: liking,
+    },
+    {
+      label: "抽卡紀錄還沒回時，另一個請求補進一則新貼文（主審第 2 輪）",
+      fixture: () => ({ ...BASIC, circlePosts: [...BASIC.circlePosts!] }),
+      write: (options) => {
+        options.circlePosts!.push(
+          circleRow({ author: newcomer, hour: 23, topic: "D12" }),
+        );
+      },
+      stallKey: "drawsStall",
+      overrides: {},
+    },
+  ];
+  for (const { label, fixture, write, stallKey, overrides } of cases) {
+    for (
+      const mode of [
+        "practice_circle_feed",
+        "practice_circle_feed_read",
+      ] as const
+    ) {
+      const where = `${label}（${mode}）`;
+      const before = await readFeedV2(mode, {}, fixture(), {
+        ...overrides,
+        ...FAST,
+      });
+      const written = fixture();
+      write(written);
+      const after = await readFeedV2(mode, {}, written, {
+        ...overrides,
+        ...FAST,
+      });
+      assertEquals([before.status, after.status], [200, 200], where);
+      assert(
+        JSON.stringify(after.json) !== JSON.stringify(before.json),
+        `${where}：寫入之後回應不一樣（看得出讀到沒有）`,
+      );
+      const sequential = await readAcrossWrite(
+        mode,
+        fixture(),
+        { ...overrides, ...FAST },
+        stallKey,
+        write,
+      );
+      assertEquals(
+        sequential.during.json,
+        after.json,
+        `${where}：依序讀這一次就讀得到`,
+      );
+      const parallel = await readAcrossWrite(
+        mode,
+        fixture(),
+        { ...overrides, ...PARALLEL },
+        stallKey,
+        write,
+      );
+      assertEquals(parallel.during.status, 200, where);
+      assertEquals(
+        parallel.during.json,
+        before.json,
+        `${where}：平行讀取這一次讀不到，回寫入之前的樣子`,
+      );
+      assertEquals(
+        parallel.next.json,
+        after.json,
+        `${where}：下一次讀取就跟上`,
+      );
+    }
+  }
+});
+
 Deno.test('handler（載入優化 PR-9）：平行讀取只看 MOMENT_CIRCLE_PARALLEL_READ_ENABLED（"true" 所有人、"test" 只有測試帳號，其他值都是關）；開著時新版讀取的動態記 parallelRead、回應跟關著時一樣（這個假資料庫沒有生活圈貼文，有內容的逐欄比對在前面幾則）', async () => {
   const cases: Array<
     [string | undefined, { id: string; email: string }, boolean]
