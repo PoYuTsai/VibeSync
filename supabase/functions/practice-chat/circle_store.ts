@@ -46,13 +46,23 @@ function firstRow(data: unknown): Row | null {
   return rowsOf(data)[0] ?? null;
 }
 
+/** supabase-js 的查詢可以接 AbortSignal（`.abortSignal()`）；測試的假 client 可能沒有。 */
+type AbortableQuery = PromiseLike<CircleRpcResult> & {
+  abortSignal?: (signal: AbortSignal) => PromiseLike<CircleRpcResult>;
+};
+
 async function call(
   supabase: CircleSupabaseClient,
   fn: string,
   params: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<CircleRpcResult> {
   try {
-    return await supabase.rpc(fn, params);
+    const query = supabase.rpc(fn, params) as AbortableQuery;
+    // 給了 signal 就接上：呼叫端的期限到了會真的取消這個請求（#228 主審第 1 輪 P1）。
+    return await (signal && typeof query.abortSignal === "function"
+      ? query.abortSignal(signal)
+      : query);
   } catch (e) {
     return {
       data: null,
@@ -338,16 +348,20 @@ export interface CircleThreadWave {
   comments: CircleStoredComment[];
 }
 
-/** 已經 ready 的各波留言，依貼文分組、波次由小到大。讀不到回 null。 */
+/**
+ * 已經 ready 的各波留言，依貼文分組、波次由小到大。讀不到回 null。給了 `signal` 就接到查詢上，取消時
+ * 停下來（平行讀取重讀這一頁有期限，#228 主審第 1 輪 P1）。
+ */
 export async function listCircleThreads(
   supabase: CircleSupabaseClient,
   postKeys: readonly string[],
+  opts: { signal?: AbortSignal } = {},
 ): Promise<Map<string, CircleThreadWave[]> | null> {
   if (postKeys.length === 0) return new Map();
   if (postKeys.length > CIRCLE_LIST_THREADS_MAX_KEYS) return null;
   const result = await call(supabase, "list_practice_circle_threads", {
     p_post_keys: [...postKeys],
-  });
+  }, opts.signal);
   if (result.error) return null;
   const threads = new Map<string, CircleThreadWave[]>();
   for (const row of rowsOf(result.data)) {

@@ -12475,6 +12475,170 @@ Deno.test("平行讀取（#227 第 2 項）：多讀的那批留言串整批讀�
 });
 
 /**
+ * 讀留言串：第一次（多讀的那批）回錯誤，第二次（重讀這一頁）照 `kind` 卡住（#228 主審第 1 輪 P1）。照樣經過
+ * 假的資料庫，查詢照樣記下來。
+ * - `abortable`：一直不回；接上取消（`.abortSignal()`，同 supabase-js）時，取消就回錯誤並記下 `aborted`。
+ * - `ignoresAbort`：一直不回，接上取消也不理。
+ * - `rejectsLate`：不理取消，過了 `lateMs` 才拒絕（丟例外）；`late` 在拒絕之後完成。
+ *
+ * 第三次起直接回錯誤，不卡住測試：有沒有第三次看查詢的次數。
+ */
+function stalledRetry(
+  kind: "abortable" | "ignoresAbort" | "rejectsLate",
+  lateMs: number,
+) {
+  const state = { signalled: false, aborted: false, late: Promise.resolve() };
+  const wrap = (supabase: CircleHandlerSupabase) => {
+    const rpc = supabase.rpc.bind(supabase);
+    let reads = 0;
+    (supabase as unknown as { rpc: unknown }).rpc = (
+      name: string,
+      params: Row,
+    ) => {
+      const reply = rpc(name, params);
+      if (name !== "list_practice_circle_threads") return reply;
+      reads++;
+      if (reads !== 2) {
+        return Promise.resolve(reply).then(() => ({
+          data: null,
+          error: { message: "boom" },
+        }));
+      }
+      let answer!: (value: StallReply) => void;
+      let fail!: (error: Error) => void;
+      const pending = new Promise<StallReply>((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      });
+      if (kind === "rejectsLate") {
+        state.late = new Promise<void>((done) =>
+          setTimeout(() => {
+            fail(new Error("late boom"));
+            done();
+          }, lateMs)
+        );
+      }
+      const query = {
+        then: pending.then.bind(pending),
+        abortSignal(signal: AbortSignal) {
+          state.signalled = true;
+          if (kind === "abortable") {
+            signal.addEventListener("abort", () => {
+              state.aborted = true;
+              answer({ data: null, error: { message: "AbortError" } });
+            });
+          }
+          return query;
+        },
+      };
+      return query;
+    };
+  };
+  return { wrap, state };
+}
+
+/** 在 `ms` 內等到就回它的值，等不到回 "hung"（卡住的請求不拖住測試）；計時器一定清掉。 */
+async function withinMs<T>(work: Promise<T>, ms: number): Promise<T | "hung"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<"hung">((resolve) => {
+        timer = setTimeout(() => resolve("hung"), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+Deno.test("平行讀取（#228 主審第 1 輪 P1）：重讀這一頁的留言串有期限。第二次查詢一直不回（會理取消）、不理取消、過了期限才拒絕，正式開啟與純讀取都如期回應：跟依序讀讀不到串時逐欄一樣，留言串只讀兩次（沒有第三次），記一筆 practice_circle_threads_retry_timeout、計時有 threadsRetry，沒有沒人接的 rejection；會理取消的那一種真的被取消", async () => {
+  const { options, overrides } = pacedFixture("even");
+  const deadlineMs = 30;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (event: PromiseRejectionEvent) => {
+    unhandled.push(event.reason);
+    event.preventDefault();
+  };
+  globalThis.addEventListener("unhandledrejection", onUnhandled);
+  try {
+    for (
+      const mode of [
+        "practice_circle_feed",
+        "practice_circle_feed_read",
+      ] as const
+    ) {
+      // 依序讀、留言串讀不到：照讀不到回，串當成還沒有。
+      const unreadable = await readFeedV2(mode, {}, options, {
+        ...overrides,
+        ...FAST,
+      }, failingThreads(() => true));
+      assertEquals(unreadable.status, 200, mode);
+      const [pageKeys, ...rest] = threadReadKeys(unreadable.calls);
+      assertEquals(rest, [], `${mode}：依序讀只讀一次`);
+      for (
+        const kind of ["abortable", "ignoresAbort", "rejectsLate"] as const
+      ) {
+        const where = `${kind}（${mode}）`;
+        const { wrap, state } = stalledRetry(kind, deadlineMs * 3);
+        const started = performance.now();
+        const run = await withinMs(
+          readFeedV2(mode, {}, options, {
+            ...overrides,
+            ...PARALLEL,
+            threadsRetryDeadlineMs: deadlineMs,
+          }, wrap),
+          2_000,
+        );
+        assert(run !== "hung", `${where}：第二次查詢不回，也照樣回應`);
+        assert(performance.now() - started < 1_000, `${where}：如期回應`);
+        assertEquals(run.status, 200, where);
+        assertEquals(
+          run.json,
+          unreadable.json,
+          `${where}：跟依序讀讀不到串時一樣`,
+        );
+        const reads = threadReadKeys(run.calls);
+        assertEquals(
+          reads.length,
+          2,
+          `${where}：多讀的那批一次、重讀一次，沒有第三次`,
+        );
+        assertEquals(reads[1], pageKeys, `${where}：重讀這一頁的鍵`);
+        assert("threadsRetry" in (run.timing[0].ms as Row), where);
+        const timeout = "practice_circle_threads_retry_timeout";
+        assertEquals(
+          run.logs.filter((l) => l.event === timeout),
+          [{
+            level: "warn",
+            event: timeout,
+            keys: pageKeys.length,
+            deadlineMs,
+          }],
+          `${where}：記一筆`,
+        );
+        assertEquals(
+          sortedJson(run.logs.filter((l) => l.event !== timeout)),
+          sortedJson(unreadable.logs),
+          `${where}：其他 log 一樣`,
+        );
+        assert(state.signalled, `${where}：取消有接到查詢上`);
+        assertEquals(
+          state.aborted,
+          kind === "abortable",
+          `${where}：會理取消的真的取消`,
+        );
+        await state.late;
+      }
+    }
+    await settle();
+    assertEquals(unhandled, [], "沒有沒人接的 rejection");
+  } finally {
+    globalThis.removeEventListener("unhandledrejection", onUnhandled);
+  }
+});
+
+/**
  * 讀到一半有寫入（#227 第 1 項）：`stallKey` 那個查詢送出之後卡住，這時另一個請求寫進去（`write` 改
  * `options` 裡的資料），再放行。回傳這一次的回應，以及寫完之後再讀一次的回應。
  */

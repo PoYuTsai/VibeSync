@@ -37,8 +37,8 @@
 //   開著時，新版讀取的動態（正式開啟與純讀取先讀已經寫好的那一段）把能一起送的查詢一起送，依序的資料庫
 //   往返從 7 輪降到 4 輪；正式開啟有生成時，背景照這一頁補串，生活圈貼文照依序讀的時間點撈，是 5 輪
 //   （#226 主審第 1 輪 P1）。讀的查詢、結果與錯誤的判斷順序都跟依序讀一樣；多讀的那批串整批讀不到時，用
-//   這一頁的鍵重讀一次（依序讀的那一個查詢，#227）。讀到一半才寫進去的資料，這一次可能讀不到、下一次就讀
-//   得到（可接受的新鮮度見開啟手冊）。背景重讀、舊流程與串詳情不變。
+//   這一頁的鍵重讀一次（依序讀的那一個查詢，有期限；#227、#228 主審第 1 輪 P1）。讀到一半才寫進去的資料，
+//   這一次可能讀不到、下一次就讀得到（可接受的新鮮度見開啟手冊）。背景重讀、舊流程與串詳情不變。
 import {
   CIRCLE_ACTIVITY_PAGE_SIZE,
   circleActivityItems,
@@ -262,6 +262,12 @@ export const CIRCLE_MUTE_READ_DEADLINE_MS = 1_500;
  */
 export const CIRCLE_PERSONAL_READ_DEADLINE_MS = 1_500;
 /**
+ * 平行讀取重讀這一頁留言串的期限（#228 主審第 1 輪 P1）：多讀的那批整批讀不到、用這一頁的鍵重讀時，查詢
+ * 變慢或連線停住，過了就取消、記一筆、照讀不到回（串當成還沒有），不讓整頁一直等。同讀讚、靜音名單與
+ * 個人化的期限。第一次讀留言串（依序讀與平行讀都是）沒有期限，同 main。
+ */
+export const CIRCLE_THREADS_RETRY_DEADLINE_MS = 1_500;
+/**
  * 背景重讀這一頁的整體期限（#219 第 2 項主審第 1 輪 P1）：重讀裡抽卡紀錄、她的貼文與生活圈貼文的查詢
  * 自己沒有期限，卡住時兩段補串都會一直等。過了就取消還沒完成的查詢、記一筆，兩段照原本那一頁補（同
  * main）。正常一次重讀遠低於這個數；有期限的那幾項（靜音、互動、分支與話題）各自最多 1.5 秒。
@@ -347,6 +353,7 @@ export interface CircleHandlerDeps {
   muteReadDeadlineMs?: number;
   personalReadDeadlineMs?: number;
   rereadDeadlineMs?: number;
+  threadsRetryDeadlineMs?: number;
 }
 
 export interface CircleHandlerResult {
@@ -775,11 +782,12 @@ function chunksOf<T>(items: readonly T[], size: number): T[][] {
 async function threadsFor(
   supabase: CircleHandlerSupabase,
   keys: readonly string[],
+  signal?: AbortSignal,
 ): Promise<{ waves: Map<string, CircleThreadWave[]>; complete: boolean }> {
   const waves = new Map<string, CircleThreadWave[]>();
   const results = await Promise.all(
     chunksOf(keys, CIRCLE_LIST_THREADS_MAX_KEYS).map((chunk) =>
-      listCircleThreads(supabase, chunk)
+      listCircleThreads(supabase, chunk, { signal })
     ),
   );
   let complete = true;
@@ -791,6 +799,30 @@ async function threadsFor(
     for (const [key, list] of chunk) waves.set(key, list);
   }
   return { waves, complete };
+}
+
+/**
+ * 平行讀取時多讀的那批留言串整批讀不到（#227 第 2 項）：用這一頁的鍵重讀一次，就是依序讀的那一個查詢。
+ * 有期限（`CIRCLE_THREADS_RETRY_DEADLINE_MS`，#228 主審第 1 輪 P1）：過了就取消查詢、記一筆、照讀不到回
+ * （串當成還沒有），底層不理取消也不再等。只重讀這一次。
+ */
+async function retryPageThreads(
+  deps: CircleHandlerDeps,
+  page: readonly FeedPost[],
+): Promise<Map<string, CircleThreadWave[]>> {
+  const deadlineMs = deps.threadsRetryDeadlineMs ??
+    CIRCLE_THREADS_RETRY_DEADLINE_MS;
+  const read = await readWithin(
+    deadlineMs,
+    (signal) =>
+      threadsFor(deps.supabase, page.map((p) => p.candidate.key), signal),
+  );
+  if (read !== "timeout") return read.waves;
+  logWarn("practice_circle_threads_retry_timeout", {
+    keys: page.length,
+    deadlineMs,
+  });
+  return new Map();
 }
 
 interface PageThreads {
@@ -1221,6 +1253,8 @@ function readDepsOf(
     personalReadDeadlineMs: deps.personalReadDeadlineMs,
     // 重讀的期限由排背景的那一份依賴決定（`rereadThreadTargets`），讀的路上用不到。
     rereadDeadlineMs: undefined,
+    // 平行讀取重讀這一頁留言串的期限：只有讀的路上用得到（#228 主審第 1 輪 P1）。
+    threadsRetryDeadlineMs: deps.threadsRetryDeadlineMs,
   };
   return read;
 }
@@ -2289,11 +2323,11 @@ async function feed(args: {
   if (windowThreads) {
     const windowRead = await windowThreads;
     // 多讀的那批整批讀不到（#227 第 2 項）：可能只是被排序拿掉的那幾則出問題。用這一頁的鍵再讀一次，
-    // 跟依序讀同一個查詢；還是讀不到，就照依序讀的做法當成還沒有串。
-    const { waves } = windowRead.complete ? windowRead : await timer.time(
-      "threadsRetry",
-      () => threadsFor(deps.supabase, page.map((p) => p.candidate.key)),
-    );
+    // 跟依序讀同一個查詢，有期限（#228 主審第 1 輪 P1）；還是讀不到或過了期限，就照依序讀的做法當成
+    // 還沒有串。
+    const waves = windowRead.complete
+      ? windowRead.waves
+      : await timer.time("threadsRetry", () => retryPageThreads(deps, page));
     // 按讚要讀的鍵（貼文與串預覽的留言）只看留言串與分支、不看串的狀態：先照組裝的規則排出來，跟串的
     // 狀態一起讀。依序讀時組裝完才讀（`markLiked`）。
     const draft = page.map((p) =>
