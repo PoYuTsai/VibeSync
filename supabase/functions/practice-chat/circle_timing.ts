@@ -14,6 +14,9 @@
 //   （不在白名單上的代碼一律記成 `other`）。
 // - 平行跑的段各自計時，不能直接相加；`totalMs` 才是整個請求在生活圈裡的時間。isolate 啟動
 //   （載入模組）的時間發生在第一個請求進來之前，不在這些數字裡。
+// - 首頁載入優化規格 v2 第 4.3 節（載入優化 PR-9）：每一行多記 Edge 執行的區域（`region`，環境變數
+//   `SB_REGION`，固定的區域代碼，格式不對就不記）；新版讀取的動態走平行讀取時記 `parallelRead: true`，
+//   這時 `threads` 只有讀留言串，串的狀態另記 `threadStates`（跟按讚一起讀）。
 import type { CircleGenerationReport } from "./circle_generate.ts";
 import { logInfo, logWarn } from "./logger.ts";
 
@@ -25,6 +28,21 @@ export interface CircleRequestTiming {
   authMs: number;
   /** 從收到請求到進生活圈的毫秒（含身分驗證與讀 body）。 */
   preMs: number;
+  /**
+   * Edge 執行的區域（`SB_REGION`，載入優化 PR-9）：先過 `circleRegionOf`，格式不對或沒設是 null，
+   * 不記。
+   */
+  region?: string | null;
+}
+
+/**
+ * Edge 的區域代碼（`SB_REGION`，例如 `ap-northeast-1`）：只收小寫英文、數字與連字號、最多 32 字，
+ * 其他（含沒設、空字串）回 null，不記進 log。
+ */
+export function circleRegionOf(value: string | undefined): string | null {
+  return typeof value === "string" && /^[a-z0-9-]{1,32}$/.test(value)
+    ? value
+    : null;
 }
 
 /** 記得到的段名：都是這裡固定的字。 */
@@ -35,11 +53,13 @@ export type CircleTimingSegment =
   | "userState"
   | "interactions"
   | "phase1"
-  // 動態之後依序：撈候選、個人化、請求內補串、讀串、組裝、按讚。
+  // 動態之後依序：撈候選、個人化、請求內補串、讀串、組裝、按讚。平行讀取（PR-9）時讀串跟個人化一起讀，
+  // 串的狀態（`threadStates`）跟按讚一起讀；純讀取與沒有生成的正式開啟撈候選也跟第一段一起開始。
   | "candidates"
   | "personal"
   | "threadFill"
   | "threads"
+  | "threadStates"
   | "assemble"
   | "likes"
   // 串詳情：找貼文、（請求內補串）、一起讀的串、分支、使用者狀態、方案，與整段。
@@ -80,6 +100,8 @@ export interface CircleTimingNote {
   readVersion?: 2;
   /** 回應帶的補查等待（毫秒）；沒帶就沒有這個欄位。 */
   refreshAfterMs?: number;
+  /** 新版讀取的動態走了平行讀取（載入優化 PR-9）；依序讀沒有這個欄位。 */
+  parallelRead?: true;
 }
 
 export interface CircleTimer {
@@ -276,6 +298,9 @@ export function logCircleTiming(opts: {
           cold: timing.isolateRequest === 1,
           authMs: wholeMs(timing.authMs),
           preMs: wholeMs(timing.preMs),
+          ...(typeof timing.region === "string"
+            ? { region: timing.region }
+            : {}),
         }
         : {}),
       ...(totalMs !== null ? { totalMs } : {}),

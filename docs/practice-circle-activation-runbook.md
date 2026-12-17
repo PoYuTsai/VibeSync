@@ -186,6 +186,30 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --projec
 - `practice_circle_background_unavailable`、`practice_circle_background_schedule_failed`：排不進背景，這一次沒有補（不會退回請求內同步做）；一直出現就先關掉開關。`practice_circle_background_step_failed`：背景某一步出錯（帶是哪一步），其他步照做。`practice_circle_reread_timeout`：重讀過了期限（帶 `deadlineMs`），取消了還沒完成的查詢，兩段照回應的那一頁補；一直出現就是資料庫的讀取變慢了；要停掉載入加速見第 6 節。
 - 打開之後，確認她新補的貼文配圖照樣補上：配圖與清理現在是背景工作裡再排的背景工作，離線測試驗不到它們會不會跑完（logs 裡排了幾張看 `practice_moment_image_jobs`，畫好寫進去看 `practice_moment_image_committed`；或直接看她的新貼文有沒有圖）。
 
+### 載入加速：平行讀取（載入優化 PR-9 合併之後才有）
+
+開關是 `MOMENT_CIRCLE_PARALLEL_READ_ENABLED`（`docs/plans/2026-12-16-practice-circle-feed-first-page-speed-spec.md` 第 4.3 節的 S1）。值跟上面一樣：`test` 只開測試帳號，`true` 開給所有人，其他值（含沒設）都是關。它只管帶 `readVersion: 2` 的動態（正式開啟與 `practice_circle_feed_read`）在回應之前讀現成內容的那一段，所以 `MOMENT_CIRCLE_FAST_READ_ENABLED` 也要開著才有作用。
+
+開著時，伺服器把不用等前一個結果的查詢一起送：留言串跟個人化（你的分支、互動話題）一起讀；串的狀態跟按讚一起讀。只有這一頁不會拿去排生成時（`practice_circle_feed_read`，或全域生成關著的正式開啟），生活圈貼文也跟抽卡紀錄、她的貼文、靜音名單一起撈。依序的資料庫往返：全域生成開著的正式開啟從 7 輪變 5 輪，純讀取從 7 輪變 4 輪，都要再加身分驗證那一輪。正式開啟之後，背景會照這一頁補串（會叫模型），所以生活圈貼文照依序讀的時間點撈，背景補的串才跟關著時一樣（#226 主審第 1 輪 P1）。
+
+- 讀取途中沒有別的寫入時，回應跟關著時逐欄一樣。讀到一半剛好有寫入時（例如別的請求寫進留言、同一個帳號按讚），平行讀的某一段可能比依序讀早一點讀到：串還是 `pending`，或按讚晚一步才出現，下一次讀取就跟上。這部分的測試與可接受的新鮮度，開開關之前補（#227）。
+- 讀不到、過了期限的結果與錯誤的先後一樣：抽卡紀錄、她的貼文或靜音名單讀不到時，照樣先回 `practice_circle_failed`。有先撈生活圈貼文的話，直接取消，不等它。
+- 代價是多讀一點：留言串照排序前那最多 20 則讀，因為排序可能拿掉幾則有條件領域的貼文。有先撈生活圈貼文時，第一段讀不到、或用被靜音的話題篩選，這個查詢已經送出，再取消。
+- 背景重讀、舊流程（沒帶版本）、串詳情、個人頁與活動頁都不看這個開關。
+
+**目前狀態：** 還沒設，是關著的。開之前先做完 #227 列的項目：讀到一半有寫入時的新鮮度，以及多讀的那批留言串整批失敗時的重試。之後建議先量再開：
+
+1. 先在關著時看 `practice_circle_timing` 的 `region` 與各段毫秒（規格第 3 節的第 0 步）。
+2. 設成 `test`，用測試帳號開幾次動態，對照同一類請求（同樣是 `cold: true` 或 `false`）的 `totalMs`：
+
+   ```
+   npx.cmd --yes supabase secrets set MOMENT_CIRCLE_PARALLEL_READ_ENABLED=test --project-ref fcmwrmwdoqiqdnbisdpg
+   ```
+
+3. 沒有變慢、也沒有多出錯誤，再設成 `true`。
+
+- 觀測：`practice_circle_timing` 每一行多 `region`，是 Edge 執行的區域，例如 `ap-northeast-1`。這一欄不看開關，部署之後就有；`SB_REGION` 沒設或格式不對就不記。走平行讀取的那一行多 `parallelRead: true`，這時 `ms.threads` 只有讀留言串，串的狀態另記 `ms.threadStates`。一起跑的段不能相加，整段看 `totalMs`。
+
 ---
 
 ## 4. 手機上看哪裡
@@ -359,6 +383,7 @@ M3 用 pg_cron 每小時第 53 分跑一次 `purge_practice_circle_expired()`（
 | 停止私訊引用 | `unset MOMENT_CIRCLE_DM_QUOTE_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 之後新產生的聊天、教練提示與拆解卡都不再看引用，跟沒有這個功能時逐位元組一樣；動態與串詳情回應的 `features.dmQuote` 變回 `false`，App（9c）下一次讀到就不帶引用，已經帶過引用的那一場也拿掉（#173 主審第 1 輪）。關掉之前已經存好的提示與拆解卡，用同一個 requestId 重播時還是原本帶貼文的結果（#168 主審第 1 輪） |
 | 停止足跡記憶 | `unset MOMENT_CIRCLE_FOOTPRINT_MEMORY_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 聊天不再讀足跡，prompt 與守門跟沒有這個功能時逐位元組一樣；App 照樣送 `circleFootprintConsent`，伺服器不理它 |
 | 停止載入加速 | `unset MOMENT_CIRCLE_FAST_READ_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 帶 `readVersion: 2` 的動態與串詳情回到原本的做法（請求內補位與補生成，回應跟沒有這個功能時一樣，沒有 `readVersion`）；兩個只讀的 mode 回 400 `invalid_mode`，不會改走會生成的流程（規格第 9 節第 2 步） |
+| 停止平行讀取 | `unset MOMENT_CIRCLE_PARALLEL_READ_ENABLED`（指令同上，換變數名稱；或設成 `false`） | 新版讀取的動態改回依序讀，查詢一輪讀完再送下一輪；同一份資料時回應一樣 |
 
 - 兩種做法都**不會取消已經開始的工作**：正在跑的請求與背景生成仍可能做完並計費。也都不管她們原有的動態、配圖與聊天。
 - 生效時間沒有核實（第 2 節）。改完到 logs 與帳本確認不再有新的生活圈生成。

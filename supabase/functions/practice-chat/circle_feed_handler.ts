@@ -33,6 +33,10 @@
 //   工作、上限與順序）；另收兩個純讀取的 mode（`practice_circle_feed_read`、
 //   `practice_circle_thread_read`），只讀不生成、不排背景。沒帶版本（舊 App）或開關關著時照舊流程，
 //   回應逐位元組不變；開關關著時純讀取的 mode 跟不存在的 mode 一樣回 400 `invalid_mode`。
+// - 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：`MOMENT_CIRCLE_PARALLEL_READ_ENABLED`
+//   開著時，新版讀取的動態（正式開啟與純讀取先讀已經寫好的那一段）把能一起送的查詢一起送，依序的資料庫
+//   往返從 7 輪降到 4 輪；正式開啟有生成時，背景照這一頁補串，生活圈貼文照依序讀的時間點撈，是 5 輪
+//   （#226 主審第 1 輪 P1）。讀的查詢、結果與錯誤的判斷順序都跟依序讀一樣；背景重讀、舊流程與串詳情不變。
 import {
   CIRCLE_ACTIVITY_PAGE_SIZE,
   circleActivityItems,
@@ -323,6 +327,14 @@ export interface CircleHandlerDeps {
    */
   feedCacheEnabled?: boolean;
   feedPrefetchEnabled?: boolean;
+  /**
+   * 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：`MOMENT_CIRCLE_PARALLEL_READ_ENABLED` 是
+   * "true"（所有人）或 "test"（測試帳號）。只影響新版讀取的動態在前景讀已經寫好的那一段（正式開啟與純讀取）：
+   * 能一起送的查詢一起送；同一份資料時回應跟依序讀一模一樣。正式開啟有生成時，生活圈貼文照依序讀的時間點
+   * 撈（背景照這一頁補串，#226 主審第 1 輪 P1）。沒給或 false 時照依序讀；背景重讀、舊流程、串詳情與其他
+   * mode 都不看它。
+   */
+  parallelReadEnabled?: boolean;
   waitUntil?: (task: Promise<void>) => void;
   /** Storage public URL 前綴（…/object/public/<bucket>），爆文梗圖用。 */
   storagePublicUrlBase?: string;
@@ -793,6 +805,19 @@ async function pageThreads(
     supabase,
     posts.map((p) => p.candidate.key),
   );
+  return { waves, states: await threadStatesFor(supabase, posts, waves) };
+}
+
+/**
+ * 這幾則裡還沒有留言、第一波又該有留言的貼文的串狀態（判斷是不是已經放棄）。讀不到的當成還在等
+ * （回 pending）。`waves` 是已經讀到的留言串：依序讀時正好是這幾則；平行讀取（載入優化 PR-9）時是排序前
+ * 那最多 20 則一起讀的，比這幾則多，這裡只看這幾則。
+ */
+async function threadStatesFor(
+  supabase: CircleHandlerSupabase,
+  posts: readonly FeedPost[],
+  waves: ReadonlyMap<string, CircleThreadWave[]>,
+): Promise<Map<string, CircleSlotState>> {
   const waiting = posts.filter((p) => {
     if (waves.has(p.candidate.key)) return false;
     const target = threadTarget(p);
@@ -808,7 +833,7 @@ async function pageThreads(
     if (chunk === null) continue; // 讀不到就當成還在等，回 pending。
     for (const [key, state] of chunk) states.set(key, state);
   }
-  return { waves, states };
+  return states;
 }
 
 /**
@@ -1181,6 +1206,8 @@ function readDepsOf(
     fastReadEnabled: deps.fastReadEnabled,
     feedCacheEnabled: deps.feedCacheEnabled,
     feedPrefetchEnabled: deps.feedPrefetchEnabled,
+    // 只有前景那一次讀看它（`feed` 裡排除背景重讀）。
+    parallelReadEnabled: deps.parallelReadEnabled,
     waitUntil: opts.replyFill ? deps.waitUntil : undefined,
     storagePublicUrlBase: deps.storagePublicUrlBase,
     requestDeadlineMs: undefined,
@@ -1626,6 +1653,10 @@ async function feedEntry(
     ...args,
     deps: readDepsOf(deps, { replyFill: false }),
     readOnly: true,
+    // 平行讀取時生活圈貼文要不要提早撈（#226 主審第 1 輪 P1）：正式開啟有生成時，背景照這一頁補串（會叫
+    // 模型，見下面的 `targets`），這一頁要跟依序讀同一個時間點撈，不提早。純讀取不排背景、沒有生成的正式
+    // 開啟不補串，照樣提早。
+    earlyCandidates: plan === "pure" || !deps.generation,
   });
   if (outcome.status !== 200 || !outcome.read || plan === "pure") {
     return v2Result(deps, outcome, null);
@@ -1851,14 +1882,39 @@ async function readWithin<T>(
 async function markLiked(
   deps: CircleHandlerDeps,
   userId: string,
-  posts: ReadonlyArray<
-    { key: string; likedByMe: boolean; counts: { likes: number } }
-  >,
-  comments: ReadonlyArray<{ key: string; likedByMe: boolean; likes: number }>,
+  posts: LikeablePosts,
+  comments: LikeableComments,
 ): Promise<void> {
-  if (!deps.likesEnabled) return;
-  const keys = [...posts.map((p) => p.key), ...comments.map((c) => c.key)];
-  if (keys.length === 0) return;
+  const liked = await readLikedKeys(deps, userId, likeKeysOf(posts, comments));
+  if (liked !== null) applyLiked(posts, comments, liked);
+}
+
+type LikeablePosts = ReadonlyArray<
+  { key: string; likedByMe: boolean; counts: { likes: number } }
+>;
+type LikeableComments = ReadonlyArray<
+  { key: string; likedByMe: boolean; likes: number }
+>;
+
+/** 要讀按讚的鍵：貼文在前、留言在後（同 `markLiked`）。 */
+function likeKeysOf(
+  posts: LikeablePosts,
+  comments: LikeableComments,
+): string[] {
+  return [...posts.map((p) => p.key), ...comments.map((c) => c.key)];
+}
+
+/**
+ * `markLiked` 的讀（平行讀取時先讀、組裝完再標，載入優化 PR-9）：旗標關著或沒有鍵時不讀；讀不到或過了期限
+ * 記一筆。這三種都回 null，照預設值回。
+ */
+async function readLikedKeys(
+  deps: CircleHandlerDeps,
+  userId: string,
+  keys: readonly string[],
+): Promise<ReadonlySet<string> | null> {
+  if (!deps.likesEnabled) return null;
+  if (keys.length === 0) return null;
   const deadlineMs = deps.likesReadDeadlineMs ?? CIRCLE_LIKES_READ_DEADLINE_MS;
   const liked = await readWithin(
     deadlineMs,
@@ -1866,12 +1922,21 @@ async function markLiked(
   );
   if (liked === "timeout") {
     logWarn("practice_circle_likes_timeout", { keys: keys.length, deadlineMs });
-    return;
+    return null;
   }
   if (liked === null) {
     logWarn("practice_circle_likes_unavailable", { keys: keys.length });
-    return;
+    return null;
   }
+  return liked;
+}
+
+/** `markLiked` 的標：按過讚的標上 `likedByMe`，讚數加上他自己那一個。 */
+function applyLiked(
+  posts: LikeablePosts,
+  comments: LikeableComments,
+  liked: ReadonlySet<string>,
+): void {
   for (const post of posts) {
     if (!post.likedByMe && liked.has(post.key)) {
       post.likedByMe = true;
@@ -1896,6 +1961,41 @@ function parseFeedRequest(body: Record<string, unknown>): {
   const cursor = decodeCircleCursor(body.cursor);
   const topic = tab === "for_you" ? parseCircleTopic(body.topic) : null;
   return { tab, cursor, topic };
+}
+
+/**
+ * 平行讀取（載入優化 PR-9）先撈的「為你推薦」生活圈貼文：跟依序讀撈的一樣（同一個查詢、同樣的
+ * 參數），多接一個自己的取消（第一段讀不到、用被靜音的話題篩選時用不到）。只在這一頁不會拿去排生成時
+ * 用（`earlyCandidates`，#226 主審第 1 輪 P1）。`result` 先接住，沒人
+ * `await` 時例外不會變成沒人接的 rejection；`await` 的人照樣拿到例外。
+ */
+function startCandidates(
+  deps: CircleHandlerDeps,
+  timer: CircleTimer,
+  opts: {
+    since: string;
+    until: Date;
+    topic: CircleDomainCode | null;
+    cursor: CircleCursor | null;
+  },
+): { result: Promise<FeedPost[] | null>; cancel: () => void } {
+  const controller = new AbortController();
+  const result = timer.time(
+    "candidates",
+    () =>
+      listCirclePage(deps.supabase, {
+        since: opts.since,
+        until: opts.until,
+        topic: opts.topic,
+        authorId: null,
+        cursor: opts.cursor,
+        limit: CIRCLE_FEED_CANDIDATES,
+        base: deps.storagePublicUrlBase,
+        signal: controller.signal,
+      }),
+  );
+  result.catch(() => {});
+  return { result, cancel: () => controller.abort() };
 }
 
 /**
@@ -1929,6 +2029,13 @@ async function feed(args: {
    */
   signal?: AbortSignal;
   pageOnly?: boolean;
+  /**
+   * 平行讀取時，「為你推薦」的生活圈貼文要不要跟第一段一起撈（#226 主審第 1 輪 P1）。只有呼叫端確定這一頁
+   * 不會拿去排生成時才給 true（純讀取，或沒有生成的正式開啟）。正式開啟有生成時，背景照這一頁補串（會叫
+   * 模型）：提早撈的那一頁可能比依序讀舊，剛好有別的請求補進較早的貼文時，會替已經被擠到下一頁的貼文補串。
+   * 沒給就照依序讀的時間點（第一段做完）撈，這一頁跟 main 同一個時間點的資料。
+   */
+  earlyCandidates?: boolean;
 }): Promise<CircleFeedOutcome> {
   const { body, userId, now, deps, timer } = args;
   const readOnly = args.readOnly === true;
@@ -1955,9 +2062,21 @@ async function feed(args: {
   // 計時器收的是工作函式（先讀開始時間再啟動；載入優化 PR-2 主審第 1 輪 P2-2）：閉包裡用 const
   // 才留得住「有生成」的判斷。
   const generation = deps.generation;
+  // 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）：只有新版讀取前景的那一次（背景重讀
+  // 照舊依序）、旗標開著才走。讀的路上沒有生成（`readDepsOf`），不會先讀了串才補。查詢提早開始、一起
+  // 等；同一份資料時回應跟依序讀逐欄相同，讀不到、過了期限的結果也一樣。
+  const parallel = readOnly && args.pageOnly !== true &&
+    args.signal === undefined && !generation &&
+    deps.parallelReadEnabled === true;
+  if (parallel) timer.note({ parallelRead: true });
+  // 「為你推薦」的生活圈貼文不靠第一段的結果：呼叫端確定這一頁不拿去排生成時（`earlyCandidates`）跟第一段
+  // 一起撈，用不到時取消；其他時候照依序讀的時間點撈（#226 主審第 1 輪 P1）。
+  const early = parallel && tab === "for_you" && args.earlyCandidates === true
+    ? startCandidates(deps, timer, { since, until: now, topic, cursor })
+    : null;
   // 新版讀取：抽到過幾位她（`herPostsForRead` 讀到才有）。
   const her = { drawn: null as number | null };
-  const [herSource, postFill, state, interactions] = await timer.time(
+  const phase1 = timer.time(
     "phase1",
     () =>
       Promise.all([
@@ -1993,11 +2112,15 @@ async function feed(args: {
           : Promise.resolve(null),
       ]),
   );
+  // 第一段丟例外時照樣丟出（依序讀時生活圈貼文還沒開始撈）：先取消先撈的查詢。
+  if (early) phase1.catch(() => early.cancel());
+  const [herSource, postFill, state, interactions] = await phase1;
   if (postFill !== null) timer.note({ postGen: circleOutcomeCounts(postFill) });
   if (herSource === null || state === null) {
     // 需要她的貼文卻讀不到：回錯誤讓 App 顯示重試，不回殘缺的一頁（追蹤中會變成「沒有
     // 動態」，為你推薦會提早出現結束提示；Bruce 選定，PR-5 預審 P2）。靜音名單讀不到也一樣，
-    // 不回含有被靜音內容的一頁。
+    // 不回含有被靜音內容的一頁。這個錯誤先回，先撈的生活圈貼文不看、取消。
+    early?.cancel();
     return { body: { error: "practice_circle_failed" }, status: 500 };
   }
   const mute = state.mute;
@@ -2006,7 +2129,8 @@ async function feed(args: {
     ? { activity: { unread: state.unreadActivity } }
     : {};
   if (topic !== null && mute.topics.has(topic)) {
-    // 用被靜音的話題篩選：整頁都不會顯示，直接回空的一頁（不一頁一頁翻到底）。
+    // 用被靜音的話題篩選：整頁都不會顯示，直接回空的一頁（不一頁一頁翻到底）。先撈的生活圈貼文取消。
+    early?.cancel();
     return {
       body: {
         items: [],
@@ -2028,7 +2152,9 @@ async function feed(args: {
     isAfterCursor(p.candidate, cursor)
   );
 
-  const fetched = tab === "for_you"
+  const fetched = early
+    ? await early.result
+    : tab === "for_you"
     ? await timer.time(
       "candidates",
       () =>
@@ -2076,6 +2202,16 @@ async function feed(args: {
     !truncated,
   );
   const byKey = new Map(window.map((p) => [p.candidate.key, p]));
+  // 平行讀取：留言串不靠個人化排出的這一頁，照這最多 20 則（排序可能拿掉幾則，比這一頁多）跟個人化一起
+  // 讀，組裝時只取這一頁的。依序讀時排好這一頁才讀（`pageThreads`）。
+  const windowThreads = parallel
+    ? timer.time(
+      "threads",
+      () => threadsFor(deps.supabase, window.map((p) => p.candidate.key)),
+    )
+    : null;
+  // 個人化丟例外時不等它（同依序讀，往外丟）：先接住，不留沒人接的 rejection。
+  windowThreads?.catch(() => {});
   // 個人化（PR-7e，留言的旗標開著才讀）：你在這一頁的分支（筆數、串預覽、有分支的串 ×1.5）與互動
   // 話題（×1.3）。一起讀，各自有期限；讀不到就照沒有分支、不加權回。
   const [branchRows, topics] = await timer.time(
@@ -2144,10 +2280,39 @@ async function feed(args: {
     );
     timer.note({ threadGen: circleOutcomeCounts(threadFill) });
   }
-  const threads = await timer.time(
-    "threads",
-    () => pageThreads(deps.supabase, page),
-  );
+  let threads: PageThreads;
+  // 平行讀取先讀好的按讚；null 是沒讀（依序讀、旗標關著、沒有鍵）或讀不到。
+  let liked: ReadonlySet<string> | null = null;
+  if (windowThreads) {
+    const { waves } = await windowThreads;
+    // 按讚要讀的鍵（貼文與串預覽的留言）只看留言串與分支、不看串的狀態：先照組裝的規則排出來，跟串的
+    // 狀態一起讀。依序讀時組裝完才讀（`markLiked`）。
+    const draft = page.map((p) =>
+      feedItem(p, { waves, states: new Map() }, now, deps, mute, branchRows)
+    ).filter((item): item is FeedItem => item !== null);
+    const [states, likedKeys] = await Promise.all([
+      timer.time(
+        "threadStates",
+        () => threadStatesFor(deps.supabase, page, waves),
+      ),
+      timer.time(
+        "likes",
+        () =>
+          readLikedKeys(
+            deps,
+            userId,
+            likeKeysOf(draft, draft.flatMap((i) => i.thread.preview)),
+          ),
+      ),
+    ]);
+    threads = { waves, states };
+    liked = likedKeys;
+  } else {
+    threads = await timer.time(
+      "threads",
+      () => pageThreads(deps.supabase, page),
+    );
+  }
   const background = scheduleBackgroundThreads(deps, targets, now, stop, {
     rid: timer.rid,
     mode: "feed",
@@ -2164,11 +2329,17 @@ async function feed(args: {
         .filter((item): item is FeedItem => item !== null),
   );
   timer.note({ items: items.length });
-  await timer.time(
-    "likes",
-    () =>
-      markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview)),
-  );
+  if (windowThreads) {
+    if (liked !== null) {
+      applyLiked(items, items.flatMap((i) => i.thread.preview), liked);
+    }
+  } else {
+    await timer.time(
+      "likes",
+      () =>
+        markLiked(deps, userId, items, items.flatMap((i) => i.thread.preview)),
+    );
+  }
   return {
     body: {
       items,

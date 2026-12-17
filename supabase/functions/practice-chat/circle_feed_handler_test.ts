@@ -59,6 +59,7 @@ import { CIRCLE_PASSERSBY } from "./circle_roster.ts";
 import {
   CIRCLE_OUTCOME_CODES,
   circleOutcomeCounts,
+  circleRegionOf,
   newCircleTimer,
 } from "./circle_timing.ts";
 import { CIRCLE_REPORT_REASONS } from "./circle_user_db_contract.ts";
@@ -178,6 +179,10 @@ interface FakeOptions {
   /** 同上：list_practice_moment_posts（她的貼文）、practice_profile_draw_events（抽卡紀錄）卡住。 */
   herPostsStall?: LikesStall;
   drawsStall?: LikesStall;
+  /** 載入優化 PR-9：list_practice_circle_thread_states（串的狀態）卡住，看平行讀取有沒有跟按讚一起送。 */
+  threadStatesStall?: LikesStall;
+  /** 載入優化 PR-9：list_practice_circle_thread_states 回錯誤。 */
+  threadStatesError?: boolean;
   /**
    * 載入優化 PR-3：同一串的同一波只認領得到一次（同 M1 的原子認領）。認領過的波在
    * list_practice_circle_thread_states 是不可認領；commit 之後 list_practice_circle_threads 讀得到。
@@ -445,6 +450,9 @@ function fakeSupabase(options: FakeOptions) {
           ...(options.staleThreadReads ? [] : committedThreads),
         ].filter((r) => keys.includes(String(r.post_key)));
       } else if (fn === "list_practice_circle_thread_states") {
+        if (options.threadStatesError) {
+          return Promise.resolve({ data: null, error: { message: "boom" } });
+        }
         const keys = params.p_post_keys as string[];
         const claimed = [
           ...(options.staleThreadReads ? [] : claimedWaves.keys()),
@@ -460,6 +468,9 @@ function fakeSupabase(options: FakeOptions) {
         data = [...(options.threadStates ?? []), ...claimed].filter((r) =>
           keys.includes(String(r.post_key))
         );
+        if (options.threadStatesStall) {
+          return stalledQuery(options.threadStatesStall, { data, error: null });
+        }
       } else if (fn === "list_practice_circle_likes") {
         if (options.likesReadError) {
           return Promise.resolve({ data: null, error: { message: "boom" } });
@@ -7427,6 +7438,8 @@ const TIMING_KEYS = new Set([
   "fuseBlown",
   "background",
   "replyFill",
+  // Edge 執行的區域（載入優化 PR-9 第 0 步；經過 handler、`SB_REGION` 格式對才有）。
+  "region",
 ]);
 const BACKGROUND_TIMING_KEYS = new Set([
   "level",
@@ -7448,6 +7461,8 @@ const TIMING_SEGMENTS = new Set([
   "personal",
   "threadFill",
   "threads",
+  // 平行讀取（載入優化 PR-9）：串的狀態跟按讚一起讀，另記一段。
+  "threadStates",
   "likes",
   "assemble",
   "findPost",
@@ -8240,11 +8255,16 @@ const CIRCLE_READ_TABLES = new Set([
   "practice_relationship_threads",
 ]);
 
-/** 計時 log：新版的請求多 `readVersion` 與 `refreshAfterMs`（舊流程沒有，`TIMING_KEYS` 照舊）。 */
+/**
+ * 計時 log：新版的請求多 `readVersion` 與 `refreshAfterMs`，動態走平行讀取時多 `parallelRead`（載入優化 PR-9）；
+ * 舊流程沒有，`TIMING_KEYS` 照舊。
+ */
 const V2_TIMING_KEYS = new Set([
   ...TIMING_KEYS,
   "readVersion",
   "refreshAfterMs",
+  // 平行讀取（載入優化 PR-9）。
+  "parallelRead",
 ]);
 /** 新版讀取排進背景的生成做完時的那一行（重讀了這一頁時多 `newTargets`，#219 第 2 項）。 */
 const JOB_TIMING_KEYS = new Set([
@@ -8724,7 +8744,13 @@ function assertSameRead(
   }
 }
 
-Deno.test("新舊流程讀到的一樣（B04）：預設推薦、追蹤中、話題、7 天邊界、還沒到時間、已抽與未抽、停用的爆文、靜音、重複的列、按讚與留言——可見內容、排序、鍵與游標都一致", async () => {
+/**
+ * B04 的動態情況（預設推薦、追蹤中、話題、7 天邊界、還沒到時間、已抽與未抽、停用的爆文、靜音、重複的列、
+ * 按讚與留言）。新舊流程比，平行讀取（載入優化 PR-9）也拿同一份跟依序讀比。
+ */
+function feedReadCases(): Array<
+  [string, Row, FakeOptions, Partial<CircleHandlerDeps>]
+> {
   const week = weekOfCirclePosts();
   const her = weekOfHerPosts();
   const boundary: FakeOptions = {
@@ -8781,7 +8807,11 @@ Deno.test("新舊流程讀到的一樣（B04）：預設推薦、追蹤中、話
     }],
     ["私訊引用開著", {}, BASIC, { dmQuoteEnabled: true }],
   ];
-  for (const [label, body, options, overrides] of cases) {
+  return cases;
+}
+
+Deno.test("新舊流程讀到的一樣（B04）：預設推薦、追蹤中、話題、7 天邊界、還沒到時間、已抽與未抽、停用的爆文、靜音、重複的列、按讚與留言——可見內容、排序、鍵與游標都一致", async () => {
+  for (const [label, body, options, overrides] of feedReadCases()) {
     assertSameRead(
       await readThreeWays("practice_circle_feed", body, options, overrides),
       label,
@@ -8855,6 +8885,59 @@ Deno.test("新舊流程讀到的單篇一樣（B04）：路人與她的貼文、
   }
 });
 
+/**
+ * B05 的動態讀不到或卡住（`stall` 一直不放行，期限到了才放棄）。新舊流程比，平行讀取（載入優化 PR-9）也拿
+ * 同一份跟依序讀比。
+ */
+function feedFailureCases(
+  stall: LikesStall,
+): Array<[string, Row, FakeOptions, Partial<CircleHandlerDeps>]> {
+  return [
+    [
+      "靜音名單讀不到",
+      {},
+      { ...MUTE_THREADS, muteReadError: true },
+      REPORTS_ON,
+    ],
+    ["靜音名單卡住", {}, { ...MUTE_THREADS, muteReadStall: stall }, {
+      ...REPORTS_ON,
+      muteReadDeadlineMs: 20,
+    }],
+    ["生活圈貼文讀不到", {}, { ...BASIC, circlePostsError: true }, {}],
+    ["抽卡紀錄讀不到", {}, { ...BASIC, drawError: true }, {}],
+    ["抽卡紀錄讀不到（追蹤中）", { tab: "following" }, {
+      ...BASIC,
+      drawError: true,
+    }, {}],
+    ["串讀不到", {}, { ...MUTE_THREADS, threadsError: true }, {}],
+    ["按讚讀不到", {}, {
+      ...BASIC,
+      likesReadError: true,
+      likedKeys: [POST_KEY],
+    }, LIKES_ON],
+    ["分支讀不到", {}, { ...WIDE, branchError: true }, REPLIES_ON],
+    ["分支卡住", {}, { ...WIDE, branchStall: stall }, {
+      ...REPLIES_ON,
+      personalReadDeadlineMs: 20,
+    }],
+    ["互動清單卡住", {}, {
+      ...WEIGHT,
+      interactions: [interaction(P1)],
+      interactionsStall: stall,
+    }, { ...REPLIES_ON, personalReadDeadlineMs: 20 }],
+    ["互動清單讀不到", {}, {
+      ...WEIGHT,
+      interactions: [interaction(P1)],
+      interactionsError: true,
+    }, REPLIES_ON],
+    ["話題查詢讀不到", {}, {
+      ...WEIGHT,
+      interactions: [interaction(`c:pb_010:${OLD_DAY}:0`)],
+      authorPostsError: true,
+    }, REPLIES_ON],
+  ];
+}
+
 Deno.test("新舊流程讀不到時一樣（B05）：靜音名單、生活圈貼文、抽卡紀錄讀不到回同樣的錯誤（不回殘缺的一頁、不洩漏被靜音的內容）；按讚、分支、互動話題讀不到或卡住照原本的降級規則回", async () => {
   let release!: () => void;
   const stall: LikesStall = {
@@ -8865,52 +8948,7 @@ Deno.test("新舊流程讀不到時一樣（B05）：靜音名單、生活圈貼
     aborted: false,
   };
   try {
-    const feedCases: Array<
-      [string, Row, FakeOptions, Partial<CircleHandlerDeps>]
-    > = [
-      [
-        "靜音名單讀不到",
-        {},
-        { ...MUTE_THREADS, muteReadError: true },
-        REPORTS_ON,
-      ],
-      ["靜音名單卡住", {}, { ...MUTE_THREADS, muteReadStall: stall }, {
-        ...REPORTS_ON,
-        muteReadDeadlineMs: 20,
-      }],
-      ["生活圈貼文讀不到", {}, { ...BASIC, circlePostsError: true }, {}],
-      ["抽卡紀錄讀不到", {}, { ...BASIC, drawError: true }, {}],
-      ["抽卡紀錄讀不到（追蹤中）", { tab: "following" }, {
-        ...BASIC,
-        drawError: true,
-      }, {}],
-      ["串讀不到", {}, { ...MUTE_THREADS, threadsError: true }, {}],
-      ["按讚讀不到", {}, {
-        ...BASIC,
-        likesReadError: true,
-        likedKeys: [POST_KEY],
-      }, LIKES_ON],
-      ["分支讀不到", {}, { ...WIDE, branchError: true }, REPLIES_ON],
-      ["分支卡住", {}, { ...WIDE, branchStall: stall }, {
-        ...REPLIES_ON,
-        personalReadDeadlineMs: 20,
-      }],
-      ["互動清單卡住", {}, {
-        ...WEIGHT,
-        interactions: [interaction(P1)],
-        interactionsStall: stall,
-      }, { ...REPLIES_ON, personalReadDeadlineMs: 20 }],
-      ["互動清單讀不到", {}, {
-        ...WEIGHT,
-        interactions: [interaction(P1)],
-        interactionsError: true,
-      }, REPLIES_ON],
-      ["話題查詢讀不到", {}, {
-        ...WEIGHT,
-        interactions: [interaction(`c:pb_010:${OLD_DAY}:0`)],
-        authorPostsError: true,
-      }, REPLIES_ON],
-    ];
+    const feedCases = feedFailureCases(stall);
     for (const [label, body, options, overrides] of feedCases) {
       assertSameRead(
         await readThreeWays("practice_circle_feed", body, options, overrides),
@@ -11425,4 +11463,1027 @@ Deno.test("背景工作裡寫警告也失敗時（#214 主審第 1 輪 P2）：�
     ["feed", 2],
     "工作照樣做完，計時那一行照樣記",
   );
+});
+
+// ── 平行讀取（首頁載入優化規格 v2 第 4.3 節 S1，載入優化 PR-9）─────────────────────────────
+
+/** 平行讀取開著（`MOMENT_CIRCLE_PARALLEL_READ_ENABLED` 是 "true"，或測試帳號的 "test"）。 */
+const PARALLEL: Partial<CircleHandlerDeps> = {
+  ...FAST,
+  parallelReadEnabled: true,
+};
+
+type RpcCall = { fn: string; params: Row };
+
+/** 動態那一頁的生活圈貼文（沒有指定作者的 list_practice_circle_posts）。 */
+function isPagePosts(c: RpcCall): boolean {
+  return c.fn === "list_practice_circle_posts" && c.params.p_author_id === null;
+}
+
+/** 每一次讀留言串的貼文鍵。 */
+function threadReadKeys(calls: readonly RpcCall[]): string[][] {
+  return calls.filter((c) => c.fn === "list_practice_circle_threads").map((c) =>
+    c.params.p_post_keys as string[]
+  );
+}
+
+/** 照字串排好的 JSON：一起送的查詢（與它們的 log）誰先誰後不固定，比內容與次數。 */
+function sortedJson(values: readonly unknown[]): string[] {
+  return values.map((value) => JSON.stringify(value)).sort();
+}
+
+/** 新版讀取的動態讀一次：回應、查詢、讀的表、計時那一行與計時以外的 log。 */
+async function readFeedV2(
+  mode: "practice_circle_feed" | "practice_circle_feed_read",
+  body: Row,
+  options: FakeOptions,
+  overrides: Partial<CircleHandlerDeps>,
+) {
+  const { result, lines } = await withLogs(() =>
+    call(mode, { ...body, readVersion: 2 }, options, overrides)
+  );
+  const events = lines.map((line) => JSON.parse(line) as Row);
+  return {
+    ...result,
+    timing: events.filter((e) => e.event === "practice_circle_timing"),
+    logs: events.filter((e) => e.event !== "practice_circle_timing"),
+  };
+}
+
+/** 同一份資料依序讀、平行讀取各讀一次；正式開啟與純讀取都讀。 */
+async function readSequentialAndParallel(
+  body: Row,
+  options: FakeOptions,
+  overrides: Partial<CircleHandlerDeps> = {},
+) {
+  const runs = [];
+  for (
+    const mode of ["practice_circle_feed", "practice_circle_feed_read"] as const
+  ) {
+    runs.push({
+      mode,
+      sequential: await readFeedV2(mode, body, options, {
+        ...overrides,
+        ...FAST,
+      }),
+      parallel: await readFeedV2(mode, body, options, {
+        ...overrides,
+        ...PARALLEL,
+      }),
+    });
+  }
+  return runs;
+}
+
+/**
+ * 平行讀取跟依序讀一樣（規格 v2 第 4.3 節的驗收）：狀態碼、回應逐欄、計時以外的 log、讀的表與其他查詢（同樣
+ * 的查詢、同樣的參數、同樣的次數；先後不算）。只差兩處：留言串照排序前那幾則讀（比這一頁多，這一頁的都在
+ * 裡面）；依序讀撈生活圈貼文之前就回的（第一段讀不到、用被靜音的話題篩選），平行讀取已經撈了一次（取消）。
+ * 計時那一行多記 `parallelRead`，形狀照新版的白名單。
+ */
+function assertSameAsSequential(
+  runs: Awaited<ReturnType<typeof readSequentialAndParallel>>,
+  label: string,
+) {
+  for (const { mode, sequential, parallel } of runs) {
+    const where = `${label}（${mode}）`;
+    assertEquals(parallel.status, sequential.status, `${where}：狀態碼`);
+    assertEquals(parallel.json, sequential.json, `${where}：回應逐欄一樣`);
+    assertEquals(
+      sortedJson(parallel.logs),
+      sortedJson(sequential.logs),
+      `${where}：計時以外的 log 一樣`,
+    );
+    assertEquals(
+      sortedJson(parallel.selects),
+      sortedJson(sequential.selects),
+      `${where}：讀的表一樣`,
+    );
+    const others = (calls: readonly RpcCall[]) =>
+      calls.filter((c) =>
+        c.fn !== "list_practice_circle_threads" && !isPagePosts(c)
+      );
+    assertEquals(
+      sortedJson(others(parallel.calls)),
+      sortedJson(others(sequential.calls)),
+      `${where}：其他查詢一樣`,
+    );
+    const sequentialPage = sequential.calls.filter(isPagePosts);
+    const parallelPage = parallel.calls.filter(isPagePosts);
+    if (sequentialPage.length > 0) {
+      assertEquals(
+        parallelPage,
+        sequentialPage,
+        `${where}：生活圈貼文同一個查詢`,
+      );
+    } else {
+      assert(parallelPage.length <= 1, `${where}：先撈的最多一次`);
+    }
+    const sequentialThreads = threadReadKeys(sequential.calls);
+    const parallelThreads = threadReadKeys(parallel.calls);
+    assertEquals(
+      parallelThreads.length,
+      sequentialThreads.length,
+      `${where}：留言串讀一樣多次`,
+    );
+    for (const [i, keys] of sequentialThreads.entries()) {
+      for (const key of keys) {
+        assert(parallelThreads[i].includes(key), `${where}：${key} 的串有讀`);
+      }
+    }
+    assertEquals(
+      [sequential.timing.length, parallel.timing.length],
+      [1, 1],
+      `${where}：一個請求一行`,
+    );
+    assertTimingShape(parallel.timing[0], V2_TIMING_KEYS, [], where);
+    assertEquals(parallel.timing[0].parallelRead, true, where);
+    assert(!("parallelRead" in sequential.timing[0]), where);
+  }
+}
+
+/**
+ * 有條件領域開著（D06 是熱門話題、D08 不是）：排序前 8 則（含她的），一頁最多 3 則有條件領域、其中熱門最多
+ * 1 則，排序拿掉一則 D06、一則 D08。每一則都按過讚。留言串照 `threaded` 隔一則給一串（排序不看串）：拿掉的
+ * 那幾則在一種版本有串（多讀的串與讚不能漏進回應），在另一種版本沒有串（串的狀態也只能讀這一頁的）。
+ */
+function pacedFixture(threaded: "even" | "odd" = "even"): {
+  options: FakeOptions;
+  overrides: Partial<CircleHandlerDeps>;
+} {
+  const rows = [
+    circleRow({ author: "pb_001", hour: 8, topic: "D12" }),
+    circleRow({ author: "pb_002", hour: 9, topic: "D06" }),
+    circleRow({ author: "pb_003", hour: 10, topic: "D06" }),
+    circleRow({ author: "pb_004", hour: 11, topic: "D08" }),
+    circleRow({ author: "pb_005", hour: 12, topic: "D08" }),
+    circleRow({ author: "pb_006", hour: 13, topic: "D08" }),
+    circleRow({ author: "pb_007", hour: 14, topic: "D13" }),
+  ];
+  return {
+    options: {
+      circlePosts: rows,
+      herPosts: [herRow(DRAWN)],
+      threads: rows.filter((_, i) => i % 2 === (threaded === "even" ? 0 : 1))
+        .map((row) => threadRow(String(row.post_key), 0, COMMENTS)),
+      likedKeys: rows.flatMap((row) => [
+        String(row.post_key),
+        `${row.post_key}#w0.1`,
+      ]),
+    },
+    overrides: {
+      config: config({ enabledConditionalDomains: ["D06", "D08"] }),
+      ...LIKES_ON,
+    },
+  };
+}
+
+/**
+ * 還在等第一波的串（讀串的狀態：一則已經放棄、一則還在生成）、你的分支，以及按過讚的貼文與串預覽裡的
+ * 留言（含分支接上的子串）。
+ */
+function waitingFixture(): FakeOptions {
+  const pending = pendingRows(2);
+  return {
+    ...WIDE,
+    circlePosts: [...WIDE.circlePosts!, ...pending],
+    threadStates: [
+      {
+        post_key: String(pending[0].post_key),
+        wave: 0,
+        status: "exhausted",
+        claimable: false,
+      },
+      {
+        post_key: String(pending[1].post_key),
+        wave: 0,
+        status: "generating",
+        claimable: false,
+      },
+    ],
+    likedKeys: [
+      POST_KEY,
+      `${POST_KEY}#w0.2`,
+      `${POST_KEY}#w0.4`,
+      String(pending[0].post_key),
+    ],
+  };
+}
+
+Deno.test("平行讀取（載入優化 PR-9）跟依序讀一樣：B04 的每一種情況，加上排序拿掉幾則有條件領域的貼文（多讀的串與讚不會漏進回應）、還在等第一波的串（串的狀態）、串預覽裡按過讚的留言——回應逐欄、log 與讀的查詢都一樣", async () => {
+  const paced = pacedFixture("even");
+  const pacedOdd = pacedFixture("odd");
+  const cases: Array<[string, Row, FakeOptions, Partial<CircleHandlerDeps>]> = [
+    ...feedReadCases(),
+    ["排序拿掉幾則有條件領域的貼文", {}, paced.options, paced.overrides],
+    [
+      "排序拿掉幾則有條件領域的貼文（串換一半）",
+      {},
+      pacedOdd.options,
+      pacedOdd.overrides,
+    ],
+    ["還在等第一波的串、分支、串預覽裡按過讚的留言", {}, waitingFixture(), {
+      ...LIKES_ON,
+      ...REPLIES_ON,
+    }],
+    ["還在等第一波的串（追蹤中）", { tab: "following" }, waitingFixture(), {
+      ...LIKES_ON,
+      ...REPLIES_ON,
+    }],
+  ];
+  for (const [label, body, options, overrides] of cases) {
+    assertSameAsSequential(
+      await readSequentialAndParallel(body, options, overrides),
+      label,
+    );
+  }
+
+  // 排序拿掉幾則的那一種：平行讀取真的多讀了串（排序前比這一頁多），多讀的那幾則不在回應裡。
+  const [run] = await readSequentialAndParallel(
+    {},
+    paced.options,
+    paced.overrides,
+  );
+  const [pageKeys] = threadReadKeys(run.sequential.calls);
+  const [windowKeys] = threadReadKeys(run.parallel.calls);
+  assertEquals(windowKeys.length, pageKeys.length + 2, "排序拿掉兩則");
+  const shown = new Set(
+    run.parallel.json.items.map((i: { key: string }) => i.key),
+  );
+  assertEquals(shown.size, pageKeys.length);
+  for (const key of windowKeys.filter((k) => !pageKeys.includes(k))) {
+    assert(!shown.has(key), `${key} 被排序拿掉了，不在回應裡`);
+  }
+  // 按讚只讀這一頁的鍵（同依序讀）：被拿掉的那兩則不讀。
+  const [likes] = callsOf(run.parallel.calls, "list_practice_circle_likes");
+  for (const key of windowKeys.filter((k) => !pageKeys.includes(k))) {
+    assert(!(likes.params.p_target_keys as string[]).includes(key), key);
+  }
+  // 還在等第一波的：一則已經放棄（ready）、一則還在生成（pending），跟依序讀一樣。
+  const [waiting] = await readSequentialAndParallel({}, waitingFixture(), {
+    ...LIKES_ON,
+    ...REPLIES_ON,
+  });
+  const statuses = waiting.parallel.json.items.map((
+    i: { thread: { status: string } },
+  ) => i.thread.status);
+  assert(statuses.includes("pending") && statuses.includes("ready"));
+  assert(
+    callsOf(waiting.parallel.calls, "list_practice_circle_thread_states")
+      .length > 0,
+    "讀了串的狀態",
+  );
+});
+
+Deno.test("平行讀取（載入優化 PR-9）跟依序讀一路翻到底都一樣：每一頁的鍵、排序與游標一致", async () => {
+  const options: FakeOptions = {
+    circlePosts: weekOfCirclePosts(),
+    herPosts: weekOfHerPosts(),
+    drawn: DRAWN_THREE,
+  };
+  for (const tab of ["for_you", "following"] as const) {
+    let cursor: string | null = null;
+    let pages = 0;
+    for (; pages < 30; pages++) {
+      const body: Row = cursor ? { tab, cursor } : { tab };
+      const runs = await readSequentialAndParallel(body, options);
+      assertSameAsSequential(runs, `${tab} 第 ${pages + 1} 頁`);
+      cursor = runs[1].parallel.json.nextCursor;
+      if (!cursor) break;
+    }
+    assertEquals(cursor, null, `${tab} 要翻得到底`);
+    assert(pages > 0, `${tab} 不只一頁`);
+  }
+});
+
+Deno.test("平行讀取（載入優化 PR-9）讀不到時跟依序讀一樣：B05 的每一種讀不到或卡住，加上她的貼文或靜音名單跟生活圈貼文都讀不到——錯誤的先後不變（照樣先回 practice_circle_failed、不記生活圈貼文讀不到），回應、log 與讀的查詢都一樣", async () => {
+  let release!: () => void;
+  const stall: LikesStall = {
+    release: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    honorsAbort: true,
+    aborted: false,
+  };
+  try {
+    const cases: Array<
+      [string, Row, FakeOptions, Partial<CircleHandlerDeps>]
+    > = [
+      ...feedFailureCases(stall),
+      ["抽卡紀錄與生活圈貼文都讀不到", {}, {
+        ...BASIC,
+        drawError: true,
+        circlePostsError: true,
+      }, {}],
+      ["靜音名單與生活圈貼文都讀不到", {}, {
+        ...MUTE_THREADS,
+        muteReadError: true,
+        circlePostsError: true,
+      }, REPORTS_ON],
+      ["生活圈貼文讀不到（話題）", { topic: "D12" }, {
+        ...BASIC,
+        circlePostsError: true,
+      }, {}],
+      ["串讀不到（還在等第一波的、按過讚的）", {}, {
+        ...waitingFixture(),
+        threadsError: true,
+      }, { ...LIKES_ON, ...REPLIES_ON }],
+      // 平行讀取時這兩個一起送（預審 P3-1）：按讚過了期限、串的狀態讀不到，各自照原本的降級規則回。
+      ["按讚卡住（還在等第一波的）", {}, {
+        ...waitingFixture(),
+        likesReadStall: stall,
+      }, { ...LIKES_ON, ...REPLIES_ON, likesReadDeadlineMs: 20 }],
+      ["串的狀態讀不到（按過讚的）", {}, {
+        ...waitingFixture(),
+        threadStatesError: true,
+      }, { ...LIKES_ON, ...REPLIES_ON }],
+    ];
+    for (const [label, body, options, overrides] of cases) {
+      assertSameAsSequential(
+        await readSequentialAndParallel(body, options, overrides),
+        label,
+      );
+    }
+    const [both] = await readSequentialAndParallel({}, {
+      ...BASIC,
+      drawError: true,
+      circlePostsError: true,
+    });
+    assertEquals(
+      both.parallel.logs.map((l) => l.event),
+      ["practice_circle_her_posts_unavailable"],
+      "先回她的貼文讀不到，不記生活圈貼文讀不到",
+    );
+  } finally {
+    release();
+  }
+});
+
+/** 發一個新版讀取的動態，先不等它（看查詢送出的先後）。 */
+function startFeedRead(
+  options: FakeOptions,
+  overrides: Partial<CircleHandlerDeps>,
+) {
+  const fake = fakeSupabase(options);
+  const done = handlePracticeCircle({
+    mode: "practice_circle_feed_read",
+    body: { readVersion: 2 },
+    userId: USER,
+    now: NOW,
+    deps: deps(fake.client, overrides),
+  });
+  return { calls: fake.calls, done };
+}
+
+function heldStall(honorsAbort = false): {
+  stall: LikesStall;
+  release: () => void;
+} {
+  let release!: () => void;
+  const stall: LikesStall = {
+    release: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    honorsAbort,
+    aborted: false,
+  };
+  return { stall, release };
+}
+
+Deno.test("平行讀取（載入優化 PR-9）：查詢真的一起送——生活圈貼文跟抽卡紀錄一起撈、留言串跟你的分支一起讀、按讚跟串的狀態一起讀；依序讀時都等前一輪讀完才送。放行之後回應一樣", async () => {
+  const pending = waitingFixture();
+  const rounds: Array<
+    [
+      string,
+      (stall: LikesStall) => FakeOptions,
+      Partial<CircleHandlerDeps>,
+      string,
+    ]
+  > = [
+    [
+      "抽卡紀錄還沒回",
+      (stall) => ({ ...BASIC, drawsStall: stall }),
+      {},
+      "list_practice_circle_posts",
+    ],
+    [
+      "你的分支還沒回",
+      (stall) => ({ ...WIDE, branchStall: stall }),
+      REPLIES_ON,
+      "list_practice_circle_threads",
+    ],
+    ["串的狀態還沒回", (stall) => ({ ...pending, threadStatesStall: stall }), {
+      ...LIKES_ON,
+      ...REPLIES_ON,
+    }, "list_practice_circle_likes"],
+  ];
+  for (const [label, optionsOf, overrides, rpc] of rounds) {
+    const results = [];
+    for (const parallel of [false, true]) {
+      const { stall, release } = heldStall();
+      const { result } = await withLogs(async () => {
+        const read = startFeedRead(optionsOf(stall), {
+          ...overrides,
+          ...(parallel ? PARALLEL : FAST),
+        });
+        if (parallel) {
+          await until(
+            () => read.calls.some((c) => c.fn === rpc),
+            `${label}：平行讀取已經送了 ${rpc}`,
+          );
+        } else {
+          await settle();
+          assert(
+            !read.calls.some((c) => c.fn === rpc),
+            `${label}：依序讀還沒送 ${rpc}`,
+          );
+        }
+        release();
+        return await read.done;
+      });
+      results.push(result);
+    }
+    assertEquals(results[0].status, 200, label);
+    assertEquals(results[1], results[0], `${label}：放行之後回應一樣`);
+  }
+});
+
+Deno.test("平行讀取（載入優化 PR-9）：第一段讀不到、用被靜音的話題篩選時，回應跟依序讀一樣，先撈的生活圈貼文取消、不等它（查詢不理會取消、一直不回也照樣回）、不記讀不到；第一段丟例外也一樣先取消，照樣回 practice_circle_failed", async () => {
+  const cases: Array<[string, Row, FakeOptions, Partial<CircleHandlerDeps>]> = [
+    ["抽卡紀錄讀不到", {}, { ...BASIC, drawError: true }, {}],
+    [
+      "靜音名單讀不到",
+      {},
+      { ...MUTE_THREADS, muteReadError: true },
+      REPORTS_ON,
+    ],
+    ["用被靜音的話題篩選", { topic: "D13" }, {
+      ...MUTE_THREADS,
+      muted: { topics: ["D13"] },
+    }, REPORTS_ON],
+  ];
+  for (const [label, body, options, overrides] of cases) {
+    for (const honorsAbort of [true, false]) {
+      const mode = honorsAbort ? "查詢理會取消" : "查詢不理會取消";
+      const where = `${label}（${mode}）`;
+      // 生活圈貼文的查詢一直不回（不放行）。
+      const sequentialStall = heldStall(honorsAbort).stall;
+      const sequential = await readFeedV2(
+        "practice_circle_feed_read",
+        body,
+        { ...options, circlePostsStall: sequentialStall },
+        { ...overrides, ...FAST },
+      );
+      const parallelStall = heldStall(honorsAbort).stall;
+      const parallel = await within(
+        readFeedV2(
+          "practice_circle_feed_read",
+          body,
+          { ...options, circlePostsStall: parallelStall },
+          { ...overrides, ...PARALLEL },
+        ),
+        2_000,
+      );
+      assert(parallel !== "timeout", `${where}：不等先撈的查詢`);
+      assertEquals(
+        [parallel.status, parallel.json],
+        [sequential.status, sequential.json],
+        where,
+      );
+      assertEquals(
+        sortedJson(parallel.logs),
+        sortedJson(sequential.logs),
+        where,
+      );
+      assert(!sequential.calls.some(isPagePosts), `${where}：依序讀還沒撈`);
+      assertEquals(
+        parallel.calls.filter(isPagePosts).length,
+        1,
+        `${where}：平行讀取已經撈了`,
+      );
+      assertEquals(parallelStall.aborted, honorsAbort, `${where}：取消了`);
+      assertEquals(
+        eventsOf(
+          parallel.logs.map((l) => JSON.stringify(l)),
+          "practice_circle_posts_unavailable",
+        ),
+        [],
+        where,
+      );
+    }
+  }
+
+  // 第一段丟例外（她的貼文的查詢同步丟出）：依序讀與平行讀取都回 practice_circle_failed、記一筆。
+  const throwing = (stall: LikesStall) => {
+    const fake = fakeSupabase({ ...BASIC, circlePostsStall: stall });
+    const inner = fake.client as unknown as {
+      from(table: string): unknown;
+      rpc(fn: string, params: Row): unknown;
+    };
+    const client = {
+      from: (table: string) => inner.from(table),
+      rpc: (fn: string, params: Row) => {
+        if (fn === "list_practice_moment_posts") throw new Error("boom");
+        return inner.rpc(fn, params);
+      },
+    } as unknown as CircleHandlerSupabase;
+    return { client, calls: fake.calls };
+  };
+  const outcomes = [];
+  for (const overrides of [FAST, PARALLEL]) {
+    const { stall } = heldStall(true);
+    const fake = throwing(stall);
+    const { result, lines } = await withLogs(() =>
+      handlePracticeCircle({
+        mode: "practice_circle_feed_read",
+        body: { readVersion: 2 },
+        userId: USER,
+        now: NOW,
+        deps: deps(fake.client, overrides),
+      })
+    );
+    outcomes.push({
+      result,
+      unexpected: eventsOf(lines, "practice_circle_unexpected"),
+      aborted: stall.aborted,
+      pagePosts: fake.calls.filter(isPagePosts).length,
+    });
+  }
+  assertEquals(outcomes[0].result, {
+    body: { error: "practice_circle_failed" },
+    status: 500,
+  });
+  assertEquals(outcomes[1].result, outcomes[0].result);
+  assertEquals(outcomes[1].unexpected, outcomes[0].unexpected);
+  assertEquals(outcomes[0].unexpected.length, 1);
+  assertEquals([outcomes[0].pagePosts, outcomes[0].aborted], [0, false]);
+  assertEquals(
+    [outcomes[1].pagePosts, outcomes[1].aborted],
+    [1, true],
+    "平行讀取先撈的取消了",
+  );
+});
+
+Deno.test("平行讀取（載入優化 PR-9）只看新版讀取的動態：舊流程的動態、串詳情（舊流程、正式開啟、純讀取）、個人頁與活動頁開著旗標時，查詢逐一照同樣的先後、回應一樣，計時沒有 parallelRead", async () => {
+  const options: FakeOptions = {
+    ...WIDE,
+    likedKeys: [POST_KEY, `${POST_KEY}#w0.2`],
+    muted: { authors: ["pb_003"] },
+    interactions: [interaction(POST_KEY)],
+  };
+  const overrides: Partial<CircleHandlerDeps> = {
+    ...LIKES_ON,
+    ...REPLIES_ON,
+    ...REPORTS_ON,
+    ...FAST,
+  };
+  const cases: Array<[CircleTestMode, Row]> = [
+    ["practice_circle_feed", {}],
+    ["practice_circle_feed", { tab: "following" }],
+    ["practice_circle_feed", { topic: "D12" }],
+    ["practice_circle_thread", { postKey: POST_KEY }],
+    ["practice_circle_thread", { postKey: POST_KEY, readVersion: 2 }],
+    ["practice_circle_thread_read", { postKey: POST_KEY, readVersion: 2 }],
+    ["practice_circle_profile", { authorId: "pb_001" }],
+    ["practice_circle_activity", {}],
+  ];
+  for (const [mode, body] of cases) {
+    const where = `${mode} ${JSON.stringify(body)}`;
+    const off = await withLogs(() => call(mode, body, options, overrides));
+    const on = await withLogs(() =>
+      call(mode, body, options, { ...overrides, parallelReadEnabled: true })
+    );
+    assertEquals(
+      [on.result.status, on.result.json],
+      [off.result.status, off.result.json],
+      where,
+    );
+    assertEquals(on.result.calls, off.result.calls, `${where}：查詢的先後一樣`);
+    assertEquals(on.result.selects, off.result.selects, where);
+    assertEquals(logEvents(on.lines), logEvents(off.lines), where);
+    for (const timing of eventsOf(on.lines, "practice_circle_timing")) {
+      assert(!("parallelRead" in timing), where);
+    }
+  }
+});
+
+Deno.test("平行讀取（載入優化 PR-9）：正式開啟排的背景重讀照舊依序讀（只排到這一頁、不讀留言串）；寫進的貼文、挑的串與背景那一行都跟旗標關著時一樣", async () => {
+  const data: FakeOptions = {
+    circlePosts: [],
+    herPosts: [],
+    generation: true,
+    claimOnce: true,
+    momentsClaim: true,
+    commitsVisible: true,
+  };
+  const runOnce = async (overrides: Partial<CircleHandlerDeps>) => {
+    const tasks: Promise<void>[] = [];
+    const moments = momentsFill(undefined, {
+      waitUntil: (task) => tasks.push(task),
+    });
+    const { result: res, lines } = await withLogs(async () => {
+      const res = await call(
+        "practice_circle_feed",
+        { readVersion: 2 },
+        data,
+        (supabase) => ({
+          ...overrides,
+          generation: generationDeps(supabase, generationModel()),
+          moments: moments.moments,
+          waitUntil: (task) => tasks.push(task),
+        }),
+      );
+      await drain(tasks);
+      return res;
+    });
+    const [job] = eventsOf(lines, "practice_circle_background_timing");
+    return {
+      res,
+      job,
+      posts: committedPostKeys(res.calls).sort(),
+      threads: reservedThreadKeys(res.calls).sort(),
+      threadReads: threadReadKeys(res.calls).map((keys) => [...keys].sort()),
+    };
+  };
+  const off = await runOnce(FAST);
+  const on = await runOnce(PARALLEL);
+  assertEquals(on.res.status, 200);
+  assertEquals(on.res.json, off.res.json);
+  assert("reread" in (off.job.ms as Row), "重讀了這一頁");
+  assert("reread" in (on.job.ms as Row), "重讀了這一頁");
+  assertEquals(
+    [on.job.targets, on.job.newTargets],
+    [off.job.targets, off.job.newTargets],
+  );
+  assertEquals(on.posts, off.posts, "寫進的貼文一樣");
+  assertEquals(on.threads, off.threads, "挑的串一樣");
+  // 重讀只排到這一頁就回，不讀留言串：平行讀取走進去的話，排序前那幾則的串會多讀一次。
+  assertEquals(on.threadReads, off.threadReads, "讀留言串的次數與鍵一樣");
+});
+
+/**
+ * #226 主審第 1 輪 P1 的資料：今天 20 則路人貼文，第一波都已經補好（第二波要隔一天才到），背景不會替它們
+ * 補串；另一則昨天的路人貼文還在等第一波（`waiting`），時間最舊。`late` 是今天最新的那一則，留給「另一個
+ * 請求晚一點補進來」：它不在時第一頁正好 20 則、`waiting` 排第 20；它一進來，`waiting` 就被擠到第 21 則、
+ * 不在第一頁。
+ */
+function crowdedFixture(): {
+  rows: Row[];
+  threads: Row[];
+  waiting: Row;
+  late: Row;
+} {
+  const authors = CIRCLE_PASSERSBY.map((p) => p.id);
+  const waitingAt = authors.findIndex((author) =>
+    firstWaveOf(passerbyTarget(
+      circleRow({ author, date: YESTERDAY, hour: 9, topic: "D12" }),
+    )).size > 0
+  );
+  assert(waitingAt >= 0, "找不到第一波有留言的路人");
+  const waiting = circleRow({
+    author: authors[waitingAt],
+    date: YESTERDAY,
+    hour: 9,
+    topic: "D12",
+  });
+  const quiet = authors.filter((_, i) => i !== waitingAt).slice(0, 20).map((
+    author,
+    i,
+  ) => circleRow({ author, hour: 1 + i, topic: "D12" }));
+  assertEquals(quiet.length, 20);
+  const threads = quiet.map((row) =>
+    threadRow(String(row.post_key), 0, COMMENTS)
+  );
+  const late = quiet.pop()!;
+  return { rows: [...quiet, waiting], threads, waiting, late };
+}
+
+/**
+ * 正式開啟動態一次（帶版本、全域生成開著），背景跑完才回。這次背景補文不寫新貼文（讀不到生活圈貼文的
+ * 計畫），所以不重讀，背景照回應的那一頁補串（主審的情境）。`late` 什麼時候進來：`before` 一開始就在、
+ * `race` 在抽卡紀錄還沒回的時候由另一個請求補進來、`none` 不進來。
+ */
+async function crowdedOpen(
+  overrides: Partial<CircleHandlerDeps>,
+  late: "before" | "race" | "none",
+) {
+  const fixture = crowdedFixture();
+  const circlePosts = late === "before"
+    ? [...fixture.rows, fixture.late]
+    : [...fixture.rows];
+  const { stall, release } = heldStall();
+  const fake = fakeSupabase({
+    circlePosts,
+    threads: fixture.threads,
+    herPosts: [],
+    drawn: [],
+    drawsStall: late === "race" ? stall : undefined,
+    generation: true,
+    claimOnce: true,
+    commitsVisible: true,
+  });
+  const rpc = fake.client.rpc.bind(fake.client);
+  (fake.client as unknown as { rpc: unknown }).rpc = (
+    name: string,
+    params: Row,
+  ) =>
+    name === "list_practice_circle_post_states"
+      ? Promise.resolve({ data: null, error: { message: "boom" } })
+      : rpc(name, params);
+  const model = generationModel();
+  const tasks: Promise<void>[] = [];
+  let pageReadBeforeDraws = false;
+  const { result, lines } = await withLogs(async () => {
+    const pending = handlePracticeCircle({
+      mode: "practice_circle_feed",
+      body: { readVersion: 2 },
+      userId: USER,
+      now: NOW,
+      deps: deps(fake.client, {
+        ...overrides,
+        // 有每日預算才記帳（同正式環境），比得到記帳的次數。
+        generation: generationDeps(fake.client, model, {
+          config: config({ enabled: true, costBudgetUsd: 1 }),
+        }),
+        waitUntil: (task) => tasks.push(task),
+      }),
+    });
+    if (late === "race") {
+      await settle();
+      pageReadBeforeDraws = fake.calls.some(isPagePosts);
+      circlePosts.push(fixture.late);
+      release();
+    }
+    const result = await pending;
+    await drain(tasks);
+    return result;
+  });
+  const events = lines.map((line) => JSON.parse(line) as Row);
+  const [job] = eventsOf(lines, "practice_circle_background_timing");
+  return {
+    status: result.status,
+    json: result.body,
+    pageReadBeforeDraws,
+    claims: reservedThreadKeys(fake.calls).sort(),
+    model: model.calls.map((c) => c.kind).sort(),
+    ledger: fake.calls.filter((c) => c.fn === "add_practice_circle_cost")
+      .length,
+    commits: fake.calls.filter((c) =>
+      c.fn.startsWith("commit_practice_circle_")
+    )
+      .map((c) => `${c.fn} ${c.params.p_post_key}`).sort(),
+    targets: job?.targets,
+    reread: job ? "reread" in (job.ms as Row) : null,
+    logs: sortedJson(
+      events.filter((e) =>
+        e.event !== "practice_circle_timing" &&
+        e.event !== "practice_circle_background_timing"
+      ),
+    ),
+  };
+}
+
+Deno.test("平行讀取（#226 主審第 1 輪 P1）：正式開啟動態、全域生成開著，抽卡紀錄還沒回的時候另一個請求補進一則貼文，把還在等第一波的那一則擠出第一頁；開關開著也照依序讀的時間點撈生活圈貼文，回應、認領、叫模型、記帳與提交都跟關著時一樣，不替擠出去的那一則補串", async () => {
+  const key = String(crowdedFixture().waiting.post_key);
+  // 情境本身：沒有晚到的那一則時，背景替等第一波的那一則補第一波（認領、叫模型、記帳、提交）。
+  const without = await crowdedOpen(FAST, "none");
+  assertEquals(without.status, 200);
+  assertEquals(
+    without.claims,
+    [key],
+    "沒有晚到的貼文：背景替等第一波的那一則補串",
+  );
+  assert(without.model.includes("thread"), "叫了模型");
+  assert(without.ledger > 0, "記了帳");
+  assert(
+    without.commits.includes(`commit_practice_circle_thread ${key}`),
+    "提交了這一波",
+  );
+  assertEquals(without.reread, false, "這次背景沒寫新貼文，不重讀");
+  // 晚到的那一則一開始就在：等第一波的那一則不在第一頁，背景什麼都不補。
+  const before = await crowdedOpen(FAST, "before");
+  assertEquals(before.status, 200);
+  assert(
+    !JSON.stringify(before.json).includes(key),
+    "第一頁沒有等第一波的那一則",
+  );
+  assertEquals(
+    [before.claims, before.model, before.ledger, before.commits],
+    [[], [], 0, []],
+    "背景什麼都不補",
+  );
+  for (
+    const [label, overrides] of [
+      ["開關關著", FAST],
+      ["開關開著", PARALLEL],
+    ] as const
+  ) {
+    const race = await crowdedOpen(overrides, "race");
+    assertEquals(
+      race.pageReadBeforeDraws,
+      false,
+      `${label}：抽卡紀錄回來之前不撈生活圈貼文`,
+    );
+    assertEquals(
+      {
+        status: race.status,
+        json: race.json,
+        claims: race.claims,
+        model: race.model,
+        ledger: race.ledger,
+        commits: race.commits,
+        targets: race.targets,
+        reread: race.reread,
+        logs: race.logs,
+      },
+      {
+        status: before.status,
+        json: before.json,
+        claims: before.claims,
+        model: before.model,
+        ledger: before.ledger,
+        commits: before.commits,
+        targets: before.targets,
+        reread: before.reread,
+        logs: before.logs,
+      },
+      `${label}：跟晚到的那一則一開始就在時一樣`,
+    );
+  }
+});
+
+Deno.test("平行讀取（#226 主審第 1 輪 P1）：只有這一頁不會拿去排生成時才提早撈生活圈貼文。純讀取、沒有全域生成的正式開啟照樣跟抽卡紀錄一起撈；全域生成開著的正式開啟等抽卡紀錄回來才撈（背景照這一頁補串）；開關關著時都不提早", async () => {
+  const cases: Array<
+    [
+      string,
+      "practice_circle_feed" | "practice_circle_feed_read",
+      boolean,
+      Partial<CircleHandlerDeps>,
+      boolean,
+    ]
+  > = [
+    ["純讀取", "practice_circle_feed_read", false, PARALLEL, true],
+    ["純讀取、全域生成開著", "practice_circle_feed_read", true, PARALLEL, true],
+    ["沒有全域生成的正式開啟", "practice_circle_feed", false, PARALLEL, true],
+    ["全域生成開著的正式開啟", "practice_circle_feed", true, PARALLEL, false],
+    ["純讀取（開關關著）", "practice_circle_feed_read", false, FAST, false],
+    [
+      "全域生成開著的正式開啟（開關關著）",
+      "practice_circle_feed",
+      true,
+      FAST,
+      false,
+    ],
+  ];
+  for (const [label, mode, withGeneration, overrides, early] of cases) {
+    const { stall, release } = heldStall();
+    const fake = fakeSupabase({
+      ...BASIC,
+      drawsStall: stall,
+      generation: withGeneration,
+    });
+    const tasks: Promise<void>[] = [];
+    const { result } = await withLogs(async () => {
+      const pending = handlePracticeCircle({
+        mode,
+        body: { readVersion: 2 },
+        userId: USER,
+        now: NOW,
+        deps: deps(fake.client, {
+          ...overrides,
+          ...(withGeneration
+            ? { generation: generationDeps(fake.client, generationModel()) }
+            : {}),
+          waitUntil: (task) => tasks.push(task),
+        }),
+      });
+      await settle();
+      const sent = fake.calls.some(isPagePosts);
+      release();
+      const response = await pending;
+      await drain(tasks);
+      return { sent, status: response.status };
+    });
+    assertEquals(result.sent, early, label);
+    assertEquals(result.status, 200, label);
+  }
+});
+
+Deno.test('handler（載入優化 PR-9）：平行讀取只看 MOMENT_CIRCLE_PARALLEL_READ_ENABLED（"true" 所有人、"test" 只有測試帳號，其他值都是關）；開著時新版讀取的動態記 parallelRead、回應跟關著時一樣（這個假資料庫沒有生活圈貼文，有內容的逐欄比對在前面幾則）', async () => {
+  const cases: Array<
+    [string | undefined, { id: string; email: string }, boolean]
+  > = [
+    [undefined, NORMAL_ACCOUNT, false],
+    ["", NORMAL_ACCOUNT, false],
+    ["1", NORMAL_ACCOUNT, false],
+    ["TRUE", NORMAL_ACCOUNT, false],
+    [" true", NORMAL_ACCOUNT, false],
+    ["false", NORMAL_ACCOUNT, false],
+    ["test", NORMAL_ACCOUNT, false],
+    [" test", TEST_ACCOUNT, false],
+    ["TEST", TEST_ACCOUNT, false],
+    ["true", NORMAL_ACCOUNT, true],
+    ["true", TEST_ACCOUNT, true],
+    ["test", TEST_ACCOUNT, true],
+  ];
+  for (const [flag, user, expected] of cases) {
+    for (
+      const body of [
+        { mode: "practice_circle_feed_read", readVersion: 2 },
+        { mode: "practice_circle_feed", readVersion: 2 },
+        { mode: "practice_circle_feed" },
+      ]
+    ) {
+      const label = `${String(flag)}／${user.email} ${JSON.stringify(body)}`;
+      const env = {
+        MOMENT_CIRCLE_ENABLED: "true",
+        MOMENT_CIRCLE_FAST_READ_ENABLED: "true",
+        MOMENT_CIRCLE_PARALLEL_READ_ENABLED: flag,
+      };
+      const on = makeFake({ env, drawEvents: [], user });
+      const { result: response, lines } = await withLogs(() =>
+        on.handler(makeRequest(body))
+      );
+      const text = await response.text();
+      const off = makeFake({
+        env: { ...env, MOMENT_CIRCLE_PARALLEL_READ_ENABLED: undefined },
+        drawEvents: [],
+        user,
+      });
+      const offResponse = await off.handler(makeRequest(body));
+      assertEquals(
+        [response.status, text],
+        [offResponse.status, await offResponse.text()],
+        label,
+      );
+      const [timing, ...more] = eventsOf(lines, "practice_circle_timing");
+      assertEquals(more, [], label);
+      // 舊流程（沒帶版本）不看旗標。
+      const versioned = "readVersion" in body;
+      assertEquals(
+        timing.parallelRead === true,
+        expected && versioned,
+        label,
+      );
+    }
+  }
+});
+
+Deno.test("計時 log（載入優化 PR-9 第 0 步）：經過 handler 時記 Edge 的區域（SB_REGION）；格式不對或沒設就不記。circleRegionOf 只收小寫英文、數字與連字號、最多 32 字", async () => {
+  for (const good of ["ap-northeast-1", "us-east-1", "a".repeat(32)]) {
+    assertEquals(circleRegionOf(good), good);
+  }
+  for (
+    const bad of [
+      undefined,
+      "",
+      "AP-NORTHEAST-1",
+      "ap_northeast_1",
+      "ap northeast",
+      " ap-northeast-1",
+      "ap-northeast-1\n",
+      "a".repeat(33),
+      "ap-northeast-1;x",
+      "https://example.test",
+      "東京",
+    ]
+  ) {
+    assertEquals(circleRegionOf(bad), null, JSON.stringify(bad));
+  }
+  const cases: Array<[string | undefined, string | undefined]> = [
+    ["ap-northeast-1", "ap-northeast-1"],
+    [undefined, undefined],
+    ["", undefined],
+    ["Tokyo Region", undefined],
+    ["https://example.test", undefined],
+  ];
+  for (const [value, expected] of cases) {
+    const label = JSON.stringify(value);
+    const fake = makeFake({
+      env: { MOMENT_CIRCLE_ENABLED: "true", SB_REGION: value },
+      drawEvents: [],
+    });
+    const { lines } = await withLogs(async () => {
+      for (
+        const body of [
+          { mode: "practice_circle_feed" },
+          { mode: "practice_circle_thread", postKey: "nope" },
+        ]
+      ) {
+        const response = await fake.handler(makeRequest(body));
+        await response.text();
+      }
+    });
+    const timings = eventsOf(lines, "practice_circle_timing");
+    assertEquals(timings.length, 2, label);
+    for (const timing of timings) {
+      assertTimingShape(timing, TIMING_KEYS, [
+        "user-1",
+        "user@example.com",
+        "test-token",
+      ], label);
+      assertEquals(timing.region, expected, label);
+      assertEquals("region" in timing, expected !== undefined, label);
+    }
+  }
 });
