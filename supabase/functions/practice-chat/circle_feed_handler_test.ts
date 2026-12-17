@@ -211,6 +211,8 @@ interface LikesStall {
   release: Promise<void>;
   honorsAbort: boolean;
   aborted: boolean;
+  /** 卡住的查詢送出了（`stalledQuery` 記下）：測試等它才寫入，不靠讓出幾輪（#228 主審第 1 輪建議）。 */
+  started?: boolean;
 }
 
 /**
@@ -233,6 +235,7 @@ type StallReply = { data: unknown; error: { message: string } | null };
 
 /** 照 `stall` 卡住的查詢：放行時回 `result`。 */
 function stalledQuery(stall: LikesStall, result: StallReply) {
+  stall.started = true;
   let settle!: (value: StallReply) => void;
   const pending = new Promise<StallReply>((resolve) => {
     settle = resolve;
@@ -11561,6 +11564,7 @@ async function readSequentialAndParallel(
 function assertSameAsSequential(
   runs: Awaited<ReturnType<typeof readSequentialAndParallel>>,
   label: string,
+  retried = false,
 ) {
   for (const { mode, sequential, parallel } of runs) {
     const where = `${label}（${mode}）`;
@@ -11598,8 +11602,13 @@ function assertSameAsSequential(
     }
     const sequentialThreads = threadReadKeys(sequential.calls);
     const parallelThreads = threadReadKeys(parallel.calls);
-    // 多讀的那批整批讀不到時，用這一頁的鍵重讀一次（#227 第 2 項）：跟依序讀同一個查詢。
-    const retried = "threadsRetry" in (parallel.timing[0]?.ms as Row ?? {});
+    // 多讀的那批整批讀不到時，用這一頁的鍵重讀一次（#227 第 2 項）：跟依序讀同一個查詢。有沒有重讀由測試
+    // 案例明訂（`retried`），不看受測程式自己記的計時（#228 主審第 1 輪建議）；計時要跟著對。
+    assertEquals(
+      "threadsRetry" in (parallel.timing[0]?.ms as Row ?? {}),
+      retried,
+      `${where}：${retried ? "有" : "沒有"}重讀`,
+    );
     assertEquals(
       parallelThreads.length,
       sequentialThreads.length + (retried ? 1 : 0),
@@ -11821,9 +11830,11 @@ Deno.test("平行讀取（載入優化 PR-9）讀不到時跟依序讀一樣：B
       }, { ...LIKES_ON, ...REPLIES_ON }],
     ];
     for (const [label, body, options, overrides] of cases) {
+      // 留言串讀不到的案例：多讀的那批讀不到，平行讀取用這一頁的鍵重讀一次（#227 第 2 項）。
       assertSameAsSequential(
         await readSequentialAndParallel(body, options, overrides),
         label,
+        options.threadsError === true,
       );
     }
     const [both] = await readSequentialAndParallel({}, {
@@ -12434,9 +12445,6 @@ Deno.test("平行讀取（#227 第 2 項）：多讀的那批留言串整批讀�
     ),
     "這一頁有留言（讀不到時才看得出差別）",
   );
-  for (const { mode, parallel } of plain) {
-    assert(!("threadsRetry" in (parallel.timing[0].ms as Row)), mode);
-  }
   const cases: Array<[string, (keys: readonly string[]) => boolean]> = [
     [
       "只有被排序拿掉的貼文讀不到",
@@ -12451,13 +12459,9 @@ Deno.test("平行讀取（#227 第 2 項）：多讀的那批留言串整批讀�
       overrides,
       failingThreads(poisoned),
     );
-    assertSameAsSequential(runs, label);
+    assertSameAsSequential(runs, label, true);
     for (const [i, { mode, sequential, parallel }] of runs.entries()) {
       const where = `${label}（${mode}）`;
-      assert(
-        "threadsRetry" in (parallel.timing[0].ms as Row),
-        `${where}：有重讀`,
-      );
       assertEquals(
         threadReadKeys(parallel.calls),
         [windowKeys, ...threadReadKeys(sequential.calls)],
@@ -12639,8 +12643,8 @@ Deno.test("平行讀取（#228 主審第 1 輪 P1）：重讀這一頁的留言�
 });
 
 /**
- * 讀到一半有寫入（#227 第 1 項）：`stallKey` 那個查詢送出之後卡住，這時另一個請求寫進去（`write` 改
- * `options` 裡的資料），再放行。回傳這一次的回應，以及寫完之後再讀一次的回應。
+ * 讀到一半有寫入（#227 第 1 項）：`stallKey` 那個查詢送出之後卡住，等它真的送出了，另一個請求寫進去
+ * （`write` 改 `options` 裡的資料），再放行。回傳這一次的回應，以及寫完之後再讀一次的回應。
  */
 async function readAcrossWrite(
   mode: "practice_circle_feed" | "practice_circle_feed_read",
@@ -12657,7 +12661,7 @@ async function readAcrossWrite(
       { ...options, [stallKey]: stall },
       overrides,
     );
-    await settle();
+    await until(() => stall.started === true, `${stallKey} 的查詢送出了`);
     write(options);
     release();
     const during = await reading;
