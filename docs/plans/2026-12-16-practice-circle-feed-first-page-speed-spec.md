@@ -188,9 +188,10 @@ Supabase 預設在離使用者最近的區域執行 Edge 函式。資料庫在�
   - 其他錯誤都退回，包括平台不接受指定區域時可能回的 4xx。退回之後就跟指定之前一樣。
   - 失敗的那一次不自動重送。重開 App 才會再指定。
 - 網頁版不指定：practice-chat 的跨網域設定沒有放行 `x-region` 標頭。
-- 開法（Bruce 選）：只改 App，不加伺服器開關。Eric 先用 TestFlight 版確認兩件事，再上架：
+- 開法（Bruce 選）：只改 App，不加伺服器開關。Eric 先用 TestFlight 版確認三件事，再上架：
   - 計時 log 的 `region` 變成 `ap-southeast-2`。
   - `totalMs` 沒有變慢。
+  - 練習對話的回覆沒有明顯變慢。practice-chat 會連 DeepSeek、Anthropic、Fal.ai、RevenueCat，從雪梨連過去的距離跟從東京不同。
 - 改回：發一版不指定區域的 App。
 
 **S4　她的貼文一次查完**（S1 之後第 1、2 輪仍是最長的一段才做，R3）
