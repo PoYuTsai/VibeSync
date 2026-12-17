@@ -54,11 +54,13 @@ export type CircleTimingSegment =
   | "interactions"
   | "phase1"
   // 動態之後依序：撈候選、個人化、請求內補串、讀串、組裝、按讚。平行讀取（PR-9）時讀串跟個人化一起讀，
-  // 串的狀態（`threadStates`）跟按讚一起讀；純讀取與沒有生成的正式開啟撈候選也跟第一段一起開始。
+  // 串的狀態（`threadStates`）跟按讚一起讀；純讀取與沒有生成的正式開啟撈候選也跟第一段一起開始。多讀的
+  // 那批串整批讀不到、用這一頁的鍵重讀時另記 `threadsRetry`（#227）。
   | "candidates"
   | "personal"
   | "threadFill"
   | "threads"
+  | "threadsRetry"
   | "threadStates"
   | "assemble"
   | "likes"

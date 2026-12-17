@@ -211,6 +211,8 @@ interface LikesStall {
   release: Promise<void>;
   honorsAbort: boolean;
   aborted: boolean;
+  /** 卡住的查詢送出了（`stalledQuery` 記下）：測試等它才寫入，不靠讓出幾輪（#228 主審第 1 輪建議）。 */
+  started?: boolean;
 }
 
 /**
@@ -233,6 +235,7 @@ type StallReply = { data: unknown; error: { message: string } | null };
 
 /** 照 `stall` 卡住的查詢：放行時回 `result`。 */
 function stalledQuery(stall: LikesStall, result: StallReply) {
+  stall.started = true;
   let settle!: (value: StallReply) => void;
   const pending = new Promise<StallReply>((resolve) => {
     settle = resolve;
@@ -7461,8 +7464,10 @@ const TIMING_SEGMENTS = new Set([
   "personal",
   "threadFill",
   "threads",
-  // 平行讀取（載入優化 PR-9）：串的狀態跟按讚一起讀，另記一段。
+  // 平行讀取（載入優化 PR-9）：串的狀態跟按讚一起讀，另記一段。多讀的那批串整批讀不到時，用這一頁重讀
+  // 也另記一段（#227）。
   "threadStates",
+  "threadsRetry",
   "likes",
   "assemble",
   "findPost",
@@ -11492,15 +11497,29 @@ function sortedJson(values: readonly unknown[]): string[] {
   return values.map((value) => JSON.stringify(value)).sort();
 }
 
-/** 新版讀取的動態讀一次：回應、查詢、讀的表、計時那一行與計時以外的 log。 */
+/**
+ * 新版讀取的動態讀一次：回應、查詢、讀的表、計時那一行與計時以外的 log。`wrap` 先改假的資料庫（例如讓某個
+ * 查詢回錯誤，#227）。
+ */
 async function readFeedV2(
   mode: "practice_circle_feed" | "practice_circle_feed_read",
   body: Row,
   options: FakeOptions,
   overrides: Partial<CircleHandlerDeps>,
+  wrap?: (supabase: CircleHandlerSupabase) => void,
 ) {
   const { result, lines } = await withLogs(() =>
-    call(mode, { ...body, readVersion: 2 }, options, overrides)
+    call(
+      mode,
+      { ...body, readVersion: 2 },
+      options,
+      wrap
+        ? (supabase) => {
+          wrap(supabase);
+          return overrides;
+        }
+        : overrides,
+    )
   );
   const events = lines.map((line) => JSON.parse(line) as Row);
   return {
@@ -11510,11 +11529,12 @@ async function readFeedV2(
   };
 }
 
-/** 同一份資料依序讀、平行讀取各讀一次；正式開啟與純讀取都讀。 */
+/** 同一份資料依序讀、平行讀取各讀一次；正式開啟與純讀取都讀。`wrap` 同 `readFeedV2`。 */
 async function readSequentialAndParallel(
   body: Row,
   options: FakeOptions,
   overrides: Partial<CircleHandlerDeps> = {},
+  wrap?: (supabase: CircleHandlerSupabase) => void,
 ) {
   const runs = [];
   for (
@@ -11525,11 +11545,11 @@ async function readSequentialAndParallel(
       sequential: await readFeedV2(mode, body, options, {
         ...overrides,
         ...FAST,
-      }),
+      }, wrap),
       parallel: await readFeedV2(mode, body, options, {
         ...overrides,
         ...PARALLEL,
-      }),
+      }, wrap),
     });
   }
   return runs;
@@ -11537,13 +11557,15 @@ async function readSequentialAndParallel(
 
 /**
  * 平行讀取跟依序讀一樣（規格 v2 第 4.3 節的驗收）：狀態碼、回應逐欄、計時以外的 log、讀的表與其他查詢（同樣
- * 的查詢、同樣的參數、同樣的次數；先後不算）。只差兩處：留言串照排序前那幾則讀（比這一頁多，這一頁的都在
- * 裡面）；依序讀撈生活圈貼文之前就回的（第一段讀不到、用被靜音的話題篩選），平行讀取已經撈了一次（取消）。
- * 計時那一行多記 `parallelRead`，形狀照新版的白名單。
+ * 的查詢、同樣的參數、同樣的次數；先後不算）。只差三處：留言串照排序前那幾則讀（比這一頁多，這一頁的都在
+ * 裡面）；那幾則整批讀不到時，多一次用這一頁的鍵重讀（`retried`，#227）；依序讀撈生活圈貼文之前就回的
+ * （第一段讀不到、用被靜音的話題篩選），平行讀取已經撈了一次（取消）。計時那一行多記 `parallelRead`，
+ * 形狀照新版的白名單。
  */
 function assertSameAsSequential(
   runs: Awaited<ReturnType<typeof readSequentialAndParallel>>,
   label: string,
+  retried = false,
 ) {
   for (const { mode, sequential, parallel } of runs) {
     const where = `${label}（${mode}）`;
@@ -11581,14 +11603,24 @@ function assertSameAsSequential(
     }
     const sequentialThreads = threadReadKeys(sequential.calls);
     const parallelThreads = threadReadKeys(parallel.calls);
+    // 多讀的那批整批讀不到時，用這一頁的鍵重讀一次（#227 第 2 項）：跟依序讀同一個查詢。有沒有重讀由測試
+    // 案例明訂（`retried`），不看受測程式自己記的計時（#228 主審第 1 輪建議）；計時要跟著對。
+    assertEquals(
+      "threadsRetry" in (parallel.timing[0]?.ms as Row ?? {}),
+      retried,
+      `${where}：${retried ? "有" : "沒有"}重讀`,
+    );
     assertEquals(
       parallelThreads.length,
-      sequentialThreads.length,
-      `${where}：留言串讀一樣多次`,
+      sequentialThreads.length + (retried ? 1 : 0),
+      `${where}：留言串讀一樣多次（重讀另算）`,
     );
     for (const [i, keys] of sequentialThreads.entries()) {
       for (const key of keys) {
         assert(parallelThreads[i].includes(key), `${where}：${key} 的串有讀`);
+      }
+      if (retried) {
+        assertEquals(parallelThreads[i + 1], keys, `${where}：重讀這一頁的鍵`);
       }
     }
     assertEquals(
@@ -11799,9 +11831,11 @@ Deno.test("平行讀取（載入優化 PR-9）讀不到時跟依序讀一樣：B
       }, { ...LIKES_ON, ...REPLIES_ON }],
     ];
     for (const [label, body, options, overrides] of cases) {
+      // 留言串讀不到的案例：多讀的那批讀不到，平行讀取用這一頁的鍵重讀一次（#227 第 2 項）。
       assertSameAsSequential(
         await readSequentialAndParallel(body, options, overrides),
         label,
+        options.threadsError === true,
       );
     }
     const [both] = await readSequentialAndParallel({}, {
@@ -12366,6 +12400,397 @@ Deno.test("平行讀取（#226 主審第 1 輪 P1）：只有這一頁不會拿�
     });
     assertEquals(result.sent, early, label);
     assertEquals(result.status, 200, label);
+  }
+});
+
+// ── 開開關之前（#227）：多讀的那批串整批讀不到時重讀、讀到一半有寫入時的新鮮度 ─────────────────────
+
+/**
+ * 讀留言串時，鍵符合 `poisoned` 的那一次回錯誤（#227 第 2 項，主審第 1 輪的故障注入）。照樣經過假的
+ * 資料庫，查詢照樣記下來。
+ */
+function failingThreads(
+  poisoned: (keys: readonly string[]) => boolean,
+): (supabase: CircleHandlerSupabase) => void {
+  return (supabase) => {
+    const rpc = supabase.rpc.bind(supabase);
+    (supabase as unknown as { rpc: unknown }).rpc = (
+      name: string,
+      params: Row,
+    ) => {
+      const reply = rpc(name, params);
+      return name === "list_practice_circle_threads" &&
+          poisoned(params.p_post_keys as string[])
+        ? Promise.resolve(reply).then(() => ({
+          data: null,
+          error: { message: "boom" },
+        }))
+        : reply;
+    };
+  };
+}
+
+Deno.test("平行讀取（#227 第 2 項）：多讀的那批留言串整批讀不到時，用這一頁的鍵再讀一次。只有被排序拿掉的貼文讀不到時（主審第 1 輪的故障注入），這一頁的留言照樣在、回應跟依序讀逐欄一樣；整個讀不到時兩邊都當成還沒有串。重讀的就是依序讀那一個查詢、只多一次，計時多 threadsRetry", async () => {
+  const { options, overrides } = pacedFixture("even");
+  const plain = await readSequentialAndParallel({}, options, overrides);
+  assertSameAsSequential(plain, "都讀得到");
+  const pageKeys = new Set(
+    plain[0].sequential.json.items.map((i: Row) => String(i.key)),
+  );
+  const windowKeys = threadReadKeys(plain[0].parallel.calls)[0];
+  const dropped = windowKeys.filter((key) => !pageKeys.has(key));
+  assert(dropped.length > 0, "排序拿掉了幾則：多讀的那批比這一頁多");
+  assert(
+    plain[0].sequential.json.items.some((i: Row) =>
+      (i.thread as { preview: unknown[] }).preview.length > 0
+    ),
+    "這一頁有留言（讀不到時才看得出差別）",
+  );
+  const cases: Array<[string, (keys: readonly string[]) => boolean]> = [
+    [
+      "只有被排序拿掉的貼文讀不到",
+      (keys) => keys.some((key) => dropped.includes(key)),
+    ],
+    ["整個讀不到", () => true],
+  ];
+  for (const [label, poisoned] of cases) {
+    const runs = await readSequentialAndParallel(
+      {},
+      options,
+      overrides,
+      failingThreads(poisoned),
+    );
+    assertSameAsSequential(runs, label, true);
+    for (const [i, { mode, sequential, parallel }] of runs.entries()) {
+      const where = `${label}（${mode}）`;
+      assertEquals(
+        threadReadKeys(parallel.calls),
+        [windowKeys, ...threadReadKeys(sequential.calls)],
+        `${where}：先讀多的那批，讀不到再用這一頁的鍵讀一次`,
+      );
+      if (label === "只有被排序拿掉的貼文讀不到") {
+        assertEquals(
+          parallel.json,
+          plain[i].sequential.json,
+          `${where}：這一頁的留言都在，跟都讀得到時一樣`,
+        );
+      }
+    }
+  }
+});
+
+/**
+ * 讀留言串：第一次（多讀的那批）回錯誤，第二次（重讀這一頁）照 `kind` 卡住（#228 主審第 1 輪 P1）。照樣經過
+ * 假的資料庫，查詢照樣記下來。
+ * - `abortable`：一直不回；接上取消（`.abortSignal()`，同 supabase-js）時，取消就回錯誤並記下 `aborted`。
+ * - `ignoresAbort`：一直不回，接上取消也不理。
+ * - `rejectsLate`：不理取消，過了 `lateMs` 才拒絕（丟例外）；`late` 在拒絕之後完成。
+ *
+ * 第三次起直接回錯誤，不卡住測試：有沒有第三次看查詢的次數。
+ */
+function stalledRetry(
+  kind: "abortable" | "ignoresAbort" | "rejectsLate",
+  lateMs: number,
+) {
+  const state = { signalled: false, aborted: false, late: Promise.resolve() };
+  const wrap = (supabase: CircleHandlerSupabase) => {
+    const rpc = supabase.rpc.bind(supabase);
+    let reads = 0;
+    (supabase as unknown as { rpc: unknown }).rpc = (
+      name: string,
+      params: Row,
+    ) => {
+      const reply = rpc(name, params);
+      if (name !== "list_practice_circle_threads") return reply;
+      reads++;
+      if (reads !== 2) {
+        return Promise.resolve(reply).then(() => ({
+          data: null,
+          error: { message: "boom" },
+        }));
+      }
+      let answer!: (value: StallReply) => void;
+      let fail!: (error: Error) => void;
+      const pending = new Promise<StallReply>((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      });
+      if (kind === "rejectsLate") {
+        state.late = new Promise<void>((done) =>
+          setTimeout(() => {
+            fail(new Error("late boom"));
+            done();
+          }, lateMs)
+        );
+      }
+      const query = {
+        then: pending.then.bind(pending),
+        abortSignal(signal: AbortSignal) {
+          state.signalled = true;
+          if (kind === "abortable") {
+            signal.addEventListener("abort", () => {
+              state.aborted = true;
+              answer({ data: null, error: { message: "AbortError" } });
+            });
+          }
+          return query;
+        },
+      };
+      return query;
+    };
+  };
+  return { wrap, state };
+}
+
+/** 在 `ms` 內等到就回它的值，等不到回 "hung"（卡住的請求不拖住測試）；計時器一定清掉。 */
+async function withinMs<T>(work: Promise<T>, ms: number): Promise<T | "hung"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<"hung">((resolve) => {
+        timer = setTimeout(() => resolve("hung"), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+Deno.test("平行讀取（#228 主審第 1 輪 P1）：重讀這一頁的留言串有期限。第二次查詢一直不回（會理取消）、不理取消、過了期限才拒絕，正式開啟與純讀取都如期回應：跟依序讀讀不到串時逐欄一樣，留言串只讀兩次（沒有第三次），記一筆 practice_circle_threads_retry_timeout、計時有 threadsRetry，沒有沒人接的 rejection；會理取消的那一種真的被取消", async () => {
+  const { options, overrides } = pacedFixture("even");
+  const deadlineMs = 30;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (event: PromiseRejectionEvent) => {
+    unhandled.push(event.reason);
+    event.preventDefault();
+  };
+  globalThis.addEventListener("unhandledrejection", onUnhandled);
+  try {
+    for (
+      const mode of [
+        "practice_circle_feed",
+        "practice_circle_feed_read",
+      ] as const
+    ) {
+      // 依序讀、留言串讀不到：照讀不到回，串當成還沒有。
+      const unreadable = await readFeedV2(mode, {}, options, {
+        ...overrides,
+        ...FAST,
+      }, failingThreads(() => true));
+      assertEquals(unreadable.status, 200, mode);
+      const [pageKeys, ...rest] = threadReadKeys(unreadable.calls);
+      assertEquals(rest, [], `${mode}：依序讀只讀一次`);
+      for (
+        const kind of ["abortable", "ignoresAbort", "rejectsLate"] as const
+      ) {
+        const where = `${kind}（${mode}）`;
+        const { wrap, state } = stalledRetry(kind, deadlineMs * 3);
+        const started = performance.now();
+        const run = await withinMs(
+          readFeedV2(mode, {}, options, {
+            ...overrides,
+            ...PARALLEL,
+            threadsRetryDeadlineMs: deadlineMs,
+          }, wrap),
+          2_000,
+        );
+        assert(run !== "hung", `${where}：第二次查詢不回，也照樣回應`);
+        assert(performance.now() - started < 1_000, `${where}：如期回應`);
+        assertEquals(run.status, 200, where);
+        assertEquals(
+          run.json,
+          unreadable.json,
+          `${where}：跟依序讀讀不到串時一樣`,
+        );
+        const reads = threadReadKeys(run.calls);
+        assertEquals(
+          reads.length,
+          2,
+          `${where}：多讀的那批一次、重讀一次，沒有第三次`,
+        );
+        assertEquals(reads[1], pageKeys, `${where}：重讀這一頁的鍵`);
+        assert("threadsRetry" in (run.timing[0].ms as Row), where);
+        const timeout = "practice_circle_threads_retry_timeout";
+        assertEquals(
+          run.logs.filter((l) => l.event === timeout),
+          [{
+            level: "warn",
+            event: timeout,
+            keys: pageKeys.length,
+            deadlineMs,
+          }],
+          `${where}：記一筆`,
+        );
+        assertEquals(
+          sortedJson(run.logs.filter((l) => l.event !== timeout)),
+          sortedJson(unreadable.logs),
+          `${where}：其他 log 一樣`,
+        );
+        assert(state.signalled, `${where}：取消有接到查詢上`);
+        assertEquals(
+          state.aborted,
+          kind === "abortable",
+          `${where}：會理取消的真的取消`,
+        );
+        await state.late;
+      }
+    }
+    await settle();
+    assertEquals(unhandled, [], "沒有沒人接的 rejection");
+  } finally {
+    globalThis.removeEventListener("unhandledrejection", onUnhandled);
+  }
+});
+
+/**
+ * 讀到一半有寫入（#227 第 1 項）：`stallKey` 那個查詢送出之後卡住，等它真的送出了，另一個請求寫進去
+ * （`write` 改 `options` 裡的資料），再放行。回傳這一次的回應，以及寫完之後再讀一次的回應。
+ */
+async function readAcrossWrite(
+  mode: "practice_circle_feed" | "practice_circle_feed_read",
+  options: FakeOptions,
+  overrides: Partial<CircleHandlerDeps>,
+  stallKey: "branchStall" | "threadStatesStall" | "drawsStall",
+  write: (options: FakeOptions) => void,
+) {
+  const { stall, release } = heldStall();
+  const { result } = await withLogs(async () => {
+    const reading = call(
+      mode,
+      { readVersion: 2 },
+      { ...options, [stallKey]: stall },
+      overrides,
+    );
+    await until(() => stall.started === true, `${stallKey} 的查詢送出了`);
+    write(options);
+    release();
+    const during = await reading;
+    const next = await call(mode, { readVersion: 2 }, options, overrides);
+    return { during, next };
+  });
+  return result;
+}
+
+Deno.test("平行讀取（#227 第 1 項）：讀到一半另一個請求寫進去——寫進留言（讀你的分支時）、同一個帳號按讚（讀串的狀態時）、補進一則新貼文（抽卡紀錄還沒回時；只有純讀取與全域生成關著的正式開啟會提早撈）。依序讀這一次就讀得到；平行讀取這一次讀不到，回的是寫入之前的樣子（跟寫入之前依序讀的回應逐欄一樣，不報錯），重新讀同一頁就跟上", async () => {
+  const waiting = waitingFixture().threadStates!.find((r) =>
+    r.status === "generating"
+  )!;
+  const waitingKey = String(waiting.post_key);
+  const newcomer =
+    CIRCLE_PASSERSBY.find((p) =>
+      !BASIC.circlePosts!.some((r) => r.author_id === p.id)
+    )!.id;
+  const liking = { ...LIKES_ON, ...REPLIES_ON };
+  const notLiked = await readFeedV2(
+    "practice_circle_feed",
+    {},
+    waitingFixture(),
+    { ...liking, ...FAST },
+  );
+  const likeKey = String(
+    notLiked.json.items.find((i: Row) => i.likedByMe === false).key,
+  );
+  const cases: Array<{
+    label: string;
+    fixture: () => FakeOptions;
+    write: (options: FakeOptions) => void;
+    stallKey: "branchStall" | "threadStatesStall" | "drawsStall";
+    overrides: Partial<CircleHandlerDeps>;
+  }> = [
+    {
+      label: "讀你的分支時，另一個請求寫進第一波留言（主審第 1 輪的例子一）",
+      fixture: () => {
+        const options = waitingFixture();
+        return {
+          ...options,
+          threads: [...(options.threads ?? [])],
+          threadStates: options.threadStates!.map((r) => ({ ...r })),
+        };
+      },
+      write: (options) => {
+        options.threads!.push(threadRow(waitingKey, 0, COMMENTS));
+        options.threadStates!.find((r) => r.post_key === waitingKey)!.status =
+          "ready";
+      },
+      stallKey: "branchStall",
+      overrides: liking,
+    },
+    {
+      label: "讀串的狀態時，同一個帳號按讚（例子二）",
+      fixture: () => waitingFixture(),
+      write: (options) => {
+        options.likedKeys!.push(likeKey);
+      },
+      stallKey: "threadStatesStall",
+      overrides: liking,
+    },
+    {
+      label: "抽卡紀錄還沒回時，另一個請求補進一則新貼文（主審第 2 輪）",
+      fixture: () => ({ ...BASIC, circlePosts: [...BASIC.circlePosts!] }),
+      write: (options) => {
+        options.circlePosts!.push(
+          circleRow({ author: newcomer, hour: 23, topic: "D12" }),
+        );
+      },
+      stallKey: "drawsStall",
+      overrides: {},
+    },
+  ];
+  for (const { label, fixture, write, stallKey, overrides } of cases) {
+    for (
+      const mode of [
+        "practice_circle_feed",
+        "practice_circle_feed_read",
+      ] as const
+    ) {
+      const where = `${label}（${mode}）`;
+      const before = await readFeedV2(mode, {}, fixture(), {
+        ...overrides,
+        ...FAST,
+      });
+      const written = fixture();
+      write(written);
+      const after = await readFeedV2(mode, {}, written, {
+        ...overrides,
+        ...FAST,
+      });
+      assertEquals([before.status, after.status], [200, 200], where);
+      assert(
+        JSON.stringify(after.json) !== JSON.stringify(before.json),
+        `${where}：寫入之後回應不一樣（看得出讀到沒有）`,
+      );
+      const sequential = await readAcrossWrite(
+        mode,
+        fixture(),
+        { ...overrides, ...FAST },
+        stallKey,
+        write,
+      );
+      assertEquals(
+        sequential.during.json,
+        after.json,
+        `${where}：依序讀這一次就讀得到`,
+      );
+      const parallel = await readAcrossWrite(
+        mode,
+        fixture(),
+        { ...overrides, ...PARALLEL },
+        stallKey,
+        write,
+      );
+      assertEquals(parallel.during.status, 200, where);
+      assertEquals(
+        parallel.during.json,
+        before.json,
+        `${where}：平行讀取這一次讀不到，回寫入之前的樣子`,
+      );
+      assertEquals(
+        parallel.next.json,
+        after.json,
+        `${where}：重新讀同一頁就跟上`,
+      );
+    }
   }
 });
 
