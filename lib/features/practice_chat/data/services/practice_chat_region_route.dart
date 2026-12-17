@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -20,21 +22,34 @@ const Set<String> kPracticeChatRegionPinnedModes = {
   'practice_circle_feed_read',
 };
 
-/// 送首頁那兩種讀取時要指定的區域，以及那一區沒有答覆時退回預設區域（S3 的安全網）。
+/// 指定區域的請求送出後過了這麼久還沒回，這次開 App 接下來的請求就不再指定（#231 主審第 1 輪 P1）。
+///
+/// 比首頁畫面等的 16 秒（`kPracticeCircleFeedRequestTimeout`）短：畫面放棄的時候，路由一定已經退回，
+/// 使用者按重試就走預設區域。首頁的讀取平常幾秒內就回（#227 量到在東京執行時，伺服器時間的中位數約
+/// 2～3 秒），正常的時候碰不到。
+const Duration kPracticeChatRegionSlowFallback = Duration(seconds: 8);
+
+/// 送首頁那兩種讀取時要指定的區域，以及什麼時候退回預設區域（S3 的安全網）。
 ///
 /// - 指定區域後，那一區出問題時 Supabase 不會自動改到別區（官方文件 Regional Invocations）。所以那一區
-///   沒有答覆時，這次開 App 接下來的請求都不再指定，交給 Supabase 照預設挑（台灣是東京，也就是指定
-///   之前的樣子）。重開 App 才會再指定。
+///   沒有答覆，或送出後過了 [kPracticeChatRegionSlowFallback] 還沒回，這次開 App 接下來的請求都不再
+///   指定，交給 Supabase 照預設挑（台灣是東京，也就是指定之前的樣子）。重開 App 才會再指定。
 /// - 沒有答覆：連不上（送不出去、連線中斷），或回應不是 practice-chat 自己發的錯誤（見
 ///   [isPracticeChatAnswer]）。
-/// - 路由本身不重送：失敗的那一次照原樣丟回給呼叫端，畫面照舊顯示錯誤或重試。要不要再送一次由呼叫端決定
-///   （首頁是使用者按重試或下拉重整）；正式開啟會排背景生成，自動重送可能多排一次。
+/// - 路由本身不重送，也不取消：失敗的那一次照原樣丟回給呼叫端；回得慢的那一次照樣等它回來，畫面自己的
+///   逾時照舊。要不要再送一次由呼叫端決定（首頁是使用者按重試或下拉重整）；正式開啟會排背景生成，自動
+///   重送可能多排一次。
 /// - 網頁版不指定（[region] 是 null）：指定時 client 會帶 `x-region` 標頭，practice-chat 的跨網域設定
 ///   （`corsHeaders`）沒有放行它，瀏覽器會擋下請求。
 class PracticeChatRegionRoute {
-  PracticeChatRegionRoute({required String? region}) : _region = region;
+  PracticeChatRegionRoute({
+    required String? region,
+    Duration slowFallback = kPracticeChatRegionSlowFallback,
+  })  : _region = region,
+        _slowFallback = slowFallback;
 
   String? _region;
+  final Duration _slowFallback;
 
   /// 現在送出的請求要指定的區域；null＝不指定。
   String? get region => _region;
@@ -42,10 +57,11 @@ class PracticeChatRegionRoute {
   /// 用現在的區域呼叫 [send] 一次，不重送。
   ///
   /// [send] 在這裡同步呼叫，前面沒有 await：呼叫端送出前的同步檢查（`PracticeRequestGuard`）仍然緊接著
-  /// 送出，中間不會換人。
+  /// 送出，中間不會換人。指定區域時，計時也在送出前同步排好，回來了（不論成功失敗）就取消。
   Future<T> run<T>(Future<T> Function(String? region) send) async {
     final region = _region;
     if (region == null) return send(null);
+    final slow = Timer(_slowFallback, () => _fallBack(region));
     try {
       return await send(region);
     } on FunctionException catch (e) {
@@ -54,6 +70,8 @@ class PracticeChatRegionRoute {
     } on Exception {
       _fallBack(region);
       rethrow;
+    } finally {
+      slow.cancel();
     }
   }
 

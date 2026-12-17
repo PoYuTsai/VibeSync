@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_region_route.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -378,6 +379,175 @@ void main() {
         expectNotPinned(sent.last);
       });
     }
+  });
+
+  group('回得太慢：送出後過了一段時間還沒回，接下來的請求不指定（主審第 1 輪 P1）', () {
+    // 計時縮成毫秒（正式是 8 秒）。Dart 的計時照到期的先後跑，先後順序不受機器快慢影響。
+    const slowFallback = Duration(milliseconds: 20);
+    const afterFallback = Duration(milliseconds: 60);
+
+    PracticeChatRegionRoute slowRoute() =>
+        PracticeChatRegionRoute(region: sydney, slowFallback: slowFallback);
+
+    test('首頁畫面放棄之前，路由一定已經退回', () {
+      expect(kPracticeChatRegionSlowFallback, const Duration(seconds: 8));
+      expect(
+        kPracticeChatRegionSlowFallback < kPracticeCircleFeedRequestTimeout,
+        isTrue,
+      );
+    });
+
+    testWidgets('正式的計時：送出後 8 秒還沒回才退回（假時間）', (tester) async {
+      final route = PracticeChatRegionRoute(region: sydney);
+      unawaited(route.run((_) => Completer<int>().future));
+
+      await tester.pump(const Duration(milliseconds: 7999));
+      expect(route.region, sydney);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(route.region, isNull);
+    });
+
+    test('完全不回：退回，這一次不重送，接下來的請求不指定', () async {
+      final route = slowRoute();
+      final regions = <String?>[];
+
+      unawaited(
+        route.run((region) {
+          regions.add(region);
+          return Completer<int>().future;
+        }),
+      );
+      expect(route.region, sydney);
+      await Future<void>.delayed(afterFallback);
+
+      expect(route.region, isNull);
+      expect(regions, [sydney], reason: '不重送');
+      await route.run((region) async {
+        regions.add(region);
+        return 1;
+      });
+      expect(regions, [sydney, null]);
+    });
+
+    test('晚到成功：結果照樣交給呼叫端，不會改回指定', () async {
+      final route = slowRoute();
+      final late = Completer<int>();
+      final future = route.run((_) => late.future);
+
+      await Future<void>.delayed(afterFallback);
+      expect(route.region, isNull);
+      late.complete(1);
+      expect(await future, 1);
+      expect(route.region, isNull);
+    });
+
+    final lateFailures = <String, Object Function()>{
+      'practice-chat 自己回的錯誤': () => const FunctionException(
+            status: 500,
+            details: {'error': 'practice_circle_failed'},
+          ),
+      '連線中斷': () => http.ClientException('Connection reset by peer'),
+    };
+
+    for (final MapEntry(key: name, value: error) in lateFailures.entries) {
+      test('晚到失敗（$name）：照原樣丟回，維持退回', () async {
+        final route = slowRoute();
+        final late = Completer<int>();
+        final future = route.run((_) => late.future);
+
+        await Future<void>.delayed(afterFallback);
+        expect(route.region, isNull);
+        final thrown = error();
+        late.completeError(thrown);
+        await expectLater(future, throwsA(same(thrown)));
+        expect(route.region, isNull);
+      });
+    }
+
+    final inTime = <String, Future<int> Function()>{
+      '成功': () async => 1,
+      'practice-chat 自己回的錯誤': () async => throw const FunctionException(
+            status: 500,
+            details: {'error': 'practice_circle_failed'},
+          ),
+    };
+
+    for (final MapEntry(key: name, value: answer) in inTime.entries) {
+      test('時間內回（$name）：計時取消，照舊指定', () async {
+        final route = slowRoute();
+
+        try {
+          await route.run((_) => answer());
+        } on FunctionException {
+          // practice-chat 自己回的錯誤照原樣丟回，這裡只看路由。
+        }
+        await Future<void>.delayed(afterFallback);
+
+        expect(route.region, sydney);
+      });
+    }
+
+    test('首頁以外的請求不計時：聊天、拆解卡回得再慢，首頁也照舊指定', () async {
+      final route = slowRoute();
+      respond = (_) => Completer<http.Response>().future; // 一直不回
+
+      for (final mode in ['chat', 'debrief']) {
+        unawaited(
+          send(route, body: {'mode': mode}).then((_) {}, onError: (_) {}),
+        );
+      }
+      while (sent.length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await Future<void>.delayed(afterFallback);
+
+      sent.forEach(expectNotPinned);
+      expect(route.region, sydney);
+    });
+
+    test('首頁實際的情境：畫面先逾時、雪梨晚到成功，按重試就走預設區域，路由不重送', () async {
+      // 縮成毫秒：路由 20 毫秒退回、畫面等 120 毫秒（正式是 8 秒與 16 秒）、雪梨 300 毫秒才回。
+      final route = slowRoute();
+      final api = serviceVia(route);
+      final sydneyAnswered = Completer<void>();
+      respond = (request) async {
+        if (!request.headers.containsKey('x-region')) {
+          return json({'error': 'practice_circle_failed'}, 500);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        sydneyAnswered.complete();
+        return json({'ok': true}, 200);
+      };
+
+      // 畫面自己的逾時照舊（這裡是呼叫端的 timeout，不是路由丟的）。
+      await expectLater(
+        api
+            .fetchPracticeCircleFeed(tab: CircleFeedTab.forYou)
+            .timeout(const Duration(milliseconds: 120)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(route.region, isNull, reason: '畫面放棄之前，路由已經退回');
+
+      // 使用者按重試：走預設區域。
+      await expectLater(
+        api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+
+      // 雪梨晚到的成功：不改回指定，也沒有多送。
+      await sydneyAnswered.future;
+      await Future<void>.delayed(afterFallback);
+      expect(route.region, isNull);
+      expect(sent, hasLength(2), reason: '路由不重送');
+      expect(
+        sent.where((r) => r.headers.containsKey('x-region')),
+        hasLength(1),
+      );
+      sent.where((r) => r.headers.containsKey('x-region')).forEach(expectPinned);
+      sent
+          .where((r) => !r.headers.containsKey('x-region'))
+          .forEach(expectNotPinned);
+    });
   });
 
   group('practice-chat 自己回的錯誤或請求本身的問題：區域沒問題，照舊指定', () {
