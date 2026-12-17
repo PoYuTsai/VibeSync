@@ -55,13 +55,14 @@ class PracticeChatRegionRoute {
 
 /// 這個錯誤是 practice-chat 自己回的（函式在那一區跑起來了），還是那一區沒有答覆。
 ///
-/// - 4xx（404 以外）：practice-chat 或平台對這個請求本身的回答，例如權杖過期、額度用完，跟區域無關。
-/// - 5xx 和 404 看內容：practice-chat 自己的錯誤一律是 `{error: <代碼>}`，包括「還沒準備好」的 503
-///   （提示、拆解卡）和找不到貼文的 404。沒有這個代碼的，例如函式起不來、平台逾時、那一區找不到這支
-///   函式，算那一區沒有答覆。
+/// - practice-chat 自己回的錯誤，不論狀態碼一律是 `{error: <代碼>}`：例如「還沒準備好」的 503（提示、
+///   拆解卡）、找不到貼文的 404、額度用完的 429、翻牌要先確認的 409、年齡驗證的 403。
+/// - 401 也算有答覆：權杖過期或無效，平台在送進函式之前就擋下，跟區域無關。
+/// - 其他沒有這個代碼的錯誤，都算那一區沒有答覆：例如函式起不來、平台逾時、那一區找不到這支函式，或平台
+///   不接受指定的區域。退回之後就跟指定之前一樣，所以寧可多退回，也不要該退回時沒退回。
 @visibleForTesting
 bool isPracticeChatAnswer(FunctionException e) {
-  if (e.status < 500 && e.status != 404) return true;
+  if (e.status == 401) return true;
   final details = e.details;
   return details is Map && details['error'] is String;
 }

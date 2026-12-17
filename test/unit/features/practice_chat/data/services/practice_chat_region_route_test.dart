@@ -140,6 +140,15 @@ void main() {
           ),
       '函式丟出沒接住的錯誤（500，執行環境自己的內容）': () =>
           http.Response('Internal Server Error', 500),
+      // 平台真的會不會這樣回不確定；不管哪個 4xx，只要不是 practice-chat 的錯誤代碼就退回。
+      '平台不接受指定的區域（400，沒有 error 代碼）': () => json(
+            {'code': 'BAD_REQUEST', 'message': 'Unsupported region'},
+            400,
+          ),
+      '平台不接受指定的區域（403，沒有 error 代碼）': () =>
+          json({'message': 'Forbidden'}, 403),
+      '平台的流量限制（429，沒有 error 代碼）': () =>
+          json({'code': 'RATE_LIMITED', 'message': 'Too many requests'}, 429),
     };
 
     for (final MapEntry(key: name, value: response) in notAnswered.entries) {
@@ -194,10 +203,22 @@ void main() {
       '還沒準備好（503）': () => json({'error': 'practice_hint_not_ready'}, 503),
       '生活圈讀取失敗（500）': () => json({'error': 'practice_circle_failed'}, 500),
       '找不到貼文（404）': () => json({'error': 'post_not_found'}, 404),
-      '額度用完（429）': () => json({'error': 'quota_exceeded'}, 429),
+      '額度用完（429）': () => json({'error': 'Daily limit exceeded'}, 429),
+      '翻牌要先確認（409）': () => json(
+            {
+              'error': 'practice_draw_confirm_required',
+              'message': '這一次會扣額度，請先確認。',
+            },
+            409,
+          ),
+      '年齡驗證（403）': () => json(
+            {'error': 'AGE_GATE_REQUIRED', 'message': '請先完成年齡確認。'},
+            403,
+          ),
       '模式不認得（400）': () => json({'error': 'invalid_mode'}, 400),
       '權杖過期（401，平台的錯誤內容）': () =>
           json({'code': 401, 'message': 'Invalid JWT'}, 401),
+      '權杖過期（401，沒有內容）': () => http.Response('', 401),
     };
 
     for (final MapEntry(key: name, value: response) in answered.entries) {
