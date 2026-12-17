@@ -8,17 +8,27 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// 指定雪梨後，函式跟資料庫在同一區。資料庫搬到別區時，這裡要一起改。
 const String kPracticeChatFunctionRegion = 'ap-southeast-2';
 
-/// 送 practice-chat 時要指定的區域，以及那一區沒有答覆時退回預設區域（S3 的安全網）。
+/// 只有這兩種請求指定區域：「她們的動態」首頁的正式開啟與自動補查（#231 主審第 1 輪後縮小，Bruce
+/// 2026-12-17）。兩種都不扣次；遇到不是 practice-chat 錯誤代碼的錯誤，只當成這一次讀取失敗（正式開啟
+/// 顯示重試，自動補查停掉這一次的補查），不會記下別的狀態。
 ///
-/// - 整支 practice-chat 都指定（Bruce 2026-12-17 選「讓首頁讀取比較快的方式」）：圖鑑畫面的請求先把
-///   那一區的伺服器叫醒，點進「她們的動態」時第一頁比較不會碰到剛啟動的伺服器。
+/// 其他請求一律不指定，也不經過路由，跟指定之前完全一樣。聊天、提示、拆解卡、翻牌會照狀態碼清掉防重複扣次
+/// 的編號，或顯示額度用完；指定的那一區自己出錯時回的狀態碼，會被當成 practice-chat 的拒絕（主審第 1 輪
+/// P1）。要把別的請求加進來，另開一張 PR，先確認那一種請求怎麼處理平台自己的錯誤與逾時。
+const Set<String> kPracticeChatRegionPinnedModes = {
+  'practice_circle_feed',
+  'practice_circle_feed_read',
+};
+
+/// 送首頁那兩種讀取時要指定的區域，以及那一區沒有答覆時退回預設區域（S3 的安全網）。
+///
 /// - 指定區域後，那一區出問題時 Supabase 不會自動改到別區（官方文件 Regional Invocations）。所以那一區
 ///   沒有答覆時，這次開 App 接下來的請求都不再指定，交給 Supabase 照預設挑（台灣是東京，也就是指定
 ///   之前的樣子）。重開 App 才會再指定。
 /// - 沒有答覆：連不上（送不出去、連線中斷），或回應不是 practice-chat 自己發的錯誤（見
 ///   [isPracticeChatAnswer]）。
-/// - 失敗的那一次照原樣丟回給呼叫端，畫面照舊顯示錯誤或重試。**不自動重送**：重送可能多排一次生成或多記
-///   一次帳，由使用者自己按重試。
+/// - 路由本身不重送：失敗的那一次照原樣丟回給呼叫端，畫面照舊顯示錯誤或重試。要不要再送一次由呼叫端決定
+///   （首頁是使用者按重試或下拉重整）；正式開啟會排背景生成，自動重送可能多排一次。
 /// - 網頁版不指定（[region] 是 null）：指定時 client 會帶 `x-region` 標頭，practice-chat 的跨網域設定
 ///   （`corsHeaders`）沒有放行它，瀏覽器會擋下請求。
 class PracticeChatRegionRoute {
@@ -55,8 +65,8 @@ class PracticeChatRegionRoute {
 
 /// 這個錯誤是 practice-chat 自己回的（函式在那一區跑起來了），還是那一區沒有答覆。
 ///
-/// - practice-chat 自己回的錯誤，不論狀態碼一律是 `{error: <代碼>}`：例如「還沒準備好」的 503（提示、
-///   拆解卡）、找不到貼文的 404、額度用完的 429、翻牌要先確認的 409、年齡驗證的 403。
+/// - practice-chat 自己回的錯誤，不論狀態碼一律是 `{error: <代碼>}`：例如生活圈讀取失敗的 500
+///   （`practice_circle_failed`）、新版讀取不支援的 400（`invalid_mode`、`invalid_read_version`）。
 /// - 401 也算有答覆：權杖過期或無效，平台在送進函式之前就擋下，跟區域無關。
 /// - 其他沒有這個代碼的錯誤，都算那一區沒有答覆：例如函式起不來、平台逾時、那一區找不到這支函式，或平台
 ///   不接受指定的區域。退回之後就跟指定之前一樣，所以寧可多退回，也不要該退回時沒退回。
@@ -72,9 +82,11 @@ final PracticeChatRegionRoute practiceChatRegionRoute = PracticeChatRegionRoute(
   region: kIsWeb ? null : kPracticeChatFunctionRegion,
 );
 
-/// 正式 App 送 practice-chat 的共同做法：照 [route]（預設 [practiceChatRegionRoute]）指定區域，用
-/// Supabase functions client 送出。functions_client 2.5.0 指定區域時，會同時帶 `x-region` 標頭與
-/// `forceFunctionRegion` 參數。
+/// 正式 App 送 practice-chat 的共同做法，用 Supabase functions client 送出。
+///
+/// [kPracticeChatRegionPinnedModes] 裡的請求照 [route]（預設 [practiceChatRegionRoute]）指定區域；其他
+/// 請求不指定、也不經過路由，跟指定之前一樣。functions_client 2.5.0 指定區域時，會同時帶 `x-region`
+/// 標頭與 `forceFunctionRegion` 參數；不指定時兩個都不帶。
 Future<FunctionResponse> invokePracticeChatFunction(
   FunctionsClient functions,
   String functionName, {
@@ -82,12 +94,14 @@ Future<FunctionResponse> invokePracticeChatFunction(
   Map<String, String>? headers,
   PracticeChatRegionRoute? route,
 }) {
-  return (route ?? practiceChatRegionRoute).run(
-    (region) => functions.invoke(
-      functionName,
-      body: body,
-      headers: headers,
-      region: region,
-    ),
-  );
+  Future<FunctionResponse> send(String? region) => functions.invoke(
+        functionName,
+        body: body,
+        headers: headers,
+        region: region,
+      );
+  if (!kPracticeChatRegionPinnedModes.contains(body['mode'])) {
+    return send(null);
+  }
+  return (route ?? practiceChatRegionRoute).run(send);
 }

@@ -6,9 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_region_route.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 
-/// practice-chat 指定在資料庫所在的區域執行（「她們的動態」載入優化 S3）。
+/// 首頁的兩種讀取指定在資料庫所在的區域執行（「她們的動態」載入優化 S3），其他請求跟指定之前一樣。
 ///
 /// 用真的 functions_client（pubspec.lock 鎖 2.5.0）送，只把 HTTP 換成假的，驗證實際送出去的請求，以及
 /// 那一區沒有答覆時這次開 App 接下來都不再指定。
@@ -54,6 +57,27 @@ void main() {
         route: route,
       );
 
+  /// 正式 App 的 API（`_defaultInvoker` 的做法），只是 functions client 換成上面那一個、路由換成 [route]。
+  PracticeChatApiService serviceVia(
+    PracticeChatRegionRoute route, {
+    String Function()? requestIdFactory,
+  }) =>
+      PracticeChatApiService(
+        requestIdFactory: requestIdFactory,
+        invoker: (fn, {required body}) async {
+          final res = await invokePracticeChatFunction(
+            functions,
+            fn,
+            body: body,
+            route: route,
+          );
+          return PracticeInvokeResponse(status: res.status, data: res.data);
+        },
+      );
+
+  String? modeOf(http.Request request) =>
+      (jsonDecode(request.body) as Map<String, dynamic>)['mode'] as String?;
+
   void expectPinned(http.Request request) {
     expect(request.url.queryParameters, {'forceFunctionRegion': sydney});
     expect(request.headers['x-region'], sydney);
@@ -93,13 +117,13 @@ void main() {
       expect(route.region, sydney);
     });
 
-    test('不指定（網頁版）：不帶標頭也不帶參數', () async {
+    test('不指定（網頁版）：首頁的讀取也不帶標頭、不帶參數', () async {
       final route = PracticeChatRegionRoute(region: null);
 
-      await send(route, body: const {'mode': 'practice_collection'});
+      await send(route, body: const {'mode': 'practice_circle_feed'});
 
       expectNotPinned(sent.single);
-      expect(jsonDecode(sent.single.body), {'mode': 'practice_collection'});
+      expect(jsonDecode(sent.single.body), {'mode': 'practice_circle_feed'});
     });
 
     test('正式的那一份：手機上一開始就指定雪梨，沒給 route 時用它', () async {
@@ -109,6 +133,164 @@ void main() {
 
       expectPinned(sent.single);
       expect(practiceChatRegionRoute.region, sydney);
+    });
+  });
+
+  group('只有首頁的兩種讀取指定區域，其他請求跟指定之前一樣（主審第 1 輪 P1）', () {
+    test('指定的只有正式開啟與自動補查', () {
+      expect(kPracticeChatRegionPinnedModes, {
+        'practice_circle_feed',
+        'practice_circle_feed_read',
+      });
+    });
+
+    test('App 送首頁的兩種讀取時指定區域', () async {
+      final route = PracticeChatRegionRoute(region: sydney);
+      final api = serviceVia(route);
+      respond = (_) => json({'error': 'practice_circle_failed'}, 500);
+
+      await expectLater(
+        api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+      await expectLater(
+        api.readPracticeCircleFeed(tab: CircleFeedTab.forYou),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+
+      expect(
+        sent.map(modeOf),
+        ['practice_circle_feed', 'practice_circle_feed_read'],
+      );
+      sent.forEach(expectPinned);
+      expect(route.region, sydney);
+    });
+
+    // App 送 practice-chat 的每一種 mode 都從 API 的原始碼找：之後新增的 mode 也會在這裡被檢查到。
+    final source = File(
+      'lib/features/practice_chat/data/services/practice_chat_api_service.dart',
+    ).readAsStringSync();
+    final modes = {
+      for (final match in RegExp(r"'mode':\s*'([a-z_]+)'").allMatches(source))
+        match.group(1)!,
+    };
+
+    test('原始碼裡找得到每一種 mode，包括會扣次的', () {
+      expect(
+        modes,
+        containsAll([
+          'chat',
+          'hint',
+          'debrief',
+          'draw_profile',
+          ...kPracticeChatRegionPinnedModes,
+        ]),
+      );
+    });
+
+    for (final mode in modes.difference(kPracticeChatRegionPinnedModes)) {
+      test('$mode：不指定，平台出錯也不經過路由', () async {
+        final route = PracticeChatRegionRoute(region: sydney);
+        respond = (_) => json(
+              {
+                'code': 'NOT_FOUND',
+                'message': 'Requested function was not found',
+              },
+              404,
+            );
+
+        await expectLater(
+          send(route, body: {'mode': mode}),
+          throwsA(isA<FunctionException>()),
+        );
+        expectNotPinned(sent.single);
+        expect(route.region, sydney);
+      });
+    }
+
+    /// 只有雪梨壞掉：指定雪梨的請求都拿到平台自己的錯誤（不是 practice-chat 回的）。
+    http.Response? sydneyOnlyFailure(http.Request request, int status) =>
+        request.headers.containsKey('x-region')
+            ? json({'code': 'PLATFORM_ERROR', 'message': 'unhealthy'}, status)
+            : null;
+
+    const debriefOk = {
+      'generationSource': 'model',
+      'fallbackUsed': false,
+      'qualitySchemaVersion': kPracticeDebriefQualitySchemaVersion,
+      'card': {
+        'summary': 'solid',
+        'strengths': ['hook'],
+        'watchouts': ['too fast'],
+        'suggestedLine': 'next line',
+        'vibe': 'neutral',
+      },
+      'costDeducted': 0,
+    };
+    const profile =
+        PracticeProfileDto(personaId: 'slow_worker', difficulty: 'normal');
+    const turns = [PracticeTurnDto(role: 'user', text: '嗨')];
+
+    // 主審第 1 輪的模擬：拆解卡上一次的回應沒收到（在途的編號還留著），重開 App 又指定雪梨，只有雪梨壞掉，
+    // 使用者按重試。
+    for (final status in [400, 403, 404, 425, 429, 503]) {
+      test('拆解卡：只有雪梨回 $status 時，重試照樣沿用原本的編號', () async {
+        final route = PracticeChatRegionRoute(region: sydney);
+        var generated = 0;
+        final api = serviceVia(
+          route,
+          requestIdFactory: () => 'debrief-${++generated}',
+        );
+        var defaultAnswers = 0;
+        respond = (request) =>
+            sydneyOnlyFailure(request, status) ??
+            (++defaultAnswers == 1
+                ? http.Response('', 504) // 回應沒收到，伺服器可能已經做完
+                : json(debriefOk, 200));
+
+        await expectLater(
+          api.requestDebrief(sessionId: 's', profile: profile, turns: turns),
+          throwsA(isA<PracticeGenerationFailedException>()),
+        );
+        final debrief = await api.requestDebrief(
+          sessionId: 's',
+          profile: profile,
+          turns: turns,
+        );
+
+        expect(debrief.idempotencyRequestId, 'debrief-1');
+        expect(generated, 1);
+        expect(
+          sent.map((r) => jsonDecode(r.body)['requestId']),
+          ['debrief-1', 'debrief-1'],
+        );
+        sent.forEach(expectNotPinned);
+        expect(route.region, sydney, reason: '拆解卡沒有經過路由');
+
+        // 同一個情境裡，雪梨確實是壞的：首頁的讀取碰到就退回。
+        await expectLater(
+          api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
+          throwsA(isA<PracticeGenerationFailedException>()),
+        );
+        expectPinned(sent.last);
+        expect(route.region, isNull);
+      });
+    }
+
+    test('翻牌：只有雪梨回平台的 429 時，不會當成額度用完', () async {
+      final route = PracticeChatRegionRoute(region: sydney);
+      final api = serviceVia(route);
+      respond = (request) =>
+          sydneyOnlyFailure(request, 429) ??
+          json({'error': 'practice_draw_failed'}, 500);
+
+      await expectLater(
+        api.drawProfile(requestId: 'draw-1'),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+      expect(modeOf(sent.single), 'draw_profile');
+      expectNotPinned(sent.single);
+      expect(route.region, sydney);
     });
   });
 
@@ -309,7 +491,7 @@ void main() {
       }
     });
 
-    test('practice-chat 的兩個正式送法都走指定區域，沒有直接呼叫 functions.invoke', () {
+    test('practice-chat 的兩個正式送法都經過 invokePracticeChatFunction，沒有直接呼叫 functions.invoke', () {
       final source = File(
         'lib/features/practice_chat/data/services/practice_chat_api_service.dart',
       ).readAsStringSync();

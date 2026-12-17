@@ -2210,7 +2210,8 @@ class PracticeChatApiService {
   }
 }
 
-/// 指定在資料庫所在的區域執行（載入優化 S3，[practiceChatRegionRoute]）。
+/// 送出都經過 [invokePracticeChatFunction]：只有首頁的兩種讀取指定在資料庫所在的區域執行（載入優化 S3，
+/// [kPracticeChatRegionPinnedModes]），其他請求跟之前一樣。
 Future<PracticeInvokeResponse> _defaultInvoker(
   String fn, {
   required Map<String, dynamic> body,
@@ -2257,8 +2258,8 @@ typedef PracticeAuthorizedInvoker = Future<PracticeInvokeResponse> Function(
 });
 
 /// 正式 App 的送法：Supabase functions client，明確帶 `Authorization`（functions_client 2.5.0 會用呼叫端給的
-/// headers 蓋過 client 當下的預設值），不用送出那一刻 client 身上剛好是誰的權杖。指定在資料庫所在的區域執行
-/// （載入優化 S3，[practiceChatRegionRoute]），送出前同樣沒有 await。
+/// headers 蓋過 client 當下的預設值），不用送出那一刻 client 身上剛好是誰的權杖。送出經過
+/// [invokePracticeChatFunction]（只有首頁的兩種讀取指定區域，載入優化 S3），送出前同樣沒有 await。
 Future<PracticeInvokeResponse> defaultPracticeAuthorizedInvoker(
   String fn, {
   required Map<String, dynamic> body,
