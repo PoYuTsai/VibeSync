@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_region_route.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_activity.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_catalog.dart';
@@ -2209,11 +2210,16 @@ class PracticeChatApiService {
   }
 }
 
+/// 指定在資料庫所在的區域執行（載入優化 S3，[practiceChatRegionRoute]）。
 Future<PracticeInvokeResponse> _defaultInvoker(
   String fn, {
   required Map<String, dynamic> body,
 }) async {
-  final res = await Supabase.instance.client.functions.invoke(fn, body: body);
+  final res = await invokePracticeChatFunction(
+    Supabase.instance.client.functions,
+    fn,
+    body: body,
+  );
   return PracticeInvokeResponse(status: res.status, data: res.data);
 }
 
@@ -2251,13 +2257,15 @@ typedef PracticeAuthorizedInvoker = Future<PracticeInvokeResponse> Function(
 });
 
 /// 正式 App 的送法：Supabase functions client，明確帶 `Authorization`（functions_client 2.5.0 會用呼叫端給的
-/// headers 蓋過 client 當下的預設值），不用送出那一刻 client 身上剛好是誰的權杖。
+/// headers 蓋過 client 當下的預設值），不用送出那一刻 client 身上剛好是誰的權杖。指定在資料庫所在的區域執行
+/// （載入優化 S3，[practiceChatRegionRoute]），送出前同樣沒有 await。
 Future<PracticeInvokeResponse> defaultPracticeAuthorizedInvoker(
   String fn, {
   required Map<String, dynamic> body,
   required String accessToken,
 }) async {
-  final res = await Supabase.instance.client.functions.invoke(
+  final res = await invokePracticeChatFunction(
+    Supabase.instance.client.functions,
     fn,
     body: body,
     headers: {'Authorization': 'Bearer $accessToken'},
