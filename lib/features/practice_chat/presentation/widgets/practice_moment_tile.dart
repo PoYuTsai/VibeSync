@@ -33,6 +33,24 @@ const double kMomentImageMaxHeight = 180;
 /// alignment，同一張圖鑑照在一則裡出現兩次時讀起來是「同一個人的另一個構圖」。
 const double kMomentImageAspectRatio = 4 / 3;
 
+/// 列表上網路配圖的解碼寬（載入優化 PR-11，規格 v2 第 4.5 節）：解成「顯示寬 [displayWidth] pt
+/// ×裝置像素比」，不為兩三百 pt 寬的框解整張原圖（她的生成配圖原檔約 2.1 MB）。省的是解碼時間與
+/// 記憶體，不省流量；點開看大圖仍用原圖。只給寬，高照原圖比例算，不會變形。
+///
+/// 解成顯示寬也不會被放大：
+/// - 她的配圖（4:3 框、`BoxFit.cover`）：生成配圖固定 4:3（Edge `MOMENT_IMAGE_SIZE_PRESET`），框
+///   不比 4:3 窄（高度上限只會讓框更寬），所以寬是剛好貼滿的那一邊。
+/// - 爆文梗圖（3:2 框、`BoxFit.contain`）：整張顯示，畫出來的寬不會超過框寬。
+///
+/// 寬度不是有限正數時回 null（解原尺寸）。
+int? momentNetworkImageCacheWidth(BuildContext context, double displayWidth) {
+  if (!displayWidth.isFinite || displayWidth <= 0) return null;
+  return (displayWidth * MediaQuery.devicePixelRatioOf(context))
+      .round()
+      .clamp(64, 4096)
+      .toInt();
+}
+
 class PracticeMomentTile extends StatelessWidget {
   const PracticeMomentTile({
     super.key,
@@ -228,6 +246,7 @@ class PracticeMomentImage extends StatelessWidget {
         // feed，沒有快取等於每次進頁重載全部圖。載入中用素色圓角塊佔住
         // 4:3 空間（防 layout shift，比 shimmer 更貼 Threads 版面）；
         // 載不出（弱網／物件已過期刪除）降級純文字＝現行鐵則。
+        // 依框寬解碼，不解整張原圖（載入優化 PR-11）。
         final reduceMotion = MediaQuery.of(context).disableAnimations;
         return ClipRRect(
           borderRadius: BorderRadius.circular(18),
@@ -236,6 +255,7 @@ class PracticeMomentImage extends StatelessWidget {
             width: width,
             height: height,
             fit: BoxFit.cover,
+            memCacheWidth: momentNetworkImageCacheWidth(context, width),
             fadeInDuration: reduceMotion
                 ? Duration.zero
                 : const Duration(milliseconds: 200),
