@@ -173,7 +173,24 @@ v1.1 的 PR-5（60 秒記憶體快取）可以併進這一項：快照就是記�
 
 **S3　指定 Edge 執行區域**（第 3 節 E 發現不同區時才做，R2）
 
-Supabase 預設在離使用者最近的區域執行 Edge 函式。資料庫在別區時，每一輪資料庫往返都要跨區。App 用的 `functions_client` 2.5.0 已經支援 `region` 參數，會帶 `x-region` 標頭與 `forceFunctionRegion` 參數（[Supabase 文件](https://supabase.com/docs/guides/functions/regional-invocation)）。只對生活圈的讀取指定資料庫所在的區域。取捨：指定區域後，那一區出問題時，不會自動改到別區。
+Supabase 預設在離使用者最近的區域執行 Edge 函式。資料庫在別區時，每一輪資料庫往返都要跨區。App 用的 `functions_client` 2.5.0 已經支援 `region` 參數，會帶 `x-region` 標頭與 `forceFunctionRegion` 參數（[Supabase 文件](https://supabase.com/docs/guides/functions/regional-invocation)）。取捨：指定區域後，那一區出問題時，不會自動改到別區。
+
+量測與決定（2026-12-17，PR-12）：
+
+- Eric 量到計時 log 的 `region` 全是 `ap-northeast-1`（東京），資料庫在 `ap-southeast-2`（雪梨），所以要做 S3（#227）。
+- 範圍：整支 practice-chat 都指定雪梨，不只生活圈的讀取。Bruce 選「讓首頁讀取比較快的方式」。
+  - 從圖鑑點進「她們的動態」之前，圖鑑畫面會先送 practice-chat 的請求，先把雪梨的伺服器叫醒。
+  - 只指定生活圈的話，第一頁常常是雪梨收到的第一個請求，要等伺服器啟動。
+  - 程式只改 App 的兩個正式送法。
+- 安全網（Bruce 選）：
+  - 連不上，或回應不是 practice-chat 自己發的錯誤時，這次開 App 接下來都不指定，交給 Supabase 照預設挑。
+  - practice-chat 自己的錯誤一律帶 `{error: <代碼>}`，包括「還沒準備好」的 503，這種不退回。
+  - 失敗的那一次不自動重送。重開 App 才會再指定。
+- 網頁版不指定：practice-chat 的跨網域設定沒有放行 `x-region` 標頭。
+- 開法（Bruce 選）：只改 App，不加伺服器開關。Eric 先用 TestFlight 版確認兩件事，再上架：
+  - 計時 log 的 `region` 變成 `ap-southeast-2`。
+  - `totalMs` 沒有變慢。
+- 改回：發一版不指定區域的 App。
 
 **S4　她的貼文一次查完**（S1 之後第 1、2 輪仍是最長的一段才做，R3）
 
@@ -226,7 +243,8 @@ v1.1 的 PR-7（排程補內容，R3）讓新用戶第一次打開時也有現�
 | 2 | PR-10（取代 v1.1 PR-5） | 4.1 手機首頁快照，含 `features.feedSnapshot` | R2（使用者資料、跨帳號） | Eric 決定 D7 |
 | 3 | PR-6（修改） | 4.2 提早預讀兼暖機 | R2 | PR-10，或 v1.1 的 PR-5 |
 | 1 | PR-11 | 4.5 列表降採樣解碼與按順序預抓 | 第 2 層 | 無 |
-| 視量測 | — | S2、S3、S4、縮圖網址、PR-7 提前 | R2／R3 | 第 3 節的結果 |
+| 2 | PR-12 | 4.3 的 S3：整支 practice-chat 指定資料庫所在的區域（App 端），失敗退回預設區域 | R2（正式部署；額度與 AI 的路徑換區域執行） | 第 3 節量到不同區（已量到） |
+| 視量測 | — | S2、S4、縮圖網址、PR-7 提前 | R2／R3 | 第 3 節的結果 |
 
 PR-1a、PR-9、PR-11 互不依賴，可以平行做。PR-1 剩下的單篇部分照 v1.1 進行。
 
