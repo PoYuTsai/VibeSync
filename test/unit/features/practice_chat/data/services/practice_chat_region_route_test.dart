@@ -332,6 +332,9 @@ void main() {
           json({'message': 'Forbidden'}, 403),
       '平台的流量限制（429，沒有 error 代碼）': () =>
           json({'code': 'RATE_LIMITED', 'message': 'Too many requests'}, 429),
+      // practice-chat 的錯誤代碼都不是空的（主審第 1 輪建議 1）。
+      'error 是空字串（500）': () => json({'error': ''}, 500),
+      'error 只有空白（400）': () => json({'error': '   '}, 400),
     };
 
     for (final MapEntry(key: name, value: response) in notAnswered.entries) {

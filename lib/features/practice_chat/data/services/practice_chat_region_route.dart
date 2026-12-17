@@ -83,16 +83,18 @@ class PracticeChatRegionRoute {
 
 /// 這個錯誤是 practice-chat 自己回的（函式在那一區跑起來了），還是那一區沒有答覆。
 ///
-/// - practice-chat 自己回的錯誤，不論狀態碼一律是 `{error: <代碼>}`：例如生活圈讀取失敗的 500
-///   （`practice_circle_failed`）、新版讀取不支援的 400（`invalid_mode`、`invalid_read_version`）。
+/// - practice-chat 自己回的錯誤，不論狀態碼一律是 `{error: <代碼>}`，代碼不是空的：例如生活圈讀取失敗的
+///   500（`practice_circle_failed`）、新版讀取不支援的 400（`invalid_mode`、`invalid_read_version`）。
 /// - 401 也算有答覆：權杖過期或無效，平台在送進函式之前就擋下，跟區域無關。
-/// - 其他沒有這個代碼的錯誤，都算那一區沒有答覆：例如函式起不來、平台逾時、那一區找不到這支函式，或平台
-///   不接受指定的區域。退回之後就跟指定之前一樣，所以寧可多退回，也不要該退回時沒退回。
+/// - 其他沒有這個代碼（或代碼是空字串）的錯誤，都算那一區沒有答覆：例如函式起不來、平台逾時、那一區找不到
+///   這支函式，或平台不接受指定的區域。退回之後就跟指定之前一樣，所以寧可多退回，也不要該退回時沒退回。
 @visibleForTesting
 bool isPracticeChatAnswer(FunctionException e) {
   if (e.status == 401) return true;
   final details = e.details;
-  return details is Map && details['error'] is String;
+  if (details is! Map) return false;
+  final error = details['error'];
+  return error is String && error.trim().isNotEmpty;
 }
 
 /// App 這一次執行共用的一份。網頁版不指定。
