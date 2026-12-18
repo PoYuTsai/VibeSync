@@ -5,13 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive_ce.dart';
 
 import '../../domain/entities/practice_circle_feed.dart';
+import '../../domain/entities/practice_moment_image.dart';
 import 'practice_circle_feed_snapshot_file.dart';
 
 // 「她們的動態」首頁存在手機上的那一份（載入優化規格 v2 第 4.1 節的 PR-10a）。
 //
 // 首頁＝「為你推薦」、不篩話題的第一頁。正式開啟或自動補查讀到了，而且 server 開著 `features.feedCache`
 // （`MOMENT_CIRCLE_FEED_CACHE`，Bruce 選定沿用這個開關）時，存最多 20 則，24 小時內有效（Eric 2026-12-17，
-// #224）。這一張只存不畫；打開動態時先畫它，是下一張（PR-10b）。
+// #224）。PR-10a 只存不畫；打開動態時先畫它、再換成新的一頁，在 PR-10b（`PracticeCircleFeedNotifier`）。
 //
 // - 存在自己的加密盒子（`AppConstants.practiceCircleFeedSnapshotBox`，跟其他盒子同一把金鑰），只放快照與待清除
 //   標記，不跟 settings 共用（Bruce 2026-12-18 選定，#233 拆小之後主審的建議）：刪帳號整盒清掉這一盒，不跟
@@ -28,11 +29,11 @@ import 'practice_circle_feed_snapshot_file.dart';
 //   的 SharedPreferences 寫入排同一條原生佇列，這一筆卡住會連帶卡住刪帳號、鍵盤隱私清理的寫入（#236 主審第 2 輪
 //   P1，Eric 接受為已知風險，Android 上線之前要修）。
 // - 只存 App 認得、畫得出來的欄位（[CirclePost.toJson]）：不存權杖、未讀數、私訊、你的分支與草稿；圖片只存
-//   網址，圖照舊交給圖片快取。
+//   網址，圖照舊交給圖片快取。圖片網址不是公開網址的那一則不存（PR-10b，開開關之前第 2 點）。
 // - 一台手機只留一份，記著是哪個帳號存的。讀的時候帳號不同、過期、手機時鐘往回調到存的時間之前、格式不對，
 //   都當作沒有，並刪掉。
-// - 靜音不動這一份（#233 主審第 2 輪，照建議拆出去）：靜音之後讓它失效，跟打開先畫它（PR-10b）一起另一張做，
-//   `MOMENT_CIRCLE_FEED_CACHE` 設成 `test` 之前要做完。這一張只存不畫，裡面被靜音的內容沒有人看得到。
+// - 靜音還不動這一份（#233 主審第 2 輪，照建議拆出去）：靜音之後讓它失效另一張做（開開關之前第 3 點），
+//   `MOMENT_CIRCLE_FEED_CACHE` 設成 `test` 之前要做完。畫的時候這次在 App 裡靜音的照樣先拿掉（畫面疊的靜音）。
 
 /// 快照多久內有效（規格 v2 第 4.1 節；Eric 2026-12-17 選定 24 小時，#224）。
 const Duration kPracticeCircleFeedSnapshotTtl = Duration(hours: 24);
@@ -86,11 +87,32 @@ const String kPracticeCircleFeedSnapshotClearOnOpenKey =
 const Duration kPracticeCircleFeedSnapshotClearOnOpenNoteWait =
     Duration(seconds: 1);
 
+/// 快照裡可以留這一則嗎（PR-10b，開開關之前第 2 點，Bruce 2026-12-18 選定「只存確認是公開的網址」）：沒有圖片網址，
+/// 或圖片網址確定是公開的。
+bool practiceCircleSnapshotKeepsPost(CirclePost post) {
+  final url = post.imageUrl;
+  return url == null || isPracticeCircleSnapshotPublicImageUrl(url);
+}
+
+/// 公開的圖片網址：畫面認得（[resolveMomentImageUrl]：https、本 App 的 Supabase host），路徑是公開 bucket
+/// （`/storage/v1/object/public/…`，server 組圖片網址的方式），而且不帶查詢字串、片段或帳密。簽章網址的權杖放在查詢
+/// 字串裡（`/object/sign/…?token=`），之後 server 改回簽章網址，這裡就不認，權杖不會存進手機。
+bool isPracticeCircleSnapshotPublicImageUrl(String url) {
+  if (resolveMomentImageUrl(url) == null) return false;
+  final uri = Uri.tryParse(url.trim());
+  return uri != null &&
+      uri.path.startsWith('/storage/v1/object/public/') &&
+      !uri.hasQuery &&
+      !uri.hasFragment &&
+      uri.userInfo.isEmpty;
+}
+
 /// 手機上的首頁快照。
 @immutable
 class PracticeCircleFeedSnapshot {
-  /// 超過 [kPracticeCircleFeedSnapshotMaxItems] 則只留前面的，游標也不留：截掉的那幾則接不上游標，寧可
-  /// 當作到底，也不跳過。
+  /// 圖片網址不是公開網址的那幾則先拿掉（[practiceCircleSnapshotKeepsPost]；存與讀都經過這裡）。超過
+  /// [kPracticeCircleFeedSnapshotMaxItems] 則只留前面的，游標也不留：截掉的那幾則接不上游標，寧可當作到底，也不
+  /// 跳過。拿掉的那幾則不影響游標：它們本來就在這一頁裡，游標接在這一頁之後。
   factory PracticeCircleFeedSnapshot({
     required String owner,
     required DateTime savedAt,
@@ -99,11 +121,12 @@ class PracticeCircleFeedSnapshot {
     List<CircleTrendingTopic> trending = const <CircleTrendingTopic>[],
     required CircleFeatures features,
   }) {
-    final truncated = items.length > kPracticeCircleFeedSnapshotMaxItems;
+    final kept = items.where(practiceCircleSnapshotKeepsPost).toList();
+    final truncated = kept.length > kPracticeCircleFeedSnapshotMaxItems;
     return PracticeCircleFeedSnapshot._(
       owner: owner,
       savedAt: savedAt.toUtc(),
-      items: List.unmodifiable(items.take(kPracticeCircleFeedSnapshotMaxItems)),
+      items: List.unmodifiable(kept.take(kPracticeCircleFeedSnapshotMaxItems)),
       nextCursor: truncated ? null : nextCursor,
       trending: List.unmodifiable(trending),
       features: features,
@@ -150,8 +173,8 @@ String encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot snapshot) =>
       'features': snapshot.features.toJson(),
     });
 
-/// 手機上存的字串 → 快照；格式不對、版本不同、沒有一則讀得出來、開關不是開的，都回 null。不看帳號與時間
-/// （[PracticeCircleFeedSnapshot.usableBy] 看）。每一則照 server 回應的規則讀（[CircleFeedPage.fromJson]：
+/// 手機上存的字串 → 快照；格式不對、版本不同、沒有一則讀得出來（含圖片網址都不是公開的）、開關不是開的，都回 null。
+/// 不看帳號與時間（[PracticeCircleFeedSnapshot.usableBy] 看）。每一則照 server 回應的規則讀（[CircleFeedPage.fromJson]：
 /// 壞掉的一則只丟那一則，同一個鍵只留第一則）。
 PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
   if (raw is! String) return null;
@@ -173,7 +196,7 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
     if (page == null || page.items.isEmpty || !page.features.feedCache) {
       return null;
     }
-    return PracticeCircleFeedSnapshot(
+    final snapshot = PracticeCircleFeedSnapshot(
       owner: owner,
       savedAt: DateTime.fromMillisecondsSinceEpoch(savedAtMs, isUtc: true),
       items: page.items,
@@ -181,6 +204,7 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
       trending: page.trending,
       features: page.features,
     );
+    return snapshot.items.isEmpty ? null : snapshot;
   } catch (_) {
     // 損毀：當作沒有。
     return null;

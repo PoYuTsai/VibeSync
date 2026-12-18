@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 
+import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
@@ -1890,6 +1891,428 @@ void main() {
       ));
       await pumpEventQueue();
       expect(state.unavailable, isTrue);
+    });
+  });
+
+  group('打開先畫快照、再換成新的（載入優化 PR-10b）', () {
+    const keyA = 'c:pb_002:2026-11-27:1';
+    const keyB = 'c:pb_003:2026-11-26:0';
+    const keyN = 'c:pb_004:2026-11-28:0';
+    const cacheOn = {
+      'circle': true,
+      'likes': true,
+      'replies': false,
+      'reports': true,
+      'dmQuote': false,
+      'feedCache': true,
+    };
+
+    /// 新版讀取、server 開著 feedCache 與回報靜音的一頁。
+    Map<String, Object?> fresh({
+      List<Object?> items = const [],
+      String? nextCursor,
+      Object? features = cacheOn,
+    }) =>
+        {
+          ..._page(items: items, nextCursor: nextCursor, features: features),
+          'readVersion': 2,
+        };
+
+    Map<String, Object?> post(String key, {int likes = 41}) =>
+        _post(key: key, counts: {'likes': likes, 'replies': 6});
+
+    /// 手機上存的一份：預設是 user-1 剛存的 A、B，存的時候開著回報與靜音。
+    InMemoryPracticeCircleFeedSnapshotStore stored({
+      List<Map<String, Object?>>? posts,
+      String owner = 'user-1',
+      DateTime? savedAt,
+      String? nextCursor = 'old-cursor',
+      bool reports = true,
+    }) =>
+        InMemoryPracticeCircleFeedSnapshotStore(
+          encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+            owner: owner,
+            savedAt: savedAt ?? DateTime.now(),
+            items: [
+              for (final json in posts ?? [post(keyA), post(keyB)])
+                CirclePost.fromJson(json)!,
+            ],
+            nextCursor: nextCursor,
+            features: CircleFeatures(
+              circle: true,
+              likes: true,
+              reports: reports,
+              feedCache: true,
+            ),
+          )),
+        );
+
+    /// 打開 [query]（登入者已經知道，同 App 從圖鑑點進來）。[invoker] 回什麼由測試決定；[window] 是換掉快照的那幾秒。
+    Future<ProviderContainer> openWith(
+      _FakeInvoker invoker, {
+      required PracticeCircleFeedSnapshotStore store,
+      Duration window = const Duration(hours: 1),
+      CircleFeedQuery query = _forYou,
+      List<Override> overrides = const [],
+    }) async {
+      final container = _container(invoker, snapshots: store, overrides: [
+        practiceCircleSnapshotSwapWindowProvider.overrideWithValue(window),
+        ...overrides,
+      ]);
+      container.listen(practiceCollectionOwnerProvider, (_, __) {});
+      await container.read(practiceCollectionOwnerProvider.future);
+      container.listen(practiceCircleFeedProvider(query), (_, __) {});
+      return container;
+    }
+
+    /// 打開首頁：正式開啟卡在 [answer]。
+    Future<(ProviderContainer, _FakeInvoker)> open(
+      Completer<PracticeInvokeResponse> answer, {
+      required PracticeCircleFeedSnapshotStore store,
+      Duration window = const Duration(hours: 1),
+      CircleFeedQuery query = _forYou,
+      List<Override> overrides = const [],
+    }) async {
+      final invoker = _FakeInvoker((_) => answer.future);
+      final container = await openWith(
+        invoker,
+        store: store,
+        window: window,
+        query: query,
+        overrides: overrides,
+      );
+      return (container, invoker);
+    }
+
+    AsyncValue<CircleFeedState> feed(
+      ProviderContainer container, [
+      CircleFeedQuery query = _forYou,
+    ]) =>
+        container.read(practiceCircleFeedProvider(query));
+
+    PracticeCircleFeedNotifier notifier(ProviderContainer container) =>
+        container.read(practiceCircleFeedProvider(_forYou).notifier);
+
+    test('有能畫的快照：一打開就是快照（更新中、按鈕停用），正式開啟照樣送一次', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final (container, invoker) = await open(answer, store: stored());
+
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyA, keyB]);
+      expect(state.snapshotPhase, CircleFeedSnapshotPhase.updating);
+      expect(state.showingSnapshot, isTrue);
+      expect(state.actionsLocked(keyA), isTrue);
+      expect(state.nextCursor, 'old-cursor');
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1));
+      expect(invoker.calls.single['mode'], 'practice_circle_feed');
+    });
+
+    test('3 秒內回來、還沒滑也沒點：整頁換成新的', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final (container, _) = await open(answer, store: stored());
+
+      answer.complete(_ok(fresh(items: [post(keyN), post(keyA, likes: 50)])));
+      await pumpEventQueue();
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyN, keyA]);
+      expect(state.items.last.likes, 50);
+      expect(state.snapshotPhase, isNull);
+      expect(state.newer, isNull);
+      expect(state.actionsLocked(keyA), isFalse);
+    });
+
+    test('滑了或點了之後才回來、有新貼文：兩邊都有的原地換新、順序不動，新的一頁等點「有新動態」', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final (container, _) = await open(answer, store: stored());
+      notifier(container).userInteracted();
+
+      answer.complete(_ok(fresh(
+        items: [post(keyN), post(keyA, likes: 50)],
+        nextCursor: 'new-cursor',
+      )));
+      await pumpEventQueue();
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyA, keyB], reason: '新貼文先不插進來');
+      expect(state.items.first.likes, 50, reason: '兩邊都有的換成新的');
+      expect(state.snapshotPhase, CircleFeedSnapshotPhase.newer);
+      expect(state.staleKeys, {keyB});
+      expect(state.actionsLocked(keyA), isFalse);
+      expect(state.actionsLocked(keyB), isTrue, reason: '新的一頁裡沒有它：先留著、停用');
+      expect(state.nextCursor, 'old-cursor', reason: '舊清單照樣用舊的游標');
+
+      notifier(container).showNewer();
+      final swapped = feed(container).requireValue;
+      expect(swapped.items.map((p) => p.key), [keyN, keyA]);
+      expect(swapped.nextCursor, 'new-cursor');
+      expect(swapped.snapshotPhase, isNull);
+      expect(swapped.actionsLocked(keyB), isFalse);
+    });
+
+    test('過了 3 秒才回來、貼文一樣只有數字變：原地更新，不出「有新動態」', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final (container, _) =
+          await open(answer, store: stored(), window: Duration.zero);
+      // 3 秒的計時到了（這裡換成 0）。
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+
+      answer.complete(_ok(fresh(
+        items: [post(keyA, likes: 60), post(keyB, likes: 7)],
+        nextCursor: 'new-cursor',
+      )));
+      await pumpEventQueue();
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyA, keyB]);
+      expect(state.items.map((p) => p.likes), [60, 7]);
+      expect(state.snapshotPhase, isNull);
+      expect(state.newer, isNull);
+      expect(state.nextCursor, 'new-cursor');
+    });
+
+    test('正式開啟失敗：快照留著、改成「更新失敗」；重試照樣留著，又失敗回到更新失敗，讀到了整頁換', () async {
+      final answers = [
+        Completer<PracticeInvokeResponse>(),
+        Completer<PracticeInvokeResponse>(),
+        Completer<PracticeInvokeResponse>(),
+      ];
+      var round = 0;
+      final invoker = _FakeInvoker((_) => answers[round++].future);
+      final container = await openWith(invoker, store: stored());
+
+      answers[0].completeError(StateError('offline'));
+      await pumpEventQueue();
+      var state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyA, keyB]);
+      expect(state.snapshotPhase, CircleFeedSnapshotPhase.failed);
+      expect(state.actionsLocked(keyA), isTrue);
+
+      final first = notifier(container).refresh();
+      await pumpEventQueue();
+      expect(feed(container).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.updating);
+      answers[1].completeError(StateError('still offline'));
+      await first;
+      state = feed(container).requireValue;
+      expect(state.snapshotPhase, CircleFeedSnapshotPhase.failed);
+      expect(state.items.map((p) => p.key), [keyA, keyB]);
+      expect(feed(container).hasError, isFalse, reason: '不變成錯誤畫面');
+
+      final second = notifier(container).refresh();
+      await pumpEventQueue();
+      answers[2].complete(_ok(fresh(items: [post(keyN)])));
+      await second;
+      state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyN]);
+      expect(state.snapshotPhase, isNull);
+      expect(invoker.calls, hasLength(3));
+    });
+
+    test('等正式開啟的期間下拉重整：不另外送，回來整頁換（就算已經滑過）', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final (container, invoker) = await open(answer, store: stored());
+      await pumpEventQueue();
+      notifier(container).userInteracted();
+
+      final refreshing = notifier(container).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '不另外再送一次正式開啟');
+      answer.complete(_ok(fresh(items: [post(keyN), post(keyA)])));
+      await refreshing;
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyN, keyA]);
+      expect(state.snapshotPhase, isNull);
+    });
+
+    test('畫著快照、還沒讀到新的：不往下翻；出「有新動態」之後舊清單用舊的游標翻', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final pages = <String, Completer<PracticeInvokeResponse>>{};
+      final invoker = _FakeInvoker((body) {
+        final cursor = body['cursor'];
+        if (cursor == null) return answer.future;
+        return (pages[cursor as String] = Completer()).future;
+      });
+      final container = await openWith(invoker, store: stored());
+      await pumpEventQueue();
+
+      await notifier(container).loadMore();
+      expect(invoker.calls, hasLength(1), reason: '還沒讀到新的不翻');
+
+      notifier(container).userInteracted();
+      answer.complete(_ok(fresh(
+        items: [post(keyN), post(keyA)],
+        nextCursor: 'new-cursor',
+      )));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.newer);
+
+      final loading = notifier(container).loadMore();
+      await pumpEventQueue();
+      expect(invoker.calls.last['cursor'], 'old-cursor');
+      pages['old-cursor']!.complete(_ok(fresh(items: [
+        post('c:pb_005:2026-11-20:0'),
+      ])));
+      await loading;
+      final state = feed(container).requireValue;
+      expect(
+          state.items.map((p) => p.key), [keyA, keyB, 'c:pb_005:2026-11-20:0']);
+      expect(state.snapshotPhase, CircleFeedSnapshotPhase.newer,
+          reason: '翻頁不影響「有新動態」');
+      expect(state.newer!.nextCursor, 'new-cursor');
+    });
+
+    test('點了「有新動態」：舊清單還在路上的載入更多回來就丟掉，不接到新的一頁後面', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final more = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker(
+        (body) => body['cursor'] == null ? answer.future : more.future,
+      );
+      final container = await openWith(invoker, store: stored());
+      await pumpEventQueue();
+      notifier(container).userInteracted();
+      answer.complete(
+        _ok(fresh(items: [post(keyN)], nextCursor: 'new-cursor')),
+      );
+      await pumpEventQueue();
+
+      final loading = notifier(container).loadMore();
+      await pumpEventQueue();
+      expect(invoker.calls.last['cursor'], 'old-cursor');
+      notifier(container).showNewer();
+      more.complete(_ok(fresh(items: [post('c:pb_005:2026-11-20:0')])));
+      await loading;
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyN]);
+      expect(state.nextCursor, 'new-cursor');
+      expect(state.loadingMore, isFalse);
+    });
+
+    test('server 說 feedCache 沒開、或生活圈不可用：不出「有新動態」，直接換，快照也刪了', () async {
+      for (final response in <PracticeInvokeResponse>[
+        _ok(fresh(items: [post(keyN)], features: const {'circle': true})),
+        const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+      ]) {
+        final answer = Completer<PracticeInvokeResponse>();
+        final store = stored();
+        final (container, _) = await open(answer, store: store);
+        notifier(container).userInteracted();
+        answer.complete(response);
+        await pumpEventQueue();
+        final state = feed(container).requireValue;
+        expect(state.snapshotPhase, isNull);
+        expect(store.encoded, isNull);
+        if (response.status == 200) {
+          expect(state.items.map((p) => p.key), [keyN]);
+        } else {
+          expect(state.unavailable, isTrue);
+        }
+      }
+    });
+
+    test('不畫的情況：不是首頁、別的帳號的、過期、存的時候回報與靜音關著、資料關卡沒放行、待清除標記還在、清除還沒確認（開開關之前第 6 點）', () async {
+      Future<void> expectSkeleton(
+        PracticeCircleFeedSnapshotStore store, {
+        CircleFeedQuery query = _forYou,
+        List<Override> overrides = const [],
+        required String reason,
+      }) async {
+        final answer = Completer<PracticeInvokeResponse>();
+        final (container, _) = await open(
+          answer,
+          store: store,
+          query: query,
+          overrides: overrides,
+        );
+        expect(feed(container, query).isLoading, isTrue, reason: reason);
+        answer.complete(_ok(fresh(items: [post(keyN)])));
+        await pumpEventQueue();
+      }
+
+      await expectSkeleton(
+        stored(),
+        query: (tab: CircleFeedTab.following, topic: null),
+        reason: '追蹤中',
+      );
+      await expectSkeleton(
+        stored(),
+        query: (tab: CircleFeedTab.forYou, topic: 'D01'),
+        reason: '篩了話題',
+      );
+      await expectSkeleton(stored(owner: 'user-2'), reason: '別的帳號的');
+      await expectSkeleton(
+        stored(
+          savedAt: DateTime.now().subtract(
+            kPracticeCircleFeedSnapshotTtl + const Duration(minutes: 1),
+          ),
+        ),
+        reason: '過期',
+      );
+      await expectSkeleton(stored(reports: false), reason: '存的時候回報與靜音關著');
+      await expectSkeleton(
+        InMemoryPracticeCircleFeedSnapshotStore(stored().encoded, true),
+        reason: '待清除標記還在（上一次清到一半）',
+      );
+      final unconfirmed = _FlakyDeleteStore(() => true)
+        ..encoded = stored().encoded;
+      await unconfirmed.clear().then((_) {}, onError: (Object _) {});
+      expect(unconfirmed.clearPending, isTrue);
+      await expectSkeleton(unconfirmed, reason: '清除還沒確認（刪不掉）');
+      for (final access in const [
+        PracticeDataAccess(status: PracticeDataStatus.syncing, generation: 1),
+        PracticeDataAccess(
+          status: PracticeDataStatus.ready,
+          generation: 1,
+          ownerId: 'user-2',
+        ),
+      ]) {
+        await expectSkeleton(
+          stored(),
+          overrides: [
+            practiceDataGateProvider.overrideWithValue(_FakeDataGate(access)),
+          ],
+          reason: '資料關卡：$access',
+        );
+      }
+    });
+
+    test('快照只留公開的圖片網址：簽章網址、別的網域的那一則不存', () async {
+      final base = '${AppConfig.supabaseUrl}/storage/v1/object';
+      final public = '$base/public/practice-moment-images/a.webp';
+      final answer = Completer<PracticeInvokeResponse>();
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final (container, _) = await open(answer, store: store);
+      answer.complete(_ok(fresh(items: [
+        _post(key: keyA, imageUrl: public),
+        _post(
+          key: keyB,
+          imageUrl: '$base/sign/practice-moment-images/b.webp?token=secret',
+        ),
+        _post(
+          key: keyN,
+          imageUrl: 'https://evil.example.com/storage/v1/object/public/c.webp',
+        ),
+        _post(key: 'c:pb_006:2026-11-27:0'),
+      ])));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.items, hasLength(4), reason: '畫面照常');
+      final saved = decodePracticeCircleFeedSnapshot(store.encoded)!;
+      expect(saved.items.map((p) => p.key), [keyA, 'c:pb_006:2026-11-27:0']);
+      expect(store.encoded, isNot(contains('secret')));
+
+      // 圖片網址都不是公開的：一則都不能存，不存也不刪原本的。
+      final only = stored();
+      final before = only.encoded;
+      final answer2 = Completer<PracticeInvokeResponse>();
+      final (container2, _) = await open(answer2, store: only);
+      notifier(container2).userInteracted();
+      answer2.complete(_ok(fresh(items: [
+        _post(key: keyN, imageUrl: '$base/sign/x.webp?token=secret'),
+      ])));
+      await pumpEventQueue();
+      expect(only.encoded, before);
     });
   });
 }
