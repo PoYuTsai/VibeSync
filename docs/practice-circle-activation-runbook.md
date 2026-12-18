@@ -206,7 +206,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --projec
 - 代價是多讀一點：留言串照排序前那最多 20 則讀，因為排序可能拿掉幾則有條件領域的貼文。有先撈生活圈貼文時，第一段讀不到、或用被靜音的話題篩選，這個查詢已經送出，再取消。
 - 背景重讀、舊流程（沒帶版本）、串詳情、個人頁與活動頁都不看這個開關。
 
-**目前狀態：** 正式環境 2026-12-17 13:14（台北）起是 `test`，只開測試帳號（Eric 核准）。開之前要做的項目（#227，與 #228 主審第 1 輪）都做完了：讀到一半有寫入時的新鮮度、多讀的那批留言串整批讀不到時重讀（有期限），以及計時欄位的說明。下面第 1 步做完了，關著時的基準記在 #227；第 2 步在量；第 3 步設成 `true` 要 Eric 另外核准。要關掉見第 6 節。
+**目前狀態：** 正式環境 2026-12-17 16:58（台北）起是 `true`，開給所有人（Eric 核准，#227）。在那之前，從 13:14（台北）起是 `test`，只開測試帳號。開之前要做的項目（#227，與 #228 主審第 1 輪）都做完了：讀到一半有寫入時的新鮮度、多讀的那批留言串整批讀不到時重讀（有期限），以及計時欄位的說明。下面三步都做完了，關著時的基準與 `test` 期間量到的記在 #227。要改回只開測試帳號，用第 2 步的指令設 `test`；要關掉見第 6 節。
 
 1. 先在關著時看 `practice_circle_timing` 的 `region` 與各段毫秒（規格第 3 節的第 0 步）。
 2. 設成 `test`，用測試帳號開幾次動態，對照同一類請求（同樣是 `cold: true` 或 `false`）的 `totalMs`：
@@ -219,6 +219,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --projec
 
 - 觀測（`practice_circle_timing`）：
   - 每一行多 `region`，是 Edge 執行的區域，例如 `ap-northeast-1`。這一欄不看開關，部署之後就有；`SB_REGION` 沒設或格式不對就不記。
+  - 沒有指定時，Supabase 挑離使用者最近的區域，量到過 `ap-northeast-1`（東京）與 `ap-southeast-1`（新加坡）；資料庫在 `ap-southeast-2`（雪梨）。#231（載入優化 PR-12）之後的 App，把首頁的兩種讀取（正式開啟與 `practice_circle_feed_read`）指定在 `ap-southeast-2` 執行。連不上、回的錯誤不是 practice-chat 自己發的，或 8 秒沒回，這次開 App 接下來就改走預設區域（規格 v2 第 4.3 節 S3）。網頁版不指定。裝了新版之後，首頁讀取那一行出現別的區域，就是退回過，或是還沒更新的 App 送的：log 沒有帳號與 App 版本的欄位。
   - 走平行讀取的那一行多 `parallelRead: true`。一起跑的段不能相加。比快慢看 `totalMs`，而且只拿同一類請求比（同樣是 `cold: true` 或 `false`）。
   - `ms.threads` 只有讀留言串（多讀的那批），串的狀態另記 `ms.threadStates`。那批整批讀不到、用這一頁重讀時，多一個 `ms.threadsRetry`（#227）；重讀過了 1.5 秒會取消，另記一筆 `practice_circle_threads_retry_timeout`。這兩個常常出現，就是留言串的查詢出了問題，先關掉開關再查。
   - 平行讀取時，要讀哪些按讚，先照組裝的規則排一次草稿。這段時間只算在 `totalMs` 裡，不算在 `ms.assemble`。
