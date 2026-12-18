@@ -2,6 +2,7 @@
 //
 // 釘的是「安靜地錯」的形狀：別的帳號的快照被讀出來、過期或時鐘往回調還拿來用、壞掉的一份讓讀取丟例外、
 // server 多帶的欄位（你的分支數）被存進手機。
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +92,85 @@ String _withField(String key, Object? value) {
   final map = jsonDecode(encodePracticeCircleFeedSnapshot(_snapshot()))
       as Map<String, Object?>;
   return jsonEncode({...map, key: value});
+}
+
+const _snapshotKey = kPracticeCircleFeedSnapshotKey;
+const _pendingKey = kPracticeCircleFeedSnapshotPendingClearKey;
+
+/// 記下每一次寫檔（存、刪）的記憶體版本。
+class _RecordingStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  _RecordingStore();
+
+  final List<String> ops = [];
+
+  @override
+  Future<void> putRaw(String key, Object value) {
+    ops.add('put $key');
+    return super.putRaw(key, value);
+  }
+
+  @override
+  Future<void> deleteRaw(String key) {
+    ops.add('delete $key');
+    return super.deleteRaw(key);
+  }
+}
+
+/// 刪快照照 Hive 的做法（#233 主審第 1 輪）：記憶體先拿掉，寫檔失敗再還原。前 [failDeletes] 次刪除都失敗；
+/// [deleteGate] 不是 null 時，刪除停在寫檔那一步，等測試放行。[putGate] 同樣讓存檔停在寫檔那一步。
+class _FlakyStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  _FlakyStore([super.encoded, super.pendingClear]);
+
+  int failDeletes = 0;
+  int deletes = 0;
+  Completer<void>? deleteGate;
+  Completer<void>? putGate;
+
+  @override
+  Future<void> putRaw(String key, Object value) async {
+    final waiting = putGate;
+    if (key == _snapshotKey && waiting != null) await waiting.future;
+    await super.putRaw(key, value);
+  }
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (key != _snapshotKey) return super.deleteRaw(key);
+    deletes++;
+    final before = encoded;
+    encoded = null;
+    final waiting = deleteGate;
+    if (waiting != null) await waiting.future;
+    if (failDeletes > 0) {
+      failDeletes--;
+      encoded = before;
+      throw StateError('disk write failed');
+    }
+  }
+}
+
+/// 真的 Hive，刪快照可以設成「寫檔失敗、原值還原」：真的刪掉（鍵暫時不見），等 [deleteGate]，失敗就把原值寫回去
+/// 再丟錯（手機上留下的就是原本那一份）。
+class _FlakyHiveStore extends HivePracticeCircleFeedSnapshotStore {
+  _FlakyHiveStore(this.box) : super(() => box);
+
+  final Box box;
+  int failDeletes = 0;
+  Completer<void>? deleteGate;
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (key != _snapshotKey) return super.deleteRaw(key);
+    final before = box.get(key);
+    await super.deleteRaw(key);
+    final waiting = deleteGate;
+    if (waiting != null) await waiting.future;
+    if (failDeletes > 0) {
+      failDeletes--;
+      if (before != null) await box.put(key, before);
+      throw StateError('disk write failed');
+    }
+  }
 }
 
 void main() {
@@ -312,19 +392,263 @@ void main() {
       expect(store.encoded, isNull, reason: '壞掉的也刪掉');
     });
 
-    test('讀到能用的那一份、或讀掉壞的，都不算「清過」；clear 一開始就加一', () async {
+    test('讀到能用的那一份、或讀掉壞的，都不算清除（世代不變、路上的讀取照樣存新的）；clear 一開始就加一', () async {
       final store = InMemoryPracticeCircleFeedSnapshotStore();
       await store.write(_snapshot());
       store.read(owner: 'user-1', now: _savedAt);
       store.read(owner: 'user-2', now: _savedAt);
       await pumpEventQueue();
-      expect(store.clearCount, 0);
+      expect(store.generation, 0);
+      expect(store.clearPending, isFalse);
 
       await store.write(_snapshot());
       final clearing = store.clear();
-      expect(store.clearCount, 1, reason: '還沒 await 就加一');
+      expect(store.generation, 1, reason: '還沒 await 就加一');
+      expect(store.clearPending, isTrue);
       await clearing;
       expect(store.encoded, isNull);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('讀掉不能用的那一份時，排在前面的新的一份已經寫好了：不刪新的', () async {
+      final store = _FlakyStore(
+        encodePracticeCircleFeedSnapshot(_snapshot(owner: 'user-2')),
+      )..putGate = Completer<void>();
+      final writing = store.write(_snapshot());
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull,
+          reason: '手機上還是別的帳號那一份');
+      store.putGate!.complete();
+      await writing;
+      await pumpEventQueue();
+      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull);
+    });
+  });
+
+  group('清除與確認（#233 主審第 1 輪兩項 P1）', () {
+    test('先記待清除標記、刪快照、確認不在，再拿掉標記；手機上什麼都沒有時不寫檔', () async {
+      final store = _RecordingStore();
+      await store.clear();
+      await store.clear();
+      expect(store.ops, isEmpty, reason: '開關關著時每次讀取都要求清除：不寫檔');
+      expect(store.clearPending, isFalse);
+
+      await store.write(_snapshot());
+      store.ops.clear();
+      await store.clear();
+      expect(store.ops, [
+        'put $_pendingKey',
+        'delete $_snapshotKey',
+        'delete $_pendingKey',
+      ]);
+      expect(store.encoded, isNull);
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('刪除失敗被還原：確認清掉之前讀不到、不寫；之後讀、寫都會再清一次；儲存恢復後照常', () async {
+      final store = _FlakyStore()..failDeletes = 2;
+      await store.write(_snapshot());
+      await expectLater(store.clear(), throwsStateError);
+      expect(store.encoded, isNotNull, reason: '被還原');
+      expect(store.pendingClear, isNotNull, reason: '標記留在手機上');
+      expect(store.clearPending, isTrue);
+
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+      expect(store.deletes, 2, reason: '讀的時候再清一次（還是失敗）');
+      expect(store.encoded, isNotNull);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+
+      // 儲存恢復：上面那次讀已經清掉了；確認之前寫的那一份不存。
+      expect(store.encoded, isNull);
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+      await store.write(_snapshot());
+      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull);
+    });
+
+    test('確認之前的存檔：不存，並且再清一次', () async {
+      final store = _FlakyStore()..failDeletes = 1;
+      await store.write(_snapshot());
+      await expectLater(store.clear(), throwsStateError);
+      await store
+          .write(_snapshot(savedAt: _savedAt.add(const Duration(hours: 1))));
+      await pumpEventQueue();
+      expect(store.encoded, isNull, reason: '這次的不存，舊的也清掉了');
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('重開 App：標記留在手機上，新開的一份讀到也不用、再清一次；第一次寫也先清、不存', () async {
+      final store = _FlakyStore()..failDeletes = 1;
+      await store.write(_snapshot());
+      await expectLater(store.clear(), throwsStateError);
+
+      // 重開 App：同一份手機儲存，記憶體裡的狀態都沒了。
+      final reopened = _FlakyStore(store.encoded, store.pendingClear);
+      expect(reopened.clearPending, isFalse);
+      expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+      expect(reopened.encoded, isNull);
+      expect(reopened.pendingClear, isNull);
+      await reopened.write(_snapshot());
+      expect(reopened.read(owner: 'user-1', now: _savedAt), isNotNull);
+
+      final writeFirst = _FlakyStore(
+        encodePracticeCircleFeedSnapshot(_snapshot()),
+        true,
+      );
+      await writeFirst.write(
+        _snapshot(savedAt: _savedAt.add(const Duration(hours: 1))),
+      );
+      expect(writeFirst.encoded, isNull);
+      expect(writeFirst.pendingClear, isNull);
+      await writeFirst.write(_snapshot());
+      expect(writeFirst.encoded, isNotNull, reason: '清完之後照常存');
+    });
+
+    test('排成一列：還在寫檔時要求清除，清除等它寫完才刪；清除之前決定、還在排隊的那一份不寫', () async {
+      final store = _FlakyStore()..putGate = Completer<void>();
+      final first = store.write(_snapshot());
+      final second = store.write(
+        _snapshot(savedAt: _savedAt.add(const Duration(minutes: 1))),
+      );
+      final clearing = store.clear();
+      store.putGate!.complete();
+      await Future.wait([first, second, clearing]);
+      expect(store.encoded, isNull);
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('要靜音（invalidateWhile）：送出之前已經清掉並確認；送的期間讀不到、不寫；送完之後，期間決定要存的也不存',
+        () async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore(
+        encodePracticeCircleFeedSnapshot(_snapshot()),
+      );
+      late int during;
+      final result = await store.invalidateWhile(() async {
+        expect(store.encoded, isNull, reason: '送出之前就清掉');
+        expect(store.pendingClear, isNull);
+        expect(store.clearPending, isFalse, reason: '而且確認了');
+        expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+        await store.write(_snapshot());
+        expect(store.encoded, isNull, reason: '送的期間不寫');
+        during = store.generation;
+        return 'sent';
+      });
+      expect(result, 'sent');
+      expect(store.generation, greaterThan(during),
+          reason: '送完再加一：期間送出的首頁讀取回來也不寫');
+
+      await store.write(_snapshot());
+      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull,
+          reason: '送完之後照常');
+    });
+
+    test('要靜音、刪除一直失敗：照樣送出；送完再清一次；標記留著，重開 App 也不用；儲存恢復後清掉', () async {
+      final store = _FlakyStore(encodePracticeCircleFeedSnapshot(_snapshot()))
+        ..failDeletes = 1 << 20;
+      var sent = false;
+      await store.invalidateWhile(() async => sent = true);
+      await pumpEventQueue();
+      expect(sent, isTrue);
+      expect(store.deletes, 2, reason: '送出之前一次、送完再一次');
+      expect(store.clearPending, isTrue);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+
+      final reopened = _FlakyStore(store.encoded, store.pendingClear)
+        ..failDeletes = 1 << 20;
+      expect(reopened.pendingClear, isNotNull);
+      expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+      expect(reopened.encoded, isNotNull);
+
+      reopened.failDeletes = 0;
+      expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+      expect(reopened.encoded, isNull);
+      expect(reopened.pendingClear, isNull);
+      expect(reopened.clearPending, isFalse);
+    });
+
+    test('要靜音、清除卡住：最多等 wait 就送出；送的期間照樣讀不到；之後清掉', () async {
+      final store = _FlakyStore(encodePracticeCircleFeedSnapshot(_snapshot()))
+        ..deleteGate = Completer<void>();
+      var sent = false;
+      await store.invalidateWhile(
+        () async {
+          sent = true;
+          expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+        },
+        wait: const Duration(milliseconds: 10),
+      );
+      expect(sent, isTrue);
+      expect(store.clearPending, isTrue);
+      store.deleteGate!.complete();
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('帳號清理（hold＋clear）：路上的刪除還沒寫完（鍵暫時不見）、之後失敗被還原，照樣等它做完再刪掉並確認', () async {
+      final store = _FlakyStore(
+        encodePracticeCircleFeedSnapshot(_snapshot(owner: 'user-a')),
+      )
+        ..deleteGate = Completer<void>()
+        ..failDeletes = 1;
+      // A 還在路上的首頁讀取回來說開關關了：刪除停在寫檔那一步。
+      final late = practiceCircleFeedSnapshotQuietly(store.clear);
+      await pumpEventQueue();
+      expect(store.encoded, isNull, reason: '鍵暫時不見');
+
+      final release = store.hold();
+      var purged = false;
+      final purge = store.clear().then((_) => purged = true);
+      await store.write(_snapshot(owner: 'user-b'));
+      await pumpEventQueue();
+      expect(purged, isFalse, reason: '等排在前面的那次刪除');
+
+      store.deleteGate!.complete();
+      store.deleteGate = null;
+      await late;
+      await purge;
+      release();
+      expect(store.encoded, isNull, reason: '被還原的那一份也刪掉了');
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+      expect(store.deletes, 2);
+    });
+
+    test('帳號清理：刪不掉就丟錯（交給練習室資料關卡），清除留著待確認', () async {
+      final store = _FlakyStore(encodePracticeCircleFeedSnapshot(_snapshot()))
+        ..failDeletes = 1;
+      final release = store.hold();
+      await expectLater(store.clear(), throwsStateError);
+      release();
+      expect(store.clearPending, isTrue);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+    });
+
+    test('擋住寫入：擋住期間讀不到、不寫；放開時世代再加一；疊兩層要都放開', () async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      await store.write(_snapshot());
+      final start = store.generation;
+      final outer = store.hold();
+      final inner = store.hold();
+      expect(store.generation, start + 2);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      await store.write(_snapshot(owner: 'user-2'));
+      inner();
+      inner();
+      expect(store.generation, start + 3, reason: '同一個放開兩次只算一次');
+      await store.write(_snapshot(owner: 'user-2'));
+      outer();
+      expect(store.generation, start + 4);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull,
+          reason: '擋住期間要寫的都沒寫');
     });
   });
 
@@ -341,7 +665,7 @@ void main() {
       await box.deleteFromDisk();
     });
 
-    test('存成 settings box 裡的一個字串；讀得回來；clear 刪掉那個鍵', () async {
+    test('存成 settings box 裡的一個字串；讀得回來；clear 刪掉那個鍵，標記也不留', () async {
       final store = HivePracticeCircleFeedSnapshotStore(() => box);
       await store.write(_snapshot());
       expect(
@@ -355,19 +679,80 @@ void main() {
         box.containsKey(HivePracticeCircleFeedSnapshotStore.storageKey),
         isFalse,
       );
+      expect(
+        box.containsKey(HivePracticeCircleFeedSnapshotStore.pendingClearKey),
+        isFalse,
+      );
       expect(store.read(owner: 'user-1', now: _savedAt), isNull);
     });
 
-    test('settings box 打不開：讀回 null、寫與刪丟出的錯交給呼叫端安靜處理', () async {
+    test('寫與清重疊：還沒寫完就要求清除，清除排在後面；確認之前決定的寫不做，確認之後照常寫', () async {
+      final store = HivePracticeCircleFeedSnapshotStore(() => box);
+      final writing = store.write(_snapshot());
+      final clearing = store.clear();
+      final refused = store.write(_snapshot(owner: 'user-2'));
+      await Future.wait([writing, clearing, refused]);
+      expect(box.containsKey(_snapshotKey), isFalse);
+      expect(box.containsKey(_pendingKey), isFalse);
+
+      await store.write(_snapshot(owner: 'user-2'));
+      expect(store.read(owner: 'user-2', now: _savedAt), isNotNull);
+    });
+
+    test('刪除失敗被還原：標記寫進檔案；關掉重開之後讀不到，並且再清一次', () async {
+      final store = _FlakyHiveStore(box)..failDeletes = 1;
+      await store.write(_snapshot());
+      await expectLater(store.clear(), throwsStateError);
+      expect(box.containsKey(_snapshotKey), isTrue);
+      expect(box.containsKey(_pendingKey), isTrue);
+
+      final name = box.name;
+      await box.close();
+      box = await Hive.openBox(name);
+      final reopened = HivePracticeCircleFeedSnapshotStore(() => box);
+      expect(box.containsKey(_snapshotKey), isTrue, reason: '原本那一份還在檔案裡');
+      expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+      expect(box.containsKey(_snapshotKey), isFalse);
+      expect(box.containsKey(_pendingKey), isFalse);
+      await reopened.write(_snapshot());
+      expect(reopened.read(owner: 'user-1', now: _savedAt), isNotNull);
+    });
+
+    test('路上的刪除還沒寫完（鍵暫時不見）、之後失敗被還原：帳號清理等它做完，照樣刪掉並確認', () async {
+      final store = _FlakyHiveStore(box);
+      await store.write(_snapshot(owner: 'user-a'));
+      store
+        ..deleteGate = Completer<void>()
+        ..failDeletes = 1;
+      final late = practiceCircleFeedSnapshotQuietly(store.clear);
+      await pumpEventQueue();
+      expect(box.keys, isNot(contains(_snapshotKey)), reason: '鍵暫時不見');
+
+      final release = store.hold();
+      final purge = store.clear();
+      store.deleteGate!.complete();
+      store.deleteGate = null;
+      await late;
+      await purge;
+      release();
+      expect(box.containsKey(_snapshotKey), isFalse);
+      expect(box.containsKey(_pendingKey), isFalse);
+    });
+
+    test('settings box 打不開：讀回 null、寫與刪丟出的錯交給呼叫端安靜處理；清除留著待確認', () async {
       final store = HivePracticeCircleFeedSnapshotStore(
         () => throw HiveError('box not open'),
       );
       expect(store.read(owner: 'user-1', now: _savedAt), isNull);
       await expectLater(store.write(_snapshot()), throwsA(isA<HiveError>()));
       await expectLater(store.clear(), throwsA(isA<HiveError>()));
-      // 首頁讀取用的包法：不往外丟。
+      expect(store.clearPending, isTrue);
+      // 首頁讀取與靜音用的包法：不往外丟。
       await practiceCircleFeedSnapshotQuietly(() => store.write(_snapshot()));
       await practiceCircleFeedSnapshotQuietly(store.clear);
+      expect(await store.invalidateWhile(() async => 'sent'), 'sent');
+      await pumpEventQueue();
     });
   });
 }

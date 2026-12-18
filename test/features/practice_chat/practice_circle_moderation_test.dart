@@ -418,6 +418,26 @@ class _FeaturesKnownUnread extends PracticeCircleActivityUnreadNotifier {
   }
 }
 
+/// 刪快照照 Hive 的做法：記憶體先拿掉，寫檔失敗再還原（前 [failDeletes] 次都失敗）。
+class _FlakyDeleteStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  _FlakyDeleteStore([super.encoded, super.pendingClear]);
+
+  int failDeletes = 0;
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (key != kPracticeCircleFeedSnapshotKey) return super.deleteRaw(key);
+    final before = encoded;
+    encoded = null;
+    await Future<void>.delayed(Duration.zero);
+    if (failDeletes > 0) {
+      failDeletes--;
+      encoded = before;
+      throw StateError('disk write failed');
+    }
+  }
+}
+
 ProviderContainer _container(
   _Server server, {
   Stream<String?>? owner,
@@ -523,6 +543,10 @@ Widget _app(
           seenVersion: kPracticeCircleIntroFullVersion,
         ),
       ),
+      // 首頁的手機快照：每個測試一份新的記憶體版（共用的那一份排的隊會跨測試卡住，#233 第 2 輪）。
+      practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+        InMemoryPracticeCircleFeedSnapshotStore(),
+      ),
       if (knowFeatures)
         practiceCircleActivityUnreadProvider
             .overrideWith(_FeaturesKnownUnread.new),
@@ -547,6 +571,9 @@ Widget _menuHost(_Server server, CircleModerationSubject subject) {
       ),
       practiceChatApiServiceProvider.overrideWithValue(
         PracticeChatApiService(invoker: server.invoke),
+      ),
+      practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+        InMemoryPracticeCircleFeedSnapshotStore(),
       ),
     ],
     child: MaterialApp(
@@ -1085,28 +1112,43 @@ void main() {
       expect(_state(c).hidesAnything, isFalse);
     });
 
-    test('靜音成功（帳號或話題）就刪掉首頁的手機快照（PR-10a）；取消靜音、失敗、server 說沒靜音都不刪', () async {
-      Future<InMemoryPracticeCircleFeedSnapshotStore> mute(
+    test('要靜音（帳號或話題）：送出之前就清掉首頁的手機快照並確認，結果成不成功都清；取消靜音不動（PR-10a，#233 主審第 1 輪 P1）',
+        () async {
+      Future<
+          ({
+            InMemoryPracticeCircleFeedSnapshotStore snapshots,
+            Object? atSend
+          })> mute(
         CircleMuteTarget target, {
         required bool muted,
         _Respond? respond,
       }) async {
         final snapshots = InMemoryPracticeCircleFeedSnapshotStore('saved');
-        final c = _container(_Server(mute: respond), snapshots: snapshots);
+        Object? atSend = 'not sent';
+        final c = _container(
+          _Server(mute: (body) {
+            atSend = snapshots.encoded;
+            return respond != null
+                ? respond(body)
+                : _ok(
+                    {'muted': body['muted'], 'changed': true, 'capped': false});
+          }),
+          snapshots: snapshots,
+        );
         final notifier = await _moderation(c);
         await notifier.setMuted(target, muted: muted);
         await pumpEventQueue();
-        return snapshots;
+        return (snapshots: snapshots, atSend: atSend);
       }
 
-      for (final target in [_mimiTarget, _sportTarget]) {
-        final snapshots = await mute(target, muted: true);
-        expect(snapshots.encoded, isNull, reason: '$target');
-        expect(snapshots.clearCount, 1);
-      }
-
-      final kept = <String, Future<InMemoryPracticeCircleFeedSnapshotStore>>{
-        '取消靜音': mute(_mimiTarget, muted: false),
+      final cleared = <String,
+          Future<
+              ({
+                InMemoryPracticeCircleFeedSnapshotStore snapshots,
+                Object? atSend
+              })>>{
+        '靜音帳號': mute(_mimiTarget, muted: true),
+        '靜音話題': mute(_sportTarget, muted: true),
         '滿了': mute(
           _mimiTarget,
           muted: true,
@@ -1125,11 +1167,63 @@ void main() {
               _ok({'muted': false, 'changed': false, 'capped': false}),
         ),
       };
-      for (final entry in kept.entries) {
-        final snapshots = await entry.value;
-        expect(snapshots.encoded, 'saved', reason: entry.key);
-        expect(snapshots.clearCount, 0, reason: entry.key);
+      for (final entry in cleared.entries) {
+        final result = await entry.value;
+        expect(result.atSend, isNull, reason: '${entry.key}：送出時已經清掉');
+        expect(result.snapshots.encoded, isNull, reason: entry.key);
+        expect(result.snapshots.pendingClear, isNull, reason: entry.key);
+        expect(result.snapshots.clearPending, isFalse, reason: entry.key);
       }
+
+      final unmute = await mute(_mimiTarget, muted: false);
+      expect(unmute.atSend, 'saved');
+      expect(unmute.snapshots.encoded, 'saved');
+      expect(unmute.snapshots.generation, 0);
+    });
+
+    test('靜音成功、快照只有刪除失敗（被還原）：之後讀不到；重開 App 也讀不到；儲存恢復後清掉（#233 主審第 1 輪 P1）',
+        () async {
+      final valid = encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+        owner: 'user-1',
+        savedAt: DateTime.now(),
+        items: [CirclePost.fromJson(_post('c:pb_002:2026-11-27:1', _mimi()))!],
+        features: const CircleFeatures(circle: true, feedCache: true),
+      ));
+      final snapshots = _FlakyDeleteStore(valid)..failDeletes = 1 << 20;
+      expect(snapshots.read(owner: 'user-1', now: DateTime.now()), isNotNull,
+          reason: '一開始是有效的一份');
+      final c = _container(_Server(), snapshots: snapshots);
+      final notifier = await _moderation(c);
+      expect(await notifier.setMuted(_mimiTarget, muted: true),
+          CircleMuteFeedback.muted,
+          reason: '靜音不等手機儲存');
+      await pumpEventQueue();
+      expect(snapshots.encoded, valid, reason: '刪除失敗被還原');
+      expect(snapshots.pendingClear, isNotNull, reason: '待清除的標記寫進手機');
+      expect(snapshots.read(owner: 'user-1', now: DateTime.now()), isNull);
+
+      // 重開 App（儲存還沒恢復）：記憶體裡的狀態都沒了，手機上的標記還在。
+      final reopened =
+          _FlakyDeleteStore(snapshots.encoded, snapshots.pendingClear)
+            ..failDeletes = 1 << 20;
+      expect(reopened.read(owner: 'user-1', now: DateTime.now()), isNull);
+      await pumpEventQueue();
+      expect(reopened.encoded, valid);
+
+      // 儲存恢復：下一次讀就清掉。
+      reopened.failDeletes = 0;
+      expect(reopened.read(owner: 'user-1', now: DateTime.now()), isNull);
+      await pumpEventQueue();
+      expect(reopened.encoded, isNull);
+      expect(reopened.pendingClear, isNull);
+      expect(reopened.clearPending, isFalse);
+
+      // 沒有重開 App 也一樣。
+      snapshots.failDeletes = 0;
+      expect(snapshots.read(owner: 'user-1', now: DateTime.now()), isNull);
+      await pumpEventQueue();
+      expect(snapshots.encoded, isNull);
+      expect(snapshots.pendingClear, isNull);
     });
 
     test('等太久當成失敗：不再算正在送，可以再按', () async {

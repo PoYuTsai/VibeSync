@@ -282,45 +282,74 @@ class StorageService {
 
   static Box get settingsBox => Hive.box(AppConstants.settingsBox);
 
+  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份。首頁讀取、靜音與帳號清理
+  /// （[clearPracticeRoomState]）排同一列，清除會等排在前面的存取做完再確認（#233 主審第 1 輪 P1）。
+  static PracticeCircleFeedSnapshotStore get practiceCircleFeedSnapshots =>
+      _practiceCircleFeedSnapshots ??=
+          HivePracticeCircleFeedSnapshotStore(() => settingsBox);
+  static PracticeCircleFeedSnapshotStore? _practiceCircleFeedSnapshots;
+
+  /// 測試換成會延遲、會失敗的版本；設成 null 下次用到時換回新的一份。
+  @visibleForTesting
+  static set practiceCircleFeedSnapshots(
+    PracticeCircleFeedSnapshotStore? store,
+  ) =>
+      _practiceCircleFeedSnapshots = store;
+
   static Box get usageBox => Hive.box(AppConstants.usageBox);
 
   /// 清掉練習室存在手機上的資料，不動其他設定（任何一條路登出、刪帳號；#174）：場次、翻牌草稿、套用過的提示，
   /// 翻牌、提示、拆解卡的待重送紀錄，以及「她們的動態」的首頁快照（載入優化 PR-10a）。
   ///
   /// 一開始、在任何 await 之前就換練習室資料的世代（[practiceDataEpoch]）：還在路上的舊聊天控制器之後不再讀寫
-  /// （`PracticeLocalDataFence`）。場次清不掉也照樣清設定裡的紀錄，最後才把第一個錯誤丟出去。
+  /// （`PracticeLocalDataFence`）。首頁快照也在這時擋住寫入，清的期間送出的首頁讀取回來也不寫；最後等排在前面的
+  /// 快照存取做完，才刪掉並確認不在（#233 主審第 1 輪 P1：路上的刪除失敗被還原，不能因此漏清）。場次清不掉也照樣
+  /// 清設定裡的紀錄與快照，最後才把第一個錯誤丟出去。
   ///
-  /// 平常由練習室資料關卡（`PracticeDataGate`）呼叫：同一輪登出只清一次，清成功才記下新的資料主人。
+  /// 平常由練習室資料關卡（`PracticeDataGate`）呼叫：同一輪登出只清一次，清成功才記下新的資料主人；丟錯時關卡
+  /// 顯示［再試一次］，不記新的主人。
   static Future<void> clearPracticeRoomState() async {
     _practiceDataEpoch++;
+    final snapshots = practiceCircleFeedSnapshots;
+    final release = snapshots.hold();
     Object? firstError;
     StackTrace? firstStackTrace;
     try {
-      await practiceSessionsBox.clear();
-    } catch (error, stackTrace) {
-      firstError = error;
-      firstStackTrace = stackTrace;
-    }
-    try {
-      final box = settingsBox;
-      final keys = box.keys.where(_isPracticeRoomSettingsKey).toList();
-      if (keys.isNotEmpty) await box.deleteAll(keys);
-    } catch (error, stackTrace) {
-      firstError ??= error;
-      firstStackTrace ??= stackTrace;
+      try {
+        await practiceSessionsBox.clear();
+      } catch (error, stackTrace) {
+        firstError = error;
+        firstStackTrace = stackTrace;
+      }
+      try {
+        final box = settingsBox;
+        final keys = box.keys.where(_isPracticeRoomSettingsKey).toList();
+        if (keys.isNotEmpty) await box.deleteAll(keys);
+      } catch (error, stackTrace) {
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
+      }
+      try {
+        await snapshots.clear();
+      } catch (error, stackTrace) {
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
+      }
+    } finally {
+      release();
     }
     if (firstError != null) {
       Error.throwWithStackTrace(firstError, firstStackTrace!);
     }
   }
 
-  /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。
+  /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。首頁快照的兩個鍵（快照、待清除標記）不在
+  /// 這裡：只經過快照那一列刪，刪完確認（[clearPracticeRoomState] 最後一步）。
   static bool _isPracticeRoomSettingsKey(Object? key) {
     if (key is! String) return false;
     bool keyOrScoped(String base) => key == base || key.startsWith('$base:');
     return key == HivePracticeDrawDraftStore.storageKey ||
         key == HivePracticePendingDrawStore.storageKey ||
-        key == HivePracticeCircleFeedSnapshotStore.storageKey ||
         keyOrScoped(HivePracticePendingHintStore.storageKey) ||
         keyOrScoped(HivePracticePendingDebriefStore.storageKey) ||
         keyOrScoped(HivePracticeAppliedHintStore.storageKey);
@@ -333,6 +362,16 @@ class StorageService {
   static Future<void> clearAll() async {
     _localDataEpoch++;
     _practiceDataEpoch++;
+    // 首頁快照：整個清完（含最後清掉整個 settings box）之前都不准寫（#233 主審第 1 輪，不擋的第 1 點）。
+    final releaseSnapshots = practiceCircleFeedSnapshots.hold();
+    try {
+      await _clearAllBoxes();
+    } finally {
+      releaseSnapshots();
+    }
+  }
+
+  static Future<void> _clearAllBoxes() async {
     await conversationsBox.clear();
     await partnersBox.clear();
     await userProfileBox.clear();

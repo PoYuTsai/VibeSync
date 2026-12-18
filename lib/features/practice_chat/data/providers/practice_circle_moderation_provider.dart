@@ -16,7 +16,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_activity.dart';
 import '../../domain/entities/practice_circle_feed.dart';
-import '../repositories/practice_circle_feed_snapshot_store.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_providers.dart';
@@ -126,11 +125,15 @@ class PracticeCircleModerationNotifier
       overrides: state.overrides,
       pending: {...state.pending, target},
     );
+    Future<CircleMuteResult> send() => api
+        .setPracticeCircleMute(target: target, muted: muted)
+        .timeout(timeout);
     CircleMuteResult result;
     try {
-      result = await api
-          .setPracticeCircleMute(target: target, muted: muted)
-          .timeout(timeout);
+      // 要靜音：首頁的手機快照可能有這個帳號或話題的貼文。送出之前先清掉並確認（靜音最後成不成功都清），送的期間
+      // 不准寫，送出之前與送的期間出發的首頁讀取回來也不寫（載入優化 PR-10a，#233 主審第 1 輪 P1）。清不掉照樣
+      // 送出：快照留著待清除，之後讀不到，每次讀寫都會再清一次。取消靜音不用清。
+      result = await (muted ? snapshots.invalidateWhile(send) : send());
     } on TimeoutException {
       result = const CircleMuteResult(CircleMuteStatus.failed);
     }
@@ -143,11 +146,6 @@ class PracticeCircleModerationNotifier
         overrides: {...state.overrides, target: result.muted},
         pending: pending,
       );
-      // 首頁的手機快照可能還有這個帳號或話題的貼文：整份刪掉，下次打開再照 server 篩過的存（載入優化 PR-10a）。
-      // 路上那一次首頁讀取也不會再寫回去（[PracticeCircleFeedSnapshotStore.clearCount]）。取消靜音不用刪。
-      if (result.muted) {
-        unawaited(practiceCircleFeedSnapshotQuietly(snapshots.clear));
-      }
       // server 說的跟要的不一樣（不該發生）：照 server 記，提示沒改成功。
       if (result.muted != muted) return CircleMuteFeedback.failed;
       return muted ? CircleMuteFeedback.muted : CircleMuteFeedback.unmuted;

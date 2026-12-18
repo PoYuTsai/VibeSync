@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:vibesync/core/constants/app_constants.dart';
@@ -20,11 +22,63 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_pendi
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/user_profile/domain/entities/partner_data_quality_state.dart';
 import 'package:vibesync/features/user_profile/domain/entities/partner_style_override.dart';
 import 'package:vibesync/features/user_profile/domain/entities/user_profile.dart';
+
+/// 真的 Hive 的首頁快照，刪快照可以設成「寫檔失敗、原值還原」（#233 主審第 1 輪 P1）：真的刪掉（鍵暫時不見），
+/// 等 [deleteGate]，失敗就把原值寫回去再丟錯。
+class _FlakySnapshotStore extends HivePracticeCircleFeedSnapshotStore {
+  _FlakySnapshotStore() : super(() => StorageService.settingsBox);
+
+  int failDeletes = 0;
+  Completer<void>? deleteGate;
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (key != HivePracticeCircleFeedSnapshotStore.storageKey) {
+      return super.deleteRaw(key);
+    }
+    final box = StorageService.settingsBox;
+    final before = box.get(key);
+    await super.deleteRaw(key);
+    final waiting = deleteGate;
+    if (waiting != null) await waiting.future;
+    if (failDeletes > 0) {
+      failDeletes--;
+      if (before != null) await box.put(key, before);
+      throw StateError('disk write failed');
+    }
+  }
+}
+
+PracticeCircleFeedSnapshot _feedSnapshot(String owner) =>
+    PracticeCircleFeedSnapshot(
+      owner: owner,
+      savedAt: DateTime.now(),
+      items: [
+        CirclePost.fromJson({
+          'kind': 'post',
+          'key': 'c:pb_002:2026-11-27:1',
+          'author': {
+            'kind': 'passerby',
+            'id': 'pb_002',
+            'displayName': '米米',
+            'handle': 'mimi_bakes03',
+            'avatar': {'assetId': 'pb_002', 'glyph': '米'},
+          },
+          'postedAt': '2026-11-27T04:12:00.000Z',
+          'body': '排了四十分鐘的蔥油餅',
+          'topicCode': 'D01',
+          'counts': {'likes': 1, 'replies': 0},
+          'thread': {'status': 'ready', 'preview': <Object?>[]},
+        })!,
+      ],
+      features: const CircleFeatures(circle: true, feedCache: true),
+    );
 
 void main() {
   setUpAll(() {
@@ -477,8 +531,9 @@ void main() {
       '${HivePracticePendingDebriefStore.storageKey}:v2:c2Vzc2lvbg:digest',
       HivePracticeAppliedHintStore.storageKey,
       '${HivePracticeAppliedHintStore.storageKey}:c2Vzc2lvbg',
-      // 「她們的動態」首頁的手機快照（載入優化 PR-10a）。
+      // 「她們的動態」首頁的手機快照與待清除的標記（載入優化 PR-10a）：由快照那一列刪並確認。
       HivePracticeCircleFeedSnapshotStore.storageKey,
+      HivePracticeCircleFeedSnapshotStore.pendingClearKey,
     ];
     for (final key in practiceKeys) {
       await settings.put(key, '{"sessionId":"session"}');
@@ -539,6 +594,95 @@ void main() {
       isFalse,
     );
     expect(settings.get('seen_onboarding'), isTrue);
+  });
+
+  group('clearPracticeRoomState() 與首頁快照（#233 主審第 1 輪 P1）', () {
+    late _FlakySnapshotStore snapshots;
+
+    setUp(() async {
+      await Hive.openBox<PracticeSession>('practice_sessions');
+      await Hive.openBox(AppConstants.settingsBox);
+      snapshots = _FlakySnapshotStore();
+      StorageService.practiceCircleFeedSnapshots = snapshots;
+    });
+
+    tearDown(() => StorageService.practiceCircleFeedSnapshots = null);
+
+    test('路上的快照刪除還沒寫完（鍵暫時不見）、之後失敗被還原：等它做完再刪掉並確認；清的期間不寫，期間送出的讀取之後也不寫', () async {
+      final settings = StorageService.settingsBox;
+      await snapshots.write(_feedSnapshot('user-a'));
+      snapshots
+        ..deleteGate = Completer<void>()
+        ..failDeletes = 1;
+      // A 還在路上的首頁讀取回來說開關關了（不看世代、直接清）：刪除停在寫檔那一步。
+      final late = practiceCircleFeedSnapshotQuietly(snapshots.clear);
+      await pumpEventQueue();
+      expect(settings.keys,
+          isNot(contains(HivePracticeCircleFeedSnapshotStore.storageKey)),
+          reason: '鍵暫時不見：列舉 settings 的鍵看不到它');
+
+      var done = false;
+      final cleanup =
+          StorageService.clearPracticeRoomState().then((_) => done = true);
+      await pumpEventQueue();
+      expect(done, isFalse, reason: '等那次刪除做完才確認');
+      // 清的期間：決定要寫的不寫；這時送出的首頁讀取記下的世代，清完之後也對不上。
+      final during = snapshots.generation;
+      await snapshots.write(_feedSnapshot('user-b'));
+
+      snapshots.deleteGate!.complete();
+      snapshots.deleteGate = null;
+      await late;
+      await cleanup;
+      expect(done, isTrue);
+      expect(
+        settings.containsKey(HivePracticeCircleFeedSnapshotStore.storageKey),
+        isFalse,
+        reason: '被還原的 A 那一份也刪掉了',
+      );
+      expect(
+        settings.containsKey(
+          HivePracticeCircleFeedSnapshotStore.pendingClearKey,
+        ),
+        isFalse,
+      );
+      expect(snapshots.clearPending, isFalse);
+      expect(snapshots.generation, isNot(during));
+    });
+
+    test('快照刪不掉：丟錯（資料關卡顯示［再試一次］、不記新的主人），其他練習室資料照樣清；儲存恢復後再清一次就好', () async {
+      final settings = StorageService.settingsBox;
+      await snapshots.write(_feedSnapshot('user-a'));
+      await settings.put(HivePracticePendingDrawStore.storageKey, '{}');
+      snapshots.failDeletes = 1;
+
+      await expectLater(
+        StorageService.clearPracticeRoomState(),
+        throwsStateError,
+      );
+      expect(
+        settings.containsKey(HivePracticePendingDrawStore.storageKey),
+        isFalse,
+      );
+      expect(
+        settings.containsKey(HivePracticeCircleFeedSnapshotStore.storageKey),
+        isTrue,
+      );
+      expect(snapshots.read(owner: 'user-a', now: DateTime.now()), isNull,
+          reason: '確認之前讀不到');
+
+      await StorageService.clearPracticeRoomState();
+      expect(
+        settings.containsKey(HivePracticeCircleFeedSnapshotStore.storageKey),
+        isFalse,
+      );
+      expect(
+        settings.containsKey(
+          HivePracticeCircleFeedSnapshotStore.pendingClearKey,
+        ),
+        isFalse,
+      );
+    });
   });
 
   test('clearAll() purges practice sessions and draw draft', () async {

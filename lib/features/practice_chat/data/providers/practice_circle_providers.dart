@@ -64,29 +64,30 @@ typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
 const CircleFeedQuery kCircleHomeFeedQuery =
     (tab: CircleFeedTab.forYou, topic: null);
 
-/// 首頁的手機快照（載入優化規格 v2 第 4.1 節，PR-10a）。測試換成 [InMemoryPracticeCircleFeedSnapshotStore]。
+/// 首頁的手機快照（載入優化規格 v2 第 4.1 節，PR-10a）：整個 App 共用的那一份（帳號清理也用它，排同一列）。測試換成
+/// [InMemoryPracticeCircleFeedSnapshotStore]。
 final practiceCircleFeedSnapshotStoreProvider =
     Provider<PracticeCircleFeedSnapshotStore>((ref) {
-  return HivePracticeCircleFeedSnapshotStore(() => StorageService.settingsBox);
+  return StorageService.practiceCircleFeedSnapshots;
 });
 
 /// 一次首頁讀取要不要存手機快照（載入優化規格 v2 第 4.1 節，PR-10a）。送出前建立，記下：
 ///
 /// - 練習室資料關卡的狀態與練習室資料的世代（[PracticeLocalDataFence]，同聊天控制器，#174、#176）：等的期間登出、
 ///   換帳號、清過練習室資料，就不寫，不把上一個帳號的動態寫回剛清乾淨的手機。
-/// - 快照清過幾次（[PracticeCircleFeedSnapshotStore.clearCount]）：等的期間靜音成功、或別的讀取說開關關了，
-///   路上這一份不寫。
+/// - 快照的世代（[PracticeCircleFeedSnapshotStore.generation]）：等的期間要靜音、別的讀取說開關關了、或清過練習室
+///   資料，路上這一份不寫。
 class _HomeSnapshotTicket {
   _HomeSnapshotTicket({
     required this.owner,
     required this.store,
     required this.fence,
-  }) : clears = store.clearCount;
+  }) : generation = store.generation;
 
   final String owner;
   final PracticeCircleFeedSnapshotStore store;
   final PracticeLocalDataFence fence;
-  final int clears;
+  final int generation;
 
   /// 讀到首頁了。server 說 `features.feedCache` 不是開的：刪掉手機上那一份（刪除一定安全，不看別的條件）。
   /// 開著時，要這一頁有內容、[current]（送出之後沒換帳號、沒離開畫面、也沒有更新的一次讀取），上面記下的也都
@@ -101,7 +102,7 @@ class _HomeSnapshotTicket {
         page.items.isEmpty ||
         fence.isStale ||
         (dataOwner != null && dataOwner != owner) ||
-        store.clearCount != clears) {
+        store.generation != generation) {
       return;
     }
     final snapshot = PracticeCircleFeedSnapshot(
@@ -115,7 +116,7 @@ class _HomeSnapshotTicket {
     unawaited(practiceCircleFeedSnapshotQuietly(() => store.write(snapshot)));
   }
 
-  /// 生活圈不可用（舊 server、旗標關，或中途關掉）：刪掉。
+  /// 生活圈不可用（舊 server、旗標關，或中途關掉），或補查的純讀取說不支援：刪掉。
   void unavailable() =>
       unawaited(practiceCircleFeedSnapshotQuietly(store.clear));
 }
@@ -319,6 +320,8 @@ class PracticeCircleFeedNotifier
           if (generation != _generation) return;
           state = AsyncData(next);
         case CirclePureReadUnsupported():
+          // 首頁的手機快照：跟正式開啟讀到「生活圈不可用」一樣刪掉（#233 主審第 1 輪，不擋的第 4 點）。
+          snapshot?.unavailable();
           if (generation != _generation) return;
           _stopAutoRefresh();
       }

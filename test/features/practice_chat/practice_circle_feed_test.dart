@@ -184,14 +184,34 @@ class _FakeDataGate implements PracticeDataGateHandle {
 /// 手機儲存壞掉：讀、寫、刪都丟錯。
 class _BrokenSnapshotStore extends PracticeCircleFeedSnapshotStore {
   @override
-  Object? readRaw() => throw StateError('storage broken');
+  Object? readRaw(String key) => throw StateError('storage broken');
 
   @override
-  Future<void> writeRaw(String encoded) async =>
+  Future<void> putRaw(String key, Object value) async =>
       throw StateError('storage broken');
 
   @override
-  Future<void> deleteRaw() async => throw StateError('storage broken');
+  Future<void> deleteRaw(String key) async =>
+      throw StateError('storage broken');
+}
+
+/// 刪快照照 Hive 的做法：記憶體先拿掉，[fail] 回 true 時寫檔失敗、還原。
+class _FlakyDeleteStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  _FlakyDeleteStore(this.fail);
+
+  final bool Function() fail;
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (key != kPracticeCircleFeedSnapshotKey) return super.deleteRaw(key);
+    final before = encoded;
+    encoded = null;
+    await Future<void>.delayed(Duration.zero);
+    if (fail()) {
+      encoded = before;
+      throw StateError('disk write failed');
+    }
+  }
 }
 
 void main() {
@@ -1518,7 +1538,7 @@ void main() {
       expect(snapshot.features.feedCache, isTrue);
       expect(snapshot.usableBy('user-1', now: DateTime.now()), isTrue);
       expect(store.encoded as String, isNot(contains('myBranchCount')));
-      expect(store.clearCount, 0);
+      expect(store.generation, 0);
     });
 
     test('server 沒開 feedCache（開關關著、舊版讀取）：不存，手機上原本那一份刪掉', () async {
@@ -1534,7 +1554,7 @@ void main() {
         await pumpEventQueue();
         expect(state.unavailable, isFalse);
         expect(store.encoded, isNull, reason: '$response');
-        expect(store.clearCount, 1);
+        expect(store.generation, 1);
       }
     });
 
@@ -1546,7 +1566,7 @@ void main() {
       );
       await pumpEventQueue();
       expect(store.encoded, before);
-      expect(store.clearCount, 0);
+      expect(store.generation, 0);
     });
 
     test('生活圈不可用（舊 server、旗標關）：刪掉；讀取失敗：不存也不刪', () async {
@@ -1578,7 +1598,7 @@ void main() {
       );
       await pumpEventQueue();
       expect(failed.encoded, before);
-      expect(failed.clearCount, 0);
+      expect(failed.generation, 0);
     });
 
     test('不是首頁（追蹤中、篩了話題）：不存也不刪', () async {
@@ -1602,9 +1622,33 @@ void main() {
           );
           await pumpEventQueue();
           expect(store.encoded, before, reason: '$query ${response.data}');
-          expect(store.clearCount, 0);
+          expect(store.generation, 0);
         }
       }
+    });
+
+    test('補查的純讀取說不支援：跟正式開啟讀到生活圈不可用一樣刪掉（#233 主審第 1 輪，不擋的第 4 點）', () async {
+      final store = existing();
+      final invoker = _FakeInvoker((body) {
+        if (body['mode'] == pureMode) {
+          return const PracticeInvokeResponse(
+            status: 400,
+            data: {'error': 'invalid_mode'},
+          );
+        }
+        return _ok(cached(refreshAfterMs: 7000));
+      });
+      final container = _container(invoker, snapshots: store);
+      await _firstPage(container);
+      await pumpEventQueue();
+      expect(store.encoded, isNotNull, reason: '空的首頁不存也不刪');
+
+      await container
+          .read(practiceCircleFeedProvider(_forYou).notifier)
+          .autoRefresh(owner: 'user-1');
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+      expect(store.generation, 1);
     });
 
     test('下拉重整與補查（純讀取）讀到的也照同樣的規則存或刪', () async {
@@ -1707,6 +1751,35 @@ void main() {
           reason: '等的期間換成 ${later.status}',
         );
       }
+    });
+
+    test('清除還沒確認（刪除失敗）：讀取回來不寫；之後的讀取會再清，清掉之後照常存', () async {
+      var failDeletes = 1;
+      final store = _FlakyDeleteStore(() => failDeletes-- > 0);
+      store.encoded = existing().encoded;
+      final calls = <String>[];
+      final invoker = _FakeInvoker((_) {
+        calls.add('read');
+        return calls.length == 1
+            ? _ok(uncached(items: [_post()]))
+            : _ok(cached(items: [_post(key: 'c:pb_003:2026-11-27:0')]));
+      });
+      final container = _container(invoker, snapshots: store);
+      await _firstPage(container);
+      await pumpEventQueue();
+      expect(store.encoded, isNotNull, reason: '開關關了要清，但刪除失敗被還原');
+      expect(store.clearPending, isTrue);
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(store.encoded, isNull, reason: '這次讀到的不存，舊的再清一次清掉了');
+      expect(store.clearPending, isFalse);
+
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(saved(store)!.items.single.key, 'c:pb_003:2026-11-27:0');
     });
 
     test('等的期間快照清過（靜音成功、別的讀取說開關關了）：路上那一份不寫；下一次讀取照常存', () async {
