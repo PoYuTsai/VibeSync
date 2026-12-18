@@ -224,6 +224,22 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --projec
   - 平行讀取時，要讀哪些按讚，先照組裝的規則排一次草稿。這段時間只算在 `totalMs` 裡，不算在 `ms.assemble`。
   - 有先撈生活圈貼文、又在撈完之前就回應的（第一段讀不到、用被靜音的話題篩選），`ms` 可能多一個 `candidates`。被取消的那個查詢在寫 log 之前結束才會記到，沒結束就不會。
 
+### 載入加速：首頁存到手機（載入優化 PR-10a 合併之後才有 App 的部分）
+
+開關沿用 `MOMENT_CIRCLE_FEED_CACHE`（`docs/plans/2026-12-16-practice-circle-feed-first-page-speed-spec.md` 第 4.1 節；Bruce 2026-12-18 選定，不另加開關，Edge 不用改）。值跟上面一樣：`test` 只開測試帳號，`true` 開給所有人，其他值（含沒設）都是關。它決定新版回應裡 `features.feedCache` 的值，只有帶 `readVersion: 2` 的回應會帶，所以 `MOMENT_CIRCLE_FAST_READ_ENABLED` 也要開著才有作用。伺服器自己不因為它改變行為。
+
+- 開著時，PR-10a 之後的 App 讀到首頁（為你推薦、不篩話題）而且不是空的，就把第一頁（最多 20 則）存在手機的加密設定裡，24 小時內有效。只存畫得出來的欄位（作者、時間、內文、圖片網址、讚數與留言數、串預覽、游標、熱門話題），不存權杖、私訊、你的分支與草稿。
+- 刪掉的時機：讀到開關不是開的、生活圈不可用、靜音成功（帳號或話題），以及登出、換帳號、清除練習室資料、刪帳號。檢舉不刪（檢舉不會讓那一則消失）。
+- PR-10a 只存不畫，開了使用者也看不出差別。打開動態先畫這一份是 PR-10b。
+
+**目前狀態：** 沒有找到設過的紀錄，應該是關著。PR-10b 合併、上 TestFlight 之前保持關；要確認或關掉，就把它設成 `false`：
+
+```
+npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FEED_CACHE=false --project-ref fcmwrmwdoqiqdnbisdpg
+```
+
+PR-10b 上 TestFlight 時再設成 `test`，用測試帳號量過再設 `true`（每一步都要 Eric 核准）。關掉之後，每支手機下一次讀到首頁時就刪掉自己存的那一份。
+
 ---
 
 ## 4. 手機上看哪裡
