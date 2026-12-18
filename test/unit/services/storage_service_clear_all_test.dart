@@ -14,6 +14,7 @@ import 'package:vibesync/features/conversation/domain/entities/conversation_summ
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 import 'package:vibesync/features/conversation/domain/entities/session_context.dart';
 import 'package:vibesync/features/partner/domain/entities/partner.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
@@ -450,7 +451,7 @@ void main() {
   });
 
   test(
-      'clearPracticeRoomState() 清掉練習室存在手機上的全部資料（場次、草稿、套用過的提示、翻牌／提示／拆解卡的待重送紀錄），其他設定和練習室資料主人的紀錄留著；一開始就換練習室資料的世代、不動本機資料的世代（#174、#176 主審第 1 輪）',
+      'clearPracticeRoomState() 清掉練習室存在手機上的全部資料（場次、草稿、套用過的提示、翻牌／提示／拆解卡的待重送紀錄、動態首頁的快照），其他設定和練習室資料主人的紀錄留著；一開始就換練習室資料的世代、不動本機資料的世代（#174、#176 主審第 1 輪）',
       () async {
     await Hive.openBox<PracticeSession>('practice_sessions');
     await Hive.openBox(AppConstants.settingsBox);
@@ -476,6 +477,8 @@ void main() {
       '${HivePracticePendingDebriefStore.storageKey}:v2:c2Vzc2lvbg:digest',
       HivePracticeAppliedHintStore.storageKey,
       '${HivePracticeAppliedHintStore.storageKey}:c2Vzc2lvbg',
+      // 「她們的動態」首頁的手機快照（載入優化 PR-10a）。
+      HivePracticeCircleFeedSnapshotStore.storageKey,
     ];
     for (final key in practiceKeys) {
       await settings.put(key, '{"sessionId":"session"}');

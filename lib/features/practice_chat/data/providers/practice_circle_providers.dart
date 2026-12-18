@@ -2,7 +2,8 @@
 //
 // 跟 [PracticeMomentsNotifier] 同一套帳號歸屬與快取語義：
 // - 綁 [practiceCollectionOwnerProvider]：換帳號／登出時整份重抓，未登入回空。
-// - autoDispose、不碰 Hive：每次進畫面重抓（D7），沒有本機副本要在刪帳號時清。
+// - autoDispose：每次進畫面重抓，這份狀態本身不存。D7（不碰 Hive）Eric 2026-12-17 改了（#224）：首頁讀到時
+//   另外存一份手機快照（[PracticeCircleFeedSnapshotStore]，載入優化 PR-10a），跟著練習室資料一起清。
 // - 載入失敗丟例外，畫面顯示重試，絕不假裝沒有動態。
 //
 // 換帳號的隔離（#138 主審第 1 輪 P1）：狀態帶著它是哪個帳號載的（[CircleFeedState.owner]），
@@ -11,9 +12,14 @@
 // 每一次讀取成功，都把讀到的 `likedByMe` 交給共用的按讚狀態校正沒按成功的那幾筆
 // （[PracticeCircleLikesNotifier.syncFromRead]，#153 主審 P2）；這一頁要不要顯示都交。
 // 第一頁帶的活動頁未讀數也交給鈴鐺（[PracticeCircleActivityUnreadNotifier.observe]，PR-8c）。
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/services/storage_service.dart';
 import '../../domain/entities/practice_circle_feed.dart';
+import '../repositories/practice_circle_feed_snapshot_store.dart';
+import '../repositories/practice_local_data_fence.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_activity_unread_provider.dart';
@@ -53,6 +59,66 @@ const int kCircleAutoLoadStallLimit = 3;
 
 /// 一個 feed 的查詢：分頁＋話題篩選（只有為你推薦會帶話題）。
 typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
+
+/// 「她們的動態」的首頁：為你推薦、不篩話題（載入優化規格 v2 開頭的定義）。只有它存手機快照。
+const CircleFeedQuery kCircleHomeFeedQuery =
+    (tab: CircleFeedTab.forYou, topic: null);
+
+/// 首頁的手機快照（載入優化規格 v2 第 4.1 節，PR-10a）。測試換成 [InMemoryPracticeCircleFeedSnapshotStore]。
+final practiceCircleFeedSnapshotStoreProvider =
+    Provider<PracticeCircleFeedSnapshotStore>((ref) {
+  return HivePracticeCircleFeedSnapshotStore(() => StorageService.settingsBox);
+});
+
+/// 一次首頁讀取要不要存手機快照（載入優化規格 v2 第 4.1 節，PR-10a）。送出前建立，記下：
+///
+/// - 練習室資料關卡的狀態與練習室資料的世代（[PracticeLocalDataFence]，同聊天控制器，#174、#176）：等的期間登出、
+///   換帳號、清過練習室資料，就不寫，不把上一個帳號的動態寫回剛清乾淨的手機。
+/// - 快照清過幾次（[PracticeCircleFeedSnapshotStore.clearCount]）：等的期間靜音成功、或別的讀取說開關關了，
+///   路上這一份不寫。
+class _HomeSnapshotTicket {
+  _HomeSnapshotTicket({
+    required this.owner,
+    required this.store,
+    required this.fence,
+  }) : clears = store.clearCount;
+
+  final String owner;
+  final PracticeCircleFeedSnapshotStore store;
+  final PracticeLocalDataFence fence;
+  final int clears;
+
+  /// 讀到首頁了。server 說 `features.feedCache` 不是開的：刪掉手機上那一份（刪除一定安全，不看別的條件）。
+  /// 開著時，要這一頁有內容、[current]（送出之後沒換帳號、沒離開畫面、也沒有更新的一次讀取），上面記下的也都
+  /// 沒變，才存。沒有內容的一頁不存，也不刪原本那一份（規格 v2 第 4.1 節：不存錯誤與空結果）。
+  void settle(CircleFeedPage page, {required bool current}) {
+    if (!page.features.feedCache) {
+      unawaited(practiceCircleFeedSnapshotQuietly(store.clear));
+      return;
+    }
+    final dataOwner = fence.createdUnder.ownerId;
+    if (!current ||
+        page.items.isEmpty ||
+        fence.isStale ||
+        (dataOwner != null && dataOwner != owner) ||
+        store.clearCount != clears) {
+      return;
+    }
+    final snapshot = PracticeCircleFeedSnapshot(
+      owner: owner,
+      savedAt: DateTime.now(),
+      items: page.items,
+      nextCursor: page.nextCursor,
+      trending: page.trending,
+      features: page.features,
+    );
+    unawaited(practiceCircleFeedSnapshotQuietly(() => store.write(snapshot)));
+  }
+
+  /// 生活圈不可用（舊 server、旗標關，或中途關掉）：刪掉。
+  void unavailable() =>
+      unawaited(practiceCircleFeedSnapshotQuietly(store.clear));
+}
 
 /// 一個查詢目前載到的內容。
 class CircleFeedState {
@@ -181,7 +247,7 @@ class PracticeCircleFeedNotifier
     // 之前就跑 onDispose。還在路上的請求回來時一定對不上，不會去讀已經丟掉的 provider，把它重建起來
     // 又送一次正式讀取。
     ref.onDispose(() => _generation++);
-    return _builds.track(_loadFirstPage(read: false));
+    return _builds.track(_loadFirstPage(read: false, generation: _generation));
   }
 
   /// 下拉重整／錯誤重試。失敗時 state 轉 AsyncError，畫面顯示重試。
@@ -198,7 +264,9 @@ class PracticeCircleFeedNotifier
     if (_builds.pending) return practiceAwaitPendingBuild(future);
     final generation = ++_generation;
     state = const AsyncLoading<CircleFeedState>().copyWithPrevious(previous);
-    final next = await AsyncValue.guard(() => _loadFirstPage(read: true));
+    final next = await AsyncValue.guard(
+      () => _loadFirstPage(read: true, generation: generation),
+    );
     if (generation != _generation) return;
     state = next;
   }
@@ -230,12 +298,15 @@ class PracticeCircleFeedNotifier
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
     final activityTicket = activity.beginRead();
+    final snapshot = _homeSnapshotTicket(practiceOwnerId(current.owner));
     try {
       final result = await api
           .readPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
           .timeout(kPracticeCircleFeedRequestTimeout);
       switch (result) {
         case CirclePureReadOk(value: final page):
+          // 首頁的手機快照（PR-10a）：補查讀到的也存（同正式開啟）。
+          snapshot?.settle(page, current: generation == _generation);
           // 讀到的按讚與鈴鐺照樣交出去（同第一頁）；世代對不上時按讚照樣校正（同載入更多）。
           final next = _firstPageState(
             page,
@@ -371,7 +442,12 @@ class PracticeCircleFeedNotifier
   /// watch 用 `selectAsync`，只在登入者換人（含登出）時重建：Supabase 每次更新 token
   /// 都會再送一次同一個 id，直接 watch `.future` 會讓每個分頁都打回第一頁、丟掉
   /// 已經載到的後面幾頁（預審 P2）。
-  Future<CircleFeedState> _loadFirstPage({required bool read}) async {
+  ///
+  /// [generation] 是這次載入的世代：回來時對不上（換帳號、離開畫面、又重整了一次），首頁的手機快照就不寫。
+  Future<CircleFeedState> _loadFirstPage({
+    required bool read,
+    required int generation,
+  }) async {
     final owner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
         : await ref.watch(
@@ -387,10 +463,13 @@ class PracticeCircleFeedNotifier
     // 送出前一刻拿鈴鐺的號碼：等的期間活動頁送出過標已讀，或比它晚送出的讀取先回來了，這一頁
     // 的未讀數與留言開關就不收（PR-8c）。
     final activityTicket = activity.beginRead();
+    // 首頁的手機快照（PR-10a）：送出前記下關卡、練習室資料的世代與快照清過幾次。
+    final snapshot = _homeSnapshotTicket(practiceOwnerId(owner));
     final page = await api
         .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
         .timeout(kPracticeCircleFeedRequestTimeout);
     if (page == null) {
+      snapshot?.unavailable();
       memo.markUnavailable(DateTime.now());
       // 生活圈關著也算留言、回報與靜音都沒開：活動頁、「已靜音」頁不讀（#162 主審 P1、PR-8d）。
       // 私訊引用也算沒開（PR-9c）。
@@ -405,6 +484,7 @@ class PracticeCircleFeedNotifier
       return CircleFeedState.unavailable(owner: owner);
     }
     memo.markAvailable();
+    snapshot?.settle(page, current: generation == _generation);
     return _firstPageState(
       page,
       owner: owner,
@@ -412,6 +492,20 @@ class PracticeCircleFeedNotifier
       activity: activity,
       activityTicket: activityTicket,
       claimRefresh: true,
+    );
+  }
+
+  /// 這次讀取要不要碰首頁的手機快照：只有首頁（[kCircleHomeFeedQuery]）、登入了才要。ref 在送出之前讀。
+  _HomeSnapshotTicket? _homeSnapshotTicket(String? owner) {
+    if (arg != kCircleHomeFeedQuery || owner == null) return null;
+    final gate = ref.read(practiceDataGateProvider);
+    return _HomeSnapshotTicket(
+      owner: owner,
+      store: ref.read(practiceCircleFeedSnapshotStoreProvider),
+      fence: PracticeLocalDataFence(
+        currentEpoch: ref.read(practiceLocalDataEpochProvider),
+        currentAccess: () => gate.access,
+      ),
     );
   }
 

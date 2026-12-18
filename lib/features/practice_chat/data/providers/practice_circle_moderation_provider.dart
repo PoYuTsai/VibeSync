@@ -16,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_activity.dart';
 import '../../domain/entities/practice_circle_feed.dart';
+import '../repositories/practice_circle_feed_snapshot_store.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_providers.dart';
@@ -119,6 +120,7 @@ class PracticeCircleModerationNotifier
     // ref 一律在 await 之前讀（同按讚）。
     final api = ref.read(practiceChatApiServiceProvider);
     final timeout = ref.read(circleModerationRequestTimeoutProvider);
+    final snapshots = ref.read(practiceCircleFeedSnapshotStoreProvider);
     state = CircleModerationState(
       owner: owner,
       overrides: state.overrides,
@@ -141,6 +143,11 @@ class PracticeCircleModerationNotifier
         overrides: {...state.overrides, target: result.muted},
         pending: pending,
       );
+      // 首頁的手機快照可能還有這個帳號或話題的貼文：整份刪掉，下次打開再照 server 篩過的存（載入優化 PR-10a）。
+      // 路上那一次首頁讀取也不會再寫回去（[PracticeCircleFeedSnapshotStore.clearCount]）。取消靜音不用刪。
+      if (result.muted) {
+        unawaited(practiceCircleFeedSnapshotQuietly(snapshots.clear));
+      }
       // server 說的跟要的不一樣（不該發生）：照 server 記，提示沒改成功。
       if (result.muted != muted) return CircleMuteFeedback.failed;
       return muted ? CircleMuteFeedback.muted : CircleMuteFeedback.unmuted;

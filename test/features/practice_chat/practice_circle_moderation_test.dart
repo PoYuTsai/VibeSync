@@ -27,6 +27,7 @@ import 'package:vibesync/features/practice_chat/data/providers/practice_circle_a
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_activity.dart';
@@ -422,6 +423,7 @@ ProviderContainer _container(
   Stream<String?>? owner,
   Duration? timeout,
   bool knowFeatures = true,
+  PracticeCircleFeedSnapshotStore? snapshots,
 }) {
   final container = ProviderContainer(overrides: [
     practiceCollectionOwnerProvider.overrideWith(
@@ -429,6 +431,10 @@ ProviderContainer _container(
     ),
     practiceChatApiServiceProvider.overrideWithValue(
       PracticeChatApiService(invoker: server.invoke),
+    ),
+    // 首頁的手機快照（載入優化 PR-10a）：用記憶體版，不碰 Hive。
+    practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+      snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
     ),
     if (timeout != null)
       circleModerationRequestTimeoutProvider.overrideWithValue(timeout),
@@ -1077,6 +1083,53 @@ void main() {
           CircleMuteFeedback.failed);
       expect(_state(c).overrides, {_mimiTarget: false});
       expect(_state(c).hidesAnything, isFalse);
+    });
+
+    test('靜音成功（帳號或話題）就刪掉首頁的手機快照（PR-10a）；取消靜音、失敗、server 說沒靜音都不刪', () async {
+      Future<InMemoryPracticeCircleFeedSnapshotStore> mute(
+        CircleMuteTarget target, {
+        required bool muted,
+        _Respond? respond,
+      }) async {
+        final snapshots = InMemoryPracticeCircleFeedSnapshotStore('saved');
+        final c = _container(_Server(mute: respond), snapshots: snapshots);
+        final notifier = await _moderation(c);
+        await notifier.setMuted(target, muted: muted);
+        await pumpEventQueue();
+        return snapshots;
+      }
+
+      for (final target in [_mimiTarget, _sportTarget]) {
+        final snapshots = await mute(target, muted: true);
+        expect(snapshots.encoded, isNull, reason: '$target');
+        expect(snapshots.clearCount, 1);
+      }
+
+      final kept = <String, Future<InMemoryPracticeCircleFeedSnapshotStore>>{
+        '取消靜音': mute(_mimiTarget, muted: false),
+        '滿了': mute(
+          _mimiTarget,
+          muted: true,
+          respond: (_) =>
+              _ok({'muted': false, 'changed': false, 'capped': true}),
+        ),
+        '失敗': mute(
+          _mimiTarget,
+          muted: true,
+          respond: (_) => _error(500, 'practice_circle_failed'),
+        ),
+        'server 說沒靜音': mute(
+          _mimiTarget,
+          muted: true,
+          respond: (_) =>
+              _ok({'muted': false, 'changed': false, 'capped': false}),
+        ),
+      };
+      for (final entry in kept.entries) {
+        final snapshots = await entry.value;
+        expect(snapshots.encoded, 'saved', reason: entry.key);
+        expect(snapshots.clearCount, 0, reason: entry.key);
+      }
     });
 
     test('等太久當成失敗：不再算正在送，可以再按', () async {

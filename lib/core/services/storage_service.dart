@@ -11,6 +11,7 @@ import '../../features/analysis_history/data/repositories/analysis_history_repos
 import '../../features/analysis/data/services/guide_v3_card_refine_store.dart';
 import '../../features/coaching_memory/domain/entities/coaching_outcome_event.dart';
 import '../../features/conversation/domain/entities/conversation.dart';
+import '../../features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import '../../features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_draw_store.dart';
@@ -284,7 +285,7 @@ class StorageService {
   static Box get usageBox => Hive.box(AppConstants.usageBox);
 
   /// 清掉練習室存在手機上的資料，不動其他設定（任何一條路登出、刪帳號；#174）：場次、翻牌草稿、套用過的提示，
-  /// 以及翻牌、提示、拆解卡的待重送紀錄。
+  /// 翻牌、提示、拆解卡的待重送紀錄，以及「她們的動態」的首頁快照（載入優化 PR-10a）。
   ///
   /// 一開始、在任何 await 之前就換練習室資料的世代（[practiceDataEpoch]）：還在路上的舊聊天控制器之後不再讀寫
   /// （`PracticeLocalDataFence`）。場次清不掉也照樣清設定裡的紀錄，最後才把第一個錯誤丟出去。
@@ -319,6 +320,7 @@ class StorageService {
     bool keyOrScoped(String base) => key == base || key.startsWith('$base:');
     return key == HivePracticeDrawDraftStore.storageKey ||
         key == HivePracticePendingDrawStore.storageKey ||
+        key == HivePracticeCircleFeedSnapshotStore.storageKey ||
         keyOrScoped(HivePracticePendingHintStore.storageKey) ||
         keyOrScoped(HivePracticePendingDebriefStore.storageKey) ||
         keyOrScoped(HivePracticeAppliedHintStore.storageKey);
