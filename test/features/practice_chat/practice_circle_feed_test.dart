@@ -1782,7 +1782,7 @@ void main() {
       expect(saved(store)!.items.single.key, 'c:pb_003:2026-11-27:0');
     });
 
-    test('等的期間快照清過（靜音成功、別的讀取說開關關了）：路上那一份不寫；下一次讀取照常存', () async {
+    test('等的期間快照清過（別的讀取說開關關了）：路上那一份不寫；下一次讀取照常存', () async {
       final answer = Completer<PracticeInvokeResponse>();
       final store = InMemoryPracticeCircleFeedSnapshotStore();
       final container = await waiting(answer, snapshots: store);

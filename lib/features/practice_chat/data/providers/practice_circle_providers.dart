@@ -75,8 +75,8 @@ final practiceCircleFeedSnapshotStoreProvider =
 ///
 /// - 練習室資料關卡的狀態與練習室資料的世代（[PracticeLocalDataFence]，同聊天控制器，#174、#176）：等的期間登出、
 ///   換帳號、清過練習室資料，就不寫，不把上一個帳號的動態寫回剛清乾淨的手機。
-/// - 快照的世代（[PracticeCircleFeedSnapshotStore.generation]）：等的期間要靜音、別的讀取說開關關了、或清過練習室
-///   資料，路上這一份不寫。
+/// - 快照的世代（[PracticeCircleFeedSnapshotStore.generation]）：等的期間別的讀取說開關關了或不支援、或清過練習
+///   室資料，路上這一份不寫。
 class _HomeSnapshotTicket {
   _HomeSnapshotTicket({
     required this.owner,

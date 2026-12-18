@@ -119,21 +119,16 @@ class PracticeCircleModerationNotifier
     // ref 一律在 await 之前讀（同按讚）。
     final api = ref.read(practiceChatApiServiceProvider);
     final timeout = ref.read(circleModerationRequestTimeoutProvider);
-    final snapshots = ref.read(practiceCircleFeedSnapshotStoreProvider);
     state = CircleModerationState(
       owner: owner,
       overrides: state.overrides,
       pending: {...state.pending, target},
     );
-    Future<CircleMuteResult> send() => api
-        .setPracticeCircleMute(target: target, muted: muted)
-        .timeout(timeout);
     CircleMuteResult result;
     try {
-      // 要靜音：首頁的手機快照可能有這個帳號或話題的貼文。送出之前先清掉並確認（靜音最後成不成功都清），送的期間
-      // 不准寫，送出之前與送的期間出發的首頁讀取回來也不寫（載入優化 PR-10a，#233 主審第 1 輪 P1）。清不掉照樣
-      // 送出：快照留著待清除，之後讀不到，每次讀寫都會再清一次。取消靜音不用清。
-      result = await (muted ? snapshots.invalidateWhile(send) : send());
+      result = await api
+          .setPracticeCircleMute(target: target, muted: muted)
+          .timeout(timeout);
     } on TimeoutException {
       result = const CircleMuteResult(CircleMuteStatus.failed);
     }

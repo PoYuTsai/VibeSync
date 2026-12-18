@@ -18,6 +18,8 @@ import '../../domain/entities/practice_circle_feed.dart';
 //   網址，圖照舊交給圖片快取。
 // - 一台手機只留一份，記著是哪個帳號存的。讀的時候帳號不同、過期、手機時鐘往回調到存的時間之前、格式不對，
 //   都當作沒有，並刪掉。
+// - 靜音不動這一份（#233 主審第 2 輪，照建議拆出去）：靜音之後讓它失效，跟打開先畫它（PR-10b）一起另一張做，
+//   `MOMENT_CIRCLE_FEED_CACHE` 設成 `test` 之前要做完。這一張只存不畫，裡面被靜音的內容沒有人看得到。
 
 /// 快照多久內有效（規格 v2 第 4.1 節；Eric 2026-12-17 選定 24 小時，#224）。
 const Duration kPracticeCircleFeedSnapshotTtl = Duration(hours: 24);
@@ -27,10 +29,6 @@ const int kPracticeCircleFeedSnapshotMaxItems = 20;
 
 /// 存檔格式的版本：之後改格式就換號，舊的一份讀到時當作沒有。
 const int kPracticeCircleFeedSnapshotVersion = 1;
-
-/// 要靜音時，送出之前最多等清除多久（[PracticeCircleFeedSnapshotStore.invalidateWhile]）。手機儲存平常幾毫秒就做完；
-/// 卡住時照樣送出靜音，清除留著待確認。
-const Duration kPracticeCircleFeedSnapshotInvalidateWait = Duration(seconds: 2);
 
 /// 手機上存快照的鍵（settings box）。
 const String kPracticeCircleFeedSnapshotKey = 'practice_circle_feed_snapshot';
@@ -144,7 +142,7 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
 /// 首頁快照的存取。一台手機只有一份，另外有一個「待清除」的標記。
 ///
 /// 刪除可能失敗、還沒寫完也可能被別的存取插隊：舊的一份不能因此留著被用，也不能留在下一個帳號的手機上
-/// （#233 主審第 1 輪兩項 P1）。所以：
+/// （#233 主審第 1 輪）。所以：
 ///
 /// - 存、刪一律排成一列，一次做一個（[_enqueue]）。要不要寫在排進去的同一段同步程式裡決定；之後才要求的清除一定
 ///   排在它後面，清除做完時，清除之前決定要寫的那一份不會還在。
@@ -152,7 +150,7 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
 ///   一律回 null、[write] 不做；之後每一次讀、寫、清都會再試一次。標記存在手機上：刪除失敗、清到一半 App 被收掉，
 ///   下次開 App 讀到標記照樣不用那一份，並且再清一次。
 /// - 手機上什麼都沒有時，清除不寫檔：開關關著的時候，首頁每次讀取都會要求清除。
-/// - 靜音（[invalidateWhile]）與帳號清理（[hold]）期間不准寫；期間送出的首頁讀取，回來也不寫。
+/// - 帳號清理（[hold]）期間不准寫；期間送出的首頁讀取，回來也不寫。
 abstract class PracticeCircleFeedSnapshotStore {
   int _generation = 0;
   int _holds = 0;
@@ -160,15 +158,15 @@ abstract class PracticeCircleFeedSnapshotStore {
   int _confirmed = 0;
   Future<void> _tail = Future<void>.value();
 
-  /// 快照的世代：每次要求清除、擋住寫入、放開都加一。首頁讀取送出前記下來，回來時變了就不寫：等的期間靜音了誰、
-  /// server 說開關關了、或清過練習室資料，路上那一份不能再寫回去。登出、換帳號另外由練習室資料的世代與資料關卡擋
+  /// 快照的世代：每次要求清除、擋住寫入、放開都加一。首頁讀取送出前記下來，回來時變了就不寫：等的期間 server 說
+  /// 開關關了、或清過練習室資料，路上那一份不能再寫回去。登出、換帳號另外由練習室資料的世代與資料關卡擋
   /// （`PracticeLocalDataFence`）。
   int get generation => _generation;
 
   /// 有清除還沒確認清掉（上一次開 App 留下的標記，讀到或寫到時才算進來）。
   bool get clearPending => _confirmed < _requested;
 
-  /// [owner] 在 [now] 能用的那一份；沒有就回 null。有清除還沒確認、或正在擋寫入（靜音、帳號清理）時一律回 null。
+  /// [owner] 在 [now] 能用的那一份；沒有就回 null。有清除還沒確認、或正在擋寫入（帳號清理）時一律回 null。
   /// 手機上那一份不能給 [owner] 用（別的帳號的、過期、時鐘往回調、格式不對）時順手刪掉讀到的那一份：不屬於這個
   /// 帳號、也不會再用。這不算清除，不擋路上的讀取存新的一份；刪不掉就算了，下次讀照樣不給。
   PracticeCircleFeedSnapshot? read({
@@ -222,7 +220,7 @@ abstract class PracticeCircleFeedSnapshotStore {
     });
   }
 
-  /// 整份清掉並確認：server 說開關關了、生活圈不可用、要靜音、帳號清理。一開始、在任何 await 之前就把 [generation]
+  /// 整份清掉並確認：server 說開關關了、生活圈不可用、補查說不支援、帳號清理。一開始、在任何 await 之前就把 [generation]
   /// 加一、記下要清。確認不了（刪除失敗、儲存打不開）時丟錯，清除留著待確認。
   Future<void> clear() {
     _generation++;
@@ -230,8 +228,9 @@ abstract class PracticeCircleFeedSnapshotStore {
     return _enqueue(_settle);
   }
 
-  /// 擋住寫入（帳號清理用，`StorageService.clearPracticeRoomState`）：呼叫回傳的函式放開。擋住與放開時 [generation]
-  /// 都加一：擋住之前、擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個都放開。
+  /// 擋住寫入（帳號清理用：`StorageService.clearPracticeRoomState`、刪帳號的 `StorageService.clearAll`）：呼叫回傳的
+  /// 函式放開。擋住與放開時 [generation] 都加一：擋住之前、擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個
+  /// 都放開。
   void Function() hold() {
     _holds++;
     _generation++;
@@ -242,23 +241,6 @@ abstract class PracticeCircleFeedSnapshotStore {
       _generation++;
       _holds--;
     };
-  }
-
-  /// 要靜音（[action] 送出靜音）：送出之前先清掉並確認（持久化的失效），送的期間不准寫，送完之後這段期間送出的
-  /// 首頁讀取也不寫（[hold]）。清不掉、或 [wait] 內沒做完，照樣送出（靜音不等手機儲存），清除留著待確認：之後讀
-  /// 不到，送完再試一次，之後每次讀寫也會再試；標記寫得進手機的話，重開 App 也一樣。
-  Future<T> invalidateWhile<T>(
-    Future<T> Function() action, {
-    Duration wait = kPracticeCircleFeedSnapshotInvalidateWait,
-  }) async {
-    final release = hold();
-    try {
-      await practiceCircleFeedSnapshotQuietly(() => clear().timeout(wait));
-      return await action();
-    } finally {
-      release();
-      if (clearPending) _retry();
-    }
   }
 
   /// 手機上存的那一個值（沒有是 null）。[key] 是 [kPracticeCircleFeedSnapshotKey] 或
@@ -318,7 +300,7 @@ abstract class PracticeCircleFeedSnapshotStore {
   }
 }
 
-/// 存、刪失敗只記一行，不往外丟：快照只是加速，存不進去、刪不掉都不能影響畫面、首頁讀取與靜音的結果。
+/// 存、刪失敗只記一行，不往外丟：快照只是加速，存不進去、刪不掉都不能影響畫面與首頁讀取的結果。
 Future<void> practiceCircleFeedSnapshotQuietly(
   Future<void> Function() action,
 ) async {
@@ -364,8 +346,8 @@ class InMemoryPracticeCircleFeedSnapshotStore
 }
 
 /// 正式版本：以 JSON 字串存進既有加密的 settings box（同翻牌草稿）。整個 App 共用一份
-/// （`StorageService.practiceCircleFeedSnapshots`），帳號清理（`StorageService.clearPracticeRoomState`）與首頁讀取、
-/// 靜音排同一列。
+/// （`StorageService.practiceCircleFeedSnapshots`），帳號清理（`StorageService.clearPracticeRoomState`）與首頁讀取
+/// 排同一列。
 class HivePracticeCircleFeedSnapshotStore
     extends PracticeCircleFeedSnapshotStore {
   HivePracticeCircleFeedSnapshotStore(this._box);

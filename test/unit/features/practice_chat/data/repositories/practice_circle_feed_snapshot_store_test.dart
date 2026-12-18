@@ -424,7 +424,7 @@ void main() {
     });
   });
 
-  group('清除與確認（#233 主審第 1 輪兩項 P1）', () {
+  group('清除與確認（#233 主審第 1 輪）', () {
     test('先記待清除標記、刪快照、確認不在，再拿掉標記；手機上什麼都沒有時不寫檔', () async {
       final store = _RecordingStore();
       await store.clear();
@@ -517,77 +517,6 @@ void main() {
       final clearing = store.clear();
       store.putGate!.complete();
       await Future.wait([first, second, clearing]);
-      expect(store.encoded, isNull);
-      expect(store.pendingClear, isNull);
-      expect(store.clearPending, isFalse);
-    });
-
-    test('要靜音（invalidateWhile）：送出之前已經清掉並確認；送的期間讀不到、不寫；送完之後，期間決定要存的也不存',
-        () async {
-      final store = InMemoryPracticeCircleFeedSnapshotStore(
-        encodePracticeCircleFeedSnapshot(_snapshot()),
-      );
-      late int during;
-      final result = await store.invalidateWhile(() async {
-        expect(store.encoded, isNull, reason: '送出之前就清掉');
-        expect(store.pendingClear, isNull);
-        expect(store.clearPending, isFalse, reason: '而且確認了');
-        expect(store.read(owner: 'user-1', now: _savedAt), isNull);
-        await store.write(_snapshot());
-        expect(store.encoded, isNull, reason: '送的期間不寫');
-        during = store.generation;
-        return 'sent';
-      });
-      expect(result, 'sent');
-      expect(store.generation, greaterThan(during),
-          reason: '送完再加一：期間送出的首頁讀取回來也不寫');
-
-      await store.write(_snapshot());
-      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull,
-          reason: '送完之後照常');
-    });
-
-    test('要靜音、刪除一直失敗：照樣送出；送完再清一次；標記留著，重開 App 也不用；儲存恢復後清掉', () async {
-      final store = _FlakyStore(encodePracticeCircleFeedSnapshot(_snapshot()))
-        ..failDeletes = 1 << 20;
-      var sent = false;
-      await store.invalidateWhile(() async => sent = true);
-      await pumpEventQueue();
-      expect(sent, isTrue);
-      expect(store.deletes, 2, reason: '送出之前一次、送完再一次');
-      expect(store.clearPending, isTrue);
-      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
-
-      final reopened = _FlakyStore(store.encoded, store.pendingClear)
-        ..failDeletes = 1 << 20;
-      expect(reopened.pendingClear, isNotNull);
-      expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
-      await pumpEventQueue();
-      expect(reopened.encoded, isNotNull);
-
-      reopened.failDeletes = 0;
-      expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
-      await pumpEventQueue();
-      expect(reopened.encoded, isNull);
-      expect(reopened.pendingClear, isNull);
-      expect(reopened.clearPending, isFalse);
-    });
-
-    test('要靜音、清除卡住：最多等 wait 就送出；送的期間照樣讀不到；之後清掉', () async {
-      final store = _FlakyStore(encodePracticeCircleFeedSnapshot(_snapshot()))
-        ..deleteGate = Completer<void>();
-      var sent = false;
-      await store.invalidateWhile(
-        () async {
-          sent = true;
-          expect(store.read(owner: 'user-1', now: _savedAt), isNull);
-        },
-        wait: const Duration(milliseconds: 10),
-      );
-      expect(sent, isTrue);
-      expect(store.clearPending, isTrue);
-      store.deleteGate!.complete();
-      await pumpEventQueue();
       expect(store.encoded, isNull);
       expect(store.pendingClear, isNull);
       expect(store.clearPending, isFalse);
@@ -748,10 +677,9 @@ void main() {
       await expectLater(store.write(_snapshot()), throwsA(isA<HiveError>()));
       await expectLater(store.clear(), throwsA(isA<HiveError>()));
       expect(store.clearPending, isTrue);
-      // 首頁讀取與靜音用的包法：不往外丟。
+      // 首頁讀取用的包法：不往外丟。
       await practiceCircleFeedSnapshotQuietly(() => store.write(_snapshot()));
       await practiceCircleFeedSnapshotQuietly(store.clear);
-      expect(await store.invalidateWhile(() async => 'sent'), 'sent');
       await pumpEventQueue();
     });
   });

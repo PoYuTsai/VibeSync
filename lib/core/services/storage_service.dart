@@ -282,7 +282,7 @@ class StorageService {
 
   static Box get settingsBox => Hive.box(AppConstants.settingsBox);
 
-  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份。首頁讀取、靜音與帳號清理
+  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份。首頁讀取與帳號清理
   /// （[clearPracticeRoomState]）排同一列，清除會等排在前面的存取做完再確認（#233 主審第 1 輪 P1）。
   static PracticeCircleFeedSnapshotStore get practiceCircleFeedSnapshots =>
       _practiceCircleFeedSnapshots ??=
