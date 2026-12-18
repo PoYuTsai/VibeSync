@@ -115,11 +115,9 @@ class StorageService {
 
     await openBoxWithRecovery(AppConstants.usageBox, cipher: cipher);
 
-    // 「她們的動態」首頁的手機快照：自己一個盒子、同一把金鑰（Bruce 2026-12-18 選定）。壞掉重建只是少了快照。
-    await openBoxWithRecovery<dynamic>(
-      AppConstants.practiceCircleFeedSnapshotBox,
-      cipher: cipher,
-    );
+    // 「她們的動態」首頁的手機快照：自己一個盒子、同一把金鑰（Bruce 2026-12-18 選定）。壞掉重建只是少了快照；
+    // 開不了或 3 秒還沒開好，這一次開 App 就不用快照，照樣往下啟動（#234 主審第 1 輪 P1-1）。
+    await openPracticeCircleFeedSnapshotBox(cipher);
 
     // Partner Entity Refactor A1 — Migration runs once on first boot
     // after Partner box is open. Subsequent boots short-circuit on the
@@ -207,6 +205,34 @@ class StorageService {
     } catch (error) {
       debugPrint('Hive box "$name" delete failed, retrying once: $error');
       await delete(name);
+    }
+  }
+
+  /// 開首頁快照的盒子（[initialize] 用的就是這個；Bruce 2026-12-18 選定）。開不了（重試、刪掉重建都失敗），或過了
+  /// [wait] 還沒開好，這一次開 App 就停用快照：[practiceCircleFeedSnapshots] 換成什麼都不存的版本
+  /// （[UnavailablePracticeCircleFeedSnapshotStore]），不丟錯、照樣往下啟動。快照只是加速，不能讓原本開得起來的
+  /// App 開不起來（#234 主審第 1 輪 P1-1）。晚一點才開好的盒子，這一次也不用。
+  ///
+  /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時沒有東西可清，直接算清掉（[clearPracticeRoomState]
+  /// 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次誰都讀不到；下次開 App 開得了盒子，讀的時候
+  /// 照樣先看待清除標記，再核對帳號與有效期限。
+  @visibleForTesting
+  static Future<void> openPracticeCircleFeedSnapshotBox(
+    HiveAesCipher cipher, {
+    Duration wait = kPracticeCircleFeedSnapshotOpenWait,
+  }) async {
+    try {
+      await openBoxWithRecovery<dynamic>(
+        AppConstants.practiceCircleFeedSnapshotBox,
+        cipher: cipher,
+      ).timeout(wait);
+    } catch (error) {
+      debugPrint(
+        'Practice circle feed snapshot box unavailable, snapshots off for '
+        'this launch: $error',
+      );
+      _practiceCircleFeedSnapshots =
+          UnavailablePracticeCircleFeedSnapshotStore();
     }
   }
 

@@ -4,11 +4,14 @@
 // server 多帶的欄位（你的分支數）被存進手機。
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+
+import '../../../../../helpers/controllable_hive_files.dart';
 
 Map<String, Object?> _passerby({String id = 'pb_002', String name = '米米'}) => {
       'kind': 'passerby',
@@ -174,6 +177,15 @@ class _FlakyHiveStore extends HivePracticeCircleFeedSnapshotStore {
   final Box box;
   int failDeletes = 0;
   Completer<void>? deleteGate;
+
+  /// 整盒清除（截檔）的次數。
+  int clearAlls = 0;
+
+  @override
+  Future<void> clearAllRaw() {
+    clearAlls++;
+    return super.clearAllRaw();
+  }
 
   @override
   Future<void> deleteRaw(String key) async {
@@ -621,12 +633,19 @@ void main() {
       expect(store.read(owner: 'user-1', now: _savedAt), isNotNull);
     });
 
-    test('手機上什麼都沒有、或已經有標記：不再寫標記，照樣整盒清', () async {
+    test('手機上什麼都沒有：不整盒清，直接算確認；照樣換世代，確認之後照常寫（#234 主審第 1 輪 P1-2）', () async {
       final empty = _RecordingStore();
+      final before = empty.generation;
       await empty.wipe();
-      expect(empty.ops, ['clearAll']);
+      expect(empty.ops, isEmpty, reason: '沒有東西可清：不截檔，也就不會卡在截檔');
       expect(empty.clearPending, isFalse);
+      expect(empty.generation, before + 1, reason: '之前送出的首頁讀取回來也不寫');
 
+      await empty.write(_snapshot());
+      expect(empty.read(owner: 'user-1', now: _savedAt), isNotNull);
+    });
+
+    test('已經有標記：不再寫標記，照樣整盒清；只剩標記也照樣整盒清', () async {
       final marked = _RecordingStore()
         ..encoded = encodePracticeCircleFeedSnapshot(_snapshot())
         ..pendingClear = true;
@@ -634,6 +653,12 @@ void main() {
       expect(marked.ops, ['clearAll']);
       expect(marked.encoded, isNull);
       expect(marked.pendingClear, isNull);
+
+      final onlyMark = _RecordingStore()..pendingClear = true;
+      await onlyMark.wipe();
+      expect(onlyMark.ops, ['clearAll']);
+      expect(onlyMark.pendingClear, isNull);
+      expect(onlyMark.clearPending, isFalse);
     });
 
     test('整盒清不掉：丟錯、清除留著待確認，標記留在手機上（重開也不用那一份）；之後讀到再清一次', () async {
@@ -679,6 +704,27 @@ void main() {
       release();
       expect(store.encoded, isNull);
       expect(store.clearPending, isFalse);
+    });
+  });
+
+  group('這一次開 App 快照的盒子用不了（UnavailablePracticeCircleFeedSnapshotStore，#234 主審第 1 輪 P1-1）', () {
+    test('不存、讀不到；清除與整盒清沒有東西可清，直接算確認；照樣換世代', () async {
+      final store = UnavailablePracticeCircleFeedSnapshotStore();
+      await store.write(_snapshot());
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+
+      final before = store.generation;
+      await store.clear().timeout(const Duration(seconds: 1));
+      expect(store.clearPending, isFalse, reason: '登出、換帳號的清除不會一直失敗');
+      expect(store.generation, before + 1);
+
+      final release = store.hold();
+      await store.wipe().timeout(const Duration(seconds: 1));
+      release();
+      expect(store.clearPending, isFalse);
+      expect(store.generation, greaterThan(before + 1));
+      await store.write(_snapshot());
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
     });
   });
 
@@ -774,6 +820,62 @@ void main() {
       release();
       expect(box.containsKey(_snapshotKey), isFalse);
       expect(box.containsKey(_pendingKey), isFalse);
+    });
+
+    test('刪帳號：盒子沒有鍵、檔案 0 位元組（從來沒存過）就不整盒清，直接算確認（#234 主審第 1 輪 P1-2）', () async {
+      final store = _FlakyHiveStore(box);
+      expect(File(box.path!).lengthSync(), 0, reason: '新開的盒子');
+      await store.wipe();
+      expect(store.clearAlls, 0);
+      expect(store.clearPending, isFalse);
+
+      await store.write(_snapshot());
+      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull);
+    });
+
+    test('刪帳號：鍵都刪掉了、檔案裡還留著刪過的舊資料（Hive 刪鍵只在後面補一筆「刪掉了」）：照樣整盒清，檔案截成 0 位元組', () async {
+      final store = _FlakyHiveStore(box);
+      await store.write(_snapshot());
+      await store.clear();
+      expect(box.isEmpty, isTrue);
+      final file = File(box.path!);
+      expect(file.lengthSync(), greaterThan(0), reason: '舊的那一份還在檔案裡');
+
+      await store.wipe();
+      expect(store.clearAlls, 1);
+      expect(file.lengthSync(), 0);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('刪帳號：看檔案大小一直不回來，最多等 1 秒就照記憶體判斷（沒有鍵就不整盒清），不卡住排在後面的清除', () async {
+      final name = box.name;
+      await box.close();
+      final files = HiveFileControl();
+      box = await files.run(() => Hive.openBox(name));
+      final store = _FlakyHiveStore(box);
+      await store.write(_snapshot());
+      await store.clear();
+      expect(box.isEmpty, isTrue);
+      expect(File(box.path!).lengthSync(), greaterThan(0));
+
+      final length = files.holdNextLength();
+      addTearDown(length.release);
+      final elapsed = Stopwatch()..start();
+      // 看檔案大小的那一次要在受控的檔案層裡建檔案，才停得住。
+      await files.run(store.wipe).timeout(const Duration(seconds: 5));
+      elapsed.stop();
+      expect(length.isReached, isTrue);
+      expect(elapsed.elapsed,
+          greaterThanOrEqualTo(kPracticeCircleFeedSnapshotFileCheckWait));
+      expect(
+        elapsed.elapsed,
+        lessThan(
+          kPracticeCircleFeedSnapshotFileCheckWait + const Duration(seconds: 2),
+        ),
+      );
+      expect(store.clearAlls, 0);
+      expect(store.clearPending, isFalse);
+      await store.clear().timeout(const Duration(seconds: 1));
     });
 
     test('快照的盒子打不開：讀回 null、寫與刪丟出的錯交給呼叫端安靜處理；清除留著待確認', () async {

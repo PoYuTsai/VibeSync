@@ -11,7 +11,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/core/services/storage_service.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
+
+import '../../../helpers/controllable_hive_files.dart';
 
 /// 這一版不認得的資料型別（新版存進去、又裝回舊版）：Hive 讀到就丟錯、自己修不了，走刪掉重建。
 class _NewerVersionValue {
@@ -30,6 +34,40 @@ class _NewerVersionAdapter extends TypeAdapter<_NewerVersionValue> {
   @override
   void write(BinaryWriter writer, _NewerVersionValue obj) =>
       writer.writeString(obj.text);
+}
+
+PracticeCircleFeedSnapshot _feedSnapshot(String owner) =>
+    PracticeCircleFeedSnapshot(
+      owner: owner,
+      savedAt: DateTime.now(),
+      items: [
+        CirclePost.fromJson({
+          'kind': 'post',
+          'key': 'c:pb_002:2026-11-27:1',
+          'author': {
+            'kind': 'passerby',
+            'id': 'pb_002',
+            'displayName': '米米',
+            'handle': 'mimi_bakes03',
+            'avatar': {'assetId': 'pb_002', 'glyph': '米'},
+          },
+          'postedAt': '2026-11-27T04:12:00.000Z',
+          'body': '排了四十分鐘的蔥油餅',
+          'topicCode': 'D01',
+          'counts': {'likes': 1, 'replies': 0},
+          'thread': {'status': 'ready', 'preview': <Object?>[]},
+        })!,
+      ],
+      features: const CircleFeatures(circle: true, feedCache: true),
+    );
+
+/// 真的檔案 IO 什麼時候做完不看 event loop 轉幾圈：等到 [condition] 成立，最多 5 秒；逾時不在這裡報錯，交給後面的
+/// expect 報出來。
+Future<void> _waitFor(bool Function() condition) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!condition() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
 }
 
 void main() {
@@ -254,6 +292,139 @@ void main() {
         HiveAesCipher(keyA),
       );
       expect(HivePracticeDataOwnerStore(() => settings).read(), 'user-a');
+    });
+  });
+  group('首頁快照的盒子開不了：這一次開 App 不用快照，照樣往下啟動（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）', () {
+    const name = AppConstants.practiceCircleFeedSnapshotBox;
+
+    setUp(() => StorageService.practiceCircleFeedSnapshots = null);
+    tearDown(() => StorageService.practiceCircleFeedSnapshots = null);
+
+    test('最多等 3 秒（Bruce 選定）', () {
+      expect(kPracticeCircleFeedSnapshotOpenWait, const Duration(seconds: 3));
+    });
+
+    test('好好的盒子：照常開，快照存在這一盒', () async {
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      );
+      final store = StorageService.practiceCircleFeedSnapshots;
+      expect(store, isA<HivePracticeCircleFeedSnapshotStore>());
+      await store.write(_feedSnapshot('user-a'));
+      expect(
+        Hive.box(name).containsKey(kPracticeCircleFeedSnapshotKey),
+        isTrue,
+      );
+      expect(store.read(owner: 'user-a', now: DateTime.now()), isNotNull);
+    });
+
+    for (final failure in ['建新檔失敗（例如手機空間不夠，主審重現的那一種）', '開檔失敗']) {
+      test('每一次都$failure（開、重試、刪掉重建都一樣）：不丟錯，這一次不存、不讀；清除與整盒清直接算確認', () async {
+        final createFails = failure.startsWith('建新檔');
+        final files = HiveFileControl();
+        if (createFails) {
+          files.failCreates = 1000;
+        } else {
+          files.failOpens = 1000;
+        }
+        await files.run(
+          () => StorageService.openPracticeCircleFeedSnapshotBox(
+            HiveAesCipher(keyA),
+          ),
+        );
+        expect(
+          createFails ? files.creates : files.opens,
+          greaterThanOrEqualTo(3),
+          reason: '開、重試、刪掉重建都試過',
+        );
+        expect(Hive.isBoxOpen(name), isFalse);
+
+        final store = StorageService.practiceCircleFeedSnapshots;
+        expect(store, isA<UnavailablePracticeCircleFeedSnapshotStore>());
+        await store.write(_feedSnapshot('user-a'));
+        expect(store.read(owner: 'user-a', now: DateTime.now()), isNull);
+        await store.clear().timeout(const Duration(seconds: 1));
+        await store.wipe().timeout(const Duration(seconds: 1));
+        expect(store.clearPending, isFalse);
+      });
+    }
+
+    test('開檔一直不回來：等到上限就往下走、這一次不用快照；晚一點才開好的盒子，這一次也不用', () async {
+      final files = HiveFileControl();
+      final open = files.holdNextOpen();
+      addTearDown(open.release);
+      final elapsed = Stopwatch()..start();
+      await files
+          .run(
+            () => StorageService.openPracticeCircleFeedSnapshotBox(
+              HiveAesCipher(keyA),
+              wait: const Duration(milliseconds: 200),
+            ),
+          )
+          .timeout(const Duration(seconds: 5));
+      elapsed.stop();
+      expect(open.isReached, isTrue);
+      expect(elapsed.elapsed, lessThan(const Duration(seconds: 2)));
+      final store = StorageService.practiceCircleFeedSnapshots;
+      expect(store, isA<UnavailablePracticeCircleFeedSnapshotStore>());
+
+      open.release();
+      await _waitFor(() => Hive.isBoxOpen(name));
+      expect(Hive.isBoxOpen(name), isTrue, reason: '晚一點才開好');
+      expect(StorageService.practiceCircleFeedSnapshots, same(store));
+      await store.write(_feedSnapshot('user-a'));
+      expect(Hive.box(name).isEmpty, isTrue, reason: '這一次不存進晚開好的盒子');
+      expect(store.read(owner: 'user-a', now: DateTime.now()), isNull);
+    });
+
+    test('上一次清到一半（待清除標記還在）：這一次開不了誰都讀不到；下一次開得了，讀的時候先看標記，不用、再清一次', () async {
+      // 上一次開 App：A 的快照清到一半，標記與快照都留在手機上。
+      final before = await Hive.openBox(
+        name,
+        encryptionCipher: HiveAesCipher(keyA),
+      );
+      await before.put(
+        kPracticeCircleFeedSnapshotKey,
+        encodePracticeCircleFeedSnapshot(_feedSnapshot('user-a')),
+      );
+      await before.put(kPracticeCircleFeedSnapshotPendingClearKey, true);
+      await before.close();
+
+      // 這一次：開檔一直不回來。
+      final files = HiveFileControl();
+      final open = files.holdNextOpen();
+      addTearDown(open.release);
+      await files.run(
+        () => StorageService.openPracticeCircleFeedSnapshotBox(
+          HiveAesCipher(keyA),
+          wait: const Duration(milliseconds: 200),
+        ),
+      );
+      expect(
+        StorageService.practiceCircleFeedSnapshots
+            .read(owner: 'user-a', now: DateTime.now()),
+        isNull,
+      );
+      open.release();
+      await _waitFor(() => Hive.isBoxOpen(name));
+      expect(
+        Hive.box(name).containsKey(kPracticeCircleFeedSnapshotKey),
+        isTrue,
+        reason: '檔案裡還在，這一次誰都讀不到',
+      );
+      await Hive.box(name).close();
+
+      // 下一次開 App：開得了盒子。
+      StorageService.practiceCircleFeedSnapshots = null;
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      );
+      final next = StorageService.practiceCircleFeedSnapshots;
+      expect(next, isA<HivePracticeCircleFeedSnapshotStore>());
+      expect(next.read(owner: 'user-a', now: DateTime.now()), isNull,
+          reason: '同一個帳號、還在有效期限內，只因為標記還在就不用');
+      await _waitFor(() => Hive.box(name).isEmpty);
+      expect(Hive.box(name).isEmpty, isTrue, reason: '讀的時候再清一次');
     });
   });
 }

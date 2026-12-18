@@ -4,7 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 /// 測試用的檔案層：讓真的 Hive 寫檔（`writeFrom`）或整盒清除（`truncate`）停在那一步，再照常做完或失敗
-/// （#233 拆小之後主審的建議 4）。
+/// （#233 拆小之後主審的建議 4）；開 box 時建新檔（`create`）、開檔（`open`）、看檔案大小（`length`）也可以停住
+/// 或失敗（#234 主審第 1 輪）。
 ///
 /// 在 [run] 裡開的 box，Hive 拿到的 `.hive` 主檔都經過這裡；box 開好之後，在 [run] 外面呼叫 put、delete、clear
 /// 也照樣受控（Hive 一直用開的時候拿到的那幾個）。lock 檔與 [run] 外面開的 box 照常讀寫真的檔案。
@@ -14,6 +15,8 @@ import 'dart:typed_data';
 class HiveFileControl {
   HeldFileOp? _nextWrite;
   HeldFileOp? _nextTruncate;
+  HeldFileOp? _nextOpen;
+  HeldFileOp? _nextLength;
 
   /// 接下來幾次寫檔直接失敗、不寫（Hive 會把那一次的記憶體還原，再把錯丟出去）。
   int failWrites = 0;
@@ -24,11 +27,30 @@ class HiveFileControl {
   /// 截檔（`truncate`，整盒清除）的次數，含失敗的。
   int truncates = 0;
 
+  /// 接下來幾次建 `.hive` 主檔（`File.create`：新的 box 第一次開）直接失敗，例如手機空間不夠建新檔。
+  int failCreates = 0;
+
+  /// 建 `.hive` 主檔（`File.create`）的次數，含失敗的。
+  int creates = 0;
+
+  /// 接下來幾次開 `.hive` 主檔（`File.open`）直接失敗：Hive 開 box 時丟錯（重試、刪掉重建也一樣）。
+  int failOpens = 0;
+
+  /// 開 `.hive` 主檔（`File.open`）的次數，含失敗的。Hive 開一個 box 會開好幾次（讀、寫各一個）。
+  int opens = 0;
+
   /// 下一次寫檔停在寫檔那一步，等測試決定。
   HeldFileOp holdNextWrite() => _nextWrite = HeldFileOp._();
 
   /// 下一次截檔停在截檔那一步，等測試決定。
   HeldFileOp holdNextTruncate() => _nextTruncate = HeldFileOp._();
+
+  /// 下一次開 `.hive` 主檔停在開檔那一步（開 box 一直不回來），等測試決定。
+  HeldFileOp holdNextOpen() => _nextOpen = HeldFileOp._();
+
+  /// 下一次看 `.hive` 主檔有幾個位元組（`File.length`）停在那一步，等測試決定。只管在 [run] 裡新建的 [File]：
+  /// 要停住的那一次，得在 [run] 裡呼叫。
+  HeldFileOp holdNextLength() => _nextLength = HeldFileOp._();
 
   /// 在這個檔案層裡跑 [body]：開 box 要在裡面開。
   Future<T> run<T>(Future<T> Function() body) =>
@@ -52,6 +74,35 @@ class HiveFileControl {
     final held = _nextTruncate;
     if (held != null) {
       _nextTruncate = null;
+      await held._wait();
+    }
+  }
+
+  void _beforeCreate() {
+    creates++;
+    if (failCreates > 0) {
+      failCreates--;
+      throw const FileSystemException('injected create failure');
+    }
+  }
+
+  Future<void> _beforeOpen() async {
+    opens++;
+    final held = _nextOpen;
+    if (held != null) {
+      _nextOpen = null;
+      await held._wait();
+    }
+    if (failOpens > 0) {
+      failOpens--;
+      throw const FileSystemException('injected open failure');
+    }
+  }
+
+  Future<void> _beforeLength() async {
+    final held = _nextLength;
+    if (held != null) {
+      _nextLength = null;
       await held._wait();
     }
   }
@@ -99,8 +150,8 @@ final class _ControlledIOOverrides extends IOOverrides {
   }
 }
 
-/// Hive 用到的 [File] 方法照原樣轉給真的檔案，開出來的 [RandomAccessFile] 換成受控的。Hive 沒用到的方法走
-/// [noSuchMethod]，呼叫到就丟錯（測試會直接看到）。
+/// Hive 用到的 [File] 方法照原樣轉給真的檔案（建檔、開檔、看大小先經過 [HiveFileControl]），開出來的
+/// [RandomAccessFile] 換成受控的。Hive 沒用到的方法走 [noSuchMethod]，呼叫到就丟錯（測試會直接看到）。
 class _ControlledFile implements File {
   _ControlledFile(this._file, this._control);
 
@@ -118,6 +169,7 @@ class _ControlledFile implements File {
 
   @override
   Future<File> create({bool recursive = false, bool exclusive = false}) async {
+    _control._beforeCreate();
     await _file.create(recursive: recursive, exclusive: exclusive);
     return this;
   }
@@ -134,11 +186,16 @@ class _ControlledFile implements File {
   Future<Uint8List> readAsBytes() => _file.readAsBytes();
 
   @override
-  Future<int> length() => _file.length();
+  Future<int> length() async {
+    await _control._beforeLength();
+    return _file.length();
+  }
 
   @override
-  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
-      _ControlledRandomAccessFile(await _file.open(mode: mode), _control);
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    await _control._beforeOpen();
+    return _ControlledRandomAccessFile(await _file.open(mode: mode), _control);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -807,6 +807,34 @@ void main() {
       await StorageService.usageBox.put('monthly_count', 3);
     });
 
+    test(
+        '快照的盒子從來沒存過（開關沒開過，檔案 0 位元組）：刪帳號不截檔，截檔會卡住也不多等；接著登出、馬上換帳號，清除馬上做完，新帳號照常存（#234 主審第 1 輪 P1-2）',
+        () async {
+      final box = StorageService.practiceCircleFeedSnapshotBox;
+      expect(box.isEmpty, isTrue);
+      final truncate = files.holdNextTruncate();
+      addTearDown(truncate.release);
+
+      final elapsed = Stopwatch()..start();
+      await StorageService.clearAll().timeout(const Duration(seconds: 10));
+      elapsed.stop();
+      expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait),
+          reason: '不用等那 3 秒');
+      expect(truncate.isReached, isFalse);
+      expect(files.truncates, 0, reason: '沒有東西可清：不截檔');
+      expect(snapshots.clearPending, isFalse);
+      expect(StorageService.settingsBox.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+
+      // 登出、馬上換帳號：練習室資料關卡的清除不用排在截檔後面等（關卡不會停在整理中）。
+      await StorageService.clearPracticeRoomState()
+          .timeout(const Duration(seconds: 1));
+      expect(snapshots.clearPending, isFalse);
+      await snapshots.write(_feedSnapshot('user-b'));
+      expect(snapshots.read(owner: 'user-b', now: DateTime.now()), isNotNull);
+      expect(files.truncates, 0);
+    });
+
     for (final marked in [true, false]) {
       test(
           '整盒清除已經開始、記憶體還沒清，這時才要求的單鍵清除（${marked ? '手機上有前一次刪除失敗留下的待清除標記' : '手機上還沒有標記'}）：排在整盒清除後面，沒有單鍵刪除的交易跨過去，之後寫檔失敗也還原不回來；當下的盒子與重開之後都沒有快照（第 1 項）',
@@ -887,8 +915,10 @@ void main() {
 
           final elapsed = Stopwatch()..start();
           var deleted = false;
-          final deleting =
-              StorageService.clearAll().then((_) => deleted = true);
+          final deleting = StorageService.clearAll().then((_) {
+            elapsed.stop();
+            deleted = true;
+          });
           // 等 clearAll 清完 usage（整盒清快照的前一步），整盒清快照排到拿著寫入鎖的那一個後面。
           await waitFor(() => StorageService.usageBox.isEmpty);
           await pumpEventQueue();
@@ -910,7 +940,15 @@ void main() {
           if (outcome == '一直不結束') {
             expect(elapsed.elapsed,
                 greaterThanOrEqualTo(kPracticeCircleFeedSnapshotWipeWait),
-                reason: '最多等 3 秒就往下做');
+                reason: '等滿 3 秒才往下做');
+            expect(
+              elapsed.elapsed,
+              lessThan(
+                kPracticeCircleFeedSnapshotWipeWait +
+                    const Duration(seconds: 2),
+              ),
+              reason: '最多等 3 秒就往下做（加 2 秒容差：CI 機器慢）',
+            );
             expect(snapshots.clearPending, isTrue);
             expect(snapshots.read(owner: 'user-a', now: DateTime.now()), isNull,
                 reason: '確認清掉之前誰都讀不到');
@@ -934,6 +972,46 @@ void main() {
         });
       }
     }
+  });
+
+  group('首頁快照的盒子這一次開不了（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）', () {
+    setUp(() async {
+      await _openClearAllBoxes();
+      // 開、重試、刪掉重建都失敗：這一次開 App 不用快照。
+      final files = HiveFileControl()..failOpens = 1000;
+      await files.run(
+        () => StorageService.openPracticeCircleFeedSnapshotBox(
+          HiveAesCipher(Hive.generateSecureKey()),
+        ),
+      );
+    });
+
+    test('登出、換帳號：練習室的資料照樣清掉，不會因為快照的盒子開不了一直失敗；刪帳號照樣清掉其他資料，不用等那 3 秒', () async {
+      expect(
+        StorageService.practiceCircleFeedSnapshots,
+        isA<UnavailablePracticeCircleFeedSnapshotStore>(),
+      );
+      final settings = StorageService.settingsBox;
+      await settings.put(HivePracticePendingDrawStore.storageKey, '{}');
+      await settings.put('seen_onboarding', true);
+
+      await StorageService.clearPracticeRoomState()
+          .timeout(const Duration(seconds: 1));
+      expect(
+        settings.containsKey(HivePracticePendingDrawStore.storageKey),
+        isFalse,
+      );
+      expect(settings.get('seen_onboarding'), isTrue);
+
+      await StorageService.usageBox.put('monthly_count', 3);
+      final elapsed = Stopwatch()..start();
+      await StorageService.clearAll().timeout(const Duration(seconds: 10));
+      elapsed.stop();
+      expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait));
+      expect(settings.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(StorageService.practiceCircleFeedSnapshots.clearPending, isFalse);
+    });
   });
 
   test('clearAll() purges practice sessions and draw draft', () async {
