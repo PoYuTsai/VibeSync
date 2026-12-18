@@ -316,18 +316,10 @@ class StorageService {
     StackTrace? firstStackTrace;
     try {
       try {
-        await practiceSessionsBox.clear();
+        await _clearPracticeRoomRecords();
       } catch (error, stackTrace) {
         firstError = error;
         firstStackTrace = stackTrace;
-      }
-      try {
-        final box = settingsBox;
-        final keys = box.keys.where(_isPracticeRoomSettingsKey).toList();
-        if (keys.isNotEmpty) await box.deleteAll(keys);
-      } catch (error, stackTrace) {
-        firstError ??= error;
-        firstStackTrace ??= stackTrace;
       }
       try {
         await snapshots.clear();
@@ -343,8 +335,33 @@ class StorageService {
     }
   }
 
+  /// 練習室的場次與 settings box 裡練習室的紀錄（不含首頁快照）：兩樣都清，最後才把第一個錯誤丟出去（同 main 的
+  /// [clearPracticeRoomState]）。
+  static Future<void> _clearPracticeRoomRecords() async {
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    try {
+      await practiceSessionsBox.clear();
+    } catch (error, stackTrace) {
+      firstError = error;
+      firstStackTrace = stackTrace;
+    }
+    try {
+      final box = settingsBox;
+      final keys = box.keys.where(_isPracticeRoomSettingsKey).toList();
+      if (keys.isNotEmpty) await box.deleteAll(keys);
+    } catch (error, stackTrace) {
+      firstError ??= error;
+      firstStackTrace ??= stackTrace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
+  }
+
   /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。首頁快照的兩個鍵（快照、待清除標記）不在
-  /// 這裡：只經過快照那一列刪，刪完確認（[clearPracticeRoomState] 最後一步）。
+  /// 這裡：登出、換帳號時只經過快照那一列刪，刪完確認（[clearPracticeRoomState] 最後一步）；[clearAll] 跟著整個
+  /// settings box 一起清。
   static bool _isPracticeRoomSettingsKey(Object? key) {
     if (key is! String) return false;
     bool keyOrScoped(String base) => key == base || key.startsWith('$base:');
@@ -359,6 +376,9 @@ class StorageService {
   /// partner style overrides, partner data quality states, coach follow-up /
   /// coach chat results, unified coach results, coaching outcome events,
   /// analysis history events, practice sessions, settings, usage).
+  ///
+  /// 「她們的動態」的首頁快照不經過快照那一列：跟著最後整個 settings box 一起清掉，快照那一列清不掉或卡住都不擋
+  /// 這裡的任何一步（#233 主審第 2 輪 P1）。
   static Future<void> clearAll() async {
     _localDataEpoch++;
     _practiceDataEpoch++;
@@ -384,7 +404,11 @@ class StorageService {
     await unifiedCoachResultsBox.clear();
     await coachingOutcomeEventsBox.clear();
     await analysisHistoryEventsBox.clear();
-    await clearPracticeRoomState();
+    // 練習室：同 main 的 clearPracticeRoomState（換世代、清場次與練習室的紀錄），但首頁快照不走快照那一列，下一步
+    // 整個 settings box 清掉時一起清掉。快照那一列清不掉（例如手機空間滿了，寫不進待清除標記）或卡住，都不能讓後面
+    // settings、usage 的整盒清除與刪帳號接下來的步驟跳過（#233 主審第 2 輪 P1）。
+    _practiceDataEpoch++;
+    await _clearPracticeRoomRecords();
     await settingsBox.clear();
     await usageBox.clear();
   }

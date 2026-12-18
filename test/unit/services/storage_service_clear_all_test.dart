@@ -30,12 +30,22 @@ import 'package:vibesync/features/user_profile/domain/entities/partner_style_ove
 import 'package:vibesync/features/user_profile/domain/entities/user_profile.dart';
 
 /// 真的 Hive 的首頁快照，刪快照可以設成「寫檔失敗、原值還原」（#233 主審第 1 輪 P1）：真的刪掉（鍵暫時不見），
-/// 等 [deleteGate]，失敗就把原值寫回去再丟錯。
+/// 等 [deleteGate]，失敗就把原值寫回去再丟錯。寫入可以設成失敗、手機上不變（手機空間滿了；#233 主審第 2 輪 P1）。
 class _FlakySnapshotStore extends HivePracticeCircleFeedSnapshotStore {
   _FlakySnapshotStore() : super(() => StorageService.settingsBox);
 
   int failDeletes = 0;
+  int failPuts = 0;
   Completer<void>? deleteGate;
+
+  @override
+  Future<void> putRaw(String key, Object value) async {
+    if (failPuts > 0) {
+      failPuts--;
+      throw StateError('disk full');
+    }
+    await super.putRaw(key, value);
+  }
 
   @override
   Future<void> deleteRaw(String key) async {
@@ -682,6 +692,91 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('clearAll()（刪帳號）與首頁快照（#233 主審第 2 輪 P1）', () {
+    late _FlakySnapshotStore snapshots;
+
+    setUp(() async {
+      await Hive.openBox<Conversation>(AppConstants.conversationsBox);
+      await Hive.openBox<Partner>(AppConstants.partnersBox);
+      await Hive.openBox<UserProfile>('user_profile');
+      await Hive.openBox<PartnerStyleOverride>('partner_style_overrides');
+      await Hive.openBox<PartnerDataQualityState>(
+        'partner_data_quality_states',
+      );
+      await Hive.openBox<CoachFollowUpResult>('coach_follow_up_results');
+      await Hive.openBox<CoachChatResult>('coach_chat_results');
+      await Hive.openBox<UnifiedCoachResult>('unified_coach_results');
+      await Hive.openBox<CoachingOutcomeEvent>(
+        AppConstants.coachingOutcomeEventsBox,
+      );
+      await Hive.openBox<AnalysisHistoryEvent>(
+        AppConstants.analysisHistoryEventsBox,
+      );
+      await Hive.openBox<PracticeSession>('practice_sessions');
+      await Hive.openBox(AppConstants.settingsBox);
+      await Hive.openBox(AppConstants.usageBox);
+      snapshots = _FlakySnapshotStore();
+      StorageService.practiceCircleFeedSnapshots = snapshots;
+    });
+
+    tearDown(() => StorageService.practiceCircleFeedSnapshots = null);
+
+    test('快照那一列清不掉（手機空間滿了，寫不進待清除標記）：settings、usage 照樣整盒清掉，快照的兩個鍵都不在', () async {
+      final settings = StorageService.settingsBox;
+      await snapshots.write(_feedSnapshot('user-a'));
+      await settings.put(HivePracticePendingDrawStore.storageKey, '{}');
+      await settings.put('seen_onboarding', true);
+      await StorageService.usageBox.put('monthly_count', 3);
+      snapshots.failPuts = 1;
+      // 這時候走快照那一列清：寫不進標記，清不掉。
+      await expectLater(snapshots.clear(), throwsStateError);
+      expect(
+        settings.containsKey(HivePracticeCircleFeedSnapshotStore.storageKey),
+        isTrue,
+      );
+      snapshots.failPuts = 1000;
+
+      await StorageService.clearAll();
+
+      expect(settings.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(
+        settings.containsKey(HivePracticeCircleFeedSnapshotStore.storageKey),
+        isFalse,
+      );
+      expect(
+        settings.containsKey(
+          HivePracticeCircleFeedSnapshotStore.pendingClearKey,
+        ),
+        isFalse,
+      );
+    });
+
+    test('快照那一列卡住（排在前面的刪除一直沒做完）：不等它、照樣清完；清的期間不寫，之前送出的首頁讀取回來也不寫', () async {
+      final settings = StorageService.settingsBox;
+      await snapshots.write(_feedSnapshot('user-a'));
+      snapshots.deleteGate = Completer<void>();
+      // A 還在路上的首頁讀取回來說開關關了：刪除停在寫檔那一步，一直沒做完。
+      final stuck = practiceCircleFeedSnapshotQuietly(snapshots.clear);
+      await pumpEventQueue();
+      final sentBefore = snapshots.generation;
+
+      final deleting = StorageService.clearAll();
+      await snapshots.write(_feedSnapshot('user-a'));
+      await deleting.timeout(const Duration(seconds: 5));
+
+      expect(settings.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(snapshots.generation, isNot(sentBefore));
+
+      snapshots.deleteGate!.complete();
+      snapshots.deleteGate = null;
+      await stuck;
+      await pumpEventQueue();
+      expect(settings.isEmpty, isTrue);
     });
   });
 
