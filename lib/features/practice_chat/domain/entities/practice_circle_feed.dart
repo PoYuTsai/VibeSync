@@ -36,6 +36,13 @@ CircleAuthorKind? _authorKindOf(Object? raw) {
   return null;
 }
 
+/// [_authorKindOf] 的反向：存回手機快照用（[CirclePost.toJson]）。
+String _authorKindWireName(CircleAuthorKind kind) => switch (kind) {
+      CircleAuthorKind.her => 'her',
+      CircleAuthorKind.passerby => 'passerby',
+      CircleAuthorKind.city => 'city',
+    };
+
 /// 路人頭像檔名就是名冊的 `assetId`（`pb_001`…`pb_100`，規格 4.6）。只認這個形狀：
 /// server 給的值本就該合法，擋的是回應被污染時拿去組任意資產路徑。
 final RegExp _passerbyAssetIdPattern = RegExp(r'^pb_\d{3}$');
@@ -57,6 +64,10 @@ int? _argbOf(Object? raw) {
   if (match == null) return null;
   return 0xFF000000 | int.parse(match.group(1)!, radix: 16);
 }
+
+/// [_argbOf] 的反向：ARGB 整數 → `#RRGGBB`（透明度本來就固定不透明）。
+String _hexColorOf(int argb) =>
+    '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
 
 String? _nonEmptyString(Object? raw) {
   if (raw is! String) return null;
@@ -103,6 +114,14 @@ class CircleAvatarSpec {
       colorB: colorB,
     );
   }
+
+  /// 跟 server 一樣的格式，[fromJson] 讀得回同一份（手機快照用，載入優化規格 v2 第 4.1 節）。
+  Map<String, Object?> toJson() => {
+        'assetId': assetId,
+        'glyph': glyph,
+        'a': _hexColorOf(colorA),
+        'b': _hexColorOf(colorB),
+      };
 }
 
 /// 作者卡（規格 8.4 的 `author`）。
@@ -151,6 +170,16 @@ class CircleAuthor {
       canDm: kind == CircleAuthorKind.her && raw['canDm'] == true,
     );
   }
+
+  /// 跟 server 一樣的格式，[fromJson] 讀得回同一份（手機快照用）。
+  Map<String, Object?> toJson() => {
+        'kind': _authorKindWireName(kind),
+        'id': id,
+        'displayName': displayName,
+        'handle': handle,
+        'avatar': avatar?.toJson(),
+        'canDm': canDm,
+      };
 }
 
 /// 一則留言（規格 8.4 的 `thread.preview[]`、8.5 串詳情的 `comments[]`）。
@@ -216,6 +245,19 @@ class CircleComment {
       likesReadAt: likesReadAt,
     );
   }
+
+  /// 跟 server 一樣的格式，[fromJson] 讀得回同一份（手機快照用）。[likesReadAt] 不存：讀回來是 0，
+  /// 當成很舊，不會蓋掉比它新的按讚狀態。
+  Map<String, Object?> toJson() => {
+        'key': key,
+        'n': n,
+        'parentN': parentN,
+        'author': author.toJson(),
+        'body': body,
+        'postedAt': postedAt.toUtc().toIso8601String(),
+        'likes': likes,
+        'likedByMe': likedByMe,
+      };
 }
 
 /// 一串留言：壞掉的那一則連同它底下的回覆一起略過（回覆對象不在，就接不上），編號
@@ -370,6 +412,30 @@ class CirclePost {
       preview: List.unmodifiable(preview),
     );
   }
+
+  /// 跟 server 一樣的格式，[fromJson] 讀得回同一份（手機快照用，載入優化規格 v2 第 4.1 節）。只有 App
+  /// 認得、畫得出來的欄位：server 多帶的（例如你的分支數 `thread.myBranchCount`）不在這裡。[likesReadAt]
+  /// 不存（同 [CircleComment.toJson]）。
+  Map<String, Object?> toJson() => {
+        'kind': 'post',
+        'key': key,
+        'author': author.toJson(),
+        'postedAt': postedAt.toUtc().toIso8601String(),
+        'body': body,
+        'imageUrl': imageUrl,
+        'imageId': imageId,
+        'topicCode': topicCode,
+        'topicTag': topicTag,
+        'counts': {'likes': likes, 'replies': replies},
+        'likedByMe': likedByMe,
+        'canLike': canLike,
+        'canReply': canReply,
+        'thread': {
+          'status':
+              threadStatus == CircleThreadStatus.pending ? 'pending' : 'ready',
+          'preview': [for (final comment in preview) comment.toJson()],
+        },
+      };
 }
 
 /// 熱門話題（為你推薦的話題列）。[topic] 是送回 server 篩選用的領域代碼。
@@ -386,6 +452,9 @@ class CircleTrendingTopic {
     if (topic == null || label == null) return null;
     return CircleTrendingTopic(topic: topic, label: label);
   }
+
+  /// 跟 server 一樣的格式，[fromJson] 讀得回同一份（手機快照用）。
+  Map<String, Object?> toJson() => {'topic': topic, 'label': label};
 }
 
 /// server 開了哪些功能（8.4：App 只顯示 server 說有的功能）。
@@ -396,6 +465,7 @@ class CircleFeatures {
     this.replies = false,
     this.reports = false,
     this.dmQuote = false,
+    this.feedCache = false,
   });
 
   /// 生活圈本身；不是 true 時 App 退回舊的動態畫面（14.5）。
@@ -416,6 +486,10 @@ class CircleFeatures {
   /// 私訊時帶上貼文引用（之後的 PR）。
   final bool dmQuote;
 
+  /// 首頁存到手機（`MOMENT_CIRCLE_FEED_CACHE`，載入優化規格 v2 第 4.1 節的 PR-10，Bruce 選定沿用這個開關）：
+  /// 只有新版讀取的回應會帶。不是 true 時 App 不存，手機上已經有的也刪掉。
+  final bool feedCache;
+
   static CircleFeatures fromJson(Object? raw) {
     if (raw is! Map) return const CircleFeatures();
     return CircleFeatures(
@@ -424,8 +498,19 @@ class CircleFeatures {
       replies: raw['replies'] == true,
       reports: raw['reports'] == true,
       dmQuote: raw['dmQuote'] == true,
+      feedCache: raw['feedCache'] == true,
     );
   }
+
+  /// 跟 server 一樣的格式，[fromJson] 讀得回同一份（手機快照用）。
+  Map<String, Object?> toJson() => {
+        'circle': circle,
+        'likes': likes,
+        'replies': replies,
+        'reports': reports,
+        'dmQuote': dmQuote,
+        'feedCache': feedCache,
+      };
 }
 
 /// 新版讀取的版本（「她們的動態」載入優化規格 4.1）：App 的正式開啟都帶它；server 真的走了新版讀取

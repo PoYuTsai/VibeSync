@@ -12,8 +12,10 @@ import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_moment_post.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/circle_post_tile.dart';
@@ -128,6 +130,8 @@ PracticeInvokeResponse _ok(Map<String, Object?> data) =>
 ProviderContainer _container(
   _FakeInvoker invoker, {
   Stream<String?>? owner,
+  PracticeCircleFeedSnapshotStore? snapshots,
+  List<Override> overrides = const [],
 }) {
   final container = ProviderContainer(overrides: [
     practiceCollectionOwnerProvider.overrideWith(
@@ -136,6 +140,11 @@ ProviderContainer _container(
     practiceChatApiServiceProvider.overrideWithValue(
       PracticeChatApiService(invoker: invoker.call),
     ),
+    // 首頁的手機快照（載入優化 PR-10a）：一律用記憶體版，不碰 Hive。
+    practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+      snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
+    ),
+    ...overrides,
   ]);
   addTearDown(container.dispose);
   return container;
@@ -150,6 +159,59 @@ Future<CircleFeedState> _firstPage(
 ]) async {
   container.listen(practiceCircleFeedProvider(query), (_, __) {});
   return container.read(practiceCircleFeedProvider(query).future);
+}
+
+/// 練習室資料關卡：狀態由測試直接改。
+class _FakeDataGate implements PracticeDataGateHandle {
+  _FakeDataGate(this.access);
+
+  @override
+  PracticeDataAccess access;
+
+  @override
+  Stream<PracticeDataAccess> get changes => const Stream.empty();
+
+  @override
+  String? currentUserId() => access.ownerId;
+
+  @override
+  Future<void> retry() async {}
+
+  @override
+  Future<void> waitUntilSettled() async {}
+}
+
+/// 手機儲存壞掉：讀、寫、刪都丟錯。
+class _BrokenSnapshotStore extends PracticeCircleFeedSnapshotStore {
+  @override
+  Object? readRaw(String key) => throw StateError('storage broken');
+
+  @override
+  Future<void> putRaw(String key, Object value) async =>
+      throw StateError('storage broken');
+
+  @override
+  Future<void> deleteRaw(String key) async =>
+      throw StateError('storage broken');
+}
+
+/// 刪快照照 Hive 的做法：記憶體先拿掉，[fail] 回 true 時寫檔失敗、還原。
+class _FlakyDeleteStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  _FlakyDeleteStore(this.fail);
+
+  final bool Function() fail;
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (key != kPracticeCircleFeedSnapshotKey) return super.deleteRaw(key);
+    final before = encoded;
+    encoded = null;
+    await Future<void>.delayed(Duration.zero);
+    if (fail()) {
+      encoded = before;
+      throw StateError('disk write failed');
+    }
+  }
 }
 
 void main() {
@@ -1390,6 +1452,438 @@ void main() {
       await auto;
       await pumpEventQueue();
       expect(modesOf(invoker), ['practice_circle_feed', pureMode]);
+    });
+  });
+  group('首頁的手機快照（載入優化 PR-10a）', () {
+    const cacheOn = {
+      'circle': true,
+      'replies': false,
+      'dmQuote': false,
+      'feedCache': true,
+    };
+    const pureMode = 'practice_circle_feed_read';
+
+    /// 新版讀取、server 開著 feedCache 的一頁。
+    Map<String, Object?> cached({
+      List<Object?> items = const [],
+      String? nextCursor,
+      Object? refreshAfterMs,
+    }) =>
+        {
+          ..._page(
+            items: items,
+            nextCursor: nextCursor,
+            trending: const [
+              {'topic': 'D01', 'label': '美食'},
+            ],
+            features: cacheOn,
+          ),
+          'readVersion': 2,
+          if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
+        };
+
+    /// 新版讀取、server 沒開 feedCache 的一頁。
+    Map<String, Object?> uncached({List<Object?> items = const []}) =>
+        {..._page(items: items), 'readVersion': 2};
+
+    /// 手機上原本就有的一份（user-1 剛存的）。
+    InMemoryPracticeCircleFeedSnapshotStore existing() =>
+        InMemoryPracticeCircleFeedSnapshotStore(
+          encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+            owner: 'user-1',
+            savedAt: DateTime.now(),
+            items: [CirclePost.fromJson(_post(key: 'c:pb_009:2026-11-20:0'))!],
+            features: const CircleFeatures(circle: true, feedCache: true),
+          )),
+        );
+
+    PracticeCircleFeedSnapshot? saved(
+      InMemoryPracticeCircleFeedSnapshotStore store,
+    ) =>
+        decodePracticeCircleFeedSnapshot(store.encoded);
+
+    /// 首頁的第一次讀取卡在 [answer]，等它送出了才回來（測等的期間發生的事）。
+    Future<ProviderContainer> waiting(
+      Completer<PracticeInvokeResponse> answer, {
+      required PracticeCircleFeedSnapshotStore snapshots,
+      List<Override> overrides = const [],
+    }) async {
+      final invoker = _FakeInvoker((_) => answer.future);
+      final container =
+          _container(invoker, snapshots: snapshots, overrides: overrides);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(1), reason: '已經送出');
+      return container;
+    }
+
+    test('正式開啟讀到首頁、server 開著 feedCache：存這一頁，記著是誰的；server 多帶的不存', () async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final invoker = _FakeInvoker((_) => _ok(cached(
+            items: [_post(), _post(key: 'c:pb_003:2026-11-26:0')],
+            nextCursor: 'c1',
+          )));
+      final state = await _firstPage(_container(invoker, snapshots: store));
+      await pumpEventQueue();
+      expect(state.items, hasLength(2));
+
+      final snapshot = saved(store)!;
+      expect(snapshot.owner, 'user-1');
+      expect(snapshot.items.map((p) => p.key), [
+        'c:pb_002:2026-11-27:1',
+        'c:pb_003:2026-11-26:0',
+      ]);
+      expect(snapshot.nextCursor, 'c1');
+      expect(snapshot.trending.single.topic, 'D01');
+      expect(snapshot.features.feedCache, isTrue);
+      expect(snapshot.usableBy('user-1', now: DateTime.now()), isTrue);
+      expect(store.encoded as String, isNot(contains('myBranchCount')));
+      expect(store.generation, 0);
+    });
+
+    test('server 沒開 feedCache（開關關著、舊版讀取）：不存，手機上原本那一份刪掉', () async {
+      for (final response in [
+        uncached(items: [_post()]),
+        _page(items: [_post()]),
+        uncached(),
+      ]) {
+        final store = existing();
+        final state = await _firstPage(
+          _container(_FakeInvoker((_) => _ok(response)), snapshots: store),
+        );
+        await pumpEventQueue();
+        expect(state.unavailable, isFalse);
+        expect(store.encoded, isNull, reason: '$response');
+        expect(store.generation, 1);
+      }
+    });
+
+    test('首頁是空的：不存，也不刪原本那一份', () async {
+      final store = existing();
+      final before = store.encoded;
+      await _firstPage(
+        _container(_FakeInvoker((_) => _ok(cached())), snapshots: store),
+      );
+      await pumpEventQueue();
+      expect(store.encoded, before);
+      expect(store.generation, 0);
+    });
+
+    test('生活圈不可用（舊 server、旗標關）：刪掉；讀取失敗：不存也不刪', () async {
+      final unavailable = existing();
+      final state = await _firstPage(_container(
+        _FakeInvoker((_) => const PracticeInvokeResponse(
+              status: 400,
+              data: {'error': 'invalid_mode'},
+            )),
+        snapshots: unavailable,
+      ));
+      await pumpEventQueue();
+      expect(state.unavailable, isTrue);
+      expect(unavailable.encoded, isNull);
+
+      final failed = existing();
+      final before = failed.encoded;
+      final container = _container(
+        _FakeInvoker((_) => const PracticeInvokeResponse(
+              status: 500,
+              data: {'error': 'practice_circle_failed'},
+            )),
+        snapshots: failed,
+      );
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await expectLater(
+        container.read(practiceCircleFeedProvider(_forYou).future),
+        throwsA(anything),
+      );
+      await pumpEventQueue();
+      expect(failed.encoded, before);
+      expect(failed.generation, 0);
+    });
+
+    test('不是首頁（追蹤中、篩了話題）：不存也不刪', () async {
+      for (final query in <CircleFeedQuery>[
+        (tab: CircleFeedTab.following, topic: null),
+        (tab: CircleFeedTab.forYou, topic: 'D01'),
+      ]) {
+        for (final response in <PracticeInvokeResponse>[
+          _ok(cached(items: [_post()])),
+          _ok(uncached(items: [_post()])),
+          const PracticeInvokeResponse(
+            status: 400,
+            data: {'error': 'invalid_mode'},
+          ),
+        ]) {
+          final store = existing();
+          final before = store.encoded;
+          await _firstPage(
+            _container(_FakeInvoker((_) => response), snapshots: store),
+            query,
+          );
+          await pumpEventQueue();
+          expect(store.encoded, before, reason: '$query ${response.data}');
+          expect(store.generation, 0);
+        }
+      }
+    });
+
+    test('補查的純讀取說不支援：跟正式開啟讀到生活圈不可用一樣刪掉（#233 主審第 1 輪，不擋的第 4 點）', () async {
+      final store = existing();
+      final invoker = _FakeInvoker((body) {
+        if (body['mode'] == pureMode) {
+          return const PracticeInvokeResponse(
+            status: 400,
+            data: {'error': 'invalid_mode'},
+          );
+        }
+        return _ok(cached(refreshAfterMs: 7000));
+      });
+      final container = _container(invoker, snapshots: store);
+      await _firstPage(container);
+      await pumpEventQueue();
+      expect(store.encoded, isNotNull, reason: '空的首頁不存也不刪');
+
+      await container
+          .read(practiceCircleFeedProvider(_forYou).notifier)
+          .autoRefresh(owner: 'user-1');
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+      expect(store.generation, 1);
+    });
+
+    test('下拉重整與補查（純讀取）讀到的也照同樣的規則存或刪', () async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      var formal = 0;
+      final invoker = _FakeInvoker((body) {
+        if (body['mode'] == pureMode) {
+          return _ok(cached(items: [_post(key: 'c:pb_003:2026-11-27:0')]));
+        }
+        formal++;
+        return _ok(formal == 1
+            ? cached(refreshAfterMs: 7000)
+            : uncached(items: [_post()]));
+      });
+      final container = _container(invoker, snapshots: store);
+      await _firstPage(container);
+      await pumpEventQueue();
+      expect(store.encoded, isNull, reason: '空的首頁不存');
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.autoRefresh(owner: 'user-1');
+      await pumpEventQueue();
+      expect(saved(store)!.items.single.key, 'c:pb_003:2026-11-27:0');
+
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(store.encoded, isNull, reason: '重整讀到開關關了：刪掉');
+    });
+
+    test('等的期間清過練習室資料（登出、換帳號、刪帳號都會）：畫面照常，不寫', () async {
+      var epoch = 0;
+      final answer = Completer<PracticeInvokeResponse>();
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final container = await waiting(
+        answer,
+        snapshots: store,
+        overrides: [
+          practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+        ],
+      );
+      epoch++;
+      answer.complete(_ok(cached(items: [_post()])));
+      final state =
+          await container.read(practiceCircleFeedProvider(_forYou).future);
+      await pumpEventQueue();
+      expect(state.items, hasLength(1));
+      expect(store.encoded, isNull);
+    });
+
+    test('練習室資料關卡：可以讀寫而且是這個帳號的才寫；整理中、清不掉、別的帳號的、等的期間換過狀態都不寫',
+        () async {
+      PracticeDataAccess access(
+        PracticeDataStatus status, {
+        String? owner,
+        int generation = 1,
+      }) =>
+          PracticeDataAccess(
+            status: status,
+            ownerId: owner,
+            generation: generation,
+          );
+
+      Future<Object?> load(
+        _FakeDataGate gate, {
+        PracticeDataAccess? whileWaiting,
+      }) async {
+        final answer = Completer<PracticeInvokeResponse>();
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final container = await waiting(
+          answer,
+          snapshots: store,
+          overrides: [practiceDataGateProvider.overrideWithValue(gate)],
+        );
+        if (whileWaiting != null) gate.access = whileWaiting;
+        answer.complete(_ok(cached(items: [_post()])));
+        await container.read(practiceCircleFeedProvider(_forYou).future);
+        await pumpEventQueue();
+        return store.encoded;
+      }
+
+      final ready = access(PracticeDataStatus.ready, owner: 'user-1');
+      expect(await load(_FakeDataGate(ready)), isNotNull);
+      for (final gate in [
+        access(PracticeDataStatus.syncing),
+        access(PracticeDataStatus.failed),
+        access(PracticeDataStatus.signedOut),
+        access(PracticeDataStatus.ready, owner: 'user-2'),
+      ]) {
+        expect(await load(_FakeDataGate(gate)), isNull,
+            reason: '${gate.status} ${gate.ownerId}');
+      }
+      for (final later in [
+        access(PracticeDataStatus.syncing, generation: 2),
+        access(PracticeDataStatus.ready, owner: 'user-1', generation: 2),
+      ]) {
+        expect(
+          await load(_FakeDataGate(ready), whileWaiting: later),
+          isNull,
+          reason: '等的期間換成 ${later.status}',
+        );
+      }
+    });
+
+    test('清除還沒確認（刪除失敗）：讀取回來不寫；之後的讀取會再清，清掉之後照常存', () async {
+      var failDeletes = 1;
+      final store = _FlakyDeleteStore(() => failDeletes-- > 0);
+      store.encoded = existing().encoded;
+      final calls = <String>[];
+      final invoker = _FakeInvoker((_) {
+        calls.add('read');
+        return calls.length == 1
+            ? _ok(uncached(items: [_post()]))
+            : _ok(cached(items: [_post(key: 'c:pb_003:2026-11-27:0')]));
+      });
+      final container = _container(invoker, snapshots: store);
+      await _firstPage(container);
+      await pumpEventQueue();
+      expect(store.encoded, isNotNull, reason: '開關關了要清，但刪除失敗被還原');
+      expect(store.clearPending, isTrue);
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(store.encoded, isNull, reason: '這次讀到的不存，舊的再清一次清掉了');
+      expect(store.clearPending, isFalse);
+
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(saved(store)!.items.single.key, 'c:pb_003:2026-11-27:0');
+    });
+
+    test('等的期間快照清過（別的讀取說開關關了）：路上那一份不寫；下一次讀取照常存', () async {
+      final answer = Completer<PracticeInvokeResponse>();
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final container = await waiting(answer, snapshots: store);
+      await store.clear();
+      answer.complete(_ok(cached(items: [_post()])));
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+
+      await container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      expect(saved(store)!.items.single.key, 'c:pb_002:2026-11-27:1');
+    });
+
+    test('比較晚送出的重整先回來：比較早的那一次晚回來不蓋掉', () async {
+      var calls = 0;
+      final slow = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        if (calls == 2) return slow.future;
+        return _ok(cached(items: [
+          _post(key: calls == 1 ? 'c:pb_002:2026-11-27:1' : 'c:pb_003:2026-11-27:0'),
+        ]));
+      });
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final container = _container(invoker, snapshots: store);
+      await _firstPage(container);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      final first = notifier.refresh();
+      await pumpEventQueue();
+      await notifier.refresh();
+      await pumpEventQueue();
+      expect(saved(store)!.items.single.key, 'c:pb_003:2026-11-27:0');
+
+      slow.complete(_ok(cached(items: [_post(key: 'c:pb_004:2026-11-27:0')])));
+      await first;
+      await pumpEventQueue();
+      expect(saved(store)!.items.single.key, 'c:pb_003:2026-11-27:0');
+    });
+
+    test('換帳號：A 還在路上的重整晚回來，不蓋掉 B 存的', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final slow = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final invoker = _FakeInvoker((_) {
+        calls++;
+        return switch (calls) {
+          1 => _ok(cached(items: [_post(key: 'c:pb_002:2026-11-27:1')])),
+          2 => slow.future,
+          _ => _ok(cached(items: [_post(key: 'c:pb_003:2026-11-27:0')])),
+        };
+      });
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final container =
+          _container(invoker, owner: owner.stream, snapshots: store);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      await pumpEventQueue();
+      expect(saved(store)!.owner, 'user-a');
+
+      final refreshing =
+          container.read(practiceCircleFeedProvider(_forYou).notifier).refresh();
+      await pumpEventQueue();
+      owner.add('user-b');
+      await pumpEventQueue();
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      await pumpEventQueue();
+      expect(saved(store)!.owner, 'user-b');
+
+      slow.complete(_ok(cached(items: [_post(key: 'c:pb_004:2026-11-27:0')])));
+      await refreshing;
+      await pumpEventQueue();
+      final last = saved(store)!;
+      expect(last.owner, 'user-b');
+      expect(last.items.single.key, 'c:pb_003:2026-11-27:0');
+    });
+
+    test('手機儲存壞掉（讀寫刪都丟錯）：畫面照常', () async {
+      for (final response in <PracticeInvokeResponse>[
+        _ok(cached(items: [_post()])),
+        _ok(uncached(items: [_post()])),
+      ]) {
+        final state = await _firstPage(_container(
+          _FakeInvoker((_) => response),
+          snapshots: _BrokenSnapshotStore(),
+        ));
+        await pumpEventQueue();
+        expect(state.items, hasLength(1));
+      }
+      final state = await _firstPage(_container(
+        _FakeInvoker((_) => const PracticeInvokeResponse(
+              status: 400,
+              data: {'error': 'invalid_mode'},
+            )),
+        snapshots: _BrokenSnapshotStore(),
+      ));
+      await pumpEventQueue();
+      expect(state.unavailable, isTrue);
     });
   });
 }
