@@ -80,7 +80,8 @@ class CircleMoreButton extends StatelessWidget {
   /// 螢幕閱讀器念的字（也是長按的提示）。
   static const label = '回報或靜音';
 
-  final VoidCallback onPressed;
+  /// null＝按了不打開選單（「她們的動態」載入優化 PR-10b 先停用時，#238 主審第 1 輪 P1）。
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {

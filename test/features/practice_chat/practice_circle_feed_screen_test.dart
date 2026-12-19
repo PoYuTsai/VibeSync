@@ -14,8 +14,10 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -1587,6 +1589,236 @@ void main() {
       expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
       expect(find.text('剛剛的新貼文'), findsOneWidget);
       expect(tester.state<ScrollableState>(homeList()).position.pixels, 0);
+    });
+
+    testWidgets('iPhone 點狀態列：首頁回到最上面（手機上沒有快照、開關關著時就碰得到；#238 主審第 1 輪 P2）',
+        (tester) async {
+      tester.view.padding = const FakeViewPadding(top: 141);
+      addTearDown(tester.view.resetPadding);
+      final server = _FakeServer((_) => _ok(_page([
+            for (var i = 0; i < 8; i++)
+              _post(key: 'c:pb_00${i + 2}:2026-11-2$i:0', body: '第 $i 則'),
+          ])));
+      await tester.pumpWidget(_app(server));
+      await _settle(tester);
+
+      await tester.drag(homeList(), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(homeList()).position.pixels,
+          greaterThan(0));
+
+      tester.simulateStatusBarTap();
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(homeList()).position.pixels, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets(
+        '點「有新動態」捲回最上面，用的是路由的主要捲動控制器（不分平台）；iPhone 之後點狀態列也回得去（#238 主審第 1 輪 P2）',
+        (tester) async {
+      tester.view.padding = const FakeViewPadding(top: 141);
+      addTearDown(tester.view.resetPadding);
+      final answer = Completer<PracticeInvokeResponse>();
+      final server = _FakeServer((_) => answer.future);
+      final old = [
+        for (var i = 0; i < 8; i++)
+          post('c:pb_00${i + 2}:2026-11-2$i:0', '舊的第 $i 則'),
+      ];
+      await tester.pumpWidget(_app(
+        server,
+        home: const _OwnerReadyHost(),
+        snapshots: stored(old),
+      ));
+      await tester.pump();
+      await tester.pump();
+
+      final primary = PrimaryScrollController.of(
+          tester.element(find.byType(PracticeCircleFeedScreen)));
+      expect(
+        primary.positions,
+        contains(tester.state<ScrollableState>(homeList()).position),
+      );
+
+      await tester.drag(homeList(), const Offset(0, -300));
+      await tester.pump();
+      expect(tester.state<ScrollableState>(homeList()).position.pixels,
+          greaterThan(0));
+      answer.complete(_ok(fresh([
+        post(keyN, '剛剛的新貼文'),
+        for (final json in old.take(7)) json,
+      ])));
+      await _settle(tester);
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.newerKey));
+      await _settle(tester);
+      expect(find.text('剛剛的新貼文'), findsOneWidget);
+      expect(tester.state<ScrollableState>(homeList()).position.pixels, 0);
+
+      if (defaultTargetPlatform != TargetPlatform.iOS) return;
+      await tester.drag(homeList(), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(homeList()).position.pixels,
+          greaterThan(0));
+      tester.simulateStatusBarTap();
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(homeList()).position.pixels, 0);
+    },
+        variant:
+            TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.linux}));
+
+    group('停用的按讚、私訊、「⋯」（#238 主審第 1 輪 P1）', () {
+      const keyH = 'g:$_her:2026-11-27:0';
+      final like = find.byKey(const ValueKey('circle-like-$keyH'));
+      final dm = find.byKey(const ValueKey('circle-dm-$keyH'));
+      final more = find.byKey(const ValueKey('circle-post-more-$keyH'));
+      Map<String, Object?> herPost() => {
+            ..._post(key: keyH, author: _herAuthor(), body: '她上次的那則'),
+            'canLike': true,
+          };
+
+      /// 畫著快照（更新中，按鈕停用）。
+      Future<(_FakeServer, Completer<PracticeInvokeResponse>)> showSnapshot(
+          WidgetTester tester) async {
+        final answer = Completer<PracticeInvokeResponse>();
+        final server = _FakeServer((_) => answer.future);
+        await tester.pumpWidget(_app(
+          server,
+          home: const _OwnerReadyHost(),
+          snapshots: stored([herPost()]),
+        ));
+        await tester.pump();
+        await tester.pump();
+        expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+            findsOneWidget);
+        for (final button in [like, dm, more]) {
+          expect(button, findsOneWidget);
+        }
+        return (server, answer);
+      }
+
+      /// 現在的焦點在不在 [button] 裡面。
+      bool focusInside(WidgetTester tester, Finder button) {
+        final focused = FocusManager.instance.primaryFocus?.context;
+        if (focused == null) return false;
+        final target = tester.element(button);
+        var inside = identical(focused, target);
+        if (!inside) {
+          focused.visitAncestorElements((element) {
+            inside = identical(element, target);
+            return !inside;
+          });
+        }
+        return inside;
+      }
+
+      /// [button] 裡面那一顆真的按鈕的焦點。
+      FocusNode innerFocus(WidgetTester tester, Finder button) =>
+          Focus.of(tester.element(
+              find.descendant(of: button, matching: find.byType(Icon)).first));
+
+      void expectNothingSent(_FakeServer server) {
+        expect(likeCalls(server), 0, reason: '沒有送出按讚');
+        expect(server.trialCalls, 0, reason: '沒有走私訊的流程');
+        expect(find.textContaining('chat:'), findsNothing, reason: '沒有進私訊');
+        expect(
+            find.byKey(const ValueKey('circle-moderation-menu')), findsNothing,
+            reason: '沒有打開「⋯」');
+      }
+
+      testWidgets(
+          '鍵盤（網頁版）：一路按 Tab 移不進去，直接要焦點也要不到，按 Enter、空白鍵不送出、不開選單；換成新的一頁之後照常',
+          (tester) async {
+        final (server, answer) = await showSnapshot(tester);
+
+        // 主審建議的兩層各自都要在：裡面那一顆真的按鈕沒有動作，整個子樹也排除在焦點之外（任一層就擋得住鍵盤）。
+        expect(tester.widget<InkWell>(like).onTap, isNull);
+        expect(tester.widget<InkWell>(dm).onTap, isNull);
+        expect(
+          tester
+              .widget<IconButton>(
+                  find.descendant(of: more, matching: find.byType(IconButton)))
+              .onPressed,
+          isNull,
+        );
+        for (final button in [like, dm, more]) {
+          expect(
+            innerFocus(tester, button)
+                .ancestors
+                .any((node) => !node.descendantsAreFocusable),
+            isTrue,
+          );
+        }
+
+        for (var i = 0; i < 40; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          for (final button in [like, dm, more]) {
+            expect(focusInside(tester, button), isFalse,
+                reason: '第 ${i + 1} 次 Tab');
+          }
+        }
+        for (final button in [like, dm, more]) {
+          final node = innerFocus(tester, button);
+          node.requestFocus();
+          await tester.pump();
+          expect(node.hasFocus, isFalse);
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.sendKeyEvent(LogicalKeyboardKey.space);
+          await tester.pump();
+        }
+        expectNothingSent(server);
+
+        // 對照：3 秒內新的一頁回來、整頁換掉之後不再停用。同樣按 Tab 移得到這三顆，按 Enter 就送出按讚。
+        answer.complete(_ok(fresh([herPost()])));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+            findsNothing);
+        final reached = <Finder>{};
+        for (var i = 0; i < 40; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          for (final button in [like, dm, more]) {
+            if (focusInside(tester, button)) reached.add(button);
+          }
+        }
+        expect(reached, {like, dm, more});
+        innerFocus(tester, like).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(likeCalls(server), 1);
+      });
+
+      testWidgets('螢幕閱讀器：每一顆只有停用的那一個節點，點了只跳提示，不送出、不開選單', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final (server, answer) = await showSnapshot(tester);
+
+        for (final (button, label) in [
+          (like, '讚，41 個'),
+          (dm, '私訊她'),
+          (more, '更多'),
+        ]) {
+          expect(find.semantics.byLabel(label), findsOne,
+              reason: '裡面那一顆真的按鈕不在語意樹上');
+          final node = tester.getSemantics(button);
+          final data = node.getSemanticsData();
+          expect(data.label, label);
+          expect(data.hint, '正在更新，暫時不能按');
+          expect(data.hasAction(SemanticsAction.tap), isTrue);
+
+          // 上一顆的提示先拿掉（不讓時間往前走：正式開啟還在等，一直是「更新中」）。
+          ScaffoldMessenger.of(tester.element(button)).removeCurrentSnackBar();
+          await tester.pump();
+          node.owner!.performAction(node.id, SemanticsAction.tap);
+          await tester.pump();
+          expect(find.text(PracticeCircleFeedScreen.lockedUpdatingText),
+              findsOneWidget,
+              reason: label);
+        }
+        expectNothingSent(server);
+
+        answer.complete(_ok(fresh([herPost()])));
+        await _settle(tester);
+        semantics.dispose();
+      });
     });
 
     testWidgets('新的一頁裡沒有的舊貼文：先留著、按鈕停用，點了說要點「有新動態」', (tester) async {

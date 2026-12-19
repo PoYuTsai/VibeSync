@@ -120,9 +120,6 @@ class _PracticeCircleFeedScreenState
   /// 這個畫面的路由：補查時間到了，被別的畫面蓋住（例如點進了串詳情）就不讀。
   ModalRoute<Object?>? _route;
 
-  /// 首頁列表的捲動（載入優化 PR-10b）：點了「有新動態」、更新失敗後重試成功，換成新的一頁時捲回最上面。
-  final ScrollController _homeScroll = ScrollController();
-
   @override
   void initState() {
     super.initState();
@@ -142,7 +139,6 @@ class _PracticeCircleFeedScreenState
   void dispose() {
     _lifecycle.dispose();
     _autoRefresh.dispose();
-    _homeScroll.dispose();
     super.dispose();
   }
 
@@ -194,8 +190,11 @@ class _PracticeCircleFeedScreenState
     if (home.valueOrNull?.snapshotPhase == null) _jumpHomeToTop();
   }
 
+  /// 首頁列表捲回最上面（載入優化 PR-10b：點了「有新動態」、更新失敗後重試成功，換成新的一頁時）。首頁列表用的是這個
+  /// 路由的主要捲動控制器（[PrimaryScrollController]，同 main）：iPhone 點狀態列回頂捲的也是它（#238 主審第 1 輪 P2）。
   void _jumpHomeToTop() {
-    if (_homeScroll.hasClients) _homeScroll.jumpTo(0);
+    final controller = PrimaryScrollController.maybeOf(context);
+    if (controller != null && controller.hasClients) controller.jumpTo(0);
   }
 
   /// 點到先停用的按鈕（PR-10b）：跳一行提示，照現在走到哪一步說。
@@ -416,9 +415,8 @@ class _PracticeCircleFeedScreenState
                               state: visible,
                               moderation: moderation,
                               now: now,
-                              scrollController: query == kCircleHomeFeedQuery
-                                  ? _homeScroll
-                                  : null,
+                              primary:
+                                  query == kCircleHomeFeedQuery ? true : null,
                               dmProfileIds:
                                   ref.watch(practiceCircleDmProfileIdsProvider),
                               onRetry: () => _refresh(notifier),
@@ -716,15 +714,17 @@ class _CircleFeedBody extends StatelessWidget {
     required this.onOpenAuthor,
     required this.onDm,
     this.onMore,
-    this.scrollController,
+    this.primary,
     required this.onLockedAction,
   });
 
   final CircleFeedQuery query;
   final AsyncValue<CircleFeedState> feed;
 
-  /// 首頁列表的捲動（PR-10b：換成新的一頁時捲回最上面）；其他查詢是 null。
-  final ScrollController? scrollController;
+  /// 首頁列表是 true：不分平台都用這個路由的主要捲動控制器（[PrimaryScrollController]）。PR-10b 換成新的一頁時捲回
+  /// 最上面捲的是它；iPhone 點狀態列回頂也是捲它，同 main（#238 主審第 1 輪 P2：PR-10b 原本給首頁自己的控制器，點
+  /// 狀態列就捲不到）。其他查詢是 null，照 main 的預設（手機上一樣用它）。
+  final bool? primary;
 
   /// 點到先停用的按鈕（PR-10b）：跳一行提示。
   final void Function(CircleFeedSnapshotPhase? phase) onLockedAction;
@@ -816,7 +816,7 @@ class _CircleFeedBody extends StatelessWidget {
       key: PageStorageKey<String>(
         'circle-list-${query.tab.wireName}-${query.topic ?? 'all'}',
       ),
-      controller: scrollController,
+      primary: primary,
       // 下拉重整需要永遠可捲動，否則貼文不滿一屏時拉不動。
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 32),

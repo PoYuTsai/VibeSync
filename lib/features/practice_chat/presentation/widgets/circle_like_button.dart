@@ -23,6 +23,7 @@ class CircleLikeButton extends ConsumerWidget {
     this.iconSize = 18,
     this.verticalPadding = 6,
     required this.color,
+    this.enabled = true,
   });
 
   final String targetKey;
@@ -45,6 +46,10 @@ class CircleLikeButton extends ConsumerWidget {
   /// 沒按讚時的愛心與數字顏色；按過讚時愛心用品牌橘（DESIGN.md §1：橘色是動作與焦點）。
   final Color color;
 
+  /// false＝按了不送出（「她們的動態」載入優化 PR-10b 先停用時，#238 主審第 1 輪 P1）：沒有點擊動作，鍵盤也移不進去，
+  /// 樣子不變（淡掉與提示由外面那一層做）。
+  final bool enabled;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final likes = ref.watch(practiceCircleLikesProvider);
@@ -57,16 +62,17 @@ class CircleLikeButton extends ConsumerWidget {
       readAt: readAt,
     );
     final heartColor = liked ? AppColors.ctaStart : color;
+    final VoidCallback? toggle = enabled ? () => _toggle(context, ref) : null;
     return Semantics(
       button: true,
       toggled: liked,
       label: '讚，$count 個',
-      onTapHint: liked ? '收回讚' : '按讚',
+      onTapHint: toggle == null ? null : (liked ? '收回讚' : '按讚'),
       excludeSemantics: true,
-      onTap: () => _toggle(context, ref),
+      onTap: toggle,
       child: InkWell(
         key: ValueKey('circle-like-$targetKey'),
-        onTap: () => _toggle(context, ref),
+        onTap: toggle,
         borderRadius: BorderRadius.circular(999),
         child: Padding(
           padding: EdgeInsets.symmetric(
