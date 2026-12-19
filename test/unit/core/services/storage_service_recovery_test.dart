@@ -17,6 +17,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_circl
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 
+import '../../../helpers/captured_debug_print.dart';
 import '../../../helpers/controllable_hive_files.dart';
 import '../../../helpers/controllable_prefs.dart';
 
@@ -589,8 +590,9 @@ void main() {
       expect(store.clearPending, isFalse);
     });
 
-    test('讀「下次開得了先整盒清」那一筆一直不回來（SharedPreferences 卡住）：最多等 1 秒就往下開，當作沒有、不清（同 main；#236 主審第 1 輪 P1）', () async {
+    test('讀「下次開得了先整盒清」那一筆一直不回來（SharedPreferences 卡住）：最多等 1 秒就往下開；不知道有沒有，當作有、照樣整盒清，記一行（#236 主審第 2 輪開開關之前第 1 項，Bruce 2026-12-19 選定）', () async {
       await storeSnapshotOnDisk('user-a');
+      final logs = captureDebugPrint();
       StorageService.practiceCircleFeedSnapshotPrefs =
           () => Completer<SharedPreferences>().future;
       final elapsed = Stopwatch()..start();
@@ -610,8 +612,102 @@ void main() {
       );
       final store = StorageService.practiceCircleFeedSnapshots;
       expect(store, isA<HivePracticeCircleFeedSnapshotStore>());
-      expect(store.read(owner: 'user-a', now: DateTime.now()), isNotNull,
-          reason: '讀不到那一筆：照 main，不清');
+      expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
+          reason: '當作有：清掉之前讀不到，A 再登入也看不到之前那一份');
+      await _waitFor(() => !store.clearPending);
+      expect(store.clearPending, isFalse);
+      expect(File(Hive.box(name).path!).lengthSync(), 0, reason: '整盒清');
+      expect(
+          logs.where((line) => line.contains('clearing anyway')), hasLength(1));
+    });
+
+    for (final noted in [true, false]) {
+      test('讀那一筆時 SharedPreferences 第一次載入丟錯（手機上${noted ? '有' : '沒有'}那一筆）：當作有、照樣整盒清，記一行；清完再載一次，${noted ? '拿掉那一筆' : '沒有那一筆就不寫'}（#236 主審第 2 輪開開關之前第 1 項）', () async {
+        const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+        await storeSnapshotOnDisk('user-a');
+        final logs = captureDebugPrint();
+        final prefs = ControllablePrefs({if (noted) key: true});
+        var loads = 0;
+        StorageService.practiceCircleFeedSnapshotPrefs = () async {
+          loads++;
+          if (loads == 1) throw StateError('injected first load failure');
+          return prefs;
+        };
+        await StorageService.openPracticeCircleFeedSnapshotBox(
+          HiveAesCipher(keyA),
+        ).timeout(const Duration(seconds: 5));
+        final store = StorageService.practiceCircleFeedSnapshots;
+        expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
+            reason: '當作有：清掉之前讀不到');
+        await _waitFor(() => !store.clearPending && loads == 2);
+        await pumpEventQueue();
+        expect(File(Hive.box(name).path!).lengthSync(), 0, reason: '整盒清');
+        expect(prefs.persisted.containsKey(key), isFalse);
+        expect(prefs.removes[key], noted ? 1 : isNull,
+            reason: noted ? '清完才拿掉那一筆' : '沒有那一筆：不多寫一次');
+        expect(logs.where((line) => line.contains('clearing anyway')),
+            hasLength(1));
+      });
+    }
+
+    test('那一筆不是 true（型別不對，例如存成字串）：當作有、照樣整盒清，記一行；清完拿掉它（#236 主審第 2 輪開開關之前第 1 項）', () async {
+      const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+      await storeSnapshotOnDisk('user-a');
+      final logs = captureDebugPrint();
+      final prefs = ControllablePrefs({key: 'true'});
+      StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      ).timeout(const Duration(seconds: 5));
+      final store = StorageService.practiceCircleFeedSnapshots;
+      expect(store.read(owner: 'user-a', now: DateTime.now()), isNull);
+      await _waitFor(() => !prefs.persisted.containsKey(key));
+      expect(prefs.persisted.containsKey(key), isFalse, reason: '清完拿掉它');
+      expect(File(Hive.box(name).path!).lengthSync(), 0, reason: '整盒清');
+      expect(
+          logs.where((line) => line.contains('clearing anyway')), hasLength(1));
+    });
+
+    test('整盒清完、拿掉那一筆回 false（Android 寫不進去）：記一行，整盒清照樣確認；那一筆還在手機上，下次開 App 再整盒清一次，只少了快照（#236 主審第 2 輪開開關之前第 2 項，Bruce 2026-12-19 選定）', () async {
+      const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+      await storeSnapshotOnDisk('user-a');
+      final logs = captureDebugPrint();
+      final prefs = ControllablePrefs({key: true})..rejectingKeys.add(key);
+      StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      ).timeout(const Duration(seconds: 5));
+      final store = StorageService.practiceCircleFeedSnapshots;
+      await _waitFor(
+        () => logs.any((line) => line.contains('note not removed')),
+      );
+      expect(prefs.removes[key], 1);
+      expect(
+          logs.where((line) => line.contains('note not removed')), hasLength(1),
+          reason: '回 false 記一行');
+      expect(prefs.persisted[key], isTrue, reason: '還在手機上');
+      expect(store.clearPending, isFalse, reason: '整盒清照樣確認');
+      expect(File(Hive.box(name).path!).lengthSync(), 0);
+
+      // 之後照常存、照常讀：B 登入，存了自己的那一份。
+      await store.write(_feedSnapshot('user-b'));
+      expect(store.read(owner: 'user-b', now: DateTime.now()), isNotNull);
+      await Hive.box(name).close();
+
+      // 下次開 App：那一筆還在，再整盒清一次（B 存的那一份也清掉）；這次拿得掉。
+      final next = prefs.nextLaunch();
+      StorageService.practiceCircleFeedSnapshotPrefs = () async => next;
+      StorageService.practiceCircleFeedSnapshots = null;
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      ).timeout(const Duration(seconds: 5));
+      final again = StorageService.practiceCircleFeedSnapshots;
+      expect(again.read(owner: 'user-b', now: DateTime.now()), isNull,
+          reason: '再整盒清一次：只少了快照，不會讀到別人的');
+      await _waitFor(() => !next.persisted.containsKey(key));
+      expect(next.persisted.containsKey(key), isFalse);
+      expect(again.clearPending, isFalse);
+      expect(File(Hive.box(name).path!).lengthSync(), 0);
     });
 
     test('拿掉那一筆一直不回來（SharedPreferences 卡住）：整盒清照樣做完並確認，之後的清除、存、讀都不等它（#236 主審第 1 輪 P1）', () async {

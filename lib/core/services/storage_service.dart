@@ -218,17 +218,25 @@ class StorageService {
   /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時清不到盒子，在 SharedPreferences 記一筆「下次開得了
   /// 先整盒清」就算清掉（[clearPracticeRoomState] 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次
   /// 誰都讀不到；下次開 App 開得了盒子，先整盒清再用（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）。
-  /// 那一筆不記在 settings（#236 主審第 1 輪 P1）：記、拿掉都不占 settings 的寫入鎖，刪帳號與啟動時補做的刪帳號清理
-  /// 不用等它；記不進去、等不到也算清掉（同 main）。
+  /// 那一筆不記在 settings（#236 主審第 1 輪 P1）：記、拿掉都不占 settings 的寫入鎖，刪帳號清 settings、usage 不用等
+  /// 它；記不進去、等不到、回 false 也算清掉（同 main）。Android 例外（#236 主審第 2 輪 P1，Eric 接受為已知風險，
+  /// Android 上線之前要修）：SharedPreferences 的寫入在 Android 排同一條原生佇列，這一筆寫進手機卡住時，刪帳號的
+  /// 重放標記（`AccountDeletionCleanup`）與鍵盤隱私清理的寫入排在後面，也跟著等。
   ///
   /// 開好盒子時（#234 主審第 2 輪開開關之前第 1、2 項）：
   /// - 查一次檔案大小（[HivePracticeCircleFeedSnapshotStore.checkEmptyFile]，不排在快照那一列裡，#236 主審第 1 輪
   ///   P2-2）：從來沒寫過的盒子記下「確定是空的」，刪帳號時不截檔，也不用等新的查詢。
-  /// - SharedPreferences 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]）：整盒清（清掉之前
-  ///   讀不到），確認清掉才拿掉那一筆。清不掉就留著，這一次之後的讀、寫、清照樣再試，下次開 App 也再清。讀那一筆最多
-  ///   等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]，讀不到、等不到都算沒有（同 main：不清）；接下來的啟動步驟
-  ///   本來就要等同一份 SharedPreferences 載入（[initialize] 的 `PartnerMigrationService`），不會多等。拿掉那一筆在
-  ///   背景做，誰都不等它。
+  /// - SharedPreferences 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]），或讀不出來：整盒清
+  ///   （清掉之前讀不到），確認清掉才拿掉那一筆。讀那一筆最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；
+  ///   等不到、載入丟錯、型別不對都不知道有沒有，當作有、照樣整盒清，那一次開 App 沒有快照可畫（#236 主審第 2 輪開開關
+  ///   之前第 1 項，Bruce 2026-12-19 選定）。接下來的啟動步驟本來就要等同一份 SharedPreferences 載入（[initialize] 的
+  ///   `PartnerMigrationService`），不會多等。
+  /// - 整盒清排在快照那一列裡，要等開盒那一次查檔案大小（最多 [kPracticeCircleFeedSnapshotFileCheckWait]）：這段期間
+  ///   登出、換帳號的清除排在它後面，最多間接等到那個上限（#236 主審第 2 輪殘餘風險）。清不掉就留著那一筆，這一次之後的
+  ///   讀、寫、清照樣再試，下次開 App 也再清。
+  /// - 拿掉那一筆在背景做，App 的步驟不等它（Android 例外同上）。拿掉失敗、回 false 只記一行：那一筆還在手機上，下次
+  ///   開 App 再整盒清一次（#236 主審第 2 輪開開關之前第 2 項，Bruce 2026-12-19 選定；一直拿不掉就每次開 App 都清，
+  ///   只少了快照，不會讀到別人的）。
   @visibleForTesting
   static Future<void> openPracticeCircleFeedSnapshotBox(
     HiveAesCipher cipher, {
@@ -252,11 +260,17 @@ class StorageService {
     final store = practiceCircleFeedSnapshots;
     if (store is! HivePracticeCircleFeedSnapshotStore) return;
     unawaited(practiceCircleFeedSnapshotQuietly(store.checkEmptyFile));
-    if (!await _practiceCircleFeedSnapshotClearOnOpenRecorded()) return;
+    if (!await _practiceCircleFeedSnapshotClearOnOpenNeeded()) return;
     unawaited(practiceCircleFeedSnapshotQuietly(() async {
       await store.wipe();
+      const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
       final prefs = await practiceCircleFeedSnapshotPrefs();
-      await prefs.remove(kPracticeCircleFeedSnapshotClearOnOpenKey);
+      if (!prefs.containsKey(key)) return;
+      if (!await prefs.remove(key)) {
+        throw StateError(
+          'clear-on-open note not removed, clearing again next launch',
+        );
+      }
     }));
   }
 
@@ -266,27 +280,43 @@ class StorageService {
   static Future<SharedPreferences> Function() practiceCircleFeedSnapshotPrefs =
       SharedPreferences.getInstance;
 
-  /// SharedPreferences 裡有沒有「下次開得了快照的盒子先整盒清」那一筆。最多等
-  /// [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；讀不到、等不到都算沒有。
-  static Future<bool> _practiceCircleFeedSnapshotClearOnOpenRecorded() async {
+  /// 開好快照的盒子時要不要先整盒清：SharedPreferences 裡確定沒有「下次開得了先整盒清」那一筆才不清。讀不出來也清
+  /// （#236 主審第 2 輪開開關之前第 1 項，Bruce 2026-12-19 選定）：等了 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]
+  /// 還沒載好、載入丟錯，或那一筆不是 `true`（型別不對，這一版只記 `true`），都不知道有沒有，當作有，記一行。
+  static Future<bool> _practiceCircleFeedSnapshotClearOnOpenNeeded() async {
+    final Object? note;
     try {
       final prefs = await practiceCircleFeedSnapshotPrefs()
           .timeout(kPracticeCircleFeedSnapshotClearOnOpenNoteWait);
-      return prefs.getBool(kPracticeCircleFeedSnapshotClearOnOpenKey) == true;
+      note = prefs.get(kPracticeCircleFeedSnapshotClearOnOpenKey);
     } catch (error) {
-      debugPrint('Practice circle feed snapshot: clear-on-open check: $error');
-      return false;
+      debugPrint(
+        'Practice circle feed snapshot: clear-on-open check failed, clearing '
+        'anyway: $error',
+      );
+      return true;
     }
+    if (note == null) return false;
+    if (note != true) {
+      debugPrint(
+        'Practice circle feed snapshot: clear-on-open note is not true '
+        '(${note.runtimeType}), clearing anyway',
+      );
+    }
+    return true;
   }
 
   /// 快照的盒子這一次開不了、又有清除時（[UnavailablePracticeCircleFeedSnapshotStore]）：在 SharedPreferences 記一筆
-  /// 「下次開得了先整盒清」。已經記了就不重寫。等待上限與失敗由那個存取處理：最多等
-  /// [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]，記不進去、等不到只記一行，照樣算清掉（#236 主審第 1 輪 P1）。
+  /// 「下次開得了先整盒清」。已經記了就不重寫；型別不對的蓋掉。等待上限與失敗由那個存取處理：最多等
+  /// [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]，記不進去、等不到、回 false（只有 Android 會）只記一行，照樣
+  /// 算清掉（#236 主審第 1 輪 P1、第 2 輪開開關之前第 2 項）。
   static Future<void> _recordPracticeCircleFeedSnapshotClearOnOpen() async {
     const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
     final prefs = await practiceCircleFeedSnapshotPrefs();
-    if (prefs.getBool(key) == true) return;
-    await prefs.setBool(key, true);
+    if (prefs.get(key) == true) return;
+    if (!await prefs.setBool(key, true)) {
+      throw StateError('clear-on-open note not saved');
+    }
   }
 
   /// 開 settings box（[initialize] 用的就是這個）。壞掉刪掉重建時，練習室資料的主人紀錄跟著不見了：記成「不知道

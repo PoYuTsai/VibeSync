@@ -23,7 +23,10 @@ import 'practice_circle_feed_snapshot_file.dart';
 //   （[UnavailablePracticeCircleFeedSnapshotStore]），照樣啟動（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）。
 //   這一次有清除（登出、換帳號、刪帳號）時在 SharedPreferences 記一筆，下次開得了盒子先整盒清（#234 主審第 2 輪
 //   開開關之前第 3 項，Bruce 2026-12-19 選定）。不記在 settings：不跟 settings 搶寫入鎖、不占 settings 的空間；
-//   記不進去、等不到也照樣算清掉，同 main（#236 主審第 1 輪 P1，Bruce 2026-12-19 選定）。
+//   記不進去、等不到、回 false 也照樣算清掉，同 main（#236 主審第 1 輪 P1、第 2 輪開開關之前第 2 項，Bruce
+//   2026-12-19 選定）。下次開 App 讀不出那一筆，當作有、照樣整盒清（#236 主審第 2 輪開開關之前第 1 項）。Android
+//   的 SharedPreferences 寫入排同一條原生佇列，這一筆卡住會連帶卡住刪帳號、鍵盤隱私清理的寫入（#236 主審第 2 輪
+//   P1，Eric 接受為已知風險，Android 上線之前要修）。
 // - 只存 App 認得、畫得出來的欄位（[CirclePost.toJson]）：不存權杖、未讀數、私訊、你的分支與草稿；圖片只存
 //   網址，圖照舊交給圖片快取。
 // - 一台手機只留一份，記著是哪個帳號存的。讀的時候帳號不同、過期、手機時鐘往回調到存的時間之前、格式不對，
@@ -67,13 +70,19 @@ const Duration kPracticeCircleFeedSnapshotFileCheckWait = Duration(seconds: 1);
 ///
 /// 存在 SharedPreferences，不在 Hive（#236 主審第 1 輪 P1、P2 第 1 項，Bruce 2026-12-19 選定；同刪帳號的重放標記
 /// `AccountDeletionCleanup`）：記、拿掉這一筆不占 settings 的寫入鎖與空間，刪帳號清 settings、usage 不用等它；登出、
-/// 刪帳號清 Hive 也不會把它清掉。記不進去、等不到（最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]）只記
-/// 一行，那一次清除照樣算確認（同 main）。
+/// 刪帳號清 Hive 也不會把它清掉。記不進去、等不到（最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]）、回
+/// false 只記一行，那一次清除照樣算確認（同 main）。開盒時讀不出來當作有；拿掉回 false 只記一行，下次開 App 再清
+/// （#236 主審第 2 輪開開關之前第 1、2 項，Bruce 2026-12-19 選定）。
+///
+/// Android 例外（#236 主審第 2 輪 P1，Eric 接受為已知風險，Android 上線之前要修）：SharedPreferences 的寫入在
+/// Android 排同一條原生佇列，每一筆同步寫檔；這一筆寫進手機卡住時，Dart 這邊的等待上限取消不了它，排在後面的刪帳號
+/// 重放標記與鍵盤隱私清理的寫入也跟著等。iOS（UserDefaults）、網頁版（localStorage）沒有這條佇列。
 const String kPracticeCircleFeedSnapshotClearOnOpenKey =
     'practice_circle_feed_snapshot_clear_on_open_v1';
 
 /// 記、讀 [kPracticeCircleFeedSnapshotClearOnOpenKey] 那一筆最多等多久（#236 主審第 1 輪 P1，Bruce 2026-12-19 選定）：
-/// 等不到就當作沒記進去（記的時候）、沒有那一筆（開盒讀的時候），都照 main 的做法往下走。
+/// 記的時候等不到就當作沒記進去，照 main 的做法往下走；開盒讀的時候等不到就當作有，照樣整盒清（#236 主審第 2 輪開開關
+/// 之前第 1 項，Bruce 2026-12-19 選定）。
 const Duration kPracticeCircleFeedSnapshotClearOnOpenNoteWait =
     Duration(seconds: 1);
 
@@ -195,7 +204,8 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
 ///   第 1 輪 P1-2）：開關沒開過的手機，刪帳號不多一次整盒清除。不確定（查不到、等不到）就照樣整盒清（第 2 輪開開關
 ///   之前第 1、2 項）。
 /// - 這一次開 App 看不到盒子時（[UnavailablePracticeCircleFeedSnapshotStore]），清除記到下次開得了盒子再清
-///   （[recordClearForNextOpen]）；記不進去、等不到也照樣算確認（#236 主審第 1 輪 P1）。
+///   （[recordClearForNextOpen]）；記不進去、等不到、回 false 也照樣算確認（#236 主審第 1 輪 P1、第 2 輪開開關之前
+///   第 2 項）。
 abstract class PracticeCircleFeedSnapshotStore {
   int _generation = 0;
   int _holds = 0;
@@ -330,7 +340,7 @@ abstract class PracticeCircleFeedSnapshotStore {
 
   /// 這一次開 App 看不到盒子時，把清除記到下次開得了盒子再清（[UnavailablePracticeCircleFeedSnapshotStore]；#234 主審
   /// 第 2 輪開開關之前第 3 項）。看得到盒子的版本回 null（沒有要記的）。在列裡、確認清掉之前呼叫；回傳的那一個不丟錯、
-  /// 有等待上限（記不進去、等不到照樣算確認，#236 主審第 1 輪 P1）。
+  /// 有等待上限（記不進去、等不到、回 false 照樣算確認，#236 主審第 1 輪 P1、第 2 輪開開關之前第 2 項）。
   @protected
   Future<void>? recordClearForNextOpen() => null;
 
@@ -468,7 +478,8 @@ class InMemoryPracticeCircleFeedSnapshotStore
 /// 這一次開 App 快照的盒子用不了（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）：開不了（重試、刪掉重建都失敗），
 /// 或過了 [kPracticeCircleFeedSnapshotOpenWait] 還沒開好。什麼都不存、讀不到；清除與刪帳號的整盒清除這一次清不到
 /// 盒子，記下「下次開得了先整盒清」（[recordClearForNextOpen]，記在 SharedPreferences）就算確認：登出、換帳號不會
-/// 因為開不了盒子，讓練習室一直清理失敗。記不進去、等不到也算確認（#236 主審第 1 輪 P1，同 main）。
+/// 因為開不了盒子，讓練習室一直清理失敗。記不進去、等不到、回 false 也算確認（#236 主審第 1 輪 P1、第 2 輪開開關之前
+/// 第 2 項，同 main）。
 ///
 /// 這一次開 App 誰都讀不到那個盒子。手機上萬一還留著之前的那一份：這一次有清除、記進去了，下次開得了盒子先整盒清，
 /// 清掉之前讀不到（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定：同一個帳號 24 小時內再登入，也不會讀到
@@ -484,8 +495,8 @@ class UnavailablePracticeCircleFeedSnapshotStore
 
   final Future<void> Function()? _recordClearForNextOpen;
 
-  /// 最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；記不進去、等不到只記一行，不丟錯：那一次清除照樣算
-  /// 確認（#236 主審第 1 輪 P1，Bruce 2026-12-19 選定，同 main）。
+  /// 最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；記不進去、等不到、回 false 只記一行，不丟錯：那一次清除
+  /// 照樣算確認（#236 主審第 1 輪 P1、第 2 輪開開關之前第 2 項，Bruce 2026-12-19 選定，同 main）。
   @override
   Future<void>? recordClearForNextOpen() {
     final record = _recordClearForNextOpen;
