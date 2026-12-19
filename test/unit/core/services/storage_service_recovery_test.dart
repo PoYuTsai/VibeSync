@@ -735,5 +735,127 @@ void main() {
           .timeout(const Duration(seconds: 1));
       expect(store.read(owner: 'user-a', now: DateTime.now()), isNotNull);
     });
+
+    group('靜音之後（clearAfterMute，PR-10b 之二，Bruce 2026-12-19 選定「背景清快照＋記『下次先清』」）',
+        () {
+      const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+
+      /// 開一次 App：SharedPreferences 用 [prefs]，快照的盒子在 [files] 的檔案層裡開（之後的寫檔都受控）。
+      Future<PracticeCircleFeedSnapshotStore> launch(
+        ControllablePrefs prefs, {
+        HiveFileControl? files,
+      }) async {
+        StorageService.practiceCircleFeedSnapshots = null;
+        StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+        Future<void> open() => StorageService.openPracticeCircleFeedSnapshotBox(
+              HiveAesCipher(keyA),
+            );
+        await (files == null ? open() : files.run(open));
+        return StorageService.practiceCircleFeedSnapshots;
+      }
+
+      test(
+          '手機上有那一份，這一次的清除寫不進去（連待清除標記也寫不進去），App 就被收掉：SharedPreferences 記了一筆，下次開 App 先整盒清，不畫靜音之前那一份；清掉才拿掉那一筆',
+          () async {
+        await storeSnapshotOnDisk('user-a');
+        final prefs = ControllablePrefs();
+        final files = HiveFileControl();
+        final store = await launch(prefs, files: files);
+        expect(store, isA<HivePracticeCircleFeedSnapshotStore>());
+        expect(store.read(owner: 'user-a', now: DateTime.now()), isNotNull);
+
+        files.failWrites = 1000;
+        store.clearAfterMute();
+        expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
+            reason: '這一次一靜音就讀不到');
+        await _waitFor(() => prefs.persisted[key] == true && files.writes > 0);
+        await pumpEventQueue();
+        expect(prefs.persisted[key], isTrue);
+        final box = Hive.box(name);
+        expect(box.containsKey(kPracticeCircleFeedSnapshotKey), isTrue,
+            reason: '清除寫不進去：靜音之前那一份還在檔案裡');
+        expect(box.containsKey(kPracticeCircleFeedSnapshotPendingClearKey),
+            isFalse,
+            reason: '待清除標記也寫不進去');
+        await box.close();
+
+        // 下次開 App。
+        final next = prefs.nextLaunch();
+        final reopened = await launch(next);
+        expect(reopened.read(owner: 'user-a', now: DateTime.now()), isNull,
+            reason: '同一個帳號、還在 24 小時內，也不畫靜音之前那一份');
+        await _waitFor(() => !next.persisted.containsKey(key));
+        expect(next.persisted.containsKey(key), isFalse, reason: '清掉才拿掉那一筆');
+        expect(Hive.box(name).isEmpty, isTrue);
+        expect(File(Hive.box(name).path!).lengthSync(), 0);
+        expect(reopened.clearPending, isFalse);
+      });
+
+      test(
+          '清除排在卡住的寫檔後面（#233 主審第 2 輪的第 2 個問題）：一靜音就讀不到，那一筆照樣馬上記進手機，不等那一列；寫檔回來之後清掉並確認',
+          () async {
+        final prefs = ControllablePrefs();
+        final files = HiveFileControl();
+        final store = await launch(prefs, files: files);
+        await store.write(_feedSnapshot('user-a'));
+        final held = files.holdNextWrite();
+        addTearDown(held.release);
+        final writing = store.write(_feedSnapshot('user-a'));
+        await held.reached;
+
+        store.clearAfterMute();
+        expect(store.read(owner: 'user-a', now: DateTime.now()), isNull);
+        await _waitFor(() => prefs.persisted[key] == true);
+        expect(prefs.persisted[key], isTrue, reason: '不等卡住的寫檔');
+        expect(
+          Hive.box(name)
+              .containsKey(kPracticeCircleFeedSnapshotPendingClearKey),
+          isFalse,
+          reason: '清除還排在卡住的寫檔後面',
+        );
+
+        held.release();
+        await writing;
+        await _waitFor(() => !store.clearPending);
+        expect(store.clearPending, isFalse);
+        expect(Hive.box(name).containsKey(kPracticeCircleFeedSnapshotKey),
+            isFalse);
+      });
+
+      test(
+          '還剩的風險（Bruce 2026-12-18 接受）：那一筆也記不進去（回 false）、清除也寫不進去，App 就被收掉：下次開 App 讀得到靜音之前那一份',
+          () async {
+        await storeSnapshotOnDisk('user-a');
+        final prefs = ControllablePrefs()..rejectingKeys.add(key);
+        final files = HiveFileControl();
+        final store = await launch(prefs, files: files);
+        files.failWrites = 1000;
+        store.clearAfterMute();
+        expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
+            reason: '這一次照樣讀不到');
+        await _waitFor(() => prefs.writes[key] == 1 && files.writes > 0);
+        await pumpEventQueue();
+        expect(prefs.persisted.containsKey(key), isFalse);
+        await Hive.box(name).close();
+
+        final reopened = await launch(prefs.nextLaunch());
+        expect(reopened.read(owner: 'user-a', now: DateTime.now()), isNotNull,
+            reason: '手機儲存完全寫不進去，又在清成功之前被收掉');
+      });
+
+      test('開關沒開過（盒子從來沒寫過）：靜音不寫檔、不記那一筆（同 main，下次開 App 也不多一次整盒清）', () async {
+        final prefs = ControllablePrefs();
+        final files = HiveFileControl();
+        final store = await launch(prefs, files: files);
+        store.clearAfterMute();
+        await _waitFor(() => !store.clearPending);
+        await pumpEventQueue();
+        expect(store.clearPending, isFalse);
+        expect(files.writes, 0);
+        expect(files.truncates, 0);
+        expect(prefs.writes, isEmpty);
+        expect(prefs.removes, isEmpty);
+      });
+    });
   });
 }

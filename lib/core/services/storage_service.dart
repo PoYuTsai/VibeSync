@@ -226,7 +226,8 @@ class StorageService {
   /// 開好盒子時（#234 主審第 2 輪開開關之前第 1、2 項）：
   /// - 查一次檔案大小（[HivePracticeCircleFeedSnapshotStore.checkEmptyFile]，不排在快照那一列裡，#236 主審第 1 輪
   ///   P2-2）：從來沒寫過的盒子記下「確定是空的」，刪帳號時不截檔，也不用等新的查詢。
-  /// - SharedPreferences 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]），或讀不出來：整盒清
+  /// - SharedPreferences 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]；上一次盒子開不了又有
+  ///   清除，或上一次靜音成功時手機上有那一份，PR-10b 之二），或讀不出來：整盒清
   ///   （清掉之前讀不到），確認清掉才拿掉那一筆。讀那一筆最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；
   ///   等不到、載入丟錯、型別不對都不知道有沒有，當作有、照樣整盒清，那一次開 App 沒有快照可畫（#236 主審第 2 輪開開關
   ///   之前第 1 項，Bruce 2026-12-19 選定）。接下來的啟動步驟本來就要等同一份 SharedPreferences 載入（[initialize] 的
@@ -311,6 +312,9 @@ class StorageService {
   /// 「下次開得了先整盒清」。已經記了就不重寫；型別不對的蓋掉。等待上限與失敗由那個存取處理：最多等
   /// [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]，記不進去、等不到、回 false（只有 Android 會）只記一行，照樣
   /// 算清掉（#236 主審第 1 輪 P1、第 2 輪開開關之前第 2 項）。
+  ///
+  /// 盒子開得了的時候，靜音成功、手機上有那一份也記這一筆（PR-10b 之二，
+  /// [PracticeCircleFeedSnapshotStore.clearAfterMute]）：等待上限與失敗一樣，記不進去只記一行，清除照樣在快照那一列裡做。
   static Future<void> _recordPracticeCircleFeedSnapshotClearOnOpen() async {
     const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
     final prefs = await practiceCircleFeedSnapshotPrefs();
@@ -410,10 +414,13 @@ class StorageService {
 
   /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份，存在快照自己的盒子
   /// （`AppConstants.practiceCircleFeedSnapshotBox`）。首頁讀取與帳號清理（[clearPracticeRoomState]、[clearAll]）排同一列，
-  /// 清除會等排在前面的存取做完再確認（#233 主審第 1 輪 P1）。
+  /// 清除會等排在前面的存取做完再確認（#233 主審第 1 輪 P1）。靜音成功之後清掉，手機上有那一份時另外在 SharedPreferences
+  /// 記「下次開 App 先整盒清」（PR-10b 之二，[PracticeCircleFeedSnapshotStore.clearAfterMute]）。
   static PracticeCircleFeedSnapshotStore get practiceCircleFeedSnapshots =>
-      _practiceCircleFeedSnapshots ??=
-          HivePracticeCircleFeedSnapshotStore(_practiceCircleFeedSnapshotBox);
+      _practiceCircleFeedSnapshots ??= HivePracticeCircleFeedSnapshotStore(
+        _practiceCircleFeedSnapshotBox,
+        noteClearOnNextOpen: _recordPracticeCircleFeedSnapshotClearOnOpen,
+      );
   static PracticeCircleFeedSnapshotStore? _practiceCircleFeedSnapshots;
 
   /// 測試換成會延遲、會失敗的版本；設成 null 下次用到時換回新的一份。
