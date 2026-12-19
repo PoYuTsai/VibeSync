@@ -15,6 +15,7 @@ import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -1910,6 +1911,269 @@ void main() {
           find.byKey(PracticeCircleFeedScreen.snapshotFailedKey), findsNothing);
       expect(server.circleCalls, hasLength(2));
     });
+
+    // ── #238 主審列的開開關之前要修 ──────────────────────────────────────────
+
+    /// 首頁的正式開啟先失敗（頂端「更新失敗，點一下重試」），重試卡在 [retry]；追蹤中回 [following]。
+    _FakeServer retryServer(
+      Completer<PracticeInvokeResponse> retry,
+      FutureOr<PracticeInvokeResponse> following,
+    ) {
+      var homeCalls = 0;
+      return _FakeServer((body) {
+        if (body['tab'] == 'following') return following;
+        homeCalls++;
+        if (homeCalls == 1) {
+          return const PracticeInvokeResponse(status: 500, data: {});
+        }
+        return retry.future;
+      });
+    }
+
+    int homeCalls(_FakeServer server) =>
+        server.circleCalls.where((c) => c['tab'] != 'following').length;
+
+    testWidgets(
+        '出「有新動態」之後下拉：還沒回來時頂端不放「有新動態」，點停用的按鈕說正在更新；回來整頁換成下拉讀到的（#238 主審，開開關之前要修第 1 項）',
+        (tester) async {
+      const keyP = 'c:pb_005:2026-11-29:0';
+      final answers = <Completer<PracticeInvokeResponse>>[];
+      final server = _FakeServer((_) {
+        final answer = Completer<PracticeInvokeResponse>();
+        answers.add(answer);
+        return answer.future;
+      });
+      await tester.pumpWidget(_app(
+        server,
+        home: const _OwnerReadyHost(),
+        snapshots: stored([post(keyA, '還在的那則'), post(keyB, '不在新一頁的那則')]),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      answers.single.complete(_ok(fresh([
+        post(keyN, '剛剛的新貼文'),
+        post(keyA, '還在的那則'),
+      ])));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsOneWidget);
+
+      await tester.drag(homeList(), const Offset(0, 300));
+      await tester.pump();
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(server.circleCalls, hasLength(2), reason: '下拉送出去了');
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing,
+          reason: '下拉的期間不放（點了會把下拉的結果丟掉）');
+      expect(find.text('不在新一頁的那則'), findsOneWidget, reason: '畫面照舊');
+
+      await tester.tap(
+        find.byKey(const ValueKey('circle-like-$keyB')),
+        warnIfMissed: false,
+      );
+      await tester.pump();
+      expect(find.text(PracticeCircleFeedScreen.lockedUpdatingText),
+          findsOneWidget);
+      expect(find.text(PracticeCircleFeedScreen.lockedNewerText), findsNothing);
+      expect(likeCalls(server), 0);
+
+      answers.last.complete(_ok(fresh([
+        post(keyP, '下拉讀到的'),
+        post(keyN, '剛剛的新貼文'),
+      ])));
+      await _settle(tester);
+      expect(find.text('下拉讀到的'), findsOneWidget);
+      expect(find.text('剛剛的新貼文'), findsOneWidget);
+      expect(find.text('不在新一頁的那則'), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
+      expect(server.circleCalls, hasLength(2));
+    });
+
+    testWidgets(
+        '點了重試、還沒回來就切到追蹤中往下捲：重試晚回來成功，追蹤中不會被捲回最上面；切回首頁是新的一頁（#238 主審第 2 輪，開開關之前要修）',
+        (tester) async {
+      final retry = Completer<PracticeInvokeResponse>();
+      final server = retryServer(
+        retry,
+        _ok(_page([
+          for (var i = 0; i < 8; i++)
+            _post(key: 'c:pb_01$i:2026-11-1$i:0', body: '追蹤中第 $i 則'),
+        ])),
+      );
+      await tester.pumpWidget(_app(
+        server,
+        home: const _OwnerReadyHost(),
+        snapshots: stored([post(keyA, '上次存的第一則')]),
+      ));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+          findsOneWidget);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+      await tester.pump();
+      expect(homeCalls(server), 2);
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      final following = find.descendant(
+        of: find
+            .byKey(const PageStorageKey<String>('circle-list-following-all')),
+        matching: find.byType(Scrollable),
+      );
+      await tester.drag(following, const Offset(0, -300));
+      await tester.pump();
+      final scrolled = tester.state<ScrollableState>(following).position.pixels;
+      expect(scrolled, greaterThan(0));
+
+      retry.complete(_ok(fresh([post(keyN, '重試讀到的新貼文')])));
+      await _settle(tester);
+      expect(
+        tester.state<ScrollableState>(following).position.pixels,
+        scrolled,
+        reason: '捲的不是正在看的清單',
+      );
+
+      await tester.tap(find.text('為你推薦'));
+      await _settle(tester);
+      expect(find.text('重試讀到的新貼文'), findsOneWidget);
+      expect(homeCalls(server), 2);
+    });
+
+    testWidgets('點了重試、還沒回來就換了帳號：前一個帳號的重試晚回來，不會把新帳號往下捲過的首頁捲回最上面（#238 主審第 2 輪）',
+        (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final retry = Completer<PracticeInvokeResponse>();
+      var calls = 0;
+      final server = _FakeServer((_) {
+        calls++;
+        return switch (calls) {
+          1 => const PracticeInvokeResponse(status: 500, data: {}),
+          2 => retry.future,
+          _ => _ok(_page([
+              for (var i = 0; i < 8; i++)
+                _post(key: 'c:pb_01$i:2026-11-1$i:0', body: 'B 的第 $i 則'),
+            ])),
+        };
+      });
+      await tester.pumpWidget(_app(
+        server,
+        owner: owner.stream,
+        home: const _OwnerReadyHost(),
+        snapshots: stored([post(keyA, '上次存的第一則')]),
+      ));
+      owner.add('user-1');
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+          findsOneWidget);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+      await tester.pump();
+      owner.add('user-2');
+      await _settle(tester);
+      expect(find.text('B 的第 0 則'), findsOneWidget);
+      await tester.drag(homeList(), const Offset(0, -300));
+      await tester.pump();
+      final scrolled =
+          tester.state<ScrollableState>(homeList()).position.pixels;
+      expect(scrolled, greaterThan(0));
+
+      retry.complete(_ok(fresh([post(keyN, 'A 重試讀到的')])));
+      await _settle(tester);
+      expect(find.text('A 重試讀到的'), findsNothing);
+      expect(
+        tester.state<ScrollableState>(homeList()).position.pixels,
+        scrolled,
+        reason: '不是同一個帳號的首頁',
+      );
+    });
+
+    for (final backToHome in [false, true]) {
+      testWidgets(
+          '點了重試、還沒回來就${backToHome ? '看了追蹤中又切回首頁' : '切到追蹤中'}，追蹤中說生活圈不可用：退回舊畫面之後重試回來，不再讀首頁、不多送一次（#238 主審，開開關之前要修第 2 項）',
+          (tester) async {
+        final retry = Completer<PracticeInvokeResponse>();
+        final following = Completer<PracticeInvokeResponse>();
+        final server = retryServer(retry, following.future);
+        await tester.pumpWidget(_app(
+          server,
+          home: const _OwnerReadyHost(),
+          snapshots: stored([post(keyA, '上次存的第一則')]),
+        ));
+        await _settle(tester);
+        await tester
+            .tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+        await tester.pump();
+        await tester.tap(find.text('追蹤中'));
+        await _settle(tester);
+        if (backToHome) {
+          // 首頁還在畫面上：只看「是不是首頁」擋不住，要看有沒有退回舊畫面。
+          await tester.tap(find.text('為你推薦'));
+          await _settle(tester);
+          expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+              findsOneWidget);
+        }
+        following.complete(_invalidMode);
+        await _settle(tester);
+        expect(find.byType(PracticeMomentsScreen), findsOneWidget);
+
+        // 重試等的期間點進了別的畫面：動態頁重建一次（舊畫面不看首頁），首頁的 provider 沒人看了、丟掉。
+        GoRouter.of(tester.element(find.byType(PracticeMomentsScreen)))
+            .push('/practice-moments/thread?key=x');
+        await _settle(tester);
+        expect(find.text('thread:x'), findsOneWidget);
+
+        retry.complete(_ok(fresh([post(keyN, '重試讀到的新貼文')])));
+        await _settle(tester);
+        expect(homeCalls(server), 2, reason: '只有正式開啟與那一次重試，重試回來不再讀首頁');
+      });
+    }
+
+    for (final (input, scroll)
+        in <(String, Future<void> Function(WidgetTester))>[
+      (
+        '網頁版的滑鼠滾輪',
+        (tester) async {
+          final mouse = TestPointer(1, PointerDeviceKind.mouse);
+          mouse.hover(tester.getCenter(homeList()));
+          await tester.sendEventToBinding(mouse.scroll(const Offset(0, 300)));
+        },
+      ),
+      (
+        '鍵盤（Page Down）',
+        (tester) => tester.sendKeyEvent(LogicalKeyboardKey.pageDown),
+      ),
+    ]) {
+      testWidgets('用$input捲過也算滑過：之後才回來、有新貼文，出「有新動態」，不整頁換（#238 主審，開開關之前要修第 3 項）',
+          (tester) async {
+        final answer = Completer<PracticeInvokeResponse>();
+        final server = _FakeServer((_) => answer.future);
+        final old = [
+          for (var i = 0; i < 8; i++)
+            post('c:pb_00${i + 2}:2026-11-2$i:0', '舊的第 $i 則'),
+        ];
+        await tester.pumpWidget(_app(
+          server,
+          home: const _OwnerReadyHost(),
+          snapshots: stored(old),
+        ));
+        await tester.pump();
+        await tester.pump();
+
+        await scroll(tester);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.state<ScrollableState>(homeList()).position.pixels,
+            greaterThan(0));
+
+        answer.complete(_ok(fresh([
+          post(keyN, '剛剛的新貼文'),
+          for (final json in old.take(7)) json,
+        ])));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsOneWidget);
+        expect(find.text('剛剛的新貼文'), findsNothing, reason: '點了才換');
+      });
+    }
   });
 
   // ── 空首頁的自動補查（「她們的動態」載入優化第 5 節、C04；PR-4）────────────────────
