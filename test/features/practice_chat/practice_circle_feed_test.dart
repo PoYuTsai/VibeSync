@@ -202,6 +202,32 @@ class _BrokenSnapshotStore extends PracticeCircleFeedSnapshotStore {
   Future<bool> storesNothing() async => throw StateError('storage broken');
 }
 
+/// 依清單排好回應的假 practice-chat（載入優化 PR-10c）：每次讀取（正式開啟、翻頁、純讀取都算）拿走那個清單排在最前面
+/// 的一個；沒排的就一直卡著（還在路上）。
+class _QueuedServer {
+  final Map<CircleFeedQuery, List<FutureOr<PracticeInvokeResponse>>> _queued =
+      {};
+
+  late final _FakeInvoker invoker = _FakeInvoker((body) {
+    final CircleFeedQuery query = (
+      tab:
+          CircleFeedTab.values.firstWhere((tab) => tab.wireName == body['tab']),
+      topic: body['topic'] as String?,
+    );
+    final queued = _queued[query];
+    if (queued == null || queued.isEmpty) {
+      return Completer<PracticeInvokeResponse>().future;
+    }
+    return queued.removeAt(0);
+  });
+
+  void reply(
+          CircleFeedQuery query, FutureOr<PracticeInvokeResponse> response) =>
+      (_queued[query] ??= []).add(response);
+
+  List<Map<String, dynamic>> get calls => invoker.calls;
+}
+
 /// 刪快照照 Hive 的做法：記憶體先拿掉，[fail] 回 true 時寫檔失敗、還原。
 class _FlakyDeleteStore extends InMemoryPracticeCircleFeedSnapshotStore {
   _FlakyDeleteStore(this.fail);
@@ -2452,6 +2478,492 @@ void main() {
       ])));
       await pumpEventQueue();
       expect(only.encoded, before);
+    });
+  });
+  group('記憶體裡的清單（載入優化 PR-10c）', () {
+    const keyA = 'c:pb_002:2026-11-27:1';
+    const keyB = 'c:pb_003:2026-11-26:0';
+    const keyN = 'c:pb_004:2026-11-28:0';
+    const CircleFeedQuery following =
+        (tab: CircleFeedTab.following, topic: null);
+    const CircleFeedQuery topic = (tab: CircleFeedTab.forYou, topic: 'D01');
+    const cacheOn = {
+      'circle': true,
+      'likes': true,
+      'replies': false,
+      'reports': true,
+      'dmQuote': false,
+      'feedCache': true,
+    };
+    const invalidMode = PracticeInvokeResponse(
+      status: 400,
+      data: {'error': 'invalid_mode'},
+    );
+
+    /// 新版讀取的一頁，預設 server 開著 feedCache 與回報靜音。
+    PracticeInvokeResponse page({
+      List<Object?> items = const [],
+      String? nextCursor,
+      Map<String, Object?> features = cacheOn,
+      int? refreshAfterMs,
+    }) =>
+        _ok({
+          ..._page(items: items, nextCursor: nextCursor, features: features),
+          'readVersion': 2,
+          if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
+        });
+
+    Map<String, Object?> post(String key, {int likes = 41}) =>
+        _post(key: key, counts: {'likes': likes, 'replies': 6});
+
+    /// 打開動態（登入者已經知道，同 App 從圖鑑點進來）。換掉先畫的那一份的那幾秒設成 1 小時（測試裡不會過）。
+    Future<ProviderContainer> start(
+      _QueuedServer server, {
+      Stream<String?>? owner,
+      PracticeCircleFeedSnapshotStore? snapshots,
+      List<Override> overrides = const [],
+    }) async {
+      final container = _container(
+        server.invoker,
+        owner: owner,
+        snapshots: snapshots,
+        overrides: [
+          practiceCircleSnapshotSwapWindowProvider
+              .overrideWithValue(const Duration(hours: 1)),
+          ...overrides,
+        ],
+      );
+      container.listen(practiceCollectionOwnerProvider, (_, __) {});
+      await container.read(practiceCollectionOwnerProvider.future);
+      return container;
+    }
+
+    /// 看一個清單（同畫面 watch 著它）；回傳的那一條關掉就是離開。
+    ProviderSubscription<AsyncValue<CircleFeedState>> visit(
+      ProviderContainer container,
+      CircleFeedQuery query,
+    ) =>
+        container.listen(practiceCircleFeedProvider(query), (_, __) {});
+
+    /// 離開：沒人看了，provider 丟掉（autoDispose）。
+    Future<void> leave(
+      ProviderContainer container,
+      ProviderSubscription<AsyncValue<CircleFeedState>> subscription,
+      CircleFeedQuery query,
+    ) async {
+      subscription.close();
+      await pumpEventQueue();
+      expect(container.exists(practiceCircleFeedProvider(query)), isFalse);
+    }
+
+    /// 看一個清單、等第一頁讀完，再離開。
+    Future<void> visitAndLeave(
+      ProviderContainer container,
+      CircleFeedQuery query,
+    ) async {
+      final subscription = visit(container, query);
+      await container.read(practiceCircleFeedProvider(query).future);
+      await pumpEventQueue();
+      await leave(container, subscription, query);
+    }
+
+    AsyncValue<CircleFeedState> feed(
+      ProviderContainer container,
+      CircleFeedQuery query,
+    ) =>
+        container.read(practiceCircleFeedProvider(query));
+
+    /// 回來時沒有能先畫的：同 main，等正式開啟（畫面是骨架）。
+    void expectNothingToDraw(
+      ProviderContainer container,
+      CircleFeedQuery query, {
+      required String reason,
+    }) {
+      visit(container, query);
+      final value = feed(container, query);
+      expect(value.isLoading, isTrue, reason: reason);
+      expect(value.hasValue, isFalse, reason: reason);
+    }
+
+    test('追蹤中：讀過的第一頁記在記憶體；離開再回來一打開就畫（更新中、按鈕照常），正式開啟照樣送一次，3 秒內回來就整頁換', () async {
+      final again = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following,
+            page(items: [post(keyA), post(keyB)], nextCursor: 'cursor-1'))
+        ..reply(following, again.future);
+      final container = await start(server);
+      await visitAndLeave(container, following);
+      expect(server.calls, hasLength(1));
+
+      visit(container, following);
+      final shown = feed(container, following).requireValue;
+      expect(shown.items.map((p) => p.key), [keyA, keyB]);
+      expect(shown.snapshotPhase, CircleFeedSnapshotPhase.updating);
+      expect(shown.snapshotFromMemory, isTrue);
+      expect(shown.showingSnapshot, isTrue);
+      expect(shown.actionsLocked(keyA), isFalse, reason: '記憶體裡的那一份照常能按');
+      expect(shown.nextCursor, 'cursor-1');
+      expect(shown.owner, 'user-1');
+      await pumpEventQueue();
+      expect(server.calls, hasLength(2), reason: '回來照樣送一次正式開啟（同 main）');
+      expect(server.calls.last['mode'], 'practice_circle_feed');
+      expect(server.calls.last['tab'], 'following');
+      expect(server.calls.last.containsKey('cursor'), isFalse);
+
+      await container
+          .read(practiceCircleFeedProvider(following).notifier)
+          .loadMore();
+      expect(server.calls, hasLength(2), reason: '還沒讀到新的不往下翻（同首頁的手機快照）');
+
+      again.complete(page(items: [post(keyN), post(keyA, likes: 50)]));
+      await pumpEventQueue();
+      final swapped = feed(container, following).requireValue;
+      expect(swapped.items.map((p) => p.key), [keyN, keyA]);
+      expect(swapped.items.last.likes, 50);
+      expect(swapped.snapshotPhase, isNull);
+      expect(swapped.snapshotFromMemory, isFalse);
+    });
+
+    test('話題與首頁也記；首頁先用記憶體裡的（這次開 App 讀到的，按鈕照常），沒有才用手機快照', () async {
+      final disk = InMemoryPracticeCircleFeedSnapshotStore();
+      String diskWith(String key) =>
+          encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+            owner: 'user-1',
+            savedAt: DateTime.now(),
+            items: [CirclePost.fromJson(post(key))!],
+            nextCursor: null,
+            features: CircleFeatures.fromJson(cacheOn),
+          ));
+      disk.encoded = diskWith(keyB);
+      final server = _QueuedServer()
+        ..reply(_forYou, page(items: [post(keyA)]))
+        ..reply(topic, page(items: [post(keyN)]));
+      final container = await start(server, snapshots: disk);
+
+      final first = visit(container, _forYou);
+      final fromDisk = feed(container, _forYou).requireValue;
+      expect(fromDisk.items.single.key, keyB, reason: '記憶體裡還沒有：用手機快照');
+      expect(fromDisk.snapshotFromMemory, isFalse);
+      expect(fromDisk.actionsLocked(keyB), isTrue);
+      await pumpEventQueue();
+      await leave(container, first, _forYou);
+      await visitAndLeave(container, topic);
+      // 手機上那一份換回舊的：回來時畫的要是記憶體裡的。
+      disk.encoded = diskWith(keyB);
+
+      visit(container, _forYou);
+      final home = feed(container, _forYou).requireValue;
+      expect(home.items.single.key, keyA);
+      expect(home.snapshotFromMemory, isTrue);
+      expect(home.actionsLocked(keyA), isFalse);
+      visit(container, topic);
+      final topicState = feed(container, topic).requireValue;
+      expect(topicState.items.single.key, keyN);
+      expect(topicState.snapshotPhase, CircleFeedSnapshotPhase.updating);
+      await pumpEventQueue();
+      expect(
+        server.calls.where((c) => c['topic'] == 'D01'),
+        hasLength(2),
+        reason: '話題回來也照樣送正式開啟',
+      );
+    });
+
+    test('開關關著（features.feedCache 不是 true）：不記，回來同 main；之前記的整份清掉', () async {
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)]))
+        ..reply(topic, page(items: [post(keyN)]))
+        ..reply(
+          _forYou,
+          page(items: [post(keyB)], features: {...cacheOn, 'feedCache': false}),
+        );
+      final container = await start(server);
+      await visitAndLeave(container, following);
+      await visitAndLeave(container, topic);
+      await visitAndLeave(container, _forYou);
+
+      expectNothingToDraw(container, _forYou, reason: '開關關著讀到的不記');
+      expectNothingToDraw(container, following, reason: '之前記的整份清掉');
+      expectNothingToDraw(container, topic, reason: '之前記的整份清掉');
+    });
+
+    test('空的一頁不記；離開時還沒回來的那一次也不記', () async {
+      final slowReply = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, page())
+        ..reply(topic, slowReply.future);
+      final container = await start(server);
+      await visitAndLeave(container, following);
+      final watching = visit(container, topic);
+      await pumpEventQueue();
+      await leave(container, watching, topic);
+      slowReply.complete(page(items: [post(keyA)]));
+      await pumpEventQueue();
+
+      expectNothingToDraw(container, following, reason: '空的一頁不記');
+      expectNothingToDraw(container, topic, reason: '離開之後才回來的不記');
+    });
+
+    test('記的時候 server 沒開回報與靜音：不先畫（同首頁的手機快照）', () async {
+      final server = _QueuedServer()
+        ..reply(
+          following,
+          page(items: [post(keyA)], features: {...cacheOn, 'reports': false}),
+        );
+      final container = await start(server);
+      await visitAndLeave(container, following);
+      expectNothingToDraw(container, following, reason: '關著時 server 不篩靜音');
+    });
+
+    for (final (source, trigger)
+        in <(String, Future<void> Function(ProviderContainer, _QueuedServer))>[
+      (
+        '正式開啟讀到生活圈不可用',
+        (container, server) async {
+          server.reply(topic, invalidMode);
+          await visitAndLeave(container, topic);
+        },
+      ),
+      (
+        '翻頁讀到生活圈不可用',
+        (container, server) async {
+          server
+            ..reply(topic, page(items: [post(keyN)], nextCursor: 'cursor-1'))
+            ..reply(topic, invalidMode);
+          final watching = visit(container, topic);
+          await container.read(practiceCircleFeedProvider(topic).future);
+          await container
+              .read(practiceCircleFeedProvider(topic).notifier)
+              .loadMore();
+          expect(feed(container, topic).requireValue.unavailable, isTrue);
+          await leave(container, watching, topic);
+        },
+      ),
+      (
+        '補查的純讀取說不支援',
+        (container, server) async {
+          server
+            ..reply(topic, page(refreshAfterMs: 7000))
+            ..reply(topic, invalidMode);
+          final watching = visit(container, topic);
+          await container.read(practiceCircleFeedProvider(topic).future);
+          await container
+              .read(practiceCircleFeedProvider(topic).notifier)
+              .autoRefresh(owner: 'user-1');
+          expect(
+            server.calls.last['mode'],
+            'practice_circle_feed_read',
+            reason: '真的送了純讀取',
+          );
+          await leave(container, watching, topic);
+        },
+      ),
+    ]) {
+      test('$source：記憶體整份清掉', () async {
+        final server = _QueuedServer()
+          ..reply(following, page(items: [post(keyA)]));
+        final container = await start(server);
+        await visitAndLeave(container, following);
+        await trigger(container, server);
+        expectNothingToDraw(container, following, reason: source);
+      });
+    }
+
+    test('下拉重整與補查（純讀取）讀到的也記', () async {
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)]))
+        ..reply(following, page(items: [post(keyN)]))
+        ..reply(topic, page(refreshAfterMs: 7000))
+        ..reply(topic, page(items: [post(keyB)]));
+      final container = await start(server);
+
+      final watchingFollowing = visit(container, following);
+      await container.read(practiceCircleFeedProvider(following).future);
+      await container
+          .read(practiceCircleFeedProvider(following).notifier)
+          .refresh();
+      await leave(container, watchingFollowing, following);
+
+      final watchingTopic = visit(container, topic);
+      await container.read(practiceCircleFeedProvider(topic).future);
+      await container
+          .read(practiceCircleFeedProvider(topic).notifier)
+          .autoRefresh(owner: 'user-1');
+      await leave(container, watchingTopic, topic);
+
+      visit(container, following);
+      expect(feed(container, following).requireValue.items.single.key, keyN);
+      visit(container, topic);
+      expect(feed(container, topic).requireValue.items.single.key, keyB);
+    });
+
+    test('送出之後記憶體清過（別的清單讀到生活圈不可用）：回來的那一頁畫面照常，但不記', () async {
+      final slow = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, slow.future)
+        ..reply(topic, invalidMode);
+      final container = await start(server);
+      final watching = visit(container, following);
+      await pumpEventQueue();
+      await visitAndLeave(container, topic);
+      slow.complete(page(items: [post(keyA)]));
+      await pumpEventQueue();
+      expect(feed(container, following).requireValue.items.single.key, keyA);
+      await leave(container, watching, following);
+
+      expectNothingToDraw(container, following, reason: '送出之後記憶體清過');
+    });
+
+    test('送出之後練習室資料清過：回來的那一頁畫面照常，但不記（也不擠掉之後記的清單）', () async {
+      var epoch = 0;
+      const CircleFeedQuery slowList =
+          (tab: CircleFeedTab.forYou, topic: 'D09');
+      const lists = <CircleFeedQuery>[
+        following,
+        _forYou,
+        topic,
+        (tab: CircleFeedTab.forYou, topic: 'D02'),
+      ];
+      final slow = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()..reply(slowList, slow.future);
+      for (final query in lists) {
+        server.reply(query, page(items: [post(keyA)]));
+      }
+      final container = await start(server, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+      ]);
+      visit(container, slowList);
+      await pumpEventQueue();
+      epoch++;
+      for (final query in lists) {
+        await visitAndLeave(container, query);
+      }
+      slow.complete(page(items: [post(keyB)]));
+      await pumpEventQueue();
+      expect(feed(container, slowList).requireValue.items.single.key, keyB,
+          reason: '畫面照常');
+
+      for (final query in lists) {
+        visit(container, query);
+        expect(feed(container, query).requireValue.snapshotFromMemory, isTrue,
+            reason: '$query 沒被擠掉');
+      }
+    });
+
+    test('換帳號、登出：記憶體整份換掉，不畫上一個帳號的；換回原來的帳號也不畫', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)]))
+        ..reply(topic, page(items: [post(keyB)]));
+      final container = _container(server.invoker, owner: owner.stream);
+      container.listen(practiceCollectionOwnerProvider, (_, __) {});
+      owner.add('user-1');
+      await container.read(practiceCollectionOwnerProvider.future);
+      await visitAndLeave(container, following);
+      await visitAndLeave(container, topic);
+
+      owner.add('user-2');
+      await pumpEventQueue();
+      expectNothingToDraw(container, following, reason: '換了帳號');
+
+      owner.add(null);
+      await pumpEventQueue();
+      owner.add('user-1');
+      await pumpEventQueue();
+      expectNothingToDraw(container, topic, reason: '登出再登入同一個帳號');
+    });
+
+    test('練習室資料清過、資料關卡換過狀態或沒放行：記的那一份不畫', () async {
+      var epoch = 0;
+      final gate = _FakeDataGate(const PracticeDataAccess(
+        status: PracticeDataStatus.ready,
+        ownerId: 'user-1',
+        generation: 1,
+      ));
+      const CircleFeedQuery other = (tab: CircleFeedTab.forYou, topic: 'D02');
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)]))
+        ..reply(topic, page(items: [post(keyB)]))
+        ..reply(other, page(items: [post(keyN)]));
+      final container = await start(server, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+        practiceDataGateProvider.overrideWithValue(gate),
+      ]);
+      await visitAndLeave(container, following);
+      epoch++;
+      expectNothingToDraw(container, following, reason: '練習室資料清過（登出、刪帳號都會）');
+
+      await visitAndLeave(container, topic);
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.ready,
+        ownerId: 'user-1',
+        generation: 2,
+      );
+      expectNothingToDraw(container, topic, reason: '資料關卡換過狀態');
+
+      await visitAndLeave(container, other);
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.syncing,
+        generation: 3,
+      );
+      expectNothingToDraw(container, other, reason: '資料關卡整理中');
+    });
+
+    test('按鈕：記憶體裡的那一份更新失敗也照常能按；滑了之後新的一頁少了的那幾則才停用', () async {
+      final failing = Completer<PracticeInvokeResponse>();
+      final later = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA), post(keyB)]))
+        ..reply(following, failing.future)
+        ..reply(following, later.future);
+      final container = await start(server);
+      await visitAndLeave(container, following);
+
+      final first = visit(container, following);
+      failing.completeError(StateError('offline'));
+      await pumpEventQueue();
+      final failed = feed(container, following).requireValue;
+      expect(failed.snapshotPhase, CircleFeedSnapshotPhase.failed);
+      expect(failed.snapshotFromMemory, isTrue);
+      expect(failed.actionsLocked(keyA), isFalse);
+      await leave(container, first, following);
+
+      visit(container, following);
+      container
+          .read(practiceCircleFeedProvider(following).notifier)
+          .userInteracted();
+      later.complete(page(items: [post(keyN), post(keyA, likes: 50)]));
+      await pumpEventQueue();
+      final merged = feed(container, following).requireValue;
+      expect(merged.snapshotPhase, CircleFeedSnapshotPhase.newer);
+      expect(merged.items.map((p) => p.key), [keyA, keyB]);
+      expect(merged.items.first.likes, 50);
+      expect(merged.actionsLocked(keyA), isFalse);
+      expect(merged.actionsLocked(keyB), isTrue, reason: '新的一頁裡沒有它');
+    });
+
+    test('最多記 4 個清單：第 5 個進來，最久沒看的那個拿掉', () async {
+      const lists = <CircleFeedQuery>[
+        (tab: CircleFeedTab.following, topic: null),
+        (tab: CircleFeedTab.forYou, topic: null),
+        (tab: CircleFeedTab.forYou, topic: 'D01'),
+        (tab: CircleFeedTab.forYou, topic: 'D02'),
+        (tab: CircleFeedTab.forYou, topic: 'D03'),
+      ];
+      final server = _QueuedServer();
+      for (final query in lists) {
+        server.reply(query, page(items: [post(keyA)]));
+      }
+      final container = await start(server);
+      for (final query in lists) {
+        await visitAndLeave(container, query);
+      }
+      expectNothingToDraw(container, lists.first, reason: '最久沒看的');
+      for (final query in lists.skip(1)) {
+        visit(container, query);
+        expect(feed(container, query).requireValue.snapshotFromMemory, isTrue,
+            reason: '$query');
+      }
     });
   });
 }

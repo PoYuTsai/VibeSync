@@ -76,7 +76,8 @@ class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   static const moreKey = ValueKey('circle-feed-more');
   static const mutedEntryKey = ValueKey('circle-feed-more-muted');
 
-  /// 畫的是手機上存的首頁時，頂端浮著的提示（載入優化 PR-10b）：更新中、更新失敗（點一下重試）、有新動態（點了換）。
+  /// 畫的是手機上存的首頁（載入優化 PR-10b），或記憶體裡這個清單的第一頁（PR-10c）時，頂端浮著的提示：更新中、更新失敗
+  /// （點一下重試）、有新動態（點了換）。
   static const snapshotUpdatingKey = ValueKey('circle-snapshot-updating');
   static const snapshotFailedKey = ValueKey('circle-snapshot-failed');
   static const newerKey = ValueKey('circle-newer');
@@ -166,42 +167,45 @@ class _PracticeCircleFeedScreenState
     return notifier.refresh();
   }
 
-  /// 使用者在畫面上按下手指（滑或點，載入優化 PR-10b 的 3 秒規則）：首頁新的第一頁回來就不原地換，改出「有新動態」。
-  /// 只告訴已經在看的首頁（沒看過的 provider 一讀就會建起來、多送一次正式開啟）。
+  /// 使用者在畫面上按下手指（滑或點，載入優化 PR-10b 的 3 秒規則）：先畫的那一份（首頁的手機快照、記憶體裡的第一頁），
+  /// 新的第一頁回來就不原地換，改出「有新動態」。告訴這次看過的每個清單（PR-10c：每個清單都可能先畫記憶體裡的那一份）；
+  /// 只讀看過的：畫面一直 watch 著它們，讀了不會重建，沒看過的一讀就會建起來、多送一次正式開啟。
   void _userInteracted() {
-    if (!_visited.contains(kCircleHomeFeedQuery)) return;
-    ref
-        .read(practiceCircleFeedProvider(kCircleHomeFeedQuery).notifier)
-        .userInteracted();
+    for (final query in _visited) {
+      ref.read(practiceCircleFeedProvider(query).notifier).userInteracted();
+    }
   }
 
   /// 點了「有新動態」：換成新的第一頁，捲回最上面。
   void _showNewer(PracticeCircleFeedNotifier notifier) {
     _autoRefresh.cancel();
-    if (notifier.showNewer()) _jumpHomeToTop();
+    if (notifier.showNewer()) _jumpToTop();
   }
 
-  /// 首頁的快照更新失敗，點了重試：讀到新的一頁（整頁換）就捲回最上面。
+  /// 先畫的那一份更新失敗，點了重試（[query] 是點的時候看的清單）：讀到新的一頁（整頁換）就捲回最上面。
   ///
-  /// 等的期間切到別的清單（追蹤中、話題）、退回了舊畫面、換了帳號，或畫面關了，就不捲、也不再讀首頁（#238 主審，開開關
-  /// 之前要修）：這時路由的主要捲動控制器接的是別的清單，捲到的會是它；退回舊畫面之後首頁的 provider 可能已經丟掉，
-  /// 一讀就重建、多送一次正式開啟。還在首頁、沒退回舊畫面時，畫面一直 watch 著首頁，讀它不會重建。
+  /// 等的期間切到別的清單、退回了舊畫面、換了帳號，或畫面關了，就不捲、也不再讀那個清單（#238 主審，開開關之前要修）：
+  /// 這時路由的主要捲動控制器接的是別的清單，捲到的會是它；退回舊畫面之後那個清單的 provider 可能已經丟掉，一讀就重建、
+  /// 多送一次正式開啟。還在那個清單、沒退回舊畫面時，畫面一直 watch 著它，讀它不會重建。
   Future<void> _retrySnapshot(
     PracticeCircleFeedNotifier notifier,
     String? owner,
+    CircleFeedQuery query,
   ) async {
     await _refresh(notifier);
-    if (!mounted || _useLegacy || _query != kCircleHomeFeedQuery) return;
-    final home = circleFeedStateFor(
-      ref.read(practiceCircleFeedProvider(kCircleHomeFeedQuery)),
+    if (!mounted || _useLegacy || _query != query) return;
+    final shown = circleFeedStateFor(
+      ref.read(practiceCircleFeedProvider(query)),
       owner,
     );
-    if (home != null && home.snapshotPhase == null) _jumpHomeToTop();
+    if (shown != null && shown.snapshotPhase == null) _jumpToTop();
   }
 
-  /// 首頁列表捲回最上面（載入優化 PR-10b：點了「有新動態」、更新失敗後重試成功，換成新的一頁時）。首頁列表用的是這個
+  /// 目前的清單捲回最上面（載入優化 PR-10b、10c：點了「有新動態」、更新失敗後重試成功，換成新的一頁時）。用的是這個
   /// 路由的主要捲動控制器（[PrimaryScrollController]，同 main）：iPhone 點狀態列回頂捲的也是它（#238 主審第 1 輪 P2）。
-  void _jumpHomeToTop() {
+  /// 一次只畫一個清單：首頁一定接著它（`primary: true`）；追蹤中與話題同 main 不指定，手機上（iPhone、Android）會接著
+  /// 它，網頁版、桌面版不接，這時不捲。
+  void _jumpToTop() {
     final controller = PrimaryScrollController.maybeOf(context);
     if (controller != null && controller.hasClients) controller.jumpTo(0);
   }
@@ -463,9 +467,9 @@ class _PracticeCircleFeedScreenState
                             ),
                           ),
                         ),
-                        // 畫的是手機上存的首頁時，頂端浮著的提示（PR-10b）。錯誤畫面時不放（看錯誤畫面的重試）。下拉
-                        // 重整的期間也不放「有新動態」（#238 主審，開開關之前要修第 1 項）：重整回來就整頁換成更新的一頁，
-                        // 這時點了提示會把重整的結果丟掉。
+                        // 畫的是手機上存的首頁（PR-10b），或記憶體裡這個清單的第一頁（PR-10c）時，頂端浮著的提示。
+                        // 錯誤畫面時不放（看錯誤畫面的重試）。下拉重整的期間也不放「有新動態」（#238 主審，開開關之前
+                        // 要修第 1 項）：重整回來就整頁換成更新的一頁，這時點了提示會把重整的結果丟掉。
                         if (visible?.snapshotPhase case final phase?
                             when !feed.isLoading && !feed.hasError)
                           Positioned(
@@ -475,7 +479,8 @@ class _PracticeCircleFeedScreenState
                             child: Center(
                               child: _SnapshotBanner(
                                 phase: phase,
-                                onRetry: () => _retrySnapshot(notifier, owner),
+                                onRetry: () =>
+                                    _retrySnapshot(notifier, owner, query),
                                 onShowNewer: () => _showNewer(notifier),
                               ),
                             ),
@@ -520,7 +525,8 @@ class _UserInteractionListener extends StatelessWidget {
   }
 }
 
-/// 畫的是手機上存的首頁時，頂端浮著的小圓角提示（載入優化 PR-10b，Bruce 2026-12-18 選定「頂端浮著的小圓角按鈕」）：
+/// 畫的是手機上存的首頁（載入優化 PR-10b），或記憶體裡這個清單的第一頁（PR-10c）時，頂端浮著的小圓角提示（Bruce
+/// 2026-12-18 選定「頂端浮著的小圓角按鈕」）：
 ///
 /// - 更新中：小字，不擋操作（點下去照樣點到下面的貼文）。
 /// - 更新失敗：點一下重試（v1.1 第 6.2 節第 5 點）。
@@ -866,8 +872,8 @@ class _CircleFeedBody extends StatelessWidget {
       itemBuilder: (context, index) {
         if (index == items.length) {
           if (!state.hasMore) return const CircleEndOfList();
-          // 畫的全是手機上存的首頁（PR-10b）：還沒讀到新的不往下翻（v1.1 第 6.2 節第 6 點）。更新中照樣轉圈，更新失敗
-          // 就不放（頂端有重試）。
+          // 畫的全是手機上存的首頁（PR-10b）或記憶體裡的第一頁（PR-10c）：還沒讀到新的不往下翻（v1.1 第 6.2 節第 6
+          // 點）。更新中照樣轉圈，更新失敗就不放（頂端有重試）。
           if (state.showingSnapshot) {
             return state.snapshotPhase == CircleFeedSnapshotPhase.updating
                 ? CircleLoadMoreFooter(

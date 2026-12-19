@@ -2176,6 +2176,214 @@ void main() {
     }
   });
 
+  // ── 各清單的第一頁記在記憶體裡（「她們的動態」載入優化 PR-10c）────────────────────
+  group('記憶體裡的清單（載入優化 PR-10c）', () {
+    const keyA = 'c:pb_002:2026-11-27:1';
+    const keyB = 'c:pb_003:2026-11-26:0';
+    const keyN = 'c:pb_004:2026-11-28:0';
+    const cacheOn = {
+      'circle': true,
+      'likes': true,
+      'replies': false,
+      'reports': true,
+      'dmQuote': false,
+      'feedCache': true,
+    };
+
+    /// server 開著 feedCache、按讚、回報與靜音的新版讀取（[features] 可以換）。
+    Map<String, Object?> fresh(
+      List<Object?> items, {
+      Map<String, Object?> features = cacheOn,
+    }) =>
+        {
+          ..._page(items, readVersion: 2),
+          'features': features,
+        };
+
+    Map<String, Object?> post(String key, String body) => {
+          ..._post(key: key, body: body),
+          'counts': {'likes': 41, 'replies': 6},
+          'canLike': true,
+        };
+
+    List<Map<String, Object?>> posts(String label) => [
+          for (var i = 0; i < 8; i++)
+            post('c:pb_01$i:2026-11-1$i:0', '$label第 $i 則'),
+        ];
+
+    Finder followingList() => find.descendant(
+          of: find
+              .byKey(const PageStorageKey<String>('circle-list-following-all')),
+          matching: find.byType(Scrollable),
+        );
+
+    int likeCalls(_FakeServer server) =>
+        server.calls.where((c) => '${c['mode']}'.contains('like')).length;
+
+    /// 首頁一律馬上回 [home]；追蹤中第 n 次的正式開啟回 [following] 的第 n 個（沒排的就一直卡著）。
+    _FakeServer server(
+      List<FutureOr<PracticeInvokeResponse>> following, {
+      Map<String, Object?>? home,
+    }) {
+      var calls = 0;
+      return _FakeServer((body) {
+        if (body['tab'] != 'following') {
+          return _ok(home ?? fresh([post(keyB, '首頁那則')]));
+        }
+        calls++;
+        return calls <= following.length
+            ? following[calls - 1]
+            : Completer<PracticeInvokeResponse>().future;
+      });
+    }
+
+    int followingCalls(_FakeServer server) =>
+        server.circleCalls.where((c) => c['tab'] == 'following').length;
+
+    /// 測試最後：還卡著的正式開啟等到逾時（不留下計時器）。
+    Future<void> timeOutPending(WidgetTester tester) async {
+      await tester.pump(kPracticeCircleFeedRequestTimeout);
+      await _settle(tester);
+    }
+
+    /// 打開動態、看過追蹤中（第一次的正式開啟讀完），離開，再回來並點追蹤中（停在剛畫好的那一刻）。
+    Future<void> visitLeaveReturn(
+        WidgetTester tester, _FakeServer server) async {
+      await tester.pumpWidget(_app(server, home: const _EnterLeaveHost()));
+      await _settle(tester);
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('leave')));
+      await _settle(tester);
+      expect(find.byType(PracticeCircleFeedScreen), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('enter')));
+      await tester.pump();
+      await tester.tap(find.text('追蹤中'));
+      await tester.pump();
+    }
+
+    testWidgets('看過追蹤中、離開再回來：一點追蹤中就畫出上次的（不是骨架），頂端「更新中」；新的一頁 3 秒內回來就換上',
+        (tester) async {
+      final again = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh([post(keyA, '追蹤中上次的')])),
+        again.future,
+      ]);
+      await visitLeaveReturn(tester, fake);
+
+      expect(find.text('追蹤中上次的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsOneWidget);
+      expect(followingCalls(fake), 2, reason: '回來照樣送一次正式開啟（同 main）');
+
+      again.complete(_ok(fresh([
+        post(keyN, '追蹤中新的'),
+        post(keyA, '追蹤中上次的'),
+      ])));
+      await _settle(tester);
+      expect(find.text('追蹤中新的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
+    });
+
+    testWidgets('記憶體裡的那一份更新中也能按讚（Bruce 2026-12-19 選定不停用），不跳提示', (tester) async {
+      final fake = server([
+        _ok(fresh([post(keyA, '追蹤中上次的')]))
+      ]);
+      await visitLeaveReturn(tester, fake);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('circle-like-$keyA')));
+      await _settle(tester);
+      expect(likeCalls(fake), 1, reason: '按讚真的送出');
+      expect(
+          find.text(PracticeCircleFeedScreen.lockedUpdatingText), findsNothing);
+      await timeOutPending(tester);
+    });
+
+    testWidgets('開關關著：離開再回來，追蹤中照舊先畫骨架、等正式開啟（同 main）', (tester) async {
+      final cacheOff = {...cacheOn, 'feedCache': false};
+      final fake = server(
+        [
+          _ok(fresh([post(keyA, '追蹤中上次的')], features: cacheOff))
+        ],
+        home: fresh([post(keyB, '首頁那則')], features: cacheOff),
+      );
+      await visitLeaveReturn(tester, fake);
+
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+      expect(find.text('追蹤中上次的'), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsNothing);
+      await timeOutPending(tester);
+    });
+
+    testWidgets('滑過之後新的一頁才回來、有新貼文：追蹤中也出「有新動態」，點了換成新的、捲回最上面', (tester) async {
+      final again = Completer<PracticeInvokeResponse>();
+      final old = posts('追蹤中上次的');
+      final fake = server([_ok(fresh(old)), again.future]);
+      await visitLeaveReturn(tester, fake);
+
+      await tester.drag(followingList(), const Offset(0, -300));
+      await tester.pump();
+      final scrolled =
+          tester.state<ScrollableState>(followingList()).position.pixels;
+      expect(scrolled, greaterThan(0));
+
+      again.complete(_ok(fresh([
+        post(keyN, '追蹤中新的'),
+        for (final json in old.take(7)) json,
+      ])));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsOneWidget);
+      expect(find.text('追蹤中新的'), findsNothing, reason: '點了才換');
+      expect(tester.state<ScrollableState>(followingList()).position.pixels,
+          scrolled);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.newerKey));
+      await _settle(tester);
+      expect(find.text('追蹤中新的'), findsOneWidget);
+      expect(tester.state<ScrollableState>(followingList()).position.pixels, 0);
+    });
+
+    testWidgets('追蹤中先畫的那一份更新失敗：頂端「更新失敗，點一下重試」，按讚照常；重試讀到了就換上、捲回最上面',
+        (tester) async {
+      final retry = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh(posts('追蹤中上次的'))),
+        const PracticeInvokeResponse(status: 500, data: {}),
+        retry.future,
+      ]);
+      await visitLeaveReturn(tester, fake);
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+          findsOneWidget);
+      expect(find.text('追蹤中上次的第 0 則'), findsOneWidget);
+      await tester
+          .tap(find.byKey(const ValueKey('circle-like-c:pb_010:2026-11-10:0')));
+      await _settle(tester);
+      expect(likeCalls(fake), 1, reason: '更新失敗也照常能按');
+      expect(
+          find.text(PracticeCircleFeedScreen.lockedFailedText), findsNothing);
+
+      await tester.drag(followingList(), const Offset(0, -300));
+      await tester.pump();
+      expect(tester.state<ScrollableState>(followingList()).position.pixels,
+          greaterThan(0));
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+      await tester.pump();
+      expect(followingCalls(fake), 3);
+      retry.complete(_ok(fresh(posts('重試讀到的'))));
+      await _settle(tester);
+      expect(find.text('重試讀到的第 0 則'), findsOneWidget);
+      expect(tester.state<ScrollableState>(followingList()).position.pixels, 0);
+    });
+  });
+
   // ── 空首頁的自動補查（「她們的動態」載入優化第 5 節、C04；PR-4）────────────────────
   group('空首頁的自動補查（載入優化第 5 節）', () {
     const checking = PracticeCircleFeedScreen.checkingKey;
