@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 /// 測試用的檔案層：讓真的 Hive 寫檔（`writeFrom`）或整盒清除（`truncate`）停在那一步，再照常做完或失敗
 /// （#233 拆小之後主審的建議 4）；開 box 時建新檔（`create`）、開檔（`open`）、看檔案大小（`length`）也可以停住
-/// 或失敗（#234 主審第 1 輪）。
+/// 或失敗（#234 主審第 1、2 輪）。
 ///
 /// 在 [run] 裡開的 box，Hive 拿到的 `.hive` 主檔都經過這裡；box 開好之後，在 [run] 外面呼叫 put、delete、clear
 /// 也照樣受控（Hive 一直用開的時候拿到的那幾個）。lock 檔與 [run] 外面開的 box 照常讀寫真的檔案。
@@ -17,9 +17,14 @@ class HiveFileControl {
   HeldFileOp? _nextTruncate;
   HeldFileOp? _nextOpen;
   HeldFileOp? _nextLength;
+  HeldFileOp? _nextLengthResult;
 
   /// 接下來幾次寫檔直接失敗、不寫（Hive 會把那一次的記憶體還原，再把錯丟出去）。
   int failWrites = 0;
+
+  /// 接下來幾次寫檔先照常寫進檔案，再丟錯：模擬寫進去一部分之後才失敗（#236 主審第 1 輪 P2-2）。Hive 只把寫入位置
+  /// 移回去、把那一次的記憶體還原，寫進去的位元組留在檔案裡，到下一次寫入蓋掉或整盒清截掉為止。
+  int failWritesAfterWriting = 0;
 
   /// 寫檔（`writeFrom`）的次數，含失敗的。
   int writes = 0;
@@ -39,6 +44,12 @@ class HiveFileControl {
   /// 開 `.hive` 主檔（`File.open`）的次數，含失敗的。Hive 開一個 box 會開好幾次（讀、寫各一個）。
   int opens = 0;
 
+  /// 接下來幾次看檔案大小（`File.length`）直接失敗（#234 主審第 2 輪：查不到檔案大小）。只管在 [run] 裡新建的 [File]。
+  int failLengths = 0;
+
+  /// 看檔案大小（`File.length`）的次數，含失敗的。只算在 [run] 裡新建的 [File]。
+  int lengths = 0;
+
   /// 下一次寫檔停在寫檔那一步，等測試決定。
   HeldFileOp holdNextWrite() => _nextWrite = HeldFileOp._();
 
@@ -51,6 +62,10 @@ class HiveFileControl {
   /// 下一次看 `.hive` 主檔有幾個位元組（`File.length`）停在那一步，等測試決定。只管在 [run] 裡新建的 [File]：
   /// 要停住的那一次，得在 [run] 裡呼叫。
   HeldFileOp holdNextLength() => _nextLength = HeldFileOp._();
+
+  /// 下一次看 `.hive` 主檔有幾個位元組：讀到之後先停住，等測試放行才把讀到的交回去（#236 主審第 1 輪 P2-2：查的期間
+  /// 檔案變了，交回去的已經是舊的）。[HeldFileOp.fail] 就丟錯。只管在 [run] 裡新建的 [File]。
+  HeldFileOp holdNextLengthResult() => _nextLengthResult = HeldFileOp._();
 
   /// 在這個檔案層裡跑 [body]：開 box 要在裡面開。
   Future<T> run<T>(Future<T> Function() body) =>
@@ -66,6 +81,13 @@ class HiveFileControl {
     if (failWrites > 0) {
       failWrites--;
       throw const FileSystemException('injected write failure');
+    }
+  }
+
+  void _afterWrite() {
+    if (failWritesAfterWriting > 0) {
+      failWritesAfterWriting--;
+      throw const FileSystemException('injected failure after writing');
     }
   }
 
@@ -100,9 +122,22 @@ class HiveFileControl {
   }
 
   Future<void> _beforeLength() async {
+    lengths++;
     final held = _nextLength;
     if (held != null) {
       _nextLength = null;
+      await held._wait();
+    }
+    if (failLengths > 0) {
+      failLengths--;
+      throw const FileSystemException('injected length failure');
+    }
+  }
+
+  Future<void> _afterLength() async {
+    final held = _nextLengthResult;
+    if (held != null) {
+      _nextLengthResult = null;
       await held._wait();
     }
   }
@@ -188,7 +223,9 @@ class _ControlledFile implements File {
   @override
   Future<int> length() async {
     await _control._beforeLength();
-    return _file.length();
+    final length = await _file.length();
+    await _control._afterLength();
+    return length;
   }
 
   @override
@@ -218,6 +255,7 @@ class _ControlledRandomAccessFile implements RandomAccessFile {
   ]) async {
     await _control._beforeWrite();
     await _raf.writeFrom(buffer, start, end);
+    _control._afterWrite();
     return this;
   }
 
