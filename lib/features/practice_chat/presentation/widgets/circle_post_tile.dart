@@ -74,6 +74,7 @@ class CirclePostTile extends StatelessWidget {
     this.showPreview = true,
     this.likeable = false,
     this.onMore,
+    this.onLockedAction,
   });
 
   final CirclePost post;
@@ -100,10 +101,17 @@ class CirclePostTile extends StatelessWidget {
   /// 名字那一行右邊的「⋯」（回報與靜音，PR-8d）；null＝不放（server 沒開回報與靜音）。
   final VoidCallback? onMore;
 
+  /// 按讚、私訊與「⋯」先停用（「她們的動態」載入優化 PR-10b：畫的是手機上存的首頁，還沒讀到新的；或新的第一頁裡
+  /// 沒有這一則）。不是 null 時這幾個按鈕照樣畫出來但淡一點，點了（含螢幕閱讀器）只跑這個：畫面跳一行提示。按鈕自己
+  /// 的動作拿掉，鍵盤也移不進去（#238 主審第 1 輪 P1）。點貼文與頭像照常可以進串詳情與個人頁（那裡會重新讀）。
+  /// null＝照常可以按。
+  final VoidCallback? onLockedAction;
+
   @override
   Widget build(BuildContext context) {
     final author = post.author;
     final more = onMore;
+    final locked = onLockedAction;
     final authorLine = _AuthorTapTarget(
       onTap: onAuthorTap,
       child: _AuthorLine(
@@ -137,9 +145,13 @@ class CirclePostTile extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(child: authorLine),
-                      CircleMoreButton(
-                        key: ValueKey('circle-post-more-${post.key}'),
-                        onPressed: more,
+                      _lockable(
+                        locked,
+                        label: '更多',
+                        child: CircleMoreButton(
+                          key: ValueKey('circle-post-more-${post.key}'),
+                          onPressed: locked == null ? more : null,
+                        ),
                       ),
                     ],
                   ),
@@ -153,7 +165,12 @@ class CirclePostTile extends StatelessWidget {
                 ),
                 ..._image(context),
                 const SizedBox(height: 8),
-                _ActionRow(post: post, onDm: onDm, likeable: likeable),
+                _ActionRow(
+                  post: post,
+                  onDm: onDm,
+                  likeable: likeable,
+                  onLocked: locked,
+                ),
                 if (showPreview && post.preview.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   for (final comment in post.preview)
@@ -349,34 +366,93 @@ class CircleDrawnBadge extends StatelessWidget {
   }
 }
 
-/// ♡ 讚數（[likeable] 時可以按）、💬 留言數（只顯示），✈︎ 私訊她（只在 [onDm] 不是 null 時）。
+/// [onLocked] 不是 null 時，把 [child] 換成先停用的樣子（[_LockedAction]，載入優化 PR-10b）；是 null 就原樣。
+Widget _lockable(
+  VoidCallback? onLocked, {
+  required String label,
+  required Widget child,
+}) =>
+    onLocked == null
+        ? child
+        : _LockedAction(onTap: onLocked, label: label, child: child);
+
+/// 先停用的按鈕（載入優化 PR-10b）：照樣畫出來但淡一點，按鈕自己的動作不跑；點了（含螢幕閱讀器）只跑 [onTap]
+/// （畫面跳一行提示）。[child] 由呼叫端先拿掉自己的動作；這裡再把它排除在焦點之外（#238 主審第 1 輪 P1：原本只擋
+/// 觸控與滑鼠，網頁版用 Tab 移到淡掉的按鈕、按 Enter 或空白鍵，照樣按讚、進私訊、打開「⋯」）。跟一般停用的按鈕
+/// 一樣，鍵盤移不到它。
+class _LockedAction extends StatelessWidget {
+  const _LockedAction({
+    required this.onTap,
+    required this.label,
+    required this.child,
+  });
+
+  static const double opacity = 0.4;
+
+  final VoidCallback onTap;
+
+  /// 螢幕閱讀器念的名字（按鈕原本的名字）。
+  final String label;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: label,
+      hint: '正在更新，暫時不能按',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        // 按鈕自己的點擊、焦點都不收（螢幕閱讀器的動作上面的 excludeSemantics 蓋掉了）：只有外面這一層的提示。
+        child: ExcludeFocus(
+          child: AbsorbPointer(child: Opacity(opacity: opacity, child: child)),
+        ),
+      ),
+    );
+  }
+}
+
+/// ♡ 讚數（[likeable] 時可以按）、💬 留言數（只顯示），✈︎ 私訊她（只在 [onDm] 不是 null 時）。[onLocked] 不是 null
+/// 時，♡ 與 ✈︎ 先停用（載入優化 PR-10b），按鈕自己的動作拿掉（#238 主審第 1 輪 P1）。
 class _ActionRow extends StatelessWidget {
   const _ActionRow({
     required this.post,
     required this.onDm,
     required this.likeable,
+    this.onLocked,
   });
 
   final CirclePost post;
   final VoidCallback? onDm;
   final bool likeable;
+  final VoidCallback? onLocked;
 
   @override
   Widget build(BuildContext context) {
     final color = AppColors.onBackgroundSecondary.withValues(alpha: 0.72);
+    // 停用時私訊照樣畫出來，但按了不進私訊（#238 主審第 1 輪 P1）。
+    final dm = onLocked == null ? onDm : null;
     return Row(
       children: [
         if (likeable)
           // 按鈕自己帶 6 的左右內距（點擊範圍）：往左挪回來，愛心跟留言數仍然對齊內文。
           Transform.translate(
             offset: const Offset(-6, 0),
-            child: CircleLikeButton(
-              targetKey: post.key,
-              kind: CircleLikeTargetKind.post,
-              serverLiked: post.likedByMe,
-              serverLikes: post.likes,
-              readAt: post.likesReadAt,
-              color: color,
+            child: _lockable(
+              onLocked,
+              label: '讚，${post.likes} 個',
+              child: CircleLikeButton(
+                targetKey: post.key,
+                kind: CircleLikeTargetKind.post,
+                serverLiked: post.likedByMe,
+                serverLikes: post.likes,
+                readAt: post.likesReadAt,
+                color: color,
+                enabled: onLocked == null,
+              ),
             ),
           )
         else
@@ -395,35 +471,40 @@ class _ActionRow extends StatelessWidget {
         ),
         if (onDm != null) ...[
           const SizedBox(width: 8),
-          Semantics(
-            button: true,
+          _lockable(
+            onLocked,
             label: '私訊她',
-            excludeSemantics: true,
-            // excludeSemantics 也蓋掉了 InkWell 的點擊動作：這裡自己帶上。
-            onTap: onDm,
-            child: InkWell(
-              key: ValueKey('circle-dm-${post.key}'),
-              onTap: onDm,
-              borderRadius: BorderRadius.circular(999),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.send_outlined,
-                      size: 18,
-                      color: AppColors.ctaStart,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '私訊',
-                      style: AppTypography.caption.copyWith(
+            child: Semantics(
+              button: true,
+              label: '私訊她',
+              excludeSemantics: true,
+              // excludeSemantics 也蓋掉了 InkWell 的點擊動作：這裡自己帶上。
+              onTap: dm,
+              child: InkWell(
+                key: ValueKey('circle-dm-${post.key}'),
+                onTap: dm,
+                borderRadius: BorderRadius.circular(999),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.send_outlined,
+                        size: 18,
                         color: AppColors.ctaStart,
-                        fontWeight: FontWeight.w700,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 4),
+                      Text(
+                        '私訊',
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.ctaStart,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

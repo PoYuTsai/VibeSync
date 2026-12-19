@@ -3,7 +3,8 @@
 // 跟 [PracticeMomentsNotifier] 同一套帳號歸屬與快取語義：
 // - 綁 [practiceCollectionOwnerProvider]：換帳號／登出時整份重抓，未登入回空。
 // - autoDispose：每次進畫面重抓，這份狀態本身不存。D7（不碰 Hive）Eric 2026-12-17 改了（#224）：首頁讀到時
-//   另外存一份手機快照（[PracticeCircleFeedSnapshotStore]，載入優化 PR-10a），跟著練習室資料一起清。
+//   另外存一份手機快照（[PracticeCircleFeedSnapshotStore]，載入優化 PR-10a），跟著練習室資料一起清。打開首頁時
+//   先畫這一份、再換成新的一頁（PR-10b，[PracticeCircleFeedNotifier.build]）。
 // - 載入失敗丟例外，畫面顯示重試，絕不假裝沒有動態。
 //
 // 換帳號的隔離（#138 主審第 1 輪 P1）：狀態帶著它是哪個帳號載的（[CircleFeedState.owner]），
@@ -64,6 +65,14 @@ typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
 const CircleFeedQuery kCircleHomeFeedQuery =
     (tab: CircleFeedTab.forYou, topic: null);
 
+/// 打開首頁、先畫上手機快照之後，多久內新的第一頁回來、使用者也還沒滑沒點，就原地換掉（Eric 2026-12-17 選定，
+/// #224）；過了，或使用者滑了、點了，就改成頂端「有新動態」，點了才換（載入優化 PR-10b）。
+const Duration kCircleSnapshotSwapWindow = Duration(seconds: 3);
+
+/// 測試可以換掉 [kCircleSnapshotSwapWindow]。
+final practiceCircleSnapshotSwapWindowProvider =
+    Provider<Duration>((ref) => kCircleSnapshotSwapWindow);
+
 /// 首頁的手機快照（載入優化規格 v2 第 4.1 節，PR-10a）：整個 App 共用的那一份（帳號清理也用它，排同一列）。測試換成
 /// [InMemoryPracticeCircleFeedSnapshotStore]。
 final practiceCircleFeedSnapshotStoreProvider =
@@ -113,12 +122,28 @@ class _HomeSnapshotTicket {
       trending: page.trending,
       features: page.features,
     );
+    // 圖片網址都不是公開網址（PR-10b，開開關之前第 2 點）：一則都不能存，跟空的一頁一樣不存也不刪。
+    if (snapshot.items.isEmpty) return;
     unawaited(practiceCircleFeedSnapshotQuietly(() => store.write(snapshot)));
   }
 
   /// 生活圈不可用（舊 server、旗標關，或中途關掉），或補查的純讀取說不支援：刪掉。
   void unavailable() =>
       unawaited(practiceCircleFeedSnapshotQuietly(store.clear));
+}
+
+/// 首頁畫的是手機快照的時候走到哪一步（載入優化規格 v2 第 4.1 節，PR-10b）。
+enum CircleFeedSnapshotPhase {
+  /// 畫的全是快照，這次進入的正式開啟還在路上：頂端小字「更新中」，按讚、私訊與「⋯」停用。
+  updating,
+
+  /// 畫的全是快照，正式開啟失敗了（逾時、連不上）：快照照樣留著，頂端「更新失敗，點一下重試」，按鈕照樣停用
+  /// （v1.1 第 6.2 節第 5 點）。
+  failed,
+
+  /// 新的第一頁回來了，但已經過了 3 秒或使用者滑了、點了，而且跟畫面上的不一樣（有新貼文，或畫面上有的它沒有）：
+  /// 兩邊都有的那幾則已經原地換成新的；頂端浮著「有新動態」，點了才整頁換（Eric 2026-12-17、Bruce 2026-12-18）。
+  newer,
 }
 
 /// 一個查詢目前載到的內容。
@@ -135,6 +160,9 @@ class CircleFeedState {
     this.usedCursors = const <String>{},
     this.stalledLoads = 0,
     this.refreshAfterMs,
+    this.snapshotPhase,
+    this.staleKeys = const <String>{},
+    this.newer,
   });
 
   /// server 沒有生活圈（舊 server 或旗標關）：畫面退回舊的動態畫面（14.5）。
@@ -167,10 +195,36 @@ class CircleFeedState {
   /// 進入只會有一次：補查做完、被取消，或之後的讀取，都不會再帶。
   final int? refreshAfterMs;
 
+  /// 首頁畫的是手機快照時走到哪一步（PR-10b）；null＝畫的都是這次進入讀到的。
+  final CircleFeedSnapshotPhase? snapshotPhase;
+
+  /// [CircleFeedSnapshotPhase.newer]：畫面上從快照來、新的第一頁裡沒有的貼文鍵（使用者已經滑過，或過了 3 秒）。
+  /// 先留著、按鈕停用，點「有新動態」才換掉（Bruce 2026-12-18）。
+  final Set<String> staleKeys;
+
+  /// [CircleFeedSnapshotPhase.newer]：新的第一頁（連同它的游標），點「有新動態」才換上。畫面上的舊清單往下翻照樣用
+  /// 舊的游標，新舊的游標不混用（v1.1 第 6.2 節第 3、6 點）。
+  final CircleFeedState? newer;
+
   bool get hasMore => nextCursor != null;
 
   /// 自動載入暫停中：底部改成「點一下繼續載入」。
   bool get autoLoadPaused => stalledLoads >= kCircleAutoLoadStallLimit;
+
+  /// 畫的全是快照、還沒有讀到新的（更新中或更新失敗）：不自動翻頁（v1.1 第 6.2 節第 6 點）。
+  bool get showingSnapshot =>
+      snapshotPhase == CircleFeedSnapshotPhase.updating ||
+      snapshotPhase == CircleFeedSnapshotPhase.failed;
+
+  /// 這一則的按讚、私訊與「⋯」先停用（PR-10b）：畫的全是快照，或新的第一頁裡沒有它。按讚、留言、私訊引用與靜音都以
+  /// server 的新回應為準（規格 v2 第 4.1 節「快照不能做的事」）。
+  bool actionsLocked(String key) => switch (snapshotPhase) {
+        null => false,
+        CircleFeedSnapshotPhase.updating ||
+        CircleFeedSnapshotPhase.failed =>
+          true,
+        CircleFeedSnapshotPhase.newer => staleKeys.contains(key),
+      };
 
   CircleFeedState copyWith({
     List<CirclePost>? items,
@@ -180,6 +234,7 @@ class CircleFeedState {
     Set<String>? usedCursors,
     int? stalledLoads,
     int? Function()? refreshAfterMs,
+    CircleFeedSnapshotPhase? Function()? snapshotPhase,
   }) {
     return CircleFeedState(
       owner: owner,
@@ -194,8 +249,53 @@ class CircleFeedState {
       stalledLoads: stalledLoads ?? this.stalledLoads,
       refreshAfterMs:
           refreshAfterMs != null ? refreshAfterMs() : this.refreshAfterMs,
+      snapshotPhase:
+          snapshotPhase != null ? snapshotPhase() : this.snapshotPhase,
+      staleKeys: staleKeys,
+      newer: newer,
     );
   }
+}
+
+/// 畫著快照的首頁（[shown]）遇到新的第一頁（[fresh]），而且不整頁換的時候（過了 3 秒，或使用者滑了、點了；
+/// 載入優化 PR-10b）：
+///
+/// - 兩邊都有的貼文，依貼文鍵原地換成新的（讚數、留言數、串預覽、配圖…），順序照畫面上的不動。
+/// - 貼文一樣、只有內容變了：就這樣，不出「有新動態」（Bruce 2026-12-18 第 4 點）。游標、熱門與 features 用新的。
+/// - 新的一頁有畫面上沒有的貼文，或畫面上有的它沒有：新貼文先不插進來；畫面上它沒有的先留著、按鈕停用
+///   （[CircleFeedState.staleKeys]）；新的一頁存在 [CircleFeedState.newer]，點「有新動態」才換（第 1、3 點）。舊清單
+///   往下翻照樣用舊的游標（v1.1 第 6.2 節第 6 點）。熱門與 features 照樣用新的（features 是 server 的新回應）。
+///
+/// 這次在 App 裡靜音的帳號與話題，畫面顯示時照樣拿掉（[circleVisibleFeedPosts]），不等點「有新動態」。
+CircleFeedState circleMergeFirstPage(
+  CircleFeedState shown,
+  CircleFeedState fresh,
+) {
+  final freshByKey = {for (final post in fresh.items) post.key: post};
+  final shownKeys = {for (final post in shown.items) post.key};
+  final items = [
+    for (final post in shown.items) freshByKey[post.key] ?? post,
+  ];
+  final stale = {
+    for (final post in shown.items)
+      if (!freshByKey.containsKey(post.key)) post.key,
+  };
+  final added = fresh.items.any((post) => !shownKeys.contains(post.key));
+  if (stale.isEmpty && !added) {
+    return fresh.copyWith(items: List.unmodifiable(items));
+  }
+  return CircleFeedState(
+    owner: fresh.owner,
+    items: List.unmodifiable(items),
+    nextCursor: shown.nextCursor,
+    trending: fresh.trending,
+    features: fresh.features,
+    usedCursors: shown.usedCursors,
+    stalledLoads: shown.stalledLoads,
+    snapshotPhase: CircleFeedSnapshotPhase.newer,
+    staleKeys: Set.unmodifiable(stale),
+    newer: fresh,
+  );
 }
 
 /// 生活圈有沒有開的短期記憶：server 回「沒有生活圈」之後，10 分鐘內再進動態頁直接走
@@ -241,14 +341,140 @@ class PracticeCircleFeedNotifier
   /// 自動補查的純讀取正在跑。
   bool _autoRefreshing = false;
 
+  /// 這次進入先畫了首頁的手機快照時，背景送出的那次正式開啟（PR-10b）。回來之前下拉重整就等它，不另外再送一次
+  /// （同「第一次載入還沒回來就重整」，#141 主審 P2）。
+  Future<void>? _snapshotOpen;
+
+  /// 換掉快照的那 3 秒還開著（[kCircleSnapshotSwapWindow]）：還沒過，使用者也還沒滑、沒點（[userInteracted]）。
+  bool _swapWindowOpen = false;
+  Timer? _swapWindowTimer;
+
+  /// 等那次正式開啟的期間使用者下拉重整了：要的是最新的，回來就整頁換，不出「有新動態」。
+  bool _swapOnArrival = false;
+
   @override
-  Future<CircleFeedState> build(CircleFeedQuery arg) {
+  FutureOr<CircleFeedState> build(CircleFeedQuery arg) {
     _generation++;
+    final generation = _generation;
     // 換帳號或離開畫面的那一刻就換世代（同串詳情，#217 主審第 1 輪）：Riverpod 在依賴一變、還沒重建
     // 之前就跑 onDispose。還在路上的請求回來時一定對不上，不會去讀已經丟掉的 provider，把它重建起來
-    // 又送一次正式讀取。
-    ref.onDispose(() => _generation++);
-    return _builds.track(_loadFirstPage(read: false, generation: _generation));
+    // 又送一次正式讀取。換掉快照的 3 秒也一起關掉。
+    ref.onDispose(() {
+      _generation++;
+      _closeSwapWindow();
+    });
+    _snapshotOpen = null;
+    _swapOnArrival = false;
+    // 先送出正式開啟（裡面第一件事就是 watch 登入者，換帳號時才會重建），再看手機上有沒有能先畫的快照。
+    final load = _loadFirstPage(read: false, generation: generation);
+    final cached = _homeSnapshotState();
+    if (cached == null) return _builds.track(load);
+    // 首頁的手機快照（PR-10b）：先畫上去，正式開啟在背景跑，回來再決定整頁換或原地更新。
+    _openSwapWindow();
+    _snapshotOpen = _settleSnapshotOpen(load, generation: generation);
+    return cached;
+  }
+
+  /// 使用者在動態頁滑了或點了（PR-10b 的 3 秒規則）：之後新的第一頁回來就不原地整頁換，改成頂端「有新動態」。
+  void userInteracted() => _closeSwapWindow();
+
+  /// 點了「有新動態」（Bruce 2026-12-18）：整頁換成新的第一頁（連同它的游標）。換世代：舊清單還在路上的「載入更多」
+  /// 回來就丟掉，不接到新的一頁後面（新舊的游標不混用）。畫面另外捲回最上面。
+  void showNewer() {
+    final newer = state.valueOrNull?.newer;
+    if (newer == null) return;
+    _generation++;
+    state = AsyncData(newer);
+  }
+
+  void _openSwapWindow() {
+    _swapWindowOpen = true;
+    _swapWindowTimer?.cancel();
+    _swapWindowTimer = Timer(
+      ref.read(practiceCircleSnapshotSwapWindowProvider),
+      _closeSwapWindow,
+    );
+  }
+
+  void _closeSwapWindow() {
+    _swapWindowOpen = false;
+    _swapWindowTimer?.cancel();
+    _swapWindowTimer = null;
+  }
+
+  /// 首頁的手機快照能不能先畫（PR-10b）。都要符合才畫：
+  ///
+  /// - 這是首頁（為你推薦、不篩話題），已經知道是誰登入（不等登入者）。
+  /// - 練習室資料關卡放行，而且手機上的練習資料是這個帳號的（同聊天控制器；整理中、清不掉都不畫）。
+  /// - 快照給這個帳號用、24 小時內、沒有清除還沒確認（[PracticeCircleFeedSnapshotStore.read]）。
+  /// - 存的時候 server 開著回報與靜音（開開關之前第 1 點，Bruce 2026-12-18 選定）：關著時 server 不篩靜音，存到的
+  ///   可能有使用者靜音過的內容。
+  ///
+  /// 畫的是快照時，按讚、私訊與「⋯」先停用，等新的第一頁（[CircleFeedState.actionsLocked]）。
+  CircleFeedState? _homeSnapshotState() {
+    if (arg != kCircleHomeFeedQuery) return null;
+    final ownerValue = ref.read(practiceCollectionOwnerProvider);
+    if (ownerValue.isLoading || ownerValue.hasError) return null;
+    final owner = practiceOwnerId(ownerValue.valueOrNull);
+    if (owner == null) return null;
+    final access = ref.read(practiceDataGateProvider).access;
+    if (!access.isReady ||
+        (access.ownerId != null && access.ownerId != owner)) {
+      return null;
+    }
+    final snapshot = ref
+        .read(practiceCircleFeedSnapshotStoreProvider)
+        .read(owner: owner, now: DateTime.now());
+    if (snapshot == null || !snapshot.features.reports) return null;
+    return CircleFeedState(
+      owner: owner,
+      items: snapshot.items,
+      nextCursor: snapshot.nextCursor,
+      trending: snapshot.trending,
+      features: snapshot.features,
+      snapshotPhase: CircleFeedSnapshotPhase.updating,
+    );
+  }
+
+  /// 先畫了快照之後，這次進入的正式開啟回來了（PR-10b）：
+  ///
+  /// - 失敗（逾時、連不上）：快照照樣留著，改成「更新失敗，點一下重試」（v1.1 第 6.2 節第 5 點）。
+  /// - 3 秒內、使用者還沒滑也沒點，或等的期間下拉重整了：整頁換成新的（Eric 2026-12-17）。生活圈不可用、換了帳號、
+  ///   server 說 `features.feedCache` 沒開（快照已經刪了），也整頁換。
+  /// - 其他：依貼文鍵原地更新，跟畫面上的不一樣就出「有新動態」（[circleMergeFirstPage]）。
+  Future<void> _settleSnapshotOpen(
+    Future<CircleFeedState> load, {
+    required int generation,
+  }) async {
+    CircleFeedState? fresh;
+    try {
+      fresh = await load;
+    } catch (_) {
+      fresh = null;
+    }
+    if (generation != _generation) return;
+    _snapshotOpen = null;
+    final swap = _swapWindowOpen || _swapOnArrival;
+    _closeSwapWindow();
+    _swapOnArrival = false;
+    final shown = state.valueOrNull;
+    if (fresh == null) {
+      if (shown == null || !shown.showingSnapshot) return;
+      state = AsyncData(
+        shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.failed),
+      );
+      return;
+    }
+    if (swap ||
+        shown == null ||
+        !shown.showingSnapshot ||
+        fresh.unavailable ||
+        fresh.owner != shown.owner ||
+        !fresh.features.feedCache) {
+      state = AsyncData(fresh);
+      return;
+    }
+    state = AsyncData(circleMergeFirstPage(shown, fresh));
   }
 
   /// 下拉重整／錯誤重試。失敗時 state 轉 AsyncError，畫面顯示重試。
@@ -258,12 +484,37 @@ class PracticeCircleFeedNotifier
   ///
   /// 第一次載入還沒回來時不另外打一次，等它回來就好（#141 主審 P2）：Riverpod 不會因為
   /// 手動設定 state 就放棄 build 的 Future，它晚回來會蓋掉重整的結果。
+  ///
+  /// 畫著首頁的手機快照時（PR-10b）：這次進入的正式開啟還在路上就等它，回來直接整頁換；更新失敗之後的重試，快照
+  /// 照樣留著（「更新中」），讀到了就整頁換，又失敗就回到「更新失敗」（v1.1 第 6.2 節第 5 點）。
   Future<void> refresh() async {
     // 先讀一次 state：同一個 frame 裡剛換帳號、還沒重建時，讀它會先跑完重建，下一行才
     // 判斷得到「第一次載入還沒回來」（畫面拿的是 build 時的 notifier.refresh，預審 P3）。
     final previous = state;
     if (_builds.pending) return practiceAwaitPendingBuild(future);
+    final opening = _snapshotOpen;
+    if (opening != null) {
+      _swapOnArrival = true;
+      return opening;
+    }
     final generation = ++_generation;
+    final shown = previous.valueOrNull;
+    if (shown != null && shown.showingSnapshot) {
+      state = AsyncData(
+        shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.updating),
+      );
+      try {
+        final next = await _loadFirstPage(read: true, generation: generation);
+        if (generation != _generation) return;
+        state = AsyncData(next);
+      } catch (_) {
+        if (generation != _generation) return;
+        state = AsyncData(
+          shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.failed),
+        );
+      }
+      return;
+    }
     state = const AsyncLoading<CircleFeedState>().copyWithPrevious(previous);
     final next = await AsyncValue.guard(
       () => _loadFirstPage(read: true, generation: generation),
@@ -347,7 +598,8 @@ class PracticeCircleFeedNotifier
     state = AsyncData(current.value.copyWith(refreshAfterMs: () => null));
   }
 
-  /// 捲到底時載入下一頁。沒有下一頁、正在載入、或第一頁還沒好時什麼都不做。
+  /// 捲到底時載入下一頁。沒有下一頁、正在載入、或第一頁還沒好時什麼都不做。畫的全是首頁的手機快照、還沒讀到新的
+  /// 時也不翻（PR-10b，v1.1 第 6.2 節第 6 點）。
   ///
   /// [manual]＝使用者點了「繼續載入」：自動載入暫停時只有它會再讀一頁。
   Future<void> loadMore({bool manual = false}) async {
@@ -355,6 +607,7 @@ class PracticeCircleFeedNotifier
     if (state.isLoading ||
         current == null ||
         current.unavailable ||
+        current.showingSnapshot ||
         current.loadingMore ||
         !current.hasMore ||
         (current.autoLoadPaused && !manual)) {

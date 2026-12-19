@@ -12,6 +12,10 @@
 // server 開了留言時，右上角有活動鈴鐺與未讀數（PR-8c）。
 // server 開了回報與靜音時，貼文有「⋯」（回報、靜音作者、不想看這個話題），右上角的「⋯」裡有
 // 「已靜音」；這次靜音的帳號與話題的貼文就地拿掉（PR-8d）。
+//
+// 首頁（為你推薦、不篩話題）有手機上存的那一份時先畫它（載入優化 PR-10b）：頂端浮著「更新中」，按讚、私訊與
+// 「⋯」先停用（點了跳一行提示）；3 秒內、還沒滑也沒點就原地換成新的一頁，不然頂端浮著「有新動態」，點了才換、
+// 捲回最上面。更新失敗時快照照樣留著，頂端「更新失敗，點一下重試」。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -71,6 +75,16 @@ class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
   /// 右上角的「⋯」與裡面的「已靜音」（PR-8d）。
   static const moreKey = ValueKey('circle-feed-more');
   static const mutedEntryKey = ValueKey('circle-feed-more-muted');
+
+  /// 畫的是手機上存的首頁時，頂端浮著的提示（載入優化 PR-10b）：更新中、更新失敗（點一下重試）、有新動態（點了換）。
+  static const snapshotUpdatingKey = ValueKey('circle-snapshot-updating');
+  static const snapshotFailedKey = ValueKey('circle-snapshot-failed');
+  static const newerKey = ValueKey('circle-newer');
+
+  /// 點到先停用的按鈕時跳的一行提示（Bruce 2026-12-18 選定「跳一行小提示」）。
+  static const lockedUpdatingText = '正在更新，等一下就能按';
+  static const lockedFailedText = '更新失敗，點上面的重試再按';
+  static const lockedNewerText = '點上面的「有新動態」看最新的';
 
   /// 到底的提示（規格 8.1、17 真機驗收第 1 項）。
   static const endText = CircleEndOfList.text;
@@ -150,6 +164,50 @@ class _PracticeCircleFeedScreenState
   Future<void> _refresh(PracticeCircleFeedNotifier notifier) {
     _autoRefresh.cancel();
     return notifier.refresh();
+  }
+
+  /// 使用者在畫面上按下手指（滑或點，載入優化 PR-10b 的 3 秒規則）：首頁新的第一頁回來就不原地換，改出「有新動態」。
+  /// 只告訴已經在看的首頁（沒看過的 provider 一讀就會建起來、多送一次正式開啟）。
+  void _userInteracted() {
+    if (!_visited.contains(kCircleHomeFeedQuery)) return;
+    ref
+        .read(practiceCircleFeedProvider(kCircleHomeFeedQuery).notifier)
+        .userInteracted();
+  }
+
+  /// 點了「有新動態」：換成新的第一頁，捲回最上面。
+  void _showNewer(PracticeCircleFeedNotifier notifier) {
+    _autoRefresh.cancel();
+    notifier.showNewer();
+    _jumpHomeToTop();
+  }
+
+  /// 首頁的快照更新失敗，點了重試：讀到新的一頁（整頁換）就捲回最上面。
+  Future<void> _retrySnapshot(PracticeCircleFeedNotifier notifier) async {
+    await _refresh(notifier);
+    if (!mounted) return;
+    final home = ref.read(practiceCircleFeedProvider(kCircleHomeFeedQuery));
+    if (home.valueOrNull?.snapshotPhase == null) _jumpHomeToTop();
+  }
+
+  /// 首頁列表捲回最上面（載入優化 PR-10b：點了「有新動態」、更新失敗後重試成功，換成新的一頁時）。首頁列表用的是這個
+  /// 路由的主要捲動控制器（[PrimaryScrollController]，同 main）：iPhone 點狀態列回頂捲的也是它（#238 主審第 1 輪 P2）。
+  void _jumpHomeToTop() {
+    final controller = PrimaryScrollController.maybeOf(context);
+    if (controller != null && controller.hasClients) controller.jumpTo(0);
+  }
+
+  /// 點到先停用的按鈕（PR-10b）：跳一行提示，照現在走到哪一步說。
+  void _showLockedHint(CircleFeedSnapshotPhase? phase) {
+    final text = switch (phase) {
+      CircleFeedSnapshotPhase.failed =>
+        PracticeCircleFeedScreen.lockedFailedText,
+      CircleFeedSnapshotPhase.newer => PracticeCircleFeedScreen.lockedNewerText,
+      _ => PracticeCircleFeedScreen.lockedUpdatingText,
+    };
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
   }
 
   /// 補查的時間到了：還在這個查詢、畫面在最上層、App 在前景，才交給 notifier 純讀；不然就當作取消。
@@ -308,84 +366,242 @@ class _PracticeCircleFeedScreenState
           if (reports) const _FeedMoreMenu(),
         ],
       ),
-      body: BrandPageBackground(
-        // 透明的 Material 放在漸層上面：點貼文、私訊的水波紋才畫得出來（預審 P3）。
-        child: Material(
-          type: MaterialType.transparency,
-          child: SafeArea(
-            child: Column(
-              children: [
-                const PracticeMomentsAiDisclosure(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: BrandSegmentedButton<CircleFeedTab>(
-                    key: PracticeCircleFeedScreen.tabsKey,
-                    segments: const [
-                      BrandSegment(
-                        value: CircleFeedTab.following,
-                        label: '追蹤中',
-                      ),
-                      BrandSegment(value: CircleFeedTab.forYou, label: '為你推薦'),
-                    ],
-                    selected: _tab,
-                    onChanged: _selectTab,
-                  ),
-                ),
-                if (_tab == CircleFeedTab.forYou &&
-                    (trending.isNotEmpty || _topic != null))
-                  _TrendingRow(
-                    topics: trending,
-                    selected: _topic,
-                    onSelected: _selectTopic,
-                  ),
-                Expanded(
-                  child: RefreshIndicator(
-                    key: const ValueKey('circle-refresh'),
-                    color: AppColors.ctaStart,
-                    backgroundColor: AppColors.brandSurface,
-                    onRefresh: () => _refresh(notifier),
-                    child: _CircleFeedBody(
-                      query: query,
-                      feed: feed,
-                      state: visible,
-                      moderation: moderation,
-                      now: now,
-                      dmProfileIds: ref.watch(practiceCircleDmProfileIdsProvider),
-                      onRetry: () => _refresh(notifier),
-                      onLoadMore: () => notifier.loadMore(),
-                      onContinue: () => notifier.loadMore(manual: true),
-                      onOpenPost: (post) => openCircleThread(context, post.key),
-                      onOpenAuthor: (author) =>
-                          openCircleProfile(context, author.id),
-                      onDm: (post) => openCircleDm(
-                        context,
-                        ref,
-                        post.author.id,
-                        post: post,
-                        dmQuote: dmQuote,
-                      ),
-                      // 選單從畫面這一層打開：靜音之後那一則會從列表拿掉。
-                      onMore: reports
-                          ? (post) => showCircleModerationMenu(
-                                context,
-                                ref,
-                                CircleModerationSubject(
-                                  author: post.author,
-                                  kind: CircleReportTargetKind.post,
-                                  targetKey: post.key,
-                                  topicCode: post.topicCode,
-                                  topicLabel: post.topicTag,
-                                ),
-                              )
-                          : null,
+      // 按下手指（滑或點）就關掉首頁快照的 3 秒（PR-10b）：只聽、不攔，底下照常收到。
+      body: Listener(
+        onPointerDown: (_) => _userInteracted(),
+        child: BrandPageBackground(
+          // 透明的 Material 放在漸層上面：點貼文、私訊的水波紋才畫得出來（預審 P3）。
+          child: Material(
+            type: MaterialType.transparency,
+            child: SafeArea(
+              child: Column(
+                children: [
+                  const PracticeMomentsAiDisclosure(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: BrandSegmentedButton<CircleFeedTab>(
+                      key: PracticeCircleFeedScreen.tabsKey,
+                      segments: const [
+                        BrandSegment(
+                          value: CircleFeedTab.following,
+                          label: '追蹤中',
+                        ),
+                        BrandSegment(
+                            value: CircleFeedTab.forYou, label: '為你推薦'),
+                      ],
+                      selected: _tab,
+                      onChanged: _selectTab,
                     ),
                   ),
-                ),
-              ],
+                  if (_tab == CircleFeedTab.forYou &&
+                      (trending.isNotEmpty || _topic != null))
+                    _TrendingRow(
+                      topics: trending,
+                      selected: _topic,
+                      onSelected: _selectTopic,
+                    ),
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: RefreshIndicator(
+                            key: const ValueKey('circle-refresh'),
+                            color: AppColors.ctaStart,
+                            backgroundColor: AppColors.brandSurface,
+                            onRefresh: () => _refresh(notifier),
+                            child: _CircleFeedBody(
+                              query: query,
+                              feed: feed,
+                              state: visible,
+                              moderation: moderation,
+                              now: now,
+                              primary:
+                                  query == kCircleHomeFeedQuery ? true : null,
+                              dmProfileIds:
+                                  ref.watch(practiceCircleDmProfileIdsProvider),
+                              onRetry: () => _refresh(notifier),
+                              onLoadMore: () => notifier.loadMore(),
+                              onContinue: () => notifier.loadMore(manual: true),
+                              onOpenPost: (post) =>
+                                  openCircleThread(context, post.key),
+                              onOpenAuthor: (author) =>
+                                  openCircleProfile(context, author.id),
+                              onDm: (post) => openCircleDm(
+                                context,
+                                ref,
+                                post.author.id,
+                                post: post,
+                                dmQuote: dmQuote,
+                              ),
+                              // 選單從畫面這一層打開：靜音之後那一則會從列表拿掉。
+                              onMore: reports
+                                  ? (post) => showCircleModerationMenu(
+                                        context,
+                                        ref,
+                                        CircleModerationSubject(
+                                          author: post.author,
+                                          kind: CircleReportTargetKind.post,
+                                          targetKey: post.key,
+                                          topicCode: post.topicCode,
+                                          topicLabel: post.topicTag,
+                                        ),
+                                      )
+                                  : null,
+                              onLockedAction: _showLockedHint,
+                            ),
+                          ),
+                        ),
+                        // 畫的是手機上存的首頁時，頂端浮著的提示（PR-10b）。錯誤畫面時不放（看錯誤畫面的重試）。
+                        if (visible?.snapshotPhase case final phase?
+                            when !(feed.hasError && !feed.isLoading))
+                          Positioned(
+                            top: 8,
+                            left: 16,
+                            right: 16,
+                            child: Center(
+                              child: _SnapshotBanner(
+                                phase: phase,
+                                onRetry: () => _retrySnapshot(notifier),
+                                onShowNewer: () => _showNewer(notifier),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 畫的是手機上存的首頁時，頂端浮著的小圓角提示（載入優化 PR-10b，Bruce 2026-12-18 選定「頂端浮著的小圓角按鈕」）：
+///
+/// - 更新中：小字，不擋操作（點下去照樣點到下面的貼文）。
+/// - 更新失敗：點一下重試（v1.1 第 6.2 節第 5 點）。
+/// - 有新動態：點了換成新的第一頁、捲回最上面。
+class _SnapshotBanner extends StatelessWidget {
+  const _SnapshotBanner({
+    required this.phase,
+    required this.onRetry,
+    required this.onShowNewer,
+  });
+
+  final CircleFeedSnapshotPhase phase;
+  final VoidCallback onRetry;
+  final VoidCallback onShowNewer;
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (phase) {
+      CircleFeedSnapshotPhase.updating => IgnorePointer(
+          child: _BannerChip(
+            key: PracticeCircleFeedScreen.snapshotUpdatingKey,
+            leading: const SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.6,
+                color: AppColors.onBackgroundSecondary,
+              ),
+            ),
+            label: '更新中',
+            emphasized: false,
+          ),
+        ),
+      CircleFeedSnapshotPhase.failed => _BannerChip(
+          key: PracticeCircleFeedScreen.snapshotFailedKey,
+          leading: const Icon(
+            Icons.refresh_rounded,
+            size: 16,
+            color: AppColors.onBackgroundPrimary,
+          ),
+          label: '更新失敗，點一下重試',
+          emphasized: false,
+          onTap: onRetry,
+        ),
+      CircleFeedSnapshotPhase.newer => _BannerChip(
+          key: PracticeCircleFeedScreen.newerKey,
+          leading: const Icon(
+            Icons.arrow_upward_rounded,
+            size: 16,
+            color: Colors.white,
+          ),
+          label: '有新動態',
+          emphasized: true,
+          onTap: onShowNewer,
+        ),
+    };
+  }
+}
+
+/// 浮著的小圓角提示：[emphasized] 的用品牌橘底白字（可以點的「有新動態」），其他用淡色底。
+class _BannerChip extends StatelessWidget {
+  const _BannerChip({
+    super.key,
+    required this.leading,
+    required this.label,
+    required this.emphasized,
+    this.onTap,
+  });
+
+  final Widget leading;
+  final String label;
+  final bool emphasized;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final foreground =
+        emphasized ? Colors.white : AppColors.onBackgroundPrimary;
+    final chip = DecoratedBox(
+      decoration: BoxDecoration(
+        color: emphasized ? AppColors.ctaStart : AppColors.brandSurface,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.20),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            leading,
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: AppTypography.caption.copyWith(
+                color: foreground,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final tap = onTap;
+    return Semantics(
+      button: tap != null,
+      liveRegion: true,
+      label: label,
+      excludeSemantics: true,
+      onTap: tap,
+      child: tap == null
+          ? chip
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: tap,
+              child: chip,
+            ),
     );
   }
 }
@@ -498,10 +714,20 @@ class _CircleFeedBody extends StatelessWidget {
     required this.onOpenAuthor,
     required this.onDm,
     this.onMore,
+    this.primary,
+    required this.onLockedAction,
   });
 
   final CircleFeedQuery query;
   final AsyncValue<CircleFeedState> feed;
+
+  /// 首頁列表是 true：不分平台都用這個路由的主要捲動控制器（[PrimaryScrollController]）。PR-10b 換成新的一頁時捲回
+  /// 最上面捲的是它；iPhone 點狀態列回頂也是捲它，同 main（#238 主審第 1 輪 P2：PR-10b 原本給首頁自己的控制器，點
+  /// 狀態列就捲不到）。其他查詢是 null，照 main 的預設（手機上一樣用它）。
+  final bool? primary;
+
+  /// 點到先停用的按鈕（PR-10b）：跳一行提示。
+  final void Function(CircleFeedSnapshotPhase? phase) onLockedAction;
 
   /// 可以顯示的內容（[circleFeedStateFor]）；null＝還沒有目前帳號的內容。
   final CircleFeedState? state;
@@ -590,6 +816,7 @@ class _CircleFeedBody extends StatelessWidget {
       key: PageStorageKey<String>(
         'circle-list-${query.tab.wireName}-${query.topic ?? 'all'}',
       ),
+      primary: primary,
       // 下拉重整需要永遠可捲動，否則貼文不滿一屏時拉不動。
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 32),
@@ -597,17 +824,30 @@ class _CircleFeedBody extends StatelessWidget {
       separatorBuilder: (_, __) => const PracticeMomentDivider(),
       itemBuilder: (context, index) {
         if (index == items.length) {
-          return state.hasMore
-              ? CircleLoadMoreFooter(
-                  loading: state.loadingMore,
-                  failed: state.loadMoreFailed,
-                  paused: state.autoLoadPaused,
-                  onLoadMore: onLoadMore,
-                  onContinue: onContinue,
-                )
-              : const CircleEndOfList();
+          if (!state.hasMore) return const CircleEndOfList();
+          // 畫的全是手機上存的首頁（PR-10b）：還沒讀到新的不往下翻（v1.1 第 6.2 節第 6 點）。更新中照樣轉圈，更新失敗
+          // 就不放（頂端有重試）。
+          if (state.showingSnapshot) {
+            return state.snapshotPhase == CircleFeedSnapshotPhase.updating
+                ? CircleLoadMoreFooter(
+                    loading: true,
+                    failed: false,
+                    paused: false,
+                    onLoadMore: onLoadMore,
+                    onContinue: onContinue,
+                  )
+                : const SizedBox.shrink();
+          }
+          return CircleLoadMoreFooter(
+            loading: state.loadingMore,
+            failed: state.loadMoreFailed,
+            paused: state.autoLoadPaused,
+            onLoadMore: onLoadMore,
+            onContinue: onContinue,
+          );
         }
         final post = items[index];
+        final phase = state.snapshotPhase;
         return CirclePostTile(
           post: post,
           now: now,
@@ -616,6 +856,9 @@ class _CircleFeedBody extends StatelessWidget {
           onAuthorTap: () => onOpenAuthor(post.author),
           onDm: circlePostShowsDm(post, dmProfileIds) ? () => onDm(post) : null,
           onMore: onMore == null ? null : () => onMore!(post),
+          onLockedAction: state.actionsLocked(post.key)
+              ? () => onLockedAction(phase)
+              : null,
         );
       },
     );
