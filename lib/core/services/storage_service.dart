@@ -215,15 +215,20 @@ class StorageService {
   /// （[UnavailablePracticeCircleFeedSnapshotStore]），不丟錯、照樣往下啟動。快照只是加速，不能讓原本開得起來的
   /// App 開不起來（#234 主審第 1 輪 P1-1）。晚一點才開好的盒子，這一次也不用。
   ///
-  /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時清不到盒子，在 settings 記一筆「下次開得了先整盒清」
-  /// 就算清掉（[clearPracticeRoomState] 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次誰都讀不到；
-  /// 下次開 App 開得了盒子，先整盒清再用（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）。
+  /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時清不到盒子，在 SharedPreferences 記一筆「下次開得了
+  /// 先整盒清」就算清掉（[clearPracticeRoomState] 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次
+  /// 誰都讀不到；下次開 App 開得了盒子，先整盒清再用（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）。
+  /// 那一筆不記在 settings（#236 主審第 1 輪 P1）：記、拿掉都不占 settings 的寫入鎖，刪帳號與啟動時補做的刪帳號清理
+  /// 不用等它；記不進去、等不到也算清掉（同 main）。
   ///
   /// 開好盒子時（#234 主審第 2 輪開開關之前第 1、2 項）：
-  /// - 排一次查檔案大小（[HivePracticeCircleFeedSnapshotStore.checkEmptyFile]）：從來沒寫過的盒子記下「確定是空的」，
-  ///   刪帳號時不截檔，也不用等新的查詢。
-  /// - settings 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]）：整盒清（排在查檔案大小後面；
-  ///   清掉之前讀不到），確認清掉才拿掉那一筆。清不掉就留著，這一次之後的讀、寫、清照樣再試，下次開 App 也再清。
+  /// - 查一次檔案大小（[HivePracticeCircleFeedSnapshotStore.checkEmptyFile]，不排在快照那一列裡，#236 主審第 1 輪
+  ///   P2-2）：從來沒寫過的盒子記下「確定是空的」，刪帳號時不截檔，也不用等新的查詢。
+  /// - SharedPreferences 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]）：整盒清（清掉之前
+  ///   讀不到），確認清掉才拿掉那一筆。清不掉就留著，這一次之後的讀、寫、清照樣再試，下次開 App 也再清。讀那一筆最多
+  ///   等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]，讀不到、等不到都算沒有（同 main：不清）；接下來的啟動步驟
+  ///   本來就要等同一份 SharedPreferences 載入（[initialize] 的 `PartnerMigrationService`），不會多等。拿掉那一筆在
+  ///   背景做，誰都不等它。
   @visibleForTesting
   static Future<void> openPracticeCircleFeedSnapshotBox(
     HiveAesCipher cipher, {
@@ -247,30 +252,41 @@ class StorageService {
     final store = practiceCircleFeedSnapshots;
     if (store is! HivePracticeCircleFeedSnapshotStore) return;
     unawaited(practiceCircleFeedSnapshotQuietly(store.checkEmptyFile));
-    if (!_practiceCircleFeedSnapshotClearOnOpenRecorded()) return;
+    if (!await _practiceCircleFeedSnapshotClearOnOpenRecorded()) return;
     unawaited(practiceCircleFeedSnapshotQuietly(() async {
       await store.wipe();
-      await settingsBox.delete(kPracticeCircleFeedSnapshotClearOnOpenKey);
+      final prefs = await practiceCircleFeedSnapshotPrefs();
+      await prefs.remove(kPracticeCircleFeedSnapshotClearOnOpenKey);
     }));
   }
 
-  /// settings 裡有沒有「下次開得了快照的盒子先整盒清」那一筆。settings 沒開（測試）、讀不到都算沒有。
-  static bool _practiceCircleFeedSnapshotClearOnOpenRecorded() {
+  /// 「下次開得了快照的盒子先整盒清」那一筆存在哪（[kPracticeCircleFeedSnapshotClearOnOpenKey]；#236 主審第 1 輪 P1：
+  /// SharedPreferences，同刪帳號的重放標記）。測試換成會卡住、會失敗的版本。
+  @visibleForTesting
+  static Future<SharedPreferences> Function() practiceCircleFeedSnapshotPrefs =
+      SharedPreferences.getInstance;
+
+  /// SharedPreferences 裡有沒有「下次開得了快照的盒子先整盒清」那一筆。最多等
+  /// [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；讀不到、等不到都算沒有。
+  static Future<bool> _practiceCircleFeedSnapshotClearOnOpenRecorded() async {
     try {
-      return Hive.isBoxOpen(AppConstants.settingsBox) &&
-          settingsBox.get(kPracticeCircleFeedSnapshotClearOnOpenKey) == true;
+      final prefs = await practiceCircleFeedSnapshotPrefs()
+          .timeout(kPracticeCircleFeedSnapshotClearOnOpenNoteWait);
+      return prefs.getBool(kPracticeCircleFeedSnapshotClearOnOpenKey) == true;
     } catch (error) {
       debugPrint('Practice circle feed snapshot: clear-on-open check: $error');
       return false;
     }
   }
 
-  /// 快照的盒子這一次開不了、又有清除時（[UnavailablePracticeCircleFeedSnapshotStore]）：在 settings 記一筆「下次開得了
-  /// 先整盒清」。已經記了就不重寫；記不進去就丟錯，那一次清除留著待確認（之後每一次讀、寫、清都再試）。
+  /// 快照的盒子這一次開不了、又有清除時（[UnavailablePracticeCircleFeedSnapshotStore]）：在 SharedPreferences 記一筆
+  /// 「下次開得了先整盒清」。已經記了就不重寫。等待上限與失敗由那個存取處理：最多等
+  /// [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]，記不進去、等不到只記一行，照樣算清掉（#236 主審第 1 輪 P1）。
   static Future<void> _recordPracticeCircleFeedSnapshotClearOnOpen() async {
-    final settings = settingsBox;
-    if (settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey) == true) return;
-    await settings.put(kPracticeCircleFeedSnapshotClearOnOpenKey, true);
+    const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+    final prefs = await practiceCircleFeedSnapshotPrefs();
+    if (prefs.getBool(key) == true) return;
+    await prefs.setBool(key, true);
   }
 
   /// 開 settings box（[initialize] 用的就是這個）。壞掉刪掉重建時，練習室資料的主人紀錄跟著不見了：記成「不知道

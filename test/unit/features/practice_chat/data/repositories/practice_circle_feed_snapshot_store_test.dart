@@ -729,7 +729,7 @@ void main() {
       release();
       expect(store.clearPending, isFalse);
       expect(store.generation, greaterThan(before + 1));
-      expect(records, 2, reason: '刪帳號（清掉 settings 之後）也記');
+      expect(records, 2, reason: '刪帳號也記（記過了就不重寫，由 StorageService 判斷）');
       await store.write(_snapshot());
       expect(store.read(owner: 'user-1', now: _savedAt), isNull);
 
@@ -738,27 +738,58 @@ void main() {
       expect(records, 2);
     });
 
-    test('記不進去（settings 寫不進去）：丟錯，清除留著待確認；之後讀、寫、清再試，記進去了才算確認', () async {
-      var failures = 1;
-      var records = 0;
-      final store = UnavailablePracticeCircleFeedSnapshotStore(
-        recordClearForNextOpen: () async {
-          if (failures > 0) {
-            failures--;
-            throw StateError('settings write failed');
-          }
-          records++;
-        },
+    test('記那一筆最多等 1 秒（#236 主審第 1 輪 P1，Bruce 2026-12-19 選定）', () {
+      expect(
+        kPracticeCircleFeedSnapshotClearOnOpenNoteWait,
+        const Duration(seconds: 1),
       );
-      await expectLater(store.clear(), throwsStateError);
-      expect(store.clearPending, isTrue, reason: '練習室資料關卡會顯示［再試一次］，不記新的主人');
-      expect(records, 0);
-
-      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
-      await pumpEventQueue();
-      expect(records, 1, reason: '讀的時候再試一次');
-      expect(store.clearPending, isFalse);
     });
+
+    for (final failure in ['丟錯', '一直不回來']) {
+      test('記不進去（$failure）：只記一行、不丟錯，清除與整盒清照樣算確認（同 main），最多等 1 秒；之後的讀、寫不再試著記（#236 主審第 1 輪 P1，Bruce 2026-12-19 選定）', () async {
+        var records = 0;
+        final store = UnavailablePracticeCircleFeedSnapshotStore(
+          recordClearForNextOpen: () async {
+            records++;
+            if (failure == '丟錯') throw StateError('prefs write failed');
+            await Completer<void>().future;
+          },
+        );
+        for (final clearing in [store.clear, store.wipe]) {
+          final elapsed = Stopwatch()..start();
+          await clearing().timeout(const Duration(seconds: 5));
+          elapsed.stop();
+          expect(store.clearPending, isFalse,
+              reason: '登出、換帳號、刪帳號都不會因為記不進去一直失敗');
+          if (failure == '一直不回來') {
+            expect(
+              elapsed.elapsed,
+              greaterThanOrEqualTo(
+                kPracticeCircleFeedSnapshotClearOnOpenNoteWait,
+              ),
+              reason: '等到上限',
+            );
+            expect(
+              elapsed.elapsed,
+              lessThan(
+                kPracticeCircleFeedSnapshotClearOnOpenNoteWait +
+                    const Duration(seconds: 2),
+              ),
+              reason: '最多等 1 秒（加 2 秒容差：CI 機器慢）',
+            );
+          } else {
+            expect(elapsed.elapsed,
+                lessThan(kPracticeCircleFeedSnapshotClearOnOpenNoteWait));
+          }
+        }
+        expect(records, 2);
+
+        expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+        await store.write(_snapshot());
+        await pumpEventQueue();
+        expect(records, 2, reason: '清除都確認了：不再記');
+      });
+    }
 
     test('沒給記下來的方法（測試、沒有 settings 的情境）：清除照樣直接算確認', () async {
       final store = UnavailablePracticeCircleFeedSnapshotStore();
@@ -919,6 +950,122 @@ void main() {
       expect(store.clearAlls, 0);
       expect(files.truncates, 0);
       expect(files.lengths, 1);
+    });
+
+    test('開好盒子、還在查檔案大小：登出、換帳號的清除與首頁讀取的存都不等它（不排在快照那一列裡，#236 主審第 1 輪 P2-2）', () async {
+      final files = await reopenControlled();
+      final store = _FlakyHiveStore(box);
+      final length = files.holdNextLength();
+      addTearDown(length.release);
+      final checking = files.run(store.checkEmptyFile);
+      await length.reached;
+
+      const quick = Duration(milliseconds: 500);
+      await store.clear().timeout(quick);
+      expect(store.clearPending, isFalse);
+      await store.write(_snapshot()).timeout(quick);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNotNull);
+      await store.clear().timeout(quick);
+      expect(box.isEmpty, isTrue);
+      expect(files.lengths, 1);
+
+      length.release();
+      await checking;
+      // 查的期間寫過、刪過：檔案裡有刪過的舊資料，刪帳號照樣整盒清。
+      await store.wipe();
+      expect(store.clearAlls, 1);
+      expect(File(box.path!).lengthSync(), 0);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('查檔案大小讀到 0 之後、交回來之前，寫進一份又刪掉（交回來的 0 已經是舊的）：這一次查到的不算，刪帳號照樣整盒清（#236 主審第 1 輪 P2-2）', () async {
+      final files = await reopenControlled();
+      final store = _FlakyHiveStore(box);
+      final result = files.holdNextLengthResult();
+      addTearDown(result.release);
+      final checking = files.run(store.checkEmptyFile);
+      await result.reached;
+      await store.write(_snapshot());
+      await store.clear();
+      expect(box.isEmpty, isTrue);
+      final file = File(box.path!);
+      expect(file.lengthSync(), greaterThan(0), reason: '刪過的舊資料還在檔案裡');
+      result.release();
+      await checking;
+
+      await store.wipe();
+      expect(store.clearAlls, 1, reason: '查的期間有寫、刪：交回來的 0 不算');
+      expect(file.lengthSync(), 0);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('查檔案大小讀到 0 之後、交回來之前，寫檔寫進一些位元組才失敗（Hive 把記憶體還原成沒有鍵，位元組留在檔案裡）：這一次查到的不算，刪帳號照樣截成 0 位元組（#236 主審第 1 輪 P2-2）', () async {
+      final files = await reopenControlled();
+      final store = _FlakyHiveStore(box);
+      final result = files.holdNextLengthResult();
+      addTearDown(result.release);
+      final checking = files.run(store.checkEmptyFile);
+      await result.reached;
+      files.failWritesAfterWriting = 1;
+      await expectLater(store.write(_snapshot()), throwsA(anything));
+      expect(box.isEmpty, isTrue, reason: '寫檔失敗：記憶體還原');
+      final file = File(box.path!);
+      expect(file.lengthSync(), greaterThan(0), reason: '寫進去的位元組留在檔案裡');
+      result.release();
+      await checking;
+
+      await store.wipe();
+      expect(store.clearAlls, 1, reason: '查的期間寫過（即使失敗）：交回來的 0 不算');
+      expect(file.lengthSync(), 0);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('刪帳號碰上開盒那一次還沒查完：等它查完，不發新的查詢；查到 0 位元組就不截檔（#236 主審第 1 輪 P2-2，Bruce 2026-12-19 選定）', () async {
+      final files = await reopenControlled();
+      final store = _FlakyHiveStore(box);
+      final length = files.holdNextLength();
+      addTearDown(length.release);
+      final checking = files.run(store.checkEmptyFile);
+      await length.reached;
+
+      var wiped = false;
+      final wiping = files.run(store.wipe).then((_) => wiped = true);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(wiped, isFalse, reason: '等開盒那一次查完');
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull,
+          reason: '確認清掉之前讀不到');
+      length.release();
+      await wiping.timeout(const Duration(seconds: 5));
+      await checking;
+      expect(files.lengths, 1, reason: '不發新的查詢');
+      expect(store.clearAlls, 0, reason: '查到 0 位元組：不截檔');
+      expect(files.truncates, 0);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('刪帳號碰上開盒那一次一直查不完：最多等到它的上限（1 秒，同 main 刪帳號時查檔案大小的上限），之後照樣整盒清（#236 主審第 1 輪 P2-2）', () async {
+      final files = await reopenControlled();
+      final store = _FlakyHiveStore(box);
+      final length = files.holdNextLength();
+      addTearDown(length.release);
+      final elapsed = Stopwatch()..start();
+      unawaited(files.run(store.checkEmptyFile));
+      await length.reached;
+
+      await files.run(store.wipe).timeout(const Duration(seconds: 5));
+      elapsed.stop();
+      expect(elapsed.elapsed,
+          greaterThanOrEqualTo(kPracticeCircleFeedSnapshotFileCheckWait));
+      expect(
+        elapsed.elapsed,
+        lessThan(
+          kPracticeCircleFeedSnapshotFileCheckWait + const Duration(seconds: 2),
+        ),
+        reason: '最多等到查的上限（加 2 秒容差：CI 機器慢）',
+      );
+      expect(files.lengths, 1, reason: '不發新的查詢');
+      expect(store.clearAlls, 1, reason: '等不到：不確定是空的，照樣整盒清');
+      expect(store.clearPending, isFalse);
     });
 
     for (final failure in ['丟錯', '一直不回來']) {
@@ -1117,6 +1264,8 @@ void main() {
       await expectLater(store.clear(), throwsA(isA<HiveError>()));
       await expectLater(store.wipe(), throwsA(isA<HiveError>()));
       expect(store.clearPending, isTrue);
+      // 開盒後查檔案大小：只記一行，不往外丟。
+      await expectLater(store.checkEmptyFile(), completes);
       // 首頁讀取用的包法：不往外丟。
       await practiceCircleFeedSnapshotQuietly(() => store.write(_snapshot()));
       await practiceCircleFeedSnapshotQuietly(store.clear);

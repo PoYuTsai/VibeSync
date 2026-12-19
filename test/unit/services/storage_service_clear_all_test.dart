@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/core/constants/app_constants.dart';
+import 'package:vibesync/core/services/account_deletion_cleanup.dart';
 import 'package:vibesync/core/services/storage_service.dart';
 import 'package:vibesync/features/analysis/data/services/guide_v3_card_refine_store.dart';
 import 'package:vibesync/features/analysis/data/services/reply_refine_draft_store.dart';
@@ -30,6 +32,7 @@ import 'package:vibesync/features/user_profile/domain/entities/partner_style_ove
 import 'package:vibesync/features/user_profile/domain/entities/user_profile.dart';
 
 import '../../helpers/controllable_hive_files.dart';
+import '../../helpers/controllable_prefs.dart';
 
 /// 真的 Hive 的首頁快照（快照自己的盒子），刪快照可以設成「寫檔失敗、原值還原」（#233 主審第 1 輪 P1）：真的刪掉
 /// （鍵暫時不見），等 [deleteGate]，失敗就把原值寫回去再丟錯。寫入可以設成失敗、手機上不變（手機空間滿了；
@@ -93,6 +96,28 @@ PracticeCircleFeedSnapshot _feedSnapshot(String owner, {DateTime? savedAt}) =>
       ],
       features: const CircleFeatures(circle: true, feedCache: true),
     );
+
+/// 真的檔案 IO 什麼時候做完不看 event loop 轉幾圈：等到 [condition] 成立，最多 5 秒；逾時不在這裡報錯，交給後面的
+/// expect 報出來。
+Future<void> _waitFor(bool Function() condition) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!condition() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
+/// 刪帳號（被強殺之後下次開 App 補做）的整套清理，其他步驟換成只記下有做（#236 主審第 1 輪建議 2）。
+Future<List<String>> _replayAccountDeletion(SharedPreferences prefs) async {
+  final steps = <String>[];
+  await AccountDeletionCleanup.replayIfNeeded(
+    purgeKeyboardContext: (_) async => steps.add('keyboard context'),
+    clearLocalStorage: StorageService.clearAll,
+    purgeKeyboardCredentials: () async => steps.add('keyboard credentials'),
+    clearSession: () async => steps.add('session'),
+    prefsProvider: () async => prefs,
+  );
+  return steps;
+}
 
 /// clearAll() 會清的 13 個盒子（快照自己那一盒另外開）。
 Future<void> _openClearAllBoxes() async {
@@ -208,6 +233,8 @@ void main() {
     await Hive.deleteBoxFromDisk(AppConstants.practiceCircleFeedSnapshotBox);
     // 共用的那一份快照存取（排隊、待確認）不帶到下一個測試。
     StorageService.practiceCircleFeedSnapshots = null;
+    StorageService.practiceCircleFeedSnapshotPrefs =
+        SharedPreferences.getInstance;
   });
 
   tearDownAll(() async {
@@ -1015,8 +1042,12 @@ void main() {
   });
 
   group('首頁快照的盒子這一次開不了（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）', () {
+    late ControllablePrefs prefs;
+
     setUp(() async {
       await _openClearAllBoxes();
+      prefs = ControllablePrefs();
+      StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
       // 開、重試、刪掉重建都失敗：這一次開 App 不用快照。
       final files = HiveFileControl()..failOpens = 1000;
       await files.run(
@@ -1026,7 +1057,7 @@ void main() {
       );
     });
 
-    test('登出、換帳號：練習室的資料照樣清掉，不會因為快照的盒子開不了一直失敗，並在 settings 記一筆「下次開得了先整盒清」；刪帳號照樣清掉其他資料，不用等那 3 秒，清掉 settings 之後再記一次（#234 主審第 2 輪開開關之前第 3 項）', () async {
+    test('登出、換帳號：練習室的資料照樣清掉，不會因為快照的盒子開不了一直失敗，並在 SharedPreferences 記一筆「下次開得了先整盒清」（不記在 settings）；刪帳號照樣清掉其他資料，不用等那 3 秒，那一筆留著（#234 主審第 2 輪開開關之前第 3 項、#236 主審第 1 輪 P1）', () async {
       expect(
         StorageService.practiceCircleFeedSnapshots,
         isA<UnavailablePracticeCircleFeedSnapshotStore>(),
@@ -1042,18 +1073,169 @@ void main() {
         isFalse,
       );
       expect(settings.get('seen_onboarding'), isTrue);
-      expect(settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue,
+      expect(prefs.getBool(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue,
           reason: '登出時清不到快照的盒子：記下來，下次開得了先整盒清');
+      expect(settings.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
+          isFalse,
+          reason: '不記在 settings');
 
       await StorageService.usageBox.put('monthly_count', 3);
       final elapsed = Stopwatch()..start();
       await StorageService.clearAll().timeout(const Duration(seconds: 10));
       elapsed.stop();
       expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait));
-      expect(settings.keys, [kPracticeCircleFeedSnapshotClearOnOpenKey],
-          reason: 'settings 整盒清掉之後，最後清快照時再記一次；其他都不留');
+      expect(settings.isEmpty, isTrue);
       expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(prefs.getBool(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue,
+          reason: '刪帳號清 settings 不會清掉它');
+      expect(prefs.writes[kPracticeCircleFeedSnapshotClearOnOpenKey], 1,
+          reason: '記過了就不重寫');
       expect(StorageService.practiceCircleFeedSnapshots.clearPending, isFalse);
+    });
+
+    test('記那一筆時一直不回來（主審第 1 輪 P1 的第 1 條路：開關關著，首頁讀取要求清快照）：最多多等 1 秒、照樣算清掉；之後刪帳號、啟動補做的刪帳號清理照樣清掉 settings、usage 並做完（主審第 1 輪建議 2）', () async {
+      prefs.hangingKeys.add(kPracticeCircleFeedSnapshotClearOnOpenKey);
+      final settings = StorageService.settingsBox;
+      await settings.put('seen_onboarding', true);
+      await StorageService.usageBox.put('monthly_count', 3);
+      final snapshots = StorageService.practiceCircleFeedSnapshots;
+
+      // 開關關著：首頁讀取回來要求清快照（`practice_circle_providers.dart`），記那一筆時卡在寫進手機那一步。
+      final elapsed = Stopwatch()..start();
+      await snapshots.clear().timeout(const Duration(seconds: 5));
+      elapsed.stop();
+      expect(
+        elapsed.elapsed,
+        lessThan(
+          kPracticeCircleFeedSnapshotClearOnOpenNoteWait +
+              const Duration(seconds: 2),
+        ),
+        reason: '最多多等 1 秒（加 2 秒容差：CI 機器慢）',
+      );
+      expect(snapshots.clearPending, isFalse, reason: '記不進去也算清掉（同 main）');
+      expect(prefs.writes[kPracticeCircleFeedSnapshotClearOnOpenKey], 1);
+
+      // 刪帳號：settings 不用等那一筆，usage 照樣清。
+      await StorageService.clearAll().timeout(const Duration(seconds: 5));
+      expect(settings.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(snapshots.clearPending, isFalse);
+
+      // 上一次刪帳號被強殺、這一次啟動補做：同一份 SharedPreferences，重放標記照樣拿得掉。
+      await settings.put('seen_onboarding', true);
+      await StorageService.usageBox.put('monthly_count', 3);
+      prefs.values[AccountDeletionCleanup.markerKey] = 'user-a';
+      final steps = await _replayAccountDeletion(prefs)
+          .timeout(const Duration(seconds: 5));
+      expect(steps, ['keyboard context', 'keyboard credentials', 'session']);
+      expect(settings.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(prefs.containsKey(AccountDeletionCleanup.markerKey), isFalse);
+    });
+  });
+
+  group('首頁快照的盒子開得了：開盒時的查檔案大小與「下次開得了先整盒清」（#236 主審第 1 輪）', () {
+    final cipher = HiveAesCipher(List<int>.generate(32, (i) => i));
+    late ControllablePrefs prefs;
+
+    setUp(() async {
+      await _openClearAllBoxes();
+      prefs = ControllablePrefs();
+      StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+      await StorageService.settingsBox.put('seen_onboarding', true);
+      await StorageService.usageBox.put('monthly_count', 3);
+    });
+
+    for (final outcome in ['一下子就查到 0 位元組', '一直查不完']) {
+      test('開好盒子、還在查檔案大小（$outcome）就登出、馬上換帳號、刪帳號（主審第 1 輪建議 1、P2 第 2 項）：登出、換帳號不等它；刪帳號清掉其他資料，最後清快照最多等到查的上限（1 秒），不發新的查詢', () async {
+        final files = HiveFileControl();
+        final length = files.holdNextLength();
+        addTearDown(length.release);
+        await files
+            .run(() => StorageService.openPracticeCircleFeedSnapshotBox(cipher))
+            .timeout(const Duration(seconds: 5));
+        await length.reached;
+        final found = outcome.startsWith('一下子');
+        if (found) {
+          unawaited(
+            Future<void>.delayed(
+              const Duration(milliseconds: 400),
+              length.release,
+            ),
+          );
+        }
+        final snapshots = StorageService.practiceCircleFeedSnapshots;
+
+        // 登出、馬上換帳號：練習室資料關卡各清一次。
+        final switching = Stopwatch()..start();
+        await StorageService.clearPracticeRoomState()
+            .timeout(const Duration(seconds: 5));
+        await StorageService.clearPracticeRoomState()
+            .timeout(const Duration(seconds: 5));
+        switching.stop();
+        expect(switching.elapsed, lessThan(const Duration(milliseconds: 300)),
+            reason: '不排在查檔案大小後面');
+        expect(snapshots.clearPending, isFalse);
+
+        final deleting = Stopwatch()..start();
+        await files
+            .run(StorageService.clearAll)
+            .timeout(const Duration(seconds: 10));
+        deleting.stop();
+        expect(StorageService.settingsBox.isEmpty, isTrue);
+        expect(StorageService.usageBox.isEmpty, isTrue);
+        expect(snapshots.clearPending, isFalse);
+        expect(files.lengths, 1, reason: '不發新的查詢');
+        expect(
+          deleting.elapsed,
+          lessThan(
+            kPracticeCircleFeedSnapshotFileCheckWait +
+                const Duration(seconds: 2),
+          ),
+          reason: '最多等到查的上限（加 2 秒容差：CI 機器慢），不會等到 3 秒',
+        );
+        expect(files.truncates, found ? 0 : 1,
+            reason: found ? '查到 0 位元組：不截檔' : '查不完：不確定是空的，照樣整盒清');
+      });
+    }
+
+    test('上一次刪帳號被強殺（重放標記還在）、也留著「下次開得了先整盒清」那一筆；這一次開得了盒子，拿掉那一筆時一直不回來（主審第 1 輪 P1 的第 2 條路）：啟動補做的刪帳號清理照樣做完（主審第 1 輪建議 2）', () async {
+      final before = await Hive.openBox(
+        AppConstants.practiceCircleFeedSnapshotBox,
+        encryptionCipher: cipher,
+      );
+      await before.put(
+        kPracticeCircleFeedSnapshotKey,
+        encodePracticeCircleFeedSnapshot(_feedSnapshot('user-a')),
+      );
+      await before.close();
+      prefs.values
+        ..[kPracticeCircleFeedSnapshotClearOnOpenKey] = true
+        ..[AccountDeletionCleanup.markerKey] = 'user-a';
+      prefs.hangingKeys.add(kPracticeCircleFeedSnapshotClearOnOpenKey);
+
+      // 開 App：開好盒子，背景整盒清、拿掉那一筆（卡在寫進手機那一步）。
+      await StorageService.openPracticeCircleFeedSnapshotBox(cipher)
+          .timeout(const Duration(seconds: 5));
+      final snapshots = StorageService.practiceCircleFeedSnapshots;
+      await _waitFor(
+        () => prefs.removes[kPracticeCircleFeedSnapshotClearOnOpenKey] == 1,
+      );
+      expect(prefs.removes[kPracticeCircleFeedSnapshotClearOnOpenKey], 1);
+
+      // 啟動接著補做上一次沒做完的刪帳號清理。
+      final elapsed = Stopwatch()..start();
+      final steps = await _replayAccountDeletion(prefs)
+          .timeout(const Duration(seconds: 5));
+      elapsed.stop();
+      expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait));
+      expect(steps, ['keyboard context', 'keyboard credentials', 'session']);
+      expect(StorageService.settingsBox.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(prefs.containsKey(AccountDeletionCleanup.markerKey), isFalse,
+          reason: '清理做完才拿掉重放標記');
+      expect(snapshots.clearPending, isFalse);
+      expect(StorageService.practiceCircleFeedSnapshotBox.isEmpty, isTrue);
     });
   });
 

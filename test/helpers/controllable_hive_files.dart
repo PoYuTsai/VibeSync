@@ -17,9 +17,14 @@ class HiveFileControl {
   HeldFileOp? _nextTruncate;
   HeldFileOp? _nextOpen;
   HeldFileOp? _nextLength;
+  HeldFileOp? _nextLengthResult;
 
   /// 接下來幾次寫檔直接失敗、不寫（Hive 會把那一次的記憶體還原，再把錯丟出去）。
   int failWrites = 0;
+
+  /// 接下來幾次寫檔先照常寫進檔案，再丟錯：模擬寫進去一部分之後才失敗（#236 主審第 1 輪 P2-2）。Hive 只把寫入位置
+  /// 移回去、把那一次的記憶體還原，寫進去的位元組留在檔案裡，到下一次寫入蓋掉或整盒清截掉為止。
+  int failWritesAfterWriting = 0;
 
   /// 寫檔（`writeFrom`）的次數，含失敗的。
   int writes = 0;
@@ -58,6 +63,10 @@ class HiveFileControl {
   /// 要停住的那一次，得在 [run] 裡呼叫。
   HeldFileOp holdNextLength() => _nextLength = HeldFileOp._();
 
+  /// 下一次看 `.hive` 主檔有幾個位元組：讀到之後先停住，等測試放行才把讀到的交回去（#236 主審第 1 輪 P2-2：查的期間
+  /// 檔案變了，交回去的已經是舊的）。[HeldFileOp.fail] 就丟錯。只管在 [run] 裡新建的 [File]。
+  HeldFileOp holdNextLengthResult() => _nextLengthResult = HeldFileOp._();
+
   /// 在這個檔案層裡跑 [body]：開 box 要在裡面開。
   Future<T> run<T>(Future<T> Function() body) =>
       IOOverrides.runWithIOOverrides(body, _ControlledIOOverrides(this));
@@ -72,6 +81,13 @@ class HiveFileControl {
     if (failWrites > 0) {
       failWrites--;
       throw const FileSystemException('injected write failure');
+    }
+  }
+
+  void _afterWrite() {
+    if (failWritesAfterWriting > 0) {
+      failWritesAfterWriting--;
+      throw const FileSystemException('injected failure after writing');
     }
   }
 
@@ -115,6 +131,14 @@ class HiveFileControl {
     if (failLengths > 0) {
       failLengths--;
       throw const FileSystemException('injected length failure');
+    }
+  }
+
+  Future<void> _afterLength() async {
+    final held = _nextLengthResult;
+    if (held != null) {
+      _nextLengthResult = null;
+      await held._wait();
     }
   }
 }
@@ -199,7 +223,9 @@ class _ControlledFile implements File {
   @override
   Future<int> length() async {
     await _control._beforeLength();
-    return _file.length();
+    final length = await _file.length();
+    await _control._afterLength();
+    return length;
   }
 
   @override
@@ -229,6 +255,7 @@ class _ControlledRandomAccessFile implements RandomAccessFile {
   ]) async {
     await _control._beforeWrite();
     await _raf.writeFrom(buffer, start, end);
+    _control._afterWrite();
     return this;
   }
 

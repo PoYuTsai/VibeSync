@@ -5,10 +5,12 @@
 // 註：垃圾位元組、金鑰不符這兩種，Hive 自己會把讀不懂的部分截掉、照樣開起來（不丟錯），不會走到刪掉重建；
 // 真的丟錯的是 Hive 修不了的情況，例如裡面有這一版不認得的資料型別（新版存的、又裝回舊版）。
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/core/services/storage_service.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
@@ -16,6 +18,7 @@ import 'package:vibesync/features/practice_chat/data/services/practice_data_gate
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 
 import '../../../helpers/controllable_hive_files.dart';
+import '../../../helpers/controllable_prefs.dart';
 
 /// 這一版不認得的資料型別（新版存進去、又裝回舊版）：Hive 讀到就丟錯、自己修不了，走刪掉重建。
 class _NewerVersionValue {
@@ -297,8 +300,20 @@ void main() {
   group('首頁快照的盒子開不了：這一次開 App 不用快照，照樣往下啟動（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）', () {
     const name = AppConstants.practiceCircleFeedSnapshotBox;
 
-    setUp(() => StorageService.practiceCircleFeedSnapshots = null);
-    tearDown(() => StorageService.practiceCircleFeedSnapshots = null);
+    setUp(() {
+      StorageService.practiceCircleFeedSnapshots = null;
+      SharedPreferences.setMockInitialValues({});
+    });
+    tearDown(() {
+      StorageService.practiceCircleFeedSnapshots = null;
+      StorageService.practiceCircleFeedSnapshotPrefs =
+          SharedPreferences.getInstance;
+    });
+
+    /// SharedPreferences 裡「下次開得了先整盒清」那一筆（#236 主審第 1 輪 P1：不記在 settings）。
+    Future<bool?> clearOnOpenNote() async =>
+        (await SharedPreferences.getInstance())
+            .getBool(kPracticeCircleFeedSnapshotClearOnOpenKey);
 
     test('最多等 3 秒（Bruce 選定）', () {
       expect(kPracticeCircleFeedSnapshotOpenWait, const Duration(seconds: 3));
@@ -319,7 +334,7 @@ void main() {
     });
 
     for (final failure in ['建新檔失敗（例如手機空間不夠，主審重現的那一種）', '開檔失敗']) {
-      test('每一次都$failure（開、重試、刪掉重建都一樣）：不丟錯，這一次不存、不讀；清除與整盒清在 settings 記一筆「下次開得了先整盒清」就算確認', () async {
+      test('每一次都$failure（開、重試、刪掉重建都一樣）：不丟錯，這一次不存、不讀；清除與整盒清在 SharedPreferences 記一筆「下次開得了先整盒清」就算確認，不碰 settings（#236 主審第 1 輪 P1）', () async {
         // 開 App 時 settings 在快照的盒子之前開好（[StorageService.initialize] 的順序）。
         final settings = await StorageService.openSettingsBox(
           HiveAesCipher(keyA),
@@ -347,16 +362,13 @@ void main() {
         expect(store, isA<UnavailablePracticeCircleFeedSnapshotStore>());
         await store.write(_feedSnapshot('user-a'));
         expect(store.read(owner: 'user-a', now: DateTime.now()), isNull);
-        expect(
-          settings.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
-          isFalse,
-          reason: '沒有清除就不記',
-        );
+        expect(await clearOnOpenNote(), isNull, reason: '沒有清除就不記');
         await store.clear().timeout(const Duration(seconds: 1));
-        expect(settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue);
+        expect(await clearOnOpenNote(), isTrue);
         await store.wipe().timeout(const Duration(seconds: 1));
         expect(store.clearPending, isFalse);
-        expect(settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue);
+        expect(await clearOnOpenNote(), isTrue);
+        expect(settings.isEmpty, isTrue, reason: '不記在 settings');
       });
     }
 
@@ -451,10 +463,8 @@ void main() {
       await box.close();
     }
 
-    test('上一次開 App 盒子開不了、A 登出（清不到盒子，在 settings 記一筆）：這一次開得了，先整盒清；清掉之前讀不到，A 再登入也看不到登出前那一份；清掉才拿掉那一筆（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）', () async {
-      final settings = await StorageService.openSettingsBox(
-        HiveAesCipher(keyA),
-      );
+    test('上一次開 App 盒子開不了、A 登出（清不到盒子，在 SharedPreferences 記一筆）：這一次開得了，先整盒清；清掉之前讀不到，A 再登入也看不到登出前那一份；清掉才拿掉那一筆（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）', () async {
+      final prefs = await SharedPreferences.getInstance();
       await storeSnapshotOnDisk('user-a');
 
       // 上一次開 App：開檔一直不回來，這一次不用快照；A 登出，練習室資料關卡清練習室的資料。
@@ -472,7 +482,7 @@ void main() {
       // 登出：練習室資料關卡（`StorageService.clearPracticeRoomState`）最後清的就是這個。
       await unavailable.clear().timeout(const Duration(seconds: 1));
       expect(unavailable.clearPending, isFalse, reason: '登出不會一直失敗');
-      expect(settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue);
+      expect(prefs.getBool(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue);
       open.release();
       await _waitFor(() => Hive.isBoxOpen(name));
       expect(
@@ -492,10 +502,10 @@ void main() {
       expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
           reason: '清掉之前讀不到：A 24 小時內再登入，也看不到自己登出前那一份');
       await _waitFor(
-        () => !settings.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
+        () => !prefs.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
       );
       expect(
-        settings.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
+        prefs.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
         isFalse,
         reason: '清掉才拿掉那一筆',
       );
@@ -511,11 +521,9 @@ void main() {
     });
 
     test('那一筆在、這一次整盒清不掉（截檔失敗）：那一筆留著，這一次讀不到；下次開 App 再整盒清', () async {
-      final settings = await StorageService.openSettingsBox(
-        HiveAesCipher(keyA),
-      );
+      final prefs = await SharedPreferences.getInstance();
       await storeSnapshotOnDisk('user-a');
-      await settings.put(kPracticeCircleFeedSnapshotClearOnOpenKey, true);
+      await prefs.setBool(kPracticeCircleFeedSnapshotClearOnOpenKey, true);
 
       final files = HiveFileControl();
       final truncate = files.holdNextTruncate();
@@ -532,7 +540,7 @@ void main() {
       await _waitFor(() => !store.clearPending);
       expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
           reason: '這一次照樣讀不到');
-      expect(settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue,
+      expect(prefs.getBool(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue,
           reason: '清不掉就留著，下次開 App 再清');
       await Hive.box(name).close();
 
@@ -542,17 +550,16 @@ void main() {
         HiveAesCipher(keyA),
       );
       await _waitFor(
-        () => !settings.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
+        () => !prefs.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
       );
       expect(
-        settings.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
+        prefs.containsKey(kPracticeCircleFeedSnapshotClearOnOpenKey),
         isFalse,
       );
       expect(File(Hive.box(name).path!).lengthSync(), 0);
     });
 
     test('沒有那一筆：照常開，不清（手機上那一份照常給同一個帳號用）', () async {
-      await StorageService.openSettingsBox(HiveAesCipher(keyA));
       await storeSnapshotOnDisk('user-a');
       await StorageService.openPracticeCircleFeedSnapshotBox(
         HiveAesCipher(keyA),
@@ -566,7 +573,7 @@ void main() {
       );
     });
 
-    test('開好盒子之後排一次查檔案大小（#234 主審第 2 輪開開關之前第 2 項）：從來沒寫過的盒子，刪帳號不截檔、不再查', () async {
+    test('開好盒子之後查一次檔案大小（#234 主審第 2 輪開開關之前第 2 項）：從來沒寫過的盒子，刪帳號不截檔、不再查', () async {
       final files = HiveFileControl();
       await files.run(
         () => StorageService.openPracticeCircleFeedSnapshotBox(
@@ -574,11 +581,63 @@ void main() {
         ),
       );
       final store = StorageService.practiceCircleFeedSnapshots;
-      // 刪帳號的整盒清排在開盒時查檔案大小的後面；在受控的檔案層裡跑，刪帳號要是再查檔案大小也數得到。
+      // 開盒時那一次查完之前就刪帳號，也是等它查完（#236 主審第 1 輪 P2-2）；在受控的檔案層裡跑，刪帳號要是再查
+      // 檔案大小也數得到。
       await files.run(store.wipe).timeout(const Duration(seconds: 2));
       expect(files.lengths, 1, reason: '只有開盒時查的那一次');
       expect(files.truncates, 0);
       expect(store.clearPending, isFalse);
+    });
+
+    test('讀「下次開得了先整盒清」那一筆一直不回來（SharedPreferences 卡住）：最多等 1 秒就往下開，當作沒有、不清（同 main；#236 主審第 1 輪 P1）', () async {
+      await storeSnapshotOnDisk('user-a');
+      StorageService.practiceCircleFeedSnapshotPrefs =
+          () => Completer<SharedPreferences>().future;
+      final elapsed = Stopwatch()..start();
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      ).timeout(const Duration(seconds: 5));
+      elapsed.stop();
+      expect(elapsed.elapsed,
+          greaterThanOrEqualTo(kPracticeCircleFeedSnapshotClearOnOpenNoteWait));
+      expect(
+        elapsed.elapsed,
+        lessThan(
+          kPracticeCircleFeedSnapshotClearOnOpenNoteWait +
+              const Duration(seconds: 2),
+        ),
+        reason: '最多等 1 秒（加 2 秒容差：CI 機器慢）',
+      );
+      final store = StorageService.practiceCircleFeedSnapshots;
+      expect(store, isA<HivePracticeCircleFeedSnapshotStore>());
+      expect(store.read(owner: 'user-a', now: DateTime.now()), isNotNull,
+          reason: '讀不到那一筆：照 main，不清');
+    });
+
+    test('拿掉那一筆一直不回來（SharedPreferences 卡住）：整盒清照樣做完並確認，之後的清除、存、讀都不等它（#236 主審第 1 輪 P1）', () async {
+      await storeSnapshotOnDisk('user-a');
+      final prefs = ControllablePrefs({
+        kPracticeCircleFeedSnapshotClearOnOpenKey: true,
+      })
+        ..hangingKeys.add(kPracticeCircleFeedSnapshotClearOnOpenKey);
+      StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+      await StorageService.openPracticeCircleFeedSnapshotBox(
+        HiveAesCipher(keyA),
+      ).timeout(const Duration(seconds: 5));
+      final store = StorageService.practiceCircleFeedSnapshots;
+      await _waitFor(
+        () => prefs.removes[kPracticeCircleFeedSnapshotClearOnOpenKey] == 1,
+      );
+      expect(prefs.removes[kPracticeCircleFeedSnapshotClearOnOpenKey], 1,
+          reason: '整盒清完才拿掉那一筆（卡在寫進手機那一步）');
+      expect(store.clearPending, isFalse);
+      expect(File(Hive.box(name).path!).lengthSync(), 0);
+
+      await store.clear().timeout(const Duration(seconds: 1));
+      await store
+          .write(_feedSnapshot('user-a'))
+          .timeout(const Duration(seconds: 1));
+      expect(store.read(owner: 'user-a', now: DateTime.now()), isNotNull);
     });
   });
 }
