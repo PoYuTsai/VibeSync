@@ -64,4 +64,7 @@ class AppConstants {
   static const usageBox = 'usage';
   static const coachingOutcomeEventsBox = 'coaching_outcome_events';
   static const analysisHistoryEventsBox = 'analysis_history_events';
+
+  /// 「她們的動態」首頁的手機快照自己的盒子：只放快照與待清除標記（Bruce 2026-12-18 選定）。
+  static const practiceCircleFeedSnapshotBox = 'practice_circle_feed_snapshot';
 }

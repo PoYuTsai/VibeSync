@@ -181,7 +181,7 @@ class _FakeDataGate implements PracticeDataGateHandle {
   Future<void> waitUntilSettled() async {}
 }
 
-/// 手機儲存壞掉：讀、寫、刪都丟錯。
+/// 手機儲存壞掉：讀、寫、刪、整盒清都丟錯。
 class _BrokenSnapshotStore extends PracticeCircleFeedSnapshotStore {
   @override
   Object? readRaw(String key) => throw StateError('storage broken');
@@ -193,6 +193,12 @@ class _BrokenSnapshotStore extends PracticeCircleFeedSnapshotStore {
   @override
   Future<void> deleteRaw(String key) async =>
       throw StateError('storage broken');
+
+  @override
+  Future<void> clearAllRaw() async => throw StateError('storage broken');
+
+  @override
+  Future<bool> storesNothing() async => throw StateError('storage broken');
 }
 
 /// 刪快照照 Hive 的做法：記憶體先拿掉，[fail] 回 true 時寫檔失敗、還原。

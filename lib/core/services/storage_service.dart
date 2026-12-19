@@ -115,6 +115,10 @@ class StorageService {
 
     await openBoxWithRecovery(AppConstants.usageBox, cipher: cipher);
 
+    // 「她們的動態」首頁的手機快照：自己一個盒子、同一把金鑰（Bruce 2026-12-18 選定）。壞掉重建只是少了快照；
+    // 開不了或 3 秒還沒開好，這一次開 App 就不用快照，照樣往下啟動（#234 主審第 1 輪 P1-1）。
+    await openPracticeCircleFeedSnapshotBox(cipher);
+
     // Partner Entity Refactor A1 — Migration runs once on first boot
     // after Partner box is open. Subsequent boots short-circuit on the
     // perf flag inside runIfNeeded.
@@ -204,6 +208,34 @@ class StorageService {
     }
   }
 
+  /// 開首頁快照的盒子（[initialize] 用的就是這個；Bruce 2026-12-18 選定）。開不了（重試、刪掉重建都失敗），或過了
+  /// [wait] 還沒開好，這一次開 App 就停用快照：[practiceCircleFeedSnapshots] 換成什麼都不存的版本
+  /// （[UnavailablePracticeCircleFeedSnapshotStore]），不丟錯、照樣往下啟動。快照只是加速，不能讓原本開得起來的
+  /// App 開不起來（#234 主審第 1 輪 P1-1）。晚一點才開好的盒子，這一次也不用。
+  ///
+  /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時沒有東西可清，直接算清掉（[clearPracticeRoomState]
+  /// 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次誰都讀不到；下次開 App 開得了盒子，讀的時候
+  /// 照樣先看待清除標記，再核對帳號與有效期限。
+  @visibleForTesting
+  static Future<void> openPracticeCircleFeedSnapshotBox(
+    HiveAesCipher cipher, {
+    Duration wait = kPracticeCircleFeedSnapshotOpenWait,
+  }) async {
+    try {
+      await openBoxWithRecovery<dynamic>(
+        AppConstants.practiceCircleFeedSnapshotBox,
+        cipher: cipher,
+      ).timeout(wait);
+    } catch (error) {
+      debugPrint(
+        'Practice circle feed snapshot box unavailable, snapshots off for '
+        'this launch: $error',
+      );
+      _practiceCircleFeedSnapshots =
+          UnavailablePracticeCircleFeedSnapshotStore();
+    }
+  }
+
   /// 開 settings box（[initialize] 用的就是這個）。壞掉刪掉重建時，練習室資料的主人紀錄跟著不見了：記成「不知道
   /// 是誰的」，練習室資料關卡下一次比對一定先清，不會當成第一次升級直接歸給登入的人（#176 主審第 2 輪第 1 件，
   /// Bruce 選定）。
@@ -282,11 +314,17 @@ class StorageService {
 
   static Box get settingsBox => Hive.box(AppConstants.settingsBox);
 
-  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份。首頁讀取與帳號清理
-  /// （[clearPracticeRoomState]）排同一列，清除會等排在前面的存取做完再確認（#233 主審第 1 輪 P1）。
+  /// 「她們的動態」首頁快照自己的盒子：只放快照與待清除標記（Bruce 2026-12-18 選定）。
+  static Box get practiceCircleFeedSnapshotBox =>
+      Hive.box(AppConstants.practiceCircleFeedSnapshotBox);
+
+  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份，存在 [practiceCircleFeedSnapshotBox]。
+  /// 首頁讀取與帳號清理（[clearPracticeRoomState]、[clearAll]）排同一列，清除會等排在前面的存取做完再確認
+  /// （#233 主審第 1 輪 P1）。
   static PracticeCircleFeedSnapshotStore get practiceCircleFeedSnapshots =>
-      _practiceCircleFeedSnapshots ??=
-          HivePracticeCircleFeedSnapshotStore(() => settingsBox);
+      _practiceCircleFeedSnapshots ??= HivePracticeCircleFeedSnapshotStore(
+        () => practiceCircleFeedSnapshotBox,
+      );
   static PracticeCircleFeedSnapshotStore? _practiceCircleFeedSnapshots;
 
   /// 測試換成會延遲、會失敗的版本；設成 null 下次用到時換回新的一份。
@@ -359,9 +397,11 @@ class StorageService {
     }
   }
 
-  /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。首頁快照的兩個鍵（快照、待清除標記）不在
-  /// 這裡：登出、換帳號時只經過快照那一列刪，刪完確認（[clearPracticeRoomState] 最後一步）；[clearAll] 跟著整個
-  /// settings box 一起清。
+  /// 練習室存在 settings box 的紀錄：單一鍵，或「鍵:」開頭的分場紀錄。首頁快照不在 settings box：只經過快照那一列
+  /// 刪並確認（[clearPracticeRoomState] 最後一步、[clearAll] 最後整盒清）。
+  ///
+  /// 首頁快照在 #233 存在 settings box 時的兩個鍵（快照、待清除標記）也算在這裡：搬到自己的盒子之後沒有人讀；
+  /// 開關（`MOMENT_CIRCLE_FEED_CACHE`）沒開過，手機上應該不會有，萬一有，登出、換帳號時跟著清掉。
   static bool _isPracticeRoomSettingsKey(Object? key) {
     if (key is! String) return false;
     bool keyOrScoped(String base) => key == base || key.startsWith('$base:');
@@ -369,25 +409,54 @@ class StorageService {
         key == HivePracticePendingDrawStore.storageKey ||
         keyOrScoped(HivePracticePendingHintStore.storageKey) ||
         keyOrScoped(HivePracticePendingDebriefStore.storageKey) ||
-        keyOrScoped(HivePracticeAppliedHintStore.storageKey);
+        keyOrScoped(HivePracticeAppliedHintStore.storageKey) ||
+        _legacyPracticeCircleFeedSnapshotSettingsKeys.contains(key);
   }
+
+  static const _legacyPracticeCircleFeedSnapshotSettingsKeys = {
+    'practice_circle_feed_snapshot',
+    'practice_circle_feed_snapshot_pending_clear',
+  };
 
   /// Clear all stored data (conversations, partners, user profile,
   /// partner style overrides, partner data quality states, coach follow-up /
   /// coach chat results, unified coach results, coaching outcome events,
-  /// analysis history events, practice sessions, settings, usage).
+  /// analysis history events, practice sessions, settings, usage, and the
+  /// practice circle feed snapshot box).
   ///
-  /// 「她們的動態」的首頁快照不經過快照那一列：跟著最後整個 settings box 一起清掉，快照那一列清不掉或卡住都不擋
-  /// 這裡的任何一步（#233 主審第 2 輪 P1）。
+  /// 「她們的動態」的首頁快照最後才清（Bruce 2026-12-18 選定）：其他資料照 main 的順序清（中間丟錯也照樣清快照，
+  /// 再把那個錯丟出去），最後整盒清掉快照的盒子（[_wipePracticeCircleFeedSnapshots]），最多等 3 秒，等不到、清不掉
+  /// 都不擋刪帳號接下來的步驟。
   static Future<void> clearAll() async {
     _localDataEpoch++;
     _practiceDataEpoch++;
-    // 首頁快照：整個清完（含最後清掉整個 settings box）之前都不准寫（#233 主審第 1 輪，不擋的第 1 點）。
-    final releaseSnapshots = practiceCircleFeedSnapshots.hold();
+    final snapshots = practiceCircleFeedSnapshots;
+    // 首頁快照：整個清完之前都不准寫（#233 主審第 1 輪，不擋的第 1 點）。
+    final releaseSnapshots = snapshots.hold();
     try {
       await _clearAllBoxes();
     } finally {
+      await _wipePracticeCircleFeedSnapshots(snapshots);
       releaseSnapshots();
+    }
+  }
+
+  /// 刪帳號的最後一步：整盒清掉首頁快照（[PracticeCircleFeedSnapshotStore.wipe]），最多等
+  /// [kPracticeCircleFeedSnapshotWipeWait]。等不到（排在前面的快照存取卡在 Hive 的寫入鎖）、清不掉（手機儲存出錯）
+  /// 都只記一行、不往外丟，刪帳號照樣往下做（鍵盤憑證、登出；#233 拆小之後主審的第 2 項）。
+  ///
+  /// 沒清完的那一次照樣排著，前面的存取做完就清；確認清掉之前誰都讀不到這一份。登出時練習室資料關卡會再清一次並
+  /// 確認（[clearPracticeRoomState]）；還清不掉，資料主人就留在「不知道是誰的」，下一個帳號登入前一定先清。
+  static Future<void> _wipePracticeCircleFeedSnapshots(
+    PracticeCircleFeedSnapshotStore snapshots,
+  ) async {
+    try {
+      await snapshots.wipe().timeout(kPracticeCircleFeedSnapshotWipeWait);
+    } catch (error) {
+      debugPrint(
+        'Practice circle feed snapshot: account deletion wipe did not finish: '
+        '$error',
+      );
     }
   }
 
@@ -404,9 +473,8 @@ class StorageService {
     await unifiedCoachResultsBox.clear();
     await coachingOutcomeEventsBox.clear();
     await analysisHistoryEventsBox.clear();
-    // 練習室：同 main 的 clearPracticeRoomState（換世代、清場次與練習室的紀錄），但首頁快照不走快照那一列，下一步
-    // 整個 settings box 清掉時一起清掉。快照那一列清不掉（例如手機空間滿了，寫不進待清除標記）或卡住，都不能讓後面
-    // settings、usage 的整盒清除與刪帳號接下來的步驟跳過（#233 主審第 2 輪 P1）。
+    // 練習室：同 main 的 clearPracticeRoomState（換世代、清場次與練習室的紀錄），首頁快照不在這裡清，最後整盒清
+    // （[clearAll]）：快照那一列清不掉或卡住，都不能讓後面 settings、usage 的整盒清除跳過（#233 主審第 2 輪 P1）。
     _practiceDataEpoch++;
     await _clearPracticeRoomRecords();
     await settingsBox.clear();

@@ -3440,6 +3440,7 @@ void main() {
   group('#176 真的串起來：資料關卡清手機、舊控制器晚回來不寫、清到一半重開也會清', () {
     late Box<PracticeSession> sessions;
     late Box<dynamic> settings;
+    late Box<dynamic> feedSnapshots;
     late StreamController<AuthState> auth;
     late Completer<void> clearDone;
     late Future<void> Function() holdClear;
@@ -3474,6 +3475,9 @@ void main() {
     setUp(() async {
       sessions = await Hive.openBox<PracticeSession>('practice_sessions');
       settings = await Hive.openBox(AppConstants.settingsBox);
+      // 「她們的動態」首頁快照自己的盒子：清練習室資料時一起清（快照那一列）。
+      feedSnapshots =
+          await Hive.openBox(AppConstants.practiceCircleFeedSnapshotBox);
       auth = StreamController<AuthState>.broadcast();
       clearDone = Completer<void>();
       holdClear = () => clearDone.future;
@@ -3495,6 +3499,7 @@ void main() {
       await auth.close();
       await sessions.deleteFromDisk();
       await settings.deleteFromDisk();
+      await feedSnapshots.deleteFromDisk();
     });
 
     ProviderContainer makeContainer() {

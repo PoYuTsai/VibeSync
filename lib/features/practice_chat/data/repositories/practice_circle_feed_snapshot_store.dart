@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive_ce.dart';
 
 import '../../domain/entities/practice_circle_feed.dart';
+import 'practice_circle_feed_snapshot_file.dart';
 
 // 「她們的動態」首頁存在手機上的那一份（載入優化規格 v2 第 4.1 節的 PR-10a）。
 //
@@ -12,8 +13,13 @@ import '../../domain/entities/practice_circle_feed.dart';
 // （`MOMENT_CIRCLE_FEED_CACHE`，Bruce 選定沿用這個開關）時，存最多 20 則，24 小時內有效（Eric 2026-12-17，
 // #224）。這一張只存不畫；打開動態時先畫它，是下一張（PR-10b）。
 //
-// - 存在既有加密的 settings box（同翻牌草稿），鍵算練習室的紀錄（Bruce 選定）：登出、換帳號（練習室資料關卡
-//   呼叫 `StorageService.clearPracticeRoomState`）、清除練習室資料與刪帳號（`clearAll`）都會一起清掉。
+// - 存在自己的加密盒子（`AppConstants.practiceCircleFeedSnapshotBox`，跟其他盒子同一把金鑰），只放快照與待清除
+//   標記，不跟 settings 共用（Bruce 2026-12-18 選定，#233 拆小之後主審的建議）：刪帳號整盒清掉這一盒，不跟
+//   settings、usage 的整盒清除搶同一把寫入鎖。快照算練習室的資料：登出、換帳號（練習室資料關卡呼叫
+//   `StorageService.clearPracticeRoomState`）都清；刪帳號（`StorageService.clearAll`）最後整盒清掉
+//   （[PracticeCircleFeedSnapshotStore.wipe]），盒子真的空的就不清（#234 主審第 1 輪 P1-2）。
+// - 這一盒開不了、或過了 [kPracticeCircleFeedSnapshotOpenWait] 還沒開好，這一次開 App 就不用快照
+//   （[UnavailablePracticeCircleFeedSnapshotStore]），照樣啟動（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）。
 // - 只存 App 認得、畫得出來的欄位（[CirclePost.toJson]）：不存權杖、未讀數、私訊、你的分支與草稿；圖片只存
 //   網址，圖照舊交給圖片快取。
 // - 一台手機只留一份，記著是哪個帳號存的。讀的時候帳號不同、過期、手機時鐘往回調到存的時間之前、格式不對，
@@ -30,13 +36,25 @@ const int kPracticeCircleFeedSnapshotMaxItems = 20;
 /// 存檔格式的版本：之後改格式就換號，舊的一份讀到時當作沒有。
 const int kPracticeCircleFeedSnapshotVersion = 1;
 
-/// 手機上存快照的鍵（settings box）。
+/// 快照在自己那一盒裡的鍵。
 const String kPracticeCircleFeedSnapshotKey = 'practice_circle_feed_snapshot';
 
 /// 「快照待清除」的標記（#233 主審第 1 輪）：要清的時候先記下，快照刪掉並確認之後才拿掉。標記在的時候快照一律不用、
 /// 不寫：刪除失敗、清到一半 App 被收掉，下次開 App 照樣不用那一份，並且再清一次。
 const String kPracticeCircleFeedSnapshotPendingClearKey =
     'practice_circle_feed_snapshot_pending_clear';
+
+/// 刪帳號時清快照最多等多久（Bruce 2026-12-18 選定）：等不到、清不掉都不擋刪帳號接下來的步驟
+/// （`StorageService.clearAll`）。
+const Duration kPracticeCircleFeedSnapshotWipeWait = Duration(seconds: 3);
+
+/// 開 App 時開快照的盒子最多等多久（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）：開不了或等不到，這一次開 App
+/// 就不用快照，照樣往下啟動（`StorageService.openPracticeCircleFeedSnapshotBox`）。
+const Duration kPracticeCircleFeedSnapshotOpenWait = Duration(seconds: 3);
+
+/// 刪帳號時看快照那一盒的檔案大小最多等多久（#234 主審第 1 輪 P1-2）：等不到就照記憶體判斷，不讓這一步卡住
+/// 排在後面的清除。
+const Duration kPracticeCircleFeedSnapshotFileCheckWait = Duration(seconds: 1);
 
 /// 手機上的首頁快照。
 @immutable
@@ -151,6 +169,9 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
 ///   下次開 App 讀到標記照樣不用那一份，並且再清一次。
 /// - 手機上什麼都沒有時，清除不寫檔：開關關著的時候，首頁每次讀取都會要求清除。
 /// - 帳號清理（[hold]）期間不准寫；期間送出的首頁讀取，回來也不寫。
+/// - 刪帳號（[wipe]）整盒清掉，也排在同一列：單鍵刪除的交易不會跨過整盒清除，寫檔失敗時被 Hive 還原回記憶體
+///   （#233 拆小之後主審的第 1 項）。盒子真的空的（沒有鍵、檔案也是空的）就不清，直接算確認（#234 主審第 1 輪
+///   P1-2）：開關沒開過的手機，刪帳號不多一次整盒清除。
 abstract class PracticeCircleFeedSnapshotStore {
   int _generation = 0;
   int _holds = 0;
@@ -228,6 +249,23 @@ abstract class PracticeCircleFeedSnapshotStore {
     return _enqueue(_settle);
   }
 
+  /// 刪帳號（`StorageService.clearAll`）的最後一步：整盒清掉並確認（Bruce 2026-12-18 選定）。
+  ///
+  /// 一開始、在任何 await 之前就把 [generation] 加一、記下要清（同 [clear]）：確認清掉之前 [read] 一律回 null、
+  /// [write] 不做。排在同一列裡跑：排在前面的存取做完（成功，或寫檔失敗被 Hive 還原）才整盒清，之後才要求的排在
+  /// 後面，所以不會有單鍵刪除的交易跨過整盒清除。輪到它時先看盒子是不是真的空的（[storesNothing]：沒有鍵、檔案也
+  /// 是空的）：是就直接算確認，不整盒清（#234 主審第 1 輪 P1-2，Bruce 2026-12-18 選定）。不是空的：手機上有快照、
+  /// 還沒有標記時先記待清除標記（記不進去也照樣整盒清），再整盒清掉，確認兩個鍵都不在才算確認。確認不了時丟錯，
+  /// 清除留著待確認：之後每一次讀、寫、清都再試，登出時練習室資料關卡也會再清一次。
+  ///
+  /// 這裡不設等待上限，由呼叫端決定等多久（刪帳號最多等 [kPracticeCircleFeedSnapshotWipeWait]）；呼叫端不等了，
+  /// 這一次照樣排著，前面的存取做完就清。
+  Future<void> wipe() {
+    _generation++;
+    _requested++;
+    return _enqueue(_wipeAndConfirm);
+  }
+
   /// 擋住寫入（帳號清理用：`StorageService.clearPracticeRoomState`、刪帳號的 `StorageService.clearAll`）：呼叫回傳的
   /// 函式放開。擋住與放開時 [generation] 都加一：擋住之前、擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個
   /// 都放開。
@@ -253,6 +291,15 @@ abstract class PracticeCircleFeedSnapshotStore {
 
   @protected
   Future<void> deleteRaw(String key);
+
+  /// 整盒清掉（快照與待清除標記一起）。
+  @protected
+  Future<void> clearAllRaw();
+
+  /// 盒子真的什麼都沒有：沒有任何鍵，存檔的地方也沒有刪過的舊資料（[wipe] 看這個決定要不要整盒清）。只在列裡呼叫：
+  /// 排在前面的存取都做完了，看到的就是手機上真的有的。
+  @protected
+  Future<bool> storesNothing();
 
   /// 排在目前最後一個存取之後；前一個失敗不影響下一個。
   Future<void> _enqueue(Future<void> Function() op) {
@@ -288,6 +335,33 @@ abstract class PracticeCircleFeedSnapshotStore {
         throw StateError(
             'practice circle feed snapshot pending clear still stored');
       }
+    }
+    if (target > _confirmed) _confirmed = target;
+  }
+
+  /// [wipe] 在列裡做的事：盒子真的空的就直接算確認，不整盒清（#234 主審第 1 輪 P1-2：開關沒開過的手機，刪帳號
+  /// 不多一次截檔，截檔卡住時也不會讓刪帳號多等、讓之後的清除排在後面等）。不是空的：有快照、還沒有標記時先記標記
+  /// （記不進去只記一行），整盒清掉，確認兩個鍵都不在。
+  Future<void> _wipeAndConfirm() async {
+    final target = _requested;
+    if (await storesNothing()) {
+      if (target > _confirmed) _confirmed = target;
+      return;
+    }
+    if (readRaw(kPracticeCircleFeedSnapshotKey) != null &&
+        readRaw(kPracticeCircleFeedSnapshotPendingClearKey) == null) {
+      try {
+        await putRaw(kPracticeCircleFeedSnapshotPendingClearKey, true);
+      } catch (error) {
+        debugPrint(
+          'Practice circle feed snapshot: pending clear mark failed: $error',
+        );
+      }
+    }
+    await clearAllRaw();
+    if (readRaw(kPracticeCircleFeedSnapshotKey) != null ||
+        readRaw(kPracticeCircleFeedSnapshotPendingClearKey) != null) {
+      throw StateError('practice circle feed snapshot box still has entries');
     }
     if (target > _confirmed) _confirmed = target;
   }
@@ -343,16 +417,49 @@ class InMemoryPracticeCircleFeedSnapshotStore
       pendingClear = null;
     }
   }
+
+  @override
+  Future<void> clearAllRaw() async {
+    encoded = null;
+    pendingClear = null;
+  }
+
+  @override
+  Future<bool> storesNothing() async => encoded == null && pendingClear == null;
 }
 
-/// 正式版本：以 JSON 字串存進既有加密的 settings box（同翻牌草稿）。整個 App 共用一份
-/// （`StorageService.practiceCircleFeedSnapshots`），帳號清理（`StorageService.clearPracticeRoomState`）與首頁讀取
-/// 排同一列。
+/// 這一次開 App 快照的盒子用不了（#234 主審第 1 輪 P1-1，Bruce 2026-12-18 選定）：開不了（重試、刪掉重建都失敗），
+/// 或過了 [kPracticeCircleFeedSnapshotOpenWait] 還沒開好。什麼都不存、讀不到；清除與刪帳號的整盒清除沒有東西可清，
+/// 直接算確認：登出、換帳號不會因為開不了盒子，讓練習室一直清理失敗。
+///
+/// 這一次開 App 誰都讀不到那個盒子。手機上萬一還留著之前的那一份，下次開 App 開得了盒子時，讀的時候照樣先看待清除
+/// 標記，再核對帳號與有效期限（[PracticeCircleFeedSnapshotStore.read]）。
+class UnavailablePracticeCircleFeedSnapshotStore
+    extends PracticeCircleFeedSnapshotStore {
+  @override
+  Object? readRaw(String key) => null;
+
+  @override
+  Future<void> putRaw(String key, Object value) async {}
+
+  @override
+  Future<void> deleteRaw(String key) async {}
+
+  @override
+  Future<void> clearAllRaw() async {}
+
+  @override
+  Future<bool> storesNothing() async => true;
+}
+
+/// 正式版本：以 JSON 字串存進快照自己的加密盒子（`AppConstants.practiceCircleFeedSnapshotBox`）。整個 App 共用一份
+/// （`StorageService.practiceCircleFeedSnapshots`），帳號清理（`StorageService.clearPracticeRoomState`、
+/// `StorageService.clearAll`）與首頁讀取排同一列。
 class HivePracticeCircleFeedSnapshotStore
     extends PracticeCircleFeedSnapshotStore {
   HivePracticeCircleFeedSnapshotStore(this._box);
 
-  /// 用的時候才拿 box（同 `HivePracticePendingDrawStore`）：沒開 settings box 的環境（測試）只是讀寫失敗。
+  /// 用的時候才拿 box（同 `HivePracticePendingDrawStore`）：沒開這個盒子的環境（測試）只是讀寫失敗。
   final Box Function() _box;
 
   static const String storageKey = kPracticeCircleFeedSnapshotKey;
@@ -367,4 +474,26 @@ class HivePracticeCircleFeedSnapshotStore
 
   @override
   Future<void> deleteRaw(String key) async => _box().delete(key);
+
+  @override
+  Future<void> clearAllRaw() async {
+    await _box().clear();
+  }
+
+  /// 盒子裡沒有任何鍵，而且檔案是 0 位元組（#234 主審第 1 輪 P1-2，Bruce 2026-12-18 選定）。Hive 刪鍵只在檔案後面
+  /// 補一筆「刪掉了」，舊的那一份（加密的）還留在檔案裡，整盒清才會截掉：所以記憶體空了還要看檔案。開關沒開過的
+  /// 手機從來沒寫過，檔案是 0 位元組。看檔案最多等 [kPracticeCircleFeedSnapshotFileCheckWait]；看不到（網頁版沒有
+  /// 檔案、讀不到、等不到）就照記憶體。
+  @override
+  Future<bool> storesNothing() async {
+    final box = _box();
+    if (box.isNotEmpty) return false;
+    final path = box.path;
+    if (path == null) return true;
+    final length = await practiceCircleFeedSnapshotFileLength(path).timeout(
+      kPracticeCircleFeedSnapshotFileCheckWait,
+      onTimeout: () => null,
+    );
+    return length == null || length == 0;
+  }
 }
