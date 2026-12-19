@@ -31,6 +31,7 @@ import 'package:vibesync/features/user_profile/domain/entities/partner_data_qual
 import 'package:vibesync/features/user_profile/domain/entities/partner_style_override.dart';
 import 'package:vibesync/features/user_profile/domain/entities/user_profile.dart';
 
+import '../../helpers/captured_debug_print.dart';
 import '../../helpers/controllable_hive_files.dart';
 import '../../helpers/controllable_prefs.dart';
 
@@ -1131,6 +1132,39 @@ void main() {
       expect(settings.isEmpty, isTrue);
       expect(StorageService.usageBox.isEmpty, isTrue);
       expect(prefs.containsKey(AccountDeletionCleanup.markerKey), isFalse);
+    });
+
+    test('記那一筆回 false（Android 寫不進去；#236 主審第 2 輪開開關之前第 2 項，Bruce 2026-12-19 選定）：記一行，照樣算清掉（同 main）；之後刪帳號照樣清掉 settings、usage 並做完', () async {
+      const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+      final logs = captureDebugPrint();
+      prefs.rejectingKeys.add(key);
+      final settings = StorageService.settingsBox;
+      await settings.put('seen_onboarding', true);
+      await StorageService.usageBox.put('monthly_count', 3);
+      final snapshots = StorageService.practiceCircleFeedSnapshots;
+
+      await StorageService.clearPracticeRoomState()
+          .timeout(const Duration(seconds: 1));
+      expect(snapshots.clearPending, isFalse, reason: '寫不進去也算清掉（同 main）');
+      expect(prefs.writes[key], 1);
+      expect(prefs.persisted.containsKey(key), isFalse, reason: '沒寫進手機');
+      expect(
+          logs.where((line) => line.contains('note not saved')), hasLength(1),
+          reason: '回 false 記一行');
+
+      await StorageService.clearAll().timeout(const Duration(seconds: 5));
+      expect(settings.isEmpty, isTrue);
+      expect(StorageService.usageBox.isEmpty, isTrue);
+      expect(snapshots.clearPending, isFalse);
+    });
+
+    test('手機上那一筆不是 true（型別不對，例如存成字串）：登出時照樣記成 true，不會因為讀不懂而記不進去', () async {
+      const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+      prefs.values[key] = 'true';
+      await StorageService.clearPracticeRoomState()
+          .timeout(const Duration(seconds: 1));
+      expect(prefs.persisted[key], isTrue);
+      expect(StorageService.practiceCircleFeedSnapshots.clearPending, isFalse);
     });
   });
 
