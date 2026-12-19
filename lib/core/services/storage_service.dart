@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart'
     show debugPrint, kIsWeb, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -213,9 +215,15 @@ class StorageService {
   /// （[UnavailablePracticeCircleFeedSnapshotStore]），不丟錯、照樣往下啟動。快照只是加速，不能讓原本開得起來的
   /// App 開不起來（#234 主審第 1 輪 P1-1）。晚一點才開好的盒子，這一次也不用。
   ///
-  /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時沒有東西可清，直接算清掉（[clearPracticeRoomState]
-  /// 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次誰都讀不到；下次開 App 開得了盒子，讀的時候
-  /// 照樣先看待清除標記，再核對帳號與有效期限。
+  /// 停用的期間，首頁不存、不畫；登出、換帳號、刪帳號要清快照時清不到盒子，在 settings 記一筆「下次開得了先整盒清」
+  /// 就算清掉（[clearPracticeRoomState] 不會因為開不了盒子一直失敗）。手機上萬一還留著之前的那一份，這一次誰都讀不到；
+  /// 下次開 App 開得了盒子，先整盒清再用（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）。
+  ///
+  /// 開好盒子時（#234 主審第 2 輪開開關之前第 1、2 項）：
+  /// - 排一次查檔案大小（[HivePracticeCircleFeedSnapshotStore.checkEmptyFile]）：從來沒寫過的盒子記下「確定是空的」，
+  ///   刪帳號時不截檔，也不用等新的查詢。
+  /// - settings 裡有上一次留下的那一筆（[kPracticeCircleFeedSnapshotClearOnOpenKey]）：整盒清（排在查檔案大小後面；
+  ///   清掉之前讀不到），確認清掉才拿掉那一筆。清不掉就留著，這一次之後的讀、寫、清照樣再試，下次開 App 也再清。
   @visibleForTesting
   static Future<void> openPracticeCircleFeedSnapshotBox(
     HiveAesCipher cipher, {
@@ -231,9 +239,38 @@ class StorageService {
         'Practice circle feed snapshot box unavailable, snapshots off for '
         'this launch: $error',
       );
-      _practiceCircleFeedSnapshots =
-          UnavailablePracticeCircleFeedSnapshotStore();
+      _practiceCircleFeedSnapshots = UnavailablePracticeCircleFeedSnapshotStore(
+        recordClearForNextOpen: _recordPracticeCircleFeedSnapshotClearOnOpen,
+      );
+      return;
     }
+    final store = practiceCircleFeedSnapshots;
+    if (store is! HivePracticeCircleFeedSnapshotStore) return;
+    unawaited(practiceCircleFeedSnapshotQuietly(store.checkEmptyFile));
+    if (!_practiceCircleFeedSnapshotClearOnOpenRecorded()) return;
+    unawaited(practiceCircleFeedSnapshotQuietly(() async {
+      await store.wipe();
+      await settingsBox.delete(kPracticeCircleFeedSnapshotClearOnOpenKey);
+    }));
+  }
+
+  /// settings 裡有沒有「下次開得了快照的盒子先整盒清」那一筆。settings 沒開（測試）、讀不到都算沒有。
+  static bool _practiceCircleFeedSnapshotClearOnOpenRecorded() {
+    try {
+      return Hive.isBoxOpen(AppConstants.settingsBox) &&
+          settingsBox.get(kPracticeCircleFeedSnapshotClearOnOpenKey) == true;
+    } catch (error) {
+      debugPrint('Practice circle feed snapshot: clear-on-open check: $error');
+      return false;
+    }
+  }
+
+  /// 快照的盒子這一次開不了、又有清除時（[UnavailablePracticeCircleFeedSnapshotStore]）：在 settings 記一筆「下次開得了
+  /// 先整盒清」。已經記了就不重寫；記不進去就丟錯，那一次清除留著待確認（之後每一次讀、寫、清都再試）。
+  static Future<void> _recordPracticeCircleFeedSnapshotClearOnOpen() async {
+    final settings = settingsBox;
+    if (settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey) == true) return;
+    await settings.put(kPracticeCircleFeedSnapshotClearOnOpenKey, true);
   }
 
   /// 開 settings box（[initialize] 用的就是這個）。壞掉刪掉重建時，練習室資料的主人紀錄跟著不見了：記成「不知道
@@ -314,17 +351,22 @@ class StorageService {
 
   static Box get settingsBox => Hive.box(AppConstants.settingsBox);
 
-  /// 「她們的動態」首頁快照自己的盒子：只放快照與待清除標記（Bruce 2026-12-18 選定）。
+  /// 「她們的動態」首頁快照自己的盒子：只放快照與待清除標記（Bruce 2026-12-18 選定）。只給測試看手機上真的有什麼
+  /// （#234 主審第 2 輪的建議）：App 裡一律經過 [practiceCircleFeedSnapshots]，才不會繞過那一列、停用的版本，以及
+  /// 「確定是空的」的判斷。
+  @visibleForTesting
   static Box get practiceCircleFeedSnapshotBox =>
+      _practiceCircleFeedSnapshotBox();
+
+  static Box _practiceCircleFeedSnapshotBox() =>
       Hive.box(AppConstants.practiceCircleFeedSnapshotBox);
 
-  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份，存在 [practiceCircleFeedSnapshotBox]。
-  /// 首頁讀取與帳號清理（[clearPracticeRoomState]、[clearAll]）排同一列，清除會等排在前面的存取做完再確認
-  /// （#233 主審第 1 輪 P1）。
+  /// 「她們的動態」首頁的手機快照（載入優化 PR-10a）：整個 App 共用這一份，存在快照自己的盒子
+  /// （`AppConstants.practiceCircleFeedSnapshotBox`）。首頁讀取與帳號清理（[clearPracticeRoomState]、[clearAll]）排同一列，
+  /// 清除會等排在前面的存取做完再確認（#233 主審第 1 輪 P1）。
   static PracticeCircleFeedSnapshotStore get practiceCircleFeedSnapshots =>
-      _practiceCircleFeedSnapshots ??= HivePracticeCircleFeedSnapshotStore(
-        () => practiceCircleFeedSnapshotBox,
-      );
+      _practiceCircleFeedSnapshots ??=
+          HivePracticeCircleFeedSnapshotStore(_practiceCircleFeedSnapshotBox);
   static PracticeCircleFeedSnapshotStore? _practiceCircleFeedSnapshots;
 
   /// 測試換成會延遲、會失敗的版本；設成 null 下次用到時換回新的一份。

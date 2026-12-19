@@ -808,20 +808,29 @@ void main() {
     });
 
     test(
-        '快照的盒子從來沒存過（開關沒開過，檔案 0 位元組）：刪帳號不截檔，截檔會卡住也不多等；接著登出、馬上換帳號，清除馬上做完，新帳號照常存（#234 主審第 1 輪 P1-2）',
+        '快照的盒子從來沒存過（開關沒開過，檔案 0 位元組；開 App 時查過）：刪帳號不截檔、不再查檔案大小，截檔或查大小會卡住也不多等；接著登出、馬上換帳號，清除馬上做完，新帳號照常存（#234 主審第 1 輪 P1-2、第 2 輪開開關之前第 2 項）',
         () async {
       final box = StorageService.practiceCircleFeedSnapshotBox;
       expect(box.isEmpty, isTrue);
+      // 開 App 時開好盒子就查一次（`StorageService.openPracticeCircleFeedSnapshotBox`）。
+      await files.run(snapshots.checkEmptyFile);
+      expect(files.lengths, 1);
       final truncate = files.holdNextTruncate();
       addTearDown(truncate.release);
+      final length = files.holdNextLength();
+      addTearDown(length.release);
 
       final elapsed = Stopwatch()..start();
-      await StorageService.clearAll().timeout(const Duration(seconds: 10));
+      await files
+          .run(StorageService.clearAll)
+          .timeout(const Duration(seconds: 10));
       elapsed.stop();
       expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait),
           reason: '不用等那 3 秒');
       expect(truncate.isReached, isFalse);
-      expect(files.truncates, 0, reason: '沒有東西可清：不截檔');
+      expect(files.truncates, 0, reason: '確定沒有東西可清：不截檔');
+      expect(length.isReached, isFalse, reason: '刪帳號不再查檔案大小');
+      expect(files.lengths, 1);
       expect(snapshots.clearPending, isFalse);
       expect(StorageService.settingsBox.isEmpty, isTrue);
       expect(StorageService.usageBox.isEmpty, isTrue);
@@ -833,6 +842,37 @@ void main() {
       await snapshots.write(_feedSnapshot('user-b'));
       expect(snapshots.read(owner: 'user-b', now: DateTime.now()), isNotNull);
       expect(files.truncates, 0);
+    });
+
+    test(
+        '開 App 時查檔案大小慢（800 毫秒）、最後查到 0 位元組（#234 主審第 2 輪的建議）：之後刪帳號不等那 800 毫秒、不截檔，刪帳號後面的步驟（登出、換帳號的清除）也不延後',
+        () async {
+      final length = files.holdNextLength();
+      final checking = files.run(snapshots.checkEmptyFile);
+      await length.reached;
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      length.release();
+      await checking;
+      // 刪帳號時要是再查檔案大小，會一直停在這一步。
+      final next = files.holdNextLength();
+      addTearDown(next.release);
+
+      final elapsed = Stopwatch()..start();
+      await files
+          .run(StorageService.clearAll)
+          .timeout(const Duration(seconds: 10));
+      final deletion = elapsed.elapsed;
+      await StorageService.clearPracticeRoomState()
+          .timeout(const Duration(seconds: 1));
+      elapsed.stop();
+      expect(next.isReached, isFalse, reason: '刪帳號不再查檔案大小');
+      expect(files.lengths, 1);
+      expect(files.truncates, 0);
+      expect(deletion, lessThan(kPracticeCircleFeedSnapshotWipeWait),
+          reason: '刪帳號沒有等查大小，也沒有等到 3 秒的上限');
+      expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait),
+          reason: '接著登出、換帳號的清除也不用排在後面等');
+      expect(snapshots.clearPending, isFalse);
     });
 
     for (final marked in [true, false]) {
@@ -986,7 +1026,7 @@ void main() {
       );
     });
 
-    test('登出、換帳號：練習室的資料照樣清掉，不會因為快照的盒子開不了一直失敗；刪帳號照樣清掉其他資料，不用等那 3 秒', () async {
+    test('登出、換帳號：練習室的資料照樣清掉，不會因為快照的盒子開不了一直失敗，並在 settings 記一筆「下次開得了先整盒清」；刪帳號照樣清掉其他資料，不用等那 3 秒，清掉 settings 之後再記一次（#234 主審第 2 輪開開關之前第 3 項）', () async {
       expect(
         StorageService.practiceCircleFeedSnapshots,
         isA<UnavailablePracticeCircleFeedSnapshotStore>(),
@@ -1002,13 +1042,16 @@ void main() {
         isFalse,
       );
       expect(settings.get('seen_onboarding'), isTrue);
+      expect(settings.get(kPracticeCircleFeedSnapshotClearOnOpenKey), isTrue,
+          reason: '登出時清不到快照的盒子：記下來，下次開得了先整盒清');
 
       await StorageService.usageBox.put('monthly_count', 3);
       final elapsed = Stopwatch()..start();
       await StorageService.clearAll().timeout(const Duration(seconds: 10));
       elapsed.stop();
       expect(elapsed.elapsed, lessThan(kPracticeCircleFeedSnapshotWipeWait));
-      expect(settings.isEmpty, isTrue);
+      expect(settings.keys, [kPracticeCircleFeedSnapshotClearOnOpenKey],
+          reason: 'settings 整盒清掉之後，最後清快照時再記一次；其他都不留');
       expect(StorageService.usageBox.isEmpty, isTrue);
       expect(StorageService.practiceCircleFeedSnapshots.clearPending, isFalse);
     });
