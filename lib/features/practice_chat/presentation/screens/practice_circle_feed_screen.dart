@@ -178,16 +178,25 @@ class _PracticeCircleFeedScreenState
   /// 點了「有新動態」：換成新的第一頁，捲回最上面。
   void _showNewer(PracticeCircleFeedNotifier notifier) {
     _autoRefresh.cancel();
-    notifier.showNewer();
-    _jumpHomeToTop();
+    if (notifier.showNewer()) _jumpHomeToTop();
   }
 
   /// 首頁的快照更新失敗，點了重試：讀到新的一頁（整頁換）就捲回最上面。
-  Future<void> _retrySnapshot(PracticeCircleFeedNotifier notifier) async {
+  ///
+  /// 等的期間切到別的清單（追蹤中、話題）、退回了舊畫面、換了帳號，或畫面關了，就不捲、也不再讀首頁（#238 主審，開開關
+  /// 之前要修）：這時路由的主要捲動控制器接的是別的清單，捲到的會是它；退回舊畫面之後首頁的 provider 可能已經丟掉，
+  /// 一讀就重建、多送一次正式開啟。還在首頁、沒退回舊畫面時，畫面一直 watch 著首頁，讀它不會重建。
+  Future<void> _retrySnapshot(
+    PracticeCircleFeedNotifier notifier,
+    String? owner,
+  ) async {
     await _refresh(notifier);
-    if (!mounted) return;
-    final home = ref.read(practiceCircleFeedProvider(kCircleHomeFeedQuery));
-    if (home.valueOrNull?.snapshotPhase == null) _jumpHomeToTop();
+    if (!mounted || _useLegacy || _query != kCircleHomeFeedQuery) return;
+    final home = circleFeedStateFor(
+      ref.read(practiceCircleFeedProvider(kCircleHomeFeedQuery)),
+      owner,
+    );
+    if (home != null && home.snapshotPhase == null) _jumpHomeToTop();
   }
 
   /// 首頁列表捲回最上面（載入優化 PR-10b：點了「有新動態」、更新失敗後重試成功，換成新的一頁時）。首頁列表用的是這個
@@ -197,9 +206,12 @@ class _PracticeCircleFeedScreenState
     if (controller != null && controller.hasClients) controller.jumpTo(0);
   }
 
-  /// 點到先停用的按鈕（PR-10b）：跳一行提示，照現在走到哪一步說。
+  /// 點到先停用的按鈕（PR-10b）：跳一行提示，照現在走到哪一步說。下拉重整的期間頂端不放「有新動態」，照「正在更新」說。
   void _showLockedHint(CircleFeedSnapshotPhase? phase) {
-    final text = switch (phase) {
+    final step = ref.read(practiceCircleFeedProvider(_query)).isLoading
+        ? CircleFeedSnapshotPhase.updating
+        : phase;
+    final text = switch (step) {
       CircleFeedSnapshotPhase.failed =>
         PracticeCircleFeedScreen.lockedFailedText,
       CircleFeedSnapshotPhase.newer => PracticeCircleFeedScreen.lockedNewerText,
@@ -366,9 +378,9 @@ class _PracticeCircleFeedScreenState
           if (reports) const _FeedMoreMenu(),
         ],
       ),
-      // 按下手指（滑或點）就關掉首頁快照的 3 秒（PR-10b）：只聽、不攔，底下照常收到。
-      body: Listener(
-        onPointerDown: (_) => _userInteracted(),
+      // 滑了或點了就關掉首頁快照的 3 秒（PR-10b）：只聽、不攔，底下照常收到。
+      body: _UserInteractionListener(
+        onInteraction: _userInteracted,
         child: BrandPageBackground(
           // 透明的 Material 放在漸層上面：點貼文、私訊的水波紋才畫得出來（預審 P3）。
           child: Material(
@@ -451,9 +463,11 @@ class _PracticeCircleFeedScreenState
                             ),
                           ),
                         ),
-                        // 畫的是手機上存的首頁時，頂端浮著的提示（PR-10b）。錯誤畫面時不放（看錯誤畫面的重試）。
+                        // 畫的是手機上存的首頁時，頂端浮著的提示（PR-10b）。錯誤畫面時不放（看錯誤畫面的重試）。下拉
+                        // 重整的期間也不放「有新動態」（#238 主審，開開關之前要修第 1 項）：重整回來就整頁換成更新的一頁，
+                        // 這時點了提示會把重整的結果丟掉。
                         if (visible?.snapshotPhase case final phase?
-                            when !(feed.hasError && !feed.isLoading))
+                            when !feed.isLoading && !feed.hasError)
                           Positioned(
                             top: 8,
                             left: 16,
@@ -461,7 +475,7 @@ class _PracticeCircleFeedScreenState
                             child: Center(
                               child: _SnapshotBanner(
                                 phase: phase,
-                                onRetry: () => _retrySnapshot(notifier),
+                                onRetry: () => _retrySnapshot(notifier, owner),
                                 onShowNewer: () => _showNewer(notifier),
                               ),
                             ),
@@ -474,6 +488,33 @@ class _PracticeCircleFeedScreenState
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 使用者在動態頁滑了或點了（載入優化 PR-10b 的 3 秒規則）：按下手指，或清單開始捲動。捲動不管是手指、滑鼠滾輪、觸控板、
+/// 鍵盤還是輔助功能捲的都算（#238 主審，開開關之前要修第 3 項：原本只聽按下手指，網頁版用滾輪捲了不算）。只聽、不攔，
+/// 底下照常收到。
+class _UserInteractionListener extends StatelessWidget {
+  const _UserInteractionListener({
+    required this.onInteraction,
+    required this.child,
+  });
+
+  final VoidCallback onInteraction;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: (_) => onInteraction(),
+      child: NotificationListener<ScrollStartNotification>(
+        onNotification: (_) {
+          onInteraction();
+          return false;
+        },
+        child: child,
       ),
     );
   }

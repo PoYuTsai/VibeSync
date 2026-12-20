@@ -2124,6 +2124,145 @@ void main() {
       expect(state.snapshotPhase, isNull);
     });
 
+    test(
+        '更新失敗後點了重試、還沒回來又下拉：不另外送，等同一次；回來不管成敗都照它，之後再重整才送下一次（#238 主審，開開關之前要修第 1 項）',
+        () async {
+      for (final succeeds in [true, false]) {
+        final answers = [
+          Completer<PracticeInvokeResponse>(),
+          Completer<PracticeInvokeResponse>(),
+          Completer<PracticeInvokeResponse>(),
+        ];
+        var round = 0;
+        final invoker = _FakeInvoker((_) => answers[round++].future);
+        final container = await openWith(invoker, store: stored());
+        answers[0].completeError(StateError('offline'));
+        await pumpEventQueue();
+        expect(feed(container).requireValue.snapshotPhase,
+            CircleFeedSnapshotPhase.failed);
+
+        final retry = notifier(container).refresh();
+        await pumpEventQueue();
+        final pull = notifier(container).refresh();
+        await pumpEventQueue();
+        expect(invoker.calls, hasLength(2), reason: '下拉等重試的那一次，不另外送');
+        expect(feed(container).requireValue.snapshotPhase,
+            CircleFeedSnapshotPhase.updating);
+
+        if (succeeds) {
+          answers[1].complete(_ok(fresh(items: [post(keyN)])));
+        } else {
+          answers[1].completeError(StateError('still offline'));
+        }
+        await Future.wait([retry, pull]);
+        final state = feed(container).requireValue;
+        expect(state.items.map((p) => p.key), succeeds ? [keyN] : [keyA, keyB],
+            reason: '$succeeds');
+        expect(state.snapshotPhase,
+            succeeds ? isNull : CircleFeedSnapshotPhase.failed,
+            reason: '$succeeds');
+        expect(invoker.calls, hasLength(2));
+
+        final again = notifier(container).refresh();
+        await pumpEventQueue();
+        expect(invoker.calls, hasLength(3), reason: '回來之後再重整才送下一次');
+        answers[2].complete(_ok(fresh(items: [post(keyN), post(keyA)])));
+        await again;
+        expect(
+            feed(container).requireValue.items.map((p) => p.key), [keyN, keyA]);
+        container.dispose();
+      }
+    });
+
+    test('重試還沒回來就換了帳號：換了之後的重整照常送出，不等前一個帳號的那一次', () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final answers = [
+        for (var i = 0; i < 4; i++) Completer<PracticeInvokeResponse>(),
+      ];
+      var round = 0;
+      final invoker = _FakeInvoker((_) => answers[round++].future);
+      final container = _container(
+        invoker,
+        owner: owner.stream,
+        snapshots: stored(),
+        overrides: [
+          practiceCircleSnapshotSwapWindowProvider
+              .overrideWithValue(const Duration(hours: 1)),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(practiceCollectionOwnerProvider, (_, __) {});
+      owner.add('user-1');
+      await container.read(practiceCollectionOwnerProvider.future);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      answers[0].completeError(StateError('offline'));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.failed);
+
+      final retry = notifier(container).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2));
+      owner.add('user-2');
+      await pumpEventQueue();
+      answers[2].complete(_ok(fresh(items: [post(keyN)])));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.owner, 'user-2');
+
+      final pull = notifier(container).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(4), reason: '換了帳號之後的重整照常送出');
+      answers[3].complete(_ok(fresh(items: [post(keyA)])));
+      await pull;
+      answers[1].complete(_ok(fresh(items: [post(keyB)])));
+      await retry;
+      final state = feed(container).requireValue;
+      expect(state.owner, 'user-2');
+      expect(state.items.map((p) => p.key), [keyA], reason: '前一個帳號的重試晚回來也蓋不掉');
+    });
+
+    test('出「有新動態」之後下拉、還沒回來就點「有新動態」：不換，下拉讀到的不丟；回來整頁換成它（#238 主審，開開關之前要修第 1 項）',
+        () async {
+      const keyP = 'c:pb_005:2026-11-29:0';
+      final answers = [
+        Completer<PracticeInvokeResponse>(),
+        Completer<PracticeInvokeResponse>(),
+      ];
+      var round = 0;
+      final invoker = _FakeInvoker((_) => answers[round++].future);
+      final container = await openWith(invoker, store: stored());
+      await pumpEventQueue();
+      notifier(container).userInteracted();
+      answers[0].complete(_ok(fresh(
+        items: [post(keyN), post(keyA)],
+        nextCursor: 'newer-cursor',
+      )));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.newer);
+
+      final pull = notifier(container).refresh();
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2));
+      expect(notifier(container).showNewer(), isFalse, reason: '下拉還沒回來');
+      expect(feed(container).isLoading, isTrue);
+      expect(feed(container).requireValue.items.map((p) => p.key), [keyA, keyB],
+          reason: '畫面照舊');
+
+      answers[1].complete(_ok(fresh(
+        items: [post(keyP), post(keyN), post(keyA)],
+        nextCursor: 'pulled-cursor',
+      )));
+      await pull;
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyP, keyN, keyA]);
+      expect(state.nextCursor, 'pulled-cursor');
+      expect(state.snapshotPhase, isNull);
+      expect(state.newer, isNull);
+      expect(notifier(container).showNewer(), isFalse, reason: '已經沒有「有新動態」');
+    });
+
     test('畫著快照、還沒讀到新的：不往下翻；出「有新動態」之後舊清單用舊的游標翻', () async {
       final answer = Completer<PracticeInvokeResponse>();
       final pages = <String, Completer<PracticeInvokeResponse>>{};

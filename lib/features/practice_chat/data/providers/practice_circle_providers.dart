@@ -352,6 +352,10 @@ class PracticeCircleFeedNotifier
   /// 等那次正式開啟的期間使用者下拉重整了：要的是最新的，回來就整頁換，不出「有新動態」。
   bool _swapOnArrival = false;
 
+  /// 畫著快照時的重整（更新失敗後點了重試，或下拉）還在路上：再重整一次就等它，不另外送（#238 主審，開開關之前要修
+  /// 第 1 項）。不然兩次都送出去，先成功的那次被丟掉，後一次失敗又退回舊快照。
+  Future<void>? _snapshotRefresh;
+
   @override
   FutureOr<CircleFeedState> build(CircleFeedQuery arg) {
     _generation++;
@@ -365,6 +369,7 @@ class PracticeCircleFeedNotifier
     });
     _snapshotOpen = null;
     _swapOnArrival = false;
+    _snapshotRefresh = null;
     // 先送出正式開啟（裡面第一件事就是 watch 登入者，換帳號時才會重建），再看手機上有沒有能先畫的快照。
     final load = _loadFirstPage(read: false, generation: generation);
     final cached = _homeSnapshotState();
@@ -379,12 +384,16 @@ class PracticeCircleFeedNotifier
   void userInteracted() => _closeSwapWindow();
 
   /// 點了「有新動態」（Bruce 2026-12-18）：整頁換成新的第一頁（連同它的游標）。換世代：舊清單還在路上的「載入更多」
-  /// 回來就丟掉，不接到新的一頁後面（新舊的游標不混用）。畫面另外捲回最上面。
-  void showNewer() {
+  /// 回來就丟掉，不接到新的一頁後面（新舊的游標不混用）。回傳換了沒有：換了，畫面另外捲回最上面。
+  ///
+  /// 下拉重整還沒回來時不換（#238 主審，開開關之前要修第 1 項）：它回來就會整頁換成更新的一頁，這裡換世代會把它丟掉。
+  bool showNewer() {
+    if (state.isLoading) return false;
     final newer = state.valueOrNull?.newer;
-    if (newer == null) return;
+    if (newer == null) return false;
     _generation++;
     state = AsyncData(newer);
+    return true;
   }
 
   void _openSwapWindow() {
@@ -486,7 +495,8 @@ class PracticeCircleFeedNotifier
   /// 手動設定 state 就放棄 build 的 Future，它晚回來會蓋掉重整的結果。
   ///
   /// 畫著首頁的手機快照時（PR-10b）：這次進入的正式開啟還在路上就等它，回來直接整頁換；更新失敗之後的重試，快照
-  /// 照樣留著（「更新中」），讀到了就整頁換，又失敗就回到「更新失敗」（v1.1 第 6.2 節第 5 點）。
+  /// 照樣留著（「更新中」），讀到了就整頁換，又失敗就回到「更新失敗」（v1.1 第 6.2 節第 5 點）。這次重試還沒回來時
+  /// 再重整（例如點了重試又下拉），等同一次（[_snapshotRefresh]）。
   Future<void> refresh() async {
     // 先讀一次 state：同一個 frame 裡剛換帳號、還沒重建時，讀它會先跑完重建，下一行才
     // 判斷得到「第一次載入還沒回來」（畫面拿的是 build 時的 notifier.refresh，預審 P3）。
@@ -497,23 +507,12 @@ class PracticeCircleFeedNotifier
       _swapOnArrival = true;
       return opening;
     }
+    final retrying = _snapshotRefresh;
+    if (retrying != null) return retrying;
     final generation = ++_generation;
     final shown = previous.valueOrNull;
     if (shown != null && shown.showingSnapshot) {
-      state = AsyncData(
-        shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.updating),
-      );
-      try {
-        final next = await _loadFirstPage(read: true, generation: generation);
-        if (generation != _generation) return;
-        state = AsyncData(next);
-      } catch (_) {
-        if (generation != _generation) return;
-        state = AsyncData(
-          shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.failed),
-        );
-      }
-      return;
+      return _snapshotRefresh = _refreshSnapshot(shown, generation: generation);
     }
     state = const AsyncLoading<CircleFeedState>().copyWithPrevious(previous);
     final next = await AsyncValue.guard(
@@ -521,6 +520,29 @@ class PracticeCircleFeedNotifier
     );
     if (generation != _generation) return;
     state = next;
+  }
+
+  /// 畫著快照時的重整（[refresh]）：快照照樣留著、改成「更新中」；讀到了就整頁換，又失敗就回到「更新失敗」。世代對不上
+  /// （重建、離開畫面）就丟掉，[_snapshotRefresh] 由重建清掉。
+  Future<void> _refreshSnapshot(
+    CircleFeedState shown, {
+    required int generation,
+  }) async {
+    state = AsyncData(
+      shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.updating),
+    );
+    try {
+      final next = await _loadFirstPage(read: true, generation: generation);
+      if (generation != _generation) return;
+      _snapshotRefresh = null;
+      state = AsyncData(next);
+    } catch (_) {
+      if (generation != _generation) return;
+      _snapshotRefresh = null;
+      state = AsyncData(
+        shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.failed),
+      );
+    }
   }
 
   /// 自動補查（載入優化規格第 5 節、C04）：照 [CircleFeedState.refreshAfterMs] 對同一個首頁純讀一次，
