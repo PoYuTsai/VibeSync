@@ -168,11 +168,14 @@ class _PracticeCircleFeedScreenState
   }
 
   /// 使用者在畫面上按下手指（滑或點，載入優化 PR-10b 的 3 秒規則）：先畫的那一份（首頁的手機快照、記憶體裡的第一頁），
-  /// 新的第一頁回來就不原地換，改出「有新動態」。告訴這次看過的每個清單（PR-10c：每個清單都可能先畫記憶體裡的那一份）；
-  /// 只讀看過的：畫面一直 watch 著它們，讀了不會重建，沒看過的一讀就會建起來、多送一次正式開啟。
-  void _userInteracted() {
-    for (final query in _visited) {
-      ref.read(practiceCircleFeedProvider(query).notifier).userInteracted();
+  /// 新的第一頁回來就不原地換，改出「有新動態」。告訴這次看過的每個清單（PR-10c：每個清單都可能先畫記憶體裡的那一份）。
+  ///
+  /// 用的是畫面建構時拿到的 notifier（[notifiers]），這裡不再讀 provider（#242 主審第 1 輪 P1-1）：換了帳號、畫面還沒
+  /// 重畫時，一讀就會先把那個清單重建、送出新帳號的第一頁；它馬上失敗的話，錯誤狀態留著上一個帳號的那一份，手指放開
+  /// 時按到的翻頁重試就拿上一個帳號的游標送出去。[PracticeCircleFeedNotifier.userInteracted] 不讀狀態，不會讓它重建。
+  void _userInteracted(List<PracticeCircleFeedNotifier> notifiers) {
+    for (final notifier in notifiers) {
+      notifier.userInteracted();
     }
   }
 
@@ -272,8 +275,12 @@ class _PracticeCircleFeedScreenState
     // 這次進來載好的任一個查詢（目前帳號的）的 features：目前分頁還在第一次載入時，活動
     // 鈴鐺看它，切分頁時不閃（PR-8c）。
     CircleFeatures? loadedFeatures;
+    // 看過的清單的 notifier，按下手指時告訴它們（[_userInteracted]）。剛 watch 過，這裡讀不會再重建。
+    final visitedNotifiers = <PracticeCircleFeedNotifier>[];
     for (final visited in _visited) {
       final value = ref.watch(practiceCircleFeedProvider(visited));
+      visitedNotifiers
+          .add(ref.read(practiceCircleFeedProvider(visited).notifier));
       final state = circleFeedStateFor(value, owner);
       if (state?.unavailable ?? false) unavailable = true;
       if (state != null) loadedFeatures ??= state.features;
@@ -384,7 +391,7 @@ class _PracticeCircleFeedScreenState
       ),
       // 滑了或點了就關掉首頁快照的 3 秒（PR-10b）：只聽、不攔，底下照常收到。
       body: _UserInteractionListener(
-        onInteraction: _userInteracted,
+        onInteraction: () => _userInteracted(visitedNotifiers),
         child: BrandPageBackground(
           // 透明的 Material 放在漸層上面：點貼文、私訊的水波紋才畫得出來（預審 P3）。
           child: Material(

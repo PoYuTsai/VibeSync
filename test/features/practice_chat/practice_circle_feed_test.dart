@@ -837,6 +837,52 @@ void main() {
       expect(state.items.map((p) => p.key), ['c:pb_002:2026-11-27:0']);
     });
 
+    test(
+        '換成 B、B 的第一頁失敗：錯誤狀態留著 A 的那一份（含 A 的游標），手動、自動翻頁都不拿它送出（#242 主審第 1 輪 P1-1）',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      var loggedIn = 'user-a';
+      final invoker = _FakeInvoker((body) {
+        // A 的第一頁還有下一頁、翻下一頁失敗；B 的讀取一律失敗。
+        if (loggedIn == 'user-b' || body['cursor'] != null) {
+          return const PracticeInvokeResponse(status: 500, data: {});
+        }
+        return _ok(_page(items: [_post()], nextCursor: 'cursor-a'));
+      });
+      final container = _container(invoker, owner: owner.stream);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      await container.read(practiceCircleFeedProvider(_forYou).future);
+      final notifier =
+          container.read(practiceCircleFeedProvider(_forYou).notifier);
+      await notifier.loadMore();
+      expect(
+        container
+            .read(practiceCircleFeedProvider(_forYou))
+            .value!
+            .loadMoreFailed,
+        isTrue,
+      );
+
+      final before = invoker.calls.length;
+      owner.add('user-b');
+      loggedIn = 'user-b';
+      await pumpEventQueue();
+      final shown = container.read(practiceCircleFeedProvider(_forYou));
+      expect(shown.hasError, isTrue, reason: 'B 的第一頁讀不到');
+      expect(shown.valueOrNull?.owner, 'user-a',
+          reason: 'Riverpod 的錯誤狀態留著 A 的那一份');
+      expect(shown.valueOrNull?.nextCursor, 'cursor-a');
+      expect(invoker.calls, hasLength(before + 1), reason: '只讀了 B 的第一頁');
+
+      await notifier.loadMore(manual: true);
+      await notifier.loadMore();
+      expect(invoker.calls, hasLength(before + 1), reason: '登入的是 B，不拿 A 的游標翻頁');
+      expect(invoker.calls.skip(before).where((c) => c['cursor'] != null),
+          isEmpty);
+    });
+
     test('A 的下拉重整還沒回來就登出：回來也不會把 A 的貼文放回去', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
@@ -2933,6 +2979,47 @@ void main() {
       owner.add('user-1');
       await pumpEventQueue();
       expectNothingToDraw(container, topic, reason: '登出再登入同一個帳號');
+    });
+
+    test('換成 B、B 的第一頁失敗：錯誤狀態留著 A 的「有新動態」那一頁，點了也不換上去（#242 主審第 1 輪 P1-1）',
+        () async {
+      final owner = StreamController<String?>()..add('user-1');
+      addTearDown(owner.close);
+      final server = _QueuedServer()
+        ..reply(following,
+            page(items: [post(keyA), post(keyB)], nextCursor: 'cursor-1'))
+        ..reply(following,
+            page(items: [post(keyN), post(keyA)], nextCursor: 'cursor-2'))
+        ..reply(following, const PracticeInvokeResponse(status: 500, data: {}));
+      final container = await start(server, owner: owner.stream);
+      await visitAndLeave(container, following);
+
+      // A 回來：先畫記憶體那一份，滑了之後新的第一頁才回來，多了一則，就放在「有新動態」。
+      visit(container, following);
+      final notifier =
+          container.read(practiceCircleFeedProvider(following).notifier);
+      notifier.userInteracted();
+      await pumpEventQueue();
+      final merged = feed(container, following).requireValue;
+      expect(merged.snapshotPhase, CircleFeedSnapshotPhase.newer);
+      expect(merged.newer?.owner, 'user-1');
+      expect(merged.newer?.items.map((p) => p.key), [keyN, keyA]);
+      expect(server.calls, hasLength(2));
+
+      owner.add('user-2');
+      await pumpEventQueue();
+      final shown = feed(container, following);
+      expect(shown.hasError, isTrue, reason: 'B 的第一頁讀不到');
+      expect(shown.valueOrNull?.newer?.owner, 'user-1',
+          reason: 'Riverpod 的錯誤狀態留著 A 的那一份（連同「有新動態」那一頁）');
+      expect(server.calls, hasLength(3), reason: '只讀了 B 的第一頁');
+
+      expect(notifier.showNewer(), isFalse, reason: '登入的是 B，不換成 A 的那一頁');
+      final after = feed(container, following);
+      expect(after.hasError, isTrue, reason: '照樣是 B 的錯誤畫面');
+      expect(after.valueOrNull?.snapshotPhase, CircleFeedSnapshotPhase.newer,
+          reason: '沒有換成 A 的新一頁');
+      expect(server.calls, hasLength(3));
     });
 
     test('練習室資料清過、資料關卡換過狀態或沒放行：記的那一份不畫', () async {

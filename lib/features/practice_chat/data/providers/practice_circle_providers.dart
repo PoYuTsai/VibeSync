@@ -457,20 +457,31 @@ class PracticeCircleFeedNotifier
   }
 
   /// 使用者在動態頁滑了或點了（PR-10b 的 3 秒規則）：之後新的第一頁回來就不原地整頁換，改成頂端「有新動態」。
+  ///
+  /// 只關掉那 3 秒，不讀 state：畫面在手指按下時呼叫，換了帳號、還沒重建的清單不會因此提前重建（#242 主審第 1 輪
+  /// P1-1）。
   void userInteracted() => _closeSwapWindow();
 
   /// 點了「有新動態」（Bruce 2026-12-18）：整頁換成新的第一頁（連同它的游標）。換世代：舊清單還在路上的「載入更多」
   /// 回來就丟掉，不接到新的一頁後面（新舊的游標不混用）。回傳換了沒有：換了，畫面另外捲回最上面。
   ///
   /// 下拉重整還沒回來時不換（#238 主審，開開關之前要修第 1 項）：它回來就會整頁換成更新的一頁，這裡換世代會把它丟掉。
+  /// 錯誤狀態留著的上一份、不是現在登入的帳號的，也不換（#242 主審第 1 輪 P1-1，同 [loadMore]）。
   bool showNewer() {
-    if (state.isLoading) return false;
-    final newer = state.valueOrNull?.newer;
-    if (newer == null) return false;
+    // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
+    final shown = state;
+    if (shown.isLoading || shown.hasError) return false;
+    final newer = shown.valueOrNull?.newer;
+    if (newer == null || !_ownedByLoggedIn(newer)) return false;
     _generation++;
     state = AsyncData(newer);
     return true;
   }
+
+  /// 這一份是不是現在登入的帳號的（#242 主審第 1 輪 P1-1）：換帳號那一瞬間，留下來的可能還是上一個帳號的那一份。
+  bool _ownedByLoggedIn(CircleFeedState shown) =>
+      shown.owner != null &&
+      shown.owner == ref.read(practiceCollectionOwnerProvider).valueOrNull;
 
   void _openSwapWindow() {
     _swapWindowOpen = true;
@@ -736,10 +747,18 @@ class PracticeCircleFeedNotifier
   /// 時也不翻（PR-10b，v1.1 第 6.2 節第 6 點）。
   ///
   /// [manual]＝使用者點了「繼續載入」：自動載入暫停時只有它會再讀一頁。
+  ///
+  /// 錯誤狀態留著的上一份、不是現在登入的帳號的，都不翻（#242 主審第 1 輪 P1-1）：換帳號之後新帳號的第一頁失敗時，
+  /// Riverpod 的錯誤狀態留著上一個帳號的那一份，拿它的游標就會用新帳號替上一個帳號翻頁。畫面在錯誤狀態只放錯誤畫面
+  /// 與重試，本來就沒有翻頁的按鈕。
   Future<void> loadMore({bool manual = false}) async {
-    final current = state.valueOrNull;
-    if (state.isLoading ||
+    // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
+    final shown = state;
+    final current = shown.valueOrNull;
+    if (shown.isLoading ||
+        shown.hasError ||
         current == null ||
+        !_ownedByLoggedIn(current) ||
         current.unavailable ||
         current.showingSnapshot ||
         current.loadingMore ||

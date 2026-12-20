@@ -1253,6 +1253,74 @@ void main() {
           findsOneWidget);
     });
 
+    // #242 主審第 1 輪 P1-1：換了帳號、畫面還沒重畫（下一個 frame 才重畫）就快速點了底部的重試。按下手指時告訴清單
+    // 「滑過了」，不能先把清單重建、替新帳號讀第一頁（它馬上失敗的話，Riverpod 的錯誤狀態留著上一個帳號的那一份）；
+    // 放開時的翻頁也不能拿上一個帳號的游標。為你推薦在 main 就有這條路（PR-10b 只告訴首頁），追蹤中是 PR-10c 加的。
+    for (final following in [false, true]) {
+      testWidgets(
+          '換了帳號、畫面還沒重畫就點了${following ? '追蹤中' : '為你推薦'}底部的重試：按下時不先替新帳號讀第一頁，放開時不拿上一個帳號的游標翻頁（#242 主審第 1 輪 P1-1）',
+          (tester) async {
+        final owner = StreamController<String?>();
+        addTearDown(owner.close);
+        var loggedIn = 'user-a';
+        // 每一次讀取送出時：誰登入、哪個清單、哪個游標。
+        final sent = <({String account, Object? tab, Object? cursor})>[];
+        final server = _FakeServer((body) {
+          sent.add(
+              (account: loggedIn, tab: body['tab'], cursor: body['cursor']));
+          // A 的第一頁還有下一頁、翻下一頁失敗（底部是重試）；B 的讀取馬上失敗（主審的情境）。
+          if (loggedIn == 'user-b' || body['cursor'] != null) {
+            return const PracticeInvokeResponse(status: 500, data: {});
+          }
+          return _ok(_page([_post(body: 'A 的第一頁')], nextCursor: 'cursor-a'));
+        });
+        await tester.pumpWidget(_app(server, owner: owner.stream));
+        owner.add('user-a');
+        await _settle(tester, 10);
+        if (following) {
+          await tester.tap(find.text('追蹤中'));
+          await _settle(tester, 10);
+          // 等分頁的動畫跑完：之後沒有排著的 frame。
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(find.text('A 的第一頁'), findsOneWidget);
+        final retry = find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey);
+        expect(retry, findsOneWidget);
+        expect(sent.where((s) => s.cursor == 'cursor-a'), isNotEmpty,
+            reason: 'A 自己翻過一次（失敗了）');
+        expect(tester.binding.hasScheduledFrame, isFalse);
+
+        final before = sent.length;
+        owner.add('user-b');
+        loggedIn = 'user-b';
+        // 只把換帳號的事件送進去：Riverpod 已經是 B，畫面要到下一個 frame 才重畫，底部還是 A 的重試。
+        await tester.pump();
+        expect(retry, findsOneWidget);
+        expect(sent, hasLength(before), reason: '還沒替 B 讀');
+
+        // 快速的一點：按下與放開之間沒有 frame，只讓請求與回應跑完。
+        final gesture = await tester.startGesture(tester.getCenter(retry));
+        await tester.idle();
+        final sentOnDown = sent.length;
+        await gesture.up();
+        await tester.idle();
+
+        expect(
+          sent.skip(before).where((s) => s.cursor != null),
+          isEmpty,
+          reason: '登入的是 B，不拿 A 的游標翻頁',
+        );
+        expect(sentOnDown, before, reason: '按下手指時不先替 B 讀第一頁');
+
+        await _settle(tester);
+        expect(find.text('A 的第一頁'), findsNothing);
+        expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget,
+            reason: 'B 的第一頁讀不到');
+        expect(sent.skip(before).map((s) => s.account).toSet(), {'user-b'});
+        expect(sent.skip(before).where((s) => s.cursor != null), isEmpty);
+      });
+    }
+
     testWidgets('同一個帳號下拉重整：重抓的那段時間內容留著，不閃成載入中', (tester) async {
       final second = Completer<PracticeInvokeResponse>();
       var calls = 0;
