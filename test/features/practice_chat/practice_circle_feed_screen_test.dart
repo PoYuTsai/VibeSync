@@ -1253,6 +1253,74 @@ void main() {
           findsOneWidget);
     });
 
+    // #242 主審第 1 輪 P1-1：換了帳號、畫面還沒重畫（下一個 frame 才重畫）就快速點了底部的重試。按下手指時告訴清單
+    // 「滑過了」，不能先把清單重建、替新帳號讀第一頁（它馬上失敗的話，Riverpod 的錯誤狀態留著上一個帳號的那一份）；
+    // 放開時的翻頁也不能拿上一個帳號的游標。為你推薦在 main 就有這條路（PR-10b 只告訴首頁），追蹤中是 PR-10c 加的。
+    for (final following in [false, true]) {
+      testWidgets(
+          '換了帳號、畫面還沒重畫就點了${following ? '追蹤中' : '為你推薦'}底部的重試：按下時不先替新帳號讀第一頁，放開時不拿上一個帳號的游標翻頁（#242 主審第 1 輪 P1-1）',
+          (tester) async {
+        final owner = StreamController<String?>();
+        addTearDown(owner.close);
+        var loggedIn = 'user-a';
+        // 每一次讀取送出時：誰登入、哪個清單、哪個游標。
+        final sent = <({String account, Object? tab, Object? cursor})>[];
+        final server = _FakeServer((body) {
+          sent.add(
+              (account: loggedIn, tab: body['tab'], cursor: body['cursor']));
+          // A 的第一頁還有下一頁、翻下一頁失敗（底部是重試）；B 的讀取馬上失敗（主審的情境）。
+          if (loggedIn == 'user-b' || body['cursor'] != null) {
+            return const PracticeInvokeResponse(status: 500, data: {});
+          }
+          return _ok(_page([_post(body: 'A 的第一頁')], nextCursor: 'cursor-a'));
+        });
+        await tester.pumpWidget(_app(server, owner: owner.stream));
+        owner.add('user-a');
+        await _settle(tester, 10);
+        if (following) {
+          await tester.tap(find.text('追蹤中'));
+          await _settle(tester, 10);
+          // 等分頁的動畫跑完：之後沒有排著的 frame。
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(find.text('A 的第一頁'), findsOneWidget);
+        final retry = find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey);
+        expect(retry, findsOneWidget);
+        expect(sent.where((s) => s.cursor == 'cursor-a'), isNotEmpty,
+            reason: 'A 自己翻過一次（失敗了）');
+        expect(tester.binding.hasScheduledFrame, isFalse);
+
+        final before = sent.length;
+        owner.add('user-b');
+        loggedIn = 'user-b';
+        // 只把換帳號的事件送進去：Riverpod 已經是 B，畫面要到下一個 frame 才重畫，底部還是 A 的重試。
+        await tester.pump();
+        expect(retry, findsOneWidget);
+        expect(sent, hasLength(before), reason: '還沒替 B 讀');
+
+        // 快速的一點：按下與放開之間沒有 frame，只讓請求與回應跑完。
+        final gesture = await tester.startGesture(tester.getCenter(retry));
+        await tester.idle();
+        final sentOnDown = sent.length;
+        await gesture.up();
+        await tester.idle();
+
+        expect(
+          sent.skip(before).where((s) => s.cursor != null),
+          isEmpty,
+          reason: '登入的是 B，不拿 A 的游標翻頁',
+        );
+        expect(sentOnDown, before, reason: '按下手指時不先替 B 讀第一頁');
+
+        await _settle(tester);
+        expect(find.text('A 的第一頁'), findsNothing);
+        expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget,
+            reason: 'B 的第一頁讀不到');
+        expect(sent.skip(before).map((s) => s.account).toSet(), {'user-b'});
+        expect(sent.skip(before).where((s) => s.cursor != null), isEmpty);
+      });
+    }
+
     testWidgets('同一個帳號下拉重整：重抓的那段時間內容留著，不閃成載入中', (tester) async {
       final second = Completer<PracticeInvokeResponse>();
       var calls = 0;
@@ -2174,6 +2242,289 @@ void main() {
         expect(find.text('剛剛的新貼文'), findsNothing, reason: '點了才換');
       });
     }
+  });
+
+  // ── 各清單的第一頁記在記憶體裡（「她們的動態」載入優化 PR-10c）────────────────────
+  group('記憶體裡的清單（載入優化 PR-10c）', () {
+    const keyA = 'c:pb_002:2026-11-27:1';
+    const keyB = 'c:pb_003:2026-11-26:0';
+    const keyN = 'c:pb_004:2026-11-28:0';
+    const cacheOn = {
+      'circle': true,
+      'likes': true,
+      'replies': false,
+      'reports': true,
+      'dmQuote': false,
+      'feedCache': true,
+    };
+
+    /// server 開著 feedCache、按讚、回報與靜音的新版讀取（[features] 可以換）。
+    Map<String, Object?> fresh(
+      List<Object?> items, {
+      Map<String, Object?> features = cacheOn,
+    }) =>
+        {
+          ..._page(items, readVersion: 2),
+          'features': features,
+        };
+
+    Map<String, Object?> post(String key, String body) => {
+          ..._post(key: key, body: body),
+          'counts': {'likes': 41, 'replies': 6},
+          'canLike': true,
+        };
+
+    List<Map<String, Object?>> posts(String label) => [
+          for (var i = 0; i < 8; i++)
+            post('c:pb_01$i:2026-11-1$i:0', '$label第 $i 則'),
+        ];
+
+    Finder followingList() => find.descendant(
+          of: find
+              .byKey(const PageStorageKey<String>('circle-list-following-all')),
+          matching: find.byType(Scrollable),
+        );
+
+    int likeCalls(_FakeServer server) =>
+        server.calls.where((c) => '${c['mode']}'.contains('like')).length;
+
+    /// 首頁一律馬上回 [home]；追蹤中第 n 次的正式開啟回 [following] 的第 n 個（沒排的就一直卡著）。
+    _FakeServer server(
+      List<FutureOr<PracticeInvokeResponse>> following, {
+      Map<String, Object?>? home,
+    }) {
+      var calls = 0;
+      return _FakeServer((body) {
+        if (body['tab'] != 'following') {
+          return _ok(home ?? fresh([post(keyB, '首頁那則')]));
+        }
+        calls++;
+        return calls <= following.length
+            ? following[calls - 1]
+            : Completer<PracticeInvokeResponse>().future;
+      });
+    }
+
+    int followingCalls(_FakeServer server) =>
+        server.circleCalls.where((c) => c['tab'] == 'following').length;
+
+    /// 測試最後：還卡著的正式開啟等到逾時（不留下計時器）。
+    Future<void> timeOutPending(WidgetTester tester) async {
+      await tester.pump(kPracticeCircleFeedRequestTimeout);
+      await _settle(tester);
+    }
+
+    /// 打開動態、看過追蹤中（第一次的正式開啟讀完），離開，再回來並點追蹤中（停在剛畫好的那一刻）。
+    Future<void> visitLeaveReturn(WidgetTester tester, _FakeServer server,
+        {Stream<String?>? owner}) async {
+      await tester.pumpWidget(
+          _app(server, home: const _EnterLeaveHost(), owner: owner));
+      await _settle(tester);
+      await tester.tap(find.text('追蹤中'));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('leave')));
+      await _settle(tester);
+      expect(find.byType(PracticeCircleFeedScreen), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('enter')));
+      await tester.pump();
+      await tester.tap(find.text('追蹤中'));
+      await tester.pump();
+    }
+
+    testWidgets('看過追蹤中、離開再回來：一點追蹤中就畫出上次的（不是骨架），頂端「更新中」；新的一頁 3 秒內回來就換上',
+        (tester) async {
+      final again = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh([post(keyA, '追蹤中上次的')])),
+        again.future,
+      ]);
+      await visitLeaveReturn(tester, fake);
+
+      expect(find.text('追蹤中上次的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsOneWidget);
+      expect(followingCalls(fake), 2, reason: '回來照樣送一次正式開啟（同 main）');
+
+      again.complete(_ok(fresh([
+        post(keyN, '追蹤中新的'),
+        post(keyA, '追蹤中上次的'),
+      ])));
+      await _settle(tester);
+      expect(find.text('追蹤中新的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
+    });
+
+    // ── 記憶體裡的那一份跟手機快照一樣先停用按讚、私訊、「⋯」（#242 主審第 1 輪 P1-2、P1-3，Bruce 2026-12-20 改選）──
+    // 共用的按讚、回報、靜音與私訊引用，換帳號那一瞬間會由新帳號送出（main 本來就有，另開 issue）；先畫的那一份不能按，
+    // 就不會從它開始。她的貼文、server 開著私訊引用（私訊前要先查場次，最多等 2 秒）與回報、靜音。
+    const keyH = 'g:$_her:2026-11-27:0';
+    final dmOn = {...cacheOn, 'dmQuote': true};
+    Map<String, Object?> herPost(String body) => {
+          ..._post(key: keyH, author: _herAuthor(), body: body),
+          'canLike': true,
+        };
+    final likeH = find.byKey(const ValueKey('circle-like-$keyH'));
+    final dmH = find.byKey(const ValueKey('circle-dm-$keyH'));
+    final moreH = find.byKey(const ValueKey('circle-post-more-$keyH'));
+
+    /// 按讚、回報與靜音、私訊前查場次：一筆都沒有，也沒進私訊、沒開「⋯」。
+    void expectNothingStarted(_FakeServer server) {
+      expect(
+        server.calls.where((c) => const {
+              'practice_circle_like',
+              'practice_circle_report',
+              'practice_free_trial_status',
+            }.contains(c['mode'])),
+        isEmpty,
+        reason: '沒有送出按讚、回報、靜音，也沒有查場次',
+      );
+      expect(find.textContaining('chat:'), findsNothing, reason: '沒有進私訊');
+      expect(find.byKey(const ValueKey('circle-moderation-menu')), findsNothing,
+          reason: '沒有打開「⋯」');
+    }
+
+    testWidgets('記憶體裡的那一份更新中：按讚、私訊、「⋯」跟手機快照一樣先停用，點了只跳「正在更新」，不送出、不查場次、不進私訊、不開選單',
+        (tester) async {
+      final fake = server(
+        [
+          _ok(fresh([herPost('她上次的那則')], features: dmOn))
+        ],
+        home: fresh([post(keyB, '首頁那則')], features: dmOn),
+      );
+      await visitLeaveReturn(tester, fake);
+      expect(find.text('她上次的那則'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsOneWidget);
+
+      for (final button in [likeH, dmH, moreH]) {
+        expect(button, findsOneWidget);
+        ScaffoldMessenger.of(tester.element(button)).removeCurrentSnackBar();
+        await tester.pump();
+        await tester.tap(button, warnIfMissed: false);
+        await tester.pump();
+        expect(find.text(PracticeCircleFeedScreen.lockedUpdatingText),
+            findsOneWidget);
+      }
+      await _settle(tester);
+      expectNothingStarted(fake);
+      await timeOutPending(tester);
+    });
+
+    for (final (name, button) in [('讚', likeH), ('私訊', dmH), ('「⋯」', moreH)]) {
+      testWidgets('A 在記憶體那一份按著$name、還沒放開就換成 B：放開也不送出、不查場次、不進私訊、不開選單',
+          (tester) async {
+        final owner = StreamController<String?>()..add('user-a');
+        addTearDown(owner.close);
+        final fake = server(
+          [
+            _ok(fresh([herPost('A 上次看到的她')], features: dmOn))
+          ],
+          home: fresh([post(keyB, '首頁那則')], features: dmOn),
+        );
+        await visitLeaveReturn(tester, fake, owner: owner.stream);
+        expect(find.text('A 上次看到的她'), findsOneWidget);
+
+        final gesture = await tester.startGesture(tester.getCenter(button));
+        owner.add('user-b');
+        // 只把換帳號的事件送進去、不畫 frame：放開時按到的還是 A 那一份上的按鈕。
+        await tester.idle();
+        await gesture.up();
+        await tester.idle();
+        expectNothingStarted(fake);
+
+        await _settle(tester);
+        expect(find.text('A 上次看到的她'), findsNothing);
+        expectNothingStarted(fake);
+        await timeOutPending(tester);
+      });
+    }
+
+    testWidgets('開關關著：離開再回來，追蹤中照舊先畫骨架、等正式開啟（同 main）', (tester) async {
+      final cacheOff = {...cacheOn, 'feedCache': false};
+      final fake = server(
+        [
+          _ok(fresh([post(keyA, '追蹤中上次的')], features: cacheOff))
+        ],
+        home: fresh([post(keyB, '首頁那則')], features: cacheOff),
+      );
+      await visitLeaveReturn(tester, fake);
+
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+      expect(find.text('追蹤中上次的'), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsNothing);
+      await timeOutPending(tester);
+    });
+
+    testWidgets('滑過之後新的一頁才回來、有新貼文：追蹤中也出「有新動態」，點了換成新的、捲回最上面', (tester) async {
+      final again = Completer<PracticeInvokeResponse>();
+      final old = posts('追蹤中上次的');
+      final fake = server([_ok(fresh(old)), again.future]);
+      await visitLeaveReturn(tester, fake);
+
+      await tester.drag(followingList(), const Offset(0, -300));
+      await tester.pump();
+      final scrolled =
+          tester.state<ScrollableState>(followingList()).position.pixels;
+      expect(scrolled, greaterThan(0));
+
+      again.complete(_ok(fresh([
+        post(keyN, '追蹤中新的'),
+        for (final json in old.take(7)) json,
+      ])));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsOneWidget);
+      expect(find.text('追蹤中新的'), findsNothing, reason: '點了才換');
+      expect(tester.state<ScrollableState>(followingList()).position.pixels,
+          scrolled);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.newerKey));
+      await _settle(tester);
+      expect(find.text('追蹤中新的'), findsOneWidget);
+      expect(tester.state<ScrollableState>(followingList()).position.pixels, 0);
+    });
+
+    testWidgets('追蹤中先畫的那一份更新失敗：頂端「更新失敗，點一下重試」，按讚跟手機快照一樣先停用；重試讀到了就換上、捲回最上面，按讚照常',
+        (tester) async {
+      final retry = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh(posts('追蹤中上次的'))),
+        const PracticeInvokeResponse(status: 500, data: {}),
+        retry.future,
+      ]);
+      await visitLeaveReturn(tester, fake);
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+          findsOneWidget);
+      expect(find.text('追蹤中上次的第 0 則'), findsOneWidget);
+      const like = ValueKey('circle-like-c:pb_010:2026-11-10:0');
+      await tester.tap(find.byKey(like), warnIfMissed: false);
+      await tester.pump();
+      expect(
+          find.text(PracticeCircleFeedScreen.lockedFailedText), findsOneWidget);
+      await _settle(tester);
+      expect(likeCalls(fake), 0, reason: '更新失敗也先停用（#242 主審第 1 輪 P1-2）');
+
+      await tester.drag(followingList(), const Offset(0, -300));
+      await tester.pump();
+      expect(tester.state<ScrollableState>(followingList()).position.pixels,
+          greaterThan(0));
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+      await tester.pump();
+      expect(followingCalls(fake), 3);
+      retry.complete(_ok(fresh(posts('重試讀到的'))));
+      await _settle(tester);
+      expect(find.text('重試讀到的第 0 則'), findsOneWidget);
+      expect(tester.state<ScrollableState>(followingList()).position.pixels, 0);
+
+      await tester.tap(find.byKey(like));
+      await _settle(tester);
+      expect(likeCalls(fake), 1, reason: '換成新的一頁之後照常能按');
+    });
   });
 
   // ── 空首頁的自動補查（「她們的動態」載入優化第 5 節、C04；PR-4）────────────────────
