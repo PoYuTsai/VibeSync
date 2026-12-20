@@ -2315,9 +2315,10 @@ void main() {
     }
 
     /// 打開動態、看過追蹤中（第一次的正式開啟讀完），離開，再回來並點追蹤中（停在剛畫好的那一刻）。
-    Future<void> visitLeaveReturn(
-        WidgetTester tester, _FakeServer server) async {
-      await tester.pumpWidget(_app(server, home: const _EnterLeaveHost()));
+    Future<void> visitLeaveReturn(WidgetTester tester, _FakeServer server,
+        {Stream<String?>? owner}) async {
+      await tester.pumpWidget(
+          _app(server, home: const _EnterLeaveHost(), owner: owner));
       await _settle(tester);
       await tester.tap(find.text('追蹤中'));
       await _settle(tester);
@@ -2356,21 +2357,90 @@ void main() {
       expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
     });
 
-    testWidgets('記憶體裡的那一份更新中也能按讚（Bruce 2026-12-19 選定不停用），不跳提示', (tester) async {
-      final fake = server([
-        _ok(fresh([post(keyA, '追蹤中上次的')]))
-      ]);
+    // ── 記憶體裡的那一份跟手機快照一樣先停用按讚、私訊、「⋯」（#242 主審第 1 輪 P1-2、P1-3，Bruce 2026-12-20 改選）──
+    // 共用的按讚、回報、靜音與私訊引用，換帳號那一瞬間會由新帳號送出（main 本來就有，另開 issue）；先畫的那一份不能按，
+    // 就不會從它開始。她的貼文、server 開著私訊引用（私訊前要先查場次，最多等 2 秒）與回報、靜音。
+    const keyH = 'g:$_her:2026-11-27:0';
+    final dmOn = {...cacheOn, 'dmQuote': true};
+    Map<String, Object?> herPost(String body) => {
+          ..._post(key: keyH, author: _herAuthor(), body: body),
+          'canLike': true,
+        };
+    final likeH = find.byKey(const ValueKey('circle-like-$keyH'));
+    final dmH = find.byKey(const ValueKey('circle-dm-$keyH'));
+    final moreH = find.byKey(const ValueKey('circle-post-more-$keyH'));
+
+    /// 按讚、回報與靜音、私訊前查場次：一筆都沒有，也沒進私訊、沒開「⋯」。
+    void expectNothingStarted(_FakeServer server) {
+      expect(
+        server.calls.where((c) => const {
+              'practice_circle_like',
+              'practice_circle_report',
+              'practice_free_trial_status',
+            }.contains(c['mode'])),
+        isEmpty,
+        reason: '沒有送出按讚、回報、靜音，也沒有查場次',
+      );
+      expect(find.textContaining('chat:'), findsNothing, reason: '沒有進私訊');
+      expect(find.byKey(const ValueKey('circle-moderation-menu')), findsNothing,
+          reason: '沒有打開「⋯」');
+    }
+
+    testWidgets('記憶體裡的那一份更新中：按讚、私訊、「⋯」跟手機快照一樣先停用，點了只跳「正在更新」，不送出、不查場次、不進私訊、不開選單',
+        (tester) async {
+      final fake = server(
+        [
+          _ok(fresh([herPost('她上次的那則')], features: dmOn))
+        ],
+        home: fresh([post(keyB, '首頁那則')], features: dmOn),
+      );
       await visitLeaveReturn(tester, fake);
+      expect(find.text('她上次的那則'), findsOneWidget);
       expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
           findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('circle-like-$keyA')));
+      for (final button in [likeH, dmH, moreH]) {
+        expect(button, findsOneWidget);
+        ScaffoldMessenger.of(tester.element(button)).removeCurrentSnackBar();
+        await tester.pump();
+        await tester.tap(button, warnIfMissed: false);
+        await tester.pump();
+        expect(find.text(PracticeCircleFeedScreen.lockedUpdatingText),
+            findsOneWidget);
+      }
       await _settle(tester);
-      expect(likeCalls(fake), 1, reason: '按讚真的送出');
-      expect(
-          find.text(PracticeCircleFeedScreen.lockedUpdatingText), findsNothing);
+      expectNothingStarted(fake);
       await timeOutPending(tester);
     });
+
+    for (final (name, button) in [('讚', likeH), ('私訊', dmH), ('「⋯」', moreH)]) {
+      testWidgets('A 在記憶體那一份按著$name、還沒放開就換成 B：放開也不送出、不查場次、不進私訊、不開選單',
+          (tester) async {
+        final owner = StreamController<String?>()..add('user-a');
+        addTearDown(owner.close);
+        final fake = server(
+          [
+            _ok(fresh([herPost('A 上次看到的她')], features: dmOn))
+          ],
+          home: fresh([post(keyB, '首頁那則')], features: dmOn),
+        );
+        await visitLeaveReturn(tester, fake, owner: owner.stream);
+        expect(find.text('A 上次看到的她'), findsOneWidget);
+
+        final gesture = await tester.startGesture(tester.getCenter(button));
+        owner.add('user-b');
+        // 只把換帳號的事件送進去、不畫 frame：放開時按到的還是 A 那一份上的按鈕。
+        await tester.idle();
+        await gesture.up();
+        await tester.idle();
+        expectNothingStarted(fake);
+
+        await _settle(tester);
+        expect(find.text('A 上次看到的她'), findsNothing);
+        expectNothingStarted(fake);
+        await timeOutPending(tester);
+      });
+    }
 
     testWidgets('開關關著：離開再回來，追蹤中照舊先畫骨架、等正式開啟（同 main）', (tester) async {
       final cacheOff = {...cacheOn, 'feedCache': false};
@@ -2417,7 +2487,7 @@ void main() {
       expect(tester.state<ScrollableState>(followingList()).position.pixels, 0);
     });
 
-    testWidgets('追蹤中先畫的那一份更新失敗：頂端「更新失敗，點一下重試」，按讚照常；重試讀到了就換上、捲回最上面',
+    testWidgets('追蹤中先畫的那一份更新失敗：頂端「更新失敗，點一下重試」，按讚跟手機快照一樣先停用；重試讀到了就換上、捲回最上面，按讚照常',
         (tester) async {
       final retry = Completer<PracticeInvokeResponse>();
       final fake = server([
@@ -2430,12 +2500,13 @@ void main() {
       expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
           findsOneWidget);
       expect(find.text('追蹤中上次的第 0 則'), findsOneWidget);
-      await tester
-          .tap(find.byKey(const ValueKey('circle-like-c:pb_010:2026-11-10:0')));
-      await _settle(tester);
-      expect(likeCalls(fake), 1, reason: '更新失敗也照常能按');
+      const like = ValueKey('circle-like-c:pb_010:2026-11-10:0');
+      await tester.tap(find.byKey(like), warnIfMissed: false);
+      await tester.pump();
       expect(
-          find.text(PracticeCircleFeedScreen.lockedFailedText), findsNothing);
+          find.text(PracticeCircleFeedScreen.lockedFailedText), findsOneWidget);
+      await _settle(tester);
+      expect(likeCalls(fake), 0, reason: '更新失敗也先停用（#242 主審第 1 輪 P1-2）');
 
       await tester.drag(followingList(), const Offset(0, -300));
       await tester.pump();
@@ -2449,6 +2520,10 @@ void main() {
       await _settle(tester);
       expect(find.text('重試讀到的第 0 則'), findsOneWidget);
       expect(tester.state<ScrollableState>(followingList()).position.pixels, 0);
+
+      await tester.tap(find.byKey(like));
+      await _settle(tester);
+      expect(likeCalls(fake), 1, reason: '換成新的一頁之後照常能按');
     });
   });
 

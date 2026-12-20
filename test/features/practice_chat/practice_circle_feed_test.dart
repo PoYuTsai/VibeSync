@@ -2693,7 +2693,8 @@ void main() {
       expect(value.hasValue, isFalse, reason: reason);
     }
 
-    test('追蹤中：讀過的第一頁記在記憶體；離開再回來一打開就畫（更新中、按鈕照常），正式開啟照樣送一次，3 秒內回來就整頁換', () async {
+    test('追蹤中：讀過的第一頁記在記憶體；離開再回來一打開就畫（更新中、按鈕先停用），正式開啟照樣送一次，3 秒內回來就整頁換',
+        () async {
       final again = Completer<PracticeInvokeResponse>();
       final server = _QueuedServer()
         ..reply(following,
@@ -2709,7 +2710,8 @@ void main() {
       expect(shown.snapshotPhase, CircleFeedSnapshotPhase.updating);
       expect(shown.snapshotFromMemory, isTrue);
       expect(shown.showingSnapshot, isTrue);
-      expect(shown.actionsLocked(keyA), isFalse, reason: '記憶體裡的那一份照常能按');
+      expect(shown.actionsLocked(keyA), isTrue,
+          reason: '記憶體裡的那一份跟手機快照一樣先停用（#242 主審第 1 輪 P1-2、P1-3）');
       expect(shown.nextCursor, 'cursor-1');
       expect(shown.owner, 'user-1');
       await pumpEventQueue();
@@ -2732,7 +2734,7 @@ void main() {
       expect(swapped.snapshotFromMemory, isFalse);
     });
 
-    test('話題與首頁也記；首頁先用記憶體裡的（這次開 App 讀到的，按鈕照常），沒有才用手機快照', () async {
+    test('話題與首頁也記；首頁先用記憶體裡的（這次開 App 讀到的），沒有才用手機快照；兩份的按鈕都先停用', () async {
       final disk = InMemoryPracticeCircleFeedSnapshotStore();
       String diskWith(String key) =>
           encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
@@ -2763,7 +2765,7 @@ void main() {
       final home = feed(container, _forYou).requireValue;
       expect(home.items.single.key, keyA);
       expect(home.snapshotFromMemory, isTrue);
-      expect(home.actionsLocked(keyA), isFalse);
+      expect(home.actionsLocked(keyA), isTrue);
       visit(container, topic);
       final topicState = feed(container, topic).requireValue;
       expect(topicState.items.single.key, keyN);
@@ -3058,7 +3060,7 @@ void main() {
       expectNothingToDraw(container, other, reason: '資料關卡整理中');
     });
 
-    test('按鈕：記憶體裡的那一份更新失敗也照常能按；滑了之後新的一頁少了的那幾則才停用', () async {
+    test('按鈕：記憶體裡的那一份更新失敗也停用（同手機快照）；滑了之後，新的一頁裡有的那幾則才能按', () async {
       final failing = Completer<PracticeInvokeResponse>();
       final later = Completer<PracticeInvokeResponse>();
       final server = _QueuedServer()
@@ -3074,7 +3076,8 @@ void main() {
       final failed = feed(container, following).requireValue;
       expect(failed.snapshotPhase, CircleFeedSnapshotPhase.failed);
       expect(failed.snapshotFromMemory, isTrue);
-      expect(failed.actionsLocked(keyA), isFalse);
+      expect(failed.actionsLocked(keyA), isTrue, reason: '還沒讀到新的');
+      expect(failed.actionsLocked(keyB), isTrue);
       await leave(container, first, following);
 
       visit(container, following);

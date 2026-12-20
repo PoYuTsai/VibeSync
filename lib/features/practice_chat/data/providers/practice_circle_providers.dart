@@ -268,7 +268,9 @@ class CircleFeedState {
   /// 也走同樣幾步。
   final CircleFeedSnapshotPhase? snapshotPhase;
 
-  /// 畫的是記憶體裡的那一份（載入優化 PR-10c），不是手機快照：按讚、私訊與「⋯」不停用（Bruce 2026-12-19 選定）。
+  /// 畫的是記憶體裡的那一份（載入優化 PR-10c），不是手機快照。按讚、私訊與「⋯」照樣跟手機快照一樣先停用
+  /// （[actionsLocked]，#242 主審第 1 輪 P1-2、P1-3，Bruce 2026-12-20 改選）；共用的操作程式補上換帳號的核對之後，
+  /// 記憶體那一份的按鈕要再打開時看它。
   final bool snapshotFromMemory;
 
   /// [CircleFeedSnapshotPhase.newer]：畫面上從快照來、新的第一頁裡沒有的貼文鍵（使用者已經滑過，或過了 3 秒）。
@@ -290,13 +292,14 @@ class CircleFeedState {
       snapshotPhase == CircleFeedSnapshotPhase.failed;
 
   /// 這一則的按讚、私訊與「⋯」先停用（PR-10b）：畫的全是快照，或新的第一頁裡沒有它。按讚、留言、私訊引用與靜音都以
-  /// server 的新回應為準（規格 v2 第 4.1 節「快照不能做的事」）。畫的是記憶體裡的那一份（PR-10c）時照常能按，只有
-  /// 新的第一頁裡沒有的那幾則停用（Bruce 2026-12-19 選定）。
+  /// server 的新回應為準（規格 v2 第 4.1 節「快照不能做的事」）。畫的是記憶體裡的那一份（PR-10c）也一樣（#242 主審
+  /// 第 1 輪 P1-2、P1-3）：共用的按讚、回報、靜音與私訊引用，換帳號那一瞬間會由新帳號送出（main 本來就有），先畫的那
+  /// 一份不能按，就不會把它帶到還沒有正式讀取的內容上。
   bool actionsLocked(String key) => switch (snapshotPhase) {
         null => false,
         CircleFeedSnapshotPhase.updating ||
         CircleFeedSnapshotPhase.failed =>
-          !snapshotFromMemory,
+          true,
         CircleFeedSnapshotPhase.newer => staleKeys.contains(key),
       };
 
@@ -529,8 +532,8 @@ class PracticeCircleFeedNotifier
   /// 每個清單都有（追蹤中、為你推薦、話題），只在這次開 App 的記憶體裡（[PracticeCircleFeedMemory.read]：這個帳號的、
   /// 24 小時內、練習室資料關卡與資料都沒換過）。記的時候 server 也要開著回報與靜音。
   ///
-  /// 按讚、私訊與「⋯」照常能按（[CircleFeedState.snapshotFromMemory]，Bruce 2026-12-19 選定）：這一份是這次開 App
-  /// 時 server 回的。
+  /// 按讚、私訊與「⋯」跟手機快照一樣先停用，等新的第一頁（[CircleFeedState.actionsLocked]，#242 主審第 1 輪 P1-2、
+  /// P1-3，Bruce 2026-12-20 改選）。
   CircleFeedState? _memoryState() {
     final owner = _cachedOwner();
     if (owner == null) return null;
