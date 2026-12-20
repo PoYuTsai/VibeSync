@@ -12,6 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
@@ -2375,6 +2376,50 @@ void main() {
           expect(state.unavailable, isTrue);
         }
       }
+    });
+
+    test(
+        '靜音成功之後（PR-10b 之二）：靜音之前送出的那一次正式開啟回來，畫面照樣換新、這一頁不存；同一次開 App 再打開首頁，不畫快照，新的一頁照常存',
+        () async {
+      final store = stored();
+      var answer = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker(
+        (body) => body['mode'] == 'practice_circle_report'
+            ? _ok({'muted': true, 'changed': true, 'capped': false})
+            : answer.future,
+      );
+      final container = await openWith(invoker, store: store);
+      expect(feed(container).requireValue.showingSnapshot, isTrue);
+
+      // 首頁畫著快照時「⋯」停用：從串詳情或個人頁靜音。
+      container.listen(practiceCircleModerationProvider, (_, __) {});
+      await pumpEventQueue();
+      expect(
+        await container
+            .read(practiceCircleModerationProvider.notifier)
+            .setMuted(const CircleMuteTarget.author('pb_002'), muted: true),
+        CircleMuteFeedback.muted,
+      );
+      expect(store.read(owner: 'user-1', now: DateTime.now()), isNull);
+
+      answer.complete(_ok(fresh(items: [post(keyA), post(keyB)])));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.showingSnapshot, isFalse);
+      expect(store.encoded, isNull, reason: 'server 讀這一頁的時候可能還沒記好靜音');
+
+      answer = Completer<PracticeInvokeResponse>();
+      container.invalidate(practiceCircleFeedProvider(_forYou));
+      expect(feed(container).isLoading, isTrue, reason: '沒有快照可畫');
+      answer.complete(_ok(fresh(items: [post(keyB)])));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.items.map((p) => p.key), [keyB]);
+      expect(
+        store
+            .read(owner: 'user-1', now: DateTime.now())!
+            .items
+            .map((p) => p.key),
+        [keyB],
+      );
     });
 
     test('不畫的情況：不是首頁、別的帳號的、過期、存的時候回報與靜音關著、資料關卡沒放行、待清除標記還在、清除還沒確認（開開關之前第 6 點）', () async {

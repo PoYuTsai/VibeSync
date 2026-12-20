@@ -28,6 +28,7 @@ import 'package:vibesync/features/practice_chat/data/providers/practice_circle_a
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_activity.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -397,6 +398,46 @@ class _Gate {
   }
 }
 
+/// 「她們的動態」首頁的手機快照（PR-10b 之二）：一開始存著 user-1 剛存的一份（存的時候開著回報與靜音）。數靜音之後
+/// 記了幾次「下次開 App 先整盒清」；[hang] 是 true 時，存、刪與記的那一步都一直不回來（手機儲存卡住）。
+class _SnapshotStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  _SnapshotStore({this.hang = false})
+      : super(encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+          owner: 'user-1',
+          savedAt: DateTime.now(),
+          items: [_postOf(_post(_postA, _mimi()))],
+          features: const CircleFeatures(
+            circle: true,
+            reports: true,
+            feedCache: true,
+          ),
+        )));
+
+  final bool hang;
+  int notes = 0;
+
+  /// user-1 現在讀得到那一份。
+  bool get usable => read(owner: 'user-1', now: DateTime.now()) != null;
+
+  @override
+  Future<void> putRaw(String key, Object value) async {
+    if (hang) await Completer<void>().future;
+    await super.putRaw(key, value);
+  }
+
+  @override
+  Future<void> deleteRaw(String key) async {
+    if (hang) await Completer<void>().future;
+    await super.deleteRaw(key);
+  }
+
+  @override
+  Future<void>? noteClearOnNextOpen() {
+    notes++;
+    return hang ? Completer<void>().future : null;
+  }
+}
+
 /// 這次登入已經從動態的第一頁知道留言、回報與靜音都開著（直接打開「已靜音」頁的測試用；動態的
 /// 第一頁讀回來照樣蓋過去）。只放第一個登入的帳號：換帳號之後照產品程式碼變回不知道（同活動頁的
 /// 測試）。
@@ -422,6 +463,7 @@ ProviderContainer _container(
   Stream<String?>? owner,
   Duration? timeout,
   bool knowFeatures = true,
+  PracticeCircleFeedSnapshotStore? snapshots,
 }) {
   final container = ProviderContainer(overrides: [
     practiceCollectionOwnerProvider.overrideWith(
@@ -429,6 +471,10 @@ ProviderContainer _container(
     ),
     practiceChatApiServiceProvider.overrideWithValue(
       PracticeChatApiService(invoker: server.invoke),
+    ),
+    // 首頁的手機快照：一律用記憶體版，不碰 Hive（同動態的測試）。
+    practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+      snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
     ),
     if (timeout != null)
       circleModerationRequestTimeoutProvider.overrideWithValue(timeout),
@@ -512,6 +558,9 @@ Widget _app(
       practiceChatApiServiceProvider.overrideWithValue(
         PracticeChatApiService(invoker: server.invoke),
       ),
+      practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+        InMemoryPracticeCircleFeedSnapshotStore(),
+      ),
       practiceCircleIntroStoreProvider.overrideWithValue(
         InMemoryPracticeCircleIntroStore(
           seenVersion: kPracticeCircleIntroFullVersion,
@@ -541,6 +590,9 @@ Widget _menuHost(_Server server, CircleModerationSubject subject) {
       ),
       practiceChatApiServiceProvider.overrideWithValue(
         PracticeChatApiService(invoker: server.invoke),
+      ),
+      practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+        InMemoryPracticeCircleFeedSnapshotStore(),
       ),
     ],
     child: MaterialApp(
@@ -1197,6 +1249,131 @@ void main() {
         );
         expect(server.actionCalls('report').single['targetKey'], _node(7));
         expect(_state(c).overrides, isEmpty);
+      }
+    });
+  });
+
+  group('靜音之後首頁的手機快照（PR-10b 之二，Bruce 2026-12-19 選定「背景清快照＋記『下次先清』」）', () {
+    test('靜音帳號或話題成功：一回來首頁快照就讀不到、在背景刪掉；手機上有那一份時記一次「下次開 App 先整盒清」', () async {
+      for (final target in [_mimiTarget, _sportTarget]) {
+        final store = _SnapshotStore();
+        final c = _container(_Server(), snapshots: store);
+        final notifier = await _moderation(c);
+        expect(store.usable, isTrue);
+        expect(await notifier.setMuted(target, muted: true),
+            CircleMuteFeedback.muted);
+        expect(store.usable, isFalse, reason: '$target');
+        expect(store.notes, 1, reason: '$target');
+        await pumpEventQueue();
+        expect(store.encoded, isNull, reason: '$target');
+        expect(store.clearPending, isFalse, reason: '$target');
+      }
+    });
+
+    test('送出之前不等手機儲存（#233 主審第 2 輪的第 1 個問題）：存、刪與記那一筆都卡住，靜音照樣送出、照樣回提示', () async {
+      final store = _SnapshotStore(hang: true);
+      final server = _Server();
+      final c = _container(server, snapshots: store);
+      final notifier = await _moderation(c);
+      final muting = notifier.setMuted(_mimiTarget, muted: true);
+      await pumpEventQueue();
+      expect(server.actionCalls('mute'), hasLength(1));
+      expect(
+        await muting.timeout(const Duration(seconds: 1)),
+        CircleMuteFeedback.muted,
+      );
+      expect(_state(c).authorMuted('pb_002'), isTrue);
+      expect(store.usable, isFalse, reason: '還沒刪掉也讀不到');
+      expect(store.notes, 1);
+    });
+
+    test('要靜音卻不知道成功了沒有（逾時、連不上、回應看不懂、server 出錯；server 可能已經記了）：照樣清、記', () async {
+      final cases = <String, _Respond>{
+        '逾時': (_) => Completer<PracticeInvokeResponse>().future,
+        '連不上': (_) => throw StateError('offline'),
+        '回應看不懂': (_) => _ok({'muted': true}),
+        'server 出錯': (_) => _error(500, 'practice_circle_failed'),
+      };
+      for (final MapEntry(key: name, value: respond) in cases.entries) {
+        final store = _SnapshotStore();
+        final c = _container(
+          _Server(mute: respond),
+          snapshots: store,
+          timeout: const Duration(milliseconds: 20),
+        );
+        final notifier = await _moderation(c);
+        expect(await notifier.setMuted(_mimiTarget, muted: true),
+            CircleMuteFeedback.failed,
+            reason: name);
+        expect(store.usable, isFalse, reason: name);
+        expect(store.notes, 1, reason: name);
+        expect(_state(c).overrides, isEmpty, reason: '$name：畫面照樣不改');
+      }
+    });
+
+    test('取消靜音，或 server 明確說沒有靜音（滿了、找不到、太快、沒開、說沒改成）：快照照樣讀得到，不清、不記', () async {
+      final cases = <(String, _Respond?, bool)>[
+        ('取消靜音', null, false),
+        ('取消靜音失敗', (_) => _error(500, 'practice_circle_failed'), false),
+        (
+          '滿了',
+          (_) => _ok({'muted': false, 'changed': false, 'capped': true}),
+          true,
+        ),
+        ('找不到', (_) => _error(404, 'target_not_found'), true),
+        ('太快', (_) => _error(429, 'MODEL_RATE_LIMITED'), true),
+        ('沒開', (_) => _error(400, 'invalid_mode'), true),
+        (
+          'server 說沒改成',
+          (_) => _ok({'muted': false, 'changed': false, 'capped': false}),
+          true,
+        ),
+      ];
+      for (final (name, respond, muted) in cases) {
+        final store = _SnapshotStore();
+        final c = _container(_Server(mute: respond), snapshots: store);
+        final notifier = await _moderation(c);
+        await notifier.setMuted(_mimiTarget, muted: muted);
+        await pumpEventQueue();
+        expect(store.usable, isTrue, reason: name);
+        expect(store.generation, 0, reason: '$name：沒有清除');
+        expect(store.notes, 0, reason: name);
+      }
+    });
+
+    test(
+        '等的期間換了帳號：不清（換帳號時練習室資料關卡清過）；等的期間登出又登入同一個帳號：照樣清（重新登入之後讀到的那一頁，可能是靜音記好之前讀的）',
+        () async {
+      for (final relogin in [false, true]) {
+        final owner = StreamController<String?>();
+        addTearDown(owner.close);
+        final gate = _Gate();
+        final store = _SnapshotStore();
+        final c = _container(
+          _Server(mute: gate.call),
+          owner: owner.stream,
+          snapshots: store,
+        );
+        c.listen(practiceCircleModerationProvider, (_, __) {});
+        owner.add('user-1');
+        await pumpEventQueue();
+        final notifier = c.read(practiceCircleModerationProvider.notifier);
+        final mute = notifier.setMuted(_mimiTarget, muted: true);
+        await pumpEventQueue();
+        if (relogin) {
+          owner.add(null);
+          await pumpEventQueue();
+          owner.add('user-1');
+        } else {
+          owner.add('user-2');
+        }
+        await pumpEventQueue();
+        gate.pending.single
+            .complete(_ok({'muted': true, 'changed': true, 'capped': false}));
+        expect(await mute, isNull, reason: '不是送出時那一次登入：不給提示');
+        expect(_state(c).overrides, isEmpty);
+        expect(store.generation, relogin ? 1 : 0, reason: 'relogin: $relogin');
+        expect(store.notes, relogin ? 1 : 0, reason: 'relogin: $relogin');
       }
     });
   });
