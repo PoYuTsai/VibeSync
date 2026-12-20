@@ -32,8 +32,9 @@ import 'practice_circle_feed_snapshot_file.dart';
 //   網址，圖照舊交給圖片快取。圖片網址不是公開網址的那一則不存（PR-10b，開開關之前第 2 點）。
 // - 一台手機只留一份，記著是哪個帳號存的。讀的時候帳號不同、過期、手機時鐘往回調到存的時間之前、格式不對，
 //   都當作沒有，並刪掉。
-// - 靜音還不動這一份（#233 主審第 2 輪，照建議拆出去）：靜音之後讓它失效另一張做（開開關之前第 3 點），
-//   `MOMENT_CIRCLE_FEED_CACHE` 設成 `test` 之前要做完。畫的時候這次在 App 裡靜音的照樣先拿掉（畫面疊的靜音）。
+// - 靜音成功之後清掉這一份；手機上有的話，另外在 SharedPreferences 記「下次開 App 先整盒清」（PR-10b 之二，開開關
+//   之前第 3 點，Bruce 2026-12-19 選定；[PracticeCircleFeedSnapshotStore.clearAfterMute]）。都在背景做，靜音送出
+//   之前、拿到結果之後都不等它。畫面上這次在 App 裡靜音的照樣先拿掉（畫面疊的靜音）。
 
 /// 快照多久內有效（規格 v2 第 4.1 節；Eric 2026-12-17 選定 24 小時，#224）。
 const Duration kPracticeCircleFeedSnapshotTtl = Duration(hours: 24);
@@ -68,6 +69,10 @@ const Duration kPracticeCircleFeedSnapshotFileCheckWait = Duration(seconds: 1);
 /// SharedPreferences 裡的一筆（#234 主審第 2 輪開開關之前第 3 項，Bruce 2026-12-19 選定）：某次開 App 快照的盒子
 /// 開不了，那一次有清除（登出、換帳號、刪帳號，或首頁讀取說開關關了）；手機上萬一還留著之前的那一份，那一次清不到。
 /// 下次開得了盒子先整盒清，確認清掉才拿掉這一筆（`StorageService.openPracticeCircleFeedSnapshotBox`）。
+///
+/// 靜音成功、手機上有那一份時也記這一筆（PR-10b 之二，Bruce 2026-12-19 選定；
+/// [PracticeCircleFeedSnapshotStore.clearAfterMute]）：那一次的清除排在列裡，還沒輪到 App 就被收掉，或刪不掉，下次
+/// 開 App 也先整盒清，不畫靜音之前那一份。記不進去只記一行，清除照樣在列裡做。
 ///
 /// 存在 SharedPreferences，不在 Hive（#236 主審第 1 輪 P1、P2 第 1 項，Bruce 2026-12-19 選定；同刪帳號的重放標記
 /// `AccountDeletionCleanup`）：記、拿掉這一筆不占 settings 的寫入鎖與空間，刪帳號清 settings、usage 不用等它；登出、
@@ -230,6 +235,7 @@ PracticeCircleFeedSnapshot? decodePracticeCircleFeedSnapshot(Object? raw) {
 /// - 這一次開 App 看不到盒子時（[UnavailablePracticeCircleFeedSnapshotStore]），清除記到下次開得了盒子再清
 ///   （[recordClearForNextOpen]）；記不進去、等不到、回 false 也照樣算確認（#236 主審第 1 輪 P1、第 2 輪開開關之前
 ///   第 2 項）。
+/// - 靜音成功之後（[clearAfterMute]，PR-10b 之二）：清掉；手機上有那一份時，另外記「下次開 App 先整盒清」。
 abstract class PracticeCircleFeedSnapshotStore {
   int _generation = 0;
   int _holds = 0;
@@ -340,6 +346,31 @@ abstract class PracticeCircleFeedSnapshotStore {
     };
   }
 
+  /// 靜音成功之後（PR-10b 之二，規格 v2 第 4.1 節開開關之前第 3 點；Bruce 2026-12-19 選定「背景清快照＋記『下次先
+  /// 清』」；要靜音卻不知道成功了沒有也呼叫，`PracticeCircleModerationNotifier.setMuted`）：手機上那一份是靜音之前存
+  /// 的，可能有剛靜音的帳號或話題。這一次開 App 畫面疊得掉，重開 App 就沒有疊的了。
+  ///
+  /// - 清掉（[clear]）：一開始、在任何 await 之前，[read] 就回 null、路上的首頁讀取不寫；排在列裡刪掉並確認。
+  /// - 手機上有那一份時，另外記「下次開 App 先整盒清」（[noteClearOnNextOpen]，不排在列裡）：清除排在很慢的存取後面、
+  ///   還沒輪到 App 就被收掉，或刪不掉，下次開 App 也先整盒清，不畫靜音之前那一份（#233 主審第 2 輪的第 2 個問題）。
+  ///   讀不出來（不知道有沒有）也記。手機上什麼都沒有（開關沒開過，或關著時讀首頁就清掉了）就不記：開關關著時不多寫
+  ///   手機。
+  ///
+  /// 都在背景做，不丟錯、不回傳要等的東西：靜音送出之前不等，拿到結果之後也不等（#233 主審第 2 輪的第 1 個問題）。
+  void clearAfterMute() {
+    bool stored;
+    try {
+      stored = readRaw(kPracticeCircleFeedSnapshotKey) != null;
+    } catch (error) {
+      debugPrint('Practice circle feed snapshot: read failed: $error');
+      stored = true;
+    }
+    unawaited(practiceCircleFeedSnapshotQuietly(clear));
+    if (!stored) return;
+    final noted = noteClearOnNextOpen();
+    if (noted != null) unawaited(noted);
+  }
+
   /// 手機上存的那一個值（沒有是 null）。[key] 是 [kPracticeCircleFeedSnapshotKey] 或
   /// [kPracticeCircleFeedSnapshotPendingClearKey]。
   @protected
@@ -367,6 +398,12 @@ abstract class PracticeCircleFeedSnapshotStore {
   /// 有等待上限（記不進去、等不到、回 false 照樣算確認，#236 主審第 1 輪 P1、第 2 輪開開關之前第 2 項）。
   @protected
   Future<void>? recordClearForNextOpen() => null;
+
+  /// 記「下次開 App 先整盒清」（[clearAfterMute] 用；`StorageService` 記在 SharedPreferences，跟
+  /// [recordClearForNextOpen] 記的是同一筆）。回傳的那一個不丟錯、有等待上限。沒有地方記的版本回 null：記憶體版本；
+  /// 這一次看不到盒子的版本也不用，它讀不到手機上那一份，清除本來就會記（[recordClearForNextOpen]）。
+  @protected
+  Future<void>? noteClearOnNextOpen() => null;
 
   /// 排在目前最後一個存取之後；前一個失敗不影響下一個。
   Future<void> _enqueue(Future<void> Function() op) {
@@ -551,10 +588,28 @@ class UnavailablePracticeCircleFeedSnapshotStore
 /// `StorageService.clearAll`）與首頁讀取排同一列。
 class HivePracticeCircleFeedSnapshotStore
     extends PracticeCircleFeedSnapshotStore {
-  HivePracticeCircleFeedSnapshotStore(this._box);
+  /// [noteClearOnNextOpen]：記下「下次開 App 先整盒清」（`StorageService` 記在 SharedPreferences），只有靜音之後用
+  /// （[clearAfterMute]，PR-10b 之二）；登出、換帳號、刪帳號的清除照樣直接清這一盒，不記。沒給（測試）就不記。
+  HivePracticeCircleFeedSnapshotStore(
+    this._box, {
+    Future<void> Function()? noteClearOnNextOpen,
+  }) : _noteClearOnNextOpen = noteClearOnNextOpen;
 
   /// 用的時候才拿 box（同 `HivePracticePendingDrawStore`）：沒開這個盒子的環境（測試）只是讀寫失敗。
   final Box Function() _box;
+
+  final Future<void> Function()? _noteClearOnNextOpen;
+
+  /// 最多等 [kPracticeCircleFeedSnapshotClearOnOpenNoteWait]；記不進去、等不到、回 false 只記一行，不丟錯（同
+  /// [UnavailablePracticeCircleFeedSnapshotStore.recordClearForNextOpen]）。
+  @override
+  Future<void>? noteClearOnNextOpen() {
+    final note = _noteClearOnNextOpen;
+    if (note == null) return null;
+    return practiceCircleFeedSnapshotQuietly(
+      () => note().timeout(kPracticeCircleFeedSnapshotClearOnOpenNoteWait),
+    );
+  }
 
   static const String storageKey = kPracticeCircleFeedSnapshotKey;
   static const String pendingClearKey =

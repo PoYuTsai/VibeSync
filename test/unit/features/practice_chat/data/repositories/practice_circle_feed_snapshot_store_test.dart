@@ -170,6 +170,55 @@ class _FlakyStore extends InMemoryPracticeCircleFeedSnapshotStore {
   }
 }
 
+/// 靜音之後（[PracticeCircleFeedSnapshotStore.clearAfterMute]，PR-10b 之二）：記下每一次寫檔，數記了幾次「下次開 App
+/// 先整盒清」。[putGate] 不是 null 時，存檔（含待清除標記）停在寫檔那一步，等測試放行。
+class _NotingStore extends _RecordingStore {
+  int notes = 0;
+  Completer<void>? putGate;
+
+  @override
+  Future<void> putRaw(String key, Object value) async {
+    final waiting = putGate;
+    if (waiting != null) await waiting.future;
+    await super.putRaw(key, value);
+  }
+
+  @override
+  Future<void>? noteClearOnNextOpen() {
+    notes++;
+    return null;
+  }
+}
+
+/// 手機儲存讀不出來（讀的時候丟錯）：不知道手機上有沒有那一份。
+class _UnreadableNotingStore extends _NotingStore {
+  @override
+  Object? readRaw(String key) => throw StateError('storage broken');
+}
+
+/// 真的 Hive，留下每一次「下次開 App 先整盒清」回傳的那一個（看它有沒有等待上限、會不會丟錯）。
+class _NoteCapturingHiveStore extends HivePracticeCircleFeedSnapshotStore {
+  _NoteCapturingHiveStore(Box box, Future<void> Function() note)
+      : super(() => box, noteClearOnNextOpen: note);
+
+  final List<Future<void>> notes = [];
+
+  @override
+  Future<void>? noteClearOnNextOpen() {
+    final note = super.noteClearOnNextOpen();
+    if (note != null) notes.add(note);
+    return note;
+  }
+}
+
+/// 等清除確認，最多 5 秒（真的 Hive 寫檔什麼時候做完不看 event loop 轉幾圈）；逾時交給後面的 expect 報出來。
+Future<void> _cleared(PracticeCircleFeedSnapshotStore store) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (store.clearPending && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
 /// 真的 Hive，刪快照可以設成「寫檔失敗、原值還原」：真的刪掉（鍵暫時不見），等 [deleteGate]，失敗就把原值寫回去
 /// 再丟錯（手機上留下的就是原本那一份）。
 class _FlakyHiveStore extends HivePracticeCircleFeedSnapshotStore {
@@ -799,6 +848,92 @@ void main() {
     });
   });
 
+  group('靜音之後（clearAfterMute，PR-10b 之二，Bruce 2026-12-19 選定「背景清快照＋記『下次先清』」）',
+      () {
+    test('手機上有那一份：一呼叫、還沒 await 就讀不到、換世代（路上的首頁讀取不寫），記一次「下次開 App 先整盒清」；在背景刪掉並確認',
+        () async {
+      final store = _NotingStore();
+      await store.write(_snapshot());
+      store.ops.clear();
+      final before = store.generation;
+
+      store.clearAfterMute();
+      expect(store.generation, before + 1);
+      expect(store.clearPending, isTrue);
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      expect(store.notes, 1);
+
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+      expect(store.pendingClear, isNull);
+      expect(store.clearPending, isFalse);
+      expect(
+          store.ops,
+          [
+            'put $_pendingKey',
+            'delete $_snapshotKey',
+            'delete $_pendingKey',
+          ],
+          reason: '同一般的清除：先記待清除標記');
+      expect(store.notes, 1, reason: '只記一次');
+    });
+
+    test('手機上什麼都沒有（開關沒開過，或關著時讀首頁就清掉了）：照樣換世代；不寫檔、不記（開關關著時同 main）', () async {
+      final store = _NotingStore();
+      final before = store.generation;
+      store.clearAfterMute();
+      expect(store.generation, before + 1);
+      await pumpEventQueue();
+      expect(store.ops, isEmpty);
+      expect(store.notes, 0);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('清除排在卡住的存檔後面（#233 主審第 2 輪的第 2 個問題）：照樣馬上讀不到、馬上記，不等那一列；存檔回來之後才刪掉並確認',
+        () async {
+      final store = _NotingStore();
+      await store.write(_snapshot());
+      store.putGate = Completer<void>();
+      final writing = store.write(_snapshot());
+      await pumpEventQueue();
+      store.ops.clear();
+
+      store.clearAfterMute();
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      expect(store.notes, 1, reason: '註記不排在列裡');
+      await pumpEventQueue();
+      expect(store.ops, isEmpty, reason: '清除還在等卡住的存檔');
+
+      store.putGate!.complete();
+      store.putGate = null;
+      await writing;
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+      expect(store.clearPending, isFalse);
+    });
+
+    test('讀不出手機上有沒有（讀的時候丟錯）：當作有，照樣記；清除失敗只記一行、不丟錯，留著待確認', () async {
+      final store = _UnreadableNotingStore();
+      expect(store.clearAfterMute, returnsNormally);
+      expect(store.notes, 1);
+      await pumpEventQueue();
+      expect(store.clearPending, isTrue);
+    });
+
+    test('這一次看不到盒子（UnavailablePracticeCircleFeedSnapshotStore）：清除本來就會記，不多記一次',
+        () async {
+      var records = 0;
+      final store = UnavailablePracticeCircleFeedSnapshotStore(
+        recordClearForNextOpen: () async => records++,
+      );
+      store.clearAfterMute();
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      await pumpEventQueue();
+      expect(records, 1);
+      expect(store.clearPending, isFalse);
+    });
+  });
+
   group('HivePracticeCircleFeedSnapshotStore', () {
     late Box box;
 
@@ -1271,5 +1406,59 @@ void main() {
       await practiceCircleFeedSnapshotQuietly(store.clear);
       await pumpEventQueue();
     });
+
+    test('靜音之後（clearAfterMute，PR-10b 之二）：手機上有那一份才記「下次開 App 先整盒清」；刪掉並確認',
+        () async {
+      var records = 0;
+      final store = _NoteCapturingHiveStore(box, () async => records++);
+      store.clearAfterMute();
+      await _cleared(store);
+      expect(store.notes, isEmpty, reason: '盒子是空的：不記');
+
+      await store.write(_snapshot());
+      store.clearAfterMute();
+      expect(store.read(owner: 'user-1', now: _savedAt), isNull);
+      await Future.wait(store.notes);
+      expect(records, 1);
+      await _cleared(store);
+      expect(box.containsKey(_snapshotKey), isFalse);
+      expect(box.containsKey(_pendingKey), isFalse);
+    });
+
+    for (final failure in ['丟錯', '一直不回來']) {
+      test('靜音之後記「下次開 App 先整盒清」記不進去（$failure）：只記一行、不丟錯，最多等 1 秒；清除照樣在列裡做完',
+          () async {
+        final store = _NoteCapturingHiveStore(box, () async {
+          if (failure == '丟錯') throw StateError('prefs write failed');
+          await Completer<void>().future;
+        });
+        await store.write(_snapshot());
+        final elapsed = Stopwatch()..start();
+        store.clearAfterMute();
+        await expectLater(store.notes.single, completes);
+        elapsed.stop();
+        if (failure == '一直不回來') {
+          expect(
+            elapsed.elapsed,
+            greaterThanOrEqualTo(
+                kPracticeCircleFeedSnapshotClearOnOpenNoteWait),
+          );
+          expect(
+            elapsed.elapsed,
+            lessThan(
+              kPracticeCircleFeedSnapshotClearOnOpenNoteWait +
+                  const Duration(seconds: 2),
+            ),
+            reason: '最多等 1 秒（加 2 秒容差：CI 機器慢）',
+          );
+        } else {
+          expect(elapsed.elapsed,
+              lessThan(kPracticeCircleFeedSnapshotClearOnOpenNoteWait));
+        }
+        await _cleared(store);
+        expect(store.clearPending, isFalse);
+        expect(box.containsKey(_snapshotKey), isFalse);
+      });
+    }
   });
 }

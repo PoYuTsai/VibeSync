@@ -4,6 +4,8 @@
 //   （[CircleModerationState.overrides]），畫面顯示時疊在 server 給的資料上：靜音之後就地拿掉
 //   那位（或那個話題）的內容（下面的 `circleVisible…`）；server 下次讀取本來就會拿掉。
 // - 不樂觀：靜音前畫面先確認一次（Bruce 選定），server 回 ok 才改；失敗照舊、給提示。
+// - 靜音成功之後（要靜音卻不知道成功了沒有也一樣），「她們的動態」首頁的手機快照在背景清掉（PR-10b 之二，Bruce
+//   2026-12-19 選定）：重開 App 不畫靜音之前存的那一份。送出之前、拿到結果之後都不等它（#233 主審第 2 輪）。
 // - 同一個對象一次只送一個；送的期間再按不送（畫面把按鈕停用）。
 // - 取消靜音之後，server 先前拿掉的內容要等下次讀取才回來（App 手上沒有）。
 // - 綁帳號：換帳號或登出就整份清空；路上的請求回來時先確認登入者沒換，才寫入與提示（同按讚，
@@ -119,6 +121,7 @@ class PracticeCircleModerationNotifier
     // ref 一律在 await 之前讀（同按讚）。
     final api = ref.read(practiceChatApiServiceProvider);
     final timeout = ref.read(circleModerationRequestTimeoutProvider);
+    final snapshots = ref.read(practiceCircleFeedSnapshotStoreProvider);
     state = CircleModerationState(
       owner: owner,
       overrides: state.overrides,
@@ -132,8 +135,20 @@ class PracticeCircleModerationNotifier
     } on TimeoutException {
       result = const CircleMuteResult(CircleMuteStatus.failed);
     }
-    // 等的期間換了帳號：這個結果不屬於現在的帳號（先讀 state 把重建做完再比，同按讚）。
-    if (state.owner != owner || generation != _generation) return null;
+    // 先讀 state 把重建做完再比（同按讚）。
+    final sameOwner = state.owner == owner;
+    // 首頁的手機快照是靜音之前存的，可能有這一位或這個話題（PR-10b 之二，Bruce 2026-12-19 選定）：server 說現在是
+    // 靜音的，或要靜音卻不知道成功了沒有（逾時、連不上、回應看不懂，server 可能已經記了），就在背景清掉、手機上有
+    // 那一份時記下次開 App 先清，不等它。還是同一個帳號就清，等的期間登出又登入也清；換了帳號不清（換帳號時練習室
+    // 資料關卡清過）。取消靜音不清：快照裡少的，新的一頁會補回來。
+    if (sameOwner &&
+        (result.status == CircleMuteStatus.ok
+            ? result.muted
+            : muted && result.status == CircleMuteStatus.failed)) {
+      snapshots.clearAfterMute();
+    }
+    // 等的期間換了帳號：這個結果不屬於現在的帳號。
+    if (!sameOwner || generation != _generation) return null;
     final pending = {...state.pending}..remove(target);
     if (result.status == CircleMuteStatus.ok) {
       state = CircleModerationState(
