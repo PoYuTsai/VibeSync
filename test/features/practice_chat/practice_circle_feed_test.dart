@@ -2379,7 +2379,7 @@ void main() {
     });
 
     test(
-        '靜音成功之後（PR-10b 之二）：靜音之前送出的那一次正式開啟回來，畫面照樣換新、這一頁不存；同一次開 App 再打開首頁，不畫快照，新的一頁照常存',
+        '靜音成功之後（PR-10b 之二）：靜音之前送出的那一次正式開啟回來，畫面照樣換新、這一頁不存；同一次開 App 再打開首頁，不畫快照（PR-10c：先畫記憶體裡的，剛靜音的那一位照樣不畫），新的一頁照常存',
         () async {
       final store = stored();
       var answer = Completer<PracticeInvokeResponse>();
@@ -2402,14 +2402,31 @@ void main() {
       );
       expect(store.read(owner: 'user-1', now: DateTime.now()), isNull);
 
-      answer.complete(_ok(fresh(items: [post(keyA), post(keyB)])));
+      // 靜音之前送出的那一頁：keyA 是剛靜音的那一位（pb_002），keyB 是別人。
+      answer.complete(_ok(fresh(items: [
+        post(keyA),
+        _post(key: keyB, author: _passerby(id: 'pb_003', displayName: '阿凱')),
+      ])));
       await pumpEventQueue();
       expect(feed(container).requireValue.showingSnapshot, isFalse);
       expect(store.encoded, isNull, reason: 'server 讀這一頁的時候可能還沒記好靜音');
 
       answer = Completer<PracticeInvokeResponse>();
       container.invalidate(practiceCircleFeedProvider(_forYou));
-      expect(feed(container).isLoading, isTrue, reason: '沒有快照可畫');
+      // PR-10c：手機快照已經清掉，先畫的是記憶體裡剛剛那一頁（還有她）。她靠這次在 App 裡靜音的那一層拿掉：
+      // 那一層跟記憶體一樣跟著登入的帳號，換帳號、登出一起重來，記憶體裡有她就一定蓋得到。
+      final reopened = feed(container).requireValue;
+      expect(reopened.snapshotFromMemory, isTrue, reason: '沒有手機快照可畫，畫的是記憶體裡的');
+      expect(reopened.items.map((p) => p.key), [keyA, keyB],
+          reason: '記憶體裡的是剛剛那一頁，還有她');
+      expect(
+        circleVisibleFeedPosts(
+          reopened.items,
+          container.read(practiceCircleModerationProvider),
+        ).map((p) => p.key),
+        [keyB],
+        reason: '剛靜音的那一位不畫',
+      );
       answer.complete(_ok(fresh(items: [post(keyB)])));
       await pumpEventQueue();
       expect(feed(container).requireValue.items.map((p) => p.key), [keyB]);
