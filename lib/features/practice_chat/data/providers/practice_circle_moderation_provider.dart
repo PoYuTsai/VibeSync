@@ -5,7 +5,8 @@
 //   那位（或那個話題）的內容（下面的 `circleVisible…`）；server 下次讀取本來就會拿掉。
 // - 不樂觀：靜音前畫面先確認一次（Bruce 選定），server 回 ok 才改；失敗照舊、給提示。
 // - 靜音成功之後（要靜音卻不知道成功了沒有也一樣），「她們的動態」首頁的手機快照在背景清掉（PR-10b 之二，Bruce
-//   2026-12-19 選定）：重開 App 不畫靜音之前存的那一份。送出之前、拿到結果之後都不等它（#233 主審第 2 輪）。
+//   2026-12-19 選定）：重開 App 不畫靜音之前存的那一份。送出之前、拿到結果之後都不等它（#233 主審第 2 輪）。逾時
+//   之後擋住快照的寫入，到那一次的結果真的回來為止（#239 主審第 1 輪開開關之前第 1 項）。
 // - 同一個對象一次只送一個；送的期間再按不送（畫面把按鈕停用）。
 // - 取消靜音之後，server 先前拿掉的內容要等下次讀取才回來（App 手上沒有）。
 // - 綁帳號：換帳號或登出就整份清空；路上的請求回來時先確認登入者沒換，才寫入與提示（同按讚，
@@ -18,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/entities/practice_circle_activity.dart';
 import '../../domain/entities/practice_circle_feed.dart';
+import '../repositories/practice_circle_feed_snapshot_store.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_providers.dart';
@@ -127,25 +129,26 @@ class PracticeCircleModerationNotifier
       overrides: state.overrides,
       pending: {...state.pending, target},
     );
+    final request = api.setPracticeCircleMute(target: target, muted: muted);
     CircleMuteResult result;
+    var timedOut = false;
     try {
-      result = await api
-          .setPracticeCircleMute(target: target, muted: muted)
-          .timeout(timeout);
+      result = await request.timeout(timeout);
     } on TimeoutException {
       result = const CircleMuteResult(CircleMuteStatus.failed);
+      timedOut = true;
     }
     // 先讀 state 把重建做完再比（同按讚）。
     final sameOwner = state.owner == owner;
-    // 首頁的手機快照是靜音之前存的，可能有這一位或這個話題（PR-10b 之二，Bruce 2026-12-19 選定）：server 說現在是
-    // 靜音的，或要靜音卻不知道成功了沒有（逾時、連不上、回應看不懂，server 可能已經記了），就在背景清掉、手機上有
-    // 那一份時記下次開 App 先清，不等它。還是同一個帳號就清，等的期間登出又登入也清；換了帳號不清（換帳號時練習室
-    // 資料關卡清過）。取消靜音不清：快照裡少的，新的一頁會補回來。
-    if (sameOwner &&
-        (result.status == CircleMuteStatus.ok
-            ? result.muted
-            : muted && result.status == CircleMuteStatus.failed)) {
+    // 首頁的手機快照是靜音之前存的，可能有這一位或這個話題（PR-10b 之二，Bruce 2026-12-19 選定）：要清就在背景清掉、
+    // 手機上有那一份時記下次開 App 先清，不等它（[_clearsSnapshot]）。還是同一個帳號就清，等的期間登出又登入也清；
+    // 換了帳號不清（換帳號時練習室資料關卡清過）。
+    if (sameOwner && _clearsSnapshot(result, muted: muted)) {
       snapshots.clearAfterMute();
+    }
+    // 要靜音卻逾時：server 可能還在做，首頁快照先不存，等這一次真的回來（[_holdSnapshotsUntilSettled]）。
+    if (muted && timedOut) {
+      _holdSnapshotsUntilSettled(request, owner, snapshots);
     }
     // 等的期間換了帳號：這個結果不屬於現在的帳號。
     if (!sameOwner || generation != _generation) return null;
@@ -172,6 +175,45 @@ class PracticeCircleModerationNotifier
       CircleMuteStatus.unavailable => CircleMuteFeedback.unavailable,
       _ => CircleMuteFeedback.failed,
     };
+  }
+
+  /// 這個結果要不要清首頁的手機快照：要靜音，server 說現在是靜音的，或不知道成功了沒有（逾時、連不上、回應看不懂、
+  /// server 出錯；server 可能已經記了）就清。不清：取消靜音，server 說還是靜音的也一樣（使用者要看得到她；快照裡少的，
+  /// 新的一頁會補回來）；server 明確拒絕（滿了、找不到、太頻繁、沒開、其他 4xx，都還沒寫入）；server 說沒改成。前兩種
+  /// 不清的分法是 #239 主審第 1 輪開開關之前第 2 項。
+  static bool _clearsSnapshot(CircleMuteResult result, {required bool muted}) {
+    if (!muted) return false;
+    return switch (result.status) {
+      CircleMuteStatus.ok => result.muted,
+      CircleMuteStatus.failed => true,
+      _ => false,
+    };
+  }
+
+  /// 靜音逾時之後 server 可能還在做（#239 主審第 1 輪開開關之前第 1 項，Bruce 2026-12-20 選定「等那次的結果回來」）：
+  /// 這時重讀的首頁可能還有那一位或那個話題，世代擋不住（是逾時之後才送出的），存起來重開 App 就先畫出她。所以擋住
+  /// 首頁快照的寫入（[PracticeCircleFeedSnapshotStore.hold]），到這一次請求真的回來為止；回來時還是送出時那個帳號
+  /// （中間登出又登入也算），結果是成功或還是不知道成功了沒有，就再清一次，然後放開。逾時的時候換了帳號也擋：之後換
+  /// 回來，讀到的首頁一樣可能還有她。一直沒回來，這次開 App 都不存（只少了快照）。畫面照樣先回「沒有改成功」，不改
+  /// 這次的靜音狀態。
+  void _holdSnapshotsUntilSettled(
+    Future<CircleMuteResult> request,
+    String owner,
+    PracticeCircleFeedSnapshotStore snapshots,
+  ) {
+    final release = snapshots.hold();
+    unawaited(() async {
+      try {
+        final late = await request;
+        if (state.owner == owner && _clearsSnapshot(late, muted: true)) {
+          snapshots.clearAfterMute();
+        }
+      } catch (_) {
+        // setPracticeCircleMute 不丟錯；讀 state 時這份已經丟掉（App 結束）就不清。
+      } finally {
+        release();
+      }
+    }());
   }
 
   /// 回報一個對象。回傳要給使用者看的提示；沒有登入或等的期間換了帳號時回 null。

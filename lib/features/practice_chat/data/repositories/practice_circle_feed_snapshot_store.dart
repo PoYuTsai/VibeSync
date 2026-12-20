@@ -331,9 +331,9 @@ abstract class PracticeCircleFeedSnapshotStore {
     return _enqueue(_wipeAndConfirm);
   }
 
-  /// 擋住寫入（帳號清理用：`StorageService.clearPracticeRoomState`、刪帳號的 `StorageService.clearAll`）：呼叫回傳的
-  /// 函式放開。擋住與放開時 [generation] 都加一：擋住之前、擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個
-  /// 都放開。
+  /// 擋住寫入（帳號清理用：`StorageService.clearPracticeRoomState`、刪帳號的 `StorageService.clearAll`；靜音逾時之後
+  /// 等那一次的結果，`PracticeCircleModerationNotifier.setMuted`）：呼叫回傳的函式放開。擋住與放開時 [generation] 都
+  /// 加一：擋住之前、擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個都放開。
   void Function() hold() {
     _holds++;
     _generation++;

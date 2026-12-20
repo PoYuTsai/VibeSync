@@ -1658,7 +1658,9 @@ class PracticeChatApiService {
   /// 不丟例外，一律回 [CircleMuteResult]；也不走 [_guardStatus]（429 是太快，不是付費牆）。
   /// - 200 `{muted, changed, capped}`：`capped: true` 是靜音的帳號滿了（200 個），沒有靜音。
   /// - 404 `target_not_found`：帳號看不到了（只有靜音帳號會這樣）。429：太快。400
-  ///   `invalid_mode`（或 404 `practice_circle_reports_unavailable`）：server 沒開。其他：失敗。
+  ///   `invalid_mode`（或 404 `practice_circle_reports_unavailable`）：server 沒開。
+  /// - 其他 4xx（400 `invalid_report_request`、401、403 等）：server 明確拒絕、還沒寫入（#239 主審第 1 輪開開關之前
+  ///   第 2 項）。其他（500、連線、回應壞掉）：不知道成功了沒有，server 可能已經記了。
   Future<CircleMuteResult> setPracticeCircleMute({
     required CircleMuteTarget target,
     required bool muted,
@@ -1695,6 +1697,9 @@ class PracticeChatApiService {
     }
     if (response.status == 404) {
       return const CircleMuteResult(CircleMuteStatus.notFound);
+    }
+    if (response.status >= 400 && response.status < 500) {
+      return const CircleMuteResult(CircleMuteStatus.rejected);
     }
     return const CircleMuteResult(CircleMuteStatus.failed);
   }
