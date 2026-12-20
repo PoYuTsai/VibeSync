@@ -1,7 +1,7 @@
 // 「她們的動態」各清單記在記憶體裡的第一頁（載入優化 PR-10c）：誰能用、什麼時候當作沒有、最多幾個。
 //
-// 釘的是「安靜地錯」的形狀：別的帳號的、過期的、手機時鐘往回調的、練習室資料清過的那一份還拿來畫，或清單一直
-// 加上去不會拿掉。
+// 釘的是「安靜地錯」的形狀：別的帳號的、過期的、手機時鐘往回調的、練習室資料清過的那一份還拿來畫，清單一直
+// 加上去不會拿掉，或話題看多了擠掉一定留著的為你推薦與追蹤中。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_memory.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
@@ -140,6 +140,28 @@ void main() {
       expect(
         memory.read(key, owner: 'user-1', now: savedAt)?.nextCursor,
         cursor,
+        reason: key,
+      );
+    }
+  });
+
+  test('一定留著的清單（為你推薦、追蹤中）：話題再多也不擠掉，話題只留最近兩個（PR-10c 預審）', () {
+    final memory = PracticeCircleFeedMemory<String>(
+      pinned: {'home', 'following'},
+    );
+    for (final key in ['home', 'following', 'a', 'b', 'c']) {
+      memory.write(key, entry(cursor: key));
+    }
+    // 最久沒碰的是 home，但它一定留著：拿掉的是最久沒用的話題 a。
+    expect(memory.read('a', owner: 'user-1', now: savedAt), isNull);
+    // 讀過 b：再來一個話題，拿掉的是 c。
+    expect(memory.read('b', owner: 'user-1', now: savedAt), isNotNull);
+    memory.write('d', entry(cursor: 'd'));
+    expect(memory.read('c', owner: 'user-1', now: savedAt), isNull);
+    for (final key in ['home', 'following', 'b', 'd']) {
+      expect(
+        memory.read(key, owner: 'user-1', now: savedAt)?.nextCursor,
+        key,
         reason: key,
       );
     }

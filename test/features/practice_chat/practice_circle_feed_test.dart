@@ -2942,13 +2942,14 @@ void main() {
       expect(merged.actionsLocked(keyB), isTrue, reason: '新的一頁裡沒有它');
     });
 
-    test('最多記 4 個清單：第 5 個進來，最久沒看的那個拿掉', () async {
+    test('最多記 4 個清單：為你推薦與追蹤中一定留著，話題只留最近看的兩個（PR-10c 預審）', () async {
       const lists = <CircleFeedQuery>[
-        (tab: CircleFeedTab.following, topic: null),
-        (tab: CircleFeedTab.forYou, topic: null),
+        kCircleHomeFeedQuery,
+        following,
         (tab: CircleFeedTab.forYou, topic: 'D01'),
         (tab: CircleFeedTab.forYou, topic: 'D02'),
         (tab: CircleFeedTab.forYou, topic: 'D03'),
+        (tab: CircleFeedTab.forYou, topic: 'D04'),
       ];
       final server = _QueuedServer();
       for (final query in lists) {
@@ -2958,8 +2959,11 @@ void main() {
       for (final query in lists) {
         await visitAndLeave(container, query);
       }
-      expectNothingToDraw(container, lists.first, reason: '最久沒看的');
-      for (final query in lists.skip(1)) {
+      // 為你推薦與追蹤中最早看、最久沒用，照樣留著；拿掉的是最久沒看的兩個話題。
+      for (final query in lists.sublist(2, 4)) {
+        expectNothingToDraw(container, query, reason: '最久沒看的話題 $query');
+      }
+      for (final query in [...lists.take(2), ...lists.skip(4)]) {
         visit(container, query);
         expect(feed(container, query).requireValue.snapshotFromMemory, isTrue,
             reason: '$query');

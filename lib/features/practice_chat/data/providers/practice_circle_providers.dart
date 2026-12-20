@@ -67,6 +67,10 @@ typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
 const CircleFeedQuery kCircleHomeFeedQuery =
     (tab: CircleFeedTab.forYou, topic: null);
 
+/// 「追蹤中」（不篩話題，話題只在為你推薦底下）。記憶體裡跟首頁一樣一定留著（載入優化 PR-10c 預審）。
+const CircleFeedQuery kCircleFollowingFeedQuery =
+    (tab: CircleFeedTab.following, topic: null);
+
 /// 打開首頁、先畫上手機快照之後，多久內新的第一頁回來、使用者也還沒滑沒點，就原地換掉（Eric 2026-12-17 選定，
 /// #224）；過了，或使用者滑了、點了，就改成頂端「有新動態」，點了才換（載入優化 PR-10b）。
 const Duration kCircleSnapshotSwapWindow = Duration(seconds: 3);
@@ -83,13 +87,16 @@ final practiceCircleFeedSnapshotStoreProvider =
 });
 
 /// 各清單的第一頁記在記憶體裡（載入優化 PR-10c）：整個 App 一份。登入者換人（換帳號、登出）就整份換掉，上一個
-/// 帳號的清單不留在記憶體裡（同 [practiceCircleAvailabilityMemoProvider]）。
+/// 帳號的清單不留在記憶體裡（同 [practiceCircleAvailabilityMemoProvider]）。為你推薦與追蹤中一定留著，話題只留
+/// 最近看的兩個（PR-10c 預審）。
 final practiceCircleFeedMemoryProvider =
     Provider<PracticeCircleFeedMemory<CircleFeedQuery>>((ref) {
   ref.watch(
     practiceCollectionOwnerProvider.select((owner) => owner.valueOrNull),
   );
-  return PracticeCircleFeedMemory<CircleFeedQuery>();
+  return PracticeCircleFeedMemory<CircleFeedQuery>(
+    pinned: {kCircleHomeFeedQuery, kCircleFollowingFeedQuery},
+  );
 });
 
 /// 一次首頁讀取要不要存手機快照（載入優化規格 v2 第 4.1 節，PR-10a）。送出前建立，記下：
