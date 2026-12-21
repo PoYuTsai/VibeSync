@@ -33,6 +33,12 @@ const _uid = 'test-uid';
 
 late ChatQuizCatalog _catalog;
 
+/// 找一句話：06 資訊列的句子排不進一行時會在逗號後換行，換行不算。
+Finder _sentence(String text) => find.byWidgetPredicate(
+      (widget) => widget is Text && widget.data?.replaceAll('\n', '') == text,
+      description: 'text "$text"（換行不算）',
+    );
+
 ChatQuizQuestion get _question =>
     _catalog.findQuestion(kOnboardingQuizQuestionIds.first)!;
 
@@ -532,7 +538,7 @@ void main() {
       await goToFinishPage(tester, OnboardingIntent.analyze);
 
       expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+      expect(_sentence(OnboardingFinishPage.goalsLine), findsNothing);
       expect(app.funnel.names, isNot(contains('onboarding_quiz_answer')));
       // 跳頁不滑過第 3 頁：page_view 只記 0、1、3。
       expect(app.funnel.propsOf('onboarding_page_view'), [
@@ -554,7 +560,7 @@ void main() {
 
       await tapLabel(tester, OnboardingScreen.skipQuestionnaireLabel);
       expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+      expect(_sentence(OnboardingFinishPage.goalsLine), findsNothing);
 
       await tapLabel(tester, OnboardingScreen.loginLabel);
       final stored = await _storedHandoff();
@@ -796,7 +802,7 @@ void main() {
           await pickGoal(tester, 'humorousReply');
           await tapLabel(tester, OnboardingScreen.nextLabel);
 
-          expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+          expect(_sentence(OnboardingFinishPage.goalsLine), findsOneWidget);
           expectInsidePage(
             tester,
             find.byKey(const ValueKey('onboarding-privacy-link')),
@@ -866,7 +872,7 @@ void main() {
     await tapLabel(tester, OnboardingScreen.nextLabel);
 
     expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
-    expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+    expect(_sentence(OnboardingFinishPage.goalsLine), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

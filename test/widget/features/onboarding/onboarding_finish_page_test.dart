@@ -7,7 +7,7 @@
 //     登入前事件先存手機、登入後補送那兩句。
 //   - 免費額度的數字只吃 AppConstants。
 //   - 2026-11-03 改版（Bruce 2026-11-02 實作報告 A5、D2、D3）：資訊列改成「小標＋內容」
-//     兩行。
+//     兩行；v2.1 參考圖（PR #244 確認）再改成左邊小標、右邊句子，不放圖示，副標淡橘粗體。
 //   - 2026-11-23 Eric：三條路徑登入後都先去練習室抽卡，說明與主視覺一律講練習室。
 //   - 2026-12 v2.1（分鏡 06）：拿掉免費／付費方案那一整句，副標只剩「點圖鑑裡的角色卡，
 //     就能開始練習。」；三條路徑的 06 正文與讀屏都不能出現「翻牌」；額度與目標改成完整句；
@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/core/constants/ai_privacy_disclosure.dart';
 import 'package:vibesync/core/constants/app_constants.dart';
+import 'package:vibesync/core/theme/app_colors.dart';
 import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
@@ -54,6 +55,12 @@ Future<void> _pumpFinishPage(
 }
 
 late ChatQuizCatalog _catalog;
+
+/// 找一句話：06 資訊列的句子排不進一行時會在逗號後換行，換行不算。
+Finder _sentence(String text) => find.byWidgetPredicate(
+      (widget) => widget is Text && widget.data?.replaceAll('\n', '') == text,
+      description: 'text "$text"（換行不算）',
+    );
 
 /// 讀屏樹裡每個節點的 label／value／hint／tooltip（呼叫前要先 ensureSemantics）。
 List<String> _semanticsStrings(WidgetTester tester) {
@@ -119,19 +126,58 @@ void main() {
     });
   });
 
-  testWidgets('免費額度一列：小標＋內容兩行，數字來自 AppConstants', (tester) async {
+  testWidgets('免費額度一列：左邊小標、右邊一句，不放圖示；數字來自 AppConstants', (tester) async {
     await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
 
     expect(find.text('免費額度'), findsOneWidget);
+    final line = _sentence(
+      '每月 ${AppConstants.freeMonthlyLimit} 則，'
+      '每天最多 ${AppConstants.freeDailyLimit} 則。',
+    );
+    expect(line, findsOneWidget);
+    // 目前的數字（跟伺服器 _shared/quota.ts 同步）。
+    expect(_sentence('每月 30 則，每天最多 15 則。'), findsOneWidget);
+    // 同一列：小標在左、句子在右，頂端對齊。
+    final label = tester.getRect(find.text('免費額度'));
+    final sentence = tester.getRect(line);
+    expect(sentence.left, greaterThan(label.right));
+    expect(sentence.top, moreOrLessEquals(label.top, epsilon: 0.5));
+    expect(find.byIcon(Icons.card_giftcard_outlined), findsNothing);
+  });
+
+  testWidgets('副標淡橘粗體（v2.1 參考圖）', (tester) async {
+    await _pumpFinishPage(tester, intent: OnboardingIntent.practice);
+
+    final detail = tester.widget<Text>(
+      find.text(OnboardingFinishPage.practiceCopy.detail),
+    );
+    expect(detail.style!.fontWeight, FontWeight.w700);
     expect(
-      find.text(
-        '每月 ${AppConstants.freeMonthlyLimit} 則，'
-        '每天最多 ${AppConstants.freeDailyLimit} 則。',
-      ),
+      detail.style!.color,
+      Color.lerp(AppColors.ctaStart, Colors.white, 0.7),
+    );
+  });
+
+  testWidgets('兩列的句子對齊；右欄排不下時在逗號後換行，讀屏念整句', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await _pumpFinishPage(
+      tester,
+      intent: OnboardingIntent.analyze,
+      hasGoals: true,
+      size: const Size(320, 900),
+    );
+
+    final quota = tester.getRect(_sentence(OnboardingFinishPage.freeQuotaLine));
+    final goals = tester.getRect(_sentence(OnboardingFinishPage.goalsLine));
+    expect(goals.left, moreOrLessEquals(quota.left, epsilon: 0.5));
+    final shown =
+        tester.widget<Text>(_sentence(OnboardingFinishPage.goalsLine)).data!;
+    expect(shown, '教練 1:1 會參考，\n可在「關於我」修改。');
+    expect(
+      find.semantics.byLabel(OnboardingFinishPage.goalsLine),
       findsOneWidget,
     );
-    // 目前的數字（跟伺服器 _shared/quota.ts 同步）。
-    expect(find.text('每月 30 則，每天最多 15 則。'), findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('讀屏樹也沒有「翻牌」與方案說明，副標只念一次', (tester) async {
@@ -216,9 +262,9 @@ void main() {
 
   testWidgets('有選目標才出現目標那一行，而且只說教練 1:1 會參考', (tester) async {
     await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
-    // 沒選目標：不留空列（小標、內容、圖示都沒有）。
+    // 沒選目標：不留空列（小標、內容都沒有）。
     expect(find.text(OnboardingFinishPage.goalsLabel), findsNothing);
-    expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+    expect(_sentence(OnboardingFinishPage.goalsLine), findsNothing);
     expect(find.byIcon(Icons.flag_outlined), findsNothing);
 
     await _pumpFinishPage(
@@ -227,7 +273,8 @@ void main() {
       hasGoals: true,
     );
     expect(find.text('你的目標'), findsOneWidget);
-    expect(find.text('教練 1:1 會參考，可在「關於我」修改。'), findsOneWidget);
+    expect(_sentence('教練 1:1 會參考，可在「關於我」修改。'), findsOneWidget);
+    expect(find.byIcon(Icons.flag_outlined), findsNothing);
     expect(OnboardingFinishPage.goalsLine, contains('教練 1:1'));
     expect(OnboardingFinishPage.goalsLine, isNot(contains('建議')));
   });

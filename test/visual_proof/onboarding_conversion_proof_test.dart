@@ -56,6 +56,12 @@ late ChatQuizCatalog _catalog;
 ChatQuizQuestion _q(int index) =>
     _catalog.findQuestion(kOnboardingQuizQuestionIds[index])!;
 
+/// 找一句話：06 資訊列的句子排不進一行時會在逗號後換行，換行不算。
+Finder _sentence(String text) => find.byWidgetPredicate(
+      (widget) => widget is Text && widget.data?.replaceAll('\n', '') == text,
+      description: 'text "$text"（換行不算）',
+    );
+
 void main() {
   setUpAll(() async {
     await _loadFonts();
@@ -207,8 +213,8 @@ void main() {
       await proof.settle();
       // 2026-11-23 Eric：三條路徑登入後都先去練習室抽卡。
       expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.freeQuotaLine), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+      expect(_sentence(OnboardingFinishPage.freeQuotaLine), findsOneWidget);
+      expect(_sentence(OnboardingFinishPage.goalsLine), findsOneWidget);
       expect(
         find.text(
           '${AiPrivacyDisclosure.onboardingLine}。'
@@ -236,7 +242,7 @@ void main() {
       await tester.tap(find.text(OnboardingScreen.skipQuizLabel));
       await proof.settle();
       expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+      expect(_sentence(OnboardingFinishPage.goalsLine), findsNothing);
       await proof.capture('p4-practice');
 
       for (var i = 0; i < 3; i++) {
