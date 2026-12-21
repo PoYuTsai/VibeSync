@@ -87,8 +87,9 @@ final practiceCircleFeedSnapshotStoreProvider =
 });
 
 /// 各清單的第一頁記在記憶體裡（載入優化 PR-10c）：整個 App 一份。登入者換人（換帳號、登出）就整份換掉，上一個
-/// 帳號的清單不留在記憶體裡（同 [practiceCircleAvailabilityMemoProvider]）。為你推薦與追蹤中一定留著，話題只留
-/// 最近看的兩個（PR-10c 預審）。
+/// 帳號的清單不留在記憶體裡（同 [practiceCircleAvailabilityMemoProvider]）。最多 4 個清單，為你推薦與追蹤中一定留著
+/// （PR-10c 預審）：兩個都看過時話題留最近的兩個，沒看過追蹤中時可以留三個。「最近」照記下與讀出的順序，切回畫面一直
+/// 開著的清單不一定算（#242 主審第 1 輪開開關之前第 5 項，Bruce 2026-12-21 選定照現在的做法、請 Eric 接受）。
 final practiceCircleFeedMemoryProvider =
     Provider<PracticeCircleFeedMemory<CircleFeedQuery>>((ref) {
   ref.watch(
@@ -232,6 +233,7 @@ class CircleFeedState {
     this.snapshotFromMemory = false,
     this.staleKeys = const <String>{},
     this.newer,
+    this.cacheFence,
   });
 
   /// server 沒有生活圈（舊 server 或旗標關）：畫面退回舊的動態畫面（14.5）。
@@ -281,7 +283,18 @@ class CircleFeedState {
   /// 舊的游標，新舊的游標不混用（v1.1 第 6.2 節第 3、6 點）。
   final CircleFeedState? newer;
 
+  /// 先畫的那一份（[snapshotPhase] 不是 null）是在哪一次登入、哪一份練習室資料底下畫的：記憶體那一份用記下時的那一個，
+  /// 首頁的手機快照用畫的時候建的（練習室資料關卡的狀態與練習室資料的世代，[PracticeLocalDataFence]）。之後登出又登入
+  /// （同一個帳號也算）、換帳號、清過練習室資料，這一份就過期（[cacheExpired]）。一般讀到的內容是 null。
+  final PracticeLocalDataFence? cacheFence;
+
   bool get hasMore => nextCursor != null;
+
+  /// 先畫的那一份過期了（[cacheFence]，#242 主審第 1 輪開開關之前第 2 項，Bruce 2026-12-21 選定只修先畫的那一份）：
+  /// Riverpod 重新載入、出錯、重試時留著的上一份，帳號字串一樣也不畫（[circleFeedStateFor]），也不拿來翻頁、換成
+  /// 「有新動態」或留著重讀。一般讀到的內容不看這個，同 `main`。
+  bool get cacheExpired =>
+      snapshotPhase != null && (cacheFence?.isStale ?? false);
 
   /// 自動載入暫停中：底部改成「點一下繼續載入」。
   bool get autoLoadPaused => stalledLoads >= kCircleAutoLoadStallLimit;
@@ -331,6 +344,7 @@ class CircleFeedState {
       snapshotFromMemory: snapshotFromMemory,
       staleKeys: staleKeys,
       newer: newer,
+      cacheFence: cacheFence,
     );
   }
 }
@@ -373,6 +387,8 @@ CircleFeedState circleMergeFirstPage(
     snapshotPhase: CircleFeedSnapshotPhase.newer,
     staleKeys: Set.unmodifiable(stale),
     newer: fresh,
+    // 畫面上還有先畫的那一份留下來的貼文：跟著它過期（[CircleFeedState.cacheExpired]）。
+    cacheFence: shown.cacheFence,
   );
 }
 
@@ -474,7 +490,10 @@ class PracticeCircleFeedNotifier
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
     final shown = state;
     if (shown.isLoading || shown.hasError) return false;
-    final newer = shown.valueOrNull?.newer;
+    final current = shown.valueOrNull;
+    // 畫面上那一份過期了（登出又登入、清過練習室資料）：畫面不畫它，也不從它換（#242 主審第 1 輪開開關之前第 2 項）。
+    if (current == null || current.cacheExpired) return false;
+    final newer = current.newer;
     if (newer == null || !_ownedByLoggedIn(newer)) return false;
     _generation++;
     state = AsyncData(newer);
@@ -482,9 +501,12 @@ class PracticeCircleFeedNotifier
   }
 
   /// 這一份是不是現在登入的帳號的（#242 主審第 1 輪 P1-1）：換帳號那一瞬間，留下來的可能還是上一個帳號的那一份。
+  /// 先畫的那一份過期了（同一個帳號登出又登入、清過練習室資料）也不算（[CircleFeedState.cacheExpired]，#242 主審
+  /// 第 1 輪開開關之前第 2 項）。
   bool _ownedByLoggedIn(CircleFeedState shown) =>
       shown.owner != null &&
-      shown.owner == ref.read(practiceCollectionOwnerProvider).valueOrNull;
+      shown.owner == ref.read(practiceCollectionOwnerProvider).valueOrNull &&
+      !shown.cacheExpired;
 
   void _openSwapWindow() {
     _swapWindowOpen = true;
@@ -525,6 +547,18 @@ class PracticeCircleFeedNotifier
       trending: snapshot.trending,
       features: snapshot.features,
       snapshotPhase: CircleFeedSnapshotPhase.updating,
+      // 記下畫的時候的關卡與資料（#242 主審第 1 輪開開關之前第 2 項）：之後登出又登入、清過資料就過期。
+      cacheFence: _drawFence(),
+    );
+  }
+
+  /// 先畫的那一份（首頁的手機快照）畫的時候，練習室資料關卡的狀態與練習室資料的世代（[CircleFeedState.cacheFence]，
+  /// 同首頁讀取的 [_HomeSnapshotTicket]）。
+  PracticeLocalDataFence _drawFence() {
+    final gate = ref.read(practiceDataGateProvider);
+    return PracticeLocalDataFence(
+      currentEpoch: ref.read(practiceLocalDataEpochProvider),
+      currentAccess: () => gate.access,
     );
   }
 
@@ -549,6 +583,9 @@ class PracticeCircleFeedNotifier
       features: entry.features,
       snapshotPhase: CircleFeedSnapshotPhase.updating,
       snapshotFromMemory: true,
+      // 記下時的關卡與資料（[PracticeCircleFeedMemoryEntry.fence]，讀的時候核對過）：之後登出又登入、清過資料就過期
+      // （#242 主審第 1 輪開開關之前第 2 項）。
+      cacheFence: entry.fence,
     );
   }
 
@@ -596,9 +633,12 @@ class PracticeCircleFeedNotifier
       );
       return;
     }
+    // 畫著的那一份過期了（等的期間清過練習室資料；#242 主審第 1 輪開開關之前第 2 項）：也整頁換，不把它留下來的貼文
+    // 併進新的一頁。
     if (swap ||
         shown == null ||
         !shown.showingSnapshot ||
+        shown.cacheExpired ||
         fresh.unavailable ||
         fresh.owner != shown.owner ||
         !fresh.features.feedCache) {
@@ -618,7 +658,8 @@ class PracticeCircleFeedNotifier
   ///
   /// 畫著首頁的手機快照時（PR-10b）：這次進入的正式開啟還在路上就等它，回來直接整頁換；更新失敗之後的重試，快照
   /// 照樣留著（「更新中」），讀到了就整頁換，又失敗就回到「更新失敗」（v1.1 第 6.2 節第 5 點）。這次重試還沒回來時
-  /// 再重整（例如點了重試又下拉），等同一次（[_snapshotRefresh]）。
+  /// 再重整（例如點了重試又下拉），等同一次（[_snapshotRefresh]）。只有現在的狀態就是這一份、它是現在登入的帳號的、
+  /// 也還沒過期，才這樣留著；錯誤或載入中留著的上一份走一般的重讀（#242 主審第 1 輪開開關之前第 3 項）。
   Future<void> refresh() async {
     // 先讀一次 state：同一個 frame 裡剛換帳號、還沒重建時，讀它會先跑完重建，下一行才
     // 判斷得到「第一次載入還沒回來」（畫面拿的是 build 時的 notifier.refresh，預審 P3）。
@@ -633,7 +674,14 @@ class PracticeCircleFeedNotifier
     if (retrying != null) return retrying;
     final generation = ++_generation;
     final shown = previous.valueOrNull;
-    if (shown != null && shown.showingSnapshot) {
+    // 錯誤狀態、載入中留著的上一份，或不是現在登入的帳號的、過期的（同一個帳號登出又登入、清過練習室資料）：走一般的
+    // 重讀，失敗就照樣出錯誤提示與重試。不然 A 畫著先畫的那一份時換成 B、B 第一次讀取失敗再點重試，會把 A 的那一份
+    // 寫回「更新失敗」，畫面濾掉 A 之後錯誤提示與重試都不見、只剩骨架（#242 主審第 1 輪開開關之前第 3 項）。
+    if (shown != null &&
+        shown.showingSnapshot &&
+        !previous.isLoading &&
+        !previous.hasError &&
+        _ownedByLoggedIn(shown)) {
       return _snapshotRefresh = _refreshSnapshot(shown, generation: generation);
     }
     state = const AsyncLoading<CircleFeedState>().copyWithPrevious(previous);
@@ -793,6 +841,10 @@ class PracticeCircleFeedNotifier
           owner: current.owner,
           reads: circleLikeReads(posts: page.items),
         );
+        // 翻到的這一頁說 `features.feedCache` 不是開的：記憶體裡各清單的第一頁整份清掉（同第一頁，#242 主審第 1 輪
+        // 開開關之前第 1 項）。刪除一定安全，世代對不上（等的期間重整、換了帳號）也清；換了帳號時這是上一個帳號那一份，
+        // 早就換掉了。首頁的手機快照照舊只看第一頁。
+        if (!page.features.feedCache) feedMemory.clear();
       }
       if (generation != _generation) return;
       if (page == null) {
