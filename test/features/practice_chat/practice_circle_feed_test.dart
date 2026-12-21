@@ -2485,6 +2485,60 @@ void main() {
       );
     });
 
+    test(
+        '靜音逾時之後才成功、原本沒有快照（#239 主審第 1 輪開開關之前第 1 項）：逾時之後才打開的首頁還有她，照樣畫、不存；晚回的成功再清一次、放開之後，再讀的首頁照常存',
+        () async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final muting = Completer<PracticeInvokeResponse>();
+      var answer = Completer<PracticeInvokeResponse>();
+      final invoker = _FakeInvoker(
+        (body) => body['mode'] == 'practice_circle_report'
+            ? muting.future
+            : answer.future,
+      );
+      final container = _container(invoker, snapshots: store, overrides: [
+        circleModerationRequestTimeoutProvider
+            .overrideWithValue(const Duration(milliseconds: 20)),
+      ]);
+      container.listen(practiceCollectionOwnerProvider, (_, __) {});
+      await container.read(practiceCollectionOwnerProvider.future);
+
+      // 從串詳情或個人頁靜音：等太久，畫面說沒有改成功；server 其實還在做。
+      container.listen(practiceCircleModerationProvider, (_, __) {});
+      await pumpEventQueue();
+      expect(
+        await container
+            .read(practiceCircleModerationProvider.notifier)
+            .setMuted(const CircleMuteTarget.author('pb_002'), muted: true),
+        CircleMuteFeedback.failed,
+      );
+
+      // 這時才打開首頁：server 還沒記好靜音，這一頁還有她。
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      answer.complete(_ok(fresh(items: [post(keyA), post(keyB)])));
+      await pumpEventQueue();
+      expect(
+          feed(container).requireValue.items.map((p) => p.key), [keyA, keyB]);
+      expect(store.encoded, isNull, reason: '靜音還沒有結果：這一頁可能還有她，存了重開 App 會先畫出來');
+
+      // 晚回的成功：再清一次、放開。之後讀到的首頁（server 已經拿掉她）照常存。
+      muting.complete(_ok({'muted': true, 'changed': true, 'capped': false}));
+      await pumpEventQueue();
+      expect(store.encoded, isNull);
+      answer = Completer<PracticeInvokeResponse>();
+      container.invalidate(practiceCircleFeedProvider(_forYou));
+      answer.complete(_ok(fresh(items: [post(keyB)])));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.items.map((p) => p.key), [keyB]);
+      expect(
+        store
+            .read(owner: 'user-1', now: DateTime.now())!
+            .items
+            .map((p) => p.key),
+        [keyB],
+      );
+    });
+
     test('不畫的情況：不是首頁、別的帳號的、過期、存的時候回報與靜音關著、資料關卡沒放行、待清除標記還在、清除還沒確認（開開關之前第 6 點）', () async {
       Future<void> expectSkeleton(
         PracticeCircleFeedSnapshotStore store, {
