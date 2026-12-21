@@ -120,11 +120,19 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         // 練習室資料關卡還沒放行（剛換帳號、整理中、清不掉）就不開：那時的控制器讀不到手機上的資料、也不送
         // 請求，開了只會是空的一場（#176 主審第 1 輪）。從她的貼文帶引用進來也一樣：這次的引用不帶，關卡放行時
         // 這一頁改成一般進來（[_resetForPracticeDataChange]）。
-        if (!ref.read(practiceDataGateProvider).access.isReady) return;
+        final access = ref.read(practiceDataGateProvider).access;
+        if (!access.isReady) return;
         final quote = widget.quote;
         if (quote != null) {
-          _openFromCircleQuote(startProfileId, quote);
-          return;
+          // 按 ✈︎ 時畫面上那份動態的帳號（[PracticeChatQuote.owner]）跟練習室資料的主人（關卡放行的那一個，就是現在
+          // 登入的人）一樣，才接手那則（#243）。沒有啟動關卡的環境（測試）兩邊都是 null。
+          if (quote.owner == access.ownerId) {
+            _openFromCircleQuote(startProfileId, quote);
+            return;
+          }
+          // 按 ✈︎ 之後、接手之前換了帳號（那則是上一個帳號動態上的）：不帶，照一般進來，同意與教學的時機也照
+          // 一般的（同私訊引用關了）。
+          setState(() => _fromCircleQuote = false);
         }
         ref
             .read(practiceChatControllerProvider.notifier)

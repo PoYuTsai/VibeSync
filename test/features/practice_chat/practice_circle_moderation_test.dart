@@ -343,6 +343,10 @@ class _Server {
   final Set<String> collection;
   final List<Map<String, dynamic>> calls = [];
 
+  /// 現在登入的是誰（換帳號的測試接上 [_Accounts]）：每一次呼叫記下送出時是誰（[callAccounts]，#243）。
+  String? Function()? signedIn;
+  final List<String?> callAccounts = [];
+
   List<Map<String, dynamic>> callsOf(String mode) =>
       calls.where((c) => c['mode'] == mode).toList();
 
@@ -354,11 +358,20 @@ class _Server {
           c['mode'] == 'practice_circle_report' && c['action'] == action)
       .toList();
 
+  /// `practice_circle_report` 的某一個動作，每一次送出時登入的是誰（同 [actionCalls] 的順序）。
+  List<String?> actionAccounts(String action) => [
+        for (var i = 0; i < calls.length; i++)
+          if (calls[i]['mode'] == 'practice_circle_report' &&
+              calls[i]['action'] == action)
+            callAccounts[i],
+      ];
+
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
     required Map<String, dynamic> body,
   }) async {
     calls.add(body);
+    callAccounts.add(signedIn?.call());
     switch (body['mode']) {
       case 'practice_collection':
         return _ok({'profileIds': collection.toList()});
@@ -396,6 +409,27 @@ class _Gate {
     pending.add(completer);
     return completer.future;
   }
+}
+
+/// 換帳號的測試（#243）：登入者的 stream，連同現在登入的是誰；接上 [server] 之後，假 server 記下每一次
+/// 呼叫送出時是誰登入的。一開始是 user-1。
+class _Accounts {
+  _Accounts(_Server server) {
+    server.signedIn = () => current;
+    _owner.add(current);
+  }
+
+  final _owner = StreamController<String?>();
+  String? current = 'user-1';
+
+  Stream<String?> get stream => _owner.stream;
+
+  void signIn(String? owner) {
+    current = owner;
+    _owner.add(owner);
+  }
+
+  Future<void> close() => _owner.close();
 }
 
 /// [owner]（預設 user-1）剛讀到的首頁：有咪咪的一則，存的時候開著回報與靜音。
@@ -462,6 +496,20 @@ class _FeaturesKnownUnread extends PracticeCircleActivityUnreadNotifier {
     final state = super.build();
     if (state.owner == null || _seeded) return state;
     _seeded = true;
+    return CircleActivityUnreadState(
+      owner: state.owner,
+      replies: true,
+      reports: true,
+    );
+  }
+}
+
+/// 每個登入的帳號一登入就知道留言、回報與靜音都開著（測換帳號之後馬上讀新帳號的「已靜音」清單，#243）。
+class _FeaturesKnownForEveryone extends PracticeCircleActivityUnreadNotifier {
+  @override
+  CircleActivityUnreadState build() {
+    final state = super.build();
+    if (state.owner == null) return state;
     return CircleActivityUnreadState(
       owner: state.owner,
       replies: true,
@@ -852,6 +900,7 @@ void main() {
         author: mimi,
         kind: CircleReportTargetKind.post,
         targetKey: _postA,
+        owner: 'user-1',
       );
       for (final reason in CircleReportReason.values) {
         expect(
@@ -863,6 +912,7 @@ void main() {
       final account = CircleModerationSubject(
         author: mimi,
         kind: CircleReportTargetKind.account,
+        owner: 'user-1',
       );
       expect(
         CircleReportReason.values.map(account.reportKeyFor).toSet(),
@@ -1079,11 +1129,13 @@ void main() {
       final c = _container(server);
       final notifier = await _moderation(c);
 
-      final first = notifier.setMuted(_mimiTarget, muted: true);
+      final first =
+          notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1');
       expect(_state(c).isPending(_mimiTarget), isTrue);
       expect(_state(c).authorMuted('pb_002'), isFalse, reason: '不樂觀');
       expect(_state(c).hidesAnything, isFalse);
-      expect(await notifier.setMuted(_mimiTarget, muted: true), isNull,
+      expect(await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
+          isNull,
           reason: '同一個對象還在送');
       await pumpEventQueue();
       expect(server.actionCalls('mute'), hasLength(1));
@@ -1095,7 +1147,8 @@ void main() {
       expect(_state(c).authorMuted('pb_002'), isTrue);
       expect(_state(c).hidesAnything, isTrue);
 
-      final undo = notifier.setMuted(_mimiTarget, muted: false);
+      final undo =
+          notifier.setMuted(_mimiTarget, muted: false, owner: 'user-1');
       await pumpEventQueue();
       gate.pending.last
           .complete(_ok({'muted': false, 'changed': true, 'capped': false}));
@@ -1110,8 +1163,10 @@ void main() {
       final gate = _Gate();
       final c = _container(_Server(mute: gate.call));
       final notifier = await _moderation(c);
-      final topic = notifier.setMuted(_sportTarget, muted: true);
-      final author = notifier.setMuted(_kaiTarget, muted: true);
+      final topic =
+          notifier.setMuted(_sportTarget, muted: true, owner: 'user-1');
+      final author =
+          notifier.setMuted(_kaiTarget, muted: true, owner: 'user-1');
       expect(_state(c).pending, {_sportTarget, _kaiTarget});
       await pumpEventQueue();
       for (final pending in gate.pending) {
@@ -1144,7 +1199,9 @@ void main() {
       for (final (response, feedback) in cases) {
         final c = _container(_Server(mute: (_) => response));
         final notifier = await _moderation(c);
-        expect(await notifier.setMuted(_mimiTarget, muted: true), feedback,
+        expect(
+            await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
+            feedback,
             reason: '${response.data}');
         expect(feedback.succeeded, isFalse);
         expect(_state(c).overrides, isEmpty);
@@ -1155,7 +1212,7 @@ void main() {
         mute: (_) => _ok({'muted': false, 'changed': false, 'capped': false}),
       ));
       final notifier = await _moderation(c);
-      expect(await notifier.setMuted(_mimiTarget, muted: true),
+      expect(await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
           CircleMuteFeedback.failed);
       expect(_state(c).overrides, {_mimiTarget: false});
       expect(_state(c).hidesAnything, isFalse);
@@ -1168,7 +1225,7 @@ void main() {
         timeout: const Duration(milliseconds: 20),
       );
       final notifier = await _moderation(c);
-      expect(await notifier.setMuted(_mimiTarget, muted: true),
+      expect(await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
           CircleMuteFeedback.failed);
       expect(_state(c).pending, isEmpty);
       expect(_state(c).overrides, isEmpty);
@@ -1176,6 +1233,7 @@ void main() {
         await notifier.report(
           targetKey: _postA,
           reason: CircleReportReason.offensive,
+          owner: 'user-1',
         ),
         CircleReportFeedback.failed,
       );
@@ -1199,10 +1257,11 @@ void main() {
       final notifier = c.read(practiceCircleModerationProvider.notifier);
       expect(_state(c).owner, 'user-1');
 
-      final mute = notifier.setMuted(_mimiTarget, muted: true);
+      final mute = notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1');
       final report = notifier.report(
         targetKey: _postA,
         reason: CircleReportReason.offensive,
+        owner: 'user-1',
       );
       await pumpEventQueue();
       owner.add('user-2');
@@ -1229,15 +1288,53 @@ void main() {
       final server = _Server();
       final c = _container(server, owner: Stream<String?>.value(null));
       final notifier = await _moderation(c, owner: null);
-      expect(await notifier.setMuted(_mimiTarget, muted: true), isNull);
+      expect(await notifier.setMuted(_mimiTarget, muted: true, owner: null),
+          isNull);
       expect(
         await notifier.report(
           targetKey: _postA,
           reason: CircleReportReason.offensive,
+          owner: null,
         ),
         isNull,
       );
       expect(server.callsOf('practice_circle_report'), isEmpty);
+    });
+
+    test('畫面上的資料不是現在登入的帳號讀的（選單、確認窗開著時換了帳號）：不送、不記成送出中，回 null（#243）', () async {
+      final server = _Server();
+      final c = _container(server);
+      final notifier = await _moderation(c);
+      expect(
+        await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-2'),
+        isNull,
+      );
+      expect(
+        await notifier.report(
+          targetKey: _postA,
+          reason: CircleReportReason.offensive,
+          owner: 'user-2',
+        ),
+        isNull,
+      );
+      expect(server.callsOf('practice_circle_report'), isEmpty);
+      expect([_state(c).pending, _state(c).overrides], [isEmpty, isEmpty]);
+
+      // 對照：畫面上的資料是 user-1 讀的，照常送。
+      expect(
+        await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
+        CircleMuteFeedback.muted,
+      );
+      expect(
+        await notifier.report(
+          targetKey: _postA,
+          reason: CircleReportReason.offensive,
+          owner: 'user-1',
+        ),
+        CircleReportFeedback.reported,
+      );
+      expect(server.actionCalls('mute').single['authorId'], 'pb_002');
+      expect(server.actionCalls('report').single['targetKey'], _postA);
     });
 
     test('server 先前說的（個人頁的 muted）：沒改過照它；改過照改過的', () {
@@ -1273,6 +1370,7 @@ void main() {
           await notifier.report(
             targetKey: _node(7),
             reason: CircleReportReason.misinformation,
+            owner: 'user-1',
           ),
           feedback,
           reason: '${response.data}',
@@ -1290,7 +1388,7 @@ void main() {
         final c = _container(_Server(), snapshots: store);
         final notifier = await _moderation(c);
         expect(store.usable, isTrue);
-        expect(await notifier.setMuted(target, muted: true),
+        expect(await notifier.setMuted(target, muted: true, owner: 'user-1'),
             CircleMuteFeedback.muted);
         expect(store.usable, isFalse, reason: '$target');
         expect(store.notes, 1, reason: '$target');
@@ -1305,7 +1403,8 @@ void main() {
       final server = _Server();
       final c = _container(server, snapshots: store);
       final notifier = await _moderation(c);
-      final muting = notifier.setMuted(_mimiTarget, muted: true);
+      final muting =
+          notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1');
       await pumpEventQueue();
       expect(server.actionCalls('mute'), hasLength(1));
       expect(
@@ -1332,7 +1431,8 @@ void main() {
           timeout: const Duration(milliseconds: 20),
         );
         final notifier = await _moderation(c);
-        expect(await notifier.setMuted(_mimiTarget, muted: true),
+        expect(
+            await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
             CircleMuteFeedback.failed,
             reason: name);
         expect(store.usable, isFalse, reason: name);
@@ -1382,7 +1482,7 @@ void main() {
           timeout: const Duration(milliseconds: 20),
         );
         final notifier = await _moderation(c);
-        await notifier.setMuted(_mimiTarget, muted: muted);
+        await notifier.setMuted(_mimiTarget, muted: muted, owner: 'user-1');
         await pumpEventQueue();
         expect(store.usable, isTrue, reason: name);
         expect(store.generation, 0, reason: '$name：沒有清除、沒有擋寫入');
@@ -1414,7 +1514,8 @@ void main() {
           timeout: const Duration(milliseconds: 20),
         );
         final notifier = await _moderation(c);
-        expect(await notifier.setMuted(_mimiTarget, muted: true),
+        expect(
+            await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
             CircleMuteFeedback.failed,
             reason: name);
         await pumpEventQueue();
@@ -1447,7 +1548,7 @@ void main() {
         timeout: const Duration(milliseconds: 20),
       );
       final notifier = await _moderation(c);
-      expect(await notifier.setMuted(_mimiTarget, muted: true),
+      expect(await notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1'),
           CircleMuteFeedback.failed);
       for (var i = 0; i < 3; i++) {
         await store.write(_mimiSnapshot());
@@ -1477,7 +1578,8 @@ void main() {
         owner.add('user-1');
         await pumpEventQueue();
         final notifier = c.read(practiceCircleModerationProvider.notifier);
-        final mute = notifier.setMuted(_mimiTarget, muted: true);
+        final mute =
+            notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1');
         await pumpEventQueue();
         expect(gate.pending, hasLength(1), reason: when);
         if (when == '逾時之前換帳號') {
@@ -1538,7 +1640,8 @@ void main() {
         owner.add('user-1');
         await pumpEventQueue();
         final notifier = c.read(practiceCircleModerationProvider.notifier);
-        final mute = notifier.setMuted(_mimiTarget, muted: true);
+        final mute =
+            notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1');
         await pumpEventQueue();
         if (relogin) {
           owner.add(null);
@@ -1753,8 +1856,10 @@ void main() {
       await open(c);
       final notifier = c.read(practiceCircleMuteListProvider.notifier);
 
-      expect(await notifier.unmute(_mimiTarget), CircleMuteFeedback.unmuted);
-      expect(await notifier.unmute(_sportTarget), CircleMuteFeedback.unmuted);
+      expect(await notifier.unmute(_mimiTarget, owner: 'user-1'),
+          CircleMuteFeedback.unmuted);
+      expect(await notifier.unmute(_sportTarget, owner: 'user-1'),
+          CircleMuteFeedback.unmuted);
       var list = c.read(practiceCircleMuteListProvider).requireValue.list;
       expect(list.authors.map((a) => a.id), ['pb_003']);
       expect(list.topics, isEmpty);
@@ -1765,7 +1870,8 @@ void main() {
           reason: '其他畫面也不再拿掉');
 
       muteResponse = _error(500, 'practice_circle_failed');
-      expect(await notifier.unmute(_kaiTarget), CircleMuteFeedback.failed);
+      expect(await notifier.unmute(_kaiTarget, owner: 'user-1'),
+          CircleMuteFeedback.failed);
       list = c.read(practiceCircleMuteListProvider).requireValue.list;
       expect(list.authors.map((a) => a.id), ['pb_003']);
     });
@@ -1776,7 +1882,9 @@ void main() {
       final c = _container(server);
       await open(c);
       expect(
-        await c.read(practiceCircleMuteListProvider.notifier).unmute(_mimiTarget),
+        await c
+            .read(practiceCircleMuteListProvider.notifier)
+            .unmute(_mimiTarget, owner: 'user-1'),
         isNull,
       );
       expect(server.actionCalls('mute'), isEmpty);
@@ -1789,7 +1897,7 @@ void main() {
       expect(
         await c2
             .read(practiceCircleMuteListProvider.notifier)
-            .unmute(_mimiTarget),
+            .unmute(_mimiTarget, owner: 'user-1'),
         isNull,
       );
       expect(loading.actionCalls('mute'), isEmpty);
@@ -1804,7 +1912,7 @@ void main() {
       await open(c);
       final notifier = c.read(practiceCircleMuteListProvider.notifier);
 
-      final unmute = notifier.unmute(_mimiTarget);
+      final unmute = notifier.unmute(_mimiTarget, owner: 'user-1');
       await pumpEventQueue();
       list = _muteList(authors: [_fish(), _mimi(), _kai()]);
       await notifier.refresh();
@@ -1822,6 +1930,58 @@ void main() {
       );
     });
 
+    test('畫面上的清單不是送來的帳號的：不送；換帳號之後新的那一份還沒讀到時，Riverpod 留著的前一份也不算（#243）',
+        () async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final listGate = _Gate();
+      var gated = false;
+      final server = _Server(
+        listMutes: (body) => gated ? listGate.call(body) : _ok(_muteList()),
+      );
+      // 每個帳號一登入就知道回報與靜音開著：換成 user-2 之後馬上去讀他的清單。
+      final c = ProviderContainer(overrides: [
+        practiceCollectionOwnerProvider.overrideWith((ref) => owner.stream),
+        practiceChatApiServiceProvider.overrideWithValue(
+          PracticeChatApiService(invoker: server.invoke),
+        ),
+        practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+          InMemoryPracticeCircleFeedSnapshotStore(),
+        ),
+        practiceCircleActivityUnreadProvider
+            .overrideWith(_FeaturesKnownForEveryone.new),
+      ]);
+      addTearDown(c.dispose);
+      owner.add('user-1');
+      await open(c);
+      final notifier = c.read(practiceCircleMuteListProvider.notifier);
+      expect(await notifier.unmute(_mimiTarget, owner: 'user-2'), isNull,
+          reason: '這份清單是 user-1 的');
+      expect(await notifier.unmute(_mimiTarget, owner: null), isNull);
+
+      gated = true;
+      owner.add('user-2');
+      await pumpEventQueue();
+      expect(listGate.pending, hasLength(1), reason: 'user-2 的清單還在讀');
+      expect(
+          c.read(practiceCircleMuteListProvider).valueOrNull?.owner, 'user-1',
+          reason: 'Riverpod 留著前一份');
+      expect(_state(c).owner, 'user-2');
+      expect(await notifier.unmute(_mimiTarget, owner: 'user-2'), isNull);
+      expect(server.actionCalls('mute'), isEmpty);
+
+      // 讀到 user-2 的清單之後照常取消。
+      listGate.pending.single.complete(_ok(_muteList()));
+      await pumpEventQueue();
+      expect(
+        c.read(practiceCircleMuteListProvider).requireValue.owner,
+        'user-2',
+      );
+      expect(await notifier.unmute(_mimiTarget, owner: 'user-2'),
+          CircleMuteFeedback.unmuted);
+      expect(server.actionCalls('mute').single['authorId'], 'pb_002');
+    });
+
     test('取消的期間換帳號：新帳號的清單不動', () async {
       final owner = StreamController<String?>();
       addTearDown(owner.close);
@@ -1833,8 +1993,9 @@ void main() {
       final c = _container(server, owner: owner.stream);
       owner.add('user-1');
       await open(c);
-      final unmute =
-          c.read(practiceCircleMuteListProvider.notifier).unmute(_mimiTarget);
+      final unmute = c
+          .read(practiceCircleMuteListProvider.notifier)
+          .unmute(_mimiTarget, owner: 'user-1');
       await pumpEventQueue();
 
       owner.add('user-2');
@@ -2081,7 +2242,8 @@ void main() {
       final refresh = notifier.refresh();
       await pumpEventQueue();
       expect(listGate.pending, hasLength(1));
-      expect(await notifier.unmute(_mimiTarget), CircleMuteFeedback.unmuted);
+      expect(await notifier.unmute(_mimiTarget, owner: 'user-1'),
+          CircleMuteFeedback.unmuted);
       expect(authorIds(c), ['pb_003']);
 
       // server 在取消之前就讀好了：那一份還有米米。
@@ -2120,6 +2282,7 @@ void main() {
             targetKey: _postB,
             topicCode: 'D01',
             topicLabel: '美食',
+            owner: 'user-1',
           ),
         ));
         await _settle(tester);
@@ -2403,7 +2566,7 @@ void main() {
       // 第一頁回來之前，這次已經靜音了阿凱。
       final mute = _containerOf(tester)
           .read(practiceCircleModerationProvider.notifier)
-          .setMuted(_kaiTarget, muted: true);
+          .setMuted(_kaiTarget, muted: true, owner: 'user-1');
       await _settle(tester);
       expect(await mute, CircleMuteFeedback.muted);
 
@@ -2886,7 +3049,7 @@ void main() {
 
       final mute = _containerOf(tester)
           .read(practiceCircleModerationProvider.notifier)
-          .setMuted(_kaiTarget, muted: true);
+          .setMuted(_kaiTarget, muted: true, owner: 'user-1');
       await _settle(tester);
       expect(await mute, CircleMuteFeedback.muted);
       await _settle(tester);
@@ -3121,7 +3284,7 @@ void main() {
 
       final mute = _containerOf(tester)
           .read(practiceCircleModerationProvider.notifier)
-          .setMuted(_kaiTarget, muted: true);
+          .setMuted(_kaiTarget, muted: true, owner: 'user-1');
       await _settle(tester);
       expect(await mute, CircleMuteFeedback.muted);
       await _settle(tester);
@@ -3152,7 +3315,7 @@ void main() {
 
       final mute = _containerOf(tester)
           .read(practiceCircleModerationProvider.notifier)
-          .setMuted(_kaiTarget, muted: true);
+          .setMuted(_kaiTarget, muted: true, owner: 'user-1');
       await _settle(tester);
       expect(await mute, CircleMuteFeedback.muted);
       await _settle(tester);
@@ -3168,7 +3331,7 @@ void main() {
     Future<void> muteNow(WidgetTester tester, CircleMuteTarget target) async {
       final mute = _containerOf(tester)
           .read(practiceCircleModerationProvider.notifier)
-          .setMuted(target, muted: true);
+          .setMuted(target, muted: true, owner: 'user-1');
       await _settle(tester);
       expect(await mute, CircleMuteFeedback.muted);
       await _settle(tester);
@@ -3257,6 +3420,256 @@ void main() {
       expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
       await muteNow(tester, _kaiTarget);
       expect(_key('circle-activity-${_node(1)}'), findsOneWidget);
+    });
+  });
+
+  group('換帳號（#243）', () {
+    // 畫面上的資料是 user-1 讀的。按下去、選單、原因或確認窗開著的期間換成 user-2：不往下一步、不送、
+    // 不提示。送出的那幾次核對送出時登入的是誰、送的是哪一則。
+
+    const reasons = ValueKey('circle-report-reasons');
+
+    /// 按住 [target]、換成 [to]（只把換帳號的事件送進去，不畫 frame）、再放開：放開時按到的還是前一個帳號
+    /// 那一份上的按鈕（同 #242 的測試）。
+    Future<void> pressSwitchRelease(
+      WidgetTester tester,
+      Finder target,
+      _Accounts accounts,
+      String? to,
+    ) async {
+      await tester.ensureVisible(target);
+      await _settle(tester);
+      final gesture = await tester.startGesture(tester.getCenter(target));
+      accounts.signIn(to);
+      await tester.idle();
+      await gesture.up();
+      await _settle(tester);
+    }
+
+    /// 換成 [to]，畫面重畫完（選單、原因或確認窗照樣開著）。
+    Future<void> switchTo(
+      WidgetTester tester,
+      _Accounts accounts,
+      String? to,
+    ) async {
+      accounts.signIn(to);
+      await _settle(tester);
+    }
+
+    Future<_Accounts> pumpApp(
+      WidgetTester tester,
+      _Server server, {
+      String location = '/',
+    }) async {
+      _tallScreen(tester);
+      final accounts = _Accounts(server);
+      addTearDown(accounts.close);
+      await tester.pumpWidget(
+        _app(server, location: location, owner: accounts.stream),
+      );
+      await _settle(tester);
+      return accounts;
+    }
+
+    testWidgets('沒換帳號：回報與靜音照常送，送出時登入的是畫面上那份資料的帳號、送的是那一則', (tester) async {
+      final server = _Server();
+      await pumpApp(tester, server);
+
+      await _report(
+        tester,
+        _key('circle-post-more-$_postA'),
+        CircleReportReason.offensive,
+      );
+      expect(server.actionCalls('report').single['targetKey'], _postA);
+      expect(server.actionAccounts('report'), ['user-1']);
+
+      await _openMenu(tester, _key('circle-post-more-$_postB'));
+      await _tapKey(tester, _muteItem);
+      await _tapKey(tester, _confirmOk);
+      expect(server.actionCalls('mute').single['authorId'], 'pb_003');
+      expect(server.actionAccounts('mute'), ['user-1']);
+    });
+
+    testWidgets('動態的「⋯」按下去之後、畫面重畫之前換了帳號：不打開選單；重畫之後新帳號照常回報', (tester) async {
+      final server = _Server();
+      final accounts = await pumpApp(tester, server);
+      final more = _key('circle-post-more-$_postA');
+
+      await pressSwitchRelease(tester, more, accounts, 'user-2');
+      expect(find.byKey(_menuKey), findsNothing);
+
+      // 重畫之後畫面上是 user-2 讀的動態：他按的照常打開、送出。
+      await _report(tester, more, CircleReportReason.offensive);
+      expect(server.actionCalls('report').single['targetKey'], _postA);
+      expect(server.actionAccounts('report'), ['user-2']);
+    });
+
+    testWidgets('選單開著的期間換了帳號：選回報不出現原因、選靜音或不想看話題不出現確認窗，都不送', (tester) async {
+      final server = _Server();
+      final accounts = await pumpApp(tester, server);
+
+      for (final item in [_reportItem, _muteItem, _muteTopicItem]) {
+        await _openMenu(tester, _key('circle-post-more-$_postB'));
+        await switchTo(tester, accounts, 'user-2');
+        expect(find.byKey(_menuKey), findsOneWidget, reason: '選單還開著');
+        await _tapKey(tester, item);
+        expect(find.byKey(_menuKey), findsNothing);
+        expect(find.byKey(reasons), findsNothing, reason: '$item');
+        expect(find.byKey(_confirmKey), findsNothing, reason: '$item');
+        // 換回 user-1、重畫：下一輪從他讀的動態打開。
+        await switchTo(tester, accounts, 'user-1');
+      }
+      expect(server.callsOf('practice_circle_report'), isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(_key('circle-post-$_postB'), findsOneWidget);
+    });
+
+    testWidgets('選原因的期間換了帳號：選了原因也不送、不提示', (tester) async {
+      final server = _Server();
+      final accounts = await pumpApp(tester, server);
+
+      await _openMenu(tester, _key('circle-post-more-$_postA'));
+      await _tapKey(tester, _reportItem);
+      expect(find.byKey(reasons), findsOneWidget);
+      await switchTo(tester, accounts, 'user-2');
+      await _tapKey(tester, const ValueKey('circle-report-reason-offensive'));
+      expect(find.byKey(reasons), findsNothing);
+      expect(server.actionCalls('report'), isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('確認窗開著的期間換了帳號：按「靜音」也不送；那一則不拿掉、不提示', (tester) async {
+      final server = _Server();
+      final accounts = await pumpApp(tester, server);
+
+      await _openMenu(tester, _key('circle-post-more-$_postB'));
+      await _tapKey(tester, _muteItem);
+      expect(find.byKey(_confirmKey), findsOneWidget);
+      await switchTo(tester, accounts, 'user-2');
+      await _tapKey(tester, _confirmOk);
+      expect(find.byKey(_confirmKey), findsNothing);
+      expect(server.actionCalls('mute'), isEmpty);
+      expect(_state(_containerOf(tester)).overrides, isEmpty);
+      expect(_key('circle-post-$_postB'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('選單開著的期間換成別的帳號又換回來：照常往下、送出（看的是帳號，不是第幾次登入）', (tester) async {
+      final server = _Server();
+      final accounts = await pumpApp(tester, server);
+
+      await _openMenu(tester, _key('circle-post-more-$_postA'));
+      await switchTo(tester, accounts, 'user-2');
+      await switchTo(tester, accounts, 'user-1');
+      await _tapKey(tester, _reportItem);
+      expect(find.byKey(reasons), findsOneWidget);
+      await _tapKey(tester, const ValueKey('circle-report-reason-offensive'));
+      expect(server.actionCalls('report').single, {
+        'mode': 'practice_circle_report',
+        'action': 'report',
+        'targetKey': _postA,
+        'reason': 'offensive',
+      });
+      expect(server.actionAccounts('report'), ['user-1']);
+      expect(_snack('已收到回報，謝謝你'), findsOneWidget);
+    });
+
+    testWidgets('串詳情：貼文與留言的「⋯」、留言的自訂動作「回報或靜音」，換了帳號、畫面重畫之前都不打開選單',
+        (tester) async {
+      final server = _Server();
+      final accounts =
+          await pumpApp(tester, server, location: circleThreadLocation(_postA));
+
+      for (final more in [
+        _key('circle-post-more-$_postA'),
+        _key('circle-comment-more-$_postA#w0.1'),
+      ]) {
+        await pressSwitchRelease(tester, more, accounts, 'user-2');
+        expect(find.byKey(_menuKey), findsNothing, reason: '$more');
+        await switchTo(tester, accounts, 'user-1');
+      }
+
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
+      final node = tester.getSemantics(_key('circle-comment-$_postA#w0.1'));
+      final actions = {
+        for (final id
+            in node.getSemanticsData().customSemanticsActionIds ?? const [])
+          CustomSemanticsAction.getAction(id)!.label: id,
+      };
+      accounts.signIn('user-2');
+      await tester.idle();
+      node.owner!.performAction(
+        node.id,
+        SemanticsAction.customAction,
+        actions[CircleMoreButton.label],
+      );
+      await _settle(tester);
+      expect(find.byKey(_menuKey), findsNothing);
+      semantics.dispose();
+      expect(server.callsOf('practice_circle_report'), isEmpty);
+    });
+
+    testWidgets('個人頁：卡片與貼文的「⋯」、「取消靜音」，換了帳號、畫面重畫之前都不打開、不送', (tester) async {
+      final server = _Server(profile: (_) => _ok(_profileBody(muted: true)));
+      final accounts = await pumpApp(
+        tester,
+        server,
+        location: circleProfileLocation('pb_002'),
+      );
+      expect(find.byKey(PracticeCircleProfileScreen.mutedKey), findsOneWidget);
+
+      for (final more in [
+        find.byKey(PracticeCircleProfileScreen.moreKey),
+        _key('circle-post-more-$_postA'),
+      ]) {
+        await pressSwitchRelease(tester, more, accounts, 'user-2');
+        expect(find.byKey(_menuKey), findsNothing, reason: '$more');
+        await switchTo(tester, accounts, 'user-1');
+      }
+
+      await pressSwitchRelease(
+        tester,
+        find.byKey(PracticeCircleProfileScreen.unmuteKey),
+        accounts,
+        'user-2',
+      );
+      expect(server.actionCalls('mute'), isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.byKey(PracticeCircleProfileScreen.mutedKey), findsOneWidget,
+          reason: 'user-2 讀的個人頁 server 也說靜音了');
+
+      // 對照：沒換帳號就照常送，送出時登入的是 user-2、取消的是米米。
+      await _tapKey(tester, PracticeCircleProfileScreen.unmuteKey);
+      expect(server.actionCalls('mute').single['authorId'], 'pb_002');
+      expect(server.actionAccounts('mute'), ['user-2']);
+    });
+
+    testWidgets('已靜音頁：「取消靜音」按下去之後、畫面重畫之前換了帳號：不送、不提示', (tester) async {
+      final server = _Server();
+      final accounts =
+          await pumpApp(tester, server, location: circleMutedLocation);
+
+      // 對照：沒換帳號就照常送，送出時登入的是 user-1、取消的是阿凱。
+      await _tapKey(
+        tester,
+        const ValueKey('circle-muted-unmute-author-pb_003'),
+      );
+      expect(server.actionCalls('mute').single['authorId'], 'pb_003');
+      expect(server.actionAccounts('mute'), ['user-1']);
+      ScaffoldMessenger.of(
+        tester.element(find.byKey(PracticeCircleMutedScreen.listKey)),
+      ).removeCurrentSnackBar();
+      await _settle(tester);
+
+      await pressSwitchRelease(
+        tester,
+        _key('circle-muted-unmute-author-pb_002'),
+        accounts,
+        'user-2',
+      );
+      expect(server.actionCalls('mute'), hasLength(1));
+      expect(find.byType(SnackBar), findsNothing);
     });
   });
 }

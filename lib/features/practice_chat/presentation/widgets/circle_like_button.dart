@@ -19,6 +19,7 @@ class CircleLikeButton extends ConsumerWidget {
     required this.serverLiked,
     required this.serverLikes,
     required this.readAt,
+    required this.owner,
     this.postKey,
     this.iconSize = 18,
     this.verticalPadding = 6,
@@ -37,6 +38,10 @@ class CircleLikeButton extends ConsumerWidget {
   final bool serverLiked;
   final int serverLikes;
   final int readAt;
+
+  /// 畫面上這份資料是哪個帳號讀的（畫面那一份的 owner）：按的時候現在登入的不是他（按下去之後、畫面重畫
+  /// 之前換了帳號）就不送（#243）。
+  final String? owner;
   final double iconSize;
 
   /// 上下內距（點擊範圍）。貼文用 6，跟同一列的私訊按鈕一樣高；留言用小一點，免得每則
@@ -106,12 +111,14 @@ class CircleLikeButton extends ConsumerWidget {
         kind: kind,
         serverLiked: serverLiked,
         readAt: readAt,
+        owner: owner,
         postKey: postKey,
       );
 }
 
 /// 按一下讚：輕輕震一下（照使用者的震動設定）、樂觀更新，沒按成功時在畫面下方跳一句提示。
-/// 留言的螢幕閱讀器動作也走這裡。
+/// 留言的螢幕閱讀器動作也走這裡。[owner] 是畫面上這份資料是哪個帳號讀的：現在登入的不是他就不送、
+/// 不提示（[PracticeCircleLikesNotifier.toggle]，#243）。
 Future<void> circleLikeTapped(
   BuildContext context,
   WidgetRef ref, {
@@ -119,6 +126,7 @@ Future<void> circleLikeTapped(
   required CircleLikeTargetKind kind,
   required bool serverLiked,
   required int readAt,
+  required String? owner,
   String? postKey,
 }) async {
   AppHaptics.tap();
@@ -128,6 +136,7 @@ Future<void> circleLikeTapped(
         kind: kind,
         serverLiked: serverLiked,
         readAt: readAt,
+        owner: owner,
         postKey: postKey,
       );
   if (feedback == null || messenger == null) return;

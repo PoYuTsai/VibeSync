@@ -68,6 +68,7 @@ class CirclePostTile extends StatelessWidget {
     super.key,
     required this.post,
     required this.now,
+    required this.owner,
     this.onDm,
     this.onTap,
     this.onAuthorTap,
@@ -78,6 +79,9 @@ class CirclePostTile extends StatelessWidget {
   });
 
   final CirclePost post;
+
+  /// 這則是哪個帳號讀的（畫面那一份的 owner）：按讚送出前核對（#243）。
+  final String? owner;
 
   /// 相對時間的基準（整屏一致，測試可注入固定時鐘）。
   final DateTime now;
@@ -167,6 +171,7 @@ class CirclePostTile extends StatelessWidget {
                 const SizedBox(height: 8),
                 _ActionRow(
                   post: post,
+                  owner: owner,
                   onDm: onDm,
                   likeable: likeable,
                   onLocked: locked,
@@ -420,12 +425,14 @@ class _LockedAction extends StatelessWidget {
 class _ActionRow extends StatelessWidget {
   const _ActionRow({
     required this.post,
+    required this.owner,
     required this.onDm,
     required this.likeable,
     this.onLocked,
   });
 
   final CirclePost post;
+  final String? owner;
   final VoidCallback? onDm;
   final bool likeable;
   final VoidCallback? onLocked;
@@ -450,6 +457,7 @@ class _ActionRow extends StatelessWidget {
                 serverLiked: post.likedByMe,
                 serverLikes: post.likes,
                 readAt: post.likesReadAt,
+                owner: owner,
                 color: color,
                 enabled: onLocked == null,
               ),

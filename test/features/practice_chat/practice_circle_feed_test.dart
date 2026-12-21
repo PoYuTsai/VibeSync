@@ -2443,7 +2443,8 @@ void main() {
       expect(
         await container
             .read(practiceCircleModerationProvider.notifier)
-            .setMuted(const CircleMuteTarget.author('pb_002'), muted: true),
+            .setMuted(const CircleMuteTarget.author('pb_002'),
+                muted: true, owner: 'user-1'),
         CircleMuteFeedback.muted,
       );
       expect(store.read(owner: 'user-1', now: DateTime.now()), isNull);
@@ -2509,7 +2510,8 @@ void main() {
       expect(
         await container
             .read(practiceCircleModerationProvider.notifier)
-            .setMuted(const CircleMuteTarget.author('pb_002'), muted: true),
+            .setMuted(const CircleMuteTarget.author('pb_002'),
+                muted: true, owner: 'user-1'),
         CircleMuteFeedback.failed,
       );
 

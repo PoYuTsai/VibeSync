@@ -151,16 +151,19 @@ class PracticeCircleLikesNotifier extends Notifier<CircleLikesState> {
   /// 這份資料的 `likedByMe` 與 `likesReadAt`。回傳要給使用者看的提示（null＝不用提示）；
   /// 同一個對象已經在送的時候，這次按的會併進正在送的那一輪，提示由第一次按的那一個回傳。
   /// 分支節點（AI 給你的回覆）要帶它所在的貼文鍵 [postKey]（PR-8b）。
+  ///
+  /// [owner] 是畫面上這份資料是哪個帳號讀的：現在登入的不是他（按下去之後、畫面重畫之前換了帳號）
+  /// 就不改、不送，回 null（#243）。
   Future<CircleLikeFeedback?> toggle({
     required String targetKey,
     required CircleLikeTargetKind kind,
     required bool serverLiked,
     required int readAt,
+    required String? owner,
     String? postKey,
   }) async {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
-    final owner = state.owner;
-    if (owner == null) return null;
+    if (owner == null || state.owner != owner) return null;
     final generation = _generation;
     final current =
         state.likedFor(targetKey, serverLiked: serverLiked, readAt: readAt);
