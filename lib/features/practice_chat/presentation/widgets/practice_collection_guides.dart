@@ -727,9 +727,10 @@ class _CardGuidePlan {
         area.width,
         math.max(preferred, math.max(lead, actionWidth) + _kBubblePadding * 2),
       );
+      // 字的可用寬度至少算 1：安全區之後只剩 32 寬以下時不除以 0（Eric 審 #244 的 P3）。
+      final textWidth = math.max(1.0, bubbleWidth - _kBubblePadding * 2);
       final bubbleHeight = _kBubblePadding * 2 +
-          lineHeight(_CardGuideText.leadStyle) *
-              (lead / (bubbleWidth - _kBubblePadding * 2)).ceil() +
+          lineHeight(_CardGuideText.leadStyle) * (lead / textWidth).ceil() +
           lineHeight(_CardGuideText.actionStyle);
       final fitsBelow = target.bottom + _kCardGap + bubbleHeight <= area.bottom;
       return _CardGuidePlan(
