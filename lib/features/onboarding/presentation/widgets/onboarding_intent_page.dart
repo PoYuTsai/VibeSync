@@ -318,9 +318,8 @@ String breakAtCommaWhenOverflowing(
     );
 
 /// [breakAtCommaWhenOverflowing] 的一般版：在第一個 [marker] 後面換行（例如沒有逗號的
-/// 副標「從百位 AI 夥伴中抽一位」在「夥伴中」後面斷）。規則一樣：排得下、找不到
-/// [marker]、或前後任一段自己就排不進一行都原樣回傳。
-@visibleForTesting
+/// 副標「從百位 AI 夥伴中抽一位」在「夥伴中」後面斷；第 2 頁的回覆示範也用）。規則
+/// 一樣：排得下、找不到 [marker]、或前後任一段自己就排不進一行都原樣回傳。
 String breakAfterWhenOverflowing(
   String text,
   String marker, {

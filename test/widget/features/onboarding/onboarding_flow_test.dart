@@ -36,8 +36,7 @@ late ChatQuizCatalog _catalog;
 ChatQuizQuestion get _question =>
     _catalog.findQuestion(kOnboardingQuizQuestionIds.first)!;
 
-final _quizTitle =
-    OnboardingQuizTeaserPage.titleFor(kOnboardingQuizQuestionIds.length);
+const _quizTitle = OnboardingQuizTeaserPage.title;
 
 /// 第 1 頁的主標（有大圖時斷成兩行、緊湊版一行，都掛同一個 key）。
 final _intentTitle = find.byKey(const ValueKey('onboarding-intent-title'));

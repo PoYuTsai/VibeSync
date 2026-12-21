@@ -24,6 +24,7 @@ import 'package:vibesync/features/onboarding/presentation/screens/onboarding_scr
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_questionnaire_page.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_quiz_teaser_page.dart';
 import 'package:vibesync/features/user_profile/data/providers/user_profile_providers.dart';
 
 import '../helpers/chat_quiz_test_content.dart';
@@ -33,15 +34,20 @@ import 'proof_support.dart';
 const _emojiFamily = 'ProofEmoji';
 
 /// 題目裡的 🟢🟡🔴、😭 在無頭環境沒有字型會變豆腐；有 Windows 的 Segoe UI Emoji
-/// 就載進來當後備字型（只影響截圖，真機用系統 emoji）。
+/// 或 Linux 的 Noto Color Emoji 就載進來當後備字型（只影響截圖，真機用系統 emoji）。
 Future<void> _loadFonts() async {
   await loadProofFonts();
-  final emoji = File('/mnt/c/Windows/Fonts/seguiemj.ttf');
-  if (emoji.existsSync()) {
+  for (final path in [
+    '/mnt/c/Windows/Fonts/seguiemj.ttf',
+    '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf',
+  ]) {
+    final emoji = File(path);
+    if (!emoji.existsSync()) continue;
     final bytes = emoji.readAsBytesSync();
     await (FontLoader(_emojiFamily)
           ..addFont(Future.value(ByteData.view(bytes.buffer))))
         .load();
+    return;
   }
 }
 
@@ -121,8 +127,10 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
       await proof.settle();
-      expect(find.text('先考你 5 題'), findsOneWidget);
+      expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
+      expect(find.text('第 1 題，共 5 題'), findsOneWidget);
       expect(find.text(_q(0).question), findsOneWidget);
+      expect(find.text('配對後的對話示範'), findsOneWidget);
       expect(
           find.byKey(const ValueKey('onboarding-bottom-hint')), findsOneWidget);
       await proof.capture('p2-q1');
@@ -144,8 +152,23 @@ void main() {
         );
         await proof.settle();
         if (index == 0) {
-          expect(find.text('答對了'), findsOneWidget);
+          expect(find.text('答對了，這是綠燈'), findsOneWidget);
           await proof.capture('p2-q1-answered');
+          final toggle = find.byKey(
+            const ValueKey('onboarding-quiz-full-explanation-toggle'),
+          );
+          await tapVisible(tester, toggle);
+          await proof.settle();
+          expect(find.text(question.takeaway), findsOneWidget);
+          await proof.capture('p2-q1-expanded');
+        }
+        if (index == 1) {
+          expect(find.text('你選了綠燈，這題是黃燈。'), findsOneWidget);
+          await proof.capture('p2-q2-wrong');
+        }
+        if (index == 2) {
+          expect(find.text('答對了，這是紅燈'), findsOneWidget);
+          await proof.capture('p2-q3-answered');
         }
         if (index == kOnboardingQuizQuestionIds.length - 1) {
           expect(find.text(OnboardingScreen.seeResultLabel), findsOneWidget);
@@ -162,6 +185,8 @@ void main() {
             .data,
         '4',
       );
+      expect(find.text('再看第 2 題'), findsOneWidget);
+      expect(find.text(OnboardingScreen.quizResultTitle), findsOneWidget);
       await proof.capture('p2-result');
 
       await tester.tap(find.text(OnboardingScreen.nextLabel));
@@ -235,7 +260,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
     await proof.settle();
-    expect(find.text('先考你 5 題'), findsOneWidget);
+    expect(find.text(OnboardingQuizTeaserPage.title), findsOneWidget);
     await proof.capture('p2-q1');
 
     await tester.tap(find.text(OnboardingScreen.skipQuizLabel));

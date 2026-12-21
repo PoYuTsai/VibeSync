@@ -76,8 +76,9 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const nextQuestionLabel = '下一題';
   static const seeResultLabel = '看結果';
 
-  /// 第 2 頁作答前底部的提示（D1）；選項掉在畫面下方看不到時換成 [quizScrollHint]。
-  static const quizHint = '選一個答案，就能繼續';
+  /// 第 2 頁作答前底部的提示（D1、v2.1 02）；選項掉在畫面下方看不到時換成
+  /// [quizScrollHint]。下面再一行出處（OnboardingQuizTeaserPage.sourceLine）。
+  static const quizHint = '選完，Sydney 會把線索畫給你看。';
   static const quizScrollHint = '往下看選項';
 
   /// 第 1 頁的路徑登入後要去哪。未登入時這串原樣存進暫存、登入後才 push。
@@ -406,6 +407,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     );
   }
 
+  /// 第 2 頁作答前提示下面的出處：寫這一題實際的關號；還在載入、已經看結果就不寫。
+  String? _quizSourceLine() {
+    if (_currentPage != OnboardingScreen.quizPage) return null;
+    final list = _watchQuizList();
+    if (list == null || _quizIndex >= list.length) return null;
+    return OnboardingQuizTeaserPage.sourceLine(list[_quizIndex].levelNumber);
+  }
+
   /// 第 2 頁捲動時記下方還有沒有內容（只看這一頁自己的直向捲動，不看外層 PageView）。
   /// 留白不算：下方只剩底部留白時，選項其實都看得到。
   bool _onQuizScrollMetrics(ScrollMetrics metrics, int depth) {
@@ -549,6 +558,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               label: _quizMoreBelow
                                   ? OnboardingScreen.quizScrollHint
                                   : OnboardingScreen.quizHint,
+                              caption: _quizSourceLine(),
                             )
                           : BrandPrimaryButton(
                               key: ValueKey(
@@ -569,13 +579,16 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 }
 
-/// 第 2 頁作答前的底部提示。底下墊一顆看不見、不能點、讀屏也念不到的同款按鈕，
-/// 讓提示列跟按鈕一樣高：換成按鈕時版面不跳，字級放大也一起長高，不會被固定高度
-/// 裁掉。
+/// 第 2 頁作答前的底部提示（＋一行出處）。底下墊一顆看不見、不能點、讀屏也念不到的
+/// 同款按鈕，讓提示列跟按鈕一樣高：換成按鈕時版面不跳，字級放大也一起長高，不會被
+/// 固定高度裁掉。
 class _BottomHint extends StatelessWidget {
-  const _BottomHint({super.key, required this.label});
+  const _BottomHint({super.key, required this.label, this.caption});
 
   final String label;
+
+  /// 提示下面的小字出處；null＝不顯示。
+  final String? caption;
 
   @override
   Widget build(BuildContext context) {
@@ -593,12 +606,28 @@ class _BottomHint extends StatelessWidget {
             verticalPadding: 16,
           ),
         ),
-        Text(
-          label,
-          textAlign: TextAlign.center,
-          style: AppTypography.bodyMedium.copyWith(
-            color: AppColors.onBackgroundSecondary.withValues(alpha: 0.75),
-          ),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: AppTypography.bodyMedium.copyWith(
+                color: AppColors.onBackgroundSecondary.withValues(alpha: 0.82),
+              ),
+            ),
+            if (caption != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                caption!,
+                key: const ValueKey('onboarding-quiz-source'),
+                textAlign: TextAlign.center,
+                style: AppTypography.caption.copyWith(
+                  color: AppColors.onBackgroundSecondary.withValues(alpha: 0.6),
+                ),
+              ),
+            ],
+          ],
         ),
       ],
     );
