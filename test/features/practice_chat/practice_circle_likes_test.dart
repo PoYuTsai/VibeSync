@@ -134,14 +134,25 @@ class _Server {
   FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)? like;
   final List<Map<String, dynamic>> calls = [];
 
+  /// 現在登入的是誰（換帳號的測試接上）：每一次呼叫記下送出時是誰（[callAccounts]，#243）。
+  String? Function()? signedIn;
+  final List<String?> callAccounts = [];
+
   List<Map<String, dynamic>> get likeCalls =>
       calls.where((c) => c['mode'] == 'practice_circle_like').toList();
+
+  /// 每一次按讚送出時登入的是誰（同 [likeCalls] 的順序）。
+  List<String?> get likeAccounts => [
+        for (var i = 0; i < calls.length; i++)
+          if (calls[i]['mode'] == 'practice_circle_like') callAccounts[i],
+      ];
 
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
     required Map<String, dynamic> body,
   }) async {
     calls.add(body);
+    callAccounts.add(signedIn?.call());
     if (body['mode'] == 'practice_circle_like') {
       return (like ?? (_) => _liked(body['liked'] as bool))(body);
     }
@@ -158,6 +169,27 @@ class _Gate {
     pending.add(completer);
     return completer.future;
   }
+}
+
+/// 換帳號的測試（#243）：登入者的 stream，連同現在登入的是誰；接上 [server] 之後，假 server 記下每一次
+/// 呼叫送出時是誰登入的。一開始是 user-1。
+class _Accounts {
+  _Accounts(_Server server) {
+    server.signedIn = () => current;
+    _owner.add(current);
+  }
+
+  final _owner = StreamController<String?>();
+  String? current = 'user-1';
+
+  Stream<String?> get stream => _owner.stream;
+
+  void signIn(String? owner) {
+    current = owner;
+    _owner.add(owner);
+  }
+
+  Future<void> close() => _owner.close();
 }
 
 ProviderContainer _container(
@@ -400,11 +432,46 @@ void main() {
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
           readAt: _old,
+          owner: null,
         ),
         isNull,
       );
       expect(server.likeCalls, isEmpty);
       expect(c.read(practiceCircleLikesProvider).entries, isEmpty);
+    });
+
+    test('畫面上的資料不是現在登入的帳號讀的（按下去之後換了帳號）：不改、不送，回 null（#243）', () async {
+      final server = _Server();
+      final c = _container(server);
+      final notifier = await _ready(c);
+      for (final owner in ['user-2', null]) {
+        expect(
+          await notifier.toggle(
+            targetKey: _postKey,
+            kind: CircleLikeTargetKind.post,
+            serverLiked: false,
+            readAt: _old,
+            owner: owner,
+          ),
+          isNull,
+          reason: '$owner',
+        );
+      }
+      expect(server.likeCalls, isEmpty);
+      expect(c.read(practiceCircleLikesProvider).entries, isEmpty);
+
+      // 對照：畫面上的資料是 user-1 讀的，照常送。
+      expect(
+        await notifier.toggle(
+          targetKey: _postKey,
+          kind: CircleLikeTargetKind.post,
+          serverLiked: false,
+          readAt: _old,
+          owner: 'user-1',
+        ),
+        isNull,
+      );
+      expect(server.likeCalls.single['targetKey'], _postKey);
     });
 
     test('樂觀更新：一按就變、讚數加上他那一個；server 確認後留著，收回讚也一樣', () async {
@@ -419,6 +486,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       expect(
           state().likedFor(_postKey, serverLiked: false, readAt: _old), isTrue);
@@ -440,6 +508,7 @@ void main() {
         kind: CircleLikeTargetKind.comment,
         serverLiked: true,
         readAt: _old,
+        owner: 'user-1',
       );
       expect(
           state().likesFor(_commentKey,
@@ -487,6 +556,7 @@ void main() {
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
           readAt: _old,
+          owner: 'user-1',
         );
         expect(result, feedback);
         final state = c.read(practiceCircleLikesProvider);
@@ -515,6 +585,7 @@ void main() {
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
           readAt: _old,
+          owner: 'user-1',
         ),
         CircleLikeFeedback.failed,
       );
@@ -545,6 +616,7 @@ void main() {
             kind: CircleLikeTargetKind.post,
             serverLiked: false,
             readAt: _old,
+            owner: 'user-1',
           );
 
       final first = tap(); // 想要按讚
@@ -580,12 +652,14 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       await notifier.toggle(
         targetKey: _postKey,
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       gate.pending.single.complete(
         const PracticeInvokeResponse(
@@ -614,6 +688,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       // 排隊：送的期間又按（收回）。
       await notifier.toggle(
@@ -621,12 +696,14 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       final comment = notifier.toggle(
         targetKey: _commentKey,
         kind: CircleLikeTargetKind.comment,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       // 登出換帳號：按讚按鈕都不在了，Riverpod 不會馬上重建這份狀態。
       owner.add('user-2');
@@ -658,6 +735,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       // 排隊：送的期間又按（收回）。
       await notifier.toggle(
@@ -665,12 +743,14 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       final comment = notifier.toggle(
         targetKey: _commentKey,
         kind: CircleLikeTargetKind.comment,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       // 帳號一樣，但已經是新的一份狀態：看世代，不能只看登入者。
       owner.add(null);
@@ -704,6 +784,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       owner.add('user-2');
       await pumpEventQueue();
@@ -714,6 +795,7 @@ void main() {
             kind: CircleLikeTargetKind.post,
             serverLiked: false,
             readAt: _old,
+            owner: 'user-2',
           );
       bool liked() => c
           .read(practiceCircleLikesProvider)
@@ -746,6 +828,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       );
       // 之前讀的（還沒按）：照我們按的。
       expect(
@@ -769,6 +852,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: true,
         readAt: refreshed,
+        owner: 'user-1',
       );
       expect(server.likeCalls.map((call) => call['liked']), [true, false]);
       expect(state().likedFor(_postKey, serverLiked: true, readAt: refreshed),
@@ -794,6 +878,7 @@ void main() {
             kind: CircleLikeTargetKind.post,
             serverLiked: serverLiked,
             readAt: readAt,
+            owner: 'user-1',
           );
 
       // 動態（舊資料：沒按過、41）按讚；之後打開串詳情（新資料：按過了、42），收回再按回來。
@@ -839,6 +924,7 @@ void main() {
             kind: CircleLikeTargetKind.post,
             serverLiked: false,
             readAt: _old,
+            owner: 'user-1',
           );
       final round = tap(); // 按讚
       await tap(); // 送的期間收回
@@ -870,6 +956,7 @@ void main() {
       PracticeCircleLikesNotifier notifier, {
       String key = _postKey,
       CircleLikeTargetKind kind = CircleLikeTargetKind.post,
+      String owner = 'user-1',
     }) async {
       expect(
         await notifier.toggle(
@@ -877,6 +964,7 @@ void main() {
           kind: kind,
           serverLiked: false,
           readAt: _old,
+          owner: owner,
         ),
         isNotNull,
       );
@@ -900,6 +988,7 @@ void main() {
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
           readAt: feed,
+          owner: 'user-1',
         ),
         CircleLikeFeedback.failed,
       );
@@ -932,6 +1021,7 @@ void main() {
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
           readAt: feed,
+          owner: 'user-1',
         ),
         isNull,
       );
@@ -984,6 +1074,7 @@ void main() {
         kind: CircleLikeTargetKind.post,
         serverLiked: false,
         readAt: _old,
+        owner: 'user-1',
       ); // 再按讚
       final during = CircleLikesClock.tick();
       notifier.syncFromRead(owner: 'user-1', reads: [read(false, during)]);
@@ -1007,6 +1098,7 @@ void main() {
           kind: CircleLikeTargetKind.post,
           serverLiked: false,
           readAt: _old,
+          owner: 'user-1',
         ),
         isNull,
       );
@@ -1051,7 +1143,7 @@ void main() {
       final late = CircleLikesClock.tick(); // user-1 送出的讀取，還在路上
       owner.add('user-2');
       await pumpEventQueue();
-      await failTap(notifier); // user-2 自己也有一筆沒按成功的
+      await failTap(notifier, owner: 'user-2'); // user-2 自己也有一筆沒按成功的
       notifier.syncFromRead(owner: 'user-1', reads: [
         read(true, late),
         read(true, CircleLikesClock.tick()),
@@ -1086,7 +1178,11 @@ void main() {
     ]) async {
       expect(
         await notifier.toggle(
-            targetKey: key, kind: kind, serverLiked: false, readAt: _old),
+            targetKey: key,
+            kind: kind,
+            serverLiked: false,
+            readAt: _old,
+            owner: 'user-1'),
         CircleLikeFeedback.failed,
       );
     }
@@ -1209,7 +1305,12 @@ void main() {
   });
 
   group('畫面', () {
-    Widget app(_Server server, {required String location, Duration? timeout}) {
+    Widget app(
+      _Server server, {
+      required String location,
+      Duration? timeout,
+      Stream<String?>? owner,
+    }) {
       final router = GoRouter(
         initialLocation: location,
         routes: [
@@ -1228,7 +1329,7 @@ void main() {
       return ProviderScope(
         overrides: [
           practiceCollectionOwnerProvider.overrideWith(
-            (ref) => Stream<String?>.value('user-1'),
+            (ref) => owner ?? Stream<String?>.value('user-1'),
           ),
           practiceChatApiServiceProvider.overrideWithValue(
             PracticeChatApiService(invoker: server.invoke),
@@ -1482,6 +1583,7 @@ void main() {
             kind: CircleLikeTargetKind.comment,
             serverLiked: false,
             readAt: reply.comment.likesReadAt,
+            owner: 'user-1',
           ));
       await tester.pump();
       expect(find.text('4'), findsOneWidget);
@@ -1523,6 +1625,7 @@ void main() {
                       )!,
                       now: now,
                       likeable: true,
+                      owner: 'user-1',
                     ),
                     CircleCommentTree(
                       comments: parseCircleComments(
@@ -1532,6 +1635,7 @@ void main() {
                       now: now,
                       onAuthorTap: (_) {},
                       likeable: true,
+                      owner: 'user-1',
                     ),
                   ],
                 ),
@@ -1598,6 +1702,7 @@ void main() {
                     post: CirclePost.fromJson(_post())!,
                     now: DateTime.utc(2026, 12, 2, 5),
                     likeable: true,
+                    owner: 'user-1',
                   ),
               ],
             ),
@@ -1658,6 +1763,149 @@ void main() {
       expect(server.likeCalls.map((call) => call['liked']), [true, false]);
       expect(find.text('41'), findsOneWidget);
       expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+    });
+
+    // ── 換帳號（#243）：畫面上的資料是 user-1 讀的；按下去之後、畫面重畫之前換成 user-2 就不送 ──
+
+    /// 動態、串詳情、個人頁：同一則貼文，各自那一頁的回應。
+    final surfaces = <(String, String, Map<String, Object?>)>[
+      ('動態', '/', _feed([_post()], _likesOn)),
+      (
+        '串詳情',
+        '/practice-moments/thread?key=${Uri.encodeComponent(_postKey)}',
+        {
+          'post': _post(),
+          'comments': [_comment()],
+          'features': _likesOn,
+        },
+      ),
+      (
+        '個人頁',
+        '/practice-moments/profile?id=pb_002',
+        {
+          'profile': {'author': _author(), 'bio': '早餐店常客', 'followers': 120},
+          'tab': 'posts',
+          'items': [_post()],
+          'nextCursor': null,
+        },
+      ),
+    ];
+
+    /// 打開 [location]，登入者從 user-1 開始。
+    Future<_Accounts> pumpAs(
+      WidgetTester tester,
+      _Server server,
+      String location,
+    ) async {
+      final accounts = _Accounts(server);
+      addTearDown(accounts.close);
+      await tester.pumpWidget(
+        app(server, location: location, owner: accounts.stream),
+      );
+      await settle(tester);
+      return accounts;
+    }
+
+    /// 按住 [target]、依序換成 [to] 裡的帳號（只把換帳號的事件送進去，不畫 frame）、再放開：放開時按到的還是
+    /// user-1 那一份上的按鈕（同 #242 的測試）。
+    Future<void> pressSwitchRelease(
+      WidgetTester tester,
+      Finder target,
+      _Accounts accounts,
+      List<String> to,
+    ) async {
+      final gesture = await tester.startGesture(tester.getCenter(target));
+      for (final account in to) {
+        accounts.signIn(account);
+        await tester.idle();
+      }
+      await gesture.up();
+      await settle(tester);
+    }
+
+    for (final (name, location, body) in surfaces) {
+      testWidgets('$name的愛心：按下去之後、畫面重畫之前換了帳號，不送、不提示；沒換照常送（#243）',
+          (tester) async {
+        final server = _Server(read: (_) => _ok(body));
+        final accounts = await pumpAs(tester, server, location);
+        expect(find.byKey(like), findsOneWidget);
+
+        await pressSwitchRelease(
+            tester, find.byKey(like), accounts, ['user-2']);
+        expect(server.likeCalls, isEmpty);
+        expect(find.byType(SnackBar), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(like),
+            matching: find.byIcon(Icons.favorite_border_rounded),
+          ),
+          findsOneWidget,
+          reason: 'user-2 讀的那一份照 server 的',
+        );
+
+        // 對照：重畫之後畫面上是 user-2 讀的，照常送；送的是那一則、送出時登入的是 user-2。
+        await tester.tap(find.byKey(like));
+        await settle(tester);
+        expect(server.likeCalls.single, {
+          'mode': 'practice_circle_like',
+          'targetKey': _postKey,
+          'targetKind': 'post',
+          'liked': true,
+        });
+        expect(server.likeAccounts, ['user-2']);
+      });
+    }
+
+    testWidgets('串詳情的留言：愛心與螢幕閱讀器的「按讚」，換了帳號、畫面重畫之前都不送（#243）', (tester) async {
+      final server = _Server(read: (_) => _ok(surfaces[1].$3));
+      final accounts = await pumpAs(tester, server, surfaces[1].$2);
+      const commentLike = ValueKey('circle-like-$_commentKey');
+      const commentNode = ValueKey('circle-comment-$_commentKey');
+
+      await pressSwitchRelease(
+        tester,
+        find.byKey(commentLike),
+        accounts,
+        ['user-2'],
+      );
+      expect(server.likeCalls, isEmpty);
+
+      accounts.signIn('user-1');
+      await settle(tester);
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
+      final action = _customActions(tester, find.byKey(commentNode))['按讚']!;
+      final node = tester.getSemantics(find.byKey(commentNode));
+      accounts.signIn('user-2');
+      await tester.idle();
+      node.owner!.performAction(node.id, SemanticsAction.customAction, action);
+      await settle(tester);
+      semantics.dispose();
+      expect(server.likeCalls, isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+
+      // 對照：換回 user-1、重畫之後照常送；送的是那則留言、送出時登入的是 user-1。
+      accounts.signIn('user-1');
+      await settle(tester);
+      await tester.tap(find.byKey(commentLike));
+      await settle(tester);
+      expect(server.likeCalls.single['targetKey'], _commentKey);
+      expect(server.likeCalls.single['targetKind'], 'comment');
+      expect(server.likeAccounts, ['user-1']);
+    });
+
+    testWidgets('按下去之後換成別的帳號又換回來：照常送（看的是帳號，不是第幾次登入，#243）', (tester) async {
+      final server = _Server(read: (_) => _ok(_feed([_post()], _likesOn)));
+      final accounts = await pumpAs(tester, server, '/');
+
+      await pressSwitchRelease(
+        tester,
+        find.byKey(like),
+        accounts,
+        ['user-2', 'user-1'],
+      );
+      expect(server.likeCalls.single['targetKey'], _postKey);
+      expect(server.likeAccounts, ['user-1']);
     });
   });
 }

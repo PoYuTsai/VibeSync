@@ -956,6 +956,75 @@ void main() {
       );
       expect(find.textContaining('chat:'), findsNothing);
     });
+
+    // ── 換帳號（#243）：按 ✈︎ 時畫面上的動態是 user-1 讀的 ──
+
+    for (final (remaining, today) in [(4, 2), (0, 0)]) {
+      testWidgets(
+          '等場次的期間換了帳號（查到還剩 $remaining 場、今天 $today 場）：查完不進聊天、不跳說明，不把上一個帳號的那則帶給新帳號（#243）',
+          (tester) async {
+        final owner = StreamController<String?>()..add('user-1');
+        addTearDown(owner.close);
+        final gate = Completer<PracticeInvokeResponse>();
+        final server = herFeed()..trial = () => gate.future;
+        await tester.pumpWidget(_app(
+          server,
+          owner: owner.stream,
+          tier: SubscriptionTierHelper.free,
+        ));
+        await _settle(tester);
+
+        await tester.tap(dm);
+        await tester.pump();
+        expect(server.trialCalls, 1);
+        // 等的期間換成 user-2、畫面重畫成他讀的動態（私訊引用照樣開著）。
+        owner.add('user-2');
+        await _settle(tester);
+        expect(find.text(herBody), findsOneWidget);
+
+        gate.complete(trial(remaining, today));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('chat:', skipOffstage: false), findsNothing);
+        expect(find.byKey(sheet), findsNothing);
+        expect(find.text(herBody), findsOneWidget, reason: '留在 user-2 讀的動態');
+      });
+    }
+
+    for (final dmQuote in [true, false]) {
+      testWidgets(
+          '✈︎ 按下去之後、畫面重畫之前換了帳號（私訊引用${dmQuote ? '開' : '關'}著）：不查場次、不進聊天；重畫之後新帳號照常進去（#243）',
+          (tester) async {
+        final owner = StreamController<String?>()..add('user-1');
+        addTearDown(owner.close);
+        final server = herFeed(dmQuote: dmQuote)..trial = () => trial(4, 2);
+        await tester.pumpWidget(_app(
+          server,
+          owner: owner.stream,
+          tier: SubscriptionTierHelper.free,
+        ));
+        await _settle(tester);
+
+        final gesture = await tester.startGesture(tester.getCenter(dm));
+        owner.add('user-2');
+        // 只把換帳號的事件送進去、不畫 frame：放開時按到的還是 user-1 那一份上的 ✈︎（同 #242 的測試）。
+        await tester.idle();
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('chat:', skipOffstage: false), findsNothing);
+        expect(find.byKey(sheet), findsNothing);
+        expect(server.trialCalls, 0);
+
+        // 對照：重畫之後畫面上是 user-2 讀的動態，他按的照常進去（引用開著就帶著那則）。
+        await tester.tap(dm);
+        await tester.pumpAndSettle();
+        expect(find.text('chat:$_her'), findsOneWidget);
+        expect(
+          find.text(dmQuote ? 'quote:$herKey' : 'quote:null'),
+          findsOneWidget,
+        );
+        expect(server.trialCalls, dmQuote ? 1 : 0);
+      });
+    }
   });
 
   group('頭像', () {
@@ -1319,6 +1388,151 @@ void main() {
         expect(sent.skip(before).map((s) => s.account).toSet(), {'user-b'});
         expect(sent.skip(before).where((s) => s.cursor != null), isEmpty);
       });
+    }
+
+    // #242 主審第 2 輪的建議（殘餘風險第 1 項）：為你推薦、一個話題、追蹤中都看過（三個清單畫面都還聽著），換了帳號、
+    // 畫面還沒重畫就點了正在看的那個清單底部的重試。分按下、放開、下一幀三段記下送出的讀取：每個清單只替新帳號讀一次
+    // 第一頁，都不帶上一個帳號的游標。這一輪實際的順序：按下時一筆都沒有；放開時正在重試的那個清單先讀；下一幀另外兩個
+    // 清單照看過的先後各讀一次。#242 之前是按下時先讀首頁（PR-10b 只告訴首頁）。順序變了不一定是錯，但共用的未讀數與
+    // 功能開關照送出的先後決定採用哪一份回應，要重看一次。記憶體那一份（PR-10c）開著、關著都一樣。
+    for (final cache in [false, true]) {
+      for (final (name, retrying) in [
+        ('為你推薦', 'forYou'),
+        ('話題', 'topic'),
+        ('追蹤中', 'following'),
+      ]) {
+        testWidgets(
+            '看過為你推薦、話題、追蹤中，換了帳號、畫面還沒重畫就點了$name底部的重試：按下時不讀，放開時$name先讀，下一幀另外兩個清單各讀一次，都不帶上一個帳號的游標（#242 主審第 2 輪建議，記憶體那一份${cache ? '開著' : '關著'}）',
+            (tester) async {
+          const lists = ['forYou', 'topic', 'following'];
+          const labels = {
+            'forYou': '為你推薦',
+            'topic': '話題',
+            'following': '追蹤中',
+          };
+          const cacheOn = {
+            'circle': true,
+            'likes': true,
+            'replies': false,
+            'reports': true,
+            'dmQuote': false,
+            'feedCache': true,
+          };
+          final owner = StreamController<String?>();
+          addTearDown(owner.close);
+          var loggedIn = 'user-a';
+          String listOf(Map<String, dynamic> body) => body['tab'] == 'following'
+              ? 'following'
+              : body['topic'] == 'D05'
+                  ? 'topic'
+                  : 'forYou';
+          // 每一次讀取送出時：誰登入、哪個清單、哪個游標。
+          final sent = <({String account, String list, Object? cursor})>[];
+          final server = _FakeServer((body) {
+            final list = listOf(body);
+            sent.add((account: loggedIn, list: list, cursor: body['cursor']));
+            // A 每個清單的第一頁都還有下一頁、翻下一頁失敗（底部是重試）；B 的讀取馬上失敗（第 1 輪 P1-1 的情境）。
+            if (loggedIn == 'user-b' || body['cursor'] != null) {
+              return const PracticeInvokeResponse(status: 500, data: {});
+            }
+            final page = _page(
+              [_post(body: 'A 的${labels[list]}')],
+              nextCursor: 'cursor-a-$list',
+              trending: const [
+                {'topic': 'D05', 'label': '通勤'},
+              ],
+              readVersion: cache ? 2 : null,
+            );
+            return _ok(cache ? {...page, 'features': cacheOn} : page);
+          });
+          // 純讀取（空首頁的自動補查）也記下來：這個情境一次都不該有。
+          server.pureRead = (body) {
+            sent.add((
+              account: loggedIn,
+              list: 'pure-read:${listOf(body)}',
+              cursor: body['cursor'],
+            ));
+            return _invalidMode;
+          };
+          await tester.pumpWidget(_app(server, owner: owner.stream));
+          owner.add('user-a');
+          await _settle(tester, 10);
+          expect(find.text('A 的為你推薦'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+          await _settle(tester, 10);
+          expect(find.text('A 的話題'), findsOneWidget);
+          await tester.tap(find.text('追蹤中'));
+          await _settle(tester, 10);
+          expect(find.text('A 的追蹤中'), findsOneWidget);
+          // 回到要點重試的那個清單：為你推薦記得篩著的話題，再點一次話題回到全部。
+          if (retrying != 'following') {
+            await tester.tap(find.text('為你推薦'));
+            await _settle(tester, 10);
+          }
+          if (retrying == 'forYou') {
+            await tester.tap(find.byKey(const ValueKey('circle-topic-D05')));
+            await _settle(tester, 10);
+          }
+          // 等分頁的動畫跑完：之後沒有排著的 frame。
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.text('A 的${labels[retrying]}'), findsOneWidget);
+          final retry = find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey);
+          expect(retry, findsOneWidget);
+          expect(
+            sent,
+            [
+              for (final list in lists) ...[
+                (account: 'user-a', list: list, cursor: null),
+                (account: 'user-a', list: list, cursor: 'cursor-a-$list'),
+              ],
+            ],
+            reason: 'A 每個清單讀了第一頁、各自翻過一次（失敗了）；回到看過的清單不重讀',
+          );
+          expect(tester.binding.hasScheduledFrame, isFalse);
+
+          final before = sent.length;
+          owner.add('user-b');
+          loggedIn = 'user-b';
+          // 只把換帳號的事件送進去：Riverpod 已經是 B，畫面要到下一個 frame 才重畫，底部還是 A 的重試。
+          await tester.pump();
+          expect(retry, findsOneWidget);
+          expect(sent, hasLength(before), reason: '還沒替 B 讀');
+
+          // 快速的一點：按下與放開之間沒有 frame，只讓請求與回應跑完。三段各記下送出的讀取。
+          final gesture = await tester.startGesture(tester.getCenter(retry));
+          await tester.idle();
+          final onDown = sent.sublist(before);
+          await gesture.up();
+          await tester.idle();
+          final onUp = sent.sublist(before + onDown.length);
+          await tester.pump();
+          final onNextFrame =
+              sent.sublist(before + onDown.length + onUp.length);
+
+          expect(onDown, isEmpty, reason: '按下手指時不替 B 讀（#242 之前會先讀首頁）');
+          expect(
+            onUp,
+            [(account: 'user-b', list: retrying, cursor: null)],
+            reason: '放開時正在重試的$name先替 B 讀第一頁，不拿 A 的游標翻頁',
+          );
+          expect(
+            onNextFrame,
+            [
+              for (final list in lists)
+                if (list != retrying)
+                  (account: 'user-b', list: list, cursor: null),
+            ],
+            reason: '下一幀另外兩個清單照看過的先後各替 B 讀一次第一頁',
+          );
+
+          await _settle(tester, 10);
+          expect(sent, hasLength(before + lists.length),
+              reason: '之後沒有再讀：每個清單只替 B 讀一次');
+          expect(find.text('A 的${labels[retrying]}'), findsNothing);
+          expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget,
+              reason: 'B 的第一頁讀不到');
+        });
+      }
     }
 
     testWidgets('同一個帳號下拉重整：重抓的那段時間內容留著，不閃成載入中', (tester) async {
@@ -2955,6 +3169,7 @@ void main() {
               child: CirclePostTile(
                 post: CirclePost.fromJson(json)!,
                 now: DateTime.now(),
+                owner: 'user-1',
               ),
             ),
           ),
@@ -3129,6 +3344,7 @@ void main() {
                   ago: const Duration(hours: 20),
                 ))!,
                 now: DateTime.now(),
+                owner: 'user-1',
               ),
             ),
           ),

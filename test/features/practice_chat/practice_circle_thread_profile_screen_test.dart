@@ -1501,6 +1501,7 @@ void main() {
             ],
             now: DateTime.now(),
             onAuthorTap: (_) {},
+            owner: 'user-1',
           ),
           width: width,
           scale: scale,

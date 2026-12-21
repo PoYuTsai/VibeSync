@@ -4,7 +4,8 @@
 //   - OnboardingStage.heroHeight：大圖高度夾在下限與上限之間，太矮或字級放大就不放。
 //   - parseOnboardingScenario：題庫情境拆成對話板的泡泡，拆不出來就回退整段字。
 //   - breakAtCommaWhenEnlarged：字級放大才在逗號後換行，不斷在詞的中間。
-//   - breakAtCommaWhenOverflowing：一行排不下才在逗號後換行（放大卡的副標）。
+//   - breakAtCommaWhenOverflowing：一行排不下才在逗號後換行（放大卡的副標）；
+//     breakAfterWhenOverflowing 是可以指定斷點的一般版（v2.1 主卡副標沒有逗號）。
 import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
@@ -92,14 +93,24 @@ void main() {
       );
     });
 
-    test('自我介紹在第 2 個逗號後換行', () {
+    test('自我介紹在逗號後換行（v2.1：「我是 Sydney，你的 AI 戀愛教練。」）', () {
+      expect(
+        breakAtCommaWhenEnlarged(
+          OnboardingIntentPage.introLine,
+          textScale: 1.3,
+        ),
+        '我是 Sydney，\n你的 AI 戀愛教練。',
+      );
+    });
+
+    test('第 2 個逗號不夠：原樣', () {
       expect(
         breakAtCommaWhenEnlarged(
           OnboardingIntentPage.introLine,
           textScale: 1.3,
           atComma: 2,
         ),
-        '嗨，我是 Sydney，\n你的 AI 戀愛教練',
+        OnboardingIntentPage.introLine,
       );
     });
 
@@ -156,6 +167,32 @@ void main() {
           maxWidth: plainWidth + 1,
         ),
         '百位風格各異的女孩，\n抽一位陪你練',
+      );
+    });
+
+    test('一般版：沒有逗號的副標在指定的字後面換行（v2.1 主卡副標）', () {
+      const subtitle = '從百位 AI 夥伴中抽一位';
+      expect(
+        breakAfterWhenOverflowing(
+          subtitle,
+          '夥伴中',
+          style: style,
+          maxWidth: 1000,
+        ),
+        subtitle,
+      );
+      expect(
+        breakAfterWhenOverflowing(
+          subtitle,
+          '夥伴中',
+          style: style,
+          maxWidth: 130,
+        ),
+        '從百位 AI 夥伴中\n抽一位',
+      );
+      expect(
+        breakAfterWhenOverflowing(subtitle, '找不到', style: style, maxWidth: 60),
+        subtitle,
       );
     });
 

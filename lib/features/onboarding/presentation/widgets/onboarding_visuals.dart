@@ -51,6 +51,26 @@ typedef OnboardingTranscriptLine = ({bool isMe, String text});
   return (situation: situation, lines: lines);
 }
 
+/// 一行字裡要畫線的位置（照先後排好）；有原句找不到、是空字串或彼此重疊回 null，
+/// 呼叫端這一行就照原樣顯示。
+List<({int start, int end})>? onboardingHighlightRanges(
+  String text,
+  List<String> phrases,
+) {
+  final ranges = <({int start, int end})>[];
+  for (final phrase in phrases) {
+    if (phrase.isEmpty) return null;
+    final at = text.indexOf(phrase);
+    if (at < 0) return null;
+    ranges.add((start: at, end: at + phrase.length));
+  }
+  ranges.sort((a, b) => a.start.compareTo(b.start));
+  for (var i = 1; i < ranges.length; i++) {
+    if (ranges[i].start < ranges[i - 1].end) return null;
+  }
+  return ranges;
+}
+
 /// 淡紫對話板：圓角 22、黑色柔陰影（和對話分析片段同一組值），泡泡最寬 75% 螢幕寬，
 /// 每組第一顆泡泡有尾巴。讀屏怎麼念由呼叫端決定。
 class OnboardingTranscriptBoard extends StatelessWidget {
@@ -59,6 +79,7 @@ class OnboardingTranscriptBoard extends StatelessWidget {
     required this.lines,
     this.situation,
     this.compact = false,
+    this.highlights = const {},
   }) : plainText = null;
 
   /// 拆不出對話的情境：同一塊板子，照舊顯示整段文字。
@@ -68,7 +89,8 @@ class OnboardingTranscriptBoard extends StatelessWidget {
     this.compact = false,
   })  : plainText = text,
         lines = const [],
-        situation = null;
+        situation = null,
+        highlights = const {};
 
   final List<OnboardingTranscriptLine> lines;
 
@@ -79,6 +101,18 @@ class OnboardingTranscriptBoard extends StatelessWidget {
   final bool compact;
 
   final String? plainText;
+
+  /// 要畫線的原句：對話第幾行（0 起算）→ 這一行的原句。預設不畫；原句找不到或重疊
+  /// 時這一行照原樣顯示。
+  final Map<int, List<String>> highlights;
+
+  /// 線索的樣子：淡橘底＋橘色底線（用字的樣式，不用固定座標畫線，換行也跟著走）。
+  static final highlightStyle = TextStyle(
+    backgroundColor: AppColors.ctaStart.withValues(alpha: 0.22),
+    decoration: TextDecoration.underline,
+    decorationColor: AppColors.ctaStart,
+    decorationThickness: 2,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -135,19 +169,40 @@ class OnboardingTranscriptBoard extends StatelessWidget {
                         horizontal: 12,
                         vertical: compact ? 6 : 8,
                       ),
-                      child: Text(
-                        line.text,
-                        style: AppTypography.bodyMedium.copyWith(
-                          color: AppColors.glassTextPrimary,
-                          height: 1.4,
-                        ),
-                      ),
+                      child: _lineText(line.text, highlights[i]),
                     ),
                   ),
                 ],
               ],
             ),
     );
+  }
+
+  Widget _lineText(String text, List<String>? phrases) {
+    final style = AppTypography.bodyMedium.copyWith(
+      color: AppColors.glassTextPrimary,
+      height: 1.4,
+    );
+    final ranges = phrases == null || phrases.isEmpty
+        ? null
+        : onboardingHighlightRanges(text, phrases);
+    if (ranges == null) return Text(text, style: style);
+    final spans = <TextSpan>[];
+    var at = 0;
+    for (final range in ranges) {
+      if (range.start > at) {
+        spans.add(TextSpan(text: text.substring(at, range.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: text.substring(range.start, range.end),
+          style: highlightStyle,
+        ),
+      );
+      at = range.end;
+    }
+    if (at < text.length) spans.add(TextSpan(text: text.substring(at)));
+    return Text.rich(TextSpan(style: style, children: spans));
   }
 }
 

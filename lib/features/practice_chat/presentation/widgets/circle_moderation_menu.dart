@@ -11,6 +11,9 @@
 //
 // 選單從畫面那一層打開（[WidgetRef] 與 [BuildContext] 都是畫面的）：靜音之後那一則會從列表
 // 拿掉，提示用一開始拿到的 [ScaffoldMessengerState]，送出用一開始拿到的 notifier。
+//
+// 換帳號（#243）：對象帶著畫面上那份資料是哪個帳號讀的（[CircleModerationSubject.owner]）。打開之前、
+// 選單與原因、確認窗回來之後都核對現在登入的還是他，換了就停在那裡、不送也不提示；送出時 notifier 再核對一次。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,6 +21,7 @@ import '../../../../core/services/app_haptics.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/brand/app_sheet.dart';
+import '../../data/providers/practice_chat_providers.dart';
 import '../../data/providers/practice_circle_moderation_provider.dart';
 import '../../domain/entities/practice_circle_feed.dart';
 
@@ -42,6 +46,7 @@ class CircleModerationSubject {
   const CircleModerationSubject({
     required this.author,
     required this.kind,
+    required this.owner,
     this.targetKey,
     this.topicCode,
     this.topicLabel,
@@ -51,6 +56,9 @@ class CircleModerationSubject {
   /// 貼文、留言或回覆的作者；個人頁是那個帳號。
   final CircleAuthor author;
   final CircleReportTargetKind kind;
+
+  /// 畫面上這份資料是哪個帳號讀的（畫面那一份的 owner）：現在登入的不是他就不往下做（#243）。
+  final String? owner;
 
   /// 要回報的那一則的鍵：貼文鍵、全域留言鍵或 `u:{uuid}`；帳號本身是 null（用 [author] 的 id）。
   final String? targetKey;
@@ -125,6 +133,8 @@ Future<void> showCircleModerationMenu(
   WidgetRef ref,
   CircleModerationSubject subject,
 ) async {
+  // 按下去之後、畫面重畫之前換了帳號：不打開（#243）。
+  if (!practiceStillSignedInAs(ref, subject.owner)) return;
   final author = subject.author;
   final authorTarget = CircleMuteTarget.author(author.id);
   final topicCode = subject.topicCode;
@@ -188,7 +198,12 @@ Future<void> showCircleModerationMenu(
       },
     ),
   );
-  if (action == null || !context.mounted) return;
+  // 選單開著的期間換了帳號：選了什麼都不做（#243）。
+  if (action == null ||
+      !context.mounted ||
+      !practiceStillSignedInAs(ref, subject.owner)) {
+    return;
+  }
   switch (action) {
     case _MenuAction.report:
       await _report(context, ref, subject);
@@ -197,16 +212,24 @@ Future<void> showCircleModerationMenu(
         context,
         ref,
         authorTarget,
+        owner: subject.owner,
         title: '靜音${author.displayName}？',
         message: circleMuteAuthorMessage(author),
       );
     case _MenuAction.unmute:
-      await circleSetMuted(context, ref, authorTarget, muted: false);
+      await circleSetMuted(
+        context,
+        ref,
+        authorTarget,
+        muted: false,
+        owner: subject.owner,
+      );
     case _MenuAction.muteTopic:
       await _mute(
         context,
         ref,
         topicTarget!,
+        owner: subject.owner,
         title: '不想看「$topicLabel」？',
         message: kCircleMuteTopicMessage,
       );
@@ -258,12 +281,18 @@ Future<void> _report(
       ],
     ),
   );
-  if (reason == null || !context.mounted) return;
+  // 選原因的期間換了帳號：不送（#243）。
+  if (reason == null ||
+      !context.mounted ||
+      !practiceStillSignedInAs(ref, subject.owner)) {
+    return;
+  }
   final messenger = ScaffoldMessenger.maybeOf(context);
   final notifier = ref.read(practiceCircleModerationProvider.notifier);
   final feedback = await notifier.report(
     targetKey: subject.reportKeyFor(reason),
     reason: reason,
+    owner: subject.owner,
   );
   if (feedback == null || messenger == null) return;
   messenger
@@ -271,11 +300,12 @@ Future<void> _report(
     ..showSnackBar(SnackBar(content: Text(feedback.message)));
 }
 
-/// 靜音前先確認一次（Bruce 選定），確認了才送。
+/// 靜音前先確認一次（Bruce 選定），確認了才送。[owner] 同 [CircleModerationSubject.owner]。
 Future<void> _mute(
   BuildContext context,
   WidgetRef ref,
   CircleMuteTarget target, {
+  required String? owner,
   required String title,
   required String message,
 }) async {
@@ -320,20 +350,27 @@ Future<void> _mute(
       ],
     ),
   );
-  if (confirmed != true || !context.mounted) return;
-  await circleSetMuted(context, ref, target, muted: true);
+  // 確認窗開著的期間換了帳號：按了「靜音」也不送（#243）。
+  if (confirmed != true ||
+      !context.mounted ||
+      !practiceStillSignedInAs(ref, owner)) {
+    return;
+  }
+  await circleSetMuted(context, ref, target, muted: true, owner: owner);
 }
 
-/// 送出靜音或取消靜音，結果在畫面下方跳一句。個人頁的「取消靜音」按鈕也走這裡。
+/// 送出靜音或取消靜音，結果在畫面下方跳一句。個人頁的「取消靜音」按鈕也走這裡。[owner] 是畫面上
+/// 這份資料是哪個帳號讀的：現在登入的不是他就不送、不提示（[PracticeCircleModerationNotifier.setMuted]，#243）。
 Future<void> circleSetMuted(
   BuildContext context,
   WidgetRef ref,
   CircleMuteTarget target, {
   required bool muted,
+  required String? owner,
 }) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final notifier = ref.read(practiceCircleModerationProvider.notifier);
-  final feedback = await notifier.setMuted(target, muted: muted);
+  final feedback = await notifier.setMuted(target, muted: muted, owner: owner);
   if (feedback == null || messenger == null) return;
   messenger
     ..hideCurrentSnackBar()
