@@ -1,10 +1,10 @@
 // test/widget/features/partner/home_feature_entries_test.dart
 //
 // 首頁 v1.1 三個捷徑（規格 §4、§6）：
-// - 幫我想開場白 → /opener，埋點 opener_entry_tap。
-// - 問 Sydney → /coach，埋點 coach_entry_tap（帶 has_partner）；縮圖固定是
+// - 開場救星 → /opener，埋點 opener_entry_tap。
+// - 問教練 Sydney → /coach，埋點 coach_entry_tap（帶 has_partner）；縮圖固定是
 //   CoachHeadAvatar(48)。
-// - 去練習室 → /practice-collection，不新增事件；縮圖是指定九張照片＋橘色手把。
+// - AI 實戰練習室 → /practice-collection，不新增事件；縮圖是指定九張照片＋橘色手把。
 // - 縮圖、文字、列尾箭頭共用一次點擊，各自都只導覽一次；朗讀只念名稱，
 //   拼貼照片不產生額外焦點。
 
@@ -83,7 +83,7 @@ void main() {
   testWidgets('三列：名稱、順序、每列至少 72 高', (tester) async {
     await _pumpEntries(tester);
 
-    final labels = ['幫我想開場白', '問 Sydney', '去練習室'];
+    final labels = ['開場救星', '問教練 Sydney', 'AI 實戰練習室'];
     final keys = [
       HomeFeatureEntries.openerKey,
       HomeFeatureEntries.coachKey,
@@ -97,11 +97,13 @@ void main() {
       if (lastTop != null) expect(rect.top, greaterThan(lastTop));
       lastTop = rect.top;
     }
-    expect(find.text('開場救星'), findsNothing);
-    expect(find.text('問教練 Sydney'), findsNothing);
+    // 名稱沿用 App 原本的功能名（2026-12-21 決定），不用規格示意的名稱。
+    expect(find.text('幫我想開場白'), findsNothing);
+    expect(find.text('問 Sydney'), findsNothing);
+    expect(find.text('去練習室'), findsNothing);
   });
 
-  testWidgets('問 Sydney 的縮圖固定是揮手圖的臉（48）', (tester) async {
+  testWidgets('問教練 Sydney 的縮圖固定是揮手圖的臉（48）', (tester) async {
     await _pumpEntries(tester);
 
     final avatar = tester.widget<CoachHeadAvatar>(
@@ -117,7 +119,7 @@ void main() {
     );
   });
 
-  testWidgets('去練習室的縮圖是指定九張照片＋橘色手把', (tester) async {
+  testWidgets('AI 實戰練習室的縮圖是指定九張照片＋橘色手把', (tester) async {
     await _pumpEntries(tester);
 
     final collage = tester.widget<OnboardingPracticeCollage>(
@@ -153,21 +155,21 @@ void main() {
   group('縮圖、文字、箭頭都直達同一頁，各只導覽一次', () {
     final cases = [
       (
-        name: '幫我想開場白',
+        name: '開場救星',
         key: HomeFeatureEntries.openerKey,
         thumb: find.byIcon(Icons.textsms_outlined),
         screen: 'opener-screen',
         events: ['opener_entry_tap'],
       ),
       (
-        name: '問 Sydney',
+        name: '問教練 Sydney',
         key: HomeFeatureEntries.coachKey,
         thumb: find.byType(CoachHeadAvatar),
         screen: 'coach-screen',
         events: ['coach_entry_tap'],
       ),
       (
-        name: '去練習室',
+        name: 'AI 實戰練習室',
         key: HomeFeatureEntries.practiceKey,
         thumb: find.byType(OnboardingPracticeCollage),
         screen: 'practice-screen',
@@ -202,10 +204,10 @@ void main() {
     }
   });
 
-  testWidgets('問 Sydney 的埋點照舊帶 has_partner', (tester) async {
+  testWidgets('問教練 Sydney 的埋點照舊帶 has_partner', (tester) async {
     final empty = RecordingFunnelTracker();
     await _pumpEntries(tester, tracker: empty);
-    await tester.tap(find.text('問 Sydney'));
+    await tester.tap(find.text('問教練 Sydney'));
     await tester.pumpAndSettle();
     expect(empty.propsOf('coach_entry_tap'), [
       {'has_partner': false},
@@ -217,7 +219,7 @@ void main() {
       partners: [homeTestPartner('p1', '小晴')],
       tracker: withPartner,
     );
-    await tester.tap(find.text('問 Sydney'));
+    await tester.tap(find.text('問教練 Sydney'));
     await tester.pumpAndSettle();
     expect(withPartner.propsOf('coach_entry_tap'), [
       {'has_partner': true},
@@ -228,7 +230,7 @@ void main() {
     final semantics = tester.ensureSemantics();
     await _pumpEntries(tester);
 
-    for (final label in ['幫我想開場白', '問 Sydney', '去練習室']) {
+    for (final label in ['開場救星', '問教練 Sydney', 'AI 實戰練習室']) {
       final node = tester.getSemantics(find.bySemanticsLabel(label));
       expect(
         node,

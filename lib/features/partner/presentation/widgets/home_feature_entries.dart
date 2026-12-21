@@ -12,13 +12,16 @@ import '../../../../shared/widgets/onboarding_practice_collage.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
 import '../providers/partner_providers.dart';
 
-/// 首頁三個捷徑（首頁 v1.1）：幫我想開場白、問 Sydney、去練習室。
+/// 首頁三個捷徑（首頁 v1.1）：開場救星、問教練 Sydney、AI 實戰練習室。
+///
+/// 名稱沿用 App 原本的功能名（2026-12-21 決定），不改成規格示意的「幫我想
+/// 開場白／問 Sydney／去練習室」。
 ///
 /// 一張卡三列，每列至少 72 高：左留 16、縮圖 48、間隔 12、字級 17，分隔線從
 /// 文字左緣起。縮圖、文字與列尾箭頭共用整列一次點擊；朗讀只念名稱。
 ///
-/// 縮圖固定：「問 Sydney」是 [CoachHeadAvatar]（揮手圖的臉部裁切），
-/// 「去練習室」是 [OnboardingPracticeCollage] 的九宮格；上方主圖換姿勢時兩者
+/// 縮圖固定：「問教練 Sydney」是 [CoachHeadAvatar]（揮手圖的臉部裁切），
+/// 「AI 實戰練習室」是 [OnboardingPracticeCollage] 的九宮格；上方主圖換姿勢時兩者
 /// 都不變。埋點沿用 `opener_entry_tap`、`coach_entry_tap`（帶 has_partner），
 /// 練習室入口沒有新增事件。
 class HomeFeatureEntries extends ConsumerWidget {
@@ -51,7 +54,7 @@ class HomeFeatureEntries extends ConsumerWidget {
           children: [
             _ShortcutRow(
               key: openerKey,
-              label: '幫我想開場白',
+              label: '開場救星',
               leading: const _OpenerThumbnail(),
               onTap: () {
                 unawaited(
@@ -62,7 +65,7 @@ class HomeFeatureEntries extends ConsumerWidget {
             ),
             _ShortcutRow(
               key: coachKey,
-              label: '問 Sydney',
+              label: '問教練 Sydney',
               showDivider: true,
               leading: const CoachHeadAvatar(size: thumbnailSize),
               onTap: () {
@@ -78,7 +81,7 @@ class HomeFeatureEntries extends ConsumerWidget {
             ),
             _ShortcutRow(
               key: practiceKey,
-              label: '去練習室',
+              label: 'AI 實戰練習室',
               showDivider: true,
               leading: const OnboardingPracticeCollage(
                 size: thumbnailSize,
@@ -95,7 +98,7 @@ class HomeFeatureEntries extends ConsumerWidget {
   }
 }
 
-/// 「幫我想開場白」的縮圖：深色圓底上的橘色對話框。
+/// 「開場救星」的縮圖：深色圓底上的橘色對話框。
 class _OpenerThumbnail extends StatelessWidget {
   const _OpenerThumbnail();
 

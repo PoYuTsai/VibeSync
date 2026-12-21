@@ -5,8 +5,8 @@
 //     （A 案「LINE 熟悉感」）。第 2 頁測驗情境與第 4 頁示範卡共用。
 //   - OnboardingDemoVerdict：第 4 頁「她回我了」的示範判讀卡，一定標「示範」。
 //   - OnboardingPracticeCollage：舊版練習頁的百位女孩拼貼（第 1 頁選項卡的小圓章、
-//     第 4 頁「還沒有對象」的大圖）。首頁 v1.1 的「去練習室」也用同一個，元件已
-//     搬到 lib/shared/widgets/onboarding_practice_collage.dart，這裡轉出。
+//     第 4 頁「還沒有對象」的大圖）。首頁 v1.1 的「AI 實戰練習室」捷徑也用同一
+//     個，元件已搬到 lib/shared/widgets/onboarding_practice_collage.dart，這裡轉出。
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
