@@ -596,6 +596,21 @@ void main() {
       ]);
     });
 
+    testWidgets('線索對不上的題：作答前選項下面不寫「Sydney 會把線索畫給你看」，選項照樣都在', (tester) async {
+      await _pumpQuizPage(tester, catalog: _bumpedRevisionCatalog());
+      final question = _bumpedRevisionCatalog()
+          .findQuestion(kOnboardingQuizQuestionIds.first)!;
+      expect(resolveOnboardingQuizClue(question), isNull);
+
+      expect(find.text(OnboardingQuizTeaserPage.choiceHint), findsNothing);
+      for (final choice in question.choices) {
+        expect(
+          find.byKey(ValueKey('onboarding-quiz-choice-${choice.id}')),
+          findsOneWidget,
+        );
+      }
+    });
+
     testWidgets('對錯不看位置：正解放在第 3 個也判得對，第 1 個是錯的', (tester) async {
       final catalog = _fixtureCatalog(correctIndex: 2);
       final question = catalog.findQuestion(kOnboardingQuizQuestionIds.first)!;
