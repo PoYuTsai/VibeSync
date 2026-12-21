@@ -768,8 +768,13 @@ void main() {
         store.clearAfterMute();
         expect(store.read(owner: 'user-a', now: DateTime.now()), isNull,
             reason: '這一次一靜音就讀不到');
-        await _waitFor(() => prefs.persisted[key] == true && files.writes > 0);
-        await pumpEventQueue();
+        await _waitFor(() => prefs.persisted[key] == true);
+        // 排在列裡的清除（靜音的那一次，加上上面讀的時候再排的一次）都做完才看盒子：Hive 寫檔失敗時，新的值先放進
+        // 記憶體，做完一次真的檔案操作（`setPosition`）才還原，什麼時候做完不看 event loop 轉幾圈。全套一起跑、機器忙
+        // 的時候，固定輪數的 `pumpEventQueue` 等不到，會看到還沒還原的待清除標記。再排一次清除、等它也寫不進去：列照
+        // 順序做，它回來時前面的都做完、也還原了。
+        await expectLater(store.clear(), throwsA(isA<FileSystemException>()));
+        expect(files.writes, greaterThan(0), reason: '真的試著寫檔');
         expect(prefs.persisted[key], isTrue);
         final box = Hive.box(name);
         expect(box.containsKey(kPracticeCircleFeedSnapshotKey), isTrue,
