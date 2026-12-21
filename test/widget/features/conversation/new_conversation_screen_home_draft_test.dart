@@ -3,6 +3,9 @@
 // - 按「建立對話」才建卡，用草稿上的暱稱與情境；片段蓋章沿用卡上預設。
 // - 建好後這頁換成她的對象頁、再疊分析頁：返回先回對象頁，再回首頁。
 // - 按返回什麼都不建。
+// - 換帳號就默默離開（主審 P1-1）。
+// - 建立期間離不開；這一次建好卡、對話沒建成：留在這頁重試（訊息還在），
+//   返回帶到她的對象頁（主審 P1-2）。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -32,6 +35,9 @@ class _MemoryPartnerRepo implements PartnerRepository {
   /// 給了就在寫進去之後停在這裡等（測寫入期間換帳號）。
   Completer<void>? hold;
 
+  /// 寫進去了、卻回報失敗的次數（測「其實寫進去了」之後的重試）。
+  int failAfterWriteLeft = 0;
+
   @override
   Future<bool> upsertIfAbsent(Partner partner) async {
     writes++;
@@ -39,6 +45,10 @@ class _MemoryPartnerRepo implements PartnerRepository {
     partners[partner.id] = partner;
     final pending = hold;
     if (pending != null) await pending.future;
+    if (failAfterWriteLeft > 0) {
+      failAfterWriteLeft--;
+      throw StateError('partner write reported failure');
+    }
     return true;
   }
 
@@ -56,6 +66,12 @@ class _ConversationWriter extends ConversationWriteController {
   /// 寫入當下登入的帳號（正式版儲存庫讀 Supabase）；由 [_pump] 接上。
   String? Function() currentOwner = () => null;
 
+  /// 給了就在記下這次嘗試之後停在這裡等（測建立期間的返回）。
+  Completer<void>? hold;
+
+  /// 建對話失敗的次數（記下這次嘗試之後丟錯）。
+  int failuresLeft = 0;
+
   @override
   Future<Conversation> create({
     required String name,
@@ -68,6 +84,12 @@ class _ConversationWriter extends ConversationWriteController {
       throw const ConversationOwnerChangedException();
     }
     createdFor.add(partnerId);
+    final pending = hold;
+    if (pending != null) await pending.future;
+    if (failuresLeft > 0) {
+      failuresLeft--;
+      throw StateError('create failed');
+    }
     return Conversation(
       id: 'c${createdFor.length}',
       name: name,
@@ -178,6 +200,17 @@ Future<void> _tapCreate(WidgetTester t) async {
   await t.tap(cta);
   await _settle(t);
 }
+
+/// 按下「建立對話」但不等寫入完成（寫入停在 hold）。
+Future<void> _tapCreateAndHold(WidgetTester t) async {
+  final cta = find.byType(BrandPrimaryButton);
+  await t.ensureVisible(cta);
+  await _settle(t);
+  await t.tap(cta);
+  await t.pump();
+}
+
+Finder get _backButton => find.widgetWithIcon(IconButton, Icons.arrow_back);
 
 HomeAnalyzeDraft _draft() => HomeAnalyzeDraft(
       name: '小晴',
@@ -358,6 +391,137 @@ void main() {
       expect(writer.createdFor, isEmpty);
       expect(writer.saved, isNull);
       expectLeftSilently(t);
+    });
+  });
+
+  // 主審第 1 輪 P1-2：建立期間離不開這頁；這一次建好卡、對話沒建成時留在這頁
+  // 重試，返回帶到她的對象頁（Eric 選「帶到她的對象頁並提示」）。
+  group('建立期間離不開、建到一半帶到她的對象頁', () {
+    testWidgets('建立期間：返回鍵停用、系統返回擋下；寫完照常換頁', (t) async {
+      final draft = _draft();
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter()..hold = Completer<void>();
+      final router = await _pump(t, draft: draft, repo: repo, writer: writer);
+      await _addOneMessage(t);
+      await _tapCreateAndHold(t);
+      expect(writer.createdFor, hasLength(1));
+
+      expect(t.widget<IconButton>(_backButton).onPressed, isNull);
+      await t.binding.handlePopRoute();
+      await _settle(t);
+      expect(find.byType(NewConversationScreen), findsOneWidget);
+      expect(find.text('home-screen'), findsNothing);
+
+      writer.hold!.complete();
+      await _settle(t);
+      final id = repo.partners.keys.single;
+      expect(find.text('conversation-c1'), findsOneWidget);
+      router.pop();
+      await _settle(t);
+      expect(find.text('partner-$id'), findsOneWidget);
+      router.pop();
+      await _settle(t);
+      expect(find.text('home-screen'), findsOneWidget);
+    });
+
+    testWidgets('建立期間這頁被別的頁蓋住：寫完不換頁，不把別的頁換掉', (t) async {
+      final draft = _draft();
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter()..hold = Completer<void>();
+      final router = await _pump(t, draft: draft, repo: repo, writer: writer);
+      await _addOneMessage(t);
+      await _tapCreateAndHold(t);
+
+      // 例如通知開了別的頁，疊在文字頁上面。
+      unawaited(router.push<void>('/partner/other'));
+      await _settle(t);
+      writer.hold!.complete();
+      await _settle(t);
+
+      expect(find.text('partner-other'), findsOneWidget);
+      expect(find.textContaining('conversation-'), findsNothing);
+      router.pop();
+      await _settle(t);
+      expect(find.byType(NewConversationScreen), findsOneWidget);
+    });
+
+    testWidgets('建好卡、建對話失敗：留在這頁提示、訊息還在；按返回帶到她的對象頁', (t) async {
+      final draft = _draft();
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter()..failuresLeft = 1;
+      final router = await _pump(t, draft: draft, repo: repo, writer: writer);
+      await _addOneMessage(t);
+      await _tapCreate(t);
+
+      final id = repo.partners.keys.single;
+      expect(find.byType(NewConversationScreen), findsOneWidget);
+      expect(find.text('建立對話失敗，請再試一次'), findsOneWidget);
+      expect(find.text('週末要不要去看展？'), findsOneWidget, reason: '訊息還在');
+      expect(draft.completed, isFalse);
+
+      await t.tap(_backButton);
+      await _settle(t);
+      expect(find.text('partner-$id'), findsOneWidget);
+      expect(draft.completed, isTrue, reason: '不再把草稿放回面板');
+      expect(repo.partners.keys, [id], reason: '卡留著，不刪');
+
+      router.pop();
+      await _settle(t);
+      expect(find.text('home-screen'), findsOneWidget);
+    });
+
+    testWidgets('建好卡、建對話失敗之後按系統返回：也帶到她的對象頁', (t) async {
+      final draft = _draft();
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter()..failuresLeft = 1;
+      await _pump(t, draft: draft, repo: repo, writer: writer);
+      await _addOneMessage(t);
+      await _tapCreate(t);
+
+      await t.binding.handlePopRoute();
+      await _settle(t);
+      expect(find.text('partner-${repo.partners.keys.single}'), findsOneWidget);
+      expect(draft.completed, isTrue);
+    });
+
+    testWidgets('建好卡、建對話失敗之後重試：不建第二張卡，照常到分析頁', (t) async {
+      final draft = _draft();
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter()..failuresLeft = 1;
+      final router = await _pump(t, draft: draft, repo: repo, writer: writer);
+      await _addOneMessage(t);
+      await _tapCreate(t);
+      await _tapCreate(t);
+
+      final id = repo.partners.keys.single;
+      expect(repo.writes, 1);
+      expect(writer.createdFor, [id, id]);
+      expect(find.text('conversation-c2'), findsOneWidget);
+      router.pop();
+      await _settle(t);
+      expect(find.text('partner-$id'), findsOneWidget);
+      router.pop();
+      await _settle(t);
+      expect(find.text('home-screen'), findsOneWidget);
+    });
+
+    testWidgets('卡寫進去了卻回報失敗：重試不會變兩張', (t) async {
+      final draft = _draft();
+      final repo = _MemoryPartnerRepo()..failAfterWriteLeft = 1;
+      final writer = _ConversationWriter();
+      await _pump(t, draft: draft, repo: repo, writer: writer);
+      await _addOneMessage(t);
+      await _tapCreate(t);
+
+      expect(find.text('建立對話失敗，請再試一次'), findsOneWidget);
+      expect(repo.partners, hasLength(1));
+      expect(writer.createdFor, isEmpty);
+
+      await _tapCreate(t);
+      final id = repo.partners.keys.single;
+      expect(repo.partners, hasLength(1), reason: '重試沿用同一個 ID');
+      expect(writer.createdFor, [id]);
+      expect(find.text('conversation-c1'), findsOneWidget);
     });
   });
 }

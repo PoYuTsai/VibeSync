@@ -76,6 +76,8 @@ class NewConversationScreen extends ConsumerStatefulWidget {
   /// 落在 首頁 → 她的對象頁 → 分析頁。按返回不建任何東西，草稿留給面板。
   /// 草稿只寫給開始它的帳號：送出前、每一次等待回來之後都核對，換了帳號或登出
   /// 就默默離開這頁（不寫、不提示）。
+  /// 建立期間返回、右滑、系統返回都擋下；這一次建好卡、對話卻沒建成時留在這頁
+  /// 重試（訊息還在），按返回帶到她的對象頁。
   final HomeAnalyzeDraft? homeDraft;
 
   const NewConversationScreen({
@@ -195,6 +197,38 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
     }
   }
 
+  /// 首頁草稿這一次已經建好她的卡、對話還沒建成（建對話失敗）。
+  bool get _homeCardSavedThisFlow {
+    final draft = widget.homeDraft;
+    return draft != null &&
+        !draft.forExistingPartner &&
+        draft.partnerSaved &&
+        !draft.completed;
+  }
+
+  /// 首頁草稿：建立期間、或已經建好卡時，返回要經過 [_onBack]（右滑、系統返回
+  /// 都先擋下）。其他入口照舊。
+  bool get _homeBackIntercepted =>
+      widget.homeDraft != null && (_isLoading || _homeCardSavedThisFlow);
+
+  void _onBack() {
+    final draft = widget.homeDraft;
+    if (draft != null) {
+      // 建立期間不能離開：寫入完成前離開會留下沒人接的資料、或換錯頁。
+      if (_isLoading) return;
+      final partnerId = draft.partnerId;
+      if (_homeCardSavedThisFlow && partnerId != null) {
+        // 這一次已經建好她的卡：帶到她的對象頁（換掉這頁），不留一張看不到的卡。
+        final route = ModalRoute.of(context);
+        if (route == null || !route.isCurrent) return;
+        draft.completed = true;
+        GoRouter.of(context).pushReplacement<void>('/partner/$partnerId');
+        return;
+      }
+    }
+    context.pop();
+  }
+
   /// 首頁草稿換了帳號或登出：不寫、不提示，直接離開這頁（還在最上層才關）。
   void _leaveSilently() {
     if (_leavingSilently || !mounted) return;
@@ -270,6 +304,8 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
     final repository = ref.read(conversationRepositoryProvider);
     final messages = repository.createMessagesFromList(_messages);
+    // 換頁前要確認這頁還在最上層：route 在等待之前先抓好。
+    final route = ModalRoute.of(context);
 
     setState(() => _isLoading = true);
 
@@ -328,6 +364,8 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
 
       if (homeDraft != null && partnerId != null) {
+        // 這頁已經不在最上層（被關掉或被蓋住）：不換頁，免得把首頁或別的頁換掉。
+        if (route == null || !route.isCurrent) return;
         // 首頁進來的：這頁換成她的對象頁，再把分析頁疊上去（同一幀），
         // 返回先回對象頁（Eric 2026-12-21「先回她的對象頁」）。
         homeDraft.completed = true;
@@ -894,6 +932,16 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_homeBackIntercepted,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBack();
+      },
+      child: _buildPage(context),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
     return BrandPageBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -912,7 +960,8 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
           ),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back),
-            onPressed: () => context.pop(),
+            // 首頁草稿建立期間不能離開。
+            onPressed: widget.homeDraft != null && _isLoading ? null : _onBack,
           ),
         ),
         body: CustomScrollView(

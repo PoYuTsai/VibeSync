@@ -4,9 +4,13 @@
 // - 沒有對象直接開新對象表單；已有對象先選人，不自動選第一個。
 // - 暱稱去掉空白是空的 → 兩個輸入方式都停用。
 // - 取消相簿、圖不合格、關閉面板都不建卡；草稿留著。
-// - 建卡失敗重試沿用同一個 ID；建片段失敗重試不再建第二張卡；連點只開一次相簿。
+// - 建卡失敗重試沿用同一個 ID；連點只開一次相簿。
+// - 這一次建好卡、建片段失敗：收面板、帶到她的對象頁並提示（卡留著）；既有對象
+//   建片段失敗留在面板重試。
 // - 成功後堆疊是 首頁 → 她的對象頁 → 分析頁（截圖帶進分析頁）。
 // - 手動輸入開文字頁；返回時同一份草稿放回面板。
+// - 換帳號就默默停下（主審 P1-1）；建立期間關不掉、換頁前確認面板還在最上層
+//   （主審 P1-2）。
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -390,31 +394,49 @@ void main() {
       expect(find.text('conversation-c1 shots=1'), findsOneWidget);
     });
 
-    testWidgets('建片段失敗 → 重試不再建第二張卡', (tester) async {
+    testWidgets('建好卡、建片段失敗：收面板，帶到她的對象頁並提示，卡留著', (tester) async {
       final fakes = _Fakes()..conversations.failuresLeft = 1;
+      final router = await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pumpAndSettle();
+
+      final id = fakes.partners.created.single.id;
+      expect(fakes.partnerRepo.partners.keys, [id], reason: '卡留著，不刪');
+      expect(fakes.conversations.createdFor, [id]);
+      expect(find.text(_sheetTitle), findsNothing);
+      expect(find.text('partner-$id'), findsOneWidget);
+      expect(find.text('建立對話失敗，請再試一次'), findsOneWidget);
+
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
+      expect(find.text(_sheetTitle), findsNothing, reason: '不再把草稿放回面板');
+    });
+
+    testWidgets('卡寫進去了卻回報失敗：面板提示，重試不會變兩張', (tester) async {
+      final fakes = _Fakes()..partners.failuresAfterWriteLeft = 1;
       await _pump(tester, fakes);
       await _openSheet(tester);
       await _typeName(tester, '小晴');
       await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
       await tester.pumpAndSettle();
 
-      expect(find.text('建立對話失敗，請再試一次'), findsOneWidget);
-      expect(fakes.partners.created, hasLength(1));
-      // 卡已建好：暱稱以卡上為準，不能再改。
-      expect(
-        tester
-            .widget<TextField>(find.byKey(HomeAnalyzeSheet.nameFieldKey))
-            .readOnly,
-        isTrue,
-      );
+      expect(find.text('建立對象失敗，請再試一次'), findsOneWidget);
+      expect(fakes.partnerRepo.partners, hasLength(1));
+      expect(fakes.conversations.createdFor, isEmpty);
 
       await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
       await tester.pumpAndSettle();
 
-      expect(fakes.partners.created, hasLength(1));
-      final id = fakes.partners.created.single.id;
-      expect(fakes.conversations.createdFor, [id, id]);
-      expect(find.text('conversation-c2 shots=1'), findsOneWidget);
+      expect(
+        fakes.partnerRepo.partners,
+        hasLength(1),
+        reason: '重試沿用同一個 ID，upsertIfAbsent 不會寫第二張',
+      );
+      expect(fakes.partners.created.map((p) => p.id).toSet(), hasLength(1));
+      expect(find.text('conversation-c1 shots=1'), findsOneWidget);
     });
 
     testWidgets('連點選聊天截圖：相簿只開一次，等待中兩個按鈕都停用', (tester) async {
@@ -569,6 +591,25 @@ void main() {
       router.pop();
       await tester.pumpAndSettle();
       expect(find.text('partner-p2'), findsOneWidget);
+    });
+
+    testWidgets('選既有對象、建片段失敗：留在面板提示，重試成功', (tester) async {
+      final fakes = _Fakes()..conversations.failuresLeft = 1;
+      await _pump(tester, fakes, partners: partners);
+      await _openSheet(tester);
+      await tester.tap(find.byKey(HomeAnalyzeSheet.partnerKey('p1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pumpAndSettle();
+
+      expect(find.text(_sheetTitle), findsOneWidget);
+      expect(find.text('建立對話失敗，請再試一次'), findsOneWidget);
+
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pumpAndSettle();
+      expect(fakes.partners.created, isEmpty);
+      expect(fakes.conversations.createdFor, ['p1', 'p1']);
+      expect(find.text('conversation-c2 shots=1'), findsOneWidget);
     });
 
     testWidgets('選既有對象＋手動輸入：文字頁帶那張卡的 ID', (tester) async {
@@ -733,6 +774,141 @@ void main() {
 
       expectNothingVisible(tester);
       expect(fakes.partners.created, isEmpty);
+    });
+  });
+
+  // 主審第 1 輪 P1-2：建立期間關不掉；換頁前確認面板還在最上層；這一次建好卡
+  // 之後離開文字頁，帶到她的對象頁。
+  group('建立期間關不掉、不換錯頁', () {
+    Future<void> tryEveryWayToClose(WidgetTester tester) async {
+      await tester.tap(find.byKey(HomeAnalyzeSheet.closeKey));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text(_sheetTitle), findsOneWidget, reason: '× 停用');
+
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text(_sheetTitle), findsOneWidget, reason: '點外面關不掉');
+
+      await tester.drag(find.text(_sheetTitle), const Offset(0, 600));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text(_sheetTitle), findsOneWidget, reason: '下滑關不掉');
+
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text(_sheetTitle), findsOneWidget, reason: '系統返回關不掉');
+    }
+
+    testWidgets('建空片段期間：×、點外面、下滑、系統返回都關不掉；寫完照常換頁', (tester) async {
+      final fakes = _Fakes();
+      fakes.conversations.hold = Completer<void>();
+      final router = await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+      expect(fakes.conversations.createdFor, hasLength(1));
+
+      await tryEveryWayToClose(tester);
+
+      fakes.conversations.hold!.complete();
+      await tester.pumpAndSettle();
+      final id = fakes.partners.created.single.id;
+      expect(find.text('conversation-c1 shots=1'), findsOneWidget);
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('partner-$id'), findsOneWidget);
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
+    });
+
+    testWidgets('選既有對象、建立期間：標題的返回也停用，寫完照常換頁', (tester) async {
+      final fakes = _Fakes();
+      fakes.conversations.hold = Completer<void>();
+      await _pump(tester, fakes, partners: [homeTestPartner('p1', '小晴')]);
+      await _openSheet(tester);
+      await tester.tap(find.byKey(HomeAnalyzeSheet.partnerKey('p1')));
+      await tester.pumpAndSettle();
+      final back = find.widgetWithIcon(IconButton, Icons.arrow_back_rounded);
+      expect(tester.widget<IconButton>(back).onPressed, isNotNull);
+
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+      expect(tester.widget<IconButton>(back).onPressed, isNull);
+      await tryEveryWayToClose(tester);
+      expect(find.byKey(HomeAnalyzeSheet.screenshotKey), findsOneWidget);
+
+      fakes.conversations.hold!.complete();
+      await tester.pumpAndSettle();
+      expect(fakes.conversations.createdFor, ['p1']);
+      expect(find.text('conversation-c1 shots=1'), findsOneWidget);
+    });
+
+    testWidgets('相簿開著時也關不掉；取消相簿之後 × 照常能關', (tester) async {
+      final fakes = _Fakes();
+      final picker = _FakePicker()
+        ..hold = Completer<ScreenshotBatchPickResult>();
+      await _pump(tester, fakes, picker: picker);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+
+      await tryEveryWayToClose(tester);
+
+      picker.hold!.complete(const ScreenshotBatchCancelled());
+      await tester.pumpAndSettle();
+      expect(_nameText(tester), '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.closeKey));
+      await tester.pumpAndSettle();
+      expect(find.text(_sheetTitle), findsNothing);
+      expect(fakes.partners.created, isEmpty);
+    });
+
+    testWidgets('寫入期間面板被別的頁蓋住：寫完不換頁，也不多退一頁', (tester) async {
+      final fakes = _Fakes();
+      fakes.conversations.hold = Completer<void>();
+      final router = await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+
+      // 例如通知開了別的頁，疊在面板上面。
+      unawaited(router.push<void>('/settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('settings-screen'), findsOneWidget);
+
+      fakes.conversations.hold!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('settings-screen'), findsOneWidget, reason: '不換掉別的頁');
+      expect(find.textContaining('conversation-'), findsNothing);
+
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.text(_sheetTitle), findsOneWidget, reason: '面板還在，沒被多退');
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
+    });
+
+    testWidgets('這一次建好卡之後才離開文字頁：帶到她的對象頁，不把草稿放回面板', (tester) async {
+      final fakes = _Fakes();
+      final router = await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.manualKey));
+      await tester.pumpAndSettle();
+
+      // 文字頁裡建好了卡、對話沒建成，然後繞過那頁的返回鍵、直接被 pop 掉。
+      final draft = homeShellLastManualExtra! as HomeAnalyzeDraft;
+      draft
+        ..partnerId = 'p-new'
+        ..partnerSaved = true;
+      router.pop();
+      await tester.pumpAndSettle();
+
+      expect(find.text(_sheetTitle), findsNothing);
+      expect(find.text('partner-p-new'), findsOneWidget);
+      expect(draft.completed, isTrue);
     });
   });
 }

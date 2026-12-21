@@ -79,7 +79,8 @@ class HomeAnalyzeDraft {
   /// 卡已經寫進本機（既有對象一開始就是 true）。
   bool partnerSaved = false;
 
-  /// 已經走到分析頁；文字頁返回時用來分辨「完成」還是「放棄」。
+  /// 流程已經交出去（走到分析頁，或建好卡之後帶到她的對象頁）；文字頁返回時
+  /// 用來分辨「交出去了」還是「放棄」，交出去了就不再把草稿放回面板。
   bool completed = false;
 
   String get trimmedName => name.trim();

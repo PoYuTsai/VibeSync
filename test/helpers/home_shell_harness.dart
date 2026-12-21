@@ -107,12 +107,17 @@ Widget homeShellTabs(BuildContext context, int index, HomeCoachPose pose) {
   return Center(child: Text('tab-$index'));
 }
 
+/// 這個 router 最近一次打開文字頁（`/new`）時帶的 extra（首頁草稿）；測試拿來
+/// 模擬文字頁裡發生的事。每建一個 [homeShellRouter] 就清掉。
+Object? homeShellLastManualExtra;
+
 /// 首頁會導去的地方，全部換成看得到位置與參數的 stub。
 GoRouter homeShellRouter({
   required Random random,
   MainShellTabBuilder tabBuilder = homeShellTabs,
 }) {
   Widget stub(String text) => Scaffold(body: Center(child: Text(text)));
+  homeShellLastManualExtra = null;
   return GoRouter(
     initialLocation: '/',
     routes: [
@@ -143,9 +148,12 @@ GoRouter homeShellRouter({
       ),
       GoRoute(
         path: '/new',
-        builder: (_, state) => stub(
-          'manual-screen partner=${state.uri.queryParameters['partnerId']}',
-        ),
+        builder: (_, state) {
+          homeShellLastManualExtra = state.extra;
+          return stub(
+            'manual-screen partner=${state.uri.queryParameters['partnerId']}',
+          );
+        },
       ),
       GoRoute(
         path: '/partner/new',

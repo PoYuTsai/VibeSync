@@ -6,7 +6,10 @@
 //   不自動選第一張、不靠同名合併；選到既有對象就沿用那張卡。
 // - 暱稱是唯一必填；去掉前後空白是空字串時兩個輸入方式都停用。
 // - 「選聊天截圖」選到能用的圖之後才建卡＋建空片段，再把截圖帶進分析頁；取消
-//   相簿、圖不合格、建立失敗都留在面板，草稿不動。
+//   相簿、圖不合格、建卡失敗都留在面板，草稿不動。這一次建好卡、對話卻沒建成：
+//   收面板、帶到她的對象頁並提示（卡留著，不刪）。既有對象建對話失敗留在面板重試。
+// - 選圖與建立期間面板鎖住：×、返回、點外面、下滑、系統返回都關不掉；換頁前確認
+//   面板還在最上層，不會多退一頁或把別的頁換掉。
 // - 「手動輸入」直接開文字頁，草稿跟著帶過去；按「建立對話」才建卡。從文字頁
 //   返回時，同一份草稿放回面板。
 // - 防連點：選圖／建立期間兩個按鈕都停用。失敗重試沿用草稿上的同一個對象 ID。
@@ -68,6 +71,19 @@ Future<void> openHomeAnalyzeEntry(BuildContext context) async {
     await router.push<void>(homeManualEntryLocation(manual), extra: manual);
     if (manual.completed || !context.mounted || !stillOwned(manual)) return;
     await _waitUntilRouteOnTop(context);
+    if (!context.mounted) return;
+    final savedPartnerId = manual.partnerId;
+    if (!manual.forExistingPartner &&
+        manual.partnerSaved &&
+        savedPartnerId != null) {
+      // 這一次已經建好她的卡，卻沒走到分析頁就離開了文字頁。文字頁的返回會自己
+      // 換成對象頁；這裡接住其他繞過那頁返回鍵、直接 pop 掉的離開方式：帶到她的
+      // 對象頁，不把草稿放回面板。（網頁版的瀏覽器返回由 go_router 直接換掉整個
+      // 堆疊，這段等待不會回來。）
+      manual.completed = true;
+      unawaited(router.push<void>('/partner/$savedPartnerId'));
+      return;
+    }
     resume = manual;
   }
 }
@@ -283,6 +299,8 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
     if (!_canSubmit || _closing) return;
     final draft = _draft;
     if (!_claimOwner(draft)) return;
+    // 換頁前要確認面板還在最上層：route 在等待之前先抓好。
+    final route = ModalRoute.of(context);
     final router = GoRouter.of(context);
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -342,9 +360,27 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
           } catch (_) {
             if (!_stillOwnedAfterWait(draft)) return;
             failure = '建立對話失敗，請再試一次';
+            // 這一次建好的卡：帶到她的對象頁並提示，不留一張看不到的卡。
+            if (!draft.forExistingPartner &&
+                draft.partnerSaved &&
+                _isTopRoute(route)) {
+              draft.completed = true;
+              navigated = true;
+              navigator.pop();
+              router.push<void>('/partner/$partnerId');
+              messenger?.showSnackBar(
+                buildBrandFeedbackSnackBar(
+                  title: failure,
+                  icon: Icons.error_outline_rounded,
+                  accentColor: AppColors.error,
+                ),
+              );
+            }
             return;
           }
           if (!_stillOwnedAfterWait(draft)) return;
+          // 面板已經不在最上層（被別的頁蓋住）：不換頁，免得退錯頁或換掉別的頁。
+          if (!_isTopRoute(route)) return;
           draft.completed = true;
           navigated = true;
           // 先收面板，再開目的頁。收起動畫期間按鈕維持停用。
@@ -373,6 +409,10 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
       }
     }
   }
+
+  /// 面板還開著、在最上層（沒被關掉、也沒被別的頁蓋住）。
+  bool _isTopRoute(ModalRoute<Object?>? route) =>
+      mounted && route != null && route.isCurrent;
 
   /// 手動輸入：收面板，由 [openHomeAnalyzeEntry] 帶著草稿開文字頁。
   void _openManualInput() {
@@ -426,6 +466,8 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
       title: title,
       onBack: onBack,
       closeKey: HomeAnalyzeSheet.closeKey,
+      // 選圖、建立期間關不掉：只有流程自己收面板。
+      locked: _busy,
       child: content,
     );
   }
