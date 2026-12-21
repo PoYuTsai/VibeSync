@@ -956,6 +956,75 @@ void main() {
       );
       expect(find.textContaining('chat:'), findsNothing);
     });
+
+    // ── 換帳號（#243）：按 ✈︎ 時畫面上的動態是 user-1 讀的 ──
+
+    for (final (remaining, today) in [(4, 2), (0, 0)]) {
+      testWidgets(
+          '等場次的期間換了帳號（查到還剩 $remaining 場、今天 $today 場）：查完不進聊天、不跳說明，不把上一個帳號的那則帶給新帳號（#243）',
+          (tester) async {
+        final owner = StreamController<String?>()..add('user-1');
+        addTearDown(owner.close);
+        final gate = Completer<PracticeInvokeResponse>();
+        final server = herFeed()..trial = () => gate.future;
+        await tester.pumpWidget(_app(
+          server,
+          owner: owner.stream,
+          tier: SubscriptionTierHelper.free,
+        ));
+        await _settle(tester);
+
+        await tester.tap(dm);
+        await tester.pump();
+        expect(server.trialCalls, 1);
+        // 等的期間換成 user-2、畫面重畫成他讀的動態（私訊引用照樣開著）。
+        owner.add('user-2');
+        await _settle(tester);
+        expect(find.text(herBody), findsOneWidget);
+
+        gate.complete(trial(remaining, today));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('chat:', skipOffstage: false), findsNothing);
+        expect(find.byKey(sheet), findsNothing);
+        expect(find.text(herBody), findsOneWidget, reason: '留在 user-2 讀的動態');
+      });
+    }
+
+    for (final dmQuote in [true, false]) {
+      testWidgets(
+          '✈︎ 按下去之後、畫面重畫之前換了帳號（私訊引用${dmQuote ? '開' : '關'}著）：不查場次、不進聊天；重畫之後新帳號照常進去（#243）',
+          (tester) async {
+        final owner = StreamController<String?>()..add('user-1');
+        addTearDown(owner.close);
+        final server = herFeed(dmQuote: dmQuote)..trial = () => trial(4, 2);
+        await tester.pumpWidget(_app(
+          server,
+          owner: owner.stream,
+          tier: SubscriptionTierHelper.free,
+        ));
+        await _settle(tester);
+
+        final gesture = await tester.startGesture(tester.getCenter(dm));
+        owner.add('user-2');
+        // 只把換帳號的事件送進去、不畫 frame：放開時按到的還是 user-1 那一份上的 ✈︎（同 #242 的測試）。
+        await tester.idle();
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('chat:', skipOffstage: false), findsNothing);
+        expect(find.byKey(sheet), findsNothing);
+        expect(server.trialCalls, 0);
+
+        // 對照：重畫之後畫面上是 user-2 讀的動態，他按的照常進去（引用開著就帶著那則）。
+        await tester.tap(dm);
+        await tester.pumpAndSettle();
+        expect(find.text('chat:$_her'), findsOneWidget);
+        expect(
+          find.text(dmQuote ? 'quote:$herKey' : 'quote:null'),
+          findsOneWidget,
+        );
+        expect(server.trialCalls, dmQuote ? 1 : 0);
+      });
+    }
   });
 
   group('頭像', () {
@@ -3100,6 +3169,7 @@ void main() {
               child: CirclePostTile(
                 post: CirclePost.fromJson(json)!,
                 now: DateTime.now(),
+                owner: 'user-1',
               ),
             ),
           ),
@@ -3274,6 +3344,7 @@ void main() {
                   ago: const Duration(hours: 20),
                 ))!,
                 now: DateTime.now(),
+                owner: 'user-1',
               ),
             ),
           ),

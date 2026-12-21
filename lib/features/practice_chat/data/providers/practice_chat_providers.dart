@@ -3981,6 +3981,23 @@ final practiceCollectionOwnerProvider = StreamProvider<String?>((ref) async* {
       .map((authState) => practiceOwnerId(authState.session?.user.id));
 });
 
+/// 現在登入的帳號（[practiceCollectionOwnerProvider] 的值，[practiceOwnerId] 正規化過）；還沒有值、讀不到都
+/// 當作沒有人登入。
+String? practiceSignedInOwner(WidgetRef ref) {
+  try {
+    return practiceOwnerId(
+      ref.read(practiceCollectionOwnerProvider).valueOrNull,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 生活圈的動作（按讚、回報、靜音、私訊）開始時，畫面上那份資料是 [owner] 讀的：現在登入的還是他才往下做
+/// （#243）。換了帳號、登出、讀不到登入者都不做；同一個帳號重新登入不擋（資料與帳號都是他）。
+bool practiceStillSignedInAs(WidgetRef ref, String? owner) =>
+    owner != null && practiceSignedInOwner(ref) == owner;
+
 /// 一份圖鑑收藏，連同它是哪個帳號讀的（#186 第 7 件）。
 ///
 /// Riverpod 重新讀取（換帳號、同一個帳號的登入狀態更新）或讀取失敗時，會把上一份留著當「舊值」。換了帳號的

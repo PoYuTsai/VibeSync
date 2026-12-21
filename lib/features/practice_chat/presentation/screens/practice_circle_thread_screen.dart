@@ -260,8 +260,8 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     ).placed.contains(key);
   }
 
-  /// 留言或 AI 給你的回覆的「⋯」（PR-8d）。
-  void _openCommentMenu(CircleThreadEntry entry) {
+  /// 留言或 AI 給你的回覆的「⋯」（PR-8d）。[owner] 是這一串是哪個帳號讀的（#243）。
+  void _openCommentMenu(CircleThreadEntry entry, String? owner) {
     final author = entry.author;
     if (author == null) return;
     showCircleModerationMenu(
@@ -272,6 +272,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
         kind: entry.kind == CircleEntryKind.ai
             ? CircleReportTargetKind.reply
             : CircleReportTargetKind.comment,
+        owner: owner,
         targetKey: entry.key,
       ),
     );
@@ -539,6 +540,9 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     final hasAny = shown.placed.isNotEmpty;
     // 相對時間的基準取一次，整屏一致。
     final now = DateTime.now();
+    // 這一串是哪個帳號讀的（[circleThreadViewFor] 只給目前帳號的）：按讚、私訊、「⋯」帶著它，換了帳號就不做
+    // （#243）。
+    final owner = visible.owner;
     return ListView(
       key: PracticeCircleThreadScreen.listKey,
       controller: _scroll,
@@ -549,6 +553,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
         CirclePostTile(
           post: post,
           now: now,
+          owner: owner,
           showPreview: false,
           likeable: likeable,
           onAuthorTap: () => openCircleProfile(context, post.author.id),
@@ -557,6 +562,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
                     context,
                     ref,
                     post.author.id,
+                    owner: owner,
                     post: post,
                     dmQuote: dmQuote,
                   )
@@ -568,6 +574,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
                     CircleModerationSubject(
                       author: post.author,
                       kind: CircleReportTargetKind.post,
+                      owner: owner,
                       targetKey: post.key,
                       topicCode: post.topicCode,
                       topicLabel: post.topicTag,
@@ -582,6 +589,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
           CircleCommentTree(
             comments: shown.comments,
             now: now,
+            owner: owner,
             likeable: likeable,
             postKey: post.key,
             branch: shown.branch,
@@ -590,7 +598,8 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
               onReply: replyable ? _replyTo : null,
               onRetry: replies.retry,
               onDiscard: replies.discard,
-              onMore: reports ? _openCommentMenu : null,
+              onMore:
+                  reports ? (entry) => _openCommentMenu(entry, owner) : null,
             ),
             revealEntryKey: _revealKey,
             revealAnchor: _revealAnchor,

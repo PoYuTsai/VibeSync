@@ -198,10 +198,12 @@ class _PracticeCircleProfileScreenState
     );
     final author = card.author;
     final authorTarget = CircleMuteTarget.author(author.id);
+    // 卡片與內容都是 [owner] 讀的（[circleProfileStateFor]）：私訊、「⋯」、取消靜音帶著它，換了帳號就不做
+    // （#243）。
     final header = _ProfileHeader(
       card: card,
       onDm: circleAuthorShowsDm(author, dmProfileIds)
-          ? () => openCircleDm(context, ref, author.id)
+          ? () => openCircleDm(context, ref, author.id, owner: owner)
           : null,
       onMore: reports
           ? () => showCircleModerationMenu(
@@ -210,6 +212,7 @@ class _PracticeCircleProfileScreenState
                 CircleModerationSubject(
                   author: author,
                   kind: CircleReportTargetKind.account,
+                  owner: owner,
                   serverMuted: serverMuted,
                 ),
               )
@@ -217,7 +220,13 @@ class _PracticeCircleProfileScreenState
       muted: reports && moderation.authorMuted(author.id, server: serverMuted),
       onUnmute: moderation.isPending(authorTarget)
           ? null
-          : () => circleSetMuted(context, ref, authorTarget, muted: false),
+          : () => circleSetMuted(
+                context,
+                ref,
+                authorTarget,
+                muted: false,
+                owner: owner,
+              ),
     );
     final tabs = Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -256,6 +265,7 @@ class _PracticeCircleProfileScreenState
                   CircleModerationSubject(
                     author: post.author,
                     kind: CircleReportTargetKind.post,
+                    owner: owner,
                     targetKey: post.key,
                     topicCode: post.topicCode,
                     topicLabel: post.topicTag,
@@ -343,6 +353,7 @@ class _ProfileList extends ConsumerWidget {
           item = CirclePostTile(
             post: post,
             now: now,
+            owner: state.owner,
             // 個人頁的回應沒有 features：canLike 只在 server 開了按讚時才有，它是 true 就
             // 代表可以按（PR-8a）。回覆分頁的貼文沒有 canLike，留言的讚數照舊只顯示。
             likeable: post.canLike,
@@ -355,6 +366,7 @@ class _ProfileList extends ConsumerWidget {
                       context,
                       ref,
                       post.author.id,
+                      owner: state.owner,
                       post: post,
                       dmQuote: ref
                               .read(practiceCircleActivityUnreadProvider)

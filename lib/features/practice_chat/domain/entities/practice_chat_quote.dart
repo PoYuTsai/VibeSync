@@ -39,6 +39,7 @@ class PracticeChatQuote {
     required this.postedAt,
     this.imageUrl,
     this.imageId,
+    this.owner,
   });
 
   /// 她那則貼文的鍵，也就是請求帶的 `quotedMomentRef`。
@@ -54,6 +55,10 @@ class PracticeChatQuote {
   /// 她的配圖 id（圖鑑照片或情境圖）；生成配圖不合法時的備援，同動態她的貼文。
   final String? imageId;
 
+  /// 按 ✈︎ 的時候畫面上那份動態是哪個帳號讀的（#243）。聊天頁接手時，練習室資料的主人（關卡放行的那一個，
+  /// 就是現在登入的人）不是他就不帶這則、照一般進來。只在 App 裡用，不送給伺服器。
+  final String? owner;
+
   /// 引用列的小圖與貼文預覽的圖：同動態她的貼文（合法的生成配圖 URL → 圖鑑照片或情境圖
   /// → null＝純文字）。
   MomentImageSource? get imageSource {
@@ -63,8 +68,12 @@ class PracticeChatQuote {
   }
 
   /// 只收她的貼文：作者是她、鍵是 `g:` 而且鍵裡的她就是作者。路人、城市帳號的貼文不能
-  /// 私訊（9.3），鍵對不上也一樣，回 null（照舊私訊她、不帶引用）。
-  static PracticeChatQuote? fromCirclePost(CirclePost post) {
+  /// 私訊（9.3），鍵對不上也一樣，回 null（照舊私訊她、不帶引用）。[owner] 是畫面上那份動態是哪個
+  /// 帳號讀的（[PracticeChatQuote.owner]）。
+  static PracticeChatQuote? fromCirclePost(
+    CirclePost post, {
+    required String? owner,
+  }) {
     if (post.author.kind != CircleAuthorKind.her) return null;
     final profileId = herProfileIdOfPostKey(post.key);
     if (profileId == null || profileId != post.author.id) return null;
@@ -76,6 +85,7 @@ class PracticeChatQuote {
       postedAt: post.postedAt,
       imageUrl: post.imageUrl,
       imageId: post.imageId,
+      owner: owner,
     );
   }
 
@@ -87,11 +97,19 @@ class PracticeChatQuote {
       other.body == body &&
       other.postedAt == postedAt &&
       other.imageUrl == imageUrl &&
-      other.imageId == imageId;
+      other.imageId == imageId &&
+      other.owner == owner;
 
   @override
-  int get hashCode =>
-      Object.hash(postKey, profileId, body, postedAt, imageUrl, imageId);
+  int get hashCode => Object.hash(
+        postKey,
+        profileId,
+        body,
+        postedAt,
+        imageUrl,
+        imageId,
+        owner,
+      );
 }
 
 /// 引用列與引用卡的時間：當天照動態的寫法（「剛剛」「N 分鐘前」「N 小時前」），之後一律

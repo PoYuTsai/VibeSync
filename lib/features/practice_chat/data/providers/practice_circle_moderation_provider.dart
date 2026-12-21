@@ -112,13 +112,20 @@ class PracticeCircleModerationNotifier
 
   /// 靜音或取消靜音（靜音的話畫面已經確認過）。回傳要給使用者看的提示；沒有登入、同一個對象
   /// 已經在送，或等的期間換了帳號時回 null。
+  ///
+  /// [owner] 是畫面上這份資料是哪個帳號讀的（「已靜音」頁是那份清單的）：現在登入的不是他（選單、確認窗開著
+  /// 或按下去之後換了帳號）就不送，回 null（#243，同按讚）。
   Future<CircleMuteFeedback?> setMuted(
     CircleMuteTarget target, {
     required bool muted,
+    required String? owner,
   }) async {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的，同按讚）。
-    final owner = state.owner;
-    if (owner == null || state.pending.contains(target)) return null;
+    if (owner == null ||
+        state.owner != owner ||
+        state.pending.contains(target)) {
+      return null;
+    }
     final generation = _generation;
     // ref 一律在 await 之前讀（同按讚）。
     final api = ref.read(practiceChatApiServiceProvider);
@@ -216,13 +223,14 @@ class PracticeCircleModerationNotifier
     }());
   }
 
-  /// 回報一個對象。回傳要給使用者看的提示；沒有登入或等的期間換了帳號時回 null。
+  /// 回報一個對象。回傳要給使用者看的提示；沒有登入或等的期間換了帳號時回 null。[owner] 同
+  /// [setMuted]：現在登入的不是畫面上那份資料的帳號就不送（#243）。
   Future<CircleReportFeedback?> report({
     required String targetKey,
     required CircleReportReason reason,
+    required String? owner,
   }) async {
-    final owner = state.owner;
-    if (owner == null) return null;
+    if (owner == null || state.owner != owner) return null;
     final generation = _generation;
     final api = ref.read(practiceChatApiServiceProvider);
     final timeout = ref.read(circleModerationRequestTimeoutProvider);
@@ -435,12 +443,22 @@ class PracticeCircleMuteListNotifier
   }
 
   /// 取消靜音一筆，成功就從清單拿掉（不重新讀）。回傳要給使用者看的提示；null＝不用提示
-  /// （正在送、換了帳號）。
-  Future<CircleMuteFeedback?> unmute(CircleMuteTarget target) async {
+  /// （正在送、換了帳號）。[owner] 是畫面上那份清單是哪個帳號的：這份清單不是他的（換帳號之後重新載入的
+  /// 期間，Riverpod 留著上一份；或已經換成新帳號的、畫面還沒重畫），或現在登入的不是他，就不送（#243）。
+  Future<CircleMuteFeedback?> unmute(
+    CircleMuteTarget target, {
+    required String? owner,
+  }) async {
     final current = state.valueOrNull;
-    if (current == null || current.unavailable) return null;
+    if (owner == null ||
+        current == null ||
+        current.owner != owner ||
+        current.unavailable) {
+      return null;
+    }
     final moderation = ref.read(practiceCircleModerationProvider.notifier);
-    final feedback = await moderation.setMuted(target, muted: false);
+    final feedback =
+        await moderation.setMuted(target, muted: false, owner: owner);
     if (feedback != CircleMuteFeedback.unmuted) return feedback;
     // 等的期間重新載入過：照最新的那份拿掉。換了帳號就不動（那份是新帳號的）。
     final latest = state.valueOrNull;

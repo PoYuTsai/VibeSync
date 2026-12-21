@@ -2,9 +2,12 @@
 //
 // onboarding 轉換第 12 步：9 頁改 4 頁（選路徑 → 一題判讀 → 目標 → 登入後做什麼）。
 // 這支測整條流程：頁數、換頁、三條路徑的目的地、未登入時寫暫存、每頁的逃生出口
-// （我有帳號／直接開始／略過）、系統返回鍵與漏斗事件。2026-11-03 改版拿掉第 1 頁的
+// （我有帳號／跳過／略過）、系統返回鍵與漏斗事件。2026-11-03 改版拿掉第 1 頁的
 // 「先逛逛」（Bruce 2026-11-02 實作報告 A3）。
 // 用無 redirect 的 stub GoRouter 驗證真實導流落點＋SharedPreferences 寫入。
+// 2026-12 v2.1：頂列拿掉四顆頁數點，改成每頁的標題或題數（第 1 頁左上字標）；第 2 頁
+// 的逃生字改「跳過」；第 4 頁未登入按鈕寫「前往登入」、已登入照舊「繼續」；第 1 頁主標
+// 兩行靠左、Sydney 在右、主卡＋兩條列＋頁尾一句。
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -30,11 +33,19 @@ const _uid = 'test-uid';
 
 late ChatQuizCatalog _catalog;
 
+/// 找一句話：06 資訊列的句子排不進一行時會在逗號後換行，換行不算。
+Finder _sentence(String text) => find.byWidgetPredicate(
+      (widget) => widget is Text && widget.data?.replaceAll('\n', '') == text,
+      description: 'text "$text"（換行不算）',
+    );
+
 ChatQuizQuestion get _question =>
     _catalog.findQuestion(kOnboardingQuizQuestionIds.first)!;
 
-final _quizTitle =
-    OnboardingQuizTeaserPage.titleFor(kOnboardingQuizQuestionIds.length);
+const _quizTitle = OnboardingQuizTeaserPage.title;
+
+/// 第 1 頁的主標（有大圖時斷成兩行、緊湊版一行，都掛同一個 key）。
+final _intentTitle = find.byKey(const ValueKey('onboarding-intent-title'));
 
 Future<Map<String, Object?>> _storedHandoff() async {
   final prefs = await SharedPreferences.getInstance();
@@ -54,36 +65,57 @@ void main() {
   });
 
   group('頁面結構', () {
-    testWidgets('第 1 頁：4 顆頁數點、Sydney 招手、三條路徑、右上我有帳號；沒有先逛逛、上一頁與底部按鈕',
+    testWidgets('第 1 頁：左上字標、主標兩行、Sydney 招手在右、三條路徑、頁尾一句、右上我有帳號；沒有頁數點、上一頁與底部按鈕',
         (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
-      expect(find.text('嗨，我是 Sydney，你的 AI 戀愛教練'), findsOneWidget);
+      expect(find.byKey(const ValueKey('onboarding-wordmark')), findsOneWidget);
+      expect(find.text('VibeSync'), findsOneWidget);
+      expect(find.text('今天想從\n哪裡開始？'), findsOneWidget);
+      expect(
+        tester.widget<Text>(_intentTitle).semanticsLabel,
+        OnboardingIntentPage.title,
+      );
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Text &&
+              widget.semanticsLabel == '我是 Sydney，你的 AI 戀愛教練。',
+        ),
+        findsOneWidget,
+      );
       expect(
         tester
             .widget<OnboardingSydneyHero>(find.byType(OnboardingSydneyHero))
             .pose,
         HomeCoachPose.greeting,
       );
+      // Sydney 在主標右邊。
+      expect(
+        tester.getRect(find.byType(OnboardingSydneyHero)).left,
+        greaterThan(tester.getRect(_intentTitle).right),
+      );
       for (final option in OnboardingIntentPage.options) {
         expect(find.text(option.title), findsOneWidget);
         expect(find.text(option.subtitle), findsOneWidget);
       }
       expect(
+        [for (final option in OnboardingIntentPage.options) option.subtitle],
+        ['從百位 AI 夥伴中抽一位', '找出她哪句話值得接', '從對話裡找個好聊的話題'],
+      );
+      expect(
         find.byKey(const ValueKey('onboarding-intent-practice-collage')),
         findsOneWidget,
       );
+      expect(find.text('先用範例練習，也可以跳過測驗。'), findsOneWidget);
       expect(find.text('先逛逛'), findsNothing);
       expect(find.text(OnboardingScreen.haveAccountLabel), findsOneWidget);
       expect(find.byTooltip('上一頁'), findsNothing);
       expect(find.text(OnboardingScreen.nextLabel), findsNothing);
       expect(find.text(OnboardingScreen.finishLabel), findsNothing);
-      final dots = find.descendant(
-        of: find.byKey(const ValueKey('onboarding-page-dots')),
-        matching: find.byType(AnimatedContainer),
-      );
-      expect(dots, findsNWidgets(OnboardingScreen.pageCount));
+      expect(find.text(OnboardingScreen.loginLabel), findsNothing);
+      expect(find.byKey(const ValueKey('onboarding-page-dots')), findsNothing);
+      expect(find.byKey(const ValueKey('onboarding-top-title')), findsNothing);
     });
 
     testWidgets('第 1 頁：「還沒有對象，想先練」排第一、卡片放大一點（2026-11-23 Eric）', (tester) async {
@@ -106,6 +138,8 @@ void main() {
       expect(practice.bottom, lessThanOrEqualTo(analyze.top));
       expect(analyze.bottom, lessThanOrEqualTo(opener.top));
       expect(practice.height, greaterThan(analyze.height));
+      // 主卡約 120 高。
+      expect(practice.height, greaterThanOrEqualTo(120 - 0.01));
       expect(
         tester
             .getSize(
@@ -138,7 +172,7 @@ void main() {
 
       await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
       await tester.pumpAndSettle();
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(_intentTitle, findsOneWidget);
 
       await chooseIntent(tester, OnboardingIntent.analyze);
       expect(find.text(_quizTitle), findsOneWidget);
@@ -154,7 +188,7 @@ void main() {
       await tester.tap(find.byTooltip('上一頁'));
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(_intentTitle, findsOneWidget);
       expect(
         tester.getSemantics(
           find.byKey(const ValueKey('onboarding-intent-opener')),
@@ -197,10 +231,10 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(_intentTitle, findsOneWidget);
     });
 
-    testWidgets('第 2 頁答完 5 題看結果、第 3 頁按「下一步」換頁；第 4 頁按鈕是「繼續」、右上沒有逃生字',
+    testWidgets('第 2 頁答完 5 題看結果、第 3 頁按「下一步」換頁；第 4 頁未登入按鈕是「前往登入」、右上沒有逃生字',
         (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
@@ -213,20 +247,49 @@ void main() {
       );
 
       await tapLabel(tester, OnboardingScreen.nextLabel);
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.finishLabel), findsNothing);
       expect(find.text(OnboardingScreen.nextLabel), findsNothing);
       expect(find.text(OnboardingScreen.skipQuestionnaireLabel), findsNothing);
       expect(find.text(OnboardingScreen.skipQuizLabel), findsNothing);
       expect(find.text(OnboardingScreen.haveAccountLabel), findsNothing);
     });
 
-    testWidgets('第 2 頁作答前底部是一行提示、沒有灰色停用鍵；答完換成橘色「下一題」', (tester) async {
+    testWidgets('第 2 頁作答前：提示緊接在選項下面、底部只放出處，沒有灰色停用鍵；答完換成橘色「下一題」',
+        (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
 
+      final bottom = find.byKey(const ValueKey('onboarding-bottom-hint'));
+      expect(bottom, findsOneWidget);
       expect(
-          find.byKey(const ValueKey('onboarding-bottom-hint')), findsOneWidget);
-      expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
+        find.descendant(
+          of: bottom,
+          matching: find.byKey(const ValueKey('onboarding-quiz-source')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+            of: bottom, matching: find.text(OnboardingScreen.quizHint)),
+        findsNothing,
+      );
+      expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+      // 提示在捲動區裡、最後一個選項正下方。
+      final lastChoice = tester.getRect(find.byKey(
+        ValueKey('onboarding-quiz-choice-${_question.choices.last.id}'),
+      ));
+      final hint = find.text(OnboardingScreen.quizHint);
+      expect(hint, findsOneWidget);
+      expect(
+        find.descendant(
+            of: find.byType(OnboardingQuizTeaserPage), matching: hint),
+        findsOneWidget,
+      );
+      expect(
+        tester.getRect(hint).top - lastChoice.bottom,
+        moreOrLessEquals(OnboardingQuizTeaserPage.choiceHintGap, epsilon: 0.5),
+      );
       expect(find.byKey(const ValueKey('onboarding-bottom-下一步')), findsNothing);
       expect(find.byKey(const ValueKey('onboarding-bottom-下一題')), findsNothing);
 
@@ -241,7 +304,7 @@ void main() {
       expect(next.onPressed, isNotNull);
     });
 
-    testWidgets('選項掉在畫面下方：提示「往下看選項」；捲到看得到選項換回原本的提示', (tester) async {
+    testWidgets('選項掉在畫面下方：底部出處上面加「往下看選項」；捲到看得到選項就收起、出處不跳', (tester) async {
       await pumpOnboardingApp(
         tester,
         catalog: _catalog,
@@ -249,8 +312,16 @@ void main() {
       );
       await chooseIntent(tester, OnboardingIntent.analyze);
 
-      expect(find.text(OnboardingScreen.quizScrollHint), findsOneWidget);
-      expect(find.text(OnboardingScreen.quizHint), findsNothing);
+      final bottom = find.byKey(const ValueKey('onboarding-bottom-hint'));
+      final source = find.byKey(const ValueKey('onboarding-quiz-source'));
+      expect(
+        find.descendant(
+          of: bottom,
+          matching: find.text(OnboardingScreen.quizScrollHint),
+        ),
+        findsOneWidget,
+      );
+      final sourceBefore = tester.getRect(source);
 
       await tester.drag(
         find.byType(OnboardingQuizTeaserPage),
@@ -258,8 +329,57 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
       expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+      expect(tester.getRect(source), sourceBefore);
+      // 捲到底：選項下面的提示露出來。
+      expect(
+          find.text(OnboardingScreen.quizHint).hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('選項都看得到、只有下面那句提示還在畫面外：不叫人往下看；切到最後一個選項才叫', (tester) async {
+      const width = 375.0;
+      const tall = 1400.0;
+      await pumpOnboardingApp(
+        tester,
+        catalog: _catalog,
+        size: const Size(width, tall),
+      );
+      await chooseIntent(tester, OnboardingIntent.analyze);
+      // 頂列和底部的高度固定：給頁面多高，畫面就要再加上這一段。
+      final first = tester.getRect(find.byType(PageView));
+      final chrome = tall - first.height;
+      Future<void> setPageHeight(double height) async {
+        await tester.binding.setSurfaceSize(Size(width, height + chrome));
+        await tester.pumpAndSettle();
+      }
+
+      // 排成短畫面的收合版（量的時候和切的時候同一種排法），量最後一個選項和提示。
+      await setPageHeight(OnboardingQuizTeaserPage.compactBelowHeight - 1);
+      final lastChoice = find.byKey(
+        ValueKey('onboarding-quiz-choice-${_question.choices.last.id}'),
+      );
+      final hint = find.text(OnboardingScreen.quizHint);
+      final last = tester.getRect(lastChoice).bottom;
+      // 畫面下緣停在最後一個選項和提示中間：選項整個露出、提示整句在畫面外。
+      final cut = last + (tester.getRect(hint).top - last) / 2;
+      expect(
+        cut - first.top,
+        lessThan(OnboardingQuizTeaserPage.compactBelowHeight),
+      );
+
+      await setPageHeight(cut - first.top);
+      final viewport = tester.getRect(find.byType(PageView));
+      expect(viewport.bottom, moreOrLessEquals(cut, epsilon: 0.5));
+      expect(
+        tester.getRect(lastChoice).bottom,
+        moreOrLessEquals(last, epsilon: 0.5),
+      );
+      expect(tester.getRect(hint).top, greaterThan(viewport.bottom));
+      expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+
+      // 再短一點，最後一個選項下緣被切掉：才叫人往下看。
+      await setPageHeight(last - first.top - 8);
+      expect(find.text(OnboardingScreen.quizScrollHint), findsOneWidget);
     });
   });
 
@@ -336,7 +456,7 @@ void main() {
       await tester.pumpAndSettle();
       await tapLabel(tester, OnboardingScreen.nextLabel);
       final before = DateTime.now().toUtc();
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       // 未登入：只回到 '/'（真實 App 會被 redirect 轉去 /login），不 push 目的地。
       expect(find.text(mainShellStubText), findsOneWidget);
@@ -364,7 +484,7 @@ void main() {
       expect(prefs.containsKey('onboarding_pending_goals'), isFalse);
     });
 
-    testWidgets('答到一半按「直接開始」：暫存記答過的題（答了 2 題、答對 1 題）', (tester) async {
+    testWidgets('答到一半按「跳過」：暫存記答過的題（答了 2 題、答對 1 題）', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.practice);
       await tapQuizChoice(tester, _question.correctChoice.id);
@@ -375,7 +495,7 @@ void main() {
         second.choices.firstWhere((c) => !second.isCorrectChoice(c.id)).id,
       );
       await tapLabel(tester, OnboardingScreen.skipQuizLabel);
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       final stored = await _storedHandoff();
       expect(stored['intent'], 'practice');
@@ -385,10 +505,10 @@ void main() {
       expect(stored['quizCorrectCount'], 1);
     });
 
-    testWidgets('一進第 2 頁就「直接開始」：暫存是答了 0 題、答對 0 題', (tester) async {
+    testWidgets('一進第 2 頁就「跳過」：暫存是答了 0 題、答對 0 題', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await goToFinishPage(tester, OnboardingIntent.opener);
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       final stored = await _storedHandoff();
       expect(stored['intent'], 'opener');
@@ -413,12 +533,12 @@ void main() {
       expect(app.funnel.names, isNot(contains('onboarding_intent')));
     });
 
-    testWidgets('「直接開始」：跳過測驗與目標，直接到第 4 頁', (tester) async {
+    testWidgets('「跳過」：跳過測驗與目標，直接到第 4 頁', (tester) async {
       final app = await pumpOnboardingApp(tester, catalog: _catalog);
       await goToFinishPage(tester, OnboardingIntent.analyze);
 
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
+      expect(_sentence(OnboardingFinishPage.goalsLine), findsNothing);
       expect(app.funnel.names, isNot(contains('onboarding_quiz_answer')));
       // 跳頁不滑過第 3 頁：page_view 只記 0、1、3。
       expect(app.funnel.propsOf('onboarding_page_view'), [
@@ -439,10 +559,10 @@ void main() {
       await tester.pumpAndSettle();
 
       await tapLabel(tester, OnboardingScreen.skipQuestionnaireLabel);
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
-      expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
+      expect(_sentence(OnboardingFinishPage.goalsLine), findsNothing);
 
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
       final stored = await _storedHandoff();
       expect(stored['goals'], isEmpty);
     });
@@ -491,7 +611,7 @@ void main() {
           .tap(find.byKey(const ValueKey('onboarding-goal-humorousReply')));
       await tester.pumpAndSettle();
       await tapLabel(tester, OnboardingScreen.nextLabel);
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       expect(app.funnel.propsOf('onboarding_questionnaire_submit'), [
         {'goals_count': 2},
@@ -562,14 +682,31 @@ void main() {
           );
         }
         expect(find.byType(OnboardingSydneyHero), findsOneWidget);
-        // 放大卡的副標：SE（375 寬）排不下就在逗號後換行，不讓「練」單獨掉下去；
-        // iPhone 14 排得下維持一行（PR #123 Codex 主審 P3）。
-        expect(
-          find.text(
-            device == iPhoneSEFrame ? '百位風格各異的女孩，\n抽一位陪你練' : '百位風格各異的女孩，抽一位陪你練',
-          ),
-          findsOneWidget,
+        expectInsidePage(tester, find.byType(OnboardingSydneyHero));
+        expectInsidePage(
+          tester,
+          find.byKey(const ValueKey('onboarding-intent-footer')),
         );
+        // 主標兩行在左欄、Sydney 在右邊，兩者不重疊。
+        expect(find.text('今天想從\n哪裡開始？'), findsOneWidget);
+        expect(
+          tester.getRect(find.byType(OnboardingSydneyHero)).left,
+          greaterThan(tester.getRect(_intentTitle).right),
+        );
+        // 自我介紹在逗號後換行，不斷在詞的中間。
+        expect(find.text('我是 Sydney，\n你的 AI 戀愛教練。'), findsOneWidget);
+        // 每條的標題與副標都排得進一行（真字型量）。
+        for (final option in OnboardingIntentPage.options) {
+          for (final text in [option.title, option.subtitle]) {
+            final height = tester.getSize(find.text(text)).height;
+            final style = tester.widget<Text>(find.text(text)).style!;
+            expect(
+              height,
+              lessThan(style.fontSize! * 2),
+              reason: '$text 不該換行',
+            );
+          }
+        }
         expect(tester.takeException(), isNull);
       });
 
@@ -602,15 +739,21 @@ void main() {
             expect(rects.first.bottom, lessThanOrEqualTo(page.bottom + 0.5),
                 reason: reason);
           }
-          // 還有選項看不到時，底部提示往下看。
+          // 還有選項看不到時，底部出處上面加「往下看選項」；都看得到就不加。
           final hidden = rects.any((rect) => rect.bottom > page.bottom + 0.5);
           expect(
-            find.text(
-              hidden
-                  ? OnboardingScreen.quizScrollHint
-                  : OnboardingScreen.quizHint,
+            find.text(OnboardingScreen.quizScrollHint),
+            hidden ? findsOneWidget : findsNothing,
+            reason: reason,
+          );
+          // 提示緊接在最後一個選項下面。
+          expect(
+            tester.getRect(find.text(OnboardingScreen.quizHint)).top -
+                rects.last.bottom,
+            moreOrLessEquals(
+              OnboardingQuizTeaserPage.choiceHintGap,
+              epsilon: 0.5,
             ),
-            findsOneWidget,
             reason: reason,
           );
 
@@ -649,7 +792,7 @@ void main() {
         OnboardingIntent.practice,
       ]) {
         testWidgets(
-            '${device.name} 第 4 頁 ${intent.wire}（選了 2 個目標）：隱私一行與「繼續」都看得到',
+            '${device.name} 第 4 頁 ${intent.wire}（選了 2 個目標）：隱私一行與「前往登入」都看得到',
             (tester) async {
           if (await pumpOnDevice(tester, device) == null) return;
           await chooseIntent(tester, intent);
@@ -659,7 +802,7 @@ void main() {
           await pickGoal(tester, 'humorousReply');
           await tapLabel(tester, OnboardingScreen.nextLabel);
 
-          expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+          expect(_sentence(OnboardingFinishPage.goalsLine), findsOneWidget);
           expectInsidePage(
             tester,
             find.byKey(const ValueKey('onboarding-privacy-link')),
@@ -668,7 +811,7 @@ void main() {
               tester.view.physicalSize / tester.view.devicePixelRatio;
           expect(
             tester
-                .getRect(find.byKey(const ValueKey('onboarding-bottom-繼續')))
+                .getRect(find.byKey(const ValueKey('onboarding-bottom-前往登入')))
                 .bottom,
             lessThanOrEqualTo(screen.height - device.bottom),
           );
@@ -683,10 +826,12 @@ void main() {
         }
 
         expect(find.byType(OnboardingSydneyHero), findsNothing);
-        expect(find.text('丟對話截圖，\n看她亮什麼燈再出手'), findsOneWidget);
+        expect(find.text('還沒有對象，\n想先練'), findsOneWidget);
         expect(find.text('她回我了，\n不知道怎麼接'), findsOneWidget);
-        expect(find.text('嗨，我是 Sydney，\n你的 AI 戀愛教練'), findsOneWidget);
-        expect(find.text('百位風格各異的女孩，\n抽一位陪你練'), findsOneWidget);
+        expect(find.text('剛配對，\n不知道怎麼開口'), findsOneWidget);
+        expect(find.text('我是 Sydney，\n你的 AI 戀愛教練。'), findsOneWidget);
+        // 緊湊版主標一行就放得下，不硬斷成兩行。
+        expect(find.text(OnboardingIntentPage.title), findsOneWidget);
         // 三張卡（含最後一張）都完整落在換頁區裡，不用捲動（PR #123 Codex 主審 P3）。
         for (final option in OnboardingIntentPage.options) {
           expectInsidePage(
@@ -701,7 +846,7 @@ void main() {
         await tapLabel(tester, OnboardingScreen.nextLabel);
         await pickGoal(tester, 'softInvite');
         await tapLabel(tester, OnboardingScreen.nextLabel);
-        expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+        expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
@@ -726,8 +871,8 @@ void main() {
         find.byKey(const ValueKey('onboarding-mirror-card')), findsOneWidget);
     await tapLabel(tester, OnboardingScreen.nextLabel);
 
-    expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
-    expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+    expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
+    expect(_sentence(OnboardingFinishPage.goalsLine), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

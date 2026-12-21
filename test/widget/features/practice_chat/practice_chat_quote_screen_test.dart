@@ -15,6 +15,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_pendi
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
@@ -183,6 +184,32 @@ class _QuoteApi extends PracticeChatApiService {
   }
 }
 
+/// 練習室資料關卡：已經放行、資料是 [ownerId] 的（#243：聊天頁接手引用時，跟按 ✈︎ 那一刻畫面上的動態是哪個帳號
+/// 讀的比對）。
+class _ReadyGate implements PracticeDataGateHandle {
+  _ReadyGate(String ownerId)
+      : access = PracticeDataAccess(
+          status: PracticeDataStatus.ready,
+          generation: 1,
+          ownerId: ownerId,
+        );
+
+  @override
+  final PracticeDataAccess access;
+
+  @override
+  Stream<PracticeDataAccess> get changes => const Stream.empty();
+
+  @override
+  String? currentUserId() => access.ownerId;
+
+  @override
+  Future<void> retry() async {}
+
+  @override
+  Future<void> waitUntilSettled() async {}
+}
+
 /// 同圖鑑頁：一直看著聊天的 controller，離開聊天也不收掉（帶引用的那則要自己丟）。
 class _CollectionStandIn extends ConsumerWidget {
   const _CollectionStandIn();
@@ -201,12 +228,14 @@ PracticeChatQuote _quoteOf(
   String profileId, {
   int slot = 0,
   String body = '騎車回家一路都是橘色的天空，今天的夕陽好美',
+  String? owner,
 }) =>
     PracticeChatQuote(
       postKey: 'g:$profileId:2026-12-07:$slot',
       profileId: profileId,
       body: body,
       postedAt: DateTime.now().subtract(const Duration(hours: 3)),
+      owner: owner,
     );
 
 /// 伺服器產生的提示（品質版本對得上，畫面才會顯示、才存得成可還原的）。
@@ -307,6 +336,7 @@ void main() {
     bool? Function()? circleDmQuote,
     PracticePendingHintStore? pendingHintStore,
     PracticeAppliedHintStore? appliedHintStore,
+    PracticeDataGateHandle? dataGate,
   }) async {
     controller = PracticeChatController(
       api: api,
@@ -357,6 +387,8 @@ void main() {
       ProviderScope(
         overrides: [
           practiceChatControllerProvider.overrideWith((ref) => controller),
+          if (dataGate != null)
+            practiceDataGateProvider.overrideWithValue(dataGate),
           // 右上「最近練習」列的是同一份場次。
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceGameIntroStoreProvider.overrideWithValue(introStore),
@@ -528,6 +560,52 @@ void main() {
       expect(find.text('資料使用說明'), findsNothing);
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byKey(_bar), findsNothing);
+    });
+  });
+
+  group('按 ✈︎ 之後、接手之前換了帳號（#243）', () {
+    testWidgets('那則是上一個帳號的動態上的（練習室資料現在是 user-2 的）：照一般進來，不帶那則；送出不帶引用',
+        (tester) async {
+      await pumpScreen(
+        tester,
+        quote: _quoteOf(_girlId, owner: 'user-1'),
+        dataGate: _ReadyGate('user-2'),
+      );
+
+      expect(controller.currentState.pendingQuote, isNull);
+      expect(find.byKey(_cta), findsOneWidget);
+      expect(find.byKey(_heroQuote), findsNothing);
+      expect(find.textContaining('你在動態看到她的貼文'), findsNothing);
+      await tapStart(tester);
+      expect(find.byKey(_bar), findsNothing);
+      await send(tester, '嗨');
+      expect(api.sends.single.quotedRef, isNull);
+      expect(api.sends.single.quotedFresh, isFalse);
+    });
+
+    testWidgets('那則是上一個帳號的：同意的時機也照一般進來（按開始不先問）', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await pumpScreen(
+        tester,
+        quote: _quoteOf(_girlId, owner: 'user-1'),
+        dataGate: _ReadyGate('user-2'),
+      );
+
+      await tapStart(tester);
+      expect(find.text('資料使用說明'), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+    });
+
+    testWidgets('對照：練習室資料是同一個帳號的（user-1）：接手那則，送出帶著引用', (tester) async {
+      final quote = _quoteOf(_girlId, owner: 'user-1');
+      await pumpScreen(tester, quote: quote, dataGate: _ReadyGate('user-1'));
+
+      expect(controller.currentState.pendingQuote, quote);
+      expect(find.byKey(_heroQuote), findsOneWidget);
+      await tapStart(tester);
+      expect(find.byKey(_bar), findsOneWidget);
+      await send(tester, '這是在哪裡拍的');
+      expect(api.sends.single.quotedRef, quote.postKey);
     });
   });
 
