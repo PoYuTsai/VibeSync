@@ -211,13 +211,18 @@ class _NoteCapturingHiveStore extends HivePracticeCircleFeedSnapshotStore {
   }
 }
 
-/// 等清除確認，最多 5 秒（真的 Hive 寫檔什麼時候做完不看 event loop 轉幾圈）；逾時交給後面的 expect 報出來。
-Future<void> _cleared(PracticeCircleFeedSnapshotStore store) async {
+/// 等到 [done] 成立，最多 5 秒（真的 Hive 寫檔什麼時候做完不看 event loop 轉幾圈：全套一起跑、機器忙的時候，固定
+/// 輪數的 `pumpEventQueue` 等不到，#247）；逾時交給後面的 expect 報出來。
+Future<void> _until(bool Function() done) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
-  while (store.clearPending && DateTime.now().isBefore(deadline)) {
+  while (!done() && DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }
 }
+
+/// 等清除確認，最多 5 秒（[_until]）。
+Future<void> _cleared(PracticeCircleFeedSnapshotStore store) =>
+    _until(() => !store.clearPending);
 
 /// 真的 Hive，刪快照可以設成「寫檔失敗、原值還原」：真的刪掉（鍵暫時不見），等 [deleteGate]，失敗就把原值寫回去
 /// 再丟錯（手機上留下的就是原本那一份）。
@@ -1000,7 +1005,9 @@ void main() {
       final reopened = HivePracticeCircleFeedSnapshotStore(() => box);
       expect(box.containsKey(_snapshotKey), isTrue, reason: '原本那一份還在檔案裡');
       expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
-      await pumpEventQueue();
+      // 讀到標記排的那一次清除：兩次刪除都真的寫進檔案才確認，確認之前寫不進新的一份（#247）。
+      await _cleared(reopened);
+      expect(reopened.clearPending, isFalse, reason: '重開之後讀到標記排的那一次清除，確認清掉了');
       expect(box.containsKey(_snapshotKey), isFalse);
       expect(box.containsKey(_pendingKey), isFalse);
       await reopened.write(_snapshot());
@@ -1014,7 +1021,8 @@ void main() {
         ..deleteGate = Completer<void>()
         ..failDeletes = 1;
       final late = practiceCircleFeedSnapshotQuietly(store.clear);
-      await pumpEventQueue();
+      // 先記待清除標記（真的寫檔）才刪快照；刪除停在 deleteGate，還沒做完（#247）。
+      await _until(() => !box.containsKey(_snapshotKey));
       expect(box.keys, isNot(contains(_snapshotKey)), reason: '鍵暫時不見');
 
       final release = store.hold();
