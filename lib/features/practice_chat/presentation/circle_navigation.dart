@@ -101,15 +101,21 @@ bool _circleDmOpening = false;
 /// （伺服器才是真的擋）。個人頁頁首的「私訊她」沒有貼文、引用關著時的 ✈︎，都照舊直接進去。等場次
 /// 的時候收到私訊引用關了（共用的那一份不再是開著），也照舊直接進去，不跳說明、不帶那則（#173
 /// 主審第 1 輪 P2）。
+///
+/// [owner] 是畫面上那份資料是哪個帳號讀的（#243）：按下去之後、畫面重畫之前，或等場次的期間換了帳號
+/// （她與那則貼文是上一個帳號的），就不進聊天、不跳說明。引用記著它，聊天頁接手時再核對一次。
 Future<void> openCircleDm(
   BuildContext context,
   WidgetRef ref,
   String profileId, {
+  required String? owner,
   CirclePost? post,
   bool dmQuote = false,
 }) async {
-  final candidate =
-      dmQuote && post != null ? PracticeChatQuote.fromCirclePost(post) : null;
+  if (!practiceStillSignedInAs(ref, owner)) return;
+  final candidate = dmQuote && post != null
+      ? PracticeChatQuote.fromCirclePost(post, owner: owner)
+      : null;
   var quote = candidate?.profileId == profileId ? candidate : null;
   if (quote != null) {
     if (_circleDmOpening) return;
@@ -125,6 +131,8 @@ Future<void> openCircleDm(
     if (!context.mounted) return;
     // 等場次的時候他可能已經離開這一頁（例如點了別的地方）：不替他跳頁。
     if (ModalRoute.of(context)?.isCurrent == false) return;
+    // 等場次的時候換了帳號：不替新帳號跳說明、也不進聊天（#243）。
+    if (!practiceStillSignedInAs(ref, owner)) return;
     if (!_circleDmQuoteOn(ref)) {
       // 等的時候收到私訊引用關了（例如翻到的下一頁說的）：照一般進去（#173 主審第 1 輪 P2）。
       quote = null;

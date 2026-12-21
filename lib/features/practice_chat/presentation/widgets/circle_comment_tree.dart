@@ -326,6 +326,7 @@ class CircleCommentTree extends StatefulWidget {
     required this.comments,
     required this.now,
     required this.onAuthorTap,
+    required this.owner,
     this.likeable = false,
     this.postKey,
     this.branch = const <CircleBranchNode>[],
@@ -338,6 +339,9 @@ class CircleCommentTree extends StatefulWidget {
   final List<CircleComment> comments;
   final DateTime now;
   final void Function(CircleAuthor author) onAuthorTap;
+
+  /// 這一串是哪個帳號讀的（畫面那一份的 owner）：按讚送出前核對（#243）。
+  final String? owner;
 
   /// 留言可以按讚：呼叫端在 server 開了按讚、這則貼文也收按讚時才傳 true。
   final bool likeable;
@@ -385,6 +389,7 @@ class _CircleCommentTreeState extends State<CircleCommentTree> {
       row: row,
       now: widget.now,
       onAuthorTap: widget.onAuthorTap,
+      owner: widget.owner,
       likeable: widget.likeable,
       postKey: widget.postKey,
       actions: widget.actions,
@@ -506,6 +511,7 @@ class _CommentNode extends StatelessWidget {
     required this.row,
     required this.now,
     required this.onAuthorTap,
+    required this.owner,
     required this.likeable,
     required this.postKey,
     required this.actions,
@@ -514,6 +520,7 @@ class _CommentNode extends StatelessWidget {
   final CircleCommentRow row;
   final DateTime now;
   final void Function(CircleAuthor author) onAuthorTap;
+  final String? owner;
   final bool likeable;
   final String? postKey;
   final CircleCommentActions actions;
@@ -561,6 +568,7 @@ class _CommentNode extends StatelessWidget {
                   kind: kind,
                   serverLiked: entry.likedByMe,
                   readAt: entry.likesReadAt,
+                  owner: owner,
                   postKey: kind == CircleLikeTargetKind.reply ? postKey : null,
                 ),
           ),
@@ -686,6 +694,7 @@ class _CommentNode extends StatelessWidget {
                 _ActionRow(
                   entry: entry,
                   likeAction: likeAction,
+                  owner: owner,
                   postKey: postKey,
                   onReply: replyAction,
                   color: secondary,
@@ -774,6 +783,7 @@ class _ActionRow extends StatelessWidget {
   const _ActionRow({
     required this.entry,
     required this.likeAction,
+    required this.owner,
     required this.postKey,
     required this.onReply,
     required this.color,
@@ -786,6 +796,7 @@ class _ActionRow extends StatelessWidget {
     CircleLikeTargetKind kind,
     VoidCallback toggle,
   })? likeAction;
+  final String? owner;
   final String? postKey;
   final VoidCallback? onReply;
   final Color color;
@@ -828,6 +839,7 @@ class _ActionRow extends StatelessWidget {
           serverLiked: entry.likedByMe,
           serverLikes: entry.likes,
           readAt: entry.likesReadAt,
+          owner: owner,
           postKey: action.kind == CircleLikeTargetKind.reply ? postKey : null,
           iconSize: 14,
           verticalPadding: 4,

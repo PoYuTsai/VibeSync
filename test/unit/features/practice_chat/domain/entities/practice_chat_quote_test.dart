@@ -53,45 +53,71 @@ void main() {
 
   group('PracticeChatQuote.fromCirclePost', () {
     test('keeps her post with its body, time and image', () {
-      final quote = PracticeChatQuote.fromCirclePost(_post())!;
+      final quote = PracticeChatQuote.fromCirclePost(_post(), owner: 'user-1')!;
       expect(quote.postKey, 'g:practice_girl_007:2026-12-07:1');
       expect(quote.profileId, 'practice_girl_007');
       expect(quote.body, '下班路上看到超大的月亮');
       expect(quote.postedAt, DateTime.utc(2026, 12, 7, 11, 30));
       expect(quote.imageUrl, 'https://example.test/moon.jpg');
       expect(quote.imageId, 'moment_coffee_cup');
+      // 按 ✈︎ 時畫面上那份動態是哪個帳號讀的：聊天頁接手前比對（#243）。
+      expect(quote.owner, 'user-1');
+    });
+
+    test('the account that read the feed takes part in equality (#243)', () {
+      final mine = PracticeChatQuote.fromCirclePost(_post(), owner: 'user-1')!;
+      expect(
+        mine,
+        PracticeChatQuote.fromCirclePost(_post(), owner: 'user-1'),
+      );
+      expect(
+        mine.hashCode,
+        PracticeChatQuote.fromCirclePost(_post(), owner: 'user-1')!.hashCode,
+      );
+      expect(
+        mine == PracticeChatQuote.fromCirclePost(_post(), owner: 'user-2'),
+        isFalse,
+      );
     });
 
     test('drops passersby, city accounts and mismatched authors', () {
       expect(
-        PracticeChatQuote.fromCirclePost(_post(
-          key: 'c:pb_001:2026-12-07:0',
-          kind: CircleAuthorKind.passerby,
-          authorId: 'pb_001',
-        )),
+        PracticeChatQuote.fromCirclePost(
+            _post(
+              key: 'c:pb_001:2026-12-07:0',
+              kind: CircleAuthorKind.passerby,
+              authorId: 'pb_001',
+            ),
+            owner: 'user-1'),
         isNull,
       );
       expect(
-        PracticeChatQuote.fromCirclePost(_post(
-          key: 'c:city_taipei:2026-12-07:0',
-          kind: CircleAuthorKind.city,
-          authorId: 'city_taipei',
-        )),
+        PracticeChatQuote.fromCirclePost(
+            _post(
+              key: 'c:city_taipei:2026-12-07:0',
+              kind: CircleAuthorKind.city,
+              authorId: 'city_taipei',
+            ),
+            owner: 'user-1'),
         isNull,
       );
       // 鍵裡的她不是作者。
       expect(
-        PracticeChatQuote.fromCirclePost(_post(authorId: 'practice_girl_008')),
+        PracticeChatQuote.fromCirclePost(_post(authorId: 'practice_girl_008'),
+            owner: 'user-1'),
         isNull,
       );
       // 作者標成路人、鍵卻是她的。
       expect(
         PracticeChatQuote.fromCirclePost(
           _post(kind: CircleAuthorKind.passerby),
+          owner: 'user-1',
         ),
         isNull,
       );
-      expect(PracticeChatQuote.fromCirclePost(_post(body: '  ')), isNull);
+      expect(
+          PracticeChatQuote.fromCirclePost(_post(body: '  '), owner: 'user-1'),
+          isNull);
     });
   });
 
@@ -102,6 +128,7 @@ void main() {
     PracticeChatQuote quoteOf({String? imageUrl, String? imageId}) =>
         PracticeChatQuote.fromCirclePost(
           _post(imageUrl: imageUrl, imageId: imageId),
+          owner: 'user-1',
         )!;
 
     test('same order as her feed post: valid URL, then catalog id, then none',

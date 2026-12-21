@@ -65,7 +65,8 @@ class PracticeCircleMutedScreen extends ConsumerWidget {
           isPending: (target) =>
               moderation.owner == owner && moderation.isPending(target),
           onRetry: notifier.refresh,
-          onUnmute: (target) => _unmute(context, ref, target),
+          // 畫面上的清單是 [owner] 的（[circleMuteListStateFor]）：換了帳號就不送（#243）。
+          onUnmute: (target) => _unmute(context, ref, target, owner),
         ),
       ),
     );
@@ -76,11 +77,12 @@ class PracticeCircleMutedScreen extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     CircleMuteTarget target,
+    String? owner,
   ) async {
     // 等的期間這一列可能被拿掉、頁面也可能關掉：在等之前拿好。
     final messenger = ScaffoldMessenger.maybeOf(context);
     final notifier = ref.read(practiceCircleMuteListProvider.notifier);
-    final feedback = await notifier.unmute(target);
+    final feedback = await notifier.unmute(target, owner: owner);
     if (feedback == null || messenger == null) return;
     messenger
       ..hideCurrentSnackBar()

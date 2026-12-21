@@ -449,10 +449,12 @@ class _PracticeCircleFeedScreenState
                                   openCircleThread(context, post.key),
                               onOpenAuthor: (author) =>
                                   openCircleProfile(context, author.id),
+                              // 畫面上的貼文都是 [owner] 讀的（[circleFeedStateFor]）：動作帶著它，換了帳號就不做（#243）。
                               onDm: (post) => openCircleDm(
                                 context,
                                 ref,
                                 post.author.id,
+                                owner: owner,
                                 post: post,
                                 dmQuote: dmQuote,
                               ),
@@ -464,6 +466,7 @@ class _PracticeCircleFeedScreenState
                                         CircleModerationSubject(
                                           author: post.author,
                                           kind: CircleReportTargetKind.post,
+                                          owner: owner,
                                           targetKey: post.key,
                                           topicCode: post.topicCode,
                                           topicLabel: post.topicTag,
@@ -905,6 +908,7 @@ class _CircleFeedBody extends StatelessWidget {
         return CirclePostTile(
           post: post,
           now: now,
+          owner: state.owner,
           likeable: state.features.likes && post.canLike,
           onTap: () => onOpenPost(post),
           onAuthorTap: () => onOpenAuthor(post.author),
