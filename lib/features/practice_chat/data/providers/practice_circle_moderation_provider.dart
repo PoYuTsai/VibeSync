@@ -158,7 +158,19 @@ class PracticeCircleModerationNotifier
       _holdSnapshotsUntilSettled(request, owner, snapshots);
     }
     // 等的期間換了帳號：這個結果不屬於現在的帳號。
-    if (!sameOwner || generation != _generation) return null;
+    if (!sameOwner) return null;
+    // 等的期間登出又登入同一個帳號：這一層已經重來（[build]），結果不放進來。新登入記在記憶體裡的第一頁可能是靜音
+    // 之前讀的，這一層又不會拿掉她，再進來就先畫出她（#242 主審第 1 輪開開關之前第 4 項，Bruce 2026-12-21 選定
+    // 「登出又登入過才清記憶體」）：結果跟手機快照一樣要清（[_clearsSnapshot]：成功，或不知道成功了沒有），就把現在
+    // 這次登入的記憶體整份清掉，再進來等新的一頁。記憶體在這裡才讀：送出前讀到的是上一次登入的那一份，登入時就換掉了
+    // （這個 notifier 不會被丟掉，等完再讀 ref 也可以，同上面讀 state）。同一次登入裡靜音照舊，這一層馬上拿掉她，
+    // 記憶體不清。
+    if (generation != _generation) {
+      if (_clearsSnapshot(result, muted: muted)) {
+        ref.read(practiceCircleFeedMemoryProvider).clear();
+      }
+      return null;
+    }
     final pending = {...state.pending}..remove(target);
     if (result.status == CircleMuteStatus.ok) {
       state = CircleModerationState(

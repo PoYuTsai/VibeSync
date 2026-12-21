@@ -1661,6 +1661,140 @@ void main() {
     });
   });
 
+  group(
+      '靜音的結果晚回來、等的期間登出又登入同一個帳號：新登入記在記憶體裡的清單（#242 主審第 1 輪開開關之前第 4 項，Bruce 2026-12-21 選定「登出又登入過才清記憶體」）',
+      () {
+    const CircleFeedQuery following =
+        (tab: CircleFeedTab.following, topic: null);
+    void mutedOk(Completer<PracticeInvokeResponse> reply) =>
+        reply.complete(_ok({'muted': true, 'changed': true, 'capped': false}));
+
+    for (final (name, during, muted, settle, cleared) in <(
+      String,
+      String,
+      bool,
+      void Function(Completer<PracticeInvokeResponse>),
+      bool,
+    )>[
+      ('靜音成功', '登出又登入', true, mutedOk, true),
+      (
+        'server 出錯（不知道成功了沒有）',
+        '登出又登入',
+        true,
+        (reply) => reply.complete(_error(500, 'practice_circle_failed')),
+        true,
+      ),
+      (
+        '連不上（不知道成功了沒有）',
+        '登出又登入',
+        true,
+        (reply) => reply.completeError(StateError('offline')),
+        true,
+      ),
+      (
+        'server 說沒有靜音',
+        '登出又登入',
+        true,
+        (reply) => reply
+            .complete(_ok({'muted': false, 'changed': false, 'capped': false})),
+        false,
+      ),
+      (
+        '滿了',
+        '登出又登入',
+        true,
+        (reply) => reply
+            .complete(_ok({'muted': false, 'changed': false, 'capped': true})),
+        false,
+      ),
+      (
+        '不准',
+        '登出又登入',
+        true,
+        (reply) => reply.complete(_error(403, 'AGE_GATE_REQUIRED')),
+        false,
+      ),
+      (
+        '取消靜音',
+        '登出又登入',
+        false,
+        (reply) => reply
+            .complete(_ok({'muted': false, 'changed': true, 'capped': false})),
+        false,
+      ),
+      ('靜音成功', '換成另一個帳號', true, mutedOk, false),
+      ('靜音成功', '沒有登出（同一次登入）', true, mutedOk, false),
+    ]) {
+      test(
+          '$during，$name：${cleared ? '現在這次登入記在記憶體裡的清單整份清掉，再進來等新的一頁、不先畫她' : '記憶體不清'}',
+          () async {
+        final gate = _Gate();
+        final server = _Server(
+          mute: gate.call,
+          // 新登入讀到的追蹤中：有米米（靜音記好之前讀的），server 開著 feedCache。
+          feed: (_) => _ok({
+            ..._feedPage(),
+            'features': {..._features(), 'feedCache': true},
+          }),
+        );
+        final accounts = _Accounts(server);
+        addTearDown(accounts.close);
+        final c = _container(server, owner: accounts.stream);
+        final notifier = await _moderation(c);
+        final before = c.read(practiceCircleFeedMemoryProvider);
+        final mute =
+            notifier.setMuted(_mimiTarget, muted: muted, owner: 'user-1');
+        await pumpEventQueue();
+        expect(server.actionCalls('mute'), hasLength(1));
+        switch (during) {
+          case '登出又登入':
+            accounts.signIn(null);
+            await pumpEventQueue();
+            accounts.signIn('user-1');
+          case '換成另一個帳號':
+            accounts.signIn('user-2');
+        }
+        await pumpEventQueue();
+        final memory = c.read(practiceCircleFeedMemoryProvider);
+        expect(identical(memory, before), during == '沒有登出（同一次登入）',
+            reason: '登入換過，記憶體就是新的一份');
+
+        // 現在這次登入看過追蹤中（記下有米米的第一頁），離開。
+        final watching =
+            c.listen(practiceCircleFeedProvider(following), (_, __) {});
+        await c.read(practiceCircleFeedProvider(following).future);
+        await pumpEventQueue();
+        watching.close();
+        await pumpEventQueue();
+        expect(c.exists(practiceCircleFeedProvider(following)), isFalse);
+
+        settle(gate.pending.single);
+        await mute;
+        await pumpEventQueue();
+        expect(identical(c.read(practiceCircleFeedMemoryProvider), memory),
+            isTrue);
+        expect(memory.generation, cleared ? 1 : 0, reason: '清了幾次');
+        if (during == '沒有登出（同一次登入）') {
+          expect(_state(c).authorMuted('pb_002'), isTrue,
+              reason: '同一次登入：這一層馬上拿掉她（同 main）');
+        } else {
+          expect(_state(c).overrides, isEmpty, reason: '不是送出時那一次登入：這一層照舊不改');
+        }
+
+        // 再進來追蹤中。
+        c.listen(practiceCircleFeedProvider(following), (_, __) {});
+        final shown = c.read(practiceCircleFeedProvider(following));
+        if (cleared) {
+          expect(shown.isLoading, isTrue, reason: '等新的一頁（畫面是骨架）');
+          expect(shown.hasValue, isFalse, reason: '不先畫記著她的那一份');
+        } else {
+          expect(shown.valueOrNull?.snapshotFromMemory, isTrue,
+              reason: '記憶體那一份照舊先畫');
+        }
+      });
+    }
+  });
+
   group('靜音之後就地拿掉', () {
     final mimi = _authorOf(_mimi());
 

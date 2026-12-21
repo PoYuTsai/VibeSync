@@ -47,12 +47,18 @@ const CircleFeedQuery _forYouAll = (tab: CircleFeedTab.forYou, topic: null);
 
 /// 可以顯示的內容：只有目前登入者載的才算（#138 主審第 1 輪 P1）。換帳號重抓中、或重抓
 /// 失敗時，Riverpod 會留著前一個帳號的值；那些一律不顯示，畫面當成還在載入。
+///
+/// 先畫的那一份（記憶體、首頁的手機快照）過期了也不顯示（[CircleFeedState.cacheExpired]，#242 主審第 1 輪開開關之前
+/// 第 2 項）：同一個帳號很快地登出又登入，Riverpod 重新載入時留著登入之前畫的那一份，帳號字串一樣也不畫；清過練習室
+/// 資料之後，已經畫出來的也馬上拿掉。改畫骨架或錯誤提示，等新的一頁。一般讀到的內容照舊（同 `main`）。
 CircleFeedState? circleFeedStateFor(
   AsyncValue<CircleFeedState> feed,
   String? owner,
 ) {
   final state = feed.valueOrNull;
-  return state != null && state.owner == owner ? state : null;
+  return state != null && state.owner == owner && !state.cacheExpired
+      ? state
+      : null;
 }
 
 class PracticeCircleFeedScreen extends ConsumerStatefulWidget {
@@ -270,6 +276,9 @@ class _PracticeCircleFeedScreenState
     final owner = practiceOwnerId(ref.watch(
       practiceCollectionOwnerProvider.select((value) => value.valueOrNull),
     ));
+    // 練習室資料關卡一變（登出、登入、換帳號、整理資料）就重畫：先畫的那一份記著畫的時候的關卡，過期了就不畫
+    // （[circleFeedStateFor]，#242 主審第 1 輪開開關之前第 2 項）。只是重畫，不會重讀任何清單。
+    ref.watch(practiceDataAccessProvider);
     late AsyncValue<CircleFeedState> feed;
     var unavailable = false;
     // 這次進來載好的任一個查詢（目前帳號的）的 features：目前分頁還在第一次載入時，活動

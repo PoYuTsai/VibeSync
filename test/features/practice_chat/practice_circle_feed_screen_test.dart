@@ -33,6 +33,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_circl
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
@@ -287,6 +288,7 @@ Widget _app(
   String? tier,
   List<PracticeSession>? sessions,
   PracticeCircleFeedSnapshotStore? snapshots,
+  List<Override> overrides = const [],
 }) {
   final router = GoRouter(
     routes: [
@@ -356,6 +358,7 @@ Widget _app(
       // 首頁的手機快照（載入優化 PR-10b）：有給才換成記憶體版；沒給時照產品程式碼（測試裡沒開盒子，讀不到）。
       if (snapshots != null)
         practiceCircleFeedSnapshotStoreProvider.overrideWithValue(snapshots),
+      ...overrides,
     ],
     child: MaterialApp.router(routerConfig: router),
   );
@@ -371,6 +374,37 @@ class _OwnerReadyHost extends ConsumerWidget {
         ? const PracticeCircleFeedScreen()
         : const SizedBox.shrink();
   }
+}
+
+/// 練習室資料關卡：狀態由測試改，改了就發出去（畫面聽 [practiceDataAccessProvider]，#242 主審第 1 輪開開關之前
+/// 第 2 項）。
+class _SwitchableDataGate implements PracticeDataGateHandle {
+  _SwitchableDataGate(this._access);
+
+  PracticeDataAccess _access;
+  final _changes = StreamController<PracticeDataAccess>.broadcast();
+
+  @override
+  PracticeDataAccess get access => _access;
+
+  set access(PracticeDataAccess next) {
+    _access = next;
+    _changes.add(next);
+  }
+
+  @override
+  Stream<PracticeDataAccess> get changes => _changes.stream;
+
+  @override
+  String? currentUserId() => _access.ownerId;
+
+  @override
+  Future<void> retry() async {}
+
+  @override
+  Future<void> waitUntilSettled() async {}
+
+  Future<void> close() => _changes.close();
 }
 
 /// 讓假 server 的回應（microtask）跑完並畫出來。列表底部的轉圈會讓 pumpAndSettle
@@ -2530,9 +2564,9 @@ void main() {
 
     /// 打開動態、看過追蹤中（第一次的正式開啟讀完），離開，再回來並點追蹤中（停在剛畫好的那一刻）。
     Future<void> visitLeaveReturn(WidgetTester tester, _FakeServer server,
-        {Stream<String?>? owner}) async {
-      await tester.pumpWidget(
-          _app(server, home: const _EnterLeaveHost(), owner: owner));
+        {Stream<String?>? owner, List<Override> overrides = const []}) async {
+      await tester.pumpWidget(_app(server,
+          home: const _EnterLeaveHost(), owner: owner, overrides: overrides));
       await _settle(tester);
       await tester.tap(find.text('追蹤中'));
       await _settle(tester);
@@ -2738,6 +2772,101 @@ void main() {
       await tester.tap(find.byKey(like));
       await _settle(tester);
       expect(likeCalls(fake), 1, reason: '換成新的一頁之後照常能按');
+    });
+
+    // ── 先畫的那一份過期了就不畫（#242 主審第 1 輪開開關之前第 2 項，Bruce 2026-12-21 選定只修先畫的那一份）────────
+    const ready1 = PracticeDataAccess(
+      status: PracticeDataStatus.ready,
+      ownerId: 'user-1',
+      generation: 1,
+    );
+
+    testWidgets('同一個帳號很快地登出又登入：新登入的第一頁回來之前畫骨架，不沿用登入之前畫的那一份', (tester) async {
+      final owner = StreamController<String?>()..add('user-1');
+      addTearDown(owner.close);
+      final gate = _SwitchableDataGate(ready1);
+      addTearDown(gate.close);
+      final relogin = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh([post(keyA, '追蹤中上次的')])),
+        Completer<PracticeInvokeResponse>().future,
+        relogin.future,
+      ]);
+      await visitLeaveReturn(tester, fake, owner: owner.stream, overrides: [
+        practiceDataGateProvider.overrideWithValue(gate),
+      ]);
+      expect(find.text('追蹤中上次的'), findsOneWidget);
+
+      // 登出：資料關卡先整理（換世代）；馬上又登入同一個帳號，關卡整理完放行。
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.syncing,
+        generation: 2,
+      );
+      owner
+        ..add(null)
+        ..add('user-1');
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.ready,
+        ownerId: 'user-1',
+        generation: 3,
+      );
+      await _settle(tester);
+      expect(followingCalls(fake), 3, reason: '新登入照樣送正式開啟');
+      expect(find.text('追蹤中上次的'), findsNothing, reason: '登入之前畫的那一份過期了');
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsNothing);
+
+      relogin.complete(_ok(fresh([post(keyN, '新登入讀到的')])));
+      await _settle(tester);
+      expect(find.text('新登入讀到的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing);
+      await timeOutPending(tester);
+    });
+
+    testWidgets('資料關卡換過狀態（例如清過練習室資料）：已經畫出來的那一份馬上不畫；新的一頁回來整頁換，不出「有新動態」',
+        (tester) async {
+      final gate = _SwitchableDataGate(ready1);
+      addTearDown(gate.close);
+      final again = Completer<PracticeInvokeResponse>();
+      final old = posts('追蹤中上次的');
+      final fake = server([_ok(fresh(old)), again.future]);
+      await visitLeaveReturn(tester, fake, overrides: [
+        practiceDataGateProvider.overrideWithValue(gate),
+      ]);
+      expect(find.text('追蹤中上次的第 0 則'), findsOneWidget);
+      await tester.drag(followingList(), const Offset(0, -300));
+      await tester.pump();
+
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.syncing,
+        generation: 2,
+      );
+      await _settle(tester);
+      expect(find.text('追蹤中上次的第 0 則'), findsNothing, reason: '馬上不畫');
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget);
+
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.ready,
+        ownerId: 'user-1',
+        generation: 3,
+      );
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget,
+          reason: '關卡又放行了，過期的那一份照樣不畫');
+
+      again.complete(_ok(fresh([
+        post(keyN, '追蹤中新的'),
+        for (final json in old.take(7)) json,
+      ])));
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing);
+      expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
+      // 清單照 main 留著捲過的位置（同換帳號之後重讀），回到最上面看第一則。
+      tester.state<ScrollableState>(followingList()).position.jumpTo(0);
+      await tester.pump();
+      expect(find.text('追蹤中新的'), findsOneWidget, reason: '整頁換成新的一頁');
+      expect(followingCalls(fake), 2, reason: '只是重畫，沒有多讀');
     });
   });
 
