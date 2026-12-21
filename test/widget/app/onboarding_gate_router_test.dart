@@ -10,7 +10,9 @@
 //
 // onboarding 轉換第 12 步另加一組：/onboarding 掛真的 4 頁版 OnboardingScreen，
 // redirect 照 App 一樣即時讀 OnboardingService.isCompletedSync，驗「我有帳號」
-// 「繼續」兩個出口都落在登入頁、不會被拉回 onboarding（2026-11-03 拿掉「先逛逛」）。
+// 「前往登入」兩個出口都落在登入頁、不會被拉回 onboarding（2026-11-03 拿掉「先逛逛」）。
+// v2.1：第 1 頁主標排成兩行（titleLines）；未登入時最後一頁的按鈕是「前往登入」（loginLabel），
+// 已登入照舊「繼續」（finishLabel）。
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -203,26 +205,26 @@ void main() {
 
     testWidgets('第一次開被帶進 onboarding；「我有帳號」落在登入頁，不會被拉回來', (t) async {
       await pumpLive(t);
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(find.text(OnboardingIntentPage.titleLines), findsOneWidget);
 
       await t.tap(find.text(OnboardingScreen.haveAccountLabel));
       await t.pumpAndSettle();
 
       expect(find.text('login-screen'), findsOneWidget);
-      expect(find.text(OnboardingIntentPage.title), findsNothing);
+      expect(find.text(OnboardingIntentPage.titleLines), findsNothing);
       expect(OnboardingService.isCompletedSync, isTrue);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.containsKey(OnboardingService.pendingHandoffKey), isFalse);
     });
 
-    testWidgets('走到最後一頁按「繼續」：轉去登入頁，暫存留給登入後', (t) async {
+    testWidgets('走到最後一頁按「前往登入」：轉去登入頁，暫存留給登入後', (t) async {
       await pumpLive(t);
 
       await t.tap(find.byKey(const ValueKey('onboarding-intent-opener')));
       await t.pumpAndSettle();
       await t.tap(find.text(OnboardingScreen.skipQuizLabel));
       await t.pumpAndSettle();
-      await t.tap(find.text(OnboardingScreen.finishLabel));
+      await t.tap(find.text(OnboardingScreen.loginLabel));
       await t.pumpAndSettle();
 
       expect(find.text('login-screen'), findsOneWidget);
@@ -302,7 +304,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(find.text(OnboardingIntentPage.titleLines), findsOneWidget);
 
       await t.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));
       await t.pumpAndSettle();
