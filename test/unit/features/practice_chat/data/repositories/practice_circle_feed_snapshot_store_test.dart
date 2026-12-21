@@ -1000,7 +1000,12 @@ void main() {
       final reopened = HivePracticeCircleFeedSnapshotStore(() => box);
       expect(box.containsKey(_snapshotKey), isTrue, reason: '原本那一份還在檔案裡');
       expect(reopened.read(owner: 'user-1', now: _savedAt), isNull);
-      await pumpEventQueue();
+      // 等那一次清除真的確認完（刪除寫進檔案）。只等固定幾輪事件迴圈的話，機器忙、寫檔慢時
+      // 會等不到：盒子裡的鍵已經不見，清除卻還沒確認，下面那次寫入照設計不做（#247）。
+      for (var i = 0; i < 400 && reopened.clearPending; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(reopened.clearPending, isFalse, reason: '重開之後那一次清除要先確認');
       expect(box.containsKey(_snapshotKey), isFalse);
       expect(box.containsKey(_pendingKey), isFalse);
       await reopened.write(_snapshot());
