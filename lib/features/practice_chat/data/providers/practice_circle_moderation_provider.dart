@@ -5,8 +5,8 @@
 //   那位（或那個話題）的內容（下面的 `circleVisible…`）；server 下次讀取本來就會拿掉。
 // - 不樂觀：靜音前畫面先確認一次（Bruce 選定），server 回 ok 才改；失敗照舊、給提示。
 // - 靜音成功之後（要靜音卻不知道成功了沒有也一樣），「她們的動態」首頁的手機快照在背景清掉（PR-10b 之二，Bruce
-//   2026-12-19 選定）：重開 App 不畫靜音之前存的那一份。送出之前、拿到結果之後都不等它（#233 主審第 2 輪）。逾時
-//   之後擋住快照的寫入，到那一次的結果真的回來為止（#239 主審第 1 輪開開關之前第 1 項）。
+//   2026-12-19 選定）：重開 App 不畫靜音之前存的那一份。送出之前、拿到結果之後都不等它（#233 主審第 2 輪）。不知道
+//   成功了沒有時，這次開 App 都擋住快照的讀寫（#239 主審第 1 輪開開關之前第 1 項、#241 主審第 1 輪開開關之前要修）。
 // - 同一個對象一次只送一個；送的期間再按不送（畫面把按鈕停用）。
 // - 取消靜音之後，server 先前拿掉的內容要等下次讀取才回來（App 手上沒有）。
 // - 綁帳號：換帳號或登出就整份清空；路上的請求回來時先確認登入者沒換，才寫入與提示（同按讚，
@@ -136,14 +136,13 @@ class PracticeCircleModerationNotifier
       overrides: state.overrides,
       pending: {...state.pending, target},
     );
-    final request = api.setPracticeCircleMute(target: target, muted: muted);
     CircleMuteResult result;
-    var timedOut = false;
     try {
-      result = await request.timeout(timeout);
+      result = await api
+          .setPracticeCircleMute(target: target, muted: muted)
+          .timeout(timeout);
     } on TimeoutException {
       result = const CircleMuteResult(CircleMuteStatus.failed);
-      timedOut = true;
     }
     // 先讀 state 把重建做完再比（同按讚）。
     final sameOwner = state.owner == owner;
@@ -153,9 +152,9 @@ class PracticeCircleModerationNotifier
     if (sameOwner && _clearsSnapshot(result, muted: muted)) {
       snapshots.clearAfterMute();
     }
-    // 要靜音卻逾時：server 可能還在做，首頁快照先不存，等這一次真的回來（[_holdSnapshotsUntilSettled]）。
-    if (muted && timedOut) {
-      _holdSnapshotsUntilSettled(request, owner, snapshots);
+    // 要靜音卻不知道成功了沒有：server 可能晚一點才記好，這次開 App 首頁快照都不存、不畫（[_holdSnapshotsForThisRun]）。
+    if (muted && result.status == CircleMuteStatus.failed) {
+      _holdSnapshotsForThisRun(snapshots);
     }
     // 等的期間換了帳號：這個結果不屬於現在的帳號。
     if (!sameOwner || generation != _generation) return null;
@@ -185,9 +184,9 @@ class PracticeCircleModerationNotifier
   }
 
   /// 這個結果要不要清首頁的手機快照：要靜音，server 說現在是靜音的，或不知道成功了沒有（逾時、連不上、回應看不懂、
-  /// server 出錯；server 可能已經記了）就清。不清：取消靜音，server 說還是靜音的也一樣（使用者要看得到她；快照裡少的，
-  /// 新的一頁會補回來）；server 明確拒絕（滿了、找不到、太頻繁、沒開、其他 4xx，都還沒寫入）；server 說沒改成。前兩種
-  /// 不清的分法是 #239 主審第 1 輪開開關之前第 2 項。
+  /// server 出錯、認不得的 4xx；server 可能已經記了）就清。不清：取消靜音，server 說還是靜音的也一樣（使用者要看得到她；
+  /// 快照裡少的，新的一頁會補回來）；server 明確拒絕（滿了、找不到、太頻繁、沒開，以及寫入之前就擋下的幾種 4xx：
+  /// [CircleMuteStatus.rejected]，都還沒寫入）；server 說沒改成。前兩種不清的分法是 #239 主審第 1 輪開開關之前第 2 項。
   static bool _clearsSnapshot(CircleMuteResult result, {required bool muted}) {
     if (!muted) return false;
     return switch (result.status) {
@@ -197,30 +196,16 @@ class PracticeCircleModerationNotifier
     };
   }
 
-  /// 靜音逾時之後 server 可能還在做（#239 主審第 1 輪開開關之前第 1 項，Bruce 2026-12-20 選定「等那次的結果回來」）：
-  /// 這時重讀的首頁可能還有那一位或那個話題，世代擋不住（是逾時之後才送出的），存起來重開 App 就先畫出她。所以擋住
-  /// 首頁快照的寫入（[PracticeCircleFeedSnapshotStore.hold]），到這一次請求真的回來為止；回來時還是送出時那個帳號
-  /// （中間登出又登入也算），結果是成功或還是不知道成功了沒有，就再清一次，然後放開。逾時的時候換了帳號也擋：之後換
-  /// 回來，讀到的首頁一樣可能還有她。一直沒回來，這次開 App 都不存（只少了快照）。畫面照樣先回「沒有改成功」，不改
-  /// 這次的靜音狀態。
-  void _holdSnapshotsUntilSettled(
-    Future<CircleMuteResult> request,
-    String owner,
-    PracticeCircleFeedSnapshotStore snapshots,
-  ) {
-    final release = snapshots.hold();
-    unawaited(() async {
-      try {
-        final late = await request;
-        if (state.owner == owner && _clearsSnapshot(late, muted: true)) {
-          snapshots.clearAfterMute();
-        }
-      } catch (_) {
-        // setPracticeCircleMute 不丟錯；讀 state 時這份已經丟掉（App 結束）就不清。
-      } finally {
-        release();
-      }
-    }());
+  /// 要靜音卻不知道成功了沒有（逾時、連不上、回應看不懂、server 出錯、認不得的 4xx）：server 可能晚一點才記好靜音，
+  /// App 這邊的請求結束了也一樣（逾時之後連線才斷、回 5xx 的時候資料庫的寫入可能還沒做完；#241 主審第 1 輪開開關之前要修，
+  /// Bruce 2026-12-21 選定「不確定就擋到這次 App 關掉」，取代 #239 主審第 1 輪開開關之前第 1 項「等那次的結果回來」）。
+  /// 記好之前重讀的首頁可能還有那一位或那個話題，世代擋不住（是清掉之後才送出的），存起來重開 App 就先畫出她。所以擋住
+  /// 首頁快照的讀寫（[PracticeCircleFeedSnapshotStore.hold]），不放開：這次開 App 都不存、不畫（只少了快照）。等的期間
+  /// 換了帳號也擋：之後換回來，讀到的首頁一樣可能還有她。手機上靜音之前那一份照 [_clearsSnapshot] 清掉，下次開 App
+  /// 第一次照一般的方式讀。畫面照樣先回「沒有改成功」，不改這次的靜音狀態。
+  void _holdSnapshotsForThisRun(PracticeCircleFeedSnapshotStore snapshots) {
+    // 不留放開的函式：到這次 App 結束為止。
+    snapshots.hold();
   }
 
   /// 回報一個對象。回傳要給使用者看的提示；沒有登入或等的期間換了帳號時回 null。[owner] 同

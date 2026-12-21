@@ -2487,7 +2487,7 @@ void main() {
     });
 
     test(
-        '靜音逾時之後才成功、原本沒有快照（#239 主審第 1 輪開開關之前第 1 項）：逾時之後才打開的首頁還有她，照樣畫、不存；晚回的成功再清一次、放開之後，再讀的首頁照常存',
+        '靜音逾時之後才成功、原本沒有快照（#239 主審第 1 輪開開關之前第 1 項；#241 主審第 1 輪開開關之前要修，Bruce 2026-12-21 選定「不確定就擋到這次 App 關掉」）：逾時之後才打開的首頁還有她，照樣畫、不存；晚回的成功也不放開，這次開 App 再讀的首頁照常畫、都不存',
         () async {
       final store = InMemoryPracticeCircleFeedSnapshotStore();
       final muting = Completer<PracticeInvokeResponse>();
@@ -2523,7 +2523,8 @@ void main() {
           feed(container).requireValue.items.map((p) => p.key), [keyA, keyB]);
       expect(store.encoded, isNull, reason: '靜音還沒有結果：這一頁可能還有她，存了重開 App 會先畫出來');
 
-      // 晚回的成功：再清一次、放開。之後讀到的首頁（server 已經拿掉她）照常存。
+      // 晚回的成功：App 這邊的請求結束不代表 server 做完了（#241），照樣擋著。之後讀到的首頁照常畫，這次開 App
+      // 都不存（只少了快照）。
       muting.complete(_ok({'muted': true, 'changed': true, 'capped': false}));
       await pumpEventQueue();
       expect(store.encoded, isNull);
@@ -2532,13 +2533,60 @@ void main() {
       answer.complete(_ok(fresh(items: [post(keyB)])));
       await pumpEventQueue();
       expect(feed(container).requireValue.items.map((p) => p.key), [keyB]);
-      expect(
-        store
-            .read(owner: 'user-1', now: DateTime.now())!
-            .items
-            .map((p) => p.key),
-        [keyB],
-      );
+      expect(store.encoded, isNull, reason: '這次開 App 都不存');
+    });
+
+    test(
+        '靜音逾時之後才成功，先前送出的首頁在那之後才回來（#241 主審第 1 輪建議補的測試）：靜音之前送出的、逾時之後送出的都一樣，那一頁可能還有她，照樣畫、不存',
+        () async {
+      for (final sentBeforeMute in [true, false]) {
+        final reason = sentBeforeMute ? '靜音之前送出的首頁' : '逾時之後送出的首頁';
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final muting = Completer<PracticeInvokeResponse>();
+        final answer = Completer<PracticeInvokeResponse>();
+        final invoker = _FakeInvoker(
+          (body) => body['mode'] == 'practice_circle_report'
+              ? muting.future
+              : answer.future,
+        );
+        final container = _container(invoker, snapshots: store, overrides: [
+          circleModerationRequestTimeoutProvider
+              .overrideWithValue(const Duration(milliseconds: 20)),
+        ]);
+        container.listen(practiceCollectionOwnerProvider, (_, __) {});
+        await container.read(practiceCollectionOwnerProvider.future);
+        container.listen(practiceCircleModerationProvider, (_, __) {});
+        await pumpEventQueue();
+
+        if (sentBeforeMute) {
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+          await pumpEventQueue();
+        }
+        expect(
+          await container
+              .read(practiceCircleModerationProvider.notifier)
+              .setMuted(const CircleMuteTarget.author('pb_002'),
+                  muted: true, owner: 'user-1'),
+          CircleMuteFeedback.failed,
+          reason: reason,
+        );
+        if (!sentBeforeMute) {
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+          await pumpEventQueue();
+        }
+
+        // 晚回的成功先到，首頁才回來：server 記好之前讀的那一頁可能還有她。
+        muting.complete(_ok({'muted': true, 'changed': true, 'capped': false}));
+        await pumpEventQueue();
+        answer.complete(_ok(fresh(items: [post(keyA), post(keyB)])));
+        await pumpEventQueue();
+        expect(
+          feed(container).requireValue.items.map((p) => p.key),
+          [keyA, keyB],
+          reason: reason,
+        );
+        expect(store.encoded, isNull, reason: '$reason：這次開 App 都不存');
+      }
     });
 
     test('不畫的情況：不是首頁、別的帳號的、過期、存的時候回報與靜音關著、資料關卡沒放行、待清除標記還在、清除還沒確認（開開關之前第 6 點）', () async {
