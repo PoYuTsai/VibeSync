@@ -13,6 +13,7 @@ import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../../shared/widgets/warm_theme_widgets.dart';
 import '../../../analysis/domain/services/screenshot_session_context_defaults.dart';
 import '../../../partner/domain/entities/partner.dart';
+import '../../../partner/presentation/providers/home_analyze_flow.dart';
 import '../../../partner/presentation/providers/partner_providers.dart';
 import '../../data/providers/conversation_providers.dart';
 import '../../data/providers/conversation_write_controller.dart';
@@ -69,9 +70,15 @@ String newConversationHintText({
 class NewConversationScreen extends ConsumerStatefulWidget {
   final String? partnerId;
 
+  /// 首頁「分析聊天 → 手動輸入」帶來的草稿（首頁 v1.1）。暱稱與情境已在
+  /// 面板填好，這頁不再問；按「建立對話」才建卡（沿用草稿上的對象 ID），完成後
+  /// 落在 首頁 → 她的對象頁 → 分析頁。按返回不建任何東西，草稿留給面板。
+  final HomeAnalyzeDraft? homeDraft;
+
   const NewConversationScreen({
     super.key,
     this.partnerId,
+    this.homeDraft,
   });
 
   @override
@@ -96,6 +103,11 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
   bool get _hasIncomingMessage =>
       _messages.any((message) => message['isFromMe'] == false);
+
+  /// 已經知道是哪位對象（對象頁進來，或首頁面板帶草稿進來）：不問名稱、
+  /// 不放「這次分析設定」，蓋章改用對象卡預設。
+  bool get _partnerBound =>
+      widget.partnerId != null || widget.homeDraft != null;
 
   bool get _endsWithMyMessage =>
       _messages.isNotEmpty && (_messages.last['isFromMe'] as bool);
@@ -168,8 +180,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
   }
 
   /// 對象卡查詢失敗不擋建立流程——退回產品預設即可。
-  Partner? _partnerForDefaults() {
-    final partnerId = widget.partnerId;
+  Partner? _partnerForDefaults(String? partnerId) {
     if (partnerId == null) return null;
     try {
       return ref.read(partnerRepositoryProvider).getById(partnerId);
@@ -179,6 +190,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
   }
 
   Future<void> _createConversation() async {
+    if (_isLoading) return;
     // When entered from PartnerDetail (partnerId != null), the Partner
     // already owns the relationship identity — the「對話對象」name field
     // is hidden in the UI. Default to a calm placeholder name so the
@@ -186,10 +198,9 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
     // 截圖開始 path (`new_conversation_sheet.dart` → `name: '新對話'`).
     // (Bruce TF feedback 2026-04-28).
     final typedName = _nameController.text.trim();
-    final name =
-        widget.partnerId != null && typedName.isEmpty ? '新對話' : typedName;
+    final name = _partnerBound && typedName.isEmpty ? '新對話' : typedName;
 
-    if (widget.partnerId == null && name.isEmpty) {
+    if (!_partnerBound && name.isEmpty) {
       showBrandFeedbackSnackBar(
         context,
         title: '請先輸入對方名稱。',
@@ -221,12 +232,18 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
     setState(() => _isLoading = true);
 
+    final homeDraft = widget.homeDraft;
     try {
+      // 首頁草稿：確認文字後才建卡；ID 記在草稿上，失敗重試寫同一張。
+      final partnerId = homeDraft != null
+          ? await ensureDraftPartner(ref, homeDraft)
+          : widget.partnerId;
+      if (!mounted) return;
       final controller = ref.read(conversationWriteControllerProvider.notifier);
       final conversation = await controller.create(
         name: name,
         messages: messages,
-        partnerId: widget.partnerId,
+        partnerId: partnerId,
       );
 
       // Spec 1: userStyle / userInterests removed from manual input UI.
@@ -237,8 +254,8 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       // 對象卡預設（原本蓋 UI 出廠預設，會把卡上填好的設定擋在外面）。
       // 文字分析 payload 直接讀 conversation.sessionContext，所以這裡仍要
       // 蓋章、不能留 null。孤兒對話（無對象卡）保留 UI、照舊蓋 UI 值。
-      if (widget.partnerId != null) {
-        final partner = _partnerForDefaults();
+      if (partnerId != null) {
+        final partner = _partnerForDefaults(partnerId);
         final defaults = ScreenshotSessionContextDefaults.resolve(
           conversation: null,
           partner: partner,
@@ -262,11 +279,31 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
       if (!mounted) return;
 
+      if (homeDraft != null && partnerId != null) {
+        // 首頁進來的：這頁換成她的對象頁，再把分析頁疊上去（同一幀），
+        // 返回先回對象頁（Eric 2026-12-21「先回她的對象頁」）。
+        homeDraft.completed = true;
+        showDraftConversation(
+          GoRouter.of(context),
+          partnerId: partnerId,
+          conversationId: conversation.id,
+          replaceCurrent: true,
+        );
+        return;
+      }
+
       // pushReplacement (NOT go): swap THIS screen with /conversation/{id}
       // while keeping the underlying PartnerDetail (or wherever the user
       // came from) in the stack. go() would reset the entire stack and
       // strand back-navigation on home. (Bruce TF feedback 2026-04-28).
       context.pushReplacement('/conversation/${conversation.id}');
+    } on HomeAnalyzeNotSignedIn {
+      if (!mounted) return;
+      showBrandFeedbackSnackBar(
+        context,
+        title: '請先登入再建立對象',
+        icon: Icons.info_outline_rounded,
+      );
     } catch (_) {
       if (!mounted) return;
       showBrandFeedbackSnackBar(
@@ -848,7 +885,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
                         // Partner already owns the relationship identity, so
                         // re-typing the name here is redundant double-input.
                         // (Bruce TF feedback 2026-04-28.)
-                        if (widget.partnerId == null) ...[
+                        if (!_partnerBound) ...[
                           _settingLabel('對話對象'),
                           const SizedBox(height: 8),
                           _brandField(
@@ -860,7 +897,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
                         // 對象卡進來的片段不再放「這次分析設定」（2026-08-14
                         // Eric 拍板：卡建立時已填，這裡重複）；孤兒對話沒有卡
                         // 可繼承，保留設定入口。
-                        if (widget.partnerId == null) ...[
+                        if (!_partnerBound) ...[
                           _frostTray(_buildAnalysisSettingsSection()),
                           const SizedBox(height: 16),
                         ],

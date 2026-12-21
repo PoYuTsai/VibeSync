@@ -40,6 +40,7 @@ import '../features/report/presentation/screens/partner_stage_preview_screen.dar
 import '../features/subscription/presentation/paywall_entry.dart';
 import '../features/subscription/presentation/screens/paywall_screen.dart';
 import '../features/conversation/presentation/screens/profile_card_screen.dart';
+import '../features/partner/presentation/providers/home_analyze_flow.dart';
 import '../features/partner/presentation/screens/add_partner_screen.dart';
 import '../features/partner/presentation/screens/partner_detail_screen.dart';
 import '../features/partner/presentation/screens/partner_analysis_archive_screen.dart';
@@ -207,6 +208,10 @@ final router = GoRouter(
       path: '/new',
       builder: (context, state) => NewConversationScreen(
         partnerId: state.uri.queryParameters['partnerId'],
+        // 首頁「分析聊天 → 手動輸入」帶來的草稿（首頁 v1.1）。
+        homeDraft: state.extra is HomeAnalyzeDraft
+            ? state.extra as HomeAnalyzeDraft
+            : null,
       ),
     ),
     GoRoute(
