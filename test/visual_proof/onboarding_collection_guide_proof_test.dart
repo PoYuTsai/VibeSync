@@ -14,9 +14,12 @@ import 'package:hive_ce/hive_ce.dart' show Box;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_catalog.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_collection_screen.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_collection_guides.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/practice_draw_sfx.dart';
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 
 import '../helpers/onboarding_test_harness.dart';
@@ -71,6 +74,7 @@ class _ProofDrawController extends PracticeChatController {
   void debugSetState(PracticeChatState next) => state = next;
 }
 
+/// 收藏替身：抽到時由腳本 [add]（同一輪寫進圖鑑，跟真的樂觀 +1 一樣）。
 class _ProofCollection extends PracticeCollectionNotifier {
   _ProofCollection(this._ids);
 
@@ -120,6 +124,8 @@ void main() {
           practiceChatControllerProvider.overrideWith(
               (ref) => controller ?? _ProofDrawController(_lockedSeed())),
           practiceChatApiServiceProvider.overrideWithValue(_unusedApi()),
+          practiceDrawSfxProvider
+              .overrideWithValue(const NoopPracticeDrawSfx()),
           subscriptionProvider.overrideWith(
             (ref) => _SeededSubscriptionNotifier(const SubscriptionState()),
           ),
@@ -162,6 +168,103 @@ void main() {
         );
         expect(bubble.overlaps(button), isFalse);
         await proof.capture('c09-guide');
+      });
+    }
+  }
+
+  // 14：09 收起後抽到第一位、收卡走完，Sydney 指著那張新卡（原本的亮框收掉後照樣在）。
+  final alice = practiceGirlProfiles.first; // 左欄第一格
+  final natalie = practiceGirlProfiles
+      .firstWhere((p) => p.profileId == 'practice_girl_022'); // 名字最長的一批
+  const cardGuideKey = ValueKey('collection-onboarding-card-guide');
+
+  Future<_Proof> drawAndArchive(
+    WidgetTester tester,
+    OnboardingDevice device, {
+    required double textScale,
+    required PracticeGirlProfile girl,
+    Set<String> before = const {},
+  }) async {
+    final controller = _ProofDrawController(_lockedSeed());
+    final collection = _ProofCollection(before);
+    final proof = await pumpProof(
+      tester,
+      device,
+      textScale: textScale,
+      controller: controller,
+      collection: collection,
+    );
+    // 09：點背景只收起（抽牌結果由腳本切，不按翻牌鈕）。
+    await tester.tapAt(const Offset(8, 400));
+    await tester.pump();
+    expect(find.byKey(guideKey), findsNothing);
+
+    controller.debugSetState(
+      _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    controller.debugSetState(
+      _lockedSeed().copyWith(
+        girl: girl,
+        personaId: girl.personaId,
+        drawStatus: PracticeDrawStatus.revealed,
+      ),
+    );
+    collection.add(girl.profileId);
+    await tester.pumpAndSettle();
+    expect(find.text('點擊任意處繼續'), findsOneWidget);
+    expect(find.byKey(cardGuideKey), findsNothing, reason: '揭曉停著時不出現');
+
+    await tester.tap(
+      find.byKey(const ValueKey('practice-draw-ceremony-continue')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+    // 原本的亮框（約 1.5 秒）走完，提示照樣在。
+    await tester.pumpAndSettle();
+    return proof;
+  }
+
+  void expectCardGuide(WidgetTester tester, PracticeGirlProfile girl) {
+    expect(find.byKey(cardGuideKey), findsOneWidget);
+    expect(
+      find.byKey(ValueKey('collection-onboarding-target-${girl.profileId}')),
+      findsOneWidget,
+    );
+    final card = tester.getRect(
+      find.byKey(ValueKey('collection-card-${girl.profileId}')),
+    );
+    final bubble = tester.getRect(
+      find.byKey(CollectionCardGuideOverlay.bubbleKey),
+    );
+    expect(bubble.overlaps(card), isFalse, reason: '不蓋卡面、臉和名字');
+  }
+
+  for (final device in [iPhone14Frame, iPhoneSEFrame]) {
+    for (final textScale in [1.0, 1.3]) {
+      testWidgets('${device.name} ×$textScale：14 左欄新卡（Alice）', (tester) async {
+        final proof = await drawAndArchive(
+          tester,
+          device,
+          textScale: textScale,
+          girl: alice,
+        );
+        expectCardGuide(tester, alice);
+        await proof.capture('c14-card-guide-left');
+      });
+
+      testWidgets('${device.name} ×$textScale：14 右欄長名字（Natalie）',
+          (tester) async {
+        final proof = await drawAndArchive(
+          tester,
+          device,
+          textScale: textScale,
+          girl: natalie,
+          before: {alice.profileId},
+        );
+        expectCardGuide(tester, natalie);
+        await proof.capture('c14-card-guide-right-long');
       });
     }
   }

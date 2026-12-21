@@ -31,6 +31,7 @@ import 'package:vibesync/features/subscription/presentation/quota_copy.dart';
 
 import '../../../helpers/onboarding_test_harness.dart'
     show
+        OnboardingDevice,
         applyDeviceFrame,
         iPhone14Frame,
         iPhoneSEFrame,
@@ -664,6 +665,25 @@ GoRouter _collectionTestRouter() => GoRouter(
         ),
       ],
     );
+
+/// 記下圖鑑之後推了哪些頁（不算一開始的首頁）。
+class _PushRecorder extends NavigatorObserver {
+  final pushed = <String?>[];
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) pushed.add(route.settings.name);
+  }
+}
+
+/// 圖鑑讀得慢：抽牌開始時還沒讀到（不知道抽前有誰），[loaded] 完成才有。
+class _LateCollection extends PracticeCollectionNotifier {
+  final loaded = Completer<Set<String>>();
+
+  @override
+  Future<PracticeCollection> build() async =>
+      PracticeCollection(owner: null, profileIds: await loaded.future);
+}
 
 void main() {
   // ── #176 主審第 1 輪：練習室資料關卡沒放行時，圖鑑只顯示整理中或［再試一次］，不建聊天控制器、不重抓額度列；
@@ -2415,6 +2435,897 @@ void main() {
       expect(find.byKey(guideKey), findsNothing);
       expect(find.byType(PracticeCollectionScreen), findsNothing);
       expect(find.text('open-collection'), findsOneWidget);
+    });
+  });
+
+  group('14 onboarding：第一筆成功抽卡收卡後，指著那張新卡', () {
+    const cardGuideKey = ValueKey('collection-onboarding-card-guide');
+    const drawGuideKey = ValueKey('collection-onboarding-guide');
+    const drawButton = ValueKey('collection-draw-button');
+    const continueKey = ValueKey('practice-draw-ceremony-continue');
+    const frontKey = ValueKey('practice-draw-ceremony-front');
+    const bubbleKey = CollectionCardGuideOverlay.bubbleKey;
+    const figureKey = CollectionCardGuideOverlay.figureKey;
+    final alice = practiceGirlProfiles.first; // practice_girl_001，左欄第一格
+    final mia = practiceGirlProfiles
+        .firstWhere((p) => p.profileId == 'practice_girl_004');
+
+    Finder card(String id) => find.byKey(ValueKey('collection-card-$id'));
+    Finder arrow(String id) =>
+        find.byKey(ValueKey('collection-onboarding-target-$id'));
+    Finder chatStub(String id) => find.text('practice-chat-stub profileId=$id');
+
+    PracticeChatState revealedWith(PracticeGirlProfile girl) =>
+        _revealedSeed().copyWith(girl: girl, personaId: girl.personaId);
+
+    late _PushRecorder pushes;
+    late GoRouter router;
+    late int trialStatusBuilds;
+
+    /// guide=1（或一般入口）進圖鑑，帶 /practice-chat、/paywall 替身，記下推了哪些頁。
+    Widget guidedApp({
+      required _DrawSpyController controller,
+      required PracticeCollectionNotifier collection,
+      bool guide = true,
+      bool reduceMotion = false,
+      bool realFonts = false,
+      List<Override> overrides = const [],
+    }) {
+      pushes = _PushRecorder();
+      trialStatusBuilds = 0;
+      router = GoRouter(
+        observers: [pushes],
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, state) =>
+                PracticeCollectionScreen(showOnboardingGuide: guide),
+          ),
+          GoRoute(
+            path: '/practice-chat',
+            builder: (context, state) => Scaffold(
+              body: Text(
+                'practice-chat-stub '
+                'profileId=${state.uri.queryParameters['profileId']}',
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/paywall',
+            builder: (context, state) =>
+                const Scaffold(body: Text('paywall-stub')),
+          ),
+          GoRoute(
+            path: '/elsewhere',
+            builder: (context, state) =>
+                const Scaffold(body: Text('elsewhere-stub')),
+          ),
+        ],
+      );
+      return ProviderScope(
+        overrides: [
+          ..._collectionOverrides(
+            controller: controller,
+            collectionNotifier: collection,
+          ),
+          practiceFreeTrialStatusProvider.overrideWith((ref) async {
+            trialStatusBuilds++;
+            return null;
+          }),
+          ...overrides,
+        ],
+        child: MaterialApp.router(
+          routerConfig: router,
+          theme: realFonts ? ThemeData(fontFamily: 'AppTC') : null,
+          builder: (context, child) {
+            var page = child!;
+            if (realFonts) {
+              page = DefaultTextStyle.merge(
+                style: const TextStyle(fontFamily: 'AppTC'),
+                child: page,
+              );
+            }
+            if (reduceMotion) {
+              page = MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                child: page,
+              );
+            }
+            return page;
+          },
+        ),
+      );
+    }
+
+    /// 進圖鑑，照 onboarding 的路徑先處理 09：[byButton] 按真的翻牌鈕（同一下收起並送出），
+    /// 否則點背景只收起。之後的抽牌結果由測試切狀態（替身不真的抽）。
+    Future<void> enter(
+      WidgetTester tester,
+      Widget app, {
+      bool byButton = true,
+      Size? surface = const Size(500, 1600),
+    }) async {
+      if (surface != null) {
+        // 換的是整個畫面（MediaQuery 跟著變），像真的手機；原本的捲動估算看的是它。
+        tester.view
+          ..physicalSize = surface
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+      }
+      await tester.pumpWidget(app);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      if (find.byKey(drawGuideKey).evaluate().isEmpty) return;
+      if (byButton) {
+        await tester.tap(find.byKey(drawButton));
+      } else {
+        await tester.tapAt(const Offset(8, 8) +
+            Offset(0, tester.getSize(find.byType(Scaffold).first).height - 24));
+      }
+      await tester.pump();
+      expect(find.byKey(drawGuideKey), findsNothing);
+    }
+
+    /// 抽牌 → 卡背入場走完 → server 回 [girl]（[unlockInto] 同一輪寫進圖鑑）→ 揭曉走完停住。
+    Future<void> drawUntilHeld(
+      WidgetTester tester,
+      _DrawSpyController controller,
+      PracticeGirlProfile girl, {
+      PracticeCollectionNotifier? unlockInto,
+    }) async {
+      controller.debugSetState(
+        _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      controller.debugSetState(revealedWith(girl));
+      unlockInto?.add(girl.profileId);
+      await tester.pumpAndSettle();
+      expect(find.byKey(frontKey), findsOneWidget, reason: '揭曉停住');
+    }
+
+    /// 點「點擊任意處繼續」收卡，走完收卡（700 ms）讓抽卡層退場，再讓提示進場。
+    Future<void> archive(WidgetTester tester) async {
+      await tester.tap(find.byKey(continueKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+    }
+
+    /// 新使用者（圖鑑 0 張）從 onboarding 進來、抽到 [girl] 並收卡。
+    Future<_DrawSpyController> firstDraw(
+      WidgetTester tester, {
+      PracticeGirlProfile? girl,
+      Set<String> before = const {},
+      bool unlock = true,
+      bool realFonts = false,
+    }) async {
+      final notifier = _SeededCollection(before);
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(
+          controller: controller,
+          collection: notifier,
+          realFonts: realFonts,
+        ),
+      );
+      await drawUntilHeld(
+        tester,
+        controller,
+        girl ?? alice,
+        unlockInto: unlock ? notifier : null,
+      );
+      await archive(tester);
+      return controller;
+    }
+
+    void expectPointingAt(String id) {
+      expect(find.byKey(cardGuideKey), findsOneWidget);
+      expect(find.byKey(bubbleKey), findsOneWidget);
+      expect(arrow(id), findsOneWidget);
+    }
+
+    testWidgets('揭曉停住、光球落位但抽卡層還攔著時都不出現；退場後才出現，收卡那一下也沒點進卡片', (tester) async {
+      final notifier = _SeededCollection(const {});
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(controller: controller, collection: notifier),
+      );
+      expect(controller.drawCalls, 1, reason: '第一下按真的翻牌鈕');
+      await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
+      expect(find.byKey(cardGuideKey), findsNothing, reason: '解鎖已到，但揭曉還停著');
+      expect(find.text('點擊任意處繼續'), findsOneWidget);
+
+      await tester.tap(find.byKey(continueKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500)); // 光球落位（450 ms）
+      expect(find.byKey(cardGuideKey), findsNothing, reason: '抽卡層還在收卡、還攔著');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(cardGuideKey), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 100)); // 收卡走完：抽卡層退場
+      await tester.pump(); // 退場後量到卡片點得到
+      await tester.pump(); // 提示層量到卡片
+      expectPointingAt(alice.profileId);
+      expect(pushes.pushed, isEmpty, reason: '收卡那一下不會點進卡片');
+      expect(CollectionCardGuideOverlay.sentenceFor(alice.displayName),
+          '點 Alice 的角色卡，進入練習。');
+    });
+
+    testWidgets('解鎖晚到：收卡走完也先不指鎖卡；解鎖到的那一刻才出現', (tester) async {
+      final notifier = _SeededCollection(const {});
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(controller: controller, collection: notifier),
+      );
+      await drawUntilHeld(tester, controller, alice);
+      await archive(tester);
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(
+        find.byKey(const ValueKey('collection-mystery-practice_girl_001')),
+        findsOneWidget,
+        reason: '還是鎖卡',
+      );
+
+      notifier.add(alice.profileId);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expectPointingAt(alice.profileId);
+    });
+
+    testWidgets('09 點背景收起之後抽卡：14 照樣出現（09、14 分開判斷）', (tester) async {
+      final notifier = _SeededCollection(const {});
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(controller: controller, collection: notifier),
+        byButton: false,
+      );
+      expect(controller.drawCalls, 0);
+      await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
+      await archive(tester);
+      expectPointingAt(alice.profileId);
+    });
+
+    testWidgets('卡片在很下面：照原本的捲動帶到那一格，捲動到位、整張在畫面裡才出現', (tester) async {
+      final before = practiceGirlProfiles.take(9).map((p) => p.profileId);
+      final far = practiceGirlProfiles[50];
+      await firstDraw(tester, girl: far, before: before.toSet());
+      expectPointingAt(far.profileId);
+      final viewport = tester.getRect(find.byType(CustomScrollView));
+      final target = tester.getRect(card(far.profileId));
+      expect(viewport.contains(target.topLeft), isTrue);
+      expect(viewport.contains(target.bottomRight), isTrue);
+    });
+
+    for (final (name, tapOn) in <(String, Finder Function(String))>[
+      ('照片', (id) => find.byKey(ValueKey('collection-card-$id'))),
+      ('名字', (id) => find.text('Alice')),
+      ('箭頭', (id) => find.byKey(ValueKey('collection-onboarding-target-$id'))),
+    ]) {
+      testWidgets('點卡片的$name：走原本的 /practice-chat?profileId= 一次，提示收起',
+          (tester) async {
+        await firstDraw(tester);
+        expectPointingAt(alice.profileId);
+        final at = name == '照片'
+            ? tester.getTopLeft(tapOn(alice.profileId)) + const Offset(60, 60)
+            : tester.getCenter(tapOn(alice.profileId));
+        await tester.tapAt(at);
+        await tester.pumpAndSettle();
+        expect(chatStub(alice.profileId), findsOneWidget);
+        expect(pushes.pushed, hasLength(1));
+        expect(find.byKey(cardGuideKey), findsNothing);
+      });
+    }
+
+    testWidgets('連點卡片只推一次；回來不重播提示、場次照樣重查，卡片回到原本的操作', (tester) async {
+      await firstDraw(tester);
+      final buildsBefore = trialStatusBuilds;
+      await tester.tap(card(alice.profileId));
+      await tester.tap(card(alice.profileId), warnIfMissed: false);
+      await tester.pump();
+      await tester.tap(card(alice.profileId), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(pushes.pushed, hasLength(1));
+      expect(chatStub(alice.profileId), findsOneWidget);
+
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(cardGuideKey), findsNothing, reason: '不重播');
+      expect(trialStatusBuilds, greaterThan(buildsBefore), reason: '回來重查場次');
+
+      await tester.tap(card(alice.profileId));
+      await tester.pumpAndSettle();
+      expect(pushes.pushed, hasLength(2), reason: '回到原本的操作');
+    });
+
+    testWidgets('點背景只收起提示：不穿透到翻牌鈕、篩選或別張卡，也不再出現', (tester) async {
+      final controller = await firstDraw(tester);
+      final drawCalls = controller.drawCalls;
+      await tester.tap(find.byKey(drawButton), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(controller.drawCalls, drawCalls, reason: '沒有翻牌');
+      expect(pushes.pushed, isEmpty);
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(arrow(alice.profileId), findsNothing);
+    });
+
+    testWidgets('一般入口（不是 guide=1）：抽到新卡也不教', (tester) async {
+      final notifier = _SeededCollection(const {});
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(controller: controller, collection: notifier, guide: false),
+      );
+      await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
+      await archive(tester);
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(arrow(alice.profileId), findsNothing);
+    });
+
+    testWidgets('抽到抽前就收藏的角色（重複）：不出新手提示，下一抽也不教', (tester) async {
+      final notifier = _SeededCollection({alice.profileId});
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(controller: controller, collection: notifier),
+      );
+      await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
+      await archive(tester);
+      expect(find.byKey(cardGuideKey), findsNothing);
+
+      await drawUntilHeld(tester, controller, mia, unlockInto: notifier);
+      await archive(tester);
+      expect(find.byKey(cardGuideKey), findsNothing);
+    });
+
+    testWidgets('抽前圖鑑還沒讀到（不知道不等於沒有）：讀到含她之後照樣出現', (tester) async {
+      final notifier = _LateCollection();
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(controller: controller, collection: notifier),
+        byButton: false,
+      );
+      await drawUntilHeld(tester, controller, alice);
+      await archive(tester);
+      expect(find.byKey(cardGuideKey), findsNothing);
+
+      notifier.loaded.complete({alice.profileId});
+      // 讀到 → 圖鑑重排、狀態列收掉 → 點得到才出現 → 提示層量到卡片。
+      for (var frame = 0; frame < 6; frame++) {
+        await tester.pump();
+      }
+      expectPointingAt(alice.profileId);
+    });
+
+    for (final (label, failed) in <(String, PracticeChatState)>[
+      ('402 額度用完', _lockedSeed(upgradeRequired: true)),
+      ('429 今日上限', _lockedSeed(quotaExceeded: true, errorMessage: '今日翻牌額度用完了')),
+      ('斷線／伺服器拒絕', _lockedSeed(errorMessage: '翻牌失敗了，再試一次。')),
+      (
+        '409 要先確認扣額度',
+        _revealedSeed(freeAllowance: 1, freeRemaining: 0, extraCost: 20)
+            .copyWith(drawConfirmRequired: true),
+      ),
+    ]) {
+      testWidgets('$label：不出現；之後真的重試成功才照新的一抽出現', (tester) async {
+        final notifier = _SeededCollection(const {});
+        final controller = _DrawSpyController(_lockedSeed());
+        await enter(
+          tester,
+          guidedApp(controller: controller, collection: notifier),
+        );
+        controller.debugSetState(
+          _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        controller.debugSetState(failed);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.byKey(cardGuideKey), findsNothing);
+        if (find.text('paywall-stub').evaluate().isNotEmpty) {
+          router.pop();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+        // 409 的確認窗按「取消」，回到圖鑑（鎖住時翻牌鈕一直脈動，不等 settle）。
+        final cancel = find.byKey(const ValueKey('collection-draw-cancel'));
+        if (cancel.evaluate().isNotEmpty) {
+          await tester.tap(cancel);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+        expect(find.byKey(cardGuideKey), findsNothing);
+        expect(controller.drawCalls, lessThanOrEqualTo(1), reason: '不自動重送');
+
+        await drawUntilHeld(tester, controller, mia, unlockInto: notifier);
+        await archive(tester);
+        expectPointingAt(mia.profileId);
+      });
+    }
+
+    testWidgets('提示已收起後的第二抽、或提示還在時又開始新的一抽：都不再指', (tester) async {
+      final controller = await firstDraw(tester);
+      final notifier =
+          ProviderScope.containerOf(tester.element(find.byType(Scaffold).first))
+              .read(practiceCollectionProvider.notifier);
+      expectPointingAt(alice.profileId);
+
+      // 提示還在時開始新的一抽（例如抽卡流程自己續上）：提示收起，下一張也不教。
+      controller.debugSetState(
+        _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      expect(find.byKey(cardGuideKey), findsNothing);
+      await tester.pump(const Duration(milliseconds: 600));
+      controller.debugSetState(revealedWith(mia));
+      notifier.add(mia.profileId);
+      await tester.pumpAndSettle();
+      await archive(tester);
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(arrow(mia.profileId), findsNothing);
+    });
+
+    group('換帳號、離頁', () {
+      late _FakePracticeDataGate gate;
+      setUp(() => gate = _FakePracticeDataGate());
+      tearDown(() async => gate.close());
+
+      testWidgets('提示出現後換帳號：提示收掉，換回來也不重播', (tester) async {
+        final notifier = _SeededCollection(const {});
+        final controller = _DrawSpyController(_lockedSeed());
+        await enter(
+          tester,
+          guidedApp(
+            controller: controller,
+            collection: notifier,
+            overrides: [practiceDataGateProvider.overrideWithValue(gate)],
+          ),
+        );
+        await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
+        await archive(tester);
+        expectPointingAt(alice.profileId);
+
+        gate.set(PracticeDataStatus.ready, owner: 'user-b');
+        await tester.pump();
+        await tester.pump();
+        expect(find.byKey(cardGuideKey), findsNothing);
+        gate.set(PracticeDataStatus.ready, owner: 'user-a');
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byKey(cardGuideKey), findsNothing);
+        expect(arrow(alice.profileId), findsNothing);
+      });
+
+      testWidgets('揭曉停著時換帳號：之後收卡、解鎖都不出現', (tester) async {
+        final notifier = _SeededCollection(const {});
+        final controller = _DrawSpyController(_lockedSeed());
+        await enter(
+          tester,
+          guidedApp(
+            controller: controller,
+            collection: notifier,
+            overrides: [practiceDataGateProvider.overrideWithValue(gate)],
+          ),
+        );
+        await drawUntilHeld(tester, controller, alice);
+        gate.set(PracticeDataStatus.ready, owner: 'user-b');
+        await tester.pump();
+        await tester.pumpAndSettle();
+        notifier.add(alice.profileId);
+        await tester.pumpAndSettle();
+        expect(find.byKey(cardGuideKey), findsNothing);
+      });
+
+      testWidgets('等解鎖時先離開這一頁：回來解鎖到了也不補出現', (tester) async {
+        final notifier = _SeededCollection(const {});
+        final controller = _DrawSpyController(_lockedSeed());
+        await enter(
+          tester,
+          guidedApp(controller: controller, collection: notifier),
+        );
+        await drawUntilHeld(tester, controller, alice);
+        await archive(tester);
+        unawaited(router.push('/elsewhere'));
+        await tester.pumpAndSettle();
+        expect(find.text('elsewhere-stub'), findsOneWidget);
+        router.pop();
+        await tester.pumpAndSettle();
+
+        notifier.add(alice.profileId);
+        await tester.pumpAndSettle();
+        expect(find.byKey(cardGuideKey), findsNothing);
+        expect(arrow(alice.profileId), findsNothing);
+      });
+    });
+
+    testWidgets('減少動態效果：揭曉與收卡同一刻，捲動到位就出現，不另等 700 ms', (tester) async {
+      final notifier = _SeededCollection(const {});
+      final controller = _DrawSpyController(_lockedSeed());
+      await enter(
+        tester,
+        guidedApp(
+          controller: controller,
+          collection: notifier,
+          reduceMotion: true,
+        ),
+      );
+      controller.debugSetState(
+        _lockedSeed().copyWith(drawStatus: PracticeDrawStatus.drawing),
+      );
+      await tester.pump();
+      controller.debugSetState(revealedWith(alice));
+      notifier.add(alice.profileId);
+      await tester.pump(); // 抽中當下：沒有揭曉畫面，捲動 post-frame 起跑
+      expect(find.byKey(frontKey), findsNothing);
+      expect(find.byKey(cardGuideKey), findsNothing, reason: '捲動還沒到位');
+      // 捲動從下一幀起算 280 ms；捲動中整個捲動區不收觸控，卡片還點不到。
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(cardGuideKey), findsNothing, reason: '捲動中點不到卡');
+      await tester.pump(const Duration(milliseconds: 150)); // 捲動走完
+      await tester.pump(); // 量到卡片點得到 → 出現
+      await tester.pump(); // 提示層量到卡片
+      await tester.pump();
+      expectPointingAt(alice.profileId);
+    });
+
+    testWidgets('讀屏：念一次提示、可以關閉；找得到同一張卡，碰不到翻牌鈕、動態和別張卡', (tester) async {
+      final handle = tester.ensureSemantics();
+      await firstDraw(tester);
+      final sentence = CollectionCardGuideOverlay.sentenceFor('Alice');
+      expect(find.bySemanticsLabel(sentence), findsOneWidget);
+      final bubble = tester.getSemantics(find.byKey(bubbleKey));
+      expect(
+        bubble,
+        isSemantics(
+          label: sentence,
+          hint: kCollectionGuideDismissHint,
+          hasTapAction: true,
+          hasDismissAction: true,
+        ),
+      );
+      bool reachable(Finder finder) {
+        final node = tester.getSemantics(finder);
+        return node.attached &&
+            node.getSemanticsData().hasAction(SemanticsAction.tap);
+      }
+
+      expect(reachable(card(alice.profileId)), isTrue);
+      expect(reachable(find.byKey(drawButton)), isFalse);
+      expect(reachable(card('practice_girl_002')), isFalse);
+      expect(find.semantics.byLabel(RegExp('她們的動態')), findsNothing);
+
+      // 讀屏點兩下那張卡：進練習一次。
+      final node = tester.getSemantics(card(alice.profileId));
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(chatStub(alice.profileId), findsOneWidget);
+      expect(pushes.pushed, hasLength(1));
+      handle.dispose();
+    });
+
+    testWidgets('讀屏的關閉手勢：只收起提示，不進練習；底下的內容回到讀屏裡', (tester) async {
+      final handle = tester.ensureSemantics();
+      await firstDraw(tester);
+      final bubble = tester.getSemantics(find.byKey(bubbleKey));
+      bubble.owner!.performAction(bubble.id, SemanticsAction.dismiss);
+      await tester.pumpAndSettle();
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(pushes.pushed, isEmpty);
+      expect(find.semantics.byLabel(RegExp('她們的動態')), findsOneWidget);
+      handle.dispose();
+    });
+
+    testWidgets('轉向後卡片放不下：撤掉框與箭頭、不攔操作；轉回來同一張卡再對齊', (tester) async {
+      await firstDraw(tester);
+      expectPointingAt(alice.profileId);
+
+      tester.view.physicalSize = const Size(1600, 420);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(cardGuideKey), findsOneWidget, reason: '提示還在等');
+      expect(find.byKey(bubbleKey), findsNothing);
+      expect(arrow(alice.profileId), findsNothing);
+      // 撤掉時不攔操作：點下去落在原本的圖鑑上，不是提示層。
+      final viewport = tester.renderObject(
+        find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Viewport),
+        ),
+      );
+      final scroll = tester.getRect(find.byType(CustomScrollView));
+      expect(
+        tester
+            .hitTestOnBinding(scroll.center)
+            .path
+            .any((entry) => entry.target == viewport),
+        isTrue,
+      );
+
+      tester.view.physicalSize = const Size(500, 1600);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expectPointingAt(alice.profileId);
+    });
+
+    group('真機畫框（真字型）', () {
+      var fonts = false;
+      setUpAll(() async => fonts = await loadOnboardingRealFonts());
+
+      Future<void> drawOnDevice(
+        WidgetTester tester,
+        OnboardingDevice device, {
+        required double textScale,
+        required PracticeGirlProfile girl,
+        Set<String> before = const {},
+      }) async {
+        applyDeviceFrame(tester, device, textScale: textScale);
+        final notifier = _SeededCollection(before);
+        final controller = _DrawSpyController(_lockedSeed());
+        await enter(
+          tester,
+          guidedApp(
+            controller: controller,
+            collection: notifier,
+            realFonts: true,
+          ),
+          surface: null,
+        );
+        await drawUntilHeld(tester, controller, girl, unlockInto: notifier);
+        await archive(tester);
+      }
+
+      String bubbleText(WidgetTester tester) => tester
+          .widget<RichText>(
+            find.descendant(
+              of: find.byKey(bubbleKey),
+              matching: find.byType(RichText),
+            ),
+          )
+          .text
+          .toPlainText();
+
+      /// 第一句裡加深橘的那幾段字。
+      List<String> accented(WidgetTester tester) {
+        final colored = <String>[];
+        tester
+            .widget<RichText>(
+              find.descendant(
+                of: find.byKey(bubbleKey),
+                matching: find.byType(RichText),
+              ),
+            )
+            .text
+            .visitChildren((child) {
+          if (child is TextSpan &&
+              child.text != null &&
+              child.style?.color == kCollectionGuideAccentInk) {
+            colored.add(child.text!);
+          }
+          return true;
+        });
+        return colored;
+      }
+
+      /// 抽卡結果帶的顯示名稱換成 [name]（其他欄位、照片、卡片都是同一位）。
+      PracticeGirlProfile named(PracticeGirlProfile p, String name) =>
+          PracticeGirlProfile(
+            profileId: p.profileId,
+            nameId: p.nameId,
+            displayName: name,
+            age: p.age,
+            heightCm: p.heightCm,
+            city: p.city,
+            zodiac: p.zodiac,
+            relationshipGoal: p.relationshipGoal,
+            professionId: p.professionId,
+            professionLabel: p.professionLabel,
+            photoId: p.photoId,
+            personaId: p.personaId,
+            rarity: p.rarity,
+            personalityTags: p.personalityTags,
+            interestTags: p.interestTags,
+            lifestyleTags: p.lifestyleTags,
+            selfIntro: p.selfIntro,
+          );
+
+      int lineCount(WidgetTester tester, String text) {
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: find.byKey(bubbleKey),
+            matching: find.byType(RichText),
+          ),
+        );
+        return paragraph
+            .getBoxesForSelection(
+              TextSelection(baseOffset: 0, extentOffset: text.length),
+            )
+            .map((box) => box.top.round())
+            .toSet()
+            .length;
+      }
+
+      void expectClearOfCard(WidgetTester tester, String id) {
+        final target = tester.getRect(card(id));
+        final bubble = tester.getRect(find.byKey(bubbleKey));
+        expect(bubble.overlaps(target), isFalse, reason: '不蓋卡面、臉和名字');
+        final figure = find.byKey(figureKey);
+        if (tester.getSize(figure).height > 0) {
+          expect(tester.getRect(figure).overlaps(target), isFalse);
+          expect(tester.getRect(figure).overlaps(bubble), isFalse);
+        }
+      }
+
+      testWidgets('卡在左欄：Sydney 和對話框放右邊；卡在右欄：放左邊（人物不鏡射）', (tester) async {
+        if (!fonts) return markTestSkipped('找不到繁中字型，跳過');
+        await firstDraw(tester, realFonts: true);
+        var target = tester.getRect(card(alice.profileId));
+        var bubble = tester.getRect(find.byKey(bubbleKey));
+        var figure = tester.getRect(find.byKey(figureKey));
+        expect(bubble.left, greaterThanOrEqualTo(target.right));
+        expect(figure.left, greaterThanOrEqualTo(target.right));
+        expect(bubble.overlaps(target), isFalse);
+        expect(figure.overlaps(target), isFalse);
+
+        // 已有 Alice，再抽到 Mia：Mia 排在已收藏那一段的第二格（右欄）。
+        await tester.pumpWidget(const SizedBox());
+        await firstDraw(
+          tester,
+          girl: mia,
+          before: {alice.profileId},
+          realFonts: true,
+        );
+        target = tester.getRect(card(mia.profileId));
+        bubble = tester.getRect(find.byKey(bubbleKey));
+        figure = tester.getRect(find.byKey(figureKey));
+        expect(target.left, greaterThan(250), reason: '右欄');
+        expectPointingAt(mia.profileId);
+        expect(bubble.right, lessThanOrEqualTo(target.left));
+        expect(figure.right, lessThanOrEqualTo(target.left));
+        final image = tester.widget<Image>(
+          find.descendant(
+              of: find.byKey(figureKey), matching: find.byType(Image)),
+        );
+        expect(
+          (image.image as AssetImage).assetName,
+          'assets/images/coach/sydney_greeting.png',
+        );
+        expect(
+          find.ancestor(
+            of: find.byKey(figureKey),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Transform && widget.transform.storage[0] < 0,
+            ),
+          ),
+          findsNothing,
+          reason: '不鏡射',
+        );
+      });
+
+      testWidgets('原本的亮框約 1.5 秒後收掉：提示照樣在、還指著同一張卡', (tester) async {
+        if (!fonts) return markTestSkipped('找不到繁中字型，跳過');
+        final notifier = _SeededCollection(const {});
+        final controller = _DrawSpyController(_lockedSeed());
+        await enter(
+          tester,
+          guidedApp(
+            controller: controller,
+            collection: notifier,
+            realFonts: true,
+          ),
+        );
+        await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
+        await tester.tap(find.byKey(continueKey));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('collection-highlight-practice_girl_001')),
+          findsOneWidget,
+          reason: '亮框還在跑',
+        );
+        expectPointingAt(alice.profileId);
+
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('collection-highlight-practice_girl_001')),
+          findsNothing,
+        );
+        expectPointingAt(alice.profileId);
+        final ring = tester.getRect(card(alice.profileId));
+        final bubble = tester.getRect(find.byKey(bubbleKey));
+        expect(bubble.left, greaterThanOrEqualTo(ring.right));
+      });
+
+      testWidgets('iPhone 14：左欄 Alice，旁邊約 169 寬、寫出名字並加深橘', (tester) async {
+        if (!fonts) return markTestSkipped('找不到繁中字型，跳過');
+        await drawOnDevice(tester, iPhone14Frame, textScale: 1, girl: alice);
+        expectPointingAt(alice.profileId);
+        final bubble = tester.getRect(find.byKey(bubbleKey));
+        expect(bubble.width, closeTo(169, 0.5));
+        expect(bubbleText(tester), '點 Alice 的角色卡，\n進入練習。');
+        expect(accented(tester), ['Alice']);
+        expect(tester.getSize(find.byKey(figureKey)).height, 220);
+        expectClearOfCard(tester, alice.profileId);
+      });
+
+      for (final device in [iPhone14Frame, iPhoneSEFrame]) {
+        for (final textScale in [1.0, 1.3]) {
+          testWidgets(
+              '${device.name} ×$textScale：右欄長名字 Natalie，旁邊放不下就移到卡片上下，'
+              '照樣寫出名字、不蓋卡片、每一行都排得下', (tester) async {
+            if (!fonts) return markTestSkipped('找不到繁中字型，跳過');
+            final handle = tester.ensureSemantics();
+            final natalie = practiceGirlProfiles
+                .firstWhere((p) => p.profileId == 'practice_girl_022');
+            await drawOnDevice(
+              tester,
+              device,
+              textScale: textScale,
+              girl: natalie,
+              before: {alice.profileId},
+            );
+            expectPointingAt(natalie.profileId);
+            expectClearOfCard(tester, natalie.profileId);
+            const text = '點 Natalie 的角色卡，\n進入練習。';
+            expect(bubbleText(tester), text);
+            expect(accented(tester), ['Natalie']);
+            expect(lineCount(tester, text), 2, reason: '兩句各一行');
+            expect(
+              find.semantics.byLabel(
+                CollectionCardGuideOverlay.sentenceFor('Natalie'),
+              ),
+              findsOneWidget,
+            );
+            handle.dispose();
+          });
+        }
+      }
+
+      for (final (label, name) in [
+        ('名字空白', '   '),
+        ('名字長到卡片上下都排不下', 'Alexandria-Maximiliana-Theodora'),
+      ]) {
+        testWidgets('iPhone SE：$label → 換通用句「點這張角色卡，」', (tester) async {
+          if (!fonts) return markTestSkipped('找不到繁中字型，跳過');
+          final handle = tester.ensureSemantics();
+          await drawOnDevice(
+            tester,
+            iPhoneSEFrame,
+            textScale: 1,
+            girl: named(alice, name),
+          );
+          expectPointingAt(alice.profileId);
+          expectClearOfCard(tester, alice.profileId);
+          const text = '點這張角色卡，\n進入練習。';
+          expect(bubbleText(tester), text);
+          expect(accented(tester), isEmpty);
+          expect(lineCount(tester, text), 2);
+          // 讀屏念的是同一筆抽卡的名字（空白時念通用句）。
+          expect(
+            find.semantics.byLabel(
+              CollectionCardGuideOverlay.sentenceFor(name),
+            ),
+            findsOneWidget,
+          );
+          handle.dispose();
+        });
+      }
     });
   });
 

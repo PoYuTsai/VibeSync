@@ -1,7 +1,8 @@
-// onboarding 落地圖鑑的新手引導畫面（規格 v2.1 第 09 幕）。
+// onboarding 落地圖鑑的新手引導畫面（規格 v2.1 第 09、14 幕）。
 //
-// 09：guide=1 進圖鑑，Sydney 指向真的翻牌鈕。共用的 [CollectionGuideSpotlight] 整頁壓暗、
-// 真元件留在洞裡，點擊只在洞外攔。何時顯示、點了之後做什麼由圖鑑頁決定；這裡只管畫與攔點擊。
+// 09：guide=1 進圖鑑，Sydney 指向真的翻牌鈕。14：這次引導的第一筆成功抽卡收卡之後，Sydney 指著
+// 那張新卡、請使用者點卡進入練習。兩幕共用 [CollectionGuideSpotlight]：整頁壓暗、真元件留在洞裡，
+// 點擊只在洞外攔。何時顯示、點了之後做什麼由圖鑑頁決定；這裡只管畫與攔點擊。
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -30,9 +31,18 @@ const double _kEdge = 16;
 const double _kTailDepth = 10;
 const double _kTailWidth = 20;
 
-/// 洞的圓角跟翻牌鈕、圖鑑卡一樣是 18；細框在洞外 4，圓角 22。
+/// 洞的圓角跟翻牌鈕、圖鑑卡一樣是 18；09 的細框在洞外 4（圓角 22），14 的框貼著卡緣。
 const double _kHoleRadius = 18;
 const double _kRingGap = 4;
+
+/// 對話框的內距。
+const double _kBubblePadding = 16;
+
+/// 14：對話框和卡片之間留的距離（含尾巴）。
+const double _kCardGap = 16;
+
+/// 14：人物和對話框之間留的距離。
+const double _kFigureGap = 8;
 
 /// [text] 用 [style]（已含 DefaultTextStyle）在 [maxWidth] 內排得成一行；字級跟著系統設定。
 bool _fitsOneLine(
@@ -51,6 +61,19 @@ bool _fitsOneLine(
   final fits = !painter.didExceedMaxLines;
   painter.dispose();
   return fits;
+}
+
+/// [span] 排成一行要多寬（字級跟著系統設定）。
+double _lineWidth(BuildContext context, InlineSpan span) {
+  final painter = TextPainter(
+    text: span,
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+  )..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
 }
 
 /// 新手引導的聚光層：整頁壓暗，[targetKey] 那個真元件留在洞裡保持原亮度、外面加一圈細框。
@@ -75,6 +98,7 @@ class CollectionGuideSpotlight extends StatefulWidget {
     required this.onDismiss,
     required this.calloutBuilder,
     this.onTargetChanged,
+    this.ringGap = _kRingGap,
   });
 
   final GlobalKey targetKey;
@@ -90,6 +114,9 @@ class CollectionGuideSpotlight extends StatefulWidget {
 
   /// 洞從無到有、從有到無時通知（true＝真元件現在完整可見、引導正在指著它）。
   final ValueChanged<bool>? onTargetChanged;
+
+  /// 細框離洞多遠（0＝貼著真元件的邊）。
+  final double ringGap;
 
   @override
   State<CollectionGuideSpotlight> createState() =>
@@ -121,13 +148,15 @@ class _CollectionGuideSpotlightState extends State<CollectionGuideSpotlight> {
     super.dispose();
   }
 
-  /// 在這一幀結束時量一次（同一幀只排一次；不另外要求新的一幀）。
+  /// 在這一幀結束時量一次（同一幀只排一次），量完再搭下一幀：底下的區塊自己變高變矮、卡片
+  /// 跟著移動時也對得上。只搭本來就會畫的幀，不另外要求重繪，畫面靜止時什麼都不做。
   void _scheduleMeasure() {
     if (_measureScheduled) return;
     _measureScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _measureScheduled = false;
       if (!mounted) return;
+      _scheduleMeasure();
       final next = _measureTarget();
       if (next == _target) return;
       final exposedChanged = (next == null) != (_target == null);
@@ -178,6 +207,7 @@ class _CollectionGuideSpotlightState extends State<CollectionGuideSpotlight> {
               target: target,
               dimAlpha: widget.dimAlpha,
               ringColor: widget.ringColor,
+              ringGap: widget.ringGap,
             ),
           ),
         ),
@@ -217,17 +247,19 @@ class _CollectionGuideSpotlightState extends State<CollectionGuideSpotlight> {
   }
 }
 
-/// 壓暗整頁、洞裡保持原亮度，洞外 [_kRingGap] 畫一圈細框。
+/// 壓暗整頁、洞裡保持原亮度，洞外 [ringGap] 畫一圈約 2 的細框。
 class _SpotlightPainter extends CustomPainter {
   _SpotlightPainter({
     required this.target,
     required this.dimAlpha,
     required this.ringColor,
+    required this.ringGap,
   });
 
   final Rect? target;
   final double dimAlpha;
   final Color ringColor;
+  final double ringGap;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -250,8 +282,8 @@ class _SpotlightPainter extends CustomPainter {
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        target.inflate(_kRingGap),
-        const Radius.circular(_kHoleRadius + _kRingGap),
+        target.inflate(ringGap),
+        Radius.circular(_kHoleRadius + ringGap),
       ),
       Paint()
         ..style = PaintingStyle.stroke
@@ -264,7 +296,8 @@ class _SpotlightPainter extends CustomPainter {
   bool shouldRepaint(_SpotlightPainter oldDelegate) =>
       oldDelegate.target != target ||
       oldDelegate.dimAlpha != dimAlpha ||
-      oldDelegate.ringColor != ringColor;
+      oldDelegate.ringColor != ringColor ||
+      oldDelegate.ringGap != ringGap;
 }
 
 /// 09：Sydney 在右下角揮手、白色對話框在她頭上，指著真的翻牌鈕（規格 v2.1 §4.1）。
@@ -459,6 +492,465 @@ class _DrawGuideLayout extends MultiChildLayoutDelegate {
       oldDelegate.target != target ||
       oldDelegate.padding != padding ||
       oldDelegate.bubbleMaxWidth != bubbleMaxWidth;
+}
+
+/// 14：抽到新卡、收卡退場之後，Sydney 指著那張卡請使用者點進去練習（規格 v2.1 §5.1）。
+///
+/// 卡在左欄，Sydney 和對話框放右邊；卡在右欄就放左邊（人物不鏡射）。旁邊放不下改放卡片下方或
+/// 上方，不蓋卡面、臉和名字。卡片本身留在洞裡保持原亮度、貼邊一圈橘框，其他地方輕壓暗；點卡照
+/// 原樣進練習，點其他地方只收起提示。卡片捲走、被篩掉、轉向後放不下時整層先收起，重新完整出現
+/// 再對齊（[onTargetChanged]）。
+class CollectionCardGuideOverlay extends StatelessWidget {
+  const CollectionCardGuideOverlay({
+    super.key,
+    required this.displayName,
+    required this.targetKey,
+    required this.viewportKey,
+    required this.scrollController,
+    required this.onDismiss,
+    this.onTargetChanged,
+  });
+
+  /// 這次抽到那一位的顯示名稱。
+  final String displayName;
+  final GlobalKey targetKey;
+  final GlobalKey viewportKey;
+  final ScrollController scrollController;
+  final VoidCallback onDismiss;
+  final ValueChanged<bool>? onTargetChanged;
+
+  static const String fallbackLead = '點這張角色卡，';
+  static const String action = '進入練習。';
+
+  /// 常態第一句（名字前後各空一格，同規格與參考圖）。
+  static String nameLead(String name) => '點 $name 的角色卡，';
+
+  /// 讀屏念的整句：有名字就念名字（不受版面寬度影響），名字空白才念通用句。
+  static String sentenceFor(String displayName) {
+    final name = displayName.trim();
+    return '${name.isEmpty ? fallbackLead : nameLead(name)}$action';
+  }
+
+  /// 參考寬 169（390 寬、卡在左欄時）；系統字級放大時跟著放寬。
+  static const double bubbleWidth = 169;
+
+  static const Key bubbleKey =
+      ValueKey('collection-onboarding-card-guide-bubble');
+  static const Key figureKey =
+      ValueKey('collection-onboarding-card-guide-sydney');
+
+  @override
+  Widget build(BuildContext context) {
+    return CollectionGuideSpotlight(
+      targetKey: targetKey,
+      viewportKey: viewportKey,
+      scrollController: scrollController,
+      dimAlpha: 0.35,
+      ringColor: AppColors.ctaStart,
+      ringGap: 0,
+      holdWithoutTarget: false,
+      onDismiss: onDismiss,
+      onTargetChanged: onTargetChanged,
+      calloutBuilder: (context, target) {
+        if (target == null) return const SizedBox.shrink();
+        // 用提示層自己的大小排（[target] 也是這一層的座標），不拿整個螢幕的大小猜。
+        return LayoutBuilder(
+          builder: (context, constraints) =>
+              _buildCallout(context, target, constraints.biggest),
+        );
+      },
+    );
+  }
+
+  Widget _buildCallout(BuildContext context, Rect target, Size size) {
+    final plan = _CardGuidePlan.resolve(
+      context,
+      target: target,
+      size: size,
+      displayName: displayName,
+    );
+    return _GuideEntrance(
+      child: CustomMultiChildLayout(
+        delegate: _CardGuideLayout(
+          target: target,
+          padding: MediaQuery.paddingOf(context),
+          side: plan.side,
+          bubbleWidth: plan.bubbleWidth,
+        ),
+        children: [
+          LayoutId(
+            id: _GuidePart.bubble,
+            child: _GuideBubble(
+              key: bubbleKey,
+              semanticsLabel: sentenceFor(displayName),
+              onDismiss: onDismiss,
+              child: _CardGuideText(lead: plan.lead, name: plan.name),
+            ),
+          ),
+          LayoutId(
+            id: _GuidePart.tail,
+            child: _GuideBubbleTail(direction: plan.side.tailDirection),
+          ),
+          LayoutId(
+            id: _GuidePart.figure,
+            child: const _SydneyFigure(key: figureKey),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 14 卡片照片角落的小箭頭：裝飾，不吃點擊（點在箭頭上等於點同一張卡）、不給讀屏。
+class CollectionCardGuideArrow extends StatelessWidget {
+  const CollectionCardGuideArrow({super.key});
+
+  static const double size = 32;
+
+  @override
+  Widget build(BuildContext context) {
+    return const IgnorePointer(
+      child: ExcludeSemantics(
+        child: SizedBox.square(
+          dimension: size,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: AppColors.ctaStart,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              Icons.arrow_forward_rounded,
+              size: 20,
+              color: AppColors.brandInk,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 14 的說明放在卡片哪一邊；尾巴指回卡片。
+enum _CalloutSide {
+  right(AxisDirection.left),
+  left(AxisDirection.right),
+  below(AxisDirection.up),
+  above(AxisDirection.down);
+
+  const _CalloutSide(this.tailDirection);
+
+  final AxisDirection tailDirection;
+}
+
+/// 14 這一次怎麼排：放哪一邊、第一句用哪個版本、對話框多寬。用真字型與系統字級量過才決定。
+class _CardGuidePlan {
+  const _CardGuidePlan({
+    required this.side,
+    required this.lead,
+    required this.name,
+    required this.bubbleWidth,
+  });
+
+  final _CalloutSide side;
+
+  /// 第一句（「點 {名字} 的角色卡，」或「點這張角色卡，」）。
+  final String lead;
+
+  /// [lead] 裡要加深橘的名字；用通用句時是 null。
+  final String? name;
+  final double bubbleWidth;
+
+  static _CardGuidePlan resolve(
+    BuildContext context, {
+    required Rect target,
+    required Size size,
+    required String displayName,
+  }) {
+    final padding = MediaQuery.paddingOf(context);
+    final scale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
+    final base = DefaultTextStyle.of(context).style;
+    final area = Rect.fromLTRB(
+      padding.left + _kEdge,
+      padding.top + _kEdge,
+      size.width - padding.right - _kEdge,
+      size.height - padding.bottom - _kEdge,
+    );
+    final name = displayName.trim();
+    final leads = <({String lead, String? name})>[
+      if (name.isNotEmpty)
+        (lead: CollectionCardGuideOverlay.nameLead(name), name: name),
+      (lead: CollectionCardGuideOverlay.fallbackLead, name: null),
+    ];
+    final actionWidth = _lineWidth(
+      context,
+      TextSpan(
+        text: CollectionCardGuideOverlay.action,
+        style: base.merge(_CardGuideText.actionStyle),
+      ),
+    );
+    double leadWidth(({String lead, String? name}) option) => _lineWidth(
+          context,
+          TextSpan(
+            style: base.merge(_CardGuideText.leadStyle),
+            children: [_CardGuideText.leadSpan(option.lead, option.name)],
+          ),
+        );
+    final preferred = CollectionCardGuideOverlay.bubbleWidth * scale;
+
+    // 卡片旁邊那一欄：兩句都要各排成一行，對話框最寬到參考寬。
+    final cardOnLeft = target.center.dx < size.width / 2;
+    final sideWidth = cardOnLeft
+        ? area.right - (target.right + _kCardGap)
+        : (target.left - _kCardGap) - area.left;
+    final sideBubble = math.min(preferred, sideWidth);
+    final sideText = sideBubble - _kBubblePadding * 2;
+    _CardGuidePlan? beside(({String lead, String? name}) option) {
+      if (actionWidth > sideText || leadWidth(option) > sideText) return null;
+      return _CardGuidePlan(
+        side: cardOnLeft ? _CalloutSide.right : _CalloutSide.left,
+        lead: option.lead,
+        name: option.name,
+        bubbleWidth: sideBubble,
+      );
+    }
+
+    // 卡片下方（下方不夠就上方）：對話框可以比參考寬，最寬到左右各留 16。
+    final fullText = area.width - _kBubblePadding * 2;
+    double lineHeight(TextStyle style) =>
+        MediaQuery.textScalerOf(context).scale(style.fontSize!) *
+        (style.height ?? 1.2);
+    _CardGuidePlan stacked(({String lead, String? name}) option) {
+      final lead = leadWidth(option);
+      final bubbleWidth = math.min(
+        area.width,
+        math.max(preferred, math.max(lead, actionWidth) + _kBubblePadding * 2),
+      );
+      final bubbleHeight = _kBubblePadding * 2 +
+          lineHeight(_CardGuideText.leadStyle) *
+              (lead / (bubbleWidth - _kBubblePadding * 2)).ceil() +
+          lineHeight(_CardGuideText.actionStyle);
+      final fitsBelow = target.bottom + _kCardGap + bubbleHeight <= area.bottom;
+      return _CardGuidePlan(
+        side: fitsBelow ? _CalloutSide.below : _CalloutSide.above,
+        lead: option.lead,
+        name: option.name,
+        bubbleWidth: bubbleWidth,
+      );
+    }
+
+    // 有名字的那句是常態：先找排得下它的位置（旁邊 → 下方／上方），哪裡都排不下才換通用句。
+    for (final option in leads) {
+      final plan = beside(option) ??
+          (leadWidth(option) <= fullText && actionWidth <= fullText
+              ? stacked(option)
+              : null);
+      if (plan != null) return plan;
+    }
+    // 連通用句都排不下（極窄或字級極大）：放下方／上方，讓文字自己換行。
+    return stacked(leads.last);
+  }
+}
+
+/// 14 的對話框文字：一個 [Text.rich]。第一句約 15、名字加深橘；動作「進入練習。」約 19。
+class _CardGuideText extends StatelessWidget {
+  const _CardGuideText({required this.lead, required this.name});
+
+  final String lead;
+  final String? name;
+
+  static final TextStyle leadStyle = AppTypography.titleSmall.copyWith(
+    color: AppColors.brandInk,
+    fontWeight: FontWeight.w700,
+    height: 1.4,
+  );
+
+  static final TextStyle actionStyle = AppTypography.titleLarge.copyWith(
+    color: AppColors.brandInk,
+    fontWeight: FontWeight.w900,
+    height: 1.3,
+  );
+
+  /// 第一句；[name] 不是 null 時那一段加深橘。
+  static InlineSpan leadSpan(String lead, String? name) {
+    final at = name == null ? -1 : lead.indexOf(name);
+    if (name == null || at < 0) return TextSpan(text: lead);
+    return TextSpan(
+      children: [
+        TextSpan(text: lead.substring(0, at)),
+        TextSpan(
+          text: name,
+          style: TextStyle(
+            color: kCollectionGuideAccentInk,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        TextSpan(text: lead.substring(at + name.length)),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text.rich(
+      TextSpan(
+        style: leadStyle,
+        children: [
+          leadSpan(lead, name),
+          const TextSpan(text: '\n'),
+          TextSpan(text: CollectionCardGuideOverlay.action, style: actionStyle),
+        ],
+      ),
+    );
+  }
+}
+
+/// 14 的排法。旁邊：對話框中線對著卡片上段（約 35% 高），人物在對話框下面（下面不夠就上面），
+/// 靠外側；上下：對話框對著卡片中線，人物放在對話框外側。人物都只縮不變形，太小就不畫。
+class _CardGuideLayout extends MultiChildLayoutDelegate {
+  _CardGuideLayout({
+    required this.target,
+    required this.padding,
+    required this.side,
+    required this.bubbleWidth,
+  });
+
+  final Rect target;
+  final EdgeInsets padding;
+  final _CalloutSide side;
+  final double bubbleWidth;
+
+  @override
+  void performLayout(Size size) {
+    final area = Rect.fromLTRB(
+      padding.left + _kEdge,
+      padding.top + _kEdge,
+      math.max(padding.left + _kEdge, size.width - padding.right - _kEdge),
+      math.max(padding.top + _kEdge, size.height - padding.bottom - _kEdge),
+    );
+    final bubble = layoutChild(
+      _GuidePart.bubble,
+      BoxConstraints.tightFor(width: math.min(bubbleWidth, area.width)),
+    );
+    final tail = layoutChild(_GuidePart.tail, const BoxConstraints());
+    final cardOnLeft = target.center.dx < size.width / 2;
+
+    late final Offset bubbleAt;
+    late final Offset tailAt;
+    // 人物可以用的範圍（不碰卡片與對話框）。
+    late final Rect figureRoom;
+    // 人物貼哪一邊：true＝貼著範圍的下緣（放在對話框下面）。
+    var figureHangsBelow = true;
+    switch (side) {
+      case _CalloutSide.right:
+      case _CalloutSide.left:
+        final left = side == _CalloutSide.right
+            ? target.right + _kCardGap
+            : target.left - _kCardGap - bubble.width;
+        final top = _clamp(
+          target.top + target.height * 0.35 - bubble.height / 2,
+          area.top,
+          area.bottom - bubble.height,
+        );
+        bubbleAt = Offset(left, top);
+        final tailY = _clamp(
+          top + bubble.height / 2 - tail.height / 2,
+          top + _kHoleRadius,
+          top + bubble.height - _kHoleRadius - tail.height,
+        );
+        tailAt = side == _CalloutSide.right
+            ? Offset(left - tail.width + 1, tailY)
+            : Offset(left + bubble.width - 1, tailY);
+        final columnLeft =
+            side == _CalloutSide.right ? target.right + _kCardGap : area.left;
+        final columnRight =
+            side == _CalloutSide.right ? area.right : target.left - _kCardGap;
+        final below = Rect.fromLTRB(
+          columnLeft,
+          top + bubble.height + _kFigureGap,
+          columnRight,
+          area.bottom,
+        );
+        final above = Rect.fromLTRB(
+          columnLeft,
+          area.top,
+          columnRight,
+          top - _kFigureGap,
+        );
+        figureHangsBelow = _figureHeight(below) >= _kFigureMinHeight ||
+            _figureHeight(above) < _kFigureMinHeight;
+        figureRoom = figureHangsBelow ? below : above;
+      case _CalloutSide.below:
+      case _CalloutSide.above:
+        final left = _clamp(
+          target.center.dx - bubble.width / 2,
+          area.left,
+          area.right - bubble.width,
+        );
+        final top = side == _CalloutSide.below
+            ? math.min(target.bottom + _kCardGap, area.bottom - bubble.height)
+            : math.max(area.top, target.top - _kCardGap - bubble.height);
+        bubbleAt = Offset(left, top);
+        final tailX = _clamp(
+          target.center.dx - tail.width / 2,
+          left + _kHoleRadius,
+          left + bubble.width - _kHoleRadius - tail.width,
+        );
+        tailAt = side == _CalloutSide.below
+            ? Offset(tailX, top - tail.height + 1)
+            : Offset(tailX, top + bubble.height - 1);
+        // 人物放在對話框外側（離卡片那一欄遠的一邊），跟對話框同一段高度往外延伸。
+        final roomLeft =
+            cardOnLeft ? left + bubble.width + _kFigureGap : area.left;
+        final roomRight = cardOnLeft ? area.right : left - _kFigureGap;
+        figureHangsBelow = side == _CalloutSide.below;
+        figureRoom = figureHangsBelow
+            ? Rect.fromLTRB(roomLeft, top, roomRight, area.bottom)
+            : Rect.fromLTRB(roomLeft, area.top, roomRight, top + bubble.height);
+    }
+    positionChild(_GuidePart.bubble, bubbleAt);
+    positionChild(_GuidePart.tail, tailAt);
+
+    var figureHeight = _figureHeight(figureRoom);
+    if (figureHeight < _kFigureMinHeight) figureHeight = 0;
+    final figure = layoutChild(
+      _GuidePart.figure,
+      BoxConstraints.tight(
+        Size(figureHeight * _SydneyFigure.aspectRatio, figureHeight),
+      ),
+    );
+    // 人物靠外側：說明在右邊就貼右緣，在左邊就貼左緣（上下排時跟著卡片的另一欄）。
+    final hugRight = switch (side) {
+      _CalloutSide.right => true,
+      _CalloutSide.left => false,
+      _CalloutSide.below || _CalloutSide.above => cardOnLeft,
+    };
+    positionChild(
+      _GuidePart.figure,
+      Offset(
+        hugRight ? figureRoom.right - figure.width : figureRoom.left,
+        figureHangsBelow ? figureRoom.top : figureRoom.bottom - figure.height,
+      ),
+    );
+  }
+
+  /// 人物在 [room] 裡最高能多高（保持原比例，最高約 220）。
+  double _figureHeight(Rect room) {
+    if (room.width <= 0 || room.height <= 0) return 0;
+    return math.min(
+      _kFigureMaxHeight,
+      math.min(room.height, room.width / _SydneyFigure.aspectRatio),
+    );
+  }
+
+  static double _clamp(double value, double min, double max) =>
+      max < min ? min : value.clamp(min, max);
+
+  @override
+  bool shouldRelayout(_CardGuideLayout oldDelegate) =>
+      oldDelegate.target != target ||
+      oldDelegate.padding != padding ||
+      oldDelegate.side != side ||
+      oldDelegate.bubbleWidth != bubbleWidth;
 }
 
 /// 白色對話框。點它和點背景一樣只收起引導；讀屏念 [semanticsLabel] 一次，點兩下或用關閉手勢收起。
