@@ -2,7 +2,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/services/app_haptics.dart';
@@ -12,23 +12,39 @@ import '../core/theme/app_typography.dart';
 import '../shared/widgets/brand/brand_kit.dart';
 import '../shared/widgets/pressable_scale.dart';
 import '../features/onboarding/presentation/widgets/onboarding_handoff_applier.dart';
-import '../features/partner/presentation/providers/partner_providers.dart';
 import '../features/partner/presentation/screens/partner_list_screen.dart';
 import '../features/partner/presentation/widgets/home_coach_presence.dart';
+import '../features/partner/presentation/widgets/home_coach_stage.dart';
 import '../features/report/presentation/screens/my_report_screen.dart';
 import '../features/learning/presentation/screens/learning_screen.dart';
 
-const double homeFabReservedHeight = 74;
+/// 首頁 v1.1 固定頂欄高度（另加系統安全區）。
+const double homeTopBarHeight = 60;
+
+/// 測試／截圖用的分頁內容替身：收到分頁序號與目前姿勢。
+typedef MainShellTabBuilder = Widget Function(
+  BuildContext context,
+  int index,
+  HomeCoachPose coachPose,
+);
 
 class MainShell extends StatefulWidget {
   const MainShell({
     super.key,
     this.initialTabIndex = 0,
     this.routeTab,
+    this.random,
+    this.tabBuilder,
   });
 
   final int initialTabIndex;
   final String? routeTab;
+
+  /// 姿勢抽選用的亂數。只給測試注入固定序列；正式環境不傳。
+  final Random? random;
+
+  /// 只給測試／截圖替換分頁內容（正式的報告、學習分頁會碰 Hive）。
+  final MainShellTabBuilder? tabBuilder;
 
   static int tabIndexFromRoute(String? tab) {
     switch (tab) {
@@ -62,10 +78,11 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell>
     with SingleTickerProviderStateMixin {
-  final Random _coachRandom = Random();
+  late final Random _coachRandom = widget.random ?? Random();
   late int _currentIndex = _normalizeTabIndex(widget.initialTabIndex);
-  late HomeCoachPose _coachPose =
-      HomeCoachPose.values[_coachRandom.nextInt(HomeCoachPose.values.length)];
+
+  /// 首頁 Sydney 姿勢的唯一來源：主視覺、頂欄與交接層都用這一個。
+  late HomeCoachPose _coachPose = HomeCoachPoseRules.initial(_coachRandom);
 
   /// fade-through：Phase A（0→0.3＝90ms）舊頁淡出、換 index，
   /// Phase B（0.3→1＝210ms）新頁淡入＋scale 0.92→1。value 1＝靜止完整顯示。
@@ -133,100 +150,182 @@ class _MainShellState extends State<MainShell>
 
   int _normalizeTabIndex(int index) => index.clamp(0, 2);
 
+  /// 首頁內容目前的不透明度（分頁 fade-through 中跟著淡入淡出）。頂欄裡的
+  /// Sydney 不在分頁內容裡，要用這個值自己跟著淡。
+  double get _homeOpacity {
+    if (_currentIndex != 0) return 0;
+    final animating = _tabTransition.isAnimating || _pendingIndex != null;
+    return animating ? _tabOpacity : 1.0;
+  }
+
+  /// 首頁是目前分頁、也沒有正要切走。切走時 Sydney 直接定位，不做交接動畫。
+  bool get _homeSettled => _currentIndex == 0 && _pendingIndex == null;
+
   @override
   Widget build(BuildContext context) {
     return BrandPageBackground(
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
+      child: HomeCoachStage(
+        pose: _coachPose,
+        homeVisible: _homeSettled,
+        child: Scaffold(
           backgroundColor: Colors.transparent,
-          elevation: 0,
-          centerTitle: false,
-          titleSpacing: 16,
-          title: Row(
+          appBar: PreferredSize(
+            preferredSize: const Size.fromHeight(homeTopBarHeight),
+            child: _buildTopBar(context),
+          ),
+          body: Stack(
             children: [
-              Text(
+              // 登入前完成 onboarding 的暫存交接（種問卷目標＋推第 1 頁選的目的地）；
+              // 平常沒有暫存＝no-op。
+              const OnboardingHandoffApplier(),
+              AnimatedBuilder(
+                animation: _tabTransition,
+                builder: (context, child) {
+                  final animating =
+                      _tabTransition.isAnimating || _pendingIndex != null;
+                  return Opacity(
+                    opacity: animating ? _tabOpacity : 1.0,
+                    child: Transform.scale(
+                      scale: animating ? _tabScale : 1.0,
+                      child: child,
+                    ),
+                  );
+                },
+                // IndexedStack 不會替隱藏 child 關 ticker，各 child 包 TickerMode
+                // 讓背景 tab 的環境動畫真正停下（品牌元件內已有對應閘門）。
+                child: IndexedStack(
+                  index: _currentIndex,
+                  children: [
+                    for (var i = 0; i < 3; i++)
+                      TickerMode(
+                        enabled: _currentIndex == i,
+                        child: _buildTab(context, i),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          bottomNavigationBar: _buildBottomNav(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTab(BuildContext context, int index) {
+    final override = widget.tabBuilder;
+    if (override != null) return override(context, index, _coachPose);
+    switch (index) {
+      case 1:
+        return const MyReportScreen();
+      case 2:
+        return const LearningScreen();
+      case 0:
+      default:
+        return PartnerListScreen(coachPose: _coachPose);
+    }
+  }
+
+  /// 固定頂欄：品牌字在左、設定在右，各留 20；首頁時 Sydney 停在設定鈕左側
+  /// 12pt 的 64 × 60 人物區。換掉 AppBar 後自己帶狀態列樣式（深底亮字）。
+  Widget _buildTopBar(BuildContext context) {
+    final topInset = MediaQuery.paddingOf(context).top;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarBrightness: Brightness.dark,
+        statusBarIconBrightness: Brightness.light,
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(top: topInset),
+        child: SizedBox(
+          height: homeTopBarHeight,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _tabTransition,
+                  builder: (context, child) =>
+                      Opacity(opacity: _homeOpacity, child: child),
+                  child: const HomeCoachDockBand(),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _buildWordmark(context),
+                      ),
+                    ),
+                    AnimatedBuilder(
+                      animation: _tabTransition,
+                      builder: (context, child) =>
+                          Opacity(opacity: _homeOpacity, child: child),
+                      child: const HomeCoachDockSlot(),
+                    ),
+                    const SizedBox(width: 12),
+                    // 夥伴稿：齒輪帶一圈深灰底，跟 wordmark 分層、也把點擊區畫出來。
+                    IconButton(
+                      icon: const Icon(Icons.settings_rounded, size: 20),
+                      tooltip: '設定',
+                      constraints:
+                          const BoxConstraints.tightFor(width: 44, height: 44),
+                      padding: EdgeInsets.zero,
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.white.withValues(alpha: 0.08),
+                        foregroundColor: AppColors.onBackgroundPrimary,
+                        shape: const CircleBorder(),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed:
+                          AppHaptics.onPress(() => context.push('/settings')),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWordmark(BuildContext context) {
+    // 品牌字是 logo：字級最多放大到 1.2，避免大字級把 60pt 頂欄撐破。
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.2,
+      child: Semantics(
+        header: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
                 'VibeSync',
+                maxLines: 1,
+                overflow: TextOverflow.fade,
+                softWrap: false,
                 style: AppTypography.headlineMedium.copyWith(
                   color: AppColors.onBackgroundPrimary,
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              const SizedBox(width: 6),
-              Container(
-                width: 7,
-                height: 7,
-                margin: const EdgeInsets.only(top: 12),
-                decoration: const BoxDecoration(
-                  color: AppColors.ctaStart,
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            // 夥伴稿：齒輪帶一圈深灰底，跟 wordmark 分層、也把點擊區畫出來。
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: IconButton(
-                icon: const Icon(Icons.settings_rounded, size: 20),
-                tooltip: '設定',
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white.withValues(alpha: 0.08),
-                  foregroundColor: AppColors.onBackgroundPrimary,
-                  shape: const CircleBorder(),
-                ),
-                onPressed: AppHaptics.onPress(() => context.push('/settings')),
+            ),
+            const SizedBox(width: 6),
+            Container(
+              width: 7,
+              height: 7,
+              margin: const EdgeInsets.only(top: 12),
+              decoration: const BoxDecoration(
+                color: AppColors.ctaStart,
+                shape: BoxShape.circle,
               ),
             ),
           ],
         ),
-        body: Stack(
-          children: [
-            // 登入前完成 onboarding 的暫存交接（種問卷目標＋推第 1 頁選的目的地）；
-            // 平常沒有暫存＝no-op。
-            const OnboardingHandoffApplier(),
-            AnimatedBuilder(
-              animation: _tabTransition,
-              builder: (context, child) {
-                final animating =
-                    _tabTransition.isAnimating || _pendingIndex != null;
-                return Opacity(
-                  opacity: animating ? _tabOpacity : 1.0,
-                  child: Transform.scale(
-                    scale: animating ? _tabScale : 1.0,
-                    child: child,
-                  ),
-                );
-              },
-              // IndexedStack 不會替隱藏 child 關 ticker，各 child 包 TickerMode
-              // 讓背景 tab 的環境動畫真正停下（品牌元件內已有對應閘門）。
-              child: IndexedStack(
-                index: _currentIndex,
-                children: [
-                  TickerMode(
-                    enabled: _currentIndex == 0,
-                    child: PartnerListScreen(
-                      bottomPadding: 32,
-                      coachPose: _coachPose,
-                    ),
-                  ),
-                  TickerMode(
-                    enabled: _currentIndex == 1,
-                    child: const MyReportScreen(),
-                  ),
-                  TickerMode(
-                    enabled: _currentIndex == 2,
-                    child: const LearningScreen(),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        floatingActionButton: _currentIndex == 0 ? const HomeFab() : null,
-        bottomNavigationBar: _buildBottomNav(),
       ),
     );
   }
@@ -254,16 +353,16 @@ class _MainShellState extends State<MainShell>
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            _buildTab(0, Icons.home_outlined, Icons.home, '首頁'),
-            _buildTab(1, Icons.bar_chart_outlined, Icons.bar_chart, '報告'),
-            _buildTab(2, Icons.menu_book_outlined, Icons.menu_book, '學習'),
+            _buildNavItem(0, Icons.home_outlined, Icons.home, '首頁'),
+            _buildNavItem(1, Icons.bar_chart_outlined, Icons.bar_chart, '報告'),
+            _buildNavItem(2, Icons.menu_book_outlined, Icons.menu_book, '學習'),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildTab(
+  Widget _buildNavItem(
     int index,
     IconData icon,
     IconData activeIcon,
@@ -335,44 +434,11 @@ class _MainShellState extends State<MainShell>
   }
 
   void _updateCurrentTab(int nextIndex) {
-    if (nextIndex == 0) {
-      _changeCoachPose();
+    // 只有真的從「報告」或「學習」回到首頁才抽一次；再按首頁、在首頁內
+    // 來回點不抽（規則見 HomeCoachPoseRules）。
+    if (nextIndex == 0 && _currentIndex != 0) {
+      _coachPose = HomeCoachPoseRules.onReturnHome(_coachPose, _coachRandom);
     }
     _currentIndex = nextIndex;
-  }
-
-  void _changeCoachPose() {
-    // 稀有彩蛋降頻：冷啟動隨機一次後，回首頁只有 20% 機率換姿勢，
-    // 免得 100+ 次/天的切 tab 把新鮮感磨光。
-    if (_coachRandom.nextDouble() >= 0.2) return;
-    _coachPose = _coachPose.differentPose(_coachRandom);
-  }
-}
-
-/// FAB extracted so it can access WidgetRef via Consumer.
-///
-/// Public so it can be widget-tested in isolation without spinning up the
-/// full `MainShell` (which mounts Hive-backed tabs eagerly via IndexedStack).
-/// Tooltip 「新增對象」 follows ADR-15: home FAB is Partner-level — a tap
-/// opens the new-Partner flow, NOT a new-Conversation sheet.
-class HomeFab extends ConsumerWidget {
-  const HomeFab({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // 空態不浮這顆：那一頁已經有整寬「建立對象卡，開始分析」CTA，再疊一顆 +
-    // 只會蓋住文案（夥伴稿 2／3 也都沒有 FAB）。有對象後才需要這個捷徑。
-    if (ref.watch(partnerListProvider).isEmpty) return const SizedBox.shrink();
-    return PressableScale(
-      hapticOnDown: true,
-      child: FloatingActionButton(
-        onPressed: () => context.push('/partner/new'),
-        backgroundColor: AppColors.ctaStart,
-        foregroundColor: AppColors.onCta,
-        elevation: 0,
-        tooltip: '新增對象',
-        child: const Icon(Icons.add),
-      ),
-    );
   }
 }

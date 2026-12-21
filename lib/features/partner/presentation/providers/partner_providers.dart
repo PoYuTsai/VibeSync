@@ -40,6 +40,13 @@ final partnerListProvider = Provider<List<Partner>>((ref) {
   return partners;
 });
 
+/// 名單還在等登入狀態（通常只有第一幀）：這時 [partnerListProvider] 一定是
+/// 空的，但不代表真的沒有對象。首頁先排 Sydney 與入口，不把它當「沒有對象」。
+final partnerListPendingProvider = Provider<bool>((ref) {
+  final scope = ref.watch(authConversationScopeProvider);
+  return scope.isLoading && !scope.hasValue && !scope.hasError;
+});
+
 final _partnerLastInteractionProvider =
     Provider.family<DateTime?, String>((ref, partnerId) {
   final conversations = ref.watch(conversationsByPartnerProvider(partnerId));

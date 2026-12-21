@@ -18,7 +18,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import 'package:vibesync/app/main_shell.dart';
 import 'package:vibesync/features/coach_chat/data/providers/coach_chat_providers.dart';
 import 'package:vibesync/features/conversation/domain/entities/conversation.dart';
 import 'package:vibesync/features/partner/domain/entities/partner.dart';
@@ -42,23 +41,18 @@ Partner _p(String id, String name) => Partner(
 
 void main() {
   testWidgets(
-    'home FAB carries 「新增對象」 tooltip (Partner-level vocabulary)',
+    'home 「我的對象」 header carries the 「新增對象」 add button (Partner-level vocabulary)',
     (t) async {
-      // We pump `HomeFab` standalone instead of the full `MainShell` because
-      // the latter eagerly mounts the Learning + Report tabs via IndexedStack,
-      // which require Hive — too brittle for a vocabulary snapshot test.
-      // GoRouter is wired so the FAB's `context.push('/partner/new')` resolves
-      // (Tooltip rendering itself doesn't require a tap, but keeping the
-      // router stub around guards future refactors that re-add it).
+      // 首頁 v1.1 拿掉右下角 FAB，改成「我的對象」標題列右側的＋；朗讀名稱
+      // 仍是「新增對象」。GoRouter stub 讓＋的 context.push('/partner/new')
+      // 落得了地。
+      final semantics = t.ensureSemantics();
       final router = GoRouter(
         initialLocation: '/',
         routes: [
           GoRoute(
             path: '/',
-            builder: (_, __) => const Scaffold(
-              floatingActionButton: HomeFab(),
-              body: SizedBox.shrink(),
-            ),
+            builder: (_, __) => const Scaffold(body: PartnerListScreen()),
           ),
           GoRoute(
             path: '/partner/new',
@@ -67,40 +61,32 @@ void main() {
         ],
       );
 
-      // 空態會把 FAB 收起來（夥伴稿 2／3 沒有 FAB），這支只驗詞彙 → 給一張
-      // 對象卡讓 FAB 出得來。
       await t.pumpWidget(ProviderScope(
         overrides: [
-          partnerListProvider.overrideWith(
-            (_) => [
-              Partner(
-                id: 'p1',
-                name: 'Amy',
-                createdAt: DateTime(2026, 4, 20),
-                updatedAt: DateTime(2026, 4, 20),
-                ownerUserId: 'u-test',
-              ),
-            ],
-          ),
+          ...homeScreenSignalOverrides(),
+          partnerListProvider.overrideWith((_) => [_p('p1', 'Amy')]),
+          partnerAggregateProvider('p1')
+              .overrideWith((_) => PartnerAggregateView.empty()),
+          conversationsByPartnerProvider('p1')
+              .overrideWith((_) => const <Conversation>[]),
         ],
         child: motionFreeRouterApp(routerConfig: router),
       ));
       await t.pumpAndSettle();
 
-      // FAB is rendered.
-      expect(find.byType(FloatingActionButton), findsOneWidget);
-      // Tooltip surfaces 對象 vocabulary to screen readers + long-press users.
+      expect(find.text('我的對象'), findsOneWidget);
       expect(
-        find.byTooltip('新增對象'),
+        find.bySemanticsLabel('新增對象'),
         findsOneWidget,
-        reason: 'Home FAB must advertise 「新增對象」 (Partner-level, ADR-15). '
-            'If you changed this string, amend ADR-15 first.',
+        reason: 'Home add button must advertise 「新增對象」 (Partner-level, '
+            'ADR-15). If you changed this string, amend ADR-15 first.',
       );
+      semantics.dispose();
     },
   );
 
   testWidgets(
-    'partner list empty state uses 「對象」 vocabulary',
+    'home empty state leads with the analyze entry, never 「對話」 wording',
     (t) async {
       await t.pumpWidget(ProviderScope(
         overrides: [
@@ -111,20 +97,10 @@ void main() {
       ));
       await t.pumpAndSettle();
 
-      // Exact string checks — drift detector. Empty state now carries the
-      // "memory coach" positioning while preserving Partner-level vocabulary.
-      expect(find.text('先建立第一張對象卡'), findsOneWidget);
-      expect(
-        find.text('VibeSync 會記得你和每個對象，幫你看懂互動，陪你練下一步。'),
-        findsOneWidget,
-        reason:
-            'Partner list empty state must explain the memory-coach positioning.',
-      );
-      expect(
-        find.text('一個人一張卡。不同日期、IG、LINE 或交友軟體的聊天，都整理在同一張卡裡。'),
-        findsOneWidget,
-        reason: 'Partner list empty state must use 「對象」 vocabulary (ADR-15).',
-      );
+      // Exact string checks — drift detector（首頁 v1.1 主視覺）。
+      expect(find.text('這句怎麼回？'), findsOneWidget);
+      expect(find.text('用截圖或文字\n找出適合你的回覆'), findsOneWidget);
+      expect(find.text('分析聊天'), findsOneWidget);
       // Negative assertion: no leftover 「對話」 wording in the empty state.
       expect(
         find.textContaining('還沒有對話'),

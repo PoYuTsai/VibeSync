@@ -12,7 +12,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:vibesync/app/main_shell.dart';
 import 'package:vibesync/core/theme/app_colors.dart';
 import 'package:vibesync/core/theme/app_typography.dart';
 import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
@@ -229,7 +228,6 @@ class _PartnerHomeProof extends StatelessWidget {
         body: const PartnerListScreen(
           bottomPadding: 32,
         ),
-        floatingActionButton: const HomeFab(),
         bottomNavigationBar: _ProofBottomNav(selectedIndex: 0),
       ),
     );

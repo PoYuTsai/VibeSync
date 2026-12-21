@@ -8,148 +8,198 @@ import '../../../../core/services/funnel_tracker.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../shared/widgets/coach_head_avatar.dart';
+import '../../../../shared/widgets/onboarding_practice_collage.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
 import '../providers/partner_providers.dart';
 
-/// 首頁功能入口列（onboarding 轉化 Tier 2 批 1；批 A 改導全域教練）：
-/// 開場救星＋問教練。
+/// 首頁三個捷徑（首頁 v1.1）：幫我想開場白、問 Sydney、去練習室。
 ///
-/// 問教練一律導 /coach 全域教練頁（不分有無對象）；埋點字典零改動，
-/// coach_entry_tap 照舊帶 has_partner。
+/// 一張卡三列，每列至少 72 高：左留 16、縮圖 48、間隔 12、字級 17，分隔線從
+/// 文字左緣起。縮圖、文字與列尾箭頭共用整列一次點擊；朗讀只念名稱。
+///
+/// 縮圖固定：「問 Sydney」是 [CoachHeadAvatar]（揮手圖的臉部裁切），
+/// 「去練習室」是 [OnboardingPracticeCollage] 的九宮格；上方主圖換姿勢時兩者
+/// 都不變。埋點沿用 `opener_entry_tap`、`coach_entry_tap`（帶 has_partner），
+/// 練習室入口沒有新增事件。
 class HomeFeatureEntries extends ConsumerWidget {
   const HomeFeatureEntries({super.key});
 
   static const openerKey = Key('home_entry_opener');
   static const coachKey = Key('home_entry_coach');
+  static const practiceKey = Key('home_entry_practice');
+
+  static const double rowMinHeight = 72;
+  static const double thumbnailSize = 48;
+  static const double _leftInset = 16;
+  static const double _thumbnailGap = 12;
+
+  /// 文字左緣（分隔線從這裡開始）。
+  static const double textInset = _leftInset + thumbnailSize + _thumbnailGap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.04),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-        ),
-        // 夥伴稿：兩個入口左右並排，共用一張 surface，中間只有一條直向 hairline。
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: _EntryCard(
-                  key: HomeFeatureEntries.openerKey,
-                  // 夥伴稿：外框對話泡＋三個「圓」點（textsms_outlined 的點是圓的，
-                  // sms_outlined 是方點）。
-                  leading: const Icon(
-                    Icons.textsms_outlined,
-                    size: 32,
-                    color: AppColors.ctaStart,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: AppColors.brandSurface.withValues(alpha: 0.88),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ShortcutRow(
+              key: openerKey,
+              label: '幫我想開場白',
+              leading: const _OpenerThumbnail(),
+              onTap: () {
+                unawaited(
+                  ref.read(funnelTrackerProvider).track('opener_entry_tap'),
+                );
+                context.push('/opener');
+              },
+            ),
+            _ShortcutRow(
+              key: coachKey,
+              label: '問 Sydney',
+              showDivider: true,
+              leading: const CoachHeadAvatar(size: thumbnailSize),
+              onTap: () {
+                final partners = ref.read(partnerListProvider);
+                unawaited(
+                  ref.read(funnelTrackerProvider).track(
+                    'coach_entry_tap',
+                    properties: {'has_partner': partners.isNotEmpty},
                   ),
-                  title: '開場救星',
-                  subtitle: '第一句不知道說什麼',
-                  onTap: () {
-                    unawaited(
-                      ref.read(funnelTrackerProvider).track('opener_entry_tap'),
-                    );
-                    context.push('/opener');
-                  },
-                ),
+                );
+                context.push('/coach');
+              },
+            ),
+            _ShortcutRow(
+              key: practiceKey,
+              label: '去練習室',
+              showDivider: true,
+              leading: const OnboardingPracticeCollage(
+                size: thumbnailSize,
+                grid: 3,
+                dim: 0.55,
+                iconSize: 22,
               ),
-              VerticalDivider(
-                width: 1,
-                thickness: 1,
-                color: Colors.white.withValues(alpha: 0.08),
-              ),
-              Expanded(
-                child: _EntryCard(
-                  key: HomeFeatureEntries.coachKey,
-                  // 夥伴稿：問教練用教練本人的圓形頭像，不是抽象 icon。
-                  leading: const CoachHeadAvatar(size: 42),
-                  title: '問教練 Sydney',
-                  subtitle: '聊到一半卡住了',
-                  onTap: () {
-                    final partners = ref.read(partnerListProvider);
-                    unawaited(
-                      ref.read(funnelTrackerProvider).track(
-                        'coach_entry_tap',
-                        properties: {'has_partner': partners.isNotEmpty},
-                      ),
-                    );
-                    context.push('/coach');
-                  },
-                ),
-              ),
-            ],
-          ),
+              onTap: () => context.push('/practice-collection'),
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _EntryCard extends StatelessWidget {
-  const _EntryCard({
-    super.key,
-    required this.leading,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final Widget leading;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
+/// 「幫我想開場白」的縮圖：深色圓底上的橘色對話框。
+class _OpenerThumbnail extends StatelessWidget {
+  const _OpenerThumbnail();
 
   @override
   Widget build(BuildContext context) {
-    return PressableScale(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 72),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    height: 42,
-                    child:
-                        Align(alignment: Alignment.centerLeft, child: leading),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    title,
-                    // 夥伴稿量到 ~17pt（見清單列同註）。
-                    style: AppTypography.titleMedium.copyWith(
-                      fontSize: 17,
-                      color: AppColors.onBackgroundPrimary,
-                      fontWeight: FontWeight.w800,
+    return Container(
+      width: HomeFeatureEntries.thumbnailSize,
+      height: HomeFeatureEntries.thumbnailSize,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppColors.ctaStart.withValues(alpha: 0.14),
+      ),
+      alignment: Alignment.center,
+      child: const Icon(
+        Icons.textsms_outlined,
+        size: 24,
+        color: AppColors.ctaStart,
+      ),
+    );
+  }
+}
+
+class _ShortcutRow extends StatelessWidget {
+  const _ShortcutRow({
+    super.key,
+    required this.label,
+    required this.leading,
+    required this.onTap,
+    this.showDivider = false,
+  });
+
+  final String label;
+  final Widget leading;
+  final VoidCallback onTap;
+  final bool showDivider;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        // 整列一個按鈕：縮圖、文字、箭頭都點到同一個 onTap，朗讀合成一句名稱。
+        MergeSemantics(
+          child: Semantics(
+            button: true,
+            child: PressableScale(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: onTap,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: HomeFeatureEntries.rowMinHeight,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                      child: Row(
+                        children: [
+                          ExcludeSemantics(
+                            child: SizedBox.square(
+                              dimension: HomeFeatureEntries.thumbnailSize,
+                              child: leading,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: AppTypography.titleMedium.copyWith(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.onBackgroundPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ExcludeSemantics(
+                            child: Icon(
+                              Icons.chevron_right_rounded,
+                              size: 24,
+                              color: Colors.white.withValues(alpha: 0.62),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.bodySmall.copyWith(
-                      fontSize: 13,
-                      color: AppColors.onBackgroundSecondary,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
         ),
-      ),
+        if (showDivider)
+          Positioned(
+            top: 0,
+            left: HomeFeatureEntries.textInset,
+            right: 16,
+            child: IgnorePointer(
+              child: Container(
+                height: 1,
+                color: Colors.white.withValues(alpha: 0.08),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

@@ -17,7 +17,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:vibesync/app/main_shell.dart';
 import 'package:vibesync/core/theme/app_colors.dart';
 import 'package:vibesync/core/theme/app_typography.dart';
 import 'package:vibesync/features/analysis/domain/entities/guide_v3_result.dart';
@@ -575,9 +574,8 @@ void main() {
                 title: Text('VibeSync', style: AppTypography.headlineMedium),
               ),
               body: const PartnerListScreen(
-                bottomPadding: 32.0 + homeFabReservedHeight,
+                bottomPadding: 32.0,
               ),
-              floatingActionButton: const HomeFab(),
               bottomNavigationBar: const _ProofBottomNav(),
             ),
           ),
