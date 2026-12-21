@@ -31,6 +31,7 @@ import '../../domain/entities/practice_girl_profile.dart';
 import '../../domain/entities/practice_girl_rarity.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
+import '../widgets/practice_collection_guides.dart';
 import '../widgets/practice_data_gate_view.dart';
 import '../widgets/practice_draw_ceremony.dart';
 import '../widgets/practice_rarity_style.dart';
@@ -118,8 +119,15 @@ class PracticeCollectionScreen extends ConsumerStatefulWidget {
 class _PracticeCollectionScreenState
     extends ConsumerState<PracticeCollectionScreen>
     with TickerProviderStateMixin {
-  /// 落地引導是否還在畫面上；任一點擊即收，不重現。
+  /// 09（Sydney 指向翻牌鈕）還在不在。點背景、點對話框、讀屏關閉只收起它；點真的翻牌鈕在同一下
+  /// 收起並照原樣翻牌一次（規格 v2.1 §4.2）。收起就不重現。
   late bool _guideVisible = widget.showOnboardingGuide;
+
+  /// 09 要讓出來的那顆真翻牌鈕：引導層量它的位置，只在它外面攔點擊。
+  final GlobalKey _drawButtonAnchorKey = GlobalKey();
+
+  /// 圖鑑的捲動區：引導指著的元件要整個落在這裡面才算看得到。
+  final GlobalKey _scrollViewportKey = GlobalKey();
 
   /// null＝全部；否則只顯示該稀有度。
   PracticeGirlRarity? _filter;
@@ -686,6 +694,13 @@ class _PracticeCollectionScreenState
       unlockedCount: unlockedCount,
       pressedOn: access,
     );
+  }
+
+  /// 真的翻牌鈕被按下（已經過原本的 enabled 判斷與觸覺）：09 還在就在同一下收起，接著照原樣翻牌一次。
+  /// 不另建按鈕、不重播指標事件、不直接叫控制器：等首抽、等額度、確認窗、錯誤與付費頁都走 [_onDrawPressed]。
+  void _onDrawButtonPressed() {
+    if (_guideVisible) setState(() => _guideVisible = false);
+    _onDrawPressed();
   }
 
   /// 現在這一份練習資料：資料關卡的狀態、世代與主人，三樣都一樣才是同一份（[PracticeDataAccess] 的相等）。
@@ -1343,6 +1358,9 @@ class _PracticeCollectionScreenState
     required bool isFreeUser,
     required ({int cost, int remaining})? extraDrawOffer,
   }) {
+    // 引導蓋著時，讀屏只留引導與它指著的那顆鈕：底下的票券、動態、篩選與卡片先不給讀屏碰，
+    // 不會繞過攔截區誤觸（規格 v2.1 §4.2）。
+    final guideCoversPage = _guideVisible;
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
@@ -1379,6 +1397,7 @@ class _PracticeCollectionScreenState
           BrandPageBackground(
             child: SafeArea(
               child: CustomScrollView(
+                key: _scrollViewportKey,
                 controller: _scrollController,
                 slivers: [
                   SliverToBoxAdapter(
@@ -1398,7 +1417,8 @@ class _PracticeCollectionScreenState
                           !_waitingForFirstDrawGrant &&
                           !_waitingForDrawQuotaRefresh &&
                           !_waitingForCollection,
-                      onDrawPressed: _onDrawPressed,
+                      onDrawPressed: _onDrawButtonPressed,
+                      drawAnchorKey: _drawButtonAnchorKey,
                       freeQuota: _currentFreeQuota(chatState),
                       freeTrialLine: practiceFreeTrialLine(
                         ref.watch(practiceFreeTrialStatusProvider).valueOrNull,
@@ -1411,56 +1431,67 @@ class _PracticeCollectionScreenState
                   // 模擬社群動態入口（Threads 版面）：唯讀 feed，只顯示已抽到
                   // 角色的貼文。放在標頭下方＝「認識了誰」之後自然接「她們最近
                   // 在做什麼」。
-                  const SliverToBoxAdapter(child: _MomentsEntry()),
+                  SliverToBoxAdapter(
+                    child: ExcludeSemantics(
+                      excluding: guideCoversPage,
+                      child: const _MomentsEntry(),
+                    ),
+                  ),
                   // SR 限定翻牌券（訂閱一次性權益，2026-08-08 拍板）三態：
                   // premium＋未用＝金券（點了直接券抽，儀式即慶祝）；free＝鎖定
                   // 灰券導 paywall；已用/載入中/讀取失敗＝不顯示（fail-quiet）。
                   SliverToBoxAdapter(
-                    child: _SrTicketSection(
-                      onDrawTicket: _onSrTicketPressed,
+                    child: ExcludeSemantics(
+                      excluding: guideCoversPage,
+                      child: _SrTicketSection(
+                        onDrawTicket: _onSrTicketPressed,
+                      ),
                     ),
                   ),
                   SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                      // 夥伴稿：稀有度 filter 是一條連體 segmented bar。
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: AppColors.brandInk.withValues(alpha: 0.58),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.10),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _RarityFilterChip(
-                                chipKey:
-                                    const ValueKey('collection-filter-all'),
-                                label: '全部',
-                                selected: _filter == null,
-                                onTap: () {
-                                  AppHaptics.tap();
-                                  setState(() => _filter = null);
-                                },
-                              ),
+                    child: ExcludeSemantics(
+                      excluding: guideCoversPage,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                        // 夥伴稿：稀有度 filter 是一條連體 segmented bar。
+                        child: Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: AppColors.brandInk.withValues(alpha: 0.58),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.10),
                             ),
-                            for (final rarity in PracticeGirlRarity.values)
+                          ),
+                          child: Row(
+                            children: [
                               Expanded(
                                 child: _RarityFilterChip(
-                                  chipKey: ValueKey(
-                                      'collection-filter-${rarity.label.toLowerCase()}'),
-                                  label: rarity.label,
-                                  selected: _filter == rarity,
+                                  chipKey:
+                                      const ValueKey('collection-filter-all'),
+                                  label: '全部',
+                                  selected: _filter == null,
                                   onTap: () {
                                     AppHaptics.tap();
-                                    setState(() => _filter = rarity);
+                                    setState(() => _filter = null);
                                   },
                                 ),
                               ),
-                          ],
+                              for (final rarity in PracticeGirlRarity.values)
+                                Expanded(
+                                  child: _RarityFilterChip(
+                                    chipKey: ValueKey(
+                                        'collection-filter-${rarity.label.toLowerCase()}'),
+                                    label: rarity.label,
+                                    selected: _filter == rarity,
+                                    onTap: () {
+                                      AppHaptics.tap();
+                                      setState(() => _filter = rarity);
+                                    },
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1468,11 +1499,15 @@ class _PracticeCollectionScreenState
                   // 圖鑑清單來自 server：載入中／連不上時格子會全是鎖卡，
                   // 不說一聲就像收藏被清空了。這條狀態列負責講實話。
                   SliverToBoxAdapter(
-                    child: _CollectionLoadState(
-                      collection: ref.watch(practiceCurrentCollectionProvider),
-                      onRetry: () => ref
-                          .read(practiceCollectionProvider.notifier)
-                          .refresh(),
+                    child: ExcludeSemantics(
+                      excluding: guideCoversPage,
+                      child: _CollectionLoadState(
+                        collection:
+                            ref.watch(practiceCurrentCollectionProvider),
+                        onRetry: () => ref
+                            .read(practiceCollectionProvider.notifier)
+                            .refresh(),
+                      ),
                     ),
                   ),
                   SliverPadding(
@@ -1493,21 +1528,24 @@ class _PracticeCollectionScreenState
                       itemCount: visible.length,
                       itemBuilder: (context, index) {
                         final profile = visible[index];
-                        final card = _CollectionCard(
+                        Widget item = _CollectionCard(
                           profile: profile,
                           unlocked: unlocked.contains(profile.profileId),
                         );
-                        if (profile.profileId != _highlightProfileId) {
-                          return card;
+                        if (profile.profileId == _highlightProfileId) {
+                          // 新解鎖高亮：GlobalKey 供 ensureVisible、微光包框。
+                          item = KeyedSubtree(
+                            key: _highlightCardKey,
+                            child: _UnlockHighlight(
+                              profileId: profile.profileId,
+                              glow: _highlight,
+                              child: item,
+                            ),
+                          );
                         }
-                        // 新解鎖高亮：GlobalKey 供 ensureVisible、微光包框。
-                        return KeyedSubtree(
-                          key: _highlightCardKey,
-                          child: _UnlockHighlight(
-                            profileId: profile.profileId,
-                            glow: _highlight,
-                            child: card,
-                          ),
+                        return ExcludeSemantics(
+                          excluding: guideCoversPage,
+                          child: item,
                         );
                       },
                     ),
@@ -1518,96 +1556,15 @@ class _PracticeCollectionScreenState
           ),
           if (_guideVisible)
             Positioned.fill(
-              child: _OnboardingGuideOverlay(
+              child: CollectionDrawGuideOverlay(
+                key: const ValueKey('collection-onboarding-guide'),
+                targetKey: _drawButtonAnchorKey,
+                viewportKey: _scrollViewportKey,
+                scrollController: _scrollController,
                 onDismiss: () => setState(() => _guideVisible = false),
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// onboarding 落地引導層：淡 scrim＋右下角 Sydney＋白泡泡，點任何地方收掉。
-///
-/// 進場淡入＋微上移用 [TweenAnimationBuilder]（單次收斂，pumpAndSettle 可推完）；
-/// 絕不用 Timer 自動消失——fake async 下計時器不收斂是踩過的坑。
-class _OnboardingGuideOverlay extends StatelessWidget {
-  const _OnboardingGuideOverlay({required this.onDismiss});
-
-  final VoidCallback onDismiss;
-
-  static const String guideMessage = '哈囉！這裡是角色圖鑑～先按右上角的『翻牌』，抽出你的第一位練習夥伴吧！';
-
-  @override
-  Widget build(BuildContext context) {
-    final reduceMotion =
-        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    return GestureDetector(
-      key: const ValueKey('collection-onboarding-guide'),
-      behavior: HitTestBehavior.opaque,
-      onTap: onDismiss,
-      child: Container(
-        color: Colors.black.withValues(alpha: 0.35),
-        alignment: Alignment.bottomRight,
-        child: SafeArea(
-          child: TweenAnimationBuilder<double>(
-            tween: Tween(begin: 0, end: 1),
-            duration: reduceMotion ? Duration.zero : AppMotion.enter,
-            curve: AppMotion.easeOut,
-            builder: (context, t, child) => Opacity(
-              opacity: t,
-              child: Transform.translate(
-                offset: Offset(0, (1 - t) * 16),
-                child: child,
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.sizeOf(context).width * 0.72,
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Text(
-                        guideMessage,
-                        style: AppTypography.bodyMedium.copyWith(
-                          color: Colors.black87,
-                          fontWeight: FontWeight.w600,
-                          height: 1.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Semantics(
-                    image: true,
-                    label: 'VibeSync Coach Sydney，欣欣',
-                    child: Image.asset(
-                      'assets/images/coach/sydney_greeting.png',
-                      height: 160,
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.medium,
-                      excludeFromSemantics: true,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -1675,6 +1632,7 @@ class _CollectionHeader extends StatelessWidget {
     required this.drawIsDrawing,
     required this.drawEnabled,
     required this.onDrawPressed,
+    required this.drawAnchorKey,
     required this.freeQuota,
     required this.freeTrialLine,
     required this.isFreeUser,
@@ -1692,6 +1650,9 @@ class _CollectionHeader extends StatelessWidget {
   final bool drawIsDrawing;
   final bool drawEnabled;
   final VoidCallback onDrawPressed;
+
+  /// 新手引導（09）量位置用的定位點，包在真翻牌鈕外面，不改按鈕本身。
+  final GlobalKey drawAnchorKey;
 
   /// 本窗免費翻牌（remaining/allowance）與下一次恢復時間；null＝本 session 尚無可信
   /// 資料，不顯示。
@@ -1801,11 +1762,14 @@ class _CollectionHeader extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      _CollectionDrawButton(
-                        pulse: drawPulse,
-                        isDrawing: drawIsDrawing,
-                        enabled: drawEnabled,
-                        onPressed: onDrawPressed,
+                      KeyedSubtree(
+                        key: drawAnchorKey,
+                        child: _CollectionDrawButton(
+                          pulse: drawPulse,
+                          isDrawing: drawIsDrawing,
+                          enabled: drawEnabled,
+                          onPressed: onDrawPressed,
+                        ),
                       ),
                     ],
                   ),

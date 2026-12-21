@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +18,7 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_pr
 import 'package:vibesync/features/practice_chat/domain/entities/practice_girl_rarity.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/presentation/screens/practice_collection_screen.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/practice_collection_guides.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_draw_ceremony.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_draw_sfx.dart';
 import 'package:vibesync/app/routes.dart' show buildPracticeCollectionScreen;
@@ -25,6 +28,13 @@ import 'package:vibesync/features/subscription/data/providers/subscription_provi
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 import 'package:vibesync/features/subscription/presentation/paywall_entry.dart';
 import 'package:vibesync/features/subscription/presentation/quota_copy.dart';
+
+import '../../../helpers/onboarding_test_harness.dart'
+    show
+        applyDeviceFrame,
+        iPhone14Frame,
+        iPhoneSEFrame,
+        loadOnboardingRealFonts;
 
 /// 同其他 widget test 的 seeded-notifier idiom：constructor 在 super 同步初始化後
 /// 直接覆寫 state；無 Supabase user 時後續 async 初始化全 no-op。
@@ -797,8 +807,7 @@ void main() {
         .transform
         .entry(0, 0);
 
-    testWidgets('等首抽發完的時候換成 B：等完不拿 B 的控制器翻牌（B 放行之後才解除 A 的等待）',
-        (tester) async {
+    testWidgets('等首抽發完的時候換成 B：等完不拿 B 的控制器翻牌（B 放行之後才解除 A 的等待）', (tester) async {
       final grants = _DelayedGrantApi();
       final controllers = <String?, _DrawSpyController>{};
       await pumpApp(
@@ -936,7 +945,11 @@ void main() {
           .firstWhere((p) => p.profileId == 'practice_girl_004');
       final collection = _OwnerCollection({
         'user-a': {'practice_girl_001'},
-        'user-b': {'practice_girl_001', 'practice_girl_002', 'practice_girl_003'},
+        'user-b': {
+          'practice_girl_001',
+          'practice_girl_002',
+          'practice_girl_003'
+        },
       });
       final controllers = <String?, _DrawSpyController>{};
       await pumpApp(
@@ -1103,8 +1116,7 @@ void main() {
           matching: find.text('重試'),
         );
 
-    testWidgets('B 的收藏還在讀：標題、格子不沿用 A 的收藏，狀態列說正在讀取；讀到之後照 B 的',
-        (tester) async {
+    testWidgets('B 的收藏還在讀：標題、格子不沿用 A 的收藏，狀態列說正在讀取；讀到之後照 B 的', (tester) async {
       final b = Completer<PracticeInvokeResponse>();
       final api = _CollectionTimeoutApi([
         () async => _collectionOf(const {'practice_girl_001'}),
@@ -1161,8 +1173,7 @@ void main() {
           reason: 'B 讀到的是 002，不是 A 的 Alice');
     });
 
-    testWidgets('B 的收藏還在讀時翻到 B 已經有的角色：不掛 NEW（抽牌前的紀錄不拿 A 的收藏）',
-        (tester) async {
+    testWidgets('B 的收藏還在讀時翻到 B 已經有的角色：不掛 NEW（抽牌前的紀錄不拿 A 的收藏）', (tester) async {
       final mia = practiceGirlProfiles
           .firstWhere((p) => p.profileId == 'practice_girl_004');
       final b = Completer<PracticeInvokeResponse>();
@@ -1211,8 +1222,7 @@ void main() {
           of: find.byKey(drawButton),
           matching: find.byType(CircularProgressIndicator),
         );
-    const srExhaustedPaidMessage =
-        '今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
+    const srExhaustedPaidMessage = '今天 2 次免費翻牌用完了，多翻這一位會扣 20 則額度，每天限 1 次。\n\n'
         '翻牌機率：SR 0%・R 40%・N 60%（$_drawOddsNote）。';
 
     testWidgets('B 的收藏還在讀時按加抽：不開扣額度確認窗、送出的同意是零；B 的收藏讀到才開，機率照 B 的收藏寫',
@@ -1420,7 +1430,8 @@ void main() {
       String nextResetAt = '2999-01-01T04:00:00.000Z',
     }) async {
       controller.debugSetState(
-        controller.currentState.copyWith(drawStatus: PracticeDrawStatus.drawing),
+        controller.currentState
+            .copyWith(drawStatus: PracticeDrawStatus.drawing),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
@@ -1431,7 +1442,8 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('B 的收藏還在讀時伺服器回 409：先不開確認窗（轉圈等）；讀到之後才開，機率照 B 的收藏寫', (tester) async {
+    testWidgets('B 的收藏還在讀時伺服器回 409：先不開確認窗（轉圈等）；讀到之後才開，機率照 B 的收藏寫',
+        (tester) async {
       final b = Completer<PracticeInvokeResponse>();
       final api = _CollectionTimeoutApi([
         () async => _collectionOf(const {'practice_girl_001'}),
@@ -1511,8 +1523,7 @@ void main() {
 
       await tester.tap(find.byKey(confirmKey));
       await tester.pumpAndSettle();
-      expect(controller.drawCalls, 0,
-          reason: '走付費前判斷的話，過期的數字會讓它跳過確認、不帶同意直接送');
+      expect(controller.drawCalls, 0, reason: '走付費前判斷的話，過期的數字會讓它跳過確認、不帶同意直接送');
       expect(find.text(srExhaustedPaidMessage), findsOneWidget);
 
       await tester.tap(find.byKey(confirmKey));
@@ -1521,7 +1532,8 @@ void main() {
       expect(controller.paidConsentCalls, 1);
     });
 
-    testWidgets('伺服器回 409、等 B 的收藏時又換回 A：等完不開確認窗（409 是 B 的），兩邊都不送', (tester) async {
+    testWidgets('伺服器回 409、等 B 的收藏時又換回 A：等完不開確認窗（409 是 B 的），兩邊都不送',
+        (tester) async {
       final b = Completer<PracticeInvokeResponse>();
       final api = _CollectionTimeoutApi([
         () async => _collectionOf(const {'practice_girl_001'}),
@@ -1642,8 +1654,7 @@ void main() {
         expect(countText(tester), '2', reason: '不是 A 的 1 位');
         expect(find.byKey(aliceLocked), findsOneWidget,
             reason: 'A 的 Alice 不會跑進 B 的格子');
-        expect(find.byKey(errorKey), findsNothing,
-            reason: 'A 晚到的失敗不算 B 的');
+        expect(find.byKey(errorKey), findsNothing, reason: 'A 晚到的失敗不算 B 的');
         expect(find.byKey(loadingKey), findsNothing);
         final container = ProviderScope.containerOf(
           tester.element(find.byType(PracticeCollectionScreen)),
@@ -1993,10 +2004,13 @@ void main() {
     );
   });
 
-  group('onboarding 落地引導（Sydney 泡泡）', () {
+  group('09 onboarding 落地引導：Sydney 指向真的翻牌鈕', () {
     const guideKey = ValueKey('collection-onboarding-guide');
     const drawButton = ValueKey('collection-draw-button');
+    const bubbleKey = CollectionDrawGuideOverlay.bubbleKey;
+    const figureKey = CollectionDrawGuideOverlay.figureKey;
     const guideMessage = '哈囉！這裡是角色圖鑑～先按右上角的『翻牌』，抽出你的第一位練習夥伴吧！';
+    const lockedAlice = ValueKey('collection-card-practice_girl_001');
 
     // locked seed 下翻牌鈕脈動微光會 repeat，pumpAndSettle 會 hang（檔頭鐵則）；
     // 一律顯式 pump：入場動畫 200ms，多推 250ms 讓它走完。
@@ -2008,18 +2022,65 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
     }
 
+    Finder spinner() => find.descendant(
+          of: find.byKey(drawButton),
+          matching: find.byType(CircularProgressIndicator),
+        );
+
+    bool reachable(WidgetTester tester, Finder finder) {
+      final node = tester.getSemantics(finder);
+      return node.attached &&
+          node.getSemanticsData().hasAction(SemanticsAction.tap);
+    }
+
     testWidgets('預設（非 onboarding 入口）不出引導層', (tester) async {
       await pumpApp(tester, collectionApp());
 
       expect(find.byKey(guideKey), findsNothing);
-      expect(find.text(guideMessage), findsNothing);
+      expect(find.byKey(bubbleKey), findsNothing);
     });
 
-    testWidgets('showOnboardingGuide 出引導層，文案逐字正確', (tester) async {
+    testWidgets('原句逐字：讀屏念整句一次；畫面是一個 Text.rich、只有『翻牌』加深橘；Sydney 原圖',
+        (tester) async {
+      final handle = tester.ensureSemantics();
       await pumpApp(tester, collectionApp(showOnboardingGuide: true));
 
       expect(find.byKey(guideKey), findsOneWidget);
-      expect(find.text(guideMessage), findsOneWidget);
+      expect(CollectionDrawGuideOverlay.message, guideMessage);
+      expect(find.bySemanticsLabel(guideMessage), findsOneWidget);
+
+      final texts = find.descendant(
+        of: find.byKey(bubbleKey),
+        matching: find.byType(RichText),
+      );
+      expect(texts, findsOneWidget, reason: '一個 Text.rich，一句完整的話');
+      final span = tester.widget<RichText>(texts).text;
+      expect(span.toPlainText().replaceAll('\n', ''), guideMessage,
+          reason: '只在「～」「，」後換行，字一個不少');
+      final colored = <String, Color?>{};
+      span.visitChildren((child) {
+        if (child is TextSpan && child.text != null) {
+          colored[child.text!] = child.style?.color;
+        }
+        return true;
+      });
+      expect(
+        colored.entries.where((e) => e.value != null).map((e) => e.key),
+        ['『翻牌』'],
+      );
+      expect(colored['『翻牌』'], kCollectionGuideAccentInk);
+
+      final image = tester.widget<Image>(
+        find.descendant(
+            of: find.byKey(figureKey), matching: find.byType(Image)),
+      );
+      expect(
+        (image.image as AssetImage).assetName,
+        'assets/images/coach/sydney_greeting.png',
+      );
+      expect(image.fit, BoxFit.contain);
+      expect(find.bySemanticsLabel('VibeSync Coach Sydney，欣欣'), findsOneWidget);
+      handle.dispose();
     });
 
     // PR #123 Codex 主審 P3：用正式路由的畫面工廠＋onboarding 交接的目的地，驗泡泡
@@ -2034,9 +2095,9 @@ void main() {
         ),
       );
       expect(find.byKey(guideKey), findsOneWidget);
-      expect(find.text(guideMessage), findsOneWidget);
+      expect(find.byKey(bubbleKey), findsOneWidget);
 
-      await tester.tap(find.byKey(guideKey));
+      await tester.tap(find.byKey(bubbleKey));
       await tester.pump();
       expect(find.byKey(guideKey), findsNothing);
 
@@ -2051,22 +2112,309 @@ void main() {
       expect(find.byKey(guideKey), findsNothing);
     });
 
-    testWidgets('點任何地方收掉引導層，翻牌鈕恢復可點', (tester) async {
+    testWidgets('點背景只收起 09：不翻牌，也不穿透到底下的篩選與卡片', (tester) async {
       final controller = _DrawSpyController(_lockedSeed());
       await pumpApp(
         tester,
         collectionApp(showOnboardingGuide: true, controller: controller),
       );
 
-      // 引導層蓋著時：第一下點擊被引導層吸收（收引導），不觸發翻牌。
-      await tester.tap(find.byKey(guideKey));
+      // 點在 SR 篩選上：只收起引導，篩選沒有切過去（N 的 Alice 還在）。
+      await tester.tap(
+        find.byKey(const ValueKey('collection-filter-sr')),
+        warnIfMissed: false,
+      );
       await tester.pump();
       expect(find.byKey(guideKey), findsNothing);
+      expect(find.byKey(lockedAlice), findsOneWidget);
       expect(controller.drawCalls, 0);
 
+      // 收起之後一切照舊：鎖卡、翻牌鈕都點得到。
+      await tester.tap(find.byKey(lockedAlice));
+      await tester.pump();
+      expect(find.text('翻牌有機會遇到她'), findsOneWidget);
       await tester.tap(find.byKey(drawButton));
       await tester.pump();
       expect(controller.drawCalls, 1);
+    });
+
+    testWidgets('點在鎖卡上也只收起 09：不跳卡片的提示', (tester) async {
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+
+      await tester.tap(find.byKey(lockedAlice), warnIfMissed: false);
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
+      expect(find.text('翻牌有機會遇到她'), findsNothing);
+      expect(controller.drawCalls, 0);
+    });
+
+    testWidgets('第一下點真的翻牌鈕：同一下收起 09，照原樣翻牌一次（含原本的觸覺）', (tester) async {
+      final haptics = <Object?>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'HapticFeedback.vibrate') {
+            haptics.add(call.arguments);
+          }
+          return null;
+        },
+      );
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+      expect(find.byKey(guideKey), findsOneWidget);
+      expect(haptics, isEmpty);
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
+      expect(controller.drawCalls, 1);
+      expect(haptics, ['HapticFeedbackType.heavyImpact']);
+    });
+
+    testWidgets('還沒量到翻牌鈕之前整面攔住：不拿猜的座標放行', (tester) async {
+      final controller = _DrawSpyController(_lockedSeed());
+      await tester.binding.setSurfaceSize(const Size(500, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+      // 第一幀：引導層剛建好，翻牌鈕的位置在這一幀結束時才量，下一幀才讓出來。
+      await tester.tap(find.byKey(drawButton), warnIfMissed: false);
+      await tester.pump();
+      expect(controller.drawCalls, 0);
+      expect(find.byKey(guideKey), findsNothing, reason: '點到的是攔截層：只收起引導');
+    });
+
+    testWidgets('翻牌鈕不能按時服從原本的判斷：不翻牌，引導照樣在', (tester) async {
+      final controller = _DrawSpyController(
+        _lockedSeed().copyWith(isPersistingTurn: true),
+      );
+      await pumpApp(
+        tester,
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(controller.drawCalls, 0);
+      expect(find.byKey(guideKey), findsOneWidget);
+    });
+
+    testWidgets('連點：第一下收起 09、等首抽發下來；轉圈時再按不算，只翻一次', (tester) async {
+      final grants = _DelayedGrantApi();
+      final controller = _GrantRaceController(_lockedSeed(), grants.api());
+      await pumpApp(
+        tester,
+        collectionApp(
+          showOnboardingGuide: true,
+          controller: controller,
+          api: grants.api(),
+        ),
+      );
+      await tester.pump();
+      expect(grants.grantCalls, 1, reason: '發放卡在半路');
+
+      await tester.tap(find.byKey(drawButton));
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
+      expect(controller.drawCalls, 0, reason: '首抽還沒發下來，先不送');
+      expect(spinner(), findsOneWidget);
+
+      await tester.tap(find.byKey(drawButton), warnIfMissed: false);
+      await tester.pump();
+      expect(controller.drawCalls, 0, reason: '轉圈時不能再按');
+
+      grants.grant.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(controller.drawCalls, 1);
+    });
+
+    testWidgets('讀屏：原句念一次、可以關閉；找得到同一顆翻牌鈕；底下的動態與卡片先碰不到', (tester) async {
+      final handle = tester.ensureSemantics();
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+
+      expect(find.bySemanticsLabel(guideMessage), findsOneWidget);
+      final bubble = tester.getSemantics(find.byKey(bubbleKey));
+      expect(
+        bubble,
+        isSemantics(
+          label: guideMessage,
+          hint: kCollectionGuideDismissHint,
+          hasTapAction: true,
+          hasDismissAction: true,
+        ),
+      );
+      expect(reachable(tester, find.byKey(drawButton)), isTrue);
+      expect(find.bySemanticsLabel(RegExp('她們的動態')), findsNothing);
+      expect(reachable(tester, find.byKey(lockedAlice)), isFalse);
+
+      // 讀屏的關閉手勢：只收起引導，不翻牌；底下的內容回到讀屏裡。
+      bubble.owner!.performAction(bubble.id, SemanticsAction.dismiss);
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
+      expect(controller.drawCalls, 0);
+      expect(find.bySemanticsLabel(RegExp('她們的動態')), findsOneWidget);
+      expect(reachable(tester, find.byKey(lockedAlice)), isTrue);
+      handle.dispose();
+    });
+
+    testWidgets('讀屏點兩下同一顆翻牌鈕：收起 09 並翻牌一次', (tester) async {
+      final handle = tester.ensureSemantics();
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+
+      final node = tester.getSemantics(find.byKey(drawButton));
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
+      expect(controller.drawCalls, 1);
+      handle.dispose();
+    });
+
+    group('真機畫框（真字型）', () {
+      // 量「排不排得下」要用真字型（測試字型每個字都是正方形，標題列在窄螢幕會假溢出）；
+      // 這台機器沒有就整組跳過（CI 會裝 Noto Sans CJK TC）。
+      var fonts = false;
+      setUpAll(() async => fonts = await loadOnboardingRealFonts());
+
+      for (final device in [iPhone14Frame, iPhoneSEFrame]) {
+        for (final textScale in [1.0, 1.3]) {
+          testWidgets(
+              '${device.name} ×$textScale 版面：人物靠右下、對話框在她上方，'
+              '對話框、人物、翻牌鈕互不重疊', (tester) async {
+            if (!fonts) {
+              markTestSkipped('找不到繁中字型，跳過真機畫框量測');
+              return;
+            }
+            applyDeviceFrame(tester, device, textScale: textScale);
+            await tester.pumpWidget(
+              ProviderScope(
+                overrides: _collectionOverrides(),
+                child: MaterialApp(
+                  theme: ThemeData(fontFamily: 'AppTC'),
+                  builder: (context, child) => DefaultTextStyle.merge(
+                    style: const TextStyle(fontFamily: 'AppTC'),
+                    child: child!,
+                  ),
+                  home: const PracticeCollectionScreen(
+                    showOnboardingGuide: true,
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 250));
+
+            final screen = device.size;
+            final button = tester.getRect(find.byKey(drawButton));
+            final bubble = tester.getRect(find.byKey(bubbleKey));
+            final figure = tester.getRect(find.byKey(figureKey));
+            expect(bubble.overlaps(button), isFalse);
+            expect(figure.overlaps(button), isFalse);
+            expect(figure.overlaps(bubble), isFalse);
+            expect(bubble.top, greaterThan(button.bottom));
+            // 人物：一般約 220 高，靠右、底部留 16（安全區內）。
+            expect(figure.right, closeTo(screen.width - 16, 0.5));
+            expect(
+              figure.bottom,
+              closeTo(screen.height - device.bottom - 16, 0.5),
+            );
+            expect(figure.height, greaterThanOrEqualTo(96));
+            expect(figure.height, lessThanOrEqualTo(220));
+            if (device == iPhone14Frame && textScale == 1.0) {
+              expect(figure.height, 220);
+              expect(bubble.width, closeTo(307, 0.5));
+            }
+            expect(bubble.right, closeTo(screen.width - 16, 0.5));
+            expect(bubble.left, greaterThanOrEqualTo(16 - 0.5));
+
+            // 每一行都排得下：只在我們斷的地方換行，不會自動折出單獨的「吧！」。
+            final text = find.descendant(
+              of: find.byKey(bubbleKey),
+              matching: find.byType(RichText),
+            );
+            final plain = tester.widget<RichText>(text).text.toPlainText();
+            final paragraph = tester.renderObject<RenderParagraph>(text);
+            final lineTops = paragraph
+                .getBoxesForSelection(
+                  TextSelection(baseOffset: 0, extentOffset: plain.length),
+                )
+                .map((box) => box.top.round())
+                .toSet();
+            expect(lineTops.length, '\n'.allMatches(plain).length + 1);
+            expect(plain.split('\n').last, isNot('吧！'));
+            if (device == iPhoneSEFrame && textScale == 1.3) {
+              expect(plain, endsWith('抽出你的第一位\n練習夥伴吧！'));
+            }
+            if (device == iPhone14Frame && textScale == 1.0) {
+              expect(plain, endsWith('，\n抽出你的第一位練習夥伴吧！'));
+            }
+          });
+        }
+      }
+    });
+
+    testWidgets('返回鍵照原樣返回，不留蒙層、不延遲導航', (tester) async {
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, state) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () =>
+                      context.push(OnboardingScreen.practiceGuideRoute),
+                  child: const Text('open-collection'),
+                ),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/practice-collection',
+            builder: (context, state) =>
+                buildPracticeCollectionScreen(state.uri),
+          ),
+        ],
+      );
+      await tester.binding.setSurfaceSize(const Size(500, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: _collectionOverrides(),
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.tap(find.text('open-collection'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(guideKey), findsOneWidget);
+
+      await tester.tap(find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byType(IconButton),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(guideKey), findsNothing);
+      expect(find.byType(PracticeCollectionScreen), findsNothing);
+      expect(find.text('open-collection'), findsOneWidget);
     });
   });
 
@@ -4905,7 +5253,8 @@ void main() {
       expect(api.grantCalls, 0, reason: '付費不發首抽');
     });
 
-    testWidgets('等圖鑑的時候升級、之後圖鑑才逾時（監聽照樣裝上）：首抽那一道照付費放行重送；新的一翻等圖鑑讀到，讀到後這一窗剩 0 次也照付費走、交給伺服器',
+    testWidgets(
+        '等圖鑑的時候升級、之後圖鑑才逾時（監聽照樣裝上）：首抽那一道照付費放行重送；新的一翻等圖鑑讀到，讀到後這一窗剩 0 次也照付費走、交給伺服器',
         (tester) async {
       final subscription =
           _SwitchableSubscriptionNotifier(const SubscriptionState());
@@ -5192,7 +5541,8 @@ void main() {
     });
 
     // #186 第 7 件主審第 1 輪 P1：不是換帳號、剛進頁第一次讀取還沒回來也是同一個洞（拿空的收藏寫機率），一起擋。
-    testWidgets('付費帳號剛進頁、收藏第一次讀取還沒回來就按加抽：轉圈等、不開確認窗；等太久就不送、請他稍後再按；讀到後才開，機率照讀到的收藏寫',
+    testWidgets(
+        '付費帳號剛進頁、收藏第一次讀取還沒回來就按加抽：轉圈等、不開確認窗；等太久就不送、請他稍後再按；讀到後才開，機率照讀到的收藏寫',
         (tester) async {
       final allSr = {
         for (final p in practiceGirlProfiles)
