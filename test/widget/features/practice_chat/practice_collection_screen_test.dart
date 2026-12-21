@@ -685,6 +685,12 @@ class _LateCollection extends PracticeCollectionNotifier {
       PracticeCollection(owner: null, profileIds: await loaded.future);
 }
 
+/// 引導對話框的小尾巴（私有元件，用型別名稱找）。
+final Finder _guideBubbleTail = find.byWidgetPredicate(
+  (widget) => widget.runtimeType.toString() == '_GuideBubbleTail',
+  description: '_GuideBubbleTail',
+);
+
 void main() {
   // ── #176 主審第 1 輪：練習室資料關卡沒放行時，圖鑑只顯示整理中或［再試一次］，不建聊天控制器、不重抓額度列；
   // 重新放行（換帳號後整理好、按了再試一次）就回到圖鑑，額度列跟伺服器重抓一次 ──
@@ -2105,7 +2111,7 @@ void main() {
 
     // PR #123 Codex 主審 P3：用正式路由的畫面工廠＋onboarding 交接的目的地，驗泡泡
     // 真的接上（替身頁只印字串，漏傳 showOnboardingGuide 也會過）。
-    testWidgets('正式路由：onboarding 目的地出泡泡、點一下收起；一般入口不出', (tester) async {
+    testWidgets('正式路由：onboarding 目的地出泡泡、點泡泡不做事、點背景收起；一般入口不出', (tester) async {
       await pumpApp(
         tester,
         collectionApp(
@@ -2118,6 +2124,13 @@ void main() {
       expect(find.byKey(bubbleKey), findsOneWidget);
 
       await tester.tap(find.byKey(bubbleKey));
+      await tester.pump();
+      expect(find.byKey(guideKey), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('collection-filter-sr')),
+        warnIfMissed: false,
+      );
       await tester.pump();
       expect(find.byKey(guideKey), findsNothing);
 
@@ -2169,6 +2182,35 @@ void main() {
       await tester.pump();
       expect(find.byKey(guideKey), findsNothing);
       expect(find.text('翻牌有機會遇到她'), findsNothing);
+      expect(controller.drawCalls, 0);
+    });
+
+    testWidgets('手指點對話框、尾巴或 Sydney：09 留著、不翻牌、不穿透；點暗掉的空白處才收起', (tester) async {
+      final controller = _DrawSpyController(_lockedSeed());
+      await pumpApp(
+        tester,
+        collectionApp(showOnboardingGuide: true, controller: controller),
+      );
+
+      for (final (name, part) in [
+        ('對話框', find.byKey(bubbleKey)),
+        ('尾巴', _guideBubbleTail),
+        ('Sydney', find.byKey(figureKey)),
+      ]) {
+        await tester.tap(part);
+        await tester.pump();
+        expect(find.byKey(guideKey), findsOneWidget, reason: name);
+        expect(find.byKey(bubbleKey), findsOneWidget, reason: name);
+        expect(controller.drawCalls, 0, reason: name);
+        expect(find.text('翻牌有機會遇到她'), findsNothing, reason: name);
+      }
+
+      await tester.tap(
+        find.byKey(const ValueKey('collection-filter-sr')),
+        warnIfMissed: false,
+      );
+      await tester.pump();
+      expect(find.byKey(guideKey), findsNothing);
       expect(controller.drawCalls, 0);
     });
 
@@ -2755,6 +2797,32 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       expect(find.byKey(cardGuideKey), findsNothing);
       expect(arrow(alice.profileId), findsNothing);
+    });
+
+    testWidgets('手指點對話框、尾巴或 Sydney：提示留著、不進練習、不穿透；點暗掉的空白處才收起', (tester) async {
+      final controller = await firstDraw(tester);
+      final drawCalls = controller.drawCalls;
+      expectPointingAt(alice.profileId);
+
+      for (final (name, part) in [
+        ('對話框', find.byKey(bubbleKey)),
+        ('尾巴', _guideBubbleTail),
+        ('Sydney', find.byKey(figureKey)),
+      ]) {
+        await tester.tap(part);
+        await tester.pumpAndSettle();
+        expect(find.byKey(cardGuideKey), findsOneWidget, reason: name);
+        expect(find.byKey(bubbleKey), findsOneWidget, reason: name);
+        expect(arrow(alice.profileId), findsOneWidget, reason: name);
+        expect(pushes.pushed, isEmpty, reason: name);
+        expect(controller.drawCalls, drawCalls, reason: name);
+      }
+
+      await tester.tap(find.byKey(drawButton), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(find.byKey(cardGuideKey), findsNothing);
+      expect(pushes.pushed, isEmpty);
+      expect(controller.drawCalls, drawCalls);
     });
 
     testWidgets('一般入口（不是 guide=1）：抽到新卡也不教', (tester) async {

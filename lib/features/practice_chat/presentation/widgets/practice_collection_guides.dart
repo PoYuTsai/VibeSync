@@ -19,7 +19,8 @@ final Color kCollectionGuideAccentInk =
 final Color _drawGuideRingColor =
     Color.lerp(AppColors.ctaStart, Colors.white, 0.45)!;
 
-/// 讀屏的關閉提示（點對話框、點背景、讀屏的關閉手勢都只收起引導）。
+/// 讀屏的關閉提示：讀屏在對話框上點兩下或用關閉手勢收起引導（讀屏碰不到背景）。手指點
+/// 對話框、尾巴或 Sydney 不做事，點暗掉的空白處才收起（PR #244 確認）。
 const String kCollectionGuideDismissHint = '點兩下關閉說明';
 
 /// 一般寬度人物高約 220（規格 v2.1 §4.1）；小螢幕、大字先縮人物，再小就不畫人物、保留對話框。
@@ -80,7 +81,8 @@ double _lineWidth(BuildContext context, InlineSpan span) {
 ///
 /// 點擊：洞外四塊攔截區只收起引導（[onDismiss]），不穿透到票券、動態、篩選或卡片；洞裡什麼都
 /// 不放，點擊照原樣落到底下的真元件——只畫透明洞不會讓手勢穿過，所以攔截區只鋪在洞外（規格
-/// v2.1 §4.2）。框與人物包 [IgnorePointer]，點到它們等於點背景。
+/// v2.1 §4.2）。細框是畫上去的，點到等於點背景；對話框、尾巴與 Sydney 吃掉點擊、不做事
+/// （PR #244 確認：只有點暗掉的空白處才收起）。
 ///
 /// 洞的位置是量出來的：每次重建、捲動之後，在那一幀結束時量一次真元件（轉成本層座標），位置
 /// 沒變就不重建，不持續要求重繪。真元件量不到、或不是整個落在 [viewportKey] 的可見範圍裡（捲到
@@ -953,7 +955,8 @@ class _CardGuideLayout extends MultiChildLayoutDelegate {
       oldDelegate.bubbleWidth != bubbleWidth;
 }
 
-/// 白色對話框。點它和點背景一樣只收起引導；讀屏念 [semanticsLabel] 一次，點兩下或用關閉手勢收起。
+/// 白色對話框。手指點它不做事（只有點暗掉的空白處才收起）；讀屏念 [semanticsLabel] 一次，
+/// 點兩下或用關閉手勢收起。
 class _GuideBubble extends StatelessWidget {
   const _GuideBubble({
     super.key,
@@ -974,10 +977,9 @@ class _GuideBubble extends StatelessWidget {
       hint: kCollectionGuideDismissHint,
       onTap: onDismiss,
       onDismiss: onDismiss,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        excludeFromSemantics: true,
-        onTap: onDismiss,
+      // 吃掉手指的點擊：不收起、也不穿到底下的背景攔截區。讀屏的點兩下走上面的
+      // Semantics.onTap，不受影響。
+      child: AbsorbPointer(
         child: ExcludeSemantics(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -995,7 +997,7 @@ class _GuideBubble extends StatelessWidget {
   }
 }
 
-/// 對話框的小尾巴（裝飾，點到等於點背景）。
+/// 對話框的小尾巴（裝飾；跟對話框一樣，點到不做事）。
 class _GuideBubbleTail extends StatelessWidget {
   const _GuideBubbleTail({required this.direction});
 
@@ -1005,7 +1007,7 @@ class _GuideBubbleTail extends StatelessWidget {
   Widget build(BuildContext context) {
     final vertical =
         direction == AxisDirection.down || direction == AxisDirection.up;
-    return IgnorePointer(
+    return AbsorbPointer(
       child: CustomPaint(
         size: vertical
             ? const Size(_kTailWidth, _kTailDepth)
@@ -1055,6 +1057,7 @@ class _TailPainter extends CustomPainter {
 }
 
 /// Sydney 原圖（白衣、眼鏡、雙手揮手）：保留原比例與完整人物，[BoxFit.contain]，讀屏名稱照舊。
+/// 點到她不做事（不是空白處，不收起引導）。
 class _SydneyFigure extends StatelessWidget {
   const _SydneyFigure({super.key});
 
@@ -1064,7 +1067,7 @@ class _SydneyFigure extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
+    return AbsorbPointer(
       child: Semantics(
         image: true,
         label: semanticsLabel,

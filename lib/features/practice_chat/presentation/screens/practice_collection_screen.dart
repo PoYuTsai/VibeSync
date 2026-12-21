@@ -121,8 +121,9 @@ class PracticeCollectionScreen extends ConsumerStatefulWidget {
 class _PracticeCollectionScreenState
     extends ConsumerState<PracticeCollectionScreen>
     with TickerProviderStateMixin {
-  /// 09（Sydney 指向翻牌鈕）還在不在。點背景、點對話框、讀屏關閉只收起它；點真的翻牌鈕在同一下
-  /// 收起並照原樣翻牌一次（規格 v2.1 §4.2）。收起就不重現。
+  /// 09（Sydney 指向翻牌鈕）還在不在。點暗掉的背景、讀屏關閉只收起它（手指點對話框或 Sydney
+  /// 不做事，PR #244 確認）；點真的翻牌鈕在同一下收起並照原樣翻牌一次（規格 v2.1 §4.2）。
+  /// 收起就不重現。
   late bool _guideVisible = widget.showOnboardingGuide;
 
   /// 09 要讓出來的那顆真翻牌鈕：引導層量它的位置，只在它外面攔點擊。
