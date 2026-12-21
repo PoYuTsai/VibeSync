@@ -76,9 +76,10 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const nextQuestionLabel = '下一題';
   static const seeResultLabel = '看結果';
 
-  /// 第 2 頁作答前底部的提示（D1、v2.1 02）；選項掉在畫面下方看不到時換成
-  /// [quizScrollHint]。下面再一行出處（OnboardingQuizTeaserPage.sourceLine）。
-  static const quizHint = '選完，Sydney 會把線索畫給你看。';
+  /// 第 2 頁作答前的提示，緊接在選項下面（OnboardingQuizTeaserPage 畫；照 v2.1 參考圖，
+  /// PR #244 確認）。底部只放出處（OnboardingQuizTeaserPage.sourceLine）；選項掉在畫面
+  /// 下方看不到時，出處上面加一行 [quizScrollHint]。作答前一樣不放灰色停用鍵（D1）。
+  static const quizHint = OnboardingQuizTeaserPage.choiceHint;
   static const quizScrollHint = '往下看選項';
 
   /// 第 1 頁的路徑登入後要去哪。未登入時這串原樣存進暫存、登入後才 push。
@@ -121,6 +122,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   // 第 2 頁下方還有沒捲到的內容：作答前的提示改成「往下看選項」。
   bool _quizMoreBelow = false;
+
+  /// 第 2 頁捲動區下方還沒捲到的高度，和選項下面那句提示（含間距）的高度。
+  double _quizExtentAfter = 0;
+  double _quizChoiceHintExtent = 0;
 
   FunnelTracker get _funnel => ref.read(funnelTrackerProvider);
 
@@ -415,16 +420,27 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     return OnboardingQuizTeaserPage.sourceLine(list[_quizIndex].levelNumber);
   }
 
-  /// 第 2 頁捲動時記下方還有沒有內容（只看這一頁自己的直向捲動，不看外層 PageView）。
-  /// 留白不算：下方只剩底部留白時，選項其實都看得到。
+  /// 第 2 頁捲動時記下方還有沒有選項沒看到（只看這一頁自己的直向捲動，不看外層
+  /// PageView）。底部留白和選項下面那句提示不算：下方只剩這兩段時，選項其實都看得到。
   bool _onQuizScrollMetrics(ScrollMetrics metrics, int depth) {
     if (depth != 0 || metrics.axis != Axis.vertical) return false;
-    final moreBelow =
-        metrics.extentAfter > OnboardingQuizTeaserPage.bottomPadding;
+    _quizExtentAfter = metrics.extentAfter;
+    _syncQuizMoreBelow();
+    return false;
+  }
+
+  bool _onQuizChoiceHintExtent(OnboardingQuizChoiceHintExtent notification) {
+    _quizChoiceHintExtent = notification.extent;
+    _syncQuizMoreBelow();
+    return true;
+  }
+
+  void _syncQuizMoreBelow() {
+    final moreBelow = _quizExtentAfter >
+        OnboardingQuizTeaserPage.bottomPadding + _quizChoiceHintExtent;
     if (moreBelow != _quizMoreBelow && mounted) {
       setState(() => _quizMoreBelow = moreBelow);
     }
-    return false;
   }
 
   ({String label, VoidCallback? onPressed})? _bottomAction() =>
@@ -508,10 +524,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                         child: NotificationListener<ScrollUpdateNotification>(
                           onNotification: (n) =>
                               _onQuizScrollMetrics(n.metrics, n.depth),
-                          child: OnboardingQuizTeaserPage(
-                            currentIndex: _quizIndex,
-                            answers: _quizAnswers,
-                            onAnswer: _answerQuiz,
+                          child: NotificationListener<
+                              OnboardingQuizChoiceHintExtent>(
+                            onNotification: _onQuizChoiceHintExtent,
+                            child: OnboardingQuizTeaserPage(
+                              currentIndex: _quizIndex,
+                              answers: _quizAnswers,
+                              onAnswer: _answerQuiz,
+                            ),
                           ),
                         ),
                       ),
@@ -557,7 +577,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               key: const ValueKey('onboarding-bottom-hint'),
                               label: _quizMoreBelow
                                   ? OnboardingScreen.quizScrollHint
-                                  : OnboardingScreen.quizHint,
+                                  : null,
                               caption: _quizSourceLine(),
                             )
                           : BrandPrimaryButton(
@@ -579,13 +599,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 }
 
-/// 第 2 頁作答前的底部提示（＋一行出處）。底下墊一顆看不見、不能點、讀屏也念不到的
-/// 同款按鈕，讓提示列跟按鈕一樣高：換成按鈕時版面不跳，字級放大也一起長高，不會被
-/// 固定高度裁掉。
+/// 第 2 頁作答前的底部：一行出處，選項掉在畫面下方時上面加「往下看選項」。底下墊一顆
+/// 看不見、不能點、讀屏也念不到的同款按鈕，讓這一列跟按鈕一樣高：換成按鈕時版面不跳，
+/// 字級放大也一起長高，不會被固定高度裁掉。
 class _BottomHint extends StatelessWidget {
-  const _BottomHint({super.key, required this.label, this.caption});
+  const _BottomHint({super.key, this.label, this.caption});
 
-  final String label;
+  /// 出處上面那一行；null＝不顯示，但照樣留位置：捲到看得到選項、這行收起時出處不跳。
+  final String? label;
 
   /// 提示下面的小字出處；null＝不顯示。
   final String? caption;
@@ -609,11 +630,19 @@ class _BottomHint extends StatelessWidget {
         Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              label,
-              textAlign: TextAlign.center,
-              style: AppTypography.bodyMedium.copyWith(
-                color: AppColors.onBackgroundSecondary.withValues(alpha: 0.82),
+            Visibility(
+              visible: label != null,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              // 收起時墊一個空白：同字級同行高，畫面和讀屏都沒有這行。
+              child: Text(
+                label ?? ' ',
+                textAlign: TextAlign.center,
+                style: AppTypography.bodyMedium.copyWith(
+                  color:
+                      AppColors.onBackgroundSecondary.withValues(alpha: 0.82),
+                ),
               ),
             ),
             if (caption != null) ...[

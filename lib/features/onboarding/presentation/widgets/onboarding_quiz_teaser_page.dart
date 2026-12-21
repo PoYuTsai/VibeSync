@@ -5,7 +5,8 @@
 // v2.1 改版（規格 02–04）：
 //   - 02 作答：標題列「跟 Sydney 練接話」（Sydney 頭像＋副標）；第幾題寫在頂列
 //     （OnboardingScreen），這一頁不再放第二組進度。選項排成「燈色、燈號、理由」三列，
-//     整列可點；作答前不畫線索、不洩漏正解。作答前底部的提示與出處也在 OnboardingScreen。
+//     整列可點；作答前不畫線索、不洩漏正解。作答前緊接在選項下面一句提示
+//     （[choiceHint]，照參考圖放這裡，PR #244 確認）；底部的出處在 OnboardingScreen。
 //   - 03 答完：對話板留在原位，她那句值得接的原句畫上淡橘底線；下半部換成一行判斷、短解、
 //     適用時的回覆示範，與收起來的「看完整解析」（原選擇、正解、該選項的 feedback、整題
 //     takeaway）。線索資料對不上題庫（onboarding_quiz_clues.dart）就退回原題與原解析。
@@ -21,6 +22,8 @@
 // Controlled widget：第幾題、每題選了哪個存在 OnboardingScreen，本頁只負責畫與回報；
 // 展開解析、結果頁點哪一題都只是畫面狀態，不送事件、不改作答。
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -60,6 +63,12 @@ class OnboardingQuizTeaserPage extends ConsumerWidget {
   static const subtitle = '先看她怎麼回，再決定怎麼接。';
   static const unavailableText = '題目暫時打不開，按「下一步」繼續就好。';
   static const loadingText = '題目載入中…';
+
+  /// 作答前緊接在選項下面的提示。
+  static const choiceHint = '選完，Sydney 會把線索畫給你看。';
+
+  /// 最後一個選項到 [choiceHint] 的間距。
+  static const double choiceHintGap = 24;
 
   /// 作答前底部的出處（寫實際的關號；「跳過」連目標一起略過，先講清楚）。
   static String sourceLine(String levelNumber) =>
@@ -268,8 +277,9 @@ class _QuizCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          // 選項之間才留間距，最後一個選項下面不留：捲動區下方只剩底部留白時，選項
-          // 就都看得到了（OnboardingScreen 靠這個決定提示要不要叫他往下看）。
+          // 選項之間才留間距。最後一個選項下面只接作答前的提示：OnboardingScreen 把
+          // 底部留白加上提示的高度（OnboardingQuizChoiceHintExtent）當門檻，下方沒捲到
+          // 的只剩這兩段，選項就都看得到了，不必叫他往下看。
           for (final (index, choice) in question.choices.indexed) ...[
             if (index > 0) const SizedBox(height: 8),
             _TeaserChoice(
@@ -282,6 +292,8 @@ class _QuizCard extends StatelessWidget {
               onTap: () => onAnswer(choice.id),
             ),
           ],
+          if (picked == null)
+            const _ChoiceHint(key: ValueKey('onboarding-quiz-choice-hint')),
           if (picked != null) ...[
             const SizedBox(height: 12),
             _Explanation(
@@ -331,6 +343,84 @@ class _QuizCard extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// [_ChoiceHint] 排好或高度變了就往上發一次：提示連上方間距的總高。OnboardingScreen
+/// 判斷「還有選項沒看到」時把它扣掉：選項都看得到、只有這句在畫面外，不叫人往下看。
+class OnboardingQuizChoiceHintExtent extends Notification {
+  const OnboardingQuizChoiceHintExtent(this.extent);
+
+  final double extent;
+}
+
+/// 作答前緊接在選項下面的一句提示（[OnboardingQuizTeaserPage.choiceHint]）。
+class _ChoiceHint extends StatefulWidget {
+  const _ChoiceHint({super.key});
+
+  @override
+  State<_ChoiceHint> createState() => _ChoiceHintState();
+}
+
+class _ChoiceHintState extends State<_ChoiceHint> {
+  void _report(double extent) {
+    if (mounted) OnboardingQuizChoiceHintExtent(extent).dispatch(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _ReportHeight(
+      onHeight: _report,
+      child: Padding(
+        padding: const EdgeInsets.only(
+          top: OnboardingQuizTeaserPage.choiceHintGap,
+        ),
+        child: Text(
+          OnboardingQuizTeaserPage.choiceHint,
+          textAlign: TextAlign.center,
+          style: AppTypography.bodyMedium.copyWith(
+            color: AppColors.onBackgroundSecondary.withValues(alpha: 0.82),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 子元件排好後，高度跟上次回報的不同就在這一幀結束時回報（字級、寬度改了也會再報）。
+class _ReportHeight extends SingleChildRenderObjectWidget {
+  const _ReportHeight({required this.onHeight, required super.child});
+
+  final ValueChanged<double> onHeight;
+
+  @override
+  _RenderReportHeight createRenderObject(BuildContext context) =>
+      _RenderReportHeight(onHeight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderReportHeight renderObject,
+  ) {
+    renderObject.onHeight = onHeight;
+  }
+}
+
+class _RenderReportHeight extends RenderProxyBox {
+  _RenderReportHeight(this.onHeight);
+
+  ValueChanged<double> onHeight;
+  double? _reported;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final height = size.height;
+    if (height == _reported) return;
+    _reported = height;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (attached) onHeight(height);
+    });
   }
 }
 

@@ -249,13 +249,41 @@ void main() {
       expect(find.text(OnboardingScreen.haveAccountLabel), findsNothing);
     });
 
-    testWidgets('第 2 頁作答前底部是一行提示、沒有灰色停用鍵；答完換成橘色「下一題」', (tester) async {
+    testWidgets('第 2 頁作答前：提示緊接在選項下面、底部只放出處，沒有灰色停用鍵；答完換成橘色「下一題」',
+        (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
 
+      final bottom = find.byKey(const ValueKey('onboarding-bottom-hint'));
+      expect(bottom, findsOneWidget);
       expect(
-          find.byKey(const ValueKey('onboarding-bottom-hint')), findsOneWidget);
-      expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
+        find.descendant(
+          of: bottom,
+          matching: find.byKey(const ValueKey('onboarding-quiz-source')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+            of: bottom, matching: find.text(OnboardingScreen.quizHint)),
+        findsNothing,
+      );
+      expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+      // 提示在捲動區裡、最後一個選項正下方。
+      final lastChoice = tester.getRect(find.byKey(
+        ValueKey('onboarding-quiz-choice-${_question.choices.last.id}'),
+      ));
+      final hint = find.text(OnboardingScreen.quizHint);
+      expect(hint, findsOneWidget);
+      expect(
+        find.descendant(
+            of: find.byType(OnboardingQuizTeaserPage), matching: hint),
+        findsOneWidget,
+      );
+      expect(
+        tester.getRect(hint).top - lastChoice.bottom,
+        moreOrLessEquals(OnboardingQuizTeaserPage.choiceHintGap, epsilon: 0.5),
+      );
       expect(find.byKey(const ValueKey('onboarding-bottom-下一步')), findsNothing);
       expect(find.byKey(const ValueKey('onboarding-bottom-下一題')), findsNothing);
 
@@ -270,7 +298,7 @@ void main() {
       expect(next.onPressed, isNotNull);
     });
 
-    testWidgets('選項掉在畫面下方：提示「往下看選項」；捲到看得到選項換回原本的提示', (tester) async {
+    testWidgets('選項掉在畫面下方：底部出處上面加「往下看選項」；捲到看得到選項就收起、出處不跳', (tester) async {
       await pumpOnboardingApp(
         tester,
         catalog: _catalog,
@@ -278,8 +306,16 @@ void main() {
       );
       await chooseIntent(tester, OnboardingIntent.analyze);
 
-      expect(find.text(OnboardingScreen.quizScrollHint), findsOneWidget);
-      expect(find.text(OnboardingScreen.quizHint), findsNothing);
+      final bottom = find.byKey(const ValueKey('onboarding-bottom-hint'));
+      final source = find.byKey(const ValueKey('onboarding-quiz-source'));
+      expect(
+        find.descendant(
+          of: bottom,
+          matching: find.text(OnboardingScreen.quizScrollHint),
+        ),
+        findsOneWidget,
+      );
+      final sourceBefore = tester.getRect(source);
 
       await tester.drag(
         find.byType(OnboardingQuizTeaserPage),
@@ -287,8 +323,57 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
       expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+      expect(tester.getRect(source), sourceBefore);
+      // 捲到底：選項下面的提示露出來。
+      expect(
+          find.text(OnboardingScreen.quizHint).hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('選項都看得到、只有下面那句提示還在畫面外：不叫人往下看；切到最後一個選項才叫', (tester) async {
+      const width = 375.0;
+      const tall = 1400.0;
+      await pumpOnboardingApp(
+        tester,
+        catalog: _catalog,
+        size: const Size(width, tall),
+      );
+      await chooseIntent(tester, OnboardingIntent.analyze);
+      // 頂列和底部的高度固定：給頁面多高，畫面就要再加上這一段。
+      final first = tester.getRect(find.byType(PageView));
+      final chrome = tall - first.height;
+      Future<void> setPageHeight(double height) async {
+        await tester.binding.setSurfaceSize(Size(width, height + chrome));
+        await tester.pumpAndSettle();
+      }
+
+      // 排成短畫面的收合版（量的時候和切的時候同一種排法），量最後一個選項和提示。
+      await setPageHeight(OnboardingQuizTeaserPage.compactBelowHeight - 1);
+      final lastChoice = find.byKey(
+        ValueKey('onboarding-quiz-choice-${_question.choices.last.id}'),
+      );
+      final hint = find.text(OnboardingScreen.quizHint);
+      final last = tester.getRect(lastChoice).bottom;
+      // 畫面下緣停在最後一個選項和提示中間：選項整個露出、提示整句在畫面外。
+      final cut = last + (tester.getRect(hint).top - last) / 2;
+      expect(
+        cut - first.top,
+        lessThan(OnboardingQuizTeaserPage.compactBelowHeight),
+      );
+
+      await setPageHeight(cut - first.top);
+      final viewport = tester.getRect(find.byType(PageView));
+      expect(viewport.bottom, moreOrLessEquals(cut, epsilon: 0.5));
+      expect(
+        tester.getRect(lastChoice).bottom,
+        moreOrLessEquals(last, epsilon: 0.5),
+      );
+      expect(tester.getRect(hint).top, greaterThan(viewport.bottom));
+      expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+
+      // 再短一點，最後一個選項下緣被切掉：才叫人往下看。
+      await setPageHeight(last - first.top - 8);
+      expect(find.text(OnboardingScreen.quizScrollHint), findsOneWidget);
     });
   });
 
@@ -648,15 +733,21 @@ void main() {
             expect(rects.first.bottom, lessThanOrEqualTo(page.bottom + 0.5),
                 reason: reason);
           }
-          // 還有選項看不到時，底部提示往下看。
+          // 還有選項看不到時，底部出處上面加「往下看選項」；都看得到就不加。
           final hidden = rects.any((rect) => rect.bottom > page.bottom + 0.5);
           expect(
-            find.text(
-              hidden
-                  ? OnboardingScreen.quizScrollHint
-                  : OnboardingScreen.quizHint,
+            find.text(OnboardingScreen.quizScrollHint),
+            hidden ? findsOneWidget : findsNothing,
+            reason: reason,
+          );
+          // 提示緊接在最後一個選項下面。
+          expect(
+            tester.getRect(find.text(OnboardingScreen.quizHint)).top -
+                rects.last.bottom,
+            moreOrLessEquals(
+              OnboardingQuizTeaserPage.choiceHintGap,
+              epsilon: 0.5,
             ),
-            findsOneWidget,
             reason: reason,
           );
 
