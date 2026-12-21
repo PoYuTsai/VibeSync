@@ -21,6 +21,7 @@ import 'package:vibesync/features/onboarding/presentation/screens/onboarding_scr
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_questionnaire_page.dart';
+import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_quiz_clues.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_quiz_teaser_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_stage.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_coach_presence.dart';
@@ -379,6 +380,65 @@ void main() {
 
       // 再短一點，最後一個選項下緣被切掉：才叫人往下看。
       await setPageHeight(last - first.top - 8);
+      expect(find.text(OnboardingScreen.quizScrollHint), findsOneWidget);
+    });
+
+    testWidgets('上一題有提示、這一題線索對不上（不放提示）：最後一個選項被切掉就叫人往下看，不沿用上一題的提示高度',
+        (tester) async {
+      const width = 375.0;
+      const tall = 1400.0;
+      // 正式第 1 題（有線索）接一題版本號對不上的第 2 題（線索對不上）。
+      final noClue = buildTestChatQuizQuestion(
+        id: kOnboardingQuizQuestionIds[1],
+        revision: 0,
+      );
+      expect(resolveOnboardingQuizClue(noClue), isNull);
+      await pumpOnboardingApp(
+        tester,
+        catalog: ChatQuizCatalog(
+          groups: [
+            buildTestChatQuizGroup(
+              levels: [
+                buildTestChatQuizLevel(questions: [_question, noClue]),
+              ],
+            ),
+          ],
+        ),
+        size: const Size(width, tall),
+      );
+      await chooseIntent(tester, OnboardingIntent.analyze);
+      expect(find.text(OnboardingScreen.quizHint), findsOneWidget);
+      await tapQuizChoice(tester, _question.correctChoice.id);
+      await tapLabel(tester, OnboardingScreen.nextQuestionLabel);
+
+      // 第 2 題：選項下面不寫「Sydney 會把線索畫給你看」。
+      final lastChoice = find.byKey(
+        ValueKey('onboarding-quiz-choice-${noClue.choices.last.id}'),
+      );
+      expect(lastChoice, findsOneWidget);
+      expect(find.text(OnboardingScreen.quizHint), findsNothing);
+      expect(find.text(OnboardingScreen.quizScrollHint), findsNothing);
+
+      final first = tester.getRect(find.byType(PageView));
+      final chrome = tall - first.height;
+      Future<void> setPageHeight(double height) async {
+        await tester.binding.setSurfaceSize(Size(width, height + chrome));
+        await tester.pumpAndSettle();
+      }
+
+      // 排成短畫面的收合版量最後一個選項，再切到它下緣被切掉 8：底下沒有提示，
+      // 選項確實沒露完，要叫人往下看。
+      await setPageHeight(OnboardingQuizTeaserPage.compactBelowHeight - 1);
+      final last = tester.getRect(lastChoice).bottom;
+      expect(
+        last - first.top - 8,
+        lessThan(OnboardingQuizTeaserPage.compactBelowHeight),
+      );
+      await setPageHeight(last - first.top - 8);
+      expect(
+        tester.getRect(lastChoice).bottom,
+        greaterThan(tester.getRect(find.byType(PageView)).bottom),
+      );
       expect(find.text(OnboardingScreen.quizScrollHint), findsOneWidget);
     });
   });
