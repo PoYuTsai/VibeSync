@@ -24,6 +24,7 @@ import 'package:vibesync/features/onboarding/presentation/screens/onboarding_scr
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_intent_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_questionnaire_page.dart';
+import 'package:vibesync/features/user_profile/data/providers/user_profile_providers.dart';
 
 import '../helpers/chat_quiz_test_content.dart';
 import '../helpers/onboarding_test_harness.dart';
@@ -71,6 +72,9 @@ void main() {
       ProviderScope(
         overrides: [
           chatQuizCatalogProvider.overrideWith((ref) async => _catalog),
+          // 還沒登入（onboarding 的一般情況）：第 4 頁按鈕寫「前往登入」。
+          authUserProfileScopeProvider
+              .overrideWith((ref) => Stream<String?>.value(null)),
         ],
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
@@ -111,7 +115,7 @@ void main() {
     testWidgets('${device.name}：她回我了（答對、選目標、登入後先去練習室、看完整說明）', (tester) async {
       final proof = await pumpProof(tester, device);
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(find.text(OnboardingIntentPage.titleLines), findsOneWidget);
       expect(find.text('先逛逛'), findsNothing);
       await proof.capture('p1');
 
@@ -187,7 +191,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
       await proof.capture('p4-analyze');
 
       if (device == iPhone14Frame) {
@@ -226,7 +230,7 @@ void main() {
   testWidgets('iphone14 系統字級 1.3 倍', (tester) async {
     final proof = await pumpProof(tester, iPhone14Frame, textScale: 1.3);
 
-    expect(find.text('丟對話截圖，\n看她亮什麼燈再出手'), findsOneWidget);
+    expect(find.text('她回我了，\n不知道怎麼接'), findsOneWidget);
     await proof.capture('p1');
 
     await tester.tap(find.byKey(const ValueKey('onboarding-intent-analyze')));

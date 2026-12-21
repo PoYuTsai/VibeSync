@@ -9,7 +9,11 @@
 //   - 2026-11-03 改版（Bruce 2026-11-02 實作報告 A5、D2、D3）：資訊列改成「小標＋內容」
 //     兩行。
 //   - 2026-11-23 Eric：三條路徑登入後都先去練習室抽卡，說明與主視覺一律講練習室。
+//   - 2026-12 v2.1（分鏡 06）：拿掉免費／付費方案那一整句，副標只剩「點圖鑑裡的角色卡，
+//     就能開始練習。」；三條路徑的 06 正文與讀屏都不能出現「翻牌」；額度與目標改成完整句；
+//     頂列「練習室」，未登入按鈕「前往登入」、已登入照舊「繼續」。
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/core/constants/ai_privacy_disclosure.dart';
@@ -17,6 +21,7 @@ import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/features/learning/domain/models/chat_quiz.dart';
 import 'package:vibesync/features/onboarding/data/onboarding_service.dart';
 import 'package:vibesync/features/onboarding/domain/onboarding_intent.dart';
+import 'package:vibesync/features/onboarding/presentation/screens/onboarding_screen.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_finish_page.dart';
 import 'package:vibesync/features/onboarding/presentation/widgets/onboarding_stage.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_coach_presence.dart';
@@ -50,6 +55,31 @@ Future<void> _pumpFinishPage(
 
 late ChatQuizCatalog _catalog;
 
+/// 讀屏樹裡每個節點的 label／value／hint／tooltip（呼叫前要先 ensureSemantics）。
+List<String> _semanticsStrings(WidgetTester tester) {
+  final root = tester
+      .binding.renderViews.first.owner!.semanticsOwner!.rootSemanticsNode!;
+  final out = <String>[];
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    out
+      ..add(data.label)
+      ..add(data.value)
+      ..add(data.hint)
+      ..add(data.tooltip);
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(root);
+  return [
+    for (final text in out)
+      if (text.isNotEmpty) text
+  ];
+}
+
 void main() {
   setUpAll(() async {
     _catalog = await loadProductionChatQuizCatalog();
@@ -69,11 +99,10 @@ void main() {
       testWidgets(intent.wire, (tester) async {
         await _pumpFinishPage(tester, intent: intent);
         expect(find.text('登入後，先抽一位練習夥伴'), findsOneWidget);
-        // 登入前不知道方案（Bruce 2026-10-30 真機）：付費方案用每天的免費翻牌。
-        expect(
-          find.text('免費帳號第一次進練習室會先送一次翻牌；付費方案用每天的免費翻牌。'),
-          findsOneWidget,
-        );
+        // v2.1：唯一的副標；免費／付費方案那一整句拿掉了。
+        expect(find.text('點圖鑑裡的角色卡，就能開始練習。'), findsOneWidget);
+        expect(find.textContaining('翻牌'), findsNothing);
+        expect(find.textContaining('付費方案'), findsNothing);
       });
     }
 
@@ -96,11 +125,41 @@ void main() {
     expect(find.text('免費額度'), findsOneWidget);
     expect(
       find.text(
-        '每月 ${AppConstants.freeMonthlyLimit} 則、'
-        '每天最多 ${AppConstants.freeDailyLimit} 則',
+        '每月 ${AppConstants.freeMonthlyLimit} 則，'
+        '每天最多 ${AppConstants.freeDailyLimit} 則。',
       ),
       findsOneWidget,
     );
+    // 目前的數字（跟伺服器 _shared/quota.ts 同步）。
+    expect(find.text('每月 30 則，每天最多 15 則。'), findsOneWidget);
+  });
+
+  testWidgets('讀屏樹也沒有「翻牌」與方案說明，副標只念一次', (tester) async {
+    final semantics = tester.ensureSemantics();
+    for (final intent in [
+      OnboardingIntent.analyze,
+      OnboardingIntent.opener,
+      OnboardingIntent.practice,
+    ]) {
+      await _pumpFinishPage(tester, intent: intent, hasGoals: true);
+      final strings = _semanticsStrings(tester);
+      expect(
+        strings.where((text) => text.contains('翻牌')),
+        isEmpty,
+        reason: intent.wire,
+      );
+      expect(
+        strings.where((text) => text.contains('付費方案')),
+        isEmpty,
+        reason: intent.wire,
+      );
+      expect(
+        strings.where((text) => text.contains('點圖鑑裡的角色卡')),
+        hasLength(1),
+        reason: intent.wire,
+      );
+    }
+    semantics.dispose();
   });
 
   group('上方主視覺：三條路徑都放百位女孩拼貼', () {
@@ -157,17 +216,59 @@ void main() {
 
   testWidgets('有選目標才出現目標那一行，而且只說教練 1:1 會參考', (tester) async {
     await _pumpFinishPage(tester, intent: OnboardingIntent.analyze);
+    // 沒選目標：不留空列（小標、內容、圖示都沒有）。
+    expect(find.text(OnboardingFinishPage.goalsLabel), findsNothing);
     expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
+    expect(find.byIcon(Icons.flag_outlined), findsNothing);
 
     await _pumpFinishPage(
       tester,
       intent: OnboardingIntent.analyze,
       hasGoals: true,
     );
-    expect(find.text(OnboardingFinishPage.goalsLabel), findsOneWidget);
-    expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
+    expect(find.text('你的目標'), findsOneWidget);
+    expect(find.text('教練 1:1 會參考，可在「關於我」修改。'), findsOneWidget);
     expect(OnboardingFinishPage.goalsLine, contains('教練 1:1'));
     expect(OnboardingFinishPage.goalsLine, isNot(contains('建議')));
+  });
+
+  group('在整條流程裡（OnboardingScreen 的頂列與按鈕）', () {
+    for (final intent in [
+      OnboardingIntent.analyze,
+      OnboardingIntent.opener,
+      OnboardingIntent.practice,
+    ]) {
+      testWidgets('${intent.wire}：頂列「練習室」，正文與讀屏沒有「翻牌」，未登入按「前往登入」',
+          (tester) async {
+        await pumpOnboardingApp(tester, catalog: _catalog);
+        final semantics = tester.ensureSemantics();
+        await goToFinishPage(tester, intent);
+
+        expect(find.text(OnboardingScreen.finishTitle), findsOneWidget);
+        expect(find.byTooltip('上一頁'), findsOneWidget);
+        expect(find.text('點圖鑑裡的角色卡，就能開始練習。'), findsOneWidget);
+        expect(find.textContaining('翻牌'), findsNothing);
+        expect(
+          _semanticsStrings(tester).where((text) => text.contains('翻牌')),
+          isEmpty,
+        );
+        expect(
+          find.byKey(const ValueKey('onboarding-bottom-前往登入')),
+          findsOneWidget,
+        );
+        expect(find.text(OnboardingScreen.finishLabel), findsNothing);
+        semantics.dispose();
+      });
+    }
+
+    testWidgets('已登入：按鈕照舊「繼續」，不加登入步驟', (tester) async {
+      await pumpOnboardingApp(tester, catalog: _catalog, signedInUid: 'uid');
+      await goToFinishPage(tester, OnboardingIntent.practice);
+
+      expect(
+          find.byKey(const ValueKey('onboarding-bottom-繼續')), findsOneWidget);
+      expect(find.text(OnboardingScreen.loginLabel), findsNothing);
+    });
   });
 
   group('AI 隱私一行（取代原本獨立的隱私頁）', () {

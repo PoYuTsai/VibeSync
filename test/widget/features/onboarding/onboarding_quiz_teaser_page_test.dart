@@ -401,14 +401,14 @@ void main() {
     expect(app.funnel.propsOf('onboarding_quiz_answer'), hasLength(5));
   });
 
-  testWidgets('答到一半按「直接開始」：到第 4 頁，只記答過的題', (tester) async {
+  testWidgets('答到一半按「跳過」：到第 4 頁，只記答過的題', (tester) async {
     final app = await _pumpQuizPage(tester);
     await tapQuizChoice(tester, _q(0).correctChoice.id);
     await tapLabel(tester, OnboardingScreen.nextQuestionLabel);
 
     await tapLabel(tester, OnboardingScreen.skipQuizLabel);
 
-    expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+    expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
     expect(app.funnel.propsOf('onboarding_quiz_answer'), hasLength(1));
   });
 

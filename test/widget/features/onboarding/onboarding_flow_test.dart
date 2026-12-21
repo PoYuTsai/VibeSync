@@ -2,9 +2,12 @@
 //
 // onboarding 轉換第 12 步：9 頁改 4 頁（選路徑 → 一題判讀 → 目標 → 登入後做什麼）。
 // 這支測整條流程：頁數、換頁、三條路徑的目的地、未登入時寫暫存、每頁的逃生出口
-// （我有帳號／直接開始／略過）、系統返回鍵與漏斗事件。2026-11-03 改版拿掉第 1 頁的
+// （我有帳號／跳過／略過）、系統返回鍵與漏斗事件。2026-11-03 改版拿掉第 1 頁的
 // 「先逛逛」（Bruce 2026-11-02 實作報告 A3）。
 // 用無 redirect 的 stub GoRouter 驗證真實導流落點＋SharedPreferences 寫入。
+// 2026-12 v2.1：頂列拿掉四顆頁數點，改成每頁的標題或題數（第 1 頁左上字標）；第 2 頁
+// 的逃生字改「跳過」；第 4 頁未登入按鈕寫「前往登入」、已登入照舊「繼續」；第 1 頁主標
+// 兩行靠左、Sydney 在右、主卡＋兩條列＋頁尾一句。
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -36,6 +39,9 @@ ChatQuizQuestion get _question =>
 final _quizTitle =
     OnboardingQuizTeaserPage.titleFor(kOnboardingQuizQuestionIds.length);
 
+/// 第 1 頁的主標（有大圖時斷成兩行、緊湊版一行，都掛同一個 key）。
+final _intentTitle = find.byKey(const ValueKey('onboarding-intent-title'));
+
 Future<Map<String, Object?>> _storedHandoff() async {
   final prefs = await SharedPreferences.getInstance();
   final raw = prefs.getString(OnboardingService.pendingHandoffKey);
@@ -54,36 +60,57 @@ void main() {
   });
 
   group('頁面結構', () {
-    testWidgets('第 1 頁：4 顆頁數點、Sydney 招手、三條路徑、右上我有帳號；沒有先逛逛、上一頁與底部按鈕',
+    testWidgets('第 1 頁：左上字標、主標兩行、Sydney 招手在右、三條路徑、頁尾一句、右上我有帳號；沒有頁數點、上一頁與底部按鈕',
         (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
-      expect(find.text('嗨，我是 Sydney，你的 AI 戀愛教練'), findsOneWidget);
+      expect(find.byKey(const ValueKey('onboarding-wordmark')), findsOneWidget);
+      expect(find.text('VibeSync'), findsOneWidget);
+      expect(find.text('今天想從\n哪裡開始？'), findsOneWidget);
+      expect(
+        tester.widget<Text>(_intentTitle).semanticsLabel,
+        OnboardingIntentPage.title,
+      );
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Text &&
+              widget.semanticsLabel == '我是 Sydney，你的 AI 戀愛教練。',
+        ),
+        findsOneWidget,
+      );
       expect(
         tester
             .widget<OnboardingSydneyHero>(find.byType(OnboardingSydneyHero))
             .pose,
         HomeCoachPose.greeting,
       );
+      // Sydney 在主標右邊。
+      expect(
+        tester.getRect(find.byType(OnboardingSydneyHero)).left,
+        greaterThan(tester.getRect(_intentTitle).right),
+      );
       for (final option in OnboardingIntentPage.options) {
         expect(find.text(option.title), findsOneWidget);
         expect(find.text(option.subtitle), findsOneWidget);
       }
       expect(
+        [for (final option in OnboardingIntentPage.options) option.subtitle],
+        ['從百位 AI 夥伴中抽一位', '找出她哪句話值得接', '從對話裡找個好聊的話題'],
+      );
+      expect(
         find.byKey(const ValueKey('onboarding-intent-practice-collage')),
         findsOneWidget,
       );
+      expect(find.text('先用範例練習，也可以跳過測驗。'), findsOneWidget);
       expect(find.text('先逛逛'), findsNothing);
       expect(find.text(OnboardingScreen.haveAccountLabel), findsOneWidget);
       expect(find.byTooltip('上一頁'), findsNothing);
       expect(find.text(OnboardingScreen.nextLabel), findsNothing);
       expect(find.text(OnboardingScreen.finishLabel), findsNothing);
-      final dots = find.descendant(
-        of: find.byKey(const ValueKey('onboarding-page-dots')),
-        matching: find.byType(AnimatedContainer),
-      );
-      expect(dots, findsNWidgets(OnboardingScreen.pageCount));
+      expect(find.text(OnboardingScreen.loginLabel), findsNothing);
+      expect(find.byKey(const ValueKey('onboarding-page-dots')), findsNothing);
+      expect(find.byKey(const ValueKey('onboarding-top-title')), findsNothing);
     });
 
     testWidgets('第 1 頁：「還沒有對象，想先練」排第一、卡片放大一點（2026-11-23 Eric）', (tester) async {
@@ -106,6 +133,8 @@ void main() {
       expect(practice.bottom, lessThanOrEqualTo(analyze.top));
       expect(analyze.bottom, lessThanOrEqualTo(opener.top));
       expect(practice.height, greaterThan(analyze.height));
+      // 主卡約 120 高。
+      expect(practice.height, greaterThanOrEqualTo(120 - 0.01));
       expect(
         tester
             .getSize(
@@ -138,7 +167,7 @@ void main() {
 
       await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
       await tester.pumpAndSettle();
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(_intentTitle, findsOneWidget);
 
       await chooseIntent(tester, OnboardingIntent.analyze);
       expect(find.text(_quizTitle), findsOneWidget);
@@ -154,7 +183,7 @@ void main() {
       await tester.tap(find.byTooltip('上一頁'));
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(_intentTitle, findsOneWidget);
       expect(
         tester.getSemantics(
           find.byKey(const ValueKey('onboarding-intent-opener')),
@@ -197,10 +226,10 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
-      expect(find.text(OnboardingIntentPage.title), findsOneWidget);
+      expect(_intentTitle, findsOneWidget);
     });
 
-    testWidgets('第 2 頁答完 5 題看結果、第 3 頁按「下一步」換頁；第 4 頁按鈕是「繼續」、右上沒有逃生字',
+    testWidgets('第 2 頁答完 5 題看結果、第 3 頁按「下一步」換頁；第 4 頁未登入按鈕是「前往登入」、右上沒有逃生字',
         (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.analyze);
@@ -213,7 +242,8 @@ void main() {
       );
 
       await tapLabel(tester, OnboardingScreen.nextLabel);
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.finishLabel), findsNothing);
       expect(find.text(OnboardingScreen.nextLabel), findsNothing);
       expect(find.text(OnboardingScreen.skipQuestionnaireLabel), findsNothing);
       expect(find.text(OnboardingScreen.skipQuizLabel), findsNothing);
@@ -336,7 +366,7 @@ void main() {
       await tester.pumpAndSettle();
       await tapLabel(tester, OnboardingScreen.nextLabel);
       final before = DateTime.now().toUtc();
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       // 未登入：只回到 '/'（真實 App 會被 redirect 轉去 /login），不 push 目的地。
       expect(find.text(mainShellStubText), findsOneWidget);
@@ -364,7 +394,7 @@ void main() {
       expect(prefs.containsKey('onboarding_pending_goals'), isFalse);
     });
 
-    testWidgets('答到一半按「直接開始」：暫存記答過的題（答了 2 題、答對 1 題）', (tester) async {
+    testWidgets('答到一半按「跳過」：暫存記答過的題（答了 2 題、答對 1 題）', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await chooseIntent(tester, OnboardingIntent.practice);
       await tapQuizChoice(tester, _question.correctChoice.id);
@@ -375,7 +405,7 @@ void main() {
         second.choices.firstWhere((c) => !second.isCorrectChoice(c.id)).id,
       );
       await tapLabel(tester, OnboardingScreen.skipQuizLabel);
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       final stored = await _storedHandoff();
       expect(stored['intent'], 'practice');
@@ -385,10 +415,10 @@ void main() {
       expect(stored['quizCorrectCount'], 1);
     });
 
-    testWidgets('一進第 2 頁就「直接開始」：暫存是答了 0 題、答對 0 題', (tester) async {
+    testWidgets('一進第 2 頁就「跳過」：暫存是答了 0 題、答對 0 題', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog);
       await goToFinishPage(tester, OnboardingIntent.opener);
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       final stored = await _storedHandoff();
       expect(stored['intent'], 'opener');
@@ -413,11 +443,11 @@ void main() {
       expect(app.funnel.names, isNot(contains('onboarding_intent')));
     });
 
-    testWidgets('「直接開始」：跳過測驗與目標，直接到第 4 頁', (tester) async {
+    testWidgets('「跳過」：跳過測驗與目標，直接到第 4 頁', (tester) async {
       final app = await pumpOnboardingApp(tester, catalog: _catalog);
       await goToFinishPage(tester, OnboardingIntent.analyze);
 
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
       expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
       expect(app.funnel.names, isNot(contains('onboarding_quiz_answer')));
       // 跳頁不滑過第 3 頁：page_view 只記 0、1、3。
@@ -439,10 +469,10 @@ void main() {
       await tester.pumpAndSettle();
 
       await tapLabel(tester, OnboardingScreen.skipQuestionnaireLabel);
-      expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+      expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
       expect(find.text(OnboardingFinishPage.goalsLine), findsNothing);
 
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
       final stored = await _storedHandoff();
       expect(stored['goals'], isEmpty);
     });
@@ -491,7 +521,7 @@ void main() {
           .tap(find.byKey(const ValueKey('onboarding-goal-humorousReply')));
       await tester.pumpAndSettle();
       await tapLabel(tester, OnboardingScreen.nextLabel);
-      await tapLabel(tester, OnboardingScreen.finishLabel);
+      await tapLabel(tester, OnboardingScreen.loginLabel);
 
       expect(app.funnel.propsOf('onboarding_questionnaire_submit'), [
         {'goals_count': 2},
@@ -562,14 +592,31 @@ void main() {
           );
         }
         expect(find.byType(OnboardingSydneyHero), findsOneWidget);
-        // 放大卡的副標：SE（375 寬）排不下就在逗號後換行，不讓「練」單獨掉下去；
-        // iPhone 14 排得下維持一行（PR #123 Codex 主審 P3）。
-        expect(
-          find.text(
-            device == iPhoneSEFrame ? '百位風格各異的女孩，\n抽一位陪你練' : '百位風格各異的女孩，抽一位陪你練',
-          ),
-          findsOneWidget,
+        expectInsidePage(tester, find.byType(OnboardingSydneyHero));
+        expectInsidePage(
+          tester,
+          find.byKey(const ValueKey('onboarding-intent-footer')),
         );
+        // 主標兩行在左欄、Sydney 在右邊，兩者不重疊。
+        expect(find.text('今天想從\n哪裡開始？'), findsOneWidget);
+        expect(
+          tester.getRect(find.byType(OnboardingSydneyHero)).left,
+          greaterThan(tester.getRect(_intentTitle).right),
+        );
+        // 自我介紹在逗號後換行，不斷在詞的中間。
+        expect(find.text('我是 Sydney，\n你的 AI 戀愛教練。'), findsOneWidget);
+        // 每條的標題與副標都排得進一行（真字型量）。
+        for (final option in OnboardingIntentPage.options) {
+          for (final text in [option.title, option.subtitle]) {
+            final height = tester.getSize(find.text(text)).height;
+            final style = tester.widget<Text>(find.text(text)).style!;
+            expect(
+              height,
+              lessThan(style.fontSize! * 2),
+              reason: '$text 不該換行',
+            );
+          }
+        }
         expect(tester.takeException(), isNull);
       });
 
@@ -649,7 +696,7 @@ void main() {
         OnboardingIntent.practice,
       ]) {
         testWidgets(
-            '${device.name} 第 4 頁 ${intent.wire}（選了 2 個目標）：隱私一行與「繼續」都看得到',
+            '${device.name} 第 4 頁 ${intent.wire}（選了 2 個目標）：隱私一行與「前往登入」都看得到',
             (tester) async {
           if (await pumpOnDevice(tester, device) == null) return;
           await chooseIntent(tester, intent);
@@ -668,7 +715,7 @@ void main() {
               tester.view.physicalSize / tester.view.devicePixelRatio;
           expect(
             tester
-                .getRect(find.byKey(const ValueKey('onboarding-bottom-繼續')))
+                .getRect(find.byKey(const ValueKey('onboarding-bottom-前往登入')))
                 .bottom,
             lessThanOrEqualTo(screen.height - device.bottom),
           );
@@ -683,10 +730,12 @@ void main() {
         }
 
         expect(find.byType(OnboardingSydneyHero), findsNothing);
-        expect(find.text('丟對話截圖，\n看她亮什麼燈再出手'), findsOneWidget);
+        expect(find.text('還沒有對象，\n想先練'), findsOneWidget);
         expect(find.text('她回我了，\n不知道怎麼接'), findsOneWidget);
-        expect(find.text('嗨，我是 Sydney，\n你的 AI 戀愛教練'), findsOneWidget);
-        expect(find.text('百位風格各異的女孩，\n抽一位陪你練'), findsOneWidget);
+        expect(find.text('剛配對，\n不知道怎麼開口'), findsOneWidget);
+        expect(find.text('我是 Sydney，\n你的 AI 戀愛教練。'), findsOneWidget);
+        // 緊湊版主標一行就放得下，不硬斷成兩行。
+        expect(find.text(OnboardingIntentPage.title), findsOneWidget);
         // 三張卡（含最後一張）都完整落在換頁區裡，不用捲動（PR #123 Codex 主審 P3）。
         for (final option in OnboardingIntentPage.options) {
           expectInsidePage(
@@ -701,7 +750,7 @@ void main() {
         await tapLabel(tester, OnboardingScreen.nextLabel);
         await pickGoal(tester, 'softInvite');
         await tapLabel(tester, OnboardingScreen.nextLabel);
-        expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+        expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
@@ -726,7 +775,7 @@ void main() {
         find.byKey(const ValueKey('onboarding-mirror-card')), findsOneWidget);
     await tapLabel(tester, OnboardingScreen.nextLabel);
 
-    expect(find.text(OnboardingScreen.finishLabel), findsOneWidget);
+    expect(find.text(OnboardingScreen.loginLabel), findsOneWidget);
     expect(find.text(OnboardingFinishPage.goalsLine), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

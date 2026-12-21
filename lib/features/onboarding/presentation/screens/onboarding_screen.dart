@@ -14,6 +14,11 @@
 // 2026-11-03 改版（Bruce 2026-11-02 實作報告 A1、A3、A4）：拿掉第 1 頁的「先逛逛」（不想選
 // 的人先選一條，第 2、3 頁都能跳過）；第 2 頁作答前底部不放灰色停用鍵，改一行提示；
 // 第 2 頁從 1 題改成 5 題。
+// 2026-12 v2.1 改版（Onboarding 八步規格 v2.1，分鏡 01–06 都在這四頁裡）：拿掉頂列的四顆
+// 頁數點，改成每頁自己的標題或題數（第 1 頁左上 VibeSync 字標、第 2 頁「第 N 題，共 M 題」、
+// 結果「練習結果」、第 3 頁「練習目標」、第 4 頁「練習室」）；第 2 頁的逃生字改「跳過」，
+// 結果頁不再給；第 4 頁未登入時按鈕寫「前往登入」，已登入照舊「繼續」。四頁、換頁與漏斗
+// 事件都不變。
 // 回退：沒有遠端開關（App 沒有遠端設定），要退回 9 頁版就 git revert 再出新版。
 // `onboarding_completed` 這個鍵不改名（改了會把已登入的舊用戶拉回 onboarding）。
 import 'dart:async';
@@ -49,10 +54,23 @@ class OnboardingScreen extends ConsumerStatefulWidget {
   static const finishPage = 3;
 
   static const haveAccountLabel = '我有帳號';
-  static const skipQuizLabel = '直接開始';
+
+  /// 第 2 頁右上：跳過測驗與目標，直接到第 4 頁（v2.1 從「直接開始」改名）。
+  static const skipQuizLabel = '跳過';
   static const skipQuestionnaireLabel = '略過';
   static const nextLabel = '下一步';
+
+  /// 第 4 頁的按鈕：已登入（少見）照舊「繼續」，未登入寫「前往登入」（v2.1）。兩個都走
+  /// 同一個 _finish。
   static const finishLabel = '繼續';
+  static const loginLabel = '前往登入';
+
+  /// 頂列中間的標題（v2.1 取代四顆頁數點）：第 2 頁答題中是題數，答完是「練習結果」。
+  static String quizProgressTitle({required int index, required int count}) =>
+      '第 ${index + 1} 題，共 $count 題';
+  static const quizResultTitle = '練習結果';
+  static const questionnaireTitle = '練習目標';
+  static const finishTitle = '練習室';
 
   /// 第 2 頁答完一題換下一題；最後一題答完看結果。
   static const nextQuestionLabel = '下一題';
@@ -188,6 +206,44 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
     return (answered: answered, correct: correct);
   }
+
+  /// 第 2 頁題目：讀到了才有清單；載入中、讀不到是 null（不當成答完）。
+  List<OnboardingQuizItem>? _watchQuizList() =>
+      switch (ref.watch(onboardingQuizItemsProvider)) {
+        AsyncData(:final value) => value,
+        _ => null,
+      };
+
+  /// 第 2 頁已經在看結果（04）：題目讀到了、而且每題都走過了。
+  bool _quizShowingResult(List<OnboardingQuizItem>? list) =>
+      list != null && list.isNotEmpty && _quizIndex >= list.length;
+
+  /// 頂列中間這一頁的標題；第 1 頁放字標、不放標題。
+  String? _topTitle() {
+    switch (_currentPage) {
+      case OnboardingScreen.quizPage:
+        final list = _watchQuizList();
+        if (list == null || list.isEmpty) return null;
+        if (_quizShowingResult(list)) return OnboardingScreen.quizResultTitle;
+        return OnboardingScreen.quizProgressTitle(
+          index: _quizIndex,
+          count: list.length,
+        );
+      case OnboardingScreen.questionnairePage:
+        return OnboardingScreen.questionnaireTitle;
+      case OnboardingScreen.finishPage:
+        return OnboardingScreen.finishTitle;
+      default:
+        return null;
+    }
+  }
+
+  /// 已經登入（少見：這支手機沒看過 onboarding）。還在讀或讀失敗都當未登入，按鈕寫
+  /// 「前往登入」；按下去 _finish 會再讀一次，照實際狀態走。
+  bool get _signedIn => switch (ref.watch(authUserProfileScopeProvider)) {
+        AsyncData(:final value) => value != null,
+        _ => false,
+      };
 
   /// 「我有帳號」：直接到登入、不寫暫存。一定要先記成看過 onboarding：未登入
   /// 又沒看過 onboarding 的人會被 resolveAppRedirect 拉回 /onboarding，順序
@@ -370,7 +426,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             onPressed: () => _goToPage(OnboardingScreen.finishPage),
           ),
         OnboardingScreen.finishPage => (
-            label: OnboardingScreen.finishLabel,
+            label: _signedIn
+                ? OnboardingScreen.finishLabel
+                : OnboardingScreen.loginLabel,
             onPressed: _finish,
           ),
         _ => null,
@@ -382,8 +440,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             label: OnboardingScreen.haveAccountLabel,
             onPressed: _haveAccount,
           ),
-        // 「直接開始」：跳過測驗與目標，直接到最後一頁（下一步與隱私一行照樣看得到）。
-        OnboardingScreen.quizPage => (
+        // 「跳過」：跳過測驗與目標，直接到最後一頁（下一步與隱私一行照樣看得到）。已答的
+        // 題照樣算進暫存。看結果（04）時測驗已經做完，不再給。
+        OnboardingScreen.quizPage when !_quizShowingResult(_watchQuizList()) =>
+          (
             label: OnboardingScreen.skipQuizLabel,
             onPressed: () => _goToPage(OnboardingScreen.finishPage),
           ),
@@ -415,7 +475,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             child: Column(
               children: [
                 _OnboardingTopBar(
-                  currentPage: _currentPage,
+                  showWordmark: _currentPage == OnboardingScreen.intentPage,
+                  title: _topTitle(),
                   onBack: _currentPage > OnboardingScreen.intentPage
                       ? _goBack
                       : null,
@@ -544,30 +605,60 @@ class _BottomHint extends StatelessWidget {
   }
 }
 
-/// 頂列：左邊上一頁（第 2–4 頁）、中間頁數點、右邊逃生出口（我有帳號／
-/// 直接開始／略過）。
+/// 頂列：左邊上一頁（第 2–4 頁；第 1 頁換成 VibeSync 字標）、中間這一頁的標題或題數、
+/// 右邊逃生出口（我有帳號／跳過／略過）。v2.1 拿掉四顆頁數點：四頁不講成四個步驟。
 class _OnboardingTopBar extends StatelessWidget {
   const _OnboardingTopBar({
-    required this.currentPage,
+    required this.showWordmark,
+    required this.title,
     required this.onBack,
     required this.actionLabel,
     required this.onAction,
   });
 
-  final int currentPage;
+  final bool showWordmark;
+  final String? title;
   final VoidCallback? onBack;
   final String? actionLabel;
   final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
+    final title = this.title;
+    final actionLabel = this.actionLabel;
     return SizedBox(
       height: 56,
       child: Stack(
         alignment: Alignment.center,
         children: [
-          _PageDots(current: currentPage),
-          if (onBack != null)
+          if (title != null)
+            Padding(
+              // 左右讓出上一頁與逃生字的寬度，標題不壓到按鈕。
+              padding: const EdgeInsets.symmetric(horizontal: 88),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  key: const ValueKey('onboarding-top-title'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: AppTypography.titleMedium.copyWith(
+                    color: AppColors.onBackgroundPrimary,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          if (showWordmark)
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: EdgeInsets.only(left: 24),
+                child: _Wordmark(),
+              ),
+            )
+          else if (onBack != null)
             Align(
               alignment: Alignment.centerLeft,
               child: Padding(
@@ -588,10 +679,10 @@ class _OnboardingTopBar extends StatelessWidget {
                 child: TextButton(
                   onPressed: onAction,
                   child: Text(
-                    actionLabel!,
+                    actionLabel,
                     style: AppTypography.bodyMedium.copyWith(
-                      color: AppColors.onBackgroundSecondary
-                          .withValues(alpha: 0.75),
+                      color: AppColors.onBackgroundSecondary,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
@@ -603,36 +694,34 @@ class _OnboardingTopBar extends StatelessWidget {
   }
 }
 
-class _PageDots extends StatelessWidget {
-  const _PageDots({required this.current});
-
-  final int current;
+/// 第 1 頁左上的 VibeSync 字標：跟首頁 MainShell 頂列同一個樣式（字＋橘點）。
+class _Wordmark extends StatelessWidget {
+  const _Wordmark();
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: '第 ${current + 1} 頁，共 ${OnboardingScreen.pageCount} 頁',
-      child: ExcludeSemantics(
-        child: Row(
-          key: const ValueKey('onboarding-page-dots'),
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var index = 0; index < OnboardingScreen.pageCount; index++)
-              AnimatedContainer(
-                duration: AppMotion.enter,
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                width: current == index ? 24 : 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: current == index
-                      ? AppColors.ctaStart
-                      : Colors.white.withValues(alpha: 0.20),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-          ],
+    return Row(
+      key: const ValueKey('onboarding-wordmark'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'VibeSync',
+          style: AppTypography.headlineMedium.copyWith(
+            color: AppColors.onBackgroundPrimary,
+            fontWeight: FontWeight.w800,
+          ),
         ),
-      ),
+        const SizedBox(width: 6),
+        Container(
+          width: 7,
+          height: 7,
+          margin: const EdgeInsets.only(top: 12),
+          decoration: const BoxDecoration(
+            color: AppColors.ctaStart,
+            shape: BoxShape.circle,
+          ),
+        ),
+      ],
     );
   }
 }

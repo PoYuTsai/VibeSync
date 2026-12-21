@@ -11,7 +11,9 @@
 //   - AI 隱私一行（AiPrivacyDisclosure.onboardingLine）＋「看完整說明」，打開跟
 //     設定頁「AI 與你的隱私」同一段文字的 sheet（含廠商行與登入前事件）。
 // 這一頁取代原本獨立的隱私頁（R1-4／F5-A7 的 App Review 揭露），設定頁的常駐入口不動。
-// 「繼續」按鈕在 OnboardingScreen 的底部，不在本頁。
+// 2026-12 v2.1（分鏡 06）：拿掉免費／付費方案那一整句翻牌說明，副標只剩一句「點圖鑑裡的
+// 角色卡，就能開始練習。」；額度與目標兩列改成完整句。頂列「練習室」與底部按鈕（未登入
+// 「前往登入」、已登入「繼續」）在 OnboardingScreen，不在本頁。
 import 'package:flutter/material.dart';
 
 import '../../../../core/constants/ai_privacy_disclosure.dart';
@@ -44,18 +46,19 @@ class OnboardingFinishPage extends StatelessWidget {
 
   /// 免費額度一列：數字只吃 AppConstants（付費頁比較表同一組常數）。
   static const freeQuotaLabel = '免費額度';
-  static const freeQuotaLine = '每月 ${AppConstants.freeMonthlyLimit} 則、'
-      '每天最多 ${AppConstants.freeDailyLimit} 則';
+  static const freeQuotaLine = '每月 ${AppConstants.freeMonthlyLimit} 則，'
+      '每天最多 ${AppConstants.freeDailyLimit} 則。';
 
   /// 有選目標才出現：目標只有教練 1:1 會讀（關於我 PR-5），不寫成「建議都會更像你」。
-  static const goalsLabel = '你選的目標';
-  static const goalsLine = '存進「關於我」，教練 1:1 回答時會參考';
+  static const goalsLabel = '你的目標';
+  static const goalsLine = '教練 1:1 會參考，可在「關於我」修改。';
 
   static const privacyLinkLabel = '看完整說明';
 
   /// 登入後先做什麼：標題一句，小字補實際會看到的畫面。標題壓在 12 字內，375 寬的
   /// iPhone 也排得進一行，不會第二行只剩一個字。2026-11-23 起三條路徑登入後都先去
-  /// 練習室（OnboardingScreen.routeForIntent），說法一樣。
+  /// 練習室（OnboardingScreen.routeForIntent），說法一樣。v2.1：小字只講點卡開始練習，
+  /// 不再講翻牌怎麼送（那段說明留在圖鑑頁）。
   static ({String title, String? detail}) nextStepCopy(
     OnboardingIntent? intent,
   ) =>
@@ -72,9 +75,7 @@ class OnboardingFinishPage extends StatelessWidget {
 
   static const practiceCopy = (
     title: '登入後，先抽一位練習夥伴',
-    // 登入前不知道方案：送的那一次只給免費帳號，付費方案用每天的免費翻牌
-    // （Bruce 2026-10-30 真機、Eric 選 A）。
-    detail: '免費帳號第一次進練習室會先送一次翻牌；付費方案用每天的免費翻牌。',
+    detail: '點圖鑑裡的角色卡，就能開始練習。',
   );
 
   /// 這條路徑登入後去練習室（主視覺放百位女孩拼貼）。
