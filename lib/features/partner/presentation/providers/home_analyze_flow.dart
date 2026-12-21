@@ -8,9 +8,14 @@
 //   PartnerWriteController.create 走 upsertIfAbsent，不會重複建卡。
 // - 完成後的堆疊是 首頁 → 她的對象頁 → 分析頁（Eric 2026-12-21 選「先回她的
 //   對象頁」），新舊對象都一樣。
+// - 草稿記下開始它的帳號（[HomeAnalyzeDraft.ownerUserId]）。選既有對象、每一步
+//   寫入前、每一次等待回來之後都核對現在登入的還是他；換了帳號或登出就默默停下：
+//   不寫、不換頁、不提示（同 #246 的作法，只比帳號）。建對話的那一步交給儲存庫
+//   在寫入當下核對（`expectedOwnerUserId`），卡也要是他的才掛上去。
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/services/supabase_service.dart';
 import '../../../../shared/services/screenshot_batch_picker.dart';
 import '../../../conversation/data/providers/conversation_providers.dart';
 import '../../../conversation/domain/entities/session_context.dart';
@@ -18,6 +23,7 @@ import '../../data/providers/partner_write_controller.dart';
 import '../../data/services/partner_id_factory.dart';
 import '../../domain/entities/partner.dart';
 import '../../domain/services/partner_memory_tag_catalog.dart';
+import 'partner_providers.dart';
 
 /// 「選聊天截圖」用的相簿入口；測試換成替身（取消、不合格、成功）。
 final homeScreenshotPickerProvider = Provider<ScreenshotBatchPicker>(
@@ -33,12 +39,15 @@ class HomeAnalyzeDraft {
     this.duration = AcquaintanceDuration.justMet,
     this.goal = UserGoal.dateInvite,
     Set<String>? memoryTags,
+    this.ownerUserId,
   })  : memoryTags = memoryTags ?? <String>{},
         forExistingPartner = false;
 
-  /// 選了既有對象：直接沿用那張卡，不再建卡、也不改卡上的設定。
+  /// 選了既有對象：直接沿用那張卡，不再建卡、也不改卡上的設定。草稿的帳號就是
+  /// 那張卡的主人。
   HomeAnalyzeDraft.existing(Partner partner)
-      : name = partner.name,
+      : ownerUserId = homeAnalyzeOwnerId(partner.ownerUserId),
+        name = partner.name,
         meetingContext =
             partner.defaultMeetingContext ?? MeetingContext.datingApp,
         duration =
@@ -59,6 +68,10 @@ class HomeAnalyzeDraft {
   Set<String> memoryTags;
 
   final bool forExistingPartner;
+
+  /// 開始這份草稿的帳號。開面板時登入狀態還在載入就先是 null，第一次知道是誰
+  /// 時記下來（[claimHomeDraftOwner]），之後不再改。
+  String? ownerUserId;
 
   /// 一產生就記住；失敗重試沿用同一個 ID。
   String? partnerId;
@@ -86,19 +99,93 @@ class HomeAnalyzeNotSignedIn implements Exception {
   const HomeAnalyzeNotSignedIn();
 }
 
+/// 草稿開始之後換了帳號或登出：這一次默默停下，不寫、不換頁、不提示。
+class HomeAnalyzeOwnerChanged implements Exception {
+  const HomeAnalyzeOwnerChanged();
+}
+
+/// 帳號 ID 正規化：去掉前後空白，空字串當作沒有。
+String? homeAnalyzeOwnerId(String? raw) {
+  final trimmed = raw?.trim();
+  return trimmed == null || trimmed.isEmpty ? null : trimmed;
+}
+
+/// 現在登入的是誰（登入狀態 [authConversationScopeProvider] 的值）。
+///
+/// 換帳號的過渡期，Supabase 的目前使用者已經換人、登入狀態還沒跟上；兩邊不一致
+/// 時當作不知道是誰，這段期間什麼都不寫。
+String? homeAnalyzeCurrentOwner(AsyncValue<String?> scope) {
+  final scoped = homeAnalyzeOwnerId(scope.valueOrNull);
+  if (scoped == null) return null;
+  final live = homeAnalyzeOwnerId(SupabaseService.currentUser?.id);
+  if (live != null && live != scoped) return null;
+  return scoped;
+}
+
+/// [homeAnalyzeCurrentOwner] 的 WidgetRef 版。元件已卸載、ref 不能用時當作不知道。
+String? homeAnalyzeSignedInOwner(WidgetRef ref) {
+  try {
+    return homeAnalyzeCurrentOwner(ref.read(authConversationScopeProvider));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 草稿的帳號就是 [currentOwner]（兩邊都要知道是誰）。
+bool homeDraftOwnedBy(HomeAnalyzeDraft draft, String? currentOwner) =>
+    draft.ownerUserId != null && draft.ownerUserId == currentOwner;
+
+/// 現在登入的還是開始這份草稿的帳號。
+bool homeDraftStillOwned(WidgetRef ref, HomeAnalyzeDraft draft) =>
+    homeDraftOwnedBy(draft, homeAnalyzeSignedInOwner(ref));
+
+/// 送出前確認草稿的帳號：還沒記就記下現在登入的人。
+///
+/// 回傳 false＝這次不往下做：還不知道是誰時丟 [HomeAnalyzeNotSignedIn]
+/// （由呼叫端提示「請先登入」），換了帳號或登出則默默回 false。
+bool claimHomeDraftOwner(WidgetRef ref, HomeAnalyzeDraft draft) {
+  final current = homeAnalyzeSignedInOwner(ref);
+  final owner = draft.ownerUserId ??= current;
+  if (owner == null) throw const HomeAnalyzeNotSignedIn();
+  return owner == current;
+}
+
+/// 建對話前最後一次核對，呼叫端緊接著寫入、中間不 await：現在登入的還是草稿的
+/// 帳號，而且這張卡是他的。不是就丟 [HomeAnalyzeOwnerChanged]。
+void ensureHomeDraftAttachable(
+  WidgetRef ref,
+  HomeAnalyzeDraft draft,
+  String partnerId,
+) {
+  if (!homeDraftStillOwned(ref, draft)) throw const HomeAnalyzeOwnerChanged();
+  final Partner? partner;
+  try {
+    partner = ref.read(partnerRepositoryProvider).getById(partnerId);
+  } catch (_) {
+    throw const HomeAnalyzeOwnerChanged();
+  }
+  if (partner == null) {
+    // 卡不在本機（寫入回報成功卻沒落地）：當一般失敗，下次重試再寫一次卡。
+    if (!draft.forExistingPartner) draft.partnerSaved = false;
+    throw StateError('partner $partnerId is missing');
+  }
+  if (homeAnalyzeOwnerId(partner.ownerUserId) != draft.ownerUserId) {
+    throw const HomeAnalyzeOwnerChanged();
+  }
+}
+
 /// 確保草稿對應的對象卡已在本機，回傳對象 ID。
 ///
 /// 既有對象直接回傳。新對象第一次呼叫時產生 ID、立刻記在草稿上，再呼叫既有的
 /// [PartnerWriteController.create]；失敗時 ID 留著，下次重試寫同一張卡。
+/// 卡的主人是草稿的帳號；寫之前（同一個同步段落）先核對現在登入的還是他。
 Future<String> ensureDraftPartner(WidgetRef ref, HomeAnalyzeDraft draft) async {
+  final ownerUserId = draft.ownerUserId;
+  if (ownerUserId == null) throw const HomeAnalyzeNotSignedIn();
+  if (!homeDraftStillOwned(ref, draft)) throw const HomeAnalyzeOwnerChanged();
   final existingId = draft.partnerId;
   if (existingId != null && draft.partnerSaved) return existingId;
 
-  final ownerUserId =
-      ref.read(authConversationScopeProvider).valueOrNull?.trim();
-  if (ownerUserId == null || ownerUserId.isEmpty) {
-    throw const HomeAnalyzeNotSignedIn();
-  }
   final partnerId = draft.partnerId ??= PartnerIdFactory.generate();
   final now = DateTime.now();
   final note = PartnerMemoryTagCatalog.serialize(draft.memoryTags);

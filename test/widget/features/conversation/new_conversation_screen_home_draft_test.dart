@@ -3,12 +3,15 @@
 // - 按「建立對話」才建卡，用草稿上的暱稱與情境；片段蓋章沿用卡上預設。
 // - 建好後這頁換成她的對象頁、再疊分析頁：返回先回對象頁，再回首頁。
 // - 按返回什麼都不建。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:vibesync/features/conversation/data/providers/conversation_providers.dart';
 import 'package:vibesync/features/conversation/data/providers/conversation_write_controller.dart';
+import 'package:vibesync/features/conversation/data/repositories/conversation_repository.dart';
 import 'package:vibesync/features/conversation/domain/entities/conversation.dart';
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 import 'package:vibesync/features/conversation/domain/entities/session_context.dart';
@@ -19,16 +22,23 @@ import 'package:vibesync/features/partner/presentation/providers/home_analyze_fl
 import 'package:vibesync/features/partner/presentation/providers/partner_providers.dart';
 import 'package:vibesync/shared/widgets/brand/brand_kit.dart';
 
+import '../../../helpers/switchable_auth_scope.dart';
+
 /// 記憶體版對象庫：真的 PartnerWriteController.create 寫進來。
 class _MemoryPartnerRepo implements PartnerRepository {
   final partners = <String, Partner>{};
   int writes = 0;
+
+  /// 給了就在寫進去之後停在這裡等（測寫入期間換帳號）。
+  Completer<void>? hold;
 
   @override
   Future<bool> upsertIfAbsent(Partner partner) async {
     writes++;
     if (partners.containsKey(partner.id)) return false;
     partners[partner.id] = partner;
+    final pending = hold;
+    if (pending != null) await pending.future;
     return true;
   }
 
@@ -43,12 +53,20 @@ class _ConversationWriter extends ConversationWriteController {
   final createdFor = <String?>[];
   Conversation? saved;
 
+  /// 寫入當下登入的帳號（正式版儲存庫讀 Supabase）；由 [_pump] 接上。
+  String? Function() currentOwner = () => null;
+
   @override
   Future<Conversation> create({
     required String name,
     required List<Message> messages,
     String? partnerId,
+    String? expectedOwnerUserId,
   }) async {
+    // 同正式版儲存庫：寫入當下核對帳號，不對就什麼都不寫。
+    if (expectedOwnerUserId != null && expectedOwnerUserId != currentOwner()) {
+      throw const ConversationOwnerChangedException();
+    }
     createdFor.add(partnerId);
     return Conversation(
       id: 'c${createdFor.length}',
@@ -85,7 +103,10 @@ Future<GoRouter> _pump(
   required _MemoryPartnerRepo repo,
   required _ConversationWriter writer,
   String? uid = 'u1',
+  SwitchableAuthScope? auth,
 }) async {
+  final scope = auth ?? SwitchableAuthScope(uid);
+  writer.currentOwner = () => scope.current;
   await t.binding.setSurfaceSize(const Size(400, 1200));
   addTearDown(() => t.binding.setSurfaceSize(null));
   final router = GoRouter(
@@ -123,7 +144,7 @@ Future<GoRouter> _pump(
   await t.pumpWidget(
     ProviderScope(
       overrides: [
-        authConversationScopeProvider.overrideWith((_) => Stream.value(uid)),
+        scope.override,
         partnerRepositoryProvider.overrideWithValue(repo),
         conversationWriteControllerProvider.overrideWith(() => writer),
       ],
@@ -219,7 +240,14 @@ void main() {
     final draft = _draft()
       ..partnerId = 'p-existing'
       ..partnerSaved = true;
-    final repo = _MemoryPartnerRepo();
+    final repo = _MemoryPartnerRepo()
+      ..partners['p-existing'] = Partner(
+        id: 'p-existing',
+        name: '小晴',
+        createdAt: DateTime(2026, 12, 1),
+        updatedAt: DateTime(2026, 12, 1),
+        ownerUserId: 'u1',
+      );
     final writer = _ConversationWriter();
     await _pump(t, draft: draft, repo: repo, writer: writer);
 
@@ -259,5 +287,77 @@ void main() {
     expect(find.text('請先登入再建立對象'), findsOneWidget);
     expect(repo.partners, isEmpty);
     expect(writer.createdFor, isEmpty);
+  });
+
+  // 主審第 1 輪 P1-1：草稿只寫給開始它的帳號；換了帳號就默默離開這頁：不寫、
+  // 不提示（同 #246）。
+  group('換帳號就默默停下', () {
+    void expectLeftSilently(WidgetTester t) {
+      expect(find.text('home-screen'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.textContaining('partner-'), findsNothing);
+      expect(find.textContaining('conversation-'), findsNothing);
+    }
+
+    testWidgets('草稿開始之後換了帳號：按建立對話不建卡、不建對話', (t) async {
+      final auth = SwitchableAuthScope('u1');
+      final draft = _draft()..ownerUserId = 'u1';
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter();
+      await _pump(t, draft: draft, repo: repo, writer: writer, auth: auth);
+      await _addOneMessage(t);
+
+      auth.switchTo('u2');
+      await _settle(t);
+      await _tapCreate(t);
+
+      expect(repo.partners, isEmpty, reason: '甲的草稿不能建卡給乙');
+      expect(writer.createdFor, isEmpty);
+      expect(draft.completed, isFalse);
+      expectLeftSilently(t);
+    });
+
+    testWidgets('建卡之後、建對話之前換帳號：卡留在甲，不建對話', (t) async {
+      final auth = SwitchableAuthScope('u1');
+      final draft = _draft()..ownerUserId = 'u1';
+      final repo = _MemoryPartnerRepo()..hold = Completer<void>();
+      final writer = _ConversationWriter();
+      await _pump(t, draft: draft, repo: repo, writer: writer, auth: auth);
+      await _addOneMessage(t);
+
+      final cta = find.byType(BrandPrimaryButton);
+      await t.ensureVisible(cta);
+      await _settle(t);
+      await t.tap(cta);
+      await t.pump();
+      expect(repo.partners, hasLength(1));
+
+      auth.switchTo('u2');
+      await t.pump();
+      repo.hold!.complete();
+      await _settle(t);
+
+      expect(repo.partners.values.single.ownerUserId, 'u1');
+      expect(writer.createdFor, isEmpty, reason: '卡與對話不能分屬兩個帳號');
+      expectLeftSilently(t);
+    });
+
+    testWidgets('寫對話的當下才換人（登入狀態還沒跟上）：儲存庫擋下', (t) async {
+      final auth = SwitchableAuthScope('u1');
+      final draft = _draft()..ownerUserId = 'u1';
+      final repo = _MemoryPartnerRepo();
+      final writer = _ConversationWriter();
+      await _pump(t, draft: draft, repo: repo, writer: writer, auth: auth);
+      await _addOneMessage(t);
+
+      // 只有儲存庫讀到的帳號換了，登入狀態串流還是甲。
+      auth.current = 'u2';
+      await _tapCreate(t);
+
+      expect(repo.partners.values.single.ownerUserId, 'u1');
+      expect(writer.createdFor, isEmpty);
+      expect(writer.saved, isNull);
+      expectLeftSilently(t);
+    });
   });
 }

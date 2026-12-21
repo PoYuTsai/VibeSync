@@ -45,6 +45,7 @@ class _FakeConversationRepository extends ConversationRepository {
     required String name,
     required List<Message> messages,
     String? partnerId,
+    String? expectedOwnerUserId,
   }) async {
     final c = Conversation(
       id: 'fake-${++_idCounter}',

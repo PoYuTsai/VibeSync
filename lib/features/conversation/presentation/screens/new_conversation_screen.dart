@@ -17,6 +17,7 @@ import '../../../partner/presentation/providers/home_analyze_flow.dart';
 import '../../../partner/presentation/providers/partner_providers.dart';
 import '../../data/providers/conversation_providers.dart';
 import '../../data/providers/conversation_write_controller.dart';
+import '../../data/repositories/conversation_repository.dart';
 import '../../domain/entities/session_context.dart';
 
 /// 手動輸入頁的版面契約。
@@ -73,6 +74,8 @@ class NewConversationScreen extends ConsumerStatefulWidget {
   /// 首頁「分析聊天 → 手動輸入」帶來的草稿（首頁 v1.1）。暱稱與情境已在
   /// 面板填好，這頁不再問；按「建立對話」才建卡（沿用草稿上的對象 ID），完成後
   /// 落在 首頁 → 她的對象頁 → 分析頁。按返回不建任何東西，草稿留給面板。
+  /// 草稿只寫給開始它的帳號：送出前、每一次等待回來之後都核對，換了帳號或登出
+  /// 就默默離開這頁（不寫、不提示）。
   final HomeAnalyzeDraft? homeDraft;
 
   const NewConversationScreen({
@@ -96,6 +99,9 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
   bool _isLoading = false;
   bool _showAnalysisSettings = false;
+
+  /// 首頁草稿換了帳號，已經決定默默離開這頁。
+  bool _leavingSilently = false;
 
   MeetingContext _meetingContext = MeetingContext.datingApp;
   AcquaintanceDuration _duration = AcquaintanceDuration.justMet;
@@ -189,8 +195,25 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
     }
   }
 
+  /// 首頁草稿換了帳號或登出：不寫、不提示，直接離開這頁（還在最上層才關）。
+  void _leaveSilently() {
+    if (_leavingSilently || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive || !route.isCurrent) return;
+    _leavingSilently = true;
+    Navigator.of(context).pop();
+  }
+
+  /// 首頁草稿等待回來之後：這頁還在、登入的還是草稿的帳號；換了就默默離開。
+  bool _homeDraftStillOwned(HomeAnalyzeDraft draft) {
+    if (!mounted || _leavingSilently) return false;
+    if (homeDraftStillOwned(ref, draft)) return true;
+    _leaveSilently();
+    return false;
+  }
+
   Future<void> _createConversation() async {
-    if (_isLoading) return;
+    if (_isLoading || _leavingSilently) return;
     // When entered from PartnerDetail (partnerId != null), the Partner
     // already owns the relationship identity — the「對話對象」name field
     // is hidden in the UI. Default to a calm placeholder name so the
@@ -227,24 +250,48 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       return;
     }
 
+    final homeDraft = widget.homeDraft;
+    if (homeDraft != null) {
+      // 首頁草稿只寫給開始它的帳號（還沒記就記下現在登入的人）。
+      try {
+        if (!claimHomeDraftOwner(ref, homeDraft)) {
+          _leaveSilently();
+          return;
+        }
+      } on HomeAnalyzeNotSignedIn {
+        showBrandFeedbackSnackBar(
+          context,
+          title: '請先登入再建立對象',
+          icon: Icons.info_outline_rounded,
+        );
+        return;
+      }
+    }
+
     final repository = ref.read(conversationRepositoryProvider);
     final messages = repository.createMessagesFromList(_messages);
 
     setState(() => _isLoading = true);
 
-    final homeDraft = widget.homeDraft;
     try {
       // 首頁草稿：確認文字後才建卡；ID 記在草稿上，失敗重試寫同一張。
       final partnerId = homeDraft != null
           ? await ensureDraftPartner(ref, homeDraft)
           : widget.partnerId;
       if (!mounted) return;
+      if (homeDraft != null) {
+        if (!_homeDraftStillOwned(homeDraft)) return;
+        // 核對到寫入之間不 await：登入的還是他、這張卡也是他的。
+        ensureHomeDraftAttachable(ref, homeDraft, partnerId!);
+      }
       final controller = ref.read(conversationWriteControllerProvider.notifier);
       final conversation = await controller.create(
         name: name,
         messages: messages,
         partnerId: partnerId,
+        expectedOwnerUserId: homeDraft?.ownerUserId,
       );
+      if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
 
       // Spec 1: userStyle / userInterests removed from manual input UI.
       // Schema fields kept for backward compatibility with existing Hive
@@ -278,6 +325,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       await controller.save(conversation);
 
       if (!mounted) return;
+      if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
 
       if (homeDraft != null && partnerId != null) {
         // 首頁進來的：這頁換成她的對象頁，再把分析頁疊上去（同一幀），
@@ -297,6 +345,10 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       // came from) in the stack. go() would reset the entire stack and
       // strand back-navigation on home. (Bruce TF feedback 2026-04-28).
       context.pushReplacement('/conversation/${conversation.id}');
+    } on HomeAnalyzeOwnerChanged {
+      _leaveSilently();
+    } on ConversationOwnerChangedException {
+      _leaveSilently();
     } on HomeAnalyzeNotSignedIn {
       if (!mounted) return;
       showBrandFeedbackSnackBar(
@@ -306,6 +358,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       );
     } catch (_) {
       if (!mounted) return;
+      if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
       showBrandFeedbackSnackBar(
         context,
         title: '建立對話失敗，請再試一次',

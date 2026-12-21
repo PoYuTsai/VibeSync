@@ -14,12 +14,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:vibesync/features/conversation/data/providers/conversation_write_controller.dart';
+import 'package:vibesync/features/conversation/data/repositories/conversation_repository.dart';
 import 'package:vibesync/features/conversation/domain/entities/conversation.dart';
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 import 'package:vibesync/features/conversation/domain/entities/session_context.dart';
 import 'package:vibesync/features/partner/data/providers/partner_write_controller.dart';
+import 'package:vibesync/features/partner/data/repositories/partner_repository.dart';
 import 'package:vibesync/features/partner/domain/entities/partner.dart';
 import 'package:vibesync/features/partner/presentation/providers/home_analyze_flow.dart';
+import 'package:vibesync/features/partner/presentation/providers/partner_providers.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_action_button.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_analyze_entry.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_hero_card.dart';
@@ -27,6 +30,7 @@ import 'package:vibesync/shared/services/screenshot_batch_picker.dart';
 import 'package:vibesync/shared/widgets/image_picker_widget.dart';
 
 import '../../../helpers/home_shell_harness.dart';
+import '../../../helpers/switchable_auth_scope.dart';
 
 class _FakePicker {
   _FakePicker([List<ScreenshotBatchPickResult>? results])
@@ -57,9 +61,38 @@ ScreenshotBatchPicked _picked({int count = 1}) => ScreenshotBatchPicked(
       ),
     );
 
+/// 記憶體版對象庫：建對話前核對「這張卡是他的」會讀這裡。
+class _MemoryPartnerRepo implements PartnerRepository {
+  final partners = <String, Partner>{};
+
+  @override
+  Future<bool> upsertIfAbsent(Partner partner) async {
+    if (partners.containsKey(partner.id)) return false;
+    partners[partner.id] = partner;
+    return true;
+  }
+
+  @override
+  Partner? getById(String id) => partners[id];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _FakePartnerWriter extends PartnerWriteController {
+  _FakePartnerWriter(this.repo);
+
+  final _MemoryPartnerRepo repo;
   final created = <Partner>[];
+
+  /// 寫入前就失敗的次數。
   int failuresLeft = 0;
+
+  /// 卡寫進去了、卻回報失敗的次數。
+  int failuresAfterWriteLeft = 0;
+
+  /// 給了就在寫進去之後停在這裡等（測寫入期間換帳號、關面板）。
+  Completer<void>? hold;
 
   @override
   Future<void> create(Partner partner) async {
@@ -68,20 +101,42 @@ class _FakePartnerWriter extends PartnerWriteController {
       failuresLeft--;
       throw StateError('寫入失敗');
     }
+    await repo.upsertIfAbsent(partner);
+    final pending = hold;
+    if (pending != null) await pending.future;
+    if (failuresAfterWriteLeft > 0) {
+      failuresAfterWriteLeft--;
+      throw StateError('回報失敗');
+    }
   }
 }
 
 class _FakeConversationWriter extends ConversationWriteController {
+  _FakeConversationWriter(this.auth);
+
+  final SwitchableAuthScope auth;
   final createdFor = <String?>[];
+  final expectedOwners = <String?>[];
   int failuresLeft = 0;
+
+  /// 給了就在寫進去之後停在這裡等。
+  Completer<void>? hold;
 
   @override
   Future<Conversation> create({
     required String name,
     required List<Message> messages,
     String? partnerId,
+    String? expectedOwnerUserId,
   }) async {
+    // 同正式版儲存庫：寫入當下核對帳號，不對就什麼都不寫。
+    if (expectedOwnerUserId != null && expectedOwnerUserId != auth.current) {
+      throw const ConversationOwnerChangedException();
+    }
     createdFor.add(partnerId);
+    expectedOwners.add(expectedOwnerUserId);
+    final pending = hold;
+    if (pending != null) await pending.future;
     if (failuresLeft > 0) {
       failuresLeft--;
       throw StateError('寫入失敗');
@@ -92,15 +147,23 @@ class _FakeConversationWriter extends ConversationWriteController {
       messages: messages,
       createdAt: DateTime(2026, 12, 1),
       updatedAt: DateTime(2026, 12, 1),
+      ownerUserId: auth.current,
       partnerId: partnerId,
     );
   }
 }
 
 class _Fakes {
+  _Fakes({String? uid = 'u-home'}) : auth = SwitchableAuthScope(uid) {
+    partners = _FakePartnerWriter(partnerRepo);
+    conversations = _FakeConversationWriter(auth);
+  }
+
+  final SwitchableAuthScope auth;
   final picker = _FakePicker();
-  final partners = _FakePartnerWriter();
-  final conversations = _FakeConversationWriter();
+  final partnerRepo = _MemoryPartnerRepo();
+  late final _FakePartnerWriter partners;
+  late final _FakeConversationWriter conversations;
 }
 
 Future<GoRouter> _pump(
@@ -108,21 +171,26 @@ Future<GoRouter> _pump(
   _Fakes fakes, {
   List<Partner> partners = const [],
   _FakePicker? picker,
-  String? uid = 'u-home',
-}) =>
-    pumpHomeShell(
-      tester,
-      partners: partners,
-      uid: uid,
-      extraOverrides: [
-        homeScreenshotPickerProvider.overrideWithValue(
-          (picker ?? fakes.picker).call,
-        ),
-        partnerWriteControllerProvider.overrideWith(() => fakes.partners),
-        conversationWriteControllerProvider
-            .overrideWith(() => fakes.conversations),
-      ],
-    );
+}) {
+  for (final partner in partners) {
+    fakes.partnerRepo.partners[partner.id] = partner;
+  }
+  return pumpHomeShell(
+    tester,
+    partners: partners,
+    uid: fakes.auth.current,
+    extraOverrides: [
+      fakes.auth.override,
+      partnerRepositoryProvider.overrideWithValue(fakes.partnerRepo),
+      homeScreenshotPickerProvider.overrideWithValue(
+        (picker ?? fakes.picker).call,
+      ),
+      partnerWriteControllerProvider.overrideWith(() => fakes.partners),
+      conversationWriteControllerProvider
+          .overrideWith(() => fakes.conversations),
+    ],
+  );
+}
 
 Future<void> _openSheet(WidgetTester tester) async {
   await tester.pumpAndSettle();
@@ -374,8 +442,8 @@ void main() {
     });
 
     testWidgets('還沒登入：不建沒有主人的卡，面板內提示', (tester) async {
-      final fakes = _Fakes();
-      await _pump(tester, fakes, uid: null);
+      final fakes = _Fakes(uid: null);
+      await _pump(tester, fakes);
       await _openSheet(tester);
       await _typeName(tester, '小晴');
       await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
@@ -513,6 +581,157 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('manual-screen partner=p1'), findsOneWidget);
+      expect(fakes.partners.created, isEmpty);
+    });
+  });
+
+  // 主審第 1 輪 P1-1：草稿記下開面板的帳號；換了帳號或登出就默默停下：不寫、
+  // 不換頁、不提示（同 #246）。
+  group('換帳號就默默停下', () {
+    final partners = [homeTestPartner('p1', '小晴')];
+
+    void expectNothingVisible(WidgetTester tester) {
+      expect(find.text(_sheetTitle), findsNothing);
+      expect(find.byKey(HomeAnalyzeSheet.noticeKey), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.textContaining('conversation-'), findsNothing);
+      expect(find.textContaining('partner-'), findsNothing);
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
+    }
+
+    testWidgets('選了既有對象之後換帳號：面板默默收起', (tester) async {
+      final fakes = _Fakes();
+      await _pump(tester, fakes, partners: partners);
+      await _openSheet(tester);
+      await tester.tap(find.byKey(HomeAnalyzeSheet.partnerKey('p1')));
+      await tester.pumpAndSettle();
+
+      fakes.auth.switchTo('u-other');
+      await tester.pumpAndSettle();
+
+      expectNothingVisible(tester);
+      expect(fakes.picker.calls, 0);
+      expect(fakes.conversations.createdFor, isEmpty);
+    });
+
+    testWidgets('選了既有對象、相簿開著時換帳號：選完圖也不建對話', (tester) async {
+      final fakes = _Fakes();
+      final picker = _FakePicker()
+        ..hold = Completer<ScreenshotBatchPickResult>();
+      await _pump(tester, fakes, partners: partners, picker: picker);
+      await _openSheet(tester);
+      await tester.tap(find.byKey(HomeAnalyzeSheet.partnerKey('p1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+      expect(picker.calls, 1);
+
+      fakes.auth.switchTo('u-other');
+      await tester.pump();
+      picker.hold!.complete(_picked());
+      await tester.pumpAndSettle();
+
+      expect(
+        fakes.conversations.createdFor,
+        isEmpty,
+        reason: '乙的對話不能掛在甲的對象上',
+      );
+      expect(fakes.partners.created, isEmpty);
+      expectNothingVisible(tester);
+    });
+
+    testWidgets('新對象：填好暱稱、相簿開著時換帳號，不建卡也不建對話', (tester) async {
+      final fakes = _Fakes();
+      final picker = _FakePicker()
+        ..hold = Completer<ScreenshotBatchPickResult>();
+      await _pump(tester, fakes, picker: picker);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+
+      fakes.auth.switchTo('u-other');
+      await tester.pump();
+      picker.hold!.complete(_picked());
+      await tester.pumpAndSettle();
+
+      expect(fakes.partners.created, isEmpty, reason: '甲填的卡不能寫給乙');
+      expect(fakes.conversations.createdFor, isEmpty);
+      expectNothingVisible(tester);
+    });
+
+    testWidgets('建卡之後、建對話之前換帳號：卡留在甲，不建對話', (tester) async {
+      final fakes = _Fakes();
+      fakes.partners.hold = Completer<void>();
+      await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pump();
+      expect(fakes.partners.created, hasLength(1));
+
+      fakes.auth.switchTo('u-other');
+      await tester.pump();
+      fakes.partners.hold!.complete();
+      await tester.pumpAndSettle();
+
+      expect(fakes.partnerRepo.partners.values.single.ownerUserId, 'u-home');
+      expect(
+        fakes.conversations.createdFor,
+        isEmpty,
+        reason: '卡與對話不能分屬兩個帳號',
+      );
+      expectNothingVisible(tester);
+    });
+
+    testWidgets('寫對話的當下才換人（登入狀態還沒跟上）：儲存庫擋下，默默收面板', (tester) async {
+      final fakes = _Fakes();
+      await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      // 只有儲存庫讀到的帳號換了，登入狀態串流還是甲。
+      fakes.auth.current = 'u-other';
+      await tester.tap(find.byKey(HomeAnalyzeSheet.screenshotKey));
+      await tester.pumpAndSettle();
+
+      expect(fakes.partners.created.single.ownerUserId, 'u-home');
+      expect(fakes.conversations.createdFor, isEmpty);
+      expectNothingVisible(tester);
+    });
+
+    testWidgets('面板開著時登出：默默收起；同一個帳號再送一次不影響', (tester) async {
+      final fakes = _Fakes();
+      await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+
+      // 換 token 之類：還是同一個帳號。
+      fakes.auth.switchTo('u-home');
+      await tester.pumpAndSettle();
+      expect(find.text(_sheetTitle), findsOneWidget);
+      expect(_nameText(tester), '小晴');
+
+      fakes.auth.switchTo(null);
+      await tester.pumpAndSettle();
+      expectNothingVisible(tester);
+      expect(fakes.partners.created, isEmpty);
+    });
+
+    testWidgets('手動輸入頁期間換帳號：返回時不把甲的草稿放回面板', (tester) async {
+      final fakes = _Fakes();
+      final router = await _pump(tester, fakes);
+      await _openSheet(tester);
+      await _typeName(tester, '小晴');
+      await tester.tap(find.byKey(HomeAnalyzeSheet.manualKey));
+      await tester.pumpAndSettle();
+      expect(find.text('manual-screen partner=null'), findsOneWidget);
+
+      fakes.auth.switchTo('u-other');
+      await tester.pump();
+      router.pop();
+      await tester.pumpAndSettle();
+
+      expectNothingVisible(tester);
       expect(fakes.partners.created, isEmpty);
     });
   });

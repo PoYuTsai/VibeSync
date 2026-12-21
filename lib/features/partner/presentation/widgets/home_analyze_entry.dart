@@ -11,6 +11,8 @@
 //   返回時，同一份草稿放回面板。
 // - 防連點：選圖／建立期間兩個按鈕都停用。失敗重試沿用草稿上的同一個對象 ID。
 // - 辨識、內容核對、同意與額度確認都在分析頁照舊進行；開面板、選圖不扣額度。
+// - 草稿記下開面板的帳號；面板開著時換了帳號或登出就默默關掉，送出前、每一次
+//   等待回來之後也核對（[homeDraftStillOwned]），換了就不寫、不換頁、不提示。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -26,6 +28,7 @@ import '../../../../shared/widgets/brand/brand_feedback_snack_bar.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../conversation/data/providers/conversation_providers.dart';
 import '../../../conversation/data/providers/conversation_write_controller.dart';
+import '../../../conversation/data/repositories/conversation_repository.dart';
 import '../../../conversation/domain/entities/session_context.dart';
 import '../../domain/entities/partner.dart';
 import '../../domain/services/partner_memory_tag_catalog.dart';
@@ -38,6 +41,19 @@ import 'partner_memory_chip_picker.dart';
 /// 從首頁（或起步任務面板）開「分析聊天」。
 Future<void> openHomeAnalyzeEntry(BuildContext context) async {
   final router = GoRouter.of(context);
+  final container = ProviderScope.containerOf(context, listen: false);
+  // 換了帳號或登出：默默停下，不開文字頁、也不把面板放回來。
+  bool stillOwned(HomeAnalyzeDraft draft) {
+    try {
+      return homeDraftOwnedBy(
+        draft,
+        homeAnalyzeCurrentOwner(container.read(authConversationScopeProvider)),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   HomeAnalyzeDraft? resume;
   while (true) {
     if (!context.mounted) return;
@@ -45,12 +61,12 @@ Future<void> openHomeAnalyzeEntry(BuildContext context) async {
       context: context,
       builder: (_) => HomeAnalyzeSheet(resumeDraft: resume),
     );
-    if (manual == null || !context.mounted) return;
+    if (manual == null || !context.mounted || !stillOwned(manual)) return;
     // 手動輸入：直接開文字頁，草稿跟著帶過去。完成時文字頁把自己換成她的對象頁
     // （go_router 不會完成被換掉那頁的 future，這段等待跟著被回收）；按返回就把
     // 同一份草稿放回面板。
     await router.push<void>(homeManualEntryLocation(manual), extra: manual);
-    if (manual.completed || !context.mounted) return;
+    if (manual.completed || !context.mounted || !stillOwned(manual)) return;
     await _waitUntilRouteOnTop(context);
     resume = manual;
   }
@@ -116,6 +132,9 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
   final FocusNode _nameFocus = FocusNode();
   late final bool _canChoosePartner;
   bool _busy = false;
+
+  /// 已經決定默默關面板（換了帳號）：之後什麼都不做。
+  bool _closing = false;
   String? _notice;
 
   HomeAnalyzeDraft get _draft => _existingDraft ?? _newDraft;
@@ -135,6 +154,9 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
       _newDraft = resume ?? HomeAnalyzeDraft();
       _step = resume == null && _canChoosePartner ? _Step.choose : _Step.form;
     }
+    // 開面板的帳號就是這份草稿的帳號；登入狀態還在載入時，第一次知道是誰再記。
+    _newDraft.ownerUserId ??=
+        _existingDraft?.ownerUserId ?? homeAnalyzeSignedInOwner(ref);
     _name = TextEditingController(text: _newDraft.name)
       ..addListener(_onNameChanged);
     // 開啟時聚焦暱稱（還是空的才叫鍵盤；放回面板時不擋住按鈕）。
@@ -185,6 +207,16 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
   }
 
   void _chooseExistingPartner(Partner partner) {
+    if (_busy || _closing) return;
+    // 名單是開面板那個帳號的：現在登入的還是他、這張卡也是他的才沿用。
+    final current = homeAnalyzeSignedInOwner(ref);
+    final owner = _newDraft.ownerUserId ??= current;
+    if (owner == null ||
+        owner != current ||
+        homeAnalyzeOwnerId(partner.ownerUserId) != owner) {
+      _closeSilently();
+      return;
+    }
     _existingDraft = HomeAnalyzeDraft.existing(partner);
     _goTo(_Step.form);
   }
@@ -194,11 +226,63 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
     _goTo(_Step.choose);
   }
 
+  /// 面板開著時登入狀態變了：還不知道是誰就記下來；換了帳號或登出就默默關面板。
+  void _onSignedInOwnerChanged() {
+    if (_closing || !mounted) return;
+    final current = homeAnalyzeSignedInOwner(ref);
+    final owner = _newDraft.ownerUserId;
+    if (owner == null) {
+      _newDraft.ownerUserId = current;
+      return;
+    }
+    if (current != owner) _closeSilently();
+  }
+
+  /// 換了帳號：不寫、不換頁、不提示，直接收面板（同 #246）。
+  ///
+  /// 登入狀態可能在別的元件 build 期間更新，所以收面板排到下一個 microtask。
+  void _closeSilently() {
+    if (_closing || !mounted) return;
+    _closing = true;
+    _nameFocus.unfocus();
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route == null || !route.isActive) return;
+      final navigator = Navigator.of(context);
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+    });
+  }
+
+  /// 送出前：記下或核對草稿的帳號。還不知道是誰就提示登入；換了帳號就默默收面板。
+  bool _claimOwner(HomeAnalyzeDraft draft) {
+    try {
+      if (claimHomeDraftOwner(ref, draft)) return true;
+      _closeSilently();
+    } on HomeAnalyzeNotSignedIn {
+      setState(() => _notice = '請先登入再建立對象');
+    }
+    return false;
+  }
+
+  /// 等待回來之後：面板還在、登入的還是草稿的帳號。換了就默默收面板。
+  bool _stillOwnedAfterWait(HomeAnalyzeDraft draft) {
+    if (!mounted || _closing) return false;
+    if (homeDraftStillOwned(ref, draft)) return true;
+    _closeSilently();
+    return false;
+  }
+
   /// 選聊天截圖：選到能用的圖 → 建卡（只建一次）→ 建空片段 → 收面板 →
   /// 首頁 → 她的對象頁 → 分析頁（截圖已放進選圖確認區）。
   Future<void> _pickScreenshots() async {
-    if (!_canSubmit) return;
+    if (!_canSubmit || _closing) return;
     final draft = _draft;
+    if (!_claimOwner(draft)) return;
     final router = GoRouter.of(context);
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -211,7 +295,7 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
     var navigated = false;
     try {
       final result = await ref.read(homeScreenshotPickerProvider)();
-      if (!mounted) return;
+      if (!_stillOwnedAfterWait(draft)) return;
       switch (result) {
         case ScreenshotBatchCancelled():
           // 取消相簿：什麼都不建，草稿留著。
@@ -223,25 +307,44 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
           final String partnerId;
           try {
             partnerId = await ensureDraftPartner(ref, draft);
+          } on HomeAnalyzeOwnerChanged {
+            _closeSilently();
+            return;
           } on HomeAnalyzeNotSignedIn {
             failure = '請先登入再建立對象';
             return;
           } catch (_) {
+            if (!_stillOwnedAfterWait(draft)) return;
             failure = '建立對象失敗，請再試一次';
             return;
           }
-          if (!mounted) return;
+          if (!_stillOwnedAfterWait(draft)) return;
           final String conversationId;
           try {
+            // 核對到寫入之間不 await：登入的還是他、這張卡也是他的。儲存庫在
+            // 寫入當下再核對一次帳號（expectedOwnerUserId）。
+            ensureHomeDraftAttachable(ref, draft, partnerId);
             final conversation = await ref
                 .read(conversationWriteControllerProvider.notifier)
-                .create(name: '新對話', messages: [], partnerId: partnerId);
+                .create(
+                  name: '新對話',
+                  messages: [],
+                  partnerId: partnerId,
+                  expectedOwnerUserId: draft.ownerUserId,
+                );
             conversationId = conversation.id;
+          } on HomeAnalyzeOwnerChanged {
+            _closeSilently();
+            return;
+          } on ConversationOwnerChangedException {
+            _closeSilently();
+            return;
           } catch (_) {
+            if (!_stillOwnedAfterWait(draft)) return;
             failure = '建立對話失敗，請再試一次';
             return;
           }
-          if (!mounted) return;
+          if (!_stillOwnedAfterWait(draft)) return;
           draft.completed = true;
           navigated = true;
           // 先收面板，再開目的頁。收起動畫期間按鈕維持停用。
@@ -262,7 +365,7 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
           }
       }
     } finally {
-      if (mounted && !navigated) {
+      if (mounted && !navigated && !_closing) {
         setState(() {
           _busy = false;
           _notice = failure;
@@ -273,16 +376,21 @@ class _HomeAnalyzeSheetState extends ConsumerState<HomeAnalyzeSheet> {
 
   /// 手動輸入：收面板，由 [openHomeAnalyzeEntry] 帶著草稿開文字頁。
   void _openManualInput() {
-    if (!_canSubmit) return;
+    if (!_canSubmit || _closing) return;
+    final draft = _draft;
+    if (!_claimOwner(draft)) return;
     _nameFocus.unfocus();
-    Navigator.of(context).pop(_draft);
+    Navigator.of(context).pop(draft);
   }
 
   @override
   Widget build(BuildContext context) {
     // 面板開著就持有登入狀態（同 AddPartnerScreen）：建卡時讀得到 ownerUserId，
-    // 不會剛好碰上 provider 第一次建立的 loading。
-    ref.watch(authConversationScopeProvider);
+    // 不會剛好碰上 provider 第一次建立的 loading。換了帳號就默默收面板。
+    ref.listen<AsyncValue<String?>>(
+      authConversationScopeProvider,
+      (_, __) => _onSignedInOwnerChanged(),
+    );
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final (String title, VoidCallback? onBack, Widget body) = switch (_step) {
       _Step.choose => ('跟誰聊天？', null, _buildChooser()),
