@@ -1349,7 +1349,8 @@ class _SummaryRow extends StatelessWidget {
 }
 
 /// 結果頁唯一的複習卡：「再看第 N 題」（全對時「做得好，回顧一個線索」）、畫線的原句、
-/// 短解。換題時讀屏念新的內容。
+/// 短解。換題時讀屏念新的內容。短解一行排不下時照 v2.1 參考圖在句號後換行（一句一行）；
+/// 哪一句自己排不進一行就照常排滿才換。讀屏念整段原句。
 class _ReviewCard extends StatelessWidget {
   const _ReviewCard({
     super.key,
@@ -1406,13 +1407,25 @@ class _ReviewCard extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 8),
-              Text(
-                body,
-                key: const ValueKey('onboarding-quiz-review-body'),
-                style: AppTypography.bodyMedium.copyWith(
-                  color: AppColors.onBackgroundSecondary,
-                  height: 1.5,
-                ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final style = AppTypography.bodyMedium.copyWith(
+                    color: AppColors.onBackgroundSecondary,
+                    height: 1.5,
+                  );
+                  return Text(
+                    breakAfterWhenOverflowing(
+                      body,
+                      '。',
+                      style: DefaultTextStyle.of(context).style.merge(style),
+                      maxWidth: constraints.maxWidth,
+                      textScaler: MediaQuery.textScalerOf(context),
+                    ),
+                    key: const ValueKey('onboarding-quiz-review-body'),
+                    semanticsLabel: body,
+                    style: style,
+                  );
+                },
               ),
             ],
           ),

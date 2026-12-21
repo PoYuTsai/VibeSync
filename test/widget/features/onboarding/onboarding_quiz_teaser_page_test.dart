@@ -80,6 +80,10 @@ String _topTitleText(WidgetTester tester) =>
 String _textOf(WidgetTester tester, Finder finder) =>
     tester.widget<Text>(finder).data!;
 
+/// [_textOf] 拿掉換行：只比字，不比排版（複習卡的短解一行排不下時會在句號後換行）。
+String _plainTextOf(WidgetTester tester, Finder finder) =>
+    _textOf(tester, finder).replaceAll('\n', '');
+
 /// 對話板裡每一顆泡泡（照順序）的字與畫線的原句。板子上方的小標不算。
 List<({String text, List<String> marks})> _bubbles(WidgetTester tester) {
   final out = <({String text, List<String> marks})>[];
@@ -733,9 +737,17 @@ void main() {
           find.byKey(const ValueKey('onboarding-quiz-review')), findsOneWidget);
       expect(_textOf(tester, _reviewTitle), '再看第 2 題');
       expect(_textOf(tester, _reviewPhrase), '「就逛街吧哈哈」');
+      // 一行排不下：照 v2.1 參考圖在句號後換行，讀屏念整句。
       expect(
         _textOf(tester, _reviewBody),
-        '她有回答，但還沒多說細節。單看「哈哈」還猜不出她的興趣。',
+        '她有回答，但還沒多說細節。\n單看「哈哈」還猜不出她的興趣。',
+      );
+      // 複習卡是一整個讀屏區塊（標題、原句、短解合成一段）：裡面是沒被切開的整句。
+      expect(
+        find.semantics.byLabel(
+          RegExp(RegExp.escape('她有回答，但還沒多說細節。單看「哈哈」還猜不出她的興趣。')),
+        ),
+        findsOneWidget,
       );
 
       final third = find.byKey(
@@ -747,7 +759,10 @@ void main() {
 
       expect(_textOf(tester, _reviewTitle), '再看第 3 題');
       expect(_textOf(tester, _reviewPhrase), '「喔」「哈哈」「（已讀，沒有回）」');
-      expect(_textOf(tester, _reviewBody), '她回得很短，最後也沒有接邀約。先停在這裡。');
+      expect(
+        _plainTextOf(tester, _reviewBody),
+        '她回得很短，最後也沒有接邀約。先停在這裡。',
+      );
       expect(tester.getSemantics(third), isSemantics(isSelected: true));
       // 同一份作答：分數不變、不再送作答事件。
       expect(
@@ -766,6 +781,23 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('複習卡短解：畫面夠寬、整段排得下就不換行', (tester) async {
+      await pumpOnboardingApp(
+        tester,
+        catalog: _production,
+        size: const Size(900, 900),
+      );
+      await chooseIntent(tester, OnboardingIntent.analyze);
+
+      await answerOnboardingQuiz(tester, _production, wrongAt: {1});
+
+      expect(_textOf(tester, _reviewTitle), '再看第 2 題');
+      expect(
+        _textOf(tester, _reviewBody),
+        '她有回答，但還沒多說細節。單看「哈哈」還猜不出她的興趣。',
+      );
+    });
+
     testWidgets('全對：複習卡改成「做得好，回顧一個線索」，用第一題的原句與短解', (tester) async {
       await _pumpQuizPage(tester);
 
@@ -776,6 +808,7 @@ void main() {
           '5');
       expect(_textOf(tester, _reviewTitle), '做得好，回顧一個線索');
       expect(_textOf(tester, _reviewPhrase), '「還遇到海龜」「你自己有在潛嗎」');
+      // 第一句自己就排不進一行：照常排滿才換，不在句號後硬換行。
       expect(
         _textOf(tester, _reviewBody),
         '你只問她去哪，她還聊到海龜，又問你有沒有在潛水。先回答她，再接海龜。',
