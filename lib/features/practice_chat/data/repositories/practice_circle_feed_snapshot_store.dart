@@ -251,7 +251,8 @@ abstract class PracticeCircleFeedSnapshotStore {
   /// 有清除還沒確認清掉（上一次開 App 留下的標記，讀到或寫到時才算進來）。
   bool get clearPending => _confirmed < _requested;
 
-  /// [owner] 在 [now] 能用的那一份；沒有就回 null。有清除還沒確認、或正在擋寫入（帳號清理）時一律回 null。
+  /// [owner] 在 [now] 能用的那一份；沒有就回 null。有清除還沒確認、或正在擋（[hold]：帳號清理、要靜音卻不知道成功
+  /// 了沒有）時一律回 null。
   /// 手機上那一份不能給 [owner] 用（別的帳號的、過期、時鐘往回調、格式不對）時順手刪掉讀到的那一份：不屬於這個
   /// 帳號、也不會再用。這不算清除，不擋路上的讀取存新的一份；刪不掉就算了，下次讀照樣不給。
   PracticeCircleFeedSnapshot? read({
@@ -331,9 +332,10 @@ abstract class PracticeCircleFeedSnapshotStore {
     return _enqueue(_wipeAndConfirm);
   }
 
-  /// 擋住寫入（帳號清理用：`StorageService.clearPracticeRoomState`、刪帳號的 `StorageService.clearAll`；靜音逾時之後
-  /// 等那一次的結果，`PracticeCircleModerationNotifier.setMuted`）：呼叫回傳的函式放開。擋住與放開時 [generation] 都
-  /// 加一：擋住之前、擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個都放開。
+  /// 擋住讀寫（[read] 回 null、[write] 不存。帳號清理用：`StorageService.clearPracticeRoomState`、刪帳號的
+  /// `StorageService.clearAll`；要靜音卻不知道成功了沒有時，這次開 App 都擋、不放開，
+  /// `PracticeCircleModerationNotifier.setMuted`）：呼叫回傳的函式放開。擋住與放開時 [generation] 都加一：擋住之前、
+  /// 擋住期間送出的首頁讀取，回來都不寫。可以疊；放開要每一個都放開。
   void Function() hold() {
     _holds++;
     _generation++;

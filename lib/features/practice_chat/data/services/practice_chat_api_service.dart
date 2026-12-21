@@ -1659,8 +1659,9 @@ class PracticeChatApiService {
   /// - 200 `{muted, changed, capped}`：`capped: true` 是靜音的帳號滿了（200 個），沒有靜音。
   /// - 404 `target_not_found`：帳號看不到了（只有靜音帳號會這樣）。429：太快。400
   ///   `invalid_mode`（或 404 `practice_circle_reports_unavailable`）：server 沒開。
-  /// - 其他 4xx（400 `invalid_report_request`、401、403 等）：server 明確拒絕、還沒寫入（#239 主審第 1 輪開開關之前
-  ///   第 2 項）。其他（500、連線、回應壞掉）：不知道成功了沒有，server 可能已經記了。
+  /// - 400 `invalid_report_request`、`invalid_request_body`，401、403、413：server 明確拒絕、還沒寫入（#239 主審第 1
+  ///   輪開開關之前第 2 項；只認這幾種，[_isKnownMuteRejection]）。其他（其他 4xx 例如 408、499，500、連線、回應壞掉）：
+  ///   不知道成功了沒有，server 可能已經記了。
   Future<CircleMuteResult> setPracticeCircleMute({
     required CircleMuteTarget target,
     required bool muted,
@@ -1698,10 +1699,25 @@ class PracticeChatApiService {
     if (response.status == 404) {
       return const CircleMuteResult(CircleMuteStatus.notFound);
     }
-    if (response.status >= 400 && response.status < 500) {
+    if (_isKnownMuteRejection(response)) {
       return const CircleMuteResult(CircleMuteStatus.rejected);
     }
     return const CircleMuteResult(CircleMuteStatus.failed);
+  }
+
+  /// 靜音被明確拒絕、server 還沒寫入（#241 主審第 1 輪開開關之前要修：只認對得上的這幾種）。practice-chat 驗身分、
+  /// 年齡閘門、讀請求本文都在寫入之前（401 `unauthorized`、403 `AGE_GATE_*`、413 `request_body_too_large`、400
+  /// `invalid_request_body`），靜音的格式不對也是（400 `invalid_report_request`）；平台在進到 function 之前擋下的
+  /// 401、403、413 也還沒寫。其他 4xx（408、499、認不得的 400 等）確認不了還沒寫入，照不知道成功了沒有處理。
+  static bool _isKnownMuteRejection(PracticeInvokeResponse response) {
+    final data = response.data;
+    return switch (response.status) {
+      401 || 403 || 413 => true,
+      400 => data is Map &&
+          (data['error'] == 'invalid_report_request' ||
+              data['error'] == 'invalid_request_body'),
+      _ => false,
+    };
   }
 
   /// 「已靜音」清單（規格 8.5 末的 PR-7f 定案，`practice_circle_report` 的 `list_mutes`，App 在
