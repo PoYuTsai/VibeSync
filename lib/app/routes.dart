@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../core/services/supabase_service.dart';
 import '../core/theme/app_motion.dart';
+import '../shared/services/screenshot_batch_picker.dart';
 import '../features/age_gate/data/age_gate_repository.dart';
 import '../features/age_gate/domain/age_gate.dart';
 import '../features/age_gate/presentation/screens/age_gate_screen.dart';
@@ -212,6 +213,10 @@ final router = GoRouter(
       path: '/conversation/:id',
       builder: (context, state) => AnalysisScreen(
         conversationId: state.pathParameters['id']!,
+        // 首頁「分析聊天 → 選聊天截圖」先選好的那批（首頁 v1.1）。
+        initialScreenshots: state.extra is ScreenshotBatch
+            ? state.extra as ScreenshotBatch
+            : null,
       ),
     ),
     // literal '/partner/new' MUST come before '/partner/:partnerId' so
