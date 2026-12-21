@@ -5,7 +5,8 @@
 //     （A 案「LINE 熟悉感」）。第 2 頁測驗情境與第 4 頁示範卡共用。
 //   - OnboardingDemoVerdict：第 4 頁「她回我了」的示範判讀卡，一定標「示範」。
 //   - OnboardingPracticeCollage：舊版練習頁的百位女孩拼貼（第 1 頁選項卡的小圓章、
-//     第 4 頁「還沒有對象」的大圖）。
+//     第 4 頁「還沒有對象」的大圖）。首頁 v1.1 的「去練習室」也用同一個，元件已
+//     搬到 lib/shared/widgets/onboarding_practice_collage.dart，這裡轉出。
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -15,6 +16,8 @@ import '../../../analysis/domain/entities/guide_v3_result.dart';
 import '../../../analysis/presentation/sections/guide_v3_result_section.dart'
     show GuideV3LightChip, guideV3DecisionTitle;
 import '../../data/onboarding_demo.dart';
+
+export '../../../../shared/widgets/onboarding_practice_collage.dart';
 
 /// 對話板的一行：我（右邊）或她（左邊）。
 typedef OnboardingTranscriptLine = ({bool isMe, String text});
@@ -208,98 +211,5 @@ class OnboardingDemoVerdict extends StatelessWidget {
         ),
       ],
     );
-  }
-}
-
-/// 百位女孩拼貼（舊版練習頁 _PracticeGirlsCollageHero 的配方，夥伴稿 2026-08-18）：
-/// 圓形裁切的 [grid]×[grid] 女孩照、brandInk 壓暗、中間橘色手把。
-class OnboardingPracticeCollage extends StatelessWidget {
-  const OnboardingPracticeCollage({
-    super.key,
-    required this.size,
-    this.grid = 4,
-    this.dim = 0.70,
-    this.iconSize,
-    this.semanticLabel,
-  });
-
-  final double size;
-
-  /// 每邊幾張。
-  final int grid;
-
-  /// 壓暗的程度：照片退成質感底，讓橘色手把當主角。
-  final double dim;
-
-  /// 手把圖示大小；null＝拼貼直徑的 38%。
-  final double? iconSize;
-
-  /// null＝不進讀屏（第 1 頁選項卡的圓章，讀屏只念卡片的字）。
-  final String? semanticLabel;
-
-  static const pageSemanticLabel = '百位練習室女孩的頭像拼貼';
-
-  /// 練習室女孩照的張數（assets/images/practice_girls）。
-  static const _poolSize = 100;
-
-  /// 從整批照片等距取 [grid]×[grid] 張，橫跨各種風格；固定不隨機，每次看都一樣，
-  /// 也方便截圖比對。
-  static List<String> assetsFor(int grid) {
-    final count = grid * grid;
-    final step = _poolSize ~/ count;
-    return [
-      for (var i = 0; i < count; i++)
-        'assets/images/practice_girls/'
-            'practice_girl_${'${i * step + 1}'.padLeft(3, '0')}.jpg',
-    ];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final assets = assetsFor(grid);
-    // 3x 機種一格要幾 px；原圖直接解碼十幾張會白吃記憶體。
-    final tilePx = (size / grid * 3).ceil();
-    final collage = SizedBox(
-      width: size,
-      height: size,
-      child: ClipOval(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Column(
-              children: [
-                for (var row = 0; row < grid; row++)
-                  Expanded(
-                    child: Row(
-                      children: [
-                        for (var col = 0; col < grid; col++)
-                          Expanded(
-                            child: Image.asset(
-                              assets[row * grid + col],
-                              fit: BoxFit.cover,
-                              cacheWidth: tilePx,
-                              excludeFromSemantics: true,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-            ColoredBox(color: AppColors.brandInk.withValues(alpha: dim)),
-            Center(
-              child: Icon(
-                Icons.sports_esports_outlined,
-                size: iconSize ?? size * 0.38,
-                color: AppColors.ctaStart,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    final label = semanticLabel;
-    if (label == null) return ExcludeSemantics(child: collage);
-    return Semantics(image: true, label: label, child: collage);
   }
 }
