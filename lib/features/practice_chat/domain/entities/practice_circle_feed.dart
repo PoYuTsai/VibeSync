@@ -1242,11 +1242,12 @@ enum CircleMuteStatus {
   /// server 沒開回報與靜音（400 `invalid_mode`，或 404 `practice_circle_reports_unavailable`）。
   unavailable,
 
-  /// server 明確拒絕、沒有改：上面以外的 4xx（請求格式不對 400 `invalid_report_request`、沒登入 401、不准 403
-  /// 等）。server 在這些情況都還沒寫入，跟 [failed] 分開（#239 主審第 1 輪開開關之前第 2 項）。
+  /// server 明確拒絕、沒有改：只認寫入之前就擋下的這幾種（#241 主審第 1 輪開開關之前要修）：請求格式不對 400
+  /// `invalid_report_request`、讀不懂請求本文 400 `invalid_request_body`、沒登入 401、不准 403、太大 413。跟 [failed]
+  /// 分開（#239 主審第 1 輪開開關之前第 2 項）。
   rejected,
 
-  /// 不知道成功了沒有（500、連線、回應壞掉）：server 可能已經記了。
+  /// 不知道成功了沒有（500、連線、回應壞掉，以及上面以外的 4xx，例如 408、499、認不得的 400）：server 可能已經記了。
   failed,
 }
 

@@ -1028,7 +1028,7 @@ void main() {
     });
 
     test(
-        '靜音的回應：照 server 說的現況；滿了、太快、沒開、看不到、其他 4xx 明確拒絕（還沒寫入，#239 主審第 1 輪開開關之前第 2 項）、其他不知道成功了沒有，各歸各的',
+        '靜音的回應：照 server 說的現況；滿了、太快、沒開、看不到、寫入之前就擋下的 4xx 明確拒絕（還沒寫入，#239 主審第 1 輪開開關之前第 2 項；只認這幾種，#241 主審第 1 輪開開關之前要修）、其他不知道成功了沒有，各歸各的',
         () async {
       final cases = <(Object, CircleMuteStatus, bool)>[
         (
@@ -1069,11 +1069,41 @@ void main() {
         (_error(400, 'invalid_request_body'), CircleMuteStatus.rejected, false),
         (_error(401, 'unauthorized'), CircleMuteStatus.rejected, false),
         (_error(403, 'AGE_GATE_REQUIRED'), CircleMuteStatus.rejected, false),
+        (_error(403, 'AGE_GATE_BLOCKED'), CircleMuteStatus.rejected, false),
         (
           _error(413, 'request_body_too_large'),
           CircleMuteStatus.rejected,
           false,
         ),
+        // 平台在進到 function 之前擋下的（回應的形狀不是 practice-chat 的）：還沒寫入。
+        (
+          const PracticeInvokeResponse(
+            status: 401,
+            data: {'code': 401, 'message': 'Invalid JWT'},
+          ),
+          CircleMuteStatus.rejected,
+          false,
+        ),
+        (
+          const PracticeInvokeResponse(status: 413, data: 'Payload Too Large'),
+          CircleMuteStatus.rejected,
+          false,
+        ),
+        // 認不得的 4xx：確認不了還沒寫入，算不知道成功了沒有（#241 主審第 1 輪：注入 408 時不能留著快照）。
+        (_error(408, 'request_timeout'), CircleMuteStatus.failed, false),
+        (
+          const PracticeInvokeResponse(status: 499, data: null),
+          CircleMuteStatus.failed,
+          false,
+        ),
+        (_error(400, 'invalid_payload'), CircleMuteStatus.failed, false),
+        (
+          const PracticeInvokeResponse(status: 400, data: 'Bad Request'),
+          CircleMuteStatus.failed,
+          false,
+        ),
+        (_error(409, 'conflict'), CircleMuteStatus.failed, false),
+        (_error(422, 'unprocessable'), CircleMuteStatus.failed, false),
         (_error(500, 'practice_circle_failed'), CircleMuteStatus.failed, false),
         (_error(503, 'unavailable'), CircleMuteStatus.failed, false),
         (Exception('offline'), CircleMuteStatus.failed, false),
@@ -1416,12 +1446,17 @@ void main() {
       expect(store.notes, 1);
     });
 
-    test('要靜音卻不知道成功了沒有（逾時、連不上、回應看不懂、server 出錯；server 可能已經記了）：照樣清、記', () async {
+    test(
+        '要靜音卻不知道成功了沒有（逾時、連不上、回應看不懂、server 出錯、認不得的 4xx；server 可能已經記了）：照樣清、記；server 可能晚一點才記好，這次開 App 首頁快照都不存、不畫（#241 主審第 1 輪開開關之前要修，Bruce 2026-12-21 選定「不確定就擋到這次 App 關掉」）',
+        () async {
       final cases = <String, _Respond>{
         '逾時': (_) => Completer<PracticeInvokeResponse>().future,
         '連不上': (_) => throw StateError('offline'),
         '回應看不懂': (_) => _ok({'muted': true}),
         'server 出錯': (_) => _error(500, 'practice_circle_failed'),
+        '408': (_) => _error(408, 'request_timeout'),
+        '499': (_) => const PracticeInvokeResponse(status: 499, data: null),
+        '認不得的 400': (_) => _error(400, 'invalid_payload'),
       };
       for (final MapEntry(key: name, value: respond) in cases.entries) {
         final store = _SnapshotStore();
@@ -1438,15 +1473,27 @@ void main() {
         expect(store.usable, isFalse, reason: name);
         expect(store.notes, 1, reason: name);
         expect(_state(c).overrides, isEmpty, reason: '$name：畫面照樣不改');
+
+        // 清除確認之後，之後讀到的首頁（server 可能還沒記好靜音，還有咪咪）照樣不存，手機上的也不畫。
+        await pumpEventQueue();
+        expect(store.clearPending, isFalse, reason: name);
+        for (var i = 0; i < 2; i++) {
+          await store.write(_mimiSnapshot());
+          await pumpEventQueue();
+          expect(store.encoded, isNull, reason: '$name：這次開 App 都不存');
+          expect(store.usable, isFalse, reason: name);
+        }
+        expect(store.clears, 1, reason: name);
       }
     });
 
     test(
-        '取消靜音（server 說還是靜音的、逾時也一樣），或 server 明確說沒有靜音（滿了、找不到、太快、沒開、其他 4xx、說沒改成；#239 主審第 1 輪開開關之前第 2 項）：快照照樣讀得到，不清、不記、不擋寫入',
+        '取消靜音（server 說還是靜音的、逾時、認不得的 4xx 也一樣），或 server 明確說沒有靜音（滿了、找不到、太快、沒開、寫入之前就擋下的 4xx、說沒改成；#239 主審第 1 輪開開關之前第 2 項、#241 主審第 1 輪）：快照照樣讀得到，不清、不記、不擋寫入',
         () async {
       final cases = <(String, _Respond?, bool)>[
         ('取消靜音', null, false),
         ('取消靜音失敗', (_) => _error(500, 'practice_circle_failed'), false),
+        ('取消靜音、認不得的 4xx', (_) => _error(408, 'request_timeout'), false),
         (
           '取消靜音、server 卻說還是靜音的',
           (_) => _ok({'muted': true, 'changed': false, 'capped': false}),
@@ -1466,8 +1513,10 @@ void main() {
         ('太快', (_) => _error(429, 'MODEL_RATE_LIMITED'), true),
         ('沒開', (_) => _error(400, 'invalid_mode'), true),
         ('格式不對', (_) => _error(400, 'invalid_report_request'), true),
+        ('讀不懂請求本文', (_) => _error(400, 'invalid_request_body'), true),
         ('沒登入', (_) => _error(401, 'unauthorized'), true),
         ('不准', (_) => _error(403, 'AGE_GATE_REQUIRED'), true),
+        ('太大', (_) => _error(413, 'request_body_too_large'), true),
         (
           'server 說沒改成',
           (_) => _ok({'muted': false, 'changed': false, 'capped': false}),
@@ -1491,21 +1540,21 @@ void main() {
     });
 
     test(
-        '要靜音卻逾時（#239 主審第 1 輪開開關之前第 1 項，Bruce 2026-12-20 選定「等那次的結果回來」）：清掉之後首頁快照先不存，等那一次真的回來；回來是成功或還是不知道成功了沒有，再清一次才放開，明確沒有靜音就直接放開',
+        '要靜音卻逾時，那一次後來才回來（成功、server 出錯、連線斷掉、明確沒有靜音都一樣）：不放開、不再清，這次開 App 首頁快照都不存、不畫（App 這邊的請求結束了，server 可能還沒做完；#241 主審第 1 輪開開關之前要修，Bruce 2026-12-21 選定「不確定就擋到這次 App 關掉」，取代 #239 主審第 1 輪開開關之前第 1 項的「等那次的結果回來」）',
         () async {
-      final cases = <(String, PracticeInvokeResponse, bool)>[
-        ('成功', _ok({'muted': true, 'changed': true, 'capped': false}), true),
-        ('server 出錯', _error(500, 'practice_circle_failed'), true),
-        ('回應看不懂', _ok({'muted': true}), true),
-        ('太快', _error(429, 'MODEL_RATE_LIMITED'), false),
-        ('不准', _error(403, 'AGE_GATE_REQUIRED'), false),
+      final cases = <(String, Object)>[
+        ('成功', _ok({'muted': true, 'changed': true, 'capped': false})),
+        ('server 出錯', _error(500, 'practice_circle_failed')),
+        ('回應看不懂', _ok({'muted': true})),
+        ('連線斷掉', StateError('connection reset')),
+        ('太快', _error(429, 'MODEL_RATE_LIMITED')),
+        ('不准', _error(403, 'AGE_GATE_REQUIRED')),
         (
           'server 說沒改成',
-          _ok({'muted': false, 'changed': false, 'capped': false}),
-          false,
+          _ok({'muted': false, 'changed': false, 'capped': false})
         ),
       ];
-      for (final (name, late, clearsAgain) in cases) {
+      for (final (name, late) in cases) {
         final gate = _Gate();
         final store = _SnapshotStore();
         final c = _container(
@@ -1527,16 +1576,24 @@ void main() {
         await pumpEventQueue();
         expect(store.encoded, isNull, reason: '$name：等的期間不存');
 
-        gate.pending.single.complete(late);
+        final request = gate.pending.single;
+        if (late is PracticeInvokeResponse) {
+          request.complete(late);
+        } else {
+          request.completeError(late);
+        }
         await pumpEventQueue();
-        expect(store.clears, clearsAgain ? 2 : 1, reason: name);
-        expect(store.notes, 1, reason: '$name：手機上已經沒有那一份，不再記');
+        expect([store.clears, store.notes], [1, 1], reason: '$name：不再清、不再記');
         expect(store.clearPending, isFalse, reason: name);
         expect(_state(c).overrides, isEmpty, reason: '$name：太晚回來，畫面不改');
 
-        // 放開了：之後讀到的首頁照常存。
-        await store.write(_mimiSnapshot());
-        expect(store.usable, isTrue, reason: '$name：放開之後照常存');
+        // 回來之後也不放開：這次開 App 之後讀到的首頁都不存，也不畫。
+        for (var i = 0; i < 2; i++) {
+          await store.write(_mimiSnapshot());
+          await pumpEventQueue();
+          expect(store.encoded, isNull, reason: '$name：回來之後照樣不存');
+          expect(store.usable, isFalse, reason: name);
+        }
       }
     });
 
@@ -1560,19 +1617,26 @@ void main() {
     });
 
     test(
-        '要靜音卻逾時，結果回來時換了帳號：不再清（換帳號時練習室資料關卡清過），照樣放開；逾時的時候就換了帳號也先擋著；登出又登入同一個帳號照樣再清',
+        '要靜音卻不知道成功了沒有，等的期間或之後換了帳號、登出又登入：之後誰的首頁快照都不存、不畫，那一次回來也不放開、不再清；拿到結果時還是送出時那個帳號才清（換帳號時練習室資料關卡清過）',
         () async {
-      for (final when in ['逾時之後換帳號', '逾時之前換帳號', '逾時之後登出又登入']) {
+      for (final when in [
+        '逾時之後換帳號',
+        '逾時之前換帳號',
+        '逾時之後登出又登入',
+        '換帳號之後才回來說 server 出錯',
+      ]) {
         final owner = StreamController<String?>();
         addTearDown(owner.close);
         final gate = _Gate();
         final store = _SnapshotStore();
+        final switchesFirst =
+            when == '逾時之前換帳號' || when == '換帳號之後才回來說 server 出錯';
         final c = _container(
           _Server(mute: gate.call),
           owner: owner.stream,
           snapshots: store,
-          // 逾時之前換帳號：留足時間，換帳號一定先做完。
-          timeout: Duration(milliseconds: when == '逾時之前換帳號' ? 1000 : 20),
+          // 先換帳號的：留足時間，換帳號一定先做完。
+          timeout: Duration(milliseconds: switchesFirst ? 1000 : 20),
         );
         c.listen(practiceCircleModerationProvider, (_, __) {});
         owner.add('user-1');
@@ -1582,11 +1646,14 @@ void main() {
             notifier.setMuted(_mimiTarget, muted: true, owner: 'user-1');
         await pumpEventQueue();
         expect(gate.pending, hasLength(1), reason: when);
-        if (when == '逾時之前換帳號') {
+        if (switchesFirst) {
           owner.add('user-2');
           await pumpEventQueue();
+          if (when == '換帳號之後才回來說 server 出錯') {
+            gate.pending.single.complete(_error(500, 'practice_circle_failed'));
+          }
           expect(await mute, isNull, reason: when);
-          expect(store.clears, 0, reason: '$when：逾時的時候不是送出時那個帳號，不清');
+          expect(store.clears, 0, reason: '$when：拿到結果的時候不是送出時那個帳號，不清');
         } else {
           expect(await mute, CircleMuteFeedback.failed, reason: when);
           expect(store.clears, 1, reason: when);
@@ -1600,26 +1667,32 @@ void main() {
           await pumpEventQueue();
         }
 
-        // 等的期間不存（不管現在是誰）。
+        // 之後讀到的首頁不存（不管現在是誰），手機上的也不畫（先換帳號的那兩種，user-1 那一份沒清，還在手機上）。
         final other = when == '逾時之後登出又登入' ? 'user-1' : 'user-2';
         await store.write(_mimiSnapshot(owner: other));
         await pumpEventQueue();
         expect(decodePracticeCircleFeedSnapshot(store.encoded)?.owner,
             isNot(other),
-            reason: '$when：等的期間不存');
+            reason: '$when：不存');
+        expect(store.usable, isFalse, reason: '$when：不畫');
 
+        // 還在路上的那一次後來回來：不放開、不再清。
         final before = store.clears;
-        gate.pending.single
-            .complete(_ok({'muted': true, 'changed': true, 'capped': false}));
+        final request = gate.pending.single;
+        if (!request.isCompleted) {
+          request
+              .complete(_ok({'muted': true, 'changed': true, 'capped': false}));
+        }
         await pumpEventQueue();
-        expect(store.clears, when == '逾時之後登出又登入' ? before + 1 : before,
-            reason: when);
+        expect(store.clears, before, reason: '$when：不再清');
         expect(_state(c).overrides, isEmpty, reason: when);
 
         await store.write(_mimiSnapshot(owner: other));
         await pumpEventQueue();
-        expect(decodePracticeCircleFeedSnapshot(store.encoded)?.owner, other,
-            reason: '$when：放開之後照常存');
+        expect(decodePracticeCircleFeedSnapshot(store.encoded)?.owner,
+            isNot(other),
+            reason: '$when：回來之後照樣不存');
+        expect(store.usable, isFalse, reason: '$when：回來之後照樣不畫');
       }
     });
 

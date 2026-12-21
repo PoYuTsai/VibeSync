@@ -86,8 +86,9 @@ double _lineWidth(BuildContext context, InlineSpan span) {
 ///
 /// 洞的位置是量出來的：每次重建、捲動之後，在那一幀結束時量一次真元件（轉成本層座標），位置
 /// 沒變就不重建，不持續要求重繪。真元件量不到、或不是整個落在 [viewportKey] 的可見範圍裡（捲到
-/// 標題列底下、轉向後放不下）：[holdWithoutTarget] 為 true 就整面攔住，不拿猜的座標放行；
-/// false 就整層先收起、不擋操作，等它重新完整出現再對齊，並用 [onTargetChanged] 通知。
+/// 標題列底下、轉向後放不下），或說明排不進不蓋它的位置（[calloutFits]）：[holdWithoutTarget]
+/// 為 true 就整面攔住，不拿猜的座標放行；false 就整層先收起、不擋操作，等它重新完整出現、排得下
+/// 再對齊，並用 [onTargetChanged] 通知。
 class CollectionGuideSpotlight extends StatefulWidget {
   const CollectionGuideSpotlight({
     super.key,
@@ -100,6 +101,7 @@ class CollectionGuideSpotlight extends StatefulWidget {
     required this.onDismiss,
     required this.calloutBuilder,
     this.onTargetChanged,
+    this.calloutFits,
     this.ringGap = _kRingGap,
   });
 
@@ -116,6 +118,11 @@ class CollectionGuideSpotlight extends StatefulWidget {
 
   /// 洞從無到有、從有到無時通知（true＝真元件現在完整可見、引導正在指著它）。
   final ValueChanged<bool>? onTargetChanged;
+
+  /// 量到洞之後再問一次：說明排得進不蓋到真元件的位置嗎（[target] 是洞、[size] 是本層大小，
+  /// 都是本層座標）。回 false 就當成這一次量不到，照 [holdWithoutTarget] 處理。null＝不問。
+  final bool Function(BuildContext context, Rect target, Size size)?
+      calloutFits;
 
   /// 細框離洞多遠（0＝貼著真元件的邊）。
   final double ringGap;
@@ -188,6 +195,8 @@ class _CollectionGuideSpotlightState extends State<CollectionGuideSpotlight> {
         !visible.contains(rect.bottomRight)) {
       return null;
     }
+    final fits = widget.calloutFits;
+    if (fits != null && !fits(context, rect, self.size)) return null;
     return rect;
   }
 
@@ -501,7 +510,8 @@ class _DrawGuideLayout extends MultiChildLayoutDelegate {
 /// 卡在左欄，Sydney 和對話框放右邊；卡在右欄就放左邊（人物不鏡射）。旁邊放不下改放卡片下方或
 /// 上方，不蓋卡面、臉和名字。卡片本身留在洞裡保持原亮度、貼邊一圈橘框，其他地方輕壓暗；點卡照
 /// 原樣進練習，點其他地方只收起提示。卡片捲走、被篩掉、轉向後放不下時整層先收起，重新完整出現
-/// 再對齊（[onTargetChanged]）。
+/// 再對齊（[onTargetChanged]）。對話框旁邊、上下都排不進、只能蓋到卡片時（字很大、視窗很矮）也
+/// 一樣先收起、不擋操作，排得下再出現（Eric 審 #244 的 P3）。
 class CollectionCardGuideOverlay extends StatelessWidget {
   const CollectionCardGuideOverlay({
     super.key,
@@ -553,6 +563,12 @@ class CollectionCardGuideOverlay extends StatelessWidget {
       holdWithoutTarget: false,
       onDismiss: onDismiss,
       onTargetChanged: onTargetChanged,
+      calloutFits: (context, target, size) => _CardGuidePlan.resolve(
+        context,
+        target: target,
+        size: size,
+        displayName: displayName,
+      ).fits,
       calloutBuilder: (context, target) {
         if (target == null) return const SizedBox.shrink();
         // 用提示層自己的大小排（[target] 也是這一層的座標），不拿整個螢幕的大小猜。
@@ -651,6 +667,7 @@ class _CardGuidePlan {
     required this.lead,
     required this.name,
     required this.bubbleWidth,
+    required this.fits,
   });
 
   final _CalloutSide side;
@@ -661,6 +678,9 @@ class _CardGuidePlan {
   /// [lead] 裡要加深橘的名字；用通用句時是 null。
   final String? name;
   final double bubbleWidth;
+
+  /// 對話框排得進不蓋卡片的位置：旁邊一定是；上下要那一邊放得下。false 時整層先收起。
+  final bool fits;
 
   static _CardGuidePlan resolve(
     BuildContext context, {
@@ -713,6 +733,7 @@ class _CardGuidePlan {
         lead: option.lead,
         name: option.name,
         bubbleWidth: sideBubble,
+        fits: true,
       );
     }
 
@@ -727,28 +748,33 @@ class _CardGuidePlan {
         area.width,
         math.max(preferred, math.max(lead, actionWidth) + _kBubblePadding * 2),
       );
+      // 字的可用寬度至少算 1：安全區之後只剩 32 寬以下時不除以 0（Eric 審 #244 的 P3）。
+      final textWidth = math.max(1.0, bubbleWidth - _kBubblePadding * 2);
       final bubbleHeight = _kBubblePadding * 2 +
-          lineHeight(_CardGuideText.leadStyle) *
-              (lead / (bubbleWidth - _kBubblePadding * 2)).ceil() +
+          lineHeight(_CardGuideText.leadStyle) * (lead / textWidth).ceil() +
           lineHeight(_CardGuideText.actionStyle);
       final fitsBelow = target.bottom + _kCardGap + bubbleHeight <= area.bottom;
+      final fitsAbove = target.top - _kCardGap - bubbleHeight >= area.top;
       return _CardGuidePlan(
         side: fitsBelow ? _CalloutSide.below : _CalloutSide.above,
         lead: option.lead,
         name: option.name,
         bubbleWidth: bubbleWidth,
+        fits: fitsBelow || fitsAbove,
       );
     }
 
-    // 有名字的那句是常態：先找排得下它的位置（旁邊 → 下方／上方），哪裡都排不下才換通用句。
+    // 有名字的那句是常態：先找排得下它、又不蓋卡片的位置（旁邊 → 下方／上方），哪裡都排不下才
+    // 換通用句（通用句比較短，旁邊可能排得下）。
     for (final option in leads) {
       final plan = beside(option) ??
           (leadWidth(option) <= fullText && actionWidth <= fullText
               ? stacked(option)
               : null);
-      if (plan != null) return plan;
+      if (plan != null && plan.fits) return plan;
     }
-    // 連通用句都排不下（極窄或字級極大）：放下方／上方，讓文字自己換行。
+    // 兩句都排不進不蓋卡片的位置（極窄、字級極大或視窗很矮）：放下方／上方，讓通用句自己換行；
+    // 上下也放不下就是 fits false，整層先收起。
     return stacked(leads.last);
   }
 }
