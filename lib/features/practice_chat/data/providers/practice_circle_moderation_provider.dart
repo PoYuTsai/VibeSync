@@ -127,7 +127,7 @@ class PracticeCircleModerationNotifier
       return null;
     }
     final generation = _generation;
-    // ref 一律在 await 之前讀（同按讚）。
+    // ref 在 await 之前讀（同按讚）。只有一個例外：等的期間登出又登入過，要清的是新登入的記憶體，等完才讀（見下面）。
     final api = ref.read(practiceChatApiServiceProvider);
     final timeout = ref.read(circleModerationRequestTimeoutProvider);
     final snapshots = ref.read(practiceCircleFeedSnapshotStoreProvider);
