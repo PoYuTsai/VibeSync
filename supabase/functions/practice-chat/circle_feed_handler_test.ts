@@ -5193,6 +5193,7 @@ Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 不是 "true"、也不是測�
     // "test" 只開測試帳號（#260）。
     ["test", NORMAL_ACCOUNT],
     [" test", TEST_ACCOUNT],
+    ["test ", TEST_ACCOUNT],
     ["TEST", TEST_ACCOUNT],
   ];
   for (const [flag, user] of cases) {
@@ -5371,20 +5372,42 @@ Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 不是 "true"、也不是測�
   }]);
 });
 
-Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，測試帳號跟 "true" 一模一樣（真的讀名單、收回報與靜音），其他帳號跟沒設一模一樣', async () => {
-  const userState = {
-    data: [{
+Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，測試帳號跟 "true" 一模一樣（真的過濾靜音、寫進回報與靜音），其他帳號跟沒設一模一樣', async () => {
+  // 假 handler 的今天（`handler_test_fake.ts` 的 NOW）。
+  const date = "2026-06-28";
+  const shown = `c:pb_001:${date}:0`;
+  const byMutedAuthor = `c:pb_002:${date}:0`;
+  const onMutedTopic = `c:pb_003:${date}:0`;
+  // 假的 RPC 每呼叫一次用掉一份，同一個請求可能讀好幾次：多給幾份。
+  const always = (data: unknown) => Array.from({ length: 8 }, () => ({ data }));
+  const rpc = {
+    get_practice_circle_user_state: always([{
       activity_seen_at: null,
       intro_seen_at: null,
       muted_authors: ["pb_002"],
       muted_topics: ["D12"],
       unread_activity: 0,
       replies_today: 0,
-    }],
+    }]),
+    list_practice_circle_posts: always([
+      circleRow({ author: "pb_001", date, hour: 9, topic: "D13" }),
+      circleRow({ author: "pb_002", date, hour: 10, topic: "D13" }),
+      circleRow({ author: "pb_003", date, hour: 11, topic: "D12" }),
+    ]),
+    list_practice_circle_threads: always([]),
+    list_practice_circle_branch: always([]),
+    list_practice_circle_activity: always([]),
+    list_practice_circle_interactions: always([]),
+    insert_practice_circle_report: always([{ reported: true, outcome: null }]),
+    set_practice_circle_mute: always([{
+      muted: true,
+      changed: true,
+      outcome: null,
+    }]),
   };
   const ask = async (
     flag: string | undefined,
-    user: { id: string; email: string },
+    user: { id: string; email?: string | null },
     body: Row,
   ) => {
     const fake = makeFake({
@@ -5396,12 +5419,7 @@ Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，�
       },
       drawEvents: [],
       user,
-      rpc: {
-        get_practice_circle_user_state: [userState, userState],
-        set_practice_circle_mute: [{
-          data: [{ muted: true, changed: true, outcome: null }],
-        }],
-      },
+      rpc,
     });
     const { result: response, lines } = await withLogs(async () => {
       const answer = await fake.handler(makeRequest(body));
@@ -5410,7 +5428,9 @@ Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，�
     });
     const text = await response.text();
     return {
+      status: response.status,
       json: JSON.parse(text),
+      calls: fake.state.rpcCalls,
       // 逐項比的部分：回應、資料庫與 RPC 與模型的呼叫、log 的事件。
       seen: [
         response.status,
@@ -5426,7 +5446,10 @@ Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，�
     { mode: "practice_circle_feed_read", readVersion: 2 },
   ];
   const profile = { mode: "practice_circle_profile", authorId: "pb_002" };
-  const report = { mode: "practice_circle_report", ...reportBody() };
+  const report = {
+    mode: "practice_circle_report",
+    ...reportBody({ targetKey: shown }),
+  };
   const mute = {
     mode: "practice_circle_report",
     action: "mute",
@@ -5434,17 +5457,22 @@ Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，�
     muted: true,
   };
   const listMutes = { mode: "practice_circle_report", action: "list_mutes" };
+  const reports: Row[] = [report, mute, listMutes];
+  // 假的 Supabase 讀不到方案，送出留言一律回 500（同留言的旗標那個測試）：另外比有沒有去讀靜音名單。
+  const reply = {
+    mode: "practice_circle_reply",
+    ...replyBody({ postKey: shown, parentKey: shown }),
+  };
   for (
     const body of [
       ...feeds,
       profile,
-      report,
-      mute,
-      listMutes,
-      { mode: "practice_circle_thread", postKey: POST_KEY },
+      { mode: "practice_circle_thread", postKey: shown },
+      { mode: "practice_circle_thread_read", readVersion: 2, postKey: shown },
       { mode: "practice_circle_activity" },
-      { mode: "practice_circle_reply", ...replyBody() },
-    ]
+      ...reports,
+      reply,
+    ] as Row[]
   ) {
     const label = JSON.stringify(body);
     const tested = await ask("test", TEST_ACCOUNT, body);
@@ -5453,19 +5481,39 @@ Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，�
       (await ask("true", TEST_ACCOUNT, body)).seen,
       `${label}：測試帳號跟 "true" 一樣`,
     );
+    const normal = await ask("test", NORMAL_ACCOUNT, body);
     assertEquals(
-      (await ask("test", NORMAL_ACCOUNT, body)).seen,
+      normal.seen,
       (await ask(undefined, NORMAL_ACCOUNT, body)).seen,
       `${label}：其他帳號跟沒設一樣`,
     );
+    // 一樣，不是因為兩邊一起失敗：該成功的都成功，其他帳號只有回報這個 mode 進不去。
+    if (body === reply) {
+      const readsMute = (calls: Array<{ fn: string }>) =>
+        calls.some((c) => c.fn === "get_practice_circle_user_state");
+      assertEquals([tested.calls, normal.calls].map(readsMute), [true, false]);
+    } else if (reports.includes(body)) {
+      assertEquals(tested.status, 200, label);
+      assertEquals(
+        [normal.status, normal.json],
+        [400, { error: "invalid_mode" }],
+        label,
+      );
+    } else assertEquals([tested.status, normal.status], [200, 200], label);
   }
-  // 上面兩邊一樣，不是因為兩邊都關著：測試帳號真的開了，其他帳號真的沒開。
+  // 也不是因為兩邊都關著：測試帳號真的過濾、真的寫進去，其他帳號真的沒有。
   for (const body of feeds) {
     const label = JSON.stringify(body);
     const tested = await ask("test", TEST_ACCOUNT, body);
     assertEquals(tested.json.features.reports, true, label);
+    assertEquals(keysOf(tested.json.items), [shown], label);
     const normal = await ask("test", NORMAL_ACCOUNT, body);
     assert(!("reports" in normal.json.features), label);
+    assertEquals(
+      keysOf(normal.json.items),
+      [onMutedTopic, byMutedAuthor, shown],
+      label,
+    );
   }
   assertEquals(
     (await ask("test", TEST_ACCOUNT, profile)).json.profile.muted,
@@ -5474,21 +5522,51 @@ Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，�
   assert(
     !("muted" in (await ask("test", NORMAL_ACCOUNT, profile)).json.profile),
   );
-  assertEquals((await ask("test", TEST_ACCOUNT, mute)).json, {
-    muted: true,
-    changed: true,
+  const reported = await ask("test", TEST_ACCOUNT, report);
+  assertEquals(reported.json, {
+    reported: true,
+    duplicate: false,
     capped: false,
   });
+  assertEquals(
+    reported.calls.filter((c) => c.fn === "insert_practice_circle_report")
+      .map((c) => c.params),
+    [{
+      p_user_id: TEST_ACCOUNT.id,
+      p_target_key: shown,
+      p_reason: "offensive",
+    }],
+  );
+  const muted = await ask("test", TEST_ACCOUNT, mute);
+  assertEquals(muted.json, { muted: true, changed: true, capped: false });
+  assertEquals(
+    muted.calls.filter((c) => c.fn === "set_practice_circle_mute")
+      .map((c) => c.params.p_user_id),
+    [TEST_ACCOUNT.id],
+  );
   assertEquals((await ask("test", TEST_ACCOUNT, listMutes)).json, {
     authors: [circleAuthorView("passerby", "pb_002")],
     topics: [{ topic: "D12", label: "美食" }],
   });
-  for (const body of [report, mute, listMutes]) {
-    assertEquals(
-      (await ask("test", NORMAL_ACCOUNT, body)).json,
-      { error: "invalid_mode" },
-      JSON.stringify(body),
-    );
+  // 信箱要一字不差：沒有信箱、空的、大小寫不同、前後多了空白，都不是測試帳號。
+  for (
+    const email of [
+      undefined,
+      null,
+      "",
+      TEST_ACCOUNT.email.toUpperCase(),
+      ` ${TEST_ACCOUNT.email}`,
+      `${TEST_ACCOUNT.email} `,
+    ]
+  ) {
+    const user = { id: TEST_ACCOUNT.id, email };
+    for (const body of [...feeds, profile, ...reports]) {
+      assertEquals(
+        (await ask("test", user, body)).seen,
+        (await ask(undefined, user, body)).seen,
+        `${JSON.stringify(email)}：${JSON.stringify(body)}`,
+      );
+    }
   }
 });
 

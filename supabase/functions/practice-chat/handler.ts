@@ -333,7 +333,7 @@ function circleRepliesFlagOn(
 
 /**
  * 生活圈的回報與靜音（PR-7d）："true" 開給所有人，"test" 只開給測試帳號（#260）。對這個帳號關著時
- * 不收回報、不讀靜音名單（完全不碰 M2）。
+ * 不收回報、不拿靜音名單來過濾（留言開著時為了未讀數與今天的則數，還是會讀使用者狀態）。
  */
 function circleReportsFlagOn(
   getEnv: (name: string) => string | undefined,
@@ -2801,7 +2801,7 @@ export function createPracticeChatHandler(
           // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。活動頁與動態、個人頁的分支筆數、
           // 加權、未讀數與額度（PR-7e）也看這個。
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
-          // 回報與靜音（PR-7d）："true" 是所有人、"test" 是測試帳號（#260）；關著時不收回報、不讀靜音名單。
+          // 回報與靜音（PR-7d）："true" 是所有人、"test" 是測試帳號（#260）；關著時不收回報、不過濾。
           reportsEnabled: circleReportsFlagOn(deps.getEnv, circleAccountIsTest),
           // 私訊引用（PR-9a）：只決定 `features.dmQuote`；引用本身在聊天路徑查。
           dmQuoteEnabled: circleDmQuoteFlagOn(deps.getEnv),

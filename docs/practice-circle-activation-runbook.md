@@ -116,7 +116,7 @@ npx.cmd --yes supabase secrets list --project-ref fcmwrmwdoqiqdnbisdpg
    npx.cmd --yes supabase secrets set MOMENT_CIRCLE_REPORTS_ENABLED=true --project-ref fcmwrmwdoqiqdnbisdpg
    ```
 
-- 設成 `test` 時，其他帳號跟關著時逐位元組一樣：沒有「⋯」、不讀靜音名單，回報的請求回 400 `invalid_mode`。從 `true` 改回 `test`，對其他帳號就是關掉（第 6 節「停止回報與靜音」）：他們靜音過的帳號與話題會重新出現，名單不刪。
+- 設成 `test` 時，其他帳號跟關著時逐位元組一樣：沒有「⋯」、不過濾靜音的內容，回報的請求回 400 `invalid_mode`（留言開著時，為了未讀數與今天的則數還是會讀使用者狀態，名單一起讀回來但不使用）。從 `true` 改回 `test`，對其他帳號就是關掉（第 6 節「停止回報與靜音」）：他們靜音過的帳號與話題會重新出現，名單不刪。
 - 打開後動態、串詳情、個人頁與送出留言每次多讀一次使用者狀態（靜音名單）。讀不到或過了 1.5 秒就回錯誤，App 顯示重試，不會顯示被靜音的內容，送出的留言也不會寫進去。M2 有狀況、動態一直連不上時，先關掉這個開關（第 6 節）。
 - App 的「已靜音」頁（PR-8d 之後才有）打開時讀一次已靜音清單（PR-7f，規格 8.5 末）：同一支讀使用者狀態的 RPC，名單裡有她時另讀一次抽到的紀錄；只是讀，不算回報與靜音的限流。名單讀不到或過了 1.5 秒一樣回錯誤（記 `practice_circle_mute_*`）；抽到的紀錄讀不到也回錯誤（記 `practice_circle_mute_list_drawn_unavailable`；這一筆沒有另外的期限，同個人頁）。App 顯示重試。
 
