@@ -606,7 +606,8 @@ class PracticeCircleFeedNotifier
 
   /// 先畫了快照之後，這次進入的正式開啟回來了（PR-10b）：
   ///
-  /// - 失敗（逾時、連不上）：快照照樣留著，改成「更新失敗，點一下重試」（v1.1 第 6.2 節第 5 點）。
+  /// - 失敗（逾時、連不上）：快照照樣留著，改成「更新失敗，點一下重試」（v1.1 第 6.2 節第 5 點）。等的期間那一份過期了
+  ///   就改成一般的讀取錯誤（#255 主審第 1 輪開開關之前第 2 項）。
   /// - 3 秒內、使用者還沒滑也沒點，或等的期間下拉重整了：整頁換成新的（Eric 2026-12-17）。生活圈不可用、換了帳號、
   ///   server 說 `features.feedCache` 沒開（快照已經刪了），也整頁換。
   /// - 其他：依貼文鍵原地更新，跟畫面上的不一樣就出「有新動態」（[circleMergeFirstPage]）。
@@ -615,10 +616,11 @@ class PracticeCircleFeedNotifier
     required int generation,
   }) async {
     CircleFeedState? fresh;
+    AsyncError<CircleFeedState>? failure;
     try {
       fresh = await load;
-    } catch (_) {
-      fresh = null;
+    } catch (error, stackTrace) {
+      failure = AsyncError(error, stackTrace);
     }
     if (generation != _generation) return;
     _snapshotOpen = null;
@@ -628,9 +630,14 @@ class PracticeCircleFeedNotifier
     final shown = state.valueOrNull;
     if (fresh == null) {
       if (shown == null || !shown.showingSnapshot) return;
-      state = AsyncData(
-        shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.failed),
-      );
+      // 等的期間畫著的那一份過期了（清過練習室資料）：畫面不畫它，寫成「更新失敗」就只剩骨架、沒有錯誤提示也沒有重試
+      // （#255 主審第 1 輪開開關之前第 2 項）。改成一般的讀取錯誤，同沒有先畫的時候；點重試走一般的重讀。
+      state = shown.cacheExpired
+          ? failure!
+          : AsyncData(
+              shown.copyWith(
+                  snapshotPhase: () => CircleFeedSnapshotPhase.failed),
+            );
       return;
     }
     // 畫著的那一份過期了（等的期間清過練習室資料；#242 主審第 1 輪開開關之前第 2 項）：也整頁換，不把它留下來的貼文
@@ -692,8 +699,9 @@ class PracticeCircleFeedNotifier
     state = next;
   }
 
-  /// 畫著快照時的重整（[refresh]）：快照照樣留著、改成「更新中」；讀到了就整頁換，又失敗就回到「更新失敗」。世代對不上
-  /// （重建、離開畫面）就丟掉，[_snapshotRefresh] 由重建清掉。
+  /// 畫著快照時的重整（[refresh]）：快照照樣留著、改成「更新中」；讀到了就整頁換，又失敗就回到「更新失敗」（等的期間
+  /// 那一份過期了就是一般的讀取錯誤，同 [_settleSnapshotOpen]）。世代對不上（重建、離開畫面）就丟掉，[_snapshotRefresh]
+  /// 由重建清掉。
   Future<void> _refreshSnapshot(
     CircleFeedState shown, {
     required int generation,
@@ -706,12 +714,16 @@ class PracticeCircleFeedNotifier
       if (generation != _generation) return;
       _snapshotRefresh = null;
       state = AsyncData(next);
-    } catch (_) {
+    } catch (error, stackTrace) {
       if (generation != _generation) return;
       _snapshotRefresh = null;
-      state = AsyncData(
-        shown.copyWith(snapshotPhase: () => CircleFeedSnapshotPhase.failed),
-      );
+      // 重試的期間畫著的那一份過期了：畫面不畫它，寫回「更新失敗」就只剩骨架（#255 主審第 1 輪開開關之前第 2 項）。
+      state = shown.cacheExpired
+          ? AsyncError(error, stackTrace)
+          : AsyncData(
+              shown.copyWith(
+                  snapshotPhase: () => CircleFeedSnapshotPhase.failed),
+            );
     }
   }
 
@@ -841,18 +853,18 @@ class PracticeCircleFeedNotifier
           owner: current.owner,
           reads: circleLikeReads(posts: page.items),
         );
-        // 翻到的這一頁說 `features.feedCache` 不是開的：記憶體裡各清單的第一頁整份清掉（同第一頁，#242 主審第 1 輪
-        // 開開關之前第 1 項）。刪除一定安全，世代對不上（等的期間重整、換了帳號）也清；換了帳號時這是上一個帳號那一份，
-        // 早就換掉了。首頁的手機快照照舊只看第一頁。
-        if (!page.features.feedCache) feedMemory.clear();
       }
+      // 翻到的這一頁說 `features.feedCache` 不是開的（#242 主審第 1 輪開開關之前第 1 項），或生活圈不可用（`400
+      // invalid_mode`、`features.circle` 不是 true 都是 null，#255 主審第 1 輪開開關之前第 1 項）：記憶體裡各清單的第一頁
+      // 整份清掉，同第一頁。刪除一定安全，世代對不上（等的期間重整、換了帳號）也清：不然翻頁還沒回來就下拉重整、重整記下
+      // 的那一頁會留著，再進來照樣先畫。換了帳號時這是上一個帳號那一份，早就換掉了。首頁的手機快照照舊只看第一頁。
+      if (page == null || !page.features.feedCache) feedMemory.clear();
       if (generation != _generation) return;
       if (page == null) {
         // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言、
         // 回報與靜音都沒開：活動頁、「已靜音」頁不讀（同第一頁，#162 修正的預審 P3、PR-8d）。私訊
-        // 引用也算沒開（PR-9c）。記憶體裡各清單的第一頁也整份清掉（PR-10c，同第一頁讀到生活圈不可用）。
+        // 引用也算沒開（PR-9c）。記憶體裡各清單的第一頁上面已經整份清掉（PR-10c，同第一頁讀到生活圈不可用）。
         memo.markUnavailable(DateTime.now());
-        feedMemory.clear();
         state = AsyncData(CircleFeedState.unavailable(owner: current.owner));
         activity.observe(
           owner: current.owner,

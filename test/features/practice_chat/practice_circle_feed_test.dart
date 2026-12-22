@@ -3503,5 +3503,209 @@ void main() {
       expect(fresh.items.single.key, keyN);
       expect(fresh.snapshotPhase, isNull);
     });
+
+    // ── #255 主審第 1 輪「開開關之前要修」兩項（Bruce 2026-12-22 選定一張 PR 修好）──────────────────────────
+    for (final (label, closed) in <(String, PracticeInvokeResponse)>[
+      ('400 invalid_mode', invalidMode),
+      (
+        'features.circle 不是 true',
+        page(items: [post(keyB)], features: {...cacheOn, 'circle': false}),
+      ),
+    ]) {
+      test(
+          '翻頁還沒回來就下拉重整、重整讀到的記下了；翻到的那一頁晚回來說生活圈不可用（$label）：記憶體照樣整份清掉，畫面不退回舊畫面（#255 主審第 1 輪開開關之前第 1 項）',
+          () async {
+        final paging = Completer<PracticeInvokeResponse>();
+        final server = _QueuedServer()
+          ..reply(topic, page(items: [post(keyN)]))
+          ..reply(following, page(items: [post(keyA)], nextCursor: 'cursor-1'))
+          ..reply(following, paging.future)
+          ..reply(following, page(items: [post(keyN)]));
+        final container = await start(server);
+        await visitAndLeave(container, topic);
+        final watching = visit(container, following);
+        await container.read(practiceCircleFeedProvider(following).future);
+        final notifier =
+            container.read(practiceCircleFeedProvider(following).notifier);
+        final more = notifier.loadMore();
+        await notifier.refresh();
+        expect(feed(container, following).requireValue.items.single.key, keyN);
+        expect(server.calls[2]['cursor'], 'cursor-1', reason: '真的翻了頁');
+
+        paging.complete(closed);
+        await more;
+        final shown = feed(container, following).requireValue;
+        expect(shown.unavailable, isFalse, reason: '晚回來的那一頁不蓋掉重整的結果（同 main）');
+        expect(shown.items.single.key, keyN);
+        expect(
+          container
+              .read(practiceCircleAvailabilityMemoProvider)
+              .recentlyUnavailable(DateTime.now()),
+          isFalse,
+          reason: '不記「生活圈不可用」（同 main）',
+        );
+        await leave(container, watching, following);
+
+        expectNothingToDraw(container, following, reason: '重整讀到、記下的也清掉');
+        expectNothingToDraw(container, topic, reason: '別的清單也整份清掉');
+      });
+    }
+
+    test(
+        '畫著記憶體那一份、正式開啟還在路上時清過練習室資料，接著讀取失敗：改成一般的讀取錯誤（錯誤提示與重試），不寫成「更新失敗」（#255 主審第 1 輪開開關之前第 2 項）',
+        () async {
+      var epoch = 0;
+      final opening = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)]))
+        ..reply(following, opening.future)
+        ..reply(following, page(items: [post(keyN)]));
+      final container = await start(server, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+      ]);
+      await visitAndLeave(container, following);
+      visit(container, following);
+      expect(feed(container, following).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.updating);
+
+      epoch++;
+      opening.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await pumpEventQueue();
+      final failed = feed(container, following);
+      expect(failed.hasError, isTrue, reason: '一般的讀取錯誤：畫面出錯誤提示與重試');
+      expect(failed.isLoading, isFalse);
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(following).notifier);
+      final retrying = notifier.refresh();
+      expect(feed(container, following).isLoading, isTrue, reason: '點重試走一般的重讀');
+      await retrying;
+      final fresh = feed(container, following).requireValue;
+      expect(fresh.items.single.key, keyN);
+      expect(fresh.snapshotPhase, isNull);
+      expect(server.calls, hasLength(3));
+    });
+
+    test('首頁畫著手機快照、正式開啟還在路上時清過練習室資料，接著讀取失敗：同樣改成一般的讀取錯誤（#255 主審第 1 輪開開關之前第 2 項）',
+        () async {
+      var epoch = 0;
+      final disk = InMemoryPracticeCircleFeedSnapshotStore()
+        ..encoded = encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+          owner: 'user-1',
+          savedAt: DateTime.now(),
+          items: [CirclePost.fromJson(post(keyA))!],
+          nextCursor: null,
+          features: CircleFeatures.fromJson(cacheOn),
+        ));
+      final opening = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()..reply(_forYou, opening.future);
+      final container = await start(server, snapshots: disk, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+      ]);
+      visit(container, _forYou);
+      final drawn = feed(container, _forYou).requireValue;
+      expect(drawn.snapshotPhase, CircleFeedSnapshotPhase.updating);
+      expect(drawn.snapshotFromMemory, isFalse, reason: '畫的是手機快照');
+
+      epoch++;
+      opening.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await pumpEventQueue();
+      final failed = feed(container, _forYou);
+      expect(failed.hasError, isTrue);
+      expect(failed.isLoading, isFalse);
+    });
+
+    test(
+        '過期、改成一般的讀取錯誤之後，Riverpod 還留著過期的那一份：翻頁、「有新動態」、自動補查都不用它、不多送請求；點重試照樣走一般的重讀（#257 主審第 1 輪建議第 2 項）',
+        () async {
+      var epoch = 0;
+      final opening = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)], nextCursor: 'cursor-1'))
+        ..reply(following, opening.future)
+        ..reply(following, page(items: [post(keyN)]));
+      final container = await start(server, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+      ]);
+      await visitAndLeave(container, following);
+      visit(container, following);
+      final drawn = feed(container, following).requireValue;
+      expect(drawn.snapshotPhase, CircleFeedSnapshotPhase.updating);
+      expect(drawn.nextCursor, 'cursor-1', reason: '記憶體那一份帶著翻頁的游標');
+
+      epoch++;
+      opening.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await pumpEventQueue();
+      final failed = feed(container, following);
+      expect(failed.hasError, isTrue);
+      expect(failed.isLoading, isFalse);
+      // Riverpod 寫錯誤狀態時留著上一份，就是過期的那一份（畫面不畫它）。
+      final kept = failed.valueOrNull;
+      expect(kept, isNotNull);
+      expect(kept!.cacheExpired, isTrue);
+      expect(kept.items.single.key, keyA);
+      expect(kept.nextCursor, 'cursor-1');
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(following).notifier);
+      await notifier.loadMore();
+      await notifier.loadMore(manual: true);
+      expect(notifier.showNewer(), isFalse);
+      await notifier.autoRefresh(owner: 'user-1');
+      await pumpEventQueue();
+      expect(server.calls, hasLength(2), reason: '翻頁、「有新動態」、自動補查都沒有送請求');
+      expect(feed(container, following), same(failed), reason: '還是同一個一般的讀取錯誤');
+
+      final retrying = notifier.refresh();
+      expect(feed(container, following).isLoading, isTrue, reason: '點重試走一般的重讀');
+      await retrying;
+      final fresh = feed(container, following).requireValue;
+      expect(fresh.items.single.key, keyN);
+      expect(fresh.snapshotPhase, isNull);
+      expect(server.calls, hasLength(3));
+      expect(server.calls.last['cursor'], isNull, reason: '重讀第一頁，不帶舊的游標');
+    });
+
+    test(
+        '記憶體那一份更新失敗、點重試還沒回來又下拉，這時清過練習室資料、重試又失敗：改成一般的讀取錯誤，不寫回「更新失敗」（#255 主審第 1 輪開開關之前第 2 項）',
+        () async {
+      var epoch = 0;
+      final retry = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)]))
+        ..reply(following, const PracticeInvokeResponse(status: 500, data: {}))
+        ..reply(following, retry.future)
+        ..reply(following, page(items: [post(keyN)]));
+      final container = await start(server, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+      ]);
+      await visitAndLeave(container, following);
+      visit(container, following);
+      await pumpEventQueue();
+      expect(feed(container, following).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.failed);
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(following).notifier);
+      final retrying = notifier.refresh();
+      expect(feed(container, following).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.updating,
+          reason: '重試的期間那一份照樣畫著（更新中）');
+      final pulled = notifier.refresh();
+      epoch++;
+      retry.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await retrying;
+      await pulled;
+      final failed = feed(container, following);
+      expect(failed.hasError, isTrue, reason: '一般的讀取錯誤：畫面出錯誤提示與重試');
+      expect(failed.isLoading, isFalse);
+      expect(server.calls, hasLength(3), reason: '下拉等同一次重試，沒有多送');
+
+      await notifier.refresh();
+      final fresh = feed(container, following).requireValue;
+      expect(fresh.items.single.key, keyN);
+      expect(fresh.snapshotPhase, isNull);
+      expect(server.calls, hasLength(4));
+    });
   });
 }

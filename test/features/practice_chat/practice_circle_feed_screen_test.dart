@@ -2868,6 +2868,111 @@ void main() {
       expect(find.text('追蹤中新的'), findsOneWidget, reason: '整頁換成新的一頁');
       expect(followingCalls(fake), 2, reason: '只是重畫，沒有多讀');
     });
+
+    // ── 先畫的那一份過期之後讀取失敗（#255 主審第 1 輪開開關之前第 2 項，Bruce 2026-12-22 選定一張 PR 修好）─────
+    /// 資料關卡整理一次又放行（例如清過練習室資料）：先畫的那一份過期。
+    void expireDrawn(_SwitchableDataGate gate) {
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.syncing,
+        generation: 2,
+      );
+      gate.access = const PracticeDataAccess(
+        status: PracticeDataStatus.ready,
+        ownerId: 'user-1',
+        generation: 3,
+      );
+    }
+
+    /// 錯誤提示與重試在，不是只剩骨架，也沒有「更新失敗」。
+    void expectErrorWithRetry() {
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsOneWidget,
+          reason: '錯誤提示');
+      expect(find.byKey(PracticeCircleFeedScreen.retryKey), findsOneWidget,
+          reason: '重試按鈕');
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsNothing,
+          reason: '不是只剩骨架');
+      expect(
+          find.byKey(PracticeCircleFeedScreen.snapshotFailedKey), findsNothing);
+    }
+
+    testWidgets('更新中清過練習室資料、新的一頁接著讀不到：出錯誤提示與重試，不是只剩骨架；點重試讀到就換上',
+        (tester) async {
+      final gate = _SwitchableDataGate(ready1);
+      addTearDown(gate.close);
+      final again = Completer<PracticeInvokeResponse>();
+      final retry = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh([post(keyA, '追蹤中上次的')])),
+        again.future,
+        retry.future,
+      ]);
+      await visitLeaveReturn(tester, fake, overrides: [
+        practiceDataGateProvider.overrideWithValue(gate),
+      ]);
+      expect(find.text('追蹤中上次的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsOneWidget);
+
+      expireDrawn(gate);
+      await _settle(tester);
+      expect(find.text('追蹤中上次的'), findsNothing, reason: '過期了，馬上不畫');
+      expect(find.byKey(PracticeCircleFeedScreen.loadingKey), findsOneWidget,
+          reason: '新的一頁還在路上：骨架');
+
+      again.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await _settle(tester);
+      expectErrorWithRetry();
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.retryKey));
+      await tester.pump();
+      expect(followingCalls(fake), 3, reason: '點重試讀一次');
+      retry.complete(_ok(fresh([post(keyN, '重試讀到的')])));
+      await _settle(tester);
+      expect(find.text('重試讀到的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsNothing);
+    });
+
+    testWidgets('更新失敗、點重試還沒回來時清過練習室資料，重試又讀不到：出錯誤提示與重試，不是只剩骨架', (tester) async {
+      final gate = _SwitchableDataGate(ready1);
+      addTearDown(gate.close);
+      final retry = Completer<PracticeInvokeResponse>();
+      final last = Completer<PracticeInvokeResponse>();
+      final fake = server([
+        _ok(fresh([post(keyA, '追蹤中上次的')])),
+        const PracticeInvokeResponse(status: 500, data: {}),
+        retry.future,
+        last.future,
+      ]);
+      await visitLeaveReturn(tester, fake, overrides: [
+        practiceDataGateProvider.overrideWithValue(gate),
+      ]);
+      await _settle(tester);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+          findsOneWidget);
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+      await tester.pump();
+      expect(followingCalls(fake), 3);
+      expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+          findsOneWidget,
+          reason: '重試的期間照樣畫著（更新中）');
+
+      expireDrawn(gate);
+      await _settle(tester);
+      expect(find.text('追蹤中上次的'), findsNothing, reason: '過期了，馬上不畫');
+
+      retry.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await _settle(tester);
+      expectErrorWithRetry();
+
+      await tester.tap(find.byKey(PracticeCircleFeedScreen.retryKey));
+      await tester.pump();
+      expect(followingCalls(fake), 4, reason: '點重試讀一次');
+      last.complete(_ok(fresh([post(keyN, '重試讀到的')])));
+      await _settle(tester);
+      expect(find.text('重試讀到的'), findsOneWidget);
+      expect(find.byKey(PracticeCircleFeedScreen.errorKey), findsNothing);
+    });
   });
 
   // ── 空首頁的自動補查（「她們的動態」載入優化第 5 節、C04；PR-4）────────────────────
