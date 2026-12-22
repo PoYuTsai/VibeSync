@@ -4194,52 +4194,267 @@ void main() {
       await timeOut(tester);
     });
 
-    testWidgets('正式開啟還卡在路上時往下翻：跟備援一樣不指定區域；它回來之後（讀到、失敗、不可用）照平常送',
+    testWidgets('備援先讀到時往下翻：等同一次的正式開啟回來（讀到、失敗、不可用），或滿 8 秒，才照平常送；之後不用再等',
         (tester) async {
       const keyMore = 'c:pb_003:2026-11-27:0';
       const keyLast = 'c:pb_004:2026-11-27:0';
+      const almostRerouted = Duration(milliseconds: 3999);
       for (final MapEntry(key: name, value: finish)
-          in <String, void Function(Completer<PracticeInvokeResponse>)>{
+          in <String, void Function(Completer<PracticeInvokeResponse>)?>{
         '晚讀到': (formal) => formal.complete(_ok(page([keyOpen]))),
         '晚失敗': (formal) => formal.completeError(StateError('offline')),
         '晚回不可用': (formal) => formal.complete(const PracticeInvokeResponse(
               status: 400,
               data: {'error': 'invalid_mode'},
             )),
+        '一直沒回': null,
       }.entries) {
         final formal = Completer<PracticeInvokeResponse>();
         final server = _FakeInvoker(
-          (body) =>
-              body['cursor'] == null ? formal.future : _ok(page([keyLast])),
-          backup: (body) => _ok(body['cursor'] == null
-              ? page([keyBackup], nextCursor: 'c1')
-              : page([keyMore], nextCursor: 'c2')),
+          (body) => switch (body['cursor']) {
+            null => formal.future,
+            'c1' => _ok(page([keyMore], nextCursor: 'c2')),
+            _ => _ok(page([keyLast])),
+          },
+          backup: (_) => _ok(page([keyBackup], nextCursor: 'c1')),
         );
+        List<Object?> cursors() =>
+            [for (final body in server.calls) body['cursor']];
         final container = await open(tester, server);
         await tester.pump(slowAfter);
         final list =
             container.read(practiceCircleFeedProvider(_forYou).notifier);
 
         unawaited(list.loadMore());
-        await tester.pump();
-        expect(server.backupCalls.last, {
-          'mode': 'practice_circle_feed',
-          'readVersion': 2,
-          'tab': 'for_you',
-          'cursor': 'c1',
-        });
-        expect(server.calls, hasLength(1), reason: name);
+        unawaited(list.loadMore());
+        await tester.pump(almostRerouted);
+        expect(cursors(), [null], reason: '$name：還在等');
 
-        finish(formal);
-        await tester.pump();
+        if (finish == null) {
+          await tester.pump(const Duration(milliseconds: 1));
+        } else {
+          finish(formal);
+          await tester.pump();
+        }
+        expect(cursors(), [null, 'c1'], reason: name);
         expect(keysOf(container), [keyBackup, keyMore], reason: name);
 
         unawaited(list.loadMore());
         await tester.pump();
-        expect(server.calls.map((body) => body['cursor']), [null, 'c2'],
-            reason: name);
-        expect(server.backupCalls, hasLength(2), reason: name);
+        expect(cursors(), [null, 'c1', 'c2'], reason: name);
         expect(keysOf(container), [keyBackup, keyMore, keyLast], reason: name);
+        expect(server.backupCalls, hasLength(1), reason: '$name：翻頁不走備援的送法');
+      }
+    });
+
+    testWidgets('正式開啟先失敗、備援才讀到：往下翻不用等', (tester) async {
+      final server = _FakeInvoker(
+        (body) => body['cursor'] == null
+            ? throw StateError('offline')
+            : _ok(page([keyOpen])),
+        backup: (_) => _ok(page([keyBackup], nextCursor: 'c1')),
+      );
+      final container = await open(tester, server);
+      await tester.pump(Duration.zero);
+      unawaited(
+        container.read(practiceCircleFeedProvider(_forYou).notifier).loadMore(),
+      );
+      await tester.pump();
+      expect(keysOf(container), [keyBackup, keyOpen]);
+    });
+
+    testWidgets('上一次重試還在路上、又重整一次先讀到：往下翻馬上照平常送，不看上一次（#262 主審第 2 輪 P2）',
+        (tester) async {
+      final slowRetry = Completer<PracticeInvokeResponse>();
+      final opens = <FutureOr<PracticeInvokeResponse>>[
+        const PracticeInvokeResponse(status: 401, data: {'message': 'expired'}),
+        slowRetry.future,
+        _ok(page([], nextCursor: 'c1')),
+      ];
+      final server = _FakeInvoker(
+        (body) =>
+            body['cursor'] == null ? opens.removeAt(0) : _ok(page([keyOpen])),
+      );
+      final container = await open(tester, server);
+      expect(feed(container).hasError, isTrue);
+      final list = container.read(practiceCircleFeedProvider(_forYou).notifier);
+      unawaited(list.refresh());
+      await tester.pump(const Duration(seconds: 1));
+      unawaited(list.refresh());
+      await tester.pump();
+      expect(keysOf(container), isEmpty);
+
+      unawaited(list.loadMore());
+      await tester.pump();
+      expect([for (final body in server.calls) body['cursor']],
+          [null, null, null, 'c1']);
+      expect(server.backupCalls, isEmpty);
+      expect(keysOf(container), [keyOpen]);
+
+      slowRetry.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expect(keysOf(container), [keyOpen]);
+    });
+
+    testWidgets('等著往下翻的時候又重整、換了帳號：那一頁不送，也不替新的清單翻；新的清單馬上能翻，不等上一次的',
+        (tester) async {
+      for (final name in ['又重整', '換了帳號', '備援還在路上就換了帳號']) {
+        for (final oldReturnsFirst in [true, false]) {
+          final reason = '$name，上一次${oldReturnsFirst ? '先' : '後'}回來';
+          final formal = Completer<PracticeInvokeResponse>();
+          final backup = Completer<PracticeInvokeResponse>();
+          final firstPage = _ok(page([keyBackup], nextCursor: 'c1'));
+          final opens = <FutureOr<PracticeInvokeResponse>>[
+            formal.future,
+            _ok(page([keyOpen], nextCursor: 'c9')),
+          ];
+          final server = _FakeInvoker(
+            (body) => body['cursor'] == null
+                ? opens.removeAt(0)
+                : _ok(page([keyBackup])),
+            backup: (_) => backup.future,
+          );
+          List<Object?> cursors() =>
+              [for (final body in server.calls) body['cursor']];
+          final owner = StreamController<String?>();
+          addTearDown(owner.close);
+          final container = await open(tester, server, owner: owner.stream);
+          owner.add('user-1');
+          await tester.pump();
+          await tester.pump(slowAfter);
+          final list =
+              container.read(practiceCircleFeedProvider(_forYou).notifier);
+          if (name != '備援還在路上就換了帳號') {
+            backup.complete(firstPage);
+            await tester.pump();
+            unawaited(list.loadMore());
+            await tester.pump();
+          }
+          expect(cursors(), [null], reason: reason);
+
+          if (name == '又重整') {
+            unawaited(list.refresh());
+          } else {
+            owner.add('user-b');
+          }
+          await tester.pump(Duration.zero);
+          await tester.pump();
+          expect(keysOf(container), [keyOpen], reason: reason);
+          if (!backup.isCompleted) backup.complete(firstPage);
+          if (oldReturnsFirst) formal.complete(firstPage);
+          await tester.pump();
+          expect(cursors(), [null, null], reason: reason);
+
+          unawaited(list.loadMore());
+          await tester.pump();
+          expect(cursors(), [null, null, 'c9'], reason: reason);
+          expect(keysOf(container), [keyOpen, keyBackup], reason: reason);
+          if (!oldReturnsFirst) formal.complete(firstPage);
+          await tester.pump(kPracticeCircleFeedRequestTimeout);
+          expect(cursors(), [null, null, 'c9'], reason: reason);
+        }
+      }
+    });
+
+    testWidgets('重整的時候又往下翻：上一次的等待不會把這一次的清掉（#262 主審第 2 輪建議 2）', (tester) async {
+      // 正式的時間（4 秒、8 秒）剛好碰不到，備援提早到 1 秒才會。
+      final server = _FakeInvoker(
+        (body) => body['cursor'] == null
+            ? Completer<PracticeInvokeResponse>().future
+            : _ok(page([keyOpen])),
+        backup: (_) => _ok(page([keyBackup], nextCursor: 'c1')),
+      );
+      final container = _container(server, overrides: [
+        practiceCircleBackupReadTimingProvider.overrideWithValue((
+          slowAfter: const Duration(seconds: 1),
+          failurePause: Duration.zero,
+        )),
+      ]);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(keysOf(container), [keyBackup]);
+
+      final list = container.read(practiceCircleFeedProvider(_forYou).notifier);
+      unawaited(list.refresh());
+      unawaited(list.loadMore());
+      await tester.pump(const Duration(seconds: 1));
+      unawaited(list.loadMore());
+      await tester.pump(const Duration(milliseconds: 6999));
+      expect(server.calls, hasLength(2), reason: '滿 8 秒的只有上一次');
+
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(server.calls, hasLength(3));
+      expect(server.calls.last['cursor'], 'c1');
+      await timeOut(tester);
+    });
+
+    testWidgets('離開畫面、還沒釋放的那一小段空檔：延後才送的備援與往下翻都不送', (tester) async {
+      // 釋放排在下一個計時器：離開之後先到的那一件事，就落在空檔裡。
+      final formal = Completer<PracticeInvokeResponse>();
+      final server = _FakeInvoker(
+        (body) => body['cursor'] == null ? formal.future : _ok(page([keyOpen])),
+        backup: (_) => _ok(page([keyBackup], nextCursor: 'c1')),
+      );
+      final left = _container(server);
+      late final ProviderSubscription<Object?> leaving;
+      Timer(slowAfter, () => leaving.close());
+      leaving = left.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump();
+      await tester.pump(slowAfter);
+      expect(server.calls, hasLength(1));
+      expect(server.backupCalls, isEmpty);
+
+      final container = _container(server);
+      final screen =
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump();
+      await tester.pump(slowAfter);
+      unawaited(
+        container.read(practiceCircleFeedProvider(_forYou).notifier).loadMore(),
+      );
+      await tester.pump();
+      expect(server.backupCalls, hasLength(1));
+      screen.close();
+      formal.complete(_ok(page([keyOpen])));
+      await timeOut(tester);
+      expect(server.calls, hasLength(2), reason: '只有兩次正式開啟');
+    });
+
+    testWidgets('離開又馬上回來（還沒釋放）：照樣往下翻；中間換了帳號也一樣', (tester) async {
+      for (final switched in [false, true]) {
+        final formal = Completer<PracticeInvokeResponse>();
+        final server = _FakeInvoker(
+          (body) =>
+              body['cursor'] == null ? formal.future : _ok(page([keyOpen])),
+          backup: (_) => _ok(page([keyBackup], nextCursor: 'c1')),
+        );
+        final owner = StreamController<String?>()..add('user-1');
+        addTearDown(owner.close);
+        final container = _container(server, owner: owner.stream);
+        Future<void> loadMore() => container
+            .read(practiceCircleFeedProvider(_forYou).notifier)
+            .loadMore();
+        final screen =
+            container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        await tester.pump();
+        await tester.pump(slowAfter);
+        unawaited(loadMore());
+        await tester.pump();
+        screen.close();
+        if (switched) {
+          owner.add('user-b');
+          await tester.pump();
+        }
+        container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        if (switched) {
+          await tester.pump(slowAfter);
+          unawaited(loadMore());
+        }
+        formal.complete(_ok(page([keyOpen])));
+        await tester.pump(Duration.zero);
+        expect(keysOf(container), [keyBackup, keyOpen], reason: '$switched');
+        expect(server.calls, hasLength(switched ? 3 : 2));
       }
     });
 

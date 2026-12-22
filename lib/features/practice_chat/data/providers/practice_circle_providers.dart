@@ -24,6 +24,7 @@ import '../repositories/practice_circle_feed_memory.dart';
 import '../repositories/practice_circle_feed_snapshot_store.dart';
 import '../repositories/practice_local_data_fence.dart';
 import '../services/practice_chat_api_service.dart';
+import '../services/practice_chat_region_route.dart';
 import '../services/practice_circle_backup_read.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_activity_unread_provider.dart';
@@ -67,8 +68,12 @@ const int kCircleAutoLoadStallLimit = 3;
 typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
 
 /// 讀到的第一頁，與那一次送出前拿的鈴鐺號碼（正式開啟與備援讀取各拿各的，[circleReadWithBackup]）。[page] 是 null＝
-/// 沒有生活圈（只有正式開啟會說）。
-typedef _FirstPageRead = ({CircleFeedPage? page, int ticket});
+/// 沒有生活圈（只有正式開啟會說）。[pageAfter] 只有備援先讀到時才有（[PracticeCircleFeedNotifier._pageAfter]）。
+typedef _FirstPageRead = ({
+  CircleFeedPage? page,
+  int ticket,
+  Future<void>? pageAfter,
+});
 
 /// 「她們的動態」的首頁：為你推薦、不篩話題（載入優化規格 v2 開頭的定義）。只有它存手機快照。
 const CircleFeedQuery kCircleHomeFeedQuery =
@@ -461,8 +466,12 @@ class PracticeCircleFeedNotifier
   /// 第 1 項）。不然兩次都送出去，先成功的那次被丟掉，後一次失敗又退回舊快照。
   Future<void>? _snapshotRefresh;
 
-  /// 這個清單的正式開啟送出去、還沒回來的有幾次。備援先讀到第一頁時還不是 0，這時往下翻不指定區域（[loadMore]）。
-  int _opensInFlight = 0;
+  /// 第一頁是備援先讀到的時候，往下翻之前要先等的（[loadMore]）：同一次的正式開啟回來（不論成敗），或送出滿 8 秒、
+  /// 路由退回了。null＝不用等。
+  Future<void>? _pageAfter;
+
+  /// 還有畫面在看這個清單。離開之後，Riverpod 到下一個 frame 才真的釋放；這段空檔裡，延後才送的備援與往下翻都不送。
+  bool _watched = true;
 
   @override
   FutureOr<CircleFeedState> build(CircleFeedQuery arg) {
@@ -475,6 +484,9 @@ class PracticeCircleFeedNotifier
       _generation++;
       _closeSwapWindow();
     });
+    _watched = true;
+    ref.onCancel(() => _watched = false);
+    ref.onResume(() => _watched = true);
     _snapshotOpen = null;
     _swapOnArrival = false;
     _snapshotRefresh = null;
@@ -829,9 +841,18 @@ class PracticeCircleFeedNotifier
   /// Riverpod 的錯誤狀態留著上一個帳號的那一份，拿它的游標就會用新帳號替上一個帳號翻頁。畫面在錯誤狀態只放錯誤畫面
   /// 與重試，本來就沒有翻頁的按鈕。
   ///
-  /// 第一頁是備援先讀到的、正式開啟還卡在路上時，這一頁跟備援一樣不指定區域：送出 8 秒路由才會退回，照平常送就會
-  /// 跟著卡在同一區，等滿 16 秒才出現重試（#262 主審第 1 輪 P2）。
+  /// 第一頁是備援先讀到的：先等同一次的正式開啟回來，或滿 8 秒、路由退回了（[_pageAfter]），再照平常送。馬上送會跟著
+  /// 卡在同一區，等滿 16 秒才出現重試（#262 主審第 1 輪 P2）；改送別區，那一區剛好不行時，又多出原本沒有的重試（第 2 輪
+  /// P2）。
   Future<void> loadMore({bool manual = false}) async {
+    final pageAfter = _pageAfter;
+    if (pageAfter != null) {
+      final generation = _generation;
+      await pageAfter;
+      // 等的期間又重整、換了帳號、離開畫面：不翻。
+      if (generation != _generation || !_watched) return;
+      _pageAfter = null;
+    }
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
     final shown = state;
     final current = shown.valueOrNull;
@@ -863,7 +884,6 @@ class PracticeCircleFeedNotifier
             tab: arg.tab,
             cursor: cursor,
             topic: arg.topic,
-            pinRegion: _opensInFlight == 0,
           )
           .timeout(kPracticeCircleFeedRequestTimeout);
       if (page != null) {
@@ -946,6 +966,8 @@ class PracticeCircleFeedNotifier
     required bool read,
     required int generation,
   }) async {
+    // 重新讀第一頁：上一次的等待不算了，往下翻只看這一次的。
+    _pageAfter = null;
     final owner = read
         ? await ref.read(practiceCollectionOwnerProvider.future)
         : await ref.watch(
@@ -966,20 +988,13 @@ class PracticeCircleFeedNotifier
     // 各清過幾次。
     final snapshot = _homeSnapshotTicket(practiceOwnerId(owner));
     final remembered = _memoryTicket(practiceOwnerId(owner));
+    Future<void>? opened;
     final first = await circleReadWithBackup<_FirstPageRead>(
       open: () async {
-        _opensInFlight++;
-        try {
-          return (
-            page: await api.fetchPracticeCircleFeed(
-              tab: arg.tab,
-              topic: arg.topic,
-            ),
-            ticket: activityTicket,
-          );
-        } finally {
-          _opensInFlight--;
-        }
+        final opening =
+            api.fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic);
+        opened = _returnedOrRerouted(opening);
+        return (page: await opening, ticket: activityTicket, pageAfter: null);
       },
       backup: () async {
         final ticket = activity.beginRead();
@@ -992,7 +1007,7 @@ class PracticeCircleFeedNotifier
           case CirclePureReadOk(value: final page):
             // 空的一頁不用：不能拿空清單蓋掉正式開啟的錯誤（規格 v1.1 第 4.1 節），有沒有在補內容也只有正式開啟會說。
             if (page.items.isEmpty && page.nextCursor == null) return null;
-            return (page: page, ticket: ticket);
+            return (page: page, ticket: ticket, pageAfter: opened);
           case CirclePureReadUnsupported():
             // 跟自動補查讀到「不支援」一樣（[autoRefresh]）：手機快照與記憶體裡的都清掉。
             snapshot?.unavailable();
@@ -1001,10 +1016,11 @@ class PracticeCircleFeedNotifier
         }
       },
       mayReadAgain: (error) => error is! PracticeCircleFeedRejectedException,
-      stillWanted: () => generation == _generation,
+      stillWanted: () => generation == _generation && _watched,
       timeout: kPracticeCircleFeedRequestTimeout,
       timing: backupTiming,
     );
+    if (generation == _generation) _pageAfter = first.pageAfter;
     final page = first.page;
     if (page == null) {
       snapshot?.unavailable();
@@ -1034,6 +1050,16 @@ class PracticeCircleFeedNotifier
       activityTicket: first.ticket,
       claimRefresh: true,
     );
+  }
+
+  /// 正式開啟回來（不論成敗），或送出滿 [kPracticeChatRegionSlowFallback]：那時路由已經不再指定那一區。跟著 [opening]
+  /// 同步呼叫，計時才會排在路由自己的後面。
+  static Future<void> _returnedOrRerouted(Future<Object?> opening) async {
+    try {
+      await opening.timeout(kPracticeChatRegionSlowFallback);
+    } catch (_) {
+      // 失敗、滿 8 秒：都可以往下翻了。
+    }
   }
 
   /// 這次讀取要不要碰首頁的手機快照：只有首頁（[kCircleHomeFeedQuery]）、登入了才要。ref 在送出之前讀。

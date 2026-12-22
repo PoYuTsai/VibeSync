@@ -231,7 +231,7 @@ npx.cmd --yes supabase secrets set MOMENT_CIRCLE_FAST_READ_ENABLED=test --projec
 - 觀測（`practice_circle_timing`）：
   - 每一行多 `region`，是 Edge 執行的區域，例如 `ap-northeast-1`。這一欄不看開關，部署之後就有；`SB_REGION` 沒設或格式不對就不記。
   - 沒有指定時，Supabase 挑離使用者最近的區域，量到過 `ap-northeast-1`（東京）與 `ap-southeast-1`（新加坡）；資料庫在 `ap-southeast-2`（雪梨）。#231（載入優化 PR-12）之後的 App，把首頁的兩種讀取（正式開啟與 `practice_circle_feed_read`）指定在 `ap-southeast-2` 執行。連不上、回的錯誤不是 practice-chat 自己發的，或 8 秒沒回，這次開 App 接下來就改走預設區域（規格 v2 第 4.3 節 S3）。網頁版不指定。裝了新版之後，首頁讀取那一行出現別的區域，就是退回過，或是還沒更新的 App 送的：log 沒有帳號與 App 版本的欄位。
-  - 第一頁太慢或失敗時的備援讀取（規格 v2 第 4.3 節 S3，PR-12 補強）不指定區域，這裡記成 `mode: feed_read`。單看一行認不出是不是備援：網頁版與已經退回預設區域的 App，自動補查也是 `feed_read` 加別的區域。只能看趨勢：`region` 不是 `ap-southeast-2` 的 `feed_read` 變多時，對照同一段時間 `mode: feed` 的 `totalMs`、`cold` 與 `status`，看是不是雪梨那一區太慢或常失敗。備援先讀到、正式開啟還卡在路上時，往下翻的那幾行 `feed`（`page: more`）也不在雪梨。
+  - 第一頁太慢或失敗時的備援讀取（規格 v2 第 4.3 節 S3，PR-12 補強）不指定區域，這裡記成 `mode: feed_read`。單看一行認不出是不是備援：網頁版與已經退回預設區域的 App，自動補查也是 `feed_read` 加別的區域。只能看趨勢：`region` 不是 `ap-southeast-2` 的 `feed_read` 變多時，對照同一段時間 `mode: feed` 的 `totalMs`、`cold` 與 `status`，看是不是雪梨那一區太慢或常失敗。
   - 走平行讀取的那一行多 `parallelRead: true`。一起跑的段不能相加。比快慢看 `totalMs`，而且只拿同一類請求比（同樣是 `cold: true` 或 `false`）。
   - `ms.threads` 只有讀留言串（多讀的那批），串的狀態另記 `ms.threadStates`。那批整批讀不到、用這一頁重讀時，多一個 `ms.threadsRetry`（#227）；重讀過了 1.5 秒會取消，另記一筆 `practice_circle_threads_retry_timeout`。這兩個常常出現，就是留言串的查詢出了問題，先關掉開關再查。
   - 平行讀取時，要讀哪些按讚，先照組裝的規則排一次草稿。這段時間只算在 `totalMs` 裡，不算在 `ms.assemble`。
