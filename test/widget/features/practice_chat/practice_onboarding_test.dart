@@ -1180,6 +1180,25 @@ void main() {
       }
     });
 
+    testWidgets('QA21 第 5 則回來時付費頁正開著：不蓋在上面，也不算看過；關掉才出現', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      await sayTimes(tester, 4);
+      await send(tester, '第五句');
+      await tester.pump(const Duration(milliseconds: 50));
+      unawaited(h.router.push('/paywall'));
+      await tester.pumpAndSettle();
+      expect(find.text('stub:/paywall'), findsOneWidget);
+      expect(h.chat.sent('chat'), hasLength(5));
+      expect(_bubbles(), isEmpty);
+      expect(h.guide.requests, isNot(contains('claim hint')));
+      h.router.pop();
+      await tester.pumpAndSettle();
+      expect(h.state(tester).aiReplyCount, 5);
+      expect(_bubbles(), ['hint']);
+      expect(h.guide.row('user-a')!.hintSeen, isTrue);
+    });
+
     testWidgets('QA21 按結束練習：提醒收起，不留在拆解畫面上', (tester) async {
       await open(tester);
       await enterChat(tester);
