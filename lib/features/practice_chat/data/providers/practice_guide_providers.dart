@@ -529,12 +529,13 @@ class PracticeGuideCueSession extends ChangeNotifier {
     }
   }
 
-  /// 顯示中的提醒真的畫在畫面上了（第一個畫面之後呼叫）。
-  void reportShown() {
+  /// 顯示中的提醒真的畫在畫面上了。回這是不是第一次（同一個提醒重畫不算）。
+  bool reportShown() {
     final lease = _lease;
-    if (!_visible || lease == null) return;
+    if (!_visible || lease == null) return false;
     _lease = null;
     lease.guide.cueShown(_cue!, lease.token);
+    return true;
   }
 
   /// 收起來：按 ×、開始打字、點了被講解的東西、離開，或不再適用。

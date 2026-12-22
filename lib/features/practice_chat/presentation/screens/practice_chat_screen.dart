@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -15,6 +16,7 @@ import '../../../subscription/data/providers/subscription_providers.dart';
 import '../../../subscription/presentation/paywall_entry.dart';
 import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
+import '../../data/providers/practice_guide_providers.dart';
 import '../../data/services/practice_chat_api_service.dart'
     show
         PracticeFreeTrialStatus,
@@ -30,12 +32,14 @@ import '../../domain/entities/practice_learning_mode.dart';
 import '../../domain/entities/practice_message.dart';
 import '../../domain/entities/practice_profile.dart';
 import '../../domain/entities/practice_session.dart';
+import '../../domain/practice_guide_policy.dart';
 import '../widgets/practice_chat_quote_widgets.dart';
 import '../widgets/practice_data_gate_view.dart';
 import '../widgets/practice_debrief_card.dart';
 import '../widgets/practice_game_coach_intro.dart';
 import '../widgets/practice_game_intro_sheet.dart';
 import '../widgets/practice_girl_photo.dart';
+import '../widgets/practice_guide_overlay.dart';
 import '../widgets/practice_profile_sheet.dart';
 import '../widgets/practice_temperature_style.dart';
 import '../widgets/practice_trial_used_up_sheet.dart';
@@ -85,6 +89,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   late final _scrollController =
       ScrollController(onAttach: _openChatListAtBottom);
 
+  /// 最後一次捲動停在她最後那一則。鍵盤或提醒把對話擠矮時位置不會自己跟上，靠它知道本來在看哪裡。
+  bool _atLastReply = true;
+
   /// 上一次打開時停到最下面的那一欄聊天（它的捲動狀態）。
   ScrollContext? _chatListOpenedAtBottom;
   _BoundAppliedHintDraft? _appliedHintDraft;
@@ -108,35 +115,56 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 這一頁正式按提示時的 controller：這一頁離開時告訴它（[PracticeChatController.leaveChatPage]）。
   PracticeChatController? _hintController;
 
+  /// 開新的一段之前正在讀帳號進度（[_openWhenAccountKnown]）：讀到之後要做的事；null＝沒有在等。
+  VoidCallback? _pendingOpen;
+
+  /// 上面那一次讀不到：停在重試。
+  bool _accountUnreachable = false;
+
+  /// 每讀一次加一：換了帳號之後，晚回來的那一次不算。
+  int _accountRun = 0;
+
+  /// 正在從資料卡進對話框（可能在等他同意）：連點只算一次。
+  bool _startingChat = false;
+
+  /// 聊天室的三個提醒（第 16、17、18 幕），一次最多一個。
+  late final _cues = PracticeGuideCueSession(
+    () => ref.read(practiceGuideProvider.notifier),
+  )..addListener(_onCueChanged);
+
+  /// 提醒講的是哪一場的第幾則回覆：換了場、又多了一則就過期。
+  ({String sessionId, int aiReplyCount})? _cueTurn;
+
+  /// 她這則回覆還在一顆一顆跳出來，跳完才講解。
+  Timer? _replyRevealing;
+
+  /// 沒有提醒時，角色列以下、底部列以上有多高：連一句話都放不下就先等。
+  double _chatRoom = 0;
+
+  /// 這一頁在最上面（沒有被簡介、確認視窗或別頁蓋住）。
+  bool _onTop = true;
+
+  /// 「提示」鈕的位置：第 18 幕的尖角指著它。
+  final _hintButtonKey = GlobalKey();
+
+  /// 輸入框上一次的內容，跟它比才知道是不是真的被改了。
+  TextEditingValue _lastInput = TextEditingValue.empty;
+  bool _settingInput = false;
+
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
+    _controller.addListener(_onInputChanged);
+    _scrollController.addListener(_onChatScrolled);
+    _lifecycle = AppLifecycleListener(onResume: _onAppResumed);
     final startProfileId = widget.startProfileId;
     if (startProfileId != null) {
       // 必須 post-frame：riverpod 禁止 build 期間同步改 provider state；
       // 此時首幀的 watch 已掛上 listener，controller 不會再被 autoDispose。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        // 練習室資料關卡還沒放行（剛換帳號、整理中、清不掉）就不開：那時的控制器讀不到手機上的資料、也不送
-        // 請求，開了只會是空的一場（#176 主審第 1 輪）。從她的貼文帶引用進來也一樣：這次的引用不帶，關卡放行時
-        // 這一頁改成一般進來（[_resetForPracticeDataChange]）。
-        final access = ref.read(practiceDataGateProvider).access;
-        if (!access.isReady) return;
-        final quote = widget.quote;
-        if (quote != null) {
-          // 按 ✈︎ 時畫面上那份動態的帳號（[PracticeChatQuote.owner]）跟練習室資料的主人（關卡放行的那一個，就是現在
-          // 登入的人）一樣，才接手那則（#243）。沒有啟動關卡的環境（測試）兩邊都是 null。
-          if (quote.owner == access.ownerId) {
-            _openFromCircleQuote(startProfileId, quote);
-            return;
-          }
-          // 按 ✈︎ 之後、接手之前換了帳號（那則是上一個帳號動態上的）：不帶，照一般進來，同意與教學的時機也照
-          // 一般的（同私訊引用關了）。
-          setState(() => _fromCircleQuote = false);
-        }
-        ref
-            .read(practiceChatControllerProvider.notifier)
-            .startSessionWithProfile(startProfileId);
+        if (mounted) _openEntry(startProfileId);
       });
     } else {
       // 一般進來（不是從她的貼文）：上一個入口沒送出的引用不帶過來（9.2「沒送就丟」）。關卡沒放行時不建
@@ -153,6 +181,87 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       if (!mounted) return;
       _maybeShowGameIntro();
     });
+  }
+
+  /// 帶著她的 id 進來：接回原本那一段直接開；要開新的一段，先讀好帳號進度。
+  void _openEntry(String profileId) {
+    // 練習室資料關卡還沒放行（剛換帳號、整理中、清不掉）就不開：那時的控制器讀不到手機上的資料、也不送
+    // 請求，開了只會是空的一場（#176 主審第 1 輪）。從她的貼文帶引用進來也一樣：這次的引用不帶，關卡放行時
+    // 這一頁改成一般進來（[_resetForPracticeDataChange]）。
+    final access = ref.read(practiceDataGateProvider).access;
+    if (!access.isReady) return;
+    final quote = widget.quote;
+    // 按 ✈︎ 時畫面上那份動態的帳號（[PracticeChatQuote.owner]）跟練習室資料的主人（關卡放行的那一個，就是現在
+    // 登入的人）一樣，才接手那則（#243）。沒有啟動關卡的環境（測試）兩邊都是 null。
+    // 按 ✈︎ 之後、接手之前換了帳號（那則是上一個帳號動態上的）：不帶，照一般進來，同意與教學的時機也照
+    // 一般的（同私訊引用關了）。
+    if (quote != null && quote.owner != access.ownerId) {
+      setState(() => _fromCircleQuote = false);
+    }
+    void open() {
+      if (quote != null && _fromCircleQuote) {
+        _openFromCircleQuote(profileId, quote);
+        return;
+      }
+      ref
+          .read(practiceChatControllerProvider.notifier)
+          .startSessionWithProfile(profileId);
+    }
+
+    final startsNew = ref
+        .read(practiceChatControllerProvider.notifier)
+        .entryStartsNewConversation(
+          profileId: profileId,
+          fromCircleQuote: _fromCircleQuote,
+          isPaid: ref.read(subscriptionProvider).isPremium,
+        );
+    if (startsNew) {
+      _openWhenAccountKnown(open);
+    } else {
+      open();
+    }
+  }
+
+  /// 開新的一段之前先知道這個帳號聊成功過沒有：第一局固定一般難度、新手模式。通常手上就有，直接 [open]；要問
+  /// 伺服器就先顯示準備中，讀不到停在重試，不先露出可以選的設定、也不建局。
+  void _openWhenAccountKnown(VoidCallback open) {
+    if (ref.read(practiceGuideProvider.notifier).accountIfFresh != null) {
+      open();
+    } else {
+      unawaited(_prepareAccount(open));
+    }
+  }
+
+  Future<void> _prepareAccount(VoidCallback open) async {
+    final run = ++_accountRun;
+    setState(() {
+      _pendingOpen = open;
+      _accountUnreachable = false;
+    });
+    final account =
+        await ref.read(practiceGuideProvider.notifier).prepareNewConversation();
+    if (!mounted || run != _accountRun) return;
+    if (account is PracticeGuideAccountUnknown) {
+      setState(() => _accountUnreachable = true);
+      return;
+    }
+    setState(() => _pendingOpen = null);
+    open();
+    unawaited(_maybeShowGameIntro());
+  }
+
+  /// 手上這一段還沒開聊（例如接回的草稿），也還不知道帳號聊成功過沒有：是不是第一局還沒定。
+  bool _openingUndecided(PracticeChatState state) =>
+      state.girl != null &&
+      state.messages.isEmpty &&
+      state.firstSetupLocked == null &&
+      ref.read(practiceGuideProvider).account is PracticeGuideAccountUnknown;
+
+  /// 回到前景：別台可能剛聊成功或看過提醒，更新一次帳號進度。
+  void _onAppResumed() {
+    if (!ref.read(practiceDataGateProvider).access.isReady) return;
+    ref.read(practiceGuideProvider.notifier).refresh();
+    _checkCue();
   }
 
   /// 開啟 Game 教學卡；Free 帳號附訂閱鈎子，點「查看方案」導付費牆。
@@ -188,6 +297,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     // 練習室資料關卡沒放行時不建聊天控制器；放行之後由 [_resetForPracticeDataChange] 再檢查一次。
     if (!ref.read(practiceDataGateProvider).access.isReady) return;
     final state = ref.read(practiceChatControllerProvider);
+    // 還不知道是不是第一局：先不跳，讀到帳號進度再檢查一次（[_prepareAccount]）。
+    if (_pendingOpen != null || _openingUndecided(state)) return;
     if (state.learningMode != PracticeLearningMode.game ||
         (!afterFirstSend && state.messages.isNotEmpty)) {
       return;
@@ -216,6 +327,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     // 這一頁按的提示還在路上：帶著引用的那一發回來不再顯示（#173 主審第 3 輪 P1）。只改 controller
     // 自己的欄位、不動 state，這裡直接叫。
     _hintController?.leaveChatPage(this);
+    _lifecycle.dispose();
+    _replyRevealing?.cancel();
+    _cues.dispose();
     _controller.dispose();
     _inputFocusNode.dispose();
     _scrollController.dispose();
@@ -229,14 +343,23 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     unawaited(AppHaptics.strong());
     setState(() => _chatOpenedSessionId = sessionId);
     _inputFocusNode.requestFocus();
+    _guideChatOpened();
   }
 
   /// 「開始和她聊」。從動態私訊進來時先問 AI 資料同意（還沒同意過才問）：不同意就留在資料卡，
   /// 之後送出時照舊會再問（9.2 第 1 點）。
   Future<void> _startChatFromCta(String sessionId) async {
-    if (_fromCircleQuote && !await _ensurePracticeConsent()) return;
-    if (ref.read(practiceChatControllerProvider).sessionId != sessionId) return;
-    _openChat(sessionId);
+    if (_startingChat || _chatOpenedSessionId == sessionId) return;
+    _startingChat = true;
+    try {
+      if (_fromCircleQuote && !await _ensurePracticeConsent()) return;
+      if (ref.read(practiceChatControllerProvider).sessionId != sessionId) {
+        return;
+      }
+      _openChat(sessionId);
+    } finally {
+      _startingChat = false;
+    }
   }
 
   /// 從她的貼文按 ✈︎ 進來（9.2 第 1 點）：接回或續聊直接進對話框（訊息還在），開新的一場
@@ -295,10 +418,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
           await showPracticeTrialUsedUpSheet(context, block: block);
           return;
         }
-        ref
-            .read(practiceChatControllerProvider.notifier)
-            .startFreshFromCircleQuote(quote);
-        ref.invalidate(practiceFreeTrialStatusProvider);
+        _openWhenAccountKnown(() {
+          ref
+              .read(practiceChatControllerProvider.notifier)
+              .startFreshFromCircleQuote(quote);
+          ref.invalidate(practiceFreeTrialStatusProvider);
+        });
       case _QuoteEndedChoice.debrief:
         await _endPractice();
     }
@@ -395,6 +520,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   }
 
   Future<void> _requestHint() async {
+    _hideShownCue();
     _inputFocusNode.unfocus();
     if (!await _ensurePracticeConsent()) return;
     final controller = ref.read(practiceChatControllerProvider.notifier);
@@ -411,10 +537,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   void _restartSamePartner() {
     final profileId = ref.read(practiceChatControllerProvider).girl?.profileId;
     if (profileId == null) return;
-    ref
-        .read(practiceChatControllerProvider.notifier)
-        .startFreshSessionWithProfile(profileId);
-    ref.invalidate(practiceFreeTrialStatusProvider);
+    _openWhenAccountKnown(() {
+      ref
+          .read(practiceChatControllerProvider.notifier)
+          .startFreshSessionWithProfile(profileId);
+      ref.invalidate(practiceFreeTrialStatusProvider);
+    });
   }
 
   /// 續聊同一位：付費才放行；Free 由 controller 觸發付費牆（不動 transcript）。
@@ -424,6 +552,197 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         .read(practiceChatControllerProvider.notifier)
         .continueWithSamePartner(isPaid: isPaid);
   }
+
+  // ── 首局引導 ──────────────────────────────────────────────────────
+
+  /// 資料卡上的「下一步」：只換到指著開聊鈕的那一步，不開聊、不送訊息。
+  void _onGuideNext() {
+    final state = ref.read(practiceChatControllerProvider);
+    if (_setupStep(state) != PracticeGuideStep.setup) return;
+    ref
+        .read(practiceGuideProvider.notifier)
+        .advanceSetup(PracticeGuideSetupStep.start);
+    _precachePose(PracticeGuideStep.avatar);
+    _announce(
+      PracticeSetupGuide.speech(
+        PracticeGuideStep.start,
+        state.girl!.displayName,
+      ),
+    );
+  }
+
+  PracticeGuideStep? _setupStep(PracticeChatState state) => practiceSetupStep(
+        firstSetupLocked: state.firstSetupLocked,
+        progress: ref.read(practiceGuideProvider).progress,
+      );
+
+  /// 對話框真的打開了：資料卡的兩步走完；第一次進來再指一下大頭貼（第 16 幕）。
+  void _guideChatOpened() {
+    final state = ref.read(practiceChatControllerProvider);
+    final progress = ref.read(practiceGuideProvider).progress;
+    final avatarDue = practiceAvatarCueDue(
+      firstSetupLocked: state.firstSetupLocked,
+      startedChatting: state.messages.isNotEmpty,
+      progress: progress,
+    );
+    if (_setupStep(state) != null) {
+      ref
+          .read(practiceGuideProvider.notifier)
+          .advanceSetup(PracticeGuideSetupStep.done);
+    }
+    if (avatarDue) _offerCue(PracticeGuideCue.avatar, state);
+  }
+
+  /// 剛確認的一回合要講解溫度計或提示（第 17、18 幕）：她這則回覆全部跳出來之後再顯示。
+  void _onTurnCue(PracticeGuideTurnCue next) {
+    final state = ref.read(practiceChatControllerProvider);
+    if (state.sessionId != next.turn.sessionId || state.messages.isEmpty) {
+      return;
+    }
+    final parts = _splitBubbles(state.messages.last.text).length;
+    _replyRevealing?.cancel();
+    _replyRevealing = parts < 2
+        ? null
+        : Timer(Duration(seconds: parts - 1), () {
+            if (mounted) setState(() {});
+          });
+    _offerCue(next.cue, state);
+  }
+
+  void _offerCue(PracticeGuideCue cue, PracticeChatState state) {
+    _cueTurn = (
+      sessionId: state.sessionId,
+      aiReplyCount: state.aiReplyCount,
+    );
+    _precachePose(practiceGuideStepOf(cue));
+    // 重畫一次：畫完就看現在適不適合顯示（[_checkCue]）。
+    setState(() => _cues.offer(cue));
+  }
+
+  /// 每次畫完看一次等著的（或正在顯示的）提醒還適不適用。
+  void _checkCue() {
+    final cue = _cues.current;
+    final turn = _cueTurn;
+    if (!mounted || cue == null || turn == null) return;
+    final state = ref.read(practiceChatControllerProvider);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _cues.update(
+      practiceCueFit(
+        sameConversationTurn: state.sessionId == turn.sessionId &&
+            state.aiReplyCount == turn.aiReplyCount,
+        userMovedOn: state.isSending ||
+            (cue != PracticeGuideCue.avatar && _controller.text.isNotEmpty),
+        ended: state.ended ||
+            state.sessionComplete ||
+            state.isDebriefing ||
+            state.debrief != null,
+        blocked: state.partnerBlocked,
+        targetUsable: switch (cue) {
+          PracticeGuideCue.avatar => state.messages.isEmpty,
+          PracticeGuideCue.temperature => state.isBeginnerMode,
+          PracticeGuideCue.hint => _hintCueUsable(state),
+        },
+        foreground: _onTop &&
+            (lifecycle == null || lifecycle == AppLifecycleState.resumed),
+        targetBusy: (_replyRevealing?.isActive ?? false) ||
+            state.isHintLoading ||
+            state.isPersistingTurn ||
+            (cue != PracticeGuideCue.avatar &&
+                _cues.visible == null &&
+                _chatRoom < _BarCue.minRoomOf(context)),
+      ),
+    );
+  }
+
+  /// 「提示」鈕真的按得動、額度也夠，而且這個帳號還沒用過：第 18 幕才指它。
+  bool _hintCueUsable(PracticeChatState state) {
+    final subscription = ref.read(subscriptionProvider);
+    final used = ref.read(practiceGuideProvider).progress?.hasUsedHint ?? false;
+    return state.isBeginnerMode &&
+        _canPressHint(state) &&
+        !used &&
+        !state.quotaExceeded &&
+        subscription.dailyRemaining > 0 &&
+        subscription.monthlyRemaining > 0;
+  }
+
+  void _onCueChanged() {
+    if (!mounted) return;
+    // 第 17、18 幕講的就是她剛回的那則：出現時回到那裡（[_keepLastReplyInView]）。
+    if (_cueAboutLastReply) _atLastReply = true;
+    setState(() {});
+  }
+
+  /// 正在顯示的是第 17 或 18 幕。
+  bool get _cueAboutLastReply => switch (_cues.visible) {
+        PracticeGuideCue.temperature || PracticeGuideCue.hint => true,
+        PracticeGuideCue.avatar || null => false,
+      };
+
+  void _onChatScrolled() {
+    if (!_scrollController.hasClients) return;
+    _atLastReply = _scrollController.position.extentAfter < 24;
+  }
+
+  /// 提醒排進頁面、鍵盤升起都會把對話擠矮；講解她這則回覆時，它要一直看得到。
+  void _keepLastReplyInView() {
+    if (!_cueAboutLastReply || !_atLastReply || !_scrollController.hasClients) {
+      return;
+    }
+    final position = _scrollController.position;
+    if (position.extentAfter > 0) position.jumpTo(position.maxScrollExtent);
+  }
+
+  /// 提醒真的出現在畫面上了：記下看過，也請讀屏念出來（不搶走輸入框的焦點）。
+  void _onCueShown(PracticeGuideCue cue, String girlName) {
+    if (!mounted || _cues.visible != cue || !_cues.reportShown()) return;
+    _announce(practiceGuideCueSpeech(cue, girlName));
+  }
+
+  /// 玩家按了大頭貼或「提示」：顯示中的提醒先收起，他按的那一下照樣算數。還沒顯示的留著。
+  void _hideShownCue() {
+    if (_cues.visible != null) _cues.dismiss();
+  }
+
+  /// 玩家真的動了輸入框（打字、貼上、注音組字）就收起提醒。自動聚焦、移動游標不算，程式自己清空或還原的也
+  /// 不算（[_setInput]）。
+  void _onInputChanged() {
+    final value = _controller.value;
+    final edited = value.text != _lastInput.text ||
+        (value.composing != _lastInput.composing &&
+            !value.composing.isCollapsed);
+    _lastInput = value;
+    if (edited && !_settingInput) _cues.dismiss();
+  }
+
+  /// 程式自己換掉輸入框的字：新的一輪清空、沒送成的還回去。
+  void _setInput(String text) {
+    _settingInput = true;
+    if (text.isEmpty) {
+      _controller.clear();
+    } else {
+      _controller.text = text;
+    }
+    _settingInput = false;
+  }
+
+  void _announce(String message) {
+    if (!MediaQuery.supportsAnnounceOf(context)) return;
+    SemanticsService.sendAnnouncement(
+      View.of(context),
+      message,
+      Directionality.of(context),
+    );
+  }
+
+  /// 先載好下一張 Sydney，出現時不會空一下。載不到也不影響聊天。
+  void _precachePose(PracticeGuideStep step) => unawaited(
+        precacheImage(
+          AssetImage(practiceGuidePose(step).assetPath),
+          context,
+          onError: (_, __) {},
+        ),
+      );
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -473,7 +792,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   void _resetForPracticeDataChange(PracticeDataAccess next) {
     _appliedHintDraft = null;
     _chatOpenedSessionId = null;
-    _controller.clear();
+    _setInput('');
+    _accountRun++;
+    _pendingOpen = null;
+    _cues.dismiss();
     _gameIntroChecked = false;
     // 帶進來的引用跟著上一個控制器走了：之後這一頁照一般進來的（同意與教學的時機也是）。
     _fromCircleQuote = false;
@@ -495,6 +817,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _onTop = ModalRoute.of(context)?.isCurrent ?? true;
     return PopScope<Object?>(
       onPopInvokedWithResult: _onChatRoutePopInvoked,
       child: _buildPage(context),
@@ -545,7 +868,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
               prev.messages.length != next.messages.length);
       if (turnChanged) {
         _appliedHintDraft = null;
-        _controller.clear();
+        _setInput('');
       }
       // 換到另一場（「最近練習」、圖鑑接回）也捲到最下面：兩場則數一樣時，只看則數不會捲，
       // 畫面會停在上一場捲到的位置。
@@ -559,7 +882,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       if (next.restoreText != null &&
           next.restoreText != prev?.restoreText &&
           _controller.text.isEmpty) {
-        _controller.text = next.restoreText!;
+        _setInput(next.restoreText!);
       }
       // 切到 Game（手動選或草稿還原補水）→ 首次教學卡。
       if (next.learningMode == PracticeLearningMode.game &&
@@ -568,10 +891,51 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       }
     });
 
+    ref.listen(practiceGuideProvider.select((guide) => guide.turnCue),
+        (_, next) {
+      if (next != null) _onTurnCue(next);
+    });
+    // 帳號從「還不知道」變成「沒有這個功能」時進度都是 null：兩個一起看才會重畫。
+    final (guideProgress, _) = ref.watch(
+      practiceGuideProvider.select(
+        (guide) => (
+          guide.progress,
+          guide.account is PracticeGuideAccountUnknown,
+        ),
+      ),
+    );
+
     // 首屏＝資料卡：還沒按「開始和她聊」而且一則訊息都還沒送出。按下 CTA 後
     // 即使 messages 仍是空的也算已開聊，畫面換成 compact header ＋ 對話框。
     final showOpeningProfile =
         state.messages.isEmpty && _chatOpenedSessionId != state.sessionId;
+
+    // 正在讀帳號進度，或讀不到：不先露出可以選的設定，返回照常。接回的草稿還不知道是不是第一局時也一樣。
+    final undecided = showOpeningProfile && _openingUndecided(state);
+    if (undecided && _pendingOpen == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pendingOpen == null) unawaited(_prepareAccount(() {}));
+      });
+    }
+    if (undecided || _pendingOpen != null) {
+      return PracticeHoldView(
+        key: const ValueKey('practice-account-hold'),
+        title: 'AI 實戰練習室',
+        waiting: '正在準備這一局…',
+        failure: _accountUnreachable && _pendingOpen != null
+            ? (title: '現在讀不到你的練習進度', detail: '請確認網路後再試一次。')
+            : null,
+        onRetry: () => unawaited(_prepareAccount(_pendingOpen!)),
+      );
+    }
+
+    final setupStep = showOpeningProfile && PracticeSetupGuide.fits(context)
+        ? practiceSetupStep(
+            firstSetupLocked: state.firstSetupLocked,
+            progress: guideProgress,
+          )
+        : null;
+    final cue = _cues.visible;
     // 從動態私訊進來、開新的一場：資料卡寫這場會用掉 1 場（9.2 第 1 點）。只在資料卡上看。
     final heroTrial = _fromCircleQuote && showOpeningProfile
         ? ref.watch(practiceFreeTrialStatusProvider).valueOrNull
@@ -594,6 +958,121 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         body: _PracticeLockedEntry(state: state),
       );
     } else {
+      final girlName = state.girl!.displayName;
+      Widget barCue(PracticeGuideCue cue, {GlobalKey? target}) => _BarCue(
+            cue: cue,
+            girlName: girlName,
+            target: target,
+            onDismiss: _cues.dismiss,
+            onShown: () => _onCueShown(cue, girlName),
+          );
+      final main = showOpeningProfile
+          ? _buildOpening(
+              state,
+              setupStep,
+              trialLine: practiceQuoteTrialLine(heroTrial),
+            )
+          : _buildChat(state, cue);
+      final errorBanner = state.errorMessage == null
+          ? null
+          : _ErrorBanner(
+              // 共用額度用完的說法在顯示時照目前方案組（Onboarding 第 3 步補，跟開場
+              // 救星、新話題同一個做法）：伺服器 429 那句不分方案（本月那句沒寫恢復
+              // 時間、Essential 也被叫去升級），不拿來顯示。本月或今日照伺服器說的。
+              // 試玩場次用完時額度可能還有剩，不能說成額度不足。
+              message: state.quotaExceeded &&
+                      state.trialBlock == PracticeTrialBlock.none
+                  ? quotaShortMessage(
+                      tier: tier,
+                      isMonthly: state.quotaExceededMonthly,
+                      feature: '練習',
+                    )
+                  : state.errorMessage!,
+              // Essential 已經是最高方案：鈕寫「查看方案」，不叫他升級（同分析、教練）。
+              upgradeLabel: canUpgradeQuota(tier) ? '升級' : '查看方案',
+              showUpgrade: state.quotaExceeded ||
+                  state.upgradeRequired ||
+                  state.drawUpgradeRequired ||
+                  state.drawQuotaExceeded,
+              // 翻牌撞牆才帶翻牌入口（Onboarding 第 2 步）；共用額度用完、續聊被擋
+              // 照舊一般入口。兩種旗標同時在（送訊息失敗會沿用先前的翻牌旗標）
+              // 時也走一般入口：只有確定是翻牌的錯才換大標。
+              onUpgrade: () => context.push(
+                '/paywall',
+                extra: switch (state) {
+                  _ when state.trialBlock == PracticeTrialBlock.daily =>
+                    PaywallEntry.practiceTrialDailyUsed,
+                  _ when state.trialBlock == PracticeTrialBlock.total =>
+                    PaywallEntry.practiceTrialTotalUsed,
+                  _
+                      when state.upgradeRequired &&
+                          state.continueUpgradeRequired =>
+                    PaywallEntry.practiceContinue,
+                  _
+                      when (state.drawUpgradeRequired ||
+                              state.drawQuotaExceeded) &&
+                          !state.quotaExceeded &&
+                          !state.upgradeRequired =>
+                    PaywallEntry.practiceDraw,
+                  _ => PaywallEntry.general,
+                },
+              ),
+              onDismiss: () => ref
+                  .read(practiceChatControllerProvider.notifier)
+                  .clearError(),
+            );
+      final bottomBar = _BottomBar(
+        state: state,
+        inputController: _controller,
+        inputFocusNode: _inputFocusNode,
+        isDebriefing: state.isDebriefing,
+        showStartCta: showOpeningProfile,
+        setupStep: setupStep,
+        temperatureCue: cue == PracticeGuideCue.temperature
+            ? barCue(PracticeGuideCue.temperature)
+            : null,
+        hintCue: cue == PracticeGuideCue.hint
+            ? barCue(PracticeGuideCue.hint, target: _hintButtonKey)
+            : null,
+        hintButtonKey: _hintButtonKey,
+        onStartChat: () => _startChatFromCta(state.sessionId),
+        onOpenQuote: _openQuotePreview,
+        onCancelQuote: () => ref
+            .read(practiceChatControllerProvider.notifier)
+            .cancelPendingQuote(),
+        onSend: _send,
+        onEndPractice: _endPractice,
+        onRequestHint: () => _requestHint(),
+        onHintApplied: (reply) {
+          final current = ref.read(practiceChatControllerProvider);
+          _appliedHintDraft = _BoundAppliedHintDraft(
+            reply: reply,
+            sessionId: current.sessionId,
+            aiReplyCount: current.aiReplyCount,
+          );
+        },
+        onFinish: () async {
+          // 收尾必須等持久化成功才離開；失敗時留在畫面，否則這局
+          // 下次會被練習室無限接回（R1 主審 P1：不得靜默漏標記）。
+          final closed = await ref
+              .read(practiceChatControllerProvider.notifier)
+              .closeCurrentSession();
+          if (!context.mounted) return;
+          if (closed) {
+            context.pop();
+            return;
+          }
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('收尾沒有存檔成功，請再按一次「完成」。'),
+            ),
+          );
+        },
+        onContinueSamePartner: _continueSamePartner,
+        // 換人＝回圖鑑翻牌（top-level route，go 收斂 stack）。
+        onNewPartner: () => context.go('/practice-collection'),
+        onRestart: _restartSamePartner,
+      );
       content = BrandScaffold(
         title: 'AI 實戰練習室',
         actions: [
@@ -609,200 +1088,27 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () => _inputFocusNode.unfocus(),
-          child: Column(
-            children: [
-              // 開場前：難度控制（深色 scaffold 底，沿用原樣式；換一位入口
-              // 已收斂角色圖鑑）。
-              // 開聊後：compact identity header（小圓照片＋名字/職業/難度）。
-              if (showOpeningProfile)
-                _PracticeOpeningControls(
-                  state: state,
-                  onGameInfoTap: _openGameIntroSheet,
-                )
-              else
-                _PracticeProfileBar(state: state),
-              Expanded(
-                child: _PracticeChatWorkspaceFrame(
-                  opening: showOpeningProfile,
-                  child: showOpeningProfile
-                      ? _PracticeProfileHero(
-                          state: state,
-                          trialLine: practiceQuoteTrialLine(heroTrial),
-                        )
-                      : ListView(
-                          controller: _scrollController,
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
-                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
-                          children: [
-                            // 空白對話框的場景說明：送出第一則後整塊消失，
-                            // 對話框回到純訊息流。
-                            if (state.messages.isEmpty)
-                              _PracticeChatOriginIntro(state: state),
-                            // Game 局固定頂部教練泡泡：UI-only，不進
-                            // state.messages／API payload／Hive。
-                            if (state.learningMode == PracticeLearningMode.game)
-                              const PracticeGameCoachIntro(),
-                            for (var i = 0; i < state.messages.length; i++)
-                              if (_isReadReceipt(state.messages[i]))
-                                // 上一則是玩家泡泡時已讀疊在它的時間上方（LINE 排法），這裡不畫。
-                                if (i == 0 || !state.messages[i - 1].isFromMe)
-                                  const _ReadReceipt()
-                                else
-                                  const SizedBox.shrink()
-                              else if (_isBlockedLine(state.messages[i]))
-                                const _BlockedLine()
-                              else ...[
-                                // 回貼文的那則：引用卡畫在它上方（9.2 第 6 點）。
-                                if (state.quoteCards[i] case final card?)
-                                  PracticeChatQuoteCard(
-                                    key: ValueKey('practice-quote-card-$i'),
-                                    quote: card,
-                                    girl: state.girl,
-                                    onOpen: () => _openQuotePreview(card),
-                                  ),
-                                _Bubble(
-                                  message: state.messages[i],
-                                  girl: state.girl,
-                                  readReceipt: _playerBubbleRead(
-                                    state.messages,
-                                    i,
-                                    typing: state.isSending,
-                                  ),
-                                  stagger: i == state.messages.length - 1,
-                                  // 上面隔著引用卡就不貼緊上一則。
-                                  grouped: i > 0 &&
-                                      !state.quoteCards.containsKey(i) &&
-                                      state.messages[i - 1].isFromMe ==
-                                          state.messages[i].isFromMe,
-                                ),
-                              ],
-                            if (state.isSending)
-                              _ThinkingBubble(girl: state.girl),
-                            if (state.debrief != null) ...[
-                              const SizedBox(height: 8),
-                              PracticeDebriefCard(
-                                summary: state.debrief!.summary,
-                                strengths: state.debrief!.strengths,
-                                watchouts: state.debrief!.watchouts,
-                                suggestedLine: state.debrief!.suggestedLine,
-                                vibe: state.debrief!.vibe,
-                                dateChance: state.debrief!.dateChance,
-                                dateChanceReason:
-                                    state.debrief!.dateChanceReason,
-                                nextInviteMove: state.debrief!.nextInviteMove,
-                                gameBreakdownPhaseReached:
-                                    state.debrief!.gameBreakdown?.phaseReached,
-                                gameBreakdownMissedVariable: state
-                                    .debrief!.gameBreakdown?.missedVariable,
-                                gameBreakdownFailureState:
-                                    state.debrief!.gameBreakdown?.failureState,
-                                gameBreakdownNextFirstLine:
-                                    state.debrief!.gameBreakdown?.nextFirstLine,
-                                gameBreakdownInviteDirection: state
-                                    .debrief!.gameBreakdown?.inviteDirection,
-                              ),
-                            ],
-                            if (state.hasRetiredDebrief) ...[
-                              const SizedBox(height: 8),
-                              const _RetiredDebriefNotice(),
-                            ],
-                          ],
-                        ),
-                ),
-              ),
-              if (state.errorMessage != null)
-                _ErrorBanner(
-                  // 共用額度用完的說法在顯示時照目前方案組（Onboarding 第 3 步補，跟開場
-                  // 救星、新話題同一個做法）：伺服器 429 那句不分方案（本月那句沒寫恢復
-                  // 時間、Essential 也被叫去升級），不拿來顯示。本月或今日照伺服器說的。
-                  // 試玩場次用完時額度可能還有剩，不能說成額度不足。
-                  message: state.quotaExceeded &&
-                          state.trialBlock == PracticeTrialBlock.none
-                      ? quotaShortMessage(
-                          tier: tier,
-                          isMonthly: state.quotaExceededMonthly,
-                          feature: '練習',
-                        )
-                      : state.errorMessage!,
-                  // Essential 已經是最高方案：鈕寫「查看方案」，不叫他升級（同分析、教練）。
-                  upgradeLabel: canUpgradeQuota(tier) ? '升級' : '查看方案',
-                  showUpgrade: state.quotaExceeded ||
-                      state.upgradeRequired ||
-                      state.drawUpgradeRequired ||
-                      state.drawQuotaExceeded,
-                  // 翻牌撞牆才帶翻牌入口（Onboarding 第 2 步）；共用額度用完、續聊被擋
-                  // 照舊一般入口。兩種旗標同時在（送訊息失敗會沿用先前的翻牌旗標）
-                  // 時也走一般入口：只有確定是翻牌的錯才換大標。
-                  onUpgrade: () => context.push(
-                    '/paywall',
-                    extra: switch (state) {
-                      _ when state.trialBlock == PracticeTrialBlock.daily =>
-                        PaywallEntry.practiceTrialDailyUsed,
-                      _ when state.trialBlock == PracticeTrialBlock.total =>
-                        PaywallEntry.practiceTrialTotalUsed,
-                      _
-                          when state.upgradeRequired &&
-                              state.continueUpgradeRequired =>
-                        PaywallEntry.practiceContinue,
-                      _
-                          when (state.drawUpgradeRequired ||
-                                  state.drawQuotaExceeded) &&
-                              !state.quotaExceeded &&
-                              !state.upgradeRequired =>
-                        PaywallEntry.practiceDraw,
-                      _ => PaywallEntry.general,
-                    },
+          // 內容都在外面先建好：鍵盤升降時這裡每一格都會重排，不重建整串對話。
+          child: LayoutBuilder(
+            builder: (context, body) {
+              if (_cues.current != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  _checkCue();
+                  _keepLastReplyInView();
+                });
+              }
+              return Column(
+                children: [
+                  Expanded(child: main),
+                  if (errorBanner != null) errorBanner,
+                  // 給一個上限，底部列裡的提醒（第 17、18 幕）才知道還剩多少高度可以用。
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: body.maxHeight),
+                    child: bottomBar,
                   ),
-                  onDismiss: () => ref
-                      .read(practiceChatControllerProvider.notifier)
-                      .clearError(),
-                ),
-              _BottomBar(
-                state: state,
-                inputController: _controller,
-                inputFocusNode: _inputFocusNode,
-                isDebriefing: state.isDebriefing,
-                showStartCta: showOpeningProfile,
-                onStartChat: () => _startChatFromCta(state.sessionId),
-                onOpenQuote: _openQuotePreview,
-                onCancelQuote: () => ref
-                    .read(practiceChatControllerProvider.notifier)
-                    .cancelPendingQuote(),
-                onSend: _send,
-                onEndPractice: _endPractice,
-                onRequestHint: () => _requestHint(),
-                onHintApplied: (reply) {
-                  final current = ref.read(practiceChatControllerProvider);
-                  _appliedHintDraft = _BoundAppliedHintDraft(
-                    reply: reply,
-                    sessionId: current.sessionId,
-                    aiReplyCount: current.aiReplyCount,
-                  );
-                },
-                onFinish: () async {
-                  // 收尾必須等持久化成功才離開；失敗時留在畫面，否則這局
-                  // 下次會被練習室無限接回（R1 主審 P1：不得靜默漏標記）。
-                  final closed = await ref
-                      .read(practiceChatControllerProvider.notifier)
-                      .closeCurrentSession();
-                  if (!context.mounted) return;
-                  if (closed) {
-                    context.pop();
-                    return;
-                  }
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('收尾沒有存檔成功，請再按一次「完成」。'),
-                    ),
-                  );
-                },
-                onContinueSamePartner: _continueSamePartner,
-                // 換人＝回圖鑑翻牌（top-level route，go 收斂 stack）。
-                onNewPartner: () => context.go('/practice-collection'),
-                onRestart: _restartSamePartner,
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ),
       );
@@ -810,6 +1116,197 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
     // 翻牌揭曉儀式 overlay 已搬到角色圖鑑頁（翻牌入口所在地）；本頁不再掛載。
     return content;
+  }
+
+  /// 資料卡首屏：難度與模式（深色 scaffold 底，沿用原樣式；換一位入口已收斂角色圖鑑）、她的資料；首局再疊上
+  /// Sydney 的兩步引導（[step]）。
+  Widget _buildOpening(
+    PracticeChatState state,
+    PracticeGuideStep? step, {
+    required String? trialLine,
+  }) {
+    return Column(
+      children: [
+        _GuideDim(
+          dimmed: step == PracticeGuideStep.start,
+          child: _PracticeOpeningControls(
+            state: state,
+            onGameInfoTap: _openGameIntroSheet,
+          ),
+        ),
+        Expanded(
+          child: PracticeSetupStage(
+            photo: _GuideDim(
+              dimmed: step != null,
+              spoken: step == null,
+              child: _PracticeChatWorkspaceFrame(
+                opening: true,
+                child: _PracticeProfileHero(
+                  state: state,
+                  trialLine: trialLine,
+                  guided: step != null,
+                ),
+              ),
+            ),
+            // 引導時溫度計從底部列搬到這裡：氣泡太高時才蓋得到它。
+            meter: step == null
+                ? null
+                : _GuideDim(
+                    dimmed: true,
+                    spoken: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: _TemperatureMeter(state: state),
+                    ),
+                  ),
+            guide: step == null
+                ? null
+                : PracticeSetupGuide(
+                    step: step,
+                    girlName: state.girl!.displayName,
+                    onNext: _onGuideNext,
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 開聊後：compact identity header（小圓照片＋名字/職業/難度）與對話；第一次進來時中間多一塊指著大頭貼的
+  /// 提醒（第 16 幕），放不下就縮成角色列裡的一句。
+  Widget _buildChat(PracticeChatState state, PracticeGuideCue? cue) {
+    final transcript = _PracticeChatWorkspaceFrame(
+      child: _buildTranscript(state),
+    );
+    final pointing = cue == PracticeGuideCue.avatar;
+    final girlName = state.girl!.displayName;
+    void shown() => _onCueShown(PracticeGuideCue.avatar, girlName);
+    return LayoutBuilder(
+      builder: (context, area) {
+        final room = area.maxHeight - _PracticeProfileBar.heightOf(context);
+        if (cue == null) _chatRoom = room;
+        const avatarCenter = _PracticeProfileBar.avatarSize / 2;
+        final cueRoom = room - _kChatRoomBelowAvatarCue;
+        final asBlock = pointing &&
+            PracticeGuideCueBlock.fitsWithFigure(
+              context,
+              cue: PracticeGuideCue.avatar,
+              girlName: girlName,
+              width: area.maxWidth - kPracticeGuideEdge * 2,
+              maxHeight: cueRoom,
+              targetX: avatarCenter,
+            );
+        return Column(
+          children: [
+            _PracticeProfileBar(
+              state: state,
+              onOpenProfile: _hideShownCue,
+              highlighted: pointing,
+              cue: pointing && !asBlock
+                  ? PracticeGuideAvatarCueInline(
+                      girlName: girlName,
+                      onDismiss: _cues.dismiss,
+                      onShown: shown,
+                    )
+                  : null,
+            ),
+            if (asBlock)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: kPracticeGuideEdge),
+                child: PracticeGuideCueBlock(
+                  cue: PracticeGuideCue.avatar,
+                  girlName: girlName,
+                  maxHeight: cueRoom,
+                  targetX: avatarCenter,
+                  onDismiss: _cues.dismiss,
+                  onShown: shown,
+                ),
+              ),
+            Expanded(child: transcript),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 對話那一欄：訊息、引用卡、她正在輸入，最後是拆解卡。
+  Widget _buildTranscript(PracticeChatState state) {
+    return ListView(
+      controller: _scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+      children: [
+        // 空白對話框的場景說明：送出第一則後整塊消失，
+        // 對話框回到純訊息流。
+        if (state.messages.isEmpty) _PracticeChatOriginIntro(state: state),
+        // Game 局固定頂部教練泡泡：UI-only，不進
+        // state.messages／API payload／Hive。
+        if (state.learningMode == PracticeLearningMode.game)
+          const PracticeGameCoachIntro(),
+        for (var i = 0; i < state.messages.length; i++)
+          if (_isReadReceipt(state.messages[i]))
+            // 上一則是玩家泡泡時已讀疊在它的時間上方（LINE 排法），這裡不畫。
+            if (i == 0 || !state.messages[i - 1].isFromMe)
+              const _ReadReceipt()
+            else
+              const SizedBox.shrink()
+          else if (_isBlockedLine(state.messages[i]))
+            const _BlockedLine()
+          else ...[
+            // 回貼文的那則：引用卡畫在它上方（9.2 第 6 點）。
+            if (state.quoteCards[i] case final card?)
+              PracticeChatQuoteCard(
+                key: ValueKey('practice-quote-card-$i'),
+                quote: card,
+                girl: state.girl,
+                onOpen: () => _openQuotePreview(card),
+              ),
+            _Bubble(
+              message: state.messages[i],
+              girl: state.girl,
+              readReceipt: _playerBubbleRead(
+                state.messages,
+                i,
+                typing: state.isSending,
+              ),
+              stagger: i == state.messages.length - 1,
+              // 上面隔著引用卡就不貼緊上一則。
+              grouped: i > 0 &&
+                  !state.quoteCards.containsKey(i) &&
+                  state.messages[i - 1].isFromMe == state.messages[i].isFromMe,
+            ),
+          ],
+        if (state.isSending) _ThinkingBubble(girl: state.girl),
+        if (state.debrief != null) ...[
+          const SizedBox(height: 8),
+          PracticeDebriefCard(
+            summary: state.debrief!.summary,
+            strengths: state.debrief!.strengths,
+            watchouts: state.debrief!.watchouts,
+            suggestedLine: state.debrief!.suggestedLine,
+            vibe: state.debrief!.vibe,
+            dateChance: state.debrief!.dateChance,
+            dateChanceReason: state.debrief!.dateChanceReason,
+            nextInviteMove: state.debrief!.nextInviteMove,
+            gameBreakdownPhaseReached:
+                state.debrief!.gameBreakdown?.phaseReached,
+            gameBreakdownMissedVariable:
+                state.debrief!.gameBreakdown?.missedVariable,
+            gameBreakdownFailureState:
+                state.debrief!.gameBreakdown?.failureState,
+            gameBreakdownNextFirstLine:
+                state.debrief!.gameBreakdown?.nextFirstLine,
+            gameBreakdownInviteDirection:
+                state.debrief!.gameBreakdown?.inviteDirection,
+          ),
+        ],
+        if (state.hasRetiredDebrief) ...[
+          const SizedBox(height: 8),
+          const _RetiredDebriefNotice(),
+        ],
+      ],
+    );
   }
 
   void _openHistory(BuildContext context) {
@@ -981,6 +1478,127 @@ class _PracticeLockedEntry extends ConsumerWidget {
   }
 }
 
+// ── 首局引導：調暗、鎖住的設定、底部列裡的提醒 ───────────────────────────
+
+/// 第 17、18 幕排進頁面時留給對話的高度：他那句、她的回覆與溫度計同時看得到。
+const double _kChatRoomBesideCue = 132;
+
+/// 第 16 幕時還沒有訊息，看得到底下是對話就好。
+const double _kChatRoomBelowAvatarCue = 56;
+
+/// 再擠也留給對話的高度：她最後那則回覆看得到一行（62＝外框、清單下緣與泡泡的留白）。
+double _lastReplyRoomOf(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(AppTypography.bodyMedium.fontSize!) *
+        1.4 +
+    62;
+
+/// 引導時不在講的那一區：調暗。[touchable]、[spoken] 是 false 時點不到、讀屏也不念。
+class _GuideDim extends StatelessWidget {
+  const _GuideDim({
+    required this.dimmed,
+    this.touchable = true,
+    this.spoken = true,
+    required this.child,
+  });
+
+  static const double opacity = 0.42;
+
+  final bool dimmed;
+  final bool touchable;
+  final bool spoken;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        ignoring: !touchable,
+        child: ExcludeSemantics(
+          excluding: !spoken,
+          child: AnimatedOpacity(
+            opacity: dimmed ? opacity : 1,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : AppMotion.state,
+            curve: AppMotion.easeOut,
+            child: child,
+          ),
+        ),
+      );
+}
+
+/// 首局鎖住的一排設定：讀屏只念一句「現在是什麼、不能改」，不逐顆念按不動的選項。
+class _LockedSetupRow extends StatelessWidget {
+  const _LockedSetupRow({
+    required this.locked,
+    required this.order,
+    required this.label,
+    required this.child,
+  });
+
+  final bool locked;
+  final double order;
+  final String label;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => locked
+      ? Semantics(
+          container: true,
+          sortKey: OrdinalSortKey(order),
+          label: '$label，已選取，已鎖定',
+          child: ExcludeSemantics(child: child),
+        )
+      : child;
+}
+
+/// 第 17、18 幕排在底部列裡：底部列自己排完剩下的高度，先留給角色列與對話，再給提醒；連一句話都放不下就先
+/// 不畫。
+class _BarCue extends StatelessWidget {
+  const _BarCue({
+    required this.cue,
+    required this.girlName,
+    required this.target,
+    required this.onDismiss,
+    required this.onShown,
+  });
+
+  /// 對話與提醒加起來至少要多高，才放得下一句話。
+  static double minRoomOf(BuildContext context) =>
+      _lastReplyRoomOf(context) + PracticeGuideCueBlock.shortHeight;
+
+  final PracticeGuideCue cue;
+  final String girlName;
+
+  /// 尖角要指著的那顆鈕；null＝整條都在下面，指中間就好。
+  final GlobalKey? target;
+  final VoidCallback onDismiss;
+  final VoidCallback onShown;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, spare) {
+          final room = spare.maxHeight - _PracticeProfileBar.heightOf(context);
+          if (room < minRoomOf(context)) return const SizedBox.shrink();
+          Widget block(double? targetX) => PracticeGuideCueBlock(
+                cue: cue,
+                girlName: girlName,
+                maxHeight: room - _kChatRoomBesideCue,
+                tightHeight: room - _lastReplyRoomOf(context),
+                targetX: targetX,
+                onDismiss: onDismiss,
+                onShown: onShown,
+              );
+          return switch (target) {
+            final target? => PracticeGuideTargetX(
+                target: target,
+                fallback: (width) => width - 60,
+                builder: (_, x) => block(x),
+              ),
+            null => block(null),
+          };
+        },
+      );
+}
+
 // ── 開場前控制列：難度 chips（深色 scaffold 底，沿用原樣式）──
 // 換一位入口已收斂角色圖鑑（Task 5）：這裡只留難度與教學模式控制。
 class _PracticeOpeningControls extends ConsumerWidget {
@@ -1014,71 +1632,143 @@ class _PracticeOpeningControls extends ConsumerWidget {
   }
 }
 
+/// 首局的兩排設定為什麼改不了。
+class _FirstSetupLockLine extends StatelessWidget {
+  const _FirstSetupLockLine();
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        sortKey: const OrdinalSortKey(PracticeSetupGuide.lockOrder),
+        child: Padding(
+          key: const ValueKey('practice-first-setup-lock'),
+          padding: const EdgeInsets.all(4),
+          child: Row(
+            children: [
+              const Icon(
+                TablerIcons.lock,
+                size: 15,
+                color: AppColors.ctaStart,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '第一局固定，第二局起可調整',
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.onBackgroundPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
 // ── 聊天中對象列：compact identity header（小圓照片＋名字/職業/難度），點開 profile sheet ──
 class _PracticeProfileBar extends StatelessWidget {
-  const _PracticeProfileBar({required this.state});
+  const _PracticeProfileBar({
+    required this.state,
+    required this.onOpenProfile,
+    this.highlighted = false,
+    this.cue,
+  });
+
+  static const double avatarSize = 40;
+
+  /// 這一列大概多高（大字時是兩行字撐開的）。只用來分配提醒能用多少高度。
+  static double heightOf(BuildContext context) {
+    final line = MediaQuery.textScalerOf(context)
+            .scale(AppTypography.caption.fontSize!) *
+        1.4;
+    return 12 + math.max(avatarSize, line * 2 + 2);
+  }
 
   final PracticeChatState state;
+
+  /// 點開簡介之前先做的事（收起提醒）。
+  final VoidCallback onOpenProfile;
+
+  /// 第 16 幕：圈住大頭貼。
+  final bool highlighted;
+
+  /// 第 16 幕放不下整塊提醒時，借名字這一格放一句。
+  final Widget? cue;
 
   @override
   Widget build(BuildContext context) {
     final girl = state.girl!;
+    final cue = this.cue;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
-        onTap: () => showPracticeProfileSheet(
-          context,
-          girl,
-          threadId: practiceThreadIdFor(
-            sessionId: state.sessionId,
-            visiblePracticeThreadId: state.visiblePracticeThreadId,
-          ),
-        ),
+        onTap: () {
+          onOpenProfile();
+          showPracticeProfileSheet(
+            context,
+            girl,
+            threadId: practiceThreadIdFor(
+              sessionId: state.sessionId,
+              visiblePracticeThreadId: state.visiblePracticeThreadId,
+            ),
+          );
+        },
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
+          padding: EdgeInsets.symmetric(vertical: cue == null ? 2 : 0),
           child: Row(
             children: [
-              PracticeGirlPhoto(
-                key: const ValueKey('practice-profile-avatar'),
-                profile: girl,
-                width: 40,
-                height: 40,
-                circle: true,
-                cacheWidth: practiceGirlPhotoCacheWidth(
-                  context,
-                  width: 40,
-                  height: 40,
+              PracticeGuideRing(
+                visible: highlighted,
+                radius: 999,
+                inset: const EdgeInsets.all(4),
+                child: PracticeGirlPhoto(
+                  key: const ValueKey('practice-profile-avatar'),
+                  profile: girl,
+                  width: avatarSize,
+                  height: avatarSize,
+                  circle: true,
+                  cacheWidth: practiceGirlPhotoCacheWidth(
+                    context,
+                    width: avatarSize,
+                    height: avatarSize,
+                  ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${girl.displayName} · ${girl.professionLabel}',
-                      style: AppTypography.caption.copyWith(
-                        color: AppColors.onBackgroundSecondary,
-                        fontWeight: FontWeight.w700,
+              if (cue != null) ...[
+                const SizedBox(width: 16),
+                Expanded(child: cue),
+              ] else ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${girl.displayName} · ${girl.professionLabel}',
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.onBackgroundSecondary,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${girl.age} · ${girl.city} · ${state.difficultyLabel}',
-                      style: AppTypography.caption.copyWith(
-                        color: AppColors.onBackgroundSecondary
-                            .withValues(alpha: 0.8),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${girl.age} · ${girl.city} · ${state.difficultyLabel}',
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.onBackgroundSecondary
+                              .withValues(alpha: 0.8),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              Icon(
-                Icons.expand_more,
-                size: 18,
-                color: AppColors.onBackgroundSecondary.withValues(alpha: 0.7),
-              ),
+                Icon(
+                  Icons.expand_more,
+                  size: 18,
+                  color: AppColors.onBackgroundSecondary.withValues(alpha: 0.7),
+                ),
+              ],
             ],
           ),
         ),
@@ -1103,58 +1793,68 @@ class _DifficultyChips extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // 防禦性 orElse：enum 之後加值若忘了同步 _options，chip 只是少畫一顆
     // （靜默），這裡絕不能讓 firstWhere 丟 StateError 崩整頁 → 退回最後一筆。
-    final (_, _, subtitle) = _options.firstWhere(
+    final (_, selectedLabel, subtitle) = _options.firstWhere(
       (option) => option.$1 == state.difficultyPreference,
       orElse: () => _options.last,
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // 夥伴稿：四檔難度是一條連體 segmented bar，不是四顆各自帶框的 pill。
-        Container(
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: AppColors.brandInk.withValues(alpha: 0.58),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-          ),
-          child: Row(
-            children: [
-              for (final (pref, label, _) in _options)
-                Expanded(
-                  child: _DifficultyChip(
-                    label: label,
-                    selected: state.difficultyPreference == pref,
-                    onTap: () {
-                      // 只在真的切檔時震；重複點已選中那格不震。
-                      if (state.difficultyPreference != pref) {
-                        AppHaptics.light();
-                      }
-                      ref
-                          .read(practiceChatControllerProvider.notifier)
-                          .setDifficultyPreference(pref);
-                    },
+    final locked = state.firstSetupLocked == true;
+    return _LockedSetupRow(
+      locked: locked,
+      order: PracticeSetupGuide.difficultyOrder,
+      label: '難度：$selectedLabel',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 夥伴稿：四檔難度是一條連體 segmented bar，不是四顆各自帶框的 pill。
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: AppColors.brandInk.withValues(alpha: 0.58),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+            ),
+            child: Row(
+              children: [
+                for (final (pref, label, _) in _options)
+                  Expanded(
+                    child: _DifficultyChip(
+                      key: ValueKey('practice-difficulty-${pref.name}'),
+                      label: label,
+                      selected: state.difficultyPreference == pref,
+                      onTap: locked
+                          ? null
+                          : () {
+                              // 只在真的切檔時震；重複點已選中那格不震。
+                              if (state.difficultyPreference != pref) {
+                                AppHaptics.light();
+                              }
+                              ref
+                                  .read(practiceChatControllerProvider.notifier)
+                                  .setDifficultyPreference(pref);
+                            },
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          subtitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: AppTypography.caption.copyWith(
-            color: AppColors.onBackgroundSecondary.withValues(alpha: 0.8),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.caption.copyWith(
+              color: AppColors.onBackgroundSecondary.withValues(alpha: 0.8),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
 class _DifficultyChip extends StatelessWidget {
   const _DifficultyChip({
+    super.key,
     required this.label,
     required this.selected,
     required this.onTap,
@@ -1162,7 +1862,9 @@ class _DifficultyChip extends StatelessWidget {
 
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+
+  /// null＝首局鎖住：選中的照樣亮著，其他的淡掉。
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1187,8 +1889,10 @@ class _DifficultyChip extends StatelessWidget {
           label,
           textAlign: TextAlign.center,
           style: AppTypography.caption.copyWith(
-            color:
-                selected ? AppColors.ctaStart : AppColors.onBackgroundSecondary,
+            color: selected
+                ? AppColors.ctaStart
+                : AppColors.onBackgroundSecondary
+                    .withValues(alpha: onTap == null ? 0.42 : 1),
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),
         ),
@@ -1245,95 +1949,106 @@ class _LearningModeToggle extends StatelessWidget {
     final selectedDescriptor = descriptors.firstWhere(
       (descriptor) => descriptor.mode == state.learningMode,
     );
+    final locked = state.firstSetupLocked == true;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: AppColors.brandSurface2.withValues(alpha: 0.42),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: AppColors.onBackgroundSecondary.withValues(alpha: 0.18),
+        _LockedSetupRow(
+          locked: locked,
+          order: PracticeSetupGuide.modeOrder,
+          label: '模式：${selectedDescriptor.title}',
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: AppColors.brandSurface2.withValues(alpha: 0.42),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: AppColors.onBackgroundSecondary.withValues(alpha: 0.18),
+              ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Row(
-              children: descriptors.map((descriptor) {
-                final enabled = descriptor.mode == PracticeLearningMode.game
-                    ? state.canChangeLearningMode && gameAvailable
-                    : state.canChangeLearningMode;
-                return Expanded(
-                  child: _LearningModeSegment(
-                    key: ValueKey(
-                      'practice-learning-mode-${descriptor.mode.name}',
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Row(
+                children: descriptors.map((descriptor) {
+                  final enabled = descriptor.mode == PracticeLearningMode.game
+                      ? state.canChangeLearningMode && gameAvailable
+                      : state.canChangeLearningMode;
+                  return Expanded(
+                    child: _LearningModeSegment(
+                      key: ValueKey(
+                        'practice-learning-mode-${descriptor.mode.name}',
+                      ),
+                      descriptor: descriptor,
+                      selected: state.learningMode == descriptor.mode,
+                      enabled: enabled,
+                      locked: locked,
+                      onTap: () {
+                        // 只在真的切模式時震；重複點已選中那格不震。
+                        if (state.learningMode != descriptor.mode) {
+                          AppHaptics.light();
+                        }
+                        onChanged(descriptor.mode);
+                      },
+                      // 鎖定的 Game 分頁點了開教學卡（不切模式），讓非 SR
+                      // 用戶也認識玩法；解鎖條件在卡內講清楚。
+                      onDisabledTap:
+                          descriptor.mode == PracticeLearningMode.game &&
+                                  gameLockedByRarity
+                              ? AppHaptics.onPress(onGameInfoTap)
+                              : null,
                     ),
-                    descriptor: descriptor,
-                    selected: state.learningMode == descriptor.mode,
-                    enabled: enabled,
-                    onTap: () {
-                      // 只在真的切模式時震；重複點已選中那格不震。
-                      if (state.learningMode != descriptor.mode) {
-                        AppHaptics.light();
-                      }
-                      onChanged(descriptor.mode);
-                    },
-                    // 鎖定的 Game 分頁點了開教學卡（不切模式），讓非 SR
-                    // 用戶也認識玩法；解鎖條件在卡內講清楚。
-                    onDisabledTap:
-                        descriptor.mode == PracticeLearningMode.game &&
-                                gameLockedByRarity
-                            ? AppHaptics.onPress(onGameInfoTap)
-                            : null,
-                  ),
-                );
-              }).toList(),
+                  );
+                }).toList(),
+              ),
             ),
           ),
         ),
         const SizedBox(height: 8),
-        Padding(
-          key: ValueKey(
-            'practice-learning-mode-subtitle-${selectedDescriptor.mode.name}',
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-          child: Row(
-            children: [
-              Icon(
-                selectedDescriptor.icon,
-                size: 15,
-                color: AppColors.onBackgroundSecondary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${selectedDescriptor.title}｜${selectedDescriptor.summary}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.caption.copyWith(
-                    color: AppColors.onBackgroundSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
+        // 首局：這一行改成說明為什麼改不了（模式在做什麼由 Sydney 講）。
+        if (locked)
+          const _FirstSetupLockLine()
+        else
+          Padding(
+            key: ValueKey(
+              'practice-learning-mode-subtitle-${selectedDescriptor.mode.name}',
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: Row(
+              children: [
+                Icon(
+                  selectedDescriptor.icon,
+                  size: 15,
+                  color: AppColors.onBackgroundSecondary,
                 ),
-              ),
-              // Game 選中（必然已解鎖）才有教學卡可重看的 info icon。
-              if (selectedDescriptor.mode == PracticeLearningMode.game)
-                GestureDetector(
-                  key: const ValueKey('practice-game-intro-info'),
-                  onTap: AppHaptics.onPress(onGameInfoTap),
-                  behavior: HitTestBehavior.opaque,
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Icon(
-                      Icons.info_outline,
-                      size: 16,
-                      color: selectedDescriptor.accent,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${selectedDescriptor.title}｜${selectedDescriptor.summary}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.caption.copyWith(
+                      color: AppColors.onBackgroundSecondary,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
-            ],
+                // Game 選中（必然已解鎖）才有教學卡可重看的 info icon。
+                if (selectedDescriptor.mode == PracticeLearningMode.game)
+                  GestureDetector(
+                    key: const ValueKey('practice-game-intro-info'),
+                    onTap: AppHaptics.onPress(onGameInfoTap),
+                    behavior: HitTestBehavior.opaque,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Icon(
+                        Icons.info_outline,
+                        size: 16,
+                        color: selectedDescriptor.accent,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1363,6 +2078,7 @@ class _LearningModeSegment extends StatelessWidget {
     required this.descriptor,
     required this.selected,
     required this.enabled,
+    required this.locked,
     required this.onTap,
     this.onDisabledTap,
   });
@@ -1370,18 +2086,22 @@ class _LearningModeSegment extends StatelessWidget {
   final _LearningModeDescriptor descriptor;
   final bool selected;
   final bool enabled;
+
+  /// 首局鎖住：按不動，但選中的那一格照樣亮著，看得出現在是什麼。
+  final bool locked;
   final VoidCallback onTap;
   final VoidCallback? onDisabledTap;
 
   @override
   Widget build(BuildContext context) {
     final accent = descriptor.accent;
-    final foreground = enabled
+    final bright = enabled || (locked && selected);
+    final foreground = bright
         ? selected
             ? AppColors.ctaStart
             : AppColors.onBackgroundSecondary.withValues(alpha: 0.88)
         : AppColors.onBackgroundSecondary.withValues(alpha: 0.42);
-    final badgeColor = enabled
+    final badgeColor = bright
         ? selected
             ? AppColors.onBackgroundSecondary
             : accent
@@ -1399,7 +2119,7 @@ class _LearningModeSegment extends StatelessWidget {
             child: AnimatedContainer(
               duration: AppMotion.state,
               curve: AppMotion.easeOut,
-              height: 58,
+              constraints: const BoxConstraints(minHeight: 58),
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
               // 選中態沿用正上方難度 chip 的同一套處方（橘底＋橘框）。原本靠
               // 同一個紫色的不透明度差（0.92 vs 軌道 0.42）表達，深色底上看不出來。
@@ -1538,9 +2258,16 @@ class _PracticeChatWorkspace extends StatelessWidget {
 
 // ── 首屏 hero：以對象大照片 profile card 作為第一視覺，引導先發第一句 ──
 class _PracticeProfileHero extends StatelessWidget {
-  const _PracticeProfileHero({required this.state, this.trialLine});
+  const _PracticeProfileHero({
+    required this.state,
+    this.trialLine,
+    this.guided = false,
+  });
 
   final PracticeChatState state;
+
+  /// Sydney 的兩步引導正站在照片上：照片先不能點開放大，名字掛到照片左上角（下面那一行多半被擋住）。
+  final bool guided;
 
   /// 從動態私訊進來、免費試玩在算場次：「會用掉 1 場（今天還剩 N 場）」。
   final String? trialLine;
@@ -1578,7 +2305,8 @@ class _PracticeProfileHero extends StatelessWidget {
         children: [
           GestureDetector(
             key: const ValueKey('practice-profile-hero-photo'),
-            onTap: () => showPracticeGirlFullPhoto(context, girl),
+            onTap:
+                guided ? null : () => showPracticeGirlFullPhoto(context, girl),
             child: Stack(
               children: [
                 PracticeGirlPhoto(
@@ -1593,11 +2321,18 @@ class _PracticeProfileHero extends StatelessWidget {
                     height: 320,
                   ),
                 ),
-                const Positioned(
-                  right: 10,
-                  bottom: 10,
-                  child: PracticeGirlPhotoExpandHint(),
-                ),
+                if (guided)
+                  Positioned(
+                    left: 10,
+                    top: 10,
+                    child: _HeroNamePill('${girl.displayName}，${girl.age}'),
+                  )
+                else
+                  const Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: PracticeGirlPhotoExpandHint(),
+                  ),
               ],
             ),
           ),
@@ -1706,6 +2441,31 @@ class _PracticeProfileHero extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 引導時掛在照片左上角的名字。
+class _HeroNamePill extends StatelessWidget {
+  const _HeroNamePill(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: AppColors.brandInk.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            style: AppTypography.titleSmall.copyWith(
+              color: AppColors.onBackgroundPrimary,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      );
 }
 
 /// 接回的那場聊不了時，小視窗開頭說的原因：被她封鎖優先，再來是聊滿 20 回合，其他（例如已經
@@ -2408,6 +3168,10 @@ class _BottomBar extends StatelessWidget {
     required this.onRestart,
     required this.onOpenQuote,
     required this.onCancelQuote,
+    required this.setupStep,
+    required this.temperatureCue,
+    required this.hintCue,
+    required this.hintButtonKey,
   });
 
   final PracticeChatState state;
@@ -2417,6 +3181,14 @@ class _BottomBar extends StatelessWidget {
 
   /// 首屏（資料卡）狀態：不給輸入框，只給「開始和她聊」CTA。
   final bool showStartCta;
+
+  /// 首屏上 Sydney 的引導走到哪一步；null＝不引導。
+  final PracticeGuideStep? setupStep;
+
+  /// 排在溫度計上面的第 17 幕、排在提示面板上面的第 18 幕；沒有就是 null。
+  final Widget? temperatureCue;
+  final Widget? hintCue;
+  final GlobalKey hintButtonKey;
   final VoidCallback onStartChat;
   final VoidCallback onSend;
   final VoidCallback onEndPractice;
@@ -2529,29 +3301,63 @@ class _BottomBar extends StatelessWidget {
     // 首屏：輸入框換成一顆 CTA。第一句的門檻不是「有沒有輸入框」，是「要不要
     // 開始」——先把資料卡看完，按下去才進對話框（見 _openChat）。
     if (showStartCta) {
+      final guided = setupStep != null;
+      // 第一步還在看設定：開聊鈕調暗、按不到；第二步指著它。
+      final reading = setupStep == PracticeGuideStep.setup;
+      final pointing = setupStep == PracticeGuideStep.start;
       return _BarContainer(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (state.isAssistedLearningMode) ...[
+            // 引導時溫度計在上面那一塊（[PracticeSetupStage]）。
+            if (state.isAssistedLearningMode && !guided) ...[
               _TemperatureMeter(state: state),
               const SizedBox(height: 12),
             ],
-            Text(
-              quotaLabel,
-              style: AppTypography.caption.copyWith(
-                color: AppColors.onBackgroundSecondary,
+            PracticeSetupGuideQuotaRow(
+              step: setupStep,
+              child: _GuideDim(
+                dimmed: reading,
+                spoken: !reading,
+                child: Semantics(
+                  container: guided,
+                  sortKey: guided
+                      ? const OrdinalSortKey(PracticeSetupGuide.quotaOrder)
+                      : null,
+                  child: Text(
+                    quotaLabel,
+                    style: AppTypography.caption.copyWith(
+                      color: AppColors.onBackgroundSecondary,
+                    ),
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 8),
-            BrandPrimaryButton(
-              key: const ValueKey('practice-start-chat-cta'),
-              label: '開始和她聊',
-              // 句尾的 🤓 走 Tabler icon（2026-08-17 Eric 拍板：不用 iOS emoji），
-              // 位置維持在文案後面。
-              trailingIcon: TablerIcons.mood_nerd,
-              onPressed: canSend ? onStartChat : null,
+            PracticeGuideRing(
+              visible: pointing,
+              radius: 999,
+              inset: const EdgeInsets.all(4),
+              child: _GuideDim(
+                dimmed: reading,
+                touchable: !reading,
+                spoken: !reading,
+                child: Semantics(
+                  container: guided,
+                  sortKey: guided
+                      ? const OrdinalSortKey(PracticeSetupGuide.actionOrder)
+                      : null,
+                  child: BrandPrimaryButton(
+                    key: const ValueKey('practice-start-chat-cta'),
+                    label: '開始和她聊',
+                    // 句尾的 🤓 走 Tabler icon（2026-08-17 Eric 拍板：不用 iOS
+                    // emoji），位置維持在文案後面。
+                    trailingIcon: TablerIcons.mood_nerd,
+                    onPressed: canSend ? onStartChat : null,
+                  ),
+                ),
+              ),
             ),
           ],
         ),
@@ -2595,12 +3401,20 @@ class _BottomBar extends StatelessWidget {
             const SizedBox(height: 8),
           ],
           if (state.isAssistedLearningMode) ...[
-            _TemperatureMeter(state: state),
+            if (temperatureCue case final cue?) Flexible(child: cue),
+            PracticeGuideRing(
+              visible: temperatureCue != null,
+              radius: 18,
+              child: _TemperatureMeter(state: state),
+            ),
             const SizedBox(height: 8),
           ],
           if (state.isAssistedLearningMode && state.messages.isNotEmpty) ...[
+            if (hintCue case final cue?) Flexible(child: cue),
             _HintCoachPanel(
               state: state,
+              buttonKey: hintButtonKey,
+              highlighted: hintCue != null,
               onRequestHint: onRequestHint,
               onUseReply: useHintReply,
               onEndPractice: onEndPractice,
@@ -2894,15 +3708,28 @@ String? _temperatureSignalText(int? delta) {
   return '這輪持平';
 }
 
+bool _isHintLimitReached(PracticeChatState state) =>
+    state.hintLimitReached || state.hintUsedCount >= kMaxPracticeHintsPerRound;
+
+/// 「提示」鈕現在按得動嗎：面板的那顆鈕與第 18 幕看同一份。
+bool _canPressHint(PracticeChatState state) =>
+    state.canRequestHint && !_isHintLimitReached(state);
+
 class _HintCoachPanel extends StatefulWidget {
   const _HintCoachPanel({
     required this.state,
+    required this.buttonKey,
+    required this.highlighted,
     required this.onRequestHint,
     required this.onUseReply,
     required this.onEndPractice,
   });
 
   final PracticeChatState state;
+
+  /// 掛在「提示」鈕上，第 18 幕量它在哪裡；[highlighted]＝正在講解它，圈起來。
+  final GlobalKey buttonKey;
+  final bool highlighted;
   final VoidCallback onRequestHint;
   final ValueChanged<PracticeHintReply> onUseReply;
 
@@ -3019,9 +3846,8 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
     final state = widget.state;
     final hintUsedCount =
         state.hintUsedCount.clamp(0, kMaxPracticeHintsPerRound).toInt();
-    final isHintLimitReached =
-        state.hintLimitReached || hintUsedCount >= kMaxPracticeHintsPerRound;
-    final canRequest = state.canRequestHint && !isHintLimitReached;
+    final isHintLimitReached = _isHintLimitReached(state);
+    final canRequest = _canPressHint(state);
     final noPasteableReason = state.hintNoPasteableReason?.trim();
     final hasNoPasteableNotice =
         noPasteableReason != null && noPasteableReason.isNotEmpty;
@@ -3060,40 +3886,47 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                   ),
                 ),
               ),
-              TextButton.icon(
-                key: const ValueKey('practice-hint-button'),
-                onPressed: canRequest ? _requestHintWithNoPasteableGuard : null,
-                icon: state.isHintLoading
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.lightbulb_outline, size: 16),
-                label: isHintLimitReached
-                    ? const Text('本場已用完')
-                    : state.hintFailed
-                        ? const Text('再試一次')
-                        : Text.rich(
-                            TextSpan(
-                              text: hintActionName,
-                              // 這一輪的提示已付費時，重新產生不再扣。
-                              children: state.hasRetiredHintForCurrentTurn
-                                  ? null
-                                  : const [
-                                      // 價格標籤：不設顏色，按鈕停用時一起變灰。
-                                      TextSpan(
-                                        text: ' 扣 1 則',
-                                        style: TextStyle(fontSize: 12),
-                                      ),
-                                    ],
+              PracticeGuideRing(
+                key: widget.buttonKey,
+                visible: widget.highlighted,
+                radius: 999,
+                inset: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                child: TextButton.icon(
+                  key: const ValueKey('practice-hint-button'),
+                  onPressed:
+                      canRequest ? _requestHintWithNoPasteableGuard : null,
+                  icon: state.isHintLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.lightbulb_outline, size: 16),
+                  label: isHintLimitReached
+                      ? const Text('本場已用完')
+                      : state.hintFailed
+                          ? const Text('再試一次')
+                          : Text.rich(
+                              TextSpan(
+                                text: hintActionName,
+                                // 這一輪的提示已付費時，重新產生不再扣。
+                                children: state.hasRetiredHintForCurrentTurn
+                                    ? null
+                                    : const [
+                                        // 價格標籤：不設顏色，按鈕停用時一起變灰。
+                                        TextSpan(
+                                          text: ' 扣 1 則',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                      ],
+                              ),
                             ),
-                          ),
-                style: TextButton.styleFrom(
-                  foregroundColor: AppColors.primaryLight,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 30),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.primaryLight,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                 ),
               ),
               if (hasHint) ...[

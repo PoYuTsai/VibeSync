@@ -15,122 +15,19 @@ import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_draw_draft.dart';
-import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/domain/practice_guide_policy.dart';
 
+import '../../../../../helpers/fake_practice_chat_server.dart';
 import '../../../../../helpers/fake_practice_guide.dart';
 
 const _owner = 'user-a';
 const _girlN = 'practice_girl_001';
 const _girlR = 'practice_girl_010';
 const _girlSr = 'practice_girl_004';
-
-/// `practice-chat` 的假伺服器：收真的請求內容、回真的回應格式，走正式的 [PracticeChatApiService] 解析。聊天一
-/// 成功就在引導的假伺服器留下證據，跟正式的一樣。
-class _PracticeServer {
-  _PracticeServer(this.guide);
-
-  final FakePracticeGuideServer guide;
-  final List<Map<String, dynamic>> bodies = [];
-  final Map<String, int> _aiTurns = {};
-
-  /// 下一次翻到誰。
-  String drawn = _girlN;
-
-  /// 不是 null 時，聊天改回這個（失敗、逾時、重放）。
-  Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onChat;
-  Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onHint;
-
-  /// 這個場次已經有幾則 AI 回覆（還原的舊場從這裡接著算）。
-  void seedTurns(String sessionId, int aiTurns) =>
-      _aiTurns[sessionId] = aiTurns;
-
-  List<Map<String, dynamic>> sent(String mode) =>
-      bodies.where((body) => body['mode'] == mode).toList();
-
-  Future<PracticeInvokeResponse> call(
-    String functionName, {
-    required Map<String, dynamic> body,
-  }) async {
-    bodies.add(jsonDecode(jsonEncode(body)) as Map<String, dynamic>);
-    return switch (body['mode']) {
-      'chat' => await (onChat?.call(body) ?? Future.value(chatReply(body))),
-      'hint' when body['prefetch'] == true => _ok({'prefetched': true}),
-      'hint' => await (onHint?.call(body) ?? Future.value(hintReply())),
-      'draw_profile' => _ok({
-          'profile': {
-            'profileId': drawn,
-            'nameId': 'n',
-            'professionId': 'p',
-            'photoId': drawn,
-            'personaId': 'slow_worker',
-          },
-          'draw': {
-            'costMessages': 0,
-            'freeAllowance': 1,
-            'freeUsed': 1,
-            'freeRemaining': 0,
-            'extraCostMessages': 5,
-            'nextResetAt': '2099-01-01T04:00:00.000Z',
-          },
-          'usage': {'monthlyRemaining': 30, 'dailyRemaining': 15},
-        }),
-      _ => const PracticeInvokeResponse(status: 400, data: {'error': 'x'}),
-    };
-  }
-
-  PracticeInvokeResponse chatReply(Map<String, dynamic> body, {int? aiTurns}) {
-    final sessionId = body['sessionId'] as String;
-    final turns = aiTurns ?? (_aiTurns[sessionId] ?? 0) + 1;
-    _aiTurns[sessionId] = turns;
-    guide.chatted.add(_owner);
-    return _ok({
-      'reply': '嗯？',
-      'aiTurnCount': turns,
-      'sessionComplete': false,
-      'costDeducted': 0,
-      if (body['practiceMode'] != 'standard')
-        'temperature': {
-          'score': 30,
-          'delta': 2,
-          'band': 'warm',
-          'reason': '接得自然',
-          'familiarityScore': 4,
-          'stageLabel': '建立熟悉中',
-        },
-    });
-  }
-
-  static PracticeInvokeResponse hintReply() => _ok({
-        'fallbackUsed': false,
-        'generationSource': 'model',
-        'qualitySchemaVersion': kPracticeHintQualitySchemaVersion,
-        'replies': [
-          {
-            'type': 'steady',
-            'label': '穩住回覆',
-            'text': '你剛剛提到酒單，看起來你蠻懂這類店。',
-            'decision': {
-              'phase': '建立互動',
-              'targetVariable': '投入感',
-              'move': '接住她的品味後自我揭露',
-              'rationale': '先形成有來有往，再打開邀約窗口',
-              'inviteRoute': 'hold',
-            },
-          },
-        ],
-        'coaching': '先接住資訊。',
-        'costDeducted': 1,
-        'hintUsedCount': 1,
-      });
-
-  static PracticeInvokeResponse _ok(Map<String, dynamic> data) =>
-      PracticeInvokeResponse(status: 200, data: data);
-}
 
 /// 固定抽第 [index] 個，記下抽了幾次。
 class _StubRandom implements Random {
@@ -202,7 +99,7 @@ void main() {
   late _SaveControlledRepository repo;
   late InMemoryPracticeDrawDraftStore drafts;
   late FakePracticeGuideServer account;
-  late _PracticeServer server;
+  late FakePracticeChatServer server;
 
   setUp(() async {
     Hive.init('./.dart_tool/test_hive_practice_first_setup');
@@ -217,7 +114,7 @@ void main() {
     repo = _SaveControlledRepository(box);
     drafts = InMemoryPracticeDrawDraftStore();
     account = FakePracticeGuideServer();
-    server = _PracticeServer(account);
+    server = FakePracticeChatServer(account, owner: _owner);
   });
 
   tearDown(() => box.deleteFromDisk());
@@ -1167,7 +1064,7 @@ void main() {
       final gate = Completer<void>();
       server.onHint = (_) async {
         await gate.future;
-        return _PracticeServer.hintReply();
+        return server.hintReply();
       };
       final asking = chat.requestHint();
       await settle();
