@@ -581,11 +581,18 @@ Widget _app(
   String location = '/',
   Stream<String?>? owner,
   bool knowFeatures = true,
+  PracticeCircleFeedSnapshotStore? snapshots,
 }) {
   final router = GoRouter(
     initialLocation: location,
     routes: [
-      GoRoute(path: '/', builder: (_, __) => const PracticeCircleFeedScreen()),
+      GoRoute(
+        path: '/',
+        // 給了首頁的手機快照：知道是誰登入之後才打開動態（[_OwnerReadyFeed]）。
+        builder: (_, __) => snapshots == null
+            ? const PracticeCircleFeedScreen()
+            : const _OwnerReadyFeed(),
+      ),
       GoRoute(
         path: '/practice-moments/thread',
         builder: (_, state) => buildPracticeCircleThreadScreen(state.uri),
@@ -619,7 +626,7 @@ Widget _app(
         PracticeChatApiService(invoker: server.invoke),
       ),
       practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
-        InMemoryPracticeCircleFeedSnapshotStore(),
+        snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
       ),
       practiceCircleIntroStoreProvider.overrideWithValue(
         InMemoryPracticeCircleIntroStore(
@@ -632,6 +639,17 @@ Widget _app(
     ],
     child: MaterialApp.router(routerConfig: router),
   );
+}
+
+/// 知道是誰登入之後才打開動態（同 App 從圖鑑點進來；首頁的手機快照要先知道是誰才畫，載入優化 PR-10b）。
+class _OwnerReadyFeed extends ConsumerWidget {
+  const _OwnerReadyFeed();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) =>
+      ref.watch(practiceCollectionOwnerProvider).hasValue
+          ? const PracticeCircleFeedScreen()
+          : const SizedBox.shrink();
 }
 
 /// 高一點的畫面：動態的三則與選單一次放得下。
@@ -1732,6 +1750,139 @@ void main() {
         expect(store.notes, relogin ? 1 : 0, reason: 'relogin: $relogin');
       }
     });
+
+    for (final homeFails in [true, false]) {
+      testWidgets(
+          '首頁先畫了手機快照（有米米那一則）、正式開啟還在路上，切到追蹤中靜音米米收到 408（不知道成功了沒有），再切回首頁：已經畫出來的照現在，只管之後再畫的（Bruce 2026-12-21，Eric 2026-12-22 確認）。${homeFails ? '首頁讀取失敗：米米那一則照樣留著、「⋯」停用，頂端「更新失敗」；點重試讀到的沒有她' : '首頁 3 秒之後才讀到沒有米米的一頁：米米那一則照樣留著、「⋯」停用，頂端「有新動態」，點了換成沒有她的一頁'}；之後再讀到的首頁都不寫回手機（#254 主審第 1 輪建議第 3 項）',
+          (tester) async {
+        _tallScreen(tester);
+        // 首頁的正式開啟一次一個、由測試放行；追蹤中馬上回有米米與阿凱的一頁。
+        final homeAnswers = <Completer<PracticeInvokeResponse>>[];
+        final server = _Server(
+          feed: (body) {
+            if (body['tab'] == 'following') {
+              return _ok(_feedPage(items: [
+                _post(_postA, _mimi()),
+                _post(_postB, _kai()),
+              ]));
+            }
+            final answer = Completer<PracticeInvokeResponse>();
+            homeAnswers.add(answer);
+            return answer.future;
+          },
+          mute: (_) => _error(408, 'request_timeout'),
+        );
+        // server 開著首頁快照時讀到的首頁：沒有米米。
+        final withoutMimi = {
+          ..._feedPage(items: [
+            _post(_postB, _kai()),
+            _post(_postC, _fish(), topicCode: 'D12', topicTag: '運動'),
+          ]),
+          'features': {..._features(), 'feedCache': true},
+        };
+        final store = _SnapshotStore();
+        final mimi = _key('circle-post-$_postA');
+        final mimiMore = _key('circle-post-more-$_postA');
+
+        await tester.pumpWidget(_app(server, snapshots: store));
+        await tester.pump();
+        await tester.pump();
+        expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+            findsOneWidget);
+        expect(mimi, findsOneWidget, reason: '先畫手機快照裡的米米那一則');
+        expect(homeAnswers, hasLength(1), reason: '首頁的正式開啟在路上');
+
+        // 切到追蹤中靜音米米：server 回 408（認不得的 4xx，不知道記了沒有）。
+        await tester.tap(find.text('追蹤中'));
+        await _settle(tester);
+        expect(_key('circle-post-$_postB'), findsOneWidget);
+        await _openMenu(tester, mimiMore);
+        await _tapKey(tester, _muteItem);
+        await _tapKey(tester, _confirmOk);
+        expect(server.actionCalls('mute'), hasLength(1));
+        expect(_snack(CircleMuteFeedback.failed.message), findsOneWidget);
+        expect(mimi, findsOneWidget, reason: '沒改成功：追蹤中照樣有她');
+        expect([store.clears, store.notes], [1, 1],
+            reason: '不知道成功了沒有：清掉手機上那一份、記下次開 App 先清');
+        expect(store.encoded, isNull);
+
+        // 切回首頁：已經畫出來的那一份照現在，米米那一則還在，按鈕照樣停用。
+        await tester.tap(find.text('為你推薦'));
+        await _settle(tester);
+        expect(find.byKey(PracticeCircleFeedScreen.snapshotUpdatingKey),
+            findsOneWidget);
+        expect(mimi, findsOneWidget, reason: '已經畫出來的照現在');
+        expect(homeAnswers, hasLength(1), reason: '切回來不重讀');
+
+        if (homeFails) {
+          homeAnswers.single.complete(_error(500, 'internal_error'));
+          await _settle(tester);
+          expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+              findsOneWidget);
+        } else {
+          // 3 秒之後才回來（之前也點過分頁）：不原地整頁換，改出「有新動態」。
+          await tester.pump(const Duration(seconds: 4));
+          homeAnswers.single.complete(_ok(withoutMimi));
+          await _settle(tester);
+          expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsOneWidget);
+          expect(_key('circle-post-$_postC'), findsNothing, reason: '新的一頁還沒換上');
+        }
+        expect(mimi, findsOneWidget, reason: '米米那一則照樣留著');
+        expect(tester.widget<CircleMoreButton>(mimiMore).onPressed, isNull,
+            reason: '「⋯」停用');
+        await tester.tap(mimiMore, warnIfMissed: false);
+        await _settle(tester);
+        expect(find.byKey(_menuKey), findsNothing, reason: '點了不打開選單');
+        expect(
+          find.text(homeFails
+              ? PracticeCircleFeedScreen.lockedFailedText
+              : PracticeCircleFeedScreen.lockedNewerText),
+          findsOneWidget,
+        );
+        expect(server.actionCalls('mute'), hasLength(1), reason: '沒有再送靜音');
+        expect(store.encoded, isNull, reason: '靜音之前送出的首頁不寫回手機');
+
+        if (homeFails) {
+          // 點重試：靜音之後才送出的首頁讀取，讀到的沒有她，整頁換上。
+          await tester
+              .tap(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey));
+          await tester.pump();
+          expect(homeAnswers, hasLength(2));
+          homeAnswers.last.complete(_ok(withoutMimi));
+          await _settle(tester);
+        } else {
+          // 點「有新動態」：換成沒有她的一頁。
+          await tester.tap(find.byKey(PracticeCircleFeedScreen.newerKey));
+          await _settle(tester);
+          expect(mimi, findsNothing);
+          expect(_key('circle-post-$_postC'), findsOneWidget);
+          // 再下拉重整：靜音之後才送出的首頁讀取。畫面高，拉的距離要夠（RefreshIndicator 看清單高度的比例）。
+          await tester.drag(
+            find.descendant(
+              of: find.byKey(
+                  const PageStorageKey<String>('circle-list-for_you-all')),
+              matching: find.byType(Scrollable),
+            ),
+            const Offset(0, 600),
+          );
+          await tester.pump();
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(homeAnswers, hasLength(2), reason: '下拉送出去了');
+          homeAnswers.last.complete(_ok(withoutMimi));
+          await _settle(tester);
+        }
+        expect(mimi, findsNothing);
+        expect(_key('circle-post-$_postC'), findsOneWidget);
+        expect(find.byKey(PracticeCircleFeedScreen.snapshotFailedKey),
+            findsNothing);
+        expect(find.byKey(PracticeCircleFeedScreen.newerKey), findsNothing);
+        expect(store.encoded, isNull,
+            reason: '靜音之後才送出的首頁讀取也不寫回手機（這次開 App 都擋著）');
+        expect(store.usable, isFalse);
+      });
+    }
   });
 
   group(

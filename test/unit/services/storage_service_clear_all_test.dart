@@ -1,8 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    show AsyncValueX, ProviderContainer;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthChangeEvent, AuthState;
 import 'package:vibesync/core/constants/app_constants.dart';
 import 'package:vibesync/core/services/account_deletion_cleanup.dart';
 import 'package:vibesync/core/services/storage_service.dart';
@@ -18,11 +22,19 @@ import 'package:vibesync/features/conversation/domain/entities/conversation_summ
 import 'package:vibesync/features/conversation/domain/entities/message.dart';
 import 'package:vibesync/features/conversation/domain/entities/session_context.dart';
 import 'package:vibesync/features/partner/domain/entities/partner.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart'
+    show practiceChatApiServiceProvider, practiceCollectionOwnerProvider;
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart'
+    show CircleMuteFeedback, practiceCircleModerationProvider;
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart'
+    show kCircleHomeFeedQuery, practiceCircleFeedProvider;
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart'
+    show PracticeChatApiService, PracticeInvokeResponse;
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
@@ -119,6 +131,67 @@ Future<List<String>> _replayAccountDeletion(SharedPreferences prefs) async {
   );
   return steps;
 }
+
+/// 假的 practice-chat（#254 主審第 1 輪建議的測試）：靜音一律回 408（認不得的 4xx：確認不了還沒寫入，算不知道成功了
+/// 沒有），其他請求（首頁讀取）一律回 500。
+class _MuteTimeoutServer {
+  final List<Map<String, dynamic>> calls = [];
+
+  int get muteCalls => calls
+      .where(
+          (c) => c['mode'] == 'practice_circle_report' && c['action'] == 'mute')
+      .length;
+
+  Future<PracticeInvokeResponse> invoke(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async {
+    calls.add(body);
+    if (body['mode'] == 'practice_circle_report' && body['action'] == 'mute') {
+      return const PracticeInvokeResponse(
+        status: 408,
+        data: {'error': 'request_timeout'},
+      );
+    }
+    return const PracticeInvokeResponse(
+      status: 500,
+      data: {'error': 'internal_error'},
+    );
+  }
+}
+
+/// 練習室的共用狀態（首頁、靜音）：[owner] 登入，網路換成 [server]；首頁的手機快照照產品程式碼用
+/// `StorageService.practiceCircleFeedSnapshots`。等登入者讀到才回來。
+Future<ProviderContainer> _signedInContainer(
+  _MuteTimeoutServer server, {
+  String owner = 'user-a',
+}) async {
+  final container = ProviderContainer(overrides: [
+    practiceCollectionOwnerProvider.overrideWith(
+      (ref) => Stream<String?>.value(owner),
+    ),
+    practiceChatApiServiceProvider.overrideWithValue(
+      PracticeChatApiService(invoker: server.invoke),
+    ),
+  ]);
+  addTearDown(container.dispose);
+  container.listen(practiceCircleModerationProvider, (_, __) {});
+  await container.read(practiceCollectionOwnerProvider.future);
+  await pumpEventQueue();
+  expect(container.read(practiceCircleModerationProvider).owner, owner);
+  return container;
+}
+
+/// 在「追蹤中」靜音米米（`pb_002`），收到 408。
+Future<CircleMuteFeedback?> _muteMimi(
+  ProviderContainer container, {
+  String owner = 'user-a',
+}) =>
+    container.read(practiceCircleModerationProvider.notifier).setMuted(
+          const CircleMuteTarget.author('pb_002'),
+          muted: true,
+          owner: owner,
+        );
 
 /// clearAll() 會清的 13 個盒子（快照自己那一盒另外開）。
 Future<void> _openClearAllBoxes() async {
@@ -1271,6 +1344,204 @@ void main() {
       expect(snapshots.clearPending, isFalse);
       expect(StorageService.practiceCircleFeedSnapshotBox.isEmpty, isTrue);
     });
+  });
+
+  group('要靜音卻不知道成功了沒有之後的首頁快照（#254 主審第 1 輪建議）', () {
+    const key = kPracticeCircleFeedSnapshotClearOnOpenKey;
+    final cipher = HiveAesCipher(List<int>.generate(32, (i) => i));
+
+    setUp(_openClearAllBoxes);
+
+    for (final outcome in ['一下子就查到 0 位元組', '一直查不完']) {
+      test(
+          '兩次開 App（P2，Eric 2026-12-21 接受為已知風險）：第一次快照的盒子開不了、為你推薦讀取失敗、在追蹤中靜音收到 408，記下「下次開得了先整盒清」；第二次開得了盒子、還在查檔案大小（$outcome）時登出又馬上換帳號：排在開盒那一次整盒清後面，最多等到查的上限（1 秒）就做完、不會卡住，整盒清完拿掉那一筆（#254 主審第 1 輪建議第 1 項）',
+          () async {
+        // 第一次開 App：快照的盒子開不了（開、重試、刪掉重建都失敗），這一次不用快照。
+        final prefs = ControllablePrefs();
+        StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+        await (HiveFileControl()..failOpens = 1000).run(
+          () => StorageService.openPracticeCircleFeedSnapshotBox(cipher),
+        );
+        expect(
+          StorageService.practiceCircleFeedSnapshots,
+          isA<UnavailablePracticeCircleFeedSnapshotStore>(),
+        );
+        final server = _MuteTimeoutServer();
+        final container = await _signedInContainer(server);
+
+        // 為你推薦讀取失敗：讀取失敗不清快照，到這裡還沒有那一筆。
+        final home = practiceCircleFeedProvider(kCircleHomeFeedQuery);
+        container.listen(home, (_, __) {});
+        await _waitFor(() => container.read(home).hasError);
+        expect(container.read(home).hasError, isTrue);
+        await pumpEventQueue();
+        expect(prefs.persisted.containsKey(key), isFalse);
+
+        // 切到追蹤中靜音米米，收到 408（認不得的 4xx，不是明確拒絕）：不知道成功了沒有，照樣清快照；這一次清不到
+        // 盒子，就記下次開得了先整盒清。
+        expect(await _muteMimi(container), CircleMuteFeedback.failed);
+        expect(server.muteCalls, 1);
+        await _waitFor(() => prefs.persisted[key] == true);
+        expect(prefs.persisted[key], isTrue);
+
+        // 沒再成功讀過首頁就關掉 App。下一次開 App：盒子開得了，開好先查一次檔案大小（停在那一步）；有那一筆，
+        // 接著整盒清，排在列裡等這次查完。
+        container.dispose();
+        final next = prefs.nextLaunch();
+        StorageService.practiceCircleFeedSnapshotPrefs = () async => next;
+        StorageService.practiceCircleFeedSnapshots = null;
+        final files = HiveFileControl();
+        final length = files.holdNextLength();
+        addTearDown(length.release);
+        await files
+            .run(() => StorageService.openPracticeCircleFeedSnapshotBox(cipher))
+            .timeout(const Duration(seconds: 5));
+        await length.reached;
+        final snapshots = StorageService.practiceCircleFeedSnapshots;
+        expect(snapshots, isA<HivePracticeCircleFeedSnapshotStore>());
+
+        // 這時登出、馬上換帳號：練習室資料關卡各清一次，排在整盒清後面。
+        final elapsed = Stopwatch()..start();
+        var settled = false;
+        final switching = () async {
+          await StorageService.clearPracticeRoomState();
+          await StorageService.clearPracticeRoomState();
+        }();
+        unawaited(switching.then((_) => settled = true));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(settled, isFalse, reason: '有那一筆：整盒清在等查檔案大小，登出排在它後面（沒有那一筆時不等）');
+        final found = outcome.startsWith('一下子');
+        if (found) length.release();
+        await switching.timeout(const Duration(seconds: 5));
+        elapsed.stop();
+        expect(
+          elapsed.elapsed,
+          lessThan(
+            kPracticeCircleFeedSnapshotFileCheckWait +
+                const Duration(seconds: 2),
+          ),
+          reason: '最多等到查的上限（加 2 秒容差：CI 機器慢），不會卡住',
+        );
+        if (!found) {
+          expect(
+            elapsed.elapsed,
+            greaterThan(const Duration(milliseconds: 500)),
+            reason: '查不完：等到查的上限才整盒清',
+          );
+        }
+        expect(snapshots.clearPending, isFalse);
+        expect(files.truncates, found ? 0 : 1,
+            reason: found ? '查到 0 位元組：確定是空的，不截檔' : '查不完：不確定是空的，照樣整盒清');
+        await _waitFor(() => !next.persisted.containsKey(key));
+        expect(next.persisted.containsKey(key), isFalse, reason: '整盒清完拿掉那一筆');
+        expect(StorageService.practiceCircleFeedSnapshotBox.isEmpty, isTrue);
+      });
+    }
+
+    final cleanups = <String, Future<void> Function()>{
+      '登出、換帳號的清理（clearPracticeRoomState）':
+          StorageService.clearPracticeRoomState,
+      '刪帳號的清理（clearAll）': StorageService.clearAll,
+    };
+    for (final MapEntry(key: cleanupName, value: cleanup) in cleanups.entries) {
+      for (final cleanupFirst in [true, false]) {
+        final order = cleanupFirst ? '清理先開始、等的期間靜音收到 408' : '先靜音收到 408、之後才清理';
+        test(
+            '永遠不放開的擋（要靜音卻不知道成功了沒有）跟$cleanupName重疊（$order）：清理照樣做完並確認；之後登出、登入 B、換回 A，資料關卡照樣放行；這次開 App 首頁快照一直讀不到、存不進去（#254 主審第 1 輪建議第 2 項）',
+            () async {
+          final prefs = ControllablePrefs();
+          StorageService.practiceCircleFeedSnapshotPrefs = () async => prefs;
+          final files = HiveFileControl();
+          await files
+              .run(() =>
+                  StorageService.openPracticeCircleFeedSnapshotBox(cipher))
+              .timeout(const Duration(seconds: 5));
+          final snapshots = StorageService.practiceCircleFeedSnapshots;
+          final box = StorageService.practiceCircleFeedSnapshotBox;
+          await snapshots.write(_feedSnapshot('user-a'));
+          expect(
+              snapshots.read(owner: 'user-a', now: DateTime.now()), isNotNull);
+
+          // 資料關卡：手機上的練習資料是 A 的，A 登入。
+          await StorageService.settingsBox
+              .put(HivePracticeDataOwnerStore.storageKey, 'user-a');
+          String? signedIn = 'user-a';
+          final auth = StreamController<AuthState>.broadcast();
+          addTearDown(auth.close);
+          final gate = await PracticeDataGate.start(
+            authStateChanges: auth.stream,
+            currentUserId: () => signedIn,
+            ownerStore:
+                HivePracticeDataOwnerStore(() => StorageService.settingsBox),
+            clear: StorageService.clearPracticeRoomState,
+          );
+          addTearDown(gate.dispose);
+          await _waitFor(() => gate.access.isReady);
+          expect(gate.access.ownerId, 'user-a');
+
+          final server = _MuteTimeoutServer();
+          final container = await _signedInContainer(server);
+
+          if (cleanupFirst) {
+            // 清理停在快照那一列：前面排著一次卡在寫檔那一步的存（首頁讀取回來存的）。
+            final held = files.holdNextWrite();
+            addTearDown(held.release);
+            final writing = snapshots.write(_feedSnapshot('user-a'));
+            await held.reached;
+            final before = snapshots.generation;
+            var cleaned = false;
+            final cleaning = cleanup();
+            unawaited(cleaning.then((_) => cleaned = true));
+            // 擋住寫入、要求清除（或整盒清）各加一次世代：清理已經排進快照那一列。
+            await _waitFor(() => snapshots.generation >= before + 2);
+            expect(snapshots.generation, greaterThanOrEqualTo(before + 2));
+            expect(cleaned, isFalse, reason: '清理排在卡住的寫檔後面');
+
+            expect(await _muteMimi(container), CircleMuteFeedback.failed);
+            held.release();
+            await writing;
+            await cleaning.timeout(const Duration(seconds: 5));
+          } else {
+            expect(await _muteMimi(container), CircleMuteFeedback.failed);
+            await cleanup().timeout(const Duration(seconds: 5));
+          }
+          expect(server.muteCalls, 1);
+          expect(snapshots.clearPending, isFalse, reason: '清理做完並確認');
+          expect(box.containsKey(kPracticeCircleFeedSnapshotKey), isFalse);
+          expect(box.containsKey(kPracticeCircleFeedSnapshotPendingClearKey),
+              isFalse);
+
+          /// 這次開 App 首頁快照一直擋著：[owner] 讀到的首頁存不進去，手機上也沒有可以畫的。
+          Future<void> expectStillHeld(String owner) async {
+            await snapshots.write(_feedSnapshot(owner));
+            await pumpEventQueue();
+            expect(box.containsKey(kPracticeCircleFeedSnapshotKey), isFalse,
+                reason: '$owner：存不進去');
+            expect(snapshots.read(owner: owner, now: DateTime.now()), isNull,
+                reason: '$owner：讀不到');
+          }
+
+          await expectStillHeld('user-a');
+
+          // 登出、登入 B、換回 A：資料關卡每一次都清得完、放行。
+          signedIn = null;
+          auth.add(AuthState(AuthChangeEvent.signedOut, null));
+          await _waitFor(
+              () => gate.access.status == PracticeDataStatus.signedOut);
+          expect(gate.access.status, PracticeDataStatus.signedOut);
+          for (final owner in ['user-b', 'user-a']) {
+            signedIn = owner;
+            auth.add(AuthState(AuthChangeEvent.signedIn, null));
+            await _waitFor(
+                () => gate.access.isReady && gate.access.ownerId == owner);
+            expect(gate.access.isReady, isTrue, reason: owner);
+            expect(gate.access.ownerId, owner);
+            await expectStillHeld(owner);
+          }
+          expect(snapshots.clearPending, isFalse);
+        });
+      }
+    }
   });
 
   test('clearAll() purges practice sessions and draw draft', () async {
