@@ -30,6 +30,7 @@ import 'package:vibesync/features/practice_chat/data/providers/practice_circle_p
     show kCircleHomeFeedQuery, practiceCircleFeedProvider;
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_guide_repository.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
@@ -681,6 +682,7 @@ void main() {
       '${HivePracticePendingDebriefStore.storageKey}:v2:c2Vzc2lvbg:digest',
       HivePracticeAppliedHintStore.storageKey,
       '${HivePracticeAppliedHintStore.storageKey}:c2Vzc2lvbg',
+      HivePracticeGuideStore.storageKey,
       // 首頁快照在 #233 存在 settings box 時的兩個鍵：搬到自己的盒子之後沒有人讀，萬一手機上有，跟著清掉。
       'practice_circle_feed_snapshot',
       'practice_circle_feed_snapshot_pending_clear',
