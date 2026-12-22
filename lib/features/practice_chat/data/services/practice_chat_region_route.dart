@@ -37,8 +37,8 @@ const Duration kPracticeChatRegionSlowFallback = Duration(seconds: 8);
 /// - 沒有答覆：連不上（送不出去、連線中斷），或回應不是 practice-chat 自己發的錯誤（見
 ///   [isPracticeChatAnswer]）。
 /// - 路由本身不重送，也不取消：失敗的那一次照原樣丟回給呼叫端；回得慢的那一次照樣等它回來，畫面自己的
-///   逾時照舊。要不要再送一次由呼叫端決定（首頁是使用者按重試或下拉重整）；正式開啟會排背景生成，自動
-///   重送可能多排一次。
+///   逾時照舊。要不要再送一次由呼叫端決定：正式開啟會排背景生成，自動重送可能多排一次，所以只有使用者按重試
+///   或下拉重整才再送；太慢或失敗時自動多送的那一次是純讀取，不經過路由（`circleReadWithBackup`）。
 /// - 網頁版不指定（[region] 是 null）：指定時 client 會帶 `x-region` 標頭，practice-chat 的跨網域設定
 ///   （`corsHeaders`）沒有放行它，瀏覽器會擋下請求。
 class PracticeChatRegionRoute {
@@ -88,7 +88,6 @@ class PracticeChatRegionRoute {
 /// - 401 也算有答覆：權杖過期或無效，平台在送進函式之前就擋下，跟區域無關。
 /// - 其他沒有這個代碼（或代碼是空字串）的錯誤，都算那一區沒有答覆：例如函式起不來、平台逾時、那一區找不到
 ///   這支函式，或平台不接受指定的區域。退回之後就跟指定之前一樣，所以寧可多退回，也不要該退回時沒退回。
-@visibleForTesting
 bool isPracticeChatAnswer(FunctionException e) {
   if (e.status == 401) return true;
   final details = e.details;
@@ -107,12 +106,16 @@ final PracticeChatRegionRoute practiceChatRegionRoute = PracticeChatRegionRoute(
 /// [kPracticeChatRegionPinnedModes] 裡的請求照 [route]（預設 [practiceChatRegionRoute]）指定區域；其他
 /// 請求不指定、也不經過路由，跟指定之前一樣。functions_client 2.5.0 指定區域時，會同時帶 `x-region`
 /// 標頭與 `forceFunctionRegion` 參數；不指定時兩個都不帶。
+///
+/// [pinRegion] 是 false：這一次不論哪一種請求都不指定、不經過路由。給首頁的備援讀取用
+/// （`circleReadWithBackup`）：那一區太慢或失敗時才會送，不能又送到同一區。
 Future<FunctionResponse> invokePracticeChatFunction(
   FunctionsClient functions,
   String functionName, {
   required Map<String, dynamic> body,
   Map<String, String>? headers,
   PracticeChatRegionRoute? route,
+  bool pinRegion = true,
 }) {
   Future<FunctionResponse> send(String? region) => functions.invoke(
         functionName,
@@ -120,7 +123,7 @@ Future<FunctionResponse> invokePracticeChatFunction(
         headers: headers,
         region: region,
       );
-  if (!kPracticeChatRegionPinnedModes.contains(body['mode'])) {
+  if (!pinRegion || !kPracticeChatRegionPinnedModes.contains(body['mode'])) {
     return send(null);
   }
   return (route ?? practiceChatRegionRoute).run(send);

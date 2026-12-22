@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_region_route.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -49,6 +52,7 @@ void main() {
     PracticeChatRegionRoute? route, {
     Map<String, dynamic> body = const {'mode': 'practice_circle_feed'},
     Map<String, String>? headers,
+    bool pinRegion = true,
   }) =>
       invokePracticeChatFunction(
         functions,
@@ -56,25 +60,32 @@ void main() {
         body: body,
         headers: headers,
         route: route,
+        pinRegion: pinRegion,
       );
 
-  /// 正式 App 的 API（`_defaultInvoker` 的做法），只是 functions client 換成上面那一個、路由換成 [route]。
+  /// 正式 App 的 API（`_defaultInvoker` 與 `_defaultBackupInvoker` 的做法），只是 functions client 換成上面那一個、
+  /// 路由換成 [route]。
   PracticeChatApiService serviceVia(
     PracticeChatRegionRoute route, {
     String Function()? requestIdFactory,
-  }) =>
-      PracticeChatApiService(
-        requestIdFactory: requestIdFactory,
-        invoker: (fn, {required body}) async {
+  }) {
+    PracticeChatInvoker via({required bool pinRegion}) =>
+        (fn, {required body}) async {
           final res = await invokePracticeChatFunction(
             functions,
             fn,
             body: body,
             route: route,
+            pinRegion: pinRegion,
           );
           return PracticeInvokeResponse(status: res.status, data: res.data);
-        },
-      );
+        };
+    return PracticeChatApiService(
+      requestIdFactory: requestIdFactory,
+      invoker: via(pinRegion: true),
+      backupInvoker: via(pinRegion: false),
+    );
+  }
 
   String? modeOf(http.Request request) =>
       (jsonDecode(request.body) as Map<String, dynamic>)['mode'] as String?;
@@ -553,6 +564,108 @@ void main() {
     });
   });
 
+  group('首頁的備援讀取（pinRegion: false）：不指定區域，也不經過路由', () {
+    const pureRead = {'mode': 'practice_circle_feed_read', 'readVersion': 2};
+
+    test('路由還指定著雪梨也不指定；它成功、失敗都不改路由', () async {
+      final route = PracticeChatRegionRoute(region: sydney);
+
+      await send(route, body: pureRead, pinRegion: false);
+      expectNotPinned(sent.single);
+      expect(jsonDecode(sent.single.body), pureRead);
+      expect(route.region, sydney);
+
+      respond = (_) => throw http.ClientException('Connection reset by peer');
+      await expectLater(
+        send(route, body: pureRead, pinRegion: false),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(route.region, sydney, reason: '不是雪梨的問題');
+
+      respond = (_) => json({'ok': true}, 200);
+      await send(route);
+      expectPinned(sent.last);
+    });
+
+    // functions_client 用真的 isolate 轉 JSON，假時間裡不會跑：用真的時間，只把等待縮短。
+    test('首頁實際的情境：雪梨卡住，另外純讀一次、走預設區域，讀到就畫；卡住的那一次照樣計時，之後不再指定雪梨', () async {
+      final route = PracticeChatRegionRoute(
+        region: sydney,
+        slowFallback: const Duration(milliseconds: 100),
+      );
+      respond = (request) {
+        if (request.headers.containsKey('x-region')) {
+          return Completer<http.Response>().future;
+        }
+        return json(
+          {
+            'items': [
+              {
+                'kind': 'post',
+                'key': 'c:pb_002:2026-11-27:0',
+                'author': {
+                  'kind': 'passerby',
+                  'id': 'pb_002',
+                  'displayName': '咪咪',
+                  'handle': 'mimi_bakes03',
+                  'avatar': {
+                    'assetId': 'pb_002',
+                    'glyph': '咪',
+                    'a': '#000000',
+                    'b': '#FFFFFF',
+                  },
+                  'canDm': false,
+                  'simulated': true,
+                },
+                'postedAt': '2026-11-27T04:12:00.000Z',
+                'body': '排了四十分鐘的蔥油餅',
+                'counts': {'likes': 41, 'replies': 6},
+                'thread': {
+                  'status': 'ready',
+                  'preview': <Object?>[],
+                  'myBranchCount': 0,
+                },
+              },
+            ],
+            'nextCursor': null,
+            'trending': <Object?>[],
+            'features': {'circle': true},
+            'readVersion': 2,
+          },
+          200,
+        );
+      };
+      final container = ProviderContainer(overrides: [
+        practiceCollectionOwnerProvider
+            .overrideWith((ref) => Stream<String?>.value('user-1')),
+        practiceChatApiServiceProvider.overrideWithValue(serviceVia(route)),
+        practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
+          InMemoryPracticeCircleFeedSnapshotStore(),
+        ),
+        practiceCircleBackupReadTimingProvider.overrideWithValue((
+          slowAfter: const Duration(milliseconds: 20),
+          failurePause: Duration.zero,
+        )),
+      ]);
+      addTearDown(container.dispose);
+      final feed = practiceCircleFeedProvider(kCircleHomeFeedQuery);
+      container.listen(feed, (_, __) {});
+
+      final state = await container.read(feed.future);
+      expect(state.items.single.key, 'c:pb_002:2026-11-27:0');
+      expect(sent.map(modeOf), [
+        'practice_circle_feed',
+        'practice_circle_feed_read',
+      ]);
+      expectPinned(sent.first);
+      expectNotPinned(sent.last);
+
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(route.region, isNull);
+      expect(sent, hasLength(2), reason: '正式開啟與備援都只送一次');
+    });
+  });
+
   group('practice-chat 自己回的錯誤或請求本身的問題：區域沒問題，照舊指定', () {
     final answered = <String, http.Response Function()>{
       '還沒準備好（503）': () => json({'error': 'practice_hint_not_ready'}, 503),
@@ -664,13 +777,16 @@ void main() {
       }
     });
 
-    test('practice-chat 的兩個正式送法都經過 invokePracticeChatFunction，沒有直接呼叫 functions.invoke', () {
+    test(
+        'practice-chat 的三個正式送法（一般的、明確帶權杖的、首頁備援的）都經過 invokePracticeChatFunction，沒有直接呼叫 '
+        'functions.invoke；只有備援不指定區域', () {
       final source = File(
         'lib/features/practice_chat/data/services/practice_chat_api_service.dart',
       ).readAsStringSync();
 
       expect(source.contains('functions.invoke('), isFalse);
-      expect('invokePracticeChatFunction('.allMatches(source), hasLength(2));
+      expect('invokePracticeChatFunction('.allMatches(source), hasLength(3));
+      expect('pinRegion: false'.allMatches(source), hasLength(1));
     });
   });
 }

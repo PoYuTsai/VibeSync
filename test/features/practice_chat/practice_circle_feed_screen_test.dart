@@ -33,6 +33,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_circl
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_circle_backup_read.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -165,6 +166,20 @@ class _FakeServer {
 
   /// 首頁的純讀取（載入優化規格 4.1）；沒給就像新版讀取的開關關著一樣回 400 invalid_mode。
   FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)? pureRead;
+
+  /// 第一頁太慢或失敗時的備援讀取（不指定區域的那一種送法）；沒給就是備援也連不上。另外記。
+  FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)? backup;
+  final List<Map<String, dynamic>> backupCalls = [];
+
+  Future<PracticeInvokeResponse> invokeBackup(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async {
+    backupCalls.add(body);
+    final backup = this.backup;
+    if (backup == null) throw StateError('backup offline');
+    return backup(body);
+  }
 
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
@@ -337,8 +352,16 @@ Widget _app(
         (ref) => owner ?? Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: server.invoke),
+        PracticeChatApiService(
+          invoker: server.invoke,
+          backupInvoker: server.invokeBackup,
+        ),
       ),
+      // 正式開啟失敗之後馬上送備援（不等那 1 秒）。
+      practiceCircleBackupReadTimingProvider.overrideWithValue((
+        slowAfter: kCircleBackupReadTiming.slowAfter,
+        failurePause: Duration.zero,
+      )),
       practiceCircleIntroStoreProvider.overrideWithValue(
         intro ??
             InMemoryPracticeCircleIntroStore(

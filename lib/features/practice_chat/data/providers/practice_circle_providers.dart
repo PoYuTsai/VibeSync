@@ -24,6 +24,7 @@ import '../repositories/practice_circle_feed_memory.dart';
 import '../repositories/practice_circle_feed_snapshot_store.dart';
 import '../repositories/practice_local_data_fence.dart';
 import '../services/practice_chat_api_service.dart';
+import '../services/practice_circle_backup_read.dart';
 import 'practice_chat_providers.dart';
 import 'practice_circle_activity_unread_provider.dart';
 import 'practice_circle_likes_provider.dart';
@@ -35,6 +36,8 @@ import 'practice_circle_replies_provider.dart';
 /// 規格 7.1）。16 秒留了網路來回的裕度，但 server 沒有整頁共用的期限，整頁的時間另外驗
 /// （#152 主審 P3）。理由同 [kPracticeMomentsRequestTimeout]：沒有它，TCP 停滯時畫面
 /// 會永遠停在載入中。
+///
+/// 第一頁太慢或失敗時會另外送一次備援讀取（[circleReadWithBackup]），兩次合起來也最多等這麼久。
 const Duration kPracticeCircleFeedRequestTimeout = Duration(seconds: 16);
 
 /// 自動載入連續幾次都沒有新的貼文就暫停，改成點一下才繼續（#138 主審第 1 輪 P2）：
@@ -63,6 +66,10 @@ const int kCircleAutoLoadStallLimit = 3;
 /// 一個 feed 的查詢：分頁＋話題篩選（只有為你推薦會帶話題）。
 typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
 
+/// 讀到的第一頁，與那一次送出前拿的鈴鐺號碼（正式開啟與備援讀取各拿各的，[circleReadWithBackup]）。[page] 是 null＝
+/// 沒有生活圈（只有正式開啟會說）。
+typedef _FirstPageRead = ({CircleFeedPage? page, int ticket});
+
 /// 「她們的動態」的首頁：為你推薦、不篩話題（載入優化規格 v2 開頭的定義）。只有它存手機快照。
 const CircleFeedQuery kCircleHomeFeedQuery =
     (tab: CircleFeedTab.forYou, topic: null);
@@ -78,6 +85,10 @@ const Duration kCircleSnapshotSwapWindow = Duration(seconds: 3);
 /// 測試可以換掉 [kCircleSnapshotSwapWindow]。
 final practiceCircleSnapshotSwapWindowProvider =
     Provider<Duration>((ref) => kCircleSnapshotSwapWindow);
+
+/// 測試可以換掉 [kCircleBackupReadTiming]（第一頁太慢或失敗時，備援讀取什麼時候送）。
+final practiceCircleBackupReadTimingProvider =
+    Provider<CircleBackupReadTiming>((ref) => kCircleBackupReadTiming);
 
 /// 首頁的手機快照（載入優化規格 v2 第 4.1 節，PR-10a）：整個 App 共用的那一份（帳號清理也用它，排同一列）。測試換成
 /// [InMemoryPracticeCircleFeedSnapshotStore]。
@@ -917,6 +928,8 @@ class PracticeCircleFeedNotifier
   /// [PracticeMomentsNotifier] 的教訓）。[read] 區分 watch／read：build 要 watch
   /// owner 才能在換帳號時重建。
   ///
+  /// 正式開啟太慢或失敗時，另外送一次備援讀取，用先拿到的那一頁（[circleReadWithBackup]）。
+  ///
   /// watch 用 `selectAsync`，只在登入者換人（含登出）時重建：Supabase 每次更新 token
   /// 都會再送一次同一個 id，直接 watch `.future` 會讓每個分頁都打回第一頁、丟掉
   /// 已經載到的後面幾頁（預審 P2）。
@@ -938,6 +951,7 @@ class PracticeCircleFeedNotifier
     final memo = ref.read(practiceCircleAvailabilityMemoProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    final backupTiming = ref.read(practiceCircleBackupReadTimingProvider);
     // 送出前一刻拿鈴鐺的號碼：等的期間活動頁送出過標已讀，或比它晚送出的讀取先回來了，這一頁
     // 的未讀數與留言開關就不收（PR-8c）。
     final activityTicket = activity.beginRead();
@@ -945,9 +959,36 @@ class PracticeCircleFeedNotifier
     // 各清過幾次。
     final snapshot = _homeSnapshotTicket(practiceOwnerId(owner));
     final remembered = _memoryTicket(practiceOwnerId(owner));
-    final page = await api
-        .fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic)
-        .timeout(kPracticeCircleFeedRequestTimeout);
+    final first = await circleReadWithBackup<_FirstPageRead>(
+      open: () async => (
+        page: await api.fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic),
+        ticket: activityTicket,
+      ),
+      backup: () async {
+        final ticket = activity.beginRead();
+        final result = await api.readPracticeCircleFeed(
+          tab: arg.tab,
+          topic: arg.topic,
+          backup: true,
+        );
+        switch (result) {
+          case CirclePureReadOk(value: final page):
+            // 空的一頁不用：不能拿空清單蓋掉正式開啟的錯誤（規格 v1.1 第 4.1 節），有沒有在補內容也只有正式開啟會說。
+            if (page.items.isEmpty && page.nextCursor == null) return null;
+            return (page: page, ticket: ticket);
+          case CirclePureReadUnsupported():
+            // 跟自動補查讀到「不支援」一樣（[autoRefresh]）：手機快照與記憶體裡的都清掉。
+            snapshot?.unavailable();
+            remembered?.unavailable();
+            return null;
+        }
+      },
+      mayReadAgain: (error) => error is! PracticeCircleFeedRejectedException,
+      stillWanted: () => generation == _generation,
+      timeout: kPracticeCircleFeedRequestTimeout,
+      timing: backupTiming,
+    );
+    final page = first.page;
     if (page == null) {
       snapshot?.unavailable();
       remembered?.unavailable();
@@ -960,7 +1001,7 @@ class PracticeCircleFeedNotifier
         replies: false,
         reports: false,
         dmQuote: false,
-        ticket: activityTicket,
+        ticket: first.ticket,
       );
       return CircleFeedState.unavailable(owner: owner);
     }
@@ -972,7 +1013,7 @@ class PracticeCircleFeedNotifier
       owner: owner,
       likes: likes,
       activity: activity,
-      activityTicket: activityTicket,
+      activityTicket: first.ticket,
       claimRefresh: true,
     );
   }
