@@ -9,8 +9,9 @@ import 'package:vibesync/features/partner/domain/entities/partner.dart';
 import 'package:vibesync/features/partner/domain/extensions/partner_aggregates.dart';
 import 'package:vibesync/features/partner/presentation/providers/partner_providers.dart';
 import 'package:vibesync/features/partner/presentation/screens/partner_list_screen.dart';
-import 'package:vibesync/features/partner/presentation/widgets/home_coach_presence.dart';
+import 'package:vibesync/features/partner/presentation/widgets/getting_started_checklist.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_feature_entries.dart';
+import 'package:vibesync/features/partner/presentation/widgets/home_hero_card.dart';
 import 'package:vibesync/features/partner/presentation/widgets/partner_list_card.dart';
 import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
 import 'package:vibesync/features/follow_up_notification/data/follow_up_opt_in_store.dart';
@@ -121,8 +122,8 @@ Widget _screen({required List<Override> overrides}) => ProviderScope(
       ),
     );
 
-/// GoRouter harness for the empty-state CTAs (案 3) — the buttons call
-/// context.push, so navigation assertions need real routes to land on.
+/// GoRouter harness：＋與分析聊天會 context.push／開面板，導覽要有真的路由
+/// 可以落地。
 Widget _routedScreen({required List<Override> overrides}) => ProviderScope(
       overrides: [..._subscriptionOverrides(), ...overrides],
       child: MaterialApp.router(
@@ -138,8 +139,6 @@ Widget _routedScreen({required List<Override> overrides}) => ProviderScope(
             ),
             GoRoute(
               path: '/partner/new',
-              // 帶出 next 參數：主 CTA 要帶 next=screenshot（建好對象卡直接到
-              // 選截圖，onboarding 轉換第 10 步）。
               builder: (_, state) => Scaffold(
                 body: Text(
                   'partner-new-screen '
@@ -210,54 +209,21 @@ void main() {
     expect(find.byIcon(Icons.delete_outline), findsNWidgets(2));
   });
 
-  for (final count in [1, 2]) {
-    testWidgets(
-      '$count partner cards keep Sydney anchored above the bottom padding',
-      (t) async {
-        await t.binding.setSurfaceSize(const Size(390, 844));
-        addTearDown(() => t.binding.setSurfaceSize(null));
-
-        await t.pumpWidget(_screen(overrides: _partnerOverrides(count)));
-        await t.pumpAndSettle();
-
-        // Tier 2 批 1 加了頂部額度小條＋入口列後，2 張卡的內容可能略超出
-        // 視窗；不再保證免捲動貼底，改守「捲到底後 Sydney 恰好收在
-        // bottom padding 之上、絕不從底部導航下露出」。
-        await t.drag(find.byType(Scrollable), const Offset(0, -300));
-        await t.pumpAndSettle();
-
-        final scaffoldBottom = t.getRect(find.byType(Scaffold)).bottom;
-        final coachBottom = t.getRect(find.byType(HomeCoachPresence)).bottom;
-
-        expect(coachBottom, closeTo(scaffoldBottom - 32, 1));
-      },
-    );
-  }
-
-  testWidgets('five partner cards stay continuous before the coach footer', (
+  testWidgets('20 partner cards: the last card scrolls fully into view', (
     t,
   ) async {
     await t.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => t.binding.setSurfaceSize(null));
 
-    await t.pumpWidget(_screen(overrides: _partnerOverrides(5)));
+    await t.pumpWidget(_screen(overrides: _partnerOverrides(20)));
     await t.pumpAndSettle();
 
-    // Tier 2 頂部頭部（額度小條＋清單卡＋入口列）佔掉首屏空間後，
-    // 第 5 張卡落到摺疊線下屬預期；守的是「Sydney 只在捲動後出現、
-    // 且絕不從底部導航下露出」。
-    expect(find.byType(HomeCoachPresence), findsNothing);
-
-    await t.drag(find.byType(Scrollable), const Offset(0, -700));
+    final last = find.widgetWithText(PartnerListCard, 'Person 20');
+    await t.scrollUntilVisible(last, 300, scrollable: find.byType(Scrollable));
     await t.pumpAndSettle();
 
-    expect(find.widgetWithText(PartnerListCard, 'Person 5'), findsOneWidget);
-
-    expect(find.byType(HomeCoachPresence), findsOneWidget);
-    expect(
-      t.getRect(find.byType(HomeCoachPresence)).bottom,
-      lessThanOrEqualTo(844),
-    );
+    expect(t.getRect(last).bottom, lessThanOrEqualTo(844));
+    expect(find.byType(PartnerListCard), findsWidgets);
   });
 
   testWidgets('list preserves order from partnerListProvider', (t) async {
@@ -285,8 +251,10 @@ void main() {
     expect(zoe.dy < alice.dy, isTrue, reason: 'Zoe must render above Alice');
   });
 
-  group('首頁頂部掛載（Tier 2 批 1：額度小條＋功能入口列）', () {
-    testWidgets('empty state 掛上 QuotaStrip 與 FeatureEntries，CTA 保留', (t) async {
+  group('首頁 v1.1 版面', () {
+    testWidgets('沒有對象：主視覺＋分析聊天＋三個捷徑＋起步任務，額度小條在最下面', (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => t.binding.setSurfaceSize(null));
       await t.pumpWidget(
         _screen(
           overrides: [
@@ -296,57 +264,74 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      expect(find.byType(HomeQuotaStrip), findsOneWidget);
+      expect(find.byKey(PartnerListScreen.heroKey), findsOneWidget);
+      expect(find.text('這句怎麼回？'), findsOneWidget);
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
       expect(find.byType(HomeFeatureEntries), findsOneWidget);
-      expect(find.text('建立對象卡，開始分析'), findsOneWidget);
+      expect(find.byKey(PartnerListScreen.partnersHeaderKey), findsNothing);
+      expect(find.byType(PartnerListCard), findsNothing);
+      // 舊版空狀態的兩顆按鈕已經拿掉。
+      expect(find.text('建立對象卡，開始分析'), findsNothing);
+      expect(find.text('先去練習室熱身'), findsNothing);
+
+      await t.drag(find.byType(Scrollable), const Offset(0, -1000));
+      await t.pumpAndSettle();
+      final checklist = t.getRect(find.byKey(GettingStartedChecklist.cardKey));
+      final quota = t.getRect(find.byType(HomeQuotaStrip));
+      final entries = t.getRect(find.byType(HomeFeatureEntries));
+      expect(checklist.top, greaterThan(entries.bottom));
+      expect(quota.top, greaterThan(checklist.bottom));
     });
 
-    testWidgets('非空 state 也掛上兩個新 widget', (t) async {
+    testWidgets('已有對象：頂欄版分析聊天＋我的對象（計數）＋卡片，沒有主視覺', (t) async {
       await t.pumpWidget(_screen(overrides: _partnerOverrides(2)));
       await t.pumpAndSettle();
 
-      expect(find.byType(HomeQuotaStrip), findsOneWidget);
+      expect(find.byKey(PartnerListScreen.heroKey), findsNothing);
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
       expect(find.byType(HomeFeatureEntries), findsOneWidget);
+      final header = find.byKey(PartnerListScreen.partnersHeaderKey);
+      expect(header, findsOneWidget);
+      expect(
+        find.descendant(of: header, matching: find.text('我的對象')),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: header, matching: find.text('2')),
+          findsOneWidget);
+      expect(t.getSize(header).height, greaterThanOrEqualTo(44));
       expect(find.byType(PartnerListCard), findsNWidgets(2));
+      expect(find.byType(HomeQuotaStrip), findsOneWidget);
     });
-  });
 
-  group('empty state CTAs（案 3 冷啟動分流）', () {
-    testWidgets('empty state shows both CTAs', (t) async {
+    testWidgets('名單載入中：不閃空名單、任務與額度', (t) async {
       await t.pumpWidget(
         _screen(
           overrides: [
+            partnerListPendingProvider.overrideWithValue(true),
             partnerListProvider.overrideWith((_) => const <Partner>[]),
           ],
         ),
       );
       await t.pumpAndSettle();
 
-      expect(find.text('建立對象卡，開始分析'), findsOneWidget);
-      expect(find.text('先去練習室熱身'), findsOneWidget);
+      expect(find.byKey(kHomeAnalyzeButtonKey), findsOneWidget);
+      expect(find.byType(HomeFeatureEntries), findsOneWidget);
+      expect(find.byKey(PartnerListScreen.partnersHeaderKey), findsNothing);
+      expect(find.byKey(GettingStartedChecklist.cardKey), findsNothing);
+      expect(find.byType(HomeQuotaStrip), findsNothing);
     });
 
-    testWidgets('CTAs are hidden when a partner exists', (t) async {
-      await t.pumpWidget(
-        _screen(
-          overrides: [
-            partnerListProvider.overrideWith((_) => [_p('a', 'Alice')]),
-            partnerAggregateProvider('a').overrideWith((_) => _agg()),
-            conversationsByPartnerProvider(
-              'a',
-            ).overrideWith((_) => const <Conversation>[]),
-          ],
-        ),
-      );
+    testWidgets('＋ → /partner/new', (t) async {
+      await t.pumpWidget(_routedScreen(overrides: _partnerOverrides(1)));
       await t.pumpAndSettle();
 
-      expect(find.text('建立對象卡，開始分析'), findsNothing);
-      expect(find.text('先去練習室熱身'), findsNothing);
+      await t.tap(find.byKey(PartnerListScreen.addPartnerKey));
+      await t.pumpAndSettle();
+
+      expect(find.text('partner-new-screen next=null'), findsOneWidget);
     });
 
-    // 預設 800×600 測試視窗高度不到兩頁門檻（620），走單頁版面的主 CTA。
-    testWidgets('primary CTA pushes /partner/new?next=screenshot（單頁版面）',
-        (t) async {
+    testWidgets('沒有對象：分析聊天 → 新增對象頁（建好卡接著選截圖）', (t) async {
       await t.pumpWidget(
         _routedScreen(
           overrides: [
@@ -356,51 +341,22 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      // 空態加了向上提示與插圖後 CTA 會落在首屏之下：先捲進視野再點。
-      await t.ensureVisible(find.text('建立對象卡，開始分析'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('建立對象卡，開始分析'));
+      await t.tap(find.byKey(kHomeAnalyzeButtonKey));
       await t.pumpAndSettle();
 
+      expect(find.text('跟誰聊天？'), findsNothing);
       expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
     });
 
-    testWidgets('兩頁版面的主 CTA 也帶 next=screenshot', (t) async {
-      await t.binding.setSurfaceSize(const Size(393, 852));
-      addTearDown(() => t.binding.setSurfaceSize(null));
-      await t.pumpWidget(
-        _routedScreen(
-          overrides: [
-            partnerListProvider.overrideWith((_) => const <Partner>[]),
-          ],
-        ),
-      );
+    testWidgets('已有對象：分析聊天 → 開「跟誰聊天？」，不直接換頁', (t) async {
+      await t.pumpWidget(_routedScreen(overrides: _partnerOverrides(1)));
       await t.pumpAndSettle();
 
-      await t.ensureVisible(find.text('建立對象卡，開始分析'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('建立對象卡，開始分析'));
+      await t.tap(find.byKey(kHomeAnalyzeButtonKey));
       await t.pumpAndSettle();
 
-      expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
-    });
-
-    testWidgets('secondary CTA pushes /practice-collection', (t) async {
-      await t.pumpWidget(
-        _routedScreen(
-          overrides: [
-            partnerListProvider.overrideWith((_) => const <Partner>[]),
-          ],
-        ),
-      );
-      await t.pumpAndSettle();
-
-      await t.ensureVisible(find.text('先去練習室熱身'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('先去練習室熱身'));
-      await t.pumpAndSettle();
-
-      expect(find.text('practice-collection-screen'), findsOneWidget);
+      expect(find.text('跟誰聊天？'), findsOneWidget);
+      expect(find.textContaining('partner-new-screen'), findsNothing);
     });
   });
 

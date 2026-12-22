@@ -14,6 +14,7 @@ enum HomeCoachPose {
     'assets/images/coach/sydney_greeting.png',
     aspectRatio: 1023 / 1537,
     figureHeightFraction: 1352 / 1537,
+    figureWidthFraction: 848 / 1023,
     figureCenterX: 0.5274,
   ),
   // canvas 941×1672，人物 box=[126,148..883,1671]
@@ -21,6 +22,7 @@ enum HomeCoachPose {
     'assets/images/coach/sydney_thinking.png',
     aspectRatio: 941 / 1672,
     figureHeightFraction: 1524 / 1672,
+    figureWidthFraction: 758 / 941,
     figureCenterX: 0.5361,
   ),
   // canvas 1023×1537，人物 box=[121,182..1000,1536]
@@ -28,6 +30,7 @@ enum HomeCoachPose {
     'assets/images/coach/sydney_tip.png',
     aspectRatio: 1023 / 1537,
     figureHeightFraction: 1355 / 1537,
+    figureWidthFraction: 880 / 1023,
     figureCenterX: 0.5479,
   ),
   // canvas 1122×1402，人物 box=[201,88..958,1401]
@@ -35,6 +38,7 @@ enum HomeCoachPose {
     'assets/images/coach/sydney_encouragement.png',
     aspectRatio: 1122 / 1402,
     figureHeightFraction: 1314 / 1402,
+    figureWidthFraction: 758 / 1122,
     figureCenterX: 0.5165,
   );
 
@@ -42,6 +46,7 @@ enum HomeCoachPose {
     this.assetPath, {
     required this.aspectRatio,
     required this.figureHeightFraction,
+    required this.figureWidthFraction,
     required this.figureCenterX,
   });
 
@@ -53,12 +58,46 @@ enum HomeCoachPose {
   /// 人物實際高度佔畫布高的比例（人物皆貼齊底邊）。
   final double figureHeightFraction;
 
+  /// 人物實際寬度佔畫布寬的比例（邊界框左右緣）。
+  final double figureWidthFraction;
+
   /// 人物水平中心在畫布寬的相對位置（0..1）。
   final double figureCenterX;
 
+  /// 人物邊界框的寬高比（寬／高），四個姿勢裡手勢張最開的會最寬。
+  double get figureAspect =>
+      figureWidthFraction * aspectRatio / figureHeightFraction;
+
+  /// 四個姿勢裡最寬的人物框寬高比。首頁的人物位置一律按這個預留寬度，
+  /// 換姿勢時手勢才不會伸進文案或按鈕。
+  static final double maxFigureAspect =
+      values.map((pose) => pose.figureAspect).reduce(max);
+
+  /// 從其餘三個姿勢等機率選一個（不會選到自己）。
   HomeCoachPose differentPose(Random random) {
     final step = 1 + random.nextInt(values.length - 1);
     return values[(index + step) % values.length];
+  }
+}
+
+/// 首頁 Sydney 換姿勢的規則（首頁 v1.1 沿用既有機率，不新增輪播）：
+/// - 第一次建立 MainShell：四個姿勢等機率選一個。
+/// - 從「報告」或「學習」切回首頁：每次只判斷一次，亂數小於 [changeChance]
+///   時從其餘三個姿勢等機率選一個，否則維持原姿勢。
+/// - 再按一次首頁、捲動、開關面板、從捷徑返回、名單或額度更新：不抽。
+///
+/// 亂數由呼叫端傳入，測試可以用固定序列驗證臨界值。
+abstract final class HomeCoachPoseRules {
+  /// 切回首頁時換姿勢的機率（稀有彩蛋降頻，免得一天上百次切分頁把新鮮感
+  /// 磨光）。
+  static const double changeChance = 0.2;
+
+  static HomeCoachPose initial(Random random) =>
+      HomeCoachPose.values[random.nextInt(HomeCoachPose.values.length)];
+
+  static HomeCoachPose onReturnHome(HomeCoachPose current, Random random) {
+    if (random.nextDouble() >= changeChance) return current;
+    return current.differentPose(random);
   }
 }
 
