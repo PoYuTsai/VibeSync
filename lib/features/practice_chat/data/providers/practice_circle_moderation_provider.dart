@@ -425,6 +425,12 @@ class PracticeCircleMuteListNotifier
     _unmutedAt.clear();
     // 回報與靜音開著沒有變了就重建（只看這一項）。在 await 之前 watch。
     ref.watch(practiceCircleActivityUnreadProvider.select((s) => s.reports));
+    practiceRetryAfterAuthRecovery(
+      ref,
+      settled: () => practiceAwaitPendingBuild(future),
+      failed: () => state.hasError && !state.isLoading,
+      retry: refresh,
+    );
     return _builds.track(_load(read: false));
   }
 

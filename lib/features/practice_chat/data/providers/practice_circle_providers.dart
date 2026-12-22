@@ -464,6 +464,20 @@ class PracticeCircleFeedNotifier
     _snapshotOpen = null;
     _swapOnArrival = false;
     _snapshotRefresh = null;
+    practiceRetryAfterAuthRecovery(
+      ref,
+      settled: () async {
+        await practiceAwaitPendingBuild(future);
+        await (_snapshotOpen ?? _snapshotRefresh);
+      },
+      // 先畫著手機快照、停在「更新失敗」的也算。
+      failed: () =>
+          !state.isLoading &&
+          (state.hasError ||
+              state.valueOrNull?.snapshotPhase ==
+                  CircleFeedSnapshotPhase.failed),
+      retry: refresh,
+    );
     // 先送出正式開啟（裡面第一件事就是 watch 登入者，換帳號時才會重建），再看有沒有能先畫的：記憶體裡這個清單的
     // 第一頁（PR-10c，每個清單都有），沒有再看首頁的手機快照（PR-10b）。
     final load = _loadFirstPage(read: false, generation: generation);
@@ -1133,6 +1147,12 @@ class PracticeCircleThreadNotifier
     ref.onDispose(() => _generation++);
     // 第一次開啟、換帳號、登出再登入都從頭確認版本：等這一次的正式開啟再說。
     _readVersionOwner = null;
+    practiceRetryAfterAuthRecovery(
+      ref,
+      settled: () => practiceAwaitPendingBuild(future),
+      failed: () => state.hasError && !state.isLoading,
+      retry: retry,
+    );
     return _builds.track(_load(read: false));
   }
 
@@ -1451,6 +1471,12 @@ class PracticeCircleProfileNotifier extends AutoDisposeFamilyAsyncNotifier<
   @override
   Future<CircleProfileState> build(CircleProfileQuery arg) {
     _generation++;
+    practiceRetryAfterAuthRecovery(
+      ref,
+      settled: () => practiceAwaitPendingBuild(future),
+      failed: () => state.hasError && !state.isLoading,
+      retry: refresh,
+    );
     return _builds.track(_loadFirstPage(read: false));
   }
 

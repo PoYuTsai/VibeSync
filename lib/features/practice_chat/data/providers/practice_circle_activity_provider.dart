@@ -94,6 +94,12 @@ class PracticeCircleActivityNotifier
     _generation++;
     // 留言開著沒有變了就重建（只看這一項：未讀數變了不重抓）。在 await 之前 watch。
     ref.watch(practiceCircleActivityUnreadProvider.select((s) => s.replies));
+    practiceRetryAfterAuthRecovery(
+      ref,
+      settled: () => practiceAwaitPendingBuild(future),
+      failed: () => state.hasError && !state.isLoading,
+      retry: refresh,
+    );
     return _builds.track(_loadFirstPage(read: false));
   }
 

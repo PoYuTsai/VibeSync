@@ -2180,6 +2180,42 @@ void main() {
       expect(invoker.calls, hasLength(3));
     });
 
+    test('停在「更新失敗」、還在更新中，登入狀態恢復了：自動重試一次，讀到了整頁換；已經更新的不重讀', () async {
+      final answers = [
+        for (var i = 0; i < 3; i++) Completer<PracticeInvokeResponse>(),
+      ];
+      var round = 0;
+      final invoker = _FakeInvoker((_) => answers[round++].future);
+      final container = await openWith(invoker, store: stored());
+      Future<void> recover() async {
+        container.read(practiceAuthRecoveriesProvider.notifier).state++;
+        await pumpEventQueue();
+      }
+
+      // 還在更新中就恢復了：等它回來，失敗才重試。
+      await recover();
+      expect(invoker.calls, hasLength(1));
+      answers[0].completeError(StateError('dead connection'));
+      await pumpEventQueue();
+      expect(invoker.calls, hasLength(2));
+      answers[1].completeError(StateError('offline'));
+      await pumpEventQueue();
+      expect(feed(container).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.failed);
+
+      // 停在「更新失敗」時恢復。
+      await recover();
+      expect(invoker.calls, hasLength(3));
+      answers[2].complete(_ok(fresh(items: [post(keyN)])));
+      await pumpEventQueue();
+      final state = feed(container).requireValue;
+      expect(state.items.map((p) => p.key), [keyN]);
+      expect(state.snapshotPhase, isNull);
+
+      await recover();
+      expect(invoker.calls, hasLength(3));
+    });
+
     test('等正式開啟的期間下拉重整：不另外送，回來整頁換（就算已經滑過）', () async {
       final answer = Completer<PracticeInvokeResponse>();
       final (container, invoker) = await open(answer, store: stored());

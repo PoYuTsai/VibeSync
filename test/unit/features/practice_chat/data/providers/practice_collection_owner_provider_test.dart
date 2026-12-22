@@ -104,9 +104,11 @@ class _Auth {
   late final GoTrueClient client;
   bool online = false;
 
-  Stream<String?> ownerChanges() => practiceOwnerChanges(
+  /// 同正式的 [practiceCollectionOwnerProvider]，只換掉登入狀態的來源。
+  Stream<String?> ownerChanges(Ref ref) => practiceOwnerChanges(
         currentUserId: () => client.currentUser?.id,
         authStateChanges: () => client.onAuthStateChange,
+        recoveries: ref.read(practiceAuthRecoveriesProvider.notifier),
       );
 
   /// 更新權杖，連不上就一直試到 gotrue 自己放棄（約 10 秒內）。
@@ -128,6 +130,7 @@ void main() {
   group('權杖更新連不上（真的 gotrue）', () {
     late _Auth auth;
     late List<Map<String, dynamic>> feedCalls;
+    late bool feedOnline;
     late ProviderContainer container;
 
     AsyncValue<CircleFeedState> feed() =>
@@ -148,13 +151,15 @@ void main() {
         _sessionJson(validFor: const Duration(seconds: 20)),
       );
       feedCalls = [];
+      feedOnline = true;
       container = ProviderContainer(overrides: [
-        practiceCollectionOwnerProvider
-            .overrideWith((ref) => auth.ownerChanges()),
+        practiceCollectionOwnerProvider.overrideWith(auth.ownerChanges),
         practiceChatApiServiceProvider.overrideWithValue(
           PracticeChatApiService(
             invoker: (_, {required body}) async {
-              feedCalls.add(body);
+              // 第一頁太慢或失敗時另外純讀的那一次（#262）不算在內。
+              if (body['mode'] == 'practice_circle_feed') feedCalls.add(body);
+              if (!feedOnline) throw http.ClientException('no network');
               return PracticeInvokeResponse(status: 200, data: _feedPage());
             },
           ),
@@ -209,6 +214,29 @@ void main() {
       expect(feed().value!.items.single.key, _postKey);
       expect(feedCalls, hasLength(1));
     });
+
+    testWidgets('斷網時第一次打開就讀不到：權杖更新成功後自動重試一次，之後不再重讀（#261 主審第 1 輪 P2）',
+        (tester) async {
+      // 練習室已經在聽帳號（例如先開過圖鑑），這時斷網。
+      container.listen(practiceCollectionOwnerProvider, (_, __) {});
+      await tester.pump();
+      feedOnline = false;
+      await auth.refreshToken(tester);
+      await openFeed(tester);
+      // 不一定馬上變成錯誤：#262 會停 1 秒、另外純讀一次。
+      await tester.pump(const Duration(seconds: 2));
+      expect(feed().hasError, isTrue);
+      expect(feedCalls, hasLength(1));
+
+      auth.online = feedOnline = true;
+      expect(await auth.refreshToken(tester), isNull);
+      expect(feed().hasError, isFalse);
+      expect(feed().value!.items.single.key, _postKey);
+      expect(feedCalls, hasLength(2));
+
+      expect(await auth.refreshToken(tester), isNull);
+      expect(feedCalls, hasLength(2));
+    });
   });
 
   group('practiceOwnerChanges', () {
@@ -219,6 +247,7 @@ void main() {
       final subscription = practiceOwnerChanges(
         currentUserId: () => 'user-1',
         authStateChanges: () => auth.stream,
+        recoveries: StateController(0),
       ).listen(seen.add, onError: (Object e) => seen.add('error: $e'));
       addTearDown(subscription.cancel);
       await pumpEventQueue();
@@ -236,6 +265,39 @@ void main() {
       expect(seen, ['user-1', 'user-2', null]);
     });
 
+    test('出錯之後同一個帳號恢復，算一次；沒出過錯、換了帳號、登出都不算', () async {
+      final auth = StreamController<AuthState>.broadcast();
+      addTearDown(auth.close);
+      final recoveries = StateController(0);
+      final subscription = practiceOwnerChanges(
+        currentUserId: () => 'user-1',
+        authStateChanges: () => auth.stream,
+        recoveries: recoveries,
+      ).listen((_) {});
+      addTearDown(subscription.cancel);
+      await pumpEventQueue();
+
+      Future<int> after(List<AuthState?> events) async {
+        for (final event in events) {
+          event == null
+              ? auth.addError(AuthRetryableFetchException())
+              : auth.add(event);
+        }
+        await pumpEventQueue();
+        return recoveries.state;
+      }
+
+      const signedOut = AuthState(AuthChangeEvent.signedOut, null);
+      expect(await after([_signedInAs('user-1')]), 0, reason: '沒出過錯');
+      expect(await after([null, null]), 0, reason: '還沒恢復');
+      expect(await after([_signedInAs('user-1')]), 1);
+      expect(await after([_signedInAs('user-1')]), 1, reason: '只算一次');
+      expect(await after([null, _signedInAs('user-2')]), 1, reason: '換了帳號');
+      expect(await after([_signedInAs('user-2')]), 1, reason: '換帳號時就結束了');
+      expect(await after([null, signedOut]), 1, reason: '登出');
+      expect(await after([null, signedOut]), 1, reason: '沒有人登入');
+    });
+
     test('空白的 id 當成沒有登入', () async {
       final auth = StreamController<AuthState>.broadcast();
       addTearDown(auth.close);
@@ -243,6 +305,7 @@ void main() {
       final subscription = practiceOwnerChanges(
         currentUserId: () => ' ',
         authStateChanges: () => auth.stream,
+        recoveries: StateController(0),
       ).listen(seen.add);
       addTearDown(subscription.cancel);
       await pumpEventQueue();

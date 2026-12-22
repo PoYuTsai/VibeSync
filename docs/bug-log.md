@@ -18,12 +18,15 @@
 
 **Fix**: 接住 stream 的錯誤、只記一行，帳號照現在登入的（同練習室資料關卡 `PracticeDataGate` 的做法）。真的登出或登入失效時，gotrue 另外送 `signedOut`，照樣清掉。
 
+**後續（#261 主審第 1 輪 P2）**: 接住錯誤之後，斷網時第一次打開就讀不到的那一頁，網路恢復後不會自己重讀，要按重試。原本會自己好，是因為帳號從錯誤變回正常、清單跟著重建。改成登入狀態恢復時（出錯之後又收到同一個帳號的事件），還讀不到的那一頁自動重試一次，已經讀到的不重讀（`practiceRetryAfterAuthRecovery`；動態、串詳情、個人頁、活動、已靜音、舊的動態）。
+
 **Prevention**:
 
-- 聽 `authStateChanges` 的地方都要接住錯誤：錯誤只代表這次更新沒連上，`signedOut` 才是登出。
+- 聽 `authStateChanges` 的地方都要接住錯誤：錯誤不代表登出（權杖更新沒連上、登入連結或還原登入失敗都會送），`signedOut` 才是登出。
+- 接住錯誤時，要看有沒有畫面靠「錯誤又變回正常」才重讀：接住之後它就不會自己恢復。
 - 同樣沒接住的還有五個，這次沒改，影響要逐一查：`authConversationScopeProvider`、`authUserProfileScopeProvider`、`ebookProgressOwnerProvider`、`chatQuizProgressOwnerProvider`、`nightMarketAccountIdProvider`。
 
-**相關檔案**: `lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`test/unit/features/practice_chat/data/providers/practice_collection_owner_provider_test.dart`
+**相關檔案**: `lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`test/unit/features/practice_chat/data/providers/practice_collection_owner_provider_test.dart`、`practice_auth_recovery_retry_test.dart`
 
 ### [2026-12-15] 練習室才打完招呼，她就先約「一起吃？」；玩家接了，她又嫌太快
 

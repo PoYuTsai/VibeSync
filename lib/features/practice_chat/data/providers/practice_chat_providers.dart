@@ -3974,12 +3974,35 @@ Future<void> practiceAwaitPendingBuild<T>(Future<T> future) async {
   }
 }
 
+/// 登入狀態的串流出過錯、之後同一個帳號又恢復了幾次：例如沒有網路時更新權杖失敗，網路回來後更新成功。由
+/// [practiceCollectionOwnerProvider] 往上加。
+final practiceAuthRecoveriesProvider = StateProvider<int>((ref) => 0);
+
+/// 讀不到的那一頁，登入狀態恢復之後自動重試一次；已經讀到的不重讀。在 build 裡呼叫，這次 build 結束就不算數。
+///
+/// 恢復時帳號沒有變，清單不會自己重建，所以另外聽（#261 主審第 1 輪 P2：斷網時第一次打開失敗，網路恢復後停在
+/// 「連不上」）。恢復的當下可能還有一次讀取在路上：等它回來（[settled]），還是讀不到（[failed]）才重試。
+void practiceRetryAfterAuthRecovery(
+  Ref ref, {
+  required Future<void> Function() settled,
+  required bool Function() failed,
+  required Future<void> Function() retry,
+}) {
+  var current = true;
+  ref.onDispose(() => current = false);
+  ref.listen(practiceAuthRecoveriesProvider, (_, __) async {
+    await settled();
+    if (current && failed()) await retry();
+  });
+}
+
 /// 圖鑑歸屬帳號：登入者換人／登出時整份重抓（比照 conversation／chat_quiz）。
 /// 空白的 id 在這裡就當成 null（[practiceOwnerId]）。
 final practiceCollectionOwnerProvider = StreamProvider<String?>(
   (ref) => practiceOwnerChanges(
     currentUserId: () => SupabaseService.currentUser?.id,
     authStateChanges: () => SupabaseService.authStateChanges,
+    recoveries: ref.read(practiceAuthRecoveriesProvider.notifier),
   ),
 );
 
@@ -3988,15 +4011,28 @@ final practiceCollectionOwnerProvider = StreamProvider<String?>(
 /// 登入狀態的串流出錯：記下來就好，帳號維持原樣（同練習室資料關卡 `PracticeDataGate.start`）。權杖更新連不上時，
 /// gotrue 送進串流的是錯誤，人還登入著；真的登出、登入被撤銷，另外會有 signedOut 事件。錯誤往下傳的話，練習室每一頁
 /// 都會跟著變成讀取失敗：動態載好的內容被換成「連不上」，按重試也不會送出請求，要等權杖更新成功才恢復。
+///
+/// 出錯之後又收到同一個帳號的事件，[recoveries] 加一。換了帳號或登出不加：清單會跟著帳號重建。
+///
+/// 記下來的只有錯誤的類型：gotrue 會把伺服器的回應全文放進錯誤裡。
 @visibleForTesting
 Stream<String?> practiceOwnerChanges({
   required String? Function() currentUserId,
   required Stream<AuthState> Function() authStateChanges,
+  required StateController<int> recoveries,
 }) async* {
-  yield practiceOwnerId(currentUserId());
+  var owner = practiceOwnerId(currentUserId());
+  var failing = false;
+  yield owner;
   yield* authStateChanges().handleError((Object error) {
-    debugPrint('Practice owner: auth error: $error');
-  }).map((authState) => practiceOwnerId(authState.session?.user.id));
+    failing = true;
+    debugPrint('Practice owner: auth error: ${error.runtimeType}');
+  }).map((authState) {
+    final next = practiceOwnerId(authState.session?.user.id);
+    if (failing && next != null && next == owner) recoveries.state++;
+    failing = false;
+    return owner = next;
+  });
 }
 
 /// 現在登入的帳號（[practiceCollectionOwnerProvider] 的值，[practiceOwnerId] 正規化過）；還沒有值、讀不到都
@@ -4187,6 +4223,12 @@ class PracticeMomentsNotifier
   @override
   Future<List<PracticeMomentPost>> build() {
     _generation++;
+    practiceRetryAfterAuthRecovery(
+      ref,
+      settled: () => practiceAwaitPendingBuild(future),
+      failed: () => state.hasError && !state.isLoading,
+      retry: refresh,
+    );
     return _builds.track(_load(read: false));
   }
 
