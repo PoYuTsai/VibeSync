@@ -8,6 +8,7 @@
 #   practice_circle_thread_profile_proof_test.dart  7 張
 #   practice_moments_proof_test.dart                6 張
 #   partner_home_capture_test.dart                  2 張
+#   practice_onboarding_proof_test.dart            14 張（聊天室的那幾張：訊息時間，加上認識經過跟著隨機的場次編號挑）
 # 測試改成用固定時間（issue #202）之後，把它寫出的那幾行拿掉。
 practice_circle_feed.png
 practice_circle_feed_end.png
@@ -29,3 +30,17 @@ practice_moments_text_density.png
 practice_moments_with_image.png
 prod_partner_home.png
 prod_partner_home_empty.png
+practice_onboarding/16-320x568.png
+practice_onboarding/16-390x844.png
+practice_onboarding/16-390x844_x1.4.png
+practice_onboarding/16-430x932.png
+practice_onboarding/16-profile-390x844.png
+practice_onboarding/17-320x568.png
+practice_onboarding/17-390x844.png
+practice_onboarding/17-390x844_x1.4.png
+practice_onboarding/17-430x932.png
+practice_onboarding/18-320x568.png
+practice_onboarding/18-390x844.png
+practice_onboarding/18-390x844_x1.4.png
+practice_onboarding/18-430x932.png
+practice_onboarding/18-hint-used-390x844.png
