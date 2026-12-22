@@ -3616,6 +3616,57 @@ void main() {
     });
 
     test(
+        '過期、改成一般的讀取錯誤之後，Riverpod 還留著過期的那一份：翻頁、「有新動態」、自動補查都不用它、不多送請求；點重試照樣走一般的重讀（#257 主審第 1 輪建議第 2 項）',
+        () async {
+      var epoch = 0;
+      final opening = Completer<PracticeInvokeResponse>();
+      final server = _QueuedServer()
+        ..reply(following, page(items: [post(keyA)], nextCursor: 'cursor-1'))
+        ..reply(following, opening.future)
+        ..reply(following, page(items: [post(keyN)]));
+      final container = await start(server, overrides: [
+        practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+      ]);
+      await visitAndLeave(container, following);
+      visit(container, following);
+      final drawn = feed(container, following).requireValue;
+      expect(drawn.snapshotPhase, CircleFeedSnapshotPhase.updating);
+      expect(drawn.nextCursor, 'cursor-1', reason: '記憶體那一份帶著翻頁的游標');
+
+      epoch++;
+      opening.complete(const PracticeInvokeResponse(status: 500, data: {}));
+      await pumpEventQueue();
+      final failed = feed(container, following);
+      expect(failed.hasError, isTrue);
+      expect(failed.isLoading, isFalse);
+      // Riverpod 寫錯誤狀態時留著上一份，就是過期的那一份（畫面不畫它）。
+      final kept = failed.valueOrNull;
+      expect(kept, isNotNull);
+      expect(kept!.cacheExpired, isTrue);
+      expect(kept.items.single.key, keyA);
+      expect(kept.nextCursor, 'cursor-1');
+
+      final notifier =
+          container.read(practiceCircleFeedProvider(following).notifier);
+      await notifier.loadMore();
+      await notifier.loadMore(manual: true);
+      expect(notifier.showNewer(), isFalse);
+      await notifier.autoRefresh(owner: 'user-1');
+      await pumpEventQueue();
+      expect(server.calls, hasLength(2), reason: '翻頁、「有新動態」、自動補查都沒有送請求');
+      expect(feed(container, following), same(failed), reason: '還是同一個一般的讀取錯誤');
+
+      final retrying = notifier.refresh();
+      expect(feed(container, following).isLoading, isTrue, reason: '點重試走一般的重讀');
+      await retrying;
+      final fresh = feed(container, following).requireValue;
+      expect(fresh.items.single.key, keyN);
+      expect(fresh.snapshotPhase, isNull);
+      expect(server.calls, hasLength(3));
+      expect(server.calls.last['cursor'], isNull, reason: '重讀第一頁，不帶舊的游標');
+    });
+
+    test(
         '記憶體那一份更新失敗、點重試還沒回來又下拉，這時清過練習室資料、重試又失敗：改成一般的讀取錯誤，不寫回「更新失敗」（#255 主審第 1 輪開開關之前第 2 項）',
         () async {
       var epoch = 0;
