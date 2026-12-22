@@ -138,8 +138,11 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 她這則回覆還在一顆一顆跳出來，跳完才講解。
   Timer? _replyRevealing;
 
-  /// 沒有提醒時，角色列以下、底部列以上有多高：連一句話都放不下就先等。
+  /// 沒有提醒時，對話那一塊有多高：連一句話都放不下就先等。
   double _chatRoom = 0;
+
+  /// 第 16 幕排成一整塊（有插畫）；放不下就縮成對象列裡的一句。照上一次排版量到的高度決定。
+  bool _avatarCueAsBlock = true;
 
   /// 這一頁在最上面（沒有被簡介、確認視窗或別頁蓋住）。
   bool _onTop = true;
@@ -1099,11 +1102,14 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
               }
               return Column(
                 children: [
-                  Expanded(child: main),
+                  ...main,
                   if (errorBanner != null) errorBanner,
-                  // 給一個上限，底部列裡的提醒（第 17、18 幕）才知道還剩多少高度可以用。
+                  // 底部列裡有提醒（第 17、18 幕）時給一個上限，它才知道還剩多少高度可以用。
                   ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: body.maxHeight),
+                    constraints: BoxConstraints(
+                      maxHeight:
+                          _cueAboutLastReply ? body.maxHeight : double.infinity,
+                    ),
                     child: bottomBar,
                   ),
                 ],
@@ -1120,114 +1126,129 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
   /// 資料卡首屏：難度與模式（深色 scaffold 底，沿用原樣式；換一位入口已收斂角色圖鑑）、她的資料；首局再疊上
   /// Sydney 的兩步引導（[step]）。
-  Widget _buildOpening(
+  List<Widget> _buildOpening(
     PracticeChatState state,
     PracticeGuideStep? step, {
     required String? trialLine,
   }) {
-    return Column(
-      children: [
-        _GuideDim(
-          dimmed: step == PracticeGuideStep.start,
-          child: _PracticeOpeningControls(
-            state: state,
-            onGameInfoTap: _openGameIntroSheet,
-          ),
+    final parts = [
+      _GuideDim(
+        dimmed: step == PracticeGuideStep.start,
+        child: _PracticeOpeningControls(
+          state: state,
+          onGameInfoTap: _openGameIntroSheet,
         ),
-        Expanded(
-          child: PracticeSetupStage(
-            photo: _GuideDim(
-              dimmed: step != null,
-              spoken: step == null,
-              child: _PracticeChatWorkspaceFrame(
-                opening: true,
-                child: _PracticeProfileHero(
-                  state: state,
-                  trialLine: trialLine,
-                  guided: step != null,
-                ),
+      ),
+      Expanded(
+        child: PracticeSetupStage(
+          photo: _GuideDim(
+            dimmed: step != null,
+            spoken: step == null,
+            child: _PracticeChatWorkspaceFrame(
+              opening: true,
+              child: _PracticeProfileHero(
+                state: state,
+                trialLine: trialLine,
+                guided: step != null,
               ),
             ),
-            // 引導時溫度計從底部列搬到這裡：氣泡太高時才蓋得到它。
-            meter: step == null
-                ? null
-                : _GuideDim(
-                    dimmed: true,
-                    spoken: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                      child: _TemperatureMeter(state: state),
-                    ),
-                  ),
-            guide: step == null
-                ? null
-                : PracticeSetupGuide(
-                    step: step,
-                    girlName: state.girl!.displayName,
-                    onNext: _onGuideNext,
-                  ),
           ),
+          // 引導時溫度計從底部列搬到這裡：氣泡太高時才蓋得到它。
+          meter: step == null
+              ? null
+              : _GuideDim(
+                  dimmed: true,
+                  spoken: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: _TemperatureMeter(state: state),
+                  ),
+                ),
+          guide: step == null
+              ? null
+              : PracticeSetupGuide(
+                  step: step,
+                  girlName: state.girl!.displayName,
+                  onNext: _onGuideNext,
+                ),
         ),
-      ],
-    );
+      ),
+    ];
+    // 首局：畫面太矮（橫放）時縮的是上面這一塊，開聊鈕一定按得到。其他時候照原本的排法。
+    return state.firstSetupLocked == true
+        ? [Expanded(child: Column(children: parts))]
+        : parts;
   }
 
   /// 開聊後：compact identity header（小圓照片＋名字/職業/難度）與對話；第一次進來時中間多一塊指著大頭貼的
-  /// 提醒（第 16 幕），放不下就縮成角色列裡的一句。
-  Widget _buildChat(PracticeChatState state, PracticeGuideCue? cue) {
-    final transcript = _PracticeChatWorkspaceFrame(
-      child: _buildTranscript(state),
-    );
-    final pointing = cue == PracticeGuideCue.avatar;
+  /// 提醒（第 16 幕），放不下就縮成對象列裡的一句。
+  ///
+  /// 對象列直接排在頁面上：畫面太矮放不下時，擠出去的跟沒有引導時一樣是最下面，它不會被蓋住。
+  List<Widget> _buildChat(PracticeChatState state, PracticeGuideCue? cue) {
     final girlName = state.girl!.displayName;
+    final avatarCue = cue == PracticeGuideCue.avatar;
     void shown() => _onCueShown(PracticeGuideCue.avatar, girlName);
-    return LayoutBuilder(
-      builder: (context, area) {
-        final room = area.maxHeight - _PracticeProfileBar.heightOf(context);
-        if (cue == null) _chatRoom = room;
-        const avatarCenter = _PracticeProfileBar.avatarSize / 2;
-        final cueRoom = room - _kChatRoomBelowAvatarCue;
-        final asBlock = pointing &&
-            PracticeGuideCueBlock.fitsWithFigure(
+    final transcript = Expanded(
+      child: _PracticeChatWorkspaceFrame(child: _buildTranscript(state)),
+    );
+    return [
+      _PracticeProfileBar(
+        state: state,
+        onOpenProfile: _hideShownCue,
+        highlighted: avatarCue,
+        cue: avatarCue && !_avatarCueAsBlock
+            ? PracticeGuideAvatarCueInline(
+                girlName: girlName,
+                onDismiss: _cues.dismiss,
+                onShown: shown,
+              )
+            : null,
+      ),
+      Expanded(
+        child: LayoutBuilder(
+          builder: (context, area) {
+            if (cue == null) _chatRoom = area.maxHeight;
+            if (!avatarCue) return Column(children: [transcript]);
+            const avatarCenter = _PracticeProfileBar.avatarSize / 2;
+            final cueRoom = area.maxHeight - _kChatRoomBelowAvatarCue;
+            final asBlock = PracticeGuideCueBlock.fitsWithFigure(
               context,
               cue: PracticeGuideCue.avatar,
               girlName: girlName,
               width: area.maxWidth - kPracticeGuideEdge * 2,
-              maxHeight: cueRoom,
+              // 縮成一句時對象列會矮一點：多出一些高度才換回整塊，不會一直換來換去。
+              maxHeight: _avatarCueAsBlock ? cueRoom : cueRoom - 16,
               targetX: avatarCenter,
             );
-        return Column(
-          children: [
-            _PracticeProfileBar(
-              state: state,
-              onOpenProfile: _hideShownCue,
-              highlighted: pointing,
-              cue: pointing && !asBlock
-                  ? PracticeGuideAvatarCueInline(
+            if (asBlock != _avatarCueAsBlock) {
+              // 對象列在這一格已經排好了，下一格才換。
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) setState(() => _avatarCueAsBlock = asBlock);
+              });
+            }
+            return Column(
+              children: [
+                if (asBlock && _avatarCueAsBlock)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: kPracticeGuideEdge,
+                    ),
+                    child: PracticeGuideCueBlock(
+                      cue: PracticeGuideCue.avatar,
                       girlName: girlName,
+                      maxHeight: cueRoom,
+                      targetX: avatarCenter,
                       onDismiss: _cues.dismiss,
                       onShown: shown,
-                    )
-                  : null,
-            ),
-            if (asBlock)
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: kPracticeGuideEdge),
-                child: PracticeGuideCueBlock(
-                  cue: PracticeGuideCue.avatar,
-                  girlName: girlName,
-                  maxHeight: cueRoom,
-                  targetX: avatarCenter,
-                  onDismiss: _cues.dismiss,
-                  onShown: shown,
-                ),
-              ),
-            Expanded(child: transcript),
-          ],
-        );
-      },
-    );
+                    ),
+                  ),
+                transcript,
+              ],
+            );
+          },
+        ),
+      ),
+    ];
   }
 
   /// 對話那一欄：訊息、引用卡、她正在輸入，最後是拆解卡。
@@ -2119,7 +2140,11 @@ class _LearningModeSegment extends StatelessWidget {
             child: AnimatedContainer(
               duration: AppMotion.state,
               curve: AppMotion.easeOut,
-              constraints: const BoxConstraints(minHeight: 58),
+              // 首局的大字要放得下兩行；其他時候是原本的固定高度。
+              constraints: BoxConstraints(
+                minHeight: 58,
+                maxHeight: locked ? 200 : 58,
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
               // 選中態沿用正上方難度 chip 的同一套處方（橘底＋橘框）。原本靠
               // 同一個紫色的不透明度差（0.92 vs 軌道 0.42）表達，深色底上看不出來。
@@ -2135,6 +2160,7 @@ class _LearningModeSegment extends StatelessWidget {
                 ),
               ),
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Row(

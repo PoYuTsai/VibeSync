@@ -822,6 +822,15 @@ void main() {
       await open(tester);
       await enterChat(tester);
       expect(_bubbles(), isEmpty, reason: '還沒要到顯示權');
+      List<Element> parts() => [
+            for (final part in [
+              find.byKey(_avatar),
+              find.byKey(const ValueKey('practice-chat-workspace')),
+              find.byType(EditableText),
+            ])
+              tester.element(part),
+          ];
+      final before = parts();
       await tapKey(tester, _avatar);
       answer.complete();
       await tester.pumpAndSettle();
@@ -831,6 +840,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(_bubbles(), ['avatar']);
       expect(h.guide.row('user-a')!.avatarSeen, isTrue);
+      expect(parts(), before, reason: '對象列、對話、輸入框都沒有重建');
+      await tapKey(tester, _dismiss);
+      expect(_bubbles(), isEmpty);
+      expect(parts(), before, reason: '收起時也一樣');
     });
   });
 
@@ -1377,6 +1390,104 @@ void main() {
         }
       });
     }
+
+    for (final (what, guided) in const [
+      ('伺服器沒有開這個功能', false),
+      ('提醒收起之後', true),
+    ]) {
+      testWidgets('小手機開著鍵盤、$what：放不下時被擠出去的是最下面，對象列照常、沒有被溫度計蓋住', (tester) async {
+        final (device, keyboard) = _screens[1];
+        h.guide.supported = guided;
+        await open(tester, device: device);
+        if (guided) {
+          await enterChat(tester);
+        } else {
+          await tapKey(
+              tester, const ValueKey('practice-learning-mode-beginner'));
+          await tapKey(tester, _cta);
+        }
+        await say(tester);
+        if (guided) await tapKey(tester, _dismiss);
+        expect(_bubbles(), isEmpty);
+        await tester.tap(find.byType(TextField));
+        setKeyboard(tester, keyboard, device: device);
+        await tester.pumpAndSettle();
+        // 這個高度本來就放不下整個底部列（沒有引導以前也一樣），會有溢位的錯誤。
+        tester.takeException();
+        final profile = girlProfileById(_cindy)!;
+        final header = tester
+            .getRect(find.text('${profile.age} · ${profile.city} · 一般'))
+            .expandToInclude(tester.getRect(find.byKey(_avatar)));
+        expect(header.top, greaterThanOrEqualTo(device.top));
+        expect(
+          tester.getRect(find.byKey(_meter)).top,
+          greaterThanOrEqualTo(header.bottom),
+        );
+      });
+    }
+
+    testWidgets('最小的手機、大字、開著鍵盤：第 16 幕縮成對象列裡的一句，沒有被溫度計蓋住；收起鍵盤又是整塊',
+        (tester) async {
+      if (!fonts) {
+        markTestSkipped('這台機器沒有繁中字型');
+        return;
+      }
+      final (device, keyboard) = _screens.first;
+      await open(tester, device: device, textScale: 1.4);
+      await enterChat(tester);
+      expect(_pose(tester), 'sydney_tip.png');
+      setKeyboard(tester, keyboard, device: device);
+      await tester.pumpAndSettle();
+      // 這個高度本來就放不下整個底部列（沒有引導以前也一樣），會有溢位的錯誤。
+      tester.takeException();
+      expect(_bubbles(), ['avatar']);
+      expect(find.byKey(_sydney), findsNothing);
+      for (final part in [find.byKey(_avatar), find.byKey(_dismiss)]) {
+        expect(part.hitTestable(), findsOneWidget);
+      }
+      final meter = tester.getRect(find.byKey(_meter));
+      for (final part in [find.byKey(_avatar), _bubble('avatar')]) {
+        expect(tester.getRect(part).bottom, lessThanOrEqualTo(meter.top));
+      }
+      setKeyboard(tester, 0, device: device);
+      await tester.pumpAndSettle();
+      expect(_pose(tester), 'sydney_tip.png');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('鍵盤一格一格升降：第 16 幕在整塊與一句之間各只換一次，一次最多一個', (tester) async {
+      if (!fonts) {
+        markTestSkipped('這台機器沒有繁中字型');
+        return;
+      }
+      await open(tester, textScale: 1.4);
+      await enterChat(tester);
+      tester.takeAnnouncements();
+
+      /// 每一格有沒有 Sydney（整塊才有）；連續一樣的只記一次。
+      Future<List<bool>> move(Iterable<int> keyboard) async {
+        final seen = <bool>[];
+        for (final height in keyboard) {
+          setKeyboard(tester, height.toDouble());
+          // 停在任何高度都會定下來，不會一直換。
+          for (final settle in [false, true]) {
+            settle ? await tester.pumpAndSettle() : await tester.pump();
+            expect(_bubble('avatar').evaluate().length, lessThanOrEqualTo(1));
+            final block = _pose(tester) != null;
+            if (_bubbles().isEmpty) continue;
+            if (seen.isEmpty || seen.last != block) seen.add(block);
+          }
+          expect(_bubbles(), ['avatar'], reason: '鍵盤 $height');
+        }
+        return seen;
+      }
+
+      final up = [for (var height = 0; height <= 336; height += 4) height];
+      expect(await move(up), [true, false]);
+      expect(await move(up.reversed), [false, true]);
+      expect(tester.takeAnnouncements(), isEmpty, reason: '同一個提醒不重念');
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('鍵盤開著、放不下提醒：先不出現也不算看過；收起鍵盤才出現，先打字就不出現', (tester) async {
       for (final types in [false, true]) {
