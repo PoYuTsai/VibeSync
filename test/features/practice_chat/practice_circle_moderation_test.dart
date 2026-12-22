@@ -30,6 +30,7 @@ import 'package:vibesync/features/practice_chat/data/providers/practice_circle_p
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_circle_backup_read.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_activity.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/presentation/circle_navigation.dart';
@@ -347,6 +348,13 @@ class _Server {
   String? Function()? signedIn;
   final List<String?> callAccounts = [];
 
+  /// 首頁太慢或失敗時的備援讀取：這裡一律連不上。
+  Future<PracticeInvokeResponse> invokeBackup(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async =>
+      throw StateError('backup offline');
+
   List<Map<String, dynamic>> callsOf(String mode) =>
       calls.where((c) => c['mode'] == mode).toList();
 
@@ -518,6 +526,12 @@ class _FeaturesKnownForEveryone extends PracticeCircleActivityUnreadNotifier {
   }
 }
 
+/// 首頁的正式開啟失敗之後馬上送備援（不等那 1 秒）。
+const CircleBackupReadTiming _noFailurePause = (
+  slowAfter: Duration(seconds: 4),
+  failurePause: Duration.zero,
+);
+
 ProviderContainer _container(
   _Server server, {
   Stream<String?>? owner,
@@ -530,8 +544,12 @@ ProviderContainer _container(
       (ref) => owner ?? Stream<String?>.value('user-1'),
     ),
     practiceChatApiServiceProvider.overrideWithValue(
-      PracticeChatApiService(invoker: server.invoke),
+      PracticeChatApiService(
+        invoker: server.invoke,
+        backupInvoker: server.invokeBackup,
+      ),
     ),
+    practiceCircleBackupReadTimingProvider.overrideWithValue(_noFailurePause),
     // 首頁的手機快照：一律用記憶體版，不碰 Hive（同動態的測試）。
     practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
       snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
@@ -623,8 +641,12 @@ Widget _app(
         (ref) => owner ?? Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: server.invoke),
+        PracticeChatApiService(
+          invoker: server.invoke,
+          backupInvoker: server.invokeBackup,
+        ),
       ),
+      practiceCircleBackupReadTimingProvider.overrideWithValue(_noFailurePause),
       practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
         snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
       ),

@@ -12,11 +12,13 @@ import 'package:supabase_flutter/supabase_flutter.dart' show FunctionException;
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_moderation_provider.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_feed_snapshot_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_circle_backup_read.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_moment_post.dart';
@@ -111,11 +113,26 @@ Map<String, Object?> _page({
 
 /// 依請求回應的假 practice-chat。每一次呼叫都記下來。
 class _FakeInvoker {
-  _FakeInvoker(this.respond);
+  _FakeInvoker(this.respond, {this.backup});
 
   final FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)
       respond;
   final List<Map<String, dynamic>> calls = [];
+
+  /// 第一頁太慢或失敗時的備援讀取（不指定區域的那一種送法）；沒給就是備援也連不上。另外記。
+  final FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)?
+      backup;
+  final List<Map<String, dynamic>> backupCalls = [];
+
+  Future<PracticeInvokeResponse> callBackup(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async {
+    backupCalls.add(body);
+    final backup = this.backup;
+    if (backup == null) throw StateError('backup offline');
+    return backup(body);
+  }
 
   Future<PracticeInvokeResponse> call(
     String functionName, {
@@ -129,6 +146,12 @@ class _FakeInvoker {
 PracticeInvokeResponse _ok(Map<String, Object?> data) =>
     PracticeInvokeResponse(status: 200, data: data);
 
+/// 正式開啟失敗之後馬上送備援（不等那 1 秒）。
+const CircleBackupReadTiming _noFailurePause = (
+  slowAfter: Duration(seconds: 4),
+  failurePause: Duration.zero,
+);
+
 ProviderContainer _container(
   _FakeInvoker invoker, {
   Stream<String?>? owner,
@@ -140,8 +163,12 @@ ProviderContainer _container(
       (ref) => owner ?? Stream<String?>.value('user-1'),
     ),
     practiceChatApiServiceProvider.overrideWithValue(
-      PracticeChatApiService(invoker: invoker.call),
+      PracticeChatApiService(
+        invoker: invoker.call,
+        backupInvoker: invoker.callBackup,
+      ),
     ),
+    practiceCircleBackupReadTimingProvider.overrideWithValue(_noFailurePause),
     // 首頁的手機快照（載入優化 PR-10a）：一律用記憶體版，不碰 Hive。
     practiceCircleFeedSnapshotStoreProvider.overrideWithValue(
       snapshots ?? InMemoryPracticeCircleFeedSnapshotStore(),
@@ -456,6 +483,92 @@ void main() {
           api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou),
           throwsA(isA<PracticeGenerationFailedException>()),
           reason: '${response.status} ${response.data}',
+        );
+      }
+    });
+  });
+
+  group('備援讀取用得到的兩件事', () {
+    test('備援走自己的送法（不指定區域）；平常的純讀取與正式開啟照舊', () async {
+      final page = {..._page(items: [_post()]), 'readVersion': 2};
+      final invoker = _FakeInvoker((_) => _ok(page), backup: (_) => _ok(page));
+      final api = PracticeChatApiService(
+        invoker: invoker.call,
+        backupInvoker: invoker.callBackup,
+      );
+      await api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou);
+      await api.readPracticeCircleFeed(tab: CircleFeedTab.forYou);
+      expect(invoker.calls, hasLength(2));
+      expect(invoker.backupCalls, isEmpty);
+
+      final read = await api.readPracticeCircleFeed(
+        tab: CircleFeedTab.following,
+        topic: 'D01',
+        backup: true,
+      );
+      expect(read, isA<CirclePureReadOk<CircleFeedPage>>());
+      expect(invoker.calls, hasLength(2));
+      expect(invoker.backupCalls, [
+        {
+          'mode': 'practice_circle_feed_read',
+          'readVersion': 2,
+          'tab': 'following',
+          'topic': 'D01',
+        },
+      ]);
+    });
+
+    test('正式開啟的失敗分兩種：server 已經明確回答的（再讀也一樣），與再讀一次可能就好的', () async {
+      Future<Object> failure(PracticeInvokeResponse response) async {
+        final api = PracticeChatApiService(
+          invoker: _FakeInvoker((_) => response).call,
+        );
+        try {
+          await api.fetchPracticeCircleFeed(tab: CircleFeedTab.forYou);
+        } catch (error) {
+          return error;
+        }
+        return fail('應該要失敗：${response.status} ${response.data}');
+      }
+
+      for (final answered in <PracticeInvokeResponse>[
+        const PracticeInvokeResponse(
+          status: 401,
+          data: {'code': 401, 'message': 'Invalid JWT'},
+        ),
+        const PracticeInvokeResponse(
+          status: 403,
+          data: {'error': 'AGE_GATE_REQUIRED'},
+        ),
+        const PracticeInvokeResponse(status: 400, data: {'error': 'other'}),
+        const PracticeInvokeResponse(status: 200, data: 'not-a-map'),
+        _ok({'items': 'nope', 'features': {'circle': true}}),
+      ]) {
+        expect(
+          await failure(answered),
+          isA<PracticeCircleFeedRejectedException>(),
+          reason: '${answered.status} ${answered.data}',
+        );
+      }
+      for (final maybeBetter in <PracticeInvokeResponse>[
+        const PracticeInvokeResponse(
+          status: 500,
+          data: {'error': 'practice_circle_failed'},
+        ),
+        const PracticeInvokeResponse(status: 503, data: ''),
+        // 平台自己回的，不是 practice-chat：例如那一區找不到這支函式。
+        const PracticeInvokeResponse(
+          status: 404,
+          data: {'code': 'NOT_FOUND', 'message': 'Function not found'},
+        ),
+      ]) {
+        expect(
+          await failure(maybeBetter),
+          allOf(
+            isA<PracticeGenerationFailedException>(),
+            isNot(isA<PracticeCircleFeedRejectedException>()),
+          ),
+          reason: '${maybeBetter.status} ${maybeBetter.data}',
         );
       }
     });
@@ -3706,6 +3819,551 @@ void main() {
       expect(fresh.items.single.key, keyN);
       expect(fresh.snapshotPhase, isNull);
       expect(server.calls, hasLength(4));
+    });
+  });
+
+  // 先後與失敗的規則在 practice_circle_backup_read_test.dart；這裡測接到動態頁之後：畫什麼、記什麼、哪些情況不送。
+  group('第一頁太慢或失敗：備援讀取（2026-12-22 實機回報載入很久、連不上）', () {
+    const slowAfter = Duration(seconds: 4);
+    const keyOpen = 'c:pb_001:2026-11-27:0';
+    const keyBackup = 'c:pb_002:2026-11-27:0';
+
+    Map<String, Object?> page(
+      List<String> keys, {
+      bool feedCache = false,
+      String? nextCursor,
+      int? refreshAfterMs,
+      int? unread,
+    }) =>
+        {
+          ..._page(
+            items: [for (final key in keys) _post(key: key)],
+            nextCursor: nextCursor,
+            features: {
+              'circle': true,
+              'replies': true,
+              'reports': true,
+              'dmQuote': false,
+              'feedCache': feedCache,
+            },
+          ),
+          'readVersion': 2,
+          if (refreshAfterMs != null) 'refreshAfterMs': refreshAfterMs,
+          if (unread != null) 'activity': {'unread': unread},
+        };
+
+    AsyncValue<CircleFeedState> feed(
+      ProviderContainer container, [
+      CircleFeedQuery query = _forYou,
+    ]) =>
+        container.read(practiceCircleFeedProvider(query));
+
+    List<String> keysOf(ProviderContainer container) =>
+        feed(container).requireValue.items.map((post) => post.key).toList();
+
+    /// 打開動態，正式開啟送出了就回來。
+    Future<ProviderContainer> open(
+      WidgetTester tester,
+      _FakeInvoker server, {
+      CircleFeedQuery query = _forYou,
+      Stream<String?>? owner,
+      PracticeCircleFeedSnapshotStore? snapshots,
+    }) async {
+      final container = _container(server, owner: owner, snapshots: snapshots);
+      container.listen(practiceCircleFeedProvider(query), (_, __) {});
+      await tester.pump();
+      return container;
+    }
+
+    /// 還卡著的正式開啟等到逾時（不留下計時器）。
+    Future<void> timeOut(WidgetTester tester) =>
+        tester.pump(kPracticeCircleFeedRequestTimeout);
+
+    testWidgets('4 秒沒回：同一個清單純讀一次、畫它讀到的；正式開啟只送一次，晚回來也不蓋掉', (tester) async {
+      const topic = (tab: CircleFeedTab.forYou, topic: 'D01');
+      final formal = Completer<PracticeInvokeResponse>();
+      final server = _FakeInvoker(
+        (_) => formal.future,
+        backup: (_) => _ok(page([keyBackup])),
+      );
+      final container = await open(tester, server, query: topic);
+      await tester.pump(slowAfter - const Duration(milliseconds: 1));
+      expect(server.backupCalls, isEmpty);
+      expect(feed(container, topic).isLoading, isTrue);
+
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(server.backupCalls, [
+        {
+          'mode': 'practice_circle_feed_read',
+          'readVersion': 2,
+          'tab': 'for_you',
+          'topic': 'D01',
+        },
+      ]);
+      final state = feed(container, topic).requireValue;
+      expect(state.items.single.key, keyBackup);
+      expect(state.owner, 'user-1');
+
+      formal.complete(_ok(page([keyOpen])));
+      await tester.pump();
+      expect(feed(container, topic).requireValue.items.single.key, keyBackup);
+      expect(server.calls, hasLength(1));
+    });
+
+    testWidgets('正式開啟連不上、5xx、那一區沒有答覆：備援讀到就直接畫，不出錯誤', (tester) async {
+      for (final MapEntry(key: name, value: fail)
+          in <String, PracticeInvokeResponse Function()>{
+        '連不上': () => throw StateError('offline'),
+        '讀資料庫失敗': () => const PracticeInvokeResponse(
+              status: 500,
+              data: {'error': 'practice_circle_failed'},
+            ),
+        '平台 503': () => const PracticeInvokeResponse(status: 503, data: ''),
+      }.entries) {
+        final server = _FakeInvoker(
+          (_) => fail(),
+          backup: (_) => _ok(page([keyBackup])),
+        );
+        final container = _container(server);
+        final errors = <Object>[];
+        container.listen(practiceCircleFeedProvider(_forYou), (_, next) {
+          if (next.hasError) errors.add(next.error!);
+        });
+        await tester.pump();
+        await tester.pump(Duration.zero);
+        expect(keysOf(container), [keyBackup], reason: name);
+        expect(errors, isEmpty, reason: name);
+        expect(server.calls, hasLength(1), reason: name);
+      }
+    });
+
+    testWidgets('server 已經明確回答（權杖無效、沒有權限）、生活圈不可用：不送備援', (tester) async {
+      for (final response in const [
+        PracticeInvokeResponse(status: 401, data: {'message': 'Invalid JWT'}),
+        PracticeInvokeResponse(
+          status: 403,
+          data: {'error': 'AGE_GATE_REQUIRED'},
+        ),
+      ]) {
+        final server = _FakeInvoker(
+          (_) => response,
+          backup: (_) => _ok(page([keyBackup])),
+        );
+        final container = await open(tester, server);
+        expect(feed(container).hasError, isTrue, reason: '${response.status}');
+        await timeOut(tester);
+        expect(server.backupCalls, isEmpty, reason: '${response.status}');
+      }
+
+      final off = _FakeInvoker(
+        (_) => const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+        backup: (_) => _ok(page([keyBackup])),
+      );
+      final container = await open(tester, off);
+      expect(feed(container).requireValue.unavailable, isTrue);
+      await timeOut(tester);
+      expect(off.backupCalls, isEmpty);
+    });
+
+    testWidgets('備援也讀不到：出錯誤；按重試重新送一次正式開啟，太慢時一樣有備援', (tester) async {
+      final retry = Completer<PracticeInvokeResponse>();
+      var backups = 0;
+      late final _FakeInvoker server;
+      server = _FakeInvoker(
+        (_) => server.calls.length == 1
+            ? throw StateError('offline')
+            : retry.future,
+        backup: (_) => ++backups == 1
+            ? throw StateError('offline')
+            : _ok(page([keyBackup])),
+      );
+      final container = await open(tester, server);
+      await tester.pump(Duration.zero);
+      expect(feed(container).hasError, isTrue);
+      expect(feed(container).isLoading, isFalse);
+
+      unawaited(
+        container.read(practiceCircleFeedProvider(_forYou).notifier).refresh(),
+      );
+      await tester.pump();
+      expect(server.calls, hasLength(2));
+      expect(feed(container).isLoading, isTrue);
+      await tester.pump(slowAfter);
+      expect(keysOf(container), [keyBackup]);
+      expect(server.backupCalls, hasLength(2));
+      retry.complete(_ok(page([keyOpen])));
+      await tester.pump();
+      expect(keysOf(container), [keyBackup]);
+    });
+
+    testWidgets('等的期間換了帳號：不替上一個帳號送；新帳號自己的太慢才送', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final server = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([keyBackup])),
+      );
+      final container = _container(server, owner: owner.stream);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      await tester.pump(Duration.zero);
+      expect(server.calls, hasLength(1));
+
+      await tester.pump(const Duration(seconds: 3));
+      owner.add('user-b');
+      // Riverpod 用零秒的計時器排重建：要推進計時器，不能只清微任務。
+      await tester.pump(Duration.zero);
+      expect(server.calls, hasLength(2));
+      await tester.pump(const Duration(seconds: 3));
+      expect(server.backupCalls, isEmpty, reason: 'A 的 4 秒過了也不送');
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(server.backupCalls, hasLength(1));
+      expect(feed(container).requireValue.owner, 'user-b');
+      expect(keysOf(container), [keyBackup]);
+      await timeOut(tester);
+      expect(server.backupCalls, hasLength(1));
+      expect(feed(container).requireValue.owner, 'user-b');
+    });
+
+    testWidgets('等的期間離開畫面：不送', (tester) async {
+      final server = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([keyBackup])),
+      );
+      final container = _container(server);
+      final watching =
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump();
+      expect(server.calls, hasLength(1));
+      watching.close();
+      await timeOut(tester);
+      expect(server.backupCalls, isEmpty);
+    });
+
+    testWidgets('備援是空的一頁：不用它，照樣等正式開啟、收下它的補查等待；它失敗或一直沒回就是錯誤，不拿空清單蓋掉',
+        (tester) async {
+      final formal = Completer<PracticeInvokeResponse>();
+      final answered = _FakeInvoker(
+        (_) => formal.future,
+        backup: (_) => _ok(page([])),
+      );
+      final first = await open(tester, answered);
+      await tester.pump(slowAfter);
+      expect(answered.backupCalls, hasLength(1));
+      expect(feed(first).isLoading, isTrue, reason: '還不能說沒有動態');
+      formal.complete(_ok(page([], refreshAfterMs: 7000)));
+      await tester.pump();
+      expect(feed(first).requireValue.refreshAfterMs, 7000);
+
+      final stuck = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([], refreshAfterMs: 7000)),
+      );
+      final second = await open(tester, stuck);
+      await timeOut(tester);
+      expect(feed(second).hasError, isTrue);
+
+      final failed = _FakeInvoker(
+        (_) => throw StateError('offline'),
+        backup: (_) => _ok(page([])),
+      );
+      final third = await open(tester, failed);
+      await tester.pump(Duration.zero);
+      expect(failed.backupCalls, hasLength(1));
+      expect(feed(third).hasError, isTrue);
+    });
+
+    testWidgets('備援那一頁沒有貼文、但有下一頁：算讀到（同正式開啟，畫面接著往下翻）', (tester) async {
+      final server = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([], nextCursor: 'c1')),
+      );
+      final container = await open(tester, server);
+      await tester.pump(slowAfter);
+      final state = feed(container).requireValue;
+      expect(state.items, isEmpty);
+      expect(state.nextCursor, 'c1');
+      await timeOut(tester);
+    });
+
+    testWidgets('備援讀到的一頁照樣存手機快照與記憶體；備援說不支援就兩份都清掉（同自動補查）', (tester) async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final saves = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([keyBackup], feedCache: true)),
+      );
+      final saved = await open(tester, saves, snapshots: store);
+      await tester.pump(slowAfter);
+      await tester.pump();
+      expect(
+        decodePracticeCircleFeedSnapshot(store.encoded)!.items.single.key,
+        keyBackup,
+      );
+      expect(
+        saved
+            .read(practiceCircleFeedMemoryProvider)
+            .read(_forYou, owner: 'user-1', now: DateTime.now())!
+            .items
+            .single
+            .key,
+        keyBackup,
+      );
+      await timeOut(tester);
+
+      final unsupported = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+      );
+      final cleared = await open(tester, unsupported, snapshots: store);
+      await tester.pump(slowAfter);
+      await tester.pump();
+      expect(store.encoded, isNull);
+      expect(feed(cleared).isLoading, isTrue,
+          reason: '不支援不代表生活圈關了：照樣等正式開啟');
+      expect(feed(cleared).hasValue, isFalse);
+      await timeOut(tester);
+    });
+
+    testWidgets('先畫著手機快照時：備援讀到新的一頁照平常的規則換上去；都讀不到就是「更新失敗」，不是錯誤畫面',
+        (tester) async {
+      InMemoryPracticeCircleFeedSnapshotStore stored() =>
+          InMemoryPracticeCircleFeedSnapshotStore(
+            encodePracticeCircleFeedSnapshot(PracticeCircleFeedSnapshot(
+              owner: 'user-1',
+              savedAt: DateTime.now(),
+              items: [CirclePost.fromJson(_post(key: keyOpen))!],
+              features: const CircleFeatures(
+                circle: true,
+                reports: true,
+                feedCache: true,
+              ),
+            )),
+          );
+
+      Future<ProviderContainer> openCached(_FakeInvoker server) async {
+        final container = _container(server, snapshots: stored());
+        // 知道是誰登入了才會先畫快照。
+        await container.read(practiceCollectionOwnerProvider.future);
+        container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        await tester.pump();
+        expect(feed(container).requireValue.snapshotPhase,
+            CircleFeedSnapshotPhase.updating);
+        return container;
+      }
+
+      final updated = await openCached(_FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([keyBackup, keyOpen], feedCache: true)),
+      ));
+      await tester.pump(slowAfter);
+      final merged = feed(updated).requireValue;
+      expect(merged.snapshotPhase, CircleFeedSnapshotPhase.newer,
+          reason: '過了 3 秒：原地更新，出「有新動態」');
+      expect(merged.newer!.items.map((p) => p.key), [keyBackup, keyOpen]);
+      await timeOut(tester);
+
+      final failed = await openCached(
+        _FakeInvoker((_) => throw StateError('offline')),
+      );
+      await tester.pump(Duration.zero);
+      expect(feed(failed).hasError, isFalse);
+      expect(feed(failed).requireValue.snapshotPhase,
+          CircleFeedSnapshotPhase.failed);
+      expect(keysOf(failed), [keyOpen]);
+      await timeOut(tester);
+    });
+
+    testWidgets('鈴鐺：備援用自己送出那一刻的號碼，在它之前標過的已讀不會讓它作廢', (tester) async {
+      final server = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([keyBackup], unread: 2)),
+      );
+      final container = await open(tester, server);
+      final bell =
+          container.read(practiceCircleActivityUnreadProvider.notifier);
+      bell.markSeen(owner: 'user-1', ticket: bell.beginRead());
+      await tester.pump(slowAfter);
+      expect(container.read(practiceCircleActivityUnreadProvider).unread, 2);
+      await timeOut(tester);
+    });
+
+    testWidgets('正式開啟還卡在路上時往下翻：跟備援一樣不指定區域；它回來之後（讀到、失敗、不可用）照平常送',
+        (tester) async {
+      const keyMore = 'c:pb_003:2026-11-27:0';
+      const keyLast = 'c:pb_004:2026-11-27:0';
+      for (final MapEntry(key: name, value: finish)
+          in <String, void Function(Completer<PracticeInvokeResponse>)>{
+        '晚讀到': (formal) => formal.complete(_ok(page([keyOpen]))),
+        '晚失敗': (formal) => formal.completeError(StateError('offline')),
+        '晚回不可用': (formal) => formal.complete(const PracticeInvokeResponse(
+              status: 400,
+              data: {'error': 'invalid_mode'},
+            )),
+      }.entries) {
+        final formal = Completer<PracticeInvokeResponse>();
+        final server = _FakeInvoker(
+          (body) =>
+              body['cursor'] == null ? formal.future : _ok(page([keyLast])),
+          backup: (body) => _ok(body['cursor'] == null
+              ? page([keyBackup], nextCursor: 'c1')
+              : page([keyMore], nextCursor: 'c2')),
+        );
+        final container = await open(tester, server);
+        await tester.pump(slowAfter);
+        final list =
+            container.read(practiceCircleFeedProvider(_forYou).notifier);
+
+        unawaited(list.loadMore());
+        await tester.pump();
+        expect(server.backupCalls.last, {
+          'mode': 'practice_circle_feed',
+          'readVersion': 2,
+          'tab': 'for_you',
+          'cursor': 'c1',
+        });
+        expect(server.calls, hasLength(1), reason: name);
+
+        finish(formal);
+        await tester.pump();
+        expect(keysOf(container), [keyBackup, keyMore], reason: name);
+
+        unawaited(list.loadMore());
+        await tester.pump();
+        expect(server.calls.map((body) => body['cursor']), [null, 'c2'],
+            reason: name);
+        expect(server.backupCalls, hasLength(2), reason: name);
+        expect(keysOf(container), [keyBackup, keyMore, keyLast], reason: name);
+      }
+    });
+
+    testWidgets('備援送出之後才換帳號、登出、又重整一次：晚回來的那一份丟掉，不畫也不存', (tester) async {
+      late Completer<PracticeInvokeResponse> backupAnswer;
+      _FakeInvoker stuck() => _FakeInvoker(
+            (_) => Completer<PracticeInvokeResponse>().future,
+            backup: (_) =>
+                (backupAnswer = Completer<PracticeInvokeResponse>()).future,
+          );
+      Future<void> backupReturns() async {
+        backupAnswer.complete(_ok(page([keyBackup], feedCache: true)));
+        await tester.pump();
+      }
+
+      for (final next in ['user-b', null]) {
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final owner = StreamController<String?>();
+        addTearDown(owner.close);
+        final server = stuck();
+        final container =
+            _container(server, owner: owner.stream, snapshots: store);
+        container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        owner.add('user-a');
+        await tester.pump(Duration.zero);
+        await tester.pump(slowAfter);
+        expect(server.backupCalls, hasLength(1));
+
+        owner.add(next);
+        await tester.pump(Duration.zero);
+        await backupReturns();
+        expect(feed(container).isLoading, next != null, reason: '$next');
+        expect(feed(container).valueOrNull?.items ?? const [], isEmpty,
+            reason: '$next');
+        expect(store.encoded, isNull, reason: '$next');
+        await timeOut(tester);
+      }
+
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      late final _FakeInvoker server;
+      server = _FakeInvoker(
+        (_) => switch (server.calls.length) {
+          1 => throw StateError('offline'),
+          2 => Completer<PracticeInvokeResponse>().future,
+          _ => _ok(page([keyOpen], feedCache: true)),
+        },
+        backup: (_) => server.backupCalls.length == 1
+            ? throw StateError('offline')
+            : (backupAnswer = Completer<PracticeInvokeResponse>()).future,
+      );
+      final container = await open(tester, server, snapshots: store);
+      await tester.pump(Duration.zero);
+      expect(feed(container).hasError, isTrue);
+      final list = container.read(practiceCircleFeedProvider(_forYou).notifier);
+      unawaited(list.refresh());
+      await tester.pump(slowAfter);
+      expect(server.backupCalls, hasLength(2));
+      unawaited(list.refresh());
+      await tester.pump();
+      expect(keysOf(container), [keyOpen]);
+
+      await backupReturns();
+      expect(keysOf(container), [keyOpen]);
+      expect(
+        decodePracticeCircleFeedSnapshot(store.encoded)!.items.single.key,
+        keyOpen,
+      );
+      await timeOut(tester);
+    });
+
+    testWidgets('離開再進來、這次說生活圈不可用之後，上一個畫面的備援才讀到：不可用的紀錄留著', (tester) async {
+      final backupAnswer = Completer<PracticeInvokeResponse>();
+      late final _FakeInvoker server;
+      server = _FakeInvoker(
+        (_) => server.calls.length == 1
+            ? Completer<PracticeInvokeResponse>().future
+            : const PracticeInvokeResponse(
+                status: 400,
+                data: {'error': 'invalid_mode'},
+              ),
+        backup: (_) => backupAnswer.future,
+      );
+      final container = _container(server);
+      final watching =
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump(slowAfter);
+      await tester.pump(slowAfter);
+      expect(server.backupCalls, hasLength(1));
+      watching.close();
+      await tester.pump(Duration.zero);
+
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump();
+      expect(feed(container).requireValue.unavailable, isTrue);
+      backupAnswer.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expect(
+        container
+            .read(practiceCircleAvailabilityMemoProvider)
+            .recentlyUnavailable(DateTime.now()),
+        isTrue,
+      );
+      expect(feed(container).requireValue.unavailable, isTrue);
+      await timeOut(tester);
+    });
+
+    testWidgets('翻頁太慢：不送備援', (tester) async {
+      final more = Completer<PracticeInvokeResponse>();
+      final server = _FakeInvoker(
+        (body) => body['cursor'] == null
+            ? _ok(page([keyOpen], nextCursor: 'c1'))
+            : more.future,
+        backup: (_) => _ok(page([keyBackup])),
+      );
+      final container = await open(tester, server);
+      unawaited(
+        container.read(practiceCircleFeedProvider(_forYou).notifier).loadMore(),
+      );
+      await tester.pump(slowAfter * 2);
+      expect(server.calls, hasLength(2));
+      expect(server.backupCalls, isEmpty);
+      more.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expect(keysOf(container), [keyOpen, keyBackup]);
     });
   });
 }

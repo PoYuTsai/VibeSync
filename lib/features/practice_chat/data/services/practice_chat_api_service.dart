@@ -408,6 +408,13 @@ class PracticeGenerationFailedException implements Exception {
   String toString() => 'PracticeGenerationFailedException: $message';
 }
 
+/// 「她們的動態」第一頁讀不到，而且 server 已經明確回答：沒登入、沒有權限、請求不對，或回了看不懂的內容。再讀一次也是
+/// 一樣的結果，所以不自動送備援讀取（載入優化規格 v1.1 第 6.3 節：已經知道沒有權限時不再發請求）。
+class PracticeCircleFeedRejectedException
+    extends PracticeGenerationFailedException {
+  PracticeCircleFeedRejectedException() : super('practice_circle_feed_failed');
+}
+
 class PracticeHintLimitException implements Exception {
   PracticeHintLimitException();
   @override
@@ -588,18 +595,25 @@ typedef PracticeDrawQuotaStatus = ({
 const Duration kPracticeDebriefRequestTimeout = Duration(seconds: 90);
 
 class PracticeChatApiService {
+  /// [backupInvoker]＝不指定區域的送法（首頁的備援讀取、正式開啟還卡在路上時的翻頁）；沒給時，有給 [invoker] 就用
+  /// 同一個。
   PracticeChatApiService({
     PracticeChatInvoker? invoker,
+    PracticeChatInvoker? backupInvoker,
     Duration debriefRequestTimeout = kPracticeDebriefRequestTimeout,
     String Function()? requestIdFactory,
     PracticePendingDebriefStore? pendingDebriefStore,
   })  : _invoke = _mapFunctionExceptions(invoker ?? _defaultInvoker),
+        _invokeBackup = _mapFunctionExceptions(
+          backupInvoker ?? invoker ?? _defaultBackupInvoker,
+        ),
         _debriefRequestTimeout = debriefRequestTimeout,
         _requestIdFactory = requestIdFactory ?? _newRequestId,
         _pendingDebriefStore =
             pendingDebriefStore ?? InMemoryPracticePendingDebriefStore();
 
   final PracticeChatInvoker _invoke;
+  final PracticeChatInvoker _invokeBackup;
   final Duration _debriefRequestTimeout;
   final String Function() _requestIdFactory;
   final PracticePendingDebriefStore _pendingDebriefStore;
@@ -1261,15 +1275,21 @@ class PracticeChatApiService {
   /// 這是正式開啟（使用者打開列表、下拉重整、翻頁）：一律帶 `readVersion`（載入優化規格 4.1）。舊
   /// server 不認得這個欄位、照舊處理；新 server 的開關開著時才走新版讀取，回應帶回版本
   /// （[CircleFeedPage.readVersion]）。
+  ///
+  /// server 已經明確回答的失敗丟 [PracticeCircleFeedRejectedException]；連不上、5xx、不是 practice-chat 自己回的
+  /// 錯誤，再讀一次可能就好了，丟原本的例外。
+  ///
+  /// [pinRegion] 是 false：這一次不指定區域（同備援讀取），給正式開啟還卡在路上時的翻頁用。
   Future<CircleFeedPage?> fetchPracticeCircleFeed({
     required CircleFeedTab tab,
     String? cursor,
     String? topic,
+    bool pinRegion = true,
   }) async {
     // 送出之前拿一個按讚的時鐘值：之後結束的一輪按讚，這份資料不一定含；兩份讀取也照送出的
     // 先後分新舊（[CircleLikesClock]）。
     final likesReadAt = CircleLikesClock.tick();
-    final response = await _invoke(
+    final response = await (pinRegion ? _invoke : _invokeBackup)(
       _functionName,
       body: {
         'mode': 'practice_circle_feed',
@@ -1281,28 +1301,31 @@ class PracticeChatApiService {
     );
     final data = response.data;
     if (_isCircleOff(response)) return null;
-    if (response.status != 200 || data is! Map) {
-      throw PracticeGenerationFailedException('practice_circle_feed_failed');
+    if (response.status != 200) {
+      throw _isCircleFeedRejected(response)
+          ? PracticeCircleFeedRejectedException()
+          : PracticeGenerationFailedException('practice_circle_feed_failed');
     }
-    final page = CircleFeedPage.fromJson(data, likesReadAt: likesReadAt);
-    if (page == null) {
-      throw PracticeGenerationFailedException('practice_circle_feed_failed');
-    }
+    final page = data is Map
+        ? CircleFeedPage.fromJson(data, likesReadAt: likesReadAt)
+        : null;
+    if (page == null) throw PracticeCircleFeedRejectedException();
     return page.features.circle ? page : null;
   }
 
   /// 生活圈 feed 第一頁的純讀取（`practice_circle_feed_read`，載入優化規格 4.1、第 5 節）：只讀已經寫
-  /// 好的內容，server 不排任何生成。只在同一次登入裡，正式開啟已經確認了新版讀取之後才用（空首頁的
-  /// 自動補查）。
+  /// 好的內容，server 不排任何生成。兩個地方用：空首頁的自動補查（同一次登入裡，正式開啟已經確認了新版讀取
+  /// 之後），以及正式開啟太慢或失敗時的備援（[backup] 是 true，不指定區域，`circleReadWithBackup`）。
   ///
   /// [CirclePureReadUnsupported]：server 不支援。這不代表生活圈關了：呼叫端只停掉自動讀取，不記
   /// 「生活圈不可用」、不退回舊畫面，也不改打會排生成的正式開啟。其他失敗丟例外（同正式開啟）。
   Future<CirclePureRead<CircleFeedPage>> readPracticeCircleFeed({
     required CircleFeedTab tab,
     String? topic,
+    bool backup = false,
   }) async {
     final likesReadAt = CircleLikesClock.tick();
-    final response = await _invoke(
+    final response = await (backup ? _invokeBackup : _invoke)(
       _functionName,
       body: {
         'mode': 'practice_circle_feed_read',
@@ -1756,6 +1779,14 @@ class PracticeChatApiService {
         data is Map &&
         data['error'] == 'invalid_mode';
   }
+
+  /// 第一頁不是 200，而且是 practice-chat 明確回答的（[isPracticeChatAnswer]）：再讀一次也一樣。它自己的 5xx（例如
+  /// 讀資料庫失敗）不算，再讀一次可能就好了。
+  static bool _isCircleFeedRejected(PracticeInvokeResponse response) =>
+      response.status < 500 &&
+      isPracticeChatAnswer(
+        FunctionException(status: response.status, details: response.data),
+      );
 
   /// 純讀取不支援（載入優化規格 4.1）：舊 server、新版讀取的開關關著（兩個都回 400 `invalid_mode`，
   /// 跟還沒有這兩個 mode 時一樣），或版本不對（400 `invalid_read_version`）。
@@ -2241,6 +2272,20 @@ Future<PracticeInvokeResponse> _defaultInvoker(
     Supabase.instance.client.functions,
     fn,
     body: body,
+  );
+  return PracticeInvokeResponse(status: res.status, data: res.data);
+}
+
+/// 首頁備援讀取的送法：同 [_defaultInvoker]，但不指定區域。
+Future<PracticeInvokeResponse> _defaultBackupInvoker(
+  String fn, {
+  required Map<String, dynamic> body,
+}) async {
+  final res = await invokePracticeChatFunction(
+    Supabase.instance.client.functions,
+    fn,
+    body: body,
+    pinRegion: false,
   );
   return PracticeInvokeResponse(status: res.status, data: res.data);
 }

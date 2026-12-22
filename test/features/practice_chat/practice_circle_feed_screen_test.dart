@@ -23,7 +23,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_ce/hive_ce.dart' show Box;
+import 'package:http/http.dart' as http;
 import 'package:skeletonizer/skeletonizer.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show FunctionResponse, FunctionsClient, HttpMethod;
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
@@ -33,6 +36,8 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_circl
 import 'package:vibesync/features/practice_chat/data/repositories/practice_circle_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_region_route.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_circle_backup_read.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_circle_feed.dart';
@@ -166,6 +171,20 @@ class _FakeServer {
   /// 首頁的純讀取（載入優化規格 4.1）；沒給就像新版讀取的開關關著一樣回 400 invalid_mode。
   FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)? pureRead;
 
+  /// 第一頁太慢或失敗時的備援讀取（不指定區域的那一種送法）；沒給就是備援也連不上。另外記。
+  FutureOr<PracticeInvokeResponse> Function(Map<String, dynamic> body)? backup;
+  final List<Map<String, dynamic>> backupCalls = [];
+
+  Future<PracticeInvokeResponse> invokeBackup(
+    String functionName, {
+    required Map<String, dynamic> body,
+  }) async {
+    backupCalls.add(body);
+    final backup = this.backup;
+    if (backup == null) throw StateError('backup offline');
+    return backup(body);
+  }
+
   Future<PracticeInvokeResponse> invoke(
     String functionName, {
     required Map<String, dynamic> body,
@@ -199,6 +218,30 @@ class _FakeServer {
 
   int get momentsCalls =>
       calls.where((c) => c['mode'] == 'practice_moments').length;
+}
+
+/// 分區的假 Supabase functions：記下每一次指定的區域（null＝預設區域），回什麼由 [answer] 決定。
+class _RegionalFunctions extends Fake implements FunctionsClient {
+  _RegionalFunctions(this.answer);
+
+  final Future<Object?> Function(Map<String, dynamic> body, String? region)
+      answer;
+  final List<(Object? mode, Object? cursor, String? region)> sent = [];
+
+  @override
+  Future<FunctionResponse> invoke(
+    String functionName, {
+    Map<String, String>? headers,
+    Object? body,
+    Iterable<http.MultipartFile>? files,
+    Map<String, dynamic>? queryParameters,
+    HttpMethod method = HttpMethod.post,
+    String? region,
+  }) async {
+    final request = body! as Map<String, dynamic>;
+    sent.add((request['mode'], request['cursor'], region));
+    return FunctionResponse(status: 200, data: await answer(request, region));
+  }
 }
 
 /// 讀或寫說明卡記錄會失敗的 store（#138 主審留下的殘餘測試）。
@@ -337,8 +380,16 @@ Widget _app(
         (ref) => owner ?? Stream<String?>.value('user-1'),
       ),
       practiceChatApiServiceProvider.overrideWithValue(
-        PracticeChatApiService(invoker: server.invoke),
+        PracticeChatApiService(
+          invoker: server.invoke,
+          backupInvoker: server.invokeBackup,
+        ),
       ),
+      // 正式開啟失敗之後馬上送備援（不等那 1 秒）。
+      practiceCircleBackupReadTimingProvider.overrideWithValue((
+        slowAfter: kCircleBackupReadTiming.slowAfter,
+        failurePause: Duration.zero,
+      )),
       practiceCircleIntroStoreProvider.overrideWithValue(
         intro ??
             InMemoryPracticeCircleIntroStore(
@@ -1267,6 +1318,73 @@ void main() {
       expect(find.byType(PracticeMomentsScreen), findsOneWidget);
       expect(find.byKey(PracticeCircleFeedScreen.tabsKey), findsNothing);
     });
+
+    // 主審的時間表：雪梨的正式第一頁要 10 秒、下一頁一直不回；預設區域都是 2 秒。送法同正式 App
+    // （[invokePracticeChatFunction] 與路由：8 秒沒回，之後的請求才不指定雪梨）。
+    for (final MapEntry(key: name, value: first) in <String, List<Object?>>{
+      '沒有貼文、還有下一頁': const [],
+      '只有一則、不滿一屏': [_post(body: '第一頁的貼文')],
+    }.entries) {
+      testWidgets('雪梨卡住、備援先讀到第一頁（$name）：自動往下翻不跟著卡在雪梨（#262 主審第 1 輪 P2）',
+          (tester) async {
+        const sydney = kPracticeChatFunctionRegion;
+        final functions = _RegionalFunctions((body, region) async {
+          final next = body['cursor'] != null;
+          if (next && region == sydney) return Completer<Object?>().future;
+          await Future<void>.delayed(
+            Duration(seconds: region == sydney ? 10 : 2),
+          );
+          return next
+              ? _page([_post(body: '往下翻到的貼文')])
+              : _page(first, nextCursor: 'c1', readVersion: 2);
+        });
+        final route = PracticeChatRegionRoute(region: sydney);
+        Future<PracticeInvokeResponse> send(
+          Map<String, dynamic> body, {
+          bool pinRegion = true,
+        }) async {
+          final response = await invokePracticeChatFunction(
+            functions,
+            'practice-chat',
+            body: body,
+            route: route,
+            pinRegion: pinRegion,
+          );
+          return PracticeInvokeResponse(
+            status: response.status,
+            data: response.data,
+          );
+        }
+
+        final server = _FakeServer(send)
+          ..backup = (body) => send(body, pinRegion: false);
+        await tester.pumpWidget(_app(server));
+        await _settle(tester);
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pump(const Duration(seconds: 2));
+        await _settle(tester);
+        expect(functions.sent, [
+          ('practice_circle_feed', null, sydney),
+          ('practice_circle_feed_read', null, null),
+          ('practice_circle_feed', 'c1', null),
+        ]);
+
+        await tester.pump(const Duration(seconds: 2));
+        await _settle(tester);
+        expect(find.text('往下翻到的貼文'), findsOneWidget, reason: '第 8 秒');
+
+        // 正式開啟第 10 秒晚到、翻頁的 16 秒也過了：畫面照舊，不多送。
+        await tester.pump(const Duration(seconds: 16));
+        await _settle(tester);
+        expect(find.text('往下翻到的貼文'), findsOneWidget);
+        expect(find.text('第一頁的貼文'), findsNWidgets(first.length));
+        expect(
+          find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey),
+          findsNothing,
+        );
+        expect(functions.sent, hasLength(3));
+      });
+    }
   });
 
   group('換帳號（#138 主審第 1 輪 P1）', () {
