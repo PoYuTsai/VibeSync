@@ -98,6 +98,31 @@ void main() {
       );
     });
 
+    test('還沒解鎖、送出過聊天卻沒收到回覆：馬上另開也重問，伺服器說成功了就能自選', () async {
+      final guide = open();
+      await pumpEventQueue();
+      expect(guide.accountIfFresh, isNotNull);
+
+      guide.chatSent();
+      server.chatted.add(_a);
+      expect(guide.accountIfFresh, isNull);
+      final account = await guide.prepareNewConversation();
+      expect(
+        (account as PracticeGuideAccountReady).progress.hasSuccessfulChat,
+        isTrue,
+      );
+      expect(guide.accountIfFresh, isNotNull);
+
+      // 真的還沒成功：照樣是首局，每次另開都重問。
+      final other = open(owner: 'user-b')..chatSent();
+      final locked = await other.prepareNewConversation();
+      expect(
+        (locked as PracticeGuideAccountReady).progress.hasSuccessfulChat,
+        isFalse,
+      );
+      expect(other.accountIfFresh, isNull);
+    });
+
     test('還沒解鎖：上次記著的不算數，連不上就不能開', () async {
       open();
       await pumpEventQueue();
@@ -270,6 +295,29 @@ void main() {
       expect(cues, hasLength(2)); // 一開始的 null 與第 17 幕
       expect(server.row(_a)!.hasSuccessfulChat, isTrue);
       expect(server.row(_a)!.cohort, PracticeGuideCohort.newcomer);
+    });
+
+    test('回覆還在路上、同步先知道成功了：照樣是第一次，第 17 幕不漏', () async {
+      final guide = open();
+      await pumpEventQueue();
+      guide.chatSent();
+      server.chatted.add(_a);
+      await guide.sync();
+      expect(guide.state.progress!.hasSuccessfulChat, isTrue);
+
+      guide.confirmTurn(_turn(1));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+    });
+
+    test('送出前別台就成功過了：不是第一次，不講第 17 幕', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.chatted.add(_a);
+      await guide.sync();
+      guide
+        ..chatSent()
+        ..confirmTurn(_turn(1));
+      expect(guide.state.turnCue, isNull);
     });
 
     test('解鎖不靠伺服器的回應：同步失敗，下一段照樣能自選', () async {

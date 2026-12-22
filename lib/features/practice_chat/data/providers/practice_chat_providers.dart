@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +14,7 @@ import '../../../analysis_history/data/providers/analysis_history_providers.dart
 import '../../../analysis_history/domain/entities/analysis_history_event.dart';
 import '../../../analysis_history/domain/repositories/analysis_history_repository.dart';
 import '../../../subscription/data/providers/subscription_providers.dart';
+import '../../domain/entities/practice_acquaintance_origin.dart';
 import '../../domain/entities/practice_chat_quote.dart';
 import '../../domain/entities/practice_draw_draft.dart';
 import '../../domain/entities/practice_girl_catalog.dart';
@@ -23,6 +25,7 @@ import '../../domain/entities/practice_message.dart';
 import '../../domain/entities/practice_moment_post.dart';
 import '../../domain/entities/practice_profile.dart';
 import '../../domain/entities/practice_session.dart';
+import '../../domain/practice_guide_policy.dart';
 import '../repositories/practice_draw_draft_store.dart';
 import '../repositories/practice_local_data_fence.dart';
 import '../repositories/practice_pending_draw_store.dart';
@@ -33,6 +36,7 @@ import '../services/practice_chat_api_service.dart';
 import '../services/practice_data_gate.dart';
 import 'practice_chat_quote_memory.dart';
 import 'practice_circle_activity_unread_provider.dart';
+import 'practice_guide_providers.dart';
 
 /// 一場練習最多 20 則 AI 回覆（與伺服器 MAX_AI_REPLIES 同步）。
 const int kMaxPracticeAiReplies = 20;
@@ -280,9 +284,16 @@ class PracticeChatState {
   final String difficulty;
   final String difficultyLabel;
 
+  /// 這段對話開局時是不是鎖成首局的「一般＋新手」。跟著對話走，帳號之後解鎖也不改；null＝沒判定過
+  /// （舊場，或伺服器沒有首局引導）。跟「還沒翻牌」的 [isLocked] 是兩回事。
+  final bool? firstSetupLocked;
+
   // ── 續玩同一位：roundIndex 第幾輪；threadId 跨輪穩定識別（log 用）──
   final int roundIndex;
   final String? visiblePracticeThreadId;
+
+  /// 同一段對話累積完成幾回合：續聊換場時 [aiReplyCount] 歸零，這個接著算。null＝舊場，不知道。
+  final int? threadCompletedTurns;
 
   /// server 已明說本場對象沒有翻牌紀錄（403 `practice_game_sr_only`）。
   /// 本機圖鑑是 device-scoped，跨帳號／刪帳號重建後會比 server 新，rarity 判定
@@ -367,8 +378,10 @@ class PracticeChatState {
     this.hintCoaching,
     this.hintUsedCount = 0,
     this.hintLimitReached = false,
+    this.firstSetupLocked,
     this.roundIndex = 1,
     this.visiblePracticeThreadId,
+    this.threadCompletedTurns,
     this.gameServerLocked = false,
     this.pendingQuote,
     this.sentQuoteRef,
@@ -413,12 +426,19 @@ class PracticeChatState {
   bool get canUseGameMode =>
       girl?.rarity == PracticeGirlRarity.sr && !gameServerLocked;
 
-  bool get canChangeLearningMode =>
+  /// 已經有對象、第一則還沒送出：這一段的設定還沒有用掉。
+  bool get isBeforeFirstMessage =>
       isRevealed &&
+      girl != null &&
       messages.isEmpty &&
       !isSending &&
       !isPersistingTurn &&
       !isDebriefing;
+
+  /// 開聊前還能不能改這一段的難度與模式；首局鎖住的那一段不行。各自的權限（Game 只給 SR）另外疊。
+  bool get canEditSetup => isBeforeFirstMessage && firstSetupLocked != true;
+
+  bool get canChangeLearningMode => canEditSetup;
 
   bool get canRequestHint =>
       isAssistedLearningMode &&
@@ -480,8 +500,10 @@ class PracticeChatState {
     String? personaLabel,
     String? difficulty,
     String? difficultyLabel,
+    Object? firstSetupLocked = _sentinel,
     int? roundIndex,
     String? visiblePracticeThreadId,
+    int? threadCompletedTurns,
     bool? gameServerLocked,
     PracticeLearningMode? learningMode,
     bool? isHintLoading,
@@ -545,9 +567,13 @@ class PracticeChatState {
       personaLabel: personaLabel ?? this.personaLabel,
       difficulty: difficulty ?? this.difficulty,
       difficultyLabel: difficultyLabel ?? this.difficultyLabel,
+      firstSetupLocked: identical(firstSetupLocked, _sentinel)
+          ? this.firstSetupLocked
+          : firstSetupLocked as bool?,
       roundIndex: roundIndex ?? this.roundIndex,
       visiblePracticeThreadId:
           visiblePracticeThreadId ?? this.visiblePracticeThreadId,
+      threadCompletedTurns: threadCompletedTurns ?? this.threadCompletedTurns,
       gameServerLocked: gameServerLocked ?? this.gameServerLocked,
       learningMode: learningMode ?? this.learningMode,
       temperatureScore: identical(temperatureScore, _sentinel)
@@ -621,7 +647,8 @@ enum PracticeCircleQuoteOpen {
   /// 也走這裡（[PracticeChatState.quoteStartsNewSegment]）。
   fresh,
 
-  /// catalog 找不到她：什麼都不動（同 [PracticeChatController.startSessionWithProfile]）。
+  /// catalog 找不到她，或要開新的一場但帳號進度還不知道：什麼都不動（同
+  /// [PracticeChatController.startSessionWithProfile]）。
   unavailable,
 
   /// 私訊引用已經明說關了（按 ✈︎ 之後、進來之前才收到的）：照一般進來（同
@@ -653,6 +680,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     PracticeChatQuoteMemory Function()? quoteMemory,
     String? Function()? currentOwner,
     bool? Function()? circleDmQuote,
+    PracticeGuideNotifier Function()? guide,
+    bool Function()? isCurrent,
+    Random? random,
   }) : this._(
           api: api,
           repository: repository,
@@ -679,11 +709,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           quoteMemory: quoteMemory ?? _privateQuoteMemory(),
           currentOwner: currentOwner ?? _noOwner,
           circleDmQuote: circleDmQuote ?? _dmQuoteUnknown,
+          guide: guide,
+          isCurrent: isCurrent ?? _alwaysCurrent,
+          random: random,
         );
 
   static String? _noOwner() => null;
 
   static bool? _dmQuoteUnknown() => null;
+
+  static bool _alwaysCurrent() => true;
 
   /// 沒接 provider 時（單元測試）每個 controller 自己一份。
   static PracticeChatQuoteMemory Function() _privateQuoteMemory() {
@@ -715,6 +750,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required PracticeChatQuoteMemory Function() quoteMemory,
     required String? Function() currentOwner,
     required bool? Function() circleDmQuote,
+    required PracticeGuideNotifier Function()? guide,
+    required bool Function() isCurrent,
+    required Random? random,
   })  : _api = api,
         _repo = repository,
         _draftStore = draftStore,
@@ -732,6 +770,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _quoteMemory = quoteMemory,
         _currentOwner = currentOwner,
         _circleDmQuote = circleDmQuote,
+        _guide = guide,
+        _isCurrent = isCurrent,
+        _random = random,
         super(_initialState(
           initialSession: initialSession,
           draft: _validDraft(draftStore, now),
@@ -799,6 +840,33 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       return;
     }
     _dropCircleQuotesIfOff();
+  }
+
+  /// 現在這個帳號的首局引導進度（provider 接上）。每次要用才取，不監聽；沒接時照沒有這個功能。
+  final PracticeGuideNotifier Function()? _guide;
+
+  /// 登入的還是建立這個控制器時的帳號、練習室資料也沒清過。
+  final bool Function() _isCurrent;
+
+  /// 開局抽隨機難度用；測試換成固定的。
+  final Random? _random;
+
+  /// 開局要看的帳號狀態。已經不是這個控制器的帳號就是不知道：不能拿下一個帳號的進度來開局。
+  PracticeGuideAccount _guideAccount() {
+    final guide = _guide;
+    if (guide == null) return const PracticeGuideAccountUnsupported();
+    return _isCurrent() ? guide().account : const PracticeGuideAccountUnknown();
+  }
+
+  /// 告訴引導那邊這裡發生了什麼。它出任何錯都不影響聊天；換了帳號就不說，那是別人的進度。
+  void _tellGuide(void Function(PracticeGuideNotifier guide) tell) {
+    final guide = _guide;
+    if (guide == null) return;
+    try {
+      if (_isCurrent()) tell(guide());
+    } catch (error) {
+      debugPrint('Practice guide update failed: ${error.runtimeType}');
+    }
   }
 
   /// 這個帳號的引用記憶；provider 已經收掉（例如登出時）就是 null。
@@ -1625,6 +1693,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       drawExtraCost: draft.extraCostMessages,
       drawExtraRemaining: draft.extraRemaining,
       drawNextResetAt: draft.nextResetAt.toIso8601String(),
+      firstSetupLocked: draft.firstSetupLocked,
+      threadCompletedTurns: 0,
       learningMode: learningMode,
       temperatureScore: learningMode.usesAssistedLearning
           ? draft.temperatureScore ??
@@ -1672,6 +1742,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         girlProfileById(session.profileId) ?? fallbackPracticeProfile().girl;
     final personaId = session.personaId ?? girl.personaId;
     final difficulty = session.difficulty ?? 'normal';
+    final roundIndex = session.roundIndex ?? 1;
     final learningMode = _modeAllowedForGirl(
       PracticeLearningMode.fromWire(session.practiceMode),
       girl,
@@ -1695,8 +1766,15 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       difficulty: difficulty,
       difficultyLabel:
           session.difficultyLabel ?? practiceDifficultyLabel(difficulty),
-      roundIndex: session.roundIndex ?? 1,
+      difficultyPreference: PracticeDifficultyPreference.values
+              .asNameMap()[session.difficultyPreferenceName] ??
+          PracticeDifficultyPreference.normal,
+      firstSetupLocked: session.firstSetupLocked,
+      roundIndex: roundIndex,
       visiblePracticeThreadId: session.visiblePracticeThreadId ?? session.id,
+      // 舊場沒記：第一輪就是這一場的回覆數；續聊過的算不出來，留著不知道。
+      threadCompletedTurns: session.threadCompletedTurns ??
+          (roundIndex == 1 ? session.aiReplyCount : null),
       learningMode: learningMode,
       temperatureScore: learningMode.usesAssistedLearning
           ? session.temperatureScore ??
@@ -1777,8 +1855,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // 私訊引用已經明說關了：沒送出的引用不帶到新的一場（#173 主審第 1 輪 P2）。
     _dropCircleQuotesIfOff();
     final carried = state.pendingQuote;
-    _startSessionWithProfile(profileId, resumeOpen: false);
-    _carryPendingQuote(carried);
+    if (_startSessionWithProfile(profileId, resumeOpen: false)) {
+      _carryPendingQuote(carried);
+    }
   }
 
   // ── 生活圈私訊引用（規格 9.2，PR-9c）─────────────────────────────────────
@@ -1814,18 +1893,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     dropUnsentQuote();
     _quoteEntryOwner = entryOwner;
     final usableQuote = quote.profileId == profileId ? quote : null;
-    PracticeSession? open;
-    PracticeSession? latest;
-    // recentSessions 新到舊：跟 _startSessionWithProfile 一樣先找還開著的那場（可能不是最新的）。
-    // 沒送出過任何一則的空場不算「上一場」（資料卡不寫「她不記得上次」）。
-    for (final session in _repo.recentSessions()) {
-      if (session.profileId != profileId || session.messages.isEmpty) continue;
-      latest ??= session;
-      if (session.isOpen) {
-        open = session;
-        break;
-      }
-    }
+    final (:open, :latest) = _sessionsWith(profileId);
     if (open != null) {
       resumeSession(open);
       // 已聊滿或被封鎖時輸入框鎖住、引用列不顯示，引用先停在這場：看完拆解後續聊同一位或
@@ -1839,23 +1907,57 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // 上一場被她封鎖就不接（#173 主審第 1 輪 P2）。這道先擋要留著：continueWithSamePartner 遇到
     // 封鎖什麼都不做，但這裡已經 resumeSession 了，少了它會停在被封鎖、看過拆解的那一場，
     // 還回 continued、掛著看不到的引用。
-    if (isPaid &&
-        latest != null &&
-        latest.hasDebrief &&
-        !_sessionEndedBlocked(latest)) {
+    if (isPaid && latest != null && _canContinueFrom(latest)) {
       resumeSession(latest);
       continueWithSamePartner(isPaid: true);
       _attachPendingQuote(usableQuote);
       return PracticeCircleQuoteOpen.continued;
     }
-    _startSessionWithProfile(profileId, resumeOpen: false);
-    if (state.girl?.profileId == profileId) {
-      state = state.copyWith(
-        pendingQuote: usableQuote,
-        quoteStartsNewSegment: latest != null,
-      );
+    if (!_startSessionWithProfile(profileId, resumeOpen: false)) {
+      return PracticeCircleQuoteOpen.unavailable;
     }
+    state = state.copyWith(
+      pendingQuote: usableQuote,
+      quoteStartsNewSegment: latest != null,
+    );
     return PracticeCircleQuoteOpen.fresh;
+  }
+
+  /// 跟她還開著的那一場（可能不是最新的），和最近聊過的一場。沒送出過任何一則的空場都不算：不能續玩，
+  /// 資料卡也不寫「她不記得上次」。已拆解或已按「完成」收尾的不算還開著（比照 [_latestOpenPracticeSession]），
+  /// 否則 Free 會卡在拆解態的付費續聊 gate。
+  ({PracticeSession? open, PracticeSession? latest}) _sessionsWith(
+    String profileId,
+  ) {
+    PracticeSession? latest;
+    for (final session in _repo.recentSessions()) {
+      // recentSessions 新到舊。
+      if (session.profileId != profileId || session.messages.isEmpty) continue;
+      latest ??= session;
+      if (session.isOpen) return (open: session, latest: latest);
+    }
+    return (open: null, latest: latest);
+  }
+
+  /// 付費用戶從她的貼文進來能不能接著這一場：看過拆解、而且不是被她封鎖收尾的。
+  static bool _canContinueFrom(PracticeSession session) =>
+      session.hasDebrief && !_sessionEndedBlocked(session);
+
+  /// 這樣進聊天會不會開一段新的對話；接回或續聊原本那一段是 false。開新的一段之前要先備好帳號進度
+  /// （[PracticeGuideNotifier.prepareNewConversation]），接回的不用等。判斷跟 [startSessionWithProfile]
+  /// 與 [openFromCircleQuote] 同一份。
+  bool entryStartsNewConversation({
+    required String profileId,
+    required bool fromCircleQuote,
+    required bool isPaid,
+  }) {
+    final (:open, :latest) = _sessionsWith(profileId);
+    if (open != null) return false;
+    return !(fromCircleQuote &&
+        !_circleDmQuoteOff() &&
+        isPaid &&
+        latest != null &&
+        _canContinueFrom(latest));
   }
 
   /// 這一場最後是她的「已封鎖」（跟 [PracticeChatState.partnerBlocked] 從訊息推回來的一樣）。
@@ -1868,8 +1970,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 小視窗的「開新的一場回這則」：接回的那場已聊滿或被封鎖時，開新的一場、她不記得上次。
   void startFreshFromCircleQuote(PracticeChatQuote quote) {
-    _startSessionWithProfile(quote.profileId, resumeOpen: false);
-    if (state.girl?.profileId != quote.profileId) return;
+    if (!_startSessionWithProfile(quote.profileId, resumeOpen: false)) return;
     state = state.copyWith(pendingQuote: quote, quoteStartsNewSegment: true);
   }
 
@@ -2001,65 +2102,132 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     return sent == null ? _HintQuote.none : _HintQuote(ref: sent);
   }
 
-  void _startSessionWithProfile(
+  /// 回 false＝沒有開成，state 沒動。
+  bool _startSessionWithProfile(
     String profileId, {
     required bool resumeOpen,
   }) {
-    // recentSessions 已依時間新到舊 → 第一筆吻合＝該對象最新一段未完成場。
-    // 已拆解或已按「完成」收尾（isOpen=false）場不可續玩（比照歷史列表
-    // _canResume 與 _latestOpenPracticeSession），否則 Free 會卡在拆解態的付費續聊 gate。
-    for (final session in _repo.recentSessions()) {
-      if (resumeOpen &&
-          session.profileId == profileId &&
-          session.isOpen &&
-          session.messages.isNotEmpty) {
-        resumeSession(session);
-        return;
-      }
+    final open = resumeOpen ? _sessionsWith(profileId).open : null;
+    if (open != null) {
+      resumeSession(open);
+      return true;
     }
     final girl = girlProfileById(profileId);
-    if (girl == null) return; // catalog 解析不到：不碰 state
+    if (girl == null) return false; // catalog 解析不到
+    final prior = state;
+    final setup = _openingSetup(girl, prior, _guideAccount());
+    if (setup == null) return false; // 帳號進度還不知道（畫面停在載入或重試）
     _hintGeneration++; // 換場：在途 hint 全部作廢
     _debriefGeneration++; // 換場：在途 debrief 成功／失敗全部作廢
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
-    final prior = state;
+    // 非翻牌：額度快照沿用 prior（server 才是真實來源，這裡不造新值）。
+    state = _newConversation(girl: girl, setup: setup, quota: prior);
+    return true;
+  }
+
+  /// 開新的一段要用的設定：帳號還沒成功聊過就鎖成首局的一般＋新手；解鎖後照上次主動選的；沒有首局引導、
+  /// 或舊戶沒主動選過時沿用 [prior]。null＝帳號進度還不知道。
+  PracticeConversationSetup? _openingSetup(
+    PracticeGirlProfile girl,
+    PracticeChatState prior,
+    PracticeGuideAccount account,
+  ) =>
+      decidePracticeOpening(
+        intent: PracticeOpenIntent.fresh,
+        account: account,
+        current: _setupOf(prior),
+        gameAllowed: girl.rarity == PracticeGirlRarity.sr,
+        resolveDifficulty: _resolveDifficulty,
+      );
+
+  static PracticeConversationSetup _setupOf(PracticeChatState s) =>
+      PracticeConversationSetup(
+        firstSetupLocked: s.firstSetupLocked,
+        difficultyPreference: s.difficultyPreference,
+        // 難度沿用目前已解析值（未解析時回偏好預設）。
+        difficulty: s.difficulty.isNotEmpty
+            ? s.difficulty
+            : practiceDifficultyId(s.difficultyPreference),
+        learningMode: s.learningMode,
+        completedTurns: s.threadCompletedTurns,
+      );
+
+  /// 開局時把難度偏好變成這一段實際的難度；`random` 在這裡抽，之後不重抽。
+  String _resolveDifficulty(PracticeDifficultyPreference preference) =>
+      fallbackPracticeProfile()
+          .withDifficulty(preference, random: _random)
+          .difficulty;
+
+  /// 全新的一段。難度、模式與溫度計起點在第一個狀態就到位，不先用預設值再改。
+  static PracticeChatState _newConversation({
+    required PracticeGirlProfile girl,
+    required PracticeConversationSetup setup,
+    required PracticeChatState quota,
+  }) {
     final sessionId = const Uuid().v4();
-    // 難度沿用目前已解析值（比照 drawNewPracticeGirl；未解析時回偏好預設）。
-    final difficulty = prior.difficulty.isNotEmpty
-        ? prior.difficulty
-        : practiceDifficultyId(prior.difficultyPreference);
-    final learningMode = _modeAllowedForGirl(prior.learningMode, girl);
-    state = PracticeChatState(
-      sessionId: sessionId,
-      createdAt: DateTime.now(),
-      girl: girl,
-      personaId: girl.personaId,
-      personaLabel: practicePersonaLabel(girl.personaId),
-      difficulty: difficulty,
-      difficultyLabel: practiceDifficultyLabel(difficulty),
-      difficultyPreference: prior.difficultyPreference,
-      drawStatus: PracticeDrawStatus.revealed,
-      roundIndex: 1,
-      visiblePracticeThreadId: sessionId,
-      learningMode: learningMode,
-      temperatureScore: learningMode.usesAssistedLearning
-          ? initialPracticeTemperatureScore(difficulty)
-          : null,
-      familiarityScore: learningMode.usesAssistedLearning
-          ? kInitialPracticeFamiliarityScore
-          : null,
-      relationshipStageLabel: learningMode.usesAssistedLearning
-          ? kInitialPracticeRelationshipStageLabel
-          : null,
-      hintUsedCount: 0,
-      // 非翻牌：額度快照沿用 prior（server 才是真實來源，這裡不造新值）。
-      drawFreeAllowance: prior.drawFreeAllowance,
-      drawFreeUsed: prior.drawFreeUsed,
-      drawFreeRemaining: prior.drawFreeRemaining,
-      drawExtraCost: prior.drawExtraCost,
-      drawExtraRemaining: prior.drawExtraRemaining,
-      drawNextResetAt: prior.drawNextResetAt,
+    return _withSetup(
+      PracticeChatState(
+        sessionId: sessionId,
+        createdAt: DateTime.now(),
+        girl: girl,
+        personaId: girl.personaId,
+        personaLabel: practicePersonaLabel(girl.personaId),
+        difficulty: setup.difficulty,
+        difficultyLabel: practiceDifficultyLabel(setup.difficulty),
+        drawStatus: PracticeDrawStatus.revealed,
+        roundIndex: 1,
+        visiblePracticeThreadId: sessionId,
+        drawFreeAllowance: quota.drawFreeAllowance,
+        drawFreeUsed: quota.drawFreeUsed,
+        drawFreeRemaining: quota.drawFreeRemaining,
+        drawExtraCost: quota.drawExtraCost,
+        drawExtraRemaining: quota.drawExtraRemaining,
+        drawNextResetAt: quota.drawNextResetAt,
+      ),
+      setup,
     );
+  }
+
+  /// 把開局設定套到還沒開聊的一段，溫度計回到這個設定的起點。
+  static PracticeChatState _withSetup(
+    PracticeChatState s,
+    PracticeConversationSetup setup,
+  ) {
+    final assisted = setup.learningMode.usesAssistedLearning;
+    return s.copyWith(
+      firstSetupLocked: setup.firstSetupLocked,
+      threadCompletedTurns: setup.completedTurns,
+      difficultyPreference: setup.difficultyPreference,
+      difficulty: setup.difficulty,
+      difficultyLabel: practiceDifficultyLabel(setup.difficulty),
+      learningMode: setup.learningMode,
+      temperatureScore:
+          assisted ? initialPracticeTemperatureScore(setup.difficulty) : null,
+      temperatureBand: null, // 尚無 server band，UI 走 score 鏡像
+      familiarityScore: assisted ? kInitialPracticeFamiliarityScore : null,
+      relationshipStageLabel:
+          assisted ? kInitialPracticeRelationshipStageLabel : null,
+      lastTemperatureDelta: null,
+      temperatureReason: null,
+    );
+  }
+
+  /// 帳號進度晚一步才知道時（翻牌當下讀不到，或舊版留下的草稿）：還沒開聊、也沒判定過的這一段，帳號確定還沒
+  /// 成功過就補成首局；伺服器後來把首局引導關掉，鎖著的就解開。其他判定過的、有訊息的都不動。
+  void settleOpening() {
+    if (!state.isBeforeFirstMessage) return;
+    final current = _setupOf(state);
+    final setup = decidePracticeOpening(
+      intent: PracticeOpenIntent.restore,
+      account: _guideAccount(),
+      current: current,
+      gameAllowed: state.canUseGameMode,
+      resolveDifficulty: _resolveDifficulty,
+    );
+    if (setup == null || identical(setup, current)) return;
+    state = _withSetup(state, setup);
+    final nextReset = state.drawNextResetAt;
+    if (nextReset != null) unawaited(_saveDraftFromState(nextReset));
   }
 
   /// 每日翻牌：呼叫 server 抽一位新對象並原子扣費。換一位（已 revealed 再抽）會帶上
@@ -2245,55 +2413,25 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       _rotateDrawRequestId(drawRequestId); // 成功 → rotate
       final girl = girlProfileById(result.profile.profileId) ??
           fallbackPracticeProfile().girl;
-      final sessionId = const Uuid().v4();
       _hintGeneration++; // 換一位成功：在途 hint 對舊對象已無意義
       _debriefGeneration++; // 換一位成功：舊場 debrief 不得落到新對象
       _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
-      // 難度沿用目前已解析值（換一位不重抽難度）；locked 首抽時為預設 normal。
-      final difficulty = prior.difficulty.isNotEmpty
-          ? prior.difficulty
-          : practiceDifficultyId(prior.difficultyPreference);
-      final learningMode = _modeAllowedForGirl(prior.learningMode, girl);
-
-      state = PracticeChatState(
-        sessionId: sessionId,
-        createdAt: DateTime.now(),
-        girl: girl,
-        personaId: girl.personaId,
-        personaLabel: practicePersonaLabel(girl.personaId),
-        difficulty: difficulty,
-        difficultyLabel: practiceDifficultyLabel(difficulty),
-        difficultyPreference: prior.difficultyPreference,
-        drawStatus: PracticeDrawStatus.revealed,
-        roundIndex: 1,
-        visiblePracticeThreadId: sessionId,
-        learningMode: learningMode,
-        temperatureScore: learningMode.usesAssistedLearning
-            ? initialPracticeTemperatureScore(difficulty)
-            : null,
-        familiarityScore: learningMode.usesAssistedLearning
-            ? kInitialPracticeFamiliarityScore
-            : null,
-        relationshipStageLabel: learningMode.usesAssistedLearning
-            ? kInitialPracticeRelationshipStageLabel
-            : null,
-        hintUsedCount: 0,
-        // 券抽不動每日翻牌額度：response 額度欄是佔位值（Edge 註記），
-        // 一律沿用 prior，避免污染每日翻牌 UI。
-        drawFreeAllowance:
-            srTicket ? prior.drawFreeAllowance : result.draw.freeAllowance,
-        drawFreeUsed: srTicket ? prior.drawFreeUsed : result.draw.freeUsed,
-        drawFreeRemaining:
-            srTicket ? prior.drawFreeRemaining : result.draw.freeRemaining,
-        drawExtraCost:
-            srTicket ? prior.drawExtraCost : result.draw.extraCostMessages,
-        // 舊伺服器沒帶剩幾次就沿用之前的值。
-        drawExtraRemaining: srTicket
-            ? prior.drawExtraRemaining
-            : result.draw.extraRemaining ?? prior.drawExtraRemaining,
-        drawNextResetAt:
-            srTicket ? prior.drawNextResetAt : result.draw.nextResetAt,
-      );
+      // 牌已經翻了，帳號進度讀不到也要揭曉：先照沒有首局引導的樣子開，知道了再補（[settleOpening]）。
+      final setup = _openingSetup(girl, prior, _guideAccount()) ??
+          _openingSetup(girl, prior, const PracticeGuideAccountUnsupported())!;
+      final drawn = _newConversation(girl: girl, setup: setup, quota: prior);
+      // 券抽不動每日翻牌額度：response 額度欄是佔位值（Edge 註記），
+      // 一律沿用 prior，避免污染每日翻牌 UI。舊伺服器沒帶剩幾次也沿用之前的值。
+      state = srTicket
+          ? drawn
+          : drawn.copyWith(
+              drawFreeAllowance: result.draw.freeAllowance,
+              drawFreeUsed: result.draw.freeUsed,
+              drawFreeRemaining: result.draw.freeRemaining,
+              drawExtraCost: result.draw.extraCostMessages,
+              drawExtraRemaining: result.draw.extraRemaining,
+              drawNextResetAt: result.draw.nextResetAt,
+            );
       // 一般翻牌的回應就是伺服器這一窗的額度：算確認了。券抽不帶額度、翻牌途中方案又換了
       // （回應可能照換方案前的方案算），都照舊沒確認，交給 finally 補抓。
       if (!srTicket && tierGeneration == _drawQuotaTierGeneration) {
@@ -2437,8 +2575,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       drawStatus: PracticeDrawStatus.revealed,
       messages: state.messages,
       aiReplyCount: 0,
+      firstSetupLocked: state.firstSetupLocked,
       roundIndex: state.roundIndex + 1,
       visiblePracticeThreadId: state.visiblePracticeThreadId,
+      threadCompletedTurns: state.threadCompletedTurns,
       learningMode: state.learningMode,
       temperatureScore: state.isAssistedLearningMode
           ? (state.temperatureScore ??
@@ -2475,9 +2615,20 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 由目前 state 組出 PracticeProfile（調難度的衍生用）。
   Future<void> setPracticeLearningMode(PracticeLearningMode mode) async {
-    if (!state.canChangeLearningMode || state.learningMode == mode) return;
-    if (mode == PracticeLearningMode.game && !state.canUseGameMode) return;
-    await _clearAppliedHintTurnsForSession(state.sessionId);
+    final sessionId = state.sessionId;
+    bool canSwitch() =>
+        state.canChangeLearningMode &&
+        state.learningMode != mode &&
+        (mode != PracticeLearningMode.game || state.canUseGameMode);
+    if (!canSwitch()) return;
+    await _clearAppliedHintTurnsForSession(sessionId);
+    // 等待期間換了帳號、換了場、送出第一則或鎖成首局：不改。
+    if (!mounted ||
+        !_isCurrent() ||
+        state.sessionId != sessionId ||
+        !canSwitch()) {
+      return;
+    }
     final assisted = mode.usesAssistedLearning;
     state = state.copyWith(
       learningMode: mode,
@@ -2499,6 +2650,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       hintLimitReached: false,
       errorMessage: null,
     );
+    _tellGuide((guide) => guide.setupChosen(mode: mode));
     final nextReset = state.drawNextResetAt;
     if (nextReset != null) {
       await _saveDraftFromState(nextReset);
@@ -2695,6 +2847,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           return;
         }
       }
+      _tellGuide((guide) => guide.chatSent());
       final reply = await _api
           .sendMessage(
             sessionId: priorState.sessionId,
@@ -2731,11 +2884,17 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       final temperature = reply.temperature;
       final returnedFamiliarityScore =
           temperature?.familiarityScore ?? familiarityScore;
+      final completedTurns = practiceTurnsAfterReply(
+        completedTurns: priorState.threadCompletedTurns,
+        previousAiCount: priorState.aiReplyCount,
+        aiCount: reply.aiTurnCount,
+      );
       state = state.copyWith(
         messages: withAi,
         isSending: false,
         isPersistingTurn: true,
         aiReplyCount: reply.aiTurnCount,
+        threadCompletedTurns: completedTurns,
         sessionComplete: reply.sessionComplete,
         // Phase 4.5c 刀 3：每一輪照 server 覆寫（null＝她被接回來了，提示消失）。
         partnerStatus: reply.partnerStatus,
@@ -2803,6 +2962,22 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       _hintRequiresConversationAdvance = false;
       if (hintPrefetchFlight != null) {
         _launchHintPrefetchAfterPersist(hintPrefetchFlight);
+      }
+      if (ownsDurableTurn) {
+        // 這一回合存好了、還是畫面上這一段：只在這裡通知一次。還原舊場只還原數字，不會走到這裡。
+        final turn = PracticeTurnConfirmed(
+          sessionId: priorState.sessionId,
+          threadId: practiceThreadIdFor(
+            sessionId: priorState.sessionId,
+            visiblePracticeThreadId: priorState.visiblePracticeThreadId,
+          ),
+          learningMode: learningMode,
+          previousAiCount: priorState.aiReplyCount,
+          aiCount: reply.aiTurnCount,
+          completedTurnsBefore: priorState.threadCompletedTurns,
+          completedTurns: completedTurns,
+        );
+        _tellGuide((guide) => guide.confirmTurn(turn));
       }
       // 第一則成功 → 草稿交棒給正式 session（之後靠 recentSessions 還原）。
       try {
@@ -3077,6 +3252,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
           'practice_hint_quality_schema_mismatch',
         );
       }
+      // 玩家要的提示成功拿到了：這個帳號算用過 Hint（預取走 [_runHintPrefetchAfterPersist]，不算）。
+      _tellGuide((guide) => guide.hintDelivered());
       // 扣額重播要的資料，跟畫面能不能顯示分開（#173 主審第 2 輪第 1 項）：存成可還原的提示，
       // 只限畫面上出現過的那一份。
       final stale = _dropStaleHint(generation);
@@ -3449,13 +3626,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   }
 
   /// 開場前調整難度偏好：只換難度、保留目前這位對象（兩個控制各自獨立）。
-  /// 送出第一則後鎖定（messages 非空即 no-op）；尚未翻牌（girl null）亦 no-op。
+  /// 送出第一則後鎖定（messages 非空即 no-op）；尚未翻牌（girl null）、首局鎖住時亦 no-op。
   /// 若目前是「翻好但未送出」的 draft 狀態，同步把難度寫回 draft。
   void setDifficultyPreference(PracticeDifficultyPreference preference) {
-    if (!state.isRevealed || state.messages.isNotEmpty || state.girl == null) {
-      return;
-    }
-    final resolved = _stateProfile().withDifficulty(preference);
+    if (!state.canEditSetup) return;
+    final switched = preference != state.difficultyPreference;
+    final resolved =
+        _stateProfile().withDifficulty(preference, random: _random);
     // 換難度＝換開場條件：assisted（beginner／game）整組重設初始狀態，
     // 比照 setPracticeLearningMode 的形狀，避免 draft 還原殘留舊難度的
     // 分數欄位讓第一輪 seed 被污染；standard 維持全 null。
@@ -3474,6 +3651,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       lastTemperatureDelta: null,
       temperatureReason: null,
     );
+    if (switched) {
+      _tellGuide((guide) => guide.setupChosen(difficulty: preference));
+    }
     final nextReset = state.drawNextResetAt;
     if (nextReset != null) {
       _saveDraftFromState(nextReset); // 草稿難度＋開場分數同步（pre-message）
@@ -3615,6 +3795,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       familiarityScore: s.isAssistedLearningMode ? s.familiarityScore : null,
       relationshipStageLabel:
           s.isAssistedLearningMode ? s.relationshipStageLabel : null,
+      firstSetupLocked: s.firstSetupLocked,
       nextResetAt: nextReset,
       createdAt: s.createdAt,
     ));
@@ -3659,6 +3840,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // _persist 以 state 重建整列，state 不帶 closed；不保留既有值的話，
       // close 後才完成的 in-flight 訊息會把這局又翻回 open（R1 主審殘餘風險）。
       closed: _repo.getById(s.sessionId)?.closed ?? false,
+      firstSetupLocked: s.firstSetupLocked,
+      threadCompletedTurns: s.threadCompletedTurns,
+      difficultyPreferenceName: s.difficultyPreference.name,
     ));
   }
 
@@ -4362,6 +4546,15 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     currentOwner: () => SupabaseService.currentUser?.id,
     // 私訊引用開著沒有：動態與串詳情的讀取記下的那一份（#173 主審第 1 輪 P2）。
     circleDmQuote: () => ref.read(practiceCircleActivityUnreadProvider).dmQuote,
+    // 首局引導只讀、不 watch：進度更新不能重建進行中的對話。
+    guide: () => ref.read(practiceGuideProvider.notifier),
+    isCurrent: stillOwner,
+  );
+  // 帳號進度到了：手上那段如果還沒開聊、也沒判定過，這時候才定得下來。
+  ref.listen<PracticeGuideAccount>(
+    practiceGuideProvider.select((guide) => guide.account),
+    (_, __) => controller.settleOpening(),
+    fireImmediately: true,
   );
   // 收到「私訊引用關了」（動態翻頁或重整、串詳情）：還開著的這一場立刻拿掉引用（#173 主審第 1 輪 P2）。
   ref.listen<bool>(

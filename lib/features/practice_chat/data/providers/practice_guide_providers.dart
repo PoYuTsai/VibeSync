@@ -99,7 +99,11 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   /// 伺服器上一次回答的時間；null＝這次開 App 還沒問到過。
   DateTime? _answeredAt;
-  Future<void>? _syncing;
+  Future<bool>? _syncing;
+
+  /// 這次開 App 送出過聊天，和最近一則送出當下帳號解鎖了沒（那時還不知道就是 null）。
+  bool _chatSent = false;
+  bool? _unlockedAtSend;
 
   /// 通知過的回合（場次＋第幾則回覆）：同一則只算一次。
   final Set<String> _confirmedTurns = {};
@@ -109,9 +113,11 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   // ── 開局要的帳號狀態 ──────────────────────────────────────────────
 
+  PracticeGuideAccount get account => state.account;
+
   /// 不用等就能開新的一段時的帳號狀態；要先等 [prepareNewConversation] 就是 null。
   PracticeGuideAccount? get accountIfFresh {
-    final account = state.account;
+    final account = this.account;
     switch (account) {
       case PracticeGuideAccountUnknown():
         return null;
@@ -119,12 +125,12 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
         return account;
       case PracticeGuideAccountReady(:final progress):
         final answeredAt = _answeredAt;
-        final freshFor = progress.hasSuccessfulChat
-            ? kPracticeGuideFreshFor
-            : kPracticeGuideFreshForLocked;
-        return answeredAt != null && _now().difference(answeredAt) < freshFor
-            ? account
-            : null;
+        final unlocked = progress.hasSuccessfulChat;
+        // 還沒解鎖又送出過聊天：伺服器可能已經成功、只是這台沒收到回覆，一定重新問。
+        if (answeredAt == null || (!unlocked && _chatSent)) return null;
+        final freshFor =
+            unlocked ? kPracticeGuideFreshFor : kPracticeGuideFreshForLocked;
+        return _now().difference(answeredAt) < freshFor ? account : null;
     }
   }
 
@@ -140,19 +146,19 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     if (record == null) return unknown;
     final hasFallback =
         record.unsupported || (record.progress?.hasSuccessfulChat ?? false);
-    await (hasFallback
-        ? sync().timeout(kPracticeGuideRefreshWait, onTimeout: () {})
+    final answered = await (hasFallback
+        ? sync().timeout(kPracticeGuideRefreshWait, onTimeout: () => false)
         : sync());
-    if (!_live) return unknown;
-    if (record.unsupported && accountIfFresh == null) {
+    if (!_live || (!answered && !hasFallback)) return unknown;
+    if (!answered && record.unsupported) {
       _unsupported = true;
       _publish();
     }
-    return hasFallback ? state.account : accountIfFresh ?? unknown;
+    return account;
   }
 
-  /// 跟伺服器拿最新進度；已經有一次在路上就等那一次。不丟例外。
-  Future<void> sync() =>
+  /// 跟伺服器拿最新進度，回有沒有問到；已經有一次在路上就等那一次。不丟例外。
+  Future<bool> sync() =>
       _syncing ??= _sync().whenComplete(() => _syncing = null);
 
   /// 回到前景時更新一次。這次開 App 問到過伺服器沒有這個功能就不再問，下次開 App 再問。
@@ -161,18 +167,19 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     unawaited(sync());
   }
 
-  Future<void> _sync() async {
+  Future<bool> _sync() async {
     final repository = _repository;
-    if (repository == null || !_live) return;
+    if (repository == null || !_live) return false;
     try {
       final reply = await repository.sync();
-      if (!_live) return;
+      if (!_live) return false;
       _accept(reply);
     } catch (error) {
       debugPrint('Practice guide sync failed: ${error.runtimeType}');
-      return;
+      return false;
     }
     unawaited(_flush());
+    return true;
   }
 
   /// 收下伺服器的回答。版本比手上舊的不收：晚到的回應不能蓋掉新的。
@@ -233,6 +240,12 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     unawaited(_flush());
   }
 
+  /// 一則聊天正要送出。
+  void chatSent() {
+    _chatSent = true;
+    _unlockedAtSend = _record?.progress?.hasSuccessfulChat;
+  }
+
   /// 收到一則確認的 AI 回覆：先用這則之前的進度決定要不要講解，再記下帳號已經成功聊過。
   void confirmTurn(PracticeTurnConfirmed turn) {
     final record = _record;
@@ -241,8 +254,11 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
         !_confirmedTurns.add('${turn.sessionId}#${turn.aiCount}')) {
       return;
     }
-    // 這次還沒問到伺服器也先用上次記著的判斷：真的要顯示時，伺服器會再核對一次。
-    final before = _unsupported ? null : record.progress;
+    // 這次還沒問到伺服器也先用上次記著的判斷：真的要顯示時，伺服器會再核對一次。是不是第一次成功看送出
+    // 當下的：回覆還在路上時，同步可能已經先知道成功了。
+    final before = _unsupported
+        ? null
+        : record.progress?.copyWith(hasSuccessfulChat: _unlockedAtSend);
     final cue = before == null ? null : practiceCueAfterTurn(turn, before);
     if (!record.hasSuccessfulChat) {
       _save(record.copyWith(hasSuccessfulChat: true));
