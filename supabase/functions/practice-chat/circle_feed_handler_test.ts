@@ -5176,37 +5176,51 @@ Deno.test("回報與靜音的旗標開著、什麼都沒靜音：動態、串與
   }
 });
 
-Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與靜音；其他值 features 沒有 reports、不讀靜音名單，回報的請求跟還沒有這個 mode 時逐位元組一樣', async () => {
+Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 不是 "true"、也不是測試帳號的 "test" 時，features 沒有 reports、不讀靜音名單，回報的請求跟還沒有這個 mode 時逐位元組一樣；"true" 開回報與靜音', async () => {
   const reportRequest = { mode: "practice_circle_report", ...reportBody() };
   const listRequest = { mode: "practice_circle_report", action: "list_mutes" };
   // 基準：不存在的 mode 走的路，就是合併回報之前 main 對 practice_circle_report 走的路
   // （validateRequest → 400 invalid_mode）。
   const unknownBody = { ...reportRequest, mode: "practice_circle_no_such_mode" };
-  for (const flag of [undefined, "", "1", "TRUE", " true", "false"]) {
+  const cases: Array<
+    [string | undefined, { id: string; email: string }]
+  > = [
+    ...[undefined, "", "1", "TRUE", " true", "false", "TEST", " test"]
+      .map((flag): [string | undefined, { id: string; email: string }] => [
+        flag,
+        NORMAL_ACCOUNT,
+      ]),
+    // "test" 只開測試帳號（#260）。
+    ["test", NORMAL_ACCOUNT],
+    [" test", TEST_ACCOUNT],
+    ["TEST", TEST_ACCOUNT],
+  ];
+  for (const [flag, user] of cases) {
+    const label = `${String(flag)}／${user.email}`;
     const env = {
       MOMENT_CIRCLE_ENABLED: "true",
       MOMENT_CIRCLE_REPORTS_ENABLED: flag,
     };
-    const feed = await run({ env, drawEvents: [] }, {
+    const feed = await run({ env, drawEvents: [], user }, {
       mode: "practice_circle_feed",
     });
     assertEquals(
       [feed.response.status, feed.json.features],
       [200, { circle: true, replies: false, dmQuote: false }],
-      `${String(flag)}：關著時跟之前逐位元組一樣`,
+      `${label}：關著時跟之前逐位元組一樣`,
     );
     assert(
       !feed.state.rpcCalls.some((c) => REPORT_M2_CALLS.includes(c.fn)),
-      `${String(flag)}：不讀靜音名單`,
+      `${label}：不讀靜音名單`,
     );
-    const reported = makeFake({ env, drawEvents: [] });
+    const reported = makeFake({ env, drawEvents: [], user });
     const reportedResponse = await reported.handler(makeRequest(reportRequest));
-    const base = makeFake({ env, drawEvents: [] });
+    const base = makeFake({ env, drawEvents: [], user });
     const baseResponse = await base.handler(makeRequest(unknownBody));
     assertEquals(
       [reportedResponse.status, await reportedResponse.text()],
       [400, '{"error":"invalid_mode"}'],
-      String(flag),
+      label,
     );
     assertEquals([baseResponse.status, await baseResponse.text()], [
       400,
@@ -5215,28 +5229,28 @@ Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與
     assertEquals(
       handlerTrace(reported.state),
       handlerTrace(base.state),
-      `${String(flag)}：資料庫、RPC 與模型的呼叫也跟基準一樣`,
+      `${label}：資料庫、RPC 與模型的呼叫也跟基準一樣`,
     );
     assert(
       !reported.state.rpcCalls.some((c) => M2_CALLS.includes(c.fn)),
-      String(flag),
+      label,
     );
     // 讀已靜音清單（PR-7f）走同一個 mode：關著時一樣跟基準逐位元組相同。
-    const listed = makeFake({ env, drawEvents: [] });
+    const listed = makeFake({ env, drawEvents: [], user });
     const listedResponse = await listed.handler(makeRequest(listRequest));
-    const listBase = makeFake({ env, drawEvents: [] });
+    const listBase = makeFake({ env, drawEvents: [], user });
     await listBase.handler(
       makeRequest({ ...listRequest, mode: "practice_circle_no_such_mode" }),
     );
     assertEquals(
       [listedResponse.status, await listedResponse.text()],
       [400, '{"error":"invalid_mode"}'],
-      `${String(flag)}：清單`,
+      `${label}：清單`,
     );
     assertEquals(
       handlerTrace(listed.state),
       handlerTrace(listBase.state),
-      `${String(flag)}：清單的資料庫、RPC 與模型的呼叫也跟基準一樣`,
+      `${label}：清單的資料庫、RPC 與模型的呼叫也跟基準一樣`,
     );
   }
   // 兩個旗標都開：真的進到 report()（先算限流、再寫），不是 400 invalid_mode。
@@ -5355,6 +5369,127 @@ Deno.test('handler：MOMENT_CIRCLE_REPORTS_ENABLED 只有 "true" 才開回報與
   assertEquals([unreadable.response.status, unreadable.json], [500, {
     error: "practice_circle_failed",
   }]);
+});
+
+Deno.test('handler（#260）：MOMENT_CIRCLE_REPORTS_ENABLED 是 "test" 時，測試帳號跟 "true" 一模一樣（真的讀名單、收回報與靜音），其他帳號跟沒設一模一樣', async () => {
+  const userState = {
+    data: [{
+      activity_seen_at: null,
+      intro_seen_at: null,
+      muted_authors: ["pb_002"],
+      muted_topics: ["D12"],
+      unread_activity: 0,
+      replies_today: 0,
+    }],
+  };
+  const ask = async (
+    flag: string | undefined,
+    user: { id: string; email: string },
+    body: Row,
+  ) => {
+    const fake = makeFake({
+      env: {
+        MOMENT_CIRCLE_ENABLED: "true",
+        MOMENT_CIRCLE_REPLIES_ENABLED: "true",
+        MOMENT_CIRCLE_FAST_READ_ENABLED: "true",
+        MOMENT_CIRCLE_REPORTS_ENABLED: flag,
+      },
+      drawEvents: [],
+      user,
+      rpc: {
+        get_practice_circle_user_state: [userState, userState],
+        set_practice_circle_mute: [{
+          data: [{ muted: true, changed: true, outcome: null }],
+        }],
+      },
+    });
+    const { result: response, lines } = await withLogs(async () => {
+      const answer = await fake.handler(makeRequest(body));
+      await drainWithin(fake.state.backgroundTasks, 5000, "背景工作");
+      return answer;
+    });
+    const text = await response.text();
+    return {
+      json: JSON.parse(text),
+      // 逐項比的部分：回應、資料庫與 RPC 與模型的呼叫、log 的事件。
+      seen: [
+        response.status,
+        text,
+        handlerTrace(fake.state),
+        logEvents(lines),
+      ],
+    };
+  };
+  const feeds: Row[] = [
+    { mode: "practice_circle_feed" },
+    { mode: "practice_circle_feed", readVersion: 2 },
+    { mode: "practice_circle_feed_read", readVersion: 2 },
+  ];
+  const profile = { mode: "practice_circle_profile", authorId: "pb_002" };
+  const report = { mode: "practice_circle_report", ...reportBody() };
+  const mute = {
+    mode: "practice_circle_report",
+    action: "mute",
+    topic: "D12",
+    muted: true,
+  };
+  const listMutes = { mode: "practice_circle_report", action: "list_mutes" };
+  for (
+    const body of [
+      ...feeds,
+      profile,
+      report,
+      mute,
+      listMutes,
+      { mode: "practice_circle_thread", postKey: POST_KEY },
+      { mode: "practice_circle_activity" },
+      { mode: "practice_circle_reply", ...replyBody() },
+    ]
+  ) {
+    const label = JSON.stringify(body);
+    const tested = await ask("test", TEST_ACCOUNT, body);
+    assertEquals(
+      tested.seen,
+      (await ask("true", TEST_ACCOUNT, body)).seen,
+      `${label}：測試帳號跟 "true" 一樣`,
+    );
+    assertEquals(
+      (await ask("test", NORMAL_ACCOUNT, body)).seen,
+      (await ask(undefined, NORMAL_ACCOUNT, body)).seen,
+      `${label}：其他帳號跟沒設一樣`,
+    );
+  }
+  // 上面兩邊一樣，不是因為兩邊都關著：測試帳號真的開了，其他帳號真的沒開。
+  for (const body of feeds) {
+    const label = JSON.stringify(body);
+    const tested = await ask("test", TEST_ACCOUNT, body);
+    assertEquals(tested.json.features.reports, true, label);
+    const normal = await ask("test", NORMAL_ACCOUNT, body);
+    assert(!("reports" in normal.json.features), label);
+  }
+  assertEquals(
+    (await ask("test", TEST_ACCOUNT, profile)).json.profile.muted,
+    true,
+  );
+  assert(
+    !("muted" in (await ask("test", NORMAL_ACCOUNT, profile)).json.profile),
+  );
+  assertEquals((await ask("test", TEST_ACCOUNT, mute)).json, {
+    muted: true,
+    changed: true,
+    capped: false,
+  });
+  assertEquals((await ask("test", TEST_ACCOUNT, listMutes)).json, {
+    authors: [circleAuthorView("passerby", "pb_002")],
+    topics: [{ topic: "D12", label: "美食" }],
+  });
+  for (const body of [report, mute, listMutes]) {
+    assertEquals(
+      (await ask("test", NORMAL_ACCOUNT, body)).json,
+      { error: "invalid_mode" },
+      JSON.stringify(body),
+    );
+  }
 });
 
 Deno.test("靜音（動態）：拿掉被靜音帳號與話題的貼文，熱門話題也不列；預覽拿掉被靜音帳號的留言，連同接在底下的回覆", async () => {

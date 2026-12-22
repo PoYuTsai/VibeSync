@@ -331,17 +331,25 @@ function circleRepliesFlagOn(
   return (getEnv("MOMENT_CIRCLE_REPLIES_ENABLED") ?? "") === "true";
 }
 
-/** 生活圈的回報與靜音（PR-7d）：要嚴格是 "true"；關著時不收回報、不讀靜音名單（完全不碰 M2）。 */
+/**
+ * 生活圈的回報與靜音（PR-7d）："true" 開給所有人，"test" 只開給測試帳號（#260）。對這個帳號關著時
+ * 不收回報、不讀靜音名單（完全不碰 M2）。
+ */
 function circleReportsFlagOn(
   getEnv: (name: string) => string | undefined,
+  accountIsTest: boolean,
 ): boolean {
-  return (getEnv("MOMENT_CIRCLE_REPORTS_ENABLED") ?? "") === "true";
+  return circleTieredFlagOn(
+    getEnv("MOMENT_CIRCLE_REPORTS_ENABLED"),
+    accountIsTest,
+  );
 }
 
 /**
- * 生活圈新版讀取的開關（「她們的動態」載入優化 PR-3）：`MOMENT_CIRCLE_FAST_READ_ENABLED`，以及新版回應
- * 的 `features.feedCache`、`features.feedPrefetch`（`MOMENT_CIRCLE_FEED_CACHE`、`MOMENT_CIRCLE_FEED_PREFETCH`）
- * 與平行讀取（`MOMENT_CIRCLE_PARALLEL_READ_ENABLED`，載入優化 PR-9）。
+ * 可以只開給測試帳號的開關：新版讀取（「她們的動態」載入優化 PR-3，`MOMENT_CIRCLE_FAST_READ_ENABLED`）、
+ * 新版回應的 `features.feedCache`、`features.feedPrefetch`（`MOMENT_CIRCLE_FEED_CACHE`、
+ * `MOMENT_CIRCLE_FEED_PREFETCH`）、平行讀取（`MOMENT_CIRCLE_PARALLEL_READ_ENABLED`，載入優化 PR-9），以及
+ * 回報與靜音（`circleReportsFlagOn`）。
  * 要嚴格是 "true"（所有人）或 "test"（只有測試帳號）；其他值都是關（同 reply-style 的寫法）。
  */
 function circleTieredFlagOn(
@@ -2736,7 +2744,10 @@ export function createPracticeChatHandler(
       (rawBody.mode !== "practice_circle_reply" ||
         circleRepliesFlagOn(deps.getEnv)) &&
       (rawBody.mode !== "practice_circle_report" ||
-        circleReportsFlagOn(deps.getEnv)) &&
+        circleReportsFlagOn(
+          deps.getEnv,
+          TEST_EMAILS.includes(user.email || ""),
+        )) &&
       (rawBody.mode !== "practice_circle_activity" ||
         circleRepliesFlagOn(deps.getEnv)) &&
       // 兩個純讀取的 mode（載入優化 PR-3）只在新版讀取的開關對這個帳號開著時進來；關著時照舊走後面
@@ -2790,8 +2801,8 @@ export function createPracticeChatHandler(
           // 留言（PR-7b）：同上；關著時不收留言、單串不讀分支。活動頁與動態、個人頁的分支筆數、
           // 加權、未讀數與額度（PR-7e）也看這個。
           repliesEnabled: circleRepliesFlagOn(deps.getEnv),
-          // 回報與靜音（PR-7d）：同上；關著時不收回報、不讀靜音名單。
-          reportsEnabled: circleReportsFlagOn(deps.getEnv),
+          // 回報與靜音（PR-7d）："true" 是所有人、"test" 是測試帳號（#260）；關著時不收回報、不讀靜音名單。
+          reportsEnabled: circleReportsFlagOn(deps.getEnv, circleAccountIsTest),
           // 私訊引用（PR-9a）：只決定 `features.dmQuote`；引用本身在聊天路徑查。
           dmQuoteEnabled: circleDmQuoteFlagOn(deps.getEnv),
           // AI 回覆的生成（PR-7c）：自己的開關；花費跟全域生成共用 D27 的每日預算。沒設預算就不
