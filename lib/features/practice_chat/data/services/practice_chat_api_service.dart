@@ -595,7 +595,8 @@ typedef PracticeDrawQuotaStatus = ({
 const Duration kPracticeDebriefRequestTimeout = Duration(seconds: 90);
 
 class PracticeChatApiService {
-  /// [backupInvoker]＝首頁備援讀取的送法（不指定區域）；沒給時，有給 [invoker] 就用同一個。
+  /// [backupInvoker]＝不指定區域的送法（首頁的備援讀取、正式開啟還卡在路上時的翻頁）；沒給時，有給 [invoker] 就用
+  /// 同一個。
   PracticeChatApiService({
     PracticeChatInvoker? invoker,
     PracticeChatInvoker? backupInvoker,
@@ -1277,15 +1278,18 @@ class PracticeChatApiService {
   ///
   /// server 已經明確回答的失敗丟 [PracticeCircleFeedRejectedException]；連不上、5xx、不是 practice-chat 自己回的
   /// 錯誤，再讀一次可能就好了，丟原本的例外。
+  ///
+  /// [pinRegion] 是 false：這一次不指定區域（同備援讀取），給正式開啟還卡在路上時的翻頁用。
   Future<CircleFeedPage?> fetchPracticeCircleFeed({
     required CircleFeedTab tab,
     String? cursor,
     String? topic,
+    bool pinRegion = true,
   }) async {
     // 送出之前拿一個按讚的時鐘值：之後結束的一輪按讚，這份資料不一定含；兩份讀取也照送出的
     // 先後分新舊（[CircleLikesClock]）。
     final likesReadAt = CircleLikesClock.tick();
-    final response = await _invoke(
+    final response = await (pinRegion ? _invoke : _invokeBackup)(
       _functionName,
       body: {
         'mode': 'practice_circle_feed',

@@ -461,6 +461,9 @@ class PracticeCircleFeedNotifier
   /// 第 1 項）。不然兩次都送出去，先成功的那次被丟掉，後一次失敗又退回舊快照。
   Future<void>? _snapshotRefresh;
 
+  /// 這個清單的正式開啟送出去、還沒回來的有幾次。備援先讀到第一頁時還不是 0，這時往下翻不指定區域（[loadMore]）。
+  int _opensInFlight = 0;
+
   @override
   FutureOr<CircleFeedState> build(CircleFeedQuery arg) {
     _generation++;
@@ -825,6 +828,9 @@ class PracticeCircleFeedNotifier
   /// 錯誤狀態留著的上一份、不是現在登入的帳號的，都不翻（#242 主審第 1 輪 P1-1）：換帳號之後新帳號的第一頁失敗時，
   /// Riverpod 的錯誤狀態留著上一個帳號的那一份，拿它的游標就會用新帳號替上一個帳號翻頁。畫面在錯誤狀態只放錯誤畫面
   /// 與重試，本來就沒有翻頁的按鈕。
+  ///
+  /// 第一頁是備援先讀到的、正式開啟還卡在路上時，這一頁跟備援一樣不指定區域：送出 8 秒路由才會退回，照平常送就會
+  /// 跟著卡在同一區，等滿 16 秒才出現重試（#262 主審第 1 輪 P2）。
   Future<void> loadMore({bool manual = false}) async {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
     final shown = state;
@@ -857,6 +863,7 @@ class PracticeCircleFeedNotifier
             tab: arg.tab,
             cursor: cursor,
             topic: arg.topic,
+            pinRegion: _opensInFlight == 0,
           )
           .timeout(kPracticeCircleFeedRequestTimeout);
       if (page != null) {
@@ -960,10 +967,20 @@ class PracticeCircleFeedNotifier
     final snapshot = _homeSnapshotTicket(practiceOwnerId(owner));
     final remembered = _memoryTicket(practiceOwnerId(owner));
     final first = await circleReadWithBackup<_FirstPageRead>(
-      open: () async => (
-        page: await api.fetchPracticeCircleFeed(tab: arg.tab, topic: arg.topic),
-        ticket: activityTicket,
-      ),
+      open: () async {
+        _opensInFlight++;
+        try {
+          return (
+            page: await api.fetchPracticeCircleFeed(
+              tab: arg.tab,
+              topic: arg.topic,
+            ),
+            ticket: activityTicket,
+          );
+        } finally {
+          _opensInFlight--;
+        }
+      },
       backup: () async {
         final ticket = activity.beginRead();
         final result = await api.readPracticeCircleFeed(
@@ -1005,7 +1022,8 @@ class PracticeCircleFeedNotifier
       );
       return CircleFeedState.unavailable(owner: owner);
     }
-    memo.markAvailable();
+    // 晚回來的（離開再進來、又重整了一次）不改紀錄：比它新的那一次可能剛記下不可用（#262 主審第 1 輪）。
+    if (generation == _generation) memo.markAvailable();
     snapshot?.settle(page, current: generation == _generation);
     remembered?.settle(page, current: generation == _generation);
     return _firstPageState(

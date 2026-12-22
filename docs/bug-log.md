@@ -18,9 +18,12 @@
 
 **Fix**: 正式開啟送出 4 秒還沒回，或更早就失敗，App 另外純讀一次、不指定區域，先讀到的先畫（`circleReadWithBackup`；規格 v2 第 4.3 節 S3「備援讀取」）。兩次合起來最多還是等 16 秒。純讀取不排生成、不叫 AI，一次打開照樣只有一次正式開啟。沒有權限這類明確的拒絕、換了帳號、離開畫面，都不送。
 
+**後續（#262 主審第 1 輪 P2，上線前就修了）**: 備援第 6 秒先讀到、第一頁又太短時，畫面馬上自動往下翻；路由要到第 8 秒才退回，那一頁送到雪梨、跟著卡住，等滿 16 秒才出現重試，比只等正式開啟還晚看到貼文。改成正式開啟還卡在路上時，往下翻也不指定區域。
+
 **Prevention**:
 
 - 把請求指定在某一區時，要一起想好「這一次」失敗怎麼辦，不只是下一次。
+- 讓畫面更早有內容，後面的動作也會更早發生（自動翻頁）：要看它們送出的那一刻，安全網生效了沒有。
 - 這次沒解決的：伺服器的前景讀取沒有整體期限（#227 記過 `totalMs` 34 秒）；首頁快取的開關還沒開（#260），平常打開照樣要等網路。
 
 **相關檔案**: `lib/features/practice_chat/data/services/practice_circle_backup_read.dart`、`practice_chat_api_service.dart`、`practice_chat_region_route.dart`、`lib/features/practice_chat/data/providers/practice_circle_providers.dart`
