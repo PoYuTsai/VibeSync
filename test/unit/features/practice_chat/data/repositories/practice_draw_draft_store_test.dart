@@ -62,6 +62,22 @@ void main() {
       expect(PracticeDrawDraft.fromJson(legacy).extraRemaining, isNull);
     });
 
+    test('首局鎖跟著草稿存；舊草稿沒有這欄是 null（沒判定過），不當成沒鎖', () {
+      final legacy = sampleDraft().toJson();
+      expect(legacy.containsKey('firstSetupLocked'), isFalse);
+      expect(PracticeDrawDraft.fromJson(legacy).firstSetupLocked, isNull);
+      for (final locked in [true, false]) {
+        final draft =
+            PracticeDrawDraft.fromJson({...legacy, 'firstSetupLocked': locked});
+        expect(draft.firstSetupLocked, locked);
+        expect(
+          PracticeDrawDraft.fromJson(draft.copyWith().toJson())
+              .firstSetupLocked,
+          locked,
+        );
+      }
+    });
+
     test('舊 draft 缺 learning 欄位 → fallback standard', () {
       final json = sampleDraft().toJson()
         ..remove('learningMode')

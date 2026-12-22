@@ -274,7 +274,23 @@ void main() {
     expect(repo.getById('close-me')!.closed, true);
   });
 
-  test('舊版 build 寫的 bytes（無 field 30）→ 新 adapter 讀回 closed=false', () async {
+  test('首局鎖、累積回合、難度偏好存進去讀得回來，之後改別的欄位也不掉', () async {
+    await repo.save(session('guided', 10).copyWith(
+      firstSetupLocked: true,
+      threadCompletedTurns: 4,
+      difficultyPreferenceName: 'random',
+    ));
+    await repo.save(repo.getById('guided')!.copyWith(closed: true));
+
+    final loaded = repo.getById('guided')!;
+    expect(loaded.firstSetupLocked, isTrue);
+    expect(loaded.threadCompletedTurns, 4);
+    expect(loaded.difficultyPreferenceName, 'random');
+  });
+
+  test(
+      '舊版 build 寫的 bytes（無 field 30 之後）→ 新 adapter 讀回 closed=false、首局引導欄位 null',
+      () async {
     // 用 commit a251116c^ 的 writer 原碼寫出真正的 legacy bytes，
     // 再換回現行 adapter 從磁碟重讀，證明相容不是靠推論。
     final ts = DateTime.now().microsecondsSinceEpoch;
@@ -294,6 +310,9 @@ void main() {
     final loaded = legacyBox.get('legacy-open');
     expect(loaded!.closed, false);
     expect(loaded.isOpen, true);
+    expect(loaded.firstSetupLocked, isNull);
+    expect(loaded.threadCompletedTurns, isNull);
+    expect(loaded.difficultyPreferenceName, isNull);
   });
 
   test('isOpen：無拆解卡且未 closed 才算進行中', () {
