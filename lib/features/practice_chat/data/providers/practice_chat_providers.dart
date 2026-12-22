@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show AuthState;
 import 'package:uuid/uuid.dart';
 
 import '../../../../core/services/funnel_tracker.dart';
@@ -3975,11 +3976,28 @@ Future<void> practiceAwaitPendingBuild<T>(Future<T> future) async {
 
 /// 圖鑑歸屬帳號：登入者換人／登出時整份重抓（比照 conversation／chat_quiz）。
 /// 空白的 id 在這裡就當成 null（[practiceOwnerId]）。
-final practiceCollectionOwnerProvider = StreamProvider<String?>((ref) async* {
-  yield practiceOwnerId(SupabaseService.currentUser?.id);
-  yield* SupabaseService.authStateChanges
-      .map((authState) => practiceOwnerId(authState.session?.user.id));
-});
+final practiceCollectionOwnerProvider = StreamProvider<String?>(
+  (ref) => practiceOwnerChanges(
+    currentUserId: () => SupabaseService.currentUser?.id,
+    authStateChanges: () => SupabaseService.authStateChanges,
+  ),
+);
+
+/// [practiceCollectionOwnerProvider] 的內容：先給現在登入的帳號，之後跟著登入狀態的事件走。
+///
+/// 登入狀態的串流出錯：記下來就好，帳號維持原樣（同練習室資料關卡 `PracticeDataGate.start`）。權杖更新連不上時，
+/// gotrue 送進串流的是錯誤，人還登入著；真的登出、登入被撤銷，另外會有 signedOut 事件。錯誤往下傳的話，練習室每一頁
+/// 都會跟著變成讀取失敗：動態載好的內容被換成「連不上」，按重試也不會送出請求，要等權杖更新成功才恢復。
+@visibleForTesting
+Stream<String?> practiceOwnerChanges({
+  required String? Function() currentUserId,
+  required Stream<AuthState> Function() authStateChanges,
+}) async* {
+  yield practiceOwnerId(currentUserId());
+  yield* authStateChanges().handleError((Object error) {
+    debugPrint('Practice owner: auth error: $error');
+  }).map((authState) => practiceOwnerId(authState.session?.user.id));
+}
 
 /// 現在登入的帳號（[practiceCollectionOwnerProvider] 的值，[practiceOwnerId] 正規化過）；還沒有值、讀不到都
 /// 當作沒有人登入。

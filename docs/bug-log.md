@@ -25,6 +25,21 @@
 
 **相關檔案**: `lib/features/practice_chat/data/services/practice_circle_backup_read.dart`、`practice_chat_api_service.dart`、`practice_chat_region_route.dart`、`lib/features/practice_chat/data/providers/practice_circle_providers.dart`
 
+### [2026-12-22] 「她們的動態」載好了又變成「連不上」，按重試也沒用：權杖更新連不上，被當成不知道是誰登入
+
+**Symptom**: 實機回報動態「載入過久、連不上」（2026-12-22 15:11 台北，4G，為你推薦整頁錯誤）。用真的 gotrue client 重現到一種：動態已經載好、使用者也還登入著，背景更新權杖時連不上，整頁就變成「連不上」；之後每次按重試都馬上失敗，一個請求都沒有送出去，要等下一次權杖更新成功才恢復。打開動態之前就遇到的話，第一次請求有送出去，畫面最後還是錯誤。那張截圖是不是這個原因，沒有當時的 log，不能確定。
+
+**Root Cause**: 權杖更新連不上時，gotrue 把錯誤放進登入狀態的 stream，但使用者照樣登入著；之後才開始聽的人也會馬上收到同一個錯誤。`practiceCollectionOwnerProvider` 直接轉送那條 stream、沒有接錯誤，就一直停在錯誤。讀第一頁之前都要先等「現在是誰登入」，等到的是錯誤，請求還沒送就失敗。
+
+**Fix**: 接住 stream 的錯誤、只記一行，帳號照現在登入的（同練習室資料關卡 `PracticeDataGate` 的做法）。真的登出或登入失效時，gotrue 另外送 `signedOut`，照樣清掉。
+
+**Prevention**:
+
+- 聽 `authStateChanges` 的地方都要接住錯誤：錯誤只代表這次更新沒連上，`signedOut` 才是登出。
+- 同樣沒接住的還有五個，這次沒改，影響要逐一查：`authConversationScopeProvider`、`authUserProfileScopeProvider`、`ebookProgressOwnerProvider`、`chatQuizProgressOwnerProvider`、`nightMarketAccountIdProvider`。
+
+**相關檔案**: `lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`test/unit/features/practice_chat/data/providers/practice_collection_owner_provider_test.dart`
+
 ### [2026-12-15] 練習室才打完招呼，她就先約「一起吃？」；玩家接了，她又嫌太快
 
 **Symptom**: 實機（2026-12-15）Alice（`practice_girl_001`，新手、輕鬆，升溫 35「建立熟悉中」）：玩家「你好」→ 她「嗨，剛忙完／你吃飯沒」→ 玩家「沒」→ 她「一起吃？」。玩家順著接「走啊一起去 火鍋還是牛排？」，她回「也太快了吧／我人還在台北耶」：先約的是她，卻反過來嫌他快，「人還在台北」也跟她住台北的設定對不上。本機用同一段逐字稿重建 prompt（沒有呼叫模型），結果與另一份離線報告（依 main `093d6ec`）一致；當次的 telemetry 沒有調出來對。
