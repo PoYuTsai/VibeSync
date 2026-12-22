@@ -77,20 +77,16 @@ class ConversationWriteController extends Notifier<void> {
     );
   }
 
-  /// [expectedOwnerUserId] 見 [ConversationRepository.createConversation]：
-  /// 給了就只在登入的還是那個帳號時寫入。
   Future<Conversation> create({
     required String name,
     required List<Message> messages,
     String? partnerId,
-    String? expectedOwnerUserId,
   }) async {
     final repo = ref.read(conversationRepositoryProvider);
     final c = await repo.createConversation(
       name: name,
       messages: messages,
       partnerId: partnerId,
-      expectedOwnerUserId: expectedOwnerUserId,
     );
     await ref
         .read(conversationArchiveControllerProvider.notifier)

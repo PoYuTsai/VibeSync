@@ -35,16 +35,6 @@ class ConversationDeleteOutcome {
   final StackTrace? cleanupStackTrace;
 }
 
-/// 建立對話時，登入的帳號已經不是呼叫端預期的那一個（流程開始之後換了帳號或
-/// 登出）。什麼都沒寫。
-class ConversationOwnerChangedException implements Exception {
-  const ConversationOwnerChangedException();
-
-  @override
-  String toString() =>
-      'ConversationOwnerChangedException: signed-in account changed';
-}
-
 class ConversationRepository {
   ConversationRepository({
     MemoryService? memoryService,
@@ -112,23 +102,15 @@ class ConversationRepository {
     return conversation;
   }
 
-  /// [expectedOwnerUserId]：呼叫端開始這個流程時登入的帳號（例如首頁分析草稿）。
-  /// 給了就在寫入當下核對現在登入的還是他，不是就丟
-  /// [ConversationOwnerChangedException]、什麼都不寫；不給維持原本的行為。
   Future<Conversation> createConversation({
     required String name,
     required List<Message> messages,
     String? partnerId,
-    String? expectedOwnerUserId,
   }) async {
     final currentUserId = _currentUserId;
     if (currentUserId == null) {
       throw StateError(
           'Cannot create a conversation without an authenticated user.');
-    }
-    if (expectedOwnerUserId != null &&
-        expectedOwnerUserId.trim() != currentUserId.trim()) {
-      throw const ConversationOwnerChangedException();
     }
 
     final now = DateTime.now();

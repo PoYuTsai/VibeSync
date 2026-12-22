@@ -22,7 +22,7 @@ import '../../../practice_chat/data/providers/practice_chat_providers.dart';
 import '../../../report/data/providers/report_providers.dart';
 import '../../../subscription/data/providers/subscription_providers.dart';
 import '../../../user_profile/data/providers/user_profile_providers.dart';
-import 'home_analyze_entry.dart';
+import 'home_partner_picker.dart';
 import 'home_sheet_frame.dart';
 
 /// 首頁 v1.1「起步任務」：首頁只顯示一列進度（例如「1 / 3」），整列點開
@@ -134,10 +134,10 @@ class GettingStartedChecklist extends ConsumerWidget {
       case GettingStartedAction.aboutMe:
         unawaited(context.push('/profile/about-me?source=checklist'));
       case GettingStartedAction.analyze:
-        // 等任務面板收完再開分析面板。
+        // 等任務面板收完再開「跟誰聊天？」（沒有對象就直接到新增對象頁）。
         await Future<void>.delayed(AppMotion.sheetOut);
         if (!context.mounted) return;
-        await openHomeAnalyzeEntry(context);
+        await openHomeAnalyze(context);
       case GettingStartedAction.practice:
         // 練習免填暱稱；只開練習室不算完成，任務判定照舊讀練習紀錄。
         unawaited(context.push('/practice-collection'));

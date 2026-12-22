@@ -331,7 +331,7 @@ void main() {
       expect(find.text('partner-new-screen next=null'), findsOneWidget);
     });
 
-    testWidgets('分析聊天 → 開「跟誰聊天？」，不直接換頁', (t) async {
+    testWidgets('沒有對象：分析聊天 → 新增對象頁（建好卡接著選截圖）', (t) async {
       await t.pumpWidget(
         _routedScreen(
           overrides: [
@@ -339,6 +339,17 @@ void main() {
           ],
         ),
       );
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(kHomeAnalyzeButtonKey));
+      await t.pumpAndSettle();
+
+      expect(find.text('跟誰聊天？'), findsNothing);
+      expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
+    });
+
+    testWidgets('已有對象：分析聊天 → 開「跟誰聊天？」，不直接換頁', (t) async {
+      await t.pumpWidget(_routedScreen(overrides: _partnerOverrides(1)));
       await t.pumpAndSettle();
 
       await t.tap(find.byKey(kHomeAnalyzeButtonKey));

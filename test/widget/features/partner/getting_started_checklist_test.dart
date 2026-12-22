@@ -4,7 +4,8 @@
 // - 首頁只有一列進度（例如「1 / 3」），整列點開任務面板。
 // - iOS App 三項；Android 與網頁版兩項（鍵盤項只在 iOS App）。
 // - 面板：已完成打勾寫「已完成」；「完成一次分析或練習」給「分析聊天」與附拼貼的
-//   「去練習室」；點任何去處都先收面板、再開目的頁，只導覽一次。
+//   「去練習室」；點任何去處都先收面板、再開目的頁，只導覽一次。「分析聊天」跟首頁
+//   按鈕同一套：沒有對象到新增對象頁，已有對象開「跟誰聊天？」選人。
 // - 全完成用領獎卡取代進度；領獎失敗給重試；領過／已消耗就收起。
 // - 每項首次完成打一發 checklist_item_done（per-item once-flag），訊號全讀既有
 //   provider。
@@ -84,7 +85,17 @@ GoRouter _stubRouter() {
         path: '/settings/keyboard',
         builder: (_, __) => stub('keyboard-screen'),
       ),
-      GoRoute(path: '/new', builder: (_, __) => stub('manual-screen')),
+      GoRoute(
+        path: '/partner/new',
+        builder: (_, state) => stub(
+          'partner-new-screen next=${state.uri.queryParameters['next']}',
+        ),
+      ),
+      GoRoute(
+        path: '/partner/:partnerId',
+        builder: (_, state) =>
+            stub('partner-${state.pathParameters['partnerId']}'),
+      ),
     ],
   );
 }
@@ -107,6 +118,7 @@ Future<GoRouter> _pump(
         ),
         analysisHistoryEventsProvider.overrideWithValue(historyEvents),
         partnerListProvider.overrideWithValue(partners),
+        partnerListPendingProvider.overrideWithValue(false),
         authConversationScopeProvider.overrideWith((_) => Stream.value('u1')),
         funnelTrackerProvider.overrideWithValue(
           tracker ?? RecordingFunnelTracker(),
@@ -285,8 +297,31 @@ void main() {
       }, variant: iosVariant);
     }
 
-    testWidgets('分析聊天：任務面板收起後開「跟誰聊天？」', (tester) async {
+    testWidgets('分析聊天（沒有對象）：任務面板收起後到新增對象頁', (tester) async {
       final router = await _pump(tester);
+      await _openPanel(tester);
+      await tester.tap(find.byKey(const Key('checklist_action_analyze')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(GettingStartedChecklist.panelKey), findsNothing);
+      expect(find.text('跟誰聊天？'), findsNothing);
+      expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
+      expect(_depth(router), 2, reason: '只推一頁');
+    }, variant: iosVariant);
+
+    testWidgets('分析聊天（已有對象）：任務面板收起後開「跟誰聊天？」，選人才換頁', (tester) async {
+      final router = await _pump(
+        tester,
+        partners: [
+          Partner(
+            id: 'p1',
+            name: '小晴',
+            createdAt: DateTime(2026, 12, 1),
+            updatedAt: DateTime(2026, 12, 1),
+            ownerUserId: 'u1',
+          ),
+        ],
+      );
       await _openPanel(tester);
       await tester.tap(find.byKey(const Key('checklist_action_analyze')));
       await tester.pumpAndSettle();
@@ -294,6 +329,12 @@ void main() {
       expect(find.byKey(GettingStartedChecklist.panelKey), findsNothing);
       expect(find.text('跟誰聊天？'), findsOneWidget);
       expect(_depth(router), 1, reason: '開的是面板，不是新頁');
+
+      await tester.tap(find.text('小晴'));
+      await tester.pumpAndSettle();
+      expect(find.text('跟誰聊天？'), findsNothing);
+      expect(find.text('partner-p1'), findsOneWidget);
+      expect(_depth(router), 2, reason: '只推一頁');
     }, variant: iosVariant);
 
     testWidgets('只開練習室不算完成', (tester) async {

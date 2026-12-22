@@ -697,7 +697,6 @@ class _RecordingConversationWriter extends ConversationWriteController {
     required String name,
     required List<Message> messages,
     String? partnerId,
-    String? expectedOwnerUserId,
   }) async {
     created.add(
       (name: name, messageCount: messages.length, partnerId: partnerId),

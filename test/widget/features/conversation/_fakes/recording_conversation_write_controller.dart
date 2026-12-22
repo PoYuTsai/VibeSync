@@ -19,7 +19,6 @@ class RecordingConversationWriteController extends ConversationWriteController {
     required String name,
     required List<Message> messages,
     String? partnerId,
-    String? expectedOwnerUserId,
   }) async {
     createCalled = true;
     capturedPartnerId = partnerId;

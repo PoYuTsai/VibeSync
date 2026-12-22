@@ -20,7 +20,6 @@ import '../../../../core/theme/app_typography.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../../shared/services/image_compress_service.dart';
-import '../../../../shared/services/screenshot_batch_picker.dart';
 import '../../../../shared/services/screenshot_preflight_service.dart';
 import '../../../../shared/widgets/analysis_preview_dialog.dart';
 import '../../../../shared/widgets/ai_data_sharing_consent.dart';
@@ -151,15 +150,9 @@ class _AnalysisScrollView extends SingleChildScrollView {
 class AnalysisScreen extends ConsumerStatefulWidget {
   final String conversationId;
 
-  /// 首頁「選聊天截圖」先選好、已過檢查鏈的那批（首頁 v1.1）。進頁就放進
-  /// 選圖確認區，仍由使用者自己按「辨識截圖文字」；同意、內容核對與額度確認
-  /// 照舊，不因先選圖提前扣額度。
-  final ScreenshotBatch? initialScreenshots;
-
   const AnalysisScreen({
     super.key,
     required this.conversationId,
-    this.initialScreenshots,
   });
 
   @override
@@ -961,7 +954,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _hydrateScreenshotAnalysisSettings();
-    _adoptInitialScreenshots();
     final initialState =
         ref.read(streamingAnalyzeProvider(widget.conversationId));
     _restorePersistedAnalysis(
@@ -990,18 +982,6 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       }
     });
     // 不再自動分析，讓用戶手動點擊
-  }
-
-  /// 首頁帶進來的截圖：跟 [_handleSelectedImagesChanged] 加
-  /// [_handleSelectedImageMetricsChanged] 同一組狀態，只是在第一幀前直接設好。
-  void _adoptInitialScreenshots() {
-    final batch = widget.initialScreenshots;
-    if (batch == null || batch.isEmpty) return;
-    _selectedImages = List<Uint8List>.from(batch.images);
-    _selectedImageMetrics = List<SelectedImageMetrics>.from(batch.metrics);
-    _lastRecognitionImages = List<Uint8List>.from(batch.images);
-    _lastRecognitionImageMetrics =
-        List<SelectedImageMetrics>.from(batch.metrics);
   }
 
   void _hydrateScreenshotAnalysisSettings() {

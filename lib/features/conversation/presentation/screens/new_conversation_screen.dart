@@ -13,11 +13,9 @@ import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../../shared/widgets/warm_theme_widgets.dart';
 import '../../../analysis/domain/services/screenshot_session_context_defaults.dart';
 import '../../../partner/domain/entities/partner.dart';
-import '../../../partner/presentation/providers/home_analyze_flow.dart';
 import '../../../partner/presentation/providers/partner_providers.dart';
 import '../../data/providers/conversation_providers.dart';
 import '../../data/providers/conversation_write_controller.dart';
-import '../../data/repositories/conversation_repository.dart';
 import '../../domain/entities/session_context.dart';
 
 /// 手動輸入頁的版面契約。
@@ -71,19 +69,9 @@ String newConversationHintText({
 class NewConversationScreen extends ConsumerStatefulWidget {
   final String? partnerId;
 
-  /// 首頁「分析聊天 → 手動輸入」帶來的草稿（首頁 v1.1）。暱稱與情境已在
-  /// 面板填好，這頁不再問；按「建立對話」才建卡（沿用草稿上的對象 ID），完成後
-  /// 落在 首頁 → 她的對象頁 → 分析頁。按返回不建任何東西，草稿留給面板。
-  /// 草稿只寫給開始它的帳號：送出前、每一次等待回來之後都核對，換了帳號或登出
-  /// 就默默離開這頁（不寫、不提示）。
-  /// 建立期間返回、右滑、系統返回都擋下；這一次建好卡、對話卻沒建成時留在這頁
-  /// 重試（訊息還在），按返回帶到她的對象頁。
-  final HomeAnalyzeDraft? homeDraft;
-
   const NewConversationScreen({
     super.key,
     this.partnerId,
-    this.homeDraft,
   });
 
   @override
@@ -102,20 +90,12 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
   bool _isLoading = false;
   bool _showAnalysisSettings = false;
 
-  /// 首頁草稿換了帳號，已經決定默默離開這頁。
-  bool _leavingSilently = false;
-
   MeetingContext _meetingContext = MeetingContext.datingApp;
   AcquaintanceDuration _duration = AcquaintanceDuration.justMet;
   UserGoal _goal = UserGoal.dateInvite;
 
   bool get _hasIncomingMessage =>
       _messages.any((message) => message['isFromMe'] == false);
-
-  /// 已經知道是哪位對象（對象頁進來，或首頁面板帶草稿進來）：不問名稱、
-  /// 不放「這次分析設定」，蓋章改用對象卡預設。
-  bool get _partnerBound =>
-      widget.partnerId != null || widget.homeDraft != null;
 
   bool get _endsWithMyMessage =>
       _messages.isNotEmpty && (_messages.last['isFromMe'] as bool);
@@ -188,7 +168,8 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
   }
 
   /// 對象卡查詢失敗不擋建立流程——退回產品預設即可。
-  Partner? _partnerForDefaults(String? partnerId) {
+  Partner? _partnerForDefaults() {
+    final partnerId = widget.partnerId;
     if (partnerId == null) return null;
     try {
       return ref.read(partnerRepositoryProvider).getById(partnerId);
@@ -197,57 +178,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
     }
   }
 
-  /// 首頁草稿這一次已經建好她的卡、對話還沒建成（建對話失敗）。
-  bool get _homeCardSavedThisFlow {
-    final draft = widget.homeDraft;
-    return draft != null &&
-        !draft.forExistingPartner &&
-        draft.partnerSaved &&
-        !draft.completed;
-  }
-
-  /// 首頁草稿：建立期間、或已經建好卡時，返回要經過 [_onBack]（右滑、系統返回
-  /// 都先擋下）。其他入口照舊。
-  bool get _homeBackIntercepted =>
-      widget.homeDraft != null && (_isLoading || _homeCardSavedThisFlow);
-
-  void _onBack() {
-    final draft = widget.homeDraft;
-    if (draft != null) {
-      // 建立期間不能離開：寫入完成前離開會留下沒人接的資料、或換錯頁。
-      if (_isLoading) return;
-      final partnerId = draft.partnerId;
-      if (_homeCardSavedThisFlow && partnerId != null) {
-        // 這一次已經建好她的卡：帶到她的對象頁（換掉這頁），不留一張看不到的卡。
-        final route = ModalRoute.of(context);
-        if (route == null || !route.isCurrent) return;
-        draft.completed = true;
-        GoRouter.of(context).pushReplacement<void>('/partner/$partnerId');
-        return;
-      }
-    }
-    context.pop();
-  }
-
-  /// 首頁草稿換了帳號或登出：不寫、不提示，直接離開這頁（還在最上層才關）。
-  void _leaveSilently() {
-    if (_leavingSilently || !mounted) return;
-    final route = ModalRoute.of(context);
-    if (route == null || !route.isActive || !route.isCurrent) return;
-    _leavingSilently = true;
-    Navigator.of(context).pop();
-  }
-
-  /// 首頁草稿等待回來之後：這頁還在、登入的還是草稿的帳號；換了就默默離開。
-  bool _homeDraftStillOwned(HomeAnalyzeDraft draft) {
-    if (!mounted || _leavingSilently) return false;
-    if (homeDraftStillOwned(ref, draft)) return true;
-    _leaveSilently();
-    return false;
-  }
-
   Future<void> _createConversation() async {
-    if (_isLoading || _leavingSilently) return;
     // When entered from PartnerDetail (partnerId != null), the Partner
     // already owns the relationship identity — the「對話對象」name field
     // is hidden in the UI. Default to a calm placeholder name so the
@@ -255,9 +186,10 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
     // 截圖開始 path (`new_conversation_sheet.dart` → `name: '新對話'`).
     // (Bruce TF feedback 2026-04-28).
     final typedName = _nameController.text.trim();
-    final name = _partnerBound && typedName.isEmpty ? '新對話' : typedName;
+    final name =
+        widget.partnerId != null && typedName.isEmpty ? '新對話' : typedName;
 
-    if (!_partnerBound && name.isEmpty) {
+    if (widget.partnerId == null && name.isEmpty) {
       showBrandFeedbackSnackBar(
         context,
         title: '請先輸入對方名稱。',
@@ -284,50 +216,18 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       return;
     }
 
-    final homeDraft = widget.homeDraft;
-    if (homeDraft != null) {
-      // 首頁草稿只寫給開始它的帳號（還沒記就記下現在登入的人）。
-      try {
-        if (!claimHomeDraftOwner(ref, homeDraft)) {
-          _leaveSilently();
-          return;
-        }
-      } on HomeAnalyzeNotSignedIn {
-        showBrandFeedbackSnackBar(
-          context,
-          title: '請先登入再建立對象',
-          icon: Icons.info_outline_rounded,
-        );
-        return;
-      }
-    }
-
     final repository = ref.read(conversationRepositoryProvider);
     final messages = repository.createMessagesFromList(_messages);
-    // 換頁前要確認這頁還在最上層：route 在等待之前先抓好。
-    final route = ModalRoute.of(context);
 
     setState(() => _isLoading = true);
 
     try {
-      // 首頁草稿：確認文字後才建卡；ID 記在草稿上，失敗重試寫同一張。
-      final partnerId = homeDraft != null
-          ? await ensureDraftPartner(ref, homeDraft)
-          : widget.partnerId;
-      if (!mounted) return;
-      if (homeDraft != null) {
-        if (!_homeDraftStillOwned(homeDraft)) return;
-        // 核對到寫入之間不 await：登入的還是他、這張卡也是他的。
-        ensureHomeDraftAttachable(ref, homeDraft, partnerId!);
-      }
       final controller = ref.read(conversationWriteControllerProvider.notifier);
       final conversation = await controller.create(
         name: name,
         messages: messages,
-        partnerId: partnerId,
-        expectedOwnerUserId: homeDraft?.ownerUserId,
+        partnerId: widget.partnerId,
       );
-      if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
 
       // Spec 1: userStyle / userInterests removed from manual input UI.
       // Schema fields kept for backward compatibility with existing Hive
@@ -337,8 +237,8 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       // 對象卡預設（原本蓋 UI 出廠預設，會把卡上填好的設定擋在外面）。
       // 文字分析 payload 直接讀 conversation.sessionContext，所以這裡仍要
       // 蓋章、不能留 null。孤兒對話（無對象卡）保留 UI、照舊蓋 UI 值。
-      if (partnerId != null) {
-        final partner = _partnerForDefaults(partnerId);
+      if (widget.partnerId != null) {
+        final partner = _partnerForDefaults();
         final defaults = ScreenshotSessionContextDefaults.resolve(
           conversation: null,
           partner: partner,
@@ -361,42 +261,14 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
       await controller.save(conversation);
 
       if (!mounted) return;
-      if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
-
-      if (homeDraft != null && partnerId != null) {
-        // 這頁已經不在最上層（被關掉或被蓋住）：不換頁，免得把首頁或別的頁換掉。
-        if (route == null || !route.isCurrent) return;
-        // 首頁進來的：這頁換成她的對象頁，再把分析頁疊上去（同一幀），
-        // 返回先回對象頁（Eric 2026-12-21「先回她的對象頁」）。
-        homeDraft.completed = true;
-        showDraftConversation(
-          GoRouter.of(context),
-          partnerId: partnerId,
-          conversationId: conversation.id,
-          replaceCurrent: true,
-        );
-        return;
-      }
 
       // pushReplacement (NOT go): swap THIS screen with /conversation/{id}
       // while keeping the underlying PartnerDetail (or wherever the user
       // came from) in the stack. go() would reset the entire stack and
       // strand back-navigation on home. (Bruce TF feedback 2026-04-28).
       context.pushReplacement('/conversation/${conversation.id}');
-    } on HomeAnalyzeOwnerChanged {
-      _leaveSilently();
-    } on ConversationOwnerChangedException {
-      _leaveSilently();
-    } on HomeAnalyzeNotSignedIn {
-      if (!mounted) return;
-      showBrandFeedbackSnackBar(
-        context,
-        title: '請先登入再建立對象',
-        icon: Icons.info_outline_rounded,
-      );
     } catch (_) {
       if (!mounted) return;
-      if (homeDraft != null && !_homeDraftStillOwned(homeDraft)) return;
       showBrandFeedbackSnackBar(
         context,
         title: '建立對話失敗，請再試一次',
@@ -932,16 +804,6 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_homeBackIntercepted,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _onBack();
-      },
-      child: _buildPage(context),
-    );
-  }
-
-  Widget _buildPage(BuildContext context) {
     return BrandPageBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -960,8 +822,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
           ),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back),
-            // 首頁草稿建立期間不能離開。
-            onPressed: widget.homeDraft != null && _isLoading ? null : _onBack,
+            onPressed: () => context.pop(),
           ),
         ),
         body: CustomScrollView(
@@ -987,7 +848,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
                         // Partner already owns the relationship identity, so
                         // re-typing the name here is redundant double-input.
                         // (Bruce TF feedback 2026-04-28.)
-                        if (!_partnerBound) ...[
+                        if (widget.partnerId == null) ...[
                           _settingLabel('對話對象'),
                           const SizedBox(height: 8),
                           _brandField(
@@ -999,7 +860,7 @@ class _NewConversationScreenState extends ConsumerState<NewConversationScreen> {
                         // 對象卡進來的片段不再放「這次分析設定」（2026-08-14
                         // Eric 拍板：卡建立時已填，這裡重複）；孤兒對話沒有卡
                         // 可繼承，保留設定入口。
-                        if (!_partnerBound) ...[
+                        if (widget.partnerId == null) ...[
                           _frostTray(_buildAnalysisSettingsSection()),
                           const SizedBox(height: 16),
                         ],

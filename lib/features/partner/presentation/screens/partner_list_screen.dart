@@ -6,6 +6,8 @@
 //   起步任務。窄螢幕或放大字級改頂欄版（見 home_hero_card.dart）。
 // - 已有對象：Sydney 留在頂欄；全寬「分析聊天」→ 三個捷徑 →「我的對象」與名單
 //   →起步任務。「＋」在「我的對象」標題右側，沿用 /partner/new。
+// - 「分析聊天」只換頁、不建資料（home_partner_picker.dart）：沒有對象開新增對象頁，
+//   已有對象先開「跟誰聊天？」選人。
 // - 額度小條放整頁最下面（Eric 2026-12-21）。
 // - 名單還在等登入狀態（第一幀）：先排 Sydney 與入口，不顯示任務與名單，免得
 //   一瞬間把「沒有對象」當成結果。
@@ -41,11 +43,11 @@ import '../../domain/entities/partner.dart';
 import '../providers/partner_providers.dart';
 import 'partner_detail_screen.dart';
 import '../widgets/getting_started_checklist.dart';
-import '../widgets/home_analyze_entry.dart';
 import '../widgets/home_coach_presence.dart';
 import '../widgets/home_coach_stage.dart';
 import '../widgets/home_feature_entries.dart';
 import '../widgets/home_hero_card.dart';
+import '../widgets/home_partner_picker.dart';
 import '../widgets/partner_list_card.dart';
 import '../widgets/same_name_dedupe_banner.dart';
 
@@ -115,7 +117,7 @@ class _PartnerListScreenState extends ConsumerState<PartnerListScreen> {
     }
   }
 
-  void _openAnalyze() => openHomeAnalyzeEntry(context);
+  void _openAnalyze() => openHomeAnalyze(context);
 
   @override
   Widget build(BuildContext context) {

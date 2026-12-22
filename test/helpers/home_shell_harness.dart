@@ -20,7 +20,6 @@ import 'package:vibesync/features/partner/domain/extensions/partner_aggregates.d
 import 'package:vibesync/features/partner/presentation/providers/partner_providers.dart';
 import 'package:vibesync/features/partner/presentation/screens/partner_list_screen.dart';
 import 'package:vibesync/features/partner/presentation/widgets/home_coach_presence.dart';
-import 'package:vibesync/shared/services/screenshot_batch_picker.dart';
 
 import 'home_screen_overrides.dart';
 import 'onboarding_test_harness.dart';
@@ -107,17 +106,12 @@ Widget homeShellTabs(BuildContext context, int index, HomeCoachPose pose) {
   return Center(child: Text('tab-$index'));
 }
 
-/// 這個 router 最近一次打開文字頁（`/new`）時帶的 extra（首頁草稿）；測試拿來
-/// 模擬文字頁裡發生的事。每建一個 [homeShellRouter] 就清掉。
-Object? homeShellLastManualExtra;
-
 /// 首頁會導去的地方，全部換成看得到位置與參數的 stub。
 GoRouter homeShellRouter({
   required Random random,
   MainShellTabBuilder tabBuilder = homeShellTabs,
 }) {
   Widget stub(String text) => Scaffold(body: Center(child: Text(text)));
-  homeShellLastManualExtra = null;
   return GoRouter(
     initialLocation: '/',
     routes: [
@@ -147,34 +141,15 @@ GoRouter homeShellRouter({
         builder: (_, __) => stub('about-me-screen'),
       ),
       GoRoute(
-        path: '/new',
-        builder: (_, state) {
-          homeShellLastManualExtra = state.extra;
-          return stub(
-            'manual-screen partner=${state.uri.queryParameters['partnerId']}',
-          );
-        },
-      ),
-      GoRoute(
         path: '/partner/new',
-        builder: (_, __) => stub('partner-new-screen'),
+        builder: (_, state) => stub(
+          'partner-new-screen next=${state.uri.queryParameters['next']}',
+        ),
       ),
       GoRoute(
         path: '/partner/:partnerId',
         builder: (_, state) =>
             stub('partner-${state.pathParameters['partnerId']}'),
-      ),
-      GoRoute(
-        path: '/conversation/:id',
-        builder: (_, state) {
-          final batch = state.extra is ScreenshotBatch
-              ? state.extra as ScreenshotBatch
-              : null;
-          return stub(
-            'conversation-${state.pathParameters['id']} '
-            'shots=${batch?.images.length ?? 0}',
-          );
-        },
       ),
     ],
   );

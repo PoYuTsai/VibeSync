@@ -1,6 +1,6 @@
 // 首頁 v1.1 殼層（規格 §3、§4、§6）：真的 MainShell＋真的首頁。
 // - 姿勢：初始等機率；從報告／學習切回首頁 0.1999 換、0.2 不換；再按首頁、
-//   捲動、開關面板都不抽。
+//   捲動、換頁回來、開關面板都不抽。
 // - Sydney 只有一份：沒有對象在主視覺卡片裡，有對象／放不下／捲上去在頂欄。
 // - 320／390／430 寬 × 1／1.5／2 倍字級：不用捲動就看得到 Sydney 與分析聊天，
 //   沒有溢位。
@@ -77,9 +77,9 @@ void _expectInDock(WidgetTester tester, Rect figure) {
 
 void main() {
   group('Sydney 姿勢（固定亂數）', () {
-    testWidgets('初始姿勢照亂數；再按首頁、捲動、開關面板都不抽', (tester) async {
+    testWidgets('初始姿勢照亂數；再按首頁、捲動、換頁回來、開關面板都不抽', (tester) async {
       final random = ScriptedRandom(ints: [2]);
-      await pumpHomeShell(tester, random: random);
+      final router = await pumpHomeShell(tester, random: random);
       await tester.pumpAndSettle();
 
       expect(_pose(HomeCoachPose.tip), findsWidgets);
@@ -90,9 +90,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.drag(find.byType(Scrollable).first, const Offset(0, 200));
       await tester.pumpAndSettle();
+      // 沒有對象：分析聊天直接換到新增對象頁，再回首頁。
       await tester.tap(find.byKey(kHomeAnalyzeButtonKey));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('關閉'));
+      expect(find.text('partner-new-screen next=screenshot'), findsOneWidget);
+      router.pop();
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(GettingStartedChecklist.cardKey));
       await tester.pumpAndSettle();
@@ -353,7 +355,7 @@ void main() {
       );
       await tester.tap(add);
       await tester.pumpAndSettle();
-      expect(find.text('partner-new-screen'), findsOneWidget);
+      expect(find.text('partner-new-screen next=null'), findsOneWidget);
       expect(router.routerDelegate.currentConfiguration.matches.length, 2);
       semantics.dispose();
     });

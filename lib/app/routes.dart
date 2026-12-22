@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../core/services/supabase_service.dart';
 import '../core/theme/app_motion.dart';
-import '../shared/services/screenshot_batch_picker.dart';
 import '../features/age_gate/data/age_gate_repository.dart';
 import '../features/age_gate/domain/age_gate.dart';
 import '../features/age_gate/presentation/screens/age_gate_screen.dart';
@@ -40,7 +39,6 @@ import '../features/report/presentation/screens/partner_stage_preview_screen.dar
 import '../features/subscription/presentation/paywall_entry.dart';
 import '../features/subscription/presentation/screens/paywall_screen.dart';
 import '../features/conversation/presentation/screens/profile_card_screen.dart';
-import '../features/partner/presentation/providers/home_analyze_flow.dart';
 import '../features/partner/presentation/screens/add_partner_screen.dart';
 import '../features/partner/presentation/screens/partner_detail_screen.dart';
 import '../features/partner/presentation/screens/partner_analysis_archive_screen.dart';
@@ -208,20 +206,12 @@ final router = GoRouter(
       path: '/new',
       builder: (context, state) => NewConversationScreen(
         partnerId: state.uri.queryParameters['partnerId'],
-        // 首頁「分析聊天 → 手動輸入」帶來的草稿（首頁 v1.1）。
-        homeDraft: state.extra is HomeAnalyzeDraft
-            ? state.extra as HomeAnalyzeDraft
-            : null,
       ),
     ),
     GoRoute(
       path: '/conversation/:id',
       builder: (context, state) => AnalysisScreen(
         conversationId: state.pathParameters['id']!,
-        // 首頁「分析聊天 → 選聊天截圖」先選好的那批（首頁 v1.1）。
-        initialScreenshots: state.extra is ScreenshotBatch
-            ? state.extra as ScreenshotBatch
-            : null,
       ),
     ),
     // literal '/partner/new' MUST come before '/partner/:partnerId' so

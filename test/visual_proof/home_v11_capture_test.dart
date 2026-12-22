@@ -1,5 +1,5 @@
-// 首頁 v1.1 視覺截圖（規格 §8）：空名單、捲動後頂欄、已有對象、分析面板、任務
-// 面板、四個姿勢（主視覺與頂欄縮小版各一組）。輸出在
+// 首頁 v1.1 視覺截圖（規格 §8）：空名單、捲動後頂欄、已有對象、「跟誰聊天？」
+// 選人面板、任務面板、四個姿勢（主視覺與頂欄縮小版各一組）。輸出在
 // build/visual_proof/home_v11_*.png。
 import 'dart:convert';
 import 'dart:io';
@@ -138,18 +138,8 @@ void main() {
     });
   }
 
-  testWidgets('分析面板：沒有對象（新對象表單）', (tester) async {
-    final key = GlobalKey();
-    await pumpHomeShell(tester, textStyle: _font, captureKey: key);
-    await _settleImages(tester);
-    await tester.tap(find.byKey(kHomeAnalyzeButtonKey));
-    await _settleImages(tester);
-    await tester.enterText(find.byType(TextField), '小晴');
-    await _settleImages(tester);
-    await _capture(tester, key, 'home_v11_analyze_sheet.png');
-  });
-
-  testWidgets('分析面板：已有對象（先選人）', (tester) async {
+  // 沒有對象時「分析聊天」直接換到新增對象頁，沒有面板可截。
+  testWidgets('跟誰聊天？（已有對象，只換頁的選人面板）', (tester) async {
     final key = GlobalKey();
     await pumpHomeShell(
       tester,
