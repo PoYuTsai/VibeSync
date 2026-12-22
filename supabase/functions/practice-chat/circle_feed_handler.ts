@@ -17,9 +17,10 @@
 // - AI 回覆的生成（PR-7c，`circle_reply_gen.ts`）：另有自己的開關
 //   `MOMENT_CIRCLE_REPLY_GEN_ENABLED`（留言的旗標也要開，也要設 D27 的每日預算）。開著時，
 //   送出後在背景生成那一則、打開串詳情時在背景懶補；回應的內容不變。關著時 AI 列照樣等著（沒有回）。
-// - 回報與靜音（PR-7d，`circle_report.ts`）：`MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true" 才收
-//   `practice_circle_report`、讀靜音名單；動態拿掉被靜音帳號與話題的貼文，串裡拿掉被靜音帳號的
-//   留言與它給你的回覆，個人頁回 `muted`。關著時回應跟之前一樣、完全不碰使用者狀態與回報。
+// - 回報與靜音（PR-7d，`circle_report.ts`）：`MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"（所有人）或
+//   "test"（測試帳號，#260）才收 `practice_circle_report`、讀靜音名單；動態拿掉被靜音帳號與話題的
+//   貼文，串裡拿掉被靜音帳號的留言與它給你的回覆，個人頁回 `muted`。關著時回應跟之前一樣、完全不碰
+//   使用者狀態與回報。
 //   同一個 mode 也讀已靜音清單（PR-7f），App 的「已靜音」頁在那裡一個個取消。
 // - 活動頁與個人化（PR-7e，`circle_activity.ts`）：也看留言的旗標。開著時收
 //   `practice_circle_activity`（AI 回你、AI 按你讚、已讀）；動態與個人頁的貼文帶你的分支筆數、
@@ -303,10 +304,10 @@ export interface CircleHandlerDeps {
    */
   repliesEnabled?: boolean;
   /**
-   * `MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"：收 `practice_circle_report`（回報、靜音與取消靜音，
-   * PR-7f 起也讀已靜音清單）、
-   * 讀靜音名單來過濾動態、串與個人頁，`features.reports` 是 true（PR-7d）。沒給或 false 時完全
-   * 不碰使用者狀態與回報，回應跟之前一樣。
+   * `MOMENT_CIRCLE_REPORTS_ENABLED` 是 "true"（所有人）或 "test"（測試帳號，#260）：收
+   * `practice_circle_report`（回報、靜音與取消靜音，PR-7f 起也讀已靜音清單）、讀靜音名單來過濾
+   * 動態、串與個人頁，`features.reports` 是 true（PR-7d）。沒給或 false 時完全不碰使用者狀態與
+   * 回報，回應跟之前一樣。
    */
   reportsEnabled?: boolean;
   /**
