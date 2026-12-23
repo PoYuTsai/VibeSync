@@ -4131,6 +4131,112 @@ void main() {
       await timeOut(tester);
     });
 
+    testWidgets(
+        '備援先讀到、存好之後，正式開啟才回「快取關了」或生活圈不可用：這一份不畫，但手機快照與記憶體照樣清掉'
+        '（#262 主審第 1 輪，開開關之前第 1 項）', (tester) async {
+      final lateAnswers = <String, PracticeInvokeResponse>{
+        'feedCache 不是開的': _ok(page([keyOpen])),
+        '生活圈不可用': const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+      };
+      for (final MapEntry(key: reason, value: late) in lateAnswers.entries) {
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final formal = Completer<PracticeInvokeResponse>();
+        final server = _FakeInvoker(
+          (_) => formal.future,
+          backup: (_) => _ok(page([keyBackup], feedCache: true)),
+        );
+        final container = await open(tester, server, snapshots: store);
+        await tester.pump(slowAfter);
+        await tester.pump();
+        final memory = container.read(practiceCircleFeedMemoryProvider);
+        expect(store.encoded, isNotNull, reason: reason);
+        expect(
+          memory.read(_forYou, owner: 'user-1', now: DateTime.now()),
+          isNotNull,
+          reason: reason,
+        );
+
+        formal.complete(late);
+        await tester.pump();
+        await tester.pump();
+        expect(store.encoded, isNull, reason: reason);
+        expect(
+          memory.read(_forYou, owner: 'user-1', now: DateTime.now()),
+          isNull,
+          reason: reason,
+        );
+        expect(keysOf(container), [keyBackup], reason: '$reason：畫面照舊是備援讀到的');
+        expect(server.calls, hasLength(1), reason: reason);
+        expect(server.backupCalls, hasLength(1), reason: reason);
+        container.dispose();
+        await tester.pump();
+      }
+    });
+
+    testWidgets(
+        '備援說「快取關了」：這一頁用不用都清（空的一頁不用、正式開啟先回來了也一樣）'
+        '（#262 主審第 1 輪，開開關之前第 2 項）', (tester) async {
+      // 手機上先有一份。
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final saves = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page([keyBackup], feedCache: true)),
+      );
+      await open(tester, saves, snapshots: store);
+      await tester.pump(slowAfter);
+      await tester.pump();
+      expect(store.encoded, isNotNull);
+      await timeOut(tester);
+
+      // 備援回空的一頁、快取不是開的：不用它，照樣等正式開啟；兩份都清。
+      final empty = _FakeInvoker(
+        (_) => Completer<PracticeInvokeResponse>().future,
+        backup: (_) => _ok(page(const [])),
+      );
+      final waiting = await open(tester, empty, snapshots: store);
+      final memory = waiting.read(practiceCircleFeedMemoryProvider);
+      final clearedBefore = memory.generation;
+      await tester.pump(slowAfter);
+      await tester.pump();
+      expect(store.encoded, isNull);
+      expect(memory.generation, greaterThan(clearedBefore));
+      expect(feed(waiting).isLoading, isTrue, reason: '空的一頁不用，照樣等正式開啟');
+      expect(feed(waiting).hasValue, isFalse);
+      await timeOut(tester);
+
+      // 備援還在路上、正式開啟先回來並存好；備援才回「快取關了」：不畫它，但照樣清。
+      final store2 = InMemoryPracticeCircleFeedSnapshotStore();
+      final formal = Completer<PracticeInvokeResponse>();
+      final backup = Completer<PracticeInvokeResponse>();
+      final server = _FakeInvoker(
+        (_) => formal.future,
+        backup: (_) => backup.future,
+      );
+      final container = await open(tester, server, snapshots: store2);
+      await tester.pump(slowAfter);
+      formal.complete(_ok(page([keyOpen], feedCache: true)));
+      await tester.pump();
+      await tester.pump();
+      final memory2 = container.read(practiceCircleFeedMemoryProvider);
+      expect(store2.encoded, isNotNull);
+      expect(
+        memory2.read(_forYou, owner: 'user-1', now: DateTime.now()),
+        isNotNull,
+      );
+      backup.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      await tester.pump();
+      expect(store2.encoded, isNull);
+      expect(
+        memory2.read(_forYou, owner: 'user-1', now: DateTime.now()),
+        isNull,
+      );
+      expect(keysOf(container), [keyOpen]);
+    });
+
     testWidgets('先畫著手機快照時：備援讀到新的一頁照平常的規則換上去；都讀不到就是「更新失敗」，不是錯誤畫面',
         (tester) async {
       InMemoryPracticeCircleFeedSnapshotStore stored() =>
