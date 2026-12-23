@@ -161,6 +161,15 @@ class _HomeSnapshotTicket {
   /// 生活圈不可用（舊 server、旗標關，或中途關掉），或補查的純讀取說不支援：刪掉。
   void unavailable() =>
       unawaited(practiceCircleFeedSnapshotQuietly(store.clear));
+
+  /// 沒被用到的那一份答覆（晚回來、空的一頁、另一份先回來了）說快取關了或生活圈不可用：照樣刪，但要手機上的
+  /// 資料還是送出時那個人的。手機快照整個 App 共用一份：換了帳號、清過資料之後，上一個人晚回來的答覆不能刪掉
+  /// 下一個人剛存好的。同一個帳號只是離開畫面、又重整了一次，照樣刪。
+  void unusedSaysOff() {
+    final dataOwner = fence.createdUnder.ownerId;
+    if (fence.isStale || (dataOwner != null && dataOwner != owner)) return;
+    unavailable();
+  }
 }
 
 /// 一次第一頁的讀取要不要記進記憶體（載入優化 PR-10c）。每個清單都有，送出前建立，記下練習室資料關卡與資料的
@@ -966,28 +975,37 @@ class PracticeCircleFeedNotifier
     // 各清過幾次。
     final snapshot = _homeSnapshotTicket(practiceOwnerId(owner));
     final remembered = _memoryTicket(practiceOwnerId(owner));
-    // 「server 說關掉快取」跟「這一頁用不用」分開看（#262 主審第 1 輪，開開關之前要修的兩項）：正式開啟或備援
-    // 回生活圈不可用、不支援，或 `features.feedCache` 不是開的，就算這一份沒被用到（晚回來、空的一頁）也清掉手機
-    // 快照與記憶體。清掉一定安全；一次讀取只清一次。
-    var dropped = false;
-    void dropCaches() {
-      if (dropped) return;
-      dropped = true;
-      snapshot?.unavailable();
+    // 「server 說關掉快取」跟「這一頁用不用」分開看（#262 主審第 1 輪，開開關之前要修的兩項）。用到的那一份照舊在
+    // 下面處理；沒被用到的（晚回來、空的一頁、另一份先回來了）說生活圈不可用或 `features.feedCache` 不是開的，
+    // 也清掉手機快照與記憶體。每一份答覆各清各的：中間別的讀取又存了、或上一次沒清成，這一次照樣再清。
+    void unusedSaysOff() {
+      snapshot?.unusedSaysOff();
       remembered?.unavailable();
     }
 
-    final first = await circleReadWithBackup<_FirstPageRead>(
+    // 已經有答覆（或失敗）交回給下面了：之後才回來的一定沒被用到。
+    var answered = false;
+    // 回來時還不知道會不會被用到、而且說關掉的那幾頁（null＝生活圈不可用）；交回之後看哪一份沒被用到。
+    final saidOff = <CircleFeedPage?>[];
+    _FirstPageRead heard(_FirstPageRead read) {
+      final page = read.page;
+      if (page == null || !page.features.feedCache) {
+        answered ? unusedSaysOff() : saidOff.add(page);
+      }
+      return read;
+    }
+
+    final reading = circleReadWithBackup<_FirstPageRead>(
       open: () async {
         _opensInFlight++;
         try {
-          final page = await api.fetchPracticeCircleFeed(
-            tab: arg.tab,
-            topic: arg.topic,
-          );
-          // 備援先讀到、已經存了之後才回來的這一份會被丟掉、走不到下面，所以在這裡就看（第 1 項）。
-          if (page == null || !page.features.feedCache) dropCaches();
-          return (page: page, ticket: activityTicket);
+          return heard((
+            page: await api.fetchPracticeCircleFeed(
+              tab: arg.tab,
+              topic: arg.topic,
+            ),
+            ticket: activityTicket,
+          ));
         } finally {
           _opensInFlight--;
         }
@@ -1001,14 +1019,17 @@ class PracticeCircleFeedNotifier
         );
         switch (result) {
           case CirclePureReadOk(value: final page):
-            // 這一頁用不用（空的、或正式開啟先回來了）都照 server 說的清（第 2 項）。
-            if (!page.features.feedCache) dropCaches();
             // 空的一頁不用：不能拿空清單蓋掉正式開啟的錯誤（規格 v1.1 第 4.1 節），有沒有在補內容也只有正式開啟會說。
-            if (page.items.isEmpty && page.nextCursor == null) return null;
-            return (page: page, ticket: ticket);
+            // 不用它，但它說快取不是開的就照樣清（開開關之前第 2 項）。
+            if (page.items.isEmpty && page.nextCursor == null) {
+              if (!page.features.feedCache) unusedSaysOff();
+              return null;
+            }
+            return heard((page: page, ticket: ticket));
           case CirclePureReadUnsupported():
             // 跟自動補查讀到「不支援」一樣（[autoRefresh]）：手機快照與記憶體裡的都清掉。
-            dropCaches();
+            snapshot?.unavailable();
+            remembered?.unavailable();
             return null;
         }
       },
@@ -1017,9 +1038,24 @@ class PracticeCircleFeedNotifier
       timeout: kPracticeCircleFeedRequestTimeout,
       timing: backupTiming,
     );
+    final _FirstPageRead first;
+    try {
+      first = await reading;
+    } catch (_) {
+      // 兩個都讀不到、或時間到了：說過關掉的那幾份都沒被用到。
+      answered = true;
+      if (saidOff.isNotEmpty) unusedSaysOff();
+      rethrow;
+    }
+    answered = true;
     final page = first.page;
+    // 用到的是這一頁；另一份也說過關掉（它先回來，但交出去之前這一頁已經被收下）就在這裡清（開開關之前第 1 項）。
+    if (saidOff.any((heardPage) => !identical(heardPage, page))) {
+      unusedSaysOff();
+    }
     if (page == null) {
-      dropCaches();
+      snapshot?.unavailable();
+      remembered?.unavailable();
       memo.markUnavailable(DateTime.now());
       // 生活圈關著也算留言、回報與靜音都沒開：活動頁、「已靜音」頁不讀（#162 主審 P1、PR-8d）。
       // 私訊引用也算沒開（PR-9c）。
@@ -1035,12 +1071,8 @@ class PracticeCircleFeedNotifier
     }
     // 晚回來的（離開再進來、又重整了一次）不改紀錄：比它新的那一次可能剛記下不可用（#262 主審第 1 輪）。
     if (generation == _generation) memo.markAvailable();
-    if (!page.features.feedCache) {
-      dropCaches();
-    } else {
-      snapshot?.settle(page, current: generation == _generation);
-      remembered?.settle(page, current: generation == _generation);
-    }
+    snapshot?.settle(page, current: generation == _generation);
+    remembered?.settle(page, current: generation == _generation);
     return _firstPageState(
       page,
       owner: owner,

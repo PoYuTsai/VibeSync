@@ -4237,6 +4237,98 @@ void main() {
       expect(keysOf(container), [keyOpen]);
     });
 
+    testWidgets(
+        '沒被用到的答覆說「快取關了」：每一份各清各的（中間別的讀取又存了也再清）；逾時之後才回來的也清',
+        (tester) async {
+      // 備援回空的一頁、快取不是開的（清一次）；之後別的讀取又存了一份；正式開啟才回快取不是開的：再清一次。
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final formal = Completer<PracticeInvokeResponse>();
+      final server = _FakeInvoker(
+        (_) => formal.future,
+        backup: (_) => _ok(page(const [])),
+      );
+      await open(tester, server, snapshots: store);
+      await tester.pump(slowAfter);
+      await tester.pump();
+      store.encoded = '別的讀取剛存的';
+      formal.complete(_ok(page([keyOpen])));
+      await tester.pump();
+      await tester.pump();
+      expect(store.encoded, isNull);
+
+      // 等滿逾時、畫面已經是錯誤；正式開啟才回快取不是開的。
+      final store2 = InMemoryPracticeCircleFeedSnapshotStore('手機上原本那一份');
+      final late = Completer<PracticeInvokeResponse>();
+      final stuck = _FakeInvoker((_) => late.future);
+      final container = await open(tester, stuck, snapshots: store2);
+      await timeOut(tester);
+      await tester.pump();
+      expect(feed(container).hasError, isTrue);
+      expect(store2.encoded, isNotNull);
+      late.complete(_ok(page([keyOpen])));
+      await tester.pump();
+      await tester.pump();
+      expect(store2.encoded, isNull);
+      expect(feed(container).hasError, isTrue, reason: '晚回來的不畫');
+    });
+
+    testWidgets(
+        '換了帳號（或清過練習室資料）之後，上一個人沒被用到的答覆才說「快取關了」：不刪下一個人剛存好的手機快照',
+        (tester) async {
+      const nextAccess = PracticeDataAccess(
+        status: PracticeDataStatus.ready,
+        ownerId: 'user-2',
+        generation: 2,
+      );
+      for (final how in ['資料關卡換了人', '練習室資料清過']) {
+        for (final which in ['逾時之後的正式開啟', '空的備援']) {
+          final reason = '$how／$which';
+          var epoch = 0;
+          final gate = _FakeDataGate(const PracticeDataAccess(
+            status: PracticeDataStatus.ready,
+            ownerId: 'user-1',
+            generation: 1,
+          ));
+          final store = InMemoryPracticeCircleFeedSnapshotStore();
+          final formal = Completer<PracticeInvokeResponse>();
+          final backup = Completer<PracticeInvokeResponse>();
+          final server = _FakeInvoker(
+            (_) => formal.future,
+            backup: (_) => backup.future,
+          );
+          final container = _container(server, snapshots: store, overrides: [
+            practiceLocalDataEpochProvider.overrideWithValue(() => epoch),
+            practiceDataGateProvider.overrideWithValue(gate),
+          ]);
+          container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+          await tester.pump();
+          await tester.pump(slowAfter);
+          expect(server.backupCalls, hasLength(1), reason: reason);
+          if (which == '逾時之後的正式開啟') await timeOut(tester);
+
+          if (how == '資料關卡換了人') {
+            gate.access = nextAccess;
+          } else {
+            epoch++;
+          }
+          store.encoded = '下一個人剛存好的';
+
+          if (which == '逾時之後的正式開啟') {
+            formal.complete(_ok(page([keyOpen])));
+          } else {
+            backup.complete(_ok(page(const [])));
+          }
+          await tester.pump();
+          await tester.pump();
+          expect(store.encoded, '下一個人剛存好的', reason: reason);
+
+          if (which != '逾時之後的正式開啟') await timeOut(tester);
+          container.dispose();
+          await tester.pump();
+        }
+      }
+    });
+
     testWidgets('先畫著手機快照時：備援讀到新的一頁照平常的規則換上去；都讀不到就是「更新失敗」，不是錯誤畫面',
         (tester) async {
       InMemoryPracticeCircleFeedSnapshotStore stored() =>
