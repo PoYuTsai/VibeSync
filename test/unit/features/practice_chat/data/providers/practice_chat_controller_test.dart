@@ -3333,11 +3333,12 @@ void main() {
           sentWithMode('draw_profile').map((s) => s.accessToken), ['token-a']);
     });
 
+    // 控制器一建立就用 A 的權杖問一次首局引導進度，那是換帳號之前的事；下面三個只看翻牌有沒有送。
     test('登入已經換成 B（事件還沒到、關卡還沒變）：A 的控制器翻牌不送', () async {
       final controller = controllerOf(makeContainer());
       credentials = accountB;
       await controller.drawNewPracticeGirl();
-      expect(sent, isEmpty);
+      expect(sentWithMode('draw_profile'), isEmpty);
       expect(controller.currentState.drawStatus, PracticeDrawStatus.error);
     });
 
@@ -3345,14 +3346,14 @@ void main() {
       final controller = controllerOf(makeContainer());
       credentials = null;
       await controller.drawNewPracticeGirl();
-      expect(sent, isEmpty);
+      expect(sentWithMode('draw_profile'), isEmpty);
     });
 
     test('關卡已經離開放行、舊控制器還沒換新：就算登入的還是 A，舊控制器的請求也不送', () async {
       final controller = controllerOf(makeContainer());
       gate.set(PracticeDataStatus.syncing);
       await controller.drawNewPracticeGirl();
-      expect(sent, isEmpty);
+      expect(sentWithMode('draw_profile'), isEmpty);
     });
 
     test('對話：A 照常送出帶 A 的權杖；換成 B 之後 A 的那一場送不出去', () async {

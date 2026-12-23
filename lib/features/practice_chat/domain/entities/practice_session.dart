@@ -115,6 +115,21 @@ class PracticeSession {
   @HiveField(30)
   final bool closed;
 
+  // ── 首局引導（練習室首局引導起新增）──
+  /// 這段對話開局時是不是鎖成「一般＋新手」。跟著對話走，帳號之後解鎖也不改。
+  /// 舊場為 null＝沒有判定過，不當成首局。
+  @HiveField(31)
+  final bool? firstSetupLocked;
+
+  /// 同一段對話（[visiblePracticeThreadId]）累積完成的回合，續聊換場也接著算。
+  /// 舊場為 null＝不知道。
+  @HiveField(32)
+  final int? threadCompletedTurns;
+
+  /// 開局時選的難度（`random` 記的是「隨機」，抽到什麼在 [difficulty]）。舊場為 null。
+  @HiveField(33)
+  final String? difficultyPreferenceName;
+
   const PracticeSession({
     required this.id,
     required this.createdAt,
@@ -147,6 +162,9 @@ class PracticeSession {
     this.debriefGameInviteDirection,
     this.debriefQualitySchemaVersion,
     this.closed = false,
+    this.firstSetupLocked,
+    this.threadCompletedTurns,
+    this.difficultyPreferenceName,
   });
 
   bool get hasDebrief => debriefSummary != null;
@@ -188,6 +206,9 @@ class PracticeSession {
     String? debriefGameInviteDirection,
     String? debriefQualitySchemaVersion,
     bool? closed,
+    bool? firstSetupLocked,
+    int? threadCompletedTurns,
+    String? difficultyPreferenceName,
   }) {
     return PracticeSession(
       id: id,
@@ -231,6 +252,10 @@ class PracticeSession {
       debriefQualitySchemaVersion:
           debriefQualitySchemaVersion ?? this.debriefQualitySchemaVersion,
       closed: closed ?? this.closed,
+      firstSetupLocked: firstSetupLocked ?? this.firstSetupLocked,
+      threadCompletedTurns: threadCompletedTurns ?? this.threadCompletedTurns,
+      difficultyPreferenceName:
+          difficultyPreferenceName ?? this.difficultyPreferenceName,
     );
   }
 }

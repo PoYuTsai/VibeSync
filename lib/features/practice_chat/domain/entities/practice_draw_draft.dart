@@ -34,6 +34,9 @@ class PracticeDrawDraft {
   final int? familiarityScore;
   final String? relationshipStageLabel;
 
+  /// 開局時是不是鎖成首局的「一般＋新手」；舊草稿沒有是 null（沒判定過）。
+  final bool? firstSetupLocked;
+
   final DateTime nextResetAt;
   final DateTime createdAt;
 
@@ -54,6 +57,7 @@ class PracticeDrawDraft {
     this.temperatureScore,
     this.familiarityScore,
     this.relationshipStageLabel,
+    this.firstSetupLocked,
     required this.nextResetAt,
     required this.createdAt,
   });
@@ -89,6 +93,7 @@ class PracticeDrawDraft {
       relationshipStageLabel: identical(relationshipStageLabel, _draftSentinel)
           ? this.relationshipStageLabel
           : relationshipStageLabel as String?,
+      firstSetupLocked: firstSetupLocked,
       nextResetAt: nextResetAt,
       createdAt: createdAt,
     );
@@ -111,6 +116,7 @@ class PracticeDrawDraft {
         'temperatureScore': temperatureScore,
         'familiarityScore': familiarityScore,
         'relationshipStageLabel': relationshipStageLabel,
+        if (firstSetupLocked != null) 'firstSetupLocked': firstSetupLocked,
         'nextResetAt': nextResetAt.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
       };
@@ -142,6 +148,7 @@ class PracticeDrawDraft {
       relationshipStageLabel: learningMode.usesAssistedLearning
           ? json['relationshipStageLabel'] as String?
           : null,
+      firstSetupLocked: json['firstSetupLocked'] as bool?,
       nextResetAt: DateTime.parse(json['nextResetAt'] as String),
       createdAt: DateTime.parse(json['createdAt'] as String),
     );

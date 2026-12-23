@@ -12,6 +12,8 @@
 //   PRACTICE_MEMORY_SUMMARY_WRITE        true／其他＝關
 //   PRACTICE_SESSION_END_SIGNAL          true／其他＝關（Phase 5 WP5／WP6）
 //   PRACTICE_PARTNER_INVITE_CONSISTENCY  true／test／其他＝關（新手 chat；需 agency on）
+//   PRACTICE_GUIDE_ENABLED               true／其他＝關（首局引導的帳號進度；先套用
+//                                        20261222120000_practice_guide_progress.sql 才能開）
 //
 // **PRACTICE_SESSION_END_SIGNAL 與 PRACTICE_STANDARD_AGENCY_CLASSIFIER 的相依
 // （Codex R1 P1-4）**：性冒犯階梯（`offense_ladder.ts`）的**分類器補記**在
@@ -150,6 +152,11 @@ import {
   practiceFreeTrialStatusBody,
   readPracticeFreeTrialUsage,
 } from "./free_trial.ts";
+import {
+  handlePracticeGuide,
+  isPracticeGuideEnabled,
+  type PracticeGuideSupabase,
+} from "./practice_guide.ts";
 import {
   DEEPSEEK_MODEL,
   type DeepSeekArgs,
@@ -2662,6 +2669,20 @@ export function createPracticeChatHandler(
             typeof subRow?.tier === "string" ? subRow.tier : null,
           ) === "free";
       return jsonResponse(practiceFreeTrialStatusBody(enforced, usage));
+    }
+
+    if (
+      isPlainObject(rawBody) && rawBody.mode === "practice_guide" &&
+      isPracticeGuideEnabled(deps.getEnv("PRACTICE_GUIDE_ENABLED"))
+    ) {
+      // 首局引導的帳號進度：不叫模型、不扣額度。開關關著時往下走，跟不認得的 mode 一樣回
+      // 400 invalid_mode。
+      const guideResult = await handlePracticeGuide({
+        supabase: supabase as unknown as PracticeGuideSupabase,
+        userId: user.id,
+        body: rawBody,
+      });
+      return jsonResponse(guideResult.body, guideResult.status);
     }
 
     if (isPlainObject(rawBody) && rawBody.mode === "practice_collection") {

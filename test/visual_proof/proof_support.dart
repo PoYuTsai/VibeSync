@@ -4,6 +4,7 @@
 // the real shared warm-theme widgets; "After" renders the Calm* proof variants.
 // If Eric/Bruce approve the direction from the screenshots, the Calm* knobs get
 // folded into the real shared widgets as a follow-up.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -96,6 +97,23 @@ Future<void> loadProofFonts() async {
   ])).readAsBytesSync();
   await (FontLoader('MaterialIcons')
         ..addFont(Future.value(ByteData.view(mi.buffer))))
+      .load();
+}
+
+/// Tabler 圖示是套件字型，headless 不會自己載，不載就是豆腐方塊。
+Future<void> loadTablerIconFont() async {
+  final packages =
+      (jsonDecode(File('.dart_tool/package_config.json').readAsStringSync())
+          as Map<String, dynamic>)['packages'] as List;
+  final root = packages.cast<Map<String, dynamic>>().firstWhere(
+        (package) => package['name'] == 'flutter_tabler_icons',
+      )['rootUri'] as String;
+  final ttf = File.fromUri(
+    Uri.parse(root.endsWith('/') ? root : '$root/')
+        .resolve('assets/fonts/tabler-icons.ttf'),
+  );
+  await (FontLoader('packages/flutter_tabler_icons/tabler-icons')
+        ..addFont(Future.value(ByteData.sublistView(ttf.readAsBytesSync()))))
       .load();
 }
 

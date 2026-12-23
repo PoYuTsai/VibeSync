@@ -94,6 +94,9 @@
 # - 共用粗話詞表（_shared/crude_offense.ts）的呼叫端：game_fsm_test.ts（Game 的「油膩」）、offense_ladder_test.ts
 #   （冒犯階梯）、debrief_card_test.ts（拆解卡的代稱與教練教唆檢查）從 #192 主審第 1 輪起也進清單。之前詞表的
 #   日常句子與判法在 CI 只由 _shared 的測試守，這三支呼叫端只在本機跑。
+# - practice-chat/practice_guide_test.ts 守首局引導的帳號進度 mode：開關關時照舊回 400 invalid_mode、帳號只取自
+#   登入身分、多的欄位一律退回、讀不到回 503 不給空白快照、不叫模型也不扣額度，RPC 參數名對 migration 原文。
+#   資料庫規則的 PGlite 版（practice_guide_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
@@ -147,6 +150,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/logger_test.ts \
   supabase/functions/practice-chat/index_test.ts \
   supabase/functions/practice-chat/free_trial_test.ts \
+  supabase/functions/practice-chat/practice_guide_test.ts \
   supabase/functions/practice-chat/agency_flag_off_equivalence_test.ts \
   supabase/functions/practice-chat/chat_model_routing_test.ts \
   supabase/functions/practice-chat/standard_agency_classifier_test.ts \

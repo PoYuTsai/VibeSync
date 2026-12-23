@@ -26,58 +26,85 @@ class PracticeDataGateView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final failed = access.status == PracticeDataStatus.failed;
+    return PracticeHoldView(
+      title: title,
+      contentKey: const ValueKey('practice-data-gate'),
+      waiting: '正在整理練習室資料…',
+      failure: access.status == PracticeDataStatus.failed
+          ? (title: '練習室資料還沒整理好', detail: '請再試一次；一直不行的話，重新開啟 App。')
+          : null,
+      onRetry: () => unawaited(ref.read(practiceDataGateProvider).retry()),
+    );
+  }
+}
+
+/// 練習室還不能用時的整頁：在等就轉圈，[failure] 有值就說明並給［再試一次］。返回鍵照常。
+class PracticeHoldView extends StatelessWidget {
+  const PracticeHoldView({
+    super.key,
+    required this.title,
+    this.contentKey,
+    required this.waiting,
+    required this.failure,
+    required this.onRetry,
+  });
+
+  final String title;
+  final Key? contentKey;
+  final String waiting;
+  final ({String title, String detail})? failure;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
     return BrandScaffold(
       title: title,
       body: Center(
         child: SingleChildScrollView(
-          key: const ValueKey('practice-data-gate'),
+          key: contentKey,
           padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            children: failed
-                ? [
-                    Text(
-                      '練習室資料還沒整理好',
-                      textAlign: TextAlign.center,
-                      style: AppTypography.titleMedium.copyWith(
-                        color: AppColors.onBackgroundPrimary,
-                        fontWeight: FontWeight.w800,
-                      ),
+            children: switch (failure) {
+              (:final title, :final detail) => [
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.titleMedium.copyWith(
+                      color: AppColors.onBackgroundPrimary,
+                      fontWeight: FontWeight.w800,
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '請再試一次；一直不行的話，重新開啟 App。',
-                      textAlign: TextAlign.center,
-                      style: AppTypography.bodyMedium.copyWith(
-                        color: AppColors.onBackgroundSecondary,
-                      ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    detail,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: AppColors.onBackgroundSecondary,
                     ),
-                    const SizedBox(height: 20),
-                    BrandPrimaryButton(
-                      label: '再試一次',
-                      onPressed: AppHaptics.onPress(
-                        () => unawaited(
-                          ref.read(practiceDataGateProvider).retry(),
-                        ),
-                      ),
+                  ),
+                  const SizedBox(height: 20),
+                  BrandPrimaryButton(
+                    label: '再試一次',
+                    onPressed: AppHaptics.onPress(onRetry),
+                  ),
+                ],
+              null => [
+                  const SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(strokeWidth: 2.4),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    waiting,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: AppColors.onBackgroundSecondary,
                     ),
-                  ]
-                : [
-                    const SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: CircularProgressIndicator(strokeWidth: 2.4),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      '正在整理練習室資料…',
-                      textAlign: TextAlign.center,
-                      style: AppTypography.bodyMedium.copyWith(
-                        color: AppColors.onBackgroundSecondary,
-                      ),
-                    ),
-                  ],
+                  ),
+                ],
+            },
           ),
         ),
       ),

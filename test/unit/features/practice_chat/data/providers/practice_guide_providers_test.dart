@@ -1,0 +1,823 @@
+// 首局引導的帳號進度：什麼時候算知道、離線與沒有這個功能時怎麼開局、這台發生的事怎麼補給伺服器、三個提醒的
+// 顯示權，以及換帳號時舊的結果不能寫進新帳號。假伺服器的規則照 migration（`FakePracticeGuideServer`）。
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_guide_providers.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_guide_repository.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
+import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
+import 'package:vibesync/features/practice_chat/domain/practice_guide_policy.dart';
+
+import '../../../../../helpers/fake_practice_guide.dart';
+
+const _a = 'user-a';
+
+/// 第 [turn] 回合（同一段、同一場）收到回覆。
+PracticeTurnConfirmed _turn(int turn, {String session = 's1'}) =>
+    PracticeTurnConfirmed(
+      sessionId: session,
+      threadId: 't1',
+      learningMode: PracticeLearningMode.beginner,
+      previousAiCount: turn - 1,
+      aiCount: turn,
+      completedTurnsBefore: turn - 1,
+      completedTurns: turn,
+    );
+
+void main() {
+  late FakePracticeGuideServer server;
+  late InMemoryPracticeGuideStore store;
+  late DateTime now;
+  late bool current;
+
+  setUp(() {
+    now = DateTime(2026, 12, 22, 12);
+    server = FakePracticeGuideServer(now: () => now);
+    store = InMemoryPracticeGuideStore();
+    current = true;
+  });
+
+  /// 一台裝置打開 App；[on] 是它自己的手機存放處。
+  PracticeGuideNotifier open({PracticeGuideStore? on, String owner = _a}) {
+    final guide = PracticeGuideNotifier(
+      ownerId: owner,
+      repository: server.deviceOf(owner),
+      store: on ?? store,
+      isCurrent: () => current,
+      now: () => now,
+    );
+    addTearDown(guide.dispose);
+    return guide;
+  }
+
+  group('知不知道帳號狀態', () {
+    test('從沒問到過：照沒有這個功能，開新的一段不用等；問到之後才有進度', () async {
+      final guide = open();
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+      expect(guide.readyForNewConversation(), isTrue);
+
+      await pumpEventQueue();
+      expect(server.requests, ['sync'], reason: '第一次還在路上，不多問');
+      expect(guide.state.progress!.cohort, PracticeGuideCohort.newcomer);
+      expect(guide.state.progress!.hasSuccessfulChat, isFalse);
+      expect(guide.readyForNewConversation(), isTrue);
+    });
+
+    test('從沒問到過、第一次又失敗：一樣不等；之後每開新的一段在背景再問，問到了就有進度', () async {
+      server.offline = true;
+      final guide = open();
+      await pumpEventQueue();
+      expect(
+        await guide.prepareNewConversation(),
+        isA<PracticeGuideAccountUnsupported>(),
+      );
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync']);
+
+      server.offline = false;
+      expect(guide.readyForNewConversation(), isTrue);
+      await pumpEventQueue();
+      expect(guide.state.progress!.cohort, PracticeGuideCohort.newcomer);
+    });
+
+    test('還沒解鎖：一分鐘內問過就不再等，過了要重問（別台可能剛解鎖）', () async {
+      final guide = open();
+      await pumpEventQueue();
+      await guide.prepareNewConversation();
+      expect(server.requests, ['sync']);
+
+      now = now.add(const Duration(minutes: 2));
+      server.chatted.add(_a);
+      expect(guide.readyForNewConversation(), isFalse);
+      final account = await guide.prepareNewConversation();
+      expect(server.requests, ['sync', 'sync']);
+      expect(
+        (account as PracticeGuideAccountReady).progress.hasSuccessfulChat,
+        isTrue,
+      );
+    });
+
+    test('還沒解鎖、上次的答案過了一分鐘又連不上：停著，不照舊的開', () async {
+      final guide = open();
+      await pumpEventQueue();
+      now = now.add(const Duration(minutes: 2));
+      server.offline = true;
+      expect(
+        await guide.prepareNewConversation(),
+        isA<PracticeGuideAccountUnknown>(),
+      );
+    });
+
+    test('還沒解鎖、送出過聊天卻沒收到回覆：馬上另開也重問，伺服器說成功了就能自選', () async {
+      final guide = open();
+      await pumpEventQueue();
+      expect(guide.readyForNewConversation(), isTrue);
+
+      guide.chatSent();
+      server.chatted.add(_a);
+      expect(guide.readyForNewConversation(), isFalse);
+      final account = await guide.prepareNewConversation();
+      expect(
+        (account as PracticeGuideAccountReady).progress.hasSuccessfulChat,
+        isTrue,
+      );
+      expect(guide.readyForNewConversation(), isTrue);
+
+      // 真的還沒成功：照樣是首局，每次另開都重問。
+      final other = open(owner: 'user-b');
+      await pumpEventQueue();
+      other.chatSent();
+      final locked = await other.prepareNewConversation();
+      expect(
+        (locked as PracticeGuideAccountReady).progress.hasSuccessfulChat,
+        isFalse,
+      );
+      expect(other.readyForNewConversation(), isFalse);
+    });
+
+    test('問到過、還沒解鎖：重開 App 要再問到才算數，連不上就停著，不當成首局；再試一次問到了就能開', () async {
+      open();
+      await pumpEventQueue();
+
+      server.offline = true;
+      final reopened = open();
+      expect(reopened.state.account, isA<PracticeGuideAccountUnknown>());
+      expect(reopened.readyForNewConversation(), isFalse);
+      expect(
+        await reopened.prepareNewConversation(),
+        isA<PracticeGuideAccountUnknown>(),
+      );
+
+      server.offline = false;
+      final account = await reopened.prepareNewConversation();
+      expect((account as PracticeGuideAccountReady).progress.cohort,
+          PracticeGuideCohort.newcomer);
+    });
+
+    test('已經解鎖：連不上也照上次記著的開', () async {
+      server.seed(
+        _a,
+        chatted: true,
+        lastDifficulty: PracticeDifficultyPreference.easy,
+      );
+      open();
+      await pumpEventQueue();
+
+      server.offline = true;
+      final account = await open().prepareNewConversation();
+      final progress = (account as PracticeGuideAccountReady).progress;
+      expect(progress.hasSuccessfulChat, isTrue);
+      expect(progress.lastDifficulty, PracticeDifficultyPreference.easy);
+    });
+
+    testWidgets('已經解鎖、伺服器一直不回：最多等三秒就照上次記著的開', (tester) async {
+      server.seed(_a, chatted: true);
+      open();
+      await tester.pump();
+
+      server.hold = (_) => Completer<void>().future;
+      PracticeGuideAccount? account;
+      unawaited(
+        open().prepareNewConversation().then((value) => account = value),
+      );
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(account, isNull);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(account, isA<PracticeGuideAccountReady>());
+    });
+
+    test('版本比手上舊的回應不收', () async {
+      final device = _LateSync(server.deviceOf(_a));
+      final guide = PracticeGuideNotifier(
+        ownerId: _a,
+        repository: device,
+        store: store,
+        isCurrent: () => current,
+      );
+      addTearDown(guide.dispose);
+      await pumpEventQueue();
+
+      // 這一次同步的回應先拿好、卡在路上；期間推進了一步，回來的版本比較新。
+      final late = device.late = Completer<void>();
+      unawaited(guide.sync());
+      await pumpEventQueue();
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      await pumpEventQueue();
+      expect(guide.state.progress!.revision, 2);
+
+      late.complete();
+      await pumpEventQueue();
+      expect(guide.state.progress!.revision, 2);
+    });
+  });
+
+  group('伺服器沒有這個功能', () {
+    setUp(() => server.supported = false);
+
+    test('問到就照沒有引導時的樣子，這次開 App 不再問', () async {
+      final guide = open();
+      await pumpEventQueue();
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+      expect(
+        await guide.prepareNewConversation(),
+        isA<PracticeGuideAccountUnsupported>(),
+      );
+      guide.refresh();
+      guide.confirmTurn(_turn(1));
+      guide.setupChosen(mode: PracticeLearningMode.standard);
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+      expect(guide.state.turnCue, isNull);
+    });
+
+    test('下次開 App 連不上：一樣不等；回到前景再問', () async {
+      open();
+      await pumpEventQueue();
+
+      server.offline = true;
+      final guide = open();
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+      expect(guide.readyForNewConversation(), isTrue);
+      await pumpEventQueue();
+
+      server
+        ..offline = false
+        ..supported = true;
+      guide.refresh();
+      await pumpEventQueue();
+      expect(guide.state.account, isA<PracticeGuideAccountReady>());
+    });
+
+    test('後來開了：問到就用新的', () async {
+      open();
+      await pumpEventQueue();
+      server.supported = true;
+      final guide = open();
+      await pumpEventQueue();
+      expect(guide.state.account, isA<PracticeGuideAccountReady>());
+    });
+
+    test('開過又關掉：問到之後記著的進度就不算、不補送，重開 App 也不等、不講解；再開又接得回來', () async {
+      server.supported = true;
+      final guide = open();
+      await pumpEventQueue();
+      server.supported = false;
+      await guide.sync();
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync']);
+
+      server.offline = true;
+      final reopened = open();
+      expect(reopened.state.account, isA<PracticeGuideAccountUnsupported>());
+      expect(reopened.readyForNewConversation(), isTrue);
+      reopened.confirmTurn(_turn(1));
+      expect(reopened.state.turnCue, isNull);
+
+      server
+        ..offline = false
+        ..supported = true;
+      await reopened.sync();
+      expect(reopened.state.progress!.hasSuccessfulChat, isTrue);
+    });
+  });
+
+  group('資料卡走到哪一步', () {
+    test('先在這台往前走，再告訴伺服器；不倒退', () async {
+      final guide = open();
+      await pumpEventQueue();
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      expect(guide.state.progress!.setupStep, PracticeGuideSetupStep.start);
+      await pumpEventQueue();
+      expect(server.row(_a)!.setupStep, PracticeGuideSetupStep.start);
+
+      guide
+        ..advanceSetup(PracticeGuideSetupStep.done)
+        ..advanceSetup(PracticeGuideSetupStep.start);
+      await pumpEventQueue();
+      expect(guide.state.progress!.setupStep, PracticeGuideSetupStep.done);
+      expect(server.row(_a)!.setupStep, PracticeGuideSetupStep.done);
+    });
+
+    test('連不上：下次開 App 接著同一步，問到伺服器後補送', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.offline = true;
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      await pumpEventQueue();
+      expect(server.row(_a)!.setupStep, PracticeGuideSetupStep.setup);
+
+      server.offline = false;
+      final reopened = open();
+      await pumpEventQueue();
+      expect(reopened.state.progress!.setupStep, PracticeGuideSetupStep.start);
+      expect(server.row(_a)!.setupStep, PracticeGuideSetupStep.start);
+    });
+  });
+
+  group('確認的回覆', () {
+    test('首則：用之前的進度決定講解溫度計，同時已經解鎖；同一則只算一次', () async {
+      final guide = open();
+      await pumpEventQueue();
+      final cues = <PracticeGuideTurnCue?>[];
+      guide.addListener((state) {
+        if (cues.isEmpty || !identical(cues.last, state.turnCue)) {
+          cues.add(state.turnCue);
+        }
+      });
+
+      server.chatted.add(_a);
+      guide.confirmTurn(_turn(1));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+      expect(guide.state.progress!.hasSuccessfulChat, isTrue);
+
+      guide.confirmTurn(_turn(1));
+      await pumpEventQueue();
+      expect(cues, hasLength(2)); // 一開始的 null 與第 17 幕
+      expect(server.row(_a)!.hasSuccessfulChat, isTrue);
+      expect(server.row(_a)!.cohort, PracticeGuideCohort.newcomer);
+    });
+
+    test('回覆還在路上、同步先知道成功了：照樣是第一次，第 17 幕不漏', () async {
+      final guide = open();
+      await pumpEventQueue();
+      guide.chatSent();
+      server.chatted.add(_a);
+      await guide.sync();
+      expect(guide.state.progress!.hasSuccessfulChat, isTrue);
+
+      guide.confirmTurn(_turn(1));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+    });
+
+    test('送出前別台就成功過了：不是第一次，不講第 17 幕', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.chatted.add(_a);
+      await guide.sync();
+      guide
+        ..chatSent()
+        ..confirmTurn(_turn(1));
+      expect(guide.state.turnCue, isNull);
+    });
+
+    test('解鎖不靠伺服器的回應：同步失敗，下一段照樣能自選', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.offline = true;
+      guide.confirmTurn(_turn(1));
+      await pumpEventQueue();
+      final account =
+          await guide.prepareNewConversation() as PracticeGuideAccountReady;
+      expect(account.progress.hasSuccessfulChat, isTrue);
+    });
+
+    test('這次還沒問到伺服器：用上次記著的判斷首則', () async {
+      open();
+      await pumpEventQueue();
+      server.offline = true;
+      final guide = open();
+      await pumpEventQueue();
+      expect(guide.state.progress, isNull);
+      guide.confirmTurn(_turn(1));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+    });
+
+    test('同一段第 5 回合：沒用過 Hint 才提醒', () async {
+      final guide = open();
+      await pumpEventQueue();
+      guide.confirmTurn(_turn(5));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.hint);
+
+      final used = open(on: InMemoryPracticeGuideStore());
+      await pumpEventQueue();
+      used
+        ..hintDelivered()
+        ..confirmTurn(_turn(5));
+      expect(used.state.turnCue, isNull);
+    });
+  });
+
+  group('上次主動選的', () {
+    setUp(() => server.seed(_a, chatted: true));
+
+    test('只記換的那一欄，馬上用得到', () async {
+      final guide = open();
+      await pumpEventQueue();
+      guide.setupChosen(difficulty: PracticeDifficultyPreference.easy);
+      expect(guide.state.progress!.lastDifficulty,
+          PracticeDifficultyPreference.easy);
+      expect(guide.state.progress!.lastMode, isNull);
+      await pumpEventQueue();
+      expect(server.row(_a)!.lastDifficulty, PracticeDifficultyPreference.easy);
+      expect(server.row(_a)!.lastMode, isNull);
+      expect(server.requests.last, 'preference easy');
+    });
+
+    test('兩台各改一欄：衝突後重送，都留下來', () async {
+      final phone = open();
+      final tablet = open(on: InMemoryPracticeGuideStore());
+      await pumpEventQueue();
+      phone.setupChosen(difficulty: PracticeDifficultyPreference.random);
+      await pumpEventQueue();
+      tablet.setupChosen(mode: PracticeLearningMode.standard);
+      await pumpEventQueue();
+      expect(
+          server.row(_a)!.lastDifficulty, PracticeDifficultyPreference.random);
+      expect(server.row(_a)!.lastMode, PracticeLearningMode.standard);
+      expect(tablet.state.progress, server.row(_a));
+    });
+
+    test('連按好幾次：最後一次算數', () async {
+      final guide = open();
+      await pumpEventQueue();
+      guide
+        ..setupChosen(difficulty: PracticeDifficultyPreference.easy)
+        ..setupChosen(difficulty: PracticeDifficultyPreference.challenge)
+        ..setupChosen(difficulty: PracticeDifficultyPreference.random);
+      await pumpEventQueue();
+      expect(
+          server.row(_a)!.lastDifficulty, PracticeDifficultyPreference.random);
+      expect(guide.state.progress, server.row(_a));
+    });
+
+    test('當下沒送成：別台沒動過這一欄，下次問到時補上', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.offline = true;
+      guide.setupChosen(mode: PracticeLearningMode.standard);
+      await pumpEventQueue();
+
+      server.offline = false;
+      final reopened = open();
+      await pumpEventQueue();
+      expect(server.row(_a)!.lastMode, PracticeLearningMode.standard);
+      expect(reopened.state.progress, server.row(_a));
+    });
+
+    test('當下沒送成、別台後來又改過同一欄：以別台的為準', () async {
+      final guide = open();
+      final tablet = open(on: InMemoryPracticeGuideStore());
+      await pumpEventQueue();
+      server.offline = true;
+      guide.setupChosen(mode: PracticeLearningMode.standard);
+      await pumpEventQueue();
+
+      server.offline = false;
+      tablet.setupChosen(mode: PracticeLearningMode.game);
+      await pumpEventQueue();
+      await guide.sync();
+      await pumpEventQueue();
+      expect(server.row(_a)!.lastMode, PracticeLearningMode.game);
+      expect(guide.state.progress!.lastMode, PracticeLearningMode.game);
+    });
+
+    test('前一筆還在路上又改、然後斷線：之後補的是後來那一筆', () async {
+      final guide = open();
+      await pumpEventQueue();
+      final hold = Completer<void>();
+      server.hold = (request) =>
+          request == 'preference easy' ? hold.future : Future.value();
+      guide.setupChosen(difficulty: PracticeDifficultyPreference.easy);
+      await pumpEventQueue();
+      guide.setupChosen(difficulty: PracticeDifficultyPreference.challenge);
+      server.hold = (request) async {
+        if (request == 'preference challenge') server.offline = true;
+      };
+      hold.complete();
+      await pumpEventQueue();
+      expect(server.row(_a)!.lastDifficulty, PracticeDifficultyPreference.easy);
+
+      server
+        ..hold = null
+        ..offline = false;
+      await guide.sync();
+      await pumpEventQueue();
+      expect(server.row(_a)!.lastDifficulty,
+          PracticeDifficultyPreference.challenge);
+    });
+  });
+
+  group('三個提醒的顯示權', () {
+    test('兩台同時要：只有一台拿得到；顯示後確認，另一台之後看到已看過', () async {
+      final phone = open();
+      final tablet = open(on: InMemoryPracticeGuideStore());
+      await pumpEventQueue();
+      final claims = await Future.wait([
+        phone.claimCue(PracticeGuideCue.temperature, requestId: 'p'),
+        tablet.claimCue(PracticeGuideCue.temperature, requestId: 't'),
+      ]);
+      expect(claims.where((claim) => claim.token != null), hasLength(1));
+
+      phone.cueShown(PracticeGuideCue.temperature, claims.first.token!);
+      await pumpEventQueue();
+      await tablet.sync();
+      expect(tablet.state.progress!.temperatureSeen, isTrue);
+    });
+
+    test('確認沒送成：這台已經記得看過，重開 App 用同一個 token 補', () async {
+      final guide = open();
+      await pumpEventQueue();
+      final claim =
+          await guide.claimCue(PracticeGuideCue.avatar, requestId: 'r');
+      server.offline = true;
+      guide.cueShown(PracticeGuideCue.avatar, claim.token!);
+      await pumpEventQueue();
+      expect(guide.state.progress!.avatarSeen, isTrue);
+      expect(server.row(_a)!.avatarSeen, isFalse);
+
+      server.offline = false;
+      open();
+      await pumpEventQueue();
+      expect(server.row(_a)!.avatarSeen, isTrue);
+      expect(
+        server.requests.where((request) => request == 'ack avatar'),
+        hasLength(2),
+      );
+      await pumpEventQueue();
+      open();
+      await pumpEventQueue();
+      expect(
+        server.requests.where((request) => request == 'ack avatar'),
+        hasLength(2),
+      );
+    });
+
+    test('連不上：可以再要；伺服器說不行：不再要', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.offline = true;
+      expect(
+        await guide.claimCue(PracticeGuideCue.hint, requestId: 'r'),
+        (token: null, unreachable: true),
+      );
+      server.offline = false;
+      server.hinted.add(_a);
+      expect(
+        await guide.claimCue(PracticeGuideCue.hint, requestId: 'r'),
+        (token: null, unreachable: false),
+      );
+      expect(guide.state.progress!.hasUsedHint, isTrue);
+    });
+  });
+
+  test('換過帳號、清過資料之後：還在路上的結果不寫進手機，也不再送', () async {
+    server.rememberedOn(store, _a);
+    final saved = store.load(_a);
+    final hold = Completer<void>();
+    server.hold = (_) => hold.future;
+    final guide = open();
+    current = false;
+    hold.complete();
+    await pumpEventQueue();
+    expect(guide.state.account, isA<PracticeGuideAccountUnknown>());
+    expect(store.load(_a), same(saved));
+
+    guide
+      ..advanceSetup(PracticeGuideSetupStep.done)
+      ..confirmTurn(_turn(1))
+      ..hintDelivered()
+      ..cueShown(PracticeGuideCue.avatar, 'token')
+      ..setupChosen(mode: PracticeLearningMode.game);
+    await guide.releaseCue(PracticeGuideCue.avatar, 'token');
+    expect(
+      await guide.claimCue(PracticeGuideCue.avatar, requestId: 'r'),
+      (token: null, unreachable: false),
+    );
+    expect(
+      await guide.prepareNewConversation(),
+      isA<PracticeGuideAccountUnknown>(),
+    );
+    expect(store.load(_a), same(saved));
+    expect(server.requests, ['sync']);
+  });
+
+  test('已經解鎖的人等進度時換了帳號：不拿他的來開局', () async {
+    server
+      ..seed(_a, chatted: true)
+      ..rememberedOn(store, _a);
+    final hold = Completer<void>();
+    server.hold = (_) => hold.future;
+    final account = open().prepareNewConversation();
+    current = false;
+    hold.complete();
+    expect(await account, isA<PracticeGuideAccountUnknown>());
+  });
+
+  group('一頁上的提醒', () {
+    late PracticeGuideNotifier guide;
+    late PracticeGuideCueSession cues;
+    late int notified;
+
+    Future<void> openPage() async {
+      guide = open();
+      await pumpEventQueue();
+      notified = 0;
+      cues = PracticeGuideCueSession(() => guide)
+        ..addListener(() => notified++);
+      server.requests.clear();
+    }
+
+    test('要到顯示權才出現；真的出現了才算看過；收起來就沒了', () async {
+      await openPage();
+      cues.offer(PracticeGuideCue.temperature);
+      expect(cues.visible, isNull);
+      expect(server.requests, isEmpty);
+
+      cues.update(PracticeCueFit.show);
+      cues.update(PracticeCueFit.show);
+      await pumpEventQueue();
+      expect(cues.visible, PracticeGuideCue.temperature);
+      expect(notified, 1);
+      expect(server.requests, ['claim temperature']);
+
+      cues
+        ..reportShown()
+        ..reportShown()
+        ..dismiss();
+      await pumpEventQueue();
+      expect(cues.visible, isNull);
+      expect(server.requests, ['claim temperature', 'ack temperature']);
+      cues.dispose();
+    });
+
+    test('別台正在顯示、已經看過：不出現', () async {
+      await openPage();
+      final other = open(on: InMemoryPracticeGuideStore());
+      await other.claimCue(PracticeGuideCue.avatar, requestId: 'other');
+      cues
+        ..offer(PracticeGuideCue.avatar)
+        ..update(PracticeCueFit.show);
+      await pumpEventQueue();
+      expect(cues.current, isNull);
+      expect(notified, 0);
+      expect(guide.state.progress!.avatarSeen, isFalse);
+      cues.dispose();
+    });
+
+    test('等顯示權時被擋住：先不出現，看得到了再出現，中間沒有還回去', () async {
+      await openPage();
+      cues
+        ..offer(PracticeGuideCue.hint)
+        ..update(PracticeCueFit.show)
+        ..update(PracticeCueFit.wait);
+      await pumpEventQueue();
+      expect(cues.visible, isNull);
+      expect(cues.current, PracticeGuideCue.hint);
+
+      cues.update(PracticeCueFit.show);
+      await pumpEventQueue();
+      expect(cues.visible, PracticeGuideCue.hint);
+      expect(server.requests, ['claim hint', 'claim hint']);
+      cues.dispose();
+    });
+
+    test('等顯示權時已經不適用：還回去，別台可以用，也不算看過', () async {
+      await openPage();
+      cues
+        ..offer(PracticeGuideCue.hint)
+        ..update(PracticeCueFit.show)
+        ..update(PracticeCueFit.drop);
+      await pumpEventQueue();
+      expect(cues.current, isNull);
+      expect(server.requests, ['claim hint', 'release hint']);
+      expect(server.row(_a)!.hintSeen, isFalse);
+
+      final other = open(on: InMemoryPracticeGuideStore());
+      final claim =
+          await other.claimCue(PracticeGuideCue.hint, requestId: 'other');
+      expect(claim.token, isNotNull);
+      cues.dispose();
+    });
+
+    test('拿到顯示權、還沒畫出來頁面就收掉：還回去', () async {
+      await openPage();
+      cues
+        ..offer(PracticeGuideCue.avatar)
+        ..update(PracticeCueFit.show);
+      await pumpEventQueue();
+      cues.dispose();
+      await pumpEventQueue();
+      expect(server.requests, ['claim avatar', 'release avatar']);
+    });
+
+    testWidgets('連不上：隔兩秒再要，總共三次；還是不行就放棄，不算看過', (tester) async {
+      guide = open();
+      await tester.pump();
+      cues = PracticeGuideCueSession(() => guide);
+      server
+        ..requests.clear()
+        ..offline = true;
+      cues
+        ..offer(PracticeGuideCue.temperature)
+        ..update(PracticeCueFit.show);
+      await tester.pump();
+      cues.update(PracticeCueFit.show);
+      await tester.pump(const Duration(milliseconds: 1900));
+      expect(server.requests, ['claim temperature']);
+      for (var second = 0; second < 10; second++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(server.requests, List.filled(3, 'claim temperature'));
+      expect(cues.current, isNull);
+      expect(guide.state.progress!.temperatureSeen, isFalse);
+      cues.dispose();
+    });
+
+    testWidgets('連不上之後恢復：再要一次就出現', (tester) async {
+      guide = open();
+      await tester.pump();
+      cues = PracticeGuideCueSession(() => guide);
+      server.offline = true;
+      cues
+        ..offer(PracticeGuideCue.temperature)
+        ..update(PracticeCueFit.show);
+      await tester.pump();
+      server.offline = false;
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(cues.visible, PracticeGuideCue.temperature);
+      cues.dispose();
+    });
+  });
+
+  group('practiceGuideProvider', () {
+    test('沒有資料主人（沒掛關卡的環境）：照沒有這個功能，不連線', () async {
+      final container = ProviderContainer(overrides: server.overrides());
+      addTearDown(container.dispose);
+      expect(
+        container.read(practiceGuideProvider).account,
+        isA<PracticeGuideAccountUnsupported>(),
+      );
+      await pumpEventQueue();
+      expect(server.requests, isEmpty);
+    });
+
+    test('換帳號就整個重建：上一個帳號晚到的結果不算，新帳號問自己的', () async {
+      final gate = FakePracticeDataGate(owner: _a);
+      addTearDown(gate.close);
+      String? user = _a;
+      final container = ProviderContainer(overrides: [
+        practiceDataGateProvider.overrideWithValue(gate),
+        practiceSessionCredentialsProvider.overrideWithValue(
+          () => PracticeSessionCredentials(userId: user!, accessToken: 't'),
+        ),
+        ...server.overrides(store: store),
+      ]);
+      addTearDown(container.dispose);
+      server.seedLegacy('user-b');
+
+      final hold = Completer<void>();
+      server.hold = (_) => hold.future;
+      container.listen(practiceGuideProvider, (_, __) {});
+      await pumpEventQueue();
+
+      gate.set(PracticeDataStatus.syncing);
+      await pumpEventQueue();
+      expect(
+        container.read(practiceGuideProvider).account,
+        isA<PracticeGuideAccountUnknown>(),
+      );
+      user = 'user-b';
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await pumpEventQueue();
+      hold.complete();
+      await pumpEventQueue();
+
+      expect(
+        container.read(practiceGuideProvider).progress!.cohort,
+        PracticeGuideCohort.legacy,
+      );
+      expect(store.load(_a), isNull);
+      expect(store.load('user-b'), isNotNull);
+    });
+  });
+}
+
+/// 同步的回應拿好之後，可以卡在路上晚一點才到（[late]）。
+class _LateSync implements PracticeGuideRepository {
+  _LateSync(this._inner);
+
+  final PracticeGuideRepository _inner;
+  Completer<void>? late;
+
+  @override
+  Future<PracticeGuideReply> sync() async {
+    final reply = await _inner.sync();
+    await late?.future;
+    return reply;
+  }
+
+  @override
+  Future<PracticeGuideReply> advance(PracticeGuideSetupStep step) =>
+      _inner.advance(step);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}

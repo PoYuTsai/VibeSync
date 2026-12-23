@@ -88,6 +88,7 @@ jobs:
           supabase/functions/practice-chat/moments_migration_postgres_test.ts
           supabase/functions/practice-chat/moments_images_migration_postgres_test.ts
           supabase/functions/practice-chat/free_trial_migration_postgres_test.ts
+          supabase/functions/practice-chat/practice_guide_migration_postgres_test.ts
           supabase/functions/practice-chat/circle_global_migration_postgres_test.ts
           supabase/functions/practice-chat/circle_generate_postgres_test.ts
           supabase/functions/practice-chat/circle_user_layer_migration_postgres_test.ts

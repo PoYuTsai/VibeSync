@@ -52,13 +52,16 @@ class PracticeSessionAdapter extends TypeAdapter<PracticeSession> {
       debriefGameInviteDirection: fields[28] as String?,
       debriefQualitySchemaVersion: fields[29] as String?,
       closed: fields[30] == null ? false : fields[30] as bool,
+      firstSetupLocked: fields[31] as bool?,
+      threadCompletedTurns: (fields[32] as num?)?.toInt(),
+      difficultyPreferenceName: fields[33] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, PracticeSession obj) {
     writer
-      ..writeByte(31)
+      ..writeByte(34)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -120,7 +123,13 @@ class PracticeSessionAdapter extends TypeAdapter<PracticeSession> {
       ..writeByte(29)
       ..write(obj.debriefQualitySchemaVersion)
       ..writeByte(30)
-      ..write(obj.closed);
+      ..write(obj.closed)
+      ..writeByte(31)
+      ..write(obj.firstSetupLocked)
+      ..writeByte(32)
+      ..write(obj.threadCompletedTurns)
+      ..writeByte(33)
+      ..write(obj.difficultyPreferenceName);
   }
 
   @override

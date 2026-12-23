@@ -12,6 +12,7 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.da
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_moment_post.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_temperature.dart';
+import 'package:vibesync/features/practice_chat/domain/practice_guide_policy.dart';
 import 'package:vibesync/features/subscription/presentation/quota_copy.dart';
 
 /// 一則送進 practice-chat 的對話 turn。
@@ -357,6 +358,39 @@ final class CirclePureReadOk<T> extends CirclePureRead<T> {
 /// `features.circle` 不是 true。
 final class CirclePureReadUnsupported<T> extends CirclePureRead<T> {
   const CirclePureReadUnsupported();
+}
+
+/// 首局引導帳號進度（`practice_guide`）一次請求的回答。讀不到、回應壞掉都丟例外，不會變成一份空白的進度。
+sealed class PracticeGuideReply {
+  const PracticeGuideReply();
+}
+
+/// 伺服器沒有這個功能：舊 server 或開關沒開（400 `invalid_mode`），或不認得這一版引導。
+final class PracticeGuideUnsupported extends PracticeGuideReply {
+  const PracticeGuideUnsupported();
+}
+
+enum PracticeGuideOutcome {
+  accepted,
+
+  /// 偏好沒寫進去：手上的版本過期了（409）。
+  revisionConflict,
+
+  /// 偏好沒寫進去：帳號還不能自選（409）。
+  preferenceLocked,
+}
+
+/// 伺服器目前的進度；[claimToken] 只有要到顯示權時才有。
+final class PracticeGuideAnswer extends PracticeGuideReply {
+  const PracticeGuideAnswer(
+    this.progress, {
+    this.outcome = PracticeGuideOutcome.accepted,
+    this.claimToken,
+  });
+
+  final PracticeGuideProgress progress;
+  final PracticeGuideOutcome outcome;
+  final String? claimToken;
 }
 
 /// 生活圈的串或個人頁看不到了（server 回 404：貼文不在、沒抽到的她、不認得的帳號）。
@@ -1169,6 +1203,60 @@ class PracticeChatApiService {
       remaining: remaining,
       remainingToday: remainingToday,
       nextResetAt: nextResetAt,
+    );
+  }
+
+  /// 首局引導的帳號進度：只讀寫登入者自己那一列，不叫模型、不扣額度、不算試玩場次。[fields] 是各動作自己的
+  /// 欄位，多帶 server 會退回（`practice_guide.ts`）。
+  ///
+  /// 不走 [_guardStatus]：那裡把 409 當成場次已滿、429 當成額度用完，進度請求都不是。
+  Future<PracticeGuideReply> practiceGuide(
+    String action, [
+    Map<String, Object> fields = const {},
+  ]) async {
+    final response = await _invoke(
+      _functionName,
+      body: {
+        'mode': 'practice_guide',
+        'action': action,
+        'guideVersion': kPracticeGuideVersion,
+        ...fields,
+      },
+    );
+    final data = response.data;
+    final error = data is Map ? data['error'] : null;
+    if (response.status == 400 &&
+        (error == 'invalid_mode' ||
+            error == 'unsupported_practice_guide_version')) {
+      return const PracticeGuideUnsupported();
+    }
+    final outcome = switch ((response.status, error)) {
+      (200, null) => PracticeGuideOutcome.accepted,
+      (409, 'practice_guide_revision_conflict') =>
+        PracticeGuideOutcome.revisionConflict,
+      (409, 'practice_guide_preference_locked') =>
+        PracticeGuideOutcome.preferenceLocked,
+      _ => null,
+    };
+    final progress =
+        outcome == null ? null : PracticeGuideProgress.tryParse(data);
+    if (outcome == null || progress == null) {
+      throw PracticeApiException(
+        'practice_guide_failed',
+        status: response.status,
+      );
+    }
+    final claimToken = _asNullableString(data['claimToken']);
+    if (data['granted'] == true && claimToken == null) {
+      throw PracticeApiException(
+        'practice_guide_failed',
+        status: response.status,
+      );
+    }
+    return PracticeGuideAnswer(
+      progress,
+      outcome: outcome,
+      claimToken: data['granted'] == true ? claimToken : null,
     );
   }
 
