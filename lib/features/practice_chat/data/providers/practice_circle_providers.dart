@@ -935,7 +935,8 @@ class PracticeCircleFeedNotifier
   /// [PracticeMomentsNotifier] 的教訓）。[read] 區分 watch／read：build 要 watch
   /// owner 才能在換帳號時重建。
   ///
-  /// 正式開啟太慢或失敗時，另外送一次備援讀取，用先拿到的那一頁（[circleReadWithBackup]）。
+  /// 正式開啟太慢或失敗時，另外送一次備援讀取，用先拿到的那一頁（[circleReadWithBackup]）。兩份回來都看快取關了沒有，
+  /// 沒用到的那一份也看（[_dropCachesIfOff]）。
   ///
   /// watch 用 `selectAsync`，只在登入者換人（含登出）時重建：Supabase 每次更新 token
   /// 都會再送一次同一個 id，直接 watch `.future` 會讓每個分頁都打回第一頁、丟掉
@@ -970,13 +971,12 @@ class PracticeCircleFeedNotifier
       open: () async {
         _opensInFlight++;
         try {
-          return (
-            page: await api.fetchPracticeCircleFeed(
-              tab: arg.tab,
-              topic: arg.topic,
-            ),
-            ticket: activityTicket,
+          final page = await api.fetchPracticeCircleFeed(
+            tab: arg.tab,
+            topic: arg.topic,
           );
+          _dropCachesIfOff(page, snapshot, remembered);
+          return (page: page, ticket: activityTicket);
         } finally {
           _opensInFlight--;
         }
@@ -990,6 +990,7 @@ class PracticeCircleFeedNotifier
         );
         switch (result) {
           case CirclePureReadOk(value: final page):
+            _dropCachesIfOff(page, snapshot, remembered);
             // 空的一頁不用：不能拿空清單蓋掉正式開啟的錯誤（規格 v1.1 第 4.1 節），有沒有在補內容也只有正式開啟會說。
             if (page.items.isEmpty && page.nextCursor == null) return null;
             return (page: page, ticket: ticket);
@@ -1007,8 +1008,6 @@ class PracticeCircleFeedNotifier
     );
     final page = first.page;
     if (page == null) {
-      snapshot?.unavailable();
-      remembered?.unavailable();
       memo.markUnavailable(DateTime.now());
       // 生活圈關著也算留言、回報與靜音都沒開：活動頁、「已靜音」頁不讀（#162 主審 P1、PR-8d）。
       // 私訊引用也算沒開（PR-9c）。
@@ -1024,8 +1023,11 @@ class PracticeCircleFeedNotifier
     }
     // 晚回來的（離開再進來、又重整了一次）不改紀錄：比它新的那一次可能剛記下不可用（#262 主審第 1 輪）。
     if (generation == _generation) memo.markAvailable();
-    snapshot?.settle(page, current: generation == _generation);
-    remembered?.settle(page, current: generation == _generation);
+    // 快取沒開的那一頁，回來時已經清過了（[_dropCachesIfOff]）。
+    if (page.features.feedCache) {
+      snapshot?.settle(page, current: generation == _generation);
+      remembered?.settle(page, current: generation == _generation);
+    }
     return _firstPageState(
       page,
       owner: owner,
@@ -1063,6 +1065,20 @@ class PracticeCircleFeedNotifier
         currentAccess: () => gate.access,
       ),
     );
+  }
+
+  /// 讀到的說 `features.feedCache` 不是開的，或生活圈不可用（[page] 是 null）：手機快照與記憶體裡的第一頁都清掉。
+  ///
+  /// 跟這一頁拿不拿來畫分開（#262 主審第 1 輪開開關之前要修的兩項）：備援先讀到、存了之後，正式開啟才回來說關了；或
+  /// 備援是空的一頁，說關了。那一份都不畫，照樣要清。刪除一定安全：逾時、又重整、離開畫面、換了帳號之後才回來也清。
+  void _dropCachesIfOff(
+    CircleFeedPage? page,
+    _HomeSnapshotTicket? snapshot,
+    _FeedMemoryTicket? remembered,
+  ) {
+    if (page != null && page.features.feedCache) return;
+    snapshot?.unavailable();
+    remembered?.unavailable();
   }
 
   /// 讀到的第一頁（正式開啟或自動補查）→ 狀態，順便把按讚與鈴鐺交出去。[claimRefresh]：正式開啟才收

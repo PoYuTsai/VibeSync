@@ -275,6 +275,17 @@ class _FlakyDeleteStore extends InMemoryPracticeCircleFeedSnapshotStore {
   }
 }
 
+/// 快照寫進手機要等 [written] 才做完。
+class _SlowPutStore extends InMemoryPracticeCircleFeedSnapshotStore {
+  final Completer<void> written = Completer<void>();
+
+  @override
+  Future<void> putRaw(String key, Object value) async {
+    if (key == kPracticeCircleFeedSnapshotKey) await written.future;
+    return super.putRaw(key, value);
+  }
+}
+
 void main() {
   group('entity 解析', () {
     test('完整的一頁：貼文、游標、熱門、功能都讀得到', () {
@@ -4129,6 +4140,381 @@ void main() {
           reason: '不支援不代表生活圈關了：照樣等正式開啟');
       expect(feed(cleared).hasValue, isFalse);
       await timeOut(tester);
+    });
+
+    /// 手機上那一份首頁有哪幾則；沒有就是空的。
+    List<String> savedKeys(InMemoryPracticeCircleFeedSnapshotStore store) => [
+          ...?decodePracticeCircleFeedSnapshot(store.encoded)
+              ?.items
+              .map((post) => post.key),
+        ];
+
+    /// 記憶體裡 [query] 的第一頁有哪幾則；沒有就是空的。
+    List<String> rememberedKeys(
+      ProviderContainer container, [
+      CircleFeedQuery query = _forYou,
+    ]) =>
+        [
+          ...?container
+              .read(practiceCircleFeedMemoryProvider)
+              .read(query, owner: 'user-1', now: DateTime.now())
+              ?.items
+              .map((post) => post.key),
+        ];
+
+    /// 兩份都清掉了，手機上也不留待清除標記。
+    void expectCachesCleared(
+      ProviderContainer container,
+      InMemoryPracticeCircleFeedSnapshotStore store, {
+      required String reason,
+    }) {
+      expect(store.encoded, isNull, reason: reason);
+      expect(store.pendingClear, isNull, reason: reason);
+      expect(store.clearPending, isFalse, reason: reason);
+      expect(rememberedKeys(container), isEmpty, reason: reason);
+    }
+
+    testWidgets(
+        '備援先讀到、存了之後，正式開啟才回來說快取沒開或生活圈不可用：兩份都清掉，畫面不變；離開再進來沒有舊的可畫（#262 主審第 1 輪開開關之前第 1 項）',
+        (tester) async {
+      for (final MapEntry(key: name, value: answer)
+          in <String, PracticeInvokeResponse>{
+        '快取沒開': _ok(page([keyOpen])),
+        '舊版回應，沒有這個開關': _ok(_page(items: [_post(key: keyOpen)])),
+        '生活圈不可用': const PracticeInvokeResponse(
+          status: 400,
+          data: {'error': 'invalid_mode'},
+        ),
+        '生活圈關了': _ok(_page(
+          items: [_post(key: keyOpen)],
+          features: const {'circle': false, 'feedCache': true},
+        )),
+      }.entries) {
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final formal = Completer<PracticeInvokeResponse>();
+        late final _FakeInvoker server;
+        server = _FakeInvoker(
+          (_) => server.calls.length == 1
+              ? formal.future
+              : Completer<PracticeInvokeResponse>().future,
+          backup: (_) => _ok(page([keyBackup], feedCache: true)),
+        );
+        final container = _container(server, snapshots: store);
+        container.listen(practiceCollectionOwnerProvider, (_, __) {});
+        final watching =
+            container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        await tester.pump();
+        await tester.pump(slowAfter);
+        await tester.pump();
+        expect(savedKeys(store), [keyBackup], reason: name);
+        expect(rememberedKeys(container), [keyBackup], reason: name);
+
+        formal.complete(answer);
+        await tester.pump();
+        expectCachesCleared(container, store, reason: name);
+        expect(keysOf(container), [keyBackup], reason: name);
+        expect(feed(container).requireValue.unavailable, isFalse, reason: name);
+        expect(
+          container
+              .read(practiceCircleAvailabilityMemoProvider)
+              .recentlyUnavailable(DateTime.now()),
+          isFalse,
+          reason: name,
+        );
+        expect(server.calls, hasLength(1), reason: name);
+
+        watching.close();
+        await tester.pump(Duration.zero);
+        container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        await tester.pump();
+        expect(server.calls, hasLength(2), reason: name);
+        expect(feed(container).isLoading, isTrue, reason: name);
+        expect(feed(container).hasValue, isFalse, reason: name);
+        await timeOut(tester);
+      }
+    });
+
+    testWidgets('備援先讀到、存了之後，正式開啟才回來說快取開著，或失敗了：兩份都留著，離開再進來先畫它', (tester) async {
+      for (final MapEntry(key: name, value: finish)
+          in <String, void Function(Completer<PracticeInvokeResponse>)>{
+        '快取開著': (formal) =>
+            formal.complete(_ok(page([keyOpen], feedCache: true))),
+        '讀資料庫失敗': (formal) => formal.complete(const PracticeInvokeResponse(
+              status: 500,
+              data: {'error': 'practice_circle_failed'},
+            )),
+        '連不上': (formal) => formal.completeError(StateError('offline')),
+      }.entries) {
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final formal = Completer<PracticeInvokeResponse>();
+        late final _FakeInvoker server;
+        server = _FakeInvoker(
+          (_) => server.calls.length == 1
+              ? formal.future
+              : Completer<PracticeInvokeResponse>().future,
+          backup: (_) => _ok(page([keyBackup], feedCache: true)),
+        );
+        final container = _container(server, snapshots: store);
+        container.listen(practiceCollectionOwnerProvider, (_, __) {});
+        final watching =
+            container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        await tester.pump();
+        await tester.pump(slowAfter);
+        await tester.pump();
+
+        finish(formal);
+        await tester.pump();
+        expect(savedKeys(store), [keyBackup], reason: name);
+        expect(rememberedKeys(container), [keyBackup], reason: name);
+
+        watching.close();
+        await tester.pump(Duration.zero);
+        container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+        await tester.pump();
+        expect(keysOf(container), [keyBackup], reason: name);
+        expect(feed(container).requireValue.snapshotPhase,
+            CircleFeedSnapshotPhase.updating,
+            reason: name);
+        await timeOut(tester);
+      }
+    });
+
+    testWidgets(
+        '備援是空的一頁、說快取沒開：兩份都清掉，照樣等正式開啟；說開著就不動（#262 主審第 1 輪開開關之前第 2 項）',
+        (tester) async {
+      for (final (backupOn, formalOn, kept, saved) in [
+        // 備援說的，正式開啟說的，備援回來之後還在的，正式開啟回來之後存的
+        (false, false, <String>[], <String>[]),
+        (true, true, [keyOpen], ['c:pb_003:2026-11-27:0']),
+        // 等的期間說過關了：路上這一頁照畫，這次不存。
+        (false, true, <String>[], <String>[]),
+      ]) {
+        final name = '備援：$backupOn，正式開啟：$formalOn';
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final formal = Completer<PracticeInvokeResponse>();
+        late final _FakeInvoker server;
+        server = _FakeInvoker(
+          (_) => server.calls.length == 1
+              ? _ok(page([keyOpen], feedCache: true))
+              : formal.future,
+          backup: (_) => _ok(page([], feedCache: backupOn)),
+        );
+        final container = await open(tester, server, snapshots: store);
+        await tester.pump();
+        expect(savedKeys(store), [keyOpen], reason: name);
+        expect(rememberedKeys(container), [keyOpen], reason: name);
+
+        unawaited(
+          container
+              .read(practiceCircleFeedProvider(_forYou).notifier)
+              .refresh(),
+        );
+        await tester.pump(slowAfter);
+        await tester.pump();
+        expect(server.backupCalls, hasLength(1), reason: name);
+        expect(feed(container).isLoading, isTrue, reason: name);
+        expect(savedKeys(store), kept, reason: name);
+        expect(rememberedKeys(container), kept, reason: name);
+
+        formal.complete(
+          _ok(page(['c:pb_003:2026-11-27:0'], feedCache: formalOn)),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(keysOf(container), ['c:pb_003:2026-11-27:0'], reason: name);
+        expect(savedKeys(store), saved, reason: name);
+        expect(rememberedKeys(container), saved, reason: name);
+      }
+    });
+
+    testWidgets('追蹤中與話題：正式開啟晚回說快取沒開，記憶體裡每個清單都清掉；手機上的首頁照舊只看首頁的回答',
+        (tester) async {
+      for (final CircleFeedQuery query in const [
+        (tab: CircleFeedTab.following, topic: null),
+        (tab: CircleFeedTab.forYou, topic: 'D01'),
+      ]) {
+        final store = InMemoryPracticeCircleFeedSnapshotStore();
+        final formal = Completer<PracticeInvokeResponse>();
+        late final _FakeInvoker server;
+        server = _FakeInvoker(
+          (_) => server.calls.length == 1
+              ? _ok(page([keyOpen], feedCache: true))
+              : formal.future,
+          backup: (_) => _ok(page([keyBackup], feedCache: true)),
+        );
+        final container = await open(tester, server, snapshots: store);
+        container.listen(practiceCircleFeedProvider(query), (_, __) {});
+        await tester.pump(slowAfter);
+        await tester.pump();
+        expect(rememberedKeys(container), [keyOpen], reason: '$query');
+        expect(rememberedKeys(container, query), [keyBackup],
+            reason: '$query');
+
+        formal.complete(_ok(page([keyOpen])));
+        await tester.pump();
+        expect(rememberedKeys(container), isEmpty, reason: '$query');
+        expect(rememberedKeys(container, query), isEmpty, reason: '$query');
+        expect(savedKeys(store), [keyOpen], reason: '$query');
+        expect(feed(container, query).requireValue.items.single.key, keyBackup,
+            reason: '$query');
+      }
+    });
+
+    testWidgets('等滿 16 秒、又重整、離開畫面之後，正式開啟才回來說快取沒開：照樣清掉，畫面不變、不多送請求',
+        (tester) async {
+      // 等滿 16 秒：之前存的那一份還在，晚回來的說關了。
+      final timedOut = InMemoryPracticeCircleFeedSnapshotStore();
+      final afterTimeout = Completer<PracticeInvokeResponse>();
+      late final _FakeInvoker first;
+      first = _FakeInvoker(
+        (_) => first.calls.length == 1
+            ? _ok(page([keyOpen], feedCache: true))
+            : afterTimeout.future,
+      );
+      final failed = await open(tester, first, snapshots: timedOut);
+      unawaited(
+        failed.read(practiceCircleFeedProvider(_forYou).notifier).refresh(),
+      );
+      await timeOut(tester);
+      expect(feed(failed).hasError, isTrue);
+      expect(savedKeys(timedOut), [keyOpen]);
+      expect(rememberedKeys(failed), [keyOpen]);
+      afterTimeout.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expectCachesCleared(failed, timedOut, reason: '等滿 16 秒');
+      expect(feed(failed).hasError, isTrue);
+      expect(first.calls, hasLength(2));
+
+      // 又重整：重整讀到、存了，更早的那一次才說關了。
+      final refreshed = InMemoryPracticeCircleFeedSnapshotStore();
+      final beforeRefresh = Completer<PracticeInvokeResponse>();
+      late final _FakeInvoker second;
+      second = _FakeInvoker(
+        (_) => second.calls.length == 1
+            ? beforeRefresh.future
+            : _ok(page([keyOpen], feedCache: true)),
+        backup: (_) => _ok(page([keyBackup], feedCache: true)),
+      );
+      final again = await open(tester, second, snapshots: refreshed);
+      await tester.pump(slowAfter);
+      unawaited(
+        again.read(practiceCircleFeedProvider(_forYou).notifier).refresh(),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(savedKeys(refreshed), [keyOpen]);
+      expect(rememberedKeys(again), [keyOpen]);
+      beforeRefresh.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expectCachesCleared(again, refreshed, reason: '又重整');
+      expect(keysOf(again), [keyOpen]);
+      expect(second.calls, hasLength(2));
+
+      // 離開畫面：provider 已經丟掉，不會重建起來再送一次。
+      final left = InMemoryPracticeCircleFeedSnapshotStore();
+      final afterLeaving = Completer<PracticeInvokeResponse>();
+      final third = _FakeInvoker(
+        (_) => afterLeaving.future,
+        backup: (_) => _ok(page([keyBackup], feedCache: true)),
+      );
+      final gone = _container(third, snapshots: left);
+      final watching =
+          gone.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      await tester.pump();
+      await tester.pump(slowAfter);
+      await tester.pump();
+      expect(savedKeys(left), [keyBackup]);
+      watching.close();
+      await tester.pump(Duration.zero);
+      expect(gone.exists(practiceCircleFeedProvider(_forYou)), isFalse);
+      afterLeaving.complete(_ok(page([keyOpen])));
+      await tester.pump();
+      expectCachesCleared(gone, left, reason: '離開畫面');
+      expect(gone.exists(practiceCircleFeedProvider(_forYou)), isFalse);
+      expect(third.calls, hasLength(1));
+    });
+
+    testWidgets('換了帳號之後，上一個帳號的正式開啟才說快取沒開：新帳號的畫面與記憶體不受影響', (tester) async {
+      final owner = StreamController<String?>();
+      addTearDown(owner.close);
+      final formal = Completer<PracticeInvokeResponse>();
+      late final _FakeInvoker server;
+      server = _FakeInvoker(
+        (_) => server.calls.length == 1
+            ? formal.future
+            : _ok(page([keyOpen], feedCache: true)),
+        backup: (_) => _ok(page([keyBackup], feedCache: true)),
+      );
+      final container = _container(server, owner: owner.stream);
+      container.listen(practiceCircleFeedProvider(_forYou), (_, __) {});
+      owner.add('user-a');
+      await tester.pump(Duration.zero);
+      await tester.pump(slowAfter);
+      expect(keysOf(container), [keyBackup]);
+
+      owner.add('user-b');
+      await tester.pump(Duration.zero);
+      await tester.pump();
+      expect(keysOf(container), [keyOpen]);
+
+      formal.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expect(feed(container).requireValue.owner, 'user-b');
+      expect(keysOf(container), [keyOpen]);
+      expect(
+        container
+            .read(practiceCircleFeedMemoryProvider)
+            .read(_forYou, owner: 'user-b', now: DateTime.now())!
+            .items
+            .single
+            .key,
+        keyOpen,
+      );
+      expect(server.calls, hasLength(2));
+    });
+
+    testWidgets('正式開啟先讀到、存了之後，備援才回來說快取沒開：一樣清掉，畫面不變', (tester) async {
+      final store = InMemoryPracticeCircleFeedSnapshotStore();
+      final formal = Completer<PracticeInvokeResponse>();
+      final backup = Completer<PracticeInvokeResponse>();
+      final server =
+          _FakeInvoker((_) => formal.future, backup: (_) => backup.future);
+      final container = await open(tester, server, snapshots: store);
+      await tester.pump(slowAfter);
+      expect(server.backupCalls, hasLength(1));
+      formal.complete(_ok(page([keyOpen], feedCache: true)));
+      await tester.pump();
+      await tester.pump();
+      expect(savedKeys(store), [keyOpen]);
+      expect(rememberedKeys(container), [keyOpen]);
+
+      backup.complete(_ok(page([keyBackup])));
+      await tester.pump();
+      expectCachesCleared(container, store, reason: '備援晚回');
+      expect(keysOf(container), [keyOpen]);
+    });
+
+    testWidgets('備援那一頁還在寫進手機，正式開啟就說快取沒開：等的期間不給用，寫完馬上刪掉', (tester) async {
+      final store = _SlowPutStore();
+      final formal = Completer<PracticeInvokeResponse>();
+      final server = _FakeInvoker(
+        (_) => formal.future,
+        backup: (_) => _ok(page([keyBackup], feedCache: true)),
+      );
+      final container = await open(tester, server, snapshots: store);
+      await tester.pump(slowAfter);
+      await tester.pump();
+      expect(store.encoded, isNull, reason: '還在寫');
+
+      formal.complete(_ok(page([keyOpen])));
+      await tester.pump();
+      expect(store.clearPending, isTrue);
+      expect(store.read(owner: 'user-1', now: DateTime.now()), isNull);
+
+      store.written.complete();
+      await tester.pump();
+      expectCachesCleared(container, store, reason: '寫完之後');
+      expect(keysOf(container), [keyBackup]);
     });
 
     testWidgets('先畫著手機快照時：備援讀到新的一頁照平常的規則換上去；都讀不到就是「更新失敗」，不是錯誤畫面',
