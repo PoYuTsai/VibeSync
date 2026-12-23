@@ -796,8 +796,8 @@ void main() {
       );
 
   // 第一輪已完成並拆解的場次（多個 group 共用）。
-  PracticeSession round1Done() => PracticeSession(
-        id: 'round1',
+  PracticeSession round1Done({String id = 'round1'}) => PracticeSession(
+        id: id,
         createdAt: DateTime(2026, 6, 24, 9),
         aiReplyCount: 3,
         messages: const [
@@ -805,7 +805,7 @@ void main() {
           PracticeMessage(role: 'ai', text: '嗯？'),
         ],
         roundIndex: 1,
-        visiblePracticeThreadId: 'round1',
+        visiblePracticeThreadId: id,
         profileId: 'practice_girl_005',
         debriefSummary: '不錯',
         debriefStrengths: const ['開場好'],
@@ -919,6 +919,29 @@ void main() {
       final c = makeController();
       expect(c.currentState.drawStatus, PracticeDrawStatus.locked);
       expect(c.currentState.girl, isNull);
+    });
+
+    test('draft 那一場已經聊完（draft 還沒清掉 App 就被關掉）→ 不接回空白的，聊過的與拆解都還在', () async {
+      await repo.save(round1Done(id: 'draft-sess'));
+      await draftStore.save(draftFor('practice_girl_005'));
+      api.sendHandler = (_, {profile}) async => reply();
+
+      final c = makeController();
+      await c.sendMessage('再一句');
+
+      final saved = repo.getById('draft-sess')!;
+      expect(saved.messages.map((m) => m.text), ['嗨', '嗯？']);
+      expect(saved.debriefSummary, '不錯');
+      expect(c.currentState.drawStatus, PracticeDrawStatus.locked);
+      expect(c.currentState.girl, isNull);
+    });
+
+    test('聊完的是別場 → draft 照樣還原', () async {
+      await repo.save(round1Done());
+      await draftStore.save(draftFor('practice_girl_009'));
+
+      final c = makeController();
+      expect(c.currentState.girl?.profileId, 'practice_girl_009');
     });
 
     test('有未拆解 session → revealed、照 session profile 還原（優先於 draft）', () {
@@ -1137,6 +1160,67 @@ void main() {
         makeController(pendingDrawStore: pendingStore).hasResumableDrawRequest,
         isFalse,
       );
+    });
+
+    group('draft 那一場已經聊完、draft 還沒清掉，所以沒接回來', () {
+      late InMemoryPracticePendingDrawStore pendingStore;
+
+      setUp(() async {
+        pendingStore = InMemoryPracticePendingDrawStore();
+        await repo.save(round1Done(id: 'draft-sess'));
+      });
+
+      Future<PracticeChatController> reopenWith(PracticeDrawDraft draft) async {
+        await draftStore.save(draft);
+        final c = makeController(pendingDrawStore: pendingStore);
+        expect(c.currentState.girl, isNull);
+        return c;
+      }
+
+      for (final srTicket in [false, true]) {
+        test('上一次${srTicket ? '券抽' : '免費翻牌'}沒拿到結果：再翻沿用同 id，不多用一次', () async {
+          await pendingStore.save(
+            PracticePendingDraw(
+              currentProfileId: 'practice_girl_005',
+              requestId: 'lost-id',
+              savedAt: DateTime.now(),
+              srTicket: srTicket,
+            ),
+          );
+          final c = await reopenWith(draftFor('practice_girl_005'));
+          expect(c.hasResumableDrawRequest, !srTicket);
+
+          await c.drawNewPracticeGirl(srTicket: srTicket);
+
+          expect(api.lastDrawRequestId, 'lost-id');
+          expect(api.lastDrawCurrentProfileId, 'practice_girl_005');
+        });
+      }
+
+      test('點了別位再翻 → 目前對象是別位', () async {
+        final c = await reopenWith(draftFor('practice_girl_005'));
+        c.startSessionWithProfile('practice_girl_011');
+
+        await c.drawNewPracticeGirl();
+
+        expect(api.lastDrawCurrentProfileId, 'practice_girl_011');
+      });
+
+      test('draft 過期、或是這一版不認得的角色 → 不帶目前對象', () async {
+        final draft = draftFor('practice_girl_005');
+        for (final unusable in [
+          draftFor('practice_girl_005', nextResetAt: DateTime.utc(2000)),
+          PracticeDrawDraft.fromJson(
+            {...draft.toJson(), 'profileId': 'practice_girl_999'},
+          ),
+        ]) {
+          final c = await reopenWith(unusable);
+
+          await c.drawNewPracticeGirl();
+
+          expect(api.lastDrawCurrentProfileId, isNull);
+        }
+      });
     });
 
     test('換一位（已 revealed 再抽）→ 帶 currentProfileId 排除目前這位', () async {

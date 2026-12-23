@@ -773,9 +773,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _guide = guide,
         _isCurrent = isCurrent,
         _random = random,
+        _draftProfileId = _validDraft(draftStore, now)?.profileId,
         super(_initialState(
           initialSession: initialSession,
-          draft: _validDraft(draftStore, now),
+          draft: _unplayedDraft(_validDraft(draftStore, now), repository),
           sessionId: sessionId,
           createdAt: createdAt ?? now,
         )) {
@@ -850,6 +851,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 開局抽隨機難度用；測試換成固定的。
   final Random? _random;
+
+  /// 打開時翻牌草稿上的她，見 [_drawCurrentProfileId]。
+  final String? _draftProfileId;
 
   /// 開局要看的帳號狀態。已經不是這個控制器的帳號就是不知道：不能拿下一個帳號的進度來開局。
   PracticeGuideAccount _guideAccount() {
@@ -1634,6 +1638,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     return d;
   }
 
+  /// 那一場已經有正式對話就不接回來：對話存好、草稿還沒清掉時 App 被關掉就會這樣。接回來是同一個編號的空白對話，下一次
+  /// 存檔會蓋掉聊過的與拆解。
+  static PracticeDrawDraft? _unplayedDraft(
+    PracticeDrawDraft? draft,
+    PracticeSessionRepository repository,
+  ) =>
+      draft == null || repository.getById(draft.sessionId) != null
+          ? null
+          : draft;
+
   /// 進場初始 state：
   ///   1. 有未拆解 session → 還原該場（revealed）。
   ///   2. 否則有有效 draft → 還原同一位（revealed），不重抽。
@@ -2280,9 +2294,14 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     final stored = _pendingDrawStore.load();
     return stored != null &&
         !stored.srTicket &&
-        stored.currentProfileId == state.girl?.profileId &&
+        stored.currentProfileId == _drawCurrentProfileId &&
         !stored.isExpired;
   }
+
+  /// 翻牌時的目前對象。草稿那一場已經聊過、沒接回來時（[_unplayedDraft]）還是草稿上的她：上一次翻牌沒拿到結果，要說是
+  /// 同一位才認得出是重送，不會多用一次。
+  String? get _drawCurrentProfileId =>
+      state.girl?.profileId ?? girlProfileById(_draftProfileId)?.profileId;
 
   /// 方案換了幾次（[refreshDrawQuotaForNewTier] 遞增）。翻牌途中方案換了，那次回應可能是
   /// 伺服器照換方案前的方案算的，不能拿來當確認。
@@ -2391,7 +2410,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // 翻牌扣費 idempotency（比照 hint pending 模式）：指紋（翻牌當下的
     // 目前對象）吻合就沿用在途 id——server 已入帳但回應丟失時，重試靠同
     // id 讓 server replay 同一位、不重扣。成功或 4xx 明確拒絕才 rotate。
-    final priorProfileId = prior.girl?.profileId;
+    final priorProfileId = _drawCurrentProfileId;
     final storedDraw = _pendingDrawStore.load();
     // TTL：null 指紋（locked 首抽）跨長時間會誤配陳年 id，超齡一律作廢。
     // 券抽與一般抽指紋不混用（srTicket 必須吻合）。
