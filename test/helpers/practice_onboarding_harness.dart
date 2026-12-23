@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibesync/app/routes.dart'
     show buildPracticeChatScreen, buildPracticeCollectionScreen;
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_guide_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_game_intro_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_guide_repository.dart';
@@ -56,6 +57,9 @@ class PracticeOnboardingHarness {
 
   /// 已經同意把練習對話交給 AI。
   bool consented = true;
+
+  /// 給了，帳號進度就照這個時鐘算問過多久（畫面測試推不動真的時間）；要在 [pumpApp] 之前放。
+  DateTime Function()? guideClock;
 
   late final GoRouter router = GoRouter(
     routes: [
@@ -126,6 +130,16 @@ class PracticeOnboardingHarness {
           subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
         ],
         ...guide.overrides(store: guideStore),
+        if (guideClock case final now?)
+          practiceGuideProvider.overrideWith(
+            (ref) => PracticeGuideNotifier(
+              ownerId: owner,
+              repository: guide.deviceOf(owner),
+              store: guideStore,
+              isCurrent: () => true,
+              now: now,
+            ),
+          ),
       ];
 
   /// 掛上 App（停在首頁替身）。[builder] 給截圖換字型、加邊界。

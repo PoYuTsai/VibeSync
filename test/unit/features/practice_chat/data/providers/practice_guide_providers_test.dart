@@ -85,32 +85,51 @@ void main() {
       expect(guide.state.progress!.cohort, PracticeGuideCohort.newcomer);
     });
 
-    test('還沒解鎖：一分鐘內問過就不再等，過了要重問（別台可能剛解鎖）', () async {
+    test('還沒解鎖：一分鐘內問過就不用等，每開一段還是在背景再問；過了一分鐘先等答案（別台可能剛解鎖）', () async {
       final guide = open();
       await pumpEventQueue();
-      await guide.prepareNewConversation();
-      expect(server.requests, ['sync']);
+      expect(guide.readyForNewConversation(), isTrue);
+      expect(guide.asking, isNotNull);
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync']);
+      expect(guide.asking, isNull);
 
       now = now.add(const Duration(minutes: 2));
       server.chatted.add(_a);
       expect(guide.readyForNewConversation(), isFalse);
       final account = await guide.prepareNewConversation();
-      expect(server.requests, ['sync', 'sync']);
+      expect(server.requests, ['sync', 'sync', 'sync']);
       expect(
         (account as PracticeGuideAccountReady).progress.hasSuccessfulChat,
         isTrue,
       );
     });
 
-    test('還沒解鎖、上次的答案過了一分鐘又連不上：停著，不照舊的開', () async {
+    test('還沒解鎖、上次的答案過了一分鐘又問不到：不照舊的鎖，照沒有這個功能開；之後問到了照樣是首局', () async {
       final guide = open();
       await pumpEventQueue();
       now = now.add(const Duration(minutes: 2));
       server.offline = true;
       expect(
         await guide.prepareNewConversation(),
-        isA<PracticeGuideAccountUnknown>(),
+        isA<PracticeGuideAccountUnsupported>(),
       );
+      expect(guide.readyForNewConversation(), isTrue, reason: '下一段也不用等');
+      await pumpEventQueue();
+
+      server.offline = false;
+      guide.refresh();
+      await pumpEventQueue();
+      expect(guide.state.progress!.hasSuccessfulChat, isFalse);
+    });
+
+    test('這次開 App 問到過、還沒解鎖：背景那一次沒問到，手上的答案還在', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server.offline = true;
+      guide.refresh();
+      await pumpEventQueue();
+      expect(guide.state.progress!.hasSuccessfulChat, isFalse);
     });
 
     test('還沒解鎖、送出過聊天卻沒收到回覆：馬上另開也重問，伺服器說成功了就能自選', () async {
@@ -128,7 +147,7 @@ void main() {
       );
       expect(guide.readyForNewConversation(), isTrue);
 
-      // 真的還沒成功：照樣是首局，每次另開都重問。
+      // 真的還沒成功：照樣是首局，每次另開都先等答案。
       final other = open(owner: 'user-b');
       await pumpEventQueue();
       other.chatSent();
@@ -140,7 +159,7 @@ void main() {
       expect(other.readyForNewConversation(), isFalse);
     });
 
-    test('問到過、還沒解鎖：重開 App 要再問到才算數，連不上就停著，不當成首局；再試一次問到了就能開', () async {
+    test('問到過、還沒解鎖：重開 App 先等這次的答案；問不到就照沒有這個功能，不鎖也不擋；之後問到了照樣是首局', () async {
       open();
       await pumpEventQueue();
 
@@ -148,15 +167,71 @@ void main() {
       final reopened = open();
       expect(reopened.state.account, isA<PracticeGuideAccountUnknown>());
       expect(reopened.readyForNewConversation(), isFalse);
-      expect(
-        await reopened.prepareNewConversation(),
-        isA<PracticeGuideAccountUnknown>(),
-      );
+      await pumpEventQueue();
+      expect(reopened.state.account, isA<PracticeGuideAccountUnsupported>());
+      expect(reopened.readyForNewConversation(), isTrue);
+      await pumpEventQueue();
 
       server.offline = false;
-      final account = await reopened.prepareNewConversation();
-      expect((account as PracticeGuideAccountReady).progress.cohort,
-          PracticeGuideCohort.newcomer);
+      expect(reopened.readyForNewConversation(), isTrue);
+      await pumpEventQueue();
+      expect(reopened.state.progress!.cohort, PracticeGuideCohort.newcomer);
+      expect(reopened.state.progress!.hasSuccessfulChat, isFalse);
+    });
+
+    test('等的那一次沒問到（剛回到前景、網路還沒好）：開的同時在背景再問一次，問到了照樣是首局', () async {
+      open();
+      await pumpEventQueue();
+      server.requests.clear();
+
+      var failures = 1;
+      server.hold = (_) async {
+        if (failures-- > 0) throw PracticeApiException('offline', status: 503);
+      };
+      final guide = open();
+      expect(
+        await guide.prepareNewConversation(),
+        isA<PracticeGuideAccountUnsupported>(),
+      );
+      await pumpEventQueue();
+      expect(guide.state.progress!.hasSuccessfulChat, isFalse);
+      expect(server.requests, ['sync', 'sync']);
+    });
+
+    testWidgets('問到過、還沒解鎖、伺服器一直不回：最多等三秒就照沒有這個功能開；答案晚到照樣算數', (tester) async {
+      open();
+      await tester.pump();
+
+      final late = Completer<void>();
+      server.hold = (_) => late.future;
+      final guide = open();
+      PracticeGuideAccount? account;
+      unawaited(
+        guide.prepareNewConversation().then((value) => account = value),
+      );
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(account, isNull);
+      expect(guide.state.account, isA<PracticeGuideAccountUnknown>());
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(account, isA<PracticeGuideAccountUnsupported>());
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+
+      late.complete();
+      await tester.pump();
+      expect(guide.state.progress!.hasSuccessfulChat, isFalse);
+    });
+
+    test('已經解鎖：五分鐘內問過就直接開、不再問；過了先等答案（上次選的可能在別台換過）', () async {
+      server.seed(_a, chatted: true);
+      final guide = open();
+      await pumpEventQueue();
+      now = now.add(const Duration(minutes: 4));
+      expect(guide.readyForNewConversation(), isTrue);
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+
+      now = now.add(const Duration(minutes: 1));
+      expect(guide.readyForNewConversation(), isFalse);
     });
 
     test('已經解鎖：連不上也照上次記著的開', () async {
@@ -219,7 +294,7 @@ void main() {
   group('伺服器沒有這個功能', () {
     setUp(() => server.supported = false);
 
-    test('問到就照沒有引導時的樣子，這次開 App 不再問', () async {
+    test('問到就照沒有引導時的樣子，剛問過就不再問', () async {
       final guide = open();
       await pumpEventQueue();
       expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
@@ -233,6 +308,31 @@ void main() {
       await pumpEventQueue();
       expect(server.requests, ['sync']);
       expect(guide.state.turnCue, isNull);
+    });
+
+    test('App 一直開著：五分鐘內不再問；過了每次用到都在背景問，伺服器這時打開了就拿得到', () async {
+      final guide = open();
+      await pumpEventQueue();
+      now = now.add(const Duration(minutes: 4));
+      guide.refresh();
+      expect(guide.readyForNewConversation(), isTrue);
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+
+      now = now.add(const Duration(minutes: 1));
+      guide.refresh();
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync'], reason: '還是沒有，再等五分鐘');
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+      guide.refresh();
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync']);
+
+      server.supported = true;
+      now = now.add(const Duration(minutes: 5));
+      expect(guide.readyForNewConversation(), isTrue, reason: '一樣不用等');
+      await pumpEventQueue();
+      expect(guide.state.progress!.cohort, PracticeGuideCohort.newcomer);
     });
 
     test('下次開 App 連不上：一樣不等；回到前景再問', () async {
@@ -596,6 +696,18 @@ void main() {
     );
     expect(store.load(_a), same(saved));
     expect(server.requests, ['sync']);
+  });
+
+  test('換過帳號之後，還在路上的那一次才失敗：進度不動', () async {
+    server.rememberedOn(store, _a);
+    final hold = Completer<void>();
+    server.hold = (_) => hold.future;
+    final guide = open();
+    current = false;
+    server.offline = true;
+    hold.complete();
+    await pumpEventQueue();
+    expect(guide.state.account, isA<PracticeGuideAccountUnknown>());
   });
 
   test('已經解鎖的人等進度時換了帳號：不拿他的來開局', () async {

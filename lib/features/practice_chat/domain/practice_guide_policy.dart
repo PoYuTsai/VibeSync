@@ -200,12 +200,12 @@ sealed class PracticeGuideAccount {
   const PracticeGuideAccount();
 }
 
-/// 伺服器開著這個功能，但這次還沒讀到、或讀取失敗：不能當成首局，也不能當成已解鎖。
+/// 上次問到時功能開著、帳號還沒解鎖，這次還在問：不能當成首局，也不能當成已解鎖。
 class PracticeGuideAccountUnknown extends PracticeGuideAccount {
   const PracticeGuideAccountUnknown();
 }
 
-/// 伺服器沒有開這個功能，或還沒確認它開著：開局方式跟沒有引導時一樣。
+/// 伺服器沒有開這個功能，或沒辦法確認它開著（從沒問到過、這次問不到）：開局方式跟沒有引導時一樣。
 class PracticeGuideAccountUnsupported extends PracticeGuideAccount {
   const PracticeGuideAccountUnsupported();
 }
@@ -238,9 +238,16 @@ class PracticeConversationSetup {
   final int? completedTurns;
 }
 
-enum PracticeOpenIntent { fresh, restore, continued }
+enum PracticeOpenIntent {
+  fresh,
 
-/// 開局或接回一段對話要用的設定；null＝帳號狀態還不知道，先不建（畫面留在載入或重試）。
+  /// 剛照手上的進度開好，替這一段問的答案到了。
+  answered,
+  restore,
+  continued,
+}
+
+/// 開局或接回一段對話要用的設定；null＝帳號狀態還不知道，先不建（畫面留在準備中）。
 ///
 /// [current]：接回與續聊時是那段對話原本的設定；開新的一段時是手上沿用的值，只有伺服器沒有這個
 /// 功能、或舊戶沒主動選過時才用得到。[startedChatting]＝那段對話已經有訊息。
@@ -253,7 +260,13 @@ PracticeConversationSetup? decidePracticeOpening({
       resolveDifficulty,
   bool startedChatting = false,
 }) {
-  if (intent != PracticeOpenIntent.fresh) {
+  // 照手上的進度鎖成首局、答案說別台已經解鎖：這一段是解鎖之後才開的，照新的一段重定。
+  final openedAfterUnlock = intent == PracticeOpenIntent.answered &&
+      !startedChatting &&
+      current.firstSetupLocked == true &&
+      account is PracticeGuideAccountReady &&
+      account.progress.hasSuccessfulChat;
+  if (intent != PracticeOpenIntent.fresh && !openedAfterUnlock) {
     if (intent == PracticeOpenIntent.continued || startedChatting) {
       return current;
     }
