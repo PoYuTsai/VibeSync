@@ -781,11 +781,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _random = random,
         super(_initialState(
           initialSession: initialSession,
-          draft: _draftToRestore(
-            _validDraft(draftStore, now),
-            pendingFirstSendStore,
-            repository,
-          ),
+          draft: _validDraft(draftStore, repository, now),
           sessionId: sessionId,
           createdAt: createdAt ?? now,
         )) {
@@ -1635,61 +1631,29 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 取回未過期的 draft；無／過期回 null。過期＝now 已到或超過 draft 的 nextResetAt
   /// （該草稿屬上一個重置視窗）。
+  ///
+  /// 那一場已經有正式對話也回 null：對話存好、草稿還沒清掉時 App 被關掉就會這樣。接回來是同一個編號的空白對話，下一次
+  /// 存檔會蓋掉聊過的與拆解。
   static PracticeDrawDraft? _validDraft(
     PracticeDrawDraftStore store,
+    PracticeSessionRepository repository,
     DateTime now,
   ) {
     final d = store.load();
     if (d == null) return null;
     if (!now.isBefore(d.nextResetAt)) return null; // now >= nextResetAt → 過期
+    if (repository.getById(d.sessionId) != null) return null;
     return d;
-  }
-
-  /// 翻好的這張牌，第一則可能是在另一場送出的（從圖鑑點她的卡會開新的一場）。那則還沒收到回覆，就接回那一場：
-  /// 草稿換成它的編號與設定，再送不會多扣（#269 第 1 項）。
-  static PracticeDrawDraft? _draftToRestore(
-    PracticeDrawDraft? draft,
-    PracticePendingFirstSendStore pendingFirstSendStore,
-    PracticeSessionRepository repository,
-  ) {
-    if (draft == null) return null;
-    final unanswered = _unansweredFirstSends(
-      pendingFirstSendStore,
-      repository,
-      draft.profileId,
-    ).where((pending) => !pending.isContinuation).firstOrNull;
-    if (unanswered == null || unanswered.sessionId == draft.sessionId) {
-      return draft;
-    }
-    return draft.copyWith(
-      sessionId: unanswered.sessionId,
-      visiblePracticeThreadId: unanswered.visiblePracticeThreadId,
-      difficulty: unanswered.difficulty,
-      difficultyPreference: unanswered.difficultyPreference,
-      learningMode: unanswered.learningModes.first,
-      firstSetupLocked: unanswered.firstSetupLocked,
-      // 她還沒回過，溫度計照這個難度與模式的起點（[_stateFromDraft] 補上）。
-      temperatureScore: null,
-      familiarityScore: null,
-      relationshipStageLabel: null,
-    );
   }
 
   /// 跟 [profileId] 送出過第一則、還沒收到她回覆的場次，最近送出的在前面（#269 第 1 項）。手機上已經有紀錄的那一場
   /// 收到過回覆，不算。
-  static Iterable<PracticePendingFirstSend> _unansweredFirstSends(
-    PracticePendingFirstSendStore store,
-    PracticeSessionRepository repository,
-    String profileId,
-  ) =>
-      store.load().where((pending) =>
-          pending.profileId == profileId &&
-          repository.getById(pending.sessionId) == null);
-
   Iterable<PracticePendingFirstSend> _unansweredFirstSendsTo(
     String profileId,
   ) =>
-      _unansweredFirstSends(_pendingFirstSendStore, _repo, profileId);
+      _pendingFirstSendStore.load().where((pending) =>
+          pending.profileId == profileId &&
+          _repo.getById(pending.sessionId) == null);
 
   /// 同 [_unansweredFirstSendsTo]，只看新開的那一場，不看續聊的。
   PracticePendingFirstSend? _unansweredFreshSendTo(String profileId) =>
@@ -1701,8 +1665,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// [resumeSession] 點到同一場）。
   bool _awaitingFirstReplyFrom(String profileId) =>
       state.isSending &&
-      state.aiReplyCount == 0 &&
-      state.girl?.profileId == profileId;
+      _unansweredFirstSendsTo(profileId)
+          .any((pending) => pending.sessionId == state.sessionId);
 
   /// 跟 [girl] 開新的一場要用的編號與設定。上次跟她開的那一場，第一則還沒收到回覆，就沿用那一場的：伺服器照編號扣
   /// 額度，再送不會多扣（#269 第 1 項）；設定在送出時就定案了，不看帳號進度。沒有才用新的編號，設定照
@@ -2986,16 +2950,12 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     _activeSendPipelineToken = sendPipelineToken;
     final isFirstSend = priorState.aiReplyCount == 0;
     PracticePendingFirstSend? earlierFirstSend;
-    // 伺服器明講擋下這一次、沒有扣：放回送出前的那一筆，本來沒有就不用記。擋下的是這一種模式（[modeRefused]），
-    // 之後就不再用它。
-    void undoPendingFirstSend({bool modeRefused = false}) {
-      final earlier = modeRefused
-          ? earlierFirstSend?.withoutMode(priorState.learningMode)
-          : earlierFirstSend;
-      unawaited(earlier == null
-          ? _pendingFirstSendStore.clearFor(priorState.sessionId)
-          : _pendingFirstSendStore.save(earlier));
-    }
+    // 伺服器擋下這一次：那一筆改成 [kept]，null＝不記了，下次點她就開新的一場。這一場還在畫面上才算
+    // （[ownsPriorSendState]）：離開之後可能已經用同一個編號又送了一次，現在記著的是那一次。
+    void settleRefusedFirstSend(PracticePendingFirstSend? kept) =>
+        unawaited(kept == null
+            ? _pendingFirstSendStore.clearFor(priorState.sessionId)
+            : _pendingFirstSendStore.save(kept));
 
     try {
       final normalizedAppliedHintText = appliedHintText?.trim();
@@ -3199,8 +3159,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         }
       }
     } on PracticeQuotaExceededException catch (e) {
-      undoPendingFirstSend();
       if (!ownsPriorSendState()) return;
+      // 沒有扣：放回送出前的那一筆，本來沒有就不用記。
+      settleRefusedFirstSend(earlierFirstSend);
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -3212,9 +3173,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         restoreText: trimmed,
       );
     } on PracticeSessionCompleteException {
-      // 這個編號不能再聊：下次跟她開新的一場，不要又回到這裡。
-      unawaited(_pendingFirstSendStore.clearFor(priorState.sessionId));
       if (!ownsPriorSendState()) return;
+      settleRefusedFirstSend(null); // 這個編號不能再聊
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -3224,10 +3184,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         restoreText: trimmed,
       );
     } on PracticeModeLockedException {
-      undoPendingFirstSend(modeRefused: true);
       // 同一輪已用另一種模式進行中：只提示切回，絕不標 sessionComplete
       // （誤標會引導「續聊同一位」開新 billing session 多扣一則）、不鎖輸入。
       if (!ownsPriorSendState()) return;
+      settleRefusedFirstSend(earlierFirstSend?.withoutMode(learningMode));
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -3236,9 +3196,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         restoreText: trimmed,
       );
     } on PracticeUpgradeRequiredException {
-      // 伺服器不讓這一輪續聊（例如方案到期）：下次跟她開新的一場，不要又回到這裡。
-      unawaited(_pendingFirstSendStore.clearFor(priorState.sessionId));
       if (!ownsPriorSendState()) return;
+      settleRefusedFirstSend(null); // 不讓這一輪續聊（例如方案到期）
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -3252,8 +3211,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // server 否決本場對象的 Game：把 Game 標回未解鎖（分頁變「SR解鎖」）
       // 並退回標準模式，讓這則訊息可以直接重送。舊版 App 的 catalog 落後於
       // server（rarity 判定不同）時唯一的落地點，不得混進 generic 生成失敗。
-      undoPendingFirstSend(modeRefused: true);
       if (!ownsPriorSendState()) return;
+      settleRefusedFirstSend(earlierFirstSend?.withoutMode(learningMode));
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -3266,6 +3225,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     } on PracticeApiException catch (e) {
       // 429＝server per-user 模型限流：顯示 server 稍等文案、不標 quota。
       if (!ownsPriorSendState()) return;
+      // 400＝請求本身不對，沒有扣，同一場再送也一樣（例如續聊帶的前文過不了檢查）。
+      if (e.status == 400) settleRefusedFirstSend(null);
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -3283,8 +3244,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         errorMessage: '回覆等太久了，請確認網路後再試一次。',
         restoreText: trimmed,
       );
-    } catch (_) {
+    } catch (error) {
       if (!ownsPriorSendState()) return;
+      // 續聊每次都帶同一段前文，伺服器生不出回覆，再送多半還是這樣。新的一場只有這一句，換一句就好，照記。
+      if (error is PracticeGenerationFailedException &&
+          priorState.roundIndex > 1) {
+        settleRefusedFirstSend(null);
+      }
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
       state = restoredPriorState().copyWith(
@@ -4259,11 +4225,20 @@ final practicePendingDrawStoreProvider =
   return HivePracticePendingDrawStore(() => StorageService.settingsBox);
 });
 
-/// 還沒收到回覆的第一則（#269 第 1 項）：讓回覆遺失的那一場活過離開聊天與重開 App，再送不會多扣。
+/// 是不是網頁版；測試改不了 [kIsWeb]，從這裡換。
+final practiceIsWebProvider = Provider<bool>((ref) => kIsWeb);
+
+/// 還沒收到回覆的第一則（#269 第 1 項）：讓回覆遺失的那一場活過離開聊天與重開 App，再送不會多扣。一個資料主人一份
+/// （[PracticeDataAccess.ownerId]）。網頁版不記，見 [NoopPracticePendingFirstSendStore]。
 final practicePendingFirstSendStoreProvider =
-    Provider<PracticePendingFirstSendStore>((ref) {
-  return HivePracticePendingFirstSendStore(() => StorageService.settingsBox);
-});
+    Provider.family<PracticePendingFirstSendStore, String?>(
+  (ref, ownerId) => ref.watch(practiceIsWebProvider)
+      ? const NoopPracticePendingFirstSendStore()
+      : HivePracticePendingFirstSendStore(
+          () => StorageService.settingsBox,
+          ownerId: ownerId,
+        ),
+);
 
 /// 練習室本機資料的世代（[StorageService.practiceDataEpoch]，#174；#176 主審第 1 輪改成練習室專用）：聊天控制器
 /// 建立時記下來，之後練習室的本機資料清過（登出、換帳號、刪帳號），這個控制器還在路上的工作就不再讀寫手機
@@ -4737,7 +4712,7 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
       localDataFence,
     ),
     pendingFirstSendStore: FencedPracticePendingFirstSendStore(
-      ref.read(practicePendingFirstSendStoreProvider),
+      ref.read(practicePendingFirstSendStoreProvider(access.ownerId)),
       localDataFence,
     ),
     appliedHintStore: FencedPracticeAppliedHintStore(

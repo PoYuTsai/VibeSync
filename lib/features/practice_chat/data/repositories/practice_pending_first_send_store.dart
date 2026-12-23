@@ -21,6 +21,10 @@ class PracticePendingFirstSend {
     required this.firstSetupLocked,
   });
 
+  /// 伺服器收的編號最長幾個字（`validate.ts`）。
+  static const int _maxSessionIdLength = 64;
+  static const int _maxThreadIdLength = 128;
+
   final String sessionId;
 
   /// 續聊同一位時是原本那段對話的編號；新的一場就是 [sessionId]。
@@ -77,7 +81,7 @@ class PracticePendingFirstSend {
         'firstSetupLocked': firstSetupLocked,
       };
 
-  /// 欄位缺漏／型別不對回 null（當不存在），絕不丟例外。
+  /// 欄位缺漏／型別不對、編號伺服器不收，回 null（當不存在），絕不丟例外。
   static PracticePendingFirstSend? fromJson(dynamic json) {
     if (json
         case {
@@ -88,7 +92,11 @@ class PracticePendingFirstSend {
           'difficultyPreference': final String difficultyPreference,
           'learningModes': [final String latestMode, ...final earlierModes],
           'firstSetupLocked': final bool firstSetupLocked,
-        } when sessionId.isNotEmpty) {
+        }
+        when sessionId.isNotEmpty &&
+            sessionId.length <= _maxSessionIdLength &&
+            visiblePracticeThreadId.isNotEmpty &&
+            visiblePracticeThreadId.length <= _maxThreadIdLength) {
       return PracticePendingFirstSend(
         sessionId: sessionId,
         visiblePracticeThreadId: visiblePracticeThreadId,
@@ -140,16 +148,37 @@ class InMemoryPracticePendingFirstSendStore
       _pending = _without(_pending, sessionId);
 }
 
+/// 網頁版用的：不記，也就不沿用，再送跟原本一樣是新的一場。存檔（含翻牌草稿）是所有分頁共用的，兩個分頁拿到同一個
+/// 編號會互相蓋掉對話，要有跨分頁的檢查才能做。
+class NoopPracticePendingFirstSendStore
+    implements PracticePendingFirstSendStore {
+  const NoopPracticePendingFirstSendStore();
+
+  @override
+  List<PracticePendingFirstSend> load() => const [];
+
+  @override
+  Future<void> save(PracticePendingFirstSend pending) async {}
+
+  @override
+  Future<void> clearFor(String sessionId) async {}
+}
+
 /// 正式版本：JSON 存進既有的加密 settings box（同 HivePracticePendingDrawStore，不新增 Hive typeId）。
 ///
 /// Hive 的 put 在呼叫當下就改好記憶體裡的值，所以「讀、改、寫」中間插不進別的寫入。
+///
+/// 每一筆都記著是哪個帳號的，只讀得到 [ownerId] 自己的：登出會清掉整份，但退回還不認得這份的舊版登出就清不到。別人的
+/// 下次寫入時丟掉。
 class HivePracticePendingFirstSendStore
     implements PracticePendingFirstSendStore {
-  HivePracticePendingFirstSendStore(this._openBox);
+  HivePracticePendingFirstSendStore(this._openBox, {required this.ownerId});
 
   final Box Function() _openBox;
+  final String? ownerId;
 
   static const String storageKey = 'practice_pending_first_sends';
+  static const String _ownerKey = 'owner';
 
   @override
   List<PracticePendingFirstSend> load() {
@@ -159,6 +188,7 @@ class HivePracticePendingFirstSendStore
       final decoded = jsonDecode(raw);
       if (decoded is! List) return const [];
       return decoded
+          .where((item) => item is Map && item[_ownerKey] == ownerId)
           .map(PracticePendingFirstSend.fromJson)
           .nonNulls
           .toList(growable: false);
@@ -186,7 +216,9 @@ class HivePracticePendingFirstSendStore
       } else {
         await box.put(
           storageKey,
-          jsonEncode([for (final item in pending) item.toJson()]),
+          jsonEncode([
+            for (final item in pending) {...item.toJson(), _ownerKey: ownerId},
+          ]),
         );
       }
     } catch (_) {

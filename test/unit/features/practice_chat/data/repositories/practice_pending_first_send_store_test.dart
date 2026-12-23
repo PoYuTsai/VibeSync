@@ -73,11 +73,24 @@ void main() {
           reason: '$key 型別不對',
         );
       }
-      expect(
-        PracticePendingFirstSend.fromJson({...json, 'sessionId': ''}),
-        isNull,
-      );
       expect(PracticePendingFirstSend.fromJson('s1'), isNull);
+    });
+
+    test('編號伺服器不收（空的、太長）→ null：拿去用每次都會被拒', () {
+      for (final (key, longest) in [
+        ('sessionId', 64),
+        ('visiblePracticeThreadId', 128),
+      ]) {
+        PracticePendingFirstSend? withIdOf(int length) =>
+            PracticePendingFirstSend.fromJson({
+              ..._pending('s1').toJson(),
+              key: ''.padLeft(length, 'x'),
+            });
+
+        expect(withIdOf(0), isNull, reason: key);
+        expect(withIdOf(longest), isNotNull, reason: key);
+        expect(withIdOf(longest + 1), isNull, reason: key);
+      }
     });
 
     test('不認得的難度偏好、模式 → 用預設的，編號照樣留著', () {
@@ -119,7 +132,7 @@ void main() {
     'InMemoryPracticePendingFirstSendStore':
         InMemoryPracticePendingFirstSendStore.new,
     'HivePracticePendingFirstSendStore': () =>
-        HivePracticePendingFirstSendStore(() => box),
+        HivePracticePendingFirstSendStore(() => box, ownerId: 'user-a'),
   };
   for (final MapEntry(key: name, value: create) in stores.entries) {
     group(name, () {
@@ -163,11 +176,24 @@ void main() {
     });
   }
 
+  test('HivePracticePendingFirstSendStore：只看得到自己帳號的，別人的下次寫入就丟掉', () async {
+    HivePracticePendingFirstSendStore storeOf(String? ownerId) =>
+        HivePracticePendingFirstSendStore(() => box, ownerId: ownerId);
+    await storeOf('user-a').save(_pending('a'));
+
+    expect(_ids(storeOf('user-a')), ['a']);
+    expect(_ids(storeOf('user-b')), isEmpty);
+    expect(_ids(storeOf(null)), isEmpty);
+    await storeOf('user-b').save(_pending('b'));
+    expect(_ids(storeOf('user-b')), ['b']);
+    expect(_ids(storeOf('user-a')), isEmpty);
+  });
+
   group('HivePracticePendingFirstSendStore 讀寫不了的時候', () {
     const key = HivePracticePendingFirstSendStore.storageKey;
 
     test('整份讀不懂 → 當作沒有，再存就好了', () async {
-      final store = HivePracticePendingFirstSendStore(() => box);
+      final store = HivePracticePendingFirstSendStore(() => box, ownerId: null);
       for (final broken in ['不是 JSON', '{"sessionId":"a"}', 42]) {
         await box.put(key, broken);
         expect(store.load(), isEmpty, reason: '$broken');
@@ -187,13 +213,13 @@ void main() {
       );
 
       expect(
-        _ids(HivePracticePendingFirstSendStore(() => box)),
+        _ids(HivePracticePendingFirstSendStore(() => box, ownerId: null)),
         ['a'],
       );
     });
 
     test('清到沒有就把鍵拿掉；沒有要清的不寫檔', () async {
-      final store = HivePracticePendingFirstSendStore(() => box);
+      final store = HivePracticePendingFirstSendStore(() => box, ownerId: null);
       await store.save(_pending('a'));
       final writes = <BoxEvent>[];
       final watching = box.watch(key: key).listen(writes.add);
@@ -210,6 +236,7 @@ void main() {
     test('box 還沒開（丟例外）：讀回空的，存、清都不往外丟', () async {
       final store = HivePracticePendingFirstSendStore(
         () => throw HiveError('Box not found.'),
+        ownerId: null,
       );
 
       expect(store.load(), isEmpty);

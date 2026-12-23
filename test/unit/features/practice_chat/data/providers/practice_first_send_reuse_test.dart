@@ -16,18 +16,23 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_pendi
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_chat_quote.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_hint.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 
+import '../../../../../helpers/fake_practice_guide.dart';
 import '../../../../../helpers/memory_analysis_history_repository.dart';
 
 const _lily = 'practice_girl_010';
 const _mia = 'practice_girl_004';
 
+/// 前文裡有這一句，她就生不出回覆。
+const _unanswerable = '接不下去的話';
+
 /// 照正式伺服器記帳（`commit_practice_chat_turn`）：一個場次編號只扣一次，之後只加回合；模式在第一次入帳時定下來，
-/// 同一場換一種就回 409。
+/// 同一場換一種就回 409。請求本身不對回 400，不扣（`validate.ts`）。
 class _Server {
   /// 扣過額度的場次 → 她回過幾則。
   final ledger = <String, int>{};
@@ -39,7 +44,7 @@ class _Server {
   /// 她回了、額度也扣了，回覆沒送到手機。
   bool losesReplies = false;
 
-  /// 設了就先停住，等它完成才把回覆送到手機。
+  /// 設了就先停住，等它完成才把回覆（或拒絕）送到手機。
   Completer<void>? replyOnTheWay;
 
   /// 免費用戶續聊同一位（第二輪起）會被擋。
@@ -51,6 +56,9 @@ class _Server {
   /// 不給這位玩 Game。
   bool refusesGame = false;
 
+  /// 暫時擋下：過一會兒就好，不是這一場不行。
+  PracticeInvokeResponse? busy;
+
   /// 翻牌翻到誰。
   String nextDraw = _lily;
 
@@ -61,6 +69,7 @@ class _Server {
     if (body['prefetch'] == true) return _ok({'prefetched': true});
     return switch (body['mode']) {
       'chat' => _chat(body),
+      'debrief' => _debrief(),
       'draw_profile' => _draw(),
       _ => const PracticeInvokeResponse(
           status: 400,
@@ -71,8 +80,20 @@ class _Server {
 
   Future<PracticeInvokeResponse> _chat(Map<String, dynamic> body) async {
     if (unreachable) throw const SocketException('沒有網路');
+    final answer = _answer(body);
+    final lost = losesReplies && answer.status == 200;
+    await replyOnTheWay?.future;
+    if (lost) throw TimeoutException('回覆沒送到手機');
+    return answer;
+  }
+
+  PracticeInvokeResponse _answer(Map<String, dynamic> body) {
     final id = body['sessionId'] as String;
     final mode = body['practiceMode'] as String;
+    if (id.length > 64) return _refused(400, 'invalid_sessionId');
+    if ('${body['memorySummary']}'.contains(RegExp(r'IMG_\d+'))) {
+      return _refused(400, 'invalid_memorySummary');
+    }
     if (freeUser && (body['roundIndex'] as int) > 1) {
       return _refused(402, 'practice_upgrade_required');
     }
@@ -86,12 +107,14 @@ class _Server {
     if (turns > kMaxPracticeAiReplies) {
       return _refused(409, 'practice_session_complete');
     }
+    if (busy case final busy?) return busy;
     if (quotaUsedUp && turns == 1) return _refused(429, 'quota_exceeded');
+    // 先生成、後扣款：生不出來就沒有扣。
+    if ('${body['memorySummary']}'.contains(_unanswerable)) {
+      return _refused(500, 'practice_generation_failed');
+    }
     ledger[id] = turns;
     _modes[id] = mode;
-    final lost = losesReplies;
-    await replyOnTheWay?.future;
-    if (lost) throw TimeoutException('回覆沒送到手機');
     return _ok({
       'reply': '嗯？',
       'aiTurnCount': turns,
@@ -99,6 +122,19 @@ class _Server {
       'costDeducted': turns == 1 ? 1 : 0,
     });
   }
+
+  Future<PracticeInvokeResponse> _debrief() async => _ok({
+        'fallbackUsed': false,
+        'generationSource': 'model',
+        'qualitySchemaVersion': kPracticeDebriefQualitySchemaVersion,
+        'card': {
+          'summary': '聊得不錯',
+          'strengths': ['接得住'],
+          'watchouts': ['別太急'],
+          'suggestedLine': '下次一起去？',
+          'vibe': '暖',
+        },
+      });
 
   Future<PracticeInvokeResponse> _draw() async => _ok({
         'profile': {
@@ -157,25 +193,47 @@ void main() {
   late _Server server;
   late ProviderContainer app;
 
+  /// 登入的帳號；null＝沒掛資料關卡（跟原本的測試一樣）。
+  String? owner;
+  bool web = false;
+
   PracticeChatController chat() =>
       app.read(practiceChatControllerProvider.notifier);
   PracticeChatState state() => app.read(practiceChatControllerProvider);
   Iterable<String> texts() => state().messages.map((m) => m.text);
 
-  Future<void> openApp() async {
-    sessions = await Hive.openBox<PracticeSession>('practice_sessions');
-    settings = await Hive.openBox<dynamic>(AppConstants.settingsBox);
-    app = ProviderContainer(
+  /// 用手機上這份存檔開一個 App；網頁版再叫一次就是另一個分頁。
+  ProviderContainer start() {
+    final started = ProviderContainer(
       overrides: [
         practiceControllerApiFactoryProvider.overrideWithValue(
           (_, __) => PracticeChatApiService(invoker: server.call),
         ),
         analysisHistoryRepositoryProvider
             .overrideWithValue(MemoryAnalysisHistoryRepository()),
+        practiceIsWebProvider.overrideWithValue(web),
+        if (owner case final owner?) ...[
+          practiceDataGateProvider
+              .overrideWithValue(FakePracticeDataGate(owner: owner)),
+          practiceSessionCredentialsProvider.overrideWithValue(
+            () => PracticeSessionCredentials(
+              userId: owner,
+              accessToken: 'token',
+            ),
+          ),
+          ...(FakePracticeGuideServer()..supported = false).overrides(),
+        ],
       ],
     );
     // 圖鑑頁一直看著聊天的控制器：離開聊天、再點一張卡，都還是同一個。
-    app.listen(practiceChatControllerProvider, (_, __) {});
+    started.listen(practiceChatControllerProvider, (_, __) {});
+    return started;
+  }
+
+  Future<void> openApp() async {
+    sessions = await Hive.openBox<PracticeSession>('practice_sessions');
+    settings = await Hive.openBox<dynamic>(AppConstants.settingsBox);
+    app = start();
   }
 
   Future<void> closeApp() async {
@@ -199,6 +257,8 @@ void main() {
       Hive.registerAdapter(PracticeSessionAdapter());
     }
     server = _Server();
+    owner = null;
+    web = false;
     await openApp();
   });
 
@@ -214,6 +274,13 @@ void main() {
     server.losesReplies = false;
     expect(server.ledger, hasLength(1), reason: '這一則伺服器已經扣了');
     expect(state().aiReplyCount, 0);
+  }
+
+  /// 沒有網路：伺服器沒收到，手機一樣記下了這一場。
+  Future<void> sendOffline() async {
+    server.unreachable = true;
+    await chat().sendMessage('嗨');
+    server.unreachable = false;
   }
 
   /// 再送一次：收得到回覆，而且沒有扣第二次。
@@ -245,13 +312,14 @@ void main() {
       await resendWithoutPayingAgain();
     });
 
-    test('翻到她、從圖鑑點她的卡才送：重開 App 接回翻牌草稿也是同一場', () async {
+    test('翻到她、從圖鑑點她的卡才送：重開 App 接回翻好的牌，再點她的卡', () async {
       await chat().drawNewPracticeGirl();
       chat().startSessionWithProfile(_lily);
       await sendAndLoseReply();
 
       await relaunch();
       expect(state().girl?.profileId, _lily, reason: '翻好的那張牌還在');
+      chat().startSessionWithProfile(_lily);
 
       await resendWithoutPayingAgain();
     });
@@ -314,6 +382,26 @@ void main() {
       expect(texts(), ['嗨', '嗯？']);
     });
 
+    test('正在等別位回覆的時候點回她：到她那一場，不會停在別位那裡', () async {
+      chat().startSessionWithProfile(_lily);
+      await sendAndLoseReply();
+      chat().startSessionWithProfile(_mia);
+      final replyOnTheWay = server.replyOnTheWay = Completer<void>();
+      final sending = chat().sendMessage('嗨');
+      await pumpEventQueue();
+
+      chat().startSessionWithProfile(_lily);
+      server.replyOnTheWay = null;
+      replyOnTheWay.complete();
+      await sending;
+      expect(server.ledger, hasLength(2), reason: '兩位各扣一次');
+      await chat().sendMessage('嗨');
+
+      expect(state().girl?.profileId, _lily);
+      expect(texts(), ['嗨', '嗯？']);
+      expect(server.ledger, hasLength(2), reason: '她那一場不能再扣');
+    });
+
     test('最後一則額度剛好扣在這一場：額度用完了，再點回來也送得出去', () async {
       chat().startSessionWithProfile(_lily);
       await sendAndLoseReply();
@@ -323,6 +411,26 @@ void main() {
 
       await resendWithoutPayingAgain();
     });
+
+    for (final (how, status, answer) in [
+      ('伺服器說送得太頻繁', 429, {'code': 'MODEL_RATE_LIMITED'}),
+      ('在伺服器前面就被限流（認不得的 429，App 會當成額度用完）', 429, const {}),
+      ('她剛好生不出回覆', 500, {'error': 'practice_generation_failed'}),
+    ]) {
+      test('再送時$how：還是那一場，過一會兒回來送不多扣', () async {
+        chat().startSessionWithProfile(_lily);
+        await sendAndLoseReply();
+        server.busy = PracticeInvokeResponse(status: status, data: answer);
+        await chat().sendMessage('嗨');
+        expect(state().restoreText, '嗨');
+        server.busy = null;
+
+        chat().startSessionWithProfile(_mia);
+        chat().startSessionWithProfile(_lily);
+
+        await resendWithoutPayingAgain();
+      });
+    }
 
     test('等回覆的時候離開又點回來：留在同一場，回覆照樣出現', () async {
       chat().startSessionWithProfile(_lily);
@@ -428,6 +536,16 @@ void main() {
       expect(texts(), ['上次聊到一半', '對呀', '嗨', '嗯？']);
     });
 
+    test('再送時沒有網路：還是那一輪，連上了再送不多扣', () async {
+      await continueAndLoseReply();
+      await sendOffline();
+
+      chat().startSessionWithProfile(_lily, isPaid: true);
+
+      expectBackInSecondRound();
+      await resendWithoutPayingAgain();
+    });
+
     test('從她的貼文按 ✈︎ 進來：接著上一段，還是同一輪', () async {
       await continueAndLoseReply();
 
@@ -464,7 +582,7 @@ void main() {
         api: PracticeChatApiService(invoker: server.call),
         repository: PracticeSessionRepository(sessions),
         pendingFirstSendStore:
-            HivePracticePendingFirstSendStore(() => settings),
+            HivePracticePendingFirstSendStore(() => settings, ownerId: null),
         circleDmQuote: () => false,
       );
       addTearDown(quoteOff.dispose);
@@ -571,7 +689,7 @@ void main() {
       await resendWithoutPayingAgain();
     });
 
-    test('翻牌草稿記的是翻到時的設定：接回草稿也照送出那一則時的', () async {
+    test('翻牌草稿記的是翻到時的設定：重開 App 再點她，照送出那一則時的', () async {
       await chat().drawNewPracticeGirl();
       // 翻好先去聊完另一場新手模式的，再點她的卡：設定沿用新手，草稿還是翻到時的標準。
       final other = PracticeSession(
@@ -592,8 +710,9 @@ void main() {
       await sendAndLoseReply();
 
       await relaunch();
+      expect(state().learningMode, PracticeLearningMode.standard);
+      chat().startSessionWithProfile(_lily);
 
-      expect(state().girl?.profileId, _lily);
       expect(state().learningMode, PracticeLearningMode.beginner);
       expect(state().temperatureScore, isNotNull);
       await resendWithoutPayingAgain();
@@ -614,12 +733,6 @@ void main() {
     });
 
     group('換了模式再送，兩次都沒收到回覆', () {
-      Future<void> sendOffline() async {
-        server.unreachable = true;
-        await chat().sendMessage('嗨');
-        server.unreachable = false;
-      }
-
       test('入帳的是後一種：再點回來就是它，送得出去', () async {
         chat().startSessionWithProfile(_lily);
         await sendOffline();
@@ -650,6 +763,224 @@ void main() {
         expect(state().learningMode, PracticeLearningMode.standard);
         await resendWithoutPayingAgain();
       });
+    });
+  });
+
+  group('重開 App 接回翻好的牌：照草稿，不拿那些紀錄換掉', () {
+    for (final (how, forget) in [
+      (
+        '舊版送的，本來就沒記',
+        () => settings.delete(HivePracticePendingFirstSendStore.storageKey),
+      ),
+      (
+        '被之後的 20 場擠掉了',
+        () async {
+          for (var i = 0; i < PracticePendingFirstSendStore.maxSessions; i++) {
+            chat().startSessionWithProfile('practice_girl_0${11 + i}');
+            await sendOffline();
+          }
+        },
+      ),
+    ]) {
+      test('翻到她就送、沒收到，那一筆$how；又點她、沒有網路送過一次：接回來再送不多扣', () async {
+        await chat().drawNewPracticeGirl();
+        chat().setDifficultyPreference(PracticeDifficultyPreference.challenge);
+        await sendAndLoseReply();
+        await forget();
+        expect(
+          '${settings.get(HivePracticePendingFirstSendStore.storageKey)}',
+          isNot(contains(_lily)),
+        );
+        chat().startSessionWithProfile(_lily);
+        await sendOffline();
+
+        await relaunch();
+
+        expect(state().difficulty, 'challenge', reason: '接回的是翻好的那張牌');
+        await resendWithoutPayingAgain();
+      });
+    }
+
+    for (final resent in [true, false]) {
+      test(
+          '${resent ? '再點她重送' : '翻到她就送'}、對話存好了，草稿還沒清掉 App 就被關掉：'
+          '看完拆解再重開，不會用同一個編號重新開始、蓋掉聊過的', () async {
+        await chat().drawNewPracticeGirl();
+        if (resent) {
+          await sendAndLoseReply();
+          chat().startSessionWithProfile(_lily);
+        }
+        final notCleared = Map<dynamic, dynamic>.of(settings.toMap());
+        await chat().sendMessage('嗨');
+        final finished = state().sessionId;
+        await settings.putAll(notCleared);
+        await relaunch();
+        expect(state().sessionId, finished, reason: '還沒聊完的那一場接得回來');
+        await chat().endPractice();
+
+        await relaunch();
+        await chat().sendMessage('另一句');
+
+        final kept = PracticeSessionRepository(sessions).getById(finished)!;
+        expect(kept.messages.map((m) => m.text), ['嗨', '嗯？']);
+        expect(kept.hasDebrief, isTrue);
+      });
+    }
+  });
+
+  group('伺服器每次都會拒的：點她就開新的一場，不會卡住', () {
+    for (final (why, firstLine) in [
+      ('第一句的照片編號進了前文摘要', '照片編號 IMG_1234'),
+      ('第一句讓她每次都生不出回覆', _unanswerable),
+    ]) {
+      for (final lostOnce in [false, true]) {
+        test('續聊第三輪，$why${lostOnce ? '（前一次沒有網路）' : ''}', () async {
+          final last = _finishedRound('last').copyWith(
+            roundIndex: 2,
+            messages: [
+              for (var i = 0; i < 40; i++) ...[
+                PracticeMessage(role: 'user', text: i == 0 ? firstLine : '在嗎'),
+                const PracticeMessage(role: 'ai', text: '好看'),
+              ],
+            ],
+          );
+          await PracticeSessionRepository(sessions).save(last);
+          chat().resumeSession(last);
+          chat().continueWithSamePartner(isPaid: true);
+          if (lostOnce) await sendOffline();
+          await chat().sendMessage('嗨');
+          expect(state().roundIndex, 3);
+          expect(state().restoreText, '嗨');
+          expect(server.ledger, isEmpty);
+
+          chat().startSessionWithProfile(_lily, isPaid: true);
+          await chat().sendMessage('嗨');
+
+          expect(state().roundIndex, 1);
+          expect(texts(), ['嗨', '嗯？']);
+        });
+      }
+    }
+
+    test('壞掉的紀錄（編號太長）：當作沒有', () async {
+      const key = HivePracticePendingFirstSendStore.storageKey;
+      chat().startSessionWithProfile(_lily);
+      await sendAndLoseReply();
+      final broken = '${settings.get(key)}'
+          .replaceAll(state().sessionId, ''.padLeft(65, 'x'));
+      await settings.put(key, broken);
+
+      chat().startSessionWithProfile(_lily);
+      await chat().sendMessage('嗨');
+
+      expect(texts(), ['嗨', '嗯？']);
+    });
+  });
+
+  test('上一個帳號的紀錄還留在手機上（退回舊版登出、換人登入，再升級）：讀不到，設定也不沿用', () async {
+    owner = 'user-a';
+    await relaunch();
+    chat().startSessionWithProfile(_lily);
+    chat().setDifficultyPreference(PracticeDifficultyPreference.challenge);
+    await chat().setPracticeLearningMode(PracticeLearningMode.beginner);
+    await sendAndLoseReply();
+    final theirs = state().sessionId;
+    await relaunch();
+    chat().startSessionWithProfile(_lily);
+    expect(state().sessionId, theirs, reason: '自己的還在');
+
+    owner = 'user-b';
+    await relaunch();
+    chat().startSessionWithProfile(_lily);
+
+    expect(state().sessionId, isNot(theirs));
+    expect(state().difficulty, 'normal');
+    expect(state().learningMode, PracticeLearningMode.standard);
+  });
+
+  for (final (how, leave) in [
+    ('離開練習室', () => app.invalidate(practiceChatControllerProvider)),
+    ('點了別位', () => chat().startSessionWithProfile(_mia)),
+  ]) {
+    test('$how之後才收到的拒絕：不清掉回來用同一個編號再送的那一筆', () async {
+      chat().startSessionWithProfile(_lily);
+      server.quotaUsedUp = true;
+      final refusal = server.replyOnTheWay = Completer<void>();
+      final refused = chat().sendMessage('嗨');
+      await pumpEventQueue();
+      leave();
+      // 升級之後回來再送：這次扣了，回覆沒收到。
+      server
+        ..quotaUsedUp = false
+        ..replyOnTheWay = null;
+      chat().startSessionWithProfile(_lily);
+      await sendAndLoseReply();
+      refusal.complete();
+      await refused;
+
+      chat().startSessionWithProfile(_mia);
+      chat().startSessionWithProfile(_lily);
+
+      await resendWithoutPayingAgain();
+    });
+  }
+
+  group('網頁版：存檔是每個分頁共用的，不沿用編號', () {
+    setUp(() {
+      web = true;
+      return relaunch();
+    });
+
+    /// 另一個分頁也送一句，兩段對話都要在。
+    Future<void> expectBothTabsKept(PracticeChatController otherTab) async {
+      await chat().sendMessage('第一個分頁');
+      await otherTab.sendMessage('第二個分頁');
+
+      expect(
+        PracticeSessionRepository(sessions)
+            .recentSessions()
+            .map((session) => session.messages.first.text),
+        unorderedEquals(['第一個分頁', '第二個分頁']),
+      );
+    }
+
+    PracticeChatController openOtherTab() {
+      final otherTab = start();
+      addTearDown(otherTab.dispose);
+      return otherTab.read(practiceChatControllerProvider.notifier);
+    }
+
+    test('兩個分頁都點她，這邊沒收到回覆、再點她：兩段對話都留著', () async {
+      chat().startSessionWithProfile(_lily);
+      final otherTab = openOtherTab();
+      await sendAndLoseReply();
+      chat().startSessionWithProfile(_lily);
+      otherTab.startSessionWithProfile(_lily);
+
+      await expectBothTabsKept(otherTab);
+    });
+
+    test('兩個分頁都接回同一張翻好的牌，這邊沒收到回覆、再點她：兩段對話都留著', () async {
+      await chat().drawNewPracticeGirl();
+      final otherTab = openOtherTab();
+      await sendAndLoseReply();
+      chat().startSessionWithProfile(_lily);
+
+      await expectBothTabsKept(otherTab);
+    });
+
+    test('兩個分頁都接回同一張翻好的牌，這邊還在等回覆就再點她：兩段對話都留著', () async {
+      await chat().drawNewPracticeGirl();
+      final otherTab = openOtherTab();
+      final replyOnTheWay = server.replyOnTheWay = Completer<void>();
+      final sending = chat().sendMessage('嗨');
+      await pumpEventQueue();
+      chat().startSessionWithProfile(_lily);
+      server.replyOnTheWay = null;
+      replyOnTheWay.complete();
+      await sending;
+
+      await expectBothTabsKept(otherTab);
     });
   });
 

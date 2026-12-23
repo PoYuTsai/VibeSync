@@ -155,7 +155,7 @@ void main() {
       await resendWithoutPayingAgain(chat);
     });
 
-    test('翻到她、又從圖鑑點她的卡才送：重開 App 接回翻牌草稿，還是那一場、照樣鎖著', () async {
+    test('翻到她、又從圖鑑點她的卡才送：重開 App 再點她，還是那一場、照樣鎖著', () async {
       final chat = chatWith(await guideOf());
       await chat.drawNewPracticeGirl();
       chat.startSessionWithProfile(_lily);
@@ -163,7 +163,9 @@ void main() {
       chat.dispose();
       account.chatted.clear();
 
-      final reopened = chatWith(await guideOf())..settleOpening();
+      final reopened = chatWith(await guideOf())
+        ..settleOpening()
+        ..startSessionWithProfile(_lily);
 
       expect(reopened.currentState.sessionId, id);
       expectFirstSetup(reopened.currentState);
@@ -224,9 +226,12 @@ void main() {
       await resendWithoutPayingAgain(chat);
     });
 
-    test('重開 App 接回翻牌草稿：一樣', () async {
+    test('重開 App 再點她：一樣', () async {
       chat.dispose();
-      final reopened = chatWith(guide)..settleOpening();
+      final reopened = chatWith(guide)
+        ..settleOpening()
+        ..startSessionWithProfile(_lily)
+        ..settleOpening();
 
       expectAsSent(reopened.currentState);
       await resendWithoutPayingAgain(reopened);
@@ -272,9 +277,6 @@ void main() {
       final sending = chat.sendMessage('嗨');
       await pumpEventQueue();
       expect(startsNew(chat), isFalse);
-      // 手機寫不進去、沒記下這一場，也一樣。
-      await pending.clearFor(chat.currentState.sessionId);
-      expect(startsNew(chat), isFalse);
       arrives.complete();
       await sending;
     });
@@ -301,7 +303,9 @@ void main() {
       chat
         ..resumeSession(last)
         ..continueWithSamePartner(isPaid: true);
-      final id = await sendAndLoseReply(chat);
+      final sending = sendAndLoseReply(chat);
+      expect(startsNew(chat), isFalse, reason: '等回覆的時候方案到期：還是留在那一輪等');
+      final id = await sending;
 
       expect(startsNew(chat, isPaid: true), isFalse);
       expect(startsNew(chat), isTrue);
