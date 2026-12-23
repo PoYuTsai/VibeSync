@@ -52,6 +52,11 @@
 --
 -- 契約測試：supabase/functions/practice-chat/practice_guide_migration_postgres_test.ts（PGlite）
 
+-- 建外鍵會在 auth.users 上拿 SHARE ROW EXCLUSIVE，跟註冊、登入的寫入衝突；排隊沒有上限的話，後面的寫入全部
+-- 塞在它後面。寧可等 5 秒拿不到就失敗、換個時間重來（同 20260729000000_refine_free_allowance.sql）。
+-- SET LOCAL 只在交易裡有效：整支要在同一個交易裡套用，失敗就整支退回。
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS public.practice_guide_progress (
   user_id             UUID        PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   guide_version       SMALLINT    NOT NULL DEFAULT 1 CHECK (guide_version = 1),

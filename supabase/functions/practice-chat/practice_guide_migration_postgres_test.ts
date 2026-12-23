@@ -553,6 +553,15 @@ Deno.test("G11 三個 API 角色都碰不到表；只有 service_role 能執行�
   }
 });
 
+Deno.test("建外鍵等 auth.users 的鎖有上限，而且只管這一支", async () => {
+  const sql = await readMigration(GUIDE_MIGRATION);
+  const timeout = sql.indexOf("\nSET LOCAL lock_timeout = '5s';");
+  assert(timeout >= 0 && timeout < sql.indexOf("CREATE TABLE"));
+  // 套完之後不留在連線上，下一支 migration 不會跟著變 5 秒。
+  const { rows } = await db.query("SHOW lock_timeout");
+  assertEquals(rows, [{ lock_timeout: "0" }]);
+});
+
 Deno.test("G12 刪帳號連帶刪掉進度與顯示權，別人的不動", async () => {
   const user = await newUser();
   const other = await newUser();
