@@ -1,4 +1,4 @@
-// 「她們的動態」第一頁的備援讀取：正式開啟太慢或失敗時另外純讀一次，用先拿到的那一份（2026-12-22 實機回報：載入很久，
+// 「她們的動態」第一頁與翻頁的備援讀取：正式開啟太慢或失敗時另外純讀一次，用先拿到的那一份（2026-12-22 實機回報：載入很久，
 // 最後顯示「連不上」）。這裡只測先後與失敗的規則，一律用假的時間；接到動態頁的部分在 practice_circle_feed_test.dart。
 import 'dart:async';
 
@@ -12,7 +12,7 @@ class _Rejected implements Exception {}
 
 /// 一次讀取：正式開啟與備援都由測試決定什麼時候回、回什麼。
 class _Read {
-  _Read(this.tester) {
+  _Read(this.tester, {Duration? failureWait}) {
     circleReadWithBackup<String>(
       open: () {
         opens++;
@@ -25,6 +25,7 @@ class _Read {
       mayReadAgain: (error) => error is! _Rejected,
       stillWanted: () => wanted,
       timeout: timeout,
+      failureWait: failureWait,
     ).then<void>((value) => result = value, onError: (Object e) => result = e);
   }
 
@@ -57,6 +58,10 @@ void main() {
     expect(kCircleBackupReadTiming.failurePause, failurePause);
     expect(slowAfter < kPracticeChatRegionSlowFallback, isTrue);
     expect(slowAfter < kPracticeCircleFeedRequestTimeout, isTrue);
+    // 翻頁失敗之後最多再等這麼久：停頓之後還有 4 秒可以讀。
+    expect(kCircleLoadMoreFailureWait, failurePause + slowAfter);
+    expect(
+        kCircleLoadMoreFailureWait < kPracticeCircleFeedRequestTimeout, isTrue);
   });
 
   testWidgets('正式開啟同步送出；4 秒內就回：用它，不送備援', (tester) async {
@@ -223,6 +228,51 @@ void main() {
     await stuck.wait(_Read.timeout);
     expect('${stuck.result}', contains('open'));
     expect(stuck.backups, 1);
+  });
+
+  testWidgets('有給失敗之後的上限（翻頁）：正式開啟失敗之後，備援最多再等這麼久；整體的 16 秒照舊', (tester) async {
+    const failureWait = kCircleLoadMoreFailureWait;
+    Future<void> failsAfter(_Read read, Duration wait) async {
+      await read.wait(wait - almost);
+      expect(read.result, isNull);
+      await read.wait(almost);
+      expect('${read.result}', contains('open'));
+    }
+
+    // 很快就失敗，備援卡住：第 5 秒放棄，晚回來的丟掉。
+    final early = _Read(tester, failureWait: failureWait);
+    early.open.completeError(StateError('open'));
+    await failsAfter(early, failureWait);
+    expect(early.backups, 1);
+    early.backup.complete('備援');
+    await early.flush();
+    expect('${early.result}', contains('open'));
+
+    // 備援第 4 秒已經送出，正式開啟第 6 秒才失敗：從失敗算起，不是從備援送出算起。
+    final late = _Read(tester, failureWait: failureWait);
+    await late.wait(const Duration(seconds: 6));
+    late.open.completeError(StateError('open'));
+    await failsAfter(late, failureWait);
+    expect(late.backups, 1);
+
+    // 第 13 秒才失敗：整體的 16 秒先到。
+    final last = _Read(tester, failureWait: failureWait);
+    await last.wait(const Duration(seconds: 13));
+    last.open.completeError(StateError('open'));
+    await failsAfter(last, const Duration(seconds: 3));
+
+    // 上限之前讀到就用它；正式開啟一直沒回（沒有失敗）時照樣等滿 16 秒。
+    final rescued = _Read(tester, failureWait: failureWait);
+    rescued.open.completeError(StateError('open'));
+    await rescued.wait(failureWait - almost);
+    rescued.backup.complete('備援');
+    await rescued.flush();
+    expect(rescued.result, '備援');
+    final silent = _Read(tester, failureWait: failureWait);
+    await silent.wait(_Read.timeout - almost);
+    expect(silent.result, isNull);
+    await silent.wait(almost);
+    expect(silent.result, isA<TimeoutException>());
   });
 
   testWidgets('這次讀取已經沒有人要了（換帳號、離開畫面、又重整）：不送備援', (tester) async {

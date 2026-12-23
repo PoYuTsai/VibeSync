@@ -39,7 +39,8 @@ const Duration kPracticeChatRegionSlowFallback = Duration(seconds: 8);
 /// - 路由本身不重送，也不取消：失敗的那一次照原樣丟回給呼叫端；回得慢的那一次照樣等它回來，畫面自己的
 ///   逾時照舊。要不要再送一次由呼叫端決定：正式開啟會排背景生成，自動重送可能多排一次，所以只有使用者按重試
 ///   或下拉重整才再送；太慢或失敗時自動多送的那一次是純讀取，不經過路由（`circleReadWithBackup`）。備援先讀到、
-///   正式開啟還卡在路上時，往下翻的那一頁也不經過路由：不然會在退回之前送到同一區，跟著卡住。
+///   正式開啟還卡在路上時，往下翻的那一頁也不經過路由：不然會在退回之前送到同一區，跟著卡住。那一頁自己的備援就反過來
+///   照平常經過路由。
 /// - 網頁版不指定（[region] 是 null）：指定時 client 會帶 `x-region` 標頭，practice-chat 的跨網域設定
 ///   （`corsHeaders`）沒有放行它，瀏覽器會擋下請求。
 class PracticeChatRegionRoute {
@@ -108,7 +109,7 @@ final PracticeChatRegionRoute practiceChatRegionRoute = PracticeChatRegionRoute(
 /// 請求不指定、也不經過路由，跟指定之前一樣。functions_client 2.5.0 指定區域時，會同時帶 `x-region`
 /// 標頭與 `forceFunctionRegion` 參數；不指定時兩個都不帶。
 ///
-/// [pinRegion] 是 false：這一次不論哪一種請求都不指定、不經過路由。給首頁的備援讀取
+/// [pinRegion] 是 false：這一次不論哪一種請求都不指定、不經過路由。給第一頁與翻頁的備援讀取
 /// （`circleReadWithBackup`），以及正式開啟還卡在路上時的翻頁用：那一區太慢或失敗時才會送，不能又送到同一區。
 Future<FunctionResponse> invokePracticeChatFunction(
   FunctionsClient functions,

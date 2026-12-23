@@ -37,8 +37,12 @@ import 'practice_circle_replies_provider.dart';
 /// （#152 主審 P3）。理由同 [kPracticeMomentsRequestTimeout]：沒有它，TCP 停滯時畫面
 /// 會永遠停在載入中。
 ///
-/// 第一頁太慢或失敗時會另外送一次備援讀取（[circleReadWithBackup]），兩次合起來也最多等這麼久。
+/// 第一頁或翻頁太慢、失敗時會另外送一次備援讀取（[circleReadWithBackup]），兩次合起來也最多等這麼久。
 const Duration kPracticeCircleFeedRequestTimeout = Duration(seconds: 16);
+
+/// 翻頁失敗之後，最多再等備援讀取這麼久就出現「載入失敗，點一下再試」（送出前先停 1 秒，讀取本身 4 秒）。底部本來就有重試可以
+/// 按，不像第一頁那樣等到 [kPracticeCircleFeedRequestTimeout]。
+const Duration kCircleLoadMoreFailureWait = Duration(seconds: 5);
 
 /// 自動載入連續幾次都沒有新的貼文就暫停，改成點一下才繼續（#138 主審第 1 輪 P2）：
 /// server 一直回空頁、或游標每次不同卻都是重複的貼文時，底部不會一直打下去。
@@ -66,9 +70,9 @@ const int kCircleAutoLoadStallLimit = 3;
 /// 一個 feed 的查詢：分頁＋話題篩選（只有為你推薦會帶話題）。
 typedef CircleFeedQuery = ({CircleFeedTab tab, String? topic});
 
-/// 讀到的第一頁，與那一次送出前拿的鈴鐺號碼（正式開啟與備援讀取各拿各的，[circleReadWithBackup]）。[page] 是 null＝
+/// 讀到的一頁，與那一次送出前拿的鈴鐺號碼（正式開啟與備援讀取各拿各的，[circleReadWithBackup]）。[page] 是 null＝
 /// 沒有生活圈（只有正式開啟會說）。
-typedef _FirstPageRead = ({CircleFeedPage? page, int ticket});
+typedef _FeedPageRead = ({CircleFeedPage? page, int ticket});
 
 /// 「她們的動態」的首頁：為你推薦、不篩話題（載入優化規格 v2 開頭的定義）。只有它存手機快照。
 const CircleFeedQuery kCircleHomeFeedQuery =
@@ -86,7 +90,7 @@ const Duration kCircleSnapshotSwapWindow = Duration(seconds: 3);
 final practiceCircleSnapshotSwapWindowProvider =
     Provider<Duration>((ref) => kCircleSnapshotSwapWindow);
 
-/// 測試可以換掉 [kCircleBackupReadTiming]（第一頁太慢或失敗時，備援讀取什麼時候送）。
+/// 測試可以換掉 [kCircleBackupReadTiming]（第一頁或翻頁太慢、失敗時，備援讀取什麼時候送）。
 final practiceCircleBackupReadTimingProvider =
     Provider<CircleBackupReadTiming>((ref) => kCircleBackupReadTiming);
 
@@ -831,6 +835,10 @@ class PracticeCircleFeedNotifier
   ///
   /// 第一頁是備援先讀到的、正式開啟還卡在路上時，這一頁跟備援一樣不指定區域：送出 8 秒路由才會退回，照平常送就會
   /// 跟著卡在同一區，等滿 16 秒才出現重試（#262 主審第 1 輪 P2）。
+  ///
+  /// 這一頁太慢或失敗時也有備援（同第一頁，[circleReadWithBackup]）：同一頁另外純讀一次，先讀到的先用。送哪一區都可能剛好
+  /// 不行（#262 主審第 2 輪、#265 主審第 1 輪），所以備援走另一條路：正式那一次照平常由路由決定，備援就不指定區域；正式那
+  /// 一次不指定，備援就照平常。正式的翻頁一頁還是只送一次，兩個都讀不到才出現重試（[kCircleLoadMoreFailureWait]）。
   Future<void> loadMore({bool manual = false}) async {
     // 讀 state 會先做完還沒做的重建（換了帳號就是新帳號的）。
     final shown = state;
@@ -854,29 +862,63 @@ class PracticeCircleFeedNotifier
     final feedMemory = ref.read(practiceCircleFeedMemoryProvider);
     final likes = ref.read(practiceCircleLikesProvider.notifier);
     final activity = ref.read(practiceCircleActivityUnreadProvider.notifier);
+    final backupTiming = ref.read(practiceCircleBackupReadTimingProvider);
+    // 翻到的這一頁說 `features.feedCache` 不是開的（#242 主審第 1 輪開開關之前第 1 項），或生活圈不可用（`400
+    // invalid_mode`、`features.circle` 不是 true 都是 null，#255 主審第 1 輪開開關之前第 1 項）：記憶體裡各清單的第一頁
+    // 整份清掉，同第一頁。刪除一定安全，世代對不上（等的期間重整、換了帳號）也清：不然翻頁還沒回來就下拉重整、重整記下
+    // 的那一頁會留著，再進來照樣先畫。換了帳號時這是上一個帳號那一份，早就換掉了。正式與備援各看各的，沒用到、晚回來的那
+    // 一份說了也清。首頁的手機快照照舊只看第一頁。
+    void dropMemoryIfOff(CircleFeedPage? page) {
+      if (page == null || !page.features.feedCache) feedMemory.clear();
+    }
+
     // 送出前一刻拿鈴鐺的號碼：回來說生活圈關了時照送出的先後記下留言沒開（同第一頁）。
-    final activityTicket = activity.beginRead();
+    final openTicket = activity.beginRead();
+    final pinRegion = _opensInFlight == 0;
     state = AsyncData(current.copyWith(loadingMore: true, loadMoreFailed: false));
     try {
-      final page = await api
-          .fetchPracticeCircleFeed(
+      final (:page, ticket: activityTicket) =
+          await circleReadWithBackup<_FeedPageRead>(
+        open: () async {
+          final page = await api.fetchPracticeCircleFeed(
             tab: arg.tab,
             cursor: cursor,
             topic: arg.topic,
-            pinRegion: _opensInFlight == 0,
-          )
-          .timeout(kPracticeCircleFeedRequestTimeout);
+            pinRegion: pinRegion,
+          );
+          dropMemoryIfOff(page);
+          return (page: page, ticket: openTicket);
+        },
+        backup: () async {
+          final ticket = activity.beginRead();
+          final read = await api.readPracticeCircleFeed(
+            tab: arg.tab,
+            cursor: cursor,
+            topic: arg.topic,
+            pinRegion: !pinRegion,
+          );
+          switch (read) {
+            case CirclePureReadOk(value: final page):
+              dropMemoryIfOff(page);
+              return (page: page, ticket: ticket);
+            case CirclePureReadUnsupported():
+              // 照樣等正式那一次；記憶體同第一頁的備援，一起清掉。
+              dropMemoryIfOff(null);
+              return null;
+          }
+        },
+        mayReadAgain: (error) => error is! PracticeCircleFeedRejectedException,
+        stillWanted: () => generation == _generation,
+        timeout: kPracticeCircleFeedRequestTimeout,
+        failureWait: kCircleLoadMoreFailureWait,
+        timing: backupTiming,
+      );
       if (page != null) {
         likes.syncFromRead(
           owner: current.owner,
           reads: circleLikeReads(posts: page.items),
         );
       }
-      // 翻到的這一頁說 `features.feedCache` 不是開的（#242 主審第 1 輪開開關之前第 1 項），或生活圈不可用（`400
-      // invalid_mode`、`features.circle` 不是 true 都是 null，#255 主審第 1 輪開開關之前第 1 項）：記憶體裡各清單的第一頁
-      // 整份清掉，同第一頁。刪除一定安全，世代對不上（等的期間重整、換了帳號）也清：不然翻頁還沒回來就下拉重整、重整記下
-      // 的那一頁會留著，再進來照樣先畫。換了帳號時這是上一個帳號那一份，早就換掉了。首頁的手機快照照舊只看第一頁。
-      if (page == null || !page.features.feedCache) feedMemory.clear();
       if (generation != _generation) return;
       if (page == null) {
         // server 中途把生活圈關了（殺開關）：照實退回舊畫面，不繼續顯示生活圈。生活圈關著也算留言、
@@ -966,7 +1008,7 @@ class PracticeCircleFeedNotifier
     // 各清過幾次。
     final snapshot = _homeSnapshotTicket(practiceOwnerId(owner));
     final remembered = _memoryTicket(practiceOwnerId(owner));
-    final first = await circleReadWithBackup<_FirstPageRead>(
+    final first = await circleReadWithBackup<_FeedPageRead>(
       open: () async {
         _opensInFlight++;
         try {
@@ -986,7 +1028,7 @@ class PracticeCircleFeedNotifier
         final result = await api.readPracticeCircleFeed(
           tab: arg.tab,
           topic: arg.topic,
-          backup: true,
+          pinRegion: false,
         );
         switch (result) {
           case CirclePureReadOk(value: final page):

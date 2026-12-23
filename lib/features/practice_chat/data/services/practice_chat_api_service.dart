@@ -595,8 +595,8 @@ typedef PracticeDrawQuotaStatus = ({
 const Duration kPracticeDebriefRequestTimeout = Duration(seconds: 90);
 
 class PracticeChatApiService {
-  /// [backupInvoker]＝不指定區域的送法（首頁的備援讀取、正式開啟還卡在路上時的翻頁）；沒給時，有給 [invoker] 就用
-  /// 同一個。
+  /// [backupInvoker]＝不指定區域的送法（第一頁與翻頁的備援讀取、正式開啟還卡在路上時的翻頁）；沒給時，有給 [invoker]
+  /// 就用同一個。
   PracticeChatApiService({
     PracticeChatInvoker? invoker,
     PracticeChatInvoker? backupInvoker,
@@ -1313,24 +1313,28 @@ class PracticeChatApiService {
     return page.features.circle ? page : null;
   }
 
-  /// 生活圈 feed 第一頁的純讀取（`practice_circle_feed_read`，載入優化規格 4.1、第 5 節）：只讀已經寫
+  /// 生活圈 feed 一頁的純讀取（`practice_circle_feed_read`，載入優化規格 4.1、第 5 節）：只讀已經寫
   /// 好的內容，server 不排任何生成。兩個地方用：空首頁的自動補查（同一次登入裡，正式開啟已經確認了新版讀取
-  /// 之後），以及正式開啟太慢或失敗時的備援（[backup] 是 true，不指定區域，`circleReadWithBackup`）。
+  /// 之後），以及第一頁或翻頁太慢、失敗時的備援（`circleReadWithBackup`；翻頁的帶 [cursor]）。
+  ///
+  /// [pinRegion] 是 false：這一次不指定區域（同 [fetchPracticeCircleFeed]）。
   ///
   /// [CirclePureReadUnsupported]：server 不支援。這不代表生活圈關了：呼叫端只停掉自動讀取，不記
   /// 「生活圈不可用」、不退回舊畫面，也不改打會排生成的正式開啟。其他失敗丟例外（同正式開啟）。
   Future<CirclePureRead<CircleFeedPage>> readPracticeCircleFeed({
     required CircleFeedTab tab,
+    String? cursor,
     String? topic,
-    bool backup = false,
+    bool pinRegion = true,
   }) async {
     final likesReadAt = CircleLikesClock.tick();
-    final response = await (backup ? _invokeBackup : _invoke)(
+    final response = await (pinRegion ? _invoke : _invokeBackup)(
       _functionName,
       body: {
         'mode': 'practice_circle_feed_read',
         'readVersion': kCircleReadVersion,
         'tab': tab.wireName,
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
         if (topic != null && topic.isNotEmpty) 'topic': topic,
       },
     );

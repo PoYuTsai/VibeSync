@@ -26,7 +26,7 @@ import 'package:hive_ce/hive_ce.dart' show Box;
 import 'package:http/http.dart' as http;
 import 'package:skeletonizer/skeletonizer.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
-    show FunctionResponse, FunctionsClient, HttpMethod;
+    show FunctionException, FunctionResponse, FunctionsClient, HttpMethod;
 
 import 'package:vibesync/core/config/environment.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
@@ -243,6 +243,41 @@ class _RegionalFunctions extends Fake implements FunctionsClient {
     return FunctionResponse(status: 200, data: await answer(request, region));
   }
 }
+
+const _sydney = kPracticeChatFunctionRegion;
+
+/// 送法同正式 App（[invokePracticeChatFunction] 與路由：雪梨沒有答覆，或 8 秒沒回，之後的請求才不指定）。
+_FakeServer _regionalServer(_RegionalFunctions functions) {
+  final route = PracticeChatRegionRoute(region: _sydney);
+  Future<PracticeInvokeResponse> send(
+    Map<String, dynamic> body, {
+    bool pinRegion = true,
+  }) async {
+    final response = await invokePracticeChatFunction(
+      functions,
+      'practice-chat',
+      body: body,
+      route: route,
+      pinRegion: pinRegion,
+    );
+    return PracticeInvokeResponse(status: response.status, data: response.data);
+  }
+
+  return _FakeServer(send)
+    ..pureRead = send
+    ..backup = (body) => send(body, pinRegion: false);
+}
+
+/// 一區的時間表（毫秒）：第一頁、下一頁各要多久才回，null＝一直不回。[moreFails]：下一頁回的是平台的 503（那一區沒有
+/// 答覆）。
+typedef _RegionPlan = ({int? first, int? more, bool moreFails});
+
+/// 照兩區的時間表走一遍的結果：下一頁的貼文或翻頁重試在第幾毫秒出現，以及送出的每一次讀取（第幾毫秒、哪一種、哪一區）。
+typedef _Timeline = ({
+  int? shown,
+  int? retry,
+  List<(int at, String what, String? region)> sent,
+});
 
 /// 讀或寫說明卡記錄會失敗的 store（#138 主審留下的殘餘測試）。
 class _FailingIntroStore implements PracticeCircleIntroStore {
@@ -1319,52 +1354,30 @@ void main() {
       expect(find.byKey(PracticeCircleFeedScreen.tabsKey), findsNothing);
     });
 
-    // 主審的時間表：雪梨的正式第一頁要 10 秒、下一頁一直不回；預設區域都是 2 秒。送法同正式 App
-    // （[invokePracticeChatFunction] 與路由：8 秒沒回，之後的請求才不指定雪梨）。
+    // 主審的時間表：雪梨的正式第一頁要 10 秒、下一頁一直不回；預設區域都是 2 秒。
     for (final MapEntry(key: name, value: first) in <String, List<Object?>>{
       '沒有貼文、還有下一頁': const [],
       '只有一則、不滿一屏': [_post(body: '第一頁的貼文')],
     }.entries) {
       testWidgets('雪梨卡住、備援先讀到第一頁（$name）：自動往下翻不跟著卡在雪梨（#262 主審第 1 輪 P2）',
           (tester) async {
-        const sydney = kPracticeChatFunctionRegion;
         final functions = _RegionalFunctions((body, region) async {
           final next = body['cursor'] != null;
-          if (next && region == sydney) return Completer<Object?>().future;
+          if (next && region == _sydney) return Completer<Object?>().future;
           await Future<void>.delayed(
-            Duration(seconds: region == sydney ? 10 : 2),
+            Duration(seconds: region == _sydney ? 10 : 2),
           );
           return next
               ? _page([_post(body: '往下翻到的貼文')])
               : _page(first, nextCursor: 'c1', readVersion: 2);
         });
-        final route = PracticeChatRegionRoute(region: sydney);
-        Future<PracticeInvokeResponse> send(
-          Map<String, dynamic> body, {
-          bool pinRegion = true,
-        }) async {
-          final response = await invokePracticeChatFunction(
-            functions,
-            'practice-chat',
-            body: body,
-            route: route,
-            pinRegion: pinRegion,
-          );
-          return PracticeInvokeResponse(
-            status: response.status,
-            data: response.data,
-          );
-        }
-
-        final server = _FakeServer(send)
-          ..backup = (body) => send(body, pinRegion: false);
-        await tester.pumpWidget(_app(server));
+        await tester.pumpWidget(_app(_regionalServer(functions)));
         await _settle(tester);
         await tester.pump(const Duration(seconds: 4));
         await tester.pump(const Duration(seconds: 2));
         await _settle(tester);
         expect(functions.sent, [
-          ('practice_circle_feed', null, sydney),
+          ('practice_circle_feed', null, _sydney),
           ('practice_circle_feed_read', null, null),
           ('practice_circle_feed', 'c1', null),
         ]);
@@ -1383,6 +1396,287 @@ void main() {
           findsNothing,
         );
         expect(functions.sent, hasLength(3));
+      });
+    }
+
+    /// 打開動態（第一頁是空的、還有下一頁，所以馬上自動往下翻），一步 [step] 毫秒走到下一頁或翻頁重試出現。
+    Future<_Timeline> play(
+      WidgetTester tester, {
+      required _RegionPlan sydney,
+      required _RegionPlan fallback,
+      int step = 100,
+    }) async {
+      var now = 0;
+      final sent = <(int, String, String?)>[];
+      final functions = _RegionalFunctions((body, region) async {
+        final next = body['cursor'] != null;
+        final pure = body['mode'] == 'practice_circle_feed_read';
+        sent.add((
+          now,
+          '${pure ? '純讀' : '正式'}${next ? '下一頁' : '第一頁'}',
+          region,
+        ));
+        final plan = region == _sydney ? sydney : fallback;
+        final wait = next ? plan.more : plan.first;
+        if (wait == null) return Completer<Object?>().future;
+        await Future<void>.delayed(Duration(milliseconds: wait));
+        if (!next) return _page(const [], nextCursor: 'c1', readVersion: 2);
+        if (plan.moreFails) {
+          throw const FunctionException(status: 503, details: '');
+        }
+        return _page([_post(body: '往下翻到的貼文')], readVersion: 2);
+      });
+      await tester.pumpWidget(_app(
+        _regionalServer(functions),
+        overrides: [
+          practiceCircleBackupReadTimingProvider
+              .overrideWithValue(kCircleBackupReadTiming),
+        ],
+      ));
+      await _settle(tester);
+      int? shown;
+      int? retry;
+      while (shown == null && retry == null && now < 40000) {
+        now += step;
+        await tester.pump(Duration(milliseconds: step));
+        await tester.pump();
+        if (find.text('往下翻到的貼文').evaluate().isNotEmpty) shown = now;
+        if (find
+            .byKey(PracticeCircleFeedScreen.loadMoreRetryKey)
+            .evaluate()
+            .isNotEmpty) {
+          retry = now;
+        }
+      }
+      // 還在路上的都等到逾時：不多送，也不改結果。
+      final count = sent.length;
+      await tester.pump(kPracticeCircleFeedRequestTimeout);
+      await _settle(tester);
+      expect(sent, hasLength(count));
+      expect(find.text('往下翻到的貼文'), findsNWidgets(shown == null ? 0 : 1));
+      expect(
+        find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey),
+        findsNWidgets(retry == null ? 0 : 1),
+      );
+      return (shown: shown, retry: retry, sent: sent);
+    }
+
+    // 下一頁送去哪一區都可能剛好不行：另外純讀一次，走另一條路。時間表是歷次主審的，加上最平常的兩種。
+    const slowFirst = [
+      (0, '正式第一頁', _sydney),
+      (4000, '純讀第一頁', null),
+      (6000, '正式下一頁', null),
+    ];
+    for (final (name, sydney, fallback, expected) in <(
+      String,
+      _RegionPlan,
+      _RegionPlan,
+      _Timeline
+    )>[
+      (
+        '雪梨只是慢、預設區域的下一頁失敗（#262 主審第 2 輪 P2-2）：第 7.7 秒看到',
+        (first: 7000, more: 500, moreFails: false),
+        (first: 2000, more: 200, moreFails: true),
+        (
+          shown: 7700,
+          retry: null,
+          sent: [...slowFirst, (7200, '純讀下一頁', _sydney)],
+        ),
+      ),
+      (
+        '雪梨第一頁慢、下一頁卡住（#265 主審第 1 輪 P2-1）：第 8 秒看到',
+        (first: 7000, more: null, moreFails: false),
+        (first: 2000, more: 2000, moreFails: false),
+        (shown: 8000, retry: null, sent: slowFirst),
+      ),
+      (
+        '第一頁正常，雪梨的下一頁卡住：第 8 秒看到，不用等滿 16 秒再自己按重試',
+        (first: 2000, more: null, moreFails: false),
+        (first: 2000, more: 2000, moreFails: false),
+        (
+          shown: 8000,
+          retry: null,
+          sent: [
+            (0, '正式第一頁', _sydney),
+            (2000, '正式下一頁', _sydney),
+            (6000, '純讀下一頁', null),
+          ],
+        ),
+      ),
+      (
+        '第一頁正常，雪梨的下一頁失敗：停 1 秒再讀，第 3.7 秒看到',
+        (first: 2000, more: 200, moreFails: true),
+        (first: 2000, more: 500, moreFails: false),
+        (
+          shown: 3700,
+          retry: null,
+          sent: [
+            (0, '正式第一頁', _sydney),
+            (2000, '正式下一頁', _sydney),
+            (3200, '純讀下一頁', null),
+          ],
+        ),
+      ),
+      (
+        '雪梨整個卡住、預設區域的下一頁失敗：失敗後第 5 秒出現重試，不等滿 16 秒',
+        (first: null, more: null, moreFails: false),
+        (first: 2000, more: 200, moreFails: true),
+        (
+          shown: null,
+          retry: 11200,
+          sent: [...slowFirst, (7200, '純讀下一頁', _sydney)],
+        ),
+      ),
+    ]) {
+      testWidgets('下一頁太慢或失敗，另外純讀一次：$name', (tester) async {
+        final timeline =
+            await play(tester, sydney: sydney, fallback: fallback);
+        expect(timeline.sent, expected.sent);
+        expect(timeline.shown, expected.shown);
+        expect(timeline.retry, expected.retry);
+      });
+    }
+
+    // 兩區的下一頁各是快、慢、卡住、失敗，第一頁是雪梨先回、雪梨慢、雪梨卡住（#265 主審第 1 輪建議 4）。
+    for (final (name, first) in const [
+      ('雪梨先回', 1000),
+      ('雪梨慢，備援先讀到', 7000),
+      ('雪梨卡住，備援先讀到', null),
+    ]) {
+      testWidgets('兩區快慢與失敗的交叉（第一頁$name）：不比只送正式的那一次晚看到；正式的只送一次；都不行時失敗後 5 秒內出現重試',
+          (tester) async {
+        const mores = <(int?, bool)>[
+          (500, false),
+          (5000, false),
+          (null, false),
+          (500, true),
+          (5000, true),
+        ];
+        var rescued = 0;
+        for (final (sydneyMore, sydneyFails) in mores) {
+          for (final (fallbackMore, fallbackFails) in mores) {
+            final sydney =
+                (first: first, more: sydneyMore, moreFails: sydneyFails);
+            final fallback =
+                (first: 2000, more: fallbackMore, moreFails: fallbackFails);
+            final reason = '雪梨 $sydney、預設區域 $fallback';
+            final timeline = await play(
+              tester,
+              sydney: sydney,
+              fallback: fallback,
+              step: 500,
+            );
+
+            /// 那一次讀取第幾毫秒回來、讀到了沒有；一直不回是 null。
+            ({int at, bool ok})? answer(String what) {
+              final sent = timeline.sent.where((sent) => sent.$2 == what);
+              expect(sent.length, lessThanOrEqualTo(1), reason: reason);
+              if (sent.isEmpty) return null;
+              final (at, _, region) = sent.single;
+              final plan = region == _sydney ? sydney : fallback;
+              final more = plan.more;
+              return more == null
+                  ? null
+                  : (at: at + more, ok: !plan.moreFails);
+            }
+
+            final sentAt = timeline.sent
+                .singleWhere((sent) => sent.$2 == '正式下一頁')
+                .$1;
+            final formal = answer('正式下一頁');
+            final backup = answer('純讀下一頁');
+            final answers = [
+              for (final read in [formal, backup])
+                if (read != null && read.ok) read.at,
+            ]..sort();
+            final failed = formal != null && !formal.ok ? formal.at : null;
+            // 正式的失敗了：最多再等 5 秒。一直沒回：最多等 16 秒。
+            final deadline = failed == null
+                ? sentAt + kPracticeCircleFeedRequestTimeout.inMilliseconds
+                : failed + kCircleLoadMoreFailureWait.inMilliseconds;
+            if (answers.isNotEmpty && answers.first <= deadline) {
+              expect(timeline.shown, answers.first, reason: reason);
+              if (formal == null || !formal.ok) rescued++;
+            } else {
+              expect(timeline.retry, isNotNull, reason: reason);
+              expect(timeline.retry, lessThanOrEqualTo(deadline),
+                  reason: reason);
+            }
+            await tester.pumpWidget(const SizedBox());
+          }
+        }
+        expect(rescued, greaterThan(0), reason: '真的有靠備援讀到的');
+      });
+    }
+
+    // 又讀了一次第一頁、上一次的還卡在路上：新的下一頁送去的那一區剛好不行，也會走另一條路讀到，不用按重試（#262 主審第 2 輪
+    // P2-1 與建議 4）。
+    for (final (name, regions) in const [
+      ('換帳號', [_sydney, null, _sydney, null, _sydney]),
+      ('重整', [_sydney, null, _sydney, null, _sydney]),
+      ('重試還沒回來又重整', [_sydney, _sydney, _sydney, null, _sydney]),
+      ('滿 16 秒連不上之後重試', [_sydney, null, null, null, null]),
+    ]) {
+      testWidgets('$name：上一次的第一頁還卡著，新的下一頁第一次送就失敗，也會自己讀到', (tester) async {
+        var opens = 0;
+        final expired = name == '重試還沒回來又重整';
+        final offline = name == '滿 16 秒連不上之後重試';
+        final functions = _RegionalFunctions((body, region) async {
+          final pure = body['mode'] == 'practice_circle_feed_read';
+          if (body['cursor'] != null) {
+            expect(body['cursor'], '新的');
+            if (!pure) throw const FunctionException(status: 503, details: '');
+            return _page([_post(body: '往下翻到的貼文')], readVersion: 2);
+          }
+          if (pure) {
+            if (offline) {
+              throw const FunctionException(status: 503, details: '');
+            }
+            return _page([_post(body: '上一次的第一頁')], readVersion: 2);
+          }
+          opens++;
+          if (expired && opens == 1) {
+            throw const FunctionException(status: 401, details: '');
+          }
+          if (opens == (expired ? 2 : 1)) return Completer<Object?>().future;
+          return _page([_post(body: '新的第一頁')], nextCursor: '新的');
+        });
+        final owner = StreamController<String?>()..add('user-1');
+        addTearDown(owner.close);
+        await tester.pumpWidget(
+          _app(_regionalServer(functions), owner: owner.stream),
+        );
+        await _settle(tester);
+        if (offline) {
+          await tester.pump(kPracticeCircleFeedRequestTimeout);
+        } else if (!expired) {
+          await tester.pump(const Duration(seconds: 5));
+          await _settle(tester);
+          expect(find.text('上一次的第一頁'), findsOneWidget);
+        }
+        if (expired || offline) {
+          await tester.tap(find.byKey(PracticeCircleFeedScreen.retryKey));
+          await _settle(tester);
+        }
+        if (name == '換帳號') {
+          owner.add('user-b');
+        } else if (!offline) {
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(PracticeCircleFeedScreen)),
+          );
+          unawaited(container
+              .read(practiceCircleFeedProvider(kCircleHomeFeedQuery).notifier)
+              .refresh());
+        }
+        await _settle(tester);
+
+        expect(find.text('新的第一頁'), findsOneWidget);
+        expect(find.text('往下翻到的貼文'), findsOneWidget);
+        expect(find.byKey(PracticeCircleFeedScreen.loadMoreRetryKey),
+            findsNothing);
+        expect([for (final (_, _, region) in functions.sent) region], regions);
+        await tester.pump(kPracticeCircleFeedRequestTimeout);
+        expect(functions.sent, hasLength(regions.length), reason: '不多送');
       });
     }
   });
