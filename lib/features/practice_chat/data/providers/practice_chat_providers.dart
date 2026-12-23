@@ -773,10 +773,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _guide = guide,
         _isCurrent = isCurrent,
         _random = random,
-        _draftProfileId = _validDraft(draftStore, now)?.profileId,
         super(_initialState(
           initialSession: initialSession,
-          draft: _unplayedDraft(_validDraft(draftStore, now), repository),
+          draft: _validDraft(draftStore, repository, now),
           sessionId: sessionId,
           createdAt: createdAt ?? now,
         )) {
@@ -851,9 +850,6 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 開局抽隨機難度用；測試換成固定的。
   final Random? _random;
-
-  /// 打開時翻牌草稿上的她，見 [_drawCurrentProfileId]。
-  final String? _draftProfileId;
 
   /// 開局要看的帳號狀態。已經不是這個控制器的帳號就是不知道：不能拿下一個帳號的進度來開局。
   PracticeGuideAccount _guideAccount() {
@@ -1628,25 +1624,47 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 取回未過期的 draft；無／過期回 null。過期＝now 已到或超過 draft 的 nextResetAt
   /// （該草稿屬上一個重置視窗）。
+  ///
+  /// 那一場已經聊過、存好了（對話存好、草稿還沒清掉時 App 被關掉）：照樣翻好她，設定與額度都不變，只有空白的
+  /// 這一場換自己的編號（[_unplayedSessionId]）。沿用原本的編號，再送一則就蓋掉聊過的與拆解。
+  ///
+  /// 草稿一直沒清掉、後面又存了比較晚開始的對話：時間也從現在算。照翻牌的時間，存進去就排在它們後面，排到第六馬上
+  /// 被修剪掉。
   static PracticeDrawDraft? _validDraft(
     PracticeDrawDraftStore store,
+    PracticeSessionRepository repository,
     DateTime now,
   ) {
     final d = store.load();
     if (d == null) return null;
     if (!now.isBefore(d.nextResetAt)) return null; // now >= nextResetAt → 過期
-    return d;
+    final id = _unplayedSessionId(d.sessionId, repository);
+    if (id != d.sessionId) {
+      return d.copyWith(
+        sessionId: id,
+        visiblePracticeThreadId: id,
+        roundIndex: 1,
+        createdAt: now,
+      );
+    }
+    final overtaken = repository
+        .recentSessions()
+        .any((session) => session.createdAt.isAfter(d.createdAt));
+    return overtaken ? d.copyWith(createdAt: now) : d;
   }
 
-  /// 那一場已經有正式對話就不接回來：對話存好、草稿還沒清掉時 App 被關掉就會這樣。接回來是同一個編號的空白對話，下一次
-  /// 存檔會蓋掉聊過的與拆解。
-  static PracticeDrawDraft? _unplayedDraft(
-    PracticeDrawDraft? draft,
+  /// 草稿那一場要用的編號：還沒聊過就是原本的，聊過就換一個還沒用過的。從原本的算出來、不抽亂數，重開幾次都是
+  /// 同一個：第一則扣了、回覆沒收到，重開再送也不會再扣一次。
+  static String _unplayedSessionId(
+    String sessionId,
     PracticeSessionRepository repository,
-  ) =>
-      draft == null || repository.getById(draft.sessionId) != null
-          ? null
-          : draft;
+  ) {
+    var id = sessionId;
+    while (repository.getById(id) != null) {
+      id = const Uuid().v5(Namespace.url.value, id);
+    }
+    return id;
+  }
 
   /// 進場初始 state：
   ///   1. 有未拆解 session → 還原該場（revealed）。
@@ -2247,7 +2265,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   Future<void> _updateOwnDraft() async {
     try {
       final draft = _draftStore.load();
-      if (draft == null || draft.sessionId != state.sessionId) return;
+      if (draft == null ||
+          _unplayedSessionId(draft.sessionId, _repo) != state.sessionId) {
+        return;
+      }
       await _saveDraftFromState(draft.nextResetAt.toIso8601String());
     } catch (error) {
       debugPrint('Practice draft update failed: ${error.runtimeType}');
@@ -2294,14 +2315,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     final stored = _pendingDrawStore.load();
     return stored != null &&
         !stored.srTicket &&
-        stored.currentProfileId == _drawCurrentProfileId &&
+        stored.currentProfileId == state.girl?.profileId &&
         !stored.isExpired;
   }
-
-  /// 翻牌時的目前對象。草稿那一場已經聊過、沒接回來時（[_unplayedDraft]）還是草稿上的她：上一次翻牌沒拿到結果，要說是
-  /// 同一位才認得出是重送，不會多用一次。
-  String? get _drawCurrentProfileId =>
-      state.girl?.profileId ?? girlProfileById(_draftProfileId)?.profileId;
 
   /// 方案換了幾次（[refreshDrawQuotaForNewTier] 遞增）。翻牌途中方案換了，那次回應可能是
   /// 伺服器照換方案前的方案算的，不能拿來當確認。
@@ -2410,7 +2426,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // 翻牌扣費 idempotency（比照 hint pending 模式）：指紋（翻牌當下的
     // 目前對象）吻合就沿用在途 id——server 已入帳但回應丟失時，重試靠同
     // id 讓 server replay 同一位、不重扣。成功或 4xx 明確拒絕才 rotate。
-    final priorProfileId = _drawCurrentProfileId;
+    final priorProfileId = prior.girl?.profileId;
     final storedDraw = _pendingDrawStore.load();
     // TTL：null 指紋（locked 首抽）跨長時間會誤配陳年 id，超齡一律作廢。
     // 券抽與一般抽指紋不混用（srTicket 必須吻合）。

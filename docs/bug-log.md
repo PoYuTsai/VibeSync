@@ -16,14 +16,16 @@
 
 **Root Cause**: 翻好的牌先存成草稿，第一則成功之後才清掉。重開 App 時只看草稿過期了沒，沒看那一場是不是已經有正式對話，所以用同一個場次編號接回空白的一場，下一次存檔就蓋掉原本的。
 
-**Fix**: 草稿那一場已經有正式對話就不接回來（`_unplayedDraft`）。翻牌時的「目前對象」照舊算草稿上的她（`_drawCurrentProfileId`）：伺服器與手機靠這個認出翻牌重送，不說的話，上一次沒拿到結果的翻牌會再用掉一次。
+**Fix**: 草稿照樣接回來，畫面、設定、翻牌額度都不變；那一場已經聊過的話，只有空白的這一場換自己的編號（`_unplayedSessionId`）。新編號從原本的算出來，不抽亂數：第一則扣了、回覆沒收到就重開，算出來還是同一個，再送不會再扣一次。草稿一直沒清掉、後面又存了比較晚開始的對話時，接回來的那場時間也從現在算：手機照開始時間只留 5 段，照翻牌的時間它會排到第六，一存就被刪掉。
+
+**後續（#272 主審第 1 輪 P1，合併前就改了）**: 第一版是「聊過就整張不接回來」。畫面因此變成還沒翻牌，連帶少了兩樣東西：重置時間（翻牌額度還沒讀回來就點別位、改設定，新草稿存不下來，重開會多用一次翻牌或多扣一次第一則），和圖鑑翻牌鈕要的「已經翻好」（Starter 剩 0 次時不進付費頁，送出注定被拒的一次，前一次沒收到結果的就拿不回來了）。
 
 **Prevention**:
 
 - 用存著的場次編號開空白的一場之前，先看手機上有沒有同一個編號的正式對話。
-- 要改「打開 App 時接回什麼」，先看還有什麼靠它認重送。
+- 打開 App 時接回來的狀態，很多地方都靠它判斷。只改有問題的那一項，不要整個拿掉。
 
-**相關檔案**: `lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`test/unit/features/practice_chat/data/providers/practice_chat_controller_test.dart`
+**相關檔案**: `lib/features/practice_chat/data/providers/practice_chat_providers.dart`、`lib/features/practice_chat/domain/entities/practice_draw_draft.dart`、`test/unit/features/practice_chat/data/providers/practice_played_draft_test.dart`、`test/widget/features/practice_chat/practice_played_draft_gallery_test.dart`
 
 ### [2026-12-22] 「她們的動態」第一頁卡住時，要等滿 16 秒才說「連不上」，還要自己按重試
 

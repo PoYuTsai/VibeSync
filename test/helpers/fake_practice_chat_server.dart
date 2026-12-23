@@ -31,6 +31,9 @@ class FakePracticeChatServer {
   Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onHint;
   Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onDraw;
 
+  /// 查今天的翻牌額度；null＝讀不到。
+  Future<PracticeInvokeResponse> Function()? onDrawStatus;
+
   /// 這個場次已經有幾則 AI 回覆（還原的舊場從這裡接著算）。
   void seedTurns(String sessionId, int aiTurns) =>
       _aiTurns[sessionId] = aiTurns;
@@ -53,6 +56,7 @@ class FakePracticeChatServer {
       'hint' when body['prefetch'] == true => _ok({'prefetched': true}),
       'hint' => await (onHint?.call(body) ?? Future.value(hintReply())),
       'draw_profile' => await (onDraw?.call(body) ?? Future.value(drawReply())),
+      'draw_status' when onDrawStatus != null => await onDrawStatus!(),
       _ => const PracticeInvokeResponse(status: 400, data: {'error': 'x'}),
     };
   }
