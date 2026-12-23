@@ -1734,7 +1734,10 @@ void main() {
 
   // ── 帳號狀態 ─────────────────────────────────────────────────────────
 
-  group('帳號進度還沒準備好', () {
+  // 還沒確認伺服器開著這個功能之前（卡住、失敗、回沒有）一律不等：`practice_guide_unconfirmed_test.dart`。
+  group('知道功能開著、這次還沒讀到帳號進度', () {
+    setUp(() => h.guide.rememberedOn(h.guideStore, 'user-a'));
+
     /// 舊版留下的草稿：翻好牌、選了 Game，還沒開聊，也沒記是不是第一局。
     PracticeDrawDraft oldGameDraft() => PracticeDrawDraft(
           sessionId: 'old-draft',
@@ -1802,6 +1805,7 @@ void main() {
       await h.openChat(tester, settle: false);
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(_hold), findsOneWidget);
       await tester.pageBack();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -1821,7 +1825,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.byKey(_hold), findsOneWidget);
 
-      // 新帳號手上有一份還沒開聊的舊草稿，也要等它自己的進度。
+      // 新帳號手上有一份還沒開聊的舊草稿，自己的進度也還沒讀到。
       h.gate.set(PracticeDataStatus.syncing);
       await tester.pump();
       await h.drafts.save(oldGameDraft());
@@ -1833,12 +1837,12 @@ void main() {
       answer.complete();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('正在準備這一局…'), findsOneWidget);
-      expect(find.text('現在讀不到你的練習進度'), findsNothing);
+      expect(find.byKey(_hold), findsNothing);
+      expect(h.state(tester).sessionId, 'old-draft');
+      expect(_bubbles(), isEmpty);
 
       answerB.complete();
       await tester.pumpAndSettle();
-      expect(find.byKey(_hold), findsNothing);
       expect(h.state(tester).sessionId, 'old-draft');
       expect(h.state(tester).girl!.profileId, _girlSr);
       expect(_bubbles(), ['15a']);
@@ -1846,16 +1850,53 @@ void main() {
 
     for (final chatted in [false, true]) {
       testWidgets(
-          '接回舊版留下、還沒開聊的 Game 草稿：先等帳號進度，Game 說明不搶在前面；'
-          '${chatted ? '聊過的帳號照原樣，等完才跳說明' : '沒聊過的補成第一局，不跳說明'}', (tester) async {
-        h = PracticeOnboardingHarness(gameIntroSeen: false);
+          '接回舊版留下、還沒開聊的草稿：不等，資料卡先照原樣；讀到之後'
+          '${chatted ? '，聊過的帳號不動' : '，沒聊過的同一段補成第一局'}', (tester) async {
         if (chatted) h.guide.seed('user-a', chatted: true);
         await h.drafts.save(oldGameDraft());
         final answer = Completer<void>();
         h.guide.hold = (_) => answer.future;
         applyDeviceFrame(tester, _regular);
         await h.pumpApp(tester, theme: ThemeData(fontFamily: 'AppTC'));
-        await h.openChat(tester, profileId: null, settle: false);
+        await h.openChat(tester, profileId: null);
+        expect(find.byKey(_hold), findsNothing);
+        expect(find.byKey(_cta), findsOneWidget);
+        expect(_bubbles(), isEmpty);
+
+        answer.complete();
+        await tester.pumpAndSettle();
+        final state = h.state(tester);
+        expect(state.sessionId, 'old-draft', reason: '還是同一段');
+        expect(
+          (state.difficulty, state.learningMode, state.firstSetupLocked),
+          chatted
+              ? ('challenge', PracticeLearningMode.game, null)
+              : ('normal', PracticeLearningMode.beginner, true),
+        );
+        expect(_bubbles(), chatted ? isEmpty : ['15a']);
+        expect(h.chat.bodies, isEmpty);
+      });
+    }
+
+    for (final chatted in [false, true]) {
+      testWidgets(
+          '手上是舊的 Game 草稿、另外開一段：等的時候 Game 說明不搶在前面；'
+          '${chatted ? '聊過的照上次選的 Game 開好才跳' : '開出來是第一局就不跳'}', (tester) async {
+        h = PracticeOnboardingHarness(gameIntroSeen: false);
+        if (chatted) {
+          h.guide.seed(
+            'user-a',
+            chatted: true,
+            lastMode: PracticeLearningMode.game,
+          );
+        }
+        h.guide.rememberedOn(h.guideStore, 'user-a');
+        await h.drafts.save(oldGameDraft());
+        final answer = Completer<void>();
+        h.guide.hold = (_) => answer.future;
+        applyDeviceFrame(tester, _regular);
+        await h.pumpApp(tester, theme: ThemeData(fontFamily: 'AppTC'));
+        await h.openChat(tester, profileId: _girlSr, settle: false);
         for (var i = 0; i < 4; i++) {
           await tester.pump(const Duration(milliseconds: 400));
         }
@@ -1865,18 +1906,10 @@ void main() {
 
         answer.complete();
         await tester.pumpAndSettle();
-        final state = h.state(tester);
         expect(find.byKey(_hold), findsNothing);
-        expect(state.sessionId, 'old-draft', reason: '還是同一段');
-        expect(
-          (state.difficulty, state.learningMode, state.firstSetupLocked),
-          chatted
-              ? ('challenge', PracticeLearningMode.game, null)
-              : ('normal', PracticeLearningMode.beginner, true),
-        );
+        expect(h.state(tester).sessionId, isNot('old-draft'));
         expect(find.byKey(intro), chatted ? findsOneWidget : findsNothing);
         expect(_bubbles(), chatted ? isEmpty : ['15a']);
-        expect(h.chat.bodies, isEmpty);
       });
     }
   });

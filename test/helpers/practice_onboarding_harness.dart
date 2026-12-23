@@ -51,6 +51,7 @@ class PracticeOnboardingHarness {
   final sessions = PracticeSessionRepository(_MemorySessionBox());
   final drafts = InMemoryPracticeDrawDraftStore();
   final guideStore = InMemoryPracticeGuideStore();
+  final pendingDraws = InMemoryPracticePendingDrawStore();
   final subscription = SeededSubscription();
 
   /// 已經同意把練習對話交給 AI。
@@ -108,8 +109,7 @@ class PracticeOnboardingHarness {
             .overrideWithValue(InMemoryPracticeAppliedHintStore()),
         practicePendingDebriefStoreProvider
             .overrideWithValue(InMemoryPracticePendingDebriefStore()),
-        practicePendingDrawStoreProvider
-            .overrideWithValue(InMemoryPracticePendingDrawStore()),
+        practicePendingDrawStoreProvider.overrideWithValue(pendingDraws),
         practiceGameIntroStoreProvider.overrideWithValue(
             InMemoryPracticeGameIntroStore(seen: gameIntroSeen)),
         practiceFreeTrialStatusProvider.overrideWith((ref) async => null),
@@ -117,11 +117,12 @@ class PracticeOnboardingHarness {
         if (collected case final profileIds?) ...[
           practiceChatApiServiceProvider
               .overrideWithValue(PracticeChatApiService(invoker: chat.call)),
-          practiceCollectionOwnerProvider
-              .overrideWith((ref) => Stream.value(owner)),
-          practiceCollectionProvider.overrideWith(
-            () => _SeededCollection(owner, profileIds),
-          ),
+          practiceCollectionOwnerProvider.overrideWith((ref) async* {
+            yield gate.currentUserId();
+            yield* gate.changes.map((access) => access.ownerId);
+          }),
+          practiceCollectionProvider
+              .overrideWith(() => _SeededCollection(profileIds)),
           subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
         ],
         ...guide.overrides(store: guideStore),
@@ -174,16 +175,17 @@ class PracticeOnboardingHarness {
       );
 }
 
-/// 固定的圖鑑：收了哪幾位由測試給。
+/// 固定的圖鑑：收了哪幾位由測試給，換了帳號也一樣。
 class _SeededCollection extends PracticeCollectionNotifier {
-  _SeededCollection(this._owner, this._profileIds);
+  _SeededCollection(this._profileIds);
 
-  final String _owner;
   final Set<String> _profileIds;
 
   @override
-  Future<PracticeCollection> build() async =>
-      PracticeCollection(owner: _owner, profileIds: _profileIds);
+  Future<PracticeCollection> build() async => PracticeCollection(
+        owner: await ref.watch(practiceCollectionOwnerProvider.future),
+        profileIds: _profileIds,
+      );
 }
 
 /// 方案與剩餘額度由測試直接放；預設是免費方案、一則都還沒用。

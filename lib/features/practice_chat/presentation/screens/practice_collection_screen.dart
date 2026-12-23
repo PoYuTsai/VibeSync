@@ -23,7 +23,6 @@ import '../../../subscription/data/providers/subscription_providers.dart';
 import '../../../subscription/presentation/paywall_entry.dart';
 import '../../../subscription/presentation/quota_copy.dart';
 import '../../data/providers/practice_chat_providers.dart';
-import '../../data/providers/practice_guide_providers.dart';
 import '../../data/services/practice_chat_api_service.dart'
     show practiceFreeTrialLine;
 import '../../data/services/practice_data_gate.dart';
@@ -31,7 +30,6 @@ import '../../domain/entities/practice_draw_odds.dart';
 import '../../domain/entities/practice_girl_catalog.dart';
 import '../../domain/entities/practice_girl_profile.dart';
 import '../../domain/entities/practice_girl_rarity.dart';
-import '../../domain/practice_guide_policy.dart';
 import '../../../../shared/widgets/brand/brand_kit.dart';
 import '../../../../shared/widgets/pressable_scale.dart';
 import '../widgets/practice_collection_card_guide.dart';
@@ -85,11 +83,6 @@ const String kDrawCollectionLoadingMessage = '圖鑑正在讀取，請稍後再�
 /// （#143 主審第 3 輪 P3）。
 @visibleForTesting
 const String kFirstDrawCollectionReloadingMessage = '圖鑑正在重新讀取，請稍後再翻牌。';
-
-/// 按翻牌時讀不到這個帳號的練習進度：翻到的新角色是不是第一局（固定一般難度、新手模式）要看它，所以先不翻、
-/// 不花掉那一次。
-@visibleForTesting
-const String kDrawAccountUnknownMessage = '現在讀不到你的練習進度，請確認網路後再翻牌。';
 
 /// 發光時間軸（0→1）映強度：前 8%（約 120 ms）快速亮起，接住光球落位那一下 →
 /// 停留到 40% → 淡出，收尾歸 0 不殘留。
@@ -229,9 +222,6 @@ class _PracticeCollectionScreenState
   /// 按了翻牌（或伺服器回 409 要先同意）、正在等現在帳號的收藏讀到：翻牌鈕轉圈、先不判斷集滿、不開扣額度確認窗
   /// （#186 第 7 件主審第 1 輪 P1、P2）。
   bool _waitingForCollection = false;
-
-  /// 要送出翻牌了、正在讀這個帳號的練習進度（[_sendDraw]）：翻牌鈕轉圈。
-  bool _waitingForAccount = false;
 
   /// 沒對象的新用戶不能一按翻牌就撞付費頁（Onboarding 第 1 步，決策 C，Eric
   /// 2026-10-27）：免費帳號走進練習室、圖鑑一張都沒有，就先把那一次免費翻牌發給他。
@@ -610,7 +600,6 @@ class _PracticeCollectionScreenState
     if (state.isDrawing ||
         state.isPersistingTurn ||
         _waitingForFirstDrawGrant ||
-        _waitingForAccount ||
         _waitingForDrawQuotaRefresh ||
         _waitingForCollection) {
       return;
@@ -641,7 +630,7 @@ class _PracticeCollectionScreenState
     // 不帶同意。伺服器處理過就回放原本那筆（不再扣），沒處理過就照現在的規則裁決（要扣
     // 額度會回 409 先問）。
     if (notifier.hasResumableDrawRequest) {
-      unawaited(_sendDraw());
+      notifier.drawNewPracticeGirl();
       return;
     }
     // 額度補水還在路上（剛進頁，或剛買、升級、降級方案）、方案換了還沒確認、或手上的數字
@@ -727,7 +716,7 @@ class _PracticeCollectionScreenState
         );
         return;
       }
-      unawaited(_sendDraw());
+      notifier.drawNewPracticeGirl();
       return;
     }
 
@@ -1065,7 +1054,7 @@ class _PracticeCollectionScreenState
       return;
     }
 
-    unawaited(_sendDraw());
+    notifier.drawNewPracticeGirl();
   }
 
   /// 額度不足事件（onboarding 轉換第 6 步）：翻牌被額度擋下、告訴使用者的那一刻。
@@ -1122,36 +1111,6 @@ class _PracticeCollectionScreenState
     );
   }
 
-  /// 真的送出翻牌，回有沒有送。翻牌會花掉一次機會，翻到的新角色是不是第一局（固定一般難度、新手模式）又要看這個帳號
-  /// 聊成功過沒有：手上沒有帳號進度就先轉圈等它，讀不到就不送、請他再試。等的時候換了帳號、登出或重新整理過，或已經
-  /// 點開別的頁（例如一位已收藏的她）就整個結束，不送也不跳提示。通常手上就有，同一下就送。
-  Future<bool> _sendDraw({
-    bool srTicket = false,
-    bool confirmPaidExtra = false,
-    int? confirmPaidExtraCost,
-  }) async {
-    final guide = ref.read(practiceGuideProvider.notifier);
-    if (guide.accountIfFresh == null) {
-      final pressedOn = _currentDataAccess();
-      setState(() => _waitingForAccount = true);
-      final account = await guide.prepareNewConversation();
-      if (!mounted) return false;
-      setState(() => _waitingForAccount = false);
-      if (_currentDataAccess() != pressedOn) return false;
-      if (ModalRoute.of(context)?.isCurrent == false) return false;
-      if (account is PracticeGuideAccountUnknown) {
-        _showDrawSnackBar(kDrawAccountUnknownMessage);
-        return false;
-      }
-    }
-    await ref.read(practiceChatControllerProvider.notifier).drawNewPracticeGirl(
-          srTicket: srTicket,
-          confirmPaidExtra: confirmPaidExtra,
-          confirmPaidExtraCost: confirmPaidExtraCost,
-        );
-    return true;
-  }
-
   /// 等到沒有補水在路上為止：等的那發被新的一發作廢（例如等的時候方案又換了），就接著
   /// 等新的那發，不拿作廢那發之前的數字判斷（Codex 主審第 1 輪 P1）。
   Future<void> _waitForDrawQuotaRefresh(PracticeChatController notifier) async {
@@ -1166,9 +1125,10 @@ class _PracticeCollectionScreenState
   /// 儀式本身就是慶祝。完成後刷新券狀態（成功→金券收起；已用 409→同樣收起）。
   Future<void> _onSrTicketPressed() async {
     final state = ref.read(practiceChatControllerProvider);
-    if (state.isDrawing || state.isPersistingTurn || _waitingForAccount) return;
-    final sent = await _sendDraw(srTicket: true);
-    if (!sent || !mounted) return;
+    if (state.isDrawing || state.isPersistingTurn) return;
+    final notifier = ref.read(practiceChatControllerProvider.notifier);
+    await notifier.drawNewPracticeGirl(srTicket: true);
+    if (!mounted) return;
     ref.invalidate(srTicketStatusProvider);
   }
 
@@ -1288,10 +1248,10 @@ class _PracticeCollectionScreenState
     // 只有寫明扣額度的確認窗按了確認，才帶使用者同意（抽卡額度改版 D12）：伺服器只在
     // 看到同意、而且確認窗上的價格等於現價時扣額度。只問「可能重複」的確認不帶，萬一
     // 其實會扣，伺服器回 409 再問。
-    unawaited(_sendDraw(
+    notifier.drawNewPracticeGirl(
       confirmPaidExtra: paidConfirmation,
       confirmPaidExtraCost: paidConfirmation ? shownCost : null,
-    ));
+    );
   }
 
   // ── 以下三個 helper 語義照抄 practice_chat_screen（Task 7 才收殺原件）──
@@ -1605,16 +1565,14 @@ class _PracticeCollectionScreenState
                         countBumpColor: _countBumpColor,
                         total: total,
                         drawPulse: _drawPulse,
-                        // 等首抽發完、等帳號進度、等額度補水回來、等收藏讀到的那一下也轉圈、不能再按。
+                        // 等首抽發完、等額度補水回來、等收藏讀到的那一下也轉圈、不能再按。
                         drawIsDrawing: chatState.isDrawing ||
                             _waitingForFirstDrawGrant ||
-                            _waitingForAccount ||
                             _waitingForDrawQuotaRefresh ||
                             _waitingForCollection,
                         drawEnabled: !chatState.isDrawing &&
                             !chatState.isPersistingTurn &&
                             !_waitingForFirstDrawGrant &&
-                            !_waitingForAccount &&
                             !_waitingForDrawQuotaRefresh &&
                             !_waitingForCollection,
                         onDrawPressed: _onDrawButtonPressed,

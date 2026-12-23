@@ -192,7 +192,13 @@ void main() {
         'lastDifficulty': 'easy',
         'lastMode': 'standard',
       });
+    });
+
+    test('從沒問到過、或上次說沒有這個功能：沒有進度', () {
       expect(const PracticeGuideRecord(ownerId: 'a').progress, isNull);
+      final off = record.copyWith(unsupported: true);
+      expect(off.progress, isNull);
+      expect(off.copyWith(unsupported: false).progress, record.progress);
     });
 
     test('存成 JSON 再讀回來都還在；「剛選的」不留到下次開 App', () {

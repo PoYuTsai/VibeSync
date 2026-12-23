@@ -28,8 +28,6 @@ import 'package:vibesync/features/subscription/data/providers/subscription_provi
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 
-import '../../../helpers/fake_practice_guide.dart';
-
 class _SeededSubscriptionNotifier extends SubscriptionNotifier {
   _SeededSubscriptionNotifier(SubscriptionState seed) {
     state = seed;
@@ -389,11 +387,8 @@ void main() {
       ProviderScope(
         overrides: [
           practiceChatControllerProvider.overrideWith((ref) => controller),
-          if (dataGate != null) ...[
+          if (dataGate != null)
             practiceDataGateProvider.overrideWithValue(dataGate),
-            // 這裡測的是引用，不是第一局：兩個帳號都聊過了。
-            ...unlockedPracticeAccounts(dataGate, ['user-1', 'user-2']),
-          ],
           // 右上「最近練習」列的是同一份場次。
           practiceSessionRepositoryProvider.overrideWithValue(repo),
           practiceGameIntroStoreProvider.overrideWithValue(introStore),

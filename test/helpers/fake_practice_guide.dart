@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart' show Override;
-import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_guide_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_guide_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
@@ -75,6 +74,13 @@ class FakePracticeGuideServer {
         ownerId,
         cohort: PracticeGuideCohort.legacy,
         chatted: true,
+      );
+
+  /// [store] 是問到過這個帳號進度的手機：記著伺服器現在那一列，知道這個功能開著。
+  void rememberedOn(PracticeGuideStore store, String ownerId) => unawaited(
+        store.save(
+          PracticeGuideRecord(ownerId: ownerId, server: _lock(ownerId)),
+        ),
       );
 
   PracticeGuideRepository deviceOf(String ownerId) =>
@@ -271,24 +277,6 @@ class _FakeGuideRepository implements PracticeGuideRepository {
     _server._leases.remove(key);
     return true;
   }
-}
-
-/// 測別的功能時用：[owners] 都已經聊成功過，不走第一局的固定設定與引導。登入的人跟著 [gate] 的主人。
-List<Override> unlockedPracticeAccounts(
-  PracticeDataGateHandle gate,
-  List<String> owners,
-) {
-  final server = FakePracticeGuideServer();
-  owners.forEach(server.seedLegacy);
-  return [
-    practiceSessionCredentialsProvider.overrideWithValue(
-      () => PracticeSessionCredentials(
-        userId: gate.access.ownerId!,
-        accessToken: 'test-token',
-      ),
-    ),
-    ...server.overrides(),
-  ];
 }
 
 /// 假的練習室資料關卡：測試直接切換狀態，每切一次世代加一並通知（跟真的關卡一樣）。

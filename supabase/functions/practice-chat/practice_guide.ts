@@ -268,7 +268,7 @@ export async function handlePracticeGuide(args: {
   } catch (error) {
     failure = error instanceof Error ? error.message : "rpc_threw";
   }
-  // 讀不到就說讀不到，不回空白快照：App 會留在重試，不會誤判成首局。
+  // 讀不到就說讀不到，不回空白快照：App 才不會誤判成首局。
   logWarn("practice_guide_failed", {
     user: summarizeUser(args.userId),
     action: call.action,

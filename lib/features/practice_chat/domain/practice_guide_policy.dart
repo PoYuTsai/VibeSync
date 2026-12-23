@@ -200,12 +200,12 @@ sealed class PracticeGuideAccount {
   const PracticeGuideAccount();
 }
 
-/// 還沒讀到、或讀取失敗：不能當成首局，也不能當成已解鎖。
+/// 伺服器開著這個功能，但這次還沒讀到、或讀取失敗：不能當成首局，也不能當成已解鎖。
 class PracticeGuideAccountUnknown extends PracticeGuideAccount {
   const PracticeGuideAccountUnknown();
 }
 
-/// 伺服器沒有開這個功能：開局方式跟沒有引導時一樣。
+/// 伺服器沒有開這個功能，或還沒確認它開著：開局方式跟沒有引導時一樣。
 class PracticeGuideAccountUnsupported extends PracticeGuideAccount {
   const PracticeGuideAccountUnsupported();
 }

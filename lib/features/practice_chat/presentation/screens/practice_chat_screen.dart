@@ -226,9 +226,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   }
 
   /// 開新的一段之前先知道這個帳號聊成功過沒有：第一局固定一般難度、新手模式。通常手上就有，直接 [open]；要問
-  /// 伺服器就先顯示準備中，讀不到停在重試，不先露出可以選的設定、也不建局。
+  /// 伺服器就先顯示準備中，讀不到停在重試，不先露出可以選的設定、也不建局。還沒確認伺服器開著首局引導時不等。
   void _openWhenAccountKnown(VoidCallback open) {
-    if (ref.read(practiceGuideProvider.notifier).accountIfFresh != null) {
+    if (ref.read(practiceGuideProvider.notifier).readyForNewConversation()) {
       open();
     } else {
       unawaited(_prepareAccount(open));
@@ -252,13 +252,6 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     open();
     unawaited(_maybeShowGameIntro());
   }
-
-  /// 手上這一段還沒開聊（例如接回的草稿），也還不知道帳號聊成功過沒有：是不是第一局還沒定。
-  bool _openingUndecided(PracticeChatState state) =>
-      state.girl != null &&
-      state.messages.isEmpty &&
-      state.firstSetupLocked == null &&
-      ref.read(practiceGuideProvider).account is PracticeGuideAccountUnknown;
 
   /// 回到前景：別台可能剛聊成功或看過提醒，更新一次帳號進度。
   void _onAppResumed() {
@@ -299,9 +292,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     if (_fromCircleQuote && !afterFirstSend) return;
     // 練習室資料關卡沒放行時不建聊天控制器；放行之後由 [_resetForPracticeDataChange] 再檢查一次。
     if (!ref.read(practiceDataGateProvider).access.isReady) return;
+    // 還在等帳號進度才能開局：先不跳，開好再檢查一次（[_prepareAccount]）。
+    if (_pendingOpen != null) return;
     final state = ref.read(practiceChatControllerProvider);
-    // 還不知道是不是第一局：先不跳，讀到帳號進度再檢查一次（[_prepareAccount]）。
-    if (_pendingOpen != null || _openingUndecided(state)) return;
     if (state.learningMode != PracticeLearningMode.game ||
         (!afterFirstSend && state.messages.isNotEmpty)) {
       return;
@@ -898,37 +891,25 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         (_, next) {
       if (next != null) _onTurnCue(next);
     });
-    // 帳號從「還不知道」變成「沒有這個功能」時進度都是 null：兩個一起看才會重畫。
-    final (guideProgress, _) = ref.watch(
-      practiceGuideProvider.select(
-        (guide) => (
-          guide.progress,
-          guide.account is PracticeGuideAccountUnknown,
-        ),
-      ),
-    );
+    final guideProgress =
+        ref.watch(practiceGuideProvider.select((guide) => guide.progress));
 
     // 首屏＝資料卡：還沒按「開始和她聊」而且一則訊息都還沒送出。按下 CTA 後
     // 即使 messages 仍是空的也算已開聊，畫面換成 compact header ＋ 對話框。
     final showOpeningProfile =
         state.messages.isEmpty && _chatOpenedSessionId != state.sessionId;
 
-    // 正在讀帳號進度，或讀不到：不先露出可以選的設定，返回照常。接回的草稿還不知道是不是第一局時也一樣。
-    final undecided = showOpeningProfile && _openingUndecided(state);
-    if (undecided && _pendingOpen == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _pendingOpen == null) unawaited(_prepareAccount(() {}));
-      });
-    }
-    if (undecided || _pendingOpen != null) {
+    // 要開新的一段、正在讀帳號進度，或讀不到：不先露出可以選的設定，返回照常。
+    final pendingOpen = _pendingOpen;
+    if (pendingOpen != null) {
       return PracticeHoldView(
         key: const ValueKey('practice-account-hold'),
         title: 'AI 實戰練習室',
         waiting: '正在準備這一局…',
-        failure: _accountUnreachable && _pendingOpen != null
+        failure: _accountUnreachable
             ? (title: '現在讀不到你的練習進度', detail: '請確認網路後再試一次。')
             : null,
-        onRetry: () => unawaited(_prepareAccount(_pendingOpen!)),
+        onRetry: () => unawaited(_prepareAccount(pendingOpen)),
       );
     }
 

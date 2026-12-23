@@ -29,6 +29,7 @@ class FakePracticeChatServer {
   /// 不是 null 時，聊天改回這個（失敗、逾時、重放）。
   Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onChat;
   Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onHint;
+  Future<PracticeInvokeResponse> Function(Map<String, dynamic> body)? onDraw;
 
   /// 這個場次已經有幾則 AI 回覆（還原的舊場從這裡接著算）。
   void seedTurns(String sessionId, int aiTurns) =>
@@ -51,27 +52,29 @@ class FakePracticeChatServer {
       'chat' => await (onChat?.call(body) ?? Future.value(chatReply(body))),
       'hint' when body['prefetch'] == true => _ok({'prefetched': true}),
       'hint' => await (onHint?.call(body) ?? Future.value(hintReply())),
-      'draw_profile' => _ok({
-          'profile': {
-            'profileId': drawn,
-            'nameId': 'n',
-            'professionId': 'p',
-            'photoId': drawn,
-            'personaId': 'slow_worker',
-          },
-          'draw': {
-            'costMessages': 0,
-            'freeAllowance': 1,
-            'freeUsed': 1,
-            'freeRemaining': 0,
-            'extraCostMessages': 5,
-            'nextResetAt': '2099-01-01T04:00:00.000Z',
-          },
-          'usage': {'monthlyRemaining': 30, 'dailyRemaining': 15},
-        }),
+      'draw_profile' => await (onDraw?.call(body) ?? Future.value(drawReply())),
       _ => const PracticeInvokeResponse(status: 400, data: {'error': 'x'}),
     };
   }
+
+  PracticeInvokeResponse drawReply() => _ok({
+        'profile': {
+          'profileId': drawn,
+          'nameId': 'n',
+          'professionId': 'p',
+          'photoId': drawn,
+          'personaId': 'slow_worker',
+        },
+        'draw': {
+          'costMessages': 0,
+          'freeAllowance': 1,
+          'freeUsed': 1,
+          'freeRemaining': 0,
+          'extraCostMessages': 5,
+          'nextResetAt': '2099-01-01T04:00:00.000Z',
+        },
+        'usage': {'monthlyRemaining': 30, 'dailyRemaining': 15},
+      });
 
   PracticeInvokeResponse chatReply(Map<String, dynamic> body, {int? aiTurns}) {
     final sessionId = body['sessionId'] as String;

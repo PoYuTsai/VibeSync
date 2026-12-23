@@ -285,7 +285,7 @@ class PracticeChatState {
   final String difficultyLabel;
 
   /// 這段對話開局時是不是鎖成首局的「一般＋新手」。跟著對話走，帳號之後解鎖也不改；null＝沒判定過
-  /// （舊場，或伺服器沒有首局引導）。跟「還沒翻牌」的 [isLocked] 是兩回事。
+  /// （舊場，或伺服器沒有首局引導），送出一則之後就算不鎖。跟「還沒翻牌」的 [isLocked] 是兩回事。
   final bool? firstSetupLocked;
 
   // ── 續玩同一位：roundIndex 第幾輪；threadId 跨輪穩定識別（log 用）──
@@ -2212,10 +2212,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     );
   }
 
-  /// 帳號進度晚一步才知道時（翻牌當下讀不到，或舊版留下的草稿）：還沒開聊、也沒判定過的這一段，帳號確定還沒
-  /// 成功過就補成首局；伺服器後來把首局引導關掉，鎖著的就解開。其他判定過的、有訊息的都不動。
+  /// 帳號進度晚一步才知道時（開局不等它，或接回舊版留下的草稿）：還沒開聊、也沒判定過的這一段，帳號確定還沒成功過
+  /// 就補成首局；伺服器後來把首局引導關掉，鎖著的就解開。其他判定過的、有訊息的都不動。
   void settleOpening() {
-    if (!state.isBeforeFirstMessage) return;
+    if (!mounted || !state.isBeforeFirstMessage) return;
     final current = _setupOf(state);
     final setup = decidePracticeOpening(
       intent: PracticeOpenIntent.restore,
@@ -2226,8 +2226,18 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     );
     if (setup == null || identical(setup, current)) return;
     state = _withSetup(state, setup);
-    final nextReset = state.drawNextResetAt;
-    if (nextReset != null) unawaited(_saveDraftFromState(nextReset));
+    unawaited(_updateOwnDraft());
+  }
+
+  /// 存著的翻牌草稿就是這一段才更新：點開的是別張卡時，那張還沒聊的牌不能被蓋掉。寫不進去也不擋開局與送出。
+  Future<void> _updateOwnDraft() async {
+    try {
+      final draft = _draftStore.load();
+      if (draft == null || draft.sessionId != state.sessionId) return;
+      await _saveDraftFromState(draft.nextResetAt.toIso8601String());
+    } catch (error) {
+      debugPrint('Practice draft update failed: ${error.runtimeType}');
+    }
   }
 
   /// 每日翻牌：呼叫 server 抽一位新對象並原子扣費。換一位（已 revealed 再抽）會帶上
@@ -2357,6 +2367,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _activeSendPipelineToken != null) {
       return;
     }
+    // 翻到的新角色是不是第一局要看帳號進度：翻的同時在背景更新，翻牌不等它。
+    _tellGuide((guide) => guide.refresh());
     // 「要先確認」的旗標只屬於上一次翻牌：失敗還原 prior 時不能把它帶回來（不然網路
     // 失敗也會再跳一次扣額度確認窗）。
     final prior = state.copyWith(drawConfirmRequired: false);
@@ -2416,7 +2428,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       _hintGeneration++; // 換一位成功：在途 hint 對舊對象已無意義
       _debriefGeneration++; // 換一位成功：舊場 debrief 不得落到新對象
       _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
-      // 牌已經翻了，帳號進度讀不到也要揭曉：先照沒有首局引導的樣子開，知道了再補（[settleOpening]）。
+      // 帳號進度還沒到也要揭曉：先照沒有首局引導的樣子開，知道了再補（[settleOpening]）。
       final setup = _openingSetup(girl, prior, _guideAccount()) ??
           _openingSetup(girl, prior, const PracticeGuideAccountUnsupported())!;
       final drawn = _newConversation(girl: girl, setup: setup, quota: prior);
@@ -2516,6 +2528,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       if (mounted && _drawQuotaUnconfirmed) {
         unawaited(refreshDrawQuotaStatus());
       }
+      // 翻牌途中帳號進度才到、翻牌又失敗：還原的是翻牌前那一段，現在補。
+      settleOpening();
     }
   }
 
@@ -2682,6 +2696,12 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
     if (!state.canSend || _activeSendPipelineToken != null) return;
 
+    // 還沒判定過就要送出：從這一則起設定不再改。伺服器可能收到了、只是回覆沒回來，之後才補成首局會換掉模式，
+    // 同一場重送就被退，重開一場又多扣一次。草稿也記著，重開 App 一樣。
+    if (state.firstSetupLocked == null) {
+      state = state.copyWith(firstSetupLocked: false);
+      unawaited(_updateOwnDraft());
+    }
     // 私訊引用已經明說關了：這一則與之後都不帶，畫面上的引用也拿掉（#173 主審第 1 輪 P2）。
     _dropCircleQuotesIfOff();
     // PR #88 G1（Codex 主審第 1 輪 P2）：送出失敗時 8 個錯誤處理都用 priorState
@@ -3091,6 +3111,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // 送出中收到私訊引用關了（那時先不動；送出失敗還會把引用列放回來）：這一發收完了，現在
       // 拿掉（#173 主審第 1 輪 P2）。
       applyCircleDmQuoteOff();
+      // 送出途中才知道伺服器把首局引導關掉、送出又失敗：還鎖著的現在解開。
+      settleOpening();
     }
   }
 

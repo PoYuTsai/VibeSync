@@ -143,10 +143,10 @@ class PracticeGuideRecord {
   final PracticeGuideChoice<PracticeDifficultyPreference>? chosenDifficulty;
   final PracticeGuideChoice<PracticeLearningMode>? chosenMode;
 
-  /// 開局與畫面用的進度；伺服器還沒給過就是 null。
+  /// 開局與畫面用的進度。null＝還沒確認伺服器開著這個功能：從沒給過進度，或上次說沒有。
   PracticeGuideProgress? get progress {
     final server = this.server;
-    if (server == null) return null;
+    if (server == null || unsupported) return null;
     bool seen(PracticeGuideCue cue) =>
         server.seen(cue) || shownCues.containsKey(cue);
     return server.copyWith(

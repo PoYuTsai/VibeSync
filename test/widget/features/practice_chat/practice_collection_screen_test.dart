@@ -29,7 +29,6 @@ import 'package:vibesync/features/subscription/domain/services/subscription_tier
 import 'package:vibesync/features/subscription/presentation/paywall_entry.dart';
 import 'package:vibesync/features/subscription/presentation/quota_copy.dart';
 
-import '../../../helpers/fake_practice_guide.dart';
 import '../../../helpers/onboarding_test_harness.dart'
     show
         OnboardingDevice,
@@ -504,13 +503,6 @@ class _FakePracticeDataGate implements PracticeDataGateHandle {
   Future<void> close() => _changes.close();
 }
 
-/// 付費帳號、送的那張 SR 券還沒用。
-class _UnusedSrTicket extends SrTicketStatusNotifier {
-  @override
-  Future<SrTicketStatus> build() async =>
-      (eligible: true, granted: true, consumed: false);
-}
-
 class _SeededCollection extends PracticeCollectionNotifier {
   _SeededCollection(this._ids);
 
@@ -652,7 +644,7 @@ Widget collectionRouterApp({
   );
 }
 
-/// 圖鑑＋付費頁、聊天頁替身的路由（[collectionRouterApp] 與自己帶 container 的測試共用）。
+/// 圖鑑＋/paywall 替身的路由（[collectionRouterApp] 與自己帶 container 的測試共用）。
 GoRouter _collectionTestRouter() => GoRouter(
       routes: [
         GoRoute(
@@ -669,12 +661,6 @@ GoRouter _collectionTestRouter() => GoRouter(
                 Text('entry:${PaywallEntry.fromRouteExtra(state.extra).name}'),
               ],
             ),
-          ),
-        ),
-        GoRoute(
-          path: '/practice-chat',
-          builder: (context, state) => Scaffold(
-            body: Text('chat:${state.uri.queryParameters['profileId']}'),
           ),
         ),
       ],
@@ -737,7 +723,6 @@ void main() {
             ),
             subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
             practiceDataGateProvider.overrideWithValue(gate),
-            ...unlockedPracticeAccounts(gate, ['user-a', 'user-b']),
           ],
           child: const MaterialApp(home: PracticeCollectionScreen()),
         );
@@ -811,7 +796,6 @@ void main() {
             ),
             subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
             practiceDataGateProvider.overrideWithValue(gate),
-            ...unlockedPracticeAccounts(gate, ['user-a', 'user-b']),
           ],
           child: const MaterialApp(home: PracticeCollectionScreen()),
         );
@@ -1076,242 +1060,6 @@ void main() {
     });
   });
 
-  // ── 練習室首局引導：翻到的新角色是不是第一局（固定一般難度、新手模式）要看這個帳號聊成功過沒有。翻牌會花掉
-  // 一次機會，所以真的要送的時候先讀到帳號進度；付費頁、確認窗照原樣 ──
-  group('首局引導：送出翻牌前先讀到帳號進度', () {
-    const drawButton = ValueKey('collection-draw-button');
-    late FakePracticeDataGate gate;
-    late FakePracticeGuideServer guide;
-    late Map<String?, _DrawSpyController> controllers;
-
-    setUp(() {
-      gate = FakePracticeDataGate(owner: 'user-a');
-      guide = FakePracticeGuideServer();
-      controllers = {};
-    });
-    tearDown(() => gate.close());
-
-    int draws(String owner) => controllers[owner]?.drawCalls ?? 0;
-
-    Finder spinner() => find.descendant(
-          of: find.byKey(drawButton),
-          matching: find.byType(CircularProgressIndicator),
-        );
-
-    /// [seed] 預設是免費帳號、首抽還沒用。[srTicket]：付費帳號，送的那張 SR 券還沒用。
-    Future<void> pumpApp(
-      WidgetTester tester, {
-      PracticeChatState? seed,
-      SubscriptionState subscription = const SubscriptionState(),
-      bool srTicket = false,
-    }) async {
-      await tester.binding.setSurfaceSize(const Size(500, 1600));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            practiceCollectionProvider
-                .overrideWith(() => _SeededCollection({'practice_girl_001'})),
-            practiceChatControllerProvider.overrideWith((ref) {
-              final owner = ref.watch(practiceDataAccessProvider).ownerId;
-              return controllers[owner] =
-                  _DrawSpyController(seed ?? _lockedSeed());
-            }),
-            practiceChatApiServiceProvider.overrideWithValue(_unusedApi()),
-            subscriptionProvider.overrideWith(
-              (ref) => _SeededSubscriptionNotifier(
-                srTicket ? _paidSubscription : subscription,
-              ),
-            ),
-            subscriptionScreenRefreshProvider.overrideWithValue(() async {}),
-            if (srTicket)
-              srTicketStatusProvider.overrideWith(_UnusedSrTicket.new),
-            practiceDataGateProvider.overrideWithValue(gate),
-            practiceSessionCredentialsProvider.overrideWithValue(
-              () => PracticeSessionCredentials(
-                userId: gate.access.ownerId!,
-                accessToken: 'test-token',
-              ),
-            ),
-            ...guide.overrides(),
-          ],
-          child: MaterialApp.router(routerConfig: _collectionTestRouter()),
-        ),
-      );
-      await tester.pump();
-      await tester.pump();
-    }
-
-    Future<void> press(WidgetTester tester, Key key) async {
-      await tester.tap(find.byKey(key), warnIfMissed: false);
-      await tester.pump();
-      await tester.pump();
-    }
-
-    /// 換頁的動畫走完（圖鑑上有一直在動的光，不能等到完全靜止）。
-    Future<void> turnPage(WidgetTester tester) async {
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-    }
-
-    testWidgets('還在讀：翻牌鈕轉圈、再按不算；讀到了才翻，只翻一次', (tester) async {
-      final answer = Completer<void>();
-      guide.hold = (_) => answer.future;
-      await pumpApp(tester);
-      await press(tester, drawButton);
-      expect(spinner(), findsOneWidget);
-      await press(tester, drawButton);
-      expect(draws('user-a'), 0);
-
-      answer.complete();
-      await tester.pump();
-      await tester.pump();
-      expect(draws('user-a'), 1);
-      expect(spinner(), findsNothing);
-      expect(guide.requests, ['sync']);
-    });
-
-    testWidgets('讀不到：不翻、不花那一次，請他確認網路；連上之後再按就翻', (tester) async {
-      guide.offline = true;
-      await pumpApp(tester);
-      await press(tester, drawButton);
-      expect(find.text(kDrawAccountUnknownMessage), findsOneWidget);
-      expect(draws('user-a'), 0);
-      expect(spinner(), findsNothing);
-
-      guide.offline = false;
-      await press(tester, drawButton);
-      expect(draws('user-a'), 1);
-    });
-
-    testWidgets('剛讀過：同一下就翻，不再問；伺服器沒有開這個功能也照原樣翻', (tester) async {
-      for (final supported in [true, false]) {
-        await tester.pumpWidget(const SizedBox());
-        guide = FakePracticeGuideServer()..supported = supported;
-        controllers = {};
-        await pumpApp(tester);
-        await press(tester, drawButton);
-        guide.offline = true;
-        await tester.tap(find.byKey(drawButton));
-        expect(draws('user-a'), 2, reason: '$supported');
-        await tester.pump();
-        expect(guide.requests, ['sync'], reason: '$supported');
-        expect(find.byType(SnackBar), findsNothing);
-      }
-    });
-
-    testWidgets('本來就要去付費頁的：帳號進度讀不到也照樣去', (tester) async {
-      guide.offline = true;
-      await pumpApp(tester, seed: _revealedSeed());
-      await tester.tap(find.byKey(drawButton));
-      await tester.pumpAndSettle();
-      expect(find.text('entry:practiceDraw'), findsOneWidget);
-      expect(guide.requests, isEmpty);
-    });
-
-    testWidgets('要扣額度的那一次：先照原樣問，按了確認才等；讀不到就不扣，讀到了帶著同一個價格送', (tester) async {
-      guide.offline = true;
-      await pumpApp(
-        tester,
-        seed: _revealedSeed(freeAllowance: 2, freeRemaining: 0, extraCost: 20),
-        subscription: _essentialSubscription,
-      );
-      for (final connects in [false, true]) {
-        guide.offline = !connects;
-        await tester.tap(find.byKey(drawButton));
-        await tester.pumpAndSettle();
-        expect(find.text('要用 20 則多翻一位嗎？'), findsOneWidget);
-        await press(tester, const ValueKey('collection-draw-confirm'));
-        expect(draws('user-a'), connects ? 1 : 0);
-        expect(
-          find.text(kDrawAccountUnknownMessage),
-          connects ? findsNothing : findsOneWidget,
-        );
-        ScaffoldMessenger.of(tester.element(find.byKey(drawButton)))
-            .clearSnackBars();
-        await tester.pumpAndSettle();
-      }
-      final controller = controllers['user-a']!;
-      expect(controller.lastDrawConfirmPaidExtra, isTrue);
-      expect(controller.lastDrawConfirmPaidExtraCost, 20);
-    });
-
-    testWidgets('SR 券也一樣：讀到了才翻，連點只用一次；讀不到就不用掉那張券', (tester) async {
-      const ticket = ValueKey('collection-sr-ticket');
-      guide.offline = true;
-      await pumpApp(tester, srTicket: true);
-      await press(tester, ticket);
-      expect(find.text(kDrawAccountUnknownMessage), findsOneWidget);
-      expect(draws('user-a'), 0);
-      expect(find.byKey(ticket), findsOneWidget);
-
-      guide.offline = false;
-      final answer = Completer<void>();
-      guide.hold = (_) => answer.future;
-      await press(tester, ticket);
-      await press(tester, ticket);
-      await press(tester, drawButton);
-      expect(draws('user-a'), 0);
-      answer.complete();
-      await tester.pump();
-      await tester.pump();
-      expect(draws('user-a'), 1);
-      expect(controllers['user-a']!.lastDrawSrTicket, isTrue);
-    });
-
-    for (final (what, answers) in const [('讀到了', true), ('讀不到', false)]) {
-      testWidgets('等的時候換成 B，A 的才$what：不拿 B 的控制器翻，也不跳提示', (tester) async {
-        final answer = Completer<void>();
-        guide.hold = (_) => answer.future;
-        await pumpApp(tester);
-        await press(tester, drawButton);
-        expect(spinner(), findsOneWidget);
-
-        gate.set(PracticeDataStatus.syncing);
-        await tester.pump();
-        await tester.pump();
-        gate.set(PracticeDataStatus.ready, owner: 'user-b');
-        await tester.pump();
-        await tester.pump();
-        guide.offline = !answers;
-        answer.complete();
-        await tester.pump();
-        await tester.pump();
-        expect(draws('user-a') + draws('user-b'), 0);
-        expect(find.byType(SnackBar), findsNothing);
-        expect(spinner(), findsNothing, reason: 'B 自己可以翻');
-        expect(tester.takeException(), isNull);
-      });
-
-      testWidgets('等的時候點開一位收藏過的她，之後才$what：不在別頁底下翻，也不跳提示；回到圖鑑再按才翻',
-          (tester) async {
-        final answer = Completer<void>();
-        guide.hold = (_) => answer.future;
-        await pumpApp(tester);
-        await press(tester, drawButton);
-        expect(spinner(), findsOneWidget);
-
-        await tester.tap(
-          find.byKey(const ValueKey('collection-card-practice_girl_001')),
-        );
-        await turnPage(tester);
-        expect(find.text('chat:practice_girl_001'), findsOneWidget);
-
-        guide.offline = !answers;
-        answer.complete();
-        await turnPage(tester);
-        expect(draws('user-a'), 0);
-        expect(find.byType(SnackBar), findsNothing);
-
-        guide.offline = false;
-        tester.state<NavigatorState>(find.byType(Navigator).last).pop();
-        await turnPage(tester);
-        await press(tester, drawButton);
-        expect(draws('user-a'), 1);
-      });
-    }
-  });
-
   // ── #186 第 7 件：直接換帳號時，B 的本機關卡先放行、B 的伺服器收藏還在讀（或讀不到），圖鑑不能沿用 A 的收藏
   // （Riverpod 讀取中、讀不到時會留著上一份當舊值）。用真的圖鑑 notifier：登入帳號與關卡各自通知（同 production），
   // 卡住 B 的網路回應 ──
@@ -1359,7 +1107,6 @@ void main() {
             practiceCollectionOwnerProvider
                 .overrideWith((ref) => owners.stream),
             practiceDataGateProvider.overrideWithValue(gate),
-            ...unlockedPracticeAccounts(gate, ['user-a', 'user-b']),
           ],
           child: const MaterialApp(home: PracticeCollectionScreen()),
         );
@@ -3209,10 +2956,7 @@ void main() {
           guidedApp(
             controller: controller,
             collection: notifier,
-            overrides: [
-              practiceDataGateProvider.overrideWithValue(gate),
-              ...unlockedPracticeAccounts(gate, ['user-a', 'user-b']),
-            ],
+            overrides: [practiceDataGateProvider.overrideWithValue(gate)],
           ),
         );
         await drawUntilHeld(tester, controller, alice, unlockInto: notifier);
@@ -3238,10 +2982,7 @@ void main() {
           guidedApp(
             controller: controller,
             collection: notifier,
-            overrides: [
-              practiceDataGateProvider.overrideWithValue(gate),
-              ...unlockedPracticeAccounts(gate, ['user-a', 'user-b']),
-            ],
+            overrides: [practiceDataGateProvider.overrideWithValue(gate)],
           ),
         );
         await drawUntilHeld(tester, controller, alice);
