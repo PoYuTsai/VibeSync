@@ -29,6 +29,7 @@ import '../../domain/practice_guide_policy.dart';
 import '../repositories/practice_draw_draft_store.dart';
 import '../repositories/practice_local_data_fence.dart';
 import '../repositories/practice_pending_draw_store.dart';
+import '../repositories/practice_pending_first_send_store.dart';
 import '../repositories/practice_pending_debrief_store.dart';
 import '../repositories/practice_pending_hint_store.dart';
 import '../repositories/practice_session_repository.dart';
@@ -663,6 +664,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     PracticeDrawDraftStore? draftStore,
     PracticePendingHintStore? pendingHintStore,
     PracticePendingDrawStore? pendingDrawStore,
+    PracticePendingFirstSendStore? pendingFirstSendStore,
     PracticeAppliedHintStore? appliedHintStore,
     void Function({required int monthlyRemaining, required int dailyRemaining})?
         onUsageSynced,
@@ -691,6 +693,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
               pendingHintStore ?? InMemoryPracticePendingHintStore(),
           pendingDrawStore:
               pendingDrawStore ?? InMemoryPracticePendingDrawStore(),
+          pendingFirstSendStore:
+              pendingFirstSendStore ?? InMemoryPracticePendingFirstSendStore(),
           appliedHintStore:
               appliedHintStore ?? InMemoryPracticeAppliedHintStore(),
           onUsageSynced: onUsageSynced,
@@ -732,6 +736,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required PracticeDrawDraftStore draftStore,
     required PracticePendingHintStore pendingHintStore,
     required PracticePendingDrawStore pendingDrawStore,
+    required PracticePendingFirstSendStore pendingFirstSendStore,
     required PracticeAppliedHintStore appliedHintStore,
     required void Function(
             {required int monthlyRemaining, required int dailyRemaining})?
@@ -758,6 +763,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _draftStore = draftStore,
         _pendingHintStore = pendingHintStore,
         _pendingDrawStore = pendingDrawStore,
+        _pendingFirstSendStore = pendingFirstSendStore,
         _appliedHintStore = appliedHintStore,
         _onUsageSynced = onUsageSynced,
         _onProfileUnlocked = onProfileUnlocked,
@@ -775,7 +781,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _random = random,
         super(_initialState(
           initialSession: initialSession,
-          draft: _validDraft(draftStore, now),
+          draft: _draftToRestore(
+            _validDraft(draftStore, now),
+            pendingFirstSendStore,
+            repository,
+          ),
           sessionId: sessionId,
           createdAt: createdAt ?? now,
         )) {
@@ -883,6 +893,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   final PracticeDrawDraftStore _draftStore;
   final PracticePendingHintStore _pendingHintStore;
   final PracticePendingDrawStore _pendingDrawStore;
+  final PracticePendingFirstSendStore _pendingFirstSendStore;
   final PracticeAppliedHintStore _appliedHintStore;
   final void Function(
       {required int monthlyRemaining,
@@ -1634,6 +1645,102 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     return d;
   }
 
+  /// 翻好的這張牌，第一則可能是在另一場送出的（從圖鑑點她的卡會開新的一場）。那則還沒收到回覆，就接回那一場：
+  /// 草稿換成它的編號與設定，再送不會多扣（#269 第 1 項）。
+  static PracticeDrawDraft? _draftToRestore(
+    PracticeDrawDraft? draft,
+    PracticePendingFirstSendStore pendingFirstSendStore,
+    PracticeSessionRepository repository,
+  ) {
+    if (draft == null) return null;
+    final unanswered = _unansweredFirstSends(
+      pendingFirstSendStore,
+      repository,
+      draft.profileId,
+    ).where((pending) => !pending.isContinuation).firstOrNull;
+    if (unanswered == null || unanswered.sessionId == draft.sessionId) {
+      return draft;
+    }
+    return draft.copyWith(
+      sessionId: unanswered.sessionId,
+      visiblePracticeThreadId: unanswered.visiblePracticeThreadId,
+      difficulty: unanswered.difficulty,
+      difficultyPreference: unanswered.difficultyPreference,
+      learningMode: unanswered.learningModes.first,
+      firstSetupLocked: unanswered.firstSetupLocked,
+      // 她還沒回過，溫度計照這個難度與模式的起點（[_stateFromDraft] 補上）。
+      temperatureScore: null,
+      familiarityScore: null,
+      relationshipStageLabel: null,
+    );
+  }
+
+  /// 跟 [profileId] 送出過第一則、還沒收到她回覆的場次，最近送出的在前面（#269 第 1 項）。手機上已經有紀錄的那一場
+  /// 收到過回覆，不算。
+  static Iterable<PracticePendingFirstSend> _unansweredFirstSends(
+    PracticePendingFirstSendStore store,
+    PracticeSessionRepository repository,
+    String profileId,
+  ) =>
+      store.load().where((pending) =>
+          pending.profileId == profileId &&
+          repository.getById(pending.sessionId) == null);
+
+  Iterable<PracticePendingFirstSend> _unansweredFirstSendsTo(
+    String profileId,
+  ) =>
+      _unansweredFirstSends(_pendingFirstSendStore, _repo, profileId);
+
+  /// 同 [_unansweredFirstSendsTo]，只看新開的那一場，不看續聊的。
+  PracticePendingFirstSend? _unansweredFreshSendTo(String profileId) =>
+      _unansweredFirstSendsTo(profileId)
+          .where((pending) => !pending.isContinuation)
+          .firstOrNull;
+
+  /// 她的第一則正在等回覆，這一場還沒存進手機。再點進來要留在這一場等，重開會丟掉正要回來的那則（同
+  /// [resumeSession] 點到同一場）。
+  bool _awaitingFirstReplyFrom(String profileId) =>
+      state.isSending &&
+      state.aiReplyCount == 0 &&
+      state.girl?.profileId == profileId;
+
+  /// 跟 [girl] 開新的一場要用的編號與設定。上次跟她開的那一場，第一則還沒收到回覆，就沿用那一場的：伺服器照編號扣
+  /// 額度，再送不會多扣（#269 第 1 項）；設定在送出時就定案了，不看帳號進度。沒有才用新的編號，設定照
+  /// [_openingSetup]，null＝帳號進度還不知道。
+  ({String sessionId, PracticeConversationSetup? setup}) _openingWith(
+    PracticeGirlProfile girl,
+    PracticeChatState prior,
+  ) {
+    final unanswered = _unansweredFreshSendTo(girl.profileId);
+    return unanswered == null
+        ? (
+            sessionId: const Uuid().v4(),
+            setup: _openingSetup(girl, prior, _guideAccount()),
+          )
+        : (sessionId: unanswered.sessionId, setup: unanswered.setup);
+  }
+
+  /// 續聊同一位的第一則還沒收到回覆：那一輪接著的上一輪。null＝沒有這種情況，或上一輪已經不在手機上、接不回來。
+  PracticeSession? _roundBeforeUnansweredContinuation(String profileId) {
+    final threadId =
+        _unansweredFirstSendsTo(profileId).firstOrNull?.visiblePracticeThreadId;
+    return _repo
+        .recentSessions()
+        .where((session) =>
+            PracticeSessionRepository.threadKeyOf(session) == threadId)
+        .firstOrNull;
+  }
+
+  /// 回到沒收到回覆的那一輪續聊：接回上一輪再續聊一次，編號沿用那一場的。接不回來回 false。付費才能續聊，免費不要
+  /// 呼叫；方案剛到期、手機還不知道的，伺服器會擋下，之後就不再沿用。
+  bool _resumeUnansweredContinuation(String profileId) {
+    final lastRound = _roundBeforeUnansweredContinuation(profileId);
+    if (lastRound == null) return false;
+    resumeSession(lastRound);
+    continueWithSamePartner(isPaid: true);
+    return true;
+  }
+
   /// 進場初始 state：
   ///   1. 有未拆解 session → 還原該場（revealed）。
   ///   2. 否則有有效 draft → 還原同一位（revealed），不重抽。
@@ -1844,9 +1951,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 圖鑑點已抽卡進對話：有未完成場次續玩、沒有就以該角色免費開新局。
   /// 不走 draw、不扣翻牌額度、不寫翻牌 draft／pending（都只由翻牌鏈路寫）。
-  void startSessionWithProfile(String profileId) {
+  /// [isPaid]：付費的人續聊她的第一則還沒收到回覆，就回到那一輪；免費不能續聊，照舊開新的一場。
+  void startSessionWithProfile(String profileId, {bool isPaid = false}) {
     dropUnsentQuote();
-    _startSessionWithProfile(profileId, resumeOpen: true);
+    _startSessionWithProfile(profileId, resumeOpen: true, isPaid: isPaid);
   }
 
   /// Free 按「重新開始」：一定開新的一場，不接回同一位沒收尾的舊場
@@ -1885,7 +1993,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
     if (_circleDmQuoteOff()) {
       // 最新收到的讀取明說私訊引用關了：跟沒帶那則一樣，照一般進來（#173 主審第 1 輪 P2）。
-      startSessionWithProfile(profileId);
+      startSessionWithProfile(profileId, isPaid: isPaid);
       return PracticeCircleQuoteOpen.ordinary;
     }
     // 換了入口：上一個入口沒送出的引用不留（接回同一場時 [resumeSession] 不重建狀態，
@@ -1893,6 +2001,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     dropUnsentQuote();
     _quoteEntryOwner = entryOwner;
     final usableQuote = quote.profileId == profileId ? quote : null;
+    if (_awaitingFirstReplyFrom(profileId)) {
+      _attachPendingQuote(usableQuote);
+      return PracticeCircleQuoteOpen.resumed;
+    }
     final (:open, :latest) = _sessionsWith(profileId);
     if (open != null) {
       resumeSession(open);
@@ -1907,7 +2019,17 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // 上一場被她封鎖就不接（#173 主審第 1 輪 P2）。這道先擋要留著：continueWithSamePartner 遇到
     // 封鎖什麼都不做，但這裡已經 resumeSession 了，少了它會停在被封鎖、看過拆解的那一場，
     // 還回 continued、掛著看不到的引用。
-    if (isPaid && latest != null && _canContinueFrom(latest)) {
+    //
+    // 第一則送出過、還沒收到回覆的那一場優先（#269 第 1 項）：是續聊就回那一輪；是新的一場就走下面的 fresh 回去，
+    // 不另外接上一段。
+    if (isPaid && _resumeUnansweredContinuation(profileId)) {
+      _attachPendingQuote(usableQuote);
+      return PracticeCircleQuoteOpen.continued;
+    }
+    if (isPaid &&
+        latest != null &&
+        _canContinueFrom(latest) &&
+        _unansweredFreshSendTo(profileId) == null) {
       resumeSession(latest);
       continueWithSamePartner(isPaid: true);
       _attachPendingQuote(usableQuote);
@@ -1952,7 +2074,12 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     required bool isPaid,
   }) {
     final (:open, :latest) = _sessionsWith(profileId);
-    if (open != null) return false;
+    if (open != null ||
+        _awaitingFirstReplyFrom(profileId) ||
+        _unansweredFreshSendTo(profileId) != null ||
+        (isPaid && _roundBeforeUnansweredContinuation(profileId) != null)) {
+      return false;
+    }
     return !(fromCircleQuote &&
         !_circleDmQuoteOff() &&
         isPaid &&
@@ -2106,7 +2233,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   bool _startSessionWithProfile(
     String profileId, {
     required bool resumeOpen,
+    bool isPaid = false,
   }) {
+    if (resumeOpen && _awaitingFirstReplyFrom(profileId)) return true;
     final open = resumeOpen ? _sessionsWith(profileId).open : null;
     if (open != null) {
       resumeSession(open);
@@ -2114,14 +2243,22 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
     final girl = girlProfileById(profileId);
     if (girl == null) return false; // catalog 解析不到
+    if (resumeOpen && isPaid && _resumeUnansweredContinuation(profileId)) {
+      return true;
+    }
     final prior = state;
-    final setup = _openingSetup(girl, prior, _guideAccount());
+    final (:sessionId, :setup) = _openingWith(girl, prior);
     if (setup == null) return false; // 帳號進度還不知道（畫面停在載入或重試）
     _hintGeneration++; // 換場：在途 hint 全部作廢
     _debriefGeneration++; // 換場：在途 debrief 成功／失敗全部作廢
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
     // 非翻牌：額度快照沿用 prior（server 才是真實來源，這裡不造新值）。
-    state = _newConversation(girl: girl, setup: setup, quota: prior);
+    state = _newConversation(
+      sessionId: sessionId,
+      girl: girl,
+      setup: setup,
+      quota: prior,
+    );
     return true;
   }
 
@@ -2160,11 +2297,11 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 全新的一段。難度、模式與溫度計起點在第一個狀態就到位，不先用預設值再改。
   static PracticeChatState _newConversation({
+    required String sessionId,
     required PracticeGirlProfile girl,
     required PracticeConversationSetup setup,
     required PracticeChatState quota,
   }) {
-    final sessionId = const Uuid().v4();
     return _withSetup(
       PracticeChatState(
         sessionId: sessionId,
@@ -2429,9 +2566,15 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       _debriefGeneration++; // 換一位成功：舊場 debrief 不得落到新對象
       _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
       // 帳號進度還沒到也要揭曉：先照沒有首局引導的樣子開，知道了再補（[settleOpening]）。
-      final setup = _openingSetup(girl, prior, _guideAccount()) ??
-          _openingSetup(girl, prior, const PracticeGuideAccountUnsupported())!;
-      final drawn = _newConversation(girl: girl, setup: setup, quota: prior);
+      final (:sessionId, :setup) = _openingWith(girl, prior);
+      final drawn = _newConversation(
+        sessionId: sessionId,
+        girl: girl,
+        setup: setup ??
+            _openingSetup(
+                girl, prior, const PracticeGuideAccountUnsupported())!,
+        quota: prior,
+      );
       // 券抽不動每日翻牌額度：response 額度欄是佔位值（Edge 註記），
       // 一律沿用 prior，避免污染每日翻牌 UI。舊伺服器沒帶剩幾次也沿用之前的值。
       state = srTicket
@@ -2577,8 +2720,13 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     _hintGeneration++; // 開新一輪：在途 hint 全部作廢
     _debriefGeneration++; // 開新一輪：舊輪 debrief 不得落到新 session
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
+    // 這一輪的第一則送出過、還沒收到回覆：沿用那一場的編號，不會多扣（#269 第 1 項）。
+    final unanswered = _unansweredFirstSendsTo(state.girl?.profileId ?? '')
+        .where((pending) =>
+            pending.visiblePracticeThreadId == state.visiblePracticeThreadId)
+        .firstOrNull;
     state = PracticeChatState(
-      sessionId: const Uuid().v4(),
+      sessionId: unanswered?.sessionId ?? const Uuid().v4(),
       createdAt: DateTime.now(),
       girl: state.girl, // 續同一位：身份不漂移
       personaId: state.personaId,
@@ -2836,6 +2984,18 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     // turn is persisting, then be erased by the older persistence rollback.
     final sendPipelineToken = Object();
     _activeSendPipelineToken = sendPipelineToken;
+    final isFirstSend = priorState.aiReplyCount == 0;
+    PracticePendingFirstSend? earlierFirstSend;
+    // 伺服器明講擋下這一次、沒有扣：放回送出前的那一筆，本來沒有就不用記。擋下的是這一種模式（[modeRefused]），
+    // 之後就不再用它。
+    void undoPendingFirstSend({bool modeRefused = false}) {
+      final earlier = modeRefused
+          ? earlierFirstSend?.withoutMode(priorState.learningMode)
+          : earlierFirstSend;
+      unawaited(earlier == null
+          ? _pendingFirstSendStore.clearFor(priorState.sessionId)
+          : _pendingFirstSendStore.save(earlier));
+    }
 
     try {
       final normalizedAppliedHintText = appliedHintText?.trim();
@@ -2868,6 +3028,26 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         }
       }
       _tellGuide((guide) => guide.chatSent());
+      if (isFirstSend) {
+        // 伺服器扣了、回覆卻沒收到時，手機上只有這一筆知道是哪一場（#269 第 1 項）。跟翻牌一樣不等寫完。
+        earlierFirstSend = _pendingFirstSendStore
+            .load()
+            .where((pending) => pending.sessionId == priorState.sessionId)
+            .firstOrNull;
+        unawaited(_pendingFirstSendStore.save(PracticePendingFirstSend(
+          sessionId: priorState.sessionId,
+          visiblePracticeThreadId:
+              priorState.visiblePracticeThreadId ?? priorState.sessionId,
+          profileId: priorState.girl!.profileId,
+          difficulty: priorState.difficulty,
+          difficultyPreference: priorState.difficultyPreference,
+          learningModes: {
+            learningMode,
+            ...?earlierFirstSend?.learningModes,
+          }.toList(growable: false),
+          firstSetupLocked: priorState.firstSetupLocked!,
+        )));
+      }
       final reply = await _api
           .sendMessage(
             sessionId: priorState.sessionId,
@@ -3000,6 +3180,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _tellGuide((guide) => guide.confirmTurn(turn));
       }
       // 第一則成功 → 草稿交棒給正式 session（之後靠 recentSessions 還原）。
+      unawaited(_pendingFirstSendStore.clearFor(priorState.sessionId));
       try {
         await _draftStore.clear();
       } catch (_) {
@@ -3018,6 +3199,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         }
       }
     } on PracticeQuotaExceededException catch (e) {
+      undoPendingFirstSend();
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
@@ -3030,6 +3212,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         restoreText: trimmed,
       );
     } on PracticeSessionCompleteException {
+      // 這個編號不能再聊：下次跟她開新的一場，不要又回到這裡。
+      unawaited(_pendingFirstSendStore.clearFor(priorState.sessionId));
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
@@ -3040,6 +3224,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         restoreText: trimmed,
       );
     } on PracticeModeLockedException {
+      undoPendingFirstSend(modeRefused: true);
       // 同一輪已用另一種模式進行中：只提示切回，絕不標 sessionComplete
       // （誤標會引導「續聊同一位」開新 billing session 多扣一則）、不鎖輸入。
       if (!ownsPriorSendState()) return;
@@ -3051,6 +3236,8 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         restoreText: trimmed,
       );
     } on PracticeUpgradeRequiredException {
+      // 伺服器不讓這一輪續聊（例如方案到期）：下次跟她開新的一場，不要又回到這裡。
+      unawaited(_pendingFirstSendStore.clearFor(priorState.sessionId));
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
@@ -3065,6 +3252,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // server 否決本場對象的 Game：把 Game 標回未解鎖（分頁變「SR解鎖」）
       // 並退回標準模式，讓這則訊息可以直接重送。舊版 App 的 catalog 落後於
       // server（rarity 判定不同）時唯一的落地點，不得混進 generic 生成失敗。
+      undoPendingFirstSend(modeRefused: true);
       if (!ownsPriorSendState()) return;
       restoreAppliedHintTurns();
       await restoreDurableAppliedHintsAfterFailedSend();
@@ -4071,6 +4259,12 @@ final practicePendingDrawStoreProvider =
   return HivePracticePendingDrawStore(() => StorageService.settingsBox);
 });
 
+/// 還沒收到回覆的第一則（#269 第 1 項）：讓回覆遺失的那一場活過離開聊天與重開 App，再送不會多扣。
+final practicePendingFirstSendStoreProvider =
+    Provider<PracticePendingFirstSendStore>((ref) {
+  return HivePracticePendingFirstSendStore(() => StorageService.settingsBox);
+});
+
 /// 練習室本機資料的世代（[StorageService.practiceDataEpoch]，#174；#176 主審第 1 輪改成練習室專用）：聊天控制器
 /// 建立時記下來，之後練習室的本機資料清過（登出、換帳號、刪帳號），這個控制器還在路上的工作就不再讀寫手機
 /// （[PracticeLocalDataFence]）。只清練習室不會動到其他功能的世代（例如任務卡「再調一下」）。
@@ -4540,6 +4734,10 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     ),
     pendingDrawStore: FencedPracticePendingDrawStore(
       ref.read(practicePendingDrawStoreProvider),
+      localDataFence,
+    ),
+    pendingFirstSendStore: FencedPracticePendingFirstSendStore(
+      ref.read(practicePendingFirstSendStoreProvider),
       localDataFence,
     ),
     appliedHintStore: FencedPracticeAppliedHintStore(

@@ -11,10 +11,12 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_
 import 'package:vibesync/features/practice_chat/data/repositories/practice_local_data_fence.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_first_send_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_draw_draft.dart';
+import 'package:vibesync/features/practice_chat/domain/entities/practice_learning_mode.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_message.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
@@ -320,6 +322,33 @@ void main() {
     await store.clear();
     expect(inner.load()?.requestId, 'a');
     expect(store.load(), isNull);
+  });
+
+  test('還沒收到回覆的第一則：清過之後讀回空的，寫入、清除都略過', () async {
+    PracticePendingFirstSend pending(String sessionId) =>
+        PracticePendingFirstSend(
+          sessionId: sessionId,
+          visiblePracticeThreadId: sessionId,
+          profileId: 'practice_girl_005',
+          difficulty: 'normal',
+          difficultyPreference: PracticeDifficultyPreference.normal,
+          learningModes: const [PracticeLearningMode.standard],
+          firstSetupLocked: false,
+        );
+    final inner = InMemoryPracticePendingFirstSendStore();
+    Iterable<String> kept() => inner.load().map((p) => p.sessionId);
+    final store = FencedPracticePendingFirstSendStore(inner, fence);
+    await store.save(pending('a'));
+    await store.save(pending('b'));
+    await store.clearFor('a');
+    expect(store.load(), hasLength(1));
+    expect(kept(), ['b']);
+
+    epoch++;
+    await store.save(pending('c'));
+    await store.clearFor('b');
+    expect(kept(), ['b']);
+    expect(store.load(), isEmpty);
   });
 
   test('套用過的提示：清過之後要寫就丟例外，清除略過，讀回空的', () async {

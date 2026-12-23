@@ -33,6 +33,7 @@ import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_
 import 'package:vibesync/features/practice_chat/data/repositories/practice_guide_repository.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_first_send_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart'
     show PracticeChatApiService, PracticeInvokeResponse;
@@ -673,6 +674,7 @@ void main() {
     const practiceKeys = [
       HivePracticeDrawDraftStore.storageKey,
       HivePracticePendingDrawStore.storageKey,
+      HivePracticePendingFirstSendStore.storageKey,
       HivePracticePendingHintStore.storageKey,
       '${HivePracticePendingHintStore.storageKey}:v2:c2Vzc2lvbg:1',
       // 提示的這一版格子（帳號＋場次＋回合，#173 第 3 輪）：已登入與未登入的都清。

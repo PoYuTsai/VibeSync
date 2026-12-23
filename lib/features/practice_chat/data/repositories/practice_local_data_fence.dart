@@ -5,6 +5,7 @@ import '../services/practice_data_gate.dart';
 import 'practice_draw_draft_store.dart';
 import 'practice_pending_debrief_store.dart';
 import 'practice_pending_draw_store.dart';
+import 'practice_pending_first_send_store.dart';
 import 'practice_pending_hint_store.dart';
 
 /// 一個聊天控制器能不能再碰手機上的練習資料（#174；#176 主審第 1 輪 P1-1）。
@@ -151,6 +152,31 @@ class FencedPracticePendingDrawStore implements PracticePendingDrawStore {
   Future<void> clear() async {
     if (_fence.isStale) return;
     await _inner.clear();
+  }
+}
+
+/// 還沒收到回覆的第一則：過期之後讀回空的，寫入、清除一律略過（寫不進去本來就只是少了再送不多扣的保險）。
+class FencedPracticePendingFirstSendStore
+    implements PracticePendingFirstSendStore {
+  FencedPracticePendingFirstSendStore(this._inner, this._fence);
+
+  final PracticePendingFirstSendStore _inner;
+  final PracticeLocalDataFence _fence;
+
+  @override
+  List<PracticePendingFirstSend> load() =>
+      _fence.isStale ? const [] : _inner.load();
+
+  @override
+  Future<void> save(PracticePendingFirstSend pending) async {
+    if (_fence.isStale) return;
+    await _inner.save(pending);
+  }
+
+  @override
+  Future<void> clearFor(String sessionId) async {
+    if (_fence.isStale) return;
+    await _inner.clearFor(sessionId);
   }
 }
 

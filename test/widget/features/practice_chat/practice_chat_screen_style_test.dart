@@ -431,7 +431,7 @@ class _StartProfileSpyController extends _SeededPracticeChatController {
   final List<String> startSessionCalls = [];
 
   @override
-  void startSessionWithProfile(String profileId) {
+  void startSessionWithProfile(String profileId, {bool isPaid = false}) {
     startSessionCalls.add(profileId);
   }
 }

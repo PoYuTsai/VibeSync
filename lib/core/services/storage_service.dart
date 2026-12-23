@@ -18,6 +18,7 @@ import '../../features/practice_chat/data/repositories/practice_draw_draft_store
 import '../../features/practice_chat/data/repositories/practice_guide_repository.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_debrief_store.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_draw_store.dart';
+import '../../features/practice_chat/data/repositories/practice_pending_first_send_store.dart';
 import '../../features/practice_chat/data/repositories/practice_pending_hint_store.dart';
 import '../../features/practice_chat/data/services/practice_data_gate.dart';
 import '../../features/practice_chat/domain/entities/practice_session.dart';
@@ -505,6 +506,7 @@ class StorageService {
     return key == HivePracticeDrawDraftStore.storageKey ||
         key == HivePracticePendingDrawStore.storageKey ||
         key == HivePracticeGuideStore.storageKey ||
+        key == HivePracticePendingFirstSendStore.storageKey ||
         keyOrScoped(HivePracticePendingHintStore.storageKey) ||
         keyOrScoped(HivePracticePendingDebriefStore.storageKey) ||
         keyOrScoped(HivePracticeAppliedHintStore.storageKey) ||

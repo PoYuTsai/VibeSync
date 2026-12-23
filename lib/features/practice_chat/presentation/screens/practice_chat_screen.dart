@@ -201,6 +201,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     if (quote != null && quote.owner != access.ownerId) {
       setState(() => _fromCircleQuote = false);
     }
+    final isPaid = ref.read(subscriptionProvider).isPremium;
     void open() {
       if (quote != null && _fromCircleQuote) {
         _openFromCircleQuote(profileId, quote);
@@ -208,7 +209,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
       }
       ref
           .read(practiceChatControllerProvider.notifier)
-          .startSessionWithProfile(profileId);
+          .startSessionWithProfile(profileId, isPaid: isPaid);
     }
 
     final startsNew = ref
@@ -216,7 +217,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         .entryStartsNewConversation(
           profileId: profileId,
           fromCircleQuote: _fromCircleQuote,
-          isPaid: ref.read(subscriptionProvider).isPremium,
+          isPaid: isPaid,
         );
     if (startsNew) {
       _openWhenAccountKnown(open);
@@ -874,6 +875,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
           prev?.debrief != next.debrief) {
         _scrollToBottom();
       }
+      // 離開又點回來等第一則的回覆（#269 第 1 項）：沒收到會退回一則都沒有，也留在對話框，不跳回資料卡。
+      if (prev?.isSending == true) _chatOpenedSessionId = prev!.sessionId;
       // 失敗時把使用者剛打的字還回輸入列。
       if (next.restoreText != null &&
           next.restoreText != prev?.restoreText &&
