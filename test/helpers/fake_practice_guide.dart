@@ -9,8 +9,8 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_learnin
 import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/practice_guide_policy.dart';
 
-/// `practice_guide` 的假伺服器：不打網路，規則照 `20261222120000_practice_guide_progress.sql`。一個帳號一列，
-/// 多台裝置（[deviceOf] 各拿一份）共用同一列，成功回覆與用過 Hint 只看伺服器自己的證據（[chatted]、[hinted]）。
+/// `practice_guide` 的假伺服器：不打網路，規則照 `20261222120000_practice_guide_progress.sql` 與
+/// `20261224120000_practice_guide_cohort_by_date.sql`。一個帳號一列，多台裝置（[deviceOf] 各拿一份）共用同一列，成功回覆與用過 Hint 只看伺服器自己的證據（[chatted]、[hinted]）。
 class FakePracticeGuideServer {
   FakePracticeGuideServer({DateTime Function()? now})
       : _now = now ?? DateTime.now;
@@ -121,8 +121,8 @@ class FakePracticeGuideServer {
     final hasHint = hinted.contains(ownerId);
     final row = _rows[ownerId] ??= PracticeGuideProgress(
       revision: 1,
-      cohort:
-          hasChat ? PracticeGuideCohort.legacy : PracticeGuideCohort.newcomer,
+      // 上線日前就聊過的才是老用戶（[seedLegacy]），跟聊天、同步誰先到無關。
+      cohort: PracticeGuideCohort.newcomer,
       setupStep: PracticeGuideSetupStep.setup,
       hasSuccessfulChat: hasChat,
       hasUsedHint: hasHint,
