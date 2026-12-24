@@ -2922,15 +2922,19 @@ void main() {
           ],
         );
 
-    List<Override> guideOf(FakePracticeGuideServer server) {
+    List<Override> guideOf(
+      FakePracticeGuideServer server, {
+      bool Function()? expired,
+    }) {
       gate.user = 'user-a';
       gate.set(PracticeDataStatus.ready, owner: 'user-a');
       return [
         ...server.overrides(),
         practiceSessionCredentialsProvider.overrideWithValue(
-          () => const PracticeSessionCredentials(
+          () => PracticeSessionCredentials(
             userId: 'user-a',
             accessToken: 't',
+            isExpired: expired?.call() ?? false,
           ),
         ),
       ];
@@ -2952,6 +2956,49 @@ void main() {
       final server = FakePracticeGuideServer();
       final container = makeContainer(extra: guideOf(server));
       container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+    });
+
+    test('首局引導：登入權杖過期、還在換新時進練習室，不問；換好了補問一次', () async {
+      final server = FakePracticeGuideServer();
+      var expired = false;
+      final container = makeContainer(
+        extra: guideOf(server, expired: () => expired),
+      );
+      container.listen(practiceGuideProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+
+      expired = true;
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+      expect(container.read(practiceGuideProvider).progress, isNotNull,
+          reason: '手上的答案照用');
+
+      expired = false;
+      final guide = container.read(practiceGuideProvider.notifier);
+      guide.askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync', 'sync']);
+      guide.askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync', 'sync'], reason: '補過就不多問');
+    });
+
+    test('首局引導：權杖過期時第一次進練習室（進度這時才建立），也不問', () async {
+      final server = FakePracticeGuideServer();
+      var expired = true;
+      final container = makeContainer(
+        extra: guideOf(server, expired: () => expired),
+      );
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, isEmpty);
+
+      expired = false;
+      container.read(practiceGuideProvider.notifier).askIfUnanswered();
       await settle();
       expect(server.requests, ['sync']);
     });
