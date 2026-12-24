@@ -2211,7 +2211,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     }
     final prior = state;
     final (:sessionId, :setup) = _openingWith(girl, prior);
-    if (setup == null) return false; // 帳號進度還不知道（畫面停在載入或重試）
+    if (setup == null) return false; // 帳號進度還不知道（畫面停在準備中）
     _hintGeneration++; // 換場：在途 hint 全部作廢
     _debriefGeneration++; // 換場：在途 debrief 成功／失敗全部作廢
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
@@ -2222,6 +2222,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       setup: setup,
       quota: prior,
     );
+    _settleWhenAnswered();
     return true;
   }
 
@@ -2312,13 +2313,36 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     );
   }
 
+  /// 照手上的進度開好、替它問的答案還沒回來的那一段（場次）。答案到了（或沒問到）、送出過第一則，就不再等。
+  String? _awaitingAnswer;
+
+  /// 剛開好的這一段，帳號進度如果正在問，答案到了再定一次。沿用送出過第一則的那一場不用：設定在送出時就定案了。
+  void _settleWhenAnswered() {
+    if (_unansweredFreshSendTo(state.girl!.profileId)?.sessionId ==
+        state.sessionId) {
+      return;
+    }
+    _tellGuide((guide) {
+      final asking = guide.asking;
+      if (asking == null) return;
+      _awaitingAnswer = state.sessionId;
+      unawaited(asking.whenComplete(() {
+        settleOpening();
+        _awaitingAnswer = null;
+      }));
+    });
+  }
+
   /// 帳號進度晚一步才知道時（開局不等它，或接回舊版留下的草稿）：還沒開聊、也沒判定過的這一段，帳號確定還沒成功過
-  /// 就補成首局；伺服器後來把首局引導關掉，鎖著的就解開。其他判定過的、有訊息的都不動。
+  /// 就補成首局；鎖著的，伺服器把首局引導關掉、或替它問的答案說別台已經解鎖（[_awaitingAnswer]），就解開。
+  /// 其他判定過的、有訊息的都不動。
   void settleOpening() {
     if (!mounted || !state.isBeforeFirstMessage) return;
     final current = _setupOf(state);
     final setup = decidePracticeOpening(
-      intent: PracticeOpenIntent.restore,
+      intent: _awaitingAnswer == state.sessionId
+          ? PracticeOpenIntent.answered
+          : PracticeOpenIntent.restore,
       account: _guideAccount(),
       current: current,
       gameAllowed: state.canUseGameMode,
@@ -2550,6 +2574,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
               drawExtraRemaining: result.draw.extraRemaining,
               drawNextResetAt: result.draw.nextResetAt,
             );
+      _settleWhenAnswered();
       // 一般翻牌的回應就是伺服器這一窗的額度：算確認了。券抽不帶額度、翻牌途中方案又換了
       // （回應可能照換方案前的方案算），都照舊沒確認，交給 finally 補抓。
       if (!srTicket && tierGeneration == _drawQuotaTierGeneration) {
@@ -2812,7 +2837,10 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     if (state.firstSetupLocked == null) {
       state = state.copyWith(firstSetupLocked: false);
       unawaited(_updateOwnDraft());
+      // 跟著再問一次：伺服器在她回之前記下這個帳號，才不會把這一則當成以前就聊過（舊戶不講解）。
+      _tellGuide((guide) => guide.refresh());
     }
+    _awaitingAnswer = null; // 鎖著的也一樣：從這一則起設定不再改。
     // 私訊引用已經明說關了：這一則與之後都不帶，畫面上的引用也拿掉（#173 主審第 1 輪 P2）。
     _dropCircleQuotesIfOff();
     // PR #88 G1（Codex 主審第 1 輪 P2）：送出失敗時 8 個錯誤處理都用 priorState

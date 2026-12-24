@@ -45,15 +45,15 @@ class PracticeHoldView extends StatelessWidget {
     required this.title,
     this.contentKey,
     required this.waiting,
-    required this.failure,
-    required this.onRetry,
+    this.failure,
+    this.onRetry,
   });
 
   final String title;
   final Key? contentKey;
   final String waiting;
   final ({String title, String detail})? failure;
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {

@@ -115,13 +115,10 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 這一頁正式按提示時的 controller：這一頁離開時告訴它（[PracticeChatController.leaveChatPage]）。
   PracticeChatController? _hintController;
 
-  /// 開新的一段之前正在讀帳號進度（[_openWhenAccountKnown]）：讀到之後要做的事；null＝沒有在等。
-  VoidCallback? _pendingOpen;
+  /// 開新的一段之前正在等帳號進度（[_openWhenAccountKnown]）。
+  bool _preparing = false;
 
-  /// 上面那一次讀不到：停在重試。
-  bool _accountUnreachable = false;
-
-  /// 每讀一次加一：換了帳號之後，晚回來的那一次不算。
+  /// 每等一次加一：換了帳號之後，晚回來的那一次不算。
   int _accountRun = 0;
 
   /// 正在從資料卡進對話框（可能在等他同意）：連點只算一次。
@@ -227,7 +224,8 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   }
 
   /// 開新的一段之前先知道這個帳號聊成功過沒有：第一局固定一般難度、新手模式。通常手上就有，直接 [open]；要問
-  /// 伺服器就先顯示準備中，讀不到停在重試，不先露出可以選的設定、也不建局。還沒確認伺服器開著首局引導時不等。
+  /// 伺服器就先顯示準備中，不先露出可以選的設定。最多等 [kPracticeGuideRefreshWait]，問不到就照沒有首局引導開；還沒
+  /// 確認伺服器開著首局引導時不等。
   void _openWhenAccountKnown(VoidCallback open) {
     if (ref.read(practiceGuideProvider.notifier).readyForNewConversation()) {
       open();
@@ -238,18 +236,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
   Future<void> _prepareAccount(VoidCallback open) async {
     final run = ++_accountRun;
-    setState(() {
-      _pendingOpen = open;
-      _accountUnreachable = false;
-    });
+    setState(() => _preparing = true);
     final account =
         await ref.read(practiceGuideProvider.notifier).prepareNewConversation();
     if (!mounted || run != _accountRun) return;
-    if (account is PracticeGuideAccountUnknown) {
-      setState(() => _accountUnreachable = true);
-      return;
-    }
-    setState(() => _pendingOpen = null);
+    setState(() => _preparing = false);
+    if (account is PracticeGuideAccountUnknown) return; // 換了帳號：那是上一個人點的。
     open();
     unawaited(_maybeShowGameIntro());
   }
@@ -294,7 +286,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     // 練習室資料關卡沒放行時不建聊天控制器；放行之後由 [_resetForPracticeDataChange] 再檢查一次。
     if (!ref.read(practiceDataGateProvider).access.isReady) return;
     // 還在等帳號進度才能開局：先不跳，開好再檢查一次（[_prepareAccount]）。
-    if (_pendingOpen != null) return;
+    if (_preparing) return;
     final state = ref.read(practiceChatControllerProvider);
     if (state.learningMode != PracticeLearningMode.game ||
         (!afterFirstSend && state.messages.isNotEmpty)) {
@@ -576,18 +568,23 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
   /// 對話框真的打開了：資料卡的兩步走完；第一次進來再指一下大頭貼（第 16 幕）。
   void _guideChatOpened() {
     final state = ref.read(practiceChatControllerProvider);
-    final progress = ref.read(practiceGuideProvider).progress;
-    final avatarDue = practiceAvatarCueDue(
+    final guide = ref.read(practiceGuideProvider.notifier);
+    if (_setupStep(state) != null) {
+      guide.advanceSetup(PracticeGuideSetupStep.done);
+    }
+    _offerAvatarCue(state);
+    // 還沒確認伺服器開著首局引導：再問一次，趕在第一則之前。
+    if (guide.account is! PracticeGuideAccountReady) guide.refresh();
+  }
+
+  void _offerAvatarCue(PracticeChatState state) {
+    if (practiceAvatarCueDue(
       firstSetupLocked: state.firstSetupLocked,
       startedChatting: state.messages.isNotEmpty,
-      progress: progress,
-    );
-    if (_setupStep(state) != null) {
-      ref
-          .read(practiceGuideProvider.notifier)
-          .advanceSetup(PracticeGuideSetupStep.done);
+      progress: ref.read(practiceGuideProvider).progress,
+    )) {
+      _offerCue(PracticeGuideCue.avatar, state);
     }
-    if (avatarDue) _offerCue(PracticeGuideCue.avatar, state);
   }
 
   /// 剛確認的一回合要講解溫度計或提示（第 17、18 幕）：她這則回覆全部跳出來之後再顯示。
@@ -791,7 +788,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     _chatOpenedSessionId = null;
     _setInput('');
     _accountRun++;
-    _pendingOpen = null;
+    _preparing = false;
     _cues.dismiss();
     _gameIntroChecked = false;
     // 帶進來的引用跟著上一個控制器走了：之後這一頁照一般進來的（同意與教學的時機也是）。
@@ -883,6 +880,13 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
           _controller.text.isEmpty) {
         _setInput(next.restoreText!);
       }
+      // 帳號進度晚一步才到、這一段補成首局時，對話框已經打開了：還沒打字就現在指大頭貼（第 16 幕）。
+      if (prev?.firstSetupLocked != true &&
+          next.firstSetupLocked == true &&
+          _chatOpenedSessionId == next.sessionId &&
+          _controller.text.isEmpty) {
+        _offerAvatarCue(next);
+      }
       // 切到 Game（手動選或草稿還原補水）→ 首次教學卡。
       if (next.learningMode == PracticeLearningMode.game &&
           prev?.learningMode != PracticeLearningMode.game) {
@@ -902,17 +906,12 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     final showOpeningProfile =
         state.messages.isEmpty && _chatOpenedSessionId != state.sessionId;
 
-    // 要開新的一段、正在讀帳號進度，或讀不到：不先露出可以選的設定，返回照常。
-    final pendingOpen = _pendingOpen;
-    if (pendingOpen != null) {
-      return PracticeHoldView(
-        key: const ValueKey('practice-account-hold'),
+    // 要開新的一段、正在等帳號進度：不先露出可以選的設定，返回照常。
+    if (_preparing) {
+      return const PracticeHoldView(
+        key: ValueKey('practice-account-hold'),
         title: 'AI 實戰練習室',
         waiting: '正在準備這一局…',
-        failure: _accountUnreachable
-            ? (title: '現在讀不到你的練習進度', detail: '請確認網路後再試一次。')
-            : null,
-        onRetry: () => unawaited(_prepareAccount(pendingOpen)),
       );
     }
 

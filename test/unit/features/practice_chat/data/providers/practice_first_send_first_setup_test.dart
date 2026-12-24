@@ -155,6 +155,25 @@ void main() {
       await resendWithoutPayingAgain(chat);
     });
 
+    test('點回那一場時正在問進度，之後才知道可以自選了：那一場照樣不變', () async {
+      final guide = await guideOf();
+      final chat = chatWith(guide)..startSessionWithProfile(_lily);
+      final id = await sendAndLoseReply(chat);
+      final answer = Completer<void>();
+      account.hold = (_) => answer.future;
+      final asking = guide.sync();
+
+      chat.startSessionWithProfile(_mia);
+      chat.startSessionWithProfile(_lily);
+      answer.complete();
+      await asking;
+      await pumpEventQueue();
+
+      expect(chat.currentState.sessionId, id);
+      expectFirstSetup(chat.currentState);
+      await resendWithoutPayingAgain(chat);
+    });
+
     test('翻到她、又從圖鑑點她的卡才送：重開 App 再點她，還是那一場、照樣鎖著', () async {
       final chat = chatWith(await guideOf());
       await chat.drawNewPracticeGirl();
