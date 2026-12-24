@@ -4602,6 +4602,8 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
     (_, __) => controller.settleOpening(),
     fireImmediately: true,
   );
+  // 進練習室再問一次：`App` 一打開就問過，待久了再進來答案已經舊了，等到點卡才重問會來不及。
+  ref.read(practiceGuideProvider.notifier).refresh();
   // 收到「私訊引用關了」（動態翻頁或重整、串詳情）：還開著的這一場立刻拿掉引用（#173 主審第 1 輪 P2）。
   ref.listen<bool>(
     practiceCircleActivityUnreadProvider.select(

@@ -101,6 +101,9 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   /// 伺服器上一次回答的時間；null＝這次開 App 還沒問到過，或之後要重問卻問不到（[_giveUp]）。
   DateTime? _answeredAt;
 
+  /// 上一次要問時請求沒送出去（權杖過期、還在換新）。
+  bool _notSent = false;
+
   /// 問過、沒問到（[_giveUp]）；[_answeredAt] 有值時不看。
   bool _gaveUp = false;
 
@@ -176,6 +179,11 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     unawaited(sync());
   }
 
+  /// 這次開 App 還沒問到過、或上一次沒送出去才問（`App` 登入狀態變了就叫一次）；問到過的不多問。
+  void askIfUnanswered() {
+    if (_answeredAt == null || _notSent) unawaited(sync());
+  }
+
   /// 這次問不到：開新的一段不拿上次的答案來鎖（開關可能已經關掉，也可能別台剛解鎖），照沒有這個功能；已經鎖著的那
   /// 一段不動。之後問到了，還沒開聊的那一段再補成首局。
   void _giveUp() {
@@ -188,12 +196,14 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     final repository = _repository;
     if (repository == null || !_live) return false;
     _askedAt = _now();
+    _notSent = false;
     try {
       final reply = await repository.sync();
       if (!_live) return false;
       _accept(reply);
     } catch (error) {
       debugPrint('Practice guide sync failed: ${error.runtimeType}');
+      _notSent = error is PracticeRequestNotSentException;
       if (_live && _answeredAt == null) _giveUp();
       return false;
     }
@@ -618,6 +628,7 @@ final practiceGuideProvider =
     currentEpoch: ref.read(practiceLocalDataEpochProvider),
     currentAccess: () => gate.access,
   );
+  final credentials = ref.read(practiceSessionCredentialsProvider);
   return PracticeGuideNotifier(
     ownerId: ownerId,
     repository: ref.read(practiceGuideRepositoryFactoryProvider)(
@@ -625,7 +636,11 @@ final practiceGuideProvider =
       PracticeRequestGuard(
         ownerId: ownerId,
         isStale: () => fence.isStale,
-        credentials: ref.read(practiceSessionCredentialsProvider),
+        credentials: () {
+          // 權杖過期、還在換新的就不送：帶舊的去一定被拒絕，換不到、登出後還會照樣送出。換好了由 `App` 補問。
+          final session = credentials();
+          return session == null || session.isExpired ? null : session;
+        },
       ),
     ),
     store: FencedPracticeGuideStore(

@@ -11,6 +11,7 @@ import 'package:vibesync/core/services/storage_service.dart';
 import 'package:vibesync/features/analysis_history/data/providers/analysis_history_providers.dart';
 import 'package:vibesync/features/analysis_history/domain/entities/analysis_history_event.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_providers.dart';
+import 'package:vibesync/features/practice_chat/data/providers/practice_guide_providers.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_chat_quote_memory.dart';
 import 'package:vibesync/features/practice_chat/data/providers/practice_circle_activity_unread_provider.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
@@ -32,6 +33,7 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_tempera
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 
+import '../../../../../helpers/fake_practice_guide.dart';
 import '../../../../../helpers/memory_analysis_history_repository.dart';
 
 /// 方案由測試切換；底層建構時的背景同步（syncWithRevenueCat／refresh）不會把它刷回
@@ -2875,7 +2877,7 @@ void main() {
       await gate.close();
     });
 
-    ProviderContainer makeContainer() {
+    ProviderContainer makeContainer({List<Override> extra = const []}) {
       final container = ProviderContainer(
         overrides: [
           practiceSessionRepositoryProvider.overrideWithValue(repo),
@@ -2897,6 +2899,7 @@ void main() {
           practiceCollectionOwnerProvider
               .overrideWith((ref) => Stream.value(null)),
           subscriptionProvider.overrideWith((ref) => subscription),
+          ...extra,
         ],
       );
       addTearDown(container.dispose);
@@ -2918,6 +2921,87 @@ void main() {
             PracticeMessage(role: 'ai', text: '嗯？'),
           ],
         );
+
+    List<Override> guideOf(
+      FakePracticeGuideServer server, {
+      bool Function()? expired,
+    }) {
+      gate.user = 'user-a';
+      gate.set(PracticeDataStatus.ready, owner: 'user-a');
+      return [
+        ...server.overrides(),
+        practiceSessionCredentialsProvider.overrideWithValue(
+          () => PracticeSessionCredentials(
+            userId: 'user-a',
+            accessToken: 't',
+            isExpired: expired?.call() ?? false,
+          ),
+        ),
+      ];
+    }
+
+    test('首局引導：App 一打開就問過進度，進練習室再問一次', () async {
+      final server = FakePracticeGuideServer();
+      final container = makeContainer(extra: guideOf(server));
+      container.listen(practiceGuideProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync', 'sync']);
+    });
+
+    test('首局引導：進練習室時還沒問過，只問一次', () async {
+      final server = FakePracticeGuideServer();
+      final container = makeContainer(extra: guideOf(server));
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+    });
+
+    test('首局引導：登入權杖過期、還在換新時進練習室，不問；換好了補問一次', () async {
+      final server = FakePracticeGuideServer();
+      var expired = false;
+      final container = makeContainer(
+        extra: guideOf(server, expired: () => expired),
+      );
+      container.listen(practiceGuideProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+
+      expired = true;
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+      expect(container.read(practiceGuideProvider).progress, isNotNull,
+          reason: '手上的答案照用');
+
+      expired = false;
+      final guide = container.read(practiceGuideProvider.notifier);
+      guide.askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync', 'sync']);
+      guide.askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync', 'sync'], reason: '補過就不多問');
+    });
+
+    test('首局引導：權杖過期時第一次進練習室（進度這時才建立），也不問', () async {
+      final server = FakePracticeGuideServer();
+      var expired = true;
+      final container = makeContainer(
+        extra: guideOf(server, expired: () => expired),
+      );
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, isEmpty);
+
+      expired = false;
+      container.read(practiceGuideProvider.notifier).askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync']);
+    });
 
     test(
         '換成 B、清理還沒開始就讀（主審點名的順序）：關卡一離開放行控制器就換新，讀不到手機上 A 的場次與翻牌草稿、也接不回 A 的那一場；清完放行給 B 才重讀',

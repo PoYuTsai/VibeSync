@@ -2383,10 +2383,14 @@ class PracticeSessionCredentials {
   const PracticeSessionCredentials({
     required this.userId,
     required this.accessToken,
+    this.isExpired = false,
   });
 
   final String userId;
   final String accessToken;
+
+  /// 權杖過期（或快過期）、還沒換好新的。
+  final bool isExpired;
 }
 
 /// 從同一份登入狀態讀帳號和權杖；session 的 user 跟 currentUser 不一樣就當沒有（比照任務卡「再調一下」的
@@ -2401,6 +2405,7 @@ PracticeSessionCredentials? currentPracticeSessionCredentials() {
   return PracticeSessionCredentials(
     userId: user.id,
     accessToken: session.accessToken,
+    isExpired: session.isExpired,
   );
 }
 
