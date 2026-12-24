@@ -244,7 +244,7 @@ class PracticeConversationSetup {
 enum PracticeOpenIntent {
   fresh,
 
-  /// 剛照手上的進度開好，替這一段問的答案到了。
+  /// 剛照手上的進度開好，替這一段問的答案到了，或確定問不到。
   answered,
   restore,
   continued,
@@ -263,18 +263,23 @@ PracticeConversationSetup? decidePracticeOpening({
       resolveDifficulty,
   bool startedChatting = false,
 }) {
-  // 照手上的進度鎖成首局、答案說別台已經解鎖：這一段是解鎖之後才開的，照新的一段重定。
-  final openedAfterUnlock = intent == PracticeOpenIntent.answered &&
+  // 照手上的進度鎖成首局，答案說別台已經解鎖、功能關掉了、或怎麼問都問不到（別台可能已經解鎖）：剛開好、還沒
+  // 送出過，照新的一段重定。
+  final reopen = intent == PracticeOpenIntent.answered &&
       !startedChatting &&
       current.firstSetupLocked == true &&
-      account is PracticeGuideAccountReady &&
-      account.progress.hasSuccessfulChat;
-  if (intent != PracticeOpenIntent.fresh && !openedAfterUnlock) {
+      switch (account) {
+        PracticeGuideAccountReady(:final progress) =>
+          progress.hasSuccessfulChat,
+        PracticeGuideAccountUnsupported() => true,
+        PracticeGuideAccountUnknown() => false,
+      };
+  if (intent != PracticeOpenIntent.fresh && !reopen) {
     if (intent == PracticeOpenIntent.continued || startedChatting) {
       return current;
     }
     // 還沒開聊的草稿只有兩種要動：沒判定過、帳號確定還沒成功過的補成首局；鎖著、伺服器說功能關掉了的解開
-    // （留在沒判定過，功能再開還會補回來）。其他一律照原樣。只是問不到的不解開：第一則可能已經入帳、只是沒收到
+    // （留在沒判定過，功能再開還會補回來）。其他一律照原樣。接回來的，只是問不到不解開：第一則可能已經入帳、只是沒收到
     // 回覆，伺服器記住了模式，改了再送會被擋（#271 主審第 1 輪 P2-1）。
     return switch ((account, current.firstSetupLocked)) {
       (PracticeGuideAccountUnknown(), null) => null,

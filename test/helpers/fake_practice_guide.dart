@@ -40,6 +40,11 @@ class FakePracticeGuideServer {
   /// 帳號那一列；還沒建過是 null。
   PracticeGuideProgress? row(String ownerId) => _rows[ownerId];
 
+  /// 聊天的伺服器在一場的第一則入帳前先替這個帳號建好那一列（`ensurePracticeGuideProgress`）；功能沒開就不建。
+  void ensureRow(String ownerId) {
+    if (supported) _lock(ownerId);
+  }
+
   /// 直接放一列（測試準備資料用）。
   void seed(
     String ownerId, {

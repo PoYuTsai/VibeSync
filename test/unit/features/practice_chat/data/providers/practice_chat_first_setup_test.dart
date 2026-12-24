@@ -517,19 +517,72 @@ void main() {
       expectLastChosen(chat.currentState);
     });
 
-    test('替這一段問的沒問到：照手上的鎖著，之後別次問到的也不改它', () async {
+    for (final MapEntry(key: name, value: open) in entries.entries) {
+      test('$name：替這一段問的一直沒問到：不照舊的鎖，同一段可以選；之後問到已經解鎖也不改它', () async {
+        otherDeviceSucceeds();
+        await open();
+        expectFirstSetup(chat.currentState, profileId: _girlN);
+        final sessionId = chat.currentState.sessionId;
+        account.offline = true;
+        answer.complete();
+        await settle();
+        expect(chat.currentState.sessionId, sessionId);
+        expect(chat.currentState.firstSetupLocked, isNull);
+        expect(chat.currentState.canEditSetup, isTrue);
+        chat.setDifficultyPreference(PracticeDifficultyPreference.easy);
+
+        account
+          ..offline = false
+          ..hold = null;
+        await guide.sync();
+        expect(guide.state.progress!.hasSuccessfulChat, isTrue);
+        expect(chat.currentState.difficulty, 'easy');
+        expect(chat.currentState.firstSetupLocked, isNull);
+      });
+
+      test('$name：一直沒問到、之後才問到真的還沒聊過：同一段補回首局', () async {
+        await open();
+        account.offline = true;
+        answer.complete();
+        await settle();
+        expect(chat.currentState.firstSetupLocked, isNull);
+
+        account.offline = false;
+        await guide.sync();
+        expectFirstSetup(chat.currentState, profileId: _girlN);
+      });
+    }
+
+    test('翻牌：起手問的那一次在揭曉之前就失敗了，揭曉時再問，不沿用舊的鎖', () async {
       otherDeviceSucceeds();
+      account
+        ..hold = null
+        ..offline = true;
+      server.onDraw = (_) async {
+        await settle();
+        account
+          ..offline = false
+          ..hold = (_) => answer.future;
+        return server.drawReply();
+      };
+      await chat.drawNewPracticeGirl();
+      expectFirstSetup(chat.currentState, profileId: _girlN);
+      expect(drafts.load()!.firstSetupLocked, isTrue);
+
+      answer.complete();
+      await settle();
+      expectLastChosen(chat.currentState);
+      expect(drafts.load()!.firstSetupLocked, isFalse);
+    });
+
+    test('問不到之前就送出第一則、回覆沒收到：設定不再改，伺服器可能已經照原本的模式收下', () async {
       openCard(_girlN);
+      server.onChat = (_) => throw TimeoutException('回覆沒送到手機');
+      await chat.sendMessage('嗨');
       account.offline = true;
       answer.complete();
       await settle();
-      expectFirstSetup(chat.currentState, profileId: _girlN);
-
-      account
-        ..offline = false
-        ..hold = null;
-      await guide.sync();
-      expect(guide.state.progress!.hasSuccessfulChat, isTrue);
+      expect(guide.account, isA<PracticeGuideAccountUnsupported>());
       expectFirstSetup(chat.currentState, profileId: _girlN);
     });
 
@@ -857,7 +910,7 @@ void main() {
     });
   });
 
-  test('App 一直開著，伺服器才打開：過五分鐘下一次開卡片就問到，還沒開聊的那一段補成首局', () async {
+  test('App 一直開著，伺服器才打開：還沒聊過的，過一分鐘下一次開卡片就問到，還沒開聊的那一段補成首局', () async {
     var now = DateTime(2026, 12, 23, 9);
     account.supported = false;
     final guide = await guideOf(now: () => now);
@@ -870,7 +923,7 @@ void main() {
     expect(account.requests, ['sync']);
 
     account.supported = true;
-    now = now.add(const Duration(minutes: 5));
+    now = now.add(const Duration(minutes: 1));
     expect(guide.readyForNewConversation(), isTrue);
     chat.startSessionWithProfile(_girlR);
     expect(chat.currentState.firstSetupLocked, isNull, reason: '不等答案');

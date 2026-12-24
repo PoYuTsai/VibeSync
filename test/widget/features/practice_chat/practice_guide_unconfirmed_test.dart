@@ -34,6 +34,7 @@ const _cta = ValueKey('practice-start-chat-cta');
 const _drawButton = ValueKey('collection-draw-button');
 const _step1 = ValueKey('practice-guide-15a');
 const _avatarCue = ValueKey('practice-guide-avatar');
+const _temperatureCue = ValueKey('practice-guide-temperature');
 
 /// 還沒確認開著的三種樣子。
 final _answers = <String, void Function(FakePracticeGuideServer guide)>{
@@ -289,7 +290,7 @@ void main() {
     expect(find.byKey(_avatarCue), findsOneWidget);
   });
 
-  testWidgets('App 一直開著，伺服器才打開：過五分鐘再點一張卡，就是第一局、有 Sydney', (tester) async {
+  testWidgets('App 一直開著，伺服器才打開：還沒聊過的，過一分鐘再點一張卡，就是第一局、有 Sydney', (tester) async {
     var now = DateTime(2026, 12, 23, 9);
     h
       ..guideClock = (() => now)
@@ -301,7 +302,7 @@ void main() {
     await passTransition(tester);
 
     h.guide.supported = true;
-    now = now.add(const Duration(minutes: 5));
+    now = now.add(const Duration(minutes: 1));
     await tapKey(tester, const ValueKey('collection-card-$_cindy'));
     expect(find.byKey(_lockLine), findsOneWidget);
     expect(find.byKey(_step1), findsOneWidget);
@@ -327,6 +328,72 @@ void main() {
     expect(h.state(tester).sessionId, sessionId);
     expect(h.state(tester).difficulty, 'challenge');
     await expectFreeCard(tester);
+  });
+
+  testWidgets('先開成第一局，替它問的卻一直問不到：同一張卡改成可以選；網路好了又問到還沒聊過，補回第一局', (tester) async {
+    await openCollection(tester);
+    final answer = Completer<void>();
+    h.guide.hold = (_) => answer.future;
+    await tapKey(tester, const ValueKey('collection-card-$_cindy'));
+    expect(find.byKey(_step1), findsOneWidget);
+    final sessionId = h.state(tester).sessionId;
+
+    h.guide.offline = true;
+    answer.complete();
+    await passTransition(tester);
+    await expectFreeCard(tester);
+
+    h.guide.offline = false;
+    await tapKey(tester, _cta);
+    expect(h.state(tester).sessionId, sessionId);
+    expect(h.state(tester).firstSetupLocked, isTrue);
+    expect(find.byKey(_avatarCue), findsOneWidget);
+  });
+
+  testWidgets('先開成第一局、已經進了對話才確定問不到：照樣聊得下去，溫度計照講', (tester) async {
+    await openCollection(tester);
+    final answer = Completer<void>();
+    h.guide.hold = (_) => answer.future;
+    await tapKey(tester, const ValueKey('collection-card-$_cindy'));
+    await tapKey(tester, const ValueKey('practice-guide-next'));
+    await tapKey(tester, _cta);
+    h.guide.offline = true;
+    answer.complete();
+    await passTransition(tester);
+    expect(h.state(tester).firstSetupLocked, isNull);
+    expect(tester.takeException(), isNull);
+
+    h.guide.offline = false;
+    await tester.enterText(find.byType(TextField), '妳今天忙嗎');
+    await tester.pump();
+    await tapKey(tester, const ValueKey('practice-send-button'));
+    expect(h.state(tester).aiReplyCount, 1);
+    expect(
+      h.chat.sent('chat').single,
+      containsPair('practiceMode', 'beginner'),
+    );
+    await passTransition(tester);
+    expect(find.byKey(_temperatureCue), findsOneWidget);
+  });
+
+  testWidgets('第一則送出時引導都問不到、她回了才問到：不算老用戶，溫度計照講', (tester) async {
+    h.guide.offline = true;
+    await openCollection(tester);
+    await tapKey(tester, const ValueKey('collection-card-$_cindy'));
+    await expectFreeCard(tester);
+    await tapKey(tester, _cta);
+    h.chat.onChat = (body) async {
+      final reply = h.chat.chatReply(body);
+      h.guide.offline = false;
+      return reply;
+    };
+    await tester.enterText(find.byType(TextField), '妳今天忙嗎');
+    await tester.pump();
+    await tapKey(tester, const ValueKey('practice-send-button'));
+    await passTransition(tester);
+    expect(h.state(tester).aiReplyCount, 1);
+    expect(h.guide.row(h.owner)!.cohort, PracticeGuideCohort.newcomer);
+    expect(find.byKey(_temperatureCue), findsOneWidget);
   });
 
   testWidgets('上次記得沒有這個功能、這次一直沒回：一樣不等', (tester) async {

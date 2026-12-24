@@ -80,6 +80,7 @@ class FakePracticeChatServer {
     final sessionId = body['sessionId'] as String;
     final turns = aiTurns ?? (_aiTurns[sessionId] ?? 0) + 1;
     _aiTurns[sessionId] = turns;
+    if (turns == 1) guide.ensureRow(owner);
     guide.chatted.add(owner);
     return _ok({
       'reply': reply,

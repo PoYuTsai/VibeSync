@@ -13,11 +13,12 @@ import '../repositories/practice_local_data_fence.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
 
-/// 多久內問過伺服器就算新的。已解鎖的，開新的一段不用再問（只有上次選的難度與模式可能在別台換過）；伺服器說沒有這個
-/// 功能的，這段時間內不再問，過了再問：開關可能是 App 開著的時候打開的。
+/// 多久內問過伺服器就算新的。已解鎖的，開新的一段不用再問（只有上次選的難度與模式可能在別台換過）；聊成功過、伺服器
+/// 說沒有這個功能的，這段時間內不再問，過了再問：開關可能是 App 開著的時候打開的。
 const Duration kPracticeGuideFreshFor = Duration(minutes: 5);
 
-/// 還沒解鎖的短一點，別台可能剛解鎖：這段時間內開新的一段不用等，先照手上的開，同時再問一次。
+/// 還沒聊成功過的短一點。知道還沒解鎖的，別台可能剛解鎖：這段時間內開新的一段不用等，先照手上的開，同時再問一次。
+/// 伺服器說沒有這個功能的，隔這麼久就再問：第一局只有一次，開關剛打開時不能等上五分鐘才知道。
 const Duration kPracticeGuideFreshForLocked = Duration(minutes: 1);
 
 /// 開新的一段最多等這次的答案多久。
@@ -104,8 +105,9 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   /// 問過、沒問到（[_giveUp]）；[_answeredAt] 有值時不看。
   bool _gaveUp = false;
 
-  /// 上一次問伺服器的時間，沒問到也算。
+  /// 上一次問伺服器的時間，沒問到也算；[_askFailed]＝那一次沒問到，之後也還沒問到過。
   DateTime? _askedAt;
+  bool _askFailed = false;
   Future<bool>? _syncing;
 
   /// 這次開 App 送出過聊天，和最近一則送出當下帳號解鎖了沒（那時還不知道就是 null）。
@@ -115,6 +117,9 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   /// 通知過的回合（場次＋第幾則回覆）：同一則只算一次。
   final Set<String> _confirmedTurns = {};
 
+  /// 收到回覆時還不知道帳號進度的那一回合，和那之前這台聊成功過沒有：問到了再決定要不要講解。
+  ({PracticeTurnConfirmed turn, bool chattedBefore})? _undecidedTurn;
+
   /// 還是同一個帳號、同一份練習室資料：每一次 await 之後都要再看。
   bool get _live => mounted && _isCurrent();
 
@@ -123,7 +128,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   PracticeGuideAccount get account => state.account;
 
   /// 現在就能開新的一段嗎；不行就先等 [prepareNewConversation]。還沒解鎖、或還沒確認伺服器開著這個功能的，能開也在背景
-  /// 再問一次（[asking]）：答案到了、那一段還沒開聊，就照它再定一次。
+  /// 再問一次（[confirmOpening]）：答案到了、那一段還沒開聊，就照它再定一次。
   bool readyForNewConversation() {
     switch (account) {
       case PracticeGuideAccountUnknown():
@@ -160,18 +165,44 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     return account;
   }
 
-  /// 正在路上的那一次；沒有就是 null。
-  Future<bool>? get asking => _syncing;
+  /// 剛照手上的進度開好的那一段，等這個完成再照 [account] 定一次；null＝不用等。不丟例外。
+  ///
+  /// 照「還沒解鎖」鎖著開的，沒問到就再問一次，最多等 [kPracticeGuideRefreshWait]；還是問不到就不拿上次的答案來鎖
+  /// （[_giveUp]），跟開之前先等的一樣：別台可能已經解鎖。翻牌起手問的那一次可能在揭曉之前就失敗了，也算沒問到。
+  Future<void>? confirmOpening() {
+    final asking = _syncing;
+    if (!_lockedByAnswer) return asking;
+    return asking == null && !_askFailed ? null : _confirmLocked(asking);
+  }
+
+  Future<void> _confirmLocked(Future<bool>? asking) async {
+    if (asking != null && await asking) return;
+    await sync().timeout(kPracticeGuideRefreshWait, onTimeout: () => false);
+    if (_live && _askFailed && _lockedByAnswer) _giveUp();
+  }
+
+  /// 手上的答案是還沒解鎖：開新的一段會鎖成首局。
+  bool get _lockedByAnswer => switch (account) {
+        PracticeGuideAccountReady(:final progress) =>
+          !progress.hasSuccessfulChat,
+        _ => false,
+      };
 
   /// 跟伺服器拿最新進度，回有沒有問到；已經有一次在路上就等那一次。不丟例外。
   Future<bool> sync() =>
       _syncing ??= _sync().whenComplete(() => _syncing = null);
 
-  /// 在背景更新一次。伺服器說過沒有這個功能的，離上一次問（[_askedAt]）過了 [kPracticeGuideFreshFor] 才再問。
+  /// 在背景更新一次。伺服器說過沒有這個功能的，離上一次問（[_askedAt]）過了 [kPracticeGuideFreshFor] 才再問；這個帳號
+  /// 還沒聊成功過的，過了 [kPracticeGuideFreshForLocked] 就問。
   void refresh() {
+    final record = _record;
+    final chatted = record != null &&
+        (record.hasSuccessfulChat ||
+            (record.server?.hasSuccessfulChat ?? false));
     if (_answeredAt != null &&
         account is PracticeGuideAccountUnsupported &&
-        _now().difference(_askedAt!) < kPracticeGuideFreshFor) {
+        _now().difference(_askedAt!) <
+            (chatted ? kPracticeGuideFreshFor : kPracticeGuideFreshForLocked)) {
       return;
     }
     unawaited(sync());
@@ -195,6 +226,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
       _accept(reply);
     } catch (error) {
       debugPrint('Practice guide sync failed: ${error.runtimeType}');
+      _askFailed = true;
       if (_live && _answeredAt == null) _giveUp();
       return false;
     }
@@ -206,6 +238,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   void _accept(PracticeGuideReply reply) {
     final record = _record!;
     _answeredAt = _now();
+    _askFailed = false;
     switch (reply) {
       case PracticeGuideUnsupported():
         _save(record.copyWith(unsupported: true));
@@ -221,6 +254,22 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
               _stillWanted(record.chosenDifficulty, server.lastDifficulty),
           chosenMode: _stillWanted(record.chosenMode, server.lastMode),
         ));
+    }
+    _explainUndecidedTurn();
+  }
+
+  /// 收到回覆時還不知道帳號進度的那一回合，現在知道了：該講解的補上，頁面會再看還適不適用。
+  void _explainUndecidedTurn() {
+    final undecided = _undecidedTurn;
+    _undecidedTurn = null;
+    final progress = _record!.progress;
+    if (undecided == null || progress == null) return;
+    final cue = practiceCueAfterTurn(
+      undecided.turn,
+      progress.copyWith(hasSuccessfulChat: undecided.chattedBefore),
+    );
+    if (cue != null) {
+      _publish(turnCue: PracticeGuideTurnCue(cue, undecided.turn));
     }
   }
 
@@ -273,10 +322,13 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
       return;
     }
     // 這次還沒問到伺服器也先用上次記著的判斷：真的要顯示時，伺服器會再核對一次。是不是第一次成功看送出
-    // 當下的：回覆還在路上時，同步可能已經先知道成功了。
-    final before =
-        record.progress?.copyWith(hasSuccessfulChat: _unlockedAtSend);
+    // 當下的：回覆還在路上時，同步可能已經先知道成功了。那時還不知道進度的，看這台之前聊成功過沒有。
+    final chattedBefore = _unlockedAtSend ?? record.hasSuccessfulChat;
+    final before = record.progress?.copyWith(hasSuccessfulChat: chattedBefore);
     final cue = before == null ? null : practiceCueAfterTurn(turn, before);
+    _undecidedTurn =
+        before == null ? (turn: turn, chattedBefore: chattedBefore) : null;
+    if (before == null && !chattedBefore) refresh();
     if (!record.hasSuccessfulChat) {
       _save(record.copyWith(hasSuccessfulChat: true));
     }

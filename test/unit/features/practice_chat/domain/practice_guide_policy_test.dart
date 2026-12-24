@@ -353,15 +353,22 @@ void main() {
         expect(answered(unlocked, startedChatting: true), same(locked));
       });
 
+      test('確定問不到（別台可能已經解鎖）：解開，難度與模式照這一段的，可以改', () {
+        const unreachable = PracticeGuideAccountUnsupported(unreachable: true);
+        final setup = answered(unreachable)!;
+        expect(setup.firstSetupLocked, isNull);
+        expect(setup.difficultyPreference, PracticeDifficultyPreference.normal);
+        expect(setup.difficulty, 'normal');
+        expect(setup.learningMode, PracticeLearningMode.beginner);
+        expect(setup.completedTurns, 0);
+        expect(answered(unreachable, startedChatting: true), same(locked));
+      });
+
       test('其他答案跟接回草稿一樣：還沒解鎖就鎖著，沒有這個功能就解開', () {
         final notYet = PracticeGuideAccountReady(_progress());
         expect(answered(notYet), same(locked));
         expect(answered(notYet, current: _carried)!.firstSetupLocked, isTrue);
         expect(answered(const PracticeGuideAccountUnknown()), same(locked));
-        expect(
-          answered(const PracticeGuideAccountUnsupported(unreachable: true)),
-          same(locked),
-        );
         final off = answered(const PracticeGuideAccountUnsupported())!;
         expect(off.firstSetupLocked, isNull);
         expect(off.difficulty, 'normal');

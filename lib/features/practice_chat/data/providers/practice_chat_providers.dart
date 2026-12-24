@@ -2213,16 +2213,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     );
   }
 
-  /// 照手上的進度開好、替它問的答案還沒回來的那一段（場次）。答案到了（或沒問到）、送出過第一則，就不再等。
+  /// 照手上的進度開好、替它問的答案還沒回來的那一段（場次）。答案到了（或確定問不到）、送出過第一則，就不再等。
   String? _awaitingAnswer;
 
   /// 剛開好的這一段，帳號進度如果正在問，答案到了再定一次。
   void _settleWhenAnswered() {
     _tellGuide((guide) {
-      final asking = guide.asking;
-      if (asking == null) return;
+      final confirming = guide.confirmOpening();
+      if (confirming == null) return;
       _awaitingAnswer = state.sessionId;
-      unawaited(asking.whenComplete(() {
+      unawaited(confirming.whenComplete(() {
         settleOpening();
         _awaitingAnswer = null;
       }));
@@ -2230,7 +2230,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   }
 
   /// 帳號進度晚一步才知道時（開局不等它，或接回舊版留下的草稿）：還沒開聊、也沒判定過的這一段，帳號確定還沒成功過
-  /// 就補成首局；鎖著的，伺服器把首局引導關掉、或替它問的答案說別台已經解鎖（[_awaitingAnswer]），就解開。
+  /// 就補成首局；鎖著的，伺服器把首局引導關掉、或替它問的（[_awaitingAnswer]）說別台已經解鎖、怎麼問都問不到，就解開。
   /// 其他判定過的、有訊息的都不動。
   void settleOpening() {
     if (!mounted || !state.isBeforeFirstMessage) return;
