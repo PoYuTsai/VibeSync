@@ -63,22 +63,17 @@ class PracticeDrawDraft {
   });
 
   PracticeDrawDraft copyWith({
-    String? sessionId,
-    String? visiblePracticeThreadId,
-    int? roundIndex,
     String? difficulty,
     PracticeDifficultyPreference? difficultyPreference,
     PracticeLearningMode? learningMode,
     Object? temperatureScore = _draftSentinel,
     Object? familiarityScore = _draftSentinel,
     Object? relationshipStageLabel = _draftSentinel,
-    DateTime? createdAt,
   }) {
     return PracticeDrawDraft(
-      sessionId: sessionId ?? this.sessionId,
-      visiblePracticeThreadId:
-          visiblePracticeThreadId ?? this.visiblePracticeThreadId,
-      roundIndex: roundIndex ?? this.roundIndex,
+      sessionId: sessionId,
+      visiblePracticeThreadId: visiblePracticeThreadId,
+      roundIndex: roundIndex,
       profileId: profileId,
       personaId: personaId,
       difficulty: difficulty ?? this.difficulty,
@@ -100,7 +95,7 @@ class PracticeDrawDraft {
           : relationshipStageLabel as String?,
       firstSetupLocked: firstSetupLocked,
       nextResetAt: nextResetAt,
-      createdAt: createdAt ?? this.createdAt,
+      createdAt: createdAt,
     );
   }
 

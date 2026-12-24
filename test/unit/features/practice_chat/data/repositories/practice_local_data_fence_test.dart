@@ -167,6 +167,8 @@ void main() {
       await repo.save(_session('a-1'));
       expect(box.isEmpty, isTrue);
       expect(repo.recentSessions(), isEmpty);
+      await repo.saveKeeping(_session('a-1'), _session('a-1'));
+      expect(box.isEmpty, isTrue);
 
       // 新帳號（新的控制器）寫的，舊控制器讀不到、也刪不掉。
       await inner.save(_session('b-1'));
@@ -189,6 +191,8 @@ void main() {
       expect(inner.getById('a-1'), isNotNull, reason: '還沒清');
       expect(repo.getById('a-1'), isNull);
       expect(repo.recentSessions(), isEmpty);
+      expect(inner.historySessions(), isNotEmpty);
+      expect(repo.historySessions(), isEmpty);
     });
   });
 

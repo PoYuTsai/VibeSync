@@ -56,6 +56,9 @@ class _MemoryPracticeSessionRepository extends PracticeSessionRepository {
   }
 
   @override
+  List<PracticeSession> historySessions() => recentSessions();
+
+  @override
   List<PracticeSession> recentSessions() {
     final sorted = _sessions.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));

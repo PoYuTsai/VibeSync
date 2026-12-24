@@ -775,7 +775,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _random = random,
         super(_initialState(
           initialSession: initialSession,
-          draft: _validDraft(draftStore, repository, now),
+          draft: _validDraft(draftStore, now),
           sessionId: sessionId,
           createdAt: createdAt ?? now,
         )) {
@@ -1624,46 +1624,14 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 取回未過期的 draft；無／過期回 null。過期＝now 已到或超過 draft 的 nextResetAt
   /// （該草稿屬上一個重置視窗）。
-  ///
-  /// 那一場已經聊過、存好了（對話存好、草稿還沒清掉時 App 被關掉）：照樣翻好她，設定與額度都不變，只有空白的
-  /// 這一場換自己的編號（[_unplayedSessionId]）。沿用原本的編號，再送一則就蓋掉聊過的與拆解。
-  ///
-  /// 草稿一直沒清掉、後面又存了比較晚開始的對話：時間也從現在算。照翻牌的時間，存進去就排在它們後面，排到第六馬上
-  /// 被修剪掉。
   static PracticeDrawDraft? _validDraft(
     PracticeDrawDraftStore store,
-    PracticeSessionRepository repository,
     DateTime now,
   ) {
     final d = store.load();
     if (d == null) return null;
     if (!now.isBefore(d.nextResetAt)) return null; // now >= nextResetAt → 過期
-    final id = _unplayedSessionId(d.sessionId, repository);
-    if (id != d.sessionId) {
-      return d.copyWith(
-        sessionId: id,
-        visiblePracticeThreadId: id,
-        roundIndex: 1,
-        createdAt: now,
-      );
-    }
-    final overtaken = repository
-        .recentSessions()
-        .any((session) => session.createdAt.isAfter(d.createdAt));
-    return overtaken ? d.copyWith(createdAt: now) : d;
-  }
-
-  /// 草稿那一場要用的編號：還沒聊過就是原本的，聊過就換一個還沒用過的。從原本的算出來、不抽亂數，重開幾次都是
-  /// 同一個：第一則扣了、回覆沒收到，重開再送也不會再扣一次。
-  static String _unplayedSessionId(
-    String sessionId,
-    PracticeSessionRepository repository,
-  ) {
-    var id = sessionId;
-    while (repository.getById(id) != null) {
-      id = const Uuid().v5(Namespace.url.value, id);
-    }
-    return id;
+    return d;
   }
 
   /// 進場初始 state：
@@ -2265,10 +2233,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   Future<void> _updateOwnDraft() async {
     try {
       final draft = _draftStore.load();
-      if (draft == null ||
-          _unplayedSessionId(draft.sessionId, _repo) != state.sessionId) {
-        return;
-      }
+      if (draft == null || draft.sessionId != state.sessionId) return;
       await _saveDraftFromState(draft.nextResetAt.toIso8601String());
     } catch (error) {
       debugPrint('Practice draft update failed: ${error.runtimeType}');
@@ -2973,7 +2938,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       // must never retarget its billing intent to another session/turn.
       final hintPrefetchFlight = _prepareHintPrefetchFlight();
       try {
-        await _persist();
+        await _persist(firstTurn: priorState.messages.isEmpty);
       } catch (_) {
         final ownsFailedTurn = mounted &&
             state.sessionId == priorState.sessionId &&
@@ -3858,11 +3823,14 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     ));
   }
 
-  Future<void> _persist() async {
+  /// [firstTurn]：這一場的第一則剛收到回覆。這時手機上已經有同一個編號、聊完的那一場，是因為上次對話存好、草稿還沒
+  /// 清掉 App 就被關掉，重開又接回同一張牌：要蓋掉它，先另外留一份。
+  Future<void> _persist({bool firstTurn = false}) async {
     final s = state;
     final girl = s.girl;
     if (girl == null) return; // 防呆：未翻牌不持久化
-    await _repo.save(PracticeSession(
+    final existing = _repo.getById(s.sessionId);
+    final session = PracticeSession(
       id: s.sessionId,
       createdAt: s.createdAt,
       messages: s.messages,
@@ -3896,11 +3864,16 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       hintUsedCount: s.isAssistedLearningMode ? s.hintUsedCount : null,
       // _persist 以 state 重建整列，state 不帶 closed；不保留既有值的話，
       // close 後才完成的 in-flight 訊息會把這局又翻回 open（R1 主審殘餘風險）。
-      closed: _repo.getById(s.sessionId)?.closed ?? false,
+      closed: existing?.closed ?? false,
       firstSetupLocked: s.firstSetupLocked,
       threadCompletedTurns: s.threadCompletedTurns,
       difficultyPreferenceName: s.difficultyPreference.name,
-    ));
+    );
+    if (firstTurn && existing != null && !existing.isOpen) {
+      await _repo.saveKeeping(existing, session);
+    } else {
+      await _repo.save(session);
+    }
   }
 
   /// 案2：練習溫度歷史事件（best-effort：失敗只 debugPrint 絕不 rethrow，
@@ -4635,13 +4608,13 @@ final practiceChatControllerProvider = StateNotifierProvider.autoDispose<
   return controller;
 });
 
-/// 最近 5 場練習（read-only 歷史）。資料關卡沒放行（換帳號、整理中、清不掉、沒有人登入）就是空的，關卡一變就
-/// 重讀（#174；#176 主審第 1 輪 P1-1）。
+/// 最近 5 場練習，加上另外留著的（read-only 歷史；[PracticeSessionRepository.saveKeeping]）。資料關卡沒放行
+/// （換帳號、整理中、清不掉、沒有人登入）就是空的，關卡一變就重讀（#174；#176 主審第 1 輪 P1-1）。
 final recentPracticeSessionsProvider =
     Provider.autoDispose<List<PracticeSession>>((ref) {
   ref.watch(practiceDataAccessProvider);
   if (!ref.read(practiceDataGateProvider).access.isReady) return const [];
-  return ref.read(practiceSessionRepositoryProvider).recentSessions();
+  return ref.read(practiceSessionRepositoryProvider).historySessions();
 });
 
 PracticeSession? _latestOpenPracticeSession(List<PracticeSession> sessions) {

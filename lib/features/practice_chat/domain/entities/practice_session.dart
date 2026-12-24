@@ -177,6 +177,7 @@ class PracticeSession {
       debriefQualitySchemaVersion == kPracticeDebriefQualitySchemaVersion;
 
   PracticeSession copyWith({
+    String? id,
     List<PracticeMessage>? messages,
     int? aiReplyCount,
     String? debriefSummary,
@@ -211,7 +212,7 @@ class PracticeSession {
     String? difficultyPreferenceName,
   }) {
     return PracticeSession(
-      id: id,
+      id: id ?? this.id,
       createdAt: createdAt,
       messages: messages ?? this.messages,
       aiReplyCount: aiReplyCount ?? this.aiReplyCount,

@@ -399,4 +399,78 @@ void main() {
     expect(box.get('A-r2'), isNotNull);
     expect(box.get('A-r3'), isNotNull);
   });
+
+  group('同一個編號的新對話要蓋掉聊完的：另外留一份', () {
+    PracticeSession finished(String id, String threadId, int minute) =>
+        round(id, threadId, minute).copyWith(debriefSummary: '不錯');
+    List<String> history() =>
+        [for (final s in repo.historySessions()) s.messages.first.text];
+    List<String> recent() => [for (final s in repo.recentSessions()) s.id];
+
+    test('原本那筆照存；留著的有自己的編號與對話識別，內容一樣，只在最近練習看得到', () async {
+      final old = finished('A', 'A', 0);
+      await repo.save(old);
+      await repo.saveKeeping(
+        old,
+        round('A', 'A', 0).copyWith(messages: const [
+          PracticeMessage(role: 'user', text: '新的'),
+        ]),
+      );
+
+      expect(repo.getById('A')!.messages.single.text, '新的');
+      expect(recent(), ['A']);
+      expect(history(), ['新的', '嗨 A']);
+      final kept = repo.historySessions().last;
+      expect(kept.id, isNot('A'));
+      expect(PracticeSessionRepository.threadKeyOf(kept), kept.id);
+      expect((kept.createdAt, kept.debriefSummary), (old.createdAt, '不錯'));
+    });
+
+    test('續聊那一輪被蓋：留著的不蓋掉、也不擋住原本那一段', () async {
+      await repo.save(finished('r1', 'T', 0));
+      final second = finished('r2', 'T', 1);
+      await repo.save(second);
+      await repo.saveKeeping(second, round('r2', 'T', 1));
+
+      expect(box, hasLength(3));
+      expect(recent(), ['r2']);
+      expect(repo.historySessions(), hasLength(2));
+      await repo.deleteVisibleThread('T');
+      expect(box.values.map((s) => s.id), [startsWith('kept:')]);
+    });
+
+    test('存滿時不擠掉任何一段；有 5 段別的對話比它新才淘汰', () async {
+      final old = finished('A', 'A', 0);
+      await repo.save(old);
+      for (var i = 1; i <= 4; i++) {
+        await repo.save(session('s$i', i));
+      }
+      await repo.saveKeeping(old, round('A', 'A', 0));
+      expect(recent(), ['s4', 's3', 's2', 's1', 'A']);
+      expect(repo.historySessions(), hasLength(6));
+
+      // 新的那場刪掉了，留著的還在：只有 4 段比它新。
+      await repo.deleteVisibleThread('A');
+      await repo.save(session('s4', 4));
+      expect(repo.historySessions(), hasLength(5));
+
+      await repo.save(session('s5', 5));
+      expect(recent(), ['s5', 's4', 's3', 's2', 's1']);
+      expect(box, hasLength(5));
+    });
+
+    test('比它舊的對話不算：新的那場刪掉後，別的 5 段裡有一段比它舊就照樣留著', () async {
+      final old = finished('A', 'A', 2);
+      await repo.save(session('older', 1));
+      await repo.save(old);
+      await repo.saveKeeping(old, round('A', 'A', 2));
+      await repo.deleteVisibleThread('A');
+      for (var i = 3; i <= 6; i++) {
+        await repo.save(session('s$i', i));
+      }
+
+      expect(recent(), ['s6', 's5', 's4', 's3', 'older']);
+      expect(history(), contains('嗨 A'));
+    });
+  });
 }

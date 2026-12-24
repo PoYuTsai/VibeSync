@@ -45,6 +45,30 @@ import '../../../helpers/text_not_clipped.dart';
 
 class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
 
+/// 記憶體裡的場次盒子：測真的 [PracticeSessionRepository]。
+class _MemoryPracticeSessionBox extends Fake implements Box<PracticeSession> {
+  final Map<dynamic, PracticeSession> _rows = {};
+
+  @override
+  Iterable<PracticeSession> get values => _rows.values;
+
+  @override
+  PracticeSession? get(dynamic key, {PracticeSession? defaultValue}) =>
+      _rows[key];
+
+  @override
+  Future<void> put(dynamic key, PracticeSession value) async =>
+      _rows[key] = value;
+
+  @override
+  Future<void> putAll(Map<dynamic, PracticeSession> entries) async =>
+      _rows.addAll(entries);
+
+  @override
+  Future<void> deleteAll(Iterable<dynamic> keys) async =>
+      keys.toList().forEach(_rows.remove);
+}
+
 /// 假的練習室資料關卡（#176 主審第 1 輪）：測試直接切換狀態，每切一次世代加一並通知。
 class _FakePracticeDataGate implements PracticeDataGateHandle {
   PracticeDataAccess _access = const PracticeDataAccess(
@@ -105,6 +129,9 @@ class _MemoryPracticeSessionRepository extends PracticeSessionRepository {
   Future<void> save(PracticeSession session) async {
     _sessions[session.id] = session;
   }
+
+  @override
+  List<PracticeSession> historySessions() => recentSessions();
 
   @override
   List<PracticeSession> recentSessions() {
@@ -6121,6 +6148,52 @@ void main() {
       expect(find.text('A 的回顧逐字稿'), findsNothing);
       expect(find.text('A 的回顧回覆'), findsNothing);
       expect(find.byKey(const ValueKey('practice-data-gate')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('「最近練習」：另外留著的那一份看得到、點開是回顧、刪掉只刪它；超過一個畫面可以捲（#272）',
+        (tester) async {
+      repo = PracticeSessionRepository(_MemoryPracticeSessionBox());
+      final finished = openSession('a', '聊完的那場').copyWith(
+        debriefSummary: '不錯',
+      );
+      for (var i = 1; i <= 4; i++) {
+        await repo.save(openSession('s$i', '別場$i').copyWith(closed: true));
+      }
+      await repo.save(finished);
+      for (var i = 0; i < 4; i++) {
+        await repo.saveKeeping(finished, openSession('a', '又是我'));
+      }
+      await pumpChat(tester);
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      await tester.pumpAndSettle();
+      final sheet = find.byType(BottomSheet);
+      Finder row(String text) =>
+          find.descendant(of: sheet, matching: find.text(text));
+
+      await tester.tap(find.byIcon(Icons.history));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(row('聊完的那場'), findsNWidgets(4));
+      expect(row('可續聊'), findsOneWidget);
+
+      final keptId = repo.historySessions().last.id;
+      final delete = find.byKey(ValueKey('delete-practice-$keptId'));
+      await tester.ensureVisible(delete);
+      await tester.pumpAndSettle();
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('刪除'));
+      await tester.pumpAndSettle();
+      expect(row('聊完的那場'), findsNWidgets(3));
+      expect(repo.getById(keptId), isNull);
+      expect(repo.recentSessions(), hasLength(5));
+
+      await tester.ensureVisible(row('聊完的那場').last);
+      await tester.pumpAndSettle();
+      await tester.tap(row('聊完的那場').last);
+      await tester.pumpAndSettle();
+      expect(find.text('練習回顧'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

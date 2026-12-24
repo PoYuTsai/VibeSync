@@ -4698,18 +4698,26 @@ class _RecentSessionsSheetState extends State<_RecentSessionsSheet> {
               ),
             )
           else
-            ..._sessions.map(
-              (s) => _SessionRow(
-                session: s,
-                dataGeneration: widget.dataGeneration,
-                onResume: widget.onResume,
-                onDelete: _delete,
-                selecting: _selecting,
-                selected: _selectedIds.contains(s.id),
-                onToggleSelect: () => _toggleSelected(s),
-                onLongPress: !_selecting && !_isDeleting
-                    ? () => _enterSelection(s.id)
-                    : null,
+            // 另外留著的那一份不佔 5 場的名額（[PracticeSessionRepository.saveKeeping]）：可能超過一個畫面，放不下就捲。
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    for (final s in _sessions)
+                      _SessionRow(
+                        session: s,
+                        dataGeneration: widget.dataGeneration,
+                        onResume: widget.onResume,
+                        onDelete: _delete,
+                        selecting: _selecting,
+                        selected: _selectedIds.contains(s.id),
+                        onToggleSelect: () => _toggleSelected(s),
+                        onLongPress: !_selecting && !_isDeleting
+                            ? () => _enterSelection(s.id)
+                            : null,
+                      ),
+                  ],
+                ),
               ),
             ),
           if (_selecting) ...[
