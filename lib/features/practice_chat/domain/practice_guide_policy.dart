@@ -374,26 +374,28 @@ class PracticeTurnConfirmed {
   final int? completedTurns;
 }
 
-/// 這一回合要講解哪一幕。[before] 是這則回覆之前的帳號進度：解鎖跟第 17 幕用同一個事件，先解鎖
-/// 再判斷就會漏掉。
+/// 這一回合要講解哪一幕。還沒看過的補到看過為止：第 1 回合起講溫度計，第 5 回合起提醒提示按鈕；當時連線慢、
+/// 開關還沒開而錯過的，下一回合或下一段新手對話再講。一回合只講一幕，溫度計先。
 PracticeGuideCue? practiceCueAfterTurn(
   PracticeTurnConfirmed turn,
-  PracticeGuideProgress before,
+  PracticeGuideProgress progress,
 ) {
   final completedBefore = turn.completedTurnsBefore;
-  if (before.cohort == PracticeGuideCohort.legacy ||
+  if (progress.cohort == PracticeGuideCohort.legacy ||
       turn.learningMode != PracticeLearningMode.beginner ||
       completedBefore == null ||
       turn.aiCount != turn.previousAiCount + 1) {
     return null;
   }
-  if (completedBefore + 1 == kPracticeGuideTemperatureTurn) {
-    return before.hasSuccessfulChat || before.temperatureSeen
-        ? null
-        : PracticeGuideCue.temperature;
+  final turnNumber = completedBefore + 1;
+  if (turnNumber >= kPracticeGuideTemperatureTurn &&
+      !progress.temperatureSeen) {
+    return PracticeGuideCue.temperature;
   }
-  if (completedBefore + 1 == kPracticeGuideHintTurn) {
-    return before.hintSeen || before.hasUsedHint ? null : PracticeGuideCue.hint;
+  if (turnNumber >= kPracticeGuideHintTurn &&
+      !progress.hintSeen &&
+      !progress.hasUsedHint) {
+    return PracticeGuideCue.hint;
   }
   return null;
 }

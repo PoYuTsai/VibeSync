@@ -958,6 +958,87 @@ void main() {
       expect(_bubbles(), ['temperature']);
     });
 
+    testWidgets('第一回合連不上引導伺服器：聊天照常，連上後的下一回合補講一次', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      h.guide.offline = true;
+      await sayTimes(tester, 2);
+      expect(h.state(tester).aiReplyCount, 2);
+      expect(_bubbles(), isEmpty);
+
+      h.guide.offline = false;
+      await say(tester);
+      expect(_bubbles(), ['temperature']);
+      expect(h.guide.row('user-a')!.temperatureSeen, isTrue);
+      await say(tester);
+      expect(_bubbles(), isEmpty);
+    });
+
+    testWidgets('第一段一直連不上：下一段新手對話的第一則補講', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      h.guide.offline = true;
+      await sayTimes(tester, 2);
+      expect(_bubbles(), isEmpty);
+
+      h.guide.offline = false;
+      await reopen(tester, profileId: _girlN);
+      await tapKey(tester, _cta);
+      expect(_bubbles(), isEmpty, reason: '要等她回覆才講');
+      await say(tester);
+      expect(_bubbles(), ['temperature']);
+    });
+
+    testWidgets('錯過之後離開再接回同一段：接回不講，她下一則回覆才補', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      h.guide.offline = true;
+      await say(tester);
+      h.guide.offline = false;
+      await reopen(tester);
+      expect(h.state(tester).messages, hasLength(2));
+      expect(_bubbles(), isEmpty);
+      await say(tester);
+      expect(_bubbles(), ['temperature']);
+    });
+
+    testWidgets('看到了、但沒能告訴伺服器：這台之後都不再出現', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      h.guide.hold = (request) async {
+        if (request.startsWith('ack')) throw TimeoutException(request);
+      };
+      await say(tester);
+      expect(_bubbles(), ['temperature']);
+      expect(h.guide.row('user-a')!.temperatureSeen, isFalse);
+      await say(tester);
+      expect(_bubbles(), isEmpty);
+      await reopen(tester, profileId: _girlN);
+      await tapKey(tester, _cta);
+      await say(tester);
+      expect(_bubbles(), isEmpty);
+      // 下次同步（這裡是回到前景）補記到帳號，換手機也不再講。
+      h.guide.hold = null;
+      await leaveAndReturn(tester);
+      expect(h.guide.row('user-a')!.temperatureSeen, isTrue);
+    });
+
+    testWidgets('回覆一來就先打字、沒看到講解：下一回合再講', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      h.chat.reply = '剛下班\n超累\n你呢';
+      await send(tester, '嗨');
+      await tester.pump(const Duration(milliseconds: 1000));
+      await tester.enterText(find.byType(TextField), '我也是');
+      await tester.pumpAndSettle();
+      expect(_bubbles(), isEmpty);
+      expect(h.guide.row('user-a')!.temperatureSeen, isFalse);
+
+      h.chat.reply = '嗯？';
+      await say(tester, '我也是');
+      expect(_bubbles(), ['temperature']);
+    });
+
     testWidgets('她連發幾顆：全部跳出來之後才講', (tester) async {
       h.chat.reply = '剛下班\n超累\n你呢';
       await open(tester);
@@ -1028,9 +1109,22 @@ void main() {
 
       for (var turn = 6; turn <= 10; turn++) {
         await say(tester);
-        expect(_bubbles(), isEmpty, reason: '第 $turn 回合不補');
+        expect(_bubbles(), isEmpty, reason: '看過了，第 $turn 回合不再出現');
       }
       expect(h.chat.hintRequests, isEmpty);
+    });
+
+    testWidgets('第 5 回合連不上引導伺服器：第 6 回合補', (tester) async {
+      await open(tester);
+      await enterChat(tester);
+      await sayTimes(tester, 4);
+      h.guide.offline = true;
+      await say(tester);
+      expect(_bubbles(), isEmpty);
+      h.guide.offline = false;
+      await say(tester);
+      expect(_bubbles(), ['hint']);
+      expect(h.guide.row('user-a')!.hintSeen, isTrue);
     });
 
     testWidgets('按原本的提示鈕：同一下收起氣泡並只要一次提示', (tester) async {

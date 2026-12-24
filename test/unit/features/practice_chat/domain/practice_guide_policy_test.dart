@@ -79,7 +79,7 @@ void main() {
     expect(_cases('openCases').map((c) => c['id']),
         [for (var i = 1; i <= 12; i++) 'O${'$i'.padLeft(2, '0')}']);
     expect(_cases('turnCases').map((c) => c['id']),
-        [for (var i = 1; i <= 24; i++) 'T${'$i'.padLeft(2, '0')}']);
+        [for (var i = 1; i <= 27; i++) 'T${'$i'.padLeft(2, '0')}']);
   });
 
   group('開局決策', () {
@@ -461,17 +461,20 @@ void main() {
       expect(practiceCueAfterTurn(_turn(before: null), _progress()), isNull);
     });
 
-    test('續聊換了一場、序號從 1 重來：總回合接著算，滿 5 才提醒', () {
-      expect(
-        practiceCueAfterTurn(
-            _turn(before: 4), _progress(hasSuccessfulChat: true)),
-        PracticeGuideCue.hint,
-      );
-      expect(
-        practiceCueAfterTurn(_turn(before: 20, previousAiCount: 4, aiCount: 5),
-            _progress(hasSuccessfulChat: true)),
-        isNull,
-      );
+    test('續聊換了一場、序號從 1 重來：總回合接著算，滿 5 才提醒；之後還沒看過就一直補', () {
+      PracticeGuideCue? cueAt(int before, {bool hintSeen = false}) =>
+          practiceCueAfterTurn(
+            _turn(before: before),
+            _progress(
+              hasSuccessfulChat: true,
+              temperatureSeen: true,
+              hintSeen: hintSeen,
+            ),
+          );
+      expect(cueAt(3), isNull);
+      expect(cueAt(4), PracticeGuideCue.hint);
+      expect(cueAt(20), PracticeGuideCue.hint);
+      expect(cueAt(20, hintSeen: true), isNull);
     });
 
     test('舊戶略過第 17、18 幕', () {

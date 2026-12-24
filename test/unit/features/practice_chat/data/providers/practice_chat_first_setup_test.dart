@@ -139,6 +139,18 @@ void main() {
   }
 
   /// 一台裝置上的帳號進度；[ready] 時已經跟伺服器同步過。[remembered]＝這台以前問到過，知道這個功能開著。
+  /// 像聊天頁那樣：講解一來就拿顯示權、馬上算看過。
+  void seeCues(PracticeGuideNotifier guide) {
+    PracticeGuideTurnCue? last;
+    guide.addListener((state) async {
+      final next = state.turnCue;
+      if (next == null || identical(next, last)) return;
+      last = next;
+      final claim = await guide.claimCue(next.cue, requestId: next.cue.name);
+      if (claim.token case final token?) guide.cueShown(next.cue, token);
+    }, fireImmediately: false);
+  }
+
   Future<PracticeGuideNotifier> guideOf({
     bool ready = true,
     bool remembered = false,
@@ -777,6 +789,7 @@ void main() {
         final cue = state.turnCue?.cue;
         if (cue != null && (cues.isEmpty || cues.last != cue)) cues.add(cue);
       });
+      seeCues(guide);
 
       await chat.sendMessage('嗨');
       expect(account.requests, contains('sync'));
@@ -1229,8 +1242,8 @@ void main() {
   });
 
   group('同一段對話的回合', () {
-    test('第一則回覆 → 第 17 幕；第 2～4 回合沒有；第 5 回合 → 第 18 幕；第 6 回合不補', () async {
-      final guide = await guideOf();
+    /// 聊 6 回合，回每一回合講了哪一幕。
+    Future<List<String>> cuesOverSixTurns(PracticeGuideNotifier guide) async {
       final chat = chatWith(guide)..startSessionWithProfile(_girlN);
       final cues = <String>[];
       guide.addListener((state) {
@@ -1245,16 +1258,28 @@ void main() {
         await settle();
         expect(chat.currentState.threadCompletedTurns, turn);
       }
-
-      expect(cues, ['temperature@1', 'hint@5']);
       expect(guide.state.turnCue!.turn.sessionId, chat.currentState.sessionId);
       expect(guide.state.progress!.hasSuccessfulChat, isTrue);
+      return cues;
+    }
+
+    test('第一則回覆 → 第 17 幕；第 2～4 回合沒有；第 5 回合 → 第 18 幕；看過就不再出現', () async {
+      final guide = await guideOf();
+      seeCues(guide);
+      expect(await cuesOverSixTurns(guide), ['temperature@1', 'hint@5']);
+    });
+
+    test('還沒真的看到的，每一回合再補，一次一幕', () async {
+      final guide = await guideOf();
+      expect(await cuesOverSixTurns(guide),
+          [for (var turn = 1; turn <= 6; turn++) 'temperature@$turn']);
       expect(account.requests.where((r) => r.startsWith('claim')), isEmpty,
           reason: '控制器只發事件，要不要顯示是畫面的事');
     });
 
     test('續聊同一位（換場次、每場從 0 數）接著累積：3 + 2 = 第 5 回合，鎖與模式跟著', () async {
       final guide = await guideOf();
+      seeCues(guide);
       final chat = chatWith(guide)..startSessionWithProfile(_girlN);
       final thread = chat.currentState.visiblePracticeThreadId;
       for (var turn = 1; turn <= 3; turn++) {
@@ -1284,8 +1309,46 @@ void main() {
       expect(cue.turn.completedTurns, 5);
     });
 
+    test('錯過溫度計之後：付費續聊的下一則補；標準、Game 模式不講，換回新手再補', () async {
+      account.seed(_owner, chatted: true);
+      account.offline = true;
+      final guide = await guideOf();
+      final chat = chatWith(guide)..startSessionWithProfile(_girlN);
+      await chat.setPracticeLearningMode(PracticeLearningMode.beginner);
+      await chat.sendMessage('嗨');
+      expect(guide.state.turnCue, isNull);
+      account.offline = false;
+      await guide.sync();
+
+      chat.continueWithSamePartner(isPaid: true);
+      expect(guide.state.turnCue, isNull);
+      await chat.sendMessage('第 2 句');
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+
+      for (final mode in [
+        PracticeLearningMode.standard,
+        PracticeLearningMode.game,
+      ]) {
+        final before = guide.state.turnCue;
+        chat.startFreshSessionWithProfile(_girlSr);
+        await chat.setPracticeLearningMode(mode);
+        await chat.sendMessage('嗨');
+        expect(chat.currentState.aiReplyCount, 1);
+        expect(chat.currentState.learningMode, mode);
+        expect(guide.state.turnCue, same(before));
+      }
+
+      final before = guide.state.turnCue;
+      chat.startFreshSessionWithProfile(_girlR);
+      await chat.setPracticeLearningMode(PracticeLearningMode.beginner);
+      await chat.sendMessage('嗨');
+      expect(guide.state.turnCue, isNot(same(before)));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+    });
+
     test('兩段對話各自累積：A 3 回合、B 2 回合不算 5；回到 A 的第 5 回合才有', () async {
       final guide = await guideOf();
+      seeCues(guide);
       final chat = chatWith(guide)..startSessionWithProfile(_girlN);
       final a = chat.currentState.sessionId;
       for (var i = 0; i < 3; i++) {
@@ -1335,7 +1398,7 @@ void main() {
     });
 
     test('舊版存的場次：第一輪用回覆數補，續過的不知道前面幾回合就不提醒', () async {
-      account.seed(_owner, chatted: true);
+      account.seed(_owner, chatted: true, temperatureSeen: true);
       final guide = await guideOf();
       server
         ..seedTurns('first', 4)
