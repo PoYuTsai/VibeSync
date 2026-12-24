@@ -3,13 +3,18 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
   chatBody,
+  debriefBody,
   type FakeOptions,
   type FakeState,
+  hintBody,
   ledger,
+  makeFake,
+  makeRequest,
   run,
   subscription,
 } from "./handler_test_fake.ts";
 import {
+  ensurePracticeGuideProgress,
   isPracticeGuideEnabled,
   PRACTICE_GUIDE_CUE_LEASE_SECONDS,
 } from "./practice_guide.ts";
@@ -323,18 +328,149 @@ Deno.test("讀不到就回 503 可重試，不拿空白快照假裝成功，log 
   }
 });
 
-Deno.test("開關開著不影響舊請求：一般聊天的呼叫順序與回應一樣", async () => {
-  const options = {
+const COMMIT = "rpc:commit_practice_chat_turn";
+const ENSURE = "rpc:sync_practice_guide";
+
+function chatOptions(overrides: FakeOptions = {}): FakeOptions {
+  return {
     sub: subscription(),
     ledger: ledger(),
     deepSeekReplies: ["嗨"],
+    ...overrides,
   };
-  const [before, after] = [
-    await run(options, chatBody()),
-    await run({ ...options, env: ON }, chatBody()),
+}
+
+Deno.test("一場的第一則：入帳之前先建好帳號進度那一列；回應跟開關關著時一樣", async () => {
+  // 新的一場在帳本裡還沒有列，和只建了列、還沒有回覆的，都算第一則。
+  for (const row of [null, ledger()]) {
+    const off = await run(chatOptions({ ledger: row }), chatBody());
+    const on = await run(chatOptions({ ledger: row, env: ON }), chatBody());
+    assertEquals(on.response.status, 200);
+    assertEquals([on.response.status, on.json], [
+      off.response.status,
+      off.json,
+    ]);
+    assert(!off.state.events.includes(ENSURE));
+    assertEquals(
+      on.state.events.filter((event) => event !== ENSURE),
+      off.state.events,
+    );
+    assertEquals(
+      on.state.rpcCalls.filter(({ fn }) => fn === "sync_practice_guide"),
+      [{ fn: "sync_practice_guide", params: { p_user_id: "user-1" } }],
+    );
+    assert(
+      on.state.events.indexOf(ENSURE) < on.state.events.indexOf(COMMIT),
+    );
+  }
+});
+
+Deno.test("第一則：等那一列真的建好才入帳", async () => {
+  let committedEarly: boolean | undefined;
+  const { handler, state } = makeFake(chatOptions({
+    env: ON,
+    rpc: {
+      sync_practice_guide: [{
+        ...ok(),
+        waitFor: async () => {
+          // 讓模型那邊先跑完：沒有等的話，這時已經入帳了。
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          assert(state.events.includes("deepseek"));
+          committedEarly = state.events.includes(COMMIT);
+        },
+      }],
+    },
+  }));
+  const response = await handler(makeRequest(chatBody()));
+  await response.body?.cancel();
+  assertEquals(response.status, 200);
+  assertEquals(committedEarly, false);
+  assert(state.events.includes(COMMIT));
+});
+
+Deno.test("免費試用的第一則也先建好", async () => {
+  const { state, response } = await run(
+    chatOptions({
+      env: { ...ON, PRACTICE_FREE_TRIAL_ENFORCED: "true" },
+      sub: subscription({ tier: "free" }),
+      ledger: null,
+    }),
+    chatBody(),
+  );
+  assertEquals(response.status, 200);
+  const commit = state.events.findIndex((event) =>
+    event.startsWith("rpc:commit_practice_chat")
+  );
+  const ensure = state.events.indexOf(ENSURE);
+  assert(ensure >= 0 && ensure < commit);
+});
+
+Deno.test("同一場的後面幾則、提示、拆解：不多問，呼叫順序與回應一樣", async () => {
+  const cases: Array<[Record<string, unknown>, FakeOptions]> = [
+    [chatBody(), { ledger: ledger({ ai_count: 1, charged: true }) }],
+    [hintBody(), {
+      ledger: ledger({ ai_count: 0, practice_mode: "beginner" }),
+    }],
+    [debriefBody(), { ledger: ledger({ ai_count: 0 }) }],
   ];
-  assertEquals(after.response.status, before.response.status);
-  assertEquals(after.json, before.json);
-  assertEquals(after.state.events, before.state.events);
-  assert(!after.state.events.some((event) => event.includes("practice_guide")));
+  for (const [body, extra] of cases) {
+    const off = await run(chatOptions(extra), body);
+    const on = await run(chatOptions({ ...extra, env: ON }), body);
+    assertEquals([on.response.status, on.json], [
+      off.response.status,
+      off.json,
+    ]);
+    assertEquals(on.state.events, off.state.events);
+    assert(!on.state.events.includes(ENSURE));
+  }
+});
+
+Deno.test("建不成、一直沒回：聊天照常入帳、回應一樣，只記一行不含完整 id 的 log", async () => {
+  const userId = "11111111-2222-4333-8444-555555555555";
+  const options = (extra: FakeOptions = {}) =>
+    chatOptions({ user: { id: userId }, ...extra });
+  const off = await run(options(), chatBody());
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (line: string) => lines.push(line);
+  try {
+    for (
+      const result of [
+        { error: `PGRST202 ${userId}` },
+        { neverResolves: true },
+      ]
+    ) {
+      const on = await run(
+        options({ env: ON, rpc: { sync_practice_guide: [result] } }),
+        chatBody(),
+      );
+      assertEquals([on.response.status, on.json], [200, off.json]);
+      assert(on.state.events.includes(COMMIT));
+    }
+  } finally {
+    console.warn = original;
+  }
+  const failures = lines.filter((line) =>
+    line.includes("practice_guide_ensure_failed")
+  );
+  assertEquals(failures.length, 2);
+  assert(failures[1].includes("timeout"));
+  assert(!failures.join("\n").includes(userId));
+});
+
+Deno.test("ensurePracticeGuideProgress：RPC 直接丟例外也不往外丟", async () => {
+  const original = console.warn;
+  console.warn = () => {};
+  try {
+    await ensurePracticeGuideProgress({
+      supabase: {
+        rpc: () => {
+          throw new Error("boom");
+        },
+      },
+      userId: "user-1",
+    });
+  } finally {
+    console.warn = original;
+  }
 });

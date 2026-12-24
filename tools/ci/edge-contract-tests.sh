@@ -96,6 +96,7 @@
 #   日常句子與判法在 CI 只由 _shared 的測試守，這三支呼叫端只在本機跑。
 # - practice-chat/practice_guide_test.ts 守首局引導的帳號進度 mode：開關關時照舊回 400 invalid_mode、帳號只取自
 #   登入身分、多的欄位一律退回、讀不到回 503 不給空白快照、不叫模型也不扣額度，RPC 參數名對 migration 原文。
+#   開關開著時，一場的第一則聊天在入帳之前先建好帳號進度那一列；建不成、一直沒回都不影響聊天。
 #   資料庫規則的 PGlite 版（practice_guide_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
 # - PGlite（WASM Postgres）測試由 CI 的 Postgres 步驟另外跑，這裡用 --ignore
 #   排除 analyze-chat 目錄裡的那幾支。

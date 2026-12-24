@@ -13,7 +13,8 @@
 //   PRACTICE_SESSION_END_SIGNAL          true／其他＝關（Phase 5 WP5／WP6）
 //   PRACTICE_PARTNER_INVITE_CONSISTENCY  true／test／其他＝關（新手 chat；需 agency on）
 //   PRACTICE_GUIDE_ENABLED               true／其他＝關（首局引導的帳號進度；先套用
-//                                        20261222120000_practice_guide_progress.sql 才能開）
+//                                        20261222120000_practice_guide_progress.sql 才能開。
+//                                        開著時，每一場的第一則聊天也會先建好那一列）
 //
 // **PRACTICE_SESSION_END_SIGNAL 與 PRACTICE_STANDARD_AGENCY_CLASSIFIER 的相依
 // （Codex R1 P1-4）**：性冒犯階梯（`offense_ladder.ts`）的**分類器補記**在
@@ -153,6 +154,7 @@ import {
   readPracticeFreeTrialUsage,
 } from "./free_trial.ts";
 import {
+  ensurePracticeGuideProgress,
   handlePracticeGuide,
   isPracticeGuideEnabled,
   type PracticeGuideSupabase,
@@ -5634,6 +5636,16 @@ export function createPracticeChatHandler(
     /** assisted 那條既有寫入路徑真的發了 RPC（階梯就不必再補一次）。 */
     let assistedStateWritten = false;
 
+    // 首局引導開著、這一場還沒有回覆：帳號進度那一列要在這一則入帳之前建好（見
+    // ensurePracticeGuideProgress）。跟模型同時跑，入帳前才等它；不丟例外。開關關著時是 null，什麼都不做。
+    const guideProgressReady = ledger.aiCount === 0 &&
+        isPracticeGuideEnabled(deps.getEnv("PRACTICE_GUIDE_ENABLED"))
+      ? ensurePracticeGuideProgress({
+        supabase: supabase as unknown as PracticeGuideSupabase,
+        userId: user.id,
+      })
+      : null;
+
     let reply: string | null = null;
     let responsePlan: TurnResponsePlan | null = null;
     let agencyDecision: ChatAgencyDecision | null = null;
@@ -6047,6 +6059,7 @@ export function createPracticeChatHandler(
       p_partner_mood: trustedPartnerState?.mood ?? null,
       p_partner_inner_thought: trustedPartnerState?.innerThought ?? null,
     };
+    if (guideProgressReady !== null) await guideProgressReady;
     const { data: commitData, error: commitError } = freeTrialEnforced
       ? await supabase.rpc("commit_practice_chat_free_trial_turn", {
         p_user_id: user.id,

@@ -10,6 +10,8 @@ import { logWarn, summarizeUser } from "./logger.ts";
 export const PRACTICE_GUIDE_VERSION = 1;
 /** 顯示權多久沒確認就讓別台接手：夠一次畫面確認來回，又不會讓另一台等太久。 */
 export const PRACTICE_GUIDE_CUE_LEASE_SECONDS = 30;
+/** 聊天等帳號進度那一列建好，最多這麼久；從開始建算起，跟模型同時跑，平常不會多等。 */
+export const PRACTICE_GUIDE_ENSURE_TIMEOUT_MS = 1500;
 
 const COHORTS = ["new", "legacy"] as const;
 const SETUP_STEPS = ["setup", "start", "done"] as const;
@@ -246,6 +248,43 @@ function toResponse(
       expiresAt: data.expiresAt,
     },
   };
+}
+
+/**
+ * 一場的第一則回覆入帳之前，先把這個帳號的進度那一列建好。
+ *
+ * 分組只在建列時判一次（migration 的 G2）：App 的 sync 晚到、或一直沒送到的話，新帳號的第一則先入帳，建列時就會被當成
+ * 上線前的老用戶，之後看不到溫度計與提示的講解，也不會自己改回來。建不成只記 log，聊天照常。
+ */
+export async function ensurePracticeGuideProgress(args: {
+  supabase: PracticeGuideSupabase;
+  userId: string;
+  timeoutMs?: number;
+}): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failure: string | null;
+  try {
+    failure = await Promise.race([
+      args.supabase.rpc("sync_practice_guide", { p_user_id: args.userId })
+        .then(({ error }) => error ? error.message ?? "rpc_error" : null),
+      new Promise<string>((resolve) => {
+        timer = setTimeout(
+          () => resolve("timeout"),
+          args.timeoutMs ?? PRACTICE_GUIDE_ENSURE_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } catch (error) {
+    failure = error instanceof Error ? error.message : "rpc_threw";
+  } finally {
+    clearTimeout(timer);
+  }
+  if (failure !== null) {
+    logWarn("practice_guide_ensure_failed", {
+      user: summarizeUser(args.userId),
+      error: failure,
+    });
+  }
 }
 
 export async function handlePracticeGuide(args: {

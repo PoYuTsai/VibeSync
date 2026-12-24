@@ -208,6 +208,14 @@ Deno.test("G2/G3 上線前已成功聊過＝legacy；分組只在建列時判一
   assertEquals((await sync(fresh)).snapshot, unlocked);
 });
 
+Deno.test("G2/G3 第一則入帳之前先同步過（handler 開關開著時的順序）＝new；入帳後看得到成功聊過", async () => {
+  const user = await newUser();
+  await sync(user);
+  await chatTurn(user, "first");
+  const { snapshot } = await sync(user);
+  assertEquals([snapshot.cohort, snapshot.hasSuccessfulChat], ["new", true]);
+});
+
 Deno.test("G3 免費試用的成功回覆也算；只建了場次、沒有回覆不算", async () => {
   const trial = await newUser();
   await sync(trial);
