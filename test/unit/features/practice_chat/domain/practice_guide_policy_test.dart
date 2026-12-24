@@ -263,6 +263,16 @@ void main() {
         expect(setup.completedTurns, 0);
       });
 
+      test('鎖著，只是問不到：第一則可能已經入帳，不解開', () {
+        expect(
+          restore(
+            const PracticeGuideAccountUnsupported(unreachable: true),
+            current: locked,
+          ),
+          same(locked),
+        );
+      });
+
       test('鎖著，其他情形都照樣鎖著；開聊了或續聊的，功能關掉也不動', () {
         for (final account in [
           const PracticeGuideAccountUnknown(),
@@ -280,6 +290,81 @@ void main() {
           restore(off, current: locked, intent: PracticeOpenIntent.continued),
           same(locked),
         );
+      });
+    });
+
+    group('剛開好的一段，替它問的答案到了', () {
+      const locked = PracticeConversationSetup(
+        firstSetupLocked: true,
+        difficultyPreference: PracticeDifficultyPreference.normal,
+        difficulty: 'normal',
+        learningMode: PracticeLearningMode.beginner,
+        completedTurns: 0,
+      );
+      final unlocked = PracticeGuideAccountReady(_progress(
+        hasSuccessfulChat: true,
+        lastDifficulty: PracticeDifficultyPreference.random,
+        lastMode: PracticeLearningMode.game,
+      ));
+
+      PracticeConversationSetup? answered(
+        PracticeGuideAccount account, {
+        PracticeConversationSetup current = locked,
+        bool startedChatting = false,
+        bool gameAllowed = true,
+        String Function(PracticeDifficultyPreference)? resolveDifficulty,
+      }) =>
+          decidePracticeOpening(
+            intent: PracticeOpenIntent.answered,
+            account: account,
+            current: current,
+            startedChatting: startedChatting,
+            gameAllowed: gameAllowed,
+            resolveDifficulty: resolveDifficulty ?? _noDraw,
+          );
+
+      test('別台已經解鎖：照新的一段，用上次主動選的、可以改；隨機在這裡抽一次', () {
+        for (final (gameAllowed, mode) in [
+          (true, PracticeLearningMode.game),
+          (false, PracticeLearningMode.beginner),
+        ]) {
+          var draws = 0;
+          final setup = answered(
+            unlocked,
+            gameAllowed: gameAllowed,
+            resolveDifficulty: (preference) {
+              expect(preference, PracticeDifficultyPreference.random);
+              draws++;
+              return 'challenge';
+            },
+          )!;
+          expect(setup.firstSetupLocked, isFalse);
+          expect(
+              setup.difficultyPreference, PracticeDifficultyPreference.random);
+          expect(setup.difficulty, 'challenge');
+          expect(setup.learningMode, mode);
+          expect(setup.completedTurns, 0);
+          expect(draws, 1);
+        }
+      });
+
+      test('沒有鎖的、已經開聊的：帳號解鎖了也不動', () {
+        expect(answered(unlocked, current: _carried), same(_carried));
+        expect(answered(unlocked, startedChatting: true), same(locked));
+      });
+
+      test('其他答案跟接回草稿一樣：還沒解鎖就鎖著，沒有這個功能就解開', () {
+        final notYet = PracticeGuideAccountReady(_progress());
+        expect(answered(notYet), same(locked));
+        expect(answered(notYet, current: _carried)!.firstSetupLocked, isTrue);
+        expect(answered(const PracticeGuideAccountUnknown()), same(locked));
+        expect(
+          answered(const PracticeGuideAccountUnsupported(unreachable: true)),
+          same(locked),
+        );
+        final off = answered(const PracticeGuideAccountUnsupported())!;
+        expect(off.firstSetupLocked, isNull);
+        expect(off.difficulty, 'normal');
       });
     });
 

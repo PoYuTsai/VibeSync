@@ -655,9 +655,16 @@ void main() {
   group('第 16 幕：大頭貼', () {
     testWidgets('QA14 第一次進聊天室就圈出大頭貼；自動聚焦、鍵盤升起、移動游標都不收起', (tester) async {
       await open(tester);
+      final asked =
+          h.guide.requests.where((request) => request == 'sync').length;
       await enterChat(tester);
       expect(_bubbles(), ['avatar']);
       expect(_pose(tester), 'sydney_tip.png');
+      expect(
+        h.guide.requests.where((request) => request == 'sync'),
+        hasLength(asked),
+        reason: '已經知道帳號進度，打開對話框不用再問',
+      );
       final input = tester.widget<TextField>(find.byType(TextField));
       expect(input.focusNode!.hasFocus, isTrue, reason: '照原本自動聚焦');
 
@@ -671,6 +678,23 @@ void main() {
       expect(_bubbles(), ['avatar']);
       expect(input.focusNode!.hasFocus, isTrue, reason: '氣泡不搶輸入焦點');
       expect(h.guide.row('user-a')!.avatarSeen, isTrue);
+    });
+
+    testWidgets('別台正在指大頭貼：這台不出現，之後畫面再更新也不再要', (tester) async {
+      await open(tester);
+      await h.guide
+          .deviceOf('user-a')
+          .claim(PracticeGuideCue.avatar, requestId: 'other-phone');
+      await enterChat(tester);
+      expect(_bubbles(), isEmpty);
+
+      h.controller(tester).clearError();
+      await tester.pumpAndSettle();
+      expect(
+        h.guide.requests.where((request) => request == 'claim avatar'),
+        hasLength(2),
+        reason: '別台一次、這台一次',
+      );
     });
 
     final edits = <String, Future<void> Function(WidgetTester tester)>{
@@ -1774,27 +1798,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(_hold), findsNothing);
       expect(_bubbles(), ['15a']);
-    });
-
-    testWidgets('讀不到：停在重試，不當成第一局也不送任何聊天；再試一次就開，返回照常', (tester) async {
-      h.guide.offline = true;
-      await open(tester);
-      expect(find.text('現在讀不到你的練習進度'), findsOneWidget);
-      expect(_bubbles(), isEmpty);
-      await tester.tap(find.text('再試一次'));
-      await tester.pumpAndSettle();
-      expect(find.text('現在讀不到你的練習進度'), findsOneWidget);
-
-      h.guide.offline = false;
-      await tester.tap(find.text('再試一次'));
-      await tester.pumpAndSettle();
-      expect(_bubbles(), ['15a']);
-      expect(h.chat.bodies, isEmpty);
-
-      h.guide.offline = true;
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(find.text('home-stub'), findsOneWidget);
     });
 
     testWidgets('等的時候返回：之後讀到了也不會自己開局', (tester) async {

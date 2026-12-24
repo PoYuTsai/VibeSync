@@ -13,12 +13,14 @@ import '../repositories/practice_local_data_fence.dart';
 import '../services/practice_chat_api_service.dart';
 import 'practice_chat_providers.dart';
 
-/// 多久內問過伺服器就算新的，開新的一段不用再等一次。還沒解鎖的短一點：別台可能剛解鎖；已解鎖的只有上次選的
-/// 難度與模式可能在別台換過。
+/// 多久內問過伺服器就算新的。已解鎖的，開新的一段不用再問（只有上次選的難度與模式可能在別台換過）；伺服器說沒有這個
+/// 功能的，這段時間內不再問，過了再問：開關可能是 App 開著的時候打開的。
 const Duration kPracticeGuideFreshFor = Duration(minutes: 5);
+
+/// 還沒解鎖的短一點，別台可能剛解鎖：這段時間內開新的一段不用等，先照手上的開，同時再問一次。
 const Duration kPracticeGuideFreshForLocked = Duration(minutes: 1);
 
-/// 記著已經解鎖時，開新的一段最多再等同步多久。
+/// 開新的一段最多等這次的答案多久。
 const Duration kPracticeGuideRefreshWait = Duration(seconds: 3);
 
 /// 要顯示權連不上時，隔多久再要、總共要幾次。
@@ -60,8 +62,8 @@ typedef PracticeCueClaim = ({String? token, bool unreachable});
 /// 有事發生時通知這裡，不監聽它，所以進度更新不會重建進行中的對話。
 ///
 /// 這裡的網路都在背景：送不出去的先記在手機上，下次同步再補，任何失敗都不影響聊天、扣額與翻牌。只有伺服器給過這個
-/// 帳號進度（確認功能開著）之後，開新的一段才會等它；在那之前（開關關著、請求卡住或失敗、剛登入）都照沒有這個功能，
-/// 原本能做的一樣都不擋。
+/// 帳號進度（確認功能開著）之後，開新的一段才會等它，最多 [kPracticeGuideRefreshWait]；其他時候（開關關著、從沒問到過、
+/// 這次問不到、剛登入）都照沒有這個功能，原本能做的一樣都不擋。
 class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   PracticeGuideNotifier({
     required String ownerId,
@@ -96,8 +98,14 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   PracticeGuideRecord? _record;
 
-  /// 伺服器上一次回答的時間；null＝這次開 App 還沒問到過。
+  /// 伺服器上一次回答的時間；null＝這次開 App 還沒問到過，或之後要重問卻問不到（[_giveUp]）。
   DateTime? _answeredAt;
+
+  /// 問過、沒問到（[_giveUp]）；[_answeredAt] 有值時不看。
+  bool _gaveUp = false;
+
+  /// 上一次問伺服器的時間，沒問到也算。
+  DateTime? _askedAt;
   Future<bool>? _syncing;
 
   /// 這次開 App 送出過聊天，和最近一則送出當下帳號解鎖了沒（那時還不知道就是 null）。
@@ -114,8 +122,8 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   PracticeGuideAccount get account => state.account;
 
-  /// 現在就能開新的一段嗎；不行就先等 [prepareNewConversation]。還沒確認伺服器開著這個功能時不用等，只在背景再問
-  /// 一次。
+  /// 現在就能開新的一段嗎；不行就先等 [prepareNewConversation]。還沒解鎖、或還沒確認伺服器開著這個功能的，能開也在背景
+  /// 再問一次（[asking]）：答案到了、那一段還沒開聊，就照它再定一次。
   bool readyForNewConversation() {
     switch (account) {
       case PracticeGuideAccountUnknown():
@@ -130,45 +138,64 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
         if (answeredAt == null || (!unlocked && _chatSent)) return false;
         final freshFor =
             unlocked ? kPracticeGuideFreshFor : kPracticeGuideFreshForLocked;
-        return _now().difference(answeredAt) < freshFor;
+        if (_now().difference(answeredAt) >= freshFor) return false;
+        if (!unlocked) refresh();
+        return true;
     }
   }
 
-  /// 開新的一段之前先備好帳號進度。回 [PracticeGuideAccountUnknown]＝這次讀不到：停在重試，不建局。
+  /// 開新的一段之前先備好帳號進度，最多等 [kPracticeGuideRefreshWait]。回 [PracticeGuideAccountUnknown] 只有一種：等的
+  /// 時候換了帳號，不能拿來開局。
   ///
-  /// 已經解鎖不會再變回去，連不上也能照記著的開；還沒解鎖的一定要讀到最新的，別台可能剛解鎖。
+  /// 已經解鎖不會再變回去，問不到也照記著的開；還沒解鎖的問不到就照沒有這個功能（[_giveUp]）。
   Future<PracticeGuideAccount> prepareNewConversation() async {
     if (readyForNewConversation()) return account;
-    final unlocked = _record?.progress?.hasSuccessfulChat ?? false;
-    final answered = await (unlocked
-        ? sync().timeout(kPracticeGuideRefreshWait, onTimeout: () => false)
-        : sync());
-    return _live && (answered || unlocked)
-        ? account
-        : const PracticeGuideAccountUnknown();
+    final answered =
+        await sync().timeout(kPracticeGuideRefreshWait, onTimeout: () => false);
+    if (!_live) return const PracticeGuideAccountUnknown();
+    if (!answered) {
+      _giveUp();
+      refresh(); // 等的那一次可能是剛回到前景、網路還沒好就送的：開的同時再問一次。
+    }
+    return account;
   }
+
+  /// 正在路上的那一次；沒有就是 null。
+  Future<bool>? get asking => _syncing;
 
   /// 跟伺服器拿最新進度，回有沒有問到；已經有一次在路上就等那一次。不丟例外。
   Future<bool> sync() =>
       _syncing ??= _sync().whenComplete(() => _syncing = null);
 
-  /// 回到前景、要翻牌時在背景更新一次。這次開 App 問到過伺服器沒有這個功能就不再問，下次開 App 再問。
+  /// 在背景更新一次。伺服器說過沒有這個功能的，離上一次問（[_askedAt]）過了 [kPracticeGuideFreshFor] 才再問。
   void refresh() {
-    if (_answeredAt != null && account is PracticeGuideAccountUnsupported) {
+    if (_answeredAt != null &&
+        account is PracticeGuideAccountUnsupported &&
+        _now().difference(_askedAt!) < kPracticeGuideFreshFor) {
       return;
     }
     unawaited(sync());
   }
 
+  /// 這次問不到：開新的一段不拿上次的答案來鎖（開關可能已經關掉，也可能別台剛解鎖），照沒有這個功能；已經鎖著的那
+  /// 一段不動。之後問到了，還沒開聊的那一段再補成首局。
+  void _giveUp() {
+    _answeredAt = null;
+    _gaveUp = true;
+    _publish();
+  }
+
   Future<bool> _sync() async {
     final repository = _repository;
     if (repository == null || !_live) return false;
+    _askedAt = _now();
     try {
       final reply = await repository.sync();
       if (!_live) return false;
       _accept(reply);
     } catch (error) {
       debugPrint('Practice guide sync failed: ${error.runtimeType}');
+      if (_live && _answeredAt == null) _giveUp();
       return false;
     }
     unawaited(_flush());
@@ -205,14 +232,16 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   void _publish({PracticeGuideTurnCue? turnCue}) {
     final progress = _record!.progress;
-    // 這次開 App 問到過的才算數；已經解鎖不會變回去，上次記著的也能用。
-    final known = _answeredAt != null || (progress?.hasSuccessfulChat ?? false);
     state = PracticeGuideState(
-      progress == null
-          ? const PracticeGuideAccountUnsupported()
-          : known
-              ? PracticeGuideAccountReady(progress)
-              : const PracticeGuideAccountUnknown(),
+      switch (progress) {
+        null => const PracticeGuideAccountUnsupported(),
+        // 這次開 App 問到過的才算數；已經解鎖不會變回去，上次記著的也能用。
+        _ when _answeredAt != null || progress.hasSuccessfulChat =>
+          PracticeGuideAccountReady(progress),
+        _ when _gaveUp =>
+          const PracticeGuideAccountUnsupported(unreachable: true),
+        _ => const PracticeGuideAccountUnknown(),
+      },
       turnCue: turnCue ?? state.turnCue,
     );
   }
