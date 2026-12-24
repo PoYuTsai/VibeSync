@@ -10,6 +10,7 @@ import '../core/services/supabase_service.dart';
 import '../features/analysis_history/data/providers/analysis_history_providers.dart';
 import '../features/analysis_history/domain/entities/analysis_history_event.dart';
 import '../features/follow_up_notification/data/providers/follow_up_notification_service.dart';
+import '../features/practice_chat/data/providers/practice_guide_providers.dart';
 import '../features/splash/presentation/screens/splash_screen.dart';
 import 'keyboard_onboarding_scheduler.dart';
 import 'routes.dart';
@@ -55,6 +56,9 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
     });
     _handleColdStartNotification();
     _handleKeyboardQuotaSignal();
+    // 首局引導的帳號進度一打開 App 就先問：進練習室才問，連線慢的新帳號會在答案回來前就開了第一局。
+    // 一直聽著，登入、換帳號也會馬上重問。
+    ref.listenManual(practiceGuideProvider, (_, __) {});
   }
 
   @override

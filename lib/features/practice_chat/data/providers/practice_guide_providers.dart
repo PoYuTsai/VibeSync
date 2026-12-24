@@ -599,7 +599,7 @@ final practiceGuideRepositoryFactoryProvider =
 });
 
 /// 現在這個帳號的首局引導進度。資料關卡一變（換帳號、開始整理、整理好、清不掉、登出）就整個重建，上一個帳號的
-/// 進度、候選與還在路上的結果都不留。第一次有人用到（圖鑑、聊天頁）就開始同步。
+/// 進度、候選與還在路上的結果都不留。App 一打開就開始同步（`App`），不等進練習室。
 final practiceGuideProvider =
     StateNotifierProvider<PracticeGuideNotifier, PracticeGuideState>((ref) {
   ref.watch(practiceDataAccessProvider);
