@@ -10,6 +10,7 @@ import 'package:vibesync/features/practice_chat/data/providers/practice_chat_pro
 import 'package:vibesync/features/practice_chat/data/providers/practice_guide_providers.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_draw_draft_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_guide_repository.dart';
+import 'package:vibesync/features/practice_chat/data/repositories/practice_pending_draw_store.dart';
 import 'package:vibesync/features/practice_chat/data/repositories/practice_session_repository.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_chat_api_service.dart';
 import 'package:vibesync/features/practice_chat/data/services/practice_data_gate.dart';
@@ -166,11 +167,13 @@ void main() {
     bool Function()? isCurrent,
     Random? random,
     PracticeSession? session,
+    PracticePendingDrawStore? pendingDraws,
   }) {
     final chat = PracticeChatController(
       api: PracticeChatApiService(invoker: server.call),
       repository: repo,
       draftStore: drafts,
+      pendingDrawStore: pendingDraws,
       guide: guide == null ? null : () => guide,
       isCurrent: isCurrent,
       random: random,
@@ -553,6 +556,96 @@ void main() {
       });
     }
 
+    group('翻牌的回覆沒收到，接著點開別張卡、問不到而解開、改了設定，重開 App（#273 主審第 1 輪 P1）', () {
+      final changes = <String, Future<void> Function()>{
+        '改難度': () async => chat
+            .setDifficultyPreference(PracticeDifficultyPreference.challenge),
+        '改模式': () =>
+            chat.setPracticeLearningMode(PracticeLearningMode.standard),
+      };
+      late InMemoryPracticePendingDrawStore pending;
+
+      setUp(() async {
+        pending = InMemoryPracticePendingDrawStore();
+        chat = chatWith(guide, pendingDraws: pending);
+        await chat.refreshDrawQuotaStatus();
+        account.hold = null;
+      });
+
+      Future<void> openWhileUnreachable() async {
+        account.offline = true;
+        openCard(_girlR);
+        await settle();
+        expect(chat.currentState.firstSetupLocked, isNull);
+        expect(chat.currentState.canEditSetup, isTrue);
+      }
+
+      /// 解開之後緊接著點的下一張，也是問不到才可以改的。
+      Future<void> openAnotherWhileUnreachable() async {
+        await openWhileUnreachable();
+        await guide.prepareNewConversation();
+        chat.startSessionWithProfile(_girlSr);
+        await settle();
+        expect(chat.currentState.girl!.profileId, _girlSr);
+        expect(chat.currentState.canEditSetup, isTrue);
+      }
+
+      final opens = {
+        '那一張': openWhileUnreachable,
+        '再點的下一張': openAnotherWhileUnreachable,
+      };
+      for (final MapEntry(key: name, value: change) in changes.entries) {
+        for (final MapEntry(key: card, value: open) in opens.entries) {
+          test('$name、$card：重翻還是用原本的編號，伺服器回放，不多用一次免費翻牌', () async {
+            server.onDraw = (_) => throw TimeoutException('回覆沒送到手機');
+            await chat.drawNewPracticeGirl();
+            await open();
+            await change();
+            expect(drafts.load(), isNull);
+
+            chat.dispose();
+            server.onDraw = null;
+            chat = chatWith(guide, pendingDraws: pending);
+            expect(chat.currentState.girl, isNull);
+            await chat.drawNewPracticeGirl();
+            final draws = server.sent('draw_profile');
+            expect(draws, hasLength(2));
+            expect(draws.last, draws.first);
+          });
+
+          test('$name、$card：之前翻好、還沒聊的那張牌還在', () async {
+            await chat.drawNewPracticeGirl();
+            final drawn = drafts.load()!;
+            expect(drawn.profileId, _girlN);
+            await open();
+            await change();
+            expect(drafts.load()!.sessionId, drawn.sessionId);
+            expect(drafts.load()!.profileId, _girlN);
+          });
+        }
+
+        test('$name：翻到的就是這一段，照樣存', () async {
+          server.onDraw = (_) async {
+            account.offline = true;
+            return server.drawReply();
+          };
+          await chat.drawNewPracticeGirl();
+          await settle();
+          expect(chat.currentState.firstSetupLocked, isNull);
+          await change();
+          await settle();
+          final saved = drafts.load()!;
+          expect(saved.sessionId, chat.currentState.sessionId);
+          expect(saved.learningMode, chat.currentState.learningMode);
+          expect(saved.difficulty, chat.currentState.difficulty);
+          expect(
+            (saved.learningMode, saved.difficulty),
+            isNot((PracticeLearningMode.beginner, 'normal')),
+          );
+        });
+      }
+    });
+
     test('翻牌：起手問的那一次在揭曉之前就失敗了，揭曉時再問，不沿用舊的鎖', () async {
       otherDeviceSucceeds();
       account
@@ -575,14 +668,20 @@ void main() {
       expect(drafts.load()!.firstSetupLocked, isFalse);
     });
 
-    test('問不到之前就送出第一則、回覆沒收到：設定不再改，伺服器可能已經照原本的模式收下', () async {
+    test('問不到之前就送出第一則、回覆沒收到：不再問，設定也不改，伺服器可能已經照原本的模式收下', () async {
       openCard(_girlN);
       server.onChat = (_) => throw TimeoutException('回覆沒送到手機');
       await chat.sendMessage('嗨');
       account.offline = true;
-      answer.complete();
+      final asked = account.requests.length;
+      // 第一次沒問到之後功能剛好關掉：再問就會收到「沒有這個功能」，鎖會被解開（#273 主審第 1 輪）。
+      answer.completeError(PracticeApiException('blip', status: 503));
+      account
+        ..offline = false
+        ..supported = false
+        ..hold = null;
       await settle();
-      expect(guide.account, isA<PracticeGuideAccountUnsupported>());
+      expect(account.requests, hasLength(asked));
       expectFirstSetup(chat.currentState, profileId: _girlN);
     });
 

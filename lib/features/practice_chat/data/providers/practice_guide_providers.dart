@@ -111,7 +111,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   Future<bool>? _syncing;
 
   /// 這次開 App 送出過聊天，和最近一則送出當下帳號解鎖了沒（那時還不知道就是 null）。
-  bool _chatSent = false;
+  int _chatsSent = 0;
   bool? _unlockedAtSend;
 
   /// 通知過的回合（場次＋第幾則回覆）：同一則只算一次。
@@ -140,7 +140,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
         final answeredAt = _answeredAt;
         final unlocked = progress.hasSuccessfulChat;
         // 還沒解鎖又送出過聊天：伺服器可能已經成功、只是這台沒收到回覆，一定重新問。
-        if (answeredAt == null || (!unlocked && _chatSent)) return false;
+        if (answeredAt == null || (!unlocked && _chatsSent > 0)) return false;
         final freshFor =
             unlocked ? kPracticeGuideFreshFor : kPracticeGuideFreshForLocked;
         if (_now().difference(answeredAt) >= freshFor) return false;
@@ -176,9 +176,27 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   }
 
   Future<void> _confirmLocked(Future<bool>? asking) async {
+    final sent = _chatsSent;
     if (asking != null && await asking) return;
+    if (_chatsSent != sent) return; // 等的時候送出第一則了：設定不再改，不用再問。
     await sync().timeout(kPracticeGuideRefreshWait, onTimeout: () => false);
-    if (_live && _askFailed && _lockedByAnswer) _giveUp();
+    if (!_live || !_askFailed || !_lockedByAnswer) return;
+    _droppedAnswerAt = _answeredAt;
+    _giveUp();
+  }
+
+  /// [_confirmLocked] 放棄的那個「還沒解鎖」是什麼時候問到的。
+  DateTime? _droppedAnswerAt;
+
+  /// 現在開新的一段，要不是剛放棄了那個答案，還是會鎖成首局（條件同 [readyForNewConversation]）。
+  bool get lockJustDropped {
+    final answeredAt = _droppedAnswerAt;
+    final now = account;
+    return answeredAt != null &&
+        now is PracticeGuideAccountUnsupported &&
+        now.unreachable &&
+        _chatsSent == 0 &&
+        _now().difference(answeredAt) < kPracticeGuideFreshForLocked;
   }
 
   /// 手上的答案是還沒解鎖：開新的一段會鎖成首局。
@@ -309,7 +327,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   /// 一則聊天正要送出。
   void chatSent() {
-    _chatSent = true;
+    _chatsSent++;
     _unlockedAtSend = _record?.progress?.hasSuccessfulChat;
   }
 

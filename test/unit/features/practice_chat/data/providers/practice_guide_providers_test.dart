@@ -171,6 +171,38 @@ void main() {
         expect(guide.state.progress!.hasSuccessfulChat, isFalse);
       });
 
+      test('剛放棄的答案本來還管用多久：一分鐘內、沒送出過聊天、還是問不到', () async {
+        Future<PracticeGuideNotifier> dropped(String owner) async {
+          server
+            ..offline = false
+            ..hold = null;
+          final guide = open(on: InMemoryPracticeGuideStore(), owner: owner);
+          await pumpEventQueue();
+          expect(guide.lockJustDropped, isFalse);
+          server.offline = true;
+          guide.refresh();
+          await guide.confirmOpening();
+          expect(guide.account, isA<PracticeGuideAccountUnsupported>());
+          expect(guide.lockJustDropped, isTrue);
+          return guide;
+        }
+
+        final waited = await dropped('a1');
+        now = now.add(const Duration(seconds: 59));
+        expect(waited.lockJustDropped, isTrue);
+        now = now.add(const Duration(seconds: 1));
+        expect(waited.lockJustDropped, isFalse);
+
+        final sent = await dropped('a2');
+        sent.chatSent();
+        expect(sent.lockJustDropped, isFalse);
+
+        final answered = await dropped('a3');
+        server.offline = false;
+        await answered.sync();
+        expect(answered.lockJustDropped, isFalse);
+      });
+
       test('再問的時候這一段已經聊成功：沒問到也知道解鎖了，下一段不用重新等', () async {
         final guide = open();
         await pumpEventQueue();
@@ -187,6 +219,25 @@ void main() {
         await confirming;
         expect(guide.state.progress!.hasSuccessfulChat, isTrue);
         expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+        expect(guide.readyForNewConversation(), isTrue);
+      });
+
+      test('再問的那一次還沒回來，這一段就聊成功：也知道解鎖了，不放棄', () async {
+        final guide = open();
+        await pumpEventQueue();
+        server.offline = true;
+        guide.refresh();
+        await pumpEventQueue();
+        final slow = Completer<void>();
+        server.hold = (_) => slow.future;
+        final confirming = guide.confirmOpening()!;
+        await pumpEventQueue();
+        guide
+          ..chatSent()
+          ..confirmTurn(_turn(1));
+        slow.complete();
+        await confirming;
+        expect(guide.state.progress!.hasSuccessfulChat, isTrue);
         expect(guide.readyForNewConversation(), isTrue);
       });
 

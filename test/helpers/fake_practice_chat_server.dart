@@ -53,6 +53,15 @@ class FakePracticeChatServer {
       'hint' when body['prefetch'] == true => _ok({'prefetched': true}),
       'hint' => await (onHint?.call(body) ?? Future.value(hintReply())),
       'draw_profile' => await (onDraw?.call(body) ?? Future.value(drawReply())),
+      'draw_status' => _ok({
+          'draw': {
+            'freeAllowance': 2,
+            'freeUsed': 0,
+            'freeRemaining': 2,
+            'extraCostMessages': 5,
+            'nextResetAt': '2099-01-01T04:00:00.000Z',
+          },
+        }),
       _ => const PracticeInvokeResponse(status: 400, data: {'error': 'x'}),
     };
   }

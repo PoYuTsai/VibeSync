@@ -2122,6 +2122,9 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     _clearPendingHintRequestId(); // 換場只清 RAM；舊場 durable id 留供 replay
     // 非翻牌：額度快照沿用 prior（server 才是真實來源，這裡不造新值）。
     state = _newConversation(girl: girl, setup: setup, quota: prior);
+    _tellGuide((guide) {
+      if (guide.lockJustDropped) _unlockedUnreachable = state.sessionId;
+    });
     _settleWhenAnswered();
     return true;
   }
@@ -2234,19 +2237,38 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   /// 其他判定過的、有訊息的都不動。
   void settleOpening() {
     if (!mounted || !state.isBeforeFirstMessage) return;
+    final account = _guideAccount();
     final current = _setupOf(state);
     final setup = decidePracticeOpening(
       intent: _awaitingAnswer == state.sessionId
           ? PracticeOpenIntent.answered
           : PracticeOpenIntent.restore,
-      account: _guideAccount(),
+      account: account,
       current: current,
       gameAllowed: state.canUseGameMode,
       resolveDifficulty: _resolveDifficulty,
     );
     if (setup == null || identical(setup, current)) return;
     state = _withSetup(state, setup);
+    if (current.firstSetupLocked == true &&
+        account is PracticeGuideAccountUnsupported &&
+        account.unreachable) {
+      _unlockedUnreachable = state.sessionId;
+    }
     unawaited(_updateOwnDraft());
+  }
+
+  /// 本來會鎖成首局、因為怎麼問都問不到才可以改設定的那一段（場次）。
+  String? _unlockedUnreachable;
+
+  /// 改了難度或模式，翻牌草稿跟著存。
+  ///
+  /// [_unlockedUnreachable] 只更新自己的草稿：它可能是從圖鑑點開的，存下去會蓋掉翻好還沒聊的牌；翻牌的回覆沒收到、
+  /// 正等著重送時，重開會換了目前對象，重送就換編號、多用一次免費翻牌（#273 主審第 1 輪 P1）。
+  Future<void> _saveChangedSetup() async {
+    if (state.sessionId == _unlockedUnreachable) return _updateOwnDraft();
+    final nextReset = state.drawNextResetAt;
+    if (nextReset != null) await _saveDraftFromState(nextReset);
   }
 
   /// 存著的翻牌草稿就是這一段才更新：點開的是別張卡時，那張還沒聊的牌不能被蓋掉。寫不進去也不擋開局與送出。
@@ -2686,10 +2708,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       errorMessage: null,
     );
     _tellGuide((guide) => guide.setupChosen(mode: mode));
-    final nextReset = state.drawNextResetAt;
-    if (nextReset != null) {
-      await _saveDraftFromState(nextReset);
-    }
+    await _saveChangedSetup();
   }
 
   PracticeProfile _stateProfile() => PracticeProfile(
@@ -3700,10 +3719,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
     if (switched) {
       _tellGuide((guide) => guide.setupChosen(difficulty: preference));
     }
-    final nextReset = state.drawNextResetAt;
-    if (nextReset != null) {
-      _saveDraftFromState(nextReset); // 草稿難度＋開場分數同步（pre-message）
-    }
+    _saveChangedSetup(); // 草稿難度＋開場分數同步（pre-message）
   }
 
   /// 本場送往 Edge 的對象 metadata：只送 allowlisted id（含 catalog-profile 身份）。
