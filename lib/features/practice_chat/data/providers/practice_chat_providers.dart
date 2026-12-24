@@ -2230,7 +2230,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
   }
 
   /// 帳號進度晚一步才知道時（開局不等它，或接回舊版留下的草稿）：還沒開聊、也沒判定過的這一段，帳號確定還沒成功過
-  /// 就補成首局；鎖著的，伺服器把首局引導關掉（或問不到）、或替它問的答案說別台已經解鎖（[_awaitingAnswer]），就解開。
+  /// 就補成首局；鎖著的，伺服器把首局引導關掉、或替它問的答案說別台已經解鎖（[_awaitingAnswer]），就解開。
   /// 其他判定過的、有訊息的都不動。
   void settleOpening() {
     if (!mounted || !state.isBeforeFirstMessage) return;

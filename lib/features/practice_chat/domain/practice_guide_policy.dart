@@ -207,7 +207,10 @@ class PracticeGuideAccountUnknown extends PracticeGuideAccount {
 
 /// 伺服器沒有開這個功能，或沒辦法確認它開著（從沒問到過、這次問不到）：開局方式跟沒有引導時一樣。
 class PracticeGuideAccountUnsupported extends PracticeGuideAccount {
-  const PracticeGuideAccountUnsupported();
+  const PracticeGuideAccountUnsupported({this.unreachable = false});
+
+  /// 以前問到時功能開著，只是這次問不到，不是伺服器說沒有這個功能。
+  final bool unreachable;
 }
 
 class PracticeGuideAccountReady extends PracticeGuideAccount {
@@ -270,14 +273,16 @@ PracticeConversationSetup? decidePracticeOpening({
     if (intent == PracticeOpenIntent.continued || startedChatting) {
       return current;
     }
-    // 還沒開聊的草稿只有兩種要動：沒判定過、帳號確定還沒成功過的補成首局；鎖著、伺服器後來把功能關掉的解開
-    // （留在沒判定過，功能再開還會補回來）。其他一律照原樣。
+    // 還沒開聊的草稿只有兩種要動：沒判定過、帳號確定還沒成功過的補成首局；鎖著、伺服器說功能關掉了的解開
+    // （留在沒判定過，功能再開還會補回來）。其他一律照原樣。只是問不到的不解開：第一則可能已經入帳、只是沒收到
+    // 回覆，伺服器記住了模式，改了再送會被擋（#271 主審第 1 輪 P2-1）。
     return switch ((account, current.firstSetupLocked)) {
       (PracticeGuideAccountUnknown(), null) => null,
       (PracticeGuideAccountReady(:final progress), null)
           when !progress.hasSuccessfulChat =>
         _firstSetup,
-      (PracticeGuideAccountUnsupported(), true) => PracticeConversationSetup(
+      (PracticeGuideAccountUnsupported(unreachable: false), true) =>
+        PracticeConversationSetup(
           firstSetupLocked: null,
           difficultyPreference: current.difficultyPreference,
           difficulty: current.difficulty,

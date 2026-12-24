@@ -604,6 +604,65 @@ void main() {
     });
   });
 
+  group('鎖成首局的第一則送出去了、回覆沒收到', () {
+    // 伺服器照第一則的模式記下這一場，同一場換模式就退（#271 主審第 1 輪 P2-1）。
+    late Map<Object?, Object?> modes;
+    late PracticeGuideNotifier guide;
+    late PracticeChatController chat;
+
+    setUp(() async {
+      modes = {};
+      server.onChat = (body) async {
+        final id = body['sessionId'];
+        final mode = body['practiceMode'];
+        if (!modes.containsKey(id)) {
+          modes[id] = mode;
+          throw TimeoutException('回覆沒回來');
+        }
+        return modes[id] == mode
+            ? server.chatReply(body)
+            : const PracticeInvokeResponse(
+                status: 409,
+                data: {'error': 'practice_mode_locked'},
+              );
+      };
+      guide = await guideOf();
+      chat = chatWith(guide);
+      guide.addListener((_) => chat.settleOpening());
+      await chat.drawNewPracticeGirl();
+      await chat.sendMessage('嗨');
+      expect(chat.currentState.restoreText, '嗨');
+      expectFirstSetup(chat.currentState, profileId: _girlN);
+      account.offline = true;
+    });
+
+    /// 改不動設定；原本那句再送，還是同一場、照原本的模式，收得下。
+    Future<void> expectResendAccepted(PracticeChatController chat) async {
+      expectFirstSetup(chat.currentState, profileId: _girlN);
+      await chat.setPracticeLearningMode(PracticeLearningMode.standard);
+      expect(chat.currentState.learningMode, PracticeLearningMode.beginner);
+      await chat.sendMessage('嗨');
+      expect(chat.currentState.aiReplyCount, 1);
+      expect(modes, hasLength(1), reason: '還是同一場，不會多算一場');
+    }
+
+    test('重開 App、進度問不到：照樣鎖著，重送收得下', () async {
+      final later = await guideOf(ready: false, remembered: true);
+      final reopened = chatWith(later);
+      later.addListener((_) => reopened.settleOpening());
+      await settle();
+      expect(later.account, isA<PracticeGuideAccountUnsupported>());
+      expect(reopened.currentState.sessionId, chat.currentState.sessionId);
+      await expectResendAccepted(reopened);
+    });
+
+    test('沒有重開、要開新的一段前問不到：手上這一段照樣鎖著，重送收得下', () async {
+      await guide.prepareNewConversation();
+      expect(guide.account, isA<PracticeGuideAccountUnsupported>());
+      await expectResendAccepted(chat);
+    });
+  });
+
   group('還沒確認伺服器開著這個功能', () {
     late PracticeGuideNotifier guide;
     late PracticeChatController chat;
@@ -883,50 +942,44 @@ void main() {
   });
 
   group('伺服器後來把功能關掉', () {
-    for (final (how, offline) in [('問到沒有這個功能', false), ('一直問不到', true)]) {
-      test('鎖著、還沒開聊的草稿，重開 App $how：都解開、可以改；功能再開又補成首局，還是同一段', () async {
-        final drawn = chatWith(await guideOf());
-        await drawn.drawNewPracticeGirl();
-        final sessionId = drawn.currentState.sessionId;
-        expect(drafts.load()!.firstSetupLocked, isTrue);
+    test('鎖著、還沒開聊的草稿：問到了才解開、可以改；功能再開又補成首局，還是同一段', () async {
+      final drawn = chatWith(await guideOf());
+      await drawn.drawNewPracticeGirl();
+      final sessionId = drawn.currentState.sessionId;
+      expect(drafts.load()!.firstSetupLocked, isTrue);
 
-        final answer = Completer<void>();
-        account
-          ..supported = false
-          ..offline = offline
-          ..hold = (_) => answer.future;
-        final guide = await guideOf(ready: false, remembered: true);
-        final chat = chatWith(guide);
-        guide.addListener((_) => chat.settleOpening());
-        expectFirstSetup(chat.currentState, profileId: _girlN);
-        final locked = chat.currentState;
+      account
+        ..supported = false
+        ..offline = true;
+      final guide = await guideOf(remembered: true);
+      final chat = chatWith(guide)..settleOpening();
+      expectFirstSetup(chat.currentState, profileId: _girlN);
+      final locked = chat.currentState;
 
-        answer.complete();
-        await settle();
-        final s = chat.currentState;
-        expect(s.sessionId, sessionId);
-        expect(s.firstSetupLocked, isNull);
-        expect(s.canEditSetup, isTrue);
-        expect(
-          (s.difficulty, s.learningMode, s.temperatureScore),
-          (locked.difficulty, locked.learningMode, locked.temperatureScore),
-          reason: '只解開，選好的照留',
-        );
-        await settle();
-        expect(drafts.load()!.firstSetupLocked, isNull, reason: '重開也是解開的');
+      account.offline = false;
+      await guide.sync();
+      chat.settleOpening();
+      final s = chat.currentState;
+      expect(s.sessionId, sessionId);
+      expect(s.firstSetupLocked, isNull);
+      expect(s.canEditSetup, isTrue);
+      expect(
+        (s.difficulty, s.learningMode, s.temperatureScore),
+        (locked.difficulty, locked.learningMode, locked.temperatureScore),
+        reason: '只解開，選好的照留',
+      );
+      await settle();
+      expect(drafts.load()!.firstSetupLocked, isNull, reason: '重開也是解開的');
 
-        chat.setDifficultyPreference(PracticeDifficultyPreference.challenge);
-        expect(chat.currentState.difficulty, 'challenge');
-        await settle();
+      chat.setDifficultyPreference(PracticeDifficultyPreference.challenge);
+      expect(chat.currentState.difficulty, 'challenge');
+      await settle();
 
-        account
-          ..supported = true
-          ..offline = false;
-        final again = chatWith(await guideOf())..settleOpening();
-        expectFirstSetup(again.currentState, profileId: _girlN);
-        expect(again.currentState.sessionId, sessionId);
-      });
-    }
+      account.supported = true;
+      final again = chatWith(await guideOf())..settleOpening();
+      expectFirstSetup(again.currentState, profileId: _girlN);
+      expect(again.currentState.sessionId, sessionId);
+    });
 
     test('重開 App 一直問不到：開新的一段不用等、不鎖，選的照樣送出去', () async {
       account.offline = true;

@@ -215,14 +215,28 @@ void main() {
       expect(h.state(tester).difficulty, 'normal');
     });
 
-    testWidgets('接回鎖成首局、還沒開聊的草稿：問不到就解開，選得動', (tester) async {
+    testWidgets('接回鎖成首局、還沒開聊的草稿：馬上打開、照樣鎖著，聊得下去', (tester) async {
       h.guide.offline = true;
       await h.drafts.save(_oldDraft(locked: true));
       await launch(tester);
       await h.openChat(tester, profileId: null, settle: false);
       await passTransition(tester);
       expect(h.state(tester).sessionId, 'old-draft');
-      await expectFreeCard(tester);
+      expect(find.byKey(_hold), findsNothing);
+      expect(find.byKey(_lockLine), findsOneWidget);
+
+      await tapKey(tester, _cta);
+      await tester.enterText(find.byType(TextField), '妳今天忙嗎');
+      await tester.pump();
+      await tapKey(tester, const ValueKey('practice-send-button'));
+      expect(
+        h.chat.sent('chat').single,
+        allOf(
+          containsPair('sessionId', 'old-draft'),
+          containsPair('practiceMode', 'beginner'),
+        ),
+      );
+      expect(h.state(tester).aiReplyCount, 1);
     });
   });
 

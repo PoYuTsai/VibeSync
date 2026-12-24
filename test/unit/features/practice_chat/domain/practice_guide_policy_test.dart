@@ -263,6 +263,16 @@ void main() {
         expect(setup.completedTurns, 0);
       });
 
+      test('鎖著，只是問不到：第一則可能已經入帳，不解開', () {
+        expect(
+          restore(
+            const PracticeGuideAccountUnsupported(unreachable: true),
+            current: locked,
+          ),
+          same(locked),
+        );
+      });
+
       test('鎖著，其他情形都照樣鎖著；開聊了或續聊的，功能關掉也不動', () {
         for (final account in [
           const PracticeGuideAccountUnknown(),
@@ -348,6 +358,10 @@ void main() {
         expect(answered(notYet), same(locked));
         expect(answered(notYet, current: _carried)!.firstSetupLocked, isTrue);
         expect(answered(const PracticeGuideAccountUnknown()), same(locked));
+        expect(
+          answered(const PracticeGuideAccountUnsupported(unreachable: true)),
+          same(locked),
+        );
         final off = answered(const PracticeGuideAccountUnsupported())!;
         expect(off.firstSetupLocked, isNull);
         expect(off.difficulty, 'normal');

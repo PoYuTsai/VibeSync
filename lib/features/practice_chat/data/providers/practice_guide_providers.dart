@@ -103,6 +103,9 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
 
   /// 問過、沒問到（[_giveUp]）；[_answeredAt] 有值時不看。
   bool _gaveUp = false;
+
+  /// 上一次問伺服器的時間，沒問到也算。
+  DateTime? _askedAt;
   Future<bool>? _syncing;
 
   /// 這次開 App 送出過聊天，和最近一則送出當下帳號解鎖了沒（那時還不知道就是 null）。
@@ -164,19 +167,18 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   Future<bool> sync() =>
       _syncing ??= _sync().whenComplete(() => _syncing = null);
 
-  /// 在背景更新一次。伺服器剛說過沒有這個功能就先不問，過了 [kPracticeGuideFreshFor] 再問。
+  /// 在背景更新一次。伺服器說過沒有這個功能的，離上一次問（[_askedAt]）過了 [kPracticeGuideFreshFor] 才再問。
   void refresh() {
-    final answeredAt = _answeredAt;
-    if (answeredAt != null &&
+    if (_answeredAt != null &&
         account is PracticeGuideAccountUnsupported &&
-        _now().difference(answeredAt) < kPracticeGuideFreshFor) {
+        _now().difference(_askedAt!) < kPracticeGuideFreshFor) {
       return;
     }
     unawaited(sync());
   }
 
-  /// 這次問不到：還沒解鎖的不拿上次的答案來鎖（開關可能已經關掉，也可能別台剛解鎖），照沒有這個功能。之後問到了，
-  /// 還沒開聊的那一段再補成首局。
+  /// 這次問不到：開新的一段不拿上次的答案來鎖（開關可能已經關掉，也可能別台剛解鎖），照沒有這個功能；已經鎖著的那
+  /// 一段不動。之後問到了，還沒開聊的那一段再補成首局。
   void _giveUp() {
     _answeredAt = null;
     _gaveUp = true;
@@ -186,6 +188,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   Future<bool> _sync() async {
     final repository = _repository;
     if (repository == null || !_live) return false;
+    _askedAt = _now();
     try {
       final reply = await repository.sync();
       if (!_live) return false;
@@ -235,7 +238,8 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
         // 這次開 App 問到過的才算數；已經解鎖不會變回去，上次記著的也能用。
         _ when _answeredAt != null || progress.hasSuccessfulChat =>
           PracticeGuideAccountReady(progress),
-        _ when _gaveUp => const PracticeGuideAccountUnsupported(),
+        _ when _gaveUp =>
+          const PracticeGuideAccountUnsupported(unreachable: true),
         _ => const PracticeGuideAccountUnknown(),
       },
       turnCue: turnCue ?? state.turnCue,

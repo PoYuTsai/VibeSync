@@ -310,6 +310,26 @@ void main() {
       expect(guide.state.turnCue, isNull);
     });
 
+    test('過了五分鐘再問卻一直問不到：沒問到也算問過，五分鐘內最多一次（#271 主審第 1 輪 P2-2）', () async {
+      final guide = open();
+      await pumpEventQueue();
+      server
+        ..offline = true
+        ..requests.clear();
+      for (var round = 1; round <= 2; round++) {
+        now = now.add(const Duration(minutes: 5));
+        // 點卡、進對話框、送第一則，再連開四段。
+        for (var i = 0; i < 6; i++) {
+          expect(guide.readyForNewConversation(), isTrue);
+          await pumpEventQueue();
+          guide.refresh();
+          await pumpEventQueue();
+        }
+        expect(server.requests, List.filled(round, 'sync'));
+      }
+      expect(guide.state.account, isA<PracticeGuideAccountUnsupported>());
+    });
+
     test('App 一直開著：五分鐘內不再問；過了每次用到都在背景問，伺服器這時打開了就拿得到', () async {
       final guide = open();
       await pumpEventQueue();
