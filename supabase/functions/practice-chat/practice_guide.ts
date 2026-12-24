@@ -10,8 +10,22 @@ import { logWarn, summarizeUser } from "./logger.ts";
 export const PRACTICE_GUIDE_VERSION = 1;
 /** 顯示權多久沒確認就讓別台接手：夠一次畫面確認來回，又不會讓另一台等太久。 */
 export const PRACTICE_GUIDE_CUE_LEASE_SECONDS = 30;
-/** 聊天等帳號進度那一列建好，最多這麼久；從開始建算起，跟模型同時跑，平常不會多等。 */
-export const PRACTICE_GUIDE_ENSURE_TIMEOUT_MS = 1500;
+/**
+ * 聊天等帳號進度那一列建好的上限：從開始建算起 1.5 秒，而且她的回覆好了之後最多再等 0.3 秒，先到的算。
+ *
+ * 建那一列跟模型同時開始，正常時早就好了，不用等。0.3 秒是取捨：再長，進度服務單獨出問題時，每一場的第一則都要陪著等；
+ * 再短，模型回得快、資料庫剛好慢一點就放棄，新帳號會被記成老用戶、改不回來。模型超過 1.5 秒才回的，已經等夠了，不再多等。
+ */
+export const PRACTICE_GUIDE_ENSURE_BUDGET_MS = 1500;
+export const PRACTICE_GUIDE_ENSURE_EXTRA_MS = 300;
+
+/** 開始建之後過了 [elapsedMs]，她的回覆才好：還能再等多久。 */
+export function practiceGuideEnsureWaitMs(elapsedMs: number): number {
+  return Math.min(
+    PRACTICE_GUIDE_ENSURE_EXTRA_MS,
+    Math.max(0, PRACTICE_GUIDE_ENSURE_BUDGET_MS - elapsedMs),
+  );
+}
 
 const COHORTS = ["new", "legacy"] as const;
 const SETUP_STEPS = ["setup", "start", "done"] as const;
@@ -251,39 +265,49 @@ function toResponse(
 }
 
 /**
- * 一場的第一則回覆入帳之前，先把這個帳號的進度那一列建好。
+ * 一場的第一則回覆入帳之前，先把這個帳號的進度那一列建好。馬上開始建；入帳前呼叫回傳的函式等它，上限見
+ * [PRACTICE_GUIDE_ENSURE_BUDGET_MS]。
  *
  * 分組只在建列時判一次（migration 的 G2）：App 的 sync 晚到、或一直沒送到的話，新帳號的第一則先入帳，建列時就會被當成
- * 上線前的老用戶，之後看不到溫度計與提示的講解，也不會自己改回來。建不成只記 log，聊天照常。
+ * 上線前的老用戶，之後看不到溫度計與提示的講解，也不會自己改回來。建不成只記 log，聊天照常；兩邊都不丟例外。
  */
-export async function ensurePracticeGuideProgress(args: {
+export function startPracticeGuideProgress(args: {
   supabase: PracticeGuideSupabase;
   userId: string;
-  timeoutMs?: number;
-}): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let failure: string | null;
-  try {
-    failure = await Promise.race([
-      args.supabase.rpc("sync_practice_guide", { p_user_id: args.userId })
-        .then(({ error }) => error ? error.message ?? "rpc_error" : null),
+}): () => Promise<void> {
+  const startedAt = Date.now();
+  const attempt = createProgress(args);
+  return async () => {
+    const waitMs = practiceGuideEnsureWaitMs(Date.now() - startedAt);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const failure = await Promise.race([
+      attempt,
       new Promise<string>((resolve) => {
-        timer = setTimeout(
-          () => resolve("timeout"),
-          args.timeoutMs ?? PRACTICE_GUIDE_ENSURE_TIMEOUT_MS,
-        );
+        timer = setTimeout(() => resolve("timeout"), waitMs);
       }),
     ]);
-  } catch (error) {
-    failure = error instanceof Error ? error.message : "rpc_threw";
-  } finally {
     clearTimeout(timer);
-  }
-  if (failure !== null) {
-    logWarn("practice_guide_ensure_failed", {
-      user: summarizeUser(args.userId),
-      error: failure,
+    if (failure !== null) {
+      logWarn("practice_guide_ensure_failed", {
+        user: summarizeUser(args.userId),
+        error: failure,
+      });
+    }
+  };
+}
+
+/** 建好回 null，建不成回原因；不丟例外。 */
+async function createProgress(args: {
+  supabase: PracticeGuideSupabase;
+  userId: string;
+}): Promise<string | null> {
+  try {
+    const { error } = await args.supabase.rpc("sync_practice_guide", {
+      p_user_id: args.userId,
     });
+    return error ? error.message ?? "rpc_error" : null;
+  } catch (error) {
+    return error instanceof Error ? error.message : "rpc_threw";
   }
 }
 

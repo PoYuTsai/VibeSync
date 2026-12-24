@@ -154,10 +154,10 @@ import {
   readPracticeFreeTrialUsage,
 } from "./free_trial.ts";
 import {
-  ensurePracticeGuideProgress,
   handlePracticeGuide,
   isPracticeGuideEnabled,
   type PracticeGuideSupabase,
+  startPracticeGuideProgress,
 } from "./practice_guide.ts";
 import {
   DEEPSEEK_MODEL,
@@ -5637,10 +5637,10 @@ export function createPracticeChatHandler(
     let assistedStateWritten = false;
 
     // 首局引導開著、這一場還沒有回覆：帳號進度那一列要在這一則入帳之前建好（見
-    // ensurePracticeGuideProgress）。跟模型同時跑，入帳前才等它；不丟例外。開關關著時是 null，什麼都不做。
+    // startPracticeGuideProgress）。跟模型同時跑，入帳前才等它；不丟例外。開關關著時是 null，什麼都不做。
     const guideProgressReady = ledger.aiCount === 0 &&
         isPracticeGuideEnabled(deps.getEnv("PRACTICE_GUIDE_ENABLED"))
-      ? ensurePracticeGuideProgress({
+      ? startPracticeGuideProgress({
         supabase: supabase as unknown as PracticeGuideSupabase,
         userId: user.id,
       })
@@ -6059,7 +6059,7 @@ export function createPracticeChatHandler(
       p_partner_mood: trustedPartnerState?.mood ?? null,
       p_partner_inner_thought: trustedPartnerState?.innerThought ?? null,
     };
-    if (guideProgressReady !== null) await guideProgressReady;
+    if (guideProgressReady !== null) await guideProgressReady();
     const { data: commitData, error: commitError } = freeTrialEnforced
       ? await supabase.rpc("commit_practice_chat_free_trial_turn", {
         p_user_id: user.id,

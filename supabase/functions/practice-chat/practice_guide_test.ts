@@ -14,9 +14,10 @@ import {
   subscription,
 } from "./handler_test_fake.ts";
 import {
-  ensurePracticeGuideProgress,
   isPracticeGuideEnabled,
   PRACTICE_GUIDE_CUE_LEASE_SECONDS,
+  practiceGuideEnsureWaitMs,
+  startPracticeGuideProgress,
 } from "./practice_guide.ts";
 
 const ON = { PRACTICE_GUIDE_ENABLED: "true" };
@@ -388,21 +389,31 @@ Deno.test("第一則：等那一列真的建好才入帳", async () => {
   assert(state.events.includes(COMMIT));
 });
 
-Deno.test("免費試用的第一則也先建好", async () => {
-  const { state, response } = await run(
-    chatOptions({
-      env: { ...ON, PRACTICE_FREE_TRIAL_ENFORCED: "true" },
-      sub: subscription({ tier: "free" }),
-      ledger: null,
-    }),
-    chatBody(),
-  );
-  assertEquals(response.status, 200);
-  const commit = state.events.findIndex((event) =>
-    event.startsWith("rpc:commit_practice_chat")
-  );
-  const ensure = state.events.indexOf(ENSURE);
-  assert(ensure >= 0 && ensure < commit);
+Deno.test("免費試用的第一則也先建好，才走免費入帳", async () => {
+  // 這個開關 handler 直接讀 Deno.env，不走注入的 getEnv。
+  const flag = "PRACTICE_FREE_TRIAL_ENFORCED";
+  const previous = Deno.env.get(flag);
+  Deno.env.set(flag, "true");
+  try {
+    const { state, response } = await run(
+      chatOptions({
+        env: ON,
+        sub: subscription({ tier: "free" }),
+        ledger: null,
+      }),
+      chatBody(),
+    );
+    assertEquals(response.status, 200);
+    const commit = state.events.indexOf(
+      "rpc:commit_practice_chat_free_trial_turn",
+    );
+    const ensure = state.events.indexOf(ENSURE);
+    assert(ensure >= 0 && ensure < commit);
+    assert(!state.events.includes(COMMIT));
+  } finally {
+    if (previous === undefined) Deno.env.delete(flag);
+    else Deno.env.set(flag, previous);
+  }
 });
 
 Deno.test("同一場的後面幾則、提示、拆解：不多問，呼叫順序與回應一樣", async () => {
@@ -440,10 +451,13 @@ Deno.test("建不成、一直沒回：聊天照常入帳、回應一樣，只記
         { neverResolves: true },
       ]
     ) {
+      const startedAt = performance.now();
       const on = await run(
         options({ env: ON, rpc: { sync_practice_guide: [result] } }),
         chatBody(),
       );
+      // 模型馬上回：一直沒回的那次只多等 0.3 秒，不是 1.5 秒。
+      assert(performance.now() - startedAt < 1000);
       assertEquals([on.response.status, on.json], [200, off.json]);
       assert(on.state.events.includes(COMMIT));
     }
@@ -458,18 +472,33 @@ Deno.test("建不成、一直沒回：聊天照常入帳、回應一樣，只記
   assert(!failures.join("\n").includes(userId));
 });
 
-Deno.test("ensurePracticeGuideProgress：RPC 直接丟例外也不往外丟", async () => {
+Deno.test("一直建不好時多等多久：回覆好了之後 0.3 秒，開始建超過 1.5 秒就不等", () => {
+  assertEquals(
+    [0, 400, 1200, 1300, 1500, 5000].map(practiceGuideEnsureWaitMs),
+    [300, 300, 300, 200, 0, 0],
+  );
+});
+
+Deno.test("早就建好的不多等，也不記 log；RPC 直接丟例外不往外丟", async () => {
+  const lines: string[] = [];
   const original = console.warn;
-  console.warn = () => {};
+  console.warn = (line: string) => lines.push(line);
+  const start = (rpc: () => Promise<{ data: null; error: null }>) =>
+    startPracticeGuideProgress({ supabase: { rpc }, userId: "user-1" });
   try {
-    await ensurePracticeGuideProgress({
-      supabase: {
-        rpc: () => {
-          throw new Error("boom");
-        },
-      },
-      userId: "user-1",
-    });
+    const ready = start(() => Promise.resolve({ data: null, error: null }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let done = false;
+    ready().then(() => done = true);
+    // 只讓已經排好的工作跑完，計時器還沒到。
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert(done);
+    assertEquals(lines, []);
+
+    await start(() => {
+      throw new Error("boom");
+    })();
+    assertEquals(lines.length, 1);
   } finally {
     console.warn = original;
   }
