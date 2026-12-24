@@ -7,6 +7,7 @@ import '../core/theme/app_theme.dart';
 import '../core/services/funnel_tracker.dart';
 import '../core/services/keyboard_token_bridge.dart';
 import '../core/services/supabase_service.dart';
+import '../features/age_gate/data/age_gate_repository.dart';
 import '../features/analysis_history/data/providers/analysis_history_providers.dart';
 import '../features/analysis_history/domain/entities/analysis_history_event.dart';
 import '../features/follow_up_notification/data/providers/follow_up_notification_service.dart';
@@ -31,6 +32,7 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
   bool _openPaywallAfterSplash = false;
   late final KeyboardOnboardingScheduler _keyboardOnboardingScheduler;
   StreamSubscription<dynamic>? _authSubscription;
+  bool _listeningGuide = false;
 
   @override
   void initState() {
@@ -53,12 +55,31 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
     unawaited(_keyboardOnboardingScheduler.primeFullAccessResume());
     _authSubscription = SupabaseService.authStateChanges.listen((_) {
       _keyboardOnboardingScheduler.maybeSchedule();
+      _askGuideProgress();
     });
     _handleColdStartNotification();
     _handleKeyboardQuotaSignal();
-    // 首局引導的帳號進度一打開 App 就先問：進練習室才問，連線慢的新帳號會在答案回來前就開了第一局。
-    // 一直聽著，登入、換帳號也會馬上重問。
-    ref.listenManual(practiceGuideProvider, (_, __) {});
+    _askGuideProgress();
+  }
+
+  /// 首局引導的帳號進度一打開 App 就先問：進練習室才問，連線慢的新帳號會在答案回來前就開了第一局。
+  /// 一直聽著，換帳號也會馬上重問。
+  ///
+  /// 登入權杖過期還在換新、或還沒確認年齡的，問了也會被伺服器拒絕，先不問。換好權杖、確認完年齡（也會換權杖）
+  /// 都會再走到這裡；換不到就登出，不會問。
+  void _askGuideProgress() {
+    if (!mounted) return;
+    final session = SupabaseService.client.auth.currentSession;
+    if (session == null ||
+        session.isExpired ||
+        !AgeGateService.isAdultConfirmed(session.user)) {
+      return;
+    }
+    if (!_listeningGuide) {
+      _listeningGuide = true;
+      ref.listenManual(practiceGuideProvider, (_, __) {});
+    }
+    ref.read(practiceGuideProvider.notifier).askIfUnanswered();
   }
 
   @override

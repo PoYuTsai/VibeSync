@@ -176,6 +176,11 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     unawaited(sync());
   }
 
+  /// 這次開 App 還沒問到過才問（`App` 登入狀態變了就叫一次）；問到過的不多問。
+  void askIfUnanswered() {
+    if (_answeredAt == null) unawaited(sync());
+  }
+
   /// 這次問不到：開新的一段不拿上次的答案來鎖（開關可能已經關掉，也可能別台剛解鎖），照沒有這個功能；已經鎖著的那
   /// 一段不動。之後問到了，還沒開聊的那一段再補成首局。
   void _giveUp() {
