@@ -1,9 +1,11 @@
-// 首局引導帳號進度（20261222120000_practice_guide_progress.sql）的真 Postgres 契約測試。
-// 用 PGlite 依序套上真的 migration，再走真的聊天、免費試用與 Hint 結算 RPC 產生證據，逐條驗檔頭的 G1–G12。
+// 首局引導帳號進度（20261222120000_practice_guide_progress.sql、20261224120000_practice_guide_cohort_by_date.sql）
+// 的真 Postgres 契約測試。
+// 用 PGlite 依序套上真的 migration，再走真的聊天、免費試用與 Hint 結算 RPC 產生證據，逐條驗檔頭的 G1–G12（G2 照後面那支）。
 import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1";
 
 const GUIDE_MIGRATION = "20261222120000_practice_guide_progress.sql";
+const COHORT_MIGRATION = "20261224120000_practice_guide_cohort_by_date.sql";
 const MIGRATIONS = [
   "20260624074944_practice_chat_sessions.sql",
   "20260628120000_practice_beginner_temperature_hint.sql",
@@ -17,6 +19,7 @@ const MIGRATIONS = [
   "20260712200532_practice_hint_quality_schema_version.sql",
   "20261105120000_practice_free_trial.sql",
   GUIDE_MIGRATION,
+  COHORT_MIGRATION,
 ];
 
 const readMigration = (name: string) =>
@@ -133,13 +136,27 @@ const ack = (user: string, cue: string, token: string) =>
 const release = (user: string, cue: string, token: string) =>
   call("release_practice_guide_cue($1, $2, $3)", [user, cue, token]);
 
-/** 走真的聊天 commit（一般付費路徑）。 */
-const chatTurn = (user: string, sessionId: string) =>
+/** 上線日（2026-12-25 00:00 台灣時間）前最後一秒，和上線日整點。 */
+const BEFORE_LAUNCH = "2026-12-24T15:59:59Z";
+const AT_LAUNCH = "2026-12-24T16:00:00Z";
+
+/** 場次改成在 [at] 建立的：測試不能看執行當天的日期。 */
+const openedAt = (user: string, sessionId: string, at: string) =>
   db.query(
+    `UPDATE public.practice_chat_sessions SET created_at = $3
+     WHERE user_id = $1 AND session_id = $2`,
+    [user, sessionId, at],
+  );
+
+/** 走真的聊天 commit（一般付費路徑）；[at] 是這一場建立的時間。 */
+async function chatTurn(user: string, sessionId: string, at = AT_LAUNCH) {
+  await db.query(
     `SELECT * FROM public.commit_practice_chat_turn(
        $1, $2, TRUE, 20, 'beginner', NULL, NULL, NULL, NULL)`,
     [user, sessionId],
   );
+  await openedAt(user, sessionId, at);
+}
 
 const GENERATED_HINT = '{"generationSource":"model","fallbackUsed":false}';
 
@@ -190,9 +207,9 @@ Deno.test("G1/G2 全新帳號第一次同步建一列 new；重複同步不改�
   assertEquals(rows[0].n, 1);
 });
 
-Deno.test("G2/G3 上線前已成功聊過＝legacy；分組只在建列時判一次", async () => {
+Deno.test("G2/G3 上線日前已成功聊過＝legacy；分組只在建列時判一次", async () => {
   const legacy = await newUser();
-  await chatTurn(legacy, "old");
+  await chatTurn(legacy, "old", BEFORE_LAUNCH);
   assertEquals((await sync(legacy)).snapshot, {
     ...FRESH,
     cohort: "legacy",
@@ -206,6 +223,48 @@ Deno.test("G2/G3 上線前已成功聊過＝legacy；分組只在建列時判一
   const unlocked = { ...FRESH, revision: 2, hasSuccessfulChat: true };
   assertEquals((await sync(fresh)).snapshot, unlocked);
   assertEquals((await sync(fresh)).snapshot, unlocked);
+});
+
+Deno.test("G2 新帳號第一則比同步早入帳，還是 new：溫度計、提示照樣能講", async () => {
+  const user = await newUser();
+  await chatTurn(user, "first");
+  assertEquals((await sync(user)).snapshot, {
+    ...FRESH,
+    hasSuccessfulChat: true,
+  });
+  for (
+    const [cue, granted] of [
+      ["avatar", false],
+      ["temperature", true],
+      ["hint", true],
+    ] as const
+  ) {
+    assertEquals((await claim(user, cue, "a")).granted, granted, cue);
+  }
+});
+
+Deno.test("G2 老用戶上線日後又聊，才第一次同步：還是 legacy", async () => {
+  const user = await newUser();
+  await chatTurn(user, "old", BEFORE_LAUNCH);
+  await chatTurn(user, "later");
+  assertEquals((await sync(user)).snapshot.cohort, "legacy");
+});
+
+Deno.test("G2 上線日前只建了場次、沒有回覆：不是老用戶", async () => {
+  const user = await newUser();
+  await db.query(
+    "INSERT INTO public.practice_chat_sessions (user_id, session_id, created_at) VALUES ($1, 'empty', $2)",
+    [user, BEFORE_LAUNCH],
+  );
+  assertEquals((await sync(user)).snapshot, FRESH);
+  // 上線日後在別場聊過也一樣：要同一場又早又有回覆才算。
+  const other = await newUser();
+  await db.query(
+    "INSERT INTO public.practice_chat_sessions (user_id, session_id, created_at) VALUES ($1, 'empty', $2)",
+    [other, BEFORE_LAUNCH],
+  );
+  await chatTurn(other, "first");
+  assertEquals((await sync(other)).snapshot.cohort, "new");
 });
 
 Deno.test("G3 免費試用的成功回覆也算；只建了場次、沒有回覆不算", async () => {
@@ -436,7 +495,7 @@ Deno.test("G7/G8 過期後別台可以接手，舊 token 失效；沒人接手�
 
 Deno.test("claim 重新核對：舊戶全部不給、用過 Hint 不給 hint、解鎖後不給 avatar", async () => {
   const legacy = await newUser();
-  await chatTurn(legacy, "old");
+  await chatTurn(legacy, "old", BEFORE_LAUNCH);
   for (const cue of ["avatar", "temperature", "hint"]) {
     assertEquals((await claim(legacy, cue, "a")).granted, false, cue);
   }
@@ -597,9 +656,23 @@ Deno.test("只存進度、偏好與顯示權：沒有對話、角色或裝置欄
   ]);
 });
 
-Deno.test("重套一次不出錯，也不動既有的進度", async () => {
+Deno.test("重套不出錯、不動既有的進度；退回舊規則再套新規則，已經建好的列都不重判", async () => {
   const user = await newUser();
   const before = (await advance(user, "start")).snapshot;
+
+  // 重跑前一支就是退回：先聊後同步的又變成老用戶。
   await db.exec(await readMigration(GUIDE_MIGRATION));
   assertEquals((await sync(user)).snapshot, before);
+  const judgedByOldRule = await newUser();
+  await chatTurn(judgedByOldRule, "first");
+  assertEquals((await sync(judgedByOldRule)).snapshot.cohort, "legacy");
+
+  for (let run = 0; run < 2; run++) {
+    await db.exec(await readMigration(COHORT_MIGRATION));
+    assertEquals((await sync(user)).snapshot, before);
+    assertEquals((await sync(judgedByOldRule)).snapshot.cohort, "legacy");
+  }
+  const late = await newUser();
+  await chatTurn(late, "first");
+  assertEquals((await sync(late)).snapshot.cohort, "new");
 });
