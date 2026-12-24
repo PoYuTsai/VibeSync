@@ -336,15 +336,6 @@ void main() {
       await resendWithoutPayingAgain();
     });
 
-    test('又翻到同一位（圖鑑集滿之後會再翻到）', () async {
-      await chat().drawNewPracticeGirl();
-      await sendAndLoseReply();
-
-      await chat().drawNewPracticeGirl();
-
-      await resendWithoutPayingAgain();
-    });
-
     test('沒等她回就去找別位、跟別位聊過，再點回來', () async {
       chat().startSessionWithProfile(_lily);
       final replyOnTheWay = server.replyOnTheWay = Completer<void>();
@@ -801,24 +792,59 @@ void main() {
       });
     }
 
-    for (final resent in [true, false]) {
-      test(
-          '${resent ? '再點她重送' : '翻到她就送'}、對話存好了，草稿還沒清掉 App 就被關掉：'
-          '看完拆解再重開，不會用同一個編號重新開始、蓋掉聊過的', () async {
-        await chat().drawNewPracticeGirl();
-        if (resent) {
-          await sendAndLoseReply();
+    // 不接回來的話，要再用一次免費翻牌才有得聊（#270 主審第 2 輪 P1-5）。
+    test('翻到她就送、對話存好了，草稿還沒清掉 App 就被關掉：看完拆解再重開，那張牌還在', () async {
+      await chat().drawNewPracticeGirl();
+      final notCleared = Map<dynamic, dynamic>.of(settings.toMap());
+      await chat().sendMessage('嗨');
+      await settings.putAll(notCleared);
+      await relaunch();
+      await chat().endPractice();
+
+      await relaunch();
+
+      expect(state().girl?.profileId, _lily);
+      expect(state().isRevealed, isTrue);
+    });
+  });
+
+  // 沿用草稿那個編號的話，聊完的那場之後會被重開接回來的空白對話蓋掉；多扣一則是原本就有的（#272）。
+  group('翻牌草稿還記著的那一場：不沿用，跟原本一樣是新的一場', () {
+    for (final (how, comeBack) in <(String, Future<void> Function())>[
+      ('從圖鑑點她', () async => chat().startSessionWithProfile(_lily)),
+      (
+        '重開 App 再點她',
+        () async {
+          await relaunch();
           chat().startSessionWithProfile(_lily);
-        }
+        },
+      ),
+      (
+        '從她的貼文按 ✈︎ 進來',
+        () async => chat().openFromCircleQuote(
+              profileId: _lily,
+              quote: _postOf(_lily),
+              isPaid: true,
+            ),
+      ),
+    ]) {
+      test('$how再送：聊完、草稿還沒清掉 App 就被關掉，重開再送一句，聊完的那場還在', () async {
+        await chat().drawNewPracticeGirl();
+        final drawn = state().sessionId;
+        await sendAndLoseReply();
+        await comeBack();
+        final finished = state().sessionId;
+        expect(finished, isNot(drawn));
+
         final notCleared = Map<dynamic, dynamic>.of(settings.toMap());
         await chat().sendMessage('嗨');
-        final finished = state().sessionId;
+        expect(server.ledger, hasLength(2));
         await settings.putAll(notCleared);
         await relaunch();
         expect(state().sessionId, finished, reason: '還沒聊完的那一場接得回來');
         await chat().endPractice();
-
         await relaunch();
+        expect(state().sessionId, drawn, reason: '接回翻好的那張牌');
         await chat().sendMessage('另一句');
 
         final kept = PracticeSessionRepository(sessions).getById(finished)!;
@@ -826,6 +852,35 @@ void main() {
         expect(kept.hasDebrief, isTrue);
       });
     }
+
+    test('還在等她回、又點她：也是新的一場，晚到的那則不混進來', () async {
+      await chat().drawNewPracticeGirl();
+      final drawn = state().sessionId;
+      server.replyOnTheWay = Completer<void>();
+      final waiting = chat().sendMessage('嗨');
+      await pumpEventQueue();
+      chat().startSessionWithProfile(_lily);
+      expect(state().sessionId, isNot(drawn));
+      server.replyOnTheWay!.complete();
+      await waiting;
+      server.replyOnTheWay = null;
+      expect(state().messages, isEmpty);
+    });
+
+    test('之後又翻到同一位：也是新的一場', () async {
+      await chat().drawNewPracticeGirl();
+      final drawn = state().sessionId;
+      await sendAndLoseReply();
+      await chat().drawNewPracticeGirl();
+      expect(state().sessionId, isNot(drawn));
+    });
+
+    test('留在原頁、或重開 App 接回來直接再送：同一個編號，不多扣', () async {
+      await chat().drawNewPracticeGirl();
+      await sendAndLoseReply();
+      await relaunch();
+      await resendWithoutPayingAgain();
+    });
   });
 
   group('伺服器每次都會拒的：點她就開新的一場，不會卡住', () {
@@ -964,6 +1019,17 @@ void main() {
       await chat().drawNewPracticeGirl();
       final otherTab = openOtherTab();
       await sendAndLoseReply();
+      chat().startSessionWithProfile(_lily);
+
+      await expectBothTabsKept(otherTab);
+    });
+
+    test('兩個分頁都接回同一張翻好的牌，這邊沒收到回覆、又翻到別位才點回她：兩段對話都留著', () async {
+      await chat().drawNewPracticeGirl();
+      final otherTab = openOtherTab();
+      await sendAndLoseReply();
+      server.nextDraw = _mia;
+      await chat().drawNewPracticeGirl();
       chat().startSessionWithProfile(_lily);
 
       await expectBothTabsKept(otherTab);

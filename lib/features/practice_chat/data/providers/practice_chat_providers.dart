@@ -781,7 +781,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         _random = random,
         super(_initialState(
           initialSession: initialSession,
-          draft: _validDraft(draftStore, repository, now),
+          draft: _validDraft(draftStore, now),
           sessionId: sessionId,
           createdAt: createdAt ?? now,
         )) {
@@ -1631,28 +1631,27 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
 
   /// 取回未過期的 draft；無／過期回 null。過期＝now 已到或超過 draft 的 nextResetAt
   /// （該草稿屬上一個重置視窗）。
-  ///
-  /// 那一場已經有正式對話也回 null：對話存好、草稿還沒清掉時 App 被關掉就會這樣。接回來是同一個編號的空白對話，下一次
-  /// 存檔會蓋掉聊過的與拆解。
   static PracticeDrawDraft? _validDraft(
     PracticeDrawDraftStore store,
-    PracticeSessionRepository repository,
     DateTime now,
   ) {
     final d = store.load();
     if (d == null) return null;
     if (!now.isBefore(d.nextResetAt)) return null; // now >= nextResetAt → 過期
-    if (repository.getById(d.sessionId) != null) return null;
     return d;
   }
 
   /// 跟 [profileId] 送出過第一則、還沒收到她回覆的場次，最近送出的在前面（#269 第 1 項）。手機上已經有紀錄的那一場
   /// 收到過回覆，不算。
+  ///
+  /// 翻牌草稿記著的那一場也不算，照原本的開新的一場（會多扣）：回覆存好、草稿還沒清掉 App 就被關掉的話，重開會用那個
+  /// 編號接回空白的一場，沿用它聊完的對話就會被蓋掉（#272）。
   Iterable<PracticePendingFirstSend> _unansweredFirstSendsTo(
     String profileId,
   ) =>
       _pendingFirstSendStore.load().where((pending) =>
           pending.profileId == profileId &&
+          pending.sessionId != _draftStore.load()?.sessionId &&
           _repo.getById(pending.sessionId) == null);
 
   /// 同 [_unansweredFirstSendsTo]，只看新開的那一場，不看續聊的。
