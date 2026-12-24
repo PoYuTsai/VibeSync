@@ -108,9 +108,8 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   DateTime? _askedAt;
   Future<bool>? _syncing;
 
-  /// 這次開 App 送出過聊天，和最近一則送出當下帳號解鎖了沒（那時還不知道就是 null）。
+  /// 這次開 App 送出過聊天。
   bool _chatSent = false;
-  bool? _unlockedAtSend;
 
   /// 通知過的回合（場次＋第幾則回覆）：同一則只算一次。
   final Set<String> _confirmedTurns = {};
@@ -259,12 +258,9 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   }
 
   /// 一則聊天正要送出。
-  void chatSent() {
-    _chatSent = true;
-    _unlockedAtSend = _record?.progress?.hasSuccessfulChat;
-  }
+  void chatSent() => _chatSent = true;
 
-  /// 收到一則確認的 AI 回覆：先用這則之前的進度決定要不要講解，再記下帳號已經成功聊過。
+  /// 收到一則確認的 AI 回覆：決定要不要講解，並記下帳號已經成功聊過。
   void confirmTurn(PracticeTurnConfirmed turn) {
     final record = _record;
     if (!_live ||
@@ -272,17 +268,19 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
         !_confirmedTurns.add('${turn.sessionId}#${turn.aiCount}')) {
       return;
     }
-    // 這次還沒問到伺服器也先用上次記著的判斷：真的要顯示時，伺服器會再核對一次。是不是第一次成功看送出
-    // 當下的：回覆還在路上時，同步可能已經先知道成功了。
-    final before =
-        record.progress?.copyWith(hasSuccessfulChat: _unlockedAtSend);
-    final cue = before == null ? null : practiceCueAfterTurn(turn, before);
+    // 這次還沒問到伺服器也先用上次記著的判斷：真的要顯示時，伺服器會再核對一次。
+    final progress = record.progress;
+    final cue = progress == null ? null : practiceCueAfterTurn(turn, progress);
     if (!record.hasSuccessfulChat) {
       _save(record.copyWith(hasSuccessfulChat: true));
     }
     if (cue != null) _publish(turnCue: PracticeGuideTurnCue(cue, turn));
-    // 伺服器自己看得到這則回覆：第一次成功時同步一次，把它併進帳號進度。
-    if (before?.hasSuccessfulChat == false) unawaited(sync());
+    if (progress == null) {
+      refresh(); // 還不知道進度：在背景再問，問到了下一回合就能補講解。
+    } else if (!progress.hasSuccessfulChat) {
+      // 伺服器自己看得到這則回覆：第一次成功時同步一次，把它併進帳號進度。
+      unawaited(sync());
+    }
   }
 
   /// 玩家主動要的 Hint 成功拿到了（預取的不算）：之後不再提醒。

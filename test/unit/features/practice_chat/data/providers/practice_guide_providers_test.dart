@@ -464,10 +464,9 @@ void main() {
       expect(server.row(_a)!.cohort, PracticeGuideCohort.newcomer);
     });
 
-    test('回覆還在路上、同步先知道成功了：照樣是第一次，第 17 幕不漏', () async {
+    test('同步比回覆先知道成功了、或別台先聊過：還沒看過第 17 幕就照樣講', () async {
       final guide = open();
       await pumpEventQueue();
-      guide.chatSent();
       server.chatted.add(_a);
       await guide.sync();
       expect(guide.state.progress!.hasSuccessfulChat, isTrue);
@@ -476,15 +475,39 @@ void main() {
       expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
     });
 
-    test('送出前別台就成功過了：不是第一次，不講第 17 幕', () async {
+    test('聊了幾回合都還不知道進度：每一則回覆在背景再問，問到之後的下一回合補講', () async {
+      server
+        ..seed(_a, chatted: true)
+        ..offline = true;
       final guide = open();
       await pumpEventQueue();
-      server.chatted.add(_a);
-      await guide.sync();
-      guide
-        ..chatSent()
-        ..confirmTurn(_turn(1));
+      guide.confirmTurn(_turn(1));
+      await pumpEventQueue();
       expect(guide.state.turnCue, isNull);
+      expect(server.requests, ['sync', 'sync']);
+
+      server.offline = false;
+      guide.confirmTurn(_turn(2));
+      expect(guide.state.turnCue, isNull);
+      await pumpEventQueue();
+
+      guide.confirmTurn(_turn(3));
+      expect(guide.state.turnCue!.cue, PracticeGuideCue.temperature);
+    });
+
+    test('伺服器說過沒有這個功能：聊天時五分鐘內不重問', () async {
+      server.supported = false;
+      final guide = open();
+      await pumpEventQueue();
+      for (var turn = 1; turn <= 5; turn++) {
+        guide.confirmTurn(_turn(turn));
+        await pumpEventQueue();
+      }
+      expect(server.requests, ['sync']);
+      now = now.add(const Duration(minutes: 5));
+      guide.confirmTurn(_turn(6));
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync']);
     });
 
     test('解鎖不靠伺服器的回應：同步失敗，下一段照樣能自選', () async {
@@ -510,6 +533,7 @@ void main() {
     });
 
     test('同一段第 5 回合：沒用過 Hint 才提醒', () async {
+      server.seed(_a, chatted: true, temperatureSeen: true);
       final guide = open();
       await pumpEventQueue();
       guide.confirmTurn(_turn(5));
