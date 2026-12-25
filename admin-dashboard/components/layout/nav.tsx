@@ -24,13 +24,13 @@ async function logout(router: ReturnType<typeof useRouter>) {
     // 下面一起處理。
   }
   if (!done) {
-    window.alert("登出沒有完成（可能是網路問題），這台裝置還是登入狀態。請再按一次登出。");
+    window.alert("登出未完成（可能是網路問題），這台裝置仍是登入狀態，請再試一次。");
     return;
   }
   if (!revoked) {
     window.alert(
-      "這台裝置已經登出。但沒辦法確認伺服器端的登入已作廢（可能是網路問題），" +
-        "如果是因為手機遺失或借人才登出，請到 Supabase 後台把這個帳號的登入全部登出。"
+      "這台裝置已登出，但無法確認伺服器端的登入已作廢（可能是網路問題）。" +
+        "若是因為裝置遺失或外借而登出，請到 Supabase 後台將此帳號的所有登入強制登出。"
     );
   }
   router.push("/login");

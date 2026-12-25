@@ -107,12 +107,12 @@ export default function TodayPage() {
             </ul>
           </Notice>
         ) : (
-          <Notice tone="ok">沒有需要處理的事</Notice>
+          <Notice tone="ok">目前沒有待處理事項</Notice>
         )
       ) : null}
 
       {soFar ? (
-        <Section title="今天到現在">
+        <Section title="今日截至目前">
           <Row label="新註冊" value={people(soFar.newUsers)} />
           <Row label="購買與續訂" value={times(soFar.purchases)} />
         </Section>
@@ -120,8 +120,8 @@ export default function TodayPage() {
 
       {latest ? (
         <>
-          <Section title={`${dayTitle(latest.day)}一整天`}>
-            <Row label="有使用" value={people(latest.users.active)} />
+          <Section title={`${dayTitle(latest.day)}全日`}>
+            <Row label="使用人數" value={people(latest.users.active)} />
             <Row label="新註冊" value={people(latest.users.fresh)} />
             <Row
               label="收入"
@@ -150,50 +150,50 @@ export default function TodayPage() {
             ) : null}
           </Section>
 
-          <Section title="目前">
+          <Section title="目前概況">
             <Row label="用戶" value={people(latest.users.total)} />
             <Row
-              label="付費中"
+              label="付費用戶"
               value={people(latest.paid.total)}
               hint={
                 (latest.paid.cancelledNotExpired ?? 0) > 0
-                  ? `其中 ${latest.paid.cancelledNotExpired} 人已取消、還沒到期`
+                  ? `其中 ${latest.paid.cancelledNotExpired} 人已取消續訂，到期前仍有效`
                   : undefined
               }
             />
             <Row
-              label="這個月收入"
+              label="本月收入"
               value={showUsd(latest.revenue.monthToDateUsd)}
             />
           </Section>
 
           <Section
-            title="這一天的估計花費"
-            note="用我們自己的紀錄估的，實際以供應商帳單為準。鍵盤功能和練習室的 DeepSeek 聊天還沒算進去。"
+            title="當日估計花費"
+            note="依系統紀錄估算，實際金額以供應商帳單為準。尚未計入問教練、鍵盤功能與練習室的 DeepSeek 聊天。"
           >
             <Row
               label="Anthropic"
-              hint="Eric 付"
+              hint="由 Eric 負擔"
               value={showUsd(anthropicEstimateUsd(latest))}
             />
             <Row
               label="DeepSeek（生活圈）"
-              hint="Bruce 付"
+              hint="由 Bruce 負擔"
               value={showUsd(latest.cost.circleUsd)}
             />
           </Section>
 
-          <Section title="最近幾天">
+          <Section title="近期紀錄">
             {days.slice(0, 7).map((day) => (
               <Row
                 key={day.day}
                 label={dayTitle(day.day)}
                 hint={
                   day.warnings.length > 0
-                    ? `${day.warnings.length} 件要看`
+                    ? `${day.warnings.length} 項待確認`
                     : undefined
                 }
-                value={`${showCount(day.users.active)} 人用｜${showUsd(
+                value={`${showCount(day.users.active)} 人使用｜${showUsd(
                   day.revenue.grossUsd
                 )}`}
               />

@@ -94,9 +94,9 @@ export default function UsersPage() {
               value={String(data.counts.newLast7Days)}
             />
             <Row
-              label="付費中"
+              label="付費用戶"
               value={String(data.counts.paying)}
-              hint="正式購買、還沒到期"
+              hint="正式購買且尚未到期"
             />
           </Section>
 
@@ -125,17 +125,17 @@ export default function UsersPage() {
             inputMode="email"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="用 email 找人"
-            aria-label="用 email 找人"
+            placeholder="以 email 搜尋"
+            aria-label="以 email 搜尋"
             className="mb-3 min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base"
           />
 
           <Section
-            note={truncated ? "帳號太多，只列出最新的 1,000 個。" : undefined}
+            note={truncated ? "帳號數量較多，僅列出最新的 1,000 個。" : undefined}
           >
             {shown.length === 0 ? (
               <p className="py-2 text-[15px] text-neutral-500">
-                {filter === "paying" ? "目前沒有人付費。" : "沒有符合的帳號。"}
+                {filter === "paying" ? "目前沒有付費用戶。" : "沒有符合的帳號。"}
               </p>
             ) : (
               <ul>
@@ -184,12 +184,12 @@ export default function UsersPage() {
                                 ? `${planLabel(user.paidTier)}${user.cancelled ? "（已取消）" : ""}`
                                 : user.planOnRecord === "free"
                                   ? "免費"
-                                  : `${planLabel(user.planOnRecord)}（不是正式購買或已到期）`
+                                  : `${planLabel(user.planOnRecord)}（非正式購買或已到期）`
                             }
                           />
                           <Row label="到期日" value={taipeiDate(user.expiresAt)} />
                           <Row
-                            label="這個月用了"
+                            label="本月用量"
                             value={`${user.monthlyUsed} 則`}
                           />
                         </div>
