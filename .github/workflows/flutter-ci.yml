@@ -98,6 +98,7 @@ jobs:
           supabase/functions/analyze-chat/opener_two_stage_migration_postgres_test.ts
           supabase/functions/analyze-chat/opener_flow_handler_test.ts
           supabase/functions/ops-digest/ops_daily_snapshots_migration_postgres_test.ts
+          supabase/functions/ops-digest/ops_daily_snapshots_admin_read_postgres_test.ts
 
   ios-keyboard-compile:
     name: iOS keyboard compile

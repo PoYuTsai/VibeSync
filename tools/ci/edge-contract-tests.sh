@@ -118,6 +118,7 @@ pglite_tests=(
   supabase/functions/analyze-chat/stream_runs_decision_kind_migration_postgres_test.ts
   supabase/functions/analyze-chat/opener_flow_handler_test.ts
   supabase/functions/ops-digest/ops_daily_snapshots_migration_postgres_test.ts
+  supabase/functions/ops-digest/ops_daily_snapshots_admin_read_postgres_test.ts
 )
 ignore_list="$(IFS=,; echo "${pglite_tests[*]}")"
 
