@@ -2922,9 +2922,10 @@ void main() {
           ],
         );
 
+    /// [renewal] 回的是權杖該換新時「等換新結果」的方法；回 null＝還不用換。
     List<Override> guideOf(
       FakePracticeGuideServer server, {
-      bool Function()? expired,
+      Future<void> Function()? Function()? renewal,
     }) {
       gate.user = 'user-a';
       gate.set(PracticeDataStatus.ready, owner: 'user-a');
@@ -2934,7 +2935,7 @@ void main() {
           () => PracticeSessionCredentials(
             userId: 'user-a',
             accessToken: 't',
-            isExpired: expired?.call() ?? false,
+            renewal: renewal?.call(),
           ),
         ),
       ];
@@ -2960,47 +2961,65 @@ void main() {
       expect(server.requests, ['sync']);
     });
 
-    test('首局引導：登入權杖過期、還在換新時進練習室，不問；換好了補問一次', () async {
+    test('首局引導：登入權杖還在換新時進練習室，等換好才問，只問一次', () async {
       final server = FakePracticeGuideServer();
-      var expired = false;
+      Completer<void>? renewing;
       final container = makeContainer(
-        extra: guideOf(server, expired: () => expired),
+        extra: guideOf(
+          server,
+          renewal: () => renewing == null ? null : () => renewing!.future,
+        ),
       );
       container.listen(practiceGuideProvider, (_, __) {});
       await settle();
       expect(server.requests, ['sync']);
 
-      expired = true;
+      final result = renewing = Completer<void>();
       container.listen(practiceChatControllerProvider, (_, __) {});
       await settle();
       expect(server.requests, ['sync']);
       expect(container.read(practiceGuideProvider).progress, isNotNull,
           reason: '手上的答案照用');
 
-      expired = false;
+      renewing = null;
+      result.complete();
       final guide = container.read(practiceGuideProvider.notifier);
-      guide.askIfUnanswered();
+      guide.askIfUnanswered(); // `App` 收到「換好了」的登入事件
       await settle();
       expect(server.requests, ['sync', 'sync']);
       guide.askIfUnanswered();
       await settle();
-      expect(server.requests, ['sync', 'sync'], reason: '補過就不多問');
+      expect(server.requests, ['sync', 'sync'], reason: '送出去了就不多問');
     });
 
-    test('首局引導：權杖過期時第一次進練習室（進度這時才建立），也不問', () async {
+    test('首局引導：權杖換不到時第一次進練習室（進度這時才建立），不問；換好了補問一次', () async {
       final server = FakePracticeGuideServer();
-      var expired = true;
+      Future<void> Function()? renewal =
+          () => Future.error(StateError('refresh failed'));
       final container = makeContainer(
-        extra: guideOf(server, expired: () => expired),
+        extra: guideOf(server, renewal: () => renewal),
       );
       container.listen(practiceChatControllerProvider, (_, __) {});
       await settle();
       expect(server.requests, isEmpty);
 
-      expired = false;
+      renewal = null;
       container.read(practiceGuideProvider.notifier).askIfUnanswered();
       await settle();
       expect(server.requests, ['sync']);
+    });
+
+    test('首局引導：手機時間不準、權杖一直算該換新，進練習室照樣問得到', () async {
+      final server = FakePracticeGuideServer();
+      var renewals = 0;
+      final container = makeContainer(
+        extra: guideOf(server, renewal: () => () async => renewals++),
+      );
+      container.listen(practiceChatControllerProvider, (_, __) {});
+      await settle();
+      expect(server.requests, ['sync']);
+      expect(renewals, 1);
+      expect(container.read(practiceGuideProvider).progress, isNotNull);
     });
 
     test(

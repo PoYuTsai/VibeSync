@@ -65,14 +65,12 @@ class _AppState extends ConsumerState<App> with WidgetsBindingObserver {
   /// 首局引導的帳號進度一打開 App 就先問：進練習室才問，連線慢的新帳號會在答案回來前就開了第一局。
   /// 一直聽著，換帳號也會馬上重問。
   ///
-  /// 登入權杖過期還在換新、或還沒確認年齡的，問了也會被伺服器拒絕，先不問。換好權杖、確認完年齡（也會換權杖）
-  /// 都會再走到這裡；換不到就登出，不會問。
+  /// 還沒確認年齡的，問了也會被伺服器拒絕，先不問；確認完（會換權杖）會再走到這裡。登入權杖該換新的，請求自己會
+  /// 等換好才送，換不到就不送（`TokenRenewedPracticeGuideRepository`）；之後換好了也會再走到這裡，補問一次。
   void _askGuideProgress() {
     if (!mounted) return;
     final session = SupabaseService.client.auth.currentSession;
-    if (session == null ||
-        session.isExpired ||
-        !AgeGateService.isAdultConfirmed(session.user)) {
+    if (session == null || !AgeGateService.isAdultConfirmed(session.user)) {
       return;
     }
     if (!_listeningGuide) {

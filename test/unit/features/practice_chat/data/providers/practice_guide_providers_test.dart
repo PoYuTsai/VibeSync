@@ -954,6 +954,280 @@ void main() {
       expect(store.load('user-b'), isNotNull);
     });
   });
+
+  // 要不要送看的是「換新的結果」，不是手機時鐘算出來的「過期」（#277 合併後補的修正）。
+  group('登入權杖該換新', () {
+    late FakePracticeDataGate gate;
+    late String user;
+
+    /// 權杖該換新時，等換新結果的方法；null＝還不用換。
+    Future<void> Function()? renewal;
+    late int renewals;
+
+    setUp(() {
+      gate = FakePracticeDataGate(owner: _a);
+      addTearDown(gate.close);
+      user = _a;
+      renewal = null;
+      renewals = 0;
+    });
+
+    /// 打開 App：掛上資料關卡的 `practiceGuideProvider`，建立的當下就問一次。
+    ProviderContainer openApp() {
+      final container = ProviderContainer(overrides: [
+        practiceDataGateProvider.overrideWithValue(gate),
+        practiceSessionCredentialsProvider.overrideWithValue(() {
+          final renew = renewal;
+          return PracticeSessionCredentials(
+            userId: user,
+            accessToken: 't',
+            renewal: renew == null
+                ? null
+                : () {
+                    renewals++;
+                    return renew();
+                  },
+          );
+        }),
+        ...server.overrides(store: store),
+      ]);
+      addTearDown(container.dispose);
+      container.listen(practiceGuideProvider, (_, __) {});
+      return container;
+    }
+
+    /// 開始換新、還沒有結果。[finish] 讓它換好：之後的權杖不用再換。
+    ({void Function() finish, void Function(Object error) fail}) renewing() {
+      final result = Completer<void>();
+      renewal = () => result.future;
+      return (
+        finish: () {
+          renewal = null;
+          result.complete();
+        },
+        fail: result.completeError,
+      );
+    }
+
+    test('不用換：建立的當下就送，沒有多等一拍', () {
+      openApp();
+      expect(server.requests, ['sync']);
+      expect(renewals, 0);
+    });
+
+    test('還在換：先不送；換好了才送，只送一次', () async {
+      final token = renewing();
+      final container = openApp();
+      await pumpEventQueue();
+      expect(server.requests, isEmpty);
+      expect(renewals, 1);
+
+      // `App` 收到「換好了」的登入事件時，這一次還在路上：共用它，不多送。
+      token.finish();
+      container.read(practiceGuideProvider.notifier).askIfUnanswered();
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+      expect(container.read(practiceGuideProvider).progress, isNotNull);
+    });
+
+    test('換不到：不送；之後換好了，登入事件補問一次', () async {
+      final token = renewing();
+      final container = openApp();
+      token.fail(StateError('refresh failed'));
+      await pumpEventQueue();
+      expect(server.requests, isEmpty);
+
+      final guide = container.read(practiceGuideProvider.notifier);
+      renewal = () => Future.error(StateError('still failing'));
+      guide.askIfUnanswered();
+      await pumpEventQueue();
+      expect(server.requests, isEmpty, reason: '還是換不到');
+
+      renewal = null;
+      guide.askIfUnanswered();
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+      guide.askIfUnanswered();
+      await pumpEventQueue();
+      expect(server.requests, ['sync'], reason: '問到了就不多問');
+    });
+
+    test('問到過之後才換不到：手上的答案照用，換好了補問一次', () async {
+      final container = openApp();
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+
+      final guide = container.read(practiceGuideProvider.notifier);
+      renewal = () => Future.error(StateError('refresh failed'));
+      guide.refresh();
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+      expect(container.read(practiceGuideProvider).progress, isNotNull);
+
+      renewal = null;
+      guide.askIfUnanswered();
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'sync']);
+    });
+
+    testWidgets('等了 10 秒還沒有結果：這一次當沒送出去，之後才換好也不會晚送；登入事件補問才送', (tester) async {
+      final token = renewing();
+      final container = openApp();
+      await tester.pump(
+        kPracticeGuideTokenRenewalWait - const Duration(milliseconds: 1),
+      );
+      final guide = container.read(practiceGuideProvider.notifier);
+      expect(guide.asking, isNotNull);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(guide.asking, isNull);
+      expect(server.requests, isEmpty);
+
+      token.finish();
+      await tester.pump();
+      expect(server.requests, isEmpty);
+
+      guide.askIfUnanswered();
+      await tester.pump();
+      expect(server.requests, ['sync']);
+    });
+
+    test('手機時間不準、權杖一直算該換新：每次先換過再送，照樣問得到、補送得出去', () async {
+      renewal = () async {};
+      final container = openApp();
+      await pumpEventQueue();
+      expect(server.requests, ['sync']);
+      expect(renewals, 1);
+      expect(
+        container.read(practiceGuideProvider).account,
+        isA<PracticeGuideAccountReady>(),
+      );
+
+      final guide = container.read(practiceGuideProvider.notifier);
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      await pumpEventQueue();
+      expect(server.requests, ['sync', 'advance start']);
+      expect(renewals, 2);
+      expect(server.row(_a)!.setupStep, PracticeGuideSetupStep.start);
+    });
+
+    test('這台問到過、還沒解鎖，換新的時候點卡：等這次的答案，不馬上當成沒有引導；問到了照第一局開', () async {
+      server.rememberedOn(store, _a);
+      final token = renewing();
+      final container = openApp();
+      final guide = container.read(practiceGuideProvider.notifier);
+      await pumpEventQueue();
+      expect(guide.account, isA<PracticeGuideAccountUnknown>());
+
+      final opening = guide.prepareNewConversation();
+      await pumpEventQueue();
+      expect(server.requests, isEmpty);
+      token.finish();
+      final account = await opening;
+      expect(server.requests, ['sync']);
+      expect(
+        account,
+        isA<PracticeGuideAccountReady>().having(
+          (ready) => ready.progress.hasSuccessfulChat,
+          'hasSuccessfulChat',
+          isFalse,
+        ),
+      );
+    });
+
+    test('等換新的時候換了帳號：換好也不送', () async {
+      final token = renewing();
+      final container = openApp();
+      await pumpEventQueue();
+
+      user = 'user-b';
+      gate.set(PracticeDataStatus.ready, owner: 'user-b');
+      await pumpEventQueue();
+      renewals = 0;
+      token.finish();
+      await pumpEventQueue();
+      // A 的那一次沒送；B 的是新建的那一份自己問的。
+      expect(server.requests, ['sync']);
+      expect(server.row(_a), isNull);
+      expect(server.row('user-b'), isNotNull);
+      expect(container.read(practiceGuideProvider).progress, isNotNull);
+    });
+
+    test('登入的不是資料主人：不替他換權杖，也不送', () async {
+      final container = openApp();
+      await pumpEventQueue();
+      renewal = () async {};
+
+      user = 'user-b';
+      container.read(practiceGuideProvider.notifier).refresh();
+      await pumpEventQueue();
+      expect(renewals, 0);
+      expect(server.requests, ['sync']);
+    });
+  });
+
+  group('TokenRenewedPracticeGuideRepository', () {
+    Future<void>? renewing;
+    late TokenRenewedPracticeGuideRepository repository;
+    late Map<String, Future<PracticeGuideReply> Function()> calls;
+
+    setUp(() {
+      renewing = null;
+      repository = TokenRenewedPracticeGuideRepository(
+        server.deviceOf(_a),
+        () => renewing,
+      );
+      calls = {
+        'sync': repository.sync,
+        'advance start': () => repository.advance(PracticeGuideSetupStep.start),
+        'preference normal': () => repository.savePreference(
+              expectedRevision: 1,
+              difficulty: PracticeDifficultyPreference.normal,
+            ),
+        'claim avatar': () =>
+            repository.claim(PracticeGuideCue.avatar, requestId: 'r1'),
+        'ack avatar': () =>
+            repository.ack(PracticeGuideCue.avatar, claimToken: 'x'),
+        'release avatar': () =>
+            repository.release(PracticeGuideCue.avatar, claimToken: 'x'),
+      };
+    });
+
+    test('每一種請求：不用換的當下就送；該換新的等換好才送', () async {
+      for (final MapEntry(key: name, value: call) in calls.entries) {
+        server.requests.clear();
+        renewing = null;
+        final direct = call();
+        expect(server.requests, [name], reason: '$name：不用換');
+        await direct;
+
+        server.requests.clear();
+        final result = Completer<void>();
+        renewing = result.future;
+        final waited = call();
+        await pumpEventQueue();
+        expect(server.requests, isEmpty, reason: '$name：還在換');
+        result.complete();
+        await waited;
+        expect(server.requests, [name], reason: '$name：換好了');
+      }
+    });
+
+    test('每一種請求：換不到就不送', () async {
+      for (final MapEntry(key: name, value: call) in calls.entries) {
+        server.requests.clear();
+        renewing = Future.error(StateError('refresh failed'));
+        await expectLater(
+          call(),
+          throwsA(
+            isA<PracticeRequestNotSentException>()
+                .having((e) => e.reason, 'reason', 'token_not_renewed'),
+          ),
+          reason: name,
+        );
+        expect(server.requests, isEmpty, reason: name);
+      }
+    });
+  });
 }
 
 /// 同步的回應拿好之後，可以卡在路上晚一點才到（[late]）。

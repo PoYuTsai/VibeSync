@@ -1,8 +1,10 @@
 // test/widget/app_guide_progress_test.dart
 //
-// 首局引導的帳號進度：App 一打開就先問，不等進練習室；登入、換帳號馬上重問，沒登入不問。
+// 首局引導的帳號進度：App 一打開就先問，不等進練習室；登入、換帳號馬上重問，沒登入不問。權杖該換新的，請求等換好
+// 才送（真的 SDK 怎麼換、送出去的是哪個權杖，見 practice_guide_token_renewal_test.dart）。
 // App 的起手式照 test/widget_test.dart：splash 跑完前就拆掉，不進真的路由。
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
@@ -33,6 +35,15 @@ void main() {
     );
   });
 
+  /// 權杖該換新時，等換新結果的方法；null＝還不用換。[renewals] 是請求等了它幾次。
+  Future<void> Function()? renewal;
+  var renewals = 0;
+
+  setUp(() {
+    renewal = null;
+    renewals = 0;
+  });
+
   Future<FakePracticeGuideServer> open(
     WidgetTester tester,
     FakePracticeDataGate gate,
@@ -50,8 +61,17 @@ void main() {
           practiceDataGateProvider.overrideWithValue(gate),
           practiceSessionCredentialsProvider.overrideWithValue(
             () => switch (gate.currentUserId()) {
-              final user? =>
-                PracticeSessionCredentials(userId: user, accessToken: 't'),
+              final user? => PracticeSessionCredentials(
+                  userId: user,
+                  accessToken: 't',
+                  renewal: switch (renewal) {
+                    final renew? => () {
+                        renewals++;
+                        return renew();
+                      },
+                    null => null,
+                  },
+                ),
               null => null,
             },
           ),
@@ -136,29 +156,71 @@ void main() {
     await close(tester);
   });
 
-  // 這時候問，送出去的會是舊權杖：supabase 2.10.2 只等換完，不會換掉呼叫端帶的。
-  testWidgets('權杖過期還在換新：先不問，換好馬上問', (tester) async {
+  // 這時候就送，送出去的會是舊權杖：supabase 2.10.2 只等換完，不會換掉呼叫端帶的。
+  testWidgets('權杖過期還在換新：一打開就去問，請求等換好才送，只送一次', (tester) async {
+    final renewing = Completer<void>();
+    renewal = () => renewing.future;
     await session('user-a', expired: true);
     final gate = FakePracticeDataGate(owner: 'user-a');
     final server = await open(tester, gate);
     await settle(tester);
+    expect(renewals, 1, reason: '已經去問了，請求在等換新的結果');
     expect(server.requests, isEmpty);
 
+    renewal = null;
+    renewing.complete();
     await session('user-a');
     await settle(tester);
     expect(server.requests, ['sync']);
+    expect(server.row('user-a'), isNotNull);
+    await close(tester);
+  });
+
+  testWidgets('手機時間不準、權杖在手機上一直算過期：照樣一打開就問得到', (tester) async {
+    renewal = () async {};
+    await session('user-a', expired: true);
+    final gate = FakePracticeDataGate(owner: 'user-a');
+    final server = await open(tester, gate);
+    await settle(tester);
+    expect(server.requests, ['sync']);
+    expect(renewals, 1);
+    expect(server.row('user-a'), isNotNull);
     await close(tester);
   });
 
   testWidgets('權杖換不到、被登出：一次都不問', (tester) async {
+    final renewing = Completer<void>();
+    renewal = () => renewing.future;
     await session('user-a', expired: true);
     final gate = FakePracticeDataGate(owner: 'user-a');
     final server = await open(tester, gate);
+    await settle(tester);
+    expect(renewals, 1);
 
     await signOut(tester);
     gate.set(PracticeDataStatus.signedOut);
+    renewing.completeError(StateError('refresh rejected'));
     await settle(tester);
     expect(server.requests, isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('權杖換不到、人還登入著（連不上）：不問；之後換好了補問一次', (tester) async {
+    renewal = () => Future.error(StateError('offline'));
+    await session('user-a', expired: true);
+    final gate = FakePracticeDataGate(owner: 'user-a');
+    final server = await open(tester, gate);
+    await settle(tester);
+    expect(server.requests, isEmpty);
+
+    renewal = null;
+    await session('user-a');
+    await settle(tester);
+    expect(server.requests, ['sync']);
+
+    await session('user-a');
+    await settle(tester);
+    expect(server.requests, ['sync'], reason: '問到了就不多問');
     await close(tester);
   });
 
