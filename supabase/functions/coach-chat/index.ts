@@ -43,7 +43,7 @@ import {
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
-import { recordAiUsageInBackground } from "../_shared/ai_usage_log.ts";
+import { queueAiUsage, withAiUsageFlush } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -699,7 +699,7 @@ export async function handleRequest(
           const startedAt = performance.now();
           const response = await callClaudeAPI(args);
           try {
-            recordAiUsageInBackground(supabase, {
+            queueAiUsage(supabase, {
               userId: user.id,
               requestType: "coach_chat_critic",
               model: args.model,
@@ -711,9 +711,9 @@ export async function handleRequest(
           }
           return response;
         },
-        // 成本記帳：寫卡那一次的 token 與估算金額，不記內容；在背景做。
+        // 成本記帳：寫卡那一次的 token 與估算金額，不記內容；這裡只排隊，回應定案後才寫。
         recordUsage: ({ model, response, latencyMs }) =>
-          recordAiUsageInBackground(supabase, {
+          queueAiUsage(supabase, {
             userId: user.id,
             requestType: "coach_chat",
             model,
@@ -965,5 +965,11 @@ export async function handleRequest(
 }
 
 if (import.meta.main) {
-  serve(withOperationalErrorMonitoring("coach-chat", handleRequest));
+  serve(
+    withOperationalErrorMonitoring(
+      "coach-chat",
+      // 用量在請求裡只排隊，回應定案後才寫（不占生成與扣點的時間）。
+      withAiUsageFlush(handleRequest),
+    ),
+  );
 }
