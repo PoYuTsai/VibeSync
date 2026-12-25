@@ -66,8 +66,8 @@ export default function IncomePage() {
 
       {current ? (
         <>
-          <Section note="這是用戶付的金額，Apple 還沒抽成（15% 或 30%）。實際對分以 Apple 每月撥款為準。">
-            <Row label="這個月收入" value={showUsd(current.usd)} strong />
+          <Section note="以上為用戶支付金額，尚未扣除 Apple 抽成（15% 或 30%）。實際分潤以 Apple 每月撥款為準。">
+            <Row label="本月收入" value={showUsd(current.usd)} strong />
             <Row
               label="新購買"
               value={`${current.purchases} 筆`}
@@ -75,18 +75,18 @@ export default function IncomePage() {
             <Row label="續訂" value={`${current.renewals} 筆`} />
           </Section>
 
-          <Section title="一人一半">
+          <Section title="分潤（各 50%）">
             <Row label="Eric" value={showUsd(halfUsd(current.usd))} />
             <Row label="Bruce" value={showUsd(halfUsd(current.usd))} />
           </Section>
 
           <Section
-            title="之前的月份"
-            note={data?.truncated ? "交易太多，較早的月份沒有列出。" : undefined}
+            title="歷史月份"
+            note={data?.truncated ? "交易筆數較多，較早的月份未列出。" : undefined}
           >
             {earlier.length === 0 ? (
               <p className="py-2 text-[15px] text-neutral-500">
-                還沒有其他月份的收入。
+                尚無其他月份的收入。
               </p>
             ) : (
               earlier.map((row) => (

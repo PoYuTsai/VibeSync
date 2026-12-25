@@ -79,7 +79,7 @@ export default function ProblemsPage() {
         if (!response.ok) throw new Error(payload.error ?? label);
         return payload;
       } catch {
-        problems.push(`${label}讀不到`);
+        problems.push(`無法讀取${label}`);
         return null;
       }
     };
@@ -117,7 +117,7 @@ export default function ProblemsPage() {
       {errors ? (
         <Section
           title={`AI 請求失敗 ${errors.last7Days ?? 0} 次`}
-          note="只有對話分析等有留紀錄的功能看得到。"
+          note="僅涵蓋有留存紀錄的功能（例如對話分析）。"
         >
           {(errors.errors ?? []).length === 0 ? (
             <p className="py-2 text-[15px] text-neutral-500">沒有失敗紀錄。</p>
@@ -133,7 +133,7 @@ export default function ProblemsPage() {
 
       {logins ? (
         <Section
-          title={`登入或註冊沒成功 ${logins.last7Days ?? 0}${
+          title={`登入或註冊失敗 ${logins.last7Days ?? 0}${
             logins.capped ? "+" : ""
           } 次`}
         >
