@@ -7,6 +7,7 @@ const MIGRATIONS = [
   "20261225120000_ops_daily_snapshots.sql",
   "20261226120000_ops_snapshot_exclude_test_accounts.sql",
   "20261227120000_ops_daily_snapshots_admin_read.sql",
+  "20261228120000_ops_snapshot_users_exclude_test_accounts.sql",
 ];
 
 async function freshDb(): Promise<PGlite> {

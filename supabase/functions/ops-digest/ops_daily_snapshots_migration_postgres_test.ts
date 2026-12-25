@@ -15,6 +15,13 @@ const followUpSql = await Deno.readTextFile(
   new URL(`../../migrations/${FOLLOW_UP}`, import.meta.url),
 );
 
+// 第三支也只重建彙總函式（用戶數不含內部測試帳號）。
+const USERS_FOLLOW_UP =
+  "20261228120000_ops_snapshot_users_exclude_test_accounts.sql";
+const usersFollowUpSql = await Deno.readTextFile(
+  new URL(`../../migrations/${USERS_FOLLOW_UP}`, import.meta.url),
+);
+
 const DAY = "2026-12-24";
 // 台北 12/24 的範圍是 UTC 12/23 16:00 到 12/24 16:00。
 const IN_DAY = "2026-12-24T03:00:00Z";
@@ -76,6 +83,7 @@ async function freshDb(options: { withCron?: boolean } = {}): Promise<PGlite> {
   }
   await db.exec(migrationSql);
   await db.exec(followUpSql);
+  await db.exec(usersFollowUpSql);
   return db;
 }
 
@@ -141,7 +149,7 @@ async function seedRevenue(
 Deno.test("空資料庫：每個區塊都算得出來而且是 0，只有排程是未取得", async () => {
   const db = await freshDb();
   const s = await build(db);
-  assertEquals(s.version, 2);
+  assertEquals(s.version, 3);
   assertEquals(s.day, DAY);
   assertEquals(s.unavailable, ["cron"]);
   assertEquals(s.cron, null);
@@ -194,6 +202,39 @@ Deno.test("活躍人數：三個來源取聯集，同一個人只算一次", asy
   const s = await build(db);
   // U1（兩個來源）、U3、U4；U2 是前一天的。
   assertEquals(s.users.active, 3);
+});
+
+Deno.test("U1 用戶數：總數、新註冊、有使用都不算內部測試帳號", async () => {
+  const db = await freshDb();
+  // 1、2 是外部用戶（1 當天註冊）；3、4 是內部帳號（3 當天註冊）。
+  await db.query(
+    `INSERT INTO public.users (id, created_at)
+     VALUES ($1, $5), ($2, $6), ($3, $5), ($4, $6)`,
+    [U(1), U(2), U(3), U(4), IN_DAY, BEFORE_DAY],
+  );
+  await db.query(
+    "INSERT INTO public.test_users (user_id) VALUES ($1), ($2), ($2)",
+    [U(3), U(4)],
+  );
+  // 當天有動作：外部 2（分析）、內部 3（練習）、內部 4（漏斗事件）。
+  await db.query(
+    `INSERT INTO public.ai_logs (user_id, status, cost_usd, created_at)
+     VALUES ($1, 'success', 0.1, $2)`,
+    [U(2), IN_DAY],
+  );
+  await db.query(
+    `INSERT INTO public.practice_chat_sessions (user_id, updated_at)
+     VALUES ($1, $2)`,
+    [U(3), IN_DAY],
+  );
+  await db.query(
+    `INSERT INTO public.funnel_events (user_id, created_at) VALUES ($1, $2)`,
+    [U(4), IN_DAY],
+  );
+  const s = await build(db);
+  assertEquals(s.users, { total: 2, new: 1, active: 1, test_accounts: 2 });
+  // 花掉的錢照算，不分內部外部。
+  assertEquals(s.ai.calls, 1);
 });
 
 Deno.test("S2 付費人數：只算正式環境、沒過期、不是測試帳號的付費方案", async () => {
@@ -266,7 +307,7 @@ Deno.test("S2 付費人數：只算正式環境、沒過期、不是測試帳號
     paid_tier_test_account: 3, // 7、10、11
   });
   assertEquals(s.users.test_accounts, 3);
-  assertEquals(s.version, 2);
+  assertEquals(s.version, 3);
 });
 
 Deno.test("S3、S4 收入：只算正式環境的購買與續訂；退款同時算在取消裡", async () => {

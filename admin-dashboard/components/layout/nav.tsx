@@ -2,143 +2,115 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { OFFICIAL_SITE_LABEL, OFFICIAL_SITE_URL } from "@/lib/external-links";
+import { CalendarCheck, LogOut, Users, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
-import {
-  Activity,
-  AlertCircle,
-  BookOpen,
-  CalendarCheck,
-  ExternalLink,
-  Globe2,
-  HandCoins,
-  LayoutDashboard,
-  LogOut,
-  TrendingUp,
-  Users,
-} from "lucide-react";
 
+// 只有三個入口。手機固定在底部（存到主畫面後像 App 的分頁列），電腦在左邊。
 const navItems = [
-  { href: "/today", label: "今日", icon: CalendarCheck },
-  { href: "/", label: "總覽", icon: LayoutDashboard },
-  { href: "/users", label: "用戶", icon: Users },
-  { href: "/revenue", label: "營收", icon: TrendingUp, aliases: ["/subscriptions"] },
-  { href: "/activity", label: "用戶活動", icon: Activity },
-  { href: "/finance", label: "財務月結", icon: HandCoins, aliases: ["/costs"] },
-  { href: "/articles", label: "文章專區", icon: BookOpen },
-  {
-    href: "/system",
-    label: "系統狀態",
-    icon: AlertCircle,
-    aliases: ["/ai-health", "/errors", "/auth-diagnostics"],
-  },
+  { href: "/today", label: "今日", icon: CalendarCheck, also: ["/problems"] },
+  { href: "/users", label: "用戶", icon: Users, also: [] as string[] },
+  { href: "/income", label: "收入", icon: Wallet, also: [] as string[] },
 ];
+
+async function logout(router: ReturnType<typeof useRouter>) {
+  await fetch("/api/auth/logout", { method: "POST" });
+  router.push("/login");
+  router.refresh();
+}
 
 export function Nav() {
   const pathname = usePathname();
   const router = useRouter();
 
-  const handleLogout = async () => {
-    await fetch("/api/auth/logout", {
-      method: "POST",
-    });
-    router.push("/login");
-    router.refresh();
-  };
+  const handleLogout = () => logout(router);
+
+  const isActive = (item: (typeof navItems)[number]) =>
+    pathname === item.href || item.also.includes(pathname);
 
   return (
     <>
-    {/* 手機：側欄收起來，改成最上面一排可以左右滑的連結。 */}
-    <nav className="sticky top-0 z-20 flex items-center gap-1 overflow-x-auto border-b border-white/10 bg-[#09090e] bg-[linear-gradient(150deg,#09090e_0%,#171236_52%,#2a0b36_100%)] px-2 py-2 text-white md:hidden">
-      {navItems.map((item) => {
-        const Icon = item.icon;
-        const isActive =
-          pathname === item.href || item.aliases?.includes(pathname);
-        return (
-          <Link
-            key={item.href}
-            href={item.href}
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-sm transition-colors",
-              isActive
-                ? "border border-white/15 bg-white/15 text-white"
-                : "text-indigo-100/75 hover:bg-white/10 hover:text-white"
-            )}
-          >
-            <Icon className="h-4 w-4" />
-            <span>{item.label}</span>
-          </Link>
-        );
-      })}
-      <button
-        onClick={handleLogout}
-        className="ml-auto flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-sm text-indigo-100/75 hover:bg-white/10 hover:text-white"
+      {/* 手機：底部分頁列，留出 iPhone 底部手勢區。 */}
+      <nav
+        aria-label="主要頁面"
+        className="fixed inset-x-0 bottom-0 z-20 border-t border-neutral-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
-        <LogOut className="h-4 w-4" />
-        <span>登出</span>
-      </button>
-    </nav>
-    <nav className="hidden min-h-screen w-64 flex-col md:flex border-r border-white/10 bg-[#09090e] bg-[linear-gradient(150deg,#09090e_0%,#171236_52%,#2a0b36_100%)] p-4 text-white shadow-2xl shadow-indigo-950/30">
-      <div className="mb-5">
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-200/70">
-          VibeSync
-        </p>
-        <h1 className="mt-1 bg-gradient-to-r from-indigo-200 via-fuchsia-200 to-indigo-100 bg-clip-text text-xl font-black text-transparent">
-          Admin
-        </h1>
-      </div>
+        <ul className="mx-auto flex max-w-xl">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = isActive(item);
+            return (
+              <li key={item.href} className="flex-1">
+                <Link
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs",
+                    active ? "font-semibold text-neutral-900" : "text-neutral-500"
+                  )}
+                >
+                  <Icon className="h-5 w-5" strokeWidth={active ? 2.4 : 1.8} />
+                  {item.label}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
 
-      <a
-        href={OFFICIAL_SITE_URL}
-        target="_blank"
-        rel="noreferrer"
-        className="mb-6 rounded-lg border border-white/15 bg-white/10 p-3 text-sm text-white shadow-lg shadow-fuchsia-950/20 backdrop-blur transition-colors hover:bg-white/15"
+      {/* 電腦：左側一欄。 */}
+      <nav
+        aria-label="主要頁面"
+        className="hidden min-h-screen w-48 shrink-0 flex-col border-r border-neutral-200 bg-white p-4 md:flex"
       >
-        <div className="flex items-center gap-2 font-semibold">
-          <Globe2 className="h-4 w-4 text-fuchsia-200" />
-          <span>{OFFICIAL_SITE_LABEL}</span>
-          <ExternalLink className="ml-auto h-3.5 w-3.5 text-indigo-100/80" />
+        <div className="mb-6 px-2 text-sm font-semibold text-neutral-900">
+          VibeSync 後台
         </div>
-        <div className="mt-1 truncate text-xs text-indigo-100/75">
-          {OFFICIAL_SITE_URL.replace("https://", "")}
-        </div>
-      </a>
-
-      <ul className="flex-1 space-y-1.5">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive =
-            pathname === item.href || item.aliases?.includes(pathname);
-
-          return (
-            <li key={item.href}>
-              <Link
-                href={item.href}
-                className={cn(
-                  "flex items-center gap-3 rounded-md px-3 py-2 transition-colors",
-                  isActive
-                    ? "border border-white/15 bg-white/15 text-white shadow-sm"
-                    : "text-indigo-100/75 hover:bg-white/10 hover:text-white"
-                )}
-              >
-                <Icon className="h-5 w-5" />
-                <span>{item.label}</span>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-
-      <div className="border-t border-white/10 pt-4">
+        <ul className="flex-1 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = isActive(item);
+            return (
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "flex items-center gap-3 rounded-md px-2 py-2 text-sm",
+                    active
+                      ? "bg-neutral-100 font-semibold text-neutral-900"
+                      : "text-neutral-600 hover:bg-neutral-50"
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                  {item.label}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
         <button
+          type="button"
           onClick={handleLogout}
-          className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-indigo-100/75 transition-colors hover:bg-white/10 hover:text-white"
+          className="flex items-center gap-3 rounded-md px-2 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
         >
-          <LogOut className="h-5 w-5" />
-          <span>登出</span>
+          <LogOut className="h-4 w-4" />
+          登出
         </button>
-      </div>
-    </nav>
+      </nav>
     </>
+  );
+}
+
+/** 手機版每頁右上角的登出（電腦版在左側欄）。 */
+export function MobileLogout() {
+  const router = useRouter();
+  return (
+    <button
+      type="button"
+      onClick={() => logout(router)}
+      className="text-sm text-neutral-500 md:hidden"
+    >
+      登出
+    </button>
   );
 }

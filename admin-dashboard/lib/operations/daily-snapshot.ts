@@ -15,7 +15,10 @@ type Num = number | null;
 export interface DailyView {
   day: string;
   delivered: boolean;
-  /** 日帳內容讀得出來，而且是這一天的。false 代表這一列壞了，數字不可信。 */
+  /**
+   * 日帳內容讀得出來：是這一天的，而且至少有一個區塊有內容，或有說明哪些區塊
+   * 未取得。false 代表這一列壞了，數字不可信。
+   */
   readable: boolean;
   /** 當天算不出來的區塊名稱（英文鍵）。 */
   unavailable: string[];
@@ -85,7 +88,12 @@ export function toDailyView(row: DailySnapshotRow): DailyView {
   return {
     day: row.day,
     delivered: typeof row.delivered_at === "string",
-    readable: payloadDay === row.day,
+    // 只有日期、八個區塊全空、也沒說哪些未取得：正常流程寫不出這種內容，當成壞的。
+    readable: payloadDay === row.day &&
+      ([users, subs, revenue, webhook, ai, cost, feedback, cron].some((part) =>
+        part !== null
+      ) ||
+        (Array.isArray(rawUnavailable) && rawUnavailable.length > 0)),
     unavailable: Array.isArray(rawUnavailable)
       ? rawUnavailable.filter((v): v is string => typeof v === "string")
       : [],
@@ -176,6 +184,12 @@ export function dailyWarnings(view: DailyView): string[] {
   if (positive(view.ai.failed)) {
     warnings.push(`AI 失敗 ${view.ai.failed} 次`);
   }
+  const anthropic = anthropicEstimateUsd(view);
+  if (anthropic !== null && anthropic > ANTHROPIC_DAILY_WARN_USD) {
+    warnings.push(
+      `Anthropic 估計花費 US$${anthropic.toFixed(2)}，比平常高`,
+    );
+  }
   if (positive(view.cron.failed)) {
     warnings.push(`排程失敗 ${view.cron.failed} 次`);
   }
@@ -191,6 +205,45 @@ export function dailyWarnings(view: DailyView): string[] {
   return warnings;
 }
 
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+/** 每日摘要台北 09:00 跑；過了這個鐘點還沒有昨天的日帳才算過期。 */
+const DIGEST_EXPECTED_BY_TAIPEI_HOUR = 10;
+
+/**
+ * 最新一筆日帳是不是太舊了。排程沒跑的時候，頁面會一直停在舊的那一天、還顯示
+ * 「沒有需要處理的事」，所以要另外講。
+ *
+ * 台北 10 點以後，最新日帳應該是昨天；10 點以前摘要可能還沒跑，前天的也算正常。
+ * 回傳要顯示的警告，沒過期回 null。
+ */
+export function staleSnapshotWarning(
+  latestDay: string | null,
+  nowMs: number,
+): string | null {
+  if (!Number.isFinite(nowMs)) return null;
+  const taipeiNow = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const todayMs = Date.UTC(
+    taipeiNow.getUTCFullYear(),
+    taipeiNow.getUTCMonth(),
+    taipeiNow.getUTCDate(),
+  );
+  const daysBack = taipeiNow.getUTCHours() >= DIGEST_EXPECTED_BY_TAIPEI_HOUR
+    ? 1
+    : 2;
+  const expected = new Date(todayMs - daysBack * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  if (latestDay === null) {
+    return "還沒有任何一天的日帳，每日摘要可能沒有在跑";
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(latestDay)) {
+    return "最新一筆日帳的日期讀不出來";
+  }
+  // 日期是 YYYY-MM-DD，字串比大小就是日期先後。
+  if (latestDay >= expected) return null;
+  return `最新的日帳停在 ${latestDay}，之後的每日摘要沒有產生`;
+}
+
 /** 數字或「未取得」。 */
 export function showCount(value: Num): string {
   return value === null ? "未取得" : value.toLocaleString("en-US");
@@ -204,6 +257,31 @@ export function showUsd(value: Num): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/** Anthropic 一天估計花費超過這個數字（美元）就提醒。目前常態約 0.2～0.3。 */
+export const ANTHROPIC_DAILY_WARN_USD = 1;
+
+/**
+ * Anthropic（Eric 付）當天的估計花費：有逐筆記帳的功能（分析、問教練）加上練習室
+ * 那本每日帳。少任何一邊就是 null。鍵盤功能還沒記帳，不在裡面。
+ */
+export function anthropicEstimateUsd(view: DailyView): Num {
+  const logged = view.ai.costUsd;
+  const practice = view.cost.practiceUsd;
+  if (logged === null || practice === null) return null;
+  return logged + practice;
+}
+
+/** 今天台北 0 點是什麼時候（ISO）。 */
+export function taipeiDayStartIso(nowMs: number): string {
+  const shifted = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const midnightUtcMs = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate(),
+  ) - TAIPEI_OFFSET_MS;
+  return new Date(midnightUtcMs).toISOString();
 }
 
 /** 兩本既有花費帳的合計；少任何一本就是 null（不把缺的那本當 0）。 */

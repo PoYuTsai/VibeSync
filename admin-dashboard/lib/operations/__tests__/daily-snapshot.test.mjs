@@ -4,9 +4,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
+  anthropicEstimateUsd,
   dailyWarnings,
   showCount,
   showUsd,
+  staleSnapshotWarning,
+  taipeiDayStartIso,
   toDailyView,
   totalTrackedCostUsd,
 } from "../daily-snapshot.ts";
@@ -185,18 +188,23 @@ test("壞掉但已送達的日帳：一定有一條警告", () => {
   }
 });
 
-test("今日頁：付款通知整塊未取得時，不寫成從未收到", () => {
-  const source = readFileSync(
-    new URL("../../../app/(dashboard)/today/page.tsx", import.meta.url),
-    "utf8",
+// 主審第 2 輪殘餘風險：日期對、但數字全沒了的日帳，不能顯示成「沒有需要處理的事」。
+test("只剩日期的日帳算壞的；八塊都算不出來但有說明的算讀得出來", () => {
+  const onlyDay = toDailyView(row({ day: "2026-12-24" }));
+  assert.equal(onlyDay.readable, false);
+  assert.equal(dailyWarnings(onlyDay)[0], "這一天的日帳內容讀不出來，下面的數字不可信");
+
+  const emptyList = toDailyView(row({ day: "2026-12-24", unavailable: [] }));
+  assert.equal(emptyList.readable, false);
+
+  const allUnavailable = toDailyView(
+    row({ day: "2026-12-24", unavailable: ["users", "revenue"], users: null, revenue: null }),
   );
-  const body = source.slice(source.indexOf("function daysSince("));
-  assert.ok(body.indexOf('if (received === null) return "未取得";') > 0);
-  assert.ok(
-    body.indexOf('if (received === null) return "未取得";') <
-      body.indexOf('if (!iso) return "從未收到";'),
-  );
-  assert.ok(source.includes("latest.webhook.received,\n"));
+  assert.equal(allUnavailable.readable, true);
+  assert.equal(dailyWarnings(allUnavailable)[0], "有數字未取得：用戶、收入");
+
+  const oneSection = toDailyView(row({ day: "2026-12-24", cron: { runs: 1, failed: 0 } }));
+  assert.equal(oneSection.readable, true);
 });
 
 // 這支 API 只能讀日帳表、只能用登入管理員的身分，而且不能把查詢錯誤的內容回給瀏覽器。
@@ -211,4 +219,78 @@ test("今日頁的 API：只讀日帳、走管理員登入、有筆數上限", (
   assert.ok(/\.limit\(\w+\)/.test(source));
   assert.ok(!/\.(insert|update|upsert|delete|rpc)\(/.test(source));
   assert.ok(!source.includes("error.message"));
+});
+
+// 台北 12/26 09:59 = UTC 12/26 01:59；台北 12/26 10:00 = UTC 12/26 02:00。
+test("日帳過期：10 點前前天的也算正常，10 點後要有昨天的", () => {
+  const before10 = Date.parse("2026-12-26T01:59:00Z");
+  const after10 = Date.parse("2026-12-26T02:00:00Z");
+  assert.equal(staleSnapshotWarning("2026-12-25", before10), null);
+  assert.equal(staleSnapshotWarning("2026-12-24", before10), null);
+  assert.equal(
+    staleSnapshotWarning("2026-12-23", before10),
+    "最新的日帳停在 2026-12-23，之後的每日摘要沒有產生",
+  );
+  assert.equal(staleSnapshotWarning("2026-12-25", after10), null);
+  assert.equal(
+    staleSnapshotWarning("2026-12-24", after10),
+    "最新的日帳停在 2026-12-24，之後的每日摘要沒有產生",
+  );
+});
+
+test("日帳過期：跨月、台北午夜剛過、沒有資料、日期壞掉", () => {
+  // 台北 2027-01-01 00:30 = UTC 2026-12-31 16:30；10 點前，前天是 12/30。
+  const newYear = Date.parse("2026-12-31T16:30:00Z");
+  assert.equal(staleSnapshotWarning("2026-12-30", newYear), null);
+  assert.notEqual(staleSnapshotWarning("2026-12-29", newYear), null);
+  const now = Date.parse("2026-12-26T05:00:00Z");
+  assert.equal(
+    staleSnapshotWarning(null, now),
+    "還沒有任何一天的日帳，每日摘要可能沒有在跑",
+  );
+  assert.equal(staleSnapshotWarning("12/25", now), "最新一筆日帳的日期讀不出來");
+  // 未來的日期（手動補跑）不算過期。
+  assert.equal(staleSnapshotWarning("2026-12-27", now), null);
+  assert.equal(staleSnapshotWarning("2026-12-25", Number.NaN), null);
+});
+
+test("Anthropic 估計花費：逐筆記帳加練習室日帳；超過 1 美元才提醒；少一邊就是未取得", () => {
+  const view = (ai, cost) =>
+    toDailyView(row({ day: "2026-12-24", ai, cost }));
+  const normal = view({ cost_usd: 0.25 }, { practice_usd: 0.3, circle_usd: 9 });
+  assert.equal(anthropicEstimateUsd(normal), 0.55);
+  assert.equal(dailyWarnings(normal).some((w) => w.includes("Anthropic")), false);
+
+  const exactly = view({ cost_usd: 0.5 }, { practice_usd: 0.5, circle_usd: 0 });
+  assert.equal(dailyWarnings(exactly).some((w) => w.includes("Anthropic")), false);
+
+  const high = view({ cost_usd: 0.8 }, { practice_usd: 0.45, circle_usd: 0 });
+  assert.ok(
+    dailyWarnings(high).includes("Anthropic 估計花費 US$1.25，比平常高"),
+  );
+
+  assert.equal(anthropicEstimateUsd(view(null, { practice_usd: 5 })), null);
+  assert.equal(anthropicEstimateUsd(view({ cost_usd: 5 }, null)), null);
+  assert.equal(
+    dailyWarnings(view(null, { practice_usd: 5, circle_usd: 0 })).some((w) =>
+      w.includes("Anthropic")
+    ),
+    false,
+  );
+});
+
+test("今天台北 0 點", () => {
+  // 台北 12/26 08:00 = UTC 12/26 00:00 → 台北 0 點是 UTC 12/25 16:00。
+  assert.equal(
+    taipeiDayStartIso(Date.parse("2026-12-26T00:00:00Z")),
+    "2026-12-25T16:00:00.000Z",
+  );
+  assert.equal(
+    taipeiDayStartIso(Date.parse("2026-12-25T15:59:59Z")),
+    "2026-12-24T16:00:00.000Z",
+  );
+  assert.equal(
+    taipeiDayStartIso(Date.parse("2026-12-25T16:00:00Z")),
+    "2026-12-25T16:00:00.000Z",
+  );
 });
