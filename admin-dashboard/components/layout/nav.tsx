@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 import {
   Activity,
   AlertCircle,
-  BookOpen,
   CalendarCheck,
   ExternalLink,
   Globe2,
@@ -25,7 +24,6 @@ const navItems = [
   { href: "/revenue", label: "營收", icon: TrendingUp, aliases: ["/subscriptions"] },
   { href: "/activity", label: "用戶活動", icon: Activity },
   { href: "/finance", label: "財務月結", icon: HandCoins, aliases: ["/costs"] },
-  { href: "/articles", label: "文章專區", icon: BookOpen },
   {
     href: "/system",
     label: "系統狀態",
