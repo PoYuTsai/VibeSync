@@ -183,6 +183,45 @@ function formatDeepseekBalance(
     : `${DEEPSEEK_LABEL}${shown}`;
 }
 
+/**
+ * 過期會讓 App 或網站直接停擺的東西。日期是手動查來的（Eric 2026-12-26），
+ * 續約之後要回來改這裡。
+ */
+export const EXPIRY_ITEMS: ReadonlyArray<{ label: string; date: string }> = [
+  { label: "Apple 開發者年費", date: "2027-03-01" },
+  { label: "簽章憑證（Distribution）", date: "2027-03-06" },
+  { label: "網域 vibesyncai.app", date: "2027-03-12" },
+];
+
+const EXPIRY_REMIND_DAYS = 30;
+
+/** 摘要是隔天早上發的，所以「今天」是日帳那一天的隔天。30 天內才出現。 */
+export function formatExpiryReminders(
+  snapshotDay: string,
+  items: ReadonlyArray<{ label: string; date: string }> = EXPIRY_ITEMS,
+): string[] {
+  const dayMs = Date.parse(`${snapshotDay}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(snapshotDay) || Number.isNaN(dayMs)) {
+    return [];
+  }
+  const todayMs = dayMs + 86_400_000;
+  const lines: string[] = [];
+  for (const item of items) {
+    const dueMs = Date.parse(`${item.date}T00:00:00Z`);
+    if (Number.isNaN(dueMs)) continue;
+    const left = Math.round((dueMs - todayMs) / 86_400_000);
+    if (left > EXPIRY_REMIND_DAYS) continue;
+    lines.push(
+      left < 0
+        ? `🚨 ${item.label}已在 ${item.date} 過期，請立刻處理`
+        : left === 0
+        ? `🚨 ${item.label}今天到期（${item.date}）`
+        : `⏰ ${item.label} ${item.date} 到期，還有 ${left} 天`,
+    );
+  }
+  return lines;
+}
+
 /** 把日帳變成一則 Discord 訊息。只有數字與固定文字，沒有任何逐筆資料。 */
 export function formatDigest(
   snapshot: Record<string, unknown>,
@@ -323,6 +362,9 @@ export function formatDigest(
       }`,
     );
   }
+
+  const expiry = formatExpiryReminders(day);
+  if (expiry.length > 0) lines.push("", "【到期提醒】", ...expiry);
 
   return lines.join("\n");
 }

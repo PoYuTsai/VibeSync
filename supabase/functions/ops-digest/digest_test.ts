@@ -2,6 +2,7 @@ import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import {
   type DigestStore,
   formatDigest,
+  formatExpiryReminders,
   handleDigestRequest,
   isAuthorizedDigestCall,
   parseDeepseekBalance,
@@ -650,4 +651,36 @@ Deno.test("請求：餘額查詢失敗或拋例外都不影響摘要發送，也
   const plain = makeDeps({});
   await handleDigestRequest(post(), plain.deps);
   assert(!plain.sent[0].includes("【DeepSeek 餘額・發送時查詢】"));
+});
+
+Deno.test("到期提醒：30 天內才出現；當天與過期用警示；日期壞掉不出現", () => {
+  const items = [{ label: "年費", date: "2027-03-01" }];
+  // 日帳 1/29 → 1/30 發，還有 30 天。
+  assertEquals(formatExpiryReminders("2027-01-28", items), []);
+  assertEquals(formatExpiryReminders("2027-01-29", items), [
+    "⏰ 年費 2027-03-01 到期，還有 30 天",
+  ]);
+  assertEquals(formatExpiryReminders("2027-02-27", items), [
+    "⏰ 年費 2027-03-01 到期，還有 1 天",
+  ]);
+  assertEquals(formatExpiryReminders("2027-02-28", items), [
+    "🚨 年費今天到期（2027-03-01）",
+  ]);
+  assertEquals(formatExpiryReminders("2027-03-05", items), [
+    "🚨 年費已在 2027-03-01 過期，請立刻處理",
+  ]);
+  assertEquals(formatExpiryReminders("未知日期", items), []);
+  assertEquals(
+    formatExpiryReminders("2027-02-27", [{ label: "x", date: "壞的" }]),
+    [],
+  );
+});
+
+Deno.test("到期提醒：還很久時摘要不多任何一行；快到時接在最後", () => {
+  assert(!formatDigest(FULL_SNAPSHOT).includes("到期提醒"));
+  const near = formatDigest({ ...FULL_SNAPSHOT, day: "2027-02-20" });
+  assertStringIncludes(
+    near,
+    "\n\n【到期提醒】\n⏰ Apple 開發者年費 2027-03-01 到期，還有 8 天\n⏰ 簽章憑證（Distribution） 2027-03-06 到期，還有 13 天\n⏰ 網域 vibesyncai.app 2027-03-12 到期，還有 19 天",
+  );
 });
