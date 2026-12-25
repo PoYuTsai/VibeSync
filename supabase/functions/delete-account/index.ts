@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { withOperationalErrorMonitoring } from "../_shared/operational_error_monitor.ts";
+import { sendOpsNotification } from "../_shared/ops_notify.ts";
 import { buildCleanupFailureAlert, deliverCleanupAlert } from "./cleanup_alert.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -164,10 +165,13 @@ serve(withOperationalErrorMonitoring("delete-account", async (req) => {
     // 帳號已真的刪掉，才告警「非阻塞清理失敗」；所有失敗合併成一則、只送一次，
     // 投遞有 3 秒上限（App 端整個請求預算 60 秒），任何失敗都只留 console
     if (failedCleanups.length > 0) {
+      const content = buildCleanupFailureAlert({ failures: failedCleanups, userRef: await userRefFor(user.id) });
+      // 先走 webhook 網址；沒設或送不到就改用機器人發到維運告警頻道。正式環境只設了
+      // 機器人，沒有 webhook 網址，只靠前者這則告警永遠送不出去（2026-12-25 盤點）。
       const delivered = await deliverCleanupAlert({
         webhookUrl: DISCORD_ALERT_WEBHOOK_URL,
-        content: buildCleanupFailureAlert({ failures: failedCleanups, userRef: await userRefFor(user.id) }),
-      });
+        content,
+      }) || await sendOpsNotification({ channel: "alarm", content });
       if (!delivered) console.warn("Cleanup failure alert not delivered:", failedCleanups.map((f) => f.table).join(","));
     }
 
