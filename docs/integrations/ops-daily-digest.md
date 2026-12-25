@@ -111,6 +111,12 @@ GitHub：`secrets.OPS_DIGEST_SECRET`（同一個值）、既有的 `secrets.SUPA
 - 內部與親友試用帳號標在 `test_users`（2026-12-25 標了 9 個）。新增內部帳號時要補標，否則它的沙盒購買過期後會出現在 ⚠️ 那一行。
 - 存著的日帳內容如果不是那一天的（被人工改壞），函式不發、回 `snapshot_failed`，排程會告警。重試與 `force` 都不會修好它（日帳只寫一次），要人工查那一列：`select day, payload->>'day' from ops_daily_snapshots where day = 'YYYY-MM-DD'`，確認後由人處理那一列再重跑。
 
+## 手機上看：後台的「今日」頁
+
+後台（Vercel 上的 `admin-dashboard`，推 `main` 會自動部署）的 `/today` 是手機版的每日總覽：最新一天的收入、付費用戶、用戶、系統與花費，下面列最近 31 天。它讀的就是 `ops_daily_snapshots`，所以數字跟 Discord 那一則一模一樣，存下後不會變。手機上側欄會收成最上面一排可以左右滑的連結。
+
+管理員能讀日帳靠 migration `20261227120000`：登入的管理員（`admin_users` 白名單）只能讀，一般用戶讀到 0 列，沒登入的碰不到表。
+
 ## 後台的數字用同一套規則
 
 後台（`admin-dashboard`）的總覽、收入、成本、訂閱四頁跟每日摘要同一套判斷，寫在 `admin-dashboard/lib/operations/real-numbers.ts`：收入只算正式環境的購買與續訂；付費用戶＝方案付費、正式環境、還沒過期。收入頁的「本月」「上月」照日曆算。

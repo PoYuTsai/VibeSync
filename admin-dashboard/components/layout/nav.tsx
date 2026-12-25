@@ -8,6 +8,7 @@ import {
   Activity,
   AlertCircle,
   BookOpen,
+  CalendarCheck,
   ExternalLink,
   Globe2,
   HandCoins,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 
 const navItems = [
+  { href: "/today", label: "今日", icon: CalendarCheck },
   { href: "/", label: "總覽", icon: LayoutDashboard },
   { href: "/users", label: "用戶", icon: Users },
   { href: "/revenue", label: "營收", icon: TrendingUp, aliases: ["/subscriptions"] },
@@ -45,7 +47,38 @@ export function Nav() {
   };
 
   return (
-    <nav className="flex min-h-screen w-64 flex-col border-r border-white/10 bg-[#09090e] bg-[linear-gradient(150deg,#09090e_0%,#171236_52%,#2a0b36_100%)] p-4 text-white shadow-2xl shadow-indigo-950/30">
+    <>
+    {/* 手機：側欄收起來，改成最上面一排可以左右滑的連結。 */}
+    <nav className="sticky top-0 z-20 flex items-center gap-1 overflow-x-auto border-b border-white/10 bg-[#09090e] bg-[linear-gradient(150deg,#09090e_0%,#171236_52%,#2a0b36_100%)] px-2 py-2 text-white md:hidden">
+      {navItems.map((item) => {
+        const Icon = item.icon;
+        const isActive =
+          pathname === item.href || item.aliases?.includes(pathname);
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-sm transition-colors",
+              isActive
+                ? "border border-white/15 bg-white/15 text-white"
+                : "text-indigo-100/75 hover:bg-white/10 hover:text-white"
+            )}
+          >
+            <Icon className="h-4 w-4" />
+            <span>{item.label}</span>
+          </Link>
+        );
+      })}
+      <button
+        onClick={handleLogout}
+        className="ml-auto flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-sm text-indigo-100/75 hover:bg-white/10 hover:text-white"
+      >
+        <LogOut className="h-4 w-4" />
+        <span>登出</span>
+      </button>
+    </nav>
+    <nav className="hidden min-h-screen w-64 flex-col md:flex border-r border-white/10 bg-[#09090e] bg-[linear-gradient(150deg,#09090e_0%,#171236_52%,#2a0b36_100%)] p-4 text-white shadow-2xl shadow-indigo-950/30">
       <div className="mb-5">
         <p className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-200/70">
           VibeSync
@@ -106,5 +139,6 @@ export function Nav() {
         </button>
       </div>
     </nav>
+    </>
   );
 }
