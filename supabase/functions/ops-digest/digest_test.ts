@@ -155,6 +155,45 @@ Deno.test("摘要：區塊在但少一個數字，那一格寫未取得", () => 
   assertStringIncludes(text, "練習室 未取得｜生活圈 未取得");
 });
 
+Deno.test("摘要：內部測試帳號掛付費方案只說明、不當警告", () => {
+  const text = formatDigest({
+    ...FULL_SNAPSHOT,
+    subscriptions: {
+      ...FULL_SNAPSHOT.subscriptions,
+      paid_tier_but_expired: 0,
+      paid_tier_not_production: 0,
+      paid_tier_test_account: 6,
+    },
+  });
+  assert(!text.includes("方案是付費但不算付費用戶"));
+  assertStringIncludes(
+    text,
+    "另有內部測試帳號 6 個掛付費方案（不算付費用戶）",
+  );
+});
+
+// 主審第 2 輪殘餘風險 1：存著的日帳被改成別天或空的，不能當成這一天發出去。
+Deno.test("請求：存著的日帳不是這一天的就不發、不記已送出", async () => {
+  for (
+    const payload of [{}, { ...FULL_SNAPSHOT, day: "2026-12-19" }, {
+      ...FULL_SNAPSHOT,
+      day: 20261224,
+    }]
+  ) {
+    for (const body of [{}, { force: true }]) {
+      const { deps, calls, sent, rows } = makeDeps({
+        stored: { payload, delivered: false },
+      });
+      const response = await handleDigestRequest(post(body), deps);
+      assertEquals(response.status, 500);
+      assertEquals((await response.json()).error, "snapshot_failed");
+      assertEquals(sent, []);
+      assert(!calls.includes("markDelivered:2026-12-24"));
+      assertEquals(rows.get("2026-12-24"), { payload, delivered: false });
+    }
+  }
+});
+
 Deno.test("摘要：沒有異常時不出現警告行；webhook 很久沒來會寫幾天前", () => {
   const text = formatDigest({
     ...FULL_SNAPSHOT,
