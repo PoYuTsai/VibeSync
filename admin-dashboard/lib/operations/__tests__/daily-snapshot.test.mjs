@@ -11,12 +11,12 @@ import {
   totalTrackedCostUsd,
 } from "../daily-snapshot.ts";
 
-// 正式環境 2026-12-24 那一天實際存下來的日帳（只有彙總數字）。
-const REAL_PAYLOAD = {
+// 跟正式環境存下來的日帳同一個形狀（鍵名與順序照彙總函式的輸出），數字是編的。
+const SAMPLE_PAYLOAD = {
   version: 1,
   day: "2026-12-24",
   unavailable: [],
-  users: { new: 0, total: 26, active: 1, test_accounts: 0 },
+  users: { new: 2, total: 120, active: 9, test_accounts: 0 },
   subscriptions: {
     paid_production: 0,
     paid_tier_but_expired: 7,
@@ -37,9 +37,9 @@ const REAL_PAYLOAD = {
     product_changes: 0,
     month_to_date_gross_usd: 0,
   },
-  webhook: { ignored: 0, received: 0, last_received_at: "2026-12-01T05:56:59.055+00:00" },
-  ai: { calls: 1, failed: 0, cost_usd: 0, filtered: 0, calls_without_cost: 1 },
-  cost: { circle_usd: 0.006711072, practice_usd: 0 },
+  webhook: { ignored: 0, received: 0, last_received_at: "2026-12-10T05:00:00.000+00:00" },
+  ai: { calls: 40, failed: 0, cost_usd: 0.25, filtered: 0, calls_without_cost: 3 },
+  cost: { circle_usd: 0.0125, practice_usd: 0.5 },
   feedback: { feedback: 0, circle_reports: 0, feedback_negative: 0 },
   cron: { runs: 217, failed: 0 },
 };
@@ -50,11 +50,12 @@ const row = (payload, delivered_at = "2026-12-25T13:00:00Z") => ({
   delivered_at,
 });
 
-test("真的日帳：每個數字都對到正確的欄位", () => {
-  const view = toDailyView(row(REAL_PAYLOAD));
+test("完整的日帳：每個數字都對到正確的欄位", () => {
+  const view = toDailyView(row(SAMPLE_PAYLOAD));
   assert.equal(view.day, "2026-12-24");
   assert.equal(view.delivered, true);
-  assert.deepEqual(view.users, { total: 26, fresh: 0, active: 1 });
+  assert.equal(view.readable, true);
+  assert.deepEqual(view.users, { total: 120, fresh: 2, active: 9 });
   assert.deepEqual(view.paid, {
     total: 0,
     starter: 0,
@@ -66,10 +67,10 @@ test("真的日帳：每個數字都對到正確的欄位", () => {
   });
   assert.equal(view.revenue.grossUsd, 0);
   assert.equal(view.revenue.monthToDateUsd, 0);
-  assert.equal(view.webhook.lastReceivedAt, "2026-12-01T05:56:59.055+00:00");
-  assert.deepEqual(view.ai, { calls: 1, failed: 0, filtered: 0, costUsd: 0 });
+  assert.equal(view.webhook.lastReceivedAt, "2026-12-10T05:00:00.000+00:00");
+  assert.deepEqual(view.ai, { calls: 40, failed: 0, filtered: 0, costUsd: 0.25 });
   assert.deepEqual(view.cron, { runs: 217, failed: 0 });
-  assert.equal(totalTrackedCostUsd(view), 0.006711072);
+  assert.equal(totalTrackedCostUsd(view), 0.5125);
   assert.deepEqual(dailyWarnings(view), [
     "付費方案過期沒降級 7 個帳號",
     "付費方案但不是正式購買 7 個帳號",
@@ -78,7 +79,7 @@ test("真的日帳：每個數字都對到正確的欄位", () => {
 
 test("算不出來的區塊是 null，畫面寫未取得，不寫 0", () => {
   const view = toDailyView(
-    row({ ...REAL_PAYLOAD, revenue: null, cron: null, unavailable: ["revenue", "cron", "zzz"] }),
+    row({ ...SAMPLE_PAYLOAD, revenue: null, cron: null, unavailable: ["revenue", "cron", "zzz"] }),
   );
   assert.equal(view.revenue.grossUsd, null);
   assert.equal(view.cron.failed, null);
@@ -96,13 +97,17 @@ test("壞掉的日帳不會讓頁面掛掉：全部未取得", () => {
     assert.deepEqual(view.unavailable, []);
     assert.equal(view.delivered, false);
     assert.equal(totalTrackedCostUsd(view), null);
-    assert.deepEqual(dailyWarnings(view), ["這一天的摘要沒有送到 Discord"]);
+    assert.equal(view.readable, false);
+    assert.deepEqual(dailyWarnings(view), [
+      "這一天的日帳內容讀不出來，下面的數字不可信",
+      "這一天的摘要沒有送到 Discord",
+    ]);
   }
 });
 
 test("不是數字的值（字串、NaN）當未取得", () => {
   const view = toDailyView(
-    row({ ...REAL_PAYLOAD, users: { total: "26", new: Number.NaN, active: null } }),
+    row({ ...SAMPLE_PAYLOAD, users: { total: "26", new: Number.NaN, active: null } }),
   );
   assert.deepEqual(view.users, { total: null, fresh: null, active: null });
 });
@@ -110,15 +115,15 @@ test("不是數字的值（字串、NaN）當未取得", () => {
 test("警告：退款、扣款失敗、AI 失敗、排程失敗、負評、檢舉都會列出來", () => {
   const view = toDailyView(
     row({
-      ...REAL_PAYLOAD,
+      ...SAMPLE_PAYLOAD,
       subscriptions: {
-        ...REAL_PAYLOAD.subscriptions,
+        ...SAMPLE_PAYLOAD.subscriptions,
         paid_tier_but_expired: 0,
         paid_tier_not_production: 0,
         paid_tier_test_account: 6,
       },
-      revenue: { ...REAL_PAYLOAD.revenue, refunds: 1, billing_issues: 2 },
-      ai: { ...REAL_PAYLOAD.ai, failed: 3 },
+      revenue: { ...SAMPLE_PAYLOAD.revenue, refunds: 1, billing_issues: 2 },
+      ai: { ...SAMPLE_PAYLOAD.ai, failed: 3 },
       cron: { runs: 217, failed: 4 },
       feedback: { feedback: 5, feedback_negative: 1, circle_reports: 2 },
     }),
@@ -138,9 +143,9 @@ test("警告：退款、扣款失敗、AI 失敗、排程失敗、負評、檢�
 test("沒有異常的一天沒有任何警告", () => {
   const view = toDailyView(
     row({
-      ...REAL_PAYLOAD,
+      ...SAMPLE_PAYLOAD,
       subscriptions: {
-        ...REAL_PAYLOAD.subscriptions,
+        ...SAMPLE_PAYLOAD.subscriptions,
         paid_tier_but_expired: 0,
         paid_tier_not_production: 0,
       },
@@ -157,7 +162,41 @@ test("金額與數字的顯示", () => {
   assert.equal(showUsd(0.0004), "<$0.01");
   assert.equal(showCount(0), "0");
   assert.equal(showCount(12345), "12,345");
-  assert.equal(totalTrackedCostUsd(toDailyView(row({ cost: { practice_usd: 1.5 } }))), 1.5);
+});
+
+// 主審第 1 輪殘餘風險：少一本帳時不能把缺的那本當 0 加起來。
+test("花費合計：兩本都有才加總，少任何一本就是未取得", () => {
+  const cost = (value) => totalTrackedCostUsd(toDailyView(row({ day: "2026-12-24", cost: value })));
+  assert.equal(cost({ practice_usd: 1.5, circle_usd: 0.25 }), 1.75);
+  assert.equal(cost({ practice_usd: 0, circle_usd: 0 }), 0);
+  assert.equal(cost({ practice_usd: 0 }), null);
+  assert.equal(cost({ circle_usd: 0.25 }), null);
+  assert.equal(cost({ practice_usd: 1.5, circle_usd: "0.25" }), null);
+  assert.equal(cost(null), null);
+});
+
+// 主審第 1 輪殘餘風險：整列壞掉但已送達時，畫面不能顯示成「沒有需要處理的事」。
+test("壞掉但已送達的日帳：一定有一條警告", () => {
+  for (const payload of [null, {}, [], { ...SAMPLE_PAYLOAD, day: "2026-12-19" }, { ...SAMPLE_PAYLOAD, day: 20261224 }]) {
+    const view = toDailyView(row(payload));
+    assert.equal(view.delivered, true);
+    assert.equal(view.readable, false);
+    assert.equal(dailyWarnings(view)[0], "這一天的日帳內容讀不出來，下面的數字不可信");
+  }
+});
+
+test("今日頁：付款通知整塊未取得時，不寫成從未收到", () => {
+  const source = readFileSync(
+    new URL("../../../app/(dashboard)/today/page.tsx", import.meta.url),
+    "utf8",
+  );
+  const body = source.slice(source.indexOf("function daysSince("));
+  assert.ok(body.indexOf('if (received === null) return "未取得";') > 0);
+  assert.ok(
+    body.indexOf('if (received === null) return "未取得";') <
+      body.indexOf('if (!iso) return "從未收到";'),
+  );
+  assert.ok(source.includes("latest.webhook.received,\n"));
 });
 
 // 這支 API 只能讀日帳表、只能用登入管理員的身分，而且不能把查詢錯誤的內容回給瀏覽器。

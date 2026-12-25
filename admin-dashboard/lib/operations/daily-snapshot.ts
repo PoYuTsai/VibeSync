@@ -15,6 +15,8 @@ type Num = number | null;
 export interface DailyView {
   day: string;
   delivered: boolean;
+  /** 日帳內容讀得出來，而且是這一天的。false 代表這一列壞了，數字不可信。 */
+  readable: boolean;
   /** 當天算不出來的區塊名稱（英文鍵）。 */
   unavailable: string[];
   users: { total: Num; fresh: Num; active: Num };
@@ -75,10 +77,15 @@ export function toDailyView(row: DailySnapshotRow): DailyView {
       ? (payload as Record<string, unknown>).unavailable
       : null;
   const lastReceived = webhook?.last_received_at;
+  const payloadDay =
+    typeof payload === "object" && payload !== null && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>).day
+      : null;
 
   return {
     day: row.day,
     delivered: typeof row.delivered_at === "string",
+    readable: payloadDay === row.day,
     unavailable: Array.isArray(rawUnavailable)
       ? rawUnavailable.filter((v): v is string => typeof v === "string")
       : [],
@@ -142,6 +149,11 @@ const SECTION_LABELS: Record<string, string> = {
 /** 這一天需要人看一眼的事。沒有就是空陣列。 */
 export function dailyWarnings(view: DailyView): string[] {
   const warnings: string[] = [];
+  // 整列壞掉時每個數字都是「未取得」，沒有任何一條數字警告會成立；一定要明講，
+  // 不能讓畫面顯示成「沒有需要處理的事」。
+  if (!view.readable) {
+    warnings.push("這一天的日帳內容讀不出來，下面的數字不可信");
+  }
   if (view.unavailable.length > 0) {
     const names = view.unavailable.map((key) =>
       Object.hasOwn(SECTION_LABELS, key) ? SECTION_LABELS[key] : key
@@ -194,9 +206,9 @@ export function showUsd(value: Num): string {
   })}`;
 }
 
-/** 兩本既有花費帳的合計；兩本都拿不到才是 null。 */
+/** 兩本既有花費帳的合計；少任何一本就是 null（不把缺的那本當 0）。 */
 export function totalTrackedCostUsd(view: DailyView): Num {
   const { practiceUsd, circleUsd } = view.cost;
-  if (practiceUsd === null && circleUsd === null) return null;
-  return (practiceUsd ?? 0) + (circleUsd ?? 0);
+  if (practiceUsd === null || circleUsd === null) return null;
+  return practiceUsd + circleUsd;
 }

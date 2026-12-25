@@ -28,7 +28,13 @@ function weekday(day: string): string {
     : `（${"日一二三四五六"[date.getUTCDay()]}）`;
 }
 
-function daysSince(iso: string | null, day: string): string {
+function daysSince(
+  received: number | null,
+  iso: string | null,
+  day: string
+): string {
+  // 付款通知那一塊整個拿不到時，不能說成「從未收到」。
+  if (received === null) return "未取得";
   if (!iso) return "從未收到";
   const last = new Date(iso).getTime();
   const end = new Date(`${day}T16:00:00Z`).getTime();
@@ -207,6 +213,7 @@ export default function TodayPage() {
                   label="付款通知"
                   value={showCount(latest.webhook.received)}
                   hint={`最後一次：${daysSince(
+                    latest.webhook.received,
                     latest.webhook.lastReceivedAt,
                     latest.day
                   )}`}
