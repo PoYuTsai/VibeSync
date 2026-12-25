@@ -15,14 +15,25 @@ function createStore(): DigestStore {
     { auth: { persistSession: false } },
   );
   return {
-    async isDelivered(day) {
+    async loadSnapshot(day) {
       const { data, error } = await supabase
         .from("ops_daily_snapshots")
-        .select("delivered_at")
+        .select("payload, delivered_at")
         .eq("day", day)
         .maybeSingle();
       if (error) throw new Error(`read_snapshot: ${error.message}`);
-      return typeof data?.delivered_at === "string";
+      if (!data) return null;
+      const payload = data.payload;
+      if (
+        typeof payload !== "object" || payload === null ||
+        Array.isArray(payload)
+      ) {
+        throw new Error("read_snapshot: unexpected_shape");
+      }
+      return {
+        payload: payload as Record<string, unknown>,
+        delivered: typeof data.delivered_at === "string",
+      };
     },
     async buildSnapshot(day) {
       const { data, error } = await supabase.rpc("ops_build_daily_snapshot", {
@@ -34,13 +45,13 @@ function createStore(): DigestStore {
       }
       return data as Record<string, unknown>;
     },
-    async saveSnapshot(day, payload) {
-      // 只寫 day、payload、updated_at：重算時不會把 delivered_at 蓋掉。
+    async insertSnapshotIfAbsent(day, payload) {
+      // ON CONFLICT DO NOTHING：那一天已經有日帳就不動它。
       const { error } = await supabase
         .from("ops_daily_snapshots")
         .upsert(
-          { day, payload, updated_at: new Date().toISOString() },
-          { onConflict: "day" },
+          { day, payload },
+          { onConflict: "day", ignoreDuplicates: true },
         );
       if (error) throw new Error(`save_snapshot: ${error.message}`);
     },

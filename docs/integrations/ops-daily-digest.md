@@ -65,7 +65,7 @@ Edge 的 secret（都沒設也不會壞，只是通知不發或發到回饋頻�
 
 | 名稱 | 用途 | 沒設時 |
 | --- | --- | --- |
-| `OPS_DIGEST_SECRET` | 排程呼叫 `ops-digest` 的密鑰，至少 24 個字元 | 函式回 503，排程會告警 |
+| `OPS_DIGEST_SECRET` | 排程呼叫 `ops-digest` 的密鑰，至少 24 個字元 | 函式回 401（`not_configured`），排程會告警 |
 | `DISCORD_OPS_DAILY_CHANNEL_ID` | 「每日」頻道 | 發到 `DISCORD_FEEDBACK_CHANNEL_ID` |
 | `DISCORD_OPS_ALARM_CHANNEL_ID` | 「告警」頻道 | 發到 `DISCORD_FEEDBACK_CHANNEL_ID` |
 | `DISCORD_OPS_ALARM_MENTION_USER_ID` | 告警時 @ 誰（Discord 使用者 ID） | 不 @ |
@@ -87,7 +87,8 @@ GitHub：`secrets.OPS_DIGEST_SECRET`（同一個值）、既有的 `secrets.SUPA
 ## 常用操作
 
 - 回補某一天：Actions → `Ops Daily Digest` → Run workflow，`day` 填台北日。最多回補 35 天。
-- 重發已經發過的那一天：同上，勾 `force`。
+- 重發已經發過的那一天：同上，勾 `force`。發的是當初存下來的那一份，不重算。
+- 日帳只寫一次。某一天存下來之後不會被重試、重發或回補覆寫，因為來源資料之後只會變少（刪帳號會刪掉收入事件、`ai_logs` 只留 30 天）。真的要重算某一天，要人工在資料庫處理那一列，這支函式不提供。
 - 看存下來的日帳：`select day, delivered_at, payload from ops_daily_snapshots order by day desc`。
 
 ## 收到告警怎麼辦
@@ -102,6 +103,8 @@ GitHub：`secrets.OPS_DIGEST_SECRET`（同一個值）、既有的 `secrets.SUPA
 ## 已知限制
 
 - GitHub 的排程可能晚幾分鐘到半小時。
+- 付費人數用的是「算的當下」的訂閱狀態，不是那一天結束時的；隔很多天才回補的話會混進之後的變化。本月累計每天重新加總，付款人刪帳號後會變少（當天的日帳不受影響）。
+- 某一天第一次算的時候有區塊「未取得」，那一天的日帳就停在未取得。
 - Discord 送達後、記「已送出」之前如果剛好出錯，下一次呼叫會重發一則。
 - AI 成本只有部分功能有記；補齊是另一項工作。
 - 付費人數要準，`test_users` 得先標好內部帳號。

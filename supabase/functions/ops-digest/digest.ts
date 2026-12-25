@@ -240,13 +240,21 @@ export function formatDigest(snapshot: Record<string, unknown>): string {
 }
 
 /** index.ts 接到資料庫與 Discord 的那一層；測試用假的。 */
+export interface StoredSnapshot {
+  payload: Record<string, unknown>;
+  delivered: boolean;
+}
+
 export interface DigestStore {
-  /** 那一天的日帳是否已經送過摘要。查不到列回 false；查詢失敗丟例外。 */
-  isDelivered(day: string): Promise<boolean>;
+  /** 讀那一天已存的日帳。沒有那一列回 null；查詢失敗丟例外。 */
+  loadSnapshot(day: string): Promise<StoredSnapshot | null>;
   /** 算出那一天的日帳（只讀）。 */
   buildSnapshot(day: string): Promise<Record<string, unknown>>;
-  /** 存日帳；已有同一天的就更新數字，不動「已送出」的時間。 */
-  saveSnapshot(day: string, payload: Record<string, unknown>): Promise<void>;
+  /** 那一天還沒有日帳才寫入；已經有就什麼都不改。 */
+  insertSnapshotIfAbsent(
+    day: string,
+    payload: Record<string, unknown>,
+  ): Promise<void>;
   markDelivered(day: string): Promise<void>;
 }
 
@@ -272,6 +280,14 @@ function json(body: Record<string, unknown>, status: number): Response {
  *
  * 狀態碼給排程判斷用：200＝這一天的摘要已經在 Discord 上；其餘都算失敗，
  * 排程會改走它自己的管道告警。重複呼叫同一天不會重發（除非帶 force）。
+ *
+ * 日帳只寫一次：某一天存下來之後，重試與 force 重發都是把存好的那一份再發一次，
+ * 不重算、不覆寫。來源資料之後會變少（刪帳號會刪收入事件、ai_logs 只留 30 天），
+ * 重算會把當天存下的數字蓋成比較小的（主審第 1 輪 P2）。
+ *
+ * 密鑰沒設定回 401 而不是 5xx：這支函式不驗 JWT，任何人都打得到；5xx 會讓監控
+ * 每一次都送一筆到 Sentry，等於讓外人灌爆告警額度（主審第 1 輪 P2）。排程收到
+ * 非 200 一樣會告警。
  */
 export async function handleDigestRequest(
   request: Request,
@@ -286,7 +302,7 @@ export async function handleDigestRequest(
     deps.secret,
   );
   if (auth === "misconfigured") {
-    return json({ ok: false, error: "not_configured" }, 503);
+    return json({ ok: false, error: "not_configured" }, 401);
   }
   if (auth === "unauthorized") {
     return json({ ok: false, error: "unauthorized" }, 401);
@@ -311,19 +327,26 @@ export async function handleDigestRequest(
   const force = body.force === true;
 
   try {
-    if (!force && await deps.store.isDelivered(day)) {
+    let stored = await deps.store.loadSnapshot(day);
+    if (stored?.delivered && !force) {
       return json(
         { ok: true, day, delivered: true, alreadyDelivered: true },
         200,
       );
     }
 
-    const snapshot = await deps.store.buildSnapshot(day);
-    await deps.store.saveSnapshot(day, snapshot);
+    if (!stored) {
+      const built = await deps.store.buildSnapshot(day);
+      await deps.store.insertSnapshotIfAbsent(day, built);
+      // 讀回存進去的那一份再發：同時有兩個呼叫時，兩邊發的是同一份數字。
+      stored = await deps.store.loadSnapshot(day);
+      if (!stored) throw new Error("snapshot_missing_after_insert");
+    }
+    const snapshot = stored.payload;
 
     const delivered = await deps.notify(formatDigest(snapshot));
     if (!delivered) {
-      // 日帳已經存好，只是沒送到；下次呼叫會重送。
+      // 日帳已經存好，只是沒送到；下次呼叫會把存好的那一份重送。
       return json({ ok: false, day, error: "discord_delivery_failed" }, 502);
     }
     await deps.store.markDelivered(day);

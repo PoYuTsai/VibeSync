@@ -186,42 +186,67 @@ Deno.test("摘要：放得進一則 Discord 訊息", () => {
 });
 
 function makeDeps(overrides: {
-  delivered?: boolean;
+  /** 那一天已經存好的日帳；沒給就是還沒有。 */
+  stored?: { payload: Record<string, unknown>; delivered: boolean };
   notifyOk?: boolean;
-  failOn?: "isDelivered" | "buildSnapshot" | "saveSnapshot" | "markDelivered";
+  failOn?:
+    | "loadSnapshot"
+    | "buildSnapshot"
+    | "insertSnapshotIfAbsent"
+    | "markDelivered";
+  /** 來源資料現在算出來的毛收入（模擬事後變少）。 */
+  liveGross?: number;
 } = {}) {
   const calls: string[] = [];
   const sent: string[] = [];
+  const rows = new Map<
+    string,
+    { payload: Record<string, unknown>; delivered: boolean }
+  >();
+  if (overrides.stored) rows.set("2026-12-24", { ...overrides.stored });
   const fail = (name: string) => {
     if (overrides.failOn === name) {
       throw new Error(`${name} boom secret-detail`);
     }
   };
   const store: DigestStore = {
-    isDelivered(day) {
-      calls.push(`isDelivered:${day}`);
-      fail("isDelivered");
-      return Promise.resolve(overrides.delivered ?? false);
+    loadSnapshot(day) {
+      calls.push(`loadSnapshot:${day}`);
+      fail("loadSnapshot");
+      const row = rows.get(day);
+      return Promise.resolve(row ? { ...row } : null);
     },
     buildSnapshot(day) {
       calls.push(`buildSnapshot:${day}`);
       fail("buildSnapshot");
-      return Promise.resolve({ ...FULL_SNAPSHOT, day, unavailable: ["cron"] });
+      return Promise.resolve({
+        ...FULL_SNAPSHOT,
+        day,
+        revenue: {
+          ...(FULL_SNAPSHOT.revenue as Record<string, unknown>),
+          gross_usd: overrides.liveGross ?? 39.99,
+        },
+        unavailable: ["cron"],
+      });
     },
-    saveSnapshot(day) {
-      calls.push(`saveSnapshot:${day}`);
-      fail("saveSnapshot");
+    insertSnapshotIfAbsent(day, payload) {
+      calls.push(`insertSnapshotIfAbsent:${day}`);
+      fail("insertSnapshotIfAbsent");
+      if (!rows.has(day)) rows.set(day, { payload, delivered: false });
       return Promise.resolve();
     },
     markDelivered(day) {
       calls.push(`markDelivered:${day}`);
       fail("markDelivered");
+      const row = rows.get(day);
+      if (row) row.delivered = true;
       return Promise.resolve();
     },
   };
   return {
     calls,
     sent,
+    rows,
     deps: {
       secret: SECRET,
       now: () => NOW,
@@ -233,6 +258,16 @@ function makeDeps(overrides: {
     },
   };
 }
+
+const STORED_1999 = {
+  ...FULL_SNAPSHOT,
+  day: "2026-12-24",
+  revenue: {
+    ...(FULL_SNAPSHOT.revenue as Record<string, unknown>),
+    gross_usd: 19.99,
+  },
+  unavailable: [],
+};
 
 function post(body?: unknown, secret: string | null = SECRET): Request {
   return new Request("https://example.test/ops-digest", {
@@ -246,8 +281,8 @@ function post(body?: unknown, secret: string | null = SECRET): Request {
   });
 }
 
-Deno.test("請求：正常流程＝算、存、發、記已送出，回應不帶任何數字", async () => {
-  const { deps, calls, sent } = makeDeps();
+Deno.test("請求：正常流程＝算、存、讀回、發、記已送出，回應不帶任何數字", async () => {
+  const { deps, calls, sent, rows } = makeDeps();
   const response = await handleDigestRequest(post(), deps);
   assertEquals(response.status, 200);
   assertEquals(await response.json(), {
@@ -257,42 +292,91 @@ Deno.test("請求：正常流程＝算、存、發、記已送出，回應不帶
     unavailable: ["cron"],
   });
   assertEquals(calls, [
-    "isDelivered:2026-12-24",
+    "loadSnapshot:2026-12-24",
     "buildSnapshot:2026-12-24",
-    "saveSnapshot:2026-12-24",
+    "insertSnapshotIfAbsent:2026-12-24",
+    "loadSnapshot:2026-12-24",
     "markDelivered:2026-12-24",
   ]);
   assertEquals(sent.length, 1);
   assertStringIncludes(sent[0], "每日摘要｜2026-12-24");
+  assertEquals(rows.get("2026-12-24")?.delivered, true);
 });
 
-Deno.test("請求：同一天已經送過就不重發；帶 force 才重發", async () => {
-  const first = makeDeps({ delivered: true });
+Deno.test("請求：同一天已經送過就不重發", async () => {
+  const first = makeDeps({
+    stored: { payload: STORED_1999, delivered: true },
+  });
   const response = await handleDigestRequest(post({}), first.deps);
   assertEquals(response.status, 200);
   assertEquals((await response.json()).alreadyDelivered, true);
-  assertEquals(first.calls, ["isDelivered:2026-12-24"]);
+  assertEquals(first.calls, ["loadSnapshot:2026-12-24"]);
   assertEquals(first.sent, []);
+});
 
-  const forced = makeDeps({ delivered: true });
+// 主審第 1 輪 P2：付款人刪帳後來源收入變成 0，force 重發不能把存好的 19.99 蓋掉，
+// 發出去的也要是當初存的那一份。
+Deno.test("請求：force 重發的是存好的那一份，不重算、不覆寫", async () => {
+  const forced = makeDeps({
+    stored: { payload: STORED_1999, delivered: true },
+    liveGross: 0,
+  });
   const again = await handleDigestRequest(post({ force: true }), forced.deps);
   assertEquals(again.status, 200);
+  assertEquals(forced.calls, [
+    "loadSnapshot:2026-12-24",
+    "markDelivered:2026-12-24",
+  ]);
   assertEquals(forced.sent.length, 1);
-  assert(!forced.calls.includes("isDelivered:2026-12-24"));
+  assertStringIncludes(forced.sent[0], "US$19.99");
+  assertEquals(forced.rows.get("2026-12-24")?.payload, STORED_1999);
+});
+
+Deno.test("請求：force 重發時 Discord 失敗，日帳原封不動", async () => {
+  const forced = makeDeps({
+    stored: { payload: STORED_1999, delivered: true },
+    liveGross: 0,
+    notifyOk: false,
+  });
+  const again = await handleDigestRequest(post({ force: true }), forced.deps);
+  assertEquals(again.status, 502);
+  assertEquals(forced.calls, ["loadSnapshot:2026-12-24"]);
+  assertEquals(forced.rows.get("2026-12-24"), {
+    payload: STORED_1999,
+    delivered: true,
+  });
+});
+
+Deno.test("請求：上次存了但沒送到，重試發的是存好的那一份", async () => {
+  const retry = makeDeps({
+    stored: { payload: STORED_1999, delivered: false },
+    liveGross: 0,
+  });
+  const response = await handleDigestRequest(post(), retry.deps);
+  assertEquals(response.status, 200);
+  assert(!retry.calls.includes("buildSnapshot:2026-12-24"));
+  assert(!retry.calls.includes("insertSnapshotIfAbsent:2026-12-24"));
+  assertStringIncludes(retry.sent[0], "US$19.99");
+  assertEquals(retry.rows.get("2026-12-24")?.payload, STORED_1999);
 });
 
 Deno.test("請求：Discord 沒送到回 502，日帳照存、不記已送出", async () => {
-  const { deps, calls } = makeDeps({ notifyOk: false });
+  const { deps, calls, rows } = makeDeps({ notifyOk: false });
   const response = await handleDigestRequest(post(), deps);
   assertEquals(response.status, 502);
   assertEquals((await response.json()).error, "discord_delivery_failed");
-  assert(calls.includes("saveSnapshot:2026-12-24"));
+  assert(calls.includes("insertSnapshotIfAbsent:2026-12-24"));
   assert(!calls.includes("markDelivered:2026-12-24"));
+  assertEquals(rows.get("2026-12-24")?.delivered, false);
 });
 
 Deno.test("請求：資料庫出錯回 500，錯誤內容不外流", async () => {
   for (
-    const failOn of ["isDelivered", "buildSnapshot", "saveSnapshot"] as const
+    const failOn of [
+      "loadSnapshot",
+      "buildSnapshot",
+      "insertSnapshotIfAbsent",
+    ] as const
   ) {
     const { deps, sent } = makeDeps({ failOn });
     const response = await handleDigestRequest(post(), deps);
@@ -304,7 +388,9 @@ Deno.test("請求：資料庫出錯回 500，錯誤內容不外流", async () =>
   }
 });
 
-Deno.test("請求：密鑰不對 401、沒設定 503，兩種都不碰資料庫", async () => {
+// 主審第 1 輪 P2：這支函式不驗 JWT，沒設定密鑰時不能回 5xx——監控對每一個 5xx
+// 都送一筆 Sentry，外人可以一直打。
+Deno.test("請求：密鑰不對或沒設定都是 401、都不碰資料庫，沒有任何 5xx", async () => {
   const wrong = makeDeps();
   assertEquals(
     (await handleDigestRequest(post({}, "x".repeat(32)), wrong.deps)).status,
@@ -316,13 +402,19 @@ Deno.test("請求：密鑰不對 401、沒設定 503，兩種都不碰資料庫"
   );
   assertEquals(wrong.calls, []);
 
-  const unset = makeDeps();
-  assertEquals(
-    (await handleDigestRequest(post(), { ...unset.deps, secret: undefined }))
-      .status,
-    503,
-  );
-  assertEquals(unset.calls, []);
+  for (const secret of [undefined, "", "too-short"]) {
+    const unset = makeDeps();
+    for (const request of [post(), post({}, null), post({}, "too-short")]) {
+      const response = await handleDigestRequest(request, {
+        ...unset.deps,
+        secret,
+      });
+      assertEquals(response.status, 401);
+      assertEquals((await response.json()).error, "not_configured");
+    }
+    assertEquals(unset.calls, []);
+    assertEquals(unset.sent, []);
+  }
 });
 
 Deno.test("請求：只收 POST；壞掉的內容與日期回 400", async () => {

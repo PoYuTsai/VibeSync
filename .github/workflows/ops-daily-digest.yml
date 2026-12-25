@@ -9,6 +9,7 @@
 # Discord webhook 告警，那條路不經過 Supabase，也不用 Edge 那邊的機器人。
 #
 # GitHub 的排程不保證準時，尖峰時可能晚幾分鐘到半小時；同一天重複觸發不會重發。
+# 日帳只寫一次：force 是把存好的那一份再發一次，不重算。
 # 需要的設定：secrets.SUPABASE_PROD_URL、secrets.OPS_DIGEST_SECRET（與 Edge 的同名
 # secret 相同）、secrets.DISCORD_WEBHOOK_URL、vars.DISCORD_ERIC_USER_ID。
 
@@ -111,6 +112,6 @@ jobs:
             --arg content "${mention}🚨 VibeSync 每日摘要沒有發出來。可能是 ops-digest 函式、資料庫或 Discord 機器人有問題，也可能是 Supabase 整個連不上。詳情：${RUN_URL}" \
             --argjson users "$users" \
             '{content: $content, allowed_mentions: {parse: [], users: $users}}')"
-          curl -sS --max-time 20 -X POST "$DISCORD_WEBHOOK_URL" \
+          curl -sS --fail --max-time 20 -X POST "$DISCORD_WEBHOOK_URL" \
             -H 'Content-Type: application/json' --data "$payload" >/dev/null \
             || echo "::warning::The alarm could not be delivered to Discord."
