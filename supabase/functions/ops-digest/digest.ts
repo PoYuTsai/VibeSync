@@ -133,9 +133,13 @@ const DEEPSEEK_LOW_BALANCE: Record<string, number> = { USD: 3, CNY: 20 };
 /** 把 DeepSeek 的餘額回應整理成我們要的樣子；格式不對回 null。 */
 export function parseDeepseekBalance(body: unknown): DeepseekBalance | null {
   if (!isSection(body) || typeof body.is_available !== "boolean") return null;
-  if (!Array.isArray(body.balance_infos)) return null;
+  const infos = Array.isArray(body.balance_infos) ? body.balance_infos : null;
+  // 明講「不能用」比金額重要：清單缺了也要把停用狀態帶出去。
+  if (!infos) {
+    return body.is_available ? null : { available: false, balances: [] };
+  }
   const balances: DeepseekBalance["balances"] = [];
-  for (const info of body.balance_infos) {
+  for (const info of infos) {
     if (!isSection(info)) continue;
     const currency = typeof info.currency === "string"
       ? info.currency.trim().toUpperCase()
@@ -147,25 +151,36 @@ export function parseDeepseekBalance(body: unknown): DeepseekBalance | null {
   return { available: body.is_available, balances };
 }
 
+const DEEPSEEK_LABEL = "【DeepSeek 餘額・發送時查詢】";
+
 function formatDeepseekBalance(
   balance: DeepseekBalance | null | undefined,
 ): string | null {
   if (balance === undefined) return null;
-  if (balance === null) return "【DeepSeek 餘額】未取得";
-  const amounts = balance.balances.map((b) =>
-    `${b.currency} ${b.total.toFixed(2)}`
-  );
-  const low = !balance.available || balance.balances.length === 0 ||
-    balance.balances.every((b) =>
-      b.total < (DEEPSEEK_LOW_BALANCE[b.currency] ?? 0)
-    );
-  const shown = amounts.length > 0 ? amounts.join("、") : "沒有餘額資料";
+  if (balance === null) return `${DEEPSEEK_LABEL}未取得`;
+  const shown = balance.balances.length > 0
+    ? balance.balances.map((b) => `${b.currency} ${b.total.toFixed(2)}`).join(
+      "、",
+    )
+    : "金額未取得";
   if (!balance.available) {
-    return `【DeepSeek 餘額】🚨 ${shown}｜帳戶目前不能呼叫，生活圈會停，請儲值`;
+    return `${DEEPSEEK_LABEL}🚨 ${shown}｜帳戶目前不能呼叫，生活圈會停，請儲值`;
   }
+  // 可以用但讀不到金額：不知道就說不知道，不叫人儲值。
+  if (balance.balances.length === 0) return `${DEEPSEEK_LABEL}未取得`;
+  // 只拿有設門檻的幣別判斷；全部都低於門檻才提醒（有一個幣別還夠就還能用）。
+  const known = balance.balances.filter((b) =>
+    Object.hasOwn(DEEPSEEK_LOW_BALANCE, b.currency)
+  );
+  const low = known.length > 0 &&
+    known.every((b) => b.total < DEEPSEEK_LOW_BALANCE[b.currency]) &&
+    // 沒設門檻的幣別有錢的話，不確定夠不夠，不提醒。
+    balance.balances.every((b) =>
+      Object.hasOwn(DEEPSEEK_LOW_BALANCE, b.currency) || b.total <= 0
+    );
   return low
-    ? `【DeepSeek 餘額】⚠️ ${shown}｜快用完了，請儲值`
-    : `【DeepSeek 餘額】${shown}`;
+    ? `${DEEPSEEK_LABEL}⚠️ ${shown}｜快用完了，請儲值`
+    : `${DEEPSEEK_LABEL}${shown}`;
 }
 
 /** 把日帳變成一則 Discord 訊息。只有數字與固定文字，沒有任何逐筆資料。 */
@@ -259,18 +274,21 @@ export function formatDigest(
 
   // 估計花費，照付錢的帳戶分兩行：Anthropic（Eric 儲值）與 DeepSeek（生活圈）。
   // 少任何一本帳就寫未取得，不把缺的當成 0 加進去。
-  const analyzeUsd = num(ai, "cost_usd");
-  const practiceUsd = num(cost, "practice_usd");
-  const anthropicUsd = analyzeUsd === null || practiceUsd === null
+  // 先各自進位到分再相加，畫面上三個數字才對得起來。
+  const cents = (value: number | null) =>
+    value === null ? null : Math.round(value * 100);
+  const analyzeCents = cents(num(ai, "cost_usd"));
+  const practiceCents = cents(num(cost, "practice_usd"));
+  const anthropicUsd = analyzeCents === null || practiceCents === null
     ? null
-    : analyzeUsd + practiceUsd;
+    : (analyzeCents + practiceCents) / 100;
   lines.push(
-    `【估計花費】Anthropic ${
+    `【當日估計花費・僅供參考】Anthropic ${
       anthropicUsd === null ? "未取得" : `US$${anthropicUsd.toFixed(2)}`
     }（對話分析 ${usd(ai, "cost_usd")}＋練習室 ${
       usd(cost, "practice_usd")
     }）｜DeepSeek 生活圈 ${usd(cost, "circle_usd")}`,
-    "　未計入：問教練、鍵盤、生圖",
+    "　未計入：問教練、鍵盤、生圖；實際金額以兩家的帳單為準",
   );
   const balanceLine = formatDeepseekBalance(extras?.deepseek);
   if (balanceLine) lines.push(balanceLine);
