@@ -285,10 +285,10 @@ export function formatDigest(
   lines.push(
     `【當日估計花費・僅供參考】Anthropic ${
       anthropicUsd === null ? "未取得" : `US$${anthropicUsd.toFixed(2)}`
-    }（對話分析 ${usd(ai, "cost_usd")}＋練習室 ${
+    }（分析與問教練 ${usd(ai, "cost_usd")}＋練習室 ${
       usd(cost, "practice_usd")
     }）｜DeepSeek 生活圈 ${usd(cost, "circle_usd")}`,
-    "　未計入：問教練、鍵盤、生圖；實際金額以兩家的帳單為準",
+    "　未計入：鍵盤、生圖；實際金額以兩家的帳單為準",
   );
   const balanceLine = formatDeepseekBalance(extras?.deepseek);
   if (balanceLine) lines.push(balanceLine);

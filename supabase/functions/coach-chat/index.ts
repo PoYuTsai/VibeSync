@@ -43,6 +43,7 @@ import {
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
+import { createAiUsageQueue } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -680,6 +681,8 @@ export async function handleRequest(
   }
 
   const tier = normalizeTier(sub.tier);
+  // 這個請求自己的用量佇列：生成中只排隊，結果定案後才寫。
+  const usageQueue = createAiUsageQueue(supabase);
   const runGeneration = (
     onProgress?: (update: CoachChatProgressUpdate) => void,
   ) =>
@@ -693,7 +696,32 @@ export async function handleRequest(
       },
       {
         callClaude: callClaudeAPI,
-        callSemanticCritic: callClaudeAPI,
+        // 審稿那一次也是一筆模型費用，另外記一筆（一樣只記 token 與金額）。
+        callSemanticCritic: async (args) => {
+          const startedAt = performance.now();
+          const response = await callClaudeAPI(args);
+          try {
+            usageQueue.add({
+              userId: user.id,
+              requestType: "coach_chat_critic",
+              model: args.model,
+              response,
+              latencyMs: performance.now() - startedAt,
+            });
+          } catch {
+            // 記帳失敗不影響這次請求。
+          }
+          return response;
+        },
+        // 成本記帳：寫卡那一次的 token 與估算金額，不記內容；這裡只排隊，回應定案後才寫。
+        recordUsage: ({ model, response, latencyMs }) =>
+          usageQueue.add({
+            userId: user.id,
+            requestType: "coach_chat",
+            model,
+            response,
+            latencyMs,
+          }),
         deductCredit: async ({ userId }) => {
           let latestSub = await fetchSubscription(supabase, userId);
           if (!latestSub) throw new Error("No subscription found");
@@ -866,7 +894,7 @@ export async function handleRequest(
         onProgress,
       },
     );
-  const runGenerationWithLedger = async (
+  const runGenerationCore = async (
     onProgress?: (update: CoachChatProgressUpdate) => void,
   ) => {
     let result;
@@ -930,6 +958,16 @@ export async function handleRequest(
       return { ...result, body: { ...result.body, retryable: true } };
     }
     return result;
+  };
+  // 用量在生成中只排隊；生成與結算的結果定案後才寫（串流與一般回應都走這裡）。
+  const runGenerationWithLedger = async (
+    onProgress?: (update: CoachChatProgressUpdate) => void,
+  ) => {
+    try {
+      return await runGenerationCore(onProgress);
+    } finally {
+      usageQueue.flushInBackground();
+    }
   };
   if (wantsCoachProgressStream(req)) {
     return coachProgressStreamResponse(runGenerationWithLedger, corsHeaders);

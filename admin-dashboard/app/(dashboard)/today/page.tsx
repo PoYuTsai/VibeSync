@@ -169,7 +169,7 @@ export default function TodayPage() {
 
           <Section
             title="當日估計花費"
-            note="依系統紀錄估算，實際金額以供應商帳單為準。尚未計入問教練、鍵盤功能與練習室的 DeepSeek 聊天。"
+            note="依系統紀錄估算，實際金額以供應商帳單為準。尚未計入鍵盤功能與練習室的 DeepSeek 聊天。"
           >
             <Row
               label="Anthropic"

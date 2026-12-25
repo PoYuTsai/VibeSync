@@ -31,14 +31,15 @@ import {
   isPlainObject,
   normalizeTier,
   parseRevenueCatSubscriber,
-  resolveLimits,
   type ResetResult,
+  resolveLimits,
   type SubscriptionRow,
   TEST_EMAILS,
   tierRank,
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
+import { createAiUsageQueue } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -469,6 +470,8 @@ export async function handleRequest(req: Request): Promise<Response> {
   }
 
   const tier = normalizeTier(sub.tier);
+  // 這個請求自己的用量佇列：生成中只排隊，結果定案後才寫。
+  const usageQueue = createAiUsageQueue(supabase);
   const result = await runCoachFollowUp(
     {
       userId: user.id,
@@ -482,6 +485,15 @@ export async function handleRequest(req: Request): Promise<Response> {
     },
     {
       callClaude: callClaudeAPI,
+      // 成本記帳：只記 token 與估算金額，不記內容；這裡只排隊，回應定案後才寫。
+      recordUsage: ({ model, response, latencyMs }) =>
+        usageQueue.add({
+          userId: user.id,
+          requestType: "coach_follow_up",
+          model,
+          response,
+          latencyMs,
+        }),
       deductCredit: async ({ userId }) => {
         // Batch C#2（plan C3）：對齊 coach-chat——生成期間額度可能被並發請求
         // 吃掉，扣費前重查 sub＋窗口 reset＋checkQuota（失敗時給 RC refresh
@@ -558,7 +570,7 @@ export async function handleRequest(req: Request): Promise<Response> {
       },
       logger: { info: logInfo, warn: logWarn },
     },
-  );
+  ).finally(() => usageQueue.flushInBackground());
   return jsonResponse(result.body, result.status);
 }
 
