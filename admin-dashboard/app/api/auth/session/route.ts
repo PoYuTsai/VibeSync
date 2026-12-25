@@ -2,9 +2,16 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   ADMIN_ACCESS_COOKIE,
-  ADMIN_ACCESS_COOKIE_MAX_AGE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
 } from "@/lib/auth";
+import {
+  clearedLoggedOutMarker,
+  isLoginTooOld,
+  loginCookies,
+  readTokenClaims,
+} from "@/lib/server/admin-renewal";
+import { cookies } from "next/headers";
+import { ADMIN_LOGGED_OUT_COOKIE } from "@/lib/auth";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -12,6 +19,7 @@ import { sessionDenyResponse } from "@/lib/operations/admin-legacy-visible";
 
 interface SessionBody {
   accessToken?: string;
+  refreshToken?: string;
 }
 
 function jsonError(message: string, status: number) {
@@ -68,17 +76,50 @@ export async function POST(request: Request) {
     return NextResponse.json(deny.body, { status: deny.status });
   }
 
+  const production = process.env.NODE_ENV === "production";
+  if (!isAdminV2Enabled()) {
+    // 交來的登入憑證本身就超過 30 天（重送舊憑證）：不收。
+    if (isLoginTooOld(body.accessToken, Date.now())) {
+      return jsonError("Unauthorized", 401);
+    }
+    // 交來的是這台裝置已經登出的那一次登入：不收（重新 Google 登入會是新的一次）。
+    const loggedOut = (await cookies()).get(ADMIN_LOGGED_OUT_COOKIE)?.value;
+    if (
+      loggedOut &&
+      readTokenClaims(body.accessToken)?.sessionId === loggedOut
+    ) {
+      return jsonError("Unauthorized", 401);
+    }
+    // 一次寫整組：有續期憑證就存，沒有就把舊的清掉，不讓上一個帳號的續期憑證
+    // 接在這次登入後面。
+    const response = NextResponse.json({ success: true });
+    for (
+      const cookie of loginCookies(
+        {
+          accessToken: body.accessToken,
+          refreshToken: typeof body.refreshToken === "string"
+            ? body.refreshToken
+            : null,
+        },
+        production,
+      )
+    ) {
+      response.cookies.set(cookie);
+    }
+    // 新的一次登入成立，舊的登出標記用不到了。
+    response.cookies.set(clearedLoggedOutMarker(production));
+    return response;
+  }
+
   const response = NextResponse.json({ success: true });
   response.cookies.set({
     name: ADMIN_ACCESS_COOKIE,
     value: body.accessToken,
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: production,
     sameSite: "lax",
     path: "/",
-    maxAge: isAdminV2Enabled()
-      ? ADMIN_ACCESS_COOKIE_MAX_AGE_V2
-      : ADMIN_ACCESS_COOKIE_MAX_AGE,
+    maxAge: ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
   });
 
   return response;
