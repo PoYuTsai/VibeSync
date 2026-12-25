@@ -86,11 +86,14 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
 
   /// 沒點過時預設選哪一張（Onboarding 第 9 步，Eric 2026-10-27）：免費用戶 Starter
   /// 月繳；Starter 用戶 Essential 月繳（升級的那一張）；Essential 用戶照舊 Essential
-  /// 月繳。「推薦」徽章與橘色樣式跟著這一張，不再另外寫死。
+  /// 月繳。只決定選取；購買版的「推薦」徽章看 [_recommendedTier]，不跟著這一張。
   static String _defaultOptionIdFor(String tier) =>
       SubscriptionTierHelper.normalizeTier(tier) == SubscriptionTierHelper.free
           ? 'starter_monthly'
           : 'essential_monthly';
+
+  /// 購買版的「推薦」徽章標在哪一級：月繳、季繳都是 Essential，跟預設選取分開。
+  static const _recommendedTier = SubscriptionTierHelper.essential;
 
   String _resolvedOptionId(SubscriptionState subscription) =>
       _selectedOptionId ?? _defaultOptionIdFor(subscription.tier);
@@ -653,20 +656,13 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
     final selectedTier = selected?.tier ?? SubscriptionTierHelper.starter;
     final shownOptions =
         options.where((option) => option.isQuarterly == isQuarterly).toList();
-    // 推薦跟著免費用戶的預設（Starter）；月繳、季繳都標在 Starter 那張。
-    final recommendedTier = options
-        .firstWhere(
-          (option) =>
-              option.id == _defaultOptionIdFor(SubscriptionTierHelper.free),
-        )
-        .tier;
     final quarterlyDiscount = options
         .firstWhere(
             (option) => option.tier == selectedTier && option.isQuarterly)
         .discount;
     // App Store 只回了部分方案時（主審第 1 輪 P2）：買得到的方案一定選得到。只有一個
     // 週期買得到就不放月繳／季繳切換（切過去也一張都買不到）；買不到的卡點了不換選取、
-    // 也不標推薦。全部都還沒價格（同步中）時照舊：切換、點卡都可以，推薦標在 Starter。
+    // 也不標推薦。全部都還沒價格（同步中）時照舊：切換、點卡都可以，推薦標在 Essential。
     final anyReady = options.any((option) => option.isReady);
     final showPeriodToggle = !anyReady ||
         (options.any((option) => !option.isQuarterly && option.isReady) &&
@@ -757,7 +753,7 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
                             isSelected: shownOptions[i].id == selectedId,
                             isSelectable: !anyReady || shownOptions[i].isReady,
                             isRecommended:
-                                shownOptions[i].tier == recommendedTier &&
+                                shownOptions[i].tier == _recommendedTier &&
                                     (!anyReady || shownOptions[i].isReady),
                           ),
                         ),
@@ -889,9 +885,9 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
   }
 
   /// 購買版的方案卡：名稱、App Store 價格（沒到就「價格同步中」）、續訂週期；季繳多一行
-  /// 灰色月均價小字（無條件進位，字比扣款金額小）。選到的那張是橘框；「推薦」跟著預設
-  /// 那張；沒有徽章的卡留同樣高度，兩張卡的名稱、價格對齊。[isSelectable] false＝
-  /// 別的方案已經買得到、這張還沒價格：點了不換選取。
+  /// 灰色月均價小字（無條件進位，字比扣款金額小）。選到的那張是橘框；「推薦」固定標在
+  /// Essential（[_recommendedTier]）；沒有徽章的卡留同樣高度，兩張卡的名稱、價格對齊。
+  /// [isSelectable] false＝別的方案已經買得到、這張還沒價格：點了不換選取。
   Widget _buildBuyPlanCard({
     required _PaywallOption option,
     required bool isSelected,
