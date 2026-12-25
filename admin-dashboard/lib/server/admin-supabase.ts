@@ -1,6 +1,11 @@
 import { cookies } from "next/headers";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
-import { ADMIN_ACCESS_COOKIE } from "@/lib/auth";
+import {
+  ADMIN_ACCESS_COOKIE,
+  ADMIN_LOGIN_AT_COOKIE,
+  ADMIN_REFRESH_COOKIE,
+} from "@/lib/auth";
+import { loginCookies, renewIfNeeded } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import {
@@ -31,10 +36,40 @@ export async function getAdminSession(): Promise<
   }
 
   const cookieStore = await cookies();
-  const accessToken = cookieStore.get(ADMIN_ACCESS_COOKIE)?.value;
+  // 登入憑證快過期就先換新的（頁面開著超過一小時再按重新整理也不會被登出）。
+  const renewal = await renewIfNeeded(
+    {
+      access: cookieStore.get(ADMIN_ACCESS_COOKIE)?.value,
+      refresh: cookieStore.get(ADMIN_REFRESH_COOKIE)?.value,
+      loginAt: cookieStore.get(ADMIN_LOGIN_AT_COOKIE)?.value,
+    },
+    {
+      nowMs: Date.now(),
+      supabaseUrl,
+      anonKey: supabaseKey,
+      adminV2: isAdminV2Enabled(),
+    },
+  );
 
-  if (!accessToken) {
+  if (renewal.kind === "none") {
     return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  const accessToken = renewal.accessToken;
+  if (renewal.kind === "renewed") {
+    try {
+      for (
+        const cookie of loginCookies(
+          renewal,
+          renewal.maxAgeSeconds,
+          process.env.NODE_ENV === "production",
+        )
+      ) {
+        cookieStore.set(cookie);
+      }
+    } catch {
+      // 在不能寫 cookie 的地方被呼叫（例如伺服器元件）：這次照用新憑證，
+      // 下一個請求會再換一次。
+    }
   }
 
   const supabase = createClient(supabaseUrl, supabaseKey, {

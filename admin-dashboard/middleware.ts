@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { ADMIN_ACCESS_COOKIE } from "@/lib/auth";
+import {
+  ADMIN_ACCESS_COOKIE,
+  ADMIN_LOGIN_AT_COOKIE,
+  ADMIN_REFRESH_COOKIE,
+} from "@/lib/auth";
+import {
+  clearedLoginCookies,
+  loginCookies,
+  renewIfNeeded,
+} from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -9,26 +18,16 @@ import { resolveAdminAccess } from "@/lib/operations/admin-gate";
 const PUBLIC_PATHS = ["/login", "/403", "/auth/callback"];
 
 function clearAdminCookie(response: NextResponse) {
-  response.cookies.set({
-    name: ADMIN_ACCESS_COOKIE,
-    value: "",
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 0,
-  });
+  for (
+    const cookie of clearedLoginCookies(process.env.NODE_ENV === "production")
+  ) {
+    response.cookies.set(cookie);
+  }
 }
 
 export async function middleware(request: NextRequest) {
   if (PUBLIC_PATHS.includes(request.nextUrl.pathname)) {
     return NextResponse.next();
-  }
-
-  const accessToken = request.cookies.get(ADMIN_ACCESS_COOKIE)?.value;
-
-  if (!accessToken) {
-    return NextResponse.redirect(new URL("/login", request.url));
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -39,6 +38,33 @@ export async function middleware(request: NextRequest) {
     clearAdminCookie(response);
     return response;
   }
+
+  // 登入憑證快過期就先換新的（30 天內不用重新登入）；換來的憑證照樣走下面的檢查。
+  const renewal = await renewIfNeeded(
+    {
+      access: request.cookies.get(ADMIN_ACCESS_COOKIE)?.value,
+      refresh: request.cookies.get(ADMIN_REFRESH_COOKIE)?.value,
+      loginAt: request.cookies.get(ADMIN_LOGIN_AT_COOKIE)?.value,
+    },
+    {
+      nowMs: Date.now(),
+      supabaseUrl,
+      anonKey: supabaseKey,
+      adminV2: isAdminV2Enabled(),
+    },
+  );
+
+  if (renewal.kind === "none") {
+    return NextResponse.redirect(new URL("/login", request.url));
+  }
+  const accessToken = renewal.accessToken;
+  const renewedCookies = renewal.kind === "renewed"
+    ? loginCookies(
+      renewal,
+      renewal.maxAgeSeconds,
+      process.env.NODE_ENV === "production",
+    )
+    : [];
 
   const supabase = createClient(supabaseUrl, supabaseKey, {
     global: {
@@ -74,7 +100,17 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
-  return NextResponse.next();
+  if (renewedCookies.length === 0) return NextResponse.next();
+
+  // 換了新憑證：這次請求後面的頁面要讀到新的，瀏覽器也要存下新的。
+  for (const cookie of renewedCookies) {
+    request.cookies.set(cookie.name, cookie.value);
+  }
+  const response = NextResponse.next({ request: { headers: request.headers } });
+  for (const cookie of renewedCookies) {
+    response.cookies.set(cookie);
+  }
+  return response;
 }
 
 export const config = {

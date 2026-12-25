@@ -4,7 +4,9 @@ import {
   ADMIN_ACCESS_COOKIE,
   ADMIN_ACCESS_COOKIE_MAX_AGE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
+  ADMIN_LOGIN_MAX_AGE_SECONDS,
 } from "@/lib/auth";
+import { loginCookies } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -12,6 +14,7 @@ import { sessionDenyResponse } from "@/lib/operations/admin-legacy-visible";
 
 interface SessionBody {
   accessToken?: string;
+  refreshToken?: string;
 }
 
 function jsonError(message: string, status: number) {
@@ -69,6 +72,28 @@ export async function POST(request: Request) {
   }
 
   const response = NextResponse.json({ success: true });
+  const production = process.env.NODE_ENV === "production";
+  // ADMIN_V2 關閉時：連續期憑證一起存，登入維持 30 天。沒帶續期憑證（舊頁面還開著
+  // 的那一次）就照舊只存登入憑證。
+  if (
+    !isAdminV2Enabled() && typeof body.refreshToken === "string" &&
+    body.refreshToken
+  ) {
+    for (
+      const cookie of loginCookies(
+        {
+          accessToken: body.accessToken,
+          refreshToken: body.refreshToken,
+          loginAt: String(Date.now()),
+        },
+        ADMIN_LOGIN_MAX_AGE_SECONDS,
+        production,
+      )
+    ) {
+      response.cookies.set(cookie);
+    }
+    return response;
+  }
   response.cookies.set({
     name: ADMIN_ACCESS_COOKIE,
     value: body.accessToken,
