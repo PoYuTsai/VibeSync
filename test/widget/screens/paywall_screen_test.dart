@@ -125,6 +125,18 @@ Map<String, StoreProduct> _allProducts() => {
           'essential_quarterly', 'Essential', 3490, r'NT$3,490', 'P3M'),
     };
 
+/// 台灣 App Store 實際回傳的寫法：整數金額也帶「.00」。
+Map<String, StoreProduct> _productsWithZeroCents() => {
+      'starter_monthly':
+          _storeProduct('starter_monthly', 'Starter', 590, r'NT$590.00', 'P1M'),
+      'starter_quarterly': _storeProduct(
+          'starter_quarterly', 'Starter', 1290, r'NT$1,290.00', 'P3M'),
+      'essential_monthly': _storeProduct(
+          'essential_monthly', 'Essential', 1290, r'NT$1,290.00', 'P1M'),
+      'essential_quarterly': _storeProduct(
+          'essential_quarterly', 'Essential', 2490, r'NT$2,490.00', 'P3M'),
+    };
+
 /// 購買版的方案卡（key 帶方案 id）。
 Finder _buyCard(String optionId) =>
     find.byKey(ValueKey('paywall-buy-card-$optionId'));
@@ -470,6 +482,23 @@ void main() {
       expect(_badgeIsOrange(tester, find.text('最划算')), isFalse);
       expect(_badgeIsOrange(tester, find.text('入門').first), isFalse);
       expect(_badgeIsOrange(tester, find.text('入門').last), isFalse);
+    });
+
+    testWidgets('管理版：App Store 價格帶「.00」，方案卡、本次扣款金額、購買鈕都不顯示小數', (tester) async {
+      await pumpPaywall(
+        tester,
+        state: SubscriptionState(
+          tier: SubscriptionTierHelper.starter,
+          storeProducts: _productsWithZeroCents(),
+        ),
+      );
+
+      expect(find.text(r'NT$590'), findsOneWidget);
+      expect(find.text(r'NT$2,490'), findsOneWidget);
+      // Starter 季繳、Essential 月繳兩張卡，加上「本次扣款金額」。
+      expect(find.text(r'NT$1,290'), findsNWidgets(3));
+      expect(find.text(r'以 NT$1,290 訂閱 Essential 月繳'), findsOneWidget);
+      expect(find.textContaining('.00'), findsNothing);
     });
 
     // Onboarding 第 9 步（Eric 2026-10-27 選 Starter）：免費用戶預設 Starter 月繳；
@@ -1519,10 +1548,35 @@ void main() {
       expect(find.text('陪練女孩翻牌機率'), findsNothing);
     });
 
+    testWidgets('App Store 價格帶「.00」：卡片、月均價、購買鈕都不顯示小數', (tester) async {
+      await pumpPaywall(
+        tester,
+        state: SubscriptionState(storeProducts: _productsWithZeroCents()),
+      );
+
+      expect(
+          _inBuyCard('starter_monthly', find.text(r'NT$590')), findsOneWidget);
+      expect(_inBuyCard('essential_monthly', find.text(r'NT$1,290')),
+          findsOneWidget);
+      expect(find.text(r'以 NT$590 訂閱 Starter 月繳'), findsOneWidget);
+      expect(find.textContaining('.00'), findsNothing);
+
+      await tester.tap(segment('季繳 省 27%'));
+      await tester.pumpAndSettle();
+      expect(_inBuyCard('starter_quarterly', find.text(r'NT$1,290')),
+          findsOneWidget);
+      expect(_inBuyCard('essential_quarterly', find.text(r'NT$2,490')),
+          findsOneWidget);
+      expect(find.text(r'平均每月 NT$430'), findsOneWidget);
+      expect(find.text(r'平均每月 NT$830'), findsOneWidget);
+      expect(find.text(r'以 NT$1,290 訂閱 Starter 季繳'), findsOneWidget);
+      expect(find.textContaining('.00'), findsNothing);
+    });
+
     testWidgets('按購買：送出的商品就是購買鈕上寫的那一個，跟推薦標在哪張無關', (tester) async {
       final stub = await pumpPaywall(
         tester,
-        state: SubscriptionState(storeProducts: _allProducts()),
+        state: SubscriptionState(storeProducts: _productsWithZeroCents()),
       );
       Future<void> buy(String label) async {
         await tester.tap(inBottomBar(find.text(label)));
@@ -1534,12 +1588,12 @@ void main() {
       await tester.tap(_buyCard('essential_monthly'));
       await tester.pumpAndSettle();
       await buy(r'以 NT$1,290 訂閱 Essential 月繳');
-      await tester.tap(segment('季繳 省 9%'));
+      await tester.tap(segment('季繳 省 35%'));
       await tester.pumpAndSettle();
-      await buy(r'以 NT$3,490 訂閱 Essential 季繳');
+      await buy(r'以 NT$2,490 訂閱 Essential 季繳');
       await tester.tap(_buyCard('starter_quarterly'));
       await tester.pumpAndSettle();
-      await buy(r'以 NT$1,590 訂閱 Starter 季繳');
+      await buy(r'以 NT$1,290 訂閱 Starter 季繳');
 
       expect(stub!.requestedProductIds, [
         'starter_monthly',

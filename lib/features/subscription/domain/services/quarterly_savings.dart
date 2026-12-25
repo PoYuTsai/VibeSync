@@ -24,17 +24,31 @@ String? quarterlySavingsLabel({
   return '省 $percent%';
 }
 
+/// 付費頁顯示的扣款金額：台灣 App Store 的整數金額不寫「.00」（NT$1,290.00 → NT$1,290）。
+///
+/// 只處理這一種寫法：幣別是 TWD、字串剛好是 [_twdWholePricePattern]（「NT$」＋整數＋「.00」，
+/// 前後不能有別的字）、而且 [StoreProduct.price] 本身是整數並等於字串裡的整數。其他幣別、其他
+/// 寫法一律照 App Store 的原字串顯示，不自己改數字。不做通用的各國金額解析（PR #282 與拆出來
+/// 這張的主審四輪都擋在通用解析的邊界）：寧可多顯示「.00」，也不顯示成另一個金額。
+String storePriceLabel(StoreProduct product) =>
+    _twdWholePrice(product)?.label ?? product.priceString;
+
 /// 季繳的月均價小字（Onboarding 第 9 步）：扣款金額 ÷ 3，無條件進位到價格的最小位數
 /// （寧可多算一點，也不把每月成本說少）。幣別符號、千分位、小數點照 StoreKit 的
-/// priceString，只把數字換掉；整除時寫「平均每月」，進位過的寫「平均每月約」。
+/// priceString，只把數字換掉，台幣整除的整數金額跟扣款金額一樣不寫「.00」；整除時寫「平均每月」，進位過的寫「平均每月約」。
 ///
 /// 這只是補充說明，扣款金額才是主角。解不出 priceString 的數字、解出來跟
 /// [StoreProduct.price] 對不上、或算出來沒有比扣款金額小，就回傳 null 不顯示——
 /// 寧可不寫，也不寫錯。
 String? quarterlyMonthlyAverageLabel(StoreProduct? quarterly) {
   if (quarterly == null) return null;
+  // 台幣的扣款金額是整數而且能被 3 整除：月均價也是整數，跟扣款金額一樣不寫「.00」
+  //（照拿掉小數之後的寫法去算）。除不盡的照原字串算，保留原本的小數位數。
+  final whole = _twdWholePrice(quarterly);
   final parsed = _StorePriceFormat.tryParse(
-    quarterly.priceString,
+    whole != null && whole.amount % 3 == 0
+        ? whole.label
+        : quarterly.priceString,
     quarterly.price,
   );
   if (parsed == null) return null;
@@ -45,6 +59,36 @@ String? quarterlyMonthlyAverageLabel(StoreProduct? quarterly) {
 
   final average = parsed.format(averageMinor);
   return chargeMinor % 3 == 0 ? '平均每月 $average' : '平均每月約 $average';
+}
+
+/// 台灣 App Store 的整數金額：「NT$」緊接 ASCII 數字（不以 0 開頭；不分組，或用逗號每三位
+/// 分一組），再接「.00」。整個字串只能有這些。
+final _twdWholePricePattern = RegExp(
+  r'^NT\$(?<integer>[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)\.00$',
+);
+
+/// 整數金額最多幾位數：再長 double 就不保證精確，照原字串顯示。
+const int _wholePriceMaxDigits = 15;
+
+/// [product] 是台幣整數金額、寫法就是那一種、而且等於 price：回傳拿掉「.00」的寫法與金額；
+/// 其餘回傳 null（照原字串顯示）。
+({String label, int amount})? _twdWholePrice(StoreProduct product) {
+  final price = product.price;
+  if (product.currencyCode != 'TWD' ||
+      !price.isFinite ||
+      price <= 0 ||
+      price != price.truncateToDouble()) {
+    return null;
+  }
+  final integer = _twdWholePricePattern
+      .firstMatch(product.priceString)
+      ?.namedGroup('integer');
+  if (integer == null) return null;
+  final digits = integer.replaceAll(',', '');
+  if (digits.length > _wholePriceMaxDigits) return null;
+  final amount = int.tryParse(digits);
+  if (amount == null || amount.toDouble() != price) return null;
+  return (label: 'NT\$$integer', amount: amount);
 }
 
 /// priceString 裡的數字：一個數字開頭、一個數字結尾，中間可夾千分位或小數點
@@ -82,30 +126,34 @@ class _StorePriceFormat {
     final prefix = priceString.substring(0, match.start);
     final suffix = priceString.substring(match.end);
 
-    final candidates = <_StorePriceFormat>[
-      _StorePriceFormat(
+    // 超長數字 int 裝不下：tryParse 回 null，那一種讀法就不收（不丟例外）。
+    final candidates = <_StorePriceFormat>[];
+    final allDigits = int.tryParse(number.replaceAll(_nonDigit, ''));
+    if (allDigits != null) {
+      candidates.add(_StorePriceFormat(
         prefix: prefix,
         suffix: suffix,
         decimals: 0,
         decimalSeparator: '',
         groupSeparator: _firstSeparator(number),
-        minorUnits: int.parse(number.replaceAll(_nonDigit, '')),
-      ),
-    ];
+        minorUnits: allDigits,
+      ));
+    }
     final lastSeparator = number.lastIndexOf(_nonDigit);
     if (lastSeparator > 0) {
       final integerPart = number.substring(0, lastSeparator);
       final fraction = number.substring(lastSeparator + 1);
-      if (fraction.length <= 3) {
+      final minorUnits = int.tryParse(
+        '${integerPart.replaceAll(_nonDigit, '')}$fraction',
+      );
+      if (fraction.length <= 3 && minorUnits != null) {
         candidates.add(_StorePriceFormat(
           prefix: prefix,
           suffix: suffix,
           decimals: fraction.length,
           decimalSeparator: number[lastSeparator],
           groupSeparator: _firstSeparator(integerPart),
-          minorUnits: int.parse(
-            '${integerPart.replaceAll(_nonDigit, '')}$fraction',
-          ),
+          minorUnits: minorUnits,
         ));
       }
     }
