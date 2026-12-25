@@ -418,7 +418,7 @@ void main() {
       expect(find.textContaining('每天仍可翻出'), findsNothing); // 舊前提絕不回歸
     });
 
-    // Onboarding 第 9 步：「推薦」徽章與橘色樣式跟著預設那一張。以前橘色畫在
+    // Onboarding 第 9 步：管理版的「推薦」徽章與橘色樣式就在預設那一張。以前橘色畫在
     // Essential 季繳、預設卻選 Essential 月繳，兩個對不上。
     testWidgets('管理版：價格同步前四張方案卡也排好，推薦的橘色徽章在預設的 Essential 月繳', (tester) async {
       await pumpManagePaywall(tester);
@@ -1549,24 +1549,26 @@ void main() {
       expect(tester.binding.transientCallbackCount, 0);
     });
 
-    testWidgets('推薦徽章與橘色樣式跟著預設那張：免費是 Starter，月繳、季繳都標在 Starter', (tester) async {
+    testWidgets('推薦徽章固定標在 Essential（月繳、季繳都是），不跟著選取；預設選取仍是 Starter 月繳',
+        (tester) async {
       await pumpPaywall(tester, state: freeWithProducts());
 
-      final starterBadge = _inBuyCard('starter_monthly', find.text('推薦'));
-      expect(_visibleCount(starterBadge), 1);
-      expect(_badgeIsOrange(tester, starterBadge), isTrue);
-      expect(
-          _visibleCount(_inBuyCard('essential_monthly', find.text('推薦'))), 0);
+      final essentialBadge = _inBuyCard('essential_monthly', find.text('推薦'));
+      expect(_buyCardSelected(tester, 'starter_monthly'), isTrue);
+      expect(_visibleCount(essentialBadge), 1);
+      expect(_badgeIsOrange(tester, essentialBadge), isTrue);
+      expect(_visibleCount(_inBuyCard('starter_monthly', find.text('推薦'))), 0);
       // 管理版的固定標籤（入門、最划算）不放進購買版。
       expect(find.text('入門'), findsNothing);
       expect(find.text('最划算'), findsNothing);
 
       await tester.tap(segment('季繳 省 10%'));
       await tester.pumpAndSettle();
+      expect(_buyCardSelected(tester, 'starter_quarterly'), isTrue);
       expect(
-          _visibleCount(_inBuyCard('starter_quarterly', find.text('推薦'))), 1);
+          _visibleCount(_inBuyCard('essential_quarterly', find.text('推薦'))), 1);
       expect(
-          _visibleCount(_inBuyCard('essential_quarterly', find.text('推薦'))), 0);
+          _visibleCount(_inBuyCard('starter_quarterly', find.text('推薦'))), 0);
     });
 
     testWidgets('價格還沒到：卡片寫價格同步中，購買鈕改成重新載入價格；切換與點卡照舊', (tester) async {
@@ -1577,9 +1579,12 @@ void main() {
           _inBuyCard('essential_monthly', find.text('價格同步中')), findsOneWidget);
       expect(inBottomBar(find.text('重新載入 App Store 價格')), findsOneWidget);
       expect(find.textContaining('平均每月'), findsNothing);
-      // 全部都還沒價格：預設、推薦都在 Starter 月繳；月繳／季繳照樣能切、卡照樣能點。
+      // 全部都還沒價格：預設在 Starter 月繳、推薦在 Essential；月繳／季繳照樣能切、
+      // 卡照樣能點。
       expect(_buyCardSelected(tester, 'starter_monthly'), isTrue);
-      expect(_visibleCount(_inBuyCard('starter_monthly', find.text('推薦'))), 1);
+      expect(
+          _visibleCount(_inBuyCard('essential_monthly', find.text('推薦'))), 1);
+      expect(_visibleCount(_inBuyCard('starter_monthly', find.text('推薦'))), 0);
       await tester.tap(segment('季繳'));
       await tester.pumpAndSettle();
       expect(_buyCardSelected(tester, 'starter_quarterly'), isTrue);
@@ -1611,8 +1616,9 @@ void main() {
 
       expect(periodToggle(), findsOneWidget);
       expect(_buyCardSelected(tester, 'starter_monthly'), isTrue);
-      expect(recommendedOn('starter_monthly'), 1);
-      // Essential 月繳沒有價格：點了不換選取。
+      // Essential 月繳沒有價格：不標推薦（也不改標到 Starter），點了不換選取。
+      expect(recommendedOn('essential_monthly'), 0);
+      expect(recommendedOn('starter_monthly'), 0);
       await tester.tap(_buyCard('essential_monthly'));
       await tester.pumpAndSettle();
       expect(_buyCardSelected(tester, 'starter_monthly'), isTrue);
@@ -1624,7 +1630,8 @@ void main() {
       expect(_buyCardSelected(tester, 'essential_quarterly'), isTrue);
       expect(find.text(r'以 NT$3,490 訂閱 Essential 季繳'), findsOneWidget);
       expect(renewalText(tester), '由 Apple ID 扣款，每 3 個月自動續訂，可隨時在 iPhone 設定取消');
-      // 買不到的 Starter 季繳不標推薦，點了也不換。
+      // 推薦在買得到的 Essential 季繳；買不到的 Starter 季繳點了也不換。
+      expect(recommendedOn('essential_quarterly'), 1);
       expect(recommendedOn('starter_quarterly'), 0);
       await tester.tap(_buyCard('starter_quarterly'));
       await tester.pumpAndSettle();
@@ -1637,7 +1644,8 @@ void main() {
       expect(find.text(r'以 NT$590 訂閱 Starter 月繳'), findsOneWidget);
     });
 
-    testWidgets('只有月繳：不放切換，兩張月繳卡都選得到，預設與推薦都是 Starter 月繳', (tester) async {
+    testWidgets('只有月繳：不放切換，兩張月繳卡都選得到，預設 Starter 月繳、推薦 Essential 月繳',
+        (tester) async {
       await pumpPaywall(
         tester,
         state: freeWith(['starter_monthly', 'essential_monthly']),
@@ -1645,14 +1653,15 @@ void main() {
 
       expect(periodToggle(), findsNothing);
       expect(_buyCardSelected(tester, 'starter_monthly'), isTrue);
-      expect(recommendedOn('starter_monthly'), 1);
+      expect(recommendedOn('essential_monthly'), 1);
+      expect(recommendedOn('starter_monthly'), 0);
       await tester.tap(_buyCard('essential_monthly'));
       await tester.pumpAndSettle();
       expect(_buyCardSelected(tester, 'essential_monthly'), isTrue);
       expect(find.text(r'以 NT$1,290 訂閱 Essential 月繳'), findsOneWidget);
     });
 
-    testWidgets('只有季繳：不放切換，預設退到 Starter 季繳、推薦跟著，Essential 季繳也選得到',
+    testWidgets('只有季繳：不放切換，預設退到 Starter 季繳，推薦在 Essential 季繳、也選得到',
         (tester) async {
       await pumpPaywall(
         tester,
@@ -1662,7 +1671,8 @@ void main() {
       expect(periodToggle(), findsNothing);
       expect(_buyCard('starter_monthly'), findsNothing);
       expect(_buyCardSelected(tester, 'starter_quarterly'), isTrue);
-      expect(recommendedOn('starter_quarterly'), 1);
+      expect(recommendedOn('essential_quarterly'), 1);
+      expect(recommendedOn('starter_quarterly'), 0);
       expect(find.text(r'以 NT$1,590 訂閱 Starter 季繳'), findsOneWidget);
       expect(renewalText(tester), '由 Apple ID 扣款，每 3 個月自動續訂，可隨時在 iPhone 設定取消');
       await tester.tap(_buyCard('essential_quarterly'));
