@@ -3088,3 +3088,74 @@ Deno.test("runCoachChat still treats its own result as fresh when the ledger reo
     key: "overExplains",
   });
 });
+
+// 成本記帳：模型每成功回一次就記一次（重試各算一次），記帳壞掉不影響生成。
+Deno.test("runCoachChat reports usage once per model reply, including a rejected attempt", async () => {
+  let calls = 0;
+  const harness = deps({
+    callClaude: () => {
+      calls++;
+      return Promise.resolve(
+        calls === 1 ? malformedClaudeCard() : validClaudeCard(),
+      );
+    },
+  });
+  const recorded: Array<{ model: string; latencyMs: number }> = [];
+  const result = await runCoachChat(
+    {
+      userId: "u1",
+      request,
+      tier: "starter",
+      accountIsTest: false,
+      apiKey: "key",
+    },
+    {
+      ...harness.deps,
+      recordUsage: ({ model, latencyMs }) =>
+        recorded.push({ model, latencyMs }),
+    },
+  );
+  assertEquals(result.status, 200);
+  assertEquals(recorded, [
+    { model: "claude-sonnet-5", latencyMs: 0 },
+    { model: "claude-sonnet-5", latencyMs: 0 },
+  ]);
+});
+
+Deno.test("runCoachChat does not report usage when the model call fails, and survives a throwing recorder", async () => {
+  let recordedOnFailure = 0;
+  const failing = deps({
+    callClaude: () => Promise.reject(new Error("timeout: claude api")),
+  });
+  const failed = await runCoachChat(
+    {
+      userId: "u1",
+      request,
+      tier: "starter",
+      accountIsTest: false,
+      apiKey: "key",
+    },
+    { ...failing.deps, recordUsage: () => void recordedOnFailure++ },
+  );
+  assertEquals(failed.status, 500);
+  assertEquals(recordedOnFailure, 0);
+
+  const ok = deps({});
+  const result = await runCoachChat(
+    {
+      userId: "u1",
+      request,
+      tier: "starter",
+      accountIsTest: false,
+      apiKey: "key",
+    },
+    {
+      ...ok.deps,
+      recordUsage: () => {
+        throw new Error("ledger down");
+      },
+    },
+  );
+  assertEquals(result.status, 200);
+  assertEquals(ok.deductCalls, 1);
+});

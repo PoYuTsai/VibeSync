@@ -43,6 +43,7 @@ import {
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
+import { recordAiUsageInBackground } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -694,6 +695,15 @@ export async function handleRequest(
       {
         callClaude: callClaudeAPI,
         callSemanticCritic: callClaudeAPI,
+        // 成本記帳：只記寫卡那一次的 token 與估算金額，不記內容；在背景做。
+        recordUsage: ({ model, response, latencyMs }) =>
+          recordAiUsageInBackground(supabase, {
+            userId: user.id,
+            requestType: "coach_chat",
+            model,
+            response,
+            latencyMs,
+          }),
         deductCredit: async ({ userId }) => {
           let latestSub = await fetchSubscription(supabase, userId);
           if (!latestSub) throw new Error("No subscription found");

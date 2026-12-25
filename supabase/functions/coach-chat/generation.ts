@@ -55,6 +55,15 @@ export interface GenerationDeps {
     charge: boolean;
   }) => Promise<{ charged: boolean; body: Record<string, unknown> }>;
   logger: GenerationLogger;
+  /**
+   * 模型成功回應後呼叫一次（每一次嘗試各一次），給成本記帳用。只給模型名稱、
+   * 原始回應與耗時；沒注入就什麼都不做。它丟例外也不影響生成。
+   */
+  recordUsage?: (args: {
+    model: string;
+    response: unknown;
+    latencyMs: number;
+  }) => void;
   onProgress?: (update: CoachChatProgressUpdate) => void;
   now?: () => number;
 }
@@ -204,6 +213,7 @@ export async function runCoachChat(
     }
 
     let claudeData: unknown;
+    const attemptStartedAt = now();
     emitProgress(deps, {
       stage: "generating",
       attempt,
@@ -230,6 +240,16 @@ export async function runCoachChat(
         attempt,
       });
       return { status: 500, body: { error: "AI 生成失敗" } };
+    }
+    // 這一次呼叫已經花了錢，不管後面驗證過不過都要記。
+    try {
+      deps.recordUsage?.({
+        model,
+        response: claudeData,
+        latencyMs: now() - attemptStartedAt,
+      });
+    } catch {
+      // 記帳失敗不影響生成。
     }
 
     emitProgress(deps, {

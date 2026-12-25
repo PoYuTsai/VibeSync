@@ -39,6 +39,7 @@ import {
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
+import { recordAiUsageInBackground } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -482,6 +483,15 @@ export async function handleRequest(req: Request): Promise<Response> {
     },
     {
       callClaude: callClaudeAPI,
+      // 成本記帳：只記 token 與估算金額，不記內容；在背景做。
+      recordUsage: ({ model, response, latencyMs }) =>
+        recordAiUsageInBackground(supabase, {
+          userId: user.id,
+          requestType: "coach_follow_up",
+          model,
+          response,
+          latencyMs,
+        }),
       deductCredit: async ({ userId }) => {
         // Batch C#2（plan C3）：對齊 coach-chat——生成期間額度可能被並發請求
         // 吃掉，扣費前重查 sub＋窗口 reset＋checkQuota（失敗時給 RC refresh

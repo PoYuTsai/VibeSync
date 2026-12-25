@@ -482,4 +482,43 @@ Deno.test("T7: follow-up callClaudeAPI disables thinking only for Sonnet 5", asy
   assertEquals("thinking" in bodies[1], false);
 });
 
+// 成本記帳：模型成功回應就記一次（就算後面驗證沒過），記帳壞掉不影響生成。
+Deno.test("usage: recorded once on success and on a rejected card; not on API failure; throwing recorder is harmless", async () => {
+  const recorded: string[] = [];
+  const record = ({ model }: { model: string }) => void recorded.push(model);
 
+  const ok = makeHarness(async () => claudeWrapped(VALID_CARD));
+  assertEquals(
+    (await runCoachFollowUp(BASE_INPUT, { ...ok.deps, recordUsage: record }))
+      .status,
+    200,
+  );
+  assertEquals(recorded, ["claude-sonnet-5"]);
+
+  const rejected = makeHarness(async () =>
+    claudeWrapped({ ...VALID_CARD, boundaryReminder: null })
+  );
+  const rejectedResult = await runCoachFollowUp(BASE_INPUT, {
+    ...rejected.deps,
+    recordUsage: record,
+  });
+  assertEquals(rejectedResult.status >= 500, true);
+  assertEquals(rejected.deductCalls.length, 0);
+  assertEquals(recorded.length, 2);
+
+  const failing = makeHarness(async () => {
+    throw new Error("timeout: claude api after 60000ms");
+  });
+  await runCoachFollowUp(BASE_INPUT, { ...failing.deps, recordUsage: record });
+  assertEquals(recorded.length, 2);
+
+  const throwing = makeHarness(async () => claudeWrapped(VALID_CARD));
+  const result = await runCoachFollowUp(BASE_INPUT, {
+    ...throwing.deps,
+    recordUsage: () => {
+      throw new Error("ledger down");
+    },
+  });
+  assertEquals(result.status, 200);
+  assertEquals(throwing.deductCalls.length, 1);
+});
