@@ -3,7 +3,17 @@ import {
   type SupabaseClient,
 } from "https://esm.sh/@supabase/supabase-js@2";
 import { withOperationalErrorMonitoring } from "../_shared/operational_error_monitor.ts";
+import {
+  createAlarmCooldown,
+  sendOpsNotification,
+} from "../_shared/ops_notify.ts";
 import { getTierFromProductId } from "./tiers.ts";
+import {
+  buildRevenueNotice,
+  buildRevenueWriteFailureAlarm,
+  WEBHOOK_AUTH_FAILURE_ALARM,
+  WEBHOOK_SECRET_MISSING_ALARM,
+} from "./ops_notice.ts";
 import {
   buildSubscriptionProductMetadata,
   resolveSubscriptionUpdateForWebhookEvent,
@@ -32,6 +42,25 @@ const REVENUE_EVENT_TYPES = new Set([
   "BILLING_ISSUE",
   "PRODUCT_CHANGE",
 ]);
+
+// 維運通知：送不出去只留 log，絕不影響 webhook 的回應。逾時壓在 2.5 秒內，
+// RevenueCat 等回應的時間遠比這長。
+const OPS_NOTIFY_TIMEOUT_MS = 2500;
+// 驗證失敗與密鑰沒設是外面任何人都觸發得了的，同類 30 分鐘只發一次。
+const allowWebhookAlarm = createAlarmCooldown(30 * 60 * 1000);
+
+async function notifyOps(
+  channel: "alarm" | "daily",
+  content: string | null,
+): Promise<void> {
+  if (!content) return;
+  const delivered = await sendOpsNotification({
+    channel,
+    content,
+    timeoutMs: OPS_NOTIFY_TIMEOUT_MS,
+  });
+  if (!delivered) console.warn(`Ops notification not delivered (${channel})`);
+}
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -70,9 +99,12 @@ async function recordRevenueEvent(
   eventType: string,
   userId: string,
   productId: string,
-) {
+): Promise<
+  | { outcome: "skipped" | "inserted" | "duplicate" }
+  | { outcome: "failed"; errorCode: string | null }
+> {
   if (!REVENUE_EVENT_TYPES.has(eventType) || !productId) {
-    return;
+    return { outcome: "skipped" };
   }
 
   const eventTimestamp = normalizeTimestampMs(event.event_timestamp_ms) ??
@@ -92,7 +124,7 @@ async function recordRevenueEvent(
   });
 
   if (!error) {
-    return;
+    return { outcome: "inserted" };
   }
 
   if (error.code === "23505") {
@@ -101,10 +133,14 @@ async function recordRevenueEvent(
         optionalString(event.id) ?? eventType
       }`,
     );
-    return;
+    return { outcome: "duplicate" };
   }
 
   console.error("Failed to record revenue event (non-fatal):", error);
+  return {
+    outcome: "failed",
+    errorCode: typeof error.code === "string" ? error.code : null,
+  };
 }
 
 async function sha256Prefix(input: string): Promise<string> {
@@ -137,6 +173,9 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
     const webhookSecret = Deno.env.get("REVENUECAT_WEBHOOK_SECRET");
     if (!webhookSecret) {
       console.error("REVENUECAT_WEBHOOK_SECRET is not configured");
+      if (allowWebhookAlarm("secret_missing")) {
+        await notifyOps("alarm", WEBHOOK_SECRET_MISSING_ALARM);
+      }
       return jsonResponse({ error: "Server misconfigured" }, 500);
     }
 
@@ -162,6 +201,9 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
       };
 
       console.error(`Invalid webhook authorization: ${JSON.stringify(debug)}`);
+      if (allowWebhookAlarm("auth_failed")) {
+        await notifyOps("alarm", WEBHOOK_AUTH_FAILURE_ALARM);
+      }
       return jsonResponse({ error: "Unauthorized" }, 401);
     }
 
@@ -222,6 +264,17 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
 
     if (app_user_id.startsWith("$RCAnonymousID")) {
       console.log("Skipping anonymous user event");
+      // 匿名 id 的事件不改任何帳號，也不進 revenue_events。正式環境的要讓人知道：
+      // 錢收了，卻沒有對到帳號。
+      await notifyOps(
+        "daily",
+        buildRevenueNotice({
+          event,
+          type,
+          productId: effectiveProductId,
+          anonymous: true,
+        }),
+      );
       return jsonResponse({ success: true, message: "Skipped anonymous user" });
     }
 
@@ -557,13 +610,29 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
         break;
     }
 
-    await recordRevenueEvent(
+    const revenueRecord = await recordRevenueEvent(
       supabase,
       event,
       type,
       app_user_id,
       effectiveProductId,
     );
+    // 只在第一次寫進去時通知：RevenueCat 重送同一個事件會是 duplicate，不重複通知。
+    // 放在訂閱更新之前，這樣更新失敗、靠重送才成功的事件也通知得到。
+    if (revenueRecord.outcome === "inserted") {
+      await notifyOps(
+        "daily",
+        buildRevenueNotice({ event, type, productId: effectiveProductId }),
+      );
+    } else if (revenueRecord.outcome === "failed") {
+      await notifyOps(
+        "alarm",
+        buildRevenueWriteFailureAlarm({
+          type,
+          errorCode: revenueRecord.errorCode,
+        }),
+      );
+    }
 
     if (shouldUpdate) {
       // The pre-read stale-EXPIRATION guard (see EXPIRATION case) is not enough
