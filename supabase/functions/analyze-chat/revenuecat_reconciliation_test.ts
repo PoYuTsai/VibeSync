@@ -8,6 +8,7 @@ import {
   collectTiersFromRevenueCatPayload,
   createRevenueCatTierRefresher,
 } from "./revenuecat_reconciliation.ts";
+import { buildRevenueCatUserIdCandidates as buildSyncSubscriptionCandidates } from "../sync-subscription/revenuecat_identity.ts";
 
 const USER = "00000000-0000-4000-8000-000000000001";
 
@@ -198,4 +199,58 @@ Deno.test("RC candidates：去重、去空白、保序", () => {
     buildRevenueCatUserIdCandidates({ revenueCatAppUserId: "", userId: USER }),
     [USER],
   );
+});
+
+const VICTIM = "00000000-0000-4000-8000-0000000000ff";
+const ANON = "$RCAnonymousID:0123456789abcdef0123456789abcdef";
+
+Deno.test("RC candidates：App 傳來別人的帳號 id 不會被拿去查", () => {
+  // 補查到的方案會寫回「當前帳號」。如果照單全收 App 傳來的 id，
+  // 傳一個付費用戶的 Supabase user id 就能把對方的方案併到自己身上。
+  assertEquals(
+    buildRevenueCatUserIdCandidates({
+      revenueCatAppUserId: VICTIM,
+      userId: USER,
+    }),
+    [USER],
+  );
+});
+
+Deno.test("RC candidates：匿名 id 仍會查，而且排在自己的帳號之後", () => {
+  // 登入前在這支手機上買的方案掛在匿名 id 底下；那個 id 猜不到、只存在本機。
+  assertEquals(
+    buildRevenueCatUserIdCandidates({
+      revenueCatAppUserId: `  ${ANON}  `,
+      userId: USER,
+    }),
+    [USER, ANON],
+  );
+});
+
+Deno.test("RC candidates：跟 sync-subscription 的規則逐例相同", () => {
+  // 兩支函式各有一份這條規則（各自打包部署）。這條測試讓它們不會再走岔。
+  for (
+    const hint of [
+      "",
+      "   ",
+      USER,
+      `  ${USER}  `,
+      VICTIM,
+      ANON,
+      ` ${ANON} `,
+      "$RCAnonymousID",
+      "rc_custom_alias",
+      "$rcanonymousid:lowercase",
+      `x${ANON}`,
+    ]
+  ) {
+    assertEquals(
+      buildRevenueCatUserIdCandidates({
+        revenueCatAppUserId: hint,
+        userId: USER,
+      }),
+      buildSyncSubscriptionCandidates(USER, hint),
+      `hint=${JSON.stringify(hint)}`,
+    );
+  }
 });
