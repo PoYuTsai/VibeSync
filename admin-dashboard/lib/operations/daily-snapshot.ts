@@ -15,7 +15,10 @@ type Num = number | null;
 export interface DailyView {
   day: string;
   delivered: boolean;
-  /** 日帳內容讀得出來，而且是這一天的。false 代表這一列壞了，數字不可信。 */
+  /**
+   * 日帳內容讀得出來：是這一天的，而且至少有一個區塊有內容，或有說明哪些區塊
+   * 未取得。false 代表這一列壞了，數字不可信。
+   */
   readable: boolean;
   /** 當天算不出來的區塊名稱（英文鍵）。 */
   unavailable: string[];
@@ -85,7 +88,12 @@ export function toDailyView(row: DailySnapshotRow): DailyView {
   return {
     day: row.day,
     delivered: typeof row.delivered_at === "string",
-    readable: payloadDay === row.day,
+    // 只有日期、八個區塊全空、也沒說哪些未取得：正常流程寫不出這種內容，當成壞的。
+    readable: payloadDay === row.day &&
+      ([users, subs, revenue, webhook, ai, cost, feedback, cron].some((part) =>
+        part !== null
+      ) ||
+        (Array.isArray(rawUnavailable) && rawUnavailable.length > 0)),
     unavailable: Array.isArray(rawUnavailable)
       ? rawUnavailable.filter((v): v is string => typeof v === "string")
       : [],

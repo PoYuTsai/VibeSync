@@ -185,6 +185,25 @@ test("壞掉但已送達的日帳：一定有一條警告", () => {
   }
 });
 
+// 主審第 2 輪殘餘風險：日期對、但數字全沒了的日帳，不能顯示成「沒有需要處理的事」。
+test("只剩日期的日帳算壞的；八塊都算不出來但有說明的算讀得出來", () => {
+  const onlyDay = toDailyView(row({ day: "2026-12-24" }));
+  assert.equal(onlyDay.readable, false);
+  assert.equal(dailyWarnings(onlyDay)[0], "這一天的日帳內容讀不出來，下面的數字不可信");
+
+  const emptyList = toDailyView(row({ day: "2026-12-24", unavailable: [] }));
+  assert.equal(emptyList.readable, false);
+
+  const allUnavailable = toDailyView(
+    row({ day: "2026-12-24", unavailable: ["users", "revenue"], users: null, revenue: null }),
+  );
+  assert.equal(allUnavailable.readable, true);
+  assert.equal(dailyWarnings(allUnavailable)[0], "有數字未取得：用戶、收入");
+
+  const oneSection = toDailyView(row({ day: "2026-12-24", cron: { runs: 1, failed: 0 } }));
+  assert.equal(oneSection.readable, true);
+});
+
 test("今日頁：付款通知整塊未取得時，不寫成從未收到", () => {
   const source = readFileSync(
     new URL("../../../app/(dashboard)/today/page.tsx", import.meta.url),
