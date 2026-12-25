@@ -101,6 +101,40 @@ void main() {
     });
   });
 
+  group('storePriceLabel', () {
+    String label(double price, String priceString) => storePriceLabel(
+          StoreProduct(
+            'starter_monthly',
+            'description',
+            'Starter',
+            price,
+            priceString,
+            'TWD',
+          ),
+        );
+
+    test('整數金額拿掉「.00」，幣別符號與千分位照原字串', () {
+      expect(label(590, r'NT$590.00'), r'NT$590');
+      expect(label(1290, r'NT$1,290.00'), r'NT$1,290');
+      expect(label(1590, '1.590,00 €'), '1.590 €');
+      expect(label(129900, '₹1,29,900.00'), '₹1,29,900');
+    });
+
+    test('本來就沒有小數、或真的有零頭：照原樣', () {
+      expect(label(1290, r'NT$1,290'), r'NT$1,290');
+      expect(label(19.99, r'$19.99'), r'$19.99');
+      expect(label(19.5, r'$19.50'), r'$19.50');
+      // 千分位不是小數點：1.000 是一千，不能變成 1。
+      expect(label(1000, '1.000 €'), '1.000 €');
+    });
+
+    test('看不懂或跟 price 對不上：照 App Store 的字串，不自己改', () {
+      expect(label(1290, '價格'), '價格');
+      expect(label(590, r'NT$1,290.00'), r'NT$1,290.00');
+      expect(label(0, r'NT$0.00'), r'NT$0.00');
+    });
+  });
+
   // Onboarding 第 9 步：購買版季繳卡的灰色月均價小字。
   group('quarterlyMonthlyAverageLabel', () {
     StoreProduct quarterly(double price, String priceString) => StoreProduct(
@@ -141,11 +175,16 @@ void main() {
       );
       expect(
         quarterlyMonthlyAverageLabel(quarterly(1590, '1.590,00 €')),
-        '平均每月 530,00 €',
+        '平均每月 530 €',
       );
       expect(
         quarterlyMonthlyAverageLabel(quarterly(1590, r'NT$1,590.00')),
-        r'平均每月 NT$530.00',
+        r'平均每月 NT$530',
+      );
+      // 除不盡才留小數。
+      expect(
+        quarterlyMonthlyAverageLabel(quarterly(20, r'$20.00')),
+        r'平均每月約 $6.67',
       );
     });
 

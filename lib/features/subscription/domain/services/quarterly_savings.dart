@@ -24,9 +24,18 @@ String? quarterlySavingsLabel({
   return '省 $percent%';
 }
 
+/// 付費頁顯示的扣款金額：App Store 給的字串，只拿掉整數金額後面的「.00」
+///（NT$1,290.00 → NT$1,290），其他字原樣保留。有零頭的金額（$19.99）、看不懂或跟
+/// [StoreProduct.price] 對不上的字串照原樣顯示，不自己改數字。
+String storePriceLabel(StoreProduct product) =>
+    _StorePriceFormat.tryParse(product.priceString, product.price)
+        ?.wholeAmountText ??
+    product.priceString;
+
 /// 季繳的月均價小字（Onboarding 第 9 步）：扣款金額 ÷ 3，無條件進位到價格的最小位數
 /// （寧可多算一點，也不把每月成本說少）。幣別符號、千分位、小數點照 StoreKit 的
-/// priceString，只把數字換掉；整除時寫「平均每月」，進位過的寫「平均每月約」。
+/// priceString，只把數字換掉，整數金額跟扣款金額一樣不寫「.00」；整除時寫「平均每月」，
+/// 進位過的寫「平均每月約」。
 ///
 /// 這只是補充說明，扣款金額才是主角。解不出 priceString 的數字、解出來跟
 /// [StoreProduct.price] 對不上、或算出來沒有比扣款金額小，就回傳 null 不顯示——
@@ -61,6 +70,7 @@ class _StorePriceFormat {
     required this.decimalSeparator,
     required this.groupSeparator,
     required this.minorUnits,
+    this.wholeAmountText,
   });
 
   final String prefix;
@@ -71,6 +81,10 @@ class _StorePriceFormat {
 
   /// 金額換成最小單位（TWD 是元；兩位小數的幣別是分）。
   final int minorUnits;
+
+  /// 小數全是 0 時，原字串拿掉小數點和後面的 0；本來就沒有小數、或有零頭是 null。
+  /// 整數部分直接沿用原字串，不重排千分位。
+  final String? wholeAmountText;
 
   /// 兩種讀法（最後一個符號是小數點／全部都是千分位）都試，只收跟 [price]
   /// 對得上的那一種；都對不上就是看不懂，回傳 null。
@@ -106,6 +120,8 @@ class _StorePriceFormat {
           minorUnits: int.parse(
             '${integerPart.replaceAll(_nonDigit, '')}$fraction',
           ),
+          wholeAmountText:
+              int.parse(fraction) == 0 ? '$prefix$integerPart$suffix' : null,
         ));
       }
     }
@@ -117,7 +133,7 @@ class _StorePriceFormat {
     return null;
   }
 
-  /// 用同一種寫法寫出另一個金額（最小單位）。
+  /// 用同一種寫法寫出另一個金額（最小單位）；小數全是 0 就不寫小數。
   String format(int minorUnits) {
     final unit = _unit(decimals);
     var integer = (minorUnits ~/ unit).toString();
@@ -130,7 +146,7 @@ class _StorePriceFormat {
       }
       integer = buffer.toString();
     }
-    if (decimals == 0) return '$prefix$integer$suffix';
+    if (minorUnits % unit == 0) return '$prefix$integer$suffix';
     final fraction = (minorUnits % unit).toString().padLeft(decimals, '0');
     return '$prefix$integer$decimalSeparator$fraction$suffix';
   }

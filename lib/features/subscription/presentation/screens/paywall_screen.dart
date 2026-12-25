@@ -982,7 +982,7 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    option.priceString ?? '價格同步中',
+                    option.priceLabel ?? '價格同步中',
                     style: AppTypography.headlineMedium.copyWith(
                       color: AppColors.onBackgroundPrimary,
                       fontWeight: FontWeight.w800,
@@ -1205,7 +1205,7 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
     }
     if (isCurrentPlan) return '目前方案';
     if (selectedProduct == null) return '重新載入 App Store 價格';
-    final price = selected?.priceString ?? selectedProduct.priceString;
+    final price = selected?.priceLabel ?? storePriceLabel(selectedProduct);
     final planName = '${_tierLabel(selectedTier)} ${selected?.period ?? ''}';
     if (subscription.tier == selectedTier) {
       return '以 $price 改用 $planName';
@@ -1258,7 +1258,7 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
     required bool isDowngrade,
     required bool isCurrentPlan,
   }) {
-    final price = option.priceString ?? '正在向 App Store 取得價格';
+    final price = option.priceLabel ?? '正在向 App Store 取得價格';
     final billingCycle = option.isQuarterly ? '每 3 個月自動續訂' : '每月自動續訂';
     final title = isCurrentPlan ? '目前方案' : '本次扣款金額';
     final note = isDowngrade
@@ -1664,7 +1664,7 @@ class _PaywallScreenState extends ConsumerState<PaywallScreen> {
     required bool isRecommended,
     required VoidCallback onTap,
   }) {
-    final priceLabel = option.priceString ?? '價格同步中';
+    final priceLabel = option.priceLabel ?? '價格同步中';
     final billingCycle = option.isQuarterly ? '每 3 個月自動續訂' : '每月自動續訂';
 
     return PressableScale(
@@ -2310,5 +2310,10 @@ class _PaywallOption {
   bool get isReady => purchasableProduct != null;
   bool get isQuarterly => id.contains('quarterly');
   String? get productId => purchasableProduct?.identifier;
-  String? get priceString => purchasableProduct?.priceString;
+
+  /// 畫面上的扣款金額（整數不帶「.00」）；還沒拿到 App Store 價格是 null。
+  String? get priceLabel {
+    final product = purchasableProduct;
+    return product == null ? null : storePriceLabel(product);
+  }
 }
