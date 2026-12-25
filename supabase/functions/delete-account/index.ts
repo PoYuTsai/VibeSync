@@ -166,12 +166,12 @@ serve(withOperationalErrorMonitoring("delete-account", async (req) => {
     // 投遞有 3 秒上限（App 端整個請求預算 60 秒），任何失敗都只留 console
     if (failedCleanups.length > 0) {
       const content = buildCleanupFailureAlert({ failures: failedCleanups, userRef: await userRefFor(user.id) });
-      // 先走 webhook 網址；沒設或送不到就改用機器人發到維運告警頻道。正式環境只設了
-      // 機器人，沒有 webhook 網址，只靠前者這則告警永遠送不出去（2026-12-25 盤點）。
-      const delivered = await deliverCleanupAlert({
-        webhookUrl: DISCORD_ALERT_WEBHOOK_URL,
-        content,
-      }) || await sendOpsNotification({ channel: "alarm", content });
+      // 有設 webhook 網址就走它；沒設就用機器人發到維運告警頻道。只走其中一條，
+      // 3 秒上限不變。正式環境只設了機器人、沒有 webhook 網址，之前這則告警永遠
+      // 送不出去（2026-12-25 盤點）。
+      const delivered = DISCORD_ALERT_WEBHOOK_URL
+        ? await deliverCleanupAlert({ webhookUrl: DISCORD_ALERT_WEBHOOK_URL, content })
+        : await sendOpsNotification({ channel: "alarm", content, timeoutMs: 3000 });
       if (!delivered) console.warn("Cleanup failure alert not delivered:", failedCleanups.map((f) => f.table).join(","));
     }
 
