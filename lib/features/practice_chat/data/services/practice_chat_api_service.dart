@@ -2378,24 +2378,15 @@ Future<PracticeInvokeResponse> _defaultBackupInvoker(
   return PracticeInvokeResponse(status: res.status, data: res.data);
 }
 
-/// 權杖照手機時鐘剩不到這麼久，就算該換新了。SDK 剩不到 40 秒會自己開始換（每 10 秒看一次），剩不到 30 秒時送出前
-/// 會先等換好；這裡抓寬一點，不會它已經在換、這裡還拿舊的送。
-const Duration kPracticeTokenRenewalMargin = Duration(seconds: 60);
-
 /// 送出那一刻的登入狀態：帳號與它的權杖，取自同一份 session（#176 主審第 1 輪 P1-4）。
 class PracticeSessionCredentials {
   const PracticeSessionCredentials({
     required this.userId,
     required this.accessToken,
-    this.renewal,
   });
 
   final String userId;
   final String accessToken;
-
-  /// 權杖該換新了（[kPracticeTokenRenewalMargin]）才有：叫它就等換新的結果，已經在換的共用那一次，換不到會丟例外。
-  /// 只有首局引導的請求會先等它（`TokenRenewedPracticeGuideRepository`）；其他請求不看。
-  final Future<void> Function()? renewal;
 }
 
 /// 從同一份登入狀態讀帳號和權杖；session 的 user 跟 currentUser 不一樣就當沒有（比照任務卡「再調一下」的
@@ -2410,16 +2401,7 @@ PracticeSessionCredentials? currentPracticeSessionCredentials() {
   return PracticeSessionCredentials(
     userId: user.id,
     accessToken: session.accessToken,
-    renewal: _expiresSoon(session) ? () => auth.refreshSession() : null,
   );
-}
-
-bool _expiresSoon(Session session) {
-  final expiresAt = session.expiresAt;
-  if (expiresAt == null) return false;
-  final left = DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000)
-      .difference(DateTime.now());
-  return left < kPracticeTokenRenewalMargin;
 }
 
 /// 帶著指定權杖送出。
@@ -2447,12 +2429,11 @@ Future<PracticeInvokeResponse> defaultPracticeAuthorizedInvoker(
 }
 
 /// 請求沒有送出：這個聊天控制器已經過期（換帳號、清理中、資料清過），或登入的已經不是它的資料主人
-/// （#176 主審第 1 輪 P1-4）；首局引導的請求還有一種，權杖該換新卻沒換到。
+/// （#176 主審第 1 輪 P1-4）。
 class PracticeRequestNotSentException implements Exception {
   const PracticeRequestNotSentException(this.reason);
 
-  /// `stale`＝控制器過期；`account_changed`＝登入的不是資料主人（或沒有人登入）；`token_not_renewed`＝權杖該換新、
-  /// 沒換到（連不上、等太久、被拒絕）。
+  /// `stale`＝控制器過期；`account_changed`＝登入的不是資料主人（或沒有人登入）。
   final String reason;
 
   @override

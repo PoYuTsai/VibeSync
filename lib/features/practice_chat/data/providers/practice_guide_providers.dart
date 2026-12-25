@@ -101,9 +101,6 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   /// 伺服器上一次回答的時間；null＝這次開 App 還沒問到過，或之後要重問卻問不到（[_giveUp]）。
   DateTime? _answeredAt;
 
-  /// 上一次要問時請求沒送出去（權杖該換新、沒換到）。
-  bool _notSent = false;
-
   /// 問過、沒問到（[_giveUp]）；[_answeredAt] 有值時不看。
   bool _gaveUp = false;
 
@@ -179,9 +176,9 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     unawaited(sync());
   }
 
-  /// 這次開 App 還沒問到過、或上一次沒送出去才問（`App` 登入狀態變了就叫一次）；問到過的不多問。
+  /// 這次開 App 還沒問到過才問（`App` 登入狀態變了就叫一次）；問到過的不多問。
   void askIfUnanswered() {
-    if (_answeredAt == null || _notSent) unawaited(sync());
+    if (_answeredAt == null) unawaited(sync());
   }
 
   /// 這次問不到：開新的一段不拿上次的答案來鎖（開關可能已經關掉，也可能別台剛解鎖），照沒有這個功能；已經鎖著的那
@@ -196,14 +193,12 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
     final repository = _repository;
     if (repository == null || !_live) return false;
     _askedAt = _now();
-    _notSent = false;
     try {
       final reply = await repository.sync();
       if (!_live) return false;
       _accept(reply);
     } catch (error) {
       debugPrint('Practice guide sync failed: ${error.runtimeType}');
-      _notSent = error is PracticeRequestNotSentException;
       if (_live && _answeredAt == null) _giveUp();
       return false;
     }
@@ -628,24 +623,15 @@ final practiceGuideProvider =
     currentEpoch: ref.read(practiceLocalDataEpochProvider),
     currentAccess: () => gate.access,
   );
-  final credentials = ref.read(practiceSessionCredentialsProvider);
   return PracticeGuideNotifier(
     ownerId: ownerId,
-    // 權杖該換新的先等換好再送，換不到就不送；之後換好了由 `App` 補問。
-    repository: TokenRenewedPracticeGuideRepository(
-      ref.read(practiceGuideRepositoryFactoryProvider)(
-        ownerId,
-        PracticeRequestGuard(
-          ownerId: ownerId,
-          isStale: () => fence.isStale,
-          credentials: credentials,
-        ),
+    repository: ref.read(practiceGuideRepositoryFactoryProvider)(
+      ownerId,
+      PracticeRequestGuard(
+        ownerId: ownerId,
+        isStale: () => fence.isStale,
+        credentials: ref.read(practiceSessionCredentialsProvider),
       ),
-      () {
-        // 登入的不是資料主人就不替他換權杖：送出前的那一關會擋下。
-        final current = credentials();
-        return current?.userId == ownerId ? current?.renewal?.call() : null;
-      },
     ),
     store: FencedPracticeGuideStore(
       ref.read(practiceGuideStoreProvider),
