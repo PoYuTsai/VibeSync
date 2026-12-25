@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/server/admin-supabase";
+import {
+  REVENUE_ENVIRONMENT_SELECT,
+  countedRevenueUsd,
+  realPaidTier,
+} from "@/lib/operations/real-numbers";
 
 export const dynamic = "force-dynamic";
-
-type Tier = "free" | "starter" | "essential";
 
 interface UserRow {
   id: string;
@@ -16,34 +19,18 @@ interface TestUserRow {
 interface SubscriptionRow {
   user_id: string;
   tier: string | null;
-  status: string | null;
   expires_at: string | null;
+  revenuecat_environment: string | null;
 }
 
 interface RevenueEventRow {
   event_type: string;
   price_usd: number | string | null;
+  environment: string | null;
 }
 
 interface AiLogRow {
   status: string;
-}
-
-function normalizeTier(tier: string | null | undefined): Tier {
-  return tier === "starter" || tier === "essential" ? tier : "free";
-}
-
-function hasFutureExpiration(subscription: SubscriptionRow): boolean {
-  if (!subscription.expires_at) return false;
-  const expiresAt = new Date(subscription.expires_at).getTime();
-  return Number.isFinite(expiresAt) && expiresAt > Date.now();
-}
-
-function hasPaidEntitlement(subscription: SubscriptionRow): boolean {
-  const tier = normalizeTier(subscription.tier);
-  if (tier === "free") return false;
-  if (subscription.status === "active") return true;
-  return subscription.status === "cancelled" && hasFutureExpiration(subscription);
 }
 
 function monthStartIso() {
@@ -69,10 +56,12 @@ export async function GET() {
   ] = await Promise.all([
     supabase.from("test_users").select("user_id"),
     supabase.from("users").select("id").limit(1000),
-    supabase.from("subscriptions").select("user_id, tier, status, expires_at"),
+    supabase
+      .from("subscriptions")
+      .select("user_id, tier, expires_at, revenuecat_environment"),
     supabase
       .from("revenue_events")
-      .select("event_type, price_usd")
+      .select(`event_type, price_usd, ${REVENUE_ENVIRONMENT_SELECT}`)
       .gte("event_timestamp", monthStartIso()),
     supabase
       .from("ai_logs")
@@ -105,15 +94,13 @@ export async function GET() {
       .map((user) => user.id)
   );
 
+  const nowMs = Date.now();
   const activeSubscriptions = ((subscriptionsResult.data ?? []) as SubscriptionRow[])
     .filter((subscription) => realUserIds.has(subscription.user_id))
-    .filter(hasPaidEntitlement).length;
+    .filter((subscription) => realPaidTier(subscription, nowMs) !== null).length;
 
   const monthlyRevenue = ((revenueResult.data ?? []) as RevenueEventRow[])
-    .filter((event) =>
-      event.event_type === "INITIAL_PURCHASE" || event.event_type === "RENEWAL"
-    )
-    .reduce((sum, event) => sum + Number(event.price_usd ?? 0), 0);
+    .reduce((sum, event) => sum + countedRevenueUsd(event), 0);
 
   const aiLogs = (aiLogsResult.data ?? []) as AiLogRow[];
   const aiSuccessRate = aiLogs.length > 0
@@ -133,8 +120,8 @@ export async function GET() {
     },
     sources: {
       totalUsers: "users - test_users",
-      activeSubscriptions: "subscriptions entitlement status",
-      monthlyRevenue: "revenue_events",
+      activeSubscriptions: "subscriptions：付費方案、正式環境、未過期",
+      monthlyRevenue: "revenue_events（只算正式環境）",
       aiSuccessRate: "ai_logs last 7 days",
     },
   });

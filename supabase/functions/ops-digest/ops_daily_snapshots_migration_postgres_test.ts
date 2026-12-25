@@ -9,6 +9,12 @@ const migrationSql = await Deno.readTextFile(
   new URL(`../../migrations/${MIGRATION}`, import.meta.url),
 );
 
+// 第二支只重建彙總函式（內部測試帳號不算進兩個警告數字）；兩支照順序都套。
+const FOLLOW_UP = "20261226120000_ops_snapshot_exclude_test_accounts.sql";
+const followUpSql = await Deno.readTextFile(
+  new URL(`../../migrations/${FOLLOW_UP}`, import.meta.url),
+);
+
 const DAY = "2026-12-24";
 // 台北 12/24 的範圍是 UTC 12/23 16:00 到 12/24 16:00。
 const IN_DAY = "2026-12-24T03:00:00Z";
@@ -69,6 +75,7 @@ async function freshDb(options: { withCron?: boolean } = {}): Promise<PGlite> {
     `);
   }
   await db.exec(migrationSql);
+  await db.exec(followUpSql);
   return db;
 }
 
@@ -134,7 +141,7 @@ async function seedRevenue(
 Deno.test("空資料庫：每個區塊都算得出來而且是 0，只有排程是未取得", async () => {
   const db = await freshDb();
   const s = await build(db);
-  assertEquals(s.version, 1);
+  assertEquals(s.version, 2);
   assertEquals(s.day, DAY);
   assertEquals(s.unavailable, ["cron"]);
   assertEquals(s.cron, null);
@@ -229,6 +236,17 @@ Deno.test("S2 付費人數：只算正式環境、沒過期、不是測試帳號
   await db.query("INSERT INTO public.test_users (user_id) VALUES ($1), ($1)", [
     U(7),
   ]);
+  // R1：內部測試帳號掛著過期、不是正式環境的付費方案，只算在「測試帳號」那一格。
+  await seedSubscription(db, 10, {
+    tier: "essential",
+    expires: past,
+    env: "SANDBOX",
+  });
+  await seedSubscription(db, 11, { tier: "essential" });
+  await db.query(
+    "INSERT INTO public.test_users (user_id) VALUES ($1), ($2)",
+    [U(10), U(11)],
+  );
   await seedSubscription(db, 8, { tier: "free" });
   await seedSubscription(db, 9, {
     tier: "free",
@@ -245,9 +263,10 @@ Deno.test("S2 付費人數：只算正式環境、沒過期、不是測試帳號
     cancelled_not_yet_expired: 1,
     paid_tier_but_expired: 2, // 5（過期）與 6（沒有到期日）
     paid_tier_not_production: 2, // 4（沙盒）與 6（沒有環境）
-    paid_tier_test_account: 1, // 7
+    paid_tier_test_account: 3, // 7、10、11
   });
-  assertEquals(s.users.test_accounts, 1);
+  assertEquals(s.users.test_accounts, 3);
+  assertEquals(s.version, 2);
 });
 
 Deno.test("S3、S4 收入：只算正式環境的購買與續訂；退款同時算在取消裡", async () => {

@@ -152,11 +152,16 @@ export function formatDigest(snapshot: Record<string, unknown>): string {
     if ((num(subs, "paid_tier_not_production") ?? 0) > 0) {
       oddities.push(`非正式環境 ${count(subs, "paid_tier_not_production")}`);
     }
-    if ((num(subs, "paid_tier_test_account") ?? 0) > 0) {
-      oddities.push(`測試帳號 ${count(subs, "paid_tier_test_account")}`);
-    }
     if (oddities.length > 0) {
       lines.push(`　⚠️ 方案是付費但不算付費用戶：${oddities.join("｜")}`);
+    }
+    // 內部測試帳號掛付費方案是刻意的，只說明、不當警告。
+    if ((num(subs, "paid_tier_test_account") ?? 0) > 0) {
+      lines.push(
+        `　另有內部測試帳號 ${
+          count(subs, "paid_tier_test_account")
+        } 個掛付費方案（不算付費用戶）`,
+      );
     }
   } else {
     lines.push("【訂閱】未取得");
@@ -343,6 +348,9 @@ export async function handleDigestRequest(
       if (!stored) throw new Error("snapshot_missing_after_insert");
     }
     const snapshot = stored.payload;
+    // 存著的內容不是這一天的就不發、也不記已送出：寧可讓排程告警，也不把別天或
+    // 空的內容當成這一天的摘要（主審第 2 輪殘餘風險 1）。
+    if (snapshot.day !== day) throw new Error("stored_snapshot_day_mismatch");
 
     const delivered = await deps.notify(formatDigest(snapshot));
     if (!delivered) {

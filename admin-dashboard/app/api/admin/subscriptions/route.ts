@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/server/admin-supabase";
+import { realPaidTier } from "@/lib/operations/real-numbers";
 
 export const dynamic = "force-dynamic";
 
@@ -14,44 +15,15 @@ interface DbSubscription {
   tier: Tier | string | null;
   status: string | null;
   expires_at: string | null;
+  revenuecat_environment: string | null;
 }
 
-function normalizeTier(tier: string | null | undefined): Tier {
-  return tier === "starter" || tier === "essential" ? tier : "free";
-}
-
-function hasFutureExpiration(subscription: DbSubscription): boolean {
-  if (!subscription.expires_at) {
-    return false;
-  }
-
-  const expiresAt = new Date(subscription.expires_at).getTime();
-  return Number.isFinite(expiresAt) && expiresAt > Date.now();
-}
-
-function hasPaidEntitlement(subscription: DbSubscription | undefined): boolean {
-  if (!subscription) {
-    return false;
-  }
-
-  const tier = normalizeTier(subscription.tier);
-  if (tier === "free") {
-    return false;
-  }
-
-  if (subscription.status === "active") {
-    return true;
-  }
-
-  return subscription.status === "cancelled" && hasFutureExpiration(subscription);
-}
-
-function effectiveTier(subscription: DbSubscription | undefined): Tier {
-  if (!hasPaidEntitlement(subscription)) {
-    return "free";
-  }
-
-  return normalizeTier(subscription?.tier);
+// 付費＝方案付費、正式環境、還沒過期。過期沒降級的、沙盒買的都算 free。
+function effectiveTier(
+  subscription: DbSubscription | undefined,
+  nowMs: number,
+): Tier {
+  return realPaidTier(subscription, nowMs) ?? "free";
 }
 
 export async function GET() {
@@ -105,7 +77,7 @@ export async function GET() {
   if (userIds.length > 0) {
     const { data: subscriptionRows, error: subscriptionsError } = await supabase
       .from("subscriptions")
-      .select("user_id, tier, status, expires_at")
+      .select("user_id, tier, status, expires_at, revenuecat_environment")
       .in("user_id", userIds);
 
     if (subscriptionsError) {
@@ -122,9 +94,10 @@ export async function GET() {
     subscriptions.map((subscription) => [subscription.user_id, subscription])
   );
 
+  const nowMs = Date.now();
   const tierCounts = realUsers.reduce<Record<Tier, number>>(
     (counts, user) => {
-      const tier = effectiveTier(subscriptionByUserId.get(user.id));
+      const tier = effectiveTier(subscriptionByUserId.get(user.id), nowMs);
       counts[tier] += 1;
       return counts;
     },
@@ -137,7 +110,8 @@ export async function GET() {
   ).length;
   const cancelledButUsable = subscriptions.filter(
     (subscription) =>
-      subscription.status === "cancelled" && hasPaidEntitlement(subscription)
+      subscription.status === "cancelled" &&
+      realPaidTier(subscription, nowMs) !== null
   ).length;
   const expired = subscriptions.filter(
     (subscription) => subscription.status === "expired"
