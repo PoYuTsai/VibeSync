@@ -4,6 +4,7 @@ import {
   formatDigest,
   handleDigestRequest,
   isAuthorizedDigestCall,
+  parseDeepseekBalance,
   resolveDigestDay,
 } from "./digest.ts";
 
@@ -115,15 +116,15 @@ Deno.test("摘要：完整日帳的每一行", () => {
     [
       "📊 VibeSync 每日摘要｜2026-12-24（台北）",
       "",
-      "【用戶】總數 26｜新註冊 1｜活躍 3",
+      "【用戶】總數 26｜新註冊 1｜有使用 3",
       "【訂閱】付費 2 人（Starter 1、Essential 1）｜已取消未到期 0",
       "　⚠️ 方案是付費但不算付費用戶：過期沒降級 7｜非正式環境 7",
       "【收入・正式環境】購買 1｜續訂 0｜取消 1（其中退款 1）｜扣款失敗 0",
       "　當日 US$19.99｜本月累計 US$59.97｜沙盒事件 3",
       "【Webhook】當日 2 筆｜最後一筆 12/24 11:05",
-      "【AI】呼叫 40 次｜⚠️ 失敗 2｜有記到的花費 US$1.23",
-      "　未計入：Coach、鍵盤、練習室聊天、生圖",
-      "【花費帳本】練習室 US$0.31｜生活圈 US$0.04",
+      "【AI】呼叫 40 次｜⚠️ 失敗 2",
+      "【當日估計花費・僅供參考】Anthropic US$1.54（對話分析 US$1.23＋練習室 US$0.31）｜DeepSeek 生活圈 US$0.04",
+      "　未計入：問教練、鍵盤、生圖；實際金額以兩家的帳單為準",
       "【回饋】1 則（負評 1）｜檢舉 0",
       "【排程】168 次｜失敗 0",
     ].join("\n"),
@@ -151,8 +152,12 @@ Deno.test("摘要：區塊在但少一個數字，那一格寫未取得", () => 
     users: { total: 26, active: "abc" },
     cost: { practice_usd: null },
   });
-  assertStringIncludes(text, "【用戶】總數 26｜新註冊 未取得｜活躍 未取得");
-  assertStringIncludes(text, "練習室 未取得｜生活圈 未取得");
+  assertStringIncludes(text, "【用戶】總數 26｜新註冊 未取得｜有使用 未取得");
+  // 少一本帳就不加總：不把缺的當成 0。
+  assertStringIncludes(
+    text,
+    "【當日估計花費・僅供參考】Anthropic 未取得（對話分析 US$1.23＋練習室 未取得）｜DeepSeek 生活圈 未取得",
+  );
 });
 
 Deno.test("摘要：內部測試帳號掛付費方案只說明、不當警告", () => {
@@ -481,4 +486,168 @@ Deno.test("請求：可以指定回補某一天", async () => {
   const response = await handleDigestRequest(post({ day: "2026-12-20" }), deps);
   assertEquals(response.status, 200);
   assert(calls.includes("buildSnapshot:2026-12-20"));
+});
+
+Deno.test("DeepSeek 餘額：整理回應；格式不對回 null", () => {
+  assertEquals(
+    parseDeepseekBalance({
+      is_available: true,
+      balance_infos: [
+        { currency: "usd", total_balance: "9.87", granted_balance: "0" },
+        { currency: "CNY", total_balance: 12 },
+        { currency: "??", total_balance: "1" },
+        { currency: "USD", total_balance: "abc" },
+        null,
+      ],
+    }),
+    {
+      available: true,
+      balances: [{ currency: "USD", total: 9.87 }, {
+        currency: "CNY",
+        total: 12,
+      }],
+    },
+  );
+  for (
+    const body of [null, [], {}, { is_available: "true", balance_infos: [] }, {
+      is_available: true,
+    }]
+  ) {
+    assertEquals(parseDeepseekBalance(body), null);
+  }
+  // 明講不能用時，清單缺了或壞了也要把停用帶出去。
+  for (const balance_infos of [undefined, "x", null]) {
+    assertEquals(parseDeepseekBalance({ is_available: false, balance_infos }), {
+      available: false,
+      balances: [],
+    });
+  }
+});
+
+Deno.test("DeepSeek 餘額：沒查不顯示；查不到、夠用、快用完、不能用各一種寫法", () => {
+  const line = (deepseek: Parameters<typeof formatDigest>[1]) =>
+    formatDigest(FULL_SNAPSHOT, deepseek).split("\n").find((l) =>
+      l.startsWith("【DeepSeek 餘額・發送時查詢】")
+    );
+  assertEquals(line(undefined), undefined);
+  assertEquals(line({}), undefined);
+  assertEquals(line({ deepseek: null }), "【DeepSeek 餘額・發送時查詢】未取得");
+  assertEquals(
+    line({
+      deepseek: {
+        available: true,
+        balances: [{ currency: "USD", total: 9.5 }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】USD 9.50",
+  );
+  assertEquals(
+    line({
+      deepseek: {
+        available: true,
+        balances: [{ currency: "USD", total: 2.99 }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】⚠️ USD 2.99｜快用完了，請儲值",
+  );
+  // 人民幣帳戶用人民幣的門檻；有一個幣別還夠就不提醒。
+  assertEquals(
+    line({
+      deepseek: {
+        available: true,
+        balances: [{ currency: "CNY", total: 19.99 }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】⚠️ CNY 19.99｜快用完了，請儲值",
+  );
+  assertEquals(
+    line({
+      deepseek: {
+        available: true,
+        balances: [{ currency: "USD", total: 0 }, {
+          currency: "CNY",
+          total: 50,
+        }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】USD 0.00、CNY 50.00",
+  );
+  assertEquals(
+    line({
+      deepseek: {
+        available: false,
+        balances: [{ currency: "USD", total: 0 }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】🚨 USD 0.00｜帳戶目前不能呼叫，生活圈會停，請儲值",
+  );
+  assertEquals(
+    line({ deepseek: { available: true, balances: [] } }),
+    "【DeepSeek 餘額・發送時查詢】未取得",
+  );
+  // 主審第 1 輪：停用但沒有金額也要警告；沒設門檻的幣別不拿 0 當門檻。
+  assertEquals(
+    line({ deepseek: { available: false, balances: [] } }),
+    "【DeepSeek 餘額・發送時查詢】🚨 金額未取得｜帳戶目前不能呼叫，生活圈會停，請儲值",
+  );
+  assertEquals(
+    line({
+      deepseek: {
+        available: true,
+        balances: [{ currency: "USD", total: 1 }, {
+          currency: "EUR",
+          total: 0,
+        }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】⚠️ USD 1.00、EUR 0.00｜快用完了，請儲值",
+  );
+  assertEquals(
+    line({
+      deepseek: {
+        available: true,
+        balances: [{ currency: "USD", total: 1 }, {
+          currency: "EUR",
+          total: 9,
+        }],
+      },
+    }),
+    "【DeepSeek 餘額・發送時查詢】USD 1.00、EUR 9.00",
+  );
+  assertEquals(
+    line({
+      deepseek: { available: true, balances: [{ currency: "EUR", total: 0 }] },
+    }),
+    "【DeepSeek 餘額・發送時查詢】EUR 0.00",
+  );
+});
+
+Deno.test("請求：餘額查詢失敗或拋例外都不影響摘要發送，也不存進日帳", async () => {
+  for (
+    const deepseekBalance of [
+      () => Promise.resolve(null),
+      () => Promise.reject(new Error("boom")),
+      () =>
+        Promise.resolve({
+          available: true,
+          balances: [{ currency: "USD", total: 1 }],
+        }),
+    ]
+  ) {
+    const h = makeDeps({});
+    const response = await handleDigestRequest(post(), {
+      ...h.deps,
+      deepseekBalance,
+    });
+    assertEquals(response.status, 200);
+    assertEquals(h.sent.length, 1);
+    assertStringIncludes(h.sent[0], "【DeepSeek 餘額・發送時查詢】");
+    const stored = JSON.stringify([...h.rows.values()]);
+    assert(!stored.includes("DeepSeek"));
+    assert(!stored.includes("deepseek"));
+  }
+  // 沒接餘額查詢：摘要照舊，沒有那一行。
+  const plain = makeDeps({});
+  await handleDigestRequest(post(), plain.deps);
+  assert(!plain.sent[0].includes("【DeepSeek 餘額・發送時查詢】"));
 });

@@ -6,7 +6,31 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { withOperationalErrorMonitoring } from "../_shared/operational_error_monitor.ts";
 import { sendOpsNotification } from "../_shared/ops_notify.ts";
-import { type DigestStore, handleDigestRequest } from "./digest.ts";
+import {
+  type DeepseekBalance,
+  type DigestStore,
+  handleDigestRequest,
+  parseDeepseekBalance,
+} from "./digest.ts";
+
+/** 查 DeepSeek 帳戶餘額（唯讀）。沒有金鑰、逾時、格式不對都回 null。 */
+async function fetchDeepseekBalance(): Promise<DeepseekBalance | null> {
+  const key = Deno.env.get("DEEPSEEK_API_KEY")?.trim();
+  if (!key) return null;
+  try {
+    const response = await fetch("https://api.deepseek.com/user/balance", {
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    return parseDeepseekBalance(await response.json());
+  } catch {
+    return null;
+  }
+}
 
 function createStore(): DigestStore {
   const supabase = createClient(
@@ -75,6 +99,7 @@ Deno.serve(
         store: createStore(),
         notify: (content) =>
           sendOpsNotification({ channel: "daily", content, timeoutMs: 8000 }),
+        deepseekBalance: fetchDeepseekBalance,
       }),
   ),
 );

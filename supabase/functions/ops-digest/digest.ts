@@ -110,13 +110,84 @@ const SECTION_LABELS: Record<string, string> = {
   revenue: "收入",
   webhook: "Webhook",
   ai: "AI",
-  cost: "花費帳本",
+  cost: "花費",
   feedback: "回饋",
   cron: "排程",
 };
 
+/** DeepSeek 帳戶餘額（發摘要當下查的，不存進日帳）。 */
+export interface DeepseekBalance {
+  /** 帳戶還能不能用（餘額夠不夠呼叫）。 */
+  available: boolean;
+  balances: Array<{ currency: string; total: number }>;
+}
+
+export interface DigestExtras {
+  /** undefined＝這次沒有查；null＝查了但沒查到。 */
+  deepseek?: DeepseekBalance | null;
+}
+
+/** 餘額低於這個數就提醒儲值。用量很小（一個月不到 1 美元），留幾個月的量。 */
+const DEEPSEEK_LOW_BALANCE: Record<string, number> = { USD: 3, CNY: 20 };
+
+/** 把 DeepSeek 的餘額回應整理成我們要的樣子；格式不對回 null。 */
+export function parseDeepseekBalance(body: unknown): DeepseekBalance | null {
+  if (!isSection(body) || typeof body.is_available !== "boolean") return null;
+  const infos = Array.isArray(body.balance_infos) ? body.balance_infos : null;
+  // 明講「不能用」比金額重要：清單缺了也要把停用狀態帶出去。
+  if (!infos) {
+    return body.is_available ? null : { available: false, balances: [] };
+  }
+  const balances: DeepseekBalance["balances"] = [];
+  for (const info of infos) {
+    if (!isSection(info)) continue;
+    const currency = typeof info.currency === "string"
+      ? info.currency.trim().toUpperCase()
+      : "";
+    const total = num(info, "total_balance");
+    if (!/^[A-Z]{3}$/.test(currency) || total === null) continue;
+    balances.push({ currency, total });
+  }
+  return { available: body.is_available, balances };
+}
+
+const DEEPSEEK_LABEL = "【DeepSeek 餘額・發送時查詢】";
+
+function formatDeepseekBalance(
+  balance: DeepseekBalance | null | undefined,
+): string | null {
+  if (balance === undefined) return null;
+  if (balance === null) return `${DEEPSEEK_LABEL}未取得`;
+  const shown = balance.balances.length > 0
+    ? balance.balances.map((b) => `${b.currency} ${b.total.toFixed(2)}`).join(
+      "、",
+    )
+    : "金額未取得";
+  if (!balance.available) {
+    return `${DEEPSEEK_LABEL}🚨 ${shown}｜帳戶目前不能呼叫，生活圈會停，請儲值`;
+  }
+  // 可以用但讀不到金額：不知道就說不知道，不叫人儲值。
+  if (balance.balances.length === 0) return `${DEEPSEEK_LABEL}未取得`;
+  // 只拿有設門檻的幣別判斷；全部都低於門檻才提醒（有一個幣別還夠就還能用）。
+  const known = balance.balances.filter((b) =>
+    Object.hasOwn(DEEPSEEK_LOW_BALANCE, b.currency)
+  );
+  const low = known.length > 0 &&
+    known.every((b) => b.total < DEEPSEEK_LOW_BALANCE[b.currency]) &&
+    // 沒設門檻的幣別有錢的話，不確定夠不夠，不提醒。
+    balance.balances.every((b) =>
+      Object.hasOwn(DEEPSEEK_LOW_BALANCE, b.currency) || b.total <= 0
+    );
+  return low
+    ? `${DEEPSEEK_LABEL}⚠️ ${shown}｜快用完了，請儲值`
+    : `${DEEPSEEK_LABEL}${shown}`;
+}
+
 /** 把日帳變成一則 Discord 訊息。只有數字與固定文字，沒有任何逐筆資料。 */
-export function formatDigest(snapshot: Record<string, unknown>): string {
+export function formatDigest(
+  snapshot: Record<string, unknown>,
+  extras?: DigestExtras,
+): string {
   const day = typeof snapshot.day === "string" ? snapshot.day : "未知日期";
   const users = section(snapshot, "users");
   const subs = section(snapshot, "subscriptions");
@@ -133,7 +204,7 @@ export function formatDigest(snapshot: Record<string, unknown>): string {
     users
       ? `【用戶】總數 ${count(users, "total")}｜新註冊 ${
         count(users, "new")
-      }｜活躍 ${count(users, "active")}`
+      }｜有使用 ${count(users, "active")}`
       : "【用戶】未取得",
   );
 
@@ -195,20 +266,32 @@ export function formatDigest(snapshot: Record<string, unknown>): string {
     lines.push(
       `【AI】呼叫 ${count(ai, "calls")} 次｜${failed > 0 ? "⚠️ " : ""}失敗 ${
         count(ai, "failed")
-      }｜有記到的花費 ${usd(ai, "cost_usd")}`,
-      "　未計入：Coach、鍵盤、練習室聊天、生圖",
+      }`,
     );
   } else {
     lines.push("【AI】未取得");
   }
 
+  // 估計花費，照付錢的帳戶分兩行：Anthropic（Eric 儲值）與 DeepSeek（生活圈）。
+  // 少任何一本帳就寫未取得，不把缺的當成 0 加進去。
+  // 先各自進位到分再相加，畫面上三個數字才對得起來。
+  const cents = (value: number | null) =>
+    value === null ? null : Math.round(value * 100);
+  const analyzeCents = cents(num(ai, "cost_usd"));
+  const practiceCents = cents(num(cost, "practice_usd"));
+  const anthropicUsd = analyzeCents === null || practiceCents === null
+    ? null
+    : (analyzeCents + practiceCents) / 100;
   lines.push(
-    cost
-      ? `【花費帳本】練習室 ${usd(cost, "practice_usd")}｜生活圈 ${
-        usd(cost, "circle_usd")
-      }`
-      : "【花費帳本】未取得",
+    `【當日估計花費・僅供參考】Anthropic ${
+      anthropicUsd === null ? "未取得" : `US$${anthropicUsd.toFixed(2)}`
+    }（對話分析 ${usd(ai, "cost_usd")}＋練習室 ${
+      usd(cost, "practice_usd")
+    }）｜DeepSeek 生活圈 ${usd(cost, "circle_usd")}`,
+    "　未計入：問教練、鍵盤、生圖；實際金額以兩家的帳單為準",
   );
+  const balanceLine = formatDeepseekBalance(extras?.deepseek);
+  if (balanceLine) lines.push(balanceLine);
 
   lines.push(
     feedback
@@ -268,6 +351,8 @@ export interface DigestDeps {
   now: () => Date;
   store: DigestStore;
   notify: (content: string) => Promise<boolean>;
+  /** 查 DeepSeek 餘額；沒接就不顯示那一行。查不到回 null，不可以拋。 */
+  deepseekBalance?: () => Promise<DeepseekBalance | null>;
 }
 
 function json(body: Record<string, unknown>, status: number): Response {
@@ -352,7 +437,16 @@ export async function handleDigestRequest(
     // 空的內容當成這一天的摘要（主審第 2 輪殘餘風險 1）。
     if (snapshot.day !== day) throw new Error("stored_snapshot_day_mismatch");
 
-    const delivered = await deps.notify(formatDigest(snapshot));
+    // 餘額是發送當下的狀態，不屬於那一天的日帳；查不到不影響摘要發送。
+    let deepseek: DeepseekBalance | null | undefined;
+    if (deps.deepseekBalance) {
+      try {
+        deepseek = await deps.deepseekBalance();
+      } catch {
+        deepseek = null;
+      }
+    }
+    const delivered = await deps.notify(formatDigest(snapshot, { deepseek }));
     if (!delivered) {
       // 日帳已經存好，只是沒送到；下次呼叫會把存好的那一份重送。
       return json({ ok: false, day, error: "discord_delivery_failed" }, 502);
