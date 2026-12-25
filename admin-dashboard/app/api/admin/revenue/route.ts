@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/server/admin-supabase";
+import {
+  REVENUE_ENVIRONMENT_SELECT,
+  countedRevenueUsd,
+  isProductionRevenueEvent,
+  previousUtcMonthKey,
+  utcMonthKey,
+} from "@/lib/operations/real-numbers";
 
 export const dynamic = "force-dynamic";
 
@@ -7,10 +14,7 @@ interface RevenueEventRow {
   event_type: string;
   price_usd: number | string | null;
   event_timestamp: string;
-}
-
-function monthKey(value: string): string {
-  return new Date(value).toISOString().slice(0, 7);
+  environment: string | null;
 }
 
 function monthLabel(key: string): string {
@@ -28,7 +32,7 @@ export async function GET() {
 
   const { data, error } = await admin.session.supabase
     .from("revenue_events")
-    .select("event_type, price_usd, event_timestamp")
+    .select(`event_type, price_usd, event_timestamp, ${REVENUE_ENVIRONMENT_SELECT}`)
     .order("event_timestamp", { ascending: true })
     .limit(5000);
 
@@ -48,7 +52,9 @@ export async function GET() {
   >();
 
   for (const event of (data ?? []) as RevenueEventRow[]) {
-    const key = monthKey(event.event_timestamp);
+    // 沙盒（TestFlight）的事件整筆不算：不算錢，也不算進購買、續訂、取消的筆數。
+    if (!isProductionRevenueEvent(event)) continue;
+    const key = utcMonthKey(event.event_timestamp);
     const row = byMonth.get(key) ?? {
       month: key,
       revenue: 0,
@@ -57,12 +63,11 @@ export async function GET() {
       cancellations: 0,
     };
 
+    row.revenue += countedRevenueUsd(event);
     if (event.event_type === "INITIAL_PURCHASE") {
       row.new_subscriptions += 1;
-      row.revenue += Number(event.price_usd ?? 0);
     } else if (event.event_type === "RENEWAL") {
       row.renewals += 1;
-      row.revenue += Number(event.price_usd ?? 0);
     } else if (event.event_type === "CANCELLATION") {
       row.cancellations += 1;
     }
@@ -70,16 +75,25 @@ export async function GET() {
     byMonth.set(key, row);
   }
 
+  const round = (value: number) => Math.round(value * 100) / 100;
   const revenueData = Array.from(byMonth.values())
+    .sort((a, b) => a.month.localeCompare(b.month))
     .slice(-12)
     .map((row) => ({
       ...row,
       month: monthLabel(row.month),
-      revenue: Math.round(row.revenue * 100) / 100,
+      revenue: round(row.revenue),
     }));
 
-  const thisMonth = revenueData.at(-1) ?? null;
-  const lastMonth = revenueData.length > 1 ? revenueData.at(-2) : null;
+  // 「本月」「上月」照日曆算。之前拿「最後一個有資料的月份」當本月，沒有新交易時
+  // 會把幾個月前的數字顯示成本月。
+  const now = new Date();
+  const monthTotals = (key: string) => {
+    const row = byMonth.get(key);
+    return row ? { ...row, revenue: round(row.revenue) } : null;
+  };
+  const thisMonth = monthTotals(utcMonthKey(now));
+  const lastMonth = monthTotals(previousUtcMonthKey(now));
   const growth =
     thisMonth && lastMonth
       ? lastMonth.revenue > 0
@@ -98,6 +112,6 @@ export async function GET() {
       totalSubscriptions:
         (thisMonth?.new_subscriptions ?? 0) + (thisMonth?.renewals ?? 0),
     },
-    source: "revenue_events",
+    source: "revenue_events（只算正式環境）",
   });
 }

@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/server/admin-supabase";
+import {
+  REVENUE_ENVIRONMENT_SELECT,
+  countedRevenueUsd,
+} from "@/lib/operations/real-numbers";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +19,7 @@ interface RevenueEventRow {
   event_type: string;
   price_usd: number | string | null;
   event_timestamp: string;
+  environment: string | null;
 }
 
 function monthKey(value: string): string {
@@ -73,7 +78,7 @@ export async function GET() {
     for (;;) {
       let query = admin.session.supabase
         .from("revenue_events")
-        .select("id, event_type, price_usd, event_timestamp")
+        .select(`id, event_type, price_usd, event_timestamp, ${REVENUE_ENVIRONMENT_SELECT}`)
         .gte("event_timestamp", reportStartAt)
         .order("event_timestamp", { ascending: true })
         .order("id", { ascending: true })
@@ -128,9 +133,9 @@ export async function GET() {
   }
 
   for (const item of (revenueResult.data ?? []) as RevenueEventRow[]) {
-    if (item.event_type !== "INITIAL_PURCHASE" && item.event_type !== "RENEWAL") {
-      continue;
-    }
+    // 只算正式環境的購買與續訂；沙盒的金額不是收入。
+    const counted = countedRevenueUsd(item);
+    if (counted === 0) continue;
     const key = monthKey(item.event_timestamp);
     const row = byMonth.get(key) ?? {
       month: key,
@@ -138,7 +143,7 @@ export async function GET() {
       cost: 0,
       payingUsers: new Set<string>(),
     };
-    row.revenue += Number(item.price_usd ?? 0);
+    row.revenue += counted;
     byMonth.set(key, row);
   }
 
