@@ -169,6 +169,18 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
 
+  // 收入事件的通知先記在這裡，等這次請求的資料庫寫入全部做完、要回應之前才發。
+  // 不能在收入寫入與訂閱更新之間等 Discord：那段等待會讓同一個帳號的下一個事件
+  // 先寫完訂閱，這個事件再回頭把較舊的到期日蓋上去（主審第 1 輪 P1）。
+  let pendingNotice:
+    | { channel: "alarm" | "daily"; content: string | null }
+    | null = null;
+  const flushPendingNotice = async () => {
+    const notice = pendingNotice;
+    pendingNotice = null;
+    if (notice) await notifyOps(notice.channel, notice.content);
+  };
+
   try {
     const webhookSecret = Deno.env.get("REVENUECAT_WEBHOOK_SECRET");
     if (!webhookSecret) {
@@ -618,20 +630,25 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
       effectiveProductId,
     );
     // 只在第一次寫進去時通知：RevenueCat 重送同一個事件會是 duplicate，不重複通知。
-    // 放在訂閱更新之前，這樣更新失敗、靠重送才成功的事件也通知得到。
+    // 這裡只記下來，不等 Discord；每一條回應路徑（含訂閱更新失敗）在回應前才發，
+    // 所以更新失敗、靠重送才成功的事件也通知得到。
     if (revenueRecord.outcome === "inserted") {
-      await notifyOps(
-        "daily",
-        buildRevenueNotice({ event, type, productId: effectiveProductId }),
-      );
+      pendingNotice = {
+        channel: "daily",
+        content: buildRevenueNotice({
+          event,
+          type,
+          productId: effectiveProductId,
+        }),
+      };
     } else if (revenueRecord.outcome === "failed") {
-      await notifyOps(
-        "alarm",
-        buildRevenueWriteFailureAlarm({
+      pendingNotice = {
+        channel: "alarm",
+        content: buildRevenueWriteFailureAlarm({
           type,
           errorCode: revenueRecord.errorCode,
         }),
-      );
+      };
     }
 
     if (shouldUpdate) {
@@ -666,6 +683,7 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
 
       if (updateError) {
         console.error("Failed to update subscription:", updateError);
+        await flushPendingNotice();
         return jsonResponse({ error: "Database error" }, 500);
       }
 
@@ -692,6 +710,7 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
 
           if (insertError) {
             console.error("Failed to insert subscription:", insertError);
+            await flushPendingNotice();
             return jsonResponse({ error: "Database error" }, 500);
           }
 
@@ -718,6 +737,7 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
       console.log("Failed to log webhook event (non-fatal):", logError);
     }
 
+    await flushPendingNotice();
     return jsonResponse({
       success: true,
       event_type: type,
@@ -726,6 +746,7 @@ Deno.serve(withOperationalErrorMonitoring("revenuecat-webhook", async (req) => {
     });
   } catch (error) {
     console.error("Webhook error:", error);
+    await flushPendingNotice();
     return jsonResponse({ error: (error as Error).message }, 500);
   }
 }));

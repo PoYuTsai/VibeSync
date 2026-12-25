@@ -60,3 +60,32 @@ Deno.test("部署清單有 ops-digest，而且不驗 JWT（它沒有使用者 JW
     deploy.includes("supabase functions deploy ops-digest --no-verify-jwt"),
   );
 });
+
+// 主審第 1 輪 P1：在收入寫入與訂閱更新之間等 Discord，會讓同一個帳號的下一個事件
+// 先寫完訂閱，較舊的到期日再蓋回去。webhook 的主流程沒有可注入的進入點，所以用
+// 原始碼位置釘住：收入寫入之後，到 webhook_logs 寫完之前，只能出現「回應前才發」
+// 的 flushPendingNotice，而且每一次都緊接著 return。
+Deno.test("revenuecat-webhook：收入寫入後到資料庫寫完之前不等 Discord", async () => {
+  const source = await Deno.readTextFile(
+    new URL("../revenuecat-webhook/index.ts", import.meta.url),
+  );
+  const start = source.indexOf("await recordRevenueEvent(");
+  const logInsert = source.indexOf('from("webhook_logs").insert', start);
+  assert(start > 0 && logInsert > start);
+  const dbSection = source.slice(start, logInsert);
+  assert(!dbSection.includes("notifyOps("));
+  assert(!dbSection.includes("sendOpsNotification("));
+  const flushes = dbSection.match(
+    /await flushPendingNotice\(\);\s+return jsonResponse\(\{ error: "Database error" \}, 500\);/g,
+  );
+  assertEquals(flushes?.length, 2);
+  assertEquals(dbSection.match(/flushPendingNotice\(/g)?.length, 2);
+
+  // 成功與例外兩條路徑也都在回應前發。
+  const tail = source.slice(logInsert);
+  assertEquals(
+    tail.match(/await flushPendingNotice\(\);\s+return jsonResponse\(/g)
+      ?.length,
+    2,
+  );
+});
