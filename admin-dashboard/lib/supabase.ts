@@ -7,7 +7,10 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 // Create client only if we have credentials (avoid build-time errors)
 export const supabase: SupabaseClient = createClient(
   supabaseUrl || "https://placeholder.supabase.co",
-  supabaseAnonKey || "placeholder-key"
+  supabaseAnonKey || "placeholder-key",
+  // 後台的登入由伺服器端的 httpOnly cookie 保管與續期；瀏覽器這邊只負責完成
+  // Google 登入那一步，不自己續期（兩邊都續會互相作廢）。
+  { auth: { autoRefreshToken: false } }
 );
 
 // Helper to check if Supabase is properly configured

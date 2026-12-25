@@ -13,7 +13,26 @@ const navItems = [
 ];
 
 async function logout(router: ReturnType<typeof useRouter>) {
-  await fetch("/api/auth/logout", { method: "POST" });
+  let done = false;
+  let revoked = false;
+  try {
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    done = response.ok;
+    const body = (await response.json()) as { revoked?: boolean };
+    revoked = done && body.revoked !== false;
+  } catch {
+    // 下面一起處理。
+  }
+  if (!done) {
+    window.alert("登出沒有完成（可能是網路問題），這台裝置還是登入狀態。請再按一次登出。");
+    return;
+  }
+  if (!revoked) {
+    window.alert(
+      "這台裝置已經登出。但沒辦法確認伺服器端的登入已作廢（可能是網路問題），" +
+        "如果是因為手機遺失或借人才登出，請到 Supabase 後台把這個帳號的登入全部登出。"
+    );
+  }
   router.push("/login");
   router.refresh();
 }
