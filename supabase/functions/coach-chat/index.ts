@@ -892,7 +892,7 @@ export async function handleRequest(
         onProgress,
       },
     );
-  const runGenerationWithLedger = async (
+  const runGenerationCore = async (
     onProgress?: (update: CoachChatProgressUpdate) => void,
   ) => {
     let result;
@@ -957,12 +957,10 @@ export async function handleRequest(
     }
     return result;
   };
+  // 串流時函式入口早就回傳了，所以在生成結果定案時也寫一次排著的用量。
+  const runGenerationWithLedger = withAiUsageFlush(runGenerationCore);
   if (wantsCoachProgressStream(req)) {
-    // 串流時函式入口早就回傳了，所以在生成結果定案時再寫一次排著的用量。
-    return coachProgressStreamResponse(
-      withAiUsageFlush(runGenerationWithLedger),
-      corsHeaders,
-    );
+    return coachProgressStreamResponse(runGenerationWithLedger, corsHeaders);
   }
   const result = await runGenerationWithLedger();
   return jsonResponse(result.body, result.status);
