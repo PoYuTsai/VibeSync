@@ -25,12 +25,38 @@ String? quarterlySavingsLabel({
 }
 
 /// 付費頁顯示的扣款金額：App Store 給的字串，只拿掉整數金額後面的「.00」
-///（NT$1,290.00 → NT$1,290），其他字原樣保留。有零頭的金額（$19.99）、看不懂或跟
-/// [StoreProduct.price] 對不上的字串照原樣顯示，不自己改數字。
-String storePriceLabel(StoreProduct product) =>
-    _StorePriceFormat.tryParse(product.priceString, product.price)
-        ?.wholeAmountText ??
-    product.priceString;
+///（NT$1,290.00 → NT$1,290），其他字原樣保留。
+///
+/// 這是使用者要付的錢，判斷比下面的月均價嚴格（PR #282 主審第 1 輪），三件事都成立才拿：
+/// [StoreProduct.price] 本身就是整數、數字寫法合法（[_wholeStorePrice]）、兩邊完全相等
+/// （不留誤差）。其他一律照原字串顯示，不自己改數字。
+String storePriceLabel(StoreProduct product) {
+  final text = product.priceString;
+  final price = product.price;
+  if (!price.isFinite || price != price.truncateToDouble()) return text;
+  final match = _wholeStorePrice.firstMatch(text);
+  if (match == null) return text;
+  final integer = match.namedGroup('integer')!;
+  // 千分位跟小數點是同一個符號（1.000.00）：看不出哪個是小數點。
+  if (integer.contains(match.namedGroup('point')!)) return text;
+  final amount = int.tryParse(integer.replaceAll(_nonDigit, ''));
+  if (amount == null || amount != price) return text;
+  return '${match.namedGroup('head')}$integer${match.namedGroup('tail')}';
+}
+
+/// 整個字串只有一個數字，寫法是「整數部分＋一個小數點＋1～3 個 0」。整數部分可以是沒有
+/// 千分位、每 3 位一組而且符號前後一致（1,290、1.290、1'290、1 290），或印度的寫法
+/// （1,29,900）；分組不合法（1.00.00）就不符合。
+final _wholeStorePrice = RegExp(
+  r"^(?<head>\D*)"
+  r"(?<integer>"
+  r"[1-9]\d{0,2}(?<group>[.,' \u00a0\u202f])\d{3}(?:\k<group>\d{3})*"
+  r"|[1-9]\d?(?:,\d{2})+,\d{3}"
+  r"|[1-9]\d*"
+  r")"
+  r"(?<point>[.,])0{1,3}"
+  r"(?<tail>\D*)$",
+);
 
 /// 季繳的月均價小字（Onboarding 第 9 步）：扣款金額 ÷ 3，無條件進位到價格的最小位數
 /// （寧可多算一點，也不把每月成本說少）。幣別符號、千分位、小數點照 StoreKit 的
@@ -70,7 +96,6 @@ class _StorePriceFormat {
     required this.decimalSeparator,
     required this.groupSeparator,
     required this.minorUnits,
-    this.wholeAmountText,
   });
 
   final String prefix;
@@ -82,12 +107,8 @@ class _StorePriceFormat {
   /// 金額換成最小單位（TWD 是元；兩位小數的幣別是分）。
   final int minorUnits;
 
-  /// 小數全是 0 時，原字串拿掉小數點和後面的 0；本來就沒有小數、或有零頭是 null。
-  /// 整數部分直接沿用原字串，不重排千分位。
-  final String? wholeAmountText;
-
   /// 兩種讀法（最後一個符號是小數點／全部都是千分位）都試，只收跟 [price]
-  /// 對得上的那一種；都對不上就是看不懂，回傳 null。
+  /// 對得上的那一種；都對不上（或數字長到裝不下）就是看不懂，回傳 null。
   static _StorePriceFormat? tryParse(String priceString, double price) {
     if (!price.isFinite || price <= 0) return null;
     final match = _priceNumber.firstMatch(priceString);
@@ -96,6 +117,10 @@ class _StorePriceFormat {
     final prefix = priceString.substring(0, match.start);
     final suffix = priceString.substring(match.end);
 
+    // 兩種讀法用的是同一串數字，只差小數點在哪裡。
+    final minorUnits = int.tryParse(number.replaceAll(_nonDigit, ''));
+    if (minorUnits == null) return null;
+
     final candidates = <_StorePriceFormat>[
       _StorePriceFormat(
         prefix: prefix,
@@ -103,7 +128,7 @@ class _StorePriceFormat {
         decimals: 0,
         decimalSeparator: '',
         groupSeparator: _firstSeparator(number),
-        minorUnits: int.parse(number.replaceAll(_nonDigit, '')),
+        minorUnits: minorUnits,
       ),
     ];
     final lastSeparator = number.lastIndexOf(_nonDigit);
@@ -117,11 +142,7 @@ class _StorePriceFormat {
           decimals: fraction.length,
           decimalSeparator: number[lastSeparator],
           groupSeparator: _firstSeparator(integerPart),
-          minorUnits: int.parse(
-            '${integerPart.replaceAll(_nonDigit, '')}$fraction',
-          ),
-          wholeAmountText:
-              int.parse(fraction) == 0 ? '$prefix$integerPart$suffix' : null,
+          minorUnits: minorUnits,
         ));
       }
     }

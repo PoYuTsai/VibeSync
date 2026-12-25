@@ -58,6 +58,24 @@ class _StubSubscriptionNotifier extends SubscriptionNotifier {
     return handler();
   }
 
+  /// 按下購買後真的送去 App Store 的商品識別碼；一律當作使用者取消，畫面留在付費頁。
+  final requestedProductIds = <String>[];
+
+  @override
+  Future<SubscriptionPurchaseResult> purchaseStoreProduct(
+    StoreProduct product,
+  ) async {
+    requestedProductIds.add(product.identifier);
+    return const SubscriptionPurchaseResult(
+      success: false,
+      cancelled: true,
+      isDeferredDowngrade: false,
+      requestedTier: SubscriptionTierHelper.free,
+      previousTier: SubscriptionTierHelper.free,
+      activeTier: SubscriptionTierHelper.free,
+    );
+  }
+
   @override
   Future<bool> clearPendingDowngradeMetadata() {
     final handler = onClearPendingDowngrade;
@@ -151,7 +169,7 @@ bool _badgeIsOrange(WidgetTester tester, Finder badgeText) {
 
 void main() {
   /// 沒給 [state] 就是真的 SubscriptionNotifier：測試環境沒登入，方案是免費。
-  Future<void> pumpPaywall(
+  Future<_StubSubscriptionNotifier?> pumpPaywall(
     WidgetTester tester, {
     Future<void> Function()? refreshUsage,
     SubscriptionState? state,
@@ -177,6 +195,7 @@ void main() {
       ),
     );
     await tester.pump();
+    return stub;
   }
 
   /// 管理版：Starter 用戶打開付費頁。
@@ -1554,6 +1573,36 @@ void main() {
       expect(find.textContaining('.00'), findsNothing);
     });
 
+    testWidgets('按購買：送出的商品就是購買鈕上寫的那一個，跟推薦標在哪張無關', (tester) async {
+      final stub = await pumpPaywall(
+        tester,
+        state: SubscriptionState(storeProducts: _productsWithZeroCents()),
+      );
+      Future<void> buy(String label) async {
+        await tester.tap(inBottomBar(find.text(label)));
+        await tester.pumpAndSettle();
+      }
+
+      // 沒點過任何卡：推薦在 Essential，買的是預設的 Starter 月繳。
+      await buy(r'以 NT$590 訂閱 Starter 月繳');
+      await tester.tap(_buyCard('essential_monthly'));
+      await tester.pumpAndSettle();
+      await buy(r'以 NT$1,290 訂閱 Essential 月繳');
+      await tester.tap(segment('季繳 省 35%'));
+      await tester.pumpAndSettle();
+      await buy(r'以 NT$2,490 訂閱 Essential 季繳');
+      await tester.tap(_buyCard('starter_quarterly'));
+      await tester.pumpAndSettle();
+      await buy(r'以 NT$1,290 訂閱 Starter 季繳');
+
+      expect(stub!.requestedProductIds, [
+        'starter_monthly',
+        'essential_monthly',
+        'essential_quarterly',
+        'starter_quarterly',
+      ]);
+    });
+
     testWidgets('切到季繳：卡片換季繳價，月均價無條件進位、字比扣款金額小；續訂說明與購買鈕改季', (tester) async {
       await pumpPaywall(tester, state: freeWithProducts());
 
@@ -1642,6 +1691,11 @@ void main() {
       await tester.tap(segment('季繳'));
       await tester.pumpAndSettle();
       expect(_buyCardSelected(tester, 'starter_quarterly'), isTrue);
+      // 同步中切到季繳，推薦還是在 Essential。
+      expect(
+          _visibleCount(_inBuyCard('essential_quarterly', find.text('推薦'))), 1);
+      expect(
+          _visibleCount(_inBuyCard('starter_quarterly', find.text('推薦'))), 0);
       await tester.tap(_buyCard('essential_quarterly'));
       await tester.pumpAndSettle();
       expect(_buyCardSelected(tester, 'essential_quarterly'), isTrue);
