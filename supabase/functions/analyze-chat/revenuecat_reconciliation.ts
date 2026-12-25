@@ -119,27 +119,30 @@ function isAnonymousRevenueCatAppUserId(value: string): boolean {
   return value.startsWith("$RCAnonymousID");
 }
 
-/// 補查訂閱時要問 RevenueCat 的 id：一定先查自己的帳號，App 傳來的 id 只有
-/// 匿名 id 才會多查一次。
+/// 補查訂閱時要問 RevenueCat 的 id：自己的帳號一定查；App 傳來的 id 只有匿名
+/// id 才收，其餘丟掉。
 ///
 /// 補查到的方案會寫回「當前帳號」的 subscriptions。App 傳來的 id 如果照單全收，
 /// 傳一個付費用戶的 Supabase user id 就能把對方的方案併到自己身上。用真實帳號
 /// 買的方案，RevenueCat 的別名機制本來就會讓它在查自己帳號時出現。
 ///
-/// 規則要跟 `sync-subscription/revenuecat_identity.ts` 的同名函式一致（兩支函式
+/// 順序維持「App 給的匿名 id 在前、自己的帳號在後」：下面的補查迴圈查到第一個
+/// 比現在高的方案就寫回並結束，丟例外也整個結束，所以順序會影響結果。合法用戶
+/// 要跟改之前一模一樣，就不能動順序。
+///
+/// 收哪些 id 的規則跟 `sync-subscription/revenuecat_identity.ts` 一致（兩支函式
 /// 各自打包部署，所以各留一份；`revenuecat_reconciliation_test.ts` 逐例比對）。
 export function buildRevenueCatUserIdCandidates(input: {
   revenueCatAppUserId: string;
   userId: string;
 }): string[] {
-  const candidates = [input.userId];
   const hint = typeof input.revenueCatAppUserId === "string"
     ? input.revenueCatAppUserId.trim()
     : "";
-  if (hint.length > 0 && isAnonymousRevenueCatAppUserId(hint)) {
-    candidates.push(hint);
-  }
-  return Array.from(new Set(candidates)).slice(0, 2);
+  const candidates = hint.length > 0 && isAnonymousRevenueCatAppUserId(hint)
+    ? [hint, input.userId]
+    : [input.userId];
+  return Array.from(new Set(candidates));
 }
 
 export interface RevenueCatRefresherDeps {
