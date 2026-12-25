@@ -91,7 +91,7 @@ function AuthCallbackContent({ adminV2 }: { adminV2: boolean }) {
         return;
       }
 
-      router.replace("/");
+      router.replace("/today");
       router.refresh();
     }
 

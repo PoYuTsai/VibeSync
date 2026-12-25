@@ -7,10 +7,11 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
+    <div className="flex min-h-screen bg-neutral-50 text-neutral-900 md:flex-row">
       <Nav />
-      <main className="flex-1 bg-[#f8f6ff] bg-[radial-gradient(circle_at_top_left,rgba(129,140,248,0.18),transparent_34%),radial-gradient(circle_at_top_right,rgba(232,121,249,0.14),transparent_30%),linear-gradient(180deg,#fbfaff_0%,#f6f3ff_100%)] p-4 md:p-6">
-        {children}
+      {/* 手機：上方避開狀態列，下方留給底部分頁列與手勢區。 */}
+      <main className="min-w-0 flex-1 px-4 pb-[calc(5rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))] md:p-8">
+        <div className="mx-auto max-w-xl">{children}</div>
       </main>
     </div>
   );

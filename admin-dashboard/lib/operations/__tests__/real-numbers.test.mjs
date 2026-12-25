@@ -77,17 +77,6 @@ test("成長率：沒有資料的月份當 0", () => {
   assert.equal(revenueGrowthPercent(0, 0), 0);
 });
 
-test("成長率：收入頁用共用算法，不再要求兩個月都有資料列", () => {
-  const source = readFileSync(
-    new URL("../../../app/api/admin/revenue/route.ts", import.meta.url),
-    "utf8",
-  );
-  assert.ok(
-    source.includes("revenueGrowthPercent(thisMonth?.revenue, lastMonth?.revenue)"),
-  );
-  assert.ok(!source.includes("thisMonth && lastMonth"));
-});
-
 test("算不算一筆收入：正式環境的購買或續訂，金額 0 也算一筆", () => {
   assert.equal(
     isCountedRevenueEvent({ event_type: "INITIAL_PURCHASE", price_usd: 0, environment: "PRODUCTION" }),
@@ -110,23 +99,26 @@ test("月份鍵：用 UTC；上個月跨年也對", () => {
   assert.equal(previousUtcMonthKey(new Date("2027-03-31T12:00:00Z")), "2027-02");
 });
 
-// 四支報表都要走這一套判斷，而且查詢要真的把環境取回來；少一支就會有一頁
-// 還在把沙盒當收入、或把過期帳號當付費。
-test("四支報表都用共用判斷，查收入時有取環境", () => {
+// 後台剩下的頁面都要走這一套判斷；少一支就會有一頁還在把沙盒當收入、或把過期
+// 帳號當付費。
+test("收入頁與用戶頁都用共用判斷，查詢有取環境", () => {
   const read = (path) =>
-    readFileSync(new URL(`../../../app/api/admin/${path}/route.ts`, import.meta.url), "utf8");
+    readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 
-  for (const route of ["revenue", "overview", "costs"]) {
-    const source = read(route);
-    assert.ok(source.includes("REVENUE_ENVIRONMENT_SELECT"), `${route} 沒有取環境`);
-    assert.ok(source.includes("countedRevenueUsd("), `${route} 沒有用共用的收入判斷`);
-    assert.ok(!/Number\(\w+\.price_usd/.test(source), `${route} 還在直接加總 price_usd`);
-  }
-  for (const route of ["overview", "subscriptions"]) {
-    const source = read(route);
-    assert.ok(source.includes("realPaidTier("), `${route} 沒有用共用的付費判斷`);
-    assert.ok(source.includes("revenuecat_environment"), `${route} 沒有取購買環境`);
-    assert.ok(!source.includes('status === "active"'), `${route} 還在只看 active`);
+  const incomeRoute = read("app/api/admin/income/route.ts");
+  assert.ok(incomeRoute.includes("REVENUE_ENVIRONMENT_SELECT"), "收入沒有取環境");
+  assert.ok(incomeRoute.includes("monthlyIncome("), "收入沒有用共用算法");
+  assert.ok(read("lib/operations/income.ts").includes("isCountedRevenueEvent("));
+
+  const usersRoute = read("app/api/admin/users/route.ts");
+  assert.ok(usersRoute.includes("summarizeUsers("), "用戶沒有用共用整理");
+  assert.ok(usersRoute.includes("revenuecat_environment"), "用戶沒有取購買環境");
+  assert.ok(read("lib/operations/user-list.ts").includes("realPaidTier("));
+
+  for (const source of [incomeRoute, usersRoute]) {
+    assert.ok(source.includes("getAdminSession()"));
+    assert.ok(!source.includes("error.message"), "不把資料庫錯誤原文回給瀏覽器");
+    assert.ok(!source.includes('status === "active"'));
   }
   assert.equal(REVENUE_ENVIRONMENT_SELECT, "environment:raw_payload->>environment");
 });

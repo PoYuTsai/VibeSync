@@ -1,76 +1,51 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, RefreshCcw } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  Notice,
+  PageHeader,
+  ReloadButton,
+  Row,
+  Section,
+} from "@/components/ui/blocks";
+import { MobileLogout } from "@/components/layout/nav";
+import {
+  anthropicEstimateUsd,
   showCount,
   showUsd,
-  totalTrackedCostUsd,
   type DailyView,
 } from "@/lib/operations/daily-snapshot";
 
-// 手機上點開就能看的「今日」頁：每日摘要存下來的日帳，最新一天放最上面。
-// 版面以手機為主（單欄、大字），電腦上自動變成多欄。
-
+// 「今日」：打開第一眼先回答「有沒有需要處理的事」，再往下看數字。
+// 主體是每日摘要存下來的日帳（昨天一整天）；今天到現在只即時數兩件事。
 type Day = DailyView & { warnings: string[] };
 
 interface DailyResponse {
   days?: Day[];
+  soFar?: { newUsers: number | null; purchases: number | null };
   staleWarning?: string | null;
   error?: string;
 }
 
-function weekday(day: string): string {
+function dayTitle(day: string): string {
   const date = new Date(`${day}T00:00:00Z`);
-  return Number.isNaN(date.getTime())
-    ? ""
-    : `（${"日一二三四五六"[date.getUTCDay()]}）`;
+  if (Number.isNaN(date.getTime())) return day;
+  return `${date.getUTCMonth() + 1} 月 ${date.getUTCDate()} 日（${
+    "日一二三四五六"[date.getUTCDay()]
+  }）`;
 }
 
-function daysSince(
-  received: number | null,
-  iso: string | null,
-  day: string
-): string {
-  // 付款通知那一塊整個拿不到時，不能說成「從未收到」。
-  if (received === null) return "未取得";
-  if (!iso) return "從未收到";
-  const last = new Date(iso).getTime();
-  const end = new Date(`${day}T16:00:00Z`).getTime();
-  if (!Number.isFinite(last) || !Number.isFinite(end)) return "未取得";
-  const days = Math.floor((end - last) / 86_400_000);
-  return days <= 0 ? "當天有收到" : `${days} 天前`;
+function people(value: number | null): string {
+  return value === null ? "未取得" : `${showCount(value)} 人`;
 }
 
-function Figure({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div className="min-w-0">
-      <div className="text-xs text-gray-500">{label}</div>
-      <div
-        className={`mt-0.5 text-2xl font-bold tabular-nums ${
-          value === "未取得" ? "text-amber-600" : "text-gray-900"
-        }`}
-      >
-        {value}
-      </div>
-      {hint ? <div className="mt-0.5 text-xs text-gray-500">{hint}</div> : null}
-    </div>
-  );
+function times(value: number | null, unit = "筆"): string {
+  return value === null ? "未取得" : `${showCount(value)} ${unit}`;
 }
 
 export default function TodayPage() {
-  const [days, setDays] = useState<Day[]>([]);
-  const [staleWarning, setStaleWarning] = useState<string | null>(null);
+  const [data, setData] = useState<DailyResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -83,8 +58,7 @@ export default function TodayPage() {
       });
       const payload = (await response.json()) as DailyResponse;
       if (!response.ok) throw new Error(payload.error ?? "讀取日帳失敗");
-      setDays(payload.days ?? []);
-      setStaleWarning(payload.staleWarning ?? null);
+      setData(payload);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "讀取日帳失敗");
     } finally {
@@ -94,223 +68,151 @@ export default function TodayPage() {
 
   useEffect(() => {
     void load();
+    // 從背景切回來（主畫面 App 最常見的打開方式）就重讀一次。
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [load]);
 
+  const days = data?.days ?? [];
   const latest = days[0] ?? null;
+  const stale = data?.staleWarning ?? null;
   // 日帳過期的警告放最前面：下面的數字是舊的那一天。
-  const warnings = latest
-    ? [...(staleWarning ? [staleWarning] : []), ...latest.warnings]
-    : [];
+  const warnings = [...(stale ? [stale] : []), ...(latest?.warnings ?? [])];
+  const soFar = data?.soFar ?? null;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold md:text-3xl">今日</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            {latest
-              ? `${latest.day}${weekday(latest.day)}一整天的數字，台北時間`
-              : "每天早上 9 點左右會算出前一天的數字"}
-          </p>
-        </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => void load()}
-          disabled={loading}
-          className="shrink-0"
-        >
-          <RefreshCcw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-          <span className="ml-2">重新整理</span>
-        </Button>
-      </div>
+    <>
+      <PageHeader
+        title="今日"
+        action={
+          <div className="flex items-center gap-3">
+            <MobileLogout />
+            <ReloadButton onClick={() => void load()} loading={loading} />
+          </div>
+        }
+      />
 
-      {error ? (
-        <Card className="border-red-200 bg-red-50">
-          <CardContent className="p-4 text-sm text-red-700">{error}</CardContent>
-        </Card>
+      {error ? <Notice tone="error">{error}</Notice> : null}
+
+      {data && !error ? (
+        warnings.length > 0 ? (
+          <Notice tone="warn">
+            <ul className="space-y-1">
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </Notice>
+        ) : (
+          <Notice tone="ok">沒有需要處理的事</Notice>
+        )
       ) : null}
 
-      {!error && !loading && !latest ? (
-        <Card className="border-amber-300 bg-amber-50">
-          <CardContent className="p-4 text-sm font-medium text-amber-900">
-            {staleWarning ?? "還沒有任何一天的資料。"}
-          </CardContent>
-        </Card>
+      {soFar ? (
+        <Section title="今天到現在">
+          <Row label="新註冊" value={people(soFar.newUsers)} />
+          <Row label="購買與續訂" value={times(soFar.purchases)} />
+        </Section>
       ) : null}
 
       {latest ? (
         <>
-          <Card
-            className={
-              warnings.length > 0
-                ? "border-amber-300 bg-amber-50"
-                : "border-emerald-200 bg-emerald-50"
-            }
+          <Section title={`${dayTitle(latest.day)}一整天`}>
+            <Row label="有使用" value={people(latest.users.active)} />
+            <Row label="新註冊" value={people(latest.users.fresh)} />
+            <Row
+              label="收入"
+              value={showUsd(latest.revenue.grossUsd)}
+              hint={`新購買 ${times(latest.revenue.purchases)}、續訂 ${times(
+                latest.revenue.renewals
+              )}`}
+            />
+            {(latest.revenue.cancellations ?? 0) > 0 ? (
+              <Row
+                label="取消"
+                value={times(latest.revenue.cancellations)}
+                hint={`其中退款 ${times(latest.revenue.refunds)}`}
+              />
+            ) : null}
+            {(latest.feedback.total ?? 0) > 0 ||
+            (latest.feedback.circleReports ?? 0) > 0 ? (
+              <Row
+                label="用戶回饋"
+                value={times(latest.feedback.total, "則")}
+                hint={`負評 ${times(latest.feedback.negative, "則")}、檢舉 ${times(
+                  latest.feedback.circleReports,
+                  "則"
+                )}`}
+              />
+            ) : null}
+          </Section>
+
+          <Section title="目前">
+            <Row label="用戶" value={people(latest.users.total)} />
+            <Row
+              label="付費中"
+              value={people(latest.paid.total)}
+              hint={
+                (latest.paid.cancelledNotExpired ?? 0) > 0
+                  ? `其中 ${latest.paid.cancelledNotExpired} 人已取消、還沒到期`
+                  : undefined
+              }
+            />
+            <Row
+              label="這個月收入"
+              value={showUsd(latest.revenue.monthToDateUsd)}
+            />
+          </Section>
+
+          <Section
+            title="這一天的估計花費"
+            note="用我們自己的紀錄估的，實際以供應商帳單為準。鍵盤功能和練習室的 DeepSeek 聊天還沒算進去。"
           >
-            <CardContent className="p-4">
-              {warnings.length > 0 ? (
-                <div className="flex gap-3">
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-                  <ul className="space-y-1 text-sm font-medium text-amber-900">
-                    {warnings.map((warning) => (
-                      <li key={warning}>{warning}</li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 text-sm font-medium text-emerald-800">
-                  <CheckCircle2 className="h-5 w-5 shrink-0" />
-                  沒有需要處理的事
-                </div>
-              )}
-            </CardContent>
-          </Card>
+            <Row
+              label="Anthropic"
+              hint="Eric 付"
+              value={showUsd(anthropicEstimateUsd(latest))}
+            />
+            <Row
+              label="DeepSeek（生活圈）"
+              hint="Bruce 付"
+              value={showUsd(latest.cost.circleUsd)}
+            />
+          </Section>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">收入（正式環境）</CardTitle>
-              </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-4">
-                <Figure label="當天" value={showUsd(latest.revenue.grossUsd)} />
-                <Figure
-                  label="本月累計"
-                  value={showUsd(latest.revenue.monthToDateUsd)}
-                />
-                <Figure
-                  label="新購買"
-                  value={showCount(latest.revenue.purchases)}
-                />
-                <Figure label="續訂" value={showCount(latest.revenue.renewals)} />
-                <Figure
-                  label="取消"
-                  value={showCount(latest.revenue.cancellations)}
-                  hint={`其中退款 ${showCount(latest.revenue.refunds)}`}
-                />
-                <Figure
-                  label="扣款失敗"
-                  value={showCount(latest.revenue.billingIssues)}
-                />
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">付費用戶</CardTitle>
-              </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-4">
-                <Figure
-                  label="付費中"
-                  value={showCount(latest.paid.total)}
-                  hint={`Starter ${showCount(latest.paid.starter)}・Essential ${showCount(
-                    latest.paid.essential
-                  )}`}
-                />
-                <Figure
-                  label="已取消、還沒到期"
-                  value={showCount(latest.paid.cancelledNotExpired)}
-                />
-                <Figure
-                  label="內部測試帳號"
-                  value={showCount(latest.paid.internalAccounts)}
-                  hint="掛付費方案，不算付費用戶"
-                />
-                <Figure
-                  label="付款通知"
-                  value={showCount(latest.webhook.received)}
-                  hint={`最後一次：${daysSince(
-                    latest.webhook.received,
-                    latest.webhook.lastReceivedAt,
-                    latest.day
-                  )}`}
-                />
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">用戶</CardTitle>
-              </CardHeader>
-              <CardContent className="grid grid-cols-3 gap-4">
-                <Figure label="總數" value={showCount(latest.users.total)} />
-                <Figure label="新註冊" value={showCount(latest.users.fresh)} />
-                <Figure label="有使用" value={showCount(latest.users.active)} />
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">系統與花費</CardTitle>
-              </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-4">
-                <Figure
-                  label="AI 呼叫"
-                  value={showCount(latest.ai.calls)}
-                  hint={`失敗 ${showCount(latest.ai.failed)}・被擋 ${showCount(
-                    latest.ai.filtered
-                  )}`}
-                />
-                <Figure
-                  label="排程"
-                  value={showCount(latest.cron.runs)}
-                  hint={`失敗 ${showCount(latest.cron.failed)}`}
-                />
-                <Figure
-                  label="已記錄的花費"
-                  value={showUsd(totalTrackedCostUsd(latest))}
-                  hint="只含練習室與生活圈兩本帳"
-                />
-                <Figure
-                  label="回饋"
-                  value={showCount(latest.feedback.total)}
-                  hint={`負評 ${showCount(latest.feedback.negative)}・檢舉 ${showCount(
-                    latest.feedback.circleReports
-                  )}`}
-                />
-              </CardContent>
-            </Card>
-          </div>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">最近幾天</CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              <ul className="divide-y">
-                {days.map((day) => (
-                  <li key={day.day} className="px-4 py-3">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="font-semibold tabular-nums">
-                        {day.day.slice(5)}
-                        <span className="ml-1 text-xs font-normal text-gray-500">
-                          {weekday(day.day)}
-                        </span>
-                      </span>
-                      <span className="text-right text-sm tabular-nums text-gray-700">
-                        收入 {showUsd(day.revenue.grossUsd)}・付費{" "}
-                        {showCount(day.paid.total)}・新註冊{" "}
-                        {showCount(day.users.fresh)}・有使用{" "}
-                        {showCount(day.users.active)}
-                      </span>
-                    </div>
-                    {day.warnings.length > 0 ? (
-                      <div className="mt-1 text-xs text-amber-700">
-                        {day.warnings.join("；")}
-                      </div>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            </CardContent>
-          </Card>
-
-          <p className="px-1 text-xs text-gray-500">
-            這些是每日摘要存下來的數字，跟 Discord 那一則相同，存下後不會再變。金額是
-            RevenueCat 回報的美元價格，實際入帳以 Apple 財務報表為準。
-          </p>
+          <Section title="最近幾天">
+            {days.slice(0, 7).map((day) => (
+              <Row
+                key={day.day}
+                label={dayTitle(day.day)}
+                hint={
+                  day.warnings.length > 0
+                    ? `${day.warnings.length} 件要看`
+                    : undefined
+                }
+                value={`${showCount(day.users.active)} 人用｜${showUsd(
+                  day.revenue.grossUsd
+                )}`}
+              />
+            ))}
+          </Section>
         </>
       ) : null}
-    </div>
+
+      {data && !error ? (
+        <Link
+          href="/problems"
+          className="mb-3 flex min-h-12 items-center justify-between rounded-xl border border-neutral-200 bg-white px-4 text-[15px] text-neutral-700"
+        >
+          系統與登入問題
+          <span aria-hidden className="text-neutral-400">
+            ›
+          </span>
+        </Link>
+      ) : null}
+    </>
   );
 }

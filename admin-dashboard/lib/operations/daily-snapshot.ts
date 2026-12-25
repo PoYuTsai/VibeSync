@@ -184,6 +184,12 @@ export function dailyWarnings(view: DailyView): string[] {
   if (positive(view.ai.failed)) {
     warnings.push(`AI 失敗 ${view.ai.failed} 次`);
   }
+  const anthropic = anthropicEstimateUsd(view);
+  if (anthropic !== null && anthropic > ANTHROPIC_DAILY_WARN_USD) {
+    warnings.push(
+      `Anthropic 估計花費 US$${anthropic.toFixed(2)}，比平常高`,
+    );
+  }
   if (positive(view.cron.failed)) {
     warnings.push(`排程失敗 ${view.cron.failed} 次`);
   }
@@ -251,6 +257,31 @@ export function showUsd(value: Num): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/** Anthropic 一天估計花費超過這個數字（美元）就提醒。目前常態約 0.2～0.3。 */
+export const ANTHROPIC_DAILY_WARN_USD = 1;
+
+/**
+ * Anthropic（Eric 付）當天的估計花費：有逐筆記帳的功能（分析、問教練）加上練習室
+ * 那本每日帳。少任何一邊就是 null。鍵盤功能還沒記帳，不在裡面。
+ */
+export function anthropicEstimateUsd(view: DailyView): Num {
+  const logged = view.ai.costUsd;
+  const practice = view.cost.practiceUsd;
+  if (logged === null || practice === null) return null;
+  return logged + practice;
+}
+
+/** 今天台北 0 點是什麼時候（ISO）。 */
+export function taipeiDayStartIso(nowMs: number): string {
+  const shifted = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const midnightUtcMs = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate(),
+  ) - TAIPEI_OFFSET_MS;
+  return new Date(midnightUtcMs).toISOString();
 }
 
 /** 兩本既有花費帳的合計；少任何一本就是 null（不把缺的那本當 0）。 */

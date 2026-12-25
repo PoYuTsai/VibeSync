@@ -115,6 +115,7 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!api|_next/static|_next/image|favicon.ico|login|403|auth/callback).*)",
+    // 主畫面設定檔與圖示要在沒登入時也讀得到（裡面沒有任何資料）。
+    "/((?!api|_next/static|_next/image|favicon.ico|manifest.webmanifest|apple-icon|icons/|login|403|auth/callback).*)",
   ],
 };

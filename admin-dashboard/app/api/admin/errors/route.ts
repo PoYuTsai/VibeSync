@@ -8,6 +8,10 @@ import { getAdminSession } from "@/lib/server/admin-supabase";
 
 export const dynamic = "force-dynamic";
 
+// 「問題明細」上半：最近失敗的 AI 請求。只回時間與錯誤類別，不回錯誤原文
+// （原文可能帶到用戶內容）與用戶識別。
+const SHOWN = 30;
+
 export async function GET() {
   const admin = await getAdminSession();
   if (!admin.ok) {
@@ -25,35 +29,22 @@ export async function GET() {
       .limit(200);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("[admin/errors] read failed", error.code ?? "unknown");
+    return NextResponse.json({ error: "讀取失敗紀錄失敗" }, { status: 500 });
   }
 
-  const rows = (data ?? []) as unknown as AiErrorRowInput[];
-  const errors = rows.map((row) =>
-    mapAiErrorRow(row, source.mode)
-  );
-
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const typeCounts = new Map<string, number>();
-
-  for (const row of errors) {
-    typeCounts.set(row.error_type, (typeCounts.get(row.error_type) ?? 0) + 1);
-  }
+  const rows = ((data ?? []) as unknown as AiErrorRowInput[])
+    .map((row) => mapAiErrorRow(row, source.mode))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const weekAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+    .toISOString();
 
   return NextResponse.json({
-    errors: errors.slice(0, 50),
-    errorStats: Array.from(typeCounts.entries())
-      .map(([type, count]) => ({ type, count }))
-      .sort((a, b) => b.count - a.count),
-    totals: {
-      today: errors.filter((row) => new Date(row.created_at) >= today).length,
-      thisWeek: errors.filter((row) => new Date(row.created_at) >= weekAgo)
-        .length,
-      critical: errors.filter((row) =>
-        row.error_type === "API_ERROR" || row.error_type === "TIMEOUT"
-      ).length,
-    },
+    last7Days: rows.filter((row) => row.created_at >= weekAgoIso).length,
+    errors: rows.slice(0, SHOWN).map((row) => ({
+      id: row.id,
+      at: row.created_at,
+      kind: row.error_type,
+    })),
   });
 }
