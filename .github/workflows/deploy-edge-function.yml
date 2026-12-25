@@ -82,6 +82,8 @@ jobs:
           supabase functions deploy revenuecat-webhook --no-verify-jwt
           supabase functions deploy coach-follow-up
           supabase functions deploy coach-chat
+          # ops-digest 只由 GitHub 排程帶 x-ops-digest-secret 呼叫，沒有使用者 JWT。
+          supabase functions deploy ops-digest --no-verify-jwt
           # keyboard-reply is intentionally excluded from this generic deploy.
           # Its exactly-once contract requires the matching DB migration first;
           # follow docs/testflight-keyboard-build-checklist.md for the ordered,
@@ -106,7 +108,7 @@ jobs:
             mode=report
           fi
           bash tools/ci/edge-deploy-verify.sh live "$RUNNER_TEMP/edge-before.json" "$mode" "$RUNNER_TEMP/edge-changed.txt" \
-            analyze-chat delete-account practice-chat sync-subscription submit-feedback revenuecat-webhook coach-follow-up coach-chat
+            analyze-chat delete-account practice-chat sync-subscription submit-feedback revenuecat-webhook coach-follow-up coach-chat ops-digest
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: fcmwrmwdoqiqdnbisdpg

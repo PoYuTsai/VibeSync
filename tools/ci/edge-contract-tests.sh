@@ -101,6 +101,11 @@
 #   排除 analyze-chat 目錄裡的那幾支。
 # - 權限只給 --allow-env --allow-read：測試不得寫檔、不得連網。npm／遠端模組
 #   下載屬模組解析，不歸 --allow-net 管。
+# - ops-digest 整個目錄也跑（維運每日摘要，2026-12-25）：哪一天、密鑰、摘要文字、請求流程，以及
+#   排程 workflow 的固定條件（workflow_source_test.ts 讀 .github/workflows/ops-daily-digest.yml）。
+#   它的日帳 migration 真 Postgres 版（ops_daily_snapshots_migration_postgres_test.ts）在 CI 的
+#   Postgres 步驟跑。共用的 Discord 發送工具在 _shared/ops_notify_test.ts；webhook 的通知文字在
+#   revenuecat-webhook/ops_notice_test.ts，兩個目錄本來就整個跑。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -112,6 +117,7 @@ pglite_tests=(
   supabase/functions/analyze-chat/retention_cleanup_migration_postgres_test.ts
   supabase/functions/analyze-chat/stream_runs_decision_kind_migration_postgres_test.ts
   supabase/functions/analyze-chat/opener_flow_handler_test.ts
+  supabase/functions/ops-digest/ops_daily_snapshots_migration_postgres_test.ts
 )
 ignore_list="$(IFS=,; echo "${pglite_tests[*]}")"
 
@@ -123,6 +129,7 @@ deno test --allow-env --allow-read \
   supabase/functions/keyboard-assist \
   supabase/functions/submit-feedback \
   supabase/functions/revenuecat-webhook \
+  supabase/functions/ops-digest \
   supabase/functions/coach-chat/prompts_test.ts \
   supabase/functions/coach-chat/generation_test.ts \
   supabase/functions/coach-chat/validate_test.ts \

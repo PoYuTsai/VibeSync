@@ -1,0 +1,116 @@
+# 維運每日摘要的鬧鐘兼看門狗。
+#
+# 每天台北 09:00 叫正式環境的 Edge 函式 ops-digest 算出昨天的數字並發到 Discord。
+# 數字都在伺服器端算；這裡只拿到「成功與否、哪一天、哪些區塊未取得」，沒有任何
+# 用戶資料，也不 checkout、不執行 repo 裡的任何程式。
+#
+# 為什麼放在 GitHub 而不是資料庫排程：摘要沒發出來的時候要有人知道，而叫不動的原因
+# 可能正是 Supabase 整個掛了。所以鬧鐘放在 Supabase 外面，失敗時改走 GitHub 自己的
+# Discord webhook 告警，那條路不經過 Supabase，也不用 Edge 那邊的機器人。
+#
+# GitHub 的排程不保證準時，尖峰時可能晚幾分鐘到半小時；同一天重複觸發不會重發。
+# 需要的設定：secrets.SUPABASE_PROD_URL、secrets.OPS_DIGEST_SECRET（與 Edge 的同名
+# secret 相同）、secrets.DISCORD_WEBHOOK_URL、vars.DISCORD_ERIC_USER_ID。
+
+name: Ops Daily Digest
+
+on:
+  schedule:
+    # 01:00 UTC = 09:00 Asia/Taipei
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      day:
+        description: '回補某一天（台北日，YYYY-MM-DD）；留空＝昨天'
+        required: false
+        type: string
+      force:
+        description: '那一天已經發過也再發一次'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ops-daily-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    name: Build and post the daily digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask ops-digest to build and post
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_PROD_URL }}
+          OPS_DIGEST_SECRET: ${{ secrets.OPS_DIGEST_SECRET }}
+          INPUT_DAY: ${{ inputs.day }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          set -uo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${OPS_DIGEST_SECRET:-}" ]; then
+            echo "::error::SUPABASE_PROD_URL or OPS_DIGEST_SECRET is not configured."
+            exit 1
+          fi
+
+          day="${INPUT_DAY:-}"
+          if [ -n "$day" ] && ! printf '%s' "$day" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+            echo "::error::day must look like YYYY-MM-DD."
+            exit 1
+          fi
+          force=false
+          if [ "${INPUT_FORCE:-false}" = "true" ]; then force=true; fi
+          if [ -n "$day" ]; then
+            body="$(jq -cn --arg day "$day" --argjson force "$force" '{day: $day, force: $force}')"
+          else
+            body="$(jq -cn --argjson force "$force" '{force: $force}')"
+          fi
+
+          # 最多試 3 次，間隔 30 秒。4xx 是設定或參數問題，重試沒有用，直接失敗。
+          for attempt in 1 2 3; do
+            code="$(curl -sS -o response.json -w '%{http_code}' --max-time 60 \
+              -X POST "${SUPABASE_URL%/}/functions/v1/ops-digest" \
+              -H 'Content-Type: application/json' \
+              -H "x-ops-digest-secret: ${OPS_DIGEST_SECRET}" \
+              --data "$body" || true)"
+            echo "attempt ${attempt}: HTTP ${code:-none}"
+            if [ "$code" = "200" ] && jq -e '.ok == true and .delivered == true' response.json >/dev/null 2>&1; then
+              jq -c '{day, delivered, alreadyDelivered, unavailable}' response.json
+              exit 0
+            fi
+            jq -c '{ok, day, error}' response.json 2>/dev/null || true
+            case "$code" in
+              4*) break ;;
+            esac
+            if [ "$attempt" != 3 ]; then sleep 30; fi
+          done
+          echo "::error::The daily digest was not delivered."
+          exit 1
+
+      - name: Alarm when the digest did not go out
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ERIC_USER_ID: ${{ vars.DISCORD_ERIC_USER_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -z "${DISCORD_WEBHOOK_URL:-}" ]; then
+            echo "::warning::DISCORD_WEBHOOK_URL is not configured; no alarm was sent."
+            exit 0
+          fi
+          mention=""
+          users='[]'
+          if printf '%s' "${DISCORD_ERIC_USER_ID:-}" | grep -Eq '^[0-9]{5,25}$'; then
+            mention="<@${DISCORD_ERIC_USER_ID}> "
+            users="$(jq -cn --arg id "$DISCORD_ERIC_USER_ID" '[$id]')"
+          fi
+          payload="$(jq -cn \
+            --arg content "${mention}🚨 VibeSync 每日摘要沒有發出來。可能是 ops-digest 函式、資料庫或 Discord 機器人有問題，也可能是 Supabase 整個連不上。詳情：${RUN_URL}" \
+            --argjson users "$users" \
+            '{content: $content, allowed_mentions: {parse: [], users: $users}}')"
+          curl -sS --max-time 20 -X POST "$DISCORD_WEBHOOK_URL" \
+            -H 'Content-Type: application/json' --data "$payload" >/dev/null \
+            || echo "::warning::The alarm could not be delivered to Discord."
