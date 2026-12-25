@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   ADMIN_ACCESS_COOKIE,
+  ADMIN_ACCESS_COOKIE_MAX_AGE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
 } from "@/lib/auth";
-import { isLoginTooOld, loginCookies } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -12,7 +12,6 @@ import { sessionDenyResponse } from "@/lib/operations/admin-legacy-visible";
 
 interface SessionBody {
   accessToken?: string;
-  refreshToken?: string;
 }
 
 function jsonError(message: string, status: number) {
@@ -69,40 +68,17 @@ export async function POST(request: Request) {
     return NextResponse.json(deny.body, { status: deny.status });
   }
 
-  const production = process.env.NODE_ENV === "production";
-  if (!isAdminV2Enabled()) {
-    // 交來的登入憑證本身就超過 30 天（重送舊憑證）：不收。
-    if (isLoginTooOld(body.accessToken, Date.now())) {
-      return jsonError("Unauthorized", 401);
-    }
-    // 一次寫整組：有續期憑證就存，沒有就把舊的清掉，不讓上一個帳號的續期憑證
-    // 接在這次登入後面。
-    const response = NextResponse.json({ success: true });
-    for (
-      const cookie of loginCookies(
-        {
-          accessToken: body.accessToken,
-          refreshToken: typeof body.refreshToken === "string"
-            ? body.refreshToken
-            : null,
-        },
-        production,
-      )
-    ) {
-      response.cookies.set(cookie);
-    }
-    return response;
-  }
-
   const response = NextResponse.json({ success: true });
   response.cookies.set({
     name: ADMIN_ACCESS_COOKIE,
     value: body.accessToken,
     httpOnly: true,
-    secure: production,
+    secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
+    maxAge: isAdminV2Enabled()
+      ? ADMIN_ACCESS_COOKIE_MAX_AGE_V2
+      : ADMIN_ACCESS_COOKIE_MAX_AGE,
   });
 
   return response;

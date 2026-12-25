@@ -13,20 +13,7 @@ const navItems = [
 ];
 
 async function logout(router: ReturnType<typeof useRouter>) {
-  let revoked = false;
-  try {
-    const response = await fetch("/api/auth/logout", { method: "POST" });
-    const body = (await response.json()) as { revoked?: boolean };
-    revoked = response.ok && body.revoked !== false;
-  } catch {
-    revoked = false;
-  }
-  if (!revoked) {
-    window.alert(
-      "這台裝置已經登出，但沒辦法確認伺服器端的登入已作廢（可能是網路問題）。\n" +
-        "如果是因為手機遺失或借人才登出，請重新登入後再登出一次。"
-    );
-  }
+  await fetch("/api/auth/logout", { method: "POST" });
   router.push("/login");
   router.refresh();
 }

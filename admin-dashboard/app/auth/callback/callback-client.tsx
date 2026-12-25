@@ -9,18 +9,6 @@ import {
   callbackExchangeErrorMessage,
 } from "@/lib/operations/admin-legacy-visible";
 
-function forgetBrowserSession() {
-  try {
-    for (const key of Object.keys(window.localStorage)) {
-      if (key.startsWith("sb-") && key.includes("-auth-token")) {
-        window.localStorage.removeItem(key);
-      }
-    }
-  } catch {
-    // 讀不到 localStorage（私密瀏覽等）就算了。
-  }
-}
-
 function AuthCallbackContent({ adminV2 }: { adminV2: boolean }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -44,7 +32,6 @@ function AuthCallbackContent({ adminV2 }: { adminV2: boolean }) {
       }
 
       let accessToken = hashParams.get("access_token");
-      let refreshToken = hashParams.get("refresh_token");
 
       if (code) {
         const { data, error: exchangeError } =
@@ -57,13 +44,11 @@ function AuthCallbackContent({ adminV2 }: { adminV2: boolean }) {
         }
 
         accessToken = data.session.access_token;
-        refreshToken = data.session.refresh_token ?? null;
       }
 
       if (!accessToken) {
         const { data } = await supabase.auth.getSession();
         accessToken = data.session?.access_token ?? null;
-        refreshToken = data.session?.refresh_token ?? null;
       }
 
       if (!accessToken) {
@@ -77,13 +62,8 @@ function AuthCallbackContent({ adminV2 }: { adminV2: boolean }) {
       const response = await fetch("/api/auth/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accessToken, refreshToken }),
+        body: JSON.stringify({ accessToken }),
       });
-
-      // 憑證已交給伺服器保管（httpOnly cookie）。瀏覽器這邊的那一份清掉，免得
-      // 頁面上的程式讀得到，也免得兩邊各自續期互相作廢。只清本機、不通知
-      // Supabase 登出（那會把剛交出去的登入一起作廢）。
-      if (response.ok) forgetBrowserSession();
 
       if (!response.ok) {
         await supabase.auth.signOut();

@@ -4,7 +4,6 @@ import {
   ADMIN_ACCESS_COOKIE,
   ADMIN_ACCESS_COOKIE_MAX_AGE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
-  ADMIN_REFRESH_COOKIE,
 } from "@/lib/auth";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
@@ -85,16 +84,6 @@ export async function POST(request: Request) {
     maxAge: isAdminV2Enabled()
       ? ADMIN_ACCESS_COOKIE_MAX_AGE_V2
       : ADMIN_ACCESS_COOKIE_MAX_AGE,
-  });
-  // 這條路不存續期憑證；把上一次登入留下的清掉，不讓它接在這次登入後面。
-  response.cookies.set({
-    name: ADMIN_REFRESH_COOKIE,
-    value: "",
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 0,
   });
 
   return response;
