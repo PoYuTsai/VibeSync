@@ -38,6 +38,7 @@ import {
   runKeyboardAssistPipeline,
 } from "./pipeline.ts";
 import { createAnthropicKeyboardAssistProvider } from "./provider.ts";
+import { recordAiUsageInBackground } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -367,7 +368,21 @@ const dependencies: KeyboardAssistHandlerDependencies = {
       priorTurn: input.request.priorTurn,
       pipelineVersion: KEYBOARD_SCREENSHOT_PIPELINE_VERSION,
       signal: input.signal,
-      compiler: provider.compiler,
+      // 成本記帳：只記 token 與估算金額，不記內容；在背景做，失敗不影響請求。
+      compiler: (request) => {
+        const startedAt = performance.now();
+        return provider.compiler({
+          ...request,
+          onModelResponse: (envelope) =>
+            recordAiUsageInBackground(client, {
+              userId: input.userId,
+              requestType: "keyboard_assist",
+              model: KEYBOARD_ASSIST_COMPILER_MODEL,
+              response: envelope,
+              latencyMs: performance.now() - startedAt,
+            }),
+        });
+      },
       renewLease: input.renewLease,
       recordStageTiming: input.recordStageTiming,
       nowMs: () => performance.now(),

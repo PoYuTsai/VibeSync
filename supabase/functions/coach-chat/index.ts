@@ -694,8 +694,24 @@ export async function handleRequest(
       },
       {
         callClaude: callClaudeAPI,
-        callSemanticCritic: callClaudeAPI,
-        // 成本記帳：只記寫卡那一次的 token 與估算金額，不記內容；在背景做。
+        // 審稿那一次也是一筆模型費用，另外記一筆（一樣只記 token 與金額）。
+        callSemanticCritic: async (args) => {
+          const startedAt = performance.now();
+          const response = await callClaudeAPI(args);
+          try {
+            recordAiUsageInBackground(supabase, {
+              userId: user.id,
+              requestType: "coach_chat_critic",
+              model: args.model,
+              response,
+              latencyMs: performance.now() - startedAt,
+            });
+          } catch {
+            // 記帳失敗不影響這次請求。
+          }
+          return response;
+        },
+        // 成本記帳：寫卡那一次的 token 與估算金額，不記內容；在背景做。
         recordUsage: ({ model, response, latencyMs }) =>
           recordAiUsageInBackground(supabase, {
             userId: user.id,

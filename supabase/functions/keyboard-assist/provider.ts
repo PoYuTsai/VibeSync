@@ -18,6 +18,8 @@ export type KeyboardAssistCompilerRequest = {
   priorTurn: KeyboardAssistV1Request["priorTurn"];
   signal: AbortSignal;
   pipelineVersion: string;
+  /** 成本記帳用：拿到模型的原始回應時呼叫一次（只會讀 usage）。不可以影響結果。 */
+  onModelResponse?: (envelope: unknown) => void;
 };
 
 export type KeyboardAssistCompiler = (
@@ -232,6 +234,7 @@ export function createAnthropicKeyboardAssistProvider(input: {
     body: Record<string, unknown>,
     parentSignal: AbortSignal,
     timeoutMs: number,
+    onModelResponse?: (envelope: unknown) => void,
   ): Promise<unknown> => {
     let response: Response;
     try {
@@ -274,6 +277,11 @@ export function createAnthropicKeyboardAssistProvider(input: {
       );
     }
     const envelope = await response.json().catch(() => null);
+    try {
+      onModelResponse?.(envelope);
+    } catch {
+      // 記帳失敗不影響這次請求。
+    }
     return parseJsonObjectFromAnthropicEnvelope(envelope);
   };
 
@@ -324,6 +332,7 @@ export function createAnthropicKeyboardAssistProvider(input: {
         },
         request.signal,
         input.compilerTimeoutMs ?? KEYBOARD_ASSIST_COMPILER_TIMEOUT_MS,
+        request.onModelResponse,
       ),
   };
 }
