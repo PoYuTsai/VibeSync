@@ -115,35 +115,19 @@ export async function recordAiUsage(
   }
 }
 
-type QueuedUsage = { client: AiUsageLogClient; row: Record<string, unknown> };
-
-/** 等著寫的用量。同一個 isolate 的請求共用；每一筆自己帶著是誰的。 */
-const queue: QueuedUsage[] = [];
-const QUEUE_LIMIT = 200;
-
-/**
- * 記下一筆用量，先不寫資料庫。
- *
- * 這一步在請求的時間預算裡（模型剛回來、後面還有期限判斷與扣點），所以只做
- * 「讀幾個數字、放進陣列」；真正的寫入等回應定案後由 flushAiUsageInBackground 做
- * （主審第 1 輪：在這裡就開始寫，接近逾時時會改變鍵盤的回應與扣點）。永不拋出。
- */
-export function queueAiUsage(
-  client: AiUsageLogClient,
-  input: AiUsageLogInput,
-): void {
-  try {
-    const row = buildAiUsageLogRow(input);
-    if (!row) return;
-    if (queue.length >= QUEUE_LIMIT) queue.shift();
-    queue.push({ client, row });
-  } catch {
-    // 記帳失敗不影響請求。
-  }
+/** 一個請求自己的用量佇列。 */
+export interface AiUsageQueue {
+  /** 記下一筆，先不寫資料庫。永不拋出。 */
+  add(input: AiUsageLogInput): void;
+  /** 把排著的在背景寫掉，不等它。永不拋出。 */
+  flushInBackground(): void;
 }
 
-async function writeQueued(items: QueuedUsage[]): Promise<void> {
-  for (const { client, row } of items) {
+async function writeRows(
+  client: AiUsageLogClient,
+  rows: Record<string, unknown>[],
+): Promise<void> {
+  for (const row of rows) {
     try {
       const { error } = await client.from("ai_logs").insert(row);
       if (error) {
@@ -156,33 +140,40 @@ async function writeQueued(items: QueuedUsage[]): Promise<void> {
 }
 
 /**
- * 把排著的用量在背景寫掉，不等它。有 EdgeRuntime.waitUntil 就交給它（回應送出後
- * 函式不會被立刻收掉）；沒有就讓它自己跑完。永不拋出。
+ * 每個請求開一個自己的佇列。
+ *
+ * add 在請求的時間預算裡（模型剛回來、後面還有期限判斷與扣點），所以只做「讀幾個
+ * 數字、放進陣列」。真正的寫入由這個請求自己在結果定案後呼叫 flushInBackground。
+ * 佇列不跨請求共用：別的請求結束不會在這個請求還在跑的時候幫它寫
+ * （主審兩輪擋的都是「寫入的同步時間落在某個請求的期限判斷之前」）。
+ * 有 EdgeRuntime.waitUntil 就交給它，回應送出後函式不會被立刻收掉。
  */
-export function flushAiUsageInBackground(): void {
-  try {
-    if (queue.length === 0) return;
-    const task = writeQueued(queue.splice(0, queue.length));
-    const runtime = (globalThis as {
-      EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void };
-    }).EdgeRuntime;
-    if (runtime && typeof runtime.waitUntil === "function") {
-      runtime.waitUntil(task);
-    }
-  } catch {
-    // 交不出去就讓 task 自己跑；writeQueued 不會 reject。
-  }
-}
-
-/** 包住函式入口：回應（或例外）定案之後才把這段時間排著的用量寫掉。 */
-export function withAiUsageFlush<A extends unknown[], R>(
-  handler: (...args: A) => R | Promise<R>,
-): (...args: A) => Promise<R> {
-  return async (...args: A) => {
-    try {
-      return await handler(...args);
-    } finally {
-      flushAiUsageInBackground();
-    }
+export function createAiUsageQueue(client: AiUsageLogClient): AiUsageQueue {
+  let rows: Record<string, unknown>[] = [];
+  return {
+    add(input) {
+      try {
+        const row = buildAiUsageLogRow(input);
+        if (row && rows.length < 50) rows.push(row);
+      } catch {
+        // 記帳失敗不影響請求。
+      }
+    },
+    flushInBackground() {
+      try {
+        if (rows.length === 0) return;
+        const pending = rows;
+        rows = [];
+        const task = writeRows(client, pending);
+        const runtime = (globalThis as {
+          EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void };
+        }).EdgeRuntime;
+        if (runtime && typeof runtime.waitUntil === "function") {
+          runtime.waitUntil(task);
+        }
+      } catch {
+        // 交不出去就讓 task 自己跑；writeRows 不會 reject。
+      }
+    },
   };
 }

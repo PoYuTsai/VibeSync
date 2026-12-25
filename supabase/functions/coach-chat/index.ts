@@ -43,7 +43,7 @@ import {
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
-import { queueAiUsage, withAiUsageFlush } from "../_shared/ai_usage_log.ts";
+import { createAiUsageQueue } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -681,6 +681,8 @@ export async function handleRequest(
   }
 
   const tier = normalizeTier(sub.tier);
+  // 這個請求自己的用量佇列：生成中只排隊，結果定案後才寫。
+  const usageQueue = createAiUsageQueue(supabase);
   const runGeneration = (
     onProgress?: (update: CoachChatProgressUpdate) => void,
   ) =>
@@ -699,7 +701,7 @@ export async function handleRequest(
           const startedAt = performance.now();
           const response = await callClaudeAPI(args);
           try {
-            queueAiUsage(supabase, {
+            usageQueue.add({
               userId: user.id,
               requestType: "coach_chat_critic",
               model: args.model,
@@ -713,7 +715,7 @@ export async function handleRequest(
         },
         // 成本記帳：寫卡那一次的 token 與估算金額，不記內容；這裡只排隊，回應定案後才寫。
         recordUsage: ({ model, response, latencyMs }) =>
-          queueAiUsage(supabase, {
+          usageQueue.add({
             userId: user.id,
             requestType: "coach_chat",
             model,
@@ -957,8 +959,16 @@ export async function handleRequest(
     }
     return result;
   };
-  // 串流時函式入口早就回傳了，所以在生成結果定案時也寫一次排著的用量。
-  const runGenerationWithLedger = withAiUsageFlush(runGenerationCore);
+  // 用量在生成中只排隊；生成與結算的結果定案後才寫（串流與一般回應都走這裡）。
+  const runGenerationWithLedger = async (
+    onProgress?: (update: CoachChatProgressUpdate) => void,
+  ) => {
+    try {
+      return await runGenerationCore(onProgress);
+    } finally {
+      usageQueue.flushInBackground();
+    }
+  };
   if (wantsCoachProgressStream(req)) {
     return coachProgressStreamResponse(runGenerationWithLedger, corsHeaders);
   }
@@ -967,11 +977,5 @@ export async function handleRequest(
 }
 
 if (import.meta.main) {
-  serve(
-    withOperationalErrorMonitoring(
-      "coach-chat",
-      // 用量在請求裡只排隊，回應定案後才寫（不占生成與扣點的時間）。
-      withAiUsageFlush(handleRequest),
-    ),
-  );
+  serve(withOperationalErrorMonitoring("coach-chat", handleRequest));
 }

@@ -4,7 +4,6 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
-import { queueAiUsage, withAiUsageFlush } from "../_shared/ai_usage_log.ts";
 import { withOperationalErrorMonitoring } from "../_shared/operational_error_monitor.ts";
 import {
   applyResetsIfNeeded,
@@ -33,7 +32,6 @@ import {
 } from "./billing.ts";
 import {
   callClaudeAPI,
-  KEYBOARD_REPLY_MODEL,
   KEYBOARD_REQUEST_BUDGET_MS,
   keyboardGenerationBudgetRemaining,
   KeyboardReplyFinalizeError,
@@ -480,23 +478,7 @@ async function handleRequestWithinDeadline(
         requestDeadlineAt,
         performance.now(),
       ),
-      // 成本記帳：只記 token 與估算金額，不記內容；這裡只排隊，回應定案後才寫。
-      callClaude: async (args) => {
-        const startedAt = performance.now();
-        const response = await callClaudeAPI(args);
-        try {
-          queueAiUsage(client, {
-            userId: user.id,
-            requestType: "keyboard_reply",
-            model: KEYBOARD_REPLY_MODEL,
-            response,
-            latencyMs: performance.now() - startedAt,
-          });
-        } catch {
-          // 記帳失敗不影響這次請求。
-        }
-        return response;
-      },
+      callClaude: callClaudeAPI,
       finalizeReply: async (userId, generatedReply) => {
         if (requestId === null && accountIsTest) {
           return { reply: generatedReply, costDeducted: 0 as const };
@@ -697,11 +679,5 @@ export async function handleRequest(request: Request): Promise<Response> {
 }
 
 if (import.meta.main) {
-  serve(
-    withOperationalErrorMonitoring(
-      "keyboard-reply",
-      // 用量在請求裡只排隊，回應定案後才寫（不占生成與扣點的時間）。
-      withAiUsageFlush(handleRequest),
-    ),
-  );
+  serve(withOperationalErrorMonitoring("keyboard-reply", handleRequest));
 }

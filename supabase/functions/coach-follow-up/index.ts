@@ -39,7 +39,7 @@ import {
 } from "../_shared/quota.ts";
 import { enforceModelRateLimit } from "../_shared/model_rate_limit.ts";
 import { checkAgeGate } from "../_shared/age_gate.ts";
-import { queueAiUsage, withAiUsageFlush } from "../_shared/ai_usage_log.ts";
+import { createAiUsageQueue } from "../_shared/ai_usage_log.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -470,6 +470,8 @@ export async function handleRequest(req: Request): Promise<Response> {
   }
 
   const tier = normalizeTier(sub.tier);
+  // 這個請求自己的用量佇列：生成中只排隊，結果定案後才寫。
+  const usageQueue = createAiUsageQueue(supabase);
   const result = await runCoachFollowUp(
     {
       userId: user.id,
@@ -485,7 +487,7 @@ export async function handleRequest(req: Request): Promise<Response> {
       callClaude: callClaudeAPI,
       // 成本記帳：只記 token 與估算金額，不記內容；這裡只排隊，回應定案後才寫。
       recordUsage: ({ model, response, latencyMs }) =>
-        queueAiUsage(supabase, {
+        usageQueue.add({
           userId: user.id,
           requestType: "coach_follow_up",
           model,
@@ -568,16 +570,10 @@ export async function handleRequest(req: Request): Promise<Response> {
       },
       logger: { info: logInfo, warn: logWarn },
     },
-  );
+  ).finally(() => usageQueue.flushInBackground());
   return jsonResponse(result.body, result.status);
 }
 
 if (import.meta.main) {
-  serve(
-    withOperationalErrorMonitoring(
-      "coach-follow-up",
-      // 用量在請求裡只排隊，回應定案後才寫（不占生成與扣點的時間）。
-      withAiUsageFlush(handleRequest),
-    ),
-  );
+  serve(withOperationalErrorMonitoring("coach-follow-up", handleRequest));
 }

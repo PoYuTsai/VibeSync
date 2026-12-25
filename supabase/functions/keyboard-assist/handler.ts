@@ -95,8 +95,6 @@ export type KeyboardAssistHandlerDependencies = {
     | { kind: "unavailable"; message: string }
   >;
   runPipeline(input: {
-    /** 這次請求是誰的（成本記帳用）。 */
-    userId: string;
     request: ReturnType<typeof validateKeyboardAssistRequest>["request"];
     imageBytes: Uint8Array;
     signal: AbortSignal;
@@ -477,7 +475,6 @@ export function createKeyboardAssistHandler(
         }
         pipelineAttempted = true;
         result = await deps.runPipeline({
-          userId: user.id,
           request: payload,
           imageBytes,
           signal: AbortSignal.any([

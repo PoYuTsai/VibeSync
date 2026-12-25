@@ -2,11 +2,9 @@ import { assertEquals } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   type AiUsageLogClient,
   buildAiUsageLogRow,
-  flushAiUsageInBackground,
-  queueAiUsage,
+  createAiUsageQueue,
   readAnthropicUsage,
   recordAiUsage,
-  withAiUsageFlush,
 } from "./ai_usage_log.ts";
 
 const USER = "00000000-0000-4000-8000-000000000001";
@@ -225,26 +223,28 @@ Deno.test("recordAiUsage：沒有 usage 不寫；寫入失敗或丟例外都只�
   assertEquals(await recordAiUsage(rejecting, GOOD_INPUT), false);
 });
 
-Deno.test("queueAiUsage：只排隊、不碰資料庫；flush 之後才寫，交給 EdgeRuntime.waitUntil", async () => {
+Deno.test("createAiUsageQueue：add 不碰資料庫；flush 之後才寫，交給 EdgeRuntime.waitUntil", async () => {
   const g = globalThis as { EdgeRuntime?: unknown };
   const before = g.EdgeRuntime;
   const handed: Promise<unknown>[] = [];
   try {
     g.EdgeRuntime = { waitUntil: (p: Promise<unknown>) => handed.push(p) };
     const ok = fakeClient(() => ({ error: null }));
-    queueAiUsage(ok.client, GOOD_INPUT);
-    queueAiUsage(ok.client, { ...GOOD_INPUT, response: {} }); // 沒 usage 不排
+    const queue = createAiUsageQueue(ok.client);
+    queue.add(GOOD_INPUT);
+    queue.add({ ...GOOD_INPUT, response: {} }); // 沒 usage 不排
     await new Promise((resolve) => setTimeout(resolve, 0));
     assertEquals(ok.inserts.length, 0);
     assertEquals(handed.length, 0);
 
-    flushAiUsageInBackground();
+    queue.flushInBackground();
     assertEquals(handed.length, 1);
     await handed[0];
     assertEquals(ok.inserts.length, 1);
-    // 沒東西可寫就什麼都不做。
-    flushAiUsageInBackground();
+    // 沒東西可寫就什麼都不做；寫過的不會再寫一次。
+    queue.flushInBackground();
     assertEquals(handed.length, 1);
+    assertEquals(ok.inserts.length, 1);
 
     // waitUntil 壞掉、寫入失敗或丟例外，都不往外丟，後面的照寫。
     g.EdgeRuntime = {
@@ -258,10 +258,11 @@ Deno.test("queueAiUsage：只排隊、不碰資料庫；flush 之後才寫，交
       if (calls === 1) throw new Error("db gone");
       return calls === 2 ? { error: { code: "23503" } } : { error: null };
     });
-    queueAiUsage(flaky.client, GOOD_INPUT);
-    queueAiUsage(flaky.client, GOOD_INPUT);
-    queueAiUsage(flaky.client, GOOD_INPUT);
-    flushAiUsageInBackground();
+    const second = createAiUsageQueue(flaky.client);
+    second.add(GOOD_INPUT);
+    second.add(GOOD_INPUT);
+    second.add(GOOD_INPUT);
+    second.flushInBackground();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assertEquals(calls, 3);
   } finally {
@@ -270,27 +271,18 @@ Deno.test("queueAiUsage：只排隊、不碰資料庫；flush 之後才寫，交
   }
 });
 
-Deno.test("withAiUsageFlush：回應或例外定案之後才寫；回傳值與例外原樣", async () => {
-  const db = fakeClient(() => ({ error: null }));
-  const seenDuring: number[] = [];
-  const wrapped = withAiUsageFlush(async (value: string) => {
-    queueAiUsage(db.client, GOOD_INPUT);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    seenDuring.push(db.inserts.length);
-    if (value === "boom") throw new Error("boom");
-    return value;
-  });
-  assertEquals(await wrapped("ok"), "ok");
+Deno.test("createAiUsageQueue：佇列不共用，別的請求 flush 不會動到這個請求排著的", async () => {
+  const a = fakeClient(() => ({ error: null }));
+  const b = fakeClient(() => ({ error: null }));
+  const queueA = createAiUsageQueue(a.client);
+  const queueB = createAiUsageQueue(b.client);
+  queueA.add(GOOD_INPUT);
+  queueB.flushInBackground(); // B 結束（例如一個 OPTIONS）
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assertEquals(db.inserts.length, 1);
-  let message = "";
-  try {
-    await wrapped("boom");
-  } catch (error) {
-    message = (error as Error).message;
-  }
-  assertEquals(message, "boom");
+  assertEquals(a.inserts.length, 0);
+  assertEquals(b.inserts.length, 0);
+  queueA.flushInBackground();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assertEquals(db.inserts.length, 2);
-  assertEquals(seenDuring, [0, 1]);
+  assertEquals(a.inserts.length, 1);
+  assertEquals(b.inserts.length, 0);
 });
