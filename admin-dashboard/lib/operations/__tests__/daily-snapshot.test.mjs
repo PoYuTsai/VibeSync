@@ -7,6 +7,7 @@ import {
   dailyWarnings,
   showCount,
   showUsd,
+  staleSnapshotWarning,
   toDailyView,
   totalTrackedCostUsd,
 } from "../daily-snapshot.ts";
@@ -230,4 +231,37 @@ test("今日頁的 API：只讀日帳、走管理員登入、有筆數上限", (
   assert.ok(/\.limit\(\w+\)/.test(source));
   assert.ok(!/\.(insert|update|upsert|delete|rpc)\(/.test(source));
   assert.ok(!source.includes("error.message"));
+});
+
+// 台北 12/26 09:59 = UTC 12/26 01:59；台北 12/26 10:00 = UTC 12/26 02:00。
+test("日帳過期：10 點前前天的也算正常，10 點後要有昨天的", () => {
+  const before10 = Date.parse("2026-12-26T01:59:00Z");
+  const after10 = Date.parse("2026-12-26T02:00:00Z");
+  assert.equal(staleSnapshotWarning("2026-12-25", before10), null);
+  assert.equal(staleSnapshotWarning("2026-12-24", before10), null);
+  assert.equal(
+    staleSnapshotWarning("2026-12-23", before10),
+    "最新的日帳停在 2026-12-23，之後的每日摘要沒有產生",
+  );
+  assert.equal(staleSnapshotWarning("2026-12-25", after10), null);
+  assert.equal(
+    staleSnapshotWarning("2026-12-24", after10),
+    "最新的日帳停在 2026-12-24，之後的每日摘要沒有產生",
+  );
+});
+
+test("日帳過期：跨月、台北午夜剛過、沒有資料、日期壞掉", () => {
+  // 台北 2027-01-01 00:30 = UTC 2026-12-31 16:30；10 點前，前天是 12/30。
+  const newYear = Date.parse("2026-12-31T16:30:00Z");
+  assert.equal(staleSnapshotWarning("2026-12-30", newYear), null);
+  assert.notEqual(staleSnapshotWarning("2026-12-29", newYear), null);
+  const now = Date.parse("2026-12-26T05:00:00Z");
+  assert.equal(
+    staleSnapshotWarning(null, now),
+    "還沒有任何一天的日帳，每日摘要可能沒有在跑",
+  );
+  assert.equal(staleSnapshotWarning("12/25", now), "最新一筆日帳的日期讀不出來");
+  // 未來的日期（手動補跑）不算過期。
+  assert.equal(staleSnapshotWarning("2026-12-27", now), null);
+  assert.equal(staleSnapshotWarning("2026-12-25", Number.NaN), null);
 });

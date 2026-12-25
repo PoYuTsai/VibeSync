@@ -18,6 +18,7 @@ type Day = DailyView & { warnings: string[] };
 
 interface DailyResponse {
   days?: Day[];
+  staleWarning?: string | null;
   error?: string;
 }
 
@@ -69,6 +70,7 @@ function Figure({
 
 export default function TodayPage() {
   const [days, setDays] = useState<Day[]>([]);
+  const [staleWarning, setStaleWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +84,7 @@ export default function TodayPage() {
       const payload = (await response.json()) as DailyResponse;
       if (!response.ok) throw new Error(payload.error ?? "讀取日帳失敗");
       setDays(payload.days ?? []);
+      setStaleWarning(payload.staleWarning ?? null);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "讀取日帳失敗");
     } finally {
@@ -94,6 +97,10 @@ export default function TodayPage() {
   }, [load]);
 
   const latest = days[0] ?? null;
+  // 日帳過期的警告放最前面：下面的數字是舊的那一天。
+  const warnings = latest
+    ? [...(staleWarning ? [staleWarning] : []), ...latest.warnings]
+    : [];
 
   return (
     <div className="mx-auto max-w-5xl space-y-4">
@@ -125,9 +132,9 @@ export default function TodayPage() {
       ) : null}
 
       {!error && !loading && !latest ? (
-        <Card>
-          <CardContent className="p-4 text-sm text-gray-600">
-            還沒有任何一天的資料。
+        <Card className="border-amber-300 bg-amber-50">
+          <CardContent className="p-4 text-sm font-medium text-amber-900">
+            {staleWarning ?? "還沒有任何一天的資料。"}
           </CardContent>
         </Card>
       ) : null}
@@ -136,17 +143,17 @@ export default function TodayPage() {
         <>
           <Card
             className={
-              latest.warnings.length > 0
+              warnings.length > 0
                 ? "border-amber-300 bg-amber-50"
                 : "border-emerald-200 bg-emerald-50"
             }
           >
             <CardContent className="p-4">
-              {latest.warnings.length > 0 ? (
+              {warnings.length > 0 ? (
                 <div className="flex gap-3">
                   <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                   <ul className="space-y-1 text-sm font-medium text-amber-900">
-                    {latest.warnings.map((warning) => (
+                    {warnings.map((warning) => (
                       <li key={warning}>{warning}</li>
                     ))}
                   </ul>

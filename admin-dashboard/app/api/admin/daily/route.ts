@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/server/admin-supabase";
 import {
   dailyWarnings,
+  staleSnapshotWarning,
   toDailyView,
   type DailySnapshotRow,
 } from "@/lib/operations/daily-snapshot";
@@ -36,6 +37,7 @@ export async function GET() {
 
   return NextResponse.json({
     days,
+    staleWarning: staleSnapshotWarning(days[0]?.day ?? null, Date.now()),
     source: "ops_daily_snapshots（每天台北 09:00 左右算出前一天）",
   });
 }

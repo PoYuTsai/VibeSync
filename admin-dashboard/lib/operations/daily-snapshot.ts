@@ -199,6 +199,45 @@ export function dailyWarnings(view: DailyView): string[] {
   return warnings;
 }
 
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+/** 每日摘要台北 09:00 跑；過了這個鐘點還沒有昨天的日帳才算過期。 */
+const DIGEST_EXPECTED_BY_TAIPEI_HOUR = 10;
+
+/**
+ * 最新一筆日帳是不是太舊了。排程沒跑的時候，頁面會一直停在舊的那一天、還顯示
+ * 「沒有需要處理的事」，所以要另外講。
+ *
+ * 台北 10 點以後，最新日帳應該是昨天；10 點以前摘要可能還沒跑，前天的也算正常。
+ * 回傳要顯示的警告，沒過期回 null。
+ */
+export function staleSnapshotWarning(
+  latestDay: string | null,
+  nowMs: number,
+): string | null {
+  if (!Number.isFinite(nowMs)) return null;
+  const taipeiNow = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const todayMs = Date.UTC(
+    taipeiNow.getUTCFullYear(),
+    taipeiNow.getUTCMonth(),
+    taipeiNow.getUTCDate(),
+  );
+  const daysBack = taipeiNow.getUTCHours() >= DIGEST_EXPECTED_BY_TAIPEI_HOUR
+    ? 1
+    : 2;
+  const expected = new Date(todayMs - daysBack * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  if (latestDay === null) {
+    return "還沒有任何一天的日帳，每日摘要可能沒有在跑";
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(latestDay)) {
+    return "最新一筆日帳的日期讀不出來";
+  }
+  // 日期是 YYYY-MM-DD，字串比大小就是日期先後。
+  if (latestDay >= expected) return null;
+  return `最新的日帳停在 ${latestDay}，之後的每日摘要沒有產生`;
+}
+
 /** 數字或「未取得」。 */
 export function showCount(value: Num): string {
   return value === null ? "未取得" : value.toLocaleString("en-US");
