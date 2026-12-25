@@ -101,7 +101,7 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
   /// 伺服器上一次回答的時間；null＝這次開 App 還沒問到過，或之後要重問卻問不到（[_giveUp]）。
   DateTime? _answeredAt;
 
-  /// 上一次要問時請求沒送出去（權杖過期、還在換新）。
+  /// 上一次要問、或要補送時，請求沒送出去（權杖過期、還在換新）。
   bool _notSent = false;
 
   /// 問過、沒問到（[_giveUp]）；[_answeredAt] 有值時不看。
@@ -393,6 +393,8 @@ class PracticeGuideNotifier extends StateNotifier<PracticeGuideState> {
       } while (_flushAgain);
     } catch (error) {
       debugPrint('Practice guide flush failed: ${error.runtimeType}');
+      // 沒送出去的（權杖過期、還在換新），換好後跟著 `App` 的補問一起補送，不用等到下一次有事才送。
+      if (error is PracticeRequestNotSentException) _notSent = true;
       if (_live) {
         final record = _record!;
         _save(record.copyWith(

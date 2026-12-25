@@ -30,6 +30,7 @@ import 'package:vibesync/features/practice_chat/domain/entities/practice_message
 import 'package:vibesync/features/practice_chat/domain/entities/practice_profile.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_session.dart';
 import 'package:vibesync/features/practice_chat/domain/entities/practice_temperature.dart';
+import 'package:vibesync/features/practice_chat/domain/practice_guide_policy.dart';
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 
@@ -3001,6 +3002,55 @@ void main() {
       container.read(practiceGuideProvider.notifier).askIfUnanswered();
       await settle();
       expect(server.requests, ['sync']);
+    });
+
+    // #277 主審第 2 輪列的：單獨的補送沒送出去，原本要等下一次同步或下一個動作才重送。
+    test('首局引導：權杖過期時走到下一步，補送沒送出去；換好了，登入事件補問時一起補送', () async {
+      final server = FakePracticeGuideServer();
+      var expired = false;
+      final container = makeContainer(
+        extra: guideOf(server, expired: () => expired),
+      );
+      container.listen(practiceGuideProvider, (_, __) {});
+      await settle();
+      final guide = container.read(practiceGuideProvider.notifier);
+
+      expired = true;
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      await settle();
+      expect(server.requests, ['sync'], reason: '補送沒送出去');
+
+      expired = false;
+      guide.askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync', 'sync', 'advance start']);
+      expect(server.row('user-a')!.setupStep, PracticeGuideSetupStep.start);
+
+      guide.askIfUnanswered();
+      await settle();
+      expect(
+        server.requests,
+        ['sync', 'sync', 'advance start'],
+        reason: '補送出去了就不多問',
+      );
+    });
+
+    test('首局引導：補送有送出去、連不上才失敗的，登入事件不多問，照舊等下一次同步', () async {
+      final server = FakePracticeGuideServer();
+      final container = makeContainer(extra: guideOf(server));
+      container.listen(practiceGuideProvider, (_, __) {});
+      await settle();
+      final guide = container.read(practiceGuideProvider.notifier);
+
+      server.offline = true;
+      guide.advanceSetup(PracticeGuideSetupStep.start);
+      await settle();
+      expect(server.requests, ['sync', 'advance start']);
+
+      server.offline = false;
+      guide.askIfUnanswered();
+      await settle();
+      expect(server.requests, ['sync', 'advance start']);
     });
 
     test(
