@@ -2,13 +2,13 @@ import { cookies } from "next/headers";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import {
   ADMIN_ACCESS_COOKIE,
-  ADMIN_LOGGED_OUT_COOKIE,
+  ADMIN_SESSION_COOKIE,
   ADMIN_REFRESH_COOKIE,
 } from "@/lib/auth";
 import {
   clearedLoginCookies,
   isLoginTooOld,
-  loginCookies,
+  renewedCookies,
   renewIfNeeded,
 } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
@@ -58,7 +58,7 @@ export async function getAdminSession(): Promise<
     {
       access: cookieStore.get(ADMIN_ACCESS_COOKIE)?.value,
       refresh: cookieStore.get(ADMIN_REFRESH_COOKIE)?.value,
-      loggedOut: cookieStore.get(ADMIN_LOGGED_OUT_COOKIE)?.value,
+      current: cookieStore.get(ADMIN_SESSION_COOKIE)?.value,
     },
     {
       nowMs: Date.now(),
@@ -114,7 +114,7 @@ export async function getAdminSession(): Promise<
   if (renewal.kind === "renewed") {
     try {
       for (
-        const cookie of loginCookies(
+        const cookie of renewedCookies(
           renewal,
           process.env.NODE_ENV === "production",
         )

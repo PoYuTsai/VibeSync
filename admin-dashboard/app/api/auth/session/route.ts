@@ -4,14 +4,7 @@ import {
   ADMIN_ACCESS_COOKIE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
 } from "@/lib/auth";
-import {
-  clearedLoggedOutMarker,
-  isLoginTooOld,
-  loginCookies,
-  readTokenClaims,
-} from "@/lib/server/admin-renewal";
-import { cookies } from "next/headers";
-import { ADMIN_LOGGED_OUT_COOKIE } from "@/lib/auth";
+import { isLoginTooOld, loginCookies } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -82,14 +75,6 @@ export async function POST(request: Request) {
     if (isLoginTooOld(body.accessToken, Date.now())) {
       return jsonError("Unauthorized", 401);
     }
-    // 交來的是這台裝置已經登出的那一次登入：不收（重新 Google 登入會是新的一次）。
-    const loggedOut = (await cookies()).get(ADMIN_LOGGED_OUT_COOKIE)?.value;
-    if (
-      loggedOut &&
-      readTokenClaims(body.accessToken)?.sessionId === loggedOut
-    ) {
-      return jsonError("Unauthorized", 401);
-    }
     // 一次寫整組：有續期憑證就存，沒有就把舊的清掉，不讓上一個帳號的續期憑證
     // 接在這次登入後面。
     const response = NextResponse.json({ success: true });
@@ -106,8 +91,6 @@ export async function POST(request: Request) {
     ) {
       response.cookies.set(cookie);
     }
-    // 新的一次登入成立，舊的登出標記用不到了。
-    response.cookies.set(clearedLoggedOutMarker(production));
     return response;
   }
 

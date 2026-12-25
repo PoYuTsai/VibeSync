@@ -3,15 +3,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  clearedLoggedOutMarker,
   clearedLoginCookies,
-  loggedOutMarker,
+  renewedCookies,
   isLoginTooOld,
   loginCookies,
   readTokenClaims,
-  renewIfNeeded,
+  renewIfNeeded as renewIfNeededRaw,
   revokeLogin,
 } from "../admin-renewal.ts";
+
+// 大部分測試都是「這台裝置目前允許的就是 session-1」；要測別的情況時自己帶 current。
+const renewIfNeeded = (cookies, deps) =>
+  renewIfNeededRaw({ current: "session-1", ...cookies }, deps);
 
 const NOW = Date.parse("2026-12-26T00:00:00Z");
 const MIN = 60_000;
@@ -251,11 +254,13 @@ test("ADMIN_V2 開啟：完全不續期", async () => {
   assert.equal(d.calls.length, 0);
 });
 
-test("cookie：一次寫整組；沒有續期憑證時把舊的清掉", () => {
-  const set = loginCookies({ accessToken: "a", refreshToken: "r" }, true);
+test("cookie：正式登入一次寫整組；沒有續期憑證時把舊的清掉", () => {
+  const access = token();
+  const set = loginCookies({ accessToken: access, refreshToken: "r" }, true);
   assert.deepEqual(set.map((c) => [c.name, c.value, c.maxAge]), [
-    ["vs-admin-access-token", "a", THIRTY_DAYS_S],
+    ["vs-admin-access-token", access, THIRTY_DAYS_S],
     ["vs-admin-refresh-token", "r", THIRTY_DAYS_S],
+    ["vs-admin-session", "session-1", THIRTY_DAYS_S],
     ["vs-admin-login-at", "", 0],
   ]);
   for (const c of set) {
@@ -266,20 +271,21 @@ test("cookie：一次寫整組；沒有續期憑證時把舊的清掉", () => {
   }
   for (const refreshToken of [undefined, null, ""]) {
     assert.deepEqual(
-      loginCookies({ accessToken: "b", refreshToken }, false).map((c) => [
+      loginCookies({ accessToken: access, refreshToken }, false).map((c) => [
         c.name,
         c.value,
         c.maxAge,
       ]),
       [
-        ["vs-admin-access-token", "b", THIRTY_DAYS_S],
+        ["vs-admin-access-token", access, THIRTY_DAYS_S],
         ["vs-admin-refresh-token", "", 0],
+        ["vs-admin-session", "session-1", THIRTY_DAYS_S],
         ["vs-admin-login-at", "", 0],
       ],
     );
   }
   const cleared = clearedLoginCookies(false);
-  assert.equal(cleared.length, 3);
+  assert.equal(cleared.length, 4);
   for (const c of cleared) {
     assert.equal(c.value, "");
     assert.equal(c.maxAge, 0);
@@ -367,54 +373,131 @@ test("登出：什麼憑證都沒有，沒有東西要作廢", async () => {
   assert.equal(s.calls.length, 0);
 });
 
-// 主審兩輪擋的順序：續期回應先發出、登出後才抵達，把 cookie 寫了回來。
-test("登出標記：那一次登入之後一律不收，晚到的續期回應也救不回來", async () => {
-  const expired = token({ expMs: NOW - 1000 });
-  const marker = loggedOutMarker(expired, true);
+// 這台裝置「目前允許的是哪一次登入」：只有正式登入會寫，續期不會。
+test("cookie：續期只寫兩個憑證，不能建立或恢復「目前允許的登入」", () => {
   assert.deepEqual(
-    [marker.name, marker.value, marker.maxAge, marker.httpOnly, marker.secure],
-    ["vs-admin-logged-out", "session-1", THIRTY_DAYS_S, true, true],
+    renewedCookies({ accessToken: "a", refreshToken: "r" }, true).map((c) => [
+      c.name,
+      c.value,
+      c.maxAge,
+      c.httpOnly,
+    ]),
+    [
+      ["vs-admin-access-token", "a", THIRTY_DAYS_S, true],
+      ["vs-admin-refresh-token", "r", THIRTY_DAYS_S, true],
+    ],
   );
-
-  // 1. 登出前發出的續期成功了，晚到的回應把兩個 cookie 寫回瀏覽器。
-  const late = await renewIfNeeded({ access: expired, refresh: "r" }, deps().deps);
-  assert.equal(late.kind, "renewed");
-  // 2. 下一個請求：cookie 是晚到的那一組，但登出標記還在 → 不收，也不去換。
-  for (const access of [late.accessToken, expired]) {
-    const d = deps();
-    assert.deepEqual(
-      await renewIfNeeded(
-        { access, refresh: late.refreshToken, loggedOut: marker.value },
-        d.deps,
-      ),
-      { kind: "loggedOut" },
-    );
-    assert.equal(d.calls.length, 0);
-  }
-  // 清登入 cookie 不會順手清掉標記。
-  assert.equal(
-    clearedLoginCookies(true).some((c) => c.name === "vs-admin-logged-out"),
-    false,
+  const login = loginCookies({ accessToken: token(), refreshToken: "r" }, true);
+  assert.deepEqual(
+    login.find((c) => c.name === "vs-admin-session").value,
+    "session-1",
+  );
+  assert.ok(
+    clearedLoginCookies(true).some((c) =>
+      c.name === "vs-admin-session" && c.maxAge === 0
+    ),
   );
 });
 
-test("登出標記：重新登入是新的一次登入，不受影響；讀不出來的憑證不留標記", async () => {
-  const fresh = token({ session: "session-2" });
+/** 假瀏覽器：照順序套用伺服器回應裡的 cookie。 */
+function browser() {
+  const jar = new Map();
+  return {
+    apply(cookies) {
+      for (const c of cookies) {
+        if (c.maxAge === 0 || c.value === "") jar.delete(c.name);
+        else jar.set(c.name, c.value);
+      }
+    },
+    values() {
+      return {
+        access: jar.get("vs-admin-access-token"),
+        refresh: jar.get("vs-admin-refresh-token"),
+        current: jar.get("vs-admin-session"),
+      };
+    },
+  };
+}
+
+// 主審前兩輪擋的順序：續期回應先發出、登出後才抵達，把憑證寫了回來。
+test("登出後晚到的續期回應：憑證寫回來了也進不來", async () => {
+  const b = browser();
+  const expired = token({ expMs: NOW - 1000 });
+  b.apply(loginCookies({ accessToken: expired, refreshToken: "r" }, true));
+  const late = await renewIfNeededRaw(b.values(), deps().deps);
+  assert.equal(late.kind, "renewed");
+  b.apply(clearedLoginCookies(true)); // 登出（不管 Supabase 作廢有沒有成功）
+  b.apply(renewedCookies(late, true)); // 晚到的續期回應
+  assert.ok(b.values().access);
+  const d = deps();
+  assert.deepEqual(await renewIfNeededRaw(b.values(), d.deps), {
+    kind: "notCurrent",
+  });
+  assert.equal(d.calls.length, 0);
+});
+
+// 主審獨立分支第 1 輪情境 A：別的請求先把 cookie 清掉，登出時伺服器收不到憑證。
+test("cookie 先被清掉、再登出、續期回應最後才到：進不來", async () => {
+  const b = browser();
+  const expired = token({ expMs: NOW - 1000 });
+  b.apply(loginCookies({ accessToken: expired, refreshToken: "r" }, true));
+  const late = await renewIfNeededRaw(b.values(), deps().deps);
+  b.apply(clearedLoginCookies(true)); // 另一筆請求驗證失敗，清 cookie
+  b.apply(clearedLoginCookies(true)); // 登出：手上沒有憑證，照樣清
+  b.apply(renewedCookies(late, true));
+  assert.deepEqual(await renewIfNeededRaw(b.values(), deps().deps), {
+    kind: "notCurrent",
+  });
+});
+
+// 主審獨立分支第 1 輪情境 B：A 登出、B 登入之後，A 的續期回應才到。
+test("換人登入後，上一個人晚到的續期回應切不回去", async () => {
+  const b = browser();
+  const a = token({ expMs: NOW - 1000, sub: "user-a", session: "session-a" });
+  b.apply(loginCookies({ accessToken: a, refreshToken: "ra" }, true));
+  const next = token({ sub: "user-a", session: "session-a" });
+  const late = await renewIfNeededRaw(b.values(), deps({ next }).deps);
+  assert.equal(late.kind, "renewed");
+  b.apply(clearedLoginCookies(true)); // A 登出
+  const bToken = token({ sub: "user-b", session: "session-b" });
+  b.apply(loginCookies({ accessToken: bToken, refreshToken: "rb" }, true));
+  assert.deepEqual(await renewIfNeededRaw(b.values(), deps().deps), {
+    kind: "keep",
+    accessToken: bToken,
+  });
+  b.apply(renewedCookies(late, true)); // A 的續期回應晚到，蓋掉 B 的憑證
+  assert.deepEqual(await renewIfNeededRaw(b.values(), deps().deps), {
+    kind: "notCurrent",
+  });
+  // B 再登出之後也一樣。
+  b.apply(clearedLoginCookies(true));
+  b.apply(renewedCookies(late, true));
+  assert.deepEqual(await renewIfNeededRaw(b.values(), deps().deps), {
+    kind: "notCurrent",
+  });
+});
+
+test("沒有「目前允許的登入」或對不上：不收也不去換；讀不出內容的憑證不留續期憑證", async () => {
+  const d = deps();
+  const mine = token({ expMs: NOW - 1000 });
+  for (const current of [undefined, "", "session-2"]) {
+    assert.deepEqual(
+      await renewIfNeededRaw({ access: mine, refresh: "r", current }, d.deps),
+      { kind: "notCurrent" },
+    );
+  }
+  assert.equal(d.calls.length, 0);
   assert.deepEqual(
-    await renewIfNeeded(
-      { access: fresh, refresh: "r", loggedOut: "session-1" },
-      deps().deps,
-    ),
-    { kind: "keep", accessToken: fresh },
+    loginCookies({ accessToken: "garbage", refreshToken: "r" }, true).map((
+      c,
+    ) => [c.name, c.value]),
+    [
+      ["vs-admin-access-token", "garbage"],
+      ["vs-admin-refresh-token", ""],
+      ["vs-admin-session", ""],
+      ["vs-admin-login-at", ""],
+    ],
   );
-  assert.equal(loggedOutMarker("garbage", true), null);
-  assert.equal(loggedOutMarker(undefined, true), null);
-  const cleared = clearedLoggedOutMarker(false);
-  assert.deepEqual([cleared.name, cleared.value, cleared.maxAge], [
-    "vs-admin-logged-out",
-    "",
-    0,
-  ]);
 });
 
 // 主審第 2 輪：續期不能把 30 天的起算時間往後移。

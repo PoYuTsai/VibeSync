@@ -3,13 +3,13 @@ import type { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   ADMIN_ACCESS_COOKIE,
-  ADMIN_LOGGED_OUT_COOKIE,
+  ADMIN_SESSION_COOKIE,
   ADMIN_REFRESH_COOKIE,
 } from "@/lib/auth";
 import {
   clearedLoginCookies,
   isLoginTooOld,
-  loginCookies,
+  renewedCookies,
   renewIfNeeded,
 } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
@@ -45,7 +45,7 @@ export async function middleware(request: NextRequest) {
     {
       access: request.cookies.get(ADMIN_ACCESS_COOKIE)?.value,
       refresh: request.cookies.get(ADMIN_REFRESH_COOKIE)?.value,
-      loggedOut: request.cookies.get(ADMIN_LOGGED_OUT_COOKIE)?.value,
+      current: request.cookies.get(ADMIN_SESSION_COOKIE)?.value,
     },
     {
       nowMs: Date.now(),
@@ -62,8 +62,8 @@ export async function middleware(request: NextRequest) {
   }
   const accessToken = renewal.accessToken;
   // 新 cookie 等下面的檢查都過了才寫。
-  const renewedCookies = renewal.kind === "renewed"
-    ? loginCookies(renewal, process.env.NODE_ENV === "production")
+  const cookiesToWrite = renewal.kind === "renewed"
+    ? renewedCookies(renewal, process.env.NODE_ENV === "production")
     : [];
 
   const supabase = createClient(supabaseUrl, supabaseKey, {
@@ -107,14 +107,14 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
-  if (renewedCookies.length === 0) return NextResponse.next();
+  if (cookiesToWrite.length === 0) return NextResponse.next();
 
   // 換了新憑證：這次請求後面的頁面要讀到新的，瀏覽器也要存下新的。
-  for (const cookie of renewedCookies) {
+  for (const cookie of cookiesToWrite) {
     request.cookies.set(cookie.name, cookie.value);
   }
   const response = NextResponse.next({ request: { headers: request.headers } });
-  for (const cookie of renewedCookies) {
+  for (const cookie of cookiesToWrite) {
     response.cookies.set(cookie);
   }
   return response;

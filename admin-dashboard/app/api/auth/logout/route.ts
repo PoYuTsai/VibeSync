@@ -2,11 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createClient } from "@supabase/supabase-js";
 import { ADMIN_ACCESS_COOKIE, ADMIN_REFRESH_COOKIE } from "@/lib/auth";
-import {
-  clearedLoginCookies,
-  loggedOutMarker,
-  revokeLogin,
-} from "@/lib/server/admin-renewal";
+import { clearedLoginCookies, revokeLogin } from "@/lib/server/admin-renewal";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 
 export async function POST() {
@@ -31,18 +27,12 @@ export async function POST() {
     }
   }
 
-  // ADMIN_V2 關閉時：請 Supabase 把這次登入整個作廢。作廢之後，就算有晚到的續期
-  // 回應把 cookie 寫回來，Supabase 也不認那個登入了。沒確認作廢也照樣清 cookie
-  // （這台裝置一定登出），但要老實回報，讓畫面提醒再登出一次。
+  // 這台裝置的登出不靠 Supabase：下面一定會清掉「目前允許的是哪一次登入」，
+  // 之後晚到的續期回應就算把憑證寫回來也進不來（續期不能重建那個 cookie）。
+  // 另外請 Supabase 把這次登入整個作廢（別台裝置拿到憑證也不能用）；沒確認作廢要
+  // 老實回報。
   let revoked = true;
-  let marker = null;
   if (!isAdminV2Enabled()) {
-    // 先記下「這一次登入已經在這台裝置登出」。之後這次登入的憑證一律不收，
-    // 不管作廢有沒有成功、有沒有晚到的續期回應把 cookie 寫回來。
-    marker = loggedOutMarker(
-      (await cookies()).get(ADMIN_ACCESS_COOKIE)?.value,
-      process.env.NODE_ENV === "production",
-    );
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     const cookieStore = await cookies();
@@ -63,7 +53,6 @@ export async function POST() {
   ) {
     response.cookies.set(cookie);
   }
-  if (marker) response.cookies.set(marker);
 
   return response;
 }

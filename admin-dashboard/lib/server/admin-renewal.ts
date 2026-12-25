@@ -14,15 +14,15 @@
 // - 換來的新憑證必須是同一個人、同一次登入，而且一樣要過白名單檢查（由呼叫端照
 //   原本的流程做）。新 cookie 要等檢查都過了才寫。
 // - 換不到就當沒登入，不留半套狀態。
-// - 登出時在這台裝置留一個標記（哪一次登入已經登出）。之後每次驗證都比對：
-//   那一次登入的憑證一律不收。所以就算登出的同時有一個續期回應晚到、把 cookie
-//   寫了回來，也進不來（主審兩輪擋的就是這個順序）。續期永遠不會動這個標記，
-//   只有重新登入才會換掉它。
+// - 這台裝置另外記著「目前允許使用的是哪一次登入」（session id）。只有正式登入
+//   （按 Google 登入那一步）會寫它，登出一定清掉它，續期永遠不會寫它。每次驗證
+//   都比對：憑證不是那一次登入的就不收。所以登出之後晚到的續期回應就算把憑證
+//   寫了回來，也進不來；換人登入之後，上一個人晚到的續期回應也切不回去。
 // - ADMIN_V2 開啟時完全不走這條路，那套有自己的 12 小時與閒置限制。
 
 import {
   ADMIN_ACCESS_COOKIE,
-  ADMIN_LOGGED_OUT_COOKIE,
+  ADMIN_SESSION_COOKIE,
   ADMIN_LOGIN_AT_COOKIE,
   ADMIN_LOGIN_MAX_AGE_SECONDS,
   ADMIN_REFRESH_COOKIE,
@@ -109,8 +109,8 @@ function canRenew(claims: TokenClaims, nowMs: number): boolean {
 export interface AdminCookieValues {
   access?: string;
   refresh?: string;
-  /** 登出標記：已經登出的那一次登入的 session id。 */
-  loggedOut?: string;
+  /** 這台裝置目前允許使用的那一次登入的 session id。 */
+  current?: string;
 }
 
 export type RenewalResult =
@@ -122,8 +122,8 @@ export type RenewalResult =
   | { kind: "none" }
   /** 換回來的不是同一個人、同一次登入、同一個起算時間：當成沒登入，並清掉 cookie。 */
   | { kind: "mismatch" }
-  /** 這一次登入已經在這台裝置登出過：當成沒登入，並清掉 cookie（標記留著）。 */
-  | { kind: "loggedOut" };
+  /** 憑證不是這台裝置目前允許的那一次登入（已登出、或換人登入了）：當成沒登入，並清掉 cookie。 */
+  | { kind: "notCurrent" };
 
 export interface SupabaseAuthDeps {
   supabaseUrl: string;
@@ -187,9 +187,7 @@ export async function renewIfNeeded(
   // 續期一定要有原本的登入憑證（過期的也行）：要拿它確認換回來的是同一次登入。
   const claims = readTokenClaims(access);
   if (!claims) return keep;
-  if (cookies.loggedOut && cookies.loggedOut === claims.sessionId) {
-    return { kind: "loggedOut" };
-  }
+  if (cookies.current !== claims.sessionId) return { kind: "notCurrent" };
   if (claims.expMs - deps.nowMs > RENEW_WHEN_LESS_THAN_MS) return keep;
   if (!cookies.refresh || !canRenew(claims, deps.nowMs)) return keep;
 
@@ -240,8 +238,8 @@ function cookie(
 }
 
 /**
- * 登入或續期成功後要寫的 cookie。一次寫整組：沒有續期憑證時把舊的續期憑證清掉，
- * 不讓上一個帳號留下來的續期憑證接在新登入後面。
+ * 正式登入成功後要寫的 cookie，一次寫整組：登入憑證、續期憑證（沒有就清掉舊的，
+ * 不讓上一個帳號留下來的接在新登入後面）、以及「目前允許的是這一次登入」。
  * cookie 的壽命只是讓瀏覽器自己清掉舊東西；30 天的上限由 isLoginTooOld 把關。
  */
 export function loginCookies(
@@ -249,44 +247,44 @@ export function loginCookies(
   production: boolean,
 ): AdminCookieToSet[] {
   const maxAge = ADMIN_LOGIN_MAX_AGE_SECONDS;
+  const claims = readTokenClaims(tokens.accessToken);
   return [
     cookie(ADMIN_ACCESS_COOKIE, tokens.accessToken, maxAge, production),
-    tokens.refreshToken
+    // 讀不出是哪一次登入的憑證不續期，續期憑證也不留。
+    tokens.refreshToken && claims
       ? cookie(ADMIN_REFRESH_COOKIE, tokens.refreshToken, maxAge, production)
       : cookie(ADMIN_REFRESH_COOKIE, "", 0, production),
+    claims
+      ? cookie(ADMIN_SESSION_COOKIE, claims.sessionId, maxAge, production)
+      : cookie(ADMIN_SESSION_COOKIE, "", 0, production),
     // 早期版本存過登入時間的 cookie，現在不用了，順手清掉。
     cookie(ADMIN_LOGIN_AT_COOKIE, "", 0, production),
   ];
 }
 
 /**
- * 登出時要留下的標記：這一次登入在這台裝置已經登出。讀不出是哪一次登入就不留
- * （那種憑證本來就不會被續期）。壽命跟登入上限一樣長，之後那次登入也過期了。
+ * 續期成功後要寫的 cookie：只有兩個憑證。「目前允許的是哪一次登入」不在這裡，
+ * 續期回應不管多晚到，都不能建立或恢復它。
  */
-export function loggedOutMarker(
-  accessToken: string | undefined,
+export function renewedCookies(
+  tokens: { accessToken: string; refreshToken: string },
   production: boolean,
-): AdminCookieToSet | null {
-  const claims = accessToken ? readTokenClaims(accessToken) : null;
-  if (!claims) return null;
-  return cookie(
-    ADMIN_LOGGED_OUT_COOKIE,
-    claims.sessionId,
-    ADMIN_LOGIN_MAX_AGE_SECONDS,
-    production,
-  );
+): AdminCookieToSet[] {
+  const maxAge = ADMIN_LOGIN_MAX_AGE_SECONDS;
+  return [
+    cookie(ADMIN_ACCESS_COOKIE, tokens.accessToken, maxAge, production),
+    cookie(ADMIN_REFRESH_COOKIE, tokens.refreshToken, maxAge, production),
+  ];
 }
 
-/** 重新登入成功時把登出標記拿掉。 */
-export function clearedLoggedOutMarker(production: boolean): AdminCookieToSet {
-  return cookie(ADMIN_LOGGED_OUT_COOKIE, "", 0, production);
-}
-
-/** 登出或登入失效時把 cookie 都清掉（登出標記不在這裡，不能被順手清掉）。 */
+/** 登出或登入失效時全部清掉，包含「目前允許的是哪一次登入」。 */
 export function clearedLoginCookies(production: boolean): AdminCookieToSet[] {
-  return [ADMIN_ACCESS_COOKIE, ADMIN_REFRESH_COOKIE, ADMIN_LOGIN_AT_COOKIE].map(
-    (name) => cookie(name, "", 0, production),
-  );
+  return [
+    ADMIN_ACCESS_COOKIE,
+    ADMIN_REFRESH_COOKIE,
+    ADMIN_SESSION_COOKIE,
+    ADMIN_LOGIN_AT_COOKIE,
+  ].map((name) => cookie(name, "", 0, production));
 }
 
 async function revokeOnce(

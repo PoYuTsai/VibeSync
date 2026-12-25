@@ -2,10 +2,9 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   ADMIN_ACCESS_COOKIE,
-  ADMIN_ACCESS_COOKIE_MAX_AGE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
-  ADMIN_REFRESH_COOKIE,
 } from "@/lib/auth";
+import { loginCookies } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -75,6 +74,19 @@ export async function POST(request: Request) {
   }
 
   const response = NextResponse.json({ success: true });
+  if (!isAdminV2Enabled()) {
+    // 跟 Google 登入同一套：整組換掉，並記下這台裝置目前允許的是這一次登入。
+    // 這條路不存續期憑證。
+    for (
+      const cookie of loginCookies(
+        { accessToken: data.session.access_token, refreshToken: null },
+        process.env.NODE_ENV === "production",
+      )
+    ) {
+      response.cookies.set(cookie);
+    }
+    return response;
+  }
   response.cookies.set({
     name: ADMIN_ACCESS_COOKIE,
     value: data.session.access_token,
@@ -82,19 +94,7 @@ export async function POST(request: Request) {
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: isAdminV2Enabled()
-      ? ADMIN_ACCESS_COOKIE_MAX_AGE_V2
-      : ADMIN_ACCESS_COOKIE_MAX_AGE,
-  });
-  // 這條路不存續期憑證；把上一次登入留下的清掉，不讓它接在這次登入後面。
-  response.cookies.set({
-    name: ADMIN_REFRESH_COOKIE,
-    value: "",
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 0,
+    maxAge: ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
   });
 
   return response;
