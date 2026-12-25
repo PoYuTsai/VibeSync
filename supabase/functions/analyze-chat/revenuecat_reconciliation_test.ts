@@ -8,6 +8,7 @@ import {
   collectTiersFromRevenueCatPayload,
   createRevenueCatTierRefresher,
 } from "./revenuecat_reconciliation.ts";
+import { buildRevenueCatUserIdCandidates as buildSyncSubscriptionCandidates } from "../sync-subscription/revenuecat_identity.ts";
 
 const USER = "00000000-0000-4000-8000-000000000001";
 
@@ -198,4 +199,170 @@ Deno.test("RC candidates：去重、去空白、保序", () => {
     buildRevenueCatUserIdCandidates({ revenueCatAppUserId: "", userId: USER }),
     [USER],
   );
+});
+
+const VICTIM = "00000000-0000-4000-8000-0000000000ff";
+const ANON = "$RCAnonymousID:0123456789abcdef0123456789abcdef";
+
+Deno.test("RC candidates：App 傳來別人的帳號 id 不會被拿去查", () => {
+  // 補查到的方案會寫回「當前帳號」。如果照單全收 App 傳來的 id，
+  // 傳一個付費用戶的 Supabase user id 就能把對方的方案併到自己身上。
+  assertEquals(
+    buildRevenueCatUserIdCandidates({
+      revenueCatAppUserId: VICTIM,
+      userId: USER,
+    }),
+    [USER],
+  );
+});
+
+Deno.test("RC candidates：匿名 id 仍會查，而且跟改之前一樣排在前面", () => {
+  // 登入前在這支手機上買的方案掛在匿名 id 底下；那個 id 猜不到、只存在本機。
+  // 補查迴圈查到第一個較高的方案就結束，所以順序不能動（主審第 1 輪 P2-1、P2-2）。
+  assertEquals(
+    buildRevenueCatUserIdCandidates({
+      revenueCatAppUserId: `  ${ANON}  `,
+      userId: USER,
+    }),
+    [ANON, USER],
+  );
+});
+
+Deno.test("RC candidates：收哪些 id 跟 sync-subscription 逐例相同", () => {
+  // 兩支函式各有一份這條規則（各自打包部署）。這條測試讓它們不會再走岔。
+  // 只比「收了哪些」：sync-subscription 會看完全部候選取最高，順序不影響它。
+  for (
+    const hint of [
+      "",
+      "   ",
+      USER,
+      `  ${USER}  `,
+      VICTIM,
+      ANON,
+      ` ${ANON} `,
+      "$RCAnonymousID",
+      "rc_custom_alias",
+      "$rcanonymousid:lowercase",
+      `x${ANON}`,
+    ]
+  ) {
+    assertEquals(
+      buildRevenueCatUserIdCandidates({
+        revenueCatAppUserId: hint,
+        userId: USER,
+      }).toSorted(),
+      buildSyncSubscriptionCandidates(USER, hint).toSorted(),
+      `hint=${JSON.stringify(hint)}`,
+    );
+  }
+});
+
+// 下面三條把「建候選」跟「實際補查」串起來：用假的 RevenueCat 回應，
+// 看實際查了誰、最後寫回什麼方案（主審第 1 輪：只測候選清單鎖不住補查結果）。
+async function runRefreshWithFakeRevenueCat(input: {
+  hint: string;
+  respond: (revenueCatUserId: string) => Response;
+}) {
+  const queried: string[] = [];
+  const updates: Array<Record<string, unknown>> = [];
+  let sub: Record<string, unknown> = { tier: "free" };
+  const supabase = {
+    from: () => ({
+      update(values: Record<string, unknown>) {
+        updates.push(values);
+        return {
+          eq: () => ({
+            select: () => ({
+              maybeSingle: () =>
+                Promise.resolve({ data: { ...sub, ...values }, error: null }),
+            }),
+          }),
+        };
+      },
+    }),
+    // deno-lint-ignore no-explicit-any
+  } as any;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((url: string | URL | Request) => {
+    const id = decodeURIComponent(String(url).split("/subscribers/")[1]);
+    queried.push(id);
+    try {
+      return Promise.resolve(input.respond(id));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }) as typeof fetch;
+  try {
+    const refresher = createRevenueCatTierRefresher({
+      supabase,
+      apiKey: "test-key",
+      userId: USER,
+      revenueCatAppUserId: input.hint,
+      expectedTier: "essential",
+      candidates: buildRevenueCatUserIdCandidates({
+        revenueCatAppUserId: input.hint,
+        userId: USER,
+      }),
+      readState: () => ({ sub, effectiveTier: String(sub.tier) }),
+      applyRefreshedSub: (next) => {
+        sub = next;
+      },
+    });
+    const status = await refresher("test");
+    return { status, queried, updates, tier: sub.tier };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+function subscriberWith(productId: string | null): Response {
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  return new Response(
+    JSON.stringify({
+      subscriber: {
+        entitlements: productId
+          ? {
+            premium: { product_identifier: productId, expires_date: future },
+          }
+          : {},
+        subscriptions: productId
+          ? { [productId]: { expires_date: future } }
+          : {},
+      },
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+Deno.test("補查：傳別人的帳號 id，只查自己、不會升級", async () => {
+  const result = await runRefreshWithFakeRevenueCat({
+    hint: VICTIM,
+    respond: (id) => subscriberWith(id === VICTIM ? "essential_monthly" : null),
+  });
+  assertEquals(result.queried, [USER]);
+  assertEquals(result.updates, []);
+  assertEquals(result.tier, "free");
+});
+
+Deno.test("補查：自己帳號是 Starter、匿名 id 是 Essential，升到 Essential", async () => {
+  const result = await runRefreshWithFakeRevenueCat({
+    hint: ANON,
+    respond: (id) =>
+      subscriberWith(id === ANON ? "essential_monthly" : "starter_monthly"),
+  });
+  assertEquals(result.status, "applied");
+  assertEquals(result.queried, [ANON]);
+  assertEquals(result.tier, "essential");
+});
+
+Deno.test("補查：查自己帳號會連線失敗時，匿名 id 的方案仍補得回來", async () => {
+  const result = await runRefreshWithFakeRevenueCat({
+    hint: ANON,
+    respond: (id) => {
+      if (id === USER) throw new TypeError("network down");
+      return subscriberWith("essential_monthly");
+    },
+  });
+  assertEquals(result.status, "applied");
+  assertEquals(result.tier, "essential");
 });
