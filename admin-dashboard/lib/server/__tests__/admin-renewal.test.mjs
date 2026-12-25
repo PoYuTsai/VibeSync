@@ -3,28 +3,43 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  accessTokenExpiresAtMs,
   clearedLoginCookies,
+  isLoginTooOld,
   loginCookies,
-  remainingLoginSeconds,
+  readTokenClaims,
   renewIfNeeded,
-  revokeSupabaseSession,
+  revokeLogin,
 } from "../admin-renewal.ts";
 
 const NOW = Date.parse("2026-12-26T00:00:00Z");
+const MIN = 60_000;
 const DAY = 86_400_000;
 const THIRTY_DAYS_S = 30 * 24 * 60 * 60;
 
-function token(expMs) {
+/** 假的登入憑證：內容照 Supabase 的格式，簽章是假的（這裡不驗簽章）。 */
+function token({
+  expMs = NOW + 30 * MIN,
+  sub = "user-a",
+  session = "session-1",
+  loginAtMs = NOW - DAY,
+  amr,
+} = {}) {
   const b64 = (value) =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${b64({ alg: "HS256" })}.${
-    b64({ exp: Math.floor(expMs / 1000), sub: "u" })
-  }.sig`;
+  const payload = {
+    exp: Math.floor(expMs / 1000),
+    sub,
+    session_id: session,
+    amr: amr !== undefined
+      ? amr
+      : [{ method: "oauth", timestamp: Math.floor(loginAtMs / 1000) }],
+  };
+  return `${b64({ alg: "HS256" })}.${b64(payload)}.sig`;
 }
 
 function deps(overrides = {}) {
   const calls = [];
+  const next = overrides.next ?? token({ expMs: NOW + 60 * MIN });
   return {
     calls,
     deps: {
@@ -36,7 +51,7 @@ function deps(overrides = {}) {
         calls.push({ url: String(url), init });
         return Promise.resolve(
           new Response(
-            JSON.stringify({ access_token: "new-a", refresh_token: "new-r" }),
+            JSON.stringify({ access_token: next, refresh_token: "new-r" }),
             { status: 200 },
           ),
         );
@@ -46,54 +61,69 @@ function deps(overrides = {}) {
   };
 }
 
-test("讀憑證到期時間：正常、壞掉、沒有 exp", () => {
-  assert.equal(accessTokenExpiresAtMs(token(NOW + 1000)), NOW + 1000);
-  assert.equal(accessTokenExpiresAtMs("abc"), null);
-  assert.equal(accessTokenExpiresAtMs("a.b.c"), null);
-  assert.equal(accessTokenExpiresAtMs(`x.${btoa("{}")}.y`), null);
-  assert.equal(accessTokenExpiresAtMs(`x.${btoa('{"exp":"1"}')}.y`), null);
+test("讀憑證內容：到期、帳號、哪一次登入、登入時間（取最早的驗證）", () => {
+  const claims = readTokenClaims(
+    token({
+      expMs: NOW + 1000,
+      amr: [
+        { method: "totp", timestamp: Math.floor(NOW / 1000) },
+        { method: "oauth", timestamp: Math.floor((NOW - DAY) / 1000) },
+      ],
+    }),
+  );
+  assert.deepEqual(claims, {
+    expMs: NOW + 1000,
+    sub: "user-a",
+    sessionId: "session-1",
+    loginAtMs: NOW - DAY,
+  });
+  assert.equal(readTokenClaims(token({ amr: [] })).loginAtMs, null);
+  assert.equal(readTokenClaims(token({ amr: "oauth" })).loginAtMs, null);
+  assert.equal(
+    readTokenClaims(token({ amr: [{ method: "oauth" }, null, "x"] })).loginAtMs,
+    null,
+  );
+  assert.equal(readTokenClaims("abc"), null);
+  assert.equal(readTokenClaims("a.b.c"), null);
+  assert.equal(readTokenClaims(`x.${btoa("[]")}.y`), null);
+  assert.equal(readTokenClaims(`x.${btoa('{"exp":1}')}.y`), null);
+  assert.equal(readTokenClaims(token({ sub: "" })), null);
+  assert.equal(readTokenClaims(token({ session: "" })), null);
 });
 
-test("這次登入還剩多久：從登入起算 30 天，不認壞掉或未來的登入時間", () => {
-  assert.equal(remainingLoginSeconds(String(NOW), NOW), THIRTY_DAYS_S);
+test("超過 30 天：每次驗證都要擋；讀不到登入時間不擋（那種憑證不會被續期）", () => {
+  assert.equal(isLoginTooOld(token({ loginAtMs: NOW - 29 * DAY }), NOW), false);
+  assert.equal(isLoginTooOld(token({ loginAtMs: NOW - 30 * DAY }), NOW), false);
   assert.equal(
-    remainingLoginSeconds(String(NOW - 29 * DAY), NOW),
-    24 * 60 * 60,
+    isLoginTooOld(token({ loginAtMs: NOW - 30 * DAY - 1000 }), NOW),
+    true,
   );
-  assert.equal(remainingLoginSeconds(String(NOW - 30 * DAY), NOW), 0);
-  assert.equal(remainingLoginSeconds(String(NOW - 31 * DAY), NOW), 0);
-  assert.equal(remainingLoginSeconds(undefined, NOW), 0);
-  assert.equal(remainingLoginSeconds("", NOW), 0);
-  assert.equal(remainingLoginSeconds("abc", NOW), 0);
-  assert.equal(remainingLoginSeconds("-5", NOW), 0);
-  assert.equal(remainingLoginSeconds(String(NOW + DAY), NOW), 0);
+  assert.equal(isLoginTooOld(token({ amr: [] }), NOW), false);
+  assert.equal(isLoginTooOld("garbage", NOW), false);
 });
 
 test("憑證還久：照用，不去換", async () => {
   const d = deps();
-  const access = token(NOW + 30 * 60 * 1000);
-  const result = await renewIfNeeded(
-    { access, refresh: "r", loginAt: String(NOW - DAY) },
-    d.deps,
+  const access = token({ expMs: NOW + 30 * MIN });
+  assert.deepEqual(
+    await renewIfNeeded({ access, refresh: "r" }, d.deps),
+    { kind: "keep", accessToken: access },
   );
-  assert.deepEqual(result, { kind: "keep", accessToken: access });
   assert.equal(d.calls.length, 0);
 });
 
-test("憑證快過期或已過期：換新的，期限不往後延", async () => {
-  for (const expMs of [NOW + 60_000, NOW - DAY]) {
-    const d = deps();
-    const loginAt = String(NOW - 10 * DAY);
+test("憑證快過期或已過期：換新的（同一個人、同一次登入）", async () => {
+  for (const expMs of [NOW + MIN, NOW - DAY]) {
+    const next = token({ expMs: NOW + 60 * MIN });
+    const d = deps({ next });
     const result = await renewIfNeeded(
-      { access: token(expMs), refresh: "old-r", loginAt },
+      { access: token({ expMs }), refresh: "old-r" },
       d.deps,
     );
     assert.deepEqual(result, {
       kind: "renewed",
-      accessToken: "new-a",
+      accessToken: next,
       refreshToken: "new-r",
-      loginAt,
-      maxAgeSeconds: 20 * 24 * 60 * 60,
     });
     assert.equal(d.calls.length, 1);
     assert.equal(
@@ -107,56 +137,79 @@ test("憑證快過期或已過期：換新的，期限不往後延", async () =>
   }
 });
 
-test("登入憑證的 cookie 不見了但續期憑證還在：一樣換得到", async () => {
+// 主審第 1 輪 P1：30 天不能靠改 cookie 重新起算。起算時間在簽過名的憑證裡。
+test("滿 30 天：不再換，而且沒有任何 cookie 可以改來延長", async () => {
   const d = deps();
-  const result = await renewIfNeeded(
-    { refresh: "r", loginAt: String(NOW - DAY) },
-    d.deps,
+  const old = token({ expMs: NOW - 1000, loginAtMs: NOW - 31 * DAY });
+  assert.deepEqual(await renewIfNeeded({ access: old, refresh: "r" }, d.deps), {
+    kind: "keep",
+    accessToken: old,
+  });
+  // 以前那個登入時間 cookie 就算有人送來，也沒有人讀它。
+  assert.deepEqual(
+    await renewIfNeeded(
+      { access: old, refresh: "r", loginAt: String(NOW) },
+      d.deps,
+    ),
+    { kind: "keep", accessToken: old },
   );
-  assert.equal(result.kind, "renewed");
+  assert.equal(d.calls.length, 0);
+  assert.equal(isLoginTooOld(old, NOW), true);
 });
 
-test("滿 30 天：不再換；沒有登入憑證就是沒登入", async () => {
+test("讀不到登入時間、登入時間在未來：不續期", async () => {
   const d = deps();
-  const expired = token(NOW - 1000);
-  assert.deepEqual(
-    await renewIfNeeded(
-      { access: expired, refresh: "r", loginAt: String(NOW - 30 * DAY) },
-      d.deps,
-    ),
-    { kind: "keep", accessToken: expired },
-  );
-  assert.deepEqual(
-    await renewIfNeeded(
-      { refresh: "r", loginAt: String(NOW - 31 * DAY) },
-      d.deps,
-    ),
-    { kind: "none" },
-  );
+  for (
+    const access of [
+      token({ expMs: NOW - 1000, amr: [] }),
+      token({ expMs: NOW - 1000, loginAtMs: NOW + DAY }),
+      "not-a-token",
+    ]
+  ) {
+    assert.deepEqual(await renewIfNeeded({ access, refresh: "r" }, d.deps), {
+      kind: "keep",
+      accessToken: access,
+    });
+  }
   assert.equal(d.calls.length, 0);
 });
 
-test("沒有續期憑證、沒有登入時間：不換", async () => {
+test("沒有登入憑證就是沒登入（只有續期憑證不能換）；沒有續期憑證不換", async () => {
   const d = deps();
-  const expired = token(NOW - 1000);
-  assert.deepEqual(await renewIfNeeded({ access: expired }, d.deps), {
-    kind: "keep",
-    accessToken: expired,
+  assert.deepEqual(await renewIfNeeded({ refresh: "r" }, d.deps), {
+    kind: "none",
   });
-  assert.deepEqual(
-    await renewIfNeeded({ access: expired, refresh: "r" }, d.deps),
-    { kind: "keep", accessToken: expired },
-  );
   assert.deepEqual(await renewIfNeeded({}, d.deps), { kind: "none" });
   assert.deepEqual(await renewIfNeeded({ access: "" }, d.deps), {
     kind: "none",
   });
+  const expired = token({ expMs: NOW - 1000 });
+  assert.deepEqual(await renewIfNeeded({ access: expired }, d.deps), {
+    kind: "keep",
+    accessToken: expired,
+  });
   assert.equal(d.calls.length, 0);
 });
 
+// 主審第 1 輪 P2：續期憑證是別的帳號或別次登入留下來的，不能讓身分切過去。
+test("換回來的不是同一個人或同一次登入：當成沒登入", async () => {
+  const mine = token({ expMs: NOW - 1000 });
+  for (
+    const next of [
+      token({ sub: "user-b" }),
+      token({ session: "session-2" }),
+      "garbage",
+    ]
+  ) {
+    assert.deepEqual(
+      await renewIfNeeded({ access: mine, refresh: "r" }, deps({ next }).deps),
+      { kind: "mismatch" },
+    );
+  }
+});
+
 test("換不到（被拒、回應不完整、連不上）：不留半套，退回原本的憑證", async () => {
-  const expired = token(NOW - 1000);
-  const cookies = { access: expired, refresh: "r", loginAt: String(NOW) };
+  const expired = token({ expMs: NOW - 1000 });
   const failures = [
     () => Promise.resolve(new Response("{}", { status: 400 })),
     () =>
@@ -174,53 +227,54 @@ test("換不到（被拒、回應不完整、連不上）：不留半套，退�
   ];
   for (const fetchImpl of failures) {
     assert.deepEqual(
-      await renewIfNeeded(cookies, deps({ fetchImpl }).deps),
-      { kind: "keep", accessToken: expired },
-    );
-    assert.deepEqual(
       await renewIfNeeded(
-        { refresh: "r", loginAt: String(NOW) },
+        { access: expired, refresh: "r" },
         deps({ fetchImpl }).deps,
       ),
-      { kind: "none" },
+      { kind: "keep", accessToken: expired },
     );
   }
 });
 
 test("ADMIN_V2 開啟：完全不續期", async () => {
   const d = deps({ adminV2: true });
-  const expired = token(NOW - 1000);
+  const expired = token({ expMs: NOW - 1000 });
   assert.deepEqual(
-    await renewIfNeeded(
-      { access: expired, refresh: "r", loginAt: String(NOW) },
-      d.deps,
-    ),
+    await renewIfNeeded({ access: expired, refresh: "r" }, d.deps),
     { kind: "keep", accessToken: expired },
   );
-  assert.deepEqual(
-    await renewIfNeeded({ refresh: "r", loginAt: String(NOW) }, d.deps),
-    { kind: "none" },
-  );
+  assert.deepEqual(await renewIfNeeded({ refresh: "r" }, d.deps), {
+    kind: "none",
+  });
   assert.equal(d.calls.length, 0);
 });
 
-test("cookie：三個都是 httpOnly、同站、同一個壽命；清除時壽命 0", () => {
-  const set = loginCookies(
-    { accessToken: "a", refreshToken: "r", loginAt: "123" },
-    500,
-    true,
-  );
-  assert.deepEqual(set.map((c) => [c.name, c.value]), [
-    ["vs-admin-access-token", "a"],
-    ["vs-admin-refresh-token", "r"],
-    ["vs-admin-login-at", "123"],
+test("cookie：一次寫整組；沒有續期憑證時把舊的清掉", () => {
+  const set = loginCookies({ accessToken: "a", refreshToken: "r" }, true);
+  assert.deepEqual(set.map((c) => [c.name, c.value, c.maxAge]), [
+    ["vs-admin-access-token", "a", THIRTY_DAYS_S],
+    ["vs-admin-refresh-token", "r", THIRTY_DAYS_S],
+    ["vs-admin-login-at", "", 0],
   ]);
   for (const c of set) {
     assert.equal(c.httpOnly, true);
     assert.equal(c.secure, true);
     assert.equal(c.sameSite, "lax");
     assert.equal(c.path, "/");
-    assert.equal(c.maxAge, 500);
+  }
+  for (const refreshToken of [undefined, null, ""]) {
+    assert.deepEqual(
+      loginCookies({ accessToken: "b", refreshToken }, false).map((c) => [
+        c.name,
+        c.value,
+        c.maxAge,
+      ]),
+      [
+        ["vs-admin-access-token", "b", THIRTY_DAYS_S],
+        ["vs-admin-refresh-token", "", 0],
+        ["vs-admin-login-at", "", 0],
+      ],
+    );
   }
   const cleared = clearedLoginCookies(false);
   assert.equal(cleared.length, 3);
@@ -228,32 +282,85 @@ test("cookie：三個都是 httpOnly、同站、同一個壽命；清除時壽�
     assert.equal(c.value, "");
     assert.equal(c.maxAge, 0);
     assert.equal(c.httpOnly, true);
-    assert.equal(c.secure, false);
   }
 });
 
-test("登出：請 Supabase 作廢這次登入；失敗不拋", async () => {
+function authServer({ revokeStatus = [204], exchange = true } = {}) {
   const calls = [];
-  const ok = await revokeSupabaseSession("tok", {
-    supabaseUrl: "https://example.supabase.co",
-    anonKey: "anon",
-    fetchImpl: (url, init) => {
-      calls.push({ url: String(url), init });
-      return Promise.resolve(new Response(null, { status: 204 }));
-    },
-  });
-  assert.equal(ok, true);
-  assert.equal(
-    calls[0].url,
-    "https://example.supabase.co/auth/v1/logout?scope=local",
-  );
-  assert.equal(calls[0].init.headers.Authorization, "Bearer tok");
-  assert.equal(
-    await revokeSupabaseSession("tok", {
+  const statuses = [...revokeStatus];
+  const fresh = token({ expMs: NOW + 60 * MIN });
+  return {
+    calls,
+    fresh,
+    deps: {
+      nowMs: NOW,
       supabaseUrl: "https://example.supabase.co",
       anonKey: "anon",
-      fetchImpl: () => Promise.reject(new Error("down")),
-    }),
+      fetchImpl: (url, init) => {
+        const path = String(url).replace("https://example.supabase.co", "");
+        calls.push({ path, auth: init.headers.Authorization ?? null });
+        if (path.startsWith("/auth/v1/token")) {
+          return Promise.resolve(
+            exchange
+              ? new Response(
+                JSON.stringify({ access_token: fresh, refresh_token: "r2" }),
+                { status: 200 },
+              )
+              : new Response("{}", { status: 400 }),
+          );
+        }
+        const status = statuses.length > 1 ? statuses.shift() : statuses[0];
+        return status === "throw"
+          ? Promise.reject(new Error("down"))
+          : Promise.resolve(new Response(null, { status }));
+      },
+    },
+  };
+}
+
+test("登出：憑證還有效就直接作廢", async () => {
+  const s = authServer();
+  const access = token();
+  assert.equal(await revokeLogin({ access, refresh: "r" }, s.deps), true);
+  assert.deepEqual(s.calls, [
+    { path: "/auth/v1/logout?scope=local", auth: `Bearer ${access}` },
+  ]);
+});
+
+// 主審第 1 輪 P1：登入憑證過期時，以前拿過期的去作廢會被拒絕、卻回報成功。
+test("登出：憑證已過期就先換一個有效的再作廢", async () => {
+  const s = authServer();
+  const expired = token({ expMs: NOW - 1000 });
+  assert.equal(await revokeLogin({ access: expired, refresh: "r" }, s.deps), true);
+  assert.deepEqual(s.calls.map((c) => c.path), [
+    "/auth/v1/token?grant_type=refresh_token",
+    "/auth/v1/logout?scope=local",
+  ]);
+  assert.equal(s.calls[1].auth, `Bearer ${s.fresh}`);
+});
+
+test("登出：作廢失敗重試一次；還是失敗就老實回 false", async () => {
+  const retry = authServer({ revokeStatus: [500, 204] });
+  assert.equal(await revokeLogin({ access: token() }, retry.deps), true);
+  assert.equal(retry.calls.length, 2);
+
+  const down = authServer({ revokeStatus: ["throw"] });
+  assert.equal(await revokeLogin({ access: token() }, down.deps), false);
+  assert.equal(down.calls.length, 2);
+
+  // 過期又換不到：拿原本的試，被拒就是沒確認。
+  const stuck = authServer({ revokeStatus: [401], exchange: false });
+  assert.equal(
+    await revokeLogin(
+      { access: token({ expMs: NOW - 1000 }), refresh: "r" },
+      stuck.deps,
+    ),
     false,
   );
+});
+
+test("登出：什麼憑證都沒有，沒有東西要作廢", async () => {
+  const s = authServer();
+  assert.equal(await revokeLogin({}, s.deps), true);
+  assert.equal(s.calls.length, 0);
 });

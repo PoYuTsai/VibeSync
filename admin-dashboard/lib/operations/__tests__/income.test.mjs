@@ -78,6 +78,8 @@ test("收入：金額不是數字當 0，筆數照算", () => {
 test("一人一半、月份標題、台北月", () => {
   assert.equal(halfUsd(15.98), 7.99);
   assert.equal(halfUsd(9.99), 4.99);
+  assert.equal(halfUsd(4.6), 2.3);
+  assert.equal(halfUsd(29.97), 14.98);
   assert.equal(halfUsd(0), 0);
   assert.equal(halfUsd(Number.NaN), 0);
   assert.equal(monthTitle("2026-12"), "2026 年 12 月");

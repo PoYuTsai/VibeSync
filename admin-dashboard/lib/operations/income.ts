@@ -64,9 +64,11 @@ export function monthlyIncome(
   return { thisMonth, months };
 }
 
-/** 一人一半（美元，算到分；除不盡的那一分不特別處理）。 */
+/** 一人一半（美元，算到分；總額是奇數分時，多的那一分不分）。 */
 export function halfUsd(usd: number): number {
-  return Number.isFinite(usd) ? Math.floor((usd * 100) / 2) / 100 : 0;
+  if (!Number.isFinite(usd)) return 0;
+  // 先換成整數分再對分，避開小數誤差（4.60 要是 2.30，不是 2.29）。
+  return Math.floor(Math.round(usd * 100) / 2) / 100;
 }
 
 export function monthTitle(month: string): string {

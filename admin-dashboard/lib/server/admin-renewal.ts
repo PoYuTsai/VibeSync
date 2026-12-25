@@ -6,8 +6,13 @@
 // 憑證快過期時由伺服器自己換新的。
 //
 // 守住的事：
-// - 從「按 Google 登入」那一刻起算最多 30 天，續期不會把期限往後延。
-// - 換來的新憑證一樣要過白名單檢查（由呼叫端照原本的流程做），這裡只管換。
+// - 30 天從「按 Google 登入」那一刻起算，續期不會把期限往後延。起算時間讀的是
+//   登入憑證裡 Supabase 簽過名的那一格（amr 的 timestamp：這次登入是什麼時候驗證
+//   身分的，續期不會變），不是我們自己存的 cookie，改 cookie 沒有用。每次驗證登入
+//   都要檢查（isLoginTooOld），不只在續期時。
+// - 讀不到起算時間的憑證不續期（退回一小時就過期的舊行為），不會因此把人鎖在外面。
+// - 換來的新憑證必須是同一個人、同一次登入，而且一樣要過白名單檢查（由呼叫端照
+//   原本的流程做）。新 cookie 要等檢查都過了才寫。
 // - 換不到就當沒登入，不留半套狀態。
 // - ADMIN_V2 開啟時完全不走這條路，那套有自己的 12 小時與閒置限制。
 
@@ -20,68 +25,112 @@ import {
 
 /** 憑證剩不到這麼久就先換，免得頁面載入到一半過期。 */
 const RENEW_WHEN_LESS_THAN_MS = 5 * 60 * 1000;
-const REFRESH_TIMEOUT_MS = 8000;
+const SUPABASE_TIMEOUT_MS = 8000;
+const CLOCK_SKEW_MS = 60_000;
+
+export interface TokenClaims {
+  /** 憑證到期時間（毫秒）。 */
+  expMs: number;
+  /** 哪個帳號。 */
+  sub: string;
+  /** 哪一次登入。 */
+  sessionId: string;
+  /** 這次登入驗證身分的時間（毫秒）；憑證裡沒有就是 null。 */
+  loginAtMs: number | null;
+}
+
+/**
+ * 讀憑證裡的幾格內容。這裡不驗簽章：呼叫端拿這個憑證問過 Supabase（getUser）
+ * 之後，裡面的內容才算數。
+ */
+export function readTokenClaims(token: string): TokenClaims | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  let payload: Record<string, unknown>;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const parsed: unknown = JSON.parse(atob(padded));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const { exp, sub, session_id: sessionId, amr } = payload;
+  if (
+    typeof exp !== "number" || !Number.isFinite(exp) ||
+    typeof sub !== "string" || !sub ||
+    typeof sessionId !== "string" || !sessionId
+  ) {
+    return null;
+  }
+  // amr 是「這次登入用過哪些方式驗證身分、各在什麼時候」。取最早的那個當起算。
+  let loginAtMs: number | null = null;
+  if (Array.isArray(amr)) {
+    for (const entry of amr) {
+      const timestamp = typeof entry === "object" && entry !== null
+        ? (entry as Record<string, unknown>).timestamp
+        : null;
+      if (
+        typeof timestamp === "number" && Number.isFinite(timestamp) &&
+        timestamp > 0
+      ) {
+        const ms = timestamp * 1000;
+        loginAtMs = loginAtMs === null ? ms : Math.min(loginAtMs, ms);
+      }
+    }
+  }
+  return { expMs: exp * 1000, sub, sessionId, loginAtMs };
+}
+
+/**
+ * 這次登入是不是已經超過 30 天。每次驗證登入都要問（傳已經通過 getUser 的憑證）。
+ * 讀不到起算時間回 false：那種憑證本來就不會被續期，最多活一小時。
+ */
+export function isLoginTooOld(accessToken: string, nowMs: number): boolean {
+  const claims = readTokenClaims(accessToken);
+  if (!claims || claims.loginAtMs === null) return false;
+  return nowMs - claims.loginAtMs > ADMIN_LOGIN_MAX_AGE_SECONDS * 1000;
+}
+
+function canRenew(claims: TokenClaims, nowMs: number): boolean {
+  if (claims.loginAtMs === null) return false;
+  if (claims.loginAtMs > nowMs + CLOCK_SKEW_MS) return false;
+  return nowMs - claims.loginAtMs <= ADMIN_LOGIN_MAX_AGE_SECONDS * 1000;
+}
 
 export interface AdminCookieValues {
   access?: string;
   refresh?: string;
-  loginAt?: string;
 }
 
 export type RenewalResult =
-  /** 現有憑證照用（還沒到期，或沒有東西可以拿來換）。 */
+  /** 現有憑證照用（還沒到期，或沒有東西可以拿來換）。呼叫端照常驗證它。 */
   | { kind: "keep"; accessToken: string }
-  /** 換到新的了；呼叫端要把三個 cookie 寫回去。 */
-  | {
-    kind: "renewed";
-    accessToken: string;
-    refreshToken: string;
-    loginAt: string;
-    maxAgeSeconds: number;
-  }
+  /** 換到新的了。呼叫端驗證通過之後才把兩個 cookie 寫回去。 */
+  | { kind: "renewed"; accessToken: string; refreshToken: string }
   /** 沒有可用的登入。 */
-  | { kind: "none" };
+  | { kind: "none" }
+  /** 換回來的不是同一個人或同一次登入：當成沒登入，並清掉 cookie。 */
+  | { kind: "mismatch" };
 
-/** 讀憑證裡的到期時間（毫秒）。只用來決定要不要換，不拿來當驗證。 */
-export function accessTokenExpiresAtMs(token: string): number | null {
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  try {
-    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
-    return typeof payload.exp === "number" && Number.isFinite(payload.exp)
-      ? payload.exp * 1000
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-/** 這次登入還剩幾秒（從按登入起算 30 天）。讀不出登入時間就是 0。 */
-export function remainingLoginSeconds(
-  loginAt: string | undefined,
-  nowMs: number,
-): number {
-  if (!loginAt || !/^\d{10,16}$/.test(loginAt)) return 0;
-  const startedMs = Number(loginAt);
-  // 登入時間在未來＝cookie 被改過或時鐘錯亂，不認。
-  if (!Number.isFinite(startedMs) || startedMs > nowMs + 60_000) return 0;
-  const endsMs = startedMs + ADMIN_LOGIN_MAX_AGE_SECONDS * 1000;
-  return Math.max(0, Math.floor((endsMs - nowMs) / 1000));
-}
-
-export interface RenewalDeps {
-  nowMs: number;
+export interface SupabaseAuthDeps {
   supabaseUrl: string;
   anonKey: string;
-  adminV2: boolean;
   fetchImpl?: typeof fetch;
 }
 
-async function exchangeRefreshToken(
+export interface RenewalDeps extends SupabaseAuthDeps {
+  nowMs: number;
+  adminV2: boolean;
+}
+
+/** 拿續期憑證跟 Supabase 換一組新的。換不到回 null，不拋。 */
+export async function exchangeRefreshToken(
   refreshToken: string,
-  deps: RenewalDeps,
+  deps: SupabaseAuthDeps,
 ): Promise<{ accessToken: string; refreshToken: string } | null> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   try {
@@ -94,7 +143,7 @@ async function exchangeRefreshToken(
           apikey: deps.anonKey,
         },
         body: JSON.stringify({ refresh_token: refreshToken }),
-        signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
         cache: "no-store",
       },
     );
@@ -121,33 +170,31 @@ export async function renewIfNeeded(
   deps: RenewalDeps,
 ): Promise<RenewalResult> {
   const access = cookies.access || undefined;
-  const keep: RenewalResult = access
-    ? { kind: "keep", accessToken: access }
-    : { kind: "none" };
+  if (!access) return { kind: "none" };
+  const keep: RenewalResult = { kind: "keep", accessToken: access };
 
   if (deps.adminV2) return keep;
 
-  if (access) {
-    const expiresAt = accessTokenExpiresAtMs(access);
-    if (expiresAt !== null && expiresAt - deps.nowMs > RENEW_WHEN_LESS_THAN_MS) {
-      return keep;
-    }
-  }
-
-  if (!cookies.refresh) return keep;
-  const maxAgeSeconds = remainingLoginSeconds(cookies.loginAt, deps.nowMs);
-  // 滿 30 天：不再續期。手上的憑證如果還沒過期就讓它用到過期為止（最多一小時）。
-  if (maxAgeSeconds <= 0) return keep;
+  // 續期一定要有原本的登入憑證（過期的也行）：要拿它確認換回來的是同一次登入。
+  const claims = readTokenClaims(access);
+  if (!claims) return keep;
+  if (claims.expMs - deps.nowMs > RENEW_WHEN_LESS_THAN_MS) return keep;
+  if (!cookies.refresh || !canRenew(claims, deps.nowMs)) return keep;
 
   const exchanged = await exchangeRefreshToken(cookies.refresh, deps);
   if (!exchanged) return keep;
 
+  const renewed = readTokenClaims(exchanged.accessToken);
+  if (
+    !renewed || renewed.sub !== claims.sub ||
+    renewed.sessionId !== claims.sessionId
+  ) {
+    return { kind: "mismatch" };
+  }
   return {
     kind: "renewed",
     accessToken: exchanged.accessToken,
     refreshToken: exchanged.refreshToken,
-    loginAt: cookies.loginAt as string,
-    maxAgeSeconds,
   };
 }
 
@@ -178,30 +225,36 @@ function cookie(
   };
 }
 
-/** 登入或續期成功後要寫的三個 cookie，壽命都是這次登入剩下的時間。 */
+/**
+ * 登入或續期成功後要寫的 cookie。一次寫整組：沒有續期憑證時把舊的續期憑證清掉，
+ * 不讓上一個帳號留下來的續期憑證接在新登入後面。
+ * cookie 的壽命只是讓瀏覽器自己清掉舊東西；30 天的上限由 isLoginTooOld 把關。
+ */
 export function loginCookies(
-  tokens: { accessToken: string; refreshToken: string; loginAt: string },
-  maxAgeSeconds: number,
+  tokens: { accessToken: string; refreshToken?: string | null },
   production: boolean,
 ): AdminCookieToSet[] {
+  const maxAge = ADMIN_LOGIN_MAX_AGE_SECONDS;
   return [
-    cookie(ADMIN_ACCESS_COOKIE, tokens.accessToken, maxAgeSeconds, production),
-    cookie(ADMIN_REFRESH_COOKIE, tokens.refreshToken, maxAgeSeconds, production),
-    cookie(ADMIN_LOGIN_AT_COOKIE, tokens.loginAt, maxAgeSeconds, production),
+    cookie(ADMIN_ACCESS_COOKIE, tokens.accessToken, maxAge, production),
+    tokens.refreshToken
+      ? cookie(ADMIN_REFRESH_COOKIE, tokens.refreshToken, maxAge, production)
+      : cookie(ADMIN_REFRESH_COOKIE, "", 0, production),
+    // 早期版本存過登入時間的 cookie，現在不用了，順手清掉。
+    cookie(ADMIN_LOGIN_AT_COOKIE, "", 0, production),
   ];
 }
 
-/** 登出或登入失效時把三個 cookie 都清掉。 */
+/** 登出或登入失效時把 cookie 都清掉。 */
 export function clearedLoginCookies(production: boolean): AdminCookieToSet[] {
   return [ADMIN_ACCESS_COOKIE, ADMIN_REFRESH_COOKIE, ADMIN_LOGIN_AT_COOKIE].map(
     (name) => cookie(name, "", 0, production),
   );
 }
 
-/** 登出時請 Supabase 把這次登入作廢，續期憑證從此換不到新的。失敗不拋。 */
-export async function revokeSupabaseSession(
+async function revokeOnce(
   accessToken: string,
-  deps: Pick<RenewalDeps, "supabaseUrl" | "anonKey" | "fetchImpl">,
+  deps: SupabaseAuthDeps,
 ): Promise<boolean> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   try {
@@ -213,7 +266,7 @@ export async function revokeSupabaseSession(
           apikey: deps.anonKey,
           Authorization: `Bearer ${accessToken}`,
         },
-        signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
         cache: "no-store",
       },
     );
@@ -221,4 +274,37 @@ export async function revokeSupabaseSession(
   } catch {
     return false;
   }
+}
+
+/**
+ * 登出：請 Supabase 把這次登入整個作廢。作廢之後，這次登入的續期憑證換不到新的，
+ * 已經發出去的登入憑證 Supabase 也不再認（所以就算有晚到的續期回應把 cookie 寫回
+ * 來，下一次驗證也會被拒絕、cookie 被清掉）。
+ *
+ * 登入憑證已經過期時，先用續期憑證換一個有效的再作廢。失敗重試一次。
+ * 回傳有沒有確認作廢；手上什麼憑證都沒有算作廢完成（沒有東西可以作廢）。不拋。
+ */
+export async function revokeLogin(
+  cookies: AdminCookieValues,
+  deps: SupabaseAuthDeps & { nowMs: number },
+): Promise<boolean> {
+  if (!cookies.access && !cookies.refresh) return true;
+
+  const tokens: string[] = [];
+  const claims = cookies.access ? readTokenClaims(cookies.access) : null;
+  if (cookies.access && claims && claims.expMs > deps.nowMs) {
+    tokens.push(cookies.access);
+  }
+  if (tokens.length === 0 && cookies.refresh) {
+    const exchanged = await exchangeRefreshToken(cookies.refresh, deps);
+    if (exchanged) tokens.push(exchanged.accessToken);
+  }
+  // 換不到有效的：拿原本的試（Supabase 可能已經不認這次登入了，那也等於作廢）。
+  if (tokens.length === 0 && cookies.access) tokens.push(cookies.access);
+
+  for (const token of tokens) {
+    if (await revokeOnce(token, deps)) return true;
+    if (await revokeOnce(token, deps)) return true;
+  }
+  return false;
 }

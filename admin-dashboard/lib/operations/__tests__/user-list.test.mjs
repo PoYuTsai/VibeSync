@@ -13,8 +13,7 @@ const user = (id, created) => ({
 });
 
 test("用戶頁：內部帳號不算人數、不算付費；付費只認正式環境沒到期", () => {
-  const result = summarizeUsers(
-    {
+  const input = {
       users: [
         user("new-outside", "2026-12-24T00:00:00Z"),
         user("old-paying", "2026-10-01T00:00:00Z"),
@@ -63,9 +62,8 @@ test("用戶頁：內部帳號不算人數、不算付費；付費只認正式�
           revenuecat_environment: "PRODUCTION",
         },
       ],
-    },
-    NOW,
-  );
+    };
+  const result = summarizeUsers(input, NOW);
   assert.deepEqual(result.counts, {
     outside: 6,
     newLast7Days: 2,
@@ -80,8 +78,14 @@ test("用戶頁：內部帳號不算人數、不算付費；付費只認正式�
   assert.equal(byId["sandbox"].paidTier, null);
   assert.equal(byId["sandbox"].planOnRecord, "essential");
   assert.equal(byId["expired"].paidTier, null);
-  assert.equal(byId["internal-paid"].paidTier, null);
-  assert.equal(byId["internal-paid"].internal, true);
+  // 主審第 1 輪 P2：預設只回外部用戶的明細，內部帳號只有人數。
+  assert.equal(result.users.length, 6);
+  assert.equal(byId["internal-paid"], undefined);
+  const internal = summarizeUsers(input, NOW, "internal");
+  assert.deepEqual(internal.counts, result.counts);
+  assert.deepEqual(internal.users.map((u) => u.id), ["internal-paid"]);
+  assert.equal(internal.users[0].paidTier, null);
+  assert.equal(internal.users[0].internal, true);
   assert.equal(byId["no-subscription"].planOnRecord, "free");
   assert.equal(byId["no-subscription"].monthlyUsed, 0);
 });

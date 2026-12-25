@@ -49,6 +49,9 @@ export interface UserSummary {
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** 要列哪一群人的明細：外部用戶，或內部帳號。人數兩種都會算。 */
+export type UserScope = "outside" | "internal";
+
 export function summarizeUsers(
   input: {
     users: UserRow[];
@@ -56,6 +59,7 @@ export function summarizeUsers(
     subscriptions: SubscriptionRow[];
   },
   nowMs: number,
+  scope: UserScope = "outside",
 ): UserSummary {
   const internalIds = new Set(
     input.testUserIds.filter((id): id is string => Boolean(id)),
@@ -100,7 +104,8 @@ export function summarizeUsers(
       paying: outside.filter((user) => user.paidTier !== null).length,
       internal: users.length - outside.length,
     },
-    users,
+    // 只回被要求的那一群的明細；另一群只有人數。
+    users: users.filter((user) => user.internal === (scope === "internal")),
   };
 }
 

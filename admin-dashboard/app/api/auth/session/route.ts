@@ -2,11 +2,9 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   ADMIN_ACCESS_COOKIE,
-  ADMIN_ACCESS_COOKIE_MAX_AGE,
   ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
-  ADMIN_LOGIN_MAX_AGE_SECONDS,
 } from "@/lib/auth";
-import { loginCookies } from "@/lib/server/admin-renewal";
+import { isLoginTooOld, loginCookies } from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import { resolveAdminAccess } from "@/lib/operations/admin-gate";
@@ -71,22 +69,23 @@ export async function POST(request: Request) {
     return NextResponse.json(deny.body, { status: deny.status });
   }
 
-  const response = NextResponse.json({ success: true });
   const production = process.env.NODE_ENV === "production";
-  // ADMIN_V2 關閉時：連續期憑證一起存，登入維持 30 天。沒帶續期憑證（舊頁面還開著
-  // 的那一次）就照舊只存登入憑證。
-  if (
-    !isAdminV2Enabled() && typeof body.refreshToken === "string" &&
-    body.refreshToken
-  ) {
+  if (!isAdminV2Enabled()) {
+    // 交來的登入憑證本身就超過 30 天（重送舊憑證）：不收。
+    if (isLoginTooOld(body.accessToken, Date.now())) {
+      return jsonError("Unauthorized", 401);
+    }
+    // 一次寫整組：有續期憑證就存，沒有就把舊的清掉，不讓上一個帳號的續期憑證
+    // 接在這次登入後面。
+    const response = NextResponse.json({ success: true });
     for (
       const cookie of loginCookies(
         {
           accessToken: body.accessToken,
-          refreshToken: body.refreshToken,
-          loginAt: String(Date.now()),
+          refreshToken: typeof body.refreshToken === "string"
+            ? body.refreshToken
+            : null,
         },
-        ADMIN_LOGIN_MAX_AGE_SECONDS,
         production,
       )
     ) {
@@ -94,16 +93,16 @@ export async function POST(request: Request) {
     }
     return response;
   }
+
+  const response = NextResponse.json({ success: true });
   response.cookies.set({
     name: ADMIN_ACCESS_COOKIE,
     value: body.accessToken,
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: production,
     sameSite: "lax",
     path: "/",
-    maxAge: isAdminV2Enabled()
-      ? ADMIN_ACCESS_COOKIE_MAX_AGE_V2
-      : ADMIN_ACCESS_COOKIE_MAX_AGE,
+    maxAge: ADMIN_ACCESS_COOKIE_MAX_AGE_V2,
   });
 
   return response;

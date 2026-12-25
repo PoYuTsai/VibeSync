@@ -42,11 +42,13 @@ export default function UsersPage() {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
 
+  // 內部帳號的明細只有切到「內部」時才跟伺服器要。
+  const scope = filter === "internal" ? "internal" : "outside";
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch("/api/admin/users", {
+      const response = await fetch(`/api/admin/users?scope=${scope}`, {
         credentials: "same-origin",
       });
       const payload = (await response.json()) as Response;
@@ -58,7 +60,7 @@ export default function UsersPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     void load();

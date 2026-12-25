@@ -4,11 +4,15 @@ import { summarizeUsers, type UserRow } from "@/lib/operations/user-list";
 
 export const dynamic = "force-dynamic";
 
-// 「用戶」頁的資料：所有帳號一人一列。內部帳號只認 test_users 這一份名單，
+// 「用戶」頁的資料：一人一列。預設只有外部用戶；內部帳號只回人數，明細要另外要。內部帳號只認 test_users 這一份名單，
 // 付費只認正式環境、還沒到期的方案（跟每日摘要同一個定義）。
 const MAX_USERS = 1000;
 
-export async function GET() {
+export async function GET(request: Request) {
+  // 預設只回外部用戶的明細；內部帳號的明細要明講 ?scope=internal 才回。
+  const scope = new URL(request.url).searchParams.get("scope") === "internal"
+    ? "internal"
+    : "outside";
   const admin = await getAdminSession();
   if (!admin.ok) {
     return NextResponse.json({ error: admin.error }, { status: admin.status });
@@ -43,6 +47,7 @@ export async function GET() {
       subscriptions: subscriptions.data ?? [],
     },
     Date.now(),
+    scope,
   );
 
   return NextResponse.json({

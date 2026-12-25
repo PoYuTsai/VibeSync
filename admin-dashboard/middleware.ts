@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import {
-  ADMIN_ACCESS_COOKIE,
-  ADMIN_LOGIN_AT_COOKIE,
-  ADMIN_REFRESH_COOKIE,
-} from "@/lib/auth";
+import { ADMIN_ACCESS_COOKIE, ADMIN_REFRESH_COOKIE } from "@/lib/auth";
 import {
   clearedLoginCookies,
+  isLoginTooOld,
   loginCookies,
   renewIfNeeded,
 } from "@/lib/server/admin-renewal";
@@ -44,7 +41,6 @@ export async function middleware(request: NextRequest) {
     {
       access: request.cookies.get(ADMIN_ACCESS_COOKIE)?.value,
       refresh: request.cookies.get(ADMIN_REFRESH_COOKIE)?.value,
-      loginAt: request.cookies.get(ADMIN_LOGIN_AT_COOKIE)?.value,
     },
     {
       nowMs: Date.now(),
@@ -54,16 +50,15 @@ export async function middleware(request: NextRequest) {
     },
   );
 
-  if (renewal.kind === "none") {
-    return NextResponse.redirect(new URL("/login", request.url));
+  if (renewal.kind === "none" || renewal.kind === "mismatch") {
+    const response = NextResponse.redirect(new URL("/login", request.url));
+    clearAdminCookie(response);
+    return response;
   }
   const accessToken = renewal.accessToken;
+  // 新 cookie 等下面的檢查都過了才寫。
   const renewedCookies = renewal.kind === "renewed"
-    ? loginCookies(
-      renewal,
-      renewal.maxAgeSeconds,
-      process.env.NODE_ENV === "production",
-    )
+    ? loginCookies(renewal, process.env.NODE_ENV === "production")
     : [];
 
   const supabase = createClient(supabaseUrl, supabaseKey, {
@@ -82,6 +77,13 @@ export async function middleware(request: NextRequest) {
   // legacy 路徑靠 email 白名單，缺 email 直接退回登入；
   // ADMIN_V2 開啟時真相是 user_id，不要求 email、也不得退回 email 白名單。
   if (authError || !user || (!isAdminV2Enabled() && !user.email)) {
+    const response = NextResponse.redirect(new URL("/login", request.url));
+    clearAdminCookie(response);
+    return response;
+  }
+
+  // 這次登入超過 30 天就要重新登入（起算時間讀 Supabase 簽過名的憑證，剛驗過）。
+  if (!isAdminV2Enabled() && isLoginTooOld(accessToken, Date.now())) {
     const response = NextResponse.redirect(new URL("/login", request.url));
     clearAdminCookie(response);
     return response;
@@ -116,6 +118,6 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     // 主畫面設定檔與圖示要在沒登入時也讀得到（裡面沒有任何資料）。
-    "/((?!api|_next/static|_next/image|favicon.ico|manifest.webmanifest|apple-icon|icons/|login|403|auth/callback).*)",
+    "/((?!api|_next/static|_next/image|favicon\\.ico|manifest\\.webmanifest$|apple-icon\\.png$|icons/icon-(?:192|512)\\.png$|login|403|auth/callback).*)",
   ],
 };

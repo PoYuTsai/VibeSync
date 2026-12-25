@@ -1,11 +1,12 @@
 import { cookies } from "next/headers";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
+import { ADMIN_ACCESS_COOKIE, ADMIN_REFRESH_COOKIE } from "@/lib/auth";
 import {
-  ADMIN_ACCESS_COOKIE,
-  ADMIN_LOGIN_AT_COOKIE,
-  ADMIN_REFRESH_COOKIE,
-} from "@/lib/auth";
-import { loginCookies, renewIfNeeded } from "@/lib/server/admin-renewal";
+  clearedLoginCookies,
+  isLoginTooOld,
+  loginCookies,
+  renewIfNeeded,
+} from "@/lib/server/admin-renewal";
 import { checkAdminAccess } from "@/lib/admin-check";
 import { isAdminV2Enabled } from "@/lib/operations/admin-v2";
 import {
@@ -22,6 +23,18 @@ export interface AdminSession {
   role?: AdminRole;
   capabilities?: readonly AdminCapability[];
   lastReauthAt?: string | null;
+}
+
+function clearCookies(store: Awaited<ReturnType<typeof cookies>>) {
+  try {
+    for (
+      const cookie of clearedLoginCookies(process.env.NODE_ENV === "production")
+    ) {
+      store.set(cookie);
+    }
+  } catch {
+    // 不能寫 cookie 的地方就算了；這個登入本來就不會再被接受。
+  }
 }
 
 export async function getAdminSession(): Promise<
@@ -41,7 +54,6 @@ export async function getAdminSession(): Promise<
     {
       access: cookieStore.get(ADMIN_ACCESS_COOKIE)?.value,
       refresh: cookieStore.get(ADMIN_REFRESH_COOKIE)?.value,
-      loginAt: cookieStore.get(ADMIN_LOGIN_AT_COOKIE)?.value,
     },
     {
       nowMs: Date.now(),
@@ -51,26 +63,11 @@ export async function getAdminSession(): Promise<
     },
   );
 
-  if (renewal.kind === "none") {
+  if (renewal.kind === "none" || renewal.kind === "mismatch") {
+    if (renewal.kind === "mismatch") clearCookies(cookieStore);
     return { ok: false, status: 401, error: "Unauthorized" };
   }
   const accessToken = renewal.accessToken;
-  if (renewal.kind === "renewed") {
-    try {
-      for (
-        const cookie of loginCookies(
-          renewal,
-          renewal.maxAgeSeconds,
-          process.env.NODE_ENV === "production",
-        )
-      ) {
-        cookieStore.set(cookie);
-      }
-    } catch {
-      // 在不能寫 cookie 的地方被呼叫（例如伺服器元件）：這次照用新憑證，
-      // 下一個請求會再換一次。
-    }
-  }
 
   const supabase = createClient(supabaseUrl, supabaseKey, {
     global: {
@@ -98,6 +95,29 @@ export async function getAdminSession(): Promise<
 
   if (!adminAccess.allowed) {
     return { ok: false, status: adminAccess.status, error: adminAccess.publicError };
+  }
+
+  // 這次登入超過 30 天就要重新登入（起算時間讀 Supabase 簽過名的憑證，剛驗過）。
+  if (!isAdminV2Enabled() && isLoginTooOld(accessToken, Date.now())) {
+    clearCookies(cookieStore);
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+
+  // 都驗過了才把換來的新憑證存回瀏覽器。
+  if (renewal.kind === "renewed") {
+    try {
+      for (
+        const cookie of loginCookies(
+          renewal,
+          process.env.NODE_ENV === "production",
+        )
+      ) {
+        cookieStore.set(cookie);
+      }
+    } catch {
+      // 在不能寫 cookie 的地方被呼叫（例如伺服器元件）：這次照用新憑證，
+      // 下一個請求會再換一次。
+    }
   }
 
   return {
