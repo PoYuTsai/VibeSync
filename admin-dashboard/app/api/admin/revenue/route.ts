@@ -5,6 +5,7 @@ import {
   countedRevenueUsd,
   isProductionRevenueEvent,
   previousUtcMonthKey,
+  revenueGrowthPercent,
   utcMonthKey,
 } from "@/lib/operations/real-numbers";
 
@@ -94,14 +95,7 @@ export async function GET() {
   };
   const thisMonth = monthTotals(utcMonthKey(now));
   const lastMonth = monthTotals(previousUtcMonthKey(now));
-  const growth =
-    thisMonth && lastMonth
-      ? lastMonth.revenue > 0
-        ? Math.round(((thisMonth.revenue - lastMonth.revenue) / lastMonth.revenue) * 100)
-        : thisMonth.revenue > 0
-          ? 100
-          : 0
-      : 0;
+  const growth = revenueGrowthPercent(thisMonth?.revenue, lastMonth?.revenue);
 
   return NextResponse.json({
     revenueData,

@@ -3,6 +3,7 @@ import { getAdminSession } from "@/lib/server/admin-supabase";
 import {
   REVENUE_ENVIRONMENT_SELECT,
   countedRevenueUsd,
+  isCountedRevenueEvent,
 } from "@/lib/operations/real-numbers";
 
 export const dynamic = "force-dynamic";
@@ -134,8 +135,8 @@ export async function GET() {
 
   for (const item of (revenueResult.data ?? []) as RevenueEventRow[]) {
     // 只算正式環境的購買與續訂；沙盒的金額不是收入。
+    if (!isCountedRevenueEvent(item)) continue;
     const counted = countedRevenueUsd(item);
-    if (counted === 0) continue;
     const key = monthKey(item.event_timestamp);
     const row = byMonth.get(key) ?? {
       month: key,

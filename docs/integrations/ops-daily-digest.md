@@ -109,7 +109,7 @@ GitHub：`secrets.OPS_DIGEST_SECRET`（同一個值）、既有的 `secrets.SUPA
 - Discord 送達後、記「已送出」之前如果剛好出錯，下一次呼叫會重發一則。
 - AI 成本只有部分功能有記；補齊是另一項工作。
 - 內部與親友試用帳號標在 `test_users`（2026-12-25 標了 9 個）。新增內部帳號時要補標，否則它的沙盒購買過期後會出現在 ⚠️ 那一行。
-- 存著的日帳內容如果不是那一天的（被人工改壞），函式不發、回 `snapshot_failed`，排程會告警。
+- 存著的日帳內容如果不是那一天的（被人工改壞），函式不發、回 `snapshot_failed`，排程會告警。重試與 `force` 都不會修好它（日帳只寫一次），要人工查那一列：`select day, payload->>'day' from ops_daily_snapshots where day = 'YYYY-MM-DD'`，確認後由人處理那一列再重跑。
 
 ## 後台的數字用同一套規則
 

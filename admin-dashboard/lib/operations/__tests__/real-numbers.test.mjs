@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import {
   REVENUE_ENVIRONMENT_SELECT,
   countedRevenueUsd,
+  isCountedRevenueEvent,
+  revenueGrowthPercent,
   isProductionRevenueEvent,
   previousUtcMonthKey,
   realPaidTier,
@@ -60,6 +62,45 @@ test("付費用戶：方案付費、正式環境、還沒過期，三個都要",
   assert.equal(realPaidTier({ ...base, expires_at: "not a date" }, NOW), null);
   assert.equal(realPaidTier({ ...base, expires_at: new Date(NOW).toISOString() }, NOW), null);
   assert.equal(realPaidTier(undefined, NOW), null);
+});
+
+// 主審第 1 輪 P2：上月有收入、本月沒有任何算數的事件（只有沙盒，或完全沒有事件）
+// 時，成長率要是 -100，不能因為本月沒有資料列就變成 0。
+test("成長率：沒有資料的月份當 0", () => {
+  assert.equal(revenueGrowthPercent(null, 20), -100);
+  assert.equal(revenueGrowthPercent(undefined, 20), -100);
+  assert.equal(revenueGrowthPercent(0, 20), -100);
+  assert.equal(revenueGrowthPercent(30, 20), 50);
+  assert.equal(revenueGrowthPercent(20, null), 100);
+  assert.equal(revenueGrowthPercent(20, 0), 100);
+  assert.equal(revenueGrowthPercent(null, null), 0);
+  assert.equal(revenueGrowthPercent(0, 0), 0);
+});
+
+test("成長率：收入頁用共用算法，不再要求兩個月都有資料列", () => {
+  const source = readFileSync(
+    new URL("../../../app/api/admin/revenue/route.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(
+    source.includes("revenueGrowthPercent(thisMonth?.revenue, lastMonth?.revenue)"),
+  );
+  assert.ok(!source.includes("thisMonth && lastMonth"));
+});
+
+test("算不算一筆收入：正式環境的購買或續訂，金額 0 也算一筆", () => {
+  assert.equal(
+    isCountedRevenueEvent({ event_type: "INITIAL_PURCHASE", price_usd: 0, environment: "PRODUCTION" }),
+    true,
+  );
+  assert.equal(
+    isCountedRevenueEvent({ event_type: "RENEWAL", price_usd: 0, environment: "SANDBOX" }),
+    false,
+  );
+  assert.equal(
+    isCountedRevenueEvent({ event_type: "CANCELLATION", price_usd: 0, environment: "PRODUCTION" }),
+    false,
+  );
 });
 
 test("月份鍵：用 UTC；上個月跨年也對", () => {

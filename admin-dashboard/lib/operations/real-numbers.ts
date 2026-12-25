@@ -33,12 +33,15 @@ export function isProductionRevenueEvent(event: RevenueEventLike): boolean {
   return isProduction(event.environment);
 }
 
+/** 這個事件算不算一筆收入：正式環境的購買或續訂（金額是 0 也算一筆）。 */
+export function isCountedRevenueEvent(event: RevenueEventLike): boolean {
+  return isProductionRevenueEvent(event) &&
+    (event.event_type === "INITIAL_PURCHASE" || event.event_type === "RENEWAL");
+}
+
 /** 這個事件算多少收入（美元）。不是正式環境的購買或續訂就是 0。 */
 export function countedRevenueUsd(event: RevenueEventLike): number {
-  if (!isProductionRevenueEvent(event)) return 0;
-  if (event.event_type !== "INITIAL_PURCHASE" && event.event_type !== "RENEWAL") {
-    return 0;
-  }
+  if (!isCountedRevenueEvent(event)) return 0;
   const price = Number(event.price_usd ?? 0);
   return Number.isFinite(price) ? price : 0;
 }
@@ -56,6 +59,20 @@ export function realPaidTier(
   const expiresAt = new Date(subscription.expires_at).getTime();
   if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) return null;
   return tier;
+}
+
+/**
+ * 本月相對上月的收入成長率（整數百分比）。沒有資料的月份當 0：上月有收入、本月
+ * 沒有就是 -100，不是 0。上月是 0 時，本月有收入算 100，沒有算 0。
+ */
+export function revenueGrowthPercent(
+  thisMonthRevenue: number | null | undefined,
+  lastMonthRevenue: number | null | undefined,
+): number {
+  const current = Number.isFinite(thisMonthRevenue) ? Number(thisMonthRevenue) : 0;
+  const previous = Number.isFinite(lastMonthRevenue) ? Number(lastMonthRevenue) : 0;
+  if (previous > 0) return Math.round(((current - previous) / previous) * 100);
+  return current > 0 ? 100 : 0;
 }
 
 /** UTC 月份鍵（YYYY-MM），跟各報表原本的分月方式一致。 */
