@@ -43,9 +43,6 @@ GoRouter _gatedRouter({
         isLoggedIn: isLoggedIn,
         isOnboardingCompleted: isOnboardingCompleted,
         isPasswordRecovery: isPasswordRecovery,
-        // 這份測 onboarding 與登入的閘門；年齡確認在 redirect_matrix_test、
-        // live_redirect_wiring_test 與 age_gate_screen_test。
-        isAdultConfirmed: true,
         matchedLocation: state.matchedLocation,
       ),
       routes: [
@@ -166,7 +163,6 @@ void main() {
             // 跟 App 的 router 一樣，每次導航都讀記憶體裡的完成旗標。
             isOnboardingCompleted: OnboardingService.isCompletedSync,
             isPasswordRecovery: false,
-            isAdultConfirmed: false,
             matchedLocation: state.matchedLocation,
           ),
           routes: [
@@ -235,23 +231,20 @@ void main() {
     });
   });
 
-  // PR #123 Codex 主審 P2：已登入、還沒確認成年時完成 onboarding，'/' 會先被導去
-  // /age-gate。目的地要等驗完齡回首頁、由首頁的交接推一次，不能被驗齡頁吃掉。
-  group('已登入、還沒驗齡就完成 onboarding', () {
+  // 已登入（這支手機沒看過 onboarding）時完成 onboarding：目的地由首頁的交接推一次。
+  group('已登入時完成 onboarding', () {
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
       await OnboardingService.reset();
     });
 
-    testWidgets('驗完齡回首頁才推練習室；返回回首頁；只推一次', (t) async {
-      var adult = false;
+    testWidgets('回首頁後推練習室；返回回首頁；只推一次', (t) async {
       final router = GoRouter(
         initialLocation: '/',
         redirect: (context, state) => resolveAppRedirect(
           isLoggedIn: true,
           isOnboardingCompleted: OnboardingService.isCompletedSync,
           isPasswordRecovery: false,
-          isAdultConfirmed: adult,
           matchedLocation: state.matchedLocation,
         ),
         routes: [
@@ -265,18 +258,6 @@ void main() {
             builder: (_, __) => const Scaffold(
               body: Stack(
                 children: [OnboardingHandoffApplier(), Text('main-shell')],
-              ),
-            ),
-          ),
-          GoRoute(
-            path: '/age-gate',
-            builder: (context, __) => Scaffold(
-              body: TextButton(
-                onPressed: () {
-                  adult = true;
-                  context.go('/');
-                },
-                child: const Text('age-gate-confirm'),
               ),
             ),
           ),
@@ -311,15 +292,6 @@ void main() {
       await t.tap(find.text(OnboardingScreen.skipQuizLabel));
       await t.pumpAndSettle();
       await t.tap(find.text(OnboardingScreen.finishLabel));
-      await t.pumpAndSettle();
-
-      // 還沒驗齡：停在驗齡頁，目的地留在暫存。
-      expect(find.text('age-gate-confirm'), findsOneWidget);
-      expect(find.textContaining('practice-collection'), findsNothing);
-      final pending = await OnboardingService.readPendingHandoff();
-      expect(pending?.route, '/practice-collection?guide=1');
-
-      await t.tap(find.text('age-gate-confirm'));
       await t.pumpAndSettle();
 
       expect(find.text('practice-collection guide=1'), findsOneWidget);

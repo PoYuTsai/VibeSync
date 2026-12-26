@@ -1,6 +1,7 @@
-// 正式路由的年齡確認接線（AGE-01）：liveAppRedirect／buildAgeGateScreen 讀的是
-// SupabaseService 目前的使用者（session 裡的 app_metadata）與 onboarding 旗標，
-// 不是測試自己組的 GoRouter。換成常數或讀錯來源，這裡會失敗。
+// 正式路由的接線：liveAppRedirect 讀的是 SupabaseService 目前的使用者與 onboarding
+// 旗標，不是測試自己組的 GoRouter。換成常數或讀錯來源，這裡會失敗。
+//
+// 年齡確認頁已拿掉：帳號有沒有年齡紀錄、記成什麼，都不影響導頁。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -29,42 +30,42 @@ void main() {
     await OnboardingService.reset();
   });
 
-  void signInAs(Map<String, dynamic> appMetadata) {
-    final user = _user(appMetadata);
-    SupabaseService.debugCurrentUserOverride = () => user;
+  for (final (label, metadata) in <(String, Map<String, dynamic>)>[
+    ('沒有年齡紀錄', const {'provider': 'apple'}),
+    (
+      '舊版記成未成年',
+      const {
+        'age_gate': {'result': 'minor', 'policy': 1, 'at': _at},
+      },
+    ),
+    (
+      '舊版記成成年',
+      const {
+        'age_gate': {'result': 'adult', 'policy': 1, 'at': _at},
+      },
+    ),
+  ]) {
+    test('登入後（$label）：直接進首頁，其他頁照常', () {
+      final user = _user(metadata);
+      SupabaseService.debugCurrentUserOverride = () => user;
+
+      expect(liveAppRedirect('/login'), '/');
+      expect(liveAppRedirect('/'), isNull);
+      expect(liveAppRedirect('/settings/keyboard'), isNull);
+    });
   }
 
-  test('帳號沒有年齡紀錄：導去 /age-gate，畫面是表單', () {
-    signInAs(const {'provider': 'apple'});
-
-    expect(liveAppRedirect('/'), '/age-gate');
-    expect(liveAppRedirect('/age-gate'), isNull);
-    expect(liveAppRedirect('/settings'), isNull);
-    expect(buildAgeGateScreen().blocked, isFalse);
-  });
-
-  test('帳號記成未成年：導去 /age-gate，畫面直接是鎖住的', () {
-    signInAs(const {
-      'age_gate': {'result': 'minor', 'policy': 1, 'at': _at},
-    });
-
-    expect(liveAppRedirect('/'), '/age-gate');
-    expect(liveAppRedirect('/settings/keyboard'), '/age-gate');
-    expect(buildAgeGateScreen().blocked, isTrue);
-  });
-
-  test('帳號確認成年：首頁照常，/age-gate 回首頁', () {
-    signInAs(const {
-      'age_gate': {'result': 'adult', 'policy': 1, 'at': _at},
-    });
-
-    expect(liveAppRedirect('/'), isNull);
-    expect(liveAppRedirect('/age-gate'), '/');
-  });
-
-  test('沒登入：照舊去登入頁，不問年齡', () {
+  test('沒登入：去登入頁', () {
     SupabaseService.debugCurrentUserOverride = () => null;
 
-    expect(liveAppRedirect('/age-gate'), '/login');
+    expect(liveAppRedirect('/'), '/login');
+  });
+
+  test('登入了但 onboarding 還沒看完：先看 onboarding', () async {
+    await OnboardingService.reset();
+    final user = _user(const {});
+    SupabaseService.debugCurrentUserOverride = () => user;
+
+    expect(liveAppRedirect('/'), '/onboarding');
   });
 }

@@ -98,11 +98,12 @@ void main() {
     expect(store.values, isEmpty);
   });
 
-  // 18+ 年齡確認（AGE-01）：帳號還沒確認成年，鍵盤拿不到 token、已經有的也清掉，
-  // 鍵盤的 AI 回覆跟 App 一起鎖住（伺服器那邊的鍵盤檢查等全開時再接）。
-  group('auth events and the age gate', () {
+  group('auth events', () {
     const at = '2026-10-30T08:00:00.000Z';
-    Session session(Map<String, dynamic> appMetadata, {int? expiresAt}) =>
+    Session session({
+      Map<String, dynamic> appMetadata = const {'provider': 'apple'},
+      int? expiresAt,
+    }) =>
         Session(
           accessToken: 'token',
           tokenType: 'bearer',
@@ -118,37 +119,27 @@ void main() {
       ..values[KeyboardTokenBridge.accessTokenKey] = 'old-token'
       ..values[KeyboardTokenBridge.userIdKey] = 'owner-1';
 
-    test('confirmed adult: token synced', () async {
-      final store = _MemoryKeyboardStore();
-      await KeyboardTokenBridge(store: store).handleAuthState(
-        AuthState(
-          AuthChangeEvent.tokenRefreshed,
-          session(const {
-            'age_gate': {'result': 'adult', 'policy': 1, 'at': at},
-          }),
-        ),
-      );
-
-      expect(store.values[KeyboardTokenBridge.accessTokenKey], 'token');
-    });
-
+    // 年齡確認頁已拿掉：帳號有沒有年齡紀錄、記成什麼，鍵盤都照常同步。
     for (final (label, metadata) in <(String, Map<String, dynamic>)>[
-      ('no age record yet', const {'provider': 'apple'}),
+      ('no age record', const {'provider': 'apple'}),
       (
-        'recorded as a minor',
+        'recorded as a minor by an older version',
         const {
           'age_gate': {'result': 'minor', 'policy': 1, 'at': at},
         },
       ),
     ]) {
-      test('$label: no token for the keyboard, existing one cleared', () async {
+      test('signed in, $label: token synced', () async {
         final store = withToken();
         await KeyboardTokenBridge(store: store).handleAuthState(
-          AuthState(AuthChangeEvent.signedIn, session(metadata)),
+          AuthState(
+            AuthChangeEvent.signedIn,
+            session(appMetadata: metadata),
+          ),
         );
 
-        expect(store.values[KeyboardTokenBridge.accessTokenKey], isNull);
-        expect(store.values[KeyboardTokenBridge.userIdKey], isNull);
+        expect(store.values[KeyboardTokenBridge.accessTokenKey], 'token');
+        expect(store.values[KeyboardTokenBridge.userIdKey], 'owner-1');
       });
     }
 
@@ -160,22 +151,13 @@ void main() {
       expect(store.values[KeyboardTokenBridge.accessTokenKey], isNull);
     });
 
-    test('startup or foreground: synced only for a confirmed adult', () async {
-      final adultStore = _MemoryKeyboardStore();
-      await KeyboardTokenBridge(store: adultStore).applyCurrentSession(
-        session(const {
-          'age_gate': {'result': 'adult', 'policy': 1, 'at': at},
-        }),
-      );
-      expect(adultStore.values[KeyboardTokenBridge.accessTokenKey], 'token');
+    test('startup or foreground: synced with a usable session, else cleared',
+        () async {
+      final signedIn = withToken();
+      await KeyboardTokenBridge(store: signedIn).applyCurrentSession(session());
+      expect(signedIn.values[KeyboardTokenBridge.accessTokenKey], 'token');
 
-      for (final current in [
-        session(const {}),
-        session(const {
-          'age_gate': {'result': 'minor', 'policy': 1, 'at': at},
-        }),
-        null,
-      ]) {
+      for (final current in [session(expiresAt: 1000000000), null]) {
         final store = withToken();
         await KeyboardTokenBridge(store: store).applyCurrentSession(current);
         expect(store.values[KeyboardTokenBridge.accessTokenKey], isNull);
@@ -191,7 +173,7 @@ void main() {
       await bridge.handleAuthState(
         AuthState(
           AuthChangeEvent.tokenRefreshed,
-          session(const {}, expiresAt: 1000000000),
+          session(expiresAt: 1000000000),
         ),
       );
 
