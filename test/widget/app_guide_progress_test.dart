@@ -73,11 +73,7 @@ void main() {
   GoTrueClient auth() => SupabaseService.client.auth;
 
   /// 換成這個人的登入狀態，跟正式的一樣會通知 App。
-  Future<void> session(
-    String user, {
-    bool expired = false,
-    bool adult = true,
-  }) =>
+  Future<void> session(String user, {bool expired = false}) =>
       auth().setInitialSession(
         jsonEncode({
           'access_token': _jwt(expired ? -3600 : 3600),
@@ -86,14 +82,7 @@ void main() {
             'id': user,
             'aud': 'authenticated',
             'created_at': '2026-01-01T00:00:00Z',
-            'app_metadata': {
-              if (adult)
-                'age_gate': {
-                  'result': 'adult',
-                  'policy': 1,
-                  'at': '2026-01-01T00:00:00Z',
-                },
-            },
+            'app_metadata': <String, dynamic>{},
             'user_metadata': <String, dynamic>{},
           },
         }),
@@ -162,20 +151,7 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('剛註冊還沒確認年齡：先不問，確認完馬上問', (tester) async {
-    await session('user-a', adult: false);
-    final gate = FakePracticeDataGate(owner: 'user-a');
-    final server = await open(tester, gate);
-    await settle(tester);
-    expect(server.requests, isEmpty);
-
-    await session('user-a');
-    await settle(tester);
-    expect(server.requests, ['sync']);
-    await close(tester);
-  });
-
-  testWidgets('換成還沒確認年齡的人：被拒絕，確認完再問一次', (tester) async {
+  testWidgets('換人登入那次沒問到：換新權杖再問一次', (tester) async {
     await session('user-a');
     final gate = FakePracticeDataGate(owner: 'user-a');
     final server = await open(tester, gate);
@@ -183,7 +159,7 @@ void main() {
     expect(server.requests, ['sync']);
 
     server.offline = true;
-    await session('user-b', adult: false);
+    await session('user-b');
     gate.set(PracticeDataStatus.ready, owner: 'user-b');
     await settle(tester);
     expect(server.requests, ['sync', 'sync']);

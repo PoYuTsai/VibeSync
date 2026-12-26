@@ -473,8 +473,6 @@ void main() {
       });
     }
 
-    // PR #123 Codex 主審 P2：已登入但還沒驗齡時，'/' 會先導去 /age-gate；直接 push 的
-    // 目的地會被吃掉，所以改成寫暫存、交給首頁的交接，驗完齡回首頁才推。
     testWidgets('已登入：不直接 push，寫暫存（目標已種過不再帶）回首頁，交給首頁交接', (tester) async {
       await pumpOnboardingApp(tester, catalog: _catalog, signedInUid: _uid);
       await goToFinishPage(tester, OnboardingIntent.opener);
