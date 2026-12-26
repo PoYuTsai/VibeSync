@@ -100,6 +100,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_ERIC_USER_ID: ${{ vars.DISCORD_ERIC_USER_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           set -uo pipefail
           if [ -z "${DISCORD_WEBHOOK_URL:-}" ]; then
@@ -112,8 +113,13 @@ jobs:
             mention="<@${DISCORD_ERIC_USER_ID}> "
             users="$(jq -cn --arg id "$DISCORD_ERIC_USER_ID" '[$id]')"
           fi
+          text="🚨 VibeSync 每日摘要沒有發出來。可能是 ops-digest 函式、資料庫或 Discord 機器人有問題，也可能是 Supabase 整個連不上。詳情：${RUN_URL}"
+          # 備援那一次失敗時，早上那一次可能已經發過了，所以不說「沒有發出來」。
+          if [ "${EVENT_SCHEDULE:-}" = "17 2 * * *" ]; then
+            text="⚠️ VibeSync 備援檢查沒有成功，無法確認今天的每日摘要有沒有發出（Supabase 可能連不上）。請看這個頻道今天有沒有摘要；沒有的話再處理。詳情：${RUN_URL}"
+          fi
           payload="$(jq -cn \
-            --arg content "${mention}🚨 VibeSync 每日摘要沒有發出來。可能是 ops-digest 函式、資料庫或 Discord 機器人有問題，也可能是 Supabase 整個連不上。詳情：${RUN_URL}" \
+            --arg content "${mention}${text}" \
             --argjson users "$users" \
             '{content: $content, allowed_mentions: {parse: [], users: $users}}')"
           curl -sS --fail --max-time 20 -X POST "$DISCORD_WEBHOOK_URL" \
