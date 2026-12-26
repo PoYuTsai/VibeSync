@@ -16,8 +16,12 @@ const deploy = await Deno.readTextFile(
   ),
 );
 
-Deno.test("排程是每天 01:00 UTC（台北 09:00），也能手動觸發", () => {
-  assertEquals(workflow.match(/- cron: '([^']+)'/g), ["- cron: '0 1 * * *'"]);
+Deno.test("排程是每天 00:47 UTC（台北 08:47）加 02:17 UTC（台北 10:17）備援，也能手動觸發", () => {
+  // 兩個都避開整點；備援比第一次晚，而且是同一個台北日。
+  assertEquals(workflow.match(/- cron: '([^']+)'/g), [
+    "- cron: '47 0 * * *'",
+    "- cron: '17 2 * * *'",
+  ]);
   assert(workflow.includes("workflow_dispatch:"));
 });
 
@@ -46,6 +50,16 @@ Deno.test("呼叫正式環境的 ops-digest，帶密鑰；成功的定義是 200
     workflow.includes(
       `[ "$code" = "200" ] && jq -e '.ok == true and .delivered == true'`,
     ),
+  );
+});
+
+Deno.test("備援那一次失敗時不說「沒有發出來」，只說無法確認", () => {
+  assert(workflow.includes("EVENT_SCHEDULE: ${{ github.event.schedule }}"));
+  assert(
+    workflow.includes(`if [ "\${EVENT_SCHEDULE:-}" = "17 2 * * *" ]; then`),
+  );
+  assert(
+    workflow.includes("備援檢查沒有成功，無法確認今天的每日摘要有沒有發出"),
   );
 });
 
