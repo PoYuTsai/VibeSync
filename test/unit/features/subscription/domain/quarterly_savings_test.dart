@@ -122,6 +122,19 @@ void main() {
       expect(label(1290, r'NT$1290.00'), r'NT$1290');
     });
 
+    // Eric 的 iPhone（2026-12-26）：同樣是台幣，App Store 給的是只有錢字號的寫法。
+    test('台幣只寫錢字號的整數金額也拿掉「.00」', () {
+      expect(label(590, r'$590.00'), r'$590');
+      expect(label(1290, r'$1,290.00'), r'$1,290');
+      expect(label(2490, r'$2,490.00'), r'$2,490');
+      expect(label(1290, r'$1290.00'), r'$1290');
+      // 對不上、有零頭、不是台幣：原樣。
+      expect(label(590, r'$1,290.00'), r'$1,290.00');
+      expect(label(1290.5, r'$1,290.50'), r'$1,290.50');
+      expect(label(1290, r'$1,290.00', currency: 'USD'), r'$1,290.00');
+      expect(label(1290, r'$1,290.00', currency: 'HKD'), r'$1,290.00');
+    });
+
     test('本來就沒有小數、真的有零頭、或跟 price 對不上：照原樣', () {
       expect(label(1290, r'NT$1,290'), r'NT$1,290');
       expect(label(1290.5, r'NT$1,290.50'), r'NT$1,290.50');
@@ -182,7 +195,15 @@ void main() {
         'NT\$100.00¢', // ¢
         '¢100.00',
         r'NT$590.00 / 3 個月',
-        r'$1,290.00',
+        r'$$1,290.00',
+        r'$NT1,290.00',
+        r'$ 1,290.00',
+        r'$-1,290.00',
+        r'$1,290.00$',
+        r'US$1,290.00',
+        r'HK$1,290.00',
+        '\uff041,290.00', // 全形錢字號
+        '\ufe691,290.00', // 小型錢字號
         r'1,290.00',
         r'NT1,290.00',
         r'nt$1,290.00',
@@ -216,6 +237,10 @@ void main() {
         final comma = grouped(amount);
         expect(label(price, 'NT\$$amount.00'), 'NT\$$amount');
         expect(label(price, 'NT\$$comma.00'), 'NT\$$comma');
+        expect(label(price, '\$$amount.00'), '\$$amount');
+        expect(label(price, '\$$comma.00'), '\$$comma');
+        expect(label(price + 1, '\$$comma.00'), '\$$comma.00');
+        expect(label(price, '\$$comma.00', currency: 'USD'), '\$$comma.00');
         // price 對不上（差 1）、不是台幣：原樣。
         expect(label(price + 1, 'NT\$$comma.00'), 'NT\$$comma.00');
         expect(label(price, 'NT\$$comma.00', currency: 'USD'), 'NT\$$comma.00');
@@ -277,6 +302,10 @@ void main() {
       expect(
         quarterlyMonthlyAverageLabel(quarterly(1590, r'NT$1,590.00')),
         r'平均每月 NT$530',
+      );
+      expect(
+        quarterlyMonthlyAverageLabel(quarterly(1290, r'$1,290.00')),
+        r'平均每月 $430',
       );
       // 台幣但除不盡：照原字串算，保留小數（跟 main 相同）。
       expect(

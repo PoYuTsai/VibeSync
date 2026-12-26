@@ -24,9 +24,10 @@ String? quarterlySavingsLabel({
   return '省 $percent%';
 }
 
-/// 付費頁顯示的扣款金額：台灣 App Store 的整數金額不寫「.00」（NT$1,290.00 → NT$1,290）。
+/// 付費頁顯示的扣款金額：台幣的整數金額不寫「.00」（NT$1,290.00 → NT$1,290、
+/// $1,290.00 → $1,290）。
 ///
-/// 只處理這一種寫法：幣別是 TWD、字串剛好是 [_twdWholePricePattern]（「NT$」＋整數＋「.00」，
+/// 只處理這一種寫法：幣別是 TWD、字串剛好是 [_twdWholePricePattern]（「NT$」或「$」＋整數＋「.00」，
 /// 前後不能有別的字）、而且 [StoreProduct.price] 本身是整數並等於字串裡的整數。其他幣別、其他
 /// 寫法一律照 App Store 的原字串顯示，不自己改數字。不做通用的各國金額解析（PR #282 與拆出來
 /// 這張的主審四輪都擋在通用解析的邊界）：寧可多顯示「.00」，也不顯示成另一個金額。
@@ -61,10 +62,12 @@ String? quarterlyMonthlyAverageLabel(StoreProduct? quarterly) {
   return chargeMinor % 3 == 0 ? '平均每月 $average' : '平均每月約 $average';
 }
 
-/// 台灣 App Store 的整數金額：「NT$」緊接 ASCII 數字（不以 0 開頭；不分組，或用逗號每三位
+/// 台幣的整數金額。App Store 依手機的語言地區給兩種寫法：「NT$1,290.00」或只有錢字號的
+/// 「$1,290.00」（Eric 的 iPhone，2026-12-26）。「NT$」或「$」緊接 ASCII 數字（不以 0 開頭；
+/// 不分組，或用逗號每三位
 /// 分一組），再接「.00」。整個字串只能有這些。
 final _twdWholePricePattern = RegExp(
-  r'^NT\$(?<integer>[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)\.00$',
+  r'^(?<symbol>NT\$|\$)(?<integer>[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)\.00$',
 );
 
 /// 整數金額最多幾位數：再長 double 就不保證精確，照原字串顯示。
@@ -80,15 +83,14 @@ const int _wholePriceMaxDigits = 15;
       price != price.truncateToDouble()) {
     return null;
   }
-  final integer = _twdWholePricePattern
-      .firstMatch(product.priceString)
-      ?.namedGroup('integer');
+  final match = _twdWholePricePattern.firstMatch(product.priceString);
+  final integer = match?.namedGroup('integer');
   if (integer == null) return null;
   final digits = integer.replaceAll(',', '');
   if (digits.length > _wholePriceMaxDigits) return null;
   final amount = int.tryParse(digits);
   if (amount == null || amount.toDouble() != price) return null;
-  return (label: 'NT\$$integer', amount: amount);
+  return (label: '${match!.namedGroup('symbol')}$integer', amount: amount);
 }
 
 /// priceString 裡的數字：一個數字開頭、一個數字結尾，中間可夾千分位或小數點
