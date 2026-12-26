@@ -1,6 +1,6 @@
 # 維運每日摘要的鬧鐘兼看門狗。
 #
-# 每天台北 09:00 叫正式環境的 Edge 函式 ops-digest 算出昨天的數字並發到 Discord。
+# 每天台北 08:47（備援 10:17）叫正式環境的 Edge 函式 ops-digest 算出昨天的數字並發到 Discord。
 # 數字都在伺服器端算；這裡只拿到「成功與否、哪一天、哪些區塊未取得」，沒有任何
 # 用戶資料，也不 checkout、不執行 repo 裡的任何程式。
 #
@@ -17,8 +17,12 @@ name: Ops Daily Digest
 
 on:
   schedule:
-    # 01:00 UTC = 09:00 Asia/Taipei
-    - cron: '0 1 * * *'
+    # 00:47 UTC = 08:47 Asia/Taipei。避開整點：GitHub 的排程在整點最塞，
+    # 2026-12-26 第一次排程到 10:10 都沒啟動。
+    - cron: '47 0 * * *'
+    # 02:17 UTC = 10:17 Asia/Taipei 的備援：第一次沒啟動或失敗時補上。
+    # 同一天已經發過的話 Edge 函式什麼都不做，不會重發。
+    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
       day:
