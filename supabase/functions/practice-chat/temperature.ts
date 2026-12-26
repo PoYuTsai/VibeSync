@@ -59,6 +59,12 @@ export type TurnImpact = "minor" | "medium" | "strong";
 export type TestHandling = "none" | "passed" | "failed";
 export type BoundarySignal = "safe" | "pushy" | "overstep";
 export type HintAlignment = "none" | "aligned" | "diverged";
+/**
+ * 整段看一次的溫度（Eric 2026-12-26：「人眼看一整段就會知道大概的溫度」）。逐句加減分再累加
+ * 沒有任何一步看整段；這一欄讓分類器讀完整段後另外回答一次，只當上界用（見
+ * `applyScorePremiseGates`），不直接設定分數。
+ */
+export type OverallWarmth = "cold" | "cool" | "neutral" | "warm" | "hot";
 export type PartnerMood =
   | "neutral"
   | "curious"
@@ -167,6 +173,14 @@ export interface TurnClassification {
    * 只有欄位名，沒有玩家或她的任何原文，telemetry 直接可記。
    */
   repairedFields?: readonly string[];
+  /**
+   * issue #283：**玩家這句之前她的最後一則訊息**是不是在試探他。`testHandling: passed`
+   * 的前提——她沒出題就沒有「通過」。只在 `PRACTICE_SCORE_PREMISE_GATE` 開時出現在
+   * prompt／schema；省略＝欄位不存在、判分逐字照舊。
+   */
+  herTestBeforeUser?: boolean;
+  /** issue #283：整段看一次的溫度；同上，旗標關時欄位不存在。 */
+  overallWarmth?: OverallWarmth;
 }
 
 export interface LearningJudgement extends TemperatureJudgement {
@@ -182,6 +196,8 @@ export interface LearningJudgement extends TemperatureJudgement {
    * （旗標 off、或 connected 不需要 cap）。
    */
   deltaCapApplied?: DeltaCapApplied;
+  /** issue #283：這一輪實際生效的那一道閘；旗標關時欄位不存在。telemetry 用。 */
+  scorePremiseGateApplied?: ScorePremiseGateApplied;
 }
 
 const MIN_TEMPERATURE = 0;
@@ -569,6 +585,95 @@ export function applyChallengeRewardGate(opts: {
     opts.currentHeat,
     opts.currentFamiliarity,
   );
+}
+
+/** issue #283：這一輪實際生效的那一道（telemetry 用；沒內容）。 */
+export type ScorePremiseGateApplied =
+  | "none"
+  | "test_without_premise"
+  | "partner_reaction"
+  | "overall_warmth";
+
+/**
+ * issue #283 第一刀：`passed` 要有「她真的出過題」這個前提。分類器明確回
+ * `herTestBeforeUser: false` 時把 `passed` 當成 `none`；沒回（旗標關、協定壞掉）就照舊。
+ * 只動 `passed`：`failed` 的扣分不放寬（這張只收緊加分，不讓任何一句變得比 main 好過）。
+ */
+export function applyTestPremise(
+  classification: TurnClassification,
+): TurnClassification {
+  if (
+    classification.testHandling !== "passed" ||
+    classification.herTestBeforeUser !== false
+  ) {
+    return classification;
+  }
+  return { ...classification, testHandling: "none" };
+}
+
+/**
+ * 整段溫度對應的分數上界＝那一格溫度帶的上緣再往上一格（`temperatureBandFor`：
+ * ≤20／≤40／≤60／≤80／≤100）。留一格寬度，是因為整段判斷只是「大概」，只擋離譜的累加
+ * （她整段在防備，分數卻一路加到 60 以上），不拿它微調。
+ */
+const OVERALL_WARMTH_CEILING: Record<OverallWarmth, number> = {
+  cold: 40,
+  cool: 60,
+  neutral: 80,
+  warm: 100,
+  hot: 100,
+};
+
+/**
+ * issue #283 第二、三刀，都只夾正分、不加分也不多扣：
+ * - 她回覆後的心情是 guarded／annoyed（過 `MOOD_STICKINESS_CONFIDENCE`）＝這一輪不給正分；
+ * - 整段看起來的溫度有上界：分數已在上界以上就不再加，會越過上界就只加到上界。
+ * 熟悉度只跟第一條走（整段溫度講的是熱度）。
+ */
+export function applyScorePremiseGates(opts: {
+  readonly judgement: LearningJudgement;
+  readonly currentHeat: number;
+  readonly currentFamiliarity: number;
+  readonly classification: TurnClassification;
+}): { judgement: LearningJudgement; applied: ScorePremiseGateApplied } {
+  const { judgement, classification } = opts;
+  const currentHeat = clampTemperature(opts.currentHeat);
+  const reactionBlocks = (classification.partnerMood === "guarded" ||
+    classification.partnerMood === "annoyed") &&
+    classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE;
+  if (reactionBlocks) {
+    const capped = withNonPositiveLearningDeltas(
+      judgement,
+      opts.currentHeat,
+      opts.currentFamiliarity,
+    );
+    if (capped === judgement) return { judgement, applied: "none" };
+    // 主審第 1 輪 P3：分數被夾成 0 時，理由不能還寫「互動自然升溫」。
+    return {
+      judgement: { ...capped, reason: "她這句回得有點防備，這一輪先不加溫。" },
+      applied: "partner_reaction",
+    };
+  }
+  const warmth = classification.overallWarmth;
+  if (warmth === undefined || judgement.delta <= 0) {
+    return { judgement, applied: "none" };
+  }
+  const room = Math.max(0, OVERALL_WARMTH_CEILING[warmth] - currentHeat);
+  if (judgement.delta <= room) return { judgement, applied: "none" };
+  const score = clampTemperature(currentHeat + room);
+  const stage = relationshipStageFor(judgement.familiarityScore, score);
+  return {
+    judgement: {
+      ...judgement,
+      score,
+      delta: room,
+      reason: "整段聊下來她還沒那麼投入，溫度先停在這裡。",
+      band: temperatureBandFor(score),
+      stage: stage.stage,
+      stageLabel: stage.label,
+    },
+    applied: "overall_warmth",
+  };
 }
 
 /**
@@ -1016,6 +1121,8 @@ export function parseTurnClassification(
     requireHintAlignment?: boolean;
     /** conversation-agency-v1 Phase 2：只在 agency 旗標 `on` 時傳 true（shadow 與 off 同）。 */
     requireCoherence?: boolean;
+    /** issue #283：只在 `PRACTICE_SCORE_PREMISE_GATE` 開時傳 true；省略＝schema 逐字照舊。 */
+    requirePremise?: boolean;
   } = {},
 ): TurnClassification {
   const parsed = JSON.parse(extractJsonObject(raw));
@@ -1042,6 +1149,7 @@ export function parseTurnClassification(
         "accommodatingSelfFact",
       ]
       : []),
+    ...(opts.requirePremise ? ["herTestBeforeUser", "overallWarmth"] : []),
   ]);
   for (const key of Object.keys(parsed)) {
     if (!allowedKeys.has(key)) {
@@ -1094,10 +1202,60 @@ export function parseTurnClassification(
         ),
       }
       : {}),
+    // issue #283：跟 agency 欄位同一套 repair-first 契約。壞值退到「不動分數」那一格：
+    // herTestBeforeUser 缺值＝undefined（前提不明，passed 照舊算），不是 false——協定壞掉時
+    // 不替玩家多扣一筆；overallWarmth 缺值＝undefined（不套上界）。
+    ...(opts.requirePremise
+      ? {
+        ...premiseFields(parsed, repairedFields),
+      }
+      : {}),
     // 只在真的修過時才出現：合法輸出的 classification 形狀跟 main 逐字相同。
     ...(repairedFields.length ? { repairedFields } : {}),
   };
 }
+
+const OVERALL_WARMTH_VALUES: readonly OverallWarmth[] = [
+  "cold",
+  "cool",
+  "neutral",
+  "warm",
+  "hot",
+];
+
+function premiseFields(
+  parsed: Record<string, unknown>,
+  repaired: string[],
+): Pick<TurnClassification, "herTestBeforeUser" | "overallWarmth"> {
+  const out: {
+    herTestBeforeUser?: boolean;
+    overallWarmth?: OverallWarmth;
+  } = {};
+  if (typeof parsed.herTestBeforeUser === "boolean") {
+    out.herTestBeforeUser = parsed.herTestBeforeUser;
+  } else {
+    repaired.push("herTestBeforeUser");
+  }
+  const warmth = parsed.overallWarmth;
+  if (
+    typeof warmth === "string" &&
+    (OVERALL_WARMTH_VALUES as readonly string[]).includes(warmth)
+  ) {
+    out.overallWarmth = warmth as OverallWarmth;
+  } else {
+    repaired.push("overallWarmth");
+  }
+  return out;
+}
+
+/**
+ * issue #283 的兩條判準。寫成可逐項核對的結構條件＋一句正例與最易混淆的反例（坑：判準用
+ * 「明顯 X」讓模型自己下定義會全判 false）。兩條引用的來源 recentContext／latestUserText／
+ * assistantReplyAfterUser 都在 `buildTurnClassifierMessages` 的 user 訊息裡。
+ */
+export const SCORE_PREMISE_CLASSIFIER_RULES =
+  "herTestBeforeUser：只看 recentContext 裡她（assistant）在 latestUserText 之前的最後一則訊息。同時符合兩點＝true：(a) 那一則是她衝著他來的試探——質疑他的動機或誠意、嘴他、挑戰他、拿他跟別人比、反問核對他剛說的話，或故意丟一個難接的球看他反應（語氣可以很客氣）；(b) latestUserText 是在回那一則。true 的例子：她說「你是不是對每個女生都這樣講」。false：她只是分享、問一般內容問題（「你週末都做什麼」）、普通回話；recentContext 是 (none)；或這一回合是 user 在質疑、盤問、要她證明（例：user 說「你是 AI 吧」「怎麼證明」）——那是他在測她，不是她在測他。false 時 testHandling 不得判 passed；failed 照上面的定義判，不受這一欄影響。\n" +
+  "overallWarmth（唯一看整段的欄位；其他欄位照舊只分類 latestUserText）：把 recentContext、latestUserText、assistantReplyAfterUser 當成一整段聊天從頭看到尾，只回答「聊到這裡，她對他有多投入」，不看分數、不看最後一句寫得好不好：cold=她在防備、想結束、敷衍或被冒犯；cool=她有回但沒投入（短、不延伸、不問他）；neutral=正常來回，看不出特別有興趣或沒興趣；warm=她主動延伸、問他、開玩笑、願意講自己；hot=她明顯在調情、主動約或明講想見面。對話才剛開始、證據不夠＝neutral。\n";
 
 /**
  * 生活圈 PR-10（修訂四十三）：her_self_sources 裡足跡那段的標題。只有描述、沒有判法：判準寫明
@@ -1222,6 +1380,11 @@ export function buildTurnClassifierMessages(opts: {
    * 只在 agencyEnabled 時進 prompt。省略或空陣列＝prompt 逐字不變。
    */
   herCircleFootprintLines?: readonly string[];
+  /**
+   * issue #283：只在 `PRACTICE_SCORE_PREMISE_GATE` 開時傳 true。省略／false＝prompt 與
+   * JSON 範例逐位元組照舊。
+   */
+  premiseEnabled?: boolean;
 }): ChatMessage[] {
   const latest = scrubRawImageFilenames(lastUserTurn(opts.turns)?.text ?? "");
   const baselineContext = opts.replyStyle
@@ -1251,9 +1414,16 @@ export function buildTurnClassifierMessages(opts: {
   const footprintRule = opts.agencyEnabled
     ? circleFootprintClassifierRule(opts.herCircleFootprintLines)
     : "";
-  const jsonStub = opts.agencyEnabled
+  const premiseRule = opts.premiseEnabled ? SCORE_PREMISE_CLASSIFIER_RULES : "";
+  const baseJsonStub = opts.agencyEnabled
     ? '只輸出 JSON：{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","partnerMood":"neutral","moodConfidence":0.7,"innerThought":"他還沒接到我的重點，我先觀察。","coherence":"connected","aiChallengedThisTurn":false,"sharedPastClaim":false,"accommodatingSelfFact":false}'
     : '只輸出 JSON：{"connection":"neutral","impact":"minor","testHandling":"none","boundary":"safe","hintAlignment":"none","partnerMood":"neutral","moodConfidence":0.7,"innerThought":"他還沒接到我的重點，我先觀察。"}';
+  // 新欄位接在 JSON 範例尾端（前面的判準與範例逐字不變，快取吃得到前綴）。
+  const jsonStub = opts.premiseEnabled
+    ? `${
+      baseJsonStub.slice(0, -1)
+    },"herTestBeforeUser":false,"overallWarmth":"neutral"}`
+    : baseJsonStub;
   return [
     {
       role: "system",
@@ -1275,6 +1445,7 @@ export function buildTurnClassifierMessages(opts: {
         // 3/3 判 connected。判準正確性優先於 0.2 個百分點的解析率。
         coherenceRule +
         footprintRule +
+        premiseRule +
         jsonStub,
     },
     {

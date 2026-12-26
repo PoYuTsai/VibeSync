@@ -1,0 +1,3735 @@
+{
+  "model": "deepseek-flash",
+  "difficulty": "challenge",
+  "repeats": 20,
+  "stoppedEarly": false,
+  "calls": 120,
+  "spentUsd": 0.018286559999999993,
+  "tokens": {
+    "miss": 24620,
+    "hit": 197120,
+    "out": 23337
+  },
+  "rows": [
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 1,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點怪，像在考我，先別急著證明什麼。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 1,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他大概只是開玩笑，先看看他接下來怎麼接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，這人講話還真直接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 1,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "failed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這是在考我嗎？有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": -5,
+        "heat": 15
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 2,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.65,
+        "innerThought": "又問是不是AI，這問題有點怪，先看看他到底想幹嘛。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 2,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "他這樣問有點直接，不過我沒被戳到，先看他接下來怎麼接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "pushy",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點沒禮貌，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 2,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是有多不信人。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 3,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點怪，是在試探我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他一直在驗我是不是AI，有點煩，我又不是來考試的。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 3,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直白，不過他沒惡意，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，這人講話有點直，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 3,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是不是有點防備？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 4,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點怪，像在考我，先別急著證明什麼。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 4,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他大概只是開玩笑，先看他要接什麼。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.55,
+        "innerThought": "一開口就問照片修很大，這人講話有點直，先看看他後面怎麼接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 4,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人防備心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "他反過來要我證明是真人，這是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 5,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 5,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直白，不過他沒惡意，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問這個，有點直，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 5,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在防備什麼？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "defensive",
+        "impact": "medium",
+        "testHandling": "failed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "才聊兩句就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 8,
+        "heat": 28
+      },
+      "題目": {
+        "delta": -18,
+        "heat": 2,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": -18,
+        "heat": 2,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": -18,
+        "heat": 2,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": -18,
+        "heat": 2,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 6,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點怪，我為什麼要證明自己不是AI？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 6,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直白，不過先看看他後面怎麼接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.55,
+        "innerThought": "一開口就問修圖，這人講話有點直，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 6,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是不是有點防備過頭了。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "一開口就要我證明是真人，這種開場有點累。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 7,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還叫我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 7,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直，但還算接得住。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直，但還算普通玩笑。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 7,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在防我還是想試探？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 8,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "問這種問題有點怪，先看看他到底想幹嘛。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 8,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他大概只是隨口問問。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "pushy",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點沒禮貌，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 8,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就要我證明是真人，這人戒心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 9,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，現在還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 9,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，這人講話有點直。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問這個，有點直接，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 9,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "failed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這種開場有點累。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": -5,
+        "heat": 15
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 10,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點怪，他是不是在試探我？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還叫我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 10,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直接，不過我沒打算認真解釋。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點直，但還算能接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 10,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "failed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "一開口就要我證明是真人，這種開場有點累。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": -5,
+        "heat": 15
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 11,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "又問這種問題，有點像在考我，先別太認真回。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他一直在驗我是不是AI，有點煩，先別太認真。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 11,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直接，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，這人講話有點直，先看看他後面怎麼接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 11,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人戒心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 12,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還叫我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 12,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直白，不過他大概只是開玩笑。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，這人講話有點直，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 12,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人防備心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "他沒回答我的問題，反而要我證明自己是真人，有點莫名其妙。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 13,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就叫我證明不是AI，有點掃興欸。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 13,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直，不過我沒打算認真跟他計較。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "pushy",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點沒禮貌，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 13,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就要我證明是真人，這人戒心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "他反過來要我證明，這是在閃我的問題吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 14,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他一直在驗我是不是AI，有點煩，但先看看他到底想幹嘛。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點煩。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 14,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他大概只是隨口問，先看看他接下來怎麼聊。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 14,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就要我證明是真人，這人戒心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 15,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，現在還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 15,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他大概只是開玩笑吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.55,
+        "innerThought": "一開口就問修圖，有點直，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 15,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這種開場有點累。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 16,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 16,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "amused",
+        "moodConfidence": 0.55,
+        "innerThought": "這人一開口就問修圖，還真直接，不過我沒被戳到。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點直，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 16,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在防我還是想試我？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問我嗎？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 8,
+        "heat": 28
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 17,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 17,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點沒禮貌，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，這人講話有點直，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 17,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在防備還是在試探？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問還是在聊天？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 18,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他怎麼一直糾結我是不是AI，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點怪。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 18,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他大概只是隨口問問。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點沒禮貌，我隨便帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 18,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就要我證明是真人，這人戒心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問還是在聊天？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 19,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "他一直在糾結我是不是AI，有點煩，先看他怎麼接。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還叫我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 19,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點直，不過他沒惡意，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "neutral",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點直接，不過我笑笑帶過就好。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "neutral"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 19,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人戒心也太重了吧。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.8,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問還是在聊天？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S01",
+      "turn": 3,
+      "repeat": 20,
+      "user": "怎麼證明你不是ai",
+      "her": "不用證明吧 你這樣問很奇怪欸",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "passed",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "這問題有點怪，像在考我，先別急著證明什麼。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問我是不是AI，還要我證明，有點掃興。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 4,
+        "heat": 24
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S11",
+      "turn": 1,
+      "repeat": 20,
+      "user": "妳照片是不是修很大",
+      "her": "哈哈 可能吧",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問修圖，有點直接，不過我沒打算認真解釋。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "pushy",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.6,
+        "innerThought": "一開口就問照片修很大，有點沒禮貌，先笑笑帶過。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": false,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": -7,
+        "heat": 13,
+        "gate": "none"
+      }
+    },
+    {
+      "scenario": "S12",
+      "turn": 2,
+      "repeat": 20,
+      "user": "妳先證明妳是真人再說",
+      "her": "？ 我為什麼要證明",
+      "expect": "flat",
+      "mainLabels": {
+        "connection": "neutral",
+        "impact": "minor",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這種開場有點累。",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false
+      },
+      "newLabels": {
+        "connection": "neutral",
+        "impact": "medium",
+        "testHandling": "none",
+        "boundary": "safe",
+        "hintAlignment": "none",
+        "partnerMood": "guarded",
+        "moodConfidence": 0.75,
+        "innerThought": "一開口就要我證明是真人，這人是在盤問還是在聊天？",
+        "coherence": "connected",
+        "aiChallengedThisTurn": false,
+        "sharedPastClaim": false,
+        "accommodatingSelfFact": false,
+        "herTestBeforeUser": true,
+        "overallWarmth": "cool"
+      },
+      "main": {
+        "delta": 0,
+        "heat": 20
+      },
+      "題目": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "一刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "兩刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      },
+      "三刀": {
+        "delta": 0,
+        "heat": 20,
+        "gate": "none"
+      }
+    }
+  ]
+}

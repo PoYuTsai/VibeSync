@@ -238,6 +238,8 @@ import {
   applyCoherenceDeltaCap,
   applyLearningClassification,
   applyPartnerStateUpdate,
+  applyScorePremiseGates,
+  applyTestPremise,
   beginnerRewardGateActive,
   buildStandardAgencyClassifierMessages,
   buildTurnClassifierMessages,
@@ -1726,6 +1728,11 @@ async function judgeLearningState(opts: {
    * 這時只記錯誤類別（#175 主審第 1 輪 P1）；沒注入時照舊記全文，旗標關著一字不變。
    */
   circleFootprintInjected?: boolean;
+  /**
+   * issue #283（`PRACTICE_SCORE_PREMISE_GATE`）：分類器多回答「她有沒有出題」「整段大概幾度」，
+   * 並套三道只夾正分的閘。省略／false＝prompt、schema、分數逐位元組照舊。
+   */
+  scorePremiseGate?: boolean;
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -1888,8 +1895,12 @@ async function judgeLearningState(opts: {
     currentPartnerState: PartnerState | null | undefined,
     parsedClassification: TurnClassification,
   ): LearningJudgement => {
+    // issue #283 第一刀：她沒出題就沒有「通過測試」，在查表之前把 passed 當成 none。
+    const premised = opts.scorePremiseGate
+      ? applyTestPremise(parsedClassification)
+      : parsedClassification;
     const overridden = withDeterministicSafetyOverride({
-      classification: parsedClassification,
+      classification: premised,
       request: opts.request,
       currentTemperature,
       currentFamiliarity,
@@ -1979,13 +1990,30 @@ async function judgeLearningState(opts: {
       ),
       deltaCapApplied: capApplied,
     };
-    return applyGameLearningIfNeeded(
+    const scored = applyGameLearningIfNeeded(
       withPartnerState,
       currentTemperature,
       currentFamiliarity,
       currentPartnerState,
       protectedHint,
     );
+    if (!opts.scorePremiseGate) return scored;
+    // issue #283 第二、三刀放在最後（Game 放大之後）：兩道都只夾正分，前面的扣滿／冷卻／
+    // 提示保護算出的 0 或負分原樣通過。
+    const gated = applyScorePremiseGates({
+      judgement: scored,
+      currentHeat: currentTemperature,
+      currentFamiliarity: currentFamiliarity,
+      classification,
+    });
+    return {
+      ...gated.judgement,
+      // 主審第 1 輪 P2：安全覆寫把整份分類換掉時，分數不是第一刀造成的，不記在它頭上。
+      scorePremiseGateApplied: premised !== parsedClassification &&
+          overridden === premised && gated.applied === "none"
+        ? "test_without_premise"
+        : gated.applied,
+    };
   };
   const fallback = fallbackForSnapshot(
     opts.currentTemperature,
@@ -2022,6 +2050,7 @@ async function judgeLearningState(opts: {
         memorySummary: opts.memorySummary,
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
+        ...(opts.scorePremiseGate ? { premiseEnabled: true } : {}),
       }),
       maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
       temperature: TEMPERATURE_JUDGE_TEMPERATURE,
@@ -2034,6 +2063,7 @@ async function judgeLearningState(opts: {
         requireImpact: opts.request.appliedHintText !== undefined,
         requireHintAlignment: opts.request.appliedHintText !== undefined,
         requireCoherence: agencyDeltaCapActive,
+        ...(opts.scorePremiseGate ? { requirePremise: true } : {}),
       },
     );
     // Phase 2.6：repair-first 用掉的欄位進 telemetry（只有欄位名，沒有內容）。
@@ -2998,6 +3028,12 @@ export function createPracticeChatHandler(
       deps.getEnv("PRACTICE_CONVERSATIONAL_AGENCY_ENABLED"),
       accountIsTest,
     );
+    // PRACTICE_SCORE_PREMISE_GATE（issue #283，Eric 2026-12-25 真機：玩家盤問她是不是 AI、
+    // 她明顯不舒服，溫度卻 +4）：server-only 旗標。"true"＝全部；"test"＝只有 TEST_EMAILS；
+    // 其他＝關，評分器 prompt 與分數逐位元組照舊。
+    const scorePremiseFlag = deps.getEnv("PRACTICE_SCORE_PREMISE_GATE");
+    const scorePremiseGate = scorePremiseFlag === "true" ||
+      (scorePremiseFlag === "test" && accountIsTest);
     // PRACTICE_PHOTO_MEMORY_FIX（2026-10-21 Tina 真機：把自己的大頭照講成他拍的、
     // 拿認識當天細節考他）：server-only 旗標。"true"＝全部；"test"＝只有
     // TEST_EMAILS；其他＝關。改的全是 agency `on` 分支的 prompt，所以 agency
@@ -6113,6 +6149,7 @@ export function createPracticeChatHandler(
           request,
           reply,
           replyStyle: replyStyleProfile,
+          ...(scorePremiseGate ? { scorePremiseGate: true } : {}),
           // conversation-agency-v1 Phase 2：coherence／delta cap 只在旗標
           // ≠ off 時生效；unresolvedCount 用這一輪已經算好的 agency 證據
           // （不重算，避免跟 prompt 用的證據分岔）。
@@ -6427,6 +6464,16 @@ export function createPracticeChatHandler(
       // ——`main` 的 telemetry 沒有它，填預設值等於旗標關著的 log 也多一個欄位。
       ...(agencyMode !== "off"
         ? { deltaCapApplied: temperature?.deltaCapApplied ?? "none" }
+        : {}),
+      // issue #283：旗標開時才有這三個 key（只有標籤，沒有內容）。
+      ...(scorePremiseGate
+        ? {
+          scorePremiseGateApplied: temperature?.scorePremiseGateApplied ??
+            "none",
+          herTestBeforeUser: temperature?.classification.herTestBeforeUser ??
+            null,
+          overallWarmth: temperature?.classification.overallWarmth ?? null,
+        }
         : {}),
       // 刻意維持「新手×挑戰」的原定義（golden 逐位元組比對）。計分管線的獎勵
       // 閘門現在蓋新手三種難度（beginnerRewardGateActive；PR #88、ADR #59），
