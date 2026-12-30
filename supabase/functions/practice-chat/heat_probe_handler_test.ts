@@ -1468,7 +1468,7 @@ Deno.test("主審第 1 輪的形狀（她連續 1／40／120 則，每則 499 �
   console.log(`扣點之後到回傳：${report.join("；")}`);
 });
 
-// ── 主審第 1 輪：提示與拆解卡也要擋新的標題與標籤 ──
+// ── 主審第 1、2 輪：提示要擋新的標題與標籤；拆解卡不接（退回基準，留給 PR 8） ──
 /** Game 的提示與拆解卡各有自己的必填內容；用各自過得了的那一份當底。 */
 const hintJson = (mode: Mode, o: Record<string, string> = {}) =>
   validHintJson({
@@ -1508,12 +1508,13 @@ async function side(
   env: Record<string, string>,
   replies: string[],
   turns?: PracticeTurn[],
+  ledgerMode: Mode | "standard" = mode,
 ) {
   const [{ state, response, json }, lines] = await quiet(() =>
     run(
       {
         ledger: ledger({
-          practice_mode: mode,
+          practice_mode: ledgerMode,
           ai_count: 1,
           charged: true,
           temperature_score: 30,
@@ -1624,63 +1625,51 @@ Deno.test("提示：模型把新的標題或 careStyle／subtextContract 寫進�
   assertEquals(quoted.calls, 1);
 });
 
-Deno.test("拆解卡：模型把新的標題或 careStyle／subtextContract 寫進總結或建議句——開著不會送出去（走拆解卡原本的重寫與保底卡，不多一種模型呼叫）；關著照舊；一般模式開著也照舊", async () => {
-  for (const mode of MODES) {
-    const clean = await side("debrief", mode, RESPONSE, [debriefJson(mode)]);
-    assertEquals(clean.status, 200, clean.body);
+Deno.test("拆解卡不接這一組新標籤的守門（留給 PR 8）：帳本是一般模式、請求卻填新手或 Game，三支開關全開，總結裡有「你對他好奇的時候」——跟基準一樣一發、200、照送", async () => {
+  // 主審第 2 輪：拆解卡實際用的模式看帳本，開關那一格看的是請求填的模式；兩邊不一致時，
+  // 接了守門的版本會把一般模式的拆解卡從一發 200 變成兩發 503。所以拆解卡整段退回基準。
+  for (const requested of MODES) {
     for (const leak of LEAKS) {
-      for (
-        const field of [
-          { summary: `你說今天忙到剛下班，她在${leak}接著分享只想散步放空。` },
-          { suggestedLine: `${leak} 下班後散步很療癒，妳最常走哪一段？` },
-        ]
-      ) {
-        const where = `${mode} ${leak} ${Object.keys(field)[0]}`;
-        const bad = debriefJson(mode, field);
-        const fixed = await side("debrief", mode, RESPONSE, [
-          bad,
-          debriefJson(mode),
-        ]);
-        assert(!fixed.body.includes(leak), `${where} ${fixed.body}`);
-        const always = await side(
-          "debrief",
-          mode,
-          RESPONSE,
-          Array.from({ length: 8 }, () => bad),
-        );
-        assert(!always.body.includes(leak), `${where} ${always.body}`);
-        const known = await side(
-          "debrief",
-          mode,
-          RESPONSE,
-          Array.from(
-            { length: 8 },
-            () =>
-              debriefJson(
-                mode,
-                Object.fromEntries(
-                  Object.entries(field).map(([k, v]) => [
-                    k,
-                    v.replace(leak, "testStyle"),
-                  ]),
-                ),
-              ),
-          ),
-        );
-        assertEquals(always.calls, known.calls, where);
-        assertEquals(always.status, known.status, where);
-        if (leak !== "你对他好奇的时候") {
-          const off = await side("debrief", mode, {}, [bad]);
-          assertEquals(off.status, 200, where);
-          assert(off.body.includes(leak), `${where} ${off.body}`);
-          assertEquals(off.calls, 1, where);
-          // 一般模式：開著也不帶這一組（這個功能不給一般模式），跟關著一樣。
-          const standardOn = await side("debrief", "standard", RESPONSE, [bad]);
-          const standardOff = await side("debrief", "standard", {}, [bad]);
-          assertEquals(standardOn.body, standardOff.body, where);
-          assertEquals(standardOn.calls, standardOff.calls, where);
-        }
-      }
+      const bad = validDebriefJson({
+        summary: `你說今天忙到剛下班，她在${leak}接著分享只想散步放空。`,
+      });
+      const where = `${requested} ${leak}`;
+      const on = await side(
+        "debrief",
+        requested,
+        { ...RESPONSE, ...SCORING, ...REMINDER },
+        [bad],
+        undefined,
+        "standard",
+      );
+      const off = await side(
+        "debrief",
+        requested,
+        {},
+        [bad],
+        undefined,
+        "standard",
+      );
+      assertEquals(on.status, 200, `${where} ${on.body}`);
+      assertEquals(on.calls, 1, where);
+      // 簡體那一句送出前本來就會被轉成繁體（開與關都一樣），所以拿繁體的字去找。
+      const shown = leak === "你对他好奇的时候" ? "你對他好奇的時候" : leak;
+      assert(on.body.includes(shown), `${where} ${on.body}`);
+      assertEquals(on.body, off.body, where);
+      assertEquals(on.calls, off.calls, where);
     }
+    // 模式一致（帳本也是新手／Game）時也一樣不擋：拆解卡這一段跟基準相同。
+    const same = await side(
+      "debrief",
+      requested,
+      { ...RESPONSE, ...SCORING, ...REMINDER },
+      [debriefJson(requested, {
+        summary:
+          "你說今天忙到剛下班，她在你對他好奇的時候接著分享只想散步放空。",
+      })],
+    );
+    assertEquals(same.status, 200, same.body);
+    assertEquals(same.calls, 1);
+    assert(same.body.includes("你對他好奇的時候"), same.body);
   }
 });

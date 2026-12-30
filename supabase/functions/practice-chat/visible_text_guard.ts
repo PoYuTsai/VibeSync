@@ -480,8 +480,8 @@ export const HEAT_RESPONSE_HIDDEN_HEADINGS: readonly string[] = [
 ];
 
 /**
- * PR 7 新增的那兩個標題（繁簡）。提示與拆解卡只帶這兩個：那兩處的指令裡沒有「好感」那一行，
- * 教練講「你對他的好感」是正常的話，不能跟著擋。
+ * PR 7 新增的那兩個標題（繁簡）。提示只帶這兩個：提示的指令裡沒有「好感」那一行，教練講
+ * 「你對他的好感」是正常的話，不能跟著擋。拆解卡不接這一組（主審第 2 輪退回基準，留給 PR 8）。
  */
 export const PROBE_GUIDE_HIDDEN_HEADINGS: readonly string[] =
   HEAT_RESPONSE_HIDDEN_HEADINGS.slice(2);

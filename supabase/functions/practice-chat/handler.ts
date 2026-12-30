@@ -5438,20 +5438,8 @@ export function createPracticeChatHandler(
           enforceGeneratedQuality: true,
           spicyAllowed: debriefSpicyAllowed,
           // PR-9b：提示真的放了貼文那段時，那段的兩個標籤才交給守門（同 #166 主審 P2）。
-          // PR 7：回應開著（新手與 Game）時，換進來的兩個英文標籤與「你對他好奇的時候」
-          // 那個標題也交給拆解卡的守門；關著時跟基準一樣。
-          ...(debriefQuotedMoment !== null || heatFeelingOn
-            ? {
-              extraVisibleLabels: [
-                ...(debriefQuotedMoment !== null
-                  ? CIRCLE_DM_QUOTE_VISIBLE_LABELS
-                  : []),
-                ...(heatFeelingOn ? HEAT_RESPONSE_VISIBLE_LABELS : []),
-              ],
-            }
-            : {}),
-          ...(heatFeelingOn
-            ? { extraChineseLabels: PROBE_GUIDE_HIDDEN_HEADINGS }
+          ...(debriefQuotedMoment !== null
+            ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
             : {}),
         } as const;
         debriefParseOptionsForSalvage = generatedDebriefParseOptions;
