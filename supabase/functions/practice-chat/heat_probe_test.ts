@@ -15,7 +15,11 @@ import {
   PROBE_GUIDE_TITLE,
 } from "./consistency_prompt.ts";
 import { buildAcquaintanceOrigin } from "./acquaintance_origin.ts";
-import { detectAgencyEvidence } from "./conversation_agency.ts";
+import {
+  detectAgencyEvidence,
+  isQuestionTextTolerant,
+  stripTailDecoration,
+} from "./conversation_agency.ts";
 import {
   applyGameLearningDelta,
   compactGameStrategyPrompt,
@@ -1776,4 +1780,104 @@ Deno.test("Game 的提示與拆解卡：開著時「我只是」不再讓教練�
       build.name,
     );
   }
+});
+
+// ── 主審第 1 輪：剝句尾裝飾改成從尾端剝 ──
+/** 改之前的寫法（`conversation_agency.ts` 的 `TAIL_DECORATION_RE`），只留在這裡當對照。 */
+const OLD_TAIL_DECORATION_RE =
+  /[\s~～!！,，.。、…\u200d\ufe0e\ufe0f\u20e3\p{Emoji_Presentation}\p{Extended_Pictographic}]+$/u;
+
+Deno.test("剝句尾裝飾：從尾端一個字一個字剝，剝出來的跟原本那支正規式一模一樣（所有兩個、三個零件的組合，加上固定種子的隨機長句）", () => {
+  // 零件：普通字、每一種裝飾、會拆成兩個 code unit 的 emoji、組合 emoji、落單的半個字。
+  const atoms = [
+    "你",
+    "嗎",
+    "？",
+    "甲",
+    "a",
+    "1",
+    "#",
+    "*",
+    " ",
+    "\n",
+    "\t",
+    "\r",
+    "　",
+    "\u00a0",
+    "\ufeff",
+    "\u2028",
+    "~",
+    "～",
+    "!",
+    "！",
+    ",",
+    "，",
+    ".",
+    "。",
+    "、",
+    "…",
+    "\u200d",
+    "\ufe0e",
+    "\ufe0f",
+    "\u20e3",
+    "☀",
+    "😂",
+    "👨‍👩‍👧",
+    "1️⃣",
+    "©",
+    "™",
+    "🇹🇼",
+    "👍🏽",
+    "\ud83d",
+    "\ude02",
+    "\udc00",
+    "\ud800",
+    "：",
+    "」",
+    "）",
+    "-",
+  ];
+  const corpus = new Set<string>([""]);
+  for (const a of atoms) {
+    corpus.add(a);
+    for (const b of atoms) {
+      corpus.add(a + b);
+      for (const c of atoms) corpus.add(a + b + c);
+    }
+  }
+  let seed = 20261230;
+  const next = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed >>> 8) % n;
+  };
+  for (let round = 0; round < 200_000; round++) {
+    let text = "";
+    for (let i = next(10); i > 0; i--) {
+      text += atoms[next(atoms.length)].repeat(1 + next(3));
+    }
+    corpus.add(text);
+  }
+  let checked = 0;
+  for (const text of corpus) {
+    const expected = text.replace(OLD_TAIL_DECORATION_RE, "");
+    if (stripTailDecoration(text) !== expected) {
+      throw new Error(`剝出來的不一樣：${JSON.stringify(text)}`);
+    }
+    checked++;
+  }
+  // 兩個、三個零件的組合就有九萬多句；隨機長句扣掉重複的還有十幾萬句。
+  assert(checked >= 200_000, String(checked));
+  console.log(`剝句尾裝飾對拍 ${checked} 句`);
+});
+
+Deno.test("剝句尾裝飾：一長串裝飾後面接一個普通字（主審的形狀）不再是平方級", () => {
+  // 改之前：每一則 499 個「☀」＋「甲」，認「是不是問句」一則約 0.7 ms，120 則約 80 ms；
+  // 這裡把長度放大到 20 萬字，舊寫法要好幾分鐘，新寫法是幾毫秒。
+  const text = `${"☀".repeat(200_000)}甲`;
+  const started = performance.now();
+  assertEquals(stripTailDecoration(text), text);
+  assertEquals(stripTailDecoration(`甲${"☀！ ".repeat(60_000)}`), "甲");
+  assertEquals(isQuestionTextTolerant(`${"☀".repeat(499)}甲`), false);
+  const spent = performance.now() - started;
+  assert(spent < 500, `${spent} ms`);
 });

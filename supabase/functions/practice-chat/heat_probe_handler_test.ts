@@ -10,7 +10,17 @@ import {
   assertNotEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { INITIAL_CONVERSATION_AGENCY_STATE } from "./conversation_agency.ts";
-import { chatBody, ledger, run } from "./handler_test_fake.ts";
+import {
+  chatBody,
+  debriefBody,
+  hintBody,
+  ledger,
+  makeFake,
+  makeRequest,
+  run,
+  validDebriefJson,
+  validHintJson,
+} from "./handler_test_fake.ts";
 import { PROBE_GUIDE_TITLE } from "./consistency_prompt.ts";
 import {
   heatSessionKey,
@@ -1357,6 +1367,320 @@ Deno.test("log：只多三格（window／answer／null、布林、布林），�
       ]
     ) {
       assert(!text.includes(hidden), `${mode} log 裡有「${hidden}」`);
+    }
+  }
+});
+
+// ── 主審第 1 輪：扣點之後的時間 ──
+/**
+ * 從扣點那一筆 RPC 送出，到 handler 回傳，花了幾毫秒（暖機後取中位數）。新手、agency 開、
+ * 計分關；連續 `count` 則她的訊息，每則 499 個「☀」＋「甲」，最後他說 `him`。
+ */
+async function afterCommitMs(
+  count: number,
+  him: string,
+  env: Record<string, string>,
+): Promise<number> {
+  const turns: PracticeTurn[] = [
+    OPENING[0],
+    ...Array.from({ length: count }, (): PracticeTurn => ({
+      role: "ai",
+      text: `${"☀".repeat(499)}甲`,
+    })),
+    { role: "user", text: him },
+  ];
+  const once = async () => {
+    const fake = makeFake(
+      {
+        ledger: ledger({
+          ai_count: 1,
+          charged: true,
+          practice_mode: "beginner",
+          temperature_score: 50,
+          familiarity_score: 30,
+        }),
+        thread: {
+          profile_id: GIRL.beginner,
+          practice_mode: "beginner",
+          temperature_score: 50,
+          familiarity_score: 30,
+          recent_facts: defaultFacts(),
+        },
+        env: {
+          PRACTICE_REPLY_STYLE_ENABLED: "true",
+          PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+          ...env,
+        },
+        deepSeekReplies: ["那也太慘", JUDGE({ connection: "missed" })],
+      } as Json,
+    );
+    let committed = 0;
+    const calls = fake.state.rpcCalls;
+    const push = calls.push.bind(calls);
+    calls.push = (...items) => {
+      if (items.some((c) => c.fn === "commit_practice_chat_turn")) {
+        committed = performance.now();
+      }
+      return push(...items);
+    };
+    const [response] = await quiet(() =>
+      fake.handler(makeRequest(chatBody({
+        practiceMode: "beginner",
+        turns,
+        profileId: GIRL.beginner,
+        visiblePracticeThreadId: "thread-visible-1",
+        temperatureScore: 50,
+        familiarityScore: 30,
+      })))
+    );
+    const done = performance.now();
+    await response.text();
+    assertEquals(response.status, 200);
+    assert(committed > 0, "沒有走到扣點");
+    return done - committed;
+  };
+  for (let i = 0; i < 2; i++) await once();
+  const samples: number[] = [];
+  for (let i = 0; i < 5; i++) samples.push(await once());
+  return samples.sort((x, y) => x - y)[2];
+}
+
+Deno.test("主審第 1 輪的形狀（她連續 1／40／120 則，每則 499 個「☀」＋「甲」）：只開回應時，扣點之後不會比關著慢一截；他真的在拒答的那一句也很快", async () => {
+  // 主審量到的（暖機後七次中位數）：120 則時基準 19 ms、改之前的 PR 7 100 ms（40 則是
+  // 7 ms 對 35 ms）。慢在兩處：不管他說什麼，都先把她前面每一則拿去認「是不是在問他」；而
+  // 認的那一支剝句尾裝飾的寫法是平方級。現在先看他這一句，不是拒答就不讀她的；剝句尾也改成
+  // 從尾端一個字一個字剝。門檻寫得很寬（關著的兩倍再加 40 ms），只擋「又慢回一截」，不擋
+  // 機器抖動。
+  const report: string[] = [];
+  for (const count of [1, 40, 120]) {
+    const off = await afterCommitMs(count, "好啊來吃", {});
+    const on = await afterCommitMs(count, "好啊來吃", RESPONSE);
+    const declined = await afterCommitMs(count, "這個我不想講", RESPONSE);
+    report.push(
+      `${count} 則：關 ${off.toFixed(1)}／開 ${on.toFixed(1)}／開＋拒答 ${
+        declined.toFixed(1)
+      } ms`,
+    );
+    assert(on < off * 2 + 40, `${count} 則：關 ${off} ms、開 ${on} ms`);
+    // 他真的說不想講：這時才讀她前面那幾則，也要在合理時間內（改之前 120 則約 100 ms）。
+    assert(declined < off * 2 + 60, `${count} 則拒答：${declined} ms`);
+  }
+  console.log(`扣點之後到回傳：${report.join("；")}`);
+});
+
+// ── 主審第 1 輪：提示與拆解卡也要擋新的標題與標籤 ──
+/** Game 的提示與拆解卡各有自己的必填內容；用各自過得了的那一份當底。 */
+const hintJson = (mode: Mode, o: Record<string, string> = {}) =>
+  validHintJson({
+    ...(mode === "game"
+      ? {
+        coaching:
+          "Game 心法：她主動提到想喝咖啡，現在只有話題還沒有時間窗口。速約任務：問她是想醒腦還是放空，因為先讓她補感受，再看是否出現邀約窗口。",
+      }
+      : {}),
+    ...o,
+  });
+const debriefJson = (mode: Mode, o: Record<string, unknown> = {}) =>
+  validDebriefJson({
+    ...(mode === "game"
+      ? {
+        gameBreakdown: {
+          phaseReached: "下班散步仍在熟悉階段",
+          missedVariable: "還缺散步話題的具體畫面",
+          failureState: "下班話題仍停在表面，還沒補具體散步畫面。",
+          nextFirstLine: "妳下班後想散步放空，通常最常走哪一段？",
+          inviteDirection: "先問她散步最常走哪段，等她多分享再丟低壓短約。",
+        },
+      }
+      : {}),
+    ...o,
+  });
+const LEAKS = [
+  "你對他好奇的時候",
+  "你对他好奇的时候",
+  "careStyle",
+  "subtextContract",
+];
+
+async function side(
+  kind: "hint" | "debrief",
+  mode: Mode,
+  env: Record<string, string>,
+  replies: string[],
+  turns?: PracticeTurn[],
+) {
+  const [{ state, response, json }, lines] = await quiet(() =>
+    run(
+      {
+        ledger: ledger({
+          practice_mode: mode,
+          ai_count: 1,
+          charged: true,
+          temperature_score: 30,
+          familiarity_score: 0,
+        }),
+        env: {
+          PRACTICE_REPLY_STYLE_ENABLED: "true",
+          PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+          ...env,
+        },
+        claudeReplies: replies,
+      } as Json,
+      (kind === "hint" ? hintBody : debriefBody)({
+        practiceMode: mode,
+        ...(turns ? { turns } : {}),
+        ...(mode === "game" ? { profileId: GIRL.game } : {}),
+      }),
+    )
+  ) as [Json, string[]];
+  return {
+    status: response.status as number,
+    body: JSON.stringify(json),
+    calls: state.claudeCalls.length as number,
+    lines,
+  };
+}
+
+Deno.test("提示：模型把新的標題或 careStyle／subtextContract 寫進教練點評或可貼回覆——開著不會送出去（走提示原本的重寫，不多一種模型呼叫）；關著照舊；他自己講過的字照舊可以引用", async () => {
+  for (const mode of MODES) {
+    const clean = await side("hint", mode, RESPONSE, [hintJson(mode)]);
+    assertEquals(clean.status, 200, clean.body);
+    for (const leak of LEAKS) {
+      for (
+        const field of [
+          {
+            coaching: mode === "game"
+              ? `Game 心法：她在${leak}主動提到想喝咖啡，現在只有話題還沒有時間窗口。速約任務：問她是想醒腦還是放空，因為先讓她補感受，再看是否出現邀約窗口。`
+              : `她在${leak}主動說突然想喝咖啡；先用醒腦或放空二選一接她的狀態，再沿她的答案分享。`,
+          },
+          { warmUp: `${leak} 聽起來這杯咖啡有任務，是想醒腦還是想放空？` },
+        ]
+      ) {
+        const where = `${mode} ${leak} ${Object.keys(field)[0]}`;
+        const bad = hintJson(mode, field as never);
+        // 第一發洩漏、第二發正常：送出的是乾淨的那一份。
+        const fixed = await side("hint", mode, RESPONSE, [
+          bad,
+          hintJson(mode),
+        ]);
+        assert(!fixed.body.includes(leak), `${where} ${fixed.body}`);
+        // 每一發都洩漏：不管最後走到哪一條退路，那幾個字都不會出現在回應裡。
+        const always = await side(
+          "hint",
+          mode,
+          RESPONSE,
+          Array.from({ length: 8 }, () => bad),
+        );
+        assert(!always.body.includes(leak), `${where} ${always.body}`);
+        // 不多一種呼叫：最壞的發數跟「別種內部標籤外洩」（基準就會擋的 testStyle）一樣。
+        const known = await side(
+          "hint",
+          mode,
+          RESPONSE,
+          Array.from(
+            { length: 8 },
+            () =>
+              hintJson(
+                mode,
+                Object.fromEntries(
+                  Object.entries(field).map(([k, v]) => [
+                    k,
+                    v.replace(leak, "testStyle"),
+                  ]),
+                ),
+              ),
+          ),
+        );
+        assertEquals(always.calls, known.calls, where);
+        assertEquals(always.status, known.status, where);
+        // 關著：這幾個字不是內部用字，跟基準一樣照送（簡體那一句關著時另有繁體守門）。
+        if (leak !== "你对他好奇的时候") {
+          const off = await side("hint", mode, {}, [bad]);
+          assertEquals(off.status, 200, where);
+          assert(off.body.includes(leak), `${where} ${off.body}`);
+          assertEquals(off.calls, 1, `${where} ${off.body}`);
+        }
+      }
+    }
+  }
+  // 引用豁免：他自己打過那個字，教練可以引用。
+  const quoted = await side(
+    "hint",
+    "beginner",
+    RESPONSE,
+    [
+      validHintJson({
+        coaching:
+          "你提到 CareStyle 這個牌子，她主動說突然想喝咖啡；先用醒腦或放空二選一接她的狀態，再聊那個牌子。",
+      }),
+    ],
+    [
+      { role: "user", text: "我最近在看一個牌子叫 CareStyle" },
+      { role: "ai", text: "我今天突然很想喝咖啡" },
+    ],
+  );
+  assertEquals(quoted.status, 200, quoted.body);
+  assert(quoted.body.includes("CareStyle"), quoted.body);
+  assertEquals(quoted.calls, 1);
+});
+
+Deno.test("拆解卡：模型把新的標題或 careStyle／subtextContract 寫進總結或建議句——開著不會送出去（走拆解卡原本的重寫與保底卡，不多一種模型呼叫）；關著照舊；一般模式開著也照舊", async () => {
+  for (const mode of MODES) {
+    const clean = await side("debrief", mode, RESPONSE, [debriefJson(mode)]);
+    assertEquals(clean.status, 200, clean.body);
+    for (const leak of LEAKS) {
+      for (
+        const field of [
+          { summary: `你說今天忙到剛下班，她在${leak}接著分享只想散步放空。` },
+          { suggestedLine: `${leak} 下班後散步很療癒，妳最常走哪一段？` },
+        ]
+      ) {
+        const where = `${mode} ${leak} ${Object.keys(field)[0]}`;
+        const bad = debriefJson(mode, field);
+        const fixed = await side("debrief", mode, RESPONSE, [
+          bad,
+          debriefJson(mode),
+        ]);
+        assert(!fixed.body.includes(leak), `${where} ${fixed.body}`);
+        const always = await side(
+          "debrief",
+          mode,
+          RESPONSE,
+          Array.from({ length: 8 }, () => bad),
+        );
+        assert(!always.body.includes(leak), `${where} ${always.body}`);
+        const known = await side(
+          "debrief",
+          mode,
+          RESPONSE,
+          Array.from(
+            { length: 8 },
+            () =>
+              debriefJson(
+                mode,
+                Object.fromEntries(
+                  Object.entries(field).map(([k, v]) => [
+                    k,
+                    v.replace(leak, "testStyle"),
+                  ]),
+                ),
+              ),
+          ),
+        );
+        assertEquals(always.calls, known.calls, where);
+        assertEquals(always.status, known.status, where);
+        if (leak !== "你对他好奇的时候") {
+          const off = await side("debrief", mode, {}, [bad]);
+          assertEquals(off.status, 200, where);
+          assert(off.body.includes(leak), `${where} ${off.body}`);
+          assertEquals(off.calls, 1, where);
+          // 一般模式：開著也不帶這一組（這個功能不給一般模式），跟關著一樣。
+          const standardOn = await side("debrief", "standard", RESPONSE, [bad]);
+          const standardOff = await side("debrief", "standard", {}, [bad]);
+          assertEquals(standardOn.body, standardOff.body, where);
+          assertEquals(standardOn.calls, standardOff.calls, where);
+        }
+      }
     }
   }
 });

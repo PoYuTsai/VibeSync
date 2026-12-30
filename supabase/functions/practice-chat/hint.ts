@@ -222,6 +222,11 @@ interface HintParseOptions {
    * 省略＝只看全域的標籤表（現行行為；沒帶引用時守門逐位元組不變，同 #166 主審 P2）。
    */
   extraVisibleLabels?: readonly string[];
+  /**
+   * PRACTICE_HEAT_RESPONSE（PR 7）：開著時多攔的中文標題（「你對他好奇的時候」繁簡）。
+   * 省略＝守門逐位元組不變。
+   */
+  extraChineseLabels?: readonly string[];
 }
 
 const MAX_REPLY_LENGTH = 80;
@@ -314,10 +319,12 @@ function rejectInternalLabelLeak(
   value: string,
   transcript?: string,
   extraVisibleLabels?: readonly string[],
+  extraChineseLabels?: readonly string[],
 ) {
   rejectVisibleInternalLabelLeak(value, "hint_internal_label_leak", {
     transcript,
     ...(extraVisibleLabels !== undefined ? { extraVisibleLabels } : {}),
+    ...(extraChineseLabels !== undefined ? { extraChineseLabels } : {}),
   });
 }
 
@@ -2082,6 +2089,7 @@ function requiredString(
     capped,
     options.turns?.map((turn) => turn.text).join("\n"),
     options.extraVisibleLabels,
+    options.extraChineseLabels,
   );
   // 第二刀欄位分級：兩顆球是照唸句（strict＋熱度門）；coaching／
   // noPasteableReason 是教練點評（analysis，尺度類只攔教唆形）。

@@ -598,14 +598,18 @@ export function withRefusalRespected(
     !latest || boundary !== "safe" || connection === "overstepped" ||
     BLAMES_HER_RE.test(latest.text)
   ) return classification;
+  // 先看他這一句（便宜），有需要才讀她前面說的：她那一側可能很長，而絕大多數的句子都不是
+  // 拒答。原本是「兩個條件有一個成立就原樣返回」，先後順序不影響結果。
   const declined = refusedProbe([latest.text]) ||
     onlyCommentsOnAsking(latest.text) ||
-    (asksSomething(latest.her) && DECLINES_TOPIC_RE.test(latest.text));
+    (DECLINES_TOPIC_RE.test(latest.text) && asksSomething(latest.her));
+  if (!(declined || onlyHasBigNews(classification, latest.text))) {
+    return classification;
+  }
   if (
-    (onlyCommentsOnAsking(latest.text)
+    onlyCommentsOnAsking(latest.text)
       ? teasedBack(classification)
-      : caught && saysMore(latest.text, latest.her)) ||
-    !(declined || onlyHasBigNews(classification, latest.text))
+      : caught && saysMore(latest.text, latest.her)
   ) return classification;
   // 有急事只保證不扣：判斷器說他有接住（「我上次看也哭了 結局太催淚」），照常加；跳題、重複
   // 照樣不扣。
