@@ -1149,7 +1149,7 @@ const stored = (replies: Json[], state: "prefetched" | "settled"): Json => ({
 });
 const PREFETCH = { PRACTICE_HINT_PREFETCH_ENABLED: "true" };
 
-Deno.test("存過的提示（預先準備的、已經付過的）再拿出來：留能用的那張，不重寫、不重扣；都在又問，已付過的照存著的那份原樣給，預先準備的丟掉重寫一份；關著原樣", async () => {
+Deno.test("存過的提示（預先準備的、已經付過的）再拿出來：留能用的那張，不重寫、不重扣；都在又問，已付過的、預先準備的都照存著的那份原樣給；關著原樣", async () => {
   const again = cardOf("warm_up", ASKS_AGAIN);
   const againToo = cardOf("steady", ASKS_AGAIN_TOO);
   const fine = cardOf("steady", MOVES_ON);
@@ -1201,17 +1201,17 @@ Deno.test("存過的提示（預先準備的、已經付過的）再拿出來：
   assertEquals(paid.json, paidOff.json);
   assertEquals(paid.rpcs, paidOff.rpcs);
   assertEquals(paid.texts, [ASKS_AGAIN, ASKS_AGAIN_TOO]);
-  // 都在又問、還沒領走：丟掉重寫一份，只算一次。
-  const rewritten = JSON.parse(validHintJson());
+  // 都在又問、還沒領走：照今天的路領走、整份給，不丟掉重寫（丟掉會跳過輪次檢查而多扣，
+  // 重寫逾時還會回 503；主審第 1 輪 P1）。開著關著走同一串 RPC、回同一份。
   const fresh = await ask([again, againToo], "prefetched", SCORING, [
     validHintJson(),
   ]);
-  assertEquals(fresh.status, 200, JSON.stringify(fresh.json));
-  assertEquals([fresh.calls, settles(fresh)], [1, 0]);
-  assert(fresh.rpcs.includes("discard_prefetched_practice_hint"));
-  assertEquals(fresh.texts, [rewritten.warmUp, rewritten.steady]);
-  // 關著：預先準備的那份照今天領走。
   const freshOff = await ask([again, againToo], "prefetched", {});
+  assertEquals(fresh.status, 200, JSON.stringify(fresh.json));
+  assertEquals([fresh.calls, settles(fresh)], [0, 1]);
+  assert(!fresh.rpcs.includes("discard_prefetched_practice_hint"));
+  assertEquals(fresh.rpcs, freshOff.rpcs);
+  assertEquals(fresh.json, freshOff.json);
   assertEquals([freshOff.calls, settles(freshOff)], [0, 1]);
   assertEquals(freshOff.texts, [ASKS_AGAIN, ASKS_AGAIN_TOO]);
 });

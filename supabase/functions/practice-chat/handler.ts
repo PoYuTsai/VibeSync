@@ -3819,9 +3819,10 @@ export function createPracticeChatHandler(
       } else if (preflightDecision.kind === "prefetchedConsume") {
         const gateResponse = mutableHintGateResponse();
         if (gateResponse) return gateResponse;
-        // 預先寫好的每一句都在又問她不想講的事：丟掉重寫一份，預先載入的那份沒扣過。
-        const nothingLeft = storedHintHasNoneLeft(preflightDecision.result);
-        if (prefetchEnabled && !nothingLeft) {
+        // 預先寫好的那份就算每一句都在又問，也照今天的路領走（`servedHint` 會整份給）：
+        // 丟掉重寫會跳過「這份是哪一輪寫的」的檢查而多扣一點，重寫逾時還會讓本來拿得到
+        // 提示的人拿到 503（主審第 1 輪 P1）。
+        if (prefetchEnabled) {
           const settled = await settlePrefetchedHint();
           if (settled.kind === "response") return settled.response;
           const replacement = await claimLegacyHintReplacement();
