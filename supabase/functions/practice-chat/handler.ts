@@ -106,6 +106,7 @@ import {
   nextReplyStyleState,
   storedHeatStyleState,
   storedProbeState,
+  styleStateForSession,
 } from "./reply_style_state.ts";
 import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
 import {
@@ -266,7 +267,11 @@ import {
   type PersistedGameState,
 } from "./game_state.ts";
 import { coversSession, interviewStretches } from "./stagnation.ts";
-import { inviteMaturityFromLearningScores } from "./invite_maturity.ts";
+import {
+  inviteHoldFor,
+  inviteMaturityFromLearningScores,
+  type StoredInviteHold,
+} from "./invite_maturity.ts";
 import { resolveLearningSeed } from "./learning_seed.ts";
 import {
   buildRelationshipThreadRpcParams,
@@ -3689,6 +3694,37 @@ export function createPracticeChatHandler(
         ? "profile_mismatch"
         : null;
     const promptMemorySummary = relationshipThreadState?.memorySummary ?? null;
+    /**
+     * heat-response-v1（PR 8）：她現在談不談邀約；提示與拆解卡共用，只在開關開著時呼叫，
+     * 只拿來決定送給模型的指令（不碰模型回來以後的任何處理）。
+     * 來源只有這位角色自己的那一列存檔：
+     * - 沒有那一列、讀不到、或那一列是別位角色的（`threadProfileMismatch`）：一律當作沒有
+     *   （null），畫面上她的上一則也不看——分不出是哪一位角色留下的。
+     * - 有那一列：這一場記下的「明確拒絕過」（上一場的不帶過來）、「以後也不要約」、「還在意」，
+     *   加上那一列記的她的心情。場次帳本的心情不看（帳本不分角色；參考實作會先看帳本）。
+     * - 逐字稿與她最後一則一律不看：「他剛約、她先保留」那一種存檔沒記，所以這裡讀不到
+     *   （簡化版主審 P1：去讀她最後一則要跑既有的認字規則，長訊息會吃掉幾十毫秒，剛好卡在
+     *   期限邊界時讓原本拿得到的請求變 503）。這裡只有幾個欄位的讀取，不對任何文字跑規則。
+     */
+    const heatThreadFacts = threadProfileMismatch
+      ? null
+      : relationshipThreadState?.recentFacts ?? null;
+    const heatThreadExists = !threadProfileMismatch &&
+      relationshipThreadState !== null;
+    const inviteHoldOf = (): StoredInviteHold | null => {
+      if (!heatThreadExists) return null;
+      const stored = styleStateForSession(
+        storedHeatStyleState(heatThreadFacts),
+        { id: heatSessionKey(request.sessionId), herReplies: ledger.aiCount },
+      );
+      const hold = inviteHoldFor({
+        priorDecline: stored?.priorDecline === true ||
+          storedInviteStopped(heatThreadFacts),
+        repairing: stored?.repairing === true,
+        partnerMood: relationshipThreadState?.partnerState?.mood ?? null,
+      });
+      return hold === "not_now" ? null : hold;
+    };
 
     if (request.mode === "hint") {
       if (!isAssistedPracticeMode(request.practiceMode)) {
@@ -4473,6 +4509,9 @@ export function createPracticeChatHandler(
             allowNoPasteable: request.acceptsNoPasteableHint === true,
           });
         hintQuotedPostInjected = hintQuotedPost !== null;
+        const hintPromptStyle = heatFeelingOn && heatThreadExists
+          ? storedHeatStyleState(heatThreadFacts)
+          : null;
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // 最後一顆球要順手鋪場景（Eric 2026-08-11）：回合下限最高只到 P4，
@@ -4497,6 +4536,20 @@ export function createPracticeChatHandler(
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
           ...hintHeatOptions,
+          // PR 8：只改這一份指令——換成跟她、判斷器同一套說法（`probeGuide`），以及她現在
+          // 願意到哪、談不談邀約（`heatState`，只讀這位角色自己的存檔；換了角色、沒有那一列
+          // ＝沒有）。模型回來以後的解析、守門、補救、存檔、落帳都不看這兩格，跟關著時同一段
+          // 程式（PR 8 主審兩輪後收斂成只改指令）。
+          ...(heatFeelingOn
+            ? {
+              probeGuide: true,
+              heatState: {
+                stage: hintPromptStyle?.stage ?? null,
+                repairing: hintPromptStyle?.repairing === true,
+                inviteHold: inviteHoldOf(),
+              },
+            }
+            : {}),
           // PR-9b：查到引用才帶；沒有時三個都不放（連 key 都不放），prompt 逐位元組不變。
           // 不是 fresh 時 task 與 replyOverride 是 null，不多任務、也不多那則 system。
           ...(hintQuotedPost !== null
@@ -5373,6 +5426,12 @@ export function createPracticeChatHandler(
       // debrief prompt 逐位元組不變。
       const debriefPartnerBlocked = sessionEndSignalOn && agencyMode === "on" &&
         relationshipThreadState?.agencyState?.blocked === true;
+      // heat-response-v1（PR 8）：拆解卡這邊開不開，看這張卡實際用的模式，也就是帳本的模式
+      // （`debriefAssistedMode`），不是請求帶來的模式——請求可以填任何模式，帳本是一般模式
+      // 時這幾樣都不開（PR 7 主審第 2 輪擋在這裡）。開著才有的都只在指令上：換掉的幾句、
+      // 不帶「她會怎麼考他」、下次要不要約那一行。模型回來以後的解析、守門、補救、落帳不變。
+      const debriefHeatOn = heatOffenceRulesOn && debriefAssistedMode;
+      const debriefHold = debriefHeatOn ? inviteHoldOf() : null;
       const debriefAgencyLedger = agencyMode === "off"
         ? null
         : debriefAgencyLedgerFor(request.turns, {
@@ -5425,6 +5484,9 @@ export function createPracticeChatHandler(
               ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
               // PR 7：跟下面尺度門用的那一份（`gameFsmOptions`）同源。
               ...(heatFeelingOn ? { ignoreFrameKeywords: true } : {}),
+              ...(debriefHeatOn
+                ? { probeGuide: true, inviteHold: debriefHold }
+                : {}),
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
               ...debriefQuotedPost,
             }

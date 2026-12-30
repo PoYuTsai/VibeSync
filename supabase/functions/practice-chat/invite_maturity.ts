@@ -172,6 +172,58 @@ export function inviteHoldFor(opts: {
   return opts.priorDecline ? "declined" : null;
 }
 
+/**
+ * PR 8：提示與拆解卡的指令只認存檔裡記著的兩種。「他剛約、她先保留」（not_now）要去讀她
+ * 最後一則才知道，存檔沒記，這一刀沒有帶進來。
+ */
+export type StoredInviteHold = Exclude<InviteHold, "not_now">;
+
+/** 講給玩家聽的同一件事（提示的指令）。 */
+export const INVITE_HOLD_COACHING: Record<StoredInviteHold, string> = {
+  wary:
+    "她現在有點不舒服：先接她剛說的，普通聊天就好；不約、不曖昧，不激她，不說她嘴硬或其實心動，也不要再問她剛剛不想講的事。",
+  declined:
+    "她前面已經明確說過不要：這輪不約，也不換個說法再約，照原本的話題聊。",
+};
+
+/** 同一件事，Game 提示用：只管約不約，怎麼接她照那一輪的方向。 */
+export const GAME_INVITE_HOLD_COACHING: Record<StoredInviteHold, string> = {
+  wary:
+    "她現在有點不舒服：這輪不約，「改天」「下次一起」也算約；不激她，不說她嘴硬或其實心動，也不要再追問她剛剛不想講的事。",
+  declined:
+    "她前面已經明確說過不要：這輪不約，「改天」「下次一起」也算約，也不換個說法再約。",
+};
+
+/** 提示指令裡的邀約證據改成這一份：階段一律當作還不能約。只進指令，守門不看。 */
+export function heldInviteMaturity(hold: StoredInviteHold): InviteMaturity {
+  return {
+    ...maturityForStage("not_ready"),
+    score: 0,
+    label: "這輪不約",
+    guidance: INVITE_HOLD_COACHING[hold],
+  };
+}
+
+/** 她結束前不談邀約：下次怎麼開頭。拆解卡的指令用。 */
+export const DEBRIEF_HOLD_NEXT: Record<StoredInviteHold, string> = {
+  wary: "她結束前還有點不舒服，先不約、不曖昧，從她願意聊的話題開頭。",
+  declined:
+    "她已經明確說過不要，不約，也不教他換個說法再約，從她有興趣的話題開頭。",
+};
+
+/** 拆解卡：dateChance 看證據，下次第一句要不要約看這一行，兩件事不混用。 */
+export function debriefInviteNowLine(
+  hold: StoredInviteHold | null,
+  gameMode: boolean,
+): string {
+  const next = hold !== null
+    ? DEBRIEF_HOLD_NEXT[hold]
+    : gameMode
+    ? "照 speedInviteDirection 的方向。"
+    : "照上面的邀約成熟度。";
+  return `\n邀約成熟度只拿來評 dateChance；下次第一句與建議句要不要約，看這裡：${next}`;
+}
+
 /** heat-response-v1：這一輪她對邀約開到哪裡（`inviteOpeningFor`）。 */
 export type InviteOpening =
   | "declined"
