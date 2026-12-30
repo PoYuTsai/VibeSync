@@ -531,6 +531,14 @@ const fewerSentences = (less: unknown, more: unknown): boolean =>
     (less.length < more.length &&
       sentencesOf(less).every((sentence) => more.includes(sentence.trim()))));
 type Served = "same" | "fewer" | "guidance";
+/** 這份回應裡有可見內容的卡（空白、零寬與格式字元、控制字元、組合記號都不算字）。 */
+const visibleCards = (json: Json): string[] =>
+  (Array.isArray(json?.replies) ? json.replies : [])
+    .map((reply: Json) => reply?.text)
+    .filter((text: unknown) =>
+      typeof text === "string" &&
+      text.replace(/[\s\p{Cf}\p{Cc}\p{M}]/gu, "") !== ""
+    );
 type Seen = ReturnType<typeof faces> & { calls: number };
 
 /**
@@ -658,6 +666,16 @@ function sameExceptServed(
     }
   }
   for (const field of ["inviteChecked"]) assert(!(field in a), where + field);
+  // 不變量（主審第 1 輪 P1）：沒送新欄位的請求，只要被扣點，回應裡就至少有一張有可見內容的
+  // 卡——除非關著也沒有。
+  if (o.kind !== "debrief" && o.accepts !== true) {
+    const charged = on.rpc.some((call: Json) =>
+      PAID_FNS.includes(call.fn) && call.params.p_charge_quota === true
+    );
+    if (charged && visibleCards(b).length > 0) {
+      assert(visibleCards(a).length > 0, `${where}：扣了點卻沒有看得見的卡`);
+    }
+  }
   if (served !== "guidance") {
     assert(!("noPasteableKind" in a), `${where}：多了 noPasteableKind`);
     assertEquals(uncharged, 0, `${where}：不是只給一句方向卻少扣`);
@@ -2328,4 +2346,135 @@ Deno.test("範例（給報告用，也當鎖）：她明確拒絕過、模型兩
     console.log("舊版請求的回應：" + oldOn.body);
     console.log("存檔：" + JSON.stringify(record(newOn).p_result));
   }
+});
+
+// ── 主審重做版第 1 輪 P1：過濾後只剩看不見的卡 ──
+Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過，一張在約、另一張只有零寬字元（U+200B／U+2060）、空字串或一般空白（兩種舊版請求 × 新手與 Game × 卡位交換）——現寫（有無請求編號）、實際預取的原稿經兩條路領走、畸形存檔經兩條路領走：舊版請求的回應跟關著逐位元組相同、每一筆 RPC（含扣點）相同；新版請求同樣的輸入拿到一句方向、不扣聊天額度", async () => {
+  const take = (
+    mode: Mode,
+    env: Record<string, string>,
+    app: Json,
+    shape: { body: Json; more?: Json },
+    drafts: string[] = [],
+  ) =>
+    hint({
+      mode,
+      hold: "declined",
+      env: { ...env, ...PREFETCH },
+      body: { ...app, ...shape.body },
+      drafts,
+      more: shape.more,
+    });
+  /** 一格：舊版請求跟關著一樣；新版請求只拿到一句方向、不扣。 */
+  const cell = async (
+    where: string,
+    mode: Mode,
+    app: Json,
+    shape: { body: Json; more?: Json },
+    texts: string[],
+    drafts: string[] = [],
+  ) => {
+    const on = await take(mode, ON, app, shape, drafts);
+    const off = await take(mode, AGENCY, app, shape, drafts);
+    assertEquals(off.status, 200, where + off.body);
+    assertEquals(off.texts, texts, `${where}：基準兩張都給`);
+    assertEquals(charges(off), [true], `${where}：基準扣一點`);
+    assertEquals(on.body, off.body, `${where}：舊版回應`);
+    const cmp = sameExceptServed(seen(on), seen(off), where, {
+      accepts: false,
+    });
+    assertEquals([cmp.served, cmp.uncharged], ["same", 0], where);
+    assertEquals(charges(on), [true], where);
+    // 新版請求、同樣的輸入。
+    const fresh = await take(mode, ON, NEW_APP, shape, drafts);
+    const freshOff = await take(mode, AGENCY, NEW_APP, shape, drafts);
+    const got = sameExceptServed(seen(fresh), seen(freshOff), where, {
+      accepts: true,
+    });
+    assertEquals([got.served, got.uncharged], ["guidance", 1], where);
+    assertEquals(fresh.texts, [], where);
+    assertEquals(charges(fresh), [false], where);
+  };
+  let written = 0, prefetched = 0, malformed = 0;
+  for (const mode of MODES) {
+    for (const swapped of [false, true]) {
+      const order = (blank: string) =>
+        swapped ? [blank, INVITING] : [INVITING, blank];
+      for (const app of [MID_APP, OLD_APP]) {
+        const name = `${mode} ${swapped ? "交換" : "原位"} ${
+          JSON.stringify(app)
+        }`;
+        for (const blank of ["\u200B", "\u2060"]) {
+          const texts = order(blank);
+          const drafts = many(draft(mode, texts[0], texts[1], COACHING[mode]));
+          const code = `U+${blank.codePointAt(0)!.toString(16).toUpperCase()}`;
+          // 現寫：有、沒有請求編號。
+          for (
+            const body of [{}, { requestId: "press-1", prefetch: false }]
+          ) {
+            await cell(
+              `現寫 ${name} ${code} ${JSON.stringify(body)}`,
+              mode,
+              app,
+              { body },
+              texts,
+              drafts,
+            );
+            written++;
+          }
+          // 實際預取寫下的原稿，經兩條路領走。
+          const ahead = await take(mode, ON, app, {
+            body: { requestId: "press-1", prefetch: true },
+          }, drafts);
+          assertEquals(ahead.status, 200, name + ahead.body);
+          const stored = ahead.rpcCalls.find((c) =>
+            c.fn === "record_practice_hint"
+          )!.params.p_result as Json;
+          assertEquals(stored.replies.map((r: Json) => r.text), texts, name);
+          for (
+            const [path, shape] of [
+              ["領走", {
+                body: { requestId: "press-1", prefetch: false },
+                more: rowOf(stored, "prefetched"),
+              }],
+              ["搶寫入權時領走", {
+                body: { requestId: "press-2", prefetch: false },
+                more: viaClaim(stored, "prefetched"),
+              }],
+            ] as const
+          ) {
+            await cell(`預取 ${path} ${name} ${code}`, mode, app, shape, texts);
+            prefetched++;
+          }
+        }
+        // 畸形存檔：另一張是空字串或一般空白。
+        for (const blank of ["", "  \n\t　"]) {
+          const texts = order(blank);
+          const stored = storedResult(texts, {}, mode);
+          for (
+            const [path, shape] of [
+              ["領走", {
+                body: { requestId: "press-1", prefetch: false },
+                more: rowOf(stored, "prefetched"),
+              }],
+              ["搶寫入權時領走", {
+                body: { requestId: "press-2", prefetch: false },
+                more: viaClaim(stored, "prefetched"),
+              }],
+            ] as const
+          ) {
+            await cell(
+              `畸形存檔 ${path} ${name} ${JSON.stringify(blank)}`,
+              mode,
+              app,
+              shape,
+              texts,
+            );
+            malformed++;
+          }
+        }
+      }
+    }
+  }
+  assertEquals([written, prefetched, malformed], [32, 32, 32]);
 });

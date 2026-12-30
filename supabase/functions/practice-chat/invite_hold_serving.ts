@@ -59,6 +59,15 @@ function coachingForHold(coaching: string): string {
   return rest === "" ? coaching : rest;
 }
 
+/**
+ * 看不見的字：空白、Unicode 格式字元（零寬空白 U+200B–U+200D、U+2060、U+FEFF…）、控制字元、
+ * 組合用記號與變體選擇符（單獨存在時畫面上什麼都沒有）。單一字元類別，線性。
+ */
+const INVISIBLE_RE = /[\s\p{Cf}\p{Cc}\p{M}]/gu;
+/** 這張卡有沒有可見內容（把看不見的字都去掉以後還有字）。 */
+const hasVisibleText = (reply: Json): boolean =>
+  (reply.text as string).replace(INVISIBLE_RE, "") !== "";
+
 export interface HintForHold {
   /** 要送出去的那一份；沒有東西要改時就是傳進來的同一個物件。 */
   hint: Json;
@@ -69,9 +78,12 @@ export interface HintForHold {
 /**
  * 提示：這一次請求實際要送出去的樣子。
  *
+ * 「剩下的卡」只算有可見內容的卡（主審第 1 輪 P1：只剩一張零寬空白的卡不算還有可貼句）。
+ * 夾在有可見內容的卡之間、本身看不見的卡照留——基準本來也會送。
+ *
  * | 情況 | 送出去的 |
  * | --- | --- |
- * | `hold` 是 null、形狀看不懂、原稿本來就沒有可貼句 | 原稿（同一個物件） |
+ * | `hold` 是 null、形狀看不懂、原稿本來就沒有可貼句（含每一張都看不見） | 原稿（同一個物件） |
  * | 沒有哪一張、哪一句要拿掉 | 原稿（同一個物件） |
  * | 拿掉以後還剩至少一張 | 剩下的卡＋拿掉那幾句的講評（新舊請求都一樣） |
  * | 一張都不剩，請求送了 `acceptsGuidanceOnlyHint: true` | `replies: []`＋一句方向＋`noPasteableKind: "guidance"` |
@@ -94,8 +106,10 @@ export function hintForHold(
         isObject(reply) && typeof reply.text === "string"
       )
     ) return asIs;
+    // 原稿本身就沒有任何一張看得見：完全照基準（跟原稿沒有可貼句同一類）。
+    if (!(replies as Json[]).some(hasVisibleText)) return asIs;
     const kept = (replies as Json[]).filter((reply) => !cardBreaksHold(reply));
-    if (kept.length === 0) {
+    if (!kept.some(hasVisibleText)) {
       if (!acceptsGuidanceOnly) return asIs;
       return {
         hint: {

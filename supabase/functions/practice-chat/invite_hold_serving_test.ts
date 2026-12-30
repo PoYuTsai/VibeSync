@@ -666,3 +666,117 @@ Deno.test("線性：單一個字（或一小段）重複到各欄位上限的 1 
       }`,
   );
 });
+
+Deno.test("hintForHold・「剩下的卡」只算有可見內容的（主審第 1 輪 P1）：過濾後只剩看不見的卡（零寬、格式字元、控制字元、空白、空字串、單獨的組合記號與變體選擇符）＝一張不剩；可見與不可見混在一起的卡算看得見；夾著的看不見的卡照留；原稿本身全都看不見就完全照原稿", () => {
+  const INVISIBLE = [
+    "",
+    " ",
+    "　",
+    " \n\t\r",
+    "\u200B",
+    "\u200C",
+    "\u200D",
+    "\u2060",
+    "\uFEFF",
+    "\u00AD",
+    "\u202E",
+    "\u0000",
+    "\u001B",
+    "\u0301",
+    "\uFE0F",
+    "\u{E0100}",
+    "\u200B \u2060\uFEFF\n\u0301",
+    "\u200B".repeat(120),
+  ];
+  for (const hold of ["wary", "declined"] as const) {
+    for (const blank of INVISIBLE) {
+      for (const swapped of [false, true]) {
+        const cards = [
+          reply(INVITING, "direct_invite_ready"),
+          reply(blank, "not_ready", "steady"),
+        ];
+        const original = stored(swapped ? cards.reverse() : cards);
+        const before = JSON.stringify(original);
+        const where = `${hold} ${JSON.stringify(blank)} ${swapped}`;
+        // 沒送新欄位：原稿整份、同一個物件。
+        const old = hintForHold(original, hold, false);
+        assertStrictEquals(old.hint, original, where);
+        assertEquals(old.guidanceOnly, false, where);
+        // 送了：一句方向。
+        const fresh = hintForHold(original, hold, true);
+        assertEquals(fresh.guidanceOnly, true, where);
+        assertEquals(fresh.hint.replies, [], where);
+        assertEquals(fresh.hint.noPasteableKind, "guidance", where);
+        assertEquals(fresh.hint.noPasteableReason, HOLD_GUIDANCE[hold], where);
+        assertEquals(JSON.stringify(original), before, where);
+        // 原稿本身（過濾前）就沒有任何一張看得見：完全照原稿，不走一句方向。
+        const blankOnly = stored([
+          reply(blank),
+          reply("\u200B", "not_ready", "steady"),
+        ], "下次再約她。先接她的話。");
+        // 就算其中一張被伺服器標成在約也一樣。
+        const blankInviting = stored([reply(blank, "direct_invite_ready")]);
+        for (const accepts of [true, false]) {
+          for (const all of [blankOnly, blankInviting]) {
+            const out = hintForHold(all, hold, accepts);
+            assertStrictEquals(out.hint, all, where);
+            assertEquals(out.guidanceOnly, false, where);
+          }
+        }
+      }
+    }
+    // 可見＋不可見混在一起的卡算看得見：過濾後剩它，就送它。
+    for (
+      const mixed of ["\u200B哈\u2060", "e\u0301", "❤\uFE0F", " 嗯 ", "?"]
+    ) {
+      for (const accepts of [true, false]) {
+        const out = hintForHold(
+          stored([
+            reply(INVITING, "direct_invite_ready"),
+            reply(mixed, "not_ready", "steady"),
+          ]),
+          hold,
+          accepts,
+        );
+        assertEquals(out.guidanceOnly, false, mixed);
+        assertEquals(
+          (out.hint.replies as Json[]).map((r) => r.text),
+          [mixed],
+          mixed,
+        );
+      }
+    }
+    // 剩下的卡裡至少一張看得見：夾著的看不見的卡照留，不另外刪。
+    for (const accepts of [true, false]) {
+      const out = hintForHold(
+        stored([
+          reply(INVITING, "direct_invite_ready"),
+          reply("\u200B", "not_ready", "steady"),
+          reply(FINE, "not_ready", "steady"),
+        ]),
+        hold,
+        accepts,
+      );
+      assertEquals(out.guidanceOnly, false);
+      assertEquals(
+        (out.hint.replies as Json[]).map((r) => r.text),
+        ["\u200B", FINE],
+      );
+    }
+  }
+  // 沒有東西要拿掉時，看不見的卡也不影響：同一個物件。
+  const untouched = stored([
+    reply(FINE),
+    reply("\u200B", "not_ready", "steady"),
+  ]);
+  assertStrictEquals(hintForHold(untouched, "declined", true).hint, untouched);
+  // 線性：120 字上限的 50 倍全是零寬空白。
+  const long = stored([
+    reply(INVITING, "direct_invite_ready"),
+    reply("\u200B".repeat(6000), "not_ready", "steady"),
+  ]);
+  const started = performance.now();
+  for (let i = 0; i < 20; i++) hintForHold(long, "declined", false);
+  const each = (performance.now() - started) / 20;
+  assert(each < 20, `6,000 個零寬空白一次 ${each.toFixed(2)}ms`);
+});
