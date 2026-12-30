@@ -468,6 +468,14 @@ export const REPLY_STYLE_HIDDEN_HEADINGS: readonly string[] = [
   "本轮回应方式",
 ];
 
+// heat-response-v1：她每一輪讀到的「好感」那一行的標題（heat_response.ts 的
+// HEAT_FEELING_TITLE）。數字形「投入度 X/100」本來就攔；標題只在旗標真的打開、
+// 這一輪注入了那行時才多攔（透過 extraChineseLabels），關著時守門一字不差。
+export const HEAT_RESPONSE_HIDDEN_HEADINGS: readonly string[] = [
+  "聊到現在，你對他的好感",
+  "聊到现在，你对他的好感",
+];
+
 // 生活圈私訊引用（PR-9a，circle_dm_quote.ts）的兩個標籤：他在回她哪一則貼文。
 // 不進全域表——旗標關著（或這一輪沒有注入引用）時，可見輸出的守門必須跟沒有這個
 // 功能時一字不差（#166 主審 P2，同上面 REPLY_STYLE_HIDDEN_HEADINGS 的做法）；呼叫端
@@ -501,6 +509,26 @@ export interface InternalLabelGuardOptions {
    * 什麼都攔。
    */
   extraVisibleLabels?: readonly string[];
+}
+
+/**
+ * 只看指定的幾個中文標題有沒有出現（比法跟 `hasVisibleInternalLabelLeak` 的
+ * `extraChineseLabels` 一樣：去掉標點空白再比，逐字稿裡出現過的不算）。
+ * 給「所有文字修補都做完之後」再看一次最終要送出的字用：旁白被移除之後，原本被隔開的
+ * 標題可能接回來。
+ */
+export function hasChineseLabel(
+  value: string,
+  labels: readonly string[],
+  transcript = "",
+): boolean {
+  const unsafeNormalized = normalizeUnsafeText(value);
+  const transcriptUnsafe = transcript ? normalizeUnsafeText(transcript) : "";
+  return labels.some((label) => {
+    const normalizedLabel = normalizeUnsafeText(label);
+    return unsafeNormalized.includes(normalizedLabel) &&
+      !transcriptUnsafe.includes(normalizedLabel);
+  });
 }
 
 export function hasVisibleInternalLabelLeak(

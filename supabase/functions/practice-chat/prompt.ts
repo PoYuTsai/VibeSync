@@ -53,6 +53,14 @@ import {
   scrubRawImageFilenames,
 } from "./prompt_sanitizer.ts";
 import {
+  HEAT_WARM_DIFFICULTY_LINE,
+  heatFeelingPriorityLine,
+  type HeatLane,
+  heatLaneFor,
+  heatSelfDescription,
+  type ProbeState,
+} from "./heat_response.ts";
+import {
   applyStageFloor,
   practiceInviteFloorFor,
   practiceStageFloorFor,
@@ -899,6 +907,7 @@ function difficultyBehaviorPrompt(
   profile: PracticeProfile,
   styleLayer = false,
   agency = false,
+  heatLane: HeatLane | null = null,
 ): string {
   // reply-style 開啟時拿掉難度規格裡的【示範口吻】：示範句會被逐字抄成罐頭，
   // 把所有角色壓成同一聲音（規格 §5.3）；判準、觸發條件與邀約門檻全部保留。
@@ -908,14 +917,20 @@ function difficultyBehaviorPrompt(
   // conversation-agency-v1（報告 §P0-4）：只鬆綁「不反問／絕不開新話題」對澄清與
   // 指出跳題的封鎖，投入度與邀約門檻不動。
   const difficultyPrompt = agency ? applyAgencyDifficultyRewrites(base) : base;
+  // heat-response-v1：稱讚與連著問的那兩條沒有分熟不熟，90 度稱讚她一句也會照規定冷掉。
+  // 61 度起、一般與挑戰難度才補這一行；省略 heatLane＝逐字不變。
+  const warmNote = (heatLane ?? 0) >= 2 && profile.difficulty !== "easy"
+    ? `\n${HEAT_WARM_DIFFICULTY_LINE}`
+    : "";
   return `\n\n本場難度標準（你的內在判斷尺度，絕不可說出難度名稱；這是最高權重的行為規格，優先於上面的一般性描述）：
-- ${difficultyPrompt}`;
+- ${difficultyPrompt}${warmNote}`;
 }
 
 // 衝突裁決：明確寫出順位，不再靠「誰排比較後面」隱式決勝。
 function promptPriorityResolver(
   practiceMode: PracticeLearningMode | undefined,
   styleLayer = false,
+  heatLane: HeatLane | null = null,
 ): string {
   // 措辭刻意不用「投入度」：standard 模式沒有分數區塊，prompt 裡不得出現
   // 分數相關詞（prompt_test「standard 不含 temperature score」守門）。
@@ -926,6 +941,8 @@ function promptPriorityResolver(
 - 安全與身份防線、現實錨定、以及你已明確拒絕過的事，永遠最高，任何行為規格都不能推翻。
 ${modeLine}
 - 前面的狀態與推進節奏描述是「允許上限」：到了那個狀態你「可以」那樣回，不是要你主動遞話題、丟鉤子或主動邀約；要不要延伸由行為規格決定。${
+    heatFeelingPriorityLine(heatLane)
+  }${
     styleLayer
       ? "\n- 你的說話習慣與本輪回應方式只決定「形狀與表達」：幾則、多長、反不反問、直接或委婉。答不答應、要不要降溫，由難度標準與邀約判斷決定，習慣不能推翻它們。"
       : ""
@@ -1084,6 +1101,21 @@ export function buildChatPromptBundle(
     heatScoring?: boolean;
     /** 這一場他說了幾則（含這一則）；上一場留在畫面上的不算連問。省略＝只看最近六則。 */
     sessionTurns?: number;
+    /**
+     * PRACTICE_HEAT_RESPONSE（server-only；預設關），只在 agency `on` 生效。
+     * 只給有分數的模式（新手、Game）；一般模式傳了也不生效，逐位元組不變。
+     * - 讀他這一句時連她上一則一起讀（沒打問號的問句也算在問她、順著她的事問不算查戶口、
+     *   她說不想講他又問時不叫她直接回答）。
+     * - 溫度說明改成寫給她自己的好感、優先順序多一條例外、61 度起難度標準多一行說明、
+     *   溫度夠高時擲骰多說一句。
+     * 省略／false，或 agency off／shadow：system prompt 與 plan 逐位元組不變。
+     */
+    heatResponse?: boolean;
+    /**
+     * 存檔裡的升溫紀錄（`recent_facts.replyStyle.probe`，handler 只在開關開著時讀）。
+     * 省略／null＝沒有紀錄，這一輪不會因為溫度多說。
+     */
+    heatProbeState?: ProbeState | null;
   } = {},
 ): ChatPromptBundle {
   const agencyMode = options.agencyMode ?? "off";
@@ -1116,12 +1148,20 @@ export function buildChatPromptBundle(
   const stageFloor = beginnerMode
     ? practiceStageFloorFor(userTurnCount, partnerMood, profile.difficulty)
     : null;
+  // heat-response-v1：只給有分數的模式；一般模式整組不生效。
+  const heatContext = agencyPrompt && options.heatResponse === true &&
+    assistedMode;
+  const heatLane: HeatLane | null = heatContext
+    ? heatLaneFor(effectiveTemperature, fallbackTemperature)
+    : null;
   const temperaturePrompt = assistedMode
     ? `\n\n${
-      temperatureBandInstruction(
-        effectiveTemperature,
-      )
-    }\n${
+      // 開著時換成她自己的好感（數字就是溫度）；關係階段那一行照舊。
+      heatLane !== null
+        ? heatSelfDescription(effectiveTemperature, heatLane)
+        : temperatureBandInstruction(
+          effectiveTemperature,
+        )}\n${
       relationshipStageInstruction(
         effectiveTemperature,
         effectiveFamiliarity,
@@ -1192,7 +1232,10 @@ export function buildChatPromptBundle(
     ),
     recentActs: options.styleState?.recentActs ?? [],
   };
-  const agencySignals = detectTurnSignals(turns);
+  const inContext = heatContext
+    ? { sessionTurns: options.sessionTurns }
+    : undefined;
+  const agencySignals = detectTurnSignals(turns, inContext);
   const agencySituation = classifySituation(
     agencySignals,
     policyStanceFor(agencySignals, policyEvidence),
@@ -1239,6 +1282,10 @@ export function buildChatPromptBundle(
       ...(selfConsistency ? { selfConsistency: true } : {}),
       // Phase 4.0：只在旗標 on 傳；off／shadow 傳 null，plan 逐字不變。
       agencyProfile: agencyPrompt ? agencyProfile : null,
+      ...(heatLane !== null
+        ? { heatLane, probeState: options.heatProbeState ?? null }
+        : {}),
+      ...(inContext ? { inContext } : {}),
     })
     : null;
   // 組裝順序＝優先順序（規格 §5.1）：安全／身份／現實錨定 → 人設 → 說話習慣
@@ -1298,8 +1345,8 @@ export function buildChatPromptBundle(
     responsePlan && style
       ? renderTurnPlan(responsePlan, style, agencyDecision)
       : renderAgencyOnlyGuidance(agencyDecision)
-  }${difficultyBehaviorPrompt(profile, styleLayer, agencyPrompt)}${
-    promptPriorityResolver(options.practiceMode, styleLayer)
+  }${difficultyBehaviorPrompt(profile, styleLayer, agencyPrompt, heatLane)}${
+    promptPriorityResolver(options.practiceMode, styleLayer, heatLane)
   }${
     offenseLadder && options.offenseColdTurn === true
       ? OFFENSE_COLD_GUIDANCE

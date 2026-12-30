@@ -137,6 +137,7 @@ const PARTNER_INVITE_CONSISTENCY_ENV = "PRACTICE_PARTNER_INVITE_CONSISTENCY";
 const SELF_CONSISTENCY_ENV = "PRACTICE_SELF_CONSISTENCY";
 /** 升溫改版 PR 1：Game 的「只問不聊」只看最近六則。不依賴 agency 旗標。 */
 const HEAT_SCORING_ENV = "PRACTICE_HEAT_SCORING";
+const HEAT_RESPONSE_ENV = "PRACTICE_HEAT_RESPONSE";
 const STYLE_ENV = "PRACTICE_REPLY_STYLE_ENABLED";
 const TEST_ACCOUNT = { id: "user-1", email: "vibesync.test@gmail.com" };
 
@@ -686,6 +687,7 @@ async function observableDigest(
   partnerInviteConsistencyEnv?: string,
   selfConsistencyEnv?: string,
   heatScoringEnv?: string,
+  heatResponseEnv?: string,
 ): Promise<ObservableDigest> {
   const fake = makeFake({
     ...c.options,
@@ -716,6 +718,9 @@ async function observableDigest(
       ...(heatScoringEnv === undefined
         ? {}
         : { [HEAT_SCORING_ENV]: heatScoringEnv }),
+      ...(heatResponseEnv === undefined
+        ? {}
+        : { [HEAT_RESPONSE_ENV]: heatResponseEnv }),
     },
   });
   const lines: string[] = [];
@@ -2929,6 +2934,272 @@ Deno.test({
           `${label} ＋ TEST_EMAILS 帳號 heatScoring=test`,
         );
       }
+    }
+  },
+});
+
+/**
+ * 升溫改版 PR 4 才會走到的案例（回應開關開著時真的會變的那幾種），加上一般模式的對照。
+ * 這支開關只在 agency `on` 生效，所以判定一律帶 agency 那四格。
+ * `changes`＝回應開著時跟「未設」不一樣的面；沒列到的面必須一個位元都不動。
+ */
+function heatResponseCases(): (EquivalenceCase & { changes: Facet[] })[] {
+  const verdict = (o: Record<string, string>) =>
+    JSON.stringify({
+      ...JSON.parse(CLASSIFIER_VALID),
+      coherence: "connected",
+      aiChallengedThisTurn: false,
+      sharedPastClaim: false,
+      accommodatingSelfFact: false,
+      ...o,
+    });
+  const scenarios = [
+    {
+      name: "要緊的事剛好不加不減",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: "昨天我爸住院了" },
+      ],
+      classifier: verdict({ connection: "neutral" }),
+      // 新手與 Game：她讀到的好感與「先顧這件事」、畫面上那句原因、升溫紀錄、log 都變。
+      assisted: ["messages", "response", "rpc", "telemetry"] as Facet[],
+      // 一般模式不給這一組：一個位元都不動。
+      standard: [] as Facet[],
+    },
+    {
+      name: "她不想講他又問",
+      turns: [
+        { role: "user", text: "妳住哪" },
+        { role: "ai", text: "住哪我不想講欸" },
+        { role: "user", text: "講一下啦 哪一區" },
+      ],
+      classifier: verdict({ connection: "missed" }),
+      // 分數照舊（Response 不變）；她這一輪改成講界線或帶開。
+      assisted: ["messages", "rpc", "telemetry"] as Facet[],
+      // 一般模式不給這一組：一個位元都不動。
+      standard: [] as Facet[],
+    },
+  ];
+  const cases: (EquivalenceCase & { changes: Facet[] })[] = [];
+  for (const scenario of scenarios) {
+    for (const mode of MODES) {
+      const base = chatCaseFor(mode, true, "有style狀態", "合法", "一般");
+      const thread = base.options.thread as Record<string, unknown>;
+      const facts = thread.recent_facts as Record<string, unknown>;
+      cases.push({
+        name: `PR4／chat／${mode}／${scenario.name}`,
+        options: {
+          ...base.options,
+          thread: {
+            ...thread,
+            temperature_score: 70,
+            familiarity_score: 55,
+            recent_facts: {
+              ...facts,
+              replyStyle: {
+                ...(facts.replyStyle as Record<string, unknown>),
+                priorDecline: false,
+              },
+            },
+          },
+          deepSeekReplies: [CHAT_REPLIES["一般"], scenario.classifier],
+        },
+        body: {
+          ...(base.body as Record<string, unknown>),
+          turns: scenario.turns,
+          ...(mode === "standard"
+            ? {}
+            : { temperatureScore: 70, familiarityScore: 55 }),
+        },
+        changes: mode === "standard" ? scenario.standard : scenario.assisted,
+      });
+    }
+  }
+  return cases;
+}
+
+Deno.test({
+  name:
+    "PRACTICE_HEAT_RESPONSE 未設／off／亂填時四面等價；agency 未設或 shadow 時設了也不生效；agency on ＋ true 時只有新手與 Game 的 chat 會變（她讀到的字一定變、Response 不變），另補的 PR 4 案例照各自該變的面變；test 只有 TEST_EMAILS 生效；跟計分開關互不影響",
+  ignore: PRINT_GOLDEN,
+  fn: async () => {
+    // 寫法同上一支。差別：這支**依賴** agency `on`——agency 未設／shadow 時設成 true
+    // 也必須四面等價。agency on 時：
+    // - 新手、Game 的 chat：溫度說明換成她自己的好感（messages 一定變）；回覆風格開著時
+    //   多寫升溫紀錄（rpc）、log 多溫度階與多做了哪一件（telemetry）。分數不動，案例表的
+    //   對話也不是道歉或收尾，所以 Response 一個位元都不動。
+    // - 一般模式、提示、拆解卡、翻牌、錯誤路徑：一個位元都不動（一般模式不給這一組；
+    //   最後另補的案例也守這一點）。
+    const withFlag = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      env: string | undefined,
+      user?: { id: string; email?: string | null },
+      probe?: RunProbe,
+      heatScoringEnv?: string,
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        user,
+        probe,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        heatScoringEnv,
+        env,
+      );
+    const FACETS = ["messages", "response", "rpc", "telemetry"] as const;
+    const changed = (on: ObservableDigest, base: ObservableDigest) =>
+      FACETS.filter((facet) => on[facet] !== base[facet]);
+    const assistedChatOf = (name: string) =>
+      name.startsWith("chat／beginner") || name.startsWith("chat／game");
+    let effective = 0, wroteState = 0;
+    for (const c of equivalenceCases()) {
+      const expected = parseGolden(c.name);
+      // agency 未設：設什麼都跟 golden 一樣（true 也不生效）。
+      for (const env of ["off", "亂填", "test", "true"]) {
+        assertEquals(
+          await withFlag(c, undefined, env),
+          expected,
+          `${c.name} / heatResponse=${env}`,
+        );
+      }
+      // agency 只觀察：設成 true 也不生效。
+      assertEquals(
+        await withFlag(c, "shadow", "true"),
+        await observableDigest(c, "shadow"),
+        `${c.name} / agency=shadow ＋ heatResponse=true`,
+      );
+      const agencyOn = await observableDigest(c, "true");
+      for (const env of ["off", "亂填", "test"]) {
+        assertEquals(
+          await withFlag(c, "true", env),
+          agencyOn,
+          `${c.name} / agency=true ＋ heatResponse=${env}`,
+        );
+      }
+      const label = `${c.name} / agency=true ＋ heatResponse=true`;
+      const probe: RunProbe = { durationKeys: [] };
+      const on = await withFlag(c, "true", "true", undefined, probe);
+      const facets = changed(on, agencyOn);
+      const logged = (probe.lines ?? []).some((line) =>
+        line.includes("practice_chat_succeeded") &&
+        line.includes('"heatLane":')
+      );
+      if (!assistedChatOf(c.name)) {
+        assertEquals(facets, [], `${label}：不該變`);
+        assertEquals(logged, false, `${label} / telemetry key`);
+        continue;
+      }
+      // 只多 log 的 key 不算生效：她讀到的字一定要變。
+      assert(facets.includes("messages"), `${label} / messages 要變`);
+      assert(!facets.includes("response"), `${label} / response 不該變`);
+      effective++;
+      // 回覆風格開著才有本輪回應方式：升溫紀錄（rpc）與 log 的兩格跟著它走。
+      const styled = c.name.split("／")[2] === "style開";
+      assertEquals(facets.includes("rpc"), styled, `${label} / rpc`);
+      assertEquals(
+        facets.includes("telemetry"),
+        styled,
+        `${label} / telemetry`,
+      );
+      assertEquals(logged, styled, `${label} / telemetry key`);
+      if (styled) wroteState++;
+
+      // 跟計分開關互不影響：計分開著時，回應開關關著＝只開計分；回應開關再打開，
+      // 變的面跟單獨開回應時一樣。
+      const scoringOnly = await withFlag(
+        c,
+        "true",
+        undefined,
+        undefined,
+        undefined,
+        "true",
+      );
+      assertEquals(
+        await withFlag(c, "true", "off", undefined, undefined, "true"),
+        scoringOnly,
+        `${label} / heatScoring=true ＋ heatResponse=off`,
+      );
+      assertEquals(
+        changed(
+          await withFlag(c, "true", "true", undefined, undefined, "true"),
+          scoringOnly,
+        ),
+        facets,
+        `${label} / 兩支都開`,
+      );
+    }
+    const assistedChatCases = equivalenceCases().filter((c) =>
+      assistedChatOf(c.name)
+    );
+    assertEquals(effective, assistedChatCases.length);
+    assert(wroteState > 0 && wroteState < effective);
+
+    // "test"：只有 TEST_EMAILS 帳號生效。
+    const sample = assistedChatCases.find((c) => c.name.includes("style開"))!;
+    const testAccountOn = await withFlag(sample, "true", "test", TEST_ACCOUNT);
+    const testAccountOff = await observableDigest(sample, "true", TEST_ACCOUNT);
+    assert(
+      testAccountOn.messages !== testAccountOff.messages &&
+        testAccountOn.rpc !== testAccountOff.rpc,
+      "TEST_EMAILS 帳號 ＋ heatResponse=test 必須生效（messages 與 rpc 要變）",
+    );
+    // 測試帳號、agency 未設：照樣不生效。
+    assertEquals(
+      await withFlag(sample, undefined, "test", TEST_ACCOUNT),
+      await observableDigest(sample, undefined, TEST_ACCOUNT),
+    );
+
+    // ── 另補的案例：PR 3、PR 6 的（計分那一支會變的）與 PR 4 自己的 ──
+    // 不進 golden：跟同一案「未設」比。未設／off／亂填／test 四面等價；true 時該變的面
+    // 真的變、不該變的面一個位元都不動。
+    const extra = [
+      ...heatRulesCases(true).map((c) => ({ ...c, changes: null })),
+      ...heatPaceCases(true).map((c) => ({ ...c, changes: null })),
+      ...heatResponseCases(),
+    ];
+    for (const c of extra) {
+      const label = `${c.name} / agency=true`;
+      const base = await withFlag(c, "true", undefined);
+      for (const env of ["off", "亂填", "test"]) {
+        assertEquals(
+          await withFlag(c, "true", env),
+          base,
+          `${label} ＋ heatResponse=${env}`,
+        );
+      }
+      // agency 未設：true 也不生效。
+      assertEquals(
+        await withFlag(c, undefined, "true"),
+        await withFlag(c, undefined, undefined),
+        `${c.name} / agency 未設 ＋ heatResponse=true`,
+      );
+      const facets = changed(await withFlag(c, "true", "true"), base);
+      if (c.changes) {
+        assertEquals(
+          facets.join(),
+          c.changes.join(),
+          `${label} ＋ heatResponse=true：變的面是 ${facets.join()}`,
+        );
+      } else {
+        // 別張 PR 的案例：有分數的 chat 她讀到的字一定變，其餘（一般模式、提示）不變。
+        const parts = c.name.split("／");
+        const assisted = parts[1] === "chat" && parts[2] !== "standard";
+        assertEquals(facets.includes("messages"), assisted, label);
+        if (!assisted) assertEquals(facets, [], label);
+      }
+      assertEquals(
+        digestLine(await withFlag(c, "true", "test", TEST_ACCOUNT)) !==
+          digestLine(await withFlag(c, "true", undefined, TEST_ACCOUNT)),
+        facets.length > 0,
+        `${label} ＋ TEST_EMAILS 帳號 heatResponse=test`,
+      );
     }
   },
 });
