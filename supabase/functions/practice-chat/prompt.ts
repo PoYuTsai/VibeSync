@@ -50,11 +50,11 @@ import {
 } from "./consistency_prompt.ts";
 import {
   debriefInviteNowLine,
-  type InviteHold,
   inviteMaturityFromLearningScores,
   inviteMaturityPrompt,
   inviteOpeningPrompt,
   type InviteStage,
+  type StoredInviteHold,
 } from "./invite_maturity.ts";
 import {
   clipUtf16Safe,
@@ -1668,7 +1668,7 @@ function gameDebriefPrompt(opts: {
   sessionTurns?: number;
   ignoreFrameKeywords?: boolean;
   probeGuide?: boolean;
-  inviteHold?: InviteHold | null;
+  inviteHold?: StoredInviteHold | null;
 }): string {
   if (opts.practiceMode !== "game") return "";
   // Phase 4.6 刀 1：必須走 ForLedger 版（inviteStage 從分數推導）。舊版漏帶
@@ -1984,7 +1984,7 @@ export function buildDebriefMessages(
      * heat-response-v1：她現在談不談邀約（`inviteHoldFor`）。有這個 key 就多一行「下次第一句
      * 要不要約看哪裡」，成熟度只拿來評 dateChance。省略＝prompt 逐位元組不變。
      */
-    inviteHold?: InviteHold | null;
+    inviteHold?: StoredInviteHold | null;
   } = {},
 ): ChatMessage[] {
   const transcript = debriefTurnsToPromptTranscript(

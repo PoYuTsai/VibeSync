@@ -2,11 +2,9 @@
 //
 // `practiceInviteLevelFor` 是提示與拆解卡守門共用的，放寬它會讓好的提示也被打回，所以這裡
 // 另外認，只給兩個地方用：她自己這一輪怎麼回，以及她已經說不要之後，教練的字能不能端出去。
-// （規格 PR 5 帶進前一半；PR 8 只帶進 `inviteHoldFromChat`（決定提示與拆解卡的指令用）。
-// 教練那一半其餘的函式——過濾模型寫出來的提示與拆解卡用的認字規則——主審兩輪後沒有帶進來，
-// 其餘內容與 Bruce 的參考實作逐字相同。）
+// （規格 PR 5 先帶進前一半；教練那一半的函式在 PR 8 才加進這個檔，其餘內容與 Bruce 的參考
+// 實作逐字相同。）
 import { latestAssistantShowsHostility } from "./conversation_signals.ts";
-import type { InviteHold } from "./invite_maturity.ts";
 import {
   type PracticeInviteLevel,
   practiceInviteLevelFor,
@@ -263,28 +261,4 @@ export function inviteStoppedAfterGuardedReply(
 ): boolean {
   return herInviteAnswer(reply) === "never" ||
     (before && !sheOpensUpForSure(turns, reply));
-}
-
-/**
- * 只看對話，她現在談不談邀約：他剛約、她說「先聊聊」＝這一輪不追著約；她明說還不想見面＝不約。
- *
- * （跟參考實作差兩處，規則本身沒動：她的回覆先過 `readableReply` 截到最後 600 字；「她自己
- * 在約他」改用 `sheInvitesForSure`，同一則既像拒絕又像開口約時算她不談，偏向不教他約。）
- * 呼叫端要先確定最後這幾則是這位角色說的（見 handler 的 `inviteHoldOf`）。
- */
-export function inviteHoldFromChat(
-  turns: readonly PracticeTurn[],
-): InviteHold | null {
-  const lastHis = turns.findLastIndex((turn) => turn.role === "user");
-  const reply = readableReply(
-    turns.slice(lastHis + 1).map((turn) => turn.text).join("\n"),
-  );
-  if (reply === "" || sheInvitesForSure(reply)) return null;
-  const answer = herInviteAnswer(reply);
-  if (answer === "declined" || answer === "never") return "declined";
-  const his = userTurnsOf(turns).at(-1);
-  return his && (answer === "not_now" || answer === "flat_no") &&
-      inviteLevelInContext(his.text, readableReply(his.her)) !== "none"
-    ? "not_now"
-    : null;
 }

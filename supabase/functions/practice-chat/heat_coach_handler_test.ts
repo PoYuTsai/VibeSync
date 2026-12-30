@@ -23,12 +23,25 @@ import {
   validHintJson,
 } from "./handler_test_fake.ts";
 import { heatSessionKey, heatTurnKeys } from "./heat_response.ts";
-import { REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
+import {
+  debriefAgencyLedgerFor,
+  hintAgencyCoachingFor,
+} from "./agency_coaching.ts";
+import { buildHintMessages, REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
+import { resolvePracticeProfile } from "./practice_persona.ts";
+import { buildDebriefMessages } from "./prompt.ts";
+import { storedInviteStopped } from "./relationship_thread.ts";
+import {
+  storedHeatStyleState,
+  styleStateForSession,
+} from "./reply_style_state.ts";
 import {
   DEBRIEF_HOLD_NEXT,
   GAME_INVITE_HOLD_COACHING,
   INVITE_HOLD_COACHING,
   type InviteHold,
+  inviteHoldFor,
+  type StoredInviteHold,
 } from "./invite_maturity.ts";
 import {
   PROBE_DEBRIEF_REWRITES,
@@ -50,7 +63,7 @@ const PREFETCH = { PRACTICE_HINT_PREFETCH_ENABLED: "true" };
 const ON: Record<string, string> = { ...AGENCY, ...RESPONSE };
 const MODES: Mode[] = ["beginner", "game"];
 const ALL_MODES: Mode[] = ["beginner", "game", "standard"];
-const HOLDS: InviteHold[] = ["wary", "declined", "not_now"];
+const HOLDS: StoredInviteHold[] = ["wary", "declined"];
 const GIRL: Record<Mode, string> = {
   beginner: "practice_girl_001",
   standard: "practice_girl_001",
@@ -306,6 +319,34 @@ const TALKED: PracticeTurn[] = [
   { role: "user", text: "我昨天自己煮火鍋" },
   { role: "ai", text: "火鍋欸 你都放什麼料" },
 ];
+/** 這一段對話（他約、她回 500 個「傳」）過得了檢查的講評與拆解卡。 */
+const LONG_COACHING: Record<Mode, string> = {
+  beginner: "你約她週六下午喝咖啡；先接住她的反應，再問她的週末。",
+  standard: "你約她週六下午喝咖啡；先接住她的反應，再問她的週末。",
+  game:
+    "Game 心法：你約她週六下午喝咖啡，現在還沒有邀約窗口。速約任務：先接住她的反應，因為先讓她放鬆，再看是否出現邀約窗口。",
+};
+const LONG_CARD = (game: boolean) =>
+  validDebriefJson({
+    summary: "你約她週六下午喝咖啡，她還沒有明確回應。",
+    strengths: ["你敢直接講出週六下午想喝咖啡的意圖，態度明確。"],
+    watchouts: ["你約她週六下午喝咖啡之後，要先接住她的反應。"],
+    suggestedLine: FINE,
+    dateChance: "low",
+    dateChanceReason: "你約她週六下午喝咖啡，她還沒有見面的意願。",
+    nextInviteMove: "先接住她的反應，問她週末都怎麼過，等她放鬆再說。",
+    ...(game
+      ? {
+        gameBreakdown: {
+          phaseReached: "她對週六喝咖啡還沒回應",
+          missedVariable: "還缺她覺得自在的熟悉感",
+          failureState: "你約她週六下午喝咖啡的提議太早。",
+          nextFirstLine: FINE_2,
+          inviteDirection: "先接住她的反應，等她放鬆再說。",
+        },
+      }
+      : {}),
+  });
 const many = <T>(text: T, n = 4): T[] => Array.from({ length: n }, () => text);
 const NEW_APP = { acceptsGuidanceOnlyHint: true, acceptsNoPasteableHint: true };
 const MID_APP = { acceptsNoPasteableHint: true };
@@ -437,6 +478,8 @@ const HINT_PATHS: [
     more: viaClaim(storedResult(texts, { costDeducted: 1 }), "settled"),
   })],
 ];
+/** 存檔的三種狀態：還在意、明確拒絕過、存檔沒記到什麼（他剛約、她先保留——這一種不讀）。 */
+const STATES: InviteHold[] = ["wary", "declined", "not_now"];
 const DRAFTS: [string, string, string][] = [
   ["兩張都能用", FINE, FINE_2],
   ["有一張在約", INVITING, FINE],
@@ -445,12 +488,12 @@ const DRAFTS: [string, string, string][] = [
 ];
 
 // ── 開著：只有送給模型的字變 ──
-Deno.test("提示的每一條路 × 新手與 Game × 她不談邀約三種 × 模型寫的四種（都能用、有一張在約、全部在約、說她嘴硬）× 三代請求：開著時模型回來以後跟關著一模一樣（回應、每一筆 RPC 含存檔、叫模型的次數、log 除了指令字數）；有叫模型的路，送給模型的字真的變", async () => {
+Deno.test("提示的每一條路 × 新手與 Game × 存檔的三種狀態 × 模型寫的四種（都能用、有一張在約、全部在約、說她嘴硬）× 三代請求：開著時模型回來以後跟關著一模一樣（回應、每一筆 RPC 含存檔、叫模型的次數、log 除了指令字數）；有叫模型的路，送給模型的字真的變", async () => {
   let compared = 0, changed = 0;
   for (const mode of MODES) {
     for (const [path, callsModel, shape] of HINT_PATHS) {
       for (const [written, warmUp, steady] of DRAFTS) {
-        for (const hold of HOLDS) {
+        for (const hold of STATES) {
           for (const app of [NEW_APP, MID_APP, OLD_APP]) {
             const where = `${mode} ${path} ${written} ${hold} ${
               JSON.stringify(app)
@@ -477,11 +520,12 @@ Deno.test("提示的每一條路 × 新手與 Game × 她不談邀約三種 × �
       }
     }
   }
+  // 新手與 Game × 7 條路 × 4 種回答 × 存檔的三種狀態 × 三代請求。
   assertEquals(compared, 2 * 7 * 4 * 3 * 3);
   assertEquals(changed, 2 * 3 * 4 * 3 * 3);
 });
 
-Deno.test("拆解卡 × 請求與帳本九種模式組合 × 她不談邀約三種 × 模型寫的三種（沒在約、建議句在約、整張都在教他約）：開著時模型回來以後跟關著一模一樣、都是一發；帳本是新手或 Game 時送給模型的字真的變，帳本是一般模式時一個字都不變", async () => {
+Deno.test("拆解卡 × 請求與帳本九種模式組合 × 存檔的三種狀態 × 模型寫的三種（沒在約、建議句在約、整張都在教他約）：開著時模型回來以後跟關著一模一樣、都是一發；帳本是新手或 Game 時送給模型的字真的變，帳本是一般模式時一個字都不變", async () => {
   let compared = 0;
   for (const requested of ALL_MODES) {
     for (const ledgerMode of ALL_MODES) {
@@ -506,7 +550,7 @@ Deno.test("拆解卡 × 請求與帳本九種模式組合 × 她不談邀約三�
         }],
       ];
       for (const [written, o] of cards) {
-        for (const hold of HOLDS) {
+        for (const hold of STATES) {
           const where =
             `請求 ${requested}／帳本 ${ledgerMode} ${written} ${hold}`;
           const ask = (env: Record<string, string>) =>
@@ -583,13 +627,13 @@ Deno.test("開關：回應沒設／off／亂填、agency 沒開或只觀察、te
 });
 
 // ── 指令內容 ──
-Deno.test("她不談邀約（三種）× 新手與 Game：提示的指令寫明這輪不約的那一句；拆解卡的指令多「下次要不要約看這裡」那一行；她沒有不談邀約時不多這幾句；關著時一句都沒有", async () => {
+Deno.test("她不談邀約（還在意、明確拒絕過）× 新手與 Game：提示的指令寫明這輪不約的那一句；拆解卡的指令多「下次要不要約看這裡」那一行；她沒有不談邀約時不多這幾句；關著時一句都沒有", async () => {
   for (const mode of MODES) {
     const game = mode === "game";
     const line = game ? GAME_INVITE_HOLD_COACHING : INVITE_HOLD_COACHING;
-    const next = (hold: InviteHold) =>
+    const next = (hold: StoredInviteHold) =>
       `下次第一句與建議句要不要約，看這裡：${DEBRIEF_HOLD_NEXT[hold]}`;
-    const ask = async (hold: InviteHold | null, env = ON) => ({
+    const ask = async (hold: StoredInviteHold | null, env = ON) => ({
       hint: (await hint({
         mode,
         hold,
@@ -685,7 +729,7 @@ Deno.test("換掉的說法：開著時提示與拆解卡（Game 一句）指令�
   assertEquals((await ask(ON)).sent, (await ask(AGENCY)).sent);
 });
 
-Deno.test("她談不談邀約只讀這位角色自己的存檔：那一列是別位角色的、沒有那一列、讀不到——指令跟她沒有不談邀約時一模一樣，畫面上她的上一則也不看；上一場的拒絕不帶過來；那一輪存檔沒寫成或被較舊的請求蓋掉就不讀對話", async () => {
+Deno.test("她談不談邀約只讀這位角色自己存檔裡記著的（還在意、心情、這一場明確拒絕、以後不要約）：那一列是別位角色的、沒有那一列、讀不到——指令跟她沒有不談邀約時一模一樣；上一場的拒絕不帶過來；逐字稿與她最後一則一律不看", async () => {
   for (const mode of MODES) {
     const game = mode === "game";
     const line = game ? GAME_INVITE_HOLD_COACHING : INVITE_HOLD_COACHING;
@@ -710,7 +754,7 @@ Deno.test("她談不談邀約只讀這位角色自己的存檔：那一列是別
     const expectHold = async (
       name: string,
       o: Partial<SideOptions>,
-      want: InviteHold[],
+      want: StoredInviteHold[],
     ) => {
       const r = await ask(o);
       assertEquals(held(r.hint), want, `${mode} ${name}（提示）`);
@@ -752,8 +796,9 @@ Deno.test("她談不談邀約只讀這位角色自己的存檔：那一列是別
         declinedIn: heatSessionKey("last-session"),
       }),
     }, []);
-    // 「他剛約、她先保留」只在那一列就是他這一則判完之後寫的才讀對話。
-    await expectHold("存檔是這一則寫的", { hold: null }, ["not_now"]);
+    // 「他剛約、她先保留」存檔沒記：就算那一列是他這一則判完之後寫的，也不去讀她最後一則。
+    await expectHold("他剛約、她先保留（不讀對話）", { hold: null }, []);
+    await expectHold("同上", { hold: "not_now" }, []);
     await expectHold("那一輪存檔沒寫成（沒有指紋）", {
       facts: factsFor({ version: 1, priorDecline: false, recentActs: [] }),
     }, []);
@@ -1130,5 +1175,150 @@ Deno.test("模型回很長、重複的字（單一個字 × 600、30 個哈、49
       assert(hOn < hOff + 250, `${where} 提示 ${hOn} vs ${hOff}`);
       assert(dOn < dOff + 250, `${where} 拆解卡 ${dOn} vs ${dOff}`);
     }
+  }
+});
+
+// ── 簡化版主審 P1：期限邊界 ──
+Deno.test("期限回歸：她最後一則是 500 個「傳」、存檔的指紋與場次吻合、沒有既存拒絕，剩餘時間貼著 3 秒邊界——新手與 Game 的提示與拆解卡，開著跟關著一樣一發 200，回應、每一筆 RPC、發數相同", async () => {
+  const turns: PracticeTurn[] = [
+    { role: "user", text: "週六下午一起喝咖啡？" },
+    { role: "ai", text: "傳".repeat(500) },
+  ];
+  // 第一次看時鐘是請求開始；之後每一次都是「期限只剩 margin 毫秒」再加上真的花掉的時間。
+  // 所以叫模型以前多花的每一毫秒都會吃掉餘裕；餘裕低於 3 秒就不叫模型、回 503。
+  const clockLeaving = (deadlineMs: number, marginMs: number) => {
+    let started: number | null = null;
+    return () => {
+      if (started === null) {
+        started = performance.now();
+        return 0;
+      }
+      return deadlineMs - marginMs + (performance.now() - started);
+    };
+  };
+  for (const mode of MODES) {
+    for (const kind of ["hint", "debrief"] as const) {
+      const where = `${mode} ${kind}`;
+      const ask = (env: Record<string, string>) => {
+        const o: SideOptions = {
+          mode,
+          turns,
+          hold: null,
+          env,
+          drafts: many(
+            kind === "hint"
+              ? draft(mode, FINE, FINE_2, LONG_COACHING[mode])
+              : LONG_CARD(mode === "game"),
+          ),
+          // 提示總期限 35 秒、拆解卡 45 秒；留 3,040 毫秒（門檻 3,000）。
+          more: {
+            monotonicNow: clockLeaving(kind === "hint" ? 35000 : 45000, 3040),
+          },
+        };
+        return kind === "hint" ? hint(o) : debrief(o);
+      };
+      // 機器偶爾會頓一下（關著也可能掉出邊界）：最多試三次，要有一次關著成功，而且那一次
+      // 開著也一樣。
+      let settled = false;
+      for (let attempt = 0; attempt < 3 && !settled; attempt++) {
+        const off = await ask(AGENCY);
+        if (off.status !== 200) continue;
+        const on = await ask(ON);
+        if (on.status !== 200 && attempt < 2) continue;
+        assertEquals([on.status, on.calls], [200, 1], where + on.body);
+        assertEquals(off.calls, 1, where);
+        assertEquals(JSON.stringify(on.json), JSON.stringify(off.json), where);
+        assertEquals(
+          JSON.stringify(on.rpcCalls),
+          JSON.stringify(off.rpcCalls),
+          where,
+        );
+        settled = true;
+      }
+      assert(settled, `${where}：關著三次都沒在期限內`);
+    }
+  }
+});
+
+Deno.test("量測：她最後一則是 500 個「傳」時，開著多做的「讀她的狀態＋組指令」不到 5 毫秒（取中位數）", () => {
+  const turns: PracticeTurn[] = [
+    { role: "user", text: "週六下午一起喝咖啡？" },
+    { role: "ai", text: "傳".repeat(500) },
+  ];
+  const stored = styleFor("declined", turns);
+  const median = (work: () => unknown) => {
+    const times: number[] = [];
+    for (let i = 0; i < 21; i++) {
+      const started = performance.now();
+      work();
+      times.push(performance.now() - started);
+    }
+    return times.sort((x, y) => x - y)[10];
+  };
+  for (const mode of MODES) {
+    const profile = resolvePracticeProfile(
+      { profileId: GIRL[mode], difficulty: "normal" } as never,
+    );
+    const base = {
+      turns,
+      profile,
+      practiceMode: mode,
+      temperatureScore: 90,
+      familiarityScore: 80,
+    };
+    // 讀她的狀態：handler 的 `inviteHoldOf` 做的那幾步（只讀存檔的欄位，不看逐字稿）。
+    const readState = () => {
+      const style = styleStateForSession(
+        storedHeatStyleState({ replyStyle: stored }),
+        { id: heatSessionKey("session-1"), herReplies: 1 },
+      );
+      return inviteHoldFor({
+        priorDecline: style?.priorDecline === true ||
+          storedInviteStopped({ replyStyle: stored }),
+        repairing: style?.repairing === true,
+        partnerMood: null,
+      });
+    };
+    const agency = (unmarkedQuestions: boolean) => () => {
+      hintAgencyCoachingFor(turns, null, {
+        difficulty: "normal",
+        isGame: mode === "game",
+        profileId: GIRL[mode],
+        ...(unmarkedQuestions ? { unmarkedQuestions: true } : {}),
+      } as never);
+      debriefAgencyLedgerFor(turns, {
+        difficulty: "normal",
+        isGame: mode === "game",
+        profileId: GIRL[mode],
+        ...(unmarkedQuestions ? { unmarkedQuestions: true } : {}),
+      } as never);
+    };
+    const prompts = (on: boolean) => () => {
+      const hold = on ? readState() as StoredInviteHold | null : null;
+      buildHintMessages({
+        ...base,
+        ...(on
+          ? {
+            probeGuide: true,
+            heatState: { stage: null, repairing: false, inviteHold: hold },
+          }
+          : {}),
+      } as never);
+      buildDebriefMessages(turns, profile, {
+        practiceMode: mode,
+        temperatureScore: 90,
+        familiarityScore: 80,
+        ...(on ? { probeGuide: true, inviteHold: hold } : {}),
+      } as never);
+    };
+    const extra = median(prompts(true)) - median(prompts(false)) +
+      median(agency(true)) - median(agency(false));
+    console.log(
+      `PR 8 量測（${mode}）：開著多 ${extra.toFixed(2)}ms；讀狀態 ${
+        median(readState).toFixed(3)
+      }ms`,
+    );
+    assert(extra < 5, `${mode} 多花 ${extra.toFixed(2)}ms`);
+    assert(median(readState) < 1, mode);
   }
 });

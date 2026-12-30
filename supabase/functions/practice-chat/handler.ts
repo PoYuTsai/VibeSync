@@ -108,10 +108,7 @@ import {
   storedProbeState,
   styleStateForSession,
 } from "./reply_style_state.ts";
-import {
-  inviteHoldFromChat,
-  inviteStoppedAfterGuardedReply,
-} from "./invite_reading.ts";
+import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
 import {
   effectiveStageFor,
   nextRepairing,
@@ -271,9 +268,9 @@ import {
 } from "./game_state.ts";
 import { coversSession, interviewStretches } from "./stagnation.ts";
 import {
-  type InviteHold,
   inviteHoldFor,
   inviteMaturityFromLearningScores,
+  type StoredInviteHold,
 } from "./invite_maturity.ts";
 import { resolveLearningSeed } from "./learning_seed.ts";
 import {
@@ -3705,35 +3702,28 @@ export function createPracticeChatHandler(
      *   （null），畫面上她的上一則也不看——分不出是哪一位角色留下的。
      * - 有那一列：這一場記下的「明確拒絕過」（上一場的不帶過來）、「以後也不要約」、「還在意」，
      *   加上那一列記的她的心情。場次帳本的心情不看（帳本不分角色；參考實作會先看帳本）。
-     * - 存檔沒記到的「他剛約、她先保留」才看她最後一則（`inviteHoldFromChat`），而且要那一列
-     *   就是他最後這一則判完之後寫的（`heatBefore` 的指紋與場次都對得上）：這樣畫面上她最後
-     *   那幾則才確定是這位角色回的。那一輪存檔沒寫成、或被較舊的請求蓋掉，就不讀對話。
+     * - 逐字稿與她最後一則一律不看：「他剛約、她先保留」那一種存檔沒記，所以這裡讀不到
+     *   （簡化版主審 P1：去讀她最後一則要跑既有的認字規則，長訊息會吃掉幾十毫秒，剛好卡在
+     *   期限邊界時讓原本拿得到的請求變 503）。這裡只有幾個欄位的讀取，不對任何文字跑規則。
      */
     const heatThreadFacts = threadProfileMismatch
       ? null
       : relationshipThreadState?.recentFacts ?? null;
     const heatThreadExists = !threadProfileMismatch &&
       relationshipThreadState !== null;
-    const inviteHoldOf = (): InviteHold | null => {
+    const inviteHoldOf = (): StoredInviteHold | null => {
       if (!heatThreadExists) return null;
-      const session = heatSessionKey(request.sessionId);
       const stored = styleStateForSession(
         storedHeatStyleState(heatThreadFacts),
-        { id: session, herReplies: ledger.aiCount },
+        { id: heatSessionKey(request.sessionId), herReplies: ledger.aiCount },
       );
-      const fromStore = inviteHoldFor({
+      const hold = inviteHoldFor({
         priorDecline: stored?.priorDecline === true ||
           storedInviteStopped(heatThreadFacts),
         repairing: stored?.repairing === true,
         partnerMood: relationshipThreadState?.partnerState?.mood ?? null,
       });
-      if (fromStore !== null) return fromStore;
-      const written = stored?.heatBefore;
-      const lastHis = heatTurnKeys(request.turns).now;
-      return written !== undefined && lastHis !== null &&
-          written.at === lastHis && written.session === session
-        ? inviteHoldFromChat(request.turns)
-        : null;
+      return hold === "not_now" ? null : hold;
     };
 
     if (request.mode === "hint") {

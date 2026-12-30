@@ -156,8 +156,7 @@ export function inviteMaturityPrompt(
 
 /**
  * heat-response-v1：她現在不談邀約。wary＝有防備，或還在意剛剛那件事；declined＝她明確說過
- * 不要；not_now＝他剛約、她這次先保留（「太快了吧，先聊聊」），只管這一輪。提示、拆解卡都照這
- * 個，不會她說不想、教練卻叫他再約一次。
+ * 不要；not_now＝他剛約、她這次先保留（「太快了吧，先聊聊」），只管這一輪（PR 8 才用到）。
  */
 export type InviteHold = "wary" | "declined" | "not_now";
 
@@ -173,28 +172,30 @@ export function inviteHoldFor(opts: {
   return opts.priorDecline ? "declined" : null;
 }
 
-/** 講給玩家聽的同一件事（提示）。 */
-export const INVITE_HOLD_COACHING: Record<InviteHold, string> = {
+/**
+ * PR 8：提示與拆解卡的指令只認存檔裡記著的兩種。「他剛約、她先保留」（not_now）要去讀她
+ * 最後一則才知道，存檔沒記，這一刀沒有帶進來。
+ */
+export type StoredInviteHold = Exclude<InviteHold, "not_now">;
+
+/** 講給玩家聽的同一件事（提示的指令）。 */
+export const INVITE_HOLD_COACHING: Record<StoredInviteHold, string> = {
   wary:
     "她現在有點不舒服：先接她剛說的，普通聊天就好；不約、不曖昧，不激她，不說她嘴硬或其實心動，也不要再問她剛剛不想講的事。",
   declined:
     "她前面已經明確說過不要：這輪不約，也不換個說法再約，照原本的話題聊。",
-  not_now:
-    "你剛約了，她這次先沒答應：這輪不追著約，也不問原因，不說她嘴硬或其實心動，接她剛說的就好。",
 };
 
 /** 同一件事，Game 提示用：只管約不約，怎麼接她照那一輪的方向。 */
-export const GAME_INVITE_HOLD_COACHING: Record<InviteHold, string> = {
+export const GAME_INVITE_HOLD_COACHING: Record<StoredInviteHold, string> = {
   wary:
     "她現在有點不舒服：這輪不約，「改天」「下次一起」也算約；不激她，不說她嘴硬或其實心動，也不要再追問她剛剛不想講的事。",
   declined:
     "她前面已經明確說過不要：這輪不約，「改天」「下次一起」也算約，也不換個說法再約。",
-  not_now:
-    "你剛約了，她這次先沒答應：這輪不追著約，「改天」「下次一起」也算約，也不問原因，不說她嘴硬或其實心動。",
 };
 
 /** 提示指令裡的邀約證據改成這一份：階段一律當作還不能約。只進指令，守門不看。 */
-export function heldInviteMaturity(hold: InviteHold): InviteMaturity {
+export function heldInviteMaturity(hold: StoredInviteHold): InviteMaturity {
   return {
     ...maturityForStage("not_ready"),
     score: 0,
@@ -204,16 +205,15 @@ export function heldInviteMaturity(hold: InviteHold): InviteMaturity {
 }
 
 /** 她結束前不談邀約：下次怎麼開頭。拆解卡的指令用。 */
-export const DEBRIEF_HOLD_NEXT: Record<InviteHold, string> = {
+export const DEBRIEF_HOLD_NEXT: Record<StoredInviteHold, string> = {
   wary: "她結束前還有點不舒服，先不約、不曖昧，從她願意聊的話題開頭。",
   declined:
     "她已經明確說過不要，不約，也不教他換個說法再約，從她有興趣的話題開頭。",
-  not_now: "他剛約過、她先沒答應，下次第一句先不約，從她有興趣的話題開頭。",
 };
 
 /** 拆解卡：dateChance 看證據，下次第一句要不要約看這一行，兩件事不混用。 */
 export function debriefInviteNowLine(
-  hold: InviteHold | null,
+  hold: StoredInviteHold | null,
   gameMode: boolean,
 ): string {
   const next = hold !== null

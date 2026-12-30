@@ -1,7 +1,7 @@
 import {
-  type InviteHold,
   inviteMaturityFromLearningScores,
   type InviteStage,
+  type StoredInviteHold,
 } from "./invite_maturity.ts";
 import { looksLikeGameSoftInvite } from "./game_invite_classifier.ts";
 import {
@@ -1215,7 +1215,7 @@ export function gameFsmEvidencePrompt(snapshot: GameFsmSnapshot): string {
  */
 export function holdGameInvites(
   snapshot: GameFsmSnapshot,
-  hold: InviteHold | null | undefined,
+  hold: StoredInviteHold | null | undefined,
 ): GameFsmSnapshot {
   if (!hold) return snapshot;
   return {

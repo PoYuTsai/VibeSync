@@ -1,6 +1,6 @@
 // 升溫改版 PR 8（PRACTICE_HEAT_RESPONSE）：提示和拆解卡的指令跟著一致——規則本身。
 //
-// 主審兩輪後這一刀收斂成「只改送給模型的指令」。這裡測各支純函式：只看對話她現在談不談
+// 主審兩輪後這一刀收斂成「只改送給模型的指令」。這裡測各支純函式：她不談
 // 邀約、指令多了哪幾行、換掉的每一句剛好命中一次。期待值是人先寫好的（Bruce 的參考測試與
 // 規格的例句），不是跑出來抄的。接線（開關、模式、換角色、模型回來以後跟關著一模一樣）在
 // `heat_coach_handler_test.ts`。
@@ -8,14 +8,13 @@ import {
   assert,
   assertEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
-import { inviteHoldFromChat } from "./invite_reading.ts";
 import {
   DEBRIEF_HOLD_NEXT,
   debriefInviteNowLine,
   GAME_INVITE_HOLD_COACHING,
   heldInviteMaturity,
   INVITE_HOLD_COACHING,
-  type InviteHold,
+  type StoredInviteHold,
 } from "./invite_maturity.ts";
 import { buildHintMessages } from "./hint.ts";
 import { buildDebriefMessages } from "./prompt.ts";
@@ -33,33 +32,7 @@ import { holdGameInvites } from "./game_fsm.ts";
 
 const u = (text: string): PracticeTurn => ({ role: "user", text });
 const a = (text: string): PracticeTurn => ({ role: "ai", text });
-const HOLDS: InviteHold[] = ["wary", "declined", "not_now"];
-
-// ── 她現在談不談邀約（只看對話的那一半） ──
-Deno.test("只看對話：她明說不想見面＝不約；他剛約她先保留＝這輪不追；改期、答應、沒在約、她自己開口約＝照舊", () => {
-  const asked = [a("嗨"), u("週六下午一起喝咖啡？")];
-  const hold = (reply: string) => inviteHoldFromChat([...asked, a(reply)]);
-  assertEquals(hold("我還不想見面，就聊天吧"), "declined");
-  assertEquals(hold("也太快了吧 先聊聊"), "not_now");
-  assertEquals(hold("不要"), "not_now");
-  assertEquals(hold("這週剛好要值班，下週呢"), null);
-  assertEquals(hold("好啊 幾點"), null);
-  // 他沒在約：她說改天再說不是在回一個約。
-  assertEquals(
-    inviteHoldFromChat([a("嗨"), u("妳在幹嘛"), a("先去洗澡 改天再說")]),
-    null,
-  );
-  // 她自己開口約：不算不談。
-  assertEquals(hold("不然禮拜六一起去吃？"), null);
-  // 她還沒回（最後一則是他）：沒有東西可讀。
-  assertEquals(inviteHoldFromChat(asked), null);
-  assertEquals(inviteHoldFromChat([]), null);
-  // 她連回兩則：合起來看。
-  assertEquals(
-    inviteHoldFromChat([...asked, a("哈哈"), a("也太快了吧 先聊聊")]),
-    "not_now",
-  );
-});
+const HOLDS: StoredInviteHold[] = ["wary", "declined"];
 
 // ── 哪些算「教他約」 ──
 /** 規格的 15 句（轉述她怎麼說、他剛做了什麼、叫他別約）＋最前面三句基本的：都留著。 */
@@ -192,24 +165,19 @@ Deno.test("她不談邀約時的指令：新手與 Game 的提示各寫規格那
       "她現在有點不舒服：先接她剛說的，普通聊天就好；不約、不曖昧，不激她，不說她嘴硬或其實心動，也不要再問她剛剛不想講的事。",
     declined:
       "她前面已經明確說過不要：這輪不約，也不換個說法再約，照原本的話題聊。",
-    not_now:
-      "你剛約了，她這次先沒答應：這輪不追著約，也不問原因，不說她嘴硬或其實心動，接她剛說的就好。",
   });
   assertEquals(GAME_INVITE_HOLD_COACHING, {
     wary:
       "她現在有點不舒服：這輪不約，「改天」「下次一起」也算約；不激她，不說她嘴硬或其實心動，也不要再追問她剛剛不想講的事。",
     declined:
       "她前面已經明確說過不要：這輪不約，「改天」「下次一起」也算約，也不換個說法再約。",
-    not_now:
-      "你剛約了，她這次先沒答應：這輪不追著約，「改天」「下次一起」也算約，也不問原因，不說她嘴硬或其實心動。",
   });
   assertEquals(DEBRIEF_HOLD_NEXT, {
     wary: "她結束前還有點不舒服，先不約、不曖昧，從她願意聊的話題開頭。",
     declined:
       "她已經明確說過不要，不約，也不教他換個說法再約，從她有興趣的話題開頭。",
-    not_now: "他剛約過、她先沒答應，下次第一句先不約，從她有興趣的話題開頭。",
   });
-  const state = (inviteHold: InviteHold | null) => ({
+  const state = (inviteHold: StoredInviteHold | null) => ({
     heatState: { stage: null, repairing: false, inviteHold },
   });
   for (const hold of HOLDS) {
@@ -242,14 +210,9 @@ Deno.test("她不談邀約時的指令：新手與 Game 的提示各寫規格那
       );
     }
   }
-  // 最後一顆提示（Game）：她先保留、拒絕過各一句（附錄六）；有防備照原本「需要修復」那句。
-  const last = (hold: InviteHold | null) =>
+  // 最後一顆提示（Game）：她拒絕過那一句（附錄六）；有防備照原本「需要修復」那句。
+  const last = (hold: StoredInviteHold | null) =>
     hintText("game", { ...state(hold), hintsRemaining: 1 });
-  assert(
-    last("not_now").includes(
-      "lastHint: 這是最後一顆球，之後就沒有提示了。她這次先保留，別因為是最後一顆就再約或先鋪一個邀約；照現在聊的好好聊完就好。",
-    ),
-  );
   assert(
     last("declined").includes(
       "lastHint: 這是最後一顆球，之後就沒有提示了。她前面說過不要，別因為是最後一顆就再約；照現在聊的好好聊完就好。",
@@ -288,7 +251,7 @@ Deno.test("Game 狀態機：她不談邀約時不停在收約那一階，方向�
   >;
   assertEquals(wary.phase, "P4_TENSION");
   assertEquals(wary.speedInviteDirection, "repair_before_invite");
-  for (const hold of ["declined", "not_now"] as const) {
+  for (const hold of ["declined"] as const) {
     const held = holdGameInvites(snapshot, hold) as unknown as Record<
       string,
       unknown
@@ -337,10 +300,18 @@ Deno.test("很長、重複的字串：這一刀留下來的函式都很快跑完
   for (const [name, text] of SHAPES) {
     const turns = [u(text), a(text)];
     const FUNCTIONS: [string, () => unknown][] = [
-      ["inviteHoldFromChat", () => inviteHoldFromChat(turns)],
       [
-        "inviteHoldFromChat（他在約）",
-        () => inviteHoldFromChat([u("週六一起喝咖啡？"), a(text)]),
+        "buildHintMessages（她不談邀約）",
+        () =>
+          buildHintMessages({
+            turns,
+            profile: profileOf(),
+            practiceMode: "game",
+            temperatureScore: 45,
+            familiarityScore: 30,
+            probeGuide: true,
+            heatState: { stage: null, repairing: false, inviteHold: "wary" },
+          } as never),
       ],
       [
         "applyProbeRewrites",

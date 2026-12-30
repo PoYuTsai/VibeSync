@@ -18,9 +18,9 @@ import {
   heldInviteMaturity,
   INVITE_HOLD_COACHING,
   type InviteDateChance,
-  type InviteHold,
   type InviteMaturity,
   inviteMaturityFromLearningScores,
+  type StoredInviteHold,
 } from "./invite_maturity.ts";
 import type { PracticeSceneContext } from "./life_schedule.ts";
 import { taipeiNowLabel, type TaipeiTimeContext } from "./time_context.ts";
@@ -154,7 +154,7 @@ export interface HintHeatState {
   /** 她這一輪用的關係階段；Game 沒有。 */
   readonly stage: RelationshipStage | null;
   readonly repairing: boolean;
-  readonly inviteHold: InviteHold | null;
+  readonly inviteHold: StoredInviteHold | null;
 }
 
 interface HintBuildContext {
@@ -1559,7 +1559,7 @@ ${gameHintFewShotExamples()}
 }
 
 /** heat-response-v1：她不談邀約的這一輪，速約階梯整段換成這一句。 */
-function heldInviteLadderPrompt(hold: InviteHold): string {
+function heldInviteLadderPrompt(hold: StoredInviteHold): string {
   return `speedInviteLadder(hidden guidance):\n- ${
     GAME_INVITE_HOLD_COACHING[hold]
   }\n- 「速約任務：」就寫這輪不約、先把她剛說的接好；怎麼接照「本輪方向」。\n\n`;
@@ -1700,12 +1700,9 @@ function looksLikePreferenceQuestionToUser(text: string): boolean {
 function lastHintPrompt(
   hintsRemaining: number | undefined,
   route: GameInviteRoute,
-  hold: InviteHold | null = null,
+  hold: StoredInviteHold | null = null,
 ): string {
   if (hintsRemaining === undefined || hintsRemaining > 1) return "";
-  if (hold === "not_now") {
-    return "lastHint: 這是最後一顆球，之後就沒有提示了。她這次先保留，別因為是最後一顆就再約或先鋪一個邀約；照現在聊的好好聊完就好。\n";
-  }
   if (hold === "declined") {
     return "lastHint: 這是最後一顆球，之後就沒有提示了。她前面說過不要，別因為是最後一顆就再約；照現在聊的好好聊完就好。\n";
   }
