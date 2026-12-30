@@ -18,6 +18,7 @@ import {
   heldInviteMaturity,
   INVITE_HOLD_COACHING,
   type InviteDateChance,
+  type InviteHold,
   type InviteMaturity,
   inviteMaturityFromLearningScores,
   type StoredInviteHold,
@@ -136,6 +137,12 @@ export interface PracticeHintResult {
   coaching: string;
   /** 非空＝本輪不給可貼句，這是原因說明。 */
   noPasteableReason?: string;
+  /**
+   * heat-response-v1（PR 8 重做）：`guidance`＝她還想聊，只是這次沒有適合直接送出的句子；
+   * 畫面不放禁止圖示、不勸他結束。省略＝照原本的空提示。只出現在回應裡（組回應那一刻由
+   * `hintForHold` 加上），存檔裡的那一份永遠沒有這一格。
+   */
+  noPasteableKind?: "guidance";
 }
 
 export interface PracticeHintDecision {
@@ -3334,6 +3341,15 @@ export function degradeStructuralHintCandidate<T>(opts: {
   return null;
 }
 
+/**
+ * 她不談邀約，這一份的每一句又都在約（或把她的「不」說成心動）：新版 App 只拿到這一句方向
+ * （規格 PR 8「只給方向的提示」，字面照規格）。`not_now` 存檔讀不到，這一刀用不到，照規格留著。
+ */
+export const HOLD_GUIDANCE: Record<InviteHold, string> = {
+  not_now: "她想先聊聊。接著她剛才的話聊就好。",
+  declined: "她說過先不要見面。接著她剛才的話聊就好。",
+  wary: "她現在有點不舒服，先不約。接著她剛才的話聊就好。",
+};
 /** 每一句都在追問她剛說不想講的事：也只給方向。 */
 export const REFUSED_TOPIC_GUIDANCE =
   "她剛說不想講這個。先放下，接著聊別的就好。";
