@@ -16,6 +16,10 @@ import {
   validDebriefJson,
   validHintJson,
 } from "./handler_test_fake.ts";
+import { applyGameLearningDelta, evaluateGameFsm } from "./game_fsm.ts";
+import { recentStagnation } from "./stagnation.ts";
+import type { LearningJudgement } from "./temperature.ts";
+import type { PracticeTurn } from "./validate.ts";
 import { TEST_EMAILS } from "../_shared/quota.ts";
 
 type Mode = "beginner" | "game";
@@ -435,6 +439,7 @@ async function side(
     )
   ) as [Json, string[]];
   assert(state.claudeCalls.length > 0, JSON.stringify(json));
+  assertEquals(response.status, 200, JSON.stringify(json));
   return {
     status: response.status as number,
     prompt: JSON.stringify(state.claudeCalls[0].messages),
@@ -498,5 +503,130 @@ Deno.test("Game 拆解卡：這場連問過，開著才多一行「連問最多�
         .prompt,
       off.prompt,
     );
+  }
+});
+
+// ── 主審第 1 輪 ──
+const userTurns = (...lines: string[]): PracticeTurn[] =>
+  lines.map((text) => ({ role: "user", text }));
+
+Deno.test("連問那一則判定有接住、卻因為有壓迫感真的扣分：原因照判定原本的，不寫成持平", () => {
+  const turns = userTurns("妳幾歲", "妳住哪", "妳做什麼的", "妳薪水多少")
+    .flatMap((turn, i): PracticeTurn[] =>
+      i === 0 ? [turn] : [{ role: "ai", text: "嗯" }, turn]
+    );
+  const snapshot = evaluateGameFsm({
+    turns,
+    temperatureScore: 30,
+    familiarityScore: 20,
+    heatScoring: true,
+  });
+  assert(snapshot.failureStates.includes("BORING"));
+  const judge = (delta: number) =>
+    ({
+      score: 30,
+      delta,
+      band: "warm",
+      reason: "有點壓迫感",
+      familiarityScore: 20,
+      familiarityDelta: 0,
+      stage: "stranger",
+      stageLabel: "陌生",
+      classification: { connection: "caught", testHandling: "none" },
+    }) as unknown as LearningJudgement;
+  const apply = (delta: number, heatScoring: boolean) =>
+    applyGameLearningDelta({
+      judgement: judge(delta),
+      currentTemperature: 30,
+      currentFamiliarity: 20,
+      snapshot,
+      ...(heatScoring ? { heatScoring: true } : {}),
+    });
+  const deducted = apply(-2, true);
+  assert(deducted.delta < 0);
+  assertEquals(deducted.reason, "有點壓迫感");
+  // 本來要加、被鎖成 0 的那一則才換原因；關著兩種都照舊。
+  const blocked = apply(2, true);
+  assertEquals([blocked.delta, blocked.reason], [0, INTERVIEW_REASON]);
+  assertEquals(apply(2, false).reason, "有點壓迫感");
+  assertEquals(apply(-2, false).reason, "有點壓迫感");
+});
+
+Deno.test("一長串重複的字不會讓認字規則卡住（每則上限 500 字）", () => {
+  const long = [
+    "我" + "剛".repeat(490) + "在想",
+    "哈".repeat(490) + "我也是啦妳呢",
+    "我也" + "哈".repeat(490) + "嗯",
+    "對啊".repeat(160) + "我也覺得妳",
+  ];
+  const started = performance.now();
+  for (const text of long) {
+    recentStagnation([
+      { role: "ai", text: "你呢 最近在忙什麼" },
+      { role: "user", text },
+      { role: "ai", text: "是喔" },
+      { role: "user", text },
+    ]);
+  }
+  const elapsed = performance.now() - started;
+  assert(elapsed < 1000, `認字花了 ${Math.round(elapsed)}ms`);
+});
+
+Deno.test("改寫後的兩條規則跟 Bruce 參考實作認得的字串一樣", () => {
+  // 參考實作的原樣（短字串上沒有回頭試的問題，只拿來對答案）。
+  const refAsked = /我(剛剛?|不是|之前|上次)*問(過)?(了)?[你妳]?/gu;
+  const newAsked = /我(剛|不是|之前|上次)*問(過)?(了)?[你妳]?/gu;
+  const refAgree =
+    /^(哈+|喔|嗯|對啊?|真的)*我也(是|一樣|有|對|愛|會|想|喜歡|覺得|不會|不喜歡|這樣(覺得|想)?)?(欸|啊|耶|喔|啦|哈+)*$/u;
+  const newAgree =
+    /^(哈|喔|嗯|對啊?|真的)*我也(是|一樣|有|對|愛|會|想|喜歡|覺得|不會|不喜歡|這樣(覺得|想)?)?(欸|啊|耶|喔|啦|哈)*$/u;
+  const parts = [
+    "我",
+    "剛",
+    "剛剛",
+    "不是",
+    "之前",
+    "上次",
+    "問",
+    "過",
+    "了",
+    "妳",
+    "住哪",
+  ];
+  const agreeParts = [
+    "哈",
+    "哈哈",
+    "喔",
+    "嗯",
+    "對",
+    "對啊",
+    "真的",
+    "我也",
+    "是",
+    "這樣覺得",
+    "欸",
+    "啦",
+    "妳呢",
+  ];
+  const combos = (pool: string[]) => {
+    const out: string[] = [""];
+    for (const a of pool) {
+      out.push(a);
+      for (const b of pool) {
+        out.push(a + b);
+        for (const c of pool) out.push(a + b + c, a + b + c + pool[0] + b);
+      }
+    }
+    return out;
+  };
+  for (const text of combos(parts)) {
+    assertEquals(
+      text.replace(newAsked, "|"),
+      text.replace(refAsked, "|"),
+      text,
+    );
+  }
+  for (const text of combos(agreeParts)) {
+    assertEquals(newAgree.test(text), refAgree.test(text), text);
   }
 });

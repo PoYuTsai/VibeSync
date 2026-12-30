@@ -2621,6 +2621,7 @@ Deno.test({
     const isGame = (name: string) => name.split("／")[1] === "game";
     const gameChanged = new Set<string>();
     const gameSideChanged: string[] = [];
+    const gameChatEffective: string[] = [];
     for (const c of equivalenceCases()) {
       const expected = parseGolden(c.name);
       const agencyOn = await observableDigest(c, "true");
@@ -2656,6 +2657,13 @@ Deno.test({
         if (isGame(c.name)) {
           if (digestLine(on) !== digestLine(base)) {
             gameChanged.add(c.name);
+            // 只多 telemetry 的 key 不算生效（主審第 1 輪 P2）：agency 兩種狀態各自
+            // 都要看到送給模型的字與落帳真的變了。
+            if (c.name.startsWith("chat／")) {
+              assert(on.messages !== base.messages, `${label} / messages 要變`);
+              assert(on.rpc !== base.rpc, `${label} / rpc 要變`);
+              gameChatEffective.push(label);
+            }
             if (!c.name.startsWith("chat／")) gameSideChanged.push(c.name);
           }
           continue;
@@ -2674,6 +2682,7 @@ Deno.test({
       c.name.startsWith("chat／game")
     );
     assertEquals(gameChanged.size, gameChatCases.length);
+    assertEquals(gameChatEffective.length, gameChatCases.length * 2);
     // 案例表的 Game 提示與拆解卡逐字稿沒有連問、也沒有落帳，開著時恰好零差異；這裡照實
     // 斷言。真的會變的情形由 heat_scoring_handler_test.ts 守。哪天這幾案多了連問，這個
     // 斷言會提醒把那一面也收進來。

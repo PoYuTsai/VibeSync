@@ -1152,7 +1152,9 @@ export function applyGameLearningDelta(opts: {
   return {
     ...opts.judgement,
     // 有接住卻沒加分的那一則，原因要寫擋下的理由，不能照舊寫「有接住…升溫」。
-    ...(opts.heatScoring && hasPositiveGameEvidence && !canEarnPositive
+    // 真的扣分的那一則（接住了但有壓迫感）照判定原本的原因，不能寫成持平。
+    ...(opts.heatScoring && hasPositiveGameEvidence && !canEarnPositive &&
+        heatDelta === 0
       ? { reason: stagnationReason(opts.snapshot.failureStates) }
       : {}),
     score,
