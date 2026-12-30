@@ -109,12 +109,6 @@ export interface PracticeChatRequest {
    */
   acceptsNoPasteableHint?: boolean;
   /**
-   * heat-response-v1：這個 build 分得出「先照她的話聊」和「她要求停止聯絡」兩種空提示
-   * （`noPasteableKind`）。上面那一格只代表收得下空提示，畫面會勸他收手。
-   * 只認布林 `true`；沒帶、`false`、字串或其他型別一律當作沒帶（連 key 都不放），不回 400。
-   */
-  acceptsGuidanceOnlyHint?: true;
-  /**
    * 生活圈私訊引用（規格 9.2）：他回的那則她的貼文的鍵。chat（PR-9a）、hint 與
    * debrief（PR-9b）都收；不是字串、空字串或太長一律當作沒帶，不回 400（新 client
    * 打到舊行為也不會壞）。作者、抽卡、貼文與時間由 handler 在旗標開著時自己查
@@ -387,7 +381,6 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
   }
 
   const acceptsNoPasteableHint = raw.acceptsNoPasteableHint === true;
-  const acceptsGuidanceOnlyHint = raw.acceptsGuidanceOnlyHint === true;
 
   // 生活圈私訊引用（chat 是 PR-9a，hint 與 debrief 是 PR-9b）：三種 mode 都收，格式
   // 不對一律當作沒帶（不回 400）。鍵本身對不對、是不是抽過的她，由 handler 在旗標開著
@@ -510,9 +503,6 @@ export function validateRequest(raw: unknown): PracticeChatRequest {
     expectedAiCount,
     prefetch,
     acceptsNoPasteableHint,
-    ...(acceptsGuidanceOnlyHint
-      ? { acceptsGuidanceOnlyHint: true as const }
-      : {}),
     // 沒帶就不放這兩個欄位（連 undefined 都不放），舊的請求形狀一個 key 都不變。
     ...(quotedMomentRef !== undefined
       ? {

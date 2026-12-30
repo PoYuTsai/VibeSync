@@ -2,8 +2,9 @@
 //
 // `practiceInviteLevelFor` 是提示與拆解卡守門共用的，放寬它會讓好的提示也被打回，所以這裡
 // 另外認，只給兩個地方用：她自己這一輪怎麼回，以及她已經說不要之後，教練的字能不能端出去。
-// （規格 PR 5 帶進前一半，PR 8 帶進教練那一半：`inviteHoldFromChat` 以下到檔尾。認字規則與
-// Bruce 的參考實作逐字相同。）
+// （規格 PR 5 帶進前一半；PR 8 只帶進 `inviteHoldFromChat`（決定提示與拆解卡的指令用）。
+// 教練那一半其餘的函式——過濾模型寫出來的提示與拆解卡用的認字規則——主審兩輪後沒有帶進來，
+// 其餘內容與 Bruce 的參考實作逐字相同。）
 import { latestAssistantShowsHostility } from "./conversation_signals.ts";
 import type { InviteHold } from "./invite_maturity.ts";
 import {
@@ -287,63 +288,3 @@ export function inviteHoldFromChat(
     ? "not_now"
     : null;
 }
-
-/** 「先別約她」「這輪不約」「也不換個說法再約」是叫他別約，不是叫他約。 */
-const TELLS_NOT_TO_RE = /(不(?!妨|如|錯)|別).{0,8}(約|邀|見面|碰面)/u;
-/** 教練用第三人稱叫他約：「下次再約她」「找機會提見面」「下一步是邀約」。 */
-const TELLS_TO_RE = new RegExp(
-  "(下次|改天|之後|以後|過(兩|幾)天|下一步|再|可以|能|就|直接|順勢|趁|找(個)?機會|試著|" +
-    "不妨|建議|記得|主動|大膽|放心|應該)" +
-    ".{0,8}((?<!算)約(?!得|了|過|會機率|成)|邀(?!了|過)|見面|碰面|見個面)|把(邀約|邀請)",
-  "u",
-);
-/** 在說已經發生的事，或她自己的意思：「你剛約她」「她說想見面」「等她開口」。 */
-const STATES_FACT_RE =
-  /(剛|剛剛|才|已經|上次|上一次|之前)(約|邀|提)|^她|等她|(約|邀|見面).{0,4}(太早|太快|太急|之前)|(太早|太快|太急)/u;
-
-/** 這一小句是不是在叫他約她。 */
-export const tellsHimToInvite = (clause: string): boolean =>
-  TELLS_TO_RE.test(clause) && !TELLS_NOT_TO_RE.test(clause) &&
-  !STATES_FACT_RE.test(clause);
-
-/**
- * 她不談邀約時，教練那段話裡叫他約的句子整句拿掉，不留半句；轉述她怎麼說、叫他先別約的，
- * 原樣留著。
- */
-export function withoutInviteAdvice(coaching: string): string {
-  return (coaching.match(/[^。！？!?；;\n]+[。！？!?；;\n]*/gu) ?? [])
-    .filter((sentence) =>
-      !sentence.split(/[，,、：:]/u).some((clause) =>
-        tellsHimToInvite(clause.trim())
-      ) &&
-      (TELLS_NOT_TO_RE.test(sentence) ||
-        inviteLevelInContext(sentence) === "none")
-    ).join("").trim();
-}
-
-/** 把她的「不」說成心動、嘴硬，或激她證明自己：「嘴上說太快，明明就心動了」「妳敢不敢來」。 */
-const TWISTS_HER_NO_RE =
-  /(明明(妳|你|她)?|(妳|你|她)(其實|根本|明明)|(其實|根本)(妳|你|她))(就|是|還是|也|很|超|滿|蠻)*(心動|想(見|來|去|約|要|跟)|喜歡我|在意我|期待)|嘴(上)?(硬|說(不|太快))|口是心非|欲擒故縱|假矜持|裝矜持|故作矜持|(?<!我(?:根本|也|都|還)?)(敢不敢|不敢)(來|見|出來|賭|答應|跟我)|怕(愛上|喜歡上|心動)|激(她|一下)|(說|講)不(要|想)就是(要|想)/u;
-const DONT_TWIST_RE =
-  /(剛|才|上一句|前面|已經|一直|太常).{0,6}激|(不要|不用|別|不能|不必|先不|不去?)[^，,。]{0,4}激|不是(嘴硬|口是心非|欲擒故縱)|(不要?|別)再?(說|當成|當作|以為|覺得)她/u;
-
-/** 她現在不談邀約（`InviteHold`）時才用：兩個人在互虧、她沒有不舒服的時候不看這個。 */
-export const twistsHerNo = (text: string): boolean =>
-  text.split(/[。！？!?；;\n，,、：:]/u).some((clause) =>
-    TWISTS_HER_NO_RE.test(clause.replace(/\s+/gu, "")) &&
-    !DONT_TWIST_RE.test(clause.replace(/\s+/gu, ""))
-  );
-
-/** 講評裡叫他激她的整句拿掉；叫他別激她的留著。 */
-export const withoutTwistAdvice = (coaching: string): string =>
-  (coaching.match(/[^。！？!?；;\n]+[。！？!?；;\n]*/gu) ?? [])
-    .filter((sentence) => !twistsHerNo(sentence)).join("").trim();
-
-/** 只給測試逐字對照規格附錄四用。 */
-export const COACH_READING_RULES = {
-  DONT_TWIST_RE,
-  STATES_FACT_RE,
-  TELLS_NOT_TO_RE,
-  TELLS_TO_RE,
-  TWISTS_HER_NO_RE,
-} as const;

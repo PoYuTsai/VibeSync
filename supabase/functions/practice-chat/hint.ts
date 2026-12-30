@@ -98,12 +98,6 @@ import {
   type HintFactClaim,
   partnerFactClaimsFromProfile,
 } from "./hint_fact_ledger.ts";
-import {
-  inviteLevelInContext,
-  twistsHerNo,
-  withoutInviteAdvice,
-  withoutTwistAdvice,
-} from "./invite_reading.ts";
 import { asksWhatSheWontSay } from "./stagnation.ts";
 
 export type HintTacticalMove =
@@ -142,11 +136,6 @@ export interface PracticeHintResult {
   coaching: string;
   /** 非空＝本輪不給可貼句，這是原因說明。 */
   noPasteableReason?: string;
-  /**
-   * heat-response-v1：`guidance`＝她還想聊，只是這次沒有適合直接送出的句子；畫面不放禁止圖示、
-   * 不勸他結束。省略＝她要求停止聯絡，照原本的保護。
-   */
-  noPasteableKind?: "guidance";
 }
 
 export interface PracticeHintDecision {
@@ -182,8 +171,6 @@ interface HintBuildContext {
   sessionTurns?: number;
   /** PRACTICE_HEAT_RESPONSE：見 `evaluateGameFsm` 的同名選項。省略＝照舊。 */
   ignoreFrameKeywords?: boolean;
-  /** heat-response-v1：見 `buildHintMessages` 的同名選項。 */
-  heatState?: HintHeatState | null;
 }
 
 interface HintParseOptions {
@@ -1038,10 +1025,7 @@ export function buildHintDecision(
       sessionTurns: opts.sessionTurns,
       ignoreFrameKeywords: opts.ignoreFrameKeywords,
     });
-    const snapshot = holdGameInvites(
-      effectiveGameFsmSnapshot(freshSnapshot, opts.gameState),
-      opts.heatState?.inviteHold,
-    );
+    const snapshot = effectiveGameFsmSnapshot(freshSnapshot, opts.gameState);
     const tacticDirective = gameTacticDirectiveFor({
       phase: snapshot.phase,
       failures: snapshot.failureStates,
@@ -1099,26 +1083,24 @@ export function buildHintDecision(
   // 守門要跟 prompt 用同一份下限：prompt 放行模糊邀約、守門還照原始分數算
   // not_ready 的話，模型照做的那句會被 invalid_invite_route 打回去。
   const beginnerTurns = userTurnCountOf(opts.turns);
-  const relationshipStage = beginnerHintStage({
-    turns: opts.turns,
-    profile: opts.profile,
+  const relationshipStage = applyStageFloor(
+    relationshipStageFor(familiarityScore, temperatureScore),
+    practiceStageFloorFor(
+      beginnerTurns,
+      opts.partnerMood ?? null,
+      opts.profile.difficulty,
+    ),
+  );
+  const maturity = inviteMaturityFromLearningScores({
     temperatureScore,
     familiarityScore,
-    partnerMood: opts.partnerMood,
-    heatState: opts.heatState,
+    partnerMood: opts.partnerMood ?? null,
+    stageFloor: practiceInviteFloorFor(
+      beginnerTurns,
+      opts.partnerMood ?? null,
+      opts.profile.difficulty,
+    ),
   });
-  const maturity = opts.heatState?.inviteHold
-    ? heldInviteMaturity(opts.heatState.inviteHold)
-    : inviteMaturityFromLearningScores({
-      temperatureScore,
-      familiarityScore,
-      partnerMood: opts.partnerMood ?? null,
-      stageFloor: practiceInviteFloorFor(
-        beginnerTurns,
-        opts.partnerMood ?? null,
-        opts.profile.difficulty,
-      ),
-    });
   const targetVariable = maturity?.stage === "not_ready" || !maturity
     ? "安全感與熟悉感"
     : maturity.stage === "soft_invite_ready"
@@ -3355,79 +3337,49 @@ export function degradeStructuralHintCandidate<T>(opts: {
   return null;
 }
 
-/** 她不談邀約，這次寫出來的又每一句都在約：只給這一句方向。 */
-export const HOLD_GUIDANCE: Record<InviteHold, string> = {
-  not_now: "她想先聊聊。接著她剛才的話聊就好。",
-  declined: "她說過先不要見面。接著她剛才的話聊就好。",
-  wary: "她現在有點不舒服，先不約。接著她剛才的話聊就好。",
-};
 /** 每一句都在追問她剛說不想講的事：也只給方向。 */
 export const REFUSED_TOPIC_GUIDANCE =
   "她剛說不想講這個。先放下，接著聊別的就好。";
 
 /**
- * heat-response-v1：她現在不談邀約（`InviteHold`）時，端給他的字一句都不能叫他約。講評裡叫他約
- * 的句子直接拿掉。可貼句照 `keep`：
- * - all：兩句都要能用，有一句在約就整份打回重寫（第一、二次）。
+ * heat-scoring-v1：她剛說不想講的事，端給他的可貼句不能又問一次（照著問會被扣分）。跟扣分用
+ * 同一支 `asksWhatSheWontSay`，把提示那一句接在對話後面看。可貼句照 `keep`：
+ * - all：兩句都要能用，有一句在問就整份打回重寫（第一、二次）。
  * - one：留下能用的那一句，都不能用就換另一份。
- * - any：真的都在約，就不給句子，只說一句方向；她要求停止聯絡的，照原本的說法。
+ * - any：真的都在問，就不給句子，只說一句方向；她要求停止聯絡的，照原本的說法。
  *
- * 同一道檢查也擋兩種照著回會惹她不舒服的句子：她不談邀約時，把她的「不」說成心動或激她；
- * 不管談不談邀約（`hold` 省略或 null），她剛說不想講的事又問一次（heat-scoring-v1，跟扣分用
- * 同一支 `asksWhatSheWontSay`，把提示那一句接在對話後面看）。
- *
- * 沒有東西要改時回傳原本那個物件（呼叫端靠這個知道存著的那份不用動）。
+ * 這一張先只擋「又問」這一道；她不談邀約時擋約她、激她的句子（`hold`）後面的 PR 再加。
  */
 export function hintWithoutInvites(
   result: PracticeHintResult,
   opts: {
     turns: readonly PracticeTurn[];
-    hold?: InviteHold | null;
-    practiceMode?: PracticeLearningMode;
     keep: "all" | "one" | "any";
   },
 ): PracticeHintResult {
   const her = opts.turns.filter((turn) => turn.role === "ai").at(-1)?.text ??
     "";
-  const hold = opts.hold ?? null;
   const pressing = (text: string) =>
     asksWhatSheWontSay([...opts.turns, { role: "user", text }]);
-  const replies = result.replies.filter((reply) =>
-    !pressing(reply.text) &&
-    (hold === null ||
-      (inviteLevelInContext(reply.text, her) === "none" &&
-        !twistsHerNo(reply.text)))
-  );
+  const replies = result.replies.filter((reply) => !pressing(reply.text));
   const dropped = result.replies.length - replies.length;
   if (dropped > 0 && (opts.keep === "all" || replies.length === 0)) {
     if (opts.keep !== "any") {
       throw new Error("hint_quality_invalid_invite_route");
     }
   }
-  if (hold === null && dropped === 0) return result;
-  const onHold = hold === null
-    ? REFUSED_TOPIC_GUIDANCE
-    : opts.practiceMode === "game"
-    ? GAME_INVITE_HOLD_COACHING[hold]
-    : INVITE_HOLD_COACHING[hold];
-  // 有一句被拿掉時，講評可能就在講那一句，整段換成不約（或先放下）的說明。
-  const coaching = dropped > 0
-    ? onHold
-    : withoutTwistAdvice(withoutInviteAdvice(result.coaching)) || onHold;
-  if (dropped === 0 && coaching === result.coaching) return result;
+  if (dropped === 0) return result;
   return {
     ...result,
     replies,
-    coaching,
-    ...(dropped > 0 && replies.length === 0
-      ? latestAssistantShowsHostility(her)
-        ? { noPasteableReason: SERVER_NO_PASTEABLE_REASON }
-        : {
-          noPasteableReason: hold === null
-            ? REFUSED_TOPIC_GUIDANCE
-            : HOLD_GUIDANCE[hold],
-          noPasteableKind: "guidance" as const,
-        }
+    // 有一句被拿掉時，講評可能就在講那一句，整段換成先放下的說明。
+    coaching: REFUSED_TOPIC_GUIDANCE,
+    ...(replies.length === 0
+      ? {
+        noPasteableReason: latestAssistantShowsHostility(her)
+          ? SERVER_NO_PASTEABLE_REASON
+          : REFUSED_TOPIC_GUIDANCE,
+      }
       : {}),
   };
 }

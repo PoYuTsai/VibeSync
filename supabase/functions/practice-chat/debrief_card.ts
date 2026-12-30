@@ -30,12 +30,6 @@ import {
   rejectGenericPasteablePracticeText,
   rejectKnownCannedPracticeText,
 } from "./practice_visible_quality.ts";
-import { DEBRIEF_HOLD_NEXT, type InviteHold } from "./invite_maturity.ts";
-import {
-  inviteLevelInContext,
-  twistsHerNo,
-  withoutInviteAdvice,
-} from "./invite_reading.ts";
 import {
   type PracticeInviteLevel,
   practiceInviteLevelFor,
@@ -1038,61 +1032,6 @@ function cardContradictsHintStrategy(
   );
 }
 
-/**
- * heat-response-v1：她結束前不談邀約（`InviteHold`）時，拆解卡不能教他再約。講評裡叫他約的句子
- * 換成「下次怎麼開頭」。兩句台詞：`strict`（第一、二次）有一句在約就打回重寫；最後補救時拿掉在
- * 約的那半句，剩下的話不成句就借另一句。
- *
- * 補救時兩句都救不回來（新手只有一句、或 Game 兩句都在約）：台詞照模型寫的留著，講評照樣
- * 清掉。參考實作這裡是丟例外、整張卡變成可以重試的 503；但關著時同一份回答拿得到卡，再按
- * 一次多半也一樣，所以不讓「開著」比「關著」多一種拿不到卡的情況（跟提示的「照今天整份給」
- * 同一個取捨）。
- */
-export function debriefWithoutInvites(
-  card: DebriefCard,
-  hold: InviteHold,
-  strict: boolean,
-): DebriefCard {
-  const game = card.gameBreakdown;
-  const lines = [card.suggestedLine, ...(game ? [game.nextFirstLine] : [])];
-  // 說她嘴硬、激她來的台詞也一樣不能給；講評裡檢討「你剛才激她」的話不動。
-  const inviting = (line: string) =>
-    inviteLevelInContext(line) !== "none" || twistsHerNo(line);
-  if (strict && lines.some(inviting)) {
-    throw new Error("debrief_invites_on_hold");
-  }
-  const kept = lines.map((line) => {
-    if (!inviting(line)) return line;
-    const rest = withoutInviteAdvice(line);
-    return Array.from(rest).length >= 6 && !inviting(rest) ? rest : "";
-  });
-  const spare = kept.find((line) => line !== "");
-  // 兩句都救不回來：台詞原樣（見上面的說明），下面只清講評。
-  const lineAt = (index: number) => kept[index] || spare || lines[index];
-  const advice = (text: string) =>
-    withoutInviteAdvice(text) || DEBRIEF_HOLD_NEXT[hold];
-  const watchouts = card.watchouts.map(withoutInviteAdvice).filter((line) =>
-    line !== ""
-  );
-  return {
-    ...card,
-    // 誇他做得好的地方、機率的理由都是在講這一場，不動。
-    summary: advice(card.summary),
-    watchouts: watchouts.length > 0 ? watchouts : [DEBRIEF_HOLD_NEXT[hold]],
-    suggestedLine: lineAt(0),
-    nextInviteMove: advice(card.nextInviteMove),
-    ...(game
-      ? {
-        gameBreakdown: {
-          ...game,
-          nextFirstLine: lineAt(1),
-          inviteDirection: advice(game.inviteDirection),
-        },
-      }
-      : {}),
-  };
-}
-
 function debriefAnalyticalFields(card: DebriefCard): string[] {
   return [
     card.summary,
@@ -1787,8 +1726,6 @@ function parseDebriefCardInner(
 export function salvageDebriefCandidate(opts: {
   failures: readonly { model: string; code?: string; raw?: string }[];
   parseOptions: Parameters<typeof parseDebriefCard>[1];
-  /** heat-response-v1：她不談邀約；救回來的卡也不能教他再約。省略＝照舊。 */
-  inviteHold?: InviteHold | null;
 }): { card: DebriefCard; model: string } | null {
   for (const failure of opts.failures) {
     if (typeof failure.raw !== "string" || failure.raw.length === 0) continue;
@@ -1799,12 +1736,7 @@ export function salvageDebriefCandidate(opts: {
         degradeStructuralDefects: true,
         salvagePass: true,
       });
-      return {
-        card: opts.inviteHold
-          ? debriefWithoutInvites(card, opts.inviteHold, false)
-          : card,
-        model: failure.model,
-      };
+      return { card, model: failure.model };
     } catch {
       continue; // 這張救不了（踩到紅線或格式壞掉），換下一張
     }

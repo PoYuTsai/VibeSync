@@ -193,7 +193,7 @@ export const GAME_INVITE_HOLD_COACHING: Record<InviteHold, string> = {
     "你剛約了，她這次先沒答應：這輪不追著約，「改天」「下次一起」也算約，也不問原因，不說她嘴硬或其實心動。",
 };
 
-/** 提示的邀約證據改成這一份：階段一律當作還不能約，守門也跟著擋。 */
+/** 提示指令裡的邀約證據改成這一份：階段一律當作還不能約。只進指令，守門不看。 */
 export function heldInviteMaturity(hold: InviteHold): InviteMaturity {
   return {
     ...maturityForStage("not_ready"),
@@ -203,7 +203,7 @@ export function heldInviteMaturity(hold: InviteHold): InviteMaturity {
   };
 }
 
-/** 她結束前不談邀約：下次怎麼開頭。拆解卡的指令與最後補字共用。 */
+/** 她結束前不談邀約：下次怎麼開頭。拆解卡的指令用。 */
 export const DEBRIEF_HOLD_NEXT: Record<InviteHold, string> = {
   wary: "她結束前還有點不舒服，先不約、不曖昧，從她願意聊的話題開頭。",
   declined:
