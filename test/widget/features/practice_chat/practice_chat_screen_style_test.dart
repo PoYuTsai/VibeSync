@@ -35,12 +35,15 @@ import 'package:vibesync/features/practice_chat/presentation/widgets/practice_re
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_reveal_painters.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_reveal_theme.dart';
 import 'package:vibesync/features/practice_chat/presentation/widgets/practice_reveal_timing.dart';
+import 'package:vibesync/features/practice_chat/presentation/widgets/practice_temperature_copy.dart';
 import 'package:vibesync/features/subscription/data/providers/subscription_providers.dart';
 import 'package:vibesync/features/subscription/domain/services/subscription_tier_helper.dart';
 import 'package:vibesync/features/subscription/presentation/paywall_entry.dart';
 import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 import 'package:vibesync/shared/widgets/brand/brand_kit.dart';
 import 'package:vibesync/shared/widgets/chat_bubble.dart';
+import '../../../helpers/onboarding_test_harness.dart'
+    show loadOnboardingRealFonts;
 import '../../../helpers/text_not_clipped.dart';
 
 class _UnusedPracticeSessionBox extends Fake implements Box<PracticeSession> {}
@@ -422,6 +425,8 @@ class _SeededPracticeChatController extends PracticeChatController {
         ) {
     state = seed;
   }
+
+  void show(PracticeChatState next) => state = next;
 }
 
 /// 圖鑑點卡縫（startProfileId）：只錄 startSessionWithProfile 呼叫（含參數）。
@@ -2036,9 +2041,558 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('回复'), findsNothing);
     expect(find.textContaining('风格'), findsNothing);
-    expect(find.text('建立熟悉中'), findsOneWidget);
+    expect(find.text('還不太熟'), findsOneWidget);
     expect(find.textContaining('熟悉度'), findsNothing);
     expect(find.text('這輪有升溫'), findsOneWidget);
+  });
+
+  group('溫度計等她這一輪最後一則真的出現才動', () {
+    PracticeChatReply reply(
+      String text, {
+      required int turn,
+      required int score,
+      required int delta,
+      String? stageLabel,
+    }) =>
+        PracticeChatReply(
+          reply: text,
+          aiTurnCount: turn,
+          sessionComplete: false,
+          costDeducted: 1,
+          temperature: PracticeTemperature(
+            score: score,
+            delta: delta,
+            band: 'warming',
+            reason: '有接住她的情緒和前文，互動自然升溫。',
+            familiarityScore: 20,
+            stageLabel: stageLabel ?? '建立熟悉中',
+          ),
+        );
+
+    Finder inMeter(String text) => find.descendant(
+          of: find.byKey(const ValueKey('practice-temperature-meter')),
+          matching: find.text(text),
+        );
+
+    /// 一局聊到一半（30 度）的新手模式；[history] 是已經有的對話。
+    Future<_SeededPracticeChatController> pumpChat(
+      WidgetTester tester, {
+      required List<Future<PracticeChatReply> Function()> replies,
+      List<PracticeMessage> history = const [
+        PracticeMessage(role: 'user', text: '妳今天忙嗎'),
+        PracticeMessage(role: 'ai', text: '還好'),
+      ],
+    }) async {
+      var i = 0;
+      final controller = _SeededPracticeChatController(
+        seed: revealedPreMsgSeed().copyWith(
+          learningMode: PracticeLearningMode.beginner,
+          temperatureScore: 30,
+          familiarityScore: 10,
+          relationshipStageLabel: '建立熟悉中',
+          messages: history,
+          aiReplyCount: 1,
+        ),
+        repository: repo,
+        api: _MessageApi((_) => replies[i++]()),
+      );
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            practiceChatControllerProvider.overrideWith((ref) => controller),
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(
+                const SubscriptionState(
+                  tier: SubscriptionTierHelper.starter,
+                  monthlyLimit: 100,
+                  dailyLimit: 30,
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: PracticeChatScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(inMeter('升溫 30'), findsOneWidget);
+      expect(inMeter('還不太熟'), findsOneWidget);
+      return controller;
+    }
+
+    /// 送一句、等她的回覆進來；只推幾格畫面，不推計時。
+    Future<void> sendAndArrive(
+      WidgetTester tester,
+      _SeededPracticeChatController controller,
+      String text,
+    ) async {
+      unawaited(controller.sendMessage(text));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+      }
+      expect(controller.currentState.isSending, isFalse);
+    }
+
+    testWidgets('三則：第一、二則出現時還是上一輪；第三則出現才換', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+
+      // 伺服器的結果已經進來了，畫面上還是上一輪。
+      expect(controller.currentState.temperatureScore, 34);
+      expect(find.text('笑死'), findsOneWidget);
+      expect(inMeter('升溫 30'), findsOneWidget);
+      expect(inMeter('還不太熟'), findsOneWidget);
+      expect(find.text('+4'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.text('我也踩過'), findsOneWidget);
+      expect(find.text('那杯真的太甜'), findsNothing);
+      expect(inMeter('升溫 30'), findsOneWidget);
+      expect(find.text('+4'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.text('那杯真的太甜'), findsOneWidget);
+      expect(inMeter('升溫 34'), findsOneWidget);
+      expect(inMeter('+4'), findsOneWidget);
+      expect(inMeter('有接到她剛說的'), findsOneWidget);
+      expect(inMeter('慢慢變熟'), findsOneWidget);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('不是靠數格子：畫了很多格，她最後一則還沒出現就不換', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      // 只推畫面、不推時間：畫再多格，她後面兩則沒出現就不換。
+      for (var i = 0; i < 30; i++) {
+        await tester.pump();
+      }
+      expect(find.text('那杯真的太甜'), findsNothing);
+      expect(inMeter('升溫 30'), findsOneWidget);
+      expect(find.text('+4'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(find.text('那杯真的太甜'), findsOneWidget);
+      expect(inMeter('升溫 34'), findsOneWidget);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('只有一則：跟著她的話馬上換', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('我那杯也是', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      expect(find.text('我那杯也是'), findsOneWidget);
+      expect(inMeter('升溫 34'), findsOneWidget);
+      expect(inMeter('+4'), findsOneWidget);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('第二則出現時又送一句：照現在的分數，舊的計時不蓋掉新的結果', (tester) async {
+      final second = Completer<PracticeChatReply>();
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+        () => second.future,
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      await tester.pump(const Duration(seconds: 1));
+      expect(inMeter('升溫 30'), findsOneWidget);
+
+      unawaited(controller.sendMessage('妳那杯哪間的'));
+      await tester.pump();
+      await tester.pump();
+      expect(controller.currentState.isSending, isTrue);
+      expect(inMeter('升溫 34'), findsOneWidget);
+      expect(find.text('+4'), findsNothing);
+
+      second.complete(reply('巷口那間', turn: 3, score: 33, delta: -1));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+      }
+      // 新的結果只有一則，馬上顯示；上一輪那則這時才跳完，不會把 34 蓋回來。
+      expect(inMeter('升溫 33'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(find.text('巷口那間'), findsOneWidget);
+      expect(inMeter('升溫 33'), findsOneWidget);
+      expect(inMeter('-1'), findsOneWidget);
+      expect(find.text('+4'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(inMeter('升溫 33'), findsOneWidget);
+    });
+
+    testWidgets('還沒全部出來就換到別場：馬上顯示那一場，不留剛剛的分數', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      expect(inMeter('升溫 30'), findsOneWidget);
+      final girl = practiceGirlProfiles.first;
+      controller.show(
+        PracticeChatState(
+          sessionId: 'another-session',
+          createdAt: DateTime(2026, 6, 26, 14),
+          girl: girl,
+          personaId: girl.personaId,
+          personaLabel: '慢熱上班族',
+          difficulty: 'normal',
+          difficultyLabel: '一般',
+          messages: const [
+            PracticeMessage(role: 'user', text: '嗨'),
+            PracticeMessage(role: 'ai', text: '哈囉'),
+          ],
+          aiReplyCount: 1,
+          learningMode: PracticeLearningMode.beginner,
+          temperatureScore: 52,
+        ),
+      );
+      await tester.pump();
+      expect(inMeter('升溫 52'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(inMeter('升溫 52'), findsOneWidget);
+      expect(find.text('+4'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(inMeter('升溫 52'), findsOneWidget);
+    });
+
+    testWidgets('她那則的字換掉了（還在逐則跳）：不再等，馬上換', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      expect(inMeter('升溫 30'), findsOneWidget);
+      final state = controller.currentState;
+      controller.show(
+        state.copyWith(
+          messages: [
+            ...state.messages.take(state.messages.length - 1),
+            const PracticeMessage(role: 'ai', text: '我也踩過'),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('我也踩過'), findsOneWidget);
+      expect(inMeter('升溫 34'), findsOneWidget);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('他捲到很上面、她那則還沒畫出來：不會一直等', (tester) async {
+      final controller = await pumpChat(
+        tester,
+        history: [
+          for (var i = 0; i < 30; i++) ...[
+            PracticeMessage(role: 'user', text: '第$i句'),
+            PracticeMessage(role: 'ai', text: '她的第$i句'),
+          ],
+        ],
+        replies: [
+          () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+        ],
+      );
+      final scroll =
+          tester.widget<ListView>(find.byType(ListView).first).controller!;
+      scroll.jumpTo(0);
+      await tester.pump();
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(inMeter('升溫 34'), findsOneWidget);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('還在逐則跳時切到背景，再回來：她的話和分數一起到齊', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      expect(inMeter('升溫 30'), findsOneWidget);
+      const away = [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ];
+      away.forEach(tester.binding.handleAppLifecycleStateChanged);
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      await tester.pump(const Duration(seconds: 5));
+      expect(inMeter('升溫 34'), findsNothing);
+      for (final state in [
+        ...away.reversed.skip(1),
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('那杯真的太甜'), findsOneWidget);
+      expect(inMeter('升溫 34'), findsOneWidget);
+      expect(inMeter('+4'), findsOneWidget);
+      expect(inMeter('升溫 30'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(inMeter('升溫 34'), findsOneWidget);
+    });
+
+    testWidgets('切到背景時又收到下一輪，再回來：顯示最新那一輪，不是離開前那一輪', (tester) async {
+      final second = Completer<PracticeChatReply>();
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+        () => second.future,
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      unawaited(controller.sendMessage('妳那杯哪間的'));
+      await tester.pump();
+      const away = [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ];
+      away.forEach(tester.binding.handleAppLifecycleStateChanged);
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      second.complete(reply('巷口那間\n下次帶你去', turn: 3, score: 38, delta: 4));
+      await tester.pump(const Duration(seconds: 5));
+      for (final state in [
+        ...away.reversed.skip(1),
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(find.text('下次帶你去'), findsOneWidget);
+      expect(inMeter('升溫 38'), findsOneWidget);
+      expect(inMeter('升溫 34'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(inMeter('升溫 38'), findsOneWidget);
+    });
+
+    testWidgets('離開聊天頁時還在逐則跳：不出錯', (tester) async {
+      final controller = await pumpChat(tester, replies: [
+        () async => reply('笑死\n我也踩過\n那杯真的太甜', turn: 2, score: 34, delta: 4),
+      ]);
+      await sendAndArrive(tester, controller, '我上次也踩雷');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('溫度計的字與顏色', () {
+    Finder inMeter(String text) => find.descendant(
+          of: find.byKey(const ValueKey('practice-temperature-meter')),
+          matching: find.text(text),
+        );
+
+    Future<void> pumpMeter(
+      WidgetTester tester, {
+      required int score,
+      required int? delta,
+      String? reason,
+      int familiarity = 10,
+      String stageLabel = '建立熟悉中',
+      Size size = const Size(390, 844),
+      double textScale = 1,
+      String? fontFamily,
+    }) async {
+      final controller = _SeededPracticeChatController(
+        seed: revealedPreMsgSeed().copyWith(
+          learningMode: PracticeLearningMode.beginner,
+          temperatureScore: score,
+          familiarityScore: familiarity,
+          relationshipStageLabel: stageLabel,
+          lastTemperatureDelta: delta,
+          temperatureReason: reason,
+          messages: const [
+            PracticeMessage(role: 'user', text: '妳今天忙嗎'),
+            PracticeMessage(role: 'ai', text: '還好'),
+          ],
+          aiReplyCount: 1,
+        ),
+        repository: repo,
+      );
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.platformDispatcher.textScaleFactorTestValue = textScale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(
+        ProviderScope(
+          // 每個情境一個新的畫面，不沿用上一個情境的溫度計。
+          key: UniqueKey(),
+          overrides: [
+            practiceChatControllerProvider.overrideWith((ref) => controller),
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(
+                const SubscriptionState(
+                  tier: SubscriptionTierHelper.starter,
+                  monthlyLimit: 100,
+                  dailyLimit: 30,
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme:
+                fontFamily == null ? null : ThemeData(fontFamily: fontFamily),
+            home: const PracticeChatScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Color? colorOf(WidgetTester tester, String text) =>
+        tester.widget<Text>(inMeter(text)).style?.color;
+
+    testWidgets('±0 是灰色，加分綠色，扣分藍色', (tester) async {
+      await pumpMeter(tester, score: 40, delta: 0);
+      expect(colorOf(tester, '±0'), AppColors.onBackgroundSecondary);
+      expect(colorOf(tester, '±0'), isNot(AppColors.success));
+      await pumpMeter(tester, score: 40, delta: 3);
+      expect(colorOf(tester, '+3'), AppColors.success);
+      await pumpMeter(tester, score: 40, delta: -2);
+      expect(colorOf(tester, '-2'), AppColors.info);
+    });
+
+    testWidgets('原因跟分數方向對得上才顯示；100 度又接住寫已經滿了', (tester) async {
+      const caught = '有接住她的情緒和前文，互動自然升溫。';
+      await pumpMeter(tester, score: 44, delta: 4, reason: caught);
+      expect(inMeter('有接到她剛說的'), findsOneWidget);
+      await pumpMeter(tester, score: 40, delta: 0, reason: caught);
+      expect(inMeter('這輪持平'), findsOneWidget);
+      expect(inMeter('有接到她剛說的'), findsNothing);
+      await pumpMeter(tester, score: 38, delta: -2, reason: caught);
+      expect(inMeter('這輪降溫，先放慢'), findsOneWidget);
+      await pumpMeter(tester, score: 100, delta: 0, reason: caught);
+      expect(inMeter('這次有接到，已經滿了'), findsOneWidget);
+      // 伺服器原文不直接顯示。
+      expect(find.textContaining('互動自然升溫'), findsNothing);
+    });
+
+    testWidgets('多熟：14／15、29／30、39／40 換字，滿 40 照伺服器的字', (tester) async {
+      for (final (familiarity, label, shown) in [
+        (14, '建立熟悉中', '還不太熟'),
+        (15, '建立熟悉中', '慢慢變熟'),
+        (29, '建立熟悉中', '慢慢變熟'),
+        (30, '建立熟悉中', '快混熟了'),
+        (39, '建立熟悉中', '快混熟了'),
+        (40, '可以聊個人', '可以聊個人'),
+        (40, '可以輕推曖昧', '可以輕推曖昧'),
+      ]) {
+        await pumpMeter(
+          tester,
+          score: 55,
+          delta: null,
+          familiarity: familiarity,
+          stageLabel: label,
+        );
+        expect(inMeter(shown), findsOneWidget, reason: '$familiarity $label');
+        if (shown != label) expect(find.text(label), findsNothing);
+      }
+    });
+
+    // App 最大只放大到 1.4 倍（lib/app/app.dart 的 maxScaleFactor）。
+    // (伺服器原文, 這一輪加減, 分數, 熟悉度, 伺服器給的階段)
+    Future<void> expectFits(
+      WidgetTester tester,
+      List<(String, int, int, int, String)> cases, {
+      String? fontFamily,
+    }) async {
+      for (final width in [320.0, 375.0, 390.0]) {
+        for (final (reason, delta, score, familiarity, stage) in cases) {
+          await pumpMeter(
+            tester,
+            score: score,
+            delta: delta,
+            reason: reason,
+            familiarity: familiarity,
+            stageLabel: stage,
+            size: Size(width, 844),
+            textScale: 1.4,
+            fontFamily: fontFamily,
+          );
+          final why = '$width：$reason／$stage';
+          expect(tester.takeException(), isNull, reason: why);
+          final meter =
+              find.byKey(const ValueKey('practice-temperature-meter'));
+          final paragraphs = tester.renderObjectList<RenderParagraph>(
+            find.descendant(of: meter, matching: find.byType(RichText)),
+          );
+          // 分數、多熟、加減、原因四段字（另有兩個圖示）都在，而且沒有一段被切成「…」。
+          expect(paragraphs.length, 6, reason: why);
+          for (final paragraph in paragraphs) {
+            expect(paragraph.didExceedMaxLines, isFalse,
+                reason: '$why：${paragraph.text.toPlainText()}');
+          }
+          final shownReason = practiceTemperatureSignalText(
+            delta: delta,
+            score: score,
+            reason: reason,
+          )!;
+          expect(inMeter(shownReason), findsOneWidget, reason: why);
+          expect(
+            inMeter(practiceStageText(
+              familiarity: familiarity,
+              stageLabel: stage,
+            )),
+            findsOneWidget,
+            reason: why,
+          );
+          final box = tester.getRect(meter);
+          expect(box.left, greaterThanOrEqualTo(0), reason: why);
+          expect(box.right, lessThanOrEqualTo(width), reason: why);
+        }
+      }
+    }
+
+    // 測試字型每個字（含數字）都是一格寬，比真的字型寬：過了就一定放得下。
+    testWidgets('320、375、390 寬配 1.4 倍字：17 句原因兩行內看得完、三段多熟的字不切、沒有溢出',
+        (tester) async {
+      expect(
+        kPracticeTemperatureUpCopy.length +
+            kPracticeTemperatureFlatCopy.length +
+            kPracticeTemperatureDownCopy.length,
+        17,
+      );
+      await expectFits(tester, [
+        for (final reason in kPracticeTemperatureUpCopy.keys)
+          (reason, 11, 100, 14, '建立熟悉中'),
+        for (final reason in kPracticeTemperatureFlatCopy.keys)
+          (reason, 0, 100, 20, '建立熟悉中'),
+        for (final reason in kPracticeTemperatureDownCopy.keys)
+          (reason, -11, 100, 35, '建立熟悉中'),
+        (kPracticeTemperatureUpCopy.keys.first, 0, 100, 35, '建立熟悉中'),
+        ('認不得的字', -11, 100, 35, '建立熟悉中'),
+      ]);
+    });
+
+    // 伺服器給的階段字比較長（6、7 個字），要用真的繁中字型量。CI 有裝字型。
+    testWidgets('320、375、390 寬配 1.4 倍字：伺服器給的階段字也不切', (tester) async {
+      final fonts = await tester.runAsync(loadOnboardingRealFonts) ?? false;
+      if (!fonts) {
+        markTestSkipped('這台機器沒有繁中字型');
+        return;
+      }
+      await expectFits(
+        tester,
+        [
+          (kPracticeTemperatureUpCopy.keys.first, 11, 100, 40, '可以聊個人'),
+          (kPracticeTemperatureFlatCopy.keys.last, 0, 100, 60, '可以輕推曖昧'),
+          (kPracticeTemperatureDownCopy.keys.last, -11, 100, 60, '可以輕推曖昧'),
+          (kPracticeTemperatureDownCopy.keys.first, -11, 100, 20, '先聊原本的話題'),
+        ],
+        fontFamily: 'AppTC',
+      );
+    });
   });
 
   testWidgets('rapid send taps keep only one message submission in flight',
