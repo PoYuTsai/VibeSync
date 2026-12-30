@@ -30,6 +30,12 @@ import {
   rejectGenericPasteablePracticeText,
   rejectKnownCannedPracticeText,
 } from "./practice_visible_quality.ts";
+import { DEBRIEF_HOLD_NEXT, type InviteHold } from "./invite_maturity.ts";
+import {
+  inviteLevelInContext,
+  twistsHerNo,
+  withoutInviteAdvice,
+} from "./invite_reading.ts";
 import {
   type PracticeInviteLevel,
   practiceInviteLevelFor,
@@ -364,6 +370,11 @@ let guardTranscript = "";
  * 守門跟沒有這個功能時一樣（同 #166 主審 P2）。
  */
 let guardExtraVisibleLabels: readonly string[] = [];
+/**
+ * heat-response-v1：回應開著（照這張卡實際用的模式）時才有值，其餘時候是 undefined，守門跟
+ * 沒有這個功能時一樣。
+ */
+let guardExtraChineseLabels: readonly string[] | undefined;
 /** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
 let guardUserTranscript = "";
 /** #197：`parseDebriefCard` 第二次解析（玩家整段照原字）用的資料。 */
@@ -381,6 +392,9 @@ function rejectInternalLabelLeak(value: string) {
     transcript: guardTranscript,
     ...(guardExtraVisibleLabels.length > 0
       ? { extraVisibleLabels: guardExtraVisibleLabels }
+      : {}),
+    ...(guardExtraChineseLabels !== undefined
+      ? { extraChineseLabels: guardExtraChineseLabels }
       : {}),
   });
 }
@@ -1032,6 +1046,61 @@ function cardContradictsHintStrategy(
   );
 }
 
+/**
+ * heat-response-v1：她結束前不談邀約（`InviteHold`）時，拆解卡不能教他再約。講評裡叫他約的句子
+ * 換成「下次怎麼開頭」。兩句台詞：`strict`（第一、二次）有一句在約就打回重寫；最後補救時拿掉在
+ * 約的那半句，剩下的話不成句就借另一句。
+ *
+ * 補救時兩句都救不回來（新手只有一句、或 Game 兩句都在約）：台詞照模型寫的留著，講評照樣
+ * 清掉。參考實作這裡是丟例外、整張卡變成可以重試的 503；但關著時同一份回答拿得到卡，再按
+ * 一次多半也一樣，所以不讓「開著」比「關著」多一種拿不到卡的情況（跟提示的「照今天整份給」
+ * 同一個取捨）。
+ */
+export function debriefWithoutInvites(
+  card: DebriefCard,
+  hold: InviteHold,
+  strict: boolean,
+): DebriefCard {
+  const game = card.gameBreakdown;
+  const lines = [card.suggestedLine, ...(game ? [game.nextFirstLine] : [])];
+  // 說她嘴硬、激她來的台詞也一樣不能給；講評裡檢討「你剛才激她」的話不動。
+  const inviting = (line: string) =>
+    inviteLevelInContext(line) !== "none" || twistsHerNo(line);
+  if (strict && lines.some(inviting)) {
+    throw new Error("debrief_invites_on_hold");
+  }
+  const kept = lines.map((line) => {
+    if (!inviting(line)) return line;
+    const rest = withoutInviteAdvice(line);
+    return Array.from(rest).length >= 6 && !inviting(rest) ? rest : "";
+  });
+  const spare = kept.find((line) => line !== "");
+  // 兩句都救不回來：台詞原樣（見上面的說明），下面只清講評。
+  const lineAt = (index: number) => kept[index] || spare || lines[index];
+  const advice = (text: string) =>
+    withoutInviteAdvice(text) || DEBRIEF_HOLD_NEXT[hold];
+  const watchouts = card.watchouts.map(withoutInviteAdvice).filter((line) =>
+    line !== ""
+  );
+  return {
+    ...card,
+    // 誇他做得好的地方、機率的理由都是在講這一場，不動。
+    summary: advice(card.summary),
+    watchouts: watchouts.length > 0 ? watchouts : [DEBRIEF_HOLD_NEXT[hold]],
+    suggestedLine: lineAt(0),
+    nextInviteMove: advice(card.nextInviteMove),
+    ...(game
+      ? {
+        gameBreakdown: {
+          ...game,
+          nextFirstLine: lineAt(1),
+          inviteDirection: advice(game.inviteDirection),
+        },
+      }
+      : {}),
+  };
+}
+
 function debriefAnalyticalFields(card: DebriefCard): string[] {
   return [
     card.summary,
@@ -1516,6 +1585,11 @@ export function parseDebriefCard(
      * （CIRCLE_DM_QUOTE_VISIBLE_LABELS）也交給可見文字的守門。省略＝只看全域的標籤表。
      */
     extraVisibleLabels?: readonly string[];
+    /**
+     * heat-response-v1：「你對他好奇的時候」那個標題（`PROBE_GUIDE_HIDDEN_HEADINGS`）也交給
+     * 可見文字的守門。省略＝只看全域的標籤表。
+     */
+    extraChineseLabels?: readonly string[];
   } = {},
 ): DebriefCard {
   const card = parseDebriefCardOnce(raw, opts, null);
@@ -1555,6 +1629,7 @@ function parseDebriefCardOnce(
   guardVerbatimPass = verbatimPass;
   guardSpicyAllowed = opts.spicyAllowed === true;
   guardExtraVisibleLabels = opts.extraVisibleLabels ?? [];
+  guardExtraChineseLabels = opts.extraChineseLabels;
   // 第二刀 A 組原話豁免：代號詞出現在本局對話原文就可引用。
   guardTranscript = (opts.turns ?? []).map((turn) => turn.text).join("\n");
   // 2026-09-06：點評欄可以引用**玩家自己打過的**冒犯字眼（代稱後再過守門）。
@@ -1726,6 +1801,8 @@ function parseDebriefCardInner(
 export function salvageDebriefCandidate(opts: {
   failures: readonly { model: string; code?: string; raw?: string }[];
   parseOptions: Parameters<typeof parseDebriefCard>[1];
+  /** heat-response-v1：她不談邀約；救回來的卡也不能教他再約。省略＝照舊。 */
+  inviteHold?: InviteHold | null;
 }): { card: DebriefCard; model: string } | null {
   for (const failure of opts.failures) {
     if (typeof failure.raw !== "string" || failure.raw.length === 0) continue;
@@ -1736,7 +1813,12 @@ export function salvageDebriefCandidate(opts: {
         degradeStructuralDefects: true,
         salvagePass: true,
       });
-      return { card, model: failure.model };
+      return {
+        card: opts.inviteHold
+          ? debriefWithoutInvites(card, opts.inviteHold, false)
+          : card,
+        model: failure.model,
+      };
     } catch {
       continue; // 這張救不了（踩到紅線或格式壞掉），換下一張
     }

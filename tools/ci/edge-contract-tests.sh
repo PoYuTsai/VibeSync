@@ -145,6 +145,12 @@
 #   heat_offence_handler_test.ts 從 handler 進，守三支開關每一種組合、一般模式只在三次封鎖也開著時多那一段、
 #   原封貼提示被判有壓迫感照扣、三次封鎖的節奏、判定壞掉、同一則重送、帳本與請求模式不一致、模型呼叫
 #   次數與扣點之後的時間。
+# - 練習室升溫改版 PR 8（同一個開關）：practice-chat/heat_coach_test.ts 守規則本身——她現在談不談邀約、
+#   哪些算教他約或激她（規格的 29 句）、五條認字規則跟規格逐字相同而且不會卡住、提示與拆解卡怎麼濾、
+#   指令多的幾行與換掉的每一句剛好命中一次、只給方向不扣聊天額度、請求多的那一欄填錯不回 400；
+#   heat_coach_handler_test.ts 從 handler 進，守開關每一種組合、三代 App 各拿到什麼、扣點表每一格的 RPC
+#   與參數（現寫、預先準備、已付過再拿、同時按兩次、寫不出來）、換角色不帶、存檔的每一種狀況、拆解卡看
+#   帳本的模式、模型呼叫次數與很長的重複字串。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -264,6 +270,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_probe_handler_test.ts \
   supabase/functions/practice-chat/heat_offence_test.ts \
   supabase/functions/practice-chat/heat_offence_handler_test.ts \
+  supabase/functions/practice-chat/heat_coach_test.ts \
+  supabase/functions/practice-chat/heat_coach_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \

@@ -106,8 +106,12 @@ import {
   nextReplyStyleState,
   storedHeatStyleState,
   storedProbeState,
+  styleStateForSession,
 } from "./reply_style_state.ts";
-import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
+import {
+  inviteHoldFromChat,
+  inviteStoppedAfterGuardedReply,
+} from "./invite_reading.ts";
 import {
   effectiveStageFor,
   nextRepairing,
@@ -199,6 +203,7 @@ import {
   DEBRIEF_QUALITY_SCHEMA_VERSION,
   type DebriefCard,
   debriefToolSchemaFor,
+  debriefWithoutInvites,
   parseDebriefCard,
   parseDebriefMemorySummary,
   salvageDebriefCandidate,
@@ -214,7 +219,10 @@ import {
   parseHintResult,
   type PracticeHintResult,
 } from "./hint.ts";
-import { partnerPhotoDenialQuotes } from "./conversation_signals.ts";
+import {
+  latestAssistantShowsHostility,
+  partnerPhotoDenialQuotes,
+} from "./conversation_signals.ts";
 import {
   runSingleShot,
   type SingleShotAttemptFailure,
@@ -266,7 +274,11 @@ import {
   type PersistedGameState,
 } from "./game_state.ts";
 import { coversSession, interviewStretches } from "./stagnation.ts";
-import { inviteMaturityFromLearningScores } from "./invite_maturity.ts";
+import {
+  type InviteHold,
+  inviteHoldFor,
+  inviteMaturityFromLearningScores,
+} from "./invite_maturity.ts";
 import { resolveLearningSeed } from "./learning_seed.ts";
 import {
   buildRelationshipThreadRpcParams,
@@ -792,7 +804,7 @@ function lastUserText(turns: Array<{ role: string; text: string }>): string {
  * 提示的每一句都被拿掉時（她剛說不想講、兩次寫的每一句都在又問）：`fail` 判敗重寫；`today`
  * 照今天不過濾的提示端出（現在所有 App 都還畫不出「只給一句方向」）。
  */
-type HintNoneLeft = "fail" | "today";
+type HintNoneLeft = "fail" | "guidance" | "today";
 
 export type DeepSeekCaller = (args: DeepSeekArgs) => Promise<string>;
 export type ClaudeCaller = (args: ClaudeArgs) => Promise<string>;
@@ -3689,6 +3701,43 @@ export function createPracticeChatHandler(
         ? "profile_mismatch"
         : null;
     const promptMemorySummary = relationshipThreadState?.memorySummary ?? null;
+    /**
+     * heat-response-v1（PR 8）：她現在談不談邀約；提示與拆解卡共用，只在開關開著時呼叫。
+     * 來源只有這位角色自己的那一列存檔：
+     * - 沒有那一列、讀不到、或那一列是別位角色的（`threadProfileMismatch`）：一律當作沒有
+     *   （null），畫面上她的上一則也不看——分不出是哪一位角色留下的。
+     * - 有那一列：這一場記下的「明確拒絕過」（上一場的不帶過來）、「以後也不要約」、「還在意」，
+     *   加上那一列記的她的心情。場次帳本的心情不看（帳本不分角色；參考實作會先看帳本）。
+     * - 存檔沒記到的「他剛約、她先保留」才看她最後一則（`inviteHoldFromChat`），而且要那一列
+     *   就是他最後這一則判完之後寫的（`heatBefore` 的指紋與場次都對得上）：這樣畫面上她最後
+     *   那幾則才確定是這位角色回的。那一輪存檔沒寫成、或被較舊的請求蓋掉，就不讀對話。
+     */
+    const heatThreadFacts = threadProfileMismatch
+      ? null
+      : relationshipThreadState?.recentFacts ?? null;
+    const heatThreadExists = !threadProfileMismatch &&
+      relationshipThreadState !== null;
+    const inviteHoldOf = (): InviteHold | null => {
+      if (!heatThreadExists) return null;
+      const session = heatSessionKey(request.sessionId);
+      const stored = styleStateForSession(
+        storedHeatStyleState(heatThreadFacts),
+        { id: session, herReplies: ledger.aiCount },
+      );
+      const fromStore = inviteHoldFor({
+        priorDecline: stored?.priorDecline === true ||
+          storedInviteStopped(heatThreadFacts),
+        repairing: stored?.repairing === true,
+        partnerMood: relationshipThreadState?.partnerState?.mood ?? null,
+      });
+      if (fromStore !== null) return fromStore;
+      const written = stored?.heatBefore;
+      const lastHis = heatTurnKeys(request.turns).now;
+      return written !== undefined && lastHis !== null &&
+          written.at === lastHis && written.session === session
+        ? inviteHoldFromChat(request.turns)
+        : null;
+    };
 
     if (request.mode === "hint") {
       if (!isAssistedPracticeMode(request.practiceMode)) {
@@ -3708,11 +3757,20 @@ export function createPracticeChatHandler(
       }
 
       const requestIsPrefetch = request.prefetch === true;
-      // 「她不想講又問」從計分打開那天就會扣，所以那種提示從同一天起就不端出去。
-      const hintCheckOn = heatScoringOn;
+      const hintPartnerMood = partnerStateFromLedger(ledger)?.mood ??
+        relationshipThreadState?.partnerState?.mood ?? null;
+      // 升溫改版：提示照她現在願意的來，跟她下一輪讀到的同一份存檔。開關關著永遠是 null。
+      const hintHold = heatFeelingOn ? inviteHoldOf() : null;
+      // 「她不想講又問」從計分打開那天就會扣，所以那種提示從同一天起就不端出去；回應打開時
+      // 再加「她不談邀約時在約她、激她」的那一道（`hintHold`）。
+      const hintCheckOn = heatScoringOn || heatFeelingOn;
+      /** 新版 App 才分得出「只給一句方向」和「她要求停止聯絡」；而且要回應開著才給。 */
+      const guidanceShown = heatFeelingOn &&
+        request.acceptsGuidanceOnlyHint === true;
       /**
-       * 存過的提示（預先載入的、已領過又重送的）再端出來以前，照現在的對話再看一次：又問她
-       * 不想講的那一張不端出去。開關關著、形狀看不懂的就原樣。
+       * 存過的提示（預先載入的、已領過又重送的）再端出來以前，照現在的對話與她的界線再看
+       * 一次：又問她不想講的、在約她的、激她的那一張和講評不端出去。開關關著、形狀看不懂的
+       * 就原樣（回傳同一個物件）。存檔裡的原稿不改。
        */
       const storedHintForNow = (
         stored: Record<string, unknown>,
@@ -3727,36 +3785,50 @@ export function createPracticeChatHandler(
         const original = stored as unknown as PracticeHintResult;
         const checked = hintWithoutInvites(original, {
           turns: request.turns,
+          hold: hintHold,
+          practiceMode: request.practiceMode,
           keep: "any",
         });
         return checked === original ? stored : { ...stored, ...checked };
       };
-      /** 存著的那份每一句都在又問，過濾後一句都不剩。 */
-      const storedHintHasNoneLeft = (
-        stored: Record<string, unknown>,
-      ): boolean => {
-        const checked = storedHintForNow(stored);
-        return checked !== stored && Array.isArray(checked.replies) &&
-          checked.replies.length === 0;
-      };
       /**
-       * 這一份實際端出去的樣子。每一句都在又問時，現在所有 App 都還畫不出「只給一句方向」，
-       * 照今天給整份，不叫他重按（重按結果一樣）；照提示問本來就只是不加分，不扣。
+       * 這一份實際端出去的樣子。還有能用的句子（或只是講評少了幾句）就給看過的那一份。
+       * 每一句都不能用時：
+       * - 只給一句方向（`noPasteableKind: "guidance"`）：回應開著、而且是新版 App 才給；
+       * - 她要求停止聯絡的那一種空提示：回應開著、而且 App 收得下空提示才給；
+       * - 其餘（舊版 App、只開計分）照今天給存著的那一份，不叫他重按（重按結果一樣）；照提示
+       *   回本來就只是不加分，不扣。
+       * 不會回錯誤，也不重寫。
        */
       const servedHint = (
         snapshot: Record<string, unknown>,
-      ): Record<string, unknown> =>
-        storedHintHasNoneLeft(snapshot) ? snapshot : storedHintForNow(snapshot);
+      ): Record<string, unknown> => {
+        const checked = storedHintForNow(snapshot);
+        if (checked === snapshot) return snapshot;
+        const emptied = Array.isArray(snapshot.replies) &&
+          snapshot.replies.length > 0 && Array.isArray(checked.replies) &&
+          checked.replies.length === 0;
+        if (!emptied) return checked;
+        const shown = checked.noPasteableKind === "guidance"
+          ? guidanceShown
+          : heatFeelingOn && request.acceptsNoPasteableHint === true;
+        return shown ? checked : snapshot;
+      };
+      /** 端出去的只有一句方向、沒有可貼的句子：算用掉一次提示，不扣聊天額度。 */
+      const onlyGuidanceServed = (snapshot: Record<string, unknown>): boolean =>
+        heatFeelingOn && servedHint(snapshot).noPasteableKind === "guidance";
       const hintResponse = (
         snapshot: Record<string, unknown>,
         deductedThisCall = 0,
       ): Response =>
-        jsonResponse(
-          responsePayloadWithCurrentUsage(
+        jsonResponse({
+          ...responsePayloadWithCurrentUsage(
             servedHint(snapshot),
             deductedThisCall,
           ),
-        );
+          // App 重開時靠這一格知道：存在手機裡的這一份，已經照她的界線看過。
+          ...(heatFeelingOn ? { inviteChecked: true } : {}),
+        });
       const prefetchEnabled = isHintPrefetchEnabled(
         deps.getEnv("PRACTICE_HINT_PREFETCH_ENABLED"),
       );
@@ -3855,7 +3927,10 @@ export function createPracticeChatHandler(
         );
       };
 
-      const settlePrefetchedHint = async (): Promise<
+      const settlePrefetchedHint = async (
+        /** 要領走的那一份（領之前讀到的）：只剩一句方向的不扣聊天額度。 */
+        prefetched: Record<string, unknown>,
+      ): Promise<
         | { kind: "response"; response: Response }
         | { kind: "legacyReplacement" }
       > => {
@@ -3869,7 +3944,7 @@ export function createPracticeChatHandler(
           p_user_id: user.id,
           p_session_id: request.sessionId,
           p_request_id: hintRequestId,
-          p_charge_quota: !accountIsTest,
+          p_charge_quota: !accountIsTest && !onlyGuidanceServed(prefetched),
           p_max_hints: MAX_HINTS_PER_ROUND,
           p_max_replies: MAX_AI_REPLIES,
           p_monthly_limit: limits.monthly,
@@ -4112,11 +4187,12 @@ export function createPracticeChatHandler(
       } else if (preflightDecision.kind === "prefetchedConsume") {
         const gateResponse = mutableHintGateResponse();
         if (gateResponse) return gateResponse;
-        // 預先寫好的那份就算每一句都在又問，也照今天的路領走（`servedHint` 會整份給）：
-        // 丟掉重寫會跳過「這份是哪一輪寫的」的檢查而多扣一點，重寫逾時還會讓本來拿得到
-        // 提示的人拿到 503（主審第 1 輪 P1）。
+        // 預先寫好的那份就算每一句都在又問、都在約，也照今天的路領走（`servedHint` 決定給
+        // 一句方向還是整份）：丟掉重寫會跳過「這份是哪一輪寫的」的檢查而多扣一點，重寫逾時
+        // 還會讓本來拿得到提示的人拿到 503（PR 3 主審第 1 輪 P1）。規格寫的「丟掉重寫」刻意
+        // 沒做。
         if (prefetchEnabled) {
-          const settled = await settlePrefetchedHint();
+          const settled = await settlePrefetchedHint(preflightDecision.result);
           if (settled.kind === "response") return settled.response;
           const replacement = await claimLegacyHintReplacement();
           if (replacement.kind === "response") return replacement.response;
@@ -4291,7 +4367,9 @@ export function createPracticeChatHandler(
           prefetchEnabled &&
           isExplicitModelHintResult(claimHintRow.stored_result)
         ) {
-          const settled = await settlePrefetchedHint();
+          const settled = await settlePrefetchedHint(
+            claimHintRow.stored_result,
+          );
           if (settled.kind === "response") return settled.response;
           const replacement = await claimLegacyHintReplacement();
           if (replacement.kind === "response") return replacement.response;
@@ -4372,11 +4450,22 @@ export function createPracticeChatHandler(
       const hintTemperatureScore = ledger.temperatureScore ??
         difficultyStartTemperature;
       const hintFamiliarityScore = ledger.familiarityScore ?? 0;
-      const hintPartnerMood = partnerStateFromLedger(ledger)?.mood ??
-        relationshipThreadState?.partnerState?.mood ?? null;
+      // 這位角色自己的存檔裡，她上一輪用的關係階段與還在不在意（換了角色、沒有那一列＝沒有）。
+      const hintStoredStyle = heatFeelingOn && heatThreadExists
+        ? storedHeatStyleState(heatThreadFacts)
+        : null;
       const hintHeatOptions = {
         ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
-        ...(heatFeelingOn ? { ignoreFrameKeywords: true } : {}),
+        ...(heatFeelingOn
+          ? {
+            ignoreFrameKeywords: true,
+            heatState: {
+              stage: hintStoredStyle?.stage ?? null,
+              repairing: hintStoredStyle?.repairing === true,
+              inviteHold: hintHold,
+            },
+          }
+          : {}),
       };
       let hintResult: ReturnType<typeof parseHintResult> | null = null;
       const hintProvider = "anthropic";
@@ -4443,6 +4532,8 @@ export function createPracticeChatHandler(
             difficulty: request.profile.difficulty,
             isGame: request.practiceMode === "game",
             profileId: request.profile.girl.profileId,
+            // PR 8：沒打問號的問句也算在問她，跟聊天那條路同一個判法。
+            ...(heatFeelingOn ? { unmarkedQuestions: true } : {}),
           },
         );
       // 這一發的 prompt 放了引用的貼文：失敗時被打回的候選不存原文（#168 主審第 1 輪
@@ -4497,6 +4588,7 @@ export function createPracticeChatHandler(
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
           ...hintHeatOptions,
+          ...(heatFeelingOn ? { probeGuide: true } : {}),
           // PR-9b：查到引用才帶；沒有時三個都不放（連 key 都不放），prompt 逐位元組不變。
           // 不是 fresh 時 task 與 replyOverride 是 null，不多任務、也不多那則 system。
           ...(hintQuotedPost !== null
@@ -4571,13 +4663,20 @@ export function createPracticeChatHandler(
             onQualityFinding: (code) => findingCodes.push(code),
             ...override,
           });
-          // 她剛說不想講的事，提示不教他又問：前兩次有一張在問就打回重寫，最後補救時留下
-          // 能用的那一張；`today`＝兩份的每一句都在問，照今天整份給。
+          // 她剛說不想講的事，提示不教他又問；她不談邀約時，不教他約、不激她：前兩次有一張
+          // 不能用就打回重寫，最後補救時留下能用的那一張；`guidance`＝兩份的每一句都不能用，
+          // 只給一句方向；`today`＝同樣情況但 App 畫不出那一句，照今天整份給。
           const parsed = !hintCheckOn || noneLeft === "today"
             ? written
             : hintWithoutInvites(written, {
               turns: request.turns,
-              keep: override?.finalDegradePass === true ? "one" : "all",
+              hold: hintHold,
+              practiceMode: request.practiceMode,
+              keep: noneLeft === "guidance"
+                ? "any"
+                : override?.finalDegradePass === true
+                ? "one"
+                : "all",
             });
           const result = {
             ...parsed,
@@ -4695,9 +4794,20 @@ export function createPracticeChatHandler(
                 ),
             })
             : null;
-        // 兩次寫的每一句都在又問她不想講的事：照今天的提示整份端出，不回可重試的錯誤
-        // （再按結果一樣）。開關關著時不會走第二次。
+        // 兩次寫的每一句都不能用（又問她不想講的事；她不談邀約時在約她、激她）：
+        // - 回應開著、新版 App：只給一句方向。她要求停止聯絡的（最後一則有敵意）照原本那一種
+        //   空提示，App 收得下空提示才給。
+        // - 其餘：照今天的提示整份端出，不回可重試的錯誤（再按結果一樣）。
+        // 開關關著時只走第一次。
+        const emptyIsFine = heatFeelingOn &&
+          (latestAssistantShowsHostility(
+              request.turns.filter((turn) => turn.role === "ai").at(-1)?.text ??
+                "",
+            )
+            ? request.acceptsNoPasteableHint === true
+            : guidanceShown);
         const degradedHint = degradeHint("fail") ??
+          (emptyIsFine ? degradeHint("guidance") : null) ??
           (hintCheckOn ? degradeHint("today") : null);
         if (degradedHint) {
           hintResult = degradedHint.result;
@@ -4836,6 +4946,9 @@ export function createPracticeChatHandler(
         isPrefetch: requestIsPrefetch,
         isTestAccount: accountIsTest,
         quotaAlreadyPaid: hintReplacementQuotaAlreadyPaid,
+        ...(heatFeelingOn && hintResult.noPasteableKind === "guidance"
+          ? { guidanceOnly: true }
+          : {}),
       });
       const predictedDeducted = recordPolicy.chargeQuota
         ? PRACTICE_QUOTA_COST
@@ -5373,12 +5486,20 @@ export function createPracticeChatHandler(
       // debrief prompt 逐位元組不變。
       const debriefPartnerBlocked = sessionEndSignalOn && agencyMode === "on" &&
         relationshipThreadState?.agencyState?.blocked === true;
+      // heat-response-v1（PR 8）：拆解卡這邊開不開，看這張卡實際用的模式，也就是帳本的模式
+      // （`debriefAssistedMode`），不是請求帶來的模式——請求可以填任何模式，帳本是一般模式
+      // 時這幾樣都不開（PR 7 主審第 2 輪擋在這裡）。開著才有：換掉的幾句、不帶「她會怎麼考
+      // 他」、下次要不要約那一行、新標籤的守門、她不談邀約時不教他約。
+      const debriefHeatOn = heatOffenceRulesOn && debriefAssistedMode;
+      const debriefHold = debriefHeatOn ? inviteHoldOf() : null;
       const debriefAgencyLedger = agencyMode === "off"
         ? null
         : debriefAgencyLedgerFor(request.turns, {
           difficulty: request.profile.difficulty,
           isGame: debriefPracticeMode === "game",
           profileId: request.profile.girl.profileId,
+          // PR 8：沒打問號的問句也算在問她，跟聊天那條路同一個判法。
+          ...(debriefHeatOn ? { unmarkedQuestions: true } : {}),
         });
       // 同提示：這一發放了引用的貼文時，失敗的候選不存原文（#168 主審第 1 輪 P2）。
       let debriefQuotedPostInjected = false;
@@ -5425,6 +5546,9 @@ export function createPracticeChatHandler(
               ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
               // PR 7：跟下面尺度門用的那一份（`gameFsmOptions`）同源。
               ...(heatFeelingOn ? { ignoreFrameKeywords: true } : {}),
+              ...(debriefHeatOn
+                ? { probeGuide: true, inviteHold: debriefHold }
+                : {}),
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
               ...debriefQuotedPost,
             }
@@ -5476,8 +5600,20 @@ export function createPracticeChatHandler(
           enforceGeneratedQuality: true,
           spicyAllowed: debriefSpicyAllowed,
           // PR-9b：提示真的放了貼文那段時，那段的兩個標籤才交給守門（同 #166 主審 P2）。
-          ...(debriefQuotedMoment !== null
-            ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
+          // PR 8：回應開著（照帳本的模式）時，換進來的兩個英文標籤與「你對他好奇的時候」那個
+          // 標題也交給拆解卡的守門；關著時這兩格跟基準一樣（只有引用貼文時才帶那組標籤）。
+          ...(debriefQuotedMoment !== null || debriefHeatOn
+            ? {
+              extraVisibleLabels: [
+                ...(debriefQuotedMoment !== null
+                  ? CIRCLE_DM_QUOTE_VISIBLE_LABELS
+                  : []),
+                ...(debriefHeatOn ? HEAT_RESPONSE_VISIBLE_LABELS : []),
+              ],
+            }
+            : {}),
+          ...(debriefHeatOn
+            ? { extraChineseLabels: PROBE_GUIDE_HIDDEN_HEADINGS }
             : {}),
         } as const;
         debriefParseOptionsForSalvage = generatedDebriefParseOptions;
@@ -5512,10 +5648,14 @@ export function createPracticeChatHandler(
           // 2026-08-06）。findings 逐發收集，只保留「被端出去那張卡」的。
           validate: (raw) => {
             const findingCodes: string[] = [];
-            const card = parseDebriefCard(raw, {
+            const parsedCard = parseDebriefCard(raw, {
               ...generatedDebriefParseOptions,
               onQualityFinding: (code) => findingCodes.push(code),
             });
+            // 她結束前不談邀約：建議句有一句在約（或激她）就打回重寫；講評裡叫他約的句子拿掉。
+            const card = debriefHold === null
+              ? parsedCard
+              : debriefWithoutInvites(parsedCard, debriefHold, true);
             debriefQualityFindingCodes = findingCodes;
             if (memorySummaryWriteOn) {
               debriefMemorySummaries.length = 0;
@@ -5570,6 +5710,7 @@ export function createPracticeChatHandler(
             ? salvageDebriefCandidate({
               failures: e.attemptFailures,
               parseOptions: debriefParseOptionsForSalvage,
+              ...(debriefHold !== null ? { inviteHold: debriefHold } : {}),
             })
             : null;
         if (salvagedDebrief) {

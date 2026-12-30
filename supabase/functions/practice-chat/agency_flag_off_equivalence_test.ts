@@ -3022,7 +3022,7 @@ function heatResponseCases(): (EquivalenceCase & { changes: Facet[] })[] {
 
 Deno.test({
   name:
-    "PRACTICE_HEAT_RESPONSE 未設／off／亂填時四面等價；agency 未設或 shadow 時設了也不生效；agency on ＋ true 時只有新手與 Game 的 chat 會變（她讀到的字一定變、Response 不變），另補的 PR 4 案例照各自該變的面變；test 只有 TEST_EMAILS 生效；跟計分開關互不影響",
+    "PRACTICE_HEAT_RESPONSE 未設／off／亂填時四面等價；agency 未設或 shadow 時設了也不生效；agency on ＋ true 時新手與 Game 的 chat 會變（她讀到的字一定變、Response 不變），PR 8 起新手與 Game 的提示、拆解卡也變，一般模式不變；另補的 PR 4 案例照各自該變的面變；test 只有 TEST_EMAILS 生效；跟計分開關互不影響",
   ignore: PRINT_GOLDEN,
   fn: async () => {
     // 寫法同上一支。差別：這支**依賴** agency `on`——agency 未設／shadow 時設成 true
@@ -3031,10 +3031,9 @@ Deno.test({
     //   存檔多寫升溫紀錄與回暖、邀約那幾格（rpc；PR 5 起沒有本輪回應方式的輪次也寫）；
     //   回覆風格開著時 log 多溫度階等幾格（telemetry）。分數不動，案例表的對話也不是道歉
     //   或收尾、她沒有在防備，所以 Response 一個位元都不動。
-    // - 一般模式、提示、拆解卡、翻牌、錯誤路徑：一個位元都不動（一般模式不給這一組；
-    //   最後另補的案例也守這一點）。PR 7 起 Game 的提示與拆解卡在他說了「我只是」「拜託」
-    //   這幾個字時會跟著變（不再直接算急著辯解，`heat_probe_test.ts` 守）；這張表的句子沒有
-    //   那幾個字，所以這裡照樣一個位元都不動。
+    // - 一般模式（聊天、提示、拆解卡）、翻牌、錯誤路徑：一個位元都不動（一般模式不給這
+    //   一組；最後另補的案例也守這一點）。
+    // - 新手與 Game 的提示、拆解卡：PR 8 起跟著變，變哪幾面見下面的 `coachFacetsOf`。
     const withFlag = (
       c: EquivalenceCase,
       agencyEnv: string | undefined,
@@ -3062,7 +3061,20 @@ Deno.test({
       FACETS.filter((facet) => on[facet] !== base[facet]);
     const assistedChatOf = (name: string) =>
       name.startsWith("chat／beginner") || name.startsWith("chat／game");
-    let effective = 0, wroteState = 0;
+    // PR 8：提示與拆解卡跟著一致。帳本是新手或 Game 時——
+    // - 提示：指令換了（messages）、回應多一格 `inviteChecked`（response）、log 的指令字數
+    //   跟著變（telemetry）；落帳的 RPC 參數沒有這些，不變。預先準備的只回一個收到，
+    //   Response 不變。
+    // - 拆解卡：指令換了（messages）、log 的指令字數跟著變（telemetry）；這裡的卡沒有在約，
+    //   Response 與落帳不變。
+    const coachFacetsOf = (name: string): Facet[] =>
+      /^hint／(beginner|game)／style/u.test(name)
+        ? ["messages", "response", "telemetry"]
+        : name === "hint／beginner／prefetch" ||
+            /^debrief／(beginner|game)／/u.test(name)
+        ? ["messages", "telemetry"]
+        : [];
+    let effective = 0, wroteState = 0, coachEffective = 0;
     for (const c of equivalenceCases()) {
       const expected = parseGolden(c.name);
       // agency 未設：設什麼都跟 golden 一樣（true 也不生效）。
@@ -3096,7 +3108,10 @@ Deno.test({
         line.includes('"heatLane":')
       );
       if (!assistedChatOf(c.name)) {
-        assertEquals(facets, [], `${label}：不該變`);
+        // PR 8 起新手與 Game 的提示、拆解卡也跟著變（`coachFacetsOf`）；一般模式、翻牌、
+        // 錯誤路徑照樣一個位元都不動。
+        assertEquals(facets, coachFacetsOf(c.name), `${label}：變的面`);
+        if (coachFacetsOf(c.name).length > 0) coachEffective++;
         assertEquals(logged, false, `${label} / telemetry key`);
         continue;
       }
@@ -3147,6 +3162,8 @@ Deno.test({
     );
     assertEquals(effective, assistedChatCases.length);
     assert(wroteState > 0 && wroteState < effective);
+    // 提示 4 案＋預先準備 1 案＋拆解卡 4 案，開著真的有差。
+    assertEquals(coachEffective, 9);
 
     // "test"：只有 TEST_EMAILS 帳號生效。
     const sample = assistedChatCases.find((c) => c.name.includes("style開"))!;
@@ -3196,10 +3213,16 @@ Deno.test({
         );
       } else {
         // 別張 PR 的案例：有分數的 chat 她讀到的字一定變，其餘（一般模式、提示）不變。
+        // 別張 PR 的案例：有分數的 chat 她讀到的字一定變；PR 8 起新手與 Game 的提示也變
+        // （又問那一道回應開著也擋，所以 PR 3 那一案單開回應也會打回重寫）；一般模式不變。
         const parts = c.name.split("／");
         const assisted = parts[1] === "chat" && parts[2] !== "standard";
-        assertEquals(facets.includes("messages"), assisted, label);
-        if (!assisted) assertEquals(facets, [], label);
+        const coach = parts[1] === "hint" && parts[2] !== "standard";
+        assertEquals(facets.includes("messages"), assisted || coach, label);
+        if (coach) {
+          assertEquals(facets, ["messages", "response", "telemetry"], label);
+        }
+        if (!assisted && !coach) assertEquals(facets, [], label);
       }
       assertEquals(
         digestLine(await withFlag(c, "true", "test", TEST_ACCOUNT)) !==
@@ -4336,5 +4359,549 @@ Deno.test({
     assert(standardChanged > 0);
     assertEquals(compared, cases.length * 34);
     console.log(`PR 9 等價比對：${cases.length} 案、${compared} 次四面比對`);
+  },
+});
+
+// ── 升溫改版 PR 8：提示和拆解卡跟著一致 ─────────────────────────────────────
+// PR 8 動到提示與拆解卡的每一條路：現寫的、預先準備（寫的那一發、領走）、已經付過的再拿，
+// 以及拆解卡（看帳本的模式）。這一組案例的存檔裡**已經帶著**「她明確拒絕過」，模型寫的又在
+// 約她——也就是回應開關開著時每一道新檢查都會動手的情況；要守的是開關沒生效時，送給模型的
+// 字、回應、每一筆 RPC 的參數（扣不扣、扣多少）、log，都跟接線前一模一樣。請求裡也帶著新
+// 版 App 會送的 `acceptsGuidanceOnlyHint`（基準不認得這一格，本來就會略過）。
+//
+// golden 是在基準 commit c2b93e850（PR 8 接線前）上印的：把這個檔複製到基準那棵樹上，
+// `HEAT_COACH_PRINT_GOLDEN=1 deno test -A --filter "PR 8 等價 harness" <本檔>`
+// 印出下面那張表（那棵樹沒有 PR 8 的程式）。比的是「跟基準逐位元組相同」。
+const PRINT_HEAT_COACH_GOLDEN = Deno.env.get("HEAT_COACH_PRINT_GOLDEN") === "1";
+const COACH_ASKED = [
+  { role: "user", text: "週六下午一起喝咖啡？" },
+  { role: "ai", text: "也太快了吧 先聊聊" },
+];
+
+function heatCoachCases(): (EquivalenceCase & {
+  /** 回應開關生效時，哪幾面會變；空的＝一個位元都不動（一般模式、帳本是一般模式）。 */
+  changes: Facet[];
+})[] {
+  const session = heatSessionKey("session-1");
+  const declined = {
+    source: "practice_chat",
+    aiTurnCount: 3,
+    replyStyle: {
+      version: 1,
+      priorDecline: true,
+      declinedIn: session,
+      recentActs: ["answer"],
+      heatBefore: {
+        at: heatTurnKeys(COACH_ASKED as never).now,
+        session,
+        stage: "building_familiarity",
+        repairing: false,
+      },
+    },
+  };
+  const girl = (mode: typeof MODES[number]) =>
+    mode === "game" ? "practice_girl_004" : "practice_girl_001";
+  const fake = (
+    ledgerMode: typeof MODES[number],
+    requested: typeof MODES[number],
+    replies: string[],
+    more: FakeOptions = {},
+  ): FakeOptions => ({
+    ledger: ledger({
+      practice_mode: ledgerMode,
+      ai_count: 1,
+      charged: true,
+      hint_count: 0,
+      ...(ledgerMode === "standard"
+        ? {}
+        : { temperature_score: 90, familiarity_score: 80 }),
+    }),
+    thread: {
+      profile_id: girl(requested),
+      practice_mode: ledgerMode,
+      temperature_score: 90,
+      familiarity_score: 80,
+      recent_facts: declined,
+    },
+    ...(requested === "game" || ledgerMode === "game"
+      ? { drawEvents: [{ profile_id: "practice_girl_004" }] }
+      : {}),
+    env: {},
+    claudeReplies: replies,
+    ...more,
+  });
+  const INVITING = "那這週六下午一起喝咖啡？";
+  const INVITING_2 = "不然週日晚上一起去吃拉麵？";
+  const FINE = "哈 那先聊聊，妳週末通常都睡到幾點？";
+  const FINE_2 = "收到，先聊聊就好，妳平常放假都在做什麼？";
+  const hintDraft = (
+    mode: typeof MODES[number],
+    warmUp: string,
+    steady: string,
+  ) =>
+    JSON.stringify({
+      warmUp,
+      steady,
+      coaching: mode === "game"
+        ? "Game 心法：她說「也太快了吧 先聊聊」，現在還沒有邀約窗口。速約任務：先接她想先聊聊的感受，因為先讓她放鬆，再看是否出現邀約窗口。"
+        : "她說「也太快了吧 先聊聊」；先接住她想先聊聊的感受，再問她的週末。",
+    });
+  const cardDraft = (game: boolean) =>
+    JSON.stringify({
+      summary: "你約她週六下午喝咖啡，她回「也太快了吧 先聊聊」。",
+      strengths: ["你敢直接講出週六下午想喝咖啡的意圖，態度明確。"],
+      watchouts: [
+        "她說「也太快了吧 先聊聊」，代表她想先多聊一點，要先接住。",
+      ],
+      suggestedLine: INVITING,
+      vibe: "中性",
+      dateChance: "low",
+      dateChanceReason:
+        "她回「也太快了吧 先聊聊」，對週六喝咖啡先保留，還沒有見面的意願。",
+      nextInviteMove: "先接她想先聊聊的感受。過兩天再約一次。",
+      hintAssessment: { verdict: "preserved", revisedEvidenceQuote: null },
+      ...(game
+        ? {
+          gameBreakdown: {
+            phaseReached: "她對週六喝咖啡先保留",
+            missedVariable: "還缺她覺得自在的熟悉感",
+            failureState: "她說「也太快了吧 先聊聊」，週六喝咖啡的提議太早。",
+            nextFirstLine: FINE_2,
+            inviteDirection: "先接她想先聊聊的感受，等她放鬆再說。",
+          },
+        }
+        : {}),
+    });
+  const storedHint = (state: "prefetched" | "settled") => ({
+    state,
+    charged: state === "settled",
+    is_prefetch: state === "prefetched",
+    claimed_ai_count: 1,
+    result: {
+      replies: [INVITING, INVITING_2].map((text, i) => ({
+        type: i === 0 ? "warm_up" : "steady",
+        label: i === 0 ? "升溫回覆" : "穩住回覆",
+        text,
+        decision: {
+          phase: "P3_RAPPORT",
+          targetVariable: "rapport",
+          move: "build_connection",
+          inviteRoute: "build",
+          rationale: "依本輪關係狀態選擇下一步。",
+        },
+      })),
+      coaching: "她想先聊聊；先接她的話。下次再約她。",
+      costDeducted: state === "settled" ? 1 : 0,
+      hintUsedCount: 1,
+      provider: "anthropic",
+      model: "claude-sonnet",
+      generationSource: "model",
+      fallbackUsed: false,
+      qualitySchemaVersion: "semantic-quality-v2",
+      hintReviewSchemaVersion: "dual-semantic-assessment-v1",
+      failoverUsed: false,
+      generatedAt: "2026-07-05T00:00:00.000Z",
+    },
+  });
+  const NEW_APP = {
+    acceptsGuidanceOnlyHint: true,
+    acceptsNoPasteableHint: true,
+  };
+  const cases: ReturnType<typeof heatCoachCases> = [];
+  const hintCase = (
+    mode: typeof MODES[number],
+    name: string,
+    replies: string[],
+    body: Record<string, unknown>,
+    changes: Facet[],
+    more: FakeOptions = {},
+  ) =>
+    cases.push({
+      name: `PR8／hint／${mode}／${name}`,
+      options: fake(mode, mode, replies, more),
+      body: hintBody({
+        practiceMode: mode,
+        profileId: girl(mode),
+        visiblePracticeThreadId: "thread-visible-1",
+        turns: COACH_ASKED,
+        ...body,
+      }),
+      changes,
+    });
+  const PREFETCH_ENV = { env: { PRACTICE_HINT_PREFETCH_ENABLED: "true" } };
+  for (const mode of ["beginner", "game"] as const) {
+    const both = [1, 2, 3, 4].map(() => hintDraft(mode, INVITING, INVITING_2));
+    const one = [1, 2, 3, 4].map(() => hintDraft(mode, INVITING, FINE));
+    // 現寫的（沒帶請求編號，所以落帳那一筆不存提示內容）。指令換了（messages）、端出去的
+    // 多一格 inviteChecked 或被濾過（response）、log 的指令字數與重寫紀錄跟著變
+    // （telemetry）。落帳（rpc）只有一格會變：全部在約、新版 App 只給一句方向，不扣聊天額度；
+    // 其餘三種落帳的每一個參數都跟基準一樣。
+    const WRITTEN: Facet[] = ["messages", "response", "telemetry"];
+    hintCase(
+      mode,
+      "現寫／兩張都能用／新版App",
+      [
+        hintDraft(mode, FINE, FINE_2),
+      ],
+      NEW_APP,
+      WRITTEN,
+    );
+    hintCase(mode, "現寫／有一張在約／舊版App", one, {}, WRITTEN);
+    hintCase(mode, "現寫／全部在約／新版App", both, NEW_APP, [
+      "messages",
+      "response",
+      "rpc",
+      "telemetry",
+    ]);
+    hintCase(mode, "現寫／全部在約／舊版App", both, {}, WRITTEN);
+    // 預先寫的那一發：只回一個收到（response 不變）；指令變，存進去的那一份變成只剩一句
+    // 方向（rpc 的 p_result；扣不扣那兩格沒變，都是不扣、不算一顆）。
+    hintCase(
+      mode,
+      "預先寫的那一發／全部在約／新版App",
+      both,
+      { ...NEW_APP, requestId: "press-1", prefetch: true },
+      ["messages", "rpc", "telemetry"],
+      PREFETCH_ENV,
+    );
+    // 領走預先準備的：不叫模型（messages 不變）；新版 App 只給方向、不扣聊天額度
+    // （response、rpc）；舊版 App 整份給、照常扣，只多一格 inviteChecked（response）。
+    hintCase(
+      mode,
+      "領走預先準備的／全部在約／新版App",
+      [],
+      { ...NEW_APP, requestId: "press-1", prefetch: false },
+      ["response", "rpc"],
+      { ...PREFETCH_ENV, hintRequest: storedHint("prefetched") },
+    );
+    hintCase(
+      mode,
+      "領走預先準備的／全部在約／舊版App",
+      [],
+      { requestId: "press-1", prefetch: false },
+      ["response"],
+      { ...PREFETCH_ENV, hintRequest: storedHint("prefetched") },
+    );
+    // 已經付過的再拿：不叫模型、不落帳；只有端出去的不一樣。
+    hintCase(
+      mode,
+      "已付過再拿／全部在約／新版App",
+      [],
+      { ...NEW_APP, requestId: "press-1", prefetch: false },
+      ["response"],
+      { ...PREFETCH_ENV, hintRequest: storedHint("settled") },
+    );
+    hintCase(
+      mode,
+      "已付過再拿／全部在約／舊版App",
+      [],
+      { requestId: "press-1", prefetch: false },
+      ["response"],
+      { ...PREFETCH_ENV, hintRequest: storedHint("settled") },
+    );
+  }
+  // 一般模式沒有提示（403）：一個位元都不動。
+  hintCase(
+    "standard",
+    "一般模式沒有提示",
+    [
+      hintDraft("standard", INVITING, FINE),
+    ],
+    NEW_APP,
+    [],
+  );
+  // 拆解卡：看帳本的模式。帳本是新手或 Game：指令換了、建議句在約被打回重寫（messages、
+  // telemetry），端出去的卡與存下來的卡不一樣（response、rpc）。帳本是一般模式：請求填什麼
+  // 都一個位元不動。
+  for (const requested of MODES) {
+    for (const ledgerMode of MODES) {
+      cases.push({
+        name:
+          `PR8／debrief／請求${requested}／帳本${ledgerMode}／建議句與下一步在約`,
+        options: fake(
+          ledgerMode,
+          requested,
+          [1, 2, 3, 4].map(() => cardDraft(ledgerMode === "game")),
+        ),
+        body: debriefBody({
+          practiceMode: requested,
+          profileId: girl(requested),
+          visiblePracticeThreadId: "thread-visible-1",
+          turns: COACH_ASKED,
+        }),
+        changes: ledgerMode === "standard"
+          ? []
+          : ["messages", "response", "rpc", "telemetry"],
+      });
+    }
+  }
+  return cases;
+}
+
+/** [agency 未設, agency=true] 的 `messages|response|rpc|telemetry`。 */
+const HEAT_COACH_BASELINE_GOLDEN: ReadonlyMap<string, readonly string[]> =
+  new Map([
+    ["PR8／hint／beginner／現寫／兩張都能用／新版App", [
+      "17077406f5ce424b|a2448cd9c614cbad|af3645bfecbe6a8f|a2a63a4fb5e963c6",
+      "17077406f5ce424b|a2448cd9c614cbad|af3645bfecbe6a8f|12c75643835b7937",
+    ]],
+    ["PR8／hint／beginner／現寫／有一張在約／舊版App", [
+      "9d401b236c01a08c|160d4f150fa69777|af3645bfecbe6a8f|f73b532844458615",
+      "9d401b236c01a08c|160d4f150fa69777|af3645bfecbe6a8f|d77cb7036caafb94",
+    ]],
+    ["PR8／hint／beginner／現寫／全部在約／新版App", [
+      "c3de4b33a206f7ab|ac42dd9288ee28b0|af3645bfecbe6a8f|c8a648c34c04545b",
+      "c3de4b33a206f7ab|ac42dd9288ee28b0|af3645bfecbe6a8f|31f8d15a867acd2e",
+    ]],
+    ["PR8／hint／beginner／現寫／全部在約／舊版App", [
+      "9d401b236c01a08c|ac42dd9288ee28b0|af3645bfecbe6a8f|8d4df9f361eb749c",
+      "9d401b236c01a08c|ac42dd9288ee28b0|af3645bfecbe6a8f|a81827d70a4c8ad1",
+    ]],
+    ["PR8／hint／beginner／預先寫的那一發／全部在約／新版App", [
+      "c3de4b33a206f7ab|464c81fdd6e63728|2861234ffaf8631c|b7221b2d4344c9b1",
+      "c3de4b33a206f7ab|464c81fdd6e63728|2861234ffaf8631c|5f8654ccf22d2c69",
+    ]],
+    ["PR8／hint／beginner／領走預先準備的／全部在約／新版App", [
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|8f67c6567b7599e3",
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|8f67c6567b7599e3",
+    ]],
+    ["PR8／hint／beginner／領走預先準備的／全部在約／舊版App", [
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|8f67c6567b7599e3",
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|8f67c6567b7599e3",
+    ]],
+    ["PR8／hint／beginner／已付過再拿／全部在約／新版App", [
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／hint／beginner／已付過再拿／全部在約／舊版App", [
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／hint／game／現寫／兩張都能用／新版App", [
+      "51409d2e53e292e8|5e510e654be56cf9|af3645bfecbe6a8f|aa9bec12bee7f2d6",
+      "51409d2e53e292e8|5e510e654be56cf9|af3645bfecbe6a8f|7d7453a42536c770",
+    ]],
+    ["PR8／hint／game／現寫／有一張在約／舊版App", [
+      "7c40f2105b44defd|4b83117d59ae74a2|af3645bfecbe6a8f|becc3b52804de3bd",
+      "7c40f2105b44defd|4b83117d59ae74a2|af3645bfecbe6a8f|6d3dda9d6f279c56",
+    ]],
+    ["PR8／hint／game／現寫／全部在約／新版App", [
+      "51409d2e53e292e8|6408f69815cefb58|af3645bfecbe6a8f|647ee8a4390b5efb",
+      "51409d2e53e292e8|6408f69815cefb58|af3645bfecbe6a8f|2a932f5d57fda0fe",
+    ]],
+    ["PR8／hint／game／現寫／全部在約／舊版App", [
+      "7c40f2105b44defd|6408f69815cefb58|af3645bfecbe6a8f|7cb4e7455a57feeb",
+      "7c40f2105b44defd|6408f69815cefb58|af3645bfecbe6a8f|5db18676581f274c",
+    ]],
+    ["PR8／hint／game／預先寫的那一發／全部在約／新版App", [
+      "51409d2e53e292e8|464c81fdd6e63728|c45edb18ba0f29de|0e6be87b696fd4a4",
+      "51409d2e53e292e8|464c81fdd6e63728|c45edb18ba0f29de|5f9f272fa9cebf48",
+    ]],
+    ["PR8／hint／game／領走預先準備的／全部在約／新版App", [
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|4d21b8b5b74ac220",
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|4d21b8b5b74ac220",
+    ]],
+    ["PR8／hint／game／領走預先準備的／全部在約／舊版App", [
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|4d21b8b5b74ac220",
+      "643d5437104296e2|f8dd7ff14cd981a1|91f5e3b508841d22|4d21b8b5b74ac220",
+    ]],
+    ["PR8／hint／game／已付過再拿／全部在約／新版App", [
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／hint／game／已付過再拿／全部在約／舊版App", [
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|65624a9ea4a8f81b|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／hint／standard／一般模式沒有提示", [
+      "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／debrief／請求standard／帳本standard／建議句與下一步在約", [
+      "ef90d9072702fa0f|c934d1e72c5173bf|dc8d56f8f878ac38|687443462bfc173c",
+      "ef90d9072702fa0f|c934d1e72c5173bf|dc8d56f8f878ac38|6a2c39742c4132f1",
+    ]],
+    ["PR8／debrief／請求standard／帳本beginner／建議句與下一步在約", [
+      "e65d528a9d3ee89c|c934d1e72c5173bf|07d58afc8d40c42c|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|c934d1e72c5173bf|07d58afc8d40c42c|e324dbe44d7df812",
+    ]],
+    ["PR8／debrief／請求standard／帳本game／建議句與下一步在約", [
+      "8714481a5aa97086|e3c2891095c3e3be|71adfce5a9cdcd4b|5d11a49a199bf8e2",
+      "8714481a5aa97086|e3c2891095c3e3be|71adfce5a9cdcd4b|73fb2f92afe93147",
+    ]],
+    ["PR8／debrief／請求beginner／帳本standard／建議句與下一步在約", [
+      "ef90d9072702fa0f|c934d1e72c5173bf|dc8d56f8f878ac38|687443462bfc173c",
+      "ef90d9072702fa0f|c934d1e72c5173bf|dc8d56f8f878ac38|6a2c39742c4132f1",
+    ]],
+    ["PR8／debrief／請求beginner／帳本beginner／建議句與下一步在約", [
+      "e65d528a9d3ee89c|c934d1e72c5173bf|07d58afc8d40c42c|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|c934d1e72c5173bf|07d58afc8d40c42c|e324dbe44d7df812",
+    ]],
+    ["PR8／debrief／請求beginner／帳本game／建議句與下一步在約", [
+      "8714481a5aa97086|e3c2891095c3e3be|71adfce5a9cdcd4b|5d11a49a199bf8e2",
+      "8714481a5aa97086|e3c2891095c3e3be|71adfce5a9cdcd4b|73fb2f92afe93147",
+    ]],
+    ["PR8／debrief／請求game／帳本standard／建議句與下一步在約", [
+      "be8c0cb9fed2a007|c934d1e72c5173bf|dc8d56f8f878ac38|d022fbf635bce6c6",
+      "be8c0cb9fed2a007|c934d1e72c5173bf|dc8d56f8f878ac38|c896c6f0c10afd32",
+    ]],
+    ["PR8／debrief／請求game／帳本beginner／建議句與下一步在約", [
+      "acae3827b4253d08|c934d1e72c5173bf|07d58afc8d40c42c|2046c6dfd6abb0d9",
+      "acae3827b4253d08|c934d1e72c5173bf|07d58afc8d40c42c|41f4f6f017eb5cf1",
+    ]],
+    ["PR8／debrief／請求game／帳本game／建議句與下一步在約", [
+      "d1864311c1443037|e3c2891095c3e3be|71adfce5a9cdcd4b|436832c5eb2307b4",
+      "d1864311c1443037|e3c2891095c3e3be|71adfce5a9cdcd4b|c70966b32a23c88a",
+    ]],
+  ]);
+
+Deno.test({
+  name:
+    "PR 8 等價 harness：在基準 commit 上印出 golden（只在 HEAT_COACH_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_COACH_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of heatCoachCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        },\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, "true")))
+        },\n    ]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 8：提示（現寫、預先準備、領走、已付過再拿）與拆解卡（九種模式組合），存檔裡帶著她拒絕過、模型寫的又在約——PRACTICE_HEAT_RESPONSE 沒生效時（計分設什麼都一樣）四面逐位元組等於基準 c2b93e850 的 golden；一般模式與帳本是一般模式的拆解卡開著也不變；新手與 Game 開著時該變的面真的變",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
+    PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
+    PRINT_HEAT_COACH_GOLDEN,
+  fn: async () => {
+    const withFlags = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      flags: { response?: string; scoring?: string },
+      user?: { id: string; email?: string | null },
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        user,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        flags.scoring,
+        flags.response,
+      );
+    const FACETS = ["messages", "response", "rpc", "telemetry"] as const;
+    const facetsOf = (on: ObservableDigest, base: ObservableDigest) =>
+      FACETS.filter((facet) => on[facet] !== base[facet]);
+    const cases = heatCoachCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_COACH_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    let compared = 0, changedCases = 0, unchangedCases = 0;
+    for (const c of cases) {
+      const [agencyOff, agencyOn] = HEAT_COACH_BASELINE_GOLDEN.get(c.name)!;
+      // 回應開關沒生效的每一種：等於基準。
+      for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+        assertEquals(
+          digestLine(await withFlags(c, undefined, { response })),
+          agencyOff,
+          `${c.name} / agency 未設 ＋ 回應=${response}`,
+        );
+        assertEquals(
+          digestLine(await withFlags(c, "true", { response })),
+          agencyOn,
+          `${c.name} / agency=true ＋ 回應=${response}`,
+        );
+        compared += 2;
+      }
+      // agency 沒開、只觀察：回應設成 true 也不生效。
+      assertEquals(
+        digestLine(await withFlags(c, undefined, { response: "true" })),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ 回應開`,
+      );
+      assertEquals(
+        await withFlags(c, "shadow", { response: "true" }),
+        await withFlags(c, "shadow", {}),
+        `${c.name} / agency=shadow ＋ 回應開`,
+      );
+      // 計分開著、回應沒生效：跟只開計分一樣（這一刀在計分那一支上沒有多接任何東西）。
+      const scoringOnly = await withFlags(c, "true", { scoring: "true" });
+      assertEquals(
+        await withFlags(c, "true", { scoring: "true", response: "off" }),
+        scoringOnly,
+        `${c.name} / 計分＋回應關＝只開計分`,
+      );
+      compared += 3;
+      const [messages, response, rpc, telemetry] = agencyOn.split("|");
+      const base: ObservableDigest = { messages, response, rpc, telemetry };
+      const on = await withFlags(c, "true", { response: "true" });
+      assertEquals(
+        facetsOf(on, base).join(),
+        c.changes.join(),
+        `${c.name} / 只開回應：變的面是 ${facetsOf(on, base).join()}`,
+      );
+      if (c.changes.length === 0) {
+        assertEquals(digestLine(on), agencyOn, c.name);
+        // 三支全開也一樣不變。
+        assertEquals(
+          digestLine(
+            await withFlags(
+              {
+                ...c,
+                options: {
+                  ...c.options,
+                  env: { ...c.options.env, [PROBE_REMINDER_ENV]: "true" },
+                },
+              },
+              "true",
+              { response: "true" },
+            ),
+          ),
+          agencyOn,
+          `${c.name} / 回應＋提醒`,
+        );
+        unchangedCases++;
+      } else changedCases++;
+      // 測試帳號 ＋ test：跟 true 變的是同樣的面。
+      const tester = await withFlags(
+        c,
+        "true",
+        { response: "test" },
+        TEST_ACCOUNT,
+      );
+      const testerBase = await withFlags(c, "true", {}, TEST_ACCOUNT);
+      // 測試帳號本來就不扣聊天額度，所以只差在「扣不扣」的那幾案 rpc 不會變；其餘的面
+      // 一樣。
+      const testerFacets = facetsOf(tester, testerBase);
+      assertEquals(
+        testerFacets.filter((facet) => facet !== "rpc").join(),
+        c.changes.filter((facet) => facet !== "rpc").join(),
+        `${c.name} / 測試帳號 ＋ test`,
+      );
+      compared += 3;
+    }
+    // 不是空的：新手與 Game 的每一案開著都真的變；一般模式那幾案一個位元都不動。
+    assertEquals(
+      changedCases,
+      cases.filter((c) => c.changes.length > 0).length,
+    );
+    assertEquals(unchangedCases, 4);
+    assertEquals(changedCases, cases.length - 4);
+    assertEquals(compared, cases.length * 18);
+    console.log(`PR 8 等價比對：${cases.length} 案、${compared} 次四面比對`);
   },
 });

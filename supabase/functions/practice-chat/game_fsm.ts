@@ -1,4 +1,5 @@
 import {
+  type InviteHold,
   inviteMaturityFromLearningScores,
   type InviteStage,
 } from "./invite_maturity.ts";
@@ -1206,6 +1207,24 @@ export function gameFsmEvidencePrompt(snapshot: GameFsmSnapshot): string {
   }\nrealityFlags: ${
     csv(snapshot.realityFlags)
   }\nallowSpicyLevel: ${snapshot.spicyLevel}\ndeltaClamp: heat ${GAME_HEAT_DELTA_MIN}..+${GAME_HEAT_DELTA_MAX}, familiarity ${GAME_FAMILIARITY_DELTA_MIN}..+${GAME_FAMILIARITY_DELTA_MAX}\nUse failure states internally only. BORING means stop interviewing and add Value/Emotion. TOOL_GUY means stop buying approval. GREASY means repair safety and lower sexual/private pressure. FRAME_COLLAPSE means stop over-explaining. ENGINE_STALL means add a concrete hook. GHOST_RISK means reduce pressure. FRAME_OVERREACH/Reality flags mean confirm, tease, or doubt instead of validating fake familiarity.\n`;
+}
+
+/**
+ * heat-response-v1：她不談邀約時，提示與拆解卡讀到的 Game 狀態。方向改成不約，「收」那一步
+ * 也先不用，不會一段叫他別約、一段叫他收窗口。
+ */
+export function holdGameInvites(
+  snapshot: GameFsmSnapshot,
+  hold: InviteHold | null | undefined,
+): GameFsmSnapshot {
+  if (!hold) return snapshot;
+  return {
+    ...snapshot,
+    phase: snapshot.phase === "P5_CLOSE" ? "P4_TENSION" : snapshot.phase,
+    speedInviteDirection: hold === "wary"
+      ? "repair_before_invite"
+      : "no_invite_build_investment",
+  };
 }
 
 /** Hint/Debrief 專用：保留決策證據，移除只影響 NPC/評分的數值與重複說明。 */

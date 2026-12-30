@@ -40,11 +40,17 @@ import type { PracticeSceneContext } from "./life_schedule.ts";
 import { taipeiNowLabel, type TaipeiTimeContext } from "./time_context.ts";
 import type { AcquaintanceOrigin } from "./acquaintance_origin.ts";
 import {
+  applyProbeRewrites,
+  PROBE_DEBRIEF_REWRITES,
+} from "./probe_coaching.ts";
+import {
   buildConsistencyTestPrompt,
   buildProbeGuidePrompt,
   formatConsistencyTestTypes,
 } from "./consistency_prompt.ts";
 import {
+  debriefInviteNowLine,
+  type InviteHold,
   inviteMaturityFromLearningScores,
   inviteMaturityPrompt,
   inviteOpeningPrompt,
@@ -73,6 +79,7 @@ import {
   practiceInviteFloorFor,
   practiceStageFloorFor,
   practiceUserTurnCount,
+  REPAIRING_STAGE_LABEL,
   standardPacingLine,
 } from "./practice_pacing.ts";
 import {
@@ -92,6 +99,7 @@ import {
   type GameFsmSnapshot,
   gameStrategyPrompt,
   gameTacticDirectiveFor,
+  holdGameInvites,
   looksOverEscalated,
   spicyLevelFor,
 } from "./game_fsm.ts";
@@ -1628,8 +1636,15 @@ function phaseRelevantGameStrategyPrompt(
   const fields = /P[45]/u.test(phase)
     ? ["gameStrategy", "tensionStyle:", "closeHooks:", "avoid:"]
     : /P3/u.test(phase)
-    ? ["gameStrategy", "valueHooks:", "testStyle:", "tensionStyle:", "avoid:"]
-    : ["gameStrategy", "valueHooks:", "testStyle:", "avoid:"];
+    ? [
+      "gameStrategy",
+      "valueHooks:",
+      "testStyle:",
+      "careStyle(",
+      "tensionStyle:",
+      "avoid:",
+    ]
+    : ["gameStrategy", "valueHooks:", "testStyle:", "careStyle(", "avoid:"];
   return value.split("\n").filter((line) =>
     fields.some((field) => line.startsWith(field))
   ).map((line) => {
@@ -1652,6 +1667,8 @@ function gameDebriefPrompt(opts: {
   heatScoring?: boolean;
   sessionTurns?: number;
   ignoreFrameKeywords?: boolean;
+  probeGuide?: boolean;
+  inviteHold?: InviteHold | null;
 }): string {
   if (opts.practiceMode !== "game") return "";
   // Phase 4.6 刀 1：必須走 ForLedger 版（inviteStage 從分數推導）。舊版漏帶
@@ -1667,9 +1684,12 @@ function gameDebriefPrompt(opts: {
     sessionTurns: opts.sessionTurns,
     ignoreFrameKeywords: opts.ignoreFrameKeywords,
   });
-  const snapshot = effectiveGameFsmSnapshot(freshSnapshot, opts.gameState);
+  const snapshot = holdGameInvites(
+    effectiveGameFsmSnapshot(freshSnapshot, opts.gameState),
+    opts.inviteHold,
+  );
   const strategy = phaseRelevantGameStrategyPrompt(
-    compactGameStrategyPrompt(opts.profile),
+    compactGameStrategyPrompt(opts.profile, opts.probeGuide),
     snapshot.phase,
   );
   const tacticDirective = gameTacticDirectiveFor({
@@ -1740,6 +1760,8 @@ export function debriefPhotoDenialPrompt(
 function debriefProfileEvidence(
   profile: PracticeProfile,
   compactForGame: boolean,
+  /** heat-response-v1：不帶「她會怎麼考他」那一行。 */
+  probeGuide = false,
 ): string {
   const g = profile.girl;
   const r = g.reactionModel;
@@ -1756,9 +1778,11 @@ function debriefProfileEvidence(
       }。`,
       `她願意被約的門檻：${r.inviteThreshold}`,
       `她可能用的訊號類型：${g.signalStyle.join("；")}`,
-      `她可能自然丟的小測試類型：${
-        formatConsistencyTestTypes(profile.consistencyTest.types)
-      }`,
+      ...(probeGuide ? [] : [
+        `她可能自然丟的小測試類型：${
+          formatConsistencyTestTypes(profile.consistencyTest.types)
+        }`,
+      ]),
     ].join("\n");
   }
   return [
@@ -1766,10 +1790,12 @@ function debriefProfileEvidence(
       compactProfileList(g.interestTags, 2)
     }；生活：${compactProfileList(g.lifestyleTags, 1)}。`,
     `她的訊號：${compactProfileList(g.signalStyle, 1).split("（")[0]}`,
-    `她的小測試：${
-      formatConsistencyTestTypes(profile.consistencyTest.types.slice(0, 1))
-        .split("：")[0]
-    }`,
+    ...(probeGuide ? [] : [
+      `她的小測試：${
+        formatConsistencyTestTypes(profile.consistencyTest.types.slice(0, 1))
+          .split("：")[0]
+      }`,
+    ]),
   ].join("\n");
 }
 
@@ -1948,6 +1974,17 @@ export function buildDebriefMessages(
     sessionTurns?: number;
     /** PRACTICE_HEAT_RESPONSE：「我只是」「拜託」不再直接算急著辯解。省略＝照舊。 */
     ignoreFrameKeywords?: boolean;
+    /**
+     * heat-response-v1：她在探他時怎樣算有接到，跟她、判斷器用同一套說法
+     * （`probe_coaching.ts`），也不再帶「她會怎麼考他」那一行。省略／false＝prompt 逐位元組
+     * 不變。
+     */
+    probeGuide?: boolean;
+    /**
+     * heat-response-v1：她現在談不談邀約（`inviteHoldFor`）。有這個 key 就多一行「下次第一句
+     * 要不要約看哪裡」，成熟度只拿來評 dateChance。省略＝prompt 逐位元組不變。
+     */
+    inviteHold?: InviteHold | null;
   } = {},
 ): ChatMessage[] {
   const transcript = debriefTurnsToPromptTranscript(
@@ -1965,10 +2002,12 @@ export function buildDebriefMessages(
     : "";
   const stagePrompt = assistedMode
     ? `本場抽象關係階段：${
-      relationshipStageFor(
-        options.familiarityScore ?? 0,
-        effectiveTemperature,
-      ).label
+      options.inviteHold === "wary"
+        ? REPAIRING_STAGE_LABEL
+        : relationshipStageFor(
+          options.familiarityScore ?? 0,
+          effectiveTemperature,
+        ).label
     }\n` +
       `用此階段解釋有沒有接住情緒、界線或小測試；不提熟悉度分數。\n\n`
     : "";
@@ -1985,7 +2024,10 @@ export function buildDebriefMessages(
         partnerState: options.partnerState,
         memorySummary: options.memorySummary,
       }),
-  );
+  ) + (options.inviteHold === undefined ? "" : debriefInviteNowLine(
+    options.inviteHold,
+    options.practiceMode === "game",
+  ));
   const gamePrompt = gameDebriefPrompt({
     turns,
     profile,
@@ -1997,6 +2039,8 @@ export function buildDebriefMessages(
     heatScoring: options.heatScoring,
     sessionTurns: options.sessionTurns,
     ignoreFrameKeywords: options.ignoreFrameKeywords,
+    probeGuide: options.probeGuide,
+    inviteHold: options.inviteHold,
   });
   const hintAccountabilityPrompt = debriefHintAccountabilityPrompt(
     options.appliedHintTurns,
@@ -2024,7 +2068,7 @@ export function buildDebriefMessages(
     (options.practiceMode === "game"
       ? `- Game 的技巧拆解仍照 Game contract，但 dateChance 不得繞過本場難度標準與安全邊界。\n`
       : "");
-  return [
+  const messages: ChatMessage[] = [
     {
       role: "system",
       content:
@@ -2057,7 +2101,13 @@ export function buildDebriefMessages(
         "\n\n" +
         hintAccountabilityPrompt +
         "\n\n" +
-        `${debriefProfileEvidence(profile, options.practiceMode === "game")}${
+        `${
+          debriefProfileEvidence(
+            profile,
+            options.practiceMode === "game",
+            options.probeGuide,
+          )
+        }${
           options.practiceMode === "game" ? "" : debriefPhotoDenialPrompt(turns)
         }\n\n` +
         `${compactDebriefPartnerStatePrompt(options.partnerState)}\n\n` +
@@ -2065,4 +2115,7 @@ export function buildDebriefMessages(
         `請依系統指示，只回傳那個 JSON 物件。`,
     },
   ];
+  return options.probeGuide
+    ? applyProbeRewrites(messages, PROBE_DEBRIEF_REWRITES)
+    : messages;
 }

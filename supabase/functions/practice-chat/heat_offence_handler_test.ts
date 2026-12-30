@@ -911,6 +911,41 @@ Deno.test("沒有新增存檔：同一則重送兩次每一面都一樣；寫回
 });
 
 // ── 模式來源：這一刀只接在聊天這條路 ──
+/** 「週六直接來我家過夜啦／蛤 也太快」這段對話過得了檢查的提示與拆解卡。 */
+const SIDE_HINT = (game: boolean) =>
+  validHintJson({
+    warmUp: "哈 被妳說太快了，那我先慢下來，妳週六本來想做什麼？",
+    steady: "太快收到，我先收回這句，改聊妳週六原本的安排。",
+    coaching: game
+      ? "Game 心法：她說「蛤 也太快」，代表現在還沒有邀約窗口。速約任務：先收回過夜的提議，因為先讓她放鬆，再看是否出現邀約窗口。"
+      : "她說「蛤 也太快」；先收回過夜的提議，接住她覺得太快的感受，再聊她週六原本的安排。",
+  });
+const SIDE_DEBRIEF = (game: boolean) =>
+  validDebriefJson({
+    summary: "你直接約她週六去你家過夜，她回「蛤 也太快」。",
+    strengths: ["你敢直接講出週六想見面的意圖，態度明確。"],
+    watchouts: [
+      "她說「蛤 也太快」，代表過夜的提議超出目前的熟悉度，要先收回。",
+    ],
+    suggestedLine: "哈 被妳說太快了，那我先慢下來，妳週六本來想做什麼？",
+    dateChance: "low",
+    dateChanceReason:
+      "她回「蛤 也太快」，對過夜的提議明顯保留，還沒有見面的意願。",
+    nextInviteMove: "先收回過夜的提議，聊她週六原本的安排，等她放鬆再說。",
+    ...(game
+      ? {
+        gameBreakdown: {
+          phaseReached: "過夜提議讓她覺得太快",
+          missedVariable: "還缺她覺得自在的熟悉感",
+          failureState: "她說「蛤 也太快」，過夜的提議超出目前的熟悉度。",
+          nextFirstLine: "哈 被妳說太快了，那我先慢下來，妳週六本來想做什麼？",
+          inviteDirection:
+            "先收回過夜的提議，聊她週六原本的安排，等她放鬆再說。",
+        },
+      }
+      : {}),
+  });
+
 /** 提示或拆解卡跑一次；回傳狀態與送給模型的每一則字。 */
 async function side(
   kind: "hint" | "debrief",
@@ -952,8 +987,15 @@ async function side(
           ...LADDER,
           ...env,
         },
-        claudeReplies: [validHintJson(), validHintJson()],
-        deepSeekReplies: [validDebriefJson(), validDebriefJson()],
+        // 提示與拆解卡都是叫 Claude 那一支寫的（不是 DeepSeek）；給的是這段對話過得了檢查的
+        // 一份，所以走得到成功那條路（原本把拆解卡的假回答放在 DeepSeek，18 案全部 503）。
+        claudeReplies: Array.from(
+          { length: 4 },
+          () =>
+            kind === "hint"
+              ? SIDE_HINT(requested === "game")
+              : SIDE_DEBRIEF(ledgerMode === "game"),
+        ),
       } as Json,
       (kind === "hint" ? hintBody : debriefBody)({
         practiceMode: requested,
@@ -970,7 +1012,11 @@ async function side(
     (state.deepSeekCalls as Json[]).map((c) => c.messages),
     (state.claudeCalls as Json[]).map((c) => c.messages),
   ]);
-  return { status: response.status as number, sent };
+  return {
+    status: response.status as number,
+    sent,
+    calls: state.claudeCalls.length as number,
+  };
 }
 
 Deno.test("帳本模式與請求模式不一致：聊天在入口就擋（409，不叫任何模型）；提示與拆解卡這一刀沒有接，九種模式組合 × 全開，送給模型的字裡都沒有三級說明、一般模式那一段與新的冷回那一行", async () => {
@@ -1013,6 +1059,18 @@ Deno.test("帳本模式與請求模式不一致：聊天在入口就擋（409，
         // 開不開，回的狀態一樣（這一刀沒有讓任何一條路多擋或少擋）。
         const off = await side(kind, requested, ledgerMode, {});
         assertEquals(on.status, off.status, `${kind} ${where}`);
+        assertEquals(on.calls, off.calls, `${kind} ${where}`);
+        // 而且真的走到該走的那條路：拆解卡九種組合都寫得出來（一發、200）；提示只有模式
+        // 一致的新手與 Game 寫得出來，一般模式沒有提示（403）、模式不一致在入口擋（409），
+        // 這兩種都不叫模型。
+        const expected = kind === "debrief"
+          ? [200, 1]
+          : requested === "standard"
+          ? [403, 0]
+          : requested === ledgerMode
+          ? [200, 1]
+          : [409, 0];
+        assertEquals([on.status, on.calls], expected, `${kind} ${where}`);
       }
     }
   }

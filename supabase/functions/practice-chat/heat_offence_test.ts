@@ -412,30 +412,60 @@ Deno.test("分數表一個數字都不動：4,860 格（每一種判定 × 力�
   assertEquals(hex, SCORE_TABLE_SHA256_AT_BASE);
 });
 
-Deno.test("判斷器回答缺欄位、型別錯：parseTurnClassification 修成中性值，withOneOffence 接著跑不丟例外、也不會無中生有多扣", () => {
+Deno.test("判斷器回答缺欄位、型別錯：必答欄位壞掉的整份丟例外（交給 handler 的後備路徑）；其餘欄位壞掉的修成中性值，withOneOffence 接著跑不丟例外、也不會無中生有多扣", () => {
   const options = { requireCoherence: true, requireProbe: true };
-  for (
-    const raw of [
-      "{}",
-      '{"connection":"overstepped"}',
-      '{"connection":"overstepped","boundary":5,"testHandling":{}}',
-      '{"connection":null,"boundary":"pushy","testHandling":"failed"}',
-      '{"connection":["overstepped"],"boundary":"overstep","impact":"huge"}',
-      '{"connection":"overstepped","boundary":"PUSHY","testHandling":"failed","impact":7}',
-    ]
-  ) {
-    let parsed: TurnClassification | null = null;
+  // 必答的幾格（connection／boundary／testHandling，以及型別錯的 impact、心情、信心值）缺了或型別錯：
+  // 解析就丟例外，走不到 withOneOffence；handler 接住走原本的後備路徑
+  // （`heat_offence_handler_test.ts` 守）。原本這支測試的六個例子全在這一類、被 catch 掉
+  // 之後一個斷言都沒跑到，現在明寫它們會丟。
+  const unreadable = [
+    "{}",
+    '{"connection":"overstepped"}',
+    '{"connection":"overstepped","boundary":5,"testHandling":{}}',
+    '{"connection":null,"boundary":"pushy","testHandling":"failed"}',
+    '{"connection":["overstepped"],"boundary":"overstep","impact":"huge"}',
+    '{"connection":"overstepped","boundary":"PUSHY","testHandling":"failed","impact":7}',
+    '{"connection":"overstepped","boundary":"pushy","testHandling":"failed","partnerMood":5}',
+    '{"connection":"overstepped","boundary":"pushy","testHandling":"failed","moodConfidence":"高"}',
+  ];
+  for (const raw of unreadable) {
+    let threw = false;
     try {
-      parsed = parseTurnClassification(raw, options);
+      parseTurnClassification(raw, options);
     } catch {
-      // 整份讀不懂的走 handler 原本的後備路徑（`heat_offence_handler_test.ts` 守）。
-      continue;
+      threw = true;
     }
-    const merged = withOneOffence(parsed);
-    // 這一步只會把欄位改回 safe／none，分數只會一樣或扣得少，不會更重。
-    const before = scoreOf(parsed), after = scoreOf(merged);
-    assert(after[0] >= before[0] && after[1] >= before[1], raw);
+    assert(threw, raw);
   }
+  // 必答的三格讀得懂、其餘欄位缺了或型別錯：修成中性值，接著合併成一筆。
+  const core = [
+    '"connection":"overstepped","boundary":"pushy","testHandling":"failed"',
+    '"connection":"overstepped","boundary":"overstep","testHandling":"none"',
+    '"connection":"defensive","boundary":"pushy","testHandling":"failed"',
+    '"connection":"caught","boundary":"safe","testHandling":"passed"',
+  ];
+  // （心情那一格只修「confused」這一個寫法、信心值型別錯也是整份丟，所以不放在這一類。）
+  const rest = [
+    "",
+    ',"partnerMood":"confused"',
+    ',"coherence":["connected"],"innerThought":{}',
+    ',"coherence":7,"aiChallengedThisTurn":"yes","sharedPastClaim":1',
+    ',"aiProbedThisTurn":"true","accommodatingSelfFact":null,"impact":"strong"',
+    ',"hintAlignment":"aligned","partnerMood":"confused","aiProbedThisTurn":[]',
+  ];
+  let checked = 0;
+  for (const a of core) {
+    for (const b of rest) {
+      const raw = `{${a}${b}}`;
+      const parsed: TurnClassification = parseTurnClassification(raw, options);
+      const merged = withOneOffence(parsed);
+      // 這一步只會把欄位改回 safe／none，分數只會一樣或扣得少，不會更重。
+      const before = scoreOf(parsed), after = scoreOf(merged);
+      assert(after[0] >= before[0] && after[1] >= before[1], raw);
+      checked++;
+    }
+  }
+  assertEquals(checked, core.length * rest.length);
 });
 
 // ── 貼提示的那一句怎麼認 ──

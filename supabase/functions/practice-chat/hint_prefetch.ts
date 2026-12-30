@@ -95,12 +95,15 @@ export function hintRecordPolicy(opts: {
   isPrefetch: boolean;
   isTestAccount: boolean;
   quotaAlreadyPaid?: boolean;
+  /** 只給一句方向、沒有可貼的句子（heat-response-v1）：算用掉一次提示，不扣聊天額度。 */
+  guidanceOnly?: boolean;
 }): { chargeQuota: boolean; charged: boolean } {
   if (opts.isPrefetch) {
     return { chargeQuota: false, charged: false };
   }
   return {
-    chargeQuota: !opts.isTestAccount && opts.quotaAlreadyPaid !== true,
+    chargeQuota: !opts.isTestAccount && opts.quotaAlreadyPaid !== true &&
+      opts.guidanceOnly !== true,
     charged: true,
   };
 }
