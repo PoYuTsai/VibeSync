@@ -45,6 +45,24 @@ import {
   type PlanAct,
   utteranceShapeOf,
 } from "./conversation_agency.ts";
+import {
+  BIG_NEWS_LINE,
+  hasBigNews,
+  HEAT_ASK_LET_GO_LINE,
+  HEAT_ONE_BUBBLE_LINE,
+  heatAskLine,
+  type HeatLane,
+  type HeatMove,
+  heatMoveAllowed,
+  heatMoveFor,
+  heatShareLine,
+  heatTurnKeys,
+  type ProbeState,
+  probeStateBefore,
+  settlesFirst,
+} from "./heat_response.ts";
+import { asksSomething, plainlyAsks } from "./question_signals.ts";
+import { asksWhatSheWontSay, recentStagnation } from "./stagnation.ts";
 
 export type ReplyAct = ResponseMode;
 export type PolicyStance =
@@ -123,6 +141,11 @@ const SHARE_RE = /^(我|今天我|剛剛我|我剛|最近我)/u;
 
 export function detectTurnSignals(
   turns: readonly PracticeTurn[],
+  /**
+   * heat-response-v1：連同她上一則一起讀。沒打問號的問句也算在問她；順著她的事一直問不算
+   * 查戶口（改看 `recentStagnation`，跟計分同一支）。省略＝逐字照舊。
+   */
+  inContext?: { readonly sessionTurns?: number },
 ): TurnSignals {
   const users = turns.filter((t) => t.role === "user").map((t) =>
     t.text.trim()
@@ -150,7 +173,14 @@ export function detectTurnSignals(
       else break;
     }
   }
-  const userIsQuestion = isQuestionText(last);
+  const userIsQuestion = isQuestionText(last) ||
+    (inContext !== undefined && plainlyAsks(last));
+  if (inContext) {
+    userQuestionStreak = recentStagnation(turns, inContext.sessionTurns)
+        .interviewing
+      ? Math.max(2, userQuestionStreak)
+      : Math.min(1, userQuestionStreak);
+  }
   return {
     userTurnCount: practiceUserTurnCount(turns),
     userIsQuestion,
@@ -203,6 +233,18 @@ export interface TurnResponsePlan {
    * 其餘輪次（含 easy／normal）整個 key 不存在＝計畫行逐字與 4.4 相同。
    */
   readonly readOnlyAllowed?: true;
+  /**
+   * heat-response-v1：這一輪開始前的溫度階，和因為溫度多做的那一件事。旗標關（沒傳
+   * `heatLane`）時整個 key 不存在，plan 逐字不變。
+   */
+  readonly heat?: {
+    readonly lane: HeatLane;
+    readonly move: HeatMove | null;
+    /** 有才存在：他這句有要緊的事，這一輪先顧那件事。 */
+    readonly news?: true;
+    /** 有才存在：她上一則是順口多問他的，他沒答就放掉。 */
+    readonly letGo?: true;
+  };
 }
 
 /**
@@ -400,8 +442,17 @@ export function planTurnResponse(args: {
    * off／shadow 傳 null＝`initiative` 這一段完全不套用（plan 逐字不變）。
    */
   agencyProfile?: ConversationAgencyProfile | null;
+  /** heat-response-v1：這一輪開始前的溫度階；省略／null＝旗標關，plan 逐字不變。 */
+  heatLane?: HeatLane | null;
+  /**
+   * heat-response-v1：存檔裡的升溫紀錄（`recent_facts.replyStyle.probe`，原樣傳進來）。
+   * 省略／null＝沒有紀錄，這一輪不會因為溫度多說。
+   */
+  probeState?: ProbeState | null;
+  /** heat-response-v1（三種模式）：`detectTurnSignals` 的 `inContext`；省略＝旗標關。 */
+  inContext?: { readonly sessionTurns?: number };
 }): TurnResponsePlan {
-  const signals = detectTurnSignals(args.turns);
+  const signals = detectTurnSignals(args.turns, args.inContext);
   const policyStance = policyStanceFor(signals, args.evidence);
   const situation = classifySituation(signals, policyStance);
   const agency = args.agency ?? null;
@@ -411,7 +462,14 @@ export function planTurnResponse(args: {
   const roll = (n: number) => seed % n;
   const style = args.style;
 
-  let biases: readonly ReplyAct[] = situation === "question"
+  // heat-response-v1：她剛說不想講、他又問同一件，不叫她「直接回答」，照她的直接度帶開或
+  // 把界線講清楚。只在有 `inContext` 時換，旗標關著照今天。
+  const pressedOnRefusal = args.inContext !== undefined &&
+    (situation === "question" || situation === "interrogation") &&
+    asksWhatSheWontSay(args.turns);
+  let biases: readonly ReplyAct[] = pressedOnRefusal
+    ? [style.behavior.directness[1] >= 3 ? "direct_boundary" : "soft_deflect"]
+    : situation === "question"
     ? ["answer"]
     : situation === "neutral"
     ? ["acknowledge"]
@@ -581,9 +639,11 @@ export function planTurnResponse(args: {
   } else if (habit === "selective") {
     questionBudget = situation === "share" && roll(5) < 2 ? 1 : 0;
   }
-  if (signals.aiQuestionStreak >= 1 && primaryAct !== "clarify") {
-    questionBudget = 0;
-  }
+  // heat-response-v1：「你那杯哪間的」「加不加辣」沒有問號也是在問他，這輪一樣不再問。
+  const askedLastTurn = signals.aiQuestionStreak >= 1 ||
+    (args.inContext !== undefined &&
+      asksSomething(lastAiTextOf(args.turns)));
+  if (askedLastTurn && primaryAct !== "clarify") questionBudget = 0;
   if (signals.userTurnCount === 1 && args.evidence.difficulty !== "easy") {
     questionBudget = 0;
   }
@@ -610,7 +670,15 @@ export function planTurnResponse(args: {
     args.turns.filter((t) =>
       t.role === "user" && utteranceShapeOf(t.text, false) !== "reaction"
     ).length;
+  // heat-response-v1：先看有沒有更要緊的事。他有急事、剛道歉或說清楚、想收尾、不想聊，或
+  // 他正在問她：這一輪先顧那件事，不搶著問他開場那件事，也不多講自己。
+  const latestUserText = args.turns.filter((t) => t.role === "user").at(-1)
+    ?.text ?? "";
+  const settleFirst = args.inContext !== undefined &&
+    (settlesFirst(latestUserText) || hasBigNews(latestUserText));
+  const heAsks = args.inContext !== undefined && asksSomething(latestUserText);
   const wouldForceAskUser = agency?.enabled === true &&
+    !settleFirst && !heAsks &&
     typeof args.askUserFocus === "string" &&
     args.askUserFocus.trim().length > 0 &&
     args.askedAboutUser !== true &&
@@ -640,8 +708,58 @@ export function planTurnResponse(args: {
   const askSkippedForHerQuestion = wouldForceAskUser &&
     args.selfConsistency === true &&
     aiAskedQuestion(lastAiTextOf(args.turns));
-  const forceAskUser = wouldForceAskUser && !askSkippedForHerQuestion;
+  // heat-response-v1：她上一則沒打問號但在問他（上面的 streak 只認問號與「嗎／呢」），
+  // 這一輪也先不塞那一題；下一輪再看。PRACTICE_SELF_CONSISTENCY 那條先判，照它原本的記法。
+  const forceAskUser = wouldForceAskUser && !askSkippedForHerQuestion &&
+    !(args.inContext !== undefined && askedLastTurn);
   if (forceAskUser) questionBudget = 1;
+
+  // heat-response-v1：這一輪能不能多說一句。「都成立才擲」逐項：
+  // 1. 她沒有防備（stance open）、這輪只是正常接話（agency 沒介入；一般、問句或分享；她本來
+  //    要做的是接住或回答）、玩家至少送過 2 句、不是連續在問問題（那是 interrogation）。
+  // 2. 玩家不是只回「哈哈」、不在講心事，也沒有要緊的事、道歉、收尾、不想聊，或說她問太多。
+  // 3. 她今天沒有設定成短回，這輪也沒有排別的第二件事。
+  // 4. 她不是正在聽他回答輕探（`since` 是 0；PR 7 才會出現），也不是輪到她問開場那件事。
+  // 5. 上一輪沒有因為溫度多說過，而且他最近兩句至少有一句讓她升溫（`heatMoveAllowed`）。
+  // 6. 她上一則沒有在問他：只擋「問他」（`heatMoveFor` 的 `askedLastTurn`）。
+  // 擲中只動第二件事或問不問他；則數（上面已經定了）、stance、主要動作都不變。
+  const heatLane = args.heatLane ?? null;
+  const heatKeys = heatLane !== null ? heatTurnKeys(args.turns) : null;
+  const probeBefore = heatKeys !== null
+    ? probeStateBefore(args.probeState, heatKeys)
+    : null;
+  const heatOpenStance = heatLane !== null &&
+    agency?.enabled === true && !agency.applied && policyStance === "open";
+  const news = heatOpenStance && hasBigNews(latestUserText) &&
+    (situation === "neutral" || situation === "share");
+  const heatEligible = heatOpenStance && heatKeys !== null &&
+    heatLane > 0 && signals.userTurnCount >= 2 &&
+    (situation === "neutral" || situation === "question" ||
+      situation === "share") &&
+    (primaryAct === "acknowledge" || primaryAct === "answer") &&
+    agency.decision.evidence.utteranceShape !== "reaction" &&
+    !signals.maybeVulnerable && !settleFirst &&
+    args.replyTempo !== "short" && optionalAct === null &&
+    probeBefore?.since !== 0 && !forceAskUser &&
+    heatMoveAllowed(probeBefore, heatKeys.previous);
+  const heatMove: HeatMove | null = heatEligible
+    ? heatMoveFor({
+      lane: heatLane,
+      initiative,
+      questionHabit: habit,
+      askedLastTurn,
+      // 自己的骰面（不共用則數的 seed）。只吃請求本身的內容，同一則重送擲出來一樣；帶上他
+      // 這一則的指紋，對話長到回合數不再往上數時，也不會每一輪都擲到同一格。
+      hash: fnv1a(
+        `${args.seedKey}|${signals.userTurnCount}|${heatKeys.now ?? ""}|heat`,
+      ),
+    })
+    : null;
+  if (heatMove === "share") optionalAct = "self_disclose";
+  if (heatMove === "ask") questionBudget = 1;
+  // 她上一則是順口多問的（上一輪確實因為溫度多說過，而且她上一則在問他）：他沒答就放掉。
+  const letGo = heatKeys !== null && probeBefore?.moved === true &&
+    probeBefore.at === heatKeys.previous && askedLastTurn;
 
   const disclosureMax = style.behavior.disclosure[1];
   const wantsDisclosure = primaryAct === "self_disclose" ||
@@ -691,6 +809,16 @@ export function planTurnResponse(args: {
       ? { askSkippedForHerQuestion: true as const }
       : {}),
     ...(readOnlyAllowed ? { readOnlyAllowed: true as const } : {}),
+    ...(heatLane !== null
+      ? {
+        heat: {
+          lane: heatLane,
+          move: heatMove,
+          ...(news ? { news: true as const } : {}),
+          ...(letGo ? { letGo: true as const } : {}),
+        },
+      }
+      : {}),
   };
 }
 
@@ -1023,7 +1151,11 @@ export function renderTurnPlan(
   const acts = [
     ACT_LINE[plan.primaryAct] +
     (soft ? "（可以講得溫和，但要讓對方清楚知道這不行）" : ""),
-    plan.optionalAct ? `再${ACT_LINE[plan.optionalAct]}` : "",
+    plan.heat?.move === "share"
+      ? `再${heatShareLine(plan.heat.lane, style?.behavior.disclosure[1] ?? 1)}`
+      : plan.optionalAct
+      ? `再${ACT_LINE[plan.optionalAct]}`
+      : "",
   ].filter(Boolean).join("，");
   const stance = plan.situation === "early_invite" ||
       plan.situation === "mature_invite" ||
@@ -1056,12 +1188,19 @@ export function renderTurnPlan(
     // 「只有這件事…別問其他問題」反而掉到 2/40（模型被綁緊就整句不問或照問晚餐）。
     // 留 v1 措辭。
     ? `這輪問他一件事：${plan.askUserFocus}，一句就好。`
+    : plan.heat?.move === "ask"
+    ? heatAskLine(plan.heat.lane)
+    : plan.heat?.news && !clarifyingAllowed
+    ? BIG_NEWS_LINE
     : plan.questionBudget === 1 || forcedAsk
     ? "最多問一句。"
     : clarifyingAllowed
     ? "這輪不主動查他的基本資料；問清楚他這句的意思或拉回前一題不算。"
     : "這輪不反問。";
-  const disclosure = DISCLOSURE_LINE[plan.disclosureDepth];
+  // 溫度那句已經寫明講到多深，不再疊一句深度說明。
+  const disclosure = plan.heat?.move === "share"
+    ? ""
+    : DISCLOSURE_LINE[plan.disclosureDepth];
   const agencyLine = agencyActsLine(agency ?? null);
   const first = agencyLine ? agencyLine : `先${acts}`;
   // Phase 3.0：這一行原本的前半（「回應依整段脈絡，不必服從最新一個詞」）與
@@ -1087,14 +1226,20 @@ export function renderTurnPlan(
     ? FORCED_ASK_INTENT_SHAPE
     : clarifyOnly
     ? AGENCY_CLARIFY_ONLY_SHAPE
-    : `回 ${plan.bubbleCount} 則，一則講一件事。${question}${
-      disclosure ? disclosure + "。" : ""
-    }`;
+    : `回 ${plan.bubbleCount} 則，${
+      plan.heat?.move && plan.bubbleCount === 1
+        ? HEAT_ONE_BUBBLE_LINE
+        : "一則講一件事。"
+    }${question}${disclosure ? disclosure + "。" : ""}`;
   // 旗標 on 的常設兩行：`enabled` 而不是 `applied`——A21 那種「玩家在抱怨」的
   // 輪次結構上是 question／neutral，agency 根本不介入，但規則 5 正是要在那裡
   // 生效。shadow 的 `enabled` 是 false，輸出因此與 off 逐字相同。
   const enabled = agency?.enabled ?? false;
-  const wholeThread = enabled ? `- ${AGENCY_WHOLE_THREAD_STEP}\n` : "";
+  const wholeThread = enabled
+    ? `- ${AGENCY_WHOLE_THREAD_STEP}${
+      plan.heat?.letGo ? HEAT_ASK_LET_GO_LINE : ""
+    }\n`
+    : "";
   const noSoftening = enabled ? AGENCY_NO_SOFTENING_CONDITIONAL : "";
   return `\n\n本輪回應方式（hidden guidance，不要向對方提及）：
 ${wholeThread}- ${first}。${stance}${conditional}${noSoftening}${

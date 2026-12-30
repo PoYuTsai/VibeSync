@@ -121,6 +121,12 @@
 #   別的請求、跟 PRACTICE_SCORE_PREMISE_GATE 開著關著一起跑。這張改到 game_state.ts，所以它原有的測試
 #   （game_state_test.ts）一起進清單；評測工具多的兩個選項由
 #   tools/practice-difficulty-bakeoff/bakeoff_test.ts 守（假的模型，不連網）。
+# - 練習室升溫改版 PR 4（PRACTICE_HEAT_RESPONSE，預設關）：practice-chat/heat_response_test.ts 守規則本身——
+#   三種難度的溫度階、骰子表、0 到 100 度她讀到的好感、升溫紀錄怎麼寫與讀回、認字遇到一長串重複的字不會
+#   卡住；heat_response_plan_test.ts 守接進她這一輪指令的部分——100 位角色則數不變、「都成立才擲」逐項、
+#   每 10 輪的次數、要緊的事先顧、溫度不改邀約、她說不想講他又問；heat_response_handler_test.ts 從 handler
+#   進，守開關三種狀態與三支開關各自獨立、她講出標題或分數會被擋下重寫、存檔讀寫、同一則重送、兩個請求
+#   同時進來、落帳失敗、開關一關一開。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -230,6 +236,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_rules_handler_test.ts \
   supabase/functions/practice-chat/heat_pace_test.ts \
   supabase/functions/practice-chat/heat_pace_handler_test.ts \
+  supabase/functions/practice-chat/heat_response_test.ts \
+  supabase/functions/practice-chat/heat_response_plan_test.ts \
+  supabase/functions/practice-chat/heat_response_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \

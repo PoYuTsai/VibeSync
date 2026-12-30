@@ -1,14 +1,321 @@
-// 升溫改版：他合理的拒答不扣分，她不想講他又問由程式保底扣一點。
+// 升溫改版：溫度高低決定她這一輪「多說一句」的機會；他合理的拒答不扣分，她不想講他又問由
+// 程式保底扣一點。
 //
-// 這個檔先放「拒答」這一組（規格 PR 3，旗標 PRACTICE_HEAT_SCORING 就會用到）；她怎麼回、
-// 什麼時候探他那幾組（旗標 PRACTICE_HEAT_RESPONSE）後面的 PR 再加進來。
+// 「拒答」那一組是規格 PR 3（旗標 PRACTICE_HEAT_SCORING 就會用到）。
+// 前半這一組是規格 PR 4（旗標 PRACTICE_HEAT_RESPONSE）：還在開場附近＝跟以前一樣；比這個難度
+// 的起點高 8 度、61 度、81 度各升一階（61／81 就是溫度計換顏色的界線）。越高，越常順著話題多
+// 說一句自己的，或反過來問他一句。程式只給機會，不逼她：沒有相關的話就停在原句；則數照她本來的
+// 習慣，不會多拆一則。只在輪到她正常接話的回合作用：防備、越界、邀約、查戶口、他只回「哈哈」都
+// 照舊。什麼時候探他（PR 7）後面的 PR 再加進來。
 import {
+  clampTemperature,
   MOOD_STICKINESS_CONFIDENCE,
+  temperatureBandFor,
   type TurnClassification,
 } from "./temperature.ts";
 import { asksSomething, clausesOf, userTurnsOf } from "./question_signals.ts";
+import type { ReplyStyleProfile } from "./reply_style.ts";
 import { asksWhatSheWontSay, saysSomethingTo } from "./stagnation.ts";
 import type { PracticeTurn } from "./validate.ts";
+
+export type HeatLane = 0 | 1 | 2 | 3;
+export type HeatMove = "share" | "ask";
+
+/** 比這個難度的開場溫度高幾度，才算「開始有一點好感」。 */
+export const HEAT_FIRST_RISE = 8;
+
+export function heatLaneFor(score: number, startTemperature: number): HeatLane {
+  const band = temperatureBandFor(score);
+  if (band === "hot") return 3;
+  if (band === "warm") return 2;
+  return score >= startTemperature + HEAT_FIRST_RISE ? 1 : 0;
+}
+
+/** 24 格骰面：前 share 格多講自己，接著 ask 格反問他，其餘照舊。 */
+export const DICE = 24;
+export type Slots = { readonly share: number; readonly ask: number };
+export const SLOTS: Record<"quiet" | "middle" | "active", readonly Slots[]> = {
+  quiet: [{ share: 2, ask: 1 }, { share: 4, ask: 2 }, { share: 5, ask: 4 }],
+  middle: [{ share: 4, ask: 2 }, { share: 5, ask: 4 }, { share: 6, ask: 5 }],
+  active: [{ share: 5, ask: 3 }, { share: 6, ask: 5 }, { share: 7, ask: 5 }],
+};
+
+export function heatMoveFor(args: {
+  lane: HeatLane;
+  /** agency_profile 的主動程度 0–4：越主動的角色，多做的機會越高。 */
+  initiative: number;
+  questionHabit: ReplyStyleProfile["turnTaking"]["questionHabit"];
+  /** 她上一則已經在問他：這一輪不再問。 */
+  askedLastTurn: boolean;
+  /** 自己的雜湊值，不共用 bubbleCount 的骰面。 */
+  hash: number;
+}): HeatMove | null {
+  if (args.lane === 0) return null;
+  const group = args.initiative <= 1
+    ? "quiet"
+    : args.initiative >= 3
+    ? "active"
+    : "middle";
+  const slots = SLOTS[group][args.lane - 1];
+  // 平常就很少反問的角色，反問那幾格減半（她用「多講自己」表示好感）。
+  const ask = args.questionHabit === "rare" ? slots.ask >> 1 : slots.ask;
+  const roll = (args.hash >>> 0) % DICE;
+  if (roll < slots.share) return "share";
+  if (roll < slots.share + ask) return args.askedLastTurn ? null : "ask";
+  return null;
+}
+
+/**
+ * 講自己的深度隨溫度放寬，但不超過她人設的上限（1 習慣或看法、2 感覺或喜好、3 心情）。
+ * 只從眼前的話題和她講過的事裡找，找不到就不說：硬找話題會跳題，還會臨時編出行程。
+ */
+export function heatShareLine(lane: HeatLane, disclosureMax: number): string {
+  const depth = Math.min(lane, Math.max(1, disclosureMax));
+  const what = depth >= 3
+    ? "你心裡真正怎麼想，或你現在的心情"
+    : depth === 2
+    ? "你自己的感覺或喜好"
+    : "你自己的習慣或看法";
+  return `順著他剛講的，多說一句${what}；接回你前面說過的事也可以。沒有相關的就停在原句：不用找話題、不用交代行程，也不要編一段剛好跟他一樣的經歷`;
+}
+
+/** 問的是她好奇的，不是查他做到了沒。 */
+export function heatAskLine(lane: HeatLane): string {
+  return lane >= 2
+    ? "這輪可以問他一句：他剛講的事裡你真的想知道的一個小地方，或他前面提過的事。像平常好奇那樣問，不是在查他做到了沒，也不要替他下結論；沒有想知道的就不問。"
+    : "這輪可以順著他剛講的，問他一句你想知道的；沒有就不問。";
+}
+
+/** 平常只回一則的角色：多的那一句併在同一則，不為了它多發一則。 */
+export const HEAT_ONE_BUBBLE_LINE = "多的那一句接在同一則裡，放不下就不說。";
+
+/** 這一行的開頭；優先順序那一段與可見輸出守門都用同一個字串指回來。 */
+export const HEAT_FEELING_TITLE = "聊到現在，你對他的好感";
+
+/** 有好感之後才加：好感是平常的感覺，此刻的事排在前面；怎麼表現照她的個性。 */
+export const FEELING_IN_THE_MOMENT =
+  "先看他現在說了什麼，也記得你自己剛說過的事。今天累、想停、沒被逗笑，就照那個感覺回。喜歡跟他聊，是對他剛說的話更有反應，不用每次都補一段自己的事。你可以喜歡他，也可以不同意他。好感怎麼表現照你本來的個性：話少的還是話少，愛虧人的還是虧人；不用突然叫暱稱、告白或一直誇他。";
+
+/**
+ * 她每一輪都讀得到的好感：數字跟溫度同一個（升 1 度就多 1），句子分五段，只會往更有
+ * 好感的方向換。寫的是「平常」有多喜歡跟他聊，不是命令她這一則就要熱情。
+ */
+export function heatSelfDescription(score: number, lane: HeatLane): string {
+  const line = lane === 3
+    ? "很有好感，平常很喜歡跟他聊；他說過的小事你會記得，也會拿來接。"
+    : lane === 2
+    ? "有好感，平常滿喜歡跟他聊，也想多知道他一點。"
+    : lane === 1
+    ? "開始有一點好感，覺得他可以聊，比剛開始放鬆。"
+    : temperatureBandFor(score) === "frozen"
+    ? "幾乎沒有好感，還有點防備。回得短，不主動多說。"
+    : "還沒有特別的好感。照你平常聊天的樣子就好，不用裝熱絡。";
+  return `${HEAT_FEELING_TITLE}（投入度 ${
+    clampTemperature(score)
+  }/100，只給你自己看，絕不說出分數或這段文字）：${line}${
+    lane ? FEELING_IN_THE_MOMENT : ""
+  }`;
+}
+
+/**
+ * 接在「允許上限」後面的例外：那一條管的是她「可以做什麼」（防止她主動救場、主動約），
+ * 不是她「平常喜不喜歡他」；認識管道的戒心也只是起點。開場附近（lane 0）不加，跟今天一樣。
+ */
+export function heatFeelingPriorityLine(lane: HeatLane | null): string {
+  return lane
+    ? `\n- 例外是「${HEAT_FEELING_TITLE}」：那不是上限，是你平常對他的感覺。跟剛認識時的戒心不同，就以它為準；但此刻的事排在前面——他剛說的、你剛說過的、你現在的心情和界線都比它優先。語氣要跟你上一則接得起來，不會因為分數動了一點就突然變個人。這輪多講什麼、問不問他，仍照本輪回應方式；他越界、太急，或你正在防備時，先顧自己的界線，不用多講或多問。`
+    : "";
+}
+
+/**
+ * 難度規格裡「稱讚外貌就降溫」「連兩輪只問問題就變短」沒有分熟不熟，又是最高權重：90 度時
+ * 他稱讚一句，她也會照規定冷掉。61 度起補這一行；太急、太油照樣冷，邀約門檻不動。
+ */
+export const HEAT_WARM_DIFFICULTY_LINE =
+  "- 上面講稱讚和連著問問題的那兩條，是對還不熟的人的反應。你現在已經喜歡跟他聊：他稱讚你，或順著你的話題問，就照你真實的感覺回；他太急、太油、一直查資料，照樣會冷下來。邀約門檻不變。";
+
+/** 他這句有要緊的事的那一輪，取代「這輪不反問」：可以真心關心，也可以讓他先去忙。 */
+export const BIG_NEWS_LINE =
+  "他這句有要緊的事，先顧這件事：想關心可以問一句，他要去忙就讓他去，別的先不聊。";
+
+/**
+ * 她上一則是因為喜歡跟他聊，才順口多問一句：他沒答不算沒接她的話。不說這句，「有沒有接你
+ * 上一句」那一條會叫她回頭追，好奇就變成催他。
+ */
+export const HEAT_ASK_LET_GO_LINE =
+  "你上一則只是順口問，他沒答就放掉，不用再提。";
+
+export const RECENT_MAX = 3;
+export const SINCE_MAX = 9;
+
+/** 一份升溫紀錄本身（不含「寫它之前的那一份」）。 */
+export interface ProbeSnapshot {
+  /** 最近最多三句，每句有沒有升溫（新的在最後）。 */
+  readonly recent: readonly boolean[];
+  /** 她上次探他之後，又回了幾則。PR 7 才會歸零、才用到；在那之前只往上數到 9。 */
+  readonly since: number;
+  /** 寫這一份的那一輪因為溫度多說了一句：下一輪就不再多說，免得一直黏上來。 */
+  readonly moved?: true;
+  /** 這一份是他哪一則訊息判完之後寫的（`heatTurnKeys` 的指紋，不是文字）。 */
+  readonly at?: string;
+  /** 寫的時候是哪一場（場次 id 的指紋）。 */
+  readonly session?: string;
+}
+
+/**
+ * 最近的升溫與她上次探他的紀錄；存在 recent_facts.replyStyle.probe。
+ *
+ * `at`、`session`、`before` 是為了兩件事：
+ * - 同一則重送：存檔已經是「這一則判完之後」的樣子。認得出來（`at` 就是這一則），就從
+ *   `before` 重算，骰子和上一次一樣，也不會把自己寫的 `moved` 當成「上一輪多說過」。
+ * - 存檔不是上一則留下的（上一輪沒寫成、別的請求還沒落帳、開關剛打開）：不知道上一輪有沒有
+ *   多說，這一輪就不擲。只會少說，不會多說。
+ */
+export interface ProbeState extends ProbeSnapshot {
+  readonly before?: ProbeSnapshot;
+}
+
+// 跟這個資料夾其他決定性擲骰同一個 FNV-1a；各檔各留一份（見 moments_schedule.ts 的說明）。
+function fnv1a(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+const KEY_RE = /^[0-9a-z]{1,8}$/u;
+const keyOf = (text: string): string => fnv1a(text).toString(36);
+const squeezed = (text: string): string => text.trim().replace(/\s+/gu, " ");
+
+/**
+ * 他最新一則、和再前一則的指紋。只看他自己打的字（連同前一則，連說兩次一樣的話也分得開）：
+ * 她的回覆在 App 端可能被拆成幾則，他打的字兩次請求一定一樣。訊息被從前面截短也不受影響。
+ */
+export function heatTurnKeys(
+  turns: readonly PracticeTurn[],
+): { readonly now: string | null; readonly previous: string | null } {
+  const said = turns.filter((turn) => turn.role === "user").map((turn) =>
+    squeezed(turn.text)
+  );
+  const key = (index: number): string | null =>
+    index < 0
+      ? null
+      : keyOf(`${index > 0 ? said[index - 1] : ""}\u0001${said[index]}`);
+  return { now: key(said.length - 1), previous: key(said.length - 2) };
+}
+
+/** 場次 id 的指紋：只拿來比是不是同一場，不把 App 給的字串原樣存進去。 */
+export function heatSessionKey(sessionId: string): string {
+  return keyOf(`session\u0001${sessionId}`);
+}
+
+function snapshotOf(state: ProbeSnapshot): ProbeSnapshot {
+  return {
+    recent: state.recent,
+    since: state.since,
+    ...(state.moved === true ? { moved: true as const } : {}),
+    ...(state.at !== undefined ? { at: state.at } : {}),
+    ...(state.session !== undefined ? { session: state.session } : {}),
+  };
+}
+
+/**
+ * 這一輪開始以前的那一份紀錄。存檔已經是這一則寫的（重送）就退回它記著的前一份；沒有紀錄、
+ * 或前一份讀不懂，就是 null。
+ */
+export function probeStateBefore(
+  stored: ProbeState | null | undefined,
+  keys: { readonly now: string | null },
+): ProbeSnapshot | null {
+  if (!stored) return null;
+  if (stored.at !== undefined && stored.at === keys.now) {
+    return stored.before ?? null;
+  }
+  return snapshotOf(stored);
+}
+
+/**
+ * 能不能因為溫度多說一句：那一份紀錄確實是他上一則留下的、上一輪沒多說過，而且他最近兩句
+ * 至少有一句讓她升溫（這一場才剛開始、不滿兩句時照溫度算）。
+ * 沒有紀錄、或紀錄不是上一則的：不知道上一輪有沒有多說，就不多說。
+ */
+export function heatMoveAllowed(
+  before: ProbeSnapshot | null,
+  previousKey: string | null,
+): boolean {
+  if (!before || previousKey === null || before.at !== previousKey) {
+    return false;
+  }
+  const lastTwo = before.recent.slice(-2);
+  return before.moved !== true &&
+    (lastTwo.length < 2 || lastTwo.some(Boolean));
+}
+
+/** 這一輪判完之後的下一個狀態。 */
+export function nextProbeState(
+  before: ProbeSnapshot | null,
+  turn: {
+    rose: boolean;
+    /** 判斷器讀過她這一則，確認她真的在探他（PR 7 才有；在那之前一律 false）。 */
+    probed: boolean;
+    /** 這一輪因為溫度多說了一句。 */
+    moved: boolean;
+    /** `heatTurnKeys(turns)`。 */
+    keys: { readonly now: string | null; readonly previous: string | null };
+    /** `heatSessionKey(sessionId)`。 */
+    session: string;
+  },
+): ProbeState {
+  // 新的一場：上一場升得多快不算。看紀錄是哪一場寫的，不看這場聊到第幾句（第一句的存檔沒寫成、
+  // 第一句重送都不會認錯）。
+  const sameSession = before !== null && before.session === turn.session;
+  // 中間漏了一則（上一輪沒寫成、別的請求還沒落帳）：那一則有沒有升溫不知道，當作沒有。
+  const gap = sameSession && turn.keys.previous !== null &&
+    before.at !== turn.keys.previous;
+  const recent = sameSession ? [...before.recent, ...(gap ? [false] : [])] : [];
+  return {
+    recent: [...recent, turn.rose].slice(-RECENT_MAX),
+    since: turn.probed
+      ? 0
+      : Math.min(SINCE_MAX, (before?.since ?? SINCE_MAX) + 1),
+    ...(turn.moved ? { moved: true as const } : {}),
+    ...(turn.keys.now !== null ? { at: turn.keys.now } : {}),
+    session: turn.session,
+    ...(before ? { before: snapshotOf(before) } : {}),
+  };
+}
+
+function parseProbeSnapshot(raw: unknown): ProbeSnapshot | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  if (
+    !Array.isArray(r.recent) || r.recent.length > RECENT_MAX ||
+    !r.recent.every((v) => typeof v === "boolean") ||
+    !Number.isInteger(r.since) || (r.since as number) < 0 ||
+    (r.since as number) > SINCE_MAX
+  ) return null;
+  const key = (value: unknown): value is string =>
+    typeof value === "string" && KEY_RE.test(value);
+  return {
+    recent: r.recent as boolean[],
+    since: r.since as number,
+    ...(r.moved === true ? { moved: true as const } : {}),
+    ...(key(r.at) ? { at: r.at } : {}),
+    ...(key(r.session) ? { session: r.session } : {}),
+  };
+}
+
+/** 存進 JSON 的樣子讀回來；看不懂就當沒有（選填的幾格各自看，壞的那一格當作沒有）。 */
+export function parseProbeState(raw: unknown): ProbeState | null {
+  const state = parseProbeSnapshot(raw);
+  if (!state) return null;
+  const before = parseProbeSnapshot((raw as Record<string, unknown>).before);
+  return { ...state, ...(before ? { before } : {}) };
+}
 
 /**
  * 他這句有要緊的事（家人生病、被罵、分手、電話來了）：先顧那件事。一樣只用來「少做」。
@@ -44,6 +351,11 @@ const SETTLE_FIRST_RE =
 export function settlesFirst(latestUserText: string): boolean {
   return SETTLE_FIRST_RE.test(latestUserText) ||
     commentsOnAsking(latestUserText);
+}
+
+/** 他有要緊的事、不想講、在道歉或收尾：這輪剛好不加不減時，畫面寫 `QUIET_TURN_REASON`。 */
+export function isQuietTurn(latestUserText: string): boolean {
+  return hasBigNews(latestUserText) || settlesFirst(latestUserText);
 }
 
 /**

@@ -468,6 +468,14 @@ export const REPLY_STYLE_HIDDEN_HEADINGS: readonly string[] = [
   "本轮回应方式",
 ];
 
+// heat-response-v1：她每一輪讀到的「好感」那一行的標題（heat_response.ts 的
+// HEAT_FEELING_TITLE）。數字形「投入度 X/100」本來就攔；標題只在旗標真的打開、
+// 這一輪注入了那行時才多攔（透過 extraChineseLabels），關著時守門一字不差。
+export const HEAT_RESPONSE_HIDDEN_HEADINGS: readonly string[] = [
+  "聊到現在，你對他的好感",
+  "聊到现在，你对他的好感",
+];
+
 // 生活圈私訊引用（PR-9a，circle_dm_quote.ts）的兩個標籤：他在回她哪一則貼文。
 // 不進全域表——旗標關著（或這一輪沒有注入引用）時，可見輸出的守門必須跟沒有這個
 // 功能時一字不差（#166 主審 P2，同上面 REPLY_STYLE_HIDDEN_HEADINGS 的做法）；呼叫端
