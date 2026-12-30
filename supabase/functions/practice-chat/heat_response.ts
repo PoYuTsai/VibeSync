@@ -14,6 +14,7 @@ import {
   type TurnClassification,
 } from "./temperature.ts";
 import { asksSomething, clausesOf, userTurnsOf } from "./question_signals.ts";
+import type { PracticeDifficulty } from "./practice_persona.ts";
 import type { ReplyStyleProfile } from "./reply_style.ts";
 import { asksWhatSheWontSay, saysSomethingTo } from "./stagnation.ts";
 import type { PracticeTurn } from "./validate.ts";
@@ -145,6 +146,50 @@ export const BIG_NEWS_LINE =
 export const HEAT_ASK_LET_GO_LINE =
   "你上一則只是順口問，他沒答就放掉，不用再提。";
 
+/** PR 7：這一輪跟「探他」有關的位置。`window`＝可以提醒她；`answer`＝他正在回她上一則的探。 */
+export type ProbeTurn = "window" | "answer";
+
+/** 上次探他之後，至少再回幾則才再提醒一次（Game）；新手再多隔 `BEGINNER_EXTRA_GAP` 則。 */
+export const PROBE_GAP: Record<PracticeDifficulty, number> = {
+  easy: 5,
+  normal: 3,
+  challenge: 2,
+};
+export const BEGINNER_EXTRA_GAP = 2;
+
+/**
+ * 可不可以提醒她「有由頭可以輕輕探他」：他最近 3 句有 2 句讓她升溫、最新一句也有，而且離她上次
+ * 探他隔得夠久。沒有紀錄就不提醒。
+ */
+export function probeWindowOpen(
+  state: ProbeSnapshot | null,
+  difficulty: PracticeDifficulty,
+  gameMode: boolean,
+): boolean {
+  if (!state || state.recent.at(-1) !== true) return false;
+  const gap = PROBE_GAP[difficulty] + (gameMode ? 0 : BEGINNER_EXTRA_GAP);
+  return state.recent.filter(Boolean).length >= 2 && state.since >= gap;
+}
+
+/**
+ * 提醒那一行，取代原本「問不問」那一行：能不能問、問幾句跟沒提醒時一樣（`questionBudget`
+ * 原樣帶進來），只多一句「有由頭可以探」。
+ */
+export function probeWindowLine(questionBudget: 0 | 1): string {
+  return questionBudget === 1
+    ? "最多問一句；他這句真的有由頭、你也想知道，這一句可以拿來輕輕探他，沒有就照常聊，不用找。"
+    : "你平常少反問，這輪照樣不用問；他這句真的有由頭、你也想知道，可以用一句話輕輕探他，沒有就照常聊，不用找。";
+}
+
+/** 她上一則在探他的那一輪：先看他是不是在回答，回答了就聊他現在說的，這輪不再探。 */
+export const PROBE_ANSWER_LINE =
+  "回之前先看整段。你上一則在輕輕探他，先看他這句是不是在回答那件事：是，就聊他現在說的這個，跟前面講的不一樣也照現在的算，前面的話不要再拿出來說，也別評他答得好不好，他認真講清楚不算解釋太多；不是（他有急事、說你看錯了、反問你、換了話題、想停），就照他這句的意思接，剛剛那件事放掉，不用拉回來。這輪不再探，也不追問同一件事。";
+export const PROBE_ANSWER_COMPLAINT_LINE =
+  "如果他怪你、貶低你，直接說你不喜歡；不道歉、不解釋、不安撫。";
+export const PROBE_TAKE_BACK_LINE =
+  "真的是你看錯、記錯，短短收回一句就好；他說不喜歡你這樣問，就說好、不鬧了。";
+export const PROBE_SETTLED_LINE = "他已經講清楚的，就不用再提。";
+
 export const RECENT_MAX = 3;
 export const SINCE_MAX = 9;
 
@@ -266,6 +311,20 @@ export function probeStateBefore(
 }
 
 /**
+ * PR 7：她上一則是不是真的在輕輕探他。只認這位角色、這一場的存檔，而且那一份確實是他上一則
+ * 判完之後寫的（`at` 對得上）、判斷器當時確認她在探（`since` 是 0）。紀錄不見、不是上一則的、
+ * 才第一句：都當她沒探過（不知道就不算）。
+ */
+export function herLastMessageProbed(
+  stored: ProbeState | null | undefined,
+  keys: { readonly now: string | null; readonly previous: string | null },
+): boolean {
+  const before = probeStateBefore(stored, keys);
+  return before !== null && keys.previous !== null &&
+    before.at === keys.previous && before.since === 0;
+}
+
+/**
  * 能不能因為溫度多說一句：那一份紀錄確實是他上一則留下的、上一輪沒多說過，而且他最近兩句
  * 至少有一句讓她升溫（這一場才剛開始、不滿兩句時照溫度算）。
  * 沒有紀錄、或紀錄不是上一則的：不知道上一輪有沒有多說，就不多說。
@@ -295,6 +354,11 @@ export function nextProbeState(
     keys: { readonly now: string | null; readonly previous: string | null };
     /** `heatSessionKey(sessionId)`。 */
     session: string;
+    /**
+     * PR 7：沒有這一場的前一份紀錄時，`since` 從哪裡接著數（`carriedProbeSince`：這位角色
+     * 自己上一場的存檔）。省略＝照舊從 `SINCE_MAX` 起算。
+     */
+    carriedSince?: number;
   },
 ): ProbeState {
   // 新的一場：上一場升得多快不算。看紀錄是哪一場寫的，不看這場聊到第幾句（第一句的存檔沒寫成、
@@ -311,9 +375,10 @@ export function nextProbeState(
   ];
   return {
     recent: [...recent, turn.rose].slice(-RECENT_MAX),
-    since: turn.probed
-      ? 0
-      : Math.min(SINCE_MAX, (before?.since ?? SINCE_MAX) + 1),
+    since: turn.probed ? 0 : Math.min(
+      SINCE_MAX,
+      (before?.since ?? turn.carriedSince ?? SINCE_MAX) + 1,
+    ),
     ...(turn.move ? { moved: true as const, move: turn.move } : {}),
     ...(turn.keys.now !== null ? { at: turn.keys.now } : {}),
     session: turn.session,
@@ -347,6 +412,25 @@ function parseProbeSnapshot(raw: unknown): ProbeSnapshot | null {
   };
 }
 
+/**
+ * PR 7：換新的一場，「最近幾句有沒有升溫」清掉，但她多久前探過他要接著數（不然一換場就能
+ * 馬上再探）。只讀這位角色自己的存檔（呼叫端在角色對不上時傳 null）：
+ * - 這一場已經有前一份紀錄：回 undefined，`nextProbeState` 照那一份數。
+ * - 存檔是別場寫的：接著它的 `since`。
+ * - 存檔是這一場第一句寫的、現在同一句重送：那一份的 `since` 已經加過（或歸零過）這一則。
+ *   加過的減回一則；歸零過的還原不了，就當她才剛探過（0），只會少提醒，不會多。
+ */
+export function carriedProbeSince(
+  stored: ProbeState | null | undefined,
+  session: string,
+  keys: { readonly now: string | null },
+): number | undefined {
+  if (!stored) return undefined;
+  if (stored.session !== session) return stored.since;
+  if (!isResend(stored, keys) || stored.before) return undefined;
+  return stored.since >= SINCE_MAX ? SINCE_MAX : Math.max(0, stored.since - 1);
+}
+
 /** 存進 JSON 的樣子讀回來；看不懂就當沒有（選填的幾格各自看，壞的那一格當作沒有）。 */
 export function parseProbeState(raw: unknown): ProbeState | null {
   const state = parseProbeSnapshot(raw);
@@ -378,17 +462,47 @@ export function commentsOnAsking(latestUserText: string): boolean {
 }
 
 /**
+ * 他這句明擺著在講眼前的事（有要緊的事、說她問太多）：照字面接，不拿他前面的話出來對。
+ */
+export function plainlyAboutNow(latestUserText: string): boolean {
+  return hasBigNews(latestUserText) || commentsOnAsking(latestUserText);
+}
+
+/**
  * 他剛道歉、說清楚、想收尾或不想聊：這一輪先顧那件事，不多做別的（不多講自己、不多問、
  * 不提醒她探）。只用來「少做」，不拿來扣分，所以寧可多擋；漏掉的由她讀對話判斷。
  * 「別再、不要再」後面要接問、考、說這類字，「先去」要接忙、睡、洗：「妳不要再熬夜了啦」
  * 「我今天先去吃了拉麵」不是在收尾或劃界線。
  */
+// 「我說過」那一條原本寫在同一支裡，後面帶 `(?!.*[嗎?？]$)`（整則以問號或「嗎」收尾就不算）。
+// 那個寫法每遇到一次「我說過」就把後面整段掃一遍，同一句重複很多次時是平方級。拆出來用程式
+// 判同一件事（`saidItBefore`）；認得的句子一模一樣（測試拿原本的寫法逐句對）。
 const SETTLE_FIRST_RE =
-  /(對不起|抱歉|不好意思|歹勢|拍謝|我(剛剛?)?是(說|想說)|(?<![跟對和])我(剛剛?|有)?(說|講)過(?!.*[嗎?？]$)|我的意思是|不是那個意思|別誤會|不要誤會|我收回|說錯|看錯|記錯|晚安|(先睡|去睡)(?!了?[沒嗎])|睡了(?![沒嗎])|先忙|去忙|先去(忙|睡|洗|休息|開會|上班|上課|工作|處理|弄|吃飯|吃東西|買|接|載|陪|顧|整理|準備|運動|健身|跑步|出門|開車|趕)|去洗澡|掰掰|掰囉|掰啦|bye|下次聊|改天聊|明天聊|晚點(說|聊)|先這樣|先不(聊|說|講)|不(太)?想(說|講|聊|回答|談)|別問|不要問|(別|不要)(再|一直|老是)+(問|考|測|試探|說|講|提|聊|這樣|那樣|抓|虧|鬧|笑|酸|嗆|逼|催|唸|念|兇|罵|吵)|不(太)?喜歡(被(問|考|測|試探|催|逼|管|唸|念|兇|罵)|(你|妳)(這樣|那樣|一直|老是)|這樣|那樣))/iu;
+  /(對不起|抱歉|不好意思|歹勢|拍謝|我(剛剛?)?是(說|想說)|我的意思是|不是那個意思|別誤會|不要誤會|我收回|說錯|看錯|記錯|晚安|(先睡|去睡)(?!了?[沒嗎])|睡了(?![沒嗎])|先忙|去忙|先去(忙|睡|洗|休息|開會|上班|上課|工作|處理|弄|吃飯|吃東西|買|接|載|陪|顧|整理|準備|運動|健身|跑步|出門|開車|趕)|去洗澡|掰掰|掰囉|掰啦|bye|下次聊|改天聊|明天聊|晚點(說|聊)|先這樣|先不(聊|說|講)|不(太)?想(說|講|聊|回答|談)|別問|不要問|(別|不要)(再|一直|老是)+(問|考|測|試探|說|講|提|聊|這樣|那樣|抓|虧|鬧|笑|酸|嗆|逼|催|唸|念|兇|罵|吵)|不(太)?喜歡(被(問|考|測|試探|催|逼|管|唸|念|兇|罵)|(你|妳)(這樣|那樣|一直|老是)|這樣|那樣))/iu;
+const SAID_IT_BEFORE_RE = /(?<![跟對和])我(剛剛?|有)?(說|講)過/iu;
+const ENDS_ASKING_RE = /[嗎?？]$/u;
+const LINE_BREAK_RE = /[\n\r\u2028\u2029]/u;
+
+/**
+ * 「我說過」「我剛講過」，而且不是在問她（「我說過嗎？」）。原本的條件是：從這幾個字後面到
+ * 整則結尾沒有換行，而且整則以問號或「嗎」收尾，就不算。等於：整則不是那樣收尾，哪裡出現都算；
+ * 是那樣收尾，就只有最後一個換行以前出現的才算。
+ */
+function saidItBefore(text: string): boolean {
+  if (!ENDS_ASKING_RE.test(text)) return SAID_IT_BEFORE_RE.test(text);
+  let cut = -1;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (LINE_BREAK_RE.test(text[i])) {
+      cut = i;
+      break;
+    }
+  }
+  return cut >= 0 && SAID_IT_BEFORE_RE.test(text.slice(0, cut));
+}
 
 export function settlesFirst(latestUserText: string): boolean {
   return SETTLE_FIRST_RE.test(latestUserText) ||
-    commentsOnAsking(latestUserText);
+    saidItBefore(latestUserText) || commentsOnAsking(latestUserText);
 }
 
 /** 他有要緊的事、不想講、在道歉或收尾：這輪剛好不加不減時，畫面寫 `QUIET_TURN_REASON`。 */
@@ -484,14 +598,18 @@ export function withRefusalRespected(
     !latest || boundary !== "safe" || connection === "overstepped" ||
     BLAMES_HER_RE.test(latest.text)
   ) return classification;
+  // 先看他這一句（便宜），有需要才讀她前面說的：她那一側可能很長，而絕大多數的句子都不是
+  // 拒答。原本是「兩個條件有一個成立就原樣返回」，先後順序不影響結果。
   const declined = refusedProbe([latest.text]) ||
     onlyCommentsOnAsking(latest.text) ||
-    (asksSomething(latest.her) && DECLINES_TOPIC_RE.test(latest.text));
+    (DECLINES_TOPIC_RE.test(latest.text) && asksSomething(latest.her));
+  if (!(declined || onlyHasBigNews(classification, latest.text))) {
+    return classification;
+  }
   if (
-    (onlyCommentsOnAsking(latest.text)
+    onlyCommentsOnAsking(latest.text)
       ? teasedBack(classification)
-      : caught && saysMore(latest.text, latest.her)) ||
-    !(declined || onlyHasBigNews(classification, latest.text))
+      : caught && saysMore(latest.text, latest.her)
   ) return classification;
   // 有急事只保證不扣：判斷器說他有接住（「我上次看也哭了 結局太催淚」），照常加；跳題、重複
   // 照樣不扣。
@@ -555,3 +673,17 @@ export const PRESSED_WITHOUT_VERDICT: TurnClassification = {
   moodConfidence: 0,
   innerThought: "",
 };
+
+/**
+ * heat-response-v1（PR 9）：貶低她、罵她的那一句，只算這一項。判斷器常常順手再寫「有壓迫感」
+ * 或「沒接穩」，三項加起來會跟性暗示扣得一樣重。真的越界（boundary＝overstep）照舊扣最重。
+ * 只看這一輪判斷器自己的輸出，不讀也不寫任何存檔。
+ */
+export function withOneOffence(
+  classification: TurnClassification,
+): TurnClassification {
+  return classification.connection === "overstepped" &&
+      classification.boundary !== "overstep"
+    ? { ...classification, boundary: "safe", testHandling: "none" }
+    : classification;
+}

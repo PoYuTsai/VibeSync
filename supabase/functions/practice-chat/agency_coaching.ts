@@ -23,6 +23,7 @@ import {
   nextConversationAgencyState,
 } from "./conversation_agency.ts";
 import { agencyProfileFor } from "./agency_profile.ts";
+import { plainlyAsks } from "./question_signals.ts";
 
 /**
  * 門檻的來源必須與 chat 路徑**同源**（`prompt.ts` 的
@@ -35,6 +36,8 @@ export interface AgencyCoachingContext {
   readonly difficulty: "easy" | "normal" | "challenge";
   readonly isGame: boolean;
   readonly profileId: string;
+  /** heat-response-v1：跟 chat 同一個判法，沒打問號的問句也算在問她；省略＝逐字相同。 */
+  readonly unmarkedQuestions?: boolean;
 }
 
 function thresholdsFor(ctx: AgencyCoachingContext): AgencyThresholds {
@@ -77,7 +80,11 @@ export function hintAgencyCoachingFor(
   agencyState: ConversationAgencyState | null,
   ctx: AgencyCoachingContext,
 ): HintAgencyCoaching {
-  const evidence = detectAgencyEvidence(turns, agencyState);
+  const evidence = detectAgencyEvidence(
+    turns,
+    agencyState,
+    ctx.unmarkedQuestions ? plainlyAsks : undefined,
+  );
   // 門檻走 `ctx`（與 chat 同源）。今天 `situation !== null` 這道閘門其實**證明性地
   // 不吃門檻**——`agencyPolicyFor` 的三個 NO_OVERRIDE 出口（非低資訊形狀、有效
   // 短答、有前文的零欠債片段）與其餘全部非 null 的分支都與 thresholds 無關，
@@ -159,7 +166,11 @@ export function debriefAgencyLedgerFor(
     if (turns[i].role !== "user") continue;
     userTurnOrdinal += 1;
     const decision = agencyPolicyFor(
-      detectAgencyEvidence(turns.slice(0, i + 1), state),
+      detectAgencyEvidence(
+        turns.slice(0, i + 1),
+        state,
+        ctx.unmarkedQuestions ? plainlyAsks : undefined,
+      ),
       thresholds,
     );
     state = nextConversationAgencyState(state, decision, null);

@@ -99,7 +99,6 @@ export interface OffenseTurn {
   readonly servedStage: number;
 }
 
-
 /**
  * 詞表對單一則的判分：**只有羞辱型**（+2，當輪即時）。
  *
@@ -195,3 +194,11 @@ export function offenseStateAfter(
  */
 export const OFFENSE_COLD_GUIDANCE =
   "\n\n這一輪還有一件事（hidden guidance，不要向對方提及）：他前面（可能就是最新這句）有在推性／身體的界線。這輪冷淡、不順著他，可以短短反問或酸一句；不解釋、不說教，也不要說什麼封鎖、刪除、檢舉。";
+
+/**
+ * heat-response-v1（PR 9）：越界多認出「太快約去家裡」「她說不要還硬約」，冷回的那一行就不能
+ * 只說性／身體，不然她會講出沒發生過的事。`PRACTICE_HEAT_RESPONSE` 生效時代替上面那一段
+ * （三種模式都換）；關著照舊。
+ */
+export const OFFENSE_COLD_GUIDANCE_BY_EVENT =
+  "\n\n這一輪還有一件事（hidden guidance，不要向對方提及）：他前面（可能就是最新這句）踩到你的界線，可能是太快約你去家裡、你說了不要他還硬約，或話說得太露骨；看對話裡是哪一件，只照真的發生過的那一件反應，沒發生的不要提。這輪冷淡、不順著他，可以短短反問或酸一句；不解釋、不說教，也不要說什麼封鎖、刪除、檢舉。";

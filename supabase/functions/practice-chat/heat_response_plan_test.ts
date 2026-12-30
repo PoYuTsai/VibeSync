@@ -22,13 +22,23 @@ import {
   heatShareLine,
   heatTurnKeys,
   nextProbeState,
+  PROBE_SETTLED_LINE,
+  PROBE_TAKE_BACK_LINE,
   type ProbeState,
   probeStateBefore,
   settlesFirst,
   SINCE_MAX,
 } from "./heat_response.ts";
-import { resolvePracticeProfile } from "./practice_persona.ts";
-import { buildChatPromptBundle } from "./prompt.ts";
+import {
+  applyProbeGuideRewrites,
+  resolvePracticeProfile,
+} from "./practice_persona.ts";
+import { applyProbeGameRewrites, buildChatPromptBundle } from "./prompt.ts";
+import {
+  buildConsistencyTestPrompt,
+  buildProbeGuidePrompt,
+} from "./consistency_prompt.ts";
+import { gameStrategyPrompt } from "./game_fsm.ts";
 import { STYLE_BY_PROFILE_ID } from "./reply_style.ts";
 import {
   detectTurnSignals,
@@ -221,12 +231,19 @@ Deno.test("擲中寫進她指令的字：講自己照溫度階與角色上限、
     "3ask",
     "3share",
   ]);
-  // 沒擲中的回合：本輪回應方式跟關著時一字不差。
+  // 沒擲中的回合：本輪回應方式除了 PR 7 每一輪都接上的那兩句，跟關著時一字不差。
   let same = 0;
   for (const id of GIRLS) {
     const on = bundle(talk(PLAIN[0]), id);
     if (moveOf(on)) continue;
-    assertEquals(turnPart(on), turnPart(bundle(talk(PLAIN[0]), id, off)), id);
+    const part = turnPart(on);
+    assert(part.includes(PROBE_SETTLED_LINE), id);
+    assert(part.includes(PROBE_TAKE_BACK_LINE), id);
+    assertEquals(
+      part.replace(PROBE_SETTLED_LINE, "").replace(PROBE_TAKE_BACK_LINE, ""),
+      turnPart(bundle(talk(PLAIN[0]), id, off)),
+      id,
+    );
     same++;
   }
   assert(same > 20, String(same));
@@ -570,7 +587,45 @@ Deno.test("每 10 輪有機會多說一句的次數：剛開始 0 次；三階�
 });
 
 // ── 她讀到的好感 ──
-Deno.test("她每一輪讀到的好感：新手與 Game 開著才換；關係階段與邀約那幾段照舊；一般模式沒有", () => {
+/**
+ * PR 5 之後開著時另外會換的三處，比對前先拿掉：邀約那一段（換成只有一句）、Game 的關係階段
+ * 那一段、Game 的兩行速約方向。這三處各自在 `heat_invite_test.ts` 守。
+ */
+/** 關著時她讀到的字，照 PR 7 的換法換過去：指引那一段、20 句舊指令、Game 的兩行。 */
+const withProbeGuide = (
+  text: string,
+  profile: ReturnType<typeof profileOf>,
+  mode: string,
+) => {
+  const guided = applyProbeGuideRewrites(
+    text.replace(
+      buildConsistencyTestPrompt(profile),
+      buildProbeGuidePrompt(profile),
+    ),
+  );
+  return mode === "game"
+    ? applyProbeGameRewrites(
+      guided.replace(
+        gameStrategyPrompt(profile),
+        gameStrategyPrompt(profile, true),
+      ),
+    )
+    : guided;
+};
+
+const withoutInviteParts = (text: string) =>
+  text
+    .replace(
+      /\n\ninviteMaturity\(hidden guidance\)[\s\S]*?(隱藏邊界。|不要說出這段文字。)/u,
+      "＜邀約＞",
+    )
+    .replace(/^(?:speedInviteDirection|lastSpeedInviteDirection): .*\n/gmu, "")
+    .replace(
+      /\n關係階段：[^\n]*\n[^\n]*\n不得向使用者提及熟悉度、關係階段或任何內部評估。/u,
+      "",
+    );
+
+Deno.test("她每一輪讀到的好感：新手與 Game 開著才換；邀約、Game 的階段另外換（PR 5），其餘照舊；一般模式沒有", () => {
   for (const id of [GIRLS[0], GIRLS[37], GIRLS[99]]) {
     for (const mode of MODES) {
       for (
@@ -580,10 +635,45 @@ Deno.test("她每一輪讀到的好感：新手與 Game 開著才換；關係階
         ]] as const
       ) {
         const o = { practiceMode: mode, temperatureScore: heat };
-        const on = system(bundle(talk(PLAIN[0]), id, o));
-        const base = system(bundle(talk(PLAIN[0]), id, { ...o, ...off }));
+        const rawOn = system(bundle(talk(PLAIN[0]), id, o));
+        const rawBase = system(bundle(talk(PLAIN[0]), id, { ...o, ...off }));
         const feeling = heatSelfDescription(heat, lane);
-        assert(on.includes(`\n\n${feeling}\n`), `${id} ${mode} ${heat}`);
+        // 新手：好感後面接關係階段（沒有上一輪紀錄時跟今天同一階）；Game：直接接邀約。
+        assert(
+          rawOn.includes(
+            mode === "beginner"
+              ? `\n\n${feeling}\n關係階段：`
+              : `\n\n${feeling}\n\ninviteMaturity(hidden guidance)\n`,
+          ),
+          `${id} ${mode} ${heat}`,
+        );
+        // 新手沒有上一輪的紀錄：關係階段那一段跟關著時一字不差。
+        if (mode === "beginner") {
+          const stageOf = (text: string) =>
+            text.match(/\n關係階段：[^\n]*\n[^\n]*\n不得向使用者[^\n]*/u)?.[0];
+          assert(stageOf(rawOn));
+          assertEquals(stageOf(rawOn), stageOf(rawBase));
+        }
+        // PR 7 換的地方另外在 `heat_probe_test.ts` 守；這裡先把關著的那一份照同一套換過去
+        // （`withProbeGuide`），剩下的差別就只有好感、邀約那幾處。
+        const profile = profileOf(id);
+        const plainOn = rawOn.replace(PROBE_SETTLED_LINE, "").replace(
+          PROBE_TAKE_BACK_LINE,
+          "",
+        );
+        const on = mode === "game" ? withoutInviteParts(plainOn) : plainOn
+          .replace(
+            /\n\ninviteMaturity\(hidden guidance\)[\s\S]*?不要說出這段文字。/u,
+            "＜邀約＞",
+          );
+        const guidedBase = withProbeGuide(rawBase, profile, mode);
+        const base = mode === "game"
+          ? withoutInviteParts(guidedBase)
+          : guidedBase.replace(
+            /\n\ninviteMaturity\(hidden guidance\)[\s\S]*?隱藏邊界。/u,
+            "＜邀約＞",
+          );
+        assert(on.includes("＜邀約＞") && base.includes("＜邀約＞"));
         assert(!base.includes(HEAT_FEELING_TITLE));
         // 優先順序的例外：第一階起才有。
         assertEquals(on.includes("例外是「聊到現在，你對他的好感」"), lane > 0);
@@ -659,9 +749,9 @@ Deno.test("60→61、80→81：整份指令只差好感那一小句、數字與 
         system(b)
           .replace(heatSelfDescription(heat, lane), "§好感§")
           .replace(`\n${HEAT_WARM_DIFFICULTY_LINE}`, "")
-          // 既有的邀約成熟度那一段照分數寫（不是這一張的東西）。
+          // 邀約那一句照分數換（`heat_invite_test.ts` 守）。
           .replace(
-            /inviteMaturity\(hidden guidance\)[\s\S]*?隱藏邊界。/u,
+            /inviteMaturity\(hidden guidance\)[\s\S]*?不要說出這段文字。/u,
             "§邀約§",
           )
           .replace(/你現在跟他的關係階段[^\n]*/u, "§階段§");
@@ -769,7 +859,7 @@ Deno.test("沒有任何一輪因為溫度高（溫度階、骰子擲中）就改
       detectTurnSignals(talk(him)),
     );
   }
-  let invites = 0;
+  let invites = 0, stricter = 0;
   for (const id of GIRLS) {
     for (const mode of MODES) {
       for (const heat of [30, 45, 70, 90, 100]) {
@@ -783,7 +873,22 @@ Deno.test("沒有任何一輪因為溫度高（溫度階、骰子擲中）就改
             const on = planOf(bundle(talk(him), id, o));
             const base = planOf(bundle(talk(him), id, { ...o, ...off }));
             const where = `${id} ${mode} ${heat} ${familiarity} ${him}`;
-            assertEquals(on.policyStance, base.policyStance, where);
+            // PR 5：Game 裡他開口約不再被當成夠熟（`ignoreHisInvite`），所以開著時只會
+            // 從答應變成先不答應，不會反過來；那幾格的動作跟著 stance 走，不拿來比。
+            if (on.policyStance !== base.policyStance) {
+              assertEquals(
+                [mode, base.policyStance, on.policyStance],
+                ["game", "open", "hold"],
+                where,
+              );
+              stricter++;
+              // 已經又熱又熟的那幾格照樣答應，不會因此變嚴。
+              assert(!(heat >= 90 && familiarity === 80), where);
+              assertEquals(on.situation, "early_invite", where);
+              assertEquals(on.heat?.move, null, where);
+              invites++;
+              continue;
+            }
             assertEquals(on.primaryAct, base.primaryAct, where);
             assertEquals(on.optionalAct, base.optionalAct, where);
             assertEquals(on.bubbleCount, base.bubbleCount, where);
@@ -802,18 +907,20 @@ Deno.test("沒有任何一輪因為溫度高（溫度階、骰子擲中）就改
     }
   }
   assertEquals(invites, 100 * 2 * 5 * 2 * 4);
-  // 邀約成熟度那一段（門檻）開著關著一字不差。
-  const maturity = (b: Bundle) =>
-    system(b).match(/inviteMaturity\(hidden guidance\)[\s\S]*?隱藏邊界。/u)
-      ?.[0];
-  for (const heat of [30, 70, 90]) {
-    const o = { temperatureScore: heat };
-    const on = maturity(bundle(talk(INVITES[0]), GIRLS[0], o));
-    assert(on);
-    assertEquals(
-      on,
-      maturity(bundle(talk(INVITES[0]), GIRLS[0], { ...o, ...off })),
-    );
+  // 變嚴的只有 Game 裡還沒聊熟的那些格子（今天他只要開口約，就被當成可以直接約）。
+  assert(stricter > 0 && stricter < invites / 2, String(stricter));
+  // 同一個溫度階，溫度多 1 度不改邀約那一輪怎麼回（門檻看的是成熟度，不是溫度階）。
+  for (const mode of MODES) {
+    for (const [low, high] of [[62, 63], [82, 83]] as const) {
+      const at = (heat: number) =>
+        planOf(bundle(talk(INVITES[0]), GIRLS[0], {
+          practiceMode: mode,
+          temperatureScore: heat,
+          familiarityScore: 10,
+        }));
+      assertEquals(at(low).policyStance, at(high).policyStance);
+      assertEquals(at(low).bubbleCount, at(high).bubbleCount);
+    }
   }
 });
 

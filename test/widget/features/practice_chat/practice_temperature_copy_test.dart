@@ -120,11 +120,10 @@ void main() {
       [0, 20, 80].map((f) => at(f, _repairingStageLabel)),
       everyElement(_repairingStageLabel),
     );
-    // 這個字伺服器還沒加（規格排在後面的 PR）。加上的那天這條會紅：改成比對伺服器的原文。
+    // 伺服器的原文（升溫 PR 5 加的）：一字不差。
     expect(
-      _serverSources().values.join('\n'),
-      isNot(contains(_repairingStageLabel)),
-      reason: '伺服器已經有「$_repairingStageLabel」了，請改成跟伺服器的原文比對',
+      _server('practice_pacing.ts'),
+      contains('REPAIRING_STAGE_LABEL = "$_repairingStageLabel"'),
     );
   });
 

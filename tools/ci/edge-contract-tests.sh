@@ -127,6 +127,24 @@
 #   每 10 輪的次數、要緊的事先顧、溫度不改邀約、她說不想講他又問；heat_response_handler_test.ts 從 handler
 #   進，守開關三種狀態與三支開關各自獨立、她講出標題或分數會被擋下重寫、存檔讀寫、同一則重送、兩個請求
 #   同時進來、落帳失敗、開關一關一開。
+# - 練習室升溫改版 PR 5（同一個開關）：practice-chat/invite_reading_test.ts 守認字——他是不是在約、她怎麼回
+#   （改期、先保留、不要、明說不想見面、以後也不要）、做某件事的「以後別約」不記、很長的字不會卡住；
+#   heat_invite_test.ts 守規則本身與她讀到的字——邀約只有一句而且跟本輪回應方式同一個判斷、Game 只剩一套
+#   階段、17 分時他開口約不算夠熟、回暖一輪一階、畫面上的階段字、存檔的壞值；heat_invite_handler_test.ts
+#   從 handler 一輪接一輪跑——還在意時畫面寫「先聊原本的話題」、拒絕記在哪一場、「以後也不要約」換場換模式
+#   都記得而換人不帶、同一則重送、兩個請求同時讀、較舊的請求晚寫入、存檔寫失敗、開關關著一個位元都不動。
+# - 練習室升溫改版 PR 7（同一個開關，提醒另有 PRACTICE_PROBE_REMINDER，預設關）：practice-chat/heat_probe_test.ts
+#   守規則本身與她讀到的字——100 位角色換成「你對他好奇的時候」、20 句舊指令一句不剩、提醒的時機與各難度
+#   間隔、不提醒的情況逐項、他回答的那一輪、沒探過就沒有接穩或沒接穩、接穩跟平常接住同分、「我說過」那
+#   一條改寫前後逐句相同而且不會卡住；heat_probe_handler_test.ts 從 handler 進，守三支開關每一種組合、只開
+#   提醒什麼都不變、一般模式不動、不扣分的四種話、「不要再考我」截短換場都記得、換角色不帶、同一則重送、
+#   兩個請求同時讀、存檔寫失敗、判定壞掉、守門與模型呼叫次數。
+# - 練習室升溫改版 PR 9（同一個開關）：practice-chat/heat_offence_test.ts 守規則本身——判斷器多讀的三級說明與
+#   一般模式那一段跟規格一字不差、只在回應打開時出現一次而且接在 boundary 那行後面、貼提示的那一句拿掉、
+#   貶低她只算一項、分數表雜湊跟基準相同、冷回那一行、saysTheSameAsHint 跟參考寫法逐句相同而且不會卡住；
+#   heat_offence_handler_test.ts 從 handler 進，守三支開關每一種組合、一般模式只在三次封鎖也開著時多那一段、
+#   原封貼提示被判有壓迫感照扣、三次封鎖的節奏、判定壞掉、同一則重送、帳本與請求模式不一致、模型呼叫
+#   次數與扣點之後的時間。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -239,6 +257,13 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_response_test.ts \
   supabase/functions/practice-chat/heat_response_plan_test.ts \
   supabase/functions/practice-chat/heat_response_handler_test.ts \
+  supabase/functions/practice-chat/invite_reading_test.ts \
+  supabase/functions/practice-chat/heat_invite_test.ts \
+  supabase/functions/practice-chat/heat_invite_handler_test.ts \
+  supabase/functions/practice-chat/heat_probe_test.ts \
+  supabase/functions/practice-chat/heat_probe_handler_test.ts \
+  supabase/functions/practice-chat/heat_offence_test.ts \
+  supabase/functions/practice-chat/heat_offence_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \

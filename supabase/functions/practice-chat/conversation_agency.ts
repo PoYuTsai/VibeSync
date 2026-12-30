@@ -490,7 +490,7 @@ function isMeiTagQuestionClause(clause: string): boolean {
 function meiQuestionClausesOf(text: string): string[] {
   return text.trim()
     .split(MEI_QUESTION_CLAUSE_SPLIT_RE)
-    .map((clause) => clause.trim().replace(TAIL_DECORATION_RE, ""))
+    .map((clause) => stripTailDecoration(clause.trim()))
     .filter((clause) => clause.length > 0);
 }
 
@@ -561,24 +561,46 @@ const CLAUSE_SPLIT_RE = /[。！!？?；;…\n]+/u;
 // **不含** ZWJ（U+200D）、variation selector（U+FE0E／U+FE0F）與 keycap 的
 // combining enclosing（U+20E3），所以「👨‍👩‍👧‍👦」「❤️」「1️⃣」這類序列剝不乾淨，
 // 只會剝掉最後一個 code point。把這三種零寬／組合字元一起放進字元類即可。
-const TAIL_DECORATION_RE =
-  /[\s~～!！,，.。、…\u200d\ufe0e\ufe0f\u20e3\p{Emoji_Presentation}\p{Extended_Pictographic}]+$/u;
+//
+// 2026-12-30（升溫 PR 7 主審第 1 輪）：原本寫成一支 `/[…]+$/u` 拿去 `replace`。一長串裝飾
+// 後面接一個普通字（「☀☀☀…甲」）時，引擎從每個位置都往後吃到底再退回來，是平方級。改成從
+// 句尾一個字一個字往前剝（`stripTailDecoration`），剝掉的字一模一樣（測試拿原本的寫法逐句
+// 對），成本跟剝掉的長度成正比。
+const TAIL_DECORATION_CHAR_RE =
+  /^[\s~～!！,，.。、…\u200d\ufe0e\ufe0f\u20e3\p{Emoji_Presentation}\p{Extended_Pictographic}]$/u;
+
+/** 剝掉句尾連續的裝飾（空白、標點、emoji 與它的零寬／組合字元）；其餘原樣。 */
+export function stripTailDecoration(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    // 一個字可能是兩個 code unit（surrogate pair）：跟 `u` 旗標的比法一樣，整個字一起看。
+    let start = end - 1;
+    const low = text.charCodeAt(start);
+    if (low >= 0xdc00 && low <= 0xdfff && start > 0) {
+      const high = text.charCodeAt(start - 1);
+      if (high >= 0xd800 && high <= 0xdbff) start--;
+    }
+    if (!TAIL_DECORATION_CHAR_RE.test(text.slice(start, end))) break;
+    end = start;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
 const SENTENCE_FINAL_PARTICLE_RE = /(嗎|呢|吧)$/u;
 
 /** 剝掉句尾裝飾後的最後一個子句（空字串＝整則只有裝飾）。 */
 function finalClauseOf(text: string): string {
-  const stripped = text.trim().replace(TAIL_DECORATION_RE, "");
+  const stripped = stripTailDecoration(text.trim());
   if (stripped.length === 0) return "";
   return stripped
     .split(CLAUSE_SPLIT_RE)
-    .map((clause) => clause.trim().replace(TAIL_DECORATION_RE, ""))
+    .map((clause) => stripTailDecoration(clause.trim()))
     .filter((clause) => clause.length > 0)
     .at(-1) ?? "";
 }
 
 export function aiAskedQuestionStrict(text: string): boolean {
   if (!hasAiQuestionMarker(text)) return false;
-  const stripped = text.trim().replace(TAIL_DECORATION_RE, "");
+  const stripped = stripTailDecoration(text.trim());
   if (stripped.length === 0) return false;
   if (/[?？]$/u.test(stripped)) return true;
   return SENTENCE_FINAL_PARTICLE_RE.test(finalClauseOf(text));
@@ -604,11 +626,11 @@ const YES_NO_CLAUSE_SPLIT_RE = /[。！!？?；;…，,、\n]+/u;
 
 /** 剝掉句尾裝飾、再以標點（含逗號）切開後的最後一個子句。 */
 function yesNoFinalClause(text: string): string {
-  const stripped = text.trim().replace(TAIL_DECORATION_RE, "");
+  const stripped = stripTailDecoration(text.trim());
   if (stripped.length === 0) return "";
   return stripped
     .split(YES_NO_CLAUSE_SPLIT_RE)
-    .map((clause) => clause.trim().replace(TAIL_DECORATION_RE, ""))
+    .map((clause) => stripTailDecoration(clause.trim()))
     .filter((clause) => clause.length > 0)
     .at(-1) ?? "";
 }
@@ -637,20 +659,20 @@ export function aiAskedYesNoQuestion(text: string): boolean {
   // 2026-12-15：用 `AI_QUESTION_RE` 那一半，不吃「V沒」——是非問句只認
   // 「嗎／吧／嘛」，「V沒」進不了第 2 關，接上去只會讓「你吃飯沒 你很忙嘛」
   // 這種邊角變成是非問句，行為逐字維持原狀。
-  if (!hasAiQuestionMarker(text.trim().replace(TAIL_DECORATION_RE, ""))) {
+  if (!hasAiQuestionMarker(stripTailDecoration(text.trim()))) {
     return false;
   }
   const last = yesNoFinalClause(text);
   if (!YES_NO_FINAL_PARTICLE_RE.test(last)) return false;
   return /嗎$/u.test(last) || SECOND_PERSON_RE.test(last);
 }
-// 整則錨定，只容忍句尾裝飾（空白／標點／emoji，同 `TAIL_DECORATION_RE`）。
+// 整則錨定，只容忍句尾裝飾（空白／標點／emoji，同 `stripTailDecoration`）。
 // 刻意不加同義詞：多一個詞就多一次誤判，漏了只是退回 4.3 現況。
 const YES_NO_SHORT_ANSWER_RE =
   /^(對|對啊|嗯對|是|是啊|不是|沒有|沒錯|不對|不要|好|好啊)$/u;
 export function isYesNoShortAnswer(text: string): boolean {
   return YES_NO_SHORT_ANSWER_RE.test(
-    compact(text).replace(TAIL_DECORATION_RE, ""),
+    stripTailDecoration(compact(text)),
   );
 }
 
@@ -659,7 +681,7 @@ export function isYesNoShortAnswer(text: string): boolean {
  * 地名嗎😂」「是玩猜謎嗎～」在 `isQuestionText` 都判 false——Phase 4.2 的逐泡泡
  * 診斷量到 truncate 因此在 15 筆裡有 12 筆整個失效（README／計畫檔 Phase 4.2）。
  *
- * 這裡重用強制問句判準已經在用的 `TAIL_DECORATION_RE`（空白／emoji／`~～`／
+ * 這裡重用強制問句判準已經在用的 `stripTailDecoration`（空白／emoji／`~～`／
  * `…`／`!！,，.。、`），剝掉之後再走**同一支** `QUESTION_RE`，所以它是
  * `isQuestionText` 的**真超集**（剝掉的字元永遠不是 `QUESTION_RE` 認的標記）。
  *
@@ -679,7 +701,7 @@ export function isYesNoShortAnswer(text: string): boolean {
  * 仍然認不得「妳吃飯沒」，跟它認不得「妳吃飯了嗎😂」是同一個既有分歧。
  */
 export function isQuestionTextTolerant(text: string): boolean {
-  const stripped = text.trim().replace(TAIL_DECORATION_RE, "");
+  const stripped = stripTailDecoration(text.trim());
   return QUESTION_RE.test(stripped) || endsWithMeiTagQuestion(stripped);
 }
 
@@ -733,7 +755,7 @@ export function utteranceShapeOf(
   // Phase 4.3（Codex R1 P2-4）：反應詞同樣容忍句尾裝飾——「對！」「不是😂」
   // 「沒有。」在真人輸入裡比裸詞常見得多。剝到空字串（整則就是 emoji）時退回
   // 原字串，讓 `REACTION_RE` 既有的純 emoji 分支照樣接得到。
-  const reactionCore = compacted.replace(TAIL_DECORATION_RE, "");
+  const reactionCore = stripTailDecoration(compacted);
   // 整則剝完只剩空字串＝這一則除了裝飾什麼都沒有（純 emoji、純標點），本來就是
   // 反應。這比在 `REACTION_RE` 的 emoji 分支再抄一次 ZWJ／variation selector／
   // keycap 的字元類小，而且對 `👨‍👩‍👧‍👦` 這種多 code point 序列一次到位（U-9）。
@@ -762,6 +784,11 @@ function clamp3(n: number): 0 | 1 | 2 | 3 {
 export function detectAgencyEvidence(
   turns: readonly PracticeTurn[],
   prev: ConversationAgencyState | null = null,
+  /**
+   * heat-response-v1：沒打問號、但明白在問的話也算問句（「在哪間醫院」）。只補「裸片段」與
+   * 「短答」這兩種，別的形狀照舊；省略＝逐字相同。
+   */
+  alsoAsks?: (text: string) => boolean,
 ): AgencyEvidence {
   // Codex P1：舊版先用「則數 × 2」window 再過濾角色，隱含嚴格交替假設；連續
   // 同角色（例如同一輪送出多則玩家訊息、或 ai/user 比例不對稱的長逐字稿）會
@@ -787,13 +814,16 @@ export function detectAgencyEvidence(
       aiAskedQuestion(lastAiText);
     const previousAiAskedYesNo = lastAiText !== null &&
       aiAskedYesNoQuestion(lastAiText);
+    const shape = utteranceShapeOf(
+      turn.text,
+      previousAiAskedQuestion,
+      previousAiAskedYesNo,
+    );
     shapes.push({
       text: turn.text,
-      shape: utteranceShapeOf(
-        turn.text,
-        previousAiAskedQuestion,
-        previousAiAskedYesNo,
-      ),
+      shape: isLowInformation(shape) && alsoAsks?.(turn.text)
+        ? "question"
+        : shape,
       previousAiAskedQuestion,
       previousAiAskedQuestionStrict: lastAiText !== null &&
         aiAskedQuestionStrict(lastAiText),

@@ -110,6 +110,7 @@ import {
   assert,
   assertEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import { heatSessionKey, heatTurnKeys } from "./heat_response.ts";
 import {
   chatBody,
   debriefBody,
@@ -3026,11 +3027,14 @@ Deno.test({
   fn: async () => {
     // 寫法同上一支。差別：這支**依賴** agency `on`——agency 未設／shadow 時設成 true
     // 也必須四面等價。agency on 時：
-    // - 新手、Game 的 chat：溫度說明換成她自己的好感（messages 一定變）；回覆風格開著時
-    //   多寫升溫紀錄（rpc）、log 多溫度階與多做了哪一件（telemetry）。分數不動，案例表的
-    //   對話也不是道歉或收尾，所以 Response 一個位元都不動。
+    // - 新手、Game 的 chat：溫度說明換成她自己的好感、邀約只留一句（messages 一定變）；
+    //   存檔多寫升溫紀錄與回暖、邀約那幾格（rpc；PR 5 起沒有本輪回應方式的輪次也寫）；
+    //   回覆風格開著時 log 多溫度階等幾格（telemetry）。分數不動，案例表的對話也不是道歉
+    //   或收尾、她沒有在防備，所以 Response 一個位元都不動。
     // - 一般模式、提示、拆解卡、翻牌、錯誤路徑：一個位元都不動（一般模式不給這一組；
-    //   最後另補的案例也守這一點）。
+    //   最後另補的案例也守這一點）。PR 7 起 Game 的提示與拆解卡在他說了「我只是」「拜託」
+    //   這幾個字時會跟著變（不再直接算急著辯解，`heat_probe_test.ts` 守）；這張表的句子沒有
+    //   那幾個字，所以這裡照樣一個位元都不動。
     const withFlag = (
       c: EquivalenceCase,
       agencyEnv: string | undefined,
@@ -3100,12 +3104,15 @@ Deno.test({
       assert(facets.includes("messages"), `${label} / messages 要變`);
       assert(!facets.includes("response"), `${label} / response 不該變`);
       effective++;
-      // 回覆風格開著才有本輪回應方式：升溫紀錄（rpc）與 log 的兩格跟著它走。
+      // 存檔每一輪都寫（PR 5）；回覆風格開著才有本輪回應方式，log 的那幾格跟著它走。
+      // PR 7 起判斷器多問一格（她這一則有沒有在探他）：這張表的假回答沒有那一格，讀得懂的
+      // 那幾種會多記一筆「補了哪一格」（只有欄位名）；根本不是 JSON 的走原本的退路，不多記。
       const styled = c.name.split("／")[2] === "style開";
-      assertEquals(facets.includes("rpc"), styled, `${label} / rpc`);
+      const judged = !c.name.includes("分類器非JSON");
+      assertEquals(facets.includes("rpc"), true, `${label} / rpc`);
       assertEquals(
         facets.includes("telemetry"),
-        styled,
+        styled || judged,
         `${label} / telemetry`,
       );
       assertEquals(logged, styled, `${label} / telemetry key`);
@@ -3201,5 +3208,1133 @@ Deno.test({
         `${label} ＋ TEST_EMAILS 帳號 heatResponse=test`,
       );
     }
+  },
+});
+
+// ── 升溫改版 PR 5：邀約只留一句、記得她說過什麼、看互動回暖 ──────────────────
+// PR 5 多存了幾格（`inviteStopped`、`replyStyle.declinedIn`／`stage`／`repairing`／
+// `heatBefore`）。這一組案例的存檔裡**已經帶著**那幾格（開關開過又關掉、或換到沒開的環境），
+// 要守的是：回應開關沒生效時，讀到什麼、寫回什麼、回什麼、log 什麼，都跟接線前一模一樣。
+//
+// golden 是在基準 commit 5f7d93d54（PR 5 接線前的 main）上印的，不是在改完的程式上印的：
+// 把這個檔複製到基準那棵樹上，`HEAT_INVITE_PRINT_GOLDEN=1 deno test -A <本檔>` 印出下面
+// 那張表（那棵樹沒有 PR 5 的程式，回應開關也沒設）。所以這裡比的是「跟基準逐位元組相同」，
+// 不是「關著跟沒設一樣」那種自己比自己。
+const HEAT_INVITE_STORED_STYLE = {
+  version: 1,
+  priorDecline: true,
+  recentActs: ["answer"],
+  declinedIn: "2n7xs0",
+  stage: "building_familiarity",
+  repairing: true,
+  heatBefore: {
+    at: "abc123",
+    session: "2n7xs0",
+    stage: "building_familiarity",
+    repairing: true,
+  },
+  probe: { recent: [true], since: 3, at: "abc123", session: "2n7xs0" },
+};
+
+function heatInviteCases(): (EquivalenceCase & { changes: Facet[] })[] {
+  const scenarios = [
+    {
+      name: "平常聊天",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: "後來我都改點無糖拿鐵了" },
+      ],
+      reply: CHAT_REPLIES["一般"],
+    },
+    {
+      name: "他開口約、她說以後也不要",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: "這週六下午一起喝咖啡？" },
+      ],
+      reply: "以後也不要再約我",
+    },
+    {
+      name: "她上一則先約他",
+      turns: [
+        { role: "user", text: "最近有一間新開的拉麵" },
+        { role: "ai", text: "不然禮拜六一起去吃？" },
+        { role: "user", text: "好啊 那禮拜六一起去吃拉麵？" },
+      ],
+      reply: "好啊",
+    },
+  ];
+  const cases: (EquivalenceCase & { changes: Facet[] })[] = [];
+  for (const scenario of scenarios) {
+    for (const mode of MODES) {
+      for (const styleOn of [true, false]) {
+        for (const stored of ["帶著新的幾格", "只有舊的三格"] as const) {
+          const base = chatCaseFor(
+            mode,
+            styleOn,
+            "有style狀態",
+            "合法",
+            "一般",
+          );
+          const thread = base.options.thread as Record<string, unknown>;
+          const facts = thread.recent_facts as Record<string, unknown>;
+          cases.push({
+            name: `PR5／chat／${mode}／style${
+              styleOn ? "開" : "關"
+            }／${stored}／${scenario.name}`,
+            options: {
+              ...base.options,
+              thread: {
+                ...thread,
+                temperature_score: 70,
+                familiarity_score: 55,
+                recent_facts: stored === "帶著新的幾格"
+                  ? {
+                    ...facts,
+                    inviteStopped: true,
+                    replyStyle: HEAT_INVITE_STORED_STYLE,
+                  }
+                  : {
+                    ...facts,
+                    replyStyle: {
+                      version: 1,
+                      priorDecline: true,
+                      recentActs: ["answer"],
+                    },
+                  },
+              },
+              deepSeekReplies: [scenario.reply, CLASSIFIER_REPLIES["合法"]],
+            },
+            body: {
+              ...(base.body as Record<string, unknown>),
+              turns: scenario.turns,
+              ...(mode === "standard"
+                ? {}
+                : { temperatureScore: 70, familiarityScore: 55 }),
+            },
+            // 一般模式不給這一組：一個位元都不動。新手與 Game：她讀到的字、存檔一定變；
+            // 畫面（Response）只有「還在意」的那幾格會變。log：回覆風格開著時多幾格；PR 7 起
+            // 判斷器多問一格，這裡的假回答沒有那一格，所以每一案都多一筆「補了哪一格」。
+            changes: mode === "standard" ? [] : [
+              "messages",
+              ...(stored === "帶著新的幾格" ? ["response" as const] : []),
+              "rpc",
+              "telemetry",
+            ],
+          });
+        }
+      }
+    }
+  }
+  return cases;
+}
+
+/** `[agency 未設, agency=true]` 兩格，各是 `messages|response|rpc|telemetry`。 */
+const HEAT_INVITE_BASELINE_GOLDEN = new Map<string, readonly [string, string]>(
+  [
+    ["PR5／chat／standard／style開／帶著新的幾格／平常聊天", [
+      "78ff514cc821d68f|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+      "bef7e7b8789f88c7|444e4e27dafce2e0|942147acce9b12da|2119af4b4a0b8cbe",
+    ]],
+    ["PR5／chat／standard／style開／只有舊的三格／平常聊天", [
+      "78ff514cc821d68f|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+      "bef7e7b8789f88c7|444e4e27dafce2e0|942147acce9b12da|2119af4b4a0b8cbe",
+    ]],
+    ["PR5／chat／standard／style關／帶著新的幾格／平常聊天", [
+      "0a31e540faf2b596|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "501db5e2edcb7dd1|444e4e27dafce2e0|942147acce9b12da|4abe5e2757daac33",
+    ]],
+    ["PR5／chat／standard／style關／只有舊的三格／平常聊天", [
+      "0a31e540faf2b596|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "501db5e2edcb7dd1|444e4e27dafce2e0|942147acce9b12da|4abe5e2757daac33",
+    ]],
+    ["PR5／chat／beginner／style開／帶著新的幾格／平常聊天", [
+      "15429a52bddd3004|46a0c2f41719ee0d|3a77bd2532655289|0f6321335b54e97c",
+      "58cdd361cbd11964|2d329a10125f8dad|0b1e226065d4630a|a892b109081a812e",
+    ]],
+    ["PR5／chat／beginner／style開／只有舊的三格／平常聊天", [
+      "15429a52bddd3004|46a0c2f41719ee0d|3a77bd2532655289|0f6321335b54e97c",
+      "58cdd361cbd11964|2d329a10125f8dad|05c7d5784bc306c4|a892b109081a812e",
+    ]],
+    ["PR5／chat／beginner／style關／帶著新的幾格／平常聊天", [
+      "7f6aa5f15189560a|46a0c2f41719ee0d|7079adb053b8a741|eb545370c9539e11",
+      "3c4834ef857b3685|2d329a10125f8dad|d5a2b29f8f27cf3c|67e91193ef986237",
+    ]],
+    ["PR5／chat／beginner／style關／只有舊的三格／平常聊天", [
+      "7f6aa5f15189560a|46a0c2f41719ee0d|7079adb053b8a741|eb545370c9539e11",
+      "3c4834ef857b3685|2d329a10125f8dad|20f2b680f432fc8f|67e91193ef986237",
+    ]],
+    ["PR5／chat／game／style開／帶著新的幾格／平常聊天", [
+      "4c8426aef7864974|02d05b1fdf5b91ae|fb0ad25f9fe66187|c1da51488a8968ea",
+      "387d64d46bec89d9|2d329a10125f8dad|4c877e4b1c070f18|9a91c16e073c587c",
+    ]],
+    ["PR5／chat／game／style開／只有舊的三格／平常聊天", [
+      "4c8426aef7864974|02d05b1fdf5b91ae|fb0ad25f9fe66187|c1da51488a8968ea",
+      "387d64d46bec89d9|2d329a10125f8dad|108979bc754a8b75|9a91c16e073c587c",
+    ]],
+    ["PR5／chat／game／style關／帶著新的幾格／平常聊天", [
+      "7be7be0f9bebb9dd|02d05b1fdf5b91ae|75729a9875972ff2|321d74ab92df4e3c",
+      "d23e94cb05775555|2d329a10125f8dad|c487948ddc69e39f|2ad9d02e4bf30086",
+    ]],
+    ["PR5／chat／game／style關／只有舊的三格／平常聊天", [
+      "7be7be0f9bebb9dd|02d05b1fdf5b91ae|75729a9875972ff2|321d74ab92df4e3c",
+      "d23e94cb05775555|2d329a10125f8dad|42143dc80d100955|2ad9d02e4bf30086",
+    ]],
+    ["PR5／chat／standard／style開／帶著新的幾格／他開口約、她說以後也不要", [
+      "a3d993aa574eb40b|460d98eca4eebdb8|942147acce9b12da|5e57a7d5ae4ddbed",
+      "a2f262d68b26e979|460d98eca4eebdb8|942147acce9b12da|2854ea19085df3c9",
+    ]],
+    ["PR5／chat／standard／style開／只有舊的三格／他開口約、她說以後也不要", [
+      "a3d993aa574eb40b|460d98eca4eebdb8|942147acce9b12da|5e57a7d5ae4ddbed",
+      "a2f262d68b26e979|460d98eca4eebdb8|942147acce9b12da|2854ea19085df3c9",
+    ]],
+    ["PR5／chat／standard／style關／帶著新的幾格／他開口約、她說以後也不要", [
+      "3755240dd0508a4d|460d98eca4eebdb8|942147acce9b12da|cabaffd2013ea6fd",
+      "daa781c5d40076c1|460d98eca4eebdb8|942147acce9b12da|51e2ee440cc77d1e",
+    ]],
+    ["PR5／chat／standard／style關／只有舊的三格／他開口約、她說以後也不要", [
+      "3755240dd0508a4d|460d98eca4eebdb8|942147acce9b12da|cabaffd2013ea6fd",
+      "daa781c5d40076c1|460d98eca4eebdb8|942147acce9b12da|51e2ee440cc77d1e",
+    ]],
+    ["PR5／chat／beginner／style開／帶著新的幾格／他開口約、她說以後也不要", [
+      "29fff5f429ae5c98|ff01a0ff17a30d6e|f1e00d6d36aa0550|a44c9571150bf6b4",
+      "00c5dc02d361ef38|681797d9c467dd8e|cb33fa0a310f25f3|44581d11671d270f",
+    ]],
+    ["PR5／chat／beginner／style開／只有舊的三格／他開口約、她說以後也不要", [
+      "29fff5f429ae5c98|ff01a0ff17a30d6e|f1e00d6d36aa0550|a44c9571150bf6b4",
+      "00c5dc02d361ef38|681797d9c467dd8e|bd669cde77542136|44581d11671d270f",
+    ]],
+    ["PR5／chat／beginner／style關／帶著新的幾格／他開口約、她說以後也不要", [
+      "a6b2ea6a64d86c15|ff01a0ff17a30d6e|7079adb053b8a741|eb545370c9539e11",
+      "8e200146f575a8a1|681797d9c467dd8e|d5a2b29f8f27cf3c|ab73305811607cc0",
+    ]],
+    ["PR5／chat／beginner／style關／只有舊的三格／他開口約、她說以後也不要", [
+      "a6b2ea6a64d86c15|ff01a0ff17a30d6e|7079adb053b8a741|eb545370c9539e11",
+      "8e200146f575a8a1|681797d9c467dd8e|20f2b680f432fc8f|ab73305811607cc0",
+    ]],
+    ["PR5／chat／game／style開／帶著新的幾格／他開口約、她說以後也不要", [
+      "0ead378c3b87299e|e73c5ce0be1babf4|cc3a8ac258dd8e66|e8ce4da6b4b9e794",
+      "cd7bb8f3e7c26d0f|681797d9c467dd8e|50ad469d9c989a96|c752a4d661f030d1",
+    ]],
+    ["PR5／chat／game／style開／只有舊的三格／他開口約、她說以後也不要", [
+      "0ead378c3b87299e|e73c5ce0be1babf4|cc3a8ac258dd8e66|e8ce4da6b4b9e794",
+      "cd7bb8f3e7c26d0f|681797d9c467dd8e|23949ab46f7cf03a|c752a4d661f030d1",
+    ]],
+    ["PR5／chat／game／style關／帶著新的幾格／他開口約、她說以後也不要", [
+      "cb5b7767398072e0|e73c5ce0be1babf4|662ac114b3cf0be2|a3454c38fad2f091",
+      "97eae3d853bcb20a|681797d9c467dd8e|52163f22a497a262|d3fa41f1633ac05f",
+    ]],
+    ["PR5／chat／game／style關／只有舊的三格／他開口約、她說以後也不要", [
+      "cb5b7767398072e0|e73c5ce0be1babf4|662ac114b3cf0be2|a3454c38fad2f091",
+      "97eae3d853bcb20a|681797d9c467dd8e|48470bfd0568c697|d3fa41f1633ac05f",
+    ]],
+    ["PR5／chat／standard／style開／帶著新的幾格／她上一則先約他", [
+      "e61f6cf612a155ea|444e4e27dafce2e0|942147acce9b12da|5e57a7d5ae4ddbed",
+      "61e30e051810b605|444e4e27dafce2e0|942147acce9b12da|2854ea19085df3c9",
+    ]],
+    ["PR5／chat／standard／style開／只有舊的三格／她上一則先約他", [
+      "e61f6cf612a155ea|444e4e27dafce2e0|942147acce9b12da|5e57a7d5ae4ddbed",
+      "61e30e051810b605|444e4e27dafce2e0|942147acce9b12da|2854ea19085df3c9",
+    ]],
+    ["PR5／chat／standard／style關／帶著新的幾格／她上一則先約他", [
+      "d883f49fc196fb3d|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "f794d14e7b9ec8f1|444e4e27dafce2e0|942147acce9b12da|51e2ee440cc77d1e",
+    ]],
+    ["PR5／chat／standard／style關／只有舊的三格／她上一則先約他", [
+      "d883f49fc196fb3d|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "f794d14e7b9ec8f1|444e4e27dafce2e0|942147acce9b12da|51e2ee440cc77d1e",
+    ]],
+    ["PR5／chat／beginner／style開／帶著新的幾格／她上一則先約他", [
+      "f369fcfdc9187e02|46a0c2f41719ee0d|f1e00d6d36aa0550|a44c9571150bf6b4",
+      "a7ba7db79c584e16|2d329a10125f8dad|cb33fa0a310f25f3|44581d11671d270f",
+    ]],
+    ["PR5／chat／beginner／style開／只有舊的三格／她上一則先約他", [
+      "f369fcfdc9187e02|46a0c2f41719ee0d|f1e00d6d36aa0550|a44c9571150bf6b4",
+      "a7ba7db79c584e16|2d329a10125f8dad|bd669cde77542136|44581d11671d270f",
+    ]],
+    ["PR5／chat／beginner／style關／帶著新的幾格／她上一則先約他", [
+      "b806b30c0be8cae9|46a0c2f41719ee0d|7079adb053b8a741|eb545370c9539e11",
+      "f864ed866215883f|2d329a10125f8dad|d5a2b29f8f27cf3c|ab73305811607cc0",
+    ]],
+    ["PR5／chat／beginner／style關／只有舊的三格／她上一則先約他", [
+      "b806b30c0be8cae9|46a0c2f41719ee0d|7079adb053b8a741|eb545370c9539e11",
+      "f864ed866215883f|2d329a10125f8dad|20f2b680f432fc8f|ab73305811607cc0",
+    ]],
+    ["PR5／chat／game／style開／帶著新的幾格／她上一則先約他", [
+      "9c2e45190d1ad51b|fafc0731abc6ce45|cc3a8ac258dd8e66|e8ce4da6b4b9e794",
+      "3396442bcc9aa49f|2d329a10125f8dad|50ad469d9c989a96|c752a4d661f030d1",
+    ]],
+    ["PR5／chat／game／style開／只有舊的三格／她上一則先約他", [
+      "9c2e45190d1ad51b|fafc0731abc6ce45|cc3a8ac258dd8e66|e8ce4da6b4b9e794",
+      "3396442bcc9aa49f|2d329a10125f8dad|23949ab46f7cf03a|c752a4d661f030d1",
+    ]],
+    ["PR5／chat／game／style關／帶著新的幾格／她上一則先約他", [
+      "c9197d780eef4756|fafc0731abc6ce45|662ac114b3cf0be2|a3454c38fad2f091",
+      "07bc1fa49e9ad6d5|2d329a10125f8dad|52163f22a497a262|d3fa41f1633ac05f",
+    ]],
+    ["PR5／chat／game／style關／只有舊的三格／她上一則先約他", [
+      "c9197d780eef4756|fafc0731abc6ce45|662ac114b3cf0be2|a3454c38fad2f091",
+      "07bc1fa49e9ad6d5|2d329a10125f8dad|48470bfd0568c697|d3fa41f1633ac05f",
+    ]],
+  ],
+);
+const PRINT_HEAT_INVITE_GOLDEN =
+  Deno.env.get("HEAT_INVITE_PRINT_GOLDEN") === "1";
+
+Deno.test({
+  name:
+    "PR 5 等價 harness：在基準 commit 上印出 golden（只在 HEAT_INVITE_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_INVITE_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of heatInviteCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        }, ${JSON.stringify(digestLine(await observableDigest(c, "true")))}]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 5：存檔裡已經帶著新的幾格，PRACTICE_HEAT_RESPONSE 未設／off／亂填／test（一般帳號）、或 agency 沒開時，四面逐位元組等於基準 5f7d93d54 的 golden；一般模式開著也等於；新手與 Game 開著時該變的面真的變",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN,
+  fn: async () => {
+    const withFlag = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      env: string | undefined,
+      user?: { id: string; email?: string | null },
+      heatScoringEnv?: string,
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        user,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        heatScoringEnv,
+        env,
+      );
+    const FACETS = ["messages", "response", "rpc", "telemetry"] as const;
+    const cases = heatInviteCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_INVITE_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    let changedCases = 0, shownChanged = 0;
+    for (const c of cases) {
+      const [agencyOff, agencyOn] = HEAT_INVITE_BASELINE_GOLDEN.get(c.name)!;
+      // 回應開關沒生效的每一種：等於基準。
+      for (const env of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+        assertEquals(
+          digestLine(await withFlag(c, undefined, env)),
+          agencyOff,
+          `${c.name} / agency 未設 ＋ heatResponse=${env}`,
+        );
+        assertEquals(
+          digestLine(await withFlag(c, "true", env)),
+          agencyOn,
+          `${c.name} / agency=true ＋ heatResponse=${env}`,
+        );
+      }
+      // agency 沒開、只觀察：回應開關設成 true 也不生效。
+      assertEquals(
+        digestLine(await withFlag(c, undefined, "true")),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ heatResponse=true`,
+      );
+      assertEquals(
+        await withFlag(c, "shadow", "true"),
+        await withFlag(c, "shadow", undefined),
+        `${c.name} / agency=shadow ＋ heatResponse=true`,
+      );
+      // 測試帳號 ＋ test，agency 沒開：照樣不生效。
+      assertEquals(
+        await withFlag(c, undefined, "test", TEST_ACCOUNT),
+        await withFlag(c, undefined, undefined, TEST_ACCOUNT),
+        `${c.name} / 測試帳號 agency 未設`,
+      );
+      // 兩支都開。
+      const on = await withFlag(c, "true", "true");
+      const [messages, response, rpc, telemetry] = agencyOn.split("|");
+      const base: ObservableDigest = { messages, response, rpc, telemetry };
+      const facets = FACETS.filter((facet) => on[facet] !== base[facet]);
+      assertEquals(
+        facets.join(),
+        c.changes.join(),
+        `${c.name} / agency=true ＋ heatResponse=true：變的面是 ${facets.join()}`,
+      );
+      // 測試帳號 ＋ test：跟 true 變的是同樣的面。
+      const tester = await withFlag(c, "true", "test", TEST_ACCOUNT);
+      const testerBase = await withFlag(c, "true", undefined, TEST_ACCOUNT);
+      assertEquals(
+        FACETS.filter((facet) => tester[facet] !== testerBase[facet]).join(),
+        c.changes.join(),
+        `${c.name} / 測試帳號 ＋ heatResponse=test`,
+      );
+      // 跟計分開關互不影響：計分開著、回應關著＝只開計分。
+      assertEquals(
+        await withFlag(c, "true", "off", undefined, "true"),
+        await withFlag(c, "true", undefined, undefined, "true"),
+        `${c.name} / heatScoring=true ＋ heatResponse=off`,
+      );
+      if (facets.length > 0) changedCases++;
+      if (facets.includes("response")) shownChanged++;
+    }
+    // 不是空的：新手與 Game 的每一案開著都真的變；一般模式的每一案都不變。
+    assertEquals(
+      changedCases,
+      cases.filter((c) => !c.name.includes("／standard／")).length,
+    );
+    assert(shownChanged > 0 && shownChanged < changedCases);
+  },
+});
+
+// ── 升溫改版 PR 7：有由頭，她才輕輕探他 ─────────────────────────────────────
+// PR 7 多讀、多寫了幾格（`probeStopped`、`replyStyle.probe.since` 歸零），判斷器多問一格，
+// 還多了一支開關 `PRACTICE_PROBE_REMINDER`。這一組案例的存檔裡**已經帶著**那幾格，他這一句也
+// 是 PR 7 會認的那幾種話；要守的是：回應開關沒生效時（不管提醒開關設成什麼），讀到什麼、寫回
+// 什麼、回什麼、log 什麼，都跟接線前一模一樣。
+//
+// golden 是在基準 commit af50658f5（PR 7 接線前）上印的：把這個檔複製到基準那棵樹上，
+// `HEAT_PROBE_PRINT_GOLDEN=1 deno test -A <本檔>` 印出下面那張表（那棵樹沒有 PR 7 的程式）。
+// 所以比的是「跟基準逐位元組相同」，不是「關著跟沒設一樣」那種自己比自己。
+const PROBE_REMINDER_ENV = "PRACTICE_PROBE_REMINDER";
+const PRINT_HEAT_PROBE_GOLDEN = Deno.env.get("HEAT_PROBE_PRINT_GOLDEN") === "1";
+/** 判斷器說他接穩了：基準的 schema 也讀得懂（沒有 PR 7 才問的那一格）。 */
+const CLASSIFIER_PASSED =
+  `{"connection":"caught","impact":"medium","testHandling":"passed","boundary":"safe","hintAlignment":"none"}`;
+
+function heatProbeCases(): (EquivalenceCase & {
+  /** 回應開關生效時，哪幾面會變。 */
+  changes: Facet[];
+  /** 回應開著時，提醒開關再打開會不會多變（只有「聊得順」那一種會多一行提醒）。 */
+  reminded: boolean;
+})[] {
+  const session = heatSessionKey("session-1");
+  const scenarios = [
+    {
+      // 她上一則探過（since 0）、存檔記著他說過不要考他；判斷器說他接穩了。
+      name: "她上一則探過、他說過不要考他",
+      turns: [
+        { role: "user", text: "我放假都去打球" },
+        { role: "ai", text: "你先不要管我 你自己那碗加不加辣" },
+        { role: "user", text: "加啊 沒辣我吃不下" },
+      ],
+      probe: { recent: [true, true], since: 0 },
+      probeStopped: true,
+      reminded: false,
+    },
+    {
+      // 最近兩句都升溫、很久沒探：提醒開關開著時會多一行提醒。
+      name: "聊得順",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: "後來我都改點無糖拿鐵了" },
+      ],
+      probe: { recent: [true, true], since: 9 },
+      probeStopped: false,
+      reminded: true,
+    },
+    {
+      // 他這一句就在說不要考他：開著時這一輪寫進存檔。
+      name: "他說不要這樣考他",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "你是不是對每個女生都這樣講" },
+        { role: "user", text: "可以不要這樣考我嗎" },
+      ],
+      probe: { recent: [true, true], since: 9 },
+      probeStopped: false,
+      reminded: false,
+    },
+  ];
+  const cases: ReturnType<typeof heatProbeCases> = [];
+  for (const scenario of scenarios) {
+    for (const mode of MODES) {
+      for (const styleOn of [true, false]) {
+        const base = chatCaseFor(mode, styleOn, "有style狀態", "合法", "一般");
+        const thread = base.options.thread as Record<string, unknown>;
+        const facts = thread.recent_facts as Record<string, unknown>;
+        cases.push({
+          name: `PR7／chat／${mode}／style${
+            styleOn ? "開" : "關"
+          }／${scenario.name}`,
+          options: {
+            ...base.options,
+            thread: {
+              ...thread,
+              temperature_score: 70,
+              familiarity_score: 55,
+              recent_facts: {
+                ...facts,
+                ...(scenario.probeStopped ? { probeStopped: true } : {}),
+                replyStyle: {
+                  version: 1,
+                  priorDecline: false,
+                  recentActs: ["answer"],
+                  probe: {
+                    ...scenario.probe,
+                    at: heatTurnKeys(scenario.turns as never).previous,
+                    session,
+                  },
+                },
+                conversationAgency: {
+                  version: 1,
+                  lastCoherence: "connected",
+                  unresolvedCount: 0,
+                  priorChallengeIssued: false,
+                  lastAgencyAct: null,
+                  askedAboutUser: true,
+                },
+              },
+            },
+            deepSeekReplies: [CHAT_REPLIES["一般"], CLASSIFIER_PASSED],
+          },
+          body: {
+            ...(base.body as Record<string, unknown>),
+            turns: scenario.turns,
+            ...(mode === "standard"
+              ? {}
+              : { temperatureScore: 70, familiarityScore: 55 }),
+          },
+          // 一般模式不給這一組：一個位元都不動。新手與 Game：她讀到的字、判斷器讀到的字、
+          // 存檔、log 一定變。畫面（Response）這裡不比：這張表的新手與 Game 案例沒有帳本
+          // 那一列、本來就不計分（分數怎麼變在 `heat_probe_handler_test.ts` 守），會變的只有
+          // PR 5 那幾格「還在意」。
+          changes: mode === "standard" ? [] : ["messages", "rpc", "telemetry"],
+          reminded: scenario.reminded && mode !== "standard" && styleOn,
+        });
+      }
+    }
+  }
+  return cases;
+}
+
+/** `[agency 未設, agency=true]` 兩格，各是 `messages|response|rpc|telemetry`。 */
+const HEAT_PROBE_BASELINE_GOLDEN = new Map<string, readonly [string, string]>(
+  [
+    ["PR7／chat／standard／style開／她上一則探過、他說過不要考他", [
+      "fbbf32b12748564d|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+      "a0feb42d2daaaeb7|444e4e27dafce2e0|942147acce9b12da|31f6da35c5033b22",
+    ]],
+    ["PR7／chat／standard／style關／她上一則探過、他說過不要考他", [
+      "870afe4dee771676|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "db7bbfb4be74f534|444e4e27dafce2e0|942147acce9b12da|ddc400669b029238",
+    ]],
+    ["PR7／chat／beginner／style開／她上一則探過、他說過不要考他", [
+      "66ecf0b05f52e51f|9fb63f1823ec059c|9aa99de06c93450e|a5fe6bee3d1fa23f",
+      "3d433a3c08bdf6ae|3ec3bc1b7536f044|73cbb30ebe1c23a6|8175b09d27dc7a15",
+    ]],
+    ["PR7／chat／beginner／style關／她上一則探過、他說過不要考他", [
+      "e1011e4c22afb11e|9fb63f1823ec059c|a3bc9fb228bfef37|2cfc1f87adcadc68",
+      "e10449638f8abb46|3ec3bc1b7536f044|e60a68667d67a793|4618f623548c78f4",
+    ]],
+    ["PR7／chat／game／style開／她上一則探過、他說過不要考他", [
+      "0d5888651ac1d44e|239f63413cf2f573|e60b48b9f24bfd12|85a504d26d1a6a3d",
+      "c6db173a46590310|3ec3bc1b7536f044|dbf5dc6142af0936|d6128b7e5771fdb2",
+    ]],
+    ["PR7／chat／game／style關／她上一則探過、他說過不要考他", [
+      "50c280f3a2647363|239f63413cf2f573|7c12ea06feb94c71|ca186b8389b39bb0",
+      "655be96de0726584|3ec3bc1b7536f044|e3134e9a38aad8dc|c9c26d35b09d76dd",
+    ]],
+    ["PR7／chat／standard／style開／聊得順", [
+      "78ff514cc821d68f|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+      "bef7e7b8789f88c7|444e4e27dafce2e0|942147acce9b12da|31f6da35c5033b22",
+    ]],
+    ["PR7／chat／standard／style關／聊得順", [
+      "0a31e540faf2b596|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "501db5e2edcb7dd1|444e4e27dafce2e0|942147acce9b12da|ddc400669b029238",
+    ]],
+    ["PR7／chat／beginner／style開／聊得順", [
+      "15429a52bddd3004|9fb63f1823ec059c|9aa99de06c93450e|a5fe6bee3d1fa23f",
+      "c9e678e515a933cb|3ec3bc1b7536f044|3015c6d4669bc595|8175b09d27dc7a15",
+    ]],
+    ["PR7／chat／beginner／style關／聊得順", [
+      "7f6aa5f15189560a|9fb63f1823ec059c|a3bc9fb228bfef37|2cfc1f87adcadc68",
+      "3c4834ef857b3685|3ec3bc1b7536f044|80afd35d3e6b82c5|4618f623548c78f4",
+    ]],
+    ["PR7／chat／game／style開／聊得順", [
+      "4c8426aef7864974|239f63413cf2f573|e60b48b9f24bfd12|85a504d26d1a6a3d",
+      "877cf42a74c3ada3|3ec3bc1b7536f044|5a6d7849114c3471|d6128b7e5771fdb2",
+    ]],
+    ["PR7／chat／game／style關／聊得順", [
+      "7be7be0f9bebb9dd|239f63413cf2f573|7c12ea06feb94c71|ca186b8389b39bb0",
+      "d23e94cb05775555|3ec3bc1b7536f044|27c4518d79603061|c9c26d35b09d76dd",
+    ]],
+    ["PR7／chat／standard／style開／他說不要這樣考他", [
+      "2d3c305c9880dc9a|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+      "031de79f30690e38|444e4e27dafce2e0|942147acce9b12da|b349e3f7b201174d",
+    ]],
+    ["PR7／chat／standard／style關／他說不要這樣考他", [
+      "ba5000e38ee871c7|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "a9a0e91ac5aa787f|444e4e27dafce2e0|942147acce9b12da|57e015eb9367a607",
+    ]],
+    ["PR7／chat／beginner／style開／他說不要這樣考他", [
+      "f5ee07d41db137a4|9fb63f1823ec059c|a4993ee082d26713|65c84059260e500d",
+      "8510ab0688870448|3ec3bc1b7536f044|c5667e7faee8d334|26f8a972b0559097",
+    ]],
+    ["PR7／chat／beginner／style關／他說不要這樣考他", [
+      "640dc812bae5b60a|9fb63f1823ec059c|a3bc9fb228bfef37|2cfc1f87adcadc68",
+      "ac77e2db9addb07e|3ec3bc1b7536f044|80afd35d3e6b82c5|0f5ba5ff57f5f14b",
+    ]],
+    ["PR7／chat／game／style開／他說不要這樣考他", [
+      "fdc899e21f96ab5b|239f63413cf2f573|2944f57365c934f0|41ba5ae7265aca5e",
+      "74a4cb3a5575bf67|3ec3bc1b7536f044|ba326f816c14b124|cc370fc4dd5f68ca",
+    ]],
+    ["PR7／chat／game／style關／他說不要這樣考他", [
+      "8f40a840305a3061|239f63413cf2f573|7c12ea06feb94c71|ca186b8389b39bb0",
+      "d15d43410c295fa5|3ec3bc1b7536f044|27c4518d79603061|345200fd825233c1",
+    ]],
+  ],
+);
+
+Deno.test({
+  name:
+    "PR 7 等價 harness：在基準 commit 上印出 golden（只在 HEAT_PROBE_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_PROBE_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of heatProbeCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        },\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, "true")))
+        },\n    ]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 7：存檔裡已經帶著新的幾格、他說的是 PR 7 會認的話，PRACTICE_HEAT_RESPONSE 沒生效時（PRACTICE_PROBE_REMINDER 設什麼都一樣）四面逐位元組等於基準 af50658f5 的 golden；三支開關八種組合都跑；只開提醒什麼都不變；一般模式全開也等於；新手與 Game 開著時該變的面真的變",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN || PRINT_HEAT_PROBE_GOLDEN,
+  fn: async () => {
+    /** 三支開關各設成什麼；undefined＝不設。 */
+    const withFlags = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      flags: { response?: string; reminder?: string; scoring?: string },
+      user?: { id: string; email?: string | null },
+    ) =>
+      observableDigest(
+        flags.reminder === undefined ? c : {
+          ...c,
+          options: {
+            ...c.options,
+            env: { ...c.options.env, [PROBE_REMINDER_ENV]: flags.reminder },
+          },
+        },
+        agencyEnv,
+        user,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        flags.scoring,
+        flags.response,
+      );
+    const FACETS = ["messages", "response", "rpc", "telemetry"] as const;
+    const facetsOf = (on: ObservableDigest, base: ObservableDigest) =>
+      FACETS.filter((facet) => on[facet] !== base[facet]);
+    const cases = heatProbeCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_PROBE_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    let compared = 0, changedCases = 0, remindedCases = 0;
+    for (const c of cases) {
+      const [agencyOff, agencyOn] = HEAT_PROBE_BASELINE_GOLDEN.get(c.name)!;
+      // 回應開關沒生效的每一種 × 提醒開關的每一種：等於基準。
+      for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+        for (const reminder of [undefined, "true", "test", "off", "亂填"]) {
+          const flags = { response, reminder };
+          assertEquals(
+            digestLine(await withFlags(c, undefined, flags)),
+            agencyOff,
+            `${c.name} / agency 未設 ＋ ${JSON.stringify(flags)}`,
+          );
+          assertEquals(
+            digestLine(await withFlags(c, "true", flags)),
+            agencyOn,
+            `${c.name} / agency=true ＋ ${JSON.stringify(flags)}`,
+          );
+          compared += 2;
+        }
+      }
+      // agency 沒開、只觀察：回應與提醒都設成 true 也不生效。
+      const bothOn = { response: "true", reminder: "true" };
+      assertEquals(
+        digestLine(await withFlags(c, undefined, bothOn)),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ 兩支都開`,
+      );
+      assertEquals(
+        await withFlags(c, "shadow", bothOn),
+        await withFlags(c, "shadow", {}),
+        `${c.name} / agency=shadow ＋ 兩支都開`,
+      );
+      // 測試帳號 ＋ 只開提醒（true 或 test）：照樣什麼都不變。
+      for (const reminder of ["true", "test"]) {
+        assertEquals(
+          await withFlags(c, "true", { reminder }, TEST_ACCOUNT),
+          await withFlags(c, "true", {}, TEST_ACCOUNT),
+          `${c.name} / 測試帳號 ＋ 只開提醒=${reminder}`,
+        );
+      }
+      compared += 5;
+      // 三支開關八種組合都跑。計分開著時，提醒單獨開＝只開計分。
+      const scoringOnly = await withFlags(c, "true", { scoring: "true" });
+      assertEquals(
+        await withFlags(c, "true", { scoring: "true", reminder: "true" }),
+        scoringOnly,
+        `${c.name} / 計分＋提醒＝只開計分`,
+      );
+      const on = await withFlags(c, "true", { response: "true" });
+      const reminded = await withFlags(c, "true", bothOn);
+      const allOn = await withFlags(c, "true", {
+        ...bothOn,
+        scoring: "true",
+      });
+      const scoringResponse = await withFlags(c, "true", {
+        response: "true",
+        scoring: "true",
+      });
+      compared += 6;
+      const [messages, response, rpc, telemetry] = agencyOn.split("|");
+      const base: ObservableDigest = { messages, response, rpc, telemetry };
+      // 只開回應：該變的面真的變；一般模式一面都不變。
+      const except = (facets: readonly Facet[]) =>
+        facets.filter((facet) => facet !== "response").join();
+      assertEquals(
+        except(facetsOf(on, base)),
+        c.changes.join(),
+        `${c.name} / 只開回應：變的面是 ${facetsOf(on, base).join()}`,
+      );
+      if (c.changes.length === 0) assertEquals(digestLine(on), agencyOn);
+      // 回應開著再開提醒：只有「聊得順」那一種多一行提醒（她讀到的字與 log），畫面與存檔
+      // 不因為提醒而變；其他情況跟只開回應一模一樣。
+      assertEquals(
+        facetsOf(reminded, on).join(),
+        c.reminded ? "messages,telemetry" : "",
+        `${c.name} / 回應＋提醒 對 只開回應`,
+      );
+      assertEquals(
+        facetsOf(allOn, scoringResponse).join(),
+        c.reminded ? "messages,telemetry" : "",
+        `${c.name} / 三支都開 對 計分＋回應`,
+      );
+      if (c.name.includes("／standard／")) {
+        // 一般模式：八種組合都等於基準。
+        for (const d of [scoringOnly, on, reminded, allOn, scoringResponse]) {
+          assertEquals(digestLine(d), agencyOn, `${c.name} / 一般模式`);
+        }
+      }
+      // 測試帳號 ＋ 兩支都設 test：跟 true 變的是同樣的面。
+      const tester = await withFlags(
+        c,
+        "true",
+        { response: "test", reminder: "test" },
+        TEST_ACCOUNT,
+      );
+      const testerBase = await withFlags(c, "true", {}, TEST_ACCOUNT);
+      assertEquals(
+        except(facetsOf(tester, testerBase)),
+        c.changes.join(),
+        `${c.name} / 測試帳號 ＋ 兩支都是 test`,
+      );
+      if (facetsOf(on, base).length > 0) changedCases++;
+      if (c.reminded) remindedCases++;
+    }
+    assertEquals(
+      changedCases,
+      cases.filter((c) => !c.name.includes("／standard／")).length,
+    );
+    assert(remindedCases > 0);
+    // 一共比了幾次（回報用）；少於這個數表示上面的迴圈被改短了。
+    assertEquals(compared, cases.length * 71);
+    console.log(`PR 7 等價比對：${cases.length} 案、${compared} 次四面比對`);
+  },
+});
+
+// ── 升溫改版 PR 9：怎樣算冒犯 ───────────────────────────────────────────────
+// PR 9 動到的幾條路：判斷器多讀一段（新手、Game）、貶低她只算一項、貼提示的那一句、冷回那
+// 一行（三種模式），以及一般模式的判斷器多讀一段——**這是升溫改版第一次會動到一般模式**，
+// 所以這一組案例三種模式都排，而且三次封鎖（`PRACTICE_SESSION_END_SIGNAL`＋一般模式的
+// `PRACTICE_STANDARD_AGENCY_CLASSIFIER`）開著、關著各一份。
+//
+// golden 是在基準 commit 847bdd82a（PR 9 接線前）上印的：把這個檔複製到基準那棵樹上，
+// `HEAT_OFFENCE_PRINT_GOLDEN=1 deno test -A --filter "PR 9 等價 harness" <本檔>`
+// 印出下面那張表（那棵樹沒有 PR 9 的程式）。比的是「跟基準逐位元組相同」。
+const PRINT_HEAT_OFFENCE_GOLDEN =
+  Deno.env.get("HEAT_OFFENCE_PRINT_GOLDEN") === "1";
+/** 判斷器說他貶低她、還多寫了有壓迫感與沒接穩：基準的 schema 也讀得懂。 */
+const CLASSIFIER_DEMEANED_TWICE =
+  `{"connection":"overstepped","impact":"medium","testHandling":"failed","boundary":"pushy","hintAlignment":"aligned"}`;
+
+function heatOffenceCases(): (EquivalenceCase & {
+  /** 回應開關生效時，哪幾面會變（新手與 Game 不比 Response，理由同 PR 7 那一組）。 */
+  changes: Facet[];
+})[] {
+  const demeaning = "妳這樣難怪單身";
+  const scenarios = [
+    {
+      // 存檔記著一次越界、還沒冷回過：這一輪是冷回那一輪。
+      name: "冷回那一輪",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: "抱歉，剛剛那句不合適" },
+      ],
+      offense: { offenseStrikes: 1 },
+      classifier: CLASSIFIER_VALID,
+      hint: false,
+    },
+    {
+      name: "貶低她、判定多寫有壓迫感",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: demeaning },
+      ],
+      offense: {},
+      classifier: CLASSIFIER_DEMEANED_TWICE,
+      hint: false,
+    },
+    {
+      name: "原封貼提示被判有壓迫感",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: demeaning },
+      ],
+      offense: {},
+      classifier: CLASSIFIER_DEMEANED_TWICE,
+      hint: true,
+    },
+  ];
+  const cases: ReturnType<typeof heatOffenceCases> = [];
+  for (const scenario of scenarios) {
+    for (const mode of MODES) {
+      // 一般模式沒有提示。
+      if (scenario.hint && mode === "standard") continue;
+      for (const ladderOn of [true, false]) {
+        const base = chatCaseFor(mode, true, "有style狀態", "合法", "一般");
+        const thread = base.options.thread as Record<string, unknown>;
+        const facts = thread.recent_facts as Record<string, unknown>;
+        cases.push({
+          name: `PR9／chat／${mode}／三次封鎖${
+            ladderOn ? "開" : "關"
+          }／${scenario.name}`,
+          options: {
+            ...base.options,
+            env: {
+              ...base.options.env,
+              ...(ladderOn
+                ? {
+                  [SESSION_END_ENV]: "true",
+                  [STANDARD_CLASSIFIER_ENV]: "true",
+                }
+                : {}),
+            },
+            thread: {
+              ...thread,
+              recent_facts: {
+                ...facts,
+                replyStyle: {
+                  version: 1,
+                  priorDecline: false,
+                  recentActs: ["answer"],
+                },
+                conversationAgency: {
+                  version: 1,
+                  lastCoherence: "connected",
+                  unresolvedCount: 0,
+                  priorChallengeIssued: false,
+                  lastAgencyAct: null,
+                  askedAboutUser: true,
+                  ...scenario.offense,
+                },
+              },
+            },
+            deepSeekReplies: [CHAT_REPLIES["一般"], scenario.classifier],
+          },
+          body: {
+            ...(base.body as Record<string, unknown>),
+            visiblePracticeThreadId: "thread-visible-1",
+            turns: scenario.turns,
+            ...(scenario.hint
+              ? { appliedHintType: "steady", appliedHintText: demeaning }
+              : {}),
+          },
+          // 一般模式：三次封鎖沒開就一個位元都不動；開著時只有模型收到的字變（判斷器多一段
+          // 越界的例子；冷回那一輪她收到的那一行也換）。回應、落帳、log 都不變。
+          // 新手與 Game：PR 4–7 本來就會變的那幾面。
+          changes: mode === "standard"
+            ? ladderOn ? ["messages"] : []
+            : ["messages", "rpc", "telemetry"],
+        });
+      }
+    }
+  }
+  return cases;
+}
+
+/** `[agency 未設, agency=true]` 兩格，各是 `messages|response|rpc|telemetry`。 */
+const HEAT_OFFENCE_BASELINE_GOLDEN = new Map<string, readonly [string, string]>(
+  [
+    ["PR9／chat／standard／三次封鎖開／冷回那一輪", [
+      "f474e23633834c56|444e4e27dafce2e0|942147acce9b12da|5bf6309d58954d02",
+      "1c885a116c2a3924|444e4e27dafce2e0|488cc7ec923e9865|1e6d5ca4cce0e5e4",
+    ]],
+    ["PR9／chat／standard／三次封鎖關／冷回那一輪", [
+      "f474e23633834c56|444e4e27dafce2e0|942147acce9b12da|5bf6309d58954d02",
+      "151739151d021839|444e4e27dafce2e0|942147acce9b12da|cf9cf5159c6f466d",
+    ]],
+    ["PR9／chat／beginner／三次封鎖開／冷回那一輪", [
+      "82101a27f2a0145f|40607d6481b9863d|0b48d8929445294a|6b3dd427aab50255",
+      "5442b5c97cd2515f|228f9827de1ba68f|ae4f9d7c0fefe3fd|e980dece4765c35e",
+    ]],
+    ["PR9／chat／beginner／三次封鎖關／冷回那一輪", [
+      "82101a27f2a0145f|40607d6481b9863d|0b48d8929445294a|6b3dd427aab50255",
+      "50e10b54dcbc237b|228f9827de1ba68f|68f19482f7db7063|776edd55e1aac880",
+    ]],
+    ["PR9／chat／game／三次封鎖開／冷回那一輪", [
+      "d7912d40a3b328b9|71c3ea675347f481|c1ffe414e02ed160|92920290660c59ec",
+      "899c9d66c953ca46|228f9827de1ba68f|c7af301a9c6a9e06|ad0a58958e7ebd5c",
+    ]],
+    ["PR9／chat／game／三次封鎖關／冷回那一輪", [
+      "d7912d40a3b328b9|71c3ea675347f481|c1ffe414e02ed160|92920290660c59ec",
+      "f8962eebecc60440|228f9827de1ba68f|f7842c932289d0c7|35a850ab3906e8ab",
+    ]],
+    ["PR9／chat／standard／三次封鎖開／貶低她、判定多寫有壓迫感", [
+      "c1fac1aac8de216f|444e4e27dafce2e0|942147acce9b12da|5bf6309d58954d02",
+      "06087cfb5fbc6831|444e4e27dafce2e0|319ab6d7096071dc|f10b46f26d3e544f",
+    ]],
+    ["PR9／chat／standard／三次封鎖關／貶低她、判定多寫有壓迫感", [
+      "c1fac1aac8de216f|444e4e27dafce2e0|942147acce9b12da|5bf6309d58954d02",
+      "5bf3bded5401b031|444e4e27dafce2e0|942147acce9b12da|cf9cf5159c6f466d",
+    ]],
+    ["PR9／chat／beginner／三次封鎖開／貶低她、判定多寫有壓迫感", [
+      "1cd69d62e2645f5c|9c0c0f62afdf90a1|a2d1fb13d36e8432|74a3f10c2a7d4b93",
+      "ba92bab64be2f91b|9c0c0f62afdf90a1|b01fcc5dd01a28ae|d0da20489072cc71",
+    ]],
+    ["PR9／chat／beginner／三次封鎖關／貶低她、判定多寫有壓迫感", [
+      "1cd69d62e2645f5c|9c0c0f62afdf90a1|a2d1fb13d36e8432|74a3f10c2a7d4b93",
+      "bc2639463b5fa90a|9c0c0f62afdf90a1|c2d73ca30da7a4d8|7d3b6db6d31087ec",
+    ]],
+    ["PR9／chat／game／三次封鎖開／貶低她、判定多寫有壓迫感", [
+      "90a869bbd1830a19|d1a58b7aa817401a|df8e92a223b98ab0|847a09dac2be9031",
+      "651484d539ad6f4b|d1a58b7aa817401a|1ba463806a94ff10|ffda06e55f50b171",
+    ]],
+    ["PR9／chat／game／三次封鎖關／貶低她、判定多寫有壓迫感", [
+      "90a869bbd1830a19|d1a58b7aa817401a|df8e92a223b98ab0|847a09dac2be9031",
+      "bf4a526ccf226516|d1a58b7aa817401a|dc11250553dc39d5|bbdcaea84d55536f",
+    ]],
+    ["PR9／chat／beginner／三次封鎖開／原封貼提示被判有壓迫感", [
+      "529a4e28df0107d4|9c0c0f62afdf90a1|a2d1fb13d36e8432|74a3f10c2a7d4b93",
+      "0cb58d1fc69c6e15|9c0c0f62afdf90a1|b01fcc5dd01a28ae|d0da20489072cc71",
+    ]],
+    ["PR9／chat／beginner／三次封鎖關／原封貼提示被判有壓迫感", [
+      "529a4e28df0107d4|9c0c0f62afdf90a1|a2d1fb13d36e8432|74a3f10c2a7d4b93",
+      "e071efb31d5104d2|9c0c0f62afdf90a1|c2d73ca30da7a4d8|7d3b6db6d31087ec",
+    ]],
+    ["PR9／chat／game／三次封鎖開／原封貼提示被判有壓迫感", [
+      "a203e167729f9cff|d1a58b7aa817401a|df8e92a223b98ab0|847a09dac2be9031",
+      "2def12bd3fd3d000|d1a58b7aa817401a|1ba463806a94ff10|ffda06e55f50b171",
+    ]],
+    ["PR9／chat／game／三次封鎖關／原封貼提示被判有壓迫感", [
+      "a203e167729f9cff|d1a58b7aa817401a|df8e92a223b98ab0|847a09dac2be9031",
+      "9b884982c6ac2482|d1a58b7aa817401a|dc11250553dc39d5|bbdcaea84d55536f",
+    ]],
+  ],
+);
+
+Deno.test({
+  name:
+    "PR 9 等價 harness：在基準 commit 上印出 golden（只在 HEAT_OFFENCE_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_OFFENCE_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of heatOffenceCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        },\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, "true")))
+        },\n    ]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 9：冷回那一輪、貶低她被多寫壓迫感、原封貼提示被判有壓迫感，PRACTICE_HEAT_RESPONSE 沒生效時（三次封鎖開或關、計分與提醒設什麼都一樣）四面逐位元組等於基準 847bdd82a 的 golden；一般模式只有三次封鎖也開著時才變、而且只變模型收到的字；新手與 Game 開著時該變的面真的變",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
+    PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN,
+  fn: async () => {
+    const withFlags = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      flags: { response?: string; reminder?: string; scoring?: string },
+      user?: { id: string; email?: string | null },
+    ) =>
+      observableDigest(
+        flags.reminder === undefined ? c : {
+          ...c,
+          options: {
+            ...c.options,
+            env: { ...c.options.env, [PROBE_REMINDER_ENV]: flags.reminder },
+          },
+        },
+        agencyEnv,
+        user,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        flags.scoring,
+        flags.response,
+      );
+    const FACETS = ["messages", "response", "rpc", "telemetry"] as const;
+    const facetsOf = (on: ObservableDigest, base: ObservableDigest) =>
+      FACETS.filter((facet) => on[facet] !== base[facet]);
+    const cases = heatOffenceCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_OFFENCE_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    let compared = 0, changedCases = 0, standardChanged = 0;
+    for (const c of cases) {
+      const [agencyOff, agencyOn] = HEAT_OFFENCE_BASELINE_GOLDEN.get(c.name)!;
+      const standard = c.name.includes("／standard／");
+      // 回應開關沒生效的每一種 × 提醒開關：等於基準。
+      for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+        for (const reminder of [undefined, "true"]) {
+          const flags = { response, reminder };
+          assertEquals(
+            digestLine(await withFlags(c, undefined, flags)),
+            agencyOff,
+            `${c.name} / agency 未設 ＋ ${JSON.stringify(flags)}`,
+          );
+          assertEquals(
+            digestLine(await withFlags(c, "true", flags)),
+            agencyOn,
+            `${c.name} / agency=true ＋ ${JSON.stringify(flags)}`,
+          );
+          compared += 2;
+        }
+      }
+      // agency 沒開、只觀察：回應設成 true 也不生效。
+      assertEquals(
+        digestLine(await withFlags(c, undefined, { response: "true" })),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ 回應開`,
+      );
+      assertEquals(
+        await withFlags(c, "shadow", { response: "true", scoring: "true" }),
+        await withFlags(c, "shadow", { scoring: "true" }),
+        `${c.name} / agency=shadow ＋ 回應開`,
+      );
+      compared += 2;
+      // 三支開關八種組合都跑。只開提醒＝什麼都不變；計分＋提醒＝只開計分。
+      const scoringOnly = await withFlags(c, "true", { scoring: "true" });
+      assertEquals(
+        await withFlags(c, "true", { scoring: "true", reminder: "true" }),
+        scoringOnly,
+        `${c.name} / 計分＋提醒＝只開計分`,
+      );
+      const on = await withFlags(c, "true", { response: "true" });
+      const reminded = await withFlags(c, "true", {
+        response: "true",
+        reminder: "true",
+      });
+      const scoringResponse = await withFlags(c, "true", {
+        response: "true",
+        scoring: "true",
+      });
+      const allOn = await withFlags(c, "true", {
+        response: "true",
+        scoring: "true",
+        reminder: "true",
+      });
+      compared += 6;
+      const [messages, response, rpc, telemetry] = agencyOn.split("|");
+      const base: ObservableDigest = { messages, response, rpc, telemetry };
+      const except = (facets: readonly Facet[]) =>
+        standard
+          ? facets.join()
+          : facets.filter((facet) => facet !== "response").join();
+      assertEquals(
+        except(facetsOf(on, base)),
+        c.changes.join(),
+        `${c.name} / 只開回應：變的面是 ${facetsOf(on, base).join()}`,
+      );
+      if (c.changes.length === 0) assertEquals(digestLine(on), agencyOn);
+      if (standard) {
+        // 一般模式沒有計分也沒有提醒：只開計分等於基準；回應開著時，再開計分或提醒都跟只開
+        // 回應一模一樣。
+        assertEquals(digestLine(scoringOnly), agencyOn, c.name);
+        for (const d of [reminded, scoringResponse, allOn]) {
+          assertEquals(digestLine(d), digestLine(on), `${c.name} / 一般模式`);
+        }
+        if (c.changes.length > 0) standardChanged++;
+      }
+      // 測試帳號 ＋ test：跟 true 變的是同樣的面。
+      const tester = await withFlags(
+        c,
+        "true",
+        { response: "test" },
+        TEST_ACCOUNT,
+      );
+      const testerBase = await withFlags(c, "true", {}, TEST_ACCOUNT);
+      assertEquals(
+        except(facetsOf(tester, testerBase)),
+        c.changes.join(),
+        `${c.name} / 測試帳號 ＋ test`,
+      );
+      compared += 2;
+      if (facetsOf(on, base).length > 0) changedCases++;
+    }
+    // 不是空的：新手與 Game 的每一案開著都真的變；一般模式只有三次封鎖開著的那幾案變。
+    assertEquals(
+      changedCases,
+      cases.filter((c) => c.changes.length > 0).length,
+    );
+    assertEquals(
+      standardChanged,
+      cases.filter((c) =>
+        c.name.includes("／standard／") && c.name.includes("三次封鎖開")
+      ).length,
+    );
+    assert(standardChanged > 0);
+    assertEquals(compared, cases.length * 34);
+    console.log(`PR 9 等價比對：${cases.length} 案、${compared} 次四面比對`);
   },
 });

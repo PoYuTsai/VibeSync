@@ -283,13 +283,15 @@ Deno.test("「她有自己的主見」沒開、只觀察、或回覆風格沒開
         `${mode} ${JSON.stringify(agency)}`,
       );
     }
-    // 回覆風格沒開（沒有本輪回應方式）：好感照寫，但沒有擲骰、也不寫紀錄。
+    // 回覆風格沒開（沒有本輪回應方式）：好感照寫，但沒有擲骰；紀錄照寫（PR 5 起，這種輪次
+    // 也要推進「明確拒絕過」「還在意」那幾格），裡面不會有「多說過」。
     const noStyle = { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" };
     const r = await chat({ mode, bareEnv: { ...noStyle, ...RESPONSE } });
     assertEquals(r.status, 200);
     assert(r.her.includes(HEAT_FEELING_TITLE));
     assertEquals(r.log.replyStyle, null);
-    assertEquals(r.facts.replyStyle?.probe, undefined);
+    assertEquals(r.facts.replyStyle.probe.moved, undefined);
+    assertEquals(r.facts.replyStyle.recentActs, []);
   }
 });
 
@@ -305,10 +307,12 @@ Deno.test("三支開關各自獨立：只開回應＝分數跟今天一樣；只
         assertEquals(r.status, 200, JSON.stringify(r.body));
       }
       const where = `${mode} ${heat}`;
-      // 只開回應：加減分、寫進資料庫的分數、判斷器讀到的字都跟今天一樣（不會越熱越難升）。
+      // 只開回應：加減分、寫進資料庫的分數都跟今天一樣（不會越熱越難升）。判斷器讀到的說明
+      // 從 PR 7 起跟著這支開關換（`heat_probe_handler_test.ts` 守），對話那一則不變。
       assertEquals(response.temperature, base.temperature, where);
       assertEquals(response.written, base.written, where);
-      assertEquals(response.calls[1], base.calls[1], where);
+      assertNotEquals(response.calls[1][0], base.calls[1][0], where);
+      assertEquals(response.calls[1].slice(1), base.calls[1].slice(1), where);
       assertEquals("heatScoring" in response.log, false);
       assertNotEquals(response.her, base.her);
       // 只開計分：沒有好感那一行、沒有升溫紀錄。
@@ -1019,13 +1023,21 @@ Deno.test("要緊的事那一輪：她收到「先顧這件事」，沒有多說
   }
 });
 
-Deno.test("log：只多溫度階與多做了哪一件（數字與代號），沒有她的指令文字", async () => {
+Deno.test("log：只多溫度階、多做了哪一件、她還在不在意（數字、代號與布林），沒有她的指令文字", async () => {
   for (const mode of MODES) {
     const { first, move } = await findMove(mode);
     const base = await chat({ mode });
     assertEquals(
       Object.keys(first.log.replyStyle).sort(),
-      [...Object.keys(base.log.replyStyle), "heatLane", "heatMove"].sort(),
+      [
+        ...Object.keys(base.log.replyStyle),
+        "heatLane",
+        "heatMove",
+        "heatProbe",
+        "heatProbeStopped",
+        "heatProbed",
+        "heatRepairing",
+      ].sort(),
     );
     assertEquals(first.log.replyStyle.heatLane, 3);
     assertEquals(first.log.replyStyle.heatMove, move);

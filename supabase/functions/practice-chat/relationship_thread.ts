@@ -31,6 +31,34 @@ const INVITE_STAGES: readonly InviteStage[] = [
   "high_intimacy",
 ];
 
+/**
+ * heat-response-v1：她說過以後也不要約她（`recent_facts.inviteStopped`）。整段關係都算，
+ * 不分哪一場、不分模式；換了角色就不是同一列。
+ */
+export const INVITE_STOPPED_KEY = "inviteStopped";
+
+/**
+ * heat-response-v1：讀那一格。只在開關開著時由 handler 呼叫（`parseRelationshipThreadRow`
+ * 不讀它，開關關著時讀到的東西跟以前一樣）。只認 `true`，其餘都當作沒有。
+ */
+export function storedInviteStopped(recentFacts: unknown): boolean {
+  return isRecord(recentFacts) && recentFacts[INVITE_STOPPED_KEY] === true;
+}
+
+/**
+ * heat-response-v1：他在這段對話說過不要這樣考他（`recent_facts.probeStopped`）。只會從沒有
+ * 變成有；換了角色就不是同一列。
+ */
+export const PROBE_STOPPED_KEY = "probeStopped";
+
+/**
+ * heat-response-v1：讀那一格。跟 `storedInviteStopped` 一樣只在開關開著時由 handler 呼叫，
+ * 只認 `true`，其餘都當作沒有。
+ */
+export function storedProbeStopped(recentFacts: unknown): boolean {
+  return isRecord(recentFacts) && recentFacts[PROBE_STOPPED_KEY] === true;
+}
+
 const PRACTICE_MODES: readonly PracticeLearningMode[] = [
   "standard",
   "beginner",
@@ -150,6 +178,16 @@ export function buildRelationshipThreadRpcParams(opts: {
   /** conversation-agency-v1：同上；旗標 off／shadow 一律省略或原樣帶回既有值。 */
   conversationAgencyState?: ConversationAgencyState | null;
   /**
+   * heat-response-v1：true＝寫上去；false＝她改口了，拿掉。省略＝不動（開關關著時一律省略：
+   * 已經有的那一格跟其他不認識的 key 一樣，agency `on` 時原樣留著）。
+   */
+  inviteStopped?: boolean;
+  /**
+   * heat-response-v1：true＝寫上去。沒有「拿掉」：省略或 false＝不動（開關關著時一律省略：
+   * 已經有的那一格跟其他不認識的 key 一樣，agency `on` 時原樣留著）。
+   */
+  probeStopped?: boolean;
+  /**
    * 這個 thread 上一次讀回來的整份 `recent_facts`（Codex round-2 P1-4）。
    * 以它為底，只覆寫下面這幾個由本檔擁有的 key；不認識的 key 原樣留著。
    * 省略／null＝新 thread，payload 與舊版逐字相同（golden）。
@@ -172,9 +210,17 @@ export function buildRelationshipThreadRpcParams(opts: {
 }) {
   const memorySummary = str(opts.memorySummary, 1000);
   // 旗標 off（或省略）：從零重建，跟 main 逐字相同。
-  const preservedRecentFacts: Record<string, unknown> = opts.agencyMode === "on"
+  const existingRecentFacts: Record<string, unknown> = opts.agencyMode === "on"
     ? opts.existingRecentFacts ?? {}
     : {};
+  // 她改口了：拿掉那一格（複製一份再拿，不動呼叫端傳進來的物件）。省略或 true 時不複製。
+  const preservedRecentFacts = opts.inviteStopped === false
+    ? Object.fromEntries(
+      Object.entries(existingRecentFacts).filter(([key]) =>
+        key !== INVITE_STOPPED_KEY
+      ),
+    )
+    : existingRecentFacts;
   return {
     p_user_id: opts.userId,
     p_visible_thread_id: opts.visibleThreadId,
@@ -202,6 +248,8 @@ export function buildRelationshipThreadRpcParams(opts: {
       ...(opts.conversationAgencyState
         ? { [CONVERSATION_AGENCY_STATE_KEY]: opts.conversationAgencyState }
         : {}),
+      ...(opts.inviteStopped === true ? { [INVITE_STOPPED_KEY]: true } : {}),
+      ...(opts.probeStopped === true ? { [PROBE_STOPPED_KEY]: true } : {}),
     },
   };
 }
