@@ -1,4 +1,44 @@
-# STATE：練習室升溫 PR 5「邀約只留一句，看互動回暖」（簡化版）
+# STATE：練習室升溫 PR 5「邀約只留一句」簡化版＋PR 7「有由頭，她才輕輕探他」
+
+這條分支 `claude/practice-heat-pr7-lean` 疊在 PR 5 簡化版（`claude/practice-heat-pr5-lean`，head `af50658f5`）上，兩張一起併。先是 PR 7，再是 PR 5 的原紀錄。
+
+## PR 7「有由頭，她才輕輕探他」
+
+- 基準 `af50658f58c8dcc319a514455335067c6b882449`。依據：Bruce〈練習室升溫：完整規格〉PR 7。
+- 開關：`PRACTICE_HEAT_RESPONSE`（只在 agency `on`、新手與 Game）；提醒那一行另看新的 `PRACTICE_PROBE_REMINDER`（要前一支也開）。都沒設。沒有 migration、沒有改 App。
+- 內容：新的輕探指引取代「一致性小測試」、20 句舊指令改寫、Game 的 careStyle 與地雷用字、判斷器多問 `aiProbedThisTurn`、`testPassAsCaught`（Game 倍率固定 1.75）、`ignoreFrameKeywords`、`takeAtFaceValue`、`recent_facts.probeStopped`、守門多兩個標題與兩個英文標籤（聊天與提示；拆解卡退回基準）。`SETTLE_FIRST_RE` 的「我說過」與既有的 `TAIL_DECORATION_RE` 改成語言相同的線性寫法（各 77 萬、24 萬筆字串比對一致；主審另跑 111 萬個 Unicode 碼位零差異）。
+- 完整版（含拆解卡標籤守門）在 `claude/practice-heat-pr7`（head `dd72edf78`）。
+- 驗證（head `ebd15b03d`）：`deno test -A supabase/functions/practice-chat` 3,450 passed、0 failed、3 ignored；`bash tools/ci/edge-contract-tests.sh` 5,859 passed、0 failed、3 ignored。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+完整版，封存 `~/work/vibesync-review-archive/2026-12-30-practice-heat-pr7/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `5f825dc53bf9b732708e6af9e9a7a0feb6d9674f` | `2086c8c1de52271194691f660f180c7f7b1438b9d579ac31e6bfdc6c3994f050` | `3ac9241d019496987badee75cfe72b3bb05c484e7bf844a5ef88e9619d4a681b` | BLOCKED（扣點後平方級回溯） |
+| 2 | `dd72edf78c6470be857f6652ed58513a9a9d28e6` | `1b8764a0f0d8a877b191383451192606813cca0616e32ca3bfc398f6dc6e75d2` | `4ca774025c78b26916cb88a33e261f66a165b9fdc4fab5da6cd1e2fc85be3e92` | BLOCKED（原擋項解除；這輪補的拆解卡守門用錯模式來源） |
+
+退回拆解卡守門後，封存 `~/work/vibesync-review-archive/2026-12-30-practice-heat-pr7-lean/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `ebd15b03d2e70d169b13270a31fdefb463cfe154` | `af90151d72968b436f46915e757ff9c918a1c56911b7a36dcdf365ee058167e1` | `7d3a8e60a74942409ec19c8793f94d0358e5fb19ca8fce530d11f307bea8cf0e` | APPROVED_WITH_RISK |
+
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+
+### 開開關前要處理（PR 7 新增）
+
+1. P2 拆解卡仍可送出新標籤（`careStyle`／`subtextContract`／「你對他好奇的時候」）；關著時已存的提示、預取、拆解卡開啟後重播仍帶舊字。→ PR 8 連同「拆解卡用帳本模式」一起做。
+2. P2 回報 Bruce（主審自擬 30 句，刻意挑易混淆）：3/30 誤停探（「我妹說不要再考我英文了，她只想看劇」）；10/30 誤判先顧這件事（「我家貓走了兩步又躺回紙箱」「手機換了新的來電鈴聲」「我平常都先去買咖啡再搭捷運」）。
+3. P2 提示與拆解卡沒接 `unmarkedQuestions`（PR 8）；判斷器 `innerThought` 沒接守門。
+4. P3 換角色重送最後一句本身是「不要再考我」時新角色也記下停止；Game 帳本、請求省略模式時 `ignoreFrameKeywords` 不生效（與基準一致）。
+5. 產品面要知道：Game 開著時所有加分倍率固定 1.75（今天高 FP 是 2）；接穩時畫面原因仍寫「你接住她的小測試」。
+6. 較舊請求晚寫入可讓 `since` 偏大或蓋掉 `probeStopped`；寫失敗時「不要再考我」沒留下。
+
+---
+
+## PR 5「邀約只留一句，看互動回暖」（簡化版）
 
 - 分支 `claude/practice-heat-pr5-lean`，基準 main `5f7d93d54772ad069ca0640b633af67f07dcaf05`。完整版（含從對話與舊心情重建狀態）留在 `claude/practice-heat-pr5`（head `ae9938c33`），主審兩輪都擋在換角色路徑，照規則把有爭議的部分拿掉。
 - 依據：Bruce〈練習室升溫：完整規格〉PR 5。Eric 2026-12-30「繼續做」。
@@ -48,4 +88,4 @@
 
 ## 還沒做
 
-- 沒推、沒併 main。升溫剩 PR 7、9、8 與「小失誤補得快」。
+- 沒推、沒併 main。升溫剩 PR 9、8 與「小失誤補得快」。
