@@ -6424,7 +6424,10 @@ export function createPracticeChatHandler(
                 sessionTurns,
               ),
               // 對話涵蓋整場時照重數的段數記：開關中途才打開，舊帳的句數不會被當成段數。
-              ...(coversSession(request.turns, sessionTurns)
+              // 另一個請求先落了帳（回傳的輪數跟一開始讀到的對不上）就不直接採用：這邊
+              // 的 `sessionTurns` 是照舊輪數推的，會把已經記下的那一段蓋成 0（主審 P2）。
+              ...(coversSession(request.turns, sessionTurns) &&
+                  newAiCount === ledger.aiCount + 1
                 ? { interviewStretchesWhole: true }
                 : {}),
             }

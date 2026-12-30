@@ -113,22 +113,32 @@ interface ChatOptions {
   aiCount?: number;
   /** 上一輪落帳的 game_state。 */
   gameState?: Record<string, unknown>;
+  /** 落帳回傳的輪數；省略＝讀到的輪數加 1（沒有別的請求插隊）。 */
+  committedAiCount?: number;
 }
 
 async function chat(o: ChatOptions) {
   const mode = o.mode ?? "game";
   const heat = o.heat ?? 30;
   const familiarity = o.familiarity ?? 20;
+  const aiCount = o.aiCount ??
+    Math.max(1, o.turns.filter((t) => t.role === "user").length - 1);
+  const committed = {
+    data: {
+      new_ai_count: o.committedAiCount ?? aiCount + 1,
+      did_charge: true,
+    },
+  };
   const [{ state, response, json }, lines] = await quiet(() =>
     run(
       {
         ...(o.email ? { user: { id: "user-1", email: o.email } } : {}),
+        rpc: {
+          commit_practice_chat_turn: [committed],
+          commit_practice_chat_free_trial_turn: [committed],
+        },
         ledger: ledger({
-          ai_count: o.aiCount ??
-            Math.max(
-              1,
-              o.turns.filter((t) => t.role === "user").length - 1,
-            ),
+          ai_count: aiCount,
           charged: true,
           practice_mode: mode,
           temperature_score: heat,
@@ -407,6 +417,27 @@ Deno.test("開關在一場聊到一半才打開：舊帳的 BORING 記的是句�
     aiCount: 9,
   });
   assertEquals(partial.saved.failureCounts.BORING, 3);
+  // 另一個請求先落了帳（回傳的輪數比讀到的多 2）：這邊推的「這一場說到第幾則」已經過期，
+  // 不直接採用重數的結果，跟舊帳取大的——已經記下的那一段不會被蓋成 0（主審 P2）。
+  const chatting = pairUp(
+    ["我昨天去爬山", "山上超冷", "我還帶了泡麵", "下次一起去"],
+    ["真的假的", "哈哈", "也太會"],
+  );
+  const oneStretch = { ...perSentence, failureCounts: { BORING: 1 } };
+  const racedSave = await chat({
+    flag: "true",
+    turns: chatting,
+    gameState: oneStretch,
+    committedAiCount: chatting.filter((t) => t.role === "user").length + 1,
+  });
+  assertEquals(racedSave.saved.failureCounts.BORING, 1);
+  // 同一段對話、沒有別的請求插隊：照整場重數（這段沒有連問）。
+  const cleanSave = await chat({
+    flag: "true",
+    turns: chatting,
+    gameState: oneStretch,
+  });
+  assertEquals(cleanSave.saved.failureCounts.BORING, 0);
   // 從頭就開著、對話被截掉：之前記的段數不會倒退。
   const kept = await chat({
     flag: "true",

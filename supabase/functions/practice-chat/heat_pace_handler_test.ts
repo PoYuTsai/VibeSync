@@ -821,3 +821,63 @@ Deno.test("回覆風格沒開（這一輪不寫新的 replyStyle）：照樣越�
     assertEquals(on.facts?.replyStyle?.version, 1);
   }
 });
+
+// ── 主審（拆分版第 1 輪）──
+Deno.test("分數撞到別的請求：用撞到之後的分數重算，不沿用第一次算的（影響大的好話，兩種結果不一樣才看得出來）", async () => {
+  const moved = {
+    updated: false,
+    temperature_score: 90,
+    familiarity_score: 57,
+    partner_mood: "neutral",
+    partner_inner_thought: "",
+  };
+  const at = {
+    mode: "game" as const,
+    heat: 70,
+    familiarity: 55,
+    env: SCORING,
+    judge: JUDGE({ impact: "strong", partnerMood: "amused" }),
+  };
+  const alone = await chat(at);
+  const raced = await chat({
+    ...at,
+    fake: { rpc: { update_practice_learning_state: [{ data: moved }] } },
+  });
+  // 70 度、熟悉度 55 算出來的，跟 90 度、熟悉度 57 重算的不一樣。
+  assertEquals(
+    [alone.temperature.delta, alone.temperature.familiarityDelta],
+    [4, 2],
+  );
+  assertEquals(
+    [raced.temperature.delta, raced.temperature.familiarityDelta],
+    [3, 6],
+  );
+  assertEquals(raced.temperature.score, 93);
+});
+
+Deno.test("判定壞掉又撞到別的請求：照常回應，這一句不加不減", async () => {
+  for (const mode of ["game", "beginner"] as const) {
+    const raced = await chat({
+      mode,
+      heat: 81,
+      familiarity: 55,
+      env: SCORING,
+      judge: "not json",
+      fake: {
+        rpc: {
+          update_practice_learning_state: [{
+            data: {
+              updated: false,
+              temperature_score: 89,
+              familiarity_score: 55,
+              partner_mood: "neutral",
+              partner_inner_thought: "",
+            },
+          }],
+        },
+      },
+    });
+    assertEquals([raced.status, raced.temperature.delta], [200, 0], mode);
+    assertEquals(raced.temperature.score, 89, mode);
+  }
+});
