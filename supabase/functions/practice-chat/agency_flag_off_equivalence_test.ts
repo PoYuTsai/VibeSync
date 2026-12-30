@@ -133,6 +133,8 @@ const SESSION_END_ENV = "PRACTICE_SESSION_END_SIGNAL";
 const PHOTO_MEMORY_FIX_ENV = "PRACTICE_PHOTO_MEMORY_FIX";
 /** 新手 chat 邀約一致性旗標（2026-12-15；harness 多枚舉的一維環境值）。 */
 const PARTNER_INVITE_CONSISTENCY_ENV = "PRACTICE_PARTNER_INVITE_CONSISTENCY";
+/** 她剛問過就不硬塞問題的旗標（2026-12-30；harness 多枚舉的一維環境值）。 */
+const SELF_CONSISTENCY_ENV = "PRACTICE_SELF_CONSISTENCY";
 const STYLE_ENV = "PRACTICE_REPLY_STYLE_ENABLED";
 const TEST_ACCOUNT = { id: "user-1", email: "vibesync.test@gmail.com" };
 
@@ -515,6 +517,7 @@ async function observableDigest(
   sessionEndEnv?: string,
   photoMemoryFixEnv?: string,
   partnerInviteConsistencyEnv?: string,
+  selfConsistencyEnv?: string,
 ): Promise<ObservableDigest> {
   const fake = makeFake({
     ...c.options,
@@ -539,6 +542,9 @@ async function observableDigest(
       ...(partnerInviteConsistencyEnv === undefined
         ? {}
         : { [PARTNER_INVITE_CONSISTENCY_ENV]: partnerInviteConsistencyEnv }),
+      ...(selfConsistencyEnv === undefined
+        ? {}
+        : { [SELF_CONSISTENCY_ENV]: selfConsistencyEnv }),
     },
   });
   const lines: string[] = [];
@@ -2473,6 +2479,102 @@ Deno.test({
       (await withFlag(sample, "true", "test", TEST_ACCOUNT)).messages !==
         (await observableDigest(sample, "true", TEST_ACCOUNT)).messages,
       "TEST_EMAILS 帳號 ＋ partnerInviteConsistency=test 必須生效（messages 要變）",
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "PRACTICE_SELF_CONSISTENCY 未設／off／亂填時四面等價（含 agency on）；agency 未設或 shadow 時 true 也不得生效；兩支都開時只有 chat 案例會變、Response 不變",
+  ignore: PRINT_GOLDEN,
+  fn: async () => {
+    // 分面寫法同上兩支。這支改的是 agency on 分支的 planner（強制問他的條件與
+    // 題目）和 thread 狀態裡「這場問過他了」那一格，所以兩支都開時 chat 的
+    // messages／rpc／telemetry 可以變，hint／debrief 必須逐位元組不變。
+    const withFlag = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      env: string | undefined,
+      user?: { id: string; email?: string | null },
+      probe?: RunProbe,
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        user,
+        probe,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        env,
+      );
+    const changed: string[] = [];
+    const promptChanged: string[] = [];
+    const rpcChanged: string[] = [];
+    for (const c of equivalenceCases()) {
+      const expected = parseGolden(c.name);
+      const agencyOn = await observableDigest(c, "true");
+      for (const env of ["off", "亂填"]) {
+        assertEquals(
+          await withFlag(c, undefined, env),
+          expected,
+          `${c.name} / selfConsistency=${env}`,
+        );
+        assertEquals(
+          await withFlag(c, "true", env),
+          agencyOn,
+          `${c.name} / agency=true ＋ selfConsistency=${env}`,
+        );
+      }
+      assertEquals(
+        await withFlag(c, undefined, "true"),
+        expected,
+        `${c.name} / agency 未設 ＋ selfConsistency=true`,
+      );
+      assertEquals(
+        await withFlag(c, "shadow", "true"),
+        await observableDigest(c, "shadow"),
+        `${c.name} / agency=shadow ＋ selfConsistency=true`,
+      );
+      const probe: RunProbe = { durationKeys: [] };
+      const on = await withFlag(c, "true", "true", undefined, probe);
+      assertEquals(on.response, agencyOn.response, `${c.name} / Response`);
+      const keyLogged = (probe.lines ?? []).some((line) =>
+        line.includes("practice_chat_succeeded") &&
+        line.includes('"selfConsistency":true')
+      );
+      if (digestLine(on) !== digestLine(agencyOn)) {
+        changed.push(c.name);
+        if (on.messages !== agencyOn.messages) promptChanged.push(c.name);
+        if (on.rpc !== agencyOn.rpc) rpcChanged.push(c.name);
+        assert(keyLogged, `${c.name} 生效但 telemetry 沒有 selfConsistency`);
+      } else {
+        assert(!keyLogged, `${c.name} 沒生效卻記了 selfConsistency`);
+      }
+    }
+    assert(changed.length > 0, "兩支旗標都開時至少要有一個 chat 案例不同");
+    // 這份案例表沒有一案會走到「強制問他」，所以開著時這裡只會多 telemetry 的 key
+    // （主審第 1 輪 P2）。這一條守的是「關著不變」與「只有 chat、Response 不變」；
+    // 開著時指令與寫入真的會變，由 self_consistency_test.ts 的 handler 測試守。
+    // 哪天案例表多了會強制問他的案例，下面兩個斷言會提醒把那一面也收進來守。
+    assertEquals(promptChanged, []);
+    assertEquals(rpcChanged, []);
+    for (const name of changed) {
+      assert(name.startsWith("chat／"), `只有 chat 會變：${name}`);
+    }
+    // "test"：只有 TEST_EMAILS 帳號生效。
+    const sample = equivalenceCases().find((c) => changed.includes(c.name))!;
+    assertEquals(
+      await withFlag(sample, "true", "test"),
+      await observableDigest(sample, "true"),
+      "一般帳號 ＋ selfConsistency=test 不得生效",
+    );
+    assert(
+      digestLine(await withFlag(sample, "true", "test", TEST_ACCOUNT)) !==
+        digestLine(await observableDigest(sample, "true", TEST_ACCOUNT)),
+      "TEST_EMAILS 帳號 ＋ selfConsistency=test 必須生效",
     );
   },
 });

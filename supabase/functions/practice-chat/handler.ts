@@ -111,6 +111,7 @@ import {
   checkOutRewriteInstruction,
   checkOutStructuralViolations,
   nextConversationAgencyState,
+  partnerAskedAboutUser,
   type PracticeChatModel,
   READ_ONLY_REPLY_TEXT,
   standardAgencyClassifierEnabled,
@@ -3042,6 +3043,15 @@ export function createPracticeChatHandler(
     const photoMemoryFixOn = agencyMode === "on" &&
       (photoMemoryFixFlag === "true" ||
         (photoMemoryFixFlag === "test" && accountIsTest));
+    // PRACTICE_SELF_CONSISTENCY（2026-12-30 Nora 真機：她剛問完他做什麼，下一句又被
+    // 硬塞一題「你那天怎麼會出現在我們公司」，再把「我們公司」賴給玩家）：
+    // server-only 旗標。"true"＝全部；"test"＝只有 TEST_EMAILS；其他＝關。只改
+    // agency `on` 分支的 planner 與「這場問過他了」的狀態，所以 agency off／shadow
+    // 時設了也不生效，各面與未設逐位元組相同。
+    const selfConsistencyFlag = deps.getEnv("PRACTICE_SELF_CONSISTENCY");
+    const selfConsistencyOn = agencyMode === "on" &&
+      (selfConsistencyFlag === "true" ||
+        (selfConsistencyFlag === "test" && accountIsTest));
     // PRACTICE_PARTNER_INVITE_CONSISTENCY（2026-12-15 Alice 真機：才聊兩句她就先約，
     // 玩家接了又嫌他太快）：server-only 旗標。"true"＝全部；"test"＝只有
     // TEST_EMAILS；其他＝關。只改新手 chat 的 prompt，而且跟 photoMemoryFix 一樣
@@ -5758,6 +5768,7 @@ export function createPracticeChatHandler(
               }
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
+            ...(selfConsistencyOn ? { selfConsistency: true } : {}),
             ...(partnerInviteConsistencyOn
               ? { partnerInviteConsistency: true }
               : {}),
@@ -5798,6 +5809,7 @@ export function createPracticeChatHandler(
               }
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
+            ...(selfConsistencyOn ? { selfConsistency: true } : {}),
           },
       );
       responsePlan = chatPromptBundle.responsePlan;
@@ -6132,6 +6144,17 @@ export function createPracticeChatHandler(
     const newAiCount = (commitRow?.new_ai_count as number | undefined) ?? 0;
     const didCharge = (commitRow?.did_charge as boolean | undefined) ?? false;
     const deducted = didCharge ? PRACTICE_QUOTA_COST : 0;
+    // Phase 3.8：planner 強制她問他一件事 → 這場黏住不再強制。
+    // PRACTICE_SELF_CONSISTENCY 開著時，她這一則自己問到他的事也算（agency 這輪
+    // 有介入＝她在追問他丟的那個詞，不算），因為她剛問過而讓掉強制的那一輪也算；
+    // 關著時跟接線前同一個布林。
+    const askedAboutUserThisTurn = responsePlan?.askUserFocus !== undefined ||
+      (selfConsistencyOn &&
+        (responsePlan?.askSkippedForHerQuestion === true ||
+          partnerAskedAboutUser(
+            reply ?? "",
+            agencyDecision?.applied === true,
+          )));
 
     let temperature: LearningJudgement | null = null;
     // Phase 5 WP6：封鎖輪一支模型都不打，逐輪分類器也不例外。
@@ -6273,7 +6296,8 @@ export function createPracticeChatHandler(
                     temperature.classification.aiChallengedThisTurn,
                 } satisfies AgencyClassifierSignal,
                 // Phase 3.8：這一輪 planner 強制她問他一件事 → 這場黏住不再強制。
-                responsePlan?.askUserFocus !== undefined,
+                // PRACTICE_SELF_CONSISTENCY：她自己問到他的事也算。
+                askedAboutUserThisTurn,
                 offenseStateFor(),
               )
               : relationshipThreadState?.agencyState ?? undefined,
@@ -6377,7 +6401,7 @@ export function createPracticeChatHandler(
                     standardAgency.classification.aiChallengedThisTurn,
                 } satisfies AgencyClassifierSignal
                 : null,
-              responsePlan?.askUserFocus !== undefined,
+              askedAboutUserThisTurn,
               offenseStateFor(),
             ),
           }),
@@ -6457,6 +6481,8 @@ export function createPracticeChatHandler(
       // PRACTICE_PHOTO_MEMORY_FIX 生效才有這個 key（未設／agency 沒開時整個 key
       // 不存在，flag-off golden 一個位元都不動）。
       ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
+      // PRACTICE_SELF_CONSISTENCY 生效（agency on）才有這個 key。
+      ...(selfConsistencyOn ? { selfConsistency: true } : {}),
       // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。
       ...(partnerInviteConsistencyOn ? { partnerInviteConsistency: true } : {}),
       // Phase 2：delta cap 是否真的壓過這一輪的 heat／familiarity delta。

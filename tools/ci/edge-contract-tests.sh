@@ -209,6 +209,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/game_fsm_test.ts \
   supabase/functions/practice-chat/offense_ladder_test.ts \
   supabase/functions/practice-chat/debrief_card_test.ts \
+  supabase/functions/practice-chat/self_consistency_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \

@@ -509,6 +509,25 @@ export function aiAskedQuestion(text: string): boolean {
   return hasAiQuestionMarker(text) || hasMeiTagQuestion(text);
 }
 
+/**
+ * PRACTICE_SELF_CONSISTENCY：她這一則有沒有「問到他的事」——同一個泡泡裡既是問句
+ * （`aiAskedQuestion`）又有「你／妳」。只給「這場問過他了，不再強制塞題」這個黏住
+ * 的狀態用（`nextConversationAgencyState` 的 `askedAboutUserThisTurn`）。
+ *
+ * 刻意不加詞表排除「你誰啊」這類其實沒在問他生活的句子：判錯的代價只是那一場
+ * 少塞一題，而詞表版在 A28 重算少塞得更多（規格 2026-12-30 PR 1）。agency 這一輪
+ * 有介入（她在追問他丟的那個詞）不算，由呼叫端傳 `agencyApplied`。
+ */
+export function partnerAskedAboutUser(
+  aiText: string,
+  agencyApplied: boolean,
+): boolean {
+  if (agencyApplied) return false;
+  return aiText.split(/\n+/u).some((bubble) =>
+    /[你妳]/u.test(bubble) && aiAskedQuestion(bubble)
+  );
+}
+
 // ── 強制格專用的**嚴格**問句判準（Phase 3.2 P1-1）────────────────────────
 // `AI_QUESTION_RE` 刻意過寬，那對 `previousAiAskedQuestion` 是安全方向——判成
 // 「她問過」只會讓玩家的短答被當成有效短答（免疫）。但 Phase 3.0 把同一支訊號
