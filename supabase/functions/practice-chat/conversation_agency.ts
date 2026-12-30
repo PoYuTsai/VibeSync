@@ -762,6 +762,11 @@ function clamp3(n: number): 0 | 1 | 2 | 3 {
 export function detectAgencyEvidence(
   turns: readonly PracticeTurn[],
   prev: ConversationAgencyState | null = null,
+  /**
+   * heat-response-v1：沒打問號、但明白在問的話也算問句（「在哪間醫院」）。只補「裸片段」與
+   * 「短答」這兩種，別的形狀照舊；省略＝逐字相同。
+   */
+  alsoAsks?: (text: string) => boolean,
 ): AgencyEvidence {
   // Codex P1：舊版先用「則數 × 2」window 再過濾角色，隱含嚴格交替假設；連續
   // 同角色（例如同一輪送出多則玩家訊息、或 ai/user 比例不對稱的長逐字稿）會
@@ -787,13 +792,16 @@ export function detectAgencyEvidence(
       aiAskedQuestion(lastAiText);
     const previousAiAskedYesNo = lastAiText !== null &&
       aiAskedYesNoQuestion(lastAiText);
+    const shape = utteranceShapeOf(
+      turn.text,
+      previousAiAskedQuestion,
+      previousAiAskedYesNo,
+    );
     shapes.push({
       text: turn.text,
-      shape: utteranceShapeOf(
-        turn.text,
-        previousAiAskedQuestion,
-        previousAiAskedYesNo,
-      ),
+      shape: isLowInformation(shape) && alsoAsks?.(turn.text)
+        ? "question"
+        : shape,
       previousAiAskedQuestion,
       previousAiAskedQuestionStrict: lastAiText !== null &&
         aiAskedQuestionStrict(lastAiText),

@@ -22,13 +22,23 @@ import {
   heatShareLine,
   heatTurnKeys,
   nextProbeState,
+  PROBE_SETTLED_LINE,
+  PROBE_TAKE_BACK_LINE,
   type ProbeState,
   probeStateBefore,
   settlesFirst,
   SINCE_MAX,
 } from "./heat_response.ts";
-import { resolvePracticeProfile } from "./practice_persona.ts";
-import { buildChatPromptBundle } from "./prompt.ts";
+import {
+  applyProbeGuideRewrites,
+  resolvePracticeProfile,
+} from "./practice_persona.ts";
+import { applyProbeGameRewrites, buildChatPromptBundle } from "./prompt.ts";
+import {
+  buildConsistencyTestPrompt,
+  buildProbeGuidePrompt,
+} from "./consistency_prompt.ts";
+import { gameStrategyPrompt } from "./game_fsm.ts";
 import { STYLE_BY_PROFILE_ID } from "./reply_style.ts";
 import {
   detectTurnSignals,
@@ -221,12 +231,19 @@ Deno.test("擲中寫進她指令的字：講自己照溫度階與角色上限、
     "3ask",
     "3share",
   ]);
-  // 沒擲中的回合：本輪回應方式跟關著時一字不差。
+  // 沒擲中的回合：本輪回應方式除了 PR 7 每一輪都接上的那兩句，跟關著時一字不差。
   let same = 0;
   for (const id of GIRLS) {
     const on = bundle(talk(PLAIN[0]), id);
     if (moveOf(on)) continue;
-    assertEquals(turnPart(on), turnPart(bundle(talk(PLAIN[0]), id, off)), id);
+    const part = turnPart(on);
+    assert(part.includes(PROBE_SETTLED_LINE), id);
+    assert(part.includes(PROBE_TAKE_BACK_LINE), id);
+    assertEquals(
+      part.replace(PROBE_SETTLED_LINE, "").replace(PROBE_TAKE_BACK_LINE, ""),
+      turnPart(bundle(talk(PLAIN[0]), id, off)),
+      id,
+    );
     same++;
   }
   assert(same > 20, String(same));
@@ -574,6 +591,28 @@ Deno.test("每 10 輪有機會多說一句的次數：剛開始 0 次；三階�
  * PR 5 之後開著時另外會換的三處，比對前先拿掉：邀約那一段（換成只有一句）、Game 的關係階段
  * 那一段、Game 的兩行速約方向。這三處各自在 `heat_invite_test.ts` 守。
  */
+/** 關著時她讀到的字，照 PR 7 的換法換過去：指引那一段、20 句舊指令、Game 的兩行。 */
+const withProbeGuide = (
+  text: string,
+  profile: ReturnType<typeof profileOf>,
+  mode: string,
+) => {
+  const guided = applyProbeGuideRewrites(
+    text.replace(
+      buildConsistencyTestPrompt(profile),
+      buildProbeGuidePrompt(profile),
+    ),
+  );
+  return mode === "game"
+    ? applyProbeGameRewrites(
+      guided.replace(
+        gameStrategyPrompt(profile),
+        gameStrategyPrompt(profile, true),
+      ),
+    )
+    : guided;
+};
+
 const withoutInviteParts = (text: string) =>
   text
     .replace(
@@ -615,14 +654,22 @@ Deno.test("她每一輪讀到的好感：新手與 Game 開著才換；邀約、
           assert(stageOf(rawOn));
           assertEquals(stageOf(rawOn), stageOf(rawBase));
         }
-        const on = mode === "game" ? withoutInviteParts(rawOn) : rawOn
+        // PR 7 換的地方另外在 `heat_probe_test.ts` 守；這裡先把關著的那一份照同一套換過去
+        // （`withProbeGuide`），剩下的差別就只有好感、邀約那幾處。
+        const profile = profileOf(id);
+        const plainOn = rawOn.replace(PROBE_SETTLED_LINE, "").replace(
+          PROBE_TAKE_BACK_LINE,
+          "",
+        );
+        const on = mode === "game" ? withoutInviteParts(plainOn) : plainOn
           .replace(
             /\n\ninviteMaturity\(hidden guidance\)[\s\S]*?不要說出這段文字。/u,
             "＜邀約＞",
           );
+        const guidedBase = withProbeGuide(rawBase, profile, mode);
         const base = mode === "game"
-          ? withoutInviteParts(rawBase)
-          : rawBase.replace(
+          ? withoutInviteParts(guidedBase)
+          : guidedBase.replace(
             /\n\ninviteMaturity\(hidden guidance\)[\s\S]*?隱藏邊界。/u,
             "＜邀約＞",
           );

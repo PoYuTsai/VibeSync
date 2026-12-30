@@ -133,6 +133,12 @@
 #   階段、17 分時他開口約不算夠熟、回暖一輪一階、畫面上的階段字、存檔的壞值；heat_invite_handler_test.ts
 #   從 handler 一輪接一輪跑——還在意時畫面寫「先聊原本的話題」、拒絕記在哪一場、「以後也不要約」換場換模式
 #   都記得而換人不帶、同一則重送、兩個請求同時讀、較舊的請求晚寫入、存檔寫失敗、開關關著一個位元都不動。
+# - 練習室升溫改版 PR 7（同一個開關，提醒另有 PRACTICE_PROBE_REMINDER，預設關）：practice-chat/heat_probe_test.ts
+#   守規則本身與她讀到的字——100 位角色換成「你對他好奇的時候」、20 句舊指令一句不剩、提醒的時機與各難度
+#   間隔、不提醒的情況逐項、他回答的那一輪、沒探過就沒有接穩或沒接穩、接穩跟平常接住同分、「我說過」那
+#   一條改寫前後逐句相同而且不會卡住；heat_probe_handler_test.ts 從 handler 進，守三支開關每一種組合、只開
+#   提醒什麼都不變、一般模式不動、不扣分的四種話、「不要再考我」截短換場都記得、換角色不帶、同一則重送、
+#   兩個請求同時讀、存檔寫失敗、判定壞掉、守門與模型呼叫次數。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -248,6 +254,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/invite_reading_test.ts \
   supabase/functions/practice-chat/heat_invite_test.ts \
   supabase/functions/practice-chat/heat_invite_handler_test.ts \
+  supabase/functions/practice-chat/heat_probe_test.ts \
+  supabase/functions/practice-chat/heat_probe_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \

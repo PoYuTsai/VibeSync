@@ -67,9 +67,17 @@ import {
   heatMoveFor,
   heatShareLine,
   heatTurnKeys,
+  herLastMessageProbed,
   isResend,
+  PROBE_ANSWER_COMPLAINT_LINE,
+  PROBE_ANSWER_LINE,
+  PROBE_SETTLED_LINE,
+  PROBE_TAKE_BACK_LINE,
   type ProbeState,
   probeStateBefore,
+  type ProbeTurn,
+  probeWindowLine,
+  probeWindowOpen,
   settlesFirst,
 } from "./heat_response.ts";
 import { asksSomething, plainlyAsks, userTurnsOf } from "./question_signals.ts";
@@ -275,6 +283,11 @@ export interface TurnResponsePlan {
   readonly heat?: {
     readonly lane: HeatLane;
     readonly move: HeatMove | null;
+    /**
+     * 有才存在（PR 7）。`answer`＝她上一則真的探過，這一輪先聽他回答；`window`＝聊得順，
+     * 提醒她「有由頭可以探」（只在 PRACTICE_PROBE_REMINDER 也開著時）。
+     */
+    readonly probe?: ProbeTurn;
     /** 有才存在：他這句有要緊的事，這一輪先顧那件事。 */
     readonly news?: true;
     /** 有才存在：她上一則是順口多問他的，他沒答就放掉。 */
@@ -452,6 +465,15 @@ export function computeAgencyDecision(args: {
    * profile 只做位移；省略／null＝逐字沿用難度表。
    */
   agencyProfile?: ConversationAgencyProfile | null;
+  /**
+   * heat-response-v1：他這句不當成突然丟來的片段質疑他。三種情況：她上一則在輕輕探他
+   * （探他不一定帶問號，「你的口味改很快欸」）、他說的是要緊的事（「先等等，醫院打來了」），
+   * 或他在講她問太多（「妳問題很多欸」）。
+   * 省略＝逐字相同。
+   */
+  takeAtFaceValue?: boolean;
+  /** heat-response-v1：沒打問號的問句也算在問她；省略＝逐字相同。 */
+  unmarkedQuestions?: boolean;
 }): AgencyApplication | null {
   const agencyMode = args.agencyMode ?? "off";
   if (agencyMode === "off") return null;
@@ -461,10 +483,17 @@ export function computeAgencyDecision(args: {
     args.agencyProfile ?? null,
   );
   const raw = agencyPolicyFor(
-    detectAgencyEvidence(args.turns, args.agencyState ?? null),
+    detectAgencyEvidence(
+      args.turns,
+      args.agencyState ?? null,
+      args.unmarkedQuestions ? plainlyAsks : undefined,
+    ),
     thresholds,
   );
-  const decision = args.situation === "neutral" ? raw : {
+  // 她已經先離開（check_out／已讀）的那兩格不受影響。
+  const faceValue = args.takeAtFaceValue === true &&
+    raw.forcedAct !== "check_out" && raw.forcedAct !== "read_only";
+  const decision = args.situation === "neutral" && !faceValue ? raw : {
     ...raw,
     situation: null,
     forcedAct: null,
@@ -526,6 +555,11 @@ export function planTurnResponse(args: {
   probeState?: ProbeState | null;
   /** heat-response-v1（新手與 Game）：`detectTurnSignals` 的 `inContext`；省略＝旗標關。 */
   inContext?: HeatSignalContext;
+  /**
+   * PRACTICE_PROBE_REMINDER（要 PRACTICE_HEAT_RESPONSE 也開著）：聊得順時提醒她「有由頭
+   * 可以探」。省略／false＝不提醒；他說過不要這樣考他時呼叫端也傳 false。
+   */
+  probeReminder?: boolean;
 }): TurnResponsePlan {
   const signals = detectTurnSignals(args.turns, args.inContext);
   const policyStance = policyStanceFor(signals, args.evidence);
@@ -754,7 +788,20 @@ export function planTurnResponse(args: {
   const settleFirst = args.inContext !== undefined &&
     (settlesFirst(latestUserText) || hasBigNews(latestUserText));
   const heAsks = args.inContext !== undefined && asksSomething(latestUserText);
-  const wouldForceAskUser = agency?.enabled === true &&
+  const heatLane = args.heatLane ?? null;
+  const heatKeys = heatLane !== null ? heatTurnKeys(args.turns) : null;
+  const probeBefore = heatKeys !== null
+    ? probeStateBefore(args.probeState, heatKeys)
+    : null;
+  const heatOpenStance = heatLane !== null &&
+    agency?.enabled === true && !agency.applied && policyStance === "open";
+  // PR 7：她上一則真的探過（那一份紀錄確實是他上一則判完留下的，而且判斷器確認她在探），
+  // 這一句多半是他的回答：先聊他的答案，不搶著問開場那件事、不擲骰、不提醒。
+  // 紀錄不是上一則的（上一輪沒寫成、別的請求還沒落帳）就當她沒探過。
+  const answersProbe = heatOpenStance && heatKeys !== null &&
+    signals.userTurnCount >= 2 &&
+    herLastMessageProbed(args.probeState, heatKeys);
+  const wouldForceAskUser = agency?.enabled === true && !answersProbe &&
     !settleFirst && !heAsks &&
     typeof args.askUserFocus === "string" &&
     args.askUserFocus.trim().length > 0 &&
@@ -800,13 +847,6 @@ export function planTurnResponse(args: {
   // 5. 上一輪沒有因為溫度多說過，而且他最近兩句至少有一句讓她升溫（`heatMoveAllowed`）。
   // 6. 她上一則沒有在問他：只擋「問他」（`heatMoveFor` 的 `askedLastTurn`）。
   // 擲中只動第二件事或問不問他；則數（上面已經定了）、stance、主要動作都不變。
-  const heatLane = args.heatLane ?? null;
-  const heatKeys = heatLane !== null ? heatTurnKeys(args.turns) : null;
-  const probeBefore = heatKeys !== null
-    ? probeStateBefore(args.probeState, heatKeys)
-    : null;
-  const heatOpenStance = heatLane !== null &&
-    agency?.enabled === true && !agency.applied && policyStance === "open";
   const news = heatOpenStance && hasBigNews(latestUserText) &&
     (situation === "neutral" || situation === "share");
   const heatEligible = heatOpenStance && heatKeys !== null &&
@@ -843,7 +883,31 @@ export function planTurnResponse(args: {
   if (heatMove === "ask") questionBudget = 1;
   // 她上一則是順口多問的（上一輪確實因為溫度多說過，而且她上一則在問他）：他沒答就放掉。
   const letGo = heatKeys !== null && probeBefore?.moved === true &&
-    probeBefore.at === heatKeys.previous && askedLastTurn;
+    probeBefore.at === heatKeys.previous && askedLastTurn && !answersProbe;
+  // PR 7：她正聊得順，提醒她這一輪可以探他，但要他的話裡有由頭。只多一行提醒，她本來要做的
+  // 事、則數、能不能問都不變。不提醒的情況：她在防備或 agency 介入、才第一句、他只回「哈哈」、
+  // 講心事、有要緊的事、道歉、收尾、不想聊、說她問太多、她今天短回、輪到她問開場那件事、這輪
+  // 已經因為溫度多說、他在問她或約她、她要帶開或收尾、她上一則已經在問他、他正在回答她的探、
+  // 紀錄不是上一則留下的（不知道最近有沒有升溫、她多久前探過）。
+  const probe: ProbeTurn | null = answersProbe
+    ? "answer"
+    : args.probeReminder === true && heatOpenStance && heatKeys !== null &&
+        signals.userTurnCount >= 2 && !forceAskUser && !settleFirst &&
+        args.replyTempo !== "short" &&
+        agency.decision.evidence.utteranceShape !== "reaction" &&
+        !signals.maybeVulnerable && heatMove === null &&
+        (situation === "neutral" || situation === "share") &&
+        primaryAct !== "redirect" && primaryAct !== "soft_close" &&
+        optionalAct !== "soft_close" && !signals.userIsQuestion && !heAsks &&
+        !askedLastTurn && probeBefore !== null &&
+        heatKeys.previous !== null && probeBefore.at === heatKeys.previous &&
+        probeWindowOpen(
+          probeBefore,
+          args.evidence.difficulty,
+          args.evidence.practiceMode === "game",
+        )
+    ? "window"
+    : null;
 
   const disclosureMax = style.behavior.disclosure[1];
   const wantsDisclosure = primaryAct === "self_disclose" ||
@@ -898,6 +962,7 @@ export function planTurnResponse(args: {
         heat: {
           lane: heatLane,
           move: heatMove,
+          ...(probe ? { probe } : {}),
           ...(news ? { news: true as const } : {}),
           ...(letGo ? { letGo: true as const } : {}),
         },
@@ -1229,6 +1294,8 @@ export function renderTurnPlan(
   plan: TurnResponsePlan,
   style?: Pick<ReplyStyleProfile, "behavior">,
   agency?: AgencyApplication | null,
+  /** heat-response-v1：她的指令裡有「你對他好奇的時候」那一段。省略＝逐字不變。 */
+  probeGuide = false,
 ): string {
   const soft = plan.situation === "boundary" &&
     (style?.behavior.directness[1] ?? 4) <= 2;
@@ -1274,6 +1341,8 @@ export function renderTurnPlan(
     ? `這輪問他一件事：${plan.askUserFocus}，一句就好。`
     : plan.heat?.move === "ask"
     ? heatAskLine(plan.heat.lane)
+    : plan.heat?.probe === "window" && !clarifyingAllowed
+    ? probeWindowLine(plan.questionBudget)
     : plan.heat?.news && !clarifyingAllowed
     ? BIG_NEWS_LINE
     : plan.questionBudget === 1 || forcedAsk
@@ -1319,12 +1388,22 @@ export function renderTurnPlan(
   // 輪次結構上是 question／neutral，agency 根本不介入，但規則 5 正是要在那裡
   // 生效。shadow 的 `enabled` 是 false，輸出因此與 off 逐字相同。
   const enabled = agency?.enabled ?? false;
-  const wholeThread = enabled
+  // 她上一則在探他：這一輪的第一步換成「先看他是不是在回答」。整段檢查那句叫她「沒接你
+  // 上一句就先講這件事」，跟「沒答到就照他這句接」相反；看不懂他在打什麼時，鐵則照樣管。
+  const answering = enabled && plan.heat?.probe === "answer";
+  const wholeThread = answering
+    ? `- ${PROBE_ANSWER_LINE}\n`
+    : enabled
     ? `- ${AGENCY_WHOLE_THREAD_STEP}${
       plan.heat?.letGo ? HEAT_ASK_LET_GO_LINE : ""
-    }\n`
+    }${probeGuide ? PROBE_SETTLED_LINE : ""}\n`
     : "";
-  const noSoftening = enabled ? AGENCY_NO_SOFTENING_CONDITIONAL : "";
+  const noSoftening = enabled
+    ? (answering
+      ? PROBE_ANSWER_COMPLAINT_LINE
+      : AGENCY_NO_SOFTENING_CONDITIONAL) +
+      (probeGuide ? PROBE_TAKE_BACK_LINE : "")
+    : "";
   return `\n\n本輪回應方式（hidden guidance，不要向對方提及）：
 ${wholeThread}- ${first}。${stance}${conditional}${noSoftening}${
     agencyStanceLine(agency ?? null)

@@ -45,6 +45,20 @@ export function storedInviteStopped(recentFacts: unknown): boolean {
   return isRecord(recentFacts) && recentFacts[INVITE_STOPPED_KEY] === true;
 }
 
+/**
+ * heat-response-v1：他在這段對話說過不要這樣考他（`recent_facts.probeStopped`）。只會從沒有
+ * 變成有；換了角色就不是同一列。
+ */
+export const PROBE_STOPPED_KEY = "probeStopped";
+
+/**
+ * heat-response-v1：讀那一格。跟 `storedInviteStopped` 一樣只在開關開著時由 handler 呼叫，
+ * 只認 `true`，其餘都當作沒有。
+ */
+export function storedProbeStopped(recentFacts: unknown): boolean {
+  return isRecord(recentFacts) && recentFacts[PROBE_STOPPED_KEY] === true;
+}
+
 const PRACTICE_MODES: readonly PracticeLearningMode[] = [
   "standard",
   "beginner",
@@ -169,6 +183,11 @@ export function buildRelationshipThreadRpcParams(opts: {
    */
   inviteStopped?: boolean;
   /**
+   * heat-response-v1：true＝寫上去。沒有「拿掉」：省略或 false＝不動（開關關著時一律省略：
+   * 已經有的那一格跟其他不認識的 key 一樣，agency `on` 時原樣留著）。
+   */
+  probeStopped?: boolean;
+  /**
    * 這個 thread 上一次讀回來的整份 `recent_facts`（Codex round-2 P1-4）。
    * 以它為底，只覆寫下面這幾個由本檔擁有的 key；不認識的 key 原樣留著。
    * 省略／null＝新 thread，payload 與舊版逐字相同（golden）。
@@ -230,6 +249,7 @@ export function buildRelationshipThreadRpcParams(opts: {
         ? { [CONVERSATION_AGENCY_STATE_KEY]: opts.conversationAgencyState }
         : {}),
       ...(opts.inviteStopped === true ? { [INVITE_STOPPED_KEY]: true } : {}),
+      ...(opts.probeStopped === true ? { [PROBE_STOPPED_KEY]: true } : {}),
     },
   };
 }

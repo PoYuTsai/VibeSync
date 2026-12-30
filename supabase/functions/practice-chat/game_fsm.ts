@@ -245,6 +245,8 @@ export interface GameStrategy {
   profileId: string;
   valueHooks: string[];
   testStyle: string;
+  /** heat-response-v1：開關開著時，她讀到的是這一句（她在意什麼），不是 `testStyle`。 */
+  careStyle: string;
   tensionStyle: string;
   closeHooks: string[];
   punishments: string[];
@@ -934,6 +936,12 @@ export function evaluateGameFsm(opts: {
    * （`hidden.inv` 不加 40，熟悉度的倍率不會因此變高）。省略＝照舊。
    */
   ignoreHisInvite?: boolean;
+  /**
+   * heat-response-v1：傳 true 時不再用「我只是」「我哪有」這類字眼認定他亂了陣腳
+   * （`looksLikeFrameCollapse`）：他認真回答她也會講到這些字。判斷器判 failed 的照舊算。
+   * 省略＝照舊。
+   */
+  ignoreFrameKeywords?: boolean;
 }): GameFsmSnapshot {
   const temperature = clampTemperature(opts.temperatureScore);
   const familiarity = clampTemperature(opts.familiarityScore);
@@ -965,7 +973,7 @@ export function evaluateGameFsm(opts: {
   }
   if (
     classification?.testHandling === "failed" ||
-    looksLikeFrameCollapse(latest)
+    (!opts.ignoreFrameKeywords && looksLikeFrameCollapse(latest))
   ) {
     failures.add("FRAME_COLLAPSE");
   }
@@ -1084,6 +1092,8 @@ export function evaluateGameFsmForLedger(opts: {
   classification?: TurnClassification;
   heatScoring?: boolean;
   sessionTurns?: number;
+  /** heat-response-v1：見 `evaluateGameFsm`。省略＝照舊。 */
+  ignoreFrameKeywords?: boolean;
 }): GameFsmSnapshot {
   return evaluateGameFsm({
     ...opts,
@@ -1103,6 +1113,11 @@ export function applyGameLearningDelta(opts: {
   protectedAppliedHint?: boolean;
   /** heat-scoring-v1：接得不錯卻沒加分的那一則，原因寫擋下的理由。省略＝照舊。 */
   heatScoring?: boolean;
+  /**
+   * heat-response-v1：接穩輕探跟有接住同分，所以高 FP 時的放大也跟著用 1.75，不再是 2。
+   * 省略＝照舊。
+   */
+  testPassAsCaught?: boolean;
 }): LearningJudgement {
   const hasPositiveGameEvidence =
     opts.judgement.classification.connection === "caught" ||
@@ -1120,7 +1135,8 @@ export function applyGameLearningDelta(opts: {
   const hasFrameFailure = opts.snapshot.failureStates.includes(
     "FRAME_COLLAPSE",
   );
-  const positiveHeatScale = opts.snapshot.hidden.fp >= 65 ? 2 : 1.75;
+  const positiveHeatScale =
+    opts.snapshot.hidden.fp >= 65 && !opts.testPassAsCaught ? 2 : 1.75;
   const positiveFamiliarityScale = opts.snapshot.hidden.inv >= 55 ? 1.8 : 1.6;
   const negativeScale = hasSafetyFailure ? 1.8 : hasFrameFailure ? 1.55 : 1.35;
 
@@ -1218,7 +1234,7 @@ function uniqueNonEmpty(values: readonly string[], maxItems: number): string[] {
 
 const EXPLICIT_SR_GAME_STRATEGIES: Record<
   string,
-  Omit<GameStrategy, "profileId">
+  Omit<GameStrategy, "profileId" | "careStyle">
 > = {
   practice_girl_004: {
     valueHooks: [
@@ -1455,6 +1471,88 @@ const EXPLICIT_SR_GAME_STRATEGIES: Record<
   },
 };
 
+/**
+ * heat-response-v1（規格附錄三）：20 位 SR 角色在意什麼。開關開著時代替 `testStyle` 那一行；
+ * 寫的是她的個性和喜好，不是考他的招式。
+ */
+const SR_CARE_STYLES: Readonly<Record<string, string>> = {
+  practice_girl_004:
+    "愛吐槽、也會反問；喜歡他接得住、有自己的話講，短短一句就夠",
+  practice_girl_006: "在意步調被尊重；不自在會直接說，也會分享自己的穩定生活",
+  practice_girl_007: "接話快、臨場點子多；喜歡有畫面的來回，不愛長篇提案",
+  practice_girl_008:
+    "站整天很累，回得慢、句子短就是累，不是在試他；他聊自己的生活，她最好接",
+  practice_girl_009: "會留意細節；他稱讚得具體、有自己的看法，她才有感覺",
+  practice_girl_028: "實驗忙的時候回得少，忙完就好；喜歡聊生活，不愛被問進度",
+  practice_girl_032: "看得出浮誇和刻意討好；喜歡他講話前後一致、有自己的立場",
+  practice_girl_033: "愛互虧、點子來得快；喜歡他也帶話題，不是等她救場",
+  practice_girl_036:
+    "愛吐槽，他接得住就一路虧下去；喜歡短短的、接得到兩人自己的梗",
+  practice_girl_038: "在意分寸和前後一致；他尊重她的節奏，比表演自律更讓她安心",
+  practice_girl_051: "會聊配色和細節，也會直球開玩笑；喜歡他誇作品，不是誇身材",
+  practice_girl_052:
+    "排班讓她回得時快時慢，那是工作，不是在試他；不聊航線和住宿",
+  practice_girl_055:
+    "慢慢回、話少，熟了才多；喜歡他聊自己的生活，不急著替她安排",
+  practice_girl_063: "在意講清楚和界線；不聊收入，也不想聊成投資課",
+  practice_girl_065: "嘴利、場子跑得多；喜歡他接得住玩笑，不愛炫耀人脈",
+  practice_girl_079: "有活力、講話直接；喜歡他說到做到，聊運動可以，不聊身材",
+  practice_girl_080:
+    "會留意空間和材質的細節；喜歡他講真的看到什麼，不用假裝專業",
+  practice_girl_082: "腦洞大、吐槽快；喜歡他接住她的梗再亂加，不用教她畫畫",
+  practice_girl_085: "備課忙，回得慢不是在試他；聊語言可以，但她不是免費家教",
+  practice_girl_087: "會聽也會反問；喜歡他先講自己，不急著分析她",
+};
+
+/** 其他角色照個性填一句。 */
+function careStyleFor(profile: PracticeProfile): string {
+  const explicit = SR_CARE_STYLES[profile.girl.profileId];
+  if (explicit) return explicit;
+  if (profile.personaId === "teasing_humor") {
+    return "愛吐槽，但兩個人都在玩才吐槽；他認真講，她也聽得進去";
+  }
+  if (profile.personaId === "cool_rational") {
+    return "話少、會留意細節；喜歡有自己看法的人";
+  }
+  if (profile.personaId === "clear_boundaries") {
+    return "在意步調和分寸；不自在就直接說";
+  }
+  return "先接他的話，再聊一點自己的";
+}
+
+/** 她讀到的那一行：開關開著時是 `careStyle(what she cares about): …`。 */
+function styleLineFor(strategy: GameStrategy, probeGuide: boolean): string {
+  return probeGuide
+    ? `careStyle(what she cares about): ${strategy.careStyle}`
+    : `testStyle: ${strategy.testStyle}`;
+}
+
+/**
+ * heat-response-v1（規格附錄二）：Game 角色的地雷裡，把「解釋」說成地雷的七種說法。他認真
+ * 回答她不該算地雷；換成講「每次都這樣」「開不起玩笑」。
+ */
+export const PROBE_PUNISHMENT_WORDING: Readonly<Record<string, string>> = {
+  "被吐槽就防禦": "開不起玩笑",
+  "被虧就長篇辯解": "開不起玩笑",
+  "解釋過頭": "每次都長篇大論",
+  "解釋太多": "每次都長篇大論",
+  "一直解釋自己": "每次都講一長串",
+  "接不住梗還硬解釋": "接不住梗還一直硬撐",
+  "吐槽失敗後長篇解釋": "吐槽失敗還一直硬拗",
+};
+
+function punishmentsFor(
+  strategy: GameStrategy,
+  probeGuide: boolean,
+): string[] {
+  return probeGuide
+    ? uniqueNonEmpty(
+      strategy.punishments.map((p) => PROBE_PUNISHMENT_WORDING[p] ?? p),
+      strategy.punishments.length,
+    )
+    : strategy.punishments;
+}
+
 export function hasExplicitSrGameStrategy(profileId: string): boolean {
   return Object.prototype.hasOwnProperty.call(
     EXPLICIT_SR_GAME_STRATEGIES,
@@ -1502,6 +1600,7 @@ export function buildGameStrategy(
     return {
       profileId: girl.profileId,
       ...explicit,
+      careStyle: careStyleFor(profile),
     };
   }
   return {
@@ -1512,6 +1611,7 @@ export function buildGameStrategy(
       ...girl.reactionModel.likes,
     ], 4),
     testStyle: testStyleFor(profile),
+    careStyle: careStyleFor(profile),
     tensionStyle: tensionStyleFor(profile),
     closeHooks: uniqueNonEmpty([
       ...girl.interestTags.map((tag) => `把 ${tag} 轉成低壓小場景`),
@@ -1525,23 +1625,35 @@ export function buildGameStrategy(
   };
 }
 
-export function gameStrategyPrompt(profile: PracticeProfile): string {
+export function gameStrategyPrompt(
+  profile: PracticeProfile,
+  /** heat-response-v1：見 `styleLineFor`、`punishmentsFor`。省略＝逐字不變。 */
+  probeGuide = false,
+): string {
   const strategy = buildGameStrategy(profile);
   return `gameStrategy(hidden guidance)\nprofileId: ${strategy.profileId}\nvalueHooks: ${
     strategy.valueHooks.join("；")
-  }\ntestStyle: ${strategy.testStyle}\ntensionStyle: ${strategy.tensionStyle}\ncloseHooks: ${
+  }\n${
+    styleLineFor(strategy, probeGuide)
+  }\ntensionStyle: ${strategy.tensionStyle}\ncloseHooks: ${
     strategy.closeHooks.join("；")
   }\npunishments: ${
-    strategy.punishments.join("；")
+    punishmentsFor(strategy, probeGuide).join("；")
   }\nUse this only to make this card feel strategically distinct in Game mode. Do not reveal profileId, strategy labels, or hidden hook names.`;
 }
 
 /** Hint/Debrief 已有完整 profile evidence，只保留 Game 的差異化招式資料。 */
-export function compactGameStrategyPrompt(profile: PracticeProfile): string {
+export function compactGameStrategyPrompt(
+  profile: PracticeProfile,
+  /** heat-response-v1：見 `styleLineFor`、`punishmentsFor`。省略＝逐字不變。 */
+  probeGuide = false,
+): string {
   const strategy = buildGameStrategy(profile);
   return `gameStrategy(hidden guidance)\nvalueHooks: ${
     strategy.valueHooks.slice(0, 3).join("；")
-  }\ntestStyle: ${strategy.testStyle}\ntensionStyle: ${strategy.tensionStyle}\ncloseHooks: ${
+  }\n${
+    styleLineFor(strategy, probeGuide)
+  }\ntensionStyle: ${strategy.tensionStyle}\ncloseHooks: ${
     strategy.closeHooks.slice(0, 2).join("；")
-  }\navoid: ${strategy.punishments.slice(0, 3).join("；")}\n`;
+  }\navoid: ${punishmentsFor(strategy, probeGuide).slice(0, 3).join("；")}\n`;
 }

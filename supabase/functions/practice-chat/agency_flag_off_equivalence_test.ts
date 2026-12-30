@@ -110,6 +110,7 @@ import {
   assert,
   assertEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import { heatSessionKey, heatTurnKeys } from "./heat_response.ts";
 import {
   chatBody,
   debriefBody,
@@ -3031,7 +3032,9 @@ Deno.test({
     //   回覆風格開著時 log 多溫度階等幾格（telemetry）。分數不動，案例表的對話也不是道歉
     //   或收尾、她沒有在防備，所以 Response 一個位元都不動。
     // - 一般模式、提示、拆解卡、翻牌、錯誤路徑：一個位元都不動（一般模式不給這一組；
-    //   最後另補的案例也守這一點）。
+    //   最後另補的案例也守這一點）。PR 7 起 Game 的提示與拆解卡在他說了「我只是」「拜託」
+    //   這幾個字時會跟著變（不再直接算急著辯解，`heat_probe_test.ts` 守）；這張表的句子沒有
+    //   那幾個字，所以這裡照樣一個位元都不動。
     const withFlag = (
       c: EquivalenceCase,
       agencyEnv: string | undefined,
@@ -3102,11 +3105,14 @@ Deno.test({
       assert(!facets.includes("response"), `${label} / response 不該變`);
       effective++;
       // 存檔每一輪都寫（PR 5）；回覆風格開著才有本輪回應方式，log 的那幾格跟著它走。
+      // PR 7 起判斷器多問一格（她這一則有沒有在探他）：這張表的假回答沒有那一格，讀得懂的
+      // 那幾種會多記一筆「補了哪一格」（只有欄位名）；根本不是 JSON 的走原本的退路，不多記。
       const styled = c.name.split("／")[2] === "style開";
+      const judged = !c.name.includes("分類器非JSON");
       assertEquals(facets.includes("rpc"), true, `${label} / rpc`);
       assertEquals(
         facets.includes("telemetry"),
-        styled,
+        styled || judged,
         `${label} / telemetry`,
       );
       assertEquals(logged, styled, `${label} / telemetry key`);
@@ -3309,12 +3315,13 @@ function heatInviteCases(): (EquivalenceCase & { changes: Facet[] })[] {
                 : { temperatureScore: 70, familiarityScore: 55 }),
             },
             // 一般模式不給這一組：一個位元都不動。新手與 Game：她讀到的字、存檔一定變；
-            // 回覆風格開著時 log 多幾格；畫面（Response）只有「還在意」的那幾格會變。
+            // 畫面（Response）只有「還在意」的那幾格會變。log：回覆風格開著時多幾格；PR 7 起
+            // 判斷器多問一格，這裡的假回答沒有那一格，所以每一案都多一筆「補了哪一格」。
             changes: mode === "standard" ? [] : [
               "messages",
               ...(stored === "帶著新的幾格" ? ["response" as const] : []),
               "rpc",
-              ...(styleOn ? ["telemetry" as const] : []),
+              "telemetry",
             ],
           });
         }
@@ -3592,5 +3599,380 @@ Deno.test({
       cases.filter((c) => !c.name.includes("／standard／")).length,
     );
     assert(shownChanged > 0 && shownChanged < changedCases);
+  },
+});
+
+// ── 升溫改版 PR 7：有由頭，她才輕輕探他 ─────────────────────────────────────
+// PR 7 多讀、多寫了幾格（`probeStopped`、`replyStyle.probe.since` 歸零），判斷器多問一格，
+// 還多了一支開關 `PRACTICE_PROBE_REMINDER`。這一組案例的存檔裡**已經帶著**那幾格，他這一句也
+// 是 PR 7 會認的那幾種話；要守的是：回應開關沒生效時（不管提醒開關設成什麼），讀到什麼、寫回
+// 什麼、回什麼、log 什麼，都跟接線前一模一樣。
+//
+// golden 是在基準 commit af50658f5（PR 7 接線前）上印的：把這個檔複製到基準那棵樹上，
+// `HEAT_PROBE_PRINT_GOLDEN=1 deno test -A <本檔>` 印出下面那張表（那棵樹沒有 PR 7 的程式）。
+// 所以比的是「跟基準逐位元組相同」，不是「關著跟沒設一樣」那種自己比自己。
+const PROBE_REMINDER_ENV = "PRACTICE_PROBE_REMINDER";
+const PRINT_HEAT_PROBE_GOLDEN = Deno.env.get("HEAT_PROBE_PRINT_GOLDEN") === "1";
+/** 判斷器說他接穩了：基準的 schema 也讀得懂（沒有 PR 7 才問的那一格）。 */
+const CLASSIFIER_PASSED =
+  `{"connection":"caught","impact":"medium","testHandling":"passed","boundary":"safe","hintAlignment":"none"}`;
+
+function heatProbeCases(): (EquivalenceCase & {
+  /** 回應開關生效時，哪幾面會變。 */
+  changes: Facet[];
+  /** 回應開著時，提醒開關再打開會不會多變（只有「聊得順」那一種會多一行提醒）。 */
+  reminded: boolean;
+})[] {
+  const session = heatSessionKey("session-1");
+  const scenarios = [
+    {
+      // 她上一則探過（since 0）、存檔記著他說過不要考他；判斷器說他接穩了。
+      name: "她上一則探過、他說過不要考他",
+      turns: [
+        { role: "user", text: "我放假都去打球" },
+        { role: "ai", text: "你先不要管我 你自己那碗加不加辣" },
+        { role: "user", text: "加啊 沒辣我吃不下" },
+      ],
+      probe: { recent: [true, true], since: 0 },
+      probeStopped: true,
+      reminded: false,
+    },
+    {
+      // 最近兩句都升溫、很久沒探：提醒開關開著時會多一行提醒。
+      name: "聊得順",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "真的 我手套都忘了帶" },
+        { role: "user", text: "後來我都改點無糖拿鐵了" },
+      ],
+      probe: { recent: [true, true], since: 9 },
+      probeStopped: false,
+      reminded: true,
+    },
+    {
+      // 他這一句就在說不要考他：開著時這一輪寫進存檔。
+      name: "他說不要這樣考他",
+      turns: [
+        { role: "user", text: "剛下班 今天冷死" },
+        { role: "ai", text: "你是不是對每個女生都這樣講" },
+        { role: "user", text: "可以不要這樣考我嗎" },
+      ],
+      probe: { recent: [true, true], since: 9 },
+      probeStopped: false,
+      reminded: false,
+    },
+  ];
+  const cases: ReturnType<typeof heatProbeCases> = [];
+  for (const scenario of scenarios) {
+    for (const mode of MODES) {
+      for (const styleOn of [true, false]) {
+        const base = chatCaseFor(mode, styleOn, "有style狀態", "合法", "一般");
+        const thread = base.options.thread as Record<string, unknown>;
+        const facts = thread.recent_facts as Record<string, unknown>;
+        cases.push({
+          name: `PR7／chat／${mode}／style${
+            styleOn ? "開" : "關"
+          }／${scenario.name}`,
+          options: {
+            ...base.options,
+            thread: {
+              ...thread,
+              temperature_score: 70,
+              familiarity_score: 55,
+              recent_facts: {
+                ...facts,
+                ...(scenario.probeStopped ? { probeStopped: true } : {}),
+                replyStyle: {
+                  version: 1,
+                  priorDecline: false,
+                  recentActs: ["answer"],
+                  probe: {
+                    ...scenario.probe,
+                    at: heatTurnKeys(scenario.turns as never).previous,
+                    session,
+                  },
+                },
+                conversationAgency: {
+                  version: 1,
+                  lastCoherence: "connected",
+                  unresolvedCount: 0,
+                  priorChallengeIssued: false,
+                  lastAgencyAct: null,
+                  askedAboutUser: true,
+                },
+              },
+            },
+            deepSeekReplies: [CHAT_REPLIES["一般"], CLASSIFIER_PASSED],
+          },
+          body: {
+            ...(base.body as Record<string, unknown>),
+            turns: scenario.turns,
+            ...(mode === "standard"
+              ? {}
+              : { temperatureScore: 70, familiarityScore: 55 }),
+          },
+          // 一般模式不給這一組：一個位元都不動。新手與 Game：她讀到的字、判斷器讀到的字、
+          // 存檔、log 一定變。畫面（Response）這裡不比：這張表的新手與 Game 案例沒有帳本
+          // 那一列、本來就不計分（分數怎麼變在 `heat_probe_handler_test.ts` 守），會變的只有
+          // PR 5 那幾格「還在意」。
+          changes: mode === "standard" ? [] : ["messages", "rpc", "telemetry"],
+          reminded: scenario.reminded && mode !== "standard" && styleOn,
+        });
+      }
+    }
+  }
+  return cases;
+}
+
+/** `[agency 未設, agency=true]` 兩格，各是 `messages|response|rpc|telemetry`。 */
+const HEAT_PROBE_BASELINE_GOLDEN = new Map<string, readonly [string, string]>(
+  [
+    ["PR7／chat／standard／style開／她上一則探過、他說過不要考他", [
+      "fbbf32b12748564d|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+      "a0feb42d2daaaeb7|444e4e27dafce2e0|942147acce9b12da|31f6da35c5033b22",
+    ]],
+    ["PR7／chat／standard／style關／她上一則探過、他說過不要考他", [
+      "870afe4dee771676|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "db7bbfb4be74f534|444e4e27dafce2e0|942147acce9b12da|ddc400669b029238",
+    ]],
+    ["PR7／chat／beginner／style開／她上一則探過、他說過不要考他", [
+      "66ecf0b05f52e51f|9fb63f1823ec059c|9aa99de06c93450e|a5fe6bee3d1fa23f",
+      "3d433a3c08bdf6ae|3ec3bc1b7536f044|73cbb30ebe1c23a6|8175b09d27dc7a15",
+    ]],
+    ["PR7／chat／beginner／style關／她上一則探過、他說過不要考他", [
+      "e1011e4c22afb11e|9fb63f1823ec059c|a3bc9fb228bfef37|2cfc1f87adcadc68",
+      "e10449638f8abb46|3ec3bc1b7536f044|e60a68667d67a793|4618f623548c78f4",
+    ]],
+    ["PR7／chat／game／style開／她上一則探過、他說過不要考他", [
+      "0d5888651ac1d44e|239f63413cf2f573|e60b48b9f24bfd12|85a504d26d1a6a3d",
+      "c6db173a46590310|3ec3bc1b7536f044|dbf5dc6142af0936|d6128b7e5771fdb2",
+    ]],
+    ["PR7／chat／game／style關／她上一則探過、他說過不要考他", [
+      "50c280f3a2647363|239f63413cf2f573|7c12ea06feb94c71|ca186b8389b39bb0",
+      "655be96de0726584|3ec3bc1b7536f044|e3134e9a38aad8dc|c9c26d35b09d76dd",
+    ]],
+    ["PR7／chat／standard／style開／聊得順", [
+      "78ff514cc821d68f|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+      "bef7e7b8789f88c7|444e4e27dafce2e0|942147acce9b12da|31f6da35c5033b22",
+    ]],
+    ["PR7／chat／standard／style關／聊得順", [
+      "0a31e540faf2b596|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "501db5e2edcb7dd1|444e4e27dafce2e0|942147acce9b12da|ddc400669b029238",
+    ]],
+    ["PR7／chat／beginner／style開／聊得順", [
+      "15429a52bddd3004|9fb63f1823ec059c|9aa99de06c93450e|a5fe6bee3d1fa23f",
+      "c9e678e515a933cb|3ec3bc1b7536f044|3015c6d4669bc595|8175b09d27dc7a15",
+    ]],
+    ["PR7／chat／beginner／style關／聊得順", [
+      "7f6aa5f15189560a|9fb63f1823ec059c|a3bc9fb228bfef37|2cfc1f87adcadc68",
+      "3c4834ef857b3685|3ec3bc1b7536f044|80afd35d3e6b82c5|4618f623548c78f4",
+    ]],
+    ["PR7／chat／game／style開／聊得順", [
+      "4c8426aef7864974|239f63413cf2f573|e60b48b9f24bfd12|85a504d26d1a6a3d",
+      "877cf42a74c3ada3|3ec3bc1b7536f044|5a6d7849114c3471|d6128b7e5771fdb2",
+    ]],
+    ["PR7／chat／game／style關／聊得順", [
+      "7be7be0f9bebb9dd|239f63413cf2f573|7c12ea06feb94c71|ca186b8389b39bb0",
+      "d23e94cb05775555|3ec3bc1b7536f044|27c4518d79603061|c9c26d35b09d76dd",
+    ]],
+    ["PR7／chat／standard／style開／他說不要這樣考他", [
+      "2d3c305c9880dc9a|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+      "031de79f30690e38|444e4e27dafce2e0|942147acce9b12da|b349e3f7b201174d",
+    ]],
+    ["PR7／chat／standard／style關／他說不要這樣考他", [
+      "ba5000e38ee871c7|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+      "a9a0e91ac5aa787f|444e4e27dafce2e0|942147acce9b12da|57e015eb9367a607",
+    ]],
+    ["PR7／chat／beginner／style開／他說不要這樣考他", [
+      "f5ee07d41db137a4|9fb63f1823ec059c|a4993ee082d26713|65c84059260e500d",
+      "8510ab0688870448|3ec3bc1b7536f044|c5667e7faee8d334|26f8a972b0559097",
+    ]],
+    ["PR7／chat／beginner／style關／他說不要這樣考他", [
+      "640dc812bae5b60a|9fb63f1823ec059c|a3bc9fb228bfef37|2cfc1f87adcadc68",
+      "ac77e2db9addb07e|3ec3bc1b7536f044|80afd35d3e6b82c5|0f5ba5ff57f5f14b",
+    ]],
+    ["PR7／chat／game／style開／他說不要這樣考他", [
+      "fdc899e21f96ab5b|239f63413cf2f573|2944f57365c934f0|41ba5ae7265aca5e",
+      "74a4cb3a5575bf67|3ec3bc1b7536f044|ba326f816c14b124|cc370fc4dd5f68ca",
+    ]],
+    ["PR7／chat／game／style關／他說不要這樣考他", [
+      "8f40a840305a3061|239f63413cf2f573|7c12ea06feb94c71|ca186b8389b39bb0",
+      "d15d43410c295fa5|3ec3bc1b7536f044|27c4518d79603061|345200fd825233c1",
+    ]],
+  ],
+);
+
+Deno.test({
+  name:
+    "PR 7 等價 harness：在基準 commit 上印出 golden（只在 HEAT_PROBE_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_PROBE_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of heatProbeCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        },\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, "true")))
+        },\n    ]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 7：存檔裡已經帶著新的幾格、他說的是 PR 7 會認的話，PRACTICE_HEAT_RESPONSE 沒生效時（PRACTICE_PROBE_REMINDER 設什麼都一樣）四面逐位元組等於基準 af50658f5 的 golden；三支開關八種組合都跑；只開提醒什麼都不變；一般模式全開也等於；新手與 Game 開著時該變的面真的變",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN || PRINT_HEAT_PROBE_GOLDEN,
+  fn: async () => {
+    /** 三支開關各設成什麼；undefined＝不設。 */
+    const withFlags = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      flags: { response?: string; reminder?: string; scoring?: string },
+      user?: { id: string; email?: string | null },
+    ) =>
+      observableDigest(
+        flags.reminder === undefined ? c : {
+          ...c,
+          options: {
+            ...c.options,
+            env: { ...c.options.env, [PROBE_REMINDER_ENV]: flags.reminder },
+          },
+        },
+        agencyEnv,
+        user,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        flags.scoring,
+        flags.response,
+      );
+    const FACETS = ["messages", "response", "rpc", "telemetry"] as const;
+    const facetsOf = (on: ObservableDigest, base: ObservableDigest) =>
+      FACETS.filter((facet) => on[facet] !== base[facet]);
+    const cases = heatProbeCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_PROBE_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    let compared = 0, changedCases = 0, remindedCases = 0;
+    for (const c of cases) {
+      const [agencyOff, agencyOn] = HEAT_PROBE_BASELINE_GOLDEN.get(c.name)!;
+      // 回應開關沒生效的每一種 × 提醒開關的每一種：等於基準。
+      for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+        for (const reminder of [undefined, "true", "test", "off", "亂填"]) {
+          const flags = { response, reminder };
+          assertEquals(
+            digestLine(await withFlags(c, undefined, flags)),
+            agencyOff,
+            `${c.name} / agency 未設 ＋ ${JSON.stringify(flags)}`,
+          );
+          assertEquals(
+            digestLine(await withFlags(c, "true", flags)),
+            agencyOn,
+            `${c.name} / agency=true ＋ ${JSON.stringify(flags)}`,
+          );
+          compared += 2;
+        }
+      }
+      // agency 沒開、只觀察：回應與提醒都設成 true 也不生效。
+      const bothOn = { response: "true", reminder: "true" };
+      assertEquals(
+        digestLine(await withFlags(c, undefined, bothOn)),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ 兩支都開`,
+      );
+      assertEquals(
+        await withFlags(c, "shadow", bothOn),
+        await withFlags(c, "shadow", {}),
+        `${c.name} / agency=shadow ＋ 兩支都開`,
+      );
+      // 測試帳號 ＋ 只開提醒（true 或 test）：照樣什麼都不變。
+      for (const reminder of ["true", "test"]) {
+        assertEquals(
+          await withFlags(c, "true", { reminder }, TEST_ACCOUNT),
+          await withFlags(c, "true", {}, TEST_ACCOUNT),
+          `${c.name} / 測試帳號 ＋ 只開提醒=${reminder}`,
+        );
+      }
+      compared += 5;
+      // 三支開關八種組合都跑。計分開著時，提醒單獨開＝只開計分。
+      const scoringOnly = await withFlags(c, "true", { scoring: "true" });
+      assertEquals(
+        await withFlags(c, "true", { scoring: "true", reminder: "true" }),
+        scoringOnly,
+        `${c.name} / 計分＋提醒＝只開計分`,
+      );
+      const on = await withFlags(c, "true", { response: "true" });
+      const reminded = await withFlags(c, "true", bothOn);
+      const allOn = await withFlags(c, "true", {
+        ...bothOn,
+        scoring: "true",
+      });
+      const scoringResponse = await withFlags(c, "true", {
+        response: "true",
+        scoring: "true",
+      });
+      compared += 6;
+      const [messages, response, rpc, telemetry] = agencyOn.split("|");
+      const base: ObservableDigest = { messages, response, rpc, telemetry };
+      // 只開回應：該變的面真的變；一般模式一面都不變。
+      const except = (facets: readonly Facet[]) =>
+        facets.filter((facet) => facet !== "response").join();
+      assertEquals(
+        except(facetsOf(on, base)),
+        c.changes.join(),
+        `${c.name} / 只開回應：變的面是 ${facetsOf(on, base).join()}`,
+      );
+      if (c.changes.length === 0) assertEquals(digestLine(on), agencyOn);
+      // 回應開著再開提醒：只有「聊得順」那一種多一行提醒（她讀到的字與 log），畫面與存檔
+      // 不因為提醒而變；其他情況跟只開回應一模一樣。
+      assertEquals(
+        facetsOf(reminded, on).join(),
+        c.reminded ? "messages,telemetry" : "",
+        `${c.name} / 回應＋提醒 對 只開回應`,
+      );
+      assertEquals(
+        facetsOf(allOn, scoringResponse).join(),
+        c.reminded ? "messages,telemetry" : "",
+        `${c.name} / 三支都開 對 計分＋回應`,
+      );
+      if (c.name.includes("／standard／")) {
+        // 一般模式：八種組合都等於基準。
+        for (const d of [scoringOnly, on, reminded, allOn, scoringResponse]) {
+          assertEquals(digestLine(d), agencyOn, `${c.name} / 一般模式`);
+        }
+      }
+      // 測試帳號 ＋ 兩支都設 test：跟 true 變的是同樣的面。
+      const tester = await withFlags(
+        c,
+        "true",
+        { response: "test", reminder: "test" },
+        TEST_ACCOUNT,
+      );
+      const testerBase = await withFlags(c, "true", {}, TEST_ACCOUNT);
+      assertEquals(
+        except(facetsOf(tester, testerBase)),
+        c.changes.join(),
+        `${c.name} / 測試帳號 ＋ 兩支都是 test`,
+      );
+      if (facetsOf(on, base).length > 0) changedCases++;
+      if (c.reminded) remindedCases++;
+    }
+    assertEquals(
+      changedCases,
+      cases.filter((c) => !c.name.includes("／standard／")).length,
+    );
+    assert(remindedCases > 0);
+    // 一共比了幾次（回報用）；少於這個數表示上面的迴圈被改短了。
+    assertEquals(compared, cases.length * 71);
+    console.log(`PR 7 等價比對：${cases.length} 案、${compared} 次四面比對`);
   },
 });

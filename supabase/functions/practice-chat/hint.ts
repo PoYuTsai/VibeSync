@@ -149,6 +149,8 @@ interface HintBuildContext {
   heatScoring?: boolean;
   /** 這一場他說到第幾則；上一場留在畫面上的不算連問。 */
   sessionTurns?: number;
+  /** PRACTICE_HEAT_RESPONSE：見 `evaluateGameFsm` 的同名選項。省略＝照舊。 */
+  ignoreFrameKeywords?: boolean;
 }
 
 interface HintParseOptions {
@@ -994,6 +996,7 @@ export function buildHintDecision(
       })?.stage ?? null,
       heatScoring: opts.heatScoring,
       sessionTurns: opts.sessionTurns,
+      ignoreFrameKeywords: opts.ignoreFrameKeywords,
     });
     const snapshot = effectiveGameFsmSnapshot(freshSnapshot, opts.gameState);
     const tacticDirective = gameTacticDirectiveFor({
@@ -1209,6 +1212,7 @@ export function buildFallbackHintResult(
     inviteStage: inviteMaturity?.stage ?? null,
     heatScoring: opts.heatScoring,
     sessionTurns: opts.sessionTurns,
+    ignoreFrameKeywords: opts.ignoreFrameKeywords,
   });
   const needsRepair = snapshot.spicyLevel === "L0" ||
     snapshot.failureStates.some((state) =>
@@ -1666,6 +1670,7 @@ function gameHintEvidence(opts: {
   gameState?: PersistedGameState | null;
   heatScoring?: boolean;
   sessionTurns?: number;
+  ignoreFrameKeywords?: boolean;
 }): string {
   if (opts.practiceMode !== "game") return "";
   const snapshot = evaluateGameFsm({
@@ -1677,6 +1682,7 @@ function gameHintEvidence(opts: {
     inviteStage: opts.inviteMaturity?.stage ?? null,
     heatScoring: opts.heatScoring,
     sessionTurns: opts.sessionTurns,
+    ignoreFrameKeywords: opts.ignoreFrameKeywords,
   });
   const effectiveSnapshot = effectiveGameFsmSnapshot(snapshot, opts.gameState);
   const strategy = compactGameStrategyPrompt(opts.profile);
@@ -1743,6 +1749,8 @@ export function buildHintMessages(opts: {
   /** PRACTICE_HEAT_SCORING：Game 狀態機改看最近六則。省略＝照舊。 */
   heatScoring?: boolean;
   sessionTurns?: number;
+  /** PRACTICE_HEAT_RESPONSE：「我只是」「拜託」不再直接算急著辯解。省略＝照舊。 */
+  ignoreFrameKeywords?: boolean;
 }): ChatMessage[] {
   const score = clampTemperature(opts.temperatureScore);
   // 回合下限只給新手：game 有自己更快的 FSM 下限，傳 0 顆球等於不套。
@@ -1790,6 +1798,7 @@ export function buildHintMessages(opts: {
     hintsRemaining: opts.hintsRemaining,
     heatScoring: opts.heatScoring,
     sessionTurns: opts.sessionTurns,
+    ignoreFrameKeywords: opts.ignoreFrameKeywords,
   });
   const sceneEvidence = opts.sceneContext
     ? `sceneStatus: ${opts.sceneContext.statusLine}\nscenePrompt: ${opts.sceneContext.promptLine}\nreplyTempo: ${opts.sceneContext.replyTempo}\n\n`

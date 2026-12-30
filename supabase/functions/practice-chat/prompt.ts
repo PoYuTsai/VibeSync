@@ -27,6 +27,7 @@ import {
 } from "./turn_response_plan.ts";
 import {
   applyAgencyDifficultyRewrites,
+  applyProbeGuideRewrites,
   difficultyTuningFor,
   type PracticeDifficulty,
   type PracticeProfile,
@@ -40,6 +41,7 @@ import { taipeiNowLabel, type TaipeiTimeContext } from "./time_context.ts";
 import type { AcquaintanceOrigin } from "./acquaintance_origin.ts";
 import {
   buildConsistencyTestPrompt,
+  buildProbeGuidePrompt,
   formatConsistencyTestTypes,
 } from "./consistency_prompt.ts";
 import {
@@ -60,6 +62,9 @@ import {
   type HeatLane,
   heatLaneFor,
   heatSelfDescription,
+  heatTurnKeys,
+  herLastMessageProbed,
+  plainlyAboutNow,
   type ProbeState,
 } from "./heat_response.ts";
 import {
@@ -296,6 +301,59 @@ function tensionLadderPrompt(opts: {
   return `\n\ntensionLadder(hidden guidance)\nallowSpicyLevel: ${level}\npartnerMood: ${mood}\n${TENSION_LADDER_DEFINITION}`;
 }
 
+/**
+ * heat-response-v1（規格附錄二）：Game 這一段原本叫她「表現好就丟測試」「沒接住就考更兇」，
+ * 還附了幾句現成的考題。旗標開時換成：有由頭才探（規則在「你對他好奇的時候」），沒接穩也不
+ * 加重。每一條在她讀到的 Game 那一段裡最多命中一次（測試逐條守著）；其餘 Game 規則一字不動。
+ */
+export const PROBE_GAME_REWRITES: readonly (readonly [string, string])[] = [
+  ["P3 test,", "P3 test (progress info only, never a reason to probe him),"],
+  [
+    "FRAME_COLLAPSE means stop over-explaining.",
+    "FRAME_COLLAPSE means he blamed or belittled her to save face.",
+  ],
+  [
+    "NPC 回覆要讓玩家讀得出「這句有沒有過關」:",
+    "NPC 回覆要讓玩家讀得出你喜不喜歡這句:",
+  ],
+  [
+    "a small self-disclosure, a test, or an 邀約窗口;",
+    "a small self-disclosure, a tease about what he just said, or an 邀約窗口;",
+  ],
+  [
+    "TOOL_GUY = asks for help or calls him nice without romance;",
+    "TOOL_GUY = friendly without romance, and she never asks him for favours;",
+  ],
+  [
+    "FRAME_COLLAPSE = she becomes evaluator and tests him harder;",
+    "FRAME_COLLAPSE = she says plainly she did not like being blamed, then lets it go;",
+  ],
+  [
+    "subtextMicroTestContract: 高手感來自讀懂淺溝通。Your reply should often carry one readable subtext signal: soft interest, soft pushback, taste filter, availability window, or boundary check. In Game, especially after the user pushes, flirts, qualifies, or asks for a window, add a natural micro-test when appropriate, not a lecture.",
+    "subtextContract: 高手感來自讀懂淺溝通。Your reply can carry one readable subtext signal when you really feel it: soft interest, soft pushback, your own taste, availability window, or boundary. Probing him follows 「你對他好奇的時候」 only; phase, score, difficulty, or his last mistake is never the reason.",
+  ],
+  [
+    "自然微廢測 examples to perform in-character: 「你是不是都這樣講」tests consistency; 「那你倒是說說看」tests composure; 「你標準這麼高喔」tests frame; 「看你怎麼安排」opens a window while testing leadership; 「你會不會太會聊天」tests neediness. Reward a pass with warmer curiosity, a small self-disclosure, or a low-pressure window; punish a fail with shorter replies, teasing doubt, or a harder test.",
+    "When he answers you honestly, says he doesn't know, or plays along, your next line stays on what he just said: tease it, get curious about it, or simply like it. When he misses it, just keep chatting.",
+  ],
+  // 什麼時候可以露出「想去哪、哪天有空」，只聽邀約那一段，不看階段。
+  [
+    "Speed-invite feel: when phase is P4/P5, safety is high, and she is amused/comfortable, plant concrete partner windows in-character",
+    "Speed-invite feel: when the inviteMaturity lines below are open to it and she is amused/comfortable, plant partner windows in-character",
+  ],
+  // 只有 065 有這一句：忽冷忽熱不當張力用。
+  [
+    "用活動現場回呼、快速反打與一點若即若離的距離感做張力",
+    "用活動現場回呼與快速反打做張力",
+  ],
+];
+
+export function applyProbeGameRewrites(text: string): string {
+  let out = text;
+  for (const [from, to] of PROBE_GAME_REWRITES) out = out.replace(from, to);
+  return out;
+}
+
 function gameModePrompt(opts: {
   profile: PracticeProfile;
   snapshot: GameFsmSnapshot;
@@ -308,9 +366,11 @@ function gameModePrompt(opts: {
    * 裡拿掉；狀態機照算、存檔照舊。省略＝逐字不變。
    */
   oneInviteLine?: boolean;
+  /** heat-response-v1（PR 7）：拿掉叫她常常考他的那幾句（`PROBE_GAME_REWRITES`）。 */
+  probeGuide?: boolean;
 }): string {
   const snapshot = opts.snapshot;
-  const strategy = gameStrategyPrompt(opts.profile);
+  const strategy = gameStrategyPrompt(opts.profile, opts.probeGuide === true);
   // 例外句只在 server 真的給了認識管道時才講「above」，否則沒有東西可以指，
   // 直接落回一般 Reality Anchoring（如何認識也跟其他未驗證細節一樣需要證據支持）。
   // PRACTICE_PHOTO_MEMORY_FIX：舊句允許「逐字稿替認識經過加細節」，逐字稿包含
@@ -334,12 +394,13 @@ function gameModePrompt(opts: {
     }${socialGameNpcResponseContract()}${
       gameStateEvidencePrompt(opts.gameState)
     }\n${strategy}`;
+  const probed = opts.probeGuide ? applyProbeGameRewrites(prompt) : prompt;
   return opts.oneInviteLine
-    ? prompt.replace(
+    ? probed.replace(
       /^(?:speedInviteDirection|lastSpeedInviteDirection): .*\n/gmu,
       "",
     )
-    : prompt;
+    : probed;
 }
 
 // 認識管道（server 唯一真相源）：她本來就知道這個人是從哪來的，開場戒心與可帶到
@@ -850,10 +911,16 @@ function buildProfilePrompt(
   profile: PracticeProfile,
   agency = false,
   photoMemoryFix = false,
+  /** heat-response-v1（PR 7）：「一致性小測試」整段換成「你對他好奇的時候」。 */
+  probeGuide = false,
+  /** 他說過不要這樣考他：換成不再探的那一版。 */
+  probeStopped = false,
 ): string {
   const g = profile.girl;
   const r = g.reactionModel;
-  const consistencyTestPrompt = buildConsistencyTestPrompt(profile);
+  const consistencyTestPrompt = probeGuide
+    ? buildProbeGuidePrompt(profile, probeStopped)
+    : buildConsistencyTestPrompt(profile);
   // Phase 2.5（替換稿 §4）：
   // - 身份一致性整段 → 一句「被問到才答、不主動背資料」＋指回鐵則的摩擦原則；
   // - personaPrompt 開頭重複 personaLabel 那一句（「本場你是慢熱上班族。」）拿掉
@@ -925,6 +992,8 @@ function difficultyBehaviorPrompt(
   styleLayer = false,
   agency = false,
   heatLane: HeatLane | null = null,
+  /** heat-response-v1（PR 7）：換掉跟「有由頭才探」相反的舊句子。省略＝逐字不變。 */
+  probeGuide = false,
 ): string {
   // reply-style 開啟時拿掉難度規格裡的【示範口吻】：示範句會被逐字抄成罐頭，
   // 把所有角色壓成同一聲音（規格 §5.3）；判準、觸發條件與邀約門檻全部保留。
@@ -933,7 +1002,10 @@ function difficultyBehaviorPrompt(
     : profile.difficultyPrompt;
   // conversation-agency-v1（報告 §P0-4）：只鬆綁「不反問／絕不開新話題」對澄清與
   // 指出跳題的封鎖，投入度與邀約門檻不動。
-  const difficultyPrompt = agency ? applyAgencyDifficultyRewrites(base) : base;
+  const agencyText = agency ? applyAgencyDifficultyRewrites(base) : base;
+  const difficultyPrompt = probeGuide
+    ? applyProbeGuideRewrites(agencyText)
+    : agencyText;
   // heat-response-v1：稱讚與連著問的那兩條沒有分熟不熟，90 度稱讚她一句也會照規定冷掉。
   // 61 度起、一般與挑戰難度才補這一行；省略 heatLane＝逐字不變。
   const warmNote = (heatLane ?? 0) >= 2 && profile.difficulty !== "easy"
@@ -1149,6 +1221,16 @@ export function buildChatPromptBundle(
      * 省略／null＝沒有紀錄，這一輪不會因為溫度多說。
      */
     heatProbeState?: ProbeState | null;
+    /**
+     * heat-response-v1（PR 7）：他說過不要這樣考他（這位角色自己的存檔，或他這一句）。
+     * 開關沒生效時傳了也不看。
+     */
+    probeStopped?: boolean;
+    /**
+     * PRACTICE_PROBE_REMINDER：聊得順時提醒她「有由頭可以探」。要 `heatResponse` 也生效才
+     * 有用；省略＝不提醒，單獨傳這一個什麼都不變。
+     */
+    probeReminder?: boolean;
   } = {},
 ): ChatPromptBundle {
   const agencyMode = options.agencyMode ?? "off";
@@ -1187,6 +1269,10 @@ export function buildChatPromptBundle(
   const heatLane: HeatLane | null = heatContext
     ? heatLaneFor(effectiveTemperature, fallbackTemperature)
     : null;
+  // PR 7：「你對他好奇的時候」那一組（指引、改寫的舊句、本輪那幾行）。跟上面同一個條件：
+  // 只給有分數的模式，一般模式整組不生效。
+  const probeGuide = heatContext;
+  const probeStopped = probeGuide && options.probeStopped === true;
   // heat-response-v1：她還在意剛剛那件事（handler 已經把存檔、心情與重送都算進去）。
   const repairing = heatContext && options.styleState?.repairing === true;
   // 新手的關係階段：有改善才回、一輪最多回一階。Game 只留階段提示那一套，不給這一段。
@@ -1258,7 +1344,10 @@ export function buildChatPromptBundle(
       heatScoring: options.heatScoring,
       sessionTurns: options.sessionTurns,
       // heat-response-v1：他開口約她，不代表她就願意；她讀到的方向只看現在聊到哪。
-      ...(heatContext ? { ignoreHisInvite: true } : {}),
+      // PR 7：「我只是」「拜託」不再直接算急著辯解。
+      ...(heatContext
+        ? { ignoreHisInvite: true, ignoreFrameKeywords: true }
+        : {}),
     })
     : null;
   // conversation-agency-v1（Codex P1「與 reply-style 解耦」）：PolicyEvidence／
@@ -1316,6 +1405,20 @@ export function buildChatPromptBundle(
     difficulty: profile.difficulty,
     isGame: options.practiceMode === "game",
     agencyProfile,
+    // PR 7：沒打問號的短問句也算在問她；她上一則真的探過、他有要緊的事、或他在講她問太多時，
+    // 照字面接他的話，不當成突然丟來的片段質疑他。
+    ...(heatContext
+      ? {
+        unmarkedQuestions: true,
+        takeAtFaceValue: herLastMessageProbed(
+          options.heatProbeState ?? null,
+          heatTurnKeys(turns),
+        ) ||
+          plainlyAboutNow(
+            turns.filter((t) => t.role === "user").at(-1)?.text ?? "",
+          ),
+      }
+      : {}),
   });
   const responsePlan = style
     ? planTurnResponse({
@@ -1341,6 +1444,9 @@ export function buildChatPromptBundle(
         ? { heatLane, probeState: options.heatProbeState ?? null }
         : {}),
       ...(inContext ? { inContext } : {}),
+      ...(probeGuide && options.probeReminder === true && !probeStopped
+        ? { probeReminder: true }
+        : {}),
     })
     : null;
   // 組裝順序＝優先順序（規格 §5.1）：安全／身份／現實錨定 → 人設 → 說話習慣
@@ -1357,9 +1463,16 @@ export function buildChatPromptBundle(
   // **拼起來必須逐位元組等於原本那個字串**（`prompt_test.ts` 釘住），DeepSeek
   // 路徑吃的仍然是 `messages`，一個位元都沒動。
   const offenseLadder = agencyPrompt && options.offenseLadder === true;
+  const profilePrompt = buildProfilePrompt(
+    profile,
+    agencyPrompt,
+    photoMemoryFix,
+    probeGuide,
+    probeStopped,
+  );
   const systemStable = `${
     chatSystemPromptFor(styleLayer, agencyPrompt, offenseLadder, photoMemoryFix)
-  }${buildProfilePrompt(profile, agencyPrompt, photoMemoryFix)}${
+  }${probeGuide ? applyProbeGuideRewrites(profilePrompt) : profilePrompt}${
     style ? renderReplyStyleGuidance(style) : ""
   }${
     acquaintanceOriginPrompt(
@@ -1383,6 +1496,7 @@ export function buildChatPromptBundle(
         acquaintanceOrigin: options.acquaintanceOrigin,
         photoMemoryFix,
         ...(heatContext ? { oneInviteLine: true } : {}),
+        ...(probeGuide ? { probeGuide: true } : {}),
       })
       : ""
   }${
@@ -1403,11 +1517,17 @@ export function buildChatPromptBundle(
       : ""
   }${
     responsePlan && style
-      ? renderTurnPlan(responsePlan, style, agencyDecision)
+      ? renderTurnPlan(responsePlan, style, agencyDecision, probeGuide)
       : renderAgencyOnlyGuidance(agencyDecision)
-  }${difficultyBehaviorPrompt(profile, styleLayer, agencyPrompt, heatLane)}${
-    promptPriorityResolver(options.practiceMode, styleLayer, heatLane)
   }${
+    difficultyBehaviorPrompt(
+      profile,
+      styleLayer,
+      agencyPrompt,
+      heatLane,
+      probeGuide,
+    )
+  }${promptPriorityResolver(options.practiceMode, styleLayer, heatLane)}${
     offenseLadder && options.offenseColdTurn === true
       ? OFFENSE_COLD_GUIDANCE
       : ""
@@ -1520,6 +1640,7 @@ function gameDebriefPrompt(opts: {
   gameState?: PersistedGameState | null;
   heatScoring?: boolean;
   sessionTurns?: number;
+  ignoreFrameKeywords?: boolean;
 }): string {
   if (opts.practiceMode !== "game") return "";
   // Phase 4.6 刀 1：必須走 ForLedger 版（inviteStage 從分數推導）。舊版漏帶
@@ -1533,6 +1654,7 @@ function gameDebriefPrompt(opts: {
     partnerMood: opts.partnerState?.mood ?? null,
     heatScoring: opts.heatScoring,
     sessionTurns: opts.sessionTurns,
+    ignoreFrameKeywords: opts.ignoreFrameKeywords,
   });
   const snapshot = effectiveGameFsmSnapshot(freshSnapshot, opts.gameState);
   const strategy = phaseRelevantGameStrategyPrompt(
@@ -1813,6 +1935,8 @@ export function buildDebriefMessages(
     /** PRACTICE_HEAT_SCORING：Game 狀態機改看最近六則。省略＝照舊。 */
     heatScoring?: boolean;
     sessionTurns?: number;
+    /** PRACTICE_HEAT_RESPONSE：「我只是」「拜託」不再直接算急著辯解。省略＝照舊。 */
+    ignoreFrameKeywords?: boolean;
   } = {},
 ): ChatMessage[] {
   const transcript = debriefTurnsToPromptTranscript(
@@ -1861,6 +1985,7 @@ export function buildDebriefMessages(
     gameState: options.gameState,
     heatScoring: options.heatScoring,
     sessionTurns: options.sessionTurns,
+    ignoreFrameKeywords: options.ignoreFrameKeywords,
   });
   const hintAccountabilityPrompt = debriefHintAccountabilityPrompt(
     options.appliedHintTurns,

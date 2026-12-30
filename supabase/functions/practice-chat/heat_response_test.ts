@@ -620,6 +620,9 @@ Deno.test("她把好感那一行的標題或分數講出來：守門認得（繁
   assertEquals(HEAT_RESPONSE_HIDDEN_HEADINGS, [
     "聊到現在，你對他的好感",
     "聊到现在，你对他的好感",
+    // PR 7：「你對他好奇的時候」那一段的標題（`heat_probe_test.ts` 守）。
+    "你對他好奇的時候",
+    "你对他好奇的时候",
   ]);
   assertEquals(HEAT_RESPONSE_HIDDEN_HEADINGS[0], HEAT_FEELING_TITLE);
   const extra = { extraChineseLabels: HEAT_RESPONSE_HIDDEN_HEADINGS };

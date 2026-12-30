@@ -114,9 +114,11 @@ import {
   shownStageLabel,
 } from "./practice_pacing.ts";
 import {
+  carriedProbeSince,
   type HeatMove,
   heatSessionKey,
   heatTurnKeys,
+  herLastMessageProbed,
   isQuietTurn,
   isResend,
   nextProbeState,
@@ -125,6 +127,7 @@ import {
   type ProbeState,
   probeStateBefore,
   probeStateOfSession,
+  refusedProbe,
   withRefusalRespected,
   withRefusedTopicPressed,
 } from "./heat_response.ts";
@@ -240,7 +243,9 @@ import {
   hasChineseLabel,
   hasReadOnlyReply,
   hasStageDirection,
+  hasVisibleLabel,
   HEAT_RESPONSE_HIDDEN_HEADINGS,
+  HEAT_RESPONSE_VISIBLE_LABELS,
   rejectL4UnsafeVisibleText,
   rejectVisibleInternalLabelLeak,
   REPLY_STYLE_HIDDEN_HEADINGS,
@@ -265,6 +270,7 @@ import {
   parseRelationshipThreadRow,
   type PracticeRelationshipThreadState,
   storedInviteStopped,
+  storedProbeStopped,
   threadIdForPracticeRequest,
 } from "./relationship_thread.ts";
 import {
@@ -286,6 +292,7 @@ import {
   parseTurnClassification,
   type PartnerMood,
   type PartnerState,
+  type ProbeJudgeNote,
   QUIET_TURN_REASON,
   reasonForChange,
   type RelationshipStage,
@@ -296,6 +303,7 @@ import {
   withHeatPace,
   withMaxNegativeLearningDeltas,
   withNonPositiveLearningDeltas,
+  withProbeEvidence,
 } from "./temperature.ts";
 import { taipeiTimeContextFor } from "./time_context.ts";
 import {
@@ -1483,6 +1491,8 @@ function heatStateAfterTurn(opts: {
   /** 這一輪寫進她指令的關係階段（新手）；Game 沒有。 */
   stage: RelationshipStage | undefined;
   request: ReturnType<typeof validateRequest>;
+  /** 換場時 `since` 接著數的起點（`carriedProbeSince`）；沒有就是 undefined。 */
+  carriedSince: number | undefined;
 }): {
   probe: ProbeState;
   repairing: boolean;
@@ -1524,14 +1534,18 @@ function heatStateAfterTurn(opts: {
     repairing,
     probe: nextProbeState(probeStateBefore(opts.stored, keys), {
       rose,
-      // 她什麼時候探他是後面的 PR；在那之前沒有這個訊號。
-      probed: false,
+      // 判斷器讀過她這一則，確認她真的在探他才算。判定壞掉、沒判（欄位不在）都當沒探：
+      // 下一輪不會憑這個判他接穩或沒接穩。
+      probed: judgement.classification.aiProbedThisTurn === true,
       // 同一則重送、這次沒多說：第一次有多說的話照樣記著（那一則她真的多說過），下一則
       // 才不會連著再說。
       move: opts.move ??
         (isResend(opts.stored, keys) ? opts.stored.move ?? null : null),
       keys,
       session: heatSessionKey(opts.request.sessionId),
+      ...(opts.carriedSince !== undefined
+        ? { carriedSince: opts.carriedSince }
+        : {}),
     }),
     shown: {
       // 畫面跟她一致：還在意就寫「先聊原本的話題」；不然照分數，但不比她願意聊的更前面
@@ -1884,6 +1898,19 @@ async function judgeLearningState(opts: {
   heatScoring?: boolean;
   /** 這一場他說到第幾則；只在 heatScoring 時有用。 */
   sessionTurns?: number;
+  /**
+   * PRACTICE_HEAT_RESPONSE（PR 7）：判斷器的 testHandling 換一行、多四段、多問她這一則有沒有
+   * 在探他；沒有事前證據的接穩／沒接穩改回 none；接穩跟平常接住一樣加（Game 倍率固定 1.75）；
+   * Game 不再用「我只是」這類字眼認定他亂了陣腳；不想講、有急事不扣。省略＝prompt、schema、
+   * 分數逐位元組照舊。
+   */
+  probe?: ProbeJudgeNote;
+  /**
+   * 這一列是別位角色的（`threadProfileMismatch`）：畫面上她的上一則是別位角色說的。只開
+   * 「回應」時新接上的「不想講不扣分」那一步不讀它（當作她上一則什麼都沒說）；有開計分時
+   * 照 PR 3 原本的讀法，不改已經有的行為。
+   */
+  heatOtherCharacter?: boolean;
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -1916,7 +1943,11 @@ async function judgeLearningState(opts: {
       appliedHintSourceText(opts.request),
     );
   // 開關關著時是空的：`applyLearningClassification` 收到的跟今天一樣。
-  const scoringOptions: HeatScoringOptions = heatScoring ? { heatScoring } : {};
+  const heatResponse = opts.probe !== undefined;
+  const scoringOptions: HeatScoringOptions = {
+    ...(heatScoring ? { heatScoring } : {}),
+    ...(heatResponse ? { testPassAsCaught: true } : {}),
+  };
   // 新手與 Game 的分數最後都經過下面這一支，所以「越熱越難升」只套這一次。
   const paced = (
     judgement: LearningJudgement,
@@ -1950,6 +1981,7 @@ async function judgeLearningState(opts: {
           ignoreHisInvite: true,
         }
         : {}),
+      ...(heatResponse ? { ignoreFrameKeywords: true } : {}),
     });
     return paced(
       applyGameLearningDelta({
@@ -1959,6 +1991,7 @@ async function judgeLearningState(opts: {
         snapshot,
         protectedAppliedHint,
         ...(heatScoring ? { heatScoring } : {}),
+        ...(heatResponse ? { testPassAsCaught: true } : {}),
       }),
       currentTemperature,
       { currentFamiliarity },
@@ -2271,6 +2304,7 @@ async function judgeLearningState(opts: {
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
         ...(opts.scorePremiseGate ? { premiseEnabled: true } : {}),
+        ...(opts.probe ? { probe: opts.probe } : {}),
       }),
       maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
       temperature: TEMPERATURE_JUDGE_TEMPERATURE,
@@ -2284,17 +2318,32 @@ async function judgeLearningState(opts: {
         requireHintAlignment: opts.request.appliedHintText !== undefined,
         requireCoherence: agencyDeltaCapActive,
         ...(opts.scorePremiseGate ? { requirePremise: true } : {}),
+        ...(opts.probe ? { requireProbe: true } : {}),
       },
     );
-    // 不想講、有急事不扣分，是計分的規則：單獨開計分時就有，不用等到「回應」打開。
-    // 接著，她不想講他又問的那一句至少算太急；照提示問的只拿掉加分。
+    // PR 7：沒有事前證據（上一輪沒確認她在探他）就不留接穩或沒接穩。
+    const evidenced = opts.probe
+      ? withProbeEvidence(judgedClassification, opts.probe.answering)
+      : judgedClassification;
+    // 不想講、有急事不扣分：計分或回應任一個打開就有（規格 PR 3）。
+    const respected = heatScoring || heatResponse
+      ? withRefusalRespected(
+        evidenced,
+        !heatScoring && opts.heatOtherCharacter
+          ? opts.request.turns.map((turn) =>
+            turn.role === "ai" ? { ...turn, text: "" } : turn
+          )
+          : opts.request.turns,
+      )
+      : evidenced;
+    // 接著，她不想講他又問的那一句至少算太急；照提示問的只拿掉加分。這一條只跟計分走。
     const parsedClassification = heatScoring
       ? withRefusedTopicPressed(
-        withRefusalRespected(judgedClassification, opts.request.turns),
+        respected,
         opts.request.turns,
         pressedRefusedTopic,
       )
-      : judgedClassification;
+      : respected;
     // Phase 2.6：repair-first 用掉的欄位進 telemetry（只有欄位名，沒有內容）。
     // 這是「解析失敗率」的替代觀測——舊行為是整筆作廢走 fallback，看得到失敗
     // 卻看不到是哪個欄位；現在失敗率降下來了，改用這一筆看修了什麼。
@@ -3298,6 +3347,10 @@ export function createPracticeChatHandler(
     const heatFeelingOn = agencyMode === "on" &&
       heatFlagOn("PRACTICE_HEAT_RESPONSE") &&
       isAssistedPracticeMode(request.practiceMode);
+    // PRACTICE_PROBE_REMINDER：聊得順時多一行「有由頭可以探」的提醒。要上面那一支也生效才
+    // 有用；單獨設這一支，各面與未設逐位元組相同。
+    const probeReminderOn = heatFeelingOn &&
+      heatFlagOn("PRACTICE_PROBE_REMINDER");
     // PRACTICE_PARTNER_INVITE_CONSISTENCY（2026-12-15 Alice 真機：才聊兩句她就先約，
     // 玩家接了又嫌他太快）：server-only 旗標。"true"＝全部；"test"＝只有
     // TEST_EMAILS；其他＝關。只改新手 chat 的 prompt，而且跟 photoMemoryFix 一樣
@@ -3488,6 +3541,8 @@ export function createPracticeChatHandler(
     /** Game 狀態機的選項：她、計分、守門、提示、拆解卡都用同一份，才不會各算各的。 */
     const gameFsmOptions = {
       ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
+      // PR 7：「我只是」「拜託」不再直接算急著辯解，只看判定有沒有寫沒接穩。
+      ...(heatFeelingOn ? { ignoreFrameKeywords: true } : {}),
     };
     const lockedPracticeMode = explicitPracticeModeFromLedger(
       ledgerRow?.practice_mode,
@@ -3560,6 +3615,27 @@ export function createPracticeChatHandler(
         heatSessionKey(request.sessionId),
       )
       : null;
+    // PR 7 用到的三件事，來源都只有這位角色自己的存檔（讀不到、換了角色時
+    // `relationshipThreadState` 是 null）和他這一句；不從對話紀錄或帳本去補。
+    // - 她上一則是不是真的在探他：那一份紀錄是他上一則判完之後寫的、判斷器當時確認她在探。
+    // - 換新的一場時，她多久前探過要接著數（最近幾句有沒有升溫照樣清掉）。
+    // - 他說過不要這樣考他：存檔那一格，或他這一句就在說。只會從沒有變成有。
+    const heatKeysNow = heatFeelingOn ? heatTurnKeys(request.turns) : null;
+    const herLastProbed = heatKeysNow !== null &&
+      herLastMessageProbed(storedProbe, heatKeysNow);
+    const carriedSince = heatKeysNow !== null
+      ? carriedProbeSince(
+        storedProbeState(relationshipThreadState?.recentFacts),
+        heatSessionKey(request.sessionId),
+        heatKeysNow,
+      )
+      : undefined;
+    const probeStopped = heatFeelingOn &&
+      (storedProbeStopped(relationshipThreadState?.recentFacts) ||
+        refusedProbe([
+          request.turns.filter((turn) => turn.role === "user").at(-1)?.text ??
+            "",
+        ]));
     /**
      * Phase 4.5b（Codex R1 P1-1 ＋ R2 P1）：standard 的 thread 寫入前提是
      * **確定這一列可以安全覆寫**。兩種情形都不成立：讀取失敗（不知道列上有
@@ -4261,6 +4337,7 @@ export function createPracticeChatHandler(
         relationshipThreadState?.partnerState?.mood ?? null;
       const hintHeatOptions = {
         ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
+        ...(heatFeelingOn ? { ignoreFrameKeywords: true } : {}),
       };
       let hintResult: ReturnType<typeof parseHintResult> | null = null;
       const hintProvider = "anthropic";
@@ -5295,6 +5372,8 @@ export function createPracticeChatHandler(
               agencyLedger: agencyMode === "on" ? debriefAgencyLedger : null,
               memorySummaryWrite: memorySummaryWriteOn,
               ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
+              // PR 7：跟下面尺度門用的那一份（`gameFsmOptions`）同源。
+              ...(heatFeelingOn ? { ignoreFrameKeywords: true } : {}),
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
               ...debriefQuotedPost,
             }
@@ -6128,6 +6207,8 @@ export function createPracticeChatHandler(
                 ...(heatBefore?.inviteStopped ? { inviteStopped: true } : {}),
                 // 換了角色：畫面上她的上一則是別位角色說的，邀約的判斷不讀它。
                 ...(threadProfileMismatch ? { heatOtherCharacter: true } : {}),
+                ...(probeStopped ? { probeStopped: true } : {}),
+                ...(probeReminderOn ? { probeReminder: true } : {}),
               }
               : {}),
             ...(partnerInviteConsistencyOn
@@ -6316,8 +6397,14 @@ export function createPracticeChatHandler(
               // 生活圈私訊引用（#166 主審 P2）與足跡記憶（PR-10）：這一輪真的注入了
               // herCircleOpening／herCircleFootprint 才多攔那幾個標籤；旗標關、沒帶或用不上時
               // 跟沒有這些功能時一字不差。
-              ...(circleVisibleLabels.length > 0
-                ? { extraVisibleLabels: circleVisibleLabels }
+              // PR 7：換進來的兩個英文標籤（careStyle、subtextContract）也一樣，開著才多攔。
+              ...(circleVisibleLabels.length > 0 || heatFeelingOn
+                ? {
+                  extraVisibleLabels: [
+                    ...circleVisibleLabels,
+                    ...(heatFeelingOn ? HEAT_RESPONSE_VISIBLE_LABELS : []),
+                  ],
+                }
                 : {}),
             },
           );
@@ -6389,13 +6476,20 @@ export function createPracticeChatHandler(
           // 「聊到現在，\n（微笑）你對他的好感」前面那一道看不出來，旁白移掉之後才接回來。
           // 跟前面那一道同一個錯誤碼、同一條路：第一發命中就用既有的第二發重寫，第二發還
           // 命中就整輪失敗（不送出去）。不多一種模型呼叫，上限還是兩發。
+          // PR 7：「你對他好奇的時候」那個標題、careStyle／subtextContract 兩個標籤也在這裡
+          // 再看一次。
           if (
             heatFeelingOn &&
-            hasChineseLabel(
+            (hasChineseLabel(
               candidate,
               HEAT_RESPONSE_HIDDEN_HEADINGS,
               request.turns.map((turn) => turn.text).join("\n"),
-            )
+            ) ||
+              hasVisibleLabel(
+                candidate,
+                HEAT_RESPONSE_VISIBLE_LABELS,
+                request.turns.map((turn) => turn.text).join("\n"),
+              ))
           ) {
             throw new Error("chat_internal_label_leak");
           }
@@ -6578,6 +6672,11 @@ export function createPracticeChatHandler(
           herCircleFootprintLines: classifierFootprintLines,
           circleFootprintInjected: herCircleFootprintBlock !== null,
           ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
+          // PR 7：她上一則真的探過，才看他有沒有接穩；不知道就當沒探過。
+          ...(heatFeelingOn ? { probe: { answering: herLastProbed } } : {}),
+          ...(heatFeelingOn && threadProfileMismatch
+            ? { heatOtherCharacter: true }
+            : {}),
         });
       } catch (e) {
         const mapped = mapLedgerError(getErrorMessage(e));
@@ -6602,6 +6701,7 @@ export function createPracticeChatHandler(
         wasRepairing: heatBefore?.state.repairing === true,
         stage: heatStage,
         request,
+        carriedSince,
       })
       : null;
 
@@ -6707,6 +6807,9 @@ export function createPracticeChatHandler(
                 ),
               }
               : {}),
+            // PR 7：他說過不要這樣考他。只會從沒有變成有；開關關著整個不傳，已經有的那一格
+            // 照基準原樣留著（agency `on` 時跟其他不認識的 key 一樣帶回去）。
+            ...(probeStopped ? { probeStopped: true } : {}),
             // conversation-agency-v1：同一條規則。旗標關或 shadow＝不算新狀態，
             // 既有狀態原樣帶回（RPC 整包覆寫 recent_facts，省略等於清空）。
             // Phase 2：分類器讀了她這一輪實際生成文字後回報的 coherence／
@@ -6979,6 +7082,11 @@ export function createPracticeChatHandler(
             ? {
               heatLane: responsePlan.heat.lane,
               heatMove: responsePlan.heat.move,
+              // PR 7：這一輪提醒她可以探（window）或先接他的回答（answer）；判斷器說她這一則
+              // 有沒有探；他是不是說過不要這樣考他。只有 enum／布林。
+              heatProbe: responsePlan.heat.probe ?? null,
+              heatProbed: temperature?.classification.aiProbedThisTurn ?? null,
+              heatProbeStopped: probeStopped,
               // 這一輪判完之後她還在不在意；這一輪沒有判定（例如封鎖輪）就是 null。
               heatRepairing: heatAfter?.repairing ?? null,
             }

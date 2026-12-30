@@ -470,10 +470,21 @@ export const REPLY_STYLE_HIDDEN_HEADINGS: readonly string[] = [
 
 // heat-response-v1：她每一輪讀到的「好感」那一行的標題（heat_response.ts 的
 // HEAT_FEELING_TITLE）。數字形「投入度 X/100」本來就攔；標題只在旗標真的打開、
-// 這一輪注入了那行時才多攔（透過 extraChineseLabels），關著時守門一字不差。
+// 這一輪注入了那行時才多攔（透過 extraChineseLabels），關著時守門一字不差。後兩個是
+// 「你對他好奇的時候」那一段的標題（consistency_prompt.ts 的 PROBE_GUIDE_TITLE）。
 export const HEAT_RESPONSE_HIDDEN_HEADINGS: readonly string[] = [
   "聊到現在，你對他的好感",
   "聊到现在，你对他的好感",
+  "你對他好奇的時候",
+  "你对他好奇的时候",
+];
+
+// 同一個旗標換進來的英文標籤：Game 的 testStyle（全域那張表有）換成 careStyle，
+// subtextMicroTestContract 換成 subtextContract。鐵則＝注入內部詞必同步守門；一樣只在
+// 旗標開時透過 extraVisibleLabels 帶入。
+export const HEAT_RESPONSE_VISIBLE_LABELS: readonly string[] = [
+  "carestyle",
+  "subtextcontract",
 ];
 
 // 生活圈私訊引用（PR-9a，circle_dm_quote.ts）的兩個標籤：他在回她哪一則貼文。
@@ -529,6 +540,23 @@ export function hasChineseLabel(
     return unsafeNormalized.includes(normalizedLabel) &&
       !transcriptUnsafe.includes(normalizedLabel);
   });
+}
+
+/**
+ * 同上，但看的是指定的幾個英文複合詞標籤（比法跟 `extraVisibleLabels` 一樣：只看英數字、
+ * 不分大小寫，逐字稿裡出現過的不算；正規化之後是空字串的略過）。
+ */
+export function hasVisibleLabel(
+  value: string,
+  labels: readonly string[],
+  transcript = "",
+): boolean {
+  const normalized = normalizeVisibleText(value);
+  const transcriptVisible = transcript ? normalizeVisibleText(transcript) : "";
+  return labels.map(normalizeVisibleText).filter((label) => label.length > 0)
+    .some((label) =>
+      normalized.includes(label) && !transcriptVisible.includes(label)
+    );
 }
 
 export function hasVisibleInternalLabelLeak(
