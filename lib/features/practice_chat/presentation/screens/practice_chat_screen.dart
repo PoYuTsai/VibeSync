@@ -41,6 +41,7 @@ import '../widgets/practice_game_intro_sheet.dart';
 import '../widgets/practice_girl_photo.dart';
 import '../widgets/practice_guide_overlay.dart';
 import '../widgets/practice_profile_sheet.dart';
+import '../widgets/practice_temperature_copy.dart';
 import '../widgets/practice_temperature_style.dart';
 import '../widgets/practice_trial_used_up_sheet.dart';
 import '../widgets/practice_wait_progress.dart';
@@ -134,6 +135,9 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
 
   /// 她這則回覆還在一顆一顆跳出來，跳完才講解。
   Timer? _replyRevealing;
+
+  /// 現在有幾則回覆還在一顆一顆跳：泡泡自己加減，溫度計等它回到 0 才換成這一輪的結果。
+  final _repliesRevealing = ValueNotifier<int>(0);
 
   /// 沒有提醒時，對話那一塊有多高：連一句話都放不下就先等。
   double _chatRoom = 0;
@@ -317,6 +321,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
     _hintController?.leaveChatPage(this);
     _lifecycle.dispose();
     _replyRevealing?.cancel();
+    _repliesRevealing.dispose();
     _cues.dispose();
     _controller.dispose();
     _inputFocusNode.dispose();
@@ -1011,6 +1016,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
         isDebriefing: state.isDebriefing,
         showStartCta: showOpeningProfile,
         setupStep: setupStep,
+        repliesRevealing: _repliesRevealing,
         temperatureCue: cue == PracticeGuideCue.temperature
             ? barCue(PracticeGuideCue.temperature)
             : null,
@@ -1272,6 +1278,7 @@ class _PracticeChatScreenState extends ConsumerState<PracticeChatScreen> {
                 typing: state.isSending,
               ),
               stagger: i == state.messages.length - 1,
+              repliesRevealing: _repliesRevealing,
               // 上面隔著引用卡就不貼緊上一則。
               grouped: i > 0 &&
                   !state.quoteCards.containsKey(i) &&
@@ -2795,6 +2802,7 @@ class _Bubble extends StatefulWidget {
   const _Bubble({
     required this.message,
     this.stagger = false,
+    this.repliesRevealing,
     this.grouped = false,
     this.readReceipt = false,
     this.girl,
@@ -2807,6 +2815,9 @@ class _Bubble extends StatefulWidget {
 
   /// 只有畫面上最新的一則會逐則跳出（間隔 1 秒），歷史訊息直接全顯示。
   final bool stagger;
+
+  /// 開始逐則跳就加一，最後一則真的出來（或這顆泡泡不在了）就減一。
+  final ValueNotifier<int>? repliesRevealing;
 
   /// WP4：跟上一則同一個人 → 貼緊（間距 4）、不重複頭像與尾巴；
   /// 換人 → 間距 12。
@@ -2821,6 +2832,9 @@ class _BubbleState extends State<_Bubble> {
   late int _visible;
   Timer? _timer;
 
+  /// 加過的那個計數器：減的時候找同一個，就算上層換了一個新的也不會減錯。
+  ValueNotifier<int>? _counted;
+
   @override
   void initState() {
     super.initState();
@@ -2830,15 +2844,26 @@ class _BubbleState extends State<_Bubble> {
     final shouldStagger = widget.stagger && _parts.length > 1;
     _visible = shouldStagger ? 1 : _parts.length;
     if (shouldStagger) {
+      _counted = widget.repliesRevealing;
+      _counted?.value++;
       _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
         if (!mounted) {
           timer.cancel();
           return;
         }
         setState(() => _visible++);
-        if (_visible >= _parts.length) timer.cancel();
+        if (_visible >= _parts.length) _stopRevealing();
       });
     }
+  }
+
+  void _stopRevealing() {
+    _timer?.cancel();
+    _timer = null;
+    final counted = _counted;
+    if (counted == null) return;
+    _counted = null;
+    counted.value--;
   }
 
   // 同一個位置換成另一則訊息（例如從「最近練習」換到別場，兩場的泡泡排在同樣的位置）：
@@ -2849,15 +2874,14 @@ class _BubbleState extends State<_Bubble> {
   void didUpdateWidget(covariant _Bubble oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.message.text == widget.message.text) return;
-    _timer?.cancel();
-    _timer = null;
+    _stopRevealing();
     _parts = _splitBubbles(widget.message.text);
     _visible = _parts.length;
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _stopRevealing();
     super.dispose();
   }
 
@@ -3175,6 +3199,7 @@ class _BottomBar extends StatelessWidget {
     required this.onOpenQuote,
     required this.onCancelQuote,
     required this.setupStep,
+    required this.repliesRevealing,
     required this.temperatureCue,
     required this.hintCue,
     required this.hintButtonKey,
@@ -3190,6 +3215,9 @@ class _BottomBar extends StatelessWidget {
 
   /// 首屏上 Sydney 的引導走到哪一步；null＝不引導。
   final PracticeGuideStep? setupStep;
+
+  /// 還有幾則回覆在一顆一顆跳出來（見 [_TemperatureMeter]）。
+  final ValueNotifier<int> repliesRevealing;
 
   /// 排在溫度計上面的第 17 幕、排在提示面板上面的第 18 幕；沒有就是 null。
   final Widget? temperatureCue;
@@ -3411,7 +3439,10 @@ class _BottomBar extends StatelessWidget {
             PracticeGuideRing(
               visible: temperatureCue != null,
               radius: 18,
-              child: _TemperatureMeter(state: state),
+              child: _TemperatureMeter(
+                state: state,
+                repliesRevealing: repliesRevealing,
+              ),
             ),
             const SizedBox(height: 8),
           ],
@@ -3595,13 +3626,79 @@ class _BottomBar extends StatelessWidget {
   }
 }
 
-class _TemperatureMeter extends StatelessWidget {
-  const _TemperatureMeter({required this.state});
+class _TemperatureMeter extends StatefulWidget {
+  const _TemperatureMeter({required this.state, this.repliesRevealing});
 
   final PracticeChatState state;
 
+  /// 還有幾則回覆在一顆一顆跳出來。省略＝這裡沒有對話，永遠直接顯示。
+  final ValueNotifier<int>? repliesRevealing;
+
+  @override
+  State<_TemperatureMeter> createState() => _TemperatureMeterState();
+}
+
+class _TemperatureMeterState extends State<_TemperatureMeter> {
+  late PracticeChatState _shown = widget.state;
+
+  /// 她這一輪分好幾則、還沒全部出來：先留著上一輪的畫面。
+  bool _waiting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.repliesRevealing?.addListener(_showWhenRevealed);
+  }
+
+  // 分數比她的話先出來，等於先告訴玩家這句好不好。所以她這一輪分好幾則時，等最後一則
+  // 真的出現才換；自己不數秒，切到背景、捲走、換一場都不會跟泡泡對不上。
+  // 等的時候玩家又送出、換了一場、重來，就不等了，直接照現在的狀態。
+  // 留著的只有「上一輪的畫面」，放行時一律拿當下的狀態，所以舊的那次蓋不掉新的。
+  @override
+  void didUpdateWidget(covariant _TemperatureMeter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repliesRevealing != widget.repliesRevealing) {
+      oldWidget.repliesRevealing?.removeListener(_showWhenRevealed);
+      widget.repliesRevealing?.addListener(_showWhenRevealed);
+    }
+    final before = oldWidget.state;
+    final next = widget.state;
+    final sameSession = next.sessionId == before.sessionId;
+    final replied = sameSession &&
+        !next.isSending &&
+        next.aiReplyCount > before.aiReplyCount &&
+        next.messages.isNotEmpty;
+    if (replied && _splitBubbles(next.messages.last.text).length > 1) {
+      _waiting = true;
+      // 她的泡泡比溫度計晚一步建立；這一格畫完還沒有人在跳（捲到上面去了），就不等。
+      _showWhenRevealed();
+      return;
+    }
+    if (_waiting && sameSession && !next.isSending) return;
+    _waiting = false;
+    _shown = next;
+  }
+
+  void _showWhenRevealed() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_waiting) return;
+      if ((widget.repliesRevealing?.value ?? 0) > 0) return;
+      setState(() {
+        _waiting = false;
+        _shown = widget.state;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.repliesRevealing?.removeListener(_showWhenRevealed);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final state = _shown;
     final score = (state.temperatureScore ??
             initialPracticeTemperatureScore(state.difficulty))
         .clamp(0, 100)
@@ -3612,9 +3709,16 @@ class _TemperatureMeter extends StatelessWidget {
       band: state.temperatureBand,
     );
     final delta = state.lastTemperatureDelta;
-    final signalText = _temperatureSignalText(delta);
-    final stageLabel =
-        state.relationshipStageLabel ?? kInitialPracticeRelationshipStageLabel;
+    final signalText = practiceTemperatureSignalText(
+      delta: delta,
+      score: score,
+      reason: state.temperatureReason,
+    );
+    final stageText = practiceStageText(
+      familiarity: state.familiarityScore,
+      stageLabel: state.relationshipStageLabel ??
+          kInitialPracticeRelationshipStageLabel,
+    );
 
     return Container(
       key: const ValueKey('practice-temperature-meter'),
@@ -3642,7 +3746,7 @@ class _TemperatureMeter extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  stageLabel,
+                  stageText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppTypography.caption.copyWith(
@@ -3656,7 +3760,11 @@ class _TemperatureMeter extends StatelessWidget {
                 Text(
                   delta == 0 ? '±0' : '${delta > 0 ? '+' : ''}$delta',
                   style: AppTypography.caption.copyWith(
-                    color: delta >= 0 ? AppColors.success : AppColors.info,
+                    color: delta > 0
+                        ? AppColors.success
+                        : delta < 0
+                            ? AppColors.info
+                            : AppColors.onBackgroundSecondary,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -3689,7 +3797,7 @@ class _TemperatureMeter extends StatelessWidget {
                   Expanded(
                     child: Text(
                       signalText ?? '',
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.caption.copyWith(
                         color: AppColors.onBackgroundSecondary,
@@ -3705,13 +3813,6 @@ class _TemperatureMeter extends StatelessWidget {
       ),
     );
   }
-}
-
-String? _temperatureSignalText(int? delta) {
-  if (delta == null) return null;
-  if (delta > 0) return '這輪有升溫';
-  if (delta < 0) return '這輪降溫，先放慢';
-  return '這輪持平';
 }
 
 bool _isHintLimitReached(PracticeChatState state) =>
