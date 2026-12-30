@@ -5,7 +5,11 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { evaluateGameFsm } from "./game_fsm.ts";
 import { asksSomething } from "./question_signals.ts";
-import { asksWhatSheWontSay, recentStagnation } from "./stagnation.ts";
+import {
+  asksWhatSheWontSay,
+  coversSession,
+  recentStagnation,
+} from "./stagnation.ts";
 import type { PracticeTurn } from "./validate.ts";
 
 /** 他說的幾則，她中間都只回一句沒在問的話。 */
@@ -459,4 +463,22 @@ Deno.test("計分開關關著：狀態機照舊數整場，一字不差", () => 
   assert(!states(his(...SIX)).includes("BORING"));
   assert(!states(share, true).includes("BORING"));
   assert(states(his(...SIX), true).includes("BORING"));
+});
+
+Deno.test("對話有沒有涵蓋這一場：他說的則數到了這一場的句數才算；連發的幾則算一句", () => {
+  const three = his("妳做什麼的", "在哪上班", "住哪");
+  assertEquals(coversSession(three, 3), true);
+  assertEquals(coversSession(three, 2), true);
+  assertEquals(coversSession(three, 4), false);
+  assertEquals(coversSession(three, 0), true);
+  assertEquals(coversSession([], 1), false);
+  // 連發兩則是同一句。
+  const burst: PracticeTurn[] = [
+    { role: "user", text: "欸" },
+    { role: "user", text: "妳住哪" },
+  ];
+  assertEquals([coversSession(burst, 1), coversSession(burst, 2)], [
+    true,
+    false,
+  ]);
 });

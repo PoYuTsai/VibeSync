@@ -327,6 +327,17 @@ export function interviewStretches(
   return stretches;
 }
 
+/**
+ * 送進來的對話有沒有涵蓋這一場他說的每一則。涵蓋了，`interviewStretches` 數出來的就是整場的
+ * 段數；沒涵蓋（對話太長、前面被截掉）只數得到後半場。
+ */
+export function coversSession(
+  turns: readonly PracticeTurn[],
+  sessionTurns: number,
+): boolean {
+  return roundsOf(turns).length >= Math.max(1, sessionTurns);
+}
+
 function stagnationOf(rounds: readonly UserTurn[]): RecentStagnation {
   const recent = rounds.slice(-STAGNATION_WINDOW);
   const latest = recent.at(-1);

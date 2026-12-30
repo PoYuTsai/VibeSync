@@ -89,6 +89,7 @@ import {
   type HintFactClaim,
   partnerFactClaimsFromProfile,
 } from "./hint_fact_ledger.ts";
+import { asksWhatSheWontSay } from "./stagnation.ts";
 
 export type HintTacticalMove =
   | "callback"
@@ -3207,6 +3208,53 @@ export function degradeStructuralHintCandidate<T>(opts: {
     }
   }
   return null;
+}
+
+/** 每一句都在追問她剛說不想講的事：也只給方向。 */
+export const REFUSED_TOPIC_GUIDANCE =
+  "她剛說不想講這個。先放下，接著聊別的就好。";
+
+/**
+ * heat-scoring-v1：她剛說不想講的事，端給他的可貼句不能又問一次（照著問會被扣分）。跟扣分用
+ * 同一支 `asksWhatSheWontSay`，把提示那一句接在對話後面看。可貼句照 `keep`：
+ * - all：兩句都要能用，有一句在問就整份打回重寫（第一、二次）。
+ * - one：留下能用的那一句，都不能用就換另一份。
+ * - any：真的都在問，就不給句子，只說一句方向；她要求停止聯絡的，照原本的說法。
+ *
+ * 這一張先只擋「又問」這一道；她不談邀約時擋約她、激她的句子（`hold`）後面的 PR 再加。
+ */
+export function hintWithoutInvites(
+  result: PracticeHintResult,
+  opts: {
+    turns: readonly PracticeTurn[];
+    keep: "all" | "one" | "any";
+  },
+): PracticeHintResult {
+  const her = opts.turns.filter((turn) => turn.role === "ai").at(-1)?.text ??
+    "";
+  const pressing = (text: string) =>
+    asksWhatSheWontSay([...opts.turns, { role: "user", text }]);
+  const replies = result.replies.filter((reply) => !pressing(reply.text));
+  const dropped = result.replies.length - replies.length;
+  if (dropped > 0 && (opts.keep === "all" || replies.length === 0)) {
+    if (opts.keep !== "any") {
+      throw new Error("hint_quality_invalid_invite_route");
+    }
+  }
+  if (dropped === 0) return result;
+  return {
+    ...result,
+    replies,
+    // 有一句被拿掉時，講評可能就在講那一句，整段換成先放下的說明。
+    coaching: REFUSED_TOPIC_GUIDANCE,
+    ...(replies.length === 0
+      ? {
+        noPasteableReason: latestAssistantShowsHostility(her)
+          ? SERVER_NO_PASTEABLE_REASON
+          : REFUSED_TOPIC_GUIDANCE,
+      }
+      : {}),
+  };
 }
 
 /**

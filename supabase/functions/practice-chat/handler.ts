@@ -102,6 +102,12 @@ import {
 import type { TurnResponsePlan } from "./turn_response_plan.ts";
 import { nextReplyStyleState } from "./reply_style_state.ts";
 import {
+  PRESSED_WITHOUT_VERDICT,
+  pressesRefusedTopic,
+  withRefusalRespected,
+  withRefusedTopicPressed,
+} from "./heat_response.ts";
+import {
   type AgencyClassifierSignal,
   type AgencyMode,
   agencyModeFor,
@@ -178,7 +184,9 @@ import {
   HINT_TOOL_SCHEMA,
   hintSystemCachePrefix,
   hintTrustedFactualEvidence,
+  hintWithoutInvites,
   parseHintResult,
+  type PracticeHintResult,
 } from "./hint.ts";
 import { partnerPhotoDenialQuotes } from "./conversation_signals.ts";
 import {
@@ -226,7 +234,7 @@ import {
   parsePersistedGameState,
   type PersistedGameState,
 } from "./game_state.ts";
-import { interviewStretches } from "./stagnation.ts";
+import { coversSession, interviewStretches } from "./stagnation.ts";
 import { inviteMaturityFromLearningScores } from "./invite_maturity.ts";
 import { resolveLearningSeed } from "./learning_seed.ts";
 import {
@@ -246,15 +254,18 @@ import {
   buildStandardAgencyClassifierMessages,
   buildTurnClassifierMessages,
   clampTemperature,
+  type HeatScoringOptions,
   type LearningJudgement,
   parseStandardAgencyClassification,
   parseTurnClassification,
   type PartnerMood,
   type PartnerState,
+  reasonForChange,
   relationshipStageFor,
   type StandardAgencyClassification,
   temperatureBandFor,
   type TurnClassification,
+  withHeatPace,
   withMaxNegativeLearningDeltas,
   withNonPositiveLearningDeltas,
 } from "./temperature.ts";
@@ -726,6 +737,12 @@ function lastUserText(turns: Array<{ role: string; text: string }>): string {
   }
   return "";
 }
+
+/**
+ * 提示的每一句都被拿掉時（她剛說不想講、兩次寫的每一句都在又問）：`fail` 判敗重寫；`today`
+ * 照今天不過濾的提示端出（現在所有 App 都還畫不出「只給一句方向」）。
+ */
+type HintNoneLeft = "fail" | "today";
 
 export type DeepSeekCaller = (args: DeepSeekArgs) => Promise<string>;
 export type ClaudeCaller = (args: ClaudeArgs) => Promise<string>;
@@ -1737,7 +1754,8 @@ async function judgeLearningState(opts: {
   scorePremiseGate?: boolean;
   /**
    * PRACTICE_HEAT_SCORING：Game 的「只問不聊」等只看最近六則，擋下加分的那一則原因
-   * 換成新的。省略＝分數逐字不變。只動怎麼加減，不動判斷器與她怎麼回。
+   * 換成新的；沒接住最多 0 分；合理的拒答不扣分；她不想講他又問保底扣一點。省略＝分數逐字
+   * 不變。只動怎麼加減，不動判斷器與她怎麼回。
    */
   heatScoring?: boolean;
   /** 這一場他說到第幾則；只在 heatScoring 時有用。 */
@@ -1767,6 +1785,20 @@ async function judgeLearningState(opts: {
   // 或分數（golden 的「未設／off／shadow 逐位元組相同」涵蓋分類器 prompt）。
   const agencyDeltaCapActive = opts.agencyMode === "on";
   const heatScoring = opts.heatScoring === true;
+  // 她剛說不想講、他緊接著又問（照提示問的不算在他頭上）：程式自己看得出來，保底扣一點。
+  const pressedRefusedTopic = heatScoring &&
+    pressesRefusedTopic(
+      opts.request.turns,
+      appliedHintSourceText(opts.request),
+    );
+  // 開關關著時是空的：`applyLearningClassification` 收到的跟今天一樣。
+  const scoringOptions: HeatScoringOptions = heatScoring ? { heatScoring } : {};
+  // 新手與 Game 的分數最後都經過下面這一支，所以「越熱越難升」只套這一次。
+  const paced = (
+    judgement: LearningJudgement,
+    temperature: number,
+    game?: { currentFamiliarity: number },
+  ) => heatScoring ? withHeatPace(judgement, temperature, game) : judgement;
   const applyGameLearningIfNeeded = (
     judgement: LearningJudgement,
     currentTemperature: number,
@@ -1774,23 +1806,39 @@ async function judgeLearningState(opts: {
     partnerState: PartnerState | null | undefined,
     protectedAppliedHint: boolean,
   ): LearningJudgement => {
-    if (opts.request.practiceMode !== "game") return judgement;
+    if (opts.request.practiceMode !== "game") {
+      return paced(judgement, currentTemperature);
+    }
+    const mood = judgement.partnerState?.mood ?? partnerState?.mood ?? null;
     const snapshot = evaluateGameFsm({
       turns: opts.request.turns,
       temperatureScore: currentTemperature,
       familiarityScore: currentFamiliarity,
-      partnerMood: judgement.partnerState?.mood ?? partnerState?.mood ?? null,
+      // 她才說不想講就被追問：算分時當她已經在防備，扣多少不看判斷器有沒有寫出來。
+      // 只影響這一次計分，不寫進存檔。
+      partnerMood: pressedRefusedTopic && mood !== "annoyed" ? "guarded" : mood,
       classification: judgement.classification,
-      ...(heatScoring ? { heatScoring, sessionTurns: opts.sessionTurns } : {}),
+      // 開口約不是熟悉度的證據：同一句話多「一起」兩個字，不該多拿一分。
+      ...(heatScoring
+        ? {
+          heatScoring,
+          sessionTurns: opts.sessionTurns,
+          ignoreHisInvite: true,
+        }
+        : {}),
     });
-    return applyGameLearningDelta({
-      judgement,
+    return paced(
+      applyGameLearningDelta({
+        judgement,
+        currentTemperature,
+        currentFamiliarity,
+        snapshot,
+        protectedAppliedHint,
+        ...(heatScoring ? { heatScoring } : {}),
+      }),
       currentTemperature,
-      currentFamiliarity,
-      snapshot,
-      protectedAppliedHint,
-      ...(heatScoring ? { heatScoring } : {}),
-    });
+      { currentFamiliarity },
+    );
   };
   const fallbackForSnapshot = (
     currentTemperature: number,
@@ -1811,6 +1859,7 @@ async function judgeLearningState(opts: {
         },
         deterministic,
         tuning,
+        scoringOptions,
       );
       const enforcedJudgement = crudeOffense
         ? withMaxNegativeLearningDeltas(
@@ -1834,12 +1883,28 @@ async function judgeLearningState(opts: {
         false,
       );
     }
-    const base = fallbackLearningJudgement(
+    const untouched = fallbackLearningJudgement(
       currentTemperature,
       currentFamiliarity,
       currentPartnerState,
     );
-    // PR #88 B1 起保護只把負分抬到 0，而 base 本來就是 0/0，這裡對分數已是
+    // heat-scoring-v1：這是程式自己看得出來的，判斷器壞掉也照扣。
+    const base = pressedRefusedTopic
+      ? {
+        ...untouched,
+        ...applyLearningClassification(
+          {
+            heatScore: currentTemperature,
+            familiarityScore: currentFamiliarity,
+          },
+          PRESSED_WITHOUT_VERDICT,
+          tuning,
+          scoringOptions,
+        ),
+        partnerState: untouched.partnerState,
+      }
+      : untouched;
+    // PR #88 B1 起保護只把負分抬到 0，而 base 平常就是 0/0（開關關著時一定是），這裡對分數已是
     // no-op；Game 那邊也因為 fallback 分類是 neutral 而拿不到正向證據。保留
     // 呼叫，是讓 fallback 日後若改出負分時仍有同一道保底。
     const protectedHint = isExactAppliedHint(opts.request);
@@ -1927,6 +1992,7 @@ async function judgeLearningState(opts: {
       },
       classification,
       tuning,
+      scoringOptions,
     );
     const protectedHint = shouldProtectAppliedHint({
       request: opts.request,
@@ -1946,6 +2012,7 @@ async function judgeLearningState(opts: {
         currentHeat: currentTemperature,
         currentFamiliarity: currentFamiliarity,
         coherence: classification.coherence ?? null,
+        ...(classification.setAside ? { setAside: true } : {}),
         structural: {
           repeatedExactToken: opts.agencyEvidenceRepeatedExactToken ?? false,
           unresolvedCount: opts.agencyEvidenceUnresolvedCount ?? 0,
@@ -2009,9 +2076,26 @@ async function judgeLearningState(opts: {
       currentPartnerState,
       protectedHint,
     );
-    if (!opts.scorePremiseGate) return scored;
-    // issue #283 第二、三刀放在最後（Game 放大之後）：兩道都只夾正分，前面的扣滿／冷卻／
-    // 提示保護算出的 0 或負分原樣通過。
+    // heat-scoring-v1：原因最後才定，照實際的加減寫（`reasonForChange`）。
+    // Game 的鎖（只問不聊等）先擋成 0 的那一則例外：就算她同時起了防備，也照鎖的那一句
+    // 中性原因寫，不在聊到一半時唸他（規格「一句話怎麼變成分數」）。只有那個鎖會換原因。
+    const lockedByStagnation = scored.reason !== withPartnerState.reason;
+    const told = (judgement: LearningJudgement): LearningJudgement =>
+      heatScoring && !lockedByStagnation
+        ? {
+          ...judgement,
+          reason: reasonForChange({
+            judgement,
+            earned: scored.reason,
+            currentHeat: currentTemperature,
+            classification,
+            deltaCapApplied: capApplied,
+          }),
+        }
+        : judgement;
+    if (!opts.scorePremiseGate) return told(scored);
+    // issue #283 第二、三刀放在最後（Game 放大、越熱越難升的打折之後）：兩道都只夾正分，
+    // 前面的扣滿／冷卻／提示保護算出的 0 或負分原樣通過。
     const gated = applyScorePremiseGates({
       judgement: scored,
       currentHeat: currentTemperature,
@@ -2019,7 +2103,7 @@ async function judgeLearningState(opts: {
       classification,
     });
     return {
-      ...gated.judgement,
+      ...told(gated.judgement),
       // 主審第 1 輪 P2：安全覆寫把整份分類換掉時，分數不是第一刀造成的，不記在它頭上。
       scorePremiseGateApplied: premised !== parsedClassification &&
           overridden === premised && gated.applied === "none"
@@ -2069,7 +2153,7 @@ async function judgeLearningState(opts: {
       jsonMode: true,
       timeoutMs: DEEPSEEK_TIMEOUT_MS,
     });
-    const parsedClassification: TurnClassification = parseTurnClassification(
+    const judgedClassification: TurnClassification = parseTurnClassification(
       rawClassification,
       {
         requireImpact: opts.request.appliedHintText !== undefined,
@@ -2078,6 +2162,15 @@ async function judgeLearningState(opts: {
         ...(opts.scorePremiseGate ? { requirePremise: true } : {}),
       },
     );
+    // 不想講、有急事不扣分，是計分的規則：單獨開計分時就有，不用等到「回應」打開。
+    // 接著，她不想講他又問的那一句至少算太急；照提示問的只拿掉加分。
+    const parsedClassification = heatScoring
+      ? withRefusedTopicPressed(
+        withRefusalRespected(judgedClassification, opts.request.turns),
+        opts.request.turns,
+        pressedRefusedTopic,
+      )
+      : judgedClassification;
     // Phase 2.6：repair-first 用掉的欄位進 telemetry（只有欄位名，沒有內容）。
     // 這是「解析失敗率」的替代觀測——舊行為是整筆作廢走 fallback，看得到失敗
     // 卻看不到是哪個欄位；現在失敗率降下來了，改用這一筆看修了什麼。
@@ -3360,6 +3453,55 @@ export function createPracticeChatHandler(
       }
 
       const requestIsPrefetch = request.prefetch === true;
+      // 「她不想講又問」從計分打開那天就會扣，所以那種提示從同一天起就不端出去。
+      const hintCheckOn = heatScoringOn;
+      /**
+       * 存過的提示（預先載入的、已領過又重送的）再端出來以前，照現在的對話再看一次：又問她
+       * 不想講的那一張不端出去。開關關著、形狀看不懂的就原樣。
+       */
+      const storedHintForNow = (
+        stored: Record<string, unknown>,
+      ): Record<string, unknown> => {
+        if (
+          !hintCheckOn || typeof stored.coaching !== "string" ||
+          !Array.isArray(stored.replies) ||
+          !stored.replies.every((reply) =>
+            isPlainObject(reply) && typeof reply.text === "string"
+          )
+        ) return stored;
+        const original = stored as unknown as PracticeHintResult;
+        const checked = hintWithoutInvites(original, {
+          turns: request.turns,
+          keep: "any",
+        });
+        return checked === original ? stored : { ...stored, ...checked };
+      };
+      /** 存著的那份每一句都在又問，過濾後一句都不剩。 */
+      const storedHintHasNoneLeft = (
+        stored: Record<string, unknown>,
+      ): boolean => {
+        const checked = storedHintForNow(stored);
+        return checked !== stored && Array.isArray(checked.replies) &&
+          checked.replies.length === 0;
+      };
+      /**
+       * 這一份實際端出去的樣子。每一句都在又問時，現在所有 App 都還畫不出「只給一句方向」，
+       * 照今天給整份，不叫他重按（重按結果一樣）；照提示問本來就只是不加分，不扣。
+       */
+      const servedHint = (
+        snapshot: Record<string, unknown>,
+      ): Record<string, unknown> =>
+        storedHintHasNoneLeft(snapshot) ? snapshot : storedHintForNow(snapshot);
+      const hintResponse = (
+        snapshot: Record<string, unknown>,
+        deductedThisCall = 0,
+      ): Response =>
+        jsonResponse(
+          responsePayloadWithCurrentUsage(
+            servedHint(snapshot),
+            deductedThisCall,
+          ),
+        );
       const prefetchEnabled = isHintPrefetchEnabled(
         deps.getEnv("PRACTICE_HINT_PREFETCH_ENABLED"),
       );
@@ -3521,11 +3663,9 @@ export function createPracticeChatHandler(
         });
         return {
           kind: "response",
-          response: jsonResponse(
-            responsePayloadWithCurrentUsage(
-              row.stored_result,
-              row.did_charge ? PRACTICE_QUOTA_COST : 0,
-            ),
+          response: hintResponse(
+            row.stored_result,
+            row.did_charge ? PRACTICE_QUOTA_COST : 0,
           ),
         };
       };
@@ -3577,9 +3717,7 @@ export function createPracticeChatHandler(
           });
           return {
             kind: "response",
-            response: jsonResponse(
-              responsePayloadWithCurrentUsage(row.stored_result),
-            ),
+            response: hintResponse(row.stored_result),
           };
         }
         return { kind: "fresh" };
@@ -3629,9 +3767,7 @@ export function createPracticeChatHandler(
         ) {
           return {
             kind: "response",
-            response: jsonResponse(
-              responsePayloadWithCurrentUsage(row.stored_result),
-            ),
+            response: hintResponse(row.stored_result),
           };
         }
         if (
@@ -3706,9 +3842,7 @@ export function createPracticeChatHandler(
             practiceMode: request.practiceMode,
           });
         }
-        return jsonResponse(
-          responsePayloadWithCurrentUsage(preflightDecision.result),
-        );
+        return hintResponse(preflightDecision.result);
       }
       if (preflightDecision.kind === "legacyReplacementClaim") {
         const replacement = await claimLegacyHintReplacement();
@@ -3723,6 +3857,9 @@ export function createPracticeChatHandler(
       } else if (preflightDecision.kind === "prefetchedConsume") {
         const gateResponse = mutableHintGateResponse();
         if (gateResponse) return gateResponse;
+        // 預先寫好的那份就算每一句都在又問，也照今天的路領走（`servedHint` 會整份給）：
+        // 丟掉重寫會跳過「這份是哪一輪寫的」的檢查而多扣一點，重寫逾時還會讓本來拿得到
+        // 提示的人拿到 503（主審第 1 輪 P1）。
         if (prefetchEnabled) {
           const settled = await settlePrefetchedHint();
           if (settled.kind === "response") return settled.response;
@@ -3893,9 +4030,7 @@ export function createPracticeChatHandler(
             freshHintClaimed = true;
             break;
           }
-          return jsonResponse(
-            responsePayloadWithCurrentUsage(claimHintRow.stored_result),
-          );
+          return hintResponse(claimHintRow.stored_result);
         }
         if (
           prefetchEnabled &&
@@ -4005,6 +4140,7 @@ export function createPracticeChatHandler(
         | ((
           raw: string,
           override?: { finalDegradePass?: boolean },
+          noneLeft?: HintNoneLeft,
         ) => ReturnType<typeof parseHintResult>)
         | null = null;
       const hintGenerationStartedAt = performance.now();
@@ -4160,13 +4296,21 @@ export function createPracticeChatHandler(
             }
             : {}),
         } as const;
-        hintParseCandidate = (raw, override) => {
+        hintParseCandidate = (raw, override, noneLeft = "fail") => {
           const findingCodes: string[] = [];
-          const parsed = parseHintResult(raw, {
+          const written = parseHintResult(raw, {
             ...generatedHintParseOptions,
             onQualityFinding: (code) => findingCodes.push(code),
             ...override,
           });
+          // 她剛說不想講的事，提示不教他又問：前兩次有一張在問就打回重寫，最後補救時留下
+          // 能用的那一張；`today`＝兩份的每一句都在問，照今天整份給。
+          const parsed = !hintCheckOn || noneLeft === "today"
+            ? written
+            : hintWithoutInvites(written, {
+              turns: request.turns,
+              keep: override?.finalDegradePass === true ? "one" : "all",
+            });
           const result = {
             ...parsed,
             replies: parsed.replies.map((reply) => ({
@@ -4271,14 +4415,22 @@ export function createPracticeChatHandler(
         // 2026-08-05：正常一定要有輸出）。偏好門已不殺卡，會走到這裡的偏好
         // 違規早已是 finding。走 hintParseCandidate 同一條路徑以保留
         // server-authored decision。必須排在 releaseHintGeneration 之前。
-        const degradedHint =
+        const degradeHint = (noneLeft: HintNoneLeft) =>
           e instanceof SingleShotExhaustedError && hintParseCandidate
             ? degradeStructuralHintCandidate({
               failures: e.attemptFailures,
               parse: (raw) =>
-                hintParseCandidate!(raw, { finalDegradePass: true }),
+                hintParseCandidate!(
+                  raw,
+                  { finalDegradePass: true },
+                  noneLeft,
+                ),
             })
             : null;
+        // 兩次寫的每一句都在又問她不想講的事：照今天的提示整份端出，不回可重試的錯誤
+        // （再按結果一樣）。開關關著時不會走第二次。
+        const degradedHint = degradeHint("fail") ??
+          (hintCheckOn ? degradeHint("today") : null);
         if (degradedHint) {
           hintResult = degradedHint.result;
           hintModel = degradedHint.model;
@@ -4567,14 +4719,12 @@ export function createPracticeChatHandler(
         return jsonResponse(hintPrefetchAck());
       }
       if (hintRequestId && isPlainObject(recordRow.stored_result)) {
-        return jsonResponse(
-          responsePayloadWithCurrentUsage(
-            recordRow.stored_result,
-            recordRow.did_charge ? PRACTICE_QUOTA_COST : 0,
-          ),
+        return hintResponse(
+          recordRow.stored_result,
+          recordRow.did_charge ? PRACTICE_QUOTA_COST : 0,
         );
       }
-      return jsonResponse(responsePayloadWithCurrentUsage({
+      return hintResponse({
         ...hintResult,
         hintUsedCount,
         generationSource: "model",
@@ -4584,7 +4734,7 @@ export function createPracticeChatHandler(
         provider: hintProvider,
         model: hintModel,
         generatedAt,
-      }, deducted));
+      }, deducted);
     }
 
     if (
@@ -6273,6 +6423,13 @@ export function createPracticeChatHandler(
                 request.turns,
                 sessionTurns,
               ),
+              // 對話涵蓋整場時照重數的段數記：開關中途才打開，舊帳的句數不會被當成段數。
+              // 另一個請求先落了帳（回傳的輪數跟一開始讀到的對不上）就不直接採用：這邊
+              // 的 `sessionTurns` 是照舊輪數推的，會把已經記下的那一段蓋成 0（主審 P2）。
+              ...(coversSession(request.turns, sessionTurns) &&
+                  newAiCount === ledger.aiCount + 1
+                ? { interviewStretchesWhole: true }
+                : {}),
             }
             : {}),
         }),
@@ -6537,7 +6694,15 @@ export function createPracticeChatHandler(
       // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。
       ...(partnerInviteConsistencyOn ? { partnerInviteConsistency: true } : {}),
       // PRACTICE_HEAT_SCORING 生效（有分數的模式）才有這個 key。
-      ...(heatScoringOn && assistedMode ? { heatScoring: true } : {}),
+      // heatPressed＝她剛說不想講、他又問，由程式保底扣的那一輪。
+      ...(heatScoringOn && assistedMode
+        ? {
+          heatScoring: true,
+          ...(pressesRefusedTopic(request.turns, appliedHintSourceText(request))
+            ? { heatPressed: true }
+            : {}),
+        }
+        : {}),
       // Phase 2：delta cap 是否真的壓過這一輪的 heat／familiarity delta。
       // Codex round-2 P0-2：旗標 off 時這個 key **根本不存在**（不是 "none"）
       // ——`main` 的 telemetry 沒有它，填預設值等於旗標關著的 log 也多一個欄位。

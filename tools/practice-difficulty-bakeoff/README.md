@@ -43,6 +43,11 @@ DEEPSEEK_API_KEY=... deno run \
 | `--out=DIR`            | 腳本目錄下的 `out/`                         | 輸出目錄。預設落在 `tools/practice-difficulty-bakeoff/out/`，與 cwd 無關；顯式帶 `--out=DIR` 時才相對執行時的 cwd 解析                                                                                                  |
 | `--profileId=ID`       | `practice_girl_001`（`DEFAULT_PROFILE_ID`） | 固定 persona，排除人設差異干擾                                                                                                                                                                                          |
 | `--context=M`          | `full`                                      | `full`＝production 同款注入（固定 fixture：認識管道、台北時間、生活情境、記憶摘要、朋友圈貼文）；`minimal`＝只排除這五個 context 區塊的對照（分類時序、`assistantReply`、partner state 累積為保真修復，兩種模式都生效） |
+| `--heatScoring=V`      | `off`                                       | `on`＝照 `PRACTICE_HEAT_SCORING` 開著時的規則算分（Game 的鎖看整場、沒接住最多 0 分、不想講不扣分、越熱越難升）；`off`＝跟今天一樣                                                                                      |
+| `--scorePremiseGate=V` | `off`                                       | `on`＝照 `PRACTICE_SCORE_PREMISE_GATE` 開著時的規則（判定多問兩題；她沒出題不算通過、她還在防備不加分、整段的上限）；`off`＝跟今天一樣                                                                                  |
+
+兩個選項都只影響有分數的模式（`beginner`、`game`）。量「越熱越難升」前後差多少，就同一組參數各跑一次
+`off` 與 `on`，輸出到不同的 `--out`。
 
 Smoke test（只跑 1 場、6 輪 + debrief）：
 
@@ -117,7 +122,8 @@ deno run --env-file="$env:USERPROFILE\.vibesync-secrets\local-evals.env" `
   seed，三難度共用同一份， deterministic 可重現。
 - 每輪紀錄補：`partnerMood`、`promptChars`、`challengeGateApplied`（新手獎勵
   閘門適用的輪次填是否被夾到 0：challenge、normal，以及這一輪開始前熱度 > 40 的
-  easy；其他為 `null`。PR #88 起範圍擴大，欄位名沿用舊名方便新舊 raw.json 對照）。
+  easy；其他為 `null`。PR #88 起範圍擴大，欄位名沿用舊名方便新舊 raw.json
+  對照）。
 - 工具自測：`deno test --allow-read --allow-env tools/practice-difficulty-bakeoff/bakeoff_test.ts`
   （零外部 API 呼叫，用 fake ModelCaller 驗呼叫形狀與順序；deno.land std assert
   依賴首次解析仍需模組快取或網路）。

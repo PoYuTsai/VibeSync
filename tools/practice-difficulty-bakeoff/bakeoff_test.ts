@@ -4,11 +4,13 @@ import {
   assert,
   assertEquals,
   assertNotEquals,
+  assertThrows,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   BAKEOFF_MEMORY_SUMMARY,
   BAKEOFF_MOMENT_BODY,
   buildBakeoffContextFixture,
+  parseArgs,
   runOneSession,
 } from "./bakeoff.ts";
 import { resolvePracticeProfile } from "../../supabase/functions/practice-chat/practice_persona.ts";
@@ -302,5 +304,130 @@ Deno.test("game 模式：chat prompt 帶 gameMode 區塊，gameState 逐輪演�
   for (const turn of record.turns) {
     assertEquals(typeof turn.heatDelta, "number");
     assertEquals(turn.challengeGateApplied, null);
+  }
+});
+
+// 以下兩條都用假的模型（上面的 makeFakeCaller），不連網、不花錢。
+Deno.test("--heatScoring：預設關，跟沒有這個選項一樣；開著時加分照開關的規則、溫度不會跑得比較快", async () => {
+  assertEquals(parseArgs([]).heatScoring, false);
+  assertEquals(parseArgs(["--heatScoring=off"]).heatScoring, false);
+  assertEquals(parseArgs(["--heatScoring=on"]).heatScoring, true);
+  assertThrows(
+    () => parseArgs(["--heatScoring=yes"]),
+    Error,
+    "bakeoff_invalid_heat_scoring",
+  );
+  const ends: Record<string, (number | null)[]> = {};
+  for (const practiceMode of ["beginner", "game"] as const) {
+    const run = (heatScoring?: boolean) =>
+      runOneSession({
+        callModel: makeFakeCaller(
+          [],
+          Array(20).fill({
+            ...DEFAULT_CLASSIFICATION,
+            connection: "caught",
+            impact: "strong",
+          }),
+        ),
+        difficulty: "easy",
+        scriptId: "high_quality",
+        runIndex: 1,
+        profileId: "practice_girl_004",
+        contextMode: "minimal",
+        practiceMode,
+        heatScoring,
+      });
+    const off = await run(), explicit = await run(false), on = await run(true);
+    assertEquals(explicit, off);
+    assert(on.finalTemperature !== null && off.finalTemperature !== null);
+    assert(
+      on.finalTemperature < off.finalTemperature,
+      `${practiceMode} ${on.finalTemperature} ${off.finalTemperature}`,
+    );
+    for (const [i, turn] of on.turns.entries()) {
+      assert((turn.heatDelta ?? 0) >= 0);
+      // 每一句都不會比今天加得多。
+      assert((turn.heatDelta ?? 0) <= (off.turns[i].heatDelta ?? 0));
+    }
+    // Game 的熟悉度也打折。
+    if (practiceMode === "game") {
+      assert(on.finalFamiliarity! < off.finalFamiliarity!);
+    }
+    ends[practiceMode] = [off.finalTemperature, on.finalTemperature];
+  }
+  // 一般模式沒有分數：帶了選項也一樣。
+  const standard = (heatScoring?: boolean) =>
+    runOneSession({
+      callModel: makeFakeCaller([]),
+      difficulty: "easy",
+      scriptId: "high_quality",
+      runIndex: 1,
+      profileId: "practice_girl_004",
+      contextMode: "minimal",
+      practiceMode: "standard",
+      heatScoring,
+      scorePremiseGate: heatScoring,
+    });
+  assertEquals(await standard(true), await standard());
+  console.log(
+    "[bakeoff_test] 六句都接得很好，結束時的溫度（今天／開著）",
+    ends,
+  );
+});
+
+Deno.test("--scorePremiseGate：預設關，跟原本一樣；開著時判斷器多問兩題，她還在防備就不加分，她放鬆了才加", async () => {
+  assertEquals(parseArgs([]).scorePremiseGate, false);
+  assertEquals(parseArgs(["--scorePremiseGate=on"]).scorePremiseGate, true);
+  assertThrows(
+    () => parseArgs(["--scorePremiseGate=yes"]),
+    Error,
+    "bakeoff_invalid_score_premise_gate",
+  );
+  const PREMISE = { herTestBeforeUser: false, overallWarmth: "warm" };
+  const slip = { connection: "missed", impact: "strong" };
+  const caught = { connection: "caught", impact: "strong" };
+  for (const practiceMode of ["beginner", "game"] as const) {
+    const run = async (
+      scorePremiseGate: boolean | undefined,
+      partnerMood: string,
+      extra: Record<string, unknown> = {},
+    ) => {
+      const calls: Parameters<typeof makeFakeCaller>[0] = [];
+      const record = await runOneSession({
+        callModel: makeFakeCaller(
+          calls,
+          [slip, ...Array(19).fill(caught)].map((judged) => ({
+            ...DEFAULT_CLASSIFICATION,
+            ...judged,
+            partnerMood,
+            moodConfidence: 0.9,
+            ...extra,
+          })),
+        ),
+        difficulty: "easy",
+        scriptId: "high_quality",
+        runIndex: 1,
+        profileId: "practice_girl_004",
+        contextMode: "minimal",
+        practiceMode,
+        heatScoring: true,
+        scorePremiseGate,
+      });
+      return {
+        record,
+        asked: calls.some((c) => c.promptText.includes("herTestBeforeUser")),
+        gains: record.turns.map((t) => t.heatDelta ?? 0),
+      };
+    };
+    const off = await run(undefined, "guarded");
+    assertEquals(await run(false, "guarded"), off);
+    assertEquals(off.asked, false);
+    assert(off.gains.some((d) => d > 0));
+    const on = await run(true, "guarded", PREMISE);
+    assertEquals(on.asked, true);
+    assert(on.gains[0] < 0 && on.gains.slice(1).every((d) => d === 0));
+    // 她放鬆了：第一句失誤照扣，下一句照加（這一場還在 40 度以下，不打折，加的不比扣的少）。
+    const eased = await run(true, "neutral", PREMISE);
+    assert(eased.gains[0] < 0 && eased.gains[1] >= -eased.gains[0]);
   }
 });

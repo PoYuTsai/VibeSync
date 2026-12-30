@@ -35,12 +35,25 @@ import {
   applyChallengeRewardGate,
   applyLearningClassification,
   applyPartnerStateUpdate,
+  applyScorePremiseGates,
+  applyTestPremise,
   beginnerRewardGateActive,
   buildTurnClassifierMessages,
+  type HeatScoringOptions,
   parseTurnClassification,
   type PartnerState,
   type TurnClassification,
+  withHeatPace,
 } from "../../supabase/functions/practice-chat/temperature.ts";
+import {
+  pressesRefusedTopic,
+  withRefusalRespected,
+  withRefusedTopicPressed,
+} from "../../supabase/functions/practice-chat/heat_response.ts";
+import {
+  coversSession,
+  interviewStretches,
+} from "../../supabase/functions/practice-chat/stagnation.ts";
 import {
   type AcquaintanceOrigin,
   buildAcquaintanceOrigin,
@@ -344,9 +357,20 @@ export async function runOneSession(args: {
   profileId: string;
   contextMode: ContextMode;
   practiceMode?: BakeoffPracticeMode;
+  /**
+   * 照 `PRACTICE_HEAT_SCORING` 開著時的規則算分（升溫改版 PR 1、3、6：Game 的鎖看整場、
+   * 沒接住最多 0 分、不想講不扣分、越熱越難升）。省略＝關，跟今天一樣。
+   */
+  heatScoring?: boolean;
+  /** 照 `PRACTICE_SCORE_PREMISE_GATE` 開著時的規則：判定多問兩題、最後多兩道擋加分。省略＝關。 */
+  scorePremiseGate?: boolean;
 }): Promise<RunRecord> {
   const practiceMode = args.practiceMode ?? "beginner";
   const assistedMode = practiceMode !== "standard";
+  // 兩個開關都只管有分數的模式；一般模式沒有分數，帶了也沒有作用。
+  const heatScoring = assistedMode && args.heatScoring === true;
+  const scorePremiseGate = assistedMode && args.scorePremiseGate === true;
+  const scoringOptions: HeatScoringOptions = heatScoring ? { heatScoring } : {};
   const profile = resolvePracticeProfile({
     difficulty: args.difficulty,
     profileId: args.profileId,
@@ -387,6 +411,10 @@ export async function runOneSession(args: {
     turns.push({ role: "user", text: userText });
     const temperatureBefore = temperature;
     const familiarityBefore = familiarity;
+    // 這一場他說了幾則（含這一則）；跟 handler 的 `sessionTurns` 同一個數字。
+    const gameFsmOptions = heatScoring
+      ? { heatScoring, sessionTurns: i + 1 }
+      : {};
 
     // 對齊 handler.ts:4200-4225 的兩種注入形狀：assisted（beginner/game）帶
     // practiceMode＋分數＋（game）gameState；standard 完全不帶 practiceMode
@@ -398,6 +426,7 @@ export async function runOneSession(args: {
         familiarityScore: familiarity,
         partnerState,
         ...(practiceMode === "game" ? { gameState } : {}),
+        ...gameFsmOptions,
         ...chatContext,
       })
       : buildChatMessages(turns, profile, {
@@ -423,6 +452,8 @@ export async function runOneSession(args: {
       } chat`,
     );
 
+    // 她剛說不想講、他緊接著又問：程式自己看得出來（這個工具沒有套用提示）。
+    const pressedRefusedTopic = heatScoring && pressesRefusedTopic(turns);
     // 分類發生在取得回覆**之後**、且帶 assistantReply＝剛生成的女孩回覆——
     // 對齊 handler.ts 的真實呼叫形狀（分類器看得到她這一輪說了什麼）。
     const classification = await withRetry(
@@ -434,13 +465,25 @@ export async function runOneSession(args: {
             heatScore: temperature,
             familiarityScore: familiarity,
             assistantReply: reply,
+            ...(scorePremiseGate ? { premiseEnabled: true } : {}),
           }),
           maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
           temperature: TEMPERATURE_JUDGE_TEMPERATURE,
           jsonMode: true,
           timeoutMs: MODEL_TIMEOUT_MS,
         });
-        return parseTurnClassification(raw, {});
+        const judged = parseTurnClassification(
+          raw,
+          scorePremiseGate ? { requirePremise: true } : {},
+        );
+        // 對齊 handler.ts：不想講、有急事的那一句不扣分；她不想講他又問，至少算太急。
+        return heatScoring
+          ? withRefusedTopicPressed(
+            withRefusalRespected(judged, turns),
+            turns,
+            pressedRefusedTopic,
+          )
+          : judged;
       },
       CHAT_GENERATION_ATTEMPTS,
       `${args.difficulty}/${args.scriptId}/run${args.runIndex}/round${
@@ -456,10 +499,15 @@ export async function runOneSession(args: {
       classification,
     );
 
+    // 她沒出題就沒有「通過測試」：查表之前先把 passed 當成 none（issue #283 第一刀）。
+    const scored = scorePremiseGate
+      ? applyTestPremise(classification)
+      : classification;
     const rawJudgement = applyLearningClassification(
       { heatScore: temperature, familiarityScore: familiarity },
-      classification,
+      scored,
       tuning,
+      scoringOptions,
     );
     // 新手獎勵閘門：適用範圍與 handler.ts 同一支 beginnerRewardGateActive
     // （新手三種難度全套、不看熱度；Game 有自己的閘門）。
@@ -469,11 +517,11 @@ export async function runOneSession(args: {
         judgement: rawJudgement,
         currentHeat: temperature,
         currentFamiliarity: familiarity,
-        classification,
+        classification: scored,
       })
       : rawJudgement;
     // game 分數走 applyGameLearningDelta（對齊 handler.ts applyGameLearningIfNeeded）
-    const judgement = practiceMode === "game"
+    const amplified = practiceMode === "game"
       ? applyGameLearningDelta({
         judgement: gated,
         currentTemperature: temperature,
@@ -482,12 +530,38 @@ export async function runOneSession(args: {
           turns,
           temperatureScore: temperature,
           familiarityScore: familiarity,
-          partnerMood: nextPartnerState.mood,
-          classification,
+          // 她才說不想講就被追問：算分時當她已經在防備（同 handler.ts）。
+          partnerMood:
+            pressedRefusedTopic && nextPartnerState.mood !== "annoyed"
+              ? "guarded"
+              : nextPartnerState.mood,
+          classification: scored,
+          // 開口約不算進熟悉度的倍率（只有計分這一次）。
+          ...(heatScoring ? { ...gameFsmOptions, ignoreHisInvite: true } : {}),
         }),
         protectedAppliedHint: false,
+        ...(heatScoring ? { heatScoring } : {}),
       })
       : gated;
+    // 越熱越難升：新手與 Game 都走，接在 Game 的放大後面。
+    const paced = heatScoring
+      ? withHeatPace(
+        amplified,
+        temperature,
+        practiceMode === "game"
+          ? { currentFamiliarity: familiarity }
+          : undefined,
+      )
+      : amplified;
+    // issue #283 第二、三刀接在最後：她還在防備不加分、整段的上限。只夾正分。
+    const judgement = scorePremiseGate
+      ? applyScorePremiseGates({
+        judgement: paced,
+        currentHeat: temperature,
+        currentFamiliarity: familiarity,
+        classification: scored,
+      }).judgement
+      : paced;
     if (practiceMode === "game") {
       // 對齊 handler.ts:4331-4352：ledger 快照必須走 ForLedger 版並吃
       // 判定後分數，再 buildNextGameState 演進到下一輪。
@@ -498,9 +572,18 @@ export async function runOneSession(args: {
           temperatureScore: judgement.score,
           familiarityScore: judgement.familiarityScore,
           partnerMood: nextPartnerState.mood,
-          classification,
+          classification: scored,
+          ...gameFsmOptions,
         }),
         now: new Date(),
+        ...(heatScoring
+          ? {
+            interviewStretches: interviewStretches(turns, i + 1),
+            ...(coversSession(turns, i + 1)
+              ? { interviewStretchesWhole: true }
+              : {}),
+          }
+          : {}),
       });
     }
     partnerState = nextPartnerState;
@@ -553,6 +636,9 @@ export async function runOneSession(args: {
               }
               : {}),
             ...(practiceMode === "game" ? { gameState } : {}),
+            ...(heatScoring
+              ? { heatScoring, sessionTurns: userMessages.length }
+              : {}),
             ...debriefContext,
           }),
           maxTokens: DEBRIEF_MAX_TOKENS,
@@ -599,6 +685,10 @@ interface CliOptions {
   outDir: string;
   profileId: string;
   contextMode: ContextMode;
+  /** `--heatScoring=on`：照 PRACTICE_HEAT_SCORING 開著時的規則算分。預設 off。 */
+  heatScoring: boolean;
+  /** `--scorePremiseGate=on`：照 PRACTICE_SCORE_PREMISE_GATE 開著時的規則。預設 off。 */
+  scorePremiseGate: boolean;
 }
 
 export function parseArgs(argv: string[]): CliOptions {
@@ -615,6 +705,8 @@ export function parseArgs(argv: string[]): CliOptions {
     // （認識管道／時間／情境／記憶／貼文）作對照；分類時序、assistantReply、
     // partner state 累積是保真修復，兩種模式都生效，minimal 不是舊版工具的行為。
     contextMode: "full",
+    heatScoring: false,
+    scorePremiseGate: false,
   };
 
   for (const arg of argv) {
@@ -687,6 +779,24 @@ export function parseArgs(argv: string[]): CliOptions {
         opts.contextMode = value;
         break;
       }
+      case "heatScoring": {
+        if (value !== "on" && value !== "off") {
+          throw new Error(
+            `bakeoff_invalid_heat_scoring: "${value}"（合法值：off（預設，跟今天一樣）、on（照 PRACTICE_HEAT_SCORING 開著時的規則算分））`,
+          );
+        }
+        opts.heatScoring = value === "on";
+        break;
+      }
+      case "scorePremiseGate": {
+        if (value !== "on" && value !== "off") {
+          throw new Error(
+            `bakeoff_invalid_score_premise_gate: "${value}"（合法值：off（預設，跟今天一樣）、on（照 PRACTICE_SCORE_PREMISE_GATE 開著時的規則））`,
+          );
+        }
+        opts.scorePremiseGate = value === "on";
+        break;
+      }
       case "modes": {
         const ids = value.split(",").map((s) => s.trim()).filter(Boolean);
         for (const id of ids) {
@@ -701,7 +811,7 @@ export function parseArgs(argv: string[]): CliOptions {
       }
       default:
         throw new Error(
-          `bakeoff_unknown_cli_flag: "--${key}"（支援：--provider、--runs、--scripts、--difficulties、--modes、--out、--profileId、--context）`,
+          `bakeoff_unknown_cli_flag: "--${key}"（支援：--provider、--runs、--scripts、--difficulties、--modes、--out、--profileId、--context、--heatScoring、--scorePremiseGate）`,
         );
     }
   }
@@ -897,7 +1007,11 @@ async function main(): Promise<void> {
       modelLabelFor(opts.provider)
     }）模式=${opts.modes.join(",")} 難度=${opts.difficulties.join(",")} 腳本=${
       opts.scripts.join(",")
-    } runs=${opts.runs} profileId=${opts.profileId} context=${opts.contextMode} outDir=${opts.outDir}`,
+    } runs=${opts.runs} profileId=${opts.profileId} context=${opts.contextMode} heatScoring=${
+      opts.heatScoring ? "on" : "off"
+    } scorePremiseGate=${
+      opts.scorePremiseGate ? "on" : "off"
+    } outDir=${opts.outDir}`,
   );
 
   const results: RunRecord[] = [];
@@ -914,6 +1028,8 @@ async function main(): Promise<void> {
               profileId: opts.profileId,
               contextMode: opts.contextMode,
               practiceMode,
+              ...(opts.heatScoring ? { heatScoring: true } : {}),
+              ...(opts.scorePremiseGate ? { scorePremiseGate: true } : {}),
             });
             results.push(record);
             console.log(

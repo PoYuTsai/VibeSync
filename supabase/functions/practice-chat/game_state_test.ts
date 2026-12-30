@@ -285,3 +285,40 @@ Deno.test("落帳走 evaluateGameFsmForLedger 後，ledger 不會把速約階梯
     fresh.speedInviteDirection,
   );
 });
+
+Deno.test("連問段數：平常跟舊帳取大的（對話被截掉也不倒退）；對話涵蓋整場時照重數的記，舊帳的句數不會被當成段數", () => {
+  const initial = initialPersistedGameState();
+  const previous = {
+    ...initial,
+    failureCounts: { ...initial.failureCounts, BORING: 7, TOOL_GUY: 2 },
+  };
+  const next = (opts: Record<string, unknown>) =>
+    buildNextGameState({ previous, snapshot: baseSnapshot, ...opts })
+      .failureCounts;
+  // 沒帶段數（計分關著）：照舊每一則加 1。
+  assertEquals(next({}).BORING, 8);
+  assertEquals(next({ interviewStretches: 1 }).BORING, 7);
+  assertEquals(next({ interviewStretches: 9 }).BORING, 9);
+  assertEquals(
+    next({ interviewStretches: 1, interviewStretchesWhole: true }).BORING,
+    1,
+  );
+  assertEquals(
+    next({ interviewStretches: 0, interviewStretchesWhole: true }).BORING,
+    0,
+  );
+  // 沒帶段數時，「涵蓋整場」單獨出現沒有作用；別的計數都不動。
+  assertEquals(next({ interviewStretchesWhole: true }).BORING, 8);
+  assertEquals(
+    next({ interviewStretches: 1, interviewStretchesWhole: true }).TOOL_GUY,
+    next({}).TOOL_GUY,
+  );
+  // 壞值不會寫進存檔。
+  for (const bad of [-3, NaN, 1e9, 2.6]) {
+    const count = next({
+      interviewStretches: bad,
+      interviewStretchesWhole: true,
+    }).BORING;
+    assert(Number.isInteger(count) && count >= 0 && count <= 999, String(bad));
+  }
+});
