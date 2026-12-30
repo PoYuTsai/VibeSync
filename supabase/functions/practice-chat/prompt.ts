@@ -1074,11 +1074,18 @@ export function buildChatPromptBundle(
      * 不主動約；她先約、他接了不能怪他太快）。其餘情況 system prompt 逐位元組不變。
      */
     partnerInviteConsistency?: boolean;
+    /**
+     * PRACTICE_SELF_CONSISTENCY（server-only；預設關）。只在 agency `on` 生效：
+     * planner 強制她問他一件事時，她上一則已經在問就不塞，題目改讀認識管道的
+     * `askFocus`。未傳或 agency off／shadow 時 plan 與 system prompt 逐位元組不變。
+     */
+    selfConsistency?: boolean;
   } = {},
 ): ChatPromptBundle {
   const agencyMode = options.agencyMode ?? "off";
   const agencyPrompt = agencyMode === "on";
   const photoMemoryFix = agencyPrompt && options.photoMemoryFix === true;
+  const selfConsistency = agencyPrompt && options.selfConsistency === true;
   const partnerInviteConsistency = agencyPrompt &&
     options.practiceMode === "beginner" &&
     options.partnerInviteConsistency === true;
@@ -1218,9 +1225,12 @@ export function buildChatPromptBundle(
       agency: agencyDecision,
       // Phase 3.8：只在旗標 on 傳好奇點；off／shadow 傳 null，plan 逐字不變。
       askUserFocus: agencyPrompt
-        ? options.acquaintanceOrigin?.curiosityFocus ?? null
+        ? (selfConsistency
+          ? options.acquaintanceOrigin?.askFocus
+          : options.acquaintanceOrigin?.curiosityFocus) ?? null
         : null,
       askedAboutUser: options.agencyState?.askedAboutUser ?? false,
+      ...(selfConsistency ? { selfConsistency: true } : {}),
       // Phase 4.0：只在旗標 on 傳；off／shadow 傳 null，plan 逐字不變。
       agencyProfile: agencyPrompt ? agencyProfile : null,
     })

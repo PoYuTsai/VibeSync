@@ -62,6 +62,13 @@ export interface AcquaintanceOrigin {
    * 陌生接觸問為什麼找她、朋友介紹問跟介紹人的關係）。不是台詞，她自己決定怎麼問。
    */
   curiosityFocus: string;
+  /**
+   * PRACTICE_SELF_CONSISTENCY 開著時，planner 強制她問他一件事改用這一題（關著仍讀
+   * `curiosityFocus`）。跟 `curiosityFocus` 的差別：不問「認識那天」的事——那一類
+   * 題目逼她自己補場景（2026-12-30 Nora 真機：問「你那天怎麼會出現在我們公司」，
+   * 再把「我們公司」賴給玩家），改問好回答、能接著聊的日常。只能是一個問題。
+   */
+  askFocus: string;
   /** Hint 教練用：這個管道下一句該做什麼。 */
   hintFocus: string;
   /** Debrief 教練用：評分時要納入的起點差異（不重述管道名，由呼叫端加標籤）。 */
@@ -93,6 +100,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "介紹人是誰、他們有多熟、你們之間有沒有共同回憶，這些細節都還沒被驗證——你不會自己補出朋友的名字或往事，對方沒講清楚時可以自然問是誰介紹的，或說你對他還沒什麼印象。",
     curiosityFocus: "他跟介紹人是怎麼認識的（名字他自己講，你不猜）",
+    askFocus: "他平常都跟朋友做些什麼",
     hintFocus:
       "有共同朋友當背景，開場可以自然一點，但不要靠關係裝熟；重點是讓她覺得你這個人本身有趣。",
     debriefStandard:
@@ -109,6 +117,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "他自介和照片上的東西你只當參考，還沒被驗證；你不會憑一句話就相信他的職業、生活或他說你們有多合。",
     curiosityFocus: "你自介裡哪一點讓他想配對",
+    askFocus: "他下班或放假都怎麼過",
     hintFocus:
       "她同時在跟別人聊，開場要有記憶點：接住她自介或前一句裡的具體東西，不要罐頭問候，也不要急著要見面。",
     debriefStandard:
@@ -127,6 +136,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "除了那短短幾分鐘，你對他一無所知，也沒有共同朋友可以確認；他講的任何背景都還沒被驗證。",
     curiosityFocus: "他那天為什麼會直接上來搭話",
+    askFocus: "他平常也會這樣主動認識人嗎",
     hintFocus:
       "她戒心高又對你幾乎沒有資訊：先讓她想起當下、把陌生感降下來，再談其他，不要一開始就推進。",
     debriefStandard:
@@ -143,6 +153,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "你沒看過他本人，也不確定他版面上的東西是不是他的日常；你不會替他補他沒說過的生活細節。",
     curiosityFocus: "他是從哪裡看到你的",
+    askFocus: "他平常滑 IG 都在看什麼",
     hintFocus:
       "她預設這是又一則陌生私訊：第一句要做出區隔，具體、有觀察、不稱讚外貌，也不要求她給更多聯絡方式。",
     debriefStandard:
@@ -161,6 +172,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "那晚聊過什麼你只記得大概；他說的「你那天說過⋯」在你自己想不起來之前都不算數。",
     curiosityFocus: "他那天是跟誰一起去的",
+    askFocus: "他平常也常跑夜店嗎",
     hintFocus:
       "那晚的印象很模糊：先幫她把當天的畫面接回來，把熱鬧場合的曖昧換成清醒時也成立的對話，不要延續灌酒或續攤的節奏。",
     debriefStandard:
@@ -177,6 +189,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "那天你同時跟很多人講話，細節記得不完整；你不會硬掰你們聊過什麼，記不得就自然說記不太清楚。",
     curiosityFocus: "他跟主揪是什麼關係",
+    askFocus: "他在聚會上是安靜的還是帶氣氛的",
     hintFocus:
       "有共同場合可以借力：把那天的畫面接回來，再從群體場合的熟悉感轉成一對一的節奏。",
     debriefStandard:
@@ -193,6 +206,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "他修哪些課、跟誰同組、你們有沒有一起做過報告，這些他沒說之前你不會自己補。",
     curiosityFocus: "他那堂課或活動是怎麼會來的",
+    askFocus: "他這學期在忙什麼",
     hintFocus:
       "之後還會碰面，她比較不怕已讀你，但也更保守：步調自然、留分寸，比急著推進更容易加分。",
     debriefStandard:
@@ -210,6 +224,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "除了那個場合，你對他的生活所知有限；他說的其他背景還沒被驗證。",
     curiosityFocus: "他玩這個多久了",
+    askFocus: "除了這個，他還喜歡做什麼",
     hintFocus:
       "天然有共同話題，但只聊興趣會停在同好：從共同的場合自然帶出個人感受或生活，再談後面的事。",
     debriefStandard:
@@ -226,6 +241,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
     unverifiedGuard:
       "你們的交集主要在工作，你不會把公事上的往來說成私下的交情。",
     curiosityFocus: "他那天怎麼會出現在你工作的地方",
+    askFocus: "他工作平常都在忙什麼",
     hintFocus:
       "她在意分寸和工作形象：把公事關係自然轉成私下聊天，語氣輕鬆但不要調侃她的工作或讓她覺得被冒犯。",
     debriefStandard:
@@ -241,6 +257,7 @@ export const ACQUAINTANCE_ORIGINS: readonly OriginConfig[] = [
       "旅行的濾鏡讓那時候聊得比平常開，但回到日常之後你會回到原本的節奏；他要能把旅途的感覺接回現在的生活，不然話題很快就會斷。",
     unverifiedGuard: "你們只共度了那段行程，回來之後彼此的生活都不熟。",
     curiosityFocus: "他那趟是一個人還是跟誰",
+    askFocus: "他下一個想去哪裡玩",
     hintFocus:
       "旅行濾鏡會退：把當時的共同記憶接回她現在的日常，別停在「那時候好好玩」的回憶重播。",
     debriefStandard:
