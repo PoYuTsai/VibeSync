@@ -226,6 +226,7 @@ import {
   parsePersistedGameState,
   type PersistedGameState,
 } from "./game_state.ts";
+import { interviewStretches } from "./stagnation.ts";
 import { inviteMaturityFromLearningScores } from "./invite_maturity.ts";
 import { resolveLearningSeed } from "./learning_seed.ts";
 import {
@@ -1734,6 +1735,13 @@ async function judgeLearningState(opts: {
    * 並套三道只夾正分的閘。省略／false＝prompt、schema、分數逐位元組照舊。
    */
   scorePremiseGate?: boolean;
+  /**
+   * PRACTICE_HEAT_SCORING：Game 的「只問不聊」等只看最近六則，擋下加分的那一則原因
+   * 換成新的。省略＝分數逐字不變。只動怎麼加減，不動判斷器與她怎麼回。
+   */
+  heatScoring?: boolean;
+  /** 這一場他說到第幾則；只在 heatScoring 時有用。 */
+  sessionTurns?: number;
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -1758,6 +1766,7 @@ async function judgeLearningState(opts: {
   // 逐字沿用舊行為——shadow 只能改 telemetry，不能改分類器實際送出的 prompt
   // 或分數（golden 的「未設／off／shadow 逐位元組相同」涵蓋分類器 prompt）。
   const agencyDeltaCapActive = opts.agencyMode === "on";
+  const heatScoring = opts.heatScoring === true;
   const applyGameLearningIfNeeded = (
     judgement: LearningJudgement,
     currentTemperature: number,
@@ -1772,6 +1781,7 @@ async function judgeLearningState(opts: {
       familiarityScore: currentFamiliarity,
       partnerMood: judgement.partnerState?.mood ?? partnerState?.mood ?? null,
       classification: judgement.classification,
+      ...(heatScoring ? { heatScoring, sessionTurns: opts.sessionTurns } : {}),
     });
     return applyGameLearningDelta({
       judgement,
@@ -1779,6 +1789,7 @@ async function judgeLearningState(opts: {
       currentFamiliarity,
       snapshot,
       protectedAppliedHint,
+      ...(heatScoring ? { heatScoring } : {}),
     });
   };
   const fallbackForSnapshot = (
@@ -3052,6 +3063,17 @@ export function createPracticeChatHandler(
     const selfConsistencyOn = agencyMode === "on" &&
       (selfConsistencyFlag === "true" ||
         (selfConsistencyFlag === "test" && accountIsTest));
+    // 升溫改版的 server-only 旗標共用這一支讀法。"true"＝全部；"test"＝只有
+    // TEST_EMAILS；其他＝關，各面與未設逐位元組相同。
+    const heatFlagOn = (name: string) => {
+      const value = deps.getEnv(name);
+      return value === "true" || (value === "test" && accountIsTest);
+    };
+    // PRACTICE_HEAT_SCORING：Game 的「只問不聊／急著幫忙／回太短」改看最近六則，而且
+    // 這一則自己也是才算。新手沒有這個鎖，她收到的字不變；Game 只有「他現在是不是只問
+    // 不聊」那幾格跟著同一個算法走，不會分數說沒事、她卻被告知他在查戶口。不依賴 agency
+    // 旗標，可以單獨看效果、單獨還原。
+    const heatScoringOn = heatFlagOn("PRACTICE_HEAT_SCORING");
     // PRACTICE_PARTNER_INVITE_CONSISTENCY（2026-12-15 Alice 真機：才聊兩句她就先約，
     // 玩家接了又嫌他太快）：server-only 旗標。"true"＝全部；"test"＝只有
     // TEST_EMAILS；其他＝關。只改新手 chat 的 prompt，而且跟 photoMemoryFix 一樣
@@ -3233,6 +3255,15 @@ export function createPracticeChatHandler(
         ledgerRow?.partner_inner_thought,
       ),
       hintCount: hintCountFromLedger(ledgerRow?.hint_count),
+    };
+    /** 這一場他說到第幾則；續聊時畫面上還留著上一場，那幾句不算進這場的連問。 */
+    const sessionTurns = Math.max(
+      1,
+      ledger.aiCount + (request.mode === "chat" ? 1 : 0),
+    );
+    /** Game 狀態機的選項：她、計分、守門、提示、拆解卡都用同一份，才不會各算各的。 */
+    const gameFsmOptions = {
+      ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
     };
     const lockedPracticeMode = explicitPracticeModeFromLedger(
       ledgerRow?.practice_mode,
@@ -3953,6 +3984,9 @@ export function createPracticeChatHandler(
       const hintFamiliarityScore = ledger.familiarityScore ?? 0;
       const hintPartnerMood = partnerStateFromLedger(ledger)?.mood ??
         relationshipThreadState?.partnerState?.mood ?? null;
+      const hintHeatOptions = {
+        ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
+      };
       let hintResult: ReturnType<typeof parseHintResult> | null = null;
       const hintProvider = "anthropic";
       let hintModel = CLAUDE_SONNET_MODEL;
@@ -4070,6 +4104,7 @@ export function createPracticeChatHandler(
           // Phase 4.1：只有旗標 `on` 才進 prompt。shadow 仍會算（下面的
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
+          ...hintHeatOptions,
           // PR-9b：查到引用才帶；沒有時三個都不放（連 key 都不放），prompt 逐位元組不變。
           // 不是 fresh 時 task 與 replyOverride 是 null，不多任務、也不多那則 system。
           ...(hintQuotedPost !== null
@@ -4102,6 +4137,7 @@ export function createPracticeChatHandler(
               temperatureScore: hintTemperatureScore,
               familiarityScore: hintFamiliarityScore,
               partnerMood: hintPartnerMood,
+              ...gameFsmOptions,
             }).spicyLevel === "L3";
         const generatedHintParseOptions = {
           mode: request.practiceMode,
@@ -4143,6 +4179,7 @@ export function createPracticeChatHandler(
                 familiarityScore: hintFamiliarityScore,
                 partnerMood: hintPartnerMood,
                 gameState: ledgerGameState,
+                ...hintHeatOptions,
                 replyType: reply.type,
                 replyText: reply.text,
                 rationale: SERVER_HINT_DECISION_RATIONALE,
@@ -4967,6 +5004,7 @@ export function createPracticeChatHandler(
               replyStyle: replyStyleProfile,
               agencyLedger: agencyMode === "on" ? debriefAgencyLedger : null,
               memorySummaryWrite: memorySummaryWriteOn,
+              ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
               ...debriefQuotedPost,
             }
@@ -5005,6 +5043,7 @@ export function createPracticeChatHandler(
               familiarityScore: ledger.familiarityScore ?? 0,
               partnerMood: (partnerStateFromLedger(ledger) ??
                 relationshipThreadState?.partnerState)?.mood ?? null,
+              ...gameFsmOptions,
             }).spicyLevel === "L3";
         const generatedDebriefParseOptions = {
           allowGameBreakdown: debriefPracticeMode === "game",
@@ -5769,6 +5808,7 @@ export function createPracticeChatHandler(
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+            ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
             ...(partnerInviteConsistencyOn
               ? { partnerInviteConsistency: true }
               : {}),
@@ -5961,6 +6001,7 @@ export function createPracticeChatHandler(
                     difficultyStartTemperature,
                   familiarityScore: currentFamiliarity ?? 0,
                   partnerMood: promptPartnerState?.mood ?? null,
+                  ...gameFsmOptions,
                 }).spicyLevel === "L3",
           });
           // 括號旁白：style 層才會出現（run3–run5 量到 1–5%）；修補優先，
@@ -6191,6 +6232,7 @@ export function createPracticeChatHandler(
           herRecentMoments: classifierHerMoments,
           herCircleFootprintLines: classifierFootprintLines,
           circleFootprintInjected: herCircleFootprintBlock !== null,
+          ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
         });
       } catch (e) {
         const mapped = mapLedgerError(getErrorMessage(e));
@@ -6215,6 +6257,7 @@ export function createPracticeChatHandler(
         partnerMood: temperature.partnerState?.mood ??
           trustedPartnerState?.mood ?? null,
         classification: temperature.classification,
+        ...gameFsmOptions,
       });
       await persistGameStateFailOpen({
         supabase,
@@ -6224,6 +6267,14 @@ export function createPracticeChatHandler(
           previous: ledgerGameState,
           snapshot,
           now: deps.now?.(),
+          ...(heatScoringOn
+            ? {
+              interviewStretches: interviewStretches(
+                request.turns,
+                sessionTurns,
+              ),
+            }
+            : {}),
         }),
       });
     }
@@ -6485,6 +6536,8 @@ export function createPracticeChatHandler(
       ...(selfConsistencyOn ? { selfConsistency: true } : {}),
       // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。
       ...(partnerInviteConsistencyOn ? { partnerInviteConsistency: true } : {}),
+      // PRACTICE_HEAT_SCORING 生效（有分數的模式）才有這個 key。
+      ...(heatScoringOn && assistedMode ? { heatScoring: true } : {}),
       // Phase 2：delta cap 是否真的壓過這一輪的 heat／familiarity delta。
       // Codex round-2 P0-2：旗標 off 時這個 key **根本不存在**（不是 "none"）
       // ——`main` 的 telemetry 沒有它，填預設值等於旗標關著的 log 也多一個欄位。

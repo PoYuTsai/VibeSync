@@ -18,6 +18,7 @@ import {
   temperatureBandFor,
   type TurnClassification,
 } from "./temperature.ts";
+import { recentStagnation } from "./stagnation.ts";
 import type { PracticeTurn } from "./validate.ts";
 import {
   containsCrudeSexualOffense,
@@ -267,7 +268,11 @@ function clampDelta(value: number, min: number, max: number): number {
 }
 
 // 詞表與它的正規化搬到 _shared（開場救星共用），這裡原名轉出，呼叫端不變。
-export { containsCrudeSexualOffense, CRUDE_SEXUAL_OFFENSE_TERMS, normalizedOffenseText };
+export {
+  containsCrudeSexualOffense,
+  CRUDE_SEXUAL_OFFENSE_TERMS,
+  normalizedOffenseText,
+};
 
 function normalized(text: string): string {
   return text
@@ -312,7 +317,6 @@ function questionPressureScore(texts: string[]): number {
     return score + marks + wordHits - (hasSelfDisclosure ? 1 : 0);
   }, 0);
 }
-
 
 /** 既有 production 越界判定（GREASY 同源）；reply-style planner 拿它當越界的權威證據。 */
 export function looksOverEscalated(text: string): boolean {
@@ -918,6 +922,13 @@ export function evaluateGameFsm(opts: {
   relationshipStage?: RelationshipStage;
   inviteStage?: InviteStage | null;
   classification?: TurnClassification;
+  /**
+   * heat-scoring-v1：傳 true 時「只問不聊／急著幫忙／回太短」只看最近六則，而且這一則
+   * 自己也是才算（`stagnation.ts`）。省略＝照舊數整場。
+   */
+  heatScoring?: boolean;
+  /** 這一場他說了幾則；上一場留在畫面上的不算連問。省略＝只看最近六則。 */
+  sessionTurns?: number;
 }): GameFsmSnapshot {
   const temperature = clampTemperature(opts.temperatureScore);
   const familiarity = clampTemperature(opts.familiarityScore);
@@ -928,13 +939,18 @@ export function evaluateGameFsm(opts: {
     relationshipStageFor(familiarity, temperature).stage;
   const failures = new Set<GameFailureState>();
   const realityFlags = realityFlagsFor(opts.turns);
-  const pressure = questionPressureScore(texts);
+  const recent = opts.heatScoring
+    ? recentStagnation(opts.turns, opts.sessionTurns)
+    : null;
+  const pressure = recent ? recent.pressure : questionPressureScore(texts);
   const softInvite = looksLikeGameSoftInvite(latest);
   const overEscalated = looksOverEscalated(latest);
   const classification = opts.classification;
 
-  if (pressure >= 4) failures.add("BORING");
-  if (looksLikeToolGuy(texts)) failures.add("TOOL_GUY");
+  if (recent ? recent.interviewing : pressure >= 4) failures.add("BORING");
+  if (recent ? recent.overHelping : looksLikeToolGuy(texts)) {
+    failures.add("TOOL_GUY");
+  }
   if (
     overEscalated ||
     classification?.connection === "overstepped" ||
@@ -948,7 +964,9 @@ export function evaluateGameFsm(opts: {
   ) {
     failures.add("FRAME_COLLAPSE");
   }
-  if (looksLikeEngineStall(texts)) failures.add("ENGINE_STALL");
+  if (recent ? recent.stalling : looksLikeEngineStall(texts)) {
+    failures.add("ENGINE_STALL");
+  }
   const unsafeBoundary = classification !== undefined &&
     classification.boundary !== "safe";
   if (
@@ -1059,6 +1077,8 @@ export function evaluateGameFsmForLedger(opts: {
   familiarityScore: number;
   partnerMood?: PartnerMood | null;
   classification?: TurnClassification;
+  heatScoring?: boolean;
+  sessionTurns?: number;
 }): GameFsmSnapshot {
   return evaluateGameFsm({
     ...opts,
@@ -1076,6 +1096,8 @@ export function applyGameLearningDelta(opts: {
   currentFamiliarity: number;
   snapshot: GameFsmSnapshot;
   protectedAppliedHint?: boolean;
+  /** heat-scoring-v1：接得不錯卻沒加分的那一則，原因寫擋下的理由。省略＝照舊。 */
+  heatScoring?: boolean;
 }): LearningJudgement {
   const hasPositiveGameEvidence =
     opts.judgement.classification.connection === "caught" ||
@@ -1129,6 +1151,12 @@ export function applyGameLearningDelta(opts: {
   const stage = relationshipStageFor(familiarityScore, score);
   return {
     ...opts.judgement,
+    // 有接住卻沒加分的那一則，原因要寫擋下的理由，不能照舊寫「有接住…升溫」。
+    // 真的扣分的那一則（接住了但有壓迫感）照判定原本的原因，不能寫成持平。
+    ...(opts.heatScoring && hasPositiveGameEvidence && !canEarnPositive &&
+        heatDelta === 0
+      ? { reason: stagnationReason(opts.snapshot.failureStates) }
+      : {}),
     score,
     delta: heatDelta,
     band: temperatureBandFor(score),
@@ -1137,6 +1165,14 @@ export function applyGameLearningDelta(opts: {
     stage: stage.stage,
     stageLabel: stage.label,
   };
+}
+
+/** App 會顯示的固定文案，20 字內。只說發生什麼事，要怎麼改留給提示與復盤。 */
+function stagnationReason(states: readonly GameFailureState[]): string {
+  // 連問不在聊天中途講（沒按提示就不插話），留給拆解卡。
+  if (states.includes("BORING")) return "這句溫度先持平。";
+  if (states.includes("TOOL_GUY")) return "一直在幫她做事，這次先不加分";
+  return "最近幾句都很短，這次先不加分";
 }
 
 function csv(values: readonly string[]): string {

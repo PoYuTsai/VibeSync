@@ -1080,6 +1080,10 @@ export function buildChatPromptBundle(
      * `askFocus`。未傳或 agency off／shadow 時 plan 與 system prompt 逐位元組不變。
      */
     selfConsistency?: boolean;
+    /** PRACTICE_HEAT_SCORING：Game 的「只問不聊」等改看最近六則。省略＝照舊。 */
+    heatScoring?: boolean;
+    /** 這一場他說了幾則（含這一則）；上一場留在畫面上的不算連問。省略＝只看最近六則。 */
+    sessionTurns?: number;
   } = {},
 ): ChatPromptBundle {
   const agencyMode = options.agencyMode ?? "off";
@@ -1163,6 +1167,8 @@ export function buildChatPromptBundle(
       familiarityScore: effectiveFamiliarity,
       partnerMood: options.partnerState?.mood ?? null,
       inviteStage: inviteMaturity?.stage ?? null,
+      heatScoring: options.heatScoring,
+      sessionTurns: options.sessionTurns,
     })
     : null;
   // conversation-agency-v1（Codex P1「與 reply-style 解耦」）：PolicyEvidence／
@@ -1401,6 +1407,8 @@ function gameDebriefPrompt(opts: {
   familiarityScore: number;
   partnerState?: PartnerState | null;
   gameState?: PersistedGameState | null;
+  heatScoring?: boolean;
+  sessionTurns?: number;
 }): string {
   if (opts.practiceMode !== "game") return "";
   // Phase 4.6 刀 1：必須走 ForLedger 版（inviteStage 從分數推導）。舊版漏帶
@@ -1412,6 +1420,8 @@ function gameDebriefPrompt(opts: {
     temperatureScore: opts.temperatureScore,
     familiarityScore: opts.familiarityScore,
     partnerMood: opts.partnerState?.mood ?? null,
+    heatScoring: opts.heatScoring,
+    sessionTurns: opts.sessionTurns,
   });
   const snapshot = effectiveGameFsmSnapshot(freshSnapshot, opts.gameState);
   const strategy = phaseRelevantGameStrategyPrompt(
@@ -1427,7 +1437,7 @@ function gameDebriefPrompt(opts: {
   return `gameDebrief(hidden guidance)\n${gameDebriefSkillContract()}\n她丟測試而使用者接住了（沒認真解釋、順著演或曲解回打），要當成明確加分寫進 strengths，不要只寫成「沒有出錯」——那一輪是她在升溫、他的價值在上升。\ngameBreakdown 五欄非空且各帶原話：gameBreakdown.phaseReached=階段、missedVariable=缺口、failureState=卡點、nextFirstLine=下次第一句、inviteDirection=方向；不輸出 P1-P5/targetVariable/failureStates。\n${
     compactGameFsmEvidencePrompt(snapshot)
   }本輪方向：${tacticDirective.line}\ngameBreakdown.nextFirstLine 必須執行這個戰術方向，並沿用教學卡白話，不得改成相反路線。**本輪方向括號裡的是示範不是台詞**——「妳有眼光」「閱人無數」「恭喜我們成為鄰居」照抄就是罐頭，用她逐字稿講過的東西重寫。\n${
-    compactGameLedgerPrompt(opts.gameState)
+    compactGameLedgerPrompt(opts.gameState, opts.heatScoring)
   }\n${strategy}`;
 }
 
@@ -1689,6 +1699,9 @@ export function buildDebriefMessages(
      * prompt 逐位元組不變。
      */
     quotedPostEvidence?: string | null;
+    /** PRACTICE_HEAT_SCORING：Game 狀態機改看最近六則。省略＝照舊。 */
+    heatScoring?: boolean;
+    sessionTurns?: number;
   } = {},
 ): ChatMessage[] {
   const transcript = debriefTurnsToPromptTranscript(
@@ -1735,6 +1748,8 @@ export function buildDebriefMessages(
     familiarityScore: options.familiarityScore ?? 0,
     partnerState: options.partnerState,
     gameState: options.gameState,
+    heatScoring: options.heatScoring,
+    sessionTurns: options.sessionTurns,
   });
   const hintAccountabilityPrompt = debriefHintAccountabilityPrompt(
     options.appliedHintTurns,
@@ -1795,9 +1810,7 @@ export function buildDebriefMessages(
         "\n\n" +
         hintAccountabilityPrompt +
         "\n\n" +
-        `${
-          debriefProfileEvidence(profile, options.practiceMode === "game")
-        }${
+        `${debriefProfileEvidence(profile, options.practiceMode === "game")}${
           options.practiceMode === "game" ? "" : debriefPhotoDenialPrompt(turns)
         }\n\n` +
         `${compactDebriefPartnerStatePrompt(options.partnerState)}\n\n` +

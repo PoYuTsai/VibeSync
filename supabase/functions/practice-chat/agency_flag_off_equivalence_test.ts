@@ -135,6 +135,8 @@ const PHOTO_MEMORY_FIX_ENV = "PRACTICE_PHOTO_MEMORY_FIX";
 const PARTNER_INVITE_CONSISTENCY_ENV = "PRACTICE_PARTNER_INVITE_CONSISTENCY";
 /** 她剛問過就不硬塞問題的旗標（2026-12-30；harness 多枚舉的一維環境值）。 */
 const SELF_CONSISTENCY_ENV = "PRACTICE_SELF_CONSISTENCY";
+/** 升溫改版 PR 1：Game 的「只問不聊」只看最近六則。不依賴 agency 旗標。 */
+const HEAT_SCORING_ENV = "PRACTICE_HEAT_SCORING";
 const STYLE_ENV = "PRACTICE_REPLY_STYLE_ENABLED";
 const TEST_ACCOUNT = { id: "user-1", email: "vibesync.test@gmail.com" };
 
@@ -518,6 +520,7 @@ async function observableDigest(
   photoMemoryFixEnv?: string,
   partnerInviteConsistencyEnv?: string,
   selfConsistencyEnv?: string,
+  heatScoringEnv?: string,
 ): Promise<ObservableDigest> {
   const fake = makeFake({
     ...c.options,
@@ -545,6 +548,9 @@ async function observableDigest(
       ...(selfConsistencyEnv === undefined
         ? {}
         : { [SELF_CONSISTENCY_ENV]: selfConsistencyEnv }),
+      ...(heatScoringEnv === undefined
+        ? {}
+        : { [HEAT_SCORING_ENV]: heatScoringEnv }),
     },
   });
   const lines: string[] = [];
@@ -2575,6 +2581,134 @@ Deno.test({
       digestLine(await withFlag(sample, "true", "test", TEST_ACCOUNT)) !==
         digestLine(await observableDigest(sample, "true", TEST_ACCOUNT)),
       "TEST_EMAILS 帳號 ＋ selfConsistency=test 必須生效",
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "PRACTICE_HEAT_SCORING 未設／off／亂填時四面等價（含 agency on）；不依賴 agency；true 時只有 Game 的案例會變、新手 chat 只多 telemetry 的 key；test 只有 TEST_EMAILS 生效",
+  ignore: PRINT_GOLDEN,
+  fn: async () => {
+    // 分面寫法同上三支。差別：這支**不**依賴 agency 旗標，所以 agency 未設與 on 兩邊
+    // 都要各自對拍「關著不變」與「開著只動該動的」。
+    // 開著時：
+    // - Game chat：狀態機改看最近六則，她讀到的「他現在的狀態」（messages）與落帳的
+    //   game_state（rpc）跟著變，telemetry 多 `heatScoring`。
+    // - 新手 chat：沒有這個鎖，送出去的字、Response、RPC 都不變，只有 telemetry 多
+    //   `heatScoring`（有分數的模式都記，之後幾張 PR 的新手計分才對得到帳）。
+    // - 一般模式、新手的提示與拆解卡、翻牌、錯誤路徑：一個位元都不動。
+    const withFlag = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      env: string | undefined,
+      user?: { id: string; email?: string | null },
+      probe?: RunProbe,
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        user,
+        probe,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        env,
+      );
+    const isGame = (name: string) => name.split("／")[1] === "game";
+    const gameChanged = new Set<string>();
+    const gameSideChanged: string[] = [];
+    const gameChatEffective: string[] = [];
+    for (const c of equivalenceCases()) {
+      const expected = parseGolden(c.name);
+      const agencyOn = await observableDigest(c, "true");
+      for (const env of ["off", "亂填"]) {
+        assertEquals(
+          await withFlag(c, undefined, env),
+          expected,
+          `${c.name} / heatScoring=${env}`,
+        );
+        assertEquals(
+          await withFlag(c, "true", env),
+          agencyOn,
+          `${c.name} / agency=true ＋ heatScoring=${env}`,
+        );
+      }
+      for (
+        const [agencyEnv, base] of [
+          [undefined, expected],
+          ["true", agencyOn],
+        ] as const
+      ) {
+        const label = `${c.name} / agency=${agencyEnv} ＋ heatScoring=true`;
+        const probe: RunProbe = { durationKeys: [] };
+        const on = await withFlag(c, agencyEnv, "true", undefined, probe);
+        const keyLogged = (probe.lines ?? []).some((line) =>
+          line.includes("practice_chat_succeeded") &&
+          line.includes('"heatScoring":true')
+        );
+        const assistedChat = c.name.startsWith("chat／beginner") ||
+          c.name.startsWith("chat／game");
+        // 有分數的 chat 才記這個 key；其餘（一般模式、提示、拆解卡）不記。
+        assertEquals(keyLogged, assistedChat, `${label} / telemetry key`);
+        if (isGame(c.name)) {
+          if (digestLine(on) !== digestLine(base)) {
+            gameChanged.add(c.name);
+            // 只多 telemetry 的 key 不算生效（主審第 1 輪 P2）：agency 兩種狀態各自
+            // 都要看到送給模型的字與落帳真的變了。
+            if (c.name.startsWith("chat／")) {
+              assert(on.messages !== base.messages, `${label} / messages 要變`);
+              assert(on.rpc !== base.rpc, `${label} / rpc 要變`);
+              gameChatEffective.push(label);
+            }
+            if (!c.name.startsWith("chat／")) gameSideChanged.push(c.name);
+          }
+          continue;
+        }
+        // 不是 Game：送給模型的字、Response、RPC 一個位元都不能動。
+        assertEquals(on.messages, base.messages, `${label} / messages`);
+        assertEquals(on.response, base.response, `${label} / response`);
+        assertEquals(on.rpc, base.rpc, `${label} / rpc`);
+        if (!assistedChat) {
+          assertEquals(on.telemetry, base.telemetry, `${label} / telemetry`);
+        }
+      }
+    }
+    // 案例表的 Game chat 每一案都會變（隱藏變數跟著新算法走，進她的 prompt 與落帳）。
+    const gameChatCases = equivalenceCases().filter((c) =>
+      c.name.startsWith("chat／game")
+    );
+    assertEquals(gameChanged.size, gameChatCases.length);
+    assertEquals(gameChatEffective.length, gameChatCases.length * 2);
+    // 案例表的 Game 提示與拆解卡逐字稿沒有連問、也沒有落帳，開著時恰好零差異；這裡照實
+    // 斷言。真的會變的情形由 heat_scoring_handler_test.ts 守。哪天這幾案多了連問，這個
+    // 斷言會提醒把那一面也收進來。
+    assertEquals(gameSideChanged, []);
+    // "test"：只有 TEST_EMAILS 帳號生效（agency 未設也一樣）。
+    const sample = gameChatCases[0];
+    assertEquals(
+      await withFlag(sample, undefined, "test"),
+      parseGolden(sample.name),
+      "一般帳號 ＋ heatScoring=test 不得生效",
+    );
+    const testAccountOn = await withFlag(
+      sample,
+      undefined,
+      "test",
+      TEST_ACCOUNT,
+    );
+    const testAccountOff = await observableDigest(
+      sample,
+      undefined,
+      TEST_ACCOUNT,
+    );
+    assert(
+      testAccountOn.messages !== testAccountOff.messages &&
+        testAccountOn.rpc !== testAccountOff.rpc,
+      "TEST_EMAILS 帳號 ＋ heatScoring=test 必須生效（messages 與 rpc 要變）",
     );
   },
 });
