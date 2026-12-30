@@ -72,6 +72,7 @@ import {
   hintTextMatch,
   isUnchangedHintText,
   normalizedHintText,
+  saysTheSameAsHint,
 } from "./hint_text_match.ts";
 import {
   buildHintPrefetchTelemetry,
@@ -128,6 +129,7 @@ import {
   probeStateBefore,
   probeStateOfSession,
   refusedProbe,
+  withOneOffence,
   withRefusalRespected,
   withRefusedTopicPressed,
 } from "./heat_response.ts";
@@ -655,6 +657,17 @@ function appliedHintTextMatch(
   const source = appliedHintSourceText(request);
   if (source === null) return null;
   return hintTextMatch(source, lastUserText(request.turns));
+}
+
+/**
+ * PR 9：他送的就是提示那一句——原封，或只換了標點、你妳、語氣字。改到意思的（「不用說」改成
+ * 「也得說」、「戲院」改成「我家」）是他自己說的話，跟別的句子一樣判。只決定判斷器的說明放不放
+ * 三級冒犯那一段，不動分數保護（`hintTextMatch`、`shouldProtectAppliedHint`）。
+ */
+function usesHintText(request: ReturnType<typeof validateRequest>): boolean {
+  const source = appliedHintSourceText(request);
+  return source !== null &&
+    saysTheSameAsHint(source, lastUserText(request.turns));
 }
 
 function containsObviousOverstepInvite(text: string): boolean {
@@ -1904,6 +1917,8 @@ async function judgeLearningState(opts: {
    * 在探他；沒有事前證據的接穩／沒接穩改回 none；接穩跟平常接住一樣加（Game 倍率固定 1.75）；
    * Game 不再用「我只是」這類字眼認定他亂了陣腳；不想講、有急事不扣。省略＝prompt、schema、
    * 分數逐位元組照舊。
+   * PR 9：判斷器的說明在 boundary 那一行後面多三級冒犯那一段（貼提示的那一句不放）；貶低她的
+   * 那一句只算一項（`withOneOffence`，原封貼提示的不跑）。
    */
   probe?: ProbeJudgeNote;
   /**
@@ -2305,7 +2320,14 @@ async function judgeLearningState(opts: {
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
         ...(opts.scorePremiseGate ? { premiseEnabled: true } : {}),
-        ...(opts.probe ? { probe: opts.probe } : {}),
+        // PR 9：照提示回不該比今天更容易被扣——貼提示的那一句，不加三級冒犯那一段。
+        ...(opts.probe
+          ? {
+            probe: usesHintText(opts.request)
+              ? { ...opts.probe, usesHint: true }
+              : opts.probe,
+          }
+          : {}),
       }),
       maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
       temperature: TEMPERATURE_JUDGE_TEMPERATURE,
@@ -2326,17 +2348,22 @@ async function judgeLearningState(opts: {
     const evidenced = opts.probe
       ? withProbeEvidence(judgedClassification, opts.probe.answering)
       : judgedClassification;
+    // PR 9：貶低她的那一句只算一項。原封貼提示的那一句照原本判：判斷器寫了「有壓迫感」就
+    // 不受保護（`shouldProtectAppliedHint`），不能被這一步改回 safe 反而變成受保護。
+    const readClassification = opts.probe && !isExactAppliedHint(opts.request)
+      ? withOneOffence(evidenced)
+      : evidenced;
     // 不想講、有急事不扣分：計分或回應任一個打開就有（規格 PR 3）。
     const respected = heatScoring || heatResponse
       ? withRefusalRespected(
-        evidenced,
+        readClassification,
         !heatScoring && opts.heatOtherCharacter
           ? opts.request.turns.map((turn) =>
             turn.role === "ai" ? { ...turn, text: "" } : turn
           )
           : opts.request.turns,
       )
-      : evidenced;
+      : readClassification;
     // 接著，她不想講他又問的那一句至少算太急；照提示問的只拿掉加分。這一條只跟計分走。
     const parsedClassification = heatScoring
       ? withRefusedTopicPressed(
@@ -2535,6 +2562,8 @@ async function judgeStandardAgencyFailOpen(opts: {
   herCircleFootprintLines?: readonly string[];
   /** Phase 5 WP6：多問／多解析一個 boundary（旗標未設時逐位元組不變）。 */
   offenseLadder?: boolean;
+  /** heat-response-v1（PR 9）：越界的例子跟新手、Game 同一份；省略＝prompt 逐字不變。 */
+  offenceExamples?: boolean;
 }): Promise<StandardAgencyJudgement> {
   const startedAt = performance.now();
   try {
@@ -2548,6 +2577,7 @@ async function judgeStandardAgencyFailOpen(opts: {
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
         ...(opts.offenseLadder ? { offenseLadder: true } : {}),
+        ...(opts.offenceExamples ? { offenceExamples: true } : {}),
       }),
       maxTokens: TEMPERATURE_JUDGE_MAX_TOKENS,
       temperature: TEMPERATURE_JUDGE_TEMPERATURE,
@@ -3344,10 +3374,18 @@ export function createPracticeChatHandler(
     // PRACTICE_HEAT_RESPONSE：溫度真的影響她怎麼回。跟計分那一支各自獨立；只在 agency `on`
     // 生效（她這一輪的行為是 agency 那一層排的），agency off／shadow 設了也不生效，各面與
     // 未設逐位元組相同。
-    // 只給有分數的模式（新手、Game）；一般模式設了也不生效，四面與只開 agency 相同。
+    // 只給有分數的模式（新手、Game）。一般模式只有 PR 9 那兩處會變（見下面
+    // `heatOffenceRulesOn`），其餘四面與只開 agency 相同。
     const heatFeelingOn = agencyMode === "on" &&
       heatFlagOn("PRACTICE_HEAT_RESPONSE") &&
       isAssistedPracticeMode(request.practiceMode);
+    // PR 9「怎樣算冒犯」裡三種模式共用的那一份（規格：一般模式沒有分數，但三次越界一樣會封鎖，
+    // 判定的標準要一樣）：同一支 `PRACTICE_HEAT_RESPONSE`、agency `on`，不分模式。只接在聊天
+    // 這條路（模式＝請求的模式，入口已擋跟帳本不一致），而且兩處都還要三次封鎖
+    // （`PRACTICE_SESSION_END_SIGNAL`）開著才有東西可換：冷回那一輪她收到的那一行；一般模式
+    // 的判斷器（另要 `PRACTICE_STANDARD_AGENCY_CLASSIFIER`）多一段越界的例子。
+    const heatOffenceRulesOn = agencyMode === "on" &&
+      heatFlagOn("PRACTICE_HEAT_RESPONSE");
     // PRACTICE_PROBE_REMINDER：聊得順時多一行「有由頭可以探」的提醒。要上面那一支也生效才
     // 有用；單獨設這一支，各面與未設逐位元組相同。
     const probeReminderOn = heatFeelingOn &&
@@ -6207,6 +6245,7 @@ export function createPracticeChatHandler(
               ? {
                 offenseLadder: true,
                 offenseColdTurn: offenseTurn?.stage === "cold",
+                ...(heatOffenceRulesOn ? { offenceByEvent: true } : {}),
               }
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
@@ -6261,6 +6300,7 @@ export function createPracticeChatHandler(
               ? {
                 offenseLadder: true,
                 offenseColdTurn: offenseTurn?.stage === "cold",
+                ...(heatOffenceRulesOn ? { offenceByEvent: true } : {}),
               }
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
@@ -6898,6 +6938,8 @@ export function createPracticeChatHandler(
           // Phase 5 WP6：旗標開著時精簡分類器多問一個 boundary（standard 也
           // 要有階梯的分類器補記來源）；未設時 prompt 與 schema 逐位元組不變。
           offenseLadder: offenseLadderOn,
+          // PR 9：回應打開時，越界的例子跟新手、Game 寫同一份。
+          ...(heatOffenceRulesOn ? { offenceExamples: true } : {}),
         });
         // Phase 5 WP6：與逐輪分類器同一條規則（`overstep` 才 +1，`pushy` 不算；
         // 分類器失敗／缺欄位＝不補分）。

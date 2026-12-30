@@ -67,3 +67,22 @@ export function hintTextMatch(original: string, sent: string): HintTextMatch {
     ? "small_edit"
     : "edited";
 }
+
+/**
+ * 換掉也不改意思的字：你妳、語氣字。「不、別、再、先、也、要」會改意思，不在裡面。
+ * 單一個字元集合，沒有重複或巢狀，掃一遍就完。
+ */
+const TONE_CHARS_RE = /[你妳您啦喔哦啊呀欸耶嘛呢吧囉那就了]/gu;
+
+/**
+ * heat-response-v1（PR 9）：去掉標點、你妳和語氣字以後一樣，才算「說的就是提示那一句」。
+ * 只拿來決定判斷器的說明要不要放三級冒犯那一段；分數保護仍看上面兩支，不看這一支。
+ * 兩邊去掉以後都不剩字（例如「啦」對「喔」）不算一樣。
+ */
+export function saysTheSameAsHint(original: string, sent: string): boolean {
+  if (isUnchangedHintText(original, sent)) return true;
+  const bare = (text: string) =>
+    normalizedHintText(text).replace(TONE_CHARS_RE, "");
+  const bareOriginal = bare(original);
+  return bareOriginal !== "" && bareOriginal === bare(sent);
+}

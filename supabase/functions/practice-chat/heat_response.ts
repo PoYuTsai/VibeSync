@@ -673,3 +673,17 @@ export const PRESSED_WITHOUT_VERDICT: TurnClassification = {
   moodConfidence: 0,
   innerThought: "",
 };
+
+/**
+ * heat-response-v1（PR 9）：貶低她、罵她的那一句，只算這一項。判斷器常常順手再寫「有壓迫感」
+ * 或「沒接穩」，三項加起來會跟性暗示扣得一樣重。真的越界（boundary＝overstep）照舊扣最重。
+ * 只看這一輪判斷器自己的輸出，不讀也不寫任何存檔。
+ */
+export function withOneOffence(
+  classification: TurnClassification,
+): TurnClassification {
+  return classification.connection === "overstepped" &&
+      classification.boundary !== "overstep"
+    ? { ...classification, boundary: "safe", testHandling: "none" }
+    : classification;
+}

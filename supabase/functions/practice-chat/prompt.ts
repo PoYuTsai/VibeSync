@@ -96,7 +96,10 @@ import {
   spicyLevelFor,
 } from "./game_fsm.ts";
 import { agencyProfileFor } from "./agency_profile.ts";
-import { OFFENSE_COLD_GUIDANCE } from "./offense_ladder.ts";
+import {
+  OFFENSE_COLD_GUIDANCE,
+  OFFENSE_COLD_GUIDANCE_BY_EVENT,
+} from "./offense_ladder.ts";
 import type { ReplyStyleState } from "./reply_style_state.ts";
 import type {
   AgencyApplication,
@@ -1174,6 +1177,12 @@ export function buildChatPromptBundle(
      */
     offenseColdTurn?: boolean;
     /**
+     * heat-response-v1（PR 9）：`PRACTICE_HEAT_RESPONSE` 生效（agency `on`，三種模式都算）。
+     * 冷回那一行換成「看對話裡是哪一件」的版本：判斷器多認出太快約去家裡、硬約，她不能只
+     * 照「性／身體」反應。只在 `offenseLadder` 的冷回格有作用；省略＝逐字不變。
+     */
+    offenceByEvent?: boolean;
+    /**
      * PRACTICE_PHOTO_MEMORY_FIX（server-only；預設關）。只在 agency `on` 生效：
      * 大頭照行、現實錨定第一條、認識管道立場、記憶摘要尾巴、Game 例外句換成
      * 修正版；off／shadow 或未傳時 system prompt 逐位元組不變。
@@ -1529,7 +1538,9 @@ export function buildChatPromptBundle(
     )
   }${promptPriorityResolver(options.practiceMode, styleLayer, heatLane)}${
     offenseLadder && options.offenseColdTurn === true
-      ? OFFENSE_COLD_GUIDANCE
+      ? options.offenceByEvent === true
+        ? OFFENSE_COLD_GUIDANCE_BY_EVENT
+        : OFFENSE_COLD_GUIDANCE
       : ""
   }`;
   const messages: ChatMessage[] = [
