@@ -6,8 +6,8 @@
 // 1. 只決定「這一次請求看到什麼」。輸入是已經決定要送出的那一份（存檔裡的原稿），不寫回去、
 //    不打回重寫、不多叫模型。
 // 2. 不丟例外：任何內部錯誤都退回原稿照送（回傳同一個物件）。
-// 3. 沒送 `acceptsGuidanceOnlyHint: true` 的請求（＝所有現有 App）絕不會因為這裡拿到空的
-//    `replies`：一張都不剩時原稿整份照送。
+// 3. 沒送 `acceptsGuidanceOnlyHint: true` 的請求（＝所有現有 App）提示完全不過濾：原稿整份
+//    照送，回應跟開關關著逐位元組相同。
 // 4. 每段文字只掃一次，規則都是線性的（見 `invite_reading.ts` 的說明）；不讀逐字稿、不讀她
 //    最後一則。
 import { HOLD_GUIDANCE } from "./hint.ts";
@@ -61,9 +61,14 @@ function coachingForHold(coaching: string): string {
 
 /**
  * 看不見的字：空白、Unicode 格式字元（零寬空白 U+200B–U+200D、U+2060、U+FEFF…）、控制字元、
- * 組合用記號與變體選擇符（單獨存在時畫面上什麼都沒有）。單一字元類別，線性。
+ * 組合用記號與變體選擇符（單獨存在時畫面上什麼都沒有）、Unicode 預設可忽略字元（含韓文填充字元
+ * U+115F、U+1160、U+3164、U+FFA0）、盲文空白 U+2800。單一字元類別，線性。
+ *
+ * 這份名單列不完，所以只用在「送了 `acceptsGuidanceOnlyHint: true` 的請求」那條路——認錯的後果
+ * 只是新版請求拿到一張空白卡、或多拿一句方向。沒送的請求不靠它（見 `hintForHold` 開頭）。
  */
-const INVISIBLE_RE = /[\s\p{Cf}\p{Cc}\p{M}]/gu;
+const INVISIBLE_RE =
+  /[\s\p{Cf}\p{Cc}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 /** 這張卡有沒有可見內容（把看不見的字都去掉以後還有字）。 */
 const hasVisibleText = (reply: Json): boolean =>
   (reply.text as string).replace(INVISIBLE_RE, "") !== "";
@@ -78,16 +83,19 @@ export interface HintForHold {
 /**
  * 提示：這一次請求實際要送出去的樣子。
  *
- * 「剩下的卡」只算有可見內容的卡（主審第 1 輪 P1：只剩一張零寬空白的卡不算還有可貼句）。
- * 夾在有可見內容的卡之間、本身看不見的卡照留——基準本來也會送。
+ * 沒送 `acceptsGuidanceOnlyHint: true` 的請求（＝所有現有 App）完全不過濾：第一行就回傳原稿
+ * 同一個物件，不拿卡、不拿講評句。所以對現有 App，開著時提示的回應在同樣的模型回答下跟關著
+ * 逐位元組相同——靠這一行成立，不靠任何「看不看得見」的判斷（主審兩輪 P1）。
+ *
+ * 送了的請求：「剩下的卡」只算有可見內容的卡；夾在有可見內容的卡之間、本身看不見的卡照留。
  *
  * | 情況 | 送出去的 |
  * | --- | --- |
+ * | 請求沒送 `acceptsGuidanceOnlyHint: true` | 原稿（同一個物件） |
  * | `hold` 是 null、形狀看不懂、原稿本來就沒有可貼句（含每一張都看不見） | 原稿（同一個物件） |
  * | 沒有哪一張、哪一句要拿掉 | 原稿（同一個物件） |
- * | 拿掉以後還剩至少一張 | 剩下的卡＋拿掉那幾句的講評（新舊請求都一樣） |
- * | 一張都不剩，請求送了 `acceptsGuidanceOnlyHint: true` | `replies: []`＋一句方向＋`noPasteableKind: "guidance"` |
- * | 一張都不剩，請求沒送 | 原稿整份（同一個物件），跟開關關著一樣 |
+ * | 拿掉以後還剩至少一張看得見的 | 剩下的卡＋拿掉那幾句的講評 |
+ * | 一張看得見的都不剩 | `replies: []`＋一句方向＋`noPasteableKind: "guidance"` |
  * | 內部出錯 | 原稿（同一個物件） |
  */
 export function hintForHold(
@@ -96,6 +104,7 @@ export function hintForHold(
   acceptsGuidanceOnly: boolean,
 ): HintForHold {
   const asIs: HintForHold = { hint: original, guidanceOnly: false };
+  if (acceptsGuidanceOnly !== true) return asIs;
   try {
     if (hold === null) return asIs;
     const { replies, coaching } = original;
@@ -110,7 +119,6 @@ export function hintForHold(
     if (!(replies as Json[]).some(hasVisibleText)) return asIs;
     const kept = (replies as Json[]).filter((reply) => !cardBreaksHold(reply));
     if (!kept.some(hasVisibleText)) {
-      if (!acceptsGuidanceOnly) return asIs;
       return {
         hint: {
           ...original,

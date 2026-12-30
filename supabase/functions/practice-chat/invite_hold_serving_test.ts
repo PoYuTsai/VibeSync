@@ -265,7 +265,7 @@ Deno.test("hintForHold・原樣送（回傳同一個物件）：她沒有不談�
   }
 });
 
-Deno.test("hintForHold・還剩至少一張：送剩下的那一張與拿掉那幾句的講評，新舊請求都一樣；其餘欄位一格不動、不加新欄位；原稿物件不被改到", () => {
+Deno.test("hintForHold・還剩至少一張：送了新欄位的請求拿到剩下的那一張與拿掉那幾句的講評，沒送的拿到原稿同一個物件；其餘欄位一格不動、不加新欄位；原稿物件不被改到", () => {
   const cases: [string, Json[], string, string[], string][] = [
     [
       "伺服器標成在約的那一張",
@@ -352,7 +352,9 @@ Deno.test("hintForHold・還剩至少一張：送剩下的那一張與拿掉那�
       const outs = [true, false].map((accepts) =>
         hintForHold(original, hold, accepts)
       );
-      assertEquals(outs[0], outs[1], name);
+      // 沒送新欄位的請求：完全不過濾，回傳原稿同一個物件。
+      assertStrictEquals(outs[1].hint, original, name);
+      assertEquals(outs[1].guidanceOnly, false, name);
       const { hint, guidanceOnly } = outs[0];
       assertEquals(guidanceOnly, false, name);
       assertEquals((hint.replies as Json[]).map((r) => r.text), texts, name);
@@ -685,6 +687,12 @@ Deno.test("hintForHold・「剩下的卡」只算有可見內容的（主審第 
     "\u0301",
     "\uFE0F",
     "\u{E0100}",
+    // 主審第 2 輪：盲文空白與韓文填充字元。
+    "\u2800",
+    "\u115F",
+    "\u1160",
+    "\u3164",
+    "\uFFA0",
     "\u200B \u2060\uFEFF\n\u0301",
     "\u200B".repeat(120),
   ];
@@ -741,7 +749,7 @@ Deno.test("hintForHold・「剩下的卡」只算有可見內容的（主審第 
         assertEquals(out.guidanceOnly, false, mixed);
         assertEquals(
           (out.hint.replies as Json[]).map((r) => r.text),
-          [mixed],
+          accepts ? [mixed] : [INVITING, mixed],
           mixed,
         );
       }
@@ -760,7 +768,7 @@ Deno.test("hintForHold・「剩下的卡」只算有可見內容的（主審第 
       assertEquals(out.guidanceOnly, false);
       assertEquals(
         (out.hint.replies as Json[]).map((r) => r.text),
-        ["\u200B", FINE],
+        accepts ? ["\u200B", FINE] : [INVITING, "\u200B", FINE],
       );
     }
   }
@@ -779,4 +787,33 @@ Deno.test("hintForHold・「剩下的卡」只算有可見內容的（主審第 
   for (let i = 0; i < 20; i++) hintForHold(long, "declined", false);
   const each = (performance.now() - started) / 20;
   assert(each < 20, `6,000 個零寬空白一次 ${each.toFixed(2)}ms`);
+});
+
+Deno.test("hintForHold・沒送 acceptsGuidanceOnlyHint: true 的請求完全不過濾（主審第 2 輪）：不管她談不談邀約、卡在不在約、講評有沒有教他約、卡看不看得見、形狀對不對，回傳的都是原稿同一個物件、原稿一個字不變——靠函式第一行成立，不靠可見性判斷", () => {
+  const originals: Json[] = [
+    stored([reply(INVITING, "direct_invite_ready"), reply(FINE)]),
+    stored([reply(INVITING, "direct"), reply(INVITING, "soft")]),
+    stored([reply(FINE), reply(FINE_2)], "下次再約她。你再激她一下。"),
+    stored([reply("她只是嘴硬，其實很想去"), reply(FINE)]),
+    ...["\u2800", "\u115F", "\u1160", "\u3164", "\uFFA0", "\u200B", ""]
+      .flatMap((blank) => [
+        stored([reply(INVITING, "direct_invite_ready"), reply(blank)]),
+        stored([reply(blank), reply(INVITING, "direct_invite_ready")]),
+      ]),
+    stored([]),
+    { replies: "不是陣列", coaching: 7 },
+    {},
+  ];
+  for (const original of originals) {
+    const before = JSON.stringify(original);
+    for (const hold of [...HOLDS, null]) {
+      // 只有布林 true 才算送了（validate 已經收斂；這裡連型別外的值也一併確認）。
+      for (const accepts of [false, undefined, "true", 1, {}, null]) {
+        const out = hintForHold(original, hold, accepts as boolean);
+        assertStrictEquals(out.hint, original, before);
+        assertEquals(out.guidanceOnly, false, before);
+      }
+    }
+    assertEquals(JSON.stringify(original), before);
+  }
 });

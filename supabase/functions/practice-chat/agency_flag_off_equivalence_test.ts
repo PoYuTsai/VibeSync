@@ -4529,11 +4529,11 @@ function heatCoachCases(): (EquivalenceCase & {
     const both = [1, 2, 3, 4].map(() => hintDraft(mode, INVITING, INVITING_2));
     const one = [1, 2, 3, 4].map(() => hintDraft(mode, INVITING, FINE));
     // 開著時（下面每一格的 `changes`）：指令換了（messages，以及 log 裡記指令字數的那一格）；
-    // PR 8 重做起，組回應那一刻還會拿掉在約的卡與句子（response）。只有新版請求一張都不剩、
-    // 改拿一句方向的那一格，扣點參數也變（rpc 的 `p_charge_quota`、log 的 costDeducted）；
-    // 寫進存檔的 `p_result` 每一格都不變。
+    // PR 8 重做起，送了 `acceptsGuidanceOnlyHint: true` 的請求（新版 App）在組回應那一刻還會
+    // 拿掉在約的卡與句子（response）；一張都不剩、改拿一句方向的那一格，扣點參數也變（rpc 的
+    // `p_charge_quota`、log 的 costDeducted）。沒送的請求（舊版 App）提示完全不過濾：回應與
+    // 扣點跟關著一樣。寫進存檔的 `p_result` 每一格都不變。
     const WRITTEN: Facet[] = ["messages", "telemetry"];
-    const FILTERED: Facet[] = ["messages", "response", "telemetry"];
     const GUIDANCE: Facet[] = ["messages", "response", "rpc", "telemetry"];
     hintCase(
       mode,
@@ -4544,8 +4544,8 @@ function heatCoachCases(): (EquivalenceCase & {
       NEW_APP,
       WRITTEN,
     );
-    // 在約的那一張拿掉，另一張照給。
-    hintCase(mode, "現寫／有一張在約／舊版App", one, {}, FILTERED);
+    // 舊版請求不過濾：兩張照給。
+    hintCase(mode, "現寫／有一張在約／舊版App", one, {}, WRITTEN);
     // 新版請求：一句方向、不扣聊天額度。舊版請求：整份照給，回應與扣點跟關著一樣。
     hintCase(mode, "現寫／全部在約／新版App", both, NEW_APP, GUIDANCE);
     hintCase(mode, "現寫／全部在約／舊版App", both, {}, WRITTEN);
@@ -4559,8 +4559,8 @@ function heatCoachCases(): (EquivalenceCase & {
       PREFETCH_ENV,
     );
     // 領走預先準備的、已經付過的再拿：不叫模型。存著的兩張伺服器當時沒有標成在約、規則也
-    // 認不出（「那這週六下午一起喝咖啡？」），所以兩張照給；講評裡「下次再約她。」那一句拿掉
-    // ——只有回應變，領走時的扣點參數不變。
+    // 認不出（「那這週六下午一起喝咖啡？」），所以兩張照給；新版請求講評裡「下次再約她。」那
+    // 一句拿掉——只有回應變，領走時的扣點參數不變。舊版請求不過濾，一個位元都不變。
     hintCase(
       mode,
       "領走預先準備的／全部在約／新版App",
@@ -4574,7 +4574,7 @@ function heatCoachCases(): (EquivalenceCase & {
       "領走預先準備的／全部在約／舊版App",
       [],
       { requestId: "press-1", prefetch: false },
-      ["response"],
+      [],
       { ...PREFETCH_ENV, hintRequest: storedHint("prefetched") },
     );
     hintCase(
@@ -4590,7 +4590,7 @@ function heatCoachCases(): (EquivalenceCase & {
       "已付過再拿／全部在約／舊版App",
       [],
       { requestId: "press-1", prefetch: false },
-      ["response"],
+      [],
       { ...PREFETCH_ENV, hintRequest: storedHint("settled") },
     );
   }
@@ -4770,7 +4770,7 @@ Deno.test({
 
 Deno.test({
   name:
-    "PR 8：提示（現寫、預先準備、領走、已付過再拿）與拆解卡（九種模式組合），存檔裡帶著她拒絕過、模型寫的又在約——PRACTICE_HEAT_RESPONSE 沒生效時（計分設什麼都一樣）四面逐位元組等於基準 c2b93e850 的 golden；開著時送給模型的字與 log 的指令字數變，PR 8 重做起回應裡在約的卡與句子也拿掉，只有新版請求改拿一句方向的那一格扣點參數變；一般模式與帳本是一般模式的拆解卡一個位元都不動",
+    "PR 8：提示（現寫、預先準備、領走、已付過再拿）與拆解卡（九種模式組合），存檔裡帶著她拒絕過、模型寫的又在約——PRACTICE_HEAT_RESPONSE 沒生效時（計分設什麼都一樣）四面逐位元組等於基準 c2b93e850 的 golden；開著時送給模型的字與 log 的指令字數變，PR 8 重做起送了 acceptsGuidanceOnlyHint 的請求回應裡在約的卡與句子也拿掉（沒送的提示不過濾），只有新版請求改拿一句方向的那一格扣點參數變；一般模式與帳本是一般模式的拆解卡一個位元都不動",
   ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
     PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
     PRINT_HEAT_COACH_GOLDEN,
@@ -4886,14 +4886,15 @@ Deno.test({
       );
       compared += 3;
     }
-    // 不是空的：新手與 Game 的每一案開著都真的變；一般模式那幾案一個位元都不動。
+    // 不是空的：表上標了會變的每一案開著都真的變。
     assertEquals(
       changedCases,
       cases.filter((c) => c.changes.length > 0).length,
     );
-    // 一般模式 4 案（提示 1、帳本是一般模式的拆解卡 3）。
-    assertEquals(unchangedCases, 4);
-    assertEquals(changedCases, cases.length - 4);
+    // 一個位元都不動的 8 案：一般模式 4 案（提示 1、帳本是一般模式的拆解卡 3），加上舊版請求
+    // 拿存著的提示 4 案（新手與 Game × 領走、已付過再拿：不叫模型、提示不過濾）。
+    assertEquals(unchangedCases, 8);
+    assertEquals(changedCases, cases.length - 8);
     assertEquals(compared, cases.length * 18);
     console.log(`PR 8 等價比對：${cases.length} 案、${compared} 次四面比對`);
   },

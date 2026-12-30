@@ -584,6 +584,22 @@ function sameExceptServed(
   });
   let served: Served = "same";
   const a = on.json, b = off.json;
+  // 沒送 `acceptsGuidanceOnlyHint: true` 的提示請求（＝所有現有 App）：嚴格相同——回應逐位元組、
+  // 每一筆 RPC 的每一個參數。（狀態碼、發數、RPC 順序上面已經比過。）
+  if (o.kind !== "debrief" && o.accepts !== true) {
+    // （回應本文就是這個 JSON 的序列化，欄位順序照原樣，所以這等於逐位元組比。）
+    assertEquals(
+      JSON.stringify(a),
+      JSON.stringify(b),
+      `${where}：舊請求的回應要跟關著逐位元組相同`,
+    );
+    assertEquals(
+      JSON.stringify(on.rpc),
+      JSON.stringify(off.rpc),
+      `${where}：舊請求的每一筆 RPC`,
+    );
+    assertEquals(uncharged, 0, where);
+  }
   if (JSON.stringify(a) !== JSON.stringify(b)) {
     const differing = [...new Set([...Object.keys(a), ...Object.keys(b)])]
       .filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
@@ -721,7 +737,7 @@ const CHARGING_PATHS = [
 ];
 
 Deno.test("提示七條路 × 新手與 Game × 存檔的三種狀態 × 模型寫的五種（都能用、有一張在約、全部在約、說她嘴硬、只有講評在約）× 五種請求：開著跟關著只差允許的那幾樣——每一筆 RPC（含存檔）相同、叫模型的次數相同、狀態碼相同；她不談邀約時在約與說她嘴硬的那一張拿掉、講評那一句拿掉；全部在約時新版請求拿到一句方向且那一顆不扣聊天額度，其餘四種請求整份照給、照扣", async () => {
-  let compared = 0;
+  let compared = 0, oldCells = 0, oldDiffers = 0;
   const seenKinds: Record<string, number> = {};
   for (const mode of MODES) {
     for (const [path, callsModel, shape] of HINT_PATHS) {
@@ -753,11 +769,17 @@ Deno.test("提示七條路 × 新手與 Game × 存檔的三種狀態 × 模型�
             assertEquals(on.calls > 0, callsModel, where);
             // 這一格該是哪一種。
             const held = hold !== "not_now" && path !== "預先寫的那一發";
-            const want: Served = !held || written === "兩張都能用"
-              ? "same"
-              : written === "全部在約"
-              ? (accepts(app) ? "guidance" : "same")
-              : "fewer";
+            // 沒送新欄位的請求（四種）一律跟關著相同；送了的才過濾。
+            const want: Served =
+              !held || written === "兩張都能用" || !accepts(app)
+                ? "same"
+                : written === "全部在約"
+                ? "guidance"
+                : "fewer";
+            if (!accepts(app)) {
+              oldCells++;
+              if (on.body !== off.body) oldDiffers++;
+            }
             assertEquals(got.served, want, where);
             assertEquals(
               got.uncharged,
@@ -794,11 +816,17 @@ Deno.test("提示七條路 × 新手與 Game × 存檔的三種狀態 × 模型�
   }
   // 新手與 Game × 7 條路 × 5 種回答 × 存檔的三種狀態 × 五種請求。
   assertEquals(compared, 2 * 7 * 5 * 3 * 5);
-  // 她不談邀約（2 種）× 6 條會回提示的路 × 新手與 Game ＝ 24 組；每組：全部在約的新版請求 1 格
-  // 是一句方向，有一張在約／說她嘴硬／只有講評在約 × 五種請求 15 格是少了卡或句。
+  // 她不談邀約（2 種）× 6 條會回提示的路 × 新手與 Game ＝ 24 組；每組只有新版請求會變：全部
+  // 在約 1 格是一句方向，有一張在約／說她嘴硬／只有講評在約 3 格是少了卡或句。
   assertEquals(seenKinds.guidance, 24);
-  assertEquals(seenKinds.fewer, 24 * 15);
-  assertEquals(seenKinds.same, compared - 24 * 16);
+  assertEquals(seenKinds.fewer, 24 * 3);
+  assertEquals(seenKinds.same, compared - 24 * 4);
+  // 沒送新欄位的四種請求：840 格，回應跟關著不同的 0 格。
+  assertEquals([oldCells, oldDiffers], [2 * 7 * 5 * 3 * 4, 0]);
+  console.log(
+    `PR 8 B 組：${compared} 格；新版請求 一句方向 ${seenKinds.guidance}、少卡或少句 ${seenKinds.fewer}；` +
+      `沒送新欄位的 ${oldCells} 格跟關著不同的 ${oldDiffers} 格`,
+  );
 });
 
 /** 拆解卡的四條路：現寫（有沒有請求編號）、進來就重播、搶寫入權時才發現已經有了。 */
@@ -2404,7 +2432,18 @@ Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過�
         const name = `${mode} ${swapped ? "交換" : "原位"} ${
           JSON.stringify(app)
         }`;
-        for (const blank of ["\u200B", "\u2060"]) {
+        // 第 1 輪的兩個零寬字元，加第 2 輪的盲文空白與四個韓文填充字元。
+        for (
+          const blank of [
+            "\u200B",
+            "\u2060",
+            "\u2800",
+            "\u115F",
+            "\u1160",
+            "\u3164",
+            "\uFFA0",
+          ]
+        ) {
           const texts = order(blank);
           const drafts = many(draft(mode, texts[0], texts[1], COACHING[mode]));
           const code = `U+${blank.codePointAt(0)!.toString(16).toUpperCase()}`;
@@ -2476,5 +2515,6 @@ Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過�
       }
     }
   }
-  assertEquals([written, prefetched, malformed], [32, 32, 32]);
+  // 第 1 輪 32＋32＋32；第 2 輪五個字元各 16＋16 ＝ 80＋80。
+  assertEquals([written, prefetched, malformed], [32 + 80, 32 + 80, 32]);
 });
