@@ -11,10 +11,11 @@
  */
 import type { InviteStage } from "./invite_maturity.ts";
 import type { PracticeDifficulty } from "./practice_persona.ts";
-import type {
-  PartnerMood,
-  RelationshipStage,
-  RelationshipStageInfo,
+import {
+  type PartnerMood,
+  type RelationshipStage,
+  relationshipStageFor,
+  type RelationshipStageInfo,
 } from "./temperature.ts";
 import type { PracticeTurn } from "./validate.ts";
 
@@ -90,6 +91,82 @@ export function applyStageFloor(
     return info;
   }
   return { stage: floor, label: STAGE_LABEL[floor] };
+}
+
+/**
+ * heat-response-v1：冷掉可以一次掉到底，回暖一輪最多回一階；她還在意剛剛那件事
+ * （`repairing`）時不往上走，聊幾輪、幾度都不算。沒有上一輪的紀錄（第一輪、舊 thread、
+ * 旗標剛開）就照目標階，跟以前一樣。
+ */
+export function climbOneStage(
+  target: RelationshipStageInfo,
+  previous: RelationshipStage | null,
+  repairing = false,
+): RelationshipStageInfo {
+  if (previous === null) return target;
+  const next = Math.min(
+    STAGE_ORDER.indexOf(target.stage),
+    STAGE_ORDER.indexOf(previous) + (repairing ? 0 : 1),
+  );
+  const stage = STAGE_ORDER[next];
+  return { stage, label: STAGE_LABEL[stage] };
+}
+
+/**
+ * heat-response-v1：她現在願意聊到哪一階（新手）。她讀到的指令與畫面都用這一支，
+ * 不會各說各話。
+ */
+export function effectiveStageFor(opts: {
+  familiarityScore: number;
+  temperatureScore: number;
+  mood: PartnerMood | null;
+  userTurnCount: number;
+  difficulty: PracticeDifficulty;
+  previous: RelationshipStage | null;
+  repairing: boolean;
+}): RelationshipStageInfo {
+  return climbOneStage(
+    applyStageFloor(
+      relationshipStageFor(opts.familiarityScore, opts.temperatureScore),
+      practiceStageFloorFor(opts.userTurnCount, opts.mood, opts.difficulty),
+    ),
+    opts.previous,
+    opts.repairing,
+  );
+}
+
+/**
+ * heat-response-v1：她不舒服（有防備、被惹到）就開始算「還在意」；只有他這句真的讓她
+ * 升溫，或她心情轉好，才算過去了。只回「哈哈」「嗯」、只是又聊了幾輪，都不算。
+ */
+export function nextRepairing(
+  previous: boolean,
+  turn: { mood: PartnerMood | null; rose: boolean },
+): boolean {
+  if (floorsSuspended(turn.mood)) return true;
+  const better = turn.rose || turn.mood === "curious" ||
+    turn.mood === "amused" || turn.mood === "comfortable";
+  return previous && !better;
+}
+
+/** 畫面在她還在意時顯示的字；不叫玩家聊她現在不想聊的。 */
+export const REPAIRING_STAGE_LABEL = "先聊原本的話題";
+
+/**
+ * heat-response-v1：App 溫度計旁邊那幾個字。照分數算的階段，但不會比她現在願意聊的
+ * 更前面。
+ */
+export function shownStageLabel(
+  scored: RelationshipStage,
+  opts: { effective: RelationshipStage | null; repairing: boolean },
+): string {
+  if (opts.repairing) return REPAIRING_STAGE_LABEL;
+  const cap = opts.effective === null
+    ? STAGE_ORDER.length - 1
+    : STAGE_ORDER.indexOf(opts.effective);
+  return STAGE_LABEL[
+    STAGE_ORDER[Math.min(STAGE_ORDER.indexOf(scored), cap)]
+  ];
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   classifySituation,
   computeAgencyDecision,
   detectTurnSignals,
+  inviteOpeningFor,
   isForcedAskIntent,
   planTurnResponse,
   type PolicyEvidence,
@@ -44,6 +45,7 @@ import {
 import {
   inviteMaturityFromLearningScores,
   inviteMaturityPrompt,
+  inviteOpeningPrompt,
   type InviteStage,
 } from "./invite_maturity.ts";
 import {
@@ -62,6 +64,7 @@ import {
 } from "./heat_response.ts";
 import {
   applyStageFloor,
+  effectiveStageFor,
   practiceInviteFloorFor,
   practiceStageFloorFor,
   practiceUserTurnCount,
@@ -71,6 +74,7 @@ import {
   type PartnerState,
   type RelationshipStage,
   relationshipStageFor,
+  type RelationshipStageInfo,
   temperatureBandDebriefInstruction,
   temperatureBandInstruction,
 } from "./temperature.ts";
@@ -298,6 +302,12 @@ function gameModePrompt(opts: {
   gameState?: PersistedGameState | null;
   acquaintanceOrigin?: AcquaintanceOrigin | null;
   photoMemoryFix?: boolean;
+  /**
+   * heat-response-v1：邀約只留 inviteMaturity 那一段。`speedInviteDirection`、
+   * `lastSpeedInviteDirection` 這兩行是同一件事的代碼版（後者還是上一輪的），從她讀到的字
+   * 裡拿掉；狀態機照算、存檔照舊。省略＝逐字不變。
+   */
+  oneInviteLine?: boolean;
 }): string {
   const snapshot = opts.snapshot;
   const strategy = gameStrategyPrompt(opts.profile);
@@ -318,11 +328,18 @@ function gameModePrompt(opts: {
     : opts.acquaintanceOrigin
     ? " How you two met is the one exception to that support list: only the server-provided acquaintance origin above establishes it; memorySummary and the transcript may add color consistent with that origin but can never replace or contradict it, no matter how many times the user repeats a different story."
     : "";
-  return `\n\ngameMode(hidden guidance)\nGame mode is SR-character training. You still roleplay as the character, not a coach, UI, narrator, or scoring engine.\nUse a sharper social-game rhythm internally: reward Value / Frame / Emotion / Investment, playful confidence, emotional momentum, and low-pressure invite calibration. Cool down faster when the user is needy, interview-like, fake-familiar, pushy, or ignores your boundaries.\nUse five internal phases only as behavior guidance: P1 open, P2 value, P3 test, P4 tension, P5 close. Never reveal phase names, scores, variables, Game mode, or coaching terms to the user.\nReality Anchoring still applies: fake shared friends, fake Line introductions, fake previous meetings, fake workplace/clinic/school familiarity, and claims about your location or day remain unverified unless profile, memorySummary, sceneContext, or your own earlier confirmed words support them.${acquaintanceOriginException} Confirm, tease, doubt, or ask details instead of inventing shared memory.\n${
-    gameFsmEvidencePrompt(snapshot)
-  }${socialGameNpcResponseContract()}${
-    gameStateEvidencePrompt(opts.gameState)
-  }\n${strategy}`;
+  const prompt =
+    `\n\ngameMode(hidden guidance)\nGame mode is SR-character training. You still roleplay as the character, not a coach, UI, narrator, or scoring engine.\nUse a sharper social-game rhythm internally: reward Value / Frame / Emotion / Investment, playful confidence, emotional momentum, and low-pressure invite calibration. Cool down faster when the user is needy, interview-like, fake-familiar, pushy, or ignores your boundaries.\nUse five internal phases only as behavior guidance: P1 open, P2 value, P3 test, P4 tension, P5 close. Never reveal phase names, scores, variables, Game mode, or coaching terms to the user.\nReality Anchoring still applies: fake shared friends, fake Line introductions, fake previous meetings, fake workplace/clinic/school familiarity, and claims about your location or day remain unverified unless profile, memorySummary, sceneContext, or your own earlier confirmed words support them.${acquaintanceOriginException} Confirm, tease, doubt, or ask details instead of inventing shared memory.\n${
+      gameFsmEvidencePrompt(snapshot)
+    }${socialGameNpcResponseContract()}${
+      gameStateEvidencePrompt(opts.gameState)
+    }\n${strategy}`;
+  return opts.oneInviteLine
+    ? prompt.replace(
+      /^(?:speedInviteDirection|lastSpeedInviteDirection): .*\n/gmu,
+      "",
+    )
+    : prompt;
 }
 
 // 認識管道（server 唯一真相源）：她本來就知道這個人是從哪來的，開場戒心與可帶到
@@ -961,6 +978,11 @@ export interface ChatPromptBundle {
   /** reply-style 開啟且該角色有 mapping 時才有；handler 記 telemetry 用。 */
   responsePlan: TurnResponsePlan | null;
   /**
+   * heat-response-v1（新手）：這一輪寫進她指令的關係階段，handler 存起來給下一輪、也拿來
+   * 決定畫面上的階段字。開關關著、或 Game，整個 key 不存在。
+   */
+  heatStage?: RelationshipStage;
+  /**
    * conversation-agency-v1（Codex P1「與 reply-style 解耦」）：獨立於
    * `responsePlan` 算出，`replyStyle` 關閉、角色沒有 mapping 時一樣有值——
    * agency 的證據／決策／telemetry 不吃 style 旗標。旗標未開＝null；
@@ -1108,9 +1130,15 @@ export function buildChatPromptBundle(
      *   她說不想講他又問時不叫她直接回答）。
      * - 溫度說明改成寫給她自己的好感、優先順序多一條例外、61 度起難度標準多一行說明、
      *   溫度夠高時擲骰多說一句。
+     * - 邀約只留一句此刻有效的（`inviteOpeningFor`，跟本輪回應方式同一支判斷）；Game 拿掉
+     *   關係階段那段與兩行速約方向；新手的關係階段有改善才回、一輪最多回一階。這時
+     *   `styleState` 要傳 handler 用 `heatStyleBeforeTurn` 整理過的那一份（帶 `stage`、
+     *   `repairing`）。
      * 省略／false，或 agency off／shadow：system prompt 與 plan 逐位元組不變。
      */
     heatResponse?: boolean;
+    /** heat-response-v1：她說過以後也不要約她（整段關係）。開關沒生效時傳了也不看。 */
+    inviteStopped?: boolean;
     /**
      * 存檔裡的升溫紀錄（`recent_facts.replyStyle.probe`，handler 只在開關開著時讀）。
      * 省略／null＝沒有紀錄，這一輪不會因為溫度多說。
@@ -1154,21 +1182,36 @@ export function buildChatPromptBundle(
   const heatLane: HeatLane | null = heatContext
     ? heatLaneFor(effectiveTemperature, fallbackTemperature)
     : null;
-  const temperaturePrompt = assistedMode
-    ? `\n\n${
-      // 開著時換成她自己的好感（數字就是溫度）；關係階段那一行照舊。
-      heatLane !== null
-        ? heatSelfDescription(effectiveTemperature, heatLane)
-        : temperatureBandInstruction(
-          effectiveTemperature,
-        )}\n${
+  // heat-response-v1：她還在意剛剛那件事（handler 已經把存檔、心情與重送都算進去）。
+  const repairing = heatContext && options.styleState?.repairing === true;
+  // 新手的關係階段：有改善才回、一輪最多回一階。Game 只留階段提示那一套，不給這一段。
+  const heatStageInfo = heatContext && beginnerMode
+    ? effectiveStageFor({
+      familiarityScore: effectiveFamiliarity,
+      temperatureScore: effectiveTemperature,
+      mood: partnerMood,
+      userTurnCount,
+      difficulty: profile.difficulty,
+      previous: options.styleState?.stage ?? null,
+      repairing,
+    })
+    : null;
+  const temperaturePrompt = !assistedMode ? "" : heatLane !== null
+    // 開著時換成她自己的好感（數字就是溫度）。
+    ? `\n\n${heatSelfDescription(effectiveTemperature, heatLane)}${
+      heatStageInfo ? `\n${relationshipStageText(heatStageInfo)}` : ""
+    }`
+    : `\n\n${
+      temperatureBandInstruction(
+        effectiveTemperature,
+      )
+    }\n${
       relationshipStageInstruction(
         effectiveTemperature,
         effectiveFamiliarity,
         stageFloor,
       )
-    }`
-    : "";
+    }`;
   // assisted 模式的邀約成熟度只算一次：inviteMaturityPrompt 與 reply-style 的
   // policyStance 共用同一份結果（規格 §4.4：stance 是既有 evidence 的正規化）。
   const inviteMaturity = assistedMode
@@ -1209,6 +1252,8 @@ export function buildChatPromptBundle(
       inviteStage: inviteMaturity?.stage ?? null,
       heatScoring: options.heatScoring,
       sessionTurns: options.sessionTurns,
+      // heat-response-v1：他開口約她，不代表她就願意；她讀到的方向只看現在聊到哪。
+      ...(heatContext ? { ignoreHisInvite: true } : {}),
     })
     : null;
   // conversation-agency-v1（Codex P1「與 reply-style 解耦」）：PolicyEvidence／
@@ -1226,11 +1271,13 @@ export function buildChatPromptBundle(
     gameInviteDirection: gameSnapshot?.speedInviteDirection ?? null,
     gameGreasy: gameSnapshot?.failureStates.includes("GREASY") ?? false,
     hasMemorySummary: Boolean(options.memorySummary?.trim()),
-    priorDecline: options.styleState?.priorDecline ?? false,
+    priorDecline: (options.styleState?.priorDecline ?? false) ||
+      (heatContext && options.inviteStopped === true),
     userOverEscalated: looksOverEscalated(
       turns.filter((t) => t.role === "user").at(-1)?.text ?? "",
     ),
     recentActs: options.styleState?.recentActs ?? [],
+    ...(repairing ? { repairing: true } : {}),
   };
   const inContext = heatContext
     ? { sessionTurns: options.sessionTurns }
@@ -1327,6 +1374,7 @@ export function buildChatPromptBundle(
         gameState: options.gameState,
         acquaintanceOrigin: options.acquaintanceOrigin,
         photoMemoryFix,
+        ...(heatContext ? { oneInviteLine: true } : {}),
       })
       : ""
   }${
@@ -1337,7 +1385,11 @@ export function buildChatPromptBundle(
       partnerState: options.partnerState,
       gameSnapshot,
     })
-  }${temperaturePrompt}${invitePrompt}${
+  }${temperaturePrompt}${
+    // heat-response-v1：邀約只留一句，問的是「他現在約，她這一輪會怎麼回」。
+    heatContext
+      ? inviteOpeningPrompt(inviteOpeningFor(agencySignals, policyEvidence))
+      : invitePrompt}${
     partnerInviteConsistency
       ? partnerInviteConsistencyPrompt(inviteMaturity?.stage ?? null)
       : ""
@@ -1367,6 +1419,7 @@ export function buildChatPromptBundle(
      */
     systemStable,
     responsePlan,
+    ...(heatStageInfo ? { heatStage: heatStageInfo.stage } : {}),
     agencyDecision,
     // Phase 4.4：這一輪的既有 planner 情境（`classifySituation`，與 reply-style
     // 旗標無關）。混合模型路由要靠它認出越界輪；`responsePlan` 在 style 關掉時
@@ -1402,10 +1455,13 @@ function relationshipStageInstruction(
   familiarityScore: number,
   stageFloor: RelationshipStage | null = null,
 ): string {
-  const stage = applyStageFloor(
+  return relationshipStageText(applyStageFloor(
     relationshipStageFor(familiarityScore, temperatureScore),
     stageFloor,
-  );
+  ));
+}
+
+function relationshipStageText(stage: RelationshipStageInfo): string {
   const guidance = {
     building_familiarity:
       "目前先對事件、生活狀態、具體情境有反應；不要突然變很親密或曖昧。",

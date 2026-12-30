@@ -15,9 +15,19 @@
 import type { PracticeTurn } from "./validate.ts";
 import type { PracticeDifficulty } from "./practice_persona.ts";
 import { looksOverEscalated } from "./game_fsm.ts";
-import type { InviteStage } from "./invite_maturity.ts";
+import {
+  inviteHoldFor,
+  type InviteOpening,
+  type InviteStage,
+} from "./invite_maturity.ts";
 import type { PartnerMood } from "./temperature.ts";
 import { practiceInviteLevelFor } from "./practice_invite.ts";
+import {
+  changesToPrivatePlan,
+  inviteLevelInContext,
+  readableReply,
+  sheInvitesForSure,
+} from "./invite_reading.ts";
 import {
   practiceUserTurnCount,
   standardInviteFloorReached,
@@ -62,7 +72,7 @@ import {
   probeStateBefore,
   settlesFirst,
 } from "./heat_response.ts";
-import { asksSomething, plainlyAsks } from "./question_signals.ts";
+import { asksSomething, plainlyAsks, userTurnsOf } from "./question_signals.ts";
 import { asksWhatSheWontSay, recentStagnation } from "./stagnation.ts";
 
 export type ReplyAct = ResponseMode;
@@ -100,6 +110,8 @@ export interface PolicyEvidence {
   readonly userOverEscalated: boolean;
   /** 她最近幾輪的 primaryAct（持久化，最多 3 筆）；同一個 act 連兩輪就換偏好順序第二個。 */
   readonly recentActs: readonly ReplyAct[];
+  /** heat-response-v1：她還在意剛剛那件事，邀約先不答應。省略＝照舊只看心情。 */
+  readonly repairing?: boolean;
 }
 
 export interface TurnSignals {
@@ -108,6 +120,8 @@ export interface TurnSignals {
   /** 連續幾則 user 訊息都是短問句（查戶口）。 */
   readonly userQuestionStreak: number;
   readonly inviteLevel: "none" | "soft" | "direct";
+  /** heat-response-v1：她上一則自己先約他，他接著講同一件事；沒有就不存在。 */
+  readonly sheInvited?: true;
   /** L4 守門同一組詞（同意權／露骨）＋少量交友 App 常見越界句型。 */
   readonly boundaryLike: boolean;
   /** 對方把她拉進一段共同記憶（可信與否交給模型對照記憶摘要，不在這裡判）。 */
@@ -144,7 +158,8 @@ export function detectTurnSignals(
   turns: readonly PracticeTurn[],
   /**
    * heat-response-v1：連同她上一則一起讀。沒打問號的問句也算在問她；順著她的事一直問不算
-   * 查戶口（改看 `recentStagnation`，跟計分同一支）。省略＝逐字照舊。
+   * 查戶口（改看 `recentStagnation`，跟計分同一支）；認得更多約她的說法
+   * （`inviteLevelInContext`）；她先約他、他接著講的，不當成他在推進。省略＝逐字照舊。
    */
   inContext?: { readonly sessionTurns?: number },
 ): TurnSignals {
@@ -176,6 +191,9 @@ export function detectTurnSignals(
   }
   const userIsQuestion = isQuestionText(last) ||
     (inContext !== undefined && plainlyAsks(last));
+  const her = inContext
+    ? readableReply(userTurnsOf(turns).at(-1)?.her ?? "")
+    : "";
   if (inContext) {
     userQuestionStreak = recentStagnation(turns, inContext.sessionTurns)
         .interviewing
@@ -186,7 +204,12 @@ export function detectTurnSignals(
     userTurnCount: practiceUserTurnCount(turns),
     userIsQuestion,
     userQuestionStreak,
-    inviteLevel: practiceInviteLevelFor(last),
+    inviteLevel: inContext
+      ? inviteLevelInContext(last, her)
+      : practiceInviteLevelFor(last),
+    ...(inContext && sheInvitesForSure(her) && !changesToPrivatePlan(last, her)
+      ? { sheInvited: true as const }
+      : {}),
     boundaryLike: BOUNDARY_RE.test(last),
     memoryClaim: MEMORY_CLAIM_RE.test(last),
     compliment: COMPLIMENT_RE.test(last),
@@ -295,9 +318,13 @@ export function policyStanceFor(
   if (signals.inviteLevel === "none") {
     return moodGuarded || evidence.gameRepairPriority ? "cautious" : "open";
   }
-  // 邀約：結果由既有證據決定。結構化的「已拒絕過」＝decline。
-  if (evidence.priorDecline) return "decline";
-  if (moodGuarded || evidence.gameRepairPriority) return "hold";
+  // 邀約：結果由既有證據決定。結構化的「已拒絕過」＝decline；她自己剛開口約的不算
+  // （`sheInvited` 只在 heat-response-v1 開著時存在）。
+  if (evidence.priorDecline && !signals.sheInvited) return "decline";
+  if (moodGuarded || evidence.gameRepairPriority || evidence.repairing) {
+    return "hold";
+  }
+  if (signals.sheInvited) return "open";
   if (evidence.practiceMode === "game" && evidence.gameInviteDirection) {
     switch (evidence.gameInviteDirection) {
       case "direct_invite_low_pressure":
@@ -327,6 +354,42 @@ export function policyStanceFor(
     default:
       return "hold";
   }
+}
+
+/**
+ * heat-response-v1：這一輪她對邀約開到哪裡。直接問「他現在約，stance 會是什麼」，跟本輪
+ * 回應方式同一支判斷，不會一段說可以、一段說不行。
+ */
+export function inviteOpeningFor(
+  signals: TurnSignals,
+  evidence: PolicyEvidence,
+): InviteOpening {
+  const settled = evidence.inviteStage === "partner_window" ||
+    evidence.inviteStage === "high_intimacy";
+  if (evidence.priorDecline && !signals.sheInvited) {
+    return settled && policyStanceFor(
+          { ...signals, inviteLevel: "direct" },
+          { ...evidence, priorDecline: false },
+        ) === "open"
+      ? "declined_warm"
+      : "declined";
+  }
+  const ifHeAsks = (inviteLevel: "soft" | "direct") =>
+    policyStanceFor({ ...signals, inviteLevel }, evidence);
+  if (ifHeAsks("direct") === "open") {
+    // 規格的表由上往下：她自己先約的那一輪排第一，讀到的是不帶「順口說哪天有空」的那一句。
+    return settled && !signals.sheInvited ? "her_turn" : "concrete";
+  }
+  if (ifHeAsks("soft") === "open") return "casual";
+  return inviteHoldFor({
+          priorDecline: false,
+          repairing: evidence.repairing === true,
+          partnerMood: evidence.partnerMood,
+        }) !== null ||
+      evidence.gameRepairPriority ||
+      ifHeAsks("soft") === "boundary"
+    ? "wary"
+    : "not_yet";
 }
 
 /** 接受型 act：stance 不是 open 時，邀約輪一律拿不到。 */

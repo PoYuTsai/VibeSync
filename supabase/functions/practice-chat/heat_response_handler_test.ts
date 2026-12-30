@@ -283,13 +283,15 @@ Deno.test("「她有自己的主見」沒開、只觀察、或回覆風格沒開
         `${mode} ${JSON.stringify(agency)}`,
       );
     }
-    // 回覆風格沒開（沒有本輪回應方式）：好感照寫，但沒有擲骰、也不寫紀錄。
+    // 回覆風格沒開（沒有本輪回應方式）：好感照寫，但沒有擲骰；紀錄照寫（PR 5 起，這種輪次
+    // 也要推進「明確拒絕過」「還在意」那幾格），裡面不會有「多說過」。
     const noStyle = { PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true" };
     const r = await chat({ mode, bareEnv: { ...noStyle, ...RESPONSE } });
     assertEquals(r.status, 200);
     assert(r.her.includes(HEAT_FEELING_TITLE));
     assertEquals(r.log.replyStyle, null);
-    assertEquals(r.facts.replyStyle?.probe, undefined);
+    assertEquals(r.facts.replyStyle.probe.moved, undefined);
+    assertEquals(r.facts.replyStyle.recentActs, []);
   }
 });
 
@@ -1019,13 +1021,18 @@ Deno.test("要緊的事那一輪：她收到「先顧這件事」，沒有多說
   }
 });
 
-Deno.test("log：只多溫度階與多做了哪一件（數字與代號），沒有她的指令文字", async () => {
+Deno.test("log：只多溫度階、多做了哪一件、她還在不在意（數字、代號與布林），沒有她的指令文字", async () => {
   for (const mode of MODES) {
     const { first, move } = await findMove(mode);
     const base = await chat({ mode });
     assertEquals(
       Object.keys(first.log.replyStyle).sort(),
-      [...Object.keys(base.log.replyStyle), "heatLane", "heatMove"].sort(),
+      [
+        ...Object.keys(base.log.replyStyle),
+        "heatLane",
+        "heatMove",
+        "heatRepairing",
+      ].sort(),
     );
     assertEquals(first.log.replyStyle.heatLane, 3);
     assertEquals(first.log.replyStyle.heatMove, move);

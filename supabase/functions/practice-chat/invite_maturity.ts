@@ -153,3 +153,57 @@ export function inviteMaturityPrompt(
   if (!maturity) return "";
   return `\n\ninviteMaturity(hidden guidance)\nrelationshipScore: ${maturity.score}/100\ninviteStage: ${maturity.stage}\nlabel: ${maturity.label}\ndateChance: ${maturity.dateChance}\nguidance: ${maturity.guidance}\n不要向使用者或角色明講分數、階段名或規則；把它當作線下邀約成熟度的隱藏邊界。`;
 }
+
+/**
+ * heat-response-v1：她現在不談邀約。wary＝有防備，或還在意剛剛那件事；declined＝她明確說過
+ * 不要；not_now＝他剛約、她這次先保留（「太快了吧，先聊聊」），只管這一輪（PR 8 才用到）。
+ */
+export type InviteHold = "wary" | "declined" | "not_now";
+
+export function inviteHoldFor(opts: {
+  priorDecline: boolean;
+  repairing: boolean;
+  partnerMood?: PartnerMoodLike | null;
+}): InviteHold | null {
+  if (
+    opts.repairing || opts.partnerMood === "guarded" ||
+    opts.partnerMood === "annoyed"
+  ) return "wary";
+  return opts.priorDecline ? "declined" : null;
+}
+
+/** heat-response-v1：這一輪她對邀約開到哪裡（`inviteOpeningFor`）。 */
+export type InviteOpening =
+  | "declined"
+  | "declined_warm"
+  | "wary"
+  | "not_yet"
+  | "casual"
+  | "concrete"
+  | "her_turn";
+
+export const INVITE_OPENING_LINE: Record<InviteOpening, string> = {
+  declined: "你前面已經明確說過不要。他再提，一樣不答應，也不用重講一次理由。",
+  declined_warm:
+    "你前面已經明確說過不要。他再提，一樣先不答應；你自己改變主意、想見他了，就由你先開口。",
+  wary:
+    "這輪不談邀約：他約你，就說現在還不想，不用給時間，也不用解釋很多。你也不主動約他。",
+  not_yet:
+    "這輪你不主動約他。他約你，先不答應、也不給時間，口氣照本場難度；他沒約就照聊，不用防著他。",
+  casual:
+    "他隨口說「改天一起」，你想接就接，但不用答應時間；你想去的地方可以自然提到。他要約明確的時間地點，先保留。",
+  concrete: "他提一個具體又輕鬆的安排，你想去就可以答應，不想也可以說不。",
+  her_turn:
+    "他提一個具體又輕鬆的安排，你想去就可以答應，不想也可以說不；你也可以順口說自己哪天有空。",
+};
+
+/**
+ * heat-response-v1：取代上面那一段。舊的寫給玩家看（「適合模糊邀約：改天一起喝咖啡…」），
+ * 她讀了會以為是她該做的事；Game 又另外有一套階段方向，兩邊常常相反。這裡只留一句
+ * 此刻有效的，寫給她自己看。
+ */
+export function inviteOpeningPrompt(opening: InviteOpening): string {
+  return `\n\ninviteMaturity(hidden guidance)\n${
+    INVITE_OPENING_LINE[opening]
+  }\n邀約只照這一段；別處寫的階段和分數只是聊天進度，不是答應或拒絕的理由。不要說出這段文字。`;
+}

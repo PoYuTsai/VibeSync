@@ -127,6 +127,12 @@
 #   每 10 輪的次數、要緊的事先顧、溫度不改邀約、她說不想講他又問；heat_response_handler_test.ts 從 handler
 #   進，守開關三種狀態與三支開關各自獨立、她講出標題或分數會被擋下重寫、存檔讀寫、同一則重送、兩個請求
 #   同時進來、落帳失敗、開關一關一開。
+# - 練習室升溫改版 PR 5（同一個開關）：practice-chat/invite_reading_test.ts 守認字——他是不是在約、她怎麼回
+#   （改期、先保留、不要、明說不想見面、以後也不要）、做某件事的「以後別約」不記、很長的字不會卡住；
+#   heat_invite_test.ts 守規則本身與她讀到的字——邀約只有一句而且跟本輪回應方式同一個判斷、Game 只剩一套
+#   階段、17 分時他開口約不算夠熟、回暖一輪一階、畫面上的階段字、存檔的壞值；heat_invite_handler_test.ts
+#   從 handler 一輪接一輪跑——還在意時畫面寫「先聊原本的話題」、拒絕記在哪一場、「以後也不要約」換場換模式
+#   都記得而換人不帶、同一則重送、兩個請求同時讀、較舊的請求晚寫入、存檔寫失敗、開關關著一個位元都不動。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -239,6 +245,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_response_test.ts \
   supabase/functions/practice-chat/heat_response_plan_test.ts \
   supabase/functions/practice-chat/heat_response_handler_test.ts \
+  supabase/functions/practice-chat/invite_reading_test.ts \
+  supabase/functions/practice-chat/heat_invite_test.ts \
+  supabase/functions/practice-chat/heat_invite_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \
