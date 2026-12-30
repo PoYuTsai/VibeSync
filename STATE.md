@@ -2,6 +2,32 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## PR 8 簡化版「提示和拆解卡跟著一致」（只改模型讀到的指令）
+
+- 分支 `claude/practice-heat-pr8-lean`，疊在 PR 9（`c2b93e850`，已在 main）上。依據：Bruce〈練習室升溫：完整規格〉PR 8。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`、新手與 Game），沒設。沒有 migration、沒有改 App、沒有新增存檔、沒有改請求或回應格式、沒有改扣點。
+- 留下的：提示與拆解卡指令裡「她在考他」的說法換成跟她那邊一致（`probe_coaching.ts`）；她不談邀約（存檔記著這一場明確拒絕、以後不要約、還在意）時指令明講不教他約。
+- 規格 PR 8 裡**沒做、要另開一張重新設計**（連同 App 端）：事後濾掉教他約的句子、只給一句方向（`acceptsGuidanceOnlyHint`／`noPasteableKind`／`inviteChecked`）、那一格不扣聊天額度、拆解卡濾邀約、「他剛約、她先保留」的判讀、提示與拆解卡接 `unmarkedQuestions`（要先改成整場只算一次）、拆解卡擋 `careStyle`／`subtextContract`／「你對他好奇的時候」。
+- 驗證（head `926b1809c`）：`deno test -A supabase/functions/practice-chat` 3,502 passed、0 failed、5 ignored；`bash tools/ci/edge-contract-tests.sh` 5,911 passed、0 failed、5 ignored。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+完整版封存 `~/work/vibesync-review-archive/2026-12-30-practice-heat-pr8/`，簡化版 `…-pr8-lean/`：
+
+| 版本 | 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|---|
+| 完整 | 1 | `0ff5c36a7` | `435093d761d81a169c90de8b51bd3b81ba6485309160839ca3d32523a0a0cdac` | `f14ef9c05c1be3e9ab8c2faa5b745bf4150a2ed60a28ef8b63303a1eb8871753` | BLOCKED |
+| 完整 | 2 | `112dfd6cd` | `c2e08aea79f0fcc8bf25ea5b4f20deb24bb098ec553de1624d175b8e4d4317be` | `f7eff0aed6e818618442bdc3367371076d6524c8fc4ef4f644ee398af604e06d` | BLOCKED（兩輪未過，退回成簡化版） |
+| 簡化 | 1 | `d3d7a13d2` | `fa2a274de37a53c41b91cf581a313c56fd68ea4e4522490fe836d3db855d2111` | `fbad4d55ba602491ef3c7c140235bc0af602068e658841ce1c549a456ad77aef` | BLOCKED |
+| 簡化 | 2 | `5865516ad` | `077d2e7d92e203fcbb21fb59503efb9f06b72062e4a43b64aa086351fe5530f3` | `2ea00fb4b4166b182dc6a1f04547addab21e609486e4b91f1c763c470c5c931a` | BLOCKED（再退回 `unmarkedQuestions`） |
+| 簡化 | 最終 head | `926b1809c98f72f23268dce6ce8afddc5ba7b2bf` | `8ff044628f47a2287ab0815717ec47f56436dbde2f10ed66e3049a06ba51ddff` | `f5008227b28e368125fe5d8622f095e4cdaab66892672a07698477cc44a10c8e` | APPROVED_WITH_RISK |
+
+- 主審確認（最終 head）：開關未生效 22,032 組零差異；扣點矩陣 1,184 格 ×2 與雙請求 96 組多扣 0、少扣 0；前兩輪的期限案例 0 次退化。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘：P2 指令變長多花約 65–213 微秒，刻意貼齊期限時能翻轉結果，量級小於基準自身抖動；P2 PR 7 既有守門使開著時提示含 `careStyle` 會打回重寫或 503；P3 `applyProbeRewrites` 會把逐字稿裡同一句也換掉（開開關前修）；P3 成本保險絲 `p_usd` 隨輸入變；模型不照指令時沒有第二道邀約過濾。
+- 教訓：這張被擋五次裡四次是「新增的事後處理或逐則掃描在邊界讓成功變失敗」。提示與拆解卡路徑上任何新增的打回重寫、存檔改寫或掃對話的判讀，都要先有期限邊界與跨版本存檔的測試再送審。
+
+---
+
 ## PR 9「怎樣算冒犯」
 
 - 基準 `847bdd82a1eaca8f3ffec4e9ea2a6e550732c4ab`。依據：Bruce〈練習室升溫：完整規格〉PR 9。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`），沒設。沒有 migration、沒有改 App、沒有新增存檔、沒有多的模型呼叫。
