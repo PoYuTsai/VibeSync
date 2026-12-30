@@ -23,10 +23,6 @@ import {
   validHintJson,
 } from "./handler_test_fake.ts";
 import { heatSessionKey, heatTurnKeys } from "./heat_response.ts";
-import {
-  debriefAgencyLedgerFor,
-  hintAgencyCoachingFor,
-} from "./agency_coaching.ts";
 import { buildHintMessages, REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
 import { resolvePracticeProfile } from "./practice_persona.ts";
 import { buildDebriefMessages } from "./prompt.ts";
@@ -829,69 +825,73 @@ Deno.test("她談不談邀約只讀這位角色自己存檔裡記著的（還在
   }
 });
 
-Deno.test("沒打問號的問句，提示和拆解卡的指令也算在問她（跟聊天同一個判法）：他問「跑多久」——關著被當成沒接上，開著不算；log 記這件事的那幾格跟著指令走（這是指令字數以外唯一會變的 log），回應與每一筆 RPC 不變；帳本是一般模式的拆解卡照舊", async () => {
-  const shortTalk: PracticeTurn[] = [
-    { role: "ai", text: "我最近都在跑步" },
-    { role: "user", text: "跑多久" },
-    { role: "ai", text: "蛤" },
-  ];
+Deno.test("log 只差指令字數那一格（promptChars）：提示與拆解卡開著時，其餘每一格跟關著逐字相同、指令字數真的不同；沒打問號的問句（「跑多久」）在這兩條路照基準的判法，開著不變", async () => {
   const asked: PracticeTurn[] = [
     { role: "user", text: "嗨" },
     { role: "ai", text: "我最近都在跑步" },
     { role: "user", text: "跑多久" },
     { role: "ai", text: "大概半小時吧" },
   ];
-  const kindOf = (r: Hint) =>
-    r.lines.map((l) => /"coachingKind":"(\w+)"/u.exec(l)?.[1]).find(Boolean);
-  const repairsOf = (r: { lines: string[] }) =>
-    Number(
-      r.lines.map((l) => /"repairTurnCount":(\d+)/u.exec(l)?.[1]).find((x) =>
-        x !== undefined
-      ),
+  const charsOf = (lines: string[]) =>
+    lines.flatMap((l) =>
+      [...l.matchAll(/"promptChars":(\d+)/gu)].map((m) => Number(m[1]))
     );
+  const kindOf = (lines: string[]) =>
+    lines.map((l) => /"coachingKind":"(\w+)"/u.exec(l)?.[1]).find(Boolean);
+  const repairsOf = (lines: string[]) =>
+    lines.map((l) => /"repairTurnCount":(\d+)/u.exec(l)?.[1]).find(Boolean);
   for (const mode of MODES) {
-    const h = (env: Record<string, string>) =>
-      hint({
-        mode,
-        turns: asked,
-        hold: null,
-        env,
-        drafts: many(validHintJson()),
-      });
-    const off = await h(AGENCY), on = await h(ON);
-    assertEquals(kindOf(off), "answer_her_question", mode);
-    assertEquals(kindOf(on), "none", mode);
-    assert(off.sent[0].includes("這輪先處理沒接上"), mode);
-    assert(!on.sent[0].includes("這輪先處理沒接上"), mode);
-    // 模型回來以後：回應、每一筆 RPC、發數一樣。
-    assertEquals(JSON.stringify(on.json), JSON.stringify(off.json), mode);
-    assertEquals(
-      JSON.stringify(on.rpcCalls),
-      JSON.stringify(off.rpcCalls),
+    for (const turns of [ASKED, asked]) {
+      const where = `${mode} ${turns[0].text}`;
+      const h = (env: Record<string, string>) =>
+        hint({
+          mode,
+          turns,
+          hold: "declined",
+          env,
+          drafts: many(validHintJson()),
+        });
+      const d = (env: Record<string, string>) =>
+        debrief({
+          mode,
+          turns,
+          hold: "declined",
+          env,
+          drafts: many(validDebriefJson()),
+        });
+      for (
+        const [on, off] of [[await h(ON), await h(AGENCY)], [
+          await d(ON),
+          await d(AGENCY),
+        ]]
+      ) {
+        // 其餘每一格逐字相同。
+        assertEquals(
+          withoutPromptChars(faces(on).lines),
+          withoutPromptChars(faces(off).lines),
+          where,
+        );
+        // 那一格真的不同（指令換了）；有幾筆 log 記它，開著關著一樣多。
+        assertEquals(
+          charsOf(on.lines).length,
+          charsOf(off.lines).length,
+          where,
+        );
+        assert(charsOf(on.lines).length > 0, where);
+        assertNotEquals(charsOf(on.lines), charsOf(off.lines), where);
+        assertEquals(kindOf(on.lines), kindOf(off.lines), where);
+        assertEquals(repairsOf(on.lines), repairsOf(off.lines), where);
+      }
+    }
+    // 「跑多久」沒打問號：這兩條路照基準，當成還沒回她（開著也一樣）。
+    const on = await hint({
       mode,
-    );
-    assertEquals(on.calls, off.calls, mode);
-    const d = (env: Record<string, string>, ledgerMode: Mode = mode) =>
-      debrief({
-        mode,
-        ledgerMode,
-        turns: shortTalk,
-        hold: null,
-        env,
-        drafts: many(validDebriefJson()),
-      });
-    const dOff = await d(AGENCY), dOn = await d(ON);
-    assertEquals(repairsOf(dOff), 1, mode);
-    assertEquals(repairsOf(dOn), 0, mode);
-    assertEquals(JSON.stringify(dOn.json), JSON.stringify(dOff.json), mode);
-    assertEquals(
-      JSON.stringify(dOn.rpcCalls),
-      JSON.stringify(dOff.rpcCalls),
-      mode,
-    );
-    assertEquals(dOn.calls, dOff.calls, mode);
-    // 帳本是一般模式（請求填新手或 Game）：照舊算一輪沒接上。
-    assertEquals(repairsOf(await d(ON, "standard")), 1, mode);
+      turns: asked,
+      hold: null,
+      env: ON,
+      drafts: many(validHintJson()),
+    });
+    assertEquals(kindOf(on.lines), "answer_her_question", mode);
   }
 });
 
@@ -1178,12 +1178,30 @@ Deno.test("模型回很長、重複的字（單一個字 × 600、30 個哈、49
   }
 });
 
-// ── 簡化版主審 P1：期限邊界 ──
-Deno.test("期限回歸：她最後一則是 500 個「傳」、存檔的指紋與場次吻合、沒有既存拒絕，剩餘時間貼著 3 秒邊界——新手與 Game 的提示與拆解卡，開著跟關著一樣一發 200，回應、每一筆 RPC、發數相同", async () => {
-  const turns: PracticeTurn[] = [
-    { role: "user", text: "週六下午一起喝咖啡？" },
-    { role: "ai", text: "傳".repeat(500) },
-  ];
+// ── 簡化版主審兩輪的 P1：期限邊界 ──
+const COFFEE: PracticeTurn = { role: "user", text: "週六下午一起喝咖啡？" };
+const her = (text: string): PracticeTurn => ({ role: "ai", text });
+const his = (text: string): PracticeTurn => ({ role: "user", text });
+/** 主審量到會吃掉幾十毫秒的三種輸入（開頭都是同一句邀約，假的講評與拆解卡才引得到原話）。 */
+const HEAVY_INPUTS: [string, PracticeTurn[]][] = [
+  ["她最後一則是 500 個「傳」", [COFFEE, her("傳".repeat(500))]],
+  ["玩家連發 42 則、每則 500 個「你」", [
+    COFFEE,
+    her("蛤"),
+    ...Array.from({ length: 42 }, () => his("你".repeat(500))),
+    her("你在說什麼"),
+  ]],
+  ["正常交替 20 輪、玩家每則「你,」× 250", [
+    COFFEE,
+    her("蛤"),
+    ...Array.from({ length: 20 }, () => [
+      his("你,".repeat(250)),
+      her("嗯"),
+    ]).flat(),
+  ]],
+];
+
+Deno.test("期限回歸（主審的三個輸入：她最後一則 500 個「傳」；玩家連發 42 則各 500 個「你」；正常交替 20 輪、玩家每則「你,」× 250）：存檔指紋與場次吻合、沒有既存拒絕，剩餘時間貼著 3 秒邊界——新手與 Game 的提示與拆解卡，開著跟關著一樣一發 200，回應、每一筆 RPC、發數相同", async () => {
   // 第一次看時鐘是請求開始；之後每一次都是「期限只剩 margin 毫秒」再加上真的花掉的時間。
   // 所以叫模型以前多花的每一毫秒都會吃掉餘裕；餘裕低於 3 秒就不叫模型、回 503。
   const clockLeaving = (deadlineMs: number, marginMs: number) => {
@@ -1196,129 +1214,146 @@ Deno.test("期限回歸：她最後一則是 500 個「傳」、存檔的指紋�
       return deadlineMs - marginMs + (performance.now() - started);
     };
   };
-  for (const mode of MODES) {
-    for (const kind of ["hint", "debrief"] as const) {
-      const where = `${mode} ${kind}`;
-      const ask = (env: Record<string, string>) => {
-        const o: SideOptions = {
-          mode,
-          turns,
-          hold: null,
-          env,
-          drafts: many(
-            kind === "hint"
-              ? draft(mode, FINE, FINE_2, LONG_COACHING[mode])
-              : LONG_CARD(mode === "game"),
-          ),
-          // 提示總期限 35 秒、拆解卡 45 秒；留 3,040 毫秒（門檻 3,000）。
-          more: {
-            monotonicNow: clockLeaving(kind === "hint" ? 35000 : 45000, 3040),
-          },
+  let cells = 0;
+  for (const [name, turns] of HEAVY_INPUTS) {
+    for (const mode of MODES) {
+      for (const kind of ["hint", "debrief"] as const) {
+        const where = `${name} ${mode} ${kind}`;
+        const ask = (env: Record<string, string>) => {
+          const o: SideOptions = {
+            mode,
+            turns,
+            hold: null,
+            env,
+            drafts: many(
+              kind === "hint"
+                ? draft(mode, FINE, FINE_2, LONG_COACHING[mode])
+                : LONG_CARD(mode === "game"),
+            ),
+            // 提示總期限 35 秒、拆解卡 45 秒；留 3,040 毫秒（門檻 3,000）。
+            more: {
+              monotonicNow: clockLeaving(kind === "hint" ? 35000 : 45000, 3040),
+            },
+          };
+          return kind === "hint" ? hint(o) : debrief(o);
         };
-        return kind === "hint" ? hint(o) : debrief(o);
-      };
-      // 機器偶爾會頓一下（關著也可能掉出邊界）：最多試三次，要有一次關著成功，而且那一次
-      // 開著也一樣。
-      let settled = false;
-      for (let attempt = 0; attempt < 3 && !settled; attempt++) {
-        const off = await ask(AGENCY);
-        if (off.status !== 200) continue;
-        const on = await ask(ON);
-        if (on.status !== 200 && attempt < 2) continue;
-        assertEquals([on.status, on.calls], [200, 1], where + on.body);
-        assertEquals(off.calls, 1, where);
-        assertEquals(JSON.stringify(on.json), JSON.stringify(off.json), where);
-        assertEquals(
-          JSON.stringify(on.rpcCalls),
-          JSON.stringify(off.rpcCalls),
-          where,
-        );
-        settled = true;
+        // 機器偶爾會頓一下（關著也可能掉出邊界）：最多試三次，要有一次關著成功，而且那
+        // 一次開著也一樣。
+        let settled = false;
+        for (let attempt = 0; attempt < 3 && !settled; attempt++) {
+          const off = await ask(AGENCY);
+          if (off.status !== 200) continue;
+          const on = await ask(ON);
+          if (on.status !== 200 && attempt < 2) continue;
+          assertEquals([on.status, on.calls], [200, 1], where + on.body);
+          assertEquals(off.calls, 1, where);
+          assertEquals(
+            JSON.stringify(on.json),
+            JSON.stringify(off.json),
+            where,
+          );
+          assertEquals(
+            JSON.stringify(on.rpcCalls),
+            JSON.stringify(off.rpcCalls),
+            where,
+          );
+          settled = true;
+        }
+        assert(settled, `${where}：關著三次都沒在期限內`);
+        cells++;
       }
-      assert(settled, `${where}：關著三次都沒在期限內`);
     }
   }
+  assertEquals(cells, 12);
 });
 
-Deno.test("量測：她最後一則是 500 個「傳」時，開著多做的「讀她的狀態＋組指令」不到 5 毫秒（取中位數）", () => {
-  const turns: PracticeTurn[] = [
-    { role: "user", text: "週六下午一起喝咖啡？" },
-    { role: "ai", text: "傳".repeat(500) },
-  ];
-  const stored = styleFor("declined", turns);
-  const median = (work: () => unknown) => {
+Deno.test("量測：主審的三個輸入下，開著多做的部分（讀她的狀態＋組指令多出來的）不到 5 毫秒（取中位數）；整個請求開著關著的時間差一併印出來", async () => {
+  const median = (times: number[]) =>
+    [...times].sort((x, y) => x - y)[Math.floor(times.length / 2)];
+  const timed = (work: () => unknown, runs = 21) => {
     const times: number[] = [];
-    for (let i = 0; i < 21; i++) {
+    for (let i = 0; i < runs; i++) {
       const started = performance.now();
       work();
       times.push(performance.now() - started);
     }
-    return times.sort((x, y) => x - y)[10];
+    return median(times);
   };
-  for (const mode of MODES) {
-    const profile = resolvePracticeProfile(
-      { profileId: GIRL[mode], difficulty: "normal" } as never,
-    );
-    const base = {
-      turns,
-      profile,
-      practiceMode: mode,
-      temperatureScore: 90,
-      familiarityScore: 80,
-    };
-    // 讀她的狀態：handler 的 `inviteHoldOf` 做的那幾步（只讀存檔的欄位，不看逐字稿）。
-    const readState = () => {
-      const style = styleStateForSession(
-        storedHeatStyleState({ replyStyle: stored }),
-        { id: heatSessionKey("session-1"), herReplies: 1 },
+  for (const [name, turns] of HEAVY_INPUTS) {
+    for (const mode of MODES) {
+      const stored = styleFor("declined", turns);
+      const profile = resolvePracticeProfile(
+        { profileId: GIRL[mode], difficulty: "normal" } as never,
       );
-      return inviteHoldFor({
-        priorDecline: style?.priorDecline === true ||
-          storedInviteStopped({ replyStyle: stored }),
-        repairing: style?.repairing === true,
-        partnerMood: null,
-      });
-    };
-    const agency = (unmarkedQuestions: boolean) => () => {
-      hintAgencyCoachingFor(turns, null, {
-        difficulty: "normal",
-        isGame: mode === "game",
-        profileId: GIRL[mode],
-        ...(unmarkedQuestions ? { unmarkedQuestions: true } : {}),
-      } as never);
-      debriefAgencyLedgerFor(turns, {
-        difficulty: "normal",
-        isGame: mode === "game",
-        profileId: GIRL[mode],
-        ...(unmarkedQuestions ? { unmarkedQuestions: true } : {}),
-      } as never);
-    };
-    const prompts = (on: boolean) => () => {
-      const hold = on ? readState() as StoredInviteHold | null : null;
-      buildHintMessages({
-        ...base,
-        ...(on
-          ? {
-            probeGuide: true,
-            heatState: { stage: null, repairing: false, inviteHold: hold },
+      // 讀她的狀態：handler 的 `inviteHoldOf` 做的那幾步（只讀存檔的欄位，不看逐字稿）。
+      const readState = () => {
+        const style = styleStateForSession(
+          storedHeatStyleState({ replyStyle: stored }),
+          { id: heatSessionKey("session-1"), herReplies: 1 },
+        );
+        return inviteHoldFor({
+          priorDecline: style?.priorDecline === true ||
+            storedInviteStopped({ replyStyle: stored }),
+          repairing: style?.repairing === true,
+          partnerMood: null,
+        });
+      };
+      const prompts = (on: boolean) => () => {
+        const hold = on ? readState() as StoredInviteHold | null : null;
+        buildHintMessages({
+          turns,
+          profile,
+          practiceMode: mode,
+          temperatureScore: 90,
+          familiarityScore: 80,
+          ...(on
+            ? {
+              probeGuide: true,
+              heatState: { stage: null, repairing: false, inviteHold: hold },
+            }
+            : {}),
+        } as never);
+        buildDebriefMessages(turns, profile, {
+          practiceMode: mode,
+          temperatureScore: 90,
+          familiarityScore: 80,
+          ...(on ? { probeGuide: true, inviteHold: hold } : {}),
+        } as never);
+      };
+      const extra = timed(prompts(true)) - timed(prompts(false));
+      // 從 handler 進：模型的假回答是立刻回的，整個請求的時間差就是開著多做的。
+      const whole: Record<string, number> = {};
+      for (const kind of ["hint", "debrief"] as const) {
+        const run = async (env: Record<string, string>) => {
+          const times: number[] = [];
+          for (let i = 0; i < 7; i++) {
+            const o: SideOptions = {
+              mode,
+              turns,
+              hold: "declined",
+              env,
+              drafts: many(
+                kind === "hint"
+                  ? draft(mode, FINE, FINE_2, LONG_COACHING[mode])
+                  : LONG_CARD(mode === "game"),
+              ),
+            };
+            times.push((kind === "hint" ? await hint(o) : await debrief(o)).ms);
           }
-          : {}),
-      } as never);
-      buildDebriefMessages(turns, profile, {
-        practiceMode: mode,
-        temperatureScore: 90,
-        familiarityScore: 80,
-        ...(on ? { probeGuide: true, inviteHold: hold } : {}),
-      } as never);
-    };
-    const extra = median(prompts(true)) - median(prompts(false)) +
-      median(agency(true)) - median(agency(false));
-    console.log(
-      `PR 8 量測（${mode}）：開著多 ${extra.toFixed(2)}ms；讀狀態 ${
-        median(readState).toFixed(3)
-      }ms`,
-    );
-    assert(extra < 5, `${mode} 多花 ${extra.toFixed(2)}ms`);
-    assert(median(readState) < 1, mode);
+          return median(times);
+        };
+        whole[kind] = await run(ON) - await run(AGENCY);
+      }
+      console.log(
+        `PR 8 量測（${name}／${mode}）：組指令多 ${
+          extra.toFixed(2)
+        }ms、讀狀態 ${timed(readState).toFixed(3)}ms；整個請求 提示 ${
+          whole.hint.toFixed(2)
+        }ms、拆解卡 ${whole.debrief.toFixed(2)}ms`,
+      );
+      assert(extra < 5, `${name} ${mode} 組指令多 ${extra.toFixed(2)}ms`);
+      assert(timed(readState) < 1, `${name} ${mode}`);
+      // 整個請求的差只印出來看：它含機器抖動（同一個輸入來回差十幾毫秒），不拿來擋。
+    }
   }
 });

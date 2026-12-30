@@ -4479,9 +4479,6 @@ export function createPracticeChatHandler(
             difficulty: request.profile.difficulty,
             isGame: request.practiceMode === "game",
             profileId: request.profile.girl.profileId,
-            // PR 8：沒打問號的問句也算在問她，跟聊天那條路同一個判法。只影響指令裡教練
-            // 要不要點出「你還沒回答她」，以及 log 記的那兩格（coachingKind、unresolvedCount）。
-            ...(heatFeelingOn ? { unmarkedQuestions: true } : {}),
           },
         );
       // 這一發的 prompt 放了引用的貼文：失敗時被打回的候選不存原文（#168 主審第 1 輪
@@ -5441,8 +5438,6 @@ export function createPracticeChatHandler(
           difficulty: request.profile.difficulty,
           isGame: debriefPracticeMode === "game",
           profileId: request.profile.girl.profileId,
-          // PR 8：沒打問號的問句也算在問她，跟聊天那條路同一個判法。只影響指令與 log。
-          ...(debriefHeatOn ? { unmarkedQuestions: true } : {}),
         });
       // 同提示：這一發放了引用的貼文時，失敗的候選不存原文（#168 主審第 1 輪 P2）。
       let debriefQuotedPostInjected = false;
