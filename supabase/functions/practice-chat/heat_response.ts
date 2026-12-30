@@ -156,6 +156,8 @@ export interface ProbeSnapshot {
   readonly since: number;
   /** 寫這一份的那一輪因為溫度多說了一句：下一輪就不再多說，免得一直黏上來。 */
   readonly moved?: true;
+  /** 多說的是哪一種（有 `moved` 才有）：同一則重送時照這裡記的，不重新擲。 */
+  readonly move?: HeatMove;
   /** 這一份是他哪一則訊息判完之後寫的（`heatTurnKeys` 的指紋，不是文字）。 */
   readonly at?: string;
   /** 寫的時候是哪一場（場次 id 的指紋）。 */
@@ -199,10 +201,19 @@ export function heatTurnKeys(
   const said = turns.filter((turn) => turn.role === "user").map((turn) =>
     squeezed(turn.text)
   );
+  // 連著幾則一模一樣的話（「哈哈」「哈哈」「哈哈」）：把這是第幾則一起算進去，才不會被當成
+  // 同一則重送。
+  const run = (index: number): number => {
+    let n = 1;
+    while (index - n >= 0 && said[index - n] === said[index]) n++;
+    return n;
+  };
   const key = (index: number): string | null =>
-    index < 0
-      ? null
-      : keyOf(`${index > 0 ? said[index - 1] : ""}\u0001${said[index]}`);
+    index < 0 ? null : keyOf(
+      `${index > 0 ? said[index - 1] : ""}\u0001${said[index]}\u0001${
+        run(index)
+      }`,
+    );
   return { now: key(said.length - 1), previous: key(said.length - 2) };
 }
 
@@ -216,9 +227,29 @@ function snapshotOf(state: ProbeSnapshot): ProbeSnapshot {
     recent: state.recent,
     since: state.since,
     ...(state.moved === true ? { moved: true as const } : {}),
+    ...(state.moved === true && state.move ? { move: state.move } : {}),
     ...(state.at !== undefined ? { at: state.at } : {}),
     ...(state.session !== undefined ? { session: state.session } : {}),
   };
+}
+
+/** 存檔是不是這一則自己寫的（同一則重送）。 */
+export function isResend(
+  stored: ProbeState | null | undefined,
+  keys: { readonly now: string | null },
+): stored is ProbeState {
+  return !!stored && stored.at !== undefined && stored.at === keys.now;
+}
+
+/**
+ * 只認這一場寫的紀錄：場次對不上（換了新的一場、舊格式沒記場次）就當沒有紀錄。
+ * 讀的時候就擋，不等寫入才清——不然新的一場第一句會沿用上一場的紀錄去擲。
+ */
+export function probeStateOfSession(
+  stored: ProbeState | null | undefined,
+  session: string,
+): ProbeState | null {
+  return stored && stored.session === session ? stored : null;
 }
 
 /**
@@ -230,9 +261,7 @@ export function probeStateBefore(
   keys: { readonly now: string | null },
 ): ProbeSnapshot | null {
   if (!stored) return null;
-  if (stored.at !== undefined && stored.at === keys.now) {
-    return stored.before ?? null;
-  }
+  if (isResend(stored, keys)) return stored.before ?? null;
   return snapshotOf(stored);
 }
 
@@ -260,8 +289,8 @@ export function nextProbeState(
     rose: boolean;
     /** 判斷器讀過她這一則，確認她真的在探他（PR 7 才有；在那之前一律 false）。 */
     probed: boolean;
-    /** 這一輪因為溫度多說了一句。 */
-    moved: boolean;
+    /** 這一輪因為溫度多說了哪一種；沒有就是 null。 */
+    move: HeatMove | null;
     /** `heatTurnKeys(turns)`。 */
     keys: { readonly now: string | null; readonly previous: string | null };
     /** `heatSessionKey(sessionId)`。 */
@@ -272,18 +301,24 @@ export function nextProbeState(
   // 第一句重送都不會認錯）。
   const sameSession = before !== null && before.session === turn.session;
   // 中間漏了一則（上一輪沒寫成、別的請求還沒落帳）：那一則有沒有升溫不知道，當作沒有。
-  const gap = sameSession && turn.keys.previous !== null &&
-    before.at !== turn.keys.previous;
-  const recent = sameSession ? [...before.recent, ...(gap ? [false] : [])] : [];
+  // 沒有這一場的紀錄、但這不是他的第一句，也一樣：前面那一則有沒有升溫不知道，不能當成
+  // 「才剛開始、不滿兩句照溫度算」。只有他真的第一句，才是從頭算。
+  const gap = turn.keys.previous !== null &&
+    (!sameSession || before.at !== turn.keys.previous);
+  const recent = [
+    ...(sameSession ? before.recent : []),
+    ...(gap ? [false] : []),
+  ];
   return {
     recent: [...recent, turn.rose].slice(-RECENT_MAX),
     since: turn.probed
       ? 0
       : Math.min(SINCE_MAX, (before?.since ?? SINCE_MAX) + 1),
-    ...(turn.moved ? { moved: true as const } : {}),
+    ...(turn.move ? { moved: true as const, move: turn.move } : {}),
     ...(turn.keys.now !== null ? { at: turn.keys.now } : {}),
     session: turn.session,
-    ...(before ? { before: snapshotOf(before) } : {}),
+    // 只記同一場的前一份：重送時退回去的不會是上一場的紀錄。
+    ...(sameSession ? { before: snapshotOf(before) } : {}),
   };
 }
 
@@ -304,6 +339,9 @@ function parseProbeSnapshot(raw: unknown): ProbeSnapshot | null {
     recent: r.recent as boolean[],
     since: r.since as number,
     ...(r.moved === true ? { moved: true as const } : {}),
+    ...(r.moved === true && (r.move === "share" || r.move === "ask")
+      ? { move: r.move }
+      : {}),
     ...(key(r.at) ? { at: r.at } : {}),
     ...(key(r.session) ? { session: r.session } : {}),
   };

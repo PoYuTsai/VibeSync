@@ -1103,10 +1103,11 @@ export function buildChatPromptBundle(
     sessionTurns?: number;
     /**
      * PRACTICE_HEAT_RESPONSE（server-only；預設關），只在 agency `on` 生效。
-     * 三種模式：讀他這一句時連她上一則一起讀（沒打問號的問句也算在問她、順著她的事問不算
-     * 查戶口、她說不想講他又問時不叫她直接回答）。
-     * 有分數的模式（新手、Game）再加：溫度說明改成寫給她自己的好感、優先順序多一條例外、
-     * 61 度起難度標準多一行說明、溫度夠高時擲骰多說一句。
+     * 只給有分數的模式（新手、Game）；一般模式傳了也不生效，逐位元組不變。
+     * - 讀他這一句時連她上一則一起讀（沒打問號的問句也算在問她、順著她的事問不算查戶口、
+     *   她說不想講他又問時不叫她直接回答）。
+     * - 溫度說明改成寫給她自己的好感、優先順序多一條例外、61 度起難度標準多一行說明、
+     *   溫度夠高時擲骰多說一句。
      * 省略／false，或 agency off／shadow：system prompt 與 plan 逐位元組不變。
      */
     heatResponse?: boolean;
@@ -1147,9 +1148,10 @@ export function buildChatPromptBundle(
   const stageFloor = beginnerMode
     ? practiceStageFloorFor(userTurnCount, partnerMood, profile.difficulty)
     : null;
-  // heat-response-v1：`heatContext` 三種模式都算；`heatLane` 只有有分數的模式才有。
-  const heatContext = agencyPrompt && options.heatResponse === true;
-  const heatLane: HeatLane | null = heatContext && assistedMode
+  // heat-response-v1：只給有分數的模式；一般模式整組不生效。
+  const heatContext = agencyPrompt && options.heatResponse === true &&
+    assistedMode;
+  const heatLane: HeatLane | null = heatContext
     ? heatLaneFor(effectiveTemperature, fallbackTemperature)
     : null;
   const temperaturePrompt = assistedMode

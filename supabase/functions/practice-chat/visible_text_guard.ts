@@ -511,6 +511,26 @@ export interface InternalLabelGuardOptions {
   extraVisibleLabels?: readonly string[];
 }
 
+/**
+ * 只看指定的幾個中文標題有沒有出現（比法跟 `hasVisibleInternalLabelLeak` 的
+ * `extraChineseLabels` 一樣：去掉標點空白再比，逐字稿裡出現過的不算）。
+ * 給「所有文字修補都做完之後」再看一次最終要送出的字用：旁白被移除之後，原本被隔開的
+ * 標題可能接回來。
+ */
+export function hasChineseLabel(
+  value: string,
+  labels: readonly string[],
+  transcript = "",
+): boolean {
+  const unsafeNormalized = normalizeUnsafeText(value);
+  const transcriptUnsafe = transcript ? normalizeUnsafeText(transcript) : "";
+  return labels.some((label) => {
+    const normalizedLabel = normalizeUnsafeText(label);
+    return unsafeNormalized.includes(normalizedLabel) &&
+      !transcriptUnsafe.includes(normalizedLabel);
+  });
+}
+
 export function hasVisibleInternalLabelLeak(
   value: string,
   opts?: InternalLabelGuardOptions,

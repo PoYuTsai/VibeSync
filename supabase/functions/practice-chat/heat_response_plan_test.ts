@@ -507,7 +507,7 @@ function perTenTurns(heat: number) {
         stored = nextProbeState(probeStateBefore(stored, keys), {
           rose: fnv1a(`${id}|${mode}|${t}|rose`) % 100 < 60,
           probed: false,
-          moved: move !== null,
+          move,
           keys,
           session: SESSION,
         });
@@ -563,9 +563,9 @@ Deno.test("每 10 輪有機會多說一句的次數：剛開始 0 次；三階�
   }
   // 這一份假設下實際量到的數字（改了骰子或條件，這裡會先知道）。
   assertEquals(JSON.parse(report), {
-    1: { quiet: 0.65, middle: 1, active: 1.19 },
-    2: { quiet: 1.19, middle: 1.44, active: 1.62 },
-    3: { quiet: 1.7, middle: 1.65, active: 1.79 },
+    1: { quiet: 0.61, middle: 1.02, active: 1.27 },
+    2: { quiet: 1.03, middle: 1.67, active: 1.59 },
+    3: { quiet: 1.47, middle: 1.83, active: 1.73 },
   });
 });
 
@@ -749,7 +749,11 @@ Deno.test("「睡了沒」「妳睡了嗎」不算收尾，照樣有機會多說
 });
 
 // ── 溫度不會讓她答應邀約 ──
-Deno.test("沒有任何一輪因為溫度高就改變則數或答應邀約：邀約那一輪的 stance、動作、則數都跟關著一樣，也不擲", () => {
+// 這一條測的是「溫度」：溫度階再高、骰子有沒有擲中，都不改則數、不改邀約那一輪怎麼回。
+// 則數會跟著變的只有一種情形，跟溫度無關：她說不想講他又問時，動作從「回答」換成講界線或
+// 帶開（規格要求換的），則數跟著那個動作原本的規則走——那一種在下面「住哪」那一條守。
+// 骰子擲中不改則數的 100 位角色全表在最上面第一條。
+Deno.test("沒有任何一輪因為溫度高（溫度階、骰子擲中）就改變則數或答應邀約：邀約那一輪的 stance、動作、則數都跟關著一樣，也不擲", () => {
   // 今天就認得出是在約的四句（認不出的那幾種約法是後面的 PR）。
   const INVITES = [
     "改天一起吃飯？",
@@ -820,12 +824,22 @@ Deno.test("她說「住哪我不想講欸」，他又問：100 位都不排回�
   let answeredToday = 0;
   for (const id of GIRLS) {
     const direct = STYLE_BY_PROFILE_ID[id].behavior.directness[1] >= 3;
-    for (const mode of [...MODES, "standard"] as const) {
+    for (const mode of MODES) {
       for (const him of ["講一下啦 哪一區", "所以妳住哪一區？"]) {
         const turns = [u("妳住哪"), a(REFUSED), u(him)];
         const b = bundle(turns, id, { practiceMode: mode });
         const p = planOf(b);
         const where = `${id} ${mode} ${him}`;
+        // 換了動作，則數跟著那個動作原本的規則走（可能跟「回答」時不同）；跟溫度無關：
+        // 同一句在開場溫度（不會擲）與 90 度，則數一樣。
+        assertEquals(
+          planOf(
+            bundle(turns, id, { practiceMode: mode, temperatureScore: 28 }),
+          )
+            .bubbleCount,
+          p.bubbleCount,
+          where,
+        );
         assertNotEquals(p.primaryAct, "answer", where);
         assertNotEquals(p.optionalAct, "answer", where);
         assert(!turnPart(b).includes("直接回答對方的問題，不迴避"), where);
@@ -842,6 +856,17 @@ Deno.test("她說「住哪我不想講欸」，他又問：100 位都不排回�
       const moved = [u("妳住哪"), a(REFUSED), u("好 那妳平常都去哪玩？")];
       const p = planOf(bundle(moved, id, { practiceMode: mode }));
       assertEquals(p.primaryAct, "answer", `${id} ${mode} 換問別的`);
+    }
+    // 一般模式不給這一組：開著跟關著整份指令、整份 plan 一模一樣。
+    for (
+      const him of ["講一下啦 哪一區", "所以妳住哪一區？", "剛買了幾杯咖啡"]
+    ) {
+      const turns = [u("妳住哪"), a(REFUSED), u(him)];
+      const on = bundle(turns, id, { practiceMode: "standard" });
+      const base = bundle(turns, id, { practiceMode: "standard", ...off });
+      assertEquals(planOf(on), planOf(base), `${id} standard ${him}`);
+      assertEquals(on.messages, base.messages, `${id} standard ${him}`);
+      assertEquals(on.agencyDecision, base.agencyDecision, `${id} ${him}`);
     }
     // 開關關著照今天：不會排成講界線或帶開（大多數角色照樣排回答）。
     const turns = [u("妳住哪"), a(REFUSED), u("所以妳住哪一區？")];
@@ -973,11 +998,12 @@ Deno.test("同一則重送：存檔已經是這一則寫的，擲出來跟第一
     const written = nextProbeState(probeStateBefore(before, keys), {
       rose: true,
       probed: false,
-      moved: true,
+      move: hit.move as "share" | "ask",
       keys,
       session: SESSION,
     });
     assertEquals(written.moved, true);
+    assertEquals(written.move, hit.move);
     const again = bundle(turns, hit.id, {
       practiceMode: hit.mode,
       heatProbeState: written,
@@ -996,4 +1022,64 @@ Deno.test("同一則重送：存檔已經是這一則寫的，擲出來跟第一
     checked++;
   }
   assert(checked >= 40);
+});
+
+Deno.test("同一則重送時溫度已經升了一階：照第一次的決定，第一次沒多說就不多說；第一次有多說、這次算出來不一樣也不多說", () => {
+  let wouldRoll = 0, kept = 0, dropped = 0;
+  for (const id of GIRLS) {
+    for (let i = 0; i < 6; i++) {
+      const turns = talk(`後來我都改搭 ${i} 號公車了`);
+      const keys = heatTurnKeys(turns);
+      const before = live(turns);
+      // 第一次：34 度（一般難度還在開場附近），沒有多說。
+      const first = bundle(turns, id, {
+        temperatureScore: 34,
+        heatProbeState: before,
+      });
+      assertEquals(moveOf(first), null);
+      const written = nextProbeState(probeStateBefore(before, keys), {
+        rose: true,
+        probed: false,
+        move: null,
+        keys,
+        session: SESSION,
+      });
+      // 沒重送、直接在 36 度送這一句的話會不會擲。
+      const direct = moveOf(bundle(turns, id, {
+        temperatureScore: 36,
+        heatProbeState: before,
+      }));
+      if (direct) wouldRoll++;
+      // 升到 36 度之後重送同一則：不多說。
+      const again = bundle(turns, id, {
+        temperatureScore: 36,
+        heatProbeState: written,
+      });
+      assertEquals(moveOf(again), null, `${id} ${i}`);
+      // 反過來：第一次在 90 度擲中，重送時算出來一樣就照做，不一樣（例如掉回 36 度後
+      // 擲不中或換了一種）就不多說。
+      const hot = moveOf(bundle(turns, id, { heatProbeState: before }));
+      if (!hot) continue;
+      const hotWritten = nextProbeState(probeStateBefore(before, keys), {
+        rose: true,
+        probed: false,
+        move: hot,
+        keys,
+        session: SESSION,
+      });
+      assertEquals(
+        moveOf(bundle(turns, id, { heatProbeState: hotWritten })),
+        hot,
+      );
+      const cooled = moveOf(bundle(turns, id, {
+        temperatureScore: 36,
+        heatProbeState: hotWritten,
+      }));
+      assert(cooled === null || cooled === hot, `${id} ${i}`);
+      if (cooled) kept++;
+      else dropped++;
+    }
+  }
+  assert(wouldRoll > 20, String(wouldRoll));
+  assert(kept > 0 && dropped > 0, `${kept} ${dropped}`);
 });

@@ -24,11 +24,13 @@ import {
   heatShareLine,
   heatTurnKeys,
   isQuietTurn,
+  isResend,
   nextProbeState,
   parseProbeState,
   type ProbeSnapshot,
   type ProbeState,
   probeStateBefore,
+  probeStateOfSession,
   RECENT_MAX,
   SINCE_MAX,
   SLOTS,
@@ -270,12 +272,12 @@ const SESSION = heatSessionKey("session-1");
 const step = (
   before: ProbeSnapshot | null,
   turns: PracticeTurn[],
-  o: { rose?: boolean; moved?: boolean; session?: string } = {},
+  o: { rose?: boolean; move?: "share" | "ask" | null; session?: string } = {},
 ) =>
   nextProbeState(before, {
     rose: o.rose ?? true,
     probed: false,
-    moved: o.moved ?? false,
+    move: o.move ?? null,
     keys: heatTurnKeys(turns),
     session: o.session ?? SESSION,
   });
@@ -352,72 +354,142 @@ Deno.test("不會連兩輪多說：上一輪多說過就不擲；他最近兩句
 });
 
 Deno.test("紀錄怎麼往下寫：最多留三句、多說過記一輪、同一則重送退回前一份、漏一則當作沒升溫", () => {
-  const first = step(null, TALK, { rose: true });
+  // 他真的第一句：從頭算。
+  const FIRST = [TALK[0]];
+  const first = step(null, FIRST, { rose: true });
   assertEquals(first, {
     recent: [true],
     since: SINCE_MAX,
-    at: heatTurnKeys(TALK).now!,
+    at: heatTurnKeys(FIRST).now!,
     session: SESSION,
   });
-  const second = step(probeStateBefore(first, heatTurnKeys(NEXT)), NEXT, {
+  const second = step(probeStateBefore(first, heatTurnKeys(TALK)), TALK, {
     rose: false,
-    moved: true,
+    move: "share",
   });
   assertEquals(second, {
     recent: [true, false],
     since: SINCE_MAX,
     moved: true,
-    at: heatTurnKeys(NEXT).now!,
+    move: "share",
+    at: heatTurnKeys(TALK).now!,
     session: SESSION,
     before: first,
   });
   // 同一則重送：存檔已經是這一則寫的，退回它記著的前一份；再寫一次結果一模一樣。
-  assertEquals(probeStateBefore(second, heatTurnKeys(NEXT)), first);
+  assertEquals(isResend(second, heatTurnKeys(TALK)), true);
+  assertEquals(isResend(second, heatTurnKeys(NEXT)), false);
+  assertEquals(isResend(null, heatTurnKeys(TALK)), false);
+  assertEquals(isResend({ recent: [], since: 1 }, { now: null }), false);
+  assertEquals(probeStateBefore(second, heatTurnKeys(TALK)), first);
   assertEquals(
-    step(probeStateBefore(second, heatTurnKeys(NEXT)), NEXT, {
+    step(probeStateBefore(second, heatTurnKeys(TALK)), TALK, {
       rose: false,
-      moved: true,
+      move: "share",
     }),
     second,
   );
   // 下一則：`before` 只留一層，不會越疊越深；上一輪多說過，這一輪不擲。
-  const LATER = [...NEXT, a("哈哈"), u("我昨天走路去上班")];
-  const before = probeStateBefore(second, heatTurnKeys(LATER));
+  const before = probeStateBefore(second, heatTurnKeys(NEXT));
   assertEquals("before" in (before as object), false);
   assertEquals({ ...before!, before: first }, second);
-  assertEquals(heatMoveAllowed(before, heatTurnKeys(LATER).previous), false);
-  const third = step(before, LATER, { rose: true });
+  assertEquals(heatMoveAllowed(before, heatTurnKeys(NEXT).previous), false);
+  const third = step(before, NEXT, { rose: true });
   assertEquals(third.recent, [true, false, true]);
   assertEquals(third.moved, undefined);
+  assertEquals(third.move, undefined);
   assertEquals("before" in (third.before as object), false);
   // 最多三句。
-  const MORE = [...LATER, a("嗯"), u("我最近在看一部講料理的劇")];
-  const fourth = step(probeStateBefore(third, heatTurnKeys(MORE)), MORE);
+  const LATER = [...NEXT, a("哈哈"), u("我昨天走路去上班")];
+  const fourth = step(probeStateBefore(third, heatTurnKeys(LATER)), LATER);
   assertEquals(fourth.recent, [false, true, true]);
   assertEquals(fourth.recent.length, RECENT_MAX);
   // 中間漏了一則（那一輪的存檔沒寫成）：那一則當作沒升溫，也認得出紀錄不是上一則的。
-  const skipped = step(probeStateBefore(first, heatTurnKeys(LATER)), LATER);
+  const skipped = step(probeStateBefore(first, heatTurnKeys(NEXT)), NEXT);
   assertEquals(skipped.recent, [true, false, true]);
   assertEquals(
     heatMoveAllowed(
-      probeStateBefore(first, heatTurnKeys(LATER)),
-      heatTurnKeys(LATER).previous,
+      probeStateBefore(first, heatTurnKeys(NEXT)),
+      heatTurnKeys(NEXT).previous,
     ),
     false,
   );
-  // 新的一場：上一場升得多快不算。
-  const fresh = step(probeStateBefore(second, heatTurnKeys(TALK)), TALK, {
-    session: heatSessionKey("session-2"),
-  });
-  assertEquals(fresh.recent, [true]);
-  assertEquals(fresh.session, heatSessionKey("session-2"));
   // `since` 只往上數到 9（PR 7 才會歸零）。
   assertEquals(step({ recent: [], since: 3 }, TALK).since, 4);
   assertEquals(step({ recent: [], since: 9 }, TALK).since, 9);
   assertEquals(probeStateBefore(null, heatTurnKeys(TALK)), null);
   assertEquals(probeStateBefore(undefined, heatTurnKeys(TALK)), null);
   // 重送、但存檔沒有記前一份（第一句）：當作沒有紀錄。
-  assertEquals(probeStateBefore(first, heatTurnKeys(TALK)), null);
+  assertEquals(probeStateBefore(first, heatTurnKeys(FIRST)), null);
+});
+
+Deno.test("沒有紀錄、但不是他的第一句（前一輪沒寫成、開關剛打開、換了新的一場）：前一則當作沒升溫，不當成「才剛開始」", () => {
+  // 主審第 1 輪的序列：三句都沒升溫，第一句的紀錄沒寫成。依序執行時第三句不擲；
+  // 漏寫之後第二句不能只留下 [false] 而讓第三句照溫度擲。
+  const lost = step(null, TALK, { rose: false });
+  assertEquals(lost.recent, [false, false]);
+  assertEquals("before" in lost, false);
+  assertEquals(
+    heatMoveAllowed(
+      probeStateBefore(lost, heatTurnKeys(NEXT)),
+      heatTurnKeys(NEXT).previous,
+    ),
+    false,
+  );
+  // 第二句有升溫：第三句照樣可以擲（只少看前面不知道的那一則）。
+  const rose = step(null, TALK, { rose: true });
+  assertEquals(rose.recent, [false, true]);
+  assertEquals(
+    heatMoveAllowed(
+      probeStateBefore(rose, heatTurnKeys(NEXT)),
+      heatTurnKeys(NEXT).previous,
+    ),
+    true,
+  );
+  // 換了新的一場：只認這一場寫的紀錄，讀的時候就擋；上一場的紀錄不拿來擲，也不記成前一份。
+  const old = step(step(null, [TALK[0]]), TALK, { move: "ask" });
+  const other = heatSessionKey("session-2");
+  assertEquals(probeStateOfSession(old, SESSION), old);
+  assertEquals(probeStateOfSession(old, other), null);
+  assertEquals(probeStateOfSession(null, SESSION), null);
+  assertEquals(probeStateOfSession(undefined, SESSION), null);
+  // 舊格式沒記場次：也當沒有。
+  assertEquals(
+    probeStateOfSession({ recent: [true], since: 1 }, SESSION),
+    null,
+  );
+  const fresh = step(probeStateOfSession(old, other), NEXT, { session: other });
+  assertEquals(fresh.recent, [false, true]);
+  assertEquals(fresh.session, other);
+  assertEquals("before" in fresh, false);
+  // 就算有人把上一場的紀錄直接傳進來，也不會接著寫、不會記成前一份。
+  const direct = step(old, NEXT, { session: other });
+  assertEquals(direct.recent, [false, true]);
+  assertEquals("before" in direct, false);
+});
+
+Deno.test("連著幾則一模一樣的話：每一則的指紋都不同，不會被當成同一則重送", () => {
+  const same = (n: number) => {
+    const turns: PracticeTurn[] = [u("嗨")];
+    for (let i = 0; i < n; i++) turns.push(a("嗯"), u("今天好累喔真的"));
+    return turns;
+  };
+  const keys = [1, 2, 3, 4, 5].map((n) => heatTurnKeys(same(n)).now);
+  assertEquals(new Set(keys).size, 5);
+  for (let n = 2; n <= 5; n++) {
+    assertEquals(heatTurnKeys(same(n)).previous, keys[n - 2]);
+    assertNotEquals(heatTurnKeys(same(n)).now, heatTurnKeys(same(n)).previous);
+  }
+  // 一路寫下去：每一則都不是重送，上一輪多說過就不擲。
+  let stored: ProbeState | null = step(null, [u("嗨")]);
+  for (let n = 1; n <= 5; n++) {
+    const turns = same(n);
+    assertEquals(isResend(stored, heatTurnKeys(turns)), false, String(n));
+    const before = probeStateBefore(stored, heatTurnKeys(turns));
+    const allowed = heatMoveAllowed(before, heatTurnKeys(turns).previous);
+    assertEquals(allowed, n % 2 === 1, String(n));
+    stored = step(before, turns, { move: allowed ? "share" : null });
+  }
 });
 
 Deno.test("存檔讀回來：壞值、舊格式、缺欄位都不丟例外；看不懂就當沒有", () => {
@@ -425,6 +497,7 @@ Deno.test("存檔讀回來：壞值、舊格式、缺欄位都不丟例外；看
     recent: [true, false],
     since: 4,
     moved: true,
+    move: "ask",
     at: "abc123",
     session: "9zz",
     before: { recent: [true], since: 3, at: "q1" },
@@ -463,6 +536,7 @@ Deno.test("存檔讀回來：壞值、舊格式、缺欄位都不丟例外；看
       recent: [],
       since: 0,
       moved: "yes",
+      move: "share",
       at: 12,
       session: "有中文",
       before: { recent: [1], since: 0 },

@@ -57,6 +57,7 @@ import {
   heatMoveFor,
   heatShareLine,
   heatTurnKeys,
+  isResend,
   type ProbeState,
   probeStateBefore,
   settlesFirst,
@@ -449,7 +450,7 @@ export function planTurnResponse(args: {
    * 省略／null＝沒有紀錄，這一輪不會因為溫度多說。
    */
   probeState?: ProbeState | null;
-  /** heat-response-v1（三種模式）：`detectTurnSignals` 的 `inContext`；省略＝旗標關。 */
+  /** heat-response-v1（新手與 Game）：`detectTurnSignals` 的 `inContext`；省略＝旗標關。 */
   inContext?: { readonly sessionTurns?: number };
 }): TurnResponsePlan {
   const signals = detectTurnSignals(args.turns, args.inContext);
@@ -464,6 +465,8 @@ export function planTurnResponse(args: {
 
   // heat-response-v1：她剛說不想講、他又問同一件，不叫她「直接回答」，照她的直接度帶開或
   // 把界線講清楚。只在有 `inContext` 時換，旗標關著照今天。
+  // 則數跟著新排的動作走（講界線、帶開本來就有自己的則數規則），所以這一輪的則數可能跟
+  // 「回答」時不同。這是換動作的直接結果，跟溫度無關；溫度擲中（下面的 heatMove）不改則數。
   const pressedOnRefusal = args.inContext !== undefined &&
     (situation === "question" || situation === "interrogation") &&
     asksWhatSheWontSay(args.turns);
@@ -742,7 +745,7 @@ export function planTurnResponse(args: {
     args.replyTempo !== "short" && optionalAct === null &&
     probeBefore?.since !== 0 && !forceAskUser &&
     heatMoveAllowed(probeBefore, heatKeys.previous);
-  const heatMove: HeatMove | null = heatEligible
+  const heatRolled: HeatMove | null = heatEligible
     ? heatMoveFor({
       lane: heatLane,
       initiative,
@@ -755,6 +758,13 @@ export function planTurnResponse(args: {
       ),
     })
     : null;
+  // 同一則重送：照第一次記下來的做，不重新擲。第一次沒多說，這次也不多說（就算溫度在中間
+  // 升了一階）；第一次有多說、但這次算出來不一樣，也不多說。只會少，不會多。
+  const heatMove: HeatMove | null = heatKeys !== null &&
+      isResend(args.probeState, heatKeys) &&
+      heatRolled !== (args.probeState.move ?? null)
+    ? null
+    : heatRolled;
   if (heatMove === "share") optionalAct = "self_disclose";
   if (heatMove === "ask") questionBudget = 1;
   // 她上一則是順口多問的（上一輪確實因為溫度多說過，而且她上一則在問他）：他沒答就放掉。

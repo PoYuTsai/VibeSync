@@ -102,14 +102,17 @@ import {
 import type { TurnResponsePlan } from "./turn_response_plan.ts";
 import { nextReplyStyleState, storedProbeState } from "./reply_style_state.ts";
 import {
+  type HeatMove,
   heatSessionKey,
   heatTurnKeys,
   isQuietTurn,
+  isResend,
   nextProbeState,
   PRESSED_WITHOUT_VERDICT,
   pressesRefusedTopic,
   type ProbeState,
   probeStateBefore,
+  probeStateOfSession,
   withRefusalRespected,
   withRefusedTopicPressed,
 } from "./heat_response.ts";
@@ -222,6 +225,7 @@ import { logError, logInfo, logWarn, summarizeUser } from "./logger.ts";
 import {
   CIRCLE_DM_QUOTE_VISIBLE_LABELS,
   CIRCLE_FOOTPRINT_VISIBLE_LABELS,
+  hasChineseLabel,
   hasReadOnlyReply,
   hasStageDirection,
   HEAT_RESPONSE_HIDDEN_HEADINGS,
@@ -1457,8 +1461,8 @@ function heatStateAfterTurn(opts: {
   /** 存檔裡的升溫紀錄，原樣傳進來（同一則重送時由這裡退回它記著的前一份）。 */
   stored: ProbeState | null;
   fallbackMood: PartnerMood | null;
-  /** 這一輪因為溫度多說了一句。 */
-  moved: boolean;
+  /** 這一輪因為溫度多說了哪一種；沒有就是 null。 */
+  move: HeatMove | null;
   request: ReturnType<typeof validateRequest>;
 }): { probe: ProbeState; shown: { reason: string } } {
   const { judgement } = opts;
@@ -1477,7 +1481,10 @@ function heatStateAfterTurn(opts: {
       rose,
       // 她什麼時候探他是後面的 PR；在那之前沒有這個訊號。
       probed: false,
-      moved: opts.moved,
+      // 同一則重送、這次沒多說：第一次有多說的話照樣記著（那一則她真的多說過），下一則
+      // 才不會連著再說。
+      move: opts.move ??
+        (isResend(opts.stored, keys) ? opts.stored.move ?? null : null),
       keys,
       session: heatSessionKey(opts.request.sessionId),
     }),
@@ -3228,11 +3235,9 @@ export function createPracticeChatHandler(
     // PRACTICE_HEAT_RESPONSE：溫度真的影響她怎麼回。跟計分那一支各自獨立；只在 agency `on`
     // 生效（她這一輪的行為是 agency 那一層排的），agency off／shadow 設了也不生效，各面與
     // 未設逐位元組相同。
-    // - 三種模式：讀他這一句時連她上一則一起讀。
-    // - 有分數的模式（新手、Game）才有好感、擲骰、存檔與畫面原因（`heatFeelingOn`）。
-    const heatResponseOn = agencyMode === "on" &&
-      heatFlagOn("PRACTICE_HEAT_RESPONSE");
-    const heatFeelingOn = heatResponseOn &&
+    // 只給有分數的模式（新手、Game）；一般模式設了也不生效，四面與只開 agency 相同。
+    const heatFeelingOn = agencyMode === "on" &&
+      heatFlagOn("PRACTICE_HEAT_RESPONSE") &&
       isAssistedPracticeMode(request.practiceMode);
     // PRACTICE_PARTNER_INVITE_CONSISTENCY（2026-12-15 Alice 真機：才聊兩句她就先約，
     // 玩家接了又嫌他太快）：server-only 旗標。"true"＝全部；"test"＝只有
@@ -3489,8 +3494,12 @@ export function createPracticeChatHandler(
     }
     // heat-response-v1：存檔裡的升溫紀錄。開關關著不讀；讀不到、換了角色、壞值都是 null
     // （這一輪就不會因為溫度多說）。
+    // 場次對不上（換了新的一場）也當沒有紀錄：讀的時候就擋。
     const storedProbe = heatFeelingOn
-      ? storedProbeState(relationshipThreadState?.recentFacts)
+      ? probeStateOfSession(
+        storedProbeState(relationshipThreadState?.recentFacts),
+        heatSessionKey(request.sessionId),
+      )
       : null;
     /**
      * Phase 4.5b（Codex R1 P1-1 ＋ R2 P1）：standard 的 thread 寫入前提是
@@ -6031,7 +6040,7 @@ export function createPracticeChatHandler(
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
             ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
-            ...(heatResponseOn
+            ...(heatFeelingOn
               ? {
                 heatResponse: true,
                 sessionTurns,
@@ -6079,7 +6088,6 @@ export function createPracticeChatHandler(
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
-            ...(heatResponseOn ? { heatResponse: true, sessionTurns } : {}),
           },
       );
       responsePlan = chatPromptBundle.responsePlan;
@@ -6293,6 +6301,20 @@ export function createPracticeChatHandler(
             candidate = truncated.text;
             shapeTruncatedBubbles = truncated.dropped;
           }
+          // heat-response-v1（主審第 1 輪 P1）：好感標題在所有文字修補做完之後再看一次。
+          // 「聊到現在，\n（微笑）你對他的好感」前面那一道看不出來，旁白移掉之後才接回來。
+          // 跟前面那一道同一個錯誤碼、同一條路：第一發命中就用既有的第二發重寫，第二發還
+          // 命中就整輪失敗（不送出去）。不多一種模型呼叫，上限還是兩發。
+          if (
+            heatFeelingOn &&
+            hasChineseLabel(
+              candidate,
+              HEAT_RESPONSE_HIDDEN_HEADINGS,
+              request.turns.map((turn) => turn.text).join("\n"),
+            )
+          ) {
+            throw new Error("chat_internal_label_leak");
+          }
           // Phase 4.5g：forced `check_out` 的結構後檢查（見
           // `checkOutStructuralViolation`）。放在**所有**守門與後處理之後，
           // 檢查的就是真的要送出去的那串字。機制與 Phase 3.1 同一套：第一發
@@ -6492,7 +6514,7 @@ export function createPracticeChatHandler(
         judgement: temperature,
         stored: storedProbe,
         fallbackMood: trustedPartnerState?.mood ?? null,
-        moved: (responsePlan?.heat?.move ?? null) !== null,
+        move: responsePlan?.heat?.move ?? null,
         request,
       })
       : null;

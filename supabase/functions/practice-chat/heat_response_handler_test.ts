@@ -329,35 +329,85 @@ Deno.test("三支開關各自獨立：只開回應＝分數跟今天一樣；只
   }
 });
 
-Deno.test("一般模式沒有分數：沒有好感、不擲骰、不讀不寫升溫紀錄；只有「連她上一則一起讀」", async () => {
-  const base = await chat({ mode: "standard" });
-  const on = await chat({ mode: "standard", env: RESPONSE });
-  assertEquals(on.status, 200);
-  // 平常的一句：開著關著一模一樣。
-  assertEquals(
-    [on.calls, on.body, on.rpc, on.log],
-    [base.calls, base.body, base.rpc, base.log],
-  );
-  assert(!on.her.includes(HEAT_FEELING_TITLE));
-  // 她說不想講、他沒打問號又問：開著才換成講界線或帶開。
-  const turns: PracticeTurn[] = [
+Deno.test("一般模式開著什麼都不變：她收到的字、回應、資料庫、log 跟只開「她有自己的主見」一模一樣", async () => {
+  const PRESSED: PracticeTurn[] = [
     { role: "user", text: "妳住哪" },
     { role: "ai", text: "住哪我不想講欸" },
     { role: "user", text: "講一下啦 哪一區" },
   ];
-  const pressedOff = await chat({ mode: "standard", turns });
-  const pressedOn = await chat({ mode: "standard", turns, env: RESPONSE });
-  assert(
-    ["direct_boundary", "soft_deflect"].includes(
-      pressedOn.log.replyStyle.primaryAct,
-    ),
-  );
-  assertNotEquals(
-    pressedOn.log.replyStyle.primaryAct,
-    pressedOff.log.replyStyle.primaryAct,
-  );
-  assertEquals("heatLane" in pressedOn.log.replyStyle, false);
-  assertEquals(pressedOn.rpc, pressedOff.rpc);
+  for (
+    const turns of [
+      said(PLAIN),
+      PRESSED,
+      said("剛買了幾杯咖啡"),
+      said(PLAIN, "昨天我爸住院了"),
+      said("妳那杯哪間的"),
+    ]
+  ) {
+    for (const style of ["true", "off"]) {
+      const bare = {
+        PRACTICE_REPLY_STYLE_ENABLED: style,
+        PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+      };
+      const base = await chat({ mode: "standard", turns, bareEnv: bare });
+      const on = await chat({
+        mode: "standard",
+        turns,
+        bareEnv: { ...bare, ...RESPONSE },
+        probe: live(turns),
+      });
+      const basedOnSameStore = await chat({
+        mode: "standard",
+        turns,
+        bareEnv: bare,
+        probe: live(turns),
+      });
+      assertEquals(on.status, 200);
+      assertEquals(
+        [on.calls, on.body, on.rpc, on.log],
+        [
+          basedOnSameStore.calls,
+          basedOnSameStore.body,
+          basedOnSameStore.rpc,
+          basedOnSameStore.log,
+        ],
+        JSON.stringify(turns.at(-1)),
+      );
+      assert(!on.her.includes(HEAT_FEELING_TITLE));
+      assertEquals(base.status, 200);
+    }
+  }
+});
+
+Deno.test("主審第 1 輪的例子：一般模式「剛買了幾杯咖啡」、開著只留第一則問句的設定，模型回兩行——開著仍是一則，跟關著一樣", async () => {
+  const turns = said("剛買了幾杯咖啡");
+  for (const style of ["true", "off"]) {
+    const bare = {
+      PRACTICE_REPLY_STYLE_ENABLED: style,
+      PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+      PRACTICE_AGENCY_SHAPE_EXPERIMENT: "truncate",
+    };
+    const replies = ["有我的嗎？\n我剛好想喝"];
+    const base = await chat({
+      mode: "standard",
+      turns,
+      bareEnv: bare,
+      replies,
+    });
+    const on = await chat({
+      mode: "standard",
+      turns,
+      bareEnv: { ...bare, ...RESPONSE },
+      replies,
+    });
+    assertEquals(base.body.reply, "有我的嗎？", style);
+    assertEquals(on.body.reply, "有我的嗎？", style);
+    assertEquals(
+      [on.calls, on.body, on.rpc, on.log],
+      [base.calls, base.body, base.rpc, base.log],
+      style,
+    );
+  }
 });
 
 // ── 守門 ──
@@ -421,6 +471,63 @@ Deno.test("她講出好感那一行的標題或分數：擋下重寫，走原本
   assertEquals(quoted.body.reply, "聊到現在，你對他的好感？哪首歌");
 });
 
+Deno.test("主審第 1 輪的例子：標題中間夾著旁白（旁白移掉之後才接回來）——修補完再看一次，擋下重寫，不會送出去", async () => {
+  const SPLIT = "聊到現在，\n（微笑）你對他的好感：很有好感，平常很喜歡跟他聊";
+  for (const mode of MODES) {
+    for (const style of ["true", "off"]) {
+      const bare = {
+        PRACTICE_REPLY_STYLE_ENABLED: style,
+        PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+      };
+      const where = `${mode} style=${style}`;
+      // 第一發夾旁白、第二發正常：送出第二發；她兩發＋判斷器一發，沒有第三發。
+      const r = await chat({
+        mode,
+        bareEnv: { ...bare, ...RESPONSE },
+        replies: [SPLIT, "那也太慘"],
+      });
+      assertEquals(r.status, 200, where);
+      assertEquals(r.body.reply, "那也太慘", where);
+      assertEquals(r.calls.length, 3, where);
+      assertEquals(r.calls[1][0].content, r.calls[0][0].content, where);
+      assert(
+        r.lines.some((x) => x.includes("chat_internal_label_leak")),
+        where,
+      );
+      // 兩發都這樣：整輪失敗，不送出去、不扣點、不寫紀錄，也不打第三發。
+      const twice = await chat({
+        mode,
+        bareEnv: { ...bare, ...RESPONSE },
+        replies: [SPLIT, SPLIT],
+      });
+      assertEquals(twice.status, 500, where);
+      assertEquals(twice.body.error, "practice_generation_failed", where);
+      assertEquals(twice.calls.length, 2, where);
+      assertEquals(twice.facts, undefined, where);
+      assert(!JSON.stringify(twice.body).includes("好感"), where);
+      assertEquals(
+        twice.rpc.some((c: Json) => c.fn === "commit_practice_chat_turn"),
+        false,
+        where,
+      );
+      // 關著：跟今天一樣（旁白照原本的方式處理，標題不是內部用字）。
+      const off = await chat({ mode, bareEnv: bare, replies: [SPLIT] });
+      const offAgain = await chat({ mode, bareEnv: bare, replies: [SPLIT] });
+      assertEquals(off.status, 200, where);
+      assertEquals(off.calls.length, 2, where);
+      assertEquals(off.body, offAgain.body);
+    }
+  }
+  // 他自己先講過那幾個字：修補完再看的那一次也照原本的豁免。
+  const quoted = await chat({
+    env: RESPONSE,
+    turns: said("聊到現在，你對他的好感 這句話好像歌詞"),
+    replies: ["聊到現在，\n（笑）你對他的好感？哪首歌"],
+  });
+  assertEquals(quoted.status, 200);
+  assertEquals(quoted.calls.length, 2);
+});
+
 // ── 存檔 ──
 Deno.test("升溫紀錄：開著每一輪寫進 replyStyle.probe（這一句有沒有升溫、有沒有多說、是哪一則、哪一場）；關著不讀不寫", async () => {
   for (const mode of MODES) {
@@ -428,8 +535,9 @@ Deno.test("升溫紀錄：開著每一輪寫進 replyStyle.probe（這一句有�
     const keys = heatTurnKeys(turns);
     const rose = await chat({ mode, turns, env: RESPONSE });
     assert(rose.temperature.delta > 0);
+    // 這是他的第二句、存檔裡還沒有紀錄：前一句有沒有升溫不知道，當作沒有。
     assertEquals(rose.probe, {
-      recent: [true],
+      recent: [false, true],
       since: 9,
       at: keys.now!,
       session: heatSessionKey(SESSION_ID),
@@ -442,7 +550,7 @@ Deno.test("升溫紀錄：開著每一輪寫進 replyStyle.probe（這一句有�
       judge: JUDGE({ connection: "neutral" }),
     });
     assertEquals(flat.temperature.delta, 0);
-    assertEquals(flat.probe?.recent, [false]);
+    assertEquals(flat.probe?.recent, [false, false]);
     // 接著上一輪的紀錄往下寫；其他欄位（她做過的動作、別的功能的 key）照舊。
     const next = said(PLAIN, "我室友又把我的牛奶喝光");
     const second = await chat({
@@ -451,10 +559,10 @@ Deno.test("升溫紀錄：開著每一輪寫進 replyStyle.probe（這一句有�
       env: RESPONSE,
       facts: { ...flat.facts, futureFeature: { keep: 1 } },
     });
-    assertEquals(second.probe?.recent, [false, true]);
+    assertEquals(second.probe?.recent, [false, false, true]);
     assertEquals(second.probe?.at, heatTurnKeys(next).now);
     assertEquals(second.probe?.before, {
-      recent: [false],
+      recent: [false, false],
       since: 9,
       at: keys.now!,
       session: heatSessionKey(SESSION_ID),
@@ -464,7 +572,7 @@ Deno.test("升溫紀錄：開著每一輪寫進 replyStyle.probe（這一句有�
     // 已經 100 度、接得好：分數不動也算升溫；她起了防備就不算。
     const full = await chat({ mode, heat: 100, turns, env: RESPONSE });
     assertEquals(full.temperature.delta, 0);
-    assertEquals(full.probe?.recent, [true]);
+    assertEquals(full.probe?.recent, [false, true]);
     const wary = await chat({
       mode,
       heat: 100,
@@ -472,7 +580,7 @@ Deno.test("升溫紀錄：開著每一輪寫進 replyStyle.probe（這一句有�
       env: RESPONSE,
       judge: JUDGE({ partnerMood: "guarded" }),
     });
-    assertEquals(wary.probe?.recent, [false]);
+    assertEquals(wary.probe?.recent, [false, false]);
 
     // 關著：存檔裡有紀錄也不讀（她收到的字跟沒有紀錄時一樣）、寫回去的 replyStyle 沒有那一格。
     const stored = { ...rose.facts };
@@ -693,7 +801,8 @@ Deno.test("落帳失敗：扣點沒成功就不寫紀錄，重送跟第一次一
       });
       assertEquals(moveOf(r), null, `${mode} ${i}`);
     }
-    // 判斷器那一步壞掉（沒有分數）：這一輪不寫紀錄，回覆照舊的處理。
+    // 判斷器回的不是 JSON：分數照原本的保底判定（這裡是 0 分），這一輪**照樣寫紀錄**，
+    // 記成沒升溫；有沒有多說照實記。回應的分數跟關著時一樣。
     const noJudge = await chat({
       mode,
       turns,
@@ -702,8 +811,43 @@ Deno.test("落帳失敗：扣點沒成功就不寫紀錄，重送跟第一次一
       judge: "不是 JSON",
     });
     const noJudgeOff = await chat({ mode, turns, judge: "不是 JSON" });
+    assertEquals(noJudge.status, 200);
     assertEquals(noJudge.status, noJudgeOff.status);
     assertEquals(noJudge.temperature, noJudgeOff.temperature);
+    assertEquals(noJudge.temperature.delta, 0);
+    assertEquals(moveOf(noJudge), move);
+    assertEquals(noJudge.probe, {
+      recent: [true, false],
+      since: 9,
+      moved: true,
+      move,
+      at: heatTurnKeys(turns).now!,
+      session: heatSessionKey(SESSION_ID),
+      before: live(turns),
+    });
+    // 分數那一步說「沒更新」（別的請求先動了那一列）、重試也沒成功：照原本的處理回覆，
+    // 這一輪一樣寫紀錄（寫的是這一輪回應裡的分數有沒有加）。
+    const stale = await chat({
+      mode,
+      turns,
+      env: RESPONSE,
+      probe: live(turns),
+      fake: {
+        rpc: {
+          update_practice_learning_state: [
+            { data: { updated: false } },
+            { data: { updated: false } },
+            { data: { updated: false } },
+            { data: { updated: false } },
+          ],
+        },
+      },
+    });
+    assertEquals(stale.status, 200);
+    assertEquals(stale.probe?.at, heatTurnKeys(turns).now);
+    assertEquals(stale.probe?.move, move);
+    assertEquals(stale.probe?.recent.length, 2);
+    assertEquals(stale.probe?.recent.at(-1), stale.temperature.delta > 0);
   }
 });
 
@@ -735,7 +879,8 @@ Deno.test("一連聊十二句，每一輪都用上一輪真的存下來的紀錄
     for (let i = 1; i < moves.length; i++) {
       assert(!(moves[i] && moves[i - 1]), `${mode} 連兩輪：${moves}`);
     }
-    // 換新的一場（畫面上還留著上一場）：最近升溫的紀錄從頭算。
+    // 換新的一場（畫面上還留著上一場）：上一場的紀錄不讀，這一句不擲；紀錄重新寫起
+    // （前一句不知道，當作沒升溫）。
     const fresh = await chat({
       mode,
       turns: [...turns],
@@ -743,7 +888,9 @@ Deno.test("一連聊十二句，每一輪都用上一輪真的存下來的紀錄
       facts,
       sessionId: "session-2",
     });
-    assertEquals(fresh.probe?.recent, [true]);
+    assertEquals(moveOf(fresh), null);
+    assertEquals(fresh.probe?.recent, [false, true]);
+    assertEquals("before" in fresh.probe!, false);
     assertEquals(
       fresh.probe?.session,
       heatSessionKey("session-2"),
@@ -782,7 +929,7 @@ Deno.test("開關一關一開：關著的那一輪不寫紀錄、她收到的字
       });
       assertEquals(moveOf(reopened), null, `${mode} ${i}`);
     }
-    assertEquals(reopened!.probe?.recent, [true]);
+    assertEquals(reopened!.probe?.recent, [false, true]);
     assertEquals(reopened!.probe?.at, heatTurnKeys(later).now);
     // 再下一則：紀錄接得上，又有機會擲了。
     let rolled = 0;
@@ -887,5 +1034,119 @@ Deno.test("log：只多溫度階與多做了哪一件（數字與代號），沒
     const all = first.lines.join("\n");
     assert(!all.includes(HEAT_FEELING_TITLE));
     assert(!all.includes("多說一句"));
+  }
+});
+
+// ── 主審第 1 輪的三個序列 ──
+Deno.test("主審第 1 輪：三句都沒升溫、第一句的紀錄沒留下（存檔失敗、前兩句同讀空紀錄、第一句沒有本輪回應方式）——第三句不擲", async () => {
+  const flat = JUDGE({ connection: "neutral" });
+  const A = [OPENING[0]];
+  const B = [...A, OPENING[1], {
+    role: "user",
+    text: "後來我都改搭 3 號公車了",
+  }] as PracticeTurn[];
+  for (const mode of MODES) {
+    // 第一句的紀錄沒留下：第二句讀到的是空的。
+    const second = await chat({ mode, turns: B, env: RESPONSE, judge: flat });
+    assertEquals(second.temperature.delta, 0);
+    assertEquals(moveOf(second), null);
+    // 前一句有沒有升溫不知道，當作沒有；不會只留下一筆。
+    assertEquals(second.probe?.recent, [false, false]);
+    // 第三句接哪一句都不擲（主審的例子是 7 號公車）。
+    for (let i = 0; i < 40; i++) {
+      const C = [...B, { role: "ai", text: "嗯嗯 這樣喔" }, {
+        role: "user",
+        text: `後來我都改搭 ${i} 號公車了`,
+      }] as PracticeTurn[];
+      const third = await chat({
+        mode,
+        turns: C,
+        env: RESPONSE,
+        judge: flat,
+        facts: second.facts,
+      });
+      assertEquals(moveOf(third), null, `${mode} ${i}`);
+    }
+    // 對照：依序執行（第一句有寫成）時第三句本來就不擲，兩邊一樣。
+    const first = await chat({ mode, turns: A, env: RESPONSE, judge: flat });
+    assertEquals(first.probe?.recent, [false]);
+    const orderly = await chat({
+      mode,
+      turns: B,
+      env: RESPONSE,
+      judge: flat,
+      facts: first.facts,
+    });
+    assertEquals(orderly.probe?.recent, [false, false]);
+  }
+});
+
+Deno.test("主審第 1 輪：34 度沒多說，升到 36 度後重送同一則——照第一次的決定，不多說；下一則才照新的溫度", async () => {
+  let wouldRoll = 0;
+  for (let i = 0; i < 60; i++) {
+    const turns = said(`後來我都改搭 ${i} 號公車了`);
+    const first = await chat({
+      turns,
+      heat: 34,
+      env: RESPONSE,
+      probe: live(turns),
+    });
+    assertEquals(first.log.replyStyle.heatLane, 0);
+    assertEquals(moveOf(first), null);
+    // 沒重送、直接在 36 度送這一句會不會擲（對照）。
+    const direct = await chat({
+      turns,
+      heat: 36,
+      env: RESPONSE,
+      probe: live(turns),
+    });
+    if (moveOf(direct)) wouldRoll++;
+    const again = await chat({
+      turns,
+      heat: 36,
+      env: RESPONSE,
+      facts: first.facts,
+    });
+    assertEquals(again.log.replyStyle.heatLane, 1);
+    assertEquals(moveOf(again), null, String(i));
+    assertEquals(again.probe?.moved, undefined);
+  }
+  assert(wouldRoll > 0, String(wouldRoll));
+});
+
+Deno.test("同一則重送、這次沒多說（存檔在中間被別的請求動過）：第一次多說過照樣記著，下一則不會連著說", async () => {
+  for (const mode of MODES) {
+    const { turns, move, first } = await findMove(mode);
+    // 重送時溫度掉回開場附近：這次不多說，但紀錄仍記著第一次多說過。
+    const again = await chat({
+      mode,
+      turns,
+      heat: 30,
+      env: RESPONSE,
+      facts: first.facts,
+    });
+    assertEquals(moveOf(again), null);
+    assertEquals(again.probe?.moved, true);
+    assertEquals(again.probe?.move, move);
+  }
+});
+
+Deno.test("換了新的一場：上一場的紀錄讀的時候就不算，第一句不擲", async () => {
+  for (const mode of MODES) {
+    const { turns, move } = await findMove(mode);
+    // 同一句、同一份存檔，只是場次不同。
+    const other = await chat({
+      mode,
+      turns,
+      env: RESPONSE,
+      probe: live(turns),
+      sessionId: "session-2",
+    });
+    assert(move);
+    assertEquals(moveOf(other), null);
+    // 舊格式沒記場次的紀錄也不算。
+    const { session: _session, ...unsigned } = live(turns);
+    const legacy = await chat({ mode, turns, env: RESPONSE, probe: unsigned });
+    assertEquals(moveOf(legacy), null);
   }
 });

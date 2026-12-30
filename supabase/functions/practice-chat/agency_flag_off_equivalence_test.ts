@@ -2964,9 +2964,8 @@ function heatResponseCases(): (EquivalenceCase & { changes: Facet[] })[] {
       classifier: verdict({ connection: "neutral" }),
       // 新手與 Game：她讀到的好感與「先顧這件事」、畫面上那句原因、升溫紀錄、log 都變。
       assisted: ["messages", "response", "rpc", "telemetry"] as Facet[],
-      // 一般模式沒有分數；但他有急事時，本來輪到她問的開場那件事先不問（她讀到的字與 log
-      // 的問不問）。
-      standard: ["messages", "telemetry"] as Facet[],
+      // 一般模式不給這一組：一個位元都不動。
+      standard: [] as Facet[],
     },
     {
       name: "她不想講他又問",
@@ -2978,8 +2977,8 @@ function heatResponseCases(): (EquivalenceCase & { changes: Facet[] })[] {
       classifier: verdict({ connection: "missed" }),
       // 分數照舊（Response 不變）；她這一輪改成講界線或帶開。
       assisted: ["messages", "rpc", "telemetry"] as Facet[],
-      // 一般模式也連她上一則一起讀：這一輪改成講界線或帶開（她讀到的字與 log 的動作代號）。
-      standard: ["messages", "telemetry"] as Facet[],
+      // 一般模式不給這一組：一個位元都不動。
+      standard: [] as Facet[],
     },
   ];
   const cases: (EquivalenceCase & { changes: Facet[] })[] = [];
@@ -3030,8 +3029,8 @@ Deno.test({
     // - 新手、Game 的 chat：溫度說明換成她自己的好感（messages 一定變）；回覆風格開著時
     //   多寫升溫紀錄（rpc）、log 多溫度階與多做了哪一件（telemetry）。分數不動，案例表的
     //   對話也不是道歉或收尾，所以 Response 一個位元都不動。
-    // - 一般模式、提示、拆解卡、翻牌、錯誤路徑：一個位元都不動（一般模式真的會變的
-    //   情形由最後另補的案例守）。
+    // - 一般模式、提示、拆解卡、翻牌、錯誤路徑：一個位元都不動（一般模式不給這一組；
+    //   最後另補的案例也守這一點）。
     const withFlag = (
       c: EquivalenceCase,
       agencyEnv: string | undefined,
