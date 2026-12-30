@@ -4604,8 +4604,8 @@ function heatCoachCases(): (EquivalenceCase & {
     NEW_APP,
     [],
   );
-  // 拆解卡：看帳本的模式。帳本是新手或 Game：指令換了（messages、telemetry 的指令字數），
-  // 送出去的卡裡「過兩天再約一次。」那一句拿掉（response）；落帳的那一張不變（rpc）。帳本是
+  // 拆解卡：看帳本的模式。帳本是新手或 Game：只有指令換了（messages、telemetry 的指令
+  // 字數）；拆解卡不過濾，模型寫的建議句在約也照基準原樣給，端出去的卡與落帳不變。帳本是
   // 一般模式：請求填什麼都一個位元不動。
   for (const requested of MODES) {
     for (const ledgerMode of MODES) {
@@ -4623,9 +4623,7 @@ function heatCoachCases(): (EquivalenceCase & {
           visiblePracticeThreadId: "thread-visible-1",
           turns: COACH_ASKED,
         }),
-        changes: ledgerMode === "standard"
-          ? []
-          : ["messages", "response", "telemetry"],
+        changes: ledgerMode === "standard" ? [] : ["messages", "telemetry"],
       });
     }
   }
@@ -5842,10 +5840,11 @@ Deno.test({
     }
     assertEquals(compared, cases.length * 17);
     // 不是空的：這些案例開著時真的會變（一般模式的提示與帳本是一般模式的拆解卡除外）。
-    // 開著會變的：現寫與預先寫 30（指令）、存著的四條路 × 新版請求 8（一句方向）、帳本是新手
-    // 或 Game 的拆解卡 18。存著的四條路 × 其餘四種請求 32 案兩張都在約，原稿整份照送，跟關著
-    // 一個位元都不差；一般模式的提示 2、帳本是一般模式的拆解卡 9 也不變。
-    assertEquals(changedWhenOn, 30 + 8 + 18);
+    // 開著會變的：提示現寫與預先寫 30（指令）、存著的四條路 × 新版請求 8（一句方向）、帳本是
+    // 新手或 Game 的拆解卡現寫 6（指令）。其餘一個位元都不差：存著的四條路 × 沒送新欄位的四種
+    // 請求 32 案（提示不過濾）、帳本是新手或 Game 的拆解卡兩條重播 12 案（拆解卡不過濾、也不叫
+    // 模型）、一般模式的提示 2、帳本是一般模式的拆解卡 9。
+    assertEquals(changedWhenOn, 30 + 8 + 6);
     console.log(
       `PR 8 重做等價比對：${cases.length} 案、${compared} 次四面比對；開著會變的 ${changedWhenOn} 案`,
     );

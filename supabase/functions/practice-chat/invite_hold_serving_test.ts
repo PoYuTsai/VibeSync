@@ -9,7 +9,7 @@ import {
   assertStrictEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { HOLD_GUIDANCE, REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
-import { debriefForHold, hintForHold } from "./invite_hold_serving.ts";
+import { hintForHold } from "./invite_hold_serving.ts";
 import {
   DEBRIEF_HOLD_NEXT,
   GAME_INVITE_HOLD_COACHING,
@@ -412,115 +412,6 @@ Deno.test("hintForHold・一張都不剩：送了 acceptsGuidanceOnlyHint 的拿
   });
 });
 
-// ── 拆解卡 ──
-const card = (o: Json = {}, game: Json = undefined) => ({
-  card: {
-    summary: "你約她週六下午喝咖啡，她回「也太快了吧 先聊聊」。",
-    strengths: ["你敢直接講出週六下午想喝咖啡的意圖，下次再約她也可以。"],
-    watchouts: ["她說太快，要先接住。", "聊天就好。"],
-    suggestedLine: FINE,
-    vibe: "中性",
-    dateChance: "low",
-    dateChanceReason: "她先保留，之後可以再約。",
-    nextInviteMove: "先接她想先聊聊的感受。",
-    gameBreakdown: game === undefined ? null : {
-      phaseReached: "下次再約她",
-      missedVariable: "還缺熟悉感",
-      failureState: "提議太早，下次再約她。",
-      nextFirstLine: FINE_2,
-      inviteDirection: "先接她的感受，等她放鬆再說。",
-      ...game,
-    },
-    ...o,
-  },
-  costDeducted: 0,
-  generationSource: "model",
-});
-
-Deno.test("debriefForHold・原樣送（同一個物件）：她沒有不談邀約；沒有東西要拿掉（優點、機率的理由、Game 前三格裡的不看）；形狀看不懂；內部出錯", () => {
-  const clean = card();
-  const cleanGame = card({}, {});
-  const inviting = card({ nextInviteMove: "下次再約她。" });
-  assertStrictEquals(debriefForHold(inviting, null), inviting);
-  for (const hold of HOLDS) {
-    assertStrictEquals(debriefForHold(clean, hold), clean);
-    assertStrictEquals(debriefForHold(cleanGame, hold), cleanGame);
-    for (
-      const odd of [
-        {},
-        { card: null },
-        { card: "x" },
-        { card: [] },
-        { card: { summary: 5, watchouts: "下次再約她。", gameBreakdown: 3 } },
-        { card: { watchouts: [5, null, { a: 1 }] } },
-        { error: "practice_debrief_not_ready" },
-      ] as Json[]
-    ) assertStrictEquals(debriefForHold(odd, hold), odd);
-    const throwing = {
-      get card(): never {
-        throw new Error("boom");
-      },
-    } as Json;
-    assertStrictEquals(debriefForHold(throwing, hold), throwing);
-  }
-});
-
-Deno.test("debriefForHold・下一步、建議句、總結、提醒與 Game 的下次第一句、邀約方向：教他約、扭曲她拒絕的句子整句拿掉；會變空的那一格保留原文；欄位數、陣列長度、型別、其餘欄位都不變；原本的物件不被改到", () => {
-  const original = card({
-    summary: "你約她喝咖啡，她說太快。下次直接約她。",
-    watchouts: [
-      "她說太快，要先接住。過兩天再約一次。",
-      "下次再約她。",
-      "她嘴硬而已，你再激她一下。先聽她說。",
-    ],
-    suggestedLine: "哈 那先聊聊。下次再約妳喝咖啡！",
-    nextInviteMove: "找機會約她見面。",
-  }, {
-    nextFirstLine: "好啊，先聊聊。改天再約妳！",
-    inviteDirection: "下一步是邀約。",
-  });
-  const before = JSON.stringify(original);
-  for (const hold of HOLDS) {
-    const out = debriefForHold(original, hold) as Json;
-    assertEquals(out.card.summary, "你約她喝咖啡，她說太快。");
-    assertEquals(out.card.watchouts, [
-      "她說太快，要先接住。",
-      "下次再約她。", // 會變空：保留原文
-      "先聽她說。",
-    ]);
-    assertEquals(out.card.suggestedLine, "哈 那先聊聊。");
-    assertEquals(out.card.nextInviteMove, "找機會約她見面。"); // 會變空：保留原文
-    assertEquals(out.card.gameBreakdown.nextFirstLine, "好啊，先聊聊。");
-    assertEquals(out.card.gameBreakdown.inviteDirection, "下一步是邀約。");
-    // 不動的那幾格（裡面也有「下次再約她」）。
-    for (const key of ["strengths", "vibe", "dateChance", "dateChanceReason"]) {
-      assertEquals(out.card[key], (original as Json).card[key], key);
-    }
-    for (const key of ["phaseReached", "missedVariable", "failureState"]) {
-      assertEquals(
-        out.card.gameBreakdown[key],
-        (original as Json).card.gameBreakdown[key],
-        key,
-      );
-    }
-    assertEquals(Object.keys(out), Object.keys(original));
-    assertEquals(Object.keys(out.card), Object.keys(original.card));
-    assertEquals(
-      Object.keys(out.card.gameBreakdown),
-      Object.keys((original as Json).card.gameBreakdown),
-    );
-    assertEquals({ ...out, card: 0 }, { ...original, card: 0 });
-    assert(!("inviteChecked" in out) && !("noPasteableKind" in out));
-    assertEquals(JSON.stringify(original), before);
-  }
-  // 新手（沒有 Game 那一塊）：gameBreakdown 照舊是 null。
-  const beginner = card({ summary: "她說太快。下次直接約她。" });
-  const out = debriefForHold(beginner, "declined") as Json;
-  assertEquals(out.card.summary, "她說太快。");
-  assertStrictEquals(out.card.gameBreakdown, null);
-});
-
-// ── 請求欄位 ──
 Deno.test("請求多的那一欄 acceptsGuidanceOnlyHint：只有布林 true 才算；沒帶、false、字串、數字、物件、陣列都當沒帶（連 key 都不放），不回 400；聊天與拆解卡帶了也不受影響", () => {
   const body = (extra: Record<string, unknown>) => ({
     mode: "hint",
@@ -607,7 +498,7 @@ const HEAVY_CHARS = [
   "見面",
 ];
 
-Deno.test("線性：單一個字（或一小段）重複到各欄位上限的 1 倍與 50 倍、6,000 字，兩支純函式與規則都在幾毫秒內；字數變 8 倍，時間不會變成幾十倍", () => {
+Deno.test("線性：單一個字（或一小段）重複到各欄位上限的 1 倍與 50 倍、6,000 字，純函式與規則都在幾毫秒內；字數變 8 倍，時間不會變成幾十倍", () => {
   let worst = 0, worstAt = "";
   const ratios: number[] = [];
   for (const unit of HEAVY_CHARS) {
@@ -618,22 +509,11 @@ Deno.test("線性：單一個字（或一小段）重複到各欄位上限的 1 
         [reply(of(120 * scale)), reply(of(120 * scale), "not_ready", "steady")],
         of(320 * scale),
       );
-    const cardOf = (scale: number) =>
-      card({
-        summary: of(120 * scale),
-        watchouts: [of(100 * scale), of(100 * scale), of(100 * scale)],
-        suggestedLine: of(120 * scale),
-        nextInviteMove: of(120 * scale),
-      }, {
-        nextFirstLine: of(140 * scale),
-        inviteDirection: of(140 * scale),
-      });
     for (const scale of [1, 50]) {
-      const h = hintOf(scale), d = cardOf(scale);
+      const h = hintOf(scale);
       for (
         const [name, work] of [
           ["提示", () => hintForHold(h, "declined", true)],
-          ["拆解卡", () => debriefForHold(d, "declined")],
         ] as const
       ) {
         const ms = median(work);

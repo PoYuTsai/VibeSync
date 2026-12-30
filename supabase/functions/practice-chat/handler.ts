@@ -109,7 +109,7 @@ import {
   styleStateForSession,
 } from "./reply_style_state.ts";
 import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
-import { debriefForHold, hintForHold } from "./invite_hold_serving.ts";
+import { hintForHold } from "./invite_hold_serving.ts";
 import {
   effectiveStageFor,
   nextRepairing,
@@ -3697,7 +3697,8 @@ export function createPracticeChatHandler(
     const promptMemorySummary = relationshipThreadState?.memorySummary ?? null;
     /**
      * heat-response-v1（PR 8）：她現在談不談邀約；提示與拆解卡共用，只在開關開著時呼叫。
-     * 用在兩個地方：送給模型的指令，以及組回應那一刻的過濾（`servedOnHold`／`servedDebrief`）。
+     * 用在兩個地方：送給模型的指令，以及提示在組回應那一刻的過濾（`servedOnHold`，只對送了
+     * `acceptsGuidanceOnlyHint: true` 的請求有作用）。拆解卡只用在指令。
      * 模型回來以後的解析、守門、補救、重試、存檔都不看它。
      * 來源只有這位角色自己的那一列存檔：
      * - 沒有那一列、讀不到、或那一列是別位角色的（`threadProfileMismatch`）：一律當作沒有
@@ -5163,24 +5164,6 @@ export function createPracticeChatHandler(
       return jsonResponse({ error: "practice_mode_locked" }, 409);
     }
 
-    /**
-     * heat-response-v1（PR 8 重做）：拆解卡這一次請求實際送出去的樣子。開不開看帳本的模式（跟
-     * 下面 `debriefHeatOn` 同一個判法）；開著、她不談邀約時，各文字欄位裡教他約、把她的「不」
-     * 說成心動的句子整句拿掉（`debriefForHold`，純函式，不丟例外）。現寫與兩條重播都走這裡；
-     * 寫進存檔的那一張不動。關著、一般模式回傳同一個物件。
-     */
-    const servedDebrief = (
-      payload: Record<string, unknown>,
-    ): Record<string, unknown> => {
-      try {
-        return heatOffenceRulesOn &&
-            isAssistedPracticeMode(ledger.practiceMode ?? "standard")
-          ? debriefForHold(payload, inviteHoldOf())
-          : payload;
-      } catch {
-        return payload;
-      }
-    };
     const debriefRequestLedger = request.mode === "debrief" && ledgerRow != null
       ? parseDebriefRequestLedger(ledgerRow.debrief_request_ledger)
       : new Map<string, DebriefRequestLedgerEntry>();
@@ -5207,9 +5190,7 @@ export function createPracticeChatHandler(
             source: "preflight",
           });
           return jsonResponse(
-            responsePayloadWithCurrentUsage(
-              servedDebrief(exactDebriefRequest.result),
-            ),
+            responsePayloadWithCurrentUsage(exactDebriefRequest.result),
           );
         }
         const invalidated = await invalidateLegacyPracticeAiSnapshot({
@@ -5378,9 +5359,7 @@ export function createPracticeChatHandler(
               source: "claim",
             });
             return jsonResponse(
-              responsePayloadWithCurrentUsage(
-                servedDebrief(claimRow.stored_result),
-              ),
+              responsePayloadWithCurrentUsage(claimRow.stored_result),
             );
           }
           const invalidated = await invalidateLegacyPracticeAiSnapshot({
@@ -5987,9 +5966,7 @@ export function createPracticeChatHandler(
           : {}),
       });
       return jsonResponse(
-        responsePayloadWithCurrentUsage(
-          servedDebrief(authoritativeDebriefResponse),
-        ),
+        responsePayloadWithCurrentUsage(authoritativeDebriefResponse),
       );
     }
 

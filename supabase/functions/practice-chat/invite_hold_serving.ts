@@ -1,8 +1,10 @@
-// heat-response-v1（PRACTICE_HEAT_RESPONSE）PR 8 重做：她不談邀約時，提示與拆解卡在「組回應」
-// 那一刻濾掉教他約、把她的「不」說成心動的句子。
+// heat-response-v1（PRACTICE_HEAT_RESPONSE）PR 8 重做：她不談邀約時，送了
+// `acceptsGuidanceOnlyHint: true` 的提示請求在「組回應」那一刻濾掉在約、把她的「不」說成心動的
+// 卡與句子。
 //
-// 先前那一版五輪主審被擋四輪，都是同一類：模型寫完以後新增的處理，在極端情況讓原本成功的
-// 請求變失敗、或讓舊版 App 拿到空提示。所以這裡只有兩支純函式，守四件事：
+// 先前那一版五輪主審被擋四輪，這一版又被擋三輪，都是同一類：對現有 App 會收到的內容動手，
+// 在極端情況（列不完的不可見字元）讓原本好好的回應變壞。所以這裡只有一支純函式，只對送了
+// 新欄位的提示請求有作用；拆解卡不過濾（跟基準逐行相同）。守四件事：
 // 1. 只決定「這一次請求看到什麼」。輸入是已經決定要送出的那一份（存檔裡的原稿），不寫回去、
 //    不打回重寫、不多叫模型。
 // 2. 不丟例外：任何內部錯誤都退回原稿照送（回傳同一個物件）。
@@ -138,54 +140,5 @@ export function hintForHold(
     };
   } catch {
     return asIs;
-  }
-}
-
-/** 一個文字欄位：拿掉那幾句；不是字串、沒有東西要拿掉、或會變空，就是原本的值。 */
-function fieldForHold(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  const rest = withoutHeldAdvice(value);
-  return rest === "" ? value : rest;
-}
-
-/**
- * 拆解卡：這一次請求實際要送出去的樣子。`payload` 是整個回應（`{ card, … }`）。
- *
- * 規格：下一步、建議句、總結和提醒裡，拿掉教他約的整句；優點和「適不適合約」的說明不動。
- * Game 的下次第一句與邀約方向同理。某個欄位會因此變空就保留原文；欄位數、陣列長度、型別
- * 都不變（只會是「同一個位置的字串少了幾句」）。沒有東西要改、形狀看不懂、內部出錯：回傳
- * 傳進來的同一個物件。不打回、不重寫、不會讓狀態碼改變。
- */
-export function debriefForHold(payload: Json, hold: InviteHold | null): Json {
-  try {
-    if (hold === null || !isObject(payload.card)) return payload;
-    const card = payload.card;
-    const next: Json = {};
-    for (const key of ["summary", "suggestedLine", "nextInviteMove"]) {
-      if (key in card) next[key] = fieldForHold(card[key]);
-    }
-    if (Array.isArray(card.watchouts)) {
-      next.watchouts = card.watchouts.map(fieldForHold);
-    }
-    const game = card.gameBreakdown;
-    if (isObject(game)) {
-      const lines: Json = {};
-      for (const key of ["nextFirstLine", "inviteDirection"]) {
-        if (key in game) lines[key] = fieldForHold(game[key]);
-      }
-      if (Object.keys(lines).some((key) => lines[key] !== game[key])) {
-        next.gameBreakdown = { ...game, ...lines };
-      }
-    }
-    const changed = Object.keys(next).some((key) =>
-      key === "watchouts"
-        ? (next.watchouts as unknown[]).some((line, i) =>
-          line !== (card.watchouts as unknown[])[i]
-        )
-        : next[key] !== card[key]
-    );
-    return changed ? { ...payload, card: { ...card, ...next } } : payload;
-  } catch {
-    return payload;
   }
 }

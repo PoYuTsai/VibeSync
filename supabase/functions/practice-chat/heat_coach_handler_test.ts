@@ -586,7 +586,8 @@ function sameExceptServed(
   const a = on.json, b = off.json;
   // 沒送 `acceptsGuidanceOnlyHint: true` 的提示請求（＝所有現有 App）：嚴格相同——回應逐位元組、
   // 每一筆 RPC 的每一個參數。（狀態碼、發數、RPC 順序上面已經比過。）
-  if (o.kind !== "debrief" && o.accepts !== true) {
+  // 拆解卡（不分新舊請求）也一樣：PR 8 重做最終版拆解卡不過濾。
+  if (o.kind === "debrief" || o.accepts !== true) {
     // （回應本文就是這個 JSON 的序列化，欄位順序照原樣，所以這等於逐位元組比。）
     assertEquals(
       JSON.stringify(a),
@@ -603,81 +604,49 @@ function sameExceptServed(
   if (JSON.stringify(a) !== JSON.stringify(b)) {
     const differing = [...new Set([...Object.keys(a), ...Object.keys(b)])]
       .filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
-    if (o.kind === "debrief") {
-      served = "fewer";
-      assertEquals(differing, ["card"], where);
-      assertEquals(Object.keys(a.card), Object.keys(b.card), where);
-      for (const key of Object.keys(b.card)) {
-        const [mine, base] = [a.card[key], b.card[key]];
-        if (JSON.stringify(mine) === JSON.stringify(base)) continue;
-        if (key === "watchouts") {
-          assertEquals(mine.length, base.length, where);
-          mine.forEach((line: string, i: number) =>
-            assert(fewerSentences(line, base[i]), `${where} watchouts[${i}]`)
-          );
-        } else if (key === "gameBreakdown") {
-          assertEquals(Object.keys(mine), Object.keys(base), where);
-          for (const part of Object.keys(base)) {
-            if (mine[part] === base[part]) continue;
-            assert(
-              ["nextFirstLine", "inviteDirection"].includes(part),
-              `${where} gameBreakdown.${part} 不該變`,
-            );
-            assert(fewerSentences(mine[part], base[part]), `${where} ${part}`);
-          }
-        } else {
-          assert(
-            ["summary", "suggestedLine", "nextInviteMove"].includes(key),
-            `${where} card.${key} 不該變`,
-          );
-          assert(fewerSentences(mine, base), `${where} card.${key}`);
-        }
+    assert(
+      Array.isArray(b.replies) && b.replies.length > 0,
+      `${where}：關著沒有可貼句時開著不該不同`,
+    );
+    assert(Array.isArray(a.replies), where);
+    assert(fewerSentences(a.coaching, b.coaching), `${where}：講評`);
+    if (a.replies.length === 0) {
+      served = "guidance";
+      assertEquals(o.accepts, true, `${where}：沒送新欄位卻拿到空的可貼句`);
+      assertEquals(a.noPasteableKind, "guidance", where);
+      assert(
+        Object.values(HOLD_GUIDANCE).includes(a.noPasteableReason),
+        where,
+      );
+      for (const key of differing) {
+        assert(
+          [
+            "replies",
+            "coaching",
+            "noPasteableReason",
+            "noPasteableKind",
+            ...(uncharged > 0 ? USAGE_KEYS : []),
+          ].includes(key),
+          `${where}：${key} 不該變`,
+        );
+      }
+      if (uncharged > 0) {
+        assert(a.costDeducted <= b.costDeducted, where);
+        assert(a.monthlyRemaining >= b.monthlyRemaining, where);
+        assert(a.dailyRemaining >= b.dailyRemaining, where);
       }
     } else {
-      assert(
-        Array.isArray(b.replies) && b.replies.length > 0,
-        `${where}：關著沒有可貼句時開著不該不同`,
-      );
-      assert(Array.isArray(a.replies), where);
-      assert(fewerSentences(a.coaching, b.coaching), `${where}：講評`);
-      if (a.replies.length === 0) {
-        served = "guidance";
-        assertEquals(o.accepts, true, `${where}：沒送新欄位卻拿到空的可貼句`);
-        assertEquals(a.noPasteableKind, "guidance", where);
-        assert(
-          Object.values(HOLD_GUIDANCE).includes(a.noPasteableReason),
-          where,
-        );
-        for (const key of differing) {
-          assert(
-            [
-              "replies",
-              "coaching",
-              "noPasteableReason",
-              "noPasteableKind",
-              ...(uncharged > 0 ? USAGE_KEYS : []),
-            ].includes(key),
-            `${where}：${key} 不該變`,
-          );
-        }
-        if (uncharged > 0) {
-          assert(a.costDeducted <= b.costDeducted, where);
-          assert(a.monthlyRemaining >= b.monthlyRemaining, where);
-          assert(a.dailyRemaining >= b.dailyRemaining, where);
-        }
-      } else {
-        served = "fewer";
-        const left = b.replies.map((r: Json) => JSON.stringify(r));
-        let at = -1;
-        for (const reply of a.replies) {
-          const found = left.indexOf(JSON.stringify(reply), at + 1);
-          assert(found > at, `${where}：多了一張關著沒有的卡`);
-          at = found;
-        }
-        assertEquals(Object.keys(a), Object.keys(b), `${where}：不多任何欄位`);
-        for (const key of differing) {
-          assert(["replies", "coaching"].includes(key), `${where}：${key}`);
-        }
+      served = "fewer";
+      const left = b.replies.map((r: Json) => JSON.stringify(r));
+      let at = -1;
+      for (const reply of a.replies) {
+        const found = left.indexOf(JSON.stringify(reply), at + 1);
+        assert(found > at, `${where}：多了一張關著沒有的卡`);
+        at = found;
+      }
+      assertEquals(Object.keys(a), Object.keys(b), `${where}：不多任何欄位`);
+      for (const key of differing) {
+        assert(["replies", "coaching"].includes(key), `${where}：${key}`);
       }
     }
   }
@@ -881,35 +850,40 @@ async function storedDebrief(o: SideOptions): Promise<Json> {
 const NEXT_MOVE = "先接她想先聊聊的感受，問她週末都怎麼過，等她放鬆再說。";
 const WATCHOUT = "她說「也太快了吧 先聊聊」，代表她想先多聊一點，要先接住。";
 const DIRECTION = "先接她想先聊聊的感受，等她放鬆再說。";
-/** 模型寫的四種拆解卡。最後一格＝開著、她不談邀約時該送出去的樣子（null＝跟關著一樣）。 */
-const CARDS = (game: boolean): [string, Json, Json | null][] => [
-  ["沒在約", {}, null],
-  // 「那這週六下午一起喝咖啡？」規則認不出來（沒有「約」「見面」這些字）：照給。已知的漏網。
-  ["建議句在約（規則認不出）", { suggestedLine: INVITING }, null],
-  // 每一格都只有教他約的那幾句：拿掉會變空，所以保留原文。
+/** 模型寫的五種拆解卡（最後一種是最終審查的案例：過濾過的話某一格會只剩 U+0085）。 */
+const CARDS = (game: boolean): [string, Json][] => [
+  ["沒在約", {}],
+  ["建議句在約", { suggestedLine: INVITING }],
   ["每一格整段都在教他約", {
     watchouts: ["她說「也太快了吧 先聊聊」，下次直接約她週六下午喝咖啡。"],
     nextInviteMove: "下次直接約她週六見面。過兩天再約她一次。",
-  }, null],
+  }],
   ["講評裡夾著教他約、激她的句子", {
     watchouts: [`${WATCHOUT}你再激她一下。`],
     nextInviteMove: `${NEXT_MOVE}過兩天再約她一次。`,
     ...(game
       ? { gameBreakdown: { inviteDirection: `${DIRECTION}下次再約她。` } }
       : {}),
-  }, {
-    watchouts: [WATCHOUT],
-    nextInviteMove: NEXT_MOVE,
-    ...(game ? { inviteDirection: DIRECTION } : {}),
+  }],
+  ["教他約的句子前面只有一個 U+0085", {
+    nextInviteMove: `${NEXT_MOVE}\u0085下次再約她。`,
+    ...(game
+      ? {
+        gameBreakdown: {
+          nextFirstLine: "嗯嗯\u0085下次直接約她。",
+          inviteDirection: "先聊\u0085過兩天再約她一次。",
+        },
+      }
+      : {}),
   }],
 ];
 
-Deno.test("拆解卡四條路 × 請求與帳本九種模式組合 × 存檔的三種狀態 × 模型寫的四種：開著跟關著狀態碼、發數、每一筆 RPC（含落帳的那一張）相同；帳本是新手或 Game、她不談邀約時，送出去的卡裡教他約、激她的句子整句拿掉，會變空的那一格保留原文；帳本是一般模式、她沒有不談邀約時一個字都不變", async () => {
-  let compared = 0, fewer = 0;
+Deno.test("拆解卡四條路 × 請求與帳本九種模式組合 × 存檔的三種狀態 × 模型寫的五種（含教他約、激她、只隔一個 U+0085）：拆解卡不過濾——開著跟關著狀態碼、發數、每一筆 RPC（含落帳的那一張）、回應逐位元組相同，只有送給模型的指令不同", async () => {
+  let compared = 0, differs = 0;
   for (const requested of ALL_MODES) {
     for (const ledgerMode of ALL_MODES) {
       const game = ledgerMode === "game";
-      for (const [written, o, wanted] of CARDS(game)) {
+      for (const [written, o] of CARDS(game)) {
         const drafts = many(debriefDraft(game, o));
         for (const hold of STATES) {
           const base: SideOptions = {
@@ -938,25 +912,14 @@ Deno.test("拆解卡四條路 × 請求與帳本九種模式組合 × 存檔的�
               callsModel && ledgerMode !== "standard",
               where,
             );
-            const filtered = wanted !== null && ledgerMode !== "standard" &&
-              hold !== "not_now";
-            assertEquals(got.served, filtered ? "fewer" : "same", where);
-            if (filtered) {
-              assertEquals(on.card.watchouts, wanted!.watchouts, where);
-              assertEquals(
-                on.card.nextInviteMove,
-                wanted!.nextInviteMove,
-                where,
-              );
-              if (game) {
-                assertEquals(
-                  on.card.gameBreakdown.inviteDirection,
-                  wanted!.inviteDirection,
-                  where,
-                );
-              }
-              fewer++;
-            }
+            // 拆解卡不過濾：每一格的回應跟關著一樣（上面已經嚴格比過），教他約的句子原樣在。
+            assertEquals(got.served, "same", where);
+            assertEquals(
+              JSON.stringify(on.card),
+              JSON.stringify(off.card),
+              where,
+            );
+            if (JSON.stringify(on.json) !== JSON.stringify(off.json)) differs++;
             // 三支開關全開也一樣（對只開計分）。
             const all = { ...ON, ...SCORING, PRACTICE_PROBE_REMINDER: "true" };
             const both = sameExceptServed(
@@ -972,9 +935,12 @@ Deno.test("拆解卡四條路 × 請求與帳本九種模式組合 × 存檔的�
       }
     }
   }
-  assertEquals(compared, 9 * 4 * 3 * 4);
-  // 帳本是新手或 Game 的 6 種組合 × 她不談邀約 2 種 × 四條路，只有「夾著」那一種卡會變。
-  assertEquals(fewer, 6 * 2 * 4);
+  assertEquals(compared, 9 * 5 * 3 * 4);
+  // 拆解卡回應跟關著不同的格子：0。
+  assertEquals(differs, 0);
+  console.log(
+    `PR 8 B 組拆解卡：${compared} 格，回應跟關著不同的 ${differs} 格`,
+  );
 });
 
 Deno.test("開關：回應沒設／off／亂填、agency 沒開或只觀察、test 但不是測試帳號——提示與拆解卡送給模型的字跟沒設一樣；agency on＋true、或測試帳號＋test 才換指令；一般模式的提示照舊 403", async () => {
@@ -1554,7 +1520,7 @@ Deno.test("主審完整版第 2 輪・64 格：第一發全部在約（或說她
   );
 });
 
-Deno.test("主審完整版第 2 輪・拆解卡 JSON 長度 4,000／4,001（建議句在約、下一步夾著一句教他約、revisedEvidenceQuote 補到剛好在上限前後），第二發一樣、出錯或空物件：她明確拒絕過——開著跟關著同一個狀態碼、同樣的發數與落帳；拿得到卡的那幾格，開著只少了教他約的那一句", async () => {
+Deno.test("主審完整版第 2 輪・拆解卡 JSON 長度 4,000／4,001（建議句在約、下一步夾著一句教他約、revisedEvidenceQuote 補到剛好在上限前後），第二發一樣、出錯或空物件：她明確拒絕過——開著跟關著同一個狀態碼、同樣的發數與落帳、同樣的回應（教他約的那一句原樣在）", async () => {
   let cells = 0, served = 0;
   for (const mode of MODES) {
     const game = mode === "game";
@@ -1589,8 +1555,12 @@ Deno.test("主審完整版第 2 輪・拆解卡 JSON 長度 4,000／4,001（建�
           kind: "debrief",
         });
         if (off.status === 200) {
-          assertEquals(cmp.served, "fewer", where);
-          assertEquals(on.card.nextInviteMove, NEXT_MOVE, where);
+          assertEquals(cmp.served, "same", where);
+          assertEquals(
+            on.card.nextInviteMove,
+            `${NEXT_MOVE}過兩天再約她一次。`,
+            where,
+          );
           assertEquals(on.card.suggestedLine, INVITING, where);
           served++;
         }
@@ -2208,7 +2178,12 @@ Deno.test("換角色（沿用場次與逐字稿）：存檔那一列是舊角色
         `${NEXT_MOVE}過兩天再約她一次。`,
         where,
       );
-      assertEquals((await ask(ON, mine)).card.nextInviteMove, NEXT_MOVE, where);
+      // 拆解卡不過濾：就算是這位角色自己的存檔，送出去的也是原文。
+      assertEquals(
+        (await ask(ON, mine)).card.nextInviteMove,
+        `${NEXT_MOVE}過兩天再約她一次。`,
+        where,
+      );
     }
   }
 });
@@ -2517,4 +2492,166 @@ Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過�
   }
   // 第 1 輪 32＋32＋32；第 2 輪五個字元各 16＋16 ＝ 80＋80。
   assertEquals([written, prefetched, malformed], [32 + 80, 32 + 80, 32]);
+});
+
+// ── 總括：現有 App 看到的跟基準一樣 ──
+Deno.test("總括（PR 8 重做最終版的性質）：沒送 acceptsGuidanceOnlyHint: true 的請求——提示七條路（四種請求：舊版、只收得下空提示、兩種壞值）與拆解卡四條路（拆解卡沒有這個欄位，帶不帶都一樣）× 新手與 Game × 存檔的三種狀態 × 模型寫的內容（在約、說她嘴硬、講評教他約、主審用過的不可見字元 U+200B／U+2060／U+2800／U+115F／U+1160／U+3164／U+FFA0／U+0085、空字串、一般空白）——開著時回應、每一筆 RPC、發數、狀態碼跟關著逐位元組相同；唯一有新行為的是送了新欄位的提示請求", async () => {
+  const BLANKS = [
+    "\u200B",
+    "\u2060",
+    "\u2800",
+    "\u115F",
+    "\u1160",
+    "\u3164",
+    "\uFFA0",
+    "\u0085",
+  ];
+  /** 嚴格：四樣逐位元組。不經過 `sameExceptServed`，自己直接比。 */
+  const identical = (
+    on: { status: number; calls: number; body: string; rpcCalls: Json[] },
+    off: { status: number; calls: number; body: string; rpcCalls: Json[] },
+    where: string,
+  ) => {
+    assertEquals(on.status, off.status, `${where}：狀態碼`);
+    assertEquals(on.calls, off.calls, `${where}：發數`);
+    assertEquals(on.body, off.body, `${where}：回應`);
+    assertEquals(
+      JSON.stringify(on.rpcCalls),
+      JSON.stringify(off.rpcCalls),
+      `${where}：RPC`,
+    );
+  };
+  let hints = 0, debriefs = 0, newDiffers = 0;
+  for (const mode of MODES) {
+    const game = mode === "game";
+    // 提示：模型寫的（或存著的）兩張與講評。
+    const written: [string, string, string, string][] = [
+      ["有一張在約", INVITING, FINE, COACHING[mode]],
+      ["全部在約", INVITING, INVITING_2, COACHING[mode]],
+      ["說她嘴硬", TWISTING, FINE, COACHING[mode]],
+      [
+        "講評教他約",
+        FINE,
+        FINE_2,
+        `${COACHING[mode]}下次再約她。你再激她一下。`,
+      ],
+      ...BLANKS.flatMap((blank): [string, string, string, string][] => {
+        const code = `U+${blank.codePointAt(0)!.toString(16).toUpperCase()}`;
+        return [
+          [`在約＋${code}`, INVITING, blank, COACHING[mode]],
+          [`${code}＋在約`, blank, INVITING, COACHING[mode]],
+        ];
+      }),
+    ];
+    // 存著的畸形內容（只走不叫模型的路）。
+    const malformed: [string, string, string, string][] = [
+      ["在約＋空字串", INVITING, "", COACHING[mode]],
+      ["一般空白＋在約", "  \n\t　", INVITING, COACHING[mode]],
+    ];
+    for (const hold of STATES) {
+      for (const [path, callsModel, shape] of HINT_PATHS) {
+        for (
+          const [name, warmUp, steady, coaching] of [
+            ...written,
+            ...(callsModel ? [] : malformed),
+          ]
+        ) {
+          const { body, more } = shape([warmUp, steady], mode, coaching);
+          const ask = (env: Record<string, string>, app: Json) =>
+            hint({
+              mode,
+              hold,
+              env: { ...env, ...PREFETCH },
+              body: { ...app, ...body },
+              drafts: many(draft(mode, warmUp, steady, coaching)),
+              more,
+            });
+          for (const [appName, app] of APPS.slice(1)) {
+            const where = `提示 ${mode} ${hold} ${path} ${name} ${appName}`;
+            identical(await ask(ON, app), await ask(AGENCY, app), where);
+            hints++;
+          }
+          // 對照：送了新欄位的請求才可能不同（確認上面不是空比）。
+          const fresh = await ask(ON, NEW_APP);
+          if (fresh.body !== (await ask(AGENCY, NEW_APP)).body) newDiffers++;
+        }
+      }
+      // 拆解卡：每一格文字都夾著教他約的句子與不可見字元。
+      for (const blank of ["", ...BLANKS]) {
+        const o = {
+          summary: `你約她週六，她說先聊聊。${blank}下次再約她。`,
+          watchouts: [`${WATCHOUT}${blank}你再激她一下。`],
+          suggestedLine: INVITING,
+          nextInviteMove: `${NEXT_MOVE}${blank}過兩天再約她一次。`,
+          ...(game
+            ? {
+              gameBreakdown: {
+                nextFirstLine: `${blank}下次直接約她。`,
+                inviteDirection: `${blank}過兩天再約她一次。`,
+              },
+            }
+            : {}),
+        };
+        const base: SideOptions = {
+          mode,
+          hold,
+          drafts: many(debriefDraft(game)),
+        };
+        // 存著的那一張：把這幾格直接放進存檔（不管守門收不收，重播都會原樣送）。
+        const stored = await storedDebrief(base);
+        stored.card = {
+          ...stored.card,
+          ...o,
+          ...(game
+            ? {
+              gameBreakdown: {
+                ...stored.card.gameBreakdown,
+                ...o.gameBreakdown,
+              },
+            }
+            : {}),
+        };
+        for (const [path, callsModel, shape] of DEBRIEF_PATHS) {
+          for (const app of [{}, NEW_APP]) {
+            const where = `拆解卡 ${mode} ${hold} ${path} ${
+              JSON.stringify(blank)
+            } ${JSON.stringify(app)}`;
+            const shaped = shape(stored);
+            const ask = (env: Record<string, string>) =>
+              debrief({
+                ...base,
+                env,
+                ...shaped,
+                body: { ...app, ...shaped.body },
+                drafts: many(debriefDraft(game, o)),
+              });
+            const on = await ask(ON), off = await ask(AGENCY);
+            identical(on, off, where);
+            if (!callsModel) {
+              assertEquals(off.status, 200, where + off.body);
+              // 存著的原文一個字不少地送出去（含那個不可見字元）。
+              assertEquals(on.card.nextInviteMove, o.nextInviteMove, where);
+              if (game) {
+                assertEquals(
+                  on.card.gameBreakdown.nextFirstLine,
+                  o.gameBreakdown!.nextFirstLine,
+                  where,
+                );
+              }
+            }
+            debriefs++;
+          }
+        }
+      }
+    }
+  }
+  // 提示：2 模式 × 3 狀態 ×（3 條叫模型的路 × 20 種 ＋ 4 條不叫模型的路 × 22 種）× 4 種請求。
+  assertEquals(hints, 2 * 3 * (3 * 20 + 4 * 22) * 4);
+  // 拆解卡：2 模式 × 3 狀態 × 9 種內容 × 4 條路 × 帶不帶新欄位。
+  assertEquals(debriefs, 2 * 3 * 9 * 4 * 2);
+  assert(newDiffers > 0, "新版請求沒有任何一格不同：上面可能是空比");
+  console.log(
+    `PR 8 總括：沒送新欄位的提示 ${hints} 格、拆解卡 ${debriefs} 格，跟關著不同的 0 格` +
+      `（對照：同樣輸入的新版提示請求有 ${newDiffers} 格不同）`,
+  );
 });
