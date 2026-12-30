@@ -3,7 +3,11 @@
 // 只存結構化代碼：她自己前幾輪 plan 的 primaryAct、以及「她已明確拒絕過邀約」（和是哪一場）。
 // 不存文字、不存分數。舊 thread 沒有這個 key＝初始狀態；壞資料一律當初始狀態。
 
-import { parseProbeState, type ProbeState } from "./heat_response.ts";
+import {
+  heatTurnKeys,
+  parseProbeState,
+  type ProbeState,
+} from "./heat_response.ts";
 import {
   herInviteAnswer,
   inviteStoppedAfterGuardedReply,
@@ -35,6 +39,18 @@ export interface HeatBefore {
   readonly repairing?: true;
 }
 
+/**
+ * heat-response-v1：這一場聊到一半，這一列才換成現在這位角色（handler 的
+ * `threadProfileMismatch`）。記下是他哪一則開始的：那一則以前她的回覆、和場次帳本裡的心情都是
+ * 別位角色的，這一場接下來都不拿來算。
+ */
+export interface HeatFrom {
+  /** `heatTurnKeys(turns).now`（指紋，不是文字）。 */
+  readonly at: string;
+  /** `heatSessionKey(sessionId)`。 */
+  readonly session: string;
+}
+
 export interface ReplyStyleState {
   readonly version: 1;
   readonly priorDecline: boolean;
@@ -56,6 +72,8 @@ export interface ReplyStyleState {
   readonly repairing?: true;
   /** heat-response-v1：見 `HeatBefore`；沒有就不存在。 */
   readonly heatBefore?: HeatBefore;
+  /** heat-response-v1：見 `HeatFrom`；沒有就不存在。 */
+  readonly from?: HeatFrom;
 }
 
 const STAGES: readonly RelationshipStage[] = [
@@ -129,6 +147,16 @@ function parseHeatBefore(raw: unknown): HeatBefore | null {
   };
 }
 
+function parseHeatFrom(raw: unknown): HeatFrom | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  return isKey(r.at) && isKey(r.session)
+    ? { at: r.at, session: r.session }
+    : null;
+}
+
 /**
  * heat-response-v1：讀 `recent_facts.replyStyle`，連同邀約與回暖那幾格（`declinedIn`、
  * `stage`、`repairing`、`heatBefore`）。只在開關開著時由 handler 呼叫；`parseReplyStyleState`
@@ -145,6 +173,7 @@ export function storedHeatStyleState(
     REPLY_STYLE_STATE_KEY
   ] as Record<string, unknown>;
   const before = parseHeatBefore(r.heatBefore);
+  const from = parseHeatFrom(r.from);
   return {
     version: 1,
     priorDecline: base.priorDecline,
@@ -157,6 +186,7 @@ export function storedHeatStyleState(
       : {}),
     ...(r.repairing === true ? { repairing: true as const } : {}),
     ...(before ? { heatBefore: before } : {}),
+    ...(from ? { from } : {}),
   };
 }
 
@@ -211,9 +241,27 @@ export function styleStateForSession(
 export function inviteMemoryInSession(
   turns: readonly PracticeTurn[],
   herReplies: number,
+  /**
+   * 這一場聊到一半才換成現在這位角色時（`HeatFrom.at`）：他那一則以前她的回覆是別位角色說的，
+   * 不看。對話裡找不到那一則（被截短）就一組都不看。省略＝整場都是她。
+   */
+  fromAt?: string,
 ): { readonly declined: boolean; readonly stopped: boolean } {
+  let first = 0;
+  if (fromAt !== undefined) {
+    first = turns.length;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (
+        turns[i].role === "user" &&
+        heatTurnKeys(turns.slice(0, i + 1)).now === fromAt
+      ) {
+        first = i;
+        break;
+      }
+    }
+  }
   const rounds: { readonly upTo: number; readonly reply: string }[] = [];
-  for (let i = 0; i < turns.length; i++) {
+  for (let i = first; i < turns.length; i++) {
     if (turns[i].role !== "user") continue;
     const said: string[] = [];
     for (let j = i + 1; j < turns.length && turns[j].role === "ai"; j++) {
@@ -244,6 +292,10 @@ export function inviteMemoryInSession(
  * - 同一則重送：階段退回這一則開始以前的那一階；開始以前還在意，就照樣還在意。
  * - 「以後也不要約」：存檔有、或這一場對話裡她說過，都算。
  * `before`＝這一輪存檔時要一起寫下的 `heatBefore`。
+ *
+ * 換了角色（`otherCharacter`）：存檔、對話、帳本的心情都是別位角色的，一律當作沒有；這一輪
+ * 寫給新角色的只會是這一輪自己產生的。之後同一場繼續聊，那一則以前的對話與帳本的心情也不算
+ * （`from`）。`ledgerMoodTrusted`＝這一輪可不可以拿帳本裡的心情來補。
  */
 export function heatStyleBeforeTurn(opts: {
   /** `storedHeatStyleState(recentFacts)`。 */
@@ -258,11 +310,35 @@ export function heatStyleBeforeTurn(opts: {
   /** `heatTurnKeys(turns).now`。 */
   at: string | null;
   wary: boolean;
+  /**
+   * handler 的 `threadProfileMismatch`：這一列是別位角色的（已經當作沒有列）。只有這一個
+   * 判斷來源；傳 true 時上面幾項都不看。
+   */
+  otherCharacter?: boolean;
 }): {
   readonly state: ReplyStyleState;
   readonly inviteStopped: boolean;
   readonly before: HeatBefore | null;
+  readonly from: HeatFrom | null;
+  readonly ledgerMoodTrusted: boolean;
 } {
+  if (opts.otherCharacter) {
+    const mark = opts.at === null
+      ? null
+      : { at: opts.at, session: opts.session };
+    return {
+      state: INITIAL_REPLY_STYLE_STATE,
+      inviteStopped: false,
+      before: mark,
+      from: mark,
+      ledgerMoodTrusted: false,
+    };
+  }
+  // 這一場聊到一半才換成她的：照樣記著，那一則以前的不算。換了新的一場就不用記了。
+  const from = opts.stored?.from?.session === opts.session
+    ? opts.stored.from
+    : null;
+  const wary = from === null && opts.wary;
   const stored = styleStateForSession(opts.stored, {
     id: opts.session,
     herReplies: opts.herReplies,
@@ -274,9 +350,10 @@ export function heatStyleBeforeTurn(opts: {
   const chat = inviteMemoryInSession(
     opts.turns,
     opts.herReplies - (resend ? 1 : 0),
+    from?.at,
   );
   const stage = resend ? earlier.stage : stored.stage;
-  const repairing = stored.repairing === true || opts.wary ||
+  const repairing = stored.repairing === true || wary ||
     (resend && earlier.repairing === true);
   const priorDecline = stored.priorDecline || chat.declined;
   return {
@@ -297,6 +374,8 @@ export function heatStyleBeforeTurn(opts: {
       ...(stage ? { stage } : {}),
       ...(repairing ? { repairing: true as const } : {}),
     },
+    from,
+    ledgerMoodTrusted: from === null,
   };
 }
 
@@ -331,6 +410,8 @@ export function nextReplyStyleState(
     readonly session?: string;
     /** `heatStyleBeforeTurn` 回傳的 `before`。 */
     readonly before?: HeatBefore | null;
+    /** `heatStyleBeforeTurn` 回傳的 `from`。 */
+    readonly from?: HeatFrom | null;
   } = {},
 ): ReplyStyleState {
   const base = prev ?? INITIAL_REPLY_STYLE_STATE;
@@ -356,5 +437,6 @@ export function nextReplyStyleState(
     ...(heat.probe ? { probe: heat.probe } : {}),
     ...(heat.repairing ? { repairing: true as const } : {}),
     ...(heat.before ? { heatBefore: heat.before } : {}),
+    ...(heat.from ? { from: heat.from } : {}),
   };
 }

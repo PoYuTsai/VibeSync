@@ -17,6 +17,8 @@ import {
   sheInvitesForSure,
   sheOpensUp,
   sheOpensUpForSure,
+  SOMEONE_SAID_RE,
+  TIME_AND_PLAN_RE,
 } from "./invite_reading.ts";
 import { practiceInviteLevelFor } from "./practice_invite.ts";
 import type { PracticeTurn } from "./validate.ts";
@@ -417,4 +419,251 @@ Deno.test("已知還擋不住的六句明確拒絕（留給 Bruce）：`herInvit
       reply,
     );
   }
+});
+
+// ── 主審第 1 輪 P1：兩條有歧義重複的寫法改寫成認得的字串完全相同、但不會把每種切法試一遍的 ──
+// 下面兩條是 Bruce 原本的字面值（參考實作 blob 57b13d3），只放在這裡當對照，程式不用它。
+const OLD_DAY =
+  "(?:[這下]?個?(?:週末|週[一二三四五六日天]|禮拜[一二三四五六日天]|星期[一二三四五六日天])|明天|後天|今晚|明晚|等等|晚點|下班後?)";
+const OLD_TIME_AND_PLAN_RE = new RegExp(
+  `^(?:那|不然|還是|欸|哈+)*(?<day>${OLD_DAY})(?:早上|中午|下午|晚上)?[,、]?(?:我們)?去(?:喝|吃|看|逛|走|爬|唱|玩|打|泡|聽|騎|踩點|那|[妳你]說的)(?!過)[^。!?]{0,16}(?<!了)(?:[?]|好嗎|好不好|如何|怎麼樣)$`,
+  "u",
+);
+const OLD_SOMEONE_SAID_RE =
+  /(朋友|同事|同學|室友|閨蜜|姐|妹|哥|弟|媽|爸|前任|前男友|前女友|人家|有人|網友|客人|主管|老闆|(?<!其)他|她)(們)?[^,]{0,6}(說|講|叫|問|覺得)|^(可是|但|啊)?[你妳](自己|剛剛?|之前|上次|不是|才)*(說|講)/u;
+
+/** 兩個寫法在同一個字串上的結果（對不對得上、對到哪一段、抓到哪一天）要一模一樣。 */
+function sameMatch(oldRe: RegExp, newRe: RegExp, text: string): void {
+  const before = oldRe.exec(text), after = newRe.exec(text);
+  if (before === null || after === null) {
+    assertEquals(after, before, text);
+    return;
+  }
+  assertEquals(
+    [after.index, after[0], after.groups?.day],
+    [before.index, before[0], before.groups?.day],
+    text,
+  );
+}
+
+/** 決定性的亂數（同一個種子每次一樣）。 */
+function rng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+Deno.test("改寫的兩條跟原本的寫法認得的字串完全相同：測試檔裡全部例句、短字串窮舉、決定性隨機逐一比對", () => {
+  const PAIRS: [RegExp, RegExp, string[]][] = [
+    [OLD_TIME_AND_PLAN_RE, TIME_AND_PLAN_RE, [
+      "那",
+      "不然",
+      "還是",
+      "欸",
+      "哈",
+      "哈哈",
+      "這",
+      "下",
+      "個",
+      "週末",
+      "週六",
+      "禮拜六",
+      "明天",
+      "等等",
+      "下班",
+      "後",
+      "下午",
+      "晚上",
+      ",",
+      "、",
+      "我們",
+      "去",
+      "喝",
+      "吃",
+      "看",
+      "踩點",
+      "妳說的",
+      "過",
+      "咖啡",
+      "了",
+      "?",
+      "好嗎",
+      "如何",
+      "。",
+      "嗯",
+      "喔",
+      "啊",
+      "好",
+      "約",
+      "見面",
+      "吃飯",
+      "不要",
+    ]],
+    [OLD_SOMEONE_SAID_RE, SOMEONE_SAID_RE, [
+      "可是",
+      "但",
+      "啊",
+      "你",
+      "妳",
+      "自己",
+      "剛",
+      "剛剛",
+      "之前",
+      "上次",
+      "不是",
+      "才",
+      "說",
+      "講",
+      "叫",
+      "問",
+      "覺得",
+      "朋友",
+      "有人",
+      "其",
+      "他",
+      "她",
+      "們",
+      ",",
+      "哈",
+      "嗯",
+      "喔",
+      "好",
+      "約",
+      "見面",
+      "吃飯",
+      "不要",
+      "我",
+    ]],
+  ];
+  // 這個測試檔、另外兩個 PR 5 測試檔裡的每一個字串（例句全在裡面，含規格附錄四與 PR 5 的例句）。
+  const examples = new Set<string>();
+  for (
+    const file of [
+      "invite_reading_test.ts",
+      "heat_invite_test.ts",
+      "heat_invite_handler_test.ts",
+    ]
+  ) {
+    const source = Deno.readTextFileSync(new URL(`./${file}`, import.meta.url));
+    for (const m of source.matchAll(/"((?:[^"\\\n]|\\.)*)"/gu)) {
+      const text = m[1].replaceAll("\\n", "\n");
+      // 程式實際餵給這兩條的三種樣子：原樣、去掉空白、切成短句。
+      examples.add(text);
+      examples.add(text.normalize("NFKC").replace(/\s+/gu, ""));
+      for (
+        const clause of text.normalize("NFKC").split(
+          /[\s,。!;~、…]+|(?<=\?)/u,
+        )
+      ) examples.add(clause);
+    }
+  }
+  assert(examples.size > 600, String(examples.size));
+  let compared = 0;
+  for (const [oldRe, newRe, tokens] of PAIRS) {
+    for (const text of examples) {
+      sameMatch(oldRe, newRe, text);
+      compared++;
+    }
+    // 窮舉：每一種 1～3 個片段的接法（片段是這一條規則自己的字，加上常見的語助詞與標點）。
+    const walk = (prefix: string, depth: number) => {
+      sameMatch(oldRe, newRe, prefix);
+      compared++;
+      if (depth === 0) return;
+      for (const token of tokens) walk(prefix + token, depth - 1);
+    };
+    walk("", 3);
+    // 決定性隨機：4～12 個片段，偏重會重複的那幾個字（「哈」「剛」）。原本的寫法在這個長度
+    // 跑得完。
+    const next = rng(20261230);
+    const heavy = tokens.filter((t) => /^[哈剛]+$/u.test(t));
+    for (let i = 0; i < 150000; i++) {
+      const length = 4 + Math.floor(next() * 9);
+      let text = "";
+      for (let j = 0; j < length; j++) {
+        const pool = next() < 0.3 ? heavy : tokens;
+        text += pool[Math.floor(next() * pool.length)];
+      }
+      sameMatch(oldRe, newRe, text);
+      compared++;
+    }
+  }
+  // 一共比了多少字串（回報用）；少於這個數表示上面的迴圈被改短了。
+  assert(compared > 400000, String(compared));
+  console.log(`regex 等價比對：${compared} 個字串`);
+});
+
+Deno.test("主審第 1 輪實測會卡住的形狀：每一支匯出的函式都在很短的時間內跑完", () => {
+  const pad = (head: string, filler = "嗯") =>
+    (head + filler.repeat(600)).slice(0, 600);
+  const SHAPES: [string, string][] = [
+    ["28 個哈＋嗯補到 600 字", pad("哈".repeat(28))],
+    ["30 個哈＋嗯補到 600 字", pad("哈".repeat(30))],
+    ["32 個哈＋嗯補到 600 字", pad("哈".repeat(32))],
+    ["28 個哈＋笑死我了", `${"哈".repeat(28)}笑死我了`],
+    ["你＋32 個剛", `你${"剛".repeat(32)}嗯`],
+    ["你＋剛補到 600 字", pad("你", "剛")],
+    ["可是妳＋剛補到 600 字", pad("可是妳", "剛")],
+    ["那不然還是欸哈輪流到 600 字", "那不然還是欸哈".repeat(100).slice(0, 600)],
+  ];
+  // 單一個字重複 600 字：規則檔裡出現過的每一個字都試（讀原始碼取字，規則加字時自動跟上）。
+  const source = Deno.readTextFileSync(
+    new URL("./invite_reading.ts", import.meta.url),
+  );
+  const chars = new Set([
+    ...source.matchAll(/[\u4e00-\u9fff]/gu),
+  ].map((m) => m[0]));
+  for (
+    const extra of ["哈", "嗯", "喔", "啊", "好", " ", ",", "?", "「", "a"]
+  ) {
+    chars.add(extra);
+  }
+  assert(chars.size > 200, String(chars.size));
+  for (const char of chars) {
+    SHAPES.push([`「${char}」× 600`, char.repeat(600)]);
+    SHAPES.push([`你＋「${char}」× 599`, `你${char.repeat(599)}`]);
+  }
+  let slowest = 0, slowestName = "";
+  const named: string[] = [];
+  for (const [name, text] of SHAPES) {
+    const turns = [a(text), u(text)];
+    const FUNCTIONS: [string, () => unknown][] = [
+      ["inviteLevelInContext", () => inviteLevelInContext(text, text)],
+      ["herInviteAnswer", () => herInviteAnswer(text)],
+      ["sheInvites", () => sheInvites(text)],
+      ["sheInvitesForSure", () => sheInvitesForSure(text)],
+      ["changesToPrivatePlan", () => changesToPrivatePlan(text, text)],
+      ["sheOpensUp", () => sheOpensUp(turns, text)],
+      ["sheOpensUpForSure", () => sheOpensUpForSure(turns, text)],
+      [
+        "inviteStoppedAfterReply",
+        () => inviteStoppedAfterReply(true, turns, text),
+      ],
+      [
+        "inviteStoppedAfterGuardedReply",
+        () => inviteStoppedAfterGuardedReply(true, turns, text),
+      ],
+    ];
+    let total = 0;
+    for (const [fn, call] of FUNCTIONS) {
+      const started = performance.now();
+      call();
+      const took = performance.now() - started;
+      total += took;
+      // 改寫前主審量到 1.6～26 秒；現在每一支都是幾毫秒。門檻留給慢的 CI 機器。
+      assert(took < 250, `${name} ${fn} ${Math.round(took)}ms`);
+    }
+    if (total > slowest) [slowest, slowestName] = [total, name];
+    if (!name.includes("× 5") && !name.includes("× 6")) {
+      named.push(`${name}=${total.toFixed(1)}ms`);
+    }
+  }
+  console.log(
+    `效能：${
+      named.join("；")
+    }；全部 ${SHAPES.length} 種裡九支加起來最慢的是 ${slowestName} ${
+      slowest.toFixed(1)
+    }ms`,
+  );
 });

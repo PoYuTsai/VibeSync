@@ -1181,3 +1181,108 @@ Deno.test("對話重看：只看這一場她回過的那幾組；次數是壞值
     assert(took < 3000, `${unit} ${Math.round(took)}ms`);
   }
 });
+
+Deno.test("換了角色（handler 的 threadProfileMismatch）：存檔、對話、帳本的心情一律不看；之後同一場只看那一則以後她的回覆", () => {
+  const turns = [
+    u(DIRECT),
+    a("以後也不要再約我"),
+    u("嗨 今天好嗎"),
+  ];
+  const at = heatTurnKeys(turns).now!;
+  const stored: ReplyStyleState = {
+    ...STYLE,
+    priorDecline: true,
+    declinedIn: SESSION,
+    stage: "flirt_allowed",
+    repairing: true,
+    heatBefore: { at: "abc", session: SESSION, repairing: true },
+  };
+  const fresh = heatStyleBeforeTurn({
+    stored,
+    inviteStopped: true,
+    turns,
+    session: SESSION,
+    herReplies: 1,
+    at,
+    wary: true,
+    otherCharacter: true,
+  });
+  assertEquals(fresh, {
+    state: STYLE,
+    inviteStopped: false,
+    before: { at, session: SESSION },
+    from: { at, session: SESSION },
+    ledgerMoodTrusted: false,
+  });
+  // 那一輪寫回去的存檔帶著「從哪一則開始」。
+  const written = nextReplyStyleState(fresh.state, plan(), {
+    reply: "嗨",
+    turns,
+    session: SESSION,
+    before: fresh.before,
+    from: fresh.from,
+  });
+  assertEquals(written.from, { at, session: SESSION });
+  assertEquals(
+    storedHeatStyleState({ replyStyle: written })?.from,
+    written.from,
+  );
+  // 下一輪（那一列已經是新角色的）：那一則以前她的回覆、帳本的心情都不算。
+  const next = [...turns, a("嗨"), u("今天好冷")];
+  const second = heatStyleBeforeTurn({
+    stored: storedHeatStyleState({ replyStyle: written }),
+    inviteStopped: false,
+    turns: next,
+    session: SESSION,
+    herReplies: 2,
+    at: heatTurnKeys(next).now,
+    wary: true,
+  });
+  assertEquals(second.state.priorDecline, false);
+  assertEquals(second.inviteStopped, false);
+  assertEquals("repairing" in second.state, false);
+  assertEquals(second.ledgerMoodTrusted, false);
+  assertEquals(second.from, written.from);
+  // 那一則以後她自己說的照樣算。
+  const own = [...turns, a("我還不想見面，就聊天吧"), u("好")];
+  assertEquals(
+    heatStyleBeforeTurn({
+      stored: storedHeatStyleState({ replyStyle: written }),
+      inviteStopped: false,
+      turns: own,
+      session: SESSION,
+      herReplies: 2,
+      at: heatTurnKeys(own).now,
+      wary: false,
+    }).state.priorDecline,
+    true,
+  );
+  assertEquals(inviteMemoryInSession(own, 2, at).declined, true);
+  assertEquals(inviteMemoryInSession(next, 2, at).stopped, false);
+  assertEquals(inviteMemoryInSession(next, 2).stopped, true);
+  // 對話被截短、找不到那一則：一組都不看。
+  assertEquals(inviteMemoryInSession(next, 2, "zzzz"), {
+    declined: false,
+    stopped: false,
+  });
+  // 換新的一場：那個記號不再用（整場都是她），帳本的心情照常可以補。
+  const later = heatStyleBeforeTurn({
+    stored: storedHeatStyleState({ replyStyle: written }),
+    inviteStopped: false,
+    turns: talk(PLAIN),
+    session: OTHER_SESSION,
+    herReplies: 1,
+    at: heatTurnKeys(talk(PLAIN)).now,
+    wary: true,
+  });
+  assertEquals(later.from, null);
+  assertEquals(later.ledgerMoodTrusted, true);
+  assertEquals(later.state.repairing, true);
+  // 壞值當作沒有。
+  for (const bad of [null, 1, "x", [], {}, { at: 1, session: "ok" }]) {
+    assertEquals(
+      storedHeatStyleState({ replyStyle: { ...STYLE, from: bad } })?.from,
+      undefined,
+    );
+  }
+});

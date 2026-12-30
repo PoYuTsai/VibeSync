@@ -1476,6 +1476,8 @@ function heatStateAfterTurn(opts: {
   /** 存檔裡的升溫紀錄，原樣傳進來（同一則重送時由這裡退回它記著的前一份）。 */
   stored: ProbeState | null;
   fallbackMood: PartnerMood | null;
+  /** 帳本裡的心情是不是這位角色自己的（`heatStyleBeforeTurn` 的 `ledgerMoodTrusted`）。 */
+  moodCarriedOver: boolean;
   /** 這一輪因為溫度多說了哪一種；沒有就是 null。 */
   move: HeatMove | null;
   /** 這一輪開始以前她還在不在意（`heatStyleBeforeTurn`）。 */
@@ -1489,7 +1491,13 @@ function heatStateAfterTurn(opts: {
   shown: { stageLabel: string; reason: string };
 } {
   const { judgement } = opts;
-  const mood = judgement.partnerState?.mood ?? opts.fallbackMood;
+  // 帳本裡的心情是別位角色留下的（`moodCarriedOver` 為 false）：判定對她這一則的心情沒把握時
+  // 會沿用帳本那一個（`MOOD_STICKINESS_CONFIDENCE`），那就不是這一輪自己看出來的，不拿來算。
+  const mood = opts.moodCarriedOver
+    ? judgement.partnerState?.mood ?? opts.fallbackMood
+    : judgement.classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE
+    ? judgement.partnerState?.mood ?? null
+    : null;
   // 已經 100 度時分數不會再動，接得好照樣算升溫；她起了防備、整段沒那麼熱、或她只回已讀的
   // 那一則不算。
   const rose = judgement.delta > 0 ||
@@ -6049,7 +6057,9 @@ export function createPracticeChatHandler(
     };
     // heat-response-v1：這一輪開始以前她這一側的狀態（明確拒絕過、以後也不要約、還在不在意、
     // 上一輪的關係階段）。她讀到的指令和這一輪存檔的起點都用這一份；開關關著是 null，存檔裡
-    // 那幾格讀都不讀。換了角色、讀不到存檔時 `relationshipThreadState` 是 null＝都當作沒有。
+    // 那幾格讀都不讀。讀不到存檔時 `relationshipThreadState` 是 null＝存檔那幾格當作沒有。
+    // 換了角色（`threadProfileMismatch`，只有這一個判斷來源）：存檔、App 帶上來的舊對話、
+    // 場次帳本裡的心情都是別位角色的，一律不看（主審第 1 輪 P1）。
     const heatBefore = heatFeelingOn
       ? heatStyleBeforeTurn({
         stored: storedHeatStyleState(relationshipThreadState?.recentFacts),
@@ -6062,6 +6072,7 @@ export function createPracticeChatHandler(
         at: heatTurnKeys(request.turns).now,
         wary: trustedPartnerState?.mood === "guarded" ||
           trustedPartnerState?.mood === "annoyed",
+        otherCharacter: threadProfileMismatch,
       })
       : null;
     /** heat-response-v1（新手）：這一輪寫進她指令的關係階段；其餘情況 undefined。 */
@@ -6585,6 +6596,7 @@ export function createPracticeChatHandler(
         judgement: temperature,
         stored: storedProbe,
         fallbackMood: trustedPartnerState?.mood ?? null,
+        moodCarriedOver: heatBefore?.ledgerMoodTrusted !== false,
         move: responsePlan?.heat?.move ?? null,
         wasRepairing: heatBefore?.state.repairing === true,
         stage: heatStage,
@@ -6676,6 +6688,7 @@ export function createPracticeChatHandler(
                 turns: request.turns,
                 session: heatSessionKey(request.sessionId),
                 before: heatBefore.before,
+                from: heatBefore.from,
               })
               : responsePlan
               ? nextReplyStyleState(

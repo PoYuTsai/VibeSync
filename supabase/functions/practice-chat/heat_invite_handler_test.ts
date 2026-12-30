@@ -1115,3 +1115,152 @@ Deno.test("同一則既像先保留又像她開口約（「改天再一起聊」
   assert(REFUSING.includes(next.invite!), next.invite);
   assertEquals(next.wrote.inviteStopped, true);
 });
+
+// ── 主審第 1 輪 P1：換角色時，舊角色的拒絕與防備不能帶到新角色 ──
+/** 寫給新角色的 RPC 參數裡沒有任何一格是舊角色留下的；她讀到的邀約也不是「說過不要」。 */
+function assertNothingCarried(
+  r: Awaited<ReturnType<Talk["say"]>>,
+  where: string,
+) {
+  const write = r.rpc.filter((c: Json) =>
+    c.fn === "upsert_practice_relationship_thread"
+  ).at(-1)?.params;
+  assert(write, `${where}：這一輪要有寫入`);
+  assertEquals(write.p_profile_id, OTHER_GIRL, where);
+  const facts = write.p_recent_facts;
+  assertEquals("inviteStopped" in facts, false, where);
+  assertEquals(facts.replyStyle.priorDecline, false, where);
+  assertEquals("declinedIn" in facts.replyStyle, false, where);
+  assertEquals("repairing" in facts.replyStyle, false, where);
+  assertEquals(
+    "repairing" in (facts.replyStyle.heatBefore ?? {}),
+    false,
+    where,
+  );
+  assert(!REFUSING.includes(r.invite!), `${where} ${r.invite}`);
+  assertNotEquals(r.label, REPAIRING_LABEL, where);
+}
+
+/** 跟 004 聊到她說「以後也不要再約我」、而且還在防備。 */
+async function refusedByFirstGirl(): Promise<Talk> {
+  const t = new Talk({ heat: 45, familiarity: 45 });
+  await t.say("妳住哪", { reply: "住哪我不想講欸", judge: HURT });
+  const never = await t.say(INVITE, { reply: NEVER, judge: HURT });
+  assertEquals(never.wrote.inviteStopped, true);
+  assertEquals(never.style.repairing, true);
+  assertEquals(t.mood, "guarded");
+  return t;
+}
+const NO_STYLE_ON = {
+  PRACTICE_CONVERSATIONAL_AGENCY_ENABLED: "true",
+  ...RESPONSE,
+};
+
+Deno.test("換角色但沿用同一場、畫面上的舊對話也帶上來：舊角色說的不要與防備一格都不寫給新角色；接下來同一場繼續聊也不會補回來", async () => {
+  for (const env of [ON, NO_STYLE_ON]) {
+    for (const judge of [GOOD, FLAT]) {
+      const t = await refusedByFirstGirl();
+      t.env = env;
+      // 同一場、同一份對話、同一個 visible thread，只有角色換了（那一列還是 004 的）。
+      t.girl = OTHER_GIRL;
+      assertEquals(t.thread!.profile_id, GIRL);
+      assertEquals(t.aiCount, 2);
+      const where = `${JSON.stringify(Object.keys(env))} ${judge === GOOD}`;
+      const first = await t.say("嗨 今天好嗎", { judge });
+      assertNothingCarried(first, `${where} 換人的那一輪`);
+      // 同一則重送。
+      assertNothingCarried(
+        await t.say("", { resend: true, judge }),
+        `${where} 重送`,
+      );
+      // 接下來同一場繼續聊（這時那一列已經是新角色的，舊對話還在畫面上）：照樣不算。
+      const second = await t.say("今天好冷", { judge });
+      assertNothingCarried(second, `${where} 下一輪`);
+      // 他約她：照新角色自己的狀態判斷，不是「說過不要」。
+      const asks = await t.say(INVITE, { reply: "再看看啦", judge });
+      assertNothingCarried(asks, `${where} 他約`);
+      if (env === ON) {
+        assertNotEquals(asks.log.replyStyle.policyStance, "decline", where);
+      }
+    }
+  }
+  // 新角色自己說的不要照樣記（不是整場都不記了）；舊角色那幾則之後的才算。
+  const t = await refusedByFirstGirl();
+  t.girl = OTHER_GIRL;
+  await t.say("嗨 今天好嗎", { judge: GOOD });
+  const own = await t.say(INVITE, { reply: NO_MEETING, judge: FLAT });
+  assertEquals(own.style.priorDecline, true);
+  assertEquals("inviteStopped" in own.wrote, false);
+  // 這一則的存檔沒寫成：下一輪從對話補回來的只有新角色自己那一則。
+  const lost = await refusedByFirstGirl();
+  lost.girl = OTHER_GIRL;
+  await lost.say("嗨 今天好嗎", { judge: GOOD });
+  await lost.say(INVITE, {
+    reply: NO_MEETING,
+    judge: FLAT,
+    loseWrite: true,
+  });
+  const healed = await lost.say("好 那聊妳的貓", { judge: GOOD });
+  assert(REFUSING.includes(healed.invite!), healed.invite);
+  assertEquals(healed.style.priorDecline, true);
+  assertEquals("inviteStopped" in healed.wrote, false);
+});
+
+Deno.test("換角色、沿用同一場、沒有舊對話，只剩場次帳本裡舊角色的防備：不寫「還在意」給新角色；判定壞掉的那一輪也一樣", async () => {
+  for (const env of [ON, NO_STYLE_ON]) {
+    for (const judge of [GOOD, FLAT, "抱歉我不太確定"]) {
+      const t = await refusedByFirstGirl();
+      t.env = env;
+      t.girl = OTHER_GIRL;
+      t.turns = [];
+      assertEquals(t.mood, "guarded");
+      const where = `${JSON.stringify(Object.keys(env))} ${judge.slice(0, 12)}`;
+      assertNothingCarried(
+        await t.say("嗨 今天好嗎", { judge }),
+        `${where} 換人的那一輪`,
+      );
+      // 下一輪：帳本裡的心情要是還是舊角色的（上一輪判定壞掉沒更新），也不拿來補。
+      t.mood = "guarded";
+      assertNothingCarried(
+        await t.say("今天好冷", { judge }),
+        `${where} 下一輪`,
+      );
+    }
+  }
+  // 新角色自己起防備：照樣算還在意。
+  const t = await refusedByFirstGirl();
+  t.girl = OTHER_GIRL;
+  t.turns = [];
+  await t.say("嗨 今天好嗎", { judge: GOOD });
+  const hurt = await t.say("妳住哪", { reply: "住哪我不想講欸", judge: HURT });
+  assertEquals(hurt.style.repairing, true);
+  assertEquals(hurt.label, REPAIRING_LABEL);
+  assertEquals((await t.say("嗯", { judge: FLAT })).label, REPAIRING_LABEL);
+});
+
+Deno.test("換角色＋換新的一場（有沒有舊對話都一樣）：一格都不帶；換回原本的角色、那一列還是她的時候照樣記得", async () => {
+  for (const keepTranscript of [true, false]) {
+    for (const env of [ON, NO_STYLE_ON]) {
+      const t = (await refusedByFirstGirl()).newSession(
+        "session-9",
+        keepTranscript,
+      );
+      t.env = env;
+      t.girl = OTHER_GIRL;
+      const where = `${keepTranscript} ${JSON.stringify(Object.keys(env))}`;
+      assertNothingCarried(
+        await t.say("嗨 今天好嗎", { judge: GOOD }),
+        `${where} 第一句`,
+      );
+      assertNothingCarried(
+        await t.say(INVITE, { reply: "再看看啦", judge: FLAT }),
+        `${where} 他約`,
+      );
+    }
+  }
+  // 對照：沒換人（同一位、那一列還是她的）換新的一場，「以後也不要約」照樣在。
+  const same = (await refusedByFirstGirl()).newSession("session-9");
+  const r = await same.say("嗨 今天好嗎", { judge: GOOD });
+  assert(REFUSING.includes(r.invite!), r.invite);
+  assertEquals(r.wrote.inviteStopped, true);
+});
