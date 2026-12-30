@@ -144,6 +144,10 @@ interface HintBuildContext {
   familiarityScore?: number;
   partnerMood?: PartnerMood | null;
   gameState?: PersistedGameState | null;
+  /** PRACTICE_HEAT_SCORING：見 `buildHintMessages` 的同名選項。 */
+  heatScoring?: boolean;
+  /** 這一場他說到第幾則；上一場留在畫面上的不算連問。 */
+  sessionTurns?: number;
 }
 
 interface HintParseOptions {
@@ -987,6 +991,8 @@ export function buildHintDecision(
         familiarityScore,
         partnerMood: opts.partnerMood ?? null,
       })?.stage ?? null,
+      heatScoring: opts.heatScoring,
+      sessionTurns: opts.sessionTurns,
     });
     const snapshot = effectiveGameFsmSnapshot(freshSnapshot, opts.gameState);
     const tacticDirective = gameTacticDirectiveFor({
@@ -1200,6 +1206,8 @@ export function buildFallbackHintResult(
     partnerMood: opts.partnerMood ?? null,
     relationshipStage: stage.stage,
     inviteStage: inviteMaturity?.stage ?? null,
+    heatScoring: opts.heatScoring,
+    sessionTurns: opts.sessionTurns,
   });
   const needsRepair = snapshot.spicyLevel === "L0" ||
     snapshot.failureStates.some((state) =>
@@ -1655,6 +1663,8 @@ function gameHintEvidence(opts: {
   relationshipStage: ReturnType<typeof relationshipStageFor>["stage"];
   inviteMaturity?: InviteMaturity | null;
   gameState?: PersistedGameState | null;
+  heatScoring?: boolean;
+  sessionTurns?: number;
 }): string {
   if (opts.practiceMode !== "game") return "";
   const snapshot = evaluateGameFsm({
@@ -1664,6 +1674,8 @@ function gameHintEvidence(opts: {
     partnerMood: opts.partnerMood ?? null,
     relationshipStage: opts.relationshipStage,
     inviteStage: opts.inviteMaturity?.stage ?? null,
+    heatScoring: opts.heatScoring,
+    sessionTurns: opts.sessionTurns,
   });
   const effectiveSnapshot = effectiveGameFsmSnapshot(snapshot, opts.gameState);
   const strategy = compactGameStrategyPrompt(opts.profile);
@@ -1727,6 +1739,9 @@ export function buildHintMessages(opts: {
    * 不傳＝prompt 逐位元組不變。
    */
   quotedPostReplyOverride?: string | null;
+  /** PRACTICE_HEAT_SCORING：Game 狀態機改看最近六則。省略＝照舊。 */
+  heatScoring?: boolean;
+  sessionTurns?: number;
 }): ChatMessage[] {
   const score = clampTemperature(opts.temperatureScore);
   // 回合下限只給新手：game 有自己更快的 FSM 下限，傳 0 顆球等於不套。
@@ -1772,6 +1787,8 @@ export function buildHintMessages(opts: {
     inviteMaturity,
     gameState: opts.gameState,
     hintsRemaining: opts.hintsRemaining,
+    heatScoring: opts.heatScoring,
+    sessionTurns: opts.sessionTurns,
   });
   const sceneEvidence = opts.sceneContext
     ? `sceneStatus: ${opts.sceneContext.statusLine}\nscenePrompt: ${opts.sceneContext.promptLine}\nreplyTempo: ${opts.sceneContext.replyTempo}\n\n`

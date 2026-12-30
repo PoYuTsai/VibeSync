@@ -106,6 +106,9 @@
 #   它的日帳 migration 真 Postgres 版（ops_daily_snapshots_migration_postgres_test.ts）在 CI 的
 #   Postgres 步驟跑。共用的 Discord 發送工具在 _shared/ops_notify_test.ts；webhook 的通知文字在
 #   revenuecat-webhook/ops_notice_test.ts，兩個目錄本來就整個跑。
+# - 練習室升溫改版 PR 1（PRACTICE_HEAT_SCORING，預設關）：practice-chat/stagnation_test.ts 守「只問不聊／急著
+#   幫忙／回太短」只看最近六則的算法；heat_scoring_handler_test.ts 從 handler 進，守開關三種狀態、Game 連問
+#   那一句不加分與原因、落帳記段數、新手沒有這個鎖，以及同一份選項有傳到提示與拆解卡。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -209,6 +212,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/game_fsm_test.ts \
   supabase/functions/practice-chat/offense_ladder_test.ts \
   supabase/functions/practice-chat/debrief_card_test.ts \
+  supabase/functions/practice-chat/stagnation_test.ts \
+  supabase/functions/practice-chat/heat_scoring_handler_test.ts \
   supabase/functions/practice-chat/self_consistency_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \

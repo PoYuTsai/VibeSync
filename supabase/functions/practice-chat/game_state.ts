@@ -154,11 +154,20 @@ export function buildNextGameState(opts: {
   previous?: PersistedGameState | null;
   snapshot: GameFsmSnapshot;
   now?: Date;
+  /** heat-scoring-v1：這一場有幾段連問；省略＝照舊每一則加 1。 */
+  interviewStretches?: number;
 }): PersistedGameState {
   const previous = opts.previous ?? initialPersistedGameState();
   const failureCounts = { ...previous.failureCounts };
   for (const state of opts.snapshot.failureStates) {
+    if (state === "BORING" && opts.interviewStretches !== undefined) continue;
     failureCounts[state] = clampInt((failureCounts[state] ?? 0) + 1, 0, 999);
+  }
+  if (opts.interviewStretches !== undefined) {
+    failureCounts.BORING = Math.max(
+      failureCounts.BORING,
+      opts.interviewStretches,
+    );
   }
   const realityFlagCounts = { ...previous.realityFlagCounts };
   for (const flag of opts.snapshot.realityFlags) {
@@ -261,6 +270,8 @@ function csvCounts<T extends string>(
  */
 export function compactGameLedgerPrompt(
   state?: PersistedGameState | null,
+  /** heat-scoring-v1：多一行「連問只講一次」。省略＝照舊。 */
+  heatScoring = false,
 ): string {
   if (!state) return "";
   const contractNames = {
@@ -276,7 +287,11 @@ export function compactGameLedgerPrompt(
     csvCounts(GAME_FAILURE_STATES, state.failureCounts)
   }\nlowestVariable: ${
     contractNames[lowestKey]
-  }\n整場帳優先於單句判定：failureState 選次數最高者，missedVariable 對應最弱變數；這些內部詞與數值不可見。\n`;
+  }\n整場帳優先於單句判定：failureState 選次數最高者，missedVariable 對應最弱變數；這些內部詞與數值不可見。\n${
+    heatScoring && state.failureCounts.BORING > 0
+      ? "BORING 記的是連問了幾段，不是幾句。整張卡最多講一次，而且要引用他真的連問的那一段；那幾句是在關心她剛說的事，就不要說成查戶口。\n"
+      : ""
+  }`;
 }
 
 export function gameStateEvidencePrompt(
