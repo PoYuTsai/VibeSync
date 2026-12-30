@@ -3,17 +3,8 @@
 // 只存結構化代碼：她自己前幾輪 plan 的 primaryAct、以及「她已明確拒絕過邀約」（和是哪一場）。
 // 不存文字、不存分數。舊 thread 沒有這個 key＝初始狀態；壞資料一律當初始狀態。
 
-import {
-  heatTurnKeys,
-  parseProbeState,
-  type ProbeState,
-} from "./heat_response.ts";
-import {
-  herInviteAnswer,
-  inviteStoppedAfterGuardedReply,
-  readableReply,
-  sheOpensUpForSure,
-} from "./invite_reading.ts";
+import { parseProbeState, type ProbeState } from "./heat_response.ts";
+import { herInviteAnswer, sheOpensUpForSure } from "./invite_reading.ts";
 import type { RelationshipStage } from "./temperature.ts";
 import {
   REPLY_ACTS,
@@ -39,18 +30,6 @@ export interface HeatBefore {
   readonly repairing?: true;
 }
 
-/**
- * heat-response-v1：這一場聊到一半，這一列才換成現在這位角色（handler 的
- * `threadProfileMismatch`）。記下是他哪一則開始的：那一則以前她的回覆、和場次帳本裡的心情都是
- * 別位角色的，這一場接下來都不拿來算。
- */
-export interface HeatFrom {
-  /** `heatTurnKeys(turns).now`（指紋，不是文字）。 */
-  readonly at: string;
-  /** `heatSessionKey(sessionId)`。 */
-  readonly session: string;
-}
-
 export interface ReplyStyleState {
   readonly version: 1;
   readonly priorDecline: boolean;
@@ -72,8 +51,6 @@ export interface ReplyStyleState {
   readonly repairing?: true;
   /** heat-response-v1：見 `HeatBefore`；沒有就不存在。 */
   readonly heatBefore?: HeatBefore;
-  /** heat-response-v1：見 `HeatFrom`；沒有就不存在。 */
-  readonly from?: HeatFrom;
 }
 
 const STAGES: readonly RelationshipStage[] = [
@@ -147,16 +124,6 @@ function parseHeatBefore(raw: unknown): HeatBefore | null {
   };
 }
 
-function parseHeatFrom(raw: unknown): HeatFrom | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return null;
-  }
-  const r = raw as Record<string, unknown>;
-  return isKey(r.at) && isKey(r.session)
-    ? { at: r.at, session: r.session }
-    : null;
-}
-
 /**
  * heat-response-v1：讀 `recent_facts.replyStyle`，連同邀約與回暖那幾格（`declinedIn`、
  * `stage`、`repairing`、`heatBefore`）。只在開關開著時由 handler 呼叫；`parseReplyStyleState`
@@ -173,7 +140,6 @@ export function storedHeatStyleState(
     REPLY_STYLE_STATE_KEY
   ] as Record<string, unknown>;
   const before = parseHeatBefore(r.heatBefore);
-  const from = parseHeatFrom(r.from);
   return {
     version: 1,
     priorDecline: base.priorDecline,
@@ -186,7 +152,6 @@ export function storedHeatStyleState(
       : {}),
     ...(r.repairing === true ? { repairing: true as const } : {}),
     ...(before ? { heatBefore: before } : {}),
-    ...(from ? { from } : {}),
   };
 }
 
@@ -231,85 +196,25 @@ export function styleStateForSession(
 }
 
 /**
- * heat-response-v1：這一場她已經送出去的回覆（App 帶上來的對話），照順序重看一次。
- * 存檔是「先讀後寫」的：那一輪的存檔沒寫成、或被較舊的請求晚一步蓋掉時，存檔會忘記她說過
- * 不要。對話裡還看得到那一則，就照樣算她說過（跟存檔取聯集，只會多記、不會少記）。
- * 用的是存檔那一輪同一支判斷，所以沒出錯時兩邊一樣；只差「程式請她講界線、她只說不要」那一種
- * 要靠存檔（這裡不知道當時的計畫）。
- * `herReplies`＝這一場她回過幾次：只看最後這幾組，上一場留在畫面上的不算。
- */
-export function inviteMemoryInSession(
-  turns: readonly PracticeTurn[],
-  herReplies: number,
-  /**
-   * 這一場聊到一半才換成現在這位角色時（`HeatFrom.at`）：他那一則以前她的回覆是別位角色說的，
-   * 不看。對話裡找不到那一則（被截短）就一組都不看。省略＝整場都是她。
-   */
-  fromAt?: string,
-): { readonly declined: boolean; readonly stopped: boolean } {
-  let first = 0;
-  if (fromAt !== undefined) {
-    first = turns.length;
-    for (let i = turns.length - 1; i >= 0; i--) {
-      if (
-        turns[i].role === "user" &&
-        heatTurnKeys(turns.slice(0, i + 1)).now === fromAt
-      ) {
-        first = i;
-        break;
-      }
-    }
-  }
-  const rounds: { readonly upTo: number; readonly reply: string }[] = [];
-  for (let i = first; i < turns.length; i++) {
-    if (turns[i].role !== "user") continue;
-    const said: string[] = [];
-    for (let j = i + 1; j < turns.length && turns[j].role === "ai"; j++) {
-      said.push(turns[j].text);
-    }
-    if (said.length > 0) {
-      rounds.push({ upTo: i + 1, reply: readableReply(said.join("\n")) });
-    }
-  }
-  let declined = false;
-  let stopped = false;
-  const count = Number.isInteger(herReplies) ? herReplies : 0;
-  for (const round of count > 0 ? rounds.slice(-count) : []) {
-    const before = turns.slice(0, round.upTo);
-    declined = declinedAfterReply(declined, false, round.reply, before);
-    stopped = inviteStoppedAfterGuardedReply(stopped, before, round.reply);
-  }
-  return { declined, stopped };
-}
-
-/**
  * heat-response-v1：這一輪開始以前，她這一側的狀態（她讀到的指令、和這一輪存檔的起點都用
- * 這一份）。四件事都往保守那一邊靠：
- * - 上一場的「明確拒絕過」不帶過來（`styleStateForSession`）；這一場對話裡看得到她說過不要，
- *   存檔沒有也算（`inviteMemoryInSession`）。
- * - 她的心情還是防備或被惹到（`wary`，心情另外存在場次帳本裡）：就算「還在意」那一格沒寫成，
- *   也當作還在意。
+ * 這一份）。來源只有存檔那一列，而且那一列是這位角色的才讀；不從 App 帶上來的對話、也不從
+ * 帳本或關係列的心情去補（那些都分不出是哪一位角色留下的）。存檔沒寫成就是不記得。
+ * - 上一場的「明確拒絕過」不帶過來（`styleStateForSession`）。
  * - 同一則重送：階段退回這一則開始以前的那一階；開始以前還在意，就照樣還在意。
- * - 「以後也不要約」：存檔有、或這一場對話裡她說過，都算。
+ * - 換了角色（`otherCharacter`）：一律當作沒有。
  * `before`＝這一輪存檔時要一起寫下的 `heatBefore`。
- *
- * 換了角色（`otherCharacter`）：存檔、對話、帳本的心情都是別位角色的，一律當作沒有；這一輪
- * 寫給新角色的只會是這一輪自己產生的。之後同一場繼續聊，那一則以前的對話與帳本的心情也不算
- * （`from`）。`ledgerMoodTrusted`＝這一輪可不可以拿帳本裡的心情來補。
  */
 export function heatStyleBeforeTurn(opts: {
   /** `storedHeatStyleState(recentFacts)`。 */
   stored: ReplyStyleState | null;
   /** `storedInviteStopped(recentFacts)`。 */
   inviteStopped: boolean;
-  turns: readonly PracticeTurn[];
   /** `heatSessionKey(sessionId)`。 */
   session: string;
-  /** 這一場她已經回過幾次（場次帳本的輪數）。 */
+  /** 這一場她已經回過幾次（場次帳本的輪數）；只拿來判斷沒記場次的舊拒絕算不算這一場的。 */
   herReplies: number;
   /** `heatTurnKeys(turns).now`。 */
   at: string | null;
-  wary: boolean;
   /**
    * handler 的 `threadProfileMismatch`：這一列是別位角色的（已經當作沒有列）。只有這一個
    * 判斷來源；傳 true 時上面幾項都不看。
@@ -319,26 +224,14 @@ export function heatStyleBeforeTurn(opts: {
   readonly state: ReplyStyleState;
   readonly inviteStopped: boolean;
   readonly before: HeatBefore | null;
-  readonly from: HeatFrom | null;
-  readonly ledgerMoodTrusted: boolean;
 } {
   if (opts.otherCharacter) {
-    const mark = opts.at === null
-      ? null
-      : { at: opts.at, session: opts.session };
     return {
       state: INITIAL_REPLY_STYLE_STATE,
       inviteStopped: false,
-      before: mark,
-      from: mark,
-      ledgerMoodTrusted: false,
+      before: opts.at === null ? null : { at: opts.at, session: opts.session },
     };
   }
-  // 這一場聊到一半才換成她的：照樣記著，那一則以前的不算。換了新的一場就不用記了。
-  const from = opts.stored?.from?.session === opts.session
-    ? opts.stored.from
-    : null;
-  const wary = from === null && opts.wary;
   const stored = styleStateForSession(opts.stored, {
     id: opts.session,
     herReplies: opts.herReplies,
@@ -346,36 +239,27 @@ export function heatStyleBeforeTurn(opts: {
   const earlier = stored.heatBefore;
   const resend = earlier !== undefined && opts.at !== null &&
     earlier.at === opts.at && earlier.session === opts.session;
-  // 重送時帳本已經多算了這一則她的回覆，而對話裡還沒有：少看一組，才不會看到上一場去。
-  const chat = inviteMemoryInSession(
-    opts.turns,
-    opts.herReplies - (resend ? 1 : 0),
-    from?.at,
-  );
   const stage = resend ? earlier.stage : stored.stage;
-  const repairing = stored.repairing === true || wary ||
+  const repairing = stored.repairing === true ||
     (resend && earlier.repairing === true);
-  const priorDecline = stored.priorDecline || chat.declined;
   return {
     state: {
       version: 1,
-      priorDecline,
-      ...(priorDecline && stored.declinedIn !== undefined
+      priorDecline: stored.priorDecline,
+      ...(stored.priorDecline && stored.declinedIn !== undefined
         ? { declinedIn: stored.declinedIn }
         : {}),
       recentActs: stored.recentActs,
       ...(stage ? { stage } : {}),
       ...(repairing ? { repairing: true as const } : {}),
     },
-    inviteStopped: opts.inviteStopped || chat.stopped,
+    inviteStopped: opts.inviteStopped,
     before: opts.at === null ? null : {
       at: opts.at,
       session: opts.session,
       ...(stage ? { stage } : {}),
       ...(repairing ? { repairing: true as const } : {}),
     },
-    from,
-    ledgerMoodTrusted: from === null,
   };
 }
 
@@ -410,8 +294,6 @@ export function nextReplyStyleState(
     readonly session?: string;
     /** `heatStyleBeforeTurn` 回傳的 `before`。 */
     readonly before?: HeatBefore | null;
-    /** `heatStyleBeforeTurn` 回傳的 `from`。 */
-    readonly from?: HeatFrom | null;
   } = {},
 ): ReplyStyleState {
   const base = prev ?? INITIAL_REPLY_STYLE_STATE;
@@ -437,6 +319,5 @@ export function nextReplyStyleState(
     ...(heat.probe ? { probe: heat.probe } : {}),
     ...(heat.repairing ? { repairing: true as const } : {}),
     ...(heat.before ? { heatBefore: heat.before } : {}),
-    ...(heat.from ? { from: heat.from } : {}),
   };
 }

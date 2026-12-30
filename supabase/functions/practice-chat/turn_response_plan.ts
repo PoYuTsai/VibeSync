@@ -154,6 +154,16 @@ const DISAGREEMENT_RE =
 const JOKE_HINT_RE = /(笑死|開玩笑|冷笑話|梗|笑話|XD)/iu;
 const SHARE_RE = /^(我|今天我|剛剛我|我剛|最近我)/u;
 
+/** heat-response-v1：`detectTurnSignals` 在開關開著時多看的東西。 */
+export interface HeatSignalContext {
+  readonly sessionTurns?: number;
+  /**
+   * handler 的 `threadProfileMismatch`：這一列是別位角色的。她的上一則是別位角色說的，
+   * 認他是不是在約、她是不是先約他（`sheInvited`），都不讀它。
+   */
+  readonly otherCharacter?: boolean;
+}
+
 export function detectTurnSignals(
   turns: readonly PracticeTurn[],
   /**
@@ -161,7 +171,7 @@ export function detectTurnSignals(
    * 查戶口（改看 `recentStagnation`，跟計分同一支）；認得更多約她的說法
    * （`inviteLevelInContext`）；她先約他、他接著講的，不當成他在推進。省略＝逐字照舊。
    */
-  inContext?: { readonly sessionTurns?: number },
+  inContext?: HeatSignalContext,
 ): TurnSignals {
   const users = turns.filter((t) => t.role === "user").map((t) =>
     t.text.trim()
@@ -191,7 +201,8 @@ export function detectTurnSignals(
   }
   const userIsQuestion = isQuestionText(last) ||
     (inContext !== undefined && plainlyAsks(last));
-  const her = inContext
+  // 換了角色的那一輪，畫面上她的上一則是別位角色說的：當作她什麼都還沒說。
+  const her = inContext && !inContext.otherCharacter
     ? readableReply(userTurnsOf(turns).at(-1)?.her ?? "")
     : "";
   if (inContext) {
@@ -514,7 +525,7 @@ export function planTurnResponse(args: {
    */
   probeState?: ProbeState | null;
   /** heat-response-v1（新手與 Game）：`detectTurnSignals` 的 `inContext`；省略＝旗標關。 */
-  inContext?: { readonly sessionTurns?: number };
+  inContext?: HeatSignalContext;
 }): TurnResponsePlan {
   const signals = detectTurnSignals(args.turns, args.inContext);
   const policyStance = policyStanceFor(signals, args.evidence);

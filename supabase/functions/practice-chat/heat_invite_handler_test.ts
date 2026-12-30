@@ -27,6 +27,8 @@ const STYLE_AND_AGENCY = {
 const ON = { ...STYLE_AND_AGENCY, ...RESPONSE };
 const GIRL = "practice_girl_004";
 const OTHER_GIRL = "practice_girl_001";
+/** Game 只有 SR 角色能玩；換人的 Game 測試用這一位。 */
+const OTHER_SR_GIRL = "practice_girl_006";
 const REPAIRING_LABEL = "先聊原本的話題";
 
 /** 判斷器的回答；省略的欄位＝有接住、影響小、她好好的、對話接得上。 */
@@ -737,24 +739,22 @@ Deno.test("開關關著：存檔裡已經有的「以後也不要約」原樣留
 });
 
 // ── 存檔的讀寫順序 ──
-Deno.test("存檔寫失敗：她剛說不想見面／以後也不要約，那一輪的存檔沒寫成，下一輪照樣記得（對話裡看得到）", async () => {
+Deno.test("存檔沒寫成就是不記得：不從畫面上的對話或帳本的心情補回來；存檔有的照存檔", async () => {
   for (const reply of [NO_MEETING, NEVER]) {
     const t = new Talk();
     await t.say("今天下班好累", { judge: GOOD });
     const lost = await t.say(INVITE, { reply, judge: FLAT, loseWrite: true });
+    // 那一輪想寫的是對的，只是沒寫成；存檔還是上一輪的樣子。
     assertEquals(lost.style.priorDecline, true);
-    // 存檔還是上一輪的樣子。
     assertEquals(t.facts.replyStyle.priorDecline, false);
     assertEquals("inviteStopped" in t.facts, false);
+    // 下一輪：她說過的那一則還在畫面上，但她不記得（已接受）。
     const next = await t.say("好 那聊妳的貓", { judge: GOOD });
-    assert(REFUSING.includes(next.invite!), `${reply} ${next.invite}`);
-    assertEquals(next.style.priorDecline, true, reply);
-    assertEquals(next.wrote.inviteStopped === true, reply === NEVER, reply);
-    // 他再約：不答應。
-    const asks = await t.say(INVITE, { reply: "再看看", judge: FLAT });
-    assertEquals(asks.log.replyStyle.policyStance, "decline", reply);
+    assert(!REFUSING.includes(next.invite!), `${reply} ${next.invite}`);
+    assertEquals(next.style.priorDecline, false, reply);
+    assertEquals("inviteStopped" in next.wrote, false, reply);
   }
-  // 她起防備的那一輪存檔沒寫成：心情另外記在場次帳本裡，下一輪照樣算還在意。
+  // 她起防備的那一輪存檔沒寫成：帳本裡的心情還是防備，但不拿來補「還在意」。
   const t = new Talk({ heat: 45, familiarity: 45 });
   await t.say("妳住哪", {
     reply: "住哪我不想講欸",
@@ -762,53 +762,27 @@ Deno.test("存檔寫失敗：她剛說不想見面／以後也不要約，那一
     loseWrite: true,
   });
   assertEquals("repairing" in t.facts.replyStyle, false);
+  assertEquals(t.mood, "guarded");
   const hm = await t.say("嗯", { judge: FLAT });
-  assertEquals(hm.invite, "wary");
-  assertEquals(hm.label, REPAIRING_LABEL);
-  assertEquals(hm.style.repairing, true);
-});
-
-Deno.test("兩個請求讀到同一份存檔、較舊的請求晚一步寫入：她說過的不要不會被蓋掉，也不會剛拒絕又答應", async () => {
-  // 較舊的請求晚寫入：第 2 句她說不要，第 3 句寫完之後，第 2 句以前那一輪的寫入才落地。
-  for (const reply of [NO_MEETING, NEVER]) {
-    const t = new Talk();
-    await t.say("今天下班好累", { judge: GOOD });
-    const stale = structuredClone(t.thread);
-    await t.say(INVITE, { reply, judge: FLAT });
-    await t.say("好 那聊妳的貓", { judge: GOOD });
-    assertEquals(t.facts.replyStyle.priorDecline, true);
-    // 舊的那一份蓋回來：存檔忘了。
-    t.thread = stale;
-    assertEquals(t.facts.replyStyle.priorDecline, false);
-    const asks = await t.say(INVITE, { reply: "再看看", judge: FLAT });
-    assert(REFUSING.includes(asks.invite!), `${reply} ${asks.invite}`);
-    assertEquals(asks.log.replyStyle.policyStance, "decline", reply);
-    // 這一輪寫回去的又是對的。
-    assertEquals(asks.style.priorDecline, true, reply);
-    assertEquals(asks.wrote.inviteStopped === true, reply === NEVER, reply);
-  }
-  // 兩個請求同時讀：同一則送了兩次，兩邊讀到同一份舊存檔，各自判完各自寫，後寫的蓋掉先寫的。
-  const t = new Talk();
-  await t.say("今天下班好累", { judge: GOOD });
-  const a = t.clone(), b = t.clone();
+  assertNotEquals(hm.label, REPAIRING_LABEL);
+  assertEquals("repairing" in hm.style, false);
+  // 兩個請求同時讀同一份舊存檔、各自寫，後寫的蓋掉先寫的：下一輪照存檔裡留下的那一份。
+  const base = new Talk();
+  await base.say("今天下班好累", { judge: GOOD });
+  const a = base.clone(), b = base.clone();
   const first = await a.say(INVITE, { reply: NO_MEETING, judge: FLAT });
-  // b 那一份回的是別的（沒拒絕），而且它後寫。
-  const secondWrite = await b.say(INVITE, {
-    reply: "再看看啦",
-    judge: FLAT,
-  });
+  const secondWrite = await b.say(INVITE, { reply: "再看看啦", judge: FLAT });
   assertEquals(first.style.priorDecline, true);
   assertEquals(secondWrite.style.priorDecline, false);
-  // App 畫面上留下的是她說不要的那一則（a），存檔是 b 寫的。
-  a.thread = b.thread;
-  const next = await a.say("好 那聊妳的貓", { judge: GOOD });
-  assert(REFUSING.includes(next.invite!), next.invite);
-  assertEquals(next.style.priorDecline, true);
-  // 反過來：畫面留的是「再看看」，存檔是說不要的那一份——照存檔，多記不少記。
+  // 存檔是說不要的那一份：記得。
   b.thread = { ...b.thread!, recent_facts: structuredClone(first.wrote) };
-  const other = await b.say("好 那聊妳的貓", { judge: GOOD });
-  assert(REFUSING.includes(other.invite!), other.invite);
-  assertEquals(other.style.priorDecline, true);
+  const kept = await b.say("好 那聊妳的貓", { judge: GOOD });
+  assert(REFUSING.includes(kept.invite!), kept.invite);
+  assertEquals(kept.style.priorDecline, true);
+  // 存檔是沒拒絕的那一份：不記得（畫面上留的是她說不要的那一則也一樣）。
+  a.thread = { ...a.thread!, recent_facts: structuredClone(secondWrite.wrote) };
+  const forgot = await a.say("好 那聊妳的貓", { judge: GOOD });
+  assertEquals(forgot.style.priorDecline, false);
 });
 
 Deno.test("沒有本輪回應方式的輪次（回覆風格沒開）：照樣記她說的不要、照樣算還在意；判定壞掉的那一輪也不會忘", async () => {
@@ -1103,30 +1077,30 @@ Deno.test("同一則既像先保留又像她開口約（「改天再一起聊」
     const first = await fresh.say("嗨", { judge: GOOD });
     assert(REFUSING.includes(first.invite!), reply);
   }
-  // 存檔沒寫成、靠對話重看的那條路也一樣不解除。
-  const t = new Talk();
-  await t.say(INVITE, { reply: NEVER, judge: FLAT, loseWrite: true });
-  await t.say("好 那聊別的", {
-    reply: "改天再一起聊",
-    judge: GOOD,
-    loseWrite: true,
-  });
-  const next = await t.say("今天好冷", { judge: FLAT });
-  assert(REFUSING.includes(next.invite!), next.invite);
-  assertEquals(next.wrote.inviteStopped, true);
 });
+
+/** 同一個狀態、同一句話，開關關著（基準）時本輪的邀約立場。不動原本那一段對話。 */
+async function baselineStance(t: Talk, text: string): Promise<string> {
+  const off = await t.clone().say(text, {
+    reply: "再看看啦",
+    judge: FLAT,
+    env: STYLE_AND_AGENCY,
+  });
+  return off.log.replyStyle.policyStance as string;
+}
 
 // ── 主審第 1 輪 P1：換角色時，舊角色的拒絕與防備不能帶到新角色 ──
 /** 寫給新角色的 RPC 參數裡沒有任何一格是舊角色留下的；她讀到的邀約也不是「說過不要」。 */
 function assertNothingCarried(
   r: Awaited<ReturnType<Talk["say"]>>,
   where: string,
+  girl = OTHER_GIRL,
 ) {
   const write = r.rpc.filter((c: Json) =>
     c.fn === "upsert_practice_relationship_thread"
   ).at(-1)?.params;
   assert(write, `${where}：這一輪要有寫入`);
-  assertEquals(write.p_profile_id, OTHER_GIRL, where);
+  assertEquals(write.p_profile_id, girl, where);
   const facts = write.p_recent_facts;
   assertEquals("inviteStopped" in facts, false, where);
   assertEquals(facts.replyStyle.priorDecline, false, where);
@@ -1184,26 +1158,15 @@ Deno.test("換角色但沿用同一場、畫面上的舊對話也帶上來：舊
       }
     }
   }
-  // 新角色自己說的不要照樣記（不是整場都不記了）；舊角色那幾則之後的才算。
+  // 新角色自己說的不要照樣記（不是整場都不記了）。
   const t = await refusedByFirstGirl();
   t.girl = OTHER_GIRL;
   await t.say("嗨 今天好嗎", { judge: GOOD });
   const own = await t.say(INVITE, { reply: NO_MEETING, judge: FLAT });
   assertEquals(own.style.priorDecline, true);
   assertEquals("inviteStopped" in own.wrote, false);
-  // 這一則的存檔沒寫成：下一輪從對話補回來的只有新角色自己那一則。
-  const lost = await refusedByFirstGirl();
-  lost.girl = OTHER_GIRL;
-  await lost.say("嗨 今天好嗎", { judge: GOOD });
-  await lost.say(INVITE, {
-    reply: NO_MEETING,
-    judge: FLAT,
-    loseWrite: true,
-  });
-  const healed = await lost.say("好 那聊妳的貓", { judge: GOOD });
-  assert(REFUSING.includes(healed.invite!), healed.invite);
-  assertEquals(healed.style.priorDecline, true);
-  assertEquals("inviteStopped" in healed.wrote, false);
+  const after = await t.say("好 那聊妳的貓", { judge: GOOD });
+  assert(REFUSING.includes(after.invite!), after.invite);
 });
 
 Deno.test("換角色、沿用同一場、沒有舊對話，只剩場次帳本裡舊角色的防備：不寫「還在意」給新角色；判定壞掉的那一輪也一樣", async () => {
@@ -1263,4 +1226,149 @@ Deno.test("換角色＋換新的一場（有沒有舊對話都一樣）：一格
   const r = await same.say("嗨 今天好嗎", { judge: GOOD });
   assert(REFUSING.includes(r.invite!), r.invite);
   assertEquals(r.wrote.inviteStopped, true);
+});
+
+// ── 主審第 2 輪的四條路徑：狀態只來自這位角色自己的存檔與她這一輪送出去的那一則 ──
+Deno.test("主審第 2 輪 (i)：004 第一則「嗨」之後說以後別約；換 001 只送「嗨」，下一輪 App 補回完整逐字稿——004 的不要不會算到 001 頭上", async () => {
+  for (const env of [ON, NO_STYLE_ON]) {
+    const t = new Talk({ heat: 45, familiarity: 45 });
+    await t.say("嗨", { reply: "嗨", judge: FLAT });
+    const never = await t.say(INVITE, { reply: NEVER, judge: HURT });
+    assertEquals(never.wrote.inviteStopped, true);
+    const old = [...t.turns];
+    t.env = env;
+    t.girl = OTHER_GIRL;
+    // 這一輪 App 只帶了「嗨」一則：跟 004 那一場的第一則是同一句話。
+    t.turns = [];
+    const where = JSON.stringify(Object.keys(env));
+    const first = await t.say("嗨", { reply: "嗨嗨", judge: FLAT });
+    assertNothingCarried(first, `${where} 只送嗨`);
+    // 下一輪完整逐字稿回來了（前面是 004 說的那幾則）。
+    t.turns = [...old, ...t.turns];
+    const second = await t.say("今天好冷", { judge: FLAT });
+    assertNothingCarried(second, `${where} 補回逐字稿`);
+    const asks = await t.say(INVITE, { reply: "再看看啦", judge: FLAT });
+    assertNothingCarried(asks, `${where} 他約`);
+    // 邀約立場跟關著（基準）一樣。
+    if (env === ON) {
+      const base = await baselineStance(t, INVITE);
+      assertEquals(asks.log.replyStyle.policyStance, base, where);
+    }
+  }
+});
+
+Deno.test("主審第 2 輪 (ii)：換人之後開關關一輪再打開——004 的不要與防備不會回來", async () => {
+  const t = await refusedByFirstGirl();
+  t.girl = OTHER_GIRL;
+  assertNothingCarried(
+    await t.say("嗨 今天好嗎", { judge: FLAT }),
+    "換人的那一輪",
+  );
+  // 關一輪：照今天的寫法寫（回覆風格只留原本三格）。
+  const off = await t.say("今天好冷", { judge: FLAT, env: STYLE_AND_AGENCY });
+  assertEquals(Object.keys(off.style).sort(), [
+    "priorDecline",
+    "recentActs",
+    "version",
+  ]);
+  assertEquals(off.style.priorDecline, false);
+  assertEquals("inviteStopped" in off.wrote, false);
+  // 再打開：畫面上 004 的那幾則還在，照樣不算。
+  assertNothingCarried(
+    await t.say("我剛吃飽", { judge: FLAT }),
+    "再打開的那一輪",
+  );
+  const asks = await t.say(INVITE, { reply: "再看看啦", judge: FLAT });
+  assertNothingCarried(asks, "再打開之後他約");
+  assertEquals(
+    asks.log.replyStyle.policyStance,
+    await baselineStance(t, INVITE),
+  );
+  // 換人的那一輪就是關著的也一樣。
+  const u = await refusedByFirstGirl();
+  u.girl = OTHER_GIRL;
+  await u.say("嗨 今天好嗎", { judge: FLAT, env: STYLE_AND_AGENCY });
+  assertNothingCarried(await u.say("今天好冷", { judge: FLAT }), "關著換人");
+  assertNothingCarried(
+    await u.say(INVITE, { reply: "再看看啦", judge: FLAT }),
+    "關著換人之後他約",
+  );
+});
+
+Deno.test("主審第 2 輪 (iii)：只剩 004 留下的防備；換 001 的那一輪判定壞掉，下一場判定正常、她心情普通——不寫「還在意」給 001", async () => {
+  for (
+    const judge of [
+      JUDGE(),
+      FLAT,
+      // 判定對她的心情沒把握：回傳的心情沿用讀回來的防備，照樣不拿來開始「還在意」。
+      JUDGE({ connection: "neutral", moodConfidence: 0.3 }),
+    ]
+  ) {
+    const t = await refusedByFirstGirl();
+    t.girl = OTHER_GIRL;
+    t.turns = [];
+    assertEquals(t.mood, "guarded");
+    const broken = await t.say("嗨 今天好嗎", { judge: "抱歉我不太確定" });
+    const where = judge.slice(0, 60);
+    // 判定壞掉的那一輪要是有寫，也沒有 004 的東西。
+    if (broken.wrote) assertNothingCarried(broken, `${where} 判定壞掉`);
+    // 下一場：帳本重新算，那一列留著的心情不管是什麼都一樣。
+    t.newSession("session-2", false);
+    if (t.thread) t.thread = { ...t.thread, partner_mood: "guarded" };
+    const next = await t.say("今天下班好累", { judge });
+    assertNothingCarried(next, `${where} 下一場`);
+    assertEquals(next.log.replyStyle.heatRepairing, false, where);
+    assertNothingCarried(
+      await t.say("我剛吃飽", { judge }),
+      `${where} 下一場第二句`,
+    );
+  }
+});
+
+Deno.test("主審第 2 輪 (iv)：004 上一句主動約吃拉麵；換 001 後他接著約——001 不會被當成自己先約他，邀約立場跟基準一樣先不答應", async () => {
+  const SHE_ASKS = "那禮拜六一起去吃拉麵？";
+  const HE_FOLLOWS = "好啊 那禮拜六一起去吃拉麵";
+  for (const mode of ["beginner", "game"] as const) {
+    const t = new Talk({ mode, heat: 45, familiarity: 45 });
+    await t.say("最近好想吃拉麵", { reply: SHE_ASKS, judge: GOOD });
+    // 對照：沒換人，他接著約，她讀到的是可以答應那一句。
+    const same = await t.clone().say(HE_FOLLOWS, { judge: GOOD });
+    assertEquals(same.invite, "concrete", mode);
+    assertEquals(same.log.replyStyle.policyStance, "open", mode);
+    // 換人：她的上一則是 004 說的。（Game 只有 SR 角色能玩，換成另一位 SR。）
+    t.girl = mode === "game" ? OTHER_SR_GIRL : OTHER_GIRL;
+    // 對照組：一模一樣，只是 004 上一句沒有約他。兩邊的邀約立場要相同（她的上一則不算數）。
+    const plain = new Talk({ mode, heat: 45, familiarity: 45 });
+    await plain.say("最近好想吃拉麵", { judge: GOOD });
+    plain.girl = t.girl;
+    const control = await plain.say(HE_FOLLOWS, {
+      reply: "再看看啦",
+      judge: FLAT,
+    });
+    // 新手：跟開關關著（基準）一樣是先不答應。Game 開著時邀約本來就改看熟不熟，不拿關著比。
+    if (mode === "beginner") {
+      assertEquals(await baselineStance(t, HE_FOLLOWS), "hold");
+      assertEquals(control.log.replyStyle.policyStance, "hold");
+    }
+    const r = await t.say(HE_FOLLOWS, { reply: "再看看啦", judge: FLAT });
+    assertNothingCarried(r, `${mode} 換人後他接著約`, t.girl);
+    assertEquals(
+      r.log.replyStyle.policyStance,
+      control.log.replyStyle.policyStance,
+      mode,
+    );
+    assertNotEquals(r.log.replyStyle.policyStance, "open", mode);
+    assertEquals(r.invite, control.invite, mode);
+    assert(
+      r.invite !== "concrete" && r.invite !== "her_turn",
+      `${mode} ${r.invite}`,
+    );
+    // 同一則重送也一樣（那一列這時已經是 001 的，但這一則開始以前的樣子記著）。
+    const again = await t.say("", {
+      resend: true,
+      reply: "再看看啦",
+      judge: FLAT,
+    });
+    assertNothingCarried(again, `${mode} 重送`, t.girl);
+  }
 });

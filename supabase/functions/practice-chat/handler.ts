@@ -1476,8 +1476,6 @@ function heatStateAfterTurn(opts: {
   /** 存檔裡的升溫紀錄，原樣傳進來（同一則重送時由這裡退回它記著的前一份）。 */
   stored: ProbeState | null;
   fallbackMood: PartnerMood | null;
-  /** 帳本裡的心情是不是這位角色自己的（`heatStyleBeforeTurn` 的 `ledgerMoodTrusted`）。 */
-  moodCarriedOver: boolean;
   /** 這一輪因為溫度多說了哪一種；沒有就是 null。 */
   move: HeatMove | null;
   /** 這一輪開始以前她還在不在意（`heatStyleBeforeTurn`）。 */
@@ -1491,13 +1489,18 @@ function heatStateAfterTurn(opts: {
   shown: { stageLabel: string; reason: string };
 } {
   const { judgement } = opts;
-  // 帳本裡的心情是別位角色留下的（`moodCarriedOver` 為 false）：判定對她這一則的心情沒把握時
-  // 會沿用帳本那一個（`MOOD_STICKINESS_CONFIDENCE`），那就不是這一輪自己看出來的，不拿來算。
-  const mood = opts.moodCarriedOver
-    ? judgement.partnerState?.mood ?? opts.fallbackMood
-    : judgement.classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE
-    ? judgement.partnerState?.mood ?? null
-    : null;
+  const mood = judgement.partnerState?.mood ?? opts.fallbackMood;
+  // 回暖只看這一輪自己判出來的心情：判定對她這一則的心情有把握，或他這句越界（那一種一定
+  // 算防備）。沒把握時 `partnerState` 沿用的是讀回來的舊心情（帳本或關係列，分不出是哪一位
+  // 角色留下的），不拿來開始或結束「還在意」。
+  const { classification } = judgement;
+  const judgedMood: PartnerMood | null =
+    classification.boundary === "overstep" ||
+      classification.connection === "overstepped"
+      ? classification.partnerMood === "annoyed" ? "annoyed" : "guarded"
+      : classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE
+      ? classification.partnerMood
+      : null;
   // 已經 100 度時分數不會再動，接得好照樣算升溫；她起了防備、整段沒那麼熱、或她只回已讀的
   // 那一則不算。
   const rose = judgement.delta > 0 ||
@@ -1510,7 +1513,7 @@ function heatStateAfterTurn(opts: {
   // 她起防備或被惹到就開始算還在意；他這句真的讓她升溫（判定對她的心情也要有把握），或她
   // 心情轉好，才算過去。判定壞掉的那一輪沒有升溫、心情照舊，所以原本在意的照樣在意。
   const nowRepairing = nextRepairing(opts.wasRepairing, {
-    mood,
+    mood: judgedMood,
     rose: rose &&
       judgement.classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE,
   });
@@ -6057,21 +6060,18 @@ export function createPracticeChatHandler(
     };
     // heat-response-v1：這一輪開始以前她這一側的狀態（明確拒絕過、以後也不要約、還在不在意、
     // 上一輪的關係階段）。她讀到的指令和這一輪存檔的起點都用這一份；開關關著是 null，存檔裡
-    // 那幾格讀都不讀。讀不到存檔時 `relationshipThreadState` 是 null＝存檔那幾格當作沒有。
-    // 換了角色（`threadProfileMismatch`，只有這一個判斷來源）：存檔、App 帶上來的舊對話、
-    // 場次帳本裡的心情都是別位角色的，一律不看（主審第 1 輪 P1）。
+    // 那幾格讀都不讀。來源只有存檔那一列：讀不到（`relationshipThreadState` 是 null）就當作
+    // 沒有；換了角色（`threadProfileMismatch`，只有這一個判斷來源）也當作沒有。不從 App 帶
+    // 上來的對話或帳本的心情去補。
     const heatBefore = heatFeelingOn
       ? heatStyleBeforeTurn({
         stored: storedHeatStyleState(relationshipThreadState?.recentFacts),
         inviteStopped: storedInviteStopped(
           relationshipThreadState?.recentFacts,
         ),
-        turns: request.turns,
         session: heatSessionKey(request.sessionId),
         herReplies: ledger.aiCount,
         at: heatTurnKeys(request.turns).now,
-        wary: trustedPartnerState?.mood === "guarded" ||
-          trustedPartnerState?.mood === "annoyed",
         otherCharacter: threadProfileMismatch,
       })
       : null;
@@ -6126,6 +6126,8 @@ export function createPracticeChatHandler(
                 sessionTurns,
                 heatProbeState: storedProbe,
                 ...(heatBefore?.inviteStopped ? { inviteStopped: true } : {}),
+                // 換了角色：畫面上她的上一則是別位角色說的，邀約的判斷不讀它。
+                ...(threadProfileMismatch ? { heatOtherCharacter: true } : {}),
               }
               : {}),
             ...(partnerInviteConsistencyOn
@@ -6596,7 +6598,6 @@ export function createPracticeChatHandler(
         judgement: temperature,
         stored: storedProbe,
         fallbackMood: trustedPartnerState?.mood ?? null,
-        moodCarriedOver: heatBefore?.ledgerMoodTrusted !== false,
         move: responsePlan?.heat?.move ?? null,
         wasRepairing: heatBefore?.state.repairing === true,
         stage: heatStage,
@@ -6688,7 +6689,6 @@ export function createPracticeChatHandler(
                 turns: request.turns,
                 session: heatSessionKey(request.sessionId),
                 before: heatBefore.before,
-                from: heatBefore.from,
               })
               : responsePlan
               ? nextReplyStyleState(

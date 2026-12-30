@@ -1140,6 +1140,11 @@ export function buildChatPromptBundle(
     /** heat-response-v1：她說過以後也不要約她（整段關係）。開關沒生效時傳了也不看。 */
     inviteStopped?: boolean;
     /**
+     * heat-response-v1：這一列是別位角色的（handler 的 `threadProfileMismatch`）。畫面上她的
+     * 上一則是別位角色說的，認他是不是在約、她是不是先約他，都不讀它。
+     */
+    heatOtherCharacter?: boolean;
+    /**
      * 存檔裡的升溫紀錄（`recent_facts.replyStyle.probe`，handler 只在開關開著時讀）。
      * 省略／null＝沒有紀錄，這一輪不會因為溫度多說。
      */
@@ -1280,7 +1285,10 @@ export function buildChatPromptBundle(
     ...(repairing ? { repairing: true } : {}),
   };
   const inContext = heatContext
-    ? { sessionTurns: options.sessionTurns }
+    ? {
+      sessionTurns: options.sessionTurns,
+      ...(options.heatOtherCharacter ? { otherCharacter: true } : {}),
+    }
     : undefined;
   const agencySignals = detectTurnSignals(turns, inContext);
   const agencySituation = classifySituation(
