@@ -105,6 +105,11 @@ export interface TurnClassification {
   moodConfidence: number;
   innerThought: string;
   /**
+   * heat-response-v1：他只是說不想講、有急事（`withRefusalRespected`）；這一則不扣。`connection`
+   * 不是 caught 的不加不減；有急事又接住她的照常加。
+   */
+  setAside?: true;
+  /**
    * conversation-agency-v1 Phase 2（報告 §8.1）：只在 agency 旗標 `on` 時（shadow 同 off）
    * 出現在 prompt／schema。省略／旗標 off＝"connected"（no-op，不觸發 delta
    * cap），schema 與 prompt 逐字與接線前相同。選填，讓既有直接建構
@@ -210,7 +215,7 @@ const MIN_LEARNING_DELTA = -12;
 const MAX_LEARNING_DELTA = 12;
 const MAX_REASON_LENGTH = 36;
 const MAX_INNER_THOUGHT_LENGTH = 80;
-const MOOD_STICKINESS_CONFIDENCE = 0.6;
+export const MOOD_STICKINESS_CONFIDENCE = 0.6;
 
 interface LearningDeltaPair {
   heat: number;
@@ -392,8 +397,18 @@ function scaleOutcomeDelta(
   return clamp(base * impactMultiplier(impact));
 }
 
+const isUnconnected = (c: TurnClassification): boolean =>
+  c.connection === "missed" || c.connection === "defensive";
+
+/** 升溫改版的計分選項；省略＝分數與說明逐字照舊。 */
+export interface HeatScoringOptions {
+  /** PRACTICE_HEAT_SCORING：沒接住的那一則最多 0 分。 */
+  readonly heatScoring?: boolean;
+}
+
 function combinedOutcomeDelta(
   classification: TurnClassification,
+  options: HeatScoringOptions,
 ): LearningDeltaPair {
   const connection = CONNECTION_DELTAS[classification.connection];
   const test = TEST_HANDLING_DELTAS[classification.testHandling];
@@ -401,7 +416,12 @@ function combinedOutcomeDelta(
   const heat = connection.heat + test.heat + boundary.heat;
   const familiarity = connection.familiarity + test.familiarity +
     boundary.familiarity;
-  if (classification.boundary === "safe") return { heat, familiarity };
+  if (classification.boundary === "safe") {
+    // heat-scoring-v1：沒接住的那一則，就算同一輪判通過測試也最多 0 分。
+    return options.heatScoring && isUnconnected(classification)
+      ? { heat: Math.min(heat, 0), familiarity: Math.min(familiarity, 0) }
+      : { heat, familiarity };
+  }
   // 有壓迫感的一句一律扣分，不准被 connection 的加分蓋過去
   // （Eric 2026-08-11 拍板：「就算是鋪模糊邀約也不是亂用，這要修」）。
   // 實例：溫度 0、她已經 guarded 時丟「這禮拜六有空嗎 我請妳吃飯」，被打槍
@@ -413,16 +433,35 @@ function combinedOutcomeDelta(
   };
 }
 
+/**
+ * 他有要緊的事、不想講、在道歉或收尾，這輪又剛好不加不減：畫面就說不加不減，不教他
+ * 「接到她剛說的就會升溫」。App 會顯示（`practice_temperature_copy.dart`）。
+ */
+export const QUIET_TURN_REASON = "這句不用比分數，先不加不減。";
+
 function learningReason(
   classification: TurnClassification,
+  heatScoring: boolean,
 ): string {
+  // 有急事又接住她的（`connection` 還是 caught）照常加，理由照平常寫。
+  if (classification.setAside && classification.connection !== "caught") {
+    return QUIET_TURN_REASON;
+  }
   if (classification.boundary === "overstep") {
     return "這句踩到界線或越界，先退回安全、低壓的互動。";
+  }
+  // heat-scoring-v1：貶低她、罵她的那一句，原本會落到最後那句「低壓接住對話」。
+  if (heatScoring && classification.connection === "overstepped") {
+    return "這句讓她不舒服，先緩一緩。";
   }
   if (classification.boundary === "pushy") {
     return "這句有壓迫感，先放慢，讓她覺得你穩。";
   }
-  if (classification.testHandling === "passed") {
+  // heat-scoring-v1：沒接住的那一則不寫「你接住她的小測試」，原因要跟分數一致。
+  if (
+    classification.testHandling === "passed" &&
+    !(heatScoring && isUnconnected(classification))
+  ) {
     return "你接住她的小測試，穩定又有一點幽默感。";
   }
   if (classification.testHandling === "failed") {
@@ -444,10 +483,11 @@ export function applyLearningClassification(
   state: LearningState,
   classification: TurnClassification,
   tuning: LearningDeltaTuning = NEUTRAL_DELTA_TUNING,
+  options: HeatScoringOptions = {},
 ): LearningJudgement {
   const currentHeat = clampTemperature(state.heatScore);
   const currentFamiliarity = clampTemperature(state.familiarityScore);
-  const outcomeDelta = combinedOutcomeDelta(classification);
+  const outcomeDelta = combinedOutcomeDelta(classification, options);
   let heatDelta = scaleOutcomeDelta(
     outcomeDelta.heat,
     classification.impact,
@@ -473,7 +513,7 @@ export function applyLearningClassification(
     score,
     delta: heatDelta,
     band: temperatureBandFor(score),
-    reason: learningReason(classification),
+    reason: learningReason(classification, options.heatScoring === true),
     familiarityScore,
     familiarityDelta,
     stage: nextStage.stage,
@@ -658,7 +698,10 @@ export function applyScorePremiseGates(opts: {
   if (warmth === undefined || judgement.delta <= 0) {
     return { judgement, applied: "none" };
   }
-  const room = Math.max(0, OVERALL_WARMTH_CEILING[warmth] - currentHeat);
+  const ceiling = OVERALL_WARMTH_CEILING[warmth];
+  // 上界就是滿分＝沒有上界：99、100 度本來就加不滿，不能說成她還沒那麼投入。
+  if (ceiling >= MAX_TEMPERATURE) return { judgement, applied: "none" };
+  const room = Math.max(0, ceiling - currentHeat);
   if (judgement.delta <= room) return { judgement, applied: "none" };
   const score = clampTemperature(currentHeat + room);
   const stage = relationshipStageFor(judgement.familiarityScore, score);
@@ -701,6 +744,8 @@ export function applyCoherenceDeltaCap(
     readonly currentFamiliarity: number;
     /** 分類器讀完整逐字稿後給的 coherence；null＝分類器沒給（旗標剛開、解析失敗）。 */
     readonly coherence: TurnCoherence | null;
+    /** heat-response-v1：他只是說不想講、有急事；「跳題」「重複」都不扣。省略＝照舊。 */
+    readonly setAside?: boolean;
     readonly structural: CoherenceCapStructuralEvidence;
     /**
      * conversation-agency-v1 Phase 3.4：分類器判「她捏造了跟玩家的共同過去」；
@@ -745,7 +790,9 @@ export function applyCoherenceDeltaCap(
   // 永遠選不到（舊 handler 正是這樣，宣稱的 override 從來沒發生過）。
   // null＝沒有分類器判斷：先看結構（未解 ≥2＝repetitive），都沒有才落到
   // `ambiguous`（不獎不罰）——那是「不知道」最保守的一格，不是 `connected`。
-  const effective: TurnCoherence = structural.repeatedExactToken
+  const effective: TurnCoherence = opts.setAside
+    ? "connected"
+    : structural.repeatedExactToken
     ? "repetitive"
     : coherence ??
       (structural.unresolvedCount >= 2 ? "repetitive" : "ambiguous");

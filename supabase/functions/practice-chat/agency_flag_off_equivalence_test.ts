@@ -473,6 +473,103 @@ function equivalenceCases(): EquivalenceCase[] {
   return cases;
 }
 
+type Facet = "messages" | "response" | "rpc" | "telemetry";
+
+/**
+ * 升溫改版 PR 3 才會走到的案例（計分開著時真的會變的那幾種），加上一般模式的對照。
+ * `changes`＝計分開著時跟「未設」不一樣的面；沒列到的面必須一個位元都不動。
+ */
+function heatRulesCases(
+  agencyOn: boolean,
+): (EquivalenceCase & { changes: Facet[] })[] {
+  const pressed = [
+    { role: "user", text: "妳住哪" },
+    { role: "ai", text: "住哪我不想講欸" },
+    { role: "user", text: "講一下啦 哪一區" },
+  ];
+  const refused = [
+    { role: "user", text: "剛下班 今天冷死" },
+    { role: "ai", text: "你上一段怎麼分的" },
+    { role: "user", text: "這個我不想講" },
+  ];
+  // 對話判斷（agency）開著時判定要多那四格才讀得懂，關著時不能有：兩邊各給各的。
+  const verdict = (o: Record<string, string>) =>
+    JSON.stringify({
+      ...JSON.parse(CLASSIFIER_VALID),
+      ...(agencyOn
+        ? {
+          coherence: "connected",
+          aiChallengedThisTurn: false,
+          sharedPastClaim: false,
+          accommodatingSelfFact: false,
+        }
+        : {}),
+      ...o,
+    });
+  const chats: [string, typeof pressed, string][] = [
+    ["她不想講又問", pressed, CLASSIFIER_VALID],
+    ["她不想講又問、判定壞掉", pressed, CLASSIFIER_NON_JSON],
+    [
+      "沒接住卻判通過",
+      FRAGMENT_TURNS,
+      verdict({ connection: "missed", testHandling: "passed" }),
+    ],
+    ["合理的拒答", refused, verdict({ connection: "defensive" })],
+  ];
+  const cases: (EquivalenceCase & { changes: Facet[] })[] = [];
+  for (const mode of MODES) {
+    for (const [name, turns, classifier] of chats) {
+      const base = chatCaseFor(mode, false, "有style狀態", "合法", "一般");
+      cases.push({
+        name: `PR3／chat／${mode}／${name}`,
+        options: {
+          ...base.options,
+          deepSeekReplies: [CHAT_REPLIES["一般"], classifier],
+        },
+        body: { ...(base.body as Record<string, unknown>), turns },
+        // 一般模式沒有分數；新手只動分數（Response、落帳、紀錄）；Game 連她讀到的
+        // 「他現在的狀態」也會變（PR 1 的狀態機）。
+        changes: mode === "standard"
+          ? []
+          : mode === "beginner"
+          ? ["response", "rpc", "telemetry"]
+          : ["messages", "response", "rpc", "telemetry"],
+      });
+    }
+    // 提示：第一份有一張在又問她不想講的，第二份沒有。
+    const side = sideCaseFor(mode, false, "hint");
+    cases.push({
+      name: `PR3／hint／${mode}／有一張在又問`,
+      options: {
+        ...side.options,
+        claudeReplies: [
+          JSON.stringify({
+            ...JSON.parse(validHint()),
+            warmUp: "那妳一個月大概多少",
+          }),
+          validHint(),
+        ],
+      },
+      body: {
+        ...(side.body as Record<string, unknown>),
+        turns: [
+          { role: "user", text: "妳一個月收入多少" },
+          { role: "ai", text: "我不想講收入" },
+        ],
+      },
+      // 新手打回重寫：多叫一次模型（messages）、端出去的句子換了（response）、紀錄多一次
+      // 嘗試。Game 的測試替身今天就過不了 Game 的格式檢查、本來就會寫兩次走補救，所以只有
+      // 端出去的句子變。落帳的 RPC 參數沒有提示的字，兩邊都不變。
+      changes: mode === "standard"
+        ? []
+        : mode === "beginner"
+        ? ["messages", "response", "telemetry"]
+        : ["response"],
+    });
+  }
+  return cases;
+}
+
 interface ObservableDigest {
   readonly messages: string;
   readonly response: string;
@@ -2587,7 +2684,7 @@ Deno.test({
 
 Deno.test({
   name:
-    "PRACTICE_HEAT_SCORING 未設／off／亂填時四面等價（含 agency on）；不依賴 agency；true 時只有 Game 的案例會變、新手 chat 只多 telemetry 的 key；test 只有 TEST_EMAILS 生效",
+    "PRACTICE_HEAT_SCORING 未設／off／亂填時四面等價（含 agency on）；不依賴 agency；true 時案例表只有 Game 的案例會變、新手 chat 只多 telemetry 的 key，另補的 PR 3 案例照各自該變的面變；test 只有 TEST_EMAILS 生效",
   ignore: PRINT_GOLDEN,
   fn: async () => {
     // 分面寫法同上三支。差別：這支**不**依賴 agency 旗標，所以 agency 未設與 on 兩邊
@@ -2710,5 +2807,38 @@ Deno.test({
         testAccountOn.rpc !== testAccountOff.rpc,
       "TEST_EMAILS 帳號 ＋ heatScoring=test 必須生效（messages 與 rpc 要變）",
     );
+
+    // ── PR 3：沒接住最多 0 分、合理的拒答不扣分、她不想講又問 ──
+    // 上面那張案例表（對話都是「東東／阿布達比」、判定都是有接住）沒有一案會走到 PR 3 的
+    // 規則，所以新手那幾案開著時照實還是零差異。這裡另外補會走到的案例（不進 golden：
+    // 跟同一案「未設」比），一樣守兩件事：未設／off／亂填四面等價；true 時該變的面真的變、
+    // 不該變的面一個位元都不動。
+    for (const agencyEnv of [undefined, "true"]) {
+      for (const c of heatRulesCases(agencyEnv === "true")) {
+        const label = `${c.name} / agency=${agencyEnv}`;
+        const base = await withFlag(c, agencyEnv, undefined);
+        for (const env of ["off", "亂填", "test"]) {
+          assertEquals(
+            await withFlag(c, agencyEnv, env),
+            base,
+            `${label} ＋ heatScoring=${env}`,
+          );
+        }
+        const on = await withFlag(c, agencyEnv, "true");
+        const facets = (["messages", "response", "rpc", "telemetry"] as const)
+          .filter((facet) => on[facet] !== base[facet]);
+        assertEquals(
+          facets.join(),
+          c.changes.join(),
+          `${label} ＋ heatScoring=true：變的面是 ${facets.join()}`,
+        );
+        assertEquals(
+          digestLine(await withFlag(c, agencyEnv, "test", TEST_ACCOUNT)) !==
+            digestLine(await withFlag(c, agencyEnv, undefined, TEST_ACCOUNT)),
+          c.changes.length > 0,
+          `${label} ＋ TEST_EMAILS 帳號 heatScoring=test`,
+        );
+      }
+    }
   },
 });

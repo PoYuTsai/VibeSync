@@ -109,6 +109,12 @@
 # - 練習室升溫改版 PR 1（PRACTICE_HEAT_SCORING，預設關）：practice-chat/stagnation_test.ts 守「只問不聊／急著
 #   幫忙／回太短」只看最近六則的算法；heat_scoring_handler_test.ts 從 handler 進，守開關三種狀態、Game 連問
 #   那一句不加分與原因、落帳記段數、新手沒有這個鎖，以及同一份選項有傳到提示與拆解卡。
+# - 練習室升溫改版 PR 3（同一個開關）：practice-chat/heat_rules_test.ts 守規則本身——沒接住最多 0 分、四種合理
+#   的拒答不加不減、她不想講又問的三種認法與保底扣分、提示不教他又問、整段上限是 100 時直接放行，以及
+#   認字規則遇到一長串重複的字不會卡住；heat_rules_handler_test.ts 從 handler 進，守八步表的數字、開關三種
+#   狀態、跟 PRACTICE_SCORE_PREMISE_GATE 開著關著一起跑、紀錄的 heatPressed、存過的提示再端出來。這張改到
+#   temperature.ts，所以它原有的三支測試（temperature_test.ts、learning_state_test.ts、score_premise_test.ts）
+#   一起進清單。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -214,6 +220,11 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/debrief_card_test.ts \
   supabase/functions/practice-chat/stagnation_test.ts \
   supabase/functions/practice-chat/heat_scoring_handler_test.ts \
+  supabase/functions/practice-chat/heat_rules_test.ts \
+  supabase/functions/practice-chat/heat_rules_handler_test.ts \
+  supabase/functions/practice-chat/temperature_test.ts \
+  supabase/functions/practice-chat/learning_state_test.ts \
+  supabase/functions/practice-chat/score_premise_test.ts \
   supabase/functions/practice-chat/self_consistency_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
