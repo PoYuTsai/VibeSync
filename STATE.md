@@ -1,6 +1,34 @@
-# STATE：練習室升溫 PR 5「邀約只留一句」簡化版＋PR 7「有由頭，她才輕輕探他」
+# STATE：練習室升溫 PR 5 簡化版＋PR 7＋PR 9
 
-這條分支 `claude/practice-heat-pr7-lean` 疊在 PR 5 簡化版（`claude/practice-heat-pr5-lean`，head `af50658f5`）上，兩張一起併。先是 PR 7，再是 PR 5 的原紀錄。
+這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
+
+## PR 9「怎樣算冒犯」
+
+- 基準 `847bdd82a1eaca8f3ffec4e9ea2a6e550732c4ab`。依據：Bruce〈練習室升溫：完整規格〉PR 9。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`），沒設。沒有 migration、沒有改 App、沒有新增存檔、沒有多的模型呼叫。
+- 內容：`OFFENCE_CLASSIFIER_RULE`（三級說明；新手與 Game、不是原封貼提示時）、`withOneOffence`（同一句只算一次）、`saysTheSameAsHint`、`OFFENSE_COLD_GUIDANCE_BY_EVENT`（冷回那一行）、`STANDARD_OVERSTEP_RULE`。
+- **會動到一般模式（規格寫明）**：回應開著＋`PRACTICE_SESSION_END_SIGNAL=true` 的冷回那一輪，她收到的最後一行換字；回應開著＋三次封鎖＋`PRACTICE_STANDARD_AGENCY_CLASSIFIER=true` 時判斷器 system 多一段（不必是冷回輪）。只變模型收到的字。
+- 驗證（head `fa4f5e2c8`）：`deno test -A supabase/functions/practice-chat` 3,480 passed、0 failed、4 ignored；`bash tools/ci/edge-contract-tests.sh` 5,889 passed、0 failed、4 ignored。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-30-practice-heat-pr9/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `fa4f5e2c87dc7d39bf9f96388d04a2da3e507c60` | `f13b6575b7c267c2bde14d83950d421057b42592efe308dc3dabfd0345e0b29e` | `552c51d53013db4de528b2dd6ea2477e24045b61571ce6d0c5b96b9f8f8bd737` | APPROVED_WITH_RISK（第 1 輪就過，沒有第 2 輪） |
+
+- 主審確認：關著 999 組四面逐位元組相同；提示與拆解卡九種模式配對不受影響；壞判定 210 案都回 200、只扣一次；已判越界的 540 組扣分不變、各記一次；主審自擬 30 句中合併改變扣分 7 句（都是貶低她），越界降級 0/6。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+
+### 開開關前要處理（PR 9 新增）
+
+1. **P1** 判定模型把越界誤標成「貶低＋有壓迫感」時，合併後扣得比今天少（新手 11→8、Game 18→14）；漏記三次封鎖是上游誤判本來就有。開開關前用真模型量這種誤判有多常見（付費，要 Eric 同意），並請 Bruce 明定「同句兼有貶低與越界時第三級優先」。
+2. P2 只開回應、沒開計分時，貶低她扣了分，畫面原因卻寫「低壓接住對話，讓互動穩定前進。」。
+3. P2 回報 Bruce：`saysTheSameAsHint` 6/20 改到意思卻算同一句（「在那家吃晚餐好嗎」→「在妳家吃晚餐好嗎」；1.5 小時→15 小時），那一句會少讀三級說明。
+4. P3 兩處測試空洞：拆解卡假回覆放錯模型（18 案都回 503 仍通過）、解析測試 6 案在例外處跳過。下一張一起補。
+5. 回應開著時 log 的 `boundary` 是合併後的值。
+
+---
 
 ## PR 7「有由頭，她才輕輕探他」
 
@@ -88,4 +116,4 @@
 
 ## 還沒做
 
-- 沒推、沒併 main。升溫剩 PR 9、8 與「小失誤補得快」。
+- 沒推、沒併 main。升溫剩 PR 8 與「小失誤補得快」。
