@@ -12,6 +12,7 @@ import {
   type ReplyStyleProfile,
 } from "./reply_style.ts";
 import type { ConversationAgencyState } from "./conversation_agency.ts";
+import { inviteMaturityFromLearningScores } from "./invite_maturity.ts";
 
 /**
  * conversation-agency-v1 Phase 2（報告 §8.1）：跟 `ConversationAgencyState.
@@ -587,6 +588,130 @@ export function withNonPositiveLearningDeltas(
   };
 }
 
+/** 越熱越難升：在哪一段，加分就乘多少。界線就是溫度計換顏色的地方。 */
+const HEAT_PACE: Record<TemperatureBand, number> = {
+  frozen: 1,
+  cold: 1,
+  neutral: 0.8,
+  warm: 0.6,
+  hot: 0.4,
+};
+
+/**
+ * Game 用的那一張。Game 一句加得多，「只問不聊」也不再誤擋好句子；沿用新手那一張，
+ * 整場會比原本估的快。40 度以下一樣不打折。
+ */
+const GAME_HEAT_PACE: Record<TemperatureBand, number> = {
+  frozen: 1,
+  cold: 1,
+  neutral: 0.6,
+  warm: 0.35,
+  hot: 0.25,
+};
+
+/**
+ * Game 的熟悉度看「熟到哪裡」，不看溫度。約不約得到看溫度加熟悉度：「只問不聊」不再誤擋
+ * 好句子之後，兩個一起衝會比改版前早十幾句就約得到。所以平常打 5 折，已經混熟、但還約不到
+ * 的那一段打 2 折；約得到以後回到 5 折。約得到的時機跟改版前差不多，可以曖昧的時機不會
+ * 比改版前晚。
+ */
+const GAME_FAMILIARITY_PACE = 0.5;
+const GAME_FAMILIARITY_PACE_BEFORE_DATE = 0.2;
+
+/** 已經混熟（可以聊個人、可以輕推曖昧），但還約不到具體時間。門檻都用現成的，不另外寫。 */
+function settledButNoDateYet(heat: number, familiarity: number): boolean {
+  if (
+    relationshipStageFor(familiarity, heat).stage === "building_familiarity"
+  ) return false;
+  const stage = inviteMaturityFromLearningScores({
+    temperatureScore: heat,
+    familiarityScore: familiarity,
+  })?.stage;
+  return stage === "not_ready" || stage === "soft_invite_ready";
+}
+
+/**
+ * 打折後加幾分：這句從現在的分數會到哪，跟從每一個比較低的分數出發會到哪，取最高的。
+ * 41 度聽到 +11 的好話，打折只到 48；40 度的人不打折會到 51，所以 41 度的人也到 51。
+ */
+function highestLanding(
+  delta: number,
+  current: number,
+  rateAt: (score: number) => number,
+): number {
+  if (delta <= 0) return delta;
+  const from = clampTemperature(current);
+  let landing = from;
+  for (let start = from; start >= 0 && start > from - delta; start--) {
+    landing = Math.max(
+      landing,
+      start + Math.max(1, Math.round(delta * rateAt(start))),
+    );
+  }
+  return landing - from;
+}
+
+/**
+ * heat-scoring-v1：41、61、81 度起，同樣一句好話加得越來越少。新手與 Game 都在最後
+ * 一步套。只動加分，最少仍加 1；扣分不變。Game 傳入目前的熟悉度，熟悉度照它自己的
+ * 規則打折；她探過、他接穩的那一句打折後再多 1，才看得出「多一點」。新手的熟悉度不變。
+ *
+ * 同一句好話，起點高的人不會被起點低的人超過（`highestLanding`）：41 度的人不能因為剛跨過
+ * 分界就輸給 40 度的人，不然先說錯一句反而比較熱。
+ *
+ * 小失誤補得快（規格 PR 6 的 `refill`）這張沒做，另開一張。
+ */
+export function withHeatPace(
+  judgement: LearningJudgement,
+  currentHeat: number,
+  game?: { currentFamiliarity: number },
+): LearningJudgement {
+  const rates = game ? GAME_HEAT_PACE : HEAT_PACE;
+  const delta = highestLanding(
+    judgement.delta,
+    currentHeat,
+    (heat) => rates[temperatureBandFor(heat)],
+  );
+  const passed = judgement.classification.testHandling === "passed" &&
+    judgement.familiarityDelta > 0;
+  const familiarityDelta = game
+    ? Math.min(
+      judgement.familiarityDelta,
+      highestLanding(
+        judgement.familiarityDelta,
+        game.currentFamiliarity,
+        (familiarity) =>
+          settledButNoDateYet(currentHeat, familiarity)
+            ? GAME_FAMILIARITY_PACE_BEFORE_DATE
+            : GAME_FAMILIARITY_PACE,
+      ) + (passed ? 1 : 0),
+    )
+    : judgement.familiarityDelta;
+  if (
+    delta === judgement.delta && familiarityDelta === judgement.familiarityDelta
+  ) {
+    return judgement;
+  }
+  const score = clampTemperature(clampTemperature(currentHeat) + delta);
+  const familiarityScore =
+    game && familiarityDelta !== judgement.familiarityDelta
+      ? clampTemperature(
+        clampTemperature(game.currentFamiliarity) + familiarityDelta,
+      )
+      : judgement.familiarityScore;
+  const stage = relationshipStageFor(familiarityScore, score);
+  return {
+    ...judgement,
+    delta,
+    score,
+    band: temperatureBandFor(score),
+    familiarityScore,
+    familiarityDelta,
+    stage: stage.stage,
+    stageLabel: stage.label,
+  };
+}
+
 /**
  * 新手獎勵閘門的適用範圍：新手模式一律套，不分難度、不看熱度。演進：PR #51
  * 只有挑戰難度；PR #88（Eric 2026-10-03）擴到 normal 與熱度 > 40 的 easy；
@@ -664,6 +789,56 @@ const OVERALL_WARMTH_CEILING: Record<OverallWarmth, number> = {
   hot: 100,
 };
 
+const wary = (classification: TurnClassification): boolean =>
+  (classification.partnerMood === "guarded" ||
+    classification.partnerMood === "annoyed") &&
+  classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE;
+
+const WARY_REASON = "她這句回得有點防備，這一輪先不加溫。";
+const NOT_THAT_INTO_IT_REASON = "整段聊下來她還沒那麼投入，溫度先停在這裡。";
+
+/**
+ * 這一則接得好、溫度卻沒動的時候，是哪一道擋的；沒有就是 none。已經滿分時分數本來就不會動，
+ * 所以另外問這一次：她起了防備、整段沒那麼熱，就不能說「有接到，已經滿了」。
+ */
+export function heldBackBy(
+  classification: TurnClassification,
+  currentHeat: number,
+): ScorePremiseGateApplied {
+  if (wary(classification)) return "partner_reaction";
+  const ceiling = OVERALL_WARMTH_CEILING[classification.overallWarmth ?? "hot"];
+  return ceiling < MAX_TEMPERATURE && clampTemperature(currentHeat) >= ceiling
+    ? "overall_warmth"
+    : "none";
+}
+
+/**
+ * heat-scoring-v1：溫度計下面那句話，照實際的變化寫。58 → 60 是加了 2，就寫有接到她，不寫
+ * 「先停在這裡」；完全沒加才寫被什麼擋下。
+ */
+export function reasonForChange(opts: {
+  readonly judgement: LearningJudgement;
+  /** 還沒被那兩道夾過的理由。 */
+  readonly earned: string;
+  readonly currentHeat: number;
+  readonly classification: TurnClassification;
+  readonly deltaCapApplied: DeltaCapApplied;
+}): string {
+  const { judgement, earned, classification } = opts;
+  if (judgement.delta > 0) return earned;
+  if (judgement.delta < 0 || classification.connection !== "caught") {
+    return judgement.reason;
+  }
+  const held = heldBackBy(classification, opts.currentHeat);
+  if (held === "partner_reaction") return WARY_REASON;
+  if (held === "overall_warmth") return NOT_THAT_INTO_IT_REASON;
+  // 滿分又被壓住（她只回已讀、還沒回暖）：不能說「有接到，已經滿了」。
+  return judgement.score >= MAX_TEMPERATURE &&
+      opts.deltaCapApplied !== "none" && judgement.reason === earned
+    ? "這句溫度先持平。"
+    : judgement.reason;
+}
+
 /**
  * issue #283 第二、三刀，都只夾正分、不加分也不多扣：
  * - 她回覆後的心情是 guarded／annoyed（過 `MOOD_STICKINESS_CONFIDENCE`）＝這一輪不給正分；
@@ -678,10 +853,7 @@ export function applyScorePremiseGates(opts: {
 }): { judgement: LearningJudgement; applied: ScorePremiseGateApplied } {
   const { judgement, classification } = opts;
   const currentHeat = clampTemperature(opts.currentHeat);
-  const reactionBlocks = (classification.partnerMood === "guarded" ||
-    classification.partnerMood === "annoyed") &&
-    classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE;
-  if (reactionBlocks) {
+  if (wary(classification)) {
     const capped = withNonPositiveLearningDeltas(
       judgement,
       opts.currentHeat,
@@ -690,7 +862,7 @@ export function applyScorePremiseGates(opts: {
     if (capped === judgement) return { judgement, applied: "none" };
     // 主審第 1 輪 P3：分數被夾成 0 時，理由不能還寫「互動自然升溫」。
     return {
-      judgement: { ...capped, reason: "她這句回得有點防備，這一輪先不加溫。" },
+      judgement: { ...capped, reason: WARY_REASON },
       applied: "partner_reaction",
     };
   }
@@ -710,7 +882,7 @@ export function applyScorePremiseGates(opts: {
       ...judgement,
       score,
       delta: room,
-      reason: "整段聊下來她還沒那麼投入，溫度先停在這裡。",
+      reason: NOT_THAT_INTO_IT_REASON,
       band: temperatureBandFor(score),
       stage: stage.stage,
       stageLabel: stage.label,

@@ -234,7 +234,7 @@ import {
   parsePersistedGameState,
   type PersistedGameState,
 } from "./game_state.ts";
-import { interviewStretches } from "./stagnation.ts";
+import { coversSession, interviewStretches } from "./stagnation.ts";
 import { inviteMaturityFromLearningScores } from "./invite_maturity.ts";
 import { resolveLearningSeed } from "./learning_seed.ts";
 import {
@@ -260,10 +260,12 @@ import {
   parseTurnClassification,
   type PartnerMood,
   type PartnerState,
+  reasonForChange,
   relationshipStageFor,
   type StandardAgencyClassification,
   temperatureBandFor,
   type TurnClassification,
+  withHeatPace,
   withMaxNegativeLearningDeltas,
   withNonPositiveLearningDeltas,
 } from "./temperature.ts";
@@ -1791,6 +1793,12 @@ async function judgeLearningState(opts: {
     );
   // 開關關著時是空的：`applyLearningClassification` 收到的跟今天一樣。
   const scoringOptions: HeatScoringOptions = heatScoring ? { heatScoring } : {};
+  // 新手與 Game 的分數最後都經過下面這一支，所以「越熱越難升」只套這一次。
+  const paced = (
+    judgement: LearningJudgement,
+    temperature: number,
+    game?: { currentFamiliarity: number },
+  ) => heatScoring ? withHeatPace(judgement, temperature, game) : judgement;
   const applyGameLearningIfNeeded = (
     judgement: LearningJudgement,
     currentTemperature: number,
@@ -1798,7 +1806,9 @@ async function judgeLearningState(opts: {
     partnerState: PartnerState | null | undefined,
     protectedAppliedHint: boolean,
   ): LearningJudgement => {
-    if (opts.request.practiceMode !== "game") return judgement;
+    if (opts.request.practiceMode !== "game") {
+      return paced(judgement, currentTemperature);
+    }
     const mood = judgement.partnerState?.mood ?? partnerState?.mood ?? null;
     const snapshot = evaluateGameFsm({
       turns: opts.request.turns,
@@ -1808,16 +1818,27 @@ async function judgeLearningState(opts: {
       // 只影響這一次計分，不寫進存檔。
       partnerMood: pressedRefusedTopic && mood !== "annoyed" ? "guarded" : mood,
       classification: judgement.classification,
-      ...(heatScoring ? { heatScoring, sessionTurns: opts.sessionTurns } : {}),
+      // 開口約不是熟悉度的證據：同一句話多「一起」兩個字，不該多拿一分。
+      ...(heatScoring
+        ? {
+          heatScoring,
+          sessionTurns: opts.sessionTurns,
+          ignoreHisInvite: true,
+        }
+        : {}),
     });
-    return applyGameLearningDelta({
-      judgement,
+    return paced(
+      applyGameLearningDelta({
+        judgement,
+        currentTemperature,
+        currentFamiliarity,
+        snapshot,
+        protectedAppliedHint,
+        ...(heatScoring ? { heatScoring } : {}),
+      }),
       currentTemperature,
-      currentFamiliarity,
-      snapshot,
-      protectedAppliedHint,
-      ...(heatScoring ? { heatScoring } : {}),
-    });
+      { currentFamiliarity },
+    );
   };
   const fallbackForSnapshot = (
     currentTemperature: number,
@@ -2055,9 +2076,26 @@ async function judgeLearningState(opts: {
       currentPartnerState,
       protectedHint,
     );
-    if (!opts.scorePremiseGate) return scored;
-    // issue #283 第二、三刀放在最後（Game 放大之後）：兩道都只夾正分，前面的扣滿／冷卻／
-    // 提示保護算出的 0 或負分原樣通過。
+    // heat-scoring-v1：原因最後才定，照實際的加減寫（`reasonForChange`）。
+    // Game 的鎖（只問不聊等）先擋成 0 的那一則例外：就算她同時起了防備，也照鎖的那一句
+    // 中性原因寫，不在聊到一半時唸他（規格「一句話怎麼變成分數」）。只有那個鎖會換原因。
+    const lockedByStagnation = scored.reason !== withPartnerState.reason;
+    const told = (judgement: LearningJudgement): LearningJudgement =>
+      heatScoring && !lockedByStagnation
+        ? {
+          ...judgement,
+          reason: reasonForChange({
+            judgement,
+            earned: scored.reason,
+            currentHeat: currentTemperature,
+            classification,
+            deltaCapApplied: capApplied,
+          }),
+        }
+        : judgement;
+    if (!opts.scorePremiseGate) return told(scored);
+    // issue #283 第二、三刀放在最後（Game 放大、越熱越難升的打折之後）：兩道都只夾正分，
+    // 前面的扣滿／冷卻／提示保護算出的 0 或負分原樣通過。
     const gated = applyScorePremiseGates({
       judgement: scored,
       currentHeat: currentTemperature,
@@ -2065,7 +2103,7 @@ async function judgeLearningState(opts: {
       classification,
     });
     return {
-      ...gated.judgement,
+      ...told(gated.judgement),
       // 主審第 1 輪 P2：安全覆寫把整份分類換掉時，分數不是第一刀造成的，不記在它頭上。
       scorePremiseGateApplied: premised !== parsedClassification &&
           overridden === premised && gated.applied === "none"
@@ -6385,6 +6423,10 @@ export function createPracticeChatHandler(
                 request.turns,
                 sessionTurns,
               ),
+              // 對話涵蓋整場時照重數的段數記：開關中途才打開，舊帳的句數不會被當成段數。
+              ...(coversSession(request.turns, sessionTurns)
+                ? { interviewStretchesWhole: true }
+                : {}),
             }
             : {}),
         }),

@@ -170,14 +170,28 @@ const cell = (r: Chat) => {
   }`;
 };
 
+/**
+ * 「照平常加分」在計分開著時是什麼：這些測試都在 40 度以下、還沒混熟，溫度跟今天一樣；
+ * Game 的熟悉度照 PR 6 打 5 折（最少 1），新手的熟悉度不變。
+ */
+const pacedLikeToday = (mode: Mode, today: Chat) => {
+  const [heat, familiarity] = scoreOf(today);
+  return [
+    heat,
+    mode === "game" && familiarity > 0
+      ? Math.max(1, Math.round(familiarity * 0.5))
+      : familiarity,
+  ];
+};
+
 // ── 八步表：每種判定加減幾分 ──
 // 一般難度、40 度以下、還沒混熟、影響小的一句，她好好的、整段是暖的。每列四格：
 // Game 今天、Game 只開計分、新手今天、新手只開計分。
 const SCORE_TABLE: [string, Record<string, unknown>, string[]][] = [
-  ["接住", {}, ["+4／+5", "+4／+5", "+2／+3", "+2／+3"]],
+  ["接住", {}, ["+4／+5", "+4／+3", "+2／+3", "+2／+3"]],
   ["接住，接穩", { testHandling: "passed" }, [
     "+10／+6",
-    "+10／+6",
+    "+10／+4",
     "+5／+4",
     "+5／+4",
   ]],
@@ -233,8 +247,8 @@ const SCORE_TABLE: [string, Record<string, unknown>, string[]][] = [
 ];
 
 Deno.test("八步表對答案：十一種判定，Game 與新手的「今天」和「只開計分」，Eric 的開關開著關著都一樣", async () => {
-  // 規格的「只開計分」欄裡，Game「接住」是 +4／+3、「接住，接穩」是 +10／+4：熟悉度少的那
-  // 2 分是 PR 6 的打折（越熱越難升那一張才做），這一張還是今天的 +5、+6。其餘各格都對得上。
+  // 四欄整欄都跟規格的表一樣。「只開計分」欄裡 Game「接住」+4／+3、「接住，接穩」+10／+4：
+  // 熟悉度少的那 2 分是 PR 6 的打折（還沒混熟打 5 折，接穩的那一句再多 1）。
   for (const gate of [false, true]) {
     for (const [name, judged, expected] of SCORE_TABLE) {
       const judge = JUDGE({ ...judged, ...(gate ? WARM : {}) });
@@ -458,7 +472,7 @@ Deno.test("她說住哪不想講：道歉、換話題照平常加分；照提示
       });
       const off = await chat({ mode, turns: after("住哪我不想講欸", say) });
       assert(on.temperature.delta > 0, `${mode} ${say}`);
-      assertEquals(scoreOf(on), scoreOf(off), `${mode} ${say}`);
+      assertEquals(scoreOf(on), pacedLikeToday(mode, off), `${mode} ${say}`);
       assertEquals(on.log.heatPressed, undefined);
     }
     const hint = "那妳大概在哪一區呢";
@@ -508,7 +522,7 @@ Deno.test("她只是去忙、他問的是別件事、她在逗他：都不扣，
       const on = await chat({ mode, env: SCORING, turns });
       const off = await chat({ mode, turns });
       assert(on.temperature.delta > 0, label);
-      assertEquals(scoreOf(on), scoreOf(off), label);
+      assertEquals(scoreOf(on), pacedLikeToday(mode, off), label);
       assertEquals(on.temperature.reason, off.temperature.reason, label);
       assertEquals("heatPressed" in on.log, false, label);
       assertEquals(on.log.heatScoring, true, label);
@@ -796,9 +810,9 @@ Deno.test("她起了防備不加分（直接用 Eric 的那一道）：冷熱、
   }
 });
 
-Deno.test("整段的上限接在最後（Game 放大之後）：只把加分停在上限，不倒扣；被擋下的那一句沒有升溫，寫進資料庫的也是 0", async () => {
-  // 規格寫「上限接在打折後面」：打折（越熱越難升）是 PR 6；這一張守的是上限照最後真正要加的
-  // 分數算——Game 放大完才夾。
+Deno.test("整段的上限接在打折後面（Game 放大、越熱越難升之後）：只把加分停在上限，不倒扣；被擋下的那一句沒有升溫，寫進資料庫的也是 0", async () => {
+  // 上限照最後真正要加的分數算。計分關著：Game 放大完才夾。計分開著：打完折才夾——打折後
+  // 放得下的就照加，不記成碰到上限。
   for (const scoring of [false, true]) {
     const env = { ...PREMISE, ...(scoring ? SCORING : {}) };
     const at = (heat: number, overallWarmth: string, mode: Mode = "game") =>
@@ -816,10 +830,11 @@ Deno.test("整段的上限接在最後（Game 放大之後）：只把加分停�
       });
     for (const mode of MODES) {
       const free = await at(52, "warm", mode);
-      // 整段偏冷（上限 60）：Game 放大後要加的比 8 多，只加到 60；新手要加的不到 8，照加。
+      // 整段偏冷（上限 60，52 度還有 8 分）。
       const capped = await at(52, "cool", mode);
-      if (mode === "game") {
-        assert(free.temperature.delta > 8, cell(free));
+      if (mode === "game" && !scoring) {
+        // 今天：Game 放大後要加 11，只加到 60。
+        assertEquals(free.temperature.delta, 11, cell(free));
         assertEquals(
           [capped.temperature.delta, capped.temperature.score],
           [8, 60],
@@ -827,6 +842,22 @@ Deno.test("整段的上限接在最後（Game 放大之後）：只把加分停�
         assertEquals(capped.temperature.reason, CEILING_REASON);
         assertEquals(capped.log.scorePremiseGateApplied, "overall_warmth");
         assertEquals(capped.written?.[0], 8);
+      } else if (mode === "game") {
+        // 開著：11 分打 6 折是 7，放得下，照加；不算碰到上限。
+        assertEquals(free.temperature.delta, 7, cell(free));
+        assertEquals(scoreOf(capped), scoreOf(free));
+        assertEquals(capped.temperature.reason, CAUGHT_REASON);
+        assertEquals(capped.log.scorePremiseGateApplied, "none");
+        assertEquals(capped.written?.[0], 7);
+        // 56 度（還有 4 分）：打折後的 7 還是放不下，只加到 60；有加，原因寫有接到。
+        const part = await at(56, "cool", mode);
+        assertEquals(
+          [part.temperature.delta, part.temperature.score],
+          [4, 60],
+        );
+        assertEquals(part.temperature.reason, CAUGHT_REASON);
+        assertEquals(part.log.scorePremiseGateApplied, "overall_warmth");
+        assertEquals(part.written?.[0], 4);
       } else {
         assert(free.temperature.delta > 0 && free.temperature.delta < 8);
         assertEquals(scoreOf(capped), scoreOf(free));

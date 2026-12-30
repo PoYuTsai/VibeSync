@@ -156,6 +156,11 @@ export function buildNextGameState(opts: {
   now?: Date;
   /** heat-scoring-v1：這一場有幾段連問；省略＝照舊每一則加 1。 */
   interviewStretches?: number;
+  /**
+   * 上面那個數字是照整場對話數的（`coversSession`）：直接採用。開關在一場聊到一半才打開時，
+   * 舊帳記的是句數，不能拿來跟段數比大小。省略＝只數得到後半場，跟舊帳取大的。
+   */
+  interviewStretchesWhole?: boolean;
 }): PersistedGameState {
   const previous = opts.previous ?? initialPersistedGameState();
   const failureCounts = { ...previous.failureCounts };
@@ -164,10 +169,9 @@ export function buildNextGameState(opts: {
     failureCounts[state] = clampInt((failureCounts[state] ?? 0) + 1, 0, 999);
   }
   if (opts.interviewStretches !== undefined) {
-    failureCounts.BORING = Math.max(
-      failureCounts.BORING,
-      opts.interviewStretches,
-    );
+    failureCounts.BORING = opts.interviewStretchesWhole
+      ? clampInt(opts.interviewStretches, 0, 999)
+      : Math.max(failureCounts.BORING, opts.interviewStretches);
   }
   const realityFlagCounts = { ...previous.realityFlagCounts };
   for (const flag of opts.snapshot.realityFlags) {

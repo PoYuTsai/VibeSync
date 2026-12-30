@@ -115,6 +115,12 @@
 #   狀態、跟 PRACTICE_SCORE_PREMISE_GATE 開著關著一起跑、紀錄的 heatPressed、存過的提示再端出來。這張改到
 #   temperature.ts，所以它原有的三支測試（temperature_test.ts、learning_state_test.ts、score_premise_test.ts）
 #   一起進清單。
+# - 練習室升溫改版 PR 6（同一個開關）：practice-chat/heat_pace_test.ts 守算法本身——越熱越難升的四段折數與
+#   落點、起點越高落點不會越低、Game 熟悉度的三段折數、原因最後才定、開口約的五種寫法、多久聊得到曖昧與
+#   邀約；heat_pace_handler_test.ts 從 handler 進，守開關三種狀態與一關一開、換場、換人、存檔讀不到、撞到
+#   別的請求、跟 PRACTICE_SCORE_PREMISE_GATE 開著關著一起跑。這張改到 game_state.ts，所以它原有的測試
+#   （game_state_test.ts）一起進清單；評測工具多的兩個選項由
+#   tools/practice-difficulty-bakeoff/bakeoff_test.ts 守（假的模型，不連網）。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -222,6 +228,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_scoring_handler_test.ts \
   supabase/functions/practice-chat/heat_rules_test.ts \
   supabase/functions/practice-chat/heat_rules_handler_test.ts \
+  supabase/functions/practice-chat/heat_pace_test.ts \
+  supabase/functions/practice-chat/heat_pace_handler_test.ts \
+  supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \
   supabase/functions/practice-chat/score_premise_test.ts \
@@ -229,6 +238,7 @@ deno test --allow-env --allow-read \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
+  tools/practice-difficulty-bakeoff/bakeoff_test.ts \
   tools/new-topic-two-stage-eval/run_test.ts \
   tools/eval-kit/mod_test.ts \
   tools/v3-card-check-eval/check_test.ts \

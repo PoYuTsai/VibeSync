@@ -929,6 +929,11 @@ export function evaluateGameFsm(opts: {
   heatScoring?: boolean;
   /** 這一場他說了幾則；上一場留在畫面上的不算連問。省略＝只看最近六則。 */
   sessionTurns?: number;
+  /**
+   * heat-scoring-v1：算分用的那一份傳 true。他開口約不是熟悉度的證據：從加成前就不算
+   * （`hidden.inv` 不加 40，熟悉度的倍率不會因此變高）。省略＝照舊。
+   */
+  ignoreHisInvite?: boolean;
 }): GameFsmSnapshot {
   const temperature = clampTemperature(opts.temperatureScore);
   const familiarity = clampTemperature(opts.familiarityScore);
@@ -943,7 +948,7 @@ export function evaluateGameFsm(opts: {
     ? recentStagnation(opts.turns, opts.sessionTurns)
     : null;
   const pressure = recent ? recent.pressure : questionPressureScore(texts);
-  const softInvite = looksLikeGameSoftInvite(latest);
+  const softInvite = !opts.ignoreHisInvite && looksLikeGameSoftInvite(latest);
   const overEscalated = looksOverEscalated(latest);
   const classification = opts.classification;
 

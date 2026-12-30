@@ -360,6 +360,63 @@ Deno.test("Game 落帳：failureCounts.BORING 開著記的是連問了幾段；�
   assert(fresh.temperature.reason !== INTERVIEW_REASON);
 });
 
+Deno.test("開關在一場聊到一半才打開：舊帳的 BORING 記的是句數，對話涵蓋整場時照重數的段數記，不把句數當成段數；一關一開也不會越記越多", async () => {
+  const quiz = pairUp(
+    ["妳做什麼的", "在哪上班", "住哪", "妳幾歲", "薪水多少"],
+    ["設計", "信義區", "附近", "26"],
+  );
+  // 關著時每一則加 1：這一段連問已經被記成 3。
+  const perSentence = {
+    phase: "P1_OPEN",
+    pv: 30,
+    fp: 0,
+    inv: 0,
+    safety: 70,
+    turnCount: 4,
+    failureCounts: { BORING: 3, TOOL_GUY: 2 },
+    realityFlagCounts: {},
+  };
+  const on = await chat({ flag: "true", turns: quiz, gameState: perSentence });
+  // 這一場其實只連問了一段；別的計數不動。
+  assertEquals(on.saved.failureCounts.BORING, 1);
+  assertEquals(on.saved.failureCounts.TOOL_GUY, 2);
+  // 又關掉：照舊每一則加 1。再打開：還是照整場重數，不會停在關著時累加的數字。
+  const off = await chat({ turns: quiz, gameState: on.saved });
+  assertEquals(off.saved.failureCounts.BORING, 2);
+  const again = await chat({ flag: "true", turns: quiz, gameState: off.saved });
+  assertEquals(again.saved.failureCounts.BORING, 1);
+  // 舊帳是壞值、沒有這一格、整份看不懂：都不丟例外，照重數的記。
+  for (
+    const gameState of [
+      { ...perSentence, failureCounts: { BORING: "很多" } },
+      { ...perSentence, failureCounts: { BORING: -5 } },
+      { ...perSentence, failureCounts: { BORING: 99999 } },
+      { ...perSentence, failureCounts: {} },
+      { phase: "看不懂" },
+    ]
+  ) {
+    const r = await chat({ flag: "true", turns: quiz, gameState });
+    assertEquals(r.saved.failureCounts.BORING, 1, JSON.stringify(gameState));
+  }
+  // 對話沒有涵蓋整場（這一場她已經回過 9 次，送進來的只有後面 5 則）：只數得到後半場，
+  // 這時照舊跟舊帳取大的——開關中途才打開的話，這裡仍可能把句數當成段數（已知的殘留）。
+  const partial = await chat({
+    flag: "true",
+    turns: quiz,
+    gameState: perSentence,
+    aiCount: 9,
+  });
+  assertEquals(partial.saved.failureCounts.BORING, 3);
+  // 從頭就開著、對話被截掉：之前記的段數不會倒退。
+  const kept = await chat({
+    flag: "true",
+    turns: pairUp(["我今天騎車被雨淋成落湯雞"], []),
+    gameState: { ...perSentence, failureCounts: { BORING: 2 } },
+    aiCount: 9,
+  });
+  assertEquals(kept.saved.failureCounts.BORING, 2);
+});
+
 // ── (e) 開關三種狀態 ──
 Deno.test("開關填 test：一般帳號不生效，TEST_EMAILS 帳號生效", async () => {
   const turns = interview("妳幾歲");
