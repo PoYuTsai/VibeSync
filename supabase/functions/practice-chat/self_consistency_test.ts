@@ -114,18 +114,52 @@ Deno.test("真機重放：開關開著，她上一則已經在問（沒有問號
 
 Deno.test("真機重放：她第 2 輪那句「你問這個是打算介紹案子給我？」就算問過他，整場不再塞", () => {
   assert(partnerAskedAboutUser(NORA_TURNS[3].text, false));
-  // 狀態黏住之後，就算後面某一輪她上一則沒在問，也不塞。
+  // 後面某一輪她上一則沒在問（「辛苦了」）：狀態沒黏住就會塞，黏住了才不塞。
+  // 兩邊都斷言，這條測試才不會因為別的原因剛好不塞而空過（主審第 1 輪 P2）。
   const later: PracticeTurn[] = [
     ...NORA_TURNS,
-    a("系統櫃喔 那很累吧"),
-    u("還好啦 習慣了 今天剛收工"),
+    a("辛苦了"),
+    u("我明天還要趕工"),
   ];
-  const sticky = planFor(later, {
-    selfConsistency: true,
-    askedAboutUser: true,
-    focus: NEW_FOCUS,
-  });
-  assertEquals(sticky.plan.askUserFocus, undefined);
+  const at = (askedAboutUser: boolean) =>
+    planFor(later, { selfConsistency: true, askedAboutUser, focus: NEW_FOCUS })
+      .plan.askUserFocus;
+  assertEquals(at(false), NEW_FOCUS);
+  assertEquals(at(true), undefined);
+});
+
+// 主審第 1 輪 P2 的反例：她問的那句沒有「你」字，狀態原本不會黏住，開關開著反而
+// 晚一輪補塞。每一輪都把上一輪該寫進狀態的值帶到下一輪。
+const NO_YOU_TURNS: PracticeTurn[] = [
+  u("我今天剛收工"),
+  a("做什麼的"),
+  u("我做系統櫃的"),
+];
+
+Deno.test("她問「做什麼的」（沒有你字）：開著這一輪讓掉、並記成問過他，下一輪不會補塞；關著照今天第 2 輪就塞", () => {
+  assertEquals(partnerAskedAboutUser("做什麼的", false), false);
+  const off = planFor(NO_YOU_TURNS, {});
+  assertEquals(off.plan.askUserFocus, OLD_FOCUS);
+  assertEquals("askSkippedForHerQuestion" in off.plan, false);
+
+  const on = planFor(NO_YOU_TURNS, { selfConsistency: true, focus: NEW_FOCUS });
+  assertEquals(on.plan.askUserFocus, undefined);
+  assertEquals(on.plan.askSkippedForHerQuestion, true);
+
+  const third: PracticeTurn[] = [
+    ...NO_YOU_TURNS,
+    a("辛苦了"),
+    u("我明天還要趕工"),
+  ];
+  const next = (askedAboutUser: boolean) =>
+    planFor(third, { selfConsistency: true, askedAboutUser, focus: NEW_FOCUS })
+      .plan;
+  // 狀態有寫進去（handler 的測試在下面）：不塞。沒寫進去就會塞——這就是那個反例。
+  assertEquals(next(true).askUserFocus, undefined);
+  assertEquals(next(false).askUserFocus, NEW_FOCUS);
+  // 本來就不會塞的輪次不算「讓掉」：已經問過他、或她上一則沒在問。
+  assertEquals("askSkippedForHerQuestion" in next(true), false);
+  assertEquals("askSkippedForHerQuestion" in next(false), false);
 });
 
 Deno.test("她整場都沒問過他、上一則也不是問句：開關開著照樣塞一題，句型一個字不動，只換題目", () => {
@@ -357,4 +391,23 @@ Deno.test("handler：送給模型的指令——開關關著塞舊題目，開�
   });
   assert(focusIn(askedOff.chatPrompt) !== null);
   assertEquals(focusIn(askedOn.chatPrompt), null);
+});
+
+Deno.test("handler：因為她剛問過而讓掉強制的那一輪，thread 狀態也記成問過他（她這一則沒問、問句也沒有你字）", async () => {
+  const turns = [
+    { role: "user", text: "我今天剛收工" },
+    { role: "ai", text: "做什麼的" },
+    { role: "user", text: "我做系統櫃的" },
+  ];
+  const focusIn = (prompt: string) => prompt.includes("這輪問他一件事：");
+  const on = await runChat({ flag: "true", reply: "辛苦了", turns });
+  assertEquals(focusIn(on.chatPrompt), false);
+  assertEquals(on.agencyState.askedAboutUser, true);
+  // 關著：這一輪照今天硬塞，狀態也照今天記。
+  const off = await runChat({ reply: "辛苦了", turns });
+  assertEquals(focusIn(off.chatPrompt), true);
+  assertEquals(off.agencyState.askedAboutUser, true);
+  // 開關填 test、一般帳號：跟關著一樣。
+  const normal = await runChat({ flag: "test", reply: "辛苦了", turns });
+  assertEquals(focusIn(normal.chatPrompt), true);
 });

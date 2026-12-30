@@ -192,6 +192,11 @@ export interface TurnResponsePlan {
    */
   readonly askUserFocus?: string;
   /**
+   * PRACTICE_SELF_CONSISTENCY：這一輪本來要強制她問他，因為她上一則已經在問而讓掉。
+   * handler 把它當成「這場問過他了」寫進狀態。開關關著時這個 key 不存在。
+   */
+  readonly askSkippedForHerQuestion?: true;
+  /**
    * Phase 4.5a 刀 2（Eric 2026-09-05）：這一輪允許她只回一則「（已讀）」。
    * 只在 agency 旗標 on、挑戰難度或 Game，而且這一輪本來就是**收尾格**
    * （forced `end_low_value_loop`）或**連續第 2 次以上越界**時出現；
@@ -605,7 +610,7 @@ export function planTurnResponse(args: {
     args.turns.filter((t) =>
       t.role === "user" && utteranceShapeOf(t.text, false) !== "reaction"
     ).length;
-  const forceAskUser = agency?.enabled === true &&
+  const wouldForceAskUser = agency?.enabled === true &&
     typeof args.askUserFocus === "string" &&
     args.askUserFocus.trim().length > 0 &&
     args.askedAboutUser !== true &&
@@ -623,14 +628,19 @@ export function planTurnResponse(args: {
     contentUserTurnCount <= ASK_USER_WINDOW_USER_TURNS[1] &&
     signals.userTurnCount <= ASK_USER_WINDOW_MAX_USER_TURNS &&
     signals.aiQuestionStreak === 0 &&
-    // PRACTICE_SELF_CONSISTENCY（2026-12-30 Nora 真機）：上一行的 streak 只認問號、
-    // 句尾「嗎／呢」，她剛問「你自己做什麼的」會被當成沒問，這一輪又硬塞一題，
-    // 他的回答就被跳過。開關開著時改用她那一側的問句判準再擋一次。
-    !(args.selfConsistency === true &&
-      aiAskedQuestion(lastAiTextOf(args.turns))) &&
     (situation === "neutral" || situation === "share") &&
     primaryAct !== "direct_boundary" && primaryAct !== "soft_close" &&
     !ASK_USER_EXCLUDED_HABITS.has(habit);
+  // PRACTICE_SELF_CONSISTENCY（2026-12-30 Nora 真機）：上面的 streak 只認問號、
+  // 句尾「嗎／呢」，她剛問「你自己做什麼的」會被當成沒問，這一輪又硬塞一題，
+  // 他的回答就被跳過。開關開著時改用她那一側的問句判準再擋一次。
+  // 因為她剛問過而讓掉的這一輪，就當作這場已經問過他（主審第 1 輪 P2）：不然
+  // 她問的那句沒有「你」字（「做什麼的」）時狀態不會黏住，下一輪反而補塞一題，
+  // 比不開這個開關還晚。
+  const askSkippedForHerQuestion = wouldForceAskUser &&
+    args.selfConsistency === true &&
+    aiAskedQuestion(lastAiTextOf(args.turns));
+  const forceAskUser = wouldForceAskUser && !askSkippedForHerQuestion;
   if (forceAskUser) questionBudget = 1;
 
   const disclosureMax = style.behavior.disclosure[1];
@@ -677,6 +687,9 @@ export function planTurnResponse(args: {
     disclosureDepth,
     seed,
     ...(forceAskUser ? { askUserFocus: args.askUserFocus as string } : {}),
+    ...(askSkippedForHerQuestion
+      ? { askSkippedForHerQuestion: true as const }
+      : {}),
     ...(readOnlyAllowed ? { readOnlyAllowed: true as const } : {}),
   };
 }

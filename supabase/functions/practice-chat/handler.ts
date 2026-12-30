@@ -6146,13 +6146,15 @@ export function createPracticeChatHandler(
     const deducted = didCharge ? PRACTICE_QUOTA_COST : 0;
     // Phase 3.8：planner 強制她問他一件事 → 這場黏住不再強制。
     // PRACTICE_SELF_CONSISTENCY 開著時，她這一則自己問到他的事也算（agency 這輪
-    // 有介入＝她在追問他丟的那個詞，不算）；關著時跟接線前同一個布林。
+    // 有介入＝她在追問他丟的那個詞，不算），因為她剛問過而讓掉強制的那一輪也算；
+    // 關著時跟接線前同一個布林。
     const askedAboutUserThisTurn = responsePlan?.askUserFocus !== undefined ||
       (selfConsistencyOn &&
-        partnerAskedAboutUser(
-          reply ?? "",
-          agencyDecision?.applied === true,
-        ));
+        (responsePlan?.askSkippedForHerQuestion === true ||
+          partnerAskedAboutUser(
+            reply ?? "",
+            agencyDecision?.applied === true,
+          )));
 
     let temperature: LearningJudgement | null = null;
     // Phase 5 WP6：封鎖輪一支模型都不打，逐輪分類器也不例外。

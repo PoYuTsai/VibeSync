@@ -2511,6 +2511,8 @@ Deno.test({
         env,
       );
     const changed: string[] = [];
+    const promptChanged: string[] = [];
+    const rpcChanged: string[] = [];
     for (const c of equivalenceCases()) {
       const expected = parseGolden(c.name);
       const agencyOn = await observableDigest(c, "true");
@@ -2545,12 +2547,20 @@ Deno.test({
       );
       if (digestLine(on) !== digestLine(agencyOn)) {
         changed.push(c.name);
+        if (on.messages !== agencyOn.messages) promptChanged.push(c.name);
+        if (on.rpc !== agencyOn.rpc) rpcChanged.push(c.name);
         assert(keyLogged, `${c.name} 生效但 telemetry 沒有 selfConsistency`);
       } else {
         assert(!keyLogged, `${c.name} 沒生效卻記了 selfConsistency`);
       }
     }
     assert(changed.length > 0, "兩支旗標都開時至少要有一個 chat 案例不同");
+    // 這份案例表沒有一案會走到「強制問他」，所以開著時這裡只會多 telemetry 的 key
+    // （主審第 1 輪 P2）。這一條守的是「關著不變」與「只有 chat、Response 不變」；
+    // 開著時指令與寫入真的會變，由 self_consistency_test.ts 的 handler 測試守。
+    // 哪天案例表多了會強制問他的案例，下面兩個斷言會提醒把那一面也收進來守。
+    assertEquals(promptChanged, []);
+    assertEquals(rpcChanged, []);
     for (const name of changed) {
       assert(name.startsWith("chat／"), `只有 chat 會變：${name}`);
     }
