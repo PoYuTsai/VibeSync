@@ -219,10 +219,7 @@ import {
   parseHintResult,
   type PracticeHintResult,
 } from "./hint.ts";
-import {
-  latestAssistantShowsHostility,
-  partnerPhotoDenialQuotes,
-} from "./conversation_signals.ts";
+import { partnerPhotoDenialQuotes } from "./conversation_signals.ts";
 import {
   runSingleShot,
   type SingleShotAttemptFailure,
@@ -804,7 +801,7 @@ function lastUserText(turns: Array<{ role: string; text: string }>): string {
  * 提示的每一句都被拿掉時（她剛說不想講、兩次寫的每一句都在又問）：`fail` 判敗重寫；`today`
  * 照今天不過濾的提示端出（現在所有 App 都還畫不出「只給一句方向」）。
  */
-type HintNoneLeft = "fail" | "guidance" | "today";
+type HintNoneLeft = "fail" | "today";
 
 export type DeepSeekCaller = (args: DeepSeekArgs) => Promise<string>;
 export type ClaudeCaller = (args: ClaudeArgs) => Promise<string>;
@@ -3770,7 +3767,8 @@ export function createPracticeChatHandler(
       /**
        * 存過的提示（預先載入的、已領過又重送的）再端出來以前，照現在的對話與她的界線再看
        * 一次：又問她不想講的、在約她的、激她的那一張和講評不端出去。開關關著、形狀看不懂的
-       * 就原樣（回傳同一個物件）。存檔裡的原稿不改。
+       * 就原樣（回傳同一個物件）。存檔裡永遠是模型寫的原稿（現寫、預先寫都一樣），這裡只
+       * 決定這一次請求看到什麼，不寫回去。
        */
       const storedHintForNow = (
         stored: Record<string, unknown>,
@@ -3928,7 +3926,7 @@ export function createPracticeChatHandler(
       };
 
       const settlePrefetchedHint = async (
-        /** 要領走的那一份（領之前讀到的）：只剩一句方向的不扣聊天額度。 */
+        /** 要領走的那一份原稿（領之前讀到的）：這一次請求只會看到一句方向的，不扣聊天額度。 */
         prefetched: Record<string, unknown>,
       ): Promise<
         | { kind: "response"; response: Response }
@@ -4664,20 +4662,20 @@ export function createPracticeChatHandler(
             ...override,
           });
           // 她剛說不想講的事，提示不教他又問；她不談邀約時，不教他約、不激她：前兩次有一張
-          // 不能用就打回重寫，最後補救時留下能用的那一張；`guidance`＝兩份的每一句都不能用，
-          // 只給一句方向；`today`＝同樣情況但 App 畫不出那一句，照今天整份給。
-          const parsed = !hintCheckOn || noneLeft === "today"
-            ? written
-            : hintWithoutInvites(written, {
+          // 不能用就打回重寫，最後補救時只要還有一張能用就收；`today`＝兩份的每一句都不能
+          // 用，也照收。這裡只決定「這一份收不收」（不收就丟錯）：往下走、存進存檔的永遠是
+          // 模型寫的原稿，跟關著時同一個形狀。拿掉哪一張、要不要只給一句方向、扣不扣聊天
+          // 額度，都等端出去的那一刻照當次請求與當下的開關決定（`servedHint`）——存檔可能被
+          // 舊版 App、或開關關掉以後的請求拿走（PR 8 主審第 1 輪 P1）。
+          if (hintCheckOn && noneLeft !== "today") {
+            hintWithoutInvites(written, {
               turns: request.turns,
               hold: hintHold,
               practiceMode: request.practiceMode,
-              keep: noneLeft === "guidance"
-                ? "any"
-                : override?.finalDegradePass === true
-                ? "one"
-                : "all",
+              keep: override?.finalDegradePass === true ? "one" : "all",
             });
+          }
+          const parsed = written;
           const result = {
             ...parsed,
             replies: parsed.replies.map((reply) => ({
@@ -4794,20 +4792,10 @@ export function createPracticeChatHandler(
                 ),
             })
             : null;
-        // 兩次寫的每一句都不能用（又問她不想講的事；她不談邀約時在約她、激她）：
-        // - 回應開著、新版 App：只給一句方向。她要求停止聯絡的（最後一則有敵意）照原本那一種
-        //   空提示，App 收得下空提示才給。
-        // - 其餘：照今天的提示整份端出，不回可重試的錯誤（再按結果一樣）。
-        // 開關關著時只走第一次。
-        const emptyIsFine = heatFeelingOn &&
-          (latestAssistantShowsHostility(
-              request.turns.filter((turn) => turn.role === "ai").at(-1)?.text ??
-                "",
-            )
-            ? request.acceptsNoPasteableHint === true
-            : guidanceShown);
+        // 兩次寫的每一句都不能用（又問她不想講的事；她不談邀約時在約她、激她）：原稿照收，
+        // 不回可重試的錯誤（再按結果一樣）。端出去時新版 App 只拿到一句方向、舊版拿到整份
+        // （`servedHint`）。開關關著時只走第一次。
         const degradedHint = degradeHint("fail") ??
-          (emptyIsFine ? degradeHint("guidance") : null) ??
           (hintCheckOn ? degradeHint("today") : null);
         if (degradedHint) {
           hintResult = degradedHint.result;
@@ -4946,7 +4934,8 @@ export function createPracticeChatHandler(
         isPrefetch: requestIsPrefetch,
         isTestAccount: accountIsTest,
         quotaAlreadyPaid: hintReplacementQuotaAlreadyPaid,
-        ...(heatFeelingOn && hintResult.noPasteableKind === "guidance"
+        // 這一次請求端出去的只有一句方向（存檔裡仍是原稿）：算一顆、不扣聊天額度。
+        ...(onlyGuidanceServed(hintResult as unknown as Record<string, unknown>)
           ? { guidanceOnly: true }
           : {}),
       });
@@ -5489,7 +5478,7 @@ export function createPracticeChatHandler(
       // heat-response-v1（PR 8）：拆解卡這邊開不開，看這張卡實際用的模式，也就是帳本的模式
       // （`debriefAssistedMode`），不是請求帶來的模式——請求可以填任何模式，帳本是一般模式
       // 時這幾樣都不開（PR 7 主審第 2 輪擋在這裡）。開著才有：換掉的幾句、不帶「她會怎麼考
-      // 他」、下次要不要約那一行、新標籤的守門、她不談邀約時不教他約。
+      // 他」、下次要不要約那一行、她不談邀約時不教他約。新標籤的守門不接（見下面）。
       const debriefHeatOn = heatOffenceRulesOn && debriefAssistedMode;
       const debriefHold = debriefHeatOn ? inviteHoldOf() : null;
       const debriefAgencyLedger = agencyMode === "off"
@@ -5600,20 +5589,11 @@ export function createPracticeChatHandler(
           enforceGeneratedQuality: true,
           spicyAllowed: debriefSpicyAllowed,
           // PR-9b：提示真的放了貼文那段時，那段的兩個標籤才交給守門（同 #166 主審 P2）。
-          // PR 8：回應開著（照帳本的模式）時，換進來的兩個英文標籤與「你對他好奇的時候」那個
-          // 標題也交給拆解卡的守門；關著時這兩格跟基準一樣（只有引用貼文時才帶那組標籤）。
-          ...(debriefQuotedMoment !== null || debriefHeatOn
-            ? {
-              extraVisibleLabels: [
-                ...(debriefQuotedMoment !== null
-                  ? CIRCLE_DM_QUOTE_VISIBLE_LABELS
-                  : []),
-                ...(debriefHeatOn ? HEAT_RESPONSE_VISIBLE_LABELS : []),
-              ],
-            }
-            : {}),
-          ...(debriefHeatOn
-            ? { extraChineseLabels: PROBE_GUIDE_HIDDEN_HEADINGS }
+          // 升溫改版換進來的那組新標籤（careStyle、subtextContract、「你對他好奇的時候」）拆解卡
+          // 不守：接上去會讓基準拿得到卡的請求變成 503（PR 7 主審第 2 輪、PR 8 主審第 1 輪
+          // 各擋過一次）。拆解卡仍可能把這組字樣送出去，列為殘餘。
+          ...(debriefQuotedMoment !== null
+            ? { extraVisibleLabels: CIRCLE_DM_QUOTE_VISIBLE_LABELS }
             : {}),
         } as const;
         debriefParseOptionsForSalvage = generatedDebriefParseOptions;

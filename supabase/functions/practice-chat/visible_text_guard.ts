@@ -481,8 +481,8 @@ export const HEAT_RESPONSE_HIDDEN_HEADINGS: readonly string[] = [
 
 /**
  * PR 7 新增的那兩個標題（繁簡）。提示只帶這兩個：提示的指令裡沒有「好感」那一行，教練講
- * 「你對他的好感」是正常的話，不能跟著擋。拆解卡 PR 8 起也帶這兩個，開不開看帳本的模式
- * （PR 7 主審第 2 輪：看請求填的模式會讓一般模式的拆解卡多擋）。
+ * 「你對他的好感」是正常的話，不能跟著擋。拆解卡不接這一組（PR 7 主審第 2 輪、PR 8 主審
+ * 第 1 輪都退回基準：接上去會讓基準拿得到卡的請求變成 503）。
  */
 export const PROBE_GUIDE_HIDDEN_HEADINGS: readonly string[] =
   HEAT_RESPONSE_HIDDEN_HEADINGS.slice(2);

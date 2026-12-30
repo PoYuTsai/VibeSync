@@ -715,10 +715,6 @@ const BOTH_INVITE = [
 ];
 const ONE_INVITES = [cardOf("warm_up", INVITING), cardOf("steady", FINE)];
 const BOTH_FINE = [cardOf("warm_up", FINE), cardOf("steady", FINE_2)];
-const GUIDANCE_ONLY = {
-  noPasteableReason: HOLD_GUIDANCE.not_now,
-  noPasteableKind: "guidance",
-};
 
 /**
  * 扣點表的一格：開著（`on`）與基準（回應關著，`off`）各跑一次。這裡先守三件每一格都要成立
@@ -881,12 +877,6 @@ Deno.test("扣點表・預先準備：寫的那一發不扣、不算一顆（開
         { ...old.off.json, inviteChecked: undefined },
       );
     }
-    // 寫的時候就只剩一句方向：領走時算一顆、不扣聊天額度。
-    const kept = await take([], NEW_APP, GUIDANCE_ONLY);
-    checkPath(kept);
-    assertEquals(kept.on.paid, settle(false));
-    assertEquals(kept.on.json.noPasteableKind, "guidance");
-    assertEquals(kept.on.json.replies, []);
     // 測試帳號：本來就不扣。
     const tester = await take(BOTH_INVITE, NEW_APP, {}, TEST_EMAILS[0]);
     assertEquals(tester.on.paid, settle(false));
@@ -1031,6 +1021,230 @@ Deno.test("扣點表・已經付過的再拿（重送、重開 App、同一顆�
   }
 });
 
+// ── 存檔永遠是原稿（PR 8 主審第 1 輪 P1）──
+/** 真的跑一次，拿它寫進存檔的那一份（`p_result`）。 */
+async function storedBy(
+  mode: Mode,
+  env: Record<string, string>,
+  body: Record<string, unknown>,
+  prefetch: boolean,
+  drafts: string[],
+) {
+  const r = await hint({
+    mode,
+    env: { ...env, ...PREFETCH },
+    body: { ...body, requestId: "press-1", prefetch },
+    drafts,
+  });
+  assertEquals(r.status, 200, r.body);
+  const write = r.rpcCalls.find((c) => c.fn === "record_practice_hint")!;
+  return { result: write.params.p_result as Json, run: r };
+}
+/**
+ * 一份提示去掉「寫的當下」那兩格以後的字串：伺服器替每一句記的判斷（`decision`，照她當時
+ * 的狀態算的）與這一份是不是補救來的（`failoverUsed`；開著時打回重寫過就是 true）。這兩格
+ * 基準也有、型別一樣，內容本來就跟著寫的那一次走。
+ */
+const plain = (result: Json) =>
+  JSON.stringify({
+    ...result,
+    failoverUsed: undefined,
+    replies: (result.replies ?? []).map((r: Json) => ({
+      ...r,
+      decision: undefined,
+    })),
+  });
+const rowOf = (result: Json, state: "prefetched" | "settled"): Json => ({
+  hintRequest: {
+    state,
+    charged: state === "settled",
+    is_prefetch: state === "prefetched",
+    claimed_ai_count: 1,
+    result,
+  },
+});
+
+Deno.test("存檔永遠存模型寫的原稿：開著、新版 App 寫的（現寫與預先寫）存進去的跟關著時同一份，沒有 noPasteableKind、inviteChecked、沒有清空的 replies；新版當次只拿到一句方向、不扣聊天額度", async () => {
+  for (const mode of MODES) {
+    const drafts = many(draft(mode, INVITING, INVITING_2));
+    for (const prefetch of [false, true]) {
+      const where = `${mode} ${prefetch ? "預先寫" : "現寫"}`;
+      const on = await storedBy(mode, ON, NEW_APP, prefetch, drafts);
+      const off = await storedBy(mode, AGENCY, NEW_APP, prefetch, drafts);
+      const texts = (result: Json) => result.replies.map((r: Json) => r.text);
+      assertEquals(texts(on.result), [INVITING, INVITING_2], where);
+      assertEquals(on.result.noPasteableKind, undefined, where);
+      assertEquals(on.result.noPasteableReason, undefined, where);
+      assertEquals(on.result.inviteChecked, undefined, where);
+      assertEquals(
+        Object.keys(on.result).sort(),
+        Object.keys(off.result).sort(),
+        where,
+      );
+      // 伺服器替每一句記的判斷（`decision`）是寫的當下照她的狀態算的，開著關著可以不同，
+      // 但格子一樣。
+      assertEquals(
+        on.result.replies.map((r: Json) => Object.keys(r.decision).sort()),
+        off.result.replies.map((r: Json) => Object.keys(r.decision).sort()),
+        where,
+      );
+      if (prefetch) {
+        // 預先寫的那一發：除了 decision，存進去的跟關著時一模一樣。
+        assertEquals(plain(on.result), plain(off.result), where);
+        assertEquals(on.run.paid, [["record_practice_hint", false, false]]);
+      } else {
+        // 現寫：只差「這一次有沒有扣」那幾格（新版當次只拿到方向、沒扣），其餘一模一樣。
+        const usage = (result: Json) =>
+          Object.fromEntries(
+            Object.entries(result).filter(([key]) =>
+              key !== "costDeducted" &&
+              !/remaining|Remaining|used|Used/.test(key)
+            ),
+          );
+        assertEquals(plain(usage(on.result)), plain(usage(off.result)), where);
+        assertEquals(on.result.costDeducted, 0, where);
+        assertEquals(off.result.costDeducted, 1, where);
+        assertEquals(on.run.paid, [["record_practice_hint", false, true]]);
+        assertEquals(off.run.paid, [["record_practice_hint", true, true]]);
+        // 當次端出去的：一句方向（存檔裡沒有這一格）。
+        assertEquals(
+          [on.run.json.replies, on.run.json.noPasteableKind],
+          [[], "guidance"],
+          where,
+        );
+      }
+      // 舊版 App 開著寫：存的（除了 decision）、扣的都跟關著時一樣。
+      for (const body of [MID_APP, OLD_APP]) {
+        const oldOn = await storedBy(mode, ON, body, prefetch, drafts);
+        const oldOff = await storedBy(mode, AGENCY, body, prefetch, drafts);
+        assertEquals(plain(oldOn.result), plain(oldOff.result), where);
+        assertEquals(oldOn.run.paid, oldOff.run.paid, where);
+      }
+    }
+  }
+});
+
+Deno.test("新版 App 存、舊版 App 拿（主審的 16 格：兩種舊版 × 新手與 Game × 開關兩態 × 已結算與預取）：舊版拿到原稿整份（replies 不是空的、沒有 noPasteableKind），扣點跟基準相同；開著存、關著拿，跟基準存的那一份拿到的一樣", async () => {
+  let cells = 0;
+  for (const mode of MODES) {
+    const drafts = many(draft(mode, INVITING, INVITING_2));
+    for (const state of ["settled", "prefetched"] as const) {
+      const prefetch = state === "prefetched";
+      // 開著、新版 App 存的；基準（關著）存的。
+      const kept = await storedBy(mode, ON, NEW_APP, prefetch, drafts);
+      const base = await storedBy(mode, AGENCY, NEW_APP, prefetch, drafts);
+      for (const body of [MID_APP, OLD_APP]) {
+        for (const env of [ON, AGENCY]) {
+          const where = `${mode} ${state} ${JSON.stringify(body)} ${
+            env === ON ? "開" : "關"
+          }`;
+          const take = (result: Json, withEnv: Record<string, string>) =>
+            hint({
+              mode,
+              env: { ...withEnv, ...PREFETCH },
+              body: { ...body, requestId: "press-1", prefetch: false },
+              drafts,
+              more: rowOf(result, state),
+            });
+          const got = await take(kept.result, env);
+          // 基準：關著存、關著拿。
+          const want = await take(base.result, AGENCY);
+          assertEquals([got.status, got.calls], [200, 0], where + got.body);
+          assertEquals(got.texts, [INVITING, INVITING_2], where);
+          assertEquals(got.json.noPasteableKind, undefined, where);
+          assertEquals(got.json.noPasteableReason, undefined, where);
+          // 扣點跟基準相同：已結算不落帳；預取照原本領走、扣 1。
+          assertEquals(got.paid, want.paid, where);
+          assertEquals(
+            got.paid,
+            prefetch
+              ? [["settle_prefetched_practice_hint", true, undefined]]
+              : [],
+            where,
+          );
+          assertEquals(got.rpcs, want.rpcs, where);
+          assertEquals(got.json.costDeducted, prefetch ? 1 : 0, where);
+          // 關著拿：除了伺服器替每一句記的那一格判斷（`decision`，寫的當下算的）與當時有沒有
+          // 扣，回應的每一格都跟基準存的那一份一樣。逐位元組的比對在
+          // `agency_flag_off_equivalence_test.ts`（同一份存檔丟給基準那棵樹）。
+          if (env === AGENCY) {
+            assertEquals(
+              plain({ ...got.json, costDeducted: want.json.costDeducted }),
+              plain(want.json),
+              where,
+            );
+          }
+          cells++;
+        }
+      }
+      // 開關關掉以後，新版 App 自己再拿：也沒有新欄位。
+      const later = await hint({
+        mode,
+        env: { ...AGENCY, ...PREFETCH },
+        body: { ...NEW_APP, requestId: "press-1", prefetch: false },
+        drafts,
+        more: rowOf(kept.result, state),
+      });
+      assertEquals(later.texts, [INVITING, INVITING_2]);
+      assertEquals(later.json.noPasteableKind, undefined);
+      assertEquals(later.json.inviteChecked, undefined);
+    }
+  }
+  assertEquals(cells, 16);
+});
+
+Deno.test("關著存、開著拿：當次過濾——新版 App 只拿到一句方向（預取領走不扣聊天額度、已結算不落帳）；有一張能用就只給那一張；舊版照原稿整份", async () => {
+  for (const mode of MODES) {
+    for (const state of ["settled", "prefetched"] as const) {
+      const prefetch = state === "prefetched";
+      const take = async (
+        drafts: string[],
+        body: Record<string, unknown>,
+      ) => {
+        const base = await storedBy(mode, AGENCY, OLD_APP, prefetch, drafts);
+        return hint({
+          mode,
+          env: { ...ON, ...PREFETCH },
+          body: { ...body, requestId: "press-1", prefetch: false },
+          drafts,
+          more: rowOf(base.result, state),
+        });
+      };
+      const where = `${mode} ${state}`;
+      const guided = await take(
+        many(draft(mode, INVITING, INVITING_2)),
+        NEW_APP,
+      );
+      assertEquals([guided.status, guided.calls], [200, 0], where);
+      assertEquals(
+        [guided.json.replies, guided.json.noPasteableKind],
+        [[], "guidance"],
+        where,
+      );
+      assertEquals(
+        guided.paid,
+        prefetch ? [["settle_prefetched_practice_hint", false, undefined]] : [],
+        where,
+      );
+      const one = await take(many(draft(mode, INVITING, FINE)), NEW_APP);
+      assertEquals(one.texts, [FINE], where);
+      assertEquals(
+        one.paid,
+        prefetch ? [["settle_prefetched_practice_hint", true, undefined]] : [],
+        where,
+      );
+      const old = await take(many(draft(mode, INVITING, INVITING_2)), OLD_APP);
+      assertEquals(old.texts, [INVITING, INVITING_2], where);
+      assertEquals(old.json.noPasteableKind, undefined, where);
+      assertEquals(
+        old.paid,
+        prefetch ? [["settle_prefetched_practice_hint", true, undefined]] : [],
+        where,
+      );
+    }
+  }
+});
+
 Deno.test("扣點表・寫不出來：模型出錯、回的不是 JSON、缺欄位、型別錯——狀態與回應跟基準一模一樣、不落帳、寫入權有放掉、沒有沒接住的例外", async () => {
   for (const mode of MODES) {
     const failures: [string, (string | Error)[]][] = [
@@ -1061,7 +1275,7 @@ Deno.test("扣點表・寫不出來：模型出錯、回的不是 JSON、缺欄�
   }
 });
 
-Deno.test("提示與拆解卡寫出 careStyle、subtextContract、「你對他好奇的時候」：開著打回重寫、每一份都這樣就不送出去（跟原本就會擋的 testStyle 同一種結果、不落帳）；關著不多擋", async () => {
+Deno.test("寫出 careStyle、subtextContract、「你對他好奇的時候」：提示照 PR 7 打回重寫、每一份都這樣就不送出去（跟原本就會擋的 testStyle 同一種結果、不落帳）；拆解卡不接這一組守門——新手與 Game 帳本、兩發摘要都含這些字樣，開著跟關著一樣一發 200", async () => {
   const LEAKS = [
     "careStyle",
     "subtextContract",
@@ -1110,49 +1324,31 @@ Deno.test("提示與拆解卡寫出 careStyle、subtextContract、「你對他�
         assertEquals([off.status, off.calls], [200, 1], where + off.body);
         assert(off.body.includes(leak), where);
       }
-      // 拆解卡。
+      // 拆解卡不接這一組守門（PR 8 主審第 1 輪 P1 退回基準）：兩發摘要都含這幾個字樣，
+      // 開著跟關著一樣一發、200、照送。殘餘：拆解卡仍可能把這組字樣送出去。
       const cardWith = (label: string) =>
         debriefDraft(game, {
           summary:
             `你約她週六下午喝咖啡，她在${label}回「也太快了吧 先聊聊」。`,
         });
-      const dFixed = await debrief({
-        mode,
-        env: ON,
-        drafts: [cardWith(leak), debriefDraft(game)],
-      });
-      assertEquals(
-        [dFixed.status, dFixed.calls],
-        [200, 2],
-        where + dFixed.body,
-      );
-      assert(!dFixed.body.includes(leak), where);
-      const dAlways = await debrief({
-        mode,
-        env: ON,
-        drafts: many(cardWith(leak)),
-      });
-      const dSame = await debrief({
-        mode,
-        env: ON,
-        drafts: many(cardWith("testStyle")),
-      });
-      assert(!dAlways.body.includes(leak), where);
-      assertEquals(
-        [dAlways.status, dAlways.calls],
-        [dSame.status, dSame.calls],
-        where,
-      );
-      assertEquals(dAlways.rpcs, dSame.rpcs, where);
-      assert(!dAlways.rpcs.includes("record_practice_debrief"), where);
-      if (leak !== "你对他好奇的时候") {
+      for (
+        const env of [ON, {
+          ...ON,
+          ...SCORING,
+          PRACTICE_PROBE_REMINDER: "true",
+        }]
+      ) {
+        const dOn = await debrief({ mode, env, drafts: many(cardWith(leak)) });
         const dOff = await debrief({
           mode,
           env: AGENCY,
           drafts: many(cardWith(leak)),
         });
+        assertEquals([dOn.status, dOn.calls], [200, 1], where + dOn.body);
         assertEquals([dOff.status, dOff.calls], [200, 1], where + dOff.body);
-        assert(dOff.body.includes(leak), where);
+        assertEquals(dOn.card.summary, dOff.card.summary, where);
+        assertEquals(dOn.rpcs, dOff.rpcs, where);
+        assert(dOn.rpcs.includes("record_practice_debrief"), where);
       }
     }
   }
@@ -1391,7 +1587,7 @@ Deno.test("存檔的每一種狀況（這一刀沒有多存任何一格）：重
 });
 
 // ── 拆解卡 ──
-Deno.test("拆解卡看帳本的模式、不看請求填的模式：九種組合——帳本是新手或 Game 才有這一組（指令多一行、新標籤的守門、建議句在約打回）；帳本是一般模式時，請求填什麼都跟關著一模一樣", async () => {
+Deno.test("拆解卡看帳本的模式、不看請求填的模式：九種組合——帳本是新手或 Game 才有這一組（指令多一行、建議句在約打回）；帳本是一般模式時，請求填什麼都跟關著一模一樣", async () => {
   for (const requested of ALL_MODES) {
     for (const ledgerMode of ALL_MODES) {
       const where = `請求 ${requested}／帳本 ${ledgerMode}`;
@@ -1433,9 +1629,13 @@ Deno.test("拆解卡看帳本的模式、不看請求填的模式：九種組合
         }
       } else {
         assert(fine.sent[0].includes(line), where);
-        // 新標籤：打回重寫，每一份都這樣就不送出去、不落帳。
-        assertEquals(leaked.status, 503, where + leaked.body);
-        assert(!leaked.rpcs.includes("record_practice_debrief"), where);
+        // 新標籤拆解卡不守（退回基準）：一發、200、照送。
+        assertEquals(
+          [leaked.status, leaked.calls],
+          [200, 1],
+          where + leaked.body,
+        );
+        assert(leaked.body.includes("你對他好奇的時候"), where);
         // 建議句在約：打回重寫（兩發）；Game 借另一句，新手只有一句、照模型寫的留著。
         assertEquals(
           [invited.status, invited.calls],
@@ -1540,6 +1740,56 @@ Deno.test("拆解卡：她結束前不談邀約（三種）× 新手與 Game—�
       ),
       mode,
     );
+  }
+});
+
+Deno.test("拆解卡自查（PR 8 主審第 1 輪）：基準拿得到卡的，開著也拿得到——模型每一份都寫滿教他約的句子（建議句、下一步、注意點、Game 兩句台詞全在約）仍然 200、最多兩發；第一份在約、第二份模型出錯或寫壞，也用第一份補救成 200", async () => {
+  for (const mode of MODES) {
+    const game = mode === "game";
+    const full = debriefDraft(game, {
+      suggestedLine: INVITING,
+      watchouts: [
+        "她說「也太快了吧 先聊聊」，下次直接約她週六下午喝咖啡。",
+      ],
+      nextInviteMove: "下次直接約她週六見面。過兩天再約她一次。",
+      ...(game
+        ? {
+          gameBreakdown: {
+            nextFirstLine: INVITING_2,
+            inviteDirection: "下次直接約她週日吃拉麵。再邀她一次。",
+          },
+        }
+        : {}),
+    });
+    for (const hold of HOLDS) {
+      for (
+        const [name, drafts] of [
+          ["每一份都在約", many<string | Error>(full)],
+          ["第二份模型出錯", [full, ...many<string | Error>(new Error("529"))]],
+          ["第二份不是 JSON", [full, ...many<string | Error>("這不是 JSON")]],
+          ["第二份空物件", [full, ...many<string | Error>("{}")]],
+        ] as const
+      ) {
+        const where = `${mode} ${hold} ${name}`;
+        const on = await debrief({ mode, hold, env: ON, drafts: [...drafts] });
+        const off = await debrief({
+          mode,
+          hold,
+          env: AGENCY,
+          drafts: [...drafts],
+        });
+        assertEquals([off.status, off.calls], [200, 1], where + off.body);
+        assertEquals(on.status, 200, where + on.body);
+        assert(on.calls <= 2, where);
+        assertEquals(
+          on.rpcs.filter((fn) => fn === "record_practice_debrief").length,
+          off.rpcs.filter((fn) => fn === "record_practice_debrief").length,
+          where,
+        );
+        // 優點與機率理由沒被動到。
+        assertEquals(on.card.strengths, off.card.strengths, where);
+      }
+    }
   }
 });
 

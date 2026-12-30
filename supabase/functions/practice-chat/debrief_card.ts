@@ -370,11 +370,6 @@ let guardTranscript = "";
  * 守門跟沒有這個功能時一樣（同 #166 主審 P2）。
  */
 let guardExtraVisibleLabels: readonly string[] = [];
-/**
- * heat-response-v1：回應開著（照這張卡實際用的模式）時才有值，其餘時候是 undefined，守門跟
- * 沒有這個功能時一樣。
- */
-let guardExtraChineseLabels: readonly string[] | undefined;
 /** 只有玩家那幾則（代稱判定的結構來源，不含她的回覆）。 */
 let guardUserTranscript = "";
 /** #197：`parseDebriefCard` 第二次解析（玩家整段照原字）用的資料。 */
@@ -392,9 +387,6 @@ function rejectInternalLabelLeak(value: string) {
     transcript: guardTranscript,
     ...(guardExtraVisibleLabels.length > 0
       ? { extraVisibleLabels: guardExtraVisibleLabels }
-      : {}),
-    ...(guardExtraChineseLabels !== undefined
-      ? { extraChineseLabels: guardExtraChineseLabels }
       : {}),
   });
 }
@@ -1585,11 +1577,6 @@ export function parseDebriefCard(
      * （CIRCLE_DM_QUOTE_VISIBLE_LABELS）也交給可見文字的守門。省略＝只看全域的標籤表。
      */
     extraVisibleLabels?: readonly string[];
-    /**
-     * heat-response-v1：「你對他好奇的時候」那個標題（`PROBE_GUIDE_HIDDEN_HEADINGS`）也交給
-     * 可見文字的守門。省略＝只看全域的標籤表。
-     */
-    extraChineseLabels?: readonly string[];
   } = {},
 ): DebriefCard {
   const card = parseDebriefCardOnce(raw, opts, null);
@@ -1629,7 +1616,6 @@ function parseDebriefCardOnce(
   guardVerbatimPass = verbatimPass;
   guardSpicyAllowed = opts.spicyAllowed === true;
   guardExtraVisibleLabels = opts.extraVisibleLabels ?? [];
-  guardExtraChineseLabels = opts.extraChineseLabels;
   // 第二刀 A 組原話豁免：代號詞出現在本局對話原文就可引用。
   guardTranscript = (opts.turns ?? []).map((turn) => turn.text).join("\n");
   // 2026-09-06：點評欄可以引用**玩家自己打過的**冒犯字眼（代稱後再過守門）。

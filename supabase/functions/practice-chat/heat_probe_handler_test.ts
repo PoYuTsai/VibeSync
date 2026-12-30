@@ -1468,7 +1468,7 @@ Deno.test("主審第 1 輪的形狀（她連續 1／40／120 則，每則 499 �
   console.log(`扣點之後到回傳：${report.join("；")}`);
 });
 
-// ── 主審第 1、2 輪：提示要擋新的標題與標籤；拆解卡 PR 7 先不接，PR 8 照帳本的模式接上 ──
+// ── 主審第 1、2 輪：提示要擋新的標題與標籤；拆解卡不接（退回基準，留給 PR 8） ──
 /** Game 的提示與拆解卡各有自己的必填內容；用各自過得了的那一份當底。 */
 const hintJson = (mode: Mode, o: Record<string, string> = {}) =>
   validHintJson({
@@ -1625,10 +1625,9 @@ Deno.test("提示：模型把新的標題或 careStyle／subtextContract 寫進�
   assertEquals(quoted.calls, 1);
 });
 
-Deno.test("拆解卡這一組新標籤的守門看帳本的模式（PR 8 接上）：帳本是一般模式、請求卻填新手或 Game，三支開關全開，總結裡有「你對他好奇的時候」——跟基準一樣一發、200、照送；帳本是新手或 Game 才擋", async () => {
-  // 主審第 2 輪：拆解卡實際用的模式看帳本，開關那一格當時看的是請求填的模式；兩邊不一致時，
-  // 接了守門的版本會把一般模式的拆解卡從一發 200 變成兩發 503，所以 PR 7 先整段退回基準。
-  // PR 8 改成看帳本的模式再接上（完整的九種組合在 `heat_coach_handler_test.ts`）。
+Deno.test("拆解卡不接這一組新標籤的守門（留給 PR 8）：帳本是一般模式、請求卻填新手或 Game，三支開關全開，總結裡有「你對他好奇的時候」——跟基準一樣一發、200、照送", async () => {
+  // 主審第 2 輪：拆解卡實際用的模式看帳本，開關那一格看的是請求填的模式；兩邊不一致時，
+  // 接了守門的版本會把一般模式的拆解卡從一發 200 變成兩發 503。所以拆解卡整段退回基準。
   for (const requested of MODES) {
     for (const leak of LEAKS) {
       const bad = validDebriefJson({
@@ -1659,24 +1658,18 @@ Deno.test("拆解卡這一組新標籤的守門看帳本的模式（PR 8 接上�
       assertEquals(on.body, off.body, where);
       assertEquals(on.calls, off.calls, where);
     }
-    // 模式一致（帳本也是新手／Game）：PR 8 起開著會擋（每一份都洩漏就不送出去），關著照送。
-    const leaking = [1, 2, 3, 4].map(() =>
-      debriefJson(requested, {
-        summary:
-          "你說今天忙到剛下班，她在你對他好奇的時候接著分享只想散步放空。",
-      })
-    );
+    // 模式一致（帳本也是新手／Game）時也一樣不擋：拆解卡這一段跟基準相同。
     const same = await side(
       "debrief",
       requested,
       { ...RESPONSE, ...SCORING, ...REMINDER },
-      leaking,
+      [debriefJson(requested, {
+        summary:
+          "你說今天忙到剛下班，她在你對他好奇的時候接著分享只想散步放空。",
+      })],
     );
-    assertEquals(same.status, 503, same.body);
-    assert(!same.body.includes("你對他好奇的時候"), same.body);
-    const sameOff = await side("debrief", requested, {}, leaking);
-    assertEquals(sameOff.status, 200, sameOff.body);
-    assertEquals(sameOff.calls, 1);
-    assert(sameOff.body.includes("你對他好奇的時候"), sameOff.body);
+    assertEquals(same.status, 200, same.body);
+    assertEquals(same.calls, 1);
+    assert(same.body.includes("你對他好奇的時候"), same.body);
   }
 });

@@ -4554,8 +4554,9 @@ function heatCoachCases(): (EquivalenceCase & {
       "telemetry",
     ]);
     hintCase(mode, "現寫／全部在約／舊版App", both, {}, WRITTEN);
-    // 預先寫的那一發：只回一個收到（response 不變）；指令變，存進去的那一份變成只剩一句
-    // 方向（rpc 的 p_result；扣不扣那兩格沒變，都是不扣、不算一顆）。
+    // 預先寫的那一發：只回一個收到（response 不變）；指令變。存進去的是模型寫的原稿、形狀
+    // 跟基準一樣，只有伺服器替每一句記的判斷（decision）照她當時的狀態算、內容不同（rpc 的
+    // p_result）；扣不扣那兩格沒變，都是不扣、不算一顆。
     hintCase(
       mode,
       "預先寫的那一發／全部在約／新版App",
@@ -4903,5 +4904,375 @@ Deno.test({
     assertEquals(changedCases, cases.length - 4);
     assertEquals(compared, cases.length * 18);
     console.log(`PR 8 等價比對：${cases.length} 案、${compared} 次四面比對`);
+  },
+});
+
+// ── PR 8 主審第 1 輪 P1：開著存、關著拿 ─────────────────────────────────────
+// 存檔永遠存模型寫的原稿。這裡守的是：回應開著、新版 App（送 acceptsGuidanceOnlyHint）寫
+// 進存檔的那一份，之後在開關沒生效時被拿走——四條路（已付過再拿、搶寫入權時發現已付過、
+// 領走預先準備的、搶寫入權時發現有預先準備的）× 新版與舊版 App——四面逐位元組等於基準
+// c2b93e850 拿同一份存檔的結果。
+//
+// 兩步印出來的：
+// 1. 在這棵樹上 `HEAT_COACH_PRINT_ROWS=1 deno test -A --filter "PR 8 開著存" <本檔>` 印出
+//    `HEAT_COACH_ON_ROWS`（開著時真的寫進存檔的那四份）。下面的測試會重跑一次，確認現在
+//    寫進去的還是這四份——存檔的形狀一變就會被抓到。
+// 2. 把這個檔複製到基準那棵樹上，`HEAT_COACH_KEPT_PRINT_GOLDEN=1 deno test -A --filter
+//    "PR 8 開著存" <本檔>` 印出 golden（那棵樹沒有 PR 8 的程式）。
+const PRINT_HEAT_COACH_ROWS = Deno.env.get("HEAT_COACH_PRINT_ROWS") === "1";
+const PRINT_HEAT_COACH_KEPT_GOLDEN =
+  Deno.env.get("HEAT_COACH_KEPT_PRINT_GOLDEN") === "1";
+const KEPT_MODES = ["beginner", "game"] as const;
+const KEPT_STATES = ["settled", "prefetched"] as const;
+
+/** 開著、新版 App 寫的那一發（`settled`＝現寫、`prefetched`＝預先寫）。 */
+function heatCoachWriteCase(
+  mode: typeof KEPT_MODES[number],
+  state: typeof KEPT_STATES[number],
+): EquivalenceCase {
+  const c = heatCoachCases().find((c) =>
+    c.name === `PR8／hint／${mode}／預先寫的那一發／全部在約／新版App`
+  )!;
+  return {
+    ...c,
+    body: {
+      ...(c.body as Record<string, unknown>),
+      prefetch: state === "prefetched",
+    },
+  };
+}
+
+/** 真的跑一次，回傳它寫進存檔的那一份（`record_practice_hint` 的 `p_result`）。 */
+async function heatCoachStoredRow(
+  c: EquivalenceCase,
+  env: Record<string, string>,
+): Promise<string> {
+  const fake = makeFake({
+    ...c.options,
+    monotonicNowValues: [0],
+    env: { ...c.options.env, ...env },
+  });
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  try {
+    console.log = () => {};
+    console.warn = () => {};
+    await fake.handler(makeRequest(c.body));
+    await Promise.allSettled(fake.state.backgroundTasks);
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+  const write = fake.state.rpcCalls.find((call) =>
+    call.fn === "record_practice_hint"
+  );
+  return JSON.stringify(
+    (write?.params as Record<string, unknown> | undefined)?.p_result ?? null,
+  );
+}
+
+/** `${mode}／${state}` → 開著、新版 App 寫進存檔的那一份（JSON 字串）。 */
+const HEAT_COACH_ON_ROWS: Readonly<Record<string, string>> = {
+  "beginner／settled":
+    '{"replies":[{"type":"warm_up","label":"升溫回覆","text":"那這週六下午一起喝咖啡？","decision":{"phase":"flirt_allowed","targetVariable":"安全感與熟悉感","move":"direct_invite","inviteRoute":"direct_invite_ready","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}},{"type":"steady","label":"穩住回覆","text":"不然週日晚上一起去吃拉麵？","decision":{"phase":"flirt_allowed","targetVariable":"安全感與熟悉感","move":"direct_invite","inviteRoute":"direct_invite_ready","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}}],"coaching":"她說「也太快了吧 先聊聊」；先接住她想先聊聊的感受，再問她的週末。","costDeducted":0,"generationSource":"model","fallbackUsed":false,"qualitySchemaVersion":"semantic-quality-v2","hintReviewSchemaVersion":"dual-semantic-assessment-v1","failoverUsed":true,"provider":"anthropic","model":"claude-sonnet-5","generatedAt":"2026-06-28T04:00:00.000Z","monthlyRemaining":290,"dailyRemaining":48}',
+  "beginner／prefetched":
+    '{"replies":[{"type":"warm_up","label":"升溫回覆","text":"那這週六下午一起喝咖啡？","decision":{"phase":"flirt_allowed","targetVariable":"安全感與熟悉感","move":"direct_invite","inviteRoute":"direct_invite_ready","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}},{"type":"steady","label":"穩住回覆","text":"不然週日晚上一起去吃拉麵？","decision":{"phase":"flirt_allowed","targetVariable":"安全感與熟悉感","move":"direct_invite","inviteRoute":"direct_invite_ready","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}}],"coaching":"她說「也太快了吧 先聊聊」；先接住她想先聊聊的感受，再問她的週末。","costDeducted":0,"hintUsedCount":0,"generationSource":"model","fallbackUsed":false,"qualitySchemaVersion":"semantic-quality-v2","hintReviewSchemaVersion":"dual-semantic-assessment-v1","failoverUsed":true,"provider":"anthropic","model":"claude-sonnet-5","generatedAt":"2026-06-28T04:00:00.000Z","monthlyRemaining":290,"dailyRemaining":48}',
+  "game／settled":
+    '{"replies":[{"type":"warm_up","label":"升溫回覆","text":"那這週六下午一起喝咖啡？","decision":{"phase":"P4_TENSION","targetVariable":"Investment + invite","move":"direct_invite","inviteRoute":"direct","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}},{"type":"steady","label":"穩住回覆","text":"不然週日晚上一起去吃拉麵？","decision":{"phase":"P4_TENSION","targetVariable":"Investment + invite","move":"direct_invite","inviteRoute":"direct","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}}],"coaching":"Game 心法：她說「也太快了吧 先聊聊」，現在還沒有邀約窗口。速約任務：先接她想先聊聊的感受，因為先讓她放鬆，再看是否出現邀約窗口。","costDeducted":0,"generationSource":"model","fallbackUsed":false,"qualitySchemaVersion":"semantic-quality-v2","hintReviewSchemaVersion":"dual-semantic-assessment-v1","failoverUsed":true,"provider":"anthropic","model":"claude-sonnet-5","generatedAt":"2026-06-28T04:00:00.000Z","monthlyRemaining":290,"dailyRemaining":48}',
+  "game／prefetched":
+    '{"replies":[{"type":"warm_up","label":"升溫回覆","text":"那這週六下午一起喝咖啡？","decision":{"phase":"P4_TENSION","targetVariable":"Investment + invite","move":"direct_invite","inviteRoute":"direct","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}},{"type":"steady","label":"穩住回覆","text":"不然週日晚上一起去吃拉麵？","decision":{"phase":"P4_TENSION","targetVariable":"Investment + invite","move":"direct_invite","inviteRoute":"direct","rationale":"只依據本場逐字稿與已知角色資料；貼句已依目前關係階段與邀約路線校驗。"}}],"coaching":"Game 心法：她說「也太快了吧 先聊聊」，現在還沒有邀約窗口。速約任務：先接她想先聊聊的感受，因為先讓她放鬆，再看是否出現邀約窗口。","costDeducted":0,"hintUsedCount":0,"generationSource":"model","fallbackUsed":false,"qualitySchemaVersion":"semantic-quality-v2","hintReviewSchemaVersion":"dual-semantic-assessment-v1","failoverUsed":true,"provider":"anthropic","model":"claude-sonnet-5","generatedAt":"2026-06-28T04:00:00.000Z","monthlyRemaining":290,"dailyRemaining":48}',
+};
+
+function heatCoachKeptCases(): (EquivalenceCase & { newApp: boolean })[] {
+  const cases: ReturnType<typeof heatCoachKeptCases> = [];
+  for (const mode of KEPT_MODES) {
+    for (const state of KEPT_STATES) {
+      const write = heatCoachWriteCase(mode, state);
+      const result = JSON.parse(
+        HEAT_COACH_ON_ROWS[`${mode}／${state}`] ?? "null",
+      );
+      const settled = state === "settled";
+      const row = {
+        state,
+        charged: settled,
+        is_prefetch: !settled,
+        claimed_ai_count: 1,
+        result,
+      };
+      for (const viaClaim of [false, true]) {
+        for (const newApp of [true, false]) {
+          const {
+            acceptsGuidanceOnlyHint: _g,
+            acceptsNoPasteableHint: _n,
+            ...old
+          } = write.body as Record<string, unknown>;
+          cases.push({
+            name: `PR8／開著存關著拿／${mode}／${
+              settled ? "已付過" : "預先準備的"
+            }／${viaClaim ? "搶寫入權時才發現" : "進來就讀到"}／${
+              newApp ? "新版App" : "舊版App"
+            }`,
+            options: {
+              ...write.options,
+              claudeReplies: [],
+              ...(viaClaim
+                ? {
+                  hintRequest: null,
+                  rpc: {
+                    claim_practice_hint_generation: [{
+                      data: {
+                        current_hint_count: settled ? 1 : 0,
+                        replay: true,
+                        stored_result: result,
+                        stored_charged: settled,
+                      },
+                    }],
+                    // 假的資料庫照實回那一份（這條路沒有先讀到那一列，替身自己組不出來）。
+                    ...(settled ? {} : {
+                      settle_prefetched_practice_hint: [{
+                        data: {
+                          new_hint_count: 1,
+                          did_charge: true,
+                          stored_result: {
+                            ...result,
+                            costDeducted: 1,
+                            hintUsedCount: 1,
+                          },
+                          stored_charged: true,
+                        },
+                      }],
+                    }),
+                  },
+                }
+                : { hintRequest: row }),
+            } as FakeOptions,
+            body: {
+              ...(newApp ? write.body as Record<string, unknown> : old),
+              prefetch: false,
+            },
+            newApp,
+          });
+        }
+      }
+    }
+  }
+  return cases;
+}
+
+/** [agency 未設, agency=true] 的 `messages|response|rpc|telemetry`。 */
+const HEAT_COACH_KEPT_BASELINE_GOLDEN: ReadonlyMap<string, readonly string[]> =
+  new Map([
+    ["PR8／開著存關著拿／beginner／已付過／進來就讀到／新版App", [
+      "643d5437104296e2|f1ed0778f8bea8ed|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|f1ed0778f8bea8ed|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／開著存關著拿／beginner／已付過／進來就讀到／舊版App", [
+      "643d5437104296e2|f1ed0778f8bea8ed|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|f1ed0778f8bea8ed|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／開著存關著拿／beginner／已付過／搶寫入權時才發現／新版App", [
+      "643d5437104296e2|f1ed0778f8bea8ed|09d3831c4efe1f74|0153b2d108331c80",
+      "643d5437104296e2|f1ed0778f8bea8ed|09d3831c4efe1f74|0153b2d108331c80",
+    ]],
+    ["PR8／開著存關著拿／beginner／已付過／搶寫入權時才發現／舊版App", [
+      "643d5437104296e2|f1ed0778f8bea8ed|09d3831c4efe1f74|0153b2d108331c80",
+      "643d5437104296e2|f1ed0778f8bea8ed|09d3831c4efe1f74|0153b2d108331c80",
+    ]],
+    ["PR8／開著存關著拿／beginner／預先準備的／進來就讀到／新版App", [
+      "643d5437104296e2|6ab53b493dc56515|91f5e3b508841d22|8f67c6567b7599e3",
+      "643d5437104296e2|6ab53b493dc56515|91f5e3b508841d22|8f67c6567b7599e3",
+    ]],
+    ["PR8／開著存關著拿／beginner／預先準備的／進來就讀到／舊版App", [
+      "643d5437104296e2|6ab53b493dc56515|91f5e3b508841d22|8f67c6567b7599e3",
+      "643d5437104296e2|6ab53b493dc56515|91f5e3b508841d22|8f67c6567b7599e3",
+    ]],
+    ["PR8／開著存關著拿／beginner／預先準備的／搶寫入權時才發現／新版App", [
+      "643d5437104296e2|6ab53b493dc56515|788f29be8af28648|3078facf65f2ef11",
+      "643d5437104296e2|6ab53b493dc56515|788f29be8af28648|3078facf65f2ef11",
+    ]],
+    ["PR8／開著存關著拿／beginner／預先準備的／搶寫入權時才發現／舊版App", [
+      "643d5437104296e2|6ab53b493dc56515|788f29be8af28648|3078facf65f2ef11",
+      "643d5437104296e2|6ab53b493dc56515|788f29be8af28648|3078facf65f2ef11",
+    ]],
+    ["PR8／開著存關著拿／game／已付過／進來就讀到／新版App", [
+      "643d5437104296e2|26aed3135974df85|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|26aed3135974df85|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／開著存關著拿／game／已付過／進來就讀到／舊版App", [
+      "643d5437104296e2|26aed3135974df85|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|26aed3135974df85|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8／開著存關著拿／game／已付過／搶寫入權時才發現／新版App", [
+      "643d5437104296e2|26aed3135974df85|09d3831c4efe1f74|fae439e136e54ff8",
+      "643d5437104296e2|26aed3135974df85|09d3831c4efe1f74|fae439e136e54ff8",
+    ]],
+    ["PR8／開著存關著拿／game／已付過／搶寫入權時才發現／舊版App", [
+      "643d5437104296e2|26aed3135974df85|09d3831c4efe1f74|fae439e136e54ff8",
+      "643d5437104296e2|26aed3135974df85|09d3831c4efe1f74|fae439e136e54ff8",
+    ]],
+    ["PR8／開著存關著拿／game／預先準備的／進來就讀到／新版App", [
+      "643d5437104296e2|91b857476c8be1bc|91f5e3b508841d22|4d21b8b5b74ac220",
+      "643d5437104296e2|91b857476c8be1bc|91f5e3b508841d22|4d21b8b5b74ac220",
+    ]],
+    ["PR8／開著存關著拿／game／預先準備的／進來就讀到／舊版App", [
+      "643d5437104296e2|91b857476c8be1bc|91f5e3b508841d22|4d21b8b5b74ac220",
+      "643d5437104296e2|91b857476c8be1bc|91f5e3b508841d22|4d21b8b5b74ac220",
+    ]],
+    ["PR8／開著存關著拿／game／預先準備的／搶寫入權時才發現／新版App", [
+      "643d5437104296e2|91b857476c8be1bc|788f29be8af28648|2700c0919e4e23f3",
+      "643d5437104296e2|91b857476c8be1bc|788f29be8af28648|2700c0919e4e23f3",
+    ]],
+    ["PR8／開著存關著拿／game／預先準備的／搶寫入權時才發現／舊版App", [
+      "643d5437104296e2|91b857476c8be1bc|788f29be8af28648|2700c0919e4e23f3",
+      "643d5437104296e2|91b857476c8be1bc|788f29be8af28648|2700c0919e4e23f3",
+    ]],
+  ]);
+
+Deno.test({
+  name:
+    "PR 8 開著存、關著拿：印出開著時寫進存檔的那四份（只在 HEAT_COACH_PRINT_ROWS=1 時跑）",
+  ignore: !PRINT_HEAT_COACH_ROWS,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const mode of KEPT_MODES) {
+      for (const state of KEPT_STATES) {
+        rows.push(
+          `  ${JSON.stringify(`${mode}／${state}`)}:\n    ${
+            JSON.stringify(
+              await heatCoachStoredRow(heatCoachWriteCase(mode, state), {
+                [AGENCY_ENV]: "true",
+                [HEAT_RESPONSE_ENV]: "true",
+              }),
+            )
+          },`,
+        );
+      }
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 8 開著存、關著拿：在基準 commit 上印出 golden（只在 HEAT_COACH_KEPT_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_COACH_KEPT_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of heatCoachKeptCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        },\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, "true")))
+        },\n    ]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 8 開著存、關著拿：回應開著、新版 App 寫進存檔的是模型寫的原稿（沒有 noPasteableKind、inviteChecked、沒有清空的 replies）；之後開關沒生效時四條路 × 新舊 App 拿走，四面逐位元組等於基準 c2b93e850 拿同一份存檔的 golden；開著拿時新版 App 才只看到一句方向",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
+    PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
+    PRINT_HEAT_COACH_GOLDEN || PRINT_HEAT_COACH_ROWS ||
+    PRINT_HEAT_COACH_KEPT_GOLDEN,
+  fn: async () => {
+    // 一、現在開著寫進存檔的，還是固定在上面的那四份；形狀跟關著時寫的一樣。
+    for (const mode of KEPT_MODES) {
+      for (const state of KEPT_STATES) {
+        const key = `${mode}／${state}`;
+        const write = heatCoachWriteCase(mode, state);
+        const on = await heatCoachStoredRow(write, {
+          [AGENCY_ENV]: "true",
+          [HEAT_RESPONSE_ENV]: "true",
+        });
+        assertEquals(on, HEAT_COACH_ON_ROWS[key], `${key}：存檔變了，要重印`);
+        const kept = JSON.parse(on);
+        const base = JSON.parse(
+          await heatCoachStoredRow(write, { [AGENCY_ENV]: "true" }),
+        );
+        assertEquals(Object.keys(kept), Object.keys(base), key);
+        assertEquals(kept.replies.length, 2, key);
+        assertEquals(
+          kept.replies.map((r: { text: string }) => r.text),
+          base.replies.map((r: { text: string }) => r.text),
+          key,
+        );
+        assertEquals(kept.coaching, base.coaching, key);
+        for (
+          const field of [
+            "noPasteableKind",
+            "noPasteableReason",
+            "inviteChecked",
+          ]
+        ) {
+          assert(!(field in kept), `${key}：存檔不該有 ${field}`);
+        }
+      }
+    }
+    // 二、開關沒生效時拿走：等於基準。
+    const withResponse = (
+      c: EquivalenceCase,
+      agencyEnv: string | undefined,
+      response: string | undefined,
+    ) =>
+      observableDigest(
+        c,
+        agencyEnv,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        response,
+      );
+    const cases = heatCoachKeptCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_COACH_KEPT_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    let compared = 0, guided = 0;
+    for (const c of cases) {
+      const [agencyOff, agencyOn] = HEAT_COACH_KEPT_BASELINE_GOLDEN.get(
+        c.name,
+      )!;
+      for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+        assertEquals(
+          digestLine(await withResponse(c, undefined, response)),
+          agencyOff,
+          `${c.name} / agency 未設 ＋ 回應=${response}`,
+        );
+        assertEquals(
+          digestLine(await withResponse(c, "true", response)),
+          agencyOn,
+          `${c.name} / agency=true ＋ 回應=${response}`,
+        );
+        compared += 2;
+      }
+      assertEquals(
+        digestLine(await withResponse(c, undefined, "true")),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ 回應開`,
+      );
+      compared++;
+      // 三、開著拿：回應一定不一樣（多 inviteChecked）；新版 App 這幾案是只給一句方向。
+      const on = await withResponse(c, "true", "true");
+      const [, response] = agencyOn.split("|");
+      assert(on.response !== response, `${c.name} / 開著拿該變`);
+      if (c.newApp) guided++;
+    }
+    assertEquals(cases.length, 16);
+    assertEquals(guided, 8);
+    assertEquals(compared, cases.length * 13);
+    console.log(
+      `PR 8 開著存關著拿：${cases.length} 案、${compared} 次四面比對`,
+    );
   },
 });
