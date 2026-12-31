@@ -5688,6 +5688,183 @@ void main() {
       expect(c.currentState.hintNoPasteableReason, isNull);
     });
 
+    // ── 練習室升溫 PR 8（App 端）：「只給一句方向」──
+    test('只給方向的 live 提示：畫面狀態標成只有方向，她回下一則就清掉', () async {
+      final c = await makeRevealed();
+      await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler =
+          (_, {profile}) async => reply(cost: 0, hintUsedCount: 0);
+      await c.sendMessage('hello');
+      api.hintHandler = (_, {profile}) async => PracticeHintResult(
+            replies: const [],
+            noPasteableReason: '她說過先不要見面。接著她剛才的話聊就好。',
+            noPasteableKind: kPracticeHintGuidanceOnly,
+            coaching: '先接住她剛說的，普通聊天就好。',
+            costDeducted: 0,
+            hintUsedCount: 1,
+            monthlyRemaining: 28,
+            dailyRemaining: 13,
+            qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+          );
+
+      await c.requestHint();
+
+      expect(c.currentState.hintFailed, false);
+      expect(c.currentState.hintReplies, isEmpty);
+      expect(c.currentState.hintIsGuidanceOnly, isTrue);
+      expect(c.currentState.hintNoPasteableReason, '她說過先不要見面。接著她剛才的話聊就好。');
+      expect(c.currentState.hintCoaching, '先接住她剛說的，普通聊天就好。');
+      expect(c.currentState.hintUsedCount, 1);
+
+      await c.sendMessage('那妳今天過得怎麼樣');
+
+      expect(c.currentState.hintNoPasteableReason, isNull);
+      expect(c.currentState.hintIsGuidanceOnly, isFalse);
+    });
+
+    test('沒有 noPasteableKind 的空提示：不標成只有方向（今天的行為）', () async {
+      final c = await makeRevealed();
+      await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler =
+          (_, {profile}) async => reply(cost: 0, hintUsedCount: 0);
+      await c.sendMessage('hello');
+      api.hintHandler = (_, {profile}) async => PracticeHintResult(
+            replies: const [],
+            noPasteableReason: '她已經明確要求停止聯絡，這輪沒有適合送出的句子。',
+            coaching: '尊重她的拒絕，這局該學的是辨識收手時刻。',
+            costDeducted: 1,
+            hintUsedCount: 1,
+            monthlyRemaining: 28,
+            dailyRemaining: 13,
+            qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+          );
+
+      await c.requestHint();
+
+      expect(c.currentState.hintNoPasteableReason, contains('停止聯絡'));
+      expect(c.currentState.hintIsGuidanceOnly, isFalse);
+
+      // 一般提示也不會被標到。
+      await c.sendMessage('好，我知道了');
+      api.hintHandler = (_, {profile}) async => hintResult(hintUsedCount: 2);
+      await c.requestHint();
+      expect(c.currentState.hintReplies, hasLength(2));
+      expect(c.currentState.hintIsGuidanceOnly, isFalse);
+    });
+
+    test('只給方向之後同一輪再拿到停止聯絡的空提示：回到原本的保護畫面', () async {
+      final c = await makeRevealed();
+      await c.setPracticeLearningMode(PracticeLearningMode.beginner);
+      api.sendHandler =
+          (_, {profile}) async => reply(cost: 0, hintUsedCount: 0);
+      await c.sendMessage('hello');
+      PracticeHintResult empty({required String reason, String? kind}) =>
+          PracticeHintResult(
+            replies: const [],
+            noPasteableReason: reason,
+            noPasteableKind: kind,
+            coaching: '教練說明。',
+            costDeducted: kind == null ? 1 : 0,
+            hintUsedCount: kind == null ? 2 : 1,
+            monthlyRemaining: 28,
+            dailyRemaining: 13,
+            qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+          );
+      api.hintHandler = (_, {profile}) async => empty(
+            reason: '她想先聊聊。接著她剛才的話聊就好。',
+            kind: kPracticeHintGuidanceOnly,
+          );
+      await c.requestHint();
+      expect(c.currentState.hintIsGuidanceOnly, isTrue);
+
+      api.hintHandler =
+          (_, {profile}) async => empty(reason: '她已經明確要求停止聯絡，這輪沒有適合送出的句子。');
+      await c.requestHint();
+
+      expect(c.currentState.hintNoPasteableReason, contains('停止聯絡'));
+      expect(c.currentState.hintIsGuidanceOnly, isFalse);
+    });
+
+    test('copyWith：換掉說明卻沒講種類，就不是只有方向', () async {
+      final fresh = (await makeRevealed()).currentState;
+      expect(fresh.hintIsGuidanceOnly, isFalse);
+      final guided = fresh.copyWith(
+        hintNoPasteableReason: '她想先聊聊。接著她剛才的話聊就好。',
+        hintIsGuidanceOnly: true,
+      );
+      expect(guided.hintIsGuidanceOnly, isTrue);
+      // 沒動說明：沿用。
+      expect(guided.copyWith(hintUsedCount: 2).hintIsGuidanceOnly, isTrue);
+      // 換成別的說明、或清掉：回到 false。
+      expect(
+        guided.copyWith(hintNoPasteableReason: '她已經封鎖你。').hintIsGuidanceOnly,
+        isFalse,
+      );
+      expect(
+        guided.copyWith(hintNoPasteableReason: null).hintIsGuidanceOnly,
+        isFalse,
+      );
+      // 明講就照講的。
+      expect(
+        guided
+            .copyWith(
+              hintNoPasteableReason: '她說過先不要見面。接著她剛才的話聊就好。',
+              hintIsGuidanceOnly: true,
+            )
+            .hintIsGuidanceOnly,
+        isTrue,
+      );
+    });
+
+    test('重開 App：存好的「只給方向」讀回來還是只有方向；舊存檔照今天', () async {
+      for (final guidance in [true, false]) {
+        final appliedStore = InMemoryPracticeAppliedHintStore();
+        final sessionId = 'restore-guidance-$guidance';
+        final session = PracticeSession(
+          id: sessionId,
+          createdAt: DateTime(2026, 12, 31, 9),
+          aiReplyCount: 1,
+          messages: const [
+            PracticeMessage(role: 'user', text: '這週末要不要一起去看展'),
+            PracticeMessage(role: 'ai', text: '我這陣子想先聊聊就好'),
+          ],
+          profileId: 'practice_girl_005',
+          practiceMode: 'beginner',
+          temperatureScore: 30,
+          hintUsedCount: 1,
+        );
+        // 走真的存檔格式：先轉成 JSON 再讀回來（舊存檔＝沒有 noPasteableKind 這一格）。
+        final stored = PracticeHintResult(
+          replies: const [],
+          noPasteableReason:
+              guidance ? '她想先聊聊。接著她剛才的話聊就好。' : '她已經明確要求停止聯絡，這輪沒有適合送出的句子。',
+          noPasteableKind: guidance ? kPracticeHintGuidanceOnly : null,
+          coaching: '教練說明。',
+          costDeducted: guidance ? 0 : 1,
+          hintUsedCount: 1,
+          qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+        ).toJson();
+        expect(stored.containsKey('noPasteableKind'), guidance);
+        await appliedStore.save(PracticeAppliedHintContext(
+          sessionId: sessionId,
+          turns: const [],
+          latestHint: PracticeSuccessfulHintSnapshot(
+            aiCount: 1,
+            requestId: 'restore-guidance-hint',
+            qualitySchemaVersion: kPracticeHintQualitySchemaVersion,
+            result: PracticeHintResult.fromJson(stored)!,
+          ),
+        ));
+
+        final c = makeControllerFrom(session, appliedHintStore: appliedStore);
+        await pumpEventQueue();
+
+        expect(c.currentState.hintReplies, isEmpty);
+        expect(c.currentState.hintNoPasteableReason, isNotNull);
+        expect(c.currentState.hintIsGuidanceOnly, guidance);
+      }
+    });
+
     test('outdated live Hint response is not rendered or persisted', () async {
       final pendingStore = InMemoryPracticePendingHintStore();
       final appliedStore = InMemoryPracticeAppliedHintStore();

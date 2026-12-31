@@ -993,6 +993,10 @@ class PracticeChatApiService {
       // noPasteableReason）。server 缺席一律 fail-closed 回舊契約，所以舊 build
       // 不會收到自己畫不出來的 payload（比照 catalogSize 的做法）。
       'acceptsNoPasteableHint': true,
+      // 能力宣告：這個 build 分得出兩種空提示——回應帶 `noPasteableKind: "guidance"` 是
+      // 「她還想聊，只給一句方向」，沒帶是「她要求停止聯絡」。提示與預取提示都送（伺服器
+      // 兩條路都讀）；只認布林 true，舊伺服器與開關關著的伺服器忽略這一格。
+      'acceptsGuidanceOnlyHint': true,
       if (normalizedRequestId != null && normalizedRequestId.isNotEmpty)
         'requestId': normalizedRequestId,
       if (expectedAiCount != null) 'expectedAiCount': expectedAiCount,
@@ -2083,6 +2087,12 @@ class PracticeChatApiService {
       replies: replies,
       coaching: coaching.trim(),
       noPasteableReason: noPasteableReason,
+      // 只認 "guidance"，而且要沒有可貼句、有說明；其他值或缺少＝照原本的畫面。
+      noPasteableKind: practiceHintNoPasteableKind(
+        data['noPasteableKind'],
+        hasReplies: replies.isNotEmpty,
+        hasReason: noPasteableReason != null,
+      ),
       costDeducted: _asInt(data['costDeducted']) ?? 0,
       hintUsedCount: _asInt(data['hintUsedCount']) ?? 0,
       monthlyRemaining: _asInt(data['monthlyRemaining']),

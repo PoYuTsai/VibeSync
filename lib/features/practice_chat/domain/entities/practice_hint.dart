@@ -118,6 +118,23 @@ class PracticeHintReply {
   }
 }
 
+/// 回應的 `noPasteableKind` 只認這一個值（伺服器 `hint.ts` 的 `noPasteableKind?: "guidance"`）：
+/// 她還想聊，只是這次沒有適合直接送出的句子，只給一句方向。
+const String kPracticeHintGuidanceOnly = 'guidance';
+
+/// 把回應或本機存檔裡的 `noPasteableKind` 收成認得的值。
+///
+/// 只有「沒有可貼句、有說明、值剛好是 [kPracticeHintGuidanceOnly]」才算；缺少、別的字、
+/// 別的型別、或還有可貼句時一律回 null＝照原本的畫面（要求停止聯絡的保護畫面，或一般提示）。
+String? practiceHintNoPasteableKind(
+  dynamic raw, {
+  required bool hasReplies,
+  required bool hasReason,
+}) =>
+    !hasReplies && hasReason && raw == kPracticeHintGuidanceOnly
+        ? kPracticeHintGuidanceOnly
+        : null;
+
 class PracticeHintResult {
   /// 可直接貼上的兩個選項。她已封鎖／明確要求停止聯絡時為空，此時
   /// [noPasteableReason] 必有值——「本輪沒有可貼句」是合法結果不是失敗
@@ -127,6 +144,10 @@ class PracticeHintResult {
 
   /// 非空＝本輪不給可貼句，這是原因說明。UI 要用小字呈現，避免被誤複製。
   final String? noPasteableReason;
+
+  /// 沒有可貼句的種類。[kPracticeHintGuidanceOnly]＝她還想聊，只給一句方向；null＝照原本的
+  /// 畫面（她要求停止聯絡）。舊伺服器與舊存檔沒有這一格。畫面請看 [isGuidanceOnly]。
+  final String? noPasteableKind;
   final int costDeducted;
   final int hintUsedCount;
   final int? monthlyRemaining;
@@ -137,6 +158,7 @@ class PracticeHintResult {
     required this.replies,
     required this.coaching,
     this.noPasteableReason,
+    this.noPasteableKind,
     required this.costDeducted,
     required this.hintUsedCount,
     this.monthlyRemaining,
@@ -146,6 +168,13 @@ class PracticeHintResult {
 
   /// 本輪有沒有可以直接貼出去的選項。
   bool get hasPasteableReplies => replies.isNotEmpty;
+
+  /// 沒有可貼句，但她還想聊：畫面只給一句方向，不勸他收手。三個條件都要成立——還有可貼句、
+  /// 沒有說明、或種類不是 [kPracticeHintGuidanceOnly]，都不算。
+  bool get isGuidanceOnly =>
+      replies.isEmpty &&
+      (noPasteableReason?.trim().isNotEmpty ?? false) &&
+      noPasteableKind == kPracticeHintGuidanceOnly;
 
   bool get hasCurrentQualitySchema =>
       qualitySchemaVersion == kPracticeHintQualitySchemaVersion;
@@ -161,6 +190,8 @@ class PracticeHintResult {
         'coaching': coaching.trim(),
         if (noPasteableReason != null)
           'noPasteableReason': noPasteableReason!.trim(),
+        // 只在真的是「只給方向」時才寫；其他情況存檔跟以前逐鍵相同。
+        if (isGuidanceOnly) 'noPasteableKind': kPracticeHintGuidanceOnly,
         'costDeducted': costDeducted,
         'hintUsedCount': hintUsedCount,
         if (monthlyRemaining != null) 'monthlyRemaining': monthlyRemaining,
@@ -209,6 +240,12 @@ class PracticeHintResult {
       replies: replies,
       coaching: coaching,
       noPasteableReason: noPasteableReason,
+      // 舊存檔沒有這一格＝不是只有方向；壞值也當作沒有，不讓整份存檔讀不回來。
+      noPasteableKind: practiceHintNoPasteableKind(
+        raw['noPasteableKind'],
+        hasReplies: replies.isNotEmpty,
+        hasReason: noPasteableReason != null,
+      ),
       costDeducted: costDeducted,
       hintUsedCount: hintUsedCount,
       monthlyRemaining: monthlyRemaining,

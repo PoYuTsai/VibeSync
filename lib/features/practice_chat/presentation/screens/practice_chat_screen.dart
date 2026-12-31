@@ -3895,9 +3895,13 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('再要一次提示？'),
-        content: const Text(
-          '這輪已判定沒有可以送出的句子，教練建議先收手。\n'
-          '再按一次仍會用掉 1 顆提示、扣 1 則額度，而且判定大概率不會變。',
+        // 只給方向的那一種不勸他收手，也不扣聊天額度（伺服器 costDeducted 0），字照規格。
+        content: Text(
+          widget.state.hintIsGuidanceOnly
+              ? '這輪的方向已經給了：接著她剛才的話聊。\n'
+                  '再按一次仍會用掉 1 顆提示（不扣聊天額度），結果大概差不多。'
+              : '這輪已判定沒有可以送出的句子，教練建議先收手。\n'
+                  '再按一次仍會用掉 1 顆提示、扣 1 則額度，而且判定大概率不會變。',
         ),
         actions: [
           TextButton(
@@ -3958,6 +3962,11 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
     final noPasteableReason = state.hintNoPasteableReason?.trim();
     final hasNoPasteableNotice =
         noPasteableReason != null && noPasteableReason.isNotEmpty;
+    // 她還想聊、只是這次沒有適合直接送出的句子：只給一句方向，不放禁止圖示、不勸他結束。
+    // 三個條件都要成立（有說明、沒有可貼句、伺服器標了 guidance），否則照原本的畫面。
+    final isGuidanceOnly = hasNoPasteableNotice &&
+        state.hintReplies.isEmpty &&
+        state.hintIsGuidanceOnly;
     final hasHint = state.hintReplies.isNotEmpty ||
         hasNoPasteableNotice ||
         (state.hintCoaching != null && state.hintCoaching!.trim().isNotEmpty);
@@ -4145,9 +4154,11 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    hasNoPasteableNotice
-                        ? '這輪沒有可以送出的訊息'
-                        : '已產生 ${state.hintReplies.length} 種回法',
+                    isGuidanceOnly
+                        ? noPasteableReason
+                        : hasNoPasteableNotice
+                            ? '這輪沒有可以送出的訊息'
+                            : '已產生 ${state.hintReplies.length} 種回法',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AppTypography.caption.copyWith(
@@ -4175,7 +4186,31 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
           // 她已封鎖／要求停止聯絡：沒有可貼句是合法結果，不是失敗。刻意用
           // 小字並與可貼句按鈕明確區隔——它是說明不是話術，不該被複製貼出去
           //（Eric 2026-08-05 指示）。
-          if (_expanded && hasNoPasteableNotice) ...[
+          if (_expanded && isGuidanceOnly) ...[
+            const SizedBox(height: 8),
+            Row(
+              key: const ValueKey('practice-hint-guidance'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.chat_bubble_outline,
+                  size: 16,
+                  color: AppColors.primaryLight,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    noPasteableReason,
+                    style: AppTypography.caption.copyWith(
+                      color: AppColors.onBackgroundSecondary,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (_expanded && hasNoPasteableNotice && !isGuidanceOnly) ...[
             const SizedBox(height: 8),
             Row(
               key: const ValueKey('practice-hint-no-pasteable'),
@@ -4220,7 +4255,9 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
               ),
             ),
           ],
+          // 只給方向時照規格只出現那一句：不重複教練說明，也沒有「看完整心法」。
           if (_expanded &&
+              !isGuidanceOnly &&
               state.hintCoaching != null &&
               state.hintCoaching!.trim().isNotEmpty) ...[
             const SizedBox(height: 8),

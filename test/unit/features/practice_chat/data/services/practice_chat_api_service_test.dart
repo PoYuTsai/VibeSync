@@ -2191,6 +2191,113 @@ void main() {
       expect(result.noPasteableReason, '她已經封鎖你，這輪沒有可送出的訊息。');
     });
 
+    // ── 練習室升溫 PR 8（App 端）：「只給一句方向」──
+    test('提示請求帶 acceptsGuidanceOnlyHint: true（布林），原本的能力宣告照送', () async {
+      final captured = _CapturedInvoke();
+      final svc = PracticeChatApiService(invoker: captured.call);
+      captured.hintBody = okHintBody();
+
+      await svc.requestHint(
+        sessionId: 'session-1',
+        profile: profile,
+        turns: turns,
+      );
+
+      expect(captured.body?['mode'], 'hint');
+      expect(captured.body?['prefetch'], false);
+      expect(captured.body?['acceptsGuidanceOnlyHint'], same(true));
+      expect(captured.body?['acceptsNoPasteableHint'], same(true));
+    });
+
+    Map<String, dynamic> guidanceBody() => okHintBody()
+      ..['replies'] = <dynamic>[]
+      ..['noPasteableReason'] = '她現在有點不舒服，先不約。接著她剛才的話聊就好。'
+      ..['noPasteableKind'] = 'guidance'
+      ..['costDeducted'] = 0;
+
+    test('live 回應：空 replies＋說明＋guidance → 只有方向', () async {
+      final svc = serviceReturning(200, guidanceBody());
+
+      final result = await svc.requestHint(
+        sessionId: 'session-1',
+        profile: profile,
+        turns: turns,
+      );
+
+      expect(result.isGuidanceOnly, isTrue);
+      expect(result.noPasteableKind, kPracticeHintGuidanceOnly);
+      expect(result.replies, isEmpty);
+      expect(result.noPasteableReason, '她現在有點不舒服，先不約。接著她剛才的話聊就好。');
+      expect(result.coaching, '先接住資訊，再問一個具體但低壓力的問題。');
+      expect(result.costDeducted, 0);
+      expect(result.hintUsedCount, 2);
+    });
+
+    test('live 回應：沒有 noPasteableKind 或值認不得 → 照今天的空提示', () async {
+      for (final kind in <dynamic>[null, 'stop', 'Guidance', true, 1]) {
+        final body = guidanceBody();
+        if (kind == null) {
+          body.remove('noPasteableKind');
+        } else {
+          body['noPasteableKind'] = kind;
+        }
+        final result = await serviceReturning(200, body).requestHint(
+          sessionId: 'session-1',
+          profile: profile,
+          turns: turns,
+        );
+        expect(result.isGuidanceOnly, isFalse, reason: '$kind');
+        expect(result.noPasteableKind, isNull, reason: '$kind');
+        expect(result.replies, isEmpty, reason: '$kind');
+        expect(result.noPasteableReason, isNotNull, reason: '$kind');
+      }
+    });
+
+    test('live 回應：還有可貼句卻帶 guidance → 照一般提示（一張或兩張都一樣）', () async {
+      final two = okHintBody()..['noPasteableKind'] = 'guidance';
+      final one = okHintBody()..['noPasteableKind'] = 'guidance';
+      one['replies'] = [(one['replies']! as List<dynamic>).first];
+      for (final (body, count) in [(two, 2), (one, 1)]) {
+        final result = await serviceReturning(200, body).requestHint(
+          sessionId: 'session-1',
+          profile: profile,
+          turns: turns,
+        );
+        expect(result.replies, hasLength(count));
+        expect(result.isGuidanceOnly, isFalse);
+        expect(result.noPasteableKind, isNull);
+        expect(result.noPasteableReason, isNull);
+      }
+    });
+
+    test('live 回應：有可貼句又有說明，帶不帶 guidance 都跟今天一樣判失敗', () async {
+      for (final withKind in [true, false]) {
+        final body = okHintBody()..['noPasteableReason'] = '她想先聊聊。接著她剛才的話聊就好。';
+        if (withKind) body['noPasteableKind'] = 'guidance';
+        await expectLater(
+          () => serviceReturning(200, body).requestHint(
+            sessionId: 'session-1',
+            profile: profile,
+            turns: turns,
+          ),
+          throwsA(isA<PracticeGenerationFailedException>()),
+          reason: 'withKind=$withKind',
+        );
+      }
+    });
+
+    test('live 回應：guidance 卻沒有說明，跟今天一樣判失敗', () async {
+      final body = guidanceBody()..remove('noPasteableReason');
+      await expectLater(
+        () => serviceReturning(200, body).requestHint(
+          sessionId: 'session-1',
+          profile: profile,
+          turns: turns,
+        ),
+        throwsA(isA<PracticeGenerationFailedException>()),
+      );
+    });
+
     test('W3：live 回應接得住 salvage 去重後只剩一句', () async {
       final body = okHintBody();
       body['replies'] = [(body['replies']! as List<dynamic>).first];
@@ -2529,6 +2636,8 @@ void main() {
         // 能力宣告：這個 build 認得「本輪沒有可貼句」的形狀（2026-08-06 W1）。
         // server 缺席一律 fail-closed，所以舊 build 不會收到自己畫不出來的 payload。
         'acceptsNoPasteableHint': true,
+        // 練習室升溫 PR 8：預取提示也宣告分得出「只給一句方向」（布林 true）。
+        'acceptsGuidanceOnlyHint': true,
         'requestId': 'hint-prefetch-1',
         'expectedAiCount': 3,
         'prefetch': true,
