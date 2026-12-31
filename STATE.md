@@ -2,6 +2,27 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## PR 8 App 端「新版 App 能收只給一句方向的提示」
+
+- 分支 `claude/practice-heat-pr8-app`，基準 `origin/main` `fe48308ef`。只改 App（`lib/features/practice_chat/` 四個檔＋測試），不改伺服器。
+- 內容：提示與預取提示的請求多帶 `acceptsGuidanceOnlyHint: true`；回應帶 `noPasteableKind: "guidance"`（且沒有可貼句、有說明）時只顯示那一句方向（key `practice-hint-guidance`），沒有回覆卡、套用、教練說明；重按確認框文案照規格。伺服器開關關著或回應沒有這一格時行為不變。
+- 沒做：規格的 `shouldRefetchStoredHint`（依賴伺服器沒有的 `inviteChecked`）；拆解卡；標題列「提示 扣 1 則」字樣沒改。
+- 驗證（head `3d3458ad1`）：`flutter analyze --no-pub` No issues；`flutter test --no-pub test/unit/features/practice_chat test/widget/features/practice_chat test/features/practice_chat` 2,645 全過。截圖四張在 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8-app/shots/`。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8-app/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `3d3458ad12edaee7fd400ced4dcb85b25dd476dd` | `80af48143dd0086797bbbffc57d83855b650469d2263c50da43bf3d551fead6b` | `53538816b82e80adee34ac3c230716c85e4a2b9427b3474ed568e9ef9de168b5` | APPROVED_WITH_RISK（第 1 輪就過） |
+
+- 主審以讀程式為主，沒有跑 Flutter 測試。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 開 `PRACTICE_HEAT_RESPONSE` 前要處理：P2 重按確認框寫「不扣聊天額度」，但再按一次若這次寫出能用的卡會照扣 1 則（文案是 Bruce 的規格，回報他；主審建議改成「若仍只給方向，不扣聊天額度；若產生一般回覆，會扣 1 則」）；標題列「提示 扣 1 則」與確認框字面矛盾；P3 說明只有零寬字元時畫面看似空白（現行伺服器是固定文案，不會發生）；補測同輪由方向轉一般卡、402、429。
+
+---
+
 ## PR 8 重做（伺服器）「提示在送出那一刻才過濾，只給新版 App」
 
 - 分支 `claude/practice-heat-pr8b`，基準 `origin/main` `ed22b79d1`。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`、新手與 Game），沒設。沒有 migration、沒有改 App、沒有新增存檔。
