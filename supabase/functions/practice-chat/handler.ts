@@ -109,11 +109,7 @@ import {
   styleStateForSession,
 } from "./reply_style_state.ts";
 import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
-import {
-  debriefForHold,
-  guidanceOnlyForHold,
-  hintForHold,
-} from "./invite_hold_serving.ts";
+import { debriefForHold, hintForHold } from "./invite_hold_serving.ts";
 import {
   effectiveStageFor,
   nextRepairing,
@@ -3904,55 +3900,6 @@ export function createPracticeChatHandler(
             deductedThisCall,
           ),
         );
-      /**
-       * heat-response-v1（PR 8 收尾）：領走預取提示時，送出去的內容跟「有沒有扣聊天額度」綁在
-       * 結算回來的同一份上。
-       *
-       * 扣不扣是照「領之前讀到的那一份」決定的（`settlePrefetchedHint` 的 `p_charge_quota`），
-       * 但結算的 RPC 只用請求編號找那一列、不比對內容（`settle_prefetched_practice_hint`），
-       * 回來的可能是另一份：同一個請求編號的那一列在這中間被丟掉重寫，或被另一個請求先結算。
-       * 所以送出前照「結算回來的這一份」再對一次。有沒有扣＝這一次扣了（`didCharge`），或這
-       * 一份存檔記的 `costDeducted` 是 1（結算的 RPC 寫的；別的請求先結算時這一次不會再扣，
-       * 要看存檔）。
-       *
-       * 只對送了 `acceptsGuidanceOnlyHint: true`、不是測試帳號（測試帳號一律不扣）的請求有
-       * 作用；其餘在前兩行就回傳原本那一份，跟改這裡之前逐位元組相同。
-       *
-       * | 這一份有沒有扣 | 這一份過濾後 | 送出去的 |
-       * | --- | --- | --- |
-       * | 有扣 | 有卡（或原稿本來就沒有可貼句） | 過濾後的那一份（照常） |
-       * | 有扣 | 只剩一句方向 | 原稿整份（扣了就要有可貼句） |
-       * | 沒扣 | 只剩一句方向 | 一句方向（照常） |
-       * | 沒扣 | 有卡、她不談邀約 | 只送一句方向（沒扣就不給卡） |
-       * | 沒扣 | 有卡、她沒有不談邀約／原稿本來就沒有可貼句／形狀看不懂 | 過濾後的那一份（照常） |
-       * | 內部出錯 | — | 過濾後的那一份（照常） |
-       *
-       * 兩次讀到同一份時一定落在「照常」的那幾格（扣不扣本來就是照它決定的）。
-       */
-      const settledHintServed = (
-        stored: Record<string, unknown>,
-        didCharge: boolean,
-      ): Record<string, unknown> => {
-        if (!heatFeelingOn) return servedHint(stored);
-        const served = servedOnHold(stored);
-        if (request.acceptsGuidanceOnlyHint !== true || accountIsTest) {
-          return served.hint;
-        }
-        try {
-          if (didCharge || stored.costDeducted === 1) {
-            return served.guidanceOnly ? servedHint(stored) : served.hint;
-          }
-          if (
-            served.guidanceOnly || !Array.isArray(served.hint.replies) ||
-            served.hint.replies.length === 0
-          ) return served.hint;
-          const hold = inviteHoldOf();
-          if (hold === null) return served.hint;
-          return guidanceOnlyForHold(served.hint, hold) ?? served.hint;
-        } catch {
-          return served.hint;
-        }
-      };
       const prefetchEnabled = isHintPrefetchEnabled(
         deps.getEnv("PRACTICE_HINT_PREFETCH_ENABLED"),
       );
@@ -4052,10 +3999,7 @@ export function createPracticeChatHandler(
       };
 
       const settlePrefetchedHint = async (
-        /**
-         * 要領走的那一份（領之前讀到的）：這一次請求只會看到一句方向的，不扣聊天額度。結算回來
-         * 的若是另一份，送出前由 `settledHintServed` 照實際扣了沒有再對一次。
-         */
+        /** 要領走的那一份（領之前讀到的）：這一次請求只會看到一句方向的，不扣聊天額度。 */
         prefetched: Record<string, unknown>,
       ): Promise<
         | { kind: "response"; response: Response }
@@ -4120,11 +4064,9 @@ export function createPracticeChatHandler(
         });
         return {
           kind: "response",
-          response: jsonResponse(
-            responsePayloadWithCurrentUsage(
-              settledHintServed(row.stored_result, row.did_charge),
-              row.did_charge ? PRACTICE_QUOTA_COST : 0,
-            ),
+          response: hintResponse(
+            row.stored_result,
+            row.did_charge ? PRACTICE_QUOTA_COST : 0,
           ),
         };
       };

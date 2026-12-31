@@ -10,9 +10,8 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { HOLD_GUIDANCE, REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
 import {
+  debriefFieldHasContent,
   debriefForHold,
-  guidanceOnlyForHold,
-  hasContent,
   hintForHold,
 } from "./invite_hold_serving.ts";
 import {
@@ -618,21 +617,9 @@ Deno.test("hintForHold・「剩下的卡」只算有可見內容的（主審第 
         }
       }
     }
-    // PR 8 收尾：改成白名單（至少一個字母或數字）以後，只有表情符號或標點的卡不算有內容——
-    // 過濾後只剩它＝一張不剩，新版請求拿到一句方向；沒送新欄位的照舊原稿。
-    for (const symbols of ["❤\uFE0F", "?", "……", "😂👍"]) {
-      const original = stored([
-        reply(INVITING, "direct_invite_ready"),
-        reply(symbols, "not_ready", "steady"),
-      ]);
-      const sent = hintForHold(original, hold, true);
-      assertEquals(sent.guidanceOnly, true, symbols);
-      assertEquals(sent.hint.replies, [], symbols);
-      assertStrictEquals(hintForHold(original, hold, false).hint, original);
-    }
-    // 有字＋不可見混在一起的卡算有內容：過濾後剩它，就送它。
+    // 可見＋不可見混在一起的卡算看得見：過濾後剩它，就送它。
     for (
-      const mixed of ["\u200B哈\u2060", "e\u0301", "❤\uFE0F讚", " 嗯 ", "7?"]
+      const mixed of ["\u200B哈\u2060", "e\u0301", "❤\uFE0F", " 嗯 ", "?"]
     ) {
       for (const accepts of [true, false]) {
         const out = hintForHold(
@@ -750,20 +737,121 @@ const NO_CONTENT = [
   "😂",
   "👍🏻",
   "\u200B。\u0085 \u3164😂",
+  "\u{13441}",
+  "\u{13442}",
+  "\u{13441}\u{13442}\u0085",
 ];
+/** 其他文字系統：這個 App 的內容不會只有這些，一律當「不確定」、保留原文。 */
+const OTHER_SCRIPTS = ["한", "ก", "я", "α", "½", "𓀀"];
 
-Deno.test("白名單 hasContent：至少一個字母或數字才算有內容——主審用過的每一種不可見字元、空白、格式字元、組合記號、標點、表情符號都不算；中文、注音、假名、韓文、英數、全形數字都算；夾在不可見字元中間的一個字也算", () => {
-  for (const text of NO_CONTENT) {
-    assertEquals(hasContent(text), false, JSON.stringify(text));
+Deno.test("拆解卡的窄白名單 debriefFieldHasContent：至少一個漢字、拉丁字母、注音、平假名、片假名或十進位數字才算有內容——主審用過的每一種不可見字元（含埃及象形文字空白 U+13441／U+13442、韓文填充、盲文空白、U+0085）、空白、格式字元、組合記號、標點、表情符號，以及其他文字系統（韓文、泰文、西里爾、希臘、分數）都不算，那一格保留原文", () => {
+  for (const text of [...NO_CONTENT, ...OTHER_SCRIPTS]) {
+    assertEquals(debriefFieldHasContent(text), false, JSON.stringify(text));
   }
   for (
-    const text of ["好", "ㄅ", "あ", "한", "a", "Z", "7", "７", "é", "½", "三"]
+    const text of [
+      "好",
+      "ㄅ",
+      "あ",
+      "ア",
+      "ｱ",
+      "a",
+      "Z",
+      "7",
+      "７",
+      "é",
+      "三",
+      "⾨",
+    ]
   ) {
-    assertEquals(hasContent(text), true, text);
-    for (const blank of NO_CONTENT) {
-      assertEquals(hasContent(`${blank}${text}${blank}`), true, text);
+    assertEquals(debriefFieldHasContent(text), true, text);
+    for (const blank of [...NO_CONTENT, ...OTHER_SCRIPTS]) {
+      assertEquals(
+        debriefFieldHasContent(`${blank}${text}${blank}`),
+        true,
+        text,
+      );
     }
   }
+});
+
+Deno.test("窄白名單逐碼點掃描（U+0000–U+10FFFF）：算有內容的碼點，跟 Dart trim() 會清掉的 26 個碼點、Unicode White_Space、Default_Ignorable_Code_Point、General_Category Z*（分隔）與 C*（控制、格式、代理、私用、未指定）的交集都是空的；每一個都屬於點名的六類", () => {
+  const DART_TRIMMED = new Set([
+    ...[0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0x85, 0xA0, 0x1680],
+    ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+    ...[0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF],
+  ]);
+  assertEquals(DART_TRIMMED.size, 26);
+  const SETS: Record<string, RegExp> = {
+    White_Space: /\p{White_Space}/u,
+    Default_Ignorable_Code_Point: /\p{Default_Ignorable_Code_Point}/u,
+    "Z*": /\p{Z}/u,
+    "C*": /\p{C}/u,
+  };
+  const NAMED =
+    /[\p{Script=Han}\p{Script=Latin}\p{Script=Bopomofo}\p{Script=Hiragana}\p{Script=Katakana}\p{Nd}]/u;
+  const hits: Record<string, number> = { "Dart trim()": 0 };
+  for (const name of Object.keys(SETS)) hits[name] = 0;
+  let accepted = 0, dartSeen = 0, letters = 0, marks = 0;
+  for (let cp = 0; cp <= 0x10FFFF; cp++) {
+    // 單獨的代理碼位組不成字元；它們屬於 Cs，下面另外確認不算內容。
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const char = String.fromCodePoint(cp);
+    if (DART_TRIMMED.has(cp)) {
+      dartSeen++;
+      // Dart 的 trim() 真的會清掉它（JS 這一份名單跟上面的 dartTrim 一致）。
+      assertEquals(dartTrim(char), "", cp.toString(16));
+    }
+    if (!debriefFieldHasContent(char)) continue;
+    accepted++;
+    assert(NAMED.test(char), `U+${cp.toString(16)} 不在點名的六類裡`);
+    if (/\p{L}/u.test(char)) letters++;
+    if (/\p{M}/u.test(char)) marks++;
+    if (DART_TRIMMED.has(cp)) hits["Dart trim()"]++;
+    for (const [name, set] of Object.entries(SETS)) {
+      if (set.test(char)) hits[name]++;
+    }
+  }
+  assertEquals(dartSeen, 26);
+  assertEquals(debriefFieldHasContent("\uD800"), false);
+  assertEquals(debriefFieldHasContent("\uDFFF"), false);
+  assertEquals(hits, {
+    "Dart trim()": 0,
+    White_Space: 0,
+    Default_Ignorable_Code_Point: 0,
+    "Z*": 0,
+    "C*": 0,
+  });
+  // 主審的反例都在集合外。
+  for (
+    const cp of [
+      0x13441,
+      0x13442,
+      0x85,
+      0x115F,
+      0x1160,
+      0x3164,
+      0xFFA0,
+      0x2800,
+      0x200B,
+      0x2060,
+      0xFEFF,
+    ]
+  ) {
+    assertEquals(
+      debriefFieldHasContent(String.fromCodePoint(cp)),
+      false,
+      cp.toString(16),
+    );
+  }
+  // 單獨存在時畫面上沒有東西的組合記號一個都沒有。
+  assertEquals(marks, 0);
+  assert(accepted > 90_000 && accepted < 142_935, `${accepted}`);
+  console.log(
+    `窄白名單逐碼點掃描：算有內容的 ${accepted} 個碼點（其中字母類 ${letters} 個）；交集 ${
+      JSON.stringify(hits)
+    }`,
+  );
 });
 
 /** Dart `String.trim()` 清掉的字元（Unicode White_Space 加 U+FEFF）；App 用它判斷欄位是不是空的。 */
@@ -772,13 +860,16 @@ const DART_SPACE =
 const DART_TRIM = new RegExp(`^[${DART_SPACE}]+|[${DART_SPACE}]+$`, "gu");
 const dartTrim = (text: string) => text.replace(DART_TRIM, "");
 
-Deno.test("白名單過得了 App 的判空：有內容（hasContent）的字串，照 Dart 的 trim() 清完一定不是空的——前後接上每一種不可見字元也一樣", () => {
+Deno.test("白名單過得了 App 的判空：有內容（debriefFieldHasContent）的字串，照 Dart 的 trim() 清完一定不是空的——前後接上每一種不可見字元也一樣", () => {
   assertEquals(dartTrim("\u0085好\uFEFF\u3000"), "好");
   assertEquals(dartTrim("\u0085"), "");
   for (const blank of NO_CONTENT) {
     for (const core of ["好", "a", "7"]) {
       const text = `${blank}${core}${blank}`;
-      assert(hasContent(text) && dartTrim(text) !== "", JSON.stringify(text));
+      assert(
+        debriefFieldHasContent(text) && dartTrim(text) !== "",
+        JSON.stringify(text),
+      );
     }
   }
 });
@@ -948,9 +1039,10 @@ Deno.test("debriefForHold・原樣送（回傳同一個物件）：她沒有不�
   assertStrictEquals(debriefForHold(inherited, "declined", true), inherited);
 });
 
-Deno.test("debriefForHold・白名單（上一版主審 P1）：某一格拿掉教他約的句子以後連一個字母或數字都不剩——只剩任何一種不可見字元、空白、標點或表情符號——那一格保留原文；所以每個被改的欄位都還有內容，照 Dart 的 trim() 也不是空的", () => {
+Deno.test("debriefForHold・白名單（上一版主審 P1）：某一格拿掉教他約的句子以後沒有白名單裡的字——只剩任何一種不可見字元、空白、標點、表情符號或其他文字系統——那一格保留原文；所以每個被改的欄位都還有內容，照 Dart 的 trim() 也不是空的", () => {
   let kept = 0, cut = 0;
-  for (const blank of NO_CONTENT) {
+  const BLANKS = [...NO_CONTENT, ...OTHER_SCRIPTS];
+  for (const blank of BLANKS) {
     for (
       const [before, after] of [
         [`${blank}下次再約她。`, null],
@@ -987,14 +1079,17 @@ Deno.test("debriefForHold・白名單（上一版主審 P1）：某一格拿掉�
         const where = `${JSON.stringify(before)} → ${JSON.stringify(field)}`;
         if (after === null) {
           // 拿掉以後沒有內容：原文一個字不少。
-          assert(!hasContent(want), where);
+          assert(!debriefFieldHasContent(want), where);
           assertEquals(field, before, where);
           kept++;
         } else {
           // 少了教他約的那一句，其餘還在。
           assertEquals(field, want, where);
           assert(field.includes(after), where);
-          assert(hasContent(field) && dartTrim(field) !== "", where);
+          assert(
+            debriefFieldHasContent(field) && dartTrim(field) !== "",
+            where,
+          );
           assert(!field.includes("約她") && field !== before, where);
           cut++;
         }
@@ -1002,12 +1097,12 @@ Deno.test("debriefForHold・白名單（上一版主審 P1）：某一格拿掉�
     }
   }
   assertEquals([kept, cut], [
-    NO_CONTENT.length * 3 * 7,
-    NO_CONTENT.length * 2 * 7,
+    BLANKS.length * 3 * 7,
+    BLANKS.length * 2 * 7,
   ]);
 });
 
-Deno.test("debriefForHold・性質（隨機 3,000 張）：送了的請求不管卡上寫什麼——鍵集合、型別、陣列長度跟原卡相同；每個被改的欄位都還有至少一個字母或數字、而且是原文整句整句拿掉剩下的；沒被點名的欄位一個字不動；不丟例外", () => {
+Deno.test("debriefForHold・性質（隨機 3,000 張）：送了的請求不管卡上寫什麼——鍵集合、型別、陣列長度跟原卡相同；每個被改的欄位都還有白名單裡的字、而且是原文整句整句拿掉剩下的；沒被點名的欄位一個字不動；不丟例外", () => {
   // 固定種子的亂數（結果可重現）。
   let seed = 20261231;
   const next = (n: number) => {
@@ -1111,7 +1206,7 @@ Deno.test("debriefForHold・性質（隨機 3,000 張）：送了的請求不管
       if (JSON.stringify(after) === JSON.stringify(original)) continue;
       assert(mayChange, `不該動的欄位被改：${JSON.stringify(original)}`);
       assert(typeof after === "string" && typeof original === "string");
-      assert(hasContent(after), JSON.stringify([original, after]));
+      assert(debriefFieldHasContent(after), JSON.stringify([original, after]));
       assert(dartTrim(after) !== "", JSON.stringify([original, after]));
       assert(after.length < original.length);
       assertEquals(after, withoutHeldAdvice(original));
@@ -1157,32 +1252,6 @@ Deno.test("請求多的那一欄 acceptsHeldDebrief：只有拆解卡請求的�
       mode,
     );
   }
-});
-
-Deno.test("guidanceOnlyForHold（預取結算對不上、沒扣聊天額度時用）：卡全部不送、給規格那一句方向與 noPasteableKind，講評照樣拿掉那幾句，其餘欄位一格不動；形狀看不懂回 null；原稿不被改到", () => {
-  const original = stored(
-    [reply(FINE), reply(FINE_2, "not_ready", "steady")],
-    `${COACHING}下次再約她。`,
-  );
-  const before = JSON.stringify(original);
-  for (const hold of HOLDS) {
-    assertEquals(guidanceOnlyForHold(original, hold), {
-      ...original,
-      replies: [],
-      coaching: COACHING,
-      noPasteableReason: HOLD_GUIDANCE[hold],
-      noPasteableKind: "guidance",
-    });
-    assertEquals(JSON.stringify(original), before);
-  }
-  for (
-    const odd of [
-      { ...original, coaching: 3 },
-      { ...original, replies: "兩張" },
-      {},
-    ] as Json[]
-  ) assertStrictEquals(guidanceOnlyForHold(odd, "declined"), null);
-  assertStrictEquals(guidanceOnlyForHold(original, "沒有這種" as Json), null);
 });
 
 Deno.test("給 Bruce 的認錯例子・拆解卡（現況，不是期待）：規則照附錄四一字沒改——該拿掉沒拿掉的 8 句、不該拿掉被拿掉的 4 句；整格只有一句時被誤拿的會因為「拿掉就沒內容」保留原文，夾在別的句子中間才真的不見", () => {
@@ -1260,6 +1329,8 @@ function heldDebriefFixture(): Json[] {
     "\u3000",
     "\u2028",
     " ",
+    "\u{13441}",
+    "\u{13442}",
   ];
   const code = (blank: string) =>
     blank === ""
@@ -1306,9 +1377,9 @@ function heldDebriefFixture(): Json[] {
   return cases;
 }
 
-Deno.test("App 那一邊拿來跑解析的拆解卡樣本（test/fixtures/practice_held_debrief_cards.json）就是現在的伺服器算出來的：84 張，每一張鍵集合、型別、陣列長度跟原卡相同，被改的欄位都還有字母或數字", async () => {
+Deno.test("App 那一邊拿來跑解析的拆解卡樣本（test/fixtures/practice_held_debrief_cards.json）就是現在的伺服器算出來的：96 張，每一張鍵集合、型別、陣列長度跟原卡相同，被改的欄位都還有白名單裡的字", async () => {
   const cases = heldDebriefFixture();
-  assertEquals(cases.length, 14 * 3 * 2);
+  assertEquals(cases.length, 16 * 3 * 2);
   let changed = 0;
   for (const c of cases) {
     assertSameShape(c.served, c.original, c.name);
@@ -1328,10 +1399,10 @@ Deno.test("App 那一邊拿來跑解析的拆解卡樣本（test/fixtures/practi
     const before = fields(c.original);
     fields(c.served).forEach((field, i) => {
       if (field === before[i]) return;
-      assert(hasContent(field) && dartTrim(field) !== "", c.name);
+      assert(debriefFieldHasContent(field) && dartTrim(field) !== "", c.name);
     });
   }
-  assert(changed >= 14 * 2 * 2, `${changed}`);
+  assert(changed >= 16 * 2 * 2, `${changed}`);
   // 一張一行；看不見的字一律寫成 \uXXXX（檔案裡不留肉眼看不到的字元）。
   const text = `[\n${
     cases.map((c) =>
