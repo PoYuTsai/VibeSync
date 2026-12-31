@@ -1054,6 +1054,11 @@ class PracticeChatApiService {
     final intentBody = <String, dynamic>{
       ...durableIntentBody,
       'acceptedQualitySchemaVersion': kPracticeDebriefQualitySchemaVersion,
+      // 能力宣告：這個 build 收得下「她不談邀約時，教他約的句子被伺服器拿掉」的拆解卡
+      // （欄位、型別、筆數都一樣，只是幾個文字欄位少了幾句）。只認布林 true，舊伺服器與
+      // 開關關著的伺服器忽略這一格。放在冪等指紋之外：升級前後同一場的重試要沿用同一個
+      // requestId，不能因為多了這一格就換 id、多算一次拆解。
+      'acceptsHeldDebrief': true,
       if (normalizedMemorySummary != null && normalizedMemorySummary.isNotEmpty)
         'memorySummary': normalizedMemorySummary,
       if (continuationPartnerState != null)
