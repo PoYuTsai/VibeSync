@@ -278,6 +278,7 @@ import {
   buildRelationshipThreadRpcParams,
   parseRelationshipThreadRow,
   type PracticeRelationshipThreadState,
+  storedHeatRefillSeed,
   storedInviteStopped,
   storedProbeStopped,
   threadIdForPracticeRequest,
@@ -293,10 +294,12 @@ import {
   buildStandardAgencyClassifierMessages,
   buildTurnClassifierMessages,
   clampTemperature,
+  heatRefillFromStored,
   type HeatScoringOptions,
   heldBackBy,
   type LearningJudgement,
   MOOD_STICKINESS_CONFIDENCE,
+  nextHeatRefill,
   parseStandardAgencyClassification,
   parseTurnClassification,
   type PartnerMood,
@@ -1763,6 +1766,119 @@ async function updateLearningState(opts: {
   return learningStateUpdateResultFromData(data);
 }
 
+/** 這一場的帳本列現在記著多少待補。`tracked: false`＝這一輪不記也不用待補。 */
+type HeatRefillRead =
+  | { tracked: false }
+  | { tracked: true; stored: number | null };
+
+/**
+ * heat-scoring-v1「小失誤補得快」：讀這一場還有幾分沒補回來。函式還沒上（migration 沒套）、
+ * 讀失敗、回來的東西看不懂，一律回 `tracked: false`——這一輪就照沒有待補的算法走原本那支
+ * `update_practice_learning_state`，不影響回應。永遠不丟錯。
+ */
+async function readHeatRefillFailOpen(opts: {
+  supabase: PracticeSupabaseClient;
+  userId: string;
+  sessionId: string;
+}): Promise<HeatRefillRead> {
+  let problem = "unexpected_result";
+  try {
+    const { data, error } = await opts.supabase.rpc(
+      "get_practice_heat_refill",
+      { p_user_id: opts.userId, p_session_id: opts.sessionId },
+    );
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!error && isPlainObject(row) && row.session_exists === true) {
+      return { tracked: true, stored: heatRefillFromStored(row.heat_refill) };
+    }
+    if (error) problem = error.message;
+  } catch (e) {
+    problem = getErrorMessage(e);
+  }
+  logWarn("practice_heat_refill_read_failed", {
+    user: summarizeUser(opts.userId),
+    error: problem,
+  });
+  return { tracked: false };
+}
+
+/**
+ * `answered`＝資料庫有回答（寫進去了，或對不上、帶回現在的值）。
+ * `rejected`＝資料庫明確回錯，整筆交易退回，一個欄位都沒寫。
+ * `unknown`＝不知道有沒有寫進去（連線斷掉、逾時、回來的東西看不懂）。
+ */
+type HeatRefillWrite =
+  | {
+    kind: "answered";
+    result: LearningStateUpdateResult;
+    stored: number | null;
+  }
+  | { kind: "rejected" }
+  | { kind: "unknown" };
+
+/**
+ * 分數和待補同一筆寫入（`update_practice_learning_state_v2`）：兩個分數和資料庫記著的待補
+ * 都跟這一輪拿來算的一樣才寫，所以同一份待補不會被兩個請求各用一次。永遠不丟錯；錯誤訊息
+ * 只進 log，不往上丟（那段訊息帶著函式名，會被誤認成「學習欄位還沒建好」而回 503）。
+ */
+async function updateLearningStateWithRefill(opts: {
+  supabase: PracticeSupabaseClient;
+  userId: string;
+  sessionId: string;
+  expectedTemperature: number;
+  expectedFamiliarity: number;
+  judgement: LearningJudgement;
+  expectedRefill: number | null;
+  newRefill: number;
+}): Promise<HeatRefillWrite> {
+  const failed = (kind: "rejected" | "unknown", error: string) => {
+    logWarn("practice_heat_refill_write_failed", {
+      user: summarizeUser(opts.userId),
+      applied: kind === "rejected" ? "no" : "unknown",
+      error,
+    });
+    return { kind };
+  };
+  try {
+    const { data, error } = await opts.supabase.rpc(
+      "update_practice_learning_state_v2",
+      {
+        p_user_id: opts.userId,
+        p_session_id: opts.sessionId,
+        p_expected_temperature_score: opts.expectedTemperature,
+        p_expected_familiarity_score: opts.expectedFamiliarity,
+        p_temperature_delta: opts.judgement.delta,
+        p_familiarity_delta: opts.judgement.familiarityDelta,
+        p_partner_mood: opts.judgement.partnerState?.mood ?? "neutral",
+        p_partner_inner_thought: opts.judgement.partnerState?.innerThought ??
+          "",
+        p_expected_heat_refill: opts.expectedRefill,
+        p_new_heat_refill: opts.newRefill,
+      },
+    );
+    if (error) {
+      // PostgREST／Postgres 回的錯都帶錯誤碼，那一筆交易已經退回；沒有錯誤碼的是連線層的
+      // 失敗，資料庫那邊可能已經寫了。
+      const code = (error as { code?: unknown }).code;
+      return failed(
+        typeof code === "string" && code !== "" ? "rejected" : "unknown",
+        error.message,
+      );
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!isPlainObject(row) || typeof row.updated !== "boolean") {
+      return failed("unknown", "unexpected_result");
+    }
+    return {
+      kind: "answered",
+      result: learningStateUpdateResultFromData(data),
+      stored: heatRefillFromStored(row.heat_refill),
+    };
+  } catch (e) {
+    return failed("unknown", getErrorMessage(e));
+  }
+}
+
 async function persistGameStateFailOpen(opts: {
   supabase: PracticeSupabaseClient;
   userId: string;
@@ -1919,6 +2035,16 @@ async function judgeLearningState(opts: {
   /** 這一場他說到第幾則；只在 heatScoring 時有用。 */
   sessionTurns?: number;
   /**
+   * 小失誤補得快（只在 heatScoring 時有用）。`seed`＝新的一場接著上一場的待補，這一場的
+   * 帳本列還沒記過才用；`tracked`＝讀到了這一場的待補、這一輪有在記時呼叫一次；`settled`＝
+   * 這一輪的分數和新的待補確定一起寫進去時呼叫一次。省略＝不讀、不寫、不用待補。
+   */
+  heatRefill?: {
+    seed: number;
+    tracked: () => void;
+    settled: (refill: number) => void;
+  };
+  /**
    * PRACTICE_HEAT_RESPONSE（PR 7）：判斷器的 testHandling 換一行、多四段、多問她這一則有沒有
    * 在探他；沒有事前證據的接穩／沒接穩改回 none；接穩跟平常接住一樣加（Game 倍率固定 1.75）；
    * Game 不再用「我只是」這類字眼認定他亂了陣腳；不想講、有急事不扣。省略＝prompt、schema、
@@ -1970,12 +2096,87 @@ async function judgeLearningState(opts: {
     ...(heatScoring ? { heatScoring } : {}),
     ...(heatResponse ? { testPassAsCaught: true } : {}),
   };
+  // 小失誤補得快：這一場還有幾分沒補回來。跟判斷器同時送出，不多等一趟；讀不到就是不記。
+  const heatRefillOpts = heatScoring ? opts.heatRefill : undefined;
+  const refillRead = heatRefillOpts
+    ? readHeatRefillFailOpen({
+      supabase: opts.supabase,
+      userId: opts.userId,
+      sessionId: opts.sessionId,
+    })
+    : null;
+  /** 這一輪算分用的待補。null＝不記也不用，分數跟沒有這個功能時一樣。 */
+  let refill: number | null = null;
+  /** 帳本列現在記著的待補（null＝沒有有效的），寫入時拿來對。 */
+  let refillStored: number | null = null;
+  let refillReadUsed = false;
+  const startRefill = async () => {
+    if (!refillRead || refillReadUsed) return;
+    refillReadUsed = true;
+    const read = await refillRead;
+    if (!read.tracked) return;
+    heatRefillOpts?.tracked();
+    refillStored = read.stored;
+    refill = read.stored ?? heatRefillOpts?.seed ?? 0;
+  };
   // 新手與 Game 的分數最後都經過下面這一支，所以「越熱越難升」只套這一次。
   const paced = (
     judgement: LearningJudgement,
     temperature: number,
     game?: { currentFamiliarity: number },
-  ) => heatScoring ? withHeatPace(judgement, temperature, game) : judgement;
+  ) =>
+    heatScoring
+      ? withHeatPace(judgement, temperature, game, refill ?? 0)
+      : judgement;
+  /**
+   * 算分並寫進帳本。沒有在記待補時，就是原本那一次寫入。有在記時，分數和新的待補同一筆
+   * 寫：
+   * - 對不上（別的請求先寫了）：改用資料庫帶回來的待補，呼叫端照原本的流程用新分數重算。
+   * - 資料庫明確回錯：什麼都沒寫。這一輪改成不用待補，重算一次，走原本那支寫入。
+   * - 不知道有沒有寫進去：這一輪不再用待補，丟錯，走原本「寫入失敗」的那條路（保底判定、
+   *   原本那支寫入）；那支一寫，帳本上的待補就失效。
+   */
+  const scoreAndWrite = async (
+    expectedTemperature: number,
+    expectedFamiliarity: number,
+    score: () => LearningJudgement,
+    plainWrite: (
+      judgement: LearningJudgement,
+    ) => Promise<LearningStateUpdateResult>,
+  ): Promise<
+    { judgement: LearningJudgement; result: LearningStateUpdateResult }
+  > => {
+    const judgement = score();
+    if (refill === null) {
+      return { judgement, result: await plainWrite(judgement) };
+    }
+    const newRefill = nextHeatRefill(refill, judgement);
+    const wrote = await updateLearningStateWithRefill({
+      supabase: opts.supabase,
+      userId: opts.userId,
+      sessionId: opts.sessionId,
+      expectedTemperature,
+      expectedFamiliarity,
+      judgement,
+      expectedRefill: refillStored,
+      newRefill,
+    });
+    if (wrote.kind === "answered") {
+      if (wrote.result.updated) {
+        heatRefillOpts?.settled(newRefill);
+      } else {
+        refillStored = wrote.stored;
+        refill = wrote.stored ?? 0;
+      }
+      return { judgement, result: wrote.result };
+    }
+    refill = null;
+    if (wrote.kind === "unknown") {
+      throw new Error("practice_heat_refill_write_unconfirmed");
+    }
+    const plain = score();
+    return { judgement: plain, result: await plainWrite(plain) };
+  };
   const applyGameLearningIfNeeded = (
     judgement: LearningJudgement,
     currentTemperature: number,
@@ -2387,12 +2588,7 @@ async function judgeLearningState(opts: {
         fields: parsedClassification.repairedFields,
       });
     }
-    const protectedJudgement = protectedJudgementForSnapshot(
-      opts.currentTemperature,
-      opts.currentFamiliarity,
-      opts.currentPartnerState,
-      parsedClassification,
-    );
+    await startRefill();
     const updateLearning = async (
       expectedTemperature: number,
       expectedFamiliarity: number,
@@ -2418,11 +2614,24 @@ async function judgeLearningState(opts: {
       return learningStateUpdateResultFromData(data);
     };
 
-    const firstUpdate = await updateLearning(
-      opts.currentTemperature,
-      opts.currentFamiliarity,
-      protectedJudgement,
-    );
+    const { judgement: protectedJudgement, result: firstUpdate } =
+      await scoreAndWrite(
+        opts.currentTemperature,
+        opts.currentFamiliarity,
+        () =>
+          protectedJudgementForSnapshot(
+            opts.currentTemperature,
+            opts.currentFamiliarity,
+            opts.currentPartnerState,
+            parsedClassification,
+          ),
+        (judgement) =>
+          updateLearning(
+            opts.currentTemperature,
+            opts.currentFamiliarity,
+            judgement,
+          ),
+      );
     noteKnownScores(firstUpdate);
     if (!firstUpdate.updated) {
       if (
@@ -2431,17 +2640,23 @@ async function judgeLearningState(opts: {
       ) {
         throw new Error("learning_state_update_not_applied");
       }
-      const protectedRetryJudgement = protectedJudgementForSnapshot(
-        firstUpdate.temperatureScore,
-        firstUpdate.familiarityScore,
-        partnerStateFromUpdateResult(firstUpdate) ?? opts.currentPartnerState,
-        parsedClassification,
-      );
-      const secondUpdate = await updateLearning(
-        firstUpdate.temperatureScore,
-        firstUpdate.familiarityScore,
-        protectedRetryJudgement,
-      );
+      const retryTemperature = firstUpdate.temperatureScore;
+      const retryFamiliarity = firstUpdate.familiarityScore;
+      const { judgement: protectedRetryJudgement, result: secondUpdate } =
+        await scoreAndWrite(
+          retryTemperature,
+          retryFamiliarity,
+          () =>
+            protectedJudgementForSnapshot(
+              retryTemperature,
+              retryFamiliarity,
+              partnerStateFromUpdateResult(firstUpdate) ??
+                opts.currentPartnerState,
+              parsedClassification,
+            ),
+          (judgement) =>
+            updateLearning(retryTemperature, retryFamiliarity, judgement),
+        );
       noteKnownScores(secondUpdate);
       if (!secondUpdate.updated) {
         throw new Error("learning_state_update_not_applied");
@@ -2449,8 +2664,8 @@ async function judgeLearningState(opts: {
       return withAuthoritativeLearningScores(
         protectedRetryJudgement,
         secondUpdate,
-        firstUpdate.temperatureScore,
-        firstUpdate.familiarityScore,
+        retryTemperature,
+        retryFamiliarity,
       );
     }
     return withAuthoritativeLearningScores(
@@ -2480,18 +2695,38 @@ async function judgeLearningState(opts: {
         },
     );
     try {
-      const fallbackUpdate = await updateLearningState({
-        supabase: opts.supabase,
-        userId: opts.userId,
-        sessionId: opts.sessionId,
-        expectedTemperature: opts.currentTemperature,
-        expectedFamiliarity: opts.currentFamiliarity,
-        judgement: fallback,
-      });
+      // 判斷器壞掉時還沒讀過待補；讀得到就照樣跟分數同一筆寫（這一輪沒在記時，下面就是原本
+      // 那兩次寫入）。
+      await startRefill();
+      const plainFallbackWrite = (
+        expectedTemperature: number,
+        expectedFamiliarity: number,
+      ) =>
+      (judgement: LearningJudgement) =>
+        updateLearningState({
+          supabase: opts.supabase,
+          userId: opts.userId,
+          sessionId: opts.sessionId,
+          expectedTemperature,
+          expectedFamiliarity,
+          judgement,
+        });
+      const { judgement: firstFallback, result: fallbackUpdate } =
+        await scoreAndWrite(
+          opts.currentTemperature,
+          opts.currentFamiliarity,
+          () =>
+            refill === null ? fallback : fallbackForSnapshot(
+              opts.currentTemperature,
+              opts.currentFamiliarity,
+              opts.currentPartnerState,
+            ),
+          plainFallbackWrite(opts.currentTemperature, opts.currentFamiliarity),
+        );
       noteKnownScores(fallbackUpdate);
       if (fallbackUpdate.updated) {
         return withAuthoritativeLearningScores(
-          fallback,
+          firstFallback,
           fallbackUpdate,
           opts.currentTemperature,
           opts.currentFamiliarity,
@@ -2501,27 +2736,28 @@ async function judgeLearningState(opts: {
         fallbackUpdate.temperatureScore !== null &&
         fallbackUpdate.familiarityScore !== null
       ) {
-        const retryFallback = fallbackForSnapshot(
-          fallbackUpdate.temperatureScore,
-          fallbackUpdate.familiarityScore,
-          partnerStateFromUpdateResult(fallbackUpdate) ??
-            opts.currentPartnerState,
-        );
-        const retryUpdate = await updateLearningState({
-          supabase: opts.supabase,
-          userId: opts.userId,
-          sessionId: opts.sessionId,
-          expectedTemperature: fallbackUpdate.temperatureScore,
-          expectedFamiliarity: fallbackUpdate.familiarityScore,
-          judgement: retryFallback,
-        });
+        const retryTemperature = fallbackUpdate.temperatureScore;
+        const retryFamiliarity = fallbackUpdate.familiarityScore;
+        const { judgement: retryFallback, result: retryUpdate } =
+          await scoreAndWrite(
+            retryTemperature,
+            retryFamiliarity,
+            () =>
+              fallbackForSnapshot(
+                retryTemperature,
+                retryFamiliarity,
+                partnerStateFromUpdateResult(fallbackUpdate) ??
+                  opts.currentPartnerState,
+              ),
+            plainFallbackWrite(retryTemperature, retryFamiliarity),
+          );
         noteKnownScores(retryUpdate);
         if (retryUpdate.updated) {
           return withAuthoritativeLearningScores(
             retryFallback,
             retryUpdate,
-            fallbackUpdate.temperatureScore,
-            fallbackUpdate.familiarityScore,
+            retryTemperature,
+            retryFamiliarity,
           );
         }
       }
@@ -6875,6 +7111,12 @@ export function createPracticeChatHandler(
           )));
 
     let temperature: LearningJudgement | null = null;
+    // 小失誤補得快：這一輪的分數和新的待補確定一起寫進帳本時才有值；其餘情況（開關關著、
+    // 函式還沒上、寫入出狀況、這一輪沒判定）都是 null，存檔那一格就不留。
+    let heatRefillAfter: number | null = null;
+    // 這一輪有沒有讀到待補、有在記。沒有（函式還沒上、讀失敗）就不碰存檔那一格，存檔跟
+    // 沒有這個功能時逐字相同。
+    let heatRefillTracked = false;
     // Phase 5 WP6：封鎖輪一支模型都不打，逐輪分類器也不例外。
     if (assistedMode && currentTemperature !== null && !offenseBlockedTurn) {
       try {
@@ -6909,7 +7151,30 @@ export function createPracticeChatHandler(
           herRecentMoments: classifierHerMoments,
           herCircleFootprintLines: classifierFootprintLines,
           circleFootprintInjected: herCircleFootprintBlock !== null,
-          ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
+          ...(heatScoringOn
+            ? {
+              heatScoring: true,
+              sessionTurns,
+              heatRefill: {
+                // 接著上一場的待補：只有兩個分數都是從這位角色自己的那一列接過來的才有——
+                // 也就是新的一場的第一句（帳本有了這一場之後，分數一律看帳本）。換了角色時
+                // 那一列已經被當作沒有（`threadProfileMismatch`）。
+                seed: learningSeed.source === "relationship_thread" &&
+                    learningSeed.familiaritySource === "relationship_thread"
+                  ? storedHeatRefillSeed(
+                    relationshipThreadState,
+                    request.practiceMode,
+                  )
+                  : 0,
+                tracked: () => {
+                  heatRefillTracked = true;
+                },
+                settled: (after: number) => {
+                  heatRefillAfter = after;
+                },
+              },
+            }
+            : {}),
           // PR 7：她上一則真的探過，才看他有沒有接穩；不知道就當沒探過。
           ...(heatFeelingOn ? { probe: { answering: herLastProbed } } : {}),
           ...(heatFeelingOn && threadProfileMismatch
@@ -7048,6 +7313,21 @@ export function createPracticeChatHandler(
             // PR 7：他說過不要這樣考他。只會從沒有變成有；開關關著整個不傳，已經有的那一格
             // 照基準原樣留著（agency `on` 時跟其他不認識的 key 一樣帶回去）。
             ...(probeStopped ? { probeStopped: true } : {}),
+            // 小失誤補得快：換場要接的待補，跟這一筆的分數、輪數綁在一起寫。沒有確定寫進
+            // 帳本、或已經補完，就把那一格拿掉。計分關著、或這一輪沒在記，整個不傳：存檔跟
+            // 基準逐字相同。
+            ...(heatRefillTracked
+              ? {
+                heatRefill: heatRefillAfter
+                  ? {
+                    n: heatRefillAfter,
+                    t: temperature.score,
+                    f: temperature.familiarityScore,
+                    a: newAiCount,
+                  }
+                  : null,
+              }
+              : {}),
             // conversation-agency-v1：同一條規則。旗標關或 shadow＝不算新狀態，
             // 既有狀態原樣帶回（RPC 整包覆寫 recent_facts，省略等於清空）。
             // Phase 2：分類器讀了她這一輪實際生成文字後回報的 coherence／

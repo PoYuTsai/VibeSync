@@ -1,0 +1,248 @@
+-- practice-chat heat refill (2026-12-31) — 練習室升溫「小失誤補得快」
+--
+-- Additive only. Existing functions (`update_practice_learning_state`,
+-- `commit_practice_chat_turn`, ...) are NOT redefined, so the Edge code that is
+-- live today behaves the same before and after this file is applied. The Edge
+-- code that uses the two new functions fails open when they are missing.
+--
+-- What it stores: `heat_refill` = points a small slip took off that he has not
+-- earned back yet (0..8). It lives on the session row, next to the scores, and
+-- is written in the SAME statement as the scores, guarded by the same
+-- compare-and-swap. A request that read an old refill can therefore never
+-- spend it twice: its write does not match and it gets the current values back.
+--
+-- Validity stamp: `heat_refill_at` is set to the same `now()` as
+-- `temperature_updated_at`. Any writer that changes the score without knowing
+-- about the refill (the old RPC, or the new Edge code with the flag off) moves
+-- `temperature_updated_at` only, the two stop matching, and the stored refill
+-- reads as "none". No existing function has to change for that to hold.
+--
+-- Rollback (non-destructive for the rest of the row):
+--   DROP FUNCTION IF EXISTS public.update_practice_learning_state_v2(
+--     UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER);
+--   DROP FUNCTION IF EXISTS public.get_practice_heat_refill(UUID, TEXT);
+--   ALTER TABLE public.practice_chat_sessions
+--     DROP COLUMN IF EXISTS heat_refill, DROP COLUMN IF EXISTS heat_refill_at;
+
+ALTER TABLE public.practice_chat_sessions
+  ADD COLUMN IF NOT EXISTS heat_refill SMALLINT,
+  ADD COLUMN IF NOT EXISTS heat_refill_at TIMESTAMPTZ;
+
+DO $$
+BEGIN
+  ALTER TABLE public.practice_chat_sessions
+    ADD CONSTRAINT practice_chat_sessions_heat_refill_check
+    CHECK (heat_refill IS NULL OR heat_refill BETWEEN 0 AND 8) NOT VALID;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;
+
+ALTER TABLE public.practice_chat_sessions
+  VALIDATE CONSTRAINT practice_chat_sessions_heat_refill_check;
+
+-- Read the refill this session still holds. Always returns exactly one row.
+-- `heat_refill` is NULL when the session has none that is still valid (never
+-- written, or the score was changed since by a writer that does not track it).
+CREATE OR REPLACE FUNCTION public.get_practice_heat_refill(
+  p_user_id    UUID,
+  p_session_id TEXT
+)
+RETURNS TABLE(session_exists BOOLEAN, heat_refill INTEGER)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'get_practice_heat_refill: p_user_id is required';
+  END IF;
+  IF p_session_id IS NULL OR length(p_session_id) = 0 OR length(p_session_id) > 64 THEN
+    RAISE EXCEPTION 'get_practice_heat_refill: invalid p_session_id';
+  END IF;
+
+  SELECT TRUE,
+         CASE
+           WHEN s.heat_refill_at IS NOT NULL
+             AND s.heat_refill_at = s.temperature_updated_at
+           THEN s.heat_refill::INTEGER
+         END
+    INTO session_exists, heat_refill
+  FROM public.practice_chat_sessions s
+  WHERE s.user_id = p_user_id
+    AND s.session_id = p_session_id
+    AND s.practice_mode IN ('beginner', 'game');
+
+  IF session_exists IS NULL THEN
+    session_exists := FALSE;
+    heat_refill := NULL;
+  END IF;
+  RETURN NEXT;
+END;
+$$;
+
+-- Same contract as `update_practice_learning_state` (20260708143000) plus the
+-- refill: the row is written only when the two scores AND the valid stored
+-- refill all match what the caller computed from. On a mismatch nothing is
+-- written and the current values come back, exactly like the original.
+--   p_expected_heat_refill  NULL = "the row holds no valid refill"; else 0..8.
+--   p_new_heat_refill       0..8, required.
+CREATE OR REPLACE FUNCTION public.update_practice_learning_state_v2(
+  p_user_id                    UUID,
+  p_session_id                 TEXT,
+  p_expected_temperature_score INTEGER,
+  p_expected_familiarity_score INTEGER,
+  p_temperature_delta          INTEGER,
+  p_familiarity_delta          INTEGER,
+  p_partner_mood               TEXT,
+  p_partner_inner_thought      TEXT,
+  p_expected_heat_refill       INTEGER,
+  p_new_heat_refill            INTEGER
+)
+RETURNS TABLE(
+  updated BOOLEAN,
+  temperature_score INTEGER,
+  familiarity_score INTEGER,
+  partner_mood TEXT,
+  partner_inner_thought TEXT,
+  heat_refill INTEGER
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_expected_temperature   INTEGER;
+  v_expected_familiarity   INTEGER;
+  v_temperature_delta      INTEGER;
+  v_familiarity_delta      INTEGER;
+  v_delta_limit            INTEGER;
+  v_practice_mode          TEXT;
+  v_new_temperature        INTEGER;
+  v_new_familiarity        INTEGER;
+  v_partner_mood           TEXT;
+  v_partner_inner_thought  TEXT;
+  v_rows                   INTEGER;
+BEGIN
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: p_user_id is required';
+  END IF;
+  IF p_session_id IS NULL OR length(p_session_id) = 0 OR length(p_session_id) > 64 THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_session_id';
+  END IF;
+  IF p_expected_temperature_score IS NULL THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: p_expected_temperature_score is required';
+  END IF;
+  IF p_expected_familiarity_score IS NULL THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: p_expected_familiarity_score is required';
+  END IF;
+  IF p_temperature_delta IS NULL THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: p_temperature_delta is required';
+  END IF;
+  IF p_familiarity_delta IS NULL THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: p_familiarity_delta is required';
+  END IF;
+  IF p_expected_heat_refill IS NOT NULL
+    AND (p_expected_heat_refill < 0 OR p_expected_heat_refill > 8) THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_expected_heat_refill';
+  END IF;
+  IF p_new_heat_refill IS NULL OR p_new_heat_refill < 0 OR p_new_heat_refill > 8 THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_new_heat_refill';
+  END IF;
+
+  v_expected_temperature := CASE
+    WHEN p_expected_temperature_score < 0 THEN 0
+    WHEN p_expected_temperature_score > 100 THEN 100
+    ELSE p_expected_temperature_score
+  END;
+
+  v_expected_familiarity := CASE
+    WHEN p_expected_familiarity_score < 0 THEN 0
+    WHEN p_expected_familiarity_score > 100 THEN 100
+    ELSE p_expected_familiarity_score
+  END;
+
+  v_partner_mood := COALESCE(NULLIF(btrim(p_partner_mood), ''), 'neutral');
+  IF v_partner_mood NOT IN (
+    'neutral', 'curious', 'amused', 'comfortable', 'guarded', 'annoyed'
+  ) THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_partner_mood';
+  END IF;
+  v_partner_inner_thought := NULLIF(left(btrim(COALESCE(p_partner_inner_thought, '')), 80), '');
+
+  SELECT s.practice_mode
+    INTO v_practice_mode
+  FROM public.practice_chat_sessions s
+  WHERE s.user_id = p_user_id
+    AND s.session_id = p_session_id;
+
+  v_delta_limit := CASE WHEN v_practice_mode = 'game' THEN 18 ELSE 12 END;
+  v_temperature_delta := GREATEST(-v_delta_limit, LEAST(v_delta_limit, p_temperature_delta));
+  v_familiarity_delta := GREATEST(-v_delta_limit, LEAST(v_delta_limit, p_familiarity_delta));
+  v_new_temperature := GREATEST(0, LEAST(100, v_expected_temperature + v_temperature_delta));
+  v_new_familiarity := GREATEST(0, LEAST(100, v_expected_familiarity + v_familiarity_delta));
+
+  -- One statement: scores and refill move together or not at all. Under READ
+  -- COMMITTED a concurrent writer makes this statement re-check its WHERE on
+  -- the committed row, so two requests can never both pass with the same
+  -- expected values.
+  UPDATE public.practice_chat_sessions AS s
+  SET temperature_score = v_new_temperature,
+      familiarity_score = v_new_familiarity,
+      partner_mood = v_partner_mood,
+      partner_inner_thought = v_partner_inner_thought,
+      partner_state_updated_at = now(),
+      temperature_updated_at = now(),
+      heat_refill = p_new_heat_refill,
+      heat_refill_at = now(),
+      updated_at = now()
+  WHERE s.user_id = p_user_id
+    AND s.session_id = p_session_id
+    AND s.practice_mode IN ('beginner', 'game')
+    AND s.temperature_score = v_expected_temperature
+    AND s.familiarity_score = v_expected_familiarity
+    AND (
+      CASE
+        WHEN s.heat_refill_at IS NOT NULL
+          AND s.heat_refill_at = s.temperature_updated_at
+        THEN s.heat_refill::INTEGER
+      END
+    ) IS NOT DISTINCT FROM p_expected_heat_refill;
+
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+  updated := v_rows > 0;
+  IF updated THEN
+    temperature_score := v_new_temperature;
+    familiarity_score := v_new_familiarity;
+    partner_mood := v_partner_mood;
+    partner_inner_thought := v_partner_inner_thought;
+    heat_refill := p_new_heat_refill;
+  ELSE
+    SELECT s.temperature_score, s.familiarity_score, s.partner_mood, s.partner_inner_thought,
+           CASE
+             WHEN s.heat_refill_at IS NOT NULL
+               AND s.heat_refill_at = s.temperature_updated_at
+             THEN s.heat_refill::INTEGER
+           END
+      INTO temperature_score, familiarity_score, partner_mood, partner_inner_thought, heat_refill
+    FROM public.practice_chat_sessions s
+    WHERE s.user_id = p_user_id
+      AND s.session_id = p_session_id
+      AND s.practice_mode IN ('beginner', 'game');
+  END IF;
+  RETURN NEXT;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT)
+  TO service_role;
+
+REVOKE EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER)
+  TO service_role;
+
+NOTIFY pgrst, 'reload schema';

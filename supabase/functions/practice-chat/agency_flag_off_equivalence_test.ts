@@ -672,7 +672,16 @@ interface RunProbe {
   durationKeys: string[];
   /** Codex R1 P3：telemetry 原始行（要逐行比 key 集合，不只比 digest）。 */
   lines?: string[];
+  /**
+   * 小失誤補得快：計分開著時，有分數的 chat 會多讀一次待補（`get_practice_heat_refill`）。
+   * 這裡另外算一份「拿掉那一次讀取」的 RPC 雜湊，讓開著的案例能照樣跟基準比其餘每一筆；
+   * `rpc` 那一面不過濾，關著時多打一次照樣會被 golden 抓到。
+   */
+  rpcWithoutRefillRead?: string;
+  refillReads?: number;
 }
+
+const REFILL_READ_RPC = "get_practice_heat_refill";
 
 const DURATION_KEY_RE = /"(\w*(?:Duration|Latency|Elapsed|Wait))Ms":/g;
 
@@ -763,6 +772,16 @@ async function observableDigest(
   raw.set(bodyBytes, head.length);
   const text = lines.join("\n");
   if (probe) {
+    probe.refillReads = fake.state.rpcCalls.filter((call) =>
+      call.fn === REFILL_READ_RPC
+    ).length;
+    probe.rpcWithoutRefillRead = await digest(
+      JSON.stringify(
+        fake.state.rpcCalls.filter((call) => call.fn !== REFILL_READ_RPC).map(
+          (call) => ({ fn: call.fn, params: call.params }),
+        ),
+      ),
+    );
     probe.lines = lines.slice();
     probe.durationKeys = [
       ...new Set([...text.matchAll(DURATION_KEY_RE)].map((m) => m[1])),
@@ -2845,10 +2864,17 @@ Deno.test({
           }
           continue;
         }
-        // 不是 Game：送給模型的字、Response、RPC 一個位元都不能動。
+        // 不是 Game：送給模型的字、Response、RPC 一個位元都不能動。唯一的例外是有分數的
+        // chat 多讀一次待補（這個假資料庫沒有那支函式，等於 migration 還沒套：讀不到就照
+        // 沒有待補的算法走），其餘每一筆 RPC 的順序與參數都跟基準相同。
         assertEquals(on.messages, base.messages, `${label} / messages`);
         assertEquals(on.response, base.response, `${label} / response`);
-        assertEquals(on.rpc, base.rpc, `${label} / rpc`);
+        assertEquals(
+          probe.refillReads,
+          assistedChat ? 1 : 0,
+          `${label} / 讀待補`,
+        );
+        assertEquals(probe.rpcWithoutRefillRead, base.rpc, `${label} / rpc`);
         if (!assistedChat) {
           assertEquals(on.telemetry, base.telemetry, `${label} / telemetry`);
         }

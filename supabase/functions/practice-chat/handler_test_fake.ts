@@ -24,6 +24,8 @@ export const RESET_AT = "2026-06-28T00:00:00.000Z";
 export type RpcResult = {
   data?: unknown;
   error?: string;
+  /** 錯誤物件上的 `code`（PostgREST／Postgres 回的錯才有；連線層的失敗沒有）。 */
+  errorCode?: string;
   /**
    * 永不 resolve 的 RPC，用來驗「選配查詢不得吊死核心路徑」。
    * 呼叫端沒有逾時的話，用到這個的測試會直接掛住不返回。
@@ -67,6 +69,14 @@ export interface FakeOptions {
   aiLogsError?: string;
   aiLogsNeverCompletes?: boolean;
   rpc?: Record<string, RpcResult[]>;
+  /**
+   * 有狀態的 RPC：被呼叫時先問它，回 `undefined` 才走上面的 `rpc` 與預設值。給「同一列被
+   * 好幾個請求輪流或同時寫」的測試用（一個共用的小資料庫模型接在好幾個 fake 上）。
+   */
+  rpcImpl?: (
+    fn: string,
+    params: Record<string, unknown>,
+  ) => RpcResult | undefined;
   deepSeekReplies?: ReadonlyArray<string | Error>;
   claudeReplies?: ReadonlyArray<string | Error>;
   /**
@@ -687,7 +697,8 @@ export function makeFake(options: FakeOptions = {}) {
         }
         return { data: true };
       })();
-      const result = options.rpc?.[fn]?.[index] ?? defaultResult;
+      const result = options.rpcImpl?.(fn, params) ??
+        options.rpc?.[fn]?.[index] ?? defaultResult;
       if (result.neverResolves) return new Promise<never>(() => {});
       if (
         fn === "record_practice_debrief" &&
@@ -697,7 +708,12 @@ export function makeFake(options: FakeOptions = {}) {
         state.debriefCount++;
       }
       const settled = result.error
-        ? { data: null, error: { message: result.error } }
+        ? {
+          data: null,
+          error: result.errorCode
+            ? { message: result.error, code: result.errorCode }
+            : { message: result.error },
+        }
         : { data: result.data ?? null, error: null };
       return result.waitFor
         ? result.waitFor().then(() => settled)
