@@ -633,28 +633,21 @@ const Duration kPracticeDebriefRequestTimeout = Duration(seconds: 90);
 const int kPracticeChatMaxRequestBodyLength = 64 * 1024;
 
 /// 選填的能力宣告欄位不得把請求推過伺服器的大小上限：整份請求（含 requestId）組好以後，
-/// 帶著 [optionalField] 超過上限、拿掉就不超過，就拿掉再送——那一次請求等於舊版 App 送的，
-/// 伺服器照舊版回。其他情況（沒超過、或拿掉也一樣超過）原樣送。
+/// 帶著 [optionalField] 伺服器一定回 413、拿掉就不會，才拿掉再送——那一次請求等於舊版 App
+/// 送的，伺服器照舊版回。其他情況（沒超過、或拿掉也一樣超過）原樣送。
 ///
-/// 兩種量法各自判斷，任一種成立就拿掉：伺服器現在用的字元數，以及 UTF-8 位元組數（保守：
-/// 中間任何一層若照位元組算也不會被這一格推過線）。拿掉永遠安全，只是那一次少了新行為。
+/// 量法跟伺服器完全相同：`jsonEncode(body).length`（UTF-16 單位，代理對算 2），就是傳輸層
+/// 送出去、伺服器 `rawText.length` 量到的那段文字。不看 UTF-8 位元組數：字元數沒超過的請求
+/// 伺服器照收，那時拿掉欄位只會讓該有的新行為不見。
 Map<String, dynamic> practiceChatBodyWithinLimit(
   Map<String, dynamic> body,
   String optionalField,
 ) {
   if (!body.containsKey(optionalField)) return body;
   const limit = kPracticeChatMaxRequestBodyLength;
-  final encoded = jsonEncode(body);
-  // UTF-8 最多是字元數的 3 倍；連 3 倍都不到上限，兩種量法都不會超過。
-  if (encoded.length * 3 <= limit) return body;
+  if (jsonEncode(body).length <= limit) return body;
   final trimmed = <String, dynamic>{...body}..remove(optionalField);
-  final trimmedEncoded = jsonEncode(trimmed);
-  if (encoded.length > limit && trimmedEncoded.length <= limit) return trimmed;
-  if (utf8.encode(encoded).length > limit &&
-      utf8.encode(trimmedEncoded).length <= limit) {
-    return trimmed;
-  }
-  return body;
+  return jsonEncode(trimmed).length <= limit ? trimmed : body;
 }
 
 class PracticeChatApiService {

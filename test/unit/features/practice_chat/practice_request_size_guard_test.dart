@@ -160,16 +160,90 @@ void main() {
       expect(utf8.encode(jsonEncode(far)).length, greaterThan(_limit));
     });
 
-    test('${kind.name}・位元組數落在邊界（字元數沒超過）：保守拿掉', () async {
+    test('${kind.name}・位元組數落在邊界或早就超過、字元數沒超過：照帶（伺服器只量字元數，不論位元組數）', () async {
       final base = utf8
           .encode(jsonEncode(_without(await _sent(kind, ''), field)))
           .length;
-      final n = (_limit - base) ~/ 3;
-      final body = await _sent(kind, '好' * n);
-      expect(body.containsKey(field), isFalse);
-      expect(utf8.encode(jsonEncode(body)).length, lessThanOrEqualTo(_limit));
+      // 不帶欄位的位元組數剛好卡在上限附近（帶了就超過）、以及遠超過上限。
+      for (final n in [(_limit - base) ~/ 3, (_limit - base) ~/ 3 - 5, 25000]) {
+        final body = await _sent(kind, '好' * n);
+        expect(body[field], isTrue, reason: '$n');
+        expect(jsonEncode(body).length, lessThanOrEqualTo(_limit));
+        expect(utf8.encode(jsonEncode(body)).length, greaterThan(_limit));
+      }
+    });
+
+    test(
+        '${kind.name}・性質：長度橫跨邊界的一批訊息（ASCII、中文、跳脫字元、表情符號含代理對、混合）——帶欄位的字元數 <= 上限 ⇔ 送出的 body 含欄位，除非不帶也超過（那時照帶）；拿掉只發生在「帶 > 上限 且 不帶 <= 上限」',
+        () async {
+      const units = <String>['a', '好', _esc, '😀', '"', '\\', 'é', '\n'];
+      final base = jsonEncode(_without(await _sent(kind, ''), field)).length;
+      var seed = 20261231;
+      int next(int n) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed % n;
+      }
+
+      var kept = 0, dropped = 0, overBoth = 0;
+      for (var round = 0; round < 240; round++) {
+        // 先用一種或混合的字元鋪到離目標不遠，再用 a 補到剛好的字元數。
+        final target = _limit - added - 40 + next(added + 120);
+        final mix = round % (units.length + 1);
+        final buffer = StringBuffer();
+        var length = base;
+        while (true) {
+          final unit =
+              mix == units.length ? units[next(units.length)] : units[mix];
+          final cost = jsonEncode(unit).length - 2;
+          if (length + cost > target - 8) break;
+          buffer.write(unit);
+          length += cost;
+        }
+        buffer.write('a' * (target - length));
+        final text = buffer.toString();
+        final body = await _sent(kind, text);
+        final sentLength = jsonEncode(body).length;
+        final withoutLength = jsonEncode(_without(body, field)).length;
+        expect(withoutLength, target, reason: '$round');
+        final withLength = withoutLength + added;
+        final has = body.containsKey(field);
+        if (withLength <= _limit) {
+          expect(has, isTrue, reason: '$round／$target');
+          expect(sentLength, withLength);
+          kept++;
+        } else if (withoutLength <= _limit) {
+          expect(has, isFalse, reason: '$round／$target');
+          expect(sentLength, withoutLength);
+          dropped++;
+        } else {
+          expect(has, isTrue, reason: '$round／$target');
+          overBoth++;
+        }
+        // 內容原樣：那一則訊息一個字不變。
+        expect(((body['turns'] as List).first as Map)['text'], text);
+      }
+      expect(kept, greaterThan(20));
+      expect(dropped, greaterThan(20));
+      expect(overBoth, greaterThan(20));
     });
   }
+
+  test(
+      '量法：Dart 的 String.length 是 UTF-16 單位數（代理對算 2），jsonEncode 不跳脫非 ASCII——跟伺服器 rawText.length 量同一段 JSON 文字的結果相同',
+      () {
+    expect('😀'.length, 2);
+    expect('好'.length, 1);
+    expect(jsonEncode('😀'), '"😀"');
+    expect(jsonEncode('😀').length, 4);
+    expect(jsonEncode('好é'), '"好é"');
+    expect(jsonEncode(_esc), r'"\u001b"');
+    expect(jsonEncode('"\\\n'), r'"\"\\\n"');
+    // 經 UTF-8 送出再解回來，字元數不變（單獨的代理碼位變成 U+FFFD，也是 1 個單位）。
+    for (final text in ['😀好a$_esc', 'a\uD83Db', '\uDE00']) {
+      final encoded = jsonEncode({'t': text});
+      expect(utf8.decode(utf8.encode(encoded)).length, encoded.length);
+    }
+  });
 
   test('拆解卡：欄位被拿掉的請求，requestId 跟帶欄位時算出來的相同（指紋不含這一格，也不含大小判斷）', () async {
     final text = await _textFor(_Kind.debrief, _limit - 5);
