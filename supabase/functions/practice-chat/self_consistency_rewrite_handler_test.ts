@@ -639,20 +639,7 @@ Deno.test("主審 P1-2：這支開關不新增守門標籤——每一個隱藏�
             const on = await runChat({ ...base, flag: "true" });
             const at = `${mode}/style=${style}/heat=${heat}/${name}/${label}`;
             assertEquals(on.status, off.status, at);
-            // 第 3 刀：她上一則賴掉的那一輪，開著時這一輪的分數受保護（這裡評分器吃到
-            // 的是第二則 probe、判不出來，關著保守扣 2、開著不加不減）。那是分數的差別，
-            // 不是守門的差別：守門看的是她的回覆、狀態碼、打了幾發，這三樣仍然逐一相同。
-            const scoreProtected = name === "她上一則賴掉" &&
-              mode !== "standard";
-            const guardView = (body: Record<string, unknown>) =>
-              scoreProtected ? { ...body, temperature: null } : body;
-            assertEquals(guardView(on.body), guardView(off.body), at);
-            if (scoreProtected && on.status === 200) {
-              const heatDelta = (body: Record<string, unknown>) =>
-                (body.temperature as { delta: number }).delta;
-              assert(heatDelta(on.body) >= heatDelta(off.body), at);
-              assertEquals(heatDelta(on.body), 0, at);
-            }
+            assertEquals(on.body, off.body, at);
             assertEquals(on.chatCalls.length, off.chatCalls.length, at);
             compared++;
           }

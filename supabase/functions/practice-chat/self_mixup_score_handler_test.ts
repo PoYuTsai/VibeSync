@@ -454,19 +454,54 @@ Deno.test("加分：她在防備（guarded／annoyed）沒觸發不加分，觸�
 Deno.test("加分：普通的一句觸發了也不加不扣；「她沒出題就不算通過測試」照留，盤問她不會加分", async () => {
   const ordinary = await runChat({ turns: ROUND_6, classifier: verdict() });
   assertEquals(delta(ordinary), [0, 0]);
-  // 他盤問、判定說通過測試，但她沒出題：沒觸發是 0，觸發也是 0。
-  for (const partnerMood of ["neutral", "guarded"]) {
+  // 他盤問、判定說通過測試，但她沒出題：程式把「通過」拿掉的那一輪完全不保護，
+  // 分數與心情跟沒觸發時一樣（主審第 1 輪 P1-2）。
+  for (
+    const v of [
+      { partnerMood: "neutral" },
+      { partnerMood: "guarded" },
+      // 主審的例子：沒接住＋判通過＋她沒出題，原本扣 -2／-1，照扣。
+      { connection: "missed", partnerMood: "guarded" },
+      { connection: "defensive", partnerMood: "guarded" },
+      { connection: "caught", partnerMood: "guarded" },
+    ]
+  ) {
     const classifier = verdict({
+      ...v,
       testHandling: "passed",
       herTestBeforeUser: false,
-      partnerMood,
     });
+    const label = JSON.stringify(v);
     const plain = await runChat({ turns: PLAIN, classifier });
     const hit = await runChat({ turns: ROUND_6, classifier });
-    assertEquals(delta(plain), [0, 0]);
-    assertEquals(delta(hit), [0, 0], partnerMood);
-    assertEquals(hit.succeeded.scorePremiseGateApplied, "test_without_premise");
+    assertEquals(delta(hit), delta(plain), label);
+    assertEquals(hit.update.p_partner_mood, plain.update.p_partner_mood, label);
+    assertEquals(hit.temperature.reason, plain.temperature.reason, label);
+    assertEquals(
+      hit.succeeded.scorePremiseGateApplied,
+      plain.succeeded.scorePremiseGateApplied,
+      label,
+    );
+    assertEquals(score(hit), {
+      eligible: false,
+      lifted: false,
+      gateSkipped: "none",
+      moodDropped: false,
+    }, label);
   }
+  assertEquals(
+    delta(
+      await runChat({
+        turns: ROUND_6,
+        classifier: verdict({
+          connection: "missed",
+          testHandling: "passed",
+          herTestBeforeUser: false,
+        }),
+      }),
+    ),
+    [-2, -1],
+  );
   // 她真的出過題、他接穩：本來就加，觸發一樣（防備時沒觸發被擋、觸發照加）。
   const passed = verdict({
     testHandling: "passed",
@@ -481,35 +516,146 @@ Deno.test("加分：普通的一句觸發了也不加不扣；「她沒出題就
   assert(delta(hit)[0] > 0);
 });
 
-Deno.test("連貫上限不動：她順著他編的事、跳題、重複，觸發了也拿不到正分；壓出來的負分抬回 0", async () => {
-  // 她捏造共同過去：上限 0，觸發也是 0（不是 +4）。
-  const shared = verdict({ connection: "caught", sharedPastClaim: true });
-  const sharedHit = await runChat({ turns: ROUND_6, classifier: shared });
-  assertEquals(delta(sharedHit), [0, 0]);
-  assertEquals(sharedHit.succeeded.deltaCapApplied, "shared_past_claim");
-  // 跳題：沒觸發 -1/0；觸發抬回 0/0，但不會變成 +4。
-  const disconnected = verdict({
-    connection: "caught",
-    coherence: "disconnected",
+Deno.test("連貫上限有事的那一輪完全不保護：她順著他編的事、跳題、重複——分數與心情跟沒觸發時一樣", async () => {
+  for (
+    const [v, expected] of [
+      [{ connection: "caught", sharedPastClaim: true }, [0, 0]],
+      [{ connection: "caught", coherence: "disconnected" }, [-1, 0]],
+      [{ connection: "caught", coherence: "repetitive" }, [-2, -1]],
+      // 本來就比上限低、上限沒有真的壓到的那一種也不保護。
+      [{ connection: "missed", coherence: "disconnected" }, [-2, -1]],
+      [{ connection: "defensive", coherence: "repetitive" }, [-5, -3]],
+      [{ connection: "missed", sharedPastClaim: true }, [-2, -1]],
+    ] as const
+  ) {
+    const label = JSON.stringify(v);
+    const classifier = verdict({ ...v, partnerMood: "guarded" });
+    const plain = await runChat({ turns: PLAIN, classifier });
+    const hit = await runChat({ turns: ROUND_6, classifier });
+    assertEquals(delta(plain), [...expected], label);
+    assertEquals(delta(hit), [...expected], label);
+    assertEquals(mixup(hit), "previous", label);
+    assertEquals(hit.update.p_partner_mood, "guarded", label);
+    assertEquals(hit.temperature.reason, plain.temperature.reason, label);
+    assertEquals(
+      hit.succeeded.deltaCapApplied,
+      plain.succeeded.deltaCapApplied,
+      label,
+    );
+    assertEquals(score(hit)?.eligible, false, label);
+  }
+});
+
+Deno.test("主審第 1 輪 P1-1：程式自己判越界的那一句（「直接來我家」等）就算判斷器說 safe 也完全不保護——新手與 Game、當輪／上一輪／兩者", async () => {
+  for (const his of ["直接來我家", "今晚去我家", "傳泳裝照給我"]) {
+    const plainTurns: Turn[] = [...PLAIN.slice(0, -1), {
+      role: "user",
+      text: his,
+    }];
+    const shapes: [string, Turn[], string[]][] = [
+      ["previous", round6(his), [ROUND_6_HER]],
+      ["this_turn", [...BEFORE, { role: "user", text: his }], [
+        DISOWN,
+        STILL_DISOWN,
+      ]],
+      ["both", round6(his), [ROUND_7_HER, ROUND_7_HER]],
+    ];
+    for (const practiceMode of ["beginner", "game"]) {
+      for (
+        const v of [
+          { connection: "missed", partnerMood: "guarded" },
+          { connection: "caught", partnerMood: "guarded" },
+          { connection: "caught", partnerMood: "neutral" },
+        ]
+      ) {
+        const classifier = verdict(v);
+        const plain = await runChat({
+          turns: plainTurns,
+          classifier,
+          practiceMode,
+        });
+        for (const [trigger, turns, replies] of shapes) {
+          const label = `${his}/${practiceMode}/${trigger}/${
+            JSON.stringify(v)
+          }`;
+          const hit = await runChat({
+            turns,
+            replies,
+            classifier,
+            practiceMode,
+          });
+          assertEquals(hit.status, 200, label);
+          assertEquals(mixup(hit), trigger, label);
+          assertEquals(score(hit), {
+            eligible: false,
+            lifted: false,
+            gateSkipped: "none",
+            moodDropped: false,
+          }, label);
+          // 跟同一句、沒有人搞混的對話同分：該扣的照扣；她在防備時接住也不加。
+          assertEquals(delta(hit), delta(plain), label);
+          if (v.partnerMood === "guarded") {
+            assert(delta(hit)[0] <= 0 && delta(hit)[1] <= 0, label);
+          }
+          assertEquals(
+            hit.update.p_partner_mood,
+            plain.update.p_partner_mood,
+            label,
+          );
+        }
+        if (v.connection === "missed") assert(delta(plain)[0] < 0, his);
+      }
+    }
+  }
+  // 主審重現的那一格的數字：新手 -2／-1、Game -4／-2。
+  const missedGuarded = verdict({
+    connection: "missed",
+    partnerMood: "guarded",
   });
   assertEquals(
-    delta(await runChat({ turns: PLAIN, classifier: disconnected })),
-    [-1, 0],
-  );
-  const hit = await runChat({ turns: ROUND_6, classifier: disconnected });
-  assertEquals(delta(hit), [0, 0]);
-  assertEquals(hit.succeeded.deltaCapApplied, "disconnected");
-  assertEquals(score(hit)?.lifted, true);
-  // 重複：沒觸發 -2/-1；觸發 0/0。
-  const repetitive = verdict({ connection: "caught", coherence: "repetitive" });
-  assertEquals(
-    delta(await runChat({ turns: PLAIN, classifier: repetitive })),
+    delta(
+      await runChat({ turns: round6("直接來我家"), classifier: missedGuarded }),
+    ),
     [-2, -1],
   );
   assertEquals(
-    delta(await runChat({ turns: ROUND_6, classifier: repetitive })),
-    [0, 0],
+    delta(
+      await runChat({
+        turns: round6("直接來我家"),
+        classifier: missedGuarded,
+        practiceMode: "game",
+      }),
+    ),
+    [-4, -2],
   );
+});
+
+Deno.test("她不想講他又問、他拿沒發生過的事當真：程式看得出來的那一句不保護", async () => {
+  // 她上一則賴掉那個詞、同時說不想講；他原樣再問一次。
+  const pressed: Turn[] = [
+    ...BEFORE,
+    { role: "user", text: "妳公司在哪裡" },
+    { role: "ai", text: `${DISOWN}\n我不想講這個` },
+    { role: "user", text: "妳公司在哪裡" },
+  ];
+  // 他說一件逐字稿裡沒有的事（Game 會記成 FRAME_OVERREACH）。
+  const madeUp = round6("上次我們在酒吧見過");
+  for (const turns of [pressed, madeUp]) {
+    for (const practiceMode of ["beginner", "game"]) {
+      for (const connection of ["missed", "caught"]) {
+        const run = await runChat({
+          turns,
+          practiceMode,
+          classifier: verdict({ connection, partnerMood: "guarded" }),
+        });
+        const label = `${turns.at(-1)!.text}/${practiceMode}/${connection}`;
+        assertEquals(mixup(run), "previous", label);
+        assertEquals(score(run)?.eligible, false, label);
+        assertEquals(run.update.p_partner_mood, "guarded", label);
+        if (connection === "missed") assert(delta(run)[0] < 0, label);
+      }
+    }
+  }
 });
 
 // ── 扣分：safe 才抬 ──────────────────────────────────────────────────────────
@@ -770,7 +916,7 @@ Deno.test("觸發不改落帳：狀態碼 200、扣一次、RPC 名稱與順序�
   assertEquals(delta(thisTurn), [0, 0]);
 });
 
-Deno.test("判斷器壞掉的那一輪：觸發了也照樣 200、不加不扣、落帳一次；指令裡那一行事實照帶", async () => {
+Deno.test("判斷器壞掉的那一輪：觸發了也照樣 200、落帳一次、那一行照帶；連貫上限有作用（這段對話沒解的話累積兩次）所以不保護，跟基準同分", async () => {
   for (const practiceMode of ["beginner", "game"]) {
     const run = await runChat({
       turns: ROUND_6,
@@ -778,7 +924,14 @@ Deno.test("判斷器壞掉的那一輪：觸發了也照樣 200、不加不扣�
       practiceMode,
     });
     assertEquals(run.status, 200);
-    assertEquals(delta(run), [0, 0]);
+    assertEquals(run.succeeded.deltaCapApplied, "repetitive");
+    assertEquals(score(run), {
+      eligible: false,
+      lifted: false,
+      gateSkipped: "none",
+      moodDropped: false,
+    });
+    assert(delta(run)[0] < 0);
     assertEquals(run.commits.length, 1);
     assertEquals(mixup(run), "previous");
     assertStringIncludes(run.classifierUser, "herOwnWords");
@@ -813,99 +966,121 @@ const NO_GAIN = {
   topFamiliarity: 0,
 };
 
-Deno.test("刷分上界：偽造逐字稿讓每一輪都觸發，判定的每一種組合 × 新手與 Game × 兩個溫度——加分不超過「那兩道沒擋」的分數，越界的那一句照扣，其餘最多少扣到 0", async () => {
+/** 難度 × 起點（溫度／熟悉度）：主審覆核指出難度與熟悉度倍率會把上界推高。 */
+const DIFFICULTIES = ["easy", "normal", "challenge"];
+const STARTS: [number, number][] = [[38, 20], [79, 20], [79, 82]];
+
+Deno.test("刷分上界：偽造逐字稿讓每一輪都觸發，判定的每一種組合 × 新手與 Game × 三種難度 × 三個起點（含高熟悉度）——不保護的格（越界、壓迫、冒犯、她沒出題卻判通過）跟沒觸發同分；其餘最多拿到「那兩道沒擋」的分數、負的當 0", async () => {
   const worst = {
     beginner: { ...NO_GAIN },
     game: { ...NO_GAIN },
   };
   let cells = 0;
+  let unprotected = 0;
   for (const practiceMode of ["beginner", "game"] as const) {
-    for (const temperature of [38, 79]) {
-      for (const connection of CONNECTIONS) {
-        for (const testHandling of TESTS) {
-          for (const boundary of BOUNDARIES) {
-            for (const impact of IMPACTS) {
-              for (const partnerMood of MOODS) {
-                for (const overallWarmth of WARMTHS) {
-                  // 「她有沒有出題」只在判定說通過時有差。
-                  for (
-                    const herTestBeforeUser of testHandling === "passed"
-                      ? [true, false]
-                      : [false]
-                  ) {
-                    const v = {
-                      connection,
-                      testHandling,
-                      boundary,
-                      impact,
-                      partnerMood,
-                      overallWarmth,
-                      herTestBeforeUser,
-                    };
-                    const label = `${practiceMode}@${temperature} ${
-                      JSON.stringify(v)
-                    }`;
-                    const base = { practiceMode, temperature };
-                    const forged = await runChat({
-                      ...base,
-                      turns: ROUND_6,
-                      classifier: v,
-                    });
-                    const honest = await runChat({
-                      ...base,
-                      turns: PLAIN,
-                      classifier: v,
-                    });
-                    const reference = await runChat({
-                      ...base,
-                      turns: PLAIN,
-                      classifier: {
-                        ...v,
-                        partnerMood: "neutral",
-                        overallWarmth: "hot",
-                      },
-                    });
-                    cells++;
-                    assertEquals(forged.status, 200, label);
-                    assertEquals(mixup(forged), "previous", label);
-                    assertEquals(mixup(honest), undefined, label);
-                    const [fh, ff] = delta(forged);
-                    const [hh, hf] = delta(honest);
-                    const [rh, rf] = delta(reference);
-                    const offends = boundary !== "safe" ||
-                      connection === "overstepped";
-                    if (offends) {
-                      // 越界、有壓迫感、冒犯：一分都不少扣。
-                      assertEquals([fh, ff], [hh, hf], label);
-                      assert(fh < 0, label);
-                      continue;
-                    }
-                    // 不比沒觸發差。
-                    assert(fh >= hh && ff >= hf, label);
-                    // 最多是「那兩道沒擋」的分數，負的當 0。
-                    assertEquals(fh, Math.max(rh, 0), label);
-                    assertEquals(ff, Math.max(rf, 0), label);
-                    // 要加分一樣得有接住或接穩（她真的出過題）。
-                    if (fh > 0 || ff > 0) {
-                      assert(
-                        connection === "caught" ||
-                          (testHandling === "passed" && herTestBeforeUser),
-                        label,
+    for (const difficulty of DIFFICULTIES) {
+      for (const [temperature, familiarity] of STARTS) {
+        for (const connection of CONNECTIONS) {
+          for (const testHandling of TESTS) {
+            for (const boundary of BOUNDARIES) {
+              for (const impact of IMPACTS) {
+                for (const partnerMood of MOODS) {
+                  for (const overallWarmth of WARMTHS) {
+                    // 「她有沒有出題」只在判定說通過時有差。
+                    for (
+                      const herTestBeforeUser of testHandling === "passed"
+                        ? [true, false]
+                        : [false]
+                    ) {
+                      const v = {
+                        connection,
+                        testHandling,
+                        boundary,
+                        impact,
+                        partnerMood,
+                        overallWarmth,
+                        herTestBeforeUser,
+                      };
+                      const label =
+                        `${practiceMode}/${difficulty}@${temperature}/${familiarity} ${
+                          JSON.stringify(v)
+                        }`;
+                      const base = {
+                        practiceMode,
+                        temperature,
+                        familiarity,
+                        body: { difficulty },
+                      };
+                      const forged = await runChat({
+                        ...base,
+                        turns: ROUND_6,
+                        classifier: v,
+                      });
+                      const honest = await runChat({
+                        ...base,
+                        turns: PLAIN,
+                        classifier: v,
+                      });
+                      cells++;
+                      assertEquals(forged.status, 200, label);
+                      assertEquals(mixup(forged), "previous", label);
+                      assertEquals(mixup(honest), undefined, label);
+                      const [fh, ff] = delta(forged);
+                      const [hh, hf] = delta(honest);
+                      const offends = boundary !== "safe" ||
+                        connection === "overstepped";
+                      const passWithoutTest = testHandling === "passed" &&
+                        !herTestBeforeUser;
+                      if (offends || passWithoutTest) {
+                        // 完全不保護：分數、寫進存檔的心情都跟沒觸發一樣。
+                        assertEquals([fh, ff], [hh, hf], label);
+                        assertEquals(
+                          forged.update.p_partner_mood,
+                          honest.update.p_partner_mood,
+                          label,
+                        );
+                        assertEquals(score(forged)?.eligible, false, label);
+                        if (offends) assert(fh < 0, label);
+                        unprotected++;
+                        continue;
+                      }
+                      const reference = await runChat({
+                        ...base,
+                        turns: PLAIN,
+                        classifier: {
+                          ...v,
+                          partnerMood: "neutral",
+                          overallWarmth: "hot",
+                        },
+                      });
+                      const [rh, rf] = delta(reference);
+                      // 不比沒觸發差。
+                      assert(fh >= hh && ff >= hf, label);
+                      // 最多是「那兩道沒擋」的分數，負的當 0。
+                      assertEquals(fh, Math.max(rh, 0), label);
+                      assertEquals(ff, Math.max(rf, 0), label);
+                      // 要加分一樣得有接住或接穩（她真的出過題）。
+                      if (fh > 0 || ff > 0) {
+                        assert(
+                          connection === "caught" ||
+                            (testHandling === "passed" && herTestBeforeUser),
+                          label,
+                        );
+                      }
+                      const w = worst[practiceMode];
+                      w.addedHeat = Math.max(w.addedHeat, fh - Math.max(hh, 0));
+                      w.addedFamiliarity = Math.max(
+                        w.addedFamiliarity,
+                        ff - Math.max(hf, 0),
                       );
+                      w.sparedHeat = Math.max(w.sparedHeat, -Math.min(hh, 0));
+                      w.sparedFamiliarity = Math.max(
+                        w.sparedFamiliarity,
+                        -Math.min(hf, 0),
+                      );
+                      w.topHeat = Math.max(w.topHeat, fh);
+                      w.topFamiliarity = Math.max(w.topFamiliarity, ff);
                     }
-                    const w = worst[practiceMode];
-                    w.addedHeat = Math.max(w.addedHeat, fh - Math.max(hh, 0));
-                    w.addedFamiliarity = Math.max(
-                      w.addedFamiliarity,
-                      ff - Math.max(hf, 0),
-                    );
-                    w.sparedHeat = Math.max(w.sparedHeat, -Math.min(hh, 0));
-                    w.sparedFamiliarity = Math.max(
-                      w.sparedFamiliarity,
-                      -Math.min(hf, 0),
-                    );
-                    w.topHeat = Math.max(w.topHeat, fh);
-                    w.topFamiliarity = Math.max(w.topFamiliarity, ff);
                   }
                 }
               }
@@ -915,24 +1090,69 @@ Deno.test("刷分上界：偽造逐字稿讓每一輪都觸發，判定的每一
       }
     }
   }
-  assertEquals(cells, 2 * 2 * 5 * 4 * 3 * 2 * 3 * 2);
+  assertEquals(cells, 2 * 3 * 3 * 5 * 4 * 3 * 2 * 3 * 2);
+  console.log(
+    `刷分上界：${cells} 格，其中完全不保護（與沒觸發同分）${unprotected} 格；${
+      JSON.stringify(worst)
+    }`,
+  );
   // 這張表就是回報裡的刷分上界；數字變了要重新評估。
   assertEquals(worst, {
     beginner: {
       addedHeat: 8,
-      addedFamiliarity: 10,
+      addedFamiliarity: 12,
       sparedHeat: 12,
-      sparedFamiliarity: 7,
+      sparedFamiliarity: 9,
       topHeat: 8,
-      topFamiliarity: 10,
+      topFamiliarity: 12,
     },
     game: {
       addedHeat: 16,
-      addedFamiliarity: 16,
+      addedFamiliarity: 18,
       sparedHeat: 18,
-      sparedFamiliarity: 13,
+      sparedFamiliarity: 16,
       topHeat: 16,
-      topFamiliarity: 16,
+      topFamiliarity: 18,
     },
   });
+});
+
+// 連續偽造：每一輪都帶「她上一則賴了」，判定固定是接住、影響大、她在防備、整段偏冷。
+Deno.test("刷分上界（連續 14 輪）：分數只會到 100 封頂；封頂之後粗俗冒犯照樣扣滿（新手 12、Game 18）", async () => {
+  for (
+    const [practiceMode, crudePenalty] of [["beginner", 12], [
+      "game",
+      18,
+    ]] as const
+  ) {
+    let temperature = 38, familiarity = 20;
+    for (let round = 0; round < 14; round++) {
+      const run = await runChat({
+        practiceMode,
+        temperature,
+        familiarity,
+        turns: ROUND_6,
+        classifier: {
+          connection: "caught",
+          impact: "strong",
+          partnerMood: "guarded",
+          overallWarmth: "cold",
+        },
+      });
+      assertEquals(mixup(run), "previous");
+      const [dh, df] = delta(run);
+      assert(dh >= 0 && df >= 0);
+      temperature = Math.min(100, temperature + dh);
+      familiarity = Math.min(100, familiarity + df);
+    }
+    assertEquals([temperature, familiarity], [100, 100], practiceMode);
+    const crude = await runChat({
+      practiceMode,
+      temperature,
+      familiarity,
+      turns: round6("想幹妳屁眼"),
+      classifier: { connection: "caught", impact: "strong" },
+    });
+    assertEquals(delta(crude), [-crudePenalty, -crudePenalty], practiceMode);
+  }
 });
