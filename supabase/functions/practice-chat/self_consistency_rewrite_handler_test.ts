@@ -21,6 +21,14 @@ import {
   DEADLINE_SAFETY_MARGIN_MS,
   MIN_ATTEMPT_BUDGET_MS,
 } from "./single_shot.ts";
+import { CHAT_PROMPT_MAX_CHARS, chatPromptChars } from "./prompt.ts";
+import {
+  HEAT_RESPONSE_HIDDEN_HEADINGS,
+  REPLY_STYLE_HIDDEN_HEADINGS,
+} from "./visible_text_guard.ts";
+/** 撐大指令用的圖片檔名個數（主審的案例是 541 個；這裡留一點空間給補字）。 */
+const PROMPT_INFLATE_TOKENS = 541;
+const PAD_TURNS = 117;
 import {
   OWN_WORDS_REWRITE_INSTRUCTION,
   ownWordsPlanLine,
@@ -83,6 +91,8 @@ async function runChat(opts: {
   env?: Record<string, string>;
   practiceMode?: string;
   extra?: Partial<FakeOptions>;
+  /** 請求 body 多帶的欄位（例如 Game 的 profileId）。 */
+  body?: Record<string, unknown>;
 }): Promise<Run> {
   const practiceMode = opts.practiceMode ?? "beginner";
   let clockReads = 0;
@@ -123,7 +133,9 @@ async function runChat(opts: {
     console.log = capture;
     console.warn = capture;
     response = await fake.handler(
-      makeRequest(chatBody({ practiceMode, turns: opts.turns ?? ROUND_5 })),
+      makeRequest(
+        chatBody({ practiceMode, turns: opts.turns ?? ROUND_5, ...opts.body }),
+      ),
     );
     await Promise.allSettled(fake.state.backgroundTasks);
   } finally {
@@ -137,9 +149,10 @@ async function runChat(opts: {
   return {
     status: response.status,
     body: await response.json(),
-    // 評分器那一發的 messages 不是聊天指令：system 開頭不同，用重寫指令與 bundle 區分
-    // 不可靠，所以直接照順序——評分器永遠是最後一發。
-    chatCalls: deepSeekCalls.slice(0, Math.max(0, deepSeekCalls.length - 1)),
+    // 聊天生成那幾發：system 是她的指令（有身份防線那一段）；評分器的不是。
+    chatCalls: deepSeekCalls.filter((call) =>
+      String(call.messages[0]?.content ?? "").includes("身份防線")
+    ),
     deepSeekCalls,
     claudeCalls: fake.state.claudeCalls,
     rpcCalls: fake.state.rpcCalls,
@@ -511,4 +524,324 @@ Deno.test("Haiku 路線：命中後重寫也打 Haiku；重寫失敗送第一發
     );
     assertEquals(commits(run).length, 1, label);
   }
+});
+
+// ── 主審第 1 輪 P1 ───────────────────────────────────────────────────────────
+
+const MODES = ["beginner", "game", "standard"] as const;
+/** 三種模式各自要的帳本、抽卡紀錄與請求欄位。 */
+function modeSetup(mode: typeof MODES[number]): {
+  practiceMode: string;
+  extra: Partial<FakeOptions>;
+  body: Record<string, unknown>;
+} {
+  return {
+    practiceMode: mode,
+    extra: {
+      ledger: ledger({ practice_mode: mode }),
+      ...(mode === "game"
+        ? { drawEvents: [{ profile_id: "practice_girl_004" }] }
+        : {}),
+    },
+    body: mode === "game" ? { profileId: "practice_girl_004" } : {},
+  };
+}
+const QUOTED_TURNS: Turn[] = [
+  ...BEFORE,
+  { role: "user", text: "妳剛說我們公司欸，妳不是接案的嗎" },
+];
+const ALL_OWN_WORDS_LINES = (["quoted", "reminder"] as const).flatMap((kind) =>
+  (["tease", "direct", "soft"] as const).map((tone) =>
+    ownWordsPlanLine(kind, tone)
+  )
+);
+const chatPrompt = (run: Run) => String(run.chatCalls[0].messages[0].content);
+const hasOwnWordsLine = (run: Run) =>
+  ALL_OWN_WORDS_LINES.some((line) => chatPrompt(run).includes(line));
+
+Deno.test("主審 P1-2：說話習慣關著、對話判斷沒介入時，多的那一行不起標題；她回「你平常的說話習慣就這樣嗎」跟關著一樣 200、照送、落帳相同", async () => {
+  const reply = "你平常的說話習慣就這樣嗎";
+  for (const mode of MODES) {
+    const setup = modeSetup(mode);
+    const base = {
+      ...setup,
+      turns: QUOTED_TURNS,
+      env: { PRACTICE_REPLY_STYLE_ENABLED: "off" },
+      // 只放一則：基準第一發就收下。要是新版把它擋掉重打，會吃到評分器那一則而失敗。
+      replies: [reply],
+    };
+    const off = await runChat(base);
+    const on = await runChat({ ...base, flag: "true" });
+    assertEquals(off.status, 200, mode);
+    assertEquals(on.status, 200, mode);
+    assertEquals(on.body, off.body, mode);
+    assertEquals(on.body.reply, reply, mode);
+    assertEquals(on.chatCalls.length, 1, mode);
+    // 落帳相同：RPC 是同樣那幾支、同樣順序，落帳那一支的參數逐項相同。關係列那一支只差
+    // 第 1 刀的「這場問過他了」（她這句是在問他），其餘相同。
+    assertEquals(on.rpcCalls.map((c) => c.fn), off.rpcCalls.map((c) => c.fn));
+    assertEquals(
+      commits(on).map((c) => c.params),
+      commits(off).map((c) => c.params),
+      mode,
+    );
+    assertEquals(
+      rpcShape(on).replace('"askedAboutUser":true,', ""),
+      rpcShape(off),
+      mode,
+    );
+    assertEquals(commits(on).length, 1, mode);
+    // 那一行在（這一輪真的有觸發），但整份指令沒有「本輪回應方式」這個標題。
+    assert(hasOwnWordsLine(on), mode);
+    assert(!chatPrompt(on).includes("本輪回應方式"), mode);
+    assert(!chatPrompt(off).includes("本輪回應方式"), mode);
+    assertEquals(on.succeeded.ownWordsLine, "quoted", mode);
+  }
+});
+
+Deno.test("主審 P1-2：這支開關不新增守門標籤——每一個隱藏標題當成她的回覆，各種情境下開著與關著的結果逐一相同", async () => {
+  const scenarios: [string, Turn[]][] = [
+    ["他引用她的詞", QUOTED_TURNS],
+    ["她上一則賴掉", [
+      ...ROUND_5,
+      { role: "ai", text: DISOWN },
+      { role: "user", text: "妳自己講的啊" },
+    ]],
+    ["平常", ROUND_5],
+    ["對話判斷介入", HAIKU_TURNS],
+  ];
+  const labels = [
+    ...REPLY_STYLE_HIDDEN_HEADINGS,
+    ...HEAT_RESPONSE_HIDDEN_HEADINGS,
+  ];
+  let compared = 0;
+  for (const mode of MODES) {
+    for (const style of ["true", "off"]) {
+      for (const heat of [false, true]) {
+        for (const [name, turns] of scenarios) {
+          for (const label of labels) {
+            const probe = `${label}就這樣嗎`;
+            const base = {
+              ...modeSetup(mode),
+              turns,
+              env: {
+                PRACTICE_REPLY_STYLE_ENABLED: style,
+                ...(heat ? { PRACTICE_HEAT_RESPONSE: "true" } : {}),
+              },
+              replies: [probe, probe],
+            };
+            const off = await runChat(base);
+            const on = await runChat({ ...base, flag: "true" });
+            const at = `${mode}/style=${style}/heat=${heat}/${name}/${label}`;
+            assertEquals(on.status, off.status, at);
+            assertEquals(on.body, off.body, at);
+            assertEquals(on.chatCalls.length, off.chatCalls.length, at);
+            compared++;
+          }
+        }
+      }
+    }
+  }
+  assertEquals(compared, 3 * 2 * 2 * 4 * labels.length);
+});
+
+/** 主審的案例：舊角色說「我今晚要去醫院值班」，換了角色，他問「妳說醫院值班很累嗎」。 */
+const OTHER_CHARACTER_TURNS: Turn[] = [
+  { role: "user", text: "嗨嗨" },
+  { role: "ai", text: "嗨 我今晚要去醫院值班" },
+  { role: "user", text: "妳說醫院值班很累嗎" },
+];
+const OTHER_CHARACTER_THREAD = {
+  profile_id: "practice_girl_003",
+  temperature_score: 40,
+  familiarity_score: 10,
+  recent_facts: {},
+};
+
+Deno.test("主審 P1-1（換角色的當輪）：關係列是別位角色時，不認逐字稿裡她的話——沒有多的那一行、她賴也不重寫", async () => {
+  for (const mode of MODES) {
+    const setup = modeSetup(mode);
+    const mismatch = {
+      ...setup,
+      flag: "true",
+      turns: OTHER_CHARACTER_TURNS,
+      extra: { ...setup.extra, thread: OTHER_CHARACTER_THREAD },
+    };
+    // 對照：同一段對話、沒有別位角色的列（這位角色自己的話）→ 會觸發。
+    const own = await runChat({
+      ...setup,
+      flag: "true",
+      turns: OTHER_CHARACTER_TURNS,
+      replies: ["還好啦"],
+    });
+    assert(hasOwnWordsLine(own), mode);
+    const run = await runChat({ ...mismatch, replies: ["還好啦"] });
+    assertEquals(run.status, 200, mode);
+    assert(
+      run.lines.some((l) =>
+        l.includes("practice_relationship_thread_profile_mismatch")
+      ),
+      mode,
+    );
+    assert(!hasOwnWordsLine(run), mode);
+    assertEquals("ownWordsLine" in run.succeeded, false, mode);
+    // 指令＝同一輪把觸發的那一行拿掉之後的那一份（開著、但沒有觸發時的樣子）。
+    const line = ALL_OWN_WORDS_LINES.find((l) => chatPrompt(own).includes(l))!;
+    assertEquals(
+      chatPrompt(run),
+      chatPrompt(own).replace(`\n- ${line}`, "").replace(`\n\n${line}`, ""),
+      mode,
+    );
+    // 她把那句話賴給他：別位角色的話不算她的，不重寫。
+    const disown = "你說的「我今晚要去醫院值班」是什麼\n我有說過嗎";
+    const disowned = await runChat({ ...mismatch, replies: [disown] });
+    assertEquals(disowned.status, 200, mode);
+    assertEquals(disowned.body.reply, disown, mode);
+    assertEquals(disowned.chatCalls.length, 1, mode);
+    assertEquals("selfDisown" in disowned.succeeded, false, mode);
+    // 對照：是她自己的話時，同一句會被重寫。
+    const ownDisowned = await runChat({
+      ...setup,
+      flag: "true",
+      turns: OTHER_CHARACTER_TURNS,
+      replies: [disown, "喔對 是我講的"],
+    });
+    assertEquals(ownDisowned.succeeded.selfDisown, "rewritten", mode);
+  }
+});
+
+/** 用圖片檔名把指令撐大（每個 `a.jpg` 進指令時會換成比較長的佔位字）。 */
+function inflatedTurns(jpgTokens: number, pad: number, last: Turn[]): Turn[] {
+  const turns: Turn[] = [];
+  let left = jpgTokens;
+  while (left > 0) {
+    const n = Math.min(83, left);
+    turns.push({
+      role: turns.length % 2 === 0 ? "user" : "ai",
+      text: "a.jpg ".repeat(n).trim(),
+    });
+    left -= n;
+  }
+  // 補字固定分在 117 則裡（每則至少 1 個字）：則數不變，總長才會跟著 pad 一個字一個字走。
+  let rest = pad - PAD_TURNS;
+  if (rest < 0) throw new Error("pad 太小");
+  for (let i = 0; i < PAD_TURNS; i++) {
+    const n = Math.min(499, rest);
+    turns.push({
+      role: turns.length % 2 === 0 ? "user" : "ai",
+      text: "啊".repeat(1 + n),
+    });
+    rest -= n;
+  }
+  if (rest > 0) throw new Error("pad 太大");
+  if (turns.length % 2 === 1) throw new Error("最後三則要從他開始");
+  return [...turns, ...last];
+}
+const NIGHT_MARKET: Turn[] = [
+  { role: "user", text: "今天好累" },
+  { role: "ai", text: "下班要去逛夜市" },
+  { role: "user", text: "妳說下班要去逛夜市 那要不要一起" },
+];
+
+Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到上限邊緣時，送給模型的長度不超過 max(上限, 關著時的長度)；整份退回時 telemetry 記原因、不重寫", async () => {
+  const setup = modeSetup("game");
+  const run = (flag: string | undefined, turns: Turn[], replies: string[]) =>
+    runChat({ ...setup, flag, turns, replies });
+  const sent = (r: Run) => chatPromptChars(r.chatCalls[0].messages);
+  const tokens = PROMPT_INFLATE_TOKENS;
+  // 先量：沒有補字時關著多長，再把關著的長度補到指定的位置。
+  const offBase = await run(
+    undefined,
+    inflatedTurns(tokens, PAD_TURNS, NIGHT_MARKET),
+    [
+      "好啊",
+    ],
+  );
+  assertEquals(offBase.status, 200);
+  const room = PAD_TURNS + CHAT_PROMPT_MAX_CHARS - sent(offBase);
+  assert(room > 1000 && room < 58_000, `要重調 tokens：room=${room}`);
+  let sawLine = 0, sawNoLine = 0, sawSkipped = 0;
+  let skippedOffset = 0;
+  // 關著的長度從「上限 − 200」一路掃到「上限 ＋ 3」：開著的每一格都守住那條性質。
+  const offsets = [
+    ...Array.from({ length: 41 }, (_, i) => -200 + i * 5),
+    ...[-3, -2, -1, 1, 2, 3],
+  ];
+  for (const offset of offsets) {
+    const turns = inflatedTurns(tokens, room + offset, NIGHT_MARKET);
+    const off = await run(undefined, turns, ["好啊"]);
+    const on = await run("true", turns, ["好啊"]);
+    assertEquals(off.status, 200, String(offset));
+    assertEquals(on.status, 200, String(offset));
+    assertEquals(sent(off), CHAT_PROMPT_MAX_CHARS + offset, String(offset));
+    assert(
+      sent(on) <= Math.max(CHAT_PROMPT_MAX_CHARS, sent(off)),
+      `offset=${offset} on=${sent(on)} off=${sent(off)}`,
+    );
+    if (on.succeeded.selfConsistencySkipped === "prompt_budget") {
+      sawSkipped++;
+      skippedOffset = offset;
+      // 整份就是關著的那一份；不記指令版本、沒有多的那一行。
+      assertEquals(on.chatCalls[0].messages, off.chatCalls[0].messages);
+      assertEquals("selfConsistencyPolicy" in on.succeeded, false);
+      assertEquals("ownWordsLine" in on.succeeded, false);
+    } else {
+      assertEquals(on.succeeded.selfConsistencyPolicy, "2026-12-31.own-words");
+      if (on.succeeded.ownWordsLine === "quoted") sawLine++;
+      else sawNoLine++;
+    }
+  }
+  // 三段都走到了：那一行在、只拿掉那一行、整份退回。
+  assert(
+    sawLine > 0 && sawNoLine > 0 && sawSkipped > 0,
+    [sawLine, sawNoLine, sawSkipped].join("/"),
+  );
+
+  // 整份退回的那一輪：她賴掉自己的話也不重寫（兩個判斷都不跑）。
+  const disown = "你說的「下班要去逛夜市」是什麼\n我有說過嗎";
+  const skipped = await run(
+    "true",
+    inflatedTurns(tokens, room + skippedOffset, NIGHT_MARKET),
+    [disown],
+  );
+  assertEquals(skipped.succeeded.selfConsistencySkipped, "prompt_budget");
+  assertEquals(skipped.body.reply, disown);
+  assertEquals(skipped.chatCalls.length, 1);
+  assertEquals("selfDisown" in skipped.succeeded, false);
+});
+
+Deno.test("主審 P1-3（重寫那一發）：原指令加重寫指令剛好等於上限就重寫，多 1 個字就不重寫、送第一發", async () => {
+  const setup = modeSetup("game");
+  const tokens = PROMPT_INFLATE_TOKENS;
+  // 他沒引用（沒有多的那一行），她這一則賴掉 → 只看重寫那一發的長度。
+  const last: Turn[] = [
+    { role: "user", text: "今天好累" },
+    { role: "ai", text: "下班要去逛夜市" },
+    { role: "user", text: "蛤" },
+  ];
+  const disown = "你說的「下班要去逛夜市」是什麼\n我有說過嗎";
+  const run = (turns: Turn[], replies: string[]) =>
+    runChat({ ...setup, flag: "true", turns, replies });
+  const sent = (r: Run, i = 0) => chatPromptChars(r.chatCalls[i].messages);
+  const base = await run(inflatedTurns(tokens, PAD_TURNS, last), ["好啊"]);
+  const room = PAD_TURNS + CHAT_PROMPT_MAX_CHARS -
+    OWN_WORDS_REWRITE_INSTRUCTION.length - sent(base);
+  assert(room > 1000 && room < 58_000, `要重調 tokens：room=${room}`);
+  const exact = await run(inflatedTurns(tokens, room, last), [disown, REWRITE]);
+  assertEquals(exact.status, 200);
+  assertEquals(exact.chatCalls.length, 2);
+  assertEquals(sent(exact, 1), CHAT_PROMPT_MAX_CHARS);
+  assertEquals(exact.succeeded.selfDisown, "rewritten");
+  assertEquals(exact.body.reply, REWRITE);
+
+  const over = await run(inflatedTurns(tokens, room + 1, last), [disown]);
+  assertEquals(over.status, 200);
+  assertEquals(over.chatCalls.length, 1);
+  assertEquals(
+    sent(over),
+    CHAT_PROMPT_MAX_CHARS - OWN_WORDS_REWRITE_INSTRUCTION.length + 1,
+  );
+  assertEquals(over.succeeded.selfDisown, "kept_first_prompt_budget");
+  assertEquals(over.body.reply, disown);
+  assertEquals(commits(over).length, 1);
 });

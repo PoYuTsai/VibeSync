@@ -97,7 +97,9 @@ import {
 import {
   buildChatPromptBundle,
   buildDebriefMessages,
+  CHAT_PROMPT_MAX_CHARS,
   type ChatAgencyDecision,
+  chatPromptChars,
   PRACTICE_PROMPT_POLICY_VERSION,
   SELF_CONSISTENCY_POLICY_VERSION,
 } from "./prompt.ts";
@@ -6384,7 +6386,10 @@ export function createPracticeChatHandler(
       | "kept_first_rewrite_failed"
       | "kept_first_no_time"
       | "kept_first_no_attempt"
+      | "kept_first_prompt_budget"
       | null = null;
+    /** PRACTICE_SELF_CONSISTENCY：這支開關多的字會讓指令超過上限，這一輪用沒生效時的那一份。 */
+    let selfConsistencySkipped: "prompt_budget" | null = null;
     /** PRACTICE_SELF_CONSISTENCY：這一輪本輪計畫多的那一行是哪一種（沒有就是 null）。 */
     let ownWordsLine: "quoted" | "reminder" | null = null;
     /** Phase 4.5a 刀 3：整輪一支生成模型都沒打（forced `read_only`）。 */
@@ -6479,6 +6484,11 @@ export function createPracticeChatHandler(
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+            // 這一場的關係列是別位角色的：逐字稿裡她的話可能是別位角色說的，這一輪不認
+            // 「她自己講過的話」（沒有多的那一行、不做送出前檢查）。
+            ...(selfConsistencyOn && threadProfileMismatch
+              ? { ownWordsOff: true }
+              : {}),
             ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
             ...(heatFeelingOn
               ? {
@@ -6534,6 +6544,11 @@ export function createPracticeChatHandler(
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+            // 這一場的關係列是別位角色的：逐字稿裡她的話可能是別位角色說的，這一輪不認
+            // 「她自己講過的話」（沒有多的那一行、不做送出前檢查）。
+            ...(selfConsistencyOn && threadProfileMismatch
+              ? { ownWordsOff: true }
+              : {}),
           },
       );
       responsePlan = chatPromptBundle.responsePlan;
@@ -6542,6 +6557,7 @@ export function createPracticeChatHandler(
       // 下面每一處都走不到）。逐字稿兩邊說過的話只在 bundle 裡組一次，這裡直接用。
       const ownWordsNow = chatPromptBundle.ownWords ?? null;
       ownWordsLine = ownWordsNow?.line ?? null;
+      selfConsistencySkipped = chatPromptBundle.selfConsistencySkipped ?? null;
       // conversation-agency-v1（Codex P1）：獨立於 responsePlan，replyStyle 關閉
       // 或角色沒有 mapping 時一樣有值。
       agencyDecision = chatPromptBundle.agencyDecision;
@@ -6727,13 +6743,10 @@ export function createPracticeChatHandler(
               // （旗標全關時兩者皆無，零改動）。
               // heat-response-v1：好感那一行真的寫進她的指令時，連它的標題一起攔（分數形
               // 「投入度 X/100」本來就攔）。走同一個重寫迴圈，不多一種模型呼叫。
-              // PRACTICE_SELF_CONSISTENCY：本輪計畫多的那一行自己起一段時（說話習慣關著、
-              // agency 這輪沒介入），標題跟本輪計畫同一句，一樣要攔。
-              ...(responsePlan || agencyDecision?.applied || heatFeelingOn ||
-                  ownWordsLine
+              ...(responsePlan || agencyDecision?.applied || heatFeelingOn
                 ? {
                   extraChineseLabels: [
-                    ...(responsePlan || agencyDecision?.applied || ownWordsLine
+                    ...(responsePlan || agencyDecision?.applied
                       ? REPLY_STYLE_HIDDEN_HEADINGS
                       : []),
                     ...(heatFeelingOn ? HEAT_RESPONSE_HIDDEN_HEADINGS : []),
@@ -6890,7 +6903,14 @@ export function createPracticeChatHandler(
                 selfDisownOutcome = "kept_first_no_attempt";
               } else {
                 const remainingMs = chatGenerationDeadlineAtMs - monotonicNow();
-                if (remainingMs >= MIN_ATTEMPT_BUDGET_MS) {
+                if (
+                  chatPromptChars(chatPromptBundle.messages) +
+                      OWN_WORDS_REWRITE_INSTRUCTION.length >
+                    CHAT_PROMPT_MAX_CHARS
+                ) {
+                  // 重寫那一發（原指令＋固定的重寫指令）會超過指令上限：不重寫、照送。
+                  selfDisownOutcome = "kept_first_prompt_budget";
+                } else if (remainingMs >= MIN_ATTEMPT_BUDGET_MS) {
                   selfDisownBackup = {
                     reply: candidate,
                     chatModelUsed,
@@ -6903,8 +6923,9 @@ export function createPracticeChatHandler(
                     ),
                   };
                   continue;
+                } else {
+                  selfDisownOutcome = "kept_first_no_time";
                 }
-                selfDisownOutcome = "kept_first_no_time";
               }
             }
           }
@@ -7440,7 +7461,10 @@ export function createPracticeChatHandler(
       ...(selfConsistencyOn
         ? {
           selfConsistency: true,
-          selfConsistencyPolicy: SELF_CONSISTENCY_POLICY_VERSION,
+          // 指令超過上限而改用沒生效時那一份的那一輪：不記指令版本，另記原因。
+          ...(selfConsistencySkipped
+            ? { selfConsistencySkipped }
+            : { selfConsistencyPolicy: SELF_CONSISTENCY_POLICY_VERSION }),
           ...(ownWordsLine ? { ownWordsLine } : {}),
           ...(selfDisownOutcome ? { selfDisown: selfDisownOutcome } : {}),
         }

@@ -1147,6 +1147,11 @@ export interface ChatPromptBundle {
     line: "quoted" | "reminder" | null;
   };
   /**
+   * PRACTICE_SELF_CONSISTENCY 生效、但這支開關多的字會讓整包超過 `CHAT_PROMPT_MAX_CHARS`：
+   * 這一份是開關沒生效時的那一份（沒有 `ownWords`）。其餘情況沒有這個 key。
+   */
+  selfConsistencySkipped?: "prompt_budget";
+  /**
    * 這一輪的既有 planner 情境（`classifySituation`：boundary／early_invite／
    * question／neutral…）。與 `PRACTICE_REPLY_STYLE_ENABLED` 無關——`responsePlan`
    * 在 style 關掉時是 null，這一格永遠有值。Phase 4.4 的混合模型路由用它認出
@@ -1190,6 +1195,57 @@ export function buildChatMessages(
  * 只算一次。`replyStyle` 未開或角色沒有 mapping 時，輸出與舊版逐字相同。
  */
 export function buildChatPromptBundle(
+  turns: PracticeTurn[],
+  profile: PracticeProfile,
+  options: ChatPromptBundleOptions = {},
+): ChatPromptBundle {
+  const bundle = buildChatPromptBundleUnchecked(turns, profile, options);
+  // PRACTICE_SELF_CONSISTENCY 沒生效：原樣回傳，不量長度（開關關著一個位元都不變）。
+  if (!(options.agencyMode === "on" && options.selfConsistency === true)) {
+    return bundle;
+  }
+  // 生效時保證：送給模型的長度不超過 max(上限, 這支開關沒生效時的長度)。這支開關多的字
+  // （總則一句、她工作的地方、有證據才加的那一行）不能把原本合格的請求推過上限。
+  if (chatPromptChars(bundle.messages) <= CHAT_PROMPT_MAX_CHARS) return bundle;
+  // 超過：先拿掉有證據才加的那一行再量。
+  if (bundle.ownWords?.line) {
+    const withoutLine = buildChatPromptBundleUnchecked(turns, profile, {
+      ...options,
+      ownWordsNoLine: true,
+    });
+    if (chatPromptChars(withoutLine.messages) <= CHAT_PROMPT_MAX_CHARS) {
+      return withoutLine;
+    }
+  }
+  // 還超過：整份改用這支開關沒生效時的那一份（這一輪兩個判斷都不跑、不重寫）。
+  return {
+    ...buildChatPromptBundleUnchecked(turns, profile, {
+      ...options,
+      selfConsistency: false,
+    }),
+    selfConsistencySkipped: "prompt_budget",
+  };
+}
+
+/**
+ * 聊天指令整包（system ＋ 逐字稿）的長度上限，`prompt_test.ts` 的上限測試用的同一個數字。
+ * 這個數字以前只寫在測試裡；PRACTICE_SELF_CONSISTENCY 生效時 `buildChatPromptBundle` 在
+ * 執行期拿它把關（這支開關多的字不能把請求推過去）。其他路徑不讀它。
+ */
+export const CHAT_PROMPT_MAX_CHARS = 80_300;
+
+/** 整包長度：每一則 content 的 code unit 加總（`prompt_test.ts` 的量法）。 */
+export function chatPromptChars(messages: readonly ChatMessage[]): number {
+  let total = 0;
+  for (const message of messages) total += message.content.length;
+  return total;
+}
+
+export type ChatPromptBundleOptions = Parameters<
+  typeof buildChatPromptBundleUnchecked
+>[2];
+
+function buildChatPromptBundleUnchecked(
   turns: PracticeTurn[],
   profile: PracticeProfile,
   options: {
@@ -1282,6 +1338,15 @@ export function buildChatPromptBundle(
      * `askFocus`。未傳或 agency off／shadow 時 plan 與 system prompt 逐位元組不變。
      */
     selfConsistency?: boolean;
+    /**
+     * PRACTICE_SELF_CONSISTENCY：這一輪不認「她自己講過的話」——不整理逐字稿、沒有多的那
+     * 一行、bundle 不帶 `ownWords`（handler 就不做送出前檢查）。handler 在這一場的關係列
+     * 是別位角色時傳 true（`threadProfileMismatch`：逐字稿裡她的話可能是別位角色說的）。
+     * 平常指令的三小處與她工作的地方不受影響。開關沒生效時傳了也不看。
+     */
+    ownWordsOff?: boolean;
+    /** 只給 `buildChatPromptBundle` 的長度把關用：不加有證據才加的那一行。 */
+    ownWordsNoLine?: boolean;
     /** PRACTICE_HEAT_SCORING：Game 的「只問不聊」等改看最近六則。省略＝照舊。 */
     heatScoring?: boolean;
     /** 這一場他說了幾則（含這一則）；上一場留在畫面上的不算連問。省略＝只看最近六則。 */
@@ -1565,14 +1630,17 @@ export function buildChatPromptBundle(
   // PRACTICE_SELF_CONSISTENCY：兩個判斷各算一次。他這一則引用她真的講過的話，或她上一則
   // 把自己的話賴給他，本輪計畫才多一行（放當輪尾巴，不放穩定前綴，快取不受影響）。
   // 兩個都成立時只給「引用」那一行：他已經把話點出來了。
-  const ownWordsHistoryNow = selfConsistency ? ownWordsHistory(turns) : null;
-  const ownWordsLineKind = !ownWordsHistoryNow
-    ? null
-    : userQuotesHerOwnWords(ownWordsHistoryNow)
-    ? "quoted" as const
-    : partnerDisownedInPreviousReply(turns)
-    ? "reminder" as const
+  const ownWordsHistoryNow = selfConsistency && options.ownWordsOff !== true
+    ? ownWordsHistory(turns)
     : null;
+  const ownWordsLineKind =
+    !ownWordsHistoryNow || options.ownWordsNoLine === true
+      ? null
+      : userQuotesHerOwnWords(ownWordsHistoryNow)
+      ? "quoted" as const
+      : partnerDisownedInPreviousReply(turns)
+      ? "reminder" as const
+      : null;
   const ownWordsLine = ownWordsLineKind
     ? ownWordsPlanLine(
       ownWordsLineKind,
@@ -1640,12 +1708,11 @@ export function buildChatPromptBundle(
       ? partnerInviteConsistencyPrompt(inviteMaturity?.stage ?? null)
       : ""
   }${turnPlanPrompt}${
-    // 有本輪計畫就接在它後面當最後一條；沒有（說話習慣關著、agency 這輪沒介入）就自己
-    // 起一段，標題跟本輪計畫同一句（洩漏守門認得）。
+    // 有本輪計畫就接在它後面當最後一條；沒有（說話習慣關著、agency 這輪沒介入）就當一般
+    // 句子自己一段，**不起任何標題**——這支開關不新增守門標籤（主審第 1 輪 P1：自己起
+    // 「本輪回應方式」標題會連帶多攔一組標籤，把原本 200 的回覆擋成 500）。
     ownWordsLine
-      ? (turnPlanPrompt
-        ? `\n- ${ownWordsLine}`
-        : `\n\n${TURN_PLAN_HEADING}\n- ${ownWordsLine}`)
+      ? (turnPlanPrompt ? `\n- ${ownWordsLine}` : `\n\n${ownWordsLine}`)
       : ""}${
     difficultyBehaviorPrompt(
       profile,
@@ -1689,9 +1756,6 @@ export function buildChatPromptBundle(
       policyEvidence.gameRealityFlagCount > 0,
   };
 }
-
-/** 本輪計畫那一段的標題（`renderTurnPlan`、`renderAgencyOnlyGuidance` 寫的是同一句）。 */
-const TURN_PLAN_HEADING = "本輪回應方式（hidden guidance，不要向對方提及）：";
 
 /**
  * style 層沒有渲染（`replyStyle` 關閉或角色沒有 mapping）時的獨立 agency

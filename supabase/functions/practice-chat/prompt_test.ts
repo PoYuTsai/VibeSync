@@ -9,6 +9,7 @@ import {
   buildChatMessages,
   buildChatPromptBundle,
   buildDebriefMessages,
+  CHAT_PROMPT_MAX_CHARS,
   CHAT_SYSTEM_PROMPT,
   chatSystemPromptFor,
   DEBRIEF_SYSTEM_PROMPT,
@@ -859,13 +860,11 @@ Deno.test("Game Debrief prompt stays compact enough for its 12-second budget", (
   assert(gameLength <= beginnerLength + 2400);
 });
 
-/** 有證據才加的那一行最長會多幾個字：最長的那一句，連它自己起一段時的標題一起算。 */
+/** 有證據才加的那一行最長會多幾個字：最長的那一句，連前面的換行與項目符號一起算。 */
 const OWN_WORDS_LINE_MAX_COST = Math.max(
   ...(["quoted", "reminder"] as const).flatMap((kind) =>
     (["tease", "direct", "soft"] as const).map((tone) =>
-      `\n\n本輪回應方式（hidden guidance，不要向對方提及）：\n- ${
-        ownWordsPlanLine(kind, tone)
-      }`.length
+      `\n- ${ownWordsPlanLine(kind, tone)}`.length
     )
   ),
 );
@@ -1144,7 +1143,7 @@ Deno.test("all 20 SR Chat prompts stay bounded at the validated payload ceiling"
             } at ${label}`,
           );
           assert(
-            selfLength + OWN_WORDS_LINE_MAX_COST <= 80_300,
+            selfLength + OWN_WORDS_LINE_MAX_COST <= CHAT_PROMPT_MAX_CHARS,
             `Self-consistency chat ${selfLength} at ${label}`,
           );
         }

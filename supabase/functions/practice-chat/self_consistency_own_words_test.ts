@@ -20,6 +20,8 @@ import {
 import {
   buildChatPromptBundle,
   buildDebriefMessages,
+  CHAT_PROMPT_MAX_CHARS,
+  chatPromptChars,
   PRACTICE_PROMPT_POLICY_VERSION,
   SELF_CONSISTENCY_POLICY_VERSION,
 } from "./prompt.ts";
@@ -534,21 +536,161 @@ Deno.test("他原樣講回她的話：那一輪多一行「那句是你講的」
   assert(!systemOf("nora", quotedTurns).includes("那句是你講的"));
 });
 
-Deno.test("說話習慣關著（沒有本輪計畫）時，那一行自己起一段，標題跟本輪計畫同一句", () => {
+Deno.test("說話習慣關著（沒有本輪計畫）時，那一行當一般句子自己一段，不起任何標題（主審第 1 輪 P1：不新增守門標籤）", () => {
   const quotedTurns = [
     ...NORA_ROUNDS.slice(0, 8),
     u("妳剛說我們公司欸，妳不是接案的嗎"),
   ];
-  const system = systemOf("nora", quotedTurns, {
-    selfConsistency: true,
-    replyStyle: false,
-  });
-  assert(
-    system.includes(
-      `\n\n本輪回應方式（hidden guidance，不要向對方提及）：\n- ${QUOTED_LINE}`,
-    ),
+  const options = { selfConsistency: true, replyStyle: false };
+  const system = systemOf("nora", quotedTurns, options);
+  assert(system.includes(`\n\n${QUOTED_LINE}`));
+  assert(!system.includes("本輪回應方式"));
+  // 除了那一行，跟同一輪沒觸發時的指令逐字相同。
+  assertEquals(
+    system.replace(`\n\n${QUOTED_LINE}`, ""),
+    systemOf("nora", quotedTurns, { ...options, ownWordsNoLine: true }),
   );
-  assertEquals(system.split("本輪回應方式（hidden guidance").length, 2);
+});
+
+// ── 指令長度：這支開關多的字不能把請求推過上限（主審第 1 輪 P1）──────────────────
+
+/** 圖片檔名進指令時會換成比較長的佔位字；再用固定則數的補字把總長一個字一個字調。 */
+function inflatedTurns(pad: number): PracticeTurn[] {
+  const turns: PracticeTurn[] = [];
+  for (let left = 541; left > 0; left -= 83) {
+    const text = "a.jpg ".repeat(Math.min(83, left)).trim();
+    turns.push(turns.length % 2 === 0 ? u(text) : a(text));
+  }
+  let rest = pad - 117;
+  for (let i = 0; i < 117; i++) {
+    const n = Math.min(499, rest);
+    const text = "啊".repeat(1 + n);
+    turns.push(turns.length % 2 === 0 ? u(text) : a(text));
+    rest -= n;
+  }
+  assertEquals(rest, 0, "pad 超出可調範圍");
+  return [
+    ...turns,
+    u("今天好累"),
+    a("下班要去逛夜市"),
+    u("妳說下班要去逛夜市 那要不要一起"),
+  ];
+}
+
+Deno.test("指令長度性質：Game 004、圖片檔名膨脹——剛好等於上限照用；多 1 個字先拿掉那一行；拿掉還多 1 個字就整份用關著的那一份。任何一格都不超過 max(上限, 關著的長度)", () => {
+  const profile = resolvePracticeProfile({
+    profileId: "practice_girl_004",
+    difficulty: "normal",
+  });
+  const build = (pad: number, selfConsistency: boolean) =>
+    buildChatPromptBundle(inflatedTurns(pad), profile, {
+      practiceMode: "game",
+      replyStyle: true,
+      visiblePracticeThreadId: "prompt-limit",
+      agencyMode: "on",
+      temperatureScore: 40,
+      familiarityScore: 10,
+      ...(selfConsistency ? { selfConsistency: true } : {}),
+    });
+  const length = (pad: number, selfConsistency: boolean) =>
+    chatPromptChars(build(pad, selfConsistency).messages);
+  // 起點：還沒到上限時，開著（那一行在）多長。
+  const start = 30_000;
+  const startBundle = build(start, true);
+  assertEquals(startBundle.ownWords?.line, "quoted");
+  const withLineAtStart = chatPromptChars(startBundle.messages);
+  const lineCost = withLineAtStart -
+    chatPromptChars(
+      buildChatPromptBundle(inflatedTurns(start), profile, {
+        practiceMode: "game",
+        replyStyle: true,
+        visiblePracticeThreadId: "prompt-limit",
+        agencyMode: "on",
+        temperatureScore: 40,
+        familiarityScore: 10,
+        selfConsistency: true,
+        ownWordsNoLine: true,
+      }).messages,
+    );
+  assert(lineCost > 40 && lineCost < 70, String(lineCost));
+  // 開著、那一行在的長度剛好等於上限的那個 pad。
+  const exact = start + (CHAT_PROMPT_MAX_CHARS - withLineAtStart);
+
+  // 1. 剛好等於上限：照用，那一行在。
+  const atLimit = build(exact, true);
+  assertEquals(chatPromptChars(atLimit.messages), CHAT_PROMPT_MAX_CHARS);
+  assertEquals(atLimit.ownWords?.line, "quoted");
+  assertEquals("selfConsistencySkipped" in atLimit, false);
+
+  // 2. 多 1 個字：拿掉那一行，其餘這支開關的東西都在（送出前檢查照跑）。
+  const overByOne = build(exact + 1, true);
+  assertEquals(
+    chatPromptChars(overByOne.messages),
+    CHAT_PROMPT_MAX_CHARS + 1 - lineCost,
+  );
+  assertEquals(overByOne.ownWords?.line, null);
+  assert(overByOne.ownWords?.history !== undefined);
+  assertEquals("selfConsistencySkipped" in overByOne, false);
+  assert(overByOne.messages[0].content.includes("自己講過的都算自己講的"));
+
+  // 3. 拿掉那一行之後剛好等於上限：照用（沒有那一行）。
+  const noLineAtLimit = build(exact + lineCost, true);
+  assertEquals(chatPromptChars(noLineAtLimit.messages), CHAT_PROMPT_MAX_CHARS);
+  assertEquals(noLineAtLimit.ownWords?.line, null);
+  assertEquals("selfConsistencySkipped" in noLineAtLimit, false);
+
+  // 4. 再多 1 個字：整份就是關著的那一份，不帶 ownWords（兩個判斷都不跑）。
+  const skipped = build(exact + lineCost + 1, true);
+  const baseline = build(exact + lineCost + 1, false);
+  assertEquals(skipped.selfConsistencySkipped, "prompt_budget");
+  assertEquals(skipped.messages, baseline.messages);
+  assertEquals(skipped.systemStable, baseline.systemStable);
+  assertEquals("ownWords" in skipped, false);
+  assertEquals("selfConsistencySkipped" in baseline, false);
+
+  // 性質：上限前後各一段，每一格都不超過 max(上限, 關著的長度)。也掃到「關著合格、
+  // 沒把關的話開著會超過」那一段（主審的案例：關著 80,242、開著 80,307）。
+  let rescued = 0;
+  for (let pad = exact - 150; pad <= exact + lineCost + 150; pad += 3) {
+    const on = length(pad, true);
+    const off = length(pad, false);
+    assert(
+      on <= Math.max(CHAT_PROMPT_MAX_CHARS, off),
+      `pad=${pad} on=${on} off=${off}`,
+    );
+    if (off <= CHAT_PROMPT_MAX_CHARS && pad > exact) {
+      assert(on <= CHAT_PROMPT_MAX_CHARS, `pad=${pad}`);
+      rescued++;
+    }
+  }
+  assert(rescued > 0, "沒有掃到關著合格、開著原本會超過的那一段");
+});
+
+Deno.test("指令長度：開關沒生效時不把關——超過上限的請求照舊原樣送（跟接線前一樣）", () => {
+  const profile = resolvePracticeProfile({
+    profileId: "practice_girl_004",
+    difficulty: "normal",
+  });
+  const options = {
+    practiceMode: "game" as const,
+    replyStyle: true,
+    agencyMode: "on" as const,
+  };
+  const over = buildChatPromptBundle(inflatedTurns(58_500), profile, options);
+  assert(chatPromptChars(over.messages) > CHAT_PROMPT_MAX_CHARS);
+  assertEquals("selfConsistencySkipped" in over, false);
+  // agency 沒開時傳了開關也一樣。
+  assertEquals(
+    buildChatPromptBundle(inflatedTurns(58_500), profile, {
+      ...options,
+      agencyMode: "off",
+      selfConsistency: true,
+    }).messages,
+    buildChatPromptBundle(inflatedTurns(58_500), profile, {
+      ...options,
+      agencyMode: "off",
+    }).messages,
+  );
 });
 
 // ── 工作的地方：五個地方同一句 ──────────────────────────────────────────────
