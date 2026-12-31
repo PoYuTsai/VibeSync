@@ -10,6 +10,9 @@
 //    拿掉在約、說她嘴硬的卡與句子；全部在約時，送了 `acceptsGuidanceOnlyHint: true` 的請求
 //    拿到一句方向（那一顆不扣聊天額度），沒送的整份照給、照扣。允許的差異只有這些，寫在
 //    `sameExceptServed`。五輪主審抓到的案例都放在這裡當回歸。
+// 4. PR 8 收尾（檔尾）：拆解卡請求送了 `acceptsHeldDebrief: true` 才把教他約的句子拿掉（上面
+//    寫「拆解卡不過濾」的測試都是沒送這一欄的請求，照舊成立）；領走預取提示時，送出去的內容
+//    照結算回來的那一份與實際扣點再對一次（決策表）。
 // 存檔與模型的回答都是假的（`handler_test_fake.ts`）；提示與拆解卡都是叫 Claude 那一支
 // 寫的，所以假回答放在 `claudeReplies`。
 import {
@@ -451,18 +454,11 @@ const viaClaim = (result: Json, state: "prefetched" | "settled"): Json => ({
         stored_charged: state === "settled",
       },
     }],
-    ...(state === "settled" ? {} : {
-      // 假的資料庫照實回那一份（這條路沒有先讀到那一列，替身自己組不出來）。
-      settle_prefetched_practice_hint: [{
-        data: {
-          new_hint_count: 1,
-          did_charge: true,
-          stored_result: { ...result, costDeducted: 1, hintUsedCount: 1 },
-          stored_charged: true,
-        },
-      }],
-    }),
   },
+  // 結算時假的資料庫鎖到的就是那一份；扣不扣照傳入的 `p_charge_quota`（跟正式 SQL 一樣）。
+  ...(state === "settled" ? {} : {
+    hintRequestAtSettle: { state: "prefetched", result },
+  }),
 });
 type HintShape = (
   texts: string[],
@@ -2653,5 +2649,607 @@ Deno.test("總括（PR 8 重做最終版的性質）：沒送 acceptsGuidanceOnl
   console.log(
     `PR 8 總括：沒送新欄位的提示 ${hints} 格、拆解卡 ${debriefs} 格，跟關著不同的 0 格` +
       `（對照：同樣輸入的新版提示請求有 ${newDiffers} 格不同）`,
+  );
+});
+
+// ── PR 8 收尾：拆解卡不教他約（只給送了 acceptsHeldDebrief: true 的請求）──
+const HELD_APP = { acceptsHeldDebrief: true };
+/** 拆解卡請求沒送、或送了不算數的值（只有布林 true 才算）。 */
+const NOT_HELD_APPS: Json[] = [
+  {},
+  { acceptsHeldDebrief: "true" },
+  { acceptsHeldDebrief: 1 },
+  { acceptsHeldDebrief: false },
+];
+/** 白名單：至少一個字母或數字（測試自己的一份，不 import 實作）。 */
+const hasLetterOrDigit = (text: string) => /[\p{L}\p{N}]/u.test(text);
+/** Dart `String.trim()` 清掉的字元（Unicode White_Space 加 U+FEFF）。 */
+const DART_SPACE =
+  "\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF";
+const DART_TRIM_RE = new RegExp(`^[${DART_SPACE}]+|[${DART_SPACE}]+$`, "gu");
+const dartTrimmed = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(DART_TRIM_RE, "");
+  return trimmed === "" ? null : trimmed;
+};
+/**
+ * App 收不收這張拆解卡——照 `practice_chat_api_service.dart` 的 `requestDebrief` 抄的規則：
+ * 1. `qualitySchemaVersion` 要是 App 認的那一版；
+ * 2. `card` 要是物件；
+ * 3. App 這一場是 Game 時：`gameBreakdown` 不是 null 就必須五格都是字串、照 Dart 的
+ *    `trim()` 清完不是空的（`_parseGameBreakdown`／`isComplete`），否則 `malformed_debrief`。
+ * 其餘欄位（總結、提醒、建議句、下一步）App 不檢查長度、不檢查內容。
+ */
+const appAcceptsDebrief = (json: Json, appMode: Mode): boolean => {
+  if (json?.qualitySchemaVersion !== "semantic-quality-v2") return false;
+  const card = json.card;
+  if (typeof card !== "object" || card === null || Array.isArray(card)) {
+    return false;
+  }
+  if (appMode !== "game") return true;
+  const game = card.gameBreakdown;
+  if (game === null || game === undefined) return true;
+  if (typeof game !== "object" || Array.isArray(game)) return false;
+  return [
+    "phaseReached",
+    "missedVariable",
+    "failureState",
+    "nextFirstLine",
+    "inviteDirection",
+  ].every((key) => dartTrimmed(game[key]) !== null);
+};
+/** 過濾可以動的欄位（路徑）。 */
+const HELD_FIELDS =
+  /^card\.(summary|suggestedLine|nextInviteMove|watchouts\.\d+|gameBreakdown\.(nextFirstLine|inviteDirection))$/u;
+/**
+ * `held`（送了新欄位拿到的回應）跟 `plain`（同樣輸入、沒送的回應）比：鍵集合與順序、型別、
+ * 陣列長度相同；不同的只能是 `HELD_FIELDS` 那幾格，而且是原文整句整句拿掉剩下的、還有至少
+ * 一個字母或數字、照 Dart 的 trim() 不是空的。回傳被改的欄位路徑。
+ */
+function heldDifferences(held: Json, plain: Json, where: string): string[] {
+  const changed: string[] = [];
+  const walk = (a: Json, b: Json, path: string) => {
+    assertEquals(typeof a, typeof b, `${where} ${path}：型別`);
+    if (Array.isArray(b)) {
+      assert(Array.isArray(a), `${where} ${path}`);
+      assertEquals(a.length, b.length, `${where} ${path}：陣列長度`);
+      b.forEach((item, i) => walk(a[i], item, `${path}.${i}`));
+    } else if (b !== null && typeof b === "object") {
+      assert(a !== null && !Array.isArray(a), `${where} ${path}`);
+      assertEquals(Object.keys(a), Object.keys(b), `${where} ${path}：鍵集合`);
+      for (const key of Object.keys(b)) {
+        walk(a[key], b[key], path ? `${path}.${key}` : key);
+      }
+    } else if (a !== b) {
+      assert(HELD_FIELDS.test(path), `${where} ${path}：這一格不該變`);
+      assert(typeof a === "string" && typeof b === "string", where + path);
+      assert(fewerSentences(a, b) && a !== b, `${where} ${path}：${a}｜${b}`);
+      assert(hasLetterOrDigit(a), `${where} ${path}：沒有字母或數字`);
+      assert(dartTrimmed(a) !== null, `${where} ${path}：App 會當成空的`);
+      changed.push(path);
+    }
+  };
+  walk(held, plain, "");
+  return changed;
+}
+/** 嚴格：狀態碼、發數、回應本文、每一筆 RPC 逐位元組相同。 */
+const identicalFaces = (
+  on: { status: number; calls: number; body: string; rpcCalls: Json[] },
+  off: { status: number; calls: number; body: string; rpcCalls: Json[] },
+  where: string,
+) => {
+  assertEquals(on.status, off.status, `${where}：狀態碼`);
+  assertEquals(on.calls, off.calls, `${where}：發數`);
+  assertEquals(on.body, off.body, `${where}：回應`);
+  assertEquals(
+    JSON.stringify(on.rpcCalls),
+    JSON.stringify(off.rpcCalls),
+    `${where}：RPC`,
+  );
+};
+
+Deno.test("PR 8 收尾・拆解卡四條路 × 請求與帳本九種模式組合 × 存檔的三種狀態 × 模型寫的五種：送了 acceptsHeldDebrief: true 的請求——狀態碼、發數、每一筆 RPC（含落帳的原稿）跟關著逐位元組相同；回應只在她不談邀約、帳本是新手或 Game 時少幾句（鍵集合、型別、陣列長度不變，被改的欄位都還有字母或數字），App 的解析規則照收；沒送或送壞值的四種請求、以及開關關著時送了的請求，回應跟基準逐位元組相同", async () => {
+  let cells = 0, changedCells = 0, notHeld = 0, offHeld = 0;
+  const changedFields = new Set<string>();
+  for (const requested of ALL_MODES) {
+    for (const ledgerMode of ALL_MODES) {
+      const game = ledgerMode === "game";
+      for (const [written, o] of CARDS(game)) {
+        const drafts = many(debriefDraft(game, o));
+        for (const hold of STATES) {
+          const base: SideOptions = {
+            mode: requested,
+            ledgerMode,
+            hold,
+            drafts,
+          };
+          const stored = await storedDebrief(base);
+          const before = JSON.stringify(stored);
+          for (const [path, callsModel, shape] of DEBRIEF_PATHS) {
+            const where =
+              `請求 ${requested}／帳本 ${ledgerMode} ${written} ${hold} ${path}`;
+            const shaped = shape(stored);
+            const ask = (env: Record<string, string>, app: Json) =>
+              debrief({
+                ...base,
+                env,
+                ...shaped,
+                body: { ...app, ...shaped.body },
+              });
+            // 基準：關著、沒送。
+            const off = await ask(AGENCY, {});
+            assertEquals(
+              [off.status, off.calls],
+              [200, callsModel ? 1 : 0],
+              where + off.body,
+            );
+            // 開關關著（或只開計分）時送了：完全沒作用。
+            for (const env of [AGENCY, { ...AGENCY, ...SCORING }, RESPONSE]) {
+              identicalFaces(
+                await ask(env, HELD_APP),
+                await ask(env, {}),
+                `${where}／關著送了 ${JSON.stringify(env)}`,
+              );
+              offHeld++;
+            }
+            // 開著、沒送或送壞值：跟開著沒送逐位元組相同，回應本文跟關著也相同。
+            const plain = await ask(ON, {});
+            assertEquals(plain.body, off.body, `${where}：開著沒送的回應`);
+            for (const app of NOT_HELD_APPS.slice(1)) {
+              identicalFaces(
+                await ask(ON, app),
+                plain,
+                `${where}／${JSON.stringify(app)}`,
+              );
+              notHeld++;
+            }
+            // 開著、送了。
+            const held = await ask(ON, HELD_APP);
+            assertEquals(held.status, plain.status, `${where}：狀態碼`);
+            assertEquals(held.calls, plain.calls, `${where}：發數`);
+            assertEquals(
+              JSON.stringify(held.rpcCalls),
+              JSON.stringify(plain.rpcCalls),
+              `${where}：每一筆 RPC（含落帳的那一張）`,
+            );
+            assertEquals(held.sent, plain.sent, `${where}：送給模型的字`);
+            assertEquals(
+              withoutPromptChars(held.lines).map((line) =>
+                line.replace(
+                  /"\w*(?:Duration|Latency|Elapsed|Wait)Ms":[\d.]+/gu,
+                  "",
+                )
+              ),
+              withoutPromptChars(plain.lines).map((line) =>
+                line.replace(
+                  /"\w*(?:Duration|Latency|Elapsed|Wait)Ms":[\d.]+/gu,
+                  "",
+                )
+              ),
+              `${where}：log`,
+            );
+            const changed = heldDifferences(held.json, plain.json, where);
+            const effective = ledgerMode !== "standard" && hold !== "not_now";
+            if (!effective) assertEquals(changed, [], where);
+            // App 那一邊用它自己這一場的模式（＝請求的模式）解析：送了以後照收。
+            assertEquals(
+              appAcceptsDebrief(held.json, requested),
+              appAcceptsDebrief(plain.json, requested),
+              `${where}：App 收不收`,
+            );
+            assert(appAcceptsDebrief(held.json, requested), where);
+            if (written === "講評裡夾著教他約、激她的句子") {
+              assertEquals(
+                changed,
+                effective
+                  ? [
+                    "card.watchouts.0",
+                    "card.nextInviteMove",
+                    ...(game ? ["card.gameBreakdown.inviteDirection"] : []),
+                  ]
+                  : [],
+                where,
+              );
+              if (effective) {
+                assertEquals(held.card.watchouts, [WATCHOUT], where);
+                assertEquals(held.card.nextInviteMove, NEXT_MOVE, where);
+                if (game) {
+                  assertEquals(
+                    held.card.gameBreakdown.inviteDirection,
+                    DIRECTION,
+                    where,
+                  );
+                }
+              }
+            }
+            if (written === "教他約的句子前面只有一個 U+0085") {
+              // 下一步前面還有正常的句子：拿掉教他約的那一句。Game 兩格整格只有一句（中間
+              // 沒有句號），拿掉就沒有內容了：保留原文（上一版主審 P1 的案例）。
+              assertEquals(
+                changed,
+                effective ? ["card.nextInviteMove"] : [],
+                where,
+              );
+              if (game) {
+                assertEquals(
+                  held.card.gameBreakdown.nextFirstLine,
+                  "嗯嗯\u0085下次直接約她。",
+                  where,
+                );
+              }
+            }
+            if (written === "每一格整段都在教他約") {
+              // 拿掉就一句都不剩的欄位保留原文。
+              assertEquals(changed, [], where);
+            }
+            if (changed.length > 0) changedCells++;
+            changed.forEach((field) => changedFields.add(field));
+            cells++;
+          }
+          // 存檔的那一張沒被改到。
+          assertEquals(JSON.stringify(stored), before);
+        }
+      }
+    }
+  }
+  assertEquals(cells, 9 * 5 * 3 * 4);
+  assertEquals([notHeld, offHeld], [cells * 3, cells * 3]);
+  // 會變的：帳本新手或 Game（6 種模式組合）× 兩種不談邀約 × 4 條路 × 兩種有句子可拿的卡。
+  assertEquals(changedCells, 6 * 2 * 4 * 2);
+  console.log(
+    `PR 8 收尾・拆解卡：送了新欄位 ${cells} 格（RPC／發數／狀態碼不同 0、App 拒收 0、回應少幾句的 ${changedCells} 格：${
+      [...changedFields].sort().join("、")
+    }）；沒送或壞值 ${notHeld} 格、關著送了 ${offHeld} 格，跟基準不同 0`,
+  );
+});
+
+Deno.test("PR 8 收尾・拆解卡每一格都夾著教他約的句子與主審用過的不可見字元（U+200B／U+2060／U+2800／U+115F／U+1160／U+3164／U+FFA0／U+0085）× 新手與 Game × 存檔的三種狀態 × 四條路：送了 acceptsHeldDebrief: true 的請求——狀態碼、發數、RPC 不變；回應的鍵集合、型別、陣列長度不變；每個被改的欄位都還有字母或數字；App 的解析規則在基準收的每一格照收（Game 拆盤兩格只剩不可見字元時保留原文）", async () => {
+  const BLANKS = [
+    "\u200B",
+    "\u2060",
+    "\u2800",
+    "\u115F",
+    "\u1160",
+    "\u3164",
+    "\uFFA0",
+    "\u0085",
+  ];
+  let cells = 0, changedCells = 0, keptWhole = 0;
+  for (const mode of MODES) {
+    const game = mode === "game";
+    for (const hold of STATES) {
+      for (const blank of ["", ...BLANKS]) {
+        const o = {
+          summary: `你約她週六，她說先聊聊。${blank}下次再約她。`,
+          watchouts: [
+            `${WATCHOUT}${blank}你再激她一下。`,
+            `${blank}下次再約她。`,
+          ],
+          suggestedLine: `${blank}過兩天再約她一次。${blank}`,
+          nextInviteMove: `${NEXT_MOVE}${blank}過兩天再約她一次。`,
+          ...(game
+            ? {
+              gameBreakdown: {
+                nextFirstLine: `${blank}下次直接約她。`,
+                inviteDirection:
+                  `${DIRECTION}${blank}過兩天再約她一次。${blank}`,
+              },
+            }
+            : {}),
+        };
+        const base: SideOptions = {
+          mode,
+          hold,
+          drafts: many(debriefDraft(game)),
+        };
+        // 存著的那一張：把這幾格直接放進存檔（不管守門收不收，重播都會原樣送）。
+        const stored = await storedDebrief(base);
+        stored.card = {
+          ...stored.card,
+          ...o,
+          ...(game
+            ? {
+              gameBreakdown: {
+                ...stored.card.gameBreakdown,
+                ...o.gameBreakdown,
+              },
+            }
+            : {}),
+        };
+        for (const [path, callsModel, shape] of DEBRIEF_PATHS) {
+          const where = `拆解卡 ${mode} ${hold} ${path} ${
+            JSON.stringify(blank)
+          }`;
+          const shaped = shape(stored);
+          const ask = (env: Record<string, string>, app: Json) =>
+            debrief({
+              ...base,
+              env,
+              ...shaped,
+              body: { ...app, ...shaped.body },
+              drafts: many(debriefDraft(game, o)),
+            });
+          const off = await ask(AGENCY, {});
+          const plain = await ask(ON, {});
+          const held = await ask(ON, HELD_APP);
+          assertEquals(plain.body, off.body, where);
+          assertEquals(held.status, off.status, `${where}：狀態碼`);
+          assertEquals(held.calls, off.calls, `${where}：發數`);
+          assertEquals(
+            JSON.stringify(held.rpcCalls),
+            JSON.stringify(plain.rpcCalls),
+            `${where}：RPC`,
+          );
+          identicalFaces(
+            await ask(AGENCY, HELD_APP),
+            off,
+            `${where}／關著送了`,
+          );
+          cells++;
+          if (held.status !== 200) {
+            // 守門不收這種草稿（現寫的路）：跟基準一樣的錯誤回應。
+            assertEquals(held.body, off.body, where);
+            continue;
+          }
+          const changed = heldDifferences(held.json, plain.json, where);
+          assertEquals(
+            appAcceptsDebrief(held.json, mode),
+            appAcceptsDebrief(off.json, mode),
+            `${where}：App 收不收`,
+          );
+          if (!callsModel) {
+            assert(appAcceptsDebrief(held.json, mode), where);
+            if (hold === "not_now") {
+              assertEquals(changed, [], where);
+            } else {
+              // 前面有正常句子的三格拿掉了教他約的那一句；整格只有教他約的句子與不可見
+              // 字元的三格（第二則提醒、建議句、Game 的下次第一句）保留原文。
+              assertEquals(changed, [
+                "card.summary",
+                "card.watchouts.0",
+                "card.nextInviteMove",
+                ...(game ? ["card.gameBreakdown.inviteDirection"] : []),
+              ], where);
+              assertEquals(held.card.watchouts[1], o.watchouts[1], where);
+              assertEquals(held.card.suggestedLine, o.suggestedLine, where);
+              keptWhole += 2;
+              if (game) {
+                assertEquals(
+                  held.card.gameBreakdown.nextFirstLine,
+                  o.gameBreakdown!.nextFirstLine,
+                  where,
+                );
+                keptWhole++;
+              }
+            }
+          }
+          if (changed.length > 0) changedCells++;
+        }
+      }
+    }
+  }
+  assertEquals(cells, 2 * 3 * 9 * 4);
+  assert(changedCells >= 2 * 2 * 9 * 2, `${changedCells}`);
+  console.log(
+    `PR 8 收尾・拆解卡不可見字元：${cells} 格，回應少幾句的 ${changedCells} 格、保留原文的欄位 ${keptWhole} 個；App 拒收 0`,
+  );
+});
+
+// ── PR 8 收尾：預取提示的扣點綁定結算回來的那一份 ──
+Deno.test("PR 8 收尾・正式 SQL 的事實（釘住）：結算預取提示的 RPC 只用使用者、場次、請求編號找那一列，沒有內容或版本條件；存檔的 costDeducted 是它照實際扣了沒有寫的；已結算的那一列原樣重播、這一次不扣", async () => {
+  const sql = await Deno.readTextFile(
+    new URL(
+      "../../migrations/20260711120000_practice_hint_prefetch.sql",
+      import.meta.url,
+    ),
+  );
+  const start = sql.indexOf(
+    "CREATE OR REPLACE FUNCTION public.settle_prefetched_practice_hint(",
+  );
+  const end = sql.indexOf(
+    "CREATE OR REPLACE FUNCTION public.discard_prefetched_practice_hint(",
+  );
+  assert(start > 0 && end > start);
+  const settle = sql.slice(start, end);
+  // 之後的 migration 沒有再重新定義它（有的話這裡的事實要重查）。
+  for await (
+    const entry of Deno.readDir(new URL("../../migrations/", import.meta.url))
+  ) {
+    if (entry.name === "20260711120000_practice_hint_prefetch.sql") continue;
+    const other = await Deno.readTextFile(
+      new URL(`../../migrations/${entry.name}`, import.meta.url),
+    );
+    assert(
+      !other.includes(
+        "CREATE OR REPLACE FUNCTION public.settle_prefetched_practice_hint(",
+      ),
+      entry.name,
+    );
+  }
+  // 參數只有這九個：沒有可以拿來比對內容的指紋、版本或寫入權杖。
+  const params = settle.slice(0, settle.indexOf("RETURNS TABLE")).match(
+    /p_\w+/gu,
+  );
+  assertEquals(params, [
+    "p_user_id",
+    "p_session_id",
+    "p_request_id",
+    "p_charge_quota",
+    "p_max_hints",
+    "p_max_replies",
+    "p_monthly_limit",
+    "p_daily_limit",
+    "p_expected_ai_count",
+  ]);
+  // 找那一列的條件。
+  assert(
+    /FROM public\.practice_hint_requests AS r\s+WHERE r\.user_id = p_user_id\s+AND r\.session_id = p_session_id\s+AND r\.request_id = p_request_id\s+FOR UPDATE;/u
+      .test(settle),
+  );
+  // 已結算：原樣重播、不扣。
+  assert(
+    /IF v_request\.state = 'settled' THEN\s+new_hint_count := v_session\.hint_count;\s+did_charge := FALSE;\s+stored_result := v_request\.result;/u
+      .test(settle),
+  );
+  // 這一次結算：扣不扣照傳入的旗標，存檔的 costDeducted 跟著它。
+  assert(settle.includes("did_charge := p_charge_quota;"));
+  assert(
+    /v_final_result := v_request\.result \|\| jsonb_build_object\(\s+'costDeducted', CASE WHEN did_charge THEN 1 ELSE 0 END,/u
+      .test(settle),
+  );
+});
+
+Deno.test("PR 8 收尾・預取結算決策表（新版請求、她明確拒絕過或還在意 × 新手與 Game × 兩條領走的路 × 領之前讀到的兩種 × 結算回來的兩種 × 那一列結算時的三種狀態）：扣不扣照領之前讀到的那一份（跟改之前一樣），送什麼照結算回來的那一份——扣了就有可貼句（過濾後沒卡就送原稿整份），沒扣就只有一句方向；比基準多扣 0；舊版請求與測試帳號每一格跟改之前相同", async () => {
+  type Kind = "cards" | "inviting";
+  const TEXTS: Record<Kind, [string, string][]> = {
+    // [領之前讀到的, 結算回來的另一份]
+    cards: [[FINE, FINE_2], ["先聊她的貓就好，牠叫什麼名字？", FINE]],
+    inviting: [[INVITING, INVITING_2], [INVITING_2, INVITING]],
+  };
+  const KINDS: Kind[] = ["cards", "inviting"];
+  /** 那一列在結算時的狀態：這一次結算、別的請求已結算且扣了、別的請求已結算但沒扣。 */
+  const AT_SETTLE = ["prefetched", "settled-paid", "settled-free"] as const;
+  let cells = 0, mismatched = 0, oldCells = 0, testCells = 0;
+  const table: string[] = [];
+  for (const mode of MODES) {
+    for (const hold of HOLDS) {
+      for (const via of ["進來就讀到", "搶寫入權時才發現"] as const) {
+        for (const read of KINDS) {
+          for (const settled of KINDS) {
+            for (const same of read === settled ? [true, false] : [false]) {
+              for (const at of AT_SETTLE) {
+                const readResult = storedResult(TEXTS[read][0], {}, mode);
+                const settledResult = same
+                  ? readResult
+                  : storedResult(TEXTS[settled][1], {}, mode);
+                const atSettle = {
+                  state: at === "prefetched" ? "prefetched" : "settled",
+                  result: at === "prefetched" ? settledResult : {
+                    ...settledResult,
+                    costDeducted: at === "settled-paid" ? 1 : 0,
+                    hintUsedCount: 1,
+                  },
+                };
+                const more = {
+                  ...(via === "進來就讀到"
+                    ? rowOf(readResult, "prefetched")
+                    : viaClaim(readResult, "prefetched")),
+                  hintRequestAtSettle: atSettle,
+                };
+                const ask = (
+                  env: Record<string, string>,
+                  app: Json,
+                  email?: string,
+                ) =>
+                  hint({
+                    mode,
+                    hold,
+                    env: { ...env, ...PREFETCH },
+                    body: { ...app, requestId: "press-1", prefetch: false },
+                    drafts: [],
+                    more,
+                    email,
+                  });
+                const where =
+                  `${mode} ${hold} ${via} 讀到${read} 結算${settled}${
+                    same ? "（同一份）" : "（另一份）"
+                  } ${at}`;
+                const off = await ask(AGENCY, NEW_APP);
+                const on = await ask(ON, NEW_APP);
+                assertEquals(
+                  [on.status, off.status],
+                  [200, 200],
+                  where + on.body,
+                );
+                assertEquals(on.calls, 0, where);
+                assertEquals(on.rpcs, off.rpcs, where);
+                const flag = charges(on);
+                // 扣點旗標照領之前讀到的那一份：只剩方向就不扣；絕不比基準多扣。
+                assertEquals(flag, [read === "cards"], where);
+                assertEquals(charges(off), [true], where);
+                const didCharge = at === "prefetched" && flag[0];
+                const paid = didCharge || at === "settled-paid";
+                assertEquals(on.json.costDeducted, didCharge ? 1 : 0, where);
+                const sentTexts = TEXTS[settled][same ? 0 : 1];
+                const got = on.texts.length === 0
+                  ? "一句方向"
+                  : on.texts.length === 2 && settled === "inviting"
+                  ? "原稿整份"
+                  : "過濾後的卡";
+                // 決策表。
+                const want = paid
+                  ? (settled === "cards" ? "過濾後的卡" : "原稿整份")
+                  : "一句方向";
+                assertEquals(got, want, where);
+                if (got === "一句方向") {
+                  assertEquals(on.json.replies, [], where);
+                  assertEquals(on.json.noPasteableKind, "guidance", where);
+                  assertEquals(
+                    on.json.noPasteableReason,
+                    HOLD_GUIDANCE[hold],
+                    where,
+                  );
+                } else {
+                  assertEquals(on.texts, sentTexts, where);
+                  assert(!("noPasteableKind" in on.json), where);
+                  assert(!("noPasteableReason" in on.json), where);
+                  // 有卡的回應跟關著只差用量三格（原稿整份、或本來就不用過濾的卡）。
+                  const strip = (json: Json) =>
+                    JSON.stringify({
+                      ...json,
+                      ...Object.fromEntries(USAGE_KEYS.map((k) => [k, 0])),
+                    });
+                  assertEquals(strip(on.json), strip(off.json), where);
+                }
+                // 兩條硬規則：扣了就有可貼句；沒扣就沒有卡。
+                assertEquals(on.texts.length > 0, paid, where);
+                // 兩次讀到同一份、這一次結算：跟改這裡之前的行為一樣（落在「照常」那幾格）。
+                if (same && at === "prefetched") {
+                  assertEquals(
+                    got,
+                    read === "cards" ? "過濾後的卡" : "一句方向",
+                    where,
+                  );
+                } else if (
+                  got !== (settled === "cards" ? "過濾後的卡" : "一句方向")
+                ) mismatched++;
+                table.push(
+                  `${read}→${settled}${same ? "＝" : "≠"} ${at}：旗標${
+                    flag[0] ? "扣" : "不扣"
+                  }、實際${paid ? "有扣" : "沒扣"} → ${got}`,
+                );
+                cells++;
+                // 舊版請求（沒送新欄位）：每一面跟關著逐位元組相同。
+                for (const app of [MID_APP, OLD_APP]) {
+                  identicalFaces(
+                    await ask(ON, app),
+                    await ask(AGENCY, app),
+                    `${where}／舊版`,
+                  );
+                  oldCells++;
+                }
+                // 測試帳號（一律不扣）：照過濾後的那一份送，不套決策表。
+                const tester = await ask(ON, NEW_APP, TEST_EMAILS[0]);
+                assertEquals(charges(tester), [false], where);
+                assertEquals(
+                  tester.texts,
+                  settled === "cards" ? sentTexts : [],
+                  `${where}／測試帳號`,
+                );
+                testCells++;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // 讀到 × 結算：同種同一份 2、同種另一份 2、不同種 2 ＝ 6；× 三種結算狀態 ＝ 18。
+  assertEquals(cells, 2 * 2 * 2 * 18);
+  assertEquals([oldCells, testCells], [cells * 2, cells]);
+  assert(mismatched > 0);
+  console.log(
+    `PR 8 收尾・預取結算決策表：${cells} 格（其中送出的內容因為實際扣點而改的 ${mismatched} 格）、舊版 ${oldCells} 格、測試帳號 ${testCells} 格；多扣 0、扣了沒卡 0、沒扣有卡 0\n` +
+      [...new Set(table)].map((line) => `  ${line}`).join("\n"),
   );
 });

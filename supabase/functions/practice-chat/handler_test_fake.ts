@@ -50,6 +50,16 @@ export interface FakeOptions {
   freeTrialReadError?: string;
   ledgerError?: string;
   hintRequest?: Record<string, unknown> | null;
+  /**
+   * 結算（`settle_prefetched_practice_hint`）鎖到那一列時它的樣子；省略＝跟進來時讀到的
+   * `hintRequest` 一樣。正式 SQL 只用請求編號找那一列、不比對內容，所以兩次讀到的可以不同：
+   * `prefetched`＝這一次結算，扣不扣照傳入的 `p_charge_quota`；`settled`＝別的請求已經結算過，
+   * 原樣重播、這一次不扣（存檔裡的 `costDeducted` 是當時扣了沒有）。
+   */
+  hintRequestAtSettle?: {
+    state: "prefetched" | "settled";
+    result: Record<string, unknown>;
+  };
   hintRequestError?: string;
   thread?: Record<string, unknown> | null;
   threadError?: string;
@@ -638,13 +648,24 @@ export function makeFake(options: FakeOptions = {}) {
             typeof options.ledger?.hint_count === "number"
               ? options.ledger.hint_count
               : 0;
+          if (options.hintRequestAtSettle?.state === "settled") {
+            return {
+              data: {
+                new_hint_count: currentHintCount,
+                did_charge: false,
+                stored_result: options.hintRequestAtSettle.result,
+                stored_charged: true,
+              },
+            };
+          }
           const didCharge = params.p_charge_quota === true;
           return {
             data: {
               new_hint_count: currentHintCount + 1,
               did_charge: didCharge,
               stored_result: {
-                ...(options.hintRequest?.result as Record<string, unknown>),
+                ...((options.hintRequestAtSettle ?? options.hintRequest)
+                  ?.result as Record<string, unknown>),
                 costDeducted: didCharge ? 1 : 0,
                 hintUsedCount: currentHintCount + 1,
               },
