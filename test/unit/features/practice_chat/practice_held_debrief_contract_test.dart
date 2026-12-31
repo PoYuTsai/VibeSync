@@ -144,7 +144,7 @@ void main() {
   test('伺服器在她不談邀約時送出去的拆解卡樣本：App 的解析程式每一張都收下，沒有 malformed_debrief', () async {
     final cases = (jsonDecode(File(_fixture).readAsStringSync()) as List)
         .cast<Map<String, dynamic>>();
-    expect(cases, hasLength(84));
+    expect(cases, hasLength(96));
     var changed = 0;
     var gameCards = 0;
     for (final c in cases) {
@@ -201,6 +201,6 @@ void main() {
     }
     // 樣本不是空比：有一批真的少了幾句，Game 的卡也真的走過 Game 的解析。
     expect(changed, greaterThanOrEqualTo(56));
-    expect(gameCards, 42);
+    expect(gameCards, 48);
   });
 }
