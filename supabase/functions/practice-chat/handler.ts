@@ -104,7 +104,6 @@ import {
   SELF_CONSISTENCY_POLICY_VERSION,
 } from "./prompt.ts";
 import {
-  looksBoundaryCrossing,
   OWN_WORDS_REWRITE_INSTRUCTION,
   type TurnResponsePlan,
 } from "./turn_response_plan.ts";
@@ -287,11 +286,7 @@ import {
   parsePersistedGameState,
   type PersistedGameState,
 } from "./game_state.ts";
-import {
-  asksWhatSheWontSay,
-  coversSession,
-  interviewStretches,
-} from "./stagnation.ts";
+import { coversSession, interviewStretches } from "./stagnation.ts";
 import {
   inviteHoldFor,
   inviteMaturityFromLearningScores,
@@ -330,8 +325,6 @@ import {
   reasonForChange,
   type RelationshipStage,
   relationshipStageFor,
-  type ScorePremiseGateApplied,
-  type SelfMixupApplied,
   type StandardAgencyClassification,
   temperatureBandFor,
   type TurnClassification,
@@ -1554,9 +1547,6 @@ function heatStateAfterTurn(opts: {
     classification.boundary === "overstep" ||
       classification.connection === "overstepped"
       ? classification.partnerMood === "annoyed" ? "annoyed" : "guarded"
-      // PRACTICE_SELF_CONSISTENCY：她自己搞混來的防備沒有寫進存檔，也不拿來開始「還在意」。
-      : judgement.selfMixup?.moodDropped
-      ? null
       : classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE
       ? classification.partnerMood
       : null;
@@ -1717,45 +1707,6 @@ function protectAppliedHintTemperature(
     stage: stage.stage,
     stageLabel: stage.label,
     reason: "套用提示回覆，維持不降溫",
-  };
-}
-
-/**
- * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她自己搞混的那一輪或下一輪，他這句沒有越界
- * （`protectedTurn`，條件見 `judgeLearningState` 的 `selfMixupEligible`）就不扣分——負的
- * 抬回 0，正的不動。位置跟 `protectAppliedHintTemperature` 一樣在粗俗冒犯的強制扣分
- * 之前，所以那一種照扣。真的抬了才改原因，用 App 已經認得的那一句（「這輪不加不減」）。
- */
-function protectSelfMixupTemperature(
-  judgement: LearningJudgement,
-  currentTemperature: number,
-  currentFamiliarity: number,
-  protectedTurn: boolean,
-): LearningJudgement {
-  if (!protectedTurn) return judgement;
-  const heatDelta = Math.max(judgement.delta, 0);
-  const familiarityDelta = Math.max(judgement.familiarityDelta, 0);
-  if (
-    heatDelta === judgement.delta &&
-    familiarityDelta === judgement.familiarityDelta
-  ) {
-    return judgement;
-  }
-  const score = clampTemperature(currentTemperature + heatDelta);
-  const familiarityScore = clampTemperature(
-    currentFamiliarity + familiarityDelta,
-  );
-  const stage = relationshipStageFor(familiarityScore, score);
-  return {
-    ...judgement,
-    score,
-    delta: heatDelta,
-    band: temperatureBandFor(score),
-    familiarityScore,
-    familiarityDelta,
-    stage: stage.stage,
-    stageLabel: stage.label,
-    reason: QUIET_TURN_REASON,
   };
 }
 
@@ -2005,17 +1956,10 @@ async function judgeLearningState(opts: {
   heatOtherCharacter?: boolean;
   /**
    * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她這一則或上一則把自己先說的詞當成他講的，
-   * 這是那個詞。有這個 key＝觸發：判斷器多一行；程式和判斷器都不認為他這句有問題時
-   * （`selfMixupEligible`）負分抬回 0、不套「她在防備」「整段偏冷」那兩道、這一輪的 guarded
-   * 不寫進存檔。省略＝prompt、分數、心情逐位元組照舊。
+   * 這是那個詞。有這個 key＝觸發：判斷器的 user 訊息尾端多一行（逐字稿裡她先寫過哪個詞）。
+   * 只多那一行：分數、心情、每一道閘的算法都不看這個 key。省略＝prompt 逐字不變。
    */
   selfMixupTerm?: string;
-  /**
-   * 這一輪聊天那一側已經把他這句當成越界或冒犯在處理：她的回應計畫是劃界線
-   * （`policyStance` 是 boundary、或動作是 `direct_boundary`）、性冒犯階梯有任何一格在作用、
-   * 或她這一輪只回已讀。true＝這一輪不受 `selfMixupTerm` 的保護。
-   */
-  selfMixupPlanBoundary?: boolean;
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -2053,73 +1997,6 @@ async function judgeLearningState(opts: {
     ...(heatScoring ? { heatScoring } : {}),
     ...(heatResponse ? { testPassAsCaught: true } : {}),
   };
-  // PRACTICE_SELF_CONSISTENCY（規格第 5 項）：觸發的那一輪，要程式和判斷器**都**不認為他這句
-  // 有越界、壓迫、冒犯，而且這一輪沒有別的規則在改分，才保護。任何一項命中＝完全不保護：
-  // 分數、心情、那兩道閘都跟沒有這支保護時一樣（主審第 1 輪 P1）。
-  //
-  // 程式這一側、不看判斷器就知道的（一次請求算一次）：
-  //   - 粗俗冒犯（`crudeOffense`）與之後三句的冷卻（`offenseCooldown`）；
-  //   - 越界的邀約或要求（`looksBoundaryCrossing`＝聊天計畫的 `boundaryLike` 加 Game 記
-  //     GREASY 用的 `looksOverEscalated`；`containsObviousOverstepInvite` 是安全覆寫用的那一
-  //     份，這裡不看關係階段）；
-  //   - 她才說不想講他又問（`asksWhatSheWontSay`，不看計分開關有沒有開、也不看是不是照提示）；
-  //   - 聊天那一側已經當成越界在回（`selfMixupPlanBoundary`）。
-  const selfMixupProgramOffence = opts.selfMixupTerm !== undefined &&
-    (crudeOffense || offenseCooldown ||
-      opts.selfMixupPlanBoundary === true ||
-      looksBoundaryCrossing(lastUserText(opts.request.turns)) ||
-      containsObviousOverstepInvite(lastUserText(opts.request.turns)) ||
-      asksWhatSheWontSay(opts.request.turns));
-  // 判斷器這一側，加上要看判定才知道的程式訊號：
-  //   - 判定（含程式的安全覆寫、拒答後追問的保底）說 boundary 不是 safe、或 connection 是
-  //     overstepped；
-  //   - Game 的判法這一輪會記 GREASY（太油、越界）或 FRAME_OVERREACH（他拿沒發生過的事當真）；
-  //   - 判斷器判「通過測試」、程式把它拿掉（`judgedPassed` 而判定已不是 passed：她沒出題就不算通過的
-  //     `applyTestPremise`，或升溫回應的「沒有事前證據就不留」`withProbeEvidence` 等）；
-  //   - 連貫上限這一輪有事（`coherenceCapInPlay`）：跳題、重複（判斷器說的，或同一個詞原樣
-  //     再丟、沒解的話累積兩次）、她順著他編的事、她只回已讀或冷回的那一輪——不管上限有沒有
-  //     真的壓到分數（本來就比上限低的那種也算）；或上限真的改了分數（`capApplied`）。
-  const coherenceCapInPlay = (classification: TurnClassification): boolean => {
-    if (!agencyDeltaCapActive) return false;
-    if (
-      classification.sharedPastClaim === true ||
-      classification.accommodatingSelfFact === true ||
-      opts.agencyColdReturn === true || opts.agencyReadOnly === true ||
-      opts.agencyOffenseCold === true
-    ) return true;
-    if (classification.setAside) return false;
-    const coherence = classification.coherence ?? null;
-    return opts.agencyEvidenceRepeatedExactToken === true ||
-      coherence === "repetitive" || coherence === "disconnected" ||
-      (coherence === null && (opts.agencyEvidenceUnresolvedCount ?? 0) >= 2);
-  };
-  /** 判斷器這一輪原本判的是「通過測試」（解析完、程式還沒改之前）；判斷器壞掉＝false。 */
-  let judgedPassed = false;
-  const selfMixupEligible = (
-    classification: TurnClassification,
-    turn: {
-      currentTemperature: number;
-      currentFamiliarity: number;
-      capApplied: string;
-    },
-  ): boolean => {
-    if (
-      opts.selfMixupTerm === undefined || selfMixupProgramOffence ||
-      classification.boundary !== "safe" ||
-      classification.connection === "overstepped" ||
-      turn.capApplied !== "none" || coherenceCapInPlay(classification) ||
-      (judgedPassed && classification.testHandling !== "passed")
-    ) return false;
-    // Game 的判法，新手也照用（新手本來不算這個；這裡只拿來決定要不要保護）。
-    const failures = evaluateGameFsm({
-      turns: opts.request.turns,
-      temperatureScore: turn.currentTemperature,
-      familiarityScore: turn.currentFamiliarity,
-      classification,
-    }).failureStates;
-    return !failures.includes("GREASY") &&
-      !failures.includes("FRAME_OVERREACH");
-  };
   // 新手與 Game 的分數最後都經過下面這一支，所以「越熱越難升」只套這一次。
   const paced = (
     judgement: LearningJudgement,
@@ -2132,7 +2009,6 @@ async function judgeLearningState(opts: {
     currentFamiliarity: number,
     partnerState: PartnerState | null | undefined,
     protectedAppliedHint: boolean,
-    selfMixupProtected = false,
   ): LearningJudgement => {
     if (opts.request.practiceMode !== "game") {
       return paced(judgement, currentTemperature);
@@ -2165,7 +2041,6 @@ async function judgeLearningState(opts: {
         protectedAppliedHint,
         ...(heatScoring ? { heatScoring } : {}),
         ...(heatResponse ? { testPassAsCaught: true } : {}),
-        ...(selfMixupProtected ? { selfMixupProtected: true } : {}),
       }),
       currentTemperature,
       { currentFamiliarity },
@@ -2274,27 +2149,14 @@ async function judgeLearningState(opts: {
       currentFamiliarity,
       protectedHint,
     );
-    // 判斷器壞掉的那一輪也一樣：保守扣的那一點抬回 0。連貫上限有作用（重複、跳題）、或她
-    // 不想講他又問（boundary 是 pushy）的不抬。
-    const mixupFallback = selfMixupEligible(protectedFallback.classification, {
-      currentTemperature,
-      currentFamiliarity,
-      capApplied: fallbackCapApplied,
-    });
-    const liftedFallback = protectSelfMixupTemperature(
-      protectedFallback,
-      currentTemperature,
-      currentFamiliarity,
-      mixupFallback,
-    );
     const gatedFallback = rewardGateActive
       ? applyChallengeRewardGate({
-        judgement: liftedFallback,
+        judgement: protectedFallback,
         currentHeat: currentTemperature,
         currentFamiliarity: currentFamiliarity,
-        classification: liftedFallback.classification,
+        classification: protectedFallback.classification,
       })
-      : liftedFallback;
+      : protectedFallback;
     const cooledFallback = offenseCooldown
       ? withNonPositiveLearningDeltas(
         gatedFallback,
@@ -2303,25 +2165,11 @@ async function judgeLearningState(opts: {
       )
       : gatedFallback;
     return applyGameLearningIfNeeded(
-      {
-        ...cooledFallback,
-        deltaCapApplied: fallbackCapApplied,
-        ...(opts.selfMixupTerm !== undefined
-          ? {
-            selfMixup: {
-              eligible: mixupFallback,
-              lifted: liftedFallback !== protectedFallback,
-              gateSkipped: "none" as const,
-              moodDropped: false,
-            },
-          }
-          : {}),
-      },
+      { ...cooledFallback, deltaCapApplied: fallbackCapApplied },
       currentTemperature,
       currentFamiliarity,
       currentPartnerState,
       protectedHint,
-      mixupFallback,
     );
   };
   const protectedJudgementForSnapshot = (
@@ -2394,29 +2242,16 @@ async function judgeLearningState(opts: {
       currentFamiliarity,
       protectedHint,
     );
-    // PRACTICE_SELF_CONSISTENCY：她自己搞混、他這句沒有越界，負分抬回 0。位置跟提示保護
-    // 同一個：在粗俗冒犯強制扣分之前（那一種 `selfMixupEligible` 本來就是 false）。
-    const mixupProtected = selfMixupEligible(classification, {
-      currentTemperature,
-      currentFamiliarity,
-      capApplied,
-    });
-    const liftedJudgement = protectSelfMixupTemperature(
-      protectedJudgement,
-      currentTemperature,
-      currentFamiliarity,
-      mixupProtected,
-    );
     // 閘門在 delta cap 與提示保護之後、crude-offense 確定性扣滿之前——閘門只夾
     // 正向，扣滿與 cooldown 行為不受影響。受保護的提示不再豁免（PR #88 B1）。
     const gatedJudgement = rewardGateActive
       ? applyChallengeRewardGate({
-        judgement: liftedJudgement,
+        judgement: protectedJudgement,
         currentHeat: currentTemperature,
         currentFamiliarity: currentFamiliarity,
         classification,
       })
-      : liftedJudgement;
+      : protectedJudgement;
     // 放在 applied-hint 保護之後：使用者把 hint 改寫成粗俗冒犯句時，保護
     // 不得替它擋下扣分。
     const enforcedJudgement = crudeOffense
@@ -2432,22 +2267,12 @@ async function judgeLearningState(opts: {
         currentFamiliarity,
       )
       : gatedJudgement;
-    const judgedPartnerState = applyPartnerStateUpdate(
-      currentPartnerState,
-      classification,
-    );
-    // PRACTICE_SELF_CONSISTENCY：這一輪她的防備是自己搞混來的，不寫進存檔帶到後面幾輪——
-    // 心情和那一句心裡話都沿用這一輪以前的。只擋 guarded；他這句越界的不擋（不符合
-    // `mixupProtected`）。
-    const moodDropped = mixupProtected &&
-      judgedPartnerState.mood === "guarded" &&
-      classification.partnerMood === "guarded" &&
-      classification.moodConfidence >= MOOD_STICKINESS_CONFIDENCE;
     const withPartnerState = {
       ...enforcedJudgement,
-      partnerState: moodDropped
-        ? currentPartnerState ?? defaultPartnerState()
-        : judgedPartnerState,
+      partnerState: applyPartnerStateUpdate(
+        currentPartnerState,
+        classification,
+      ),
       deltaCapApplied: capApplied,
     };
     const scored = applyGameLearningIfNeeded(
@@ -2456,21 +2281,7 @@ async function judgeLearningState(opts: {
       currentFamiliarity,
       currentPartnerState,
       protectedHint,
-      mixupProtected,
     );
-    const selfMixupApplied = (
-      gateSkipped: ScorePremiseGateApplied,
-    ): { selfMixup?: SelfMixupApplied } =>
-      opts.selfMixupTerm !== undefined
-        ? {
-          selfMixup: {
-            eligible: mixupProtected,
-            lifted: liftedJudgement !== protectedJudgement,
-            gateSkipped,
-            moodDropped,
-          },
-        }
-        : {};
     // heat-scoring-v1：原因最後才定，照實際的加減寫（`reasonForChange`）。
     // Game 的鎖（只問不聊等）先擋成 0 的那一則例外：就算她同時起了防備，也照鎖的那一句
     // 中性原因寫，不在聊到一半時唸他（規格「一句話怎麼變成分數」）。只有那個鎖會換原因。
@@ -2483,41 +2294,12 @@ async function judgeLearningState(opts: {
             judgement,
             earned: scored.reason,
             currentHeat: currentTemperature,
-            // 跳過那兩道的那一輪，原因也不能寫成被那兩道擋下。
-            classification: mixupProtected
-              ? {
-                ...classification,
-                partnerMood: "neutral",
-                overallWarmth: undefined,
-              }
-              : classification,
+            classification,
             deltaCapApplied: capApplied,
           }),
         }
         : judgement;
-    if (!opts.scorePremiseGate) {
-      return { ...told(scored), ...selfMixupApplied("none") };
-    }
-    // PRACTICE_SELF_CONSISTENCY：她自己搞混的那一輪不套「她在防備就不加分」「整段偏冷就
-    // 封頂」（規格第 5 項）。第一刀（她沒出題就不算通過測試）在上面照留；粗俗冒犯、冷卻、
-    // 新手與 Game 自己的加分條件也都已經算完，這裡只是不再多夾一次。telemetry 記原本會
-    // 擋下的是哪一道。
-    if (mixupProtected) {
-      const skipped = applyScorePremiseGates({
-        judgement: scored,
-        currentHeat: currentTemperature,
-        currentFamiliarity: currentFamiliarity,
-        classification,
-      }).applied;
-      return {
-        ...told(scored),
-        scorePremiseGateApplied: premised !== parsedClassification &&
-            overridden === premised
-          ? "test_without_premise"
-          : "none",
-        ...selfMixupApplied(skipped),
-      };
-    }
+    if (!opts.scorePremiseGate) return told(scored);
     // issue #283 第二、三刀放在最後（Game 放大、越熱越難升的打折之後）：兩道都只夾正分，
     // 前面的扣滿／冷卻／提示保護算出的 0 或負分原樣通過。
     const gated = applyScorePremiseGates({
@@ -2533,7 +2315,6 @@ async function judgeLearningState(opts: {
           overridden === premised && gated.applied === "none"
         ? "test_without_premise"
         : gated.applied,
-      ...selfMixupApplied("none"),
     };
   };
   const fallback = fallbackForSnapshot(
@@ -2600,7 +2381,6 @@ async function judgeLearningState(opts: {
         ...(opts.probe ? { requireProbe: true } : {}),
       },
     );
-    judgedPassed = judgedClassification.testHandling === "passed";
     // PR 7：沒有事前證據（上一輪沒確認她在探他）就不留接穩或沒接穩。
     const evidenced = opts.probe
       ? withProbeEvidence(judgedClassification, opts.probe.answering)
@@ -7174,7 +6954,7 @@ export function createPracticeChatHandler(
           // PRACTICE_SELF_CONSISTENCY 送出前檢查：跟上面的結構後檢查同一個位置，看的就是
           // 真的要送出去的那串字。server 自己送的固定字串（已讀、已封鎖）不看。
           if (ownWordsNow && !offenseBlockedTurn && !readOnlyTurn) {
-            // 同一個判斷，順便留下是哪個詞（規格第 5 項的分數保護要用，不再比第二次）。
+            // 同一個判斷，順便留下是哪個詞（規格第 5 項評分器那一行要用，不再比第二次）。
             const disownedTerm = partnerDisownedTerm(
               candidate,
               ownWordsNow.history,
@@ -7363,7 +7143,8 @@ export function createPracticeChatHandler(
      * PRACTICE_SELF_CONSISTENCY（規格第 5 項）這一輪有沒有觸發、是哪一種。觸發＝她送出去的
      * 這一則，或她的上一則，把自己先說的詞當成他講的。只在有分數的模式、這一輪有認她自己
      * 的話時才看（開關沒生效、指令貼近上限退回、換了角色都不看：`threadProfileMismatch`
-     * 那一輪逐字稿裡她的話可能是別位角色說的，分數保護會改到存檔，一律不觸發）。
+     * 那一輪逐字稿裡她的話可能是別位角色說的，一律不觸發）。觸發只做一件事：評分器的
+     * user 訊息尾端多一行；分數、心情、落帳的算法都不看它。
      */
     let selfMixupTrigger: "this_turn" | "previous" | "both" | null = null;
     // Phase 5 WP6：封鎖輪一支模型都不打，逐輪分類器也不例外。
@@ -7409,16 +7190,7 @@ export function createPracticeChatHandler(
           agencyReadOnly: readOnlyTurnServed,
           agencyOffenseCold: offenseTurn?.stage === "cold",
           ...(selfConsistencyOn ? { selfConsistency: true } : {}),
-          ...(selfMixupTerm !== null
-            ? {
-              selfMixupTerm,
-              selfMixupPlanBoundary:
-                responsePlan?.policyStance === "boundary" ||
-                responsePlan?.primaryAct === "direct_boundary" ||
-                responsePlan?.optionalAct === "direct_boundary" ||
-                offenseTurn !== null || readOnlyTurnServed,
-            }
-            : {}),
+          ...(selfMixupTerm !== null ? { selfMixupTerm } : {}),
           // Phase 3.5：跟 chat prompt 同一份記憶／貼文餵分類器（旗標 off 不用）。
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
@@ -7795,16 +7567,8 @@ export function createPracticeChatHandler(
             : { selfConsistencyPolicy: SELF_CONSISTENCY_POLICY_VERSION }),
           ...(ownWordsLine ? { ownWordsLine } : {}),
           ...(selfDisownOutcome ? { selfDisown: selfDisownOutcome } : {}),
-          // 規格第 5 項：她自己搞混的那一輪或下一輪才有這幾個 key（只有 enum 與布林）。
-          // `selfMixupScore` 是這一輪分數與心情實際被動到哪幾樣；判定寫入失敗時沒有。
-          ...(selfMixupTrigger
-            ? {
-              selfMixup: selfMixupTrigger,
-              ...(temperature?.selfMixup
-                ? { selfMixupScore: temperature.selfMixup }
-                : {}),
-            }
-            : {}),
+          // 規格第 5 項：她自己搞混的那一輪或下一輪才有這個 key（只有 enum）。
+          ...(selfMixupTrigger ? { selfMixup: selfMixupTrigger } : {}),
         }
         : {}),
       // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。

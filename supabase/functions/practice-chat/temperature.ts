@@ -210,23 +210,6 @@ export interface LearningJudgement extends TemperatureJudgement {
   deltaCapApplied?: DeltaCapApplied;
   /** issue #283：這一輪實際生效的那一道閘；旗標關時欄位不存在。telemetry 用。 */
   scorePremiseGateApplied?: ScorePremiseGateApplied;
-  /**
-   * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她自己搞混的那一輪或下一輪，這一輪的分數與
-   * 心情實際被動到哪幾樣。沒觸發時整個欄位不存在。telemetry 用，不進 Response。
-   */
-  selfMixup?: SelfMixupApplied;
-}
-
-/** 只有布林與標籤，沒有內容。 */
-export interface SelfMixupApplied {
-  /** 這一輪符合保護條件（boundary 是 safe、沒有越界或冒犯）。false＝觸發了但什麼都沒動。 */
-  readonly eligible: boolean;
-  /** 負分被抬回 0。 */
-  readonly lifted: boolean;
-  /** 原本會擋下加分的那一道（跳過了）；沒有就是 none。 */
-  readonly gateSkipped: ScorePremiseGateApplied;
-  /** 這一輪判出來的 guarded 沒有寫進存檔。 */
-  readonly moodDropped: boolean;
 }
 
 const MIN_TEMPERATURE = 0;

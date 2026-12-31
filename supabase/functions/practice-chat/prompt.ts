@@ -1677,7 +1677,7 @@ function buildChatPromptBundleUnchecked(
     options.ownWordsNoLine !== true &&
     userQuotesHerOwnWords(ownWordsHistoryNow);
   // 她上一則賴掉的那個詞。跟接線前同樣的時機才算（他沒有引用她的話、這一份要加那一行），
-  // 沒算就是 undefined；算出來的詞留給 handler 的分數保護用，不用再比一次逐字稿。
+  // 沒算就是 undefined；算出來的詞留給 handler 放進評分器那一行，不用再比一次逐字稿。
   const previousDisownedTerm =
     !ownWordsHistoryNow || options.ownWordsNoLine === true || ownWordsQuoted
       ? undefined

@@ -163,7 +163,7 @@ export function selfMixupsInTranscript(
   return found;
 }
 
-/** 提示看她最近兩則（這一則、上一則）：跟分數的「那一輪和下一輪」同一個範圍。 */
+/** 提示看她最近兩則（這一則、上一則）：跟評分器那一行的「那一輪和下一輪」同一個範圍。 */
 export const SELF_MIXUP_HINT_GROUPS = 2;
 /** 拆解卡看整場。 */
 export const SELF_MIXUP_DEBRIEF_GROUPS = Number.MAX_SAFE_INTEGER;

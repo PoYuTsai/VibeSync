@@ -1119,12 +1119,6 @@ export function applyGameLearningDelta(opts: {
    * 省略＝照舊。
    */
   testPassAsCaught?: boolean;
-  /**
-   * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她自己搞混的那一輪或下一輪、他這句沒有越界：
-   * 這一輪不扣分（負的抬回 0，跟 handler 的 `protectSelfMixupTemperature` 同一個保護）。
-   * 加分照原本的條件。省略＝分數逐字不變。
-   */
-  selfMixupProtected?: boolean;
 }): LearningJudgement {
   const hasPositiveGameEvidence =
     opts.judgement.classification.connection === "caught" ||
@@ -1171,10 +1165,6 @@ export function applyGameLearningDelta(opts: {
   if (!canEarnPositive) {
     heatDelta = Math.min(heatDelta, 0);
     familiarityDelta = Math.min(familiarityDelta, 0);
-  }
-  if (opts.selfMixupProtected === true) {
-    heatDelta = Math.max(heatDelta, 0);
-    familiarityDelta = Math.max(familiarityDelta, 0);
   }
   const score = clampTemperature(opts.currentTemperature + heatDelta);
   const familiarityScore = clampTemperature(
