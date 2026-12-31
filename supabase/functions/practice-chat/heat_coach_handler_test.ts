@@ -2354,7 +2354,7 @@ Deno.test("範例（給報告用，也當鎖）：她明確拒絕過、模型兩
 });
 
 // ── 主審重做版第 1 輪 P1：過濾後只剩看不見的卡 ──
-Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過，一張在約、另一張只有零寬字元（U+200B／U+2060）、空字串或一般空白（兩種舊版請求 × 新手與 Game × 卡位交換）——現寫（有無請求編號）、實際預取的原稿經兩條路領走、畸形存檔經兩條路領走：舊版請求的回應跟關著逐位元組相同、每一筆 RPC（含扣點）相同；新版請求同樣的輸入拿到一句方向、不扣聊天額度", async () => {
+Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過，一張在約、另一張只有零寬字元（U+200B／U+2060）、空字串或一般空白（兩種舊版請求 × 新手與 Game × 卡位交換）——現寫（有無請求編號）、實際預取的原稿經兩條路領走、畸形存檔經兩條路領走：舊版請求的回應跟關著逐位元組相同、每一筆 RPC（含扣點）相同；新版請求同樣的輸入拿到一句方向、不扣聊天額度。畸形存檔（有一張是空的，App 整份拒收）整份照送的請求不領走、不扣", async () => {
   const take = (
     mode: Mode,
     env: Record<string, string>,
@@ -2399,6 +2399,48 @@ Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過�
     assertEquals([got.served, got.uncharged], ["guidance", 1], where);
     assertEquals(fresh.texts, [], where);
     assertEquals(charges(fresh), [false], where);
+  };
+  /**
+   * 畸形存檔的一格：存著的那一份有一張是空字串或一般空白，App 的解析整份丟掉
+   * （`hint_app_contract.ts`）。整份照送的請求（舊版請求；新版請求在開關關著時）不領走、不扣點、
+   * 存檔不動，回「提示產不出來」那個既有的 503——在這之前是領走並扣 1 點。新版請求開著時拿到
+   * 的是一句方向（App 收得下），跟之前一樣：算一顆、不扣聊天額度。
+   */
+  const UNREADABLE = {
+    error: "practice_hint_generation_retryable",
+    retryable: true,
+    failureReason: "content",
+  };
+  const unreadableCell = async (
+    where: string,
+    mode: Mode,
+    app: Json,
+    shape: { body: Json; more?: Json },
+  ) => {
+    const on = await take(mode, ON, app, shape);
+    const off = await take(mode, AGENCY, app, shape);
+    const freshOff = await take(mode, AGENCY, NEW_APP, shape);
+    for (const r of [on, off, freshOff]) {
+      assertEquals([r.status, r.json], [503, UNREADABLE], where);
+      assertEquals([r.paid, r.calls, r.released], [[], 0, 0], where);
+      assert(
+        !r.rpcs.includes("discard_prefetched_practice_hint"),
+        `${where}：存檔不動`,
+      );
+    }
+    assertEquals(on.body, off.body, `${where}：舊版回應`);
+    assertEquals(
+      JSON.stringify(on.rpcCalls),
+      JSON.stringify(off.rpcCalls),
+      where,
+    );
+    const fresh = await take(mode, ON, NEW_APP, shape);
+    assertEquals(fresh.status, 200, where + fresh.body);
+    assertEquals(
+      [fresh.texts, fresh.json.noPasteableKind, charges(fresh)],
+      [[], "guidance", [false]],
+      where,
+    );
   };
   let written = 0, prefetched = 0, malformed = 0;
   for (const mode of MODES) {
@@ -2479,12 +2521,11 @@ Deno.test("主審重做版第 1 輪 P1・32＋32＋32 格：她明確拒絕過�
               }],
             ] as const
           ) {
-            await cell(
+            await unreadableCell(
               `畸形存檔 ${path} ${name} ${JSON.stringify(blank)}`,
               mode,
               app,
               shape,
-              texts,
             );
             malformed++;
           }

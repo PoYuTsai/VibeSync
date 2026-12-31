@@ -152,6 +152,11 @@
 #   拆解卡看帳本的模式，以及模型回來以後只差允許的那幾樣（每一筆 RPC 含存檔、發數、狀態碼跟關著相同；
 #   沒送新欄位的請求提示不過濾、拆解卡不過濾，回應跟關著逐位元組相同；只給一句方向的那一顆不扣聊天額度）——提示七條路、拆解卡九種模式
 #   組合、扣點矩陣、換角色、主審各輪抓到的案例（含期限邊界：她最後一則 500 個「傳」）都在裡面。
+# - 提示：App 一定拒收的那一份不扣點（不掛開關）：practice-chat/hint_app_contract_test.ts 守「App 收不收得下」那支
+#   純函式——空白的定義是 JS trim() 與 Dart trim() 兩個集合的聯集（多的那一個是 U+0085）、每一個拒收條件，
+#   以及樣本檔 test/fixtures/practice_hint_app_contract.json 就是它算的（Flutter 那一支拿同一份樣本跑 App
+#   真正的解析）；hint_app_unreadable_handler_test.ts 從 handler 進，守現寫、預先寫、領走三條路：App 拒收的
+#   那一份不落帳、不扣點、不多叫模型，App 收得下的照舊。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -274,6 +279,8 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_coach_test.ts \
   supabase/functions/practice-chat/heat_coach_handler_test.ts \
   supabase/functions/practice-chat/invite_hold_serving_test.ts \
+  supabase/functions/practice-chat/hint_app_contract_test.ts \
+  supabase/functions/practice-chat/hint_app_unreadable_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \

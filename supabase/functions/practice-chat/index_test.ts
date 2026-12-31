@@ -6594,11 +6594,27 @@ Deno.test("failed legacy replacement releases only its sidecar and exact retry c
 
 // ── hint requestId 冪等 + 聊滿 gate ─────────────────────────────────────
 
+/**
+ * 存著的提示。形狀照伺服器實際寫進去的（每一張有標題與 decision）：領走預先寫好的那條路
+ * 會先看 App 收不收得下（`hint_app_contract.ts`），缺這兩格的 App 整份拒收、不會領走。
+ */
 function storedHintResult(overrides: Record<string, unknown> = {}) {
+  const decision = {
+    phase: "building_familiarity",
+    targetVariable: "安全感與熟悉感",
+    move: "build_connection",
+    inviteRoute: "not_ready",
+    rationale: "依本輪關係狀態選擇下一步。",
+  };
   return {
     replies: [
-      { type: "warm_up", text: "先前那句 warm up" },
-      { type: "steady", text: "先前那句 steady" },
+      {
+        type: "warm_up",
+        label: "升溫回覆",
+        text: "先前那句 warm up",
+        decision,
+      },
+      { type: "steady", label: "穩住回覆", text: "先前那句 steady", decision },
     ],
     coaching: "先前的 coaching",
     costDeducted: 1,

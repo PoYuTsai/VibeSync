@@ -89,6 +89,10 @@ import {
   isReplayableModelHintResult,
 } from "./hint_prefetch.ts";
 import {
+  hintContentRejectedByApp,
+  hintRejectedByApp,
+} from "./hint_app_contract.ts";
+import {
   type DrawSupabaseClient,
   handleDrawProfile,
   handleDrawStatus,
@@ -3890,13 +3894,18 @@ export function createPracticeChatHandler(
       /** 這一次請求送出去的只有一句方向：算用掉一顆提示，不扣聊天額度。關著永遠是 false。 */
       const onlyGuidanceServed = (snapshot: Record<string, unknown>): boolean =>
         heatFeelingOn && servedOnHold(snapshot).guidanceOnly;
+      /** 這一次請求實際會送出去的那一份（`hintResponse` 送的就是它，再補上用量）。 */
+      const servedNow = (
+        snapshot: Record<string, unknown>,
+      ): Record<string, unknown> =>
+        heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot);
       const hintResponse = (
         snapshot: Record<string, unknown>,
         deductedThisCall = 0,
       ): Response =>
         jsonResponse(
           responsePayloadWithCurrentUsage(
-            heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot),
+            servedNow(snapshot),
             deductedThisCall,
           ),
         );
@@ -4009,6 +4018,30 @@ export function createPracticeChatHandler(
           return {
             kind: "response",
             response: jsonResponse({ error: "practice_hint_not_ready" }, 503),
+          };
+        }
+        // 預先寫好的那一份，這一次送出去 App 一定拒收（例如可貼句只有 U+0085：App 的 trim()
+        // 當成空的，整份丟掉）：不領走、不扣點、不算用掉一顆，存檔原樣留著，回跟「模型寫不出
+        // 合格提示」同一個形狀。在這之前是領走並扣 1 點，App 卻什麼都顯示不出來。
+        const prefetchedRejection = hintRejectedByApp(servedNow(prefetched));
+        if (prefetchedRejection !== null) {
+          logWarn("practice_chat_hint_prefetched_unreadable", {
+            user: summarizeUser(user.id),
+            practiceMode: request.practiceMode,
+            rejection: prefetchedRejection,
+          });
+          return {
+            kind: "response",
+            response: jsonResponse(
+              {
+                error: "practice_hint_generation_retryable",
+                retryable: true,
+                failureReason: practiceGenerationRetryAdvice([
+                  "schema_invalid",
+                ]),
+              },
+              503,
+            ),
           };
         }
         const settleHintParams: Record<string, unknown> = {
@@ -4766,6 +4799,17 @@ export function createPracticeChatHandler(
               }),
             })) as typeof parsed.replies,
           };
+          // 這一份照這一次請求送出去，App 一定拒收（它的 trim() 把 U+0085 當空白，可貼句、
+          // 標題或講評只有這種字時整份丟掉）：當成這一發沒寫出來，走原本「模型輸出不合格」的
+          // 路（換下一發、補救、都不行就回可重試的 503），不落帳、不扣點。放在最後：前面每一道
+          // 的結果與代碼照舊；App 收得下的那一份，這裡什麼都不改。
+          if (
+            hintContentRejectedByApp(
+              servedNow(result as unknown as Record<string, unknown>),
+            ) !== null
+          ) {
+            throw new Error("hint_missing_app_readable_text");
+          }
           // 走到這裡＝整條解析（含 decision）都成功，這一發就是要端出去的
           // 那一發；失敗發在上面 throw 掉，findings 隨候選一起丟棄。
           hintQualityFindingCodes = findingCodes;
