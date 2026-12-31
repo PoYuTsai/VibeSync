@@ -27,6 +27,30 @@
   2. P2：誤認時多重寫一次（最多多等約 30 秒，可能把正確回答改成認帳）；漏認；兩個判斷最壞 22–50 ms；Haiku 降級後可能打到第三發（基準既有上限內）。
   3. P3：觸發輪的指令只比舊版少約 948–965 字（低於 1,000）；`PRACTICE_PROMPT_POLICY_VERSION` 沒升；退回那一輪評分器仍帶工作地點。
 - 教訓：(a) 退回路徑的對照組要用「部署前的樹、同樣的開關」印 golden，不是新版關開關；(b) 把關要量每一次送給模型的內容，不只第一發；(c) 這張不新增守門標籤。
+## 「小失誤補得快」（含 migration，未套用）
+
+- 分支 `claude/practice-heat-refill`，疊在 PR 8 收尾（`ba65a120a`）上。開關 `PRACTICE_HEAT_SCORING`，沒設。
+- **migration `supabase/migrations/20261231120000_practice_heat_refill.sql` 沒有套用到任何共用或正式資料庫。** 上線順序：先套 migration，再推 Edge；每一步要 Eric 逐項授權。整份要在同一個交易裡套（`SET LOCAL lock_timeout = '3s'`）。
+- 內容：`practice_chat_sessions` 加三個可空欄位（`heat_refill`、`heat_refill_at`、`heat_refill_profile_id`）；新函式 `get_practice_heat_refill`、`update_practice_learning_state_v2`（只給 service_role）。分數、待補、角色同一句 UPDATE，預期值都對得上才寫。舊函式沒動；舊函式寫過之後待補自動失效。
+- Edge：計分生效時讀一次待補（期限 1,500 ms），讀得到走 v2（期限 2,500 ms），讀不到走舊函式＝原本算法。v2 只有函式不存在才改走舊函式；其他失敗一律成敗不明：不再寫、這一輪 0 分、回 200。
+- 與規格的出入（要問 Bruce）：待補存帳本列而不是 `replyStyle.refill`；**每一場從 0 開始，不跨場接續**；同一場換角色從 0；`setAside` 那句不用也不減待補。
+- 驗證（head `ddc0bf103`）：practice-chat 3,580 passed、CI 清單 5,981 passed；PGlite 8 passed；本機用完即丟的 PostgreSQL 16 演練 83 項全過。`.github/workflows/flutter-ci.yml` 的 Postgres 步驟多一支測試檔。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-refill/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `97bc4bfd8` | `aaec9e5066fef844d0a2db179607888bff6aa43dd0c2a86aa16ddaeb158efa85` | `f391216438e8edb5d1697636d474a653299a9249bdde298214c6cd60fbe592e6` | BLOCKED（鎖表、同場換角色、新 RPC 沒有期限） |
+| 2 | `ddc0bf1034fc3cfb5e56f5f02fdcb110f7adec47` | `0c2e3d813b70654d2bca42c7db53ea07f5cad8a0521f489c594a60fed2e1da17` | `55494c836b11887248accd846904ad2e2eaf045c731a6a8eaa6d45e0225f4ad5` | APPROVED_WITH_RISK |
+
+- 主審確認：開關未生效 0／2,016（migration 已套與未套）；190 個失敗案例都回 200、扣點與基準相同；換角色多升 0 度；權限與跨帳號隔離通過。主審沒有獨立重跑多連線鎖競爭（他的環境起不了 PostgreSQL）。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘（都只在計分開關開著時）：
+  1. P2：v2 寫入成敗不明的那一輪，回應與關係列是舊分數，帳本可能已是新分數；下一場從關係列的舊分數開始（扣分的情況等於漏扣一次）。沒有重複加分、沒有多扣點。開計分開關前評估。
+  2. 重送算下一回合（基準既有）；待補按判定的分數記、不是按實際損失；同一交易內新舊函式的戳記相同。
+- 套用 migration 時用 `prod-migration-apply-recipe` 的做法；套後要驗：三個欄位、兩支函式、anon 呼叫被拒。
 
 ---
 

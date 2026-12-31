@@ -121,6 +121,13 @@
 #   別的請求、跟 PRACTICE_SCORE_PREMISE_GATE 開著關著一起跑。這張改到 game_state.ts，所以它原有的測試
 #   （game_state_test.ts）一起進清單；評測工具多的兩個選項由
 #   tools/practice-difficulty-bakeoff/bakeoff_test.ts 守（假的模型，不連網）。
+# - 練習室升溫改版 PR 6 的另一張「小失誤補得快」（同一個開關；要先套 20261231120000_practice_heat_refill.sql）：
+#   practice-chat/heat_refill_test.ts 守規則本身——規格的例子（70 度 −4、+4、+1）、最多記 8、0 分與不計分的
+#   那一句不動、越界與貶低不記；heat_refill_handler_test.ts 從 handler 一輪接一輪跑——兩個請求同時進來、
+#   同一則重送、寫入成敗不明就不再寫、函式不存在才走舊的、讀寫永遠不回來也在期限內回 200、同一場換角色
+#   不帶、每一場從 0 開始；
+#   heat_refill_unapplied_golden_test.ts 守「計分開著、migration 還沒套」四面逐位元組等於基準（只多一次
+#   讀不到的待補）。資料庫那一支的 PGlite 版（heat_refill_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
 # - 練習室升溫改版 PR 4（PRACTICE_HEAT_RESPONSE，預設關）：practice-chat/heat_response_test.ts 守規則本身——
 #   三種難度的溫度階、骰子表、0 到 100 度她讀到的好感、升溫紀錄怎麼寫與讀回、認字遇到一長串重複的字不會
 #   卡住；heat_response_plan_test.ts 守接進她這一輪指令的部分——100 位角色則數不變、「都成立才擲」逐項、
@@ -261,6 +268,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_rules_handler_test.ts \
   supabase/functions/practice-chat/heat_pace_test.ts \
   supabase/functions/practice-chat/heat_pace_handler_test.ts \
+  supabase/functions/practice-chat/heat_refill_test.ts \
+  supabase/functions/practice-chat/heat_refill_handler_test.ts \
+  supabase/functions/practice-chat/heat_refill_unapplied_golden_test.ts \
   supabase/functions/practice-chat/heat_response_test.ts \
   supabase/functions/practice-chat/heat_response_plan_test.ts \
   supabase/functions/practice-chat/heat_response_handler_test.ts \
