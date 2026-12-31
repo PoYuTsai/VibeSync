@@ -679,9 +679,16 @@ interface RunProbe {
    */
   rpcWithoutRefillRead?: string;
   refillReads?: number;
+  /**
+   * 那一次讀不到時多印的一行警告（`practice_heat_refill_read_failed`）：拿掉那一行之後的
+   * telemetry 雜湊，與那一行出現的次數。`telemetry` 那一面同樣不過濾。
+   */
+  telemetryWithoutRefillReadWarning?: string;
+  refillReadWarnings?: number;
 }
 
 const REFILL_READ_RPC = "get_practice_heat_refill";
+const REFILL_READ_WARNING = "practice_heat_refill_read_failed";
 
 const DURATION_KEY_RE = /"(\w*(?:Duration|Latency|Elapsed|Wait))Ms":/g;
 
@@ -780,6 +787,14 @@ async function observableDigest(
         fake.state.rpcCalls.filter((call) => call.fn !== REFILL_READ_RPC).map(
           (call) => ({ fn: call.fn, params: call.params }),
         ),
+      ),
+    );
+    probe.refillReadWarnings = lines.filter((line) =>
+      line.includes(REFILL_READ_WARNING)
+    ).length;
+    probe.telemetryWithoutRefillReadWarning = await digest(
+      scrubWallClock(
+        lines.filter((line) => !line.includes(REFILL_READ_WARNING)).join("\n"),
       ),
     );
     probe.lines = lines.slice();
@@ -6736,6 +6751,7 @@ function selfOwnWordsDigest(
   },
   self?: string,
   user?: { id: string; email?: string | null },
+  probe?: RunProbe,
 ): Promise<ObservableDigest> {
   return observableDigest(
     {
@@ -6760,7 +6776,44 @@ function selfOwnWordsDigest(
     },
     cell.agency,
     user,
+    probe,
   );
+}
+
+/**
+ * 跟基準 8db5fe5d9 的 golden 比的那一行。基準樹沒有「小失誤補得快」：升溫計分開著時，有
+ * 分數的 chat（新手與 Game）會多讀一次待補（`get_practice_heat_refill`）；這個假資料庫沒有
+ * 那支函式（等於 migration 還沒套），讀不到就多印一行警告、照沒有待補的算法走原本那支。
+ * 只有那幾格拿掉那一筆指定的讀取與它的那一行警告再比，而且兩樣都要剛好出現 1 次；其餘
+ * 每一格（升溫沒開、一般模式、提示、拆解卡）不過濾，而且一次都不能讀。
+ */
+async function selfOwnWordsLineAgainstBaseline(
+  c: EquivalenceCase,
+  cell: {
+    agency: string | undefined;
+    photo: string | undefined;
+    heat: boolean;
+  },
+  self: string | undefined,
+  label: string,
+): Promise<string> {
+  const probe: RunProbe = { durationKeys: [] };
+  const seen = await selfOwnWordsDigest(c, cell, self, undefined, probe);
+  const scoredChat = cell.heat &&
+    (c.name.startsWith("第2刀／chat／beginner") ||
+      c.name.startsWith("第2刀／chat／game"));
+  assertEquals(probe.refillReads, scoredChat ? 1 : 0, `${label} / 讀待補`);
+  assertEquals(
+    probe.refillReadWarnings,
+    scoredChat ? 1 : 0,
+    `${label} / 讀待補的警告`,
+  );
+  if (!scoredChat) return digestLine(seen);
+  return digestLine({
+    ...seen,
+    rpc: probe.rpcWithoutRefillRead!,
+    telemetry: probe.telemetryWithoutRefillReadWarning!,
+  });
 }
 
 const SELF_OWN_WORDS_BASELINE_GOLDEN = new Map<string, readonly string[]>([
@@ -7052,17 +7105,23 @@ Deno.test({
         const label = `${c.name} / ${JSON.stringify(cell)}`;
         // 沒生效的每一種寫法：等於基準。
         for (const self of [undefined, "off", "亂填", "TRUE", "", "test"]) {
+          const selfLabel = `${label} / self=${JSON.stringify(self)}`;
           assertEquals(
-            digestLine(await selfOwnWordsDigest(c, cell, self)),
+            await selfOwnWordsLineAgainstBaseline(c, cell, self, selfLabel),
             golden[index],
-            `${label} / self=${JSON.stringify(self)}`,
+            selfLabel,
           );
           compared++;
         }
         if (cell.agency === undefined) {
           // 對話判斷沒開：這支設成 true、測試帳號設成 test 都不生效。
           assertEquals(
-            digestLine(await selfOwnWordsDigest(c, cell, "true")),
+            await selfOwnWordsLineAgainstBaseline(
+              c,
+              cell,
+              "true",
+              `${label} / self=true`,
+            ),
             golden[index],
             `${label} / self=true`,
           );

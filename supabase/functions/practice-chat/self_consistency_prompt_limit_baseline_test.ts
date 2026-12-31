@@ -192,8 +192,18 @@ interface Observed {
   calls: { length: number; hash: string }[];
   response: string;
   rpc: string;
+  /**
+   * 小失誤補得快（基準樹沒有）：PRACTICE_HEAT_SCORING 生效時，有分數的 chat 會多讀一次
+   * 待補。這個測試替身沒有那支函式（等於 migration 還沒套），讀不到就照沒有待補的算法走
+   * 原本那支。這裡另外算一份「拿掉那一次讀取」的 RPC 雜湊與它出現的次數，只給升溫開著的
+   * 情境對基準用；`rpc` 那一面不過濾，升溫沒開的情境多打一次照樣會被 golden 抓到。
+   */
+  rpcWithoutRefillRead: string;
+  refillReads: number;
   skipped: boolean;
 }
+
+const REFILL_READ_RPC = "get_practice_heat_refill";
 
 async function observe(combo: Combo, spec: Spec): Promise<Observed> {
   const options: FakeOptions = {
@@ -261,6 +271,15 @@ async function observe(combo: Combo, spec: Spec): Promise<Observed> {
     rpc: await sha16(
       JSON.stringify(fake.state.rpcCalls.map((c) => [c.fn, c.params])),
     ),
+    rpcWithoutRefillRead: await sha16(
+      JSON.stringify(
+        fake.state.rpcCalls.filter((c) => c.fn !== REFILL_READ_RPC).map(
+          (c) => [c.fn, c.params],
+        ),
+      ),
+    ),
+    refillReads:
+      fake.state.rpcCalls.filter((c) => c.fn === REFILL_READ_RPC).length,
     skipped: lines.some((l) =>
       l.includes('"event":"practice_chat_succeeded"') &&
       l.includes('"selfConsistencySkipped":"prompt_budget"')
@@ -367,11 +386,19 @@ Deno.test({
           );
         }
         if (now.calls.length > base.length) extraCalls++;
-        // (2) 整份退回：跟基準開著逐位元組相同。
+        // 讀待補：升溫計分開著的情境（新手與 Game 的 chat）每一格剛好讀 1 次，其餘 0 次。
+        assertEquals(now.refillReads, combo.heat ? 1 : 0, `${at} / 讀待補`);
+        // (2) 整份退回：跟基準開著逐位元組相同。唯一的例外是升溫計分開著的情境多讀的那
+        // 一次待補（基準樹沒有「小失誤補得快」）：拿掉那一筆之後，其餘每一筆 RPC 的順序與
+        // 參數都跟基準相同。升溫沒開的情境不過濾。
         if (now.skipped) {
           assertEquals(now.calls, base, at);
           assertEquals(now.response, response, at);
-          assertEquals(now.rpc, rpc, at);
+          assertEquals(
+            combo.heat ? now.rpcWithoutRefillRead : now.rpc,
+            rpc,
+            at,
+          );
           comboSkipped++;
         } else {
           // 沒退回：新版的原始指令一定在門檻內。
