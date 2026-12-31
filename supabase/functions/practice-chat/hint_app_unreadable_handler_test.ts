@@ -4,18 +4,19 @@
 // 照樣回 200、扣 1 點；App 的 trim() 當成空的，整份丟掉（`malformed_hint`）。使用者被扣點卻
 // 什麼都沒拿到。預先寫好、之後領走的草稿也一樣（含存檔裡本來就有空字串的舊草稿）。
 //
-// 從 handler 進，守這張表（存檔與模型都是假的，`handler_test_fake.ts`）：
+// 從 handler 進，守這張表（存檔與模型都是假的，`handler_test_fake.ts`）。判斷只有一道，放在
+// 要扣聊天額度的那一刻（現寫落帳前、領走結算前）；選哪一發、預先寫存什麼、補救都不動。
 //
 // | 情況 | 修正後 |
 // | --- | --- |
-// | 這一次送出去的那一份 App 收得下 | 跟修正前一樣（另有對拍；這裡守張數、扣點、叫模型次數） |
-// | 現寫：模型這一發 App 拒收 | 當成這一發沒寫出來：換下一發；兩發都這樣回既有的 503，不落帳、不扣點、放掉寫入權 |
-// | 預先寫：同上 | 換下一發；都不行回既有的 `practice_hint_prefetch_failed`，不存 |
-// | 領走預先寫好的、而那一份 App 拒收 | 不領走、不扣點、不算一顆、存檔不動，回既有的 503 |
-// | 已付過再拿（之前已扣過） | 不變（這次不扣點，不在這一刀） |
-// | 她不談邀約、新版請求只拿到一句方向（App 收得下） | 不變：算一顆、不扣聊天額度 |
+// | 這一次送出去的那一份 App 收得下 | 跟修正前一樣 |
+// | App 拒收、這次本來就不扣聊天額度（預先寫、測試帳號、只給一句方向） | 跟修正前一樣 |
+// | 現寫：收下的那一發 App 拒收、這次會扣點 | 不落帳、不扣點、放掉寫入權，回既有的 503；不換下一發 |
+// | 領走預先寫好的、那一份 App 拒收、這次會扣點 | 不領走、不扣點、不算一顆、存檔不動，回既有的 503 |
+// | 領走時請求的輪次已經過期 | 照舊交給結算 RPC（409） |
+// | 已付過再拿（之前已扣過） | 不變 |
 //
-// 不新增開關、不新增回應形狀、不多叫模型（每次請求最多還是兩發）。
+// 不新增開關、不新增回應形狀、不多叫模型。
 import {
   assert,
   assertEquals,
@@ -200,6 +201,9 @@ const UNREADABLE = {
   retryable: true,
   failureReason: "content",
 };
+const TEST_ACCOUNT = {
+  user: { id: "user-1", email: "vibesync.test@gmail.com" },
+};
 /** 模型寫得出來、App 一定拒收的每一格 × 三種只有 App 當成空的字。 */
 const UNREADABLE_DRAFTS: [string, Content][] = APP_ONLY_BLANKS.flatMap((
   blank,
@@ -214,8 +218,8 @@ const UNREADABLE_DRAFTS: [string, Content][] = APP_ONLY_BLANKS.flatMap((
   [`${codeOf(blank)}＋在約`, { warmUp: blank, steady: INVITING }],
 ]);
 
-Deno.test("現寫（有無請求編號）× 新手與 Game × 開關四種 × 三種請求 × 模型寫的 24 種（可貼句、標題、講評只有 U+0085 這類字；含主審的「邀約句／康熙部首門口見搭 U+0085」）：兩發都這樣——回既有的 503（提示產不出來）、不落帳、不扣點、放掉寫入權一次、最多兩發；第二發正常——送出第二發、扣 1 點、存的是第二發", async () => {
-  let failed = 0, recovered = 0;
+Deno.test("現寫（有無請求編號）× 新手與 Game × 開關四種 × 三種請求 × 模型寫的 24 種（可貼句、標題、講評只有 U+0085 這類字；含主審的「邀約句／康熙部首門口見搭 U+0085」）：一般帳號——回既有的 503（提示產不出來）、不落帳、不扣點、放掉寫入權一次；測試帳號（本來就不扣點）——照舊 200、算一顆、不扣", async () => {
+  let blocked = 0;
   for (const mode of MODES) {
     for (const [envName, env] of ENVS) {
       for (const [appName, app] of APPS) {
@@ -225,50 +229,67 @@ Deno.test("現寫（有無請求編號）× 新手與 Game × 開關四種 × �
               JSON.stringify(id)
             } ${name}`;
             const body = { ...app, ...id };
-            // 兩發都是 App 拒收的那一份。
-            const both = await hint({
+            const drafts = many(draft(mode, content));
+            const r = await hint({ mode, env, body, drafts });
+            assertEquals([r.status, r.json], [503, UNREADABLE], where);
+            assertEquals([r.paid, r.released], [[], 1], where);
+            assert(r.calls <= 2, where);
+            assert(
+              r.lines.some((line) =>
+                line.includes("practice_chat_hint_unreadable_not_charged")
+              ),
+              where,
+            );
+            blocked++;
+            // 測試帳號：這一顆本來就不扣聊天額度，不擋（跟修正前一樣）。
+            const free = await hint({
               mode,
               env,
               body,
-              drafts: many(draft(mode, content)),
+              drafts,
+              more: TEST_ACCOUNT,
             });
-            assertEquals([both.status, both.json], [503, UNREADABLE], where);
-            assertEquals(
-              [both.calls, both.paid, both.released],
-              [2, [], 1],
-              where,
-            );
-            failed++;
-            // 第一發 App 拒收，第二發正常。
-            const second = await hint({
-              mode,
-              env,
-              body,
-              drafts: [draft(mode, content), draft(mode), draft(mode)],
-            });
-            assertEquals(second.status, 200, where + JSON.stringify(second));
-            assertEquals(hintRejectedByApp(second.json), null, where);
-            assertEquals(second.texts, [FINE, FINE_2], where);
-            assertEquals(
-              [second.calls, second.paid, second.released],
-              [2, [true], 0],
-              where,
-            );
-            assertEquals(second.json.costDeducted, 1, where);
-            if ("requestId" in id) {
-              assertEquals(
-                second.stored[0].replies.map((r: Json) => r.text),
-                [FINE, FINE_2],
-                where,
-              );
-            }
-            recovered++;
+            assertEquals(free.status, 200, where);
+            assertEquals([free.paid, free.calls], [[false], r.calls], where);
+            assertEquals(free.json.costDeducted, 0, where);
           }
         }
       }
     }
   }
-  assertEquals([failed, recovered], [2 * 4 * 3 * 2 * 24, 2 * 4 * 3 * 2 * 24]);
+  assertEquals(blocked, 2 * 4 * 3 * 2 * 24);
+});
+
+Deno.test("現寫被擋下時的 RPC 序列：跟「兩發都寫不出來」的 503 同一串（讀用量、搶寫入權、記模型頻率、放掉寫入權），沒有落帳那一支、沒有存草稿、沒有寫任何資料表（觀測列除外）；選哪一發不變——第一發 App 拒收、第二發正常時收下的還是第一發，只叫模型一次", async () => {
+  for (const [, env] of ENVS) {
+    for (const id of [{}, { requestId: "press-1", prefetch: false }]) {
+      const body = { ...MID_APP, ...id };
+      const blocked = await hint({
+        mode: "beginner",
+        env,
+        body,
+        drafts: [draft("beginner", { steady: "\u0085" }), draft("beginner")],
+      });
+      assertEquals([blocked.status, blocked.json], [503, UNREADABLE]);
+      assertEquals([blocked.calls, blocked.paid, blocked.writes], [1, [], 0]);
+      assertEquals(blocked.rpcs, [
+        "prepare_practice_subscription_usage",
+        "claim_practice_hint_generation",
+        "increment_model_usage",
+        "release_practice_hint_generation",
+      ]);
+      const failed = await hint({
+        mode: "beginner",
+        env,
+        body,
+        drafts: ["not json", "{"],
+      });
+      assertEquals(failed.status, 503);
+      assertEquals(failed.json.error, "practice_hint_generation_retryable");
+      assertEquals(failed.rpcs, blocked.rpcs);
+      assertEquals(failed.writes, 0);
+    }
+  }
 });
 
 Deno.test("不多擋：看不見、但 App 的 trim() 不清的字（U+200B／U+2060／U+2800／U+3164）與前後夾著 U+0085 的正常句子，照舊第一發就收、扣 1 點、原字送出（App 收得下）", async () => {
@@ -303,46 +324,22 @@ Deno.test("不多擋：看不見、但 App 的 trim() 不清的字（U+200B／U+
   }
 });
 
-Deno.test("預先寫的那一發 × 新手與 Game × 開關四種 × 模型寫的 24 種：兩發都是 App 拒收的——回既有的 practice_hint_prefetch_failed、不存；第二發正常——存第二發、不扣點", async () => {
+Deno.test("預先寫的那一發 × 新手與 Game × 開關四種 × 模型寫的 24 種：預先寫本身不扣點，不判——照舊回 ack、照舊存下模型寫的那一份（不打回、不擋）", async () => {
   for (const mode of MODES) {
     for (const [envName, env] of ENVS) {
       for (const [name, content] of UNREADABLE_DRAFTS) {
         const where = `${mode} ${envName} ${name}`;
         const body = { ...MID_APP, requestId: "press-1", prefetch: true };
-        const both = await hint({
+        const r = await hint({
           mode,
           env,
           body,
           drafts: many(draft(mode, content)),
         });
-        assertEquals(
-          [both.status, both.json],
-          [503, { error: "practice_hint_prefetch_failed", retryable: true }],
-          where,
-        );
-        assertEquals([both.calls, both.paid, both.released], [2, [], 1], where);
-        const second = await hint({
-          mode,
-          env,
-          body,
-          drafts: [draft(mode, content), draft(mode), draft(mode)],
-        });
-        assertEquals(
-          [second.status, second.json],
-          [200, { prefetched: true }],
-          where,
-        );
-        assertEquals([second.calls, second.paid], [2, [false]], where);
-        assertEquals(
-          second.stored[0].replies.map((r: Json) => r.text),
-          [FINE, FINE_2],
-          where,
-        );
-        assertEquals(
-          hintRejectedByApp({ ...second.stored[0] }),
-          null,
-          where,
-        );
+        assertEquals([r.status, r.json], [200, { prefetched: true }], where);
+        assertEquals([r.paid, r.released], [[false], 0], where);
+        // 存下來的就是 App 拒收的那一份：預先寫不判、不打回。
+        assert(hintRejectedByApp(r.stored[0]) !== null, where);
       }
     }
   }
@@ -429,7 +426,7 @@ const CLAIMS: [string, (result: Json) => { body: Json; more: Json }][] = [
     more: viaClaim(result, "prefetched"),
   })],
 ];
-/** 存著的草稿裡 App 拒收的樣子：修正前寫進去的（U+0085）與畸形的舊存檔（空字串、一般空白、缺欄）。 */
+/** 存著的草稿裡 App 拒收的樣子：模型寫的（U+0085）與畸形的舊存檔（空字串、一般空白、缺欄）。 */
 const UNREADABLE_STORED: [string, (mode: Mode) => Json][] = [
   ...[...APP_ONLY_BLANKS, "", "  \n\t\u3000"].flatMap((
     blank,
@@ -463,7 +460,7 @@ const UNREADABLE_STORED: [string, (mode: Mode) => Json][] = [
   }],
 ];
 
-Deno.test("領走預先寫好的（兩條路）× 新手與 Game × 開關四種 × 舊版與只收得下空提示的請求 × 存著的 22 種 App 拒收的草稿：不領走、不扣點、不算一顆、不丟掉重寫、不叫模型、不寫任何資料表，回既有的 503（提示產不出來）；存著的是正常的草稿時照舊領走、扣 1 點", async () => {
+Deno.test("領走預先寫好的（兩條路）× 新手與 Game × 開關四種 × 舊版與只收得下空提示的請求 × 存著的 22 種 App 拒收的草稿：一般帳號——不領走、不扣點、不算一顆、不丟掉重寫、不叫模型、不寫任何資料表，回既有的 503；測試帳號（本來就不扣點）——照舊領走、p_charge_quota=false；存著的是正常的草稿時照舊領走、扣 1 點", async () => {
   let cells = 0;
   for (const mode of MODES) {
     for (const [envName, env] of ENVS) {
@@ -494,10 +491,17 @@ Deno.test("領走預先寫好的（兩條路）× 新手與 Game × 開關四種
             ) assert(!r.rpcs.includes(fn), `${where}：${fn}`);
             assert(
               r.lines.some((line) =>
-                line.includes("practice_chat_hint_prefetched_unreadable")
+                line.includes("practice_chat_hint_unreadable_not_charged")
               ),
               where,
             );
+            const free = await hint({
+              mode,
+              env,
+              body: { ...app, ...body },
+              more: { ...more, ...TEST_ACCOUNT },
+            });
+            assertEquals([free.status, free.paid], [200, [false]], where);
             cells++;
           }
           // 對照：正常的草稿照舊。
@@ -512,6 +516,34 @@ Deno.test("領走預先寫好的（兩條路）× 新手與 Game × 開關四種
     }
   }
   assertEquals(cells, 2 * 4 * 2 * 2 * 22);
+});
+
+Deno.test("領走時請求帶的輪次已經過期（expectedAiCount 跟帳本不同）：App 拒收的草稿也不在這裡擋，照舊交給結算 RPC——它回過期就是 409 practice_hint_stale（App 靠這個代碼停止重試）", async () => {
+  for (const mode of MODES) {
+    for (const [, env] of ENVS) {
+      const { body, more } = CLAIMS[0][1](
+        storedResult(mode, { steady: "\u0085" }),
+      );
+      const r = await hint({
+        mode,
+        env,
+        body: { ...MID_APP, ...body, expectedAiCount: 2 },
+        more: {
+          ...more,
+          rpc: {
+            settle_prefetched_practice_hint: [{
+              error: "PRACTICE_HINT_STALE",
+            }],
+          },
+        },
+      });
+      assertEquals(
+        [r.status, r.json],
+        [409, { error: "practice_hint_stale" }],
+      );
+      assert(r.rpcs.includes("settle_prefetched_practice_hint"));
+    }
+  }
 });
 
 Deno.test("已付過再拿（之前已經扣過的那一份）：這次不扣點，照舊原樣回——不在這一刀的範圍", async () => {
@@ -551,7 +583,6 @@ Deno.test("她明確拒絕過、回應開著、新版請求：一張在約、另
     for (const blank of APP_ONLY_BLANKS) {
       const content = { warmUp: INVITING, steady: blank };
       const where = `${mode} ${codeOf(blank)}`;
-      // 現寫。
       const ask = (env: Record<string, string>, app: Json) =>
         hint({
           mode,
@@ -579,7 +610,6 @@ Deno.test("她明確拒絕過、回應開著、新版請求：一張在約、另
         assertEquals([whole.status, whole.json], [503, UNREADABLE], where);
         assertEquals([whole.paid, whole.released], [[], 1], where);
       }
-      // 領走預先寫好的同一份。
       for (const [path, shape] of CLAIMS) {
         const { body, more } = shape(storedResult(mode, content));
         const take = (env: Record<string, string>, app: Json) =>
@@ -611,54 +641,153 @@ Deno.test("她明確拒絕過、回應開著、新版請求：一張在約、另
   }
 });
 
-Deno.test("性質：上面每一種內容 × 每一條會扣點的路 × 開關四種 × 三種請求 × 她有沒有拒絕過——沒有任何一格「扣了聊天額度、回應卻是 App 拒收的」，也沒有任何一格「沒送出提示卻算用掉一顆」；每次請求最多叫模型兩發", async () => {
-  let cells = 0, served = 0;
+// ── 主審第 1 輪的兩個反例 ──
+const HELD_1 = "下次再約她。";
+const HELD_2 = "明天再約她。";
+
+Deno.test("主審第 1 輪 P1 反例 (i)：新手、她明確拒絕過、回應開著、新版請求，第一發兩張都在教他約、講評只有 U+0085——送出去的是一句方向、這一顆不扣聊天額度（App 讀不到講評，但沒有扣點）。第二發正常、或每一發都是這一份（走補救）都一樣：不換成要扣點的另一發，跟基準相同（p_charge_quota=false、costDeducted 0、只叫模型一次或走原本的補救）", async () => {
+  const ON = ENVS[2][1];
+  const first = draft("beginner", {
+    warmUp: HELD_1,
+    steady: HELD_2,
+    coaching: "\u0085",
+  });
+  for (
+    const [name, drafts] of [
+      ["第二發正常", [first, draft("beginner"), draft("beginner")]],
+      ["每一發都是這一份", many(first)],
+    ] as [string, string[]][]
+  ) {
+    for (const id of [{}, { requestId: "press-1", prefetch: false }]) {
+      const where = `${name} ${JSON.stringify(id)}`;
+      const r = await hint({
+        mode: "beginner",
+        env: ON,
+        hold: "declined",
+        body: { ...NEW_APP, ...id },
+        drafts,
+      });
+      assertEquals(r.status, 200, where + JSON.stringify(r.json));
+      assertEquals(
+        [r.texts, r.json.noPasteableKind, r.json.coaching],
+        [[], "guidance", "\u0085"],
+        where,
+      );
+      assertEquals([r.paid, r.json.costDeducted], [[false], 0], where);
+      // 收下的是模型的第一發（存進去的也是它），沒有因為 App 讀不到就換成第二發。
+      if ("requestId" in id) {
+        assertEquals(
+          r.stored[0].replies.map((reply: Json) => reply.text),
+          [HELD_1, HELD_2],
+          where,
+        );
+        assertEquals(r.stored[0].coaching, "\u0085", where);
+      }
+      // 對外是 App 拒收的內容，但沒有扣點：留給已知殘餘，不在這一刀改。
+      assert(hintRejectedByApp(r.json) !== null, where);
+    }
+  }
+});
+
+Deno.test("主審第 1 輪 P1 反例 (ii)：預先寫的請求帶著 acceptsGuidanceOnlyHint，正式領取時 App 因為本文剛好超過大小上限自動拿掉這一欄（這裡用「預先寫帶、領取不帶」重現）；講評是「下次再約她。U+0085」——預先寫存的是模型第一發的原字（不因為當下過濾後只剩空白就改存第二發），領取時整份原字送出（App 收得下）、照舊扣 1 點", async () => {
+  const ON = ENVS[2][1];
+  const coaching = `${HELD_1}\u0085`;
+  const first = draft("beginner", {
+    warmUp: HELD_1,
+    steady: HELD_2,
+    coaching,
+  });
+  const ahead = await hint({
+    mode: "beginner",
+    env: ON,
+    hold: "declined",
+    body: { ...NEW_APP, requestId: "press-1", prefetch: true },
+    drafts: [first, draft("beginner"), draft("beginner")],
+  });
+  assertEquals([ahead.status, ahead.json], [200, { prefetched: true }]);
+  assertEquals([ahead.paid, ahead.calls], [[false], 1]);
+  const stored = ahead.stored[0];
+  assertEquals(stored.replies.map((r: Json) => r.text), [HELD_1, HELD_2]);
+  assertEquals(stored.coaching, coaching);
+  for (const [path, shape] of CLAIMS) {
+    const { body, more } = shape(stored);
+    const taken = await hint({
+      mode: "beginner",
+      env: ON,
+      hold: "declined",
+      // 領取的請求少了 acceptsGuidanceOnlyHint。
+      body: { ...MID_APP, ...body },
+      more,
+    });
+    assertEquals(taken.status, 200, path + JSON.stringify(taken.json));
+    assertEquals(
+      [taken.texts, taken.json.coaching, taken.paid],
+      [[HELD_1, HELD_2], coaching, [true]],
+      path,
+    );
+    assertEquals(hintRejectedByApp(taken.json), null, path);
+  }
+});
+
+Deno.test("性質：上面每一種內容 × 每一條會扣點的路 × 開關四種 × 三種請求 × 她有沒有拒絕過 × 一般與測試帳號——沒有任何一格「扣了聊天額度、回應卻是 App 拒收的」，也沒有任何一格「沒送出提示卻落帳」；回 503 的每一格都是一般帳號；每次請求最多叫模型兩發", async () => {
+  let cells = 0, served = 0, blocked = 0;
   for (const mode of MODES) {
     for (const [envName, env] of ENVS) {
       for (const [appName, app] of APPS) {
         for (const hold of ["declined", null] as const) {
-          const asks: [string, Ask][] = [];
-          for (const [name, content] of UNREADABLE_DRAFTS) {
-            for (const id of [{}, { requestId: "press-1", prefetch: false }]) {
-              asks.push([`現寫 ${name}`, {
-                mode,
-                env,
-                hold,
-                body: { ...app, ...id },
-                drafts: many(draft(mode, content)),
-              }]);
+          for (const account of [{}, TEST_ACCOUNT]) {
+            const asks: [string, Ask][] = [];
+            for (const [name, content] of UNREADABLE_DRAFTS) {
+              for (
+                const id of [{}, { requestId: "press-1", prefetch: false }]
+              ) {
+                asks.push([`現寫 ${name}`, {
+                  mode,
+                  env,
+                  hold,
+                  body: { ...app, ...id },
+                  drafts: many(draft(mode, content)),
+                  more: account,
+                }]);
+              }
             }
-          }
-          for (const [name, stored] of UNREADABLE_STORED) {
-            for (const [path, shape] of CLAIMS) {
-              const { body, more } = shape(stored(mode));
-              asks.push([`${path} ${name}`, {
-                mode,
-                env,
-                hold,
-                body: { ...app, ...body },
-                more,
-              }]);
+            for (const [name, stored] of UNREADABLE_STORED) {
+              for (const [path, shape] of CLAIMS) {
+                const { body, more } = shape(stored(mode));
+                asks.push([`${path} ${name}`, {
+                  mode,
+                  env,
+                  hold,
+                  body: { ...app, ...body },
+                  more: { ...more, ...account },
+                }]);
+              }
             }
-          }
-          for (const [name, ask] of asks) {
-            const where = `${mode} ${envName} ${appName} ${hold} ${name}`;
-            const r = await hint(ask);
-            cells++;
-            assert(r.calls <= 2, where);
-            if (r.status === 200) {
-              served++;
-              assertEquals(hintRejectedByApp(r.json), null, where);
-            } else {
-              assertEquals(r.paid, [], `${where}：沒送出卻落帳`);
+            for (const [name, ask] of asks) {
+              const where = `${mode} ${envName} ${appName} ${hold} ${
+                "user" in account ? "測試帳號" : "一般帳號"
+              } ${name}`;
+              const r = await hint(ask);
+              cells++;
+              assert(r.calls <= 2, where);
+              if (r.status === 200) {
+                served++;
+                if (hintRejectedByApp(r.json) !== null) {
+                  assert(!r.paid.includes(true), `${where}：扣點後 App 拒收`);
+                }
+              } else {
+                blocked++;
+                assertEquals([r.status, r.json], [503, UNREADABLE], where);
+                assertEquals(r.paid, [], `${where}：沒送出卻落帳`);
+                assert(!("user" in account), `${where}：不扣點的帳號被擋`);
+              }
             }
           }
         }
       }
     }
   }
-  // 2 模式 × 4 開關 × 3 請求 × 2 狀態 ×（24 × 2 現寫 ＋ 22 × 2 領走）。
-  assertEquals(cells, 2 * 4 * 3 * 2 * (24 * 2 + 22 * 2));
-  // 有送出去的只有一種：回應開著、新版請求、她拒絕過、其餘的卡都在約——一句方向。
-  assert(served > 0, "沒有任何一格送出：上面可能是空比");
+  // 2 模式 × 4 開關 × 3 請求 × 2 狀態 × 2 帳號 ×（24 × 2 現寫 ＋ 22 × 2 領走）。
+  assertEquals(cells, 2 * 4 * 3 * 2 * 2 * (24 * 2 + 22 * 2));
+  assert(served > cells / 2 && blocked > 0, `${served} ${blocked}`);
 });

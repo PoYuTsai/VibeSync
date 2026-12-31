@@ -155,8 +155,8 @@
 # - 提示：App 一定拒收的那一份不扣點（不掛開關）：practice-chat/hint_app_contract_test.ts 守「App 收不收得下」那支
 #   純函式——空白的定義是 JS trim() 與 Dart trim() 兩個集合的聯集（多的那一個是 U+0085）、每一個拒收條件，
 #   以及樣本檔 test/fixtures/practice_hint_app_contract.json 就是它算的（Flutter 那一支拿同一份樣本跑 App
-#   真正的解析）；hint_app_unreadable_handler_test.ts 從 handler 進，守現寫、預先寫、領走三條路：App 拒收的
-#   那一份不落帳、不扣點、不多叫模型，App 收得下的照舊。
+#   真正的解析）；hint_app_unreadable_handler_test.ts 從 handler 進，守要扣點的那兩刻（現寫落帳前、
+#   領走結算前）：App 拒收又會扣點的不落帳、不扣點；選哪一發、預先寫存什麼、不扣點的路都照舊。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 

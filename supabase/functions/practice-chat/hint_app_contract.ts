@@ -3,7 +3,8 @@
 // App 的解析（`practice_chat_api_service.dart` 的 `_parseHintResult`／`_parseHintReply`、
 // `practice_hint.dart` 的 `PracticeHintDecision`）只要有一格不合就整份丟掉（`malformed_hint`
 // 等），使用者什麼都看不到。伺服器在決定扣點之前用這裡的同一套條件先看一次：App 一定拒收的，
-// 不落帳、不扣點（`handler.ts` 的現寫、預先寫、領走三條路）。
+// 而且這次會扣聊天額度的，不落帳、不扣點（`handler.ts` 的 `unreadableChargeResponse`：現寫落帳前、
+// 領走預先寫好的結算前）。選哪一發、預先寫存什麼都不看這裡。
 //
 // 這裡是 App 那一段解析的逐條對照，只讀傳進來的物件、不改它、不丟例外。兩邊有沒有走樣由
 // `test/fixtures/practice_hint_app_contract.json` 守：這裡印出樣本與預期

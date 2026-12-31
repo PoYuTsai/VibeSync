@@ -88,10 +88,7 @@ import {
   isHintPrefetchEnabled,
   isReplayableModelHintResult,
 } from "./hint_prefetch.ts";
-import {
-  hintContentRejectedByApp,
-  hintRejectedByApp,
-} from "./hint_app_contract.ts";
+import { hintContentRejectedByApp } from "./hint_app_contract.ts";
 import {
   type DrawSupabaseClient,
   handleDrawProfile,
@@ -3909,6 +3906,33 @@ export function createPracticeChatHandler(
             deductedThisCall,
           ),
         );
+      /**
+       * 要扣聊天額度的那一刻才問的唯一一道：這一次請求實際會送出去的那一份，App 一定拒收
+       * （例如可貼句、標題或講評只有 U+0085：App 的 trim() 當成空的，整份丟掉）而且這次會扣點
+       * ——不結算、不扣，回既有的「提示產不出來」。不選別的候選、不改存檔、不多叫模型。
+       * App 收得下的、或這次本來就不扣點的（預先寫、測試帳號、只給一句方向），回 null＝照舊。
+       */
+      const unreadableChargeResponse = (
+        snapshot: Record<string, unknown>,
+        chargeQuota: boolean,
+      ): Response | null => {
+        if (!chargeQuota) return null;
+        const rejection = hintContentRejectedByApp(servedNow(snapshot));
+        if (rejection === null) return null;
+        logWarn("practice_chat_hint_unreadable_not_charged", {
+          user: summarizeUser(user.id),
+          practiceMode: request.practiceMode,
+          rejection,
+        });
+        return jsonResponse(
+          {
+            error: "practice_hint_generation_retryable",
+            retryable: true,
+            failureReason: practiceGenerationRetryAdvice(["schema_invalid"]),
+          },
+          503,
+        );
+      };
       const prefetchEnabled = isHintPrefetchEnabled(
         deps.getEnv("PRACTICE_HINT_PREFETCH_ENABLED"),
       );
@@ -4020,35 +4044,21 @@ export function createPracticeChatHandler(
             response: jsonResponse({ error: "practice_hint_not_ready" }, 503),
           };
         }
-        // 預先寫好的那一份，這一次送出去 App 一定拒收（例如可貼句只有 U+0085：App 的 trim()
-        // 當成空的，整份丟掉）：不領走、不扣點、不算用掉一顆，存檔原樣留著，回跟「模型寫不出
-        // 合格提示」同一個形狀。在這之前是領走並扣 1 點，App 卻什麼都顯示不出來。
-        const prefetchedRejection = hintRejectedByApp(servedNow(prefetched));
-        if (prefetchedRejection !== null) {
-          logWarn("practice_chat_hint_prefetched_unreadable", {
-            user: summarizeUser(user.id),
-            practiceMode: request.practiceMode,
-            rejection: prefetchedRejection,
-          });
-          return {
-            kind: "response",
-            response: jsonResponse(
-              {
-                error: "practice_hint_generation_retryable",
-                retryable: true,
-                failureReason: practiceGenerationRetryAdvice([
-                  "schema_invalid",
-                ]),
-              },
-              503,
-            ),
-          };
-        }
+        const settleChargeQuota = !accountIsTest &&
+          !onlyGuidanceServed(prefetched);
+        // 這一輪已經過期（請求帶的輪次跟帳本不同）時不在這裡擋：照舊交給結算 RPC 回 409，
+        // App 靠那個代碼停止重試。
+        const knownStale = request.expectedAiCount !== undefined &&
+          request.expectedAiCount !== ledger.aiCount;
+        const unreadable = knownStale
+          ? null
+          : unreadableChargeResponse(prefetched, settleChargeQuota);
+        if (unreadable) return { kind: "response", response: unreadable };
         const settleHintParams: Record<string, unknown> = {
           p_user_id: user.id,
           p_session_id: request.sessionId,
           p_request_id: hintRequestId,
-          p_charge_quota: !accountIsTest && !onlyGuidanceServed(prefetched),
+          p_charge_quota: settleChargeQuota,
           p_max_hints: MAX_HINTS_PER_ROUND,
           p_max_replies: MAX_AI_REPLIES,
           p_monthly_limit: limits.monthly,
@@ -4799,17 +4809,6 @@ export function createPracticeChatHandler(
               }),
             })) as typeof parsed.replies,
           };
-          // 這一份照這一次請求送出去，App 一定拒收（它的 trim() 把 U+0085 當空白，可貼句、
-          // 標題或講評只有這種字時整份丟掉）：當成這一發沒寫出來，走原本「模型輸出不合格」的
-          // 路（換下一發、補救、都不行就回可重試的 503），不落帳、不扣點。放在最後：前面每一道
-          // 的結果與代碼照舊；App 收得下的那一份，這裡什麼都不改。
-          if (
-            hintContentRejectedByApp(
-              servedNow(result as unknown as Record<string, unknown>),
-            ) !== null
-          ) {
-            throw new Error("hint_missing_app_readable_text");
-          }
           // 走到這裡＝整條解析（含 decision）都成功，這一發就是要端出去的
           // 那一發；失敗發在上面 throw 掉，findings 隨候選一起丟棄。
           hintQualityFindingCodes = findingCodes;
@@ -5054,6 +5053,23 @@ export function createPracticeChatHandler(
       // `costDeducted` 與剩餘額度）照基準的算法，跟關著逐位元組相同。預先寫的那一發不問。
       const hintChargeQuota = recordPolicy.chargeQuota &&
         !onlyGuidanceServed(hintResult as unknown as Record<string, unknown>);
+      // 現寫：模型已經寫完、正要落帳扣點。App 一定拒收的那一份不落帳，放掉寫入權（跟落帳失敗
+      // 同一條路），回既有的 503。
+      const unreadableFresh = unreadableChargeResponse(
+        hintResult as unknown as Record<string, unknown>,
+        hintChargeQuota,
+      );
+      if (unreadableFresh) {
+        await releaseHintGeneration({
+          supabase,
+          userId: user.id,
+          sessionId: request.sessionId,
+          requestId: hintRequestId,
+          generationToken: hintGenerationToken,
+          legacyReplacement: hintLegacyReplacementClaimed,
+        });
+        return unreadableFresh;
+      }
       const generatedAt = (deps.now?.() ?? new Date()).toISOString();
       const generatedHintSnapshot = hintRequestId
         ? {
