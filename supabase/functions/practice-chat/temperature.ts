@@ -1,6 +1,6 @@
 import type { MomentMemoryPost } from "./moments_memory.ts";
 import type { ChatMessage } from "./prompt.ts";
-import type { PracticeProfile } from "./practice_persona.ts";
+import { type PracticeProfile, workplaceFor } from "./practice_persona.ts";
 import {
   flattenMultiBubbleText,
   scrubRawImageFilenames,
@@ -1525,6 +1525,8 @@ function classifierSelfSources(opts: {
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
   herCircleFootprintLines?: readonly string[];
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  selfConsistency?: boolean;
 }): string {
   // Codex R1 P1：貼文與摘要都是模型生成的，拔角括號＋摺換行，讓內容偽造不出
   // 新段落或新欄位名；整段再包進 <her_self_sources> 信封。
@@ -1542,7 +1544,11 @@ function classifierSelfSources(opts: {
         `興趣：${g.interestTags.join("、")}；生活：${
           g.lifestyleTags.join("、")
         }；` +
-        `自介：${g.selfIntro}；職業生活：${g.professionPrompt}`,
+        `自介：${g.selfIntro}；職業生活：${g.professionPrompt}` +
+        // 她講對自己在哪工作，不能被判成順著他編（accommodatingSelfFact）。
+        (opts.selfConsistency === true
+          ? `；工作的地方：${workplaceFor(g)}`
+          : ""),
     ),
   ];
   if (opts.herRecentMoments?.length) {
@@ -1716,6 +1722,8 @@ export function buildTurnClassifierMessages(opts: {
   premiseEnabled?: boolean;
   /** heat-response-v1：省略＝prompt 逐字不變；只在 agencyEnabled 時使用。 */
   probe?: ProbeJudgeNote;
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。只在 agencyEnabled 時使用。 */
+  selfConsistency?: boolean;
 }): ChatMessage[] {
   const latest = scrubRawImageFilenames(lastUserTurn(opts.turns)?.text ?? "");
   const baselineContext = opts.replyStyle
@@ -1853,6 +1861,8 @@ export function buildStandardAgencyClassifierMessages(opts: {
   herRecentMoments?: readonly MomentMemoryPost[];
   /** 生活圈 PR-10（修訂四十三）：同 buildTurnClassifierMessages；省略或空陣列＝逐字不變。 */
   herCircleFootprintLines?: readonly string[];
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  selfConsistency?: boolean;
   /** Phase 5 WP6：多問一個 boundary（旗標未設時 prompt 逐位元組不變）。 */
   offenseLadder?: boolean;
   /**

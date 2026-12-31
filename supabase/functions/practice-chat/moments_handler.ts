@@ -101,6 +101,11 @@ export interface MomentsHandlerDeps {
    * 才開（"test" 只對測試帳號的私訊生效，不影響貼文）。省略＝關。
    */
   replyStyleEnabled?: boolean;
+  /**
+   * PRACTICE_SELF_CONSISTENCY：貼文的 prompt 多一句她在哪裡工作。貼文全域可見，所以只有
+   * 開關對所有人打開時才傳 true（見 handler 的 `buildMomentsDeps`）。省略＝逐字不變。
+   */
+  workplaceEnabled?: boolean;
   /** 測試注入用；預設 crypto.randomUUID。 */
   randomToken?: () => string;
   /**
@@ -887,6 +892,7 @@ async function fillOneSlot(opts: {
         replyStyle: deps.replyStyleEnabled
           ? replyStyleFor(girl.profileId)
           : null,
+        ...(deps.workplaceEnabled ? { workplace: true } : {}),
       }),
       maxTokens: MOMENT_MODEL_MAX_TOKENS,
       temperature: MOMENT_MODEL_TEMPERATURE,

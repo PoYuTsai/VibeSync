@@ -2662,12 +2662,14 @@ Deno.test({
 
 Deno.test({
   name:
-    "PRACTICE_SELF_CONSISTENCY 未設／off／亂填時四面等價（含 agency on）；agency 未設或 shadow 時 true 也不得生效；兩支都開時只有 chat 案例會變、Response 不變",
+    "PRACTICE_SELF_CONSISTENCY 未設／off／亂填時四面等價（含 agency on）；agency 未設或 shadow 時 true 也不得生效；兩支都開時 chat 會變、提示與拆解卡只有送給模型的字會變、Response 與寫入不變",
   ignore: PRINT_GOLDEN,
   fn: async () => {
-    // 分面寫法同上兩支。這支改的是 agency on 分支的 planner（強制問他的條件與
-    // 題目）和 thread 狀態裡「這場問過他了」那一格，所以兩支都開時 chat 的
-    // messages／rpc／telemetry 可以變，hint／debrief 必須逐位元組不變。
+    // 分面寫法同上兩支。第 1 刀改的是 agency on 分支的 planner（強制問他的條件與
+    // 題目）和 thread 狀態裡「這場問過他了」那一格；第 2 刀再加平常指令的三小處、有證據
+    // 才加的那一行、送出前檢查，以及她工作的地方（聊天、提示、拆解卡、評分器都讀同一句）。
+    // 所以兩支都開時 chat 的 messages／rpc／telemetry 可以變，hint／debrief 只有送給
+    // 模型的字可以變；關著的每一種寫法四面逐位元組不變。
     const withFlag = (
       c: EquivalenceCase,
       agencyEnv: string | undefined,
@@ -2718,28 +2720,39 @@ Deno.test({
       const probe: RunProbe = { durationKeys: [] };
       const on = await withFlag(c, "true", "true", undefined, probe);
       assertEquals(on.response, agencyOn.response, `${c.name} / Response`);
+      const succeeded = (probe.lines ?? []).some((line) =>
+        line.includes("practice_chat_succeeded")
+      );
       const keyLogged = (probe.lines ?? []).some((line) =>
         line.includes("practice_chat_succeeded") &&
         line.includes('"selfConsistency":true')
+      );
+      // 第 2 刀之後，開著時每一輪成功的 chat 指令都不一樣（總則多一句、她工作的地方），
+      // 所以每一輪成功的 chat 都記這個 key；沒走到成功的、和提示／拆解卡那幾行不記。
+      assertEquals(
+        keyLogged,
+        succeeded && c.name.startsWith("chat／"),
+        `${c.name} / telemetry 的 key`,
       );
       if (digestLine(on) !== digestLine(agencyOn)) {
         changed.push(c.name);
         if (on.messages !== agencyOn.messages) promptChanged.push(c.name);
         if (on.rpc !== agencyOn.rpc) rpcChanged.push(c.name);
-        assert(keyLogged, `${c.name} 生效但 telemetry 沒有 selfConsistency`);
-      } else {
-        assert(!keyLogged, `${c.name} 沒生效卻記了 selfConsistency`);
       }
     }
     assert(changed.length > 0, "兩支旗標都開時至少要有一個 chat 案例不同");
-    // 這份案例表沒有一案會走到「強制問他」，所以開著時這裡只會多 telemetry 的 key
-    // （主審第 1 輪 P2）。這一條守的是「關著不變」與「只有 chat、Response 不變」；
-    // 開著時指令與寫入真的會變，由 self_consistency_test.ts 的 handler 測試守。
-    // 哪天案例表多了會強制問他的案例，下面兩個斷言會提醒把那一面也收進來守。
-    assertEquals(promptChanged, []);
+    // 第 2 刀（她工作的地方進聊天、提示、拆解卡、評分器）之後，開著時會變的是：chat 的
+    // 指令與 telemetry、提示與拆解卡送給模型的字（提示與拆解卡的 log 各有一格指令長度，跟著多那一句）。寫入（RPC）一格都不變——這份案例表
+    // 沒有一案會走到「強制問他」（主審第 1 輪 P2），那一面由 self_consistency_test.ts 守。
     assertEquals(rpcChanged, []);
     for (const name of changed) {
-      assert(name.startsWith("chat／"), `只有 chat 會變：${name}`);
+      assert(/^(chat|hint|debrief)／/u.test(name), `不該變的案例變了：${name}`);
+    }
+    for (const kind of ["chat／", "hint／", "debrief／"]) {
+      assert(
+        promptChanged.some((name) => name.startsWith(kind)),
+        `${kind} 至少要有一案送給模型的字真的變了`,
+      );
     }
     // "test"：只有 TEST_EMAILS 帳號生效。
     const sample = equivalenceCases().find((c) => changed.includes(c.name))!;
@@ -6588,6 +6601,479 @@ Deno.test({
     assertEquals(changedWhenOn, 24 + 12 + 14);
     console.log(
       `PR 8 收尾等價比對：${cases.length} 案、${compared} 次四面比對；開著會變的 ${changedWhenOn} 案`,
+    );
+  },
+});
+
+// ── 她要認得自己說過的話 第 2 刀：認得自己的話、工作的地方、送出前檢查 ───────────
+// 第 2 刀新接的東西只在 `PRACTICE_SELF_CONSISTENCY` 生效時才動。上面那張案例表的對話
+// （東東／阿布達比）走不到新東西會看的那幾種話，所以這裡另外補一組**走得到**的：他原樣
+// 引用她講過的詞、她上一則把自己的詞賴給他、她這一則正要賴（開著時會重寫的那一種），
+// 再加同一段對話的提示與拆解卡（她工作的地方會進去的兩處）。
+//
+// golden 是在基準 commit 8db5fe5d9（第 2 刀接線前）上印的：把這個檔複製到基準那棵樹上，
+// `SELF_OWN_WORDS_PRINT_GOLDEN=1 deno test -A <本檔> --filter 第2刀` 印出下面那張表（那棵
+// 樹沒有第 2 刀的程式）。所以比的是「跟基準逐位元組相同」，不是關著跟沒設自己比自己。
+// 每案八格：對話判斷（未設、true）× 照片修正（未設、true）× 三支升溫開關（都未設、都 true）。
+const PRINT_SELF_OWN_WORDS_GOLDEN =
+  Deno.env.get("SELF_OWN_WORDS_PRINT_GOLDEN") === "1";
+
+const OWN_WORDS_BEFORE = [
+  { role: "user", text: "嗨嗨" },
+  { role: "ai", text: "嗨" },
+  { role: "user", text: "最近生意好嗎" },
+  { role: "ai", text: "還行，就是稿子一直改\n你自己做什麼的" },
+  { role: "user", text: "包工頭 系統櫃" },
+  { role: "ai", text: "系統櫃老闆喔\n那你那天怎麼會出現在我們公司？" },
+];
+const OWN_WORDS_DISOWN_REPLY =
+  "我們公司？我有說過我在公司上班嗎\n你是不是記錯人了";
+
+function selfOwnWordsCases(): EquivalenceCase[] {
+  const scenarios = [
+    {
+      name: "他原樣引用她的詞",
+      turns: [
+        ...OWN_WORDS_BEFORE,
+        { role: "user", text: "妳剛說我們公司欸，妳不是接案的嗎" },
+      ],
+      reply: CHAT_REPLIES["一般"],
+    },
+    {
+      name: "她上一則把自己的詞賴給他",
+      turns: [
+        ...OWN_WORDS_BEFORE,
+        { role: "user", text: "跟你訊息設計理念啊" },
+        { role: "ai", text: OWN_WORDS_DISOWN_REPLY },
+        { role: "user", text: "妳自己講的啊" },
+      ],
+      reply: CHAT_REPLIES["一般"],
+    },
+    {
+      // 開著時這一句會被擋下來重寫；關著照送、只打一發。
+      name: "她這一則正要賴",
+      turns: [
+        ...OWN_WORDS_BEFORE,
+        { role: "user", text: "跟你訊息設計理念啊" },
+      ],
+      reply: OWN_WORDS_DISOWN_REPLY,
+    },
+  ];
+  const cases: EquivalenceCase[] = [];
+  for (const mode of MODES) {
+    for (const styleOn of [true, false]) {
+      const base = chatCaseFor(mode, styleOn, "有style狀態", "合法", "一般");
+      for (const scenario of scenarios) {
+        cases.push({
+          name: `第2刀／chat／${mode}／style${
+            styleOn ? "開" : "關"
+          }／${scenario.name}`,
+          options: {
+            ...base.options,
+            deepSeekReplies: [scenario.reply, CLASSIFIER_VALID],
+          },
+          body: {
+            ...(base.body as Record<string, unknown>),
+            turns: scenario.turns,
+          },
+        });
+      }
+    }
+    for (const kind of ["hint", "debrief"] as const) {
+      const base = sideCaseFor(mode, true, kind);
+      cases.push({
+        ...base,
+        name: `第2刀／${kind}／${mode}`,
+        body: {
+          ...(base.body as Record<string, unknown>),
+          turns: OWN_WORDS_BEFORE,
+        },
+      });
+    }
+  }
+  return cases;
+}
+
+/** 八格的順序：對話判斷 × 照片修正 × 升溫三支。 */
+const SELF_OWN_WORDS_GRID = [undefined, "true"].flatMap((agency) =>
+  [undefined, "true"].flatMap((photo) =>
+    [false, true].map((heat) => ({ agency, photo, heat }))
+  )
+);
+
+function selfOwnWordsDigest(
+  c: EquivalenceCase,
+  cell: {
+    agency: string | undefined;
+    photo: string | undefined;
+    heat: boolean;
+  },
+  self?: string,
+  user?: { id: string; email?: string | null },
+): Promise<ObservableDigest> {
+  return observableDigest(
+    {
+      ...c,
+      options: {
+        ...c.options,
+        env: {
+          ...c.options.env,
+          ...(cell.photo === undefined
+            ? {}
+            : { [PHOTO_MEMORY_FIX_ENV]: cell.photo }),
+          ...(cell.heat
+            ? {
+              [HEAT_SCORING_ENV]: "true",
+              [HEAT_RESPONSE_ENV]: "true",
+              [PROBE_REMINDER_ENV]: "true",
+            }
+            : {}),
+          ...(self === undefined ? {} : { [SELF_CONSISTENCY_ENV]: self }),
+        },
+      },
+    },
+    cell.agency,
+    user,
+  );
+}
+
+const SELF_OWN_WORDS_BASELINE_GOLDEN = new Map<string, readonly string[]>([
+  ["第2刀／chat／standard／style開／他原樣引用她的詞", [
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "79f312c0df2bb0f9|444e4e27dafce2e0|942147acce9b12da|552d442db0dbcf0f",
+    "79f312c0df2bb0f9|444e4e27dafce2e0|942147acce9b12da|552d442db0dbcf0f",
+    "635b3cb91bd30e0d|444e4e27dafce2e0|942147acce9b12da|f805892fde391697",
+    "635b3cb91bd30e0d|444e4e27dafce2e0|942147acce9b12da|f805892fde391697",
+  ]],
+  ["第2刀／chat／standard／style開／她上一則把自己的詞賴給他", [
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "9f9dcef79c8427d0|444e4e27dafce2e0|942147acce9b12da|115e775ba57234e8",
+    "9f9dcef79c8427d0|444e4e27dafce2e0|942147acce9b12da|115e775ba57234e8",
+    "eae38b515300e642|444e4e27dafce2e0|942147acce9b12da|6c243f5cacd3518d",
+    "eae38b515300e642|444e4e27dafce2e0|942147acce9b12da|6c243f5cacd3518d",
+  ]],
+  ["第2刀／chat／standard／style開／她這一則正要賴", [
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "22df3d24e76589c5|a97986f95ff77b04|942147acce9b12da|c793e7545fd47cef",
+    "22df3d24e76589c5|a97986f95ff77b04|942147acce9b12da|c793e7545fd47cef",
+    "5cf25686b077a3be|a97986f95ff77b04|942147acce9b12da|3ec21416e19f6c5d",
+    "5cf25686b077a3be|a97986f95ff77b04|942147acce9b12da|3ec21416e19f6c5d",
+  ]],
+  ["第2刀／chat／standard／style關／他原樣引用她的詞", [
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "9c3cb697d40a86a5|444e4e27dafce2e0|942147acce9b12da|51e2ee440cc77d1e",
+    "9c3cb697d40a86a5|444e4e27dafce2e0|942147acce9b12da|51e2ee440cc77d1e",
+    "90af26dc5fac80eb|444e4e27dafce2e0|942147acce9b12da|401c45fd5a8b6cec",
+    "90af26dc5fac80eb|444e4e27dafce2e0|942147acce9b12da|401c45fd5a8b6cec",
+  ]],
+  ["第2刀／chat／standard／style關／她上一則把自己的詞賴給他", [
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "fed0b2c5d7b5ebcf|444e4e27dafce2e0|942147acce9b12da|ea086a06485d73c9",
+    "fed0b2c5d7b5ebcf|444e4e27dafce2e0|942147acce9b12da|ea086a06485d73c9",
+    "ffa4aaa92f6d4be4|444e4e27dafce2e0|942147acce9b12da|79f7da61e1aea49e",
+    "ffa4aaa92f6d4be4|444e4e27dafce2e0|942147acce9b12da|79f7da61e1aea49e",
+  ]],
+  ["第2刀／chat／standard／style關／她這一則正要賴", [
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "21aff831fa9838e6|a97986f95ff77b04|942147acce9b12da|7a649156b8e7d0ff",
+    "21aff831fa9838e6|a97986f95ff77b04|942147acce9b12da|7a649156b8e7d0ff",
+    "9e53609ff8e8bd9f|a97986f95ff77b04|942147acce9b12da|2b41c153679d681d",
+    "9e53609ff8e8bd9f|a97986f95ff77b04|942147acce9b12da|2b41c153679d681d",
+  ]],
+  ["第2刀／hint／standard", [
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+  ]],
+  ["第2刀／debrief／standard", [
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+  ]],
+  ["第2刀／chat／beginner／style開／他原樣引用她的詞", [
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|ae51bc73eec4bc98",
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|2be9f68478a659f5",
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|ae51bc73eec4bc98",
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|2be9f68478a659f5",
+    "ee31ddb79263f49c|228f9827de1ba68f|4cb36551969f9ed5|ed8bea042dde77ec",
+    "9dff186d8394a4b7|228f9827de1ba68f|72d8453ea0486088|d130c427dee2062f",
+    "6fd11266ff413064|228f9827de1ba68f|4cb36551969f9ed5|9b3acd20e69f4f41",
+    "35a13692a0d94e66|228f9827de1ba68f|72d8453ea0486088|b5ca72bbd99953d4",
+  ]],
+  ["第2刀／chat／beginner／style開／她上一則把自己的詞賴給他", [
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|457d6878ad072f74",
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|d324572e6fefb1e4",
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|457d6878ad072f74",
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|d324572e6fefb1e4",
+    "1c84e9b9253e0163|228f9827de1ba68f|bc4638d1a54c390e|3cba636a530cd2c4",
+    "2c2f251279b5616d|228f9827de1ba68f|983027bc6fee42ca|ae4bfb7970c1d274",
+    "e2bb6ffb10c53ced|228f9827de1ba68f|bc4638d1a54c390e|f243ed7919b8bf2c",
+    "1622df7f915efccb|228f9827de1ba68f|983027bc6fee42ca|6d6d96ce1a3d5cdf",
+  ]],
+  ["第2刀／chat／beginner／style開／她這一則正要賴", [
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|457d6878ad072f74",
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|d324572e6fefb1e4",
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|457d6878ad072f74",
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|d324572e6fefb1e4",
+    "2f284ac0dd761eda|bbf1fea985cb9b09|19d9d4c9255ef5b8|a3a0a44d4d3c1726",
+    "c3573bb3fcb0454e|bbf1fea985cb9b09|38b3387a469af8cb|ea053a1271f01941",
+    "f9498ec0f9eaaffa|bbf1fea985cb9b09|19d9d4c9255ef5b8|8e4f7c5cf0057909",
+    "dbe44628a5b32052|bbf1fea985cb9b09|38b3387a469af8cb|7f02f01e0e6ba2dd",
+  ]],
+  ["第2刀／chat／beginner／style關／他原樣引用她的詞", [
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "a700ad575a34db89|228f9827de1ba68f|70a1e9d0782414cd|980796a83105ff91",
+    "6939cab43cfaa1cc|228f9827de1ba68f|437326e9bc86ba8b|a5de3e26712c0c70",
+    "88267da3e31f9005|228f9827de1ba68f|70a1e9d0782414cd|446f94cce3482b78",
+    "7a3adc71ce135487|228f9827de1ba68f|437326e9bc86ba8b|fcb553efddda25f3",
+  ]],
+  ["第2刀／chat／beginner／style關／她上一則把自己的詞賴給他", [
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "108b269dcc780809|228f9827de1ba68f|ea2a1c652c99cb6b|2cd3a00950e30832",
+    "a8f26d6751a951df|228f9827de1ba68f|cc6478ac14b6c4b4|6f76706bda81f420",
+    "330a079d4f1c99da|228f9827de1ba68f|ea2a1c652c99cb6b|3308f4d175088527",
+    "cec9332290f741e6|228f9827de1ba68f|cc6478ac14b6c4b4|0024cf57f86ec8ad",
+  ]],
+  ["第2刀／chat／beginner／style關／她這一則正要賴", [
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "d6c3086bef0c5c02|bbf1fea985cb9b09|2cd0406d4524f3ac|6dcfdf740a78dae1",
+    "932ff150d960289e|bbf1fea985cb9b09|4fec6564fbb8d8a0|05c34b25a72237bc",
+    "17acbd88a2d973a5|bbf1fea985cb9b09|2cd0406d4524f3ac|2994424a35e6b60f",
+    "2fc0820838521baa|bbf1fea985cb9b09|4fec6564fbb8d8a0|914101f9098375a1",
+  ]],
+  ["第2刀／hint／beginner", [
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|4fa4eecbe19cf5c1",
+    "8c0fc96f26ffded0|c5d714c2c42067b5|af3645bfecbe6a8f|5e59038f96811f31",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|4fa4eecbe19cf5c1",
+    "8c0fc96f26ffded0|c5d714c2c42067b5|af3645bfecbe6a8f|5e59038f96811f31",
+  ]],
+  ["第2刀／debrief／beginner", [
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|28988febe7d63a5b",
+    "4c286d7315582b67|4d813cf67931a647|d4c5e22bdcc3d87f|f075b157661c9a5f",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|28988febe7d63a5b",
+    "4c286d7315582b67|4d813cf67931a647|d4c5e22bdcc3d87f|f075b157661c9a5f",
+  ]],
+  ["第2刀／chat／game／style開／他原樣引用她的詞", [
+    "1cd2edc37121d317|71c3ea675347f481|31950f7497c7521b|9c2dfefe705c0d7f",
+    "1cd2edc37121d317|9b5ea015c7d897a9|359a31030e1bea90|be670345712e19de",
+    "1cd2edc37121d317|71c3ea675347f481|31950f7497c7521b|9c2dfefe705c0d7f",
+    "1cd2edc37121d317|9b5ea015c7d897a9|359a31030e1bea90|be670345712e19de",
+    "caafbfbcef88ccc5|228f9827de1ba68f|6c945bc2d5a19269|1e0d3bdd3bdf5191",
+    "62e4d10cf83983cb|228f9827de1ba68f|7de3bb245156c6e6|d34d229582c0d552",
+    "8bab24de459a0310|228f9827de1ba68f|6c945bc2d5a19269|e562ef9f1e15868e",
+    "ab17cbc416d4e08d|228f9827de1ba68f|7de3bb245156c6e6|b07b22f4b510773d",
+  ]],
+  ["第2刀／chat／game／style開／她上一則把自己的詞賴給他", [
+    "fc87947b0b051658|71c3ea675347f481|fe084fb1fd9ff859|92920290660c59ec",
+    "d91fb03ce7da4dd3|9b5ea015c7d897a9|0c780c8419539fab|cd2a09f60aebfa5e",
+    "fc87947b0b051658|71c3ea675347f481|fe084fb1fd9ff859|92920290660c59ec",
+    "d91fb03ce7da4dd3|9b5ea015c7d897a9|0c780c8419539fab|cd2a09f60aebfa5e",
+    "0738048199d7ac15|228f9827de1ba68f|83cfa6f0f991a735|5f8ec73926112147",
+    "cc6637ef1e77f2b2|228f9827de1ba68f|349a161de4167c3a|b113d76c80aed404",
+    "4e02d3bb27f2b316|228f9827de1ba68f|83cfa6f0f991a735|0f43a4ba7b894dbb",
+    "b031e3468b470054|228f9827de1ba68f|349a161de4167c3a|c2945772cc5fe1e1",
+  ]],
+  ["第2刀／chat／game／style開／她這一則正要賴", [
+    "e4cd8211fe07699a|70e91b7593f67a83|fe084fb1fd9ff859|92920290660c59ec",
+    "329dc343ec4386c9|6c575d091b77e78c|0c780c8419539fab|cd2a09f60aebfa5e",
+    "e4cd8211fe07699a|70e91b7593f67a83|fe084fb1fd9ff859|92920290660c59ec",
+    "329dc343ec4386c9|6c575d091b77e78c|0c780c8419539fab|cd2a09f60aebfa5e",
+    "5b65f18e9104742e|bbf1fea985cb9b09|39694056517d5337|40d289a1e86b6837",
+    "7be69d3a6a0f227b|bbf1fea985cb9b09|3350b7decdca36f6|51f2a5ff94fc1995",
+    "3496faa4e70c3653|bbf1fea985cb9b09|39694056517d5337|6aa57a61e5309f32",
+    "b8cfd4d14f2e3e50|bbf1fea985cb9b09|3350b7decdca36f6|baa3f01f73b7fcb8",
+  ]],
+  ["第2刀／chat／game／style關／他原樣引用她的詞", [
+    "63b069d027bf9dd7|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "63b069d027bf9dd7|9b5ea015c7d897a9|301c6ed507baa10b|8a85d56348d9f2e9",
+    "63b069d027bf9dd7|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "63b069d027bf9dd7|9b5ea015c7d897a9|301c6ed507baa10b|8a85d56348d9f2e9",
+    "253695a124495ff2|228f9827de1ba68f|d2f35a0bbb427499|9b51051483b2df3a",
+    "a259ca7a49e654b8|228f9827de1ba68f|0998e35d7481c6d5|6a65ec27201fa590",
+    "09c37db9639c60db|228f9827de1ba68f|d2f35a0bbb427499|b8ebd1fae6769e6c",
+    "4c5100d63ca0cb29|228f9827de1ba68f|0998e35d7481c6d5|549417c11d4ff1b5",
+  ]],
+  ["第2刀／chat／game／style關／她上一則把自己的詞賴給他", [
+    "9a68b3b62e528ce0|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "a2aaa505d57e927e|9b5ea015c7d897a9|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "9a68b3b62e528ce0|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "a2aaa505d57e927e|9b5ea015c7d897a9|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "98fc6b770eae01d0|228f9827de1ba68f|a159238abde3cbfc|8899208e979046fe",
+    "40f6a4e3d112c929|228f9827de1ba68f|9306962e236699a2|4b6f5f8fab95095b",
+    "78efc87a571cf77c|228f9827de1ba68f|a159238abde3cbfc|a78f1e37fd3caf6e",
+    "c94d7e389ff28210|228f9827de1ba68f|9306962e236699a2|737c0b69cf001832",
+  ]],
+  ["第2刀／chat／game／style關／她這一則正要賴", [
+    "dfd4bb4d5854ee90|70e91b7593f67a83|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "aef24d6a20eb91e1|6c575d091b77e78c|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "dfd4bb4d5854ee90|70e91b7593f67a83|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "aef24d6a20eb91e1|6c575d091b77e78c|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "1488f7465ec56e2b|bbf1fea985cb9b09|472f6984ddc5fa2e|31c483dfe4a1ca22",
+    "76cc89c5b94d364c|bbf1fea985cb9b09|3d8bf1773207044d|802d1178e73ecb58",
+    "65b6123b81cebf7a|bbf1fea985cb9b09|472f6984ddc5fa2e|09ec3ed4b5e0f8b1",
+    "5554a3607fb8bb22|bbf1fea985cb9b09|3d8bf1773207044d|43a5159625f155b4",
+  ]],
+  ["第2刀／hint／game", [
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|8d0e001caf4ce88b",
+    "b0f43f34c1916b65|2d0dca197be9e89b|af3645bfecbe6a8f|4252e22ec46bf8d9",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|8d0e001caf4ce88b",
+    "b0f43f34c1916b65|2d0dca197be9e89b|af3645bfecbe6a8f|4252e22ec46bf8d9",
+  ]],
+  ["第2刀／debrief／game", [
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|7904446913939568",
+    "245d4df8d9223d31|2f97a095d1d75e7a|b7fe848d8efa0772|9f322b9abab84010",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|7904446913939568",
+    "245d4df8d9223d31|2f97a095d1d75e7a|b7fe848d8efa0772|9f322b9abab84010",
+  ]],
+]);
+
+Deno.test({
+  name:
+    "第2刀 等價 harness：在基準 commit 上印出 golden（只在 SELF_OWN_WORDS_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_SELF_OWN_WORDS_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of selfOwnWordsCases()) {
+      const cells: string[] = [];
+      for (const cell of SELF_OWN_WORDS_GRID) {
+        cells.push(
+          `    ${
+            JSON.stringify(digestLine(await selfOwnWordsDigest(c, cell)))
+          },`,
+        );
+      }
+      rows.push(`  [${JSON.stringify(c.name)}, [\n${cells.join("\n")}\n  ]],`);
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "第2刀：他引用她的詞、她上一則賴掉、她這一則正要賴，加上同一段對話的提示與拆解卡——PRACTICE_SELF_CONSISTENCY 沒生效的每一種設法（未設／off／亂填／大寫／空字串／test 一般帳號／對話判斷沒開）× 照片修正 × 三支升溫開關，四面逐位元組等於基準 8db5fe5d9 的 golden",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
+    PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
+    PRINT_HEAT_COACH_GOLDEN || PRINT_HEAT_SERVE_GOLDEN ||
+    PRINT_HEAT_HELD_GOLDEN || PRINT_SELF_OWN_WORDS_GOLDEN,
+  fn: async () => {
+    const cases = selfOwnWordsCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...SELF_OWN_WORDS_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    // 三種模式 ×（說話習慣開／關 × 三種對話 ＋ 提示 ＋ 拆解卡）。
+    assertEquals(cases.length, 3 * (2 * 3 + 2));
+    let compared = 0;
+    const changedWhenOn: string[] = [];
+    for (const c of cases) {
+      const golden = SELF_OWN_WORDS_BASELINE_GOLDEN.get(c.name)!;
+      assertEquals(golden.length, SELF_OWN_WORDS_GRID.length);
+      for (const [index, cell] of SELF_OWN_WORDS_GRID.entries()) {
+        const label = `${c.name} / ${JSON.stringify(cell)}`;
+        // 沒生效的每一種寫法：等於基準。
+        for (const self of [undefined, "off", "亂填", "TRUE", "", "test"]) {
+          assertEquals(
+            digestLine(await selfOwnWordsDigest(c, cell, self)),
+            golden[index],
+            `${label} / self=${JSON.stringify(self)}`,
+          );
+          compared++;
+        }
+        if (cell.agency === undefined) {
+          // 對話判斷沒開：這支設成 true、測試帳號設成 test 都不生效。
+          assertEquals(
+            digestLine(await selfOwnWordsDigest(c, cell, "true")),
+            golden[index],
+            `${label} / self=true`,
+          );
+          assertEquals(
+            await selfOwnWordsDigest(c, cell, "test", TEST_ACCOUNT),
+            await selfOwnWordsDigest(c, cell, undefined, TEST_ACCOUNT),
+            `${label} / 測試帳號 self=test`,
+          );
+          // 只觀察（shadow）：設成 true 也跟沒設一樣。
+          assertEquals(
+            await selfOwnWordsDigest(c, { ...cell, agency: "shadow" }, "true"),
+            await selfOwnWordsDigest(c, { ...cell, agency: "shadow" }),
+            `${label} / shadow ＋ self=true`,
+          );
+          compared += 3;
+        }
+      }
+      // 不是空的：對話判斷開著、這支也開著時，這些案例送給模型的字真的不一樣。
+      const cell = { agency: "true", photo: undefined, heat: false };
+      const on = await selfOwnWordsDigest(c, cell, "true");
+      const index = SELF_OWN_WORDS_GRID.findIndex((g) =>
+        g.agency === "true" && g.photo === undefined && !g.heat
+      );
+      if (digestLine(on) !== golden[index]) changedWhenOn.push(c.name);
+    }
+    assertEquals(compared, cases.length * (8 * 6 + 4 * 3));
+    // 開著時每一案都會變（聊天的指令、提示與拆解卡裡她工作的地方）；只有一般模式的提示
+    // 不變——那一案八格的 golden 全部相同，哪一支開關都動不到它。
+    assertEquals(
+      changedWhenOn.sort(),
+      cases.map((c) => c.name).filter((name) =>
+        name !== "第2刀／hint／standard"
+      )
+        .sort(),
+    );
+    console.log(
+      `第2刀等價比對：${cases.length} 案、${compared} 次四面比對；開著會變的 ${changedWhenOn.length} 案`,
     );
   },
 });

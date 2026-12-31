@@ -1076,6 +1076,76 @@ const STANCE_LINE: Partial<Record<PolicyStance, string>> = {
     "你現在有點防備：不玩、不多講自己的事；對方提到的共同經歷，只有記憶摘要或前文真的有的才算數——有就自然接、不必特別澄清，沒有或對不上就直接問清楚，不要配合補記憶或補細節。",
 };
 
+/**
+ * PRACTICE_SELF_CONSISTENCY（規格第 2 項）：她防備時「可以算數的來源」補上認識管道。
+ * 2026-12-30 Nora 真機第 7 輪：她防備時連怎麼認識都忘了，反問他「你到底是在哪認識我的」
+ * ——舊句只列記憶摘要與前文。其餘逐字同 `STANCE_LINE.cautious`。
+ */
+const STANCE_LINE_CAUTIOUS_SELF_CONSISTENCY = STANCE_LINE.cautious!.replace(
+  "只有記憶摘要或前文真的有的才算數",
+  "只有你們怎麼認識的、記憶摘要或前文真的有的才算數",
+);
+
+// ── PRACTICE_SELF_CONSISTENCY：認得自己的話（規格第 2、3 項）──────────────────
+/** 認帳的口氣，照她本來的個性分三種（規格表：愛吐槽 27／直接 59／其他 14）。 */
+export type OwnWordsTone = "tease" | "direct" | "soft";
+
+const OWN_WORDS_TEASE_SITUATIONS = [
+  "failed_joke",
+  "disagreement",
+  "compliment",
+  "interrogation",
+] as const satisfies readonly ResponseSituation[];
+
+/**
+ * 規格的三分法：`responseBiases` 裡 failed_joke／disagreement／compliment／interrogation
+ * 有兩個以上第一順位是 tease＝愛吐槽；其餘 directness 上限到 3＝直接；剩下＝其他。
+ * 角色沒有說話習慣資料時當「直接」（人數最多的那一種）。
+ */
+export function ownWordsToneFor(
+  style: Pick<ReplyStyleProfile, "behavior" | "responseBiases"> | null,
+): OwnWordsTone {
+  if (!style) return "direct";
+  const teaseFirst =
+    OWN_WORDS_TEASE_SITUATIONS.filter((situation) =>
+      style.responseBiases[situation]?.[0] === "tease"
+    ).length;
+  if (teaseFirst >= 2) return "tease";
+  return style.behavior.directness[1] >= 3 ? "direct" : "soft";
+}
+
+const OWN_WORDS_TONE_ACT: Record<OwnWordsTone, string> = {
+  tease: "吐槽自己一句",
+  direct: "一句改口",
+  soft: "輕輕帶過",
+};
+
+/**
+ * 本輪計畫多的那一行（只在程式確定時才有，平常一個字都不多）。只寫要她做什麼、不放
+ * 示範台詞（9 月錄音：模型會照抄引號裡的句子），也不引逐字稿裡任何一方的原文——整行
+ * 只有固定字串。
+ *
+ *   quoted   他這一則引用的是她真的講過的話（`userQuotesHerOwnWords`）。
+ *   reminder 她上一則把自己的話賴給他（`partnerDisownedOwnWords`），送出前沒救回來。
+ */
+export function ownWordsPlanLine(
+  kind: "quoted" | "reminder",
+  tone: OwnWordsTone,
+): string {
+  const act = OWN_WORDS_TONE_ACT[tone];
+  return kind === "quoted"
+    ? `他這句引用的是你前面自己講過的話。那句是你講的，照認，接著他的話聊；那句要是講錯了，就${act}，照你的設定講，再往下聊。`
+    : `你上一則把自己前面講過的詞當成他講的，是你自己搞混了。這輪${act}認下來，再往下聊。`;
+}
+
+/**
+ * 送出前檢查命中（`partnerDisownedOwnWords`）時，重寫那一發多帶的 user 訊息。
+ * 跟 `checkOutRewriteInstruction` 同一個做法：只有固定字串，不引她第一發的原文——
+ * 模型自己吐的字塞回指令，會被當成指令，也會被照抄。
+ */
+export const OWN_WORDS_REWRITE_INSTRUCTION =
+  "你剛才那句不合格：他用的那個詞，是你自己前面講過的，不是他先講的。請重寫這一則：那個詞是你講的就認下來，照你的個性一句帶過，再接他的話。";
+
 const DISCLOSURE_LINE: Record<TurnResponsePlan["disclosureDepth"], string> = {
   none: "",
   fact: "可以提一件自己的事實（在做什麼、剛做完什麼）",
@@ -1296,6 +1366,8 @@ export function renderTurnPlan(
   agency?: AgencyApplication | null,
   /** heat-response-v1：她的指令裡有「你對他好奇的時候」那一段。省略＝逐字不變。 */
   probeGuide = false,
+  /** PRACTICE_SELF_CONSISTENCY：防備那一句補上認識管道。省略＝逐字不變。 */
+  selfConsistency = false,
 ): string {
   const soft = plan.situation === "boundary" &&
     (style?.behavior.directness[1] ?? 4) <= 2;
@@ -1311,7 +1383,9 @@ export function renderTurnPlan(
   const stance = plan.situation === "early_invite" ||
       plan.situation === "mature_invite" ||
       plan.situation === "memory_mismatch" || plan.policyStance === "cautious"
-    ? STANCE_LINE[plan.policyStance] ?? ""
+    ? (selfConsistency && plan.policyStance === "cautious"
+      ? STANCE_LINE_CAUTIOUS_SELF_CONSISTENCY
+      : STANCE_LINE[plan.policyStance] ?? "")
     : "";
   const conditional = plan.conditionalActs.map((c) =>
     `${CONDITIONAL_LINE[c.when]}，就${ACT_LINE[c.act]}。`
