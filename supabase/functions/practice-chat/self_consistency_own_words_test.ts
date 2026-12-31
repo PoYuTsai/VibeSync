@@ -21,6 +21,7 @@ import {
   buildChatPromptBundle,
   buildDebriefMessages,
   CHAT_PROMPT_MAX_CHARS,
+  CHAT_PROMPT_RETRY_RESERVE_CHARS,
   chatPromptChars,
   PRACTICE_PROMPT_POLICY_VERSION,
   SELF_CONSISTENCY_POLICY_VERSION,
@@ -577,7 +578,7 @@ function inflatedTurns(pad: number): PracticeTurn[] {
   ];
 }
 
-Deno.test("指令長度性質：Game 004、圖片檔名膨脹——剛好等於上限照用；多 1 個字先拿掉那一行；拿掉還多 1 個字就整份用關著的那一份。任何一格都不超過 max(上限, 關著的長度)", () => {
+Deno.test("指令長度性質：Game 004、圖片檔名膨脹——開著的指令剛好等於門檻（上限減保留區）照用；多 1 個字先拿掉那一行；拿掉還多 1 個字就整份用關著的那一份。任何一格都不超過 max(門檻, 關著的長度)", () => {
   const profile = resolvePracticeProfile({
     profileId: "practice_girl_004",
     difficulty: "normal",
@@ -594,7 +595,9 @@ Deno.test("指令長度性質：Game 004、圖片檔名膨脹——剛好等於�
     });
   const length = (pad: number, selfConsistency: boolean) =>
     chatPromptChars(build(pad, selfConsistency).messages);
-  // 起點：還沒到上限時，開著（那一行在）多長。
+  // 門檻：上限減掉留給生成迴圈第二發那一則指令的保留區（主審第 2 輪 P1）。
+  const limit = CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS;
+  // 起點：還沒到門檻時，開著（那一行在）多長。
   const start = 30_000;
   const startBundle = build(start, true);
   assertEquals(startBundle.ownWords?.line, "quoted");
@@ -613,12 +616,12 @@ Deno.test("指令長度性質：Game 004、圖片檔名膨脹——剛好等於�
       }).messages,
     );
   assert(lineCost > 40 && lineCost < 70, String(lineCost));
-  // 開著、那一行在的長度剛好等於上限的那個 pad。
-  const exact = start + (CHAT_PROMPT_MAX_CHARS - withLineAtStart);
+  // 開著、那一行在的長度剛好等於門檻的那個 pad。
+  const exact = start + (limit - withLineAtStart);
 
-  // 1. 剛好等於上限：照用，那一行在。
+  // 1. 剛好等於門檻：照用，那一行在。
   const atLimit = build(exact, true);
-  assertEquals(chatPromptChars(atLimit.messages), CHAT_PROMPT_MAX_CHARS);
+  assertEquals(chatPromptChars(atLimit.messages), limit);
   assertEquals(atLimit.ownWords?.line, "quoted");
   assertEquals("selfConsistencySkipped" in atLimit, false);
 
@@ -626,16 +629,16 @@ Deno.test("指令長度性質：Game 004、圖片檔名膨脹——剛好等於�
   const overByOne = build(exact + 1, true);
   assertEquals(
     chatPromptChars(overByOne.messages),
-    CHAT_PROMPT_MAX_CHARS + 1 - lineCost,
+    limit + 1 - lineCost,
   );
   assertEquals(overByOne.ownWords?.line, null);
   assert(overByOne.ownWords?.history !== undefined);
   assertEquals("selfConsistencySkipped" in overByOne, false);
   assert(overByOne.messages[0].content.includes("自己講過的都算自己講的"));
 
-  // 3. 拿掉那一行之後剛好等於上限：照用（沒有那一行）。
+  // 3. 拿掉那一行之後剛好等於門檻：照用（沒有那一行）。
   const noLineAtLimit = build(exact + lineCost, true);
-  assertEquals(chatPromptChars(noLineAtLimit.messages), CHAT_PROMPT_MAX_CHARS);
+  assertEquals(chatPromptChars(noLineAtLimit.messages), limit);
   assertEquals(noLineAtLimit.ownWords?.line, null);
   assertEquals("selfConsistencySkipped" in noLineAtLimit, false);
 
@@ -648,18 +651,18 @@ Deno.test("指令長度性質：Game 004、圖片檔名膨脹——剛好等於�
   assertEquals("ownWords" in skipped, false);
   assertEquals("selfConsistencySkipped" in baseline, false);
 
-  // 性質：上限前後各一段，每一格都不超過 max(上限, 關著的長度)。也掃到「關著合格、
-  // 沒把關的話開著會超過」那一段（主審的案例：關著 80,242、開著 80,307）。
+  // 性質：門檻前後各一段，每一格都不超過 max(門檻, 關著的長度)。也掃到「關著合格、
+  // 沒把關的話開著會超過」那一段（主審第 1 輪的案例是同一種形狀）。
   let rescued = 0;
   for (let pad = exact - 150; pad <= exact + lineCost + 150; pad += 3) {
     const on = length(pad, true);
     const off = length(pad, false);
     assert(
-      on <= Math.max(CHAT_PROMPT_MAX_CHARS, off),
+      on <= Math.max(limit, off),
       `pad=${pad} on=${on} off=${off}`,
     );
-    if (off <= CHAT_PROMPT_MAX_CHARS && pad > exact) {
-      assert(on <= CHAT_PROMPT_MAX_CHARS, `pad=${pad}`);
+    if (off <= limit && pad > exact) {
+      assert(on <= limit, `pad=${pad}`);
       rescued++;
     }
   }

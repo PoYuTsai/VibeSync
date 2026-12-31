@@ -10,6 +10,7 @@ import {
   buildChatPromptBundle,
   buildDebriefMessages,
   CHAT_PROMPT_MAX_CHARS,
+  CHAT_PROMPT_RETRY_RESERVE_CHARS,
   CHAT_SYSTEM_PROMPT,
   chatSystemPromptFor,
   DEBRIEF_SYSTEM_PROMPT,
@@ -1114,7 +1115,8 @@ Deno.test("all 20 SR Chat prompts stay bounded at the validated payload ceiling"
         );
         // PRACTICE_SELF_CONSISTENCY 第 2 刀：這支開關 × 照片修正四種組合守同一套門檻。
         // 平常那一輪（沒有多那一行）至少比舊版少 1,000；有證據才加的那一行就算出現、
-        // 而且是最長的那一句連標題一起算，整包也不超過上限。
+        // 而且是最長的那一句，整包也不超過執行期把關的門檻（上限減保留區）——最長的
+        // 平常請求不會被把關退回沒生效時的那一份。
         for (const photoMemoryFix of [false, true]) {
           const selfLength = buildChatPromptBundle(
             request.turns,
@@ -1143,7 +1145,8 @@ Deno.test("all 20 SR Chat prompts stay bounded at the validated payload ceiling"
             } at ${label}`,
           );
           assert(
-            selfLength + OWN_WORDS_LINE_MAX_COST <= CHAT_PROMPT_MAX_CHARS,
+            selfLength + OWN_WORDS_LINE_MAX_COST <=
+              CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS,
             `Self-consistency chat ${selfLength} at ${label}`,
           );
         }

@@ -1147,7 +1147,8 @@ export interface ChatPromptBundle {
     line: "quoted" | "reminder" | null;
   };
   /**
-   * PRACTICE_SELF_CONSISTENCY 生效、但這支開關多的字會讓整包超過 `CHAT_PROMPT_MAX_CHARS`：
+   * PRACTICE_SELF_CONSISTENCY 生效、但整包貼近 `CHAT_PROMPT_MAX_CHARS`（超過上限減
+   * `CHAT_PROMPT_RETRY_RESERVE_CHARS`）：
    * 這一份是開關沒生效時的那一份（沒有 `ownWords`）。其餘情況沒有這個 key。
    */
   selfConsistencySkipped?: "prompt_budget";
@@ -1204,16 +1205,22 @@ export function buildChatPromptBundle(
   if (!(options.agencyMode === "on" && options.selfConsistency === true)) {
     return bundle;
   }
-  // 生效時保證：送給模型的長度不超過 max(上限, 這支開關沒生效時的長度)。這支開關多的字
-  // （總則一句、她工作的地方、有證據才加的那一行）不能把原本合格的請求推過上限。
-  if (chatPromptChars(bundle.messages) <= CHAT_PROMPT_MAX_CHARS) return bundle;
+  // 生效時保證：這一輪**每一發**送給模型的長度都不超過 max(上限, 這支開關沒生效時同一發
+  // 的長度)。這支開關多的字（總則一句、她工作的地方、有證據才加的那一行）不能把原本合格
+  // 的請求推過上限。
+  //
+  // 門檻是「上限減保留區」，不是上限本身（主審第 2 輪 P1）：生成迴圈的第二發會在這份指令
+  // 後面再接一則改寫指令（收尾不合格的改寫、認帳重寫），這裡量不到。所以貼近上限的請求
+  // 整個退回沒生效時的那一份——那一份後面接什麼、接多長，都跟接線前一樣。
+  const limit = CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS;
+  if (chatPromptChars(bundle.messages) <= limit) return bundle;
   // 超過：先拿掉有證據才加的那一行再量。
   if (bundle.ownWords?.line) {
     const withoutLine = buildChatPromptBundleUnchecked(turns, profile, {
       ...options,
       ownWordsNoLine: true,
     });
-    if (chatPromptChars(withoutLine.messages) <= CHAT_PROMPT_MAX_CHARS) {
+    if (chatPromptChars(withoutLine.messages) <= limit) {
       return withoutLine;
     }
   }
@@ -1233,6 +1240,16 @@ export function buildChatPromptBundle(
  * 執行期拿它把關（這支開關多的字不能把請求推過去）。其他路徑不讀它。
  */
 export const CHAT_PROMPT_MAX_CHARS = 80_300;
+
+/**
+ * 保留給生成迴圈「第二發後面再接的那一則指令」的長度。PRACTICE_SELF_CONSISTENCY 生效的
+ * 指令只在不超過 `CHAT_PROMPT_MAX_CHARS` 減這個數時才用，所以後面不管接哪一則都不會
+ * 超過上限。聊天生成迴圈會接的只有兩種（handler 的 `messagesForAttempt`，DeepSeek 與
+ * Haiku 兩條路共用）：收尾不合格的改寫指令（`checkOutRewriteInstruction`，三種原因全中
+ * 時最長）與認帳重寫（`OWN_WORDS_REWRITE_INSTRUCTION`）。兩者都遠小於這個數；
+ * `self_consistency_rewrite_handler_test.ts` 有測試逐一量。新增第三種要先過那條測試。
+ */
+export const CHAT_PROMPT_RETRY_RESERVE_CHARS = 400;
 
 /** 整包長度：每一則 content 的 code unit 加總（`prompt_test.ts` 的量法）。 */
 export function chatPromptChars(messages: readonly ChatMessage[]): number {

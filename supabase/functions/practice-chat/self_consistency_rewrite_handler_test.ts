@@ -21,7 +21,12 @@ import {
   DEADLINE_SAFETY_MARGIN_MS,
   MIN_ATTEMPT_BUDGET_MS,
 } from "./single_shot.ts";
-import { CHAT_PROMPT_MAX_CHARS, chatPromptChars } from "./prompt.ts";
+import { checkOutRewriteInstruction } from "./conversation_agency.ts";
+import {
+  CHAT_PROMPT_MAX_CHARS,
+  CHAT_PROMPT_RETRY_RESERVE_CHARS,
+  chatPromptChars,
+} from "./prompt.ts";
 import {
   HEAT_RESPONSE_HIDDEN_HEADINGS,
   REPLY_STYLE_HIDDEN_HEADINGS,
@@ -743,7 +748,7 @@ const NIGHT_MARKET: Turn[] = [
   { role: "user", text: "妳說下班要去逛夜市 那要不要一起" },
 ];
 
-Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到上限邊緣時，送給模型的長度不超過 max(上限, 關著時的長度)；整份退回時 telemetry 記原因、不重寫", async () => {
+Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到門檻（上限減保留區）邊緣時，開著的指令不超過門檻，否則整份退回；整份退回時 telemetry 記原因、不重寫", async () => {
   const setup = modeSetup("game");
   const run = (flag: string | undefined, turns: Turn[], replies: string[]) =>
     runChat({ ...setup, flag, turns, replies });
@@ -758,11 +763,13 @@ Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到上限邊緣時
     ],
   );
   assertEquals(offBase.status, 200);
-  const room = PAD_TURNS + CHAT_PROMPT_MAX_CHARS - sent(offBase);
+  // 把關的門檻是上限減保留區；下面的 offset 是關著的長度離門檻多遠。
+  const limit = CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS;
+  const room = PAD_TURNS + limit - sent(offBase);
   assert(room > 1000 && room < 58_000, `要重調 tokens：room=${room}`);
   let sawLine = 0, sawNoLine = 0, sawSkipped = 0;
   let skippedOffset = 0;
-  // 關著的長度從「上限 − 200」一路掃到「上限 ＋ 3」：開著的每一格都守住那條性質。
+  // 關著的長度從「門檻 − 200」一路掃到「門檻 ＋ 3」：開著的每一格都守住那條性質。
   const offsets = [
     ...Array.from({ length: 41 }, (_, i) => -200 + i * 5),
     ...[-3, -2, -1, 1, 2, 3],
@@ -773,7 +780,7 @@ Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到上限邊緣時
     const on = await run("true", turns, ["好啊"]);
     assertEquals(off.status, 200, String(offset));
     assertEquals(on.status, 200, String(offset));
-    assertEquals(sent(off), CHAT_PROMPT_MAX_CHARS + offset, String(offset));
+    assertEquals(sent(off), limit + offset, String(offset));
     assert(
       sent(on) <= Math.max(CHAT_PROMPT_MAX_CHARS, sent(off)),
       `offset=${offset} on=${sent(on)} off=${sent(off)}`,
@@ -781,11 +788,13 @@ Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到上限邊緣時
     if (on.succeeded.selfConsistencySkipped === "prompt_budget") {
       sawSkipped++;
       skippedOffset = offset;
+      assert(sent(on) > limit, String(offset));
       // 整份就是關著的那一份；不記指令版本、沒有多的那一行。
       assertEquals(on.chatCalls[0].messages, off.chatCalls[0].messages);
       assertEquals("selfConsistencyPolicy" in on.succeeded, false);
       assertEquals("ownWordsLine" in on.succeeded, false);
     } else {
+      assert(sent(on) <= limit, String(offset));
       assertEquals(on.succeeded.selfConsistencyPolicy, "2026-12-31.own-words");
       if (on.succeeded.ownWordsLine === "quoted") sawLine++;
       else sawNoLine++;
@@ -810,7 +819,7 @@ Deno.test("主審 P1-3（handler）：圖片檔名把指令撐到上限邊緣時
   assertEquals("selfDisown" in skipped.succeeded, false);
 });
 
-Deno.test("主審 P1-3（重寫那一發）：原指令加重寫指令剛好等於上限就重寫，多 1 個字就不重寫、送第一發", async () => {
+Deno.test("主審 P1-3（重寫那一發）：開著的指令剛好在門檻（上限減保留區）就照常重寫，重寫那一發不超過上限；多 1 個字整份退回、不重寫", async () => {
   const setup = modeSetup("game");
   const tokens = PROMPT_INFLATE_TOKENS;
   // 他沒引用（沒有多的那一行），她這一則賴掉 → 只看重寫那一發的長度。
@@ -823,25 +832,273 @@ Deno.test("主審 P1-3（重寫那一發）：原指令加重寫指令剛好等�
   const run = (turns: Turn[], replies: string[]) =>
     runChat({ ...setup, flag: "true", turns, replies });
   const sent = (r: Run, i = 0) => chatPromptChars(r.chatCalls[i].messages);
+  const limit = CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS;
   const base = await run(inflatedTurns(tokens, PAD_TURNS, last), ["好啊"]);
-  const room = PAD_TURNS + CHAT_PROMPT_MAX_CHARS -
-    OWN_WORDS_REWRITE_INSTRUCTION.length - sent(base);
+  const room = PAD_TURNS + limit - sent(base);
   assert(room > 1000 && room < 58_000, `要重調 tokens：room=${room}`);
   const exact = await run(inflatedTurns(tokens, room, last), [disown, REWRITE]);
   assertEquals(exact.status, 200);
   assertEquals(exact.chatCalls.length, 2);
-  assertEquals(sent(exact, 1), CHAT_PROMPT_MAX_CHARS);
+  assertEquals(sent(exact, 0), limit);
+  assertEquals(sent(exact, 1), limit + OWN_WORDS_REWRITE_INSTRUCTION.length);
+  assert(sent(exact, 1) <= CHAT_PROMPT_MAX_CHARS);
   assertEquals(exact.succeeded.selfDisown, "rewritten");
   assertEquals(exact.body.reply, REWRITE);
 
   const over = await run(inflatedTurns(tokens, room + 1, last), [disown]);
   assertEquals(over.status, 200);
   assertEquals(over.chatCalls.length, 1);
-  assertEquals(
-    sent(over),
-    CHAT_PROMPT_MAX_CHARS - OWN_WORDS_REWRITE_INSTRUCTION.length + 1,
-  );
-  assertEquals(over.succeeded.selfDisown, "kept_first_prompt_budget");
+  assertEquals(over.succeeded.selfConsistencySkipped, "prompt_budget");
+  assertEquals("selfDisown" in over.succeeded, false);
   assertEquals(over.body.reply, disown);
   assertEquals(commits(over).length, 1);
+});
+
+Deno.test("主審第 2 輪 P1：生成迴圈會接在原指令後面的每一則指令都不超過保留區（收尾改寫三種原因的每一種組合、認帳重寫），而且迴圈裡只有這兩種", async () => {
+  // 收尾不合格的改寫指令是動態的：原因最多三種，全中時最長（上界）。
+  const violations = ["multi_bubble", "too_long", "question"] as const;
+  let longest = 0;
+  for (let mask = 1; mask < 1 << violations.length; mask++) {
+    const picked = violations.filter((_, i) => mask & (1 << i));
+    const text = checkOutRewriteInstruction(picked);
+    longest = Math.max(longest, text.length);
+    assert(text.length <= CHAT_PROMPT_RETRY_RESERVE_CHARS, text);
+  }
+  assertEquals(longest, checkOutRewriteInstruction(violations).length);
+  assert(
+    OWN_WORDS_REWRITE_INSTRUCTION.length <= CHAT_PROMPT_RETRY_RESERVE_CHARS,
+  );
+  // 保留區留了倍數以上的餘裕。
+  assert(longest * 2 <= CHAT_PROMPT_RETRY_RESERVE_CHARS, String(longest));
+  // 列舉：聊天生成迴圈送給模型的 messages 只有一個來源（`messagesForAttempt`，DeepSeek
+  // 與 Haiku 各呼叫一次），它在原指令後面只會接這兩種。新增第三種時這裡會紅，要先確認
+  // 它的長度上界在保留區內。
+  const source = await Deno.readTextFile(
+    new URL("./handler.ts", import.meta.url),
+  );
+  assertEquals(source.split("...chatPromptBundle.messages,").length - 1, 2);
+  assertEquals(source.split("messages: messagesForAttempt(),").length - 1, 2);
+  assertEquals(source.split("messages: chatPromptBundle.messages").length, 1);
+  assert(
+    source.includes('{ role: "user" as const, content: checkOutRewrite }'),
+  );
+  assert(
+    source.includes(
+      '{ role: "user" as const, content: OWN_WORDS_REWRITE_INSTRUCTION }',
+    ),
+  );
+});
+
+/** 存檔說她這一輪要收尾（她說先去忙）：第一發含問句就會接收尾改寫指令再打第二發。 */
+const CHECK_OUT_THREAD_004 = {
+  profile_id: "practice_girl_004",
+  temperature_score: 40,
+  familiarity_score: 10,
+  recent_facts: {
+    conversationAgency: {
+      version: 1,
+      lastCoherence: "repetitive",
+      unresolvedCount: 0,
+      priorChallengeIssued: true,
+      lastAgencyAct: "end_low_value_loop",
+      lowValueStreak: 3,
+      checkedOut: false,
+    },
+  },
+};
+
+Deno.test("主審第 2 輪 P1（性質）：同一份請求、同一串模型回答，開著的每一發送給聊天模型的長度 ≤ max(上限, 關著同一發的長度)；多打的那一發 ≤ max(上限, 關著最長那一發)——關著的原始指令從 上限−保留區−100 掃到 上限＋3", async () => {
+  const setup = modeSetup("game");
+  const tokens = PROMPT_INFLATE_TOKENS;
+  const disown = "你說的「下班要去逛夜市」是什麼\n我有說過嗎";
+  const scenarios: {
+    name: string;
+    tail: Turn[];
+    replies: (string | Error)[];
+    claudeReplies?: (string | Error)[];
+    env?: Record<string, string>;
+    thread?: Record<string, unknown>;
+    routing?: string;
+    /** 門檻以下那一格要看到的事（確認這個情境真的走到它要走的路）。 */
+    expect: { offCalls: number; onCalls: number; line?: string };
+  }[] = [
+    {
+      // 主審例一：照片修正關、她上一則賴掉（觸發提醒那一行）、這一輪要收尾，第一發含問句。
+      name: "主審例一：提醒那一行＋收尾改寫",
+      tail: [
+        { role: "user", text: "今天好累" },
+        { role: "ai", text: "下班要去逛夜市" },
+        { role: "user", text: "蛤" },
+        { role: "ai", text: "下班要去逛夜市？我有說過嗎\n你記錯人了吧" },
+        { role: "user", text: "阿布達比" },
+      ],
+      replies: ["你在忙嗎", "先忙了"],
+      thread: CHECK_OUT_THREAD_004,
+      expect: { offCalls: 2, onCalls: 2, line: "reminder" },
+    },
+    {
+      // 主審例二：照片修正開、沒有多的那一行、這一輪要收尾，第一發含問句。
+      name: "主審例二：照片修正開＋收尾改寫",
+      tail: [
+        { role: "user", text: "東東" },
+        { role: "ai", text: "東東是誰" },
+        { role: "user", text: "阿布達比" },
+      ],
+      replies: ["你在忙嗎", "先忙了"],
+      env: { PRACTICE_PHOTO_MEMORY_FIX: "true" },
+      thread: CHECK_OUT_THREAD_004,
+      expect: { offCalls: 2, onCalls: 2 },
+    },
+    {
+      name: "平常輪",
+      tail: [
+        { role: "user", text: "今天好累" },
+        { role: "ai", text: "辛苦了" },
+        { role: "user", text: "我剛下班 想吃宵夜" },
+      ],
+      replies: ["好啊"],
+      expect: { offCalls: 1, onCalls: 1 },
+    },
+    {
+      name: "他引用她的話",
+      tail: NIGHT_MARKET,
+      replies: ["好啊"],
+      expect: { offCalls: 1, onCalls: 1, line: "quoted" },
+    },
+    {
+      name: "她賴掉要重寫",
+      tail: [
+        { role: "user", text: "今天好累" },
+        { role: "ai", text: "下班要去逛夜市" },
+        { role: "user", text: "蛤" },
+      ],
+      replies: [disown, REWRITE],
+      expect: { offCalls: 1, onCalls: 2 },
+    },
+    {
+      name: "既有守門擋下第一發",
+      tail: NIGHT_MARKET,
+      replies: [GUARD_REJECTED, "好啊"],
+      expect: { offCalls: 2, onCalls: 2, line: "quoted" },
+    },
+    {
+      // 對話判斷介入的那一輪走 Haiku；Haiku 失敗，同一發退回 DeepSeek。
+      name: "Haiku 降級",
+      tail: [
+        { role: "user", text: "今天好累" },
+        { role: "ai", text: "下班要去逛夜市" },
+        { role: "user", text: "東東" },
+        { role: "ai", text: "東東是誰" },
+        { role: "user", text: "阿布達比" },
+      ],
+      replies: ["好啊"],
+      claudeReplies: [new Error("claude_http_500")],
+      routing: "mixed",
+      expect: { offCalls: 2, onCalls: 2 },
+    },
+  ];
+  const limit = CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS;
+  /** 這一輪每一次送給聊天模型的長度：Haiku 的在前、DeepSeek 的在後（同一輪的先後）。 */
+  const lengths = (r: Run) => [
+    ...r.claudeCalls.map((call) => chatPromptChars(call.messages)),
+    ...r.chatCalls.map((call) => chatPromptChars(call.messages)),
+  ];
+  let cells = 0, appended = 0, skippedCells = 0;
+  for (const scenario of scenarios) {
+    const run = (flag: string | undefined, pad: number) =>
+      runChat({
+        ...setup,
+        flag,
+        turns: inflatedTurns(tokens, pad, scenario.tail),
+        replies: scenario.replies,
+        ...(scenario.claudeReplies
+          ? { claudeReplies: scenario.claudeReplies }
+          : {}),
+        ...(scenario.routing ? { routing: scenario.routing } : {}),
+        env: scenario.env,
+        extra: {
+          ...setup.extra,
+          ...(scenario.thread ? { thread: scenario.thread } : {}),
+        },
+      });
+    // 關著的原始指令（第一發）長度是 pad 的一次函數：先量一格，之後直接指定長度。
+    const probePad = 40_000;
+    const offProbe = await run(undefined, probePad);
+    const onProbe = await run("true", probePad);
+    assertEquals(offProbe.status, 200, scenario.name);
+    assertEquals(
+      lengths(offProbe).length,
+      scenario.expect.offCalls,
+      scenario.name,
+    );
+    assertEquals(
+      lengths(onProbe).length,
+      scenario.expect.onCalls,
+      scenario.name,
+    );
+    assertEquals(
+      onProbe.succeeded.ownWordsLine,
+      scenario.expect.line,
+      scenario.name,
+    );
+    const padFor = (offLength: number) =>
+      probePad + offLength - lengths(offProbe)[0];
+    // 開著比關著多幾個字（那一行在的時候）：開著跨過門檻的那一格落在哪裡由它決定。
+    const delta = lengths(onProbe)[0] - lengths(offProbe)[0];
+    const crossing = limit - delta;
+    const targets = new Set<number>();
+    // 取樣：每 25 個字一格。
+    for (
+      let at = limit - 100;
+      at <= CHAT_PROMPT_MAX_CHARS + 3;
+      at += 25
+    ) targets.add(at);
+    // 逐格：開著跨過門檻的前後（含拿掉那一行之後再跨一次的那一段，那一行最長 65 字）、
+    // 關著剛好在門檻的前後、關著剛好在上限的前後。
+    for (let at = crossing - 5; at <= crossing + 75; at++) targets.add(at);
+    for (let at = limit - 5; at <= limit + 5; at++) targets.add(at);
+    // 關著的第二發（原指令加收尾改寫指令）剛好在上限的前後——主審第 2 輪的兩例就在這裡。
+    const offAppend = Math.max(...lengths(offProbe)) - lengths(offProbe)[0];
+    if (offAppend > 0) {
+      for (
+        let at = CHAT_PROMPT_MAX_CHARS - offAppend - 5;
+        at <= CHAT_PROMPT_MAX_CHARS - offAppend + 5;
+        at++
+      ) targets.add(at);
+    }
+    for (
+      let at = CHAT_PROMPT_MAX_CHARS - 5;
+      at <= CHAT_PROMPT_MAX_CHARS + 3;
+      at++
+    ) targets.add(at);
+    for (const target of [...targets].sort((x, y) => x - y)) {
+      const off = await run(undefined, padFor(target));
+      const on = await run("true", padFor(target));
+      const at = `${scenario.name} / 關著 ${target}`;
+      assertEquals(off.status, 200, at);
+      assertEquals(on.status, 200, at);
+      const offLengths = lengths(off);
+      const onLengths = lengths(on);
+      assertEquals(offLengths[0], target, at);
+      const offLongest = Math.max(...offLengths);
+      for (const [i, length] of onLengths.entries()) {
+        const bound = Math.max(
+          CHAT_PROMPT_MAX_CHARS,
+          i < offLengths.length ? offLengths[i] : offLongest,
+        );
+        assert(length <= bound, `${at} / 第 ${i + 1} 發 ${length} > ${bound}`);
+      }
+      if (onLengths.length > 1) appended++;
+      if (on.succeeded.selfConsistencySkipped === "prompt_budget") {
+        skippedCells++;
+        // 整份退回：每一發都跟關著的一模一樣長，發數也一樣。
+        assertEquals(onLengths, offLengths, at);
+      }
+      cells++;
+    }
+  }
+  assert(appended > 0 && skippedCells > 0);
+  console.log(
+    `指令長度性質：${scenarios.length} 個情境、${cells} 格（每格開與關各跑一次）；有第二發的 ${appended} 格、整份退回的 ${skippedCells} 格`,
+  );
 });
