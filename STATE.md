@@ -2,6 +2,29 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## 提示「App 一定拒收的提示不扣點」（沒有開關，部署即生效）
+
+- 分支 `claude/practice-hint-blank-card`，疊在 PR 8 收尾（`ba65a120a`）上。沒有 migration。App 只多三行註解與一支合約測試。
+- 問題（main 既有）：模型回的提示卡若有一格只含 Dart `trim()` 會清、JS 不清的字（U+0085），或存好的草稿缺欄，伺服器照扣 1 則、App 把整份當格式錯拒收。
+- 做法：新純函式 `hint_app_contract.ts`（逐條對照 App 的提示解析）。`handler.ts` 的 `unreadableChargeResponse` 在現寫的落帳前與領走的結算前判斷：這次會扣點、且實際要送出去的那一份 App 會拒收 → 不結算、不扣、不存，回既有的 503（`practice_hint_generation_retryable`、`failureReason: "content"`）。其他一律照原本。不改選哪一發。
+- 驗證（head `99054d984`）：practice-chat 3,551 passed、CI 清單 5,960 passed；`flutter analyze --no-pub` No issues；practice_chat 2,677 全過。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-hint-blank-card/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `a13fa8b04` | `10ff999217285f41a5c075539b6866baf8b33d7b8f4a785ff781ffff02d7770d` | `f938bf8b8d6726cf480bf71aec6ba486f8743fb409c41335f173caf1ef3db880` | BLOCKED（打回換下一發讓免扣變扣點、預先寫的內容被換掉） |
+| 2 | `99054d984bfa91fff9e82deafb89416ec2b4e6cd` | `0c46f0927921dd93d2cf512fd56d546cba2efb8e963f78a10fa61d20d8d09403` | `aef6fd5285cc4e60a2d335a8f07ab8662ef93959928b206573d735e712f7cbbd` | APPROVED_WITH_RISK |
+
+- 主審確認：86,400 格多扣 0、App 收得下的 26,728 格全同、新增 503 的 15,968 格基準都是「200、扣點、App 拒收」、messages 與發數全同；解析契約 4,390 格誤擋 0、漏放 0。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘（P2）：被擋的那一輪重按仍可能 503（領走的草稿不動，要到下一輪）；結算鎖內才知道的 409／429 被 503 蓋掉；免扣與已付重播的 App 拒收內容照舊送出；舊版 App 的解析差異與正式資料未核實；釋放寫入權的 RPC 失敗時最多兩分鐘內重按回 403（既有）；一個讀帳本與結算之間的競爭窗口仍會扣點後拒收（既有漏網）。
+- 可觀測：log `practice_chat_hint_unreadable_not_charged`。
+
+---
+
 ## PR 8 收尾「拆解卡不教他約（新版 App 才給）＋App 請求大小保護」
 
 - 分支 `claude/practice-heat-pr8c`，疊在 PR 8 App 端（`00b7e92af`）上。開關沿用 `PRACTICE_HEAT_RESPONSE`，沒設。沒有 migration。
