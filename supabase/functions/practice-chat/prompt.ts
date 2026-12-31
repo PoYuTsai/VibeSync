@@ -38,7 +38,7 @@ import {
 import {
   type OwnWordsHistory,
   ownWordsHistory,
-  partnerDisownedInPreviousReply,
+  partnerDisownedTermInPreviousReply,
   userQuotesHerOwnWords,
 } from "./own_words.ts";
 import {
@@ -1145,6 +1145,12 @@ export interface ChatPromptBundle {
   ownWords?: {
     history: OwnWordsHistory;
     line: "quoted" | "reminder" | null;
+    /**
+     * 她上一則賴掉的那個詞（規格第 5 項的觸發條件之一）；沒賴掉是 null。這一份指令沒有
+     * 算過這個判斷時（他這一則已經引用她的話、或這一份不加那一行）整個 key 不存在，
+     * 要用的人自己算一次。
+     */
+    previousDisownedTerm?: string | null;
   };
   /**
    * PRACTICE_SELF_CONSISTENCY 生效、但整包貼近 `CHAT_PROMPT_MAX_CHARS`（超過上限減
@@ -1667,14 +1673,20 @@ function buildChatPromptBundleUnchecked(
     selfConsistencyAdditions && options.ownWordsOff !== true
       ? ownWordsHistory(turns)
       : null;
-  const ownWordsLineKind =
-    !ownWordsHistoryNow || options.ownWordsNoLine === true
-      ? null
-      : userQuotesHerOwnWords(ownWordsHistoryNow)
-      ? "quoted" as const
-      : partnerDisownedInPreviousReply(turns)
-      ? "reminder" as const
-      : null;
+  const ownWordsQuoted = !!ownWordsHistoryNow &&
+    options.ownWordsNoLine !== true &&
+    userQuotesHerOwnWords(ownWordsHistoryNow);
+  // 她上一則賴掉的那個詞。跟接線前同樣的時機才算（他沒有引用她的話、這一份要加那一行），
+  // 沒算就是 undefined；算出來的詞留給 handler 的分數保護用，不用再比一次逐字稿。
+  const previousDisownedTerm =
+    !ownWordsHistoryNow || options.ownWordsNoLine === true || ownWordsQuoted
+      ? undefined
+      : partnerDisownedTermInPreviousReply(turns);
+  const ownWordsLineKind = ownWordsQuoted
+    ? "quoted" as const
+    : typeof previousDisownedTerm === "string"
+    ? "reminder" as const
+    : null;
   const ownWordsLine = ownWordsLineKind
     ? ownWordsPlanLine(
       ownWordsLineKind,
@@ -1780,7 +1792,15 @@ function buildChatPromptBundleUnchecked(
     ...(heatStageInfo ? { heatStage: heatStageInfo.stage } : {}),
     agencyDecision,
     ...(ownWordsHistoryNow
-      ? { ownWords: { history: ownWordsHistoryNow, line: ownWordsLineKind } }
+      ? {
+        ownWords: {
+          history: ownWordsHistoryNow,
+          line: ownWordsLineKind,
+          ...(previousDisownedTerm !== undefined
+            ? { previousDisownedTerm }
+            : {}),
+        },
+      }
       : {}),
     // Phase 4.4：這一輪的既有 planner 情境（`classifySituation`，與 reply-style
     // 旗標無關）。混合模型路由要靠它認出越界輪；`responsePlan` 在 style 關掉時
@@ -2203,6 +2223,11 @@ export function buildDebriefMessages(
     /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
     selfConsistency?: boolean;
     /**
+     * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她把自己說過的話搞混時，點名她原句的那一段
+     * （`selfMixupDebriefNote`，Game 也帶）。省略或空字串＝指令逐位元組不變。
+     */
+    selfMixupNote?: string;
+    /**
      * heat-response-v1：她現在談不談邀約（`inviteHoldFor`）。有這個 key 就多一行「下次第一句
      * 要不要約看哪裡」，成熟度只拿來評 dateChance。省略＝prompt 逐位元組不變。
      */
@@ -2332,7 +2357,7 @@ export function buildDebriefMessages(
           )
         }${
           options.practiceMode === "game" ? "" : debriefPhotoDenialPrompt(turns)
-        }\n\n` +
+        }${options.selfMixupNote ?? ""}\n\n` +
         `${compactDebriefPartnerStatePrompt(options.partnerState)}\n\n` +
         `這是這場練習的逐字稿（「你」是學員、「她」是模擬對象）：\n\n${transcript}\n\n` +
         `請依系統指示，只回傳那個 JSON 物件。`,

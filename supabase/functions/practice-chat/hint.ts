@@ -1857,6 +1857,11 @@ export function buildHintMessages(opts: {
   heatState?: HintHeatState | null;
   /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
   selfConsistency?: boolean;
+  /**
+   * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她把自己說過的話搞混時，點名她原句的那一段
+   * （`selfMixupHintNote`，跟拆解卡同一份原句）。省略或空字串＝prompt 逐位元組不變。
+   */
+  selfMixupNote?: string;
 }): ChatMessage[] {
   const score = clampTemperature(opts.temperatureScore);
   // 回合下限只給新手：game 有自己更快的 FSM 下限，傳 0 顆球等於不套。
@@ -2039,6 +2044,7 @@ export function buildHintMessages(opts: {
             opts.selfConsistency === true,
           )
         }\n\n` +
+        (opts.selfMixupNote ?? "") +
         `transcript evidence:\n${hintTurnsToPromptTranscript(opts.turns)}\n\n` +
         "請產生兩個可貼回覆與一段心法。warmUp、steady、coaching 各自重用 assistant 最新一句的具體詞、狀態或梗；不能只有 coaching 具體、回覆卻萬用。目標是接她最新一句，不是分析 user 前一句。" +
         // 引用列還掛著時的例外（PR-9b）放在格式要求前面，最後一句仍是「只回 JSON」。
