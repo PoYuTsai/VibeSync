@@ -2,6 +2,34 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## 「她要認得自己說過的話」PR 2
+
+- 分支 `claude/practice-self-consistency-pr2`，疊在 PR 8 收尾（`ba65a120a`）上。開關 `PRACTICE_SELF_CONSISTENCY`，**正式環境已是 `true`，部署後 agency on 的用戶直接生效**。沒有 migration、沒有改 App。
+- 內容：平常指令補「自己講過的都算自己講的」與她工作的地方（100 位，`workplaceFor`；同一句進提示、拆解卡、評分器、貼文）；他原樣引用她講過的話的那一輪，本輪計畫多一行要她照認；她這一則把自己的詞賴給他時，用既有的第二次機會重寫一次（重寫失敗、逾時、又賴、時間不夠都送第一句；整輪仍最多兩發）。對話串存的角色跟請求不符的那一輪不判斷。指令離上限（80,300）不到 400 字時，這一輪只關 PR 2 新增的、PR 1 行為照常，送給模型的內容與部署前逐位元組相同。
+- 驗證（head `6b8a5db9b`）：practice-chat 3,601 passed、CI 清單 6,010 passed。`deno fmt`／`lint` 各剩 1 個在 `prompt_test.ts`，基準就有。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-self-consistency-pr2/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `a1cab2958` | `f0298c514322292cf715297f2ec7ab867dbc8d04dc255f8b99b022e6d3db2704` | `d38424430623fce0e4ceade9f64682060b1b7baec35d24c3d090a154b1d5af33` | BLOCKED（跨角色認帳、新增守門讓正常回覆 500、指令超過上限） |
+| 2 | `c95aaba10` | `2bb2caa5d190eff8ab01082b28ab7c978108a5fad3c111ac0d34c2ff9f67c9d8` | `59e396580e8b15f8eb8702e356479e0f84cdf1fd4f79f893e45ec8b43acf4bf0` | BLOCKED（第二發追加指令仍超過上限；跨角色降為 P2） |
+| 最終 head | `bd1a5314f` | `e8fa1f637a1d72537c1f096e05983d3e1a26a81cf5ca82968227de77e3f191d3` | `12e09066893af625e533d872af255f3eff666161a10aeff77a3046032ad6e9a3` | BLOCKED（退回時連 PR 1 行為也關掉） |
+| 再審 | `6b8a5db9ba012af1e4abec5e4e1d9da6fe8ce60b` | `afd198b71f972c0dd911fe924f30e66aa53f48c89f77628d8cfd1d34b741bc1f` | `5551c3a084796160eb9bbe6ed3b64fd6bd35b9b2ddf47610df134f2f390ab3f8` | APPROVED_WITH_RISK |
+
+- 再審的例外：Eric 2026-12-31「修好再審」。範圍：只確認上一輪擋的那一項；停止條件：仍 BLOCKED 就不再送。
+- 主審確認（再審）：新增超限 0／688；退回的 493 格 messages、發數、Response、RPC 與基準相同；開關未生效 0／31,200；落帳差異 0。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘：
+  1. P2：同一個對話串換過角色之後，舊角色說過的話會被新角色認帳（伺服器不存訊息、沒有按角色起算的計數；正常操作走不到，舊場次角色讀不出來用預設角色時可能發生）。只影響自己的帳號，不多扣。
+  2. P2：誤認時多重寫一次（最多多等約 30 秒，可能把正確回答改成認帳）；漏認；兩個判斷最壞 22–50 ms；Haiku 降級後可能打到第三發（基準既有上限內）。
+  3. P3：觸發輪的指令只比舊版少約 948–965 字（低於 1,000）；`PRACTICE_PROMPT_POLICY_VERSION` 沒升；退回那一輪評分器仍帶工作地點。
+- 教訓：(a) 退回路徑的對照組要用「部署前的樹、同樣的開關」印 golden，不是新版關開關；(b) 把關要量每一次送給模型的內容，不只第一發；(c) 這張不新增守門標籤。
+
+---
+
 ## PR 8 收尾「拆解卡不教他約（新版 App 才給）＋App 請求大小保護」
 
 - 分支 `claude/practice-heat-pr8c`，疊在 PR 8 App 端（`00b7e92af`）上。開關沿用 `PRACTICE_HEAT_RESPONSE`，沒設。沒有 migration。
