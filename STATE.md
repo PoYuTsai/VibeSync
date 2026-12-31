@@ -2,6 +2,34 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## PR 8 收尾「拆解卡不教他約（新版 App 才給）＋App 請求大小保護」
+
+- 分支 `claude/practice-heat-pr8c`，疊在 PR 8 App 端（`00b7e92af`）上。開關沿用 `PRACTICE_HEAT_RESPONSE`，沒設。沒有 migration。
+- 伺服器：拆解卡請求新增選填 `acceptsHeldDebrief`（只有布林 `true` 才算）。送了、帳本新手或 Game、她不談邀約時，送出那一刻把 `summary`／`suggestedLine`／`nextInviteMove`／`watchouts[i]`／`gameBreakdown.nextFirstLine`／`inviteDirection` 裡教他約、扭曲拒絕的句子整句拿掉；剩下的字沒有漢字、拉丁字母、注音、假名或數字就保留原文。沒送的請求拆解卡與基準相同。存檔、扣點、模型呼叫不變。提示路徑與基準逐行相同。
+- App：拆解卡請求送 `acceptsHeldDebrief: true`；`practiceChatBodyWithinLimit`：整份請求（含 requestId）帶選填欄位超過 65,536 個 UTF-16 單位（與伺服器同一量法）、拿掉就不超過時拿掉再送，套在 `acceptsHeldDebrief` 與 `acceptsGuidanceOnlyHint`。
+- 退回沒做：「預取提示照實際扣點送出」（會讓 App 拒收、讓免扣變扣點）。預取換稿時序維持既有殘餘，要徹底解要改結算 RPC（migration）。
+- 驗證（head `60ae44d5d`）：practice-chat 3,536 passed、CI 清單 5,945 passed（伺服器自 `9b28bcb46` 起未變）；`flutter analyze --no-pub` No issues；practice_chat 三個目錄 2,674 全過。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8c/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `8db5fe5d9` | `2bc1b5531240fa2968b3d8ae58d4ac871d927120bf9a4edb2dab17a94b5996de` | `4d9dece9cd09bca2728638335e26cb02c7cbb4c0ef586bb5b26f94bb6867bd7d` | BLOCKED（413、白名單反例、預取修正的兩個退步） |
+| 2 | `9b28bcb46` | `f621518fe1e8c171f510e2b53ceb233f208bcf5d24d48897ce14cbe113bb7be7` | `b73260c345a1f08c99ec3b2d00386a824fd692d3ab2e8986addadd182a3e3db4` | BLOCKED（大小保護連位元組數超線也拿掉欄位 → 免扣變扣點；退回成只照伺服器量法） |
+| 最終 head | `60ae44d5d8f385a4ef4c4411a1c49cb5ca4993aa` | `f8451f31e7fb6d21975116c57189ea1a9555ba7db3dde8757f7d2869dfd9f8b0` | `0b68ce620a6364c672a39d6edfc0b4f562ca78604e031017a4d0619a3aa08625` | APPROVED_WITH_RISK |
+
+- 主審確認（最終 head）：2,560 格邊界中兩版都 200 的 2,168 格扣點、回應、RPC 不同 0；200 變 413 為 0；413 變 200 為 372；開關未生效 0/22,032；拆解卡新增拒收或空白 0/7,290。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘與另案：
+  1. **main 既有（不是這張造成）**：模型回的提示卡若只有 U+0085 這類 Dart `trim()` 會清掉的字，伺服器照扣 1 點、App 整份拒收（`malformed_hint`）。要另開一張修（伺服器逐卡驗證後只回可貼的卡，或那一發不收）。
+  2. 預取換稿時序（pr8b 最終審查的 P2）。
+  3. 重播與首次畫面可能不同；拆解卡整格都在教他約時原文照送；認字漏認誤認（回報 Bruce）。
+- 教訓：(a) 新增請求欄位要算進伺服器的大小上限；(b) 保護用的判斷要跟被保護的那一端用同一種量法，「多保守一點」會改到別的行為；(c) 審查中順手多補的東西（預取修正、把提示也換白名單）兩次都變成新的擋項，不在範圍內的不要動。
+
+---
+
 ## PR 8 App 端「新版 App 能收只給一句方向的提示」
 
 - 分支 `claude/practice-heat-pr8-app`，基準 `origin/main` `fe48308ef`。只改 App（`lib/features/practice_chat/` 四個檔＋測試），不改伺服器。
