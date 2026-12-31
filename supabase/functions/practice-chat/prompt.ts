@@ -1148,8 +1148,8 @@ export interface ChatPromptBundle {
   };
   /**
    * PRACTICE_SELF_CONSISTENCY 生效、但整包貼近 `CHAT_PROMPT_MAX_CHARS`（超過上限減
-   * `CHAT_PROMPT_RETRY_RESERVE_CHARS`）：
-   * 這一份是開關沒生效時的那一份（沒有 `ownWords`）。其餘情況沒有這個 key。
+   * `CHAT_PROMPT_RETRY_RESERVE_CHARS`）：這一份是第 2 刀接線前的那一份——第 1 刀的 planner
+   * 行為照舊、第 2 刀新增的都沒有（沒有 `ownWords`）。其餘情況沒有這個 key。
    */
   selfConsistencySkipped?: "prompt_budget";
   /**
@@ -1224,11 +1224,15 @@ export function buildChatPromptBundle(
       return withoutLine;
     }
   }
-  // 還超過：整份改用這支開關沒生效時的那一份（這一輪兩個判斷都不跑、不重寫）。
+  // 還超過：整份改用**第 2 刀接線前**的那一份——只關第 2 刀新增的東西（總則那句、照片
+  // 修正那句的改寫、防備來源補字、她工作的地方、身份那一行放回原樣、多的那一行、兩個
+  // 判斷、重寫）。第 1 刀已上線的行為（她剛問過就不硬塞問題、硬塞時換題目）照舊生效，
+  // 所以這一份跟接線前同樣開關設定下的指令逐位元組相同（主審最終輪 P1：把整支開關
+  // 關掉會連第 1 刀一起關，指令反而變長、行為也變）。
   return {
     ...buildChatPromptBundleUnchecked(turns, profile, {
       ...options,
-      selfConsistency: false,
+      selfConsistencyAdditionsOff: true,
     }),
     selfConsistencySkipped: "prompt_budget",
   };
@@ -1364,6 +1368,11 @@ function buildChatPromptBundleUnchecked(
     ownWordsOff?: boolean;
     /** 只給 `buildChatPromptBundle` 的長度把關用：不加有證據才加的那一行。 */
     ownWordsNoLine?: boolean;
+    /**
+     * 只給 `buildChatPromptBundle` 的長度把關用：第 2 刀新增的東西全部不做（見下面的
+     * `selfConsistencyAdditions`），第 1 刀的 planner 行為（`selfConsistency`）照舊。
+     */
+    selfConsistencyAdditionsOff?: boolean;
     /** PRACTICE_HEAT_SCORING：Game 的「只問不聊」等改看最近六則。省略＝照舊。 */
     heatScoring?: boolean;
     /** 這一場他說了幾則（含這一則）；上一場留在畫面上的不算連問。省略＝只看最近六則。 */
@@ -1410,6 +1419,13 @@ function buildChatPromptBundleUnchecked(
   const agencyPrompt = agencyMode === "on";
   const photoMemoryFix = agencyPrompt && options.photoMemoryFix === true;
   const selfConsistency = agencyPrompt && options.selfConsistency === true;
+  // 這支開關底下有兩批東西，讀取點分開：
+  // - `selfConsistency`（第 1 刀，已上線）：只給 planner——她剛問過就不硬塞問題、硬塞時
+  //   題目改讀 `askFocus`。
+  // - `selfConsistencyAdditions`（第 2 刀）：總則與照片修正那兩句、她工作的地方與身份
+  //   那一行、防備時可以算數的來源、認得自己的話（多的那一行、送出前檢查用的整理）。
+  const selfConsistencyAdditions = selfConsistency &&
+    options.selfConsistencyAdditionsOff !== true;
   const partnerInviteConsistency = agencyPrompt &&
     options.practiceMode === "beginner" &&
     options.partnerInviteConsistency === true;
@@ -1642,14 +1658,15 @@ function buildChatPromptBundleUnchecked(
     photoMemoryFix,
     probeGuide,
     probeStopped,
-    selfConsistency,
+    selfConsistencyAdditions,
   );
   // PRACTICE_SELF_CONSISTENCY：兩個判斷各算一次。他這一則引用她真的講過的話，或她上一則
   // 把自己的話賴給他，本輪計畫才多一行（放當輪尾巴，不放穩定前綴，快取不受影響）。
   // 兩個都成立時只給「引用」那一行：他已經把話點出來了。
-  const ownWordsHistoryNow = selfConsistency && options.ownWordsOff !== true
-    ? ownWordsHistory(turns)
-    : null;
+  const ownWordsHistoryNow =
+    selfConsistencyAdditions && options.ownWordsOff !== true
+      ? ownWordsHistory(turns)
+      : null;
   const ownWordsLineKind =
     !ownWordsHistoryNow || options.ownWordsNoLine === true
       ? null
@@ -1670,7 +1687,7 @@ function buildChatPromptBundleUnchecked(
       style,
       agencyDecision,
       probeGuide,
-      selfConsistency,
+      selfConsistencyAdditions,
     )
     : renderAgencyOnlyGuidance(agencyDecision);
   const systemStable = `${
@@ -1679,7 +1696,7 @@ function buildChatPromptBundleUnchecked(
       agencyPrompt,
       offenseLadder,
       photoMemoryFix,
-      selfConsistency,
+      selfConsistencyAdditions,
     )
   }${probeGuide ? applyProbeGuideRewrites(profilePrompt) : profilePrompt}${
     style ? renderReplyStyleGuidance(style) : ""
