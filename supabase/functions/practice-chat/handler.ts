@@ -109,6 +109,7 @@ import {
   styleStateForSession,
 } from "./reply_style_state.ts";
 import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
+import { hintForHold } from "./invite_hold_serving.ts";
 import {
   effectiveStageFor,
   nextRepairing,
@@ -3695,8 +3696,10 @@ export function createPracticeChatHandler(
         : null;
     const promptMemorySummary = relationshipThreadState?.memorySummary ?? null;
     /**
-     * heat-response-v1（PR 8）：她現在談不談邀約；提示與拆解卡共用，只在開關開著時呼叫，
-     * 只拿來決定送給模型的指令（不碰模型回來以後的任何處理）。
+     * heat-response-v1（PR 8）：她現在談不談邀約；提示與拆解卡共用，只在開關開著時呼叫。
+     * 用在兩個地方：送給模型的指令，以及提示在組回應那一刻的過濾（`servedOnHold`，只對送了
+     * `acceptsGuidanceOnlyHint: true` 的請求有作用）。拆解卡只用在指令。
+     * 模型回來以後的解析、守門、補救、重試、存檔都不看它。
      * 來源只有這位角色自己的那一列存檔：
      * - 沒有那一列、讀不到、或那一列是別位角色的（`threadProfileMismatch`）：一律當作沒有
      *   （null），畫面上她的上一則也不看——分不出是哪一位角色留下的。
@@ -3783,13 +3786,94 @@ export function createPracticeChatHandler(
         snapshot: Record<string, unknown>,
       ): Record<string, unknown> =>
         storedHintHasNoneLeft(snapshot) ? snapshot : storedHintForNow(snapshot);
+      /**
+       * heat-response-v1（PR 8 重做）：她不談邀約時，這一次請求實際送出去的樣子。只在回應開著
+       * 時呼叫；`servedHint`（上面，基準原樣）決定好要送的那一份之後，再過 `hintForHold` 這支
+       * 純函式。沒送 `acceptsGuidanceOnlyHint: true` 的請求（＝所有現有 App）它第一行就回傳
+       * `servedHint` 那一份原樣，回應跟關著相同；送了的請求才拿掉在約、在扭曲她拒絕的卡與
+       * 句子，一張看得見的都不剩時拿到一句方向。存檔、扣點以外的 RPC、模型呼叫都不看這裡的結果。
+       *
+       * 現寫那條路會問兩次（記帳前問「是不是只給一句方向」、組回應時再問一次），兩次的可貼句
+       * 與講評相同，所以照內容記下第一次的結果，同一段字每次請求只掃一次。出任何錯都退回
+       * `servedHint` 那一份。
+       */
+      const holdServings = new Map<string, {
+        /** 留下第幾張；null＝整份原樣。 */
+        kept: number[] | null;
+        fields: Record<string, unknown>;
+        guidanceOnly: boolean;
+      }>();
+      const servedOnHold = (
+        snapshot: Record<string, unknown>,
+      ): { hint: Record<string, unknown>; guidanceOnly: boolean } => {
+        // 記的是「同樣的可貼句與講評」：只取字與伺服器標的邀約強度，不受存檔欄位順序影響。
+        let key: string | null = null;
+        const replies = snapshot.replies;
+        try {
+          if (Array.isArray(replies)) {
+            key = JSON.stringify([
+              replies.map((
+                reply,
+              ) => [reply?.text, reply?.decision?.inviteRoute]),
+              snapshot.coaching,
+              snapshot.noPasteableReason,
+            ]) ?? null;
+          }
+        } catch {
+          key = null;
+        }
+        const known = key === null ? undefined : holdServings.get(key);
+        if (known && Array.isArray(replies)) {
+          const kept = known.kept;
+          return {
+            hint: kept === null ? snapshot : {
+              ...snapshot,
+              replies: replies.filter((_, index) => kept.includes(index)),
+              ...known.fields,
+            },
+            guidanceOnly: known.guidanceOnly,
+          };
+        }
+        const base = servedHint(snapshot);
+        try {
+          const served = hintForHold(
+            base,
+            inviteHoldOf(),
+            request.acceptsGuidanceOnlyHint === true,
+          );
+          const out = served.hint;
+          if (key !== null && Array.isArray(replies)) {
+            // `servedHint` 與 `hintForHold` 都只會拿掉卡（留下的是原本那幾個物件）、改這三格。
+            const kept = out === snapshot || !Array.isArray(out.replies)
+              ? null
+              : out.replies.map((reply) => replies.indexOf(reply));
+            if (out === snapshot || (kept !== null && !kept.includes(-1))) {
+              holdServings.set(key, {
+                kept,
+                fields: Object.fromEntries(
+                  ["coaching", "noPasteableReason", "noPasteableKind"]
+                    .filter((field) => field in out)
+                    .map((field) => [field, out[field]]),
+                ),
+                guidanceOnly: served.guidanceOnly,
+              });
+            }
+          }
+          return served;
+        } catch {
+          return { hint: base, guidanceOnly: false };
+        }
+      };
+      /** 這一次請求送出去的只有一句方向：算用掉一顆提示，不扣聊天額度。關著永遠是 false。 */
+      const onlyGuidanceServed = (snapshot: Record<string, unknown>): boolean =>
+        heatFeelingOn && servedOnHold(snapshot).guidanceOnly;
       const hintResponse = (
         snapshot: Record<string, unknown>,
         deductedThisCall = 0,
       ): Response =>
         jsonResponse(
           responsePayloadWithCurrentUsage(
-            servedHint(snapshot),
+            heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot),
             deductedThisCall,
           ),
         );
@@ -3891,7 +3975,10 @@ export function createPracticeChatHandler(
         );
       };
 
-      const settlePrefetchedHint = async (): Promise<
+      const settlePrefetchedHint = async (
+        /** 要領走的那一份（領之前讀到的）：這一次請求只會看到一句方向的，不扣聊天額度。 */
+        prefetched: Record<string, unknown>,
+      ): Promise<
         | { kind: "response"; response: Response }
         | { kind: "legacyReplacement" }
       > => {
@@ -3905,7 +3992,7 @@ export function createPracticeChatHandler(
           p_user_id: user.id,
           p_session_id: request.sessionId,
           p_request_id: hintRequestId,
-          p_charge_quota: !accountIsTest,
+          p_charge_quota: !accountIsTest && !onlyGuidanceServed(prefetched),
           p_max_hints: MAX_HINTS_PER_ROUND,
           p_max_replies: MAX_AI_REPLIES,
           p_monthly_limit: limits.monthly,
@@ -4152,7 +4239,7 @@ export function createPracticeChatHandler(
         // 丟掉重寫會跳過「這份是哪一輪寫的」的檢查而多扣一點，重寫逾時還會讓本來拿得到
         // 提示的人拿到 503（主審第 1 輪 P1）。
         if (prefetchEnabled) {
-          const settled = await settlePrefetchedHint();
+          const settled = await settlePrefetchedHint(preflightDecision.result);
           if (settled.kind === "response") return settled.response;
           const replacement = await claimLegacyHintReplacement();
           if (replacement.kind === "response") return replacement.response;
@@ -4327,7 +4414,9 @@ export function createPracticeChatHandler(
           prefetchEnabled &&
           isExplicitModelHintResult(claimHintRow.stored_result)
         ) {
-          const settled = await settlePrefetchedHint();
+          const settled = await settlePrefetchedHint(
+            claimHintRow.stored_result,
+          );
           if (settled.kind === "response") return settled.response;
           const replacement = await claimLegacyHintReplacement();
           if (replacement.kind === "response") return replacement.response;
@@ -4893,6 +4982,11 @@ export function createPracticeChatHandler(
       const predictedDeducted = recordPolicy.chargeQuota
         ? PRACTICE_QUOTA_COST
         : 0;
+      // heat-response-v1（PR 8 重做）：這一次請求送出去的只有一句方向時，這一顆照算、聊天額度
+      // 不扣。只改下面那一格 `p_charge_quota`；寫進存檔的那一份（`p_result`，含裡面記的
+      // `costDeducted` 與剩餘額度）照基準的算法，跟關著逐位元組相同。預先寫的那一發不問。
+      const hintChargeQuota = recordPolicy.chargeQuota &&
+        !onlyGuidanceServed(hintResult as unknown as Record<string, unknown>);
       const generatedAt = (deps.now?.() ?? new Date()).toISOString();
       const generatedHintSnapshot = hintRequestId
         ? {
@@ -4920,7 +5014,7 @@ export function createPracticeChatHandler(
             p_request_id: hintRequestId,
             p_generation_token: hintGenerationToken,
             p_result: generatedHintSnapshot,
-            p_charge_quota: recordPolicy.chargeQuota,
+            p_charge_quota: hintChargeQuota,
             p_monthly_limit: limits.monthly,
             p_daily_limit: limits.daily,
             p_max_hints: MAX_HINTS_PER_ROUND,
@@ -4928,7 +5022,7 @@ export function createPracticeChatHandler(
           : {
             p_user_id: user.id,
             p_session_id: request.sessionId,
-            p_charge_quota: recordPolicy.chargeQuota,
+            p_charge_quota: hintChargeQuota,
             p_max_hints: MAX_HINTS_PER_ROUND,
             p_charged: recordPolicy.charged,
             p_monthly_limit: limits.monthly,

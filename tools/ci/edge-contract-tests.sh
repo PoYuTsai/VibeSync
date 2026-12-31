@@ -145,11 +145,13 @@
 #   heat_offence_handler_test.ts 從 handler 進，守三支開關每一種組合、一般模式只在三次封鎖也開著時多那一段、
 #   原封貼提示被判有壓迫感照扣、三次封鎖的節奏、判定壞掉、同一則重送、帳本與請求模式不一致、模型呼叫
 #   次數與扣點之後的時間。
-# - 練習室升溫改版 PR 8（同一個開關；只改送給模型的指令）：practice-chat/heat_coach_test.ts 守規則本身——
-#   她不談邀約（還在意、明確拒絕過）時提示與拆解卡指令多的那幾行、換掉的每一句剛好命中一次；
-#   heat_coach_handler_test.ts 從 handler 進，守開關每一種組合、只讀這位角色自己的存檔、拆解卡看帳本的
-#   模式，以及模型回來以後跟關著時一模一樣（回應、每一筆 RPC 含存檔、發數、log 除了指令字數）——提示
-#   七條路、拆解卡九種模式組合、主審各輪抓到的案例（含期限邊界：她最後一則 500 個「傳」）都在裡面。
+# - 練習室升溫改版 PR 8（同一個開關；送給模型的指令＋送了新欄位的提示請求在組回應那一刻的過濾；拆解卡不過濾）：practice-chat/heat_coach_test.ts
+#   守指令的規則——她不談邀約（還在意、明確拒絕過）時提示與拆解卡指令多的那幾行、換掉的每一句剛好命中
+#   一次；invite_hold_serving_test.ts 守組回應的那支純函式——五條規則跟規格逐字相同、每一個分支、誤判
+#   範例、線性時間；heat_coach_handler_test.ts 從 handler 進，守開關每一種組合、只讀這位角色自己的存檔、
+#   拆解卡看帳本的模式，以及模型回來以後只差允許的那幾樣（每一筆 RPC 含存檔、發數、狀態碼跟關著相同；
+#   沒送新欄位的請求提示不過濾、拆解卡不過濾，回應跟關著逐位元組相同；只給一句方向的那一顆不扣聊天額度）——提示七條路、拆解卡九種模式
+#   組合、扣點矩陣、換角色、主審各輪抓到的案例（含期限邊界：她最後一則 500 個「傳」）都在裡面。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -271,6 +273,7 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_offence_handler_test.ts \
   supabase/functions/practice-chat/heat_coach_test.ts \
   supabase/functions/practice-chat/heat_coach_handler_test.ts \
+  supabase/functions/practice-chat/invite_hold_serving_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \

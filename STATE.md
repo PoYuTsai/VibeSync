@@ -2,6 +2,33 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## PR 8 重做（伺服器）「提示在送出那一刻才過濾，只給新版 App」
+
+- 分支 `claude/practice-heat-pr8b`，基準 `origin/main` `ed22b79d1`。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`、新手與 Game），沒設。沒有 migration、沒有改 App、沒有新增存檔。
+- 內容：請求新增選填 `acceptsGuidanceOnlyHint`（只有布林 `true` 才算）。送了的提示請求、她不談邀約時（只讀這位角色的存檔）：拿掉在約的卡（合夥人的規則＋卡上既有的 `decision.inviteRoute`）與教他約／扭曲拒絕的講評句；沒有可見卡時回 `replies: []`＋`noPasteableReason`＋`noPasteableKind: "guidance"`，`p_charge_quota` false、提示顆數照算。存檔照舊存原稿；不多打模型、不打回重寫；過濾出錯原稿照送。
+- **沒送新欄位的請求（所有現有 App）：提示與拆解卡在開著時與關著相同**（`hintForHold` 第一行直接回傳原稿；拆解卡路徑與基準零差異）。
+- 沒做、留給 App 那一張：拆解卡的過濾（要讓新版 App 明確表示能處理）；App 送 `acceptsGuidanceOnlyHint` 並認得 `noPasteableKind`。
+- 驗證（head `5bafa79e1`）：`deno test -A supabase/functions/practice-chat` 3,522 passed、0 failed、6 ignored；`bash tools/ci/edge-contract-tests.sh` 5,931 passed、0 failed、6 ignored。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8b/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `8a4778b3e` | `399685ddfd0747e3fcbe602a201671ff519a40ef3d22ef67c51ab40cbd5c9865` | `641b40a88bf7ae25650a4187a9cf9a07a2b4582353abd94e3479c97dcdb2e83e` | BLOCKED（舊版扣點卻只拿到零寬字元的卡） |
+| 2 | `5178bfe4f` | `59fd56b01c0fe73f26fc6a7d8d790341bfb70e1e637cf5dcf2ae46f459c0ef4c` | `0ed53d2e2d0562870ca9efe9f0ff3ff213c5401eedd9a1009775aa0e5479ec29` | BLOCKED（另五種不可見字元；退回：舊請求提示不過濾） |
+| 最終 head | `fa1a84902` | `0919f81ef74017586cd31e911fab20ab49e45f7c42e7e3a8c359863ca62f056e` | `36cc4c11876f835e9d67a7f809fc8d318dee36d5a8bdb41ee115626872db90b4` | BLOCKED（拆解卡欄位只剩 U+0085，現有 App 拒收；退回：拆解卡不過濾） |
+| 再審（Eric 例外） | `5bafa79e1a46638c5cbc55becc405e3b819dcb87` | `762290d15cf99fd6aa100c366be2fb7df721beb4a230e66d9d704c907cd1bc3a` | `18d19fb1e74644102c7d92486df4a19c1ce4fe409dd69ac246161d98c2cd6ba2` | APPROVED_WITH_RISK |
+
+- 再審的例外：Eric 2026-12-31。我說明「前三次審的版本都被擋，這一版是把被擋的部分拿掉之後的新版本；如果這次還是擋就不再送，停在本機併到 App 那一張；要送的話回『再審』」，他回「好」。範圍：只審 `5bafa79e1`；停止條件：再擋就不再送。
+- 主審確認：拆解卡相對基準零差異，276 格用現有 App 的 Dart 解析實跑全過；開關未生效 22,032 格全同；舊版提示 96＋432＋2,520 格開關差異 0；扣點矩陣多扣 0。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2026-12-31 原話「Push」（回覆我列出這張的殘餘風險、請他回「接受，推」以推送 head `a4fa5ae62` 的訊息）。
+- 殘餘（都只影響送了新欄位的新版請求）：P2 預取在預讀與結算之間換稿時，可能只有方向卻扣 1 點、或有兩張卡卻免扣（正式資料庫能否換稿未核實；App 那一張前要把結算綁定同一份原稿）；P2 講評整段被刪時保留原文，可能與「先不要見面」的方向句互相矛盾，Game 固定標籤的句子整句保留；P3 現寫免扣時存檔預估扣 1、畫面顯示 0；第一人稱回覆卡誤刪 5/10、漏 3/10（回報 Bruce）。
+- 教訓：對現有 App 會收到的內容做任何事後修改，都會撞上列不完的邊角（不可見字元、Dart 與 JS 的 trim 不同）。新行為一律讓新版 App 明確表示能處理才給。
+
+---
+
 ## PR 8 簡化版「提示和拆解卡跟著一致」（只改模型讀到的指令）
 
 - 分支 `claude/practice-heat-pr8-lean`，疊在 PR 9（`c2b93e850`，已在 main）上。依據：Bruce〈練習室升溫：完整規格〉PR 8。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`、新手與 Game），沒設。沒有 migration、沒有改 App、沒有新增存檔、沒有改請求或回應格式、沒有改扣點。
