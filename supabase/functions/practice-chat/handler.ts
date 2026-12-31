@@ -88,6 +88,7 @@ import {
   isHintPrefetchEnabled,
   isReplayableModelHintResult,
 } from "./hint_prefetch.ts";
+import { hintContentRejectedByApp } from "./hint_app_contract.ts";
 import {
   type DrawSupabaseClient,
   handleDrawProfile,
@@ -4234,16 +4235,48 @@ export function createPracticeChatHandler(
       /** 這一次請求送出去的只有一句方向：算用掉一顆提示，不扣聊天額度。關著永遠是 false。 */
       const onlyGuidanceServed = (snapshot: Record<string, unknown>): boolean =>
         heatFeelingOn && servedOnHold(snapshot).guidanceOnly;
+      /** 這一次請求實際會送出去的那一份（`hintResponse` 送的就是它，再補上用量）。 */
+      const servedNow = (
+        snapshot: Record<string, unknown>,
+      ): Record<string, unknown> =>
+        heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot);
       const hintResponse = (
         snapshot: Record<string, unknown>,
         deductedThisCall = 0,
       ): Response =>
         jsonResponse(
           responsePayloadWithCurrentUsage(
-            heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot),
+            servedNow(snapshot),
             deductedThisCall,
           ),
         );
+      /**
+       * 要扣聊天額度的那一刻才問的唯一一道：這一次請求實際會送出去的那一份，App 一定拒收
+       * （例如可貼句、標題或講評只有 U+0085：App 的 trim() 當成空的，整份丟掉）而且這次會扣點
+       * ——不結算、不扣，回既有的「提示產不出來」。不選別的候選、不改存檔、不多叫模型。
+       * App 收得下的、或這次本來就不扣點的（預先寫、測試帳號、只給一句方向），回 null＝照舊。
+       */
+      const unreadableChargeResponse = (
+        snapshot: Record<string, unknown>,
+        chargeQuota: boolean,
+      ): Response | null => {
+        if (!chargeQuota) return null;
+        const rejection = hintContentRejectedByApp(servedNow(snapshot));
+        if (rejection === null) return null;
+        logWarn("practice_chat_hint_unreadable_not_charged", {
+          user: summarizeUser(user.id),
+          practiceMode: request.practiceMode,
+          rejection,
+        });
+        return jsonResponse(
+          {
+            error: "practice_hint_generation_retryable",
+            retryable: true,
+            failureReason: practiceGenerationRetryAdvice(["schema_invalid"]),
+          },
+          503,
+        );
+      };
       const prefetchEnabled = isHintPrefetchEnabled(
         deps.getEnv("PRACTICE_HINT_PREFETCH_ENABLED"),
       );
@@ -4355,11 +4388,21 @@ export function createPracticeChatHandler(
             response: jsonResponse({ error: "practice_hint_not_ready" }, 503),
           };
         }
+        const settleChargeQuota = !accountIsTest &&
+          !onlyGuidanceServed(prefetched);
+        // 這一輪已經過期（請求帶的輪次跟帳本不同）時不在這裡擋：照舊交給結算 RPC 回 409，
+        // App 靠那個代碼停止重試。
+        const knownStale = request.expectedAiCount !== undefined &&
+          request.expectedAiCount !== ledger.aiCount;
+        const unreadable = knownStale
+          ? null
+          : unreadableChargeResponse(prefetched, settleChargeQuota);
+        if (unreadable) return { kind: "response", response: unreadable };
         const settleHintParams: Record<string, unknown> = {
           p_user_id: user.id,
           p_session_id: request.sessionId,
           p_request_id: hintRequestId,
-          p_charge_quota: !accountIsTest && !onlyGuidanceServed(prefetched),
+          p_charge_quota: settleChargeQuota,
           p_max_hints: MAX_HINTS_PER_ROUND,
           p_max_replies: MAX_AI_REPLIES,
           p_monthly_limit: limits.monthly,
@@ -5357,6 +5400,23 @@ export function createPracticeChatHandler(
       // `costDeducted` 與剩餘額度）照基準的算法，跟關著逐位元組相同。預先寫的那一發不問。
       const hintChargeQuota = recordPolicy.chargeQuota &&
         !onlyGuidanceServed(hintResult as unknown as Record<string, unknown>);
+      // 現寫：模型已經寫完、正要落帳扣點。App 一定拒收的那一份不落帳，放掉寫入權（跟落帳失敗
+      // 同一條路），回既有的 503。
+      const unreadableFresh = unreadableChargeResponse(
+        hintResult as unknown as Record<string, unknown>,
+        hintChargeQuota,
+      );
+      if (unreadableFresh) {
+        await releaseHintGeneration({
+          supabase,
+          userId: user.id,
+          sessionId: request.sessionId,
+          requestId: hintRequestId,
+          generationToken: hintGenerationToken,
+          legacyReplacement: hintLegacyReplacementClaimed,
+        });
+        return unreadableFresh;
+      }
       const generatedAt = (deps.now?.() ?? new Date()).toISOString();
       const generatedHintSnapshot = hintRequestId
         ? {

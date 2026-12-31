@@ -2082,6 +2082,9 @@ class PracticeChatApiService {
     );
   }
 
+  /// 這裡與 [_parseHintReply] 的拒收條件，伺服器在扣點前照著先看一次
+  /// （`supabase/functions/practice-chat/hint_app_contract.ts`）：App 一定拒收的不扣點。
+  /// 改這裡的條件時那一支要一起改，`practice_hint_app_contract_test.dart` 會先紅。
   PracticeHintResult _parseHintResult(
     Map<String, dynamic> data, {
     String? hintRequestId,
